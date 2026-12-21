@@ -665,9 +665,13 @@ export function buildDisplayMods(entry, translated) {
   return lines.filter(Boolean)
 }
 
+function buildLuaMercenaryConfig(session) {
+  return session?.mercenaryConfig?.enabled ? toLuaMercenaryConfig(session.mercenaryConfig) : null
+}
+
 function buildLuaMinionConfig(session) {
   const hasMinion = Boolean(session?.minionConfig)
-  const luaMerc = session?.mercenaryConfig?.enabled ? toLuaMercenaryConfig(session.mercenaryConfig) : null
+  const luaMerc = buildLuaMercenaryConfig(session)
   if (!hasMinion && !luaMerc) return null
   const agEffects = resolveAnimateGuardianEffects(session?.minionConfig?.animateGuardian?.items || {}, {
     gloveVaalCurse: session?.minionConfig?.animateGuardian?.gloveVaalCurse || ''
@@ -932,6 +936,7 @@ export class TradeAdvisor {
       skillOverrides: session.skillOverrides || [],
       ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
       minionConfig: buildLuaMinionConfig(session),
+      mercenaryConfig: buildLuaMercenaryConfig(session),
       slotName,
       candidates
     }
@@ -1269,6 +1274,7 @@ export class TradeAdvisor {
           skillOverrides: session.skillOverrides || [],
           ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
           minionConfig: buildLuaMinionConfig(session),
+          mercenaryConfig: buildLuaMercenaryConfig(session),
           slotName,
           objective: session.preferences?.objective || 'balanced',
           limit: 3
@@ -1754,6 +1760,7 @@ export class TradeAdvisor {
         skillOverrides: session.skillOverrides || [],
         ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
         minionConfig: buildLuaMinionConfig(session),
+        mercenaryConfig: buildLuaMercenaryConfig(session),
         slotName: targetSlotName,
         ...(targetMode === 'virtual_socket' && targetNodeId != null ? { addNodeId: targetNodeId } : {}),
         candidates

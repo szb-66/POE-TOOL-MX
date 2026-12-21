@@ -470,7 +470,9 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (!this.status.loaded) {
         await this.refreshStatus({ checkOnline: false })
       }
-      if (this.isOnlineMode) {
+      // Only enforce online consent when Electron advisor status resolved to online mode
+      // (avoid blocking non-Electron preview / headless unit tests when getStatus is unavailable).
+      if (this.status.computeMode === 'online' && this.isOnlineMode) {
         return await this.ensureOnlineConsentIfNeeded()
       }
       return true
@@ -619,6 +621,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (stageResult.taskId && !this.taskState.taskId) {
         this.taskState = { ...this.taskState, taskId: stageResult.taskId }
       }
+      const keepMinionDraft = this.isMinionDraftDirty
+      const keepMercenaryDraft = this.isMercenaryDraftDirty
       const preview = { ...stageResult.partialReport, partial: true }
       this.report = wrapReportReadonlyBranches(preview)
       if (Array.isArray(stageResult.completedStages)) {
@@ -627,7 +631,12 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           completedStages: [...stageResult.completedStages]
         }
       }
-      this.syncMinionDraftFromReport(preview)
+      if (!keepMinionDraft) {
+        this.minionDraft = normalizeMinionDraftFromConfig(preview?.minionConfig)
+      }
+      if (!keepMercenaryDraft) {
+        this.mercenaryDraft = normalizeMercenaryDraftFromConfig(preview?.mercenaryConfig)
+      }
     },
 
     applyTaskFinished(finished) {
@@ -774,7 +783,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           payload.mercenaryConfig === undefined &&
           this.isMercenaryDraftDirty &&
           targetLabel &&
-          targetLabel === this.report?.sourceLabel
+          targetLabel === previousReport?.sourceLabel
         ) {
           payload.mercenaryConfig = this.buildCleanMercenaryDraft()
         }
@@ -1338,6 +1347,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       try {
         const res = await electronApi.pobAdvisor.simulateBundle({
           patches: this.selectedPatches,
+          itemTitles: this.selectedItems.map(item => String(item?.title || '').trim()).filter(Boolean),
           includeCode: true
         })
         if (!res?.success) {

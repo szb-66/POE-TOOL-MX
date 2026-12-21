@@ -586,6 +586,9 @@ export class PobAdvisorService extends EventEmitter {
               preferences: this.session?.preferences || createDefaultAdvisorPreferences()
             })
             const bundleResult = {
+              recovered: true,
+              itemTitles: Array.isArray(ctx?.itemTitles) ? ctx.itemTitles : [],
+              patchCount: Number(ctx?.patchCount) || 0,
               before: ev.before,
               after: ev.after,
               delta: ev.delta,
@@ -1621,7 +1624,7 @@ export class PobAdvisorService extends EventEmitter {
       const loadStage = stagesObj.load
       const snapshotRaw = loadStage.snapshot || loadStage
       const snapshot = pobLocalizer.localizeSnapshot(snapshotRaw)
-      const diagnostics = runDiagnostics(snapshot)
+      const diagnostics = runDiagnostics(snapshot, { mercenaryConfig: ctx.mercenaryConfig || null })
       acc.snapshot = snapshot
       acc.diagnostics = diagnostics
       acc.guardOptions = diagnostics?.resistanceProfile ? { resistanceProfile: diagnostics.resistanceProfile } : {}
@@ -1724,6 +1727,9 @@ export class PobAdvisorService extends EventEmitter {
       fullDpsGroupIndices: acc.resolvedFullDpsIndices ?? null,
       minionConfig: acc.normalizedMinionConfig || this.sanitizeMinionConfig(),
       hasCustomMinionConfig: Boolean(ctx.hasCustomMinionConfig),
+      mercenaryConfig: ctx.mercenaryConfig || createEmptyMercenaryConfig(),
+      hasCustomMercenaryConfig: Boolean(ctx.hasCustomMercenaryConfig),
+      detectedMercenarySource: ctx.detectedMercenarySource || null,
       smartConfig: acc.smartConfig || { configOverrides: {}, activateUtilityFlasks: true, assumptions: [] },
       snapshot: acc.snapshot,
       toggleableSkills: acc.toggleableSkills || [],
@@ -1760,6 +1766,8 @@ export class PobAdvisorService extends EventEmitter {
       toggleableSkills: draftSession.toggleableSkills,
       fullDpsGroupIndices: Array.isArray(draftSession.fullDpsGroupIndices) ? draftSession.fullDpsGroupIndices : null,
       minionConfig: draftSession.minionConfig,
+      mercenaryConfig: draftSession.mercenaryConfig,
+      detectedMercenarySource: draftSession.detectedMercenarySource,
       snapshot: draftSession.snapshot,
       diagnostics: draftSession.diagnostics,
       overview,
@@ -1802,8 +1810,11 @@ export class PobAdvisorService extends EventEmitter {
     const lockedPobVersion = finalPayload?.version?.pobVersion || ''
     const preferences = ctx.preferences || createDefaultAdvisorPreferences()
     const league = ctx.league || ''
-    const luaMinionConfig = ctx.hasCustomMinionConfig
-      ? this.toLuaMinionConfig(targetAcc.normalizedMinionConfig)
+    const luaMercenaryConfig = ctx.mercenaryConfig?.enabled
+      ? toLuaMercenaryConfig(ctx.mercenaryConfig)
+      : null
+    const luaMinionConfig = (ctx.hasCustomMinionConfig || ctx.mercenaryConfig?.enabled)
+      ? this.toLuaMinionConfig(targetAcc.normalizedMinionConfig, ctx.mercenaryConfig)
       : null
 
     const followUpBuildContext = {
@@ -1814,7 +1825,8 @@ export class PobAdvisorService extends EventEmitter {
       mainActiveSkill: targetAcc.snapshot?.summary?.mainActiveSkill || null,
       skillOverrides: targetAcc.effectiveSkillOverrides || [],
       ...(Array.isArray(targetAcc.resolvedFullDpsIndices) ? { fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices } : {}),
-      minionConfig: luaMinionConfig
+      minionConfig: luaMinionConfig,
+      mercenaryConfig: luaMercenaryConfig
     }
 
     // Optional follow-up self-craft probe on equipped non-corrupted rare items
@@ -1854,6 +1866,7 @@ export class PobAdvisorService extends EventEmitter {
         skillOverrides: targetAcc.effectiveSkillOverrides || [],
         fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices ?? null,
         minionConfig: luaMinionConfig,
+        mercenaryConfig: luaMercenaryConfig,
         preferences,
         resistanceProfile: targetAcc.diagnostics?.resistanceProfile || null,
         server: this.server,
@@ -2751,7 +2764,7 @@ export class PobAdvisorService extends EventEmitter {
     return await this.tradeAdvisor.travelToHideout(input)
   }
 
-  async simulateBundle({ patches = [], includeCode = true } = {}) {
+  async simulateBundle({ patches = [], itemTitles = [], includeCode = true } = {}) {
     if (!this.session) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先分析角色构筑')
     }
@@ -2794,6 +2807,10 @@ export class PobAdvisorService extends EventEmitter {
           persistContext: {
             kind: 'bundle',
             includeCode: Boolean(includeCode),
+            itemTitles: Array.isArray(itemTitles)
+              ? itemTitles.map(t => String(t || '').trim()).filter(Boolean).slice(0, 32)
+              : [],
+            patchCount: patches.length,
             sessionId: this.session.id,
             sourceLabel: this.session.sourceLabel || ''
           },

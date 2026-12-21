@@ -591,6 +591,7 @@ export async function runReferenceDiff(runtime, {
   skillOverrides = [],
   fullDpsGroupIndices = null,
   minionConfig = null,
+  mercenaryConfig = null,
   preferences = {},
   resistanceProfile = null,
   server = null,
@@ -805,6 +806,7 @@ export async function runReferenceDiff(runtime, {
     skillOverrides,
     ...(Array.isArray(fullDpsGroupIndices) ? { fullDpsGroupIndices } : {}),
     minionConfig,
+    mercenaryConfig,
     objective: preferences?.objective || 'balanced',
     slotCandidates,
     jewelDiffs,
@@ -1280,6 +1282,7 @@ export async function runReferenceDiff(runtime, {
               skillOverrides,
               ...(Array.isArray(fullDpsGroupIndices) ? { fullDpsGroupIndices } : {}),
               minionConfig,
+              mercenaryConfig,
               candidates: rescueCandidates
             }, { expectedPobVersion, taskKind: 'reference', onProgress, signal })
           : await runtime.call('evaluateCandidateItems', {
@@ -1488,6 +1491,7 @@ export async function runReferenceDiff(runtime, {
               skillOverrides,
               ...(Array.isArray(fullDpsGroupIndices) ? { fullDpsGroupIndices } : {}),
               minionConfig,
+              mercenaryConfig,
               objective: preferences?.objective || 'balanced',
               bundles: bundleRequests
             }, { expectedPobVersion, onProgress, signal })

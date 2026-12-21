@@ -1,11 +1,17 @@
 <template>
-  <div v-if="store.selectedItems.length" class="bundle-bar">
+  <div v-if="store.selectedItems.length || store.bundleResult || store.bundleLoading || store.bundleError" class="bundle-bar">
     <div class="bundle-left">
       <div class="bundle-title">
-        <strong>组合试算清单（已勾选 {{ store.selectedItems.length }} 项）</strong>
-        <el-button link size="small" @click="store.clearSelection()">清空</el-button>
+        <strong v-if="store.selectedItems.length">组合试算清单（已勾选 {{ store.selectedItems.length }} 项）</strong>
+        <strong v-else-if="store.bundleResult?.recovered">
+          已恢复的在线组合试算结果{{ recoveredItemCount ? `（${recoveredItemCount} 项）` : '' }}
+        </strong>
+        <strong v-else>组合试算结果</strong>
+        <el-button link size="small" @click="store.clearSelection()">
+          {{ store.selectedItems.length ? '清空' : '关闭结果' }}
+        </el-button>
       </div>
-      <div class="bundle-tags">
+      <div v-if="store.selectedItems.length" class="bundle-tags">
         <el-tag
           v-for="item in store.selectedItems"
           :key="item.id"
@@ -15,6 +21,17 @@
           @close="store.toggleSelectCard(item)"
         >
           {{ item.title }}
+        </el-tag>
+      </div>
+      <div v-else-if="recoveredItemTitles.length" class="bundle-tags">
+        <el-tag
+          v-for="(title, idx) in recoveredItemTitles"
+          :key="`${idx}:${title}`"
+          size="small"
+          type="info"
+          disable-transitions
+        >
+          {{ title }}
         </el-tag>
       </div>
       <div v-if="store.bundleError" class="bundle-error">{{ store.bundleError }}</div>
@@ -36,7 +53,13 @@
     </div>
 
     <div class="bundle-actions">
-      <el-button type="primary" :loading="store.bundleLoading" :disabled="store.hasActiveTask && !store.bundleLoading" @click="store.simulateBundle()">
+      <el-button
+        v-if="store.selectedItems.length"
+        type="primary"
+        :loading="store.bundleLoading"
+        :disabled="store.hasActiveTask && !store.bundleLoading"
+        @click="store.simulateBundle()"
+      >
         {{ store.isOnlineMode ? '执行在线 PoB 组合试算' : '执行 PoB 组合试算' }}
       </el-button>
       <el-button v-if="store.bundleResult?.code" type="success" plain @click="copyBundleCode">
@@ -47,11 +70,21 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 
 const store = usePobAdvisorStore()
+
+const recoveredItemTitles = computed(() =>
+  Array.isArray(store.bundleResult?.itemTitles)
+    ? store.bundleResult.itemTitles.map(t => String(t || '').trim()).filter(Boolean)
+    : []
+)
+const recoveredItemCount = computed(() =>
+  recoveredItemTitles.value.length || Number(store.bundleResult?.patchCount) || 0
+)
 
 function fmtPct(v) {
   const n = Number(v) || 0

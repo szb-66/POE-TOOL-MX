@@ -3,6 +3,7 @@ import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
 import { PobAdvisorError } from './runtime.js'
 
 export const MAX_ONLINE_XML_BYTES = 512 * 1024
+export const MAX_ONLINE_COMBINED_XML_BYTES = 1024 * 1024
 export const MAX_ONLINE_RAW_ITEM_BYTES = 8 * 1024
 export const DEFAULT_XML_GZIP_THRESHOLD_BYTES = 32 * 1024
 
@@ -92,12 +93,14 @@ export function deidentifyBuildXml(xml, { maxBytes = MAX_ONLINE_XML_BYTES } = {}
   // Strip <Notes>...</Notes> and <Import ...>...</Import> sections completely
   clean = clean.replace(/<Notes\b[^>]*>[\s\S]*?<\/Notes>|<Notes\b[^>]*\/>/gi, '')
   clean = clean.replace(/<Import\b[^>]*>[\s\S]*?<\/Import>|<Import\b[^>]*\/>/gi, '')
-  // Strip identifying attributes on root & Build/Config/Tree tags
+  // Strip identifying attributes on root & Build/Config/Tree/Party/ItemSet tags
   clean = stripAttributesOnTag(clean, 'PathOfBuilding')
   clean = stripAttributesOnTag(clean, 'Build')
   clean = stripAttributesOnTag(clean, 'Config')
   clean = stripAttributesOnTag(clean, 'Tree')
   clean = stripAttributesOnTag(clean, 'Spec')
+  clean = stripAttributesOnTag(clean, 'Party')
+  clean = stripAttributesOnTag(clean, 'ItemSet')
   // Strip Unique ID lines inside Item text
   clean = clean.replace(/^[ \t]*Unique ID:[^\r\n]*\r?\n?/gim, '')
 
@@ -219,34 +222,141 @@ function sanitizeMinionConfig(minionConfig) {
   }
 }
 
-function sanitizeMercenaryConfig(mercenaryConfig) {
+function sanitizeShortSafeString(value, { maxBytes = 64 } = {}) {
+  const clean = stripDisallowedControlChars(value).trim()
+  if (!clean) return ''
+  if (Buffer.byteLength(clean, 'utf8') <= maxBytes) return clean
+  let out = clean
+  while (out.length > 0 && Buffer.byteLength(out, 'utf8') > maxBytes) {
+    out = out.slice(0, -1)
+  }
+  return out.trim()
+}
+
+function sanitizeCleanStringArray(raw, { maxItems = 32, maxItemBytes = 128 } = {}) {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const clean = sanitizeShortSafeString(item, { maxBytes: maxItemBytes })
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
+export function sanitizeMercenaryConfigForOnline(
+  mercenaryConfig,
+  {
+    maxXmlBytes = MAX_ONLINE_XML_BYTES,
+    maxCombinedXmlBytes = MAX_ONLINE_COMBINED_XML_BYTES,
+    mainXmlBytes = 0,
+    compressThresholdBytes = DEFAULT_XML_GZIP_THRESHOLD_BYTES
+  } = {}
+) {
   if (!mercenaryConfig || typeof mercenaryConfig !== 'object' || Array.isArray(mercenaryConfig)) return null
-  const out = {}
-  for (const [k, v] of Object.entries(mercenaryConfig)) {
-    const key = String(k || '').trim()
-    if (!key || FORBIDDEN_PAYLOAD_KEYS.has(key.toLowerCase())) continue
-    if (typeof v === 'boolean' || typeof v === 'number') {
-      out[key] = v
-    } else if (typeof v === 'string') {
-      out[key] = stripDisallowedControlChars(v).slice(0, 200)
-    } else if (Array.isArray(v)) {
-      out[key] = v
-        .filter(item => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')
-        .slice(0, 40)
-        .map(item => (typeof item === 'string' ? stripDisallowedControlChars(item).slice(0, 200) : item))
-    } else if (key === 'rawItems' && v && typeof v === 'object' && !Array.isArray(v)) {
-      const items = {}
-      for (const [slotName, raw] of Object.entries(v)) {
-        const slot = String(slotName || '').trim()
-        if (!slot || typeof raw !== 'string' || !raw.trim()) continue
-        items[slot] = sanitizeRawItemText(raw)
+  if (mercenaryConfig.enabled !== true) return null
+
+  const role = String(mercenaryConfig.role || '').trim()
+  if (role !== 'support' && role !== 'carry') {
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '在线佣兵配置 role 无效（仅支持 support 或 carry）')
+  }
+
+  const archetypeId = sanitizeShortSafeString(mercenaryConfig.archetypeId, { maxBytes: 64 })
+  const rawLevel = Math.floor(Number(mercenaryConfig.level))
+  const level = Number.isFinite(rawLevel) ? Math.min(100, Math.max(1, rawLevel)) : 83
+
+  if (role === 'support') {
+    const rawSup = mercenaryConfig.support && typeof mercenaryConfig.support === 'object' && !Array.isArray(mercenaryConfig.support)
+      ? mercenaryConfig.support
+      : null
+    if (!rawSup || rawSup.enabled === false) return null
+
+    const rawSupLevel = Math.floor(Number(rawSup.level))
+    const supLevel = Number.isFinite(rawSupLevel) ? Math.min(100, Math.max(1, rawSupLevel)) : level
+    const auraSkills = sanitizeCleanStringArray(rawSup.auraSkills, { maxItems: 16, maxItemBytes: 128 })
+    const curseSkills = sanitizeCleanStringArray(rawSup.curseSkills, { maxItems: 16, maxItemBytes: 128 })
+    const allyModLines = sanitizeCleanStringArray(rawSup.allyModLines, { maxItems: 64, maxItemBytes: 512 })
+    const configInputs = sanitizeConfigOverrides(rawSup.configInputs)
+
+    const hasAnySupport =
+      auraSkills.length > 0 ||
+      curseSkills.length > 0 ||
+      allyModLines.length > 0 ||
+      Object.keys(configInputs).length > 0
+    if (!hasAnySupport) return null
+
+    // Intentionally omit free-text `name` to uphold strict PII minimization
+    return {
+      enabled: true,
+      role: 'support',
+      ...(archetypeId ? { archetypeId } : {}),
+      level,
+      support: {
+        enabled: true,
+        level: supLevel,
+        auraSkills,
+        curseSkills,
+        allyModLines,
+        configInputs
       }
-      out.rawItems = items
-    } else if (key === 'configInputs' && v && typeof v === 'object' && !Array.isArray(v)) {
-      out.configInputs = sanitizeConfigOverrides(v)
     }
   }
-  return Object.keys(out).length ? out : null
+
+  // role === 'carry': companionXml MUST undergo the exact same de-identification & byte-limit check as main XML (NEVER truncated)
+  const rawCompanionXml = typeof mercenaryConfig.companionXml === 'string' ? mercenaryConfig.companionXml : ''
+  if (!rawCompanionXml.trim()) {
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '主力佣兵缺少有效的伴随构筑 XML，无法提交在线计算')
+  }
+  const cleanCompanionXml = deidentifyBuildXml(rawCompanionXml, { maxBytes: maxXmlBytes })
+  const companionXmlBytes = Buffer.byteLength(cleanCompanionXml, 'utf8')
+  const combinedLimit = Math.min(maxCombinedXmlBytes, maxXmlBytes * 2)
+  if (mainXmlBytes + companionXmlBytes > combinedLimit) {
+    throw new PobAdvisorError(
+      ADVISOR_ERROR_CODES.ONLINE_PAYLOAD_TOO_LARGE,
+      `主构筑与主力佣兵 XML 合并体积超过上限（${Math.round((mainXmlBytes + companionXmlBytes) / 1024)} KiB > ${Math.round(combinedLimit / 1024)} KiB），请精简多余备选装备或技能组`
+    )
+  }
+
+  const useCompanionGzip = Number.isFinite(compressThresholdBytes) &&
+    compressThresholdBytes > 0 &&
+    companionXmlBytes > compressThresholdBytes
+
+  const rawOverlap = Number(mercenaryConfig.overlapMultiplier)
+  const overlapMultiplier = Number.isFinite(rawOverlap) && rawOverlap > 0
+    ? Math.min(10, rawOverlap)
+    : 1
+  const rawUniqueCount = Math.floor(Number(mercenaryConfig.uniqueItemCount))
+  const uniqueItemCount = Number.isFinite(rawUniqueCount)
+    ? Math.min(20, Math.max(0, rawUniqueCount))
+    : 0
+
+  const damageStyle = sanitizeShortSafeString(mercenaryConfig.damageStyle, { maxBytes: 32 })
+  const primarySkill = sanitizeShortSafeString(mercenaryConfig.primarySkill, { maxBytes: 128 })
+  const gearIds = sanitizeCleanStringArray(mercenaryConfig.gearIds, { maxItems: 24, maxItemBytes: 64 })
+  const auras = sanitizeCleanStringArray(mercenaryConfig.auras, { maxItems: 16, maxItemBytes: 64 })
+  const curses = sanitizeCleanStringArray(mercenaryConfig.curses, { maxItems: 16, maxItemBytes: 64 })
+
+  // Intentionally omit free-text `name` & non-standard XML aliases (`customXml`/`xml`)
+  return {
+    enabled: true,
+    role: 'carry',
+    ...(archetypeId ? { archetypeId } : {}),
+    ...(damageStyle ? { damageStyle } : {}),
+    level,
+    ...(primarySkill ? { primarySkill } : {}),
+    overlapMultiplier,
+    uniqueItemCount,
+    gearIds,
+    auras,
+    curses,
+    ...(useCompanionGzip
+      ? { companionXmlGzipBase64: gzipSync(Buffer.from(cleanCompanionXml, 'utf8')).toString('base64') }
+      : { companionXml: cleanCompanionXml })
+  }
 }
 
 export function buildSanitizedOnlineBuildContext({
@@ -260,11 +370,22 @@ export function buildSanitizedOnlineBuildContext({
   fullDpsGroupIndices = null,
   minionConfig = null,
   mercenaryConfig = null,
-  compressThresholdBytes = DEFAULT_XML_GZIP_THRESHOLD_BYTES
+  compressThresholdBytes = DEFAULT_XML_GZIP_THRESHOLD_BYTES,
+  maxXmlBytes = MAX_ONLINE_XML_BYTES,
+  maxCombinedXmlBytes = MAX_ONLINE_COMBINED_XML_BYTES
 } = {}) {
-  const cleanXml = deidentifyBuildXml(xml)
+  const cleanXml = deidentifyBuildXml(xml, { maxBytes: maxXmlBytes })
   const xmlBytes = Buffer.byteLength(cleanXml, 'utf8')
   const useGzip = Number.isFinite(compressThresholdBytes) && compressThresholdBytes > 0 && xmlBytes > compressThresholdBytes
+
+  // Lift minionConfig.mercenary when top-level mercenaryConfig is absent so follow-up calls never lose mercenary context
+  const rawMercenary = mercenaryConfig || (minionConfig && typeof minionConfig === 'object' ? minionConfig.mercenary : null) || null
+  const cleanMercenary = sanitizeMercenaryConfigForOnline(rawMercenary, {
+    maxXmlBytes,
+    maxCombinedXmlBytes,
+    mainXmlBytes: xmlBytes,
+    compressThresholdBytes
+  })
 
   const context = {
     ...(useGzip
@@ -282,7 +403,7 @@ export function buildSanitizedOnlineBuildContext({
     skillOverrides: sanitizeSkillOverrides(skillOverrides),
     fullDpsGroupIndices: sanitizeFullDpsIndices(fullDpsGroupIndices),
     minionConfig: sanitizeMinionConfig(minionConfig),
-    mercenaryConfig: sanitizeMercenaryConfig(mercenaryConfig)
+    mercenaryConfig: cleanMercenary
   }
 
   return context

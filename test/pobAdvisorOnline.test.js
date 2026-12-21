@@ -6,14 +6,17 @@ import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { createPinia, setActivePinia } from 'pinia'
 import { compileTemplate, parse as parseSfc } from '@vue/compiler-sfc'
-import { ADVISOR_ERROR_CODES, ONLINE_CONSENT_VERSION } from '../shared/pobAdvisor.js'
+import { ADVISOR_ERROR_CODES, getMercenaryPresetById, ONLINE_CONSENT_VERSION, toLuaMercenaryConfig } from '../shared/pobAdvisor.js'
 import { encodePobCode } from '../electron/modules/pobAdvisor/xmlCodec.js'
 import {
   assertPayloadCleanForOnline,
   buildSanitizedOnlineBuildContext,
   deidentifyBuildXml,
   findSensitiveKeysInPayload,
+  MAX_ONLINE_COMBINED_XML_BYTES,
+  MAX_ONLINE_XML_BYTES,
   sanitizeConfigOverrides,
+  sanitizeMercenaryConfigForOnline,
   sanitizePatchesForOnline,
   sanitizeRawItemText
 } from '../electron/modules/pobAdvisor/sanitizer.js'
@@ -236,22 +239,34 @@ test('[L2/Privacy] sanitizer strips single/double-quoted identifying XML attrs, 
   })
   assert.deepEqual(cleanedOverrides, { enemyIsBoss: 'Pinnacle', multiplierRage: 30 })
 
+  const supportLuaMerc = toLuaMercenaryConfig({
+    ...getMercenaryPresetById('support_ele_wrath'),
+    enabled: true,
+    name: 'SecretMercFreeTextName',
+    level: 84
+  })
   const ctx = buildSanitizedOnlineBuildContext({
     xml: SAMPLE_DIRTY_XML,
     compressThresholdBytes: 128,
     configOverrides: { enemyIsBoss: 'Pinnacle', cookie: 'POESESSID=1' },
     mercenaryConfig: {
-      role: 'support',
-      pobDir: 'C:\\leak',
-      rawItems: { Weapon: 'Rarity: RARE\nMerc Blade\nUnique ID: deadbeef\n+10 to Strength' }
+      ...supportLuaMerc,
+      pobDir: 'C:\\leak'
     }
   })
   assert.equal(ctx.xmlEncoding, 'gzip+base64')
   assert.equal(ctx.xml, undefined)
   assert.equal(gunzipSync(Buffer.from(ctx.xmlGzipBase64, 'base64')).toString('utf8'), clean)
   assert.equal(ctx.configOverrides.cookie, undefined)
-  assert.equal(ctx.mercenaryConfig.pobDir, undefined)
-  assert.doesNotMatch(ctx.mercenaryConfig.rawItems.Weapon, /Unique ID:/i)
+  assert.equal(ctx.mercenaryConfig?.enabled, true)
+  assert.equal(ctx.mercenaryConfig?.role, 'support')
+  assert.equal(ctx.mercenaryConfig?.pobDir, undefined)
+  assert.equal(ctx.mercenaryConfig?.name, undefined, 'NEW-C1: free-text mercenary name must be stripped')
+  assert.equal(ctx.mercenaryConfig?.support?.enabled, true, 'NEW-C1: support object must be preserved')
+  assert.ok(ctx.mercenaryConfig?.support?.auraSkills?.includes('Wrath'))
+  assert.ok(ctx.mercenaryConfig?.support?.curseSkills?.includes('Elemental Weakness'))
+  assert.ok((ctx.mercenaryConfig?.support?.allyModLines || []).length > 0)
+  assert.equal(ctx.mercenaryConfig?.support?.configInputs?.buffFortification, true)
 
   // L2: sanitizePatchForOnline preserves `enabled` for gem patches and strips seller/whisper
   const patches = sanitizePatchesForOnline([
@@ -736,7 +751,8 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
     assert.equal(refBatchRes.slotResults.length, 1)
     assert.equal(refBatchRes.slotResults[0].id, 'good_item')
 
-    // 6. M5: Local PoB session switched to online mode refuses to send local version as online lock
+    // 6. M5/NEW-M1: Local PoB session switched to online mode refuses to send local version as online lock with real error code
+    assert.equal(ADVISOR_ERROR_CODES.ONLINE_VERSION_REQUIRED, 'POB_VERSION_REQUIRED')
     const localSessionSvc = new PobAdvisorService({
       userData: path.join(tmpDir, 'local-to-online'),
       serverId: 'cn',
@@ -759,7 +775,7 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
       () => localSessionSvc.simulateBundle({
         patches: [{ type: 'equipItem', slotName: 'Helmet', rawText: 'Rarity: RARE\nHelm\nHubris Circlet\n+80 Life' }]
       }),
-      err => err?.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_REQUIRED
+      err => err?.code === 'POB_VERSION_REQUIRED' && err?.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_REQUIRED
     )
 
     // 7. M6: Online scanTradeSlot (>20 candidates chunked into 20+5 batches) + scanWatchersEyeCombo
@@ -797,16 +813,17 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
       jobToken: 'tok-rec-bundle',
       jobType: 'evaluate_patches',
       taskKind: 'bundle',
-      context: { kind: 'bundle', includeCode: true, sourceLabel: 'Arc_Necro' }
+      context: { kind: 'bundle', includeCode: true, sourceLabel: 'Arc_Necro', itemTitles: ['升级电弧至 21/20', '更换头部装备'], patchCount: 2 }
     })
     const recFinished = []
     recSvc.on('task-finished', ev => recFinished.push(ev))
     await recSvc.probeBackgroundRecovery()
     if (recSvc.recoveryPromise) await recSvc.recoveryPromise
-    assert.ok(
-      recFinished.some(ev => ev.recovered === true && ev.success === true && ev.bundleResult?.after?.combinedDps > 0),
-      'recovered bundle job must deliver bundleResult instead of discarding it'
-    )
+    const recBundleEvent = recFinished.find(ev => ev.recovered === true && ev.success === true && ev.bundleResult?.after?.combinedDps > 0)
+    assert.ok(recBundleEvent, 'recovered bundle job must deliver bundleResult instead of discarding it')
+    assert.equal(recBundleEvent.bundleResult.recovered, true)
+    assert.deepEqual(recBundleEvent.bundleResult.itemTitles, ['升级电弧至 21/20', '更换头部装备'])
+    assert.equal(recBundleEvent.bundleResult.patchCount, 2)
 
     // Non-recoverable intermediate evaluate_candidates job releases queue & sets needsRetry=true
     createdJobs.push({ jobId: 'job-rec-trade', body: { jobType: 'evaluate_candidates' } })
@@ -1049,7 +1066,455 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
 
     const exportViewSrc = await fs.readFile(path.resolve('src/domains/pobExport/PobExportView.vue'), 'utf8')
     assert.match(exportViewSrc, /ensureOnlineConsentIfNeeded\(\{\s*force:\s*true\s*\}\)/, 'H1: top mode switch must pass force: true')
+
+    const bundleBarSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/BundlePreviewBar.vue'), 'utf8')
+    assert.match(bundleBarSrc, /store\.selectedItems\.length \|\| store\.bundleResult/, 'NEW-M2: BundlePreviewBar must remain visible for recovered bundleResult even when selectedItems is empty')
   } finally {
     electronApi.pobAdvisor = origPobAdvisorApi
+  }
+})
+
+test('[NEW-C1/NEW-H1/NEW-H2/NEW-M1/NEW-M2] online mercenary support & >12KB carry full pipeline preserves context, de-identifies nested XML without truncation, rejects oversize/DTD, preserves diagnostics & drafts, and verifies actual request bodies', async () => {
+  const { electronApi } = await import('../src/api/electron.js')
+  const { usePobAdvisorStore } = await import('../src/domains/pobAdvisor/advisorStore.js')
+
+  // Build realistic >16KB (plain) and >42KB (gzip+base64) dirty carry companion XMLs with PII
+  const makeDirtyCarryXml = repeatCount => {
+    const extraItems = Array.from({ length: repeatCount }, (_, i) => `
+    <Item id="${i + 10}">Rarity: RARE
+Merc Extra Item ${i}
+Hubris Circlet
+Unique ID: merc-leak-uid-${i}
+Item Level: 84
++85 to maximum Life
++42% to Fire Resistance
++42% to Cold Resistance
++42% to Lightning Resistance
+    </Item>`).join('')
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<!-- C:\\Users\\MercOwner\\Documents\\Path of Building\\Builds\\merc-carry.xml -->
+<PathOfBuilding accountName="MercSecretAcc#777" characterName='MercSecretHero' forumId="555111" pobDir='E:\\MercPoB'>
+  <Build level="84" targetVersion="3_0" className="Scion" ascendClassName="None" mainSocketGroup="1" accountName='NestedMercAcc'/>
+  <Import lastAccountHash="mercHashA" lastCharacterHash="mercHashB" lastRealm="PC"/>
+  <Notes>Merc secret POESESSID=merctoken999 private note</Notes>
+  <Tree activeSpec="1"><Spec treeVersion="3_30" classId="0" ascendClassId="0" nodes="58833" localBuildPath='D:\\merc.xml'/></Tree>
+  <Items activeItemSet="1">
+    <Item id="1">Rarity: RARE
+Merc Wand
+Prophecy Wand
+Unique ID: merc-wand-uid-0001
+Item Level: 84
+Adds 60 to 120 Lightning Damage
+    </Item>${extraItems}
+    <ItemSet id="1" title="Mercenary" sourceLabel="SecretSet"><Slot name="Weapon 1" itemId="1"/></ItemSet>
+  </Items>
+  <Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" includeInFullDPS="true" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Kinetic Blast"/></Skill></SkillSet></Skills>
+  <Party ShowAdvanceTools="false" accountName="PartyLeak"/>
+</PathOfBuilding>`
+  }
+
+  const carryXml16KB = makeDirtyCarryXml(65) // > 12,000 chars, < 32 KiB -> plain companionXml without truncation
+  assert.ok(Buffer.byteLength(carryXml16KB, 'utf8') > 14000 && Buffer.byteLength(carryXml16KB, 'utf8') < 30000)
+  const carryXml45KB = makeDirtyCarryXml(210) // > 32 KiB -> companionXmlGzipBase64 without truncation
+  assert.ok(Buffer.byteLength(carryXml45KB, 'utf8') > 40000)
+
+  // 1. NEW-C1: plain >12KB carry companionXml is de-identified completely and NEVER truncated
+  const carryLua16 = toLuaMercenaryConfig({
+    enabled: true,
+    role: 'carry',
+    name: 'MyPrivateCarryMerc',
+    archetypeId: 'kineticist',
+    level: 84,
+    primarySkill: 'Kinetic Blast',
+    gearIds: ['kingmaker'],
+    customXml: carryXml16KB
+  })
+  const carryCtx16 = buildSanitizedOnlineBuildContext({
+    xml: SAMPLE_DIRTY_XML,
+    mercenaryConfig: carryLua16
+  })
+  assert.equal(carryCtx16.mercenaryConfig.role, 'carry')
+  assert.equal(carryCtx16.mercenaryConfig.name, undefined)
+  assert.equal(carryCtx16.mercenaryConfig.customXml, undefined)
+  assert.equal(carryCtx16.mercenaryConfig.companionXmlGzipBase64, undefined)
+  assert.ok(carryCtx16.mercenaryConfig.companionXml.length > 13000, 'NEW-C1: >12KB companionXml must NEVER be truncated')
+  assert.match(carryCtx16.mercenaryConfig.companionXml, /<\/PathOfBuilding>$/)
+  assert.doesNotMatch(
+    carryCtx16.mercenaryConfig.companionXml,
+    /MercSecretAcc|MercSecretHero|NestedMercAcc|mercHashA|merctoken999|MercOwner|merc-leak-uid|merc-wand-uid|PartyLeak|<Notes|<Import|Unique ID:|<!--/i
+  )
+
+  // 2. NEW-C1: >32KB carry companionXml compresses cleanly via companionXmlGzipBase64 and decompresses losslessly
+  const carryLua45 = toLuaMercenaryConfig({
+    enabled: true,
+    role: 'carry',
+    name: 'HugeCarryMerc',
+    archetypeId: 'kineticist',
+    level: 84,
+    customXml: carryXml45KB
+  })
+  const carryCtx45 = buildSanitizedOnlineBuildContext({
+    xml: SAMPLE_DIRTY_XML,
+    mercenaryConfig: carryLua45
+  })
+  assert.equal(carryCtx45.mercenaryConfig.companionXml, undefined)
+  assert.ok(typeof carryCtx45.mercenaryConfig.companionXmlGzipBase64 === 'string' && carryCtx45.mercenaryConfig.companionXmlGzipBase64.length > 200)
+  const inflatedCompanion = gunzipSync(Buffer.from(carryCtx45.mercenaryConfig.companionXmlGzipBase64, 'base64')).toString('utf8')
+  assert.equal(inflatedCompanion, deidentifyBuildXml(carryXml45KB))
+  assert.ok(inflatedCompanion.length > 36000)
+  assert.doesNotMatch(inflatedCompanion, /MercSecretAcc|merctoken999|Unique ID:|<Notes|<Import|<!--/i)
+
+  // 3. NEW-C1: Explicit fail-closed rejection on DTD/ENTITY, single companionXml > maxXmlBytes, and combined XML > maxCombinedXmlBytes
+  assert.throws(
+    () => sanitizeMercenaryConfigForOnline({
+      enabled: true,
+      role: 'carry',
+      companionXml: '<!DOCTYPE evil><PathOfBuilding><Build/></PathOfBuilding>'
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
+  assert.throws(
+    () => sanitizeMercenaryConfigForOnline({
+      enabled: true,
+      role: 'carry',
+      companionXml: '<!ENTITY xxe "bad"><PathOfBuilding><Build/></PathOfBuilding>'
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+  )
+  const oversizeCompanionXml = `<PathOfBuilding><Build/><Items>${'A'.repeat(MAX_ONLINE_XML_BYTES + 2048)}</Items></PathOfBuilding>`
+  assert.throws(
+    () => buildSanitizedOnlineBuildContext({
+      xml: SAMPLE_DIRTY_XML,
+      mercenaryConfig: { enabled: true, role: 'carry', companionXml: oversizeCompanionXml }
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.ONLINE_PAYLOAD_TOO_LARGE
+  )
+  const halfPlusXml = `<PathOfBuilding><Build/><Items>${'B'.repeat(400 * 1024)}</Items></PathOfBuilding>`
+  assert.throws(
+    () => buildSanitizedOnlineBuildContext({
+      xml: halfPlusXml,
+      mercenaryConfig: { enabled: true, role: 'carry', companionXml: halfPlusXml },
+      maxXmlBytes: MAX_ONLINE_XML_BYTES,
+      maxCombinedXmlBytes: 700 * 1024
+    }),
+    err => err?.code === ADVISOR_ERROR_CODES.ONLINE_PAYLOAD_TOO_LARGE
+  )
+  assert.equal(MAX_ONLINE_COMBINED_XML_BYTES, 1024 * 1024)
+  assert.equal(sanitizeMercenaryConfigForOnline({ enabled: false, role: 'carry' }), null)
+
+  // 4. NEW-H1: Lifting minionConfig.mercenary automatically populates buildContext.mercenaryConfig without duplicating raw mercenary inside minionConfig
+  const lifted = buildSanitizedOnlineBuildContext({
+    xml: SAMPLE_DIRTY_XML,
+    minionConfig: {
+      spectres: ['Raised Spectre'],
+      animateGuardian: { enabled: false, rawItems: {} },
+      mercenary: carryLua16
+    }
+  })
+  assert.equal(lifted.minionConfig?.mercenary, undefined)
+  assert.equal(lifted.mercenaryConfig?.enabled, true)
+  assert.equal(lifted.mercenaryConfig?.role, 'carry')
+  assert.ok(lifted.mercenaryConfig?.companionXml?.length > 13000)
+
+  // 5. NEW-H1 + NEW-H2: Full real PobAdvisorService online flow + follow-ups (selfCraft, referenceDiff, trade, screenSlotUniques, watchersEye, simulateBundle)
+  //    Inspect ACTUAL serialized HTTP request bodies sent by OnlinePobClient to prove zero PII & intact mercenaryConfig everywhere!
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-pob-online-merc-'))
+  try {
+    const capturedHttpRequests = []
+    let jobSeq = 0
+    const mockFetch = async (url, init = {}) => {
+      const u = new URL(url)
+      const method = String(init.method || 'GET').toUpperCase()
+      const rawBody = typeof init.body === 'string' ? init.body : ''
+      const parsedBody = rawBody ? JSON.parse(rawBody) : null
+      capturedHttpRequests.push({ method, pathname: u.pathname, rawBody, parsedBody })
+
+      if (method === 'GET' && u.pathname === '/api/pob/status') {
+        return new Response(JSON.stringify({
+          apiVersion: 1,
+          state: 'healthy',
+          acceptingJobs: true,
+          pobVersion: '2.69.0',
+          queue: { totalWaiting: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true }
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (method === 'POST' && u.pathname === '/api/pob/jobs') {
+        const jobId = `merc-job-${++jobSeq}`
+        const jobType = parsedBody.jobType
+        const res = {
+          jobId,
+          jobToken: `tok-${jobId}`,
+          jobType,
+          status: 'completed',
+          stage: 'done',
+          percent: 100,
+          completedStages: jobType === 'full_analysis' ? ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'] : [],
+          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0' },
+          queue: { totalWaiting: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true }
+        }
+        // Attach jobType on a side map for GET /result
+        mockFetch.jobs.set(jobId, jobType)
+        return new Response(JSON.stringify(res), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      const mStatus = u.pathname.match(/^\/api\/pob\/jobs\/([^/]+)$/)
+      if (method === 'GET' && mStatus) {
+        const jobId = mStatus[1]
+        const jobType = mockFetch.jobs.get(jobId) || 'full_analysis'
+        return new Response(JSON.stringify({
+          jobId,
+          jobType,
+          status: 'completed',
+          stage: 'done',
+          percent: 100,
+          completedStages: jobType === 'full_analysis' ? ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'] : [],
+          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0' },
+          queue: { totalWaiting: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true }
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      const mRes = u.pathname.match(/^\/api\/pob\/jobs\/([^/]+)\/result$/)
+      if (method === 'GET' && mRes) {
+        const jobId = mRes[1]
+        const jobType = mockFetch.jobs.get(jobId) || 'full_analysis'
+        const isPartial = u.searchParams.get('partial') === '1'
+        const luminarySnapshot = makeSampleSnapshot({
+          summary: {
+            level: 96,
+            className: 'Templar',
+            ascendClassName: 'Luminary',
+            mainSocketGroup: 1,
+            mainActiveSkill: 1,
+            mainSkillName: 'Smite'
+          },
+          metrics: makeMetrics({
+            combinedDps: 8_000_000,
+            fullDps: 8_000_000,
+            playerOwnDps: 50_000,
+            mercenaryDps: 7_950_000,
+            mercenaryHitChance: 99,
+            hitChance: 65,
+            primaryDpsLabel: 'MercenaryDPS'
+          })
+        })
+        if (jobType === 'full_analysis') {
+          const stages = {
+            load: { snapshot: luminarySnapshot, smartConfig: { configOverrides: { enemyIsBoss: 'Pinnacle' }, activateUtilityFlasks: true, assumptions: [] }, effectiveSkillOverrides: [] },
+            gems: { upgrades: [] },
+            anoints: { currentAnoint: '', items: [] },
+            passives: { swaps: [], masterySwaps: [], nextNodes: [], multiNextNodes: [], refundPointsAvailable: 2 },
+            slot_weights: { slots: [{ slotName: 'Helmet', slotKind: 'equipment', potentialScore: 5, statWeights: [{ stat: 'Life', dpsPctPerUnit: 0, ehpPctPerUnit: 0.05 }] }], jewels: [] },
+            watchers_eye: { activeAuras: ['Wrath'], targetSlotName: 'Jewel 1', targetMode: 'occupied', targetNodeId: 100, combos: [] }
+          }
+          return new Response(JSON.stringify({
+            jobId,
+            jobType,
+            status: isPartial ? 'running' : 'completed',
+            partial: isPartial,
+            completedStages: ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'],
+            version: { pobVersion: '2.69.0' },
+            result: { stages }
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (jobType === 'load_build') {
+          const refSnapshot = makeSampleSnapshot({
+            slots: [
+              {
+                slotName: 'Helmet',
+                isEmpty: false,
+                isUnique: false,
+                name: 'Reference God Crown',
+                baseName: 'Hubris Circlet',
+                rawText: 'Rarity: RARE\nReference God Crown\nHubris Circlet\nItem Level: 86\n+120 to maximum Life\n+45% to Fire Resistance\n+45% to Cold Resistance'
+              }
+            ]
+          })
+          return new Response(JSON.stringify({ jobId, jobType, status: 'completed', version: { pobVersion: '2.69.0' }, result: refSnapshot }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (jobType === 'screen_slot_uniques') {
+          return new Response(JSON.stringify({ jobId, jobType, status: 'completed', version: { pobVersion: '2.69.0' }, result: { candidates: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (jobType === 'evaluate_candidates') {
+          return new Response(JSON.stringify({ jobId, jobType, status: 'completed', version: { pobVersion: '2.69.0' }, result: { before: makeMetrics(), results: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (jobType === 'evaluate_reference_diff') {
+          return new Response(JSON.stringify({ jobId, jobType, status: 'completed', version: { pobVersion: '2.69.0' }, result: { before: makeMetrics(), slotResults: [], jewelResults: [], gemResults: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (jobType === 'evaluate_patches') {
+          return new Response(JSON.stringify({
+            jobId,
+            jobType,
+            status: 'completed',
+            version: { pobVersion: '2.69.0' },
+            result: { before: makeMetrics(), after: makeMetrics({ combinedDps: 9_000_000 }), delta: { dpsPct: 12.5, ehpPct: 1 }, patchedXml: SAMPLE_DIRTY_XML }
+          }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ jobId, jobType, status: 'completed', version: { pobVersion: '2.69.0' }, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    mockFetch.jobs = new Map()
+
+    const realOnlineClient = new OnlinePobClient({
+      baseUrl: 'http://127.0.0.1:49999',
+      auth: {
+        async getSession() { return { accessToken: 'anon_test_tok' } },
+        async invalidateToken() {}
+      },
+      fetchImpl: mockFetch,
+      appVersion: '2.6.4'
+    })
+    const noPobRuntime = {
+      async inspectEnvironment() { return { pobInstalled: false, pobDir: '', pobVersion: '', pythonReady: false, ready: false } },
+      dispose() {}
+    }
+    const mockTradeClient = {
+      origin: 'https://poe.game.qq.com',
+      async search() { return { id: 'q1', result: ['list-1'], total: 1 } },
+      async fetch() {
+        return {
+          result: [{
+            id: 'list-1',
+            listing: { price: { amount: 2, currency: 'divine' }, account: { name: 'SecretSeller' }, whisper: '@SecretSeller hi' },
+            item: {
+              verified: true,
+              frameType: 2,
+              name: 'Merc Helm',
+              typeLine: 'Hubris Circlet',
+              baseType: 'Hubris Circlet',
+              ilvl: 84,
+              explicitMods: ['+90 to maximum Life', '+40% to Fire Resistance']
+            }
+          }]
+        }
+      }
+    }
+
+    const svc = new PobAdvisorService({
+      userData: tmpDir,
+      serverId: 'cn',
+      runtime: noPobRuntime,
+      onlineClient: realOnlineClient,
+      tradeClient: mockTradeClient
+    })
+    await svc.acceptOnlineConsent()
+    svc.onlineProvider.pollIntervalMs = 5
+    svc.onlineProvider.heartbeatIntervalMs = 5000
+
+    const stageEvents = []
+    svc.on('stage-result', ev => stageEvents.push(ev))
+
+    const pobCode = encodePobCode(SAMPLE_DIRTY_XML)
+    const refCode = encodePobCode(SAMPLE_DIRTY_XML)
+    const report = await svc.analyze({
+      source: 'code',
+      code: pobCode,
+      referenceSource: { type: 'code', code: refCode },
+      league: 'S30',
+      mercenaryConfig: {
+        enabled: true,
+        role: 'carry',
+        name: 'PrivateMercLabel',
+        archetypeId: 'kineticist',
+        level: 84,
+        primarySkill: 'Kinetic Blast',
+        gearIds: ['kingmaker'],
+        customXml: carryXml45KB
+      }
+    })
+
+    // NEW-H2: Online diagnostics received { mercenaryConfig } -> Luminary carry build must NOT emit false low-player-hit-chance warning
+    assert.equal(report.mercenaryConfig?.enabled, true)
+    assert.equal(report.mercenaryConfig?.role, 'carry')
+    assert.ok(
+      !report.diagnostics.findings.some(f => f.id === 'low-hit-chance'),
+      'NEW-H2: online load diagnostics must receive mercenaryConfig so Luminary carry does not trigger player hit-chance false positive'
+    )
+
+    // Verify partial preview helper carries mercenaryConfig & detectedMercenarySource
+    const acc = svc.createOnlineStageAccumulator({
+      mercenaryConfig: report.mercenaryConfig,
+      detectedMercenarySource: { kind: 'customXml', label: 'Imported' }
+    })
+    await svc.ingestOnlineStages(acc, { load: { snapshot: report.snapshot } }, {
+      mercenaryConfig: report.mercenaryConfig,
+      preferences: report.preferences,
+      league: 'S30'
+    })
+    const preview = svc.buildPartialSessionPreview(acc, {
+      mercenaryConfig: report.mercenaryConfig,
+      hasCustomMercenaryConfig: true,
+      detectedMercenarySource: { kind: 'customXml', label: 'Imported' },
+      preferences: report.preferences,
+      league: 'S30'
+    }, { lockedPobVersion: '2.69.0' })
+    assert.equal(preview.mercenaryConfig?.enabled, true)
+    assert.equal(preview.mercenaryConfig?.role, 'carry')
+    assert.equal(preview.detectedMercenarySource?.kind, 'customXml')
+
+    // Execute follow-up online operations: trade scan, Watcher's Eye scan, and bundle simulation
+    await svc.scanTradeSlot({ slotName: 'Helmet', league: 'S30' })
+    await svc.scanWatchersEyeCombo({ comboId: 'we-1', statIds: ['explicit.stat_1'], label: 'Wrath', league: 'S30' })
+    await svc.simulateBundle({
+      patches: [{ type: 'equipItem', slotName: 'Helmet', rawText: 'Rarity: RARE\nHelm\nHubris Circlet\n+90 to maximum Life' }],
+      itemTitles: ['更换头盔']
+    })
+
+    // Inspect EVERY POST /api/pob/jobs serialized HTTP body (excluding reference load_build which loads referenceXml itself)
+    const jobPosts = capturedHttpRequests.filter(r => r.method === 'POST' && r.pathname === '/api/pob/jobs')
+    const jobTypesSeen = new Set(jobPosts.map(r => r.parsedBody.jobType))
+    for (const expectedType of ['full_analysis', 'evaluate_reference_diff', 'screen_slot_uniques', 'evaluate_candidates', 'evaluate_patches']) {
+      assert.ok(jobTypesSeen.has(expectedType), `expected online jobType ${expectedType} to be executed`)
+    }
+    for (const post of jobPosts) {
+      // Strictly verify ZERO PII leaked in the actual serialized HTTP request text!
+      assert.doesNotMatch(
+        post.rawBody,
+        /PrivateMercLabel|MercSecretAcc|MercSecretHero|merctoken999|MercOwner|SecretAcc|SingleQuoteHero|SecretUser|POESESSID|SecretSeller|Unique ID:|<Notes|<Import|<!--/i,
+        `PII leaked in outgoing ${post.parsedBody.jobType} HTTP body`
+      )
+      if (post.parsedBody.jobType === 'load_build') continue // reference XML load itself
+      const sentMerc = post.parsedBody.buildContext?.mercenaryConfig
+      assert.equal(sentMerc?.enabled, true, `NEW-H1: ${post.parsedBody.jobType} must carry mercenaryConfig.enabled=true`)
+      assert.equal(sentMerc?.role, 'carry', `NEW-H1: ${post.parsedBody.jobType} must carry mercenaryConfig.role=carry`)
+      assert.equal(sentMerc?.name, undefined, `NEW-C1: ${post.parsedBody.jobType} must strip mercenary name`)
+      assert.ok(
+        typeof sentMerc?.companionXmlGzipBase64 === 'string' && sentMerc.companionXmlGzipBase64.length > 200,
+        `NEW-C1/H1: ${post.parsedBody.jobType} must carry full compressed >32KB companionXmlGzipBase64`
+      )
+    }
+
+    // NEW-H2: Pinia advisorStore.applyStageResult must NOT overwrite user's dirty mercenaryDraft!
+    const origPobAdvisorApi = electronApi.pobAdvisor
+    try {
+      setActivePinia(createPinia())
+      const store = usePobAdvisorStore()
+      store.report = {
+        sessionId: 'sess-merc-1',
+        sourceLabel: 'LuminaryHero',
+        mercenaryConfig: { enabled: true, role: 'support', archetypeId: 'kineticist', level: 83, auras: ['wrath'], curses: [], gearIds: [] }
+      }
+      store.syncMinionDraftFromReport(store.report)
+      assert.equal(store.isMercenaryDraftDirty, false)
+      // User edits draft to add a gear item (draft becomes dirty)
+      store.mercenaryDraft.gearIds = ['kingmaker']
+      assert.equal(store.isMercenaryDraftDirty, true)
+      store.analyzing = true
+      store.taskState.taskId = 'task-merc-stage'
+      store.applyStageResult({
+        taskId: 'task-merc-stage',
+        completedStages: ['load'],
+        partialReport: {
+          sessionId: 'partial-merc',
+          sourceLabel: 'LuminaryHero',
+          partial: true,
+          mercenaryConfig: { enabled: false, role: 'support', archetypeId: 'kineticist', level: 83, auras: [], curses: [], gearIds: [] },
+          snapshot: makeSampleSnapshot()
+        }
+      })
+      assert.deepEqual(store.mercenaryDraft.gearIds, ['kingmaker'], 'NEW-H2: dirty mercenaryDraft must NOT be clobbered by streaming stage preview')
+    } finally {
+      electronApi.pobAdvisor = origPobAdvisorApi
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
