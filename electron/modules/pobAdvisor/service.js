@@ -45,6 +45,7 @@ import {
 import { LocalPobProvider, OnlinePobProvider } from './providers.js'
 import { runReferenceDiff } from './referenceDiff.js'
 import { HeadlessPobRuntime, PobAdvisorError } from './runtime.js'
+import { sanitizeConfigOverrides } from './sanitizer.js'
 import { runSelfCraftProbe } from './selfCraftAdvisor.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
 import { inferSmartConfig } from './smartConfig.js'
@@ -242,15 +243,17 @@ export class PobAdvisorService extends EventEmitter {
   }
 
   emitProgress(payload) {
-    const event = { timestamp: Date.now(), ...payload }
-    if (this.activeTask) {
+    const taskId = payload?.taskId || this.activeTask?.id || ''
+    const event = { timestamp: Date.now(), ...(taskId ? { taskId } : {}), ...payload }
+    if (this.activeTask && (!taskId || this.activeTask.id === taskId)) {
       this.activeTask.lastProgress = event
     }
     this.emit('progress', event)
   }
 
   emitStageResult(payload) {
-    this.emit('stage-result', { timestamp: Date.now(), ...payload })
+    const taskId = payload?.taskId || this.activeTask?.id || ''
+    this.emit('stage-result', { timestamp: Date.now(), ...(taskId ? { taskId } : {}), ...payload })
   }
 
   emitTaskFinished(payload) {
@@ -385,7 +388,7 @@ export class PobAdvisorService extends EventEmitter {
     return task
   }
 
-  finishActiveTask(task, { success = false, cancelled = false, error = null, resultSummary = null, report = null } = {}) {
+  finishActiveTask(task, { success = false, cancelled = false, error = null, resultSummary = null, report = null, bundleResult = null, needsRetry = false } = {}) {
     if (this.activeTask && this.activeTask.id === task?.id) {
       this.activeTask = null
     }
@@ -403,9 +406,11 @@ export class PobAdvisorService extends EventEmitter {
       recovered: Boolean(task?.recovered),
       success: Boolean(success),
       cancelled: Boolean(cancelled),
+      needsRetry: Boolean(needsRetry),
       error: error ? { code: error.code || '', message: error.message || String(error) } : null,
       resultSummary,
-      ...(report ? { report } : {})
+      ...(report ? { report } : {}),
+      ...(bundleResult ? { bundleResult } : {})
     })
   }
 
@@ -462,6 +467,13 @@ export class PobAdvisorService extends EventEmitter {
     return await this.onlineProvider.inspectStatus()
   }
 
+  async probeBackgroundRecovery() {
+    if (this.onlineProvider && !this.activeTask && !this.recoveryPromise) {
+      await this.recoverPersistedOnlineJobIfNeeded()
+    }
+    return this.getPublicActiveTask()
+  }
+
   async recoverPersistedOnlineJobIfNeeded() {
     if (!this.onlineProvider || this.activeTask || this.recoveryPromise) return
     const saved = await this.onlineProvider.readPersistedActiveJob()
@@ -474,24 +486,53 @@ export class PobAdvisorService extends EventEmitter {
         } catch (err) {
           const st = Number(err?.details?.status || 0)
           if (st === 404 || st === 403 || st === 410) {
-            await this.onlineProvider.clearPersistedActiveJob()
+            await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
           }
           return
         }
         if (!probe || ['cancelled', 'expired', 'failed'].includes(probe.status)) {
-          await this.onlineProvider.clearPersistedActiveJob()
+          await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
           return
         }
         const taskKind = saved.taskKind || (saved.jobType === 'full_analysis' ? 'analyze' : 'online')
         const ctx = saved.context || null
+
+        // Multi-step client-orchestrated jobs (trade/watchersEye/reference) cannot re-enter mid-loop after restart;
+        // release server queue slot cleanly instead of triggering deliver-and-delete and discarding the result.
+        const isRecoverableFull = saved.jobType === 'full_analysis' && Boolean(ctx?.effectiveXml)
+        const isRecoverableBundle = saved.jobType === 'evaluate_patches' && ctx?.kind === 'bundle'
+        if (!isRecoverableFull && !isRecoverableBundle) {
+          if (['queued', 'running'].includes(probe.status)) {
+            try {
+              await this.onlineProvider.client.cancelJob(saved.jobId, saved.jobToken, { timeoutMs: 2500 })
+            } catch { /* best-effort release */ }
+          }
+          await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
+          this.emitTaskFinished({
+            taskId: `recovered_${saved.jobId}`,
+            kind: taskKind,
+            mode: 'online',
+            label: ctx?.sourceLabel || '上次在线试算',
+            recovered: true,
+            success: false,
+            cancelled: false,
+            needsRetry: true,
+            error: {
+              code: 'INTERRUPTED_BY_RESTART',
+              message: '上次在线市集/参考试算因客户端异常重启已中断并释放队列，请重新发起'
+            }
+          })
+          return
+        }
+
         const task = this.beginActiveTask({
           kind: taskKind,
           mode: 'online',
-          label: ctx?.sourceLabel || '恢复中的在线任务',
+          label: ctx?.sourceLabel || (isRecoverableBundle ? '恢复中的组合试算' : '恢复中的在线任务'),
           recovered: true
         })
         try {
-          if (saved.jobType === 'full_analysis' && ctx?.effectiveXml) {
+          if (isRecoverableFull) {
             const report = await this.finishOnlineFullAnalysisFromAttach({
               attachPromise: this.onlineProvider.attachAndWaitForJob({
                 jobId: saved.jobId,
@@ -501,8 +542,11 @@ export class PobAdvisorService extends EventEmitter {
                 initialJob: probe,
                 recovered: true,
                 persistContext: ctx,
-                onProgress: info => this.emitProgress(info),
-                onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx),
+                onProgress: info => this.emitProgress({ ...info, taskId: task.id }),
+                onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx, null, {
+                  taskId: task.id,
+                  signal: task.controller.signal
+                }),
                 signal: task.controller.signal
               }),
               ctx,
@@ -514,17 +558,39 @@ export class PobAdvisorService extends EventEmitter {
               report
             })
           } else {
-            await this.onlineProvider.attachAndWaitForJob({
+            await this.restorePersistedSessionIfNeeded()
+            const finalPayload = await this.onlineProvider.attachAndWaitForJob({
               jobId: saved.jobId,
               jobToken: saved.jobToken,
               jobType: saved.jobType,
-              taskKind,
+              taskKind: 'bundle',
               initialJob: probe,
               recovered: true,
-              onProgress: info => this.emitProgress(info),
+              persistContext: ctx,
+              onProgress: info => this.emitProgress({ ...info, taskId: task.id }),
               signal: task.controller.signal
             })
-            this.finishActiveTask(task, { success: true, resultSummary: '已恢复的在线计算任务已完成' })
+            const ev = finalPayload?.result || {}
+            const constraints = evaluateConstraints({
+              before: ev.before,
+              after: ev.after,
+              delta: ev.delta,
+              isReferenceReplacement: true,
+              options: { resistanceProfile: this.session?.diagnostics?.resistanceProfile },
+              preferences: this.session?.preferences || createDefaultAdvisorPreferences()
+            })
+            const bundleResult = {
+              before: ev.before,
+              after: ev.after,
+              delta: ev.delta,
+              constraints,
+              code: ctx?.includeCode && ev.patchedXml ? encodePobCode(ev.patchedXml) : ''
+            }
+            this.finishActiveTask(task, {
+              success: true,
+              resultSummary: '已恢复的在线组合试算已完成',
+              bundleResult
+            })
           }
         } catch (err) {
           const cancelled = err?.code === ADVISOR_ERROR_CODES.CANCELLED
@@ -669,6 +735,65 @@ export class PobAdvisorService extends EventEmitter {
       )
     )
     return found ? { mainSocketGroup: found.index, mainActiveSkill: found.mainActiveSkill || null } : null
+  }
+
+  parseSkillGroupsFromXml(xml) {
+    if (typeof xml !== 'string' || !xml.includes('<Skill')) return null
+    const skillsBlockMatch = xml.match(/<Skills\b[^>]*>([\s\S]*?)<\/Skills>/i)
+    const skillsXml = skillsBlockMatch ? skillsBlockMatch[1] : xml
+    const activeSetMatch = xml.match(/<Skills\b[^>]*\bactiveSkillSet="(\d+)"/i)
+    let targetBlock = skillsXml
+    if (skillsXml.includes('<SkillSet')) {
+      const sets = [...skillsXml.matchAll(/<SkillSet\b([^>]*)>([\s\S]*?)<\/SkillSet>/gi)]
+      if (sets.length > 0) {
+        const wantedId = activeSetMatch ? activeSetMatch[1] : '1'
+        const matchedSet = sets.find(m => new RegExp(`\\bid="${wantedId}"`).test(m[1])) || sets[0]
+        targetBlock = matchedSet[2]
+      }
+    }
+    const readAttr = (attrs, name) => {
+      const m = attrs.match(new RegExp(`\\b${name}=(?:"([^"]*)"|'([^']*)')`, 'i'))
+      return m ? (m[1] ?? m[2] ?? '') : ''
+    }
+    const groups = []
+    let groupIndex = 0
+    for (const skillMatch of targetBlock.matchAll(/<Skill\b([^>]*)(?:\/>|>([\s\S]*?)<\/Skill>)/gi)) {
+      groupIndex += 1
+      const attrs = skillMatch[1] || ''
+      const inner = skillMatch[2] || ''
+      const enabled = readAttr(attrs, 'enabled').toLowerCase() !== 'false'
+      const slot = readAttr(attrs, 'slot')
+      const label = readAttr(attrs, 'label')
+      const mainActiveSkill = Math.floor(Number(readAttr(attrs, 'mainActiveSkill'))) || 1
+      const gems = []
+      const activeSkills = []
+      let gemIndex = 0
+      for (const gemMatch of inner.matchAll(/<Gem\b([^>]*)\/?>/gi)) {
+        gemIndex += 1
+        const gAttrs = gemMatch[1] || ''
+        const name = readAttr(gAttrs, 'nameSpec') || readAttr(gAttrs, 'skillId')
+        const gemEnabled = readAttr(gAttrs, 'enabled').toLowerCase() !== 'false'
+        const skillId = readAttr(gAttrs, 'skillId')
+        const isSupport = /Support$/i.test(name) || /^Support/i.test(skillId)
+        gems.push({ gemIndex, name, enabled: gemEnabled, isSupport })
+        if (!isSupport && name) {
+          activeSkills.push({ index: activeSkills.length + 1, name })
+        }
+      }
+      const primaryActive = activeSkills[mainActiveSkill - 1]?.name || activeSkills[0]?.name || ''
+      groups.push({
+        index: groupIndex,
+        enabled,
+        slot,
+        label,
+        mainActiveSkill,
+        activeSkillName: primaryActive,
+        displayName: primaryActive || label,
+        activeSkills,
+        gems
+      })
+    }
+    return groups.length ? { skills: groups } : null
   }
 
   resolveMainSocketGroupByName(skillName, snapshot = null) {
@@ -1569,14 +1694,17 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async handleOnlinePartialStage(stageEvent, ctx, acc = null) {
+  async handleOnlinePartialStage(stageEvent, ctx, acc = null, { taskId = '', signal = null } = {}) {
+    if (signal?.aborted || (taskId && this.activeTask?.id !== taskId)) return
     const targetAcc = acc || (ctx._stageAcc || (ctx._stageAcc = this.createOnlineStageAccumulator(ctx)))
     const changed = await this.ingestOnlineStages(targetAcc, stageEvent?.stages, ctx)
     if (!changed) return
+    if (signal?.aborted || (taskId && this.activeTask?.id !== taskId)) return
     const lockedPobVersion = stageEvent?.version?.pobVersion || ''
     const partialReport = this.buildPartialSessionPreview(targetAcc, ctx, { lockedPobVersion })
     if (partialReport) {
       this.emitStageResult({
+        taskId: taskId || this.activeTask?.id || '',
         mode: 'online',
         jobId: stageEvent?.jobId || '',
         completedStages: [...targetAcc.processedStages],
@@ -1729,15 +1857,20 @@ export class PobAdvisorService extends EventEmitter {
     const luaMinionConfig = hasCustomMinionConfig ? this.toLuaMinionConfig(normalizedMinionConfig) : null
     const explicitFullDpsIndices = this.sanitizeFullDpsGroupIndices(fullDpsGroupIndices)
 
-    // Reuse active session snapshot for saved character gem/skill name lookups when re-analyzing same character
+    // Reuse active session snapshot or lightweight XML skill index for saved character gem/skill name lookups
     const sameCharSnapshot = profileKey && profileKey === this.resolveProfileKey(this.session)
       ? this.session?.snapshot
       : null
+    const ruleLookupSnapshot = sameCharSnapshot || (
+      (manualMainSkillName || Array.isArray(savedFullDpsSkillNames) || (Array.isArray(savedSkillRules) && savedSkillRules.length > 0))
+        ? this.parseSkillGroupsFromXml(effectiveXml)
+        : null
+    )
 
     let resolvedMainGroup = mainSocketGroup || null
     let resolvedMainActiveSkill = mainSocketGroup ? (mainActiveSkill || null) : null
-    if (!resolvedMainGroup && manualMainSkillName && sameCharSnapshot) {
-      const matched = this.resolveMainSkillSelectionByName(manualMainSkillName, sameCharSnapshot)
+    if (!resolvedMainGroup && manualMainSkillName && ruleLookupSnapshot) {
+      const matched = this.resolveMainSkillSelectionByName(manualMainSkillName, ruleLookupSnapshot)
       if (matched) {
         resolvedMainGroup = matched.mainSocketGroup
         resolvedMainActiveSkill = matched.mainActiveSkill
@@ -1745,16 +1878,16 @@ export class PobAdvisorService extends EventEmitter {
     }
 
     let resolvedFullDpsIndices = explicitFullDpsIndices
-    if (resolvedFullDpsIndices === null && Array.isArray(savedFullDpsSkillNames) && sameCharSnapshot) {
-      resolvedFullDpsIndices = this.resolveFullDpsGroupIndicesByNames(savedFullDpsSkillNames, sameCharSnapshot)
+    if (resolvedFullDpsIndices === null && Array.isArray(savedFullDpsSkillNames) && ruleLookupSnapshot) {
+      resolvedFullDpsIndices = this.resolveFullDpsGroupIndicesByNames(savedFullDpsSkillNames, ruleLookupSnapshot)
     }
 
     let effectiveSkillOverrides = Array.isArray(skillOverrides)
-      ? this.buildSkillOverrideRules(skillOverrides, sameCharSnapshot)
+      ? this.buildSkillOverrideRules(skillOverrides, ruleLookupSnapshot)
       : []
     if (!Array.isArray(skillOverrides) && Array.isArray(savedSkillRules) && savedSkillRules.length > 0) {
-      effectiveSkillOverrides = sameCharSnapshot
-        ? this.resolveSkillOverridesForSnapshot(savedSkillRules, sameCharSnapshot)
+      effectiveSkillOverrides = ruleLookupSnapshot
+        ? this.resolveSkillOverridesForSnapshot(savedSkillRules, ruleLookupSnapshot)
         : savedSkillRules.filter(r => r?.groupIndex && r?.gemIndex)
     }
 
@@ -1796,9 +1929,11 @@ export class PobAdvisorService extends EventEmitter {
       preservedUserConfig: Boolean(preservedUserConfig)
     }
 
+    const activeTaskId = this.activeTask?.id || ''
+    const sanitizedUserOverrides = sanitizeConfigOverrides(configOverrides || {})
     const runPromise = this.onlineProvider.runFullAnalysis({
       xml: effectiveXml,
-      configOverrides,
+      configOverrides: sanitizedUserOverrides,
       activateUtilityFlasks: null,
       autoSelectMainSkill: !resolvedMainGroup,
       mainSocketGroup: resolvedMainGroup,
@@ -1812,14 +1947,17 @@ export class PobAdvisorService extends EventEmitter {
         enabled: true,
         scenario: preferences.scenario || 'pinnacle',
         hasSavedConfig: Boolean(hasSavedConfig),
-        userOverrides: configOverrides || {},
+        userOverrides: sanitizedUserOverrides,
         autoVaalOverflowGuard: true
       },
       limits: { anoints: 12, passives: 8 },
       taskKind,
       persistContext,
-      onProgress: info => this.emitProgress(info),
-      onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx, acc),
+      onProgress: info => this.emitProgress({ ...info, taskId: activeTaskId }),
+      onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx, acc, {
+        taskId: activeTaskId,
+        signal
+      }),
       signal
     })
 
@@ -2214,6 +2352,12 @@ export class PobAdvisorService extends EventEmitter {
   }
 
   async resolveOnlineLockedVersionForSession({ signal } = {}) {
+    if (this.session && this.session.computeMode !== 'online') {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.ONLINE_VERSION_REQUIRED,
+        '当前构筑报告由本地 PoB 生成，切换至在线计算后请先点击「重新计算」完成一次在线基线分析，再执行市集或组合试算'
+      )
+    }
     if (this.session?.lockedPobVersion) {
       return this.session.lockedPobVersion
     }
@@ -2505,7 +2649,13 @@ export class PobAdvisorService extends EventEmitter {
         const expectedPobVersion = await this.resolveOnlineLockedVersionForSession({ signal })
         ev = await this.onlineProvider.evaluatePatches(evalParams, {
           expectedPobVersion,
-          onProgress: info => this.emitProgress(info),
+          persistContext: {
+            kind: 'bundle',
+            includeCode: Boolean(includeCode),
+            sessionId: this.session.id,
+            sourceLabel: this.session.sourceLabel || ''
+          },
+          onProgress: info => this.emitProgress({ ...info, taskId: task.id }),
           signal
         })
       } else {

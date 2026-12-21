@@ -14,7 +14,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
     'refresh-online-status': () => service.refreshOnlineStatus(),
     'set-compute-mode': input => service.setComputeMode(input || {}),
     'accept-online-consent': input => service.acceptOnlineConsent(input || {}),
-    'active-task': () => service.getPublicActiveTask(),
+    'active-task': () => service.probeBackgroundRecovery(),
     'cancel-task': () => service.cancelActiveTask(),
     analyze: input => service.analyze(input),
     recalculate: input => service.recalculate(input),

@@ -254,6 +254,7 @@ async function startMainRuntime({ router }) {
       })
     }
   }))
+  void pobAdvisorStore.probeBackgroundRecovery()
 
   const titleSync = await settingsStore.syncGameWindowTitles()
   if (!titleSync.success) {

@@ -72,7 +72,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { electronApi } from '@/api/electron.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 import AiExplainerDrawer from './AiExplainerDrawer.vue'
@@ -93,8 +94,14 @@ const props = defineProps({
 defineEmits(['go-install-pob'])
 
 const store = usePobAdvisorStore()
+const route = useRoute()
+const keepAliveActive = ref(true)
 let stopLauncherState = null
 let lastLauncherSignature = null
+
+const isActuallyVisible = computed(() =>
+  Boolean(props.active && keepAliveActive.value && route.path === '/pob-export')
+)
 
 const showLocalMissingBanner = computed(() =>
   store.status.loaded && !store.isOnlineMode && !store.status.pobInstalled
@@ -105,28 +112,42 @@ const showOnlineConsentBanner = computed(() =>
 )
 
 async function openConsentPrompt() {
-  await store.ensureOnlineConsentIfNeeded()
+  await store.ensureOnlineConsentIfNeeded({ force: true })
 }
 
 async function switchToOnlineWithConsent() {
   if (!store.status.onlineConsentAccepted) {
-    await store.ensureOnlineConsentIfNeeded()
+    await store.ensureOnlineConsentIfNeeded({ force: true })
     return
   }
   await store.setComputeMode('online')
 }
 
-watch(() => props.active, isActive => {
-  store.advisorPageVisible = Boolean(isActive)
-  if (isActive && !store.status.loaded) {
+watch(isActuallyVisible, visible => {
+  store.advisorPageVisible = visible
+  if (visible && !store.status.loaded) {
     store.refreshStatus()
-  } else if (isActive && store.isOnlineMode && !store.hasActiveTask) {
+  } else if (visible && store.isOnlineMode && !store.hasActiveTask) {
     store.refreshOnlineStatus()
   }
 }, { immediate: true })
 
+onActivated(() => {
+  keepAliveActive.value = true
+  store.advisorPageVisible = isActuallyVisible.value
+  if (isActuallyVisible.value && store.status.loaded && store.isOnlineMode && !store.hasActiveTask) {
+    store.refreshOnlineStatus()
+  }
+})
+
+onDeactivated(() => {
+  keepAliveActive.value = false
+  store.advisorPageVisible = false
+})
+
 onMounted(() => {
-  store.advisorPageVisible = Boolean(props.active)
+  keepAliveActive.value = true
+  store.advisorPageVisible = isActuallyVisible.value
   store.installGlobalListeners()
   store.refreshStatus()
   stopLauncherState = electronApi.pobLauncher.onState(launcherState => {

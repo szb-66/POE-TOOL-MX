@@ -6,6 +6,7 @@ import { isTransientNetworkError } from './onlineClient.js'
 import { PobAdvisorError } from './runtime.js'
 import {
   buildSanitizedOnlineBuildContext,
+  sanitizeConfigOverrides,
   sanitizePatchesForOnline,
   sanitizeRawItemText
 } from './sanitizer.js'
@@ -171,9 +172,15 @@ export class OnlinePobProvider {
     return null
   }
 
-  async clearPersistedActiveJob() {
+  async clearPersistedActiveJob(expectedJobId = '') {
     const file = this.activeJobFilePath()
     if (!file) return
+    if (expectedJobId) {
+      const current = await this.readPersistedActiveJob()
+      if (current?.jobId && current.jobId !== expectedJobId) {
+        return
+      }
+    }
     try {
       await fs.rm(file, { force: true })
     } catch { /* ignore */ }
@@ -366,6 +373,7 @@ export class OnlinePobProvider {
     let lastFetchedStage = ''
     let lastHeartbeatAt = this.now()
     let disconnectedSince = 0
+    let skipNextPollSleep = false
     const pollMs = Number(initialJob?.pollIntervalSeconds) > 0
       ? Math.round(Number(initialJob.pollIntervalSeconds) * 1000)
       : this.pollIntervalMs
@@ -387,7 +395,7 @@ export class OnlinePobProvider {
       if (this.activeJob?.jobId === jobId) {
         this.activeJob = null
       }
-      await this.clearPersistedActiveJob()
+      await this.clearPersistedActiveJob(jobId)
     }
 
     try {
@@ -397,8 +405,10 @@ export class OnlinePobProvider {
           throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '在线计算已取消')
         }
 
-        // Wait poll interval when we already have an initial non-terminal snapshot
-        if (lastJob && ['queued', 'running'].includes(lastJob.status)) {
+        // Wait poll interval when we already have an initial non-terminal snapshot (skip after reconnect backoff sleep)
+        if (skipNextPollSleep) {
+          skipNextPollSleep = false
+        } else if (lastJob && ['queued', 'running'].includes(lastJob.status)) {
           await sleepAbortable(pollMs, signal)
         }
 
@@ -434,6 +444,7 @@ export class OnlinePobProvider {
                 messageOverride: `网络连接暂时中断（任务服务端保留 5 分钟），正在尝试重连恢复…`
               }))
               await sleepAbortable(waitMs, signal)
+              skipNextPollSleep = true
               continue
             }
           }
@@ -525,8 +536,22 @@ export class OnlinePobProvider {
               }
               if (isTransientNetworkError(resErr)) {
                 if (!disconnectedSince) disconnectedSince = this.now()
-                if ((this.now() - disconnectedSince) < this.disconnectGraceMs) {
-                  await sleepAbortable(pollMs, signal)
+                const elapsedMs = this.now() - disconnectedSince
+                if (elapsedMs < this.disconnectGraceMs) {
+                  const retrySec = Number(resErr?.details?.retryAfter)
+                  const waitMs = Number.isFinite(retrySec) && retrySec > 0
+                    ? Math.min(30_000, Math.round(retrySec * 1000))
+                    : pollMs
+                  onProgress?.(this.buildProgressEvent(currentJob, {
+                    jobId,
+                    jobType,
+                    taskKind,
+                    batchInfo,
+                    reconnecting: true,
+                    disconnectedSeconds: elapsedMs / 1000,
+                    messageOverride: '拉取在线计算结果时网络暂时中断（结果服务端保留 5 分钟），正在重连…'
+                  }))
+                  await sleepAbortable(waitMs, signal)
                   continue
                 }
               }
@@ -534,13 +559,13 @@ export class OnlinePobProvider {
             }
           }
           if (this.activeJob?.jobId === jobId) this.activeJob = null
-          await this.clearPersistedActiveJob()
+          await this.clearPersistedActiveJob(jobId)
           return finalPayload
         }
 
         if (currentJob.status === 'failed') {
           if (this.activeJob?.jobId === jobId) this.activeJob = null
-          await this.clearPersistedActiveJob()
+          await this.clearPersistedActiveJob(jobId)
           const errInfo = currentJob.error || {}
           throw new PobAdvisorError(
             errInfo.code || ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
@@ -551,13 +576,13 @@ export class OnlinePobProvider {
 
         if (currentJob.status === 'cancelled') {
           if (this.activeJob?.jobId === jobId) this.activeJob = null
-          await this.clearPersistedActiveJob()
+          await this.clearPersistedActiveJob(jobId)
           throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '在线计算已取消')
         }
 
         if (currentJob.status === 'expired') {
           if (this.activeJob?.jobId === jobId) this.activeJob = null
-          await this.clearPersistedActiveJob()
+          await this.clearPersistedActiveJob(jobId)
           throw new PobAdvisorError(
             ADVISOR_ERROR_CODES.ONLINE_RESULT_EXPIRED,
             '在线计算任务超时或超过 5 分钟未续期已自动释放，请重新发起'
@@ -569,7 +594,7 @@ export class OnlinePobProvider {
         this.activeJob = null
       }
       if (!isTransientNetworkError(error)) {
-        await this.clearPersistedActiveJob()
+        await this.clearPersistedActiveJob(jobId)
       }
       throw error
     }
@@ -585,7 +610,8 @@ export class OnlinePobProvider {
     persistContext = null,
     onProgress = null,
     onStageResult = null,
-    signal = null
+    signal = null,
+    maxCreateRetries = 3
   }) {
     const idempotencyKey = makeIdempotencyKey(jobType)
     const body = {
@@ -596,7 +622,45 @@ export class OnlinePobProvider {
       params
     }
 
-    const created = await this.client.createJob(body, { idempotencyKey, signal })
+    let created = null
+    let attempt = 0
+    const maxAttempts = Math.max(1, 1 + Math.max(0, Number(maxCreateRetries) || 0))
+    while (true) {
+      if (signal?.aborted) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '在线计算已取消')
+      }
+      attempt += 1
+      try {
+        created = await this.client.createJob(body, { idempotencyKey, signal })
+        break
+      } catch (err) {
+        if (signal?.aborted || err?.code === ADVISOR_ERROR_CODES.CANCELLED) {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '在线计算已取消')
+        }
+        if (!isTransientNetworkError(err) || attempt >= maxAttempts) {
+          throw err
+        }
+        const retrySec = Number(err?.details?.retryAfter)
+        const backoffMs = Number.isFinite(retrySec) && retrySec > 0
+          ? Math.min(15_000, Math.round(retrySec * 1000))
+          : Math.min(8_000, Math.max(100, Math.round(this.pollIntervalMs * Math.pow(1.5, attempt - 1))))
+        onProgress?.({
+          mode: 'online',
+          jobType,
+          taskKind,
+          jobStatus: 'queued',
+          phase: 'queued',
+          stage: 'queued',
+          percent: 4,
+          reconnecting: true,
+          batch: batchInfo || null,
+          message: `提交任务遇网络抖动，正在复用同幂等键重试（第 ${attempt}/${maxAttempts - 1} 次）…`,
+          timestamp: this.now()
+        })
+        await sleepAbortable(backoffMs, signal)
+      }
+    }
+
     return await this.attachAndWaitForJob({
       jobId: created.jobId,
       jobToken: created.jobToken,
@@ -644,6 +708,13 @@ export class OnlinePobProvider {
       minionConfig
     })
 
+    const sanitizedSmartConfig = smartConfig && typeof smartConfig === 'object'
+      ? {
+          ...smartConfig,
+          userOverrides: sanitizeConfigOverrides(smartConfig.userOverrides || {})
+        }
+      : null
+
     const finalPayload = await this.submitAndWait({
       jobType: 'full_analysis',
       buildContext,
@@ -653,7 +724,7 @@ export class OnlinePobProvider {
       params: {
         objective,
         stages,
-        ...(smartConfig ? { smartConfig } : {}),
+        ...(sanitizedSmartConfig ? { smartConfig: sanitizedSmartConfig } : {}),
         ...(limits ? { limits } : {})
       },
       onProgress,
@@ -683,7 +754,7 @@ export class OnlinePobProvider {
     return finalPayload?.result
   }
 
-  async evaluatePatches(params, { expectedPobVersion = null, onProgress = null, signal = null } = {}) {
+  async evaluatePatches(params, { expectedPobVersion = null, persistContext = null, onProgress = null, signal = null } = {}) {
     const lockedVersion = await this.resolveLockedPobVersion(expectedPobVersion, { signal })
     const buildContext = buildSanitizedOnlineBuildContext(params)
     const patches = sanitizePatchesForOnline(params?.patches || [], { maxCount: 32 })
@@ -695,6 +766,7 @@ export class OnlinePobProvider {
       buildContext,
       expectedPobVersion: lockedVersion,
       taskKind: 'bundle',
+      persistContext,
       params: {
         patches,
         includeXml: Boolean(params?.includeXml)
@@ -847,22 +919,32 @@ export class OnlinePobProvider {
   async evaluateReferenceDiffBatch(params, { expectedPobVersion = null, onProgress = null, signal = null } = {}) {
     const lockedVersion = await this.resolveLockedPobVersion(expectedPobVersion, { signal })
     const buildContext = buildSanitizedOnlineBuildContext(params)
-    const slotCandidates = (Array.isArray(params?.slotCandidates) ? params.slotCandidates : [])
-      .slice(0, 30)
-      .map(c => ({
-        id: String(c.id || ''),
-        slotName: String(c.slotName || ''),
-        rawText: sanitizeRawItemText(c.rawText),
-        ...(typeof c.activate === 'boolean' ? { activate: c.activate } : {})
-      }))
-    const jewelDiffs = (Array.isArray(params?.jewelDiffs) ? params.jewelDiffs : [])
-      .slice(0, 25)
-      .map(j => ({
-        id: String(j.id || ''),
-        slotName: String(j.slotName || ''),
-        ...(j.socketNodeId != null ? { socketNodeId: Number(j.socketNodeId) } : {}),
-        rawText: sanitizeRawItemText(j.rawText)
-      }))
+    const slotCandidates = []
+    for (const c of (Array.isArray(params?.slotCandidates) ? params.slotCandidates : []).slice(0, 30)) {
+      try {
+        slotCandidates.push({
+          id: String(c.id || ''),
+          slotName: String(c.slotName || ''),
+          rawText: sanitizeRawItemText(c.rawText),
+          ...(typeof c.activate === 'boolean' ? { activate: c.activate } : {})
+        })
+      } catch {
+        // Skip individual oversized or empty reference item rather than aborting entire reference diff
+      }
+    }
+    const jewelDiffs = []
+    for (const j of (Array.isArray(params?.jewelDiffs) ? params.jewelDiffs : []).slice(0, 25)) {
+      try {
+        jewelDiffs.push({
+          id: String(j.id || ''),
+          slotName: String(j.slotName || ''),
+          ...(j.socketNodeId != null ? { socketNodeId: Number(j.socketNodeId) } : {}),
+          rawText: sanitizeRawItemText(j.rawText)
+        })
+      } catch {
+        // Skip individual oversized or empty reference jewel rather than aborting entire reference diff
+      }
+    }
     const gemUpgrades = (Array.isArray(params?.gemUpgrades) ? params.gemUpgrades : [])
       .slice(0, 20)
 
@@ -913,11 +995,17 @@ export class OnlinePobProvider {
     return finalPayload?.result
   }
 
-  async cancelActiveJob({ timeoutMs = 2500 } = {}) {
+  async cancelActiveJob({ timeoutMs = 2500, expectedJobId = '' } = {}) {
     const current = this.activeJob || await this.readPersistedActiveJob()
-    this.activeJob = null
-    await this.clearPersistedActiveJob()
+    const targetJobId = expectedJobId || current?.jobId || ''
+    if (this.activeJob && (!targetJobId || this.activeJob.jobId === targetJobId)) {
+      this.activeJob = null
+    }
+    await this.clearPersistedActiveJob(targetJobId)
     if (!current?.jobId || !current?.jobToken || !this.client) {
+      return { cancelled: false }
+    }
+    if (expectedJobId && current.jobId !== expectedJobId) {
       return { cancelled: false }
     }
     try {

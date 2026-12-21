@@ -17,6 +17,7 @@ const SORT_MODE_STORAGE_KEY = 'pobAdvisor.sortMode'
 function createEmptyTaskState() {
   return {
     active: false,
+    taskId: '',
     kind: '',
     mode: 'local',
     label: '',
@@ -44,6 +45,19 @@ function createEmptyTaskState() {
 let globalListenerDisposers = null
 let globalNotifyCallback = null
 let consentWaiterResolve = null
+let pendingPreviousReport = null
+const retiredTaskIds = new Set()
+const retiredJobIds = new Set()
+
+function rememberRetiredId(set, id) {
+  const val = String(id || '').trim()
+  if (!val) return
+  set.add(val)
+  if (set.size > 40) {
+    const first = set.values().next().value
+    if (first) set.delete(first)
+  }
+}
 
 function loadSavedSortMode() {
   try {
@@ -176,7 +190,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       pythonReady: false,
       ready: false,
       localBuilds: [],
-      computeMode: 'local',
+      computeMode: null,
       savedComputeMode: null,
       recommendedComputeMode: 'local',
       onlineConsentAccepted: false,
@@ -249,12 +263,15 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const ts = state.taskState
       if (ts.reconnecting) return '网络重连中（服务端保留 5 分钟）'
       if (ts.mode === 'online' && ts.jobStatus === 'queued') {
-        const ahead = Number(ts.queue?.aheadCount)
+        const rawAhead = ts.queue?.aheadCount
+        const ahead = (rawAhead != null && rawAhead !== '' && Number.isFinite(Number(rawAhead)))
+          ? Number(rawAhead)
+          : null
         const eta = ts.queue?.etaReliable && ts.queue?.estimatedStartWaitSeconds != null
           ? ` · 约 ${formatWaitDuration(ts.queue.estimatedStartWaitSeconds)}`
           : ''
         const batchPrefix = ts.batch?.total > 1 ? `第 ${ts.batch.current}/${ts.batch.total} 批 · ` : ''
-        if (Number.isFinite(ahead)) {
+        if (ahead !== null) {
           return `${batchPrefix}排队中 · 前方 ${ahead} 个${eta}`
         }
         return `${batchPrefix}排队等待中…`
@@ -387,8 +404,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       }
     },
 
-    ensureOnlineConsentIfNeeded() {
-      if (!this.isOnlineMode) return Promise.resolve(true)
+    ensureOnlineConsentIfNeeded({ force = false } = {}) {
+      if (!force && !this.isOnlineMode) return Promise.resolve(true)
       if (this.status.onlineConsentAccepted) return Promise.resolve(true)
       if (consentWaiterResolve) {
         this.consentDialogVisible = true
@@ -404,6 +421,29 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       return new Promise(resolve => {
         consentWaiterResolve = resolve
       })
+    },
+
+    async ensureReadyForComputeAction() {
+      if (!this.status.loaded) {
+        await this.refreshStatus({ checkOnline: false })
+      }
+      if (this.isOnlineMode) {
+        return await this.ensureOnlineConsentIfNeeded()
+      }
+      return true
+    },
+
+    async probeBackgroundRecovery() {
+      if (typeof electronApi.pobAdvisor.getActiveTask !== 'function') return null
+      try {
+        const res = await electronApi.pobAdvisor.getActiveTask()
+        if (res?.success && res.data && !this.hasActiveTask) {
+          this.syncActiveTaskFromMain(res.data)
+        }
+        return res?.data || null
+      } catch {
+        return null
+      }
     },
 
     async confirmOnlineConsent() {
@@ -434,6 +474,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.taskState = {
         ...createEmptyTaskState(),
         active: true,
+        taskId: activeTask.id || '',
         kind,
         mode,
         label: activeTask.label || '',
@@ -465,6 +506,20 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     setProgress(progress) {
       if (!progress || typeof progress !== 'object') return
+      if (progress.taskId && retiredTaskIds.has(String(progress.taskId))) return
+      if (progress.jobId && retiredJobIds.has(String(progress.jobId))) return
+      if (
+        this.taskState.taskId &&
+        progress.taskId &&
+        progress.taskId !== this.taskState.taskId &&
+        !progress.recovered
+      ) {
+        return
+      }
+      // Never revive an inactive/cancelled task from a late out-of-order progress packet
+      if (!this.hasActiveTask && !progress.recovered) {
+        return
+      }
       if (progress.message) this.progressText = progress.message
       if (progress.phase) this.progressPhase = progress.phase
       if (typeof progress.percent === 'number' && Number.isFinite(progress.percent)) {
@@ -472,11 +527,12 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       }
       const next = {
         ...this.taskState,
-        active: this.hasActiveTask || ['queued', 'running'].includes(progress.jobStatus),
+        active: this.hasActiveTask || Boolean(progress.recovered),
         mode: progress.mode || this.taskState.mode || this.computeMode,
         updatedAt: Date.now()
       }
       if (!next.startedAt) next.startedAt = this.progressStartedAt || Date.now()
+      if (progress.taskId && !next.taskId) next.taskId = progress.taskId
       if (progress.jobId) next.jobId = progress.jobId
       if (progress.jobType) next.jobType = progress.jobType
       if (progress.taskKind && !next.kind) next.kind = progress.taskKind
@@ -506,20 +562,40 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     applyStageResult(stageResult) {
       if (!stageResult?.partialReport) return
-      this.report = wrapReportReadonlyBranches(stageResult.partialReport)
+      if (stageResult.taskId && retiredTaskIds.has(String(stageResult.taskId))) return
+      if (stageResult.jobId && retiredJobIds.has(String(stageResult.jobId))) return
+      const acceptingStage = Boolean(this.analyzing || this.recalculating || this.taskState.recovered)
+      if (!acceptingStage) return
+      if (
+        this.taskState.taskId &&
+        stageResult.taskId &&
+        stageResult.taskId !== this.taskState.taskId
+      ) {
+        return
+      }
+      if (stageResult.taskId && !this.taskState.taskId) {
+        this.taskState = { ...this.taskState, taskId: stageResult.taskId }
+      }
+      const preview = { ...stageResult.partialReport, partial: true }
+      this.report = wrapReportReadonlyBranches(preview)
       if (Array.isArray(stageResult.completedStages)) {
         this.taskState = {
           ...this.taskState,
           completedStages: [...stageResult.completedStages]
         }
       }
-      this.syncMinionDraftFromReport(stageResult.partialReport)
+      this.syncMinionDraftFromReport(preview)
     },
 
     applyTaskFinished(finished) {
       if (!finished || typeof finished !== 'object') return
+      if (finished.taskId) rememberRetiredId(retiredTaskIds, finished.taskId)
+      if (this.taskState.jobId && (!finished.taskId || finished.taskId === this.taskState.taskId)) {
+        rememberRetiredId(retiredJobIds, this.taskState.jobId)
+      }
       if (finished.report) {
         this.report = wrapReportReadonlyBranches(finished.report)
+        pendingPreviousReport = null
         this.preferences = {
           ...this.preferences,
           ...(finished.report.preferences || {}),
@@ -527,6 +603,12 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           retainedModsBySlot: sanitizeRetainedModsBySlot(finished.report.preferences?.retainedModsBySlot)
         }
         this.syncMinionDraftFromReport(finished.report)
+      } else if (finished.bundleResult) {
+        this.bundleResult = finished.bundleResult
+      } else if ((!finished.success || finished.cancelled) && this.report?.partial) {
+        this.report = pendingPreviousReport
+        this.syncMinionDraftFromReport(pendingPreviousReport)
+        pendingPreviousReport = null
       }
       if (finished.recovered) {
         this.resetActiveTaskFlags()
@@ -568,6 +650,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     async cancelActiveTask() {
       if (!this.hasActiveTask) return
+      if (this.taskState.taskId) rememberRetiredId(retiredTaskIds, this.taskState.taskId)
+      if (this.taskState.jobId) rememberRetiredId(retiredJobIds, this.taskState.jobId)
       this.progressText = '正在取消计算任务…'
       try {
         if (typeof electronApi.pobAdvisor.cancelTask === 'function') {
@@ -577,6 +661,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           await electronApi.pobAdvisor.cancelTradeScan?.()
         }
       } finally {
+        if (this.report?.partial) {
+          this.report = pendingPreviousReport
+          this.syncMinionDraftFromReport(pendingPreviousReport)
+          pendingPreviousReport = null
+        }
         this.resetActiveTaskFlags()
       }
     },
@@ -593,10 +682,10 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     async analyze(input) {
       if (this.hasActiveTask) return false
-      if (this.isOnlineMode) {
-        const consented = await this.ensureOnlineConsentIfNeeded()
-        if (!consented) return false
-      }
+      const ready = await this.ensureReadyForComputeAction()
+      if (!ready) return false
+      const previousReport = this.report?.partial ? pendingPreviousReport : this.report
+      pendingPreviousReport = previousReport
       this.analyzing = true
       this.error = ''
       this.errorDetails = []
@@ -622,6 +711,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         mode: this.computeMode,
         startedAt
       }
+      let committed = false
+      let retryAfterConsent = false
       try {
         const payload = {
           ...input,
@@ -632,12 +723,16 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           payload.minionConfig === undefined &&
           this.isMinionDraftDirty &&
           targetLabel &&
-          targetLabel === this.report?.sourceLabel
+          targetLabel === previousReport?.sourceLabel
         ) {
           payload.minionConfig = this.buildCleanMinionDraft()
         }
         const res = await electronApi.pobAdvisor.analyze(payload)
         if (!res?.success) {
+          if (res?.error?.code === 'ONLINE_CONSENT_REQUIRED') {
+            retryAfterConsent = true
+            return false
+          }
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '构筑分析失败'
             this.errorDetails = Array.isArray(res?.error?.details?.warnings) ? res.error.details.warnings : []
@@ -647,6 +742,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           return false
         }
         this.report = wrapReportReadonlyBranches(res.data)
+        committed = true
         this.preferences = {
           ...this.preferences,
           ...(res.data.preferences || {}),
@@ -656,21 +752,36 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.syncMinionDraftFromReport(res.data)
         return true
       } catch (err) {
+        if (err?.code === 'ONLINE_CONSENT_REQUIRED') {
+          retryAfterConsent = true
+          return false
+        }
         if (err?.code !== 'CANCELLED') {
           this.error = err?.message || '构筑分析发生异常'
         }
         return false
       } finally {
+        if (!committed && this.report?.partial) {
+          this.report = previousReport
+          this.syncMinionDraftFromReport(previousReport)
+        }
+        pendingPreviousReport = null
         this.resetActiveTaskFlags()
+        if (retryAfterConsent) {
+          const accepted = await this.ensureOnlineConsentIfNeeded({ force: true })
+          if (accepted) {
+            return await this.analyze(input)
+          }
+        }
       }
     },
 
     async recalculate(patch = {}) {
       if (!this.report || this.hasActiveTask) return false
-      if (this.isOnlineMode) {
-        const consented = await this.ensureOnlineConsentIfNeeded()
-        if (!consented) return false
-      }
+      const ready = await this.ensureReadyForComputeAction()
+      if (!ready) return false
+      const previousReport = this.report?.partial ? pendingPreviousReport : this.report
+      pendingPreviousReport = previousReport
       this.recalculating = true
       this.error = ''
       this.errorDetails = []
@@ -691,9 +802,15 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         mode: this.computeMode,
         startedAt
       }
+      let committed = false
+      let retryAfterConsent = false
       try {
         const res = await electronApi.pobAdvisor.recalculate(patch)
         if (!res?.success) {
+          if (res?.error?.code === 'ONLINE_CONSENT_REQUIRED') {
+            retryAfterConsent = true
+            return false
+          }
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '重算失败'
             this.errorDetails = Array.isArray(res?.error?.details?.warnings) ? res.error.details.warnings : []
@@ -703,6 +820,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           return false
         }
         this.report = wrapReportReadonlyBranches(res.data)
+        committed = true
         this.preferences = {
           ...this.preferences,
           ...(res.data.preferences || {}),
@@ -712,12 +830,27 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.syncMinionDraftFromReport(res.data)
         return true
       } catch (err) {
+        if (err?.code === 'ONLINE_CONSENT_REQUIRED') {
+          retryAfterConsent = true
+          return false
+        }
         if (err?.code !== 'CANCELLED') {
           this.error = err?.message || '重算发生异常'
         }
         return false
       } finally {
+        if (!committed && this.report?.partial) {
+          this.report = previousReport
+          this.syncMinionDraftFromReport(previousReport)
+        }
+        pendingPreviousReport = null
         this.resetActiveTaskFlags()
+        if (retryAfterConsent) {
+          const accepted = await this.ensureOnlineConsentIfNeeded({ force: true })
+          if (accepted) {
+            return await this.recalculate(patch)
+          }
+        }
       }
     },
 
@@ -796,10 +929,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     async scanTradeSlot(slotName, league = '') {
       if (!this.report || this.hasActiveTask) return false
-      if (this.isOnlineMode) {
-        const consented = await this.ensureOnlineConsentIfNeeded()
-        if (!consented) return false
-      }
+      const ready = await this.ensureReadyForComputeAction()
+      if (!ready) return false
       const startedAt = Date.now()
       this.tradeScanningSlot = slotName
       this.tradeError = ''
@@ -861,10 +992,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     async scanTradeTop(league = '', count = 3) {
       if (!this.report || this.hasActiveTask) return false
-      if (this.isOnlineMode) {
-        const consented = await this.ensureOnlineConsentIfNeeded()
-        if (!consented) return false
-      }
+      const ready = await this.ensureReadyForComputeAction()
+      if (!ready) return false
       const startedAt = Date.now()
       this.tradeScanningTop = true
       this.tradeError = ''
@@ -919,10 +1048,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async scanWatchersEyeCombo(combo, league = '') {
       if (!this.report || !combo?.comboId || !combo?.statIds?.length) return false
       if (this.hasActiveTask) return false
-      if (this.isOnlineMode) {
-        const consented = await this.ensureOnlineConsentIfNeeded()
-        if (!consented) return false
-      }
+      const ready = await this.ensureReadyForComputeAction()
+      if (!ready) return false
       const startedAt = Date.now()
       this.watchersEyeScanningComboId = combo.comboId
       this.watchersEyeError = ''
@@ -1144,10 +1271,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     async simulateBundle() {
       if (!this.selectedItems.length || this.hasActiveTask) return false
-      if (this.isOnlineMode) {
-        const consented = await this.ensureOnlineConsentIfNeeded()
-        if (!consented) return false
-      }
+      const ready = await this.ensureReadyForComputeAction()
+      if (!ready) return false
       const startedAt = Date.now()
       this.bundleLoading = true
       this.bundleError = ''

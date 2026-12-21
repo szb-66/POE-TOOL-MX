@@ -65,13 +65,16 @@ async function parseJsonSafe(response) {
 
 export function isTransientNetworkError(error) {
   if (!error) return false
+  const status = Number(error?.details?.status || error?.status || 0)
   if (error instanceof PobAdvisorError) {
-    const status = Number(error.details?.status || 0)
     if (error.code === ADVISOR_ERROR_CODES.ONLINE_RATE_LIMITED) return true
     if (status === 429 || status === 502 || status === 503 || status === 504) {
       return error.code !== ADVISOR_ERROR_CODES.ONLINE_PAUSED
     }
     return Boolean(error.details?.transientNetwork)
+  }
+  if (status === 429 || status === 502 || status === 503 || status === 504) {
+    return error?.code !== ADVISOR_ERROR_CODES.ONLINE_PAUSED
   }
   const name = String(error?.name || '')
   const msg = String(error?.message || '')

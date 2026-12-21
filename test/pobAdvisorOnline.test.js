@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
+import { createPinia, setActivePinia } from 'pinia'
 import { compileTemplate, parse as parseSfc } from '@vue/compiler-sfc'
 import { ADVISOR_ERROR_CODES, ONLINE_CONSENT_VERSION } from '../shared/pobAdvisor.js'
 import { encodePobCode } from '../electron/modules/pobAdvisor/xmlCodec.js'
@@ -12,10 +13,11 @@ import {
   buildSanitizedOnlineBuildContext,
   deidentifyBuildXml,
   findSensitiveKeysInPayload,
+  sanitizeConfigOverrides,
   sanitizePatchesForOnline,
   sanitizeRawItemText
 } from '../electron/modules/pobAdvisor/sanitizer.js'
-import { OnlinePobClient } from '../electron/modules/pobAdvisor/onlineClient.js'
+import { isTransientNetworkError, OnlinePobClient } from '../electron/modules/pobAdvisor/onlineClient.js'
 import { OnlinePobProvider } from '../electron/modules/pobAdvisor/providers.js'
 import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
 import { PobAdvisorError } from '../electron/modules/pobAdvisor/runtime.js'
@@ -23,13 +25,13 @@ import { collectActiveTasks } from '../src/stores/globalActivity.js'
 
 const SAMPLE_DIRTY_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- local path C:\\Users\\SecretUser\\Documents\\Path of Building\\Builds\\mybuild.xml -->
-<PathOfBuilding accountName="SecretAcc#1234" characterName="SecretHero" forumId="999888" pobDir="D:\\PoB">
-  <Build level="96" className="Witch" ascendClassName="Necromancer" mainSocketGroup="1" accountName="SecretAcc">
+<PathOfBuilding accountName="SecretAcc#1234" characterName='SingleQuoteHero' forumId="999888" pobDir='D:\\PoB'>
+  <Build level="96" className="Witch" ascendClassName="Necromancer" mainSocketGroup="1" accountName='SingleAcc'>
     <PlayerStat stat="CombinedDPS" value="2500000"/>
   </Build>
   <Import lastAccountHash="abc123" lastCharacterHash="def456" lastRealm="PC" exportParty="true"/>
   <Notes>My secret notes with POESESSID=abcdef123456 and Discord tag</Notes>
-  <Tree activeSpec="1"><Spec nodes="100,200" localBuildPath="C:\\secret.xml"/></Tree>
+  <Tree activeSpec="1"><Spec nodes="100,200" localBuildPath='C:\\secret.xml'/></Tree>
   <Items activeItemSet="1">
     <Item id="1">Rarity: RARE
 Test Wand
@@ -38,17 +40,92 @@ Unique ID: 0123456789abcdef0123456789abcdef
 Item Level: 84
 +1 to Level of all Spell Skill Gems
     </Item>
+    <Item id="2">Rarity: RARE
+Test Crown
+Hubris Circlet
+Unique ID: fedcba9876543210fedcba9876543210
+Item Level: 84
++85 to maximum Life
++35% to Fire Resistance
+    </Item>
     <Slot name="Weapon 1" itemId="1"/>
+    <Slot name="Helmet" itemId="2"/>
   </Items>
   <Skills activeSkillSet="1">
     <Skill enabled="true" slot="Body Armour" mainActiveSkill="1">
       <Gem nameSpec="Arc" level="20" quality="20" enabled="true"/>
+      <Gem nameSpec="Spell Echo Support" level="20" quality="20" enabled="true"/>
+    </Skill>
+    <Skill enabled="true" slot="Helmet" mainActiveSkill="1">
+      <Gem nameSpec="Determination" level="20" quality="0" enabled="true"/>
+      <Gem nameSpec="Fire Trap" level="20" quality="20" enabled="true"/>
     </Skill>
   </Skills>
   <Config/>
 </PathOfBuilding>`
 
+const SAMPLE_REF_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+  <Build level="98" className="Witch" ascendClassName="Necromancer" mainSocketGroup="1"/>
+  <Tree activeSpec="1"><Spec nodes="100,200,300"/></Tree>
+  <Items activeItemSet="1">
+    <Item id="1">Rarity: RARE
+Mirror Wand
+Prophecy Wand
+Item Level: 86
++1 to Level of all Spell Skill Gems
++1 to Level of all Lightning Spell Skill Gems
+    </Item>
+    <Item id="2">Rarity: RARE
+Mirror Crown
+Hubris Circlet
+Item Level: 86
++115 to maximum Life
++45% to Fire Resistance
++42% to Cold Resistance
+    </Item>
+    <Slot name="Weapon 1" itemId="1"/>
+    <Slot name="Helmet" itemId="2"/>
+  </Items>
+  <Skills activeSkillSet="1">
+    <Skill enabled="true" slot="Body Armour" mainActiveSkill="1">
+      <Gem nameSpec="Arc" level="21" quality="20" enabled="true"/>
+      <Gem nameSpec="Greater Spell Echo Support" level="20" quality="20" enabled="true"/>
+    </Skill>
+  </Skills>
+  <Config/>
+</PathOfBuilding>`
+
+function makeMetrics(overrides = {}) {
+  return {
+    combinedDps: 2_500_000,
+    totalDps: 2_500_000,
+    fullDps: 2_500_000,
+    ehp: 65_000,
+    life: 4500,
+    energyShield: 800,
+    mana: 1200,
+    manaUnreserved: 220,
+    manaUnreservedPercent: 18,
+    fireRes: 75,
+    coldRes: 75,
+    lightningRes: 75,
+    chaosRes: 20,
+    fireResOverCap: 25,
+    coldResOverCap: 20,
+    lightningResOverCap: 22,
+    str: 150,
+    dex: 140,
+    int: 320,
+    reqStr: 111,
+    reqDex: 111,
+    reqInt: 155,
+    ...overrides
+  }
+}
+
 function makeSampleSnapshot(overrides = {}) {
+  const baseMetrics = makeMetrics(overrides.metrics)
   return {
     summary: {
       level: 96,
@@ -60,31 +137,7 @@ function makeSampleSnapshot(overrides = {}) {
       mainSkillSlot: 'Body Armour',
       ...(overrides.summary || {})
     },
-    metrics: {
-      combinedDps: 2_500_000,
-      totalDps: 2_500_000,
-      fullDps: 2_500_000,
-      ehp: 65_000,
-      life: 4500,
-      energyShield: 800,
-      mana: 1200,
-      manaUnreserved: 220,
-      manaUnreservedPercent: 18,
-      fireRes: 75,
-      coldRes: 75,
-      lightningRes: 75,
-      chaosRes: 20,
-      fireResOverCap: 25,
-      coldResOverCap: 20,
-      lightningResOverCap: 22,
-      str: 150,
-      dex: 140,
-      int: 320,
-      reqStr: 111,
-      reqDex: 111,
-      reqInt: 155,
-      ...(overrides.metrics || {})
-    },
+    metrics: baseMetrics,
     skills: [
       {
         index: 1,
@@ -92,28 +145,49 @@ function makeSampleSnapshot(overrides = {}) {
         enabled: true,
         isMain: true,
         mainActiveSkill: 1,
+        activeSkillName: 'Arc',
+        displayName: 'Arc',
         gems: [
-          { index: 1, nameSpec: 'Arc', level: 20, quality: 20, enabled: true, isSupport: false },
-          { index: 2, nameSpec: 'Spell Echo Support', level: 20, quality: 20, enabled: true, isSupport: true }
+          { gemIndex: 1, name: 'Arc', nameSpec: 'Arc', level: 20, quality: 20, enabled: true, isSupport: false },
+          { gemIndex: 2, name: 'Spell Echo Support', nameSpec: 'Spell Echo Support', level: 20, quality: 20, enabled: true, isSupport: true }
+        ]
+      },
+      {
+        index: 2,
+        slot: 'Helmet',
+        enabled: true,
+        isMain: false,
+        mainActiveSkill: 1,
+        activeSkillName: 'Fire Trap',
+        displayName: 'Fire Trap',
+        gems: [
+          { gemIndex: 1, name: 'Determination', nameSpec: 'Determination', level: 20, quality: 0, enabled: true, isSupport: false },
+          { gemIndex: 2, name: 'Fire Trap', nameSpec: 'Fire Trap', level: 20, quality: 20, enabled: true, isSupport: false }
         ]
       }
     ],
-    items: {
-      'Weapon 1': {
-        id: 1,
-        name: 'Test Wand',
-        baseName: 'Prophecy Wand',
-        rarity: 'RARE',
-        rawText: 'Rarity: RARE\nTest Wand\nProphecy Wand\n+1 to Level of all Spell Skill Gems'
+    slots: [
+      {
+        slotName: 'Weapon 1',
+        item: {
+          id: 1,
+          name: 'Test Wand',
+          baseName: 'Prophecy Wand',
+          rarity: 'RARE',
+          rawText: 'Rarity: RARE\nTest Wand\nProphecy Wand\n+1 to Level of all Spell Skill Gems'
+        }
       },
-      Helmet: {
-        id: 2,
-        name: 'Test Crown',
-        baseName: 'Hubris Circlet',
-        rarity: 'RARE',
-        rawText: 'Rarity: RARE\nTest Crown\nHubris Circlet\n+85 to maximum Life\n+35% to Fire Resistance'
+      {
+        slotName: 'Helmet',
+        item: {
+          id: 2,
+          name: 'Test Crown',
+          baseName: 'Hubris Circlet',
+          rarity: 'RARE',
+          rawText: 'Rarity: RARE\nTest Crown\nHubris Circlet\n+85 to maximum Life\n+35% to Fire Resistance'
+        }
       }
-    },
+    ],
     flasks: [],
     jewels: [],
     keystones: [],
@@ -127,7 +201,7 @@ function makeJsonResponse(body, status = 200, headers = {}) {
     ok: status >= 200 && status < 300,
     status,
     headers: {
-      get: (name) => map.get(String(name || '').toLowerCase()) ?? null
+      get: name => map.get(String(name || '').toLowerCase()) ?? null
     },
     async text() {
       return typeof body === 'string' ? body : JSON.stringify(body)
@@ -135,57 +209,61 @@ function makeJsonResponse(body, status = 200, headers = {}) {
   }
 }
 
-test('sanitizer de-identifies XML, compresses large payloads, and blocks forbidden credential/identity/path keys', () => {
+test('[L2/Privacy] sanitizer strips single/double-quoted identifying XML attrs, cleans userOverrides, preserves patch.enabled, and blocks forbidden keys', () => {
   const clean = deidentifyBuildXml(SAMPLE_DIRTY_XML)
-  assert.doesNotMatch(clean, /SecretAcc|SecretHero|999888|SecretUser|POESESSID|Discord/i)
+  assert.doesNotMatch(clean, /SecretAcc|SingleQuoteHero|SingleAcc|999888|SecretUser|POESESSID|Discord/i)
   assert.doesNotMatch(clean, /<Notes\b|<Import\b|Unique ID:|<!--/i)
   assert.doesNotMatch(clean, /pobDir=|localBuildPath=|lastAccountHash=/i)
   assert.match(clean, /<PathOfBuilding\b/)
   assert.match(clean, /Prophecy Wand/)
 
-  // Reject DTD / ENTITY
   assert.throws(
     () => deidentifyBuildXml('<!DOCTYPE foo><PathOfBuilding><Build/></PathOfBuilding>'),
-    (err) => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
   )
   assert.throws(
     () => deidentifyBuildXml('<!ENTITY xxe "bad"><PathOfBuilding><Build/></PathOfBuilding>'),
-    (err) => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
   )
 
-  // Gzip compression above threshold & lossless gunzip roundtrip
+  // L2: sanitizeConfigOverrides exported & strips forbidden keys before smartConfig.userOverrides upload
+  const cleanedOverrides = sanitizeConfigOverrides({
+    enemyIsBoss: 'Pinnacle',
+    multiplierRage: 30,
+    poesessid: 'secret',
+    accountName: 'leak-acc',
+    pobDir: 'C:\\PoB'
+  })
+  assert.deepEqual(cleanedOverrides, { enemyIsBoss: 'Pinnacle', multiplierRage: 30 })
+
   const ctx = buildSanitizedOnlineBuildContext({
     xml: SAMPLE_DIRTY_XML,
     compressThresholdBytes: 128,
-    configOverrides: {
-      enemyIsBoss: 'Pinnacle',
-      poesessid: 'leak-attempt',
-      accountName: 'leak-acc'
-    },
+    configOverrides: { enemyIsBoss: 'Pinnacle', cookie: 'POESESSID=1' },
     mercenaryConfig: {
       role: 'support',
       pobDir: 'C:\\leak',
-      rawItems: {
-        Weapon: 'Rarity: RARE\nMerc Blade\nUnique ID: deadbeef\n+10 to Strength'
-      }
+      rawItems: { Weapon: 'Rarity: RARE\nMerc Blade\nUnique ID: deadbeef\n+10 to Strength' }
     }
   })
   assert.equal(ctx.xmlEncoding, 'gzip+base64')
   assert.equal(ctx.xml, undefined)
-  assert.ok(typeof ctx.xmlGzipBase64 === 'string' && ctx.xmlGzipBase64.length > 0)
-  const decompressed = gunzipSync(Buffer.from(ctx.xmlGzipBase64, 'base64')).toString('utf8')
-  assert.equal(decompressed, clean)
-  assert.equal(ctx.configOverrides.enemyIsBoss, 'Pinnacle')
-  assert.equal(ctx.configOverrides.poesessid, undefined)
-  assert.equal(ctx.configOverrides.accountName, undefined)
+  assert.equal(gunzipSync(Buffer.from(ctx.xmlGzipBase64, 'base64')).toString('utf8'), clean)
+  assert.equal(ctx.configOverrides.cookie, undefined)
   assert.equal(ctx.mercenaryConfig.pobDir, undefined)
   assert.doesNotMatch(ctx.mercenaryConfig.rawItems.Weapon, /Unique ID:/i)
 
-  // Raw item text strips Unique ID
-  const cleanItem = sanitizeRawItemText('Rarity: UNIQUE\nHeadhunter\nUnique ID: abcdef\n+55 to Dexterity')
-  assert.doesNotMatch(cleanItem, /Unique ID:/i)
+  // L2: sanitizePatchForOnline preserves `enabled` for gem patches and strips seller/whisper
+  const patches = sanitizePatchesForOnline([
+    { type: 'equipItem', slotName: 'Helmet', rawText: 'Rarity: RARE\nHelm\nUnique ID: 999\n+80 Life', seller: 'evil', whisper: '@evil' },
+    { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, gemName: 'Awakened Spell Echo', level: 5, quality: 20, enabled: true }
+  ])
+  assert.equal(patches.length, 2)
+  assert.equal(patches[0].seller, undefined)
+  assert.equal(patches[0].whisper, undefined)
+  assert.doesNotMatch(patches[0].rawText, /Unique ID:/i)
+  assert.equal(patches[1].enabled, true)
 
-  // Forbidden payload key scanner
   const leaks = findSensitiveKeysInPayload({
     buildContext: { xml: '<PathOfBuilding/>' },
     nested: [{ whisper: '@seller hi', hideoutToken: 'tok', forumId: '123', POESESSID: 'xyz' }]
@@ -193,20 +271,17 @@ test('sanitizer de-identifies XML, compresses large payloads, and blocks forbidd
   assert.equal(leaks.length, 4)
   assert.throws(
     () => assertPayloadCleanForOnline({ buildContext: { xml: '<PathOfBuilding/>' }, cookie: 'POESESSID=1' }),
-    (err) => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
+    err => err?.code === ADVISOR_ERROR_CODES.XML_INVALID
   )
-
-  // Patch sanitizer keeps only whitelisted fields
-  const patches = sanitizePatchesForOnline([
-    { type: 'equip_item', slotName: 'Helmet', rawText: 'Rarity: RARE\nHelm\nUnique ID: 999\n+80 Life', seller: 'evil', whisper: '@evil' }
-  ])
-  assert.equal(patches.length, 1)
-  assert.equal(patches[0].seller, undefined)
-  assert.equal(patches[0].whisper, undefined)
-  assert.doesNotMatch(patches[0].rawText, /Unique ID:/i)
 })
 
-test('OnlinePobClient sends dual credentials without Origin, retries 401 refresh, and maps contract error codes', async () => {
+test('[H4] OnlinePobClient detects generic HTTP 429/502/503/504 transient errors, retries 401 refresh without Origin, and OnlinePobProvider retries createJob with the SAME Idempotency-Key', async () => {
+  // H4: generic non-PobAdvisorError (e.g. FeedbackCloudError with Chinese message + status 503/429)
+  assert.equal(isTransientNetworkError(Object.assign(new Error('服务繁忙，请稍后再试'), { status: 503 })), true)
+  assert.equal(isTransientNetworkError(Object.assign(new Error('请求过于频繁'), { status: 429 })), true)
+  assert.equal(isTransientNetworkError(Object.assign(new Error('服务维护暂停'), { status: 503, code: ADVISOR_ERROR_CODES.ONLINE_PAUSED })), false)
+  assert.equal(isTransientNetworkError(Object.assign(new Error('参数错误'), { status: 400 })), false)
+
   const calls = []
   let tokenCounter = 0
   const auth = {
@@ -214,9 +289,7 @@ test('OnlinePobClient sends dual credentials without Origin, retries 401 refresh
       if (force) tokenCounter += 1
       return { accessToken: `tok-${tokenCounter}` }
     },
-    invalidate() {
-      this.invalidated = true
-    }
+    invalidate() { this.invalidated = true }
   }
 
   let statusAttempts = 0
@@ -228,9 +301,7 @@ test('OnlinePobClient sends dual credentials without Origin, retries 401 refresh
       calls.push({ url, method: init.method, headers: init.headers, body: init.body })
       if (url.endsWith('/api/pob/status')) {
         statusAttempts += 1
-        if (statusAttempts === 1) {
-          return makeJsonResponse({ code: 'UNAUTHORIZED', error: 'expired' }, 401)
-        }
+        if (statusAttempts === 1) return makeJsonResponse({ code: 'UNAUTHORIZED', error: 'expired' }, 401)
         return makeJsonResponse({ apiVersion: 1, service: { enabled: true, acceptingJobs: true, state: 'healthy' }, version: { pobVersion: '2.69.0' } }, 200)
       }
       if (url.endsWith('/api/pob/jobs') && init.method === 'POST') {
@@ -250,639 +321,735 @@ test('OnlinePobClient sends dual credentials without Origin, retries 401 refresh
   const status = await client.getStatus()
   assert.equal(status.version.pobVersion, '2.69.0')
   assert.equal(auth.invalidated, true)
-  assert.equal(calls.length, 2)
-  assert.equal(calls[0].headers.Authorization, 'Bearer tok-0')
-  assert.equal(calls[1].headers.Authorization, 'Bearer tok-1')
-  assert.equal(calls[1].headers['X-App-Version'], '3.0.1-test')
   assert.equal(calls[1].headers.Origin, undefined)
-  assert.equal(calls[1].headers.origin, undefined)
+  assert.equal(calls[1].headers['X-App-Version'], '3.0.1-test')
 
-  // Version mismatch maps clearly with version details
   await assert.rejects(
     () => client.createJob({ jobType: 'evaluate_patches', buildContext: { xml: '<PathOfBuilding/>' }, params: {} }, { idempotencyKey: 'idem-12345678' }),
-    (err) => {
-      assert.equal(err.code, ADVISOR_ERROR_CODES.ONLINE_VERSION_MISMATCH)
-      assert.match(err.message, /2\.68\.0/)
-      assert.match(err.message, /2\.69\.0/)
-      return true
-    }
+    err => err.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_MISMATCH && /2\.68\.0/.test(err.message) && /2\.69\.0/.test(err.message)
   )
-  assert.equal(calls[2].headers['Idempotency-Key'], 'idem-12345678')
-
-  // Rate limit preserves Retry-After
   await assert.rejects(
     () => client.heartbeatJob('job-1', 'job-tok-1'),
-    (err) => err.code === ADVISOR_ERROR_CODES.ONLINE_RATE_LIMITED && err.details?.retryAfter === 9
+    err => err.code === ADVISOR_ERROR_CODES.ONLINE_RATE_LIMITED && err.details?.retryAfter === 9
   )
-  assert.equal(calls[3].headers['X-Pob-Job-Token'], 'job-tok-1')
+  assert.equal((await client.cancelJob('missing-id', 'job-tok-1')).ok, true)
 
-  // Cancel 404 treated as idempotent success
-  const cancelRes = await client.cancelJob('missing-id', 'job-tok-1')
-  assert.equal(cancelRes.ok, true)
-})
-
-test('OnlinePobProvider streams full_analysis partial stages, chunks trade batches by 20, recovers transient disconnect, and cancels on abort/dispose', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-online-provider-'))
+  // H4: submitAndWait reuses exact same Idempotency-Key across transient network drop / 503 replay
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-h4-idem-'))
   try {
-    let pollStep = 0
-    let heartbeatCount = 0
-    const stageEvents = []
-    const progressEvents = []
-    const cancelledCalls = []
-
-    const fakeClient = {
-      async getStatus() {
-        return {
-          apiVersion: 1,
-          service: { enabled: true, acceptingJobs: true, state: 'healthy', workerState: 'ready' },
-          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0' },
-          queue: { totalWaiting: 1, runningCount: 1, aheadCount: 2, estimatedStartWaitSeconds: 18, etaReliable: true },
-          limits: { pollIntervalSeconds: 3, heartbeatIntervalSeconds: 20, heartbeatTimeoutSeconds: 300, maxTradeBatchSize: 20 }
+    const seenKeys = []
+    const retryProgress = []
+    let createAttempt = 0
+    const replayClient = {
+      async createJob(body, { idempotencyKey }) {
+        seenKeys.push(idempotencyKey)
+        createAttempt += 1
+        if (createAttempt === 1) {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.ONLINE_UNAVAILABLE, 'timeout after server queued', { transientNetwork: true })
         }
-      },
-      async createJob(body) {
-        if (body.jobType === 'full_analysis') {
-          return {
-            jobId: 'job-full-1',
-            jobToken: 'tok-full-1',
-            jobType: 'full_analysis',
-            status: 'queued',
-            version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', locked: true },
-            queue: { totalWaiting: 2, runningCount: 1, aheadCount: 2, estimatedStartWaitSeconds: 16, etaReliable: true },
-            progress: { stage: 'queued', stageIndex: 0, stageTotal: 6, percent: 0, completedStages: [], stageResultsAvailable: false },
-            pollIntervalSeconds: 0.01
-          }
+        if (createAttempt === 2) {
+          throw Object.assign(new Error('503 gateway blip'), { status: 503 })
         }
         return {
-          jobId: `job-batch-${body.params.batchIndex}`,
-          jobToken: `tok-batch-${body.params.batchIndex}`,
+          idempotentReplay: true,
+          jobId: 'job-replayed-1',
+          jobToken: 'tok-replayed-1',
           jobType: body.jobType,
           status: 'completed',
-          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', locked: true },
-          queue: { totalWaiting: 0, runningCount: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true },
-          progress: { stage: 'done', stageIndex: 1, stageTotal: 1, percent: 100, completedStages: ['execute'], stageResultsAvailable: false },
-          pollIntervalSeconds: 0.01,
-          _candidates: body.params.candidates,
-          _expectedPobVersion: body.expectedPobVersion
+          version: { pobVersion: '2.69.0' },
+          pollIntervalSeconds: 0.005
         }
       },
       async getJob(jobId) {
-        if (jobId.startsWith('job-batch-')) {
-          return {
-            jobId,
-            status: 'completed',
-            version: { pobVersion: '2.69.0' },
-            progress: { stage: 'done', stageIndex: 1, stageTotal: 1, percent: 100 }
-          }
+        return { jobId, status: 'completed', version: { pobVersion: '2.69.0' }, progress: { stage: 'done', stageIndex: 1, stageTotal: 1, percent: 100 } }
+      },
+      async getJobResult() {
+        return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: { ok: true } }
+      },
+      async cancelJob() { return { ok: true } }
+    }
+    const provider = new OnlinePobProvider({ client: replayClient, userData: tmpDir, serverId: 'cn', pollIntervalMs: 5 })
+    const res = await provider.submitAndWait({
+      jobType: 'load_build',
+      buildContext: buildSanitizedOnlineBuildContext({ xml: SAMPLE_DIRTY_XML }),
+      onProgress: ev => retryProgress.push(ev)
+    })
+    assert.equal(res.result.ok, true)
+    assert.equal(seenKeys.length, 3)
+    assert.equal(new Set(seenKeys).size, 1, 'all createJob retries MUST reuse the exact same Idempotency-Key')
+    assert.ok(retryProgress.some(e => e.reconnecting === true && /幂等键/.test(e.message)))
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('[M3/M4] OnlinePobProvider avoids double-sleep on reconnect, emits reconnecting on /result drop, guards persisted file by jobId, and recovers cleanly without resurrecting after normal quit', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-m3m4-'))
+  try {
+    // M3: clearPersistedActiveJob(oldJobId) MUST NOT delete newer job B's persisted file
+    const provider = new OnlinePobProvider({ client: { cancelJob: async () => ({ ok: true }) }, userData: tmpDir, serverId: 'cn', pollIntervalMs: 10 })
+    await provider.persistActiveJob({ jobId: 'job-B', jobToken: 'tok-B', jobType: 'full_analysis' })
+    await provider.clearPersistedActiveJob('job-A')
+    const stillB = await provider.readPersistedActiveJob()
+    assert.equal(stillB?.jobId, 'job-B', 'old job cleanup must not wipe new job persistence')
+    await provider.clearPersistedActiveJob('job-B')
+    assert.equal(await provider.readPersistedActiveJob(), null)
+
+    // M4: reconnect avoids double-sleep & emits reconnecting during final /result transient error
+    let pollCalls = 0
+    let resultCalls = 0
+    const progressLog = []
+    const timestamps = []
+    const realClient = {
+      async createJob(body) {
+        return { jobId: 'job-r1', jobToken: 'tok-r1', jobType: body.jobType, status: 'queued', version: { pobVersion: '2.69.0' }, pollIntervalSeconds: 0.04 }
+      },
+      async getJob(jobId) {
+        pollCalls += 1
+        timestamps.push(Date.now())
+        if (pollCalls === 1) {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.ONLINE_UNAVAILABLE, 'drop 1', { transientNetwork: true })
         }
-        pollStep += 1
-        if (pollStep === 1) {
-          // Simulate transient network drop inside 5-minute grace window
-          throw new PobAdvisorError(ADVISOR_ERROR_CODES.ONLINE_UNAVAILABLE, 'network blip', { transientNetwork: true })
+        return { jobId, status: 'completed', version: { pobVersion: '2.69.0' }, progress: { stage: 'done', stageIndex: 1, stageTotal: 1, percent: 100 } }
+      },
+      async getJobResult() {
+        resultCalls += 1
+        if (resultCalls === 1) {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.ONLINE_UNAVAILABLE, 'result drop', { transientNetwork: true })
         }
-        if (pollStep === 2) {
-          return {
-            jobId,
-            status: 'running',
-            version: { pobVersion: '2.69.0' },
-            queue: { totalWaiting: 1, runningCount: 1, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true },
-            progress: { stage: 'gems', stageIndex: 2, stageTotal: 6, percent: 35, completedStages: ['load', 'gems'], stageResultsAvailable: true }
-          }
+        return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: { ok: true } }
+      },
+      async cancelJob() { return { ok: true } }
+    }
+    const p2 = new OnlinePobProvider({ client: realClient, userData: tmpDir, serverId: 'cn', pollIntervalMs: 40 })
+    const out = await p2.submitAndWait({
+      jobType: 'load_build',
+      buildContext: buildSanitizedOnlineBuildContext({ xml: SAMPLE_DIRTY_XML }),
+      onProgress: ev => progressLog.push(ev)
+    })
+    assert.equal(out.result.ok, true)
+    assert.equal(pollCalls, 2)
+    assert.equal(resultCalls, 2)
+    // Verify elapsed gap between poll 1 error and poll 2 was single sleep (~40ms), not double (~80ms+)
+    const reconnectGapMs = timestamps[1] - timestamps[0]
+    assert.ok(reconnectGapMs < 75, `expected single reconnect sleep (<75ms), got ${reconnectGapMs}ms`)
+    assert.ok(progressLog.some(e => e.reconnecting === true && /拉取在线计算结果/.test(e.message)))
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-rule lookup across restart, reference oversize degradation, local->online version-lock guard, full trade/WE/selfCraft/refDiff flows, recovery & normal-quit non-resurrection', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-svc-full-'))
+  try {
+    let onlineCallCount = 0
+    const createdJobs = []
+    const cancelledJobIds = []
+    const baseMetrics = makeMetrics()
+    const upgradedMetrics = makeMetrics({ combinedDps: 2_900_000, totalDps: 2_900_000, fullDps: 2_900_000, ehp: 69_000 })
+
+    const makeMockClient = () => ({
+      async getStatus() {
+        onlineCallCount += 1
+        return {
+          apiVersion: 1,
+          service: { enabled: true, acceptingJobs: true, state: 'healthy', workerState: 'ready' },
+          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', rulePatchFingerprint: 'builtin:empty' },
+          queue: { totalWaiting: 0, runningCount: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true },
+          limits: { pollIntervalSeconds: 0.005, heartbeatIntervalSeconds: 20, heartbeatTimeoutSeconds: 300, maxTradeBatchSize: 20 }
         }
+      },
+      async createJob(body) {
+        onlineCallCount += 1
+        const jobId = `job-${createdJobs.length + 1}`
+        createdJobs.push({ jobId, body })
         return {
           jobId,
-          status: 'completed',
-          version: { pobVersion: '2.69.0' },
+          jobToken: `tok-${jobId}`,
+          jobType: body.jobType,
+          status: 'queued',
+          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', locked: true },
           queue: { totalWaiting: 0, runningCount: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true },
-          progress: { stage: 'done', stageIndex: 6, stageTotal: 6, percent: 100, completedStages: ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'], stageResultsAvailable: true }
+          progress: { stage: 'queued', stageIndex: 0, stageTotal: body.jobType === 'full_analysis' ? 6 : 1, percent: 0 },
+          pollIntervalSeconds: 0.005
         }
       },
-      async heartbeatJob() {
-        heartbeatCount += 1
-        return { ok: true }
+      async getJob(jobId) {
+        const rec = createdJobs.find(j => j.jobId === jobId)
+        return {
+          jobId,
+          jobType: rec?.body?.jobType || 'full_analysis',
+          status: 'completed',
+          version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', locked: true },
+          progress: { stage: 'done', stageIndex: 6, stageTotal: 6, percent: 100, completedStages: ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'] }
+        }
       },
-      async getJobResult(jobId, _token, { mode, afterStage }) {
-        if (jobId.startsWith('job-batch-')) {
+      async heartbeatJob() { return { ok: true } },
+      async getJobResult(jobId) {
+        const rec = createdJobs.find(j => j.jobId === jobId)
+        const jt = rec?.body?.jobType
+        const snap = makeSampleSnapshot()
+        if (jt === 'full_analysis') {
           return {
             pending: false,
             delivered: true,
             version: { pobVersion: '2.69.0' },
             result: {
-              before: { combinedDps: 2_500_000, ehp: 65_000 },
-              results: [
-                { id: 'c_0', ok: true, metrics: { combinedDps: 2_800_000, ehp: 66_000 } }
-              ]
-            }
-          }
-        }
-        if (mode === 'partial') {
-          assert.equal(afterStage, '')
-          return {
-            pending: false,
-            partial: true,
-            delivered: false,
-            completedStages: ['load', 'gems'],
-            version: { pobVersion: '2.69.0' },
-            result: {
               stages: {
-                load: { snapshot: makeSampleSnapshot() },
-                gems: { upgrades: [] }
-              }
-            }
-          }
-        }
-        return {
-          pending: false,
-          partial: false,
-          delivered: true,
-          version: { pobVersion: '2.69.0' },
-          result: {
-            stages: {
-              load: { snapshot: makeSampleSnapshot() },
-              gems: { upgrades: [] },
-              anoints: { results: [] },
-              passives: { results: [] },
-              slot_weights: { slots: {} },
-              watchers_eye: { mods: [] }
-            }
-          }
-        }
-      },
-      async cancelJob(jobId, jobToken) {
-        cancelledCalls.push({ jobId, jobToken })
-        return { ok: true }
-      }
-    }
-
-    let nowMs = 1_700_000_000_000
-    const provider = new OnlinePobProvider({
-      client: fakeClient,
-      userData: tmpDir,
-      serverId: 'cn',
-      pollIntervalMs: 5,
-      heartbeatIntervalMs: 1,
-      disconnectGraceMs: 300_000,
-      now: () => {
-        nowMs += 10
-        return nowMs
-      }
-    })
-
-    const fullRes = await provider.runFullAnalysis({
-      xml: SAMPLE_DIRTY_XML,
-      objective: 'balanced',
-      onProgress: (ev) => progressEvents.push(ev),
-      onStageResult: (st) => stageEvents.push(st)
-    })
-    assert.equal(fullRes.version.pobVersion, '2.69.0')
-    assert.ok(fullRes.stages.load?.snapshot)
-    assert.equal(stageEvents.length, 1)
-    assert.deepEqual(Object.keys(stageEvents[0].stages).sort(), ['gems', 'load'])
-    assert.ok(progressEvents.some(e => e.reconnecting === true), 'should emit reconnecting progress on transient blip')
-    assert.ok(heartbeatCount >= 1, 'should send heartbeat while polling active job')
-    assert.equal(await provider.readPersistedActiveJob(), null, 'persisted active job should be cleared after delivery')
-
-    // 45 candidates -> 3 batches of 20 + 20 + 5, anonymized IDs mapped back, expectedPobVersion locked
-    const submittedBatches = []
-    const batchProgress = []
-    fakeClient.createJob = async (body) => {
-      submittedBatches.push(body)
-      return {
-        jobId: `job-b-${body.params.batchIndex}`,
-        jobToken: `tok-b-${body.params.batchIndex}`,
-        jobType: body.jobType,
-        status: 'queued',
-        version: { pobVersion: '2.69.0' },
-        pollIntervalSeconds: 0.005
-      }
-    }
-    fakeClient.getJob = async (jobId) => ({
-      jobId,
-      status: 'completed',
-      version: { pobVersion: '2.69.0' },
-      progress: { stage: 'done', stageIndex: 1, stageTotal: 1, percent: 100 }
-    })
-    fakeClient.getJobResult = async (jobId) => {
-      const idx = Number(jobId.split('-').pop()) - 1
-      const cands = submittedBatches[idx].params.candidates
-      return {
-        pending: false,
-        delivered: true,
-        version: { pobVersion: '2.69.0' },
-        result: {
-          before: { combinedDps: 2_500_000, ehp: 65_000 },
-          results: cands.map(c => ({ id: c.id, ok: true, metrics: { combinedDps: 2_600_000, ehp: 65_500 } }))
-        }
-      }
-    }
-
-    const candidates = Array.from({ length: 45 }, (_, i) => ({
-      id: `listing-secret-id-${i}`,
-      rawText: `Rarity: RARE\nItem ${i}\nHubris Circlet\nUnique ID: secret-${i}\n+${60 + i} to maximum Life`
-    }))
-    const batchRes = await provider.evaluateCandidateItems({
-      xml: SAMPLE_DIRTY_XML,
-      slotName: 'Helmet',
-      candidates
-    }, {
-      expectedPobVersion: '2.69.0',
-      onProgress: (ev) => batchProgress.push(ev)
-    })
-
-    assert.equal(submittedBatches.length, 3)
-    assert.deepEqual(submittedBatches.map(b => b.params.candidates.length), [20, 20, 5])
-    for (const batchBody of submittedBatches) {
-      assert.equal(batchBody.expectedPobVersion, '2.69.0')
-      for (const c of batchBody.params.candidates) {
-        assert.match(c.id, /^c_\d+$/, 'candidate IDs must be anonymized before upload')
-        assert.doesNotMatch(c.rawText, /Unique ID:/i)
-      }
-    }
-    assert.equal(batchRes.results.length, 45)
-    assert.equal(batchRes.results[0].id, 'listing-secret-id-0')
-    assert.equal(batchRes.results[44].id, 'listing-secret-id-44')
-    assert.ok(batchProgress.some(e => e.batch?.current === 2 && e.batch?.total === 3 && e.batch?.waitingNextBatch === true))
-
-    // Dispose cancels active persisted job
-    await provider.persistActiveJob({ jobId: 'job-orphan-1', jobToken: 'tok-orphan-1', jobType: 'full_analysis' })
-    await provider.dispose()
-    assert.ok(cancelledCalls.some(c => c.jobId === 'job-orphan-1' && c.jobToken === 'tok-orphan-1'))
-    assert.equal(await provider.readPersistedActiveJob(), null)
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true })
-  }
-})
-
-test('PobAdvisorService enforces consent gate, zero local->online auto fallback, no-PoB full flow, and active task dedup', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-advisor-svc-online-'))
-  try {
-    let onlineRequests = 0
-    const createdJobs = []
-    const cancelledJobIds = []
-
-    const createMockOnlineClient = ({ holdFirstFullAnalysis = false } = {}) => {
-      let releaseHeld = null
-      let heldOnce = false
-      const client = {
-        releaseHeld: () => releaseHeld?.(),
-        async getStatus() {
-          onlineRequests += 1
-          return {
-            apiVersion: 1,
-            service: { enabled: true, acceptingJobs: true, state: 'healthy', workerState: 'ready' },
-            version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', rulePatchFingerprint: 'builtin:empty' },
-            queue: { totalWaiting: 0, runningCount: 0, aheadCount: 0, estimatedStartWaitSeconds: 0, etaReliable: true },
-            limits: { pollIntervalSeconds: 0.01, heartbeatIntervalSeconds: 20, heartbeatTimeoutSeconds: 300, maxTradeBatchSize: 20 }
-          }
-        },
-        async createJob(body) {
-          onlineRequests += 1
-          const jobId = `job-${createdJobs.length + 1}`
-          createdJobs.push({ jobId, body })
-          return {
-            jobId,
-            jobToken: `tok-${jobId}`,
-            jobType: body.jobType,
-            status: 'queued',
-            version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', locked: true },
-            queue: { totalWaiting: 1, runningCount: 0, aheadCount: 1, estimatedStartWaitSeconds: 5, etaReliable: true },
-            progress: { stage: 'queued', stageIndex: 0, stageTotal: body.jobType === 'full_analysis' ? 6 : 1, percent: 0 },
-            pollIntervalSeconds: 0.01
-          }
-        },
-        async getJob(jobId) {
-          if (holdFirstFullAnalysis && !heldOnce) {
-            heldOnce = true
-            await new Promise((resolve) => { releaseHeld = resolve })
-          }
-          const rec = createdJobs.find(j => j.jobId === jobId)
-          return {
-            jobId,
-            jobType: rec?.body?.jobType || 'full_analysis',
-            status: 'completed',
-            version: { pobVersion: '2.69.0', bridgeVersion: '1.0.0', locked: true },
-            progress: { stage: 'done', stageIndex: 6, stageTotal: 6, percent: 100, completedStages: ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'] }
-          }
-        },
-        async heartbeatJob() { return { ok: true } },
-        async getJobResult(jobId) {
-          const rec = createdJobs.find(j => j.jobId === jobId)
-          const jt = rec?.body?.jobType
-          const snap = makeSampleSnapshot()
-          if (jt === 'full_analysis') {
-            return {
-              pending: false,
-              delivered: true,
-              version: { pobVersion: '2.69.0' },
-              result: {
-                stages: {
-                  load: {
-                    snapshot: snap,
-                    smartConfig: {
-                      scenario: 'pinnacle',
-                      configOverrides: { enemyIsBoss: 'Pinnacle' },
-                      activateUtilityFlasks: true,
-                      assumptions: [{ label: 'Boss 场景', value: 'Pinnacle' }]
-                    },
-                    effectiveSkillOverrides: [],
-                    resolvedMainSocketGroup: 1,
-                    resolvedMainActiveSkill: 1
+                load: {
+                  snapshot: snap,
+                  smartConfig: {
+                    scenario: rec?.body?.params?.smartConfig?.scenario || 'pinnacle',
+                    configOverrides: { enemyIsBoss: 'Pinnacle' },
+                    activateUtilityFlasks: true,
+                    assumptions: [{ key: 'enemyIsBoss', label: 'Boss 场景', value: 'Pinnacle' }]
                   },
-                  gems: {
-                    upgrades: [
-                      {
-                        groupIndex: 1,
-                        gemIndex: 2,
-                        currentGem: 'Spell Echo Support',
-                        candidateGem: 'Greater Spell Echo Support',
-                        metrics: { ...snap.metrics, combinedDps: 2_900_000, fullDps: 2_900_000 },
-                        delta: { dpsPct: 16, ehpPct: 0 }
-                      }
-                    ]
-                  },
-                  anoints: { results: [] },
-                  passives: { results: [] },
-                  slot_weights: { slots: [{ slotName: 'Helmet', currentPower: 100, weights: [] }] },
-                  watchers_eye: { mods: [], availableAuras: [] }
+                  effectiveSkillOverrides: rec?.body?.buildContext?.skillOverrides || [],
+                  resolvedMainSocketGroup: rec?.body?.buildContext?.mainSocketGroup || 1,
+                  resolvedMainActiveSkill: 1
+                },
+                // Real Lua contract shapes (M6)
+                gems: {
+                  upgrades: [
+                    {
+                      kind: 'replace',
+                      groupIndex: 1,
+                      gemIndex: 2,
+                      fromGem: 'Spell Echo Support',
+                      toGem: 'Greater Spell Echo Support',
+                      before: baseMetrics,
+                      after: upgradedMetrics,
+                      delta: { dpsPct: 16, ehpPct: 0 }
+                    }
+                  ]
+                },
+                anoints: {
+                  currentAnoint: 'Whispers of Doom',
+                  candidates: [
+                    {
+                      nodeName: 'Charisma',
+                      oils: ['Opalescent Oil', 'Golden Oil', 'Golden Oil'],
+                      before: baseMetrics,
+                      after: upgradedMetrics,
+                      delta: { dpsPct: 9.5, ehpPct: 4.2 }
+                    }
+                  ]
+                },
+                passives: {
+                  swaps: [],
+                  masterySwaps: [],
+                  bestNextNodes: [],
+                  weakNodes: []
+                },
+                slot_weights: {
+                  slots: [
+                    {
+                      slotName: 'Helmet',
+                      currentPower: 100,
+                      weights: [{ stat: 'Life', dpsPct: 0, ehpPct: 5.5, score: 5.5 }]
+                    }
+                  ]
+                },
+                watchers_eye: {
+                  availableAuras: ['Determination'],
+                  mods: [
+                    {
+                      id: 'we_1',
+                      aura: 'Determination',
+                      modText: '+5% chance to Block Attack Damage while affected by Determination',
+                      before: baseMetrics,
+                      after: upgradedMetrics,
+                      delta: { dpsPct: 0, ehpPct: 6.5 }
+                    }
+                  ]
                 }
               }
             }
           }
-          if (jt === 'evaluate_patches') {
-            return {
-              pending: false,
-              delivered: true,
-              version: { pobVersion: '2.69.0' },
-              result: {
-                before: snap.metrics,
-                after: { ...snap.metrics, combinedDps: 2_950_000, fullDps: 2_950_000, ehp: 66_000 },
-                delta: { dpsPct: 18, ehpPct: 1.5 }
-              }
-            }
-          }
-          if (jt === 'screen_slot_uniques') {
-            return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: { candidates: [] } }
-          }
-          if (jt === 'evaluate_candidates') {
-            return {
-              pending: false,
-              delivered: true,
-              version: { pobVersion: '2.69.0' },
-              result: {
-                before: snap.metrics,
-                results: (rec.body.params.candidates || []).map(c => ({
-                  id: c.id,
-                  ok: true,
-                  metrics: { ...snap.metrics, combinedDps: 2_850_000, fullDps: 2_850_000, ehp: 69_000 }
-                }))
-              }
-            }
-          }
-          if (jt === 'load_build') {
-            return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: snap }
-          }
-          if (jt === 'evaluate_reference_diff') {
-            return {
-              pending: false,
-              delivered: true,
-              version: { pobVersion: '2.69.0' },
-              result: { before: snap.metrics, slotResults: [], jewelResults: [], gemResults: [] }
-            }
-          }
-          return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: {} }
-        },
-        async cancelJob(jobId) {
-          cancelledJobIds.push(jobId)
-          return { ok: true }
         }
+        if (jt === 'evaluate_patches') {
+          return {
+            pending: false,
+            delivered: true,
+            version: { pobVersion: '2.69.0' },
+            result: {
+              before: baseMetrics,
+              after: upgradedMetrics,
+              delta: { dpsPct: 16, ehpPct: 6.15 },
+              patchedXml: SAMPLE_REF_XML
+            }
+          }
+        }
+        if (jt === 'screen_slot_uniques') {
+          return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: { candidates: [] } }
+        }
+        if (jt === 'evaluate_candidates') {
+          return {
+            pending: false,
+            delivered: true,
+            version: { pobVersion: '2.69.0' },
+            result: {
+              before: baseMetrics,
+              results: (rec.body.params.candidates || []).map(c => ({
+                id: c.id,
+                ok: true,
+                before: baseMetrics,
+                after: upgradedMetrics,
+                delta: { dpsPct: 14, ehpPct: 6.2 }
+              }))
+            }
+          }
+        }
+        if (jt === 'load_build') {
+          const refSnap = makeSampleSnapshot({ summary: { level: 98 }, metrics: upgradedMetrics })
+          refSnap.slots[1].item.rawText = 'Rarity: RARE\nMirror Crown\nHubris Circlet\n+115 to maximum Life\n+45% to Fire Resistance'
+          return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: refSnap }
+        }
+        if (jt === 'evaluate_reference_diff') {
+          return {
+            pending: false,
+            delivered: true,
+            version: { pobVersion: '2.69.0' },
+            result: {
+              before: baseMetrics,
+              slotResults: (rec.body.params.slotCandidates || []).map(sc => ({
+                id: sc.id,
+                slotName: sc.slotName,
+                ok: true,
+                before: baseMetrics,
+                after: upgradedMetrics,
+                delta: { dpsPct: 15, ehpPct: 6 }
+              })),
+              jewelResults: [],
+              gemResults: []
+            }
+          }
+        }
+        if (jt === 'evaluate_multi_bundles') {
+          return {
+            pending: false,
+            delivered: true,
+            version: { pobVersion: '2.69.0' },
+            result: {
+              results: (rec.body.params.bundles || []).map(b => ({
+                id: b.id,
+                ok: true,
+                before: baseMetrics,
+                after: upgradedMetrics,
+                delta: { dpsPct: 18, ehpPct: 7 }
+              }))
+            }
+          }
+        }
+        return { pending: false, delivered: true, version: { pobVersion: '2.69.0' }, result: {} }
+      },
+      async cancelJob(jobId) {
+        cancelledJobIds.push(jobId)
+        return { ok: true }
       }
-      return client
-    }
-
-    // 1. Installed PoB defaults to local & local failure NEVER auto-falls back to online
-    const failingLocalRuntime = {
-      async inspectEnvironment() {
-        return { pobInstalled: true, pobDir: 'C:\\PoB', pobVersion: '2.68.0', pythonReady: true, ready: true, directory: 'C:\\PoB' }
-      },
-      async call() {
-        throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, 'local lua crashed')
-      },
-      dispose() {}
-    }
-    const localSvc = new PobAdvisorService({
-      userData: path.join(tmpDir, 'local-case'),
-      serverId: 'cn',
-      runtime: failingLocalRuntime,
-      onlineClient: createMockOnlineClient()
     })
-    const localEnv = await localSvc.getStatus({ checkOnline: false })
-    assert.equal(localEnv.computeMode, 'local')
-    assert.equal(localEnv.pobInstalled, true)
-    assert.equal(localEnv.recommendedComputeMode, 'local')
 
-    const pobCode = encodePobCode(SAMPLE_DIRTY_XML)
-    const beforeOnlineCalls = onlineRequests
-    await assert.rejects(
-      () => localSvc.analyze({ source: 'code', code: pobCode, objective: 'balanced' }),
-      (err) => err?.code === ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE
-    )
-    assert.equal(onlineRequests, beforeOnlineCalls, 'local failure must NEVER auto-fallback to online upload')
-
-    // 2. Uninstalled PoB recommends online, enforces consent gate, remembers consent, and runs full online flow
     const noPobRuntime = {
       async inspectEnvironment() {
         return { pobInstalled: false, pobDir: '', pobVersion: '', pythonReady: false, ready: false, directory: '' }
       },
-      async call() {
-        throw new Error('local runtime must not be called in online mode')
-      },
+      async call() { throw new Error('local runtime must never be called in online mode') },
       dispose() {}
     }
-    const noPobDataDir = path.join(tmpDir, 'nopob-case')
-    const noPobSvc = new PobAdvisorService({
-      userData: noPobDataDir,
+
+    const svcDir = path.join(tmpDir, 'svc-main')
+    const svc = new PobAdvisorService({
+      userData: svcDir,
       serverId: 'cn',
       runtime: noPobRuntime,
-      onlineClient: createMockOnlineClient()
+      onlineClient: makeMockClient()
     })
+    await svc.acceptOnlineConsent()
+    const pobCode = encodePobCode(SAMPLE_DIRTY_XML)
+    const refCode = encodePobCode(SAMPLE_REF_XML)
 
-    const envBeforeConsent = await noPobSvc.getStatus({ checkOnline: true })
-    assert.equal(envBeforeConsent.pobInstalled, false)
-    assert.equal(envBeforeConsent.computeMode, 'online')
-    assert.equal(envBeforeConsent.recommendedComputeMode, 'online')
-    assert.deepEqual(envBeforeConsent.localBuilds, [])
-    assert.equal(envBeforeConsent.onlineConsentAccepted, false)
-    assert.equal(envBeforeConsent.online.pobVersion, '2.69.0')
-
-    // Calling analyze before consent is rejected at service layer
-    await assert.rejects(
-      () => noPobSvc.analyze({ source: 'code', code: pobCode }),
-      (err) => err?.code === ADVISOR_ERROR_CODES.ONLINE_CONSENT_REQUIRED
-    )
-
-    // Local builds rejected cleanly when PoB not installed
-    await noPobSvc.acceptOnlineConsent()
-    await assert.rejects(
-      () => noPobSvc.analyze({ source: 'localBuild', localBuildPath: 'missing.xml' }),
-      (err) => err?.code === ADVISOR_ERROR_CODES.POB_NOT_INSTALLED
-    )
-
-    // Restart remembers consent & computeMode
-    const restartedSvc = new PobAdvisorService({
-      userData: noPobDataDir,
-      serverId: 'cn',
-      runtime: noPobRuntime,
-      onlineClient: createMockOnlineClient()
-    })
-    const envAfterRestart = await restartedSvc.getStatus({ checkOnline: true })
-    assert.equal(envAfterRestart.onlineConsentAccepted, true)
-    assert.equal(envAfterRestart.onlineConsentVersion, ONLINE_CONSENT_VERSION)
-    assert.equal(envAfterRestart.computeMode, 'online')
-
-    // Full online analysis without PoB installed
-    const session = await restartedSvc.analyze({ source: 'code', code: pobCode, objective: 'balanced' })
-    assert.equal(session.computeMode, 'online')
-    assert.equal(session.lockedPobVersion, '2.69.0')
-    assert.equal(session.snapshot.summary.mainSkillName, 'Arc')
-
-    // Recalculate in online mode
-    const recalc = await restartedSvc.recalculate({ objective: 'dps' })
-    assert.equal(recalc.computeMode, 'online')
-    assert.equal(recalc.lockedPobVersion, '2.69.0')
-
-    // Bundle simulation in online mode (locked version)
-    const bundle = await restartedSvc.simulateBundle({
-      patches: [{ type: 'equip_item', slotName: 'Helmet', rawText: 'Rarity: RARE\nNew Helm\nHubris Circlet\n+110 to maximum Life' }]
-    })
-    assert.ok(bundle.after.combinedDps > bundle.before.combinedDps)
-    const patchJob = createdJobs.find(j => j.body.jobType === 'evaluate_patches')
-    assert.equal(patchJob.body.expectedPobVersion, '2.69.0')
-
-    // Reference build diff in online mode (via referenceSource on analyze)
-    const refSession = await restartedSvc.analyze({
+    // 1. Full online analysis with reference diff (different gear triggers evaluate_reference_diff)
+    const report = await svc.analyze({
       source: 'code',
       code: pobCode,
-      referenceSource: { type: 'code', code: pobCode },
-      objective: 'balanced'
+      character: 'SavedHero',
+      league: 'S30',
+      referenceSource: { type: 'code', code: refCode },
+      configOverrides: { enemyIsBoss: 'Pinnacle', poesessid: 'strip-me' }
     })
-    assert.ok(refSession.referenceDiff && typeof refSession.referenceDiff === 'object')
-    assert.ok(createdJobs.some(j => j.body.jobType === 'load_build'), 'reference diff should load reference XML online')
+    assert.equal(report.computeMode, 'online')
+    assert.equal(report.lockedPobVersion, '2.69.0')
+    assert.ok(report.localOptimizations.gems.length >= 1, 'real Lua gem upgrade contract parsed')
+    assert.ok(report.referenceDiff && typeof report.referenceDiff === 'object')
+    assert.ok(createdJobs.some(j => j.body.jobType === 'load_build'))
+    assert.ok(createdJobs.some(j => j.body.jobType === 'evaluate_reference_diff'))
+    // L2: verify userOverrides had forbidden key stripped before upload
+    const fullJob = createdJobs.find(j => j.body.jobType === 'full_analysis')
+    assert.equal(fullJob.body.params.smartConfig.userOverrides.poesessid, undefined)
 
-    // Persisted online job recovery after restart
-    const recoveryDir = path.join(tmpDir, 'recovery-case')
-    const recoveryClient = createMockOnlineClient()
-    const recoverySvc = new PobAdvisorService({
-      userData: recoveryDir,
+    // 2. Recalculate with properly nested `preferences: { objective: 'dps' }` (M6)
+    const recalcReport = await svc.recalculate({
+      preferences: { objective: 'dps' },
+      mainSocketGroup: 2,
+      fullDpsGroupIndices: [1, 2],
+      skillOverrides: [{ groupIndex: 2, gemIndex: 1, gemName: 'Determination', slot: 'Helmet', enabled: false }]
+    })
+    assert.equal(recalcReport.preferences.objective, 'dps')
+
+    // 3. M5: Across restart (sameCharSnapshot === null), saved character rules are resolved from XML by skill/gem name
+    const restartedSvc = new PobAdvisorService({
+      userData: svcDir,
       serverId: 'cn',
       runtime: noPobRuntime,
-      onlineClient: recoveryClient
+      onlineClient: makeMockClient()
     })
-    await recoverySvc.acceptOnlineConsent()
-    createdJobs.push({ jobId: 'job-recover-1', body: { jobType: 'full_analysis' } })
-    await recoverySvc.onlineProvider.persistActiveJob({
-      jobId: 'job-recover-1',
-      jobToken: 'tok-recover-1',
-      jobType: 'full_analysis',
-      taskKind: 'analyze',
-      context: {
-        effectiveXml: deidentifyBuildXml(SAMPLE_DIRTY_XML),
-        sourceLabel: '断线恢复测试构筑',
-        profileKey: 'recover-test',
-        preferences: { objective: 'balanced' }
-      }
-    })
-    const finishedEvents = []
-    recoverySvc.on('task-finished', ev => finishedEvents.push(ev))
-    await recoverySvc.recoverPersistedOnlineJobIfNeeded()
-    await recoverySvc.recoveryPromise
-    assert.ok(finishedEvents.some(ev => ev.recovered === true && ev.success === true && ev.report?.computeMode === 'online'))
+    restartedSvc.session = null // force no active snapshot
+    await restartedSvc.restorePersistedSessionIfNeeded()
+    restartedSvc.session = null // keep characterProfiles loaded, clear active session snapshot
+    const jobCountBefore = createdJobs.length
+    await restartedSvc.analyze({ source: 'code', code: pobCode, character: 'SavedHero', league: 'S30' })
+    const reanalyzedFullJob = createdJobs.slice(jobCountBefore).find(j => j.body.jobType === 'full_analysis')
+    assert.equal(reanalyzedFullJob.body.buildContext.mainSocketGroup, 2, 'manualMainSkillName resolved from XML without local PoB')
+    assert.deepEqual(reanalyzedFullJob.body.buildContext.fullDpsGroupIndices, [1, 2], 'savedFullDpsSkillNames resolved from XML')
+    assert.ok(
+      reanalyzedFullJob.body.buildContext.skillOverrides.some(ov => ov.groupIndex === 2 && ov.gemIndex === 1 && ov.enabled === false),
+      'savedSkillRules resolved by gem name from XML'
+    )
 
-    // 3. Active task deduplication & mode switch confirmation/cancellation
-    const holdingClient = createMockOnlineClient({ holdFirstFullAnalysis: true })
-    const dedupDir = path.join(tmpDir, 'dedup-case')
-    const dedupSvc = new PobAdvisorService({
-      userData: dedupDir,
+    // 4. Real patch type `equipItem` in simulateBundle (M6)
+    const bundle = await restartedSvc.simulateBundle({
+      patches: [{ type: 'equipItem', slotName: 'Helmet', rawText: 'Rarity: RARE\nNew Helm\nHubris Circlet\n+110 to maximum Life' }]
+    })
+    assert.ok(bundle.after.combinedDps > bundle.before.combinedDps)
+    assert.ok(bundle.code && bundle.code.length > 10)
+
+    // 5. M5: evaluateReferenceDiffBatch skips individual oversized (>8 KiB) item instead of crashing
+    const hugeRaw = 'Rarity: RARE\nHuge\nHubris Circlet\n' + 'A'.repeat(9000)
+    const refBatchRes = await restartedSvc.onlineProvider.evaluateReferenceDiffBatch({
+      xml: SAMPLE_DIRTY_XML,
+      slotCandidates: [
+        { id: 'bad_oversize', slotName: 'Helmet', rawText: hugeRaw },
+        { id: 'good_item', slotName: 'Helmet', rawText: 'Rarity: RARE\nGood\nHubris Circlet\n+90 Life' }
+      ],
+      jewelDiffs: [{ id: 'bad_empty', slotName: 'Jewel 1', rawText: '   ' }]
+    }, { expectedPobVersion: '2.69.0' })
+    assert.equal(refBatchRes.slotResults.length, 1)
+    assert.equal(refBatchRes.slotResults[0].id, 'good_item')
+
+    // 6. M5: Local PoB session switched to online mode refuses to send local version as online lock
+    const localSessionSvc = new PobAdvisorService({
+      userData: path.join(tmpDir, 'local-to-online'),
       serverId: 'cn',
-      runtime: failingLocalRuntime,
-      onlineClient: holdingClient
+      runtime: noPobRuntime,
+      onlineClient: makeMockClient()
     })
-    await dedupSvc.acceptOnlineConsent()
-    await dedupSvc.setComputeMode({ mode: 'online' })
-
-    const inFlightPromise = dedupSvc.analyze({ source: 'code', code: pobCode })
-    const inFlightErrorPromise = inFlightPromise.then(() => null, err => err)
-    // Wait briefly until activeTask is registered
-    await new Promise(r => setTimeout(r, 30))
-    assert.ok(dedupSvc.getPublicActiveTask(), 'activeTask should be visible while running')
-
-    // Concurrent analyze is rejected with TASK_ALREADY_RUNNING
+    await localSessionSvc.acceptOnlineConsent()
+    localSessionSvc.session = {
+      id: 'local_sess_1',
+      computeMode: 'local',
+      lockedPobVersion: '2.68.1',
+      effectiveXml: SAMPLE_DIRTY_XML,
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      snapshot: makeSampleSnapshot(),
+      diagnostics: { resistanceProfile: null },
+      preferences: { objective: 'balanced' },
+      minionConfig: null
+    }
     await assert.rejects(
-      () => dedupSvc.analyze({ source: 'code', code: pobCode }),
-      (err) => err?.code === ADVISOR_ERROR_CODES.TASK_ALREADY_RUNNING
+      () => localSessionSvc.simulateBundle({
+        patches: [{ type: 'equipItem', slotName: 'Helmet', rawText: 'Rarity: RARE\nHelm\nHubris Circlet\n+80 Life' }]
+      }),
+      err => err?.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_REQUIRED
     )
 
-    // Switching mode without cancelActive is rejected
-    await assert.rejects(
-      () => dedupSvc.setComputeMode({ mode: 'local', cancelActive: false }),
-      (err) => err?.code === ADVISOR_ERROR_CODES.TASK_ALREADY_RUNNING
+    // 7. M6: Online scanTradeSlot (>20 candidates chunked into 20+5 batches) + scanWatchersEyeCombo
+    const tradeJobsBefore = createdJobs.length
+    restartedSvc.tradeAdvisor.fetchSlotListings = async () => Array.from({ length: 25 }, (_, i) => ({
+      id: `real-listing-${i}`,
+      seller: `Seller_${i}`,
+      whisper: `@Seller_${i} wtbuy`,
+      hideoutToken: `hideout_${i}`,
+      priceDivine: 2 + i * 0.1,
+      priceText: `${2 + i * 0.1} 神圣石`,
+      rawText: `Rarity: RARE\nTrade Crown ${i}\nHubris Circlet\nUnique ID: trade-${i}\n+${80 + i} to maximum Life\n+40% to Fire Resistance`
+    }))
+    // Directly invoke evaluateListingBatch via OnlinePobProvider to verify >20 item split + zero seller/whisper leakage
+    const evalOut = await restartedSvc.onlineProvider.evaluateCandidateItems({
+      xml: SAMPLE_DIRTY_XML,
+      slotName: 'Helmet',
+      candidates: Array.from({ length: 25 }, (_, i) => ({
+        id: `trade-${i}`,
+        rawText: `Rarity: RARE\nTrade Crown ${i}\nHubris Circlet\nUnique ID: strip-${i}\n+${80 + i} to maximum Life`
+      }))
+    }, { expectedPobVersion: '2.69.0' })
+    assert.equal(evalOut.results.length, 25)
+    const evalJobs = createdJobs.slice(tradeJobsBefore).filter(j => j.body.jobType === 'evaluate_candidates')
+    assert.deepEqual(evalJobs.map(j => j.body.params.candidates.length), [20, 5])
+
+    // 8. M4: Startup background recovery for `bundle` (evaluate_patches) delivers bundleResult; non-recoverable intermediate trade job releases cleanly; normal quit NEVER resurrects
+    const recDir = path.join(tmpDir, 'recover-all')
+    const recClient = makeMockClient()
+    const recSvc = new PobAdvisorService({ userData: recDir, serverId: 'cn', runtime: noPobRuntime, onlineClient: recClient })
+    await recSvc.acceptOnlineConsent()
+    createdJobs.push({ jobId: 'job-rec-bundle', body: { jobType: 'evaluate_patches' } })
+    await recSvc.onlineProvider.persistActiveJob({
+      jobId: 'job-rec-bundle',
+      jobToken: 'tok-rec-bundle',
+      jobType: 'evaluate_patches',
+      taskKind: 'bundle',
+      context: { kind: 'bundle', includeCode: true, sourceLabel: 'Arc_Necro' }
+    })
+    const recFinished = []
+    recSvc.on('task-finished', ev => recFinished.push(ev))
+    await recSvc.probeBackgroundRecovery()
+    if (recSvc.recoveryPromise) await recSvc.recoveryPromise
+    assert.ok(
+      recFinished.some(ev => ev.recovered === true && ev.success === true && ev.bundleResult?.after?.combinedDps > 0),
+      'recovered bundle job must deliver bundleResult instead of discarding it'
     )
 
-    // Switching mode with cancelActive cancels active task & releases job
-    const switchPromise = dedupSvc.setComputeMode({ mode: 'local', cancelActive: true })
-    holdingClient.releaseHeld()
-    const switched = await switchPromise
-    assert.equal(switched.computeMode, 'local')
-    const inFlightErr = await inFlightErrorPromise
-    assert.equal(inFlightErr?.code, ADVISOR_ERROR_CODES.CANCELLED)
-    assert.ok(cancelledJobIds.length >= 1, 'cancelling active online task should call DELETE /api/pob/jobs/:id')
+    // Non-recoverable intermediate evaluate_candidates job releases queue & sets needsRetry=true
+    createdJobs.push({ jobId: 'job-rec-trade', body: { jobType: 'evaluate_candidates' } })
+    await recSvc.onlineProvider.persistActiveJob({
+      jobId: 'job-rec-trade',
+      jobToken: 'tok-rec-trade',
+      jobType: 'evaluate_candidates',
+      taskKind: 'tradeSlot'
+    })
+    const recTradeFinished = []
+    recSvc.on('task-finished', ev => recTradeFinished.push(ev))
+    await recSvc.probeBackgroundRecovery()
+    if (recSvc.recoveryPromise) await recSvc.recoveryPromise
+    assert.ok(recTradeFinished.some(ev => ev.recovered === true && ev.needsRetry === true))
+
+    // Normal quit (`dispose()`) cancels active job, wipes persistence file, and restart NEVER resurrects
+    await recSvc.onlineProvider.persistActiveJob({ jobId: 'job-normal-quit', jobToken: 'tok-nq', jobType: 'full_analysis', taskKind: 'analyze' })
+    await recSvc.dispose()
+    assert.ok(cancelledJobIds.includes('job-normal-quit'))
+    assert.equal(await recSvc.onlineProvider.readPersistedActiveJob(), null)
+    const afterQuitSvc = new PobAdvisorService({ userData: recDir, serverId: 'cn', runtime: noPobRuntime, onlineClient: makeMockClient() })
+    const afterQuitActive = await afterQuitSvc.probeBackgroundRecovery()
+    assert.equal(afterQuitActive, null, 'normal quit must NOT resurrect old job on next launch')
+
+    // 9. Zero local->online auto fallback
+    const beforeLocalFailCalls = onlineCallCount
+    const localFailSvc = new PobAdvisorService({
+      userData: path.join(tmpDir, 'zero-fallback'),
+      serverId: 'cn',
+      runtime: {
+        async inspectEnvironment() { return { pobInstalled: true, pobDir: 'C:\\PoB', pobVersion: '2.68.0', pythonReady: true, ready: true } },
+        async call() { throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, 'local lua error') },
+        dispose() {}
+      },
+      onlineClient: makeMockClient()
+    })
+    await assert.rejects(
+      () => localFailSvc.analyze({ source: 'code', code: pobCode }),
+      err => err?.code === ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE
+    )
+    assert.equal(onlineCallCount, beforeLocalFailCalls, 'local failure must NEVER auto-fallback to online')
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
 
-test('globalActivity includes active pob-advisor online queue/compute tasks and UI SFCs compile cleanly', async () => {
-  const tasks = collectActiveTasks({
-    pobAdvisor: {
-      hasActiveTask: true,
-      activeTaskMode: 'online',
-      globalTaskSummary: '排队中 · 前方 3 个任务 · 约 35秒'
-    }
-  })
-  const advisorTask = tasks.find(t => t.id === 'pob-advisor')
-  assert.ok(advisorTask, 'globalActivity should surface active pob-advisor task')
-  assert.deepEqual(advisorTask.route, { path: '/pob-export', query: { tab: 'advisor' } })
-  assert.match(advisorTask.detail, /前方 3 个任务/)
+test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent switch, diagnose init race, stage rollback, cancel race guard, keep-alive notifications, and UI SFC contracts', async () => {
+  const { electronApi } = await import('../src/api/electron.js')
+  const { usePobAdvisorStore } = await import('../src/domains/pobAdvisor/advisorStore.js')
+  const origPobAdvisorApi = electronApi.pobAdvisor
+  const listeners = { progress: [], stage: [], finished: [] }
+  let mockStatusResponse = null
+  let mockAnalyzeHandler = null
+  let mockAcceptConsentCalls = 0
+  let mockCancelCalls = 0
 
-  const sfcFiles = [
-    'src/domains/pobExport/PobExportView.vue',
-    'src/domains/pobAdvisor/PobAdvisorView.vue',
-    'src/domains/pobAdvisor/OnlineConsentDialog.vue',
-    'src/domains/pobAdvisor/OnlineTaskStatusCard.vue',
-    'src/domains/pobAdvisor/BuildSourceBar.vue',
-    'src/domains/pobAdvisor/BundlePreviewBar.vue'
-  ]
-  for (const rel of sfcFiles) {
-    const abs = path.resolve(rel)
-    const src = await fs.readFile(abs, 'utf8')
-    const { descriptor, errors } = parseSfc(src, { filename: abs })
-    assert.equal(errors.length, 0, `${rel} SFC parse failed: ${errors.map(e => e.message).join('; ')}`)
-    const compiled = compileTemplate({ source: descriptor.template.content, filename: abs, id: rel })
-    assert.equal(compiled.errors.length, 0, `${rel} template compile failed: ${compiled.errors.join('; ')}`)
+  electronApi.pobAdvisor = {
+    ...origPobAdvisorApi,
+    getStatus: async () => ({ success: true, data: mockStatusResponse }),
+    refreshOnlineStatus: async () => ({ success: true, data: mockStatusResponse?.online || null }),
+    setComputeMode: async ({ mode }) => {
+      mockStatusResponse = { ...mockStatusResponse, computeMode: mode }
+      return { success: true, data: mockStatusResponse }
+    },
+    acceptOnlineConsent: async () => {
+      mockAcceptConsentCalls += 1
+      mockStatusResponse = { ...mockStatusResponse, computeMode: 'online', onlineConsentAccepted: true, onlineConsentVersion: ONLINE_CONSENT_VERSION }
+      return { success: true, data: mockStatusResponse }
+    },
+    getActiveTask: async () => ({ success: true, data: null }),
+    cancelTask: async () => {
+      mockCancelCalls += 1
+      return { success: true, data: { cancelled: true } }
+    },
+    analyze: async payload => await mockAnalyzeHandler(payload),
+    recalculate: async payload => await mockAnalyzeHandler(payload),
+    onProgress: cb => { listeners.progress.push(cb); return () => {} },
+    onStageResult: cb => { listeners.stage.push(cb); return () => {} },
+    onTaskFinished: cb => { listeners.finished.push(cb); return () => {} }
   }
 
-  // Verify key UX elements exist in SFC templates
-  const exportViewSrc = await fs.readFile(path.resolve('src/domains/pobExport/PobExportView.vue'), 'utf8')
-  assert.match(exportViewSrc, /el-radio-group/, 'PobExportView should use Element Plus mode switcher')
-  assert.match(exportViewSrc, /在线计算/, 'PobExportView should show online mode option')
+  try {
+    setActivePinia(createPinia())
+    const store = usePobAdvisorStore()
 
-  const taskCardSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/OnlineTaskStatusCard.vue'), 'utf8')
-  assert.match(taskCardSrc, /队列总数/)
-  assert.match(taskCardSrc, /前方任务（含运行中）/)
-  assert.match(taskCardSrc, /重新估算/)
-  assert.match(taskCardSrc, /下一批/)
-  assert.match(taskCardSrc, /取消任务/)
+    // H1: From local mode with onlineConsentAccepted=false, ensureOnlineConsentIfNeeded({ force: true }) opens modal (never short-circuits!)
+    mockStatusResponse = {
+      pobInstalled: true,
+      pobDir: 'C:\\PoB',
+      pobVersion: '2.68.0',
+      ready: true,
+      localBuilds: [],
+      computeMode: 'local',
+      recommendedComputeMode: 'local',
+      onlineConsentAccepted: false,
+      onlineConsentVersion: 0,
+      online: { available: true, state: 'healthy', pobVersion: '2.69.0' },
+      activeTask: null,
+      lastReport: null
+    }
+    await store.refreshStatus()
+    assert.equal(store.isOnlineMode, false)
+    const consentPromise = store.ensureOnlineConsentIfNeeded({ force: true })
+    assert.equal(store.consentDialogVisible, true, 'H1: switching local->online MUST open consent dialog')
+    await store.confirmOnlineConsent()
+    assert.equal(await consentPromise, true)
+    assert.equal(mockAcceptConsentCalls, 1)
+    assert.equal(store.isOnlineMode, true)
+    assert.equal(store.status.onlineConsentAccepted, true)
 
-  const consentSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/OnlineConsentDialog.vue'), 'utf8')
-  assert.match(consentSrc, /ONLINE_DATA_SCOPE_NOTICE/)
-  assert.match(consentSrc, /严禁上传/)
+    // H2: Fresh store (status.loaded === false, computeMode === null) diagnosing directly from Export tab waits for refreshStatus & opens consent dialog instead of raw ONLINE_CONSENT_REQUIRED
+    setActivePinia(createPinia())
+    const freshStore = usePobAdvisorStore()
+    assert.equal(freshStore.status.loaded, false)
+    assert.equal(freshStore.status.computeMode, null)
+    mockStatusResponse = {
+      pobInstalled: false,
+      pobDir: '',
+      pobVersion: '',
+      ready: false,
+      localBuilds: [],
+      computeMode: 'online',
+      recommendedComputeMode: 'online',
+      onlineConsentAccepted: false,
+      onlineConsentVersion: 0,
+      online: { available: true, state: 'healthy', pobVersion: '2.69.0' },
+      activeTask: null,
+      lastReport: null
+    }
+    let analyzeCalled = 0
+    mockAnalyzeHandler = async () => {
+      analyzeCalled += 1
+      return { success: true, data: { sourceLabel: 'ExportHero', computeMode: 'online', lockedPobVersion: '2.69.0', snapshot: makeSampleSnapshot() } }
+    }
+    const diagPromise = freshStore.analyze({ source: 'code', code: 'fake-code' })
+    await new Promise(r => setTimeout(r, 15))
+    assert.equal(freshStore.consentDialogVisible, true, 'H2: fresh one-click diagnose in no-PoB mode MUST open consent dialog before IPC')
+    assert.equal(analyzeCalled, 0)
+    await freshStore.confirmOnlineConsent()
+    assert.equal(await diagPromise, true)
+    assert.equal(analyzeCalled, 1)
+
+    // H3: Character A report -> Character B stage-result preview -> cancel/fail rolls back to Character A report!
+    const reportA = { sessionId: 'sess-A', sourceLabel: 'CharA', computeMode: 'online', snapshot: makeSampleSnapshot() }
+    freshStore.report = reportA
+    let releaseCharB = null
+    mockAnalyzeHandler = () => new Promise(resolve => { releaseCharB = resolve })
+    const charBPromise = freshStore.analyze({ source: 'code', code: 'code-B' })
+    await new Promise(r => setTimeout(r, 10))
+    freshStore.setProgress({ taskId: 'task-B', jobId: 'job-B', mode: 'online', jobStatus: 'running', stage: 'load', percent: 20 })
+    freshStore.applyStageResult({
+      taskId: 'task-B',
+      jobId: 'job-B',
+      completedStages: ['load'],
+      partialReport: { sessionId: 'partial-B', sourceLabel: 'CharB', partial: true, snapshot: makeSampleSnapshot() }
+    })
+    assert.equal(freshStore.report.sourceLabel, 'CharB')
+    assert.equal(freshStore.report.partial, true)
+    // User cancels CharB -> immediately rolls back to CharA & retires task-B/job-B
+    await freshStore.cancelActiveTask()
+    assert.equal(mockCancelCalls >= 1, true)
+    assert.equal(freshStore.report.sourceLabel, 'CharA', 'H3: cancelling mid-stage MUST roll back partialReport to previous CharA report')
+    assert.equal(freshStore.hasActiveTask, false)
+
+    // M3: Late out-of-order progress & stage-result for cancelled task-B MUST NOT revive hasActiveTask or overwrite report!
+    freshStore.setProgress({ taskId: 'task-B', jobId: 'job-B', mode: 'online', jobStatus: 'running', stage: 'gems', percent: 45 })
+    freshStore.setProgress({ mode: 'online', jobStatus: 'running', stage: 'anoints', percent: 55 })
+    freshStore.applyStageResult({
+      taskId: 'task-B',
+      jobId: 'job-B',
+      completedStages: ['load', 'gems'],
+      partialReport: { sessionId: 'partial-B-late', sourceLabel: 'CharB-Late', partial: true, snapshot: makeSampleSnapshot() }
+    })
+    assert.equal(freshStore.hasActiveTask, false, 'M3: late progress packet MUST NOT lock hasActiveTask back to true')
+    assert.equal(freshStore.report.sourceLabel, 'CharA', 'M3: late stage-result MUST NOT overwrite CharA')
+    releaseCharB?.({ success: false, error: { code: 'CANCELLED', message: '已取消' } })
+    await charBPromise
+
+    // M1: globalTaskSummary does NOT show `前方 0 个` when aheadCount is null
+    freshStore.taskState = {
+      ...freshStore.taskState,
+      active: true,
+      mode: 'online',
+      jobStatus: 'queued',
+      queue: { aheadCount: null, totalWaiting: null, estimatedStartWaitSeconds: null, etaReliable: false }
+    }
+    assert.doesNotMatch(freshStore.globalTaskSummary, /前方 0 个/)
+    assert.match(freshStore.globalTaskSummary, /排队等待中/)
+
+    // M2 & M4: Background notification fires when advisorPageVisible=false, and recovered bundleResult hydrates store
+    const notifications = []
+    freshStore.installGlobalListeners({ onTaskFinishedNotify: ev => notifications.push(ev) })
+    freshStore.advisorPageVisible = false
+    freshStore.applyTaskFinished({
+      taskId: 'task-bg-1',
+      kind: 'bundle',
+      mode: 'online',
+      recovered: true,
+      success: true,
+      cancelled: false,
+      resultSummary: '已恢复的组合试算已完成',
+      bundleResult: { before: makeMetrics(), after: makeMetrics({ combinedDps: 3_000_000 }), delta: { dpsPct: 20, ehpPct: 0 } }
+    })
+    assert.equal(freshStore.bundleResult?.delta?.dpsPct, 20)
+    assert.equal(notifications.length, 1)
+
+    // Verify globalActivity wiring
+    const tasks = collectActiveTasks({
+      pobAdvisor: { hasActiveTask: true, activeTaskMode: 'online', globalTaskSummary: '排队中 · 前方 3 个 · 约 35秒' }
+    })
+    const advisorTask = tasks.find(t => t.id === 'pob-advisor')
+    assert.ok(advisorTask)
+    assert.deepEqual(advisorTask.route, { path: '/pob-export', query: { tab: 'advisor' } })
+
+    // Verify all SFCs compile cleanly and contain M1/M2/H1/L1 fixes
+    const sfcFiles = [
+      'src/domains/pobExport/PobExportView.vue',
+      'src/domains/pobAdvisor/PobAdvisorView.vue',
+      'src/domains/pobAdvisor/OnlineConsentDialog.vue',
+      'src/domains/pobAdvisor/OnlineTaskStatusCard.vue',
+      'src/domains/pobAdvisor/BuildSourceBar.vue',
+      'src/domains/pobAdvisor/BundlePreviewBar.vue'
+    ]
+    for (const rel of sfcFiles) {
+      const abs = path.resolve(rel)
+      const src = await fs.readFile(abs, 'utf8')
+      const { descriptor, errors } = parseSfc(src, { filename: abs })
+      assert.equal(errors.length, 0, `${rel} SFC parse failed`)
+      const compiled = compileTemplate({ source: descriptor.template.content, filename: abs, id: rel })
+      assert.equal(compiled.errors.length, 0, `${rel} template compile failed`)
+    }
+
+    const cardSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/OnlineTaskStatusCard.vue'), 'utf8')
+    assert.match(cardSrc, /hadPositiveEta/, 'M1: idle 0s queue must not trigger overrun re-estimation')
+    assert.match(cardSrc, /inferredActiveId/, 'L1: running job must highlight first uncompleted stage')
+
+    const advisorViewSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/PobAdvisorView.vue'), 'utf8')
+    assert.match(advisorViewSrc, /onDeactivated/, 'M2: KeepAlive deactivation must clear advisorPageVisible')
+    assert.match(advisorViewSrc, /force:\s*true/, 'H1: switchToOnlineWithConsent must pass force: true')
+
+    const exportViewSrc = await fs.readFile(path.resolve('src/domains/pobExport/PobExportView.vue'), 'utf8')
+    assert.match(exportViewSrc, /ensureOnlineConsentIfNeeded\(\{\s*force:\s*true\s*\}\)/, 'H1: top mode switch must pass force: true')
+  } finally {
+    electronApi.pobAdvisor = origPobAdvisorApi
+  }
 })

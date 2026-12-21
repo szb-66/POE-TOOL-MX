@@ -37,7 +37,7 @@ const IDENTIFYING_XML_ATTRIBUTES = [
 ]
 
 const IDENTIFYING_ATTR_RE = new RegExp(
-  `\\s+(?:${IDENTIFYING_XML_ATTRIBUTES.join('|')})="[^"]*"`,
+  `\\s+(?:${IDENTIFYING_XML_ATTRIBUTES.join('|')})=(?:"[^"]*"|'[^']*')`,
   'gi'
 )
 
@@ -129,7 +129,7 @@ export function sanitizeRawItemText(rawText, { maxBytes = MAX_ONLINE_RAW_ITEM_BY
   return clean
 }
 
-function sanitizeConfigOverrides(input) {
+export function sanitizeConfigOverrides(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
   const out = {}
   let count = 0
@@ -297,7 +297,7 @@ export function sanitizePatchForOnline(patch) {
     'slotName', 'nodeId', 'socketNodeId', 'flaskIndex',
     'groupIndex', 'gemIndex', 'gemName', 'level', 'quality',
     'nodeName', 'effectId', 'oldEffectId', 'targetNodeId',
-    'label', 'utilityOnly', 'active', 'activate'
+    'label', 'utilityOnly', 'active', 'activate', 'enabled'
   ]
   for (const k of scalarKeys) {
     if (patch[k] !== undefined && patch[k] !== null) {

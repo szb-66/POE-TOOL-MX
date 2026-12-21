@@ -212,7 +212,7 @@ async function handleComputeModeChange(nextMode) {
     if (cancelActive) {
       await advisorStore.cancelActiveTask()
     }
-    const accepted = await advisorStore.ensureOnlineConsentIfNeeded()
+    const accepted = await advisorStore.ensureOnlineConsentIfNeeded({ force: true })
     if (!accepted) {
       return
     }

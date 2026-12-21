@@ -207,14 +207,15 @@ const displayMessage = computed(() => {
 
 const queueTotalText = computed(() => {
   const n = task.value.queue?.totalWaiting
-  return Number.isFinite(Number(n)) ? `${n} 个等待中` : '查询中…'
+  return (n != null && n !== '' && Number.isFinite(Number(n))) ? `${Number(n)} 个等待中` : '查询中…'
 })
 
 const aheadCountText = computed(() => {
   if (isRunningState.value) return '0 个（当前运行中）'
   const n = task.value.queue?.aheadCount
-  if (!Number.isFinite(Number(n))) return '查询中…'
-  return n <= 0 ? '0 个（即将开始）' : `${n} 个`
+  if (n == null || n === '' || !Number.isFinite(Number(n))) return '查询中…'
+  const num = Number(n)
+  return num <= 0 ? '0 个（即将开始）' : `${num} 个`
 })
 
 const liveCountdownSeconds = computed(() => {
@@ -239,7 +240,9 @@ const isReestimating = computed(() => {
   if (!isOnlineTask.value || isRunningState.value) return false
   const q = task.value.queue
   if (q?.etaReason === 'RUNNING_JOB_OVERRUN') return true
-  if (liveCountdownSeconds.value !== null && liveCountdownSeconds.value <= 0 && task.value.jobStatus === 'queued') {
+  const anchorSec = task.value.etaAnchorSeconds
+  const hadPositiveEta = anchorSec != null && Number(anchorSec) > 0
+  if (hadPositiveEta && liveCountdownSeconds.value !== null && liveCountdownSeconds.value <= 0 && task.value.jobStatus === 'queued') {
     return true
   }
   return false
@@ -273,10 +276,18 @@ const showStages = computed(() => isOnlineTask.value && isFullAnalysisTask.value
 
 const stageItems = computed(() => {
   const activeStage = task.value.stage || ''
+  const isRunning = task.value.jobStatus === 'running'
+  const explicitActiveId = (isRunning && activeStage && !completedStageSet.value.has(activeStage))
+    ? activeStage
+    : ''
+  const inferredActiveId = (!explicitActiveId && isRunning)
+    ? (ONLINE_ANALYSIS_STAGES.find(st => !completedStageSet.value.has(st.id))?.id || '')
+    : ''
+  const currentActiveId = explicitActiveId || inferredActiveId
   return ONLINE_ANALYSIS_STAGES.map(st => {
     let state = 'pending'
     if (completedStageSet.value.has(st.id)) state = 'done'
-    else if (activeStage === st.id && task.value.jobStatus === 'running') state = 'active'
+    else if (currentActiveId && currentActiveId === st.id) state = 'active'
     return { ...st, state }
   })
 })
