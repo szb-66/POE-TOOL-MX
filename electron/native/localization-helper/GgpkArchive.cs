@@ -303,22 +303,86 @@ internal static class GgpkArchive {
         return (offset, hash);
     }
 
-    private static (long Offset, byte[] Hash) WriteDirectoryRecord(Stream stream, string name, List<(uint NameHash, long Offset, byte[] ChildHash)> children, byte[]? overrideHash = null) {
+    internal static byte[] ReadEntryHash(Stream stream, long offset) {
+        Require(offset >= 28 && offset + 44 <= stream.Length, "entry offset out of bounds");
+        stream.Position = offset;
+        Span<byte> head = stackalloc byte[48];
+        stream.ReadExactly(head[..44]);
+        uint length = BinaryPrimitives.ReadUInt32LittleEndian(head);
+        int tag = BinaryPrimitives.ReadInt32LittleEndian(head.Slice(4, 4));
+        if (tag == TagFile) {
+            Require(length >= 44 && offset + length <= stream.Length, "file record length out of bounds");
+            return head.Slice(12, 32).ToArray();
+        }
+        if (tag == TagPdir) {
+            Require(offset + 48 <= stream.Length, "directory offset out of bounds");
+            stream.ReadExactly(head.Slice(44, 4));
+            Require(length >= 48 && offset + length <= stream.Length, "directory record length out of bounds");
+            return head.Slice(16, 32).ToArray();
+        }
+        throw new InvalidDataException("GGPK directory entry references unexpected record tag");
+    }
+
+    internal static byte[] ComputeDirectoryHash(IReadOnlyList<(uint NameHash, long Offset, byte[] ChildHash)> sortedChildren) {
+        byte[] combined = new byte[sortedChildren.Count * 32];
+        for (int i = 0; i < sortedChildren.Count; i++) {
+            Require(sortedChildren[i].ChildHash.Length == 32, "directory child hash must be 32 bytes");
+            sortedChildren[i].ChildHash.CopyTo(combined, i * 32);
+        }
+        return SHA256.HashData(combined);
+    }
+
+    internal static byte[] ComputeDirectoryHashFromStream(Stream stream, DirectoryNode directory, int replaceIndex = -1, byte[]? replaceChildHash = null) {
+        byte[] combined = new byte[directory.Entries.Length * 32];
+        for (int i = 0; i < directory.Entries.Length; i++) {
+            byte[] childHash = i == replaceIndex && replaceChildHash != null
+                ? replaceChildHash
+                : ReadEntryHash(stream, directory.Entries[i].Offset);
+            Require(childHash.Length == 32, "directory child hash must be 32 bytes");
+            childHash.CopyTo(combined, i * 32);
+        }
+        return SHA256.HashData(combined);
+    }
+
+    internal static void VerifyAllDirectoryHashes(Stream stream) {
+        var header = ReadHeader(stream);
+        VerifyTreeNode(stream, header.RootOffset, 0);
+    }
+
+    private static byte[] VerifyTreeNode(Stream stream, long offset, int depth) {
+        Require(depth <= MaxPathDepth, "directory tree depth exceeds supported limit");
+        Require(offset >= 28 && offset + 44 <= stream.Length, "tree node offset out of bounds");
+        stream.Position = offset;
+        Span<byte> probe = stackalloc byte[8];
+        stream.ReadExactly(probe);
+        int tag = BinaryPrimitives.ReadInt32LittleEndian(probe.Slice(4, 4));
+        if (tag == TagFile) {
+            var file = ReadFileHeader(stream, offset);
+            ReadFileBytes(stream, file, verifySha256: true);
+            return file.Hash;
+        }
+        if (tag == TagPdir) {
+            var dir = ReadDirectory(stream, offset);
+            byte[] combined = new byte[dir.Entries.Length * 32];
+            for (int i = 0; i < dir.Entries.Length; i++) {
+                byte[] childHash = VerifyTreeNode(stream, dir.Entries[i].Offset, depth + 1);
+                childHash.CopyTo(combined, i * 32);
+            }
+            byte[] expected = SHA256.HashData(combined);
+            Require(expected.AsSpan().SequenceEqual(dir.Hash), $"directory Merkle hash mismatch for '{dir.Name}'");
+            return dir.Hash;
+        }
+        throw new InvalidDataException("GGPK tree references non-FILE/PDIR record");
+    }
+
+    private static (long Offset, byte[] Hash) WriteDirectoryRecord(Stream stream, string name, List<(uint NameHash, long Offset, byte[] ChildHash)> children) {
         children.Sort(static (a, b) => a.NameHash.CompareTo(b.NameHash));
         for (int i = 1; i < children.Count; i++) {
             if (children[i].NameHash == children[i - 1].NameHash) {
                 throw new InvalidDataException($"GGPK duplicate name hash in directory {name}");
             }
         }
-        byte[] hash;
-        if (overrideHash != null) {
-            Require(overrideHash.Length == 32, "override directory hash must be 32 bytes");
-            hash = overrideHash;
-        } else {
-            byte[] combined = new byte[children.Count * 32];
-            for (int i = 0; i < children.Count; i++) children[i].ChildHash.CopyTo(combined, i * 32);
-            hash = SHA256.HashData(combined);
-        }
+        byte[] hash = ComputeDirectoryHash(children);
         long offset = stream.Position;
         uint length = checked((uint)(48L + ((long)name.Length + 1L) * 2L + (long)children.Count * 12L));
         Span<byte> head = stackalloc byte[48];
@@ -358,24 +422,34 @@ internal static class GgpkArchive {
         return WriteDirectoryRecord(stream, builder.Name, entries);
     }
 
-    internal static void WriteRootBundles2Pointer(FileStream stream, long rootEntryOffsetPosition, long expectedCurrentOffset, long newBundles2Offset) {
-        Span<byte> currentBuf = stackalloc byte[8];
-        stream.Position = rootEntryOffsetPosition;
-        stream.ReadExactly(currentBuf);
-        long actual = BinaryPrimitives.ReadInt64LittleEndian(currentBuf);
+    internal static void WriteRootBundles2Update(
+        FileStream stream,
+        DirectoryNode root,
+        int bundles2Index,
+        long expectedCurrentOffset,
+        long newBundles2Offset,
+        byte[]? newBundles2Hash = null) {
+        Require(bundles2Index >= 0 && bundles2Index < root.Entries.Length, "root Bundles2 entry index out of bounds");
+        byte[] rootBytes = new byte[root.Length];
+        stream.Position = root.Offset;
+        stream.ReadExactly(rootBytes);
+        int entryPosInRoot = checked((int)(root.EntriesOffset - root.Offset + (long)bundles2Index * 12L + 4L));
+        long actual = BinaryPrimitives.ReadInt64LittleEndian(rootBytes.AsSpan(entryPosInRoot, 8));
         if (actual != expectedCurrentOffset) {
             throw new UserError("Content.ggpk 根目录指针在提交前发生变化，已停止写入以保护游戏文件");
         }
-        Span<byte> nextBuf = stackalloc byte[8];
-        BinaryPrimitives.WriteInt64LittleEndian(nextBuf, newBundles2Offset);
-        stream.Position = rootEntryOffsetPosition;
-        stream.Write(nextBuf);
+        byte[] targetBundles2Hash = newBundles2Hash ?? ReadEntryHash(stream, newBundles2Offset);
+        byte[] newRootHash = ComputeDirectoryHashFromStream(stream, root, bundles2Index, targetBundles2Hash);
+        newRootHash.CopyTo(rootBytes.AsSpan(16, 32));
+        BinaryPrimitives.WriteInt64LittleEndian(rootBytes.AsSpan(entryPosInRoot, 8), newBundles2Offset);
+        stream.Position = root.Offset;
+        stream.Write(rootBytes);
         stream.Flush(true);
     }
 
     /// <summary>
-    /// Pure EOF-append commit: appends PoEHelper/&lt;generation&gt;/*, new _.index.bin, and new Bundles2 PDIR (preserving original Bundles2._Hash),
-    /// flushes all appended bytes, then atomically updates the single 8-byte Bundles2 offset in Root PDIR.
+    /// Pure EOF-append commit: appends PoEHelper/&lt;generation&gt;/*, new _.index.bin, and new Bundles2 PDIR with spec-compliant Merkle directory hash,
+    /// flushes all appended bytes, then atomically updates Root PDIR (Merkle hash + Bundles2 offset) in one contiguous write.
     /// </summary>
     internal static PatchWriteResult AppendPatch(
         FileStream stream,
@@ -384,6 +458,13 @@ internal static class GgpkArchive {
         IReadOnlyList<(string RelativeUnderGen, byte[] Bytes)> bundleFiles,
         byte[] candidateIndexBytes,
         Action? beforePointerFlip = null) {
+        // Read unchanged Bundles2 sibling hashes before seeking to EOF for append.
+        var existingSiblingHashes = new Dictionary<uint, byte[]>(currentLocation.Bundles2.Entries.Length);
+        foreach (var entry in currentLocation.Bundles2.Entries) {
+            if (entry.NameHash == IndexFileNameHash || entry.NameHash == PoeHelperNameHash) continue;
+            existingSiblingHashes[entry.NameHash] = ReadEntryHash(stream, entry.Offset);
+        }
+
         long startEof = stream.Length;
         stream.Position = startEof;
 
@@ -404,34 +485,40 @@ internal static class GgpkArchive {
             dir.Files[segments[^1]] = bytes;
         }
 
-        var (poeHelperOffset, _) = WriteDirectoryTree(stream, poeHelperDir);
-        var (newIndexOffset, _) = WriteFileRecord(stream, "_.index.bin", candidateIndexBytes);
+        var (poeHelperOffset, poeHelperHash) = WriteDirectoryTree(stream, poeHelperDir);
+        var (newIndexOffset, newIndexHash) = WriteFileRecord(stream, "_.index.bin", candidateIndexBytes);
         long newIndexDataOffset = newIndexOffset + 44L + ("_.index.bin".Length + 1L) * 2L;
 
-        // Build new Bundles2 PDIR preserving original Bundles2._Hash (so launcher does not revert) and all existing entries (including ggdh).
+        // Build new Bundles2 PDIR with standard GGPK v3 Merkle hash while preserving ggdh and all other entries.
         var newEntries = new List<(uint NameHash, long Offset, byte[] ChildHash)>(currentLocation.Bundles2.Entries.Length + 1);
         bool replacedIndex = false, replacedPoeHelper = false;
         foreach (var entry in currentLocation.Bundles2.Entries) {
             if (entry.NameHash == IndexFileNameHash) {
-                newEntries.Add((IndexFileNameHash, newIndexOffset, []));
+                newEntries.Add((IndexFileNameHash, newIndexOffset, newIndexHash));
                 replacedIndex = true;
             } else if (entry.NameHash == PoeHelperNameHash) {
-                newEntries.Add((PoeHelperNameHash, poeHelperOffset, []));
+                newEntries.Add((PoeHelperNameHash, poeHelperOffset, poeHelperHash));
                 replacedPoeHelper = true;
             } else {
-                newEntries.Add((entry.NameHash, entry.Offset, []));
+                newEntries.Add((entry.NameHash, entry.Offset, existingSiblingHashes[entry.NameHash]));
             }
         }
         Require(replacedIndex, "Bundles2 missing _.index.bin entry");
-        if (!replacedPoeHelper) newEntries.Add((PoeHelperNameHash, poeHelperOffset, []));
+        if (!replacedPoeHelper) newEntries.Add((PoeHelperNameHash, poeHelperOffset, poeHelperHash));
 
-        var (newBundles2Offset, _) = WriteDirectoryRecord(stream, currentLocation.Bundles2.Name, newEntries, overrideHash: currentLocation.Bundles2.Hash);
+        var (newBundles2Offset, newBundles2Hash) = WriteDirectoryRecord(stream, currentLocation.Bundles2.Name, newEntries);
         long finalLength = stream.Position;
         stream.Flush(true);
 
         beforePointerFlip?.Invoke();
 
-        WriteRootBundles2Pointer(stream, currentLocation.RootBundles2EntryOffsetPosition, currentLocation.Bundles2.Offset, newBundles2Offset);
+        WriteRootBundles2Update(
+            stream,
+            currentLocation.Root,
+            currentLocation.RootBundles2EntryIndex,
+            currentLocation.Bundles2.Offset,
+            newBundles2Offset,
+            newBundles2Hash);
         return new PatchWriteResult(
             currentLocation.RootBundles2EntryOffsetPosition,
             currentLocation.Bundles2.Offset,
@@ -443,12 +530,18 @@ internal static class GgpkArchive {
     }
 
     /// <summary>
-    /// Fallback append-only restore when Content.ggpk was externally extended after patching (cannot simply truncate to L0):
-    /// appends the verified baseline _.index.bin and a clean Bundles2 PDIR without PoEHelper, then flips the Root pointer.
+    /// Fallback append-only restore when Content.ggpk was externally extended or compacted after patching (cannot simply truncate to L0):
+    /// appends the verified baseline _.index.bin and a clean Bundles2 PDIR (without PoEHelper) with recomputed Merkle hashes, then updates Root.
     /// </summary>
     internal static PatchWriteResult AppendRestore(FileStream stream, IndexLocation currentLocation, byte[] baselineIndexBytes) {
+        var existingSiblingHashes = new Dictionary<uint, byte[]>(currentLocation.Bundles2.Entries.Length);
+        foreach (var entry in currentLocation.Bundles2.Entries) {
+            if (entry.NameHash == PoeHelperNameHash || entry.NameHash == IndexFileNameHash) continue;
+            existingSiblingHashes[entry.NameHash] = ReadEntryHash(stream, entry.Offset);
+        }
+
         stream.Position = stream.Length;
-        var (newIndexOffset, _) = WriteFileRecord(stream, "_.index.bin", baselineIndexBytes);
+        var (newIndexOffset, newIndexHash) = WriteFileRecord(stream, "_.index.bin", baselineIndexBytes);
         long newIndexDataOffset = newIndexOffset + 44L + ("_.index.bin".Length + 1L) * 2L;
 
         var newEntries = new List<(uint NameHash, long Offset, byte[] ChildHash)>(currentLocation.Bundles2.Entries.Length);
@@ -456,18 +549,24 @@ internal static class GgpkArchive {
         foreach (var entry in currentLocation.Bundles2.Entries) {
             if (entry.NameHash == PoeHelperNameHash) continue;
             if (entry.NameHash == IndexFileNameHash) {
-                newEntries.Add((IndexFileNameHash, newIndexOffset, []));
+                newEntries.Add((IndexFileNameHash, newIndexOffset, newIndexHash));
                 replacedIndex = true;
             } else {
-                newEntries.Add((entry.NameHash, entry.Offset, []));
+                newEntries.Add((entry.NameHash, entry.Offset, existingSiblingHashes[entry.NameHash]));
             }
         }
         Require(replacedIndex, "Bundles2 missing _.index.bin entry");
 
-        var (newBundles2Offset, _) = WriteDirectoryRecord(stream, currentLocation.Bundles2.Name, newEntries, overrideHash: currentLocation.Bundles2.Hash);
+        var (newBundles2Offset, newBundles2Hash) = WriteDirectoryRecord(stream, currentLocation.Bundles2.Name, newEntries);
         long finalLength = stream.Position;
         stream.Flush(true);
-        WriteRootBundles2Pointer(stream, currentLocation.RootBundles2EntryOffsetPosition, currentLocation.Bundles2.Offset, newBundles2Offset);
+        WriteRootBundles2Update(
+            stream,
+            currentLocation.Root,
+            currentLocation.RootBundles2EntryIndex,
+            currentLocation.Bundles2.Offset,
+            newBundles2Offset,
+            newBundles2Hash);
         return new PatchWriteResult(
             currentLocation.RootBundles2EntryOffsetPosition,
             currentLocation.Bundles2.Offset,
@@ -586,34 +685,57 @@ internal static class GgpkArchive {
             try { ReadIndexBytes(tampered, out _); } catch (InvalidDataException) { rejected = true; }
             if (!rejected) throw new InvalidDataException("GGPK accepted tampered index bytes");
 
-            // Verify AppendPatch preserves Bundles2._Hash and ggdh, then pointer flip + truncate restores bit-for-bit identical GGPK.
+            // Verify AppendPatch maintains spec-compliant Merkle directory hashes (Bundles2 + Root) and preserves ggdh,
+            // then tail-restore returns bit-for-bit identical GGPK, and AppendRestore also produces spec-compliant Merkle hashes matching original.
             byte[] origBundles2Hash = loc.Bundles2.Hash.ToArray();
+            byte[] origRootHash = loc.Root.Hash.ToArray();
             byte[] patchBundle = NativeBundleValidation.BuildRawEnvelope([9, 8, 7]);
             using (var rw = OpenReadWriteExclusive(ggpkPath)) {
+                VerifyAllDirectoryHashes(rw);
                 var curLoc = LocateIndex(rw);
                 AppendPatch(rw, curLoc, "g-test1", [("0.bundle.bin", patchBundle)], emptyIndex);
             }
             using (var checkStream = OpenReadShared(ggpkPath)) {
+                VerifyAllDirectoryHashes(checkStream);
                 var patchedLoc = LocateIndex(checkStream);
-                if (!patchedLoc.Bundles2.Hash.AsSpan().SequenceEqual(origBundles2Hash))
-                    throw new InvalidDataException("AppendPatch mutated Bundles2._Hash");
-                if (!TryFindFile(checkStream, patchedLoc.Bundles2, "ggdh", out _))
-                    throw new InvalidDataException("AppendPatch lost ggdh entry");
+                if (patchedLoc.Bundles2.Hash.AsSpan().SequenceEqual(origBundles2Hash))
+                    throw new InvalidDataException("AppendPatch left stale Bundles2 Merkle hash");
+                if (patchedLoc.Root.Hash.AsSpan().SequenceEqual(origRootHash))
+                    throw new InvalidDataException("AppendPatch left stale Root Merkle hash");
+                if (!TryFindFile(checkStream, patchedLoc.Bundles2, "ggdh", out var ggdhFile) || ggdhFile == null || ggdhFile.DataLength != 32)
+                    throw new InvalidDataException("AppendPatch lost or mutated ggdh entry");
                 if (!TryFindFile(checkStream, patchedLoc.Bundles2, "PoEHelper/g-test1/0.bundle.bin", out var managedFile) || managedFile == null)
                     throw new InvalidDataException("AppendPatch missing managed bundle");
                 if (!ReadFileBytes(checkStream, managedFile).AsSpan().SequenceEqual(patchBundle))
                     throw new InvalidDataException("AppendPatch managed bundle payload mismatch");
             }
+            // AppendRestore from patched state must restore exact original Bundles2 and Root Merkle hashes.
+            string appendRestoreCopy = Path.Combine(root, "append-restore.ggpk");
+            File.Copy(ggpkPath, appendRestoreCopy);
+            using (var rw = OpenReadWriteExclusive(appendRestoreCopy)) {
+                var patchedLoc = LocateIndex(rw);
+                AppendRestore(rw, patchedLoc, emptyIndex);
+            }
+            using (var checkRestore = OpenReadShared(appendRestoreCopy)) {
+                VerifyAllDirectoryHashes(checkRestore);
+                var restoredLoc = LocateIndex(checkRestore);
+                if (!restoredLoc.Bundles2.Hash.AsSpan().SequenceEqual(origBundles2Hash))
+                    throw new InvalidDataException("AppendRestore did not restore original Bundles2 Merkle hash");
+                if (!restoredLoc.Root.Hash.AsSpan().SequenceEqual(origRootHash))
+                    throw new InvalidDataException("AppendRestore did not restore original Root Merkle hash");
+                if (TryFindFile(checkRestore, restoredLoc.Bundles2, "PoEHelper/g-test1/0.bundle.bin", out _))
+                    throw new InvalidDataException("AppendRestore retained PoEHelper entry");
+            }
             using (var rw = OpenReadWriteExclusive(ggpkPath)) {
                 var patchedLoc = LocateIndex(rw);
-                WriteRootBundles2Pointer(rw, loc.RootBundles2EntryOffsetPosition, patchedLoc.Bundles2.Offset, loc.Bundles2.Offset);
+                WriteRootBundles2Update(rw, patchedLoc.Root, patchedLoc.RootBundles2EntryIndex, patchedLoc.Bundles2.Offset, loc.Bundles2.Offset);
                 rw.SetLength(ggpkBytes.Length);
                 rw.Flush(true);
             }
             if (!File.ReadAllBytes(ggpkPath).AsSpan().SequenceEqual(ggpkBytes))
                 throw new InvalidDataException("GGPK tail restore did not return bit-for-bit identical bytes");
 
-            return 7;
+            return 8;
         } finally {
             if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("ggpk-validation-", StringComparison.Ordinal)) {
                 if (OperatingSystem.IsWindows()) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(root, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
