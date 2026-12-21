@@ -221,11 +221,11 @@ export function buildQuickCommandIndex({
       category: 'feature',
       categoryLabel: CATEGORY_LABEL_MAP.feature,
       title: '游戏汉化',
-      subtitle: '国际服 Steam 一键汉化与市集翻译管理',
+      subtitle: 'Steam / 官网独立版本体汉化；市集翻译仅支持 Steam 国际服',
       badge: '国际服',
       route: '/localization',
       action: { type: 'navigate', path: '/localization' },
-      keywords: ['hanhua', 'hh', 'youxihanhua', '汉化', '翻译', 'steam', 'localization'],
+      keywords: ['hanhua', 'hh', 'youxihanhua', '汉化', '翻译', 'steam', '官网', '独立版', 'standalone', 'localization'],
       priority: 12,
       disabledFeature: false
     })

@@ -788,7 +788,10 @@ test('客户端国服服务拒绝执行，独立国际服设置不读写另一�
 
 test('国服和切服期间拒绝所有汉化IPC，不因共用设置页开放', () => {
   assert.equal(serverChannelFailure({ id: 'international' }, 'localization:status'), null)
-  assert.equal(serverChannelFailure({ id: 'cn' }, 'localization:apply').code, 'SERVER_FEATURE_UNAVAILABLE')
+  const cnDenied = serverChannelFailure({ id: 'cn' }, 'localization:apply')
+  assert.equal(cnDenied.code, 'SERVER_FEATURE_UNAVAILABLE')
+  assert.equal(cnDenied.message, '游戏汉化仅适用于国际服客户端')
+  assert.doesNotMatch(cnDenied.message, /Steam/)
   assert.equal(serverChannelFailure({ id: 'international' }, 'localization:restore', true).code, 'SERVER_SWITCHING')
 })
 

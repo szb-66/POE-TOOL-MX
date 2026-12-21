@@ -49,7 +49,7 @@ function channelFeature(channel, args) {
 export function serverChannelFailure(context, channel, switching = false, args = []) {
   if (channel.startsWith('localization:')) {
     if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受汉化操作' }
-    return context.id === 'international' ? null : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '游戏汉化仅适用于国际服 Steam 客户端' }
+    return context.id === 'international' ? null : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '游戏汉化仅适用于国际服客户端' }
   }
   if (channel.startsWith('stash-valuation:')) {
     if (channel === 'stash-valuation:cancel-scan' || channel === 'stash-valuation:cancel-sell-comparison') return null

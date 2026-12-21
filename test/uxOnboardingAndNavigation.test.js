@@ -215,13 +215,17 @@ test('quickCommandIndex 聚合功能、设置契约锚点与全局动作并正�
   assert.equal(cnCommands.some(item => item.id === 'feature:stash-valuation'), true)
   assert.equal(cnCommands.some(item => item.id === 'feature:localization'), false)
 
-  // 国际服包含 /localization
+  // 国际服包含 /localization 且文案准确区分 Steam / 官网独立版本体汉化与仅限 Steam 的市集翻译
   const intlCommands = buildQuickCommandIndex({
     catalog: availableFeatureCatalog(),
     capabilities: serverContext('international').capabilities,
     serverId: 'international'
   })
-  assert.equal(intlCommands.some(item => item.route === '/localization'), true)
+  const localizationCmd = intlCommands.find(item => item.route === '/localization')
+  assert.ok(localizationCmd)
+  assert.match(localizationCmd.subtitle, /Steam \/ 官网独立版本体汉化；市集翻译仅支持 Steam 国际服/)
+  assert.doesNotMatch(localizationCmd.subtitle, /国际服 Steam 一键汉化与市集翻译/)
+  assert.ok(searchQuickCommands(intlCommands, '官网独立版').some(item => item.id === 'feature:localization'))
 
   // 校验全部约定设置锚点契约
   const expectedAnchors = [
@@ -308,11 +312,13 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(store, /function openManual\([\s\S]*?step\.value = 0/)
   assert.match(store, /async function prepareServerSwitch\(/)
 
-  // 侧边栏动态按 group 分组、速搜入口与无 Filled 图标约束
+  // 侧边栏动态按 group 分组、速搜入口、汉化提示准确与无 Filled 图标约束
   assert.match(sidebar, /FEATURE_GROUPS/)
   assert.match(sidebar, /isGroupStart/)
   assert.doesNotMatch(sidebar, /\['items', 'tools'\]\.includes/)
   assert.match(sidebar, /exile-open-command-palette/)
+  assert.match(sidebar, /国际服 Steam \/ 官网独立版本体汉化，游戏内市集翻译仅支持 Steam 国际服/)
+  assert.doesNotMatch(sidebar, /国际服 Steam 一键汉化与市集翻译/)
   assert.doesNotMatch(sidebar, /\b\w*Filled\b/)
 
   // 更多功能弹窗支持搜索、tagline 展示与恢复默认侧边栏

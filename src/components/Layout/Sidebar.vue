@@ -35,7 +35,7 @@
       <el-menu-item
         v-if="currentServer.id === 'international'"
         index="/localization"
-        title="游戏汉化 · 国际服 Steam 一键汉化与市集翻译"
+        title="游戏汉化 · 国际服 Steam / 官网独立版本体汉化，游戏内市集翻译仅支持 Steam 国际服"
         @click="router.push('/localization')"
         @pointerenter="warmRoute('/localization')"
         @focusin="warmRoute('/localization')"
