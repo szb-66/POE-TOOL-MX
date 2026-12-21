@@ -2,12 +2,13 @@ import _m0_test from 'node:test'
 import _m0_assert from 'node:assert/strict'
 import { createHash as _m0_createHash } from 'node:crypto'
 import _m0_path from 'node:path'
-import { parseItemInfo as _m0_parseItemInfo } from '../electron/modules/item/parser.js'
+import { isMercenaryWarrantText as _m0_isMercenaryWarrantText, parseItemInfo as _m0_parseItemInfo } from '../electron/modules/item/parser.js'
 import { loadTradeCatalog as _m0_loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
 import { buildOfficialTradeQuery as _m0_buildOfficialTradeQuery, createPriceCheckModel as _m0_createPriceCheckModel, sanitizePriceCheckModel as _m0_sanitizePriceCheckModel } from '../electron/modules/priceCheck/query.js'
 import { PriceCheckService as _m0_PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { CHAOS_ERROR_CODES as _m0_CHAOS_ERROR_CODES } from '../electron/modules/chaosRecipe/errors.js'
-import { INTERNATIONAL_THUNDERQUIVER_WARRANT as _m0_INTERNATIONAL_THUNDERQUIVER_WARRANT, MERCENARY_WARRANT_FIXTURES as _m0_MERCENARY_WARRANT_FIXTURES } from './fixtures/mercenaryWarrants.js'
+import { ANNOTATED_MERCENARY_WARRANT_FB_51DAEF16 as _m0_ANNOTATED_MERCENARY_WARRANT_FB_51DAEF16, INTERNATIONAL_THUNDERQUIVER_WARRANT as _m0_INTERNATIONAL_THUNDERQUIVER_WARRANT, MERCENARY_WARRANT_FIXTURES as _m0_MERCENARY_WARRANT_FIXTURES } from './fixtures/mercenaryWarrants.js'
+import { stripItemNameDecorations as _m0_stripItemNameDecorations } from '../shared/itemNameDecoration.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
 import { readFileSync as _m1_readFileSync } from 'node:fs'
@@ -76,6 +77,7 @@ await (async () => {
   const assert = _m0_assert
   const createHash = _m0_createHash
   const path = _m0_path
+  const isMercenaryWarrantText = _m0_isMercenaryWarrantText
   const parseItemInfo = _m0_parseItemInfo
   const loadTradeCatalog = _m0_loadTradeCatalog
   const buildOfficialTradeQuery = _m0_buildOfficialTradeQuery
@@ -83,8 +85,10 @@ await (async () => {
   const sanitizePriceCheckModel = _m0_sanitizePriceCheckModel
   const PriceCheckService = _m0_PriceCheckService
   const CHAOS_ERROR_CODES = _m0_CHAOS_ERROR_CODES
+  const ANNOTATED_MERCENARY_WARRANT_FB_51DAEF16 = _m0_ANNOTATED_MERCENARY_WARRANT_FB_51DAEF16
   const INTERNATIONAL_THUNDERQUIVER_WARRANT = _m0_INTERNATIONAL_THUNDERQUIVER_WARRANT
   const MERCENARY_WARRANT_FIXTURES = _m0_MERCENARY_WARRANT_FIXTURES
+  const stripItemNameDecorations = _m0_stripItemNameDecorations
 const catalogPath = path.resolve('electron/modules/priceCheck/catalog.json')
 const catalogPromise = loadTradeCatalog(catalogPath)
 const internationalCatalogPromise = loadTradeCatalog(path.resolve('electron/modules/priceCheck/catalog.international.json'))
@@ -134,6 +138,132 @@ test('带价格尾标的佣兵凭证仍进入专用解析', () => {
   assert.equal(item.mercenary.level, 83)
   assert.equal(item.mercenary.skills.length, 6)
   assert.deepEqual(item.explicitMods, [])
+})
+
+test('工单 FB-20261221-51DAEF16：佣兵凭证清洗第三方补丁的半角与全角方括号备注并完成全链路查询', async () => {
+  const { catalog } = await catalogPromise
+  assert.equal(isMercenaryWarrantText(ANNOTATED_MERCENARY_WARRANT_FB_51DAEF16), true)
+
+  const item = parseItemInfo(ANNOTATED_MERCENARY_WARRANT_FB_51DAEF16)
+  assert.equal(item.category, '地图碎片')
+  assert.equal(item.name, '佣兵凭证')
+  assert.equal(item.mercenary.build, '连珠射手')
+  assert.equal(item.mercenary.level, 83)
+  assert.equal(item.mercenary.skills.length, 6)
+  assert.deepEqual(item.mercenary.skills.map(({ name }) => name), [
+    '冰霜射击',
+    '瓦尔：优雅',
+    '瓦尔：冰霜射击',
+    '冰锥之雨',
+    '优雅',
+    '冲刺'
+  ])
+  assert.equal(item.mercenary.skills.flatMap(({ supports }) => supports).length, 15)
+  assert.deepEqual(item.explicitMods, [])
+
+  const model = createPriceCheckModel(item, catalog)
+  assert.equal(model.identity.type, 'EleBowRangerClones')
+  assert.equal(model.identity.discriminator, 'mercenary_warrant')
+  assert.equal(model.identity.displayName, '佣兵凭证（连珠射手）')
+  assert.equal(model.item.mercenaryBuild, '连珠射手')
+  assert.deepEqual(model.mercenarySkillGroups.map(({ skill }) => skill.id), [
+    'mercenary.skill_11495',
+    'mercenary.skill_58425',
+    'mercenary.skill_16381',
+    'mercenary.skill_24409',
+    'mercenary.skill_2792',
+    'mercenary.skill_60723'
+  ])
+  assert.ok(model.mercenarySkillGroups.flatMap(({ supports }) => supports).every((support) => (
+    support.id.startsWith('mercenary.support_')
+  )))
+
+  const query = buildOfficialTradeQuery(model)
+  assert.deepEqual(query.query.type, { discriminator: 'mercenary_warrant', option: 'EleBowRangerClones' })
+  assert.equal(query.query.filters.type_filters.filters.category.option, 'map.fragment')
+})
+
+test('佣兵凭证全角方括号头部与辅助技能前后置方括号备注清洗不破坏等阶与显示文本', async () => {
+  const { catalog } = await catalogPromise
+  const annotated = `物品类别: 地图碎片
+稀 有 度: 普通
+佣兵凭证【1c】
+--------
+测试佣兵
+--------
+BD构建: 恶名连珠射手【敏】
+佣兵等级: 83
+--------
+冰霜射击【投射物】
+归返 (等阶：3)[T1]
+高等武器元素伤害 (等阶：3)【强】
+高阶多重投射【强】 (等阶：3)
+[T1]高等穿透【强】(等阶：3)【好】
+冰霜穿透[2] (等阶：2)
+--------
+瓦尔：优雅[光环]【防御】
+--------
+右键点击该物品查看佣兵详情。`
+
+  assert.equal(isMercenaryWarrantText(annotated), true)
+  const item = parseItemInfo(annotated)
+  assert.equal(item.name, '佣兵凭证')
+  assert.equal(item.mercenary.build, '恶名连珠射手')
+  assert.equal(item.mercenary.skills.length, 2)
+  assert.equal(item.mercenary.skills[0].name, '冰霜射击')
+  assert.equal(item.mercenary.skills[1].name, '瓦尔：优雅')
+  assert.deepEqual(item.mercenary.skills[0].supports, [
+    { text: '归返 (等阶：3)', name: '归返', tier: 3 },
+    { text: '高等武器元素伤害 (等阶：3)', name: '高等武器元素伤害', tier: 3 },
+    { text: '高阶多重投射 (等阶：3)', name: '高阶多重投射', tier: 3 },
+    { text: '高等穿透(等阶：3)', name: '高等穿透', tier: 3 },
+    { text: '冰霜穿透 (等阶：2)', name: '冰霜穿透', tier: 2 }
+  ])
+
+  const model = createPriceCheckModel(item, catalog)
+  assert.equal(model.identity.type, 'EleBowRangerClonesNoble')
+  assert.equal(model.mercenarySkillGroups[0].supports.length, 5)
+  assert.ok(model.mercenarySkillGroups[0].supports.every((support) => (
+    support.id.startsWith('mercenary.support_') && !/[\[\]【】]/.test(support.text)
+  )))
+})
+
+test('佣兵凭证装饰清洗对国服与国际服官方目录全部构建与技能零误伤', async () => {
+  const { catalog: cnCatalog } = await catalogPromise
+  const { catalog: enCatalog } = await internationalCatalogPromise
+  const strip = (value) => stripItemNameDecorations(value, { stripFullwidthBrackets: true })
+
+  for (const [label, catalog, unwrapBuild] of [
+    ['cn', cnCatalog, (text) => text.replace(/^佣兵凭证（|）$/g, '')],
+    ['en', enCatalog, (text) => text.replace(/^Mercenary Warrant \(|\)$/g, '')]
+  ]) {
+    const builds = (catalog.items || []).filter((entry) => entry?.discriminator === 'mercenary_warrant')
+    assert.ok(builds.length > 0, `${label} catalog should contain mercenary_warrant builds`)
+    for (const entry of builds) {
+      const buildName = unwrapBuild(String(entry.text || ''))
+      assert.equal(strip(buildName), buildName, `${label} build mutated: ${buildName}`)
+    }
+
+    const skills = (catalog.stats || []).filter((row) => row?.ids?.mercenary?.startsWith('mercenary.skill_'))
+    assert.ok(skills.length > 0, `${label} catalog should contain mercenary skills`)
+    for (const row of skills) {
+      for (const matcher of row.matchers || []) {
+        if (label === 'en' && /[\u3400-\u9fff]/.test(matcher)) continue
+        assert.equal(strip(matcher), matcher, `${label} skill mutated: ${matcher}`)
+      }
+    }
+
+    const supports = (catalog.stats || []).filter((row) => row?.ids?.mercenary?.startsWith('mercenary.support_'))
+    assert.ok(supports.length > 0, `${label} catalog should contain mercenary supports`)
+    for (const row of supports) {
+      for (const matcher of row.matchers || []) {
+        const tierMatch = String(matcher).match(/^(.*?)\s*[（(]\s*(?:等阶|等階|階層|Tier)\s*[：:]?\s*\d+\s*[）)]$/i)
+        if (!tierMatch) continue
+        const supportName = tierMatch[1].trim()
+        assert.equal(strip(supportName), supportName, `${label} support mutated: ${supportName}`)
+      }
+    }
+  }
 })
 
 test('普通与恶名构建唯一映射官方身份且全部技能进入 mercenary 命名空间', async () => {

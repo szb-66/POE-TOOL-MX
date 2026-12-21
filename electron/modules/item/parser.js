@@ -16,6 +16,7 @@ const VISCERA_INSTRUCTIONS = new Set([
 ])
 
 const stripInjectedNameTags = (value, options) => stripItemNameDecorations(value, options)
+const stripMercenaryDecorations = (value) => stripInjectedNameTags(value, { stripFullwidthBrackets: true })
 
 const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品種類|物品類別|Item Class|稀\s*有\s*度|Rarity|物品阶级|物品階級|Item Tier|海图形状|海圖形狀|Chart Shape|地图区域|地圖區域|Map Region|Map Area|地图阶级|地圖階級|Map Tier|品质|品質|Quality(?:\s*[（(][^（）()]+[）)])?|物品等级|Item Level|区域等级|Area Level|怪物等级|Monster Level|等级|Level|需求|Requirements|插槽|Sockets|堆叠数量|堆疊數量|Stack Size|回忆束丝|Memory Strands|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|Atlas Drops|物品数量|Item Quantity|物品稀有度|Item Rarity|怪物群大小|Monster Pack Size|亡者硫磺|Dead Man's Sulphur|更多地图|更多圣甲虫|更多丝线|更多通货|更多命运卡|出售获得通货|奖励|限制|上限|仅限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|BD构建|流派|Build|佣兵等级|傭兵等級|Mercenary Level)\s*[:：]/iu
 
@@ -39,7 +40,7 @@ function isCapturedBeastLines(lines) {
 
 function mercenaryVoucherName(header) {
   if (!header.some(line => mercenaryClass.test(line))) return ''
-  return header.map(stripInjectedNameTags).find(line => mercenaryName.test(line)) || ''
+  return header.map(stripMercenaryDecorations).find(line => mercenaryName.test(line)) || ''
 }
 
 export function isMercenaryWarrantText(text) {
@@ -70,7 +71,7 @@ function parseMercenaryVoucher(lines) {
   const buildAt = sections.findIndex(section => section.some(({ text }) => buildLabel.test(text)))
   const buildLine = sections[buildAt]?.find(({ text }) => buildLabel.test(text))?.text || ''
   const levelLine = sections[buildAt]?.find(({ text }) => /^(?:佣兵等级|傭兵等級|Mercenary Level)\s*[:：]/.test(text))?.text || ''
-  const build = buildLine.replace(buildLabel, '').trim()
+  const build = stripMercenaryDecorations(buildLine.replace(buildLabel, '').trim())
   const levelMatch = levelLine.match(/^(?:佣兵等级|傭兵等級|Mercenary Level)\s*[:：]\s*(\d+)$/)
 
   const consumedIndexes = new Set()
@@ -80,15 +81,29 @@ function parseMercenaryVoucher(lines) {
   const skills = []
   for (const section of sections.slice(buildAt + 1)) {
     const texts = section.map(({ text }) => text)
-    if (texts.some(text => isItemNoteLine(text) || /^(?:右键点击此物品查看佣兵详情|右鍵點擊此物品以查看傭兵細節|Right[- ]click (?:this (?:item|warrant)|to view))|个人地图装置|個人的地圖裝置|personal Map Device/i.test(text))) break
-    const [name, ...supportLines] = texts
+    if (texts.some(text => isItemNoteLine(text) || /^(?:右键点击[此该]物品查看佣兵详情|右鍵點擊[此該]物品以查看傭兵細節|Right[- ]click (?:this (?:item|warrant)|to view))|个人地图装置|個人的地圖裝置|personal Map Device/i.test(text))) break
+    const [rawSkillName, ...supportLines] = texts
+    const name = stripMercenaryDecorations(rawSkillName)
     if (!name) continue
     const supports = supportLines.map((text) => {
-      const match = text.match(/^(.*?)\s*[（(]\s*(?:等阶|等階|階層|Tier)\s*[：:]?\s*(\d+)\s*[）)]$/i)
+      const cleanedLine = stripMercenaryDecorations(text)
+      const match = cleanedLine.match(/^(.*?)\s*([（(]\s*(?:等阶|等階|階層|Tier)\s*[：:]?\s*(\d+)\s*[）)])$/i)
+      if (!match) {
+        return {
+          text: cleanedLine,
+          name: cleanedLine,
+          tier: null
+        }
+      }
+      const rawName = match[1].trim()
+      const cleanName = stripMercenaryDecorations(rawName)
+      const cleanText = cleanName === rawName
+        ? cleanedLine
+        : `${cleanName}${cleanedLine.slice(match[1].length)}`
       return {
-        text,
-        name: (match?.[1] || text).trim(),
-        tier: match ? Number(match[2]) : null
+        text: cleanText,
+        name: cleanName,
+        tier: Number(match[3])
       }
     })
     skills.push({ name, supports })
