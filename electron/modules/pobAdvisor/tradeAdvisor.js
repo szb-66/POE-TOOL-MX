@@ -792,6 +792,7 @@ export class TradeAdvisor {
     slotWeightEntry,
     listingRecords,
     dcRate,
+    expectedPobVersion = null,
     signal,
     onProgress
   }) {
@@ -871,7 +872,7 @@ export class TradeAdvisor {
       message: `正在将 ${listingContextById.size} 件在售装备（含 ${candidates.length} 个改造方案）注入 PoB 批量试算…`
     })
 
-    const evalResponse = await runtime.call('evaluateCandidateItems', {
+    const evalParams = {
       xml: session.effectiveXml,
       configOverrides: session.smartConfig.configOverrides,
       activateUtilityFlasks: session.smartConfig.activateUtilityFlasks,
@@ -882,7 +883,15 @@ export class TradeAdvisor {
       minionConfig: buildLuaMinionConfig(session),
       slotName,
       candidates
-    }, { signal })
+    }
+    const evalResponse = runtime?.mode === 'online'
+      ? await runtime.evaluateCandidateItems(evalParams, {
+          expectedPobVersion,
+          taskKind: 'trade',
+          onProgress,
+          signal
+        })
+      : await runtime.call('evaluateCandidateItems', evalParams, { signal })
 
     const bestOutcomeByListing = new Map()
     const failedListings = new Set()
@@ -1034,6 +1043,7 @@ export class TradeAdvisor {
     slotName,
     league,
     maxCandidates = DEFAULT_MAX_CANDIDATES,
+    expectedPobVersion = null,
     signal,
     onProgress
   }) {
@@ -1194,10 +1204,25 @@ export class TradeAdvisor {
     let uniqueScreenedCount = 0
     const uniqueTargets = []
 
-    // 3a. Local PoB unique screening (reuse loaded build; auto-load XML if restored from cache)
+    // 3a. PoB unique screening (online carries de-identified buildContext + locked version; local reuses loaded build)
     if (!isJewelSlot) {
     try {
       let screened
+      if (runtime?.mode === 'online') {
+        screened = await runtime.screenSlotUniques({
+          xml: session.effectiveXml,
+          configOverrides: session.smartConfig?.configOverrides,
+          activateUtilityFlasks: session.smartConfig?.activateUtilityFlasks,
+          mainSocketGroup: session.snapshot?.summary?.mainSocketGroup,
+          mainActiveSkill: session.snapshot?.summary?.mainActiveSkill,
+          skillOverrides: session.skillOverrides || [],
+          ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
+          minionConfig: buildLuaMinionConfig(session),
+          slotName,
+          objective: session.preferences?.objective || 'balanced',
+          limit: 3
+        }, { expectedPobVersion, onProgress, signal })
+      } else {
       try {
         screened = await runtime.call('screenSlotUniques', {
           slotName,
@@ -1223,6 +1248,7 @@ export class TradeAdvisor {
           throw firstErr
         }
       }
+      }
       const screenedList = Array.isArray(screened?.candidates) ? screened.candidates : []
       uniqueScreenedCount = screenedList.length
       for (const u of screenedList) {
@@ -1238,7 +1264,7 @@ export class TradeAdvisor {
         })
       }
     } catch (err) {
-      if (err?.code === ADVISOR_ERROR_CODES.CANCELLED) throw err
+      if (err?.code === ADVISOR_ERROR_CODES.CANCELLED || err?.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_MISMATCH) throw err
     }
 
     // 3b. If currently wearing a Unique, also search same Unique for high-roll / Vaal implicit upgrades
@@ -1309,6 +1335,7 @@ export class TradeAdvisor {
           slotWeightEntry,
           listingRecords: allRecords,
           dcRate,
+          expectedPobVersion,
           signal,
           onProgress
         })
@@ -1384,6 +1411,7 @@ export class TradeAdvisor {
               slotWeightEntry,
               listingRecords: fallbackRecords,
               dcRate,
+              expectedPobVersion,
               signal,
               onProgress
             })
@@ -1401,7 +1429,7 @@ export class TradeAdvisor {
             }
           }
         } catch (err) {
-          if (err?.code === ADVISOR_ERROR_CODES.CANCELLED) throw err
+          if (err?.code === ADVISOR_ERROR_CODES.CANCELLED || err?.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_MISMATCH) throw err
           // Fallback rate-limit should not discard Path A+B intercepted results
         }
       }
@@ -1456,7 +1484,7 @@ export class TradeAdvisor {
     }
   }
 
-  async scanTopSlots({ runtime, session, league, count = 3, signal, onProgress }) {
+  async scanTopSlots({ runtime, session, league, count = 3, expectedPobVersion = null, signal, onProgress }) {
     // Allow non-mechanic Uniques (and mechanic Uniques with slight de-prioritization + warning)
     // to participate in Top-N scanning instead of hard-blocking all Unique slots.
     const rankedSlots = [...(session.localOptimizations?.slotWeights || [])].sort((a, b) => {
@@ -1482,6 +1510,7 @@ export class TradeAdvisor {
         session,
         slotName: slot.slotName,
         league,
+        expectedPobVersion,
         signal,
         onProgress
       })
@@ -1579,6 +1608,7 @@ export class TradeAdvisor {
     label = '',
     league = '',
     maxCandidates = 12,
+    expectedPobVersion = null,
     signal,
     onProgress
   }) {
@@ -1664,7 +1694,7 @@ export class TradeAdvisor {
         slotName: targetSlotName,
         message: `正在将 ${candidates.length} 颗在售守望之眼（真实 Roll + 附带词缀）注入 PoB 实算…`
       })
-      const evalResponse = await runtime.call('evaluateCandidateItems', {
+      const evalParams = {
         xml: session.effectiveXml,
         configOverrides: session.smartConfig?.configOverrides,
         activateUtilityFlasks: session.smartConfig?.activateUtilityFlasks,
@@ -1676,7 +1706,15 @@ export class TradeAdvisor {
         slotName: targetSlotName,
         ...(targetMode === 'virtual_socket' && targetNodeId != null ? { addNodeId: targetNodeId } : {}),
         candidates
-      }, { signal })
+      }
+      const evalResponse = runtime?.mode === 'online'
+        ? await runtime.evaluateCandidateItems(evalParams, {
+            expectedPobVersion,
+            taskKind: 'watchersEye',
+            onProgress,
+            signal
+          })
+        : await runtime.call('evaluateCandidateItems', evalParams, { signal })
 
       const canEquipPatch = targetMode !== 'virtual_socket'
 

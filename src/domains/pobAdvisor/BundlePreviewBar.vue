@@ -36,8 +36,8 @@
     </div>
 
     <div class="bundle-actions">
-      <el-button type="primary" :loading="store.bundleLoading" @click="store.simulateBundle()">
-        执行 PoB 组合试算
+      <el-button type="primary" :loading="store.bundleLoading" :disabled="store.hasActiveTask && !store.bundleLoading" @click="store.simulateBundle()">
+        {{ store.isOnlineMode ? '执行在线 PoB 组合试算' : '执行 PoB 组合试算' }}
       </el-button>
       <el-button v-if="store.bundleResult?.code" type="success" plain @click="copyBundleCode">
         复制试算后新 PoB 码

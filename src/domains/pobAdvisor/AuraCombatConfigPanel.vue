@@ -86,7 +86,7 @@
             link
             size="small"
             type="info"
-            :disabled="store.recalculating || store.analyzing"
+            :disabled="store.hasActiveTask"
             @click="onResetCombatConfig"
           >
             重置为自动配置
@@ -121,7 +121,7 @@
             v-for="grp in fullDpsEligibleSkills"
             :key="`fulldps:${grp.index}`"
             :checked="grp.includeInFullDPS"
-            :class="{ 'is-disabled': store.recalculating || store.analyzing }"
+            :class="{ 'is-disabled': store.hasActiveTask }"
             @change="checked => onToggleFullDpsGroup(grp, checked)"
           >
             {{ grp.displayNameZh || grp.activeSkillNameZh || grp.labelZh || grp.displayName || grp.label }}<span v-if="grp.slotZh" class="full-dps-slot"> · {{ grp.slotZh }}</span>
@@ -146,7 +146,7 @@
                 v-if="sk.isVaal"
                 :model-value="sk.mode"
                 size="small"
-                :disabled="store.recalculating"
+                :disabled="store.hasActiveTask"
                 @change="mode => onChangeVaalSkillMode(sk, mode)"
               >
                 <el-radio-button value="vaalOnly">仅用瓦尔</el-radio-button>
@@ -158,7 +158,7 @@
                 v-else
                 :model-value="sk.enabled"
                 size="small"
-                :disabled="store.recalculating"
+                :disabled="store.hasActiveTask"
                 active-text="开启"
                 inactive-text="关闭"
                 @change="val => onToggleSkill(sk, val)"
@@ -197,7 +197,7 @@
           <el-button
             size="small"
             type="primary"
-            :disabled="store.recalculating || store.analyzing || !minionDirty"
+            :disabled="store.hasActiveTask || !minionDirty"
             @click="applyMinionConfig"
           >
             {{ minionDirty ? '应用灵体与守卫配置并重算 PoB' : '当前配置已生效' }}
@@ -224,7 +224,7 @@
             size="small"
             class="spectre-select"
             placeholder="搜索或选择灵体（如：守护野龟、森林猛虎、运势之魂、苦痛尊师…）"
-            :disabled="store.recalculating || store.analyzing"
+            :disabled="store.hasActiveTask"
           >
             <el-option-group label="辅助光环 / 增益灵体">
               <el-option
@@ -264,7 +264,7 @@
                 size="small"
                 active-text="已启用"
                 inactive-text="未启用"
-                :disabled="store.recalculating || store.analyzing"
+                :disabled="store.hasActiveTask"
               />
             </div>
             <div class="preset-btns">
@@ -291,7 +291,7 @@
                 size="small"
                 class="ag-slot-select"
                 placeholder="未穿戴"
-                :disabled="store.recalculating || store.analyzing || !store.minionDraft.animateGuardian.enabled"
+                :disabled="store.hasActiveTask || !store.minionDraft.animateGuardian.enabled"
               >
                 <el-option
                   v-for="item in slot.items"
@@ -315,7 +315,7 @@
                 size="small"
                 class="ag-slot-select"
                 placeholder="无瓦尔击中诅咒"
-                :disabled="store.recalculating || store.analyzing || !store.minionDraft.animateGuardian.enabled"
+                :disabled="store.hasActiveTask || !store.minionDraft.animateGuardian.enabled"
               >
                 <el-option
                   v-for="curse in ANIMATE_GUARDIAN_GLOVE_VAAL_CURSES"
@@ -360,7 +360,7 @@
                 :max="item.max ?? 100"
                 :step="item.key === 'configResonanceCount' ? 5 : (item.key === 'multiplierRage' ? 5 : 1)"
                 controls-position="right"
-                :disabled="store.recalculating || store.analyzing"
+                :disabled="store.hasActiveTask"
                 @change="val => onChangeNumericAssumption(item, val)"
               />
             </div>
@@ -456,19 +456,19 @@ function applyAgPreset(preset) {
 }
 
 function applyMinionConfig() {
-  if (store.recalculating || store.analyzing) return
+  if (store.hasActiveTask) return
   store.recalculate({
     minionConfig: store.buildCleanMinionDraft()
   })
 }
 
 function onResetCombatConfig() {
-  if (store.recalculating) return
+  if (store.hasActiveTask) return
   store.recalculate({ resetCombatConfig: true })
 }
 
 function onToggleSkill(sk, enabled) {
-  if (store.recalculating) return
+  if (store.hasActiveTask) return
   store.recalculate({
     skillOverrides: [{
       groupIndex: sk.groupIndex,
@@ -481,7 +481,7 @@ function onToggleSkill(sk, enabled) {
 }
 
 function onToggleFullDpsGroup(group, checked) {
-  if (store.recalculating || store.analyzing) return
+  if (store.hasActiveTask) return
   const nextSet = new Set(
     (report.value?.snapshot?.skills || [])
       .filter(g => g?.enabled && g.includeInFullDPS)
@@ -495,7 +495,7 @@ function onToggleFullDpsGroup(group, checked) {
 }
 
 function onChangeVaalSkillMode(sk, mode) {
-  if (store.recalculating) return
+  if (store.hasActiveTask) return
   const map = {
     vaalOnly: { enabled: true, enableGlobal1: true, enableGlobal2: false },
     both: { enabled: true, enableGlobal1: true, enableGlobal2: true },
@@ -513,7 +513,7 @@ function onChangeVaalSkillMode(sk, mode) {
 }
 
 function onToggleAssumption(item) {
-  if (store.recalculating) return
+  if (store.hasActiveTask) return
   if (item.key === 'enemyIsBoss') {
     const nextScenario = item.value === 'Pinnacle' ? 'mapping' : 'pinnacle'
     store.recalculate({
@@ -534,7 +534,7 @@ function onToggleAssumption(item) {
 }
 
 function onChangeNumericAssumption(item, value) {
-  if (store.recalculating || store.analyzing) return
+  if (store.hasActiveTask) return
   const num = Number(value)
   if (!Number.isFinite(num)) return
   const clamped = Math.max(item.min ?? 0, Math.min(item.max ?? 100, Math.floor(num)))

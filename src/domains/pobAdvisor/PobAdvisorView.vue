@@ -1,63 +1,78 @@
 <template>
   <div class="advisor-container">
-    <section v-if="store.status.loaded && !store.status.pobInstalled" class="onboarding-card">
-      <h2>{{ store.statusError ? 'PoB 引擎状态检测受限' : '尚未检测到本地 Path of Building（Portable）' }}</h2>
-      <p v-if="store.statusError">{{ store.statusError }}</p>
-      <p v-else>
-        构筑诊断使用本地 PoB 计算伤害、生存和触发档位。安装或关联后即可使用，无需手动启动。
-      </p>
-      <div class="onboarding-actions">
-        <el-button v-if="!store.statusError" type="primary" @click="$emit('go-install-pob')">安装或关联 PoB</el-button>
-        <el-button @click="store.refreshStatus()">重新检测</el-button>
+    <!-- 未安装本地 PoB 且用户处于本地模式时：非阻断式引导（不自动上传回退） -->
+    <el-alert
+      v-if="showLocalMissingBanner"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="mode-notice-banner"
+    >
+      <template #title>
+        {{ store.statusError ? '本地 PoB 状态检测受限' : '当前为本地 PoB 模式，但尚未检测到本地 Path of Building（Portable）' }}
+      </template>
+      <div class="mode-notice-body">
+        <p v-if="store.statusError">{{ store.statusError }}</p>
+        <p v-else>
+          系统不会自动上传构筑数据。你可以手动切换至「在线计算」免装即用（仅上传去标识构筑数据，不含凭据/身份/路径），或前往「角色导出与启动」安装本地 PoB。
+        </p>
+        <div class="mode-notice-actions">
+          <el-button type="primary" size="small" @click="switchToOnlineWithConsent">
+            切换至在线计算（推荐）
+          </el-button>
+          <el-button v-if="!store.statusError" size="small" @click="$emit('go-install-pob')">
+            安装或关联本地 PoB
+          </el-button>
+          <el-button size="small" text @click="store.refreshStatus()">重新检测</el-button>
+        </div>
       </div>
-    </section>
+    </el-alert>
 
-    <template v-else>
-      <BuildSourceBar
-        :authenticated="authenticated"
-        :account-name="accountName"
-        :preferred-league="preferredLeague"
-      />
-      <section v-if="isComputing" class="compute-status-bar" aria-live="polite">
-        <div class="compute-status-top">
-          <div class="compute-status-main">
-            <el-icon class="is-loading compute-spinner"><Loading /></el-icon>
-            <el-tag size="small" type="primary" effect="dark">
-              {{ store.analyzing ? '后台诊断中' : '后台重算中' }}
-            </el-tag>
-            <span class="compute-message">{{ store.progressText || '正在运行本地 PoB 引擎…' }}</span>
-          </div>
-          <div class="compute-status-right">
-            <span class="compute-meta">
-              {{ store.progressPercent }}% · 已用时 {{ elapsedSeconds }}s
-            </span>
-            <el-button size="small" type="danger" plain @click="store.cancelAnalyze()">
-              取消计算
-            </el-button>
-          </div>
+    <!-- 首次使用在线模式（未确认数据范围）时的柔和提示 -->
+    <el-alert
+      v-else-if="showOnlineConsentBanner"
+      type="info"
+      :closable="false"
+      show-icon
+      class="mode-notice-banner"
+    >
+      <template #title>
+        {{ store.status.pobInstalled ? '在线 PoB 计算模式已选中（待确认数据范围）' : '未安装本地 PoB，已为你推荐「在线计算」免装模式' }}
+      </template>
+      <div class="mode-notice-body">
+        <p>
+          首次发起在线计算前会展示去标识数据上传范围供你确认并记住选择；官网取数、市集登录与 AI 解读均保留在本地客户端，严禁上传凭据、身份与本地路径。
+        </p>
+        <div class="mode-notice-actions">
+          <el-button type="primary" size="small" plain @click="openConsentPrompt">
+            查看数据范围并确认开启
+          </el-button>
+          <el-button v-if="!store.status.pobInstalled" size="small" text @click="$emit('go-install-pob')">
+            改去安装本地 PoB
+          </el-button>
         </div>
-        <el-progress
-          :percentage="Math.max(4, store.progressPercent)"
-          :stroke-width="4"
-          :show-text="false"
-          class="compute-progress"
-        />
-        <div class="compute-hint">
-          PoB 正在后台静默计算，界面不会卡顿，下方结果仍可自由滚动与浏览。
-        </div>
-      </section>
-      <DiagnosticsSummary />
-      <AuraCombatConfigPanel />
-      <UpgradeRecommendations />
-      <BundlePreviewBar />
-      <AiExplainerDrawer />
-    </template>
+      </div>
+    </el-alert>
+
+    <BuildSourceBar
+      :authenticated="authenticated"
+      :account-name="accountName"
+      :preferred-league="preferredLeague"
+    />
+
+    <OnlineTaskStatusCard />
+
+    <DiagnosticsSummary />
+    <AuraCombatConfigPanel />
+    <UpgradeRecommendations />
+    <BundlePreviewBar />
+    <AiExplainerDrawer />
+    <OnlineConsentDialog />
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Loading } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { electronApi } from '@/api/electron.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 import AiExplainerDrawer from './AiExplainerDrawer.vue'
@@ -65,6 +80,8 @@ import AuraCombatConfigPanel from './AuraCombatConfigPanel.vue'
 import BuildSourceBar from './BuildSourceBar.vue'
 import BundlePreviewBar from './BundlePreviewBar.vue'
 import DiagnosticsSummary from './DiagnosticsSummary.vue'
+import OnlineConsentDialog from './OnlineConsentDialog.vue'
+import OnlineTaskStatusCard from './OnlineTaskStatusCard.vue'
 import UpgradeRecommendations from './UpgradeRecommendations.vue'
 
 const props = defineProps({
@@ -76,45 +93,42 @@ const props = defineProps({
 defineEmits(['go-install-pob'])
 
 const store = usePobAdvisorStore()
-const isComputing = computed(() => store.analyzing || store.recalculating)
-const elapsedSeconds = ref(0)
-let elapsedTimer = null
-let stopProgress = null
 let stopLauncherState = null
 let lastLauncherSignature = null
 
-function clearElapsedTimer() {
-  if (elapsedTimer) {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
-  }
+const showLocalMissingBanner = computed(() =>
+  store.status.loaded && !store.isOnlineMode && !store.status.pobInstalled
+)
+
+const showOnlineConsentBanner = computed(() =>
+  store.status.loaded && store.isOnlineMode && !store.status.onlineConsentAccepted
+)
+
+async function openConsentPrompt() {
+  await store.ensureOnlineConsentIfNeeded()
 }
 
-watch(isComputing, running => {
-  clearElapsedTimer()
-  if (running) {
-    const startAt = store.progressStartedAt || Date.now()
-    elapsedSeconds.value = Math.max(0, Math.floor((Date.now() - startAt) / 1000))
-    elapsedTimer = setInterval(() => {
-      const origin = store.progressStartedAt || startAt
-      elapsedSeconds.value = Math.max(0, Math.floor((Date.now() - origin) / 1000))
-    }, 1000)
-  } else {
-    elapsedSeconds.value = 0
+async function switchToOnlineWithConsent() {
+  if (!store.status.onlineConsentAccepted) {
+    await store.ensureOnlineConsentIfNeeded()
+    return
+  }
+  await store.setComputeMode('online')
+}
+
+watch(() => props.active, isActive => {
+  store.advisorPageVisible = Boolean(isActive)
+  if (isActive && !store.status.loaded) {
+    store.refreshStatus()
+  } else if (isActive && store.isOnlineMode && !store.hasActiveTask) {
+    store.refreshOnlineStatus()
   }
 }, { immediate: true })
 
-watch(() => props.active, isActive => {
-  if (isActive && (!store.status.loaded || !store.status.pobInstalled)) {
-    store.refreshStatus()
-  }
-})
-
 onMounted(() => {
+  store.advisorPageVisible = Boolean(props.active)
+  store.installGlobalListeners()
   store.refreshStatus()
-  stopProgress = electronApi.pobAdvisor.onProgress(progress => {
-    store.setProgress(progress)
-  })
   stopLauncherState = electronApi.pobLauncher.onState(launcherState => {
     if (!launcherState || launcherState.busy) return
     const signature = `${launcherState.directory || ''}|${Boolean(launcherState.pob?.installed)}`
@@ -133,8 +147,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  clearElapsedTimer()
-  if (typeof stopProgress === 'function') stopProgress()
+  store.advisorPageVisible = false
   if (typeof stopLauncherState === 'function') stopLauncherState()
 })
 </script>
@@ -147,65 +160,28 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 16px;
 }
-.compute-status-bar {
-  position: sticky;
-  top: 8px;
-  z-index: 20;
-  padding: 12px 16px;
+
+.mode-notice-banner {
   border-radius: 10px;
-  border: 1px solid var(--el-color-primary-light-5);
-  background: var(--surface-1, var(--bg-primary));
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+
+.mode-notice-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin-top: 4px;
+
+  p {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
 }
-.compute-status-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.compute-status-main,
-.compute-status-right {
+
+.mode-notice-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-}
-.compute-spinner {
-  font-size: 15px;
-  color: var(--el-color-primary);
-}
-.compute-message {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.compute-meta {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.compute-progress {
-  width: 100%;
-}
-.compute-hint {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-.onboarding-card {
-  padding: 18px;
-  border: 1px solid var(--border-base);
-  border-radius: 10px;
-  background: var(--surface-1, var(--bg-primary));
-  h2 { margin: 0 0 8px; font-size: 17px; }
-  p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
-}
-.onboarding-actions {
-  display: flex;
-  gap: 10px;
   flex-wrap: wrap;
 }
 </style>

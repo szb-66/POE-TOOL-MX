@@ -9,6 +9,7 @@ import { usePoeAccountStore } from '../stores/poeAccount'
 import { useApplicationUpdateStore } from '../stores/applicationUpdate'
 import { useFeedbackRepliesStore } from '../stores/feedbackReplies'
 import { useServerMismatchStore } from '../stores/serverMismatch'
+import { usePobAdvisorStore } from '../domains/pobAdvisor/advisorStore'
 import { markMainRuntimeSettled, resetMainRuntimeReadiness } from './readiness'
 import { installFeatureRuntime } from '../features/installFeatureRuntime'
 
@@ -231,6 +232,27 @@ async function startMainRuntime({ router }) {
   })
   addDisposer(useFeedbackRepliesStore().listenRealtime({
     notify: notifyFeedbackReplies
+  }))
+
+  // BD 优化建议全局任务监听：切页/最小化期间持续同步进度、阶段结果与断线恢复，完成轻提示不抢焦点。
+  const pobAdvisorStore = usePobAdvisorStore()
+  addDisposer(pobAdvisorStore.installGlobalListeners({
+    onTaskFinishedNotify: finished => {
+      if (!finished || finished.cancelled) return
+      const isSuccess = Boolean(finished.success)
+      const notification = ElNotification({
+        title: isSuccess ? 'BD 优化计算完成' : 'BD 优化计算未完成',
+        message: isSuccess
+          ? `${finished.resultSummary || '构筑分析与推荐已更新'}，点击查看结果`
+          : (finished.error?.message || '计算过程出现异常，点击查看详情'),
+        type: isSuccess ? 'success' : 'warning',
+        duration: 5000,
+        onClick: () => {
+          notification.close()
+          void router.push({ path: '/pob-export', query: { tab: 'advisor' } })
+        }
+      })
+    }
   }))
 
   const titleSync = await settingsStore.syncGameWindowTitles()

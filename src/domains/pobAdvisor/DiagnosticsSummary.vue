@@ -38,7 +38,7 @@
           :model-value="selectedMainSkillKey"
           size="small"
           class="skill-select"
-          :disabled="store.recalculating"
+          :disabled="store.hasActiveTask"
           @change="onChangeMainSkill"
         >
           <el-option

@@ -1236,7 +1236,12 @@ export const electronApi = isElectron ? {
     exportBuild: (input) => window.electronAPI.exportPobBuild(craftingIpcPayload(input))
   },
   pobAdvisor: {
-    getStatus: () => window.electronAPI.getPobAdvisorStatus?.(),
+    getStatus: (input) => window.electronAPI.getPobAdvisorStatus?.(craftingIpcPayload(input || {})),
+    refreshOnlineStatus: () => window.electronAPI.refreshPobAdvisorOnlineStatus?.(),
+    setComputeMode: (input) => window.electronAPI.setPobAdvisorComputeMode?.(craftingIpcPayload(input || {})),
+    acceptOnlineConsent: (input) => window.electronAPI.acceptPobAdvisorOnlineConsent?.(craftingIpcPayload(input || {})),
+    getActiveTask: () => window.electronAPI.getPobAdvisorActiveTask?.(),
+    cancelTask: () => window.electronAPI.cancelPobAdvisorTask?.(),
     analyze: (input) => window.electronAPI.analyzePobAdvisor?.(craftingIpcPayload(input)),
     recalculate: (input) => window.electronAPI.recalculatePobAdvisor?.(craftingIpcPayload(input)),
     cancelAnalyze: () => window.electronAPI.cancelPobAdvisorAnalysis?.(),
@@ -1252,7 +1257,9 @@ export const electronApi = isElectron ? {
     askAi: (input) => window.electronAPI.askPobAdvisorAi?.(craftingIpcPayload(input)),
     openTradeUrl: (url) => window.electronAPI.openPobAdvisorTradeUrl?.(String(url || '')),
     travelToHideout: (input) => window.electronAPI.travelPobAdvisorToHideout?.(craftingIpcPayload(input)),
-    onProgress: (callback) => window.electronAPI.onPobAdvisorProgress?.(callback) || (() => {})
+    onProgress: (callback) => window.electronAPI.onPobAdvisorProgress?.(callback) || (() => {}),
+    onStageResult: (callback) => window.electronAPI.onPobAdvisorStageResult?.(callback) || (() => {}),
+    onTaskFinished: (callback) => window.electronAPI.onPobAdvisorTaskFinished?.(callback) || (() => {})
   },
   poeCnAccount: {
     getStatus: () => window.electronAPI.getPoeCnAccountStatus?.(),

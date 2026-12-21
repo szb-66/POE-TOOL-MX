@@ -1103,7 +1103,7 @@
                         type="primary"
                         plain
                         :loading="store.watchersEyeScanningComboId === combo.comboId"
-                        :disabled="!combo.tradeQueryable || Boolean(store.tradeScanningSlot || store.tradeScanningTop || (store.watchersEyeScanningComboId && store.watchersEyeScanningComboId !== combo.comboId))"
+                        :disabled="!combo.tradeQueryable || Boolean(store.hasActiveTask && store.watchersEyeScanningComboId !== combo.comboId)"
                         @click="store.scanWatchersEyeCombo(combo)"
                       >
                         {{ watchersEyeResults[combo.comboId] ? '重新试算在售' : '试算在售' }}
@@ -1262,7 +1262,7 @@
                       type="primary"
                       plain
                       :loading="store.tradeScanningSlot === slot.slotName"
-                      :disabled="slot.jewelLocked || Boolean(store.tradeScanningSlot || store.tradeScanningTop || store.watchersEyeScanningComboId)"
+                      :disabled="slot.jewelLocked || Boolean(store.hasActiveTask)"
                       @click="store.scanTradeSlot(slot.slotName)"
                     >
                       {{ slot.jewelLocked ? '已锁槽保护' : (tradeResults[slot.slotName] ? '重新试算市集' : '市集寻装') }}
@@ -1431,7 +1431,7 @@
                   type="primary"
                   size="small"
                   :loading="store.tradeScanningTop"
-                  :disabled="Boolean(store.tradeScanningSlot)"
+                  :disabled="Boolean(store.hasActiveTask && !store.tradeScanningTop)"
                   @click="store.scanTradeTop()"
                 >
                   <el-icon v-if="!store.tradeScanningTop"><Search /></el-icon>
@@ -1504,7 +1504,7 @@
                       type="primary"
                       plain
                       :loading="store.tradeScanningSlot === slot.slotName"
-                      :disabled="Boolean(store.tradeScanningSlot || store.tradeScanningTop)"
+                      :disabled="Boolean(store.hasActiveTask)"
                       @click="store.scanTradeSlot(slot.slotName)"
                     >
                       {{ tradeResults[slot.slotName] ? '重新试算市集' : '市集寻装' }}

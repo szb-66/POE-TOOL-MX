@@ -600,22 +600,27 @@ export async function runReferenceDiff(runtime, {
   cnCatalog = null,
   enableCraftRescue = true,
   enableBundleProbe = true,
+  expectedPobVersion = null,
   signal,
   onProgress
 }) {
   if (!referenceXml) return null
+  const isOnline = runtime?.mode === 'online'
   const resolvedResistanceProfile = resistanceProfile || (currentSnapshot ? analyzeResistanceProfile(currentSnapshot) : null)
   const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
   const estimator = costEstimator || new CostEstimator(server ? { server } : {})
   const statusOption = preferences?.tradeOnlineStatus || 'instant'
 
   onProgress?.({ phase: 'reference', percent: 88, message: '正在解析参考 PoB 并批量借装试算全维度差距…' })
+  const loadRefParams = {
+    xml: referenceXml,
+    configOverrides: buildReferenceBossOnlyOverrides(configOverrides),
+    autoSelectMainSkill: true
+  }
   const [refSnapshotRaw, catalogs] = await Promise.all([
-    runtime.call('loadBuildXml', {
-      xml: referenceXml,
-      configOverrides: buildReferenceBossOnlyOverrides(configOverrides),
-      autoSelectMainSkill: true
-    }, { signal }),
+    isOnline
+      ? runtime.loadBuildXml(loadRefParams, { expectedPobVersion, onProgress, signal })
+      : runtime.call('loadBuildXml', loadRefParams, { signal }),
     loadReferenceTradeCatalogs({ intlCatalog, cnCatalog })
   ])
   const refSnapshot = pobLocalizer.localizeSnapshot(refSnapshotRaw)
@@ -791,7 +796,7 @@ export async function runReferenceDiff(runtime, {
   }
 
   // 5. Execute single-load batch evaluation in Lua (5x+ faster than per-item reloads)
-  const batchRes = await runtime.call('evaluateReferenceDiffBatch', {
+  const batchParams = {
     xml: currentXml,
     configOverrides,
     activateUtilityFlasks,
@@ -806,7 +811,10 @@ export async function runReferenceDiff(runtime, {
     mainSupportSwap,
     anointNodeName,
     gemUpgrades
-  }, { signal })
+  }
+  const batchRes = isOnline
+    ? await runtime.evaluateReferenceDiffBatch(batchParams, { expectedPobVersion, onProgress, signal })
+    : await runtime.call('evaluateReferenceDiffBatch', batchParams, { signal })
 
   const items = []
   const evalStateByCardId = new Map()
@@ -1262,11 +1270,24 @@ export async function runReferenceDiff(runtime, {
       const rescueStart = Date.now()
       let rescueRes = null
       try {
-        rescueRes = await runtime.call('evaluateCandidateItems', {
-          useCurrentBuild: true,
-          candidates: rescueCandidates
-        }, { signal })
-      } catch {
+        rescueRes = isOnline
+          ? await runtime.evaluateCandidateItems({
+              xml: currentXml,
+              configOverrides,
+              activateUtilityFlasks,
+              mainSocketGroup,
+              mainActiveSkill,
+              skillOverrides,
+              ...(Array.isArray(fullDpsGroupIndices) ? { fullDpsGroupIndices } : {}),
+              minionConfig,
+              candidates: rescueCandidates
+            }, { expectedPobVersion, taskKind: 'reference', onProgress, signal })
+          : await runtime.call('evaluateCandidateItems', {
+              useCurrentBuild: true,
+              candidates: rescueCandidates
+            }, { signal })
+      } catch (err) {
+        if (err?.code === 'CANCELLED' || err?.code === 'POB_VERSION_MISMATCH' || err?.name === 'AbortError') throw err
         rescueRes = null
       }
       craftRescueElapsedMs = Date.now() - rescueStart
@@ -1457,12 +1478,26 @@ export async function runReferenceDiff(runtime, {
       const probeStart = Date.now()
       let bundleRes = null
       try {
-        bundleRes = await runtime.call('evaluateMultiPatchBundles', {
-          useCurrentBuild: true,
-          objective: preferences?.objective || 'balanced',
-          bundles: bundleRequests
-        }, { signal })
-      } catch {
+        bundleRes = isOnline
+          ? await runtime.evaluateMultiPatchBundles({
+              xml: currentXml,
+              configOverrides,
+              activateUtilityFlasks,
+              mainSocketGroup,
+              mainActiveSkill,
+              skillOverrides,
+              ...(Array.isArray(fullDpsGroupIndices) ? { fullDpsGroupIndices } : {}),
+              minionConfig,
+              objective: preferences?.objective || 'balanced',
+              bundles: bundleRequests
+            }, { expectedPobVersion, onProgress, signal })
+          : await runtime.call('evaluateMultiPatchBundles', {
+              useCurrentBuild: true,
+              objective: preferences?.objective || 'balanced',
+              bundles: bundleRequests
+            }, { signal })
+      } catch (err) {
+        if (err?.code === 'CANCELLED' || err?.code === 'POB_VERSION_MISMATCH' || err?.name === 'AbortError') throw err
         bundleRes = null
       }
       bundleProbeElapsedMs = Number(bundleRes?.elapsedMs) || (Date.now() - probeStart)

@@ -75,21 +75,9 @@ function sortByPassedAndEffectiveScore(a, b) {
   return (b.score ?? 0) - (a.score ?? 0)
 }
 
-export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '', server = null, costEstimator = null, league = '' } = {}) {
-  const objective = preferences?.objective || 'balanced'
-  const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
-  const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
-  const estimator = costEstimator || new CostEstimator()
-
-  // 1. All-skill-group gem upgrades & protected support replacements
-  onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石提升…' })
-  const gemsRaw = await runtime.call('optimizeGems', {
-    groupIndex: snapshot.summary.mainSocketGroup,
-    objective
-  }, { signal })
-
+export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
   const gemCards = []
-  for (const item of [...(gemsRaw.upgrades || []), ...(gemsRaw.replacements || [])]) {
+  for (const item of [...(gemsRaw?.upgrades || []), ...(gemsRaw?.replacements || [])]) {
     if (item.kind === 'awakened' || isAwakenedGemName(item.toGem) || isAwakenedGemName(item.fromGem)) {
       continue
     }
@@ -137,13 +125,13 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     }, null, { totalCostDivine: gemCost.divine }))
   }
   gemCards.sort(sortByPassedAndEffectiveScore)
+  return gemCards
+}
 
-  // 2. Amulet anoints (objective-aware + pre-filtered in Lua + oil cost tier)
-  onProgress?.({ phase: 'anoints', percent: 54, message: '正在用 PoB 全量遍历项链涂油方案…' })
-  const anointRaw = await runtime.call('optimizeAnoints', { limit: 12, objective }, { signal })
-  const currentAnointZh = anointRaw.currentAnoint ? pobLocalizer.passive(anointRaw.currentAnoint) : null
+export function processAnointsStage(anointRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
+  const currentAnointZh = anointRaw?.currentAnoint ? pobLocalizer.passive(anointRaw.currentAnoint) : null
   const anointCards = []
-  for (const item of anointRaw.candidates || []) {
+  for (const item of anointRaw?.candidates || []) {
     const check = evaluateConstraints({
       before: item.before,
       after: item.after,
@@ -184,15 +172,17 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     }, null, { totalCostDivine: anointCost.divine }))
   }
   anointCards.sort(sortByPassedAndEffectiveScore)
+  return {
+    currentAnoint: currentAnointZh,
+    items: anointCards
+  }
+}
 
-  // 3. Deep passive tree optimizer (mastery swaps, multi-step BFS, branch pruning, dual-layer mechanic guard)
-  onProgress?.({ phase: 'passives', percent: 72, message: '正在用 PoB 深度计算专精切换、多步寻路与天赋分支重组…' })
-  const passiveRaw = await runtime.call('analyzePassiveNodes', { limit: 8, objective }, { signal })
+export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
   const passiveCards = []
   const remainingLevelUpPoints = getRemainingLevelUpPoints(snapshot?.summary?.level)
 
-  // 3a. Mastery swaps (0 passive point cost)
-  for (const mSwap of passiveRaw.masterySwaps || []) {
+  for (const mSwap of passiveRaw?.masterySwaps || []) {
     const check = evaluateConstraints({
       before: mSwap.before,
       after: mSwap.after,
@@ -229,8 +219,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     }, null, { totalCostDivine: masteryCost.divine }))
   }
 
-  // 3b. Single-node swaps & multi-point branch reorganization (including soft synergy tradeoffs)
-  for (const swap of passiveRaw.swaps || []) {
+  for (const swap of passiveRaw?.swaps || []) {
     const removedSynergy = Array.isArray(swap.tradeoffNodes) && swap.tradeoffNodes.length
       ? swap.tradeoffNodes
       : (swap.tradeoffKeystone ? [swap.tradeoffKeystone] : undefined)
@@ -304,10 +293,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     }, null, { totalCostDivine: swapCost.divine }))
   }
 
-  // 3c. 1~4 step BFS multi-point upgrade paths (notables, jewel sockets, unallocated masteries)
-  // Max-level characters (level >= 100, remainingLevelUpPoints === 0) cannot gain new passive points from leveling;
-  // near-cap characters also filter out paths exceeding their remaining level-up points.
-  const rawNextNodes = Array.isArray(passiveRaw.bestNextNodes) ? passiveRaw.bestNextNodes : []
+  const rawNextNodes = Array.isArray(passiveRaw?.bestNextNodes) ? passiveRaw.bestNextNodes : []
   const eligibleNextNodes = remainingLevelUpPoints === null
     ? rawNextNodes
     : (remainingLevelUpPoints <= 0
@@ -381,14 +367,19 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
   }
   passiveCards.sort(sortByPassedAndEffectiveScore)
 
-  // 4. Three-stage marginal slot stat weights + slotGap + unique mechanic classification
-  onProgress?.({ phase: 'weights', percent: 86, message: '正在用 PoB 分析各槽位脱装缺口与边际词缀权重…' })
-  const slotWeightsRaw = await runtime.call('computeSlotStatWeights', {
-    objective
-  }, { signal })
+  return {
+    items: passiveCards,
+    weakNodes: passiveRaw?.weakNodes || [],
+    bestNextNodes: eligibleNextNodes,
+    remainingLevelUpPoints,
+    masterySwaps: passiveRaw?.masterySwaps || [],
+    treeMap: localizeTreeMap(passiveRaw?.treeMap)
+  }
+}
 
+export async function processSlotWeightsStage(slotWeightsRaw, snapshot, { serverId = '' } = {}) {
   const localizedSlots = await enrichSlotWeightsWithCurrentMods(
-    (slotWeightsRaw.slots || []).map(slot => ({
+    (slotWeightsRaw?.slots || []).map(slot => ({
       ...slot,
       slotGap: slot.slotGap || null,
       hasUniqueMechanic: Boolean(slot.hasUniqueMechanic),
@@ -398,17 +389,17 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
         ? pobLocalizer.itemName(slot.itemName)
         : (slot.itemName ? pobLocalizer.itemName(slot.itemName) : pobLocalizer.itemName(slot.baseName))
     })),
-    snapshot.slots || [],
+    snapshot?.slots || [],
     { serverId }
   )
 
-  const jewelSnapshots = (snapshot.jewels || []).map(j => ({
+  const jewelSnapshots = (snapshot?.jewels || []).map(j => ({
     ...j,
     equipped: true,
     itemType: j.isAbyssal ? 'AbyssJewel' : 'BaseJewel'
   }))
   const localizedJewelSlots = await enrichSlotWeightsWithCurrentMods(
-    (slotWeightsRaw.jewelSlots || []).map(slot => ({
+    (slotWeightsRaw?.jewelSlots || []).map(slot => ({
       ...slot,
       slotGap: slot.slotGap || null,
       hasUniqueMechanic: Boolean(slot.hasUniqueMechanic),
@@ -426,24 +417,74 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     { serverId }
   )
 
+  return {
+    slotWeights: localizedSlots,
+    jewelSlotWeights: localizedJewelSlots
+  }
+}
+
+export async function processWatchersEyeStage(weRaw, { server = null, serverId = '', league = '', preferences = {}, resistanceProfile = null } = {}) {
+  if (!weRaw || typeof weRaw !== 'object') return null
+  const effectiveServer = server || {
+    id: serverId || 'cn',
+    language: serverId === 'international' ? 'en' : 'zh-CN',
+    origin: serverId === 'international' ? 'https://www.pathofexile.com' : 'https://poe.game.qq.com'
+  }
+  return await enrichWatchersEyeReport(weRaw, {
+    server: effectiveServer,
+    league,
+    preferences,
+    resistanceProfile
+  })
+}
+
+export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '', server = null, costEstimator = null, league = '' } = {}) {
+  const objective = preferences?.objective || 'balanced'
+  const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
+  const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
+  const estimator = costEstimator || new CostEstimator()
+
+  // 1. All-skill-group gem upgrades & protected support replacements
+  onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石提升…' })
+  const gemsRaw = await runtime.call('optimizeGems', {
+    groupIndex: snapshot.summary.mainSocketGroup,
+    objective
+  }, { signal })
+  const gemCards = processGemsStage(gemsRaw, preferences, { guardOptions, estimator, league })
+
+  // 2. Amulet anoints (objective-aware + pre-filtered in Lua + oil cost tier)
+  onProgress?.({ phase: 'anoints', percent: 54, message: '正在用 PoB 全量遍历项链涂油方案…' })
+  const anointRaw = await runtime.call('optimizeAnoints', { limit: 12, objective }, { signal })
+  const anoints = processAnointsStage(anointRaw, preferences, { guardOptions, estimator, league })
+
+  // 3. Deep passive tree optimizer (mastery swaps, multi-step BFS, branch pruning, dual-layer mechanic guard)
+  onProgress?.({ phase: 'passives', percent: 72, message: '正在用 PoB 深度计算专精切换、多步寻路与天赋分支重组…' })
+  const passiveRaw = await runtime.call('analyzePassiveNodes', { limit: 8, objective }, { signal })
+  const passives = processPassivesStage(passiveRaw, snapshot, preferences, { guardOptions, estimator, league })
+
+  // 4. Three-stage marginal slot stat weights + slotGap + unique mechanic classification
+  onProgress?.({ phase: 'weights', percent: 86, message: '正在用 PoB 分析各槽位脱装缺口与边际词缀权重…' })
+  const slotWeightsRaw = await runtime.call('computeSlotStatWeights', {
+    objective
+  }, { signal })
+  const { slotWeights: localizedSlots, jewelSlotWeights: localizedJewelSlots } = await processSlotWeightsStage(
+    slotWeightsRaw,
+    snapshot,
+    { serverId }
+  )
+
   // 4b. Watcher's Eye local fast single/double mod optimizer (< 1.5s, zero network requests)
   onProgress?.({ phase: 'watchersEye', percent: 90, message: '正在按当前常驻光环秒算守望之眼（三相珠宝）单/双词缀排行…' })
   let watchersEyeReport = null
   try {
     const weRaw = await runtime.call('optimizeWatchersEye', { objective }, { signal })
-    if (weRaw && typeof weRaw === 'object') {
-      const effectiveServer = server || {
-        id: serverId || 'cn',
-        language: serverId === 'international' ? 'en' : 'zh-CN',
-        origin: serverId === 'international' ? 'https://www.pathofexile.com' : 'https://poe.game.qq.com'
-      }
-      watchersEyeReport = await enrichWatchersEyeReport(weRaw, {
-        server: effectiveServer,
-        league,
-        preferences,
-        resistanceProfile: resolvedResistanceProfile
-      })
-    }
+    watchersEyeReport = await processWatchersEyeStage(weRaw, {
+      server,
+      serverId,
+      league,
+      preferences,
+      resistanceProfile: resolvedResistanceProfile
+    })
   } catch (err) {
     if (err?.code === 'CANCELLED' || err?.name === 'AbortError') throw err
   }
@@ -465,22 +506,10 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     if (err?.code === 'CANCELLED' || err?.name === 'AbortError') throw err
   }
 
-  const localizedTreeMap = localizeTreeMap(passiveRaw.treeMap)
-
   return {
     gems: gemCards,
-    anoints: {
-      currentAnoint: currentAnointZh,
-      items: anointCards
-    },
-    passives: {
-      items: passiveCards,
-      weakNodes: passiveRaw.weakNodes || [],
-      bestNextNodes: eligibleNextNodes,
-      remainingLevelUpPoints,
-      masterySwaps: passiveRaw.masterySwaps || [],
-      treeMap: localizedTreeMap
-    },
+    anoints,
+    passives,
     selfCrafts: selfCraftResult.items || [],
     selfCraftBySlot: selfCraftResult.bySlot || {},
     slotWeights: localizedSlots,

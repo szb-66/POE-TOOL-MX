@@ -1103,7 +1103,11 @@ export async function createServices({
     auth: chaosAuth,
     userData: app.getPath('userData'),
     server: serverMode.server,
-    analysisRules: container.analysisRules
+    analysisRules: container.analysisRules,
+    feedbackAuth,
+    feedbackConfig: FEEDBACK_CONFIG,
+    fetchImpl: electronNetFetch,
+    appVersion: applicationVersion
   })
 
   startupLog.record({ phase: 'services', outcome: 'succeeded', reasonCode: 'none' })

@@ -296,6 +296,17 @@ export function collectActiveTasks(sources = {}) {
     })
   }
 
+  const pobAdvisor = sources.pobAdvisor
+  if (pobAdvisor?.hasActiveTask) {
+    tasks.push({
+      id: 'pob-advisor',
+      label: pobAdvisor.activeTaskMode === 'online' ? '在线 BD 优化计算' : '本地 BD 优化计算',
+      detail: pobAdvisor.globalTaskSummary || '后台计算中…',
+      route: { path: '/pob-export', query: { tab: 'advisor' } },
+      activeInput: false
+    })
+  }
+
   return tasks
 }
 
@@ -394,7 +405,8 @@ export const useGlobalActivityStore = defineStore('globalActivity', () => {
     priceCheck: resolveSource('priceCheck', 'priceCheck'),
     chaosRecipe: resolveSource('chaosRecipe', 'chaosRecipe'),
     faustus: resolveSource('faustus', 'faustus'),
-    sanctum: resolveSource('sanctum', 'sanctum')
+    sanctum: resolveSource('sanctum', 'sanctum'),
+    pobAdvisor: resolveSource('pobAdvisor', 'pobAdvisor')
   }))
 
   const activeTaskCount = computed(() => activeTasks.value.length)

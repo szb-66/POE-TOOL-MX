@@ -375,7 +375,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPoeCnAccountStatus: () => ipcRenderer.invoke('poe-account-status'),
   listPobExportCharacters: (input) => ipcRenderer.invoke('pob-export-list-characters', input),
   exportPobBuild: (input) => ipcRenderer.invoke('pob-export-build', input),
-  getPobAdvisorStatus: () => ipcRenderer.invoke('pob-advisor:status'),
+  getPobAdvisorStatus: (input) => ipcRenderer.invoke('pob-advisor:status', input),
+  refreshPobAdvisorOnlineStatus: () => ipcRenderer.invoke('pob-advisor:refresh-online-status'),
+  setPobAdvisorComputeMode: (input) => ipcRenderer.invoke('pob-advisor:set-compute-mode', input),
+  acceptPobAdvisorOnlineConsent: (input) => ipcRenderer.invoke('pob-advisor:accept-online-consent', input),
+  getPobAdvisorActiveTask: () => ipcRenderer.invoke('pob-advisor:active-task'),
+  cancelPobAdvisorTask: () => ipcRenderer.invoke('pob-advisor:cancel-task'),
   analyzePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:analyze', input),
   recalculatePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:recalculate', input),
   cancelPobAdvisorAnalysis: () => ipcRenderer.invoke('pob-advisor:cancel-analyze'),
@@ -395,6 +400,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, progress) => callback(progress)
     ipcRenderer.on('pob-advisor:progress', listener)
     return () => ipcRenderer.removeListener('pob-advisor:progress', listener)
+  },
+  onPobAdvisorStageResult: (callback) => {
+    const listener = (_event, stageResult) => callback(stageResult)
+    ipcRenderer.on('pob-advisor:stage-result', listener)
+    return () => ipcRenderer.removeListener('pob-advisor:stage-result', listener)
+  },
+  onPobAdvisorTaskFinished: (callback) => {
+    const listener = (_event, finished) => callback(finished)
+    ipcRenderer.on('pob-advisor:task-finished', listener)
+    return () => ipcRenderer.removeListener('pob-advisor:task-finished', listener)
   },
   restorePoeCnAccount: () => ipcRenderer.invoke('poe-account-restore'),
   openPoeCnAccountWebLogin: () => ipcRenderer.invoke('poe-account-open-web'),

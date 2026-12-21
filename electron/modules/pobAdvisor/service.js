@@ -5,12 +5,14 @@ import path from 'node:path'
 import {
   ADVISOR_ERROR_CODES,
   ADVISOR_SCENARIOS,
+  ONLINE_CONSENT_VERSION,
   compareCardsBySortMode,
   createDefaultAdvisorPreferences,
   filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   getRemainingLevelUpPoints,
   normalizeBudget,
+  normalizeComputeMode,
   normalizeObjective,
   normalizeScenario,
   normalizeSortMode,
@@ -31,9 +33,19 @@ import { applyAdvisorConstraintPatches, attachValueMetrics, evaluateConstraints 
 import { applyAdvisorBaselinePricePatches, CostEstimator } from './costEstimator.js'
 import { applyAdvisorDiagnosticPatches, runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
-import { runLocalOptimizers } from './optimizers.js'
+import { OnlinePobClient } from './onlineClient.js'
+import {
+  processAnointsStage,
+  processGemsStage,
+  processPassivesStage,
+  processSlotWeightsStage,
+  processWatchersEyeStage,
+  runLocalOptimizers
+} from './optimizers.js'
+import { LocalPobProvider, OnlinePobProvider } from './providers.js'
 import { runReferenceDiff } from './referenceDiff.js'
 import { HeadlessPobRuntime, PobAdvisorError } from './runtime.js'
+import { runSelfCraftProbe } from './selfCraftAdvisor.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
 import { inferSmartConfig } from './smartConfig.js'
 import { TradeAdvisor } from './tradeAdvisor.js'
@@ -62,7 +74,13 @@ export class PobAdvisorService extends EventEmitter {
     server = getServer(),
     runtime = null,
     linkFetchImpl = null,
-    analysisRules = null
+    analysisRules = null,
+    onlineClient = null,
+    onlineProvider = null,
+    feedbackAuth = null,
+    feedbackConfig = null,
+    fetchImpl = null,
+    appVersion = ''
   }) {
     super()
     this.pobExport = pobExport
@@ -74,6 +92,23 @@ export class PobAdvisorService extends EventEmitter {
     this.runtime = runtime || new HeadlessPobRuntime({
       getPobLauncherState: () => this.resolveLauncherState()
     })
+    this.localProvider = new LocalPobProvider({ runtime: this.runtime })
+    const resolvedOnlineClient = onlineClient || (feedbackAuth
+      ? new OnlinePobClient({
+          config: feedbackConfig || undefined,
+          auth: feedbackAuth,
+          fetchImpl: fetchImpl || globalThis.fetch,
+          appVersion
+        })
+      : null)
+    this.onlineClient = resolvedOnlineClient
+    this.onlineProvider = onlineProvider || (resolvedOnlineClient
+      ? new OnlinePobProvider({
+          client: resolvedOnlineClient,
+          userData,
+          serverId: server?.id || 'cn'
+        })
+      : null)
     this.costEstimator = new CostEstimator({
       server,
       priceCheckService,
@@ -95,6 +130,15 @@ export class PobAdvisorService extends EventEmitter {
     this.session = null
     this.characterProfiles = {}
     this.profilesLoaded = false
+    this.settings = {
+      computeMode: null,
+      onlineConsentAccepted: false,
+      onlineConsentAcceptedAt: '',
+      onlineConsentVersion: 0
+    }
+    this.settingsLoaded = false
+    this.activeTask = null
+    this.recoveryPromise = null
     this.tradeController = null
     this.analyzeController = null
 
@@ -198,7 +242,298 @@ export class PobAdvisorService extends EventEmitter {
   }
 
   emitProgress(payload) {
-    this.emit('progress', { timestamp: Date.now(), ...payload })
+    const event = { timestamp: Date.now(), ...payload }
+    if (this.activeTask) {
+      this.activeTask.lastProgress = event
+    }
+    this.emit('progress', event)
+  }
+
+  emitStageResult(payload) {
+    this.emit('stage-result', { timestamp: Date.now(), ...payload })
+  }
+
+  emitTaskFinished(payload) {
+    this.emit('task-finished', { timestamp: Date.now(), ...payload })
+  }
+
+  settingsFilePath() {
+    if (!this.userData) return ''
+    return path.join(this.userData, 'pob-advisor-settings.json')
+  }
+
+  async loadSettingsIfNeeded() {
+    if (this.settingsLoaded) return
+    const file = this.settingsFilePath()
+    if (!file) {
+      this.settingsLoaded = true
+      return
+    }
+    try {
+      const raw = JSON.parse(await fs.readFile(file, 'utf8'))
+      this.settings = {
+        computeMode: normalizeComputeMode(raw?.computeMode),
+        onlineConsentAccepted: Boolean(raw?.onlineConsentAccepted),
+        onlineConsentAcceptedAt: String(raw?.onlineConsentAcceptedAt || ''),
+        onlineConsentVersion: Number(raw?.onlineConsentVersion) || 0
+      }
+    } catch {
+      /* settings file not yet created */
+    }
+    this.settingsLoaded = true
+  }
+
+  async saveSettings() {
+    const file = this.settingsFilePath()
+    if (!file) return
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      const temp = `${file}.${randomUUID()}.tmp`
+      await fs.writeFile(temp, JSON.stringify({
+        schemaVersion: 1,
+        ...this.settings,
+        updatedAt: new Date().toISOString()
+      }), 'utf8')
+      await fs.rename(temp, file)
+    } catch { /* ignore settings persistence failure */ }
+  }
+
+  async inspectLocalEnvironment() {
+    if (typeof this.runtime?.inspectEnvironment === 'function') {
+      return await this.runtime.inspectEnvironment()
+    }
+    return {
+      pobInstalled: true,
+      pobDir: '',
+      pobVersion: this.runtime?.pobVersion || '',
+      pythonReady: true,
+      ready: true,
+      directory: ''
+    }
+  }
+
+  resolveEffectiveComputeMode(localEnv = null) {
+    const saved = normalizeComputeMode(this.settings?.computeMode)
+    if (saved) return saved
+    return localEnv?.pobInstalled ? 'local' : 'online'
+  }
+
+  assertModeReadyForCompute(mode, localEnv) {
+    if (mode === 'local') {
+      if (!localEnv?.pobInstalled) {
+        throw new PobAdvisorError(
+          ADVISOR_ERROR_CODES.POB_NOT_INSTALLED,
+          '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录，或手动切换至在线计算模式'
+        )
+      }
+      if (localEnv.pobDir) {
+        pobLocalizer.attachPoeCharmDir(localEnv.pobDir)
+      }
+      return
+    }
+    if (!this.settings?.onlineConsentAccepted) {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.ONLINE_CONSENT_REQUIRED,
+        '首次使用在线计算前，请先阅读并确认上传数据范围说明'
+      )
+    }
+    if (!this.onlineProvider) {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.ONLINE_UNAVAILABLE,
+        '在线 PoB 计算服务未就绪，请检查网络连接或切换本地模式'
+      )
+    }
+  }
+
+  getPublicActiveTask() {
+    if (!this.activeTask) return null
+    return {
+      id: this.activeTask.id,
+      kind: this.activeTask.kind,
+      mode: this.activeTask.mode,
+      label: this.activeTask.label || '',
+      startedAt: this.activeTask.startedAt,
+      recovered: Boolean(this.activeTask.recovered),
+      lastProgress: this.activeTask.lastProgress || null
+    }
+  }
+
+  beginActiveTask({ kind, mode, label = '', recovered = false } = {}) {
+    if (this.activeTask) {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.TASK_ALREADY_RUNNING,
+        '当前已有计算任务正在进行中，请等待完成或先取消当前任务后再试'
+      )
+    }
+    const controller = new AbortController()
+    const task = {
+      id: `task_${Date.now()}_${randomUUID().slice(0, 6)}`,
+      kind: kind || 'analyze',
+      mode: mode || 'local',
+      label: String(label || ''),
+      startedAt: Date.now(),
+      recovered: Boolean(recovered),
+      controller,
+      lastProgress: null
+    }
+    this.activeTask = task
+    if (kind === 'analyze' || kind === 'recalculate') {
+      this.analyzeController = controller
+    } else if (kind === 'tradeSlot' || kind === 'tradeTop' || kind === 'watchersEye') {
+      this.tradeController = controller
+    }
+    return task
+  }
+
+  finishActiveTask(task, { success = false, cancelled = false, error = null, resultSummary = null, report = null } = {}) {
+    if (this.activeTask && this.activeTask.id === task?.id) {
+      this.activeTask = null
+    }
+    if (this.analyzeController === task?.controller) {
+      this.analyzeController = null
+    }
+    if (this.tradeController === task?.controller) {
+      this.tradeController = null
+    }
+    this.emitTaskFinished({
+      taskId: task?.id || '',
+      kind: task?.kind || '',
+      mode: task?.mode || 'local',
+      label: task?.label || '',
+      recovered: Boolean(task?.recovered),
+      success: Boolean(success),
+      cancelled: Boolean(cancelled),
+      error: error ? { code: error.code || '', message: error.message || String(error) } : null,
+      resultSummary,
+      ...(report ? { report } : {})
+    })
+  }
+
+  async setComputeMode({ mode, acceptConsent = false, cancelActive = false } = {}) {
+    await this.loadSettingsIfNeeded()
+    const normalized = normalizeComputeMode(mode)
+    if (!normalized) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '无效的计算模式')
+    }
+    if (this.activeTask) {
+      if (!cancelActive) {
+        throw new PobAdvisorError(
+          ADVISOR_ERROR_CODES.TASK_ALREADY_RUNNING,
+          '当前有正在排队或运行中的计算任务，切换模式需先取消当前任务'
+        )
+      }
+      await this.cancelActiveTask()
+    }
+    if (normalized === 'online' && acceptConsent) {
+      this.settings.onlineConsentAccepted = true
+      this.settings.onlineConsentAcceptedAt = new Date().toISOString()
+      this.settings.onlineConsentVersion = ONLINE_CONSENT_VERSION
+    }
+    this.settings.computeMode = normalized
+    await this.saveSettings()
+    return await this.getStatus({ checkOnline: normalized === 'online' })
+  }
+
+  async acceptOnlineConsent({ switchToOnline = true } = {}) {
+    await this.loadSettingsIfNeeded()
+    this.settings.onlineConsentAccepted = true
+    this.settings.onlineConsentAcceptedAt = new Date().toISOString()
+    this.settings.onlineConsentVersion = ONLINE_CONSENT_VERSION
+    if (switchToOnline) {
+      this.settings.computeMode = 'online'
+    }
+    await this.saveSettings()
+    return await this.getStatus({ checkOnline: true })
+  }
+
+  async refreshOnlineStatus() {
+    await this.loadSettingsIfNeeded()
+    if (!this.onlineProvider) {
+      return {
+        mode: 'online',
+        available: false,
+        reachable: false,
+        state: 'offline',
+        reason: '在线 PoB 计算服务未配置',
+        pobVersion: '',
+        queue: null
+      }
+    }
+    return await this.onlineProvider.inspectStatus()
+  }
+
+  async recoverPersistedOnlineJobIfNeeded() {
+    if (!this.onlineProvider || this.activeTask || this.recoveryPromise) return
+    const saved = await this.onlineProvider.readPersistedActiveJob()
+    if (!saved?.jobId || !saved?.jobToken) return
+    this.recoveryPromise = (async () => {
+      try {
+        let probe
+        try {
+          probe = await this.onlineProvider.client.getJob(saved.jobId, saved.jobToken)
+        } catch (err) {
+          const st = Number(err?.details?.status || 0)
+          if (st === 404 || st === 403 || st === 410) {
+            await this.onlineProvider.clearPersistedActiveJob()
+          }
+          return
+        }
+        if (!probe || ['cancelled', 'expired', 'failed'].includes(probe.status)) {
+          await this.onlineProvider.clearPersistedActiveJob()
+          return
+        }
+        const taskKind = saved.taskKind || (saved.jobType === 'full_analysis' ? 'analyze' : 'online')
+        const ctx = saved.context || null
+        const task = this.beginActiveTask({
+          kind: taskKind,
+          mode: 'online',
+          label: ctx?.sourceLabel || '恢复中的在线任务',
+          recovered: true
+        })
+        try {
+          if (saved.jobType === 'full_analysis' && ctx?.effectiveXml) {
+            const report = await this.finishOnlineFullAnalysisFromAttach({
+              attachPromise: this.onlineProvider.attachAndWaitForJob({
+                jobId: saved.jobId,
+                jobToken: saved.jobToken,
+                jobType: saved.jobType,
+                taskKind,
+                initialJob: probe,
+                recovered: true,
+                persistContext: ctx,
+                onProgress: info => this.emitProgress(info),
+                onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx),
+                signal: task.controller.signal
+              }),
+              ctx,
+              signal: task.controller.signal
+            })
+            this.finishActiveTask(task, {
+              success: true,
+              resultSummary: ctx.sourceLabel || '在线构筑分析已完成',
+              report
+            })
+          } else {
+            await this.onlineProvider.attachAndWaitForJob({
+              jobId: saved.jobId,
+              jobToken: saved.jobToken,
+              jobType: saved.jobType,
+              taskKind,
+              initialJob: probe,
+              recovered: true,
+              onProgress: info => this.emitProgress(info),
+              signal: task.controller.signal
+            })
+            this.finishActiveTask(task, { success: true, resultSummary: '已恢复的在线计算任务已完成' })
+          }
+        } catch (err) {
+          const cancelled = err?.code === ADVISOR_ERROR_CODES.CANCELLED
+          this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : err })
+        }
+      } finally {
+        this.recoveryPromise = null
+      }
+    })()
   }
 
   async resolveLauncherState() {
@@ -630,18 +965,35 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async getStatus() {
-    const env = await this.runtime.inspectEnvironment()
+  async getStatus({ checkOnline = true } = {}) {
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
     if (env.pobInstalled && env.pobDir) {
       pobLocalizer.attachPoeCharmDir(env.pobDir)
     }
     await this.restorePersistedSessionIfNeeded()
     const localBuilds = env.pobInstalled ? await listLocalBuilds(env.pobDir) : []
     const aiConfig = await this.aiExplainer.getPublicConfig()
+    const effectiveMode = this.resolveEffectiveComputeMode(env)
+    const online = checkOnline && this.onlineProvider
+      ? await this.onlineProvider.inspectStatus()
+      : (this.onlineProvider?.lastServiceStatus || null)
+
+    if (this.onlineProvider && !this.activeTask && !this.recoveryPromise) {
+      void this.recoverPersistedOnlineJobIfNeeded()
+    }
+
     return {
       ...env,
       localBuilds,
       aiConfig,
+      computeMode: effectiveMode,
+      savedComputeMode: this.settings.computeMode,
+      recommendedComputeMode: env.pobInstalled ? 'local' : 'online',
+      onlineConsentAccepted: Boolean(this.settings.onlineConsentAccepted),
+      onlineConsentVersion: this.settings.onlineConsentVersion || 0,
+      online,
+      activeTask: this.getPublicActiveTask(),
       hasActiveSession: Boolean(this.session),
       lastReport: this.session ? this.buildPublicSessionPayload() : null
     }
@@ -991,6 +1343,8 @@ export class PobAdvisorService extends EventEmitter {
     this.session = {
       id: `session_${Date.now()}`,
       analyzedAt: new Date().toISOString(),
+      computeMode: 'local',
+      lockedPobVersion: this.runtime?.pobVersion || '',
       restoredFromCache: false,
       preservedUserConfig: Boolean(preservedUserConfig),
       sourceLabel,
@@ -1020,8 +1374,461 @@ export class PobAdvisorService extends EventEmitter {
 
     this.updateCharacterProfileFromSession(this.session)
     await this.persistSession()
-    this.emitProgress({ phase: 'done', percent: 100, message: 'PoB 构筑分析完成' })
+    this.emitProgress({ mode: 'local', phase: 'done', percent: 100, message: 'PoB 构筑分析完成' })
     return this.buildPublicSessionPayload()
+  }
+
+  createOnlineStageAccumulator(ctx) {
+    return {
+      snapshot: null,
+      smartConfig: null,
+      effectiveSkillOverrides: Array.isArray(ctx.skillOverrides) ? ctx.skillOverrides : [],
+      resolvedFullDpsIndices: ctx.fullDpsGroupIndices ?? null,
+      normalizedMinionConfig: this.sanitizeMinionConfig(ctx.minionConfig),
+      xmlHasSpectres: false,
+      toggleableSkills: [],
+      diagnostics: null,
+      guardOptions: {},
+      localOptimizations: {
+        gems: [],
+        anoints: { currentAnoint: null, items: [] },
+        passives: {
+          items: [],
+          weakNodes: [],
+          bestNextNodes: [],
+          remainingLevelUpPoints: null,
+          masterySwaps: [],
+          treeMap: null
+        },
+        selfCrafts: [],
+        selfCraftBySlot: {},
+        slotWeights: [],
+        jewelSlotWeights: [],
+        watchersEye: null
+      },
+      processedStages: new Set()
+    }
+  }
+
+  async ingestOnlineStages(acc, stagesObj, ctx) {
+    if (!stagesObj || typeof stagesObj !== 'object') return false
+    let changed = false
+    const preferences = ctx.preferences || createDefaultAdvisorPreferences()
+    const league = ctx.league || ''
+
+    if (stagesObj.load && !acc.processedStages.has('load')) {
+      const loadStage = stagesObj.load
+      const snapshotRaw = loadStage.snapshot || loadStage
+      const snapshot = pobLocalizer.localizeSnapshot(snapshotRaw)
+      const diagnostics = runDiagnostics(snapshot)
+      acc.snapshot = snapshot
+      acc.diagnostics = diagnostics
+      acc.guardOptions = diagnostics?.resistanceProfile ? { resistanceProfile: diagnostics.resistanceProfile } : {}
+      acc.toggleableSkills = this.extractToggleableSkills(snapshot)
+      acc.smartConfig = loadStage.smartConfig || inferSmartConfig(snapshotRaw, {
+        scenario: preferences.scenario,
+        hasSavedConfig: Boolean(ctx.hasSavedConfig),
+        userOverrides: ctx.configOverrides || {}
+      })
+      if (Array.isArray(loadStage.effectiveSkillOverrides)) {
+        acc.effectiveSkillOverrides = loadStage.effectiveSkillOverrides
+      }
+      acc.xmlHasSpectres = Array.isArray(snapshotRaw?.spectreList) && snapshotRaw.spectreList.length > 0
+      if (!ctx.hasCustomMinionConfig && !acc.normalizedMinionConfig.spectres.length && acc.xmlHasSpectres) {
+        acc.normalizedMinionConfig.spectres = [...snapshotRaw.spectreList]
+      }
+      acc.processedStages.add('load')
+      changed = true
+    }
+
+    if (stagesObj.gems && !acc.processedStages.has('gems')) {
+      acc.localOptimizations.gems = processGemsStage(stagesObj.gems, preferences, {
+        guardOptions: acc.guardOptions,
+        estimator: this.costEstimator,
+        league
+      })
+      acc.processedStages.add('gems')
+      changed = true
+    }
+
+    if (stagesObj.anoints && !acc.processedStages.has('anoints')) {
+      acc.localOptimizations.anoints = processAnointsStage(stagesObj.anoints, preferences, {
+        guardOptions: acc.guardOptions,
+        estimator: this.costEstimator,
+        league
+      })
+      acc.processedStages.add('anoints')
+      changed = true
+    }
+
+    if (stagesObj.passives && !acc.processedStages.has('passives')) {
+      acc.localOptimizations.passives = processPassivesStage(stagesObj.passives, acc.snapshot, preferences, {
+        guardOptions: acc.guardOptions,
+        estimator: this.costEstimator,
+        league
+      })
+      acc.processedStages.add('passives')
+      changed = true
+    }
+
+    if (stagesObj.slot_weights && !acc.processedStages.has('slot_weights')) {
+      const slotRes = await processSlotWeightsStage(stagesObj.slot_weights, acc.snapshot, {
+        serverId: this.server?.id || ''
+      })
+      acc.localOptimizations.slotWeights = slotRes.slotWeights
+      acc.localOptimizations.jewelSlotWeights = slotRes.jewelSlotWeights
+      acc.processedStages.add('slot_weights')
+      changed = true
+    }
+
+    if (stagesObj.watchers_eye !== undefined && !acc.processedStages.has('watchers_eye')) {
+      if (stagesObj.watchers_eye) {
+        acc.localOptimizations.watchersEye = await processWatchersEyeStage(stagesObj.watchers_eye, {
+          server: this.server,
+          serverId: this.server?.id || '',
+          league,
+          preferences,
+          resistanceProfile: acc.diagnostics?.resistanceProfile || null
+        })
+      } else {
+        acc.localOptimizations.watchersEye = null
+      }
+      acc.processedStages.add('watchers_eye')
+      changed = true
+    }
+
+    return changed
+  }
+
+  buildPartialSessionPreview(acc, ctx, { lockedPobVersion = '' } = {}) {
+    if (!acc.snapshot || !acc.diagnostics) return null
+    const draftSession = {
+      id: `partial_${Date.now()}`,
+      analyzedAt: new Date().toISOString(),
+      computeMode: 'online',
+      lockedPobVersion,
+      partial: true,
+      completedStages: [...acc.processedStages],
+      restoredFromCache: false,
+      preservedUserConfig: Boolean(ctx.preservedUserConfig),
+      sourceLabel: ctx.sourceLabel || '',
+      profileKey: ctx.profileKey || '',
+      sourceWarnings: ctx.sourceWarnings || [],
+      league: ctx.league || '',
+      hasSavedConfig: Boolean(ctx.hasSavedConfig),
+      referenceXml: ctx.referenceXml || '',
+      preferences: ctx.preferences || createDefaultAdvisorPreferences(),
+      userConfigOverrides: { ...(ctx.configOverrides || {}) },
+      skillOverrides: acc.effectiveSkillOverrides || [],
+      fullDpsGroupIndices: acc.resolvedFullDpsIndices ?? null,
+      minionConfig: acc.normalizedMinionConfig || this.sanitizeMinionConfig(),
+      hasCustomMinionConfig: Boolean(ctx.hasCustomMinionConfig),
+      smartConfig: acc.smartConfig || { configOverrides: {}, activateUtilityFlasks: true, assumptions: [] },
+      snapshot: acc.snapshot,
+      toggleableSkills: acc.toggleableSkills || [],
+      diagnostics: acc.diagnostics,
+      localOptimizations: {
+        ...acc.localOptimizations,
+        anoints: { ...(acc.localOptimizations.anoints || {}) },
+        passives: { ...(acc.localOptimizations.passives || {}) }
+      },
+      referenceDiff: null,
+      tradeResultsBySlot: {},
+      watchersEyeResultsByCombo: {}
+    }
+    const profileKey = this.resolveProfileKey(draftSession)
+    const overview = this.buildOverviewList(draftSession)
+    return {
+      sessionId: draftSession.id,
+      analyzedAt: draftSession.analyzedAt,
+      computeMode: 'online',
+      lockedPobVersion,
+      partial: true,
+      completedStages: [...acc.processedStages],
+      restoredFromCache: false,
+      preservedUserConfig: draftSession.preservedUserConfig,
+      hasCustomCombatConfig: Boolean(profileKey && this.hasSavedCharacterProfile(this.characterProfiles[profileKey])),
+      customCombatOverrideCount: 0,
+      sourceLabel: draftSession.sourceLabel,
+      sourceWarnings: draftSession.sourceWarnings,
+      league: draftSession.league,
+      hasSavedConfig: draftSession.hasSavedConfig,
+      hasReferenceBuild: Boolean(draftSession.referenceXml),
+      preferences: draftSession.preferences,
+      assumptions: draftSession.smartConfig.assumptions || [],
+      toggleableSkills: draftSession.toggleableSkills,
+      fullDpsGroupIndices: Array.isArray(draftSession.fullDpsGroupIndices) ? draftSession.fullDpsGroupIndices : null,
+      minionConfig: draftSession.minionConfig,
+      snapshot: draftSession.snapshot,
+      diagnostics: draftSession.diagnostics,
+      overview,
+      localOptimizations: draftSession.localOptimizations,
+      referenceDiff: null,
+      tradeResultsBySlot: {},
+      watchersEyeResultsByCombo: {}
+    }
+  }
+
+  async handleOnlinePartialStage(stageEvent, ctx, acc = null) {
+    const targetAcc = acc || (ctx._stageAcc || (ctx._stageAcc = this.createOnlineStageAccumulator(ctx)))
+    const changed = await this.ingestOnlineStages(targetAcc, stageEvent?.stages, ctx)
+    if (!changed) return
+    const lockedPobVersion = stageEvent?.version?.pobVersion || ''
+    const partialReport = this.buildPartialSessionPreview(targetAcc, ctx, { lockedPobVersion })
+    if (partialReport) {
+      this.emitStageResult({
+        mode: 'online',
+        jobId: stageEvent?.jobId || '',
+        completedStages: [...targetAcc.processedStages],
+        partialReport
+      })
+    }
+  }
+
+  async finishOnlineFullAnalysisFromAttach({ attachPromise, ctx, acc = null, signal }) {
+    const targetAcc = acc || (ctx._stageAcc || (ctx._stageAcc = this.createOnlineStageAccumulator(ctx)))
+    const finalPayload = await attachPromise
+    const stagesObj = finalPayload?.result?.stages || finalPayload?.stages || {}
+    await this.ingestOnlineStages(targetAcc, stagesObj, ctx)
+
+    if (!targetAcc.snapshot || !targetAcc.diagnostics) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '在线 PoB 未返回有效的构筑解析结果')
+    }
+
+    const lockedPobVersion = finalPayload?.version?.pobVersion || ''
+    const preferences = ctx.preferences || createDefaultAdvisorPreferences()
+    const league = ctx.league || ''
+    const luaMinionConfig = ctx.hasCustomMinionConfig
+      ? this.toLuaMinionConfig(targetAcc.normalizedMinionConfig)
+      : null
+
+    const followUpBuildContext = {
+      xml: ctx.effectiveXml,
+      configOverrides: targetAcc.smartConfig?.configOverrides || {},
+      activateUtilityFlasks: targetAcc.smartConfig?.activateUtilityFlasks,
+      mainSocketGroup: targetAcc.snapshot?.summary?.mainSocketGroup || null,
+      mainActiveSkill: targetAcc.snapshot?.summary?.mainActiveSkill || null,
+      skillOverrides: targetAcc.effectiveSkillOverrides || [],
+      ...(Array.isArray(targetAcc.resolvedFullDpsIndices) ? { fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices } : {}),
+      minionConfig: luaMinionConfig
+    }
+
+    // Optional follow-up self-craft probe on equipped non-corrupted rare items
+    try {
+      this.emitProgress({ mode: 'online', phase: 'selfCraft', percent: 94, message: '正在用在线 PoB 探测当前装备低成本工艺与古灵自改空间…' })
+      const selfCraftResult = await runSelfCraftProbe(this.onlineProvider, {
+        snapshot: targetAcc.snapshot,
+        slotWeights: targetAcc.localOptimizations.slotWeights || [],
+        preferences,
+        resistanceProfile: targetAcc.diagnostics?.resistanceProfile || null,
+        costEstimator: this.costEstimator,
+        league,
+        buildContext: followUpBuildContext,
+        expectedPobVersion: lockedPobVersion,
+        onProgress: info => this.emitProgress(info),
+        signal
+      })
+      targetAcc.localOptimizations.selfCrafts = selfCraftResult.items || []
+      targetAcc.localOptimizations.selfCraftBySlot = selfCraftResult.bySlot || {}
+    } catch (err) {
+      if (err?.code === ADVISOR_ERROR_CODES.CANCELLED || err?.code === ADVISOR_ERROR_CODES.ONLINE_VERSION_MISMATCH || err?.name === 'AbortError') {
+        throw err
+      }
+    }
+
+    // Optional reference build diff (follow-up version-locked online jobs)
+    let referenceDiff = null
+    if (ctx.referenceXml) {
+      referenceDiff = await runReferenceDiff(this.onlineProvider, {
+        currentXml: ctx.effectiveXml,
+        currentSnapshot: targetAcc.snapshot,
+        referenceXml: ctx.referenceXml,
+        configOverrides: targetAcc.smartConfig?.configOverrides || {},
+        activateUtilityFlasks: targetAcc.smartConfig?.activateUtilityFlasks,
+        mainSocketGroup: targetAcc.snapshot.summary.mainSocketGroup,
+        mainActiveSkill: targetAcc.snapshot.summary.mainActiveSkill,
+        skillOverrides: targetAcc.effectiveSkillOverrides || [],
+        fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices ?? null,
+        minionConfig: luaMinionConfig,
+        preferences,
+        resistanceProfile: targetAcc.diagnostics?.resistanceProfile || null,
+        server: this.server,
+        league,
+        costEstimator: this.costEstimator,
+        expectedPobVersion: lockedPobVersion,
+        signal,
+        onProgress: info => this.emitProgress(info)
+      })
+    }
+
+    this.session = {
+      id: `session_${Date.now()}`,
+      analyzedAt: new Date().toISOString(),
+      computeMode: 'online',
+      lockedPobVersion,
+      restoredFromCache: false,
+      preservedUserConfig: Boolean(ctx.preservedUserConfig),
+      sourceLabel: ctx.sourceLabel || '',
+      profileKey: ctx.profileKey || '',
+      sourceWarnings: ctx.sourceWarnings || [],
+      league,
+      effectiveXml: ctx.effectiveXml,
+      referenceXml: ctx.referenceXml || '',
+      hasSavedConfig: Boolean(ctx.hasSavedConfig),
+      preferences,
+      userConfigOverrides: { ...(ctx.configOverrides || {}) },
+      skillOverrides: targetAcc.effectiveSkillOverrides || [],
+      fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices ?? null,
+      minionConfig: targetAcc.normalizedMinionConfig,
+      hasCustomMinionConfig: Boolean(ctx.hasCustomMinionConfig),
+      xmlHasSpectres: Boolean(targetAcc.xmlHasSpectres),
+      manualMainSkillName: ctx.manualMainSkillName || '',
+      smartConfig: targetAcc.smartConfig,
+      snapshot: targetAcc.snapshot,
+      toggleableSkills: targetAcc.toggleableSkills,
+      diagnostics: targetAcc.diagnostics,
+      localOptimizations: targetAcc.localOptimizations,
+      referenceDiff,
+      tradeResultsBySlot: {},
+      watchersEyeResultsByCombo: {}
+    }
+
+    this.updateCharacterProfileFromSession(this.session)
+    await this.persistSession()
+    this.emitProgress({ mode: 'online', phase: 'done', percent: 100, message: '在线 PoB 构筑分析完成' })
+    return this.buildPublicSessionPayload()
+  }
+
+  async runOnlineAnalysisPipeline({
+    effectiveXml,
+    sourceLabel,
+    profileKey = '',
+    sourceWarnings = [],
+    league = '',
+    referenceXml = '',
+    hasSavedConfig = false,
+    preferences,
+    configOverrides = {},
+    mainSocketGroup = null,
+    mainActiveSkill = null,
+    manualMainSkillName = '',
+    skillOverrides = null,
+    savedSkillRules = null,
+    fullDpsGroupIndices = null,
+    savedFullDpsSkillNames = null,
+    minionConfig = null,
+    hasCustomMinionConfig = false,
+    preservedUserConfig = false,
+    taskKind = 'analyze',
+    signal
+  }) {
+    this.emitProgress({ mode: 'online', phase: 'queued', percent: 6, message: '正在对构筑执行去标识处理并提交在线 PoB 队列…' })
+    void this.costEstimator?.warmCacheIfStale?.(league)
+
+    const normalizedMinionConfig = this.sanitizeMinionConfig(minionConfig)
+    const luaMinionConfig = hasCustomMinionConfig ? this.toLuaMinionConfig(normalizedMinionConfig) : null
+    const explicitFullDpsIndices = this.sanitizeFullDpsGroupIndices(fullDpsGroupIndices)
+
+    // Reuse active session snapshot for saved character gem/skill name lookups when re-analyzing same character
+    const sameCharSnapshot = profileKey && profileKey === this.resolveProfileKey(this.session)
+      ? this.session?.snapshot
+      : null
+
+    let resolvedMainGroup = mainSocketGroup || null
+    let resolvedMainActiveSkill = mainSocketGroup ? (mainActiveSkill || null) : null
+    if (!resolvedMainGroup && manualMainSkillName && sameCharSnapshot) {
+      const matched = this.resolveMainSkillSelectionByName(manualMainSkillName, sameCharSnapshot)
+      if (matched) {
+        resolvedMainGroup = matched.mainSocketGroup
+        resolvedMainActiveSkill = matched.mainActiveSkill
+      }
+    }
+
+    let resolvedFullDpsIndices = explicitFullDpsIndices
+    if (resolvedFullDpsIndices === null && Array.isArray(savedFullDpsSkillNames) && sameCharSnapshot) {
+      resolvedFullDpsIndices = this.resolveFullDpsGroupIndicesByNames(savedFullDpsSkillNames, sameCharSnapshot)
+    }
+
+    let effectiveSkillOverrides = Array.isArray(skillOverrides)
+      ? this.buildSkillOverrideRules(skillOverrides, sameCharSnapshot)
+      : []
+    if (!Array.isArray(skillOverrides) && Array.isArray(savedSkillRules) && savedSkillRules.length > 0) {
+      effectiveSkillOverrides = sameCharSnapshot
+        ? this.resolveSkillOverridesForSnapshot(savedSkillRules, sameCharSnapshot)
+        : savedSkillRules.filter(r => r?.groupIndex && r?.gemIndex)
+    }
+
+    const ctx = {
+      effectiveXml,
+      sourceLabel,
+      profileKey,
+      sourceWarnings,
+      league,
+      referenceXml,
+      hasSavedConfig,
+      preferences,
+      configOverrides: { ...configOverrides },
+      skillOverrides: effectiveSkillOverrides,
+      fullDpsGroupIndices: resolvedFullDpsIndices,
+      minionConfig: normalizedMinionConfig,
+      hasCustomMinionConfig: Boolean(hasCustomMinionConfig),
+      manualMainSkillName: manualMainSkillName || '',
+      preservedUserConfig: Boolean(preservedUserConfig)
+    }
+    const acc = this.createOnlineStageAccumulator(ctx)
+
+    // Local recovery context (never transmitted to server; only stored in local userData for 5-min reconnect recovery)
+    const persistContext = {
+      effectiveXml,
+      sourceLabel,
+      profileKey,
+      sourceWarnings,
+      league,
+      referenceXml,
+      hasSavedConfig,
+      preferences,
+      configOverrides: { ...configOverrides },
+      skillOverrides: effectiveSkillOverrides,
+      fullDpsGroupIndices: resolvedFullDpsIndices,
+      minionConfig: normalizedMinionConfig,
+      hasCustomMinionConfig: Boolean(hasCustomMinionConfig),
+      manualMainSkillName: manualMainSkillName || '',
+      preservedUserConfig: Boolean(preservedUserConfig)
+    }
+
+    const runPromise = this.onlineProvider.runFullAnalysis({
+      xml: effectiveXml,
+      configOverrides,
+      activateUtilityFlasks: null,
+      autoSelectMainSkill: !resolvedMainGroup,
+      mainSocketGroup: resolvedMainGroup,
+      mainActiveSkill: resolvedMainGroup ? resolvedMainActiveSkill : null,
+      skillOverrides: effectiveSkillOverrides,
+      fullDpsGroupIndices: resolvedFullDpsIndices,
+      minionConfig: luaMinionConfig,
+      objective: preferences.objective || 'balanced',
+      stages: ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'],
+      smartConfig: {
+        enabled: true,
+        scenario: preferences.scenario || 'pinnacle',
+        hasSavedConfig: Boolean(hasSavedConfig),
+        userOverrides: configOverrides || {},
+        autoVaalOverflowGuard: true
+      },
+      limits: { anoints: 12, passives: 8 },
+      taskKind,
+      persistContext,
+      onProgress: info => this.emitProgress(info),
+      onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx, acc),
+      signal
+    })
+
+    return await this.finishOnlineFullAnalysisFromAttach({
+      attachPromise: runPromise,
+      ctx,
+      acc,
+      signal
+    })
   }
 
   buildOverviewList(session = this.session, { sortMode = null } = {}) {
@@ -1064,6 +1871,8 @@ export class PobAdvisorService extends EventEmitter {
     return {
       sessionId: s.id,
       analyzedAt: s.analyzedAt || '',
+      computeMode: s.computeMode || 'local',
+      lockedPobVersion: s.lockedPobVersion || '',
       restoredFromCache: Boolean(s.restoredFromCache),
       preservedUserConfig: Boolean(s.preservedUserConfig),
       hasCustomCombatConfig: Boolean(profileKey && this.hasSavedCharacterProfile(this.characterProfiles[profileKey])),
@@ -1089,178 +1898,288 @@ export class PobAdvisorService extends EventEmitter {
   }
 
   async analyze(input) {
-    if (this.analyzeController) this.analyzeController.abort()
-    this.analyzeController = new AbortController()
-    const signal = this.analyzeController.signal
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
+    const mode = this.resolveEffectiveComputeMode(env)
+    this.assertModeReadyForCompute(mode, env)
 
-    const env = await this.runtime.inspectEnvironment()
-    if (!env.pobInstalled) {
+    if (input?.source === 'localBuild' && (!env.pobInstalled || !env.pobDir)) {
       throw new PobAdvisorError(
         ADVISOR_ERROR_CODES.POB_NOT_INSTALLED,
-        '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录'
+        '未检测到本地 PoB 目录，无法读取本地 PoB 存档，请改用官网角色或粘贴 PoB 码/链接'
       )
     }
-    pobLocalizer.attachPoeCharmDir(env.pobDir)
 
-    const isLinkImport = input?.source === 'code' && isBuildUrlInput(input?.code)
-    this.emitProgress({
-      phase: 'export',
-      percent: 5,
-      message: input?.source === 'self' || input?.source === 'other'
-        ? '正在从官网获取角色最新装备、技能与天赋…'
-        : (isLinkImport ? '正在从构筑链接获取角色与 PoB 数据…' : '正在解析构筑数据…')
+    const task = this.beginActiveTask({
+      kind: 'analyze',
+      mode,
+      label: input?.character || input?.localBuildPath || '构筑分析'
     })
-    const primary = await this.resolveSourceXml(input, env.pobDir, { signal })
-    if (signal.aborted) {
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
-    }
-    const configSourceXml = await this.resolveOptionalXml(input.preserveConfigSource, env.pobDir, { signal })
-    const referenceXml = await this.resolveOptionalXml(input.referenceSource, env.pobDir, { signal })
+    const signal = task.controller.signal
 
-    let effectiveXml = primary.xml
-    let hasSavedConfig = hasNonEmptyConfig(effectiveXml)
-    if (configSourceXml) {
-      effectiveXml = mergeBuildWithSavedConfig(primary.xml, configSourceXml)
-      hasSavedConfig = hasNonEmptyConfig(effectiveXml)
-    }
-
-    const preferences = this.sanitizePreferences(input.preferences)
-    await this.restorePersistedSessionIfNeeded()
-
-    // Inherit previously saved combat/aura/spectre/AG config when re-analyzing the same character
-    const profileKey = primary.profileKey || ''
-    const savedProfile = !input.resetCombatConfig && profileKey
-      ? (this.characterProfiles[profileKey] || null)
-      : null
-    const isSameAsActive = Boolean(profileKey && profileKey === this.resolveProfileKey(this.session))
-    const mergedConfigOverrides = {
-      ...(savedProfile?.userConfigOverrides || {}),
-      ...(input.configOverrides || {})
-    }
-
-    // Reconcile scenario preference (from BuildSourceBar) with saved enemyIsBoss override:
-    // if user explicitly switched scenario in BuildSourceBar for the same character, respect the new choice;
-    // otherwise keep the saved enemyIsBoss override and sync preferences.scenario to match.
-    const scenarioChangedExplicitly = isSameAsActive &&
-      input.preferences?.scenario !== undefined &&
-      Boolean(this.session?.preferences?.scenario) &&
-      preferences.scenario !== this.session.preferences.scenario
-    if (scenarioChangedExplicitly && input.configOverrides?.enemyIsBoss === undefined && mergedConfigOverrides.enemyIsBoss !== undefined) {
-      mergedConfigOverrides.enemyIsBoss = ADVISOR_SCENARIOS[preferences.scenario].enemyIsBoss
-    } else if (mergedConfigOverrides.enemyIsBoss !== undefined && input.configOverrides?.enemyIsBoss === undefined) {
-      preferences.scenario = mergedConfigOverrides.enemyIsBoss === 'None' ? 'mapping' : 'pinnacle'
-    }
-
-    // Scope unlockedUniqueSlots & retainedModsBySlot per character so switching characters does not leak locks
-    if (!isSameAsActive) {
-      preferences.unlockedUniqueSlots = Array.isArray(savedProfile?.unlockedUniqueSlots)
-        ? [...savedProfile.unlockedUniqueSlots]
-        : []
-      preferences.retainedModsBySlot = sanitizeRetainedModsBySlot(savedProfile?.retainedModsBySlot)
-    } else {
-      if (input.preferences?.unlockedUniqueSlots === undefined && Array.isArray(savedProfile?.unlockedUniqueSlots)) {
-        preferences.unlockedUniqueSlots = [...savedProfile.unlockedUniqueSlots]
+    try {
+      const isLinkImport = input?.source === 'code' && isBuildUrlInput(input?.code)
+      this.emitProgress({
+        mode,
+        phase: 'export',
+        percent: 5,
+        message: input?.source === 'self' || input?.source === 'other'
+          ? '正在从官网获取角色最新装备、技能与天赋…'
+          : (isLinkImport ? '正在从构筑链接获取角色与 PoB 数据…' : '正在解析构筑数据…')
+      })
+      const primary = await this.resolveSourceXml(input, env.pobDir, { signal })
+      if (signal.aborted) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
       }
-      if (input.preferences?.retainedModsBySlot === undefined) {
-        preferences.retainedModsBySlot = sanitizeRetainedModsBySlot(
-          this.session?.preferences?.retainedModsBySlot ?? savedProfile?.retainedModsBySlot
-        )
+      task.label = primary.label || task.label
+      const configSourceXml = await this.resolveOptionalXml(input.preserveConfigSource, env.pobDir, { signal })
+      const referenceXml = await this.resolveOptionalXml(input.referenceSource, env.pobDir, { signal })
+
+      let effectiveXml = primary.xml
+      let hasSavedConfig = hasNonEmptyConfig(effectiveXml)
+      if (configSourceXml) {
+        effectiveXml = mergeBuildWithSavedConfig(primary.xml, configSourceXml)
+        hasSavedConfig = hasNonEmptyConfig(effectiveXml)
       }
-    }
 
-    const savedHasCustomMinion = Boolean(
-      savedProfile?.hasCustomMinionConfig ||
-      (Array.isArray(savedProfile?.minionConfig?.spectres) && savedProfile.minionConfig.spectres.length > 0) ||
-      savedProfile?.minionConfig?.animateGuardian?.enabled
-    )
-    const hasCustomMinionConfig = input.minionConfig !== undefined ? true : savedHasCustomMinion
-    const preservedMinionConfig = input.minionConfig !== undefined
-      ? input.minionConfig
-      : (savedHasCustomMinion ? (savedProfile?.minionConfig || null) : null)
-    const savedSkillRules = !Array.isArray(input.skillOverrides) && savedProfile?.skillOverridesByGem?.length
-      ? savedProfile.skillOverridesByGem
-      : null
-    const explicitInputFullDps = this.sanitizeFullDpsGroupIndices(input.fullDpsGroupIndices)
-    const savedFullDpsSkillNames = explicitInputFullDps === null && Array.isArray(savedProfile?.fullDpsSkillNames)
-      ? savedProfile.fullDpsSkillNames
-      : null
-    const manualMainSkillName = input.mainSocketGroup
-      ? ''
-      : (savedProfile?.manualMainSkillName || '')
-    const preservedUserConfig = this.hasSavedCharacterProfile(savedProfile)
+      const preferences = this.sanitizePreferences(input.preferences)
+      await this.restorePersistedSessionIfNeeded()
 
-    // Eagerly save explicit combat config changes passed into analyze() before long-running PoB optimization
-    if (profileKey && (input.minionConfig !== undefined || input.configOverrides !== undefined)) {
-      this.updateCharacterProfileFromSession({
-        ...(isSameAsActive ? (this.session || {}) : {}),
+      // Inherit previously saved combat/aura/spectre/AG config when re-analyzing the same character
+      const profileKey = primary.profileKey || ''
+      const savedProfile = !input.resetCombatConfig && profileKey
+        ? (this.characterProfiles[profileKey] || null)
+        : null
+      const isSameAsActive = Boolean(profileKey && profileKey === this.resolveProfileKey(this.session))
+      const mergedConfigOverrides = {
+        ...(savedProfile?.userConfigOverrides || {}),
+        ...(input.configOverrides || {})
+      }
+
+      const scenarioChangedExplicitly = isSameAsActive &&
+        input.preferences?.scenario !== undefined &&
+        Boolean(this.session?.preferences?.scenario) &&
+        preferences.scenario !== this.session.preferences.scenario
+      if (scenarioChangedExplicitly && input.configOverrides?.enemyIsBoss === undefined && mergedConfigOverrides.enemyIsBoss !== undefined) {
+        mergedConfigOverrides.enemyIsBoss = ADVISOR_SCENARIOS[preferences.scenario].enemyIsBoss
+      } else if (mergedConfigOverrides.enemyIsBoss !== undefined && input.configOverrides?.enemyIsBoss === undefined) {
+        preferences.scenario = mergedConfigOverrides.enemyIsBoss === 'None' ? 'mapping' : 'pinnacle'
+      }
+
+      if (!isSameAsActive) {
+        preferences.unlockedUniqueSlots = Array.isArray(savedProfile?.unlockedUniqueSlots)
+          ? [...savedProfile.unlockedUniqueSlots]
+          : []
+        preferences.retainedModsBySlot = sanitizeRetainedModsBySlot(savedProfile?.retainedModsBySlot)
+      } else {
+        if (input.preferences?.unlockedUniqueSlots === undefined && Array.isArray(savedProfile?.unlockedUniqueSlots)) {
+          preferences.unlockedUniqueSlots = [...savedProfile.unlockedUniqueSlots]
+        }
+        if (input.preferences?.retainedModsBySlot === undefined) {
+          preferences.retainedModsBySlot = sanitizeRetainedModsBySlot(
+            this.session?.preferences?.retainedModsBySlot ?? savedProfile?.retainedModsBySlot
+          )
+        }
+      }
+
+      const savedHasCustomMinion = Boolean(
+        savedProfile?.hasCustomMinionConfig ||
+        (Array.isArray(savedProfile?.minionConfig?.spectres) && savedProfile.minionConfig.spectres.length > 0) ||
+        savedProfile?.minionConfig?.animateGuardian?.enabled
+      )
+      const hasCustomMinionConfig = input.minionConfig !== undefined ? true : savedHasCustomMinion
+      const preservedMinionConfig = input.minionConfig !== undefined
+        ? input.minionConfig
+        : (savedHasCustomMinion ? (savedProfile?.minionConfig || null) : null)
+      const savedSkillRules = !Array.isArray(input.skillOverrides) && savedProfile?.skillOverridesByGem?.length
+        ? savedProfile.skillOverridesByGem
+        : null
+      const explicitInputFullDps = this.sanitizeFullDpsGroupIndices(input.fullDpsGroupIndices)
+      const savedFullDpsSkillNames = explicitInputFullDps === null && Array.isArray(savedProfile?.fullDpsSkillNames)
+        ? savedProfile.fullDpsSkillNames
+        : null
+      const manualMainSkillName = input.mainSocketGroup
+        ? ''
+        : (savedProfile?.manualMainSkillName || '')
+      const preservedUserConfig = this.hasSavedCharacterProfile(savedProfile)
+
+      if (profileKey && (input.minionConfig !== undefined || input.configOverrides !== undefined)) {
+        this.updateCharacterProfileFromSession({
+          ...(isSameAsActive ? (this.session || {}) : {}),
+          sourceLabel: primary.label,
+          profileKey,
+          preferences,
+          userConfigOverrides: mergedConfigOverrides,
+          skillOverrides: Array.isArray(input.skillOverrides)
+            ? input.skillOverrides
+            : (isSameAsActive ? (this.session?.skillOverrides || []) : []),
+          snapshot: isSameAsActive ? this.session?.snapshot : null,
+          minionConfig: preservedMinionConfig,
+          hasCustomMinionConfig,
+          manualMainSkillName
+        })
+        await this.persistSession()
+      }
+
+      const pipelineArgs = {
+        effectiveXml,
         sourceLabel: primary.label,
         profileKey,
+        sourceWarnings: primary.warnings,
+        league: primary.league || input.league || '',
+        referenceXml,
+        hasSavedConfig,
         preferences,
-        userConfigOverrides: mergedConfigOverrides,
-        skillOverrides: Array.isArray(input.skillOverrides)
-          ? input.skillOverrides
-          : (isSameAsActive ? (this.session?.skillOverrides || []) : []),
-        snapshot: isSameAsActive ? this.session?.snapshot : null,
+        configOverrides: mergedConfigOverrides,
+        mainSocketGroup: input.mainSocketGroup || null,
+        mainActiveSkill: input.mainActiveSkill || null,
+        manualMainSkillName,
+        skillOverrides: Array.isArray(input.skillOverrides) ? input.skillOverrides : null,
+        savedSkillRules,
+        fullDpsGroupIndices: explicitInputFullDps,
+        savedFullDpsSkillNames,
         minionConfig: preservedMinionConfig,
         hasCustomMinionConfig,
-        manualMainSkillName
-      })
-      await this.persistSession()
-    }
+        preservedUserConfig,
+        taskKind: 'analyze',
+        signal
+      }
 
-    return await this.runAnalysisPipeline({
-      effectiveXml,
-      sourceLabel: primary.label,
-      profileKey,
-      sourceWarnings: primary.warnings,
-      league: primary.league || input.league || '',
-      referenceXml,
-      hasSavedConfig,
-      preferences,
-      configOverrides: mergedConfigOverrides,
-      mainSocketGroup: input.mainSocketGroup || null,
-      mainActiveSkill: input.mainActiveSkill || null,
-      manualMainSkillName,
-      skillOverrides: Array.isArray(input.skillOverrides) ? input.skillOverrides : null,
-      savedSkillRules,
-      fullDpsGroupIndices: explicitInputFullDps,
-      savedFullDpsSkillNames,
-      minionConfig: preservedMinionConfig,
-      hasCustomMinionConfig,
-      preservedUserConfig,
-      signal
-    })
+      const report = mode === 'online'
+        ? await this.runOnlineAnalysisPipeline(pipelineArgs)
+        : await this.runAnalysisPipeline(pipelineArgs)
+
+      this.finishActiveTask(task, {
+        success: true,
+        resultSummary: `${primary.label || '构筑'} 分析完成`,
+        report
+      })
+      return report
+    } catch (error) {
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
+      throw error
+    }
   }
 
   async recalculate(patch = {}) {
     if (!this.session) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先导入并分析一个构筑')
     }
-    if (this.analyzeController) this.analyzeController.abort()
-    this.analyzeController = new AbortController()
-    const signal = this.analyzeController.signal
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
+    const mode = this.resolveEffectiveComputeMode(env)
+    this.assertModeReadyForCompute(mode, env)
+
+    const task = this.beginActiveTask({
+      kind: 'recalculate',
+      mode,
+      label: this.session.sourceLabel || '配置重算'
+    })
+    const signal = task.controller.signal
     const profileKey = this.resolveProfileKey(this.session)
 
-    if (patch.resetCombatConfig) {
-      if (profileKey) {
-        const unlockedUniqueSlots = this.characterProfiles[profileKey]?.unlockedUniqueSlots || []
-        const retainedModsBySlot = sanitizeRetainedModsBySlot(this.characterProfiles[profileKey]?.retainedModsBySlot)
-        if (unlockedUniqueSlots.length || Object.keys(retainedModsBySlot).length) {
-          this.characterProfiles[profileKey] = {
-            userConfigOverrides: {},
-            skillOverridesByGem: [],
-            hasCustomMinionConfig: false,
-            minionConfig: null,
-            manualMainSkillName: '',
-            unlockedUniqueSlots,
-            retainedModsBySlot,
-            updatedAt: new Date().toISOString()
+    try {
+      if (patch.resetCombatConfig) {
+        if (profileKey) {
+          const unlockedUniqueSlots = this.characterProfiles[profileKey]?.unlockedUniqueSlots || []
+          const retainedModsBySlot = sanitizeRetainedModsBySlot(this.characterProfiles[profileKey]?.retainedModsBySlot)
+          if (unlockedUniqueSlots.length || Object.keys(retainedModsBySlot).length) {
+            this.characterProfiles[profileKey] = {
+              userConfigOverrides: {},
+              skillOverridesByGem: [],
+              hasCustomMinionConfig: false,
+              minionConfig: null,
+              manualMainSkillName: '',
+              unlockedUniqueSlots,
+              retainedModsBySlot,
+              updatedAt: new Date().toISOString()
+            }
+          } else {
+            delete this.characterProfiles[profileKey]
           }
-        } else {
-          delete this.characterProfiles[profileKey]
         }
+        const resetArgs = {
+          effectiveXml: this.session.effectiveXml,
+          sourceLabel: this.session.sourceLabel,
+          profileKey,
+          sourceWarnings: this.session.sourceWarnings,
+          league: this.session.league,
+          referenceXml: this.session.referenceXml,
+          hasSavedConfig: this.session.hasSavedConfig,
+          preferences: this.session.preferences,
+          configOverrides: {},
+          mainSocketGroup: null,
+          manualMainSkillName: '',
+          skillOverrides: null,
+          savedSkillRules: null,
+          fullDpsGroupIndices: null,
+          savedFullDpsSkillNames: null,
+          minionConfig: null,
+          hasCustomMinionConfig: false,
+          preservedUserConfig: false,
+          taskKind: 'recalculate',
+          signal
+        }
+        const report = mode === 'online'
+          ? await this.runOnlineAnalysisPipeline(resetArgs)
+          : await this.runAnalysisPipeline(resetArgs)
+        this.finishActiveTask(task, { success: true, resultSummary: '已重置并重算完成', report })
+        return report
       }
-      return await this.runAnalysisPipeline({
+
+      const nextPrefs = this.sanitizePreferences({ ...this.session.preferences, ...(patch.preferences || {}) })
+      const nextOverrides = { ...this.session.userConfigOverrides, ...(patch.configOverrides || {}) }
+      const currentMainGroup = this.session.snapshot.summary.mainSocketGroup
+      const currentMainActive = this.session.snapshot.summary.mainActiveSkill || null
+      const nextMainGroup = patch.mainSocketGroup || currentMainGroup
+      const groupChanged = Boolean(patch.mainSocketGroup && Number(patch.mainSocketGroup) !== Number(currentMainGroup))
+      const nextMainActiveSkill = patch.mainActiveSkill !== undefined
+        ? (Number(patch.mainActiveSkill) >= 1 ? Math.floor(Number(patch.mainActiveSkill)) : null)
+        : (groupChanged ? null : currentMainActive)
+      let nextManualMainSkillName = this.session.manualMainSkillName || ''
+      if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
+        const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
+        const pickedSub = pickedGroup && nextMainActiveSkill
+          ? (pickedGroup.activeSkills || []).find(sub => sub.index === nextMainActiveSkill)
+          : null
+        if (pickedSub?.name) nextManualMainSkillName = pickedSub.name
+        else if (pickedGroup?.activeSkillName) nextManualMainSkillName = pickedGroup.activeSkillName
+        else if (pickedGroup?.label) nextManualMainSkillName = pickedGroup.label
+      }
+      let nextSkillOverrides = [...(this.session.skillOverrides || [])]
+      if (Array.isArray(patch.skillOverrides)) {
+        const merged = new Map(nextSkillOverrides.map(o => [`${o.groupIndex}:${o.gemIndex}`, o]))
+        for (const ov of patch.skillOverrides) {
+          merged.set(`${ov.groupIndex}:${ov.gemIndex}`, ov)
+        }
+        nextSkillOverrides = [...merged.values()]
+      }
+
+      const nextHasCustomMinionConfig = patch.minionConfig !== undefined
+        ? true
+        : Boolean(this.session.hasCustomMinionConfig)
+      const nextMinionConfig = patch.minionConfig !== undefined
+        ? patch.minionConfig
+        : (this.session.minionConfig || null)
+      const nextFullDpsGroupIndices = patch.fullDpsGroupIndices !== undefined
+        ? this.sanitizeFullDpsGroupIndices(patch.fullDpsGroupIndices)
+        : (Array.isArray(this.session.fullDpsGroupIndices) ? this.session.fullDpsGroupIndices : null)
+
+      this.updateCharacterProfileFromSession({
+        ...this.session,
+        profileKey,
+        preferences: nextPrefs,
+        userConfigOverrides: nextOverrides,
+        skillOverrides: nextSkillOverrides,
+        fullDpsGroupIndices: nextFullDpsGroupIndices,
+        minionConfig: nextMinionConfig,
+        hasCustomMinionConfig: nextHasCustomMinionConfig,
+        manualMainSkillName: nextManualMainSkillName
+      })
+      await this.persistSession()
+
+      const recalcArgs = {
         effectiveXml: this.session.effectiveXml,
         sourceLabel: this.session.sourceLabel,
         profileKey,
@@ -1268,99 +2187,52 @@ export class PobAdvisorService extends EventEmitter {
         league: this.session.league,
         referenceXml: this.session.referenceXml,
         hasSavedConfig: this.session.hasSavedConfig,
-        preferences: this.session.preferences,
-        configOverrides: {},
-        mainSocketGroup: null,
-        manualMainSkillName: '',
-        skillOverrides: null,
-        savedSkillRules: null,
-        fullDpsGroupIndices: null,
-        savedFullDpsSkillNames: null,
-        minionConfig: null,
-        hasCustomMinionConfig: false,
+        preferences: nextPrefs,
+        configOverrides: nextOverrides,
+        mainSocketGroup: nextMainGroup,
+        mainActiveSkill: nextMainActiveSkill,
+        manualMainSkillName: nextManualMainSkillName,
+        skillOverrides: nextSkillOverrides,
+        fullDpsGroupIndices: nextFullDpsGroupIndices,
+        minionConfig: nextMinionConfig,
+        hasCustomMinionConfig: nextHasCustomMinionConfig,
         preservedUserConfig: false,
+        taskKind: 'recalculate',
         signal
-      })
-    }
-
-    const nextPrefs = this.sanitizePreferences({ ...this.session.preferences, ...(patch.preferences || {}) })
-    const nextOverrides = { ...this.session.userConfigOverrides, ...(patch.configOverrides || {}) }
-    const currentMainGroup = this.session.snapshot.summary.mainSocketGroup
-    const currentMainActive = this.session.snapshot.summary.mainActiveSkill || null
-    const nextMainGroup = patch.mainSocketGroup || currentMainGroup
-    const groupChanged = Boolean(patch.mainSocketGroup && Number(patch.mainSocketGroup) !== Number(currentMainGroup))
-    const nextMainActiveSkill = patch.mainActiveSkill !== undefined
-      ? (Number(patch.mainActiveSkill) >= 1 ? Math.floor(Number(patch.mainActiveSkill)) : null)
-      : (groupChanged ? null : currentMainActive)
-    let nextManualMainSkillName = this.session.manualMainSkillName || ''
-    if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
-      const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
-      const pickedSub = pickedGroup && nextMainActiveSkill
-        ? (pickedGroup.activeSkills || []).find(sub => sub.index === nextMainActiveSkill)
-        : null
-      if (pickedSub?.name) nextManualMainSkillName = pickedSub.name
-      else if (pickedGroup?.activeSkillName) nextManualMainSkillName = pickedGroup.activeSkillName
-      else if (pickedGroup?.label) nextManualMainSkillName = pickedGroup.label
-    }
-    let nextSkillOverrides = [...(this.session.skillOverrides || [])]
-    if (Array.isArray(patch.skillOverrides)) {
-      const merged = new Map(nextSkillOverrides.map(o => [`${o.groupIndex}:${o.gemIndex}`, o]))
-      for (const ov of patch.skillOverrides) {
-        merged.set(`${ov.groupIndex}:${ov.gemIndex}`, ov)
       }
-      nextSkillOverrides = [...merged.values()]
+      const report = mode === 'online'
+        ? await this.runOnlineAnalysisPipeline(recalcArgs)
+        : await this.runAnalysisPipeline(recalcArgs)
+
+      this.finishActiveTask(task, { success: true, resultSummary: '构筑配置重算完成', report })
+      return report
+    } catch (error) {
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
+      throw error
     }
+  }
 
-    const nextHasCustomMinionConfig = patch.minionConfig !== undefined
-      ? true
-      : Boolean(this.session.hasCustomMinionConfig)
-    const nextMinionConfig = patch.minionConfig !== undefined
-      ? patch.minionConfig
-      : (this.session.minionConfig || null)
-    const nextFullDpsGroupIndices = patch.fullDpsGroupIndices !== undefined
-      ? this.sanitizeFullDpsGroupIndices(patch.fullDpsGroupIndices)
-      : (Array.isArray(this.session.fullDpsGroupIndices) ? this.session.fullDpsGroupIndices : null)
-
-    // Persist user's updated combat profile immediately so an abort/restart during heavy PoB optimization never loses edits
-    this.updateCharacterProfileFromSession({
-      ...this.session,
-      profileKey,
-      preferences: nextPrefs,
-      userConfigOverrides: nextOverrides,
-      skillOverrides: nextSkillOverrides,
-      fullDpsGroupIndices: nextFullDpsGroupIndices,
-      minionConfig: nextMinionConfig,
-      hasCustomMinionConfig: nextHasCustomMinionConfig,
-      manualMainSkillName: nextManualMainSkillName
-    })
-    await this.persistSession()
-
-    return await this.runAnalysisPipeline({
-      effectiveXml: this.session.effectiveXml,
-      sourceLabel: this.session.sourceLabel,
-      profileKey,
-      sourceWarnings: this.session.sourceWarnings,
-      league: this.session.league,
-      referenceXml: this.session.referenceXml,
-      hasSavedConfig: this.session.hasSavedConfig,
-      preferences: nextPrefs,
-      configOverrides: nextOverrides,
-      mainSocketGroup: nextMainGroup,
-      mainActiveSkill: nextMainActiveSkill,
-      manualMainSkillName: nextManualMainSkillName,
-      skillOverrides: nextSkillOverrides,
-      fullDpsGroupIndices: nextFullDpsGroupIndices,
-      minionConfig: nextMinionConfig,
-      hasCustomMinionConfig: nextHasCustomMinionConfig,
-      preservedUserConfig: false,
-      signal
-    })
+  async resolveOnlineLockedVersionForSession({ signal } = {}) {
+    if (this.session?.lockedPobVersion) {
+      return this.session.lockedPobVersion
+    }
+    const version = await this.onlineProvider.resolveLockedPobVersion(null, { signal })
+    if (this.session && version) {
+      this.session.lockedPobVersion = version
+    }
+    return version
   }
 
   async scanTradeSlot({ slotName, league, maxCandidates, preferences } = {}) {
     if (!this.session) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先分析角色构筑')
     }
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
+    const mode = this.resolveEffectiveComputeMode(env)
+    this.assertModeReadyForCompute(mode, env)
+
     if (preferences && typeof preferences === 'object') {
       const mergedRetained = preferences.retainedModsBySlot !== undefined
         ? {
@@ -1375,24 +2247,43 @@ export class PobAdvisorService extends EventEmitter {
       })
       this.updateCharacterProfileFromSession(this.session)
     }
-    this.cancelTradeScan()
-    this.tradeController = new AbortController()
+
+    const task = this.beginActiveTask({
+      kind: 'tradeSlot',
+      mode,
+      label: `市集寻装（${slotName || ''}）`
+    })
+    const signal = task.controller.signal
     try {
-      await this.syncLuaRulePatchesIfNeeded({ signal: this.tradeController.signal })
+      let runtimeOrProvider = this.runtime
+      let expectedPobVersion = null
+      if (mode === 'online') {
+        runtimeOrProvider = this.onlineProvider
+        expectedPobVersion = await this.resolveOnlineLockedVersionForSession({ signal })
+      } else {
+        await this.syncLuaRulePatchesIfNeeded({ signal })
+      }
       const result = await this.tradeAdvisor.scanSlot({
-        runtime: this.runtime,
+        runtime: runtimeOrProvider,
         session: this.session,
         slotName,
         league: league || this.session.league,
         maxCandidates,
-        signal: this.tradeController.signal,
-        onProgress: info => this.emitProgress(info)
+        expectedPobVersion,
+        signal,
+        onProgress: info => this.emitProgress({ mode, ...info })
       })
       this.session.tradeResultsBySlot[slotName] = result
       await this.persistSession()
+      this.finishActiveTask(task, {
+        success: true,
+        resultSummary: `${result?.slotLabel || slotName} 市集试算完成（通过 ${result?.recommended?.length || 0} 件）`
+      })
       return result
-    } finally {
-      this.tradeController = null
+    } catch (error) {
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
+      throw error
     }
   }
 
@@ -1400,6 +2291,11 @@ export class PobAdvisorService extends EventEmitter {
     if (!this.session) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先分析角色构筑')
     }
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
+    const mode = this.resolveEffectiveComputeMode(env)
+    this.assertModeReadyForCompute(mode, env)
+
     if (preferences && typeof preferences === 'object') {
       const mergedRetained = preferences.retainedModsBySlot !== undefined
         ? {
@@ -1414,23 +2310,42 @@ export class PobAdvisorService extends EventEmitter {
       })
       this.updateCharacterProfileFromSession(this.session)
     }
-    this.cancelTradeScan()
-    this.tradeController = new AbortController()
+
+    const task = this.beginActiveTask({
+      kind: 'tradeTop',
+      mode,
+      label: `批量市集扫描（Top ${count}）`
+    })
+    const signal = task.controller.signal
     try {
-      await this.syncLuaRulePatchesIfNeeded({ signal: this.tradeController.signal })
+      let runtimeOrProvider = this.runtime
+      let expectedPobVersion = null
+      if (mode === 'online') {
+        runtimeOrProvider = this.onlineProvider
+        expectedPobVersion = await this.resolveOnlineLockedVersionForSession({ signal })
+      } else {
+        await this.syncLuaRulePatchesIfNeeded({ signal })
+      }
       const results = await this.tradeAdvisor.scanTopSlots({
-        runtime: this.runtime,
+        runtime: runtimeOrProvider,
         session: this.session,
         league: league || this.session.league,
         count,
-        signal: this.tradeController.signal,
-        onProgress: info => this.emitProgress(info)
+        expectedPobVersion,
+        signal,
+        onProgress: info => this.emitProgress({ mode, ...info })
       })
       Object.assign(this.session.tradeResultsBySlot, results)
       await this.persistSession()
+      this.finishActiveTask(task, {
+        success: true,
+        resultSummary: `已完成 ${Object.keys(results || {}).length} 个潜力槽位市集试算`
+      })
       return results
-    } finally {
-      this.tradeController = null
+    } catch (error) {
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
+      throw error
     }
   }
 
@@ -1438,6 +2353,11 @@ export class PobAdvisorService extends EventEmitter {
     if (!this.session) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先分析角色构筑')
     }
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
+    const mode = this.resolveEffectiveComputeMode(env)
+    this.assertModeReadyForCompute(mode, env)
+
     if (preferences && typeof preferences === 'object') {
       this.session.preferences = this.sanitizePreferences({
         ...this.session.preferences,
@@ -1445,20 +2365,33 @@ export class PobAdvisorService extends EventEmitter {
       })
       this.updateCharacterProfileFromSession(this.session)
     }
-    this.cancelTradeScan()
-    this.tradeController = new AbortController()
+
+    const task = this.beginActiveTask({
+      kind: 'watchersEye',
+      mode,
+      label: `守望之眼试算${label ? `（${label}）` : ''}`
+    })
+    const signal = task.controller.signal
     try {
-      await this.syncLuaRulePatchesIfNeeded({ signal: this.tradeController.signal })
+      let runtimeOrProvider = this.runtime
+      let expectedPobVersion = null
+      if (mode === 'online') {
+        runtimeOrProvider = this.onlineProvider
+        expectedPobVersion = await this.resolveOnlineLockedVersionForSession({ signal })
+      } else {
+        await this.syncLuaRulePatchesIfNeeded({ signal })
+      }
       const result = await this.tradeAdvisor.scanWatchersEyeListings({
-        runtime: this.runtime,
+        runtime: runtimeOrProvider,
         session: this.session,
         comboId,
         statIds,
         label,
         league: league || this.session.league,
         maxCandidates,
-        signal: this.tradeController.signal,
-        onProgress: info => this.emitProgress(info)
+        expectedPobVersion,
+        signal,
+        onProgress: info => this.emitProgress({ mode, ...info })
       })
       if (!this.session.watchersEyeResultsByCombo || typeof this.session.watchersEyeResultsByCombo !== 'object') {
         this.session.watchersEyeResultsByCombo = {}
@@ -1467,9 +2400,15 @@ export class PobAdvisorService extends EventEmitter {
         this.session.watchersEyeResultsByCombo[comboId] = result
       }
       await this.persistSession()
+      this.finishActiveTask(task, {
+        success: true,
+        resultSummary: `守望之眼在售试算完成（通过 ${result?.recommended?.length || 0} 颗）`
+      })
       return result
-    } finally {
-      this.tradeController = null
+    } catch (error) {
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
+      throw error
     }
   }
 
@@ -1492,18 +2431,35 @@ export class PobAdvisorService extends EventEmitter {
     })
   }
 
-  cancelAnalysis() {
-    if (this.analyzeController) {
-      this.analyzeController.abort()
-      this.analyzeController = null
+  async cancelActiveTask() {
+    const current = this.activeTask
+    if (current?.controller && !current.controller.signal.aborted) {
+      current.controller.abort()
     }
+    if (this.analyzeController && !this.analyzeController.signal.aborted) {
+      this.analyzeController.abort()
+    }
+    if (this.tradeController && !this.tradeController.signal.aborted) {
+      this.tradeController.abort()
+    }
+    this.analyzeController = null
+    this.tradeController = null
+    let onlineCancel = { cancelled: false }
+    if (this.onlineProvider) {
+      onlineCancel = await this.onlineProvider.cancelActiveJob({ timeoutMs: 2500 })
+    }
+    if (this.activeTask && this.activeTask.id === current?.id) {
+      this.activeTask = null
+    }
+    return { cancelled: true, onlineCancelled: Boolean(onlineCancel?.cancelled) }
+  }
+
+  cancelAnalysis() {
+    return this.cancelActiveTask()
   }
 
   cancelTradeScan() {
-    if (this.tradeController) {
-      this.tradeController.abort()
-      this.tradeController = null
-    }
+    return this.cancelActiveTask()
   }
 
   async travelToHideout(input = {}) {
@@ -1518,35 +2474,67 @@ export class PobAdvisorService extends EventEmitter {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请至少勾选 1 条提升方案进行组合试算')
     }
 
-    await this.syncLuaRulePatchesIfNeeded()
-    const ev = await this.runtime.call('evaluatePatches', {
-      xml: this.session.effectiveXml,
-      configOverrides: this.session.smartConfig.configOverrides,
-      activateUtilityFlasks: this.session.smartConfig.activateUtilityFlasks,
-      mainSocketGroup: this.session.snapshot.summary.mainSocketGroup,
-      mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
-      skillOverrides: this.session.skillOverrides || [],
-      ...(Array.isArray(this.session.fullDpsGroupIndices) ? { fullDpsGroupIndices: this.session.fullDpsGroupIndices } : {}),
-      minionConfig: this.toLuaMinionConfig(this.session.minionConfig),
-      patches,
-      includeXml: Boolean(includeCode)
-    })
+    await this.loadSettingsIfNeeded()
+    const env = await this.inspectLocalEnvironment()
+    const mode = this.resolveEffectiveComputeMode(env)
+    this.assertModeReadyForCompute(mode, env)
 
-    const constraints = evaluateConstraints({
-      before: ev.before,
-      after: ev.after,
-      delta: ev.delta,
-      isReferenceReplacement: true,
-      options: { resistanceProfile: this.session.diagnostics?.resistanceProfile },
-      preferences: this.session.preferences
+    const task = this.beginActiveTask({
+      kind: 'bundle',
+      mode,
+      label: `组合试算（${patches.length} 项）`
     })
+    const signal = task.controller.signal
 
-    return {
-      before: ev.before,
-      after: ev.after,
-      delta: ev.delta,
-      constraints,
-      code: includeCode && ev.patchedXml ? encodePobCode(ev.patchedXml) : ''
+    try {
+      const evalParams = {
+        xml: this.session.effectiveXml,
+        configOverrides: this.session.smartConfig.configOverrides,
+        activateUtilityFlasks: this.session.smartConfig.activateUtilityFlasks,
+        mainSocketGroup: this.session.snapshot.summary.mainSocketGroup,
+        mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
+        skillOverrides: this.session.skillOverrides || [],
+        ...(Array.isArray(this.session.fullDpsGroupIndices) ? { fullDpsGroupIndices: this.session.fullDpsGroupIndices } : {}),
+        minionConfig: this.toLuaMinionConfig(this.session.minionConfig),
+        patches,
+        includeXml: Boolean(includeCode)
+      }
+
+      let ev
+      if (mode === 'online') {
+        const expectedPobVersion = await this.resolveOnlineLockedVersionForSession({ signal })
+        ev = await this.onlineProvider.evaluatePatches(evalParams, {
+          expectedPobVersion,
+          onProgress: info => this.emitProgress(info),
+          signal
+        })
+      } else {
+        await this.syncLuaRulePatchesIfNeeded({ signal })
+        ev = await this.runtime.call('evaluatePatches', evalParams, { signal })
+      }
+
+      const constraints = evaluateConstraints({
+        before: ev.before,
+        after: ev.after,
+        delta: ev.delta,
+        isReferenceReplacement: true,
+        options: { resistanceProfile: this.session.diagnostics?.resistanceProfile },
+        preferences: this.session.preferences
+      })
+
+      const result = {
+        before: ev.before,
+        after: ev.after,
+        delta: ev.delta,
+        constraints,
+        code: includeCode && ev.patchedXml ? encodePobCode(ev.patchedXml) : ''
+      }
+      this.finishActiveTask(task, { success: true, resultSummary: '组合试算完成' })
+      return result
+    } catch (error) {
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
+      throw error
     }
   }
 
@@ -1565,16 +2553,28 @@ export class PobAdvisorService extends EventEmitter {
     return await this.aiExplainer.ask({ session: this.session, messages, mode })
   }
 
-  dispose() {
-    this.cancelTradeScan()
-    if (this.analyzeController) {
-      this.analyzeController.abort()
-      this.analyzeController = null
+  async dispose() {
+    if (this.activeTask?.controller && !this.activeTask.controller.signal.aborted) {
+      this.activeTask.controller.abort()
     }
+    if (this.analyzeController && !this.analyzeController.signal.aborted) {
+      this.analyzeController.abort()
+    }
+    if (this.tradeController && !this.tradeController.signal.aborted) {
+      this.tradeController.abort()
+    }
+    this.activeTask = null
+    this.analyzeController = null
+    this.tradeController = null
     if (typeof this.analysisRules?.off === 'function' && this._onAnalysisRulesUpdated) {
       this.analysisRules.off('updated', this._onAnalysisRulesUpdated)
     } else if (typeof this.analysisRules?.removeListener === 'function' && this._onAnalysisRulesUpdated) {
       this.analysisRules.removeListener('updated', this._onAnalysisRulesUpdated)
+    }
+    if (this.onlineProvider) {
+      try {
+        await this.onlineProvider.dispose()
+      } catch { /* ignore online cancel failure on shutdown */ }
     }
     this.runtime.dispose()
   }

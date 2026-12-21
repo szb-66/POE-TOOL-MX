@@ -30,7 +30,7 @@
           size="small"
           type="primary"
           :loading="store.analyzing"
-          :disabled="store.analyzing || store.recalculating"
+          :disabled="store.hasActiveTask"
           :title="!canAnalyze ? '当前来源需先补充构筑输入，点击展开切换面板' : ''"
           @click="handleCompactReanalyze"
         >
@@ -65,7 +65,12 @@
           </span>
           <div>
             <h2>选择角色或导入 PoB，自动完成诊断与寻优</h2>
-            <p>后台静默调用本地 PoB 引擎完成配置推导、抗性特殊机制识别与真实收益试算。</p>
+            <p v-if="store.isOnlineMode">
+              通过去标识构筑调用在线 PoB 引擎完成诊断与收益试算，官网取数、市集登录与 AI 解读均在本地客户端执行。
+            </p>
+            <p v-else>
+              后台静默调用本地 PoB 引擎完成配置推导、抗性特殊机制识别与真实收益试算。
+            </p>
           </div>
         </div>
         <div class="header-right">
@@ -78,7 +83,7 @@
       <div class="primary-flow">
         <template v-if="sourceMode === 'self'">
           <div v-if="!authenticated" class="login-guide">
-            <span>尚未登录{{ currentServer.label }}官网账号，登录后即可直接选择角色一键诊断（也可以改用下方本地 PoB 存档、粘贴 PoB 码或构筑链接）。</span>
+            <span>尚未登录{{ currentServer.label }}官网账号，登录后即可直接选择角色一键诊断（也可以改用下方{{ store.hasLocalBuilds ? '本地 PoB 存档、' : '' }}粘贴 PoB 码或构筑链接）。</span>
             <el-button size="small" type="primary" plain @click="$router.push(settingsRoute('general'))">前往登录</el-button>
           </div>
           <div v-else class="pick-row">
@@ -170,9 +175,23 @@
         <div class="source-switch">
           <span class="muted">来源：</span>
           <el-button link size="small" :type="sourceMode === 'self' ? 'primary' : ''" @click="switchSource('self')">我的角色</el-button>
-          <el-button link size="small" :type="sourceMode === 'localBuild' ? 'primary' : ''" @click="switchSource('localBuild')">
-            本地 PoB 存档 ({{ store.status.localBuilds.length }})
-          </el-button>
+          <el-tooltip
+            :disabled="store.hasLocalBuilds"
+            :content="!store.status.pobInstalled ? '需安装并关联本地 PoB 后可用' : '本地 PoB Builds 目录暂无存档'"
+            placement="top"
+          >
+            <span>
+              <el-button
+                link
+                size="small"
+                :type="sourceMode === 'localBuild' ? 'primary' : ''"
+                :disabled="!store.hasLocalBuilds"
+                @click="switchSource('localBuild')"
+              >
+                本地 PoB 存档 ({{ store.status.localBuilds.length }})
+              </el-button>
+            </span>
+          </el-tooltip>
           <el-button link size="small" :type="sourceMode === 'other' ? 'primary' : ''" @click="switchSource('other')">他人角色</el-button>
           <el-button link size="small" :type="sourceMode === 'code' ? 'primary' : ''" @click="switchSource('code')">PoB 码 / 链接</el-button>
         </div>
@@ -217,7 +236,7 @@
           </div>
         </div>
 
-        <div v-if="(sourceMode === 'self' || sourceMode === 'other') && store.status.localBuilds.length" class="adv-sub-row">
+        <div v-if="(sourceMode === 'self' || sourceMode === 'other') && store.hasLocalBuilds" class="adv-sub-row">
           <el-checkbox v-model="preserveConfig" size="small">
             沿用指定本地 PoB 存档的战斗配置（Config），仅同步官网最新装备与天赋
           </el-checkbox>
@@ -240,7 +259,7 @@
           <template v-if="enableReference">
             <el-radio-group v-model="referenceType" size="small">
               <el-radio-button value="code">粘贴参考码</el-radio-button>
-              <el-radio-button value="localBuild">本地存档</el-radio-button>
+              <el-radio-button value="localBuild" :disabled="!store.hasLocalBuilds">本地存档</el-radio-button>
             </el-radio-group>
             <el-input
               v-if="referenceType === 'code'"
@@ -339,7 +358,7 @@ function writeSavedSource(patch) {
 }
 
 const savedSource = readSavedSource()
-const sourceMode = ref(savedSource?.sourceMode || (props.authenticated ? 'self' : 'localBuild'))
+const sourceMode = ref(savedSource?.sourceMode || (props.authenticated ? 'self' : 'code'))
 const sourceExpanded = ref(false)
 const showAdvanced = ref(false)
 const localBuildPath = ref(savedSource?.localBuildPath || '')
@@ -378,9 +397,18 @@ const analyzedTimeLabel = computed(() => {
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 })
 
-watch(() => store.status.localBuilds, builds => {
+watch(() => [store.status.loaded, store.hasLocalBuilds, store.status.localBuilds], ([loaded, hasLocal, builds]) => {
   if (builds.length && !localBuildPath.value) {
     localBuildPath.value = builds[0].relativePath
+  }
+  if (loaded && !hasLocal) {
+    if (sourceMode.value === 'localBuild') {
+      sourceMode.value = props.authenticated ? 'self' : 'code'
+    }
+    if (referenceType.value === 'localBuild') {
+      referenceType.value = 'code'
+    }
+    preserveConfig.value = false
   }
 }, { immediate: true })
 
@@ -412,8 +440,8 @@ watch(selectedLeague, league => {
 })
 
 const canAnalyze = computed(() => {
-  if (store.analyzing || store.recalculating) return false
-  if (sourceMode.value === 'localBuild') return Boolean(localBuildPath.value)
+  if (store.hasActiveTask) return false
+  if (sourceMode.value === 'localBuild') return Boolean(store.hasLocalBuilds && localBuildPath.value)
   if (sourceMode.value === 'code') return Boolean(pobCode.value.trim())
   return Boolean(selectedCharacter.value && selectedLeague.value)
 })
@@ -427,6 +455,7 @@ function handleCompactReanalyze() {
 }
 
 function switchSource(mode) {
+  if (mode === 'localBuild' && !store.hasLocalBuilds) return
   sourceMode.value = mode
   charError.value = ''
   if (mode === 'self' && props.authenticated && !characters.value.length && !loadingChars.value) {
@@ -521,8 +550,8 @@ async function runAnalyze() {
 onMounted(() => {
   if (props.authenticated && sourceMode.value === 'self' && !characters.value.length) {
     loadCharacters()
-  } else if (!props.authenticated && !savedSource?.sourceMode && store.status.localBuilds.length) {
-    sourceMode.value = 'localBuild'
+  } else if (!props.authenticated && !savedSource?.sourceMode) {
+    sourceMode.value = store.hasLocalBuilds ? 'localBuild' : 'code'
   }
 })
 </script>

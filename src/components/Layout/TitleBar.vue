@@ -217,6 +217,7 @@ import { usePriceCheckStore } from '@/stores/priceCheck'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe'
 import { useFaustusStore } from '@/domains/faustus/faustusStore'
 import { useSanctumStore } from '@/domains/sanctum/sanctumStore'
+import { usePobAdvisorStore } from '@/domains/pobAdvisor/advisorStore'
 import { createApplicationUpdateEntryActionRunner } from '@/utils/applicationUpdateAction'
 import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
 import appLogo from '@/assets/images/LOGO-dark.png'
@@ -245,7 +246,8 @@ globalActivity.bindSources({
   priceCheck: usePriceCheckStore(),
   chaosRecipe: useChaosRecipeStore(),
   faustus: useFaustusStore(),
-  sanctum: useSanctumStore()
+  sanctum: useSanctumStore(),
+  pobAdvisor: usePobAdvisorStore()
 })
 
 const {

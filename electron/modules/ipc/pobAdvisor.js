@@ -10,10 +10,15 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
     return { opened: true, url: text, mode: 'external' }
   }
   const operations = {
-    status: () => service.getStatus(),
+    status: input => service.getStatus(input || {}),
+    'refresh-online-status': () => service.refreshOnlineStatus(),
+    'set-compute-mode': input => service.setComputeMode(input || {}),
+    'accept-online-consent': input => service.acceptOnlineConsent(input || {}),
+    'active-task': () => service.getPublicActiveTask(),
+    'cancel-task': () => service.cancelActiveTask(),
     analyze: input => service.analyze(input),
     recalculate: input => service.recalculate(input),
-    'cancel-analyze': () => { service.cancelAnalysis(); return { cancelled: true } },
+    'cancel-analyze': () => service.cancelAnalysis(),
     'scan-trade-slot': input => service.scanTradeSlot(input),
     'scan-trade-top': input => service.scanTradeTopSlots(input),
     'scan-watchers-eye': input => service.scanWatchersEyeCombo(input),
@@ -35,7 +40,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
       await openOfficialTrade(text)
       return { opened: true, url: text, isShortLink: Boolean(resolved?.isShortLink) }
     },
-    'cancel-trade': () => { service.cancelTradeScan(); return { cancelled: true } },
+    'cancel-trade': () => service.cancelTradeScan(),
     'travel-to-hideout': input => service.travelToHideout(input),
     'simulate-bundle': input => service.simulateBundle(input),
     'ai-config-get': () => service.getAiConfig(),
@@ -73,12 +78,16 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
     })
   }
 
-  service.on('progress', progress => {
+  const forwardToMain = (channel, payload) => {
     const owner = getMainWindow()
     try {
       if (owner && !owner.isDestroyed() && !owner.webContents.isDestroyed?.()) {
-        owner.webContents.send('pob-advisor:progress', progress)
+        owner.webContents.send(channel, payload)
       }
     } catch { /* ignore closed window */ }
-  })
+  }
+
+  service.on('progress', progress => forwardToMain('pob-advisor:progress', progress))
+  service.on('stage-result', stageResult => forwardToMain('pob-advisor:stage-result', stageResult))
+  service.on('task-finished', finished => forwardToMain('pob-advisor:task-finished', finished))
 }

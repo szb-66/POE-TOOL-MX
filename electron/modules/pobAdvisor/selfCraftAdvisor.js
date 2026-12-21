@@ -412,6 +412,9 @@ export async function runSelfCraftProbe(runtime, {
   resistanceProfile = null,
   costEstimator = null,
   league = '',
+  buildContext = null,
+  expectedPobVersion = null,
+  onProgress = null,
   signal = null
 } = {}) {
   const objective = preferences?.objective || 'balanced'
@@ -423,18 +426,31 @@ export async function runSelfCraftProbe(runtime, {
     objective
   })
 
-  if (!candidates.length || typeof runtime?.call !== 'function') {
+  const isOnline = runtime?.mode === 'online'
+  if (!candidates.length || (!isOnline && typeof runtime?.call !== 'function')) {
     return { items: [], bySlot: {}, intercepted: [], evaluatedCount: 0 }
   }
 
-  const evalResponse = await runtime.call('evaluateCandidateItems', {
-    useCurrentBuild: true,
-    candidates: candidates.map(c => ({
-      id: c.id,
-      slotName: c.slotName,
-      rawText: c.rawText
-    }))
-  }, { signal })
+  const candidateList = candidates.map(c => ({
+    id: c.id,
+    slotName: c.slotName,
+    rawText: c.rawText
+  }))
+
+  const evalResponse = isOnline
+    ? await runtime.evaluateCandidateItems({
+        ...(buildContext || {}),
+        candidates: candidateList
+      }, {
+        expectedPobVersion,
+        taskKind: 'selfCraft',
+        onProgress,
+        signal
+      })
+    : await runtime.call('evaluateCandidateItems', {
+        useCurrentBuild: true,
+        candidates: candidateList
+      }, { signal })
 
   const candById = new Map(candidates.map(c => [c.id, c]))
   const guardOptions = resistanceProfile ? { resistanceProfile } : {}
