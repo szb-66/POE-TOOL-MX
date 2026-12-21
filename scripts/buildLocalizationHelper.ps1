@@ -32,14 +32,18 @@ $cacheRoot = Join-Path $projectRoot '.cache\localization-build'
 $helperRoot = Join-Path $projectRoot 'electron\native\localization-helper'
 $runtimeRoot = Join-Path $projectRoot '.runtime\localization-helper'
 New-Item -ItemType Directory -Path $cacheRoot,$runtimeRoot -Force | Out-Null
+$bundleVersion = '2.7.5'
 $bundleCommit = '50c2d279b3806366f79e831acc1c03bc35bb6442'
+$systemExtensionsVersion = '1.8.0'
 $codecCommit = '05038060aa68f9187ae9923b2388ca8db40e58d1'
 $bundleRoot = Join-Path $cacheRoot 'LibGGPK3'
 if (!(Test-Path -LiteralPath (Join-Path $bundleRoot '.git'))) {
-    & git clone --depth 1 --branch v2.7.5 'https://github.com/aianlinb/LibGGPK3.git' $bundleRoot
-    if ($LASTEXITCODE -ne 0) { throw 'LibBundle3 download failed' }
+    & git clone --depth 1 --branch "v$bundleVersion" 'https://github.com/aianlinb/LibGGPK3.git' $bundleRoot
+    if ($LASTEXITCODE -ne 0) { throw 'LibGGPK3 download failed' }
 }
-if ((& git -C $bundleRoot rev-parse HEAD).Trim() -ne $bundleCommit) { throw 'LibBundle3 source revision mismatch' }
+if ((& git -C $bundleRoot rev-parse HEAD).Trim() -ne $bundleCommit) { throw 'LibGGPK3 source revision mismatch' }
+$unmodifiedCheck = (& git -C $bundleRoot status --porcelain -- LibGGPK3 LibBundledGGPK3 | Out-String).Trim()
+if ($unmodifiedCheck) { throw "LibGGPK3/LibBundledGGPK3 must remain unmodified upstream sources: $unmodifiedCheck" }
 $indexSourcePath = Join-Path $bundleRoot 'LibBundle3\Index.cs'
 $indexSource = [IO.File]::ReadAllText($indexSourcePath)
 $oldPrefix = 'private const string CUSTOM_BUNDLE_BASE_PATH = "LibGGPK3/";'
@@ -100,6 +104,7 @@ if ($SkipPublish) {
     if ($LASTEXITCODE -ne 0) { throw 'Helper publish failed' }
     Copy-Item -LiteralPath $codecDll -Destination (Join-Path $runtimeRoot 'oo2core.dll')
     Copy-Item -LiteralPath (Join-Path $bundleRoot 'LICENSE') -Destination (Join-Path $runtimeRoot 'LibBundle3-LICENSE.txt')
+    Copy-Item -LiteralPath (Join-Path $bundleRoot 'LICENSE') -Destination (Join-Path $runtimeRoot 'LibGGPK3-LICENSE.txt')
     $oozLicenseText = @(
         "Upstream project: https://github.com/powzix/ooz"
         "Pinned commit: $codecCommit"
@@ -118,7 +123,19 @@ if ($SkipPublish) {
         $sourceSchemaHash = [BitConverter]::ToString($schemaHasher.ComputeHash([IO.File]::ReadAllBytes((Join-Path $helperRoot 'source-schema-cn.json')))).Replace('-','').ToLowerInvariant()
     }
     finally { $schemaHasher.Dispose() }
-    $metadata = @{ protocolVersion=1; engineVersion=1; libBundleCommit=$bundleCommit; codecCommit=$codecCommit; schemaSha256=$schemaHash; sourceSchemaSha256=$sourceSchemaHash; codec='open-source-ooz-with-raw-frame-writer' }
+    $metadata = [ordered]@{
+        protocolVersion = 1
+        engineVersion = 1
+        libGgpkVersion = $bundleVersion
+        libGgpkCommit = $bundleCommit
+        libBundleCommit = $bundleCommit
+        systemExtensionsVersion = $systemExtensionsVersion
+        ggpkEngine = 'LibGGPK3/LibBundledGGPK3 v2.7.5'
+        codecCommit = $codecCommit
+        schemaSha256 = $schemaHash
+        sourceSchemaSha256 = $sourceSchemaHash
+        codec = 'open-source-ooz-with-raw-frame-writer'
+    }
     [IO.File]::WriteAllText((Join-Path $runtimeRoot 'dependencies.json'),($metadata | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
     Write-Output 'Localization helper ready; run its self-test before applying to a game.'
     & (Join-Path $PSScriptRoot 'buildMarketLocalization.ps1')

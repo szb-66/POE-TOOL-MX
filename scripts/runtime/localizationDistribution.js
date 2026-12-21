@@ -4,9 +4,29 @@ import { createHash, createPublicKey } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { verifyMarketRuntime } from './marketDistribution.js'
 
+const EXPECTED_LIBGGPK_COMMIT = '50c2d279b3806366f79e831acc1c03bc35bb6442'
+
 export function verifyLocalizationRuntime(projectRoot, { run = spawnSync } = {}) {
   const root = path.join(projectRoot, '.runtime', 'localization-helper')
-  const required = ['LocalizationHelper.exe', 'LocalizationHelper.dll', 'oo2core.dll', 'schema.json', 'source-schema-cn.json', 'dependencies.json', 'LibBundle3-LICENSE.txt', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll']
+  const required = [
+    'LocalizationHelper.exe',
+    'LocalizationHelper.dll',
+    'LibBundle3.dll',
+    'LibGGPK3.dll',
+    'LibBundledGGPK3.dll',
+    'SystemExtensions.dll',
+    'oo2core.dll',
+    'schema.json',
+    'source-schema-cn.json',
+    'dependencies.json',
+    'LibBundle3-LICENSE.txt',
+    'LibGGPK3-LICENSE.txt',
+    'ooz-LICENSE.txt',
+    'coreclr.dll',
+    'hostfxr.dll',
+    'hostpolicy.dll',
+    'System.Private.CoreLib.dll'
+  ]
   const missing = required.filter(name => !fs.existsSync(path.join(root, name)))
   if (missing.length) throw new Error(`汉化组件分发不完整：${missing.join(', ')}。请先执行 npm run localization:build`)
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'dependencies.json'), 'utf8'))
@@ -21,6 +41,8 @@ export function verifyLocalizationRuntime(projectRoot, { run = spawnSync } = {})
     ? createHash('sha256').update(fs.readFileSync(repoSourceSchemaPath)).digest('hex')
     : sourceSchemaHash
   if (metadata.protocolVersion !== 1 || metadata.engineVersion !== 1
+    || metadata.libBundleCommit !== EXPECTED_LIBGGPK_COMMIT
+    || metadata.libGgpkCommit !== EXPECTED_LIBGGPK_COMMIT
     || metadata.schemaSha256 !== schemaHash || metadata.schemaSha256 !== repoSchemaHash
     || metadata.sourceSchemaSha256 !== sourceSchemaHash || metadata.sourceSchemaSha256 !== repoSourceSchemaHash) {
     throw new Error('汉化组件协议或资源结构指纹不一致，请重新构建组件')

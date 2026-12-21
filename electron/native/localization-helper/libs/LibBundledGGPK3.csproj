@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>LibBundledGGPK3</AssemblyName>
+    <RootNamespace>LibBundledGGPK3</RootNamespace>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>1573;1591</NoWarn>
+    <LibGgpkRoot Condition="'$(LibGgpkRoot)' == ''">$(MSBuildProjectDirectory)/../../../../.cache/localization-build/LibGGPK3</LibGgpkRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(LibGgpkRoot)/LibBundledGGPK3/**/*.cs" Exclude="$(LibGgpkRoot)/LibBundledGGPK3/obj/**;$(LibGgpkRoot)/LibBundledGGPK3/bin/**" />
+    <ProjectReference Include="LibBundle3.csproj" />
+    <ProjectReference Include="LibGGPK3.csproj" />
+  </ItemGroup>
+</Project>

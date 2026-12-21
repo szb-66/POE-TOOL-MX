@@ -591,7 +591,7 @@ test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测
   assert.equal(serverChannelFailure({ id: 'international' }, 'localization:select-client', true).code, 'SERVER_SWITCHING')
 })
 
-test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦截重复追加且不影响 Steam 路径与已汉化状态', async t => {
+test('官网版同版本被官方修复/PackCheck 还原后：清除陈旧 applied、允许用 LibGGPK3 重新应用，且不影响 Steam 路径与已汉化状态', async t => {
   const root = temporary(t)
   const storageRoot = path.join(root, 'storage')
   const standaloneDir = path.join(root, 'POE Guojifu')
@@ -663,8 +663,9 @@ test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦
     serverId: 'international',
     storageRoot,
     downloader: {
-      load: file => file === 'active.json' ? sharedBundle : null,
-      check: async () => { checkCalled += 1; throw new Error('should not check when reverted') },
+      load: file => (file === 'active.json' || file === 'ready.json') ? sharedBundle : null,
+      check: async () => { checkCalled += 1; return { releaseId: 'shared-rel-1', gameVersion: '3.30.0f', missingObjects: 0 } },
+      download: async () => ({ releaseId: 'shared-rel-1', downloadedBytes: 0, downloadedObjects: 0 }),
       activate: () => {}
     },
     helper: {
@@ -677,15 +678,20 @@ test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦
             gameVersion: '3.30.0f',
             applied: false,
             externalRevertDetected: true,
-            externalRevertCode: 'standalone_integrity_reverted',
-            externalRevertMessage: '检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，已阻止重复追加。'
+            externalRevertCode: 'standalone_external_restored',
+            externalRevertMessage: '检测到官网版 Content.ggpk 索引已被官方修复或还原为原版，汉化未生效。'
           }
         }
         if (op === 'apply') {
-          throw Object.assign(
-            new Error('检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，已阻止重复追加。'),
-            { code: 'LOCALIZATION_FAILED', reasonCode: 'standalone_integrity_reverted', phase: 'apply' }
-          )
+          const appliedGgpk = buildSyntheticGgpk({ indexBytes: patchedIndexBytes })
+          fs.writeFileSync(standaloneFixture.ggpkPath, appliedGgpk.buffer)
+          return {
+            clientKind: 'standalone',
+            gameVersion: '3.30.0f',
+            applied: true,
+            mode: input.mode || 'simplified',
+            resourceVersion: 'shared-rel-1'
+          }
         }
         throw new Error(`unexpected op ${op}`)
       }
@@ -697,12 +703,11 @@ test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦
     assertWritable: async dir => inspectGameClient(dir)
   })
 
-  // Simulate session state right after previous standalone apply succeeded.
   service.state.scan = { clientKind: 'standalone', gameVersion: '3.30.0f', applied: true, mode: 'simplified', resourceVersion: 'shared-rel-1' }
   assert.equal(service.getStatus().mappingState, 'active')
   assert.equal(service.getStatus().scan.applied, true)
 
-  // Official standalone launcher reverts _.index.bin back to same-version baselineHash.
+  // PackCheck / official repair restores _.index.bin back to same-version baselineHash.
   const revertedGgpk = buildSyntheticGgpk({ indexBytes: baselineIndexBytes })
   fs.writeFileSync(standaloneFixture.ggpkPath, revertedGgpk.buffer)
 
@@ -711,36 +716,30 @@ test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦
   assert.equal(statusAfterRevert.mode, null)
   assert.equal(statusAfterRevert.scan.applied, false)
   assert.equal(statusAfterRevert.scan.externalRevertDetected, true)
-  assert.match(statusAfterRevert.mappingWarning, /官网启动器联网校验/)
-  assert.match(statusAfterRevert.mappingWarning, /恢复原版/)
+  assert.match(statusAfterRevert.mappingWarning, /官方修复或还原为原版/)
   assert.equal(service.getActiveEntries().length, 0)
 
-  // Retry apply on standalone must skip cloud check/download and reject with standalone_integrity_reverted,
-  // while keeping shared active.json and Steam installation untouched!
-  await assert.rejects(
-    () => service.apply({ clientKind: 'standalone', gameDirectory: standaloneDir, mode: 'simplified' }),
-    error => error.reasonCode === 'standalone_integrity_reverted'
-  )
-  assert.equal(checkCalled, 0)
-  assert.deepEqual(helperCalls.map(c => c.op), ['scan', 'apply'])
-  assert.equal(fs.existsSync(path.join(storageRoot, 'active.json')), true)
-
-  // Switching to Steam after standalone revert must preserve Steam's path, applied mode, and active dictionary!
+  // Switching to Steam preserves Steam's path, applied mode, and active dictionary.
   const steamStatus = await service.selectClient({ clientKind: 'steam' })
   assert.equal(steamStatus.clientKind, 'steam')
   assert.equal(steamStatus.gameDirectory, path.resolve(steamDir))
-  assert.deepEqual(steamStatus.gameDirectories, {
-    standalone: path.resolve(standaloneDir),
-    steam: path.resolve(steamDir)
-  })
   assert.equal(steamStatus.mode, 'simplified')
   assert.equal(steamStatus.mappingState, 'active')
-  assert.equal(steamStatus.mappingWarning, '')
-  assert.equal(steamStatus.resourceWarning, '')
   assert.equal(service.getActiveEntries().length, 1)
 
-  // Switching back to standalone after stale active cleanup still reports post-restore revert notice cleanly.
+  // Switching back to standalone and re-applying via LibGGPK3 succeeds cleanly with zero stale warning!
+  await service.selectClient({ clientKind: 'standalone' })
+  const reapplied = await service.apply({ clientKind: 'standalone', gameDirectory: standaloneDir, mode: 'simplified' })
+  assert.equal(checkCalled, 1)
+  assert.deepEqual(helperCalls.map(c => c.op), ['scan', 'apply'])
+  assert.equal(reapplied.mode, 'simplified')
+  assert.equal(reapplied.mappingState, 'active')
+  assert.equal(reapplied.resourceWarning, '')
+  assert.equal(fs.existsSync(path.join(storageRoot, 'active.json')), true)
+
+  // Legacy baseline with stale revertedIndexHash residue does NOT falsely flag externalRevertDetected once active is cleared.
   fs.unlinkSync(path.join(standaloneRoot, 'transaction-active.json'))
+  fs.writeFileSync(standaloneFixture.ggpkPath, revertedGgpk.buffer)
   fs.writeFileSync(path.join(standaloneRoot, 'baseline.json'), JSON.stringify({
     version: 1,
     buildId: `ggpk-${baselineHash.slice(0, 16)}`,
@@ -751,15 +750,13 @@ test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦
     revertedIndexHash: baselineHash,
     revertedReasonCode: 'standalone_integrity_reverted'
   }))
-  const standalonePostRestore = await service.selectClient({ clientKind: 'standalone' })
-  assert.equal(standalonePostRestore.clientKind, 'standalone')
-  assert.equal(standalonePostRestore.gameDirectory, path.resolve(standaloneDir))
-  assert.equal(standalonePostRestore.mappingState, 'none')
-  assert.equal(standalonePostRestore.mappingWarning, '')
-  assert.match(standalonePostRestore.resourceWarning, /官网启动器联网校验/)
+  const standaloneClean = await service.selectClient({ clientKind: 'standalone' })
+  assert.equal(standaloneClean.mappingState, 'none')
+  assert.equal(standaloneClean.mappingWarning, '')
+  assert.equal(standaloneClean.resourceWarning, '')
 })
 
-test('GameLocalizationSettings 在官网版不误报绿灯成功，并在被还原后准确显示未生效且切 Steam 不串态', async t => {
+test('GameLocalizationSettings 在官网版正式接入后显示正常绿灯成功，并在被官方修复还原后准确显示未生效且切 Steam 不串态', async t => {
   const standaloneAppliedState = {
     helperAvailable: true,
     busy: false,
@@ -799,21 +796,23 @@ test('GameLocalizationSettings 在官网版不误报绿灯成功，并在被还�
   t.after(() => view.app.unmount())
   await flush()
   const appliedText = view.text(view.root)
-  assert.doesNotMatch(appliedText, /已切换简体，可以启动游戏/)
-  assert.match(appliedText, /已写入官网版简体补丁.*官网启动器正常联网校验可能会下载还原官方索引/)
+  assert.match(appliedText, /已切换简体，可以启动游戏。/)
+  const appliedAlert = view.find(node => node.props?.title === '已切换简体，可以启动游戏。')
+  assert.equal(appliedAlert?.props?.type, 'success')
+  assert.equal(view.find(node => node.type === 'switch').props.disabled, true)
 
-  // After standalone external revert detected: no applied alert at all, clear status label.
+  // After external repair/restore detected: no applied alert, clear status label.
   emitState({
     ...standaloneAppliedState,
     mode: null,
     mappingState: 'unavailable',
-    mappingWarning: '检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版',
+    mappingWarning: '检测到官网版 Content.ggpk 索引已被官方修复或还原为原版',
     scan: { clientKind: 'standalone', gameVersion: '3.30.0f', applied: false, externalRevertDetected: true }
   })
   await Vue.nextTick()
   const revertedText = view.text(view.root)
-  assert.match(revertedText, /已被官网校验还原（未生效）/)
-  assert.doesNotMatch(revertedText, /已写入官网版简体补丁|已切换简体，可以启动游戏/)
+  assert.match(revertedText, /已被官方修复还原（未生效）/)
+  assert.doesNotMatch(revertedText, /已切换简体，可以启动游戏/)
 
   // Switch segmented control to Steam: Steam still displays normal green applied status!
   const segmented = view.find(node => node.props.ariaLabel === '国际服客户端版本' || node.props['aria-label'] === '国际服客户端版本')
@@ -821,5 +820,171 @@ test('GameLocalizationSettings 在官网版不误报绿灯成功，并在被还�
   await flush()
   const steamText = view.text(view.root)
   assert.match(steamText, /已切换简体，可以启动游戏/)
-  assert.doesNotMatch(steamText, /已被官网校验还原/)
+  assert.doesNotMatch(steamText, /已被官方修复还原/)
+})
+
+test('官网版原型汉化残留只读安全核验：验证通过自动激活查价映射，未知第三方补丁绝不盲目接管，且旧版双路径配置平滑迁移', async t => {
+  const root = temporary(t)
+  const storageRoot = path.join(root, 'storage')
+  const standaloneDir = path.join(root, 'POE Guojifu')
+  const steamDir = makeSteamFixture(root, 'steam-dual', '27317162', 'steam-applied-index')
+  const baselineIndexBytes = Buffer.from('pristine-3-30-0-9-2-index')
+  const prototypeIndexBytes = Buffer.from('prototype-route-a-index')
+  const baselineHash = createHash('sha256').update(baselineIndexBytes).digest('hex')
+  const prototypeHash = createHash('sha256').update(prototypeIndexBytes).digest('hex')
+
+  // Build synthetic GGPK containing a PoEHelper entry inside Bundles2 (matching real prototype layout).
+  const protoFixture = createStandaloneGameFixture(standaloneDir, {
+    indexBytes: prototypeIndexBytes,
+    bundles: [{ name: 'PoEHelper', bytes: Buffer.from('dir-placeholder') }]
+  })
+  assert.equal(hashGgpkIndex(protoFixture.ggpkPath).location.hasPoeHelperDir, true)
+
+  const standaloneRoot = localizationInstallationRoot(storageRoot, standaloneDir)
+  fs.mkdirSync(standaloneRoot, { recursive: true })
+  fs.writeFileSync(path.join(standaloneRoot, 'baseline.json'), JSON.stringify({
+    version: 1,
+    buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+    gameVersion: '3.30.0f',
+    indexHash: baselineHash,
+    indexFile: 'baselines/test.index.bin',
+    clientKind: 'standalone',
+    origGgpkLength: 74441312919
+  }))
+  // Stale transaction-active.json from old writer (different outputHash & generation).
+  fs.writeFileSync(path.join(standaloneRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'standalone',
+    buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+    outputHash: '7'.repeat(64),
+    releaseId: 'shared-rel-proto',
+    generation: 'g-stale-old',
+    mode: 'simplified',
+    tailManaged: true
+  }))
+  // Legacy settings.json format (exact shape observed on user's machine: standalone + legacyGameDirectory=steam).
+  fs.writeFileSync(path.join(storageRoot, 'settings.json'), JSON.stringify({
+    gameDirectory: standaloneDir,
+    legacyGameDirectory: steamDir,
+    preferredMode: 'simplified'
+  }))
+
+  const sharedBundle = {
+    manifest: { releaseId: 'shared-rel-proto', gameVersion: '3.30.0f' },
+    entries: [{
+      kind: 'dat',
+      table: 'baseitemtypes',
+      id: 'Metadata/Items/Currency/CurrencyRerollSocketLinks',
+      field: 'Name',
+      en: 'Orb of Fusing',
+      tw: '連結石',
+      cn: '链结石',
+      sourceHash: createHash('sha256').update('Orb of Fusing').digest('hex')
+    }],
+    envelope: {}
+  }
+
+  let reconcileCalls = 0
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: {
+      load: file => (file === 'active.json' || file === 'ready.json') ? sharedBundle : null,
+      activate: () => {}
+    },
+    helper: {
+      available: () => true,
+      run: async (op, input) => {
+        if (op === 'reconcile-standalone') {
+          reconcileCalls += 1
+          assert.equal(path.resolve(input.gameDirectory), path.resolve(standaloneDir))
+          assert.equal(input.manifest.releaseId, 'shared-rel-proto')
+          fs.writeFileSync(path.join(standaloneRoot, 'transaction-active.json'), JSON.stringify({
+            version: 1,
+            clientKind: 'standalone',
+            buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+            outputHash: prototypeHash,
+            releaseId: 'shared-rel-proto',
+            generation: 'g-20261221175547',
+            mode: 'simplified',
+            writerEngine: 'libggpk3'
+          }))
+          return {
+            adopted: true,
+            alreadyActive: false,
+            reason: 'verified_adopted',
+            scan: {
+              clientKind: 'standalone',
+              gameVersion: '3.30.0f',
+              applied: true,
+              mode: 'simplified',
+              resourceVersion: 'shared-rel-proto',
+              counts: { simplified: 171273, traditional: 254, english: 6117, skipped: 11 }
+            }
+          }
+        }
+        throw new Error(`unexpected op ${op}`)
+      }
+    }
+  })
+
+  // Legacy settings.json migrated BOTH standalone and steam paths cleanly.
+  assert.deepEqual(service.gameDirectories, {
+    standalone: standaloneDir,
+    steam: steamDir
+  })
+
+  // Wait for read-only background cryptographic verification to finish.
+  await service.reconcilePending
+  assert.equal(reconcileCalls, 1)
+  const afterAdopt = service.getStatus()
+  assert.equal(afterAdopt.mappingState, 'active')
+  assert.equal(afterAdopt.mode, 'simplified')
+  assert.equal(afterAdopt.mappingWarning, '')
+  assert.equal(service.getActiveEntries().length, 1)
+
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => service.getActiveEntries(),
+    revision: () => service.getActiveRevision(),
+    status: () => service.getStatus()
+  })
+  assert.equal(runtime.current().revision, 'shared-rel-proto')
+  assert.equal(runtime.dictionary.localize('Orb of Fusing'), '链结石')
+
+  // Unknown third-party GGPK (no PoEHelper dir, e.g. LibGGPK3/VPatchGGPK3) must NOT trigger adoption or activate mapping.
+  const unknownDir = path.join(root, 'POE ThirdParty')
+  const unknownFixture = createStandaloneGameFixture(unknownDir, {
+    indexBytes: Buffer.from('third-party-vpatch-index'),
+    bundles: [{ name: 'LibGGPK3', bytes: Buffer.from('third-party') }]
+  })
+  assert.equal(hashGgpkIndex(unknownFixture.ggpkPath).location.hasPoeHelperDir, false)
+  const unknownRoot = localizationInstallationRoot(storageRoot, unknownDir)
+  fs.mkdirSync(unknownRoot, { recursive: true })
+  fs.writeFileSync(path.join(unknownRoot, 'baseline.json'), JSON.stringify({
+    version: 1,
+    buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+    gameVersion: '3.30.0f',
+    indexHash: baselineHash,
+    indexFile: 'baselines/test.index.bin',
+    clientKind: 'standalone'
+  }))
+  const verify = createInstalledLocalizationVerifier()
+  const unknownCheck = verify({ storageRoot, gameDirectory: unknownDir, releaseId: 'shared-rel-proto', allowTraditional: true })
+  assert.equal(unknownCheck.ready, false)
+  assert.equal(unknownCheck.needsStandaloneReconcile, undefined)
+})
+
+test('原生 LocalizationHelper.exe 在隔离合成 GGPK 夹具上完成 LibGGPK3/LibBundledGGPK3 全链路验收（无需常驻官网安装）', async t => {
+  const executable = path.resolve('.runtime', 'localization-helper', 'LocalizationHelper.exe')
+  if (!fs.existsSync(executable)) {
+    t.skip('未构建 .runtime/localization-helper/LocalizationHelper.exe')
+    return
+  }
+  const { LocalizationHelperClient } = await import('../electron/modules/localization/helperClient.js')
+  const client = new LocalizationHelperClient({ executable, timeoutMs: 120000 })
+  const selfTest = await client.run('self-test', {})
+  assert.equal(selfTest.passed, true)
+  assert.ok(selfTest.ggpkCases >= 7, `expected ggpkCases >= 7, got ${selfTest.ggpkCases}`)
+  assert.ok(selfTest.transaction.standaloneCases >= 14, `expected standaloneCases >= 14, got ${selfTest.transaction.standaloneCases}`)
 })

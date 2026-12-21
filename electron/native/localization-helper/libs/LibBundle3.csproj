@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>LibBundle3</AssemblyName>
+    <RootNamespace>LibBundle3</RootNamespace>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>1573;1591</NoWarn>
+    <LibGgpkRoot Condition="'$(LibGgpkRoot)' == ''">$(MSBuildProjectDirectory)/../../../../.cache/localization-build/LibGGPK3</LibGgpkRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(LibGgpkRoot)/LibBundle3/**/*.cs" Exclude="$(LibGgpkRoot)/LibBundle3/obj/**;$(LibGgpkRoot)/LibBundle3/bin/**" />
+    <PackageReference Include="aianlinb.SystemExtensions" Version="[1.8.0]" />
+  </ItemGroup>
+</Project>

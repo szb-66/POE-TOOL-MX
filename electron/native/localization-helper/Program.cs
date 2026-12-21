@@ -23,6 +23,7 @@ public static class Program {
             if (!string.IsNullOrWhiteSpace(op) && Regex.IsMatch(op, @"^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant)) phase = op;
             object data = op switch {
                 "scan" => Scan(request),
+                "reconcile-standalone" => ReconcileStandalone(request),
                 "self-test" => SelfTest(),
                 "export" => Export(request),
                 "apply" => Apply(request),
@@ -121,7 +122,7 @@ public static class Program {
     internal static BundleIndex Open(string game, bool paths = true, string? indexPath = null, byte[]? indexBytes = null) {
         if (DetectClientKind(game) == "standalone") {
             string ggpkPath = Path.Combine(game, "Content.ggpk");
-            byte[] raw = indexBytes ?? (indexPath != null ? NativeBundleValidation.ReadIndex(indexPath) : GgpkArchive.ReadIndexBytes(ggpkPath, out _));
+            byte[] raw = indexBytes ?? (indexPath != null ? NativeBundleValidation.ReadIndex(indexPath) : GgpkArchive.ReadIndexBytes(ggpkPath));
             return new BundleIndex(new MemoryStream(raw), false, paths, new GgpkReadOnlyBundleFactory(ggpkPath));
         }
         string bundles = Path.Combine(game, "Bundles2");
@@ -132,7 +133,7 @@ public static class Program {
         var game = Path.GetFullPath(request["gameDirectory"]!.GetValue<string>());
         string clientKind = DetectClientKind(game);
         byte[] rawIndex = clientKind == "standalone"
-            ? GgpkArchive.ReadIndexBytes(Path.Combine(game, "Content.ggpk"), out _)
+            ? GgpkArchive.ReadIndexBytes(Path.Combine(game, "Content.ggpk"))
             : NativeBundleValidation.ReadIndex(Path.Combine(game, "Bundles2", "_.index.bin"));
         string indexHash = Hash(rawIndex);
         using var index = Open(game, indexBytes: rawIndex);
@@ -213,7 +214,7 @@ public static class Program {
     }
     private static int ErrorClassificationSelfTest() {
         var cases = new (Exception Error, string Phase, string ExpectedCode, string ExpectedReason)[] {
-            (new UserError("官网校验还原", "standalone_integrity_reverted"), "apply", "LOCALIZATION_FAILED", "standalone_integrity_reverted"),
+            (new UserError("GGPK 锁定", "ggpk_locked"), "apply", "LOCALIZATION_FAILED", "ggpk_locked"),
             (new UserError("链接目录", "reparse_link_unsupported"), "scan", "LOCALIZATION_FAILED", "reparse_link_unsupported"),
             (new DllNotFoundException("oo2core.dll"), "scan", "CODEC_UNAVAILABLE", "codec_unavailable"),
             (new UnauthorizedAccessException(@"C:\SecretUser\denied"), "apply", "LOCALIZATION_FAILED", "access_denied"),
@@ -293,14 +294,41 @@ public static class Program {
         string file=Path.GetFullPath(request["outputPath"]!.GetValue<string>()); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(file, result.ToJsonString(Json),new UTF8Encoding(false));return result["report"]!;
     }
+    internal static object ReconcileStandalone(JsonObject request, GameTransaction? transaction = null) {
+        transaction ??= Transaction(request);
+        var entries = request["entries"] as JsonArray;
+        string? releaseId = request["manifest"]?["releaseId"]?.GetValue<string>();
+        var outcome = transaction.TryReconcileStandalonePrototype(entries, releaseId, persist: true);
+        var snapshotNode = JsonSerializer.SerializeToNode(outcome.Snapshot, Json)!.AsObject();
+        snapshotNode["resourceVersion"] = outcome.Snapshot.ReleaseId;
+        if (outcome.Counts != null) {
+            snapshotNode["counts"] = JsonSerializer.SerializeToNode(outcome.Counts, Json);
+        } else if (outcome.Snapshot.Applied && File.Exists(transaction.CoveragePath)) {
+            try {
+                var summary = JsonNode.Parse(File.ReadAllText(transaction.CoveragePath));
+                if (summary?["indexHash"]?.GetValue<string>() == outcome.Snapshot.IndexHash) {
+                    snapshotNode["counts"] = summary["counts"]?.DeepClone();
+                }
+            } catch { /* Coverage summary is optional display metadata. */ }
+        }
+        return new {
+            adopted = outcome.Adopted,
+            alreadyActive = outcome.AlreadyActive,
+            reason = outcome.Reason,
+            scan = snapshotNode,
+            counts = outcome.Counts
+        };
+    }
     internal static object Apply(JsonObject request, GameTransaction? transaction = null) {
         string? requestedMode = !request.ContainsKey("mode") ? "simplified" : request["mode"] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
         string mode=GameTransaction.ValidateMode(requestedMode);
         transaction ??= Transaction(request); transaction.RequireWritable(); transaction.Recover();
-        var snapshot=transaction.EstablishBaseline();
-        transaction.GuardStandaloneExternalRevert();
-        string game=request["gameDirectory"]!.GetValue<string>();
         string release=request["manifest"]?["releaseId"]?.GetValue<string>() ?? "native-tw";
+        if (transaction.ClientKind == "standalone") {
+            transaction.TryReconcileStandalonePrototype(request["entries"] as JsonArray, request["manifest"]?["releaseId"]?.GetValue<string>(), persist: true);
+        }
+        var snapshot=transaction.EstablishBaseline();
+        string game=request["gameDirectory"]!.GetValue<string>();
         if(snapshot.Applied && snapshot.ReleaseId==release && snapshot.Mode==mode) { var unchanged=JsonSerializer.SerializeToNode(transaction.EnsureAppliedLanguage(release,mode),Json)!.AsObject();unchanged["resourceVersion"]=release;unchanged["unchanged"]=true;return unchanged; }
         string generation="g-"+Guid.NewGuid().ToString("N"),stage=Path.Combine(transaction.StagingRoot,generation);
         Directory.CreateDirectory(stage);
@@ -330,10 +358,20 @@ public static class Program {
         }
         using(var check=new BundleIndex(new MemoryStream(NativeBundleValidation.ReadIndex(candidate)),false,false,factory)) foreach(var output in outputs) if(!check.TryGetFile(output.Key,out var record)||!record.Read().Span.SequenceEqual(output.Value)) throw new InvalidDataException("Candidate readback mismatch");
         File.WriteAllText(transaction.CoveragePath,JsonSerializer.Serialize(new {indexHash=HashFile(candidate),counts},Json));
-        var final=transaction.Commit(candidate,Path.Combine(stage,"PoEHelper",generation),release,generation,mode,originalHashes);
+        var final=transaction.Commit(candidate,Path.Combine(stage,"PoEHelper",generation),release,generation,mode,originalHashes,outputs);
         var result=JsonSerializer.SerializeToNode(final,Json)!.AsObject();result["resourceVersion"]=final.ReleaseId;result["counts"]=JsonSerializer.SerializeToNode(counts,Json);return result;
     }
-    private static object Restore(JsonObject request) { var snapshot=Transaction(request).Restore();var result=JsonSerializer.SerializeToNode(snapshot,Json)!.AsObject();result["restored"]=true;result["resourceVersion"]=snapshot.ReleaseId;return result; }
+    internal static object Restore(JsonObject request, GameTransaction? transaction = null) {
+        transaction ??= Transaction(request);
+        if (transaction.ClientKind == "standalone") {
+            transaction.TryReconcileStandalonePrototype(request["entries"] as JsonArray, request["manifest"]?["releaseId"]?.GetValue<string>(), persist: true);
+        }
+        var snapshot=transaction.Restore();
+        var result=JsonSerializer.SerializeToNode(snapshot,Json)!.AsObject();
+        result["restored"]=true;
+        result["resourceVersion"]=snapshot.ReleaseId;
+        return result;
+    }
 }
 public sealed class UserError(string message, string reasonCode = "localization_user_error") : Exception(message) {
     public string ReasonCode { get; } = reasonCode;

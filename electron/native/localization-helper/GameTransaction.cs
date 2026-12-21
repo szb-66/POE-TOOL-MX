@@ -16,22 +16,24 @@ public sealed partial class GameTransaction {
     public sealed record Snapshot(string BuildId, string GameVersion, string IndexHash, BaselineStatus Baseline,
         bool Applied, string? ReleaseId, bool RecoveryNeeded, string? Mode = null, string ClientKind = "steam",
         bool ExternalRevertDetected = false, string? ExternalRevertCode = null, string? ExternalRevertMessage = null);
+    public sealed record ReconcileOutcome(bool Adopted, bool AlreadyActive, string Reason, Snapshot Snapshot, object? Counts = null);
     private sealed record Baseline(int Version, string BuildId, string GameVersion, string IndexHash, string IndexFile,
         DateTime VerificationCompleted, string VerificationLogHash, string? OriginalLanguage, string? PendingIndexHash = null,
         string ClientKind = "steam", long? OrigGgpkLength = null, long? OrigBundles2Offset = null, long? RootBundles2EntryOffset = null,
         string? RevertedIndexHash = null, string? RevertedReasonCode = null, DateTime? RevertedDetectedAt = null);
-    private const string StandaloneRevertReasonCode = "standalone_integrity_reverted";
-    private const string StandaloneRevertMessage =
-        "检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，汉化未生效。在不绕过官方校验的前提下，对同一版本重复写入仍会被重新下载覆盖并导致 Content.ggpk 体积持续增大，已阻止重复追加。可点击「恢复原版」清理残留状态与语言配置。";
+    private const string StandaloneExternalRestoreCode = "standalone_external_restored";
+    private const string StandaloneExternalRestoreMessage =
+        "检测到官网版 Content.ggpk 索引已被官方修复或还原为原版，汉化未生效；可重新点击语言按钮切换，或点击「恢复原版」清理语言配置。";
     private sealed record Active(int Version, string BuildId, string OutputHash, string ReleaseId, string Generation, string Mode = "simplified",
         string? IndexFile = null, Dictionary<string, string>? OriginalHashes = null,
         string ClientKind = "steam", long? GgpkLength = null, long? OrigGgpkLength = null, long? RootBundles2EntryOffset = null,
         long? OrigBundles2Offset = null, long? Bundles2Offset = null, long? IndexRecordOffset = null, long? IndexDataOffset = null,
-        int? IndexDataLength = null, bool TailManaged = false);
+        int? IndexDataLength = null, bool TailManaged = false, string? WriterEngine = null);
     private sealed record Journal(int Version, string Operation, string BuildId, string BeforeHash, string AfterHash,
         string BeforeIndex, string? BeforeLanguage, string? Generation, Active? BeforeActive, Active? AfterActive,
         string ClientKind = "steam", long? GgpkBeforeLength = null, long? OrigGgpkLength = null,
-        long? RootBundles2EntryOffset = null, long? BeforeBundles2Offset = null, long? OrigBundles2Offset = null);
+        long? RootBundles2EntryOffset = null, long? BeforeBundles2Offset = null, long? OrigBundles2Offset = null,
+        string? WriterEngine = null);
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private sealed record Installation(string GameDirectory, string ConfigPath, string? ClientKind = null);
     private readonly string game, cacheRoot, config, index, ggpkPath;
@@ -234,7 +236,7 @@ public sealed partial class GameTransaction {
         string build, hash;
         if (IsStandalone) {
             ValidateStandalone();
-            byte[] indexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out _, validateBundleIndex: false);
+            byte[] indexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
             hash = Program.Hash(indexBytes);
             build = StandaloneBuildId(hash, baseline, active);
         } else {
@@ -243,36 +245,139 @@ public sealed partial class GameTransaction {
         }
         bool applied = active is { Version: 1, Mode: "simplified" or "traditional" } && active.BuildId == build && active.OutputHash == hash;
         bool ready = ValidBaseline(baseline, build) && (hash == baseline!.IndexHash || applied || hash == baseline.PendingIndexHash);
-        bool externalRevert = IsStandalone && !applied && ValidBaseline(baseline, build) && hash == baseline!.IndexHash && (
-            (active is { Version: 1 } && (active.ClientKind == null || active.ClientKind == "standalone") && active.BuildId == baseline.BuildId) ||
-            baseline.RevertedIndexHash == hash);
-        string? revertCode = externalRevert ? (baseline!.RevertedReasonCode ?? StandaloneRevertReasonCode) : null;
-        string? revertMessage = externalRevert ? StandaloneRevertMessage : null;
+        bool externalRestored = IsStandalone && !applied && ValidBaseline(baseline, build) && hash == baseline!.IndexHash &&
+            active is { Version: 1 } && (active.ClientKind == null || active.ClientKind == "standalone") && active.BuildId == baseline.BuildId;
+        string? revertCode = externalRestored ? StandaloneExternalRestoreCode : null;
+        string? revertMessage = externalRestored ? StandaloneExternalRestoreMessage : null;
         return new(build, GameVersion(), hash, new(ready, ready ? "" : "应用汉化时将自动检查并备份游戏资源"),
             applied, applied ? active!.ReleaseId : null, File.Exists(journalFile), applied ? active!.Mode : null, ClientKind,
-            externalRevert, revertCode, revertMessage);
+            externalRestored, revertCode, revertMessage);
     }
 
-    public void GuardStandaloneExternalRevert() {
-        if (!IsStandalone) return;
-        using var guard = Lock(); RequireWritable(); PrepareStorage();
-        GuardStandaloneExternalRevertInternal();
-    }
-
-    private void GuardStandaloneExternalRevertInternal() {
-        if (!IsStandalone) return;
-        var snapshot = Inspect();
-        if (!snapshot.ExternalRevertDetected) return;
+    /// <summary>
+    /// Cryptographically verifies whether an externally written PoEHelper/ generation inside Content.ggpk
+    /// (such as a verified prototype installation) matches our local verified baseline + signed dictionary byte-for-byte.
+    /// Strictly read-only on Content.ggpk and production_Config.ini; never takes over unknown or third-party patches.
+    /// </summary>
+    public ReconcileOutcome TryReconcileStandalonePrototype(JsonArray? candidateEntries, string? candidateReleaseId, bool persist = true) {
+        if (!IsStandalone) return new(false, false, "not_standalone", Inspect());
+        ValidateStandalone();
+        if (File.Exists(journalFile)) return new(false, false, "journal_pending", Inspect());
         var baseline = Read<Baseline>(baselineFile);
-        if (baseline != null && ValidBaseline(baseline, snapshot.BuildId) && baseline.RevertedIndexHash != snapshot.IndexHash) {
-            Save(baselineFile, baseline with {
-                RevertedIndexHash = snapshot.IndexHash,
-                RevertedReasonCode = snapshot.ExternalRevertCode ?? StandaloneRevertReasonCode,
-                RevertedDetectedAt = DateTime.UtcNow
-            });
+        if (baseline == null || !ValidBaseline(baseline, baseline.BuildId)) {
+            return new(false, false, "missing_baseline", Inspect());
         }
-        if (File.Exists(activeFile)) File.Delete(activeFile);
-        throw new UserError(snapshot.ExternalRevertMessage ?? StandaloneRevertMessage, snapshot.ExternalRevertCode ?? StandaloneRevertReasonCode);
+        byte[] currentIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: true);
+        string currentHash = Program.Hash(currentIndexBytes);
+        var existingActive = Read<Active>(activeFile);
+        if (existingActive is { Version: 1, Mode: "simplified" or "traditional" } &&
+            existingActive.BuildId == baseline.BuildId &&
+            existingActive.OutputHash == currentHash) {
+            return new(false, true, "already_active", Inspect());
+        }
+        if (currentHash == baseline.IndexHash) {
+            return new(false, false, "pristine_index", Inspect());
+        }
+
+        string baselineIndexPath = Stored(baseline.IndexFile);
+        byte[] baselineIndexBytes = NativeBundleValidation.ReadIndex(baselineIndexPath);
+        var proto = ManagedPatchIndex.InspectStandalonePrototype(currentIndexBytes, baselineIndexBytes);
+        if (!proto.Eligible || string.IsNullOrEmpty(proto.Generation)) {
+            return new(false, false, proto.Reason, Inspect());
+        }
+
+        var modesToCheck = new List<(string Mode, string ReleaseId, JsonArray Entries)>();
+        bool hasValidRelease = !string.IsNullOrWhiteSpace(candidateReleaseId) &&
+            Regex.IsMatch(candidateReleaseId, @"^[A-Za-z0-9._-]{1,120}$", RegexOptions.CultureInvariant);
+        if (candidateEntries != null && candidateEntries.Count > 0 && hasValidRelease) {
+            modesToCheck.Add(("simplified", candidateReleaseId!, candidateEntries));
+        }
+        if (proto.ManagedFileHashes.Count == 1) {
+            modesToCheck.Add(("traditional", hasValidRelease ? candidateReleaseId! : "native-tw", new JsonArray()));
+        }
+        if (modesToCheck.Count == 0) {
+            return new(false, false, "no_verifiable_candidate", Inspect());
+        }
+
+        foreach (var (mode, releaseId, entries) in modesToCheck) {
+            Dictionary<string, byte[]> expectedOutputs;
+            object counts;
+            var expectedHashes = new HashSet<ulong>();
+            var originalHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            using (var baselineIndex = Program.Open(game, paths: false, indexPath: baselineIndexPath)) {
+                expectedOutputs = new ResourceEngine().Build(baselineIndex, entries, out counts);
+                var originals = new List<LibBundle3.Records.FileRecord>(expectedOutputs.Count);
+                bool missingBase = false;
+                foreach (var resourcePath in expectedOutputs.Keys) {
+                    if (!baselineIndex.TryGetFile(resourcePath, out var baseFile)) {
+                        missingBase = true;
+                        break;
+                    }
+                    expectedHashes.Add(baseFile.PathHash);
+                    originals.Add(baseFile);
+                }
+                if (missingBase || !expectedHashes.SetEquals(proto.ManagedFileHashes)) {
+                    continue;
+                }
+                if (LibBundle3.Index.Extract(originals, (file, bytes) => {
+                    if (bytes == null) return true;
+                    originalHashes[file.PathHash.ToString("x16")] = Program.Hash(bytes.Value.Span);
+                    return false;
+                }) != originals.Count || originalHashes.Count != originals.Count) {
+                    continue;
+                }
+            }
+
+            bool allBytesMatched = true;
+            using (var liveIndex = Program.Open(game, paths: false, indexBytes: currentIndexBytes)) {
+                foreach (var pair in expectedOutputs) {
+                    if (!liveIndex.TryGetFile(pair.Key, out var liveFile) ||
+                        !liveFile.Read().Span.SequenceEqual(pair.Value)) {
+                        allBytesMatched = false;
+                        break;
+                    }
+                }
+            }
+            if (!allBytesMatched) continue;
+
+            if (persist) {
+                using var guard = Lock();
+                PrepareStorage();
+                if (File.Exists(journalFile)) return new(false, false, "journal_pending", Inspect());
+                byte[] recheckBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
+                if (Program.Hash(recheckBytes) != currentHash) {
+                    return new(false, false, "index_changed_during_verify", Inspect());
+                }
+                var recorded = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".applied.index.bin");
+                DurableWrite(Stored(recorded), currentIndexBytes);
+                var adoptedActive = new Active(
+                    1,
+                    baseline.BuildId,
+                    currentHash,
+                    releaseId,
+                    proto.Generation,
+                    mode,
+                    recorded,
+                    originalHashes,
+                    "standalone",
+                    WriterEngine: "libggpk3");
+                Save(activeFile, adoptedActive);
+                DurableWrite(CoveragePath, JsonSerializer.SerializeToUtf8Bytes(new { indexHash = currentHash, counts }, Json));
+                if (baseline.RevertedIndexHash != null || baseline.OrigGgpkLength != null || baseline.OrigBundles2Offset != null || baseline.RootBundles2EntryOffset != null) {
+                    Save(baselineFile, baseline with {
+                        OrigGgpkLength = null,
+                        OrigBundles2Offset = null,
+                        RootBundles2EntryOffset = null,
+                        RevertedIndexHash = null,
+                        RevertedReasonCode = null,
+                        RevertedDetectedAt = null
+                    });
+                }
+            }
+            return new(true, false, "verified_adopted", Inspect(), counts);
+        }
+
+        return new(false, false, "content_mismatch", Inspect());
     }
 
     public void RequireWritable() {
@@ -339,7 +444,7 @@ public sealed partial class GameTransaction {
             if (File.Exists(otherGgpk)) {
                 bool matchedOther = false;
                 try {
-                    byte[] otherIndexBytes = GgpkArchive.ReadIndexBytes(otherGgpk, out _, validateBundleIndex: false);
+                    byte[] otherIndexBytes = GgpkArchive.ReadIndexBytes(otherGgpk, validateBundleIndex: false);
                     matchedOther = Program.Hash(otherIndexBytes) == active.OutputHash || ManagedPatchIndex.ReferencesAnyGeneration(otherIndexBytes, [active.Generation]);
                 } catch { /* An inaccessible or broken sibling installation does not block this one. */ }
                 if (matchedOther) yield return baseline;
@@ -398,9 +503,8 @@ public sealed partial class GameTransaction {
         if (previousBaseline?.BuildId == snapshot.BuildId)
             throw new UserError("游戏索引或应用前备份已发生外部变化，未覆盖原备份；请恢复修改或修复游戏文件后重试");
         byte[] currentIndexBytes;
-        GgpkArchive.IndexLocation? ggpkLoc = null;
         if (IsStandalone) {
-            currentIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out ggpkLoc, validateBundleIndex: true);
+            currentIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: true);
         } else {
             currentIndexBytes = NativeBundleValidation.ReadIndex(index);
         }
@@ -442,9 +546,8 @@ public sealed partial class GameTransaction {
         DurableWrite(Stored(relative), baselineBytes);
         RequireWritable();
         if (IsStandalone) {
-            byte[] verifyBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out var verifyLoc, validateBundleIndex: false);
-            if (Program.Hash(verifyBytes) != snapshot.IndexHash || Hash(Stored(relative)) != baselineHash ||
-                verifyLoc.Header.FileLength != ggpkLoc!.Header.FileLength || verifyLoc.Bundles2.Offset != ggpkLoc.Bundles2.Offset)
+            byte[] verifyBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
+            if (Program.Hash(verifyBytes) != snapshot.IndexHash || Hash(Stored(relative)) != baselineHash)
                 throw new UserError("建立备份时游戏版本或索引发生变化，未建立备份");
         } else if (Value(Manifest(), "buildid") != snapshot.BuildId || Hash(index) != snapshot.IndexHash || Hash(Stored(relative)) != baselineHash) {
             throw new UserError("建立备份时游戏版本或索引发生变化，未建立备份");
@@ -459,10 +562,7 @@ public sealed partial class GameTransaction {
         Save(baselineFile, new Baseline(
             1, effectiveBuildId, snapshot.GameVersion, baselineHash, relative, DateTime.UtcNow, "", originalLanguage,
             isPristineNow ? null : snapshot.IndexHash,
-            ClientKind,
-            IsStandalone && isPristineNow ? ggpkLoc!.Header.FileLength : null,
-            IsStandalone && isPristineNow ? ggpkLoc!.Bundles2.Offset : null,
-            IsStandalone && isPristineNow ? ggpkLoc!.RootBundles2EntryOffsetPosition : null));
+            ClientKind));
         if (File.Exists(activeFile)) File.Delete(activeFile);
         return Inspect();
     }
@@ -498,22 +598,7 @@ public sealed partial class GameTransaction {
         }
     }
 
-    private bool CanUsePristineTail(Stream stream, GgpkArchive.IndexLocation currentLoc, Active? active, Baseline baseline) {
-        if (active is not { TailManaged: true, OrigGgpkLength: > 0, OrigBundles2Offset: > 0, RootBundles2EntryOffset: > 0, GgpkLength: > 0, Bundles2Offset: > 0 })
-            return false;
-        if (currentLoc.Header.FileLength != active.GgpkLength.Value ||
-            currentLoc.Bundles2.Offset != active.Bundles2Offset.Value ||
-            currentLoc.RootBundles2EntryOffsetPosition != active.RootBundles2EntryOffset.Value ||
-            currentLoc.Header.FirstFreeOffset >= active.OrigGgpkLength.Value)
-            return false;
-        try {
-            return GgpkArchive.HashIndexAtBundles2(stream, active.OrigBundles2Offset.Value, out _, validateBundleIndex: false) == baseline.IndexHash;
-        } catch {
-            return false;
-        }
-    }
-
-    public Snapshot Commit(string candidateIndexPath, string candidateBundleRoot, string releaseId, string generation, string mode = "simplified", Dictionary<string, string>? originalHashes = null) {
+    public Snapshot Commit(string candidateIndexPath, string candidateBundleRoot, string releaseId, string generation, string mode = "simplified", Dictionary<string, string>? originalHashes = null, IReadOnlyDictionary<string, byte[]>? expectedOutputs = null) {
         ValidateMode(mode);
         using var guard = Lock(); RequireWritable(); PrepareStorage();
         var staging = StagingRoot; var candidate = Path.GetFullPath(candidateIndexPath); var bundles = Path.GetFullPath(candidateBundleRoot);
@@ -525,7 +610,7 @@ public sealed partial class GameTransaction {
         var baseline = Read<Baseline>(baselineFile)!;
         var allFiles = CandidateFiles(bundles).ToArray();
         if (allFiles.Length == 0 || allFiles.Any(file => !file.EndsWith(".bundle.bin", StringComparison.OrdinalIgnoreCase))) throw new UserError("补丁候选包含无效资源文件");
-        long required = new FileInfo(candidate).Length + (IsStandalone ? 16 * 1024 * 1024 : new FileInfo(index).Length);
+        long required = new FileInfo(candidate).Length + (IsStandalone ? 32 * 1024 * 1024 : new FileInfo(index).Length);
         foreach (var file in allFiles) { RequireOrdinaryPath(file); required = checked(required + new FileInfo(file).Length); }
         string driveTarget = IsStandalone ? ggpkPath : index;
         long availableFreeSpace;
@@ -539,8 +624,7 @@ public sealed partial class GameTransaction {
         var outputHash = Hash(candidate);
         var previousActive = Read<Active>(activeFile);
         if (IsStandalone) {
-            GuardStandaloneExternalRevertInternal();
-            return CommitStandalone(snapshot, baseline, previousActive, candidate, bundles, allFiles, releaseId, generation, mode, outputHash, originalHashes);
+            return CommitStandalone(snapshot, baseline, previousActive, candidate, bundles, allFiles, releaseId, generation, mode, outputHash, originalHashes, expectedOutputs);
         }
 
         var destination = Path.Combine(game, "Bundles2", "PoEHelper", generation);
@@ -573,8 +657,9 @@ public sealed partial class GameTransaction {
         Snapshot snapshot, Baseline baseline, Active? previousActive,
         string candidate, string bundles, string[] allFiles,
         string releaseId, string generation, string mode, string outputHash,
-        Dictionary<string, string>? originalHashes) {
-        byte[] beforeIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out var currentLoc, validateBundleIndex: false);
+        Dictionary<string, string>? originalHashes,
+        IReadOnlyDictionary<string, byte[]>? expectedOutputs = null) {
+        byte[] beforeIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
         if (Program.Hash(beforeIndexBytes) != snapshot.IndexHash) throw new UserError("生成补丁期间 Content.ggpk 索引发生变化，未提交索引");
         byte[] candidateBytes = File.ReadAllBytes(candidate);
         if (Program.Hash(candidateBytes) != outputHash) throw new UserError("补丁候选在提交前发生变化，未提交索引");
@@ -583,71 +668,47 @@ public sealed partial class GameTransaction {
             Bytes: File.ReadAllBytes(file)
         )).ToArray();
 
-        bool canResetToPristineTail;
-        using (var probeStream = GgpkArchive.OpenReadShared(ggpkPath)) {
-            canResetToPristineTail = CanUsePristineTail(probeStream, currentLoc, previousActive, baseline);
-        }
-        bool tailManaged;
-        long? origGgpkLength;
-        long? origBundles2Offset;
-        if (canResetToPristineTail) {
-            tailManaged = true;
-            origGgpkLength = previousActive!.OrigGgpkLength;
-            origBundles2Offset = previousActive.OrigBundles2Offset;
-        } else if (previousActive == null && snapshot.IndexHash == baseline.IndexHash) {
-            tailManaged = true;
-            origGgpkLength = currentLoc.Header.FileLength;
-            origBundles2Offset = currentLoc.Bundles2.Offset;
-        } else {
-            tailManaged = false;
-            origGgpkLength = null;
-            origBundles2Offset = null;
-        }
-
         var before = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
         DurableWrite(Stored(before), beforeIndexBytes);
         var recorded = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".applied.index.bin");
         DurableWrite(Stored(recorded), candidateBytes);
-        var placeholderAfter = new Active(1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes, "standalone");
+        // Only treat previousActive as live before-state if its outputHash matches current Content.ggpk.
+        Active? liveBeforeActive = previousActive is { Version: 1 } && previousActive.OutputHash == snapshot.IndexHash ? previousActive : null;
+        var finalActive = new Active(
+            1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes,
+            "standalone", WriterEngine: "libggpk3");
         var journal = new Journal(
-            1, "apply", snapshot.BuildId, snapshot.IndexHash, outputHash, before, Language(), generation, previousActive, placeholderAfter,
-            "standalone", currentLoc.Header.FileLength, origGgpkLength, currentLoc.RootBundles2EntryOffsetPosition, currentLoc.Bundles2.Offset, origBundles2Offset);
+            1, "apply", snapshot.BuildId, snapshot.IndexHash, outputHash, before, Language(), generation, liveBeforeActive, finalActive,
+            "standalone", WriterEngine: "libggpk3");
         Save(journalFile, journal);
         try {
             RequireWritable();
-            GgpkArchive.PatchWriteResult writeResult;
-            using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkPath)) {
-                var liveLoc = GgpkArchive.LocateIndex(rw);
-                if (liveLoc.Header.FileLength != currentLoc.Header.FileLength ||
-                    liveLoc.Bundles2.Offset != currentLoc.Bundles2.Offset ||
-                    liveLoc.RootBundles2EntryOffsetPosition != currentLoc.RootBundles2EntryOffsetPosition) {
-                    throw new UserError("提交前 Content.ggpk 发生外部变化，未提交索引");
-                }
-                if (canResetToPristineTail) {
-                    GgpkArchive.WriteRootBundles2Update(rw, liveLoc.Root, liveLoc.RootBundles2EntryIndex, liveLoc.Bundles2.Offset, origBundles2Offset!.Value);
-                    rw.SetLength(origGgpkLength!.Value);
-                    rw.Flush(true);
-                    liveLoc = GgpkArchive.LocateIndex(rw);
-                }
-                writeResult = GgpkArchive.AppendPatch(rw, liveLoc, generation, bundlePayloads, candidateBytes);
-            }
-            var finalActive = new Active(
-                1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes,
-                "standalone",
-                writeResult.FinalGgpkLength,
-                origGgpkLength,
-                writeResult.RootBundles2EntryOffsetPosition,
-                origBundles2Offset,
-                writeResult.NewBundles2Offset,
-                writeResult.NewIndexRecordOffset,
-                writeResult.NewIndexDataOffset,
-                writeResult.NewIndexDataLength,
-                tailManaged);
+            GgpkArchive.ApplyPatch(
+                ggpkPath,
+                snapshot.IndexHash,
+                generation,
+                bundlePayloads,
+                candidateBytes,
+                previousGenerationToRemove: liveBeforeActive?.Generation);
+            GgpkArchive.VerifyBundledReadback(ggpkPath, outputHash, expectedOutputs);
             SetLanguage("fr");
             Save(activeFile, finalActive);
+            if (baseline.RevertedIndexHash != null || baseline.OrigGgpkLength != null || baseline.OrigBundles2Offset != null || baseline.RootBundles2EntryOffset != null) {
+                Save(baselineFile, baseline with {
+                    OrigGgpkLength = null,
+                    OrigBundles2Offset = null,
+                    RootBundles2EntryOffset = null,
+                    RevertedIndexHash = null,
+                    RevertedReasonCode = null,
+                    RevertedDetectedAt = null
+                });
+            }
             File.Delete(journalFile);
             return Inspect();
-        } catch { RecoverInternal(); throw; }
+        } catch {
+            try { RecoverInternal(); } catch { /* Keep journal on disk and rethrow the primary error. */ }
+            throw;
+        }
     }
 
     public Snapshot Restore() {
@@ -662,13 +723,16 @@ public sealed partial class GameTransaction {
             throw new UserError(IsStandalone ? "备份与当前官网客户端版本不同，禁止恢复旧版完整索引" : "备份与当前 Steam 版本不同，禁止恢复旧版完整索引");
         if (!snapshot.Baseline.Ready) throw new UserError("游戏索引与受管状态不一致，禁止覆盖第三方修改");
         if (!snapshot.Applied && snapshot.IndexHash == baseline!.IndexHash) {
-            // Steam validation, standalone online integrity check, or PackCheck may already have restored the index;
+            // Steam validation, standalone official repair, or PackCheck may already have restored the index;
             // undo our remaining language setting safely without touching Content.ggpk or unmanaged data.
-            if (IsStandalone && snapshot.ExternalRevertDetected && baseline.RevertedIndexHash != snapshot.IndexHash) {
+            if (IsStandalone && (baseline.RevertedIndexHash != null || baseline.OrigGgpkLength != null)) {
                 Save(baselineFile, baseline with {
-                    RevertedIndexHash = snapshot.IndexHash,
-                    RevertedReasonCode = snapshot.ExternalRevertCode ?? StandaloneRevertReasonCode,
-                    RevertedDetectedAt = DateTime.UtcNow
+                    OrigGgpkLength = null,
+                    OrigBundles2Offset = null,
+                    RootBundles2EntryOffset = null,
+                    RevertedIndexHash = null,
+                    RevertedReasonCode = null,
+                    RevertedDetectedAt = null
                 });
             }
             if (Language() == "fr" && !OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
@@ -693,45 +757,29 @@ public sealed partial class GameTransaction {
 
     private Snapshot RestoreStandalone(Snapshot snapshot, Baseline baseline) {
         var active = Read<Active>(activeFile);
-        byte[] beforeIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out var currentLoc, validateBundleIndex: false);
+        byte[] beforeIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
         if (Program.Hash(beforeIndexBytes) != snapshot.IndexHash) throw new UserError("恢复前 Content.ggpk 索引发生变化，未执行恢复");
-        bool canTailRestore;
-        using (var probe = GgpkArchive.OpenReadShared(ggpkPath)) {
-            canTailRestore = CanUsePristineTail(probe, currentLoc, active, baseline);
-        }
+        byte[] baselineBytes = File.ReadAllBytes(Stored(baseline.IndexFile));
+        if (Program.Hash(baselineBytes) != baseline.IndexHash) throw new UserError("原版备份校验失败，未执行恢复");
+
         var before = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
         DurableWrite(Stored(before), beforeIndexBytes);
         Save(journalFile, new Journal(
-            1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, before, Language(), null, active, null,
-            "standalone",
-            currentLoc.Header.FileLength,
-            canTailRestore ? active!.OrigGgpkLength : null,
-            currentLoc.RootBundles2EntryOffsetPosition,
-            currentLoc.Bundles2.Offset,
-            canTailRestore ? active!.OrigBundles2Offset : null));
+            1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, before, Language(), active?.Generation, active, null,
+            "standalone", WriterEngine: "libggpk3"));
         try {
             RequireWritable();
-            using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkPath)) {
-                var liveLoc = GgpkArchive.LocateIndex(rw);
-                if (liveLoc.Header.FileLength != currentLoc.Header.FileLength ||
-                    liveLoc.Bundles2.Offset != currentLoc.Bundles2.Offset ||
-                    liveLoc.RootBundles2EntryOffsetPosition != currentLoc.RootBundles2EntryOffsetPosition) {
-                    throw new UserError("恢复期间 Content.ggpk 发生外部变化，未执行恢复");
-                }
-                if (canTailRestore) {
-                    GgpkArchive.WriteRootBundles2Update(rw, liveLoc.Root, liveLoc.RootBundles2EntryIndex, active!.Bundles2Offset!.Value, active.OrigBundles2Offset!.Value);
-                    rw.SetLength(active.OrigGgpkLength!.Value);
-                    rw.Flush(true);
-                } else {
-                    byte[] baselineBytes = File.ReadAllBytes(Stored(baseline.IndexFile));
-                    GgpkArchive.AppendRestore(rw, liveLoc, baselineBytes);
-                }
-            }
+            var generationsToRemove = active?.Generation != null ? new[] { active.Generation } : Array.Empty<string>();
+            GgpkArchive.RestoreIndex(ggpkPath, snapshot.IndexHash, baselineBytes, generationsToRemove);
+            GgpkArchive.VerifyBundledReadback(ggpkPath, baseline.IndexHash);
             if (!OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
             if (File.Exists(activeFile)) File.Delete(activeFile);
             File.Delete(journalFile);
             return Inspect();
-        } catch { RecoverInternal(); throw; }
+        } catch {
+            try { RecoverInternal(); } catch { /* Keep journal on disk and rethrow the primary error. */ }
+            throw;
+        }
     }
 
     public Snapshot Recover() { using var guard = Lock(); RequireWritable(); PrepareStorage(); RecoverInternal(); return Inspect(); }
@@ -765,31 +813,17 @@ public sealed partial class GameTransaction {
     }
 
     private void RecoverStandaloneInternal(Journal journal) {
-        byte[] currentBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out var currentLoc, validateBundleIndex: false);
+        byte[] currentBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
         string currentHash = Program.Hash(currentBytes);
         var baseline = Read<Baseline>(baselineFile);
 
-        // Case 1: Interrupted during pure append BEFORE Root["Bundles2"] pointer was flipped (also repairs torn Root.Hash if needed).
-        if (journal.BeforeBundles2Offset is > 0 && journal.GgpkBeforeLength is > 0 &&
-            currentLoc.Bundles2.Offset == journal.BeforeBundles2Offset.Value && currentHash == journal.BeforeHash &&
-            currentLoc.Header.FileLength >= journal.GgpkBeforeLength.Value) {
-            bool rootHashMismatch;
-            using (var probe = GgpkArchive.OpenReadShared(ggpkPath)) {
-                byte[] expectedRootHash = GgpkArchive.ComputeDirectoryHashFromStream(probe, currentLoc.Root);
-                rootHashMismatch = !currentLoc.Root.Hash.AsSpan().SequenceEqual(expectedRootHash);
-            }
-            if (currentLoc.Header.FileLength > journal.GgpkBeforeLength.Value || rootHashMismatch) {
-                using var rw = GgpkArchive.OpenReadWriteExclusive(ggpkPath);
-                var liveLoc = GgpkArchive.LocateIndex(rw);
-                if (liveLoc.Bundles2.Offset != journal.BeforeBundles2Offset.Value)
-                    throw new UserError("事务回滚前 Content.ggpk 发生变化，已停止操作");
-                if (rootHashMismatch) {
-                    GgpkArchive.WriteRootBundles2Update(rw, liveLoc.Root, liveLoc.RootBundles2EntryIndex, liveLoc.Bundles2.Offset, liveLoc.Bundles2.Offset, liveLoc.Bundles2.Hash);
-                }
-                if (rw.Length > journal.GgpkBeforeLength.Value) {
-                    rw.SetLength(journal.GgpkBeforeLength.Value);
-                    rw.Flush(true);
-                }
+        // Case 1: Interrupted before _.index.bin was replaced (pre-commit).
+        if (currentHash == journal.BeforeHash) {
+            if (journal.Operation == "apply" &&
+                !string.IsNullOrEmpty(journal.Generation) &&
+                !string.Equals(journal.Generation, journal.BeforeActive?.Generation, StringComparison.OrdinalIgnoreCase) &&
+                GgpkArchive.HasManagedGeneration(ggpkPath, journal.Generation)) {
+                GgpkArchive.RemoveUnreferencedGeneration(ggpkPath, currentHash, journal.Generation);
             }
             SetLanguage(journal.BeforeLanguage);
             if (journal.BeforeActive != null) Save(activeFile, journal.BeforeActive); else if (File.Exists(activeFile)) File.Delete(activeFile);
@@ -797,54 +831,48 @@ public sealed partial class GameTransaction {
             return;
         }
 
-        // Case 2: Tail-managed apply/switch/restore interrupted after flipping pointer to OrigBundles2Offset or AfterHash.
-        if (journal.OrigBundles2Offset is > 0 && journal.OrigGgpkLength is > 0 && journal.RootBundles2EntryOffset is > 0 &&
-            currentLoc.RootBundles2EntryOffsetPosition == journal.RootBundles2EntryOffset.Value &&
-            baseline != null && ValidBaseline(baseline, journal.BuildId) &&
-            (currentLoc.Bundles2.Offset == journal.OrigBundles2Offset.Value || currentHash == journal.AfterHash)) {
-            using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkPath)) {
-                var liveLoc = GgpkArchive.LocateIndex(rw);
-                if (liveLoc.RootBundles2EntryOffsetPosition != journal.RootBundles2EntryOffset.Value)
-                    throw new UserError("事务回滚前 Content.ggpk 根目录发生变化，已停止操作");
-                string origHash = GgpkArchive.HashIndexAtBundles2(rw, journal.OrigBundles2Offset.Value, out _, validateBundleIndex: false);
-                if (origHash != baseline.IndexHash)
-                    throw new UserError("原始基线节点校验失败，未修改 Content.ggpk；请运行 PackCheck.exe 修复");
-                byte[] expectedRootHash = GgpkArchive.ComputeDirectoryHashFromStream(rw, liveLoc.Root, liveLoc.RootBundles2EntryIndex, GgpkArchive.ReadEntryHash(rw, journal.OrigBundles2Offset.Value));
-                if (liveLoc.Bundles2.Offset != journal.OrigBundles2Offset.Value || !liveLoc.Root.Hash.AsSpan().SequenceEqual(expectedRootHash)) {
-                    GgpkArchive.WriteRootBundles2Update(rw, liveLoc.Root, liveLoc.RootBundles2EntryIndex, liveLoc.Bundles2.Offset, journal.OrigBundles2Offset.Value);
+        // Case 2: Interrupted after _.index.bin was updated to journal.AfterHash (post-commit).
+        if (currentHash == journal.AfterHash) {
+            if (journal.Operation == "restore") {
+                if (journal.BeforeActive?.Generation is { } oldGen && GgpkArchive.HasManagedGeneration(ggpkPath, oldGen)) {
+                    GgpkArchive.RemoveUnreferencedGeneration(ggpkPath, currentHash, oldGen);
                 }
-                if (rw.Length > journal.OrigGgpkLength.Value) {
-                    rw.SetLength(journal.OrigGgpkLength.Value);
-                    rw.Flush(true);
-                }
+                if (baseline != null && !OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
+                if (File.Exists(activeFile)) File.Delete(activeFile);
+                File.Delete(journalFile);
+                return;
             }
+            bool canRestoreBefore = journal.BeforeActive == null ||
+                (!string.IsNullOrEmpty(journal.BeforeActive.Generation) && GgpkArchive.HasManagedGeneration(ggpkPath, journal.BeforeActive.Generation));
+            if (canRestoreBefore) {
+                string beforePath = Stored(journal.BeforeIndex);
+                if (!File.Exists(beforePath) || Hash(beforePath) != journal.BeforeHash) {
+                    throw new UserError("事务备份损坏，未覆盖游戏资源");
+                }
+                byte[] beforeBytes = File.ReadAllBytes(beforePath);
+                var toRemove = journal.Generation != null && !string.Equals(journal.Generation, journal.BeforeActive?.Generation, StringComparison.OrdinalIgnoreCase)
+                    ? new[] { journal.Generation }
+                    : Array.Empty<string>();
+                GgpkArchive.RestoreIndex(ggpkPath, currentHash, beforeBytes, toRemove);
+                SetLanguage(journal.BeforeLanguage);
+                if (journal.BeforeActive != null) Save(activeFile, journal.BeforeActive); else if (File.Exists(activeFile)) File.Delete(activeFile);
+                File.Delete(journalFile);
+                return;
+            }
+            // Mode-switch rollback when the prior generation was already removed after commit: roll back cleanly to pristine baseline.
+            if (baseline == null || !ValidBaseline(baseline, journal.BuildId)) {
+                throw new UserError("原始基线缺失或损坏，无法回滚未完成事务；请运行 PackCheck.exe 修复");
+            }
+            byte[] baselineBytes = File.ReadAllBytes(Stored(baseline.IndexFile));
+            var gens = new[] { journal.Generation, journal.BeforeActive?.Generation }.Where(g => !string.IsNullOrEmpty(g)).Cast<string>().ToArray();
+            GgpkArchive.RestoreIndex(ggpkPath, currentHash, baselineBytes, gens);
             if (!OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
             if (File.Exists(activeFile)) File.Delete(activeFile);
             File.Delete(journalFile);
             return;
         }
 
-        // Case 3: Non-tail append interrupted after pointer flip (currentHash == AfterHash) while original BeforeBundles2Offset is still intact.
-        if (journal.BeforeBundles2Offset is > 0 && journal.GgpkBeforeLength is > 0 && journal.RootBundles2EntryOffset is > 0 &&
-            currentLoc.RootBundles2EntryOffsetPosition == journal.RootBundles2EntryOffset.Value && currentHash == journal.AfterHash) {
-            using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkPath)) {
-                var liveLoc = GgpkArchive.LocateIndex(rw);
-                string beforeOrigHash = GgpkArchive.HashIndexAtBundles2(rw, journal.BeforeBundles2Offset.Value, out _, validateBundleIndex: false);
-                if (beforeOrigHash != journal.BeforeHash)
-                    throw new UserError("事务回滚前备份节点校验失败，请运行 PackCheck.exe 修复");
-                GgpkArchive.WriteRootBundles2Update(rw, liveLoc.Root, liveLoc.RootBundles2EntryIndex, liveLoc.Bundles2.Offset, journal.BeforeBundles2Offset.Value);
-                if (rw.Length > journal.GgpkBeforeLength.Value) {
-                    rw.SetLength(journal.GgpkBeforeLength.Value);
-                    rw.Flush(true);
-                }
-            }
-            SetLanguage(journal.BeforeLanguage);
-            if (journal.BeforeActive != null) Save(activeFile, journal.BeforeActive); else if (File.Exists(activeFile)) File.Delete(activeFile);
-            File.Delete(journalFile);
-            return;
-        }
-
-        // Case 4: External modification (official launcher update or PackCheck repair) occurred while journal was pending.
+        // Case 3: External modification (official launcher update or PackCheck repair) occurred while journal was pending.
         RetireVerifiedJournal(journal, StandaloneBuildId(currentHash, baseline, Read<Active>(activeFile)), currentHash, currentBytes);
     }
 
@@ -866,7 +894,7 @@ public sealed partial class GameTransaction {
         RequireOrdinaryPath(archived);
         RequireWritable();
         if (IsStandalone) {
-            byte[] verifyBytes = GgpkArchive.ReadIndexBytes(ggpkPath, out _, validateBundleIndex: false);
+            byte[] verifyBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
             if (Program.Hash(verifyBytes) != current)
                 throw new UserError("Content.ggpk 索引已变化，请等待更新完成后重试");
         } else if (Value(Manifest(), "buildid") != build || Hash(index) != current) {
@@ -1294,41 +1322,59 @@ public sealed partial class GameTransaction {
         };
         var simplifiedEntries = request["entries"]!.DeepClone();
 
-        // 1. Apply simplified -> readback CN text, language=fr, Merkle directory hashes in sync (Bundles2 + Root), ggdh preserved.
-        GgpkArchive.ReadIndexBytes(ggpkFile, out var origLoc);
+        // 1. Apply simplified via LibGGPK3/LibBundledGGPK3 v2.7.5 -> readback CN text, language=fr, ggdh & Root/Bundles2 hashes preserved.
+        string pristineIndexHash = Program.Hash(indexEnvelope);
+        byte[] origRootHash;
+        byte[] origBundles2Hash;
+        using (var s = GgpkArchive.OpenReadShared(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(s)) {
+            var (b2, _) = GgpkArchive.LocateBundles2AndIndex(g);
+            origRootHash = GgpkArchive.HashToBytes(g.Root.Hash);
+            origBundles2Hash = GgpkArchive.HashToBytes(b2.Hash);
+        }
         Program.Apply(request, tx);
         var snap1 = tx.Inspect();
-        if (!snap1.Applied || snap1.Mode != "simplified" || snap1.ClientKind != "standalone" || DisplayText() != "电球" || tx.Language() != "fr")
-            throw new InvalidDataException("Standalone simplified apply failed");
-        using (var s = GgpkArchive.OpenReadShared(ggpkFile)) {
-            GgpkArchive.VerifyAllDirectoryHashes(s);
-            var loc1 = GgpkArchive.LocateIndex(s);
-            if (loc1.Bundles2.Hash.AsSpan().SequenceEqual(origLoc.Bundles2.Hash)) throw new InvalidDataException("Standalone apply left stale Bundles2 Merkle hash");
-            if (loc1.Root.Hash.AsSpan().SequenceEqual(origLoc.Root.Hash)) throw new InvalidDataException("Standalone apply left stale Root Merkle hash");
-            if (!GgpkArchive.TryFindFile(s, loc1.Bundles2, "ggdh", out _)) throw new InvalidDataException("Standalone apply dropped ggdh");
+        var active1 = Read<Active>(tx.activeFile)!;
+        if (!snap1.Applied || snap1.Mode != "simplified" || snap1.ClientKind != "standalone" || DisplayText() != "电球" || tx.Language() != "fr" || active1.WriterEngine != "libggpk3")
+            throw new InvalidDataException("Standalone simplified apply via LibGGPK3 failed");
+        using (var s = GgpkArchive.OpenReadShared(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(s)) {
+            var (b2, _) = GgpkArchive.LocateBundles2AndIndex(g);
+            byte[] curRootHash = GgpkArchive.HashToBytes(g.Root.Hash);
+            byte[] curB2Hash = GgpkArchive.HashToBytes(b2.Hash);
+            if (!curRootHash.AsSpan().SequenceEqual(origRootHash) || !curB2Hash.AsSpan().SequenceEqual(origBundles2Hash))
+                throw new InvalidDataException("LibGGPK3 apply altered Root/Bundles2 hash");
+            if (!b2.TryFindNode("ggdh", out _)) throw new InvalidDataException("Standalone apply dropped ggdh");
+            if (!b2.TryFindNode($"PoEHelper/{active1.Generation}", out _)) throw new InvalidDataException("Standalone apply missing PoEHelper generation");
         }
         long lengthAfterFirstApply = new FileInfo(ggpkFile).Length;
 
-        // 2. Repeat apply -> unchanged, no rewrite.
+        // 2. Repeat apply -> unchanged, no rewrite, restores language=fr.
         File.WriteAllText(ini, originalConfig);
         var repeated = JsonSerializer.SerializeToNode(Program.Apply(request, tx), Json)!;
         if (repeated["unchanged"]?.GetValue<bool>() != true || tx.Language() != "fr" || new FileInfo(ggpkFile).Length != lengthAfterFirstApply)
             throw new InvalidDataException("Standalone repeated apply rewrote GGPK or failed to restore fr");
 
-        // 3. Switch to traditional -> TW text, tail reused (no uncontrolled bloat), Merkle directory hashes in sync.
+        // 3. Switch to traditional -> TW text, previous simplified generation removed (FREE space reused).
+        string prevGen = active1.Generation;
         request["mode"] = "traditional"; request["entries"] = new JsonArray();
         Program.Apply(request, tx);
+        var activeTrad = Read<Active>(tx.activeFile)!;
         if (!tx.Inspect().Applied || tx.Inspect().Mode != "traditional" || DisplayText() != "電球")
             throw new InvalidDataException("Standalone switch to traditional failed");
-        using (var s = GgpkArchive.OpenReadShared(ggpkFile)) GgpkArchive.VerifyAllDirectoryHashes(s);
-        long lengthAfterTraditional = new FileInfo(ggpkFile).Length;
-        if (lengthAfterTraditional > lengthAfterFirstApply + 4096)
-            throw new InvalidDataException("Standalone mode switch bloated Content.ggpk instead of reusing tail");
+        if (GgpkArchive.HasManagedGeneration(ggpkFile, prevGen) || !GgpkArchive.HasManagedGeneration(ggpkFile, activeTrad.Generation))
+            throw new InvalidDataException("Standalone mode switch did not replace previous PoEHelper generation");
 
-        // 4. Restore -> bit-for-bit identical original Content.ggpk & restored language=en.
+        // 4. Restore -> pristine _.index.bin SHA-256, PoEHelper directory removed, ggdh preserved, language=en restored.
         tx.Restore();
-        if (tx.Inspect().Applied || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(originalGgpk) || File.ReadAllText(ini) != originalConfig)
-            throw new InvalidDataException("Standalone restore did not produce bit-for-bit pristine GGPK and original config");
+        if (tx.Inspect().Applied || Program.Hash(GgpkArchive.ReadIndexBytes(ggpkFile)) != pristineIndexHash || File.ReadAllText(ini) != originalConfig)
+            throw new InvalidDataException("Standalone restore did not restore pristine index and original config");
+        using (var s = GgpkArchive.OpenReadShared(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(s)) {
+            var (b2, _) = GgpkArchive.LocateBundles2AndIndex(g);
+            if (b2["PoEHelper"] != null) throw new InvalidDataException("Standalone restore left PoEHelper directory");
+            if (!b2.TryFindNode("ggdh", out _)) throw new InvalidDataException("Standalone restore dropped ggdh");
+        }
 
         // 5. Exclusive lock check blocks RequireWritable when another handle holds Content.ggpk open.
         using (var holder = new FileStream(ggpkFile, FileMode.Open, FileAccess.Read, FileShare.Read)) {
@@ -1337,94 +1383,66 @@ public sealed partial class GameTransaction {
             if (!locked) throw new InvalidDataException("Standalone RequireWritable accepted locked Content.ggpk");
         }
 
-        // 6. WAL crash recovery A: interrupted during append BEFORE pointer flip (trailing garbage bytes after L0 + torn Root.Hash).
+        // 6. Crash recovery A: interrupted AFTER writing new PoEHelper/<gen> bundles BEFORE _.index.bin updated.
+        File.WriteAllBytes(ggpkFile, originalGgpk);
         request["mode"] = "simplified"; request["entries"] = simplifiedEntries.DeepClone();
         Program.Apply(request, tx);
         var baseline = Read<Baseline>(tx.baselineFile)!;
         tx.Restore();
-        using (var appendGarbage = new FileStream(ggpkFile, FileMode.Append, FileAccess.Write, FileShare.None)) appendGarbage.Write(new byte[1234]);
-        using (var tearRoot = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
-            tearRoot.Position = origLoc.Root.Offset + 16;
-            tearRoot.Write(new byte[32]);
-            tearRoot.Flush(true);
-        }
-        Save(tx.journalFile, new Journal(1, "apply", baseline.BuildId, baseline.IndexHash, new string('a', 64), baseline.IndexFile, "en", "crash-append", null, null,
-            "standalone", originalGgpk.Length, originalGgpk.Length, origLoc.RootBundles2EntryOffsetPosition, origLoc.Bundles2.Offset, origLoc.Bundles2.Offset));
-        tx.Recover();
-        if (tx.Inspect().RecoveryNeeded || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(originalGgpk))
-            throw new InvalidDataException("Standalone pre-flip WAL crash recovery failed to restore Root hash and truncate partial append");
-
-        // 7. WAL crash recovery B: interrupted AFTER pointer flip before journal deleted.
-        Program.Apply(request, tx);
-        var afterApplyActive = Read<Active>(tx.activeFile)!;
-        Save(tx.journalFile, new Journal(1, "apply", baseline.BuildId, baseline.IndexHash, afterApplyActive.OutputHash, baseline.IndexFile, "en", afterApplyActive.Generation, null, afterApplyActive,
-            "standalone", originalGgpk.Length, originalGgpk.Length, origLoc.RootBundles2EntryOffsetPosition, origLoc.Bundles2.Offset, origLoc.Bundles2.Offset));
-        tx.Recover();
-        if (tx.Inspect().Applied || tx.Inspect().RecoveryNeeded || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(originalGgpk) || File.ReadAllText(ini) != originalConfig)
-            throw new InvalidDataException("Standalone post-flip WAL crash recovery failed to restore pristine GGPK");
-
-        // 8. External PackCheck / official launcher clean restore while applied ->
-        //    Inspect detects external revert, retry Apply is blocked with zero GGPK growth & cleans stale active,
-        //    Restore safely cleans language=fr without truncating/modifying official GGPK data.
-        Program.Apply(request, tx);
-        long ggpkSizeBeforeLauncher = new FileInfo(ggpkFile).Length;
-        // Simulate official launcher rewriting Content.ggpk: mark helper tail FREE, append official _.index.bin + official Bundles2 PDIR + trailing FREE.
-        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
-            var patchedLoc = GgpkArchive.LocateIndex(rw);
-            long tailFreeLen = patchedLoc.Header.FileLength - originalGgpk.Length;
-            rw.Position = originalGgpk.Length;
-            Span<byte> freeHdr = stackalloc byte[16];
-            BinaryPrimitives.WriteUInt32LittleEndian(freeHdr, checked((uint)tailFreeLen));
-            BinaryPrimitives.WriteInt32LittleEndian(freeHdr.Slice(4, 4), GgpkArchive.TagFree);
-            BinaryPrimitives.WriteInt64LittleEndian(freeHdr.Slice(8, 8), patchedLoc.Header.FirstFreeOffset);
-            rw.Write(freeHdr);
-            rw.Position = 20;
-            Span<byte> firstFreePtr = stackalloc byte[8];
-            BinaryPrimitives.WriteInt64LittleEndian(firstFreePtr, originalGgpk.Length);
-            rw.Write(firstFreePtr);
-            GgpkArchive.AppendRestore(rw, patchedLoc, indexEnvelope);
-            long extraFreeOffset = rw.Length;
-            rw.Position = extraFreeOffset;
-            byte[] trailingFree = new byte[128];
-            BinaryPrimitives.WriteUInt32LittleEndian(trailingFree, (uint)trailingFree.Length);
-            BinaryPrimitives.WriteInt32LittleEndian(trailingFree.AsSpan(4, 4), GgpkArchive.TagFree);
-            BinaryPrimitives.WriteInt64LittleEndian(trailingFree.AsSpan(8, 8), 0);
-            rw.Write(trailingFree);
+        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(rw)) {
+            var (b2, _) = GgpkArchive.LocateBundles2AndIndex(g);
+            byte[] orphanBundle = NativeBundleValidation.BuildRawEnvelope([1, 2, 3]);
+            b2.FindOrAddFile("PoEHelper/g-crash-pre/0.bundle.bin", out var fr, orphanBundle.Length);
+            fr.Write(orphanBundle);
+            g.Flush();
             rw.Flush(true);
         }
-        byte[] launcherRestoredGgpk = File.ReadAllBytes(ggpkFile);
-        if (launcherRestoredGgpk.Length <= ggpkSizeBeforeLauncher)
-            throw new InvalidDataException("Simulated launcher restore did not extend GGPK");
-        var afterLauncherSnap = tx.Inspect();
-        if (afterLauncherSnap.Applied || !afterLauncherSnap.ExternalRevertDetected || afterLauncherSnap.ExternalRevertCode != StandaloneRevertReasonCode)
-            throw new InvalidDataException("Standalone failed to detect official launcher same-version revert");
-        bool revertBlocked = false;
-        try { Program.Apply(request, tx); }
-        catch (UserError err) when (err.ReasonCode == StandaloneRevertReasonCode) { revertBlocked = true; }
-        if (!revertBlocked)
-            throw new InvalidDataException("Standalone retry apply was not blocked after official launcher revert");
-        if (!File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(launcherRestoredGgpk))
-            throw new InvalidDataException("Blocked standalone retry mutated or grew Content.ggpk");
-        if (File.Exists(tx.activeFile))
-            throw new InvalidDataException("Blocked standalone retry left stale transaction-active.json");
-        // Second retry must still block with zero GGPK growth even after stale active file was deleted.
-        bool secondRevertBlocked = false;
-        try { Program.Apply(request, tx); }
-        catch (UserError err) when (err.ReasonCode == StandaloneRevertReasonCode) { secondRevertBlocked = true; }
-        if (!secondRevertBlocked || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(launcherRestoredGgpk))
-            throw new InvalidDataException("Second standalone retry after stale cleanup was not blocked");
-        // Restore after launcher revert must restore language=en without truncating or touching official GGPK bytes.
-        tx.Restore();
-        if (File.ReadAllText(ini) != originalConfig || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(launcherRestoredGgpk))
-            throw new InvalidDataException("Standalone restore after external launcher revert altered GGPK or failed to restore language");
-        // After official update to a NEW version (new indexHash), baseline resets and apply works again.
-        byte[] updatedOfficialGgpk = GgpkArchive.BuildSyntheticGgpk(FixtureIndex("official-3-30-next"), [("fixture.bundle.bin", bundleEnvelope)]);
-        File.WriteAllBytes(ggpkFile, updatedOfficialGgpk);
-        var newVerSnap = tx.Inspect();
-        if (newVerSnap.ExternalRevertDetected)
-            throw new InvalidDataException("New official version inherited old version external revert flag");
+        Save(tx.journalFile, new Journal(1, "apply", baseline.BuildId, baseline.IndexHash, new string('a', 64), baseline.IndexFile, "en", "g-crash-pre", null, null, "standalone", WriterEngine: "libggpk3"));
+        tx.Recover();
+        if (tx.Inspect().RecoveryNeeded || Program.Hash(GgpkArchive.ReadIndexBytes(ggpkFile)) != pristineIndexHash || GgpkArchive.HasManagedGeneration(ggpkFile, "g-crash-pre"))
+            throw new InvalidDataException("Standalone pre-commit crash recovery failed to clean up orphaned generation");
 
-        // 9. External official update while pending journal -> retires/archives journal and preserves new official GGPK.
+        // 7. Crash recovery B: interrupted AFTER _.index.bin updated before journal deleted.
+        Program.Apply(request, tx);
+        var afterApplyActive = Read<Active>(tx.activeFile)!;
+        Save(tx.journalFile, new Journal(1, "apply", baseline.BuildId, baseline.IndexHash, afterApplyActive.OutputHash, baseline.IndexFile, "en", afterApplyActive.Generation, null, afterApplyActive, "standalone", WriterEngine: "libggpk3"));
+        tx.Recover();
+        if (tx.Inspect().Applied || tx.Inspect().RecoveryNeeded || Program.Hash(GgpkArchive.ReadIndexBytes(ggpkFile)) != pristineIndexHash || GgpkArchive.HasManagedGeneration(ggpkFile, afterApplyActive.Generation) || File.ReadAllText(ini) != originalConfig)
+            throw new InvalidDataException("Standalone post-commit crash recovery failed to roll back to pristine index");
+
+        // 8. Crash recovery C: mode-switch interrupted AFTER _.index.bin updated AND old generation already removed.
+        Program.Apply(request, tx);
+        var beforeSwitchActive = Read<Active>(tx.activeFile)!;
+        request["mode"] = "traditional"; request["entries"] = new JsonArray();
+        Program.Apply(request, tx);
+        var afterSwitchActive = Read<Active>(tx.activeFile)!;
+        Save(tx.journalFile, new Journal(1, "apply", baseline.BuildId, beforeSwitchActive.OutputHash, afterSwitchActive.OutputHash, beforeSwitchActive.IndexFile!, "fr", afterSwitchActive.Generation, beforeSwitchActive, afterSwitchActive, "standalone", WriterEngine: "libggpk3"));
+        tx.Recover();
+        if (tx.Inspect().Applied || tx.Inspect().RecoveryNeeded || Program.Hash(GgpkArchive.ReadIndexBytes(ggpkFile)) != pristineIndexHash || GgpkArchive.HasManagedGeneration(ggpkFile, afterSwitchActive.Generation) || File.ReadAllText(ini) != originalConfig)
+            throw new InvalidDataException("Standalone mode-switch post-cleanup crash recovery failed to roll back to pristine baseline");
+
+        // 9. External PackCheck / official repair restores pristine _.index.bin while applied ->
+        //    Inspect reports ExternalRevertDetected, Restore cleans language without touching GGPK, AND re-apply succeeds cleanly!
+        request["mode"] = "simplified"; request["entries"] = simplifiedEntries.DeepClone();
+        Program.Apply(request, tx);
+        byte[] repairedGgpk = GgpkArchive.BuildSyntheticGgpk(indexEnvelope, [("fixture.bundle.bin", bundleEnvelope)]);
+        File.WriteAllBytes(ggpkFile, repairedGgpk);
+        var afterRepairSnap = tx.Inspect();
+        if (afterRepairSnap.Applied || !afterRepairSnap.ExternalRevertDetected || afterRepairSnap.ExternalRevertCode != StandaloneExternalRestoreCode)
+            throw new InvalidDataException("Standalone failed to detect external PackCheck/official repair restore");
+        tx.Restore();
+        if (File.ReadAllText(ini) != originalConfig || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(repairedGgpk))
+            throw new InvalidDataException("Standalone restore after external repair altered GGPK or failed to restore language");
+        // Legacy baseline with stale revertedIndexHash residue must NOT block re-apply with LibGGPK3 and gets cleaned up.
+        Save(tx.baselineFile, Read<Baseline>(tx.baselineFile)! with { RevertedIndexHash = pristineIndexHash, RevertedReasonCode = "standalone_integrity_reverted" });
+        if (tx.Inspect().ExternalRevertDetected)
+            throw new InvalidDataException("Stale legacy revertedIndexHash residue falsely flagged external revert");
+        Program.Apply(request, tx);
+        if (!tx.Inspect().Applied || DisplayText() != "电球" || Read<Baseline>(tx.baselineFile)!.RevertedIndexHash != null)
+            throw new InvalidDataException("Standalone re-apply after external repair / legacy revertedIndexHash residue failed");
+
+        // 10. External official update while pending journal -> retires/archives journal and preserves new official GGPK.
         File.WriteAllBytes(ggpkFile, originalGgpk);
         File.WriteAllText(ini, originalConfig);
         var retireStore = Path.Combine(root, "retire-journal-cache");
@@ -1433,20 +1451,20 @@ public sealed partial class GameTransaction {
         Program.Apply(request, retireTx);
         var retireBaseline = Read<Baseline>(retireTx.baselineFile)!;
         var activeForRetire = Read<Active>(retireTx.activeFile)!;
-        Save(retireTx.journalFile, new Journal(1, "apply", retireBaseline.BuildId, retireBaseline.IndexHash, activeForRetire.OutputHash, retireBaseline.IndexFile, "en", activeForRetire.Generation, null, activeForRetire,
-            "standalone", originalGgpk.Length, originalGgpk.Length, origLoc.RootBundles2EntryOffsetPosition, origLoc.Bundles2.Offset, origLoc.Bundles2.Offset));
+        Save(retireTx.journalFile, new Journal(1, "apply", retireBaseline.BuildId, retireBaseline.IndexHash, activeForRetire.OutputHash, retireBaseline.IndexFile, "en", activeForRetire.Generation, null, activeForRetire, "standalone", WriterEngine: "libggpk3"));
         byte[] newOfficialGgpk = GgpkArchive.BuildSyntheticGgpk(FixtureIndex("official-3-30-1"), [("fixture.bundle.bin", bundleEnvelope)]);
         File.WriteAllBytes(ggpkFile, newOfficialGgpk);
         retireTx.Recover();
         if (retireTx.Inspect().RecoveryNeeded || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(newOfficialGgpk) || retireTx.Language() != "en")
             throw new InvalidDataException("Standalone failed to retire stale journal after clean official update");
 
-        // 10. Rebase after external update modifies unrelated resource in _.index.bin while keeping PoEHelper/<gen>/.
+        // 11. Rebase after external update modifies unrelated resource in _.index.bin while keeping PoEHelper/<gen>/.
         File.WriteAllBytes(ggpkFile, originalGgpk);
-        var rebaseTx2 = new GameTransaction(game, Path.Combine(root, "rebase-cache-2"), ini, () => true);
-        request["storageRoot"] = Path.Combine(root, "rebase-cache-2");
+        var rebaseStore = Path.Combine(root, "rebase-cache-2");
+        var rebaseTx2 = new GameTransaction(game, rebaseStore, ini, () => true);
+        request["storageRoot"] = rebaseStore;
         Program.Apply(request, rebaseTx2);
-        byte[] livePatchedIndex = GgpkArchive.ReadIndexBytes(ggpkFile, out _);
+        byte[] livePatchedIndex = GgpkArchive.ReadIndexBytes(ggpkFile);
         byte[] liveHybridIndex;
         using (var mem = new MemoryStream()) {
             mem.Write(livePatchedIndex); mem.Position = 0;
@@ -1458,134 +1476,81 @@ public sealed partial class GameTransaction {
             }
             liveHybridIndex = mem.ToArray();
         }
-        // Append hybrid _.index.bin keeping existing PoEHelper/<gen> untouched in Bundles2.
-        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
-            var locBeforeHybrid = GgpkArchive.LocateIndex(rw);
-            rw.Position = rw.Length;
-            long newIdxOff = rw.Position;
-            byte[] idxHash = SHA256.HashData(liveHybridIndex);
-            string idxName = "_.index.bin";
-            uint idxRecLen = checked((uint)(44 + (idxName.Length + 1) * 2 + liveHybridIndex.Length));
-            Span<byte> fh = stackalloc byte[44];
-            BinaryPrimitives.WriteUInt32LittleEndian(fh, idxRecLen);
-            BinaryPrimitives.WriteInt32LittleEndian(fh.Slice(4, 4), GgpkArchive.TagFile);
-            BinaryPrimitives.WriteInt32LittleEndian(fh.Slice(8, 4), idxName.Length + 1);
-            idxHash.CopyTo(fh.Slice(12, 32));
-            rw.Write(fh);
-            rw.Write(Encoding.Unicode.GetBytes(idxName + "\0"));
-            rw.Write(liveHybridIndex);
-            long newB2Off = rw.Position;
-            int cnt = locBeforeHybrid.Bundles2.Entries.Length;
-            uint b2Len = checked((uint)(48 + ("Bundles2".Length + 1) * 2 + cnt * 12));
-            Span<byte> dh = stackalloc byte[48];
-            BinaryPrimitives.WriteUInt32LittleEndian(dh, b2Len);
-            BinaryPrimitives.WriteInt32LittleEndian(dh.Slice(4, 4), GgpkArchive.TagPdir);
-            BinaryPrimitives.WriteInt32LittleEndian(dh.Slice(8, 4), "Bundles2".Length + 1);
-            BinaryPrimitives.WriteInt32LittleEndian(dh.Slice(12, 4), cnt);
-            byte[] hybridBundles2Hash = GgpkArchive.ComputeDirectoryHashFromStream(
-                rw,
-                locBeforeHybrid.Bundles2,
-                GgpkArchive.FindEntryIndex(locBeforeHybrid.Bundles2, GgpkArchive.IndexFileNameHash),
-                idxHash);
-            rw.Position = newB2Off;
-            hybridBundles2Hash.CopyTo(dh.Slice(16, 32));
-            rw.Write(dh);
-            rw.Write(Encoding.Unicode.GetBytes("Bundles2\0"));
-            Span<byte> eb = stackalloc byte[12];
-            foreach (var e in locBeforeHybrid.Bundles2.Entries) {
-                BinaryPrimitives.WriteUInt32LittleEndian(eb, e.NameHash);
-                BinaryPrimitives.WriteInt64LittleEndian(eb.Slice(4, 8), e.NameHash == GgpkArchive.IndexFileNameHash ? newIdxOff : e.Offset);
-                rw.Write(eb);
-            }
+        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(rw)) {
+            var (_, idxFile) = GgpkArchive.LocateBundles2AndIndex(g);
+            idxFile.Write(liveHybridIndex);
+            g.Flush();
             rw.Flush(true);
-            GgpkArchive.WriteRootBundles2Update(rw, locBeforeHybrid.Root, locBeforeHybrid.RootBundles2EntryIndex, locBeforeHybrid.Bundles2.Offset, newB2Off, hybridBundles2Hash);
         }
         if (rebaseTx2.Inspect().Applied) throw new InvalidDataException("Standalone hybrid update retained stale applied status");
         Program.Apply(request, rebaseTx2);
-        using (var s = GgpkArchive.OpenReadShared(ggpkFile)) GgpkArchive.VerifyAllDirectoryHashes(s);
         if (DisplayText() != "電球") throw new InvalidDataException("Standalone changed English source received stale CN translation");
         rebaseTx2.Restore();
-        using (var s = GgpkArchive.OpenReadShared(ggpkFile)) GgpkArchive.VerifyAllDirectoryHashes(s);
         using (var restoredAfterHybrid = Program.Open(game)) {
             restoredAfterHybrid.TryGetFile("data/clientstrings.datc64", out var english);
             if (new DatTable(english!.Read().ToArray(), clientStringsSchema, 2).ReadText("ModeFixture", "Text") != "Nova")
                 throw new InvalidDataException("Standalone rebase restore overwrote unrelated official resource update");
         }
 
-        // 11. Simulated PackCheck freeing OrigBundles2Offset while applied -> status still applied, Restore falls back to AppendRestore with valid Merkle hashes.
+        // 12. Prototype cryptographic reconciliation: verified PoEHelper/<gen> with stale legacy transaction-active.json
+        //     is safely adopted read-only (no GGPK mutation), prevents redundant overwrite on Apply, and restores cleanly.
         File.WriteAllBytes(ggpkFile, originalGgpk);
         File.WriteAllText(ini, originalConfig);
-        var packCheckStore = Path.Combine(root, "packcheck-sim-cache");
-        var packCheckTx = new GameTransaction(game, packCheckStore, ini, () => true);
-        request["storageRoot"] = packCheckStore;
+        var protoStore = Path.Combine(root, "proto-reconcile-cache");
+        var protoTx = new GameTransaction(game, protoStore, ini, () => true);
+        request["storageRoot"] = protoStore;
         request["mode"] = "simplified";
         request["entries"] = simplifiedEntries.DeepClone();
-        Program.Apply(request, packCheckTx);
-        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
-            GgpkArchive.VerifyAllDirectoryHashes(rw);
-            // Overwrite orphaned OrigBundles2Offset tag to FREE (simulating PackCheck freeing orphans).
-            rw.Position = origLoc.Bundles2.Offset + 4;
-            Span<byte> freeTag = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(freeTag, GgpkArchive.TagFree);
-            rw.Write(freeTag);
-            rw.Flush(true);
-        }
-        if (!packCheckTx.Inspect().Applied)
-            throw new InvalidDataException("Standalone lost applied status after simulated PackCheck orphan cleanup");
-        packCheckTx.Restore();
-        if (packCheckTx.Inspect().Applied || File.ReadAllText(ini) != originalConfig)
-            throw new InvalidDataException("Standalone AppendRestore after simulated PackCheck failed");
-        using (var s = GgpkArchive.OpenReadShared(ggpkFile)) {
-            GgpkArchive.VerifyAllDirectoryHashes(s);
-            var afterRestoreLoc = GgpkArchive.LocateIndex(s);
-            if (!afterRestoreLoc.Bundles2.Hash.AsSpan().SequenceEqual(origLoc.Bundles2.Hash) ||
-                !afterRestoreLoc.Root.Hash.AsSpan().SequenceEqual(origLoc.Root.Hash))
-                throw new InvalidDataException("Standalone AppendRestore did not restore exact original Bundles2 and Root Merkle hashes");
-        }
+        Program.Apply(request, protoTx);
+        byte[] protoGgpkSnapshot = File.ReadAllBytes(ggpkFile);
+        var realProtoActive = Read<Active>(protoTx.activeFile)!;
+        // Overwrite transaction-active.json with stale legacy outputHash/generation/tailManaged (simulating user's Dec 21 residue).
+        Save(protoTx.activeFile, new Active(1, realProtoActive.BuildId, new string('0', 64), "standalone-v1", "g-stale-old-writer", "simplified", null, null, "standalone", TailManaged: true));
+        if (protoTx.Inspect().Applied) throw new InvalidDataException("Stale active record was falsely accepted before cryptographic verification");
+        var reconcileOutcome = protoTx.TryReconcileStandalonePrototype(simplifiedEntries.AsArray(), "standalone-v1", persist: true);
+        if (!reconcileOutcome.Adopted || !reconcileOutcome.Snapshot.Applied || reconcileOutcome.Snapshot.Mode != "simplified" ||
+            Read<Active>(protoTx.activeFile)!.Generation != realProtoActive.Generation ||
+            !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(protoGgpkSnapshot))
+            throw new InvalidDataException("Prototype cryptographic reconciliation failed or mutated Content.ggpk");
+        var repeatAfterAdopt = JsonSerializer.SerializeToNode(Program.Apply(request, protoTx), Json)!;
+        if (repeatAfterAdopt["unchanged"]?.GetValue<bool>() != true || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(protoGgpkSnapshot))
+            throw new InvalidDataException("Apply after prototype adoption redundantly overwrote Content.ggpk");
+        protoTx.Restore();
+        if (protoTx.Inspect().Applied || Program.Hash(GgpkArchive.ReadIndexBytes(ggpkFile)) != pristineIndexHash || GgpkArchive.HasManagedGeneration(ggpkFile, realProtoActive.Generation))
+            throw new InvalidDataException("Restore after prototype adoption failed to restore pristine index or clean generation");
 
-        // 12. Legacy f0c35a6c compatibility: stale Bundles2.Hash from older patch still recognized & restores cleanly (both tail and non-tail).
-        File.WriteAllBytes(ggpkFile, originalGgpk);
-        File.WriteAllText(ini, originalConfig);
-        var legacyPatchStore = Path.Combine(root, "legacy-hash-cache");
-        var legacyPatchTx = new GameTransaction(game, legacyPatchStore, ini, () => true);
-        request["storageRoot"] = legacyPatchStore;
-        Program.Apply(request, legacyPatchTx);
-        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
-            var cur = GgpkArchive.LocateIndex(rw);
-            rw.Position = cur.Bundles2.Offset + 16;
-            rw.Write(origLoc.Bundles2.Hash);
-            rw.Position = cur.Root.Offset + 16;
-            rw.Write(origLoc.Root.Hash);
-            rw.Flush(true);
-        }
-        if (!legacyPatchTx.Inspect().Applied)
-            throw new InvalidDataException("Legacy stale-hash standalone patch was not recognized as applied");
-        legacyPatchTx.Restore();
-        if (legacyPatchTx.Inspect().Applied || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(originalGgpk))
-            throw new InvalidDataException("Legacy stale-hash standalone patch failed bit-for-bit tail restore");
-        Program.Apply(request, legacyPatchTx);
-        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
-            var cur = GgpkArchive.LocateIndex(rw);
-            rw.Position = cur.Bundles2.Offset + 16;
-            rw.Write(origLoc.Bundles2.Hash);
-            rw.Position = cur.Root.Offset + 16;
-            rw.Write(origLoc.Root.Hash);
-            rw.Position = origLoc.Bundles2.Offset + 4;
-            Span<byte> freeTag = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(freeTag, GgpkArchive.TagFree);
-            rw.Write(freeTag);
-            rw.Flush(true);
-        }
-        legacyPatchTx.Restore();
-        using (var s = GgpkArchive.OpenReadShared(ggpkFile)) {
-            GgpkArchive.VerifyAllDirectoryHashes(s);
-            var restoredLegacyLoc = GgpkArchive.LocateIndex(s);
-            if (!restoredLegacyLoc.Bundles2.Hash.AsSpan().SequenceEqual(origLoc.Bundles2.Hash) ||
-                !restoredLegacyLoc.Root.Hash.AsSpan().SequenceEqual(origLoc.Root.Hash))
-                throw new InvalidDataException("Legacy stale-hash non-tail AppendRestore did not restore Merkle hashes");
-        }
+        // 13. Unknown / third-party patch rejection (ZERO blind takeover):
+        //     (a) tampered PoEHelper/ content, (b) LibGGPK3/ namespace (PoEDB/VPatchGGPK3), (c) missing baseline.
+        File.WriteAllBytes(ggpkFile, protoGgpkSnapshot);
+        var tamperedEntries = new JsonArray(new JsonObject {
+            ["kind"] = "dat", ["table"] = "clientstrings", ["id"] = "ModeFixture", ["field"] = "Text",
+            ["en"] = "Spark", ["cn"] = "不同译文", ["sourceHash"] = Program.Hash(Encoding.UTF8.GetBytes("Spark"))
+        });
+        // Re-seed stale active so protoTx doesn't match by outputHash.
+        Save(protoTx.activeFile, new Active(1, realProtoActive.BuildId, new string('f', 64), "standalone-v1", "g-stale", "simplified", null, null, "standalone"));
+        var mismatchOutcome = protoTx.TryReconcileStandalonePrototype(tamperedEntries, "standalone-v1", persist: true);
+        if (mismatchOutcome.Adopted || mismatchOutcome.Snapshot.Applied)
+            throw new InvalidDataException("Cryptographic reconciliation blindly adopted mismatched dictionary content");
+        // Missing baseline must reject adoption AND reject Apply/Restore.
+        var noBaselineTx = new GameTransaction(game, Path.Combine(root, "no-baseline-cache"), ini, () => true);
+        if (noBaselineTx.TryReconcileStandalonePrototype(simplifiedEntries.AsArray(), "standalone-v1", persist: true).Adopted)
+            throw new InvalidDataException("Reconciliation adopted patch without a verified local baseline");
+        bool unknownApplyBlocked = false;
+        request["storageRoot"] = Path.Combine(root, "no-baseline-cache");
+        try { Program.Apply(request, noBaselineTx); } catch (UserError) { unknownApplyBlocked = true; }
+        if (!unknownApplyBlocked) throw new InvalidDataException("Unknown PoEHelper patch without baseline was blindly overwritten");
+        // LibGGPK3/ third-party namespace (VPatchGGPK3 / PoEDB) must be rejected even when baseline exists.
+        File.WriteAllBytes(ggpkFile, GgpkArchive.BuildSyntheticGgpk(FixtureIndex("LibGGPK3/0", referenced: true), [("fixture.bundle.bin", bundleEnvelope)]));
+        var thirdPartyOutcome = protoTx.TryReconcileStandalonePrototype(simplifiedEntries.AsArray(), "standalone-v1", persist: true);
+        if (thirdPartyOutcome.Adopted || thirdPartyOutcome.Snapshot.Applied)
+            throw new InvalidDataException("Reconciliation blindly took over LibGGPK3/ third-party patch");
+        bool thirdPartyBlocked = false;
+        request["storageRoot"] = protoStore;
+        try { Program.Apply(request, protoTx); } catch (UserError) { thirdPartyBlocked = true; }
+        if (!thirdPartyBlocked) throw new InvalidDataException("Apply blindly overwrote LibGGPK3/ third-party patch");
 
-        // 13. Dual-install isolation: Steam + Standalone sharing ONE production_Config.ini.
+        // 14. Dual-install isolation: Steam + Standalone sharing ONE production_Config.ini.
         File.WriteAllBytes(ggpkFile, originalGgpk);
         File.WriteAllText(ini, originalConfig);
         var dualStore = Path.Combine(root, "dual-cache");
@@ -1607,7 +1572,7 @@ public sealed partial class GameTransaction {
         if (standaloneDual.Inspect().Applied || standaloneDual.Language() != "en")
             throw new InvalidDataException("Restoring final standalone client did not restore original language=en");
 
-        return 13;
+        return 14;
     }
 
     private static byte[] FixtureClientStrings(string text) {

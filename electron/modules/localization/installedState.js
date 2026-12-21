@@ -87,16 +87,17 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
         if (memo?.signature === signature) return memo.result
         const active = hasActiveFile ? JSON.parse(fs.readFileSync(activeFile, 'utf8')) : null
         const baseline = hasBaselineFile ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null
-        const currentIndexHash = hashGgpkIndex(game.ggpkPath).indexHash
+        const { indexHash: currentIndexHash, location } = hashGgpkIndex(game.ggpkPath)
+        const hasPoeHelperDir = Boolean(location?.hasPoeHelperDir)
         let result
         if (!active) {
-          if (baseline?.version === 1 && typeof baseline.revertedIndexHash === 'string' && baseline.revertedIndexHash === currentIndexHash) {
-            result = unavailable('检测到官网启动器联网校验曾将当前版本的 Content.ggpk 索引还原为官方原版；在不绕过官方校验的前提下，同一版本无法保留 GGPK 汉化，已阻止重复写入。', {
-              installed: false,
+          if (baseline?.version === 1 && typeof baseline.indexHash === 'string' && baseline.indexHash !== currentIndexHash && hasPoeHelperDir) {
+            result = unavailable('检测到官网版受管补丁目录，尚未核实与当前词库的对应关系；中文物品查价暂不可用，等待安全校验或请重新切换游戏语言', {
+              installed: true,
               clientKind: 'standalone',
               hasActiveRecord: false,
-              externalRevertDetected: true,
-              externalRevertCode: baseline.revertedReasonCode || 'standalone_integrity_reverted'
+              currentIndexHash,
+              needsStandaloneReconcile: true
             })
           } else {
             result = unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'standalone' })
@@ -109,15 +110,22 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
             const sameVersionRevert = baseline?.version === 1
               && baseline.indexHash === currentIndexHash
               && (!active.buildId || !baseline.buildId || active.buildId === baseline.buildId)
+            const needsStandaloneReconcile = !sameVersionRevert
+              && Boolean(baseline?.version === 1 && typeof baseline.indexHash === 'string' && baseline.indexHash !== currentIndexHash && hasPoeHelperDir)
             result = sameVersionRevert
-              ? unavailable('检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，汉化未生效且旧中文映射已停用。请勿反复重试切换，可点击「恢复原版」清理残留状态与语言配置。', {
+              ? unavailable('检测到官网版 Content.ggpk 索引已被官方修复或还原为原版，汉化未生效且旧中文映射已停用；可重新切换游戏语言，或点击「恢复原版」清理语言配置。', {
                   installed: true,
                   clientKind: 'standalone',
                   hasActiveRecord: true,
                   externalRevertDetected: true,
-                  externalRevertCode: baseline.revertedReasonCode || 'standalone_integrity_reverted'
+                  externalRevertCode: 'standalone_external_restored'
                 })
-              : unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true, clientKind: 'standalone', hasActiveRecord: true })
+              : unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', {
+                  installed: true,
+                  clientKind: 'standalone',
+                  hasActiveRecord: true,
+                  ...(needsStandaloneReconcile ? { currentIndexHash, needsStandaloneReconcile: true } : {})
+                })
           } else {
             result = { ready: true, installed: true, hasActiveRecord: true, clientKind: 'standalone', buildId: active.buildId || '', indexHash: active.outputHash, resourceVersion: active.releaseId, mode }
           }

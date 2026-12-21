@@ -91,6 +91,7 @@ function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
     case 'helper_spawn_failed': return 'runtime_unavailable'
     case 'reparse_link_unsupported':
     case 'reparse_point_unsupported':
+    case 'standalone_external_restored':
     case 'standalone_integrity_reverted':
     case 'localization_user_error': return 'invalid_configuration'
     case 'resource_unavailable': return 'network_unavailable'
@@ -138,6 +139,8 @@ export class LocalizationService extends EventEmitter {
     this.preferredModes = { standalone: null, steam: null }
     this.scanByDirectory = new Map()
     this.clearedClients = new Set()
+    this.reconcileAttempted = new Set()
+    this.reconcilePending = null
     this.discoveredOnce = false
     this.selectionSeq = 0
     this.state = {
@@ -180,6 +183,13 @@ export class LocalizationService extends EventEmitter {
     }
     if (legacyDir && !savedDirectories) {
       this.gameDirectories[inferredLegacyKind] = legacyDir
+      const legacySibling = normalizeDirectory(settings.legacyGameDirectory)
+      if (legacySibling && directoryCacheKey(legacySibling) !== directoryCacheKey(legacyDir)) {
+        const siblingKind = this.inferClientKind(legacySibling)
+        if (siblingKind && siblingKind !== inferredLegacyKind && !this.gameDirectories[siblingKind]) {
+          this.gameDirectories[siblingKind] = legacySibling
+        }
+      }
     } else if (legacyDir && explicitKind && !this.gameDirectories[explicitKind]) {
       this.gameDirectories[explicitKind] = legacyDir
     }
@@ -285,6 +295,39 @@ export class LocalizationService extends EventEmitter {
       return Boolean(verified?.ready)
     } catch { return false }
   }
+  standaloneVerificationCandidate() {
+    return this.resolveVerificationCandidate()
+      || this.ready
+      || this.downloader?.loadCachedHistory?.()
+      || null
+  }
+  scheduleStandaloneReconcile(verification) {
+    if (this.serverId !== 'international' || this.state.busy || this.state.closing || this.reconcilePending) return
+    if (!verification?.needsStandaloneReconcile) return
+    if (typeof this.helper?.run !== 'function' || !this.helper.available?.()) return
+    const directory = this.state.gameDirectory
+    if (!directory) return
+    const candidate = this.standaloneVerificationCandidate()
+    const attemptKey = `${directoryCacheKey(directory)}|${verification.currentIndexHash || ''}|${candidate?.manifest?.releaseId || ''}`
+    if (this.reconcileAttempted.has(attemptKey)) return
+    this.reconcileAttempted.add(attemptKey)
+    const run = (async () => {
+      try {
+        const result = await this.helper.run('reconcile-standalone', this.helperInput({ gameDirectory: directory }, candidate), () => {})
+        if (this.state.closing || this.state.busy) return
+        if (result?.adopted === true && result?.scan?.applied === true &&
+          directoryCacheKey(this.state.gameDirectory) === directoryCacheKey(directory)) {
+          this.rememberScan(directory, result.scan)
+          this.reconcileApplied(result.scan)
+          this.publish({ scan: result.scan })
+        }
+      } catch { /* 安全校验未通过或辅助进程暂不可用时绝不盲目接管，保持未就绪状态 */ }
+    })()
+    this.reconcilePending = run
+    void run.finally(() => {
+      if (this.reconcilePending === run) this.reconcilePending = null
+    })
+  }
   refreshActiveValidation() {
     if (this.serverId !== 'international') { this.active = null; return }
     const currentKind = normalizeClientKind(this.state.clientKind)
@@ -337,6 +380,9 @@ export class LocalizationService extends EventEmitter {
       mappingState: verification.ready ? (this.active ? 'active' : 'none') : 'unavailable',
       mappingWarning: verification.ready ? '' : verification.reason
     })
+    if (verification.needsStandaloneReconcile) {
+      this.scheduleStandaloneReconcile(verification)
+    }
   }
   getActiveEntries() { this.refreshActiveValidation(); return this.active?.entries || [] }
   getActiveRevision() { this.refreshActiveValidation(); return this.active?.manifest.releaseId || '' }
@@ -433,6 +479,9 @@ export class LocalizationService extends EventEmitter {
     this.state.busy = true
     const pending = Promise.resolve().then(async () => {
       try {
+        if (this.reconcilePending) {
+          await this.reconcilePending.catch(() => { /* 等待只读核验结束再执行写事务 */ })
+        }
         this.publish({ phase, progress: null, error: '' })
         await action()
         this.recordOperationSuccess(this.state.phase || phase)
@@ -447,6 +496,7 @@ export class LocalizationService extends EventEmitter {
   async shutdown() {
     this.publish({ closing: true })
     // Finish native commit and signed-dictionary activation before closing its pipes.
+    await this.reconcilePending?.catch(() => { /* 只读核验收尾 */ })
     await this.pending?.catch(() => { /* 等待前序任务收尾，原异常已由触发方处理 */ })
     await this.helper.waitForIdle?.()
   }
@@ -644,12 +694,8 @@ export class LocalizationService extends EventEmitter {
         this.reconcileApplied(restored)
         this.publish({ scan: restored })
       }
-      if (this.state.scan?.clientKind === 'standalone' && this.state.scan?.externalRevertDetected) {
-        this.publish({ phase: 'apply', progress: null })
-        game = await this.assertWritable(game.gameDirectory)
-        await this.helper.run('apply', { ...this.helperInput(game, null), mode, entries: [] }, this.progress)
-        throw new Error(this.state.scan.externalRevertMessage || '检测到官网启动器联网校验已将当前版本 Content.ggpk 索引还原为官方原版，已阻止重复写入')
-      }
+      // Clear any pre-apply scan notice (such as prior external restore) before checking/applying fresh resources.
+      this.state.resourceWarning = ''
       const gameVersion = this.state.scan?.gameVersion
       let bundle = gameVersion && !['unknown', 'unverified'].includes(gameVersion) ? [this.ready, this.active].find(value => value && value.manifest.gameVersion === gameVersion) || null : null
       if (mode === 'simplified') {
@@ -698,10 +744,6 @@ export class LocalizationService extends EventEmitter {
       if (resolvedKind) this.preferredModes[resolvedKind] = mode
       this.state.preferredMode = mode
       this.saveSettings()
-      if (scan.clientKind === 'standalone') {
-        const standaloneNote = '已写入官网版 Content.ggpk 补丁，但官网启动器（PathOfExile_x64.exe）正常联网启动时会校验并下载还原官方索引，游戏内可能无法保持汉化；如被还原请勿重复切换，可点击「恢复原版」清理残留状态。'
-        this.state.resourceWarning = this.state.resourceWarning ? `${this.state.resourceWarning} ${standaloneNote}` : standaloneNote
-      }
       return this.publish({ scan })
     })
   }
@@ -709,7 +751,8 @@ export class LocalizationService extends EventEmitter {
     return this.perform('restore', async () => {
       const selected = this.selectedGame(input)
       const game = await this.assertWritable(selected.gameDirectory)
-      const scan = await this.helper.run('restore', this.helperInput(game, null), this.progress)
+      const verifyBundle = game.clientKind === 'standalone' ? this.standaloneVerificationCandidate() : null
+      const scan = await this.helper.run('restore', this.helperInput(game, verifyBundle), this.progress)
       if (scan?.restored !== true && scan?.applied !== false) throw new Error('汉化组件未确认原版恢复完成，请重试恢复原版以确认状态')
       this.rememberScan(game.gameDirectory, scan)
       this.clearActive({ keepSharedIfOtherActive: true })

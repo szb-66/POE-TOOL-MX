@@ -1115,10 +1115,32 @@ test('分发校验要求自包含运行时、匹配schema、公钥和实际组�
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const helper = path.join(root, '.runtime', 'localization-helper')
   fs.mkdirSync(helper, { recursive: true })
-  for (const name of ['LocalizationHelper.exe', 'LocalizationHelper.dll', 'oo2core.dll', 'LibBundle3-LICENSE.txt', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll']) fs.writeFileSync(path.join(helper, name), '')
+  for (const name of [
+    'LocalizationHelper.exe',
+    'LocalizationHelper.dll',
+    'LibBundle3.dll',
+    'LibGGPK3.dll',
+    'LibBundledGGPK3.dll',
+    'SystemExtensions.dll',
+    'oo2core.dll',
+    'LibBundle3-LICENSE.txt',
+    'LibGGPK3-LICENSE.txt',
+    'ooz-LICENSE.txt',
+    'coreclr.dll',
+    'hostfxr.dll',
+    'hostpolicy.dll',
+    'System.Private.CoreLib.dll'
+  ]) fs.writeFileSync(path.join(helper, name), '')
   fs.writeFileSync(path.join(helper, 'schema.json'), '{}')
   fs.writeFileSync(path.join(helper, 'source-schema-cn.json'), '{}')
-  const metadata = { protocolVersion: 1, engineVersion: 1, schemaSha256: createHash('sha256').update('{}').digest('hex'), sourceSchemaSha256: createHash('sha256').update('{}').digest('hex') }
+  const metadata = {
+    protocolVersion: 1,
+    engineVersion: 1,
+    libBundleCommit: '50c2d279b3806366f79e831acc1c03bc35bb6442',
+    libGgpkCommit: '50c2d279b3806366f79e831acc1c03bc35bb6442',
+    schemaSha256: createHash('sha256').update('{}').digest('hex'),
+    sourceSchemaSha256: createHash('sha256').update('{}').digest('hex')
+  }
   fs.writeFileSync(path.join(helper, 'dependencies.json'), JSON.stringify(metadata))
   fs.mkdirSync(path.join(root, 'electron', 'assets'), { recursive: true })
   const keys = generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' } })

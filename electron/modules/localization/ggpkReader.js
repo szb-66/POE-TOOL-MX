@@ -36,6 +36,7 @@ export function murmurHash2Utf16Lower(name) {
 
 const BUNDLES2_NAME_HASH = murmurHash2Utf16Lower('Bundles2')
 const INDEX_NAME_HASH = murmurHash2Utf16Lower('_.index.bin')
+const POEHELPER_NAME_HASH = murmurHash2Utf16Lower('PoEHelper')
 
 function readExact(fd, length, position) {
   const buffer = Buffer.allocUnsafe(length)
@@ -136,6 +137,7 @@ export function locateGgpkIndexFromFd(fd) {
   if (!indexEntry) throw new Error('GGPK 缺少 Bundles2/_.index.bin')
   const indexFile = readFileHeader(fd, indexEntry.offset, fileSize)
   if (indexFile.name.toLowerCase() !== '_.index.bin') throw new Error('GGPK _.index.bin 文件名不匹配')
+  const hasPoeHelperDir = Boolean(findEntry(bundles2, POEHELPER_NAME_HASH))
   return {
     fileSize,
     version,
@@ -144,7 +146,8 @@ export function locateGgpkIndexFromFd(fd) {
     indexRecordOffset: indexFile.offset,
     indexDataOffset: indexFile.dataOffset,
     indexDataLength: indexFile.dataLength,
-    indexHeaderHash: indexFile.headerHash
+    indexHeaderHash: indexFile.headerHash,
+    hasPoeHelperDir
   }
 }
 

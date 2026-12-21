@@ -29,6 +29,68 @@ internal static class ManagedPatchIndex {
     internal static bool ReferencesAnyGeneration(string indexPath, IEnumerable<string> generations) =>
         ReferencesAnyGeneration(NativeBundleValidation.ReadIndex(indexPath), generations);
 
+    internal sealed record StandalonePrototypeInspection(
+        bool Eligible,
+        string Reason,
+        string? Generation,
+        HashSet<ulong> ManagedFileHashes);
+
+    private static readonly Regex SafeGenerationRegex = new(@"^[A-Za-z0-9_-]{1,80}$", RegexOptions.CultureInvariant);
+
+    internal static StandalonePrototypeInspection InspectStandalonePrototype(byte[] currentIndexBytes, byte[] baselineIndexBytes) {
+        if (HasManagedReferences(baselineIndexBytes)) {
+            return new(false, "baseline_has_managed", null, []);
+        }
+        var current = ReadBytes(currentIndexBytes);
+        var baseline = ReadBytes(baselineIndexBytes);
+        if (current.FileCount != baseline.FileCount) {
+            return new(false, "file_count_mismatch", null, []);
+        }
+        var baseFiles = new Dictionary<ulong, FileInfo>(baseline.FileCount);
+        foreach (var file in Files(baseline)) {
+            baseFiles.Add(file.Hash, file);
+        }
+        string? generation = null;
+        var managedHashes = new HashSet<ulong>();
+        foreach (var file in Files(current)) {
+            if (!baseFiles.TryGetValue(file.Hash, out var baseFile)) {
+                return new(false, "file_set_mismatch", null, []);
+            }
+            string curBundlePath = current.Bundles[file.Bundle].Path;
+            if (curBundlePath.StartsWith("PoEHelper/", StringComparison.OrdinalIgnoreCase)) {
+                string rest = curBundlePath["PoEHelper/".Length..];
+                int slash = rest.IndexOf('/');
+                if (slash <= 0 || slash == rest.Length - 1) {
+                    return new(false, "invalid_poehelper_path", null, []);
+                }
+                string gen = rest[..slash];
+                if (!SafeGenerationRegex.IsMatch(gen)) {
+                    return new(false, "invalid_generation_name", null, []);
+                }
+                if (generation == null) generation = gen;
+                else if (!string.Equals(generation, gen, StringComparison.OrdinalIgnoreCase)) {
+                    return new(false, "multiple_generations", null, []);
+                }
+                managedHashes.Add(file.Hash);
+            } else if (Managed(curBundlePath)) {
+                return new(false, "unknown_managed_namespace", null, []);
+            } else {
+                var baseBundle = baseline.Bundles[baseFile.Bundle];
+                var curBundle = current.Bundles[file.Bundle];
+                if (!string.Equals(curBundlePath, baseBundle.Path, StringComparison.OrdinalIgnoreCase) ||
+                    curBundle.Size != baseBundle.Size ||
+                    file.Offset != baseFile.Offset ||
+                    file.Size != baseFile.Size) {
+                    return new(false, "official_index_changed", null, []);
+                }
+            }
+        }
+        if (managedHashes.Count == 0 || string.IsNullOrEmpty(generation)) {
+            return new(false, "no_poehelper_references", null, []);
+        }
+        return new(true, "eligible", generation, managedHashes);
+    }
+
     internal static bool ReferencesAnyGeneration(byte[] indexBytes, IEnumerable<string> generations) {
         var data = ReadBytes(indexBytes);
         var prefixes = generations.Select(generation => "PoEHelper/" + generation + "/").ToArray();

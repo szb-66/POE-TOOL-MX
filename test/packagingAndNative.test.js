@@ -161,6 +161,22 @@ test('C#/C++ 原生源码与构建脚本缺陷已修复', () => {
   assert.match(buildHelperPs1, /oozChecksums/)
   assert.match(buildHelperPs1, /3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986/)
   assert.match(buildHelperPs1, /IsNullOrWhiteSpace\(\$visualStudioRaw\)/)
+  assert.match(buildHelperPs1, /50c2d279b3806366f79e831acc1c03bc35bb6442/)
+  assert.match(buildHelperPs1, /LibGGPK3-LICENSE\.txt/)
+  assert.match(buildHelperPs1, /LibGGPK3 LibBundledGGPK3/)
+
+  for (const proj of [
+    'electron/native/localization-helper/LocalizationHelper.csproj',
+    'electron/native/localization-helper/libs/LibBundle3.csproj',
+    'electron/native/localization-helper/libs/LibGGPK3.csproj'
+  ]) {
+    const csproj = readText(proj)
+    assert.match(csproj, /Version="\[1\.8\.0\]"/, `${proj} 应严格锁定 aianlinb.SystemExtensions [1.8.0]`)
+    assert.doesNotMatch(csproj, /Microsoft\.SourceLink\.GitHub/, `${proj} 不得引入未锁定的 SourceLink 依赖`)
+  }
+  const notices = readText('THIRD_PARTY_NOTICES.md')
+  assert.match(notices, /LibGGPK3 \/ LibBundledGGPK3/)
+  assert.match(notices, /LibGGPK3-LICENSE\.txt/)
 
   const buildMarketPs1 = readText('scripts/buildMarketLocalization.ps1')
   assert.match(buildMarketPs1, /IsNullOrWhiteSpace\(\$visualStudioRaw\)/)
