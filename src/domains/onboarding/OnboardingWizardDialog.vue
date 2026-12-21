@@ -101,9 +101,9 @@ const SERVER_OPTIONS = Object.freeze([
   {
     id: 'international',
     title: '国际服',
-    description: 'Steam 国际服客户端',
+    description: 'Steam / 官网国际服独立客户端',
     highlights: [
-      'Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）',
+      '支持 Steam 与官网版一键汉化（市集翻译目前仅支持 Steam 版）',
       '支持国际服仓库资产 poe.ninja 实时估价与跨语言词缀预设'
     ]
   }

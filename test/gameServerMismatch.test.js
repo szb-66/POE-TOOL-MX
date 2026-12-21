@@ -30,6 +30,25 @@ test('根据进程名、窗口标题与安装路径准确识别国服与国际�
     executablePath: 'D:\\Games\\Grinding Gear Games\\Path of Exile\\PathOfExile_x64.exe'
   }), 'international')
 
+  // 官网国际服安装在含中文目录名（如“流放之路国际服”或“POE Guojifu”）下，不应误判为国服
+  assert.equal(inferGameWindowServer({
+    title: 'Path of Exile',
+    processName: 'PathOfExile.exe',
+    executablePath: 'D:\\流放之路国际服\\PathOfExile.exe'
+  }), 'international')
+
+  assert.equal(inferGameWindowServer({
+    title: 'Path of Exile',
+    processName: 'PathOfExile.exe',
+    executablePath: 'E:\\流放之路\\PathOfExile.exe'
+  }), 'international')
+
+  assert.equal(inferGameWindowServer({
+    title: 'Path of Exile',
+    processName: 'PathOfExile.exe',
+    executablePath: 'E:\\POE Guojifu\\PathOfExile.exe'
+  }), 'international')
+
   assert.equal(inferGameWindowServer({
     title: 'Path of Exile',
     processName: 'PathOfExile_x64.exe',

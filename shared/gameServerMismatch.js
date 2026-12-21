@@ -32,18 +32,22 @@ const POE2_PATH_PATTERNS = [
   /(?:^|[\\/])流亡黯道\s*2(?:[\\/]|$)/
 ]
 
-const CN_PATH_PATTERNS = [
+const CN_PLATFORM_PATH_PATTERNS = [
   /(?:^|[\\/])wegame(?:apps)?(?:[\\/]|$)/i,
   /(?:^|[\\/])rail_apps(?:[\\/]|$)/i,
   /(?:^|[\\/])tencent(?:[\\/]|$)/i,
-  /(?:^|[\\/])tgp(?:[\\/]|$)/i,
+  /(?:^|[\\/])tgp(?:[\\/]|$)/i
+]
+
+const CN_FALLBACK_PATH_PATTERNS = [
   /流放之路/
 ]
 
 const INTERNATIONAL_PATH_PATTERNS = [
   /(?:^|[\\/])steamapps(?:[\\/]|$)/i,
   /(?:^|[\\/])epic games(?:[\\/]|$)/i,
-  /(?:^|[\\/])grinding gear games(?:[\\/]|$)/i
+  /(?:^|[\\/])grinding gear games(?:[\\/]|$)/i,
+  /(?:^|[\\/])[^\\/]*(?:国际服|國際服|guojifu)[^\\/]*(?:[\\/]|$)/i
 ]
 
 function normalizeProcessName(value) {
@@ -75,10 +79,11 @@ export function inferGameWindowServer(candidate, {
   if (INTERNATIONAL_ONLY_PROCESSES.has(processName)) return 'international'
   if (title.includes('流放之路')) return 'cn'
   if (executablePath) {
-    if (CN_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return 'cn'
+    if (CN_PLATFORM_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return 'cn'
     if (INTERNATIONAL_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return 'international'
   }
   if (lowerTitle.includes('path of exile') || title.includes('流亡黯道')) return 'international'
+  if (executablePath && CN_FALLBACK_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return 'cn'
   return null
 }
 

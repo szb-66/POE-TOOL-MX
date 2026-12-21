@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { probeGameProcesses } from '../localization/steam.js'
+import { inspectGameClient } from '../localization/clientInstallation.js'
 import { writeJsonAtomicAsync } from '../localization/downloader.js'
 import { validateMarketCatalogSource, validateMarketStructureProfile } from '../../../shared/marketCompatibilityProfile.js'
 
@@ -228,6 +229,11 @@ export class MarketLocalizationService extends EventEmitter {
   managedState() {
     const state = this.localization.getStatus()
     if (state.busy || state.closing) throw unavailable('游戏汉化操作正在进行，请完成后再启用市集翻译')
+    let clientKind = state.clientKind || state.scan?.clientKind || null
+    if (!clientKind && state.gameDirectory && path.isAbsolute(state.gameDirectory)) {
+      try { clientKind = inspectGameClient(state.gameDirectory).clientKind } catch { /* fall through */ }
+    }
+    if (clientKind === 'standalone') throw unavailable('官网独立客户端暂不支持市集翻译，仅支持 Steam 版国际服')
     if (!['simplified', 'traditional'].includes(state.mode) || state.mappingState === 'unavailable'
       || !state.gameDirectory || !path.isAbsolute(state.gameDirectory)) throw unavailable('请先完成简体或繁体游戏汉化，再启用市集翻译')
     return { gameDirectory: state.gameDirectory, mode: state.mode, resourceVersion: state.resourceVersion || '' }

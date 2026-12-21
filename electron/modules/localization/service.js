@@ -3,7 +3,7 @@ import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { LocalizationDownloader, writeJsonAtomic } from './downloader.js'
 import { LocalizationHelperClient } from './helperClient.js'
-import { assertSteamWritable, discoverSteamGames, inspectSteamGame } from './steam.js'
+import { assertGameClientWritable, discoverGameClients, inspectGameClient } from './clientInstallation.js'
 import { createInstalledLocalizationVerifier } from './installedState.js'
 
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
@@ -31,10 +31,12 @@ function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
     case 'unsupported_volume':
     case 'disk_full': return 'directory_unwritable'
     case 'io_error':
+    case 'ggpk_locked':
     case 'file_locked': return 'write_failed'
     case 'dat_probe_mismatch':
     case 'dat_schema_mismatch':
     case 'bundle_format_invalid':
+    case 'ggpk_format_invalid':
     case 'candidate_readback_mismatch':
     case 'data_invalid': return 'data_invalid'
     case 'codec_unavailable':
@@ -65,7 +67,7 @@ function mapLocalizationDiagnosticStage(phase) {
 }
 
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverSteamGames, inspect = inspectSteamGame, assertWritable = assertSteamWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, logger = null, now = () => new Date(), ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, logger = null, now = () => new Date(), ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -84,7 +86,7 @@ export class LocalizationService extends EventEmitter {
     this.active = null
     this.ready = serverId === 'international' ? this.downloader.load('ready.json', startupObjects) : null
     this.pending = null
-    this.state = { supported: serverId === 'international', busy: false, closing: false, phase: '', mode: null, preferredMode: null, targetMode: null, gameDirectory: '', games: [], scan: null, update: null, progress: null, error: '', lastPhase: null, lastErrorCode: null, lastErrorReasonCode: null, lastErrorType: null, lastErrorAt: null, resourceWarning: '', mappingState: 'none', mappingWarning: '' }
+    this.state = { supported: serverId === 'international', busy: false, closing: false, phase: '', mode: null, preferredMode: null, targetMode: null, gameDirectory: '', clientKind: null, games: [], scan: null, update: null, progress: null, error: '', lastPhase: null, lastErrorCode: null, lastErrorReasonCode: null, lastErrorType: null, lastErrorAt: null, resourceWarning: '', mappingState: 'none', mappingWarning: '' }
     let settings = {}
     try { settings = JSON.parse(fs.readFileSync(path.join(storageRoot, 'settings.json'), 'utf8')) } catch { /* 首次使用不扫描、不联网 */ }
     this.state.gameDirectory = String(settings.gameDirectory || '')
@@ -105,6 +107,7 @@ export class LocalizationService extends EventEmitter {
     const verification = this.verifyInstalled({ storageRoot: this.storageRoot, gameDirectory: this.state.gameDirectory, releaseId: candidate?.manifest.releaseId, allowTraditional: true })
     if (!candidate && !this.state.mode && !verification.mode) return
     this.active = verification.ready && candidate && (!verification.resourceVersion || verification.resourceVersion === candidate.manifest.releaseId) ? candidate : null
+    if (verification.clientKind) this.state.clientKind = verification.clientKind
     Object.assign(this.state, { mode: verification.ready ? verification.mode || this.state.mode || (candidate ? 'simplified' : null) : null,
       mappingState: verification.ready ? this.active ? 'active' : 'none' : 'unavailable', mappingWarning: verification.ready ? '' : verification.reason })
   }
@@ -136,7 +139,7 @@ export class LocalizationService extends EventEmitter {
     return structuredClone({ ...this.state, serverId: this.serverId, helperAvailable: this.helper.available(), resourceVersion: this.getActiveRevision(), readyVersion: this.ready?.manifest.releaseId || '', sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '', entryCount: this.active?.entries.length || 0 })
   }
   publish(patch = {}) { Object.assign(this.state, patch); const state = this.getStatus(); this.emit('state', state); return state }
-  requireInternational() { if (this.serverId !== 'international') throw new Error('游戏汉化仅适用于国际服 Steam 客户端') }
+  requireInternational() { if (this.serverId !== 'international') throw new Error('游戏汉化仅适用于国际服客户端') }
   recordOperationSuccess(completedPhase) {
     const safePhase = safeDiagnosticToken(completedPhase)
     this.publish({
@@ -220,6 +223,7 @@ export class LocalizationService extends EventEmitter {
     const directory = String(input?.gameDirectory || this.state.gameDirectory || '')
     const game = this.inspect(directory)
     this.state.gameDirectory = game.gameDirectory
+    this.state.clientKind = game.clientKind || (game.ggpkPath ? 'standalone' : 'steam')
     this.saveSettings()
     return game
   }
@@ -238,6 +242,7 @@ export class LocalizationService extends EventEmitter {
     if (fs.existsSync(file)) fs.unlinkSync(file)
   }
   reconcileApplied(scan) {
+    if (scan?.clientKind) this.state.clientKind = scan.clientKind
     if (scan?.applied === false) {
       this.clearActive()
       Object.assign(this.state, { mappingState: 'none', mappingWarning: '' })
@@ -262,7 +267,7 @@ export class LocalizationService extends EventEmitter {
     this.state.games = await this.discover()
     const directory = typeof input.gameDirectory === 'string' ? input.gameDirectory : this.state.gameDirectory
     if (!directory) {
-      if (this.state.games.length !== 1) throw new Error(this.state.games.length ? '检测到多个 Steam 游戏目录，请先选择要汉化的目录' : '未检测到 Steam 游戏，请先选择游戏安装目录')
+      if (this.state.games.length !== 1) throw new Error(this.state.games.length ? '检测到多个国际服游戏目录，请先选择要汉化的目录' : '未检测到国际服游戏，请先选择游戏安装目录')
       input = { ...input, gameDirectory: this.state.games[0].gameDirectory }
     } else input = { ...input, gameDirectory: directory }
     let game = this.selectedGame(input)

@@ -1,8 +1,8 @@
 <template>
   <section class="game-localization">
     <header class="localization-heading">
-      <strong>Steam 国际服汉化</strong>
-      <span>仅支持 Steam 版国际服，国际服官网独立客户端暂不支持汉化与市集翻译</span>
+      <strong>国际服游戏汉化</strong>
+      <span>支持 Steam 与官网独立客户端本体简繁汉化；市集翻译目前仅支持 Steam 版</span>
     </header>
     <el-alert v-if="!desktop" title="请在流放助手桌面版中使用游戏汉化" type="info" :closable="false" />
     <el-alert v-if="state.error || error" :title="state.error || error" type="error" :closable="false" />
@@ -11,9 +11,9 @@
     <el-alert v-if="desktop && !busy && !state.helperAvailable && !state.error && !error" title="未找到游戏资源读写组件，请重启助手；仍不可用时请重新安装完整桌面版。" type="warning" :closable="false" />
     <el-card shadow="never">
       <el-form label-position="top">
-        <el-form-item label="Steam 游戏安装目录">
-          <div class="directory-row"><el-input v-model="gameDirectory" :disabled="busy" placeholder="留空自动检测，或选择 Steam 库中的 Path of Exile 文件夹" /><el-button :disabled="busy || !desktop" @click="pickDirectory">选择目录</el-button></div>
-          <el-select v-if="state.games?.length > 1" v-model="gameDirectory" :disabled="busy" placeholder="选择已检测到的游戏"><el-option v-for="game in state.games" :key="game.gameDirectory" :label="game.gameDirectory" :value="game.gameDirectory" /></el-select>
+        <el-form-item label="国际服游戏安装目录">
+          <div class="directory-row"><el-input v-model="gameDirectory" :disabled="busy" placeholder="留空自动检测，或选择 Steam / 官网独立客户端的 Path of Exile 文件夹" /><el-button :disabled="busy || !desktop" @click="pickDirectory">选择目录</el-button></div>
+          <el-select v-if="state.games?.length > 1" v-model="gameDirectory" :disabled="busy" placeholder="选择已检测到的国际服客户端"><el-option v-for="game in state.games" :key="game.gameDirectory" :label="formatGameOption(game)" :value="game.gameDirectory" /></el-select>
         </el-form-item>
       </el-form>
       <p class="mode-guide"><strong>切换前请退出游戏。</strong>简体自动检测版本并更新资源，繁体使用游戏自带资源，无需联网。</p>
@@ -24,13 +24,15 @@
       </div>
       <div class="market-translation-row">
         <span>市集翻译</span>
-        <el-switch :model-value="marketState.autoEnabled" :disabled="busy || marketBusy || !desktop || marketState.closing" :loading="marketWaiting" aria-label="市集翻译" @change="value => runMarket(value ? 'enable' : 'disable')" />
+        <el-switch :model-value="marketState.autoEnabled" :disabled="busy || marketBusy || !desktop || marketState.closing || (isStandalone && !marketState.autoEnabled)" :loading="marketWaiting" aria-label="市集翻译" @change="value => runMarket(value ? 'enable' : 'disable')" />
+        <span v-if="isStandalone" class="market-standalone-hint">官网独立客户端暂不支持市集翻译（仅支持 Steam 版）</span>
       </div>
       <p v-if="marketNotice" class="market-notice" role="status" aria-live="polite">{{ marketNotice }}</p>
       <p v-if="busy" role="status" aria-live="polite">{{ phaseLabel }}<span v-if="state.progress?.total">：{{ state.progress.completed }} / {{ state.progress.total }}</span></p>
       <el-alert v-else-if="applied && state.mappingState !== 'unavailable' && !state.error && !error" :title="appliedMode === 'traditional' ? '已切换繁体，可以启动游戏。' : '已切换简体，可以启动游戏。'" type="success" :closable="false" />
       <dl>
         <dt>游戏版本</dt><dd>{{ state.scan?.gameVersion || '点击切换按钮后自动检测' }}</dd>
+        <template v-if="clientKindLabel"><dt>客户端类型</dt><dd>{{ clientKindLabel }}</dd></template>
         <dt>汉化状态</dt><dd>{{ localizationStatus }}</dd>
         <template v-if="state.preferredMode"><dt>语言选择</dt><dd>{{ state.preferredMode === 'traditional' ? '繁体' : '简体' }}（跨版本保留）</dd></template>
         <template v-if="state.sourceGameVersion && (appliedMode === 'simplified' || state.resourceWarning)"><dt>词库来源版本</dt><dd>{{ state.sourceGameVersion }}</dd></template>
@@ -38,7 +40,7 @@
           <dt>简体 / 繁体 / 英文</dt><dd>{{ counts.simplified }} / {{ counts.traditional ?? 0 }} / {{ counts.english ?? 0 }}</dd>
         </template>
       </dl>
-      <p>应用前自动备份并保留语言选择。游戏更新后，重新点击语言按钮即可复用兼容词库。简体未匹配内容保留繁体或英文。</p>
+      <p>应用前自动备份并保留语言选择。游戏更新后，重新点击语言按钮即可复用兼容词库。简体未匹配内容保留繁体或英文。官网版若因异常中断或官方修复需还原，可运行游戏目录内的 PackCheck.exe 并重启一次官网启动器后重试。</p>
     </el-card>
   </section>
 </template>
@@ -59,6 +61,23 @@ const marketWaiting = ref(false)
 const marketError = ref('')
 const marketBusy = computed(() => marketWaiting.value || marketState.value.busy)
 const marketNotice = computed(() => marketError.value || (marketState.value.state === 'error' || (marketState.value.restartRequired && marketState.value.state !== 'active') ? marketState.value.reason || '重启游戏后生效' : ''))
+const selectedClientKind = computed(() => {
+  const current = String(gameDirectory.value || '').trim().toLowerCase()
+  const matched = Array.isArray(state.value.games)
+    ? state.value.games.find(item => String(item?.gameDirectory || '').trim().toLowerCase() === current)
+    : null
+  if (matched?.clientKind) return matched.clientKind
+  if (current && current === String(state.value.gameDirectory || '').trim().toLowerCase()) {
+    return state.value.clientKind || state.value.scan?.clientKind || null
+  }
+  return state.value.clientKind || state.value.scan?.clientKind || null
+})
+const isStandalone = computed(() => selectedClientKind.value === 'standalone')
+const clientKindLabel = computed(() => selectedClientKind.value === 'standalone' ? '官网独立客户端（Content.ggpk）' : selectedClientKind.value === 'steam' ? 'Steam 国际服' : '')
+function formatGameOption(game) {
+  const tag = game?.clientKind === 'standalone' ? '[官网版]' : '[Steam]'
+  return `${tag} ${game?.gameDirectory || ''}`
+}
 const busy = computed(() => waiting.value || state.value.busy || state.value.closing)
 const targetMode = computed(() => state.value.targetMode || pendingMode.value)
 const applied = computed(() => Boolean(state.value.mode || state.value.resourceVersion || state.value.scan?.applied))
@@ -135,7 +154,8 @@ p { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.6; 
 .directory-row { display: flex; width: 100%; gap: 12px; }
 .actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
 .actions .el-button { margin-left: 0; }
-.market-translation-row { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-base); }
+.market-translation-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-base); }
+.market-standalone-hint { color: var(--text-secondary); font-size: 12px; }
 .market-notice { color: var(--el-color-warning-dark-2); margin: 4px 0 0; font-size: 13px; }
 dl { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 8px 16px; margin: 12px 0; padding: 12px; background: var(--el-fill-color-light); border-radius: 8px; font-size: 13px; }
 dt { color: var(--text-secondary); }

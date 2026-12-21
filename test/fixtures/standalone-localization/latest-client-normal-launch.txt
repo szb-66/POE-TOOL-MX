@@ -1,0 +1,18 @@
+2026/12/21 14:47:12 ***** LOG FILE OPENING *****
+2026/12/21 14:47:12 9688328 3b79beb5 [INFO Client 41552] [JOB] Irrecoverable Exception Callback: SET
+2026/12/21 14:47:12 9688328 6504de9e [INFO Client 41552] Hardware SHA-256 enabled
+2026/12/21 14:47:12 9688328 f9543648 [INFO Client 41552] [HTTP2] User agent: PoE release/tags/3.30.0f Windows x64
+2026/12/21 14:47:12 9688328 f954364f [INFO Client 41552] [HTTP2] Using backend: cURL
+2026/12/21 14:47:12 9688437 68387f1e [INFO Client 41552] Started patching (89397776384 free bytes available)
+2026/12/21 14:47:12 9688453 587dd0a3 [INFO Client 41552] Send patching protocol version 7
+2026/12/21 14:47:12 9688984 587dea6e [INFO Client 41552] Web root: https://patch.poecdn.com/3.30.0.9.2/
+2026/12/21 14:47:13 9689640 68385c57 [INFO Client 41552] Finished checking files
+2026/12/21 14:47:13 9690015 64ccb433 [INFO Client 41552] [BUNDLE] Bundle index: Bundles2/_.index.bin
+2026/12/21 14:47:13 9690015 64ccb434 [INFO Client 41552] [BUNDLE] Found 48475 entries (8.5 MB)
+2026/12/21 14:47:13 9690015 64ccb435 [INFO Client 41552] [BUNDLE] Found 3013659 slots (57.5 MB)
+2026/12/21 14:47:13 9690015 64ccb436 [INFO Client 41552] [BUNDLE] Found 88770 directories (1.0 MB)
+2026/12/21 14:47:13 9690015 88fce7cb [INFO Client 41552] [ENGINE] Build Revision: 333994
+2026/12/21 14:47:13 9690015 88fce7ca [INFO Client 41552] [ENGINE] Init
+2026/12/21 14:47:14 9690500 88fcdec5 [INFO Client 41552] [ENGINE] Ready
+2026/12/21 14:47:14 9690500 665e1faf [INFO Client 41552] [STARTUP] Game Start
+2026/12/21 14:47:15 9691218 665e1f88 [INFO Client 41552] [STARTUP] Game in 0.717812 seconds

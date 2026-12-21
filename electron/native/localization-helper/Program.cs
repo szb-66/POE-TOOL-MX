@@ -76,16 +76,19 @@ public static class Program {
         if (error is InvalidDataException) {
             string msg = error.Message ?? "";
             if (msg is "DAT full-string probe mismatch" or "DAT replacement readback mismatch") {
-                return new("LOCALIZATION_FAILED", "游戏英文文本校验未通过（客户端可能已预装第三方汉化或版本异常），请先在 Steam 验证游戏文件完整性还原为纯净 Steam 国际服客户端后重试", "dat_probe_mismatch", safePhase, errorType);
+                return new("LOCALIZATION_FAILED", "游戏英文文本校验未通过（客户端可能已预装第三方汉化或版本异常），请先在 Steam 验证游戏文件完整性，或运行官网版目录内的 PackCheck.exe 修复后重试", "dat_probe_mismatch", safePhase, errorType);
             }
             if (msg.StartsWith("DAT ", StringComparison.Ordinal)) {
-                return new("LOCALIZATION_FAILED", "游戏文本表结构与当前汉化组件版本不匹配（游戏可能未更新或已被第三方修改），请在 Steam 验证游戏文件完整性并更新流放助手后重试", "dat_schema_mismatch", safePhase, errorType);
+                return new("LOCALIZATION_FAILED", "游戏文本表结构与当前汉化组件版本不匹配（游戏可能未更新或已被第三方修改），请在 Steam 验证游戏文件完整性或运行官网版 PackCheck.exe，并更新流放助手后重试", "dat_schema_mismatch", safePhase, errorType);
             }
             if (msg == "Candidate readback mismatch") {
                 return new("LOCALIZATION_FAILED", "汉化补丁生成后回读校验失败，未修改游戏文件；请重试或查看本机诊断", "candidate_readback_mismatch", safePhase, errorType);
             }
+            if (msg.StartsWith("GGPK ", StringComparison.Ordinal)) {
+                return new("LOCALIZATION_FAILED", "官网版 Content.ggpk 资源容器校验失败（文件可能损坏、版本变更或被第三方修改），请先运行游戏目录内的 PackCheck.exe 修复后重试", "ggpk_format_invalid", safePhase, errorType);
+            }
             if (msg.Contains("bundle", StringComparison.OrdinalIgnoreCase) || msg.Contains("index", StringComparison.OrdinalIgnoreCase) || msg.StartsWith("Directory path", StringComparison.Ordinal)) {
-                return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 验证游戏文件完整性后重试", "bundle_format_invalid", safePhase, errorType);
+                return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 验证游戏文件完整性或运行官网版 PackCheck.exe 修复后重试", "bundle_format_invalid", safePhase, errorType);
             }
             return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "data_invalid", safePhase, errorType);
         }
@@ -96,13 +99,43 @@ public static class Program {
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
-    internal static BundleIndex Open(string game, bool paths = true, string? indexPath = null) {
+    internal static string DetectClientKind(string gameDirectory) {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
+        string? parentName = Directory.GetParent(full)?.Name;
+        string? steamapps = Directory.GetParent(full)?.Parent?.FullName;
+        bool isSteamLayout = string.Equals(parentName, "common", StringComparison.OrdinalIgnoreCase)
+            && steamapps != null
+            && string.Equals(Path.GetFileName(steamapps), "steamapps", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(Path.Combine(steamapps, "appmanifest_238960.acf"));
+        if (isSteamLayout || File.Exists(Path.Combine(full, "PathOfExileSteam.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64Steam.exe"))) {
+            return "steam";
+        }
+        if (File.Exists(Path.Combine(full, "Content.ggpk"))
+            && (File.Exists(Path.Combine(full, "PathOfExile.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64.exe")))
+            && !File.Exists(Path.Combine(full, "PathOfExileTencent.exe"))
+            && !File.Exists(Path.Combine(full, "PathOfExile_x64Tencent.exe"))) {
+            return "standalone";
+        }
+        return "steam";
+    }
+    internal static BundleIndex Open(string game, bool paths = true, string? indexPath = null, byte[]? indexBytes = null) {
+        if (DetectClientKind(game) == "standalone") {
+            string ggpkPath = Path.Combine(game, "Content.ggpk");
+            byte[] raw = indexBytes ?? (indexPath != null ? NativeBundleValidation.ReadIndex(indexPath) : GgpkArchive.ReadIndexBytes(ggpkPath, out _));
+            return new BundleIndex(new MemoryStream(raw), false, paths, new GgpkReadOnlyBundleFactory(ggpkPath));
+        }
         string bundles = Path.Combine(game, "Bundles2");
-        return new BundleIndex(new MemoryStream(NativeBundleValidation.ReadIndex(indexPath ?? Path.Combine(bundles, "_.index.bin"))), false, paths, new ReadOnlyFactory(bundles));
+        byte[] steamRaw = indexBytes ?? NativeBundleValidation.ReadIndex(indexPath ?? Path.Combine(bundles, "_.index.bin"));
+        return new BundleIndex(new MemoryStream(steamRaw), false, paths, new ReadOnlyFactory(bundles));
     }
     internal static object Scan(JsonObject request) {
         var game = Path.GetFullPath(request["gameDirectory"]!.GetValue<string>());
-        using var index = Open(game);
+        string clientKind = DetectClientKind(game);
+        byte[] rawIndex = clientKind == "standalone"
+            ? GgpkArchive.ReadIndexBytes(Path.Combine(game, "Content.ggpk"), out _)
+            : NativeBundleValidation.ReadIndex(Path.Combine(game, "Bundles2", "_.index.bin"));
+        string indexHash = Hash(rawIndex);
+        using var index = Open(game, indexBytes: rawIndex);
         var names = index.Files.Values.Where(f => f.Path != null).Select(f => f.Path).ToArray();
         var langs = names.Where(p => p.Contains("languages.dat", StringComparison.OrdinalIgnoreCase)).ToArray();
         var tw = names.Where(p => p.StartsWith("data/traditional chinese/", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -121,7 +154,7 @@ public static class Program {
             if(reread.ReadText("GameName","Text")!="Path of Exile [memory-only check]")throw new InvalidDataException("DAT replacement readback mismatch");
             parsed+=table.RowCount;encodingChecks.Add(new {resource=file.Path,codeUnitSize=unit,stableIdField=table.IdField,originalTitle="Path of Exile",readbackVerified=true});
         }
-        JsonObject result=JsonSerializer.SerializeToNode(new { gameVersion = GameVersion(game), indexHash = HashFile(Path.Combine(game,"Bundles2","_.index.bin")), resourceCount = names.Length, traditionalTables = tw.Length, simplifiedTables = cn, samples, codec = "ooz-0503806-raw-frame", parsedRows=parsed,encodingChecks, counts = new { simplified = 0, traditional = 0, english = 0, skipped = 0 } },Json)!.AsObject();
+        JsonObject result=JsonSerializer.SerializeToNode(new { clientKind, gameVersion = GameVersion(game), indexHash, resourceCount = names.Length, traditionalTables = tw.Length, simplifiedTables = cn, samples, codec = "ooz-0503806-raw-frame", parsedRows=parsed,encodingChecks, counts = new { simplified = 0, traditional = 0, english = 0, skipped = 0 } },Json)!.AsObject();
         if(request["storageRoot"] is JsonValue) {
             var transaction=Transaction(request);
             var snapshot=transaction.Inspect();
@@ -139,7 +172,44 @@ public static class Program {
             int length = Oodle.Compress(data, compressed); var result = new byte[size];
             if (Oodle.Decompress(compressed.AsSpan(0,length), result) != size || !data.AsSpan().SequenceEqual(result)) throw new InvalidDataException("Codec roundtrip failed");
         }
-        return new { passed = true, codecCases = 6, errorCases = ErrorClassificationSelfTest(), dataCases = LocalizationDataSelfTest.Run(), bundleCases=NativeBundleValidation.SelfTest(Path.Combine(Path.GetTempPath(),"poe-localization-selftest")), transaction = GameTransaction.SelfTest(Path.Combine(Path.GetTempPath(),"poe-localization-selftest")) };
+        string tempRoot = Path.Combine(Path.GetTempPath(), "poe-localization-selftest");
+        return new {
+            passed = true,
+            codecCases = 6,
+            errorCases = ErrorClassificationSelfTest(),
+            logVersionCases = LogVersionSelfTest(tempRoot),
+            dataCases = LocalizationDataSelfTest.Run(),
+            bundleCases = NativeBundleValidation.SelfTest(tempRoot),
+            ggpkCases = GgpkArchive.SelfTest(tempRoot),
+            transaction = GameTransaction.SelfTest(tempRoot)
+        };
+    }
+    private static int LogVersionSelfTest(string directory) {
+        var root = Path.Combine(Path.GetFullPath(directory), "log-version-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "logs"));
+        try {
+            string logFile = Path.Combine(root, "logs", "LatestClient.txt");
+            // Simulate standalone 9+ MiB patching log where User agent is at line 4 and tail > 2 MiB has no tag.
+            var builder = new StringBuilder();
+            builder.AppendLine("2026/12/20 15:12:34 ***** LOG FILE OPENING *****");
+            builder.AppendLine("2026/12/20 15:12:34 [INFO Client 1] [HTTP2] User agent: PoE release/tags/3.30.0f Windows x64");
+            builder.AppendLine("2026/12/20 15:12:34 [INFO Client 1] Web root: https://patch.poecdn.com/3.30.0.9.2/");
+            string padding = new string('x', 1024) + "\n";
+            for (int i = 0; i < 2500; i++) builder.Append(padding); // > 2.5 MiB
+            File.WriteAllText(logFile, builder.ToString(), new UTF8Encoding(false));
+            if (GameVersion(root) != "3.30.0f") throw new InvalidDataException("Head-only standalone version tag was lost in large log");
+            // Tail tag overrides older head tag.
+            File.AppendAllText(logFile, "2026/12/21 01:00:00 [INFO Client 2] [HTTP2] User agent: PoE release/tags/3.30.0g Windows x64\n", new UTF8Encoding(false));
+            if (GameVersion(root) != "3.30.0g") throw new InvalidDataException("Tail version tag did not override older head tag");
+            // Web root fallback when User agent line is absent.
+            File.WriteAllText(logFile, "2026/12/20 15:12:34 [INFO Client 1] Web root: https://patch.poecdn.com/3.30.0.9.2/\n", new UTF8Encoding(false));
+            if (GameVersion(root) != "3.30.0.9.2") throw new InvalidDataException("Web root version fallback failed");
+            return 3;
+        } finally {
+            if (Directory.Exists(root)) {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
     }
     private static int ErrorClassificationSelfTest() {
         var cases = new (Exception Error, string Phase, string ExpectedCode, string ExpectedReason)[] {
@@ -154,6 +224,7 @@ public static class Program {
             (new InvalidDataException("DAT full-string probe mismatch"), "scan", "LOCALIZATION_FAILED", "dat_probe_mismatch"),
             (new InvalidDataException("DAT schema row size does not match file"), "scan", "LOCALIZATION_FAILED", "dat_schema_mismatch"),
             (new InvalidDataException("Truncated bundle header"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
+            (new InvalidDataException("GGPK version 4 is not supported"), "scan", "LOCALIZATION_FAILED", "ggpk_format_invalid"),
             (new InvalidDataException("Candidate readback mismatch"), "apply", "LOCALIZATION_FAILED", "candidate_readback_mismatch"),
             (new InvalidOperationException(@"C:\Users\Sensitive\path"), "restore", "LOCALIZATION_FAILED", "unexpected_error")
         };
@@ -171,35 +242,48 @@ public static class Program {
         foreach (string name in new[] { "LatestClient.txt", "Client.txt" }) {
             string file = Path.Combine(game, "logs", name);
             if (!File.Exists(file)) continue;
-            string? tail = ReadLogTail(file);
-            if (tail == null) continue;
-            string version = VersionFromLog(tail);
+            string? sample = ReadLogTail(file);
+            if (sample == null) continue;
+            string version = VersionFromLog(sample);
             if (version != "unverified") return version;
         }
         return "unverified";
     }
-    internal static string? ReadLogTail(string file, int maxBytes = 2 * 1024 * 1024) {
+    internal static string? ReadLogTail(string file, int maxBytes = 2 * 1024 * 1024, int headBytes = 64 * 1024) {
         try {
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             long length = stream.Length;
-            int toRead = (int)Math.Min(length, maxBytes);
-            if (toRead <= 0) return "";
-            if (length > toRead) stream.Seek(-toRead, SeekOrigin.End);
-            byte[] buffer = new byte[toRead];
-            int totalRead = 0;
-            while (totalRead < toRead) {
-                int read = stream.Read(buffer, totalRead, toRead - totalRead);
-                if (read <= 0) break;
-                totalRead += read;
+            if (length <= 0) return "";
+            var encoding = new UTF8Encoding(false, false);
+            if (length <= (long)headBytes + maxBytes) {
+                byte[] all = new byte[checked((int)length)];
+                int total = ReadFull(stream, all);
+                return encoding.GetString(all, 0, total);
             }
-            return new UTF8Encoding(false, false).GetString(buffer, 0, totalRead);
+            byte[] head = new byte[headBytes];
+            int headRead = ReadFull(stream, head);
+            stream.Seek(-maxBytes, SeekOrigin.End);
+            byte[] tail = new byte[maxBytes];
+            int tailRead = ReadFull(stream, tail);
+            return encoding.GetString(head, 0, headRead) + "\n" + encoding.GetString(tail, 0, tailRead);
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
             return null;
         }
     }
+    private static int ReadFull(Stream stream, byte[] buffer) {
+        int totalRead = 0;
+        while (totalRead < buffer.Length) {
+            int read = stream.Read(buffer, totalRead, buffer.Length - totalRead);
+            if (read <= 0) break;
+            totalRead += read;
+        }
+        return totalRead;
+    }
     internal static string VersionFromLog(string log) {
         var matches = Regex.Matches(log, @"(?:release|poe1_production2_tc)/tags/([a-zA-Z0-9._-]+)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
-        return matches.Count > 0 ? matches[^1].Groups[1].Value : "unverified";
+        if (matches.Count > 0) return matches[^1].Groups[1].Value;
+        var webRootMatches = Regex.Matches(log, @"Web root:\s*https?://patch\.poecdn\.com/([0-9][a-zA-Z0-9._-]+)/", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+        return webRootMatches.Count > 0 ? webRootMatches[^1].Groups[1].Value : "unverified";
     }
     private static GameTransaction Transaction(JsonObject request) => new(request["gameDirectory"]!.GetValue<string>(),request["storageRoot"]!.GetValue<string>(),request["configPath"]?.GetValue<string>(),request["legacyGameDirectory"]?.GetValue<string>());
     private static object Export(JsonObject request) {
@@ -224,7 +308,9 @@ public static class Program {
         // Always rebuild from the same-version pre-apply backup, never stack patches.
         var prefix=typeof(BundleIndex).GetField("CUSTOM_BUNDLE_BASE_PATH",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Public) ?? throw new UserError("原生组件未包含受管bundle路径支持");
         prefix.SetValue(null,"PoEHelper/"+generation+"/");
-        var factory=new StageFactory(Path.Combine(game,"Bundles2"),stage,"PoEHelper/"+generation+"/");
+        IBundleFactory factory = transaction.ClientKind == "standalone"
+            ? new GgpkStageBundleFactory(Path.Combine(game, "Content.ggpk"), stage, "PoEHelper/" + generation + "/")
+            : new StageFactory(Path.Combine(game, "Bundles2"), stage, "PoEHelper/" + generation + "/");
         string candidate=Path.Combine(stage,"_.index.bin");
         var candidateMemory=new MemoryStream();candidateMemory.Write(NativeBundleValidation.ReadIndex(baseline));candidateMemory.Position=0;
         using(var index=new BundleIndex(candidateMemory,false,false,factory)) {
