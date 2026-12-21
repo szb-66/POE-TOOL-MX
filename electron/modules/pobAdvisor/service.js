@@ -5,7 +5,6 @@ import path from 'node:path'
 import {
   ADVISOR_ERROR_CODES,
   ADVISOR_SCENARIOS,
-  ONLINE_CONSENT_VERSION,
   compareCardsBySortMode,
   createDefaultAdvisorPreferences,
   createEmptyMercenaryConfig,
@@ -138,12 +137,10 @@ export class PobAdvisorService extends EventEmitter {
     this.characterProfiles = {}
     this.profilesLoaded = false
     this.settings = {
-      computeMode: null,
-      onlineConsentAccepted: false,
-      onlineConsentAcceptedAt: '',
-      onlineConsentVersion: 0
+      computeMode: null
     }
     this.settingsLoaded = false
+    this.operationEpoch = 0
     this.activeTask = null
     this.recoveryPromise = null
     this.tradeController = null
@@ -250,7 +247,9 @@ export class PobAdvisorService extends EventEmitter {
 
   emitProgress(payload) {
     const taskId = payload?.taskId || this.activeTask?.id || ''
-    const event = { timestamp: Date.now(), ...(taskId ? { taskId } : {}), ...payload }
+    if (taskId && this.activeTask && this.activeTask.id !== taskId) return
+    const mode = payload?.mode || this.activeTask?.mode || ''
+    const event = { timestamp: Date.now(), ...(taskId ? { taskId } : {}), ...(mode ? { mode } : {}), ...payload }
     if (this.activeTask && (!taskId || this.activeTask.id === taskId)) {
       this.activeTask.lastProgress = event
     }
@@ -259,7 +258,9 @@ export class PobAdvisorService extends EventEmitter {
 
   emitStageResult(payload) {
     const taskId = payload?.taskId || this.activeTask?.id || ''
-    this.emit('stage-result', { timestamp: Date.now(), ...(taskId ? { taskId } : {}), ...payload })
+    if (taskId && this.activeTask && this.activeTask.id !== taskId) return
+    const mode = payload?.mode || this.activeTask?.mode || ''
+    this.emit('stage-result', { timestamp: Date.now(), ...(taskId ? { taskId } : {}), ...(mode ? { mode } : {}), ...payload })
   }
 
   emitTaskFinished(payload) {
@@ -281,10 +282,7 @@ export class PobAdvisorService extends EventEmitter {
     try {
       const raw = JSON.parse(await fs.readFile(file, 'utf8'))
       this.settings = {
-        computeMode: normalizeComputeMode(raw?.computeMode),
-        onlineConsentAccepted: Boolean(raw?.onlineConsentAccepted),
-        onlineConsentAcceptedAt: String(raw?.onlineConsentAcceptedAt || ''),
-        onlineConsentVersion: Number(raw?.onlineConsentVersion) || 0
+        computeMode: normalizeComputeMode(raw?.computeMode)
       }
     } catch {
       /* settings file not yet created */
@@ -300,7 +298,7 @@ export class PobAdvisorService extends EventEmitter {
       const temp = `${file}.${randomUUID()}.tmp`
       await fs.writeFile(temp, JSON.stringify({
         schemaVersion: 1,
-        ...this.settings,
+        computeMode: this.settings.computeMode,
         updatedAt: new Date().toISOString()
       }), 'utf8')
       await fs.rename(temp, file)
@@ -321,10 +319,8 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  resolveEffectiveComputeMode(localEnv = null) {
-    const saved = normalizeComputeMode(this.settings?.computeMode)
-    if (saved) return saved
-    return localEnv?.pobInstalled ? 'local' : 'online'
+  resolveEffectiveComputeMode() {
+    return normalizeComputeMode(this.settings?.computeMode) || 'local'
   }
 
   assertModeReadyForCompute(mode, localEnv) {
@@ -332,19 +328,13 @@ export class PobAdvisorService extends EventEmitter {
       if (!localEnv?.pobInstalled) {
         throw new PobAdvisorError(
           ADVISOR_ERROR_CODES.POB_NOT_INSTALLED,
-          '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录，或手动切换至在线计算模式'
+          '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录，或手动切换至在线 PoB 模式'
         )
       }
       if (localEnv.pobDir) {
         pobLocalizer.attachPoeCharmDir(localEnv.pobDir)
       }
       return
-    }
-    if (!this.settings?.onlineConsentAccepted) {
-      throw new PobAdvisorError(
-        ADVISOR_ERROR_CODES.ONLINE_CONSENT_REQUIRED,
-        '首次使用在线计算前，请先阅读并确认上传数据范围说明'
-      )
     }
     if (!this.onlineProvider) {
       throw new PobAdvisorError(
@@ -420,7 +410,7 @@ export class PobAdvisorService extends EventEmitter {
     })
   }
 
-  async setComputeMode({ mode, acceptConsent = false, cancelActive = false } = {}) {
+  async setComputeMode({ mode, cancelActive = false } = {}) {
     await this.loadSettingsIfNeeded()
     const normalized = normalizeComputeMode(mode)
     if (!normalized) {
@@ -433,28 +423,34 @@ export class PobAdvisorService extends EventEmitter {
           '当前有正在排队或运行中的计算任务，切换模式需先取消当前任务'
         )
       }
+      this.operationEpoch += 1
       await this.cancelActiveTask()
-    }
-    if (normalized === 'online' && acceptConsent) {
-      this.settings.onlineConsentAccepted = true
-      this.settings.onlineConsentAcceptedAt = new Date().toISOString()
-      this.settings.onlineConsentVersion = ONLINE_CONSENT_VERSION
     }
     this.settings.computeMode = normalized
     await this.saveSettings()
     return await this.getStatus({ checkOnline: normalized === 'online' })
   }
 
-  async acceptOnlineConsent({ switchToOnline = true } = {}) {
+  async clearCurrentSession() {
     await this.loadSettingsIfNeeded()
-    this.settings.onlineConsentAccepted = true
-    this.settings.onlineConsentAcceptedAt = new Date().toISOString()
-    this.settings.onlineConsentVersion = ONLINE_CONSENT_VERSION
-    if (switchToOnline) {
-      this.settings.computeMode = 'online'
+    this.operationEpoch += 1
+    if (this.activeTask) {
+      await this.cancelActiveTask()
+    } else if (this.onlineProvider) {
+      try {
+        await this.onlineProvider.clearPersistedActiveJob?.()
+      } catch { /* ignore */ }
     }
-    await this.saveSettings()
-    return await this.getStatus({ checkOnline: true })
+    if (!this.profilesLoaded) {
+      await this.restorePersistedSessionIfNeeded()
+    }
+    this.session = null
+    await this.persistSession({ forceWriteNullSession: true })
+    return {
+      cleared: true,
+      hasActiveSession: false,
+      computeMode: this.resolveEffectiveComputeMode()
+    }
   }
 
   async refreshOnlineStatus() {
@@ -484,6 +480,7 @@ export class PobAdvisorService extends EventEmitter {
     if (!this.onlineProvider || this.activeTask || this.recoveryPromise) return
     const saved = await this.onlineProvider.readPersistedActiveJob()
     if (!saved?.jobId || !saved?.jobToken) return
+    const recoveryEpoch = this.operationEpoch
     this.recoveryPromise = (async () => {
       try {
         let probe
@@ -496,6 +493,7 @@ export class PobAdvisorService extends EventEmitter {
           }
           return
         }
+        if (recoveryEpoch !== this.operationEpoch) return
         if (!probe || ['cancelled', 'expired', 'failed'].includes(probe.status)) {
           await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
           return
@@ -514,6 +512,7 @@ export class PobAdvisorService extends EventEmitter {
             } catch { /* best-effort release */ }
           }
           await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
+          if (recoveryEpoch !== this.operationEpoch) return
           this.emitTaskFinished({
             taskId: `recovered_${saved.jobId}`,
             kind: taskKind,
@@ -551,13 +550,19 @@ export class PobAdvisorService extends EventEmitter {
                 onProgress: info => this.emitProgress({ ...info, taskId: task.id }),
                 onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx, null, {
                   taskId: task.id,
+                  taskEpoch: recoveryEpoch,
                   signal: task.controller.signal
                 }),
                 signal: task.controller.signal
               }),
               ctx,
+              taskEpoch: recoveryEpoch,
+              taskId: task.id,
               signal: task.controller.signal
             })
+            if (recoveryEpoch !== this.operationEpoch || task.controller.signal.aborted) {
+              throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '任务已取消')
+            }
             this.finishActiveTask(task, {
               success: true,
               resultSummary: ctx.sourceLabel || '在线构筑分析已完成',
@@ -576,6 +581,9 @@ export class PobAdvisorService extends EventEmitter {
               onProgress: info => this.emitProgress({ ...info, taskId: task.id }),
               signal: task.controller.signal
             })
+            if (recoveryEpoch !== this.operationEpoch || task.controller.signal.aborted) {
+              throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '任务已取消')
+            }
             const ev = finalPayload?.result || {}
             const constraints = evaluateConstraints({
               before: ev.before,
@@ -602,7 +610,7 @@ export class PobAdvisorService extends EventEmitter {
             })
           }
         } catch (err) {
-          const cancelled = err?.code === ADVISOR_ERROR_CODES.CANCELLED
+          const cancelled = err?.code === ADVISOR_ERROR_CODES.CANCELLED || task.controller.signal.aborted || recoveryEpoch !== this.operationEpoch
           this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : err })
         }
       } finally {
@@ -933,9 +941,9 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async persistSession() {
+  async persistSession({ forceWriteNullSession = false } = {}) {
     const file = this.sessionFilePath()
-    if (!file || (!this.session && !Object.keys(this.characterProfiles).length)) return
+    if (!file || (!forceWriteNullSession && !this.session && !Object.keys(this.characterProfiles).length)) return
     try {
       await fs.mkdir(path.dirname(file), { recursive: true })
       const temp = `${file}.${randomUUID()}.tmp`
@@ -1119,7 +1127,7 @@ export class PobAdvisorService extends EventEmitter {
     await this.restorePersistedSessionIfNeeded()
     const localBuilds = env.pobInstalled ? await listLocalBuilds(env.pobDir) : []
     const aiConfig = await this.aiExplainer.getPublicConfig()
-    const effectiveMode = this.resolveEffectiveComputeMode(env)
+    const effectiveMode = this.resolveEffectiveComputeMode()
     const online = checkOnline && this.onlineProvider
       ? await this.onlineProvider.inspectStatus()
       : (this.onlineProvider?.lastServiceStatus || null)
@@ -1135,8 +1143,6 @@ export class PobAdvisorService extends EventEmitter {
       computeMode: effectiveMode,
       savedComputeMode: this.settings.computeMode,
       recommendedComputeMode: env.pobInstalled ? 'local' : 'online',
-      onlineConsentAccepted: Boolean(this.settings.onlineConsentAccepted),
-      onlineConsentVersion: this.settings.onlineConsentVersion || 0,
       online,
       activeTask: this.getPublicActiveTask(),
       hasActiveSession: Boolean(this.session),
@@ -1352,6 +1358,14 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
+  isTaskStale(taskEpoch, signal = null, taskId = '') {
+    return Boolean(
+      signal?.aborted ||
+      (taskEpoch != null && taskEpoch !== this.operationEpoch) ||
+      (taskId && this.activeTask?.id !== taskId)
+    )
+  }
+
   async runAnalysisPipeline({
     effectiveXml,
     sourceLabel,
@@ -1375,6 +1389,8 @@ export class PobAdvisorService extends EventEmitter {
     hasCustomMercenaryConfig = false,
     detectedMercenarySource = null,
     preservedUserConfig = false,
+    taskEpoch = this.operationEpoch,
+    taskId = '',
     signal
   }) {
     this.emitProgress({ phase: 'loading', percent: 12, message: '正在启动本地 Headless PoB 并加载角色数据…' })
@@ -1540,6 +1556,10 @@ export class PobAdvisorService extends EventEmitter {
           onProgress: info => this.emitProgress(info)
         })
       : null
+
+    if (this.isTaskStale(taskEpoch, signal, taskId)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
+    }
 
     this.session = {
       id: `session_${Date.now()}`,
@@ -1778,12 +1798,12 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async handleOnlinePartialStage(stageEvent, ctx, acc = null, { taskId = '', signal = null } = {}) {
-    if (signal?.aborted || (taskId && this.activeTask?.id !== taskId)) return
+  async handleOnlinePartialStage(stageEvent, ctx, acc = null, { taskId = '', taskEpoch = null, signal = null } = {}) {
+    if (this.isTaskStale(taskEpoch, signal, taskId)) return
     const targetAcc = acc || (ctx._stageAcc || (ctx._stageAcc = this.createOnlineStageAccumulator(ctx)))
     const changed = await this.ingestOnlineStages(targetAcc, stageEvent?.stages, ctx)
     if (!changed) return
-    if (signal?.aborted || (taskId && this.activeTask?.id !== taskId)) return
+    if (this.isTaskStale(taskEpoch, signal, taskId)) return
     const lockedPobVersion = stageEvent?.version?.pobVersion || ''
     const partialReport = this.buildPartialSessionPreview(targetAcc, ctx, { lockedPobVersion })
     if (partialReport) {
@@ -1797,11 +1817,17 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async finishOnlineFullAnalysisFromAttach({ attachPromise, ctx, acc = null, signal }) {
+  async finishOnlineFullAnalysisFromAttach({ attachPromise, ctx, acc = null, taskEpoch = null, taskId = '', signal }) {
     const targetAcc = acc || (ctx._stageAcc || (ctx._stageAcc = this.createOnlineStageAccumulator(ctx)))
     const finalPayload = await attachPromise
+    if (this.isTaskStale(taskEpoch, signal, taskId)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
+    }
     const stagesObj = finalPayload?.result?.stages || finalPayload?.stages || {}
     await this.ingestOnlineStages(targetAcc, stagesObj, ctx)
+    if (this.isTaskStale(taskEpoch, signal, taskId)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
+    }
 
     if (!targetAcc.snapshot || !targetAcc.diagnostics) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '在线 PoB 未返回有效的构筑解析结果')
@@ -1878,6 +1904,10 @@ export class PobAdvisorService extends EventEmitter {
       })
     }
 
+    if (this.isTaskStale(taskEpoch, signal, taskId)) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
+    }
+
     this.session = {
       id: `session_${Date.now()}`,
       analyzedAt: new Date().toISOString(),
@@ -1943,6 +1973,8 @@ export class PobAdvisorService extends EventEmitter {
     detectedMercenarySource = null,
     preservedUserConfig = false,
     taskKind = 'analyze',
+    taskEpoch = this.operationEpoch,
+    taskId = '',
     signal
   }) {
     this.emitProgress({ mode: 'online', phase: 'queued', percent: 6, message: '正在对构筑执行去标识处理并提交在线 PoB 队列…' })
@@ -2038,7 +2070,7 @@ export class PobAdvisorService extends EventEmitter {
       preservedUserConfig: Boolean(preservedUserConfig)
     }
 
-    const activeTaskId = this.activeTask?.id || ''
+    const activeTaskId = taskId || this.activeTask?.id || ''
     const sanitizedUserOverrides = sanitizeConfigOverrides(configOverrides || {})
     const runPromise = this.onlineProvider.runFullAnalysis({
       xml: effectiveXml,
@@ -2066,6 +2098,7 @@ export class PobAdvisorService extends EventEmitter {
       onProgress: info => this.emitProgress({ ...info, taskId: activeTaskId }),
       onStageResult: stageEvent => this.handleOnlinePartialStage(stageEvent, ctx, acc, {
         taskId: activeTaskId,
+        taskEpoch,
         signal
       }),
       signal
@@ -2075,6 +2108,8 @@ export class PobAdvisorService extends EventEmitter {
       attachPromise: runPromise,
       ctx,
       acc,
+      taskEpoch,
+      taskId: activeTaskId,
       signal
     })
   }
@@ -2165,6 +2200,7 @@ export class PobAdvisorService extends EventEmitter {
       mode,
       label: input?.character || input?.localBuildPath || '构筑分析'
     })
+    const taskEpoch = this.operationEpoch
     const signal = task.controller.signal
 
     try {
@@ -2318,12 +2354,18 @@ export class PobAdvisorService extends EventEmitter {
         detectedMercenarySource,
         preservedUserConfig,
         taskKind: 'analyze',
+        taskEpoch,
+        taskId: task.id,
         signal
       }
 
       const report = mode === 'online'
         ? await this.runOnlineAnalysisPipeline(pipelineArgs)
         : await this.runAnalysisPipeline(pipelineArgs)
+
+      if (this.isTaskStale(taskEpoch, signal, task.id)) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
+      }
 
       this.finishActiveTask(task, {
         success: true,
@@ -2332,7 +2374,7 @@ export class PobAdvisorService extends EventEmitter {
       })
       return report
     } catch (error) {
-      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || this.isTaskStale(taskEpoch, signal)
       this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
       throw error
     }
@@ -2352,6 +2394,7 @@ export class PobAdvisorService extends EventEmitter {
       mode,
       label: this.session.sourceLabel || '配置重算'
     })
+    const taskEpoch = this.operationEpoch
     const signal = task.controller.signal
     const profileKey = this.resolveProfileKey(this.session)
 
@@ -2400,11 +2443,16 @@ export class PobAdvisorService extends EventEmitter {
           detectedMercenarySource: this.session.detectedMercenarySource || null,
           preservedUserConfig: false,
           taskKind: 'recalculate',
+          taskEpoch,
+          taskId: task.id,
           signal
         }
         const report = mode === 'online'
           ? await this.runOnlineAnalysisPipeline(resetArgs)
           : await this.runAnalysisPipeline(resetArgs)
+        if (this.isTaskStale(taskEpoch, signal, task.id)) {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '重算已取消')
+        }
         this.finishActiveTask(task, { success: true, resultSummary: '已重置并重算完成', report })
         return report
       }
@@ -2490,16 +2538,22 @@ export class PobAdvisorService extends EventEmitter {
         detectedMercenarySource: this.session.detectedMercenarySource || null,
         preservedUserConfig: false,
         taskKind: 'recalculate',
+        taskEpoch,
+        taskId: task.id,
         signal
       }
       const report = mode === 'online'
         ? await this.runOnlineAnalysisPipeline(recalcArgs)
         : await this.runAnalysisPipeline(recalcArgs)
 
+      if (this.isTaskStale(taskEpoch, signal, task.id)) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '重算已取消')
+      }
+
       this.finishActiveTask(task, { success: true, resultSummary: '构筑配置重算完成', report })
       return report
     } catch (error) {
-      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || this.isTaskStale(taskEpoch, signal)
       this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
       throw error
     }
@@ -2551,6 +2605,7 @@ export class PobAdvisorService extends EventEmitter {
       mode,
       label: `市集寻装（${slotName || ''}）`
     })
+    const taskEpoch = this.operationEpoch
     const signal = task.controller.signal
     try {
       let runtimeOrProvider = this.runtime
@@ -2571,6 +2626,9 @@ export class PobAdvisorService extends EventEmitter {
         signal,
         onProgress: info => this.emitProgress({ mode, ...info })
       })
+      if (this.isTaskStale(taskEpoch, signal, task.id) || !this.session) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '市集试算已取消')
+      }
       this.session.tradeResultsBySlot[slotName] = result
       await this.persistSession()
       this.finishActiveTask(task, {
@@ -2579,7 +2637,7 @@ export class PobAdvisorService extends EventEmitter {
       })
       return result
     } catch (error) {
-      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || this.isTaskStale(taskEpoch, signal)
       this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
       throw error
     }
@@ -2614,6 +2672,7 @@ export class PobAdvisorService extends EventEmitter {
       mode,
       label: `批量市集扫描（Top ${count}）`
     })
+    const taskEpoch = this.operationEpoch
     const signal = task.controller.signal
     try {
       let runtimeOrProvider = this.runtime
@@ -2633,6 +2692,9 @@ export class PobAdvisorService extends EventEmitter {
         signal,
         onProgress: info => this.emitProgress({ mode, ...info })
       })
+      if (this.isTaskStale(taskEpoch, signal, task.id) || !this.session) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '批量市集试算已取消')
+      }
       Object.assign(this.session.tradeResultsBySlot, results)
       await this.persistSession()
       this.finishActiveTask(task, {
@@ -2641,7 +2703,7 @@ export class PobAdvisorService extends EventEmitter {
       })
       return results
     } catch (error) {
-      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || this.isTaskStale(taskEpoch, signal)
       this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
       throw error
     }
@@ -2669,6 +2731,7 @@ export class PobAdvisorService extends EventEmitter {
       mode,
       label: `守望之眼试算${label ? `（${label}）` : ''}`
     })
+    const taskEpoch = this.operationEpoch
     const signal = task.controller.signal
     try {
       let runtimeOrProvider = this.runtime
@@ -2691,6 +2754,9 @@ export class PobAdvisorService extends EventEmitter {
         signal,
         onProgress: info => this.emitProgress({ mode, ...info })
       })
+      if (this.isTaskStale(taskEpoch, signal, task.id) || !this.session) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '守望之眼试算已取消')
+      }
       if (!this.session.watchersEyeResultsByCombo || typeof this.session.watchersEyeResultsByCombo !== 'object') {
         this.session.watchersEyeResultsByCombo = {}
       }
@@ -2704,7 +2770,7 @@ export class PobAdvisorService extends EventEmitter {
       })
       return result
     } catch (error) {
-      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || this.isTaskStale(taskEpoch, signal)
       this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
       throw error
     }
@@ -2782,6 +2848,7 @@ export class PobAdvisorService extends EventEmitter {
       mode,
       label: `组合试算（${patches.length} 项）`
     })
+    const taskEpoch = this.operationEpoch
     const signal = task.controller.signal
 
     try {
@@ -2822,6 +2889,10 @@ export class PobAdvisorService extends EventEmitter {
         ev = await this.runtime.call('evaluatePatches', evalParams, { signal })
       }
 
+      if (this.isTaskStale(taskEpoch, signal, task.id) || !this.session) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '组合试算已取消')
+      }
+
       const constraints = evaluateConstraints({
         before: ev.before,
         after: ev.after,
@@ -2841,7 +2912,7 @@ export class PobAdvisorService extends EventEmitter {
       this.finishActiveTask(task, { success: true, resultSummary: '组合试算完成' })
       return result
     } catch (error) {
-      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || signal.aborted
+      const cancelled = error?.code === ADVISOR_ERROR_CODES.CANCELLED || this.isTaskStale(taskEpoch, signal)
       this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : error })
       throw error
     }

@@ -170,12 +170,16 @@ const displayPercent = computed(() => {
 })
 
 const activeVersionText = computed(() => {
-  if (isOnlineTask.value) {
-    const v = task.value.version?.pobVersion || store.status.online?.pobVersion || ''
-    return v ? `在线 PoB v${v}` : ''
+  const fmt = raw => {
+    const t = String(raw || '').trim()
+    return t ? (/^v/i.test(t) ? t : `v${t}`) : ''
   }
-  const v = store.status.pobVersion || ''
-  return v ? `本地 PoB v${v}` : ''
+  if (isOnlineTask.value) {
+    const v = fmt(task.value.version?.pobVersion || store.status.online?.pobVersion)
+    return v ? `在线 PoB ${v}` : ''
+  }
+  const v = fmt(store.status.pobVersion)
+  return v ? `本地 PoB ${v}` : ''
 })
 
 const statusTagType = computed(() => {

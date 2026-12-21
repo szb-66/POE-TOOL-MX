@@ -385,7 +385,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPobAdvisorStatus: (input) => ipcRenderer.invoke('pob-advisor:status', input),
   refreshPobAdvisorOnlineStatus: () => ipcRenderer.invoke('pob-advisor:refresh-online-status'),
   setPobAdvisorComputeMode: (input) => ipcRenderer.invoke('pob-advisor:set-compute-mode', input),
-  acceptPobAdvisorOnlineConsent: (input) => ipcRenderer.invoke('pob-advisor:accept-online-consent', input),
+  clearPobAdvisorSession: () => ipcRenderer.invoke('pob-advisor:clear-session'),
   getPobAdvisorActiveTask: () => ipcRenderer.invoke('pob-advisor:active-task'),
   cancelPobAdvisorTask: () => ipcRenderer.invoke('pob-advisor:cancel-task'),
   analyzePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:analyze', input),

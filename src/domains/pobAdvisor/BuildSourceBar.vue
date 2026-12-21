@@ -1,58 +1,75 @@
 <template>
   <section class="source-shell">
-    <!-- 紧凑单行控制条（已有诊断报告且未展开切换面板时） -->
+    <!-- 紧凑双行控制条（已有诊断报告且未展开切换面板时） -->
     <div v-if="compactMode" class="source-strip">
-      <div class="source-strip-left">
-        <span class="strip-label">
-          <el-icon><User /></el-icon>
-          <span>当前分析角色</span>
-        </span>
+      <div class="source-strip-primary">
+        <div class="source-strip-left">
+          <span class="strip-label">
+            <el-icon><User /></el-icon>
+            <span>当前分析角色</span>
+          </span>
 
-        <el-select
-          v-if="sourceMode === 'self' && authenticated && filteredCharacters.length"
-          v-model="selectedCharacter"
-          filterable
-          size="small"
-          class="strip-char-select"
-          :loading="loadingChars"
-          placeholder="选择角色"
-        >
-          <el-option
-            v-for="c in filteredCharacters"
-            :key="c.name"
-            :label="`${c.name} (${c.league})`"
-            :value="c.name"
-          />
-        </el-select>
-        <span v-else class="strip-current-label">{{ store.report?.sourceLabel || '当前构筑' }}</span>
+          <el-select
+            v-if="sourceMode === 'self' && authenticated && filteredCharacters.length"
+            v-model="selectedCharacter"
+            filterable
+            size="small"
+            class="strip-char-select"
+            :loading="loadingChars"
+            placeholder="选择角色"
+          >
+            <el-option
+              v-for="c in filteredCharacters"
+              :key="c.name"
+              :label="`${c.name} (${c.league})`"
+              :value="c.name"
+            />
+          </el-select>
+          <span v-else class="strip-current-label">{{ store.report?.sourceLabel || '当前构筑' }}</span>
 
-        <el-button
-          size="small"
-          type="primary"
-          :loading="store.analyzing"
-          :disabled="store.hasActiveTask"
-          :title="!canAnalyze ? '当前来源需先补充构筑输入，点击展开切换面板' : ''"
-          @click="handleCompactReanalyze"
-        >
-          <el-icon v-if="!store.analyzing"><Refresh /></el-icon>
-          <span>{{ store.analyzing ? '诊断中…' : (canAnalyze ? '重新诊断' : '补充并重新诊断') }}</span>
-        </el-button>
+          <el-button
+            size="small"
+            type="primary"
+            :loading="store.analyzing"
+            :disabled="store.hasActiveTask"
+            :title="!canAnalyze ? '当前来源需先补充构筑输入，点击展开切换面板' : ''"
+            @click="handleCompactReanalyze"
+          >
+            <el-icon v-if="!store.analyzing"><Refresh /></el-icon>
+            <span>{{ store.analyzing ? '诊断中…' : (canAnalyze ? '重新诊断' : '补充并重新诊断') }}</span>
+          </el-button>
+        </div>
 
+        <div class="source-strip-right">
+          <el-button
+            size="small"
+            plain
+            class="clear-current-btn"
+            :loading="clearing"
+            :disabled="clearing"
+            title="清空当前构筑输入与诊断结果，恢复空白初始页"
+            @click="handleClearCurrent"
+          >
+            <el-icon v-if="!clearing"><Delete /></el-icon>
+            <span>清空当前</span>
+          </el-button>
+          <el-button
+            size="small"
+            text
+            @click="sourceExpanded = true"
+          >
+            <el-icon><Operation /></el-icon>
+            <span>切换来源 / 高级配置</span>
+          </el-button>
+        </div>
+      </div>
+
+      <div class="source-strip-secondary">
+        <ComputeModeSwitch />
         <span class="strip-meta">
           {{ autoSummaryText }}
           <template v-if="analyzedTimeLabel"> · {{ analyzedTimeLabel }}</template>
         </span>
-      </div>
-
-      <div class="source-strip-right">
-        <el-button
-          size="small"
-          text
-          @click="sourceExpanded = true"
-        >
-          <el-icon><Operation /></el-icon>
-          <span>切换来源 / 高级配置</span>
-        </el-button>
       </div>
     </div>
 
@@ -74,6 +91,19 @@
           </div>
         </div>
         <div class="header-right">
+          <ComputeModeSwitch />
+          <el-button
+            size="small"
+            plain
+            class="clear-current-btn"
+            :loading="clearing"
+            :disabled="!canClear || clearing"
+            title="清空当前构筑输入与诊断结果，恢复空白初始页"
+            @click="handleClearCurrent"
+          >
+            <el-icon v-if="!clearing"><Delete /></el-icon>
+            <span>清空当前</span>
+          </el-button>
           <el-button v-if="store.report" size="small" text @click="sourceExpanded = false">
             收起选择栏
           </el-button>
@@ -93,7 +123,7 @@
               class="league-select"
               :loading="loadingChars"
               :disabled="!characters.length"
-              placeholder="自动加载赛季中…"
+              :placeholder="loadingChars ? '自动加载赛季中…' : '选择赛季'"
             >
               <el-option v-for="lg in leagues" :key="lg" :label="lg" :value="lg" />
             </el-select>
@@ -307,11 +337,13 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Compass, Operation, Refresh, User } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { ArrowDown, ArrowUp, Compass, Delete, Operation, Refresh, User } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { settingsRoute } from '@/router/settingsNavigation'
 import { currentServer } from '@/utils/serverContext.js'
 import { usePobAdvisorStore } from './advisorStore.js'
+import ComputeModeSwitch from './ComputeModeSwitch.vue'
 import { groupPobExportErrors } from '../pobExport/errorGrouping.js'
 
 const props = defineProps({
@@ -358,21 +390,25 @@ function writeSavedSource(patch) {
 }
 
 const savedSource = readSavedSource()
+const hasClearedInputs = ref(Boolean(savedSource?.cleared))
+const clearing = ref(false)
+let clearSeq = 0
+
 const sourceMode = ref(savedSource?.sourceMode || (props.authenticated ? 'self' : 'code'))
 const sourceExpanded = ref(false)
 const showAdvanced = ref(false)
-const localBuildPath = ref(savedSource?.localBuildPath || '')
-const manualLeague = ref(savedSource?.manualLeague || props.preferredLeague || '')
-const forumId = ref(savedSource?.forumId || '')
+const localBuildPath = ref(hasClearedInputs.value ? '' : (savedSource?.localBuildPath || ''))
+const manualLeague = ref(hasClearedInputs.value ? '' : (savedSource?.manualLeague || props.preferredLeague || ''))
+const forumId = ref(hasClearedInputs.value ? '' : (savedSource?.forumId || ''))
 const characters = ref(Array.isArray(savedSource?.characters) ? savedSource.characters : [])
 const loadingChars = ref(false)
 const charError = ref('')
-const selectedLeague = ref(savedSource?.selectedLeague || '')
-const selectedCharacter = ref(savedSource?.selectedCharacter || '')
+const selectedLeague = ref(hasClearedInputs.value ? '' : (savedSource?.selectedLeague || ''))
+const selectedCharacter = ref(hasClearedInputs.value ? '' : (savedSource?.selectedCharacter || ''))
 const pobCode = ref('')
 
-const preserveConfig = ref(Boolean(savedSource?.preserveConfig))
-const preserveLocalBuildPath = ref(savedSource?.preserveLocalBuildPath || '')
+const preserveConfig = ref(hasClearedInputs.value ? false : Boolean(savedSource?.preserveConfig))
+const preserveLocalBuildPath = ref(hasClearedInputs.value ? '' : (savedSource?.preserveLocalBuildPath || ''))
 const codeCharacterHint = ref('')
 
 const enableReference = ref(false)
@@ -381,6 +417,27 @@ const referenceCode = ref('')
 const referenceLocalBuildPath = ref('')
 
 const compactMode = computed(() => Boolean(store.report) && !sourceExpanded.value)
+const canClear = computed(() => Boolean(
+  store.report ||
+  store.hasActiveTask ||
+  store.error ||
+  store.tradeError ||
+  store.watchersEyeError ||
+  store.bundleError ||
+  store.bundleResult ||
+  charError.value ||
+  pobCode.value.trim() ||
+  selectedCharacter.value ||
+  selectedLeague.value ||
+  localBuildPath.value ||
+  forumId.value.trim() ||
+  manualLeague.value.trim() ||
+  preserveConfig.value ||
+  preserveLocalBuildPath.value ||
+  enableReference.value ||
+  referenceCode.value.trim() ||
+  referenceLocalBuildPath.value
+))
 
 const autoSummaryText = computed(() => {
   const objMap = { balanced: '均衡提升', dps: '极限输出', ehp: '生存抗揍' }
@@ -398,7 +455,7 @@ const analyzedTimeLabel = computed(() => {
 })
 
 watch(() => [store.status.loaded, store.hasLocalBuilds, store.status.localBuilds], ([loaded, hasLocal, builds]) => {
-  if (builds.length && !localBuildPath.value) {
+  if (builds.length && !localBuildPath.value && !hasClearedInputs.value) {
     localBuildPath.value = builds[0].relativePath
   }
   if (loaded && !hasLocal) {
@@ -413,13 +470,14 @@ watch(() => [store.status.loaded, store.hasLocalBuilds, store.status.localBuilds
 }, { immediate: true })
 
 watch(() => props.authenticated, authed => {
-  if (authed && sourceMode.value === 'self' && !characters.value.length && !loadingChars.value) {
+  if (authed && sourceMode.value === 'self' && !characters.value.length && !loadingChars.value && !hasClearedInputs.value) {
     loadCharacters()
   }
 })
 
 watch(() => store.prefillCode, code => {
   if (!code) return
+  hasClearedInputs.value = false
   sourceMode.value = 'code'
   pobCode.value = code
   if (store.prefillLeague) manualLeague.value = store.prefillLeague
@@ -454,6 +512,49 @@ function handleCompactReanalyze() {
   runAnalyze()
 }
 
+async function handleClearCurrent() {
+  if (clearing.value) return
+  clearing.value = true
+  clearSeq += 1
+  hasClearedInputs.value = true
+  try {
+    sourceExpanded.value = false
+    showAdvanced.value = false
+    pobCode.value = ''
+    codeCharacterHint.value = ''
+    localBuildPath.value = ''
+    selectedLeague.value = ''
+    selectedCharacter.value = ''
+    forumId.value = ''
+    manualLeague.value = ''
+    charError.value = ''
+    preserveConfig.value = false
+    preserveLocalBuildPath.value = ''
+    enableReference.value = false
+    referenceType.value = 'code'
+    referenceCode.value = ''
+    referenceLocalBuildPath.value = ''
+
+    writeSavedSource({
+      sourceMode: sourceMode.value,
+      characters: characters.value,
+      selectedLeague: '',
+      selectedCharacter: '',
+      forumId: '',
+      localBuildPath: '',
+      manualLeague: '',
+      preserveConfig: false,
+      preserveLocalBuildPath: '',
+      cleared: true
+    })
+
+    await store.clearCurrentSession()
+    ElMessage.success('已清空当前构筑输入与诊断结果')
+  } finally {
+    clearing.value = false
+  }
+}
+
 function switchSource(mode) {
   if (mode === 'localBuild' && !store.hasLocalBuilds) return
   sourceMode.value = mode
@@ -466,6 +567,7 @@ function switchSource(mode) {
 async function loadCharacters() {
   if (loadingChars.value) return
   if (sourceMode.value === 'self' && !props.authenticated) return
+  const myClearSeq = clearSeq
   loadingChars.value = true
   charError.value = ''
   try {
@@ -473,11 +575,13 @@ async function loadCharacters() {
       source: sourceMode.value,
       forumId: forumId.value.trim()
     })
+    if (myClearSeq !== clearSeq) return
     if (!res?.success) {
       charError.value = res?.error?.message || '角色列表加载失败'
       return
     }
     characters.value = res.data || []
+    hasClearedInputs.value = false
     const preferred = (selectedLeague.value && leagues.value.includes(selectedLeague.value))
       ? selectedLeague.value
       : (props.preferredLeague && leagues.value.includes(props.preferredLeague)
@@ -491,10 +595,13 @@ async function loadCharacters() {
       characters: characters.value,
       selectedLeague: selectedLeague.value,
       selectedCharacter: selectedCharacter.value,
-      forumId: forumId.value.trim()
+      forumId: forumId.value.trim(),
+      cleared: false
     })
   } catch (err) {
-    charError.value = err?.message || '角色列表加载异常'
+    if (myClearSeq === clearSeq) {
+      charError.value = err?.message || '角色列表加载异常'
+    }
   } finally {
     loadingChars.value = false
   }
@@ -531,6 +638,7 @@ async function runAnalyze() {
     }
   }
 
+  hasClearedInputs.value = false
   writeSavedSource({
     sourceMode: sourceMode.value,
     localBuildPath: localBuildPath.value,
@@ -539,7 +647,8 @@ async function runAnalyze() {
     selectedLeague: selectedLeague.value,
     selectedCharacter: selectedCharacter.value,
     preserveConfig: preserveConfig.value,
-    preserveLocalBuildPath: preserveLocalBuildPath.value
+    preserveLocalBuildPath: preserveLocalBuildPath.value,
+    cleared: false
   })
   const ok = await store.analyze(payload)
   if (ok) {
@@ -548,7 +657,7 @@ async function runAnalyze() {
 }
 
 onMounted(() => {
-  if (props.authenticated && sourceMode.value === 'self' && !characters.value.length) {
+  if (props.authenticated && sourceMode.value === 'self' && !characters.value.length && !hasClearedInputs.value) {
     loadCharacters()
   } else if (!props.authenticated && !savedSource?.sourceMode) {
     sourceMode.value = store.hasLocalBuilds ? 'localBuild' : 'code'
@@ -563,14 +672,24 @@ onMounted(() => {
 }
 .source-strip {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 14px;
   border-radius: 8px;
   border: 1px solid var(--border-base);
   background: var(--surface-1, var(--bg-primary));
+}
+.source-strip-primary,
+.source-strip-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.source-strip-secondary {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-base) 65%, transparent);
 }
 .source-strip-left,
 .source-strip-right {
@@ -578,6 +697,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .strip-label {
   display: inline-flex;
@@ -585,9 +705,11 @@ onMounted(() => {
   gap: 5px;
   font-size: 12px;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 .strip-char-select {
   width: 220px;
+  max-width: 100%;
 }
 .strip-current-label {
   font-size: 13px;
@@ -597,12 +719,25 @@ onMounted(() => {
   border-radius: 6px;
   border: 1px solid var(--border-base);
   background: var(--surface-2, var(--bg-secondary));
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .strip-meta {
   font-size: 12px;
   color: var(--text-secondary);
-  padding-left: 8px;
-  border-left: 1px solid var(--border-base);
+}
+.header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.clear-current-btn {
+  margin-left: 0;
 }
 
 .source-card {
@@ -726,9 +861,23 @@ onMounted(() => {
 }
 
 @media (max-width: 960px) {
-  .strip-meta {
-    border-left: none;
-    padding-left: 0;
+  .header-right {
+    justify-content: flex-start;
+  }
+  .strip-char-select {
+    width: min(220px, 100%);
+    flex: 1 1 160px;
+  }
+  .code-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .league-select,
+  .char-select,
+  .merge-select,
+  .ref-input {
+    width: 100%;
+    min-width: 0;
   }
 }
 </style>

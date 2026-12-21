@@ -14,42 +14,16 @@
       <div class="mode-notice-body">
         <p v-if="store.statusError">{{ store.statusError }}</p>
         <p v-else>
-          系统不会自动上传构筑数据。你可以手动切换至「在线计算」免装即用（仅上传去标识构筑数据，不含凭据/身份/路径），或前往「角色导出与启动」安装本地 PoB。
+          系统不会自动切换或上传构筑数据。你可以手动切换至「在线 PoB」免装即用，或前往「角色导出与启动」安装本地 PoB。
         </p>
         <div class="mode-notice-actions">
-          <el-button type="primary" size="small" @click="switchToOnlineWithConsent">
-            切换至在线计算（推荐）
+          <el-button type="primary" size="small" @click="switchToOnlineDirectly">
+            切换至在线 PoB（推荐）
           </el-button>
           <el-button v-if="!store.statusError" size="small" @click="$emit('go-install-pob')">
             安装或关联本地 PoB
           </el-button>
           <el-button size="small" text @click="store.refreshStatus()">重新检测</el-button>
-        </div>
-      </div>
-    </el-alert>
-
-    <!-- 首次使用在线模式（未确认数据范围）时的柔和提示 -->
-    <el-alert
-      v-else-if="showOnlineConsentBanner"
-      type="info"
-      :closable="false"
-      show-icon
-      class="mode-notice-banner"
-    >
-      <template #title>
-        {{ store.status.pobInstalled ? '在线 PoB 计算模式已选中（待确认数据范围）' : '未安装本地 PoB，已为你推荐「在线计算」免装模式' }}
-      </template>
-      <div class="mode-notice-body">
-        <p>
-          首次发起在线计算前会展示去标识数据上传范围供你确认并记住选择；官网取数、市集登录与 AI 解读均保留在本地客户端，严禁上传凭据、身份与本地路径。
-        </p>
-        <div class="mode-notice-actions">
-          <el-button type="primary" size="small" plain @click="openConsentPrompt">
-            查看数据范围并确认开启
-          </el-button>
-          <el-button v-if="!store.status.pobInstalled" size="small" text @click="$emit('go-install-pob')">
-            改去安装本地 PoB
-          </el-button>
         </div>
       </div>
     </el-alert>
@@ -67,7 +41,6 @@
     <UpgradeRecommendations />
     <BundlePreviewBar />
     <AiExplainerDrawer />
-    <OnlineConsentDialog />
   </div>
 </template>
 
@@ -81,7 +54,6 @@ import AuraCombatConfigPanel from './AuraCombatConfigPanel.vue'
 import BuildSourceBar from './BuildSourceBar.vue'
 import BundlePreviewBar from './BundlePreviewBar.vue'
 import DiagnosticsSummary from './DiagnosticsSummary.vue'
-import OnlineConsentDialog from './OnlineConsentDialog.vue'
 import OnlineTaskStatusCard from './OnlineTaskStatusCard.vue'
 import UpgradeRecommendations from './UpgradeRecommendations.vue'
 
@@ -107,20 +79,8 @@ const showLocalMissingBanner = computed(() =>
   store.status.loaded && !store.isOnlineMode && !store.status.pobInstalled
 )
 
-const showOnlineConsentBanner = computed(() =>
-  store.status.loaded && store.isOnlineMode && !store.status.onlineConsentAccepted
-)
-
-async function openConsentPrompt() {
-  await store.ensureOnlineConsentIfNeeded({ force: true })
-}
-
-async function switchToOnlineWithConsent() {
-  if (!store.status.onlineConsentAccepted) {
-    await store.ensureOnlineConsentIfNeeded({ force: true })
-    return
-  }
-  await store.setComputeMode('online')
+async function switchToOnlineDirectly() {
+  await store.setComputeMode('online', { cancelActive: store.hasActiveTask })
 }
 
 watch(isActuallyVisible, visible => {

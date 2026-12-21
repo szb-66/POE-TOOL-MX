@@ -6,7 +6,7 @@ import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { createPinia, setActivePinia } from 'pinia'
 import { compileTemplate, parse as parseSfc } from '@vue/compiler-sfc'
-import { ADVISOR_ERROR_CODES, getMercenaryPresetById, ONLINE_CONSENT_VERSION, toLuaMercenaryConfig } from '../shared/pobAdvisor.js'
+import { ADVISOR_ERROR_CODES, getMercenaryPresetById, toLuaMercenaryConfig } from '../shared/pobAdvisor.js'
 import { encodePobCode } from '../electron/modules/pobAdvisor/xmlCodec.js'
 import {
   assertPayloadCleanForOnline,
@@ -679,7 +679,16 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
       runtime: noPobRuntime,
       onlineClient: makeMockClient()
     })
-    await svc.acceptOnlineConsent()
+    // Verify default is 'local' even when local PoB is not installed, and explicit switch writes no fabricated consent record
+    const initialStatus = await svc.getStatus({ checkOnline: false })
+    assert.equal(initialStatus.computeMode, 'local', 'default computeMode must remain local even when PoB is not installed')
+    assert.equal('onlineConsentAccepted' in initialStatus, false, 'must not expose or fabricate consent status')
+    await svc.setComputeMode({ mode: 'online' })
+    const savedSettings = JSON.parse(await fs.readFile(path.join(svcDir, 'pob-advisor-settings.json'), 'utf8'))
+    assert.equal(savedSettings.computeMode, 'online')
+    assert.equal('onlineConsentAccepted' in savedSettings, false, 'must never fabricate onlineConsentAccepted in settings file')
+    assert.equal('onlineConsentAcceptedAt' in savedSettings, false)
+    assert.equal('onlineConsentVersion' in savedSettings, false)
     const pobCode = encodePobCode(SAMPLE_DIRTY_XML)
     const refCode = encodePobCode(SAMPLE_REF_XML)
 
@@ -759,7 +768,7 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
       runtime: noPobRuntime,
       onlineClient: makeMockClient()
     })
-    await localSessionSvc.acceptOnlineConsent()
+    await localSessionSvc.setComputeMode({ mode: 'online' })
     localSessionSvc.session = {
       id: 'local_sess_1',
       computeMode: 'local',
@@ -806,7 +815,7 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
     const recDir = path.join(tmpDir, 'recover-all')
     const recClient = makeMockClient()
     const recSvc = new PobAdvisorService({ userData: recDir, serverId: 'cn', runtime: noPobRuntime, onlineClient: recClient })
-    await recSvc.acceptOnlineConsent()
+    await recSvc.setComputeMode({ mode: 'online' })
     createdJobs.push({ jobId: 'job-rec-bundle', body: { jobType: 'evaluate_patches' } })
     await recSvc.onlineProvider.persistActiveJob({
       jobId: 'job-rec-bundle',
@@ -870,28 +879,30 @@ test('[M4/M5/M6] PobAdvisorService covers real Lua contract shapes, XML saved-ru
   }
 })
 
-test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent switch, diagnose init race, stage rollback, cancel race guard, keep-alive notifications, and UI SFC contracts', async () => {
+test('[Direct Switch / Isolation / Clear] advisorStore direct mode switch, async cross-mode guard, tab order, page isolation, stage rollback, cancel race guard, keep-alive notifications, and UI SFC contracts', async () => {
   const { electronApi } = await import('../src/api/electron.js')
   const { usePobAdvisorStore } = await import('../src/domains/pobAdvisor/advisorStore.js')
   const origPobAdvisorApi = electronApi.pobAdvisor
   const listeners = { progress: [], stage: [], finished: [] }
   let mockStatusResponse = null
   let mockAnalyzeHandler = null
-  let mockAcceptConsentCalls = 0
+  let mockSetModeCalls = []
   let mockCancelCalls = 0
+  let mockClearCalls = 0
 
   electronApi.pobAdvisor = {
     ...origPobAdvisorApi,
     getStatus: async () => ({ success: true, data: mockStatusResponse }),
     refreshOnlineStatus: async () => ({ success: true, data: mockStatusResponse?.online || null }),
-    setComputeMode: async ({ mode }) => {
-      mockStatusResponse = { ...mockStatusResponse, computeMode: mode }
+    setComputeMode: async (input) => {
+      mockSetModeCalls.push(input)
+      mockStatusResponse = { ...mockStatusResponse, computeMode: input.mode, savedComputeMode: input.mode }
       return { success: true, data: mockStatusResponse }
     },
-    acceptOnlineConsent: async () => {
-      mockAcceptConsentCalls += 1
-      mockStatusResponse = { ...mockStatusResponse, computeMode: 'online', onlineConsentAccepted: true, onlineConsentVersion: ONLINE_CONSENT_VERSION }
-      return { success: true, data: mockStatusResponse }
+    clearSession: async () => {
+      mockClearCalls += 1
+      mockStatusResponse = { ...mockStatusResponse, hasActiveSession: false, lastReport: null }
+      return { success: true, data: { cleared: true, hasActiveSession: false, computeMode: mockStatusResponse?.computeMode || 'local' } }
     },
     getActiveTask: async () => ({ success: true, data: null }),
     cancelTask: async () => {
@@ -909,36 +920,56 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
     setActivePinia(createPinia())
     const store = usePobAdvisorStore()
 
-    // H1: From local mode with onlineConsentAccepted=false, ensureOnlineConsentIfNeeded({ force: true }) opens modal (never short-circuits!)
+    // 1. Default mode before and after status load is local (even when pobInstalled=false); first & subsequent active switch takes effect directly without consent modal
+    assert.equal(store.computeMode, 'local', 'unloaded store must default to local mode')
     mockStatusResponse = {
       pobInstalled: true,
       pobDir: 'C:\\PoB',
-      pobVersion: '2.68.0',
+      pobVersion: 'v2.69.0',
       ready: true,
-      localBuilds: [],
+      localBuilds: [{ name: 'MyBuild', relativePath: 'MyBuild.xml' }],
       computeMode: 'local',
+      savedComputeMode: null,
       recommendedComputeMode: 'local',
-      onlineConsentAccepted: false,
-      onlineConsentVersion: 0,
       online: { available: true, state: 'healthy', pobVersion: '2.69.0' },
       activeTask: null,
       lastReport: null
     }
     await store.refreshStatus()
     assert.equal(store.isOnlineMode, false)
-    const consentPromise = store.ensureOnlineConsentIfNeeded({ force: true })
-    assert.equal(store.consentDialogVisible, true, 'H1: switching local->online MUST open consent dialog')
-    await store.confirmOnlineConsent()
-    assert.equal(await consentPromise, true)
-    assert.equal(mockAcceptConsentCalls, 1)
-    assert.equal(store.isOnlineMode, true)
-    assert.equal(store.status.onlineConsentAccepted, true)
+    assert.equal('consentDialogVisible' in store.$state, false, 'consent dialog state must be completely removed')
 
-    // H2: Fresh store (status.loaded === false, computeMode === null) diagnosing directly from Export tab waits for refreshStatus & opens consent dialog instead of raw ONLINE_CONSENT_REQUIRED
+    // First active switch: local -> online directly without dialog or fabricated consent flag
+    const switchedOnline = await store.setComputeMode('online')
+    assert.equal(switchedOnline, true)
+    assert.equal(store.computeMode, 'online')
+    assert.equal(store.isOnlineMode, true)
+    assert.equal(mockSetModeCalls.at(-1)?.mode, 'online')
+    assert.equal('acceptConsent' in (mockSetModeCalls.at(-1) || {}), false, 'must not pass fabricated acceptConsent')
+
+    // Subsequent switch back: online -> local directly
+    const switchedLocal = await store.setComputeMode('local')
+    assert.equal(switchedLocal, true)
+    assert.equal(store.computeMode, 'local')
+
+    // Stale refreshStatus overlapping a newer setComputeMode MUST NOT revert mode
+    let releaseStaleStatus = null
+    const origGetStatus = electronApi.pobAdvisor.getStatus
+    electronApi.pobAdvisor.getStatus = () => new Promise(resolve => { releaseStaleStatus = resolve })
+    const staleStatusPromise = store.refreshStatus()
+    const switchOnlineAgain = await store.setComputeMode('online')
+    assert.equal(switchOnlineAgain, true)
+    assert.equal(store.computeMode, 'online')
+    releaseStaleStatus?.({ success: true, data: { ...mockStatusResponse, computeMode: 'local', savedComputeMode: 'local' } })
+    await staleStatusPromise
+    assert.equal(store.computeMode, 'online', 'stale refreshStatus must NEVER overwrite newer computeMode switch')
+    electronApi.pobAdvisor.getStatus = origGetStatus
+
+    // 2. Fresh store with no local PoB still defaults to local; switching to online lets analyze run directly without any modal
     setActivePinia(createPinia())
     const freshStore = usePobAdvisorStore()
     assert.equal(freshStore.status.loaded, false)
-    assert.equal(freshStore.status.computeMode, null)
+    assert.equal(freshStore.computeMode, 'local')
     mockStatusResponse = {
       pobInstalled: false,
       pobDir: '',
@@ -946,9 +977,8 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
       ready: false,
       localBuilds: [],
       computeMode: 'online',
+      savedComputeMode: 'online',
       recommendedComputeMode: 'online',
-      onlineConsentAccepted: false,
-      onlineConsentVersion: 0,
       online: { available: true, state: 'healthy', pobVersion: '2.69.0' },
       activeTask: null,
       lastReport: null
@@ -958,15 +988,11 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
       analyzeCalled += 1
       return { success: true, data: { sourceLabel: 'ExportHero', computeMode: 'online', lockedPobVersion: '2.69.0', snapshot: makeSampleSnapshot() } }
     }
-    const diagPromise = freshStore.analyze({ source: 'code', code: 'fake-code' })
-    await new Promise(r => setTimeout(r, 15))
-    assert.equal(freshStore.consentDialogVisible, true, 'H2: fresh one-click diagnose in no-PoB mode MUST open consent dialog before IPC')
-    assert.equal(analyzeCalled, 0)
-    await freshStore.confirmOnlineConsent()
-    assert.equal(await diagPromise, true)
+    const diagOk = await freshStore.analyze({ source: 'code', code: 'fake-code' })
+    assert.equal(diagOk, true)
     assert.equal(analyzeCalled, 1)
 
-    // H3: Character A report -> Character B stage-result preview -> cancel/fail rolls back to Character A report!
+    // 3. Cross-mode async isolation: switching online -> local while CharB online analyze is running cancels/retires online task so late online results NEVER bleed into local mode!
     const reportA = { sessionId: 'sess-A', sourceLabel: 'CharA', computeMode: 'online', snapshot: makeSampleSnapshot() }
     freshStore.report = reportA
     let releaseCharB = null
@@ -977,32 +1003,48 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
     freshStore.applyStageResult({
       taskId: 'task-B',
       jobId: 'job-B',
+      mode: 'online',
       completedStages: ['load'],
       partialReport: { sessionId: 'partial-B', sourceLabel: 'CharB', partial: true, snapshot: makeSampleSnapshot() }
     })
     assert.equal(freshStore.report.sourceLabel, 'CharB')
     assert.equal(freshStore.report.partial, true)
-    // User cancels CharB -> immediately rolls back to CharA & retires task-B/job-B
-    await freshStore.cancelActiveTask()
-    assert.equal(mockCancelCalls >= 1, true)
-    assert.equal(freshStore.report.sourceLabel, 'CharA', 'H3: cancelling mid-stage MUST roll back partialReport to previous CharA report')
+
+    // Switch mode directly while task is active -> cancels task, rolls back partialReport, switches to local
+    const switchedMidTask = await freshStore.setComputeMode('local', { cancelActive: true })
+    assert.equal(switchedMidTask, true)
+    assert.equal(freshStore.computeMode, 'local')
+    assert.equal(freshStore.report.sourceLabel, 'CharA', 'switching mid-stage MUST roll back partialReport to previous CharA report')
     assert.equal(freshStore.hasActiveTask, false)
 
-    // M3: Late out-of-order progress & stage-result for cancelled task-B MUST NOT revive hasActiveTask or overwrite report!
+    // Late out-of-order progress, stage-result, task-finished, and IPC resolve from retired online task-B MUST NOT revive or overwrite!
     freshStore.setProgress({ taskId: 'task-B', jobId: 'job-B', mode: 'online', jobStatus: 'running', stage: 'gems', percent: 45 })
     freshStore.setProgress({ mode: 'online', jobStatus: 'running', stage: 'anoints', percent: 55 })
     freshStore.applyStageResult({
       taskId: 'task-B',
       jobId: 'job-B',
+      mode: 'online',
       completedStages: ['load', 'gems'],
       partialReport: { sessionId: 'partial-B-late', sourceLabel: 'CharB-Late', partial: true, snapshot: makeSampleSnapshot() }
     })
-    assert.equal(freshStore.hasActiveTask, false, 'M3: late progress packet MUST NOT lock hasActiveTask back to true')
-    assert.equal(freshStore.report.sourceLabel, 'CharA', 'M3: late stage-result MUST NOT overwrite CharA')
-    releaseCharB?.({ success: false, error: { code: 'CANCELLED', message: '已取消' } })
-    await charBPromise
+    freshStore.applyTaskFinished({
+      taskId: 'task-B',
+      jobId: 'job-B',
+      mode: 'online',
+      success: true,
+      cancelled: false,
+      report: { sessionId: 'late-B', sourceLabel: 'CharB-Finished-Late', computeMode: 'online', snapshot: makeSampleSnapshot() }
+    })
+    releaseCharB?.({
+      success: true,
+      data: { sessionId: 'late-B-ipc', sourceLabel: 'CharB-Late-IPC', computeMode: 'online', snapshot: makeSampleSnapshot() }
+    })
+    assert.equal(await charBPromise, false)
+    assert.equal(freshStore.hasActiveTask, false, 'late progress/result MUST NOT lock hasActiveTask back to true')
+    assert.equal(freshStore.report.sourceLabel, 'CharA', 'late online result MUST NOT bleed into local mode')
 
-    // M1: globalTaskSummary does NOT show `前方 0 个` when aheadCount is null
+    // 4. Switch back to online & verify M1 queue summary + M2/M4 background recovery notification
+    await freshStore.setComputeMode('online')
     freshStore.taskState = {
       ...freshStore.taskState,
       active: true,
@@ -1013,7 +1055,6 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
     assert.doesNotMatch(freshStore.globalTaskSummary, /前方 0 个/)
     assert.match(freshStore.globalTaskSummary, /排队等待中/)
 
-    // M2 & M4: Background notification fires when advisorPageVisible=false, and recovered bundleResult hydrates store
     const notifications = []
     freshStore.installGlobalListeners({ onTaskFinishedNotify: ev => notifications.push(ev) })
     freshStore.advisorPageVisible = false
@@ -1038,11 +1079,14 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
     assert.ok(advisorTask)
     assert.deepEqual(advisorTask.route, { path: '/pob-export', query: { tab: 'advisor' } })
 
-    // Verify all SFCs compile cleanly and contain M1/M2/H1/L1 fixes
+    // Verify all SFCs compile cleanly and OnlineConsentDialog.vue is removed
+    const consentDialogExists = await fs.access(path.resolve('src/domains/pobAdvisor/OnlineConsentDialog.vue')).then(() => true, () => false)
+    assert.equal(consentDialogExists, false, 'OnlineConsentDialog.vue must be removed')
+
     const sfcFiles = [
       'src/domains/pobExport/PobExportView.vue',
       'src/domains/pobAdvisor/PobAdvisorView.vue',
-      'src/domains/pobAdvisor/OnlineConsentDialog.vue',
+      'src/domains/pobAdvisor/ComputeModeSwitch.vue',
       'src/domains/pobAdvisor/OnlineTaskStatusCard.vue',
       'src/domains/pobAdvisor/BuildSourceBar.vue',
       'src/domains/pobAdvisor/BundlePreviewBar.vue'
@@ -1062,15 +1106,220 @@ test('[H1/H2/H3/M1/M2/M3/M4/L1] advisorStore real Pinia actions cover consent sw
 
     const advisorViewSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/PobAdvisorView.vue'), 'utf8')
     assert.match(advisorViewSrc, /onDeactivated/, 'M2: KeepAlive deactivation must clear advisorPageVisible')
-    assert.match(advisorViewSrc, /force:\s*true/, 'H1: switchToOnlineWithConsent must pass force: true')
+    assert.doesNotMatch(advisorViewSrc, /OnlineConsentDialog|showOnlineConsentBanner|ensureOnlineConsentIfNeeded/, 'consent modal & banner must be removed from PobAdvisorView')
 
     const exportViewSrc = await fs.readFile(path.resolve('src/domains/pobExport/PobExportView.vue'), 'utf8')
-    assert.match(exportViewSrc, /ensureOnlineConsentIfNeeded\(\{\s*force:\s*true\s*\}\)/, 'H1: top mode switch must pass force: true')
+    assert.match(exportViewSrc, /POB_TABS\s*=\s*\[\s*\{\s*name:\s*'advisor',\s*label:\s*'构筑诊断与优化'\s*\},\s*\{\s*name:\s*'export',\s*label:\s*'角色导出与启动'\s*\}\s*\]/, 'advisor tab must be first and export tab second')
+    assert.match(exportViewSrc, /activeTab\s*=\s*ref\(route\.query\?\.tab\s*===\s*'export'\s*\?\s*'export'\s*:\s*'advisor'\)/, 'default tab without query must enter advisor')
+    assert.match(exportViewSrc, /@go-install-pob="activeTab = 'export'"/, 'explicit jump to export tab must be preserved')
+    assert.doesNotMatch(exportViewSrc, /el-radio-group|engine-status-tag|ComputeModeSwitch|ElMessageBox/, 'compute mode switcher & status tag must NOT appear in Tab bar / PobExportView')
+
+    const sourceBarSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/BuildSourceBar.vue'), 'utf8')
+    assert.match(sourceBarSrc, /<ComputeModeSwitch\s*\/>/, 'compute mode switcher must be inside BuildSourceBar (构筑诊断与优化 top)')
+    assert.match(sourceBarSrc, /handleClearCurrent/, 'BuildSourceBar must provide one-click clear entry')
+
+    const computeSwitchSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/ComputeModeSwitch.vue'), 'utf8')
+    assert.match(computeSwitchSrc, /本地 PoB/, 'segmented control must show 本地 PoB')
+    assert.match(computeSwitchSrc, /在线 PoB/, 'segmented control must show 在线 PoB')
+    assert.doesNotMatch(computeSwitchSrc, /ElMessageBox|Consent|严禁上传|数据范围说明/, 'direct mode switch must have zero confirmation dialogs or consent notice')
 
     const bundleBarSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/BundlePreviewBar.vue'), 'utf8')
     assert.match(bundleBarSrc, /store\.selectedItems\.length \|\| store\.bundleResult/, 'NEW-M2: BundlePreviewBar must remain visible for recovered bundleResult even when selectedItems is empty')
   } finally {
     electronApi.pobAdvisor = origPobAdvisorApi
+  }
+})
+
+test('[Clear Flow] clearCurrentSession wipes current report & blocks late local/online results while preserving saved profiles, compute mode, and re-diagnose capability', async () => {
+  const { electronApi } = await import('../src/api/electron.js')
+  const { usePobAdvisorStore } = await import('../src/domains/pobAdvisor/advisorStore.js')
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-clear-flow-'))
+  const origPobAdvisorApi = electronApi.pobAdvisor
+
+  try {
+    // 1. Backend service clearCurrentSession: preserves characterProfiles & computeMode, wipes session on disk, blocks late local/online commits
+    let releaseSlowLocal = null
+    let localCallCount = 0
+    const mockLocalRuntime = {
+      pobVersion: 'v2.69.0',
+      async inspectEnvironment() {
+        return { pobInstalled: true, pobDir: 'C:\\PoB', pobVersion: 'v2.69.0', pythonReady: true, ready: true, directory: 'C:\\PoB' }
+      },
+      async call(method) {
+        localCallCount += 1
+        if (method === 'loadBuildXml' && releaseSlowLocal === 'WAIT') {
+          await new Promise(resolve => { releaseSlowLocal = resolve })
+        }
+        if (method === 'loadBuildXml') return makeSampleSnapshot()
+        if (method === 'evaluateGemUpgrades') return { upgrades: [] }
+        if (method === 'evaluateAnoints') return { currentAnoint: '', candidates: [] }
+        if (method === 'evaluatePassives') return { swaps: [], masterySwaps: [], bestNextNodes: [], weakNodes: [] }
+        if (method === 'computeSlotWeights') return { slots: [] }
+        if (method === 'evaluateWatchersEye') return { availableAuras: [], mods: [] }
+        return {}
+      },
+      dispose() {}
+    }
+
+    const svc = new PobAdvisorService({
+      userData: tmpDir,
+      serverId: 'cn',
+      runtime: mockLocalRuntime
+    })
+    const pobCode = encodePobCode(SAMPLE_DIRTY_XML)
+
+    // Initial local analysis with custom config override (creates session + characterProfile)
+    const firstReport = await svc.analyze({
+      source: 'code',
+      code: pobCode,
+      character: 'ClearHero',
+      league: 'S31',
+      configOverrides: { multiplierRage: 25 }
+    })
+    assert.equal(firstReport.sourceLabel, 'ClearHero (S31)')
+    assert.ok(svc.characterProfiles['ClearHero (S31)'], 'character profile must be saved')
+
+    // Remember explicit computeMode='local' to verify computeMode preservation
+    await svc.setComputeMode({ mode: 'local' })
+
+    // Start a slow local analysis, then clearCurrentSession mid-flight!
+    releaseSlowLocal = 'WAIT'
+    const lateAnalyzePromise = svc.analyze({
+      source: 'code',
+      code: pobCode,
+      character: 'LateLocalHero',
+      league: 'S31'
+    })
+    await new Promise(r => setTimeout(r, 15))
+    const clearRes = await svc.clearCurrentSession()
+    assert.equal(clearRes.cleared, true)
+    assert.equal(clearRes.hasActiveSession, false)
+    assert.equal(clearRes.computeMode, 'local', 'computeMode must be preserved after clear')
+    assert.equal(svc.session, null)
+    assert.ok(svc.characterProfiles['ClearHero (S31)'], 'saved characterProfiles must be preserved after clear')
+
+    // Release slow local runtime call -> MUST reject with CANCELLED and NEVER backfill svc.session
+    if (typeof releaseSlowLocal === 'function') releaseSlowLocal()
+    await assert.rejects(() => lateAnalyzePromise, err => err?.code === ADVISOR_ERROR_CODES.CANCELLED)
+    assert.equal(svc.session, null, 'late local task MUST NOT backfill cleared session')
+
+    // Re-open / fresh PobAdvisorService from same userData: cleared session stays null, characterProfiles & computeMode remain intact!
+    const reopenedSvc = new PobAdvisorService({
+      userData: tmpDir,
+      serverId: 'cn',
+      runtime: mockLocalRuntime
+    })
+    const statusAfterClear = await reopenedSvc.getStatus({ checkOnline: false })
+    assert.equal(statusAfterClear.hasActiveSession, false)
+    assert.equal(statusAfterClear.lastReport, null, 're-entering after clear must NOT restore cleared report')
+    assert.equal(statusAfterClear.savedComputeMode, 'local', 'saved computeMode must remain preserved')
+    assert.ok(reopenedSvc.characterProfiles['ClearHero (S31)'], 'persisted characterProfiles must survive clear & reopen')
+
+    // Re-diagnosing after clear works cleanly
+    releaseSlowLocal = null
+    const freshReport = await reopenedSvc.analyze({
+      source: 'code',
+      code: pobCode,
+      character: 'FreshHero',
+      league: 'S31'
+    })
+    assert.equal(freshReport.sourceLabel, 'FreshHero (S31)')
+    assert.ok(localCallCount > 0)
+
+    // 2. Frontend Pinia store clearCurrentSession: blocks late online/local results, late events, and stale refreshStatus; preserves computeMode & localBuilds
+    let releaseLateOnline = null
+    let clearSessionIpcCalled = 0
+    electronApi.pobAdvisor = {
+      ...origPobAdvisorApi,
+      getStatus: async () => ({
+        success: true,
+        data: {
+          pobInstalled: true,
+          pobVersion: 'v2.69.0',
+          localBuilds: [{ name: 'SavedBuild', relativePath: 'SavedBuild.xml' }],
+          computeMode: 'online',
+          savedComputeMode: 'online',
+          online: { available: true, state: 'healthy', pobVersion: '2.69.0' },
+          activeTask: null,
+          lastReport: { sessionId: 'stale-disk-report', sourceLabel: 'OldHero', snapshot: makeSampleSnapshot() }
+        }
+      }),
+      clearSession: async () => {
+        clearSessionIpcCalled += 1
+        return { success: true, data: { cleared: true } }
+      },
+      analyze: () => new Promise(resolve => { releaseLateOnline = resolve }),
+      cancelTask: async () => ({ success: true })
+    }
+
+    setActivePinia(createPinia())
+    const store = usePobAdvisorStore()
+    await store.refreshStatus()
+    assert.equal(store.computeMode, 'online')
+    assert.equal(store.report?.sourceLabel, 'OldHero')
+    assert.equal(store.status.localBuilds.length, 1)
+
+    // Kick off an in-flight online analyze, then click clear!
+    const inFlightOnline = store.analyze({ source: 'code', code: 'online-code' })
+    await new Promise(r => setTimeout(r, 10))
+    store.setProgress({ taskId: 'task-online-clear', jobId: 'job-online-clear', mode: 'online', jobStatus: 'running', stage: 'load', percent: 35 })
+    store.applyStageResult({
+      taskId: 'task-online-clear',
+      jobId: 'job-online-clear',
+      mode: 'online',
+      completedStages: ['load'],
+      partialReport: { sessionId: 'partial-online', sourceLabel: 'OnlinePartialHero', partial: true, snapshot: makeSampleSnapshot() }
+    })
+    store.selectedItems = [{ id: 'card-1', title: 'Test', patch: { type: 'setAnoint', anoint: 'Charisma' } }]
+    store.aiMessages = [{ role: 'user', content: 'hi' }]
+    store.bundleResult = { delta: { dpsPct: 10, ehpPct: 2 } }
+
+    await store.clearCurrentSession()
+    assert.equal(clearSessionIpcCalled, 1)
+    assert.equal(store.report, null)
+    assert.equal(store.hasActiveTask, false)
+    assert.equal(store.selectedItems.length, 0)
+    assert.equal(store.bundleResult, null)
+    assert.equal(store.aiMessages.length, 0)
+    assert.equal(store.computeMode, 'online', 'clear must preserve computeMode')
+    assert.equal(store.status.localBuilds.length, 1, 'clear must preserve saved localBuilds list')
+
+    // Late online events & late IPC resolve MUST NOT backfill!
+    store.setProgress({ taskId: 'task-online-clear', jobId: 'job-online-clear', mode: 'online', jobStatus: 'running', stage: 'gems', percent: 70 })
+    store.applyStageResult({
+      taskId: 'task-online-clear',
+      jobId: 'job-online-clear',
+      mode: 'online',
+      completedStages: ['load', 'gems'],
+      partialReport: { sessionId: 'partial-late', sourceLabel: 'LatePartial', partial: true, snapshot: makeSampleSnapshot() }
+    })
+    store.applyTaskFinished({
+      taskId: 'task-online-clear',
+      jobId: 'job-online-clear',
+      mode: 'online',
+      success: true,
+      cancelled: false,
+      report: { sessionId: 'late-finished', sourceLabel: 'LateFinished', computeMode: 'online', snapshot: makeSampleSnapshot() }
+    })
+    releaseLateOnline?.({
+      success: true,
+      data: { sessionId: 'late-ipc', sourceLabel: 'LateIpcHero', computeMode: 'online', snapshot: makeSampleSnapshot() }
+    })
+    assert.equal(await inFlightOnline, false)
+    assert.equal(store.report, null, 'late online result MUST NOT backfill after clear')
+    assert.equal(store.hasActiveTask, false)
+
+    // Re-diagnose after clear succeeds cleanly
+    electronApi.pobAdvisor.analyze = async () => ({
+      success: true,
+      data: { sessionId: 'reimport-1', sourceLabel: 'ReimportedHero', computeMode: 'online', snapshot: makeSampleSnapshot() }
+    })
+    const reimportOk = await store.analyze({ source: 'code', code: 'new-code' })
+    assert.equal(reimportOk, true)
+    assert.equal(store.report?.sourceLabel, 'ReimportedHero')
+  } finally {
+    electronApi.pobAdvisor = origPobAdvisorApi
+    await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
 
@@ -1395,7 +1644,7 @@ Adds 60 to 120 Lightning Damage
       onlineClient: realOnlineClient,
       tradeClient: mockTradeClient
     })
-    await svc.acceptOnlineConsent()
+    await svc.setComputeMode({ mode: 'online' })
     svc.onlineProvider.pollIntervalMs = 5
     svc.onlineProvider.heartbeatIntervalMs = 5000
 

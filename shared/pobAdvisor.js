@@ -336,31 +336,12 @@ export const ADVISOR_SCENARIOS = Object.freeze({
 
 export const ADVISOR_COMPUTE_MODES = Object.freeze({
   local: { id: 'local', label: '本地 PoB' },
-  online: { id: 'online', label: '在线计算' }
+  online: { id: 'online', label: '在线 PoB' }
 })
 
 export function normalizeComputeMode(mode) {
   return mode === 'online' ? 'online' : (mode === 'local' ? 'local' : null)
 }
-
-export const ONLINE_CONSENT_VERSION = 1
-
-export const ONLINE_DATA_SCOPE_NOTICE = Object.freeze({
-  title: '首次使用在线 PoB 计算 — 数据范围说明',
-  summary: '开启在线计算后，系统会将当前构筑的去标识计算数据加密传输至官方在线 PoB 计算服务，计算完成后立即销毁临时数据。',
-  uploadedItems: [
-    '去标识后的构筑 XML（装备、技能、天赋树、战斗配置与光环/灵体设定）',
-    '参考构筑对比或组合试算所需的去标识构筑/补丁文本',
-    '按需执行市集淘装或守望之眼实算时，当前待试算的候选装备文本（每批最多 20 件）'
-  ],
-  neverUploadedItems: [
-    '官网登录凭据、Cookie / POESESSID、账号名、角色名、论坛 ID',
-    '本地 PoB 安装目录、存档路径或任何本机文件系统路径',
-    '构筑备注（Notes）、导入历史标签与 AI 解读 API Key',
-    '市集卖家账号、密语文本与藏身处令牌（官网取数与 AI 解读始终在本地客户端完成）'
-  ],
-  retentionNote: '所有在线计算输入与结果均采用端到端传输加密与服务端临时加密暂存，最终结果交付后立即销毁，最长保留不超过 5 分钟；不会在本地计算失败时自动上传。'
-})
 
 export const ONLINE_ANALYSIS_STAGES = Object.freeze([
   { id: 'load', label: '加载构筑与配置' },
@@ -397,7 +378,6 @@ export const ADVISOR_ERROR_CODES = Object.freeze({
   AI_REQUEST_FAILED: 'AI_REQUEST_FAILED',
   CANCELLED: 'CANCELLED',
   TASK_ALREADY_RUNNING: 'TASK_ALREADY_RUNNING',
-  ONLINE_CONSENT_REQUIRED: 'ONLINE_CONSENT_REQUIRED',
   ONLINE_UNAVAILABLE: 'POB_SERVICE_UNAVAILABLE',
   ONLINE_PAUSED: 'POB_SERVICE_PAUSED',
   ONLINE_DEVICE_BUSY: 'POB_DEVICE_BUSY',

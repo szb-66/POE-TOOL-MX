@@ -13,7 +13,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
     status: input => service.getStatus(input || {}),
     'refresh-online-status': () => service.refreshOnlineStatus(),
     'set-compute-mode': input => service.setComputeMode(input || {}),
-    'accept-online-consent': input => service.acceptOnlineConsent(input || {}),
+    'clear-session': () => service.clearCurrentSession(),
     'active-task': () => service.probeBackgroundRecovery(),
     'cancel-task': () => service.cancelActiveTask(),
     analyze: input => service.analyze(input),
