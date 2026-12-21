@@ -23,12 +23,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   localization: {
     catalog: input => ipcRenderer.invoke('localization:catalog', input),
     status: () => ipcRenderer.invoke('localization:status'),
+    selectClient: input => ipcRenderer.invoke('localization:select-client', input),
     scan: input => ipcRenderer.invoke('localization:scan', input),
     check: () => ipcRenderer.invoke('localization:check'),
     download: () => ipcRenderer.invoke('localization:download'),
     apply: input => ipcRenderer.invoke('localization:apply', input),
     restore: input => ipcRenderer.invoke('localization:restore', input),
-    pickDirectory: () => ipcRenderer.invoke('localization:pick-directory'),
+    pickDirectory: input => ipcRenderer.invoke('localization:pick-directory', input),
     onState: callback => {
       const listener = (_event, state) => callback(state)
       ipcRenderer.on('localization:state-changed', listener)

@@ -2,7 +2,14 @@ import { ipcMain, dialog } from 'electron'
 import { localizedSearchExpression } from '../localization/searchExpression.js'
 
 export function registerLocalizationHandlers(service, getMainWindow, runtime = null, onboardingTelemetry = null) {
-  const operations = { status: () => service.getStatus(), scan: value => service.scan(value), check: () => service.check(), download: () => service.download(), apply: value => service.apply(value), restore: value => service.restore(value),
+  const operations = {
+    status: () => service.getStatus(),
+    'select-client': value => service.selectClient(value),
+    scan: value => service.scan(value),
+    check: () => service.check(),
+    download: () => service.download(),
+    apply: value => service.apply(value),
+    restore: value => service.restore(value),
     catalog: input => {
       if (!Array.isArray(input?.texts) || input.texts.length > 2000 || input.texts.some(text => typeof text !== 'string' || text.length > 8192)) throw new Error('词库查询格式无效')
       const revision = runtime?.current().revision || ''
@@ -34,12 +41,17 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
       }
     })
   }
-  ipcMain.handle('localization:pick-directory', async event => {
+  ipcMain.handle('localization:pick-directory', async (event, input) => {
     const owner = getMainWindow()
     if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { success: false, error: { message: '仅允许主窗口选择游戏目录' } }
     try {
       service.requireInternational()
-      const result = await dialog.showOpenDialog(owner, { title: '选择国际服游戏安装目录（Steam 或官网独立客户端）', properties: ['openDirectory'] })
+      const title = input?.clientKind === 'standalone'
+        ? '选择官网独立客户端安装目录'
+        : input?.clientKind === 'steam'
+          ? '选择 Steam 国际服游戏安装目录'
+          : '选择国际服游戏安装目录（Steam 或官网独立客户端）'
+      const result = await dialog.showOpenDialog(owner, { title, properties: ['openDirectory'] })
       return { success: true, canceled: result.canceled, gameDirectory: result.filePaths[0] || '' }
     } catch (error) { return { success: false, error: { message: error.message } } }
   })

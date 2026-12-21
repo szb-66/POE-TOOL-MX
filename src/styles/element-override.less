@@ -72,6 +72,20 @@ html:is(.app-dark-theme, .app-light-theme) {
     --el-radio-button-checked-bg-color: var(--brand-color);
     --el-radio-button-checked-border-color: var(--brand-color);
   }
+  .el-segmented {
+    --el-segmented-color: var(--text-regular);
+    --el-segmented-bg-color: var(--surface-2);
+    --el-segmented-padding: 3px;
+    --el-segmented-item-selected-color: var(--brand-on-color);
+    --el-segmented-item-selected-bg-color: var(--brand-color);
+    --el-segmented-item-selected-disabled-bg-color: color-mix(in srgb, var(--brand-color) 55%, var(--surface-2));
+    --el-segmented-item-hover-color: var(--text-primary);
+    --el-segmented-item-hover-bg-color: var(--surface-hover);
+    --el-segmented-item-active-bg-color: var(--surface-hover);
+    --el-segmented-item-disabled-color: var(--el-text-color-disabled);
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+  }
   .el-button {
     border-color: var(--border-base);
     background: var(--surface-2);

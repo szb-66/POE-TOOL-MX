@@ -493,6 +493,7 @@ const mockApi = {
   localization: {
     catalog: () => Promise.resolve({ success: true, data: { revision: '', aliases: [] } }),
     status: () => Promise.resolve({ success: true, data: { supported: false, busy: false, helperAvailable: false } }),
+    selectClient: () => Promise.reject(new Error('请在桌面版中切换国际服客户端版本')),
     scan: () => Promise.reject(new Error('请在桌面版中扫描游戏资源')),
     check: () => Promise.reject(new Error('请在桌面版中检查翻译资源')),
     download: () => Promise.reject(new Error('请在桌面版中下载翻译资源')),
@@ -1008,13 +1009,14 @@ export const electronApi = isElectron ? {
   },
   localization: {
     status: () => window.electronAPI.localization.status(),
+    selectClient: input => window.electronAPI.localization.selectClient(craftingIpcPayload(input)),
     catalog: input => window.electronAPI.localization.catalog(craftingIpcPayload(input)),
     scan: input => window.electronAPI.localization.scan(craftingIpcPayload(input)),
     check: () => window.electronAPI.localization.check(),
     download: () => window.electronAPI.localization.download(),
     apply: input => window.electronAPI.localization.apply(craftingIpcPayload(input)),
     restore: input => window.electronAPI.localization.restore(craftingIpcPayload(input)),
-    pickDirectory: () => window.electronAPI.localization.pickDirectory(),
+    pickDirectory: input => window.electronAPI.localization.pickDirectory(input ? craftingIpcPayload(input) : undefined),
     onState: callback => window.electronAPI.localization.onState(callback)
   },
   pobLauncher: {

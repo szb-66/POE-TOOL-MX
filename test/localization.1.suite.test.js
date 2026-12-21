@@ -126,7 +126,7 @@ function mountSettings(localization, marketLocalization) {
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'); const app = renderer.createApp(component)
-  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch']) {
+  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-segmented', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch']) {
     app.component(name, { setup: (_, { attrs, slots }) => () => Vue.h(name === 'el-button' ? 'button' : 'div', attrs, name === 'el-alert' ? attrs.title : slots.default?.()) })
   }
   app.mount(root)
@@ -159,7 +159,7 @@ test('切简体允许自动检测目录，单次提交完整任务并展示进�
   const request = view.button('切简体').props.onClick()
   await view.button('切简体').props.onClick()
   await view.button('切繁体').props.onClick()
-  assert.deepEqual(calls, [['apply', { gameDirectory: '', mode: 'simplified' }]])
+  assert.deepEqual(calls, [['apply', { clientKind: 'steam', gameDirectory: '', mode: 'simplified' }]])
   emitState({ ...initial, busy: true, phase: 'download', progress: { completed: 2, total: 5 } })
   await Vue.nextTick()
   assert.equal(view.button('切简体').props.disabled, true)
@@ -172,7 +172,7 @@ test('切简体允许自动检测目录，单次提交完整任务并展示进�
   assert.match(view.text(view.root), /30 \/ 2 \/ 1/)
   assert.equal(view.button('恢复原版').props.disabled, false)
   await view.button('恢复原版').props.onClick(); await Vue.nextTick()
-  assert.deepEqual(calls[1], ['restore', { gameDirectory: applied.gameDirectory }])
+  assert.deepEqual(calls[1], ['restore', { clientKind: 'steam', gameDirectory: applied.gameDirectory }])
   assert.match(view.text(view.root), /尚未切换/)
 })
 
@@ -191,7 +191,7 @@ test('切繁体提交本地模式，单独展示忙碌状态且不展示零值�
   assert.equal(view.button('切繁体').props.loading, true)
   assert.equal(view.button('切简体').props.loading, false)
   assert.equal(view.button('切简体').props.disabled, true)
-  assert.deepEqual(calls, [{ gameDirectory: '', mode: 'traditional' }])
+  assert.deepEqual(calls, [{ clientKind: 'steam', gameDirectory: '', mode: 'traditional' }])
   finishApply({ success: true, data: { helperAvailable: true, mode: 'traditional', scan: { applied: true, mode: 'traditional', counts: { simplified: 0, traditional: 0, english: 0 } } } })
   await request; await Vue.nextTick()
   assert.match(view.text(view.root), /已切换繁体，可以启动游戏/)
@@ -781,7 +781,12 @@ test('客户端国服服务拒绝执行，独立国际服设置不读写另一�
   assert.equal(calls, 1)
   assert.equal(fs.existsSync(path.join(cnRoot, 'settings.json')), false)
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(internationalRoot, 'settings.json'), 'utf8')), {
-    gameDirectory: 'chosen-steam', legacyGameDirectory: '', preferredMode: null
+    gameDirectory: 'chosen-steam',
+    clientKind: 'steam',
+    gameDirectories: { standalone: '', steam: 'chosen-steam' },
+    legacyGameDirectory: '',
+    preferredMode: null,
+    preferredModes: { standalone: null, steam: null }
   })
   assert.equal(cn.getStatus().gameDirectory, '')
 })

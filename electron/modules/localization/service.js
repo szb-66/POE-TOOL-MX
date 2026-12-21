@@ -4,9 +4,56 @@ import { EventEmitter } from 'node:events'
 import { LocalizationDownloader, writeJsonAtomic } from './downloader.js'
 import { LocalizationHelperClient } from './helperClient.js'
 import { assertGameClientWritable, discoverGameClients, inspectGameClient } from './clientInstallation.js'
-import { createInstalledLocalizationVerifier } from './installedState.js'
+import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
 
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
+const VALID_CLIENT_KINDS = ['standalone', 'steam']
+
+function normalizeClientKind(value) {
+  return VALID_CLIENT_KINDS.includes(value) ? value : null
+}
+
+function normalizeDirectory(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function directoryCacheKey(directory) {
+  const trimmed = normalizeDirectory(directory)
+  if (!trimmed) return ''
+  return path.isAbsolute(trimmed) ? path.resolve(trimmed).toLowerCase() : trimmed.toLowerCase()
+}
+
+function otherClientKind(kind) {
+  return kind === 'standalone' ? 'steam' : kind === 'steam' ? 'standalone' : null
+}
+
+function clientKindMissingError(kind) {
+  if (kind === 'standalone') return new Error('未检测到官网版国际服游戏，请先选择官网版游戏安装目录')
+  if (kind === 'steam') return new Error('未检测到 Steam 版国际服游戏，请先选择 Steam 版游戏安装目录')
+  return new Error('未检测到国际服游戏，请先选择游戏安装目录')
+}
+
+function clientKindAmbiguousError(kind) {
+  if (kind === 'standalone') return new Error('检测到多个官网版国际服游戏目录，请先手动选择要汉化的目录')
+  if (kind === 'steam') return new Error('检测到多个 Steam 版国际服游戏目录，请先手动选择要汉化的目录')
+  return new Error('检测到多个国际服游戏目录，请先选择要汉化的目录')
+}
+
+function clientKindRequiredError(kind) {
+  if (kind === 'standalone') return new Error('请先选择官网版游戏安装目录')
+  if (kind === 'steam') return new Error('请先选择 Steam 版游戏安装目录')
+  return new Error('请先选择国际服游戏安装目录')
+}
+
+function clientKindMismatchError(requestedKind, actualKind) {
+  if (requestedKind === 'standalone' && actualKind === 'steam') {
+    return new Error('当前选择的是官网版，所选目录为 Steam 版国际服；请切换到 Steam 版或重新选择官网版目录')
+  }
+  if (requestedKind === 'steam' && actualKind === 'standalone') {
+    return new Error('当前选择的是 Steam 版，所选目录为官网独立客户端；请切换到官网版或重新选择 Steam 版目录')
+  }
+  return new Error('所选目录与当前选择的客户端版本不匹配')
+}
 
 function safeDiagnosticToken(value) {
   const token = typeof value === 'string' ? value.trim() : ''
@@ -86,30 +133,187 @@ export class LocalizationService extends EventEmitter {
     this.active = null
     this.ready = serverId === 'international' ? this.downloader.load('ready.json', startupObjects) : null
     this.pending = null
-    this.state = { supported: serverId === 'international', busy: false, closing: false, phase: '', mode: null, preferredMode: null, targetMode: null, gameDirectory: '', clientKind: null, games: [], scan: null, update: null, progress: null, error: '', lastPhase: null, lastErrorCode: null, lastErrorReasonCode: null, lastErrorType: null, lastErrorAt: null, resourceWarning: '', mappingState: 'none', mappingWarning: '' }
+    this.gameDirectories = { standalone: '', steam: '' }
+    this.preferredModes = { standalone: null, steam: null }
+    this.scanByDirectory = new Map()
+    this.clearedClients = new Set()
+    this.discoveredOnce = false
+    this.selectionSeq = 0
+    this.state = {
+      supported: serverId === 'international',
+      busy: false,
+      closing: false,
+      phase: '',
+      mode: null,
+      preferredMode: null,
+      targetMode: null,
+      gameDirectory: '',
+      clientKind: null,
+      gameDirectories: { standalone: '', steam: '' },
+      games: [],
+      scan: null,
+      update: null,
+      progress: null,
+      error: '',
+      lastPhase: null,
+      lastErrorCode: null,
+      lastErrorReasonCode: null,
+      lastErrorType: null,
+      lastErrorAt: null,
+      resourceWarning: '',
+      mappingState: 'none',
+      mappingWarning: ''
+    }
     let settings = {}
     try { settings = JSON.parse(fs.readFileSync(path.join(storageRoot, 'settings.json'), 'utf8')) } catch { /* 首次使用不扫描、不联网 */ }
-    this.state.gameDirectory = String(settings.gameDirectory || '')
-    this.legacyGameDirectory = String(settings.legacyGameDirectory ?? this.state.gameDirectory)
-    if (['simplified', 'traditional'].includes(settings.preferredMode)) this.state.preferredMode = settings.preferredMode
-    else if (settings.preferredMode === undefined && serverId === 'international') {
+    const savedDirectories = settings.gameDirectories && typeof settings.gameDirectories === 'object' ? settings.gameDirectories : null
+    if (savedDirectories) {
+      this.gameDirectories.standalone = normalizeDirectory(savedDirectories.standalone)
+      this.gameDirectories.steam = normalizeDirectory(savedDirectories.steam)
+    }
+    const legacyDir = normalizeDirectory(settings.gameDirectory)
+    const explicitKind = normalizeClientKind(settings.clientKind)
+    let inferredLegacyKind = null
+    if (legacyDir && (!savedDirectories || !explicitKind)) {
+      inferredLegacyKind = this.inferClientKind(legacyDir) || explicitKind || 'steam'
+    }
+    if (legacyDir && !savedDirectories) {
+      this.gameDirectories[inferredLegacyKind] = legacyDir
+    } else if (legacyDir && explicitKind && !this.gameDirectories[explicitKind]) {
+      this.gameDirectories[explicitKind] = legacyDir
+    }
+    const activeKind = explicitKind
+      || inferredLegacyKind
+      || (this.gameDirectories.standalone ? 'standalone' : this.gameDirectories.steam ? 'steam' : null)
+    this.state.clientKind = activeKind
+    this.state.gameDirectories = { ...this.gameDirectories }
+    this.state.gameDirectory = activeKind ? (this.gameDirectories[activeKind] || '') : legacyDir
+    this.legacyGameDirectory = String(settings.legacyGameDirectory ?? legacyDir)
+    const savedPreferredModes = settings.preferredModes && typeof settings.preferredModes === 'object' ? settings.preferredModes : null
+    if (savedPreferredModes) {
+      for (const kind of VALID_CLIENT_KINDS) {
+        if (['simplified', 'traditional'].includes(savedPreferredModes[kind])) {
+          this.preferredModes[kind] = savedPreferredModes[kind]
+        }
+      }
+    } else if (['simplified', 'traditional'].includes(settings.preferredMode)) {
+      if (activeKind) this.preferredModes[activeKind] = settings.preferredMode
+      else this.state.preferredMode = settings.preferredMode
+    } else if (settings.preferredMode === undefined && serverId === 'international') {
       // Legacy transactions retain the user's choice even when their Steam build is no longer active.
       try {
         const previous = JSON.parse(fs.readFileSync(path.join(storageRoot, 'transaction-active.json'), 'utf8'))
-        if (previous.version === 1 && (previous.mode === undefined || ['simplified', 'traditional'].includes(previous.mode))) this.state.preferredMode = previous.mode || 'simplified'
+        if (previous.version === 1 && (previous.mode === undefined || ['simplified', 'traditional'].includes(previous.mode))) {
+          const mode = previous.mode || 'simplified'
+          const kind = normalizeClientKind(previous.clientKind) || activeKind
+          if (kind) this.preferredModes[kind] = mode
+          else this.state.preferredMode = mode
+        }
       } catch { /* 没有历史选择 */ }
     }
+    if (activeKind) this.state.preferredMode = this.preferredModes[activeKind] ?? null
     this.refreshActiveValidation()
+  }
+  inferClientKind(directory, { allowInspect = true } = {}) {
+    const trimmed = normalizeDirectory(directory)
+    if (!trimmed) return null
+    const lower = trimmed.toLowerCase()
+    const matched = Array.isArray(this.state.games)
+      ? this.state.games.find(item => normalizeDirectory(item?.gameDirectory).toLowerCase() === lower)
+      : null
+    if (normalizeClientKind(matched?.clientKind)) return matched.clientKind
+    if (allowInspect) {
+      try {
+        const inspected = this.inspect(trimmed)
+        const kind = normalizeClientKind(inspected?.clientKind)
+          || (inspected?.ggpkPath ? 'standalone' : (inspected?.manifestPath || inspected?.indexPath ? 'steam' : null))
+        if (kind) return kind
+      } catch { /* 目录当前可能不存在、已移动或为测试桩路径 */ }
+    }
+    try {
+      const installationRoot = resolveInstalledLocalizationRoot(this.storageRoot, trimmed)
+      const active = JSON.parse(fs.readFileSync(path.join(installationRoot, 'transaction-active.json'), 'utf8'))
+      if (normalizeClientKind(active?.clientKind)) return active.clientKind
+    } catch { /* 无事务记录 */ }
+    if (/[\\/]+steamapps[\\/]+common[\\/]/i.test(trimmed)) return 'steam'
+    return null
+  }
+  matchingGamesForKind(clientKind, { allowUntaggedSteamFallback = false } = {}) {
+    const kind = normalizeClientKind(clientKind)
+    if (!kind || !Array.isArray(this.state.games)) return []
+    return this.state.games.filter(item => {
+      const itemKind = normalizeClientKind(item?.clientKind)
+        || (item?.ggpkPath ? 'standalone' : (item?.manifestPath || item?.indexPath ? 'steam' : null))
+      if (itemKind) return itemKind === kind
+      return allowUntaggedSteamFallback && kind === 'steam'
+    })
+  }
+  rememberScan(directory, scan) {
+    const key = directoryCacheKey(directory)
+    if (!key) return
+    if (scan && typeof scan === 'object') this.scanByDirectory.set(key, structuredClone(scan))
+    else this.scanByDirectory.delete(key)
+  }
+  resolveVerificationCandidate() {
+    if (this.activeCandidate) return this.activeCandidate
+    const directory = this.state.gameDirectory
+    if (!directory) return null
+    try {
+      const installationRoot = resolveInstalledLocalizationRoot(this.storageRoot, directory)
+      const active = JSON.parse(fs.readFileSync(path.join(installationRoot, 'transaction-active.json'), 'utf8'))
+      const releaseId = typeof active?.releaseId === 'string' ? active.releaseId : ''
+      if (!releaseId) return null
+      if (this.ready?.manifest?.releaseId === releaseId) return this.ready
+      return this.downloader.loadRevision?.(releaseId) || null
+    } catch {
+      return null
+    }
+  }
+  hasOtherActiveSimplified() {
+    const currentKind = normalizeClientKind(this.state.clientKind)
+    const otherKind = otherClientKind(currentKind)
+    const otherDir = otherKind ? this.gameDirectories[otherKind] : ''
+    if (!otherDir || !this.activeCandidate) return false
+    try {
+      const verified = this.verifyInstalled({
+        storageRoot: this.storageRoot,
+        gameDirectory: otherDir,
+        releaseId: this.activeCandidate.manifest.releaseId,
+        allowTraditional: false
+      })
+      return Boolean(verified?.ready)
+    } catch { return false }
   }
   refreshActiveValidation() {
     if (this.serverId !== 'international') { this.active = null; return }
-    const candidate = this.activeCandidate
-    const verification = this.verifyInstalled({ storageRoot: this.storageRoot, gameDirectory: this.state.gameDirectory, releaseId: candidate?.manifest.releaseId, allowTraditional: true })
+    const currentKind = normalizeClientKind(this.state.clientKind)
+    const otherKind = otherClientKind(currentKind)
+    const hasOtherConfigured = Boolean(otherKind && this.gameDirectories[otherKind])
+    if (!this.state.gameDirectory && hasOtherConfigured) {
+      this.active = null
+      Object.assign(this.state, { mode: null, mappingState: 'none', mappingWarning: '' })
+      return
+    }
+    const candidate = this.resolveVerificationCandidate()
+    const verification = this.verifyInstalled({
+      storageRoot: this.storageRoot,
+      gameDirectory: this.state.gameDirectory,
+      releaseId: candidate?.manifest.releaseId,
+      allowTraditional: true
+    })
+    if (!verification.ready && verification.installed === false && this.state.gameDirectory) {
+      this.active = null
+      Object.assign(this.state, { mode: null, mappingState: 'none', mappingWarning: '' })
+      return
+    }
     if (!candidate && !this.state.mode && !verification.mode) return
     this.active = verification.ready && candidate && (!verification.resourceVersion || verification.resourceVersion === candidate.manifest.releaseId) ? candidate : null
-    if (verification.clientKind) this.state.clientKind = verification.clientKind
-    Object.assign(this.state, { mode: verification.ready ? verification.mode || this.state.mode || (candidate ? 'simplified' : null) : null,
-      mappingState: verification.ready ? this.active ? 'active' : 'none' : 'unavailable', mappingWarning: verification.ready ? '' : verification.reason })
+    if (verification.clientKind && !this.state.clientKind) this.state.clientKind = verification.clientKind
+    Object.assign(this.state, {
+      mode: verification.ready ? verification.mode || this.state.mode || (candidate ? 'simplified' : null) : null,
+      mappingState: verification.ready ? (this.active ? 'active' : 'none') : 'unavailable',
+      mappingWarning: verification.ready ? '' : verification.reason
+    })
   }
   getActiveEntries() { this.refreshActiveValidation(); return this.active?.entries || [] }
   getActiveRevision() { this.refreshActiveValidation(); return this.active?.manifest.releaseId || '' }
@@ -136,7 +340,16 @@ export class LocalizationService extends EventEmitter {
   }
   getStatus() {
     this.refreshActiveValidation()
-    return structuredClone({ ...this.state, serverId: this.serverId, helperAvailable: this.helper.available(), resourceVersion: this.getActiveRevision(), readyVersion: this.ready?.manifest.releaseId || '', sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '', entryCount: this.active?.entries.length || 0 })
+    return structuredClone({
+      ...this.state,
+      gameDirectories: { ...this.gameDirectories },
+      serverId: this.serverId,
+      helperAvailable: this.helper.available(),
+      resourceVersion: this.getActiveRevision(),
+      readyVersion: this.ready?.manifest.releaseId || '',
+      sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '',
+      entryCount: this.active?.entries.length || 0
+    })
   }
   publish(patch = {}) { Object.assign(this.state, patch); const state = this.getStatus(); this.emit('state', state); return state }
   requireInternational() { if (this.serverId !== 'international') throw new Error('游戏汉化仅适用于国际服客户端') }
@@ -216,16 +429,99 @@ export class LocalizationService extends EventEmitter {
   }
   progress = value => this.publish({ progress: value })
   saveSettings() {
-    writeJsonAtomic(path.join(this.storageRoot, 'settings.json'), { gameDirectory: this.state.gameDirectory,
-      legacyGameDirectory: this.legacyGameDirectory, preferredMode: this.state.preferredMode })
+    writeJsonAtomic(path.join(this.storageRoot, 'settings.json'), {
+      gameDirectory: this.state.gameDirectory,
+      clientKind: this.state.clientKind,
+      gameDirectories: { ...this.gameDirectories },
+      legacyGameDirectory: this.legacyGameDirectory,
+      preferredMode: this.state.preferredMode,
+      preferredModes: { ...this.preferredModes }
+    })
   }
-  selectedGame(input) {
-    const directory = String(input?.gameDirectory || this.state.gameDirectory || '')
-    const game = this.inspect(directory)
-    this.state.gameDirectory = game.gameDirectory
-    this.state.clientKind = game.clientKind || (game.ggpkPath ? 'standalone' : 'steam')
+  async selectClient(input = {}) {
+    this.requireInternational()
+    if (this.state.closing) throw new Error('助手正在退出或重启，暂不接受新的汉化操作')
+    if (this.state.busy) throw new Error('已有汉化操作正在执行，请等待完成')
+    const clientKind = normalizeClientKind(input?.clientKind)
+    if (!clientKind) throw new Error('请选择有效的国际服客户端版本（官网版或 Steam 版）')
+    const seq = ++this.selectionSeq
+    const hasExplicitDirectory = typeof input?.gameDirectory === 'string'
+    let nextDirectory
+    if (hasExplicitDirectory) {
+      const trimmed = normalizeDirectory(input.gameDirectory)
+      if (trimmed) {
+        const detectedKind = this.inferClientKind(trimmed)
+        if (detectedKind && detectedKind !== clientKind) {
+          throw clientKindMismatchError(clientKind, detectedKind)
+        }
+        nextDirectory = path.isAbsolute(trimmed) ? path.resolve(trimmed) : trimmed
+        this.clearedClients.delete(clientKind)
+      } else {
+        nextDirectory = ''
+        this.clearedClients.add(clientKind)
+      }
+      this.gameDirectories[clientKind] = nextDirectory
+    } else {
+      nextDirectory = this.gameDirectories[clientKind] || ''
+      if (!nextDirectory && !this.clearedClients.has(clientKind)) {
+        if (!this.discoveredOnce && !this.state.games.length) {
+          try {
+            const discovered = await this.discover()
+            if (seq !== this.selectionSeq || this.state.busy || this.state.closing) return this.getStatus()
+            this.state.games = Array.isArray(discovered) ? discovered : []
+            this.discoveredOnce = true
+          } catch { /* 自动探测失败不阻断版本切换，用户仍可手动选择目录 */ }
+        }
+        if (seq !== this.selectionSeq || this.state.busy || this.state.closing) return this.getStatus()
+        const matching = this.matchingGamesForKind(clientKind)
+        if (matching.length === 1) {
+          nextDirectory = matching[0].gameDirectory
+          this.gameDirectories[clientKind] = nextDirectory
+        }
+      }
+    }
+    if (seq !== this.selectionSeq || this.state.busy || this.state.closing) return this.getStatus()
+    const cachedScan = nextDirectory ? (this.scanByDirectory.get(directoryCacheKey(nextDirectory)) || null) : null
+    Object.assign(this.state, {
+      clientKind,
+      gameDirectory: nextDirectory,
+      gameDirectories: { ...this.gameDirectories },
+      preferredMode: this.preferredModes[clientKind] ?? null,
+      scan: cachedScan,
+      error: '',
+      resourceWarning: '',
+      mode: null,
+      mappingState: 'none',
+      mappingWarning: ''
+    })
+    this.refreshActiveValidation()
     this.saveSettings()
-    return game
+    return this.publish()
+  }
+  selectedGame(input = {}) {
+    const requestedKind = normalizeClientKind(input?.clientKind) || this.state.clientKind
+    const hasExplicitDirectory = typeof input?.gameDirectory === 'string'
+    const directory = hasExplicitDirectory
+      ? normalizeDirectory(input.gameDirectory)
+      : (requestedKind ? this.gameDirectories[requestedKind] : this.state.gameDirectory)
+    if (!directory) {
+      throw clientKindRequiredError(requestedKind)
+    }
+    const game = this.inspect(directory)
+    const actualKind = normalizeClientKind(game.clientKind)
+      || (game.ggpkPath ? 'standalone' : (game.manifestPath || game.indexPath ? 'steam' : null))
+    if (requestedKind && actualKind && actualKind !== requestedKind) {
+      throw clientKindMismatchError(requestedKind, actualKind)
+    }
+    const resolvedKind = requestedKind || actualKind || 'steam'
+    this.clearedClients.delete(resolvedKind)
+    this.gameDirectories[resolvedKind] = game.gameDirectory
+    this.state.clientKind = resolvedKind
+    this.state.gameDirectory = game.gameDirectory
+    this.state.gameDirectories = { ...this.gameDirectories }
+    this.state.preferredMode = this.preferredModes[resolvedKind] ?? null
+    this.saveSettings()
+    return { ...game, clientKind: resolvedKind }
   }
   helperInput(game, bundle = this.ready || this.active) {
     return {
@@ -234,17 +530,18 @@ export class LocalizationService extends EventEmitter {
       entries: bundle?.entries || [], manifest: bundle?.manifest || null
     }
   }
-  clearActive() {
+  clearActive({ keepSharedIfOtherActive = false } = {}) {
     this.active = null
-    this.activeCandidate = null
     this.state.mode = null
+    if (keepSharedIfOtherActive && this.hasOtherActiveSimplified()) return
+    this.activeCandidate = null
     const file = path.join(this.storageRoot, 'active.json')
     if (fs.existsSync(file)) fs.unlinkSync(file)
   }
   reconcileApplied(scan) {
-    if (scan?.clientKind) this.state.clientKind = scan.clientKind
+    if (scan?.clientKind && !this.state.clientKind) this.state.clientKind = scan.clientKind
     if (scan?.applied === false) {
-      this.clearActive()
+      this.clearActive({ keepSharedIfOtherActive: true })
       Object.assign(this.state, { mappingState: 'none', mappingWarning: '' })
       return
     }
@@ -253,7 +550,7 @@ export class LocalizationService extends EventEmitter {
     const revision = scan.resourceVersion
     const bundle = [this.activeCandidate, this.ready].find(value => value && value.manifest.releaseId === revision) || this.downloader.loadRevision?.(revision)
     if (!bundle) {
-      this.clearActive()
+      this.clearActive({ keepSharedIfOtherActive: true })
       if (scan.mode === 'traditional') Object.assign(this.state, { mode: 'traditional', mappingState: 'none', mappingWarning: '' })
       else Object.assign(this.state, { mappingState: 'unavailable', mappingWarning: '已应用汉化与本地可验证词库不匹配，中文物品查价暂不可用；请重新切简体' })
       return
@@ -263,16 +560,29 @@ export class LocalizationService extends EventEmitter {
     this.active = bundle
     Object.assign(this.state, { mappingState: 'active', mappingWarning: '' })
   }
-  async scanGame(input, writable = false) {
+  async scanGame(input = {}, writable = false) {
     this.state.games = await this.discover()
-    const directory = typeof input.gameDirectory === 'string' ? input.gameDirectory : this.state.gameDirectory
+    this.discoveredOnce = true
+    const requestedKind = normalizeClientKind(input?.clientKind) || this.state.clientKind
+    const hasExplicitDirectory = typeof input?.gameDirectory === 'string'
+    let directory = hasExplicitDirectory
+      ? normalizeDirectory(input.gameDirectory)
+      : (requestedKind ? this.gameDirectories[requestedKind] : this.state.gameDirectory)
     if (!directory) {
-      if (this.state.games.length !== 1) throw new Error(this.state.games.length ? '检测到多个国际服游戏目录，请先选择要汉化的目录' : '未检测到国际服游戏，请先选择游戏安装目录')
-      input = { ...input, gameDirectory: this.state.games[0].gameDirectory }
-    } else input = { ...input, gameDirectory: directory }
-    let game = this.selectedGame(input)
+      const candidates = requestedKind
+        ? this.matchingGamesForKind(requestedKind, { allowUntaggedSteamFallback: true })
+        : this.state.games
+      if (candidates.length !== 1) {
+        throw candidates.length
+          ? clientKindAmbiguousError(requestedKind)
+          : clientKindMissingError(requestedKind)
+      }
+      directory = candidates[0].gameDirectory
+    }
+    let game = this.selectedGame({ ...input, clientKind: requestedKind, gameDirectory: directory })
     if (writable) game = await this.assertWritable(game.gameDirectory)
     const scan = await this.helper.run('scan', this.helperInput(game, null), this.progress)
+    this.rememberScan(game.gameDirectory, scan)
     this.reconcileApplied(scan)
     this.publish({ scan })
     return game
@@ -292,7 +602,9 @@ export class LocalizationService extends EventEmitter {
     })
   }
   async apply(input = {}) {
-    const mode = input?.mode === undefined ? this.state.preferredMode || 'simplified' : input.mode
+    const requestedKind = normalizeClientKind(input?.clientKind) || this.state.clientKind
+    const fallbackPreferredMode = requestedKind ? this.preferredModes[requestedKind] : this.state.preferredMode
+    const mode = input?.mode === undefined ? fallbackPreferredMode || 'simplified' : input.mode
     if (!['simplified', 'traditional'].includes(mode)) throw new Error('请选择简体或繁体模式')
     return this.perform('scan', async () => {
       const cachedReleaseIds = [...new Set([this.ready, this.activeCandidate].filter(Boolean).map(value => value.manifest.releaseId))]
@@ -347,7 +659,10 @@ export class LocalizationService extends EventEmitter {
         this.publish({ scan })
         throw new Error('游戏已应用的语言模式或资源版本与本次请求不一致，请重试切换游戏语言以确认状态')
       }
+      this.rememberScan(game.gameDirectory, scan)
       this.reconcileApplied(scan)
+      const resolvedKind = normalizeClientKind(game.clientKind) || this.state.clientKind
+      if (resolvedKind) this.preferredModes[resolvedKind] = mode
       this.state.preferredMode = mode
       this.saveSettings()
       return this.publish({ scan })
@@ -355,10 +670,14 @@ export class LocalizationService extends EventEmitter {
   }
   async restore(input = {}) {
     return this.perform('restore', async () => {
-      const game = await this.assertWritable(this.selectedGame(input).gameDirectory)
+      const selected = this.selectedGame(input)
+      const game = await this.assertWritable(selected.gameDirectory)
       const scan = await this.helper.run('restore', this.helperInput(game, null), this.progress)
       if (scan?.restored !== true && scan?.applied !== false) throw new Error('汉化组件未确认原版恢复完成，请重试恢复原版以确认状态')
-      this.clearActive()
+      this.rememberScan(game.gameDirectory, scan)
+      this.clearActive({ keepSharedIfOtherActive: true })
+      const resolvedKind = normalizeClientKind(selected.clientKind) || this.state.clientKind
+      if (resolvedKind) this.preferredModes[resolvedKind] = null
       this.state.preferredMode = null
       this.saveSettings()
       Object.assign(this.state, { mappingState: 'none', mappingWarning: '', resourceWarning: '' })

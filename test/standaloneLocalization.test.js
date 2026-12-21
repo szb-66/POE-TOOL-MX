@@ -22,6 +22,7 @@ import {
 import { LocalizationService } from '../electron/modules/localization/service.js'
 import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { MarketLocalizationService } from '../electron/modules/marketLocalization/service.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { buildSyntheticGgpk, createStandaloneGameFixture } from './helpers/standaloneGgpkFixture.js'
 
 function temporary(t) {
@@ -65,15 +66,34 @@ function mountSettings(localization, marketLocalization) {
   })
   const root = node('root')
   const app = renderer.createApp(component)
-  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch']) {
+  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-segmented', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch']) {
+    const tag = name === 'el-button'
+      ? 'button'
+      : name === 'el-switch'
+        ? 'switch'
+        : name === 'el-segmented'
+          ? 'segmented'
+          : name === 'el-input'
+            ? 'input'
+            : name === 'el-select'
+              ? 'select'
+              : 'div'
     app.component(name, {
-      setup: (_, { attrs, slots }) => () => Vue.h(name === 'el-button' ? 'button' : name === 'el-switch' ? 'switch' : 'div', attrs, name === 'el-alert' ? attrs.title : slots.default?.())
+      setup: (_, { attrs, slots }) => () => Vue.h(tag, attrs, name === 'el-alert' ? attrs.title : slots.default?.())
     })
   }
   app.mount(root)
   const flatten = target => [target, ...target.children.flatMap(flatten)]
   const text = target => target.text + target.children.map(text).join('')
-  return { app, root, text, flatten, find: predicate => flatten(root).find(predicate) }
+  return {
+    app,
+    root,
+    text,
+    flatten,
+    find: predicate => flatten(root).find(predicate),
+    findAll: predicate => flatten(root).filter(predicate),
+    button: label => flatten(root).find(node => node.type === 'button' && text(node) === label)
+  }
 }
 
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); await Vue.nextTick() }
@@ -283,29 +303,290 @@ test('市集翻译在官网独立客户端下被明确拦截，Steam 端保持�
   assert.equal(steamMarket.managedState().gameDirectory, steamDir)
 })
 
-test('GameLocalizationSettings 双装展示客户端标签并在官网版禁用市集翻译开关', async t => {
-  const state = {
+test('GameLocalizationSettings 使用官网版/Steam版分段切换，无重复下拉框，隔离状态且切换不自动打补丁', async t => {
+  const calls = []
+  let currentState = {
     helperAvailable: true,
     busy: false,
     clientKind: 'standalone',
     gameDirectory: 'E:\\POE Guojifu',
+    gameDirectories: { standalone: 'E:\\POE Guojifu', steam: '' },
+    mode: 'simplified',
+    mappingState: 'active',
     games: [
-      { clientKind: 'steam', gameDirectory: 'E:\\SteamLibrary\\steamapps\\common\\Path of Exile' },
       { clientKind: 'standalone', gameDirectory: 'E:\\POE Guojifu' }
     ],
-    scan: { clientKind: 'standalone', gameVersion: '3.30.0f', applied: false }
+    scan: { clientKind: 'standalone', gameVersion: '3.30.0f', applied: true, mode: 'simplified' }
   }
   const view = mountSettings(
-    { status: async () => ({ success: true, data: state }), onState: () => () => {} },
+    {
+      status: async () => ({ success: true, data: currentState }),
+      selectClient: async payload => {
+        calls.push(['selectClient', payload])
+        if (payload.clientKind === 'steam' && payload.gameDirectory === undefined) {
+          currentState = {
+            ...currentState,
+            clientKind: 'steam',
+            gameDirectory: currentState.gameDirectories.steam,
+            mode: null,
+            mappingState: 'none',
+            scan: null
+          }
+        } else if (payload.clientKind === 'steam' && typeof payload.gameDirectory === 'string') {
+          currentState = {
+            ...currentState,
+            clientKind: 'steam',
+            gameDirectory: payload.gameDirectory,
+            gameDirectories: { ...currentState.gameDirectories, steam: payload.gameDirectory },
+            mode: null,
+            mappingState: 'none',
+            scan: null
+          }
+        } else if (payload.clientKind === 'standalone' && payload.gameDirectory === undefined) {
+          currentState = {
+            ...currentState,
+            clientKind: 'standalone',
+            gameDirectory: currentState.gameDirectories.standalone,
+            mode: 'simplified',
+            mappingState: 'active',
+            scan: { clientKind: 'standalone', gameVersion: '3.30.0f', applied: true, mode: 'simplified' }
+          }
+        }
+        return { success: true, data: currentState }
+      },
+      pickDirectory: async payload => {
+        calls.push(['pickDirectory', payload])
+        return { success: true, canceled: false, gameDirectory: 'D:\\SteamLibrary\\steamapps\\common\\Path of Exile' }
+      },
+      apply: async payload => {
+        calls.push(['apply', payload])
+        return { success: true, data: currentState }
+      },
+      restore: async payload => {
+        calls.push(['restore', payload])
+        return { success: true, data: currentState }
+      },
+      onState: () => () => {}
+    },
     { status: async () => ({ success: true, data: { state: 'disabled', autoEnabled: false, enabled: false, busy: false } }), onState: () => () => {} }
   )
   t.after(() => view.app.unmount())
   await flush()
+
+  // 仅有一个路径输入框、无下方重复下拉框、分段切换包含官网版与 Steam 版
+  assert.equal(view.findAll(node => node.type === 'select').length, 0)
+  assert.equal(view.findAll(node => node.type === 'input').length, 1)
+  const segmented = view.find(node => node.type === 'segmented')
+  assert.ok(segmented)
+  assert.deepEqual(segmented.props.options, [
+    { label: '官网版', value: 'standalone' },
+    { label: 'Steam 版', value: 'steam' }
+  ])
+  assert.equal(segmented.props.modelValue, 'standalone')
+  assert.equal(view.find(node => node.type === 'input').props['model-value'], 'E:\\POE Guojifu')
+
   const fullText = view.text(view.root)
   assert.match(fullText, /支持 Steam 与官网独立客户端本体简繁汉化/)
   assert.match(fullText, /官网独立客户端（Content\.ggpk）/)
   assert.match(fullText, /官网独立客户端暂不支持市集翻译/)
   assert.match(fullText, /PackCheck\.exe/)
-  const marketSwitch = view.find(node => node.type === 'switch')
-  assert.equal(marketSwitch.props.disabled, true)
+  assert.equal(view.find(node => node.type === 'switch').props.disabled, true)
+
+  // 切换到未配置的 Steam 版：输入框必须为空（不串用官网版目录），恢复按钮禁用，状态清零，且不触发 apply
+  segmented.props['onUpdate:modelValue']('steam')
+  await segmented.props.onChange('steam')
+  await Vue.nextTick()
+  assert.equal(view.find(node => node.type === 'input').props['model-value'], '')
+  assert.equal(view.button('恢复原版').props.disabled, true)
+  assert.equal(view.find(node => node.type === 'switch').props.disabled, false)
+  assert.match(view.text(view.root), /Steam 国际服/)
+  assert.match(view.text(view.root), /等待检测/)
+  assert.doesNotMatch(view.text(view.root), /3\.30\.0f|已切换简体/)
+  assert.equal(calls.some(([op]) => op === 'apply'), false)
+
+  // 手选 Steam 目录后仅记住 Steam 目录，切简体携带 Steam clientKind 与路径
+  await view.button('选择目录').props.onClick()
+  await Vue.nextTick()
+  assert.equal(view.find(node => node.type === 'input').props['model-value'], 'D:\\SteamLibrary\\steamapps\\common\\Path of Exile')
+  assert.equal(view.button('恢复原版').props.disabled, false)
+  await view.button('切简体').props.onClick()
+  await Vue.nextTick()
+  assert.deepEqual(calls.at(-1), ['apply', {
+    clientKind: 'steam',
+    gameDirectory: 'D:\\SteamLibrary\\steamapps\\common\\Path of Exile',
+    mode: 'simplified'
+  }])
+
+  // 切回官网版：恢复记住的官网版目录与已汉化状态
+  segmented.props['onUpdate:modelValue']('standalone')
+  await segmented.props.onChange('standalone')
+  await Vue.nextTick()
+  assert.equal(view.find(node => node.type === 'input').props['model-value'], 'E:\\POE Guojifu')
+  assert.match(view.text(view.root), /3\.30\.0f/)
+  assert.equal(view.find(node => node.type === 'switch').props.disabled, true)
+})
+
+test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测不串用与状态隔离', async t => {
+  const root = temporary(t)
+  const storageRoot = path.join(root, 'localization-store')
+  const standaloneDir = path.join(root, 'POE Guojifu')
+  const steamDir = makeSteamFixture(root, 'steam-lib', '27317162', 'steam-original-index')
+  const standaloneFixture = createStandaloneGameFixture(standaloneDir, { indexBytes: Buffer.from('standalone-applied-index') })
+  const standaloneRoot = localizationInstallationRoot(storageRoot, standaloneDir)
+  fs.mkdirSync(standaloneRoot, { recursive: true })
+  fs.writeFileSync(path.join(standaloneRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'standalone',
+    buildId: `ggpk-${standaloneFixture.indexHash.slice(0, 16)}`,
+    outputHash: standaloneFixture.indexHash,
+    releaseId: 'shared-rel-1',
+    generation: 'g-standalone',
+    mode: 'simplified'
+  }))
+  // 模拟旧版 settings.json（仅有 gameDirectory 与 preferredMode）
+  fs.writeFileSync(path.join(storageRoot, 'settings.json'), JSON.stringify({
+    gameDirectory: standaloneDir,
+    preferredMode: 'simplified'
+  }))
+
+  const sharedBundle = {
+    manifest: { releaseId: 'shared-rel-1', gameVersion: '3.30.0f' },
+    entries: [{
+      kind: 'dat',
+      table: 'baseitemtypes',
+      id: 'Metadata/Items/Armours/BodyArmours/BodyInt16',
+      field: 'Name',
+      en: 'Vaal Regalia',
+      tw: '瓦爾法衣',
+      cn: '瓦尔法衣',
+      sourceHash: createHash('sha256').update('Vaal Regalia').digest('hex')
+    }],
+    envelope: {}
+  }
+
+  let helperCalls = 0
+  let discoveredGames = [{ clientKind: 'standalone', gameDirectory: standaloneDir, ggpkPath: standaloneFixture.ggpkPath }]
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: { load: file => file === 'active.json' ? sharedBundle : null },
+    helper: { available: () => true, run: async () => { helperCalls++; return { applied: false } } },
+    discover: async () => discoveredGames
+  })
+
+  // 1. 旧配置自动识别为官网版，Steam 路径为空
+  const initial = service.getStatus()
+  assert.equal(initial.clientKind, 'standalone')
+  assert.equal(initial.gameDirectory, path.resolve(standaloneDir))
+  assert.deepEqual(initial.gameDirectories, { standalone: path.resolve(standaloneDir), steam: '' })
+  assert.equal(initial.mode, 'simplified')
+  assert.equal(initial.mappingState, 'active')
+  assert.equal(helperCalls, 0)
+
+  // 2. 切到 Steam 版（机器未装 Steam）：不串用官网版路径，不报错警告，不自动打补丁
+  const steamEmpty = await service.selectClient({ clientKind: 'steam' })
+  assert.equal(steamEmpty.clientKind, 'steam')
+  assert.equal(steamEmpty.gameDirectory, '')
+  assert.deepEqual(steamEmpty.gameDirectories, { standalone: path.resolve(standaloneDir), steam: '' })
+  assert.equal(steamEmpty.mode, null)
+  assert.equal(steamEmpty.preferredMode, null)
+  assert.equal(steamEmpty.mappingState, 'none')
+  assert.equal(steamEmpty.mappingWarning, '')
+  assert.equal(helperCalls, 0)
+
+  // 3. Steam 未配置且探测仅见官网版时，点切简体/恢复原版绝不串用官网版
+  await assert.rejects(service.apply({ clientKind: 'steam', gameDirectory: '', mode: 'simplified' }), /未检测到Steam 版|未检测到 Steam 版/)
+  await assert.rejects(service.restore({ clientKind: 'steam', gameDirectory: '' }), /请先选择Steam 版|请先选择 Steam 版/)
+  assert.equal(helperCalls, 0)
+
+  // 4. 在官网版下手选 Steam 目录（或反之）应被明确拒绝且不覆盖原路径
+  await assert.rejects(service.selectClient({ clientKind: 'standalone', gameDirectory: steamDir }), /所选目录为 Steam 版/)
+  await assert.rejects(service.selectClient({ clientKind: 'steam', gameDirectory: standaloneDir }), /所选目录为官网独立客户端/)
+  assert.deepEqual(service.getStatus().gameDirectories, { standalone: path.resolve(standaloneDir), steam: '' })
+
+  // 5. 自动探测发现双装后，切换未配置 Steam 版仅填充 Steam 自身路径且不自动打补丁
+  discoveredGames = [
+    { clientKind: 'standalone', gameDirectory: standaloneDir, ggpkPath: standaloneFixture.ggpkPath },
+    { clientKind: 'steam', gameDirectory: steamDir }
+  ]
+  service.discoveredOnce = false
+  service.state.games = []
+  const steamDetected = await service.selectClient({ clientKind: 'steam' })
+  assert.equal(steamDetected.clientKind, 'steam')
+  assert.equal(steamDetected.gameDirectory, path.resolve(steamDir))
+  assert.deepEqual(steamDetected.gameDirectories, {
+    standalone: path.resolve(standaloneDir),
+    steam: path.resolve(steamDir)
+  })
+  assert.equal(steamDetected.mode, null)
+  assert.equal(steamDetected.mappingState, 'none')
+  assert.equal(helperCalls, 0)
+
+  // 6. 重启后两个版本目录与当前选中版本均被记住，切回官网版立即恢复已汉化状态
+  const restarted = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: { load: file => file === 'active.json' ? sharedBundle : null },
+    helper: { available: () => true, run: async () => { helperCalls++; return { applied: false } } },
+    discover: async () => discoveredGames
+  })
+  assert.equal(restarted.getStatus().clientKind, 'steam')
+  assert.equal(restarted.getStatus().gameDirectory, path.resolve(steamDir))
+  assert.equal(restarted.getStatus().mode, null)
+  const backStandalone = await restarted.selectClient({ clientKind: 'standalone' })
+  assert.equal(backStandalone.clientKind, 'standalone')
+  assert.equal(backStandalone.gameDirectory, path.resolve(standaloneDir))
+  assert.equal(backStandalone.mode, 'simplified')
+  assert.equal(backStandalone.mappingState, 'active')
+  assert.equal(helperCalls, 0)
+
+  // 7. 清空 Steam 目录后切走再切回保持空白，但双装恢复一端不影响另一端已汉化状态
+  await restarted.selectClient({ clientKind: 'steam', gameDirectory: '' })
+  await restarted.selectClient({ clientKind: 'standalone' })
+  const steamStillCleared = await restarted.selectClient({ clientKind: 'steam' })
+  assert.equal(steamStillCleared.gameDirectory, '')
+
+  // 双装均已应用简体时，恢复 Steam 版不破坏官网版已应用词库
+  const steamRoot = localizationInstallationRoot(storageRoot, steamDir)
+  fs.mkdirSync(steamRoot, { recursive: true })
+  fs.writeFileSync(path.join(steamRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'steam',
+    buildId: '27317162',
+    outputHash: createHash('sha256').update('steam-original-index').digest('hex'),
+    releaseId: 'shared-rel-1',
+    generation: 'g-steam',
+    mode: 'simplified'
+  }))
+  const dualService = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: { load: file => file === 'active.json' ? sharedBundle : null },
+    helper: {
+      available: () => true,
+      run: async (op, payload) => {
+        if (op === 'restore' && path.resolve(payload.gameDirectory) === path.resolve(steamDir)) {
+          fs.rmSync(path.join(steamRoot, 'transaction-active.json'), { force: true })
+          return { clientKind: 'steam', applied: false, restored: true }
+        }
+        return { applied: false }
+      }
+    },
+    assertWritable: async dir => inspectGameClient(dir),
+    discover: async () => discoveredGames
+  })
+  await dualService.selectClient({ clientKind: 'steam', gameDirectory: steamDir })
+  assert.equal(dualService.getStatus().mode, 'simplified')
+  await dualService.restore({ clientKind: 'steam', gameDirectory: steamDir })
+  assert.equal(dualService.getStatus().mode, null)
+  assert.equal(dualService.getActiveEntries().length, 0)
+  const standaloneAfterSteamRestore = await dualService.selectClient({ clientKind: 'standalone' })
+  assert.equal(standaloneAfterSteamRestore.mode, 'simplified')
+  assert.equal(standaloneAfterSteamRestore.mappingState, 'active')
+  assert.equal(dualService.getActiveEntries().length, 1)
+
+  // 8. localization:select-client IPC 受服模式门禁保护
+  assert.equal(serverChannelFailure({ id: 'international' }, 'localization:select-client'), null)
+  assert.equal(serverChannelFailure({ id: 'cn' }, 'localization:select-client').code, 'SERVER_FEATURE_UNAVAILABLE')
+  assert.equal(serverChannelFailure({ id: 'international' }, 'localization:select-client', true).code, 'SERVER_SWITCHING')
 })
