@@ -38,7 +38,7 @@ export const DIAGNOSTIC_REASON_CODES = new Set([
   'authentication_required', 'authentication_failed', 'network_unavailable',
   'request_failed', 'rate_limited', 'data_unavailable', 'catalog_degraded',
   'automation_failed', 'write_failed', 'event_store_corrupt', 'screen_capture_failed',
-  'capture_source_not_found', 'picker_load_failed', 'ocr_failed',
+  'clipboard_capture_empty', 'capture_source_not_found', 'picker_load_failed', 'ocr_failed',
   'template_match_failed', 'coordinate_failed', 'calibration_invalid',
   'network_timeout', 'response_parse_failed', 'data_invalid',
   'rule_fallback', 'network_probe_failed'
@@ -96,6 +96,7 @@ const SUGGESTED_CHECKS = Object.freeze({
   process_exit: 'check_process_exit', game_window_not_found: 'check_game_window',
   unsupported_display_mode: 'check_game_display_mode', server_mismatch: 'check_server_mode',
   foreground_lost: 'check_foreground_window', screen_capture_failed: 'check_screen_capture',
+  clipboard_capture_empty: 'check_clipboard_capture',
   capture_source_not_found: 'check_capture_sources', picker_load_failed: 'check_picker_window',
   ocr_failed: 'check_ocr_inputs', template_match_failed: 'check_templates',
   coordinate_failed: 'check_coordinates', calibration_invalid: 'check_calibration',

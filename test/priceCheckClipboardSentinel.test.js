@@ -1,9 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'vite'
 import { createPinia, setActivePinia } from 'pinia'
 import { CHAOS_ERROR_CODES } from '../electron/modules/chaosRecipe/errors.js'
 import {
+  DEFAULT_COPY_HOLD_MS,
+  RETRY_COPY_HOLD_MS,
+  WindowsClipboardInputHelper,
   captureFreshClipboardText,
   isClipboardCaptureSentinel
 } from '../electron/modules/priceCheck/clipboardCapture.js'
@@ -240,13 +244,13 @@ test('captureAndCheck / parse / check 入口兜底拦截哨兵文本且不写入
 
   assert.throws(
     () => service.parse(SAMPLE_SENTINEL),
-    (error) => error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST && /没有从游戏捕获到物品/.test(error.message)
+    (error) => error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY && /没有从游戏捕获到物品/.test(error.message)
   )
   assert.equal(service.getErrorLog().count, 0)
 
   await assert.rejects(
     service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
-    (error) => error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST && /没有从游戏捕获到物品/.test(error.message)
+    (error) => error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY && /没有从游戏捕获到物品/.test(error.message)
   )
   assert.equal(service.getErrorLog().count, 0, '捕获到哨兵文本时不得记入 errorLog')
   assert.equal(overlays.at(-1)?.status, 'error')
@@ -254,7 +258,7 @@ test('captureAndCheck / parse / check 入口兜底拦截哨兵文本且不写入
 
   await assert.rejects(
     service.check({ text: SAMPLE_SENTINEL, league: 'S31赛季', queryImmediately: false }),
-    (error) => error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST && /没有从游戏捕获到物品/.test(error.message)
+    (error) => error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY && /没有从游戏捕获到物品/.test(error.message)
   )
   assert.equal(service.getErrorLog().count, 0, '直接传入哨兵文本到 check 时不得按 parse 错误记入 errorLog')
   assert.equal(overlays.at(-1)?.errorEntryId, '')
@@ -316,4 +320,178 @@ test('priceCheck store 遇到 CANCELED 时不上报 request_failed 诊断事件'
   assert.equal(diagnosticEvents.length, 1)
   assert.equal(diagnosticEvents[0].reasonCode, 'request_failed')
   assert.equal(store.error, '网络异常')
+})
+
+test('captureFreshClipboardText 超时抛 CLIPBOARD_CAPTURE_EMPTY，记录脱敏明细且不泄露剪贴板原文，重试提升按键保持时长', async () => {
+  const secretClipboard = '绝密用户剪贴板原文-SECRET-TOKEN-999'
+  let value = secretClipboard
+  const clipboard = {
+    readText: () => value,
+    writeText: (next) => { value = next }
+  }
+  const attempts = []
+
+  let caught = null
+  try {
+    await captureFreshClipboardText({
+      clipboard,
+      pollMs: 2,
+      timeoutMs: 35,
+      retryCopyAfterMs: 10,
+      sendCopy: async (meta) => {
+        attempts.push(meta)
+        return { channel: 'local-resident' }
+      }
+    })
+  } catch (error) {
+    caught = error
+  }
+
+  assert.ok(caught, '超时应抛出异常')
+  assert.equal(caught.code, CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY)
+  assert.equal(caught.message, '没有从游戏捕获到物品，请确认鼠标正悬停在物品上')
+  assert.equal(attempts.length, 2)
+  assert.deepEqual(attempts[0], { attempt: 1, retry: false, holdMs: DEFAULT_COPY_HOLD_MS })
+  assert.deepEqual(attempts[1], { attempt: 2, retry: true, holdMs: RETRY_COPY_HOLD_MS })
+  assert.equal(caught.details.retryCount, 1)
+  assert.equal(caught.details.timeoutMs, 35)
+  assert.equal(caught.details.clipboardState, 'sentinel')
+  assert.equal(caught.details.copyChannel, 'local-resident')
+  assert.ok(Number.isFinite(caught.details.elapsedMs) && caught.details.elapsedMs >= 0)
+  assert.doesNotMatch(JSON.stringify(caught.details), /SECRET-TOKEN-999|绝密用户剪贴板原文/)
+  assert.equal(value, secretClipboard, '超时后应恢复用户原剪贴板')
+
+  // 超时时剪贴板为空串应标记 clipboardState='empty'
+  value = ''
+  let emptyErr = null
+  try {
+    await captureFreshClipboardText({
+      clipboard,
+      pollMs: 2,
+      timeoutMs: 12,
+      retryCopyAfterMs: 0,
+      sendCopy: async () => {
+        value = ''
+        return { channel: 'elevated-resident' }
+      }
+    })
+  } catch (error) {
+    emptyErr = error
+  }
+  assert.equal(emptyErr?.code, CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY)
+  assert.equal(emptyErr?.details?.clipboardState, 'empty')
+  assert.equal(emptyErr?.details?.retryCount, 0)
+  assert.equal(emptyErr?.details?.copyChannel, 'elevated-resident')
+})
+
+test('WindowsClipboardInputHelper.request 兼容旧无 holdMs 协议并在 copy 时透传可选 holdMs', async () => {
+  const sentPayloads = []
+  const helper = new WindowsClipboardInputHelper({
+    platform: 'win32',
+    spawnImpl: () => {
+      const child = new EventEmitter()
+      child.killed = false
+      child.stdout = new EventEmitter()
+      child.stdin = {
+        destroyed: false,
+        write(chunk) {
+          for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+            const payload = JSON.parse(line)
+            if (payload.action === 'quit') return
+            sentPayloads.push(payload)
+            queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: payload.id, ok: true, code: 0 })}\n`))
+          }
+        },
+        end() { this.destroyed = true }
+      }
+      child.kill = () => { child.killed = true }
+      return child
+    }
+  })
+
+  await helper.request('python.exe', 'check')
+  await helper.request('python.exe', 'copy')
+  await helper.request('python.exe', 'copy', { holdMs: 16 })
+  helper.dispose()
+
+  assert.deepEqual(sentPayloads, [
+    { id: 1, action: 'check' },
+    { id: 2, action: 'copy' },
+    { id: 3, action: 'copy', holdMs: 16 }
+  ])
+})
+
+test('PriceCheckService 追踪连续 CLIPBOARD_CAPTURE_EMPTY 次数并在成功或其它错误后归零', async () => {
+  const { catalog, status } = await loadTradeCatalog()
+  const overlays = []
+  let mode = 'empty'
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { clearCache() {} },
+    catalog,
+    catalogStatus: status,
+    captureClipboard: async () => {
+      if (mode === 'empty') {
+        const { ChaosRecipeError } = await import('../electron/modules/chaosRecipe/errors.js')
+        throw new ChaosRecipeError(
+          CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY,
+          '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+          { elapsedMs: 802, timeoutMs: 800, retryCount: 1, clipboardState: 'sentinel', copyChannel: 'local-resident' }
+        )
+      }
+      if (mode === 'foreground') {
+        const { ChaosRecipeError } = await import('../electron/modules/chaosRecipe/errors.js')
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND, '游戏窗口当前不在前台', { exitCode: 23 })
+      }
+      return SAMPLE_CHAOS_ITEM
+    },
+    overlay: {
+      create: (snapshot) => overlays.push(structuredClone(snapshot))
+    }
+  })
+
+  service.updateRuntime({ enabled: true, league: 'S31赛季' })
+
+  // 第 1 次捕获为空：streak = 1
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { code: CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY }
+  )
+  assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 1)
+  assert.equal(overlays.at(-1)?.error?.details?.consecutiveCount, 1)
+
+  // 第 2 次连续捕获为空：streak = 2
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { code: CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY }
+  )
+  assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 2)
+  assert.equal(overlays.at(-1)?.error?.details?.consecutiveCount, 2)
+
+  // 捕获成功后归零，下一次再空重新从 1 开始
+  mode = 'item'
+  await service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+  assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 0)
+
+  mode = 'empty'
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { code: CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY }
+  )
+  assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 1)
+
+  // 出现其他错误后归零，再遇捕获为空仍从 1 开始
+  mode = 'foreground'
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { code: CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND }
+  )
+  assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 0)
+
+  mode = 'empty'
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { code: CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY }
+  )
+  assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 1)
 })

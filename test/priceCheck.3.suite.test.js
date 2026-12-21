@@ -125,7 +125,7 @@ test('查价复制使用动态游戏窗口名称执行原子前台门禁', async
     source('src/assets/scripts/price_copy_helper.py'),
     source('src/assets/scripts/poe_runtime_common.py')
   ])
-  assert.match(main, /sendCopy:\s*\(\) => sendWindowsCopy/)
+  assert.match(main, /sendCopy:\s*\([^)]*\) => sendWindowsCopy/)
   assert.doesNotMatch(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
   assert.doesNotMatch(main, /activateGame\(\{ source: 'price-check-capture'/)
   assert.match(capture, /price_copy_helper\.py/)

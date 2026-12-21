@@ -379,9 +379,51 @@ def test_win32_srccopy_capturer_excludes_captureblt_and_releases_handles():
             matcher.close()
 
 
+def test_price_copy_helper_hold_ms_and_scan_codes():
+    assert price_copy_helper.DEFAULT_KEY_HOLD_MS == 10
+    assert price_copy_helper.normalize_hold_ms(None) == 10
+    assert price_copy_helper.normalize_hold_ms("invalid") == 10
+    assert price_copy_helper.normalize_hold_ms(True) == 10
+    assert price_copy_helper.normalize_hold_ms(16) == 16
+    assert price_copy_helper.normalize_hold_ms("16") == 16
+    assert price_copy_helper.normalize_hold_ms(1) == price_copy_helper.MIN_KEY_HOLD_MS
+    assert price_copy_helper.normalize_hold_ms(999) == price_copy_helper.MAX_KEY_HOLD_MS
+
+    events = []
+    sleeps = []
+
+    class FakeUser32:
+        def MapVirtualKeyW(self, vk, mode):
+            return {0x11: 0x1D, 0x43: 0x2E, 0x12: 0x38}.get(vk, 0)
+
+        def GetAsyncKeyState(self, vk):
+            return 0x8000 if vk == 0x12 else 0
+
+        def keybd_event(self, vk, scan, flags, extra):
+            events.append((vk, scan, flags))
+
+    held_default = price_copy_helper.send_copy_keys(FakeUser32(), sleep_fn=sleeps.append)
+    assert held_default == 10
+    assert sleeps == [0.002, 0.01]
+    assert events == [
+        (0x12, 0x38, 2),
+        (0x11, 0x1D, 0),
+        (0x43, 0x2E, 0),
+        (0x43, 0x2E, 2),
+        (0x11, 0x1D, 2),
+    ]
+
+    events.clear()
+    sleeps.clear()
+    held_retry = price_copy_helper.send_copy_keys(FakeUser32(), hold_ms=16, sleep_fn=sleeps.append)
+    assert held_retry == 16
+    assert sleeps == [0.002, 0.016]
+
+
 def main():
     test_win32_ctypes_signatures()
     test_price_copy_helper_access_denied_returns_24()
+    test_price_copy_helper_hold_ms_and_scan_codes()
     test_combat_vk_key_scan_rejects_unmappable()
     test_foreground_watcher_reads_title_once_per_poll()
     test_stash_pickup_mss_context_closes()

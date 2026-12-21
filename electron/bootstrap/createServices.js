@@ -899,7 +899,7 @@ export async function createServices({
         retryCopyAfterMs: 80,
         // price_copy_helper.py 的 copy 动作在发送 Ctrl+C 前原子校验游戏前台与权限边界（返回 23/24），
         // 合并 check+copy 两次跨进程往返为单次调用，失败时立即还原原剪贴板。
-        sendCopy: () => sendWindowsCopy(pythonDetector.detectPythonPath())
+        sendCopy: (meta) => sendWindowsCopy(pythonDetector.detectPythonPath(), { holdMs: meta?.holdMs })
       })
     }
   })

@@ -401,13 +401,16 @@ test('reportPriceCheckError 支持从查价报错直接一键提交并防止重�
   assert.equal(unavailable.error.code, 'FEEDBACK_SERVICE_UNAVAILABLE')
 })
 
-test('查价浮窗将 LOCALIZATION_UNAVAILABLE 纳入不可上报错误码，避免预期配置拦截弹出上报按钮', () => {
+test('查价浮窗将 LOCALIZATION_UNAVAILABLE 纳入不可上报错误码，并对 CLIPBOARD_CAPTURE_EMPTY 按连续 2 次阈值收敛上报按钮', () => {
   const overlayView = source('../src/domains/priceCheck/PriceCheckOverlayView.vue')
   const match = overlayView.match(/const NON_REPORTABLE_ERROR_CODES = new Set\(\[([\s\S]*?)\]\)/)
   assert.ok(match, '应定义 NON_REPORTABLE_ERROR_CODES 集合')
   for (const code of ['RATE_LIMITED', 'QUERY_TOO_COMPLEX', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED', 'UNSUPPORTED_POE2_ITEM', 'LOCALIZATION_UNAVAILABLE']) {
     assert.match(match[1], new RegExp(`['"]${code}['"]`), `NON_REPORTABLE_ERROR_CODES 应包含 ${code}`)
   }
+  assert.match(overlayView, /CLIPBOARD_CAPTURE_EMPTY_REPORT_THRESHOLD\s*=\s*2/)
+  assert.match(overlayView, /code === 'CLIPBOARD_CAPTURE_EMPTY'/)
+  assert.match(overlayView, /consecutiveCaptureEmptyCount/)
 })
 
 test('priceCheck store 按错误码区分本地配置/解析拦截与网络失败，避免 LOCALIZATION_UNAVAILABLE 误标为 request_failed/network', async (t) => {
@@ -479,6 +482,41 @@ test('priceCheck store 按错误码区分本地配置/解析拦截与网络失�
     stageCode: 'capture',
     metadata: { errorCode: 'GAME_NOT_FOREGROUND' }
   })
+  const captureEmpty = classifyPriceCheckDiagnosticFailure({
+    code: 'CLIPBOARD_CAPTURE_EMPTY',
+    details: { elapsedMs: 806, retryCount: 1, timeoutMs: 800, clipboardState: 'sentinel' }
+  })
+  assert.deepEqual(captureEmpty, {
+    reasonCode: 'clipboard_capture_empty',
+    stageCode: 'capture',
+    metadata: { errorCode: 'CLIPBOARD_CAPTURE_EMPTY', durationMs: 806, retryCount: 1, timeoutMs: 800 }
+  })
+  const sanitizedCaptureEmpty = sanitizeDiagnosticEvent({
+    timestamp: '2026-12-21T08:51:35.540Z',
+    sessionId: '22222222-2222-4222-8222-222222222222',
+    appVersion: '2.6.5',
+    area: 'priceCheck',
+    operation: 'query',
+    outcome: 'failed',
+    ...captureEmpty
+  })
+  assert.ok(sanitizedCaptureEmpty)
+  assert.equal(sanitizedCaptureEmpty.reasonCode, 'clipboard_capture_empty')
+  assert.equal(sanitizedCaptureEmpty.stageCode, 'capture')
+  assert.deepEqual(sanitizedCaptureEmpty.metadata, {
+    errorCode: 'CLIPBOARD_CAPTURE_EMPTY',
+    durationMs: 806,
+    retryCount: 1,
+    timeoutMs: 800
+  })
+  const captureEmptySnapshot = createDiagnosticsSnapshot({
+    tier: 'detailed',
+    recentEvents: [sanitizedCaptureEmpty]
+  })
+  assert.equal(captureEmptySnapshot.findings.length, 1)
+  assert.equal(captureEmptySnapshot.findings[0].reasonCode, 'clipboard_capture_empty')
+  assert.equal(captureEmptySnapshot.findings[0].stageCode, 'capture')
+  assert.equal(captureEmptySnapshot.findings[0].suggestedCheckCode, 'check_clipboard_capture')
   assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'UNAUTHENTICATED' }), {
     reasonCode: 'authentication_required',
     stageCode: 'authentication',
@@ -534,6 +572,7 @@ test('priceCheck store 按错误码区分本地配置/解析拦截与网络失�
 
   const cases = [
     { error: { code: 'LOCALIZATION_UNAVAILABLE', message: '国际服未启用内置汉化' }, reasonCode: 'invalid_configuration', stageCode: 'configuration' },
+    { error: { code: 'CLIPBOARD_CAPTURE_EMPTY', message: '没有从游戏捕获到物品，请确认鼠标正悬停在物品上', details: { elapsedMs: 805, retryCount: 1, timeoutMs: 800, clipboardState: 'sentinel' } }, reasonCode: 'clipboard_capture_empty', stageCode: 'capture' },
     { error: { code: 'UNSUPPORTED_POE2_ITEM', message: '暂不支持流放之路 2 物品' }, reasonCode: 'data_invalid', stageCode: 'parsing' },
     { error: { code: 'NETWORK_ERROR', message: '无法连接国际服交易接口' }, reasonCode: 'request_failed', stageCode: 'network' }
   ]
@@ -541,11 +580,12 @@ test('priceCheck store 按错误码区分本地配置/解析拦截与网络失�
     viteApi.priceCheck.capture = async () => ({ success: false, error: item.error })
     await assert.rejects(store.checkHoveredItem({ configurationGuideBypass: true }))
   }
-  assert.equal(recordedEvents.length, 3)
+  assert.equal(recordedEvents.length, 4)
   assert.deepEqual(
     recordedEvents.map(({ area, operation, outcome, reasonCode, stageCode, metadata }) => ({ area, operation, outcome, reasonCode, stageCode, metadata })),
     [
       { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'invalid_configuration', stageCode: 'configuration', metadata: { errorCode: 'LOCALIZATION_UNAVAILABLE' } },
+      { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'clipboard_capture_empty', stageCode: 'capture', metadata: { errorCode: 'CLIPBOARD_CAPTURE_EMPTY', durationMs: 805, retryCount: 1, timeoutMs: 800 } },
       { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'data_invalid', stageCode: 'parsing', metadata: { errorCode: 'UNSUPPORTED_POE2_ITEM' } },
       { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'request_failed', stageCode: 'network', metadata: { errorCode: 'NETWORK_ERROR' } }
     ]

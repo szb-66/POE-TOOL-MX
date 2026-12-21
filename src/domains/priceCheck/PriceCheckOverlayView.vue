@@ -673,7 +673,7 @@ const hoveredPreview = reactive({
   maxHeight: 420
 })
 let hoverPreviewTimer = null
-watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message], () => {
+watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message, state.value?.consecutiveCaptureEmptyCount], () => {
   actionError.value = ''
   reportErrorFailure.value = ''
   localReportedFeedbackId.value = ''
@@ -968,6 +968,7 @@ const NON_REPORTABLE_ERROR_CODES = new Set([
   'UNSUPPORTED_POE2_ITEM',
   'LOCALIZATION_UNAVAILABLE'
 ])
+const CLIPBOARD_CAPTURE_EMPTY_REPORT_THRESHOLD = 2
 const enabledMercenaryGroupCount = computed(() => (
   (state.value?.model?.mercenarySkillGroups || []).filter((group) => group?.enabled).length
 ))
@@ -1000,7 +1001,12 @@ const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED
 const canReportError = computed(() => {
   if (state.value?.status !== 'error') return false
   const code = String(state.value?.error?.code || '')
-  return !NON_REPORTABLE_ERROR_CODES.has(code)
+  if (NON_REPORTABLE_ERROR_CODES.has(code)) return false
+  if (code === 'CLIPBOARD_CAPTURE_EMPTY') {
+    const streak = Number(state.value?.consecutiveCaptureEmptyCount ?? state.value?.error?.details?.consecutiveCount ?? 0)
+    return Number.isFinite(streak) && streak >= CLIPBOARD_CAPTURE_EMPTY_REPORT_THRESHOLD
+  }
+  return true
 })
 const reportedFeedbackId = computed(() => (
   String(localReportedFeedbackId.value || state.value?.reportedFeedbackId || '')

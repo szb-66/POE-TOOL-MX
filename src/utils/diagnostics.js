@@ -16,6 +16,7 @@ export function classifyDiagnosticError(error, fallback = 'unknown_failure') {
   const message = readDiagnosticMessage(error)
   const status = Number(error?.status || error?.details?.status || error?.httpStatus)
   if (code === 'CAPTURE_SOURCE_NOT_FOUND') return 'capture_source_not_found'
+  if (code === 'CLIPBOARD_CAPTURE_EMPTY') return 'clipboard_capture_empty'
   if (code === 'PICKER_LOAD_FAILED') return 'picker_load_failed'
   if (code === 'UNSUPPORTED_POE2_ITEM') return 'invalid_configuration'
   if (FS_PERMISSION_ERROR_CODES.has(code) || /PERMISSION/.test(code)) return 'permission_denied'

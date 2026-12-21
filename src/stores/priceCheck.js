@@ -75,6 +75,22 @@ export function classifyPriceCheckDiagnosticFailure(error) {
       metadata: optionalMetadata
     }
   }
+  if (code === 'CLIPBOARD_CAPTURE_EMPTY') {
+    const elapsedMs = Number(error?.details?.elapsedMs)
+    const retryCount = Number(error?.details?.retryCount)
+    const timeoutMs = Number(error?.details?.timeoutMs)
+    const captureMetadata = {
+      ...metadata,
+      ...(Number.isFinite(elapsedMs) && elapsedMs >= 0 ? { durationMs: Math.floor(elapsedMs) } : {}),
+      ...(Number.isFinite(retryCount) && retryCount >= 0 ? { retryCount: Math.floor(retryCount) } : {}),
+      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs: Math.floor(timeoutMs) } : {})
+    }
+    return {
+      reasonCode: 'clipboard_capture_empty',
+      stageCode: 'capture',
+      metadata: Object.keys(captureMetadata).length ? captureMetadata : undefined
+    }
+  }
   if (code === 'UNAUTHENTICATED') {
     return {
       reasonCode: 'authentication_required',

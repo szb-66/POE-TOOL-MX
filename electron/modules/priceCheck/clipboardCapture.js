@@ -10,7 +10,16 @@ import {
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
+export const DEFAULT_COPY_HOLD_MS = 10
+export const RETRY_COPY_HOLD_MS = 16
+
 const CLIPBOARD_CAPTURE_SENTINEL_PATTERN = /^__poe_price_check_[0-9a-f-]+__$/i
+
+function normalizeCopyHoldMs(value) {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric) || numeric <= 0) return null
+  return Math.max(5, Math.min(100, Math.round(numeric)))
+}
 
 let clipboardCaptureSequence = 0
 let activeClipboardCapture = null
@@ -39,12 +48,16 @@ export function priceCopyScriptPath() {
   })
 }
 
-function runWindowsInputScript(pythonPath, action, { scriptPath = priceCopyScriptPath, execFileImpl = execFile } = {}) {
+function runWindowsInputScript(pythonPath, action, { scriptPath = priceCopyScriptPath, execFileImpl = execFile, holdMs } = {}) {
   if (process.platform !== 'win32' || !pythonPath) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
+  const normalizedHoldMs = action === 'copy' ? normalizeCopyHoldMs(holdMs) : null
+  const args = normalizedHoldMs !== null
+    ? [scriptPath(), action, String(normalizedHoldMs)]
+    : [scriptPath(), action]
   return new Promise((resolve, reject) => {
-    execFileImpl(pythonPath, [scriptPath(), action], { windowsHide: true, timeout: 3000 }, (error) => {
+    execFileImpl(pythonPath, args, { windowsHide: true, timeout: 3000 }, (error) => {
       if (!error) return resolve()
       reject(mapGuardExitCode(error.code, error.message))
     })
@@ -129,7 +142,7 @@ export class WindowsClipboardInputHelper {
     this.pending.clear()
   }
 
-  request(pythonPath, action, { timeoutMs = 2000 } = {}) {
+  request(pythonPath, action, { timeoutMs = 2000, holdMs } = {}) {
     if (this.platform !== 'win32' || !pythonPath) {
       return Promise.reject(new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键'))
     }
@@ -142,6 +155,10 @@ export class WindowsClipboardInputHelper {
       return Promise.reject(new Error('常驻复制助手输入管道不可用'))
     }
     const id = this.nextId++
+    const normalizedHoldMs = action === 'copy' ? normalizeCopyHoldMs(holdMs) : null
+    const requestPayload = normalizedHoldMs !== null
+      ? { id, action, holdMs: normalizedHoldMs }
+      : { id, action }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
@@ -151,7 +168,7 @@ export class WindowsClipboardInputHelper {
       timer.unref?.()
       this.pending.set(id, { resolve, reject, timer })
       try {
-        child.stdin.write(`${JSON.stringify({ id, action })}\n`)
+        child.stdin.write(`${JSON.stringify(requestPayload)}\n`)
       } catch (error) {
         this.pending.delete(id)
         clearTimeout(timer)
@@ -208,36 +225,39 @@ function getSharedElevatedHelper(broker) {
   return sharedElevatedHelper
 }
 
-async function runViaElevatedPriceCopy(pythonPath, mode, { forceElevated = false } = {}) {
+async function runViaElevatedPriceCopy(pythonPath, mode, { forceElevated = false, holdMs } = {}) {
+  const normalizedHoldMs = mode === 'copy' ? normalizeCopyHoldMs(holdMs) : null
+  const args = normalizedHoldMs !== null ? [mode, String(normalizedHoldMs)] : [mode]
   const result = await execOperationProcess({
     operationId: 'price.copy-item',
     pythonPath,
     scriptPath: priceCopyScriptPath(),
-    args: [mode],
+    args,
     timeoutMs: 65_000,
     forceElevated
   })
   if (!result) return null
   if (result.exitCode === 0) return true
   if (Number(result.exitCode) === 24 && !forceElevated) {
-    return runViaElevatedPriceCopy(pythonPath, mode, { forceElevated: true })
+    return runViaElevatedPriceCopy(pythonPath, mode, { forceElevated: true, holdMs })
   }
   throw mapGuardExitCode(result.exitCode, result.stderr)
 }
 
-async function requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage) {
+async function requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { holdMs } = {}) {
   const helper = getSharedElevatedHelper(broker)
   const timeoutMs = broker.hasActiveConnection() ? 3000 : 65_000
   try {
-    return await helper.request(pythonPath, action, { timeoutMs })
+    await helper.request(pythonPath, action, { timeoutMs, holdMs })
+    return { channel: 'elevated-resident' }
   } catch (error) {
     if (error instanceof ChaosRecipeError) throw error
     if (['ELEVATION_CANCELLED', 'ELEVATION_BLOCKED_BY_AV', 'ELEVATED_BROKER_CLOSED', 'ELEVATED_RUNTIME_UNAVAILABLE'].includes(error?.code)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message)
     }
     try {
-      const handled = await runViaElevatedPriceCopy(pythonPath, action, { forceElevated: true })
-      if (handled) return
+      const handled = await runViaElevatedPriceCopy(pythonPath, action, { forceElevated: true, holdMs })
+      if (handled) return { channel: 'elevated-oneshot' }
     } catch (fallbackError) {
       if (fallbackError instanceof ChaosRecipeError) throw fallbackError
       if (fallbackError?.code === 'ELEVATION_CANCELLED' || fallbackError?.code === 'ELEVATION_BLOCKED_BY_AV') {
@@ -249,26 +269,28 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
   }
 }
 
-async function requestWindowsClipboardAction(pythonPath, action, fallbackMessage) {
+async function requestWindowsClipboardAction(pythonPath, action, fallbackMessage, options = {}) {
   if (process.platform !== 'win32' || !pythonPath) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
   const broker = getElevatedAutomation()
   if (broker?.hasActiveConnection()) {
-    return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage)
+    return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, options)
   }
   try {
-    return await sharedWindowsHelper.request(pythonPath, action)
+    await sharedWindowsHelper.request(pythonPath, action, { holdMs: options?.holdMs })
+    return { channel: 'local-resident' }
   } catch (error) {
     if (broker && isElevationRequiredError(error)) {
-      return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage)
+      return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, options)
     }
     if (error instanceof ChaosRecipeError) throw error
     try {
-      return await runWindowsInputScript(pythonPath, action)
+      await runWindowsInputScript(pythonPath, action, { holdMs: options?.holdMs })
+      return { channel: 'local-oneshot' }
     } catch (fallbackError) {
       if (broker && isElevationRequiredError(fallbackError)) {
-        return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage)
+        return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, options)
       }
       throw fallbackError
     }
@@ -294,8 +316,16 @@ export async function assertWindowsGameForeground(pythonPath) {
   return requestWindowsClipboardAction(pythonPath, 'check', '无法检测游戏前景窗口')
 }
 
-export async function sendWindowsCopy(pythonPath) {
-  return requestWindowsClipboardAction(pythonPath, 'copy', '无法向游戏发送复制按键')
+export async function sendWindowsCopy(pythonPath, options = {}) {
+  return requestWindowsClipboardAction(pythonPath, 'copy', '无法向游戏发送复制按键', options)
+}
+
+function readCopyChannel(result) {
+  const value = typeof result === 'string' ? result : result?.channel
+  if (['local-resident', 'local-oneshot', 'elevated-resident', 'elevated-oneshot'].includes(value)) {
+    return value
+  }
+  return ''
 }
 
 export async function captureFreshClipboardText({
@@ -304,7 +334,9 @@ export async function captureFreshClipboardText({
   timeoutMs = 800,
   pollMs = 10,
   releaseDelayMs = 0,
-  retryCopyAfterMs = 0
+  retryCopyAfterMs = 0,
+  copyHoldMs = DEFAULT_COPY_HOLD_MS,
+  retryCopyHoldMs = RETRY_COPY_HOLD_MS
 }) {
   const previousCapture = activeClipboardCapture
   let previous = ''
@@ -357,8 +389,9 @@ export async function captureFreshClipboardText({
       await wait(releaseDelayMs)
       assertActive()
     }
-    await sendCopy()
+    const firstCopyResult = await sendCopy({ attempt: 1, retry: false, holdMs: copyHoldMs })
     assertActive()
+    let copyChannel = readCopyChannel(firstCopyResult)
     const startedAt = Date.now()
     const deadline = startedAt + timeoutMs
     let retried = false
@@ -371,8 +404,10 @@ export async function captureFreshClipboardText({
       }
       if (!retried && retryCopyAfterMs > 0 && Date.now() - startedAt >= retryCopyAfterMs && Date.now() < deadline) {
         retried = true
-        await sendCopy()
+        const retryCopyResult = await sendCopy({ attempt: 2, retry: true, holdMs: retryCopyHoldMs })
         assertActive()
+        const retryChannel = readCopyChannel(retryCopyResult)
+        if (retryChannel) copyChannel = retryChannel
         const afterRetry = clipboard.readText()
         if (afterRetry && afterRetry !== sentinel && !isClipboardCaptureSentinel(afterRetry)) {
           restorePreviousIfOwned(afterRetry)
@@ -382,7 +417,23 @@ export async function captureFreshClipboardText({
       await wait(pollMs)
     } while (Date.now() < deadline)
     assertActive()
-    throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '没有从游戏捕获到物品，请确认鼠标正悬停在物品上')
+    const finalText = clipboard.readText()
+    if (finalText && finalText !== sentinel && !isClipboardCaptureSentinel(finalText)) {
+      restorePreviousIfOwned(finalText)
+      return finalText
+    }
+    const clipboardState = (finalText === sentinel || isClipboardCaptureSentinel(finalText)) ? 'sentinel' : 'empty'
+    throw new ChaosRecipeError(
+      CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY,
+      '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+      {
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+        timeoutMs,
+        retryCount: retried ? 1 : 0,
+        clipboardState,
+        ...(copyChannel ? { copyChannel } : {})
+      }
+    )
   } catch (error) {
     restorePreviousIfOwned(sentinel)
     throw error
@@ -397,6 +448,6 @@ export async function capturePoeItemText(options) {
   await options.assertForeground?.()
   return captureFreshClipboardText({
     ...options,
-    sendCopy: () => options.sendCopy()
+    sendCopy: (meta) => options.sendCopy(meta)
   })
 }

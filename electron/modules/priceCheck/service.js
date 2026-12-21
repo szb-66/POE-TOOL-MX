@@ -51,8 +51,9 @@ function formatSlowSearchHint(searchDurationMs) {
 
 function createSentinelCaptureError() {
   const error = new ChaosRecipeError(
-    CHAOS_ERROR_CODES.INVALID_REQUEST,
-    '没有从游戏捕获到物品，请确认鼠标正悬停在物品上'
+    CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY,
+    '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+    { clipboardState: 'sentinel' }
   )
   error.priceCheckErrorLogged = true
   return error
@@ -481,6 +482,7 @@ export class PriceCheckService {
     this.dcSamplePending = new Map()
     this.lastRecordedErrorId = ''
     this.reportedErrorFeedbackIds = new Map()
+    this.consecutiveClipboardCaptureEmptyCount = 0
     this.distributionPending = null
     this.runtime = { enabled: false, league: '', shortcut: '', queryImmediately: true, options: this.sanitizeOptions() }
     this.onAnalysisRulesUpdated = () => this.applyAnalysisRulesUpdate()
@@ -694,6 +696,7 @@ export class PriceCheckService {
     this.client.clearCache()
     this.latest = null
     this.lastItemText = ''
+    this.consecutiveClipboardCaptureEmptyCount = 0
     if (this.hasActiveOverlaySession()) {
       if (typeof this.overlay?.close === 'function') {
         this.overlay.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM)
@@ -869,9 +872,16 @@ export class PriceCheckService {
         : String(this.lastRecordedErrorId || '')
       errorMeta.errorEntryId = errorEntryId
       errorMeta.reportedFeedbackId = rest.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
+      if (rest.error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY) {
+        const streak = Number(rest.consecutiveCaptureEmptyCount ?? rest.error?.details?.consecutiveCount ?? this.consecutiveClipboardCaptureEmptyCount)
+        errorMeta.consecutiveCaptureEmptyCount = Number.isFinite(streak) && streak > 0 ? Math.floor(streak) : 0
+      } else {
+        errorMeta.consecutiveCaptureEmptyCount = 0
+      }
     } else if (rest.status !== undefined) {
       errorMeta.errorEntryId = ''
       errorMeta.reportedFeedbackId = ''
+      errorMeta.consecutiveCaptureEmptyCount = 0
     }
     const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
       ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }
@@ -1131,6 +1141,7 @@ export class PriceCheckService {
       capturedText = await (preCapture ? preCapture.promise : this.captureClipboard())
       if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
       if (isClipboardCaptureSentinel(capturedText)) throw createSentinelCaptureError()
+      this.consecutiveClipboardCaptureEmptyCount = 0
       const queryImmediately = request?.queryImmediately === true
       let skeletonShown = false
       const preview = extractQuickItemPreview(capturedText)
@@ -1163,6 +1174,20 @@ export class PriceCheckService {
         source: 'capture'
       })
     } catch (error) {
+      let consecutiveCaptureEmptyCount = 0
+      if (captureSequence === this.captureSequence && error?.name !== 'AbortError') {
+        if (error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY) {
+          this.consecutiveClipboardCaptureEmptyCount += 1
+          consecutiveCaptureEmptyCount = this.consecutiveClipboardCaptureEmptyCount
+          if (error.details && typeof error.details === 'object') {
+            error.details = { ...error.details, consecutiveCount: consecutiveCaptureEmptyCount }
+          } else {
+            error.details = { consecutiveCount: consecutiveCaptureEmptyCount }
+          }
+        } else {
+          this.consecutiveClipboardCaptureEmptyCount = 0
+        }
+      }
       if (!error?.priceCheckErrorLogged && captureSequence === this.captureSequence) {
         this.recordFailure('capture', error, {
           league: request?.league,
@@ -1176,6 +1201,7 @@ export class PriceCheckService {
         status: 'error',
         error: errorSnapshot(error, CHAOS_ERROR_CODES.INVALID_REQUEST),
         errorEntryId: error?.priceCheckErrorEntryId || '',
+        consecutiveCaptureEmptyCount,
         catalog: this.catalogStatus,
         auth: this.auth.getStatus(),
         league: request?.league
@@ -1931,6 +1957,11 @@ export class PriceCheckService {
     options = this.sanitizeOptions(options)
     queryImmediately = queryImmediately === true
     const rawItemText = typeof text === 'string' ? text : ''
+    if (rawItemText && !isClipboardCaptureSentinel(rawItemText)) {
+      this.consecutiveClipboardCaptureEmptyCount = 0
+    } else if (model) {
+      this.consecutiveClipboardCaptureEmptyCount = 0
+    }
     if (rawItemText) this.lastItemText = rawItemText
     if (!model || source !== 'rerun') {
       this.activeCaptureSessionId = `session-${++this.captureSessionSequence}`
