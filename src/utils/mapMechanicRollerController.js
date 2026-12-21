@@ -170,12 +170,12 @@ export function createMapMechanicRollerController({
       }
     }
     if (enabled) {
-      void syncMapMechanicRollerRuntime()
+      await syncMapMechanicRollerRuntime()
       void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
       if (!silent) overrideNotifier?.success?.('玩法洗词已开启，正在后台常驻加载识别模型')
       return true
     }
-    void syncMapMechanicRollerRuntime()
+    await syncMapMechanicRollerRuntime()
     await shutdownMapMechanicRoller()
     if (!silent) overrideNotifier?.info?.('玩法洗词已关闭，已释放识别模型并停用热键')
     return true
@@ -215,7 +215,7 @@ export function createMapMechanicRollerController({
     } catch {
       // 非 Electron 或初始化阶段忽略
     }
-    void syncMapMechanicRollerRuntime()
+    await syncMapMechanicRollerRuntime()
     const shouldPrewarmWorker = Boolean(store?.config?.enabled) && canUseGameInput('combat')
     void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: shouldPrewarmWorker })
   }
@@ -309,7 +309,7 @@ export function createMapMechanicRollerController({
     return true
   }
 
-  async function toggleMapMechanicRoller() {
+  async function toggleMapMechanicRoller(options = {}) {
     const store = getStore()
     if (store.running) {
       return stopMapMechanicRoller()
@@ -318,47 +318,8 @@ export function createMapMechanicRollerController({
       notifier?.warning?.('请先开启玩法洗词功能')
       return false
     }
-    return startMapMechanicRoller()
-  }
-
-  async function probeMapMechanicCard({ silent = false, notifier: overrideNotifier = notifier } = {}) {
-    if (!canUseGameInput('combat')) {
-      if (!silent) overrideNotifier?.warning?.('当前服务器暂未开放玩法洗词')
-      return false
-    }
-    const store = getStore()
-    if (!store?.config?.enabled) {
-      if (!silent) overrideNotifier?.warning?.('请先开启玩法洗词功能')
-      return false
-    }
-    if (store.probing) return false
-    store.probing = true
-    try {
-      const preset = getActiveMechanicPreset(store.config)
-      const result = await combatApi.probeMechanicRoller({
-        config: JSON.parse(JSON.stringify(store.config)),
-        preset: JSON.parse(JSON.stringify(preset || {}))
-      })
-      store.applyProbeResult(result)
-      if (!result?.success) {
-        const msg = result?.error?.message || result?.error || '单次识别失败'
-        if (!silent) overrideNotifier?.warning?.(msg)
-        return false
-      }
-      if (!silent) {
-        if (result.observation?.found) {
-          overrideNotifier?.success?.('已完成单次识别，结果已更新到下方回显区')
-        } else {
-          overrideNotifier?.warning?.('未在当前画面检测到地图玩法卡片')
-        }
-      }
-      return true
-    } catch (error) {
-      if (!silent) overrideNotifier?.error?.(`单次识别异常：${error?.message || error}`)
-      return false
-    } finally {
-      store.probing = false
-    }
+    const triggerSource = String(options?.triggerSource || '').trim() || 'hotkey'
+    return startMapMechanicRoller({ ...options, triggerSource })
   }
 
   return {
@@ -370,7 +331,6 @@ export function createMapMechanicRollerController({
     disposeMapMechanicRoller,
     startMapMechanicRoller,
     stopMapMechanicRoller,
-    toggleMapMechanicRoller,
-    probeMapMechanicCard
+    toggleMapMechanicRoller
   }
 }

@@ -39,7 +39,7 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
     if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { success: false, error: { message: '仅允许主窗口选择游戏目录' } }
     try {
       service.requireInternational()
-      const result = await dialog.showOpenDialog(owner, { title: '选择 Steam 国际服游戏安装目录', properties: ['openDirectory'] })
+      const result = await dialog.showOpenDialog(owner, { title: '选择国际服游戏安装目录（Steam 或官网独立客户端）', properties: ['openDirectory'] })
       return { success: true, canceled: result.canceled, gameDirectory: result.filePaths[0] || '' }
     } catch (error) { return { success: false, error: { message: error.message } } }
   })

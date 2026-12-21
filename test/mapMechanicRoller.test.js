@@ -6,11 +6,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import { createPinia, setActivePinia } from 'pinia'
 
 import {
+  MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY,
   MAP_MECHANIC_ROLLER_STORAGE_KEY,
+  UNIVERSAL_MECHANIC_PRESET_ID,
   createDefaultMechanicRollerConfig,
   createDefaultMechanicRollerPresets,
   decideMechanicNextAction,
@@ -18,6 +21,8 @@ import {
   detectMechanicTextLanguage,
   evaluateMechanicAffixes,
   extractNumericValues,
+  localizeMechanicPresetsForLanguage,
+  localizeMechanicRuleKeyword,
   matchMechanicRule,
   normalizeChineseQuantifierNumbers,
   normalizeMechanicRollerConfig,
@@ -44,6 +49,7 @@ import {
   MECHANIC_FEEDBACK_CHANNEL,
   MechanicFeedbackOverlayManager,
   buildMechanicFeedbackBanner,
+  computeCompactHighlightsLayout,
   computeMechanicOverlayLayout,
   convertMatchedScreenRegionsToDip,
   mechanicFeedbackBounds
@@ -59,7 +65,7 @@ import { ELEVATED_OPERATION_IDS } from '../electron/modules/elevatedAutomation/b
 import { serverChannelFailure, serverShortcutAllowed } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
 import { featureById, shortcutFeatureId } from '../src/features/featureCatalog.js'
-import { DEFAULT_GLOBAL_SHORTCUTS } from '../src/utils/shortcutConfig.js'
+import { DEFAULT_GLOBAL_SHORTCUTS, mergeGlobalShortcutSettings, normalizeGlobalShortcutSettings } from '../src/utils/shortcutConfig.js'
 import { useMapMechanicRollerStore } from '../src/stores/mapMechanicRoller.js'
 import {
   MAP_MECHANIC_AFFIX_CATALOG_META,
@@ -94,15 +100,16 @@ function makeCurrencies(...keys) {
   }))
 }
 
-test('默认配置内置两套多组合示例方案且校验规则边界与旧版迁移正确', () => {
+test('默认配置内置唯一 4 组合通用方案且校验规则边界与旧版迁移正确', () => {
   const cfg = createDefaultMechanicRollerConfig('cn')
-  assert.ok(cfg.presets.length >= 2)
+  assert.equal(cfg.presets.length, 1)
+  assert.equal(cfg.presets[0].id, UNIVERSAL_MECHANIC_PRESET_ID)
+  assert.equal(cfg.presets[0].strategy, 'chaos')
+  assert.deepEqual(cfg.presets[0].blacklist, [])
   assert.equal(cfg.maxOperations, 100)
   assert.equal(cfg.stopOnMouseMove, true)
-  assert.ok(cfg.presets[0].targetGroups.length >= 2)
-  assert.ok(cfg.presets[1].targetGroups.length >= 2)
+  assert.equal(cfg.presets[0].targetGroups.length, 4)
   assert.equal(validateMechanicPreset(cfg.presets[0]).isValid, true)
-  assert.equal(validateMechanicPreset(cfg.presets[1]).isValid, true)
 
   const invalidEmpty = validateMechanicPreset({
     strategy: 'chaos',
@@ -183,7 +190,8 @@ test('默认配置内置两套多组合示例方案且校验规则边界与旧�
   assert.equal(migrated.presets[1].targetGroups[0].rules[0].keyword, '额外')
 
   const fallbackDefaults = normalizeMechanicRollerConfig({ presets: [] })
-  assert.ok(fallbackDefaults.presets.length >= 2)
+  assert.equal(fallbackDefaults.presets.length, 1)
+  assert.equal(fallbackDefaults.presets[0].id, UNIVERSAL_MECHANIC_PRESET_ID)
 })
 
 test('多组合 OR、组合内 AND/OR/至少N条、禁用组合跳过、黑名单一票否决与旧格式兼容', () => {
@@ -350,7 +358,7 @@ test('全 3 种策略流转、未鉴定优先、智能增幅、已腐化/传奇�
   assert.match(noCur.reason, /点金石/)
 })
 
-test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用、单次识别与急停释放锁', async () => {
+test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用与急停释放锁', async () => {
   class FakeWorker extends EventEmitter {
     constructor() {
       super()
@@ -366,9 +374,7 @@ test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用、�
         for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
           const msg = JSON.parse(line)
           this.commands.push(msg)
-          if (msg.cmd === 'probe') {
-            this.emitEvent({ event: 'probe_result', requestId: msg.requestId, success: true, observation: { found: true, rarity: 'rare', affixLines: ['神圣动物生成率提高85%'] }, decision: { action: 'stop', stop: true, stopCode: 'matched', reason: '已洗出目标词条' } })
-          } else if (msg.cmd === 'roll') {
+          if (msg.cmd === 'roll') {
             this.emitEvent({ event: 'started', maxOperations: msg.config.maxOperations })
             this.emitEvent({ event: 'clicked', operations: 1, maxOperations: msg.config.maxOperations, currency: 'chaos', currencyName: '混沌石' })
           } else if (msg.cmd === 'stop') {
@@ -412,10 +418,10 @@ test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用、�
   assert.equal(blocked.busy, true)
   lock.release('bag-stash')
 
-  // 2. 单次识别启动并复用常驻 worker
-  const probed = await manager.probe({ config: createDefaultMechanicRollerConfig() })
-  assert.equal(probed.success, true)
-  assert.equal(probed.observation.rarity, 'rare')
+  // 2. 预热常驻 worker（无独立单次识别 probe 入口）
+  assert.equal(typeof manager.probe, 'undefined')
+  const warmed = await manager.prewarm({ prewarmWorker: true })
+  assert.equal(warmed.success, true)
   assert.equal(spawnCount, 1)
 
   // 3. 启动洗词直接复用已预热 worker（spawnCount 仍为 1），并持有互斥锁
@@ -444,9 +450,14 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   assert.equal(combatFeature.label, '刷图')
   assert.equal(combatFeature.route, '/combat')
   assert.equal(shortcutFeatureId('mechanicRollStart'), 'combat')
-  assert.equal(shortcutFeatureId('mechanicRollProbe'), 'combat')
+  assert.equal(shortcutFeatureId('mechanicRollProbe'), null)
   assert.equal(DEFAULT_GLOBAL_SHORTCUTS.mechanicRollStart, '')
-  assert.equal(DEFAULT_GLOBAL_SHORTCUTS.mechanicRollProbe, '')
+  assert.equal(DEFAULT_GLOBAL_SHORTCUTS.mechanicRollProbe, undefined)
+  // 老用户本地配置残留 mechanicRollProbe 时静默剥离，不报错且保留启停热键
+  const migratedShortcuts = mergeGlobalShortcutSettings({ end: 'Alt+3', mechanicRollStart: 'F1', mechanicRollProbe: 'F2' })
+  assert.equal(migratedShortcuts.mechanicRollStart, 'F1')
+  assert.equal(Object.hasOwn(migratedShortcuts, 'mechanicRollProbe'), false)
+  assert.equal(Object.hasOwn(normalizeGlobalShortcutSettings({ mechanicRollProbe: 'F2' }), 'mechanicRollProbe'), false)
 
   // 双服 IPC 与热键策略
   const cnCtx = serverContext('cn')
@@ -456,7 +467,11 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   assert.equal(serverChannelFailure(cnCtx, 'combat-mechanic-roll-start'), null)
   assert.equal(serverChannelFailure(intlCtx, 'combat-mechanic-roll-start'), null)
   assert.equal(serverChannelFailure(intlCtx, 'combat-mechanic-roll-status'), null)
-  assert.equal(serverChannelFailure(intlCtx, 'combat-mechanic-roll-probe'), null)
+  // 已移除单次识别热键、设置项与 IPC 桥接
+  assert.doesNotMatch(readRepo('src/domains/settings/panels/GeneralSettingsPanel.vue'), /mechanicRollProbe|玩法单次识别/)
+  assert.doesNotMatch(readRepo('electron/preload.cjs'), /probeMechanicRoller|combat-mechanic-roll-probe/)
+  assert.doesNotMatch(readRepo('electron/modules/ipc/combat.js'), /combat-mechanic-roll-probe/)
+  assert.match(readRepo('electron/modules/ipc/shortcut.js'), /mechanicRollProbe/)
 
   // 高权限操作白名单与 Host 映射
   assert.ok(ELEVATED_OPERATION_IDS.includes('combat.mechanic-roll'))
@@ -507,7 +522,7 @@ test('Pinia Store 预设方案增删改查与按服持久化正确', t => {
 
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
-  assert.ok(store.config.presets.length >= 2)
+  assert.equal(store.config.presets.length, 1)
 
   const created = store.createPreset('测试强盗箱')
   assert.equal(store.activePreset.id, created.id)
@@ -531,6 +546,11 @@ test('Pinia Store 预设方案增删改查与按服持久化正确', t => {
 
   store.addBlacklistRule(created.id)
   assert.ok(storageMap.has(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  assert.ok(storageMap.has(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY))
+  const savedRuntime = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  const savedPresets = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY))
+  assert.equal(savedRuntime.presets, undefined, '单服运行态键不应重复写入 presets')
+  assert.ok(savedPresets.presets.some(item => item.id === created.id))
   assert.equal(store.deletePreset(created.id), true)
 })
 
@@ -551,16 +571,15 @@ test('Pinia Store 识别回显最多保留最近 10 次、倒序排列且按 obs
   const store = useMapMechanicRollerStore()
   assert.deepEqual(store.recognitionHistory, [])
 
-  // 1. 单次识别 probe 同时触发 applyProbeResult 与 probe_result 状态广播时仅入队 1 次
-  const probeObs = { found: true, rarity: 'rare', affixLines: ['第 1 次探测词缀'] }
-  const probeDec = { action: 'click', currency: 'chaos', reason: '未达标，点混沌石' }
-  store.applyProbeResult({ success: true, requestId: 'req-1', observationSeq: 1, observation: probeObs, decision: probeDec })
-  store.applyStatus({ event: 'probe_result', requestId: 'req-1', observationSeq: 1, lastObservation: probeObs, lastDecision: probeDec })
-  // 非识别事件（clicked / ready）携带旧 observationSeq 不应重复入队
-  store.applyStatus({ event: 'clicked', observationSeq: 1, lastObservation: probeObs, lastDecision: probeDec })
+  // 1. 同一 observationSeq 多次推送与非识别事件（clicked / ready）携带旧 observationSeq 均仅入队 1 次
+  const firstObs = { found: true, rarity: 'rare', affixLines: ['第 1 次洗词词缀'] }
+  const firstDec = { action: 'click', currency: 'chaos', reason: '未达标，点混沌石' }
+  store.applyStatus({ event: 'progress', observationSeq: 1, lastObservation: firstObs, lastDecision: firstDec })
+  store.applyStatus({ event: 'progress', observationSeq: 1, lastObservation: firstObs, lastDecision: firstDec })
+  store.applyStatus({ event: 'clicked', observationSeq: 1, lastObservation: firstObs, lastDecision: firstDec })
   assert.equal(store.recognitionHistory.length, 1)
-  assert.equal(store.recognitionHistory[0].source, 'probe')
-  assert.equal(store.recognitionHistory[0].observation.affixLines[0], '第 1 次探测词缀')
+  assert.equal(store.recognitionHistory[0].source, 'roll')
+  assert.equal(store.recognitionHistory[0].observation.affixLines[0], '第 1 次洗词词缀')
 
   // 2. 连续推送 11 次自动洗词识别（总计 12 次），仅保留最新 10 次且最新排在索引 0
   for (let i = 2; i <= 12; i += 1) {
@@ -727,27 +746,48 @@ test('离线双语玩法词库完整性、无数值/百分号残留与官方预�
     )
   }
 
-  // 校对默认国服/国际服示例预设能精准命中官方实机词缀文本
+  // 校对默认国服/国际服唯一通用预设能精准命中庄园与保险箱官方实机词缀文本
   const cnDefaults = createDefaultMechanicRollerConfig('cn')
-  const cnBoxPreset = cnDefaults.presets.find(p => p.id === 'preset-strongbox')
-  const cnBoxBanHit = evaluateMechanicAffixes(['引爆附近的灵柩', '内含物品的数量提高 55%'], cnBoxPreset)
-  assert.equal(cnBoxBanHit.reason, 'blacklist_hit')
-  assert.equal(cnBoxBanHit.matchedBlacklist[0].keyword, '引爆附近的灵柩')
-
-  const cnBoxQuantHit = evaluateMechanicAffixes(['内含物品的数量提高 55%'], cnBoxPreset)
-  assert.equal(cnBoxQuantHit.satisfied, true)
+  const cnUniversal = cnDefaults.presets[0]
+  assert.equal(cnUniversal.id, UNIVERSAL_MECHANIC_PRESET_ID)
+  assert.equal(evaluateMechanicAffixes(['内含物品的数量提高 55%'], cnUniversal).satisfied, true)
+  assert.equal(evaluateMechanicAffixes(['内含 4 个额外物品', '内含物品的数量提高 42%'], cnUniversal).satisfied, true)
+  assert.equal(evaluateMechanicAffixes(['3 阶神圣动物额外掉落 1 叠未知命运卡'], cnUniversal).satisfied, true)
+  assert.equal(
+    evaluateMechanicAffixes(['神圣动物掉落的命能数量提高 78%', '额外生成 3 只稀有 3 阶神圣动物'], cnUniversal).satisfied,
+    true
+  )
+  // 单条命能高产词缀不满足至少 2 条
+  assert.equal(
+    evaluateMechanicAffixes(['神圣动物掉落的命能数量提高 78%'], cnUniversal).satisfied,
+    false
+  )
 
   const intlDefaults = createDefaultMechanicRollerConfig('international')
-  const intlHarvestPreset = intlDefaults.presets.find(p => p.id === 'preset-harvest-roots')
+  const intlUniversal = intlDefaults.presets[0]
   assert.equal(
-    evaluateMechanicAffixes(['85% increased Sacred Fauna spawn rate'], intlHarvestPreset).satisfied,
+    evaluateMechanicAffixes(['Items dropped by Sacred Fauna are Duplicated'], intlUniversal).satisfied,
+    true
+  )
+  assert.equal(
+    evaluateMechanicAffixes(['Contains 6 additional Items'], intlUniversal).satisfied,
     true
   )
 })
 
 test('自动填充搜索排序：多词拆词、中英互搜、aliases 命中、黑名单危险词置顶与方案上下文排序', () => {
-  const harvestPreset = createDefaultMechanicRollerConfig('cn').presets[0]
-  const strongboxPreset = createDefaultMechanicRollerConfig('cn').presets[1]
+  const harvestPreset = {
+    id: 'ctx-harvest',
+    name: '庄园根须测试方案',
+    targetGroups: [{ id: 'g1', name: '庄园', enabled: true, matchMode: 'any', rules: [{ id: 'r1', enabled: true, keyword: '神圣动物掉落的命能数量提高 #%', operator: '>=', value: 75 }] }],
+    blacklist: []
+  }
+  const strongboxPreset = {
+    id: 'ctx-strongbox',
+    name: '保险箱测试方案',
+    targetGroups: [{ id: 'g1', name: '保险箱', enabled: true, matchMode: 'any', rules: [{ id: 'r1', enabled: true, keyword: '内含 # 个额外物品', operator: '>=', value: 5 }] }],
+    blacklist: []
+  }
 
   assert.equal(inferPresetMechanicCategory(harvestPreset), 'harvest_roots')
   assert.equal(inferPresetMechanicCategory(strongboxPreset), 'strongbox')
@@ -976,22 +1016,26 @@ test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联�
   assert.ok(intlEnHuo.some(item => item.id === 'sb-explodes' && item.value === 'Explodes' && item.crossLanguageMatched === true))
   assert.ok(intlEnHuo.some(item => item.id === 'sb-firestorm' && item.value === 'Casts Firestorm' && item.secondaryExample.includes('烈炎风暴')))
 
-  // 8. 默认预设跟随生效语言（写入完整带 # 词条）
+  // 8. 默认唯一通用预设跟随生效语言（写入完整带 # 词条）
   const intlCnPresets = createDefaultMechanicRollerPresets({
     serverId: 'international',
     localizationStatus: { mode: 'simplified', mappingState: 'active', resourceVersion: 'r1' }
   })
-  assert.equal(intlCnPresets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高 #%')
-  assert.equal(intlCnPresets[1].blacklist[0].keyword, '引爆附近的灵柩')
+  assert.equal(intlCnPresets.length, 1)
+  assert.equal(intlCnPresets[0].name, '庄园根须 + 保险箱（通用）')
+  assert.equal(intlCnPresets[0].targetGroups[1].rules[0].keyword, '神圣动物掉落的命能数量提高 #%')
+  assert.equal(intlCnPresets[0].targetGroups[2].rules[0].keyword, '内含 # 个额外物品')
 
   const intlTwPresets = createDefaultMechanicRollerPresets({
     serverId: 'international',
     localizationStatus: { mode: 'traditional', mappingState: 'none' }
   })
-  assert.equal(intlTwPresets[0].targetGroups[0].rules[0].keyword, '神聖動物生成率提高 #%')
-  assert.equal(intlTwPresets[1].blacklist[0].keyword, '引爆附近的靈柩')
+  assert.equal(intlTwPresets.length, 1)
+  assert.equal(intlTwPresets[0].name, '莊園根鬚 + 保險箱（通用）')
+  assert.equal(intlTwPresets[0].targetGroups[1].rules[0].keyword, '神聖動物掉落的命能數量提高 #%')
+  assert.equal(intlTwPresets[0].targetGroups[2].rules[0].keyword, '內含 # 個額外物品')
 
-  // 9. 响应式全局语言状态切换（无需重启）
+  // 9. 响应式全局语言状态切换（无需重启；未保存默认预设与已持久化预设均实时跟随，自定义非词库词条原样保留）
   const storageMap = new Map()
   const prevStorage = globalThis.localStorage
   globalThis.localStorage = {
@@ -1009,16 +1053,34 @@ test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联�
   assert.equal(effectiveGameLanguage.value, 'en')
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
-  assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '#% increased Sacred Fauna spawn rate')
+  assert.equal(store.config.presets[0].name, 'Sacred Flora + Strongbox (Universal)')
+  assert.equal(store.config.presets[0].targetGroups[1].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
 
   // 动态切到国际服简体汉化，未修改的默认预设与生效语言实时响应
   applyLocalizationStatusSnapshot({ mode: 'simplified', mappingState: 'active', resourceVersion: 'r2' })
   assert.equal(effectiveGameLanguage.value, 'zh-CN')
-  return Promise.resolve().then(() => {
-    assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高 #%')
-    // 动态恢复原版
+  return Promise.resolve().then(async () => {
+    assert.equal(store.config.presets[0].name, '庄园根须 + 保险箱（通用）')
+    assert.equal(store.config.presets[0].targetGroups[1].rules[0].keyword, '神圣动物掉落的命能数量提高 #%')
+
+    // 持久化并添加自定义词条后，再次切换语言：词库词条自动跟随语言，手输自定义词与自定义方案名 100% 保留
+    const custom = store.createPreset('我的专属方案')
+    custom.targetGroups[0].rules[0].keyword = '神圣动物掉落的命能数量提高 #%'
+    custom.targetGroups[0].rules.push({ id: 'r-custom', enabled: true, keyword: '完全自定义的私密关键词', operator: 'none', value: 0 })
+    custom.blacklist.push({ id: 'b-known', enabled: true, keyword: '引爆附近的灵柩' })
+    store.persist()
+
     applyLocalizationStatusSnapshot({ mode: null, mappingState: 'none', resourceVersion: '', scan: { applied: false } })
     assert.equal(effectiveGameLanguage.value, 'en')
+    await Promise.resolve()
+    const localizedUniversal = store.config.presets.find(p => p.id === UNIVERSAL_MECHANIC_PRESET_ID)
+    const localizedCustom = store.config.presets.find(p => p.id === custom.id)
+    assert.equal(localizedUniversal.name, 'Sacred Flora + Strongbox (Universal)')
+    assert.equal(localizedUniversal.targetGroups[1].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
+    assert.equal(localizedCustom.name, '我的专属方案')
+    assert.equal(localizedCustom.targetGroups[0].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
+    assert.equal(localizedCustom.targetGroups[0].rules[1].keyword, '完全自定义的私密关键词')
+    assert.equal(localizedCustom.blacklist[0].keyword, 'Detonates nearby corpses')
   })
 })
 
@@ -1146,7 +1208,10 @@ test('JS 侧多语言检测、繁简归一、跨语言语义等价匹配、数�
   )
 
   // 4. 黑名单跨语言一票否决（中文禁词否决英文卡、英文禁词否决繁体卡）
-  const cnPreset = createDefaultMechanicRollerPresets('zh-CN')[1] // 保险箱示例（含中文黑名单 引爆附近的灵柩）
+  const cnPreset = {
+    ...createDefaultMechanicRollerPresets('zh-CN')[0],
+    blacklist: [{ id: 'ban-dd-cn', enabled: true, keyword: '引爆附近的灵柩' }]
+  }
   const banEnCard = evaluateMechanicAffixes(
     ['Contains 6 additional Items', 'Detonates nearby Corpses'],
     cnPreset
@@ -1155,7 +1220,10 @@ test('JS 侧多语言检测、繁简归一、跨语言语义等价匹配、数�
   assert.equal(banEnCard.reason, 'blacklist_hit')
   assert.equal(banEnCard.matchedBlacklist[0].keyword, '引爆附近的灵柩')
 
-  const enPreset = createDefaultMechanicRollerPresets('en')[1] // 英文保险箱示例（含英文黑名单 Detonates nearby corpses）
+  const enPreset = {
+    ...createDefaultMechanicRollerPresets('en')[0],
+    blacklist: [{ id: 'ban-dd-en', enabled: true, keyword: 'Detonates nearby corpses' }]
+  }
   const banTwCard = evaluateMechanicAffixes(
     ['內含 6 個額外物品', '引爆附近的靈柩'],
     enPreset
@@ -2485,7 +2553,7 @@ test('mapMechanicRollerService 收到 stopped 弹对应提示且启动响应不�
   controller.disposeMapMechanicRoller()
 })
 
-test('P0 #2 & P2 #7: 浅层安装路径解析不越界抛 IndexError，且常驻 worker probe 异常捕获后保持存活', () => {
+test('P0 #2 & P2 #7: 浅层安装路径解析不越界抛 IndexError，且常驻 worker roll 异常捕获后保持存活', () => {
   const pythonCheck = `
 import io, json, sys, tempfile
 from pathlib import Path
@@ -2540,22 +2608,23 @@ with tempfile.TemporaryDirectory() as tmp:
     # sanctum_rewards 在浅层路径下也不得抛 IndexError
     assert sr._resolve_currency_root().is_dir()
 
-# 2. P2 #7: 常驻 worker 处理 cmd=probe 抛出未预期异常时，返回 probe_result(success=False) 并保持 worker 存活处理后续指令
+# 2. 常驻 worker 处理异常 cmd=roll 抛出未预期异常时，返回 stopped(stopCode=runtime_error) 并保持 worker 存活处理后续指令
 emitted = []
-probe_calls = {"n": 0}
+roll_calls = {"n": 0}
 
 class FakeSession:
     def __init__(self, config, stop_event=None, engine=None):
         self.config = config
-    def run_probe(self):
-        probe_calls["n"] += 1
-        if probe_calls["n"] == 1:
+    def run_roll(self):
+        roll_calls["n"] += 1
+        if roll_calls["n"] == 1:
             raise RuntimeError("simulated rapidocr crash")
-        return {"success": True, "observation": {"found": True, "rarity": "rare"}, "decision": {"action": "stop"}}
+        mmr.emit("stopped", stopCode="matched", reason="ok", operations=1)
+        return {"success": True}
 
 stdin_lines = "\\n".join([
-    json.dumps({"cmd": "probe", "requestId": "req-err", "config": {}}),
-    json.dumps({"cmd": "probe", "requestId": "req-ok", "config": {}}),
+    json.dumps({"cmd": "roll", "requestId": "req-err", "config": {}}),
+    json.dumps({"cmd": "stop", "requestId": "req-stop"}),
     json.dumps({"cmd": "shutdown"}),
 ]) + "\\n"
 
@@ -2566,22 +2635,19 @@ with patch.object(mmr, "get_ocr_engine", return_value=object()), \\
     rc = mmr.run_worker_loop()
 
 assert rc == 0, rc
-probe_results = [e for e in emitted if e.get("event") == "probe_result"]
-assert len(probe_results) == 2, emitted
-assert probe_results[0]["requestId"] == "req-err"
-assert probe_results[0]["success"] is False
-assert "simulated rapidocr crash" in probe_results[0]["error"]
-assert probe_results[1]["requestId"] == "req-ok"
-assert probe_results[1]["success"] is True
-assert probe_results[1]["observation"]["rarity"] == "rare"
+stopped_events = [e for e in emitted if e.get("event") == "stopped"]
+assert len(stopped_events) >= 1, emitted
+assert stopped_events[0]["stopCode"] == "runtime_error"
+assert "simulated rapidocr crash" in stopped_events[0]["reason"]
+assert any(e.get("event") == "stop_ack" and e.get("requestId") == "req-stop" for e in emitted), emitted
 
-print("PY_SHALLOW_AND_PROBE_RESILIENCE_OK")
+print("PY_SHALLOW_AND_WORKER_RESILIENCE_OK")
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 30000 })
-  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SHALLOW_AND_PROBE_RESILIENCE_OK')
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SHALLOW_AND_WORKER_RESILIENCE_OK')
 })
 
-test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放锁，stopping 宽限期拒绝 start/probe 重入', async () => {
+test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放锁，stopping 宽限期拒绝 start 重入', async () => {
   // 场景 A：冷启动等待 worker ready 期间调用 stop()
   {
     const child = new EventEmitter()
@@ -2629,7 +2695,7 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
     await manager.cleanup()
   }
 
-  // 场景 B：stopping 宽限期内同步拦截并发 start() 与 probe()
+  // 场景 B：stopping 宽限期内同步拦截并发 start()
   {
     const child = new EventEmitter()
     child.pid = 7702
@@ -2675,11 +2741,6 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
     assert.equal(reenterStart.success, false)
     assert.equal(reenterStart.busy, true)
     assert.match(reenterStart.error, /正在停止/)
-
-    const reenterProbe = await manager.probe({ config: createDefaultMechanicRollerConfig('cn') })
-    assert.equal(reenterProbe.success, false)
-    assert.equal(reenterProbe.busy, true)
-    assert.match(reenterProbe.error, /正在停止/)
 
     // 放行 worker stopped 完成停机
     child.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: '已手动停止', operations: 0 })}\n`)
@@ -3808,10 +3869,6 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
           calls.push(['start'])
           return { success: true }
         },
-        probeMechanicRoller: async () => {
-          calls.push(['probe'])
-          return { success: true }
-        },
         stopMechanicRoller: async () => ({ success: true, stopped: true })
       },
       getStore: () => store,
@@ -3830,11 +3887,11 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
     await controller.initMapMechanicRoller()
     assert.deepEqual(calls[0], ['prewarm', { primeOverlay: true, prewarmWorker: false }])
 
-    // 关闭态拦截全部触发入口
+    // 关闭态拦截全部触发入口（且已移除单次识别入口）
     assert.equal(await controller.startMapMechanicRoller(), false)
     assert.equal(await controller.toggleMapMechanicRoller(), false)
-    assert.equal(await controller.probeMapMechanicCard(), false)
-    assert.equal(calls.some(entry => entry[0] === 'start' || entry[0] === 'probe'), false)
+    assert.equal(typeof controller.probeMapMechanicCard, 'undefined')
+    assert.equal(calls.some(entry => entry[0] === 'start'), false)
     assert.ok(toasts.some(([, msg]) => msg.includes('请先开启玩法洗词功能')))
 
     // 开启：持久化 enabled=true、同步快捷键、后台预热 worker
@@ -3867,11 +3924,11 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
   const combatViewSrc = fs.readFileSync(path.join(ROOT, 'src/domains/combat/CombatView.vue'), 'utf8')
   const featureRuntimeSrc = fs.readFileSync(path.join(ROOT, 'src/features/installFeatureRuntime.js'), 'utf8')
 
-  assert.match(scriptServiceSrc, /if \(!useMapMechanicRollerStore\(\)\.config\.enabled\)[\s\S]*delete registeredShortcuts\.mechanicRollStart[\s\S]*delete registeredShortcuts\.mechanicRollProbe/)
+  assert.match(scriptServiceSrc, /if \(!useMapMechanicRollerStore\(\)\.config\.enabled\)[\s\S]*delete registeredShortcuts\.mechanicRollStart/)
   assert.match(scriptServiceSrc, /mechanicRollStart:\s*toggleMapMechanicRoller/)
-  assert.match(scriptServiceSrc, /mechanicRollProbe:\s*probeMapMechanicCard/)
+  assert.doesNotMatch(scriptServiceSrc, /mechanicRollProbe|probeMapMechanicCard/)
   assert.match(tabSrc, /<span class="switch-field__label">启用功能<\/span>[\s\S]*?<el-switch/)
-  assert.doesNotMatch(tabSrc, /启用功能（模型常驻）|enabled-toggle|单次识别测试|handleStart|handleProbe|预设方案与洗词策略/)
+  assert.doesNotMatch(tabSrc, /启用功能（模型常驻）|enabled-toggle|单次识别|mechanicRollProbe|handleStart|handleProbe|预设方案与洗词策略/)
   assert.doesNotMatch(tabSrc, /<el-button[^>]*>[\s\S]*?开始洗词[\s\S]*?<\/el-button>/)
   assert.match(tabSrc, /data-module="mechanic-preset-bar"[\s\S]*?<strong>预设方案<\/strong>[\s\S]*?<PresetBar/)
   assert.match(tabSrc, /<strong>洗词策略<\/strong>/)
@@ -3936,7 +3993,7 @@ test('洗出后自动开启（autoTriggerOnMatch）：配置默认值、持久�
   assert.equal(created.autoTriggerOnMatch, false)
   store.activePreset.autoTriggerOnMatch = true
   store.persist()
-  const persisted = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  const persisted = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY))
   const savedPreset = persisted.presets.find(item => item.id === created.id)
   assert.equal(savedPreset.autoTriggerOnMatch, true)
 
@@ -4875,17 +4932,20 @@ bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
 dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
 preset = {'strategy': 'chaos', 'targetGroups': [], 'blacklist': []}
 
-# 1. probe 游戏未在前台 -> focus_lost，不带 OCR_FAILED
+# 1. run_roll 游戏未在前台 -> focus_lost，不带 OCR_FAILED
+focus_events = []
 focus_sess = mmr.MapMechanicRollerSession(
     {'preset': preset, 'playSoundOnStop': False},
     stop_event=threading.Event(),
     engine=object(),
+    emit_fn=lambda ev, **kw: focus_events.append((ev, kw)),
     foreground_reader=lambda: (False, '', 'not-foreground', '', None),
     poe2_checker=lambda: (False, ''),
 )
-focus_res = focus_sess.run_probe()
+focus_res = focus_sess.run_roll()
 assert focus_res['success'] is False and focus_res['stopCode'] == 'focus_lost'
 assert focus_res.get('errorCode') is None
+assert not any(ev == 'error' for ev, _ in focus_events)
 
 orig_analyze = mmr.analyze_mechanic_frame
 try:
@@ -4893,20 +4953,7 @@ try:
         raise RuntimeError('onnxruntime inference failed')
     mmr.analyze_mechanic_frame = boom_ocr
 
-    # 2. probe OCR 识别异常 -> errorCode == OCR_FAILED
-    probe_ocr_sess = mmr.MapMechanicRollerSession(
-        {'preset': preset, 'playSoundOnStop': False},
-        stop_event=threading.Event(),
-        engine=object(),
-        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
-        poe2_checker=lambda: (False, ''),
-        cursor_getter=lambda: (500, 500),
-        frame_capturer=lambda rect, grabber=None: dummy,
-    )
-    probe_ocr_res = probe_ocr_sess.run_probe()
-    assert probe_ocr_res['success'] is False and probe_ocr_res.get('errorCode') == 'OCR_FAILED', probe_ocr_res
-
-    # 3. run_roll OCR 识别异常 -> emit error 带 errorCode == OCR_FAILED / stopCode == ocr_failed
+    # 2. run_roll OCR 识别异常 -> emit error 带 errorCode == OCR_FAILED / stopCode == ocr_failed
     roll_events = []
     roll_ocr_sess = mmr.MapMechanicRollerSession(
         {'preset': preset, 'playSoundOnStop': False},
@@ -6045,51 +6092,79 @@ for hint_sz in (66, 70, 76, 78):
     keys = {ic['key'] for ic in icons}
     assert keys >= {'chaos', 'scouring'}, f'hint_icon_size={hint_sz} 不得漏检混沌石/重铸石: {icons}'
 
-# 4. 端到端多轮洗词：验证 _wait_after_click 预取的 ROI 帧直接复用（3 轮操作总共只抓 3 帧，零多余二次抓帧）
-#    同时验证：若首轮因局部 ROI 裁切或陈旧 locked_icon_size 仅扫到 scouring，missing_currency 会立刻回退全屏+全尺度复核拿到 chaos 而不误报！
-state = {'round': 0, 'caps': 0, 'clicked': 0}
-def _capturer(rect, grabber=None):
-    state['caps'] += 1
-    src = frame_a if (state['clicked'] % 2 == 0) else frame_b
-    lx = max(0, int(rect['left']) - bounds['left'])
-    ly = max(0, int(rect['top']) - bounds['top'])
-    rw, rh = int(rect['width']), int(rect['height'])
-    return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+# 4. 首帧 + 三次重绘预取。只替换洗词模块时钟，保留实际识别、复验和抓帧，避免机器负载随机跨过 60ms。
+from unittest.mock import patch
 
-class _StubOcr:
-    def __call__(self, img, **kw):
-        return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '额外 10 群神圣动物', 0.99]], 0.0)
+class RollClock:
+    now = 100.0
 
-stop_ev = threading.Event()
-session = r.MapMechanicRollerSession(
-    {
-        'preset': {
-            'strategy': 'chaos',
-            'autoIdentify': True,
-            'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
-            'blacklist': [],
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+analyze = r._call_analyze_frame
+for analysis_ms in (30, 75):
+    clock = RollClock()
+
+    def timed_analyze(*args, **kwargs):
+        clock.sleep(analysis_ms / 1000)
+        return analyze(*args, **kwargs)
+
+    state = {'caps': 0, 'clicked': 0, 'guards': []}
+    def _capturer(rect, grabber=None):
+        state['caps'] += 1
+        src = frame_a if (state['clicked'] % 2 == 0) else frame_b
+        lx = max(0, int(rect['left']) - bounds['left'])
+        ly = max(0, int(rect['top']) - bounds['top'])
+        rw, rh = int(rect['width']), int(rect['height'])
+        if rw < rcw and rh < rbh:
+            # 复验小块必须对准合成图中第一格混沌石，不能把正文重抓算作安全复验。
+            assert abs(lx + rw / 2 - (rcx - 88 + 35)) <= 4
+            assert abs(ly + rh / 2 - (rby2 + 20 + 35)) <= 4
+            state['guards'].append(state['clicked'])
+        return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+
+    class _StubOcr:
+        def __call__(self, img, **kw):
+            return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '额外 10 群神圣动物', 0.99]], 0.0)
+
+    stop_ev = threading.Event()
+    session = r.MapMechanicRollerSession(
+        {
+            'preset': {
+                'strategy': 'chaos',
+                'autoIdentify': True,
+                'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
+                'blacklist': [],
+            },
+            'maxOperations': 3,
+            'stopOnMouseMove': False,
+            'afterClickDelayMs': 90,
+            'maxNotFoundRounds': 3,
+            'playSoundOnStop': False,
+            'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
         },
-        'maxOperations': 3,
-        'stopOnMouseMove': False,
-        'afterClickDelayMs': 90,
-        'maxNotFoundRounds': 3,
-        'playSoundOnStop': False,
-        'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
-    },
-    stop_event=stop_ev,
-    engine=_StubOcr(),
-    emit_fn=lambda ev, **kw: None,
-    foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
-    poe2_checker=lambda: (False, ''),
-    cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
-    cursor_setter=lambda x, y: True,
-    click_sender=lambda hold, settle: state.__setitem__('clicked', state['clicked'] + 1),
-    frame_capturer=_capturer,
-)
-res = session.run_roll()
-assert res['stopCode'] == 'max_operations' and res['operations'] == 3, res
-# 3 轮洗词每轮结束后预取的 ROI 帧供下一轮直接复用（含最后一次终态校验），总抓帧数应远少于旧方案（旧方案每轮 >=3 帧）
-assert state['caps'] <= 5, f'ROI 帧复用未生效，总抓帧过多: {state}'
+        stop_event=stop_ev,
+        engine=_StubOcr(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda hold, settle: state.__setitem__('clicked', state['clicked'] + 1),
+        frame_capturer=_capturer,
+    )
+    with patch.object(r, 'time', clock), patch.object(r, '_call_analyze_frame', timed_analyze):
+        res = session.run_roll()
+    assert res['stopCode'] == 'max_operations' and res['operations'] == state['clicked'] == 3, res
+    if analysis_ms == 30:
+        assert state['caps'] <= 5, f'ROI 帧复用未生效，总抓帧过多: {state}'
+        assert not state['guards'], state
+    else:
+        assert state['guards'] == [1, 2], f'慢帧第 2、3 击前必须各复验一次通货: {state}'
+    assert state['caps'] - len(state['guards']) == 4, f'首帧及每次重绘各抓一次: {state}'
 
 # 5. 验证局部 ROI 过浅裁切通货格导致缺 chaos 时，missing_currency 自动全屏全尺度复核并成功点中 chaos
 cropped_calls = {'full_rescans': 0, 'clicked': 0}
@@ -6479,4 +6554,2133 @@ test('真实内置 python-runtime 端到端验证：解析到含 cv2 运行时�
   } finally {
     await mgr.shutdown()
   }
+})
+
+test('玩法洗词双服统一预设读写、63 条词库三语互转无损与页面移除「按服务器独立保存」徽章', t => {
+  // 1. 全部 63 条词库标准模板均可唯一反查并实现 zh-CN / zh-TW / en 三语无损互转
+  for (const item of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
+    assert.equal(localizeMechanicRuleKeyword(item.patternCn, 'en'), item.patternEn, `CN->EN 失败: ${item.id}`)
+    assert.equal(localizeMechanicRuleKeyword(item.patternEn, 'zh-CN'), item.patternCn, `EN->CN 失败: ${item.id}`)
+    assert.equal(localizeMechanicRuleKeyword(item.patternEn, 'zh-TW'), item.patternTw, `EN->TW 失败: ${item.id}`)
+    assert.equal(localizeMechanicRuleKeyword(item.patternTw, 'zh-CN'), item.patternCn, `TW->CN 失败: ${item.id}`)
+  }
+  // 自定义非词库词条原样保留
+  assert.equal(localizeMechanicRuleKeyword('自定义未知词缀 #%', 'en'), '自定义未知词缀 #%')
+
+  // 2. 国服与国际服共享同一预设库本体，但单服启用状态与选中预设 ID 各自独立
+  const storageMap = new Map()
+  const prevStorage = globalThis.localStorage
+  const prevWindow = globalThis.window
+  globalThis.localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, value) => storageMap.set(key, String(value)),
+    removeItem: key => storageMap.delete(key)
+  }
+  t.after(() => {
+    setGameLanguageContext({ serverId: 'cn', localizationStatus: null })
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  })
+
+  globalThis.window = { electronAPI: { serverContext: { id: 'cn' } } }
+  setGameLanguageContext({ serverId: 'cn', localizationStatus: null })
+  setActivePinia(createPinia())
+  const cnStore = useMapMechanicRollerStore()
+  cnStore.setEnabled(true)
+  const cnCustom = cnStore.createPreset('双服共享自建方案')
+  cnCustom.targetGroups[0].rules[0].keyword = '神圣动物掉落的命能数量提高 #%'
+  cnCustom.targetGroups[0].rules[0].operator = '>='
+  cnCustom.targetGroups[0].rules[0].value = 80
+  cnStore.persist()
+
+  // 切到国际服英文原版：立即看到国服新建的方案且词库词条自动切为英文，国际服启用状态保持关闭、选中项独立
+  globalThis.window = { electronAPI: { serverContext: { id: 'international' } } }
+  setGameLanguageContext({ serverId: 'international', localizationStatus: null })
+  setActivePinia(createPinia())
+  const intlStore = useMapMechanicRollerStore()
+  assert.equal(intlStore.enabled, false)
+  assert.equal(intlStore.config.activePresetId, UNIVERSAL_MECHANIC_PRESET_ID)
+  assert.equal(intlStore.config.presets.length, 2)
+  const sharedInIntl = intlStore.config.presets.find(item => item.id === cnCustom.id)
+  assert.ok(sharedInIntl)
+  assert.equal(sharedInIntl.name, '双服共享自建方案')
+  assert.equal(sharedInIntl.targetGroups[0].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
+
+  // 3. 页面已移除「按服务器独立保存」冗余徽章
+  const tabSource = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  assert.doesNotMatch(tabSource, /按服务器独立保存/)
+})
+
+test('玩法洗词热键主进程直连启停、前置失败游戏内横幅与诊断留痕、局部同步防回滚', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-mech-hotkey-'))
+  t.after(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  })
+  const diagLogPath = path.join(tmpDir, 'mechanic-roller-diagnostics.jsonl')
+
+  class HotkeyFakeWorker extends EventEmitter {
+    constructor() {
+      super()
+      this.pid = 77889
+      this.killed = false
+      this.exitCode = null
+      this.stdout = new EventEmitter()
+      this.stderr = new EventEmitter()
+      this.commands = []
+      this.stdin = {
+        destroyed: false,
+        write: chunk => {
+          const cmd = JSON.parse(String(chunk).trim())
+          this.commands.push(cmd)
+          if (cmd.cmd === 'roll') {
+            setImmediate(() => {
+              this.stdout.emit('data', `EVENT ${JSON.stringify({ event: 'started', requestId: cmd.requestId })}\n`)
+            })
+          } else if (cmd.cmd === 'stop') {
+            setImmediate(() => {
+              this.stdout.emit('data', `EVENT ${JSON.stringify({
+                event: 'stopped',
+                stopCode: 'user_stopped',
+                reason: '已手动停止',
+                operations: 0
+              })}\n`)
+            })
+          }
+        }
+      }
+      setImmediate(() => {
+        this.stdout.emit('data', `EVENT ${JSON.stringify({ event: 'ready', ready: true })}\n`)
+      })
+    }
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      this.emit('close', 0)
+    }
+  }
+
+  let activeWorker = null
+  const lock = new AutomationLock()
+  const overlayEvents = []
+  const statusEvents = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    automationLock: lock,
+    feedbackOverlay: {
+      showForStatus: payload => overlayEvents.push(payload),
+      clearHighlights: () => {},
+      hide: () => {},
+      close: () => {}
+    },
+    onStatus: payload => statusEvents.push(payload),
+    resolveScriptPath: () => 'fake_script.py',
+    spawnOperation: () => {
+      activeWorker = new HotkeyFakeWorker()
+      return activeWorker
+    },
+    diagnosticLogPath: diagLogPath
+  })
+
+  // 1. 尚无 runtimeConfig 时返回 handled=false，交由渲染进程兜底
+  const fallbackRes = manager.toggleFromHotkey()
+  assert.equal(fallbackRes.handled, false)
+  assert.equal(fallbackRes.action, 'fallback')
+
+  // 2. runtimeConfig 已同步但未开启 -> 明确游戏内提示并写入诊断日志
+  const cfg = createDefaultMechanicRollerConfig()
+  manager.syncRuntimeConfig({
+    enabled: false,
+    config: { ...cfg, enabled: false },
+    preset: cfg.presets[0],
+    emergencyStopShortcut: 'Alt+3'
+  })
+  const disabledToggle = manager.toggleFromHotkey()
+  assert.equal(disabledToggle.handled, true)
+  assert.equal(disabledToggle.action, 'rejected')
+  const disabledRes = await disabledToggle.promise
+  assert.equal(disabledRes.success, false)
+  assert.match(disabledRes.error, /开启玩法洗词/)
+  assert.ok(overlayEvents.some(e => e.event === 'error' && /开启玩法洗词/.test(e.error)))
+
+  // 3. 已开启但互斥锁被其他模块占用 -> 弹出游戏内错误横幅且写入诊断日志
+  overlayEvents.length = 0
+  manager.syncRuntimeConfig({
+    enabled: true,
+    config: { ...cfg, enabled: true },
+    preset: cfg.presets[0],
+    emergencyStopShortcut: 'Alt+3'
+  })
+  lock.acquire('bag-stash')
+  const lockedToggle = manager.toggleFromHotkey()
+  assert.equal(lockedToggle.handled, true)
+  assert.equal(lockedToggle.action, 'start')
+  const lockedRes = await lockedToggle.promise
+  assert.equal(lockedRes.success, false)
+  assert.equal(lockedRes.busy, true)
+  assert.ok(overlayEvents.some(e => e.event === 'error' && e.stopCode === 'lock_busy'))
+  lock.release('bag-stash')
+
+  // 4. 接入主进程 shortcut IPC 触发链路：即使主窗口不可用（null/最小化到托盘），按 F1 仍直接在主进程启停，不重复发往渲染层
+  const shortcutIpcSource = readRepo('electron/modules/ipc/shortcut.js')
+    .replace(/\r\n/g, '\n')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=function)/g, '')
+  const shortcutMgrSource = readRepo('electron/modules/shortcuts/manager.js')
+    .replace(/\r\n/g, '\n')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=function|const)/g, '')
+  const { toElectronAccelerator } = await import('../shared/electronAccelerator.js')
+  const registeredHotkeys = new Map()
+  const shortcutHandlers = new Map()
+  const rendererMessages = []
+  let startedCount = 0
+
+  const mgrSandbox = {
+    console,
+    globalShortcut: {
+      register: (acc, cb) => { registeredHotkeys.set(acc, cb); return true },
+      unregister: acc => registeredHotkeys.delete(acc)
+    },
+    toElectronAccelerator,
+    Map, Set, Object, Boolean, String, Array, JSON, Error, Number, RegExp
+  }
+  vm.runInNewContext(`${shortcutMgrSource}\nglobalThis.__m = { registerConfiguredShortcut, unregisterConfiguredShortcut, setConfiguredShortcuts, setScopeEnabled, setScopeActive, setCaptureSuspended, getScopeState, registerGlobalShortcut, unregisterGlobalShortcut }`, mgrSandbox)
+  const ipcSandbox = {
+    ipcMain: { handle: (ch, fn) => shortcutHandlers.set(ch, fn) },
+    Map, Array, Object, Boolean, String, Promise
+  }
+  vm.runInNewContext(`${shortcutIpcSource}\nglobalThis.__reg = registerShortcutHandlers`, ipcSandbox)
+  ipcSandbox.__reg(
+    mgrSandbox.__m,
+    {
+      getMainWindow: () => ({
+        isDestroyed: () => false,
+        webContents: { send: (ch, ...args) => rendererMessages.push({ ch, args }) }
+      })
+    },
+    {
+      onTriggered: (key) => {
+        if (key === 'mechanicRollStart') {
+          return manager.toggleFromHotkey({ onStarted: () => { startedCount += 1 } })
+        }
+      }
+    }
+  )
+
+  await shortcutHandlers.get('init-shortcuts-from-settings')({}, { end: 'Alt+3', mechanicRollStart: 'F1' })
+  mgrSandbox.__m.setScopeActive(true)
+  assert.equal(registeredHotkeys.has('F1'), true)
+
+  // 第一次按 F1：主进程直接启动，不向渲染层重复发 shortcut-triggered
+  registeredHotkeys.get('F1')()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(manager.getStatus().running, true)
+  assert.equal(startedCount, 1)
+  assert.equal(activeWorker.commands.some(c => c.cmd === 'roll' && c.config?.triggerSource === 'hotkey'), true)
+  assert.equal(rendererMessages.some(m => m.ch === 'shortcut-triggered' && m.args[0] === 'mechanicRollStart'), false)
+
+  // 第二次按 F1：主进程直接停止
+  registeredHotkeys.get('F1')()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(manager.getStatus().running, false)
+
+  // shutdown 后 runtimeConfig.enabled 自动置为 false，防止关闭后误触发
+  await manager.shutdown()
+  assert.equal(manager.runtimeConfig.enabled, false)
+
+  // 诊断日志已记录拒绝与热键触发
+  const diagLines = fs.readFileSync(diagLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(diagLines.some(r => r.event === 'start_rejected' && r.reasonCode === 'disabled'))
+  assert.ok(diagLines.some(r => r.event === 'start_rejected' && r.reasonCode === 'lock_busy'))
+  assert.ok(diagLines.some(r => r.event === 'hotkey_toggle' && r.action === 'start'))
+  assert.ok(diagLines.some(r => r.event === 'hotkey_toggle' && r.action === 'stop'))
+
+  // 5. 开启玩法洗词刷新快捷键时传准 targetKey 避免被无关热键整表回滚，且 ipc/index.js 接入主进程热键直连
+  const serviceSrc = readRepo('src/utils/mapMechanicRollerService.js')
+  const ipcIndexSrc = readRepo('electron/modules/ipc/index.js')
+  assert.match(serviceSrc, /updateShortcuts\(null,\s*\{\s*targetKey:\s*'mechanicRollStart'\s*\}\)/)
+  assert.match(ipcIndexSrc, /if\s*\(key\s*===\s*'mechanicRollStart'\)\s*\{[\s\S]*toggleMechanicRollerFromHotkey\(/)
+})
+
+test('第二轮实机复现回归：未点进玩法洗词 Tab 时启动同步 await 就绪、高权限预热升权不卡死、且诊断日志记录触发通道', async () => {
+  // 1. initMapMechanicRoller 必须 await syncMapMechanicRollerRuntime，避免启动后未点进玩法洗词 Tab 时 runtimeConfig 竞态为空
+  const events = []
+  let resolveSync
+  const cfg = createDefaultMechanicRollerConfig()
+  cfg.enabled = true
+  const store = {
+    config: cfg,
+    running: false,
+    workerReady: false,
+    applyStatus: () => true,
+    setWorkerWarming: () => {},
+    $subscribe: () => () => {}
+  }
+  const controller = createMapMechanicRollerController({
+    combatApi: {
+      getMechanicRollerStatus: async () => ({ status: 'idle', running: false }),
+      syncMechanicRollerRuntime: payload => new Promise(resolve => {
+        events.push(['sync-start', payload.enabled])
+        resolveSync = () => {
+          events.push(['sync-done', payload.enabled])
+          resolve({ success: true })
+        }
+      }),
+      prewarmMechanicRoller: async options => {
+        events.push(['prewarm', options])
+        return { success: true, prewarmed: true }
+      },
+      onMechanicRollerStatus: () => () => {}
+    },
+    getStore: () => store,
+    getSettings: () => ({ globalShortcuts: { end: 'Alt+3', mechanicRollStart: 'F1' } }),
+    canUseGameInput: () => true
+  })
+
+  const initPromise = controller.initMapMechanicRoller()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(events, [['sync-start', true]], 'sync 未完成前 init 不应提前进入 prewarm')
+  resolveSync()
+  await initPromise
+  assert.equal(events[1][0], 'sync-done')
+  assert.equal(events[2][0], 'prewarm')
+
+  // 2. 启动期零 UAC 预热的普通权限 Worker 仍在加载中，喝药拉起高权限 Host 后按 F1 立即淘汰旧普通 Worker 并直拉高权限 Worker（不白等普通预热）
+  class SlowOrElevatedWorker extends EventEmitter {
+    constructor(elevated, autoReady) {
+      super()
+      this.pid = elevated ? 99002 : 99001
+      this.killed = false
+      this.exitCode = null
+      this.isRemoteElevated = elevated
+      this.commands = []
+      this.stdout = new PassThrough()
+      this.stderr = new PassThrough()
+      this.stdin = {
+        destroyed: false,
+        write: line => {
+          const parsed = JSON.parse(String(line).trim())
+          this.commands.push(parsed)
+          if (parsed.cmd === 'roll') {
+            queueMicrotask(() => {
+              this.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+            })
+          } else if (parsed.cmd === 'shutdown') {
+            queueMicrotask(() => {
+              this.exitCode = 0
+              this.emit('close', 0)
+            })
+          }
+          return true
+        }
+      }
+      if (autoReady) {
+        queueMicrotask(() => {
+          this.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+        })
+      }
+    }
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      this.emit('close', 0)
+      return true
+    }
+  }
+
+  let hostConnected = false
+  let fallbackWorker = null
+  let elevatedWorker = null
+  const diagLogPath = path.join(os.tmpdir(), `mechanic-v2-diag-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`)
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    platform: 'win32',
+    elevatedAutomation: () => ({
+      hasActiveConnection: () => hostConnected,
+      shouldUseElevatedHost: async () => true
+    }),
+    resolveScriptPath: () => 'fake_script.py',
+    fallbackSpawn: () => {
+      // 模拟普通权限 RapidOCR 预热尚未完成（永不发 ready）
+      fallbackWorker = new SlowOrElevatedWorker(false, false)
+      return fallbackWorker
+    },
+    spawnOperation: opts => {
+      assert.equal(opts.forceElevated, true)
+      elevatedWorker = new SlowOrElevatedWorker(true, true)
+      return elevatedWorker
+    },
+    diagnosticLogPath: diagLogPath
+  })
+
+  // 未同步 runtimeConfig 时按热键也会落盘 fallback_no_runtime_config 诊断记录
+  const preSync = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
+  assert.equal(preSync.handled, false)
+
+  mgr.syncRuntimeConfig({
+    enabled: true,
+    config: cfg,
+    preset: cfg.presets[0],
+    emergencyStopShortcut: 'Alt+3'
+  })
+
+  // 后台发起零 UAC 普通预热（仍在 warming 中，未就绪）
+  const prewarmPromise = mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(fallbackWorker && mgr.workerWarming === true)
+
+  // 此时喝药已建立高权限 Host 连接，用户在管理员游戏前台按 F1（经由 elevated-host 桥接回传）
+  hostConnected = true
+  const trig = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
+  assert.equal(trig.handled, true)
+  assert.equal(trig.action, 'start')
+  const startRes = await trig.promise
+  assert.equal(startRes.success, true)
+  assert.ok(elevatedWorker && elevatedWorker.commands.some(c => c.cmd === 'roll'))
+  assert.equal(fallbackWorker.exitCode, 0, '普通权限慢预热 Worker 应立即被淘汰，不阻塞高权限启动')
+  await prewarmPromise
+
+  const lines = fs.readFileSync(diagLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(lines.some(r => r.event === 'hotkey_toggle' && r.action === 'fallback_no_runtime_config' && r.shortcutBackend === 'elevated-host'))
+  assert.ok(lines.some(r => r.event === 'hotkey_toggle' && r.action === 'start' && r.shortcutBackend === 'elevated-host'))
+
+  await mgr.cleanup()
+  try { fs.unlinkSync(diagLogPath) } catch { /* ignore */ }
+})
+
+test('常驻防截屏稳定性：玩法洗词浮窗创建时一次性开启 setContentProtection(true)，全生命周期运行期绝不动态翻转切换', async () => {
+  const createdWindows = []
+  const timers = []
+  const intervals = []
+
+  class TrackingBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: 0, y: 0, width: options.width, height: options.height }
+      this.closed = false
+      this.visible = false
+      this.events = []
+      this.contentProtectionCalls = []
+      this.ignoreMouseCalls = []
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => {
+        this.sentMessages.push({ channel, payload })
+        this.events.push(['send', payload?.tone || ''])
+      }
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
+    setContentProtection(flag) {
+      this.contentProtectionCalls.push(Boolean(flag))
+      this.events.push(['contentProtection', Boolean(flag)])
+    }
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) { this.bounds = b }
+    showInactive() {
+      this.visible = true
+      this.events.push(['showInactive'])
+    }
+    hide() {
+      this.visible = false
+      this.events.push(['hide'])
+    }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true; this.visible = false; this.emit('closed') }
+  }
+
+  const fakeScreen = {
+    screenToDipRect: (_win, rect) => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    getCursorScreenPoint: () => ({ x: 500, y: 500 })
+  }
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: TrackingBrowserWindow,
+    screenApi: fakeScreen,
+    resolveGameBounds: () => ({ left: 0, top: 0, right: 1920, bottom: 1080 }),
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const handle = { fn, ms, cleared: false, unref() {} }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeoutFn: handle => { if (handle) handle.cleared = true },
+    setIntervalFn: (fn, ms) => {
+      const handle = { fn, ms, cleared: false, unref() {} }
+      intervals.push(handle)
+      return handle
+    },
+    clearIntervalFn: handle => { if (handle) handle.cleared = true }
+  })
+
+  // 1. prime() 创建窗口时一次性开启 setContentProtection(true) 且无动态切换方法
+  const win = overlay.prime()
+  assert.deepEqual(win.contentProtectionCalls, [true])
+  assert.deepEqual(win.ignoreMouseCalls, [[true, { forward: false }]])
+  assert.equal(typeof overlay.setCaptureProtected, 'undefined')
+  assert.equal(typeof overlay.setCaptureActiveLock, 'undefined')
+  // 窗口创建时即锚定在游戏显示器坐标上，避免双屏异构 DPI 搬迁抖动
+  assert.ok(Number.isFinite(win.options.x) && Number.isFinite(win.options.y))
+  overlay.markRendererReady(win.webContents)
+
+  // 2. 联动 MapMechanicRollerManager：冷启动 starting -> roll -> started -> 外部轻提示 -> matched 绿框 -> 快速连洗 -> alert -> hide 全程零翻转
+  const child = new EventEmitter()
+  child.pid = 9901
+  child.killed = false
+  child.exitCode = null
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = () => { child.killed = true }
+  const writtenTimeline = []
+  child.stdin.on('data', chunk => {
+    for (const line of String(chunk).split('\n').filter(Boolean)) {
+      const cmd = JSON.parse(line)
+      writtenTimeline.push({
+        cmd: cmd.cmd,
+        highlightsVisibleAtWrite: Boolean(overlay.snapshot?.highlightsVisible)
+      })
+    }
+  })
+
+  let triggerReady = null
+  let resolveSpawned = null
+  const spawnedPromise = new Promise(resolve => { resolveSpawned = resolve })
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    automationLock: new AutomationLock(),
+    feedbackOverlay: overlay,
+    resolveScriptPath: () => path.join(ROOT, 'src/assets/scripts/map_mechanic_roller.py'),
+    spawnOperation: () => {
+      triggerReady = () => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      resolveSpawned?.()
+      return child
+    },
+    stopProcess: async () => { child.killed = true; child.exitCode = 0; return true }
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  const coldStartPromise = manager.start({ config: cfg })
+  assert.equal(overlay.snapshot?.tone, 'starting')
+  assert.deepEqual(win.contentProtectionCalls, [true], 'starting 阶段严禁动态翻转 setContentProtection')
+
+  await spawnedPromise
+  triggerReady()
+  const firstStart = await coldStartPromise
+  assert.equal(firstStart.success, true)
+  assert.equal(writtenTimeline.length, 1)
+  assert.equal(writtenTimeline[0].cmd, 'roll')
+  assert.deepEqual(win.contentProtectionCalls, [true], '下发 roll 指令前严禁重复调用 setContentProtection')
+
+  child.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+  assert.equal(overlay.snapshot?.tone, 'started')
+  assert.deepEqual(win.contentProtectionCalls, [true])
+
+  overlay.showGameNotice({
+    tone: 'warning',
+    badge: '任务繁忙',
+    title: '无法执行一键回城',
+    detail: '当前正在执行玩法洗词，请稍候或按 Alt+3 急停'
+  })
+  assert.deepEqual(win.contentProtectionCalls, [true])
+
+  child.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'matched',
+    reason: '已洗出目标词条',
+    operations: 5,
+    windowBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
+    matchedScreenRegions: [
+      { left: 760, top: 420, width: 220, height: 28, text: '神圣动物生成率提高 92%', keyword: '神圣动物生成率提高' }
+    ],
+    decision: { matchedGroupName: '高生成率单核' }
+  })}\n`)
+  assert.equal(overlay.snapshot?.tone, 'matched')
+  assert.equal(overlay.snapshot?.highlightsVisible, true)
+  assert.deepEqual(win.contentProtectionCalls, [true], 'matched 命中绿框展示期间严禁动态关闭 setContentProtection')
+
+  // 快速连洗：在上一轮 matched 绿框尚未消失时立刻再次 start()，下发新一轮 roll 前必须清空绿框
+  const secondStart = await manager.start({ config: cfg })
+  assert.equal(secondStart.success, true)
+  assert.equal(writtenTimeline.length, 2)
+  assert.equal(writtenTimeline[1].cmd, 'roll')
+  assert.equal(writtenTimeline[1].highlightsVisibleAtWrite, false, '快速连洗下发新一轮 roll 前必须清空上一轮命中绿框')
+  assert.deepEqual(win.contentProtectionCalls, [true])
+
+  child.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'missing_currency',
+    reason: '缺少混沌石',
+    operations: 2
+  })}\n`)
+  assert.equal(overlay.snapshot?.tone, 'alert')
+  assert.deepEqual(win.contentProtectionCalls, [true])
+
+  overlay.hide()
+  assert.deepEqual(win.contentProtectionCalls, [true], '全生命周期仅在窗口创建时调用一次 setContentProtection(true)，绝不动态翻转')
+  assert.deepEqual(win.ignoreMouseCalls, [[true, { forward: false }]], '全程保持 setIgnoreMouseEvents(true, { forward: false }) 不变')
+
+  await manager.cleanup()
+})
+
+test('命中浮窗置顶重申、hide 渲染层重置、崩溃自愈、showGameNotice 与 4K DPI 降级坐标换算', () => {
+  const createdWindows = []
+  const timers = []
+  const intervals = []
+
+  class InspectableBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: 0, y: 0, width: options.width, height: options.height }
+      this.closed = false
+      this.visible = false
+      this.events = []
+      this.alwaysOnTopCalls = []
+      this.moveTopCalls = 0
+      this.ignoreMouseCalls = []
+      this.contentProtectionCalls = []
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.destroyed = false
+      this.webContents.crashed = false
+      this.webContents.isDestroyed = () => this.webContents.destroyed
+      this.webContents.isCrashed = () => this.webContents.crashed
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => {
+        this.sentMessages.push({ channel, payload })
+        this.events.push(['send', payload?.visible === false ? 'hide-reset' : (payload?.tone || '')])
+      }
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop(flag, level) {
+      this.alwaysOnTopCalls.push([flag, level])
+      this.events.push(['alwaysOnTop', flag, level])
+    }
+    moveTop() {
+      this.moveTopCalls += 1
+      this.events.push(['moveTop'])
+    }
+    setFocusable() {}
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
+    setContentProtection(flag) {
+      this.contentProtectionCalls.push(Boolean(flag))
+      this.events.push(['contentProtection', Boolean(flag)])
+    }
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) {
+      this.bounds = b
+      this.events.push(['setBounds', b])
+    }
+    showInactive() {
+      this.visible = true
+      this.events.push(['showInactive'])
+    }
+    hide() {
+      this.visible = false
+      this.events.push(['hide'])
+    }
+    isDestroyed() { return this.closed }
+    destroy() { this.closed = true; this.visible = false; this.emit('closed') }
+    close() { this.closed = true; this.visible = false; this.emit('closed') }
+  }
+
+  // 1. 4K (3840x2160 @ 175% DPI)：即使 screenToDipRect 异常，也必须按 scaleFactor=1.75 正确换算而非飞出屏幕
+  const screenWithBrokenDipApi = {
+    screenToDipRect: () => { throw new Error('screenToDipRect unavailable') },
+    getPrimaryDisplay: () => ({
+      scaleFactor: 1.75,
+      bounds: { x: 0, y: 0, width: 2194, height: 1234 },
+      workArea: { x: 0, y: 0, width: 2194, height: 1186 }
+    }),
+    getAllDisplays: () => ([{
+      scaleFactor: 1.75,
+      bounds: { x: 0, y: 0, width: 2194, height: 1234 },
+      workArea: { x: 0, y: 0, width: 2194, height: 1186 }
+    }]),
+    getCursorScreenPoint: () => ({ x: 900, y: 500 })
+  }
+
+  const gameBounds4K = { left: 0, top: 0, right: 3840, bottom: 2160 }
+  const matchedRegions4K = [
+    { left: 1575, top: 875, width: 525, height: 42, text: '神圣动物生成率提高 92%', keyword: '神圣动物生成率提高' }
+  ]
+  const dipBoxes = convertMatchedScreenRegionsToDip(matchedRegions4K, screenWithBrokenDipApi, 'win32')
+  assert.equal(dipBoxes.length, 1)
+  assert.equal(dipBoxes[0].x, Math.round(1575 / 1.75) - 8)
+  assert.equal(dipBoxes[0].y, Math.round(875 / 1.75) - 4)
+  assert.ok(dipBoxes[0].x < 2194 && dipBoxes[0].y < 1234, '4K 物理坐标降级换算后必须落在 DIP 可视屏幕内')
+
+  const layout4K = computeMechanicOverlayLayout(gameBounds4K, matchedRegions4K, screenWithBrokenDipApi, 'win32')
+  assert.ok(layout4K.bounds.x >= 0 && layout4K.bounds.x + layout4K.bounds.width <= 2195, `4K 浮窗 X 越界: ${JSON.stringify(layout4K.bounds)}`)
+  assert.ok(layout4K.bounds.y >= 0 && layout4K.bounds.y + layout4K.bounds.height <= 1235, `4K 浮窗 Y 越界: ${JSON.stringify(layout4K.bounds)}`)
+  assert.equal(layout4K.bannerBounds.x, Math.round((2194 - 540) / 2))
+
+  // 2. publishCurrent / showGameNotice 每次展示前必须重申 screen-saver 置顶并在 showInactive 后 moveTop()
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: InspectableBrowserWindow,
+    screenApi: screenWithBrokenDipApi,
+    resolveGameBounds: () => gameBounds4K,
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const h = { fn, ms, cleared: false, unref() {} }
+      timers.push(h)
+      return h
+    },
+    clearTimeoutFn: h => { if (h) h.cleared = true },
+    setIntervalFn: (fn, ms) => {
+      const h = { fn, ms, cleared: false, unref() {} }
+      intervals.push(h)
+      return h
+    },
+    clearIntervalFn: h => { if (h) h.cleared = true }
+  })
+
+  const win1 = overlay.prime()
+  overlay.markRendererReady(win1.webContents)
+
+  // started -> hide（发送 { visible: false } 重置渲染层，清除隐藏态动画/is-fading）-> matched
+  overlay.showForStatus({ event: 'started', windowBounds: gameBounds4K })
+  overlay.hide()
+  assert.deepEqual(win1.sentMessages.at(-1).payload, { visible: false }, 'hide() 前应重置渲染层状态避免隐藏态动画与 is-fading 残留')
+
+  const idxBeforeMatch = win1.events.length
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已命中目标词条',
+    operations: 4,
+    windowBounds: gameBounds4K,
+    matchedScreenRegions: matchedRegions4K
+  })
+  const matchEvents = win1.events.slice(idxBeforeMatch)
+  const protectCallsInMatch = matchEvents.filter(e => e[0] === 'contentProtection')
+  const topmostIdx = matchEvents.findIndex(e => e[0] === 'alwaysOnTop' && e[1] === true && e[2] === 'screen-saver')
+  const showIdx = matchEvents.findIndex(e => e[0] === 'showInactive')
+  const moveTopIdx = matchEvents.findIndex(e => e[0] === 'moveTop')
+  assert.deepEqual(protectCallsInMatch, [], 'matched 展示期间严禁动态切换 setContentProtection')
+  assert.deepEqual(win1.contentProtectionCalls, [true], '浮窗全生命周期仅在创建时一次性开启 setContentProtection(true)')
+  assert.ok(topmostIdx >= 0 && topmostIdx < showIdx, 'matched 须在 showInactive 前重申 screen-saver 置顶')
+  assert.ok(moveTopIdx > showIdx, 'matched 须在 showInactive 后调用 moveTop 提至 Z 序顶端')
+
+  // 横幅到期缩窗保留高亮框时也重申置顶与 moveTop
+  const topCountBeforeShrink = win1.alwaysOnTopCalls.length
+  const moveCountBeforeShrink = win1.moveTopCalls
+  timers.find(t => !t.cleared && t.ms === 4500).fn()
+  assert.equal(win1.visible, true, '命中高亮框仍在显示时，横幅到期不得隐藏窗口')
+  assert.ok(win1.alwaysOnTopCalls.length > topCountBeforeShrink, '缩窗保留高亮框后须重申 screen-saver 置顶')
+  assert.ok(win1.moveTopCalls > moveCountBeforeShrink, '缩窗保留高亮框后须调用 moveTop')
+
+  // showGameNotice 同样重申置顶
+  const idxBeforeNotice = win1.events.length
+  overlay.showGameNotice({ tone: 'warning', badge: '提示', title: '测试提示', detail: '内容' })
+  const noticeEvents = win1.events.slice(idxBeforeNotice)
+  assert.ok(noticeEvents.some(e => e[0] === 'alwaysOnTop' && e[1] === true && e[2] === 'screen-saver'))
+  assert.ok(noticeEvents.some(e => e[0] === 'moveTop'))
+
+  // 3. 渲染进程崩溃（render-process-gone）后自动销毁坏窗并在下次展示时重建恢复
+  win1.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+  assert.equal(win1.closed, true)
+  assert.equal(overlay.window, null)
+
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '崩溃后恢复命中展示',
+    operations: 2,
+    windowBounds: gameBounds4K
+  })
+  assert.equal(createdWindows.length, 2, '崩溃后再次展示应自动重建浮窗')
+  const win2 = createdWindows[1]
+  overlay.markRendererReady(win2.webContents)
+  assert.equal(win2.visible, true)
+  assert.equal(win2.sentMessages.at(-1).payload.tone, 'matched')
+
+  // 4. Vue 浮窗源码确认 banner 节点具备 :key="overlayState.id"，防止复用上一轮淡出态 DOM
+  const viewSource = readRepo('src/domains/combat/MechanicFeedbackOverlayView.vue')
+  assert.match(viewSource, /<main[\s\S]*?:key="overlayState\.id"[\s\S]*?class="mechanic-feedback-banner"/)
+
+  overlay.close()
+})
+
+test('MapMechanicRollerManager 注入 BLAS/OMP 单线程、消除 prewarm/connected 竞态、意外退出自动补预热与 0ms 热路径', async () => {
+  class MockWorker extends EventEmitter {
+    constructor({ elevated = false, env = {} } = {}) {
+      super()
+      this.pid = Math.floor(20000 + Math.random() * 10000)
+      this.killed = false
+      this.exitCode = null
+      this.isRemoteElevated = elevated
+      this.env = env
+      this.commands = []
+      this.stdout = new PassThrough()
+      this.stderr = new PassThrough()
+      this.stdin = {
+        destroyed: false,
+        write: line => {
+          const msg = JSON.parse(String(line).trim())
+          this.commands.push(msg)
+          if (msg.cmd === 'roll') {
+            queueMicrotask(() => {
+              this.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100, windowBounds: { left: 0, top: 0, right: 3840, bottom: 2160 } })}\n`)
+            })
+          } else if (msg.cmd === 'shutdown') {
+            queueMicrotask(() => {
+              this.exitCode = 0
+              this.emit('close', 0)
+            })
+          }
+          return true
+        }
+      }
+      queueMicrotask(() => {
+        this.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      })
+    }
+    crash() {
+      this.exitCode = 1
+      this.emit('close', 1)
+    }
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      this.emit('close', 0)
+    }
+  }
+
+  // 1. prewarm() 在 await shouldUseElevatedHost 期间 broker 连上 -> 直接拉起高权限 Worker（不降级只读），且注入 OPENBLAS/OMP=1
+  const broker = new EventEmitter()
+  let hostConnected = false
+  let resolveShouldUse = null
+  broker.hasActiveConnection = () => hostConnected
+  broker.shouldUseElevatedHost = () => new Promise(resolve => {
+    resolveShouldUse = resolve
+  })
+
+  let fallbackSpawns = 0
+  const spawnedOps = []
+  let resolvePythonCount = 0
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+
+  const mgr = new MapMechanicRollerManager({
+    python: {
+      resolvePythonRuntimeAsync: async () => {
+        resolvePythonCount += 1
+        return { ready: true, path: 'fake-python.exe' }
+      }
+    },
+    platform: 'win32',
+    elevatedAutomation: () => broker,
+    resolveScriptPath: () => 'fake_script.py',
+    autoRewarmDelayMs: 25,
+    fallbackSpawn: (_py, _args, opts) => {
+      fallbackSpawns += 1
+      return new MockWorker({ elevated: false, env: opts?.env })
+    },
+    spawnOperation: opts => {
+      const w = new MockWorker({ elevated: true, env: opts?.env })
+      spawnedOps.push({ opts, worker: w })
+      return w
+    }
+  })
+
+  mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+
+  const prewarmPromise = mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  // 模拟探测期间提权宿主刚好连上（触发 connected 事件并置 hasActiveConnection=true）
+  hostConnected = true
+  resolveShouldUse(true)
+  const prewarmRes = await prewarmPromise
+  assert.equal(prewarmRes.success, true)
+  assert.equal(prewarmRes.readOnlyWatch, undefined, '探测期间提权宿主已连上，不应降级只读预热')
+  assert.equal(fallbackSpawns, 0, '不得误拉普通只读 Worker')
+  assert.equal(spawnedOps.length, 1)
+  assert.equal(spawnedOps[0].opts.env.OPENBLAS_NUM_THREADS, '1')
+  assert.equal(spawnedOps[0].opts.env.OMP_NUM_THREADS, '1')
+
+  // 2. 热启动 0ms 快速路径：已就绪高权限 Worker 触发热键时，不重复调用 resolvePythonRuntimeAsync 且毫秒级下发 roll
+  const resolveBeforeHotStart = resolvePythonCount
+  const t0 = performance.now()
+  const hotTrig = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
+  assert.equal(hotTrig.handled, true)
+  assert.equal(hotTrig.action, 'start')
+  const hotRes = await hotTrig.promise
+  const hotElapsedMs = performance.now() - t0
+  assert.equal(hotRes.success, true)
+  assert.equal(resolvePythonCount, resolveBeforeHotStart, '热路径不应重复探测 Python 运行时')
+  assert.equal(spawnedOps.length, 1, '热路径必须直接复用已就绪高权限 Worker')
+  assert.ok(hotElapsedMs < 50, `热路径启动耗时应 < 50ms，实测 ${hotElapsedMs.toFixed(1)}ms`)
+
+  // 3. 运行期间收到 broker connected -> 记录待升权不中断运行，停机后自动消化
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mgr.status, 'running')
+  spawnedOps[0].worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '命中', operations: 1 })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mgr.status, 'idle')
+
+  // 4. 启用态下常驻 Worker 意外退出（例如外部强杀）-> 后台自动补预热新 Worker
+  spawnedOps[0].worker.crash()
+  assert.equal(mgr.getStatus().workerReady, false)
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(spawnedOps.length, 2, '启用态下常驻 Worker 意外退出后应自动后台补预热')
+  assert.equal(mgr.getStatus().workerReady, true)
+
+  // 5. shutdown() 关闭功能后绝不再自动补预热
+  await mgr.shutdown()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(spawnedOps.length, 2, 'shutdown 关闭功能后不得自动重启 Worker')
+
+  // 6. 重新启用且当前无 Worker 时，broker.on('connected') 应自动触发后台提权预热
+  mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+  broker.emit('connected')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(spawnedOps.length, 3, '启用态无 Worker 时收到 broker connected 应主动预热高权限 Worker')
+  assert.equal(mgr.getStatus().workerReady, true)
+
+  await mgr.cleanup()
+})
+
+test('Python 侧 4K 首帧光标锚点 ROI 截取+全图无缝回退、持久 grabber 复用与 0ms 修饰键释放检查', () => {
+  const pythonSpeedCheck = `
+import io, json, sys, threading, time
+from unittest.mock import patch
+import numpy as np
+
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_roller as mmr
+
+# 1. 4K 光标锚点初始 ROI 尺寸验证（面积约为全屏 20%~30%，4 像素对齐）
+roi_4k = mmr._compute_initial_anchor_roi((1920, 1080), 3840, 2160)
+assert roi_4k is not None, roi_4k
+ox, oy, rw, rh = roi_4k
+assert ox % 4 == 0 and oy % 4 == 0 and rw % 4 == 0 and rh % 4 == 0, roi_4k
+area_ratio = (rw * rh) / float(3840 * 2160)
+assert 0.15 <= area_ratio <= 0.40, f"unexpected 4K initial ROI area ratio: {area_ratio:.3f}"
+assert mmr._compute_initial_anchor_roi((-10, 500), 3840, 2160) is None
+
+# 2. run_roll 首帧优先截取光标锚点 ROI；当 ROI 内无卡时无缝回退全窗口定位并成功命中
+capture_rects = []
+full_4k = np.zeros((2160, 3840, 3), dtype=np.uint8)
+def fake_capture(rect, grabber=None):
+    capture_rects.append(dict(rect))
+    return np.zeros((int(rect["height"]), int(rect["width"]), 3), dtype=np.uint8)
+
+analyze_calls = []
+def fake_analyze(frame, **kwargs):
+    analyze_calls.append({"shape": frame.shape[:2], "roi_offset": kwargs.get("roi_offset"), "full_frame_size": kwargs.get("full_frame_size")})
+    if kwargs.get("full_frame_size") is not None:
+        return {"found": False, "metrics": {"locateMs": 8.0}}
+    return {
+        "found": True,
+        "rarity": "rare",
+        "unidentified": False,
+        "corrupted": False,
+        "affixLines": ["神圣动物生成率提高 92%"],
+        "affixLineItems": [{"text": "神圣动物生成率提高 92%", "region": {"x": 1500, "y": 800, "width": 320, "height": 30}}],
+        "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.96, "center": {"x": 1600, "y": 950}, "region": {"x": 1580, "y": 930, "width": 40, "height": 40}}],
+        "currencyKeys": ["chaos"],
+        "cardRegion": {"x": 1460, "y": 720, "width": 420, "height": 180},
+        "bodyRegion": {"x": 1470, "y": 770, "width": 400, "height": 120},
+        "trayRegion": {"x": 1470, "y": 900, "width": 400, "height": 80},
+        "metrics": {"locateMs": 22.0},
+    }
+
+win_4k = {"left": 0, "top": 0, "right": 3840, "bottom": 2160}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [{"id": "g1", "name": "高生成率", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}]}],
+    "blacklist": [],
+}
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=fake_analyze):
+    sess = mmr.MapMechanicRollerSession(
+        {"preset": preset, "triggerSource": "hotkey", "playSoundOnStop": False},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "fg", "PathOfExile.exe", win_4k),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (1920, 1080),
+        frame_capturer=fake_capture,
+        modifier_state_reader=lambda: False,
+    )
+    res = sess.run_roll()
+
+assert res["stopCode"] == "matched", res
+assert len(capture_rects) == 2, capture_rects
+assert capture_rects[0]["width"] < 2200 and capture_rects[0]["height"] < 1500, f"首帧应优先截取局部锚点 ROI: {capture_rects[0]}"
+assert capture_rects[1]["width"] == 3840 and capture_rects[1]["height"] == 2160, f"未命中后应自动回退全窗口: {capture_rects[1]}"
+
+# 3. 修饰键释放检查：未按下时 0ms 瞬间放行，按下时毫秒级等待松开
+t0 = time.perf_counter()
+ok0, _, _ = sess._wait_modifiers_released(0.15)
+assert ok0 is True and (time.perf_counter() - t0) < 0.02
+
+mod_polls = {"n": 0}
+def releasing_mod():
+    mod_polls["n"] += 1
+    return mod_polls["n"] < 3
+
+sess_mod = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False},
+    stop_event=threading.Event(),
+    modifier_state_reader=releasing_mod,
+)
+t1 = time.perf_counter()
+ok1, _, _ = sess_mod._wait_modifiers_released(0.15)
+elapsed1 = time.perf_counter() - t1
+assert ok1 is True and mod_polls["n"] == 3 and elapsed1 < 0.10, (ok1, mod_polls, elapsed1)
+
+# 4. run_worker_loop 创建并复用持久 grabber，退出时安全 close()
+class DummyGrabber:
+    def __init__(self):
+        self.closed = False
+    def close(self):
+        self.closed = True
+
+dummy_grabber = DummyGrabber()
+seen_grabbers = []
+class CaptureGrabberSession:
+    def __init__(self, config, stop_event=None, engine=None):
+        self.grabber = None
+    def run_roll(self):
+        seen_grabbers.append(self.grabber)
+        mmr.emit("stopped", stopCode="matched", reason="ok", operations=0)
+        return {"success": True}
+
+stdin_data = "\\n".join([
+    json.dumps({"cmd": "roll", "requestId": "r1", "config": {}}),
+    json.dumps({"cmd": "shutdown"}),
+]) + "\\n"
+
+with patch.object(mmr, "get_ocr_engine", return_value=object()), \
+     patch.object(mmr, "warmup_ocr_engine", return_value=None), \
+     patch.object(mmr, "load_currency_templates", return_value=[]), \
+     patch.object(mmr, "create_screen_capturer", return_value=dummy_grabber), \
+     patch.object(mmr, "MapMechanicRollerSession", CaptureGrabberSession), \
+     patch.object(mmr, "emit", lambda *_a, **_kw: None), \
+     patch.object(sys, "stdin", io.StringIO(stdin_data)):
+    rc = mmr.run_worker_loop()
+
+assert rc == 0, rc
+assert len(seen_grabbers) == 1 and seen_grabbers[0] is dummy_grabber, seen_grabbers
+assert dummy_grabber.closed is True, "worker 退出时必须关闭持久 grabber 归还 GDI 句柄"
+
+print("PY_SPEED_AND_ROI_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonSpeedCheck], { encoding: 'utf8', timeout: 20000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SPEED_AND_ROI_OK')
+})
+
+test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: true，确保 Alt+3 急停不被 stopNonResident 误杀', async () => {
+  const spawnCalls = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    platform: 'win32',
+    elevatedAutomation: () => ({
+      currentElevatedCache: false,
+      hasActiveConnection: () => true,
+      shouldUseElevatedHost: async () => true,
+      on: () => {},
+      off: () => {},
+      removeListener: () => {}
+    }),
+    resolveScriptPath: () => '/mock/map_mechanic_roller.py',
+    spawnOperation: options => {
+      spawnCalls.push(options)
+      const child = new EventEmitter()
+      child.pid = 42420
+      child.killed = false
+      child.exitCode = null
+      child.isRemoteElevated = true
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.kill = () => {
+        child.killed = true
+        child.exitCode = 0
+        child.emit('close', 0)
+        return true
+      }
+      setImmediate(() => {
+        child.stdout.write('EVENT {"event":"ready"}\n')
+      })
+      return child
+    }
+  })
+
+  await manager.ensureWorker({ requireInputAccess: true })
+  assert.equal(spawnCalls.length, 1)
+  assert.equal(spawnCalls[0].operationId, 'combat.mechanic-roll')
+  assert.equal(spawnCalls[0].stdin, 'pipe')
+  assert.equal(spawnCalls[0].resident, true)
+  await manager.cleanup()
+})
+
+test('消除命中浮窗偶发慢尾：页内导航不误清 rendererReady、did-finish-load 兜底就绪、先推快照再显窗与提前 prime 热备', async () => {
+  const createdWindows = []
+  const scheduled = []
+  let nextTimerId = 1
+  const fakeSetTimeout = (fn, ms) => {
+    const id = nextTimerId++
+    scheduled.push({ id, fn, ms, cleared: false })
+    return id
+  }
+  const fakeClearTimeout = id => {
+    const entry = scheduled.find(item => item.id === id)
+    if (entry) entry.cleared = true
+  }
+
+  class FakeOverlayWindow {
+    constructor(opts) {
+      this.opts = opts
+      this.destroyed = false
+      this.visible = false
+      this.events = []
+      this.handlers = new Map()
+      const wcHandlers = new Map()
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => false,
+        on: (name, fn) => {
+          const list = wcHandlers.get(name) || []
+          list.push(fn)
+          wcHandlers.set(name, list)
+        },
+        emit: (name, ...args) => {
+          for (const fn of wcHandlers.get(name) || []) fn(...args)
+        },
+        send: (channel, payload) => {
+          this.events.push({ type: 'send', channel, tone: payload?.tone, visible: payload?.visible })
+        }
+      }
+      createdWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    setTitle() {}
+    setAlwaysOnTop() { this.events.push({ type: 'topmost' }) }
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection(val) { this.events.push({ type: 'protect', val }) }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    setBounds(b) { this.events.push({ type: 'bounds', b }) }
+    showInactive() {
+      this.visible = true
+      this.events.push({ type: 'showInactive' })
+    }
+    moveTop() { this.events.push({ type: 'moveTop' }) }
+    hide() { this.visible = false }
+    close() { this.destroyed = true }
+    on(name, fn) {
+      const list = this.handlers.get(name) || []
+      list.push(fn)
+      this.handlers.set(name, list)
+    }
+  }
+
+  const screenApi = {
+    getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 2195, height: 1235 }, scaleFactor: 1.75 }),
+    screenToDipRect: (_w, rect) => ({
+      x: Math.round(rect.x / 1.75),
+      y: Math.round(rect.y / 1.75),
+      width: Math.max(1, Math.round(rect.width / 1.75)),
+      height: Math.max(1, Math.round(rect.height / 1.75))
+    }),
+    getCursorScreenPoint: () => ({ x: 100, y: 100 })
+  }
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: FakeOverlayWindow,
+    screenApi,
+    setTimeoutFn: fakeSetTimeout,
+    clearTimeoutFn: fakeClearTimeout
+  })
+
+  // 1. prime() 必须关闭 backgroundThrottling 并容忍页内导航（isInPlace=true）绝不误清 rendererReady
+  const win = overlay.prime()
+  assert.equal(win.opts.webPreferences.backgroundThrottling, false)
+  overlay.markRendererReady(win.webContents)
+  assert.equal(overlay.rendererReady, true)
+  win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/mechanic-feedback-overlay', true, true)
+  assert.equal(overlay.rendererReady, true, 'Vue Router 同页导航绝不可误清空 rendererReady')
+  win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/other', false, false)
+  assert.equal(overlay.rendererReady, true, '子框架导航绝不可误清空 rendererReady')
+
+  // 2. publishCurrent() 必须先 send 再 showInactive，让 Vue DOM 更新与 Win32 置顶并行推进
+  win.events.length = 0
+  const frames = []
+  const matchId = overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已洗出目标词条',
+    operations: 5,
+    windowBounds: { left: 0, top: 0, right: 3840, bottom: 2160 },
+    matchedScreenRegions: [{ left: 1400, top: 900, width: 400, height: 40, text: 'test', keyword: 'test' }]
+  }, { onFrame: timing => frames.push(timing) })
+  const sendIdx = win.events.findIndex(e => e.type === 'send' && e.tone === 'matched')
+  const showIdx = win.events.findIndex(e => e.type === 'showInactive')
+  assert.ok(sendIdx >= 0 && showIdx > sendIdx, `应先发送渲染快照再 showInactive: ${JSON.stringify(win.events)}`)
+  win.isVisible = () => win.visible
+  const applied = Date.now()
+  assert.equal(overlay.markFrame({}, matchId, applied, applied), false)
+  assert.equal(overlay.markFrame(win.webContents, matchId - 1, applied, applied), false)
+  assert.equal(frames.length, 0)
+  assert.equal(overlay.markFrame(win.webContents, matchId, applied, applied + 16), true)
+  assert.equal(overlay.markFrame(win.webContents, matchId, applied, applied + 32), false)
+  assert.equal(frames[0].renderMs, 16)
+  assert.equal(frames[0].readyAtRequest, true)
+
+  // 3. 非同页整页重载触发 did-start-navigation(isInPlace=false, isMainFrame=true) 才重置，重新握手后立刻恢复投递
+  win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/mechanic-feedback-overlay', false, true)
+  assert.equal(overlay.rendererReady, false)
+  overlay.markRendererReady(win.webContents)
+  assert.equal(overlay.rendererReady, true, '整页重载完成重新握手后应立刻恢复 rendererReady')
+
+  // 4. MapMechanicRollerManager 在 syncRuntimeConfig(enabled=true) 时第一时间 prime 浮窗
+  let primeCount = 0
+  const fakeOverlay = { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {} }
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    feedbackOverlay: fakeOverlay,
+    elevatedAutomation: null
+  })
+  mgr.syncRuntimeConfig({ enabled: true, config: { enabled: true } })
+  assert.equal(primeCount, 1, '开启玩法洗词同步运行时配置时必须立即预热浮窗')
+  overlay.close()
+  await mgr.cleanup()
+})
+
+test('Python 侧消除命中慢尾与第 2+ 下点歪误开：命中免全图回退、先发 stopped 再响铃、2→6 行 ROI 不裁切与跨帧防点歪拦截', () => {
+  const pySuite = `
+import sys, time, threading
+from unittest.mock import patch
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 3840, 2160
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def build_4k_card(affix_specs, currencies=("chaos", "scouring"), *, fixed_bottom_y=None):
+    img = np.full((H, W, 3), (38, 42, 48), dtype=np.uint8)
+    cx = 1280
+    cw, hdr_h = 560, 108
+    total_h = hdr_h + 98 + len(affix_specs) * 44 + 12
+    if fixed_bottom_y is not None:
+        by2 = int(fixed_bottom_y)
+        cy = by2 - total_h
+    else:
+        cy = 680
+        by2 = cy + total_h
+    by1 = cy + hdr_h
+    guard_y = by1 + 22
+    div_y_draw = by1 + 74
+    line_ys = [by1 + 98 + i * 44 for i in range(len(affix_specs))]
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (24, 30, 36), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (72, 162, 210), 4)
+    cv2.rectangle(img, (cx + 8, cy + 8), (cx + 68, by1 - 8), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx + cw - 68, cy + 8), (cx + cw - 8, by1 - 8), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (10, 10, 10), -1)
+    cv2.rectangle(img, (cx + 84, div_y_draw), (cx + cw - 84, div_y_draw + 4), (72, 128, 168), -1)
+    cv2.rectangle(img, (cx, by2), (cx + cw, by2 + 4), (76, 128, 158), -1)
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 34)
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 30)
+    draw.text((cx + 190, cy + 12), '多节 植株', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 200, cy + 56), '野性根须', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 160, guard_y), '由神圣动物守卫', font=font_body, fill=(196, 196, 196))
+    for idx, (txt, rgb, lx) in enumerate(affix_specs):
+        draw.text((lx, line_ys[idx]), txt, font=font_body, fill=rgb)
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    icon_h = 74
+    ty = by2 + 18
+    start_x = cx + (cw - len(currencies) * 100) // 2
+    icon_centers = {}
+    for idx, key in enumerate(currencies):
+        art = templates[key]
+        iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * 100
+        cv2.rectangle(img, (ix - 10, ty - 10), (ix + iw + 10, ty + icon_h + 10), (16, 16, 18), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        roi_icon = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+        img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi_icon * (1.0 - alpha))
+        icon_centers[key] = (ix + iw // 2, ty + icon_h // 2)
+    return img, {"x": cx, "y": cy, "width": cw, "height": by2 - cy}, icon_centers
+
+# 1. 真实物理模型：底边与通货固定不动，2 行短卡洗成 6 行长卡（顶部大幅上移）时追踪 ROI 顶部与底部均零裁切
+img2, cr2, centers2 = build_4k_card([
+    ("神圣动物生成率提高 20%", (136, 136, 255), 1356),
+    ("物品数量提高 12%", (136, 136, 255), 1420),
+])
+img2_anchored, cr2_anchored, centers2_anchored = build_4k_card([
+    ("神圣动物生成率提高 20%", (136, 136, 255), 1356),
+    ("物品数量提高 12%", (136, 136, 255), 1420),
+], fixed_bottom_y=1162)
+img6, cr6, centers6 = build_4k_card([
+    ("神圣动物生成率提高 102%", (136, 136, 255), 1356),
+    ("额外生成 6 只稀有 3 阶神圣动物", (136, 136, 255), 1306),
+    ("神圣动物为稀有的几率提高 87%", (136, 136, 255), 1312),
+    ("物品数量提高 48%", (136, 136, 255), 1420),
+    ("额外包含 5 个通货物品", (136, 136, 255), 1390),
+    ("3 阶神圣动物掉落一个额外丝线", (178, 141, 76), 1314),
+], fixed_bottom_y=1162)
+assert cr2_anchored["y"] + cr2_anchored["height"] == cr6["y"] + cr6["height"] == 1162
+assert centers2_anchored["chaos"] == centers6["chaos"], "底边固定时通货坐标恒定不变"
+ox, oy, rw, rh = mmr._compute_tracking_roi(cr2_anchored, W, H)
+assert oy <= cr6["y"] - 80, f"2行短卡洗成6行长卡向上长高时追踪 ROI 顶部必须留足伸展空间无裁切: {(oy, cr6)}"
+assert oy + rh >= cr6["y"] + cr6["height"] + 220, f"追踪 ROI 底部必须稳稳包住固定通货栏: {(oy + rh, cr6)}"
+
+# 2. _validate_currency_click_target 严厉拦截所有误开地图玩法的危险坐标
+card_b = cr6["y"] + cr6["height"]
+card_cx = cr6["x"] + cr6["width"] / 2.0
+valid_ok, r_ok = mmr._validate_currency_click_target(
+    {"center": {"x": centers6["chaos"][0], "y": centers6["chaos"][1]}, "region": {"x": centers6["chaos"][0]-37, "y": card_b+18, "width": 74, "height": 74}, "iconSize": 74, "confidence": 0.94},
+    cr6, win_w=W, win_h=H, currency_key="chaos", tray_count=2, locked_icon_size=74, locked_card_cx=card_cx
+)
+assert valid_ok and r_ok == "ok", (valid_ok, r_ok)
+
+# 2a. 落入卡片正文（直接触发开启玩法！）必须拦截
+bad_in_body, r_body = mmr._validate_currency_click_target(
+    {"center": {"x": int(card_cx), "y": card_b - 40}, "iconSize": 74},
+    cr6, win_w=W, win_h=H
+)
+assert not bad_in_body and r_body == "click_inside_card_body", (bad_in_body, r_body)
+
+# 2b. 掉到卡片下方 3D 玩法实体（超过合法托盘带）必须拦截
+bad_below, r_below = mmr._validate_currency_click_target(
+    {"center": {"x": int(card_cx), "y": card_b + 320}, "iconSize": 74},
+    cr6, win_w=W, win_h=H
+)
+assert not bad_below and r_below == "click_below_tray_band", (bad_below, r_below)
+
+# 2c. 跨帧同通货横向异常漂移必须拦截
+bad_dx, r_dx = mmr._validate_currency_click_target(
+    {"center": {"x": centers6["chaos"][0] + 180, "y": centers6["chaos"][1]}, "iconSize": 74},
+    cr6, win_w=W, win_h=H, currency_key="chaos", tray_count=2, locked_icon_size=74, locked_card_cx=card_cx,
+    locked_currency_dx={("chaos", 2): centers6["chaos"][0] - card_cx}
+)
+assert not bad_dx and r_dx == "currency_dx_jump", (bad_dx, r_dx)
+
+# 3. verify_currency_icon_at 精确区分原位通货 vs 卡片骤缩移位后的空白地面（杜绝 OCR 期间卡片变形误开玩法）
+half = 78
+cx6, cy6 = centers6["chaos"]
+ok_same, sc_same, _ = v.verify_currency_icon_at(img6[cy6-half:cy6+half, cx6-half:cx6+half], "chaos", frame_height=H, expected_icon_size=74)
+ok_shifted, sc_shifted, _ = v.verify_currency_icon_at(img2[cy6-half:cy6+half, cx6-half:cx6+half], "chaos", frame_height=H, expected_icon_size=74)
+assert ok_same is True and sc_same >= 0.85, (ok_same, sc_same)
+assert ok_shifted is False, (ok_shifted, sc_shifted)
+
+# 4. 命中帧免全图大回退 + 先发 stopped 事件再响铃（零延迟直达浮窗）
+order_log = []
+full_captures = []
+bounds = {"left": 0, "top": 0, "right": W, "bottom": H}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [{
+        "id": "g1", "name": "单核", "enabled": True, "matchMode": "any",
+        "rules": [{"enabled": True, "keyword": "3 阶神圣动物掉落一个额外丝线", "operator": "none", "value": 0}]
+    }],
+    "blacklist": [],
+}
+
+def fake_capturer(rect, grabber=None):
+    if rect["width"] == W and rect["height"] == H:
+        full_captures.append(rect)
+    x1, y1 = rect["left"], rect["top"]
+    return img6[y1:y1+rect["height"], x1:x1+rect["width"]].copy()
+
+def fake_analyze(frame, **kw):
+    # 模拟局部 ROI 命中但通货栏偶发被遮挡（currencyKeys=[]）且卡片正文未被裁切
+    return {
+        "found": True,
+        "rarity": "rare",
+        "unidentified": False,
+        "corrupted": False,
+        "affixLines": ["3 阶神圣动物掉落一个额外丝线"],
+        "affixLineItems": [{"text": "3 阶神圣动物掉落一个额外丝线", "region": {"x": 1314, "y": 1000, "width": 380, "height": 32}}],
+        "currencies": [],
+        "currencyKeys": [],
+        "cardRegion": {"x": 1280, "y": 680, "width": 560, "height": 420},
+        "bodyRegion": {"x": 1280, "y": 788, "width": 560, "height": 312},
+        "trayRegion": {"x": 1240, "y": 1100, "width": 640, "height": 180},
+        "metrics": {"locateMs": 15.0, "iconsMs": 0.0, "ocrMs": 60.0, "totalMs": 75.0},
+    }
+
+def fake_emit(ev, **kw):
+    order_log.append(f"emit:{ev}:{kw.get('stopCode', '')}")
+
+def fake_beep(kind="ok"):
+    order_log.append(f"beep:{kind}")
+
+sess = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": True, "stopOnMouseMove": False},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=fake_emit,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: (1560, 880),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda h, r: True,
+    frame_capturer=fake_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=fake_analyze), \
+     patch.object(mmr, "play_windows_beep", side_effect=fake_beep):
+    res = sess.run_roll()
+
+assert res["stopCode"] == "matched", res
+assert len(full_captures) == 0, f"正文完整且已命中目标时绝不可回退全 4K 截屏重算: {full_captures}"
+assert "emit:stopped:matched" in order_log and "beep:ok" in order_log, order_log
+assert order_log.index("emit:stopped:matched") < order_log.index("beep:ok"), f"必须先发 stopped 事件再响铃: {order_log}"
+assert not any(item.startswith("emit:progress:") for item in order_log), f"首帧直接命中时应跳过多余 progress 直出 stopped: {order_log}"
+
+# 5. 第 2 下 OCR 期间卡片从 6 行骤缩为 2 行 -> 点击前瞬时在位复验拦截误点并重截最新帧！
+clicks = []
+call_seq = {"analyze": 0, "live_img": img6}
+def race_capturer(rect, grabber=None):
+    src = call_seq["live_img"]
+    x1, y1 = rect["left"], rect["top"]
+    return src[y1:y1+rect["height"], x1:x1+rect["width"]].copy()
+
+def race_analyze(frame, **kw):
+    call_seq["analyze"] += 1
+    step = call_seq["analyze"]
+    if step == 1:
+        # 第 1 下正常返回 6 行未命中，点通货
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物生成率提高 20%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.94, "iconSize": 74,
+                            "center": {"x": centers6["chaos"][0], "y": centers6["chaos"][1]},
+                            "region": {"x": centers6["chaos"][0]-37, "y": cr6["y"]+cr6["height"]+18, "width": 74, "height": 74}}],
+            "currencyKeys": ["chaos"],
+            "cardRegion": dict(cr6), "bodyRegion": {"x": cr6["x"], "y": cr6["y"]+108, "width": cr6["width"], "height": cr6["height"]-108},
+            "trayRegion": {"x": cr6["x"]-40, "y": cr6["y"]+cr6["height"], "width": cr6["width"]+80, "height": 180},
+            "metrics": {},
+        }
+    if step == 2:
+        # 第 2 下模拟 OCR 耗时 >60ms，且在 OCR 期间卡片骤缩成 2 行（live_img 切为 img2）！
+        time.sleep(0.075)
+        call_seq["live_img"] = img2
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物生成率提高 22%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.94, "iconSize": 74,
+                            "center": {"x": centers6["chaos"][0], "y": centers6["chaos"][1]},
+                            "region": {"x": centers6["chaos"][0]-37, "y": cr6["y"]+cr6["height"]+18, "width": 74, "height": 74}}],
+            "currencyKeys": ["chaos"],
+            "cardRegion": dict(cr6), "bodyRegion": {"x": cr6["x"], "y": cr6["y"]+108, "width": cr6["width"], "height": cr6["height"]-108},
+            "trayRegion": {"x": cr6["x"]-40, "y": cr6["y"]+cr6["height"], "width": cr6["width"]+80, "height": 180},
+            "metrics": {},
+        }
+    # 第 3 次重截直接返回已命中停机
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": ["3 阶神圣动物掉落一个额外丝线"], "affixLineItems": [],
+        "currencies": [], "currencyKeys": [],
+        "cardRegion": dict(cr2), "bodyRegion": {"x": cr2["x"], "y": cr2["y"]+108, "width": cr2["width"], "height": cr2["height"]-108},
+        "trayRegion": {"x": cr2["x"]-40, "y": cr2["y"]+cr2["height"], "width": cr2["width"]+80, "height": 180},
+        "metrics": {},
+    }
+
+cursor_pos = [1560, 880]
+def rec_set_cursor(x, y):
+    cursor_pos[0], cursor_pos[1] = x, y
+    return True
+def rec_click(h, r):
+    clicks.append(tuple(cursor_pos))
+    return True
+
+sess2 = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=lambda *_a, **_kw: None,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: tuple(cursor_pos),
+    cursor_setter=rec_set_cursor,
+    click_sender=rec_click,
+    frame_capturer=race_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=race_analyze):
+    res2 = sess2.run_roll()
+
+assert res2["stopCode"] == "matched", res2
+assert len(clicks) == 1, f"第 2 下卡片在 OCR 期间骤缩移位，瞬时在位复验必须中止盲点防止误开玩法！实际点击={clicks}"
+
+print("PY_DELAY_AND_ANTI_MISCLICK_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_DELAY_AND_ANTI_MISCLICK_OK')
+})
+
+test('底部与通货固定不动、顶部向上长高追踪零裁切 + 通货坐标锁定零漂移 + 国际服180ms RTT抗闪电不抢发与稳态复核', () => {
+  const pySuite = `
+import sys, time, threading
+from unittest.mock import patch
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def build_bottom_anchored_card(affix_specs, *, fixed_bottom_y=420, currencies=("chaos", "scouring"), lightning_fx=False):
+    img = np.full((H, W, 3), (38, 42, 48), dtype=np.uint8)
+    cx = 1040
+    cw, hdr_h = 350, 56
+    total_h = hdr_h + 52 + len(affix_specs) * 22 + 12
+    by2 = int(fixed_bottom_y)
+    cy = by2 - total_h
+    by1 = cy + hdr_h
+    guard_y = by1 + 10
+    div_y_draw = by1 + 36
+    line_ys = [by1 + 46 + i * 22 for i in range(len(affix_specs))]
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (22, 26, 30), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (72, 162, 210), 2)
+    cv2.rectangle(img, (cx + 4, cy + 4), (cx + 40, by1 - 4), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx + cw - 40, cy + 4), (cx + cw - 4, by1 - 4), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (12, 12, 14), -1)
+    cv2.rectangle(img, (cx + 42, div_y_draw), (cx + cw - 42, div_y_draw + 2), (72, 128, 168), -1)
+    cv2.rectangle(img, (cx, by2), (cx + cw, by2 + 2), (76, 128, 158), -1)
+    if lightning_fx:
+        # 模拟半透明黑底后方穿过极亮青白闪电与亮绿球（文字绘制在顶层保持不变！）
+        fx = np.zeros_like(img, dtype=np.int16)
+        cv2.line(fx, (cx + 15, by1 + 6), (cx + cw - 15, by2 - 6), (86, 80, 74), 14)
+        cv2.circle(fx, (cx + cw // 2, (by1 + by2) // 2), 26, (30, 88, 36), -1)
+        img[by1:by2, cx:cx+cw] = np.clip(img[by1:by2, cx:cx+cw].astype(np.int16) + fx[by1:by2, cx:cx+cw], 0, 255).astype(np.uint8)
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 17)
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 15)
+    draw.text((cx + 125, cy + 4), '肥沃 灌木丛', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 140, cy + 28), '野性根须', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 112, guard_y), '由神圣动物守卫', font=font_body, fill=(196, 196, 196))
+    for idx, (txt, rgb) in enumerate(affix_specs):
+        draw.text((cx + 16, line_ys[idx]), txt, font=font_body, fill=rgb)
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    icon_h = 36
+    ty = by2 + 12
+    start_x = cx + (cw - len(currencies) * 56) // 2
+    icon_centers = {}
+    for idx, key in enumerate(currencies):
+        art = templates[key]
+        iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * 56
+        cv2.rectangle(img, (ix - 6, ty - 6), (ix + iw + 6, ty + icon_h + 6), (14, 14, 16), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        roi_icon = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+        img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi_icon * (1.0 - alpha))
+        icon_centers[key] = (ix + iw // 2, ty + icon_h // 2)
+    return img, {"x": cx, "y": cy, "width": cw, "height": by2 - cy}, {"x": cx, "y": by1, "width": cw, "height": by2 - by1}, icon_centers
+
+# 1. 底部与通货固定不动：1 行短卡 -> 6 行长卡（顶部大幅上移）追踪 ROI 零裁切 + 同通货点击坐标被闪电伪峰值拉偏时强制锁死原坐标！
+img_1line, cr_1, br_1, centers_1 = build_bottom_anchored_card([("神圣动物生成率提高 18%", (136, 136, 255))])
+img_6line, cr_6, br_6, centers_6 = build_bottom_anchored_card([
+    ("神圣动物生成率提高 55%", (136, 136, 255)),
+    ("额外生成 4 只魔法 2 阶神圣动物", (136, 136, 255)),
+    ("遭遇战完成时释放的荒林鬼灵提高 52%", (136, 136, 255)),
+    ("神圣动物掉落的命能数量提高 81%", (136, 136, 255)),
+    ("神圣动物提供的经验值提高 213%", (136, 136, 255)),
+    ("神圣动物为稀有的几率提高 40%", (136, 136, 255)),
+])
+assert cr_1["y"] + cr_1["height"] == cr_6["y"] + cr_6["height"] == 420
+assert centers_1["chaos"] == centers_6["chaos"]
+assert cr_6["y"] < cr_1["y"] - 100
+roi_1 = mmr._compute_tracking_roi(cr_1, W, H)
+assert roi_1 is not None and roi_1[1] <= cr_6["y"] - 40, f"1行短卡洗成6行长卡时顶部冲出 ROI: {roi_1} vs {cr_6}"
+assert roi_1[1] + roi_1[3] >= centers_6["chaos"][1] + 50, f"追踪 ROI 底部未包住固定通货栏: {roi_1} vs {centers_6}"
+
+# 验证 _validate_currency_click_target 拦截偏离固定通货栏水平带 (locked_tray_y) 的误点
+ok_y_jump, reason_y = mmr._validate_currency_click_target(
+    {"center": {"x": centers_6["chaos"][0], "y": centers_6["chaos"][1] + 34}, "iconSize": 36},
+    cr_6, win_w=W, win_h=H, currency_key="chaos", tray_count=2,
+    locked_card_bottom=420.0, locked_tray_y=float(centers_6["chaos"][1]),
+)
+assert not ok_y_jump and reason_y == "tray_y_jump", (ok_y_jump, reason_y)
+
+# 验证第 2 下视觉结果被旁边闪电伪峰值拉偏 (x+95, y+22)，但原位微块复验通过 -> 强制锁死原固定通货坐标零漂移！
+bounds = {"left": 0, "top": 0, "right": W, "bottom": H}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [{
+        "id": "g1", "name": "命能高Roll", "enabled": True, "matchMode": "all",
+        "rules": [{"enabled": True, "keyword": "命能数量提高", "operator": ">=", "value": 100}]
+    }],
+    "blacklist": [],
+}
+clicks_lock = []
+cur_pt = [1200, 360]
+seq_lock = {"n": 0}
+def lock_capturer(rect, grabber=None):
+    src = img_1line if seq_lock["n"] <= 1 else img_6line
+    return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
+def lock_analyze(frame, **kw):
+    seq_lock["n"] += 1
+    n = seq_lock["n"]
+    if n == 1:
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物生成率提高 18%"], "affixLineItems": [],
+            "currencies": [
+                {"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                 "center": {"x": centers_1["chaos"][0], "y": centers_1["chaos"][1]},
+                 "region": {"x": centers_1["chaos"][0]-18, "y": centers_1["chaos"][1]-18, "width": 36, "height": 36}},
+                {"key": "scouring", "name": "重铸石", "confidence": 0.96, "iconSize": 36,
+                 "center": {"x": centers_1["scouring"][0], "y": centers_1["scouring"][1]},
+                 "region": {"x": centers_1["scouring"][0]-18, "y": centers_1["scouring"][1]-18, "width": 36, "height": 36}},
+            ],
+            "currencyKeys": ["chaos", "scouring"],
+            "cardRegion": dict(cr_1), "bodyRegion": dict(br_1),
+            "trayRegion": {"x": cr_1["x"]-20, "y": 416, "width": cr_1["width"]+40, "height": 90},
+            "metrics": {},
+        }
+    if n == 2:
+        # 卡片长高到 6 行（底边不动），且视觉误报混沌石被闪电拉偏了 (x+95, y+22)！
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物掉落的命能数量提高 81%"], "affixLineItems": [],
+            "currencies": [
+                {"key": "chaos", "name": "混沌石", "confidence": 0.81, "fxMatched": True, "iconSize": 36,
+                 "center": {"x": centers_6["chaos"][0] + 95, "y": centers_6["chaos"][1] + 22},
+                 "region": {"x": centers_6["chaos"][0] + 77, "y": centers_6["chaos"][1] + 4, "width": 36, "height": 36}},
+                {"key": "scouring", "name": "重铸石", "confidence": 0.96, "iconSize": 36,
+                 "center": {"x": centers_6["scouring"][0], "y": centers_6["scouring"][1]},
+                 "region": {"x": centers_6["scouring"][0]-18, "y": centers_6["scouring"][1]-18, "width": 36, "height": 36}},
+            ],
+            "currencyKeys": ["chaos", "scouring"],
+            "cardRegion": dict(cr_6), "bodyRegion": dict(br_6),
+            "trayRegion": {"x": cr_6["x"]-20, "y": 416, "width": cr_6["width"]+40, "height": 90},
+            "metrics": {},
+        }
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": ["神圣动物掉落的命能数量提高 112%"], "affixLineItems": [],
+        "currencies": [], "currencyKeys": [],
+        "cardRegion": dict(cr_6), "bodyRegion": dict(br_6),
+        "trayRegion": {"x": cr_6["x"]-20, "y": 416, "width": cr_6["width"]+40, "height": 90},
+        "metrics": {},
+    }
+
+sess_lock = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15, "matchSteadyVerifyMs": 0},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=lambda *_a, **_kw: None,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: tuple(cur_pt),
+    cursor_setter=lambda x, y: (cur_pt.__setitem__(0, x), cur_pt.__setitem__(1, y), True)[2],
+    click_sender=lambda h, r: (clicks_lock.append(tuple(cur_pt)), True)[1],
+    frame_capturer=lock_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=lock_analyze):
+    res_lock = sess_lock.run_roll()
+assert res_lock["stopCode"] == "matched", res_lock
+assert clicks_lock == [centers_1["chaos"], centers_1["chaos"]], f"第 2 下必须锁死固定通货坐标零漂移: {clicks_lock} vs {centers_1['chaos']}"
+
+# 2. 国际服 180ms RTT + 半透明闪电干扰下，绝不在途抢发第 2 击洗过头，且命中瞬间 <30ms 发 match_preview！
+img_old, cr_old, br_old, centers_old = build_bottom_anchored_card([("神圣动物掉落的命能数量提高 60%", (136, 136, 255))], lightning_fx=False)
+img_old_lit, _, _, _ = build_bottom_anchored_card([("神圣动物掉落的命能数量提高 60%", (136, 136, 255))], lightning_fx=True)
+img_hit, cr_hit, br_hit, _ = build_bottom_anchored_card([
+    ("额外生成 3 只稀有 3 阶神圣动物", (136, 136, 255)),
+    ("神圣动物掉落的命能数量提高 112%", (136, 136, 255)),
+])
+img_overrolled, cr_ov, br_ov, _ = build_bottom_anchored_card([
+    ("额外生成 12 只魔法 2 阶神圣动物", (136, 136, 255)),
+    ("神圣动物掉落的命能数量提高 81%", (136, 136, 255)),
+])
+
+# 2a. 验证抗闪电重绘探针对半透明闪电穿透免疫，对真实换词敏感
+t_old = mmr._compute_body_repaint_thumb(img_old[br_old["y"]+4:br_old["y"]+br_old["height"]-4, br_old["x"]+16:br_old["x"]+br_old["width"]-16])
+t_lit = mmr._compute_body_repaint_thumb(img_old_lit[br_old["y"]+4:br_old["y"]+br_old["height"]-4, br_old["x"]+16:br_old["x"]+br_old["width"]-16])
+d_lit = np.abs(t_lit - t_old)
+assert float(d_lit.mean()) < 3.8 and float(d_lit.mean(axis=1).max()) < 11.5, f"闪电穿透误触发重绘探针: mean={d_lit.mean():.2f}, row_max={d_lit.mean(axis=1).max():.2f}"
+
+# 2b. 国际服 180ms RTT：点击第 1 击后，即使第 1 次重读仍为旧词条（模拟提前唤醒），RTT 同文防重击铁律严禁发出第 2 击，
+#     等到 180ms 回包落地命中后，立即 <30ms 发 match_preview，220ms 稳态确认后发 stopped(alreadyPreviewed=True)！
+rtt_state = {"click_at": 0.0, "clicks": 0, "events": [], "hit_seen_at": 0.0}
+def rtt_capturer(rect, grabber=None):
+    if rtt_state["clicks"] == 0:
+        src = img_old
+    elif (time.monotonic() - rtt_state["click_at"]) * 1000.0 < 180.0:
+        src = img_old_lit
+    else:
+        src = img_hit
+    return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
+
+def rtt_analyze(frame, **kw):
+    landed = rtt_state["clicks"] >= 1 and (time.monotonic() - rtt_state["click_at"]) * 1000.0 >= 180.0
+    if not landed:
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物掉落的命能数量提高 60%"], "affixLineItems": [],
+            "currencies": [
+                {"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                 "center": {"x": centers_old["chaos"][0], "y": centers_old["chaos"][1]},
+                 "region": {"x": centers_old["chaos"][0]-18, "y": centers_old["chaos"][1]-18, "width": 36, "height": 36}},
+            ],
+            "currencyKeys": ["chaos"],
+            "cardRegion": dict(cr_old), "bodyRegion": dict(br_old),
+            "trayRegion": {"x": cr_old["x"]-20, "y": 416, "width": cr_old["width"]+40, "height": 90},
+            "metrics": {},
+        }
+    if rtt_state["hit_seen_at"] == 0.0:
+        rtt_state["hit_seen_at"] = time.monotonic()
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": ["额外生成 3 只稀有 3 阶神圣动物", "神圣动物掉落的命能数量提高 112%"],
+        "affixLineItems": [{"text": "神圣动物掉落的命能数量提高 112%", "region": {"x": cr_hit["x"]+16, "y": br_hit["y"]+68, "width": 260, "height": 20}}],
+        "currencies": [], "currencyKeys": [],
+        "cardRegion": dict(cr_hit), "bodyRegion": dict(br_hit),
+        "trayRegion": {"x": cr_hit["x"]-20, "y": 416, "width": cr_hit["width"]+40, "height": 90},
+        "metrics": {},
+    }
+
+def rtt_emit(ev, **kw):
+    rtt_state["events"].append((ev, time.monotonic(), kw))
+
+def rtt_click(h, r):
+    rtt_state["clicks"] += 1
+    rtt_state["click_at"] = time.monotonic()
+    return True
+
+sess_rtt = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15, "inFlightRttGuardMs": 600, "matchSteadyVerifyMs": 140},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=rtt_emit,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: (1200, 360),
+    cursor_setter=lambda x, y: True,
+    click_sender=rtt_click,
+    frame_capturer=rtt_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=rtt_analyze):
+    res_rtt = sess_rtt.run_roll()
+
+assert res_rtt["stopCode"] == "matched", res_rtt
+assert rtt_state["clicks"] == 1, f"国际服 180ms RTT + 闪电干扰下严禁抢发第 2 击洗过头！实际点击={rtt_state['clicks']}"
+preview_evs = [item for item in rtt_state["events"] if item[0] == "match_preview"]
+stopped_evs = [item for item in rtt_state["events"] if item[0] == "stopped"]
+assert len(preview_evs) == 1 and len(stopped_evs) == 1, [e[0] for e in rtt_state["events"]]
+preview_latency_ms = (preview_evs[0][1] - rtt_state["hit_seen_at"]) * 1000.0
+assert preview_latency_ms < 30.0, f"命中瞬间 match_preview 必须 <30ms 极速发出: {preview_latency_ms:.1f}ms"
+assert stopped_evs[0][2].get("alreadyPreviewed") is True, stopped_evs[0][2]
+preview_timing = preview_evs[0][2]["matchTiming"]
+final_timing = stopped_evs[0][2]["matchTiming"]
+assert "verifyMs" not in preview_timing
+assert final_timing["decidedAt"] == preview_timing["decidedAt"]
+assert final_timing["verifyMs"] >= 135
+assert stopped_evs[0][2]["observation"]["affixLines"] == ["额外生成 3 只稀有 3 阶神圣动物", "神圣动物掉落的命能数量提高 112%"]
+
+# 3. 命中后稳态复核期间发生极端滞后回包覆盖成未命中词条 -> 撤回误命中(match_reverted)、继续洗到真正稳定命中！
+rev_state = {"clicks": 0, "preview_at": 0.0, "events": [], "stage": 0}
+def rev_capturer(rect, grabber=None):
+    # stage 0: old; stage 1 (click 1): hit -> 50ms after preview becomes overrolled!; stage 2 (click 2): stable hit!
+    if rev_state["clicks"] == 0:
+        src = img_old
+    elif rev_state["clicks"] == 1:
+        if rev_state["preview_at"] > 0.0 and (time.monotonic() - rev_state["preview_at"]) * 1000.0 >= 50.0:
+            src = img_overrolled
+        else:
+            src = img_hit
+    else:
+        src = img_hit
+    return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
+
+def rev_analyze(frame, **kw):
+    if rev_state["clicks"] == 0:
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物掉落的命能数量提高 60%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                            "center": {"x": centers_old["chaos"][0], "y": centers_old["chaos"][1]},
+                            "region": {"x": centers_old["chaos"][0]-18, "y": centers_old["chaos"][1]-18, "width": 36, "height": 36}}],
+            "currencyKeys": ["chaos"], "cardRegion": dict(cr_old), "bodyRegion": dict(br_old),
+            "trayRegion": {"x": cr_old["x"]-20, "y": 416, "width": cr_old["width"]+40, "height": 90}, "metrics": {},
+        }
+    if rev_state["clicks"] == 1 and rev_state["preview_at"] > 0.0:
+        # 稳态复核阶段读到滞后覆盖后的未命中词条
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["额外生成 12 只魔法 2 阶神圣动物", "神圣动物掉落的命能数量提高 81%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                            "center": {"x": centers_old["chaos"][0], "y": centers_old["chaos"][1]},
+                            "region": {"x": centers_old["chaos"][0]-18, "y": centers_old["chaos"][1]-18, "width": 36, "height": 36}}],
+            "currencyKeys": ["chaos"], "cardRegion": dict(cr_ov), "bodyRegion": dict(br_ov),
+            "trayRegion": {"x": cr_ov["x"]-20, "y": 416, "width": cr_ov["width"]+40, "height": 90}, "metrics": {},
+        }
+    affix_final = ["神圣动物掉落的命能数量提高 138%"] if rev_state["clicks"] >= 2 else ["神圣动物掉落的命能数量提高 112%"]
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": affix_final, "affixLineItems": [],
+        "currencies": [], "currencyKeys": [], "cardRegion": dict(cr_hit), "bodyRegion": dict(br_hit),
+        "trayRegion": {"x": cr_hit["x"]-20, "y": 416, "width": cr_hit["width"]+40, "height": 90}, "metrics": {},
+    }
+
+def rev_emit(ev, **kw):
+    rev_state["events"].append((ev, kw))
+    if ev == "match_preview" and rev_state["preview_at"] == 0.0:
+        rev_state["preview_at"] = time.monotonic()
+
+sess_rev = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15, "inFlightRttGuardMs": 0, "matchSteadyVerifyMs": 120},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=rev_emit,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: (1200, 360),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda h, r: (rev_state.__setitem__("clicks", rev_state["clicks"] + 1), True)[1],
+    frame_capturer=rev_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=rev_analyze):
+    res_rev = sess_rev.run_roll()
+
+ev_names = [e[0] for e in rev_state["events"]]
+assert res_rev["stopCode"] == "matched", res_rev
+assert "match_reverted" in ev_names, f"滞后回包覆盖成未命中词条时必须发出 match_reverted 并继续洗: {ev_names}"
+assert rev_state["clicks"] == 2, f"撤回误命中后应继续洗并点击第 2 下直到真正稳定命中: {rev_state['clicks']}"
+assert res_rev["observation"]["affixLines"] == ["神圣动物掉落的命能数量提高 138%"], res_rev["observation"]
+
+# 4. 视觉回归：双行稀有标题第 2 行「野性根须」即使强光/无分隔线也绝不混入 affixLines，且紧贴边缘零首尾削边！
+eng = v.get_ocr_engine()
+obs_card = v.analyze_mechanic_frame(img_6line, engine=eng)
+assert obs_card.get("found"), obs_card
+assert "野性根须" not in obs_card.get("affixLines", []), obs_card
+assert len(obs_card["affixLines"]) == 6, obs_card["affixLines"]
+cls_swallowed = v.classify_body_lines([
+    {"text": "野性根须", "color": "gold", "region": {"x": 120, "y": 2, "width": 80, "height": 18}},
+    {"text": "由神圣动物守卫", "color": "blue", "region": {"x": 100, "y": 36, "width": 120, "height": 18}},
+    {"text": "神圣动物掉落的命能数量提高 112%", "color": "blue", "region": {"x": 16, "y": 72, "width": 260, "height": 18}},
+], divider_y=None)
+assert cls_swallowed["affixLines"] == ["神圣动物掉落的命能数量提高 112%"], cls_swallowed
+
+print("PY_BOTTOM_ANCHOR_RTT_STEADY_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_BOTTOM_ANCHOR_RTT_STEADY_OK')
+})
+
+test('主进程与前端 Store 联测：match_preview 秒弹浮窗且零动态翻转防截屏、match_reverted 撤回、stopped 100% 同步识别正文', async () => {
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+
+  const overlayCalls = []
+  const fakeOverlay = {
+    prime: () => overlayCalls.push({ type: 'prime' }),
+    clearHighlights: () => overlayCalls.push({ type: 'clearHighlights' }),
+    setCaptureActiveLock: val => overlayCalls.push({ type: 'captureLock', val }),
+    setCaptureProtected: val => overlayCalls.push({ type: 'protect', val }),
+    showForStatus: payload => overlayCalls.push({
+      type: 'showForStatus',
+      event: payload.event,
+      stopCode: payload.lastStopCode,
+      affixes: payload.lastObservation?.affixLines || []
+    }),
+    hide: () => overlayCalls.push({ type: 'hide' })
+  }
+
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 4242,
+    killed: false,
+    exitCode: null,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill() { this.killed = true; this.exitCode = 0 }
+  })
+
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    feedbackOverlay: fakeOverlay,
+    elevatedAutomation: null,
+    spawnOperation: () => {
+      setTimeout(() => {
+        fakeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      }, 5)
+      return fakeChild
+    },
+    stopProcess: async () => { fakeChild.killed = true; fakeChild.exitCode = 0; return true },
+    onStatus: payload => {
+      store.applyStatus(payload)
+    }
+  })
+
+  await mgr.ensureWorker()
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  await mgr.start({ config: { ...cfg, enabled: true }, preset: cfg.presets[0] })
+
+  // 1. 命中瞬间收到 match_preview：立即弹出浮窗且不触发任何动态 setContentProtection / captureLock 翻转，同时主界面正文立刻同步
+  const previewObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 112%'] }
+  const previewDec = { stop: true, stopCode: 'matched', reason: '命中命能 112%' }
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'match_preview',
+    stopCode: 'matched',
+    reason: '命中命能 112%',
+    operations: 3,
+    observation: previewObs,
+    decision: previewDec,
+    matchedScreenRegions: [{ left: 1100, top: 200, width: 280, height: 20, text: '神圣动物掉落的命能数量提高 112%' }]
+  })}\n`)
+  assert.equal(overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length, 1)
+  assert.equal(overlayCalls.filter(c => c.type === 'captureLock' || c.type === 'protect').length, 0, '常驻防截屏模式下运行期严禁触发动态防截屏切换')
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['神圣动物掉落的命能数量提高 112%'])
+
+  // 2. 若稳态复核发现被滞后回包洗掉了：收到 match_reverted -> 立即 hide() 撤回误命中浮窗并同步最新词条
+  const revertedObs = { found: true, rarity: 'rare', affixLines: ['额外生成 12 只魔法 2 阶神圣动物', '神圣动物掉落的命能数量提高 81%'] }
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'match_reverted',
+    operations: 3,
+    observation: revertedObs,
+    decision: { action: 'click', stop: false, currency: 'chaos', reason: '继续洗' }
+  })}\n`)
+  assert.equal(overlayCalls.at(-2)?.type === 'hide' || overlayCalls.some(c => c.type === 'hide'), true, '撤回误命中必须立即隐藏浮窗')
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['额外生成 12 只魔法 2 阶神圣动物', '神圣动物掉落的命能数量提高 81%'])
+
+  // 3. 再次命中并稳态确认（alreadyPreviewed=true）：stopped 不重复闪烁浮窗，且零动态翻转防截屏，保持正文 100% 同步
+  const finalObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 138%'] }
+  const finalDec = { stop: true, stopCode: 'matched', reason: '命中命能 138%' }
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'match_preview',
+    stopCode: 'matched',
+    reason: '命中命能 138%',
+    operations: 4,
+    observation: finalObs,
+    decision: finalDec
+  })}\n`)
+  const showCountBeforeStop = overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'matched',
+    reason: '命中命能 138%',
+    operations: 4,
+    alreadyPreviewed: true,
+    observation: finalObs,
+    decision: finalDec
+  })}\n`)
+  const showCountAfterStop = overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length
+  assert.equal(showCountAfterStop, showCountBeforeStop, 'alreadyPreviewed=true 收口时不应重复重播浮窗入场动画')
+  assert.equal(overlayCalls.filter(c => c.type === 'captureLock' || c.type === 'protect').length, 0, 'alreadyPreviewed=true 收口时严禁动态关闭 setContentProtection')
+  assert.deepEqual(store.lastObservation?.affixLines, ['神圣动物掉落的命能数量提高 138%'])
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['神圣动物掉落的命能数量提高 138%'])
+
+  // 4. 验证即使发生 observationSeq 复用碰撞，stopped 事件也绝不静默丢弃最新停手词条
+  store.applyStatus({
+    status: 'idle',
+    event: 'stopped',
+    observationSeq: store.recognitionHistory[0].observationSeq,
+    lastStopCode: 'matched',
+    lastStopReason: '复核刷新',
+    observation: { found: true, rarity: 'rare', affixLines: ['复核后最新词条 150%'] },
+    decision: { stop: true, stopCode: 'matched', reason: '复核刷新' }
+  })
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['复核后最新词条 150%'])
+
+  await mgr.cleanup()
+})
+
+test('回归：浮窗 markRendererReady 早于 did-finish-load 仍立刻弹窗 + 4K 向量化定位与通货栏光标首帧 ROI 不裁顶', () => {
+  // 1. 验证 Vite 开发态下 onMounted 早于 did-finish-load（isLoadingMainFrame() 仍为 true）时，命中遮罩不被静默丢弃
+  let loadingMainFrame = true
+  let winInstance = null
+  class EarlyReadyWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.closed = false
+      this.visible = false
+      this.showCalls = 0
+      this.sent = []
+      this.webContents = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => loadingMainFrame,
+        send: (ch, payload) => this.sent.push({ ch, payload })
+      })
+      winInstance = this
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection() {}
+    loadURL() {}
+    loadFile() {}
+    setBounds() {}
+    showInactive() { this.visible = true; this.showCalls += 1 }
+    moveTop() {}
+    isVisible() { return this.visible }
+    hide() { this.visible = false }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true }
+  }
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: EarlyReadyWindow,
+    screenApi: {
+      screenToDipRect: (_w, r) => ({ x: Math.round(r.x / 1.75), y: Math.round(r.y / 1.75), width: Math.round(r.width / 1.75), height: Math.round(r.height / 1.75) }),
+      getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 2195, height: 1235 }, scaleFactor: 1.75 }),
+      getCursorScreenPoint: () => ({ x: 500, y: 500 })
+    },
+    resolveGameBounds: () => ({ left: -12, top: -12, right: 3852, bottom: 2088 }),
+    platform: 'win32'
+  })
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '命中测试',
+    operations: 2,
+    windowBounds: { left: -12, top: -12, right: 3852, bottom: 2088 },
+    matchedScreenRegions: [{ left: 1900, top: 450, width: 520, height: 42, text: '额外包含 5 个通货物品', keyword: '额外包含' }]
+  })
+  overlay.markRendererReady(winInstance.webContents)
+  assert.equal(winInstance.showCalls, 1, 'markRendererReady 握手成功后即使 isLoadingMainFrame() 仍为 true 也必须立刻弹出命中遮罩')
+  assert.equal(winInstance.sent.at(-1)?.payload?.highlightsVisible, true)
+  loadingMainFrame = false
+  overlay.close()
+
+  // 2. 验证 Python 侧 2D 向量化游程提取等价性、4K 光标停通货栏不裁顶初始 ROI、以及 grab_bgr 优先零冗余拷贝
+  const pySuite = `
+import sys
+import numpy as np
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+import poe_runtime_common as prc
+
+# A. _find_longest_true_runs_per_row 与原逐行算法 100% 数值等价
+rng = np.random.default_rng(2026)
+mask = rng.random((80, 320)) > 0.45
+mask[5, :] = True        # 超出 max_len 的满行必须被过滤
+mask[10, :] = False      # 全空行
+mask[20, 40:160] = True  # 合法游程 120
+mask[20, 180:210] = True # 同行较短游程 30
+
+def ref_runs(m, lo, hi, max_r=None):
+    out = []
+    limit = m.shape[0] if max_r is None else min(m.shape[0], max_r)
+    for r_i in range(limit):
+        row = m[r_i]
+        if not np.any(row):
+            continue
+        padded = np.concatenate(([False], row, [False]))
+        diffs = np.diff(padded.astype(np.int8))
+        starts = np.flatnonzero(diffs == 1)
+        ends = np.flatnonzero(diffs == -1)
+        lengths = ends - starts
+        best_i = int(np.argmax(lengths))
+        ln = int(lengths[best_i])
+        if lo <= ln <= hi:
+            out.append((r_i, int(starts[best_i]), int(ends[best_i]), ln))
+    return out
+
+assert v._find_longest_true_runs_per_row(mask, 20, 150) == ref_runs(mask, 20, 150), 'full rows mismatch'
+assert v._find_longest_true_runs_per_row(mask, 20, 150, max_rows=30) == ref_runs(mask, 20, 150, max_r=30), 'max_rows mismatch'
+
+# B. 4K 下光标停在通货栏下方 (y=720) 时，_compute_initial_anchor_roi 必须向上覆盖至顶边 y=0 不裁切 6 词满词长卡
+roi = mmr._compute_initial_anchor_roi((2100.0, 720.0), 3840, 2160)
+assert roi is not None
+ox, oy, rw, rh = roi
+assert oy == 0, f'expected oy=0 to avoid clipping tall 6-affix card, got {oy}'
+assert oy + rh >= 1200, f'expected bottom >= 1200 to cover currency tray, got {oy + rh}'
+
+# C. capture_region_bgr 优先调用 grab_bgr（零冗余拷贝）并向后兼容仅提供 grab() 的测试替身
+called = []
+class FastGrabber:
+    def grab_bgr(self, rect):
+        called.append('grab_bgr')
+        return np.zeros((rect['height'], rect['width'], 3), dtype=np.uint8)
+    def grab(self, rect):
+        called.append('grab')
+        raise AssertionError('should prefer grab_bgr')
+out_fast = prc.capture_region_bgr({'left': 0, 'top': 0, 'width': 16, 'height': 12}, grabber=FastGrabber())
+assert called == ['grab_bgr'] and out_fast.shape == (12, 16, 3)
+
+class LegacyGrabber:
+    def grab(self, rect):
+        return np.zeros((rect['height'], rect['width'], 4), dtype=np.uint8)
+out_legacy = prc.capture_region_bgr({'left': 0, 'top': 0, 'width': 16, 'height': 12}, grabber=LegacyGrabber())
+assert out_legacy.shape == (12, 16, 3)
+print('PY_LIVE_REGRESSION_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_LIVE_REGRESSION_OK')
+})
+
+test('玩法命中框在混合 DPI 副屏按本屏原点还原，紧凑态保留四边和徽标', () => {
+  const displays = [
+    { bounds: { x: 0, y: 0, width: 2195, height: 1235 }, scaleFactor: 1.75 },
+    { bounds: { x: 2195, y: 0, width: 2560, height: 1440 }, scaleFactor: 1.5 }
+  ]
+  const screen = {
+    getAllDisplays: () => displays,
+    getPrimaryDisplay: () => displays[0],
+    getDisplayMatching: () => displays[1],
+    dipToScreenPoint: p => ({ x: p.x === 2195 ? 3840 : 0, y: 0 }),
+    screenToDipRect: (_, r) => {
+      if (r.width !== 3840) throw Error('rectangle conversion unavailable')
+      return displays[1].bounds
+    }
+  }
+  const game = { left: 3840, top: 0, right: 7680, bottom: 2160 }
+  for (const left of [3840, 5535, 6580]) {
+    const layout = computeMechanicOverlayLayout(game, [{ left, top: 840, width: 1100, height: 45 }], screen, 'win32')
+    const compact = computeCompactHighlightsLayout(layout.bounds, layout.highlightBoxes, layout.targetArea)
+    for (const { bounds, highlightBoxes: [box] } of [layout, compact]) {
+      const x = 3840 + (bounds.x + box.x - 2195) * 1.5
+      const y = (bounds.y + box.y) * 1.5
+      assert.ok(Math.abs(x - Math.max(3840, left - 12)) <= 2, String(x))
+      assert.ok(Math.abs(x + box.width * 1.5 - Math.min(7680, left + 1112)) <= 2)
+      assert.equal(y, 834)
+      assert.equal(y + box.height * 1.5, 891)
+      assert.ok(box.x >= 0 && box.x + box.width <= bounds.width)
+      assert.ok(box.badgeSide === 'left' ? box.x >= 60 : bounds.width - box.x - box.width >= 60)
+    }
+  }
+})
+
+test('玩法洗词独立浮窗冷启动不等待主界面模块，预览参数也能保留', () => {
+  const script = `
+    import assert from 'node:assert/strict'
+    import { registerHooks } from 'node:module'
+    globalThis.window = { location: { hash: '#/mechanic-feedback-overlay?preview=matched_highlight' } }
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith('/src/main.js')) throw new Error('main graph blocked')
+      if (url.endsWith('/src/startup/mechanicFeedback.js')) {
+        return { format: 'module', source: 'export function mountMechanicFeedback(){window.started = window.location.hash}', shortCircuit: true }
+      }
+      return next(url, context)
+    } })
+    await import('./src/startup/bootstrap.js')
+    await new Promise(setImmediate)
+    assert.equal(window.started, window.location.hash, window.__bootstrapError)
+  `
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, windowsHide: true })
 })

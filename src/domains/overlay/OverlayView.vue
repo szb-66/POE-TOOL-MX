@@ -77,9 +77,10 @@ const batchRecoveryChecked = ref(false)
 let outputLineBuffer = ''
 const isMapCategory = (category) => category === '异界地图' || category === '地图' || ['海图', '契约', '蓝图'].includes(category)
 const isAutoScanBatch = computed(() => activeBatchMode.value === 'auto-scan' || batchProgress.value?.mode === 'auto-scan')
+const isSnapshotBatch = computed(() => Boolean(batchRecoveryCheckpoint.value) || activeBatchMode.value === 'snapshot' || (Boolean(batchProgress.value) && !isAutoScanBatch.value))
 const canResumeBatch = computed(() => isStopped.value && !isCompleted.value && stopTermination.value === 'abnormal' && Boolean(batchRecoveryCheckpoint.value?.recoverable))
-const canRetry = computed(() => isStopped.value && !isCompleted.value && stopTermination.value === 'abnormal' && batchRecoveryChecked.value && !batchRecoveryCheckpoint.value && (!batchProgress.value || isAutoScanBatch.value))
-const canRescan = computed(() => isStopped.value && !isCompleted.value && stopTermination.value === 'abnormal' && Boolean(batchRecoveryCheckpoint.value || batchProgress.value || activeBatchMode.value))
+const canRetry = computed(() => isStopped.value && !isCompleted.value && stopTermination.value === 'abnormal' && batchRecoveryChecked.value && !batchRecoveryCheckpoint.value && !isSnapshotBatch.value)
+const canRescan = computed(() => isStopped.value && !isCompleted.value && stopTermination.value === 'abnormal' && isSnapshotBatch.value && !canRetry.value)
 const canRelocate = computed(() => canRetry.value && isCorrectableConfigurationFailure({
   moduleId: stopMode.value === 'map' ? 'map' : 'items',
   actionId: 'start',

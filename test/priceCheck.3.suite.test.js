@@ -95,13 +95,14 @@ test('查价 IPC、preload 和渲染层 API 使用同一组具名通道', async 
     'price-check-overlay-close',
     'price-check-error-log',
     'price-check-error-log-delete',
-    'price-check-open-official'
+    'price-check-open-official',
+    'price-check-travel-to-hideout'
   ]
   for (const channel of channels) {
     assert.match(ipc, new RegExp(channel))
     assert.match(preload, new RegExp(channel))
   }
-  for (const method of ['getStatus', 'updateRuntime', 'updateSettings', 'capture', 'rerun', 'retryCatalog', 'loadMore', 'loadDistribution', 'resolveIdentity', 'resolveStatCandidate', 'getOverlayState', 'closeOverlay', 'openOfficial', 'onSettingsChanged', 'getErrorLog', 'deleteErrorLogEntry']) {
+  for (const method of ['getStatus', 'updateRuntime', 'updateSettings', 'capture', 'rerun', 'retryCatalog', 'loadMore', 'loadDistribution', 'resolveIdentity', 'resolveStatCandidate', 'getOverlayState', 'closeOverlay', 'openOfficial', 'travelToHideout', 'onSettingsChanged', 'getErrorLog', 'deleteErrorLogEntry']) {
     assert.match(api, new RegExp(`${method}:`))
   }
   assert.doesNotMatch(preload, /checkItemText|price-check-text/)
@@ -124,7 +125,8 @@ test('查价复制使用动态游戏窗口名称执行原子前台门禁', async
     source('src/assets/scripts/price_copy_helper.py'),
     source('src/assets/scripts/poe_runtime_common.py')
   ])
-  assert.match(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
+  assert.match(main, /sendCopy:\s*\(\) => sendWindowsCopy/)
+  assert.doesNotMatch(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
   assert.doesNotMatch(main, /activateGame\(\{ source: 'price-check-capture'/)
   assert.match(capture, /price_copy_helper\.py/)
   assert.match(capture, /GAME_NOT_FOREGROUND/)
@@ -309,6 +311,10 @@ test('佣兵凭证浮窗按组显示技能并支持严格的父子选择交互',
   const mercenaryRule = view.match(/\.mercenary-panel \{[^}]*\}/)?.[0] || ''
   assert.doesNotMatch(mercenaryRule, /max-height|overflow/)
   assert.match(view, /\.mercenary-support\.enabled/)
+  assert.match(view, /已选 \{\{ enabledMercenaryGroupCount \}\} 组/)
+  assert.match(view, /@click="clearAllMercenaryGroups"/)
+  assert.match(view, /v-if="enabledSupportedMercenaryGroupCount >= 2"/)
+  assert.match(view, /state\.error\?\.code === 'QUERY_TOO_COMPLEX' && enabledMercenaryGroupCount > 0/)
 })
 
 test('地图和海图浮窗展示区域身份、形状选项与仅供参考字段', async () => {
@@ -353,7 +359,7 @@ test('查价身份栏仅使用整行边框表达名称选择并保留大类安�
   assert.doesNotMatch(identitySection, /type="checkbox"|identity-name-checkbox/)
   assert.match(identitySection, /class="identity-meta">\{\{ identityMetaText \}\}<\/span>/)
   assert.match(view, /identityMetaText = computed\([\s\S]*identity\?\.categoryLabel \|\| item\.category[\s\S]*state\.value\?\.league/)
-  assert.match(identitySection, /v-if="activeFlags\.length" class="identity-side"[^]*class="flags"/)
+  assert.match(identitySection, /v-if="activeFlags\.length \|\| currentItemDust" class="identity-side"[^]*class="flags"/)
   assert.doesNotMatch(identitySection, /identity-hint|物品已读取|请确认条件/)
   assert.doesNotMatch(view, /<div v-else-if="state\.status === 'ready-to-query'" class="state-message">/)
   assert.doesNotMatch(view, /\.identity-hint\s*\{/)
@@ -361,7 +367,7 @@ test('查价身份栏仅使用整行边框表达名称选择并保留大类安�
   assert.match(view, /canToggleName = computed\(\(\) => Boolean\([\s\S]*toggleableIdentityName\.value[\s\S]*identity\?\.category/)
   assert.match(view, /function setNameFilterEnabled\(enabled\)[\s\S]*!toggleableIdentityName\.value[\s\S]*!canToggleName\.value[\s\S]*identity\.nameEnabled = true[\s\S]*identity\.nameEnabled = enabled !== false/)
   assert.match(view, /electronApi\.priceCheck\.rerun\(\{[\s\S]*model: state\.value\.model/)
-  assert.match(view, /\.identity-side \{[\s\S]*flex-wrap: wrap;/)
+  assert.match(view, /\.identity-side \{[\s\S]*flex-direction: column;/)
   assert.match(view, /\.identity-name\.disabled/)
   assert.match(view, /\.identity-name \{[^}]*appearance: none;/)
   assert.match(view, /\.identity-name \{[^}]*width: 100%;/)
@@ -388,7 +394,8 @@ test('查价加载、错误和限流反馈位于搜索按钮下方的结果区�
   assert.ok(errorIndex < rateLimitIndex)
   assert.ok(rateLimitIndex < resultIndex)
   assert.doesNotMatch(view.slice(0, actionIndex), /state\.status === 'loading'|state\.status === 'error'|rateLimitText/)
-  assert.match(view, /class="state-message" aria-live="polite">正在查询官方挂单…/)
+  assert.match(view, /class="state-message" aria-live="polite">[\s\S]*?\{\{ loadingProgressText \}\}/)
+  assert.match(view, /class="loading-slow-hint">\{\{ loadingSlowHint \}\}/)
   assert.match(view, /class="state-message error error-state-card" role="alert">[\s\S]*?\{\{ stateErrorText \}\}/)
   assert.match(view, /class="warning rate-limit-warning" role="alert">\{\{ rateLimitText \}\}/)
   assert.match(view, /stateErrorText[\s\S]*RATE_LIMITED/)
@@ -455,7 +462,7 @@ test('浮窗内部重新查询不改变浮窗位置，仅外部捕获才重新�
     source('electron/modules/priceCheck/overlay.js'),
     source('electron/modules/priceCheck/service.js')
   ])
-  assert.match(overlay, /create\(snapshot, \{ reposition = true \} = \{\}\)/)
+  assert.match(overlay, /create\(snapshot, \{ reposition = true, immediateReveal = false \} = \{\}\)/)
   assert.match(overlay, /if \(!created && reposition\) \{[\s\S]*setBounds/)
   assert.match(service, /async check\(\{ text, league, model, options = \{\}, reposition = true, execute = true, queryImmediately = true, source = 'capture' \}\)/)
   assert.match(service, /this\.createOverlay\(state, \{ reposition \}\)/)
@@ -489,19 +496,19 @@ test('查价浮窗首个状态完成渲染后才显示以避免空壳闪烁', as
   const createBody = overlay.match(/create\(snapshot,[\s\S]*?\n  \}/)?.[0] || ''
 
   assert.match(createBody, /this\.pendingShowCursor = display\.needsReveal \? \{ \.\.\.cursor \} : null[\s\S]*this\.publish\(\)/)
-  assert.match(createBody, /if \(this\.loadingRendered && this\.pendingShowCursor\) this\.showPreparedWindow/)
+  assert.match(createBody, /if \(\(this\.loadingRendered \|\| \(this\.immediateRevealPending && this\.rendererMounted\)\) && this\.pendingShowCursor\) \{[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /markRendered\(contents, generation\)[\s\S]*this\.window\.webContents !== contents[\s\S]*generation !== this\.displayGeneration[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /contentRendered = false[\s\S]*setBackgroundThrottling\(false\)[\s\S]*this\.publish\(\)/)
-  assert.match(overlay, /markRendered\(contents, generation\)[\s\S]*setBackgroundThrottling\(true\)/)
-  assert.match(overlay, /webContents\.send\('price-check-overlay-state', snapshot, \{ generation \}\)/)
+  assert.doesNotMatch(overlay, /setBackgroundThrottling\(true\)/)
+  assert.match(overlay, /webContents\.send\('price-check-overlay-state', snapshot, \{ generation(?:, version)? \}\)/)
   assert.match(ipc, /ipcMain\.on\('price-check-overlay-rendered', \(event, generation\)[\s\S]*service\.markOverlayRendered\(event\.sender, generation\)/)
   assert.match(ipc, /price-check-overlay-state[\s\S]*presentation: service\.getOverlayPresentation\(\)/)
   assert.match(preload, /notifyPriceCheckOverlayRendered: \(generation\) => ipcRenderer\.send\('price-check-overlay-rendered', generation\)/)
   assert.match(preload, /const listener = \(_event, data, presentation\) => callback\(data, presentation\)/)
   assert.match(api, /rendered: \(generation\) => window\.electronAPI\.notifyPriceCheckOverlayRendered\?\.\(generation\)/)
   assert.match(view, /import \{[^}]*nextTick[^}]*\} from 'vue'/)
-  assert.match(view, /applySnapshot\(snapshot, presentation = null\)[\s\S]*presentation\?\.generation[\s\S]*await nextTick\(\)[\s\S]*requestAnimationFrame[\s\S]*priceCheck\.rendered\(displayGeneration\)/)
-  assert.match(view, /getOverlayState\(\)[\s\S]*applySnapshot\(response\.data, response\.presentation\)/)
+  assert.match(view, /applySnapshot\(snapshot, presentation = null[^)]*\)[\s\S]*presentation\?\.generation[\s\S]*await nextTick\(\)[\s\S]*document\.hidden[\s\S]*setTimeout\(finish[\s\S]*priceCheck\.rendered\(displayGeneration\)/)
+  assert.match(view, /getOverlayState\(\)[\s\S]*applySnapshot\(response\.data, response\.presentation/)
   assert.match(view, /\.overlay-shell \{[^}]*animation: none;[^}]*transition: none;/)
 })
 
@@ -592,8 +599,8 @@ test('查价快捷键字段默认未设置并进入设置页与统一动作派�
   assert.match(config, /priceCheck: ''/)
   assert.match(settings, /\{ key: 'priceCheck', label: `\$\{currentServer.label\}查价` \}/)
   assert.match(settings, /:model-value="(?:settingsStore\.globalShortcuts|shortcuts)\[field\.key\]"[\s\S]*handleShortcutsChange\(field\.key, \$event\)/)
-  assert.match(service, /priceCheck:\s*startPriceCheck/)
-  assert.match(service, /checkHoveredItem\(\)/)
+  assert.match(service, /priceCheck:\s*(?:\(\)\s*=>\s*)?startPriceCheck/)
+  assert.match(service, /checkHoveredItem\(/)
 })
 
 test('查价配置页移除手动文本入口并只保留快捷键说明', async () => {
@@ -820,7 +827,12 @@ test('查价预览样例固定覆盖名称、大类、属性、状态和词缀',
   assert.ok(preview.state.model.properties.length > 0)
   assert.ok(Object.hasOwn(preview.state.model.stateFilters, 'identified'))
   assert.ok(preview.state.model.stats.length > 0)
-  assert.equal(preview.state.result, null)
+  assert.equal(preview.state.itemDust?.currentDust, 6825)
+  assert.equal(preview.state.itemDust?.q20Dust, 9555)
+  assert.ok(Array.isArray(preview.state.result?.listings) && preview.state.result.listings.length >= 2)
+  assert.equal(preview.state.result.listings[0].hasHideoutToken, true)
+  assert.equal(preview.state.result.listings[1].hasHideoutToken, false)
+  assert.ok(preview.state.result.listings[0].itemPreview?.modGroups?.length > 0)
 })
 
 test('查价预览每次创建深度独立状态和查询选项', () => {
@@ -855,7 +867,8 @@ test('查价组件预览模式隔离生命周期与外部操作', () => {
   assert.match(view, /async function retryCatalog\(\) \{\s*if \(props\.previewMode\) return/)
   assert.match(view, /async function resolveIdentity\(candidateKey\) \{\s*if \(props\.previewMode\) return/)
   assert.match(view, /async function selectStatCandidate\(unknown, candidate\) \{\s*if \(props\.previewMode\) return/)
-  assert.match(view, /function copyWhisper\(text\) \{\s*if \(props\.previewMode\) return/)
+  assert.match(view, /async function handleTravelToHideout\(listing\) \{[\s\S]*if \(props\.previewMode\) \{/)
+  assert.doesNotMatch(view, /function copyWhisper\b|handleCopyWhisper/)
 })
 
 test('查价预览保留本地交互并禁用搜索、网页市集和关闭', () => {
@@ -1637,7 +1650,7 @@ test('独立浮窗入口延迟加载主窗口外壳且非预览查价浮窗不�
   assert.match(appVue, /const TitleBar = defineAsyncComponent\(\(\) => import\('\.\/components\/Layout\/TitleBar\.vue'\)\)/)
   assert.match(overlayView, /const appSettings = props\.previewMode \? useSettingsStore\(\) : null/)
   assert.doesNotMatch(overlayView, /查价器已启动，请稍候/)
-  assert.match(ipcIndex, /if \(key === 'priceCheck'\) priceCheck\?\.beginHotkeyCapture\?\.\(\)/)
+  assert.match(ipcIndex, /if \(key === 'priceCheck'\)[\s\S]*priceCheck\.triggerHotkeyCapture\([\s\S]*priceCheck\?\.beginHotkeyCapture\?\.\(\)/)
 })
 })()
 

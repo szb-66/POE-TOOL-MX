@@ -21,6 +21,7 @@ import {
   configureElevatedAutomation,
   connectNamedPipeHost,
   createSessionPipeName,
+  createWindowsElevatedAutomation,
   detectRunningAntivirus,
   launchElevatedHost,
   mapProcessNamesToAvNames,
@@ -219,15 +220,49 @@ test('RunAs 启动参数直调明文 launch_elevated_host.py，彻底移除 Powe
   )
 })
 
-test('命名管道握手校验 Host PID 且拒绝身份不匹配', async () => {
-  const socket = new EventEmitter()
-  socket.write = (_body, _enc, cb) => cb?.(null)
-  socket.end = () => {}
-  socket.destroy = () => {}
-  const connection = new NamedPipeHostConnection(socket)
-  const waiting = connection.waitForHello(5555, 2000)
-  socket.emit('data', `${JSON.stringify({ type: 'hello', protocolVersion: 1, hostProcessId: 9999 })}\n`)
-  await assert.rejects(waiting, error => error instanceof ElevatedPipeError && error.code === 'HOST_IDENTITY_MISMATCH')
+test('命名管道握手校验 Host PID 与可选 capabilities，并拒绝身份不匹配或非法字段', async () => {
+  const makeSocket = () => {
+    const socket = new EventEmitter()
+    socket.write = (_body, _enc, cb) => cb?.(null)
+    socket.end = () => {}
+    socket.destroy = () => {}
+    return socket
+  }
+
+  // 1. 携带合法 capabilities（含 hotkey-bridge）的 hello 必须握手通过并透出能力列表
+  const okSocket = makeSocket()
+  const okConn = new NamedPipeHostConnection(okSocket)
+  const okWait = okConn.waitForHello(5555, 2000)
+  okSocket.emit('data', `${JSON.stringify({
+    type: 'hello',
+    protocolVersion: 1,
+    hostProcessId: 5555,
+    capabilities: ['hotkey-bridge']
+  })}\n`)
+  await okWait
+  assert.deepEqual(okConn.capabilities, ['hotkey-bridge'])
+  okConn.close()
+
+  // 2. PID 不匹配必须拒绝
+  const mismatchSocket = makeSocket()
+  const mismatchConn = new NamedPipeHostConnection(mismatchSocket)
+  const mismatchWait = mismatchConn.waitForHello(5555, 2000)
+  mismatchSocket.emit('data', `${JSON.stringify({ type: 'hello', protocolVersion: 1, hostProcessId: 9999 })}\n`)
+  await assert.rejects(mismatchWait, error => error instanceof ElevatedPipeError && error.code === 'HOST_IDENTITY_MISMATCH')
+
+  // 3. 未知额外字段或非法 capabilities 类型必须拒绝
+  for (const badHello of [
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, extra: true },
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, capabilities: 'hotkey-bridge' },
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, capabilities: [''] },
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, capabilities: [123] }
+  ]) {
+    const badSocket = makeSocket()
+    const badConn = new NamedPipeHostConnection(badSocket)
+    const badWait = badConn.waitForHello(5555, 2000)
+    badSocket.emit('data', `${JSON.stringify(badHello)}\n`)
+    await assert.rejects(badWait, error => error instanceof ElevatedPipeError && error.code === 'HOST_IDENTITY_MISMATCH')
+  }
 })
 
 test('智能按需代理：游戏为普通权限时本地执行且零 UAC', async () => {
@@ -572,7 +607,11 @@ test('查价复制助手在未连接高权限 Host 时优先走本地常驻进�
     try {
       await assertWindowsGameForeground('python')
     } catch (error) {
-      assert.equal(error?.code, 'GAME_NOT_FOREGROUND')
+      assert.ok(
+        error?.code === 'GAME_NOT_FOREGROUND'
+          || (error?.code === 'INVALID_REQUEST' && error?.details?.exitCode === 24),
+        `预期 GAME_NOT_FOREGROUND 或管理员游戏前台 exitCode=24，实际：${error?.code}`
+      )
     }
     assert.equal(probeGameCalls, 0, '本地常驻检查不应触发冷启动 probeGameElevation')
     assert.equal(execCalls, 0, '本地常驻检查不应回退一次性 execSmart')
@@ -886,4 +925,426 @@ test('高权限 Host Python 解析优先选择完整视觉/OCR/输入依赖运�
   } finally {
     rmSync(tmpBase, { recursive: true, force: true })
   }
+})
+
+test('高权限 Host 原生 RegisterHotKey 热键桥接：Broker 事件流转、零 UAC 降级与 host.py Win32 消息循环实测', async () => {
+  // 1. host.py 静态安全约束：仅允许原生 RegisterHotKey，严禁 WH_KEYBOARD_LL / SetWindowsHookEx
+  const hostSrc = readFileSync(new URL('../src/assets/elevated-automation-host/host.py', import.meta.url), 'utf8')
+  assert.match(hostSrc, /RegisterHotKey/)
+  assert.doesNotMatch(hostSrc, /WH_KEYBOARD_LL|SetWindowsHookEx/, '严禁引入低级键盘钩子 WH_KEYBOARD_LL')
+
+  // 2. Broker 未连接时 syncHotkeys 零 UAC 直接返回 supported=false
+  let launchCount = 0
+  const conn = new FakeConnection(7788)
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => {
+      launchCount += 1
+      return { processId: 7788 }
+    },
+    connectHost: async () => conn,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated'
+  })
+
+  const disconnectedSync = await broker.syncHotkeys([{ key: 'mechanicRollStart', accelerator: 'F1' }])
+  assert.equal(disconnectedSync.supported, false)
+  assert.equal(disconnectedSync.connected, false)
+  assert.equal(launchCount, 0, '未连接时同步热键绝不触发 UAC 拉起 Host')
+
+  // 3. 建立连接后触发 connected 事件，支持 hotkey-sync 往返与 hotkey-triggered 回传，断开触发 disconnected
+  const lifecycleEvents = []
+  const triggeredEvents = []
+  broker.on('connected', () => lifecycleEvents.push('connected'))
+  broker.on('disconnected', () => lifecycleEvents.push('disconnected'))
+  broker.on('hotkey-triggered', payload => triggeredEvents.push(payload))
+
+  await broker.ensureConnected()
+  assert.deepEqual(lifecycleEvents, ['connected'])
+
+  const syncPromise = broker.syncHotkeys([
+    { key: 'mechanicRollStart', accelerator: 'F1' },
+    { key: 'end', accelerator: 'Alt+3' }
+  ])
+  const sentSync = conn.sent.find(msg => msg.type === 'hotkey-sync')
+  assert.ok(sentSync?.requestId)
+  assert.deepEqual(sentSync.shortcuts, [
+    { key: 'mechanicRollStart', accelerator: 'F1' },
+    { key: 'end', accelerator: 'Alt+3' }
+  ])
+  conn.emit('message', {
+    type: 'hotkey-sync-result',
+    requestId: sentSync.requestId,
+    registered: ['F1', 'Alt+3'],
+    failed: [],
+    failedDetails: []
+  })
+  const syncResult = await syncPromise
+  assert.equal(syncResult.supported, true)
+  assert.deepEqual(syncResult.registered, ['F1', 'Alt+3'])
+  assert.deepEqual(syncResult.failed, [])
+
+  conn.emit('message', { type: 'hotkey-triggered', key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.deepEqual(triggeredEvents, [{ key: 'mechanicRollStart', accelerator: 'F1' }])
+
+  // 断开连接时在途 syncHotkeys 安全收敛并触发 disconnected
+  const inFlightSync = broker.syncHotkeys([{ key: 'mechanicRollStart', accelerator: 'F1' }])
+  conn.close()
+  const aborted = await inFlightSync
+  assert.equal(aborted.supported, false)
+  assert.deepEqual(lifecycleEvents, ['connected', 'disconnected'])
+
+  // 4. 在 Windows 上实跑 Python host.py 的 parse_accelerator_to_win32、AutomationHostSession 与真实 Win32 RegisterHotKey
+  if (process.platform === 'win32') {
+    const { execFileSync } = await import('node:child_process')
+    const { fileURLToPath } = await import('node:url')
+    const { detectPythonPath } = await import('../electron/modules/python/detector.js')
+    const pythonPath = detectPythonPath()
+    if (pythonPath) {
+      const hostDir = path.dirname(fileURLToPath(new URL('../src/assets/elevated-automation-host/host.py', import.meta.url)))
+      const pyScript = `
+import json, sys, threading, uuid
+sys.path.insert(0, ${JSON.stringify(hostDir)})
+import host
+
+assert host.parse_accelerator_to_win32("F1") == (host.MOD_NOREPEAT, 0x70)
+assert host.parse_accelerator_to_win32("num2") == (host.MOD_NOREPEAT, 0x62)
+assert host.parse_accelerator_to_win32("Numpad9") == (host.MOD_NOREPEAT, 0x69)
+assert host.parse_accelerator_to_win32("Ctrl+D") == (host.MOD_CONTROL | host.MOD_NOREPEAT, ord("D"))
+assert host.parse_accelerator_to_win32("Alt+3") == (host.MOD_ALT | host.MOD_NOREPEAT, ord("3"))
+assert host.parse_accelerator_to_win32("Mouse4") is None
+
+sent = []
+ev = threading.Event()
+class FakeChannel:
+    def send(self, payload):
+        sent.append(payload)
+        if payload.get("type") == "hotkey-triggered":
+            ev.set()
+
+session = host.AutomationHostSession(${JSON.stringify(hostDir)})
+session.channel = FakeChannel()
+try:
+    req_id = str(uuid.uuid4())
+    session._handle_hotkey_sync({
+        "type": "hotkey-sync",
+        "requestId": req_id,
+        "shortcuts": [
+            {"key": "mechanicRollStart", "accelerator": "F23"},
+            {"key": "end", "accelerator": "Alt+Shift+F24"},
+        ],
+    })
+    res = [m for m in sent if m.get("type") == "hotkey-sync-result"][-1]
+    assert set(res["registered"]) == {"F23", "Alt+Shift+F24"}, res
+    assert res["failed"] == [], res
+
+    # stop_all() 不得注销活动热键（急停后快捷键仍应保持可用）
+    session.stop_all()
+    f23_id = session.hotkey_controller._registered_by_acc["F23"]["id"]
+    session.hotkey_controller._api.post_thread_message(
+        session.hotkey_controller._thread_id, host.WM_HOTKEY, f23_id, 0
+    )
+    assert ev.wait(2.0), "WM_HOTKEY did not fire after stop_all"
+    trigs = [m for m in sent if m.get("type") == "hotkey-triggered"]
+    assert trigs == [{"type": "hotkey-triggered", "key": "mechanicRollStart", "accelerator": "F23"}], trigs
+finally:
+    session.close_hotkeys()
+print(json.dumps({"ok": True}))
+`
+      const out = execFileSync(pythonPath, ['-c', pyScript], { encoding: 'utf8', timeout: 10000 })
+      assert.match(out, /"ok":\s*true/)
+    }
+  }
+})
+
+test('Windows 真实进程集成：launch_elevated_host -> pythonw host.py -> connectNamedPipeHost 握手、热键同步与受管子进程代理全链路通过', async () => {
+  if (process.platform !== 'win32') return
+  const { execFileSync } = await import('node:child_process')
+  const { detectPythonPath } = await import('../electron/modules/python/detector.js')
+  const {
+    resolveElevatedHostPath,
+    resolveElevatedResourceRoot
+  } = await import('../electron/modules/elevatedAutomation/index.js')
+
+  const pythonPath = detectPythonPath()
+  if (!pythonPath) return
+
+  const hostPath = resolveElevatedHostPath({ isPackaged: false })
+  const hostDir = path.dirname(hostPath)
+  const resourceRoot = resolveElevatedResourceRoot({ isPackaged: false })
+  const priceCopyScript = path.join(resourceRoot, 'price_copy_helper.py')
+  let launchedPid = null
+
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath, hostPath, resourceRoot }),
+    launchHost: async ({ pythonPath: py, hostPath: host, resourceRoot: resRoot, pipeName, parentProcessId }) => {
+      const descriptor = Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        pipeName,
+        parentProcessId,
+        resourceRoot: resRoot
+      }), 'utf8').toString('base64')
+      // 直接调用 launch_elevated_host.launch_elevated_host（仅将 verb 切换为 open 以避免自动化测试弹出 UAC），
+      // 真实验证 pythonw.exe 选取、ShellExecuteExW 启动、GetProcessId 与 80ms 探活全链路。
+      const launcherScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(hostDir)})
+import launch_elevated_host
+res = launch_elevated_host.launch_elevated_host(
+    ${JSON.stringify(py)},
+    ${JSON.stringify(host)},
+    ${JSON.stringify(descriptor)},
+    verb="open",
+)
+print(json.dumps(res, ensure_ascii=False))
+`
+      const out = execFileSync(py, ['-I', '-c', launcherScript], { encoding: 'utf8', timeout: 10000 })
+      const payload = JSON.parse(out.trim().split(/\r?\n/).pop())
+      assert.equal(payload.ok, true, `真实启动器拉起 host.py 失败：${out}`)
+      launchedPid = payload.processId
+      return { processId: payload.processId }
+    },
+    connectHost: options => connectNamedPipeHost({ ...options, timeoutMs: 8000 }),
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated'
+  })
+
+  try {
+    // 1. 真实命名管道连接与 hello 身份/能力校验（绝不能报 HOST_IDENTITY_MISMATCH）
+    const connection = await broker.ensureConnected()
+    assert.equal(connection.hello?.hostProcessId, launchedPid)
+    assert.ok(connection.capabilities.includes('hotkey-bridge'))
+
+    // 2. 真实 Win32 RegisterHotKey 同步（使用高编号功能键避免与本机常规键冲突）
+    const syncRes = await broker.syncHotkeys([
+      { key: 'mechanicRollStart', accelerator: 'F23' },
+      { key: 'end', accelerator: 'Alt+Shift+F24' }
+    ])
+    assert.equal(syncRes.supported, true)
+    assert.equal(syncRes.connected, true)
+    assert.deepEqual(syncRes.registered.sort(), ['Alt+Shift+F24', 'F23'])
+    assert.deepEqual(syncRes.failed, [])
+
+    // 3. 真实经由 pythonw host.py 代理启动受管常驻子进程并验证双向 stdin/stdout 通信
+    const child = await broker.spawnSmart({
+      operationId: 'price.copy-item',
+      pythonPath,
+      localScriptPath: priceCopyScript,
+      args: ['resident'],
+      stdin: 'pipe',
+      forceElevated: true
+    })
+    assert.equal(child.isRemoteElevated, true)
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('受管子进程响应超时')), 10000)
+      let buffer = ''
+      child.stdout.on('data', chunk => {
+        buffer += chunk.toString('utf8')
+        const idx = buffer.indexOf('\n')
+        if (idx >= 0) {
+          clearTimeout(timer)
+          resolve(JSON.parse(buffer.slice(0, idx).trim()))
+        }
+      })
+      child.once('error', error => { clearTimeout(timer); reject(error) })
+      child.once('close', code => { clearTimeout(timer); reject(new Error(`受管子进程提前退出 code=${code}`)) })
+      child.stdin.write(`${JSON.stringify({ id: 'real-pipe-1', action: 'check' })}\n`)
+    })
+    assert.equal(reply.id, 'real-pipe-1')
+    assert.equal(typeof reply.ok, 'boolean')
+    child.stdin.write(`${JSON.stringify({ action: 'quit' })}\n`)
+    await new Promise(resolve => child.once('close', resolve))
+
+    // 4. 优雅 shutdown 后宿主进程应彻底退出，不残留孤儿进程
+    await broker.shutdown()
+    let stillAlive = true
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        process.kill(launchedPid, 0)
+        await new Promise(resolve => setTimeout(resolve, 100))
+      } catch {
+        stillAlive = false
+        break
+      }
+    }
+    assert.equal(stillAlive, false, `host.py (PID=${launchedPid}) 在 shutdown 后未退出`)
+  } finally {
+    await broker.shutdown().catch(() => {})
+    if (launchedPid) {
+      try { process.kill(launchedPid, 'SIGKILL') } catch {}
+    }
+  }
+})
+
+test('createWindowsElevatedAutomation 透传 standardElevationCacheTtlMs 且 30 秒缓存真实生效', async () => {
+  let now = 100_000
+  let probeCalls = 0
+  const broker = createWindowsElevatedAutomation({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => {
+      probeCalls += 1
+      return 'standard'
+    },
+    standardElevationCacheTtlMs: 30_000,
+    now: () => now
+  })
+
+  assert.equal(broker.standardElevationCacheTtlMs, 30_000)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 1)
+
+  // 25 秒内仍在 30 秒 TTL 内，直接命中缓存零探测（此前漏透传导致 3 秒就失效）
+  now += 25_000
+  assert.equal(broker.hasStandardGameElevationCache(), true)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 1)
+
+  // 超过 30 秒后重新探测
+  now += 6_000
+  assert.equal(broker.hasStandardGameElevationCache(), false)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 2)
+
+  // 校验 createServices.js 生产配置仍为 30000
+  const servicesSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(servicesSrc, /createWindowsElevatedAutomation\(\{[\s\S]*?standardElevationCacheTtlMs:\s*30000/)
+})
+
+test('会话级统一提权宿主粘性：未连接时零无故 UAC，已连接期间固定走提权宿主，断开后恢复按需判断', async () => {
+  let probeCalls = 0
+  let launchCalls = 0
+  let nextLevel = 'standard'
+  const connection = new FakeConnection(6677)
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => { launchCalls += 1; return { processId: 6677 } },
+    connectHost: async () => connection,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => {
+      probeCalls += 1
+      return nextLevel
+    },
+    standardElevationCacheTtlMs: 30_000
+  })
+
+  // 1. 未连接提权宿主时：普通权限与未运行游戏均返回 false，零 UAC
+  assert.equal(broker.isConnected(), false)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(launchCalls, 0)
+  assert.equal(probeCalls, 1)
+
+  // 2. 一旦连上提权宿主：清零 standard 缓存并保持会话粘性，始终返回 true 且不再探测游戏权限
+  await broker.ensureConnected()
+  assert.equal(broker.isConnected(), true)
+  assert.equal(broker.hasStandardGameElevationCache(), false)
+  nextLevel = 'not_running'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), true)
+  nextLevel = 'standard'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), true)
+  assert.equal(probeCalls, 1, '提权宿主在线时不应再调用 probeGameElevation 导致模式横跳')
+
+  // 3. 提权宿主断开后：状态自然复位，恢复按实际游戏权限按需判断（普通权限零 UAC）
+  connection.close()
+  assert.equal(broker.isConnected(), false)
+  nextLevel = 'standard'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 2)
+  assert.equal(launchCalls, 1)
+
+  // 4. 在途探测竞态：probeGameElevation 尚未返回时提权宿主恰好连上，必须返回 true 且不误写 standard 缓存
+  let resolveInFlightProbe
+  const conn2 = new FakeConnection(6688)
+  const raceBroker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => ({ processId: 6688 }),
+    connectHost: async () => conn2,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: () => new Promise(resolve => { resolveInFlightProbe = resolve }),
+    standardElevationCacheTtlMs: 30_000
+  })
+  const pendingDecision = raceBroker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' })
+  await new Promise(resolve => setImmediate(resolve))
+  raceBroker._attachConnection(conn2)
+  resolveInFlightProbe('standard')
+  assert.equal(await pendingDecision, true)
+  assert.equal(raceBroker.hasStandardGameElevationCache(), false)
+  conn2.close()
+
+  // 5. 自身已是管理员（selfElevated）：始终返回 false 走本地直连
+  const selfAdminBroker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => ({ processId: 7000 }),
+    connectHost: async () => new FakeConnection(7000),
+    probeCurrentElevated: async () => true,
+    probeGameElevation: async () => 'elevated'
+  })
+  assert.equal(await selfAdminBroker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+})
+
+test('SmartChildProxy 在 _attach() 完成前准确暴露 intendedElevated，且 broker/host.py 透传 OpenBLAS/OMP 单线程环境变量', async () => {
+  let resolveRemote
+  const connection = new FakeConnection(9101)
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => ({ processId: 9101 }),
+    connectHost: async () => connection,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated'
+  })
+  broker._attachConnection(connection)
+
+  // 1. 模拟异步 spawnSmart 尚未 resolve 时 SmartChildProxy 的预期提权态
+  const origSpawnSmart = broker.spawnSmart.bind(broker)
+  broker.spawnSmart = () => new Promise(resolve => { resolveRemote = resolve })
+  const proxy = spawnOperationProcess({
+    operationId: 'bag.auto-stash',
+    pythonPath: 'C:\\python.exe',
+    scriptPath: 'C:\\res\\bag_auto_stash_template.py',
+    args: ['--mode', 'worker'],
+    stdin: 'pipe',
+    broker
+  })
+  assert.equal(proxy.isAttachPending, true)
+  assert.equal(proxy.intendedElevated, true)
+  assert.equal(proxy.isRemoteElevated, true)
+
+  const remoteChild = new RemoteElevatedChild({ requestId: 'req-1', operationId: 'bag.auto-stash' })
+  resolveRemote(remoteChild)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(proxy.isAttachPending, false)
+  assert.equal(proxy.isRemoteElevated, true)
+  remoteChild.accept({ type: 'exited', requestId: 'req-1', exitCode: 0 })
+
+  // 2. broker 转发 OPENBLAS_NUM_THREADS 与 OMP_NUM_THREADS，且 host.py 白名单同步放行
+  broker.spawnSmart = origSpawnSmart
+  const spawned = await broker.spawnSmart({
+    operationId: 'bag.auto-stash',
+    pythonPath: 'C:\\python.exe',
+    localScriptPath: 'C:\\res\\bag_auto_stash_template.py',
+    args: ['--mode', 'worker'],
+    env: {
+      PYTHONIOENCODING: 'utf-8',
+      OPENBLAS_NUM_THREADS: '1',
+      OMP_NUM_THREADS: '1',
+      UNRELATED_SECRET: 'blocked'
+    },
+    stdin: 'pipe'
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const spawnMsg = connection.sent.find(msg => msg.type === 'spawn' && msg.requestId === spawned.requestId)
+  assert.equal(spawnMsg?.env?.OPENBLAS_NUM_THREADS, '1')
+  assert.equal(spawnMsg?.env?.OMP_NUM_THREADS, '1')
+  assert.equal(spawnMsg?.env?.UNRELATED_SECRET, undefined)
+  const hostSrc = readFileSync(new URL('../src/assets/elevated-automation-host/host.py', import.meta.url), 'utf8')
+  assert.match(hostSrc, /"OPENBLAS_NUM_THREADS"/)
+  assert.match(hostSrc, /"OMP_NUM_THREADS"/)
+  connection.close()
 })

@@ -363,7 +363,7 @@ function createHarness(t, controller = null, options = {}) {
     },
     describeGameActivationFailure: code => `激活失败:${code}`,
     getMainWindow: () => null
-  }, { getFilePaths: () => ({ tempDir: directory }) })
+  }, { getFilePaths: () => ({ tempDir: directory }) }, { automationLock: options.automationLock })
   return { handlers, launches, activations, killedPids, directory, trustedTemplate }
 }
 
@@ -385,6 +385,27 @@ function createSettingsHarness(harness) {
   vm.runInNewContext(`${update}\nglobalThis.update = updateCombatAssist`, scope)
   return scope
 }
+
+test('回城等待窗口激活时互斥，急停后迟到的激活结果不能再发按键', async t => {
+  const locks = []
+  const { handlers, launches } = createHarness(t, null, { automationLock: {
+    acquire(owner) { locks.push(owner); return { success: true } },
+    release(owner) { assert.equal(locks.pop(), owner) }
+  } })
+  const execute = handlers.get('combat-execute-portal')
+  const payload = { config: { portal: { openKey: 'T', clickPoint: { x: 100, y: 100 } } } }
+  const pending = execute({}, payload)
+  const repeated = execute({}, payload)
+  const stop = handlers.get('combat-stop-portal')()
+  assert.equal((await repeated).busy, true)
+  assert.equal((await stop).stopped, true)
+  assert.equal((await pending).code, 'EMERGENCY_STOPPED')
+  assert.deepEqual(locks, [])
+  assert.equal(launches.length, 0)
+  assert.equal((await execute({}, payload)).success, true)
+  assert.deepEqual(locks, [])
+  assert.equal(launches.length, 1)
+})
 
 test('国服和国际服录入战斗按键可保存配置，配置保存不会启动游戏操作', async t => {
   for (const server of ['cn', 'international']) {

@@ -103,8 +103,10 @@ export function createBagOverlayController({
     bagStashOverlayWindow.webContents.once('did-finish-load', () => {
       if (!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) return
       publishBagStashOverlayState()
-      if (bagStashOverlaySnapshot?.visible) bagStashOverlayWindow.showInactive()
-      else if (bagStashOverlayWindow.isVisible()) bagStashOverlayWindow.hide()
+      if (bagStashOverlaySnapshot?.visible) {
+        bagStashOverlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
+        bagStashOverlayWindow.showInactive()
+      } else if (bagStashOverlayWindow.isVisible()) bagStashOverlayWindow.hide()
     })
 
     let saveTimer
@@ -133,7 +135,10 @@ export function createBagOverlayController({
     if (overlay.webContents.isLoadingMainFrame()) return true
     publishBagStashOverlayState()
     if (snapshot.visible) {
-      if (!overlay.isVisible()) overlay.showInactive()
+      if (!overlay.isVisible()) {
+        overlay.setAlwaysOnTop?.(true, 'screen-saver')
+        overlay.showInactive()
+      }
     } else if (overlay.isVisible()) overlay.hide()
     return true
   }

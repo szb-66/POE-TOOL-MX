@@ -1,0 +1,15 @@
+2026/12/20 15:12:34 ***** LOG FILE OPENING *****
+2026/12/20 15:12:34 195571375 3b79beb5 [INFO Client 26348] [JOB] Irrecoverable Exception Callback: SET
+2026/12/20 15:12:34 195571390 6504de9e [INFO Client 26348] Hardware SHA-256 enabled
+2026/12/20 15:12:34 195571390 f9543648 [INFO Client 26348] [HTTP2] User agent: PoE release/tags/3.30.0f Windows x64
+2026/12/20 15:12:34 195571390 f954364f [INFO Client 26348] [HTTP2] Using backend: cURL
+2026/12/20 15:12:34 195571562 68387f1e [INFO Client 26348] Started patching (155537006592 free bytes available)
+2026/12/20 15:12:34 195571671 587dd0a3 [INFO Client 26348] Send patching protocol version 7
+2026/12/20 15:12:34 195572218 587dea6e [INFO Client 26348] Web root: https://patch.poecdn.com/3.30.0.9.2/
+2026/12/20 15:12:34 195572218 587dea6f [INFO Client 26348] Backup Web root: https://patch.poecdn.com/3.30.0.9.2/
+2026/12/20 15:12:34 195572218 587dea49 [INFO Client 26348] Requesting root contents 1
+2026/12/20 15:12:35 195572468 587df64d [INFO Client 26348] Got file list for "" 1
+2026/12/20 15:12:35 195572468 68386a39 [INFO Client 26348] Queue file to download: Client.exe
+2026/12/20 15:12:35 195572468 68386a39 [INFO Client 26348] Queue file to download: PackCheck.exe
+2026/12/20 15:12:35 195572546 68386a39 [INFO Client 26348] Queue file to download: PathOfExile_x64.exe
+2026/12/21 02:21:30 235708546 88fd19aa [INFO Client 26348] [ENGINE] Done

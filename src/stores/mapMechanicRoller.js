@@ -1,13 +1,18 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import {
+  MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY,
+  MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
   MAP_MECHANIC_ROLLER_STORAGE_KEY,
+  UNIVERSAL_MECHANIC_PRESET_ID,
   createDefaultMechanicRollerConfig,
   createDefaultMechanicRollerPresets,
   getActiveMechanicPreset,
+  localizeMechanicPresetsForLanguage,
   normalizeMechanicRollerConfig,
   normalizeMechanicPreset,
   normalizeMechanicTargetGroup,
+  upgradeLegacyBuiltinMechanicPresets,
   validateMechanicRollerConfig
 } from '../../shared/mapMechanicRoller.js'
 import { serverStorage } from '../../shared/serverStorage.js'
@@ -34,17 +39,86 @@ function buildObservationSignature(observation) {
   }
 }
 
+function parseJsonSafe(raw) {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function extractStoredPresetsList(parsed) {
+  if (Array.isArray(parsed)) return parsed
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.presets)) return parsed.presets
+  return null
+}
+
+function buildRuntimePayload(normalized) {
+  const { presets: _presets, ...runtimeOnly } = normalized
+  return {
+    ...runtimeOnly,
+    schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION
+  }
+}
+
+function buildSharedPresetsPayload(normalized) {
+  return {
+    schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
+    presets: normalized.presets
+  }
+}
+
 function loadStoredConfig(language = effectiveGameLanguage.value) {
   try {
-    const raw = serverStorage.getItem(MAP_MECHANIC_ROLLER_STORAGE_KEY)
-    if (!raw) {
+    const rawPresets = serverStorage.getItem(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY)
+    const rawRuntime = serverStorage.getItem(MAP_MECHANIC_ROLLER_STORAGE_KEY)
+    const parsedPresets = extractStoredPresetsList(parseJsonSafe(rawPresets))
+    const parsedRuntime = parseJsonSafe(rawRuntime)
+
+    if (!parsedPresets && !parsedRuntime) {
       return {
         config: createDefaultMechanicRollerConfig(language),
         fromStorage: false
       }
     }
+
+    let resolvedPresets = parsedPresets
+    let resolvedActiveId = typeof parsedRuntime?.activePresetId === 'string' ? parsedRuntime.activePresetId : ''
+    let migratedLegacyRuntime = false
+
+    // 兜底：若共享预设键尚无数据但单服旧键仍携带 presets，按跨服规则平滑替换未改动旧内置预设并保留自定义预设
+    if (!resolvedPresets && Array.isArray(parsedRuntime?.presets)) {
+      const upgraded = upgradeLegacyBuiltinMechanicPresets(parsedRuntime.presets, language)
+      resolvedPresets = upgraded.presets
+      if (upgraded.replacedIds.has(String(resolvedActiveId || '').trim())) {
+        resolvedActiveId = UNIVERSAL_MECHANIC_PRESET_ID
+      }
+      migratedLegacyRuntime = true
+    }
+
+    const baseRuntime = parsedRuntime && typeof parsedRuntime === 'object' && !Array.isArray(parsedRuntime)
+      ? parsedRuntime
+      : {}
+    const normalized = normalizeMechanicRollerConfig({
+      ...baseRuntime,
+      ...(resolvedPresets ? { presets: resolvedPresets } : {}),
+      ...(resolvedActiveId ? { activePresetId: resolvedActiveId } : {})
+    }, language)
+
+    normalized.presets = localizeMechanicPresetsForLanguage(normalized.presets, language)
+
+    if (migratedLegacyRuntime) {
+      try {
+        serverStorage.setItem(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY, JSON.stringify(buildSharedPresetsPayload(normalized)))
+        serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(buildRuntimePayload(normalized)))
+      } catch {
+        // 兜底回写失败不影响正常加载
+      }
+    }
+
     return {
-      config: normalizeMechanicRollerConfig(JSON.parse(raw), language),
+      config: normalized,
       fromStorage: true
     }
   } catch {
@@ -74,7 +148,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const lastDecision = ref(null)
   const recognitionHistory = ref([])
   const lastEventMessage = ref('')
-  const probing = ref(false)
   let recognitionSeqCounter = 0
 
   const enabled = computed(() => Boolean(config.value.enabled))
@@ -83,13 +156,16 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const validation = computed(() => validateMechanicRollerConfig(config.value))
 
   watch(effectiveGameLanguage, nextLanguage => {
-    if (!usingUntouchedDefaults) return
     const activeId = config.value.activePresetId
-    const defaults = createDefaultMechanicRollerPresets(nextLanguage)
-    config.value.presets = defaults
-    config.value.activePresetId = defaults.some(item => item.id === activeId)
-      ? activeId
-      : defaults[0].id
+    if (usingUntouchedDefaults) {
+      const defaults = createDefaultMechanicRollerPresets(nextLanguage)
+      config.value.presets = defaults
+      config.value.activePresetId = defaults.some(item => item.id === activeId)
+        ? activeId
+        : defaults[0].id
+      return
+    }
+    config.value.presets = localizeMechanicPresetsForLanguage(config.value.presets, nextLanguage)
   })
 
   function persist() {
@@ -97,7 +173,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       usingUntouchedDefaults = false
       const normalized = normalizeMechanicRollerConfig(config.value, effectiveGameLanguage.value)
       config.value = normalized
-      serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(normalized))
+      serverStorage.setItem(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY, JSON.stringify(buildSharedPresetsPayload(normalized)))
+      serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(buildRuntimePayload(normalized)))
     } catch (error) {
       console.error('保存玩法洗词配置失败:', error)
     }
@@ -160,7 +237,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     config.value.presets.push(created)
     config.value.activePresetId = created.id
     persist()
-    return created
+    return config.value.presets.find(item => item.id === created.id) || created
   }
 
   function duplicatePreset(presetId) {
@@ -174,7 +251,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     config.value.presets.push(copy)
     config.value.activePresetId = copy.id
     persist()
-    return copy
+    return config.value.presets.find(item => item.id === copy.id) || copy
   }
 
   function renamePreset(presetId, nextName) {
@@ -323,25 +400,50 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     source = 'roll',
     timestamp = Date.now(),
     observationSeq = 0,
-    requestId = ''
+    requestId = '',
+    promoteToLatest = false,
+    allowUpdateObservation = false
   } = {}) {
     if (!observation || typeof observation !== 'object') return false
     const normalizedSeq = Number.isInteger(Number(observationSeq)) && Number(observationSeq) > 0
       ? Number(observationSeq)
       : 0
     const normalizedReqId = String(requestId || '').trim()
+    const nextSig = buildObservationSignature(observation)
+
+    const updateOrPromoteExisting = existingIndex => {
+      const existing = recognitionHistory.value[existingIndex]
+      const prevSig = buildObservationSignature(existing.observation)
+      const obsChanged = Boolean(nextSig && nextSig !== prevSig)
+      if (obsChanged && !allowUpdateObservation) {
+        return null
+      }
+      if (obsChanged) {
+        existing.observation = cloneSnapshot(observation)
+        existing.timestamp = Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now()
+      }
+      if (decision) existing.decision = cloneSnapshot(decision)
+      if (promoteToLatest && existingIndex > 0) {
+        const nextList = [...recognitionHistory.value]
+        const [moved] = nextList.splice(existingIndex, 1)
+        nextList.unshift(moved)
+        recognitionHistory.value = nextList
+      }
+      return false
+    }
+
     if (normalizedSeq > 0) {
-      const existing = recognitionHistory.value.find(item => item.observationSeq === normalizedSeq)
-      if (existing) {
-        if (decision) existing.decision = cloneSnapshot(decision)
-        return false
+      const existingIndex = recognitionHistory.value.findIndex(item => item.observationSeq === normalizedSeq)
+      if (existingIndex >= 0) {
+        const res = updateOrPromoteExisting(existingIndex)
+        if (res !== null) return res
       }
     }
     if (normalizedReqId) {
-      const existing = recognitionHistory.value.find(item => item.requestId === normalizedReqId)
-      if (existing) {
-        if (decision) existing.decision = cloneSnapshot(decision)
-        return false
+      const existingIndex = recognitionHistory.value.findIndex(item => item.requestId === normalizedReqId)
+      if (existingIndex >= 0) {
+        const res = updateOrPromoteExisting(existingIndex)
+        if (res !== null) return res
       }
     }
     recognitionSeqCounter += 1
@@ -349,7 +451,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       id: `rec-${recognitionSeqCounter}-${timestamp}`,
       seq: recognitionSeqCounter,
       timestamp: Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now(),
-      source: source === 'probe' ? 'probe' : 'roll',
+      source: 'roll',
       observationSeq: normalizedSeq,
       requestId: normalizedReqId,
       observation: cloneSnapshot(observation),
@@ -403,35 +505,41 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     const incomingObsSeq = Number(payload.observationSeq)
     const hasObsSeq = Number.isInteger(incomingObsSeq) && incomingObsSeq > 0
     const eventName = String(payload.event || '')
+    const isTerminalOrPreview = eventName === 'stopped' || eventName === 'match_preview'
     if (incomingObs && typeof incomingObs === 'object') {
-      if (hasObsSeq) {
-        recordRecognition({
-          observation: incomingObs,
-          decision: incomingDec,
-          source: eventName === 'probe_result' ? 'probe' : 'roll',
-          observationSeq: incomingObsSeq,
-          requestId: payload.requestId
-        })
-      } else if (eventName === 'progress' || eventName === 'probe_result') {
-        recordRecognition({
-          observation: incomingObs,
-          decision: incomingDec,
-          source: eventName === 'probe_result' ? 'probe' : 'roll',
-          requestId: payload.requestId
-        })
-      } else if (eventName === 'stopped') {
+      if (isTerminalOrPreview) {
         const latest = recognitionHistory.value[0]
         const latestSig = buildObservationSignature(latest?.observation)
         const nextSig = buildObservationSignature(incomingObs)
-        if (!latest || (nextSig && nextSig !== latestSig)) {
+        if (latest && nextSig && nextSig === latestSig) {
+          if (incomingDec) latest.decision = cloneSnapshot(incomingDec)
+          if (hasObsSeq && !latest.observationSeq) latest.observationSeq = incomingObsSeq
+        } else {
           recordRecognition({
             observation: incomingObs,
             decision: incomingDec,
-            source: 'roll'
+            source: 'roll',
+            observationSeq: hasObsSeq ? incomingObsSeq : 0,
+            requestId: payload.requestId,
+            promoteToLatest: true,
+            allowUpdateObservation: true
           })
-        } else if (incomingDec) {
-          latest.decision = cloneSnapshot(incomingDec)
         }
+      } else if (hasObsSeq) {
+        recordRecognition({
+          observation: incomingObs,
+          decision: incomingDec,
+          source: 'roll',
+          observationSeq: incomingObsSeq,
+          requestId: payload.requestId
+        })
+      } else if (eventName === 'progress') {
+        recordRecognition({
+          observation: incomingObs,
+          decision: incomingDec,
+          source: 'roll',
+          requestId: payload.requestId
+        })
       } else if (payload.observation && !['clicked', 'triggered', 'ready', 'warming', 'started', 'starting', 'shutdown', 'worker_exited'].includes(eventName)) {
         recordRecognition({
           observation: incomingObs,
@@ -459,25 +567,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     return true
   }
 
-  function applyProbeResult(result = {}) {
-    if (result?.observation) lastObservation.value = result.observation
-    if (result?.decision) lastDecision.value = result.decision
-    if (result?.observation) {
-      recordRecognition({
-        observation: result.observation,
-        decision: result.decision || null,
-        source: 'probe',
-        observationSeq: result.observationSeq,
-        requestId: result.requestId
-      })
-    }
-    if (result?.success === false && result?.error) {
-      lastError.value = String(result.error)
-    } else if (result?.success) {
-      lastError.value = ''
-    }
-  }
-
   return {
     config,
     enabled,
@@ -497,7 +586,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     lastDecision,
     recognitionHistory,
     lastEventMessage,
-    probing,
     activePreset,
     validation,
     persist,
@@ -518,7 +606,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     removeRuleFromGroup,
     addBlacklistRule,
     removeBlacklistRule,
-    applyStatus,
-    applyProbeResult
+    applyStatus
   }
 })

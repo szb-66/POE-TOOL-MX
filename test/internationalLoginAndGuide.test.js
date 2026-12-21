@@ -275,6 +275,7 @@ test('前端国际服登录广播即时刷新 poeAccount、配置向导按钮文
   let captureCalls = 0
   let listLeaguesCalls = 0
   globalThis.window = {
+    navigator: { userAgent: '' },
     electronAPI: {
       getPoeCnAccountStatus: async () => ({ success: true, data: { authenticated: false, mode: null, accountName: '' } }),
       restorePoeCnAccount: async () => ({ success: true, data: { authenticated: false, mode: null, accountName: '' } }),
@@ -406,4 +407,166 @@ test('全仓依赖鼠标悬停或游戏前景的配置弹窗均仅保存关闭�
     assert.doesNotMatch(src, forbiddenPattern, `${file} 不应保留自动触发游戏内操作的按钮文案`)
     assert.match(src, /closeOnly:\s*true/, `${file} 应启用 closeOnly`)
   }
+})
+
+test('首页 openModuleCalibration 与 quickSession 校验复用查价快捷键，录入放行且清空即时回退', async (t) => {
+  const previousStorage = globalThis.localStorage
+  const previousWindow = globalThis.window
+  const previousDocument = globalThis.document
+  const storage = memoryStorage()
+  let captureCalls = 0
+  let registerCalls = 0
+  let runtimeEnableCalls = 0
+
+  globalThis.localStorage = storage
+  globalThis.document = {
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    createElement: () => ({ style: {} })
+  }
+  globalThis.window = {
+    navigator: { userAgent: '' },
+    addEventListener() {},
+    removeEventListener() {},
+    electronAPI: {
+      getPoeCnAccountStatus: async () => ({ success: true, data: { authenticated: true, mode: 'web', accountName: 'Exile#1234' } }),
+      restorePoeCnAccount: async () => ({ success: true, data: { authenticated: true, mode: 'web', accountName: 'Exile#1234' } }),
+      listPoeCnAccountLeagues: async () => ({ success: true, data: [{ id: 'Covens', name: 'Covens' }] }),
+      setPoeCnAccountLeague: async (league) => ({ success: true, data: { league } }),
+      onPoeCnAccountStatusChanged: () => () => {},
+      onPoeCnAccountLeagueChanged: () => () => {},
+      capturePriceCheckItem: async () => {
+        captureCalls += 1
+        return { success: false, error: { message: '不应在启用校准时触发悬停抓取' } }
+      },
+      updatePriceCheckRuntime: async (payload) => {
+        if (payload?.enabled) runtimeEnableCalls += 1
+        return { success: true, data: { enabled: Boolean(payload?.enabled) } }
+      },
+      registerGlobalShortcut: async () => {
+        registerCalls += 1
+        return { success: true }
+      },
+      unregisterGlobalShortcut: async () => ({ success: true }),
+      getPriceCheckStatus: async () => ({ success: true, data: { enabled: false } }),
+      getShortcutsStatus: async () => ({ success: true, data: {} }),
+      getInterfaceDetectionStatus: async () => ({ success: true, data: {} }),
+      getClientEventsStatus: async () => ({ success: true, data: {} }),
+      onShortcutTriggered: () => () => {}
+    }
+  }
+
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  t.after(async () => {
+    await server.close()
+    globalThis.localStorage = previousStorage
+    globalThis.window = previousWindow
+    globalThis.document = previousDocument
+  })
+
+  const { createSSRApp } = await import('vue')
+  const { routerKey } = await import('vue-router')
+  const { currentServer } = await server.ssrLoadModule('/src/utils/serverContext.js')
+  const { usePoeAccountStore } = await server.ssrLoadModule('/src/stores/poeAccount.js')
+  const { useSettingsStore } = await server.ssrLoadModule('/src/domains/settings/settingsStore.js')
+  const { usePriceCheckStore } = await server.ssrLoadModule('/src/stores/priceCheck.js')
+  const { useFeatureModulesStore } = await server.ssrLoadModule('/src/stores/featureModules.js')
+  const { useQuickSessionStore } = await server.ssrLoadModule('/src/stores/quickSession.js')
+  const { useConfigurationGuideStore } = await server.ssrLoadModule('/src/domains/configurationGuide/configurationGuideStore.js')
+  const { useDashboard } = await server.ssrLoadModule('/src/domains/dashboard/useDashboard.js')
+
+  Object.assign(currentServer, serverContext('international'))
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const pushedRoutes = []
+  const fakeRouter = {
+    push: (target) => {
+      pushedRoutes.push(target)
+      return Promise.resolve()
+    }
+  }
+
+  const app = createSSRApp({ template: '<div />' })
+  app.use(pinia)
+  app.provide(routerKey, fakeRouter)
+
+  useFeatureModulesStore().enable('price-check')
+  const account = usePoeAccountStore()
+  const settings = useSettingsStore()
+  const priceCheck = usePriceCheckStore()
+  const quickSession = useQuickSessionStore()
+  const guide = useConfigurationGuideStore()
+
+  account.status.authenticated = true
+  account.settings.league = 'Covens'
+  settings.globalShortcuts.priceCheck = 'Ctrl+D'
+
+  const dashboard = app.runWithContext(() => useDashboard())
+  quickSession.setSelectedIds(['priceCheck'])
+
+  // 1. 已配置账号、赛季与 Ctrl+D 时，一键开刷校验通过且 openModuleCalibration 不误弹校准窗
+  const quickReportReady = await quickSession.startSession()
+  assert.equal(quickReportReady.needsCalibration.length, 0)
+  assert.deepEqual(quickReportReady.started.map(item => item.id), ['priceCheck'])
+  assert.equal(priceCheck.settings.enabled, true)
+  assert.equal(guide.visible, false)
+  assert.equal(captureCalls, 0)
+
+  // 重置启用态，测试 openModuleCalibration 在已就绪时直接跳转 /price-check 而不弹窗
+  priceCheck.settings.enabled = false
+  await dashboard.openModuleCalibration('priceCheck')
+  assert.equal(guide.visible, false)
+  assert.deepEqual(pushedRoutes, ['/price-check'])
+
+  // 2. 缺失快捷键时，一键开刷正确报待校准，点击去校准弹出“完成查价配置”弹窗
+  settings.globalShortcuts.priceCheck = ''
+  const quickReportMissing = await quickSession.startSession()
+  assert.equal(quickReportMissing.needsCalibration.length, 1)
+  assert.equal(quickReportMissing.needsCalibration[0].id, 'priceCheck')
+  assert.deepEqual(quickReportMissing.needsCalibration[0].issues.map(i => i.id), ['shortcut.price-check'])
+
+  dashboard.openModuleCalibration('priceCheck')
+  assert.equal(guide.visible, true)
+  assert.equal(guide.request.title, '完成查价配置')
+  assert.equal(guide.continueLabel, '配置完成并启用查价')
+  assert.equal(guide.remainingCount, 1)
+  assert.equal(guide.canContinue, false)
+  assert.deepEqual(guide.issues.map(i => i.id), ['shortcut.price-check'])
+
+  // 3. 录入快捷键后，remainingCount 立即归零、canContinue 变为 true
+  settings.globalShortcuts.priceCheck = 'Ctrl+D'
+  guide.markIssueConfigured('shortcut.price-check')
+  assert.equal(guide.remainingCount, 0)
+  assert.equal(guide.canContinue, true)
+
+  // 4. 清空快捷键触发 refresh 后，进度与按钮禁用态即时回退
+  settings.globalShortcuts.priceCheck = ''
+  guide.refresh()
+  assert.equal(guide.remainingCount, 1)
+  assert.equal(guide.canContinue, false)
+  assert.deepEqual(guide.issues.map(i => i.id), ['shortcut.price-check'])
+
+  // 5. 重新录入后点击主按钮，仅启用查价并关闭弹窗，绝不自动触发悬停抓图
+  settings.globalShortcuts.priceCheck = 'Ctrl+D'
+  guide.markIssueConfigured('shortcut.price-check')
+  assert.equal(guide.canContinue, true)
+  const done = await guide.continueAction()
+  assert.equal(done, true)
+  assert.equal(guide.visible, false)
+  assert.equal(priceCheck.settings.enabled, true)
+  assert.ok(registerCalls >= 2)
+  assert.ok(runtimeEnableCalls >= 2)
+  assert.equal(captureCalls, 0)
+
+  // 6. 静态契约：提示语中性化 + 清空快捷键触发 refresh + 弹窗监听 @refresh
+  const editorSrc = readFileSync(new URL('../src/domains/configurationGuide/ConfigurationIssueEditor.vue', import.meta.url), 'utf8')
+  const dialogSrc = readFileSync(new URL('../src/domains/configurationGuide/ConfigurationGuideDialog.vue', import.meta.url), 'utf8')
+  const dashboardSrc = readFileSync(new URL('../src/domains/dashboard/useDashboard.js', import.meta.url), 'utf8')
+  assert.match(editorSrc, /录入后点击底部按钮即可完成/)
+  assert.match(editorSrc, /defineEmits\(\['configured',\s*'refresh'\]\)/)
+  assert.match(editorSrc, /emit\('refresh'\)/)
+  assert.match(dialogSrc, /@refresh="store\.refresh"/)
+  assert.match(dashboardSrc, /priceCheckStore\.collectConfiguration\(CONFIGURATION_ACTIONS\.enable\)/)
+  assert.doesNotMatch(dashboardSrc, /完成查价账号与赛季配置/)
 })

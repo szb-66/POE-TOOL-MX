@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, serializeChaosError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
 import { createLocalizationTextResolver } from './localizationText.js'
 import { formatMissingLocalizationError } from '../localization/runtime.js'
@@ -22,6 +22,9 @@ import { createPriceCheckErrorLog } from './errorLog.js'
 import { isClipboardCaptureSentinel } from './clipboardCapture.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
+import { computeUniqueDustForModel } from './disenchantDust.js'
+import { createListingLocalizer } from './listingLocalizer.js'
+import { buildListingItemPreview } from './listingPreview.js'
 import {
   buildOfficialTradeQuery,
   createPriceCheckModel,
@@ -36,6 +39,15 @@ const HOTKEY_CAPTURE_TTL_MS = 3000
 const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
 const DC_RATE_SUCCESS_TTL_MS = 15 * 60 * 1000
 const DC_RATE_FAILURE_COOLDOWN_MS = 60 * 1000
+const SLOW_QUERY_THRESHOLD_MS = 5000
+const SLOW_QUERY_HINT_GENERIC = '官方市集当前响应较慢，可能处于高峰拥堵或受网络代理 / 加速器节点影响'
+
+function formatSlowSearchHint(searchDurationMs) {
+  if (Number.isFinite(searchDurationMs) && searchDurationMs >= 100) {
+    return `官方市集响应较慢（搜索耗时 ${(searchDurationMs / 1000).toFixed(1)} 秒），也可尝试切换网络代理 / 加速器节点`
+  }
+  return SLOW_QUERY_HINT_GENERIC
+}
 
 function createSentinelCaptureError() {
   const error = new ChaosRecipeError(
@@ -44,6 +56,57 @@ function createSentinelCaptureError() {
   )
   error.priceCheckErrorLogged = true
   return error
+}
+
+const QUICK_PREVIEW_CLASS_RE = /^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*[:：]\s*(.+)$/i
+const QUICK_PREVIEW_RARITY_RE = /^(?:稀\s*有\s*度|Rarity)\s*[:：]\s*(.+)$/i
+const QUICK_PREVIEW_FIELD_RE = /^[^:：]{1,24}[:：]/
+
+export function extractQuickItemPreview(rawText) {
+  const text = String(rawText || '').trim()
+  if (!text || isClipboardCaptureSentinel(text)) return null
+  const lines = text.split(/\r?\n/)
+  const headerLines = []
+  let hasSeparator = false
+  for (let i = 0; i < lines.length && i < 12; i += 1) {
+    const trimmed = lines[i].trim()
+    if (/^-{3,}$/.test(trimmed)) {
+      hasSeparator = true
+      break
+    }
+    if (trimmed) headerLines.push(trimmed)
+  }
+  if (!headerLines.length) return null
+  let itemClass = ''
+  let rarity = ''
+  const nameLines = []
+  for (const line of headerLines) {
+    const classMatch = line.match(QUICK_PREVIEW_CLASS_RE)
+    if (classMatch) {
+      itemClass = classMatch[1].trim()
+      continue
+    }
+    const rarityMatch = line.match(QUICK_PREVIEW_RARITY_RE)
+    if (rarityMatch) {
+      rarity = rarityMatch[1].trim()
+      continue
+    }
+    if (!QUICK_PREVIEW_FIELD_RE.test(line)) {
+      nameLines.push(line)
+    }
+  }
+  if (!itemClass && !rarity && !hasSeparator) return null
+  const title = nameLines[0] || itemClass || ''
+  if (!title) return null
+  const subtitle = nameLines.length > 1
+    ? nameLines.slice(1).join(' · ')
+    : [rarity, itemClass].filter(Boolean).join(' · ')
+  return {
+    title: title.slice(0, 120),
+    subtitle: subtitle.slice(0, 160),
+    rarity: rarity.slice(0, 40),
+    itemClass: itemClass.slice(0, 80)
+  }
 }
 
 const BUILTIN_ANALYSIS_RULES = Object.freeze({
@@ -207,10 +270,12 @@ function errorSnapshot(error, fallbackCode = 'NETWORK_ERROR') {
   }
 }
 
-function normalizeListing(entry, currencyLabels = {}) {
+function normalizeListing(entry, currencyLabels = {}, previewOptions = null) {
   const price = entry?.listing?.price
   const account = entry?.listing?.account || {}
   const amount = Number(price?.amount)
+  const hasHideoutToken = Boolean(String(entry?.listing?.hideout_token || '').trim())
+  const itemPreview = previewOptions ? buildListingItemPreview(entry, previewOptions) : null
   return {
     id: String(entry?.id || ''),
     indexed: String(entry?.listing?.indexed || ''),
@@ -225,12 +290,16 @@ function normalizeListing(entry, currencyLabels = {}) {
     whisper: String(entry?.listing?.whisper || ''),
     itemLevel: Number(entry?.item?.ilvl) || null,
     seller: String(account.name || account.lastCharacterName || ''),
-    instantBuyout: ['psapi', 'securable'].includes(String(entry?.listing?.method || ''))
+    instantBuyout: hasHideoutToken || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
+    hasHideoutToken,
+    ...(itemPreview ? { itemPreview } : {})
   }
 }
 
-export function summarizeListings(entries, accountName = '', currencyLabels = {}) {
-  const listings = entries.map((entry) => normalizeListing(entry, currencyLabels)).filter((entry) => entry.id)
+export function summarizeListings(entries, accountName = '', currencyLabels = {}, previewOptions = null) {
+  const listings = entries.map((entry, index) => (
+    normalizeListing(entry, currencyLabels, index < 50 ? previewOptions : null)
+  )).filter((entry) => entry.id)
   const unique = new Map()
   for (const listing of listings) {
     if (!listing.amount || !listing.currency || listing.accountName === accountName) continue
@@ -335,7 +404,11 @@ export class PriceCheckService {
     observationReporter = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
-    onTelemetryError = null
+    slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
+    onTelemetryError = null,
+    isHeavyWarmUpDeferred = null,
+    localizationWarmUpDelayMs = 1500,
+    localizationWarmUpRetryMs = 500
   }) {
     this.auth = auth
     this.client = client
@@ -364,10 +437,17 @@ export class PriceCheckService {
     this.sampledDcRateFile = String(sampledDcRateFile || '').trim()
     this.habitsListeners = new Set()
     this.dcRateListeners = new Set()
+    this.hotkeyResultListeners = new Set()
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
+    this.listingLocalizer = null
+    this.localizedCurrencyCache = new Map()
     this.now = now
     this.distributionWait = distributionWait
+    this.slowQueryThresholdMs = Number.isFinite(Number(slowQueryThresholdMs)) && Number(slowQueryThresholdMs) > 0
+      ? Number(slowQueryThresholdMs)
+      : SLOW_QUERY_THRESHOLD_MS
+    this.loadingSlowTimer = null
     this.catalogRefreshPending = null
     this.controller = null
     this.requestSequence = 0
@@ -382,6 +462,11 @@ export class PriceCheckService {
     this.suppressedHotkeyCaptures = 0
     this.lastSuppressedHotkeyAt = 0
     this.warmUpScheduled = false
+    this.dictWarmUpTimer = null
+    this.dictWarmUpDeferrals = 0
+    this.isHeavyWarmUpDeferred = typeof isHeavyWarmUpDeferred === 'function' ? isHeavyWarmUpDeferred : null
+    this.localizationWarmUpDelayMs = Math.max(0, Number(localizationWarmUpDelayMs) || 0)
+    this.localizationWarmUpRetryMs = Math.max(20, Number(localizationWarmUpRetryMs) || 500)
     this.latest = null
     this.lastItemText = ''
     this.settingsRevision = 0
@@ -397,7 +482,7 @@ export class PriceCheckService {
     this.lastRecordedErrorId = ''
     this.reportedErrorFeedbackIds = new Map()
     this.distributionPending = null
-    this.runtime = { enabled: false, league: '', shortcut: '', options: this.sanitizeOptions() }
+    this.runtime = { enabled: false, league: '', shortcut: '', queryImmediately: true, options: this.sanitizeOptions() }
     this.onAnalysisRulesUpdated = () => this.applyAnalysisRulesUpdate()
     if (this.analysisRules && typeof this.analysisRules.on === 'function') {
       this.analysisRules.on('updated', this.onAnalysisRulesUpdated)
@@ -427,6 +512,18 @@ export class PriceCheckService {
   notifyDcRateChanged(snapshot) {
     for (const listener of this.dcRateListeners) {
       try { listener(snapshot) } catch { /* 广播回调异常不影响主流程 */ }
+    }
+  }
+
+  onHotkeyResult(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.hotkeyResultListeners.add(listener)
+    return () => this.hotkeyResultListeners.delete(listener)
+  }
+
+  emitHotkeyResult(payload) {
+    for (const listener of this.hotkeyResultListeners) {
+      try { listener(payload) } catch { /* 广播回调异常不影响主流程 */ }
     }
   }
 
@@ -534,7 +631,9 @@ export class PriceCheckService {
 
   applyAnalysisRulesUpdate() {
     this.localizationResolver = null
+    this.listingLocalizer = null
     this.mercenaryResolver = null
+    this.localizedCurrencyCache.clear()
     if (this.baseCatalog) {
       this.catalog = this.buildEffectiveCatalog(this.baseCatalog)
       try {
@@ -555,16 +654,53 @@ export class PriceCheckService {
     this.lastSuppressedHotkeyAt = 0
   }
 
+  hasActiveOverlaySession() {
+    if (!this.overlay) return false
+    if (typeof this.overlay.isActiveSession === 'function') {
+      return Boolean(this.overlay.isActiveSession())
+    }
+    const state = this.overlay.getState?.()
+    return Boolean(state && state.status && state.status !== 'idle')
+  }
+
+  clearLoadingSlowTimer(targetTimer = null) {
+    if (targetTimer) {
+      clearTimeout(targetTimer)
+      if (this.loadingSlowTimer === targetTimer) this.loadingSlowTimer = null
+      return
+    }
+    if (this.loadingSlowTimer) {
+      clearTimeout(this.loadingSlowTimer)
+      this.loadingSlowTimer = null
+    }
+  }
+
+  clearDictWarmUpTimer() {
+    if (this.dictWarmUpTimer) {
+      clearTimeout(this.dictWarmUpTimer)
+      this.dictWarmUpTimer = null
+    }
+    this.dictWarmUpDeferrals = 0
+  }
+
   clear() {
     this.requestSequence += 1
     this.captureSequence += 1
     this.resetHotkeyCaptureState()
+    this.clearLoadingSlowTimer()
+    this.clearDictWarmUpTimer()
     this.controller?.abort()
     this.controller = null
     this.client.clearCache()
     this.latest = null
     this.lastItemText = ''
-    this.updateOverlay({ status: 'idle', model: null, query: null, result: null })
+    if (this.hasActiveOverlaySession()) {
+      if (typeof this.overlay?.close === 'function') {
+        this.overlay.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM)
+      } else {
+        this.updateOverlay({ status: 'idle', model: null, query: null, result: null })
+      }
+    }
   }
 
   assertEnabled() {
@@ -724,21 +860,32 @@ export class PriceCheckService {
   }
 
   overlaySnapshot(snapshot = {}) {
+    const { rawEntries: _ignoredRawEntries, ...rest } = snapshot || {}
     const rules = this.analysisRules?.getVersionSummary?.()
     const errorMeta = {}
-    if (snapshot.status === 'error') {
-      const errorEntryId = snapshot.errorEntryId !== undefined
-        ? String(snapshot.errorEntryId || '')
+    if (rest.status === 'error') {
+      const errorEntryId = rest.errorEntryId !== undefined
+        ? String(rest.errorEntryId || '')
         : String(this.lastRecordedErrorId || '')
       errorMeta.errorEntryId = errorEntryId
-      errorMeta.reportedFeedbackId = snapshot.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
-    } else if (snapshot.status !== undefined) {
+      errorMeta.reportedFeedbackId = rest.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
+    } else if (rest.status !== undefined) {
       errorMeta.errorEntryId = ''
       errorMeta.reportedFeedbackId = ''
     }
+    const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
+      ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }
+      : {}
+    const progressMeta = rest.status !== undefined
+      && rest.status !== 'loading'
+      && !Object.prototype.hasOwnProperty.call(rest, 'loadingProgress')
+      ? { loadingProgress: null }
+      : {}
     return {
-      ...snapshot,
+      ...rest,
+      ...dustMeta,
       ...errorMeta,
+      ...progressMeta,
       shortcut: this.runtime.shortcut,
       ...(rules ? { rules } : {})
     }
@@ -752,6 +899,43 @@ export class PriceCheckService {
     this.overlay?.update?.(this.overlaySnapshot(snapshot))
   }
 
+  scheduleLocalizationWarmUp(delayMs = this.localizationWarmUpDelayMs) {
+    if (!this.runtime.enabled || this.client?.server?.id !== 'international') return
+    if (this.localizationResolver && this.listingLocalizer) return
+    if (this.dictWarmUpTimer) return
+    const waitMs = Math.max(0, Number(delayMs) || 0)
+    const timer = setTimeout(() => {
+      if (this.dictWarmUpTimer === timer) this.dictWarmUpTimer = null
+      if (!this.runtime.enabled || this.client?.server?.id !== 'international') return
+      if (this.localizationResolver && this.listingLocalizer) return
+      // 避免在界面检测等关键启动窗口期内同步构建 177k 词库阻塞主进程事件循环（最多避让 20 轮）。
+      if (this.isHeavyWarmUpDeferred?.() && this.dictWarmUpDeferrals < 20) {
+        this.dictWarmUpDeferrals += 1
+        this.scheduleLocalizationWarmUp(this.localizationWarmUpRetryMs)
+        return
+      }
+      this.dictWarmUpDeferrals = 0
+      try {
+        this.syncLocalizationRevision()
+        const entries = this.localizationProvider?.() || []
+        if (!entries.length) return
+        if (!this.listingLocalizer) {
+          this.listingLocalizer = createListingLocalizer(entries)
+          if (!this.localizationResolver) {
+            // 将 listingLocalizer 与重型 createLocalizationDictionary 拆分到相邻事件循环，避免单次连续长阻塞。
+            this.scheduleLocalizationWarmUp(50)
+            return
+          }
+        }
+        if (!this.localizationResolver) {
+          this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
+        }
+      } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
+    }, waitMs)
+    timer.unref?.()
+    this.dictWarmUpTimer = timer
+  }
+
   scheduleWarmUp() {
     if (!this.runtime.enabled || this.warmUpScheduled) return
     this.warmUpScheduled = true
@@ -759,20 +943,77 @@ export class PriceCheckService {
       this.warmUpScheduled = false
       if (!this.runtime.enabled) return
       try {
-        this.callRule('warmTradeCatalogIndexes', this.catalog)
-      } catch { /* 目录未就绪时不阻断预热 */ }
-      try {
         this.warmClipboardCapture?.()
       } catch { /* 复制助手预热失败时在查价阶段自动回退 */ }
-      if (this.client?.server?.id === 'international' && !this.localizationResolver) {
-        try {
-          this.syncLocalizationRevision()
-          const entries = this.localizationProvider?.() || []
-          if (entries.length) this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
-        } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
+      try {
+        this.callRule('warmTradeCatalogIndexes', this.catalog)
+      } catch { /* 目录未就绪时不阻断预热 */ }
+      if (this.client?.server?.id === 'international' && (!this.localizationResolver || !this.listingLocalizer)) {
+        this.scheduleLocalizationWarmUp(this.localizationWarmUpDelayMs)
       }
     })
     timer.unref?.()
+  }
+
+  canHandleHotkeyDirectly() {
+    return Boolean(
+      this.runtime.enabled
+      && String(this.runtime.league || '').trim()
+      && this.auth?.getStatus?.()?.authenticated
+      && this.captureClipboard
+    )
+  }
+
+  triggerHotkeyCapture({ onSuccess = null } = {}) {
+    if (!this.canHandleHotkeyDirectly()) {
+      return { handled: false }
+    }
+    const now = this.now()
+    const hasInFlight = Boolean(
+      this.activeHotkeyCapture
+      && !this.activeHotkeyCapture.settled
+      && now - this.activeHotkeyCapture.createdAt >= 0
+      && now - this.activeHotkeyCapture.createdAt <= HOTKEY_CAPTURE_TTL_MS
+    )
+    const inDebounceWindow = this.lastHotkeyCaptureAt > 0
+      && now - this.lastHotkeyCaptureAt >= 0
+      && now - this.lastHotkeyCaptureAt < HOTKEY_CAPTURE_DEBOUNCE_MS
+    if (hasInFlight || inDebounceWindow) {
+      return { handled: true, promise: Promise.resolve({ canceled: true }) }
+    }
+    this.overlay?.captureHotkeyCursor?.()
+    const id = ++this.hotkeyCaptureSequence
+    const request = {
+      league: this.runtime.league,
+      queryImmediately: this.runtime.queryImmediately === true,
+      options: structuredClone(this.runtime.options)
+    }
+    const capture = { id, promise: null, createdAt: now, settled: false }
+    this.activeHotkeyCapture = capture
+    this.pendingHotkeyCapture = null
+    this.lastHotkeyCaptureAt = now
+    this.suppressedHotkeyCaptures = 0
+    this.lastSuppressedHotkeyAt = 0
+
+    const run = this.captureAndCheck(request).then(
+      (data) => {
+        capture.settled = true
+        try { onSuccess?.(data) } catch { /* 埋点异常不影响查价结果 */ }
+        this.emitHotkeyResult({ ok: true, data })
+        return data
+      },
+      (error) => {
+        capture.settled = true
+        if (error?.name === 'AbortError' || error?.code === 'CANCELED') {
+          this.emitHotkeyResult({ ok: false, canceled: true })
+          return { canceled: true }
+        }
+        this.emitHotkeyResult({ ok: false, error: serializeChaosError(error) })
+        return { failed: true }
+      }
+    )
+    capture.promise = run
+    return { handled: true, promise: run }
   }
 
   beginHotkeyCapture() {
@@ -828,10 +1069,12 @@ export class PriceCheckService {
     const enabled = Boolean(runtime.enabled)
     const hasOptions = runtime.options && typeof runtime.options === 'object'
     const hasShortcut = Object.prototype.hasOwnProperty.call(runtime, 'shortcut')
+    const hasQueryImmediately = Object.prototype.hasOwnProperty.call(runtime, 'queryImmediately')
     this.runtime = {
       enabled,
       league: String(runtime.league || '').slice(0, 120),
       shortcut: hasShortcut ? String(runtime.shortcut || '').trim().slice(0, 120) : this.runtime.shortcut,
+      queryImmediately: hasQueryImmediately ? Boolean(runtime.queryImmediately) : this.runtime.queryImmediately,
       options: hasOptions ? this.sanitizeOptions(runtime.options) : this.runtime.options
     }
     if (hasOptions) this.settingsRevision += 1
@@ -878,6 +1121,7 @@ export class PriceCheckService {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持从游戏捕获物品')
     }
     this.requestSequence += 1
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     this.controller = null
     this.latest = null
@@ -888,9 +1132,35 @@ export class PriceCheckService {
       if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
       if (isClipboardCaptureSentinel(capturedText)) throw createSentinelCaptureError()
       const queryImmediately = request?.queryImmediately === true
+      let skeletonShown = false
+      const preview = extractQuickItemPreview(capturedText)
+      const effectiveLeague = String(request?.league || this.runtime.league || '').trim()
+      if (preview && effectiveLeague && this.auth?.getStatus?.()?.authenticated && !detectPoe2ItemText(capturedText)) {
+        const sanitizedOptions = this.sanitizeOptions(request?.options || this.runtime.options)
+        this.createOverlay({
+          status: 'parsing',
+          league: effectiveLeague,
+          preview,
+          options: sanitizedOptions,
+          settingsRevision: this.settingsRevision,
+          dcRate: this.currentDcRate(effectiveLeague),
+          catalog: this.catalogStatus,
+          auth: this.auth.getStatus(),
+          dictionaryWarming: this.client?.server?.id === 'international' && !this.localizationResolver
+        }, { reposition: true, immediateReveal: true })
+        skeletonShown = true
+        // 让出一个事件循环 tick，确保主进程立刻完成窗口呈现后再进入解析与查价。
+        await new Promise((resolve) => setImmediate(resolve))
+        if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
+      }
       return await this.check({
-        ...request, text: capturedText, model: undefined, reposition: true,
-        execute: queryImmediately, queryImmediately, source: 'capture'
+        ...request,
+        text: capturedText,
+        model: undefined,
+        reposition: !skeletonShown,
+        execute: queryImmediately,
+        queryImmediately,
+        source: 'capture'
       })
     } catch (error) {
       if (!error?.priceCheckErrorLogged && captureSequence === this.captureSequence) {
@@ -923,6 +1193,7 @@ export class PriceCheckService {
       enabled: this.runtime.enabled,
       league: this.runtime.league,
       shortcut: this.runtime.shortcut,
+      queryImmediately: this.runtime.queryImmediately,
       options: structuredClone(this.runtime.options),
       settingsRevision: this.settingsRevision,
       dcRate: this.currentDcRate(),
@@ -946,7 +1217,15 @@ export class PriceCheckService {
     this.catalogRefreshPending = Promise.resolve()
       .then(() => this.catalogRefresher())
       .then((bundle) => {
-        if (this.client.server?.id === 'international') this.clear()
+        if (this.client.server?.id === 'international') {
+          if (this.hasActiveOverlaySession()) {
+            // 启动后台目录刷新恰好在用户首次查价期间完成时，不得中止或清空正在展示的浮窗，
+            // 仅清缓存并平滑切换底层目录，避免浮窗加载完成后突然变空。
+            this.client.clearCache()
+          } else {
+            this.clear()
+          }
+        }
         this.baseCatalog = bundle.catalog
         this.catalog = this.buildEffectiveCatalog(this.baseCatalog)
         this.catalogStatus = { ...bundle.status, loading: false, warning: '' }
@@ -971,6 +1250,9 @@ export class PriceCheckService {
   }
 
   updateSettings(patch = {}) {
+    if (patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'queryImmediately')) {
+      this.runtime.queryImmediately = Boolean(patch.queryImmediately)
+    }
     this.runtime.options = this.sanitizeOptions({ ...this.runtime.options, ...patch })
     this.settingsRevision += 1
     if (this.latest) this.refreshLatestResult()
@@ -984,6 +1266,7 @@ export class PriceCheckService {
     })
     return {
       options: structuredClone(this.runtime.options),
+      queryImmediately: this.runtime.queryImmediately,
       settingsRevision: this.settingsRevision,
       dcRate
     }
@@ -1450,7 +1733,7 @@ export class PriceCheckService {
     return task
   }
 
-  parse(text, options = {}) {
+  parse(text, options = {}, { extraTexts = [] } = {}) {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
     let input = String(text || '')
@@ -1544,7 +1827,14 @@ export class PriceCheckService {
       this.callRule('applyOriginalModifierText', model, lineMappings)
       if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
       return this.client.server?.id === 'international'
-        ? this.callRule('applyGameTextPresentation', model, { source: text, lineMappings, resolver: this.localizationResolver, catalog: this.catalog })
+        ? this.callRule('applyGameTextPresentation', model, {
+            source: text,
+            lineMappings,
+            resolver: this.localizationResolver,
+            catalog: this.catalog,
+            texts: extraTexts,
+            includeAllCurrencies: false
+          })
         : model
     } catch (error) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
@@ -1585,8 +1875,23 @@ export class PriceCheckService {
     if (revision === this.localizationRevision) return
     this.localizationRevision = revision
     this.localizationResolver = null
+    this.listingLocalizer = null
     this.mercenaryResolver = null
+    this.localizedCurrencyCache.clear()
     this.clear()
+  }
+
+  getListingLocalizer() {
+    if (this.serverMode() !== 'international') return null
+    if (this.listingLocalizer) return this.listingLocalizer
+    try {
+      const entries = this.localizationProvider?.() || []
+      if (!entries.length) return null
+      this.listingLocalizer = createListingLocalizer(entries)
+      return this.listingLocalizer
+    } catch {
+      return null
+    }
   }
 
   assertLocalizationRevision(revision) {
@@ -1633,6 +1938,7 @@ export class PriceCheckService {
       this.activeCaptureSessionId = `session-${++this.captureSessionSequence}`
     }
     const itemText = rawItemText || (model ? this.lastItemText : '')
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     const controller = new AbortController()
     this.controller = controller
@@ -1650,10 +1956,17 @@ export class PriceCheckService {
     }
     let currentModel
     try {
-      currentModel = model ? this.callRule('sanitizePriceCheckModel', model, this.catalog) : this.parse(text, options)
-      if (this.client.server?.id === 'international') {
+      currentModel = model
+        ? this.callRule('sanitizePriceCheckModel', model, this.catalog)
+        : this.parse(text, options, { extraTexts: league ? [league] : [] })
+      if (model && this.client.server?.id === 'international') {
         this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
-        this.callRule('applyGameTextPresentation', currentModel, { resolver: this.localizationResolver, catalog: this.catalog, texts: [league] })
+        this.callRule('applyGameTextPresentation', currentModel, {
+          resolver: this.localizationResolver,
+          catalog: this.catalog,
+          texts: league ? [league] : [],
+          includeAllCurrencies: false
+        })
       }
     } catch (error) {
       if (!error?.priceCheckErrorLogged) {
@@ -1762,18 +2075,62 @@ export class PriceCheckService {
     let effectiveQuery = query
     let degradedWithoutBaseType = false
     this.latest = null
+    let sessionSlowTimer = null
+    const clearSessionSlowTimer = () => {
+      if (!sessionSlowTimer) return
+      this.clearLoadingSlowTimer(sessionSlowTimer)
+      sessionSlowTimer = null
+    }
+    const armSessionSlowTimer = (onSlow) => {
+      clearSessionSlowTimer()
+      const timer = setTimeout(() => {
+        if (sessionSlowTimer === timer) sessionSlowTimer = null
+        if (this.loadingSlowTimer === timer) this.loadingSlowTimer = null
+        if (requestSequence !== this.requestSequence || controller.signal.aborted) return
+        onSlow()
+      }, this.slowQueryThresholdMs)
+      timer.unref?.()
+      sessionSlowTimer = timer
+      this.loadingSlowTimer = timer
+    }
+    const stage1Progress = {
+      stage: 'searching',
+      message: '正在搜索官方市集挂单…',
+      matchedTotal: null,
+      fetchingCount: 0,
+      searchDurationMs: null,
+      slow: false,
+      slowHint: ''
+    }
     this.createOverlay({
       status: 'loading', league, model: currentModel, options,
       settingsRevision: this.settingsRevision, dcRate: this.currentDcRate(league),
-      catalog: this.catalogStatus, auth: this.auth.getStatus(), query
+      catalog: this.catalogStatus, auth: this.auth.getStatus(), query,
+      loadingProgress: stage1Progress
     }, { reposition })
     try {
+      const searchStartedAt = this.now()
+      let stage1SlowTriggered = false
+      armSessionSlowTimer(() => {
+        stage1SlowTriggered = true
+        this.updateOverlay({
+          status: 'loading',
+          loadingProgress: {
+            ...stage1Progress,
+            slow: true,
+            slowHint: SLOW_QUERY_HINT_GENERIC
+          }
+        })
+      })
       let search
       try {
         search = await this.client.search(league, effectiveQuery, { signal: controller.signal })
       } catch (error) {
         if (isQueryTooComplexError(error)) {
-          const hasMercenaryGroups = effectiveQuery.query?.stats?.some(({ type }) => type === 'mercenary')
+          const hasMercenaryGroups = effectiveQuery.query?.stats?.some((group) => (
+            group?.type === 'mercenary' ||
+            group?.filters?.some(({ id }) => String(id || '').startsWith('mercenary.'))
+          ))
           throw new ChaosRecipeError(
             CHAOS_ERROR_CODES.QUERY_TOO_COMPLEX,
             hasMercenaryGroups
@@ -1798,14 +2155,50 @@ export class PriceCheckService {
           throw error
         }
       }
+      clearSessionSlowTimer()
+      const searchDurationMs = Math.max(0, this.now() - searchStartedAt)
       const allIds = resultIds(search).slice(0, 100)
       const ids = allIds.slice(0, 10)
-      const fetched = ids.length ? await this.client.fetch(search.id, ids, { signal: controller.signal }) : { result: [] }
+      let fetched = { result: [] }
+      if (ids.length) {
+        if (requestSequence !== this.requestSequence || controller.signal.aborted) {
+          throw new DOMException('查询已取消', 'AbortError')
+        }
+        const matchedTotal = Number(search.total) || resultIds(search).length
+        const searchWasSlow = stage1SlowTriggered || searchDurationMs >= this.slowQueryThresholdMs
+        const stage2Progress = {
+          stage: 'fetching',
+          message: `已找到 ${matchedTotal} 个挂单，正在拉取前 ${ids.length} 条详情…`,
+          matchedTotal,
+          fetchingCount: ids.length,
+          searchDurationMs,
+          slow: searchWasSlow,
+          slowHint: searchWasSlow ? formatSlowSearchHint(searchDurationMs) : ''
+        }
+        this.updateOverlay({
+          status: 'loading',
+          loadingProgress: stage2Progress
+        })
+        if (!searchWasSlow) {
+          armSessionSlowTimer(() => {
+            this.updateOverlay({
+              status: 'loading',
+              loadingProgress: {
+                ...stage2Progress,
+                slow: true,
+                slowHint: SLOW_QUERY_HINT_GENERIC
+              }
+            })
+          })
+        }
+        fetched = await this.client.fetch(search.id, ids, { signal: controller.signal, league })
+        clearSessionSlowTimer()
+      }
       this.assertLocalizationRevision(localizationRevision)
       if (requestSequence !== this.requestSequence) throw new DOMException('查询已取消', 'AbortError')
       const rawEntries = fetched.result.filter(Boolean)
       const remainingResultIds = allIds.slice(10)
-      const result = this.createResult(search.id, Number(search.total) || resultIds(search).length, rawEntries, league)
+      const result = this.createResult(search.id, Number(search.total) || resultIds(search).length, rawEntries, league, currentModel)
       result.distribution.complete = remainingResultIds.length === 0
       this.latest = {
         league,
@@ -1820,7 +2213,14 @@ export class PriceCheckService {
         updatedAt: new Date().toISOString()
       }
       this.reportStandardObservation(this.latest)
-      this.updateOverlay({ status: 'ready', ...this.latest, dcRate: this.currentDcRate(league), catalog: this.catalogStatus, auth: this.auth.getStatus() })
+      this.updateOverlay({
+        status: 'ready',
+        ...this.latest,
+        loadingProgress: null,
+        dcRate: this.currentDcRate(league),
+        catalog: this.catalogStatus,
+        auth: this.auth.getStatus()
+      })
       void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     } catch (error) {
@@ -1848,11 +2248,14 @@ export class PriceCheckService {
       }
       this.updateOverlay({
         status: 'error',
+        loadingProgress: null,
         error: errorSnapshot(error),
         errorEntryId: error?.priceCheckErrorEntryId || '',
         auth: this.auth.getStatus()
       })
       throw error
+    } finally {
+      clearSessionSlowTimer()
     }
   }
 
@@ -1877,15 +2280,69 @@ export class PriceCheckService {
     }
   }
 
-  createResult(queryId, total, entries, league = this.latest?.league || this.runtime.league) {
+  localizeCurrencyLabel(rawLabel, language) {
+    const label = String(rawLabel || '').trim()
+    if (!label || !language || language === 'en' || !this.localizationResolver) return label
+    const cacheKey = `${this.localizationRevision}:${language}`
+    let byLabel = this.localizedCurrencyCache.get(cacheKey)
+    if (!byLabel) {
+      byLabel = new Map()
+      this.localizedCurrencyCache.set(cacheKey, byLabel)
+    }
+    if (byLabel.has(label)) return byLabel.get(label)
+    let localized = label
+    try {
+      localized = this.localizationResolver.localize(label, { locale: language, tables: ['baseitemtypes', 'words'] }) || label
+    } catch {
+      localized = label
+    }
+    byLabel.set(label, localized)
+    return localized
+  }
+
+  ensureResultCurrenciesLocalized(model, listings = [], distributionGroups = [], language = 'en') {
+    if (this.serverMode() !== 'international' || !this.localizationResolver || !language) return
+    const texts = model?.presentation?.texts
+    const rawLabels = new Set()
+    for (const listing of listings) {
+      if (listing?.currencyLabel) rawLabels.add(listing.currencyLabel)
+    }
+    for (const group of distributionGroups) {
+      if (group?.currencyLabel) rawLabels.add(group.currencyLabel)
+    }
+    if (!rawLabels.size) return
+    for (const label of rawLabels) {
+      const localized = this.localizeCurrencyLabel(label, language)
+      if (texts && !Object.hasOwn(texts, label)) {
+        texts[label] = localized
+      }
+    }
+  }
+
+  createResult(queryId, total, entries, league = this.latest?.league || this.runtime.league, model = this.latest?.model || null) {
     const accountName = this.auth.getStatus().accountName
-    const summary = summarizeListings(entries, accountName, this.catalog.currencyLabels)
+    const dcRate = this.currentDcRate(league)
+    const serverMode = this.serverMode()
+    const language = model?.presentation?.language || (serverMode === 'international' ? 'en' : 'cn')
+    const previewOptions = {
+      serverMode,
+      language,
+      localizationResolver: serverMode === 'international' ? this.localizationResolver : null,
+      listingLocalizer: serverMode === 'international' && language !== 'en' ? this.getListingLocalizer() : null,
+      catalog: this.catalog,
+      dcRate,
+      fallbackCategory: model?.identity?.category || ''
+    }
+    const summary = summarizeListings(entries, accountName, this.catalog.currencyLabels, previewOptions)
+    const distribution = buildPriceDistribution(entries, accountName, dcRate, 100, this.catalog.currencyLabels)
+    const listings = summary.listings.slice(0, 50)
+    this.ensureResultCurrenciesLocalized(model, listings, distribution.groups, language)
     return {
       queryId,
       total,
       ...summary,
-      listings: summary.listings.slice(0, 50),
-      distribution: buildPriceDistribution(entries, accountName, this.currentDcRate(league), 100, this.catalog.currencyLabels)
+      listings,
+      distribution
     }
   }
 
@@ -1895,7 +2352,8 @@ export class PriceCheckService {
       latest.result.queryId,
       latest.result.total,
       latest.rawEntries,
-      latest.league
+      latest.league,
+      latest.model
     )
     latest.result.distribution.complete = latest.remainingResultIds.length === 0
   }
@@ -1908,6 +2366,7 @@ export class PriceCheckService {
     this.requestSequence += 1
     this.captureSequence += 1
     this.resetHotkeyCaptureState()
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     this.controller = null
   }
@@ -2090,7 +2549,7 @@ export class PriceCheckService {
     )
     if (!ids.length) return structuredClone(latest)
     let fetched
-    try { fetched = await this.client.fetch(latest.result.queryId, ids, { signal }) }
+    try { fetched = await this.client.fetch(latest.result.queryId, ids, { signal, league: latest.league }) }
     catch (error) {
       latest.remainingResultIds.unshift(...ids)
       assertCurrent()
@@ -2146,7 +2605,7 @@ export class PriceCheckService {
         const ids = latest.remainingResultIds.splice(0, 10)
         let fetched
         try {
-          fetched = await this.client.fetch(latest.result.queryId, ids, { signal })
+          fetched = await this.client.fetch(latest.result.queryId, ids, { signal, league: latest.league })
         } catch (error) {
           latest.remainingResultIds.unshift(...ids)
           assertCurrent()
@@ -2185,6 +2644,103 @@ export class PriceCheckService {
     } finally {
       if (this.distributionPending === pending) this.distributionPending = null
     }
+  }
+
+  async fetchLatestHideoutToken(queryId, listingId) {
+    const qId = String(queryId || '').trim()
+    const lId = String(listingId || '').trim()
+    if (!qId || !lId || typeof this.client?.fetch !== 'function') return ''
+    try {
+      const fetched = await this.client.fetch(qId, [lId])
+      const entry = Array.isArray(fetched?.result) ? fetched.result[0] : null
+      const freshToken = String(entry?.listing?.hideout_token || '').trim()
+      if (freshToken && this.latest?.rawEntries) {
+        const existing = this.latest.rawEntries.find((item) => String(item?.id || '') === lId)
+        if (existing?.listing) existing.listing.hideout_token = freshToken
+      }
+      return freshToken
+    } catch (error) {
+      if (
+        error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+        error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw error
+      }
+      return ''
+    }
+  }
+
+  async travelToHideout({ listingId = '', queryId = '' } = {}) {
+    this.assertEnabled()
+    this.syncLocalizationRevision()
+    const serverLabel = this.client?.server?.label || '国服'
+    if (!this.auth.getStatus().authenticated) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${serverLabel}账号后再前往藏身处`)
+    }
+    if (typeof this.client?.travelToHideout !== 'function') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前查价客户端不支持前往藏身处')
+    }
+
+    const targetListingId = String(listingId || '').trim()
+    const targetQueryId = String(queryId || this.latest?.result?.queryId || '').trim()
+    if (!targetListingId) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少有效的挂单编号')
+    }
+
+    const cachedEntry = Array.isArray(this.latest?.rawEntries)
+      ? this.latest.rawEntries.find((entry) => String(entry?.id || '') === targetListingId)
+      : null
+    let token = String(cachedEntry?.listing?.hideout_token || '').trim()
+    let refreshedToken = false
+
+    if (!token && targetQueryId) {
+      token = await this.fetchLatestHideoutToken(targetQueryId, targetListingId)
+      if (token) refreshedToken = true
+    }
+    if (!token) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该挂单已售出或暂不支持直接前往藏身处')
+    }
+
+    const executeTravel = async (activeToken) => {
+      try {
+        await this.client.travelToHideout(activeToken)
+        return true
+      } catch (error) {
+        if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
+          await this.auth.expire?.()
+        }
+        throw error
+      }
+    }
+
+    try {
+      await executeTravel(token)
+    } catch (error) {
+      if (
+        error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+        error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw error
+      }
+      const status = Number(error?.details?.status ?? error?.status)
+      const isTokenRecoverable = error?.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE || status === 400 || status === 404
+      if (!refreshedToken && isTokenRecoverable && targetQueryId) {
+        const freshToken = await this.fetchLatestHideoutToken(targetQueryId, targetListingId)
+        if (!freshToken) {
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该挂单已售出或令牌已失效，请重新搜索')
+        }
+        refreshedToken = true
+        await executeTravel(freshToken)
+      } else {
+        throw error
+      }
+    }
+
+    // 传送指令发出成功后自动关闭查价浮窗并把焦点交回游戏窗口，便于直接进入卖家藏身处交易
+    this.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+    return { travelled: true, refreshedToken }
   }
 
   async openOfficial() {

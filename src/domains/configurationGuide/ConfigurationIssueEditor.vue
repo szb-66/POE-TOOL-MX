@@ -324,7 +324,7 @@ import ModuleEldritch from '@/domains/items/components/ModuleEldritch.vue'
 import MapRollingProfilePanel from '@/domains/map/components/MapRollingProfilePanel.vue'
 
 const props = defineProps({ issue: { type: Object, required: true } })
-const emit = defineEmits(['configured'])
+const emit = defineEmits(['configured', 'refresh'])
 const settings = useSettingsStore()
 const interfaceStore = useInterfaceDetectionStore()
 const chaos = useChaosRecipeStore()
@@ -355,7 +355,7 @@ const SHORTCUT_EDITORS = Object.freeze({
     key: 'priceCheck',
     label: '查价快捷键',
     placeholder: '建议设置如 Ctrl+D 或 Alt+D',
-    hint: '录入后点击底部“完成”，回到游戏将鼠标悬停在物品上按该快捷键即可查价。'
+    hint: '录入后点击底部按钮即可完成，回到游戏将鼠标悬停在物品上按该快捷键即可查价。'
   },
   'shortcut.mechanic-roll-start': {
     key: 'mechanicRollStart',
@@ -621,6 +621,7 @@ async function saveShortcutIssue(value) {
       configured()
     } else {
       ElMessage.info(`${meta.label}已清空`)
+      emit('refresh')
     }
   } catch (error) {
     ElMessage.error(error?.message || `设置${meta.label}失败`)

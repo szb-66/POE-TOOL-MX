@@ -685,6 +685,7 @@ export class OnlinePobProvider {
     skillOverrides = [],
     fullDpsGroupIndices = null,
     minionConfig = null,
+    mercenaryConfig = null,
     objective = 'balanced',
     stages = ['load', 'gems', 'anoints', 'passives', 'slot_weights', 'watchers_eye'],
     smartConfig = null,
@@ -705,7 +706,8 @@ export class OnlinePobProvider {
       mainActiveSkill,
       skillOverrides,
       fullDpsGroupIndices,
-      minionConfig
+      minionConfig,
+      mercenaryConfig
     })
 
     const sanitizedSmartConfig = smartConfig && typeof smartConfig === 'object'

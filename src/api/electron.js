@@ -518,6 +518,7 @@ const mockApi = {
     onState: () => () => {}
   },
   emergencyStopAll: () => Promise.resolve({ success: true, stopped: [], failed: [] }),
+  onEmergencyStopResult: () => () => {},
   batchCrafting: {
     scanInventory: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持背包扫描' }),
     stopScan: () => Promise.resolve({ success: true, stopped: false }),
@@ -664,6 +665,7 @@ const mockApi = {
     onTriggered: () => () => { },
     onInit: () => () => { },
     onScopeChanged: () => () => { },
+    showGameFeedback: () => Promise.resolve({ shown: false }),
   },
   window: {
     minimize: () => { },
@@ -762,6 +764,7 @@ const mockApi = {
     getStatus: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持 PoB 构筑提升推荐' } }),
     analyze: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持 PoB 构筑提升推荐' } }),
     recalculate: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持 PoB 构筑提升推荐' } }),
+    parseMercenary: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持佣兵数据解析' } }),
     cancelAnalyze: () => Promise.resolve({ success: true, data: { cancelled: true } }),
     scanTradeSlot: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持市集试算' } }),
     scanTradeTop: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持市集试算' } }),
@@ -869,7 +872,9 @@ const mockApi = {
     resetHabits: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
     closeOverlay: () => Promise.resolve({ success: true }),
     openOfficial: () => Promise.reject(new Error('仅 Electron 客户端支持国服查价')),
+    travelToHideout: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持前往卖家藏身处' } }),
     rendered: (_generation) => {},
+    onHotkeyResult: () => () => {},
     onOverlayState: () => () => {},
     onSettingsChanged: () => () => {},
     onCatalogUpdated: () => () => {},
@@ -905,13 +910,13 @@ const mockApi = {
     executePortal: () => Promise.reject(new Error('非 Electron 环境')),
     startMechanicRoller: () => Promise.resolve({ success: false, error: '玩法洗词仅支持 Electron 桌面客户端' }),
     stopMechanicRoller: () => Promise.resolve({ success: true, stopped: false }),
-    probeMechanicRoller: () => Promise.resolve({ success: false, error: '单次识别仅支持 Electron 桌面客户端' }),
     getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false, workerReady: false, workerWarming: false, operations: 0, maxOperations: 100 }),
     prewarmMechanicRoller: (_options) => Promise.resolve({ success: false, prewarmed: false, skipped: true }),
     shutdownMechanicRoller: () => Promise.resolve({ success: true, status: { status: 'idle', running: false, workerReady: false, workerWarming: false, processId: null } }),
     onMechanicRollerStatus: () => () => {},
     onMechanicRollerFeedbackUpdated: () => () => {},
     notifyMechanicRollerFeedbackReady: () => Promise.resolve(null),
+    notifyMechanicRollerFeedbackFrame: () => Promise.resolve(false),
     syncMechanicRollerRuntime: () => Promise.resolve({ success: false }),
     onStatus: () => () => {}
   },
@@ -1029,6 +1034,7 @@ export const electronApi = isElectron ? {
     onState: (callback) => window.electronAPI.onLoadingFeedbackState?.(callback) || (() => {})
   },
   emergencyStopAll: () => window.electronAPI.emergencyStopAll?.(),
+  onEmergencyStopResult: (callback) => window.electronAPI.onEmergencyStopResult?.(callback) || (() => {}),
   batchCrafting: {
     scanInventory: (config) => window.electronAPI.scanBatchCraftingInventory?.(craftingIpcPayload(config)),
     stopScan: () => window.electronAPI.stopBatchCraftingInventoryScan?.(),
@@ -1130,6 +1136,7 @@ export const electronApi = isElectron ? {
     onTriggered: (callback) => window.electronAPI.onShortcutTriggered?.(callback) || (() => {}),
     onInit: (callback) => window.electronAPI.onInitShortcuts?.(callback) || (() => {}),
     onScopeChanged: (callback) => window.electronAPI.onShortcutScopeChanged?.(callback) || (() => {}),
+    showGameFeedback: (payload) => window.electronAPI.showShortcutGameFeedback?.(craftingIpcPayload(payload)) ?? Promise.resolve({ shown: false }),
   },
 
   window: {
@@ -1244,6 +1251,7 @@ export const electronApi = isElectron ? {
     cancelTask: () => window.electronAPI.cancelPobAdvisorTask?.(),
     analyze: (input) => window.electronAPI.analyzePobAdvisor?.(craftingIpcPayload(input)),
     recalculate: (input) => window.electronAPI.recalculatePobAdvisor?.(craftingIpcPayload(input)),
+    parseMercenary: (input) => window.electronAPI.parsePobAdvisorMercenary?.(craftingIpcPayload(input)),
     cancelAnalyze: () => window.electronAPI.cancelPobAdvisorAnalysis?.(),
     scanTradeSlot: (input) => window.electronAPI.scanPobAdvisorTradeSlot?.(craftingIpcPayload(input)),
     scanTradeTop: (input) => window.electronAPI.scanPobAdvisorTradeTop?.(craftingIpcPayload(input)),
@@ -1358,11 +1366,13 @@ export const electronApi = isElectron ? {
     resetHabits: (payload) => window.electronAPI.resetPriceCheckHabits?.(craftingIpcPayload(payload)),
     closeOverlay: () => window.electronAPI.closePriceCheckOverlay?.(),
     openOfficial: () => window.electronAPI.openPriceCheckOfficial?.(),
+    travelToHideout: (payload) => window.electronAPI.travelPriceCheckToHideout?.(craftingIpcPayload(payload)),
     rendered: (generation) => window.electronAPI.notifyPriceCheckOverlayRendered?.(generation),
     onOverlayState: (callback) => window.electronAPI.onPriceCheckOverlayState?.(callback) || (() => {}),
     onSettingsChanged: (callback) => window.electronAPI.onPriceCheckSettingsChanged?.(callback) || (() => {}),
     onCatalogUpdated: (callback) => window.electronAPI.onPriceCheckCatalogUpdated?.(callback) || (() => {}),
-    onHabitsChanged: (callback) => window.electronAPI.onPriceCheckHabitsChanged?.(callback) || (() => {})
+    onHabitsChanged: (callback) => window.electronAPI.onPriceCheckHabitsChanged?.(callback) || (() => {}),
+    onHotkeyResult: (callback) => window.electronAPI.onPriceCheckHotkeyResult?.(callback) || (() => {})
   },
   clientEvents: {
     getStatus: () => window.electronAPI.getClientEventsStatus?.(),
@@ -1403,13 +1413,13 @@ export const electronApi = isElectron ? {
     stopPortal: () => window.electronAPI.stopPortalAssist?.(),
     startMechanicRoller: (payload) => window.electronAPI.startMechanicRoller?.(craftingIpcPayload(payload)),
     stopMechanicRoller: () => window.electronAPI.stopMechanicRoller?.(),
-    probeMechanicRoller: (payload) => window.electronAPI.probeMechanicRoller?.(craftingIpcPayload(payload)),
     getMechanicRollerStatus: () => window.electronAPI.getMechanicRollerStatus?.(),
     prewarmMechanicRoller: (options) => window.electronAPI.prewarmMechanicRoller?.(options) ?? Promise.resolve({ success: false, prewarmed: false, skipped: true }),
     shutdownMechanicRoller: () => window.electronAPI.shutdownMechanicRoller?.() ?? Promise.resolve({ success: true, status: { status: 'idle', running: false, workerReady: false, workerWarming: false, processId: null } }),
     onMechanicRollerStatus: (callback) => window.electronAPI.onMechanicRollerStatus?.(callback) || (() => {}),
     onMechanicRollerFeedbackUpdated: (callback) => window.electronAPI.onMechanicRollerFeedbackUpdated?.(callback) || (() => {}),
     notifyMechanicRollerFeedbackReady: () => window.electronAPI.notifyMechanicRollerFeedbackReady?.() ?? Promise.resolve(null),
+    notifyMechanicRollerFeedbackFrame: (...args) => window.electronAPI.notifyMechanicRollerFeedbackFrame?.(...args) ?? Promise.resolve(false),
     syncMechanicRollerRuntime: (payload) => window.electronAPI.syncMechanicRollerRuntime?.(craftingIpcPayload(payload)) ?? Promise.resolve({ success: false }),
     onStatus: (callback) => window.electronAPI.onCombatStatus?.(callback) || (() => {})
   },

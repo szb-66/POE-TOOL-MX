@@ -21,7 +21,27 @@ function managerAction(id, label, manager, activeStatuses = ['running']) {
   }
 }
 
-export function createEmergencyStopCoordinator({ chaosRecipe, stashPickup, junfeng, faustus, puzzle, mapTracker, sanctum }) {
+export function createEmergencyStopCoordinator({
+  chaosRecipe,
+  stashPickup,
+  junfeng,
+  faustus,
+  puzzle,
+  mapTracker,
+  sanctum,
+  includeResidentElevated = false
+}) {
+  const stopElevatedHost = () => {
+    const broker = getElevatedAutomation()
+    if (!broker) return { success: true, stopped: false }
+    if (includeResidentElevated) {
+      return broker.stopAll?.({ includeResident: true }) || { success: true, stopped: false }
+    }
+    if (typeof broker.stopNonResident === 'function') {
+      return broker.stopNonResident()
+    }
+    return broker.stopAll?.({ includeResident: false }) || { success: true, stopped: false }
+  }
   return new EmergencyStopCoordinator([
     { id: 'script', label: '制作/地图', stop: stopCurrentScript },
     { id: 'bag-stash', label: '自动入库', stop: stopBagStashAutomation },
@@ -36,8 +56,9 @@ export function createEmergencyStopCoordinator({ chaosRecipe, stashPickup, junfe
     { id: 'mechanic-roller', label: '玩法洗词', stop: stopMechanicRollerAutomation },
     { id: 'puzzle', label: '海图自动化', stop: reason => puzzle?.emergencyStop?.(reason) || { success: true, stopped: false } },
     { id: 'map-tracker', label: '地图跟踪增强采集', stop: () => mapTracker?.emergencyStop?.() || { success: true, stopped: false } },
-    { id: 'sanctum', label: '圣所', stop: () => sanctum?.emergencyStop?.() || { success: true, stopped: false } },
-    { id: 'elevated-host', label: '高权限自动化 Host', stop: () => getElevatedAutomation()?.stopAll?.() || { success: true, stopped: false } }
+    { id: 'sanctum', label: '圣所', stop: () => sanctum?.emergencyStop?.() || { success: true, stopped: false } }
+  ], [
+    { id: 'elevated-host', label: '高权限自动化 Host', stop: stopElevatedHost }
   ])
 }
 
@@ -46,6 +67,91 @@ function assertMainWindowSender(event, getMainWindow) {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
     throw new Error('全局紧急停止只允许主窗口调用')
   }
+}
+
+export function triggerEmergencyStopFromShortcut({
+  emergencyStop,
+  shortcut = null,
+  getMainWindow = null,
+  mechanicFeedbackOverlay = null,
+  reason = 'shortcut'
+} = {}) {
+  const broadcastResult = (payload) => {
+    const mainWindow = getMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed?.() && !mainWindow.webContents?.isDestroyed?.()) {
+      try {
+        mainWindow.webContents.send('emergency-stop-result', payload)
+      } catch {
+        /* 窗口正在关闭时忽略广播异常 */
+      }
+    }
+  }
+
+  const isGameForeground = () => Boolean(shortcut?.getScopeState?.()?.gameForeground === true)
+
+  const promise = Promise.resolve(emergencyStop.stopAll(reason)).then(
+    (result) => {
+      const normalized = {
+        source: reason,
+        success: result?.success !== false,
+        stopped: Array.isArray(result?.stopped) ? result.stopped : [],
+        failed: Array.isArray(result?.failed) ? result.failed : []
+      }
+      broadcastResult(normalized)
+      if (isGameForeground()) {
+        if (normalized.failed.length > 0) {
+          const names = normalized.failed.map(item => item?.label || item?.id).filter(Boolean).join('、')
+          mechanicFeedbackOverlay?.showGameNotice?.({
+            tone: 'error',
+            badge: '急停异常',
+            title: '紧急停止部分失败',
+            detail: names ? `未能停止：${names}` : '部分自动化任务未能正常停止',
+            durationMs: 3200
+          })
+        } else if (normalized.stopped.length > 0) {
+          const names = normalized.stopped.map(item => item?.label || item?.id).filter(Boolean).join('、')
+          mechanicFeedbackOverlay?.showGameNotice?.({
+            tone: 'info',
+            badge: '已急停',
+            title: '已执行紧急停止',
+            detail: names ? `已停止：${names}` : '运行中的自动化任务已全部停止',
+            durationMs: 2400
+          })
+        } else {
+          mechanicFeedbackOverlay?.showGameNotice?.({
+            tone: 'info',
+            badge: '已急停',
+            title: '已执行紧急停止',
+            detail: '当前没有运行中的自动化任务',
+            durationMs: 2000
+          })
+        }
+      }
+      return normalized
+    },
+    (error) => {
+      const message = error?.message || String(error || '紧急停止失败')
+      const normalized = {
+        source: reason,
+        success: false,
+        stopped: [],
+        failed: [{ id: 'emergency-stop', label: '紧急停止', error: message }]
+      }
+      broadcastResult(normalized)
+      if (isGameForeground()) {
+        mechanicFeedbackOverlay?.showGameNotice?.({
+          tone: 'error',
+          badge: '急停失败',
+          title: '紧急停止执行失败',
+          detail: message,
+          durationMs: 3200
+        })
+      }
+      throw error
+    }
+  )
+
+  return { handled: true, promise }
 }
 
 export function registerEmergencyStopHandlers({ getMainWindow, ...dependencies }) {

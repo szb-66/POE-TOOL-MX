@@ -138,9 +138,325 @@ function classifyModAffix(modText) {
   return null
 }
 
-function getCraftedModsFromSources(officialItem, translated, sections) {
+const AFFIX_BEARING_MOD_FIELDS = [
+  ['explicitMods', 'explicit'],
+  ['fracturedMods', 'fractured'],
+  ['craftedMods', 'crafted'],
+  ['mutatedMods', 'mutated'],
+  ['veiledMods', 'veiled']
+]
+
+const NON_AFFIX_MOD_DOMAINS = new Set([
+  'implicit',
+  'enchant',
+  'cosmetic',
+  'pseudo',
+  'utility',
+  'crucible',
+  'scourge'
+])
+
+const MULTICRAFT_MOD_RE = /Can have up to \d+ Crafted Modifiers/i
+
+function normalizeTradeStatHash(hash) {
+  return String(hash || '').trim().replace(/^stat\./i, '')
+}
+
+function inferAffixFromModName(name) {
+  const clean = String(name || '').trim()
+  if (!clean) return null
+  if (/^of\s+/i.test(clean)) return 'suffix'
+  return null
+}
+
+function inferAffixFromVeiledEntry(entry, modMeta) {
+  const desc = typeof entry === 'string' ? entry : String(entry?.description || '')
+  const image = typeof entry === 'object' && entry ? String(entry.image || '') : ''
+  if (/\bPrefix\b/i.test(desc) || /^Prefix/i.test(image)) return 'prefix'
+  if (/\bSuffix\b/i.test(desc) || /^Suffix/i.test(image)) return 'suffix'
+  const modName = String(modMeta?.name || '')
+  if (/^of\s+/i.test(modName)) return 'suffix'
+  return null
+}
+
+function parseStructuredModMeta(modMeta, entry, domain) {
+  const tier = String(modMeta?.tier || '').trim().toUpperCase()
+  const desc = stripTags(typeof entry === 'string' ? entry : entry?.description || '').text
+  const name = String(modMeta?.name || '').trim()
+
+  if (/^P\d*$/.test(tier)) {
+    return { affix: 'prefix', isCraftedRank: false, tier }
+  }
+  if (/^S\d*$/.test(tier)) {
+    return { affix: 'suffix', isCraftedRank: false, tier }
+  }
+  if (/^R\d*$/.test(tier)) {
+    return {
+      affix: classifyModAffix(desc) || inferAffixFromModName(name),
+      isCraftedRank: true,
+      tier
+    }
+  }
+  if (domain === 'veiled') {
+    return {
+      affix: inferAffixFromVeiledEntry(entry, modMeta),
+      isCraftedRank: false,
+      tier
+    }
+  }
+  return {
+    affix: classifyModAffix(desc) || inferAffixFromModName(name),
+    isCraftedRank: false,
+    tier
+  }
+}
+
+function buildExtendedHashQueues(officialItem) {
+  const hashes = officialItem?.extended?.hashes
+  const byDomain = new Map()
+  if (!hashes || typeof hashes !== 'object') return byDomain
+  for (const [domainKey, entries] of Object.entries(hashes)) {
+    if (!Array.isArray(entries)) continue
+    const normDomain = String(domainKey || '').trim().toLowerCase()
+    const domainMap = new Map()
+    for (const pair of entries) {
+      if (!Array.isArray(pair) || pair.length < 2) continue
+      const statHash = normalizeTradeStatHash(pair[0])
+      const indices = Array.isArray(pair[1]) ? pair[1] : null
+      if (!statHash || !indices) continue
+      if (!domainMap.has(statHash)) domainMap.set(statHash, [])
+      domainMap.get(statHash).push(indices)
+    }
+    byDomain.set(normDomain, domainMap)
+  }
+  return byDomain
+}
+
+function resolveStructuredEntryDomain(entry, defaultDomain) {
+  const flags = entry?.flags && typeof entry.flags === 'object' ? entry.flags : entry
+  const rawDomain = String(entry?.domain || '').trim().toLowerCase()
+  if (NON_AFFIX_MOD_DOMAINS.has(rawDomain)) return null
+  if (flags?.crafted === true || rawDomain === 'crafted' || defaultDomain === 'crafted') return 'crafted'
+  if (flags?.fractured === true || rawDomain === 'fractured' || defaultDomain === 'fractured') return 'fractured'
+  if (flags?.veiled === true || rawDomain === 'veiled' || defaultDomain === 'veiled') return 'veiled'
+  if (flags?.mutated === true || rawDomain === 'mutated' || defaultDomain === 'mutated') return 'mutated'
+  return rawDomain || defaultDomain
+}
+
+/**
+ * Extract accurate deduplicated affix instance counts from modern PoE 1 objectified
+ * /api/trade/fetch mod arrays (explicitMods / fracturedMods / craftedMods / mutatedMods / veiledMods).
+ *
+ * Handles hybrid mods (e.g., "Oyster's" P2 contributing to both Armour and Life lines) by
+ * deduplicating across merged description lines via extended.hashes mod indices (primary)
+ * or (domain, affix, tier, name, level) mod signatures (fallback when hashes are absent).
+ */
+function extractStructuredAffixSummary(officialItem) {
+  const empty = {
+    hasModMetadata: false,
+    craftedDescriptions: [],
+    naturalPrefixes: 0,
+    naturalSuffixes: 0,
+    naturalUnknown: 0,
+    craftedPrefixes: 0,
+    craftedSuffixes: 0,
+    craftedUnknown: 0,
+    firstCraftedAffix: null,
+    stringVeiledPrefixes: 0,
+    stringVeiledSuffixes: 0
+  }
+  if (!officialItem || typeof officialItem !== 'object') return empty
+
+  const hashQueuesByDomain = buildExtendedHashQueues(officialItem)
+  const structuredEntries = []
+  const craftedDescriptions = []
+  let stringVeiledPrefixes = 0
+  let stringVeiledSuffixes = 0
+  let entrySeq = 0
+
+  for (const [field, defaultDomain] of AFFIX_BEARING_MOD_FIELDS) {
+    const list = officialItem[field]
+    if (!Array.isArray(list) || !list.length) continue
+    for (const rawEntry of list) {
+      if (typeof rawEntry === 'string') {
+        if (defaultDomain === 'veiled') {
+          const vAffix = inferAffixFromVeiledEntry(rawEntry, null)
+          if (vAffix === 'prefix') stringVeiledPrefixes++
+          else if (vAffix === 'suffix') stringVeiledSuffixes++
+        }
+        continue
+      }
+      if (!rawEntry || typeof rawEntry !== 'object') continue
+      const domain = resolveStructuredEntryDomain(rawEntry, defaultDomain)
+      if (!domain) continue
+
+      const mods = Array.isArray(rawEntry.mods) ? rawEntry.mods.filter(m => m && typeof m === 'object') : []
+      const desc = stripTags(rawEntry.description || '').text
+      const allCraftedRank = mods.length > 0 && mods.every(m => /^R\d*$/i.test(String(m?.tier || '').trim()))
+      const isEntryCrafted = domain === 'crafted' || allCraftedRank
+
+      if (isEntryCrafted && desc) {
+        craftedDescriptions.push(desc)
+      }
+
+      let matchedIndices = null
+      const statHash = normalizeTradeStatHash(rawEntry.hash)
+      if (statHash && mods.length > 0) {
+        const domainMap = hashQueuesByDomain.get(domain)
+        const queue = domainMap?.get(statHash)
+        if (Array.isArray(queue) && queue.length > 0) {
+          const candidate = queue.shift()
+          if (Array.isArray(candidate) && candidate.length === mods.length) {
+            matchedIndices = candidate
+          }
+        }
+      }
+
+      structuredEntries.push({
+        entryIdx: entrySeq++,
+        domain,
+        rawEntry,
+        desc,
+        mods,
+        isEntryCrafted,
+        matchedIndices
+      })
+    }
+  }
+
+  const hasModMetadata = structuredEntries.some(e => e.mods.length > 0 || e.domain === 'veiled')
+  if (!hasModMetadata) {
+    return {
+      ...empty,
+      craftedDescriptions,
+      stringVeiledPrefixes,
+      stringVeiledSuffixes
+    }
+  }
+
+  // Verify extended.hashes indices map consistently to the same (name, tier) across merged lines
+  let hashIndicesConsistent = true
+  const hashSignatureCheck = new Map()
+  for (const e of structuredEntries) {
+    if (!e.matchedIndices) continue
+    for (let j = 0; j < e.mods.length; j++) {
+      const m = e.mods[j]
+      const hKey = `${e.domain}:${e.matchedIndices[j]}`
+      const mSig = `${String(m?.name || '').trim().toLowerCase()}|${String(m?.tier || '').trim().toUpperCase()}`
+      const prev = hashSignatureCheck.get(hKey)
+      if (prev && prev !== mSig) {
+        hashIndicesConsistent = false
+        break
+      }
+      hashSignatureCheck.set(hKey, mSig)
+    }
+    if (!hashIndicesConsistent) break
+  }
+
+  const naturalInstanceMap = new Map()
+  const craftedInstanceMap = new Map()
+  let firstCraftedAffix = null
+
+  const recordInstance = (targetMap, key, affix) => {
+    const existing = targetMap.get(key)
+    if (!existing) {
+      targetMap.set(key, { affix: affix || null })
+    } else if (!existing.affix && affix) {
+      existing.affix = affix
+    }
+  }
+
+  for (const e of structuredEntries) {
+    if (e.mods.length > 0) {
+      const seenSigInEntry = new Map()
+      for (let j = 0; j < e.mods.length; j++) {
+        const modMeta = e.mods[j]
+        const parsed = parseStructuredModMeta(modMeta, e.rawEntry, e.domain)
+        const isCraftedMod = e.isEntryCrafted || parsed.isCraftedRank
+        let instanceKey
+        if (hashIndicesConsistent && e.matchedIndices) {
+          instanceKey = `hash:${e.domain}:${e.matchedIndices[j]}`
+        } else {
+          const modName = String(modMeta?.name || '').trim().toLowerCase()
+          const levelNorm = modMeta?.level != null && modMeta.level !== '' ? String(modMeta.level) : ''
+          if (modName) {
+            const baseSig = `sig:${e.domain}:${parsed.affix || 'unknown'}:${parsed.tier}:${modName}:${levelNorm}`
+            const occ = seenSigInEntry.get(baseSig) || 0
+            seenSigInEntry.set(baseSig, occ + 1)
+            instanceKey = occ > 0 ? `${baseSig}#${occ}` : baseSig
+          } else {
+            instanceKey = `anon:${e.domain}:${e.entryIdx}:${j}`
+          }
+        }
+        if (isCraftedMod) {
+          recordInstance(craftedInstanceMap, instanceKey, parsed.affix)
+          if (!firstCraftedAffix && parsed.affix) firstCraftedAffix = parsed.affix
+        } else {
+          recordInstance(naturalInstanceMap, instanceKey, parsed.affix)
+        }
+      }
+    } else {
+      const parsed = parseStructuredModMeta(null, e.rawEntry, e.domain)
+      const fallbackKey = `fallback:${e.domain}:${e.entryIdx}`
+      if (e.isEntryCrafted) {
+        recordInstance(craftedInstanceMap, fallbackKey, parsed.affix)
+        if (!firstCraftedAffix && parsed.affix) firstCraftedAffix = parsed.affix
+      } else {
+        recordInstance(naturalInstanceMap, fallbackKey, parsed.affix)
+      }
+    }
+  }
+
+  const countMap = map => {
+    let prefixes = 0
+    let suffixes = 0
+    let unknown = 0
+    for (const item of map.values()) {
+      if (item.affix === 'prefix') prefixes++
+      else if (item.affix === 'suffix') suffixes++
+      else unknown++
+    }
+    return { prefixes, suffixes, unknown }
+  }
+
+  const nat = countMap(naturalInstanceMap)
+  const crf = countMap(craftedInstanceMap)
+
+  return {
+    hasModMetadata: true,
+    craftedDescriptions,
+    naturalPrefixes: nat.prefixes + stringVeiledPrefixes,
+    naturalSuffixes: nat.suffixes + stringVeiledSuffixes,
+    naturalUnknown: nat.unknown,
+    craftedPrefixes: crf.prefixes,
+    craftedSuffixes: crf.suffixes,
+    craftedUnknown: crf.unknown,
+    firstCraftedAffix,
+    stringVeiledPrefixes,
+    stringVeiledSuffixes
+  }
+}
+
+function distributeUnknownAffixes(usedPrefixes, usedSuffixes, unknownCount, maxAffix) {
+  let prefixes = usedPrefixes
+  let suffixes = usedSuffixes
+  let remaining = unknownCount
+  while (remaining > 0) {
+    if (prefixes <= suffixes && prefixes < maxAffix) prefixes++
+    else if (suffixes < maxAffix) suffixes++
+    else if (prefixes < maxAffix) prefixes++
+    else break
+    remaining--
+  }
+  return { prefixes, suffixes }
+}
+
+function getCraftedModsFromSources(officialItem, translated, sections, structured = null) {
   if (Array.isArray(translated?.mods?.crafted) && translated.mods.crafted.length) {
     return translated.mods.crafted.map(m => stripTags(m).text).filter(Boolean)
+  }
+  if (Array.isArray(structured?.craftedDescriptions) && structured.craftedDescriptions.length) {
+    return structured.craftedDescriptions
   }
   if (Array.isArray(officialItem?.craftedMods) && officialItem.craftedMods.length) {
     return officialItem.craftedMods
@@ -252,12 +568,15 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
 
   const isCorrupted = Boolean(officialItem?.corrupted) || /^Corrupted$/im.test(rawText)
   const isMirrored = Boolean(officialItem?.mirrored || officialItem?.duplicated) || /^Mirrored$/im.test(rawText)
+  const isUnidentified = officialItem?.identified === false || /^Unidentified$/im.test(rawText)
+  const frameType = Number(officialItem?.frameType)
   const isUnique =
-    Number(officialItem?.frameType) === 3 ||
+    frameType === 3 ||
+    frameType === 9 ||
     String(translated?.rarity || '').toLowerCase() === 'unique' ||
     /^Rarity:\s*UNIQUE$/im.test(rawText)
   const isMagic =
-    Number(officialItem?.frameType) === 1 ||
+    frameType === 1 ||
     String(translated?.rarity || '').toLowerCase() === 'magic' ||
     /^Rarity:\s*MAGIC$/im.test(rawText)
 
@@ -266,6 +585,7 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
     : {}
   const hasSpecialInfluence =
     SPECIAL_INFLUENCE_KEYS.some(key => Boolean(influences[key])) ||
+    Boolean(officialItem?.shaper || officialItem?.elder) ||
     SPECIAL_INFLUENCE_LINE_RE.test(rawText)
   const isSynthesised =
     Boolean(officialItem?.synthesised) ||
@@ -276,8 +596,9 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
   if (isUnique) reasons.push('暗金装备不可改造')
   if (isCorrupted) reasons.push('已腐化装备不可改造')
   if (isMirrored) reasons.push('已镜像/复制装备不可改造')
+  if (isUnidentified) reasons.push('未鉴定装备不可改造')
 
-  const canModify = !isUnique && !isCorrupted && !isMirrored
+  const canModify = !isUnique && !isCorrupted && !isMirrored && !isUnidentified
   const canEldritch = canModify && ELDRITCH_SLOTS.has(slotName) && !hasSpecialInfluence && !isSynthesised
   if (canModify && ELDRITCH_SLOTS.has(slotName) && !canEldritch) {
     if (hasSpecialInfluence) reasons.push('含塑界/裂界/征服者势力，无法附加古灵隐式')
@@ -285,23 +606,30 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
   }
 
   const maxAffix = isMagic ? 1 : 3
-  const craftedMods = getCraftedModsFromSources(officialItem, translated, sections)
+  const structured = extractStructuredAffixSummary(officialItem)
+  const craftedMods = getCraftedModsFromSources(officialItem, translated, sections, structured)
   const hasExistingCraft = craftedMods.length > 0
+  const hasMulticraft = craftedMods.length >= 2 || craftedMods.some(m => MULTICRAFT_MOD_RE.test(m))
 
   let existingCraftAffix = null
   if (hasExistingCraft) {
-    const extCrafted = officialItem?.extended?.mods?.crafted
-    if (Array.isArray(extCrafted) && extCrafted.length) {
-      const tier = String(extCrafted[0]?.tier || '').trim().toUpperCase()
-      if (tier.startsWith('P')) existingCraftAffix = 'prefix'
-      else if (tier.startsWith('S')) existingCraftAffix = 'suffix'
+    if (structured.firstCraftedAffix) {
+      existingCraftAffix = structured.firstCraftedAffix
+    }
+    if (!existingCraftAffix) {
+      const extCrafted = officialItem?.extended?.mods?.crafted
+      if (Array.isArray(extCrafted) && extCrafted.length) {
+        const tier = String(extCrafted[0]?.tier || '').trim().toUpperCase()
+        if (tier.startsWith('P')) existingCraftAffix = 'prefix'
+        else if (tier.startsWith('S')) existingCraftAffix = 'suffix'
+      }
     }
     if (!existingCraftAffix) {
       existingCraftAffix = classifyModAffix(craftedMods[0]) || 'suffix'
     }
   }
 
-  // Count non-crafted prefixes & suffixes (existing bench craft can be scoured for 1 Scouring Orb)
+  // Count non-crafted prefixes & suffixes (a single existing bench craft can be scoured for 1 Scouring Orb)
   let usedPrefixes = 0
   let usedSuffixes = 0
   const extExplicit = Array.isArray(officialItem?.extended?.mods?.explicit)
@@ -312,7 +640,16 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
     : []
 
   const extEntries = [...extExplicit, ...extFractured].filter(m => /^[PS]\d*$/i.test(String(m?.tier || '').trim()))
-  if (extEntries.length > 0) {
+  if (structured.hasModMetadata) {
+    const distributed = distributeUnknownAffixes(
+      structured.naturalPrefixes,
+      structured.naturalSuffixes,
+      structured.naturalUnknown,
+      maxAffix
+    )
+    usedPrefixes = distributed.prefixes
+    usedSuffixes = distributed.suffixes
+  } else if (extEntries.length > 0) {
     for (const mod of extEntries) {
       const tier = String(mod.tier || '').trim().toUpperCase()
       if (tier.startsWith('P')) usedPrefixes++
@@ -330,6 +667,8 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
         else if (affix === 'suffix') usedSuffixes++
       }
     }
+    usedPrefixes += structured.stringVeiledPrefixes
+    usedSuffixes += structured.stringVeiledSuffixes
   } else {
     // Heuristic fallback from non-crafted explicit + fractured lines
     const naturalLines = sections.explicitEntries.filter(e => !e.tags.has('crafted') && !e.tags.has('enchant'))
@@ -340,14 +679,37 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
       else if (affix === 'suffix') usedSuffixes++
       else unknownCount++
     }
-    // Distribute unknown lines conservatively across open slots
-    while (unknownCount > 0) {
-      if (usedPrefixes <= usedSuffixes && usedPrefixes < maxAffix) usedPrefixes++
-      else if (usedSuffixes < maxAffix) usedSuffixes++
-      else if (usedPrefixes < maxAffix) usedPrefixes++
-      else break
-      unknownCount--
+    usedPrefixes += structured.stringVeiledPrefixes
+    usedSuffixes += structured.stringVeiledSuffixes
+    const distributed = distributeUnknownAffixes(usedPrefixes, usedSuffixes, unknownCount, maxAffix)
+    usedPrefixes = distributed.prefixes
+    usedSuffixes = distributed.suffixes
+  }
+
+  // Multi-crafted items should not have their crafted mods stripped for a single bench craft
+  if (hasMulticraft) {
+    if (structured.hasModMetadata) {
+      const distributedCrafted = distributeUnknownAffixes(
+        usedPrefixes + structured.craftedPrefixes,
+        usedSuffixes + structured.craftedSuffixes,
+        structured.craftedUnknown,
+        maxAffix
+      )
+      usedPrefixes = distributedCrafted.prefixes
+      usedSuffixes = distributedCrafted.suffixes
+    } else {
+      let unknownCrafted = 0
+      for (const modText of craftedMods) {
+        const affix = MULTICRAFT_MOD_RE.test(modText) ? 'suffix' : classifyModAffix(modText)
+        if (affix === 'prefix') usedPrefixes++
+        else if (affix === 'suffix') usedSuffixes++
+        else unknownCrafted++
+      }
+      const distributedCrafted = distributeUnknownAffixes(usedPrefixes, usedSuffixes, unknownCrafted, maxAffix)
+      usedPrefixes = distributedCrafted.prefixes
+      usedSuffixes = distributedCrafted.suffixes
     }
+    reasons.push('含多大师工艺词缀，跳过单条工艺台替换')
   }
 
   usedPrefixes = Math.min(maxAffix, usedPrefixes)
@@ -358,22 +720,27 @@ export function inspectCraftability(officialItem, translated, slotName = '') {
 
   const swappableResEntries = canModify ? findSwappableExplicitResEntries(sections) : []
   const canHarvestSwap = canModify && swappableResEntries.length > 0
-  const canBenchCraft = canModify && (openPrefixes > 0 || openSuffixes > 0 || hasExistingCraft)
+  const canBenchCraft = canModify && !hasMulticraft && (openPrefixes > 0 || openSuffixes > 0)
 
   return {
     canModify,
     canEldritch,
     canHarvestSwap,
     canBenchCraft,
+    usedPrefixes,
+    usedSuffixes,
+    maxAffix,
     openPrefixes,
     openSuffixes,
     hasExistingCraft,
+    hasMulticraft,
     existingCraftAffix,
     existingCraftMod: craftedMods[0] || null,
     swappableResCount: swappableResEntries.length,
     isUnique,
     isCorrupted,
     isMirrored,
+    isUnidentified,
     hasSpecialInfluence,
     isSynthesised,
     reasons
@@ -448,7 +815,7 @@ export function planHarvestResSwaps(rawText, translated = null, slotGap = null, 
     return { changed: false, rawText: text, steps: [], beforeDeficit: 0, afterDeficit: 0 }
   }
 
-  if (/^(?:Corrupted|Mirrored)$/im.test(text) || /^Rarity:\s*UNIQUE$/im.test(text)) {
+  if (/^(?:Corrupted|Mirrored|Unidentified)$/im.test(text) || /^Rarity:\s*UNIQUE$/im.test(text)) {
     return { changed: false, rawText: text, steps: [], beforeDeficit: 0, afterDeficit: 0 }
   }
 
@@ -682,6 +1049,7 @@ export const BENCH_CRAFTS = [
 ]
 
 export function applyBenchCraft(rawText, craftEntry, craftability) {
+  if (!craftEntry || !canUseAffix(craftability, craftEntry.affix)) return null
   const sections = parsePobRawSections(rawText)
   if (sections.implicitsIdx < 0) return null
 
@@ -733,8 +1101,11 @@ export function applyBenchCraft(rawText, craftEntry, craftability) {
 }
 
 export function canUseAffix(craftability, affix) {
-  if (affix === 'prefix') return craftability.openPrefixes > 0
-  if (affix === 'suffix') return craftability.openSuffixes > 0
+  if (!craftability || craftability.canModify === false || craftability.canBenchCraft === false) {
+    return false
+  }
+  if (affix === 'prefix') return (Number(craftability.openPrefixes) || 0) > 0
+  if (affix === 'suffix') return (Number(craftability.openSuffixes) || 0) > 0
   return false
 }
 
@@ -844,20 +1215,31 @@ function pickValueBenchCraft(workingRaw, slotName, craftability, statWeights = [
         priority = Math.max(priority, weightVal)
       }
     }
-    // Sensible objective-based defaults when statWeights are sparse or missing
+    // Sensible objective-based defaults when statWeights are sparse or missing;
+    // keep build-locked crafts (e.g. minion-only mods) strictly gated on matching build weights
     if (priority === 0) {
-      if (craft.id === 'ms_boots') priority = 0.9
-      else if (craft.id.startsWith('life_')) priority = objective === 'ehp' ? 0.85 : 0.6
-      else if (craft.id.startsWith('es_')) priority = objective === 'ehp' ? 0.75 : 0.45
-      else if (craft.id === 'res_fire_chaos') priority = objective === 'ehp' ? 0.7 : 0.4
-      else if (craft.id.includes('dmg') || craft.id.includes('speed') || craft.id.includes('crit')) {
-        priority = objective === 'dps' ? 0.8 : 0.5
+      if (craft.id.startsWith('minion_')) {
+        priority = 0
+      } else if (craft.id === 'ms_boots') {
+        priority = 0.9
+      } else if (craft.id.startsWith('life_')) {
+        priority = objective === 'ehp' ? 0.85 : 0.6
+      } else if (craft.id.startsWith('es_')) {
+        priority = objective === 'ehp' ? 0.75 : 0.45
+      } else if (craft.id === 'res_fire_chaos') {
+        priority = objective === 'ehp' ? 0.7 : 0.4
+      } else if (craft.id === 'inc_dmg_gloves_jewellery') {
+        priority = objective === 'dps' ? 0.75 : 0.45
+      } else if (craft.id.includes('dmg') || craft.id.includes('speed') || craft.id.includes('crit')) {
+        priority = objective === 'dps' ? 0.6 : 0.35
       } else {
         priority = 0.2
       }
     }
     return { craft, priority }
-  })
+  }).filter(entry => entry.priority > 0)
+
+  if (!scored.length) return null
 
   scored.sort((a, b) => b.priority - a.priority)
   for (const { craft } of scored) {

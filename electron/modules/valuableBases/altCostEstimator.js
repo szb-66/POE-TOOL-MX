@@ -7,11 +7,50 @@ import {
 } from '../crafting/dataRepository.js'
 import { eligibleModifierTiers } from '../crafting/craftState.js'
 import { findBaseById, findBaseByName } from '../crafting/datasetIndex.js'
+import { canonicalAffixPattern } from '../crafting/crossServerMap.js'
+import { translateAffixFallback } from '../crafting/manualLocalization.js'
 import { EXTRA_BASE_TRANSLATIONS, getValuableBaseMapper } from './baseMapper.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const CN_DATASET_FILE = path.join(DEFAULT_BUILTIN_ROOT, 'dataset.json')
 const EN_DATASET_FILE = path.join(DEFAULT_INTERNATIONAL_BUILTIN_ROOT, 'dataset.json')
+const CN_PRICE_CATALOG_FILE = path.resolve(dirname, '../priceCheck/catalog.json')
+const CJK_RE = /[\u3400-\u9fff]/u
+
+const ITEM_CLASS_CN_LABELS = Object.freeze({
+  BodyArmour: '胸甲',
+  Helmet: '头盔',
+  Gloves: '手套',
+  Boots: '鞋子',
+  Shield: '盾牌',
+  Claw: '爪',
+  Dagger: '匕首',
+  RuneDagger: '符文匕首',
+  Wand: '法杖',
+  OneHandSword: '单手剑',
+  ThrustingOneHandSword: '细剑',
+  OneHandAxe: '单手斧',
+  OneHandMace: '单手锤',
+  Sceptre: '短杖',
+  Bow: '弓',
+  Staff: '长杖',
+  Warstaff: '战杖',
+  TwoHandSword: '双手剑',
+  TwoHandAxe: '双手斧',
+  TwoHandMace: '双手锤',
+  Quiver: '箭袋',
+  Amulet: '项链',
+  Ring: '戒指',
+  Belt: '腰带',
+  Jewel: '珠宝',
+  AbyssJewel: '深渊珠宝',
+  UtilityFlask: '功能药剂',
+  LifeFlask: '生命药剂',
+  ManaFlask: '魔力药剂',
+  HybridFlask: '复合药剂',
+  Tincture: '酊剂',
+  FishingRod: '鱼竿'
+})
 
 const FLASK_PROFILE_MAP = Object.freeze({
   UtilityFlask: 'Utility_Flasks',
@@ -21,6 +60,136 @@ const FLASK_PROFILE_MAP = Object.freeze({
 })
 
 const datasetCache = new Map()
+const cnPoolLookupCache = new Map()
+let cnCatalogCache = undefined
+
+function hasCjk(value = '') {
+  return CJK_RE.test(String(value || ''))
+}
+
+function getCnCatalogSync() {
+  if (cnCatalogCache !== undefined) return cnCatalogCache
+  try {
+    cnCatalogCache = JSON.parse(fs.readFileSync(CN_PRICE_CATALOG_FILE, 'utf8'))
+  } catch {
+    cnCatalogCache = null
+  }
+  return cnCatalogCache
+}
+
+function stripLocalQualifier(text = '') {
+  return String(text || '')
+    .split('\n')
+    .map((line) => line.replace(/\s*[（(](?:区域|局部|local)[)）]\s*$/i, '').trim())
+    .join('\n')
+    .trim()
+}
+
+function fallbackTranslateToCn(text = '') {
+  const source = String(text || '').trim()
+  if (!source || hasCjk(source)) return source
+  const translated = translateAffixFallback(source, { catalog: getCnCatalogSync() })
+  return stripLocalQualifier(translated || source)
+}
+
+function buildTierSignature(affixType, groupId, tiers = []) {
+  const sig = [...(Array.isArray(tiers) ? tiers : [])]
+    .sort((a, b) => Number(a.tier) - Number(b.tier))
+    .map((t) => `${Number(t.tier)}:${Number(t.requiredLevel) || 1}:${Number(t.weight) || 0}`)
+    .join(',')
+  return `${affixType}|${groupId || ''}|${sig}`
+}
+
+function getCnNaturalPoolLookup({ baseId = '', baseNameCn = '', baseNameEn = '', itemLevel = 84 } = {}) {
+  const key = `${baseId || baseNameCn || baseNameEn}|${itemLevel}`
+  if (cnPoolLookupCache.has(key)) return cnPoolLookupCache.get(key)
+  let lookup = null
+  try {
+    const cnDs = loadCraftingDatasetSync('cn')
+    const cnBase = resolveBaseForDataset(cnDs, { baseId, baseNameCn, baseNameEn })
+    if (cnBase) {
+      const pool = getNaturalAltPool(cnDs, cnBase, itemLevel)
+      const byModSide = { prefix: new Map(), suffix: new Map() }
+      const bySignature = new Map()
+      const byEffectKey = { prefix: new Map(), suffix: new Map() }
+      const byGroup = { prefix: new Map(), suffix: new Map() }
+
+      const ingest = (side, entries) => {
+        for (const entry of entries) {
+          const mod = entry.modifier
+          if (!byModSide[side].has(mod.id)) {
+            byModSide[side].set(mod.id, { modifier: mod, entries: [] })
+          }
+          byModSide[side].get(mod.id).entries.push(entry)
+        }
+        for (const bucket of byModSide[side].values()) {
+          const tiers = bucket.entries.map((entry) => ({
+            tier: Number(entry.tier.tier),
+            requiredLevel: Number(entry.tier.requiredLevel) || 1,
+            text: String(entry.tier.text || ''),
+            weight: Number(entry.weight) || 0
+          })).sort((a, b) => a.tier - b.tier)
+          const item = {
+            modifier: bucket.modifier,
+            effectKey: String(bucket.modifier.effectKey || ''),
+            groupId: String(bucket.modifier.groupId || ''),
+            affixType: side,
+            tiers,
+            tierByNumber: new Map(tiers.map((t) => [t.tier, t]))
+          }
+          const sig = buildTierSignature(side, item.groupId, tiers)
+          if (!bySignature.has(sig)) bySignature.set(sig, [])
+          bySignature.get(sig).push(item)
+
+          const normKey = normalizeEffectKey(item.effectKey)
+          if (normKey) {
+            if (!byEffectKey[side].has(normKey)) byEffectKey[side].set(normKey, [])
+            byEffectKey[side].get(normKey).push(item)
+          }
+          if (item.groupId) {
+            if (!byGroup[side].has(item.groupId)) byGroup[side].set(item.groupId, [])
+            byGroup[side].get(item.groupId).push(item)
+          }
+        }
+      }
+
+      ingest('prefix', pool.prefix)
+      ingest('suffix', pool.suffix)
+      lookup = { bySignature, byEffectKey, byGroup }
+    }
+  } catch {
+    lookup = null
+  }
+  if (cnPoolLookupCache.size > 400) cnPoolLookupCache.clear()
+  cnPoolLookupCache.set(key, lookup)
+  return lookup
+}
+
+function matchCnPoolModifier(cnLookup, { affixType, groupId, cnEffectKey = '', tiers = [] } = {}) {
+  if (!cnLookup) return null
+  const side = affixType === 'suffix' ? 'suffix' : 'prefix'
+  const wantedCn = normalizeEffectKey(cnEffectKey)
+  if (wantedCn && hasCjk(cnEffectKey)) {
+    const byKey = cnLookup.byEffectKey[side].get(wantedCn) || []
+    const exactGroup = groupId ? byKey.find((c) => c.groupId === groupId) : null
+    if (exactGroup) return exactGroup
+    if (byKey.length === 1) return byKey[0]
+  }
+  const sig = buildTierSignature(side, groupId, tiers)
+  const bySig = cnLookup.bySignature.get(sig) || []
+  if (bySig.length === 1) return bySig[0]
+  if (groupId) {
+    const byGrp = cnLookup.byGroup[side].get(groupId) || []
+    if (byGrp.length === 1) return byGrp[0]
+  }
+  return null
+}
+
+function resolveCategoryLabel(category = '', itemClass = '') {
+  const cat = String(category || '').trim()
+  if (cat && hasCjk(cat)) return cat
+  return ITEM_CLASS_CN_LABELS[itemClass] || cat || itemClass || '其他'
+}
 
 function flattenDataset(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -114,7 +283,7 @@ export function getNaturalAltPool(dataset, base, itemLevel) {
 /**
  * 在底材自然词缀池中解析一条改造目标词缀，返回命中的 modifier 与全部达标 tiers（要求 tier <= minTier 且 weight > 0）。
  */
-export function resolveTargetModifierInPool(pool, target) {
+export function resolveTargetModifierInPool(pool, target, { cnPoolLookup = null } = {}) {
   const sideEntries = target.affixType === 'suffix' ? pool.suffix : pool.prefix
   const sideTotalWeight = target.affixType === 'suffix' ? pool.suffixTotalWeight : pool.prefixTotalWeight
 
@@ -191,27 +360,75 @@ export function resolveTargetModifierInPool(pool, target) {
 
   const minValues = (lowestQualifyingTier.values || []).map((range) => Number(range?.min)).filter((v) => Number.isFinite(v))
 
+  const modIsCn = hasCjk(matched.modifier.effectKey)
+  let cnEffectKey = modIsCn ? matched.modifier.effectKey : ''
+  let enEffectKey = modIsCn
+    ? (target.enEffectKey || canonicalAffixPattern(matched.modifier.effectKey) || '')
+    : matched.modifier.effectKey
+  let bestTierTextCn = modIsCn ? String(bestTier.text || '') : ''
+  let thresholdTierTextCn = modIsCn ? String(lowestQualifyingTier.text || '') : ''
+  let cnMatched = null
+
+  if (!modIsCn) {
+    const poolTiersForSig = matched.entries.map((entry) => ({
+      tier: Number(entry.tier.tier),
+      requiredLevel: Number(entry.tier.requiredLevel) || 1,
+      weight: Number(entry.weight) || 0
+    }))
+    cnMatched = matchCnPoolModifier(cnPoolLookup, {
+      affixType: matched.modifier.affixType,
+      groupId: matched.modifier.groupId,
+      cnEffectKey: target.cnEffectKey,
+      tiers: poolTiersForSig
+    })
+    if (cnMatched) {
+      cnEffectKey = cnMatched.effectKey
+      bestTierTextCn = cnMatched.tierByNumber.get(Number(bestTier.tier))?.text || ''
+      thresholdTierTextCn = cnMatched.tierByNumber.get(Number(lowestQualifyingTier.tier))?.text || ''
+    }
+    if (!bestTierTextCn) bestTierTextCn = fallbackTranslateToCn(bestTier.text)
+    if (!thresholdTierTextCn) thresholdTierTextCn = fallbackTranslateToCn(lowestQualifyingTier.text)
+    if (!cnEffectKey) {
+      cnEffectKey = (target.cnEffectKey && hasCjk(target.cnEffectKey))
+        ? target.cnEffectKey
+        : fallbackTranslateToCn(matched.modifier.effectKey)
+    }
+  } else if (!enEffectKey) {
+    enEffectKey = matched.modifier.effectKey
+  }
+
+  const localizedTiers = allTiers.map((tier) => ({
+    ...tier,
+    textCn: modIsCn
+      ? tier.text
+      : (cnMatched?.tierByNumber.get(tier.tier)?.text || fallbackTranslateToCn(tier.text))
+  }))
+
   return {
     valid: true,
     modifier: matched.modifier,
     affixType: matched.modifier.affixType,
     groupId: matched.modifier.groupId,
     effectKey: matched.modifier.effectKey,
+    cnEffectKey,
+    enEffectKey,
     minTier,
     bestTierText: bestTier.text,
+    bestTierTextCn,
     thresholdTierText: lowestQualifyingTier.text,
+    thresholdTierTextCn,
     requiredLevel: Number(lowestQualifyingTier.requiredLevel) || 1,
     targetWeight,
     sideTotalWeight,
     sideProbability: sideTotalWeight > 0 ? targetWeight / sideTotalWeight : 0,
     minValues,
-    tiers: allTiers,
+    tiers: localizedTiers,
     craftItemCondition: {
       kind: 'catalog',
       keyword: matched.modifier.effectKey,
       displayName: matched.modifier.effectKey,
       effectPattern: matched.modifier.effectKey,
-      canonicalPattern: target.enEffectKey || matched.modifier.effectKey,
+      canonicalPattern: enEffectKey || target.enEffectKey || matched.modifier.effectKey,
       affixType: matched.modifier.affixType,
       source: 'natural',
       sourceLabel: '基础',
@@ -252,11 +469,16 @@ export function estimateAlterationCost({
 
   const itemLevel = Math.max(1, Math.trunc(Number(minItemLevel) || 84))
   const pool = getNaturalAltPool(flat, base, itemLevel)
+  const sampleMod = pool.prefix[0]?.modifier || pool.suffix[0]?.modifier
+  const needCnLookup = Boolean(sampleMod && !hasCjk(sampleMod.effectKey))
+  const cnPoolLookup = needCnLookup
+    ? getCnNaturalPoolLookup({ baseId: base.id || baseId, baseNameCn, baseNameEn: baseNameEn || base.name, itemLevel })
+    : null
   const resolvedTargets = []
   const errors = []
 
   for (const target of targets) {
-    const resolved = resolveTargetModifierInPool(pool, target)
+    const resolved = resolveTargetModifierInPool(pool, target, { cnPoolLookup })
     if (!resolved.valid) {
       errors.push(resolved.error)
     } else {
@@ -339,13 +561,17 @@ export function estimateAlterationCost({
       groupId: item.resolved.groupId,
       affixType: item.resolved.affixType,
       effectKey: item.resolved.effectKey,
-      cnEffectKey: item.cnEffectKey || item.resolved.effectKey,
-      enEffectKey: item.enEffectKey || item.resolved.effectKey,
-      labelCn: item.labelCn || item.resolved.effectKey,
-      labelEn: item.labelEn || item.resolved.effectKey,
+      cnEffectKey: item.resolved.cnEffectKey || item.cnEffectKey || item.resolved.effectKey,
+      enEffectKey: item.resolved.enEffectKey || item.enEffectKey || item.resolved.effectKey,
+      labelCn: (item.labelCn && hasCjk(item.labelCn))
+        ? item.labelCn
+        : (item.resolved.bestTierTextCn || item.resolved.cnEffectKey || item.labelCn || item.resolved.effectKey),
+      labelEn: item.labelEn || item.resolved.enEffectKey || item.resolved.effectKey,
       minTier: item.resolved.minTier,
       bestTierText: item.resolved.bestTierText,
+      bestTierTextCn: item.resolved.bestTierTextCn || item.resolved.bestTierText,
       thresholdTierText: item.resolved.thresholdTierText,
+      thresholdTierTextCn: item.resolved.thresholdTierTextCn || item.resolved.thresholdTierText,
       requiredLevel: item.resolved.requiredLevel,
       targetWeight: item.resolved.targetWeight,
       sideTotalWeight: item.resolved.sideTotalWeight,
@@ -396,7 +622,7 @@ export function searchAltCraftableBases(dataset, { query = '', limit = 40 } = {}
       baseNameCn: mapped?.cn || base.name,
       baseNameEn: mapped?.en || base.name,
       itemClass: base.itemClass,
-      category: base.category || '',
+      category: resolveCategoryLabel(base.category, base.itemClass),
       requiredLevel: Number(base.requiredLevel) || 1
     })
   }
@@ -437,7 +663,13 @@ export function listNaturalAltModifiersForBase(dataset, { baseId = '', baseNameC
   const base = resolveBaseForDataset(flat, { baseId, baseNameCn, baseNameEn })
   if (!base) return { base: null, prefixes: [], suffixes: [] }
 
-  const pool = getNaturalAltPool(flat, base, Math.max(1, Math.trunc(Number(itemLevel) || 84)))
+  const resolvedItemLevel = Math.max(1, Math.trunc(Number(itemLevel) || 84))
+  const pool = getNaturalAltPool(flat, base, resolvedItemLevel)
+  const sampleMod = pool.prefix[0]?.modifier || pool.suffix[0]?.modifier
+  const needCnLookup = Boolean(sampleMod && !hasCjk(sampleMod.effectKey))
+  const cnPoolLookup = needCnLookup
+    ? getCnNaturalPoolLookup({ baseId: base.id || baseId, baseNameCn, baseNameEn: baseNameEn || base.name, itemLevel: resolvedItemLevel })
+    : null
   const needle = String(query || '').trim().toLowerCase()
 
   const groupSide = (entries, totalWeight) => {
@@ -467,20 +699,49 @@ export function listNaturalAltModifiersForBase(dataset, { baseId = '', baseNameC
     return [...map.values()]
       .map((item) => {
         item.tiers.sort((a, b) => a.tier - b.tier)
-        const bestTier = item.tiers[0]
+        const modIsCn = hasCjk(item.effectKey)
+        const cnMatched = !modIsCn
+          ? matchCnPoolModifier(cnPoolLookup, {
+              affixType: item.affixType,
+              groupId: item.groupId,
+              tiers: item.tiers
+            })
+          : null
+        const tiers = item.tiers.map((tier) => ({
+          ...tier,
+          textCn: modIsCn
+            ? tier.text
+            : (cnMatched?.tierByNumber.get(tier.tier)?.text || fallbackTranslateToCn(tier.text))
+        }))
+        const bestTier = tiers[0]
+        const cnEffectKey = modIsCn
+          ? item.effectKey
+          : (cnMatched?.effectKey || fallbackTranslateToCn(item.effectKey))
+        const enEffectKey = modIsCn
+          ? (canonicalAffixPattern(item.effectKey) || item.effectKey)
+          : item.effectKey
+        const bestTierText = bestTier?.text || item.effectKey
+        const bestTierTextCn = bestTier?.textCn || cnEffectKey || bestTierText
         return {
           ...item,
+          tiers,
+          cnEffectKey,
+          enEffectKey,
           bestTier: bestTier?.tier || 1,
-          bestTierText: bestTier?.text || item.effectKey,
+          bestTierText,
+          bestTierTextCn,
           bestTierProbability: totalWeight > 0 && bestTier ? Number((bestTier.weight / totalWeight).toFixed(6)) : 0
         }
       })
       .filter((item) => !needle
         || item.effectKey.toLowerCase().includes(needle)
+        || item.cnEffectKey.toLowerCase().includes(needle)
+        || item.enEffectKey.toLowerCase().includes(needle)
         || item.bestTierText.toLowerCase().includes(needle)
+        || item.bestTierTextCn.toLowerCase().includes(needle)
         || item.groupId.toLowerCase().includes(needle)
       )
-      .sort((a, b) => a.bestTierProbability - b.bestTierProbability || a.effectKey.localeCompare(b.effectKey))
+      .sort((a, b) => a.bestTierProbability - b.bestTierProbability || a.cnEffectKey.localeCompare(b.cnEffectKey, 'zh-CN'))
   }
 
   return {

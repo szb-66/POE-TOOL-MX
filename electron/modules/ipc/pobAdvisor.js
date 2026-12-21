@@ -18,6 +18,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
     'cancel-task': () => service.cancelActiveTask(),
     analyze: input => service.analyze(input),
     recalculate: input => service.recalculate(input),
+    'parse-mercenary': input => service.parseMercenaryInput(input),
     'cancel-analyze': () => service.cancelAnalysis(),
     'scan-trade-slot': input => service.scanTradeSlot(input),
     'scan-trade-top': input => service.scanTradeTopSlots(input),

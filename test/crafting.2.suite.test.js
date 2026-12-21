@@ -544,10 +544,10 @@ async function harness(t) {
       onPythonOutput: callback => { handlers.output = callback }
     }
   }
-  const state = scope.run(() => vm.runInNewContext(`${body}\n;({isCompleted,isStopped,batchProgress,canResumeBatch,handleBatchResume})`, {
+  const state = scope.run(() => vm.runInNewContext(`${body}\n;({isCompleted,isStopped,batchProgress,canRetry,canRescan,canRelocate,canResumeBatch,handleBatchResume})`, {
     computed, ref, watch, onMounted: callback => { mounted = callback }, onBeforeUnmount: () => {},
     electronApi: api, useSettingsStore: () => ({ overlaySettings: {} }), usePresetStore: () => ({}),
-    normalizeCurrencyUsage: value => value, isCorrectableConfigurationFailure: () => false,
+    normalizeCurrencyUsage: value => value, isCorrectableConfigurationFailure: (detail) => Boolean(detail?.configurationIssueId),
     ...operationLog,
     retryAutomationWithLatestConfig: async () => { handlers.update({ reset: true }); return { success: true } },
     startCrafting: () => {}, startMapRolling: () => {}
@@ -623,12 +623,50 @@ test('物品停止消息携带空地图统计时，单件达标也不能覆盖�
   assert.equal(h.closer.isArmed(), false)
 })
 
+test('自动扫包批量异常停止时仅保留重新定位与重试，不与返回重新扫描重复并存', async t => {
+  const h = await harness(t)
+  h.handlers.update({ reset: true, batchMode: 'auto-scan' })
+  await h.output(eventLine('currency-preflight-failed', {
+    mode: 'items',
+    reason: '无法复制重铸石位置的物品信息',
+    configurationIssueId: 'currency.scour',
+    expected: '重铸石（Orb of Scouring / 重鑄石）',
+    actual: '未检测到物品'
+  }))
+  await h.handlers.stop({
+    mode: 'items',
+    termination: 'abnormal',
+    batchMode: 'auto-scan',
+    error: '无法复制重铸石位置的物品信息',
+    configurationIssueId: 'currency.scour',
+    expected: '重铸石（Orb of Scouring / 重鑄石）',
+    actual: '未检测到物品'
+  })
+  await nextTick()
+  assert.equal(h.state.canRelocate.value, true)
+  assert.equal(h.state.canRetry.value, true)
+  assert.equal(h.state.canRescan.value, false)
+  assert.equal(h.state.canResumeBatch.value, false)
+})
+
+test('快照批量异常在检查点失效时仅保留返回重新扫描而不降级出重复重试按钮', async t => {
+  const h = await harness(t)
+  h.handlers.update({ reset: true, batchMode: 'snapshot' })
+  await h.handlers.stop({ mode: 'items', termination: 'abnormal', batchMode: 'snapshot', error: '扫描快照已过期' })
+  await nextTick()
+  assert.equal(h.state.canRetry.value, false)
+  assert.equal(h.state.canResumeBatch.value, false)
+  assert.equal(h.state.canRescan.value, true)
+})
+
 test('异常批次保留续作入口，续作重置后下一件完成不布防', async t => {
   const h = await harness(t)
   h.setCheckpoint({ recoverable: true, targets: [{ id: 'second' }], completedIds: ['first'], currentItemId: 'second' })
   await h.handlers.stop({ mode: 'items', termination: 'abnormal', mapStats: null })
   await nextTick()
   assert.equal(h.state.canResumeBatch.value, true)
+  assert.equal(h.state.canRetry.value, false)
+  assert.equal(h.state.canRescan.value, true)
   await h.state.handleBatchResume()
   await h.output('[开始] 制作流程\n[完成] 词缀制作完成！\n')
   assert.equal(h.state.isStopped.value, false)

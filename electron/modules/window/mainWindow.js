@@ -204,7 +204,7 @@ export function createMainWindowController({
       show: false, // 等首帧启动占位已解析主题再显示，避免亮色偏好先闪深色底。
       backgroundColor: resolveMainWindowBackgroundColor(currentResolvedTheme),
       icon,
-      webPreferences: createBaseWebPreferences(MAIN_PRELOAD_PATH)
+      webPreferences: createBaseWebPreferences(MAIN_PRELOAD_PATH, { backgroundThrottling: false })
     }
 
     // 只有在坐标有效时才设置位置

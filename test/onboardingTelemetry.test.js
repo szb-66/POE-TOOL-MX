@@ -880,7 +880,7 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
   assert.equal(shouldRecordStashTabOcrFailure(Object.assign(new Error('av blocked'), { code: 'ELEVATION_BLOCKED_BY_AV' })), false)
   assert.equal(shouldRecordStashTabOcrFailure(new Error('未找到具备 rapidocr 的 Python 3')), false)
 
-  // 3. MapMechanicRollerManager 透传 ELEVATION_BLOCKED_BY_AV（同步 start 失败与异步 probe 失败均不得误记为 OCR_FAILED）
+  // 3. MapMechanicRollerManager 透传 ELEVATION_BLOCKED_BY_AV（同步 start 失败与异步 ensureWorker 失败均不得误记为 OCR_FAILED）
   const emittedStatuses = []
   const syncBlockedManager = new MapMechanicRollerManager({
     python: { detectPythonPath: () => 'python' },
@@ -919,10 +919,14 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
     }
   })
 
-  const probeRes = await asyncBlockedManager.probe({ preset: {} })
-  assert.equal(probeRes.success, false)
-  assert.equal(probeRes.errorCode, 'ELEVATION_BLOCKED_BY_AV')
-  assert.equal(shouldRecordMechanicOcrFailure(probeRes), false)
+  await assert.rejects(
+    asyncBlockedManager.ensureWorker(),
+    error => {
+      assert.equal(error?.code, 'ELEVATION_BLOCKED_BY_AV')
+      assert.equal(shouldRecordMechanicOcrFailure(error), false)
+      return true
+    }
+  )
 
   // 4. MapMechanicRollerManager 透传 worker 发出的真实 OCR_FAILED（应记录 OCR_FAILED）
   const ocrStatuses = []

@@ -61,6 +61,7 @@
                 :key="activeIssue.id"
                 :issue="activeIssue"
                 @configured="store.markIssueConfigured"
+                @refresh="store.refresh"
               />
             </el-scrollbar>
           </template>

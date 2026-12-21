@@ -119,8 +119,17 @@ export class FaustusManager {
       pythonPath: options.pythonPath,
       scriptPath: options.scriptPath,
       args: options.args || [],
-      env: { ...process.env, FAUSTUS_TIMING: this.isPackaged ? '0' : process.env.FAUSTUS_TIMING, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
+      env: {
+        ...process.env,
+        FAUSTUS_TIMING: this.isPackaged ? '0' : process.env.FAUSTUS_TIMING,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUNBUFFERED: '1',
+        PYTHONUTF8: '1',
+        ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+        ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+      },
       stdin: 'pipe',
+      ...(options.mode === 'worker' ? { resident: true } : {}),
       fallbackSpawn: spawn
     }))
     this.child = null

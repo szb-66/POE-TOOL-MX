@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('loading-feedback-state', listener)
   },
   emergencyStopAll: () => ipcRenderer.invoke('emergency-stop-all'),
+  onEmergencyStopResult: (callback) => {
+    const listener = (_event, result) => callback(result)
+    ipcRenderer.on('emergency-stop-result', listener)
+    return () => ipcRenderer.removeListener('emergency-stop-result', listener)
+  },
   scanBatchCraftingInventory: (config) => ipcRenderer.invoke('batch-crafting-scan-inventory', config),
   stopBatchCraftingInventoryScan: () => ipcRenderer.invoke('batch-crafting-stop-scan'),
   onBatchCraftingScanProgress: (callback) => {
@@ -192,6 +197,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('shortcut-scope-changed', listener)
     return () => ipcRenderer.removeListener('shortcut-scope-changed', listener)
   },
+  showShortcutGameFeedback: (payload) => ipcRenderer.invoke('shortcut-show-game-feedback', payload),
   generateAndExecuteScript: (config) => {
     return ipcRenderer.invoke('generate-and-execute-script', config)
   },
@@ -383,6 +389,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelPobAdvisorTask: () => ipcRenderer.invoke('pob-advisor:cancel-task'),
   analyzePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:analyze', input),
   recalculatePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:recalculate', input),
+  parsePobAdvisorMercenary: (input) => ipcRenderer.invoke('pob-advisor:parse-mercenary', input),
   cancelPobAdvisorAnalysis: () => ipcRenderer.invoke('pob-advisor:cancel-analyze'),
   scanPobAdvisorTradeSlot: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-slot', input),
   scanPobAdvisorTradeTop: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-top', input),
@@ -578,6 +585,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resetPriceCheckHabits: (payload) => ipcRenderer.invoke('price-check-habits-reset', payload),
   closePriceCheckOverlay: () => ipcRenderer.invoke('price-check-overlay-close'),
   openPriceCheckOfficial: () => ipcRenderer.invoke('price-check-open-official'),
+  travelPriceCheckToHideout: (payload) => ipcRenderer.invoke('price-check-travel-to-hideout', payload),
   onPriceCheckOverlayState: (callback) => {
     const listener = (_event, data, presentation) => callback(data, presentation)
     ipcRenderer.on('price-check-overlay-state', listener)
@@ -647,6 +655,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('price-check-habits-changed', listener)
     return () => ipcRenderer.removeListener('price-check-habits-changed', listener)
   },
+  onPriceCheckHotkeyResult: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('price-check-hotkey-result', listener)
+    return () => ipcRenderer.removeListener('price-check-hotkey-result', listener)
+  },
   // 战斗辅助
   startPotionAssist: (payload) => ipcRenderer.invoke('combat-start-potion', payload),
   stopPotionAssist: () => ipcRenderer.invoke('combat-stop-potion'),
@@ -661,7 +674,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopPortalAssist: () => ipcRenderer.invoke('combat-stop-portal'),
   startMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-start', payload),
   stopMechanicRoller: () => ipcRenderer.invoke('combat-mechanic-roll-stop'),
-  probeMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-probe', payload),
   getMechanicRollerStatus: () => ipcRenderer.invoke('combat-mechanic-roll-status'),
   prewarmMechanicRoller: (options) => ipcRenderer.invoke('combat-prewarm-mechanic-roller', options),
   shutdownMechanicRoller: () => ipcRenderer.invoke('combat-mechanic-roll-shutdown'),
@@ -676,6 +688,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('combat-mechanic-feedback-updated', listener)
   },
   notifyMechanicRollerFeedbackReady: () => ipcRenderer.invoke('combat-mechanic-feedback-ready'),
+  notifyMechanicRollerFeedbackFrame: (id, appliedAt, frameAt) => ipcRenderer.invoke('combat-mechanic-feedback-frame', id, appliedAt, frameAt),
   syncMechanicRollerRuntime: (payload) => ipcRenderer.invoke('combat-mechanic-roll-sync-runtime', payload),
   onCombatStatus: (callback) => {
     const listener = (_event, data) => callback(data)

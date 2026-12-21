@@ -6,11 +6,12 @@ import { PassThrough, Writable } from 'node:stream'
  * 支持 stdin/stdout/stderr 双向流、pid、kill(0/SIGTERM/SIGKILL)、spawn/close/exit/error 事件。
  */
 export class RemoteElevatedChild extends EventEmitter {
-  constructor({ requestId, operationId, writeStdin, endStdin, stop, onTerminal } = {}) {
+  constructor({ requestId, operationId, resident = false, writeStdin, endStdin, stop, onTerminal } = {}) {
     super()
     this.requestId = requestId
     this.operationId = operationId
     this.isRemoteElevated = true
+    this.isResident = Boolean(resident)
     this.stdout = new PassThrough()
     this.stderr = new PassThrough()
     this.stdin = new Writable({
@@ -59,11 +60,19 @@ export class RemoteElevatedChild extends EventEmitter {
   stop() {
     if (this.terminated) return Promise.resolve(true)
     if (!this._stopPromise) {
-      this._stopPromise = Promise.resolve()
-        .then(() => this._stop?.(this.requestId))
-        .catch(() => false)
+      this._stopPromise = (async () => {
+        try {
+          return await this._stop?.(this.requestId)
+        } catch {
+          return false
+        }
+      })()
     }
     return this._stopPromise
+  }
+
+  cancelBeforeSpawn() {
+    return this._finish(1, 'SIGTERM')
   }
 
   accept(message) {
@@ -77,6 +86,9 @@ export class RemoteElevatedChild extends EventEmitter {
       return true
     }
     if (message.type === 'stdout') {
+      if (this.operationId === 'combat.mechanic-roll') {
+        this.stdoutTiming = { hostReadAt: message.hostReadAt, hostSendAt: message.hostSendAt, receivedAt: Date.now() }
+      }
       this.stdout.write(String(message.data || ''), 'utf8')
       return true
     }

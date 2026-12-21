@@ -17,7 +17,7 @@ const OVERLAY_TOP_MARGIN = 26
 const HIGHLIGHT_PAD_X = 8
 const HIGHLIGHT_PAD_Y = 4
 const HIGHLIGHT_OUTER_MARGIN = 24
-const HIGHLIGHT_RIGHT_BADGE_MARGIN = 72
+const HIGHLIGHT_BADGE_MARGIN = 72
 const DEFAULT_CURSOR_MOVE_THRESHOLD_DIP = 14
 const DEFAULT_CURSOR_POLL_INTERVAL_MS = 50
 const DEFAULT_CURSOR_ANCHOR_SETTLE_MS = 80
@@ -55,12 +55,67 @@ function resolveFallbackDipArea(screenApi) {
   return null
 }
 
+function fallbackScreenToDip(rect, screenApi) {
+  // 不同缩放的屏幕共用虚拟桌面，只有相对本屏原点的距离能直接除以比例。
+  const cx = rect.x + rect.width / 2
+  const cy = rect.y + rect.height / 2
+  let primary
+  try {
+    primary = screenApi?.getPrimaryDisplay?.()
+    const displays = screenApi?.getAllDisplays?.() || [primary]
+    for (const display of displays) {
+      const b = display?.bounds
+      const scale = Number(display?.scaleFactor)
+      if (!b || !Number.isFinite(scale) || scale <= 0) continue
+      let origin
+      try {
+        origin = screenApi.dipToScreenPoint?.({ x: b.x, y: b.y })
+      } catch {
+        // Electron 43 的 nativeOrigin 以该显示器自己的比例表示。
+      }
+      if (!origin && display.nativeOrigin) {
+        origin = { x: Math.round(display.nativeOrigin.x * scale), y: Math.round(display.nativeOrigin.y * scale) }
+      }
+      if (!origin && b.x === 0 && b.y === 0) origin = { x: 0, y: 0 }
+      if (!origin) continue
+      if (displays.length > 1 && (cx < origin.x || cy < origin.y ||
+          cx >= origin.x + b.width * scale || cy >= origin.y + b.height * scale)) continue
+      return {
+        x: b.x + (rect.x - origin.x) / scale,
+        y: b.y + (rect.y - origin.y) / scale,
+        width: rect.width / scale,
+        height: rect.height / scale
+      }
+    }
+  } catch {
+    // 显示器拓扑正在变化，尝试下方主屏比例。
+  }
+  const scale = Number(primary?.scaleFactor) || 1
+  return { x: rect.x / scale, y: rect.y / scale, width: rect.width / scale, height: rect.height / scale }
+}
+
+function createSafeScreenToDipConverter(screenApi) {
+  return rectangle => {
+    if (typeof screenApi?.screenToDipRect === 'function') {
+      try {
+        const dip = screenApi.screenToDipRect(null, rectangle)
+        if (dip && Number.isFinite(dip.x) && Number.isFinite(dip.y) && dip.width > 0 && dip.height > 0) {
+          return dip
+        }
+      } catch {
+        // 降级按显示器 scaleFactor 换算，避免把 4K 物理像素直接当作 DIP 坐标导致浮窗飞出屏幕
+      }
+    }
+    return fallbackScreenToDip(rectangle, screenApi)
+  }
+}
+
 function resolveTargetDipArea(gameBounds, screenApi, platform = process.platform) {
-  if (gameBounds && typeof screenApi?.screenToDipRect === 'function') {
+  if (gameBounds && (typeof screenApi?.screenToDipRect === 'function' || platform !== 'win32' || screenApi?.getPrimaryDisplay)) {
     const dip = physicalRectangleToDipBounds(
       gameBounds,
       platform,
-      rectangle => screenApi.screenToDipRect(null, rectangle)
+      createSafeScreenToDipConverter(screenApi)
     )
     if (dip && Number(dip.width) > 0 && Number(dip.height) > 0) {
       return dip
@@ -85,9 +140,7 @@ export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process
 
 export function convertMatchedScreenRegionsToDip(regions, screenApi, platform = process.platform) {
   if (!Array.isArray(regions) || regions.length === 0) return []
-  const screenToDip = typeof screenApi?.screenToDipRect === 'function'
-    ? rectangle => screenApi.screenToDipRect(null, rectangle)
-    : rectangle => rectangle
+  const screenToDip = createSafeScreenToDipConverter(screenApi)
   const converted = []
   for (const item of regions) {
     if (!item || typeof item !== 'object') continue
@@ -144,9 +197,9 @@ export function computeCompactHighlightsLayout(currentBounds, highlightBoxes, ta
     contentMaxX = Math.max(contentMaxX, item.absX + item.width)
     contentMaxY = Math.max(contentMaxY, item.absY + item.height)
 
-    minX = Math.min(minX, item.absX - HIGHLIGHT_OUTER_MARGIN)
+    minX = Math.min(minX, item.absX - (item.box.badgeSide === 'left' ? HIGHLIGHT_BADGE_MARGIN : HIGHLIGHT_OUTER_MARGIN))
     minY = Math.min(minY, item.absY - HIGHLIGHT_OUTER_MARGIN)
-    maxX = Math.max(maxX, item.absX + item.width + HIGHLIGHT_RIGHT_BADGE_MARGIN)
+    maxX = Math.max(maxX, item.absX + item.width + HIGHLIGHT_BADGE_MARGIN)
     maxY = Math.max(maxY, item.absY + item.height + HIGHLIGHT_OUTER_MARGIN)
   }
 
@@ -187,7 +240,30 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
   if (!bannerBounds) return null
   const targetArea = resolveTargetDipArea(gameBounds, screenApi, platform)
 
-  const highlightDipRects = convertMatchedScreenRegionsToDip(matchedScreenRegions, screenApi, platform)
+  const highlightDipRects = []
+  // 先在绝对 DIP 中限制外扩，再用同一份框计算联合窗与紧凑窗，避免只裁窗口留下半个框。
+  for (const rect of convertMatchedScreenRegionsToDip(matchedScreenRegions, screenApi, platform)) {
+    const display = screenApi?.getDisplayMatching?.({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+    const area = display?.bounds || targetArea
+    if (!area || !targetArea) continue
+    const left = Math.max(area.x, targetArea.x)
+    const top = Math.max(area.y, targetArea.y)
+    // Windows 的显示器 DIP 尺寸向上取整，边界向内取最后一个完整 DIP。
+    const inset = display?.scaleFactor % 1 ? 1 : 0
+    const right = Math.min(area.x + area.width - inset, targetArea.x + targetArea.width)
+    const bottom = Math.min(area.y + area.height - inset, targetArea.y + targetArea.height)
+    const x2 = Math.min(right, rect.x + rect.width)
+    const y2 = Math.min(bottom, rect.y + rect.height)
+    rect.x = Math.max(left, rect.x)
+    rect.y = Math.max(top, rect.y)
+    rect.width = x2 - rect.x
+    rect.height = y2 - rect.y
+    if (rect.width < 12 || rect.height < 12) continue
+    highlightDipRects.push(rect)
+    if (right - x2 < HIGHLIGHT_BADGE_MARGIN) {
+      rect.badgeSide = rect.x - left >= HIGHLIGHT_BADGE_MARGIN ? 'left' : 'hidden'
+    }
+  }
   if (highlightDipRects.length === 0) {
     return {
       bounds: bannerBounds,
@@ -204,9 +280,9 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
   let maxY = bannerBounds.y + bannerBounds.height
 
   for (const rect of highlightDipRects) {
-    minX = Math.min(minX, rect.x - HIGHLIGHT_OUTER_MARGIN)
+    minX = Math.min(minX, rect.x - (rect.badgeSide === 'left' ? HIGHLIGHT_BADGE_MARGIN : HIGHLIGHT_OUTER_MARGIN))
     minY = Math.min(minY, rect.y - HIGHLIGHT_OUTER_MARGIN)
-    maxX = Math.max(maxX, rect.x + rect.width + HIGHLIGHT_RIGHT_BADGE_MARGIN)
+    maxX = Math.max(maxX, rect.x + rect.width + HIGHLIGHT_BADGE_MARGIN)
     maxY = Math.max(maxY, rect.y + rect.height + HIGHLIGHT_OUTER_MARGIN)
   }
 
@@ -242,6 +318,7 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
     width: rect.width,
     height: rect.height,
     text: rect.text,
+    badgeSide: rect.badgeSide,
     keyword: rect.keyword
   }))
 
@@ -438,12 +515,49 @@ export class MechanicFeedbackOverlayManager {
     this.cursorAnchorSettled = false
   }
 
+  _isWindowHealthy(window = this.window) {
+    if (!window || window.isDestroyed?.()) return false
+    const webContents = window.webContents
+    if (!webContents || webContents.isDestroyed?.() || webContents.isCrashed?.()) return false
+    return true
+  }
+
+  _resetBrokenWindow(target) {
+    if (!target) return
+    if (this.window === target) {
+      this.cancelCursorMonitor()
+      this.cancelHideTimer()
+      this.window = null
+      this.rendererReady = false
+    }
+    try {
+      if (!target.isDestroyed?.()) {
+        if (typeof target.destroy === 'function') target.destroy()
+        else target.close?.()
+      }
+    } catch {
+      // 忽略异常窗口清理失败
+    }
+  }
+
+  _assertTopmost(window) {
+    if (!this._isWindowHealthy(window)) return
+    window.setAlwaysOnTop?.(true, 'screen-saver')
+  }
+
   prime() {
-    if (this.window && !this.window.isDestroyed()) return this.window
+    if (this._isWindowHealthy(this.window)) return this.window
+    if (this.window) {
+      this._resetBrokenWindow(this.window)
+    }
     if (!this.BrowserWindowClass || !this.screenApi) {
       throw new Error('玩法洗词状态浮窗缺少 Electron 窗口依赖')
     }
+    const initialBounds = this.snapshot?.bounds || mechanicFeedbackBounds(this.resolveGameBounds?.(), this.screenApi, this.platform)
     const window = new this.BrowserWindowClass(createOverlayWindowOptions({
+      ...(initialBounds && Number.isFinite(Number(initialBounds.x)) && Number.isFinite(Number(initialBounds.y))
+        ? { x: Math.round(Number(initialBounds.x)), y: Math.round(Number(initialBounds.y)) }
+        : {}),
       width: OVERLAY_WIDTH,
       height: OVERLAY_HEIGHT,
       frame: false,
@@ -472,8 +586,10 @@ export class MechanicFeedbackOverlayManager {
     window.setFocusable(false)
     // 纯展示浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子造成鼠标卡顿。
     window.setIgnoreMouseEvents(true, { forward: false })
+    // 窗口创建时一次性常驻开启内容保护（WDA_EXCLUDEFROMCAPTURE），确保游戏截屏天然 100% 穿透浮窗且运行期绝不动态翻转触发 DWM 重排。
     window.setContentProtection?.(true)
     this.window = window
+    this.loadStartedAt = Date.now()
     this.rendererReady = false
     const devServerUrl = process.env.VITE_DEV_SERVER_URL
     if (process.env.NODE_ENV === 'development' && devServerUrl) {
@@ -481,8 +597,30 @@ export class MechanicFeedbackOverlayManager {
     } else {
       void window.loadFile(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/mechanic-feedback-overlay' })
     }
-    window.webContents.on('did-start-loading', () => {
-      if (this.window === window) this.rendererReady = false
+    // 仅在主框架发生非页内（整页重载/跳转）导航时才重置 rendererReady；
+    // Electron 43 下 Vue Router 的 history.replaceState / hash 同页导航会触发 did-start-loading（isInPlace=true），
+    // 若监听 did-start-loading 会将已就绪的 rendererReady 误清为 false 导致命中浮窗偶发延迟或无法弹出！
+    window.webContents.on?.('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (this.window === window && isMainFrame !== false && isInPlace !== true) {
+        this.loadStartedAt = Date.now()
+        this.rendererReady = false
+      }
+    })
+    window.webContents.on?.('did-finish-load', () => {
+      if (this.window === window && this.rendererReady && this.snapshot && !window.isVisible?.()) {
+        this.publishCurrent()
+      }
+    })
+    window.webContents.on?.('render-process-gone', () => {
+      this._resetBrokenWindow(window)
+    })
+    window.webContents.on?.('did-fail-load', (_event, errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+      if (isMainFrame !== false && errorCode !== -3) {
+        this._resetBrokenWindow(window)
+      }
+    })
+    window.on?.('unresponsive', () => {
+      this._resetBrokenWindow(window)
     })
     window.on('closed', () => {
       if (this.window === window) {
@@ -592,9 +730,11 @@ export class MechanicFeedbackOverlayManager {
       highlightBoxes: nextHighlightBoxes
     }
     const window = this.window
-    if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady) {
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
       if (tightBounds) window.setBounds(tightBounds, false)
+      this._assertTopmost(window)
+      window.moveTop?.()
     }
   }
 
@@ -625,9 +765,11 @@ export class MechanicFeedbackOverlayManager {
       }
     }
     const window = this.window
-    if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady) {
       if (compactBounds) window.setBounds(compactBounds, false)
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
+      this._assertTopmost(window)
+      window.moveTop?.()
     }
     return true
   }
@@ -647,27 +789,47 @@ export class MechanicFeedbackOverlayManager {
     const window = this.window
     if (!window || window.isDestroyed()) return null
     if (sender && window.webContents !== sender) return null
+    this.readyAt = Date.now()
     this.rendererReady = true
     if (!this.snapshot) return null
     this.publishCurrent()
     return this.snapshot ? structuredClone(this.snapshot) : null
   }
 
+  markFrame(sender, id, appliedAt, frameAt) {
+    const trace = this.frameTrace
+    if (!trace || !this.window?.isVisible?.() || this.window.webContents !== sender ||
+      this.snapshot?.id !== id || !this.snapshot.bannerVisible || !trace.sentAt ||
+      !Number.isSafeInteger(appliedAt) || !Number.isSafeInteger(frameAt)) return false
+    this.frameTrace = null
+    trace.onFrame({
+      overlayId: id, reused: trace.reused, readyAtRequest: trace.ready,
+      loadMs: this.readyAt - this.loadStartedAt, waitToSendMs: trace.sentAt - trace.requestedAt,
+      showMs: trace.shownAt - trace.sentAt, ipcMs: Math.max(0, appliedAt - trace.sentAt),
+      renderMs: Math.max(0, frameAt - appliedAt), frameAt, ackMs: Math.max(0, Date.now() - frameAt)
+    })
+    return true
+  }
+
   publishCurrent() {
     const window = this.window
     const snapshot = this.snapshot
     if (
-      !window
-      || window.isDestroyed()
+      !this._isWindowHealthy(window)
       || !snapshot
       || !this.rendererReady
-      || window.webContents.isLoadingMainFrame()
     ) {
       return false
     }
-    if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
+    // 优先推送渲染快照，让 Vue DOM 更新与主进程 Win32 置顶/重定位并行推进，消除展示首帧空白延迟
+    if (this.frameTrace) this.frameTrace.sentAt = Date.now()
     window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
+    if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
+    // 每次展示前重申 screen-saver 置顶并在 showInactive 后提至 Z 序顶端，防止在无边框全屏游戏（High IL）后掉层
+    this._assertTopmost(window)
     window.showInactive()
+    window.moveTop?.()
+    if (this.frameTrace) this.frameTrace.shownAt = Date.now()
     this.cancelHideTimer()
     const sessionId = snapshot.id
     if (snapshot.highlightsVisible && Array.isArray(snapshot.highlightBoxes) && snapshot.highlightBoxes.length > 0) {
@@ -682,12 +844,16 @@ export class MechanicFeedbackOverlayManager {
     return true
   }
 
-  showBanner(banner, { gameBounds, matchedScreenRegions = [] } = {}) {
+  showBanner(banner, { gameBounds, matchedScreenRegions = [], onFrame } = {}) {
     if (!banner || typeof banner !== 'object') return null
+    const requestedAt = Date.now()
     const resolvedGameBounds = gameBounds !== undefined ? gameBounds : this.resolveGameBounds?.()
     const regionsForLayout = banner.tone === 'matched' ? matchedScreenRegions : []
     const layout = computeMechanicOverlayLayout(resolvedGameBounds, regionsForLayout, this.screenApi, this.platform)
     if (!layout) return null
+    this.frameTrace = typeof onFrame === 'function'
+      ? { onFrame, requestedAt, ready: this.rendererReady, reused: this._isWindowHealthy() }
+      : null
     this.cancelHideTimer()
     this.cancelCursorMonitor()
     const sessionId = ++this.generation
@@ -735,19 +901,56 @@ export class MechanicFeedbackOverlayManager {
     })
   }
 
+  showGameNotice({
+    tone = 'warning',
+    badge = '提示',
+    title = '',
+    detail = '',
+    durationMs = 2800,
+    gameBounds = undefined
+  } = {}) {
+    const normalizedTitle = String(title || '').trim()
+    const normalizedDetail = String(detail || '').trim()
+    if (!normalizedTitle && !normalizedDetail) return null
+    const allowedTones = new Set(['info', 'warning', 'error', 'alert', 'started', 'matched'])
+    const normalizedTone = allowedTones.has(tone) ? tone : 'warning'
+    const normalizedDuration = Math.min(6000, Math.max(1200, Number(durationMs) || 2800))
+    return this.showBanner({
+      tone: normalizedTone,
+      badge: String(badge || '').trim(),
+      title: normalizedTitle || normalizedDetail,
+      detail: normalizedDetail,
+      stopCode: '',
+      operations: 0,
+      durationMs: normalizedDuration
+    }, {
+      ...(gameBounds !== undefined ? { gameBounds } : {}),
+      matchedScreenRegions: []
+    })
+  }
+
   hide(sessionId) {
     if (sessionId && sessionId !== this.generation) return false
+    this.frameTrace = null
     this.cancelHideTimer()
     this.cancelCursorMonitor()
     this.snapshot = null
     this.bannerBounds = null
     this.targetDipArea = null
     const window = this.window
+    if (this._isWindowHealthy(window) && this.rendererReady) {
+      try {
+        window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, { visible: false })
+      } catch {
+        // 忽略隐藏前重置渲染层异常
+      }
+    }
     if (window && !window.isDestroyed()) window.hide()
     return true
   }
 
   close() {
+    this.frameTrace = null
     this.cancelHideTimer()
     this.cancelCursorMonitor()
     this.generation += 1

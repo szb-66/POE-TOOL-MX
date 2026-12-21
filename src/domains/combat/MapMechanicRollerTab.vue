@@ -84,26 +84,17 @@
       </details>
 
       <el-form label-width="110px" label-position="left" class="hotkey-form">
-        <el-row :gutter="16">
-          <el-col :xs="24" :sm="12">
-            <el-form-item label="洗词启停热键">
-              <KeyCaptureInput
-                :model-value="shortcuts.mechanicRollStart"
-                placeholder="如 Alt+R 或 F6"
-                @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :sm="12">
-            <el-form-item label="单次识别热键">
-              <KeyCaptureInput
-                :model-value="shortcuts.mechanicRollProbe"
-                placeholder="可选"
-                @change="saveShortcut('mechanicRollProbe', $event, '玩法单次识别热键')"
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <el-form-item label="洗词启停热键">
+          <div class="hotkey-row">
+            <KeyCaptureInput
+              class="hotkey-input"
+              :model-value="shortcuts.mechanicRollStart"
+              placeholder="如 Alt+R 或 F6"
+              @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
+            />
+            <span class="hint">游戏内将鼠标移到玩法卡片附近按此键开始或停止洗词，按 {{ emergencyShortcut }} 可随时急停</span>
+          </div>
+        </el-form-item>
       </el-form>
     </el-card>
 
@@ -112,12 +103,11 @@
       <div class="module-header preset-bar-header">
         <div class="module-title">
           <strong>预设方案</strong>
-          <el-tag size="small" effect="plain">按服务器独立保存</el-tag>
         </div>
         <PresetBar
           class="preset-toolbar"
           size="small"
-          select-width="220px"
+          select-width="240px"
           :model-value="store.config.activePresetId"
           :presets="store.config.presets"
           :disabled="store.running"
@@ -153,20 +143,26 @@
       <div v-if="activePreset" class="strategy-section">
         <el-form label-width="110px" label-position="left">
           <el-form-item label="洗词策略">
-            <div class="strategy-picker">
-              <el-radio-group v-model="activePreset.strategy" :disabled="store.running" @change="store.persist()">
-                <el-radio-button
-                  v-for="item in MECHANIC_STRATEGIES"
-                  :key="item.id"
-                  :value="item.id"
+            <template #label="{ label }">
+              <span class="module-title">
+                {{ label }}
+                <el-tooltip
+                  :content="`未鉴定自动先点知识卷轴；${activeStrategyDescription}；缺通货或已腐化立即停止。`"
+                  placement="top"
                 >
-                  {{ item.label }}
-                </el-radio-button>
-              </el-radio-group>
-              <span class="strategy-desc">
-                未鉴定自动先点知识卷轴；{{ activeStrategyDescription }}；缺通货或已腐化立即停止。
+                  <el-icon class="module-help" tabindex="0" aria-label="查看洗词策略说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
               </span>
-            </div>
+            </template>
+            <el-radio-group v-model="activePreset.strategy" :disabled="store.running" @change="store.persist()">
+              <el-radio-button
+                v-for="item in MECHANIC_STRATEGIES"
+                :key="item.id"
+                :value="item.id"
+              >
+                {{ item.label }}
+              </el-radio-button>
+            </el-radio-group>
           </el-form-item>
 
           <el-form-item v-if="activePreset.strategy === 'alteration'" label="智能增幅">
@@ -189,7 +185,7 @@
               </div>
               <div class="safety-item switch-field">
                 <span class="switch-field__label">补瓦尔宝珠腐化</span>
-                <el-tooltip content="可选（默认关闭）：词条达标且未腐化时自动点一次瓦尔宝珠收尾并立即停止；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
+                <el-tooltip content="可选（默认关闭）：收尾通货仅点击一次。词条达标且未腐化时，自动点击瓦尔宝珠腐化并停止洗词；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看补瓦尔宝珠腐化说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
                 <el-switch
@@ -200,7 +196,7 @@
               </div>
               <div class="safety-item switch-field">
                 <span class="switch-field__label">洗出后自动开启</span>
-                <el-tooltip content="开启后，洗出目标词缀（若同时开启补富豪/补瓦尔则先完成收尾且词缀仍达标）后自动左键点击卡片正文（Body）区域直接开启保险箱或激活玩法。" placement="top">
+                <el-tooltip content="默认关闭。开启后，最终确认词缀达标时，自动左键点击卡片正文（Body）区域，直接开启保险箱或激活玩法。若同时开启补富豪或补瓦尔，须先完成收尾且词缀仍达标。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看洗出后自动开启说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
                 <el-switch
@@ -209,7 +205,6 @@
                   @change="store.persist()"
                 />
               </div>
-              <span class="hint">默认关闭；收尾通货仅单次点击，开启自动开启会在最终确认达标后左键点击正文直接触发</span>
             </div>
           </el-form-item>
 
@@ -507,11 +502,12 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>黑名单（禁止词）</strong>
+                <el-tooltip content="全局一票否决：即使命中了某套目标组合，只要出现任意一条已启用的禁止词仍会判不达标并继续重洗。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看黑名单（禁止词）说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
               </div>
             </div>
           </template>
-
-          <p class="blacklist-tip">全局一票否决：即使命中了某套目标组合，只要出现任意一条已启用的禁止词仍会判不达标并继续重洗。</p>
 
           <div class="rule-list">
             <div v-for="(item, index) in activePreset.blacklist" :key="item.id" class="rule-row">
@@ -592,7 +588,7 @@
       </template>
 
       <div v-if="!recognitionRecords.length" class="empty-echo">
-        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「单次识别热键」或「洗词启停热键」查看 OCR 实出词条与检出的通货图标。
+        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「洗词启停热键」查看 OCR 实出词条与检出的通货图标。
       </div>
       <div v-else class="echo-records">
         <template v-for="(record, idx) in recognitionRecords" :key="record.id">
@@ -1218,7 +1214,7 @@ async function handleToggleEnabled(nextValue) {
         closeOnly: true,
         completeSubtitle: () => {
           const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
-          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词，或按单次识别热键检验 OCR 效果。`
+          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词。`
         },
         collect: () => collectMechanicRollerConfigurationIssues({
           actionId: CONFIGURATION_ACTIONS.enable,
@@ -1509,25 +1505,28 @@ async function copyAffixLine(line) {
 }
 
 .hotkey-form :deep(.el-form-item) {
-  margin-bottom: 6px;
+  margin-bottom: 0;
+}
+
+.hotkey-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.hotkey-input {
+  width: 220px;
+}
+
+.hotkey-row .hint {
+  margin-left: 0;
 }
 
 .preset-toolbar {
   gap: 8px;
   flex-wrap: wrap;
   margin-left: auto;
-}
-
-.strategy-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.strategy-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.45;
 }
 
 .safety-grid,
@@ -1691,12 +1690,6 @@ async function copyAffixLine(line) {
 .validation-hint {
   font-size: 12px;
   color: var(--el-color-warning);
-}
-
-.blacklist-tip {
-  margin: 0 0 12px;
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
 .metrics-text {

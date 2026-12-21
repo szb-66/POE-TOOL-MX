@@ -119,6 +119,32 @@ function normalizeSize(size) {
   return width > 0 && height > 0 ? { width, height } : null
 }
 
+function normalizeCaptureGameBounds(bounds) {
+  if (!bounds || typeof bounds !== 'object') return null
+  const left = finiteNumber(bounds.left ?? bounds.x, Number.NaN)
+  const top = finiteNumber(bounds.top ?? bounds.y, Number.NaN)
+  const right = bounds.right !== undefined
+    ? finiteNumber(bounds.right, Number.NaN)
+    : left + finiteNumber(bounds.width, Number.NaN)
+  const bottom = bounds.bottom !== undefined
+    ? finiteNumber(bounds.bottom, Number.NaN)
+    : top + finiteNumber(bounds.height, Number.NaN)
+  if (![left, top, right, bottom].every(Number.isFinite)) return null
+  const width = Math.round(right - left)
+  const height = Math.round(bottom - top)
+  if (width <= 0 || height <= 0) return null
+  const normLeft = Math.round(left)
+  const normTop = Math.round(top)
+  return {
+    left: normLeft,
+    top: normTop,
+    right: normLeft + width,
+    bottom: normTop + height,
+    width,
+    height
+  }
+}
+
 export function normalizeCaptureMetadata(metadata) {
   if (!metadata || typeof metadata !== 'object') return null
   const displayPhysicalSize = normalizeSize(metadata.displayPhysicalSize)
@@ -126,12 +152,14 @@ export function normalizeCaptureMetadata(metadata) {
   const selectedRegion = metadata.selectedRegion ? normalizeRegion(metadata.selectedRegion) : null
   const scaleFactor = finiteNumber(metadata.scaleFactor, 0)
   if (!String(metadata.displayId ?? '') || !displayPhysicalSize || !templateSize || !selectedRegion || scaleFactor <= 0) return null
+  const gameBounds = normalizeCaptureGameBounds(metadata.gameBounds)
   return {
     displayId: String(metadata.displayId),
     scaleFactor,
     displayPhysicalSize,
     templateSize,
     selectedRegion,
+    ...(gameBounds ? { gameBounds } : {}),
     capturedAt: String(metadata.capturedAt || '')
   }
 }

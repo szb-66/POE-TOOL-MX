@@ -1419,7 +1419,7 @@
       "exampleTw": "+(1—2) 寶箱等級",
       "exampleEn": "+(1—2) Chest level",
       "hasValue": true,
-      "defaultValue": 2,
+      "defaultValue": 1,
       "aliases": [
         "箱子等级",
         "宝箱等级",
@@ -1788,7 +1788,7 @@
       "exampleTw": "內含的物品擁有 (1—2) 個額外插槽",
       "exampleEn": "Contained Items have (1—2) additional Sockets",
       "hasValue": true,
-      "defaultValue": 2,
+      "defaultValue": 1,
       "aliases": [
         "额外插槽",
         "插槽",

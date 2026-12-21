@@ -48,6 +48,7 @@ export async function prepareCraftingOverlay(windowManager, getOverlayWindow, cu
   if (overlayWindow.isDestroyed()) throw new Error('制作浮层已关闭')
   overlayWindow.webContents.send('update-overlay', { reset: true, ...currencyUsageSnapshot })
   if (overlayWindow.isDestroyed()) throw new Error('制作浮层已关闭')
+  overlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
   overlayWindow.showInactive()
   return overlayWindow
 }

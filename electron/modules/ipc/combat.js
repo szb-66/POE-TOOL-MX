@@ -13,7 +13,7 @@ import {
   validatePotionAssist
 } from '../../../shared/combatAssist.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
-import { spawnOperationProcess } from '../elevatedAutomation/index.js'
+import { getElevatedAutomation, spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
 import { shouldRecordMechanicOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
@@ -29,21 +29,28 @@ let loopProcess = null
 let portalProcess = null
 let startingPotion = false
 let startingLoop = false
-let startingPortal = false
+let startingPortal = null
+let upgradingPotion = false
+let upgradingLoop = false
 let processTools = null
 let clientEventsService = null
 let unsubscribeClientEvents = null
+let disposeElevatedConnected = null
+const retiredCombatProcesses = new WeakSet()
 let potionConfigPath = ''
 let potionConfigRevision = 0
 let latestPotionConfig = null
 let loopConfigPath = ''
 let loopConfigRevision = 0
 let latestLoopConfig = null
+let runtimeWriteSequence = 0
+const lastWrittenMtimeMs = new Map()
 let latestAutomationTiming = pythonAutomationTiming()
 let latestNormalizedAutomationTiming = normalizeAutomationTiming()
 let autoPauseInSafeZone = true
 let latestAreaGate = createDefaultCombatAreaGate()
 let mechanicRollerManager = null
+let combatFeatureUsage = null
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -110,15 +117,41 @@ async function ensureClientEventsForAutoPause({ waitMs = 0 } = {}) {
   }
 }
 
+function ensureMonotonicMtime(filePath) {
+  try {
+    const stat = fs.statSync(filePath)
+    const prevMs = lastWrittenMtimeMs.get(filePath) || 0
+    let nextMs = Math.ceil(stat.mtimeMs)
+    if (nextMs <= prevMs) {
+      nextMs = prevMs + 20
+      const nextDate = new Date(nextMs)
+      fs.utimesSync(filePath, nextDate, nextDate)
+      try {
+        const updated = fs.statSync(filePath)
+        nextMs = Math.max(nextMs, Math.ceil(updated.mtimeMs))
+      } catch {
+        // 忽略二次 stat 失败
+      }
+    }
+    lastWrittenMtimeMs.set(filePath, nextMs)
+  } catch {
+    // 兼容轻量 mock 文件系统或文件被瞬时移除
+  }
+}
+
 function writeJsonAtomically(filePath, value) {
-  return writeJsonFileSyncSafe(filePath, value)
+  const writtenPath = writeJsonFileSyncSafe(filePath, value)
+  ensureMonotonicMtime(writtenPath)
+  return writtenPath
 }
 
 function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate = latestAreaGate) {
+  runtimeWriteSequence += 1
   return {
     ...config,
     ...timing,
-    paused_by_area: Boolean(areaGate?.paused)
+    paused_by_area: Boolean(areaGate?.paused),
+    _revision: runtimeWriteSequence
   }
 }
 
@@ -149,7 +182,7 @@ function syncAreaGate({ forceEmit = false, rewriteConfigs = true } = {}) {
   return nextGate
 }
 
-function spawnCombatProcess({ mode, config, suffix, origin, onStatus, onFailed, onClosed }) {
+function spawnCombatProcess({ mode, config, suffix, origin, forceElevated = false, onStatus, onFailed, onClosed }) {
   const pythonPath = processTools.python.detectPythonPath()
   if (!pythonPath) throw new Error('未找到Python可执行文件')
   const { scriptPath, configPath } = prepareFiles(processTools.fileWatcher, config, suffix)
@@ -160,24 +193,145 @@ function spawnCombatProcess({ mode, config, suffix, origin, onStatus, onFailed, 
     args: ['--mode', mode, '--config', configPath],
     env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
     stdin: 'ignore',
+    ...(forceElevated ? { forceElevated: true } : {}),
     fallbackSpawn: spawn
   })
   const send = payload => onStatus(origin ? { ...payload, origin } : payload)
   const parseOutput = createEventLineParser(
-    event => send({ running: true, ...event }),
+    event => {
+      if (retiredCombatProcesses.has(child)) return
+      send({ running: true, ...event })
+    },
     () => {}
   )
   child.stdout?.on('data', parseOutput)
   child.stderr?.on('data', data => {
+    if (retiredCombatProcesses.has(child)) return
     const message = String(data).trim()
     if (message) send({ running: true, event: 'error', error: message })
   })
-  child.on('error', error => onFailed(error))
+  child.on('error', error => {
+    if (retiredCombatProcesses.has(child)) return
+    onFailed(error, child)
+  })
   child.on('close', code => {
     parseOutput.flush()
-    onClosed(code)
+    if (retiredCombatProcesses.has(child)) return
+    onClosed(code, child)
   })
   return { child, configPath }
+}
+
+async function hotUpgradeCombatProcess({
+  mode,
+  suffix,
+  origin,
+  getProcess,
+  setProcess,
+  getLatestConfig,
+  setConfigPath,
+  isStarting,
+  isUpgrading,
+  setUpgrading
+}) {
+  if (process.platform !== 'win32' || !processTools) return false
+  if (isStarting() || isUpgrading()) return false
+  const current = getProcess()
+  const config = getLatestConfig()
+  if (!isAlive(current) || !config || current.isRemoteElevated === true || current.intendedElevated === true) {
+    return false
+  }
+  setUpgrading(true)
+  retiredCombatProcesses.add(current)
+  try {
+    await stopPythonProcess(current, {
+      killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
+    })
+    // 若热升级期间用户已主动停止，则不再拉起新进程
+    if (getProcess() !== current) return false
+    const effectiveConfig = getLatestConfig() || config
+    const areaGate = syncAreaGate({ rewriteConfigs: false })
+    const window = processTools.window
+    const handle = spawnCombatProcess({
+      mode,
+      config: combatRuntimeConfig(effectiveConfig, latestAutomationTiming, areaGate),
+      suffix,
+      origin,
+      forceElevated: true,
+      onStatus: status => sendStatus(window, status),
+      onFailed: (error, proc) => {
+        if (getProcess() === proc) setProcess(null)
+        sendStatus(window, { running: false, ...(origin ? { origin } : {}), event: 'error', error: error.message })
+      },
+      onClosed: (code, proc) => {
+        if (getProcess() === proc) setProcess(null)
+        sendStatus(window, { running: false, ...(origin ? { origin } : {}), event: 'stopped', code })
+      }
+    })
+    setProcess(handle.child)
+    setConfigPath(handle.configPath)
+    sendStatus(window, {
+      running: true,
+      ...(origin ? { origin } : {}),
+      event: 'starting',
+      processId: handle.child.pid,
+      areaGate
+    })
+    return true
+  } catch (error) {
+    if (getProcess() === current) {
+      setProcess(null)
+      sendStatus(processTools?.window, {
+        running: false,
+        ...(origin ? { origin } : {}),
+        event: 'error',
+        error: error?.message || '高权限战斗辅助热升级失败'
+      })
+    }
+    return false
+  } finally {
+    setUpgrading(false)
+  }
+}
+
+function bindElevatedBrokerHotUpgrade(broker) {
+  disposeElevatedConnected?.()
+  disposeElevatedConnected = null
+  const targetBroker = broker || (typeof getElevatedAutomation === 'function' ? getElevatedAutomation() : null)
+  if (!targetBroker || typeof targetBroker.on !== 'function') return
+  const onConnected = () => {
+    if (process.platform !== 'win32') return
+    if (targetBroker.currentElevatedCache === true) return
+    void hotUpgradeCombatProcess({
+      mode: 'potion',
+      suffix: 'potion',
+      origin: '',
+      getProcess: () => potionProcess,
+      setProcess: next => { potionProcess = next },
+      getLatestConfig: () => latestPotionConfig,
+      setConfigPath: next => { potionConfigPath = next },
+      isStarting: () => startingPotion,
+      isUpgrading: () => upgradingPotion,
+      setUpgrading: next => { upgradingPotion = next }
+    })
+    void hotUpgradeCombatProcess({
+      mode: 'loop',
+      suffix: 'loop',
+      origin: 'loop',
+      getProcess: () => loopProcess,
+      setProcess: next => { loopProcess = next },
+      getLatestConfig: () => latestLoopConfig,
+      setConfigPath: next => { loopConfigPath = next },
+      isStarting: () => startingLoop,
+      isUpgrading: () => upgradingLoop,
+      setUpgrading: next => { upgradingLoop = next }
+    })
+  }
+  targetBroker.on('connected', onConnected)
+  disposeElevatedConnected = () => {
+    targetBroker.removeListener?.('connected', onConnected)
+    targetBroker.off?.('connected', onConnected)
+  }
 }
 
 async function stopCombatProcess(processRef, clear, statusPayload, errorMessage) {
@@ -218,6 +372,10 @@ export function stopLoopAutomation() {
 }
 
 export function stopPortalAutomation() {
+  if (startingPortal && !portalProcess) {
+    startingPortal.cancelled = true
+    return Promise.resolve({ success: true, stopped: true })
+  }
   return stopCombatProcess(
     portalProcess,
     () => { portalProcess = null },
@@ -239,6 +397,18 @@ export function prewarmMechanicRollerAutomation(options = {}) {
 export function shutdownMechanicRollerAutomation() {
   if (!mechanicRollerManager) return Promise.resolve({ success: true, status: { status: 'idle', running: false, workerReady: false, workerWarming: false, processId: null } })
   return mechanicRollerManager.shutdown()
+}
+
+export function toggleMechanicRollerFromHotkey({ shortcutBackend = '' } = {}) {
+  if (!mechanicRollerManager || typeof mechanicRollerManager.toggleFromHotkey !== 'function') {
+    return { handled: false }
+  }
+  return mechanicRollerManager.toggleFromHotkey({
+    shortcutBackend,
+    onStarted: () => {
+      try { combatFeatureUsage?.record?.({ featureId: 'mechanic_roller' }) } catch { /* ignore telemetry failure */ }
+    }
+  })
 }
 
 export function updateCombatAutomationTiming(value = {}) {
@@ -359,11 +529,13 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
 
 export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
   processTools = { python, window, fileWatcher }
+  combatFeatureUsage = featureUsage || null
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
   unsubscribeClientEvents = clientEventsService?.onSnapshot?.(() => {
     syncAreaGate()
   }) || null
+  bindElevatedBrokerHotUpgrade(elevatedAutomation)
   latestAreaGate = readAreaGate(autoPauseInSafeZone)
   mechanicRollerManager = typeof MapMechanicRollerManager === 'function'
     ? new MapMechanicRollerManager({
@@ -404,13 +576,19 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     }
     startingPotion = true
     try {
-      const config = normalizeValidPotionConfig(payload.config)
+      const initialConfig = normalizeValidPotionConfig(payload.config)
+      const startRevision = potionConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
-      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
+      autoPauseInSafeZone = initialConfig.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
       if (isAlive(potionProcess)) {
         return { success: true, alreadyRunning: true, processId: potionProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
+      // 等待期间若并发收到 combat-update-potion-config，优先采用最新配置，避免旧启动参数反写覆盖
+      const config = potionConfigRevision > startRevision && latestPotionConfig
+        ? normalizeValidPotionConfig(latestPotionConfig)
+        : initialConfig
+      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
         mode: 'potion',
@@ -500,15 +678,23 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     }
     startingLoop = true
     try {
-      const config = normalizeValidLoopConfig(payload.config)
+      const initialConfig = normalizeValidLoopConfig(payload.config)
+      const startRevision = loopConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
-      const validation = validateLoopAssist(config)
-      if (!validation.isValid) throw new Error(validation.errors[0] || '循环按键配置无效')
-      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
+      const initialValidation = validateLoopAssist(initialConfig)
+      if (!initialValidation.isValid) throw new Error(initialValidation.errors[0] || '循环按键配置无效')
+      autoPauseInSafeZone = initialConfig.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
       if (isAlive(loopProcess)) {
         return { success: true, alreadyRunning: true, processId: loopProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
+      // 等待期间若并发收到 combat-update-loop-config，优先采用最新配置，避免旧启动参数反写覆盖
+      const config = loopConfigRevision > startRevision && latestLoopConfig
+        ? normalizeValidLoopConfig(latestLoopConfig)
+        : initialConfig
+      const validation = validateLoopAssist(config)
+      if (!validation.isValid) throw new Error(validation.errors[0] || '循环按键配置无效')
+      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
         mode: 'loop',
@@ -604,21 +790,35 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     }
   })
 
+  const PORTAL_LOCK_OWNER = '一键回城'
+
   ipcMain.handle('combat-execute-portal', async (_event, payload) => {
     if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
       return { success: false, error: '回城配置参数无效' }
     }
     if (isAlive(portalProcess) || startingPortal) {
-      return { success: false, busy: true, error: '回城流程正在执行' }
+      return { success: false, busy: true, code: 'AUTOMATION_LOCK_BUSY', lockOwner: PORTAL_LOCK_OWNER, error: '回城流程正在执行' }
     }
-    startingPortal = true
+    const config = normalizeCombatAssist(payload.config)
+    const validation = validatePortalAssist(config)
+    if (!validation.isValid) return { success: false, error: validation.errors[0] || '回城配置无效' }
+    const pythonPath = python.detectPythonPath()
+    if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
+    const lockGate = automationLock?.acquire?.(PORTAL_LOCK_OWNER) || { success: true }
+    if (!lockGate.success) {
+      return {
+        success: false,
+        busy: true,
+        code: 'AUTOMATION_LOCK_BUSY',
+        lockOwner: lockGate.owner || '',
+        error: lockGate.error || `另一项自动化正在运行：${lockGate.owner || '其他任务'}`
+      }
+    }
+    const request = { cancelled: false }
+    startingPortal = request
     try {
-      const config = normalizeCombatAssist(payload.config)
-      const validation = validatePortalAssist(config)
-      if (!validation.isValid) return { success: false, error: validation.errors[0] || '回城配置无效' }
-      const pythonPath = python.detectPythonPath()
-      if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
       const activation = await window.activateGameWindow('combat-portal')
+      if (request.cancelled) return { success: false, code: 'EMERGENCY_STOPPED', error: '回城已停止' }
       if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
       const portalTiming = pythonAutomationTiming(payload.automationTiming)
       const { scriptPath, configPath } = prepareFiles(fileWatcher, combatRuntimeConfig(config, portalTiming, createDefaultCombatAreaGate()), 'portal')
@@ -632,7 +832,8 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       portalProcess = null
       return { success: false, error: error.message }
     } finally {
-      startingPortal = false
+      startingPortal = null
+      automationLock?.release?.(PORTAL_LOCK_OWNER)
     }
   })
 
@@ -650,15 +851,6 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   ipcMain.handle('combat-mechanic-roll-stop', async () => {
     if (!mechanicRollerManager) return { success: true, stopped: false, alreadyStopped: true }
     return mechanicRollerManager.stop('user')
-  })
-
-  ipcMain.handle('combat-mechanic-roll-probe', async (_event, payload) => {
-    if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
-    const result = await mechanicRollerManager.probe(payload)
-    if (result?.success === false && shouldRecordMechanicOcrFailure(result)) {
-      try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
-    }
-    return result
   })
 
   ipcMain.handle('combat-mechanic-roll-status', async () => {
@@ -679,6 +871,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     return mechanicFeedbackOverlay?.markRendererReady?.(event?.sender) || null
   })
 
+  ipcMain.handle('combat-mechanic-feedback-frame', (event, id, appliedAt, frameAt) =>
+    mechanicFeedbackOverlay?.markFrame?.(event.sender, id, appliedAt, frameAt) || false)
+
   ipcMain.handle('combat-mechanic-roll-sync-runtime', async (_event, payload = {}) => {
     if (!mechanicRollerManager) return { success: false }
     const normalizedPayload = isPlainObject(payload) ? payload : {}
@@ -689,6 +884,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
 export async function cleanupCombatProcesses() {
   unsubscribeClientEvents?.()
   unsubscribeClientEvents = null
+  disposeElevatedConnected?.()
+  disposeElevatedConnected = null
+  combatFeatureUsage = null
   const tasks = []
   if (mechanicRollerManager) {
     const target = mechanicRollerManager
@@ -696,7 +894,7 @@ export async function cleanupCombatProcesses() {
     tasks.push(target.cleanup())
   }
   const processes = [potionProcess, loopProcess, portalProcess].filter(isAlive)
-  if (processes.length) {
+  if (processes.length || startingPortal) {
     tasks.push(
       stopPotionAutomation(),
       stopLoopAutomation(),

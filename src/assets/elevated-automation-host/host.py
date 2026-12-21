@@ -3,6 +3,7 @@
 """薄高权限自动化 Host：仅接受固定操作白名单并通过单连接命名管道受控执行。"""
 
 import base64
+import codecs
 import ctypes
 import json
 import os
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,8 @@ ALLOWED_ENV_KEYS = frozenset({
     "POE_PARSE_TRANSPORT",
     "FAUSTUS_TIMING",
     "OC_DISABLE_DOT_ACCESS_WARNING",
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
     "PYTHONUNBUFFERED",
     "PYTHONIOENCODING",
     "PYTHONUTF8",
@@ -172,10 +176,13 @@ def validate_spawn_message(message, specs=OPERATION_SPECS):
     if "scriptContent" in message or "copyStashTabSelector" in message:
         raise HostBoundaryError("FORBIDDEN_SCRIPT_CONTENT", "高权限 Host 禁止执行任意动态脚本内容")
     allowed_keys = {
-        "type", "requestId", "operationId", "args", "env", "stdin", "config",
+        "type", "requestId", "operationId", "args", "env", "stdin", "config", "resident",
     }
     if not set(message).issubset(allowed_keys):
         raise HostBoundaryError("INVALID_SPAWN", "启动消息包含未授权字段")
+    resident = message.get("resident", False)
+    if type(resident) is not bool:
+        raise HostBoundaryError("INVALID_SPAWN", "resident 标识必须是布尔值")
     operation_id = message.get("operationId")
     if type(operation_id) is not str or operation_id not in specs:
         raise HostBoundaryError("UNKNOWN_OPERATION", "请求不在固定高权限操作白名单中")
@@ -221,6 +228,7 @@ def validate_spawn_message(message, specs=OPERATION_SPECS):
         "env": filtered_env,
         "stdin": stdin_mode,
         "config": config,
+        "resident": resident,
     }
 
 
@@ -359,20 +367,71 @@ class WindowsJob:
             self.handle = None
 
 
+class _SerialInbox:
+    """单消费者有界队列。主管道只入队，绝不等待子进程读取或热键线程回执。"""
+
+    def __init__(self, name, consume, on_close=None):
+        self.condition = threading.Condition()
+        self.pending = deque()
+        self.size = 0
+        self.closed = False
+        self.consume = consume
+        self.on_close = on_close
+        threading.Thread(target=self._run, name=name, daemon=True).start()
+
+    def submit(self, item, size):
+        with self.condition:
+            if self.closed or len(self.pending) >= 1024 or self.size + size > MAX_MESSAGE_BYTES:
+                return False
+            self.pending.append((item, size))
+            self.size += size
+            self.condition.notify()
+            return True
+
+    def close(self, *, discard=False):
+        with self.condition:
+            self.closed = True
+            if discard:
+                self.pending.clear()
+                self.size = 0
+            self.condition.notify()
+
+    def _run(self):
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.pending or self.closed)
+                    if not self.pending:
+                        return
+                    item, size = self.pending.popleft()
+                    self.size -= size
+                self.consume(item)
+                del item  # 常驻线程空闲时不持有上次的大块输入
+        finally:
+            self.close(discard=True)
+            if self.on_close:
+                self.on_close()
+
+
 class ManagedWorker:
     """运行单个受管 Python 子进程并双向桥接 stdin/stdout/stderr。"""
 
-    def __init__(self, request_id, process, job, temp_dir, on_event, on_done):
+    def __init__(self, request_id, process, job, temp_dir, on_event, on_done, *, resident=False, trace_stdout=False):
         self.request_id = request_id
+        self.trace_stdout = trace_stdout
         self.process = process
         self.job = job
         self.temp_dir = temp_dir
         self.on_event = on_event
         self.on_done = on_done
-        self.stdin_lock = threading.Lock()
+        self.resident = bool(resident)
+        self.stdin_inbox = _SerialInbox(
+            "elevated-stdin-" + request_id[:8], self._write_input, self._close_input
+        ) if process.stdin is not None else None
         self.lock = threading.RLock()
         self.cleaned = False
         self.stopped = False
+        self._stop_reaper_started = False
         self.stdout_thread = threading.Thread(target=self._pump_stream, args=(process.stdout, "stdout"), daemon=True)
         self.stderr_thread = threading.Thread(target=self._pump_stream, args=(process.stderr, "stderr"), daemon=True)
         self.wait_thread = threading.Thread(target=self._wait_exit, daemon=True)
@@ -384,31 +443,53 @@ class ManagedWorker:
     def process_id(self):
         return int(self.process.pid)
 
-    def write_stdin(self, text):
-        with self.stdin_lock:
-            stream = self.process.stdin
-            if stream is None or stream.closed:
-                return False
-            try:
-                stream.write(text.encode("utf-8"))
-                stream.flush()
-                return True
-            except OSError:
-                return False
+    def _write_input(self, data):
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            self.stdin_inbox.close(discard=True)
 
-    def close_stdin(self):
-        with self.stdin_lock:
-            stream = self.process.stdin
-            if stream is not None and not stream.closed:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
+    def _close_input(self):
+        try:
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def write_stdin(self, text):
+        if not self.stdin_inbox or self.stdin_inbox.closed:
+            return False
+        data = text.encode("utf-8")
+        if self.stdin_inbox.submit(data, len(data)):
+            return True
+        # 不允许丢弃部分自动化命令后继续运行。
+        if not self.stdin_inbox.closed:
+            self.stop()
+        return False
+
+    def close_stdin(self, *, discard=False):
+        if self.stdin_inbox:
+            self.stdin_inbox.close(discard=discard)
+
+    def _reap_after_stop(self):
+        try:
+            self.process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            try:
+                self.process.kill()
+            except OSError:
+                pass
+        except Exception:
+            pass
 
     def stop(self):
+        should_spawn_reaper = False
         with self.lock:
             self.stopped = True
-        self.close_stdin()
+            if not self._stop_reaper_started:
+                self._stop_reaper_started = True
+                should_spawn_reaper = True
+        self.close_stdin(discard=True)
         try:
             self.job.terminate()
         except Exception:
@@ -418,27 +499,37 @@ class ManagedWorker:
                 self.process.terminate()
             except OSError:
                 pass
-            try:
-                self.process.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                try:
-                    self.process.kill()
-                except OSError:
-                    pass
+            if should_spawn_reaper and self.process.poll() is None:
+                threading.Thread(
+                    target=self._reap_after_stop,
+                    name=f"elevated-worker-reap-{self.request_id[:8]}",
+                    daemon=True,
+                ).start()
         return True
 
     def _pump_stream(self, stream, kind):
         if stream is None:
             return
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             while True:
                 chunk = stream.read1(MAX_STDOUT_CHUNK) if hasattr(stream, "read1") else stream.read(MAX_STDOUT_CHUNK)
                 if not chunk:
                     break
+                text = decoder.decode(chunk, final=False)
+                if text:
+                    self.on_event({
+                        "type": kind,
+                        "requestId": self.request_id,
+                        "data": text,
+                        **({"hostReadAt": time.time_ns() // 1_000_000} if self.trace_stdout and kind == "stdout" else {}),
+                    })
+            tail = decoder.decode(b"", final=True)
+            if tail:
                 self.on_event({
                     "type": kind,
                     "requestId": self.request_id,
-                    "data": chunk.decode("utf-8", "replace"),
+                    "data": tail,
                 })
         except Exception:
             pass
@@ -472,7 +563,7 @@ class ManagedWorker:
             if self.cleaned:
                 return
             self.cleaned = True
-        self.close_stdin()
+        self.close_stdin(discard=True)
         for stream in (self.process.stdout, self.process.stderr):
             if stream is not None and not stream.closed:
                 try:
@@ -542,7 +633,16 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
             shutil.rmtree(temp_dir, ignore_errors=True)
         raise
 
-    return ManagedWorker(request["requestId"], process, job, temp_dir, on_event, on_done)
+    return ManagedWorker(
+        request["requestId"],
+        process,
+        job,
+        temp_dir,
+        on_event,
+        on_done,
+        resident=bool(request.get("resident", False)),
+        trace_stdout=request["operationId"] == "combat.mechanic-roll",
+    )
 
 
 class PipeChannel:
@@ -556,8 +656,8 @@ class PipeChannel:
         self.closed = False
 
     def receive(self):
-        idle_sleep = 0.005
-        max_idle_sleep = 0.05
+        idle_sleep = 0.002
+        max_idle_sleep = 0.01
         while True:
             newline = self.buffer.find(b"\n")
             if newline >= 0:
@@ -585,18 +685,24 @@ class PipeChannel:
                 continue
             if not chunk:
                 return None
-            idle_sleep = 0.005
+            idle_sleep = 0.002
             self.buffer.extend(chunk)
 
     def send(self, message):
         if self.closed or not _plain_object(message):
             return False
-        body = (json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        if len(body) > MAX_MESSAGE_BYTES:
-            raise HostBoundaryError("MESSAGE_TOO_LARGE", "命名管道消息超限")
+        def encode(payload):
+            body = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            if len(body) > MAX_MESSAGE_BYTES:
+                raise HostBoundaryError("MESSAGE_TOO_LARGE", "命名管道消息超限")
+            return body
+
+        body = None if "hostReadAt" in message else encode(message)
         with self.write_lock:
             if self.closed:
                 return False
+            if body is None:
+                body = encode({**message, "hostSendAt": time.time_ns() // 1_000_000})
             self.api.write_pipe(self.handle, body)
             return True
 
@@ -609,10 +715,408 @@ class PipeChannel:
             return True
 
 
-class AutomationHostSession:
-    """管理单个 UI 命名管道会话内的受管高权限进程。"""
+MAX_HOTKEY_ENTRIES = 64
+WM_QUIT = 0x0012
+WM_HOTKEY = 0x0312
+WM_APP_HOTKEY_SYNC = 0x8001
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
 
-    def __init__(self, resource_root, *, worker_factory=spawn_managed_worker):
+_MODIFIER_MAP = {
+    "ctrl": ("ctrl", MOD_CONTROL),
+    "control": ("ctrl", MOD_CONTROL),
+    "commandorcontrol": ("ctrl", MOD_CONTROL),
+    "cmdorctrl": ("ctrl", MOD_CONTROL),
+    "alt": ("alt", MOD_ALT),
+    "shift": ("shift", MOD_SHIFT),
+    "super": ("meta", MOD_WIN),
+    "meta": ("meta", MOD_WIN),
+}
+
+_SPECIAL_VK_MAP = {
+    "space": 0x20,
+    "spacebar": 0x20,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "tab": 0x09,
+    "up": 0x26,
+    "arrowup": 0x26,
+    "down": 0x28,
+    "arrowdown": 0x28,
+    "left": 0x25,
+    "arrowleft": 0x25,
+    "right": 0x27,
+    "arrowright": 0x27,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "home": 0x24,
+    "end": 0x23,
+    "insert": 0x2D,
+}
+
+
+def parse_accelerator_to_win32(accelerator):
+    """将 Electron 规范化快捷键解析为 Win32 RegisterHotKey 所需的 (fsModifiers, vk)。"""
+    if type(accelerator) is not str:
+        return None
+    text = accelerator.strip()
+    if not text:
+        return None
+    parts = [part.strip() for part in text.split("+")]
+    if not parts or any(not part for part in parts):
+        return None
+    modifiers = 0
+    seen_groups = set()
+    vk = None
+    for index, part in enumerate(parts):
+        lower = part.lower()
+        is_last = index == len(parts) - 1
+        if lower in _MODIFIER_MAP:
+            if is_last:
+                return None
+            group, flag = _MODIFIER_MAP[lower]
+            if group in seen_groups:
+                return None
+            seen_groups.add(group)
+            modifiers |= flag
+            continue
+        if not is_last:
+            return None
+        if len(lower) == 1 and ("a" <= lower <= "z" or "0" <= lower <= "9"):
+            vk = ord(lower.upper())
+        elif re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", lower):
+            vk = 0x70 + (int(lower[1:]) - 1)
+        elif re.fullmatch(r"num(?:pad)?[0-9]", lower):
+            vk = 0x60 + int(lower[-1])
+        elif lower in _SPECIAL_VK_MAP:
+            vk = _SPECIAL_VK_MAP[lower]
+        else:
+            return None
+    if vk is None:
+        return None
+    return (modifiers | MOD_NOREPEAT, vk)
+
+
+def validate_hotkey_sync_message(message):
+    if not _plain_object(message) or message.get("type") != "hotkey-sync":
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键同步消息无效")
+    if not set(message).issubset({"type", "requestId", "shortcuts", "forceReregister"}):
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键同步消息包含未授权字段")
+    request_id = _validate_uuid4(message.get("requestId"))
+    force_reregister = message.get("forceReregister", False)
+    if type(force_reregister) is not bool:
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "forceReregister 字段无效")
+    shortcuts = message.get("shortcuts", [])
+    if type(shortcuts) is not list or len(shortcuts) > MAX_HOTKEY_ENTRIES:
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键列表无效或超限")
+    entries = []
+    for item in shortcuts:
+        if not _plain_object(item):
+            raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键条目必须是对象")
+        if not set(item).issubset({"key", "accelerator"}):
+            raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键条目包含未授权字段")
+        key = item.get("key", "")
+        accelerator = item.get("accelerator", "")
+        if type(key) is not str or type(accelerator) is not str or "\0" in key or "\0" in accelerator:
+            raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键条目字段无效")
+        acc_clean = accelerator.strip()
+        if not acc_clean:
+            continue
+        entries.append({"key": key.strip(), "accelerator": acc_clean})
+    return {"requestId": request_id, "shortcuts": entries, "forceReregister": force_reregister}
+
+
+class _Win32Msg(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+
+class Win32HotkeyApi:
+    """最小 Win32 原生 RegisterHotKey 消息泵封装（纯注册热键消息循环，不使用低级键盘钩子）。"""
+
+    def __init__(self):
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        self.user32.RegisterHotKey.restype = wintypes.BOOL
+        self.user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.UnregisterHotKey.restype = wintypes.BOOL
+        self.user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(_Win32Msg), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT,
+        ]
+        self.user32.PeekMessageW.restype = wintypes.BOOL
+        self.user32.GetMessageW.argtypes = [
+            ctypes.POINTER(_Win32Msg), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+        ]
+        self.user32.GetMessageW.restype = ctypes.c_int
+        self.user32.PostThreadMessageW.argtypes = [
+            wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        self.user32.PostThreadMessageW.restype = wintypes.BOOL
+        self.kernel32.GetCurrentThreadId.argtypes = []
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    def init_thread_queue(self):
+        msg = _Win32Msg()
+        self.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        return int(self.kernel32.GetCurrentThreadId())
+
+    def register_hotkey(self, hotkey_id, modifiers, vk):
+        ctypes.set_last_error(0)
+        ok = bool(self.user32.RegisterHotKey(None, int(hotkey_id), int(modifiers), int(vk)))
+        if ok:
+            return True, 0
+        err = int(ctypes.get_last_error())
+        if err == 87 and (modifiers & MOD_NOREPEAT):
+            ctypes.set_last_error(0)
+            ok2 = bool(self.user32.RegisterHotKey(None, int(hotkey_id), int(modifiers & ~MOD_NOREPEAT), int(vk)))
+            return ok2, 0 if ok2 else int(ctypes.get_last_error())
+        return False, err
+
+    def unregister_hotkey(self, hotkey_id):
+        try:
+            return bool(self.user32.UnregisterHotKey(None, int(hotkey_id)))
+        except Exception:
+            return False
+
+    def get_message(self):
+        msg = _Win32Msg()
+        ret = int(self.user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
+        if ret <= 0:
+            return None
+        return int(msg.message), int(msg.wParam)
+
+    def post_thread_message(self, thread_id, message, wparam=0, lparam=0):
+        return bool(self.user32.PostThreadMessageW(int(thread_id), int(message), int(wparam), int(lparam)))
+
+
+class ElevatedHotkeyController:
+    """在高权限 Host 专属线程中托管原生 Win32 RegisterHotKey，绕过普通权限 UIPI 拦截。"""
+
+    def __init__(self, on_triggered, *, api=None):
+        self._on_triggered = on_triggered
+        self._api = api
+        self._lock = threading.RLock()
+        self._thread = None
+        self._thread_id = None
+        self._ready = threading.Event()
+        self._pending = []
+        self._closed = False
+        self._next_id = 1
+        self._registered_by_acc = {}
+        self._id_to_entry = {}
+
+    def _ensure_api(self):
+        if self._api is None:
+            if os.name != "nt":
+                return None
+            self._api = Win32HotkeyApi()
+        return self._api
+
+    def _ensure_started(self):
+        with self._lock:
+            if self._closed:
+                return False
+            api = self._ensure_api()
+            if api is None:
+                return False
+            if self._thread is not None and self._thread.is_alive():
+                return True
+            self._ready.clear()
+            self._thread_id = None
+            self._thread = threading.Thread(target=self._run_loop, name="elevated-hotkey-loop", daemon=True)
+            self._thread.start()
+        return self._ready.wait(timeout=3.0) and self._thread_id is not None
+
+    def _apply_entries_on_loop_thread(self, entries, *, force_reregister=False):
+        api = self._api
+        desired = {}
+        failed_details = []
+        for item in entries:
+            acc = item["accelerator"]
+            key = item["key"]
+            if acc in desired:
+                continue
+            parsed = parse_accelerator_to_win32(acc)
+            if parsed is None:
+                failed_details.append({"key": key, "accelerator": acc, "reason": "invalid"})
+                continue
+            modifiers, vk = parsed
+            desired[acc] = {"key": key, "accelerator": acc, "modifiers": modifiers, "vk": vk}
+
+        for acc in list(self._registered_by_acc.keys()):
+            current = self._registered_by_acc[acc]
+            target = desired.get(acc)
+            if (
+                force_reregister
+                or target is None
+                or target["modifiers"] != current["modifiers"]
+                or target["vk"] != current["vk"]
+            ):
+                api.unregister_hotkey(current["id"])
+                self._registered_by_acc.pop(acc, None)
+                self._id_to_entry.pop(current["id"], None)
+
+        for acc, target in desired.items():
+            existing = self._registered_by_acc.get(acc)
+            if existing is not None:
+                existing["key"] = target["key"]
+                continue
+            hotkey_id = self._next_id
+            self._next_id += 1
+            if self._next_id >= 0xBFF0:
+                self._next_id = 1
+            ok, win_err = api.register_hotkey(hotkey_id, target["modifiers"], target["vk"])
+            if ok:
+                record = {
+                    "id": hotkey_id,
+                    "key": target["key"],
+                    "accelerator": acc,
+                    "modifiers": target["modifiers"],
+                    "vk": target["vk"],
+                }
+                self._registered_by_acc[acc] = record
+                self._id_to_entry[hotkey_id] = record
+            else:
+                failed_details.append({
+                    "key": target["key"],
+                    "accelerator": acc,
+                    "reason": "occupied",
+                    "winError": win_err,
+                })
+
+        return {
+            "registered": list(self._registered_by_acc.keys()),
+            "failed": [item["accelerator"] for item in failed_details],
+            "failedDetails": failed_details,
+        }
+
+    def _drain_pending_on_loop_thread(self):
+        with self._lock:
+            batch = self._pending[:]
+            self._pending.clear()
+        if not batch:
+            return
+        latest = batch[-1]
+        force_reregister = any(bool(req.get("force_reregister")) for req in batch)
+        result = self._apply_entries_on_loop_thread(
+            latest["entries"],
+            force_reregister=force_reregister,
+        )
+        for req in batch:
+            req["result"] = result
+            req["done"].set()
+
+    def _run_loop(self):
+        api = self._api
+        try:
+            self._thread_id = api.init_thread_queue()
+            self._ready.set()
+            self._drain_pending_on_loop_thread()
+            while True:
+                item = api.get_message()
+                if item is None:
+                    break
+                msg_id, wparam = item
+                if msg_id == WM_APP_HOTKEY_SYNC:
+                    self._drain_pending_on_loop_thread()
+                elif msg_id == WM_HOTKEY:
+                    entry = self._id_to_entry.get(wparam)
+                    if entry is not None:
+                        try:
+                            self._on_triggered(entry["key"], entry["accelerator"])
+                        except Exception:
+                            pass
+        finally:
+            for record in list(self._registered_by_acc.values()):
+                try:
+                    api.unregister_hotkey(record["id"])
+                except Exception:
+                    pass
+            self._registered_by_acc.clear()
+            self._id_to_entry.clear()
+            with self._lock:
+                batch = self._pending[:]
+                self._pending.clear()
+            for req in batch:
+                if req["result"] is None:
+                    req["result"] = {"registered": [], "failed": [], "failedDetails": []}
+                req["done"].set()
+            self._ready.set()
+
+    def sync_hotkeys(self, entries, timeout_seconds=3.0, *, force_reregister=False):
+        with self._lock:
+            if self._closed:
+                return {"registered": [], "failed": [], "failedDetails": []}
+            if not entries and (self._thread is None or not self._thread.is_alive()):
+                return {"registered": [], "failed": [], "failedDetails": []}
+        if not self._ensure_started():
+            failed_details = [
+                {"key": item["key"], "accelerator": item["accelerator"], "reason": "unavailable"}
+                for item in entries
+            ]
+            return {
+                "registered": [],
+                "failed": [item["accelerator"] for item in failed_details],
+                "failedDetails": failed_details,
+            }
+        done = threading.Event()
+        req = {
+            "entries": list(entries),
+            "force_reregister": bool(force_reregister),
+            "done": done,
+            "result": None,
+        }
+        with self._lock:
+            if self._closed:
+                return {"registered": [], "failed": [], "failedDetails": []}
+            self._pending.append(req)
+            thread_id = self._thread_id
+        if thread_id is not None:
+            self._api.post_thread_message(thread_id, WM_APP_HOTKEY_SYNC, 0, 0)
+        if not done.wait(timeout=max(0.5, float(timeout_seconds))):
+            return {
+                "registered": list(self._registered_by_acc.keys()),
+                "failed": [item["accelerator"] for item in entries if item["accelerator"] not in self._registered_by_acc],
+                "failedDetails": [
+                    {"key": item["key"], "accelerator": item["accelerator"], "reason": "timeout"}
+                    for item in entries if item["accelerator"] not in self._registered_by_acc
+                ],
+            }
+        return req["result"] or {"registered": [], "failed": [], "failedDetails": []}
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            thread = self._thread
+            thread_id = self._thread_id
+            api = self._api
+        if thread is not None and thread.is_alive():
+            if api is not None and thread_id is not None:
+                try:
+                    api.post_thread_message(thread_id, WM_QUIT, 0, 0)
+                except Exception:
+                    pass
+            thread.join(timeout=1.5)
+
+
+class AutomationHostSession:
+    """管理单个 UI 命名管道会话内的受管高权限进程与原生热键监听。"""
+
+    def __init__(self, resource_root, *, worker_factory=spawn_managed_worker, hotkey_api=None):
         self.resource_root = Path(resource_root)
         self.worker_factory = worker_factory
         self.channel = None
@@ -620,6 +1124,7 @@ class AutomationHostSession:
         self.active = {}
         self.used_request_ids = set()
         self.closed = False
+        self.hotkey_controller = ElevatedHotkeyController(self._on_hotkey_triggered, api=hotkey_api)
 
     def serve(self, channel):
         self.channel = channel
@@ -627,8 +1132,10 @@ class AutomationHostSession:
             "type": "hello",
             "protocolVersion": 1,
             "hostProcessId": os.getpid(),
+            "capabilities": ["hotkey-bridge"],
         })
         shutdown_requested = False
+        sync_inbox = _SerialInbox("elevated-hotkey-sync", self._handle_hotkey_sync)
         try:
             while not shutdown_requested:
                 message = channel.receive()
@@ -644,17 +1151,85 @@ class AutomationHostSession:
                 elif kind == "stop":
                     self.stop(message.get("requestId"))
                 elif kind == "stop-all":
-                    self.stop_all()
+                    include_resident = message.get("includeResident", True)
+                    self.stop_all(include_resident=True if include_resident is None else bool(include_resident))
+                elif kind == "hotkey-sync":
+                    size = len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                    if not sync_inbox.submit(message, size):
+                        shortcuts = message.get("shortcuts")
+                        failed = [
+                            item["accelerator"] for item in shortcuts[:MAX_HOTKEY_ENTRIES]
+                            if _plain_object(item) and type(item.get("accelerator")) is str
+                        ] if type(shortcuts) is list else []
+                        self._safe_send({
+                            "type": "hotkey-sync-result", "requestId": message.get("requestId"),
+                            "registered": [], "failed": failed, "failedDetails": [],
+                            "error": "HOTKEY_SYNC_QUEUE_FULL",
+                        })
                 elif kind == "shutdown":
                     shutdown_requested = True
                 else:
                     raise HostBoundaryError("INVALID_CONTROL", "未知控制消息")
             return shutdown_requested
         finally:
+            sync_inbox.close(discard=True)
             with self.condition:
                 self.closed = True
+            self.close_hotkeys()
             self.stop_all()
             self.wait_for_idle(5.0)
+
+    def _on_hotkey_triggered(self, key, accelerator):
+        self._safe_send({
+            "type": "hotkey-triggered",
+            "key": str(key or ""),
+            "accelerator": str(accelerator or ""),
+        })
+
+    def _handle_hotkey_sync(self, message):
+        request_id = message.get("requestId") if _plain_object(message) else None
+        try:
+            request = validate_hotkey_sync_message(message)
+            request_id = request["requestId"]
+            result = self.hotkey_controller.sync_hotkeys(
+                request["shortcuts"],
+                force_reregister=request["forceReregister"],
+            )
+            self._safe_send({
+                "type": "hotkey-sync-result",
+                "requestId": request_id,
+                "registered": result.get("registered", []),
+                "failed": result.get("failed", []),
+                "failedDetails": result.get("failedDetails", []),
+            })
+        except HostBoundaryError as error:
+            if type(request_id) is str:
+                self._safe_send({
+                    "type": "hotkey-sync-result",
+                    "requestId": request_id,
+                    "registered": [],
+                    "failed": [],
+                    "failedDetails": [],
+                    "error": error.message,
+                    "code": error.code,
+                })
+        except Exception as error:
+            if type(request_id) is str:
+                self._safe_send({
+                    "type": "hotkey-sync-result",
+                    "requestId": request_id,
+                    "registered": [],
+                    "failed": [],
+                    "failedDetails": [],
+                    "error": str(error)[:240] or "高权限热键同步失败",
+                    "code": "HOTKEY_SYNC_FAILED",
+                })
+
+    def close_hotkeys(self):
+        try:
+            self.hotkey_controller.close()
+        except Exception:
+            pass
 
     def _safe_send(self, payload):
         try:
@@ -740,9 +1315,12 @@ class AutomationHostSession:
             return False
         return bool(worker.stop())
 
-    def stop_all(self):
+    def stop_all(self, *, include_resident=True):
         with self.condition:
-            workers = list(self.active.values())
+            workers = [
+                worker for worker in self.active.values()
+                if include_resident or not getattr(worker, "resident", False)
+            ]
         ok = True
         for worker in workers:
             try:
@@ -769,16 +1347,35 @@ def verify_pipe_client(api, pipe_handle, expected_process_id):
     return True
 
 
+class _Overlapped(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_void_p),
+        ("InternalHigh", ctypes.c_void_p),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
+    ]
+
+
 class WindowsPipeApi:
-    """最小 Win32 命名管道服务端，DACL 仅授权当前登录用户。"""
+    """最小 Win32 命名管道服务端（Overlapped 全双工阻塞等待，DACL 仅授权当前登录用户）。"""
 
     _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _ERROR_BROKEN_PIPE = 109
+    _ERROR_NO_DATA = 232
+    _ERROR_PIPE_CONNECTED = 535
+    _ERROR_OPERATION_ABORTED = 995
+    _ERROR_IO_PENDING = 997
+    _WAIT_OBJECT_0 = 0
+    _INFINITE = 0xFFFFFFFF
 
     def __init__(self):
         if os.name != "nt":
             raise HostBoundaryError("WINDOWS_REQUIRED", "高权限 Host 仅支持 Windows")
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._pipe_states = {}
+        self._state_lock = threading.Lock()
         self._configure_signatures()
 
     def _configure_signatures(self):
@@ -788,6 +1385,24 @@ class WindowsPipeApi:
         self.kernel32.OpenProcess.restype = wintypes.HANDLE
         self.kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         self.kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        self.kernel32.WaitForMultipleObjects.argtypes = [
+            wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD,
+        ]
+        self.kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+        self.kernel32.CreateEventW.argtypes = [
+            ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR,
+        ]
+        self.kernel32.CreateEventW.restype = wintypes.HANDLE
+        self.kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+        self.kernel32.SetEvent.restype = wintypes.BOOL
+        self.kernel32.ResetEvent.argtypes = [wintypes.HANDLE]
+        self.kernel32.ResetEvent.restype = wintypes.BOOL
+        self.kernel32.GetOverlappedResult.argtypes = [
+            wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+        ]
+        self.kernel32.GetOverlappedResult.restype = wintypes.BOOL
+        self.kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        self.kernel32.CancelIoEx.restype = wintypes.BOOL
         self.kernel32.CreateNamedPipeW.argtypes = [
             wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
             wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -840,6 +1455,27 @@ class WindowsPipeApi:
         ]
         self.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
+    def _create_manual_event(self):
+        event = self.kernel32.CreateEventW(None, True, False, None)
+        if not event:
+            self._raise_last("PIPE_EVENT_FAILED", "无法创建命名管道同步事件")
+        return event
+
+    def _get_pipe_state(self, handle):
+        with self._state_lock:
+            return self._pipe_states.get(handle)
+
+    def _wait_overlapped(self, handle, overlapped, io_event, close_event, transferred):
+        handles = (wintypes.HANDLE * 2)(io_event, close_event)
+        wait_result = self.kernel32.WaitForMultipleObjects(2, handles, False, self._INFINITE)
+        if wait_result == self._WAIT_OBJECT_0:
+            ok = self.kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), False)
+            return ok, 0 if ok else ctypes.get_last_error()
+        # 关闭信号触发：取消挂起 IO 并等待内核释放缓冲区引用
+        self.kernel32.CancelIoEx(handle, ctypes.byref(overlapped))
+        self.kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), True)
+        return False, self._ERROR_OPERATION_ABORTED
+
     def _raise_last(self, code, message):
         raise HostBoundaryError(code, f"{message}（Win32 {ctypes.get_last_error()}）")
 
@@ -891,7 +1527,7 @@ class WindowsPipeApi:
         try:
             handle = self.kernel32.CreateNamedPipeW(
                 pipe_name,
-                0x00000003 | 0x00080000,  # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+                0x00000003 | 0x00080000 | 0x40000000,  # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED
                 0x00000000 | 0x00000008,  # PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS
                 1,
                 64 * 1024,
@@ -903,13 +1539,49 @@ class WindowsPipeApi:
             self.kernel32.LocalFree(descriptor)
         if handle in (None, 0, self._INVALID_HANDLE):
             self._raise_last("PIPE_CREATE_FAILED", "无法创建命名管道")
+        read_event = None
+        write_event = None
+        close_event = None
+        try:
+            read_event = self._create_manual_event()
+            write_event = self._create_manual_event()
+            close_event = self._create_manual_event()
+        except Exception:
+            for ev in (read_event, write_event, close_event):
+                if ev:
+                    self.kernel32.CloseHandle(ev)
+            self.kernel32.CloseHandle(handle)
+            raise
+        with self._state_lock:
+            self._pipe_states[handle] = {
+                "read_event": read_event,
+                "write_event": write_event,
+                "close_event": close_event,
+                "closed": False,
+            }
         return handle
 
     def connect(self, handle):
-        if self.kernel32.ConnectNamedPipe(handle, None):
+        state = self._get_pipe_state(handle)
+        if state is None:
+            if self.kernel32.ConnectNamedPipe(handle, None):
+                return True
+            if ctypes.get_last_error() == self._ERROR_PIPE_CONNECTED:
+                return True
+            self._raise_last("PIPE_CONNECT_FAILED", "命名管道连接失败")
+        self.kernel32.ResetEvent(state["read_event"])
+        ov = _Overlapped(hEvent=state["read_event"])
+        if self.kernel32.ConnectNamedPipe(handle, ctypes.byref(ov)):
             return True
-        if ctypes.get_last_error() == 535:  # ERROR_PIPE_CONNECTED
+        error = ctypes.get_last_error()
+        if error == self._ERROR_PIPE_CONNECTED:
             return True
+        if error == self._ERROR_IO_PENDING:
+            transferred = wintypes.DWORD()
+            ok, wait_error = self._wait_overlapped(handle, ov, state["read_event"], state["close_event"], transferred)
+            if ok:
+                return True
+            raise HostBoundaryError("PIPE_CONNECT_FAILED", f"命名管道连接失败（Win32 {wait_error}）")
         self._raise_last("PIPE_CONNECT_FAILED", "命名管道连接失败")
 
     def get_client_process_id(self, handle):
@@ -919,40 +1591,75 @@ class WindowsPipeApi:
         return int(process_id.value)
 
     def read_pipe(self, handle, maximum):
-        available = wintypes.DWORD()
-        if not self.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
-            error = ctypes.get_last_error()
-            if error in (109, 232):  # ERROR_BROKEN_PIPE / ERROR_NO_DATA
-                return b""
-            self._raise_last("PIPE_READ_FAILED", "命名管道读取失败")
-        if available.value == 0:
-            return None
+        state = self._get_pipe_state(handle)
+        if state is None or state["closed"]:
+            return b""
+        self.kernel32.ResetEvent(state["read_event"])
+        ov = _Overlapped(hEvent=state["read_event"])
         buffer = ctypes.create_string_buffer(maximum)
         read = wintypes.DWORD()
-        if not self.kernel32.ReadFile(handle, buffer, min(maximum, available.value), ctypes.byref(read), None):
-            error = ctypes.get_last_error()
-            if error in (109, 232):
+        if self.kernel32.ReadFile(handle, buffer, maximum, ctypes.byref(read), ctypes.byref(ov)):
+            return bytes(buffer.raw[:read.value])
+        error = ctypes.get_last_error()
+        if error in (self._ERROR_BROKEN_PIPE, self._ERROR_NO_DATA, self._ERROR_OPERATION_ABORTED):
+            return b""
+        if error == self._ERROR_IO_PENDING:
+            ok, wait_error = self._wait_overlapped(handle, ov, state["read_event"], state["close_event"], read)
+            if ok:
+                return bytes(buffer.raw[:read.value])
+            if wait_error in (self._ERROR_BROKEN_PIPE, self._ERROR_NO_DATA, self._ERROR_OPERATION_ABORTED):
                 return b""
-            self._raise_last("PIPE_READ_FAILED", "命名管道读取失败")
-        return bytes(buffer.raw[:read.value])
+            raise HostBoundaryError("PIPE_READ_FAILED", f"命名管道读取失败（Win32 {wait_error}）")
+        self._raise_last("PIPE_READ_FAILED", "命名管道读取失败")
 
     def write_pipe(self, handle, body):
+        state = self._get_pipe_state(handle)
+        if state is None or state["closed"]:
+            raise HostBoundaryError("PIPE_WRITE_FAILED", "命名管道已关闭")
         offset = 0
         while offset < len(body):
             chunk = body[offset:offset + 64 * 1024]
             buffer = ctypes.create_string_buffer(chunk, len(chunk))
             written = wintypes.DWORD()
-            if not self.kernel32.WriteFile(handle, buffer, len(chunk), ctypes.byref(written), None) or written.value <= 0:
+            self.kernel32.ResetEvent(state["write_event"])
+            ov = _Overlapped(hEvent=state["write_event"])
+            ok = self.kernel32.WriteFile(handle, buffer, len(chunk), ctypes.byref(written), ctypes.byref(ov))
+            if not ok:
+                error = ctypes.get_last_error()
+                if error == self._ERROR_IO_PENDING:
+                    ok, wait_error = self._wait_overlapped(
+                        handle, ov, state["write_event"], state["close_event"], written
+                    )
+                    if not ok:
+                        raise HostBoundaryError("PIPE_WRITE_FAILED", f"命名管道写入失败（Win32 {wait_error}）")
+                else:
+                    self._raise_last("PIPE_WRITE_FAILED", "命名管道写入失败")
+            if written.value <= 0:
                 self._raise_last("PIPE_WRITE_FAILED", "命名管道写入失败")
             offset += written.value
         return offset
 
     def close_pipe(self, handle):
-        if handle not in (None, 0, self._INVALID_HANDLE):
+        if handle in (None, 0, self._INVALID_HANDLE):
+            return
+        with self._state_lock:
+            state = self._pipe_states.pop(handle, None)
+        if state is not None:
+            state["closed"] = True
+            self.kernel32.SetEvent(state["close_event"])
             try:
-                self.kernel32.DisconnectNamedPipe(handle)
-            finally:
-                self.kernel32.CloseHandle(handle)
+                self.kernel32.CancelIoEx(handle, None)
+            except Exception:
+                pass
+        try:
+            self.kernel32.DisconnectNamedPipe(handle)
+        finally:
+            self.kernel32.CloseHandle(handle)
+            if state is not None:
+                for key in ("read_event", "write_event", "close_event"):
+                    ev = state.get(key)
+                    if ev:
+                        self.kernel32.CloseHandle(ev)
 
     def watch_parent_exit(self, parent_pid, on_exit):
         handle = self.kernel32.OpenProcess(0x00100000, False, parent_pid)  # SYNCHRONIZE
@@ -983,7 +1690,10 @@ def run_host(encoded_descriptor, *, api=None):
 
     threading.Thread(target=expire_unconnected_host, name="elevated-host-connect-timeout", daemon=True).start()
     if hasattr(pipe_api, "watch_parent_exit"):
-        pipe_api.watch_parent_exit(descriptor["parentProcessId"], lambda: (session.stop_all(), os._exit(0)))
+        pipe_api.watch_parent_exit(
+            descriptor["parentProcessId"],
+            lambda: (session.close_hotkeys(), session.stop_all(), os._exit(0)),
+        )
 
     try:
         pipe_api.connect(handle)

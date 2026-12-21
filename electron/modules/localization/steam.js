@@ -37,7 +37,7 @@ export function inspectSteamGame(gameDirectory, { readFile = fs.readFileSync, ex
   if (!/^\d+$/.test(app.buildid || '')) throw new Error('无法确定 Steam 游戏版本')
   const indexPath = path.join(gameRoot, 'Bundles2', '_.index.bin')
   if (!exists(indexPath) || !exists(path.join(gameRoot, 'PathOfExileSteam.exe'))) throw new Error('Steam 国际服游戏资源不完整')
-  return { gameDirectory: gameRoot, indexPath, manifestPath, buildId: app.buildid, stateFlags: Number(app.StateFlags), appId: STEAM_POE_APP_ID }
+  return { clientKind: 'steam', gameDirectory: gameRoot, indexPath, manifestPath, buildId: app.buildid, stateFlags: Number(app.StateFlags), appId: STEAM_POE_APP_ID }
 }
 
 export async function discoverSteamGames({ platform = process.platform, execFileImpl = runFile, exists = fs.existsSync, readFile = fs.readFileSync } = {}) {

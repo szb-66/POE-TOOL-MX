@@ -9,8 +9,9 @@ function failureFor(action, reason) {
 }
 
 export class EmergencyStopCoordinator {
-  constructor(actions = []) {
+  constructor(actions = [], postActions = []) {
     this.actions = actions
+    this.postActions = Array.isArray(postActions) ? postActions : []
     this.inFlight = null
   }
 
@@ -22,15 +23,14 @@ export class EmergencyStopCoordinator {
     return this.inFlight
   }
 
-  async run(reason) {
+  async _runBatch(actions, reason, stopped, failed) {
+    if (!actions.length) return
     const results = await Promise.allSettled(
-      this.actions.map(action => Promise.resolve().then(() => action.stop(reason)))
+      actions.map(action => Promise.resolve().then(() => action.stop(reason)))
     )
-    const stopped = []
-    const failed = []
 
     results.forEach((result, index) => {
-      const action = this.actions[index]
+      const action = actions[index]
       if (result.status === 'rejected') {
         failed.push(failureFor(action, result.reason))
         return
@@ -48,7 +48,13 @@ export class EmergencyStopCoordinator {
       }
       if (Array.isArray(value.failed)) failed.push(...value.failed)
     })
+  }
 
+  async run(reason) {
+    const stopped = []
+    const failed = []
+    await this._runBatch(this.actions, reason, stopped, failed)
+    await this._runBatch(this.postActions, reason, stopped, failed)
     return { success: failed.length === 0, stopped, failed }
   }
 }

@@ -41,11 +41,47 @@ import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
 const TEMPLATE_RUNTIME_KEYS = Object.freeze({
-  stashTitle: { path: 'stash_title', region: 'stash_region' },
-  inventoryTitle: { path: 'inventory_title', region: 'inventory_region' },
-  junfengRewardTitle: { path: 'junfeng_reward_title', region: 'junfeng_reward_region' },
-  allflameReceiverTitle: { path: 'allflame_receiver_title', region: 'allflame_receiver_region' }
+  stashTitle: { path: 'stash_title', region: 'stash_region', captureBounds: 'stash_capture_game_bounds' },
+  inventoryTitle: { path: 'inventory_title', region: 'inventory_region', captureBounds: 'inventory_capture_game_bounds' },
+  junfengRewardTitle: { path: 'junfeng_reward_title', region: 'junfeng_reward_region', captureBounds: 'junfeng_reward_capture_game_bounds' },
+  allflameReceiverTitle: { path: 'allflame_receiver_title', region: 'allflame_receiver_region', captureBounds: 'allflame_receiver_capture_game_bounds' }
 })
+
+function normalizeOptionalGameBounds(bounds) {
+  if (!bounds || typeof bounds !== 'object') return null
+  const left = Number(bounds.left ?? bounds.x)
+  const top = Number(bounds.top ?? bounds.y)
+  const right = bounds.right !== undefined ? Number(bounds.right) : left + Number(bounds.width)
+  const bottom = bounds.bottom !== undefined ? Number(bounds.bottom) : top + Number(bounds.height)
+  if (![left, top, right, bottom].every(Number.isFinite)) return null
+  const width = Math.round(right - left)
+  const height = Math.round(bottom - top)
+  if (width <= 0 || height <= 0) return null
+  const normLeft = Math.round(left)
+  const normTop = Math.round(top)
+  return { left: normLeft, top: normTop, right: normLeft + width, bottom: normTop + height, width, height }
+}
+
+function buildRuntimeTemplatesPayload(templates = {}) {
+  const stashCaptureBounds = normalizeOptionalGameBounds(templates?.stashCapture?.gameBounds)
+  const inventoryCaptureBounds = normalizeOptionalGameBounds(templates?.inventoryCapture?.gameBounds)
+  const junfengCaptureBounds = normalizeOptionalGameBounds(templates?.junfengRewardCapture?.gameBounds)
+  const allflameCaptureBounds = normalizeOptionalGameBounds(templates?.allflameReceiverCapture?.gameBounds)
+  return {
+    stash_title: String(templates?.stashTitle || ''),
+    inventory_title: String(templates?.inventoryTitle || ''),
+    junfeng_reward_title: String(templates?.junfengRewardTitle || ''),
+    allflame_receiver_title: String(templates?.allflameReceiverTitle || ''),
+    stash_region: templates?.stashRegion || {},
+    inventory_region: templates?.inventoryRegion || {},
+    junfeng_reward_region: templates?.junfengRewardRegion || {},
+    allflame_receiver_region: templates?.allflameReceiverRegion || {},
+    ...(stashCaptureBounds ? { stash_capture_game_bounds: stashCaptureBounds } : {}),
+    ...(inventoryCaptureBounds ? { inventory_capture_game_bounds: inventoryCaptureBounds } : {}),
+    ...(junfengCaptureBounds ? { junfeng_reward_capture_game_bounds: junfengCaptureBounds } : {}),
+    ...(allflameCaptureBounds ? { allflame_receiver_capture_game_bounds: allflameCaptureBounds } : {})
+  }
+}
 
 const TEMPLATE_LABELS = Object.freeze({
   stashTitle: '仓库标题模板',
@@ -103,16 +139,7 @@ export function buildBagRuntimeConfigPayload(config = {}) {
     active_targets: bagActiveTargets(config),
     force_unique_stash: Boolean(config.forceUniqueStash),
     speed_mode: config.speedMode === 'fixed' ? 'fixed' : 'adaptive',
-    templates: {
-      stash_title: String(config.templates?.stashTitle || ''),
-      inventory_title: String(config.templates?.inventoryTitle || ''),
-      junfeng_reward_title: String(config.templates?.junfengRewardTitle || ''),
-      allflame_receiver_title: String(config.templates?.allflameReceiverTitle || ''),
-      stash_region: config.templates?.stashRegion || {},
-      inventory_region: config.templates?.inventoryRegion || {},
-      junfeng_reward_region: config.templates?.junfengRewardRegion || {},
-      allflame_receiver_region: config.templates?.allflameReceiverRegion || {}
-    },
+    templates: buildRuntimeTemplatesPayload(config.templates),
     match_threshold: Number(config.matchThreshold ?? 0.8),
     inventory: {
       ...rawInventory,
@@ -195,6 +222,14 @@ export class BagRuntimeController {
     this.stashRunToken = 0
     this.activePython = null
     this.stashWarmupPending = null
+    this.stashWarmupTargetElevated = null
+    this.stashWorkerRecoveryTimer = null
+    this.stashWorkerRecoveryAttempts = 0
+    this.localizationWarmupTimer = null
+    this.pendingElevatedUpgrade = false
+    this.elevatedAutomation = null
+    this.boundElevatedBroker = null
+    this.disposeElevatedConnected = null
     this.speedProfileStore = null
     this.batchScanProcess = null
     this.batchScanPreparationToken = null
@@ -228,7 +263,9 @@ export class BagRuntimeController {
     this.mapTracker = shared.mapTracker
     this.featureUsage = shared.featureUsage || null
     this.localizationRuntime = shared.localizationRuntime || null
+    this.elevatedAutomation = shared.elevatedAutomation || null
     this.activeTemplateDir = shared.templateDir || ''
+    this.bindElevatedBrokerListener(this.resolveElevatedBroker())
     this.disposeDetectionState?.()
     this.disposeDetectionState = this.interfaceDetection?.subscribe((state) => {
       if (!this.moduleRunning) return
@@ -341,12 +378,65 @@ export class BagRuntimeController {
     return buildBagEnvironmentKey({ display, gameBounds: this.latestDetectionState?.gameBounds || null })
   }
 
+  resolveElevatedBroker() {
+    return this.elevatedAutomation || getElevatedAutomation?.() || null
+  }
+
+  bindElevatedBrokerListener(broker = this.resolveElevatedBroker()) {
+    if (broker === this.boundElevatedBroker) return
+    this.disposeElevatedConnected?.()
+    this.disposeElevatedConnected = null
+    this.boundElevatedBroker = broker || null
+    if (!broker || typeof broker.on !== 'function') return
+    const onConnected = () => {
+      this.handleElevatedHostConnected()
+    }
+    broker.on('connected', onConnected)
+    this.disposeElevatedConnected = () => {
+      broker.removeListener?.('connected', onConnected)
+      broker.off?.('connected', onConnected)
+    }
+  }
+
+  isStashInProgress() {
+    return Boolean(this.stashProcess || this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.())
+  }
+
+  handleElevatedHostConnected() {
+    if (process.platform !== 'win32') return
+    if (!this.moduleRunning || !this.activePython) return
+    const broker = this.resolveElevatedBroker()
+    if (broker?.currentElevatedCache === true) return
+    if (this.isStashInProgress()) {
+      this.pendingElevatedUpgrade = true
+      return
+    }
+    this.pendingElevatedUpgrade = false
+    this.clearStashWorkerRecovery({ resetAttempts: true })
+    const worker = this.stashWorker
+    if (worker && (worker.isAlive() || worker.isWarming)) {
+      if (worker.isElevated === true || worker.intendedElevated === true) {
+        return
+      }
+      this.disposeStashWorker()
+      this.stashWarmupPending = null
+      this.stashWarmupTargetElevated = null
+    }
+    void this.scheduleStashWorkerWarmup(this.activePython, { forceElevated: true })
+  }
+
+  flushPendingElevatedUpgrade() {
+    if (!this.pendingElevatedUpgrade) return
+    this.pendingElevatedUpgrade = false
+    this.handleElevatedHostConnected()
+  }
+
   canWarmupStashWorkerSilently() {
     if (process.platform !== 'win32') return true
-    const broker = getElevatedAutomation?.()
+    const broker = this.resolveElevatedBroker()
     if (!broker) return true
     if (broker.currentElevatedCache === true) return true
-    if (broker.hasActiveConnection?.()) return true
+    if (broker.hasActiveConnection?.() || broker.isConnected?.()) return true
     if (broker.hasStandardGameElevationCache?.()) return true
     return false
   }
@@ -359,7 +449,7 @@ export class BagRuntimeController {
   async canWarmupStashWorkerSilentlyAsync(python) {
     if (this.canWarmupStashWorkerSilently()) return true
     if (process.platform !== 'win32') return true
-    const broker = getElevatedAutomation?.()
+    const broker = this.resolveElevatedBroker()
     if (!broker) return true
     if (typeof broker.shouldUseElevatedHost !== 'function') return false
     let pythonPath = ''
@@ -373,26 +463,86 @@ export class BagRuntimeController {
     if (!pythonPath) return false
     try {
       const needElevated = await broker.shouldUseElevatedHost({ pythonPath })
-      return needElevated === false || Boolean(broker.hasActiveConnection?.())
+      return needElevated === false || Boolean(broker.hasActiveConnection?.() || broker.isConnected?.())
     } catch {
       return false
     }
   }
 
-  scheduleStashWorkerWarmup(python = this.activePython) {
+  scheduleStashWorkerWarmup(python = this.activePython, { forceElevated = false } = {}) {
     if (!python || !this.moduleRunning) return Promise.resolve(false)
-    if (this.stashWorker?.isReady?.()) return Promise.resolve(true)
-    if (this.stashWarmupPending) return this.stashWarmupPending
+    const broker = this.resolveElevatedBroker()
+    const selfElevated = broker?.currentElevatedCache === true
+    const hostConnected = Boolean(broker?.hasActiveConnection?.() || broker?.isConnected?.())
+    const wantElevated = process.platform === 'win32' && !selfElevated && Boolean(forceElevated || hostConnected)
+
+    if (this.stashWorker?.isReady?.()) {
+      if (wantElevated && this.stashWorker.isElevated === false) {
+        this.disposeStashWorker()
+      } else {
+        return Promise.resolve(true)
+      }
+    }
+    if (this.stashWarmupPending) {
+      if (wantElevated && this.stashWarmupTargetElevated === false) {
+        this.disposeStashWorker()
+        this.stashWarmupPending = null
+        this.stashWarmupTargetElevated = null
+      } else {
+        return this.stashWarmupPending
+      }
+    }
+
+    this.stashWarmupTargetElevated = wantElevated
     const task = (async () => {
       const allowed = await this.canWarmupStashWorkerSilentlyAsync(python)
       if (!allowed || !this.moduleRunning) return false
-      await this.ensureStashWorker(python).warmup()
-      return Boolean(this.stashWorker?.isReady?.())
+      const latestBroker = this.resolveElevatedBroker()
+      const latestConnected = Boolean(latestBroker?.hasActiveConnection?.() || latestBroker?.isConnected?.())
+      const latestSelfElevated = latestBroker?.currentElevatedCache === true
+      const effectiveElevated = process.platform === 'win32' && !latestSelfElevated && latestConnected
+      if (effectiveElevated && this.stashWorker && (this.stashWorker.isAlive() || this.stashWorker.isWarming)
+        && this.stashWorker.isElevated === false && this.stashWorker.intendedElevated !== true) {
+        this.disposeStashWorker()
+      }
+      await this.ensureStashWorker(python).warmup({ intendedElevated: effectiveElevated })
+      const ready = Boolean(this.stashWorker?.isReady?.())
+      if (ready) this.clearStashWorkerRecovery({ resetAttempts: true })
+      return ready
     })().catch(() => false).finally(() => {
-      if (this.stashWarmupPending === task) this.stashWarmupPending = null
+      if (this.stashWarmupPending === task) {
+        this.stashWarmupPending = null
+        this.stashWarmupTargetElevated = null
+      }
     })
     this.stashWarmupPending = task
     return task
+  }
+
+  clearStashWorkerRecovery({ resetAttempts = false } = {}) {
+    if (this.stashWorkerRecoveryTimer) {
+      clearTimeout(this.stashWorkerRecoveryTimer)
+      this.stashWorkerRecoveryTimer = null
+    }
+    if (resetAttempts) this.stashWorkerRecoveryAttempts = 0
+  }
+
+  scheduleStashWorkerRecovery({ baseDelayMs = 1000, maxAttempts = 3 } = {}) {
+    if (!this.moduleRunning || !this.activePython) return false
+    if (this.isStashInProgress()) return false
+    if (this.stashWorkerRecoveryTimer) return true
+    if (this.stashWorkerRecoveryAttempts >= maxAttempts) return false
+    if (!this.canWarmupStashWorkerSilently()) return false
+    const delayMs = Math.max(0, Number(baseDelayMs) || 1000) * (2 ** this.stashWorkerRecoveryAttempts)
+    this.stashWorkerRecoveryAttempts += 1
+    const timer = setTimeout(() => {
+      if (this.stashWorkerRecoveryTimer === timer) this.stashWorkerRecoveryTimer = null
+      if (!this.moduleRunning || !this.activePython || this.isStashInProgress()) return
+      void this.scheduleStashWorkerWarmup(this.activePython)
+    }, delayMs)
+    timer.unref?.()
+    this.stashWorkerRecoveryTimer = timer
+    return true
   }
 
   prewarmBagOverlay() {
@@ -403,6 +553,36 @@ export class BagRuntimeController {
     } catch {
       // 预创建隐藏浮窗失败不阻断检测主流程
     }
+  }
+
+  clearLocalizationSnapshotWarmup() {
+    if (this.localizationWarmupTimer) {
+      clearTimeout(this.localizationWarmupTimer)
+      this.localizationWarmupTimer = null
+    }
+  }
+
+  scheduleLocalizationSnapshotWarmup({ delayMs = 120 } = {}) {
+    if (!this.moduleRunning) return false
+    const runtime = this.localizationRuntime
+    if (!runtime || (typeof runtime.warmSnapshot !== 'function' && typeof runtime.snapshot !== 'function')) {
+      return false
+    }
+    if (this.localizationWarmupTimer) return true
+    const waitMs = Math.max(0, Number(delayMs) || 0)
+    const timer = setTimeout(() => {
+      if (this.localizationWarmupTimer === timer) this.localizationWarmupTimer = null
+      if (!this.moduleRunning) return
+      try {
+        if (typeof runtime.warmSnapshot === 'function') runtime.warmSnapshot()
+        else runtime.snapshot()
+      } catch {
+        // 后台预热国际服汉化快照失败不阻断检测主流程，真实入库时仍会兜底按需构建
+      }
+    }, waitMs)
+    timer.unref?.()
+    this.localizationWarmupTimer = timer
+    return true
   }
 
   disposeStashWorker({ gracefulMs = 0 } = {}) {
@@ -433,6 +613,10 @@ export class BagRuntimeController {
       } else if (!wasReady) {
         // 首次打开仓库+背包时顺手静默刷新权限缓存，保证随后的入库点击命中免激活快路径（零 UAC）。
         void this.canWarmupStashWorkerSilentlyAsync(this.activePython).catch(() => {})
+      }
+      if (!wasReady) {
+        // 若云端规则刚热更清空了汉化快照缓存，在打开仓库+背包的瞬间提前后台预热，点击按钮时零阻塞。
+        this.scheduleLocalizationSnapshotWarmup({ delayMs: 0 })
       }
     }
   }
@@ -551,7 +735,7 @@ export class BagRuntimeController {
     return python.detectPythonPathWithModules?.(modules) || null
   }
 
-  async spawnPython(python, mode, configPath) {
+  async spawnPython(python, mode, configPath, { forceElevated = false } = {}) {
     const requiredModules = mode === 'stash'
       ? ['pyperclip', 'pynput']
       : (mode === 'scan' || mode === 'worker')
@@ -564,13 +748,21 @@ export class BagRuntimeController {
     const args = mode === 'worker'
       ? ['--mode', 'worker', ...(configPath ? ['--weights', configPath] : [])]
       : ['--mode', mode, '--config', configPath]
+    const env = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+      ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+    }
     return spawnOperationProcess({
       operationId: 'bag.auto-stash',
       pythonPath,
       scriptPath,
       args,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      env,
       stdin: mode === 'worker' ? 'pipe' : 'ignore',
+      ...(mode === 'worker' ? { resident: true } : {}),
+      ...(forceElevated ? { forceElevated: true } : {}),
       fallbackSpawn: spawn
     })
   }
@@ -580,7 +772,10 @@ export class BagRuntimeController {
       this.stashWorker = new BagStashWorkerManager({
         spawnWorker: () => this.spawnPython(python, 'worker', this.resolveEmptySlotWeightsPath()),
         onLog: (line) => console.log('[自动入库]', line),
-        onStderr: (data) => console.error('[自动入库]', String(data).trim())
+        onStderr: (data) => console.error('[自动入库]', String(data).trim()),
+        onUnexpectedExit: () => {
+          this.scheduleStashWorkerRecovery()
+        }
       })
     }
     return this.stashWorker
@@ -713,13 +908,23 @@ export class BagRuntimeController {
       }
     }
 
-    // 若游戏重启并切换了提权状态（例如高权限 Host 新建连接但现有 Worker 仍是普通权限），先重建 Worker。
-    const broker = getElevatedAutomation?.()
-    if (this.stashWorker && this.stashWorker.isAlive() && broker?.hasActiveConnection?.() && this.stashWorker.isElevated === false) {
+    // 若高权限 Host 已在线且现有 Worker 明确为普通权限（绝不误杀仍在异步 attach 中的同权限提权 Worker），先重建 Worker。
+    const broker = this.resolveElevatedBroker()
+    const hostConnected = Boolean(broker?.hasActiveConnection?.() || broker?.isConnected?.())
+    const selfElevated = broker?.currentElevatedCache === true
+    const needsElevatedWorker = process.platform === 'win32' && hostConnected && !selfElevated
+    if (
+      this.stashWorker
+      && (this.stashWorker.isAlive() || this.stashWorker.isWarming)
+      && needsElevatedWorker
+      && this.stashWorker.isElevated === false
+      && this.stashWorker.intendedElevated !== true
+    ) {
       this.disposeStashWorker()
     }
 
-    // 优先使用按需常驻预热 Worker，消除解释器与空格模型冷启动；失败时无缝降级为一次性子进程。
+    // 优先使用按需常驻预热 Worker（若同权限 warmup 正在后台进行则直接 await 复用），消除解释器与空格模型冷启动；
+    // 仅在进程真正异常退出或确定僵死时才降级一次性子进程，提权取消/杀软拦截直接返回避免二次触发 UAC。
     try {
       const worker = this.ensureStashWorker(python)
       this.stashWorkerRunActive = true
@@ -730,6 +935,7 @@ export class BagRuntimeController {
       })
       const started = await worker.startRun({
         config: frozenConfig,
+        intendedElevated: needsElevatedWorker ? true : null,
         onEvent: handleStashEvent,
         onClose: ({ code, unexpected } = {}) => {
           const wasCurrent = this.stashWorkerRunActive && isRunCurrent()
@@ -744,6 +950,7 @@ export class BagRuntimeController {
                 code
               })
             }
+            this.flushPendingElevatedUpgrade()
           }
         }
       })
@@ -754,10 +961,17 @@ export class BagRuntimeController {
       this.recordStashFeatureUsage()
       return { success: true, processId: started.pid, worker: true }
     } catch (workerError) {
-      console.warn('[自动入库] 常驻 Worker 启动失败，降级一次性子进程:', workerError?.message || workerError)
+      console.warn('[自动入库] 常驻 Worker 启动失败:', workerError?.message || workerError)
       if (isRunCurrent()) this.stashWorkerRunActive = false
       if (!isRunCurrent() || !this.moduleRunning) {
         return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
+      }
+      if (['ELEVATION_CANCELLED', 'ELEVATION_BLOCKED_BY_AV', 'ELEVATED_BROKER_CLOSED'].includes(workerError?.code)) {
+        return abortBeforeLaunch({
+          success: false,
+          error: workerError.message || '高权限入库启动失败',
+          errorCode: workerError.code
+        })
       }
     }
 
@@ -788,6 +1002,7 @@ export class BagRuntimeController {
         if (!terminalEventSent) {
           sendTerminal('bag-stash-stopped', { reason: code === 0 ? 'process-ended' : 'process-exited', code })
         }
+        this.flushPendingElevatedUpgrade()
       }
     })
     this.recordStashFeatureUsage()
@@ -932,9 +1147,13 @@ export class BagRuntimeController {
       }
       this.activePython = python
       this.moduleRunning = true
+      this.pendingElevatedUpgrade = false
+      this.clearStashWorkerRecovery({ resetAttempts: true })
+      this.bindElevatedBrokerListener(this.resolveElevatedBroker())
       this.applyDetectionState(state)
       this.prewarmBagOverlay()
       void this.scheduleStashWorkerWarmup(python)
+      this.scheduleLocalizationSnapshotWarmup({ delayMs: 120 })
       return { success: true, shared: true, warnings: captureValidation.warnings }
     } catch (error) {
       this.latestConfig = previousConfig
@@ -971,6 +1190,10 @@ export class BagRuntimeController {
     this.stashProcess = null
     this.activePython = null
     this.stashWarmupPending = null
+    this.stashWarmupTargetElevated = null
+    this.clearStashWorkerRecovery({ resetAttempts: true })
+    this.clearLocalizationSnapshotWarmup()
+    this.pendingElevatedUpgrade = false
     this.moduleRunning = false
     this.latestDetectionState = emptyDetectionState()
     this.interfaceDetection?.unregisterConsumer('bag')
@@ -1043,16 +1266,7 @@ export class BagRuntimeController {
     const previousConfig = structuredClone(this.latestConfig)
     try {
       const candidate = structuredClone(this.latestConfig)
-      candidate.templates = {
-        stash_title: String(config.templates?.stashTitle || ''),
-        inventory_title: String(config.templates?.inventoryTitle || ''),
-        junfeng_reward_title: String(config.templates?.junfengRewardTitle || ''),
-        allflame_receiver_title: String(config.templates?.allflameReceiverTitle || ''),
-        stash_region: config.templates?.stashRegion || {},
-        inventory_region: config.templates?.inventoryRegion || {},
-        junfeng_reward_region: config.templates?.junfengRewardRegion || {},
-        allflame_receiver_region: config.templates?.allflameReceiverRegion || {}
-      }
+      candidate.templates = buildRuntimeTemplatesPayload(config.templates)
       candidate.match_threshold = Number(config.matchThreshold ?? 0.8)
       const error = validateBagConfigIssue(candidate).error
       if (error) throw new Error(error)
@@ -1113,11 +1327,14 @@ export class BagRuntimeController {
     }
   }
 
-  updateRuntimeTemplate(type, templatePath, region) {
+  updateRuntimeTemplate(type, templatePath, region, gameBounds = null) {
     if (!this.latestConfig?.templates) return
     const keys = TEMPLATE_RUNTIME_KEYS[type] || TEMPLATE_RUNTIME_KEYS.inventoryTitle
     this.latestConfig.templates[keys.path] = templatePath
     if (region) this.latestConfig.templates[keys.region] = region
+    const normalizedBounds = normalizeOptionalGameBounds(gameBounds)
+    if (normalizedBounds) this.latestConfig.templates[keys.captureBounds] = normalizedBounds
+    else delete this.latestConfig.templates[keys.captureBounds]
   }
 
   async reloadDetectionForTemplateChange() {
@@ -1150,7 +1367,12 @@ export class BagRuntimeController {
       if (result?.canceled) return { success: false, canceled: true, error: result.error || '' }
       if (result?.success === false) return { success: false, error: result.error?.message || '框选失败' }
       this.pendingTitle = null
-      return await this.saveTitleCapture(shared, { type, item: result, time: Date.now() })
+      return await this.saveTitleCapture(shared, {
+        type,
+        item: result,
+        gameBounds: this.latestDetectionState?.gameBounds || null,
+        time: Date.now()
+      })
     } catch (error) {
       return { success: false, error: error.message }
     }
@@ -1209,7 +1431,7 @@ export class BagRuntimeController {
 
       const item = capturedRaw.items?.[type]
       if (!item?.png?.length) throw new Error('未截取到标题，请重试或手动框选')
-      const pending = { type, item, token: randomUUID(), time: Date.now() }
+      const pending = { type, item, gameBounds: boundsResult.clientRect, token: randomUUID(), time: Date.now() }
       this.pendingTitle = pending
       return { success: true, token: pending.token, previewUrl: 'data:image/png;base64,' + item.png.toString('base64') }
     } catch (error) {
@@ -1217,14 +1439,15 @@ export class BagRuntimeController {
     }
   }
 
-  async saveTitleCapture(shared, { type, item, time }) {
+  async saveTitleCapture(shared, { type, item, gameBounds = null, time }) {
     const templateDir = shared.templateDir || path.join(this.app.getPath('userData'), 'templates')
     const userDataPath = this.app.getPath('userData')
     const nowVersion = Date.now()
     const region = expandSearchRegion(item.selectedRegion, item.displayPhysicalBounds)
+    const normalizedGameBounds = normalizeOptionalGameBounds(gameBounds)
     const targetPath = savePngAtomically(templateDir, type, item.png, fs, this.app.isPackaged)
     this.templateSizeCache.delete(targetPath)
-    this.updateRuntimeTemplate(type, targetPath, region)
+    this.updateRuntimeTemplate(type, targetPath, region, normalizedGameBounds)
 
     const relativeToTemplates = path.relative(path.join(userDataPath, 'templates'), targetPath)
     const relativeToServers = path.relative(path.join(userDataPath, 'servers'), targetPath)
@@ -1254,6 +1477,7 @@ export class BagRuntimeController {
         },
         templateSize: item.templateSize,
         selectedRegion: item.selectedRegion,
+        ...(normalizedGameBounds ? { gameBounds: normalizedGameBounds } : {}),
         capturedAt: new Date(time).toISOString()
       }
     }
@@ -1272,6 +1496,15 @@ export class BagRuntimeController {
     this.batchScanProcess = null
     this.activePython = null
     this.stashWarmupPending = null
+    this.stashWarmupTargetElevated = null
+    this.clearStashWorkerRecovery({ resetAttempts: true })
+    this.clearLocalizationSnapshotWarmup()
+    this.pendingElevatedUpgrade = false
+    this.disposeElevatedConnected?.()
+    this.disposeElevatedConnected = null
+    this.boundElevatedBroker = null
+    this.disposeDetectionState?.()
+    this.disposeDetectionState = null
     if (this.batchScanPreparationToken) this.loadingFeedback?.finish(this.batchScanPreparationToken)
     this.batchScanPreparationToken = null
     this.moduleRunning = false

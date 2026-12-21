@@ -24,24 +24,115 @@ export function extractStatNumbers(value) {
   return [...String(value || '').matchAll(NUMBER)].map(match => match[0].replaceAll('（', '(').replaceAll('）', ')').replace(/\s+/g, ''))
 }
 
+const DEFAULT_APPROXIMATE_BUDGET_MS = 60
+
 export function editDistance(left, right, limit = Infinity) {
   if (left === right) return 0
   const a = [...left]
   const b = [...right]
-  if (Math.abs(a.length - b.length) > limit) return limit + 1
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i]
-    let rowMin = i
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
-      if (current[j] < rowMin) rowMin = current[j]
+  return editDistanceChars(a, b, limit)
+}
+
+function editDistanceChars(a, b, limit = Infinity, rowBuffers = null) {
+  const m = a.length
+  const n = b.length
+  if (Math.abs(m - n) > limit) return limit + 1
+  if (m === 0) return n <= limit ? n : limit + 1
+  if (n === 0) return m <= limit ? m : limit + 1
+
+  const maxLen = n + 1
+  let previous
+  let current
+  if (rowBuffers) {
+    if (!rowBuffers.prev || rowBuffers.prev.length < maxLen) {
+      const alloc = Math.max(maxLen, 128)
+      rowBuffers.prev = new Int32Array(alloc)
+      rowBuffers.curr = new Int32Array(alloc)
     }
-    if (rowMin > limit) return limit + 1
-    previous = current
+    previous = rowBuffers.prev
+    current = rowBuffers.curr
+  } else {
+    previous = new Int32Array(maxLen)
+    current = new Int32Array(maxLen)
   }
-  return previous[b.length]
+
+  const banded = Number.isFinite(limit) && limit < Math.max(m, n)
+  const inf = limit + 1
+  const initEnd = banded ? Math.min(n, limit) : n
+  for (let j = 0; j <= initEnd; j += 1) previous[j] = j
+
+  for (let i = 1; i <= m; i += 1) {
+    const minJ = banded ? Math.max(1, i - limit) : 1
+    const maxJ = banded ? Math.min(n, i + limit) : n
+    current[0] = i
+    if (banded) {
+      if (minJ > 1) current[minJ - 1] = inf
+      if (maxJ < n) previous[maxJ + 1] = inf
+    }
+    let rowMin = minJ === 1 ? i : inf
+    const ai = a[i - 1]
+    for (let j = minJ; j <= maxJ; j += 1) {
+      const cost = ai === b[j - 1] ? 0 : 1
+      const del = (banded && j > i - 1 + limit) ? inf : previous[j] + 1
+      const ins = (banded && j - 1 < i - limit) ? inf : current[j - 1] + 1
+      const sub = previous[j - 1] + cost
+      let best = del < ins ? del : ins
+      if (sub < best) best = sub
+      current[j] = best
+      if (best < rowMin) rowMin = best
+    }
+    if (rowMin > limit) return inf
+    const tmp = previous
+    previous = current
+    current = tmp
+  }
+  return previous[n]
+}
+
+function buildCharFrequency(chars) {
+  const freq = new Map()
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]
+    freq.set(ch, (freq.get(ch) || 0) + 1)
+  }
+  return freq
+}
+
+function charMultisetLowerBound(queryFreq, queryLen, rowFreq, rowLen) {
+  let common = 0
+  if (queryFreq.size <= rowFreq.size) {
+    for (const [ch, qCount] of queryFreq) {
+      const rCount = rowFreq.get(ch)
+      if (rCount !== undefined) common += qCount < rCount ? qCount : rCount
+    }
+  } else {
+    for (const [ch, rCount] of rowFreq) {
+      const qCount = queryFreq.get(ch)
+      if (qCount !== undefined) common += qCount < rCount ? qCount : rCount
+    }
+  }
+  const maxLen = queryLen > rowLen ? queryLen : rowLen
+  return maxLen - common
+}
+
+function extractTemplateTokensFast(value) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim()
+  if (!text || (!text.includes('#') && !text.includes('{'))) return null
+  const tokens = []
+  let sequential = 0
+  let lastIndex = 0
+  PLACEHOLDERS.lastIndex = 0
+  let match
+  while ((match = PLACEHOLDERS.exec(text)) !== null) {
+    const seg = text.slice(lastIndex, match.index)
+    if (seg.includes('{') || seg.includes('}')) return null
+    const indexed = match[0] !== '#' && match[1] !== ''
+    tokens.push({ key: indexed ? Number(match[1]) : sequential++, format: match[2] || '' })
+    lastIndex = match.index + match[0].length
+  }
+  const tail = text.slice(lastIndex)
+  if (!tokens.length || tail.includes('{') || tail.includes('}')) return null
+  return { tokens }
 }
 
 /**
@@ -54,50 +145,182 @@ export function editDistance(left, right, limit = Infinity) {
 export function createApproximateStatIndex({ entries, simplify, template, isItemStat = () => true }) {
   const byCount = new Map()
   const seen = new Set()
+  const simplifyCache = new Map()
+  const fastSimplify = (value) => {
+    let cached = simplifyCache.get(value)
+    if (cached === undefined) {
+      cached = simplify(value)
+      simplifyCache.set(value, cached)
+    }
+    return cached
+  }
+  // 默认使用无需编译 RegExp 的轻量占位符解析；若调用方注入自定义 template（如单测），仍保持行为等价。
+  const parseTokens = typeof template === 'function' && template.name !== 'template'
+    ? template
+    : extractTemplateTokensFast
+
   for (const entry of entries) {
     if (entry?.kind !== 'stat' || !entry.en || !isItemStat(entry)) continue
-    const target = template(entry.en)
+    const target = parseTokens(entry.en)
     const targetKeys = target ? [...new Set(target.tokens.map(token => token.key))].sort().join(',') : ''
-    const aliases = new Set([entry.cn, entry.tw, entry.tw ? simplify(entry.tw) : '', entry.cn ? simplify(entry.cn) : ''].filter(Boolean))
-    for (const alias of aliases) {
-      if (alias.includes('\n')) continue
-      const localized = template(alias)
+    const rawCn = entry.cn || ''
+    const rawTw = entry.tw || ''
+    const simplifiedAliases = new Set()
+    if (rawCn && !rawCn.includes('\n')) {
+      simplifiedAliases.add(rawCn)
+      const sc = fastSimplify(rawCn)
+      if (sc && sc !== rawCn) simplifiedAliases.add(sc)
+    }
+    if (rawTw && rawTw !== rawCn && !rawTw.includes('\n')) {
+      const st = fastSimplify(rawTw)
+      if (st) simplifiedAliases.add(st)
+    }
+    for (const alias of simplifiedAliases) {
+      const localized = parseTokens(alias)
       if (Boolean(localized) !== Boolean(target)) continue
       if (localized && [...new Set(localized.tokens.map(token => token.key))].sort().join(',') !== targetKeys) continue
-      const skeleton = statSkeleton(simplify(alias))
+      const skeleton = statSkeleton(alias)
       const identity = `${skeleton}\0${entry.en}`
       if (seen.has(identity)) continue
       seen.add(identity)
       const tokens = localized ? localized.tokens : []
       if (skeleton.replaceAll('#', '').length < MIN_SKELETON_LENGTH) continue
+      const chars = [...skeleton]
+      const length = chars.length
       const count = tokens.length
-      if (!byCount.has(count)) byCount.set(count, [])
-      byCount.get(count).push({ skeleton, tokens, en: entry.en, entry, group: `${entry.table}\0${entry.id}` })
+      let bucket = byCount.get(count)
+      if (!bucket) {
+        bucket = { rows: [], bigrams: new Map(), byLength: new Map(), hits: null, touched: null }
+        byCount.set(count, bucket)
+      }
+      const rowId = bucket.rows.length
+      const row = {
+        skeleton,
+        chars,
+        length,
+        charFreq: buildCharFrequency(chars),
+        tokens,
+        en: entry.en,
+        entry,
+        group: `${entry.table}\0${entry.id}`
+      }
+      bucket.rows.push(row)
+      let lenRows = bucket.byLength.get(length)
+      if (!lenRows) {
+        lenRows = []
+        bucket.byLength.set(length, lenRows)
+      }
+      lenRows.push(row)
+      const rowBigrams = new Set()
+      for (let i = 0; i < length - 1; i += 1) {
+        const gram = chars[i] + chars[i + 1]
+        if (rowBigrams.has(gram)) continue
+        rowBigrams.add(gram)
+        let posting = bucket.bigrams.get(gram)
+        if (!posting) {
+          posting = []
+          bucket.bigrams.set(gram, posting)
+        }
+        posting.push(rowId)
+      }
     }
   }
 
+  for (const bucket of byCount.values()) {
+    bucket.hits = new Uint16Array(bucket.rows.length)
+    bucket.touched = new Int32Array(bucket.rows.length)
+  }
+
+  const rowBuffers = { prev: null, curr: null }
+
   return {
-    size: [...byCount.values()].reduce((sum, rows) => sum + rows.length, 0),
+    size: [...byCount.values()].reduce((sum, bucket) => sum + bucket.rows.length, 0),
     /**
-     * 返回 { candidates: [{ en, values, entry, score }] }；无唯一可信候选时返回空数组。
+     * 返回 { candidates: [{ en, values, entry, score }], timedOut?: boolean }；无唯一可信候选时返回空数组。
      */
-    match(text) {
+    match(text, { budgetMs = DEFAULT_APPROXIMATE_BUDGET_MS, deadline = null } = {}) {
+      const effectiveDeadline = deadline != null
+        ? deadline
+        : (Number.isFinite(budgetMs) && budgetMs > 0 ? Date.now() + budgetMs : Infinity)
+      if (effectiveDeadline !== Infinity && Date.now() >= effectiveDeadline) {
+        return { candidates: [], timedOut: true }
+      }
       const simplified = simplify(String(text || ''))
       const skeleton = statSkeleton(simplified)
       const bare = skeleton.replaceAll('#', '')
       if (bare.length < MIN_SKELETON_LENGTH) return { candidates: [] }
       const numbers = extractStatNumbers(simplified)
-      const rows = byCount.get(numbers.length) || []
-      const length = [...skeleton].length
+      const bucket = byCount.get(numbers.length)
+      if (!bucket || !bucket.rows.length) return { candidates: [] }
+      const queryChars = [...skeleton]
+      const length = queryChars.length
       const limit = Math.floor(length * (1 - APPROXIMATE_STAT_MIN_SCORE + APPROXIMATE_STAT_MARGIN)) + 1
+      const queryFreq = buildCharFrequency(queryChars)
       const scored = []
-      for (const row of rows) {
-        const rowLength = [...row.skeleton].length
-        if (Math.abs(rowLength - length) > limit) continue
-        const distance = editDistance(skeleton, row.skeleton, limit)
-        if (distance > limit) continue
-        scored.push({ row, score: 1 - distance / Math.max(length, rowLength) })
+      let timedOut = false
+
+      // 严格 2-gram 下界：单次编辑至多破坏 2 个相邻 2-gram，因此 editDistance <= limit
+      // 必满足查询串 2-gram 在目标模板中的命中次数 >= max(L_a, L_b) - 1 - 2 * limit >= length - 1 - 2 * limit。
+      const minSharedBigrams = length - 1 - 2 * limit
+      if (minSharedBigrams >= 1) {
+        const { rows, bigrams, hits, touched } = bucket
+        let touchedCount = 0
+        for (let i = 0; i < length - 1; i += 1) {
+          const posting = bigrams.get(queryChars[i] + queryChars[i + 1])
+          if (!posting) continue
+          for (let j = 0; j < posting.length; j += 1) {
+            const id = posting[j]
+            const prev = hits[id]
+            if (prev === 0) touched[touchedCount++] = id
+            hits[id] = prev + 1
+          }
+        }
+        try {
+          for (let i = 0; i < touchedCount; i += 1) {
+            if ((i & 63) === 63 && effectiveDeadline !== Infinity && Date.now() >= effectiveDeadline) {
+              timedOut = true
+              break
+            }
+            const id = touched[i]
+            const hitCount = hits[id]
+            if (hitCount < minSharedBigrams) continue
+            const row = rows[id]
+            const rowLength = row.length
+            if (Math.abs(rowLength - length) > limit) continue
+            const requiredHits = (rowLength > length ? rowLength : length) - 1 - 2 * limit
+            if (hitCount < requiredHits) continue
+            if (charMultisetLowerBound(queryFreq, length, row.charFreq, rowLength) > limit) continue
+            const distance = editDistanceChars(queryChars, row.chars, limit, rowBuffers)
+            if (distance > limit) continue
+            scored.push({ row, score: 1 - distance / Math.max(length, rowLength) })
+          }
+        } finally {
+          for (let i = 0; i < touchedCount; i += 1) {
+            hits[touched[i]] = 0
+          }
+        }
+      } else {
+        let checked = 0
+        const minLen = Math.max(MIN_SKELETON_LENGTH, length - limit)
+        const maxLen = length + limit
+        outer: for (let candidateLen = minLen; candidateLen <= maxLen; candidateLen += 1) {
+          const lenRows = bucket.byLength.get(candidateLen)
+          if (!lenRows) continue
+          for (let i = 0; i < lenRows.length; i += 1) {
+            if ((checked++ & 63) === 63 && effectiveDeadline !== Infinity && Date.now() >= effectiveDeadline) {
+              timedOut = true
+              break outer
+            }
+            const row = lenRows[i]
+            if (charMultisetLowerBound(queryFreq, length, row.charFreq, row.length) > limit) continue
+            const distance = editDistanceChars(queryChars, row.chars, limit, rowBuffers)
+            if (distance > limit) continue
+            scored.push({ row, score: 1 - distance / Math.max(length, row.length) })
+          }
+        }
       }
+
+      if (timedOut) return { candidates: [], timedOut: true }
       if (!scored.length) return { candidates: [] }
       scored.sort((a, b) => b.score - a.score)
       const best = scored[0]

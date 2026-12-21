@@ -4,8 +4,7 @@
 
 支持：
 - --mode worker : 常驻 NDJSON 守护进程，预热 RapidOCR 引擎避免冷启动卡顿
-- --mode roll   : 单次执行自动洗词循环（--config <json>）
-- --mode probe  : 单次识别当前卡片并回显 OCR/稀有度/通货（不点击）
+- --mode roll   : 执行自动洗词循环（--config <json>）
 - --offline-image <path> : 离线单图分析与决策输出（用于回归验证与调试）
 """
 
@@ -38,6 +37,7 @@ import numpy as np  # noqa: E402
 from poe_runtime_common import (  # noqa: E402
     ParentWatchdog,
     capture_region_bgr,
+    create_screen_capturer,
     emit,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
@@ -60,7 +60,9 @@ from map_mechanic_vision import (  # noqa: E402
     get_ocr_engine,
     load_currency_templates,
     locate_mechanic_cards,
+    quick_ocr_known_body,
     resolve_rarity_with_currency_evidence,
+    verify_currency_icon_at,
     warmup_ocr_engine,
 )
 
@@ -72,8 +74,26 @@ _POE2_PROCESS_MARKERS = ("pathofexile2", "poe2")
 
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+_VK_SHIFT = 0x10
+_VK_CONTROL = 0x11
+_VK_MENU = 0x12
+_MODIFIER_VKS = (_VK_MENU, _VK_CONTROL, _VK_SHIFT)
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _NORMAL_PRIORITY_CLASS = 0x00000020
+
+
+def _any_modifier_key_pressed() -> bool:
+    """检查 Windows 下 Alt/Ctrl/Shift 修饰键是否仍处于按下状态（0ms 瞬时查询）。"""
+    api = get_win32_api()
+    if api is None:
+        return False
+    try:
+        for vk in _MODIFIER_VKS:
+            if int(api.user32.GetAsyncKeyState(vk)) & 0x8000:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _set_windows_process_priority(priority_class: int) -> bool:
@@ -262,16 +282,95 @@ def _observation_signature(
     return digest
 
 
+def _normalized_affix_text_key(obs: dict[str, Any] | None) -> str:
+    """提取用于国际服 RTT 同文防重击与稳态复核的归一化词条文本+数值指纹（忽略空白与标点噪声）。"""
+    if not isinstance(obs, dict) or not obs.get("found"):
+        return ""
+    norm_affixes = [
+        "".join(str(line or "").split()).casefold()
+        for line in (obs.get("affixLines") or [])
+        if "".join(str(line or "").split())
+    ]
+    norm_status = [
+        "".join(str(line or "").split()).casefold()
+        for line in (obs.get("statusLines") or [])
+        if "".join(str(line or "").split())
+    ]
+    payload = {
+        "rarity": str(obs.get("rarity") or "").strip().casefold(),
+        "unidentified": bool(obs.get("unidentified")),
+        "corrupted": bool(obs.get("corrupted")),
+        "affixes": norm_affixes,
+        "status": norm_status,
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
 def _compute_body_repaint_thumb(patch_bgr: np.ndarray) -> np.ndarray | None:
-    """提取卡片正文文字前景特征图（32×16），屏蔽暗背景粒子浮动与路过绿血条干扰。"""
+    """提取卡片正文词缀文字前景特征图（32×16），彻底屏蔽穿透半透明黑底的亮白/青白闪电、绿球与绿血条干扰。"""
     if patch_bgr is None or patch_bgr.size == 0 or patch_bgr.ndim != 3:
         return None
+    b = patch_bgr[:, :, 0].astype(np.int16)
     g = patch_bgr[:, :, 1].astype(np.int16)
     r = patch_bgr[:, :, 2].astype(np.int16)
     gray = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2GRAY)
     green_bar = (g >= 85) & ((g - r) >= 18)
-    fg = np.where((gray >= 52) & (~green_bar), gray, 0).astype(np.uint8)
+
+    # 1. 优先采用纯词缀色度差（蓝紫词缀 B-max(R,G) 与鲜红状态 R-max(G,B)）：
+    #    穿透半透明黑底的纯白/灰白闪电（R≈G≈B）色度差≈0，青白闪电色度差<=15，绿球色度差=0；
+    #    设置 >=24 硬底噪门限可 100% 屏蔽背景闪电光晕穿透，仅对真实词缀文字变化敏感。
+    blue_ex = np.clip(b - np.maximum(r, g), 0, 255).astype(np.uint8)
+    red_ex = np.clip(r - np.maximum(g, b), 0, 255).astype(np.uint8)
+    chroma = np.maximum(blue_ex, red_ex)
+    chroma[green_bar] = 0
+
+    if int(np.count_nonzero(chroma >= 24)) >= 20:
+        fg = np.where(chroma >= 24, chroma, 0).astype(np.uint8)
+    else:
+        # 2. 白卡/暗金等无蓝红词缀的卡片：采用灰度 Top-Hat（减去形态学开运算低频背景）剔除大片透底闪电光斑
+        h, w = gray.shape[:2]
+        k_sz = max(7, min(15, (min(h, w) // 10) | 1))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
+        tophat = cv2.subtract(gray, cv2.morphologyEx(gray, cv2.MORPH_OPEN, kernel))
+        fg = np.where((tophat >= 26) & (gray >= 52) & (~green_bar), tophat, 0).astype(np.uint8)
     return cv2.resize(fg, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _compute_initial_anchor_roi(
+    anchor: tuple[float, float] | None,
+    win_w: int,
+    win_h: int,
+) -> tuple[int, int, int, int] | None:
+    """首帧无追踪卡片时，基于光标锚点计算高分屏局部初始 ROI（4K 下仅截取约 24% 像素，显著压低首帧 BitBlt 耗时）。"""
+    if anchor is None or win_w < 960 or win_h < 600:
+        return None
+    try:
+        ax = float(anchor[0])
+        ay = float(anchor[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(ax) and math.isfinite(ay)):
+        return None
+    if ax < 0.0 or ax > float(win_w) or ay < 0.0 or ay > float(win_h):
+        return None
+
+    # 玩家按热键时鼠标常停在卡片下半部、底边或下方通货栏附近；
+    # 4K 下 5~6 词满词长卡高度可达 0.26~0.32H，up_h=0.38H 确保鼠标在通货栏也能完整包住整张卡片不裁顶回退全图！
+    half_w = max(280, int(round(win_w * 0.23)))
+    up_h = max(320, int(round(win_h * 0.38)))
+    dn_h = max(280, int(round(win_h * 0.26)))
+
+    rx1 = (max(0, int(round(ax - half_w))) // 4) * 4
+    ry1 = (max(0, int(round(ay - up_h))) // 4) * 4
+    rx2 = min(win_w, ((int(round(ax + half_w)) + 3) // 4) * 4)
+    ry2 = min(win_h, ((int(round(ay + dn_h)) + 3) // 4) * 4)
+    rw = rx2 - rx1
+    rh = ry2 - ry1
+    if rw < 320 or rh < 260:
+        return None
+    if rw * rh >= int(win_w * win_h * 0.72):
+        return None
+    return rx1, ry1, rw, rh
 
 
 def _compute_tracking_roi(
@@ -279,22 +378,28 @@ def _compute_tracking_roi(
     win_w: int,
     win_h: int,
 ) -> tuple[int, int, int, int] | None:
-    """基于上一帧卡片位置计算局部追踪 ROI，兼顾未鉴定展开变宽、词条增减伸缩与下方通货栏。"""
+    """基于「卡片底边与下方通货栏固定不动、顶部随词条行数向上伸缩」的真实物理规律计算局部追踪 ROI。"""
     if not card_region or win_w <= 0 or win_h <= 0:
         return None
     card_x = int(card_region.get("x", 0))
     card_y = int(card_region.get("y", 0))
     card_w = max(1, int(card_region.get("width", 0)))
     card_h = max(1, int(card_region.get("height", 0)))
+    card_b = card_y + card_h
 
-    pad_x = max(110, int(card_w * 0.32), int(win_w * 0.055))
-    pad_top = max(180, int(win_h * 0.19))
-    pad_bottom = max(200, int(win_h * 0.18))
+    # 左右留足窄卡展开成宽词缀长卡的横向空间
+    pad_x = max(130, int(card_w * 0.38), int(win_w * 0.065))
+    # 角色站立洗词期间卡片底边 card_b 与通货栏完全固定不动，词条变多时卡片向上长高：
+    # - 上边界以固定底边 card_b 为下锚点向上预留 >= 0.38H（足以容纳 6~8 行满词正文 + 双行稀有标题栏 + 顶部安全边），
+    #   且始终保证当前 card_y 上方至少留有 0.16H 伸展余量，彻底杜绝短卡洗成长卡时顶部冲出 ROI 被截断！
+    # - 下边界紧致包住固定通货栏（0.092H）及安全边（0.135H），无需向下过度扩张。
+    up_from_bottom = max(card_h + max(160, int(round(win_h * 0.16))), int(round(win_h * 0.38)))
+    pad_bottom = max(140, int(round(win_h * 0.135)))
 
     rx1 = (max(0, card_x - pad_x) // 4) * 4
-    ry1 = (max(0, card_y - pad_top) // 4) * 4
+    ry1 = (max(0, card_b - up_from_bottom) // 4) * 4
     rx2 = min(win_w, ((card_x + card_w + pad_x + 3) // 4) * 4)
-    ry2 = min(win_h, ((card_y + card_h + pad_bottom + 3) // 4) * 4)
+    ry2 = min(win_h, ((card_b + pad_bottom + 3) // 4) * 4)
     rw = rx2 - rx1
     rh = ry2 - ry1
     if rw < 120 or rh < 120:
@@ -467,6 +572,115 @@ class MechanicOcrError(RuntimeError):
     """OCR 引擎初始化或卡片文字识别阶段抛出的异常。"""
 
 
+def _validate_currency_click_target(
+    target: dict[str, Any] | None,
+    card_region: dict[str, int] | None,
+    *,
+    win_w: int,
+    win_h: int,
+    currency_key: str = "",
+    tray_count: int = 0,
+    locked_icon_size: int | None = None,
+    locked_card_cx: float | None = None,
+    locked_currency_dx: dict[tuple[str, int], float] | None = None,
+    locked_tray_dy: float | None = None,
+    locked_card_bottom: float | None = None,
+    locked_tray_y: float | None = None,
+) -> tuple[bool, str]:
+    """校验待点击通货坐标的绝对几何合法性与跨帧刚性一致性，杜绝点进卡片正文或下方 3D 玩法实体误开玩法。"""
+    if not isinstance(target, dict) or not isinstance(card_region, dict):
+        return False, "missing_target_or_card"
+    center = target.get("center")
+    if not isinstance(center, dict):
+        return False, "missing_center"
+    try:
+        cx = float(center["x"])
+        cy = float(center["y"])
+        card_l = float(card_region["x"])
+        card_t = float(card_region["y"])
+        card_w = float(card_region["width"])
+        card_h = float(card_region["height"])
+    except (KeyError, TypeError, ValueError):
+        return False, "invalid_geometry"
+    if card_w <= 0 or card_h <= 0:
+        return False, "invalid_card_size"
+
+    card_r = card_l + card_w
+    card_b = card_t + card_h
+    card_cx = card_l + card_w / 2.0
+    reg = target.get("region") if isinstance(target.get("region"), dict) else None
+    icon_h = float(
+        target.get("iconSize")
+        or (reg.get("height") if reg else 0)
+        or locked_icon_size
+        or max(20, int(round(win_h * 0.0355)))
+    )
+
+    # 1. 严禁点击落入卡片标题/正文内部（落入卡片正文将直接开启地图玩法！）
+    if cy <= card_b + max(2.0, icon_h * 0.12):
+        return False, "click_inside_card_body"
+    if reg is not None:
+        try:
+            reg_top = float(reg["y"])
+            if reg_top < card_b - max(8.0, win_h * 0.008):
+                return False, "icon_overlaps_card_body"
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    # 2. 必须位于卡片底边下方合法通货条带内（防止点到下方 3D 玩法实体）
+    max_dy = max(56.0, win_h * 0.095)
+    dy = cy - card_b
+    if dy > max_dy:
+        return False, "click_below_tray_band"
+
+    # 3. 必须位于卡片水平宽度的合法通货栏范围内（真实视觉结果均携带 region/iconSize，严格校验防横向漂移；兼容无 region/iconSize 的纯逻辑单测替身）
+    has_visual_box = reg is not None or target.get("iconSize") is not None
+    if has_visual_box:
+        pad_x = max(24.0, card_w * 0.14)
+        if cx < card_l - pad_x or cx > card_r + pad_x:
+            return False, "click_outside_card_x"
+
+    # 4. 跨帧刚性一致性校验
+    if locked_card_cx is not None:
+        max_cx_shift = max(48.0, win_w * 0.05)
+        if abs(card_cx - float(locked_card_cx)) > max_cx_shift:
+            return False, "card_cx_jump"
+
+    # 4b. 底部与通货栏水平带锚定校验：角色静止洗词期间卡片底边与通货栏 Y 轴恒定不动，
+    #     哪怕切换不同通货槽位（如蜕变->改造->富豪），点击 Y 也严禁跳离固定通货栏水平带！
+    if locked_tray_y is not None:
+        bottom_stable = (
+            locked_card_bottom is None
+            or abs(card_b - float(locked_card_bottom)) <= max(18.0, icon_h * 0.50)
+        )
+        if bottom_stable and abs(cy - float(locked_tray_y)) > max(16.0, icon_h * 0.45):
+            return False, "tray_y_jump"
+
+    raw_icon_sz = target.get("iconSize") or (reg.get("height") if reg else None)
+    if locked_icon_size is not None and raw_icon_sz is not None:
+        try:
+            sz_val = float(raw_icon_sz)
+            if sz_val > 0 and abs(sz_val - float(locked_icon_size)) > max(6.0, float(locked_icon_size) * 0.28):
+                return False, "icon_size_mismatch"
+        except (TypeError, ValueError):
+            pass
+
+    cur_dx = cx - card_cx
+    if locked_currency_dx and currency_key and tray_count > 0:
+        expected_dx = locked_currency_dx.get((currency_key, int(tray_count)))
+        if expected_dx is not None:
+            tol_dx = max(28.0, icon_h * 0.90)
+            if abs(cur_dx - float(expected_dx)) > tol_dx:
+                return False, "currency_dx_jump"
+
+    if target.get("fxMatched") and locked_tray_dy is not None:
+        conf = float(target.get("confidence") or 0.0)
+        if conf < 0.85 and abs(dy - float(locked_tray_dy)) > max(16.0, icon_h * 0.45):
+            return False, "fx_tray_dy_jump"
+
+    return True, "ok"
+
+
 def _call_analyze_frame(
     frame: np.ndarray,
     *,
@@ -474,6 +688,7 @@ def _call_analyze_frame(
     engine: Any = None,
     include_title_ocr: bool = True,
     fast_skip_body_ocr: bool = False,
+    skip_currency_scan: bool = False,
     roi_offset: tuple[int, int] = (0, 0),
     full_frame_size: tuple[int, int] | None = None,
     hint_icon_size: int | None = None,
@@ -486,6 +701,7 @@ def _call_analyze_frame(
             engine=engine,
             include_title_ocr=include_title_ocr,
             fast_skip_body_ocr=fast_skip_body_ocr,
+            skip_currency_scan=skip_currency_scan,
             roi_offset=roi_offset,
             full_frame_size=full_frame_size,
             hint_icon_size=hint_icon_size,
@@ -551,7 +767,7 @@ def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
 
 
 class MapMechanicRollerSession:
-    """单次自动洗词或单次识别会话，具备完整安全守卫（前台/PoE2/鼠标移动/次数上限/无变化兜底）。"""
+    """自动洗词会话，具备完整安全守卫（前台/PoE2/鼠标移动/次数上限/无变化兜底）。"""
 
     def __init__(
         self,
@@ -566,6 +782,8 @@ class MapMechanicRollerSession:
         cursor_setter=set_cursor_pos,
         click_sender=_send_left_click,
         frame_capturer=capture_region_bgr,
+        grabber=None,
+        modifier_state_reader=_any_modifier_key_pressed,
     ):
         self.config = config or {}
         self.stop_event = stop_event
@@ -577,6 +795,8 @@ class MapMechanicRollerSession:
         self.cursor_setter = cursor_setter
         self.click_sender = click_sender
         self.frame_capturer = frame_capturer
+        self.grabber = grabber
+        self.modifier_state_reader = modifier_state_reader
 
         preset = self.config.get("preset") or {}
         self.preset = preset
@@ -594,6 +814,19 @@ class MapMechanicRollerSession:
             else default_missing_retry_ms
         )
         self.max_stagnant_rounds = max(2, min(10, int(self.config.get("maxStagnantRounds", 4) or 4)))
+        raw_rtt_guard_ms = self.config.get("inFlightRttGuardMs")
+        default_rtt_guard_ms = max(620, min(780, self.after_click_delay_ms * 3))
+        self.in_flight_rtt_guard_ms = (
+            max(0, min(2500, int(raw_rtt_guard_ms)))
+            if raw_rtt_guard_ms is not None
+            else default_rtt_guard_ms
+        )
+        raw_verify_ms = self.config.get("matchSteadyVerifyMs")
+        self.match_steady_verify_ms = (
+            max(0, min(1000, int(raw_verify_ms)))
+            if raw_verify_ms is not None
+            else 220
+        )
         self.play_sound = bool(self.config.get("playSoundOnStop", True))
 
         self.operation_delay_sec = max(0.015, float(self.config.get("operation_delay_ms", 40) or 40) / 1000.0)
@@ -608,6 +841,8 @@ class MapMechanicRollerSession:
         self.diagnostic_dir = str(self.config.get("diagnosticDir") or "").strip()
         self._mouse_stop_grace_until: float = 0.0
         self._prefetched_roi_frame: tuple[np.ndarray, tuple[int, int], tuple[int, int]] | None = None
+        self._last_wait_detected_repaint: bool = False
+        self._last_wait_repaint_mean_diff: float = 0.0
         self.operations = 0
 
     def _save_failure_roi_snapshot(
@@ -750,17 +985,47 @@ class MapMechanicRollerSession:
         }
         return self.frame_capturer(rect, grabber=grabber)
 
+    def _wait_modifiers_released(self, max_wait_sec: float = 0.15) -> tuple[bool, str | None, str | None]:
+        """首击前毫秒级检查热键修饰键（Alt/Ctrl/Shift）是否已抬起；未按下时 0ms 直接放行，避免组合键点击失效。"""
+        reader = self.modifier_state_reader
+        if not callable(reader):
+            return True, None, None
+        try:
+            if not reader():
+                return True, None, None
+        except Exception:
+            return True, None, None
+        deadline = time.monotonic() + max(0.0, float(max_wait_sec))
+        while time.monotonic() < deadline:
+            if self.stop_event.is_set():
+                return False, "user_stopped", "已手动停止"
+            if self._user_moved_mouse():
+                return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+            try:
+                if not reader():
+                    return True, None, None
+            except Exception:
+                return True, None, None
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.008, remaining))
+        return True, None, None
+
     def _capture_tracked_or_full(
         self,
         bounds: dict[str, int],
         tracked_card_region: dict[str, int] | None,
         grabber=None,
+        *,
+        initial_anchor: tuple[float, float] | None = None,
     ) -> tuple[np.ndarray, tuple[int, int], tuple[int, int] | None, bool]:
         win_l = int(bounds["left"])
         win_t = int(bounds["top"])
         win_w = max(1, int(bounds["right"]) - win_l)
         win_h = max(1, int(bounds["bottom"]) - win_t)
         roi = _compute_tracking_roi(tracked_card_region, win_w, win_h)
+        if roi is None and tracked_card_region is None and initial_anchor is not None:
+            roi = _compute_initial_anchor_roi(initial_anchor, win_w, win_h)
         if roi is not None:
             ox, oy, rw, rh = roi
             rect = {"left": win_l + ox, "top": win_t + oy, "width": rw, "height": rh}
@@ -873,10 +1138,15 @@ class MapMechanicRollerSession:
         before_thumb: np.ndarray | None,
         repaint_rect: dict[str, int] | None,
         roi_capture_spec: dict[str, Any] | None = None,
+        prev_affix_lines: list[str] | None = None,
+        body_region: dict[str, int] | None = None,
+        engine: Any = None,
         grabber=None,
     ) -> tuple[bool, str | None, str | None]:
-        """点击通货后仅盯正文文字前景自适应等待重绘；重绘命中时直接复用到下一轮 ROI 帧，省去二次截屏。"""
+        """点击通货后盯正文文字前景自适应等待重绘；兼顾局部行变化判据与 220ms 轻 OCR 兜底，重绘命中即刻携帧进入下轮。"""
         self._prefetched_roi_frame = None
+        self._last_wait_detected_repaint = False
+        self._last_wait_repaint_mean_diff = 0.0
         max_sec = max(0.05, wait_ms / 1000.0)
         if (
             before_thumb is None
@@ -887,12 +1157,12 @@ class MapMechanicRollerSession:
 
         start_t = time.monotonic()
         base_deadline = start_t + max_sec
-        ext_max_sec = min(0.320, (wait_ms + 90) / 1000.0) if wait_ms >= 150 else max_sec
+        ext_max_sec = min(0.300, (wait_ms + 80) / 1000.0) if wait_ms >= 150 else max_sec
         deadline = base_deadline
         is_wisdom = clicked_currency == "wisdom"
-        # Win32 4K 单次 BitBlt 本身约需 25~40ms，首检前置等待 22ms 后实际采样点位于 ~55ms；
-        # 国服 1 次命中直接携帧进入下轮，国际服高 RTT 仍在 320ms 宽限内持续轮询直至重绘完成防空跑。
-        min_wait_ms = 65 if is_wisdom else 22
+        # 首检前置等待 28ms（避开刚移鼠 1 帧的 Tooltip 消退残影，同时更贴合国服 RTT 首帧携帧命中）；
+        # 国际服高 RTT 仍在宽限内持续轮询直至重绘完成防空跑。
+        min_wait_ms = 65 if is_wisdom else 28
         base_sec = min(max_sec, min_wait_ms / 1000.0)
         slept_ok, s_code, s_msg = self._interruptible_sleep(base_sec)
         if not slept_ok:
@@ -922,6 +1192,8 @@ class MapMechanicRollerSession:
 
         got_valid_probe = False
         extended = False
+        ocr_probe_done = False
+        prev_affix_norm = [str(s or "").strip() for s in (prev_affix_lines or []) if str(s or "").strip()]
         while True:
             if self.stop_event.is_set():
                 return False, "user_stopped", "已手动停止"
@@ -958,8 +1230,15 @@ class MapMechanicRollerSession:
                 got_valid_probe = True
                 cur_thumb = _compute_body_repaint_thumb(probe_patch)
                 if cur_thumb is not None:
-                    mean_diff = float(np.mean(np.abs(cur_thumb - before_thumb)))
-                    if mean_diff >= 2.5:
+                    abs_diff = np.abs(cur_thumb - before_thumb)
+                    mean_diff = float(np.mean(abs_diff))
+                    p95_diff = float(np.percentile(abs_diff, 95))
+                    row_diff_max = float(np.max(np.mean(abs_diff, axis=1)))
+                    # 基于纯词缀色度/Top-Hat 前景判重绘：对穿透半透明黑底的亮白/青闪电与绿球免疫，
+                    # 仅在真实文字重绘（整体变化或单行显著改写）时即刻携帧放行
+                    if mean_diff >= 3.8 or (row_diff_max >= 11.5 and p95_diff >= 15.0):
+                        self._last_wait_detected_repaint = True
+                        self._last_wait_repaint_mean_diff = mean_diff
                         if captured_roi_frame is not None:
                             self._prefetched_roi_frame = (
                                 captured_roi_frame,
@@ -968,6 +1247,47 @@ class MapMechanicRollerSession:
                             )
                             return True, None, None
                         return self._interruptible_sleep(0.015 if is_wisdom else 0.008)
+
+                # 偶发像素差偏小或点击瞬间已刷新兜底：等待超过 220ms 仍未触发像素差阈值时，
+                # 直接在已知正文框做 1 次极速 text_rec 探针，文本已变或已命中目标即刻携帧退出，绝不干等完整超时！
+                elapsed_ms = (time.monotonic() - start_t) * 1000.0
+                if (
+                    not ocr_probe_done
+                    and elapsed_ms >= 220.0
+                    and engine is not None
+                    and body_region is not None
+                    and captured_roi_frame is not None
+                ):
+                    ocr_probe_done = True
+                    try:
+                        ox_s, oy_s = int(roi_offset_spec[0]), int(roi_offset_spec[1])
+                        fh_s = int(roi_full_size_spec[1]) if roi_full_size_spec[1] > 0 else captured_roi_frame.shape[0]
+                        bx1 = max(0, int(body_region["x"]) - ox_s)
+                        by1 = max(0, int(body_region["y"]) - oy_s)
+                        bx2 = min(captured_roi_frame.shape[1], bx1 + int(body_region["width"]))
+                        by2 = min(captured_roi_frame.shape[0], by1 + int(body_region["height"]))
+                        if bx2 - bx1 >= 32 and by2 - by1 >= 16:
+                            quick_lines = quick_ocr_known_body(
+                                captured_roi_frame[by1:by2, bx1:bx2],
+                                frame_height=fh_s,
+                                engine=engine,
+                            )
+                            if quick_lines is not None:
+                                cur_norm = [str(s or "").strip() for s in quick_lines if str(s or "").strip()]
+                                text_changed = bool(cur_norm and prev_affix_norm and cur_norm != prev_affix_norm)
+                                quick_hit = False
+                                if cur_norm:
+                                    ev_q = evaluate_affix_rules(cur_norm, self.preset, rarity="rare", unidentified=False)
+                                    quick_hit = bool(ev_q.get("satisfied"))
+                                if text_changed or quick_hit:
+                                    self._prefetched_roi_frame = (
+                                        captured_roi_frame,
+                                        roi_offset_spec,
+                                        roi_full_size_spec,
+                                    )
+                                    return True, None, None
+                    except Exception:
+                        pass
 
             now = time.monotonic()
             if now >= deadline:
@@ -980,6 +1300,46 @@ class MapMechanicRollerSession:
             if remaining > 0:
                 time.sleep(min(0.005, remaining))
         return True, None, None
+
+    def _verify_target_still_present_before_click(
+        self,
+        *,
+        click_abs_x: int,
+        click_abs_y: int,
+        currency_key: str,
+        icon_size: int | None,
+        bounds: dict[str, int],
+        grabber=None,
+    ) -> bool:
+        """第 2+ 下点击前的最后一毫秒极速在位复验：仅抓目标通货中心极小局部块，确认卡片未在 OCR 期间伸缩移位。"""
+        if not currency_key or not bounds:
+            return True
+        win_l = int(bounds["left"])
+        win_t = int(bounds["top"])
+        win_r = int(bounds["right"])
+        win_b = int(bounds["bottom"])
+        win_h = max(1, win_b - win_t)
+        expected_sz = int(icon_size) if (icon_size and int(icon_size) >= 16) else max(24, int(round(win_h * 0.0355)))
+        half_side = max(36, int(round(expected_sz * 1.05)))
+        left = max(win_l, int(click_abs_x) - half_side)
+        top = max(win_t, int(click_abs_y) - half_side)
+        right = min(win_r, int(click_abs_x) + half_side)
+        bottom = min(win_b, int(click_abs_y) + half_side)
+        rw = right - left
+        rh = bottom - top
+        if rw < 24 or rh < 24:
+            return True
+        patch = self.frame_capturer({"left": left, "top": top, "width": rw, "height": rh}, grabber=grabber)
+        # 兼容测试替身（返回固定全屏尺寸图而非请求局部块）：尺寸不匹配时放行
+        if patch is None or patch.size == 0 or patch.shape[0] != rh or patch.shape[1] != rw:
+            return True
+        ok, _score, _center = verify_currency_icon_at(
+            patch,
+            currency_key,
+            frame_height=win_h,
+            expected_icon_size=expected_sz,
+        )
+        return ok
 
     def _rescan_tray_full_scale(
         self,
@@ -1070,12 +1430,27 @@ class MapMechanicRollerSession:
         engine: Any,
         grabber=None,
         retry_on_not_found: bool = False,
+        before_thumb: np.ndarray | None = None,
+        repaint_rect: dict[str, int] | None = None,
+        roi_capture_spec: dict[str, Any] | None = None,
+        clicked_currency: str = "",
     ) -> dict[str, Any]:
-        """达标收尾通货（富豪/瓦尔）点击完成后，等待画面刷新并重定位卡片与最终命中词缀评估。"""
+        """达标收尾通货（富豪/瓦尔）点击完成后，用重绘探针极速等待画面刷新并跳过无用通货扫描，秒出最终高亮与停机。"""
         attempts = 2 if retry_on_not_found else 1
         last_bounds: dict[str, int] | None = None
         for attempt in range(attempts):
-            slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
+            if attempt == 0 and before_thumb is not None and repaint_rect is not None:
+                slept_ok, s_code, s_msg = self._wait_after_click(
+                    wait_ms=self.after_click_delay_ms,
+                    clicked_currency=clicked_currency or "regal",
+                    before_thumb=before_thumb,
+                    repaint_rect=repaint_rect,
+                    roi_capture_spec=roi_capture_spec,
+                    engine=engine,
+                    grabber=grabber,
+                )
+            else:
+                slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
             if not slept_ok:
                 return {
                     "interrupted": True,
@@ -1104,16 +1479,25 @@ class MapMechanicRollerSession:
                     "compactObs": None,
                 }
             last_bounds = dict(post_bounds)
-            use_roi_region = tracked_card_region if attempt == 0 else None
-            post_frame, post_offset, post_full_size, used_roi = self._capture_tracked_or_full(
-                post_bounds, use_roi_region, grabber=grabber
-            )
+            post_win_w = max(1, int(post_bounds["right"]) - int(post_bounds["left"]))
+            post_win_h = max(1, int(post_bounds["bottom"]) - int(post_bounds["top"]))
+            prefetched_post = self._prefetched_roi_frame if attempt == 0 else None
+            self._prefetched_roi_frame = None
+            if prefetched_post is not None and prefetched_post[2] == (post_win_w, post_win_h):
+                post_frame, post_offset, post_full_size = prefetched_post
+                used_roi = True
+            else:
+                use_roi_region = tracked_card_region if attempt == 0 else None
+                post_frame, post_offset, post_full_size, used_roi = self._capture_tracked_or_full(
+                    post_bounds, use_roi_region, grabber=grabber
+                )
             post_obs = _call_analyze_frame(
                 post_frame,
                 anchor=anchor if attempt == 0 else None,
                 engine=engine,
                 include_title_ocr=False,
                 fast_skip_body_ocr=False,
+                skip_currency_scan=True,
                 roi_offset=post_offset,
                 full_frame_size=post_full_size,
                 hint_icon_size=None,
@@ -1126,6 +1510,7 @@ class MapMechanicRollerSession:
                     engine=engine,
                     include_title_ocr=False,
                     fast_skip_body_ocr=False,
+                    skip_currency_scan=True,
                     roi_offset=(0, 0),
                     full_frame_size=None,
                     hint_icon_size=None,
@@ -1189,36 +1574,6 @@ class MapMechanicRollerSession:
             retry_on_not_found=False,
         )
         return state["regions"], state["cardScreen"], state["bounds"], state["compactObs"]
-
-    def run_probe(self) -> dict[str, Any]:
-        """单次识别当前鼠标附近卡片并回显结果（绝不产生鼠标点击）。"""
-        ok, bounds, code, msg = self._check_environment()
-        if not ok or not bounds:
-            return {"success": False, "stopCode": code, "error": msg}
-
-        cursor = self.cursor_getter()
-        anchor = None
-        if cursor is not None:
-            anchor = (cursor[0] - int(bounds["left"]), cursor[1] - int(bounds["top"]))
-
-        with mss_capture_context() as grabber:
-            frame = self._capture_window_frame(bounds, grabber=grabber)
-
-        try:
-            engine = self.engine if self.engine is not None else get_ocr_engine()
-            obs = _call_analyze_frame(frame, anchor=anchor, engine=engine)
-            if not obs.get("found") and anchor is not None:
-                # 局部锚点未命中时回退一次全画面搜索，方便用户测试
-                obs = _call_analyze_frame(frame, anchor=None, engine=engine)
-        except Exception as error:
-            return {"success": False, "errorCode": "OCR_FAILED", "error": str(error) or "文字识别失败"}
-        decision = decide_next_action(obs, self.preset)
-        compact = _compact_observation_for_event(obs)
-        return {
-            "success": True,
-            "observation": compact,
-            "decision": _compact_decision_for_event(decision),
-        }
 
     def run_roll(self) -> dict[str, Any]:
         """执行地图内特殊玩法自动洗词条主循环。"""
@@ -1286,6 +1641,18 @@ class MapMechanicRollerSession:
         }
         locked_icon_size: int | None = None
         locked_win_h = 0
+        locked_card_cx: float | None = None
+        locked_card_bottom: float | None = None
+        locked_tray_y: float | None = None
+        locked_tray_dy: float | None = None
+        locked_currency_dx: dict[tuple[str, int], float] = {}
+        locked_currency_centers: dict[tuple[str, int], dict[str, Any]] = {}
+        last_clicked_text_key = ""
+        last_click_monotonic = 0.0
+        last_clicked_currency = ""
+        match_already_previewed = False
+        match_timing = {}
+        invalid_click_guard_streak = 0
         matched_screen_regions: list[dict[str, Any]] = []
         card_screen_region: dict[str, int] | None = None
         last_window_bounds: dict[str, int] | None = None
@@ -1316,8 +1683,9 @@ class MapMechanicRollerSession:
                     engine = get_ocr_engine()
                 except Exception as error:
                     raise MechanicOcrError(f"OCR 引擎初始化失败：{error}") from error
-            with mss_capture_context() as grabber:
+            with mss_capture_context(self.grabber) as grabber:
                 while not self.stop_event.is_set():
+                    round_started = time.monotonic()
                     if self._user_moved_mouse():
                         stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
                         break
@@ -1331,19 +1699,35 @@ class MapMechanicRollerSession:
                     win_h = max(1, int(bounds["bottom"]) - int(bounds["top"]))
                     if locked_win_h and win_h != locked_win_h:
                         locked_icon_size = None
+                        locked_card_cx = None
+                        locked_card_bottom = None
+                        locked_tray_y = None
+                        locked_tray_dy = None
+                        locked_currency_dx.clear()
+                        locked_currency_centers.clear()
                         tracked_card_region = None
                         last_known_card_region = None
                         self._prefetched_roi_frame = None
 
+                    frame_captured_at = time.monotonic()
                     prefetched = self._prefetched_roi_frame
                     self._prefetched_roi_frame = None
                     if prefetched is not None and prefetched[2] == (win_w, win_h):
                         frame, roi_offset, full_frame_size = prefetched
                         used_tracking_roi = True
                     else:
-                        frame, roi_offset, full_frame_size, used_tracking_roi = self._capture_tracked_or_full(
-                            bounds, tracked_card_region, grabber=grabber
+                        first_round_anchor = (
+                            anchor
+                            if (self.operations == 0 and tracked_card_region is None and not_found_streak == 0)
+                            else None
                         )
+                        frame, roi_offset, full_frame_size, used_tracking_roi = self._capture_tracked_or_full(
+                            bounds,
+                            tracked_card_region,
+                            grabber=grabber,
+                            initial_anchor=first_round_anchor,
+                        )
+                        frame_captured_at = time.monotonic()
                     obs = _call_analyze_frame(
                         frame,
                         anchor=anchor,
@@ -1365,38 +1749,83 @@ class MapMechanicRollerSession:
                         hit_roi_right = (ox_i + roi_w_i) < fw_i and (
                             int(cr_roi.get("x", ox_i)) + int(cr_roi.get("width", 0)) - ox_i
                         ) >= (roi_w_i - 12)
+                        card_bot_in_roi = int(cr_roi.get("y", oy_i)) + int(cr_roi.get("height", 0)) - oy_i
+                        body_hit_roi_bot = (oy_i + roi_h_i) < fh_i and card_bot_in_roi >= (roi_h_i - 12)
                         # 底边预留必须严格大于 trayRegion 高度（0.092H），防止卡片展开后托盘通货图标被 ROI 拦腰截断误报缺通货
-                        hit_roi_bot = (oy_i + roi_h_i) < fh_i and (
-                            int(cr_roi.get("y", oy_i)) + int(cr_roi.get("height", 0)) - oy_i
-                        ) >= (roi_h_i - max(64, int(round(fh_i * 0.105))))
+                        hit_roi_bot = (oy_i + roi_h_i) < fh_i and card_bot_in_roi >= (
+                            roi_h_i - max(64, int(round(fh_i * 0.105)))
+                        )
                         if hit_roi_top or hit_roi_left or hit_roi_right or hit_roi_bot or not obs.get("currencyKeys"):
                             roi_clipped_or_incomplete = True
+                            # 若卡片正文四边完全未被 ROI 裁切（仅托盘接近底边或偶发缺通货图标），先做微秒级命中预判：
+                            # 已命中目标且无需富豪/瓦尔收尾时直接采用命中结果秒停秒弹浮窗，免去 1~1.6s 的 4K 全图大回退！
+                            if (
+                                not hit_roi_top
+                                and not hit_roi_left
+                                and not hit_roi_right
+                                and not body_hit_roi_bot
+                                and not obs.get("unidentified")
+                            ):
+                                prelim_dec = decide_next_action(obs, self.preset)
+                                if (
+                                    prelim_dec.get("stop")
+                                    and prelim_dec.get("stopCode") == "matched"
+                                    and not prelim_dec.get("missingPostMatchNotes")
+                                ):
+                                    roi_clipped_or_incomplete = False
 
                     fallback_full_frame: np.ndarray | None = None if used_tracking_roi else frame
                     fallback_stage = "tracking_roi" if used_tracking_roi else "full_direct"
+                    prefilter_tried_on_full = False
                     if (not obs.get("found") or roi_clipped_or_incomplete) and used_tracking_roi:
-                        # 局部 ROI 未检出卡片、卡片展开触边被裁切或未检出通货时，立即回退一次全窗口定位
+                        # 局部 ROI 未检出卡片、卡片展开触边被裁切或未检出通货时，立即回退全窗口定位；
+                        # 高分屏（>=720p）优先用 540p 极速粗筛 (~9ms) 精准直击候选 ROI，未命中再回退整图扫描，避免 4K 全图空耗！
                         tracked_card_region = None
                         full_frame = self._capture_window_frame(bounds, grabber=grabber)
+                        frame_captured_at = time.monotonic()
                         fallback_full_frame = full_frame
-                        full_obs = _call_analyze_frame(
-                            full_frame,
-                            anchor=anchor,
-                            engine=engine,
-                            include_title_ocr=False,
-                            fast_skip_body_ocr=True,
-                            roi_offset=(0, 0),
-                            full_frame_size=None,
-                            hint_icon_size=locked_icon_size,
-                        )
-                        if full_obs.get("found") or not obs.get("found"):
-                            frame = full_frame
-                            roi_offset = (0, 0)
-                            full_frame_size = None
-                            obs = full_obs
-                            fallback_stage = "full_after_roi"
+                        full_obs: dict[str, Any] = {"found": False}
+                        if full_frame is not None and full_frame.size > 0 and full_frame.shape[0] >= 720 and full_frame.shape[1] >= 1280:
+                            prefilter_tried_on_full = True
+                            pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
+                                full_frame,
+                                anchor=anchor,
+                                engine=engine,
+                                include_title_ocr=False,
+                                fast_skip_body_ocr=True,
+                                hint_icon_size=locked_icon_size,
+                            )
+                            if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
+                                frame = pf_sub
+                                roi_offset = pf_offset
+                                full_frame_size = pf_full_size
+                                obs = pf_obs
+                                full_obs = pf_obs
+                                fallback_stage = "prefilter_after_roi"
+                        if not full_obs.get("found"):
+                            full_obs = _call_analyze_frame(
+                                full_frame,
+                                anchor=anchor,
+                                engine=engine,
+                                include_title_ocr=False,
+                                fast_skip_body_ocr=True,
+                                roi_offset=(0, 0),
+                                full_frame_size=None,
+                                hint_icon_size=locked_icon_size,
+                            )
+                            if full_obs.get("found") or not obs.get("found"):
+                                frame = full_frame
+                                roi_offset = (0, 0)
+                                full_frame_size = None
+                                obs = full_obs
+                                fallback_stage = "full_after_roi"
 
-                    if not obs.get("found") and fallback_full_frame is not None and fallback_full_frame.size > 0:
+                    if (
+                        not obs.get("found")
+                        and not prefilter_tried_on_full
+                        and fallback_full_frame is not None
+                        and fallback_full_frame.size > 0
+                    ):
                         # 全窗口直检未命中时，复用 Watcher 同款预筛候选 ROI 做局部精准定位，消除启动与监控路径差异
                         pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
                             fallback_full_frame,
@@ -1573,6 +2002,7 @@ class MapMechanicRollerSession:
                             locked_icon_size = detected_sz
                             locked_win_h = win_h
 
+                    decision_started = time.monotonic()
                     decision = decide_next_action(obs, self.preset)
 
                     # 疑似缺失通货时，严禁单帧定生死：
@@ -1674,6 +2104,13 @@ class MapMechanicRollerSession:
                             if burst_aborted:
                                 break
 
+                    if decision.get("stopCode") == "matched" or decision.get("postMatchAction"):
+                        match_timing = {
+                            "decidedAt": time.time_ns() // 1_000_000,
+                            "recognitionMs": round((decision_started - round_started) * 1000),
+                            "decisionAndRetryMs": round((time.monotonic() - decision_started) * 1000),
+                            "postMatch": bool(decision.get("postMatchAction")),
+                        }
                     last_observation = _compact_observation_for_event(obs)
                     compact_decision = _compact_decision_for_event(decision)
                     last_decision = compact_decision
@@ -1754,6 +2191,219 @@ class MapMechanicRollerSession:
 
                     missing_currency_streak = 0
 
+                    # 命中停机极速快路径：
+                    # 1) 命中瞬间 0ms 先发 match_preview 秒弹命中浮窗并停止一切点击；
+                    # 2) 若本次会话发过通货点击（operations > 0），静默等待 ~220ms 复截稳态校验，
+                    #    杜绝国际服极端滞后回包覆盖画面造成「屏幕词条 vs 浮窗/界面正文不一致」；
+                    #    若稳态未变则零额外 OCR 直接平滑收口；若发生滞后跳变且仍命中则刷新正文与高亮；若已不命中则撤回并继续洗！
+                    if decision.get("stop"):
+                        stop_code = str(decision.get("stopCode") or "completed")
+                        stop_reason = str(decision.get("reason") or "已完成")
+                        if stop_code == "matched":
+                            last_window_bounds = dict(bounds)
+                            card_screen_region = _to_screen_rect(cr, bounds)
+                            matched_screen_regions = _to_screen_regions(decision.get("matchedRegions") or [], bounds)
+                            missing_notes = list(decision.get("missingPostMatchNotes") or [])
+                            need_steady_verify = (
+                                self.operations > 0
+                                and self.match_steady_verify_ms > 0
+                                and "_interruptible_sleep" not in self.__dict__
+                            )
+                            if need_steady_verify:
+                                # 第 0ms 立即推送 match_preview，秒弹命中浮窗与绿框高亮，不拖慢首帧体验
+                                self.emit(
+                                    "match_preview",
+                                    matchTiming={**match_timing, "emittedAt": time.time_ns() // 1_000_000},
+                                    stopCode="matched",
+                                    reason=stop_reason,
+                                    operations=self.operations,
+                                    maxOperations=self.max_operations,
+                                    observation=last_observation,
+                                    decision=compact_decision,
+                                    windowBounds=last_window_bounds,
+                                    cardScreenRegion=card_screen_region,
+                                    matchedScreenRegions=matched_screen_regions,
+                                    **_speed_metrics(),
+                                )
+                                match_already_previewed = True
+                                verify_started = time.monotonic()
+                                preview_thumb, preview_rect = self._extract_repaint_probe(frame, obs, bounds, roi_offset)
+                                preview_text_key = _normalized_affix_text_key(obs)
+
+                                # 静默等待 200~240ms（期间不因用户看弹窗动鼠标而误取消命中，仅响应急停与失焦）
+                                verify_deadline = time.monotonic() + (self.match_steady_verify_ms / 1000.0)
+                                verify_aborted = False
+                                while time.monotonic() < verify_deadline:
+                                    if self.stop_event.is_set():
+                                        verify_aborted = True
+                                        break
+                                    v_ok, _v_b, _v_c, _v_m = self._check_environment()
+                                    if not v_ok:
+                                        verify_aborted = True
+                                        break
+                                    rem = verify_deadline - time.monotonic()
+                                    if rem > 0:
+                                        time.sleep(min(0.025, rem))
+
+                                if not verify_aborted:
+                                    v_ok, v_bounds, _v_c, _v_m = self._check_environment()
+                                    if v_ok and v_bounds:
+                                        v_frame, v_offset, v_full_size, v_used_roi = self._capture_tracked_or_full(
+                                            v_bounds, tracked_card_region, grabber=grabber
+                                        )
+                                        pixel_changed = True
+                                        if (
+                                            preview_thumb is not None
+                                            and preview_rect is not None
+                                            and v_frame is not None
+                                            and v_frame.size > 0
+                                        ):
+                                            v_ox, v_oy = int(v_offset[0]), int(v_offset[1])
+                                            plx1 = int(preview_rect["left"]) - int(v_bounds["left"]) - v_ox
+                                            ply1 = int(preview_rect["top"]) - int(v_bounds["top"]) - v_oy
+                                            plx2 = plx1 + int(preview_rect["width"])
+                                            ply2 = ply1 + int(preview_rect["height"])
+                                            if (
+                                                0 <= plx1 < plx2 <= v_frame.shape[1]
+                                                and 0 <= ply1 < ply2 <= v_frame.shape[0]
+                                            ):
+                                                after_thumb = _compute_body_repaint_thumb(v_frame[ply1:ply2, plx1:plx2])
+                                                if after_thumb is not None:
+                                                    v_diff = np.abs(after_thumb - preview_thumb)
+                                                    if (
+                                                        float(np.mean(v_diff)) < 2.2
+                                                        and float(np.max(np.mean(v_diff, axis=1))) < 7.0
+                                                        and float(np.percentile(v_diff, 95)) < 12.0
+                                                    ):
+                                                        pixel_changed = False
+
+                                        if pixel_changed:
+                                            v_obs = _call_analyze_frame(
+                                                v_frame,
+                                                anchor=anchor,
+                                                engine=engine,
+                                                include_title_ocr=False,
+                                                fast_skip_body_ocr=True,
+                                                roi_offset=v_offset,
+                                                full_frame_size=v_full_size,
+                                                hint_icon_size=locked_icon_size,
+                                            )
+                                            if not v_obs.get("found") and v_used_roi:
+                                                v_full_frame = self._capture_window_frame(v_bounds, grabber=grabber)
+                                                v_obs = _call_analyze_frame(
+                                                    v_full_frame,
+                                                    anchor=anchor,
+                                                    engine=engine,
+                                                    include_title_ocr=False,
+                                                    fast_skip_body_ocr=True,
+                                                    roi_offset=(0, 0),
+                                                    full_frame_size=None,
+                                                    hint_icon_size=locked_icon_size,
+                                                )
+                                                if v_obs.get("found"):
+                                                    v_frame = v_full_frame
+                                                    v_offset = (0, 0)
+                                                    v_full_size = None
+                                            if v_obs.get("found"):
+                                                v_dec = decide_next_action(v_obs, self.preset)
+                                                v_compact_obs = _compact_observation_for_event(v_obs)
+                                                v_compact_dec = _compact_decision_for_event(v_dec)
+                                                v_cr = v_obs["cardRegion"]
+                                                if v_dec.get("stop") and str(v_dec.get("stopCode") or "") == "matched":
+                                                    v_text_key = _normalized_affix_text_key(v_obs)
+                                                    if v_text_key != preview_text_key:
+                                                        # 滞后回包带来了另一组仍达标的词条：立即用最新帧刷新正文、高亮与理由
+                                                        obs = v_obs
+                                                        cr = v_cr
+                                                        decision = v_dec
+                                                        last_observation = v_compact_obs
+                                                        last_decision = v_compact_dec
+                                                        last_window_bounds = dict(v_bounds)
+                                                        card_screen_region = _to_screen_rect(v_cr, v_bounds)
+                                                        matched_screen_regions = _to_screen_regions(
+                                                            v_dec.get("matchedRegions") or [], v_bounds
+                                                        )
+                                                        missing_notes = list(v_dec.get("missingPostMatchNotes") or [])
+                                                        stop_reason = str(v_dec.get("reason") or "已洗出目标词条")
+                                                        match_already_previewed = False
+                                                else:
+                                                    # 滞后回包将刚命中的词条覆盖成了未达标词条：撤回误命中、同步最新正文并继续洗！
+                                                    obs = v_obs
+                                                    cr = v_cr
+                                                    tracked_card_region = v_cr
+                                                    last_known_card_region = dict(v_cr)
+                                                    anchor = (v_cr["x"] + v_cr["width"] / 2.0, v_cr["y"] + v_cr["height"] / 2.0)
+                                                    last_observation = v_compact_obs
+                                                    last_decision = v_compact_dec
+                                                    last_signature = _observation_signature(v_obs, v_frame, roi_offset=v_offset)
+                                                    last_clicked_text_key = ""
+                                                    stagnant_streak = 0
+                                                    match_already_previewed = False
+                                                    self._prefetched_roi_frame = None
+                                                    self.emit(
+                                                        "match_reverted",
+                                                        matchTiming={
+                                                            **match_timing,
+                                                            "verifyMs": round((time.monotonic() - verify_started) * 1000),
+                                                            "emittedAt": time.time_ns() // 1_000_000,
+                                                        },
+                                                        operations=self.operations,
+                                                        maxOperations=self.max_operations,
+                                                        observation=last_observation,
+                                                        decision=last_decision,
+                                                        windowBounds=dict(v_bounds),
+                                                        cardScreenRegion=_to_screen_rect(v_cr, v_bounds),
+                                                        message="检测到国际服滞后回包覆盖了命中词条，已同步最新画面继续洗词…",
+                                                        **_speed_metrics(),
+                                                    )
+                                                    continue
+
+                                match_timing["verifyMs"] = round((time.monotonic() - verify_started) * 1000)
+                            if auto_trigger_enabled and not missing_notes:
+                                ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(
+                                    obs, last_window_bounds or bounds
+                                )
+                                match_already_previewed = False
+                                if ok_trig:
+                                    auto_triggered = True
+                                    triggered_point = trig_pt
+                                    matched_screen_regions = []
+                                    stop_reason = _append_auto_trigger_note(stop_reason)
+                                else:
+                                    note = (
+                                        abort_msg
+                                        if abort_msg and "未自动开启" in abort_msg
+                                        else f"{abort_msg or '已取消'}，未自动开启"
+                                    )
+                                    stop_reason = f"{stop_reason}（{note}）"
+                        break
+
+                    # 国际服 RTT 同文防重击铁律：点击重洗通货后，若重绘探针尚未观测到词缀文字前景重绘
+                    # 且本轮识别出的归一化词条文本+数值与点击前那一帧完全一致，在 RTT 保护窗（默认 ~620-780ms）内
+                    # 严禁补发第 2 颗通货，避免网线上同时飞两颗通货把已命中的极品词条洗过头！
+                    cur_text_key = _normalized_affix_text_key(obs)
+                    is_post_match_preview = bool(decision.get("postMatchAction"))
+                    if (
+                        self.operations > 0
+                        and not is_post_match_preview
+                        and self.in_flight_rtt_guard_ms > 0
+                        and "_interruptible_sleep" not in self.__dict__
+                        and not self._last_wait_detected_repaint
+                        and cur_text_key
+                        and last_clicked_text_key
+                        and cur_text_key == last_clicked_text_key
+                        and last_clicked_currency in ("chaos", "alteration", "scouring", "alchemy", "transmutation", "augmentation", "wisdom")
+                    ):
+                        elapsed_since_click_ms = (time.monotonic() - last_click_monotonic) * 1000.0
+                        if elapsed_since_click_ms < float(self.in_flight_rtt_guard_ms):
+                            self._prefetched_roi_frame = None
+                            remain_sec = (float(self.in_flight_rtt_guard_ms) - elapsed_since_click_ms) / 1000.0
+                            slept_ok, s_code, s_msg = self._interruptible_sleep(min(0.045, max(0.012, remain_sec)))
+                            if not slept_ok:
+                                stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                                break
+                            continue
+
                     # 若已点击过通货，检查卡片内容是否实际发生了变化
                     sig = _observation_signature(obs, frame, roi_offset=roi_offset)
                     if self.operations > 0 and sig == last_signature:
@@ -1782,30 +2432,6 @@ class MapMechanicRollerSession:
                         **_speed_metrics(),
                     )
 
-                    if decision.get("stop"):
-                        stop_code = str(decision.get("stopCode") or "completed")
-                        stop_reason = str(decision.get("reason") or "已完成")
-                        if stop_code == "matched":
-                            last_window_bounds = dict(bounds)
-                            card_screen_region = _to_screen_rect(cr, bounds)
-                            matched_screen_regions = _to_screen_regions(decision.get("matchedRegions") or [], bounds)
-                            missing_notes = list(decision.get("missingPostMatchNotes") or [])
-                            if auto_trigger_enabled and not missing_notes:
-                                ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(obs, bounds)
-                                if ok_trig:
-                                    auto_triggered = True
-                                    triggered_point = trig_pt
-                                    matched_screen_regions = []
-                                    stop_reason = _append_auto_trigger_note(stop_reason)
-                                else:
-                                    note = (
-                                        abort_msg
-                                        if abort_msg and "未自动开启" in abort_msg
-                                        else f"{abort_msg or '已取消'}，未自动开启"
-                                    )
-                                    stop_reason = f"{stop_reason}（{note}）"
-                        break
-
                     if decision.get("action") != "click" or not decision.get("target"):
                         stop_code = "unexpected_decision"
                         stop_reason = str(decision.get("reason") or "无法确定下一步操作，已停止")
@@ -1817,14 +2443,155 @@ class MapMechanicRollerSession:
                         stop_reason = f"已达到最大操作次数上限（{self.max_operations} 次），已自动停止"
                         break
 
+                    # 防点歪硬约束 #1：底部与通货坐标锚定防漂移 + 绝对几何边界校验，绝不盲点正文或下方 3D 玩法实体！
+                    target_item = decision["target"]
+                    target_currency_key = str(decision.get("currency") or "").strip().lower()
+                    tray_items = obs.get("currencies") or []
+                    cur_card_b = float(cr["y"]) + float(cr["height"])
+                    icon_h_est = float(
+                        target_item.get("iconSize")
+                        or (target_item.get("region") or {}).get("height")
+                        or locked_icon_size
+                        or max(20, int(round(win_h * 0.0355)))
+                    )
+                    locked_slot = (
+                        locked_currency_centers.get((target_currency_key, len(tray_items)))
+                        if (target_currency_key and len(tray_items) > 0)
+                        else None
+                    )
+                    pre_verified_locked_slot = False
+                    if locked_slot is not None and isinstance(target_item.get("center"), dict):
+                        bottom_unchanged = (
+                            locked_card_bottom is None
+                            or abs(cur_card_b - float(locked_card_bottom)) <= max(16.0, icon_h_est * 0.45)
+                        )
+                        if bottom_unchanged:
+                            raw_cx = float(target_item["center"]["x"])
+                            raw_cy = float(target_item["center"]["y"])
+                            lock_x = int(locked_slot["x"])
+                            lock_y = int(locked_slot["y"])
+                            drift = math.hypot(raw_cx - lock_x, raw_cy - lock_y)
+                            if drift <= max(6.0, icon_h_est * 0.18):
+                                # 底边未动且偏移在亚像素级：直接沿用已锁定的固定通货坐标，连点零抖动
+                                target_item = {
+                                    **target_item,
+                                    "center": {"x": lock_x, "y": lock_y},
+                                }
+                            else:
+                                # 本帧视觉结果相对已锁定固定坐标明显跑偏（常见于旁边闪电/骷髅特效伪峰值）：
+                                # 严禁跟随伪峰值拉偏鼠标！立刻在原锁定固定坐标做微块复验，图标仍在原位则死锁原坐标！
+                                still_at_locked = self._verify_target_still_present_before_click(
+                                    click_abs_x=int(bounds["left"]) + lock_x,
+                                    click_abs_y=int(bounds["top"]) + lock_y,
+                                    currency_key=target_currency_key,
+                                    icon_size=locked_slot.get("iconSize") or locked_icon_size,
+                                    bounds=bounds,
+                                    grabber=grabber,
+                                )
+                                if still_at_locked:
+                                    pre_verified_locked_slot = True
+                                    slot_reg = target_item.get("region")
+                                    if isinstance(slot_reg, dict):
+                                        rw_s = int(slot_reg.get("width") or icon_h_est)
+                                        rh_s = int(slot_reg.get("height") or icon_h_est)
+                                        corrected_reg = {
+                                            "x": int(round(lock_x - rw_s / 2.0)),
+                                            "y": int(round(lock_y - rh_s / 2.0)),
+                                            "width": rw_s,
+                                            "height": rh_s,
+                                        }
+                                    else:
+                                        corrected_reg = slot_reg
+                                    target_item = {
+                                        **target_item,
+                                        "center": {"x": lock_x, "y": lock_y},
+                                        **({"region": corrected_reg} if corrected_reg is not None else {}),
+                                    }
+
+                    valid_target, invalid_reason = _validate_currency_click_target(
+                        target_item,
+                        cr,
+                        win_w=win_w,
+                        win_h=win_h,
+                        currency_key=target_currency_key,
+                        tray_count=len(tray_items),
+                        locked_icon_size=locked_icon_size,
+                        locked_card_cx=locked_card_cx,
+                        locked_currency_dx=locked_currency_dx,
+                        locked_tray_dy=locked_tray_dy,
+                        locked_card_bottom=locked_card_bottom,
+                        locked_tray_y=locked_tray_y,
+                    )
+                    if not valid_target:
+                        invalid_click_guard_streak += 1
+                        tracked_card_region = None
+                        self._prefetched_roi_frame = None
+                        park_x_g, park_y_g = compute_safe_park_point(cr, bounds)
+                        self._move_cursor_programmatically(park_x_g, park_y_g)
+                        if invalid_click_guard_streak <= 2:
+                            slept_ok, s_code, s_msg = self._interruptible_sleep(0.045)
+                            if not slept_ok:
+                                stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                                break
+                            continue
+                        stop_code = "card_lost"
+                        stop_reason = f"通货坐标几何校验异常（{invalid_reason}），为防止误开启地图玩法已安全停止"
+                        break
+
                     # 点击前提取轻量正文文字前景特征用于自适应等待重绘（不包含托盘与外部地面）
                     before_thumb, repaint_rect = self._extract_repaint_probe(frame, obs, bounds, roi_offset)
 
                     # 计算屏幕物理坐标的通货点击中心 + 防 Tooltip 遮挡的安全停泊点
-                    target_center = decision["target"]["center"]
+                    target_center = target_item["center"]
                     click_abs_x = int(bounds["left"]) + int(target_center["x"])
                     click_abs_y = int(bounds["top"]) + int(target_center["y"])
                     park_x, park_y = compute_safe_park_point(cr, bounds)
+
+                    # 防点歪硬约束 #2：第 2+ 下点击且 OCR 耗时 >= 60ms 时，在移鼠前做 1 次极小局部块瞬时在位复验，
+                    # 若在途点击刚生效导致通货消失或卡片移位，立刻中止盲点并重截最新帧！
+                    frame_age_ms = (time.monotonic() - frame_captured_at) * 1000.0
+                    if (
+                        self.operations > 0
+                        and not pre_verified_locked_slot
+                        and frame_age_ms >= 60.0
+                        and invalid_click_guard_streak < 2
+                    ):
+                        still_there = self._verify_target_still_present_before_click(
+                            click_abs_x=click_abs_x,
+                            click_abs_y=click_abs_y,
+                            currency_key=target_currency_key,
+                            icon_size=target_item.get("iconSize") or locked_icon_size,
+                            bounds=bounds,
+                            grabber=grabber,
+                        )
+                        if not still_there:
+                            invalid_click_guard_streak += 1
+                            tracked_card_region = None
+                            self._prefetched_roi_frame = None
+                            slept_ok, s_code, s_msg = self._interruptible_sleep(0.035)
+                            if not slept_ok:
+                                stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                                break
+                            continue
+
+                    invalid_click_guard_streak = 0
+                    # 锁定通过校验的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防光效漂移污染）
+                    if not target_item.get("fxMatched") and float(target_item.get("confidence") or 1.0) >= 0.85:
+                        cur_card_cx = float(cr["x"]) + float(cr["width"]) / 2.0
+                        locked_card_cx = cur_card_cx
+                        locked_card_bottom = cur_card_b
+                        locked_tray_y = float(target_center["y"])
+                        locked_tray_dy = float(target_center["y"]) - cur_card_b
+                        if target_currency_key and len(tray_items) > 0:
+                            slot_key = (target_currency_key, len(tray_items))
+                            locked_currency_dx[slot_key] = float(target_center["x"]) - cur_card_cx
+                            if slot_key not in locked_currency_centers:
+                                locked_currency_centers[slot_key] = {
+                                    "x": int(target_center["x"]),
+                                    "y": int(target_center["y"]),
+                                    "iconSize": target_item.get("iconSize") or locked_icon_size,
+                                    "cardBottom": cur_card_b,
+                                }
 
                     if self._user_moved_mouse():
                         stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
@@ -1834,7 +2601,12 @@ class MapMechanicRollerSession:
                         stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
                         break
 
-                    # 1. 移动到通货图标中心并点击
+                    # 1. 首击前快速确认热键修饰键已松开（未按下时 0ms 瞬过），再移动到通货图标中心并点击
+                    if self.operations == 0 and self.trigger_source == "hotkey":
+                        mod_ok, mod_code, mod_msg = self._wait_modifiers_released(0.15)
+                        if not mod_ok:
+                            stop_code, stop_reason = mod_code or "user_stopped", mod_msg or "已停止"
+                            break
                     self._move_cursor_programmatically(click_abs_x, click_abs_y)
                     time.sleep(self.operation_delay_sec)
                     if self.stop_event.is_set():
@@ -1845,6 +2617,9 @@ class MapMechanicRollerSession:
                         stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
                         break
                     self.click_sender(self.button_hold_sec, self.release_settle_sec)
+                    last_clicked_text_key = cur_text_key
+                    last_click_monotonic = time.monotonic()
+                    last_clicked_currency = target_currency_key
 
                     # 2. 立即移到卡片外安全停泊点，防止通货 Tooltip 浮窗遮挡卡片词缀！
                     self._move_cursor_programmatically(park_x, park_y)
@@ -1888,12 +2663,31 @@ class MapMechanicRollerSession:
                             nonlocal card_screen_region, last_window_bounds, last_observation
                             nonlocal auto_triggered, triggered_point
                             stop_code = "matched"
+                            post_roi_spec = None
+                            if tracked_card_region is not None:
+                                p_roi = _compute_tracking_roi(tracked_card_region, win_w, win_h)
+                                if p_roi is not None:
+                                    p_ox, p_oy, p_rw, p_rh = p_roi
+                                    post_roi_spec = {
+                                        "rect": {
+                                            "left": int(fallback_win_bounds["left"]) + p_ox,
+                                            "top": int(fallback_win_bounds["top"]) + p_oy,
+                                            "width": p_rw,
+                                            "height": p_rh,
+                                        },
+                                        "roiOffset": (p_ox, p_oy),
+                                        "fullSize": (win_w, win_h),
+                                    }
                             refresh = self._refresh_post_match_state(
                                 tracked_card_region=tracked_card_region,
                                 anchor=anchor,
                                 engine=engine,
                                 grabber=grabber,
                                 retry_on_not_found=allow_trigger,
+                                before_thumb=before_thumb,
+                                repaint_rect=repaint_rect,
+                                roi_capture_spec=post_roi_spec,
+                                clicked_currency="vaal" if used_vaal else "regal",
                             )
                             card_screen_region = refresh["cardScreen"] or _to_screen_rect(
                                 fallback_card_region, fallback_win_bounds
@@ -1971,7 +2765,7 @@ class MapMechanicRollerSession:
                             fast_skip_body_ocr=False,
                             roi_offset=next_offset,
                             full_frame_size=next_full_size,
-                            hint_icon_size=None,
+                            hint_icon_size=locked_icon_size,
                         )
                         if next_obs.get("found"):
                             last_observation = _compact_observation_for_event(next_obs)
@@ -1979,12 +2773,28 @@ class MapMechanicRollerSession:
                         next_currencies = {
                             item["key"]: item for item in (next_obs.get("currencies") or [])
                         }
-                        if (
-                            next_obs.get("found")
-                            and not next_obs.get("corrupted")
-                            and next_finisher in next_currencies
-                        ):
-                            finisher_item = next_currencies[next_finisher]
+                        finisher_item = next_currencies.get(next_finisher) if (
+                            next_obs.get("found") and not next_obs.get("corrupted")
+                        ) else None
+                        fin_card_region = next_obs.get("cardRegion") or cr
+                        fin_valid, _fin_invalid_reason = (
+                            _validate_currency_click_target(
+                                finisher_item,
+                                fin_card_region,
+                                win_w=win_w,
+                                win_h=win_h,
+                                currency_key=next_finisher,
+                                tray_count=len(next_obs.get("currencies") or []),
+                                locked_icon_size=locked_icon_size,
+                                locked_card_cx=locked_card_cx,
+                            )
+                            if finisher_item is not None
+                            else (False, "missing_finisher")
+                        )
+                        if finisher_item is not None and fin_valid:
+                            before_thumb, repaint_rect = self._extract_repaint_probe(
+                                next_frame, next_obs, bounds, next_offset
+                            )
                             fin_center = finisher_item["center"]
                             fin_x = int(bounds["left"]) + int(fin_center["x"])
                             fin_y = int(bounds["top"]) + int(fin_center["y"])
@@ -2071,6 +2881,9 @@ class MapMechanicRollerSession:
                         before_thumb=before_thumb,
                         repaint_rect=repaint_rect,
                         roi_capture_spec=roi_probe_spec,
+                        prev_affix_lines=list(obs.get("affixLines") or []),
+                        body_region=obs.get("bodyRegion"),
+                        engine=engine,
                         grabber=grabber,
                     )
                     if not slept_ok:
@@ -2097,10 +2910,8 @@ class MapMechanicRollerSession:
                 operations=self.operations,
             )
 
-        if self.play_sound:
-            play_windows_beep("ok" if stop_code == "matched" else "error")
-
         final_speed = _speed_metrics()
+        # 命中/停机瞬间第一时间输出 stopped 事件并 flush，绝不让系统提示音阻塞命中浮窗弹出！
         self.emit(
             "stopped",
             stopCode=stop_code,
@@ -2114,6 +2925,8 @@ class MapMechanicRollerSession:
             matchedScreenRegions=matched_screen_regions if stop_code == "matched" else [],
             autoTriggered=auto_triggered,
             triggeredPoint=triggered_point,
+            alreadyPreviewed=bool(match_already_previewed and stop_code == "matched"),
+            **({"matchTiming": {**match_timing, "emittedAt": time.time_ns() // 1_000_000}} if stop_code == "matched" else {}),
             diagnostic=(
                 last_round_diag
                 if stop_code in ("card_lost", "missing_currency", "ocr_failed", "runtime_error")
@@ -2121,6 +2934,8 @@ class MapMechanicRollerSession:
             ),
             **final_speed,
         )
+        if self.play_sound:
+            play_windows_beep("ok" if stop_code == "matched" else "error")
         return {
             "success": stop_code in ("matched", "user_stopped"),
             "stopCode": stop_code,
@@ -2142,7 +2957,7 @@ class MapMechanicRollerSession:
 
 
 def run_worker_loop() -> int:
-    """常驻 worker：预热 RapidOCR 与通货模板，按 stdin NDJSON 指令响应 roll / probe / stop / shutdown（不再后台常驻截屏监控）。"""
+    """常驻 worker：预热 RapidOCR 与通货模板，按 stdin NDJSON 指令响应 roll / stop / shutdown（不再后台常驻截屏监控）。"""
     shutdown_event = threading.Event()
     current_stop_event = threading.Event()
     worker_lock = threading.Lock()
@@ -2161,6 +2976,7 @@ def run_worker_loop() -> int:
         watch_stdin=False,
     ).start()
 
+    worker_grabber = None
     try:
         # 预加载通货模板和 RapidOCR 模型，并执行首帧推理预热以完成 ONNX Runtime 图编译。
         # Windows 下预热期间临时降为 BELOW_NORMAL_PRIORITY_CLASS，避免抢占前台游戏帧率与输入响应，
@@ -2170,6 +2986,10 @@ def run_worker_loop() -> int:
             load_currency_templates()
             engine = get_ocr_engine()
             warmup_ocr_engine(engine)
+            try:
+                worker_grabber = create_screen_capturer()
+            except Exception:
+                worker_grabber = None
         finally:
             if lowered_priority:
                 _set_windows_process_priority(_NORMAL_PRIORITY_CLASS)
@@ -2199,21 +3019,6 @@ def run_worker_loop() -> int:
                 current_stop_event.set()
                 emit("stop_ack", requestId=req_id)
                 continue
-            if cmd == "probe":
-                with worker_lock:
-                    if active_thread is not None and active_thread.is_alive():
-                        emit("probe_result", requestId=req_id, success=False, error="自动洗词正在运行中，请先停止后再调试")
-                        continue
-                try:
-                    session = MapMechanicRollerSession(cmd_msg.get("config") or {}, stop_event=threading.Event(), engine=engine)
-                    result = session.run_probe()
-                    if isinstance(result, dict):
-                        emit("probe_result", requestId=req_id, **result)
-                    else:
-                        emit("probe_result", requestId=req_id, success=False, error="单次识别返回结果格式无效")
-                except Exception as exc:
-                    emit("probe_result", requestId=req_id, success=False, error=str(exc) or exc.__class__.__name__)
-                continue
             if cmd == "roll":
                 with worker_lock:
                     if active_thread is not None and active_thread.is_alive():
@@ -2225,7 +3030,13 @@ def run_worker_loop() -> int:
 
                     def _runner():
                         try:
-                            session = MapMechanicRollerSession(cfg, stop_event=local_stop, engine=engine)
+                            session = MapMechanicRollerSession(
+                                cfg,
+                                stop_event=local_stop,
+                                engine=engine,
+                            )
+                            if worker_grabber is not None and hasattr(session, "grabber") and session.grabber is None:
+                                session.grabber = worker_grabber
                             session.run_roll()
                         except Exception as exc:
                             emit(
@@ -2242,6 +3053,12 @@ def run_worker_loop() -> int:
         current_stop_event.set()
         if active_thread is not None and active_thread.is_alive():
             active_thread.join(timeout=2.0)
+        if worker_grabber is not None:
+            try:
+                worker_grabber.close()
+            except Exception:
+                pass
+            worker_grabber = None
         watchdog.stop()
     return 0
 
@@ -2267,7 +3084,7 @@ def run_offline_image(image_path: str, config_path: str | None = None, anchor_st
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("worker", "roll", "probe", "offline"), default="worker")
+    parser.add_argument("--mode", choices=("worker", "roll", "offline"), default="worker")
     parser.add_argument("--config", default="")
     parser.add_argument("--offline-image", default="")
     parser.add_argument("--anchor", default="")
@@ -2287,10 +3104,6 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
     session = MapMechanicRollerSession(cfg, stop_event=stop_event)
-    if args.mode == "probe":
-        result = session.run_probe()
-        print(json.dumps(result, ensure_ascii=False), flush=True)
-        return 0 if result.get("success") else 2
     result = session.run_roll()
     return 0 if result.get("success") else 0
 

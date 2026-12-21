@@ -883,9 +883,10 @@ test('普通快捷键保留空值且历史空紧急停止恢复默认值', () =>
 })
 
 test('历史物品捕获快捷键使用 Ctrl+C 时迁移为空值', () => {
-  const merged = mergeGlobalShortcutSettings({ end: 'Alt+3', itemContextMenu: 'Ctrl+C', mapTrackerKills: 'F8', priceCheck: 'Control+C' })
+  const merged = mergeGlobalShortcutSettings({ end: 'Alt+3', itemContextMenu: 'Ctrl+C', mapTrackerKills: 'F8', mechanicRollProbe: 'F2', priceCheck: 'Control+C' })
   assert.equal(merged.itemContextMenu, undefined)
   assert.equal(merged.mapTrackerKills, undefined)
+  assert.equal(merged.mechanicRollProbe, undefined)
   assert.equal(merged.priceCheck, '')
 })
 
@@ -894,9 +895,10 @@ test('快捷键提交先注册规范化候选再持久化成功值', () => {
   const store = fs.readFileSync(new URL('../src/domains/settings/settingsStore.js', import.meta.url), 'utf8')
   const commit = service.match(/export async function commitGlobalShortcut[\s\S]*?\n\}/)?.[0] || ''
   assert.match(commit, /normalizeGlobalShortcutSettings/)
-  assert.ok(commit.indexOf('await updateShortcuts(candidate)') < commit.indexOf('settingsStore.updateGlobalShortcuts'))
+  assert.ok(commit.indexOf('await updateShortcuts(candidate, { targetKey: key })') >= 0)
+  assert.ok(commit.indexOf('await updateShortcuts(candidate, { targetKey: key })') < commit.indexOf('settingsStore.updateGlobalShortcuts'))
   assert.match(commit, /key === 'priceCheck' && useFeatureModulesStore\(\)\.isEnabled\('price-check'\)[\s\S]*usePriceCheckStore\(\)\.syncRuntime\(\{ shortcut: candidate\[key\] \}\)/)
-  assert.match(commit, /catch \(error\)[\s\S]*settingsStore\.updateGlobalShortcuts\(\{ \[key\]: previous\[key\] \}\)[\s\S]*await updateShortcuts\(previous\)/)
+  assert.match(commit, /catch \(error\)[\s\S]*settingsStore\.updateGlobalShortcuts\(\{ \[key\]: previous\[key\] \}\)[\s\S]*await updateShortcuts\(previous,\s*\{\s*rollbackOnFailure:\s*false\s*\}\)/)
   assert.match(service, /validateShortcuts\(shortcuts, \{ requiredKeys: \['end'\] \}\)/)
   assert.match(store, /function updateGlobalShortcuts[\s\S]*normalizeGlobalShortcutSettings[\s\S]*if \(!candidate\.end\) throw new Error\('全局紧急停止快捷键不能为空'\)/)
 })
@@ -1433,7 +1435,7 @@ test('打包资源与运行时清单包含前台监视脚本', () => {
   assert.match(main, /startForegroundWatcher/)
   assert.match(main, /foregroundWatcher\?\.stop\(\)/)
   const watcherScript = source('../src/assets/scripts/foreground_watcher.py')
-  assert.match(watcherScript, /foreground_state = \(game, reason, process_name, bounds\)/)
+  assert.match(watcherScript, /foreground_state = \(game, reason, process_name, bounds, pid\)/)
   assert.match(watcherScript, /if foreground_state != _last_foreground_state:/)
 })
 })()

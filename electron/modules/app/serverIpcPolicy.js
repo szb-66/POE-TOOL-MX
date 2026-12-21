@@ -7,14 +7,14 @@ const READ_ONLY_CHANNELS = new Set([
   'chaos-recipe-list-tabs', 'chaos-recipe-refresh', 'chaos-recipe-get-snapshot', 'chaos-recipe-automation-status',
   'price-check-status', 'price-check-catalog-retry', 'price-check-settings-update',
   'price-check-rerun', 'price-check-load-more', 'price-check-load-distribution', 'price-check-resolve-identity',
-  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-overlay-state', 'price-check-report-error',
+  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-travel-to-hideout', 'price-check-overlay-state', 'price-check-report-error',
   'crafting-get-status', 'crafting-list-categories', 'crafting-search-bases', 'crafting-search-modifiers',
   'crafting-search-modifier-catalog', 'crafting-search-affix-suggestions', 'crafting-search-affix-aliases',
   'crafting-search-eldritch-implicit-suggestions', 'crafting-resolve-cross-server-conditions',
   'get-file-paths', 'get-script-status', 'get-bag-stash-overlay-state',
   'combat-get-potion-status', 'combat-get-loop-status', 'combat-sample-pixel',
   'combat-update-potion-config', 'combat-update-loop-config',
-  'combat-mechanic-roll-status', 'combat-mechanic-roll-probe', 'combat-mechanic-feedback-ready', 'combat-prewarm-mechanic-roller',
+  'combat-mechanic-roll-status', 'combat-mechanic-feedback-ready', 'combat-prewarm-mechanic-roller',
   'stash-pickup-status', 'junfeng-status',
   'client-events-status', 'client-events-select-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',
@@ -22,7 +22,7 @@ const READ_ONLY_CHANNELS = new Set([
   'select-overlay-background', 'import-overlay-background', 'set-devtools-visible', 'get-devtools-visible', 'open-debug-overlay'
 ])
 
-const SHORTCUT_FEATURES = Object.freeze({ itemStart: 'items', mapStart: 'map', portal: 'combat', mechanicRollStart: 'combat', mechanicRollProbe: 'combat', storyPrevious: 'story', storyNext: 'story', storyTimerToggle: 'story', priceCheck: 'price-check' })
+const SHORTCUT_FEATURES = Object.freeze({ itemStart: 'items', mapStart: 'map', portal: 'combat', mechanicRollStart: 'combat', storyPrevious: 'story', storyNext: 'story', storyTimerToggle: 'story', priceCheck: 'price-check' })
 export function serverShortcutAllowed(context, key, switching = false) {
   if (key === 'end') return true
   if (switching) return false

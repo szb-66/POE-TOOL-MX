@@ -82,6 +82,7 @@ export function createStoryOverlayController({
       if (storyOverlayOpacity === 0) {
         if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
       } else if (!storyOverlayWindow.isVisible?.() && !storyOverlayWindow.webContents?.isLoadingMainFrame?.()) {
+        storyOverlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
         storyOverlayWindow.showInactive()
       }
     }
@@ -128,8 +129,10 @@ export function createStoryOverlayController({
     if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
       resizeStoryOverlay({ width: configuredWidth })
       setStoryOverlayOpacity(storyOverlayOpacity)
-      if (storyOverlayOpacity > 0) storyOverlayWindow.showInactive()
-      else if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
+      if (storyOverlayOpacity > 0) {
+        storyOverlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
+        storyOverlayWindow.showInactive()
+      } else if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
       storyOverlayDragPassthrough.start()
       if (initialSnapshot) storyOverlayWindow.webContents.send('story-overlay-state', initialSnapshot)
       publishStoryDividerRatio()
@@ -162,8 +165,10 @@ export function createStoryOverlayController({
     overlayWindow.webContents.once('did-finish-load', () => {
       if (storyOverlayWindow !== overlayWindow || overlayWindow.isDestroyed()) return
       if (initialSnapshot) overlayWindow.webContents.send('story-overlay-state', initialSnapshot)
-      if (storyOverlayOpacity > 0) overlayWindow.showInactive()
-      else if (overlayWindow.isVisible?.()) overlayWindow.hide()
+      if (storyOverlayOpacity > 0) {
+        overlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
+        overlayWindow.showInactive()
+      } else if (overlayWindow.isVisible?.()) overlayWindow.hide()
       storyOverlayDragPassthrough.start()
       publishStoryDividerRatio()
     })

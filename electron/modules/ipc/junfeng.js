@@ -35,7 +35,9 @@ export function registerJunfengHandlers(manager, window, { interfaceDetection, f
         inventory_title: String(templates.inventoryTitle),
         junfeng_reward_title: String(templates.junfengRewardTitle),
         inventory_region: templates.inventoryRegion || {},
-        junfeng_reward_region: templates.junfengRewardRegion || {}
+        junfeng_reward_region: templates.junfengRewardRegion || {},
+        ...(templates.inventoryCapture?.gameBounds ? { inventory_capture_game_bounds: templates.inventoryCapture.gameBounds } : {}),
+        ...(templates.junfengRewardCapture?.gameBounds ? { junfeng_reward_capture_game_bounds: templates.junfengRewardCapture.gameBounds } : {})
       },
       match_threshold: Number(candidate.matchThreshold ?? 0.8)
     })

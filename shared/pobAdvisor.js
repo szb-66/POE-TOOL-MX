@@ -1,3 +1,45 @@
+import {
+  MERCENARY_ARCHETYPES,
+  MERCENARY_AURA_OPTIONS,
+  MERCENARY_CURSE_OPTIONS,
+  MERCENARY_GEAR_OPTIONS,
+  MERCENARY_PRESETS,
+  MERCENARY_ROLES,
+  buildMercenaryCompanionXml,
+  createEmptyMercenaryConfig,
+  detectMercenaryBuildProfile,
+  extractEmbeddedMercenaryFromXml,
+  getMercenaryArchetype,
+  getMercenaryGearById,
+  getMercenaryPresetById,
+  parseMercenaryPobXml,
+  parseMercenaryWarrantText,
+  resolveMercenarySupportEffects,
+  sanitizeMercenaryConfig,
+  toLuaMercenaryConfig
+} from './pobMercenary.js'
+
+export {
+  MERCENARY_ARCHETYPES,
+  MERCENARY_AURA_OPTIONS,
+  MERCENARY_CURSE_OPTIONS,
+  MERCENARY_GEAR_OPTIONS,
+  MERCENARY_PRESETS,
+  MERCENARY_ROLES,
+  buildMercenaryCompanionXml,
+  createEmptyMercenaryConfig,
+  detectMercenaryBuildProfile,
+  extractEmbeddedMercenaryFromXml,
+  getMercenaryArchetype,
+  getMercenaryGearById,
+  getMercenaryPresetById,
+  parseMercenaryPobXml,
+  parseMercenaryWarrantText,
+  resolveMercenarySupportEffects,
+  sanitizeMercenaryConfig,
+  toLuaMercenaryConfig
+}
+
 export const ADVISOR_OBJECTIVES = Object.freeze({
   balanced: { id: 'balanced', label: '均衡提升', dpsWeight: 0.6, ehpWeight: 0.4 },
   dps: { id: 'dps', label: '极限输出', dpsWeight: 0.9, ehpWeight: 0.1 },
@@ -1286,8 +1328,10 @@ export function buildAuraCombatSummary(report) {
   const toggleableSkills = Array.isArray(report?.toggleableSkills) ? report.toggleableSkills : []
   const assumptions = Array.isArray(report?.assumptions) ? report.assumptions : []
   const minionConfig = report?.minionConfig || {}
+  const mercConfig = report?.mercenaryConfig || minionConfig?.mercenary || {}
   const metrics = report?.snapshot?.metrics || {}
   const skills = Array.isArray(report?.snapshot?.skills) ? report.snapshot.skills : []
+  const mercProfile = detectMercenaryBuildProfile(report?.snapshot, mercConfig)
 
   const isActiveSkill = sk => Boolean(sk && sk.enabled && sk.mode !== 'off')
   const skillPriority = sk => {
@@ -1380,6 +1424,19 @@ export function buildAuraCombatSummary(report) {
       tone: 'ok'
     })
   }
+  const mercEnabled = Boolean(mercConfig?.enabled)
+  const mercRoleLabel = mercConfig?.role === 'support' ? '辅助佣兵' : '佣兵主 C'
+  const mercArch = mercEnabled ? getMercenaryArchetype(mercConfig?.archetypeId) : null
+  const mercPillLabel = mercEnabled
+    ? `${mercRoleLabel} · ${mercArch?.nameZh || mercConfig?.name || '已配置'}`
+    : ''
+  if (mercEnabled) {
+    allConditionPills.push({
+      key: 'mercenary',
+      label: mercPillLabel,
+      tone: mercConfig?.role === 'carry' ? 'info' : 'ok'
+    })
+  }
 
   const hasSpectreGem = skills.some(g =>
     g?.enabled && (g.gems || []).some(gem => gem?.enabled && /^Raise Spectre/i.test(gem.name || ''))
@@ -1387,7 +1444,8 @@ export function buildAuraCombatSummary(report) {
   const hasAgGem = skills.some(g =>
     g?.enabled && (g.gems || []).some(gem => gem?.enabled && /^Animate Guardian/i.test(gem.name || ''))
   )
-  const needsMinionAttention = (hasSpectreGem && spectreCount === 0) || (hasAgGem && agItemCount === 0)
+  const needsMercenaryAttention = Boolean(mercProfile.needsMercenaryConfig)
+  const needsMinionAttention = (hasSpectreGem && spectreCount === 0) || (hasAgGem && agItemCount === 0) || needsMercenaryAttention
 
   const maxVisibleConditions = 4
   const conditionPills = allConditionPills.slice(0, maxVisibleConditions)
@@ -1420,6 +1478,7 @@ export function buildAuraCombatSummary(report) {
     activeExtraConditionCount === 0 &&
     spectreCount === 0 &&
     agItemCount === 0 &&
+    !mercEnabled &&
     !fullDpsBadgeText
   const fallbackText = toggleableSkills.length > 0
     ? '当前光环已全部关闭，未启用额外战斗增益'
@@ -1441,6 +1500,9 @@ export function buildAuraCombatSummary(report) {
     hasCustomConfig,
     customBadgeText,
     needsMinionAttention,
+    needsMercenaryAttention,
+    mercEnabled,
+    mercPillLabel,
     isEmptyFallback,
     fallbackText
   }

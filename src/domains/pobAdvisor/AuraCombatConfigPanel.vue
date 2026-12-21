@@ -52,7 +52,10 @@
             >
               {{ summary.fullDpsBadgeText }}
             </span>
-            <span v-if="summary.needsMinionAttention" class="summary-pill warn">
+            <span v-if="summary.needsMercenaryAttention" class="summary-pill warn">
+              佣兵待配
+            </span>
+            <span v-else-if="summary.needsMinionAttention" class="summary-pill warn">
               灵体/守卫待配
             </span>
             <span v-if="summary.customBadgeText" class="summary-pill custom">
@@ -78,6 +81,9 @@
           </el-tag>
           <el-tag v-if="configuredAgItemCount > 0" size="small" type="success" effect="plain">
             幻化守卫 {{ configuredAgItemCount }} 件装
+          </el-tag>
+          <el-tag v-if="report.mercenaryConfig?.enabled" size="small" :type="report.mercenaryConfig.role === 'carry' ? 'primary' : 'success'" effect="plain">
+            {{ report.mercenaryConfig.role === 'carry' ? '佣兵主 C' : '辅助佣兵' }} · {{ report.mercenaryConfig.name || '已启用' }}
           </el-tag>
         </div>
         <div class="config-drawer-actions">
@@ -185,6 +191,273 @@
             </span>
             <el-tag size="small" type="info" effect="plain">实扣 {{ row.total }}</el-tag>
           </div>
+        </div>
+      </div>
+
+      <!-- 佣兵（Mercenary）配置 -->
+      <div class="config-sub-panel mercenary-panel">
+        <div class="minion-panel-head">
+          <div class="sub-panel-title no-mb with-help">
+            <span>佣兵（Mercenary）配置</span>
+            <el-tooltip
+              content="支持 3.30 光明使者等「佣兵主力输出（Mercenary Carry）」及常规「辅助增益佣兵」：可一键选用预设、粘贴游戏内 Ctrl+C 佣兵凭证文本，或直接导入佣兵 PoB 构筑码 / pobb.in 链接，所有光环、烈焰/破坏连接、照亮范围与换装试算将实时联动 PoB 计算。"
+              placement="top"
+              :show-after="150"
+            >
+              <el-icon class="panel-help-icon" tabindex="0" aria-label="佣兵配置说明"><QuestionFilled /></el-icon>
+            </el-tooltip>
+            <el-switch
+              v-model="store.mercenaryDraft.enabled"
+              size="small"
+              active-text="已启用"
+              inactive-text="未启用"
+              :disabled="store.recalculating || store.analyzing"
+            />
+          </div>
+          <div class="merc-head-actions">
+            <el-button
+              v-if="detectedMercUrl"
+              size="small"
+              plain
+              type="primary"
+              :loading="mercImporting"
+              :disabled="store.recalculating || store.analyzing"
+              @click="importDetectedMercenaryUrl"
+            >
+              载入构筑附带佣兵 PoB
+            </el-button>
+            <el-button
+              size="small"
+              plain
+              :disabled="store.recalculating || store.analyzing"
+              @click="mercImportOpen = !mercImportOpen"
+            >
+              {{ mercImportOpen ? '收起导入框' : '粘贴凭证 / 佣兵 PoB' }}
+            </el-button>
+            <el-button
+              v-if="store.mercenaryDraft.enabled || report.mercenaryConfig?.enabled"
+              size="small"
+              link
+              type="danger"
+              :disabled="store.recalculating || store.analyzing"
+              @click="removeMercenary"
+            >
+              移除佣兵
+            </el-button>
+            <el-button
+              size="small"
+              type="primary"
+              :disabled="store.recalculating || store.analyzing || !mercenaryDirty"
+              @click="applyMercenaryConfig"
+            >
+              {{ mercenaryDirty ? '应用佣兵配置并重算 PoB' : '当前佣兵配置已生效' }}
+            </el-button>
+          </div>
+        </div>
+
+        <div v-if="mercImportOpen" class="merc-import-box">
+          <el-input
+            v-model="mercImportText"
+            type="textarea"
+            :rows="3"
+            size="small"
+            placeholder="粘贴游戏内 Ctrl+C 佣兵凭证（支持简中/繁中/英文）、PoB 笔记 Merc Skills 文本，或佣兵 PoB 构筑码 / pobb.in 链接"
+            :disabled="mercImporting || store.recalculating || store.analyzing"
+          />
+          <div class="merc-import-actions">
+            <span v-if="mercImportError" class="merc-import-err">{{ mercImportError }}</span>
+            <span v-else-if="mercImportHint" class="merc-import-ok">{{ mercImportHint }}</span>
+            <span v-else class="merc-import-tip">解析后将自动填充佣兵原型、技能、光环、诅咒与装备，点击右侧应用即可重算。</span>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="mercImporting"
+              :disabled="!mercImportText.trim() || store.recalculating || store.analyzing"
+              @click="parseAndFillMercenary"
+            >
+              解析并填充
+            </el-button>
+          </div>
+        </div>
+
+        <div class="merc-top-controls">
+          <div class="merc-ctrl-group">
+            <span class="minion-label">定位</span>
+            <el-radio-group
+              v-model="store.mercenaryDraft.role"
+              size="small"
+              :disabled="store.recalculating || store.analyzing"
+              @change="onMercenaryRoleChange"
+            >
+              <el-radio-button value="carry">主力输出（佣兵主 C）</el-radio-button>
+              <el-radio-button value="support">辅助增益</el-radio-button>
+            </el-radio-group>
+          </div>
+          <div class="merc-ctrl-group merc-preset-wrap">
+            <span class="minion-label">快速预设</span>
+            <el-select
+              :model-value="store.mercenaryDraft.presetId"
+              size="small"
+              clearable
+              filterable
+              class="merc-preset-select"
+              placeholder="一键选用 3.30 热门佣兵模板…"
+              :disabled="store.recalculating || store.analyzing"
+              @change="onSelectMercenaryPreset"
+            >
+              <el-option-group label="主力输出（佣兵主 C）">
+                <el-option
+                  v-for="preset in carryMercPresets"
+                  :key="preset.id"
+                  :label="preset.label"
+                  :value="preset.id"
+                />
+              </el-option-group>
+              <el-option-group label="辅助增益佣兵">
+                <el-option
+                  v-for="preset in supportMercPresets"
+                  :key="preset.id"
+                  :label="preset.label"
+                  :value="preset.id"
+                />
+              </el-option-group>
+            </el-select>
+          </div>
+        </div>
+
+        <div v-if="store.mercenaryDraft.enabled" class="merc-detail-grid">
+          <div class="ag-slot-item">
+            <span class="ag-slot-label">佣兵原型 / 主技能</span>
+            <el-select
+              v-model="store.mercenaryDraft.archetypeId"
+              size="small"
+              class="ag-slot-select"
+              :disabled="store.recalculating || store.analyzing"
+              @change="onMercenaryArchetypeChange"
+            >
+              <el-option
+                v-for="arch in MERCENARY_ARCHETYPES"
+                :key="arch.id"
+                :label="`${arch.nameZh} · ${arch.primarySkillZh}`"
+                :value="arch.id"
+              />
+            </el-select>
+          </div>
+
+          <div class="ag-slot-item merc-inline-nums">
+            <div class="merc-num-field">
+              <span class="ag-slot-label">佣兵等级</span>
+              <el-input-number
+                v-model="store.mercenaryDraft.level"
+                size="small"
+                :min="1"
+                :max="100"
+                controls-position="right"
+                class="merc-num-input"
+                :disabled="store.recalculating || store.analyzing"
+              />
+            </div>
+            <div class="merc-num-field">
+              <span class="ag-slot-label">穿戴传奇件数</span>
+              <el-input-number
+                v-model="store.mercenaryDraft.uniqueItemCount"
+                size="small"
+                :min="0"
+                :max="10"
+                controls-position="right"
+                class="merc-num-input"
+                :disabled="store.recalculating || store.analyzing"
+              />
+            </div>
+          </div>
+
+          <div class="ag-slot-item">
+            <span class="ag-slot-label">佣兵自带光环</span>
+            <el-select
+              v-model="store.mercenaryDraft.auras"
+              multiple
+              filterable
+              clearable
+              collapse-tags-tooltip
+              size="small"
+              class="ag-slot-select"
+              placeholder="选择佣兵开启的光环"
+              :disabled="store.recalculating || store.analyzing"
+            >
+              <el-option
+                v-for="aura in MERCENARY_AURA_OPTIONS"
+                :key="aura.id"
+                :label="aura.nameZh"
+                :value="aura.nameEn"
+              >
+                <div class="opt-row">
+                  <span>{{ aura.nameZh }}</span>
+                  <span class="opt-desc">{{ aura.summary }}</span>
+                </div>
+              </el-option>
+            </el-select>
+          </div>
+
+          <div class="ag-slot-item">
+            <span class="ag-slot-label">佣兵施加诅咒 / 印记</span>
+            <el-select
+              v-model="store.mercenaryDraft.curses"
+              multiple
+              filterable
+              clearable
+              collapse-tags-tooltip
+              size="small"
+              class="ag-slot-select"
+              placeholder="选择佣兵施加的诅咒或印记"
+              :disabled="store.recalculating || store.analyzing"
+            >
+              <el-option
+                v-for="curse in MERCENARY_CURSE_OPTIONS"
+                :key="curse.id"
+                :label="curse.nameZh"
+                :value="curse.nameEn"
+              >
+                <div class="opt-row">
+                  <span>{{ curse.nameZh }}</span>
+                  <span class="opt-desc">{{ curse.summary }}</span>
+                </div>
+              </el-option>
+            </el-select>
+          </div>
+
+          <div class="ag-slot-item merc-gear-span">
+            <span class="ag-slot-label">佣兵核心暗金装备</span>
+            <el-select
+              v-model="store.mercenaryDraft.gearIds"
+              multiple
+              filterable
+              clearable
+              collapse-tags-tooltip
+              size="small"
+              class="ag-slot-select"
+              placeholder="选择佣兵穿戴的关键暗金（如魔暴之痕、仇恨之拥、珀奎尔之趾、王者之刃、多里亚尼原型…）"
+              :disabled="store.recalculating || store.analyzing"
+            >
+              <el-option
+                v-for="gear in MERCENARY_GEAR_OPTIONS"
+                :key="gear.id"
+                :label="gear.nameZh"
+                :value="gear.id"
+              >
+                <div class="opt-row">
+                  <span>{{ gear.nameZh }}</span>
+                  <span class="opt-desc">{{ gear.summary }}</span>
+                </div>
+              </el-option>
+            </el-select>
+          </div>
+        </div>
+
+        <div v-if="store.mercenaryDraft.enabled && store.mercenaryDraft.sourceLabel" class="merc-source-foot">
+          <span>当前数据来源：{{ store.mercenaryDraft.sourceLabel }}</span>
+          <span v-if="store.mercenaryDraft.primarySkill"> · 主技能：{{ store.mercenaryDraft.primarySkill }}</span>
+          <span v-if="store.mercenaryDraft.embeddedItemRaws?.length"> · 已内嵌 {{ store.mercenaryDraft.embeddedItemRaws.length }} 件装备</span>
+          <span v-else-if="store.mercenaryDraft.customXml"> · 已载入完整佣兵 PoB</span>
         </div>
       </div>
 
@@ -387,8 +660,16 @@ import {
   ANIMATE_GUARDIAN_GLOVE_VAAL_CURSES,
   ANIMATE_GUARDIAN_PRESETS,
   ANIMATE_GUARDIAN_SLOTS,
+  MERCENARY_ARCHETYPES,
+  MERCENARY_AURA_OPTIONS,
+  MERCENARY_CURSE_OPTIONS,
+  MERCENARY_GEAR_OPTIONS,
+  MERCENARY_PRESETS,
   SPECTRE_CATALOG,
-  buildAuraCombatSummary
+  buildAuraCombatSummary,
+  createEmptyMercenaryConfig,
+  getMercenaryArchetype,
+  getMercenaryPresetById
 } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 
@@ -426,12 +707,130 @@ const configuredAgItemCount = computed(() => {
 })
 
 const minionDirty = computed(() => store.isMinionDraftDirty)
+const mercenaryDirty = computed(() => store.isMercenaryDraftDirty)
+const carryMercPresets = MERCENARY_PRESETS.filter(p => p.role === 'carry')
+const supportMercPresets = MERCENARY_PRESETS.filter(p => p.role === 'support')
+
+const mercImportOpen = ref(false)
+const mercImportText = ref('')
+const mercImporting = ref(false)
+const mercImportError = ref('')
+const mercImportHint = ref('')
+
+const detectedMercUrl = computed(() => {
+  const url = String(report.value?.detectedMercenarySource?.mercBuildUrl || '').trim()
+  if (!url) return ''
+  if (store.mercenaryDraft?.enabled && store.mercenaryDraft?.customXml) return ''
+  return url
+})
 
 watch(() => report.value?.sessionId, () => {
   if ((report.value?.snapshot?.metrics?.manaUnreserved ?? 0) < 0 && toggleableSkills.value.length) {
     store.auraConfigOpen = true
+  } else if (summary.value.needsMercenaryAttention) {
+    store.auraConfigOpen = true
   }
 })
+
+function onMercenaryRoleChange(role) {
+  if (!store.mercenaryDraft.enabled) {
+    store.mercenaryDraft.enabled = true
+  }
+  if (role === 'support' && store.mercenaryDraft.archetypeId === 'kineticist' && !store.mercenaryDraft.auras?.length) {
+    store.mercenaryDraft.archetypeId = 'support_merc'
+  }
+}
+
+function onSelectMercenaryPreset(presetId) {
+  if (!presetId) return
+  const preset = getMercenaryPresetById(presetId)
+  if (!preset) return
+  store.mercenaryDraft = {
+    ...createEmptyMercenaryConfig(),
+    enabled: true,
+    role: preset.role,
+    source: 'preset',
+    presetId: preset.id,
+    archetypeId: preset.archetypeId,
+    name: preset.name,
+    buildTitle: preset.label,
+    level: preset.level || 83,
+    primarySkill: preset.primarySkill,
+    supportGems: [...(preset.supportGems || [])],
+    auras: [...(preset.auras || [])],
+    curses: [...(preset.curses || [])],
+    gearIds: [...(preset.gearIds || [])],
+    uniqueItemCount: preset.uniqueItemCount ?? (preset.gearIds?.length || 3),
+    sourceLabel: `预设：${preset.name}`
+  }
+  mercImportError.value = ''
+  mercImportHint.value = ''
+}
+
+function onMercenaryArchetypeChange(archId) {
+  const arch = getMercenaryArchetype(archId)
+  if (!arch) return
+  store.mercenaryDraft.primarySkill = arch.primarySkillEn
+  if (!store.mercenaryDraft.name || MERCENARY_ARCHETYPES.some(a => a.nameZh === store.mercenaryDraft.name)) {
+    store.mercenaryDraft.name = arch.nameZh
+  }
+  if (!store.mercenaryDraft.supportGems?.length) {
+    store.mercenaryDraft.supportGems = [...arch.defaultSupports]
+  }
+}
+
+async function parseAndFillMercenary() {
+  const raw = mercImportText.value.trim()
+  if (!raw || mercImporting.value) return
+  mercImporting.value = true
+  mercImportError.value = ''
+  mercImportHint.value = ''
+  try {
+    const res = await store.parseMercenaryInput(raw, store.mercenaryDraft?.role || null)
+    if (!res?.success || !res?.data?.mercenaryConfig) {
+      mercImportError.value = res?.error?.message || '未能解析该佣兵文本或 PoB 链接'
+      return
+    }
+    store.mercenaryDraft = {
+      ...createEmptyMercenaryConfig(),
+      ...res.data.mercenaryConfig,
+      enabled: true
+    }
+    mercImportHint.value = `已识别：${store.mercenaryDraft.name}（主技能 ${store.mercenaryDraft.primarySkill}）`
+    mercImportOpen.value = false
+  } catch (err) {
+    mercImportError.value = err?.message || '佣兵数据解析失败'
+  } finally {
+    mercImporting.value = false
+  }
+}
+
+async function importDetectedMercenaryUrl() {
+  const url = detectedMercUrl.value
+  if (!url || mercImporting.value) return
+  mercImportText.value = url
+  await parseAndFillMercenary()
+  if (!mercImportError.value && store.mercenaryDraft.enabled) {
+    applyMercenaryConfig()
+  }
+}
+
+function applyMercenaryConfig() {
+  if (store.recalculating || store.analyzing) return
+  store.recalculate({
+    mercenaryConfig: store.buildCleanMercenaryDraft()
+  })
+}
+
+function removeMercenary() {
+  if (store.recalculating || store.analyzing) return
+  store.mercenaryDraft = createEmptyMercenaryConfig()
+  mercImportError.value = ''
+  mercImportHint.value = ''
+  store.recalculate({
+    mercenaryConfig: createEmptyMercenaryConfig()
+  })
+}
 
 function applySpectrePreset(kind) {
   if (kind === 'clear') {
@@ -889,6 +1288,93 @@ function onChangeNumericAssumption(item, value) {
 }
 .assumption-num-input {
   width: 82px;
+}
+
+.mercenary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.merc-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.merc-import-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-1, var(--bg-primary));
+}
+.merc-import-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.merc-import-tip {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.merc-import-err {
+  font-size: 12px;
+  color: var(--danger-color, #ef4444);
+}
+.merc-import-ok {
+  font-size: 12px;
+  color: var(--success-color, #22c55e);
+}
+.merc-top-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.merc-ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.merc-preset-wrap {
+  flex: 1;
+  min-width: 240px;
+}
+.merc-preset-select {
+  flex: 1;
+  min-width: 220px;
+}
+.merc-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.merc-inline-nums {
+  display: flex;
+  flex-direction: row !important;
+  align-items: flex-end;
+  gap: 12px;
+}
+.merc-num-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+.merc-num-input {
+  width: 100%;
+}
+.merc-gear-span {
+  grid-column: 1 / -1;
+}
+.merc-source-foot {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 @media (max-width: 1040px) {

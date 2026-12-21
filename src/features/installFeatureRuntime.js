@@ -115,7 +115,7 @@ export function installFeatureRuntime({ router }) {
       useBagListener('bag')
     }
     const results = await Promise.all([
-      initBagAutomation({ restoreEnabled: true }).then(() => ({ success: true })),
+      initBagAutomation({ restoreEnabled: true }),
       stashStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
       junfengStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
     ])
@@ -222,7 +222,7 @@ export function installFeatureRuntime({ router }) {
   }
 
   for (const [id, adapter] of Object.entries(adapters)) adapterDisposers.push(registerFeatureRuntimeAdapter(id, adapter))
-  setFeatureShortcutSynchronizer(() => updateShortcuts())
+  setFeatureShortcutSynchronizer(() => updateShortcuts(null, { rollbackOnFailure: false }))
 
   async function initialize({ waitForBackground = null, waitForAccount = null } = {}) {
     const warnings = []

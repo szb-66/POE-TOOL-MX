@@ -56,8 +56,11 @@ import {
   formatSignedPriceDiff,
   formatValuableBasesError,
   resolveMarketEmptyState,
-  shouldRefreshAltCombosAfterMarket
+  resolveMarketQuoteChaos,
+  shouldRefreshAltCombosAfterMarket,
+  sortAltComboRows
 } from '../src/domains/valuableBases/formatting.js'
+import { matchAffixes } from '../electron/modules/item/matcher.js'
 
 const CN_CATALOG = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
 const EN_CATALOG = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
@@ -1420,4 +1423,176 @@ test('审查回归：国服/隔离赛季绝不串入国际服 poe.ninja 汇率�
   assert.equal(res.opened, true)
   assert.equal(res.superseded, true)
   abortMgr.close()
+})
+
+test('高价改造词缀组合 3 列统一货币折算排序（升序/降序/取消）与未核价空值置底', () => {
+  const rate = 234 // 1 D ≈ 234 C
+  const combos = [
+    { id: 'c_high_d', title: '亵渎法杖', estimate: { estimatedChaos: 248.04 } }, // 显示 1.06 D
+    { id: 'c_mid_c', title: '召集法杖', estimate: { estimatedChaos: 39.1 } },    // 显示 39.1 C
+    { id: 'c_loss', title: '黑曜护身符', estimate: { estimatedChaos: 270 } },    // 显示 1.15 D
+    { id: 'c_no_quote', title: '暮光法衣', estimate: { estimatedChaos: 9.55 } }, // 显示 9.55 C，未核价
+    { id: 'c_zero_listing', title: '脊弓', estimate: { estimatedChaos: 500 } },  // 显示 2.14 D，核价 0 挂单
+    { id: 'c_no_est', title: '无效估算', estimate: null }                         // 成本缺失
+  ]
+  const quotes = {
+    c_high_d: { sampleCount: 16, totalListings: 16, medianChaos: 3276, medianDivine: 14 },           // 14 D，差价 +3028 C
+    c_mid_c: { sampleCount: 8, totalListings: 8, medianChaos: 120 },                                  // 120 C，差价 +80.9 C
+    c_loss: { sampleCount: 5, totalListings: 5, medianChaos: null, dominantCurrency: 'divine', dominantMedian: 0.8 }, // 折算 187.2 C，差价 -82.8 C
+    c_zero_listing: { sampleCount: 0, totalListings: 0, medianChaos: null }
+  }
+
+  // 0. 折算助手正确处理 Chaos 与 Divine 兜底
+  assert.equal(resolveMarketQuoteChaos(quotes.c_high_d, rate), 3276)
+  assert.equal(resolveMarketQuoteChaos(quotes.c_loss, rate), 187.2)
+  assert.equal(resolveMarketQuoteChaos(quotes.c_zero_listing, rate), null)
+  assert.equal(resolveMarketQuoteChaos(undefined, rate), null)
+
+  // 1. 改造期望成本：按真实混沌石值比较（1.06 D = 248.04 C 必须大于 39.1 C），空值始终置底
+  const costAsc = sortAltComboRows(combos, { sortProp: 'estimatedCost', sortOrder: 'ascending', quotes, chaosPerDivine: rate })
+  assert.deepEqual(costAsc.map((r) => r.id), ['c_no_quote', 'c_mid_c', 'c_high_d', 'c_loss', 'c_zero_listing', 'c_no_est'])
+
+  const costDesc = sortAltComboRows(combos, { sortProp: 'estimatedCost', sortOrder: 'descending', quotes, chaosPerDivine: rate })
+  assert.deepEqual(costDesc.map((r) => r.id), ['c_zero_listing', 'c_loss', 'c_high_d', 'c_mid_c', 'c_no_quote', 'c_no_est'])
+
+  // 2. 本服实价：14 D (3276 C) > 0.8 D (187.2 C) > 120 C；未核价与 0 挂单无论升序/降序一律置底
+  const priceAsc = sortAltComboRows(combos, { sortProp: 'marketPrice', sortOrder: 'ascending', quotes, chaosPerDivine: rate })
+  assert.deepEqual(priceAsc.map((r) => r.id), ['c_mid_c', 'c_loss', 'c_high_d', 'c_no_quote', 'c_zero_listing', 'c_no_est'])
+
+  const priceDesc = sortAltComboRows(combos, { sortProp: 'marketPrice', sortOrder: 'descending', quotes, chaosPerDivine: rate })
+  assert.deepEqual(priceDesc.map((r) => r.id), ['c_high_d', 'c_loss', 'c_mid_c', 'c_no_quote', 'c_zero_listing', 'c_no_est'])
+
+  // 3. 预估差价：+3028 C > +80.9 C > -82.8 C；未核价/缺失成本无论升序/降序一律置底
+  const marginAsc = sortAltComboRows(combos, { sortProp: 'estimatedMargin', sortOrder: 'ascending', quotes, chaosPerDivine: rate })
+  assert.deepEqual(marginAsc.map((r) => r.id), ['c_loss', 'c_mid_c', 'c_high_d', 'c_no_quote', 'c_zero_listing', 'c_no_est'])
+
+  const marginDesc = sortAltComboRows(combos, { sortProp: 'estimatedMargin', sortOrder: 'descending', quotes, chaosPerDivine: rate })
+  assert.deepEqual(marginDesc.map((r) => r.id), ['c_high_d', 'c_mid_c', 'c_loss', 'c_no_quote', 'c_zero_listing', 'c_no_est'])
+
+  // 4. 取消排序恢复默认原始顺序
+  const resetOrder = sortAltComboRows(combos, { sortProp: 'estimatedMargin', sortOrder: '', quotes, chaosPerDivine: rate })
+  assert.deepEqual(resetOrder.map((r) => r.id), combos.map((r) => r.id))
+})
+
+test('国际服与国服目标改造词缀及新增弹窗全量中文展示无英文残留，且市集查询与去洗装双语联动无损', async () => {
+  const CJK_RE = /[\u3400-\u9fff]/u
+  const EN_WORD_RE = /[A-Za-z]{3,}/
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-intl-i18n-'))
+  try {
+    const intlSvc = new ValuableBasesService({
+      server: { id: 'international' },
+      cacheDir: path.join(tmpDir, 'intl-cache'),
+      customPresetsFile: path.join(tmpDir, 'intl-custom.json'),
+      fetchImpl: async () => jsonResponse([{ id: 'Covens', name: 'Covens' }])
+    })
+    const cnSvc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cn-cache'),
+      customPresetsFile: path.join(tmpDir, 'cn-custom.json'),
+      fetchImpl: async () => jsonResponse([{ id: 'Covens', name: 'Covens' }])
+    })
+
+    // 1. 国际服与国服全部 23 条内置组合的展示词缀均完整汉化，无英文残留
+    const [intlList, cnList] = await Promise.all([intlSvc.listAltCombos(), cnSvc.listAltCombos()])
+    assert.equal(intlList.items.length, BUILTIN_ALT_PRESETS.length)
+    assert.equal(cnList.items.length, BUILTIN_ALT_PRESETS.length)
+
+    for (const item of intlList.items) {
+      assert.equal(item.valid, true, `国际服组合应合法: ${item.id}`)
+      for (const target of item.resolvedTargets) {
+        assert.ok(CJK_RE.test(target.bestTierTextCn), `${item.id} 缺少中文 bestTierTextCn: ${target.bestTierTextCn}`)
+        assert.equal(EN_WORD_RE.test(target.bestTierTextCn), false, `${item.id} 存在英文残留: ${target.bestTierTextCn}`)
+        assert.doesNotMatch(target.bestTierTextCn, /\(区域\)|\(局部\)/, `${item.id} 不应带多余区域标注: ${target.bestTierTextCn}`)
+        assert.ok(CJK_RE.test(target.cnEffectKey), `${item.id} 缺少中文 cnEffectKey`)
+        assert.ok(EN_WORD_RE.test(target.enEffectKey), `${item.id} 应保留英文 enEffectKey 用于底层联动`)
+
+        // 国际服市集查询仍准确生成英文底材 + 官方 stat ID
+        const built = buildAltComboTradeQuery({
+          combo: item,
+          resolvedTargets: item.resolvedTargets,
+          catalog: EN_CATALOG,
+          serverId: 'international',
+          itemClass: item.itemClass
+        })
+        assert.equal(built.unresolvedTargets.length, 0, `国际服核价存在未解析词缀: ${item.id}`)
+        assert.equal(built.payload.query.type, item.baseNameEn)
+      }
+    }
+
+    // 精确核验截图 3 中的高频条目译文与数值区间格式
+    const pickText = (id) => intlList.items.find((i) => i.id === id)?.resolvedTargets[0]?.bestTierTextCn
+    assert.equal(pickText('builtin:profane-wand-all-spell'), '所有法术主动技能石等级 +1')
+    assert.equal(pickText('builtin:convoking-wand-all-minion'), '所有召唤生物主动技能石等级 +1')
+    assert.equal(pickText('builtin:onyx-amulet-all-skill'), '所有主动技能石等级 +1')
+    assert.equal(pickText('builtin:onyx-amulet-dot-multi'), '+(24—26)% 持续伤害加成')
+    assert.equal(pickText('builtin:twilight-regalia-es-percent'), '该装备的能量护盾提高 (101—110)%')
+    assert.equal(pickText('builtin:twilight-regalia-flat-es'), '+(91—100) 最大能量护盾')
+
+    // 2. 国际服「新增关注组合」弹窗：底材分类、候选前缀/后缀及阶数文本全部为中文，且支持中英文搜索
+    const basesRes = intlSvc.searchCraftableBases({ query: '暮光法衣', limit: 20 })
+    assert.ok(basesRes.items.length > 0)
+    assert.equal(basesRes.items[0].baseNameCn, '暮光法衣')
+    assert.equal(basesRes.items[0].baseNameEn, 'Twilight Regalia')
+    assert.ok(CJK_RE.test(basesRes.items[0].category), `底材分类应为中文: ${basesRes.items[0].category}`)
+
+    const modsRes = intlSvc.listBaseAltModifiers({ baseId: 'base:628f5c4217a8591d', itemLevel: 86 })
+    assert.ok(modsRes.prefixes.length > 0 && modsRes.suffixes.length > 0)
+    for (const mod of [...modsRes.prefixes, ...modsRes.suffixes]) {
+      assert.ok(CJK_RE.test(mod.bestTierTextCn), `弹窗词缀缺少中文 bestTierTextCn: ${mod.bestTierText}`)
+      assert.equal(EN_WORD_RE.test(mod.bestTierTextCn), false, `弹窗词缀含英文残留: ${mod.bestTierTextCn}`)
+      assert.ok(CJK_RE.test(mod.cnEffectKey), `弹窗词缀缺少中文 cnEffectKey: ${mod.effectKey}`)
+      assert.ok(EN_WORD_RE.test(mod.enEffectKey), `弹窗词缀应保留英文 enEffectKey: ${mod.enEffectKey}`)
+      for (const tier of mod.tiers) {
+        assert.ok(CJK_RE.test(tier.textCn), `弹窗阶数缺少中文 textCn: ${tier.text}`)
+        assert.equal(EN_WORD_RE.test(tier.textCn), false, `弹窗阶数含英文残留: ${tier.textCn}`)
+      }
+    }
+
+    // 支持中文关键词搜索国际服词缀池
+    const zhSearchMods = intlSvc.listBaseAltModifiers({ baseId: 'base:628f5c4217a8591d', itemLevel: 86, query: '能量护盾' })
+    assert.ok(zhSearchMods.prefixes.length > 0)
+
+    // 3. 国际服保存自定义组合 -> 自动标题和词缀展示为中文，且仍可命中官方市集查询与去洗装双语匹配
+    const esMod = modsRes.prefixes.find((m) => m.groupId === 'DefencesPercent')
+    assert.ok(esMod)
+    const savedCustom = await intlSvc.saveCustomAltCombo({
+      baseId: 'base:628f5c4217a8591d',
+      baseNameCn: '暮光法衣',
+      baseNameEn: 'Twilight Regalia',
+      minItemLevel: 86,
+      targets: [{
+        groupId: esMod.groupId,
+        affixType: 'prefix',
+        effectKey: esMod.effectKey,
+        cnEffectKey: esMod.cnEffectKey,
+        enEffectKey: esMod.enEffectKey,
+        minTier: 1,
+        labelCn: esMod.bestTierTextCn,
+        labelEn: esMod.bestTierText
+      }]
+    })
+    assert.ok(CJK_RE.test(savedCustom.saved.title), `自定义组合自动标题应为中文: ${savedCustom.saved.title}`)
+    assert.equal(EN_WORD_RE.test(savedCustom.saved.title), false, `自定义组合自动标题不应含英文: ${savedCustom.saved.title}`)
+
+    // 4. 国际服点击「去洗装」生成的 moduleTwo 条件同时匹配英文和中文游戏词缀
+    const spellCombo = intlList.items.find((i) => i.id === 'builtin:profane-wand-all-spell')
+    const craftPatch = buildItemPresetPatchFromAltCombo(spellCombo, { serverId: 'international' })
+    const cond = craftPatch.moduleTwo.affixGroups[0].requiredAffixes[0]
+    assert.equal(cond.kind, 'catalog')
+    assert.equal(cond.canonicalPattern, '# to Level of all Spell Skill Gems')
+
+    const enMatch = matchAffixes(
+      { modifiers: [{ text: '+1 to Level of all Spell Skill Gems', tier: 1 }] },
+      craftPatch.moduleTwo.affixGroups
+    )
+    assert.equal(enMatch.isMatch, true, '去洗装条件必须准确命中英文游戏客户端词缀')
+
+    const cnMatch = matchAffixes(
+      { modifiers: [{ text: '所有法术主动技能石等级 +1', tier: 1 }] },
+      craftPatch.moduleTwo.affixGroups
+    )
+    assert.equal(cnMatch.isMatch, true, '去洗装条件必须同时命中中文/汉化词缀')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
 })

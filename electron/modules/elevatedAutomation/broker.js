@@ -1,5 +1,6 @@
 import { spawn as defaultSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 
 import { detectRunningAntivirus } from './avDetector.js'
 import { connectNamedPipeHost } from './pipeClient.js'
@@ -46,6 +47,8 @@ const ALLOWED_FORWARDED_ENV_KEYS = new Set([
   'POE_PARSE_TRANSPORT',
   'FAUSTUS_TIMING',
   'OC_DISABLE_DOT_ACCESS_WARNING',
+  'OPENBLAS_NUM_THREADS',
+  'OMP_NUM_THREADS',
   'PYTHONUNBUFFERED',
   'PYTHONIOENCODING',
   'PYTHONUTF8'
@@ -73,12 +76,23 @@ function filterForwardedEnv(env = {}) {
   return result
 }
 
+function resolveResidentFlag({ operationId = '', args = [], stdin = 'ignore', resident = undefined } = {}) {
+  if (typeof resident === 'boolean') return resident
+  if (stdin !== 'pipe') return false
+  if (operationId === 'sanctum.native') return true
+  const list = Array.isArray(args) ? args.map(String) : []
+  if (list.includes('resident')) return true
+  const modeIndex = list.indexOf('--mode')
+  if (modeIndex >= 0 && list[modeIndex + 1] === 'worker') return true
+  return false
+}
+
 /**
  * 统一的高权限自动化代理：
  * - 非 Windows、当前主进程已提权、或明确确认目标游戏为普通权限时：直接本地普通权限执行（零 UAC）；
  * - 主进程为普通权限且游戏为管理员（或无法确认）时：按需通过 RunAs 拉起单会话薄 Python Host 并复用。
  */
-export class ElevatedAutomationBroker {
+export class ElevatedAutomationBroker extends EventEmitter {
   constructor({
     platform = process.platform,
     resolveRuntime,
@@ -96,6 +110,7 @@ export class ElevatedAutomationBroker {
     standardElevationCacheTtlMs = 3000,
     now = () => Date.now()
   } = {}) {
+    super()
     this.platform = platform
     this.resolveRuntime = resolveRuntime
     this.launchHost = launchHost
@@ -115,6 +130,7 @@ export class ElevatedAutomationBroker {
     this.connection = null
     this.startupPromise = null
     this.active = new Map()
+    this.pendingHotkeySyncs = new Map()
     this.accepting = true
     this.currentElevatedCache = null
     this.standardGameElevationExpiresAt = 0
@@ -128,6 +144,10 @@ export class ElevatedAutomationBroker {
 
   hasActiveConnection() {
     return usable(this.connection)
+  }
+
+  isConnected() {
+    return this.hasActiveConnection()
   }
 
   hasStandardGameElevationCache() {
@@ -145,6 +165,10 @@ export class ElevatedAutomationBroker {
     }
   }
 
+  clearStandardGameElevationCache() {
+    this.standardGameElevationExpiresAt = 0
+  }
+
   async isCurrentProcessElevated(pythonPath = '') {
     if (this.platform !== 'win32') return false
     if (this.currentElevatedCache !== null) return this.currentElevatedCache
@@ -157,6 +181,8 @@ export class ElevatedAutomationBroker {
   /**
    * 智能按需判断是否需要通过高权限 Host 执行。
    * 返回 false 表示可直接本地运行（零 UAC）；返回 true 表示应走提权 Host。
+   * 会话粘性：一旦本轮会话高权限 Host 在线（且主进程自身非管理员），统一复用提权 Host，
+   * 不再因游戏短暂切后台/重启空窗或缓存过期退回普通子进程；断开连接后自动恢复按需判定。
    */
   async shouldUseElevatedHost({ pythonPath = '', env = process.env, forceElevated = false } = {}) {
     if (this.platform !== 'win32') return false
@@ -165,7 +191,7 @@ export class ElevatedAutomationBroker {
       this.standardGameElevationExpiresAt = 0
       return true
     }
-    if (usable(this.connection)) {
+    if (this.hasActiveConnection()) {
       this.standardGameElevationExpiresAt = 0
       return true
     }
@@ -176,7 +202,7 @@ export class ElevatedAutomationBroker {
       const pending = (async () => {
         const resolvedPython = pythonPath || (await this.resolveRuntime?.())?.pythonPath || ''
         const gameLevel = await this.probeGameElevation({ platform: this.platform, pythonPath: resolvedPython, env })
-        if (gameLevel === 'standard' && this.standardElevationCacheTtlMs > 0) {
+        if (gameLevel === 'standard' && this.standardElevationCacheTtlMs > 0 && !this.hasActiveConnection()) {
           this.standardGameElevationExpiresAt = this.now() + this.standardElevationCacheTtlMs
         } else {
           this.standardGameElevationExpiresAt = 0
@@ -188,6 +214,10 @@ export class ElevatedAutomationBroker {
       this.gameElevationPending = pending
     }
     const gameLevel = await this.gameElevationPending
+    if (this.hasActiveConnection()) {
+      this.standardGameElevationExpiresAt = 0
+      return true
+    }
     return gameLevel !== 'standard' && gameLevel !== 'not_running'
   }
 
@@ -303,22 +333,130 @@ export class ElevatedAutomationBroker {
       return
     }
     this.connection = connection
+    this.standardGameElevationExpiresAt = 0
     connection.on('message', message => {
+      if (message?.type === 'hotkey-triggered') {
+        this.emit('hotkey-triggered', {
+          key: String(message.key || ''),
+          accelerator: String(message.accelerator || '')
+        })
+        return
+      }
+      if (message?.type === 'hotkey-sync-result') {
+        const pending = this.pendingHotkeySyncs.get(message.requestId)
+        if (pending) {
+          this.pendingHotkeySyncs.delete(message.requestId)
+          clearTimeout(pending.timer)
+          pending.resolve({
+            supported: true,
+            connected: true,
+            registered: Array.isArray(message.registered) ? message.registered.map(String) : [],
+            failed: Array.isArray(message.failed) ? message.failed.map(String) : [],
+            failedDetails: Array.isArray(message.failedDetails) ? message.failedDetails : [],
+            ...(message.error ? { error: String(message.error) } : {})
+          })
+        }
+        return
+      }
       const child = this.active.get(message?.requestId)
       if (child) child.accept(message)
     })
     connection.on('error', error => this._handleConnectionLost(connection, error))
     connection.on('close', () => this._handleConnectionLost(connection))
+    this.emit('connected', connection)
+  }
+
+  _settlePendingHotkeySyncs(reason = 'HOST_DISCONNECTED') {
+    const entries = [...this.pendingHotkeySyncs.values()]
+    this.pendingHotkeySyncs.clear()
+    for (const pending of entries) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        supported: false,
+        connected: false,
+        registered: [],
+        failed: [],
+        failedDetails: [],
+        error: reason
+      })
+    }
   }
 
   _handleConnectionLost(connection, error = null) {
-    if (this.connection === connection) this.connection = null
+    const wasCurrent = this.connection === connection
+    if (wasCurrent) this.connection = null
+    this._settlePendingHotkeySyncs(error?.message || 'HOST_DISCONNECTED')
     const pending = [...this.active.values()]
     this.active.clear()
     const message = error?.message || '高权限自动化 Host 连接已断开'
     for (const child of pending) {
       child.fail('HOST_DISCONNECTED', message)
     }
+    if (wasCurrent) this.emit('disconnected', error || null)
+  }
+
+  /**
+   * 通过已连接的高权限 Host 同步原生 Win32 RegisterHotKey 列表（零 UAC：未连接时不主动拉起 Host）。
+   */
+  async syncHotkeys(shortcuts = [], { timeoutMs = 3000, forceReregister = false } = {}) {
+    const connection = this.connection
+    if (!usable(connection)) {
+      return {
+        supported: false,
+        connected: false,
+        registered: [],
+        failed: [],
+        failedDetails: []
+      }
+    }
+    const requestId = this.createRequestId()
+    const normalized = Array.isArray(shortcuts)
+      ? shortcuts
+          .filter(item => item && typeof item.accelerator === 'string' && item.accelerator.trim())
+          .map(item => ({
+            key: String(item.key || '').trim(),
+            accelerator: item.accelerator.trim()
+          }))
+      : []
+
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!this.pendingHotkeySyncs.delete(requestId)) return
+        resolve({
+          supported: true,
+          connected: usable(this.connection),
+          registered: [],
+          failed: normalized.map(item => item.accelerator),
+          failedDetails: normalized.map(item => ({
+            key: item.key,
+            accelerator: item.accelerator,
+            reason: 'timeout'
+          })),
+          error: 'HOTKEY_SYNC_TIMEOUT'
+        })
+      }, Math.max(500, Number(timeoutMs) || 3000))
+      timer.unref?.()
+
+      this.pendingHotkeySyncs.set(requestId, { resolve, timer })
+      Promise.resolve(connection.send({
+        type: 'hotkey-sync',
+        requestId,
+        shortcuts: normalized,
+        ...(forceReregister ? { forceReregister: true } : {})
+      })).catch(error => {
+        if (!this.pendingHotkeySyncs.delete(requestId)) return
+        clearTimeout(timer)
+        this._handleConnectionLost(connection, error)
+        resolve({
+          supported: false,
+          connected: false,
+          registered: [],
+          failed: [],
+          failedDetails: [],
+          error: error?.message || 'HOST_DISCONNECTED'
+        })
+      })
+    })
   }
 
   /**
@@ -330,7 +468,8 @@ export class ElevatedAutomationBroker {
     args = [],
     env = process.env,
     stdin = 'ignore',
-    config = undefined
+    config = undefined,
+    resident = undefined
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
       throw new ElevatedAutomationError('UNKNOWN_OPERATION', `未注册的高权限操作：${operationId}`)
@@ -342,21 +481,57 @@ export class ElevatedAutomationBroker {
       throw new ElevatedAutomationError('INVALID_CONFIG', '高权限模板配置必须是对象')
     }
     const requestId = this.createRequestId()
+    const normalizedArgs = args.map(String)
+    const normalizedStdin = stdin === 'pipe' ? 'pipe' : 'ignore'
+    const isResident = resolveResidentFlag({
+      operationId,
+      args: normalizedArgs,
+      stdin: normalizedStdin,
+      resident
+    })
+
+    let spawnDispatched = false
+    let cancelledBeforeSpawn = false
+    let spawnGateResolved = false
+    let resolveSpawnGate = () => {}
+    const spawnSentPromise = new Promise(resolve => {
+      resolveSpawnGate = value => {
+        if (spawnGateResolved) return
+        spawnGateResolved = true
+        resolve(value)
+      }
+    })
+
     const child = new RemoteElevatedChild({
       requestId,
       operationId,
+      resident: isResident,
       writeStdin: async (id, data) => {
-        const connection = this.connection || await this.startupPromise?.catch(() => null)
+        const ready = await spawnSentPromise
+        if (!ready || child.terminated || child.killed) {
+          throw new ElevatedAutomationError('HOST_DISCONNECTED', '高权限进程未启动或已结束')
+        }
+        const connection = this.connection
         if (!usable(connection)) throw new ElevatedAutomationError('HOST_DISCONNECTED', '高权限 Host 未连接')
         await connection.send({ type: 'stdin', requestId: id, data })
       },
       endStdin: async (id) => {
-        const connection = this.connection || await this.startupPromise?.catch(() => null)
+        const ready = await spawnSentPromise
+        if (!ready || child.terminated) return
+        const connection = this.connection
         if (!usable(connection)) return
         await connection.send({ type: 'stdin-end', requestId: id }).catch(() => {})
       },
       stop: async (id) => {
-        const connection = this.connection || await this.startupPromise?.catch(() => null)
+        if (!spawnDispatched) {
+          cancelledBeforeSpawn = true
+          resolveSpawnGate(false)
+          child.cancelBeforeSpawn()
+          return true
+        }
+        const ready = await spawnSentPromise
+        if (!ready || child.terminated) return true
+        const connection = this.connection
         if (!usable(connection)) return false
         try {
           await connection.send({ type: 'stop', requestId: id })
@@ -376,20 +551,49 @@ export class ElevatedAutomationBroker {
       type: 'spawn',
       requestId,
       operationId,
-      args: args.map(String),
+      args: normalizedArgs,
       env: filterForwardedEnv(env),
-      stdin: stdin === 'pipe' ? 'pipe' : 'ignore',
-      ...(config !== undefined ? { config } : {})
+      stdin: normalizedStdin,
+      ...(config !== undefined ? { config } : {}),
+      ...(isResident ? { resident: true } : {})
     }
 
-    void this.ensureConnected()
-      .then(connection => {
-        if (child.terminated) return
-        return connection.send(payload)
+    const sendSpawnOnConnection = connection => {
+      if (cancelledBeforeSpawn || child.terminated || child.killed) {
+        resolveSpawnGate(false)
+        if (!child.terminated) child.cancelBeforeSpawn()
+        return
+      }
+      if (!usable(connection)) {
+        resolveSpawnGate(false)
+        child.fail('HOST_DISCONNECTED', '高权限 Host 未连接')
+        return
+      }
+      spawnDispatched = true
+      return Promise.resolve(connection.send(payload))
+        .then(() => {
+          resolveSpawnGate(true)
+        })
+        .catch(error => {
+          resolveSpawnGate(false)
+          child.fail(error?.code || 'ELEVATION_FAILED', error?.message || '无法启动高权限自动化操作')
+        })
+    }
+
+    if (usable(this.connection)) {
+      const currentConnection = this.connection
+      queueMicrotask(() => {
+        void sendSpawnOnConnection(currentConnection)
       })
-      .catch(error => {
-        child.fail(error?.code || 'ELEVATION_FAILED', error?.message || '无法启动高权限自动化操作')
-      })
+    } else {
+      void this.ensureConnected()
+        .then(connection => sendSpawnOnConnection(connection))
+        .catch(error => {
+          resolveSpawnGate(false)
+          if (cancelledBeforeSpawn || child.terminated) return
+          child.fail(error?.code || 'ELEVATION_FAILED', error?.message || '无法启动高权限自动化操作')
+        })
+    }
 
     return child
   }
@@ -406,14 +610,15 @@ export class ElevatedAutomationBroker {
     cwd = undefined,
     stdin = 'ignore',
     config = undefined,
-    forceElevated = false
+    forceElevated = false,
+    resident = undefined
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
       throw new ElevatedAutomationError('UNKNOWN_OPERATION', `未注册的高权限操作：${operationId}`)
     }
     const useElevated = await this.shouldUseElevatedHost({ pythonPath, env, forceElevated })
     if (useElevated) {
-      return this.spawnElevated({ operationId, args, env, stdin, config })
+      return this.spawnElevated({ operationId, args, env, stdin, config, resident })
     }
     return this.spawnLocal(pythonPath, [localScriptPath, ...args], {
       shell: false,
@@ -474,11 +679,20 @@ export class ElevatedAutomationBroker {
     })
   }
 
-  async stopAll() {
+  async stopAll({ includeResident = true } = {}) {
     const connection = this.connection || await this.startupPromise?.catch(() => null)
     if (!usable(connection)) return { success: true, stopped: false }
+    const targets = [...this.active.values()].filter(child => (
+      child && !child.terminated && (includeResident || !child.isResident)
+    ))
+    if (targets.length === 0) {
+      return { success: true, stopped: false }
+    }
     try {
-      await connection.send({ type: 'stop-all' })
+      const payload = includeResident
+        ? { type: 'stop-all' }
+        : { type: 'stop-all', includeResident: false }
+      await connection.send(payload)
       return { success: true, stopped: true }
     } catch (error) {
       this._handleConnectionLost(connection, error)
@@ -486,11 +700,17 @@ export class ElevatedAutomationBroker {
     }
   }
 
+  async stopNonResident() {
+    return this.stopAll({ includeResident: false })
+  }
+
   async shutdown() {
     this.accepting = false
     this.standardGameElevationExpiresAt = 0
     this.gameElevationPending = null
     const connection = this.connection || await this.startupPromise?.catch(() => null)
+    const hadActive = usable(this.connection)
+    this._settlePendingHotkeySyncs('HOST_SHUTDOWN')
     if (usable(connection)) {
       try {
         await connection.send({ type: 'shutdown' })
@@ -505,6 +725,7 @@ export class ElevatedAutomationBroker {
     for (const child of pending) {
       child.fail('HOST_SHUTDOWN', '应用正在退出')
     }
+    if (hadActive) this.emit('disconnected', null)
     return true
   }
 }
@@ -518,9 +739,14 @@ export function createWindowsElevatedAutomation({
   createRequestId = randomUUID,
   parentProcessId = process.pid,
   platform = process.platform,
+  spawnLocal = defaultSpawn,
+  probeCurrentElevated = probeCurrentProcessElevated,
+  probeGameElevation = probeTargetGameElevation,
   onElevationBlocked = null,
   detectAntivirus = detectRunningAntivirus,
-  elevationBlockedCooldownMs = 4000
+  elevationBlockedCooldownMs = 4000,
+  standardElevationCacheTtlMs = 3000,
+  now = () => Date.now()
 } = {}) {
   return new ElevatedAutomationBroker({
     platform,
@@ -528,9 +754,14 @@ export function createWindowsElevatedAutomation({
     createPipeName,
     createRequestId,
     parentProcessId,
+    spawnLocal,
+    probeCurrentElevated,
+    probeGameElevation,
     onElevationBlocked,
     detectAntivirus,
     elevationBlockedCooldownMs,
+    standardElevationCacheTtlMs,
+    now,
     launchHost: async descriptor => {
       const invocation = buildRunAsInvocation(descriptor)
       return launchElevatedHost(invocation, { execFileImpl })

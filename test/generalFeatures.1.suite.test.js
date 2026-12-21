@@ -1302,7 +1302,7 @@ test('老用户双服数据一次性幂等迁移：合并自定义与已改动�
 
   const firstRun = migrateCrossServerPresets(raw)
   assert.equal(firstRun.migrated, true)
-  assert.equal(raw.getItem(CROSS_SERVER_MIGRATION_FLAG_KEY), '1')
+  assert.equal(raw.getItem(CROSS_SERVER_MIGRATION_FLAG_KEY), '2')
   assert.equal(raw.getItem('server:international:itemPresets'), null)
   assert.equal(raw.getItem('server:international:storyGuide:v1'), null)
 
@@ -1334,6 +1334,194 @@ test('老用户双服数据一次性幂等迁移：合并自定义与已改动�
   const secondRun = migrateCrossServerPresets(raw)
   assert.equal(secondRun.migrated, false)
   assert.equal(JSON.parse(raw.getItem('itemPresets')).length, 4)
+})
+
+test('玩法洗词预设跨服共享且老用户 v1->v2 迁移：未改旧 3 套平滑替换为新通用预设，用户自建与已改预设无损合并跨语言去重', () => {
+  assert.ok(SHARED_PRESET_STORAGE_KEYS.includes('mapMechanicRoller:presets:v1'))
+  assert.equal(serverStorageKey('mapMechanicRoller:presets:v1', 'international'), 'mapMechanicRoller:presets:v1')
+  assert.equal(serverStorageKey('mapMechanicRoller:v1', 'international'), 'server:international:mapMechanicRoller:v1')
+
+  const legacyHarvestCn = {
+    id: 'preset-harvest-roots',
+    name: '庄园根须（高生成率/规模稀有度）',
+    strategy: 'chaos',
+    smartAugment: true,
+    applyRegalOnMatch: false,
+    applyVaalOnMatch: false,
+    autoTriggerOnMatch: false,
+    targetGroups: [
+      {
+        id: 'group-harvest-high-spawn',
+        name: '高生成率单核',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ id: 'r1', enabled: true, keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }]
+      },
+      {
+        id: 'group-harvest-pack-rarity',
+        name: '规模 + 稀有度双高',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 2,
+        rules: [
+          { id: 'r2', enabled: true, keyword: '神圣动物怪物群规模提高 #%', operator: '>=', value: 35 },
+          { id: 'r3', enabled: true, keyword: '神圣动物的物品稀有度提高 #%', operator: '>=', value: 110 }
+        ]
+      }
+    ],
+    blacklist: []
+  }
+
+  const legacyStrongboxEn = {
+    id: 'preset-strongbox',
+    name: '通用保险箱（额外物品/高数量）',
+    strategy: 'scour_alch',
+    smartAugment: true,
+    applyRegalOnMatch: false,
+    applyVaalOnMatch: false,
+    autoTriggerOnMatch: false,
+    targetGroups: [
+      {
+        id: 'g1',
+        name: '高额外物品',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ id: 'r1', enabled: true, keyword: 'Contains # additional Items', operator: '>=', value: 5 }]
+      },
+      {
+        id: 'g2',
+        name: '高数量或通货命运卡',
+        enabled: true,
+        matchMode: 'any',
+        minMatches: 1,
+        rules: [
+          { id: 'r2', enabled: true, keyword: '#% increased Quantity of Contained Items', operator: '>=', value: 50 },
+          { id: 'r3', enabled: true, keyword: 'Contains additional Divination Cards that give Currency', operator: 'none', value: 0 }
+        ]
+      }
+    ],
+    blacklist: [
+      { id: 'b1', enabled: true, keyword: 'Detonates nearby corpses' },
+      { id: 'b2', enabled: true, keyword: 'Freezes you when activated' }
+    ]
+  }
+
+  // 用户修改过阈值的旧内置预设：必须完整保留
+  const editedLegacyHarvest = {
+    ...JSON.parse(JSON.stringify(legacyHarvestCn)),
+    targetGroups: [
+      {
+        ...legacyHarvestCn.targetGroups[0],
+        rules: [{ id: 'r1', enabled: true, keyword: '神圣动物生成率提高 #%', operator: '>=', value: 60 }]
+      }
+    ]
+  }
+
+  // 双服中英文同义的自建预设：应跨语言去重不产生重复副本
+  const customSameCn = {
+    id: 'custom-lifeforce',
+    name: '自建命能方案',
+    strategy: 'chaos',
+    targetGroups: [
+      {
+        id: 'cg1',
+        name: '高命能',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ id: 'cr1', enabled: true, keyword: '神圣动物掉落的命能数量提高 #%', operator: '>=', value: 80 }]
+      }
+    ],
+    blacklist: []
+  }
+  const customSameEn = {
+    id: 'custom-lifeforce-en',
+    name: 'My Lifeforce Roll',
+    strategy: 'chaos',
+    targetGroups: [
+      {
+        id: 'ig1',
+        name: 'High Lifeforce',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ id: 'ir1', enabled: true, keyword: 'Sacred Fauna drop #% increased Quantity of Lifeforce', operator: '>=', value: 80 }]
+      }
+    ],
+    blacklist: []
+  }
+
+  // 国际服独有且与国服同名/同 ID 冲突的自建预设：必须无损合并并重映射 activePresetId
+  const customIntlOnly = {
+    id: 'custom-lifeforce',
+    name: '自建命能方案',
+    strategy: 'alteration',
+    targetGroups: [
+      {
+        id: 'ig2',
+        name: 'T3 Unique',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ id: 'ir2', enabled: true, keyword: 'Tier 3 Sacred Fauna drop # additional Threads', operator: 'none', value: 0 }]
+      }
+    ],
+    blacklist: []
+  }
+
+  const raw = createMemoryStorage({
+    // 模拟已跑过 v1 跨服迁移的老用户
+    [CROSS_SERVER_MIGRATION_FLAG_KEY]: '1',
+    'mapMechanicRoller:v1': JSON.stringify({
+      schemaVersion: 2,
+      enabled: true,
+      activePresetId: 'preset-harvest-roots',
+      maxOperations: 120,
+      presets: [legacyHarvestCn, customSameCn]
+    }),
+    'server:international:mapMechanicRoller:v1': JSON.stringify({
+      schemaVersion: 2,
+      enabled: false,
+      activePresetId: 'custom-lifeforce',
+      maxOperations: 80,
+      presets: [legacyStrongboxEn, editedLegacyHarvest, customSameEn, customIntlOnly]
+    })
+  })
+
+  const migrated = migrateCrossServerPresets(raw)
+  assert.equal(migrated.migrated, true)
+  assert.equal(raw.getItem(CROSS_SERVER_MIGRATION_FLAG_KEY), '2')
+
+  const shared = JSON.parse(raw.getItem('mapMechanicRoller:presets:v1'))
+  assert.ok(Array.isArray(shared.presets))
+  // 应包含：1 套新通用预设 + customSameCn + editedLegacyHarvest + customIntlOnly（共 4 套，去除了 2 套未改旧内置与 1 套中英同义副本）
+  assert.equal(shared.presets.length, 4)
+  assert.equal(shared.presets[0].id, 'preset-universal-harvest-strongbox')
+  assert.ok(shared.presets.some(p => p.id === 'custom-lifeforce' && p.strategy === 'chaos'))
+  assert.ok(shared.presets.some(p => p.id === 'preset-harvest-roots' && p.targetGroups[0].rules[0].value === 60))
+  const renamedIntl = shared.presets.find(p => p.strategy === 'alteration')
+  assert.ok(renamedIntl)
+  assert.notEqual(renamedIntl.id, 'custom-lifeforce')
+  assert.equal(renamedIntl.name, '自建命能方案（国际服）')
+
+  // 单服运行态独立保留且清除了冗余 presets；国服指向已替换旧预设的 activePresetId 自动切到新通用预设，国际服重映射到新 ID
+  const cnRuntime = JSON.parse(raw.getItem('mapMechanicRoller:v1'))
+  const intlRuntime = JSON.parse(raw.getItem('server:international:mapMechanicRoller:v1'))
+  assert.equal(cnRuntime.presets, undefined)
+  assert.equal(intlRuntime.presets, undefined)
+  assert.equal(cnRuntime.enabled, true)
+  assert.equal(intlRuntime.enabled, false)
+  assert.equal(cnRuntime.maxOperations, 120)
+  assert.equal(intlRuntime.maxOperations, 80)
+  assert.equal(cnRuntime.activePresetId, 'preset-universal-harvest-strongbox')
+  assert.equal(intlRuntime.activePresetId, renamedIntl.id)
+
+  // 幂等性验证
+  const secondRun = migrateCrossServerPresets(raw)
+  assert.equal(secondRun.migrated, false)
+  assert.equal(JSON.parse(raw.getItem('mapMechanicRoller:presets:v1')).presets.length, 4)
 })
 
 test('地图制作统一 3.30 基底口径，清理旧数量/圣甲虫，词缀跨服双向映射并保留自由词缀', () => {

@@ -14,6 +14,7 @@ import { fileWatcher } from '../modules/watcher/fileWatcher.js'
 import * as itemParser from '../modules/item/parser.js'
 import * as itemMatcher from '../modules/item/matcher.js'
 import * as shortcutManager from '../modules/shortcuts/manager.js'
+import { createElevatedHotkeyEnsurer } from '../modules/shortcuts/elevatedHotkeyEnsurer.js'
 import { createShortcutFailureTracker, createShortcutRetryController } from '../modules/shortcuts/recoveryCoordinator.js'
 import { registerIpcHandlers } from '../modules/ipc/index.js'
 import { prewarmMechanicRollerAutomation } from '../modules/ipc/combat.js'
@@ -53,7 +54,8 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     faustus: services.faustusManager,
     puzzle: services.puzzleService,
     mapTracker: services.mapTrackerService,
-    sanctum: services.sanctumService
+    sanctum: services.sanctumService,
+    includeResidentElevated: true
   })
   const syncOnboardingGameLanguage = () => {
     try {
@@ -93,6 +95,12 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     onboardingTelemetry: services.onboardingTelemetryService,
     diagnosticEvents: services.diagnosticEvents
   })
+  services.elevatedHotkeyEnsurer = services.elevatedHotkeyEnsurer || createElevatedHotkeyEnsurer({
+    broker: services.elevatedAutomation,
+    shortcuts: shortcutManager,
+    showToast: payload => services.mechanicFeedbackOverlay?.showGameNotice?.(payload),
+    isShuttingDown: () => Boolean(lifecycle?.isShuttingDown?.())
+  })
 
   return registerIpcHandlers({
     server: serverMode.server,
@@ -107,6 +115,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     itemMatcher,
     shortcut: shortcutManager,
     shortcutFailureTracker: services.shortcutFailureTracker,
+    elevatedHotkeyEnsurer: services.elevatedHotkeyEnsurer,
     crafting: services.craftingService,
     chaosRecipe: services.chaosRecipeService,
     priceCheck: services.priceCheckService,
@@ -335,6 +344,25 @@ export function schedulePostWindowServices({
         services.analysisRules.checkForUpdates({ manual: false })
       ).catch(error => {
         startupLog.warn('analysis-rules', '启动静默检查分析规则更新失败', error)
+      }).finally(() => {
+        if (isShuttingDown()) return
+        setImmediate(() => {
+          if (isShuttingDown()) return
+          try {
+            services.localizationRuntime?.warmSnapshot?.()
+          } catch {
+            // 后台预热汉化快照失败不影响主流程，首次业务调用时仍会兜底构建
+          }
+        })
+      })
+    } else if (services.localizationRuntime?.warmSnapshot) {
+      setImmediate(() => {
+        if (isShuttingDown()) return
+        try {
+          services.localizationRuntime.warmSnapshot()
+        } catch {
+          // 后台预热汉化快照失败不影响主流程
+        }
       })
     }
   })
@@ -349,14 +377,47 @@ export function schedulePostWindowServices({
     defaultRetryDelayMs: 800
   })
   services.shortcutRetryController = shortcutRetryController
+  if (services.elevatedAutomation && typeof shortcutManager.setElevatedHotkeyBridge === 'function') {
+    const broker = services.elevatedAutomation
+    shortcutManager.setElevatedHotkeyBridge({
+      isAvailable: () => Boolean(broker.hasActiveConnection?.()),
+      syncHotkeys: (entries, options) => broker.syncHotkeys(entries, options),
+      onTriggered: handler => {
+        const listener = payload => handler(payload)
+        broker.on('hotkey-triggered', listener)
+        return () => broker.removeListener('hotkey-triggered', listener)
+      },
+      onAvailabilityChange: handler => {
+        const onConnected = () => handler(true)
+        const onDisconnected = () => handler(false)
+        broker.on('connected', onConnected)
+        broker.on('disconnected', onDisconnected)
+        return () => {
+          broker.removeListener('connected', onConnected)
+          broker.removeListener('disconnected', onDisconnected)
+        }
+      },
+      onAsyncStateChange: (scopeState, result) => {
+        if (isShuttingDown()) return
+        if (result?.success === false && Array.isArray(result.failedDetails) && result.failedDetails.length > 0) {
+          shortcutRetryController.handleScopeAttemptResult(result, {
+            operation: 'shortcut_scope',
+            allowRetry: Boolean(scopeState?.gameForeground)
+          })
+          return
+        }
+        shortcutRetryController.broadcastScopeState({ retrying: false })
+      }
+    })
+  }
   let lastMismatchProbeAt = 0
   setImmediate(() => {
     services.foregroundWatcher = startForegroundWatcher({
       pythonPath: services.startupPythonPath,
       scriptPath: resolveForegroundWatcherScriptPath(app),
-      onStateChange: ({ game, title, reason, processName, bounds }) => {
+      onStateChange: ({ game, title, reason, processName, pid, bounds }) => {
         services.lastGameWindowBounds = game ? bounds : null
-        const result = shortcutManager.setScopeActive(game, { title, reason, processName })
+        const result = shortcutManager.setScopeActive(game, { title, reason, processName, pid })
         services.mapTrackerService?.setForeground(game)
         services.sanctumService?.setForeground(game)
         services.mechanicFeedbackOverlay?.setGameForeground?.(game)
@@ -364,6 +425,11 @@ export function schedulePostWindowServices({
         const normalizedTitle = String(title || '').toLocaleLowerCase()
         if (game === true) {
           try { services.onboardingTelemetryService?.recordMilestone?.('game_detected') } catch { /* ignore telemetry failure */ }
+          void services.elevatedHotkeyEnsurer?.ensureForForeground?.({
+            gameForeground: true,
+            gamePid: pid,
+            source: 'foreground'
+          })
         }
         if (game === true || normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile') || normalizedTitle.includes('流亡黯道')) {
           const now = Date.now()
@@ -410,12 +476,15 @@ export function schedulePostWindowServices({
   })
   services.applicationUpdate?.attachPowerMonitor?.(powerMonitor)
 
-  // 等待窗口加载完成后再通知渲染进程初始化快捷键，避免渲染端尚未准备好
+  // 等待窗口加载完成后再通知渲染进程初始化快捷键，并第一时间静默预挂载状态浮窗（不等待网络目录刷新）
   const mainWindow = getMainWindow()
   if (mainWindow) {
     mainWindow.webContents.once('did-finish-load', () => {
       if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
       mainWindow.webContents.send('init-shortcuts')
+      if (!isShuttingDown()) {
+        void prewarmMechanicRollerAutomation({ primeOverlay: true, prewarmWorker: false }).catch(() => {})
+      }
     })
   }
 

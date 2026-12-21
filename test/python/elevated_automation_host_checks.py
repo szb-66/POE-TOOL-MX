@@ -397,7 +397,69 @@ def test_launch_elevated_host_selection_and_error_classification():
     assert fk_ok.closed == [1001]
 
 
+def test_blocked_sync_and_stdin_do_not_block_portal_or_stop():
+    import queue
+    incoming = queue.Queue()
+    channel = InMemoryChannel([])
+    channel.receive = incoming.get
+    syncing, writing, released, stopped = (threading.Event() for _ in range(4))
+    session = host.AutomationHostSession(SCRIPTS_DIR)
+    proc = mock.Mock()
+    proc.stdout = proc.stderr = None
+    proc.stdin.closed = False
+    proc.stdin.write.side_effect = lambda data: (writing.set(), released.wait(5))
+    proc.wait.side_effect = lambda: int(released.wait(5))
+    proc.poll.return_value = None
+    proc.terminate.side_effect = stopped.set
+    worker = host.ManagedWorker("resident", proc, mock.Mock(), None, channel.send,
+                                session._on_worker_done, resident=True)
+    session.active["resident"] = worker
+
+    def sync(*args, **kwargs):
+        syncing.set()
+        released.wait(5)
+        return {}
+
+    session.hotkey_controller.sync_hotkeys = sync
+    portal = threading.Event()
+    session._handle_spawn = lambda msg: portal.set()
+    thread = threading.Thread(target=session.serve, args=(channel,), daemon=True)
+    thread.start()
+    try:
+        incoming.put({"type": "hotkey-sync", "requestId": str(uuid.uuid4()), "shortcuts": []})
+        assert syncing.wait(1)
+        incoming.put({"type": "stdin", "requestId": "resident", "data": "first"})
+        assert writing.wait(1), "hotkey sync blocked resident input"
+        incoming.put({"type": "spawn", "operationId": "window.activate-game"})
+        assert portal.wait(1), "resident input blocked portal"
+        incoming.put({"type": "stop", "requestId": "resident"})
+        assert stopped.wait(1), "stop waited for stdin"
+    finally:
+        released.set()
+        incoming.put(None)
+        thread.join(3)
+    assert not thread.is_alive()
+
+
+def test_mechanic_pipe_timing_does_not_change_unicode_payload():
+    import io
+    api = mock.Mock()
+    channel = host.PipeChannel(api, 1)
+    worker = object.__new__(host.ManagedWorker)
+    worker.request_id = "mechanic"
+    worker.trace_stdout = True
+    worker.on_event = channel.send
+    line = 'EVENT {"event":"match_preview","reason":"已命中"}\n'
+    with mock.patch.object(host.time, "time_ns", side_effect=[1000000, 8000000]):
+        worker._pump_stream(io.BytesIO(line.encode("utf-8")), "stdout")
+    payload = json.loads(api.write_pipe.call_args.args[1])
+    assert payload["data"] == line
+    assert (payload["hostReadAt"], payload["hostSendAt"]) == (1, 8)
+
+
 def main():
+    test_mechanic_pipe_timing_does_not_change_unicode_payload()
+    test_blocked_sync_and_stdin_do_not_block_portal_or_stop()
     test_descriptor_and_chinese_path()
     test_allowlist_and_env_guard()
     test_private_temp_dir_acl_failure_raises()

@@ -100,6 +100,7 @@ export class LoadingFeedbackOverlayManager {
     if (!window || window.isDestroyed() || !this.snapshot?.visible || !this.bounds || window.webContents.isLoadingMainFrame()) return false
     window.setBounds(this.bounds, false)
     window.webContents.send(LOADING_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
+    window.setAlwaysOnTop?.(true, 'screen-saver')
     window.showInactive()
     return true
   }

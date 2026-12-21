@@ -12,7 +12,13 @@ import { ipcMain } from 'electron'
 export function registerShortcutHandlers(
   shortcut,
   window,
-  { onTriggered = null, onboardingTelemetry = null, shortcutFailureTracker = null } = {}
+  {
+    onTriggered = null,
+    onboardingTelemetry = null,
+    shortcutFailureTracker = null,
+    elevatedHotkeyEnsurer = null,
+    mechanicFeedbackOverlay = null
+  } = {}
 ) {
   const {
     registerConfiguredShortcut,
@@ -26,7 +32,75 @@ export function registerShortcutHandlers(
   } = shortcut
   const { getMainWindow } = window
   let suspendedShortcuts = null
+  let activeCaptureCleanup = null
   const localReportedFailures = new Map()
+
+  const clearActiveCaptureWatch = () => {
+    if (typeof activeCaptureCleanup === 'function') {
+      const cleanup = activeCaptureCleanup
+      activeCaptureCleanup = null
+      try { cleanup() } catch { /* ignore */ }
+    }
+  }
+
+  const releaseCaptureSuspension = ({ broadcast = false } = {}) => {
+    clearActiveCaptureWatch()
+    if (typeof setCaptureSuspended === 'function') {
+      const wasSuspended = Boolean(getScopeState?.()?.captureSuspended)
+      const result = setCaptureSuspended(false)
+      if (result?.failed?.length > 0) {
+        recordShortcutFailure(result, 'shortcut_scope')
+      }
+      if (broadcast && wasSuspended) broadcastScopeState()
+      const response = {
+        success: result?.success !== false,
+        failed: Array.isArray(result?.failed) ? result.failed : [],
+        failedDetails: Array.isArray(result?.failedDetails) ? result.failedDetails : []
+      }
+      if (Array.isArray(result?.deferred) && result.deferred.length > 0) {
+        response.deferred = result.deferred
+      }
+      return response
+    }
+    if (!suspendedShortcuts) return { success: true, failed: [] }
+    const toRestore = suspendedShortcuts
+    suspendedShortcuts = null
+    const scope = getScopeState?.() || {}
+    const scopeEnabled = scope.enabled ?? scope.scopeEnabled
+    const scopeAvailable = scope.available ?? scope.scopeAvailable
+    const shouldRegisterNow = !scopeEnabled || !scopeAvailable || scope.gameForeground
+    if (!shouldRegisterNow) {
+      // 门禁开启且游戏未在前台时，绝不绕过前台门禁强行恢复全局注册
+      return { success: true, failed: [], deferred: [...toRestore.keys()] }
+    }
+    const failed = []
+    toRestore.forEach((callback, accelerator) => {
+      if (!registerGlobalShortcut(accelerator, callback)) failed.push(accelerator)
+    })
+    if (failed.length > 0) {
+      recordShortcutFailure({ failed }, 'shortcut_scope')
+    }
+    if (broadcast) broadcastScopeState()
+    return { success: failed.length === 0, failed }
+  }
+
+  const watchCaptureSender = (sender) => {
+    clearActiveCaptureWatch()
+    if (!sender || typeof sender.once !== 'function') return
+    const onSenderInterrupted = () => {
+      releaseCaptureSuspension({ broadcast: true })
+    }
+    const events = ['did-start-loading', 'render-process-gone', 'destroyed']
+    for (const eventName of events) {
+      sender.once(eventName, onSenderInterrupted)
+    }
+    activeCaptureCleanup = () => {
+      if (typeof sender.removeListener !== 'function') return
+      for (const eventName of events) {
+        try { sender.removeListener(eventName, onSenderInterrupted) } catch { /* ignore */ }
+      }
+    }
+  }
 
   const broadcastScopeState = () => {
     const mainWindow = getMainWindow?.()
@@ -34,6 +108,23 @@ export function registerShortcutHandlers(
       mainWindow.webContents?.send?.('shortcut-scope-changed', {
         ...getScopeState(),
         retrying: false
+      })
+    }
+  }
+
+  const maybeEnsureElevatedHotkeys = (source) => {
+    if (!elevatedHotkeyEnsurer || typeof elevatedHotkeyEnsurer.ensureForForeground !== 'function') return
+    const scope = getScopeState?.() || {}
+    if (
+      scope.gameForeground === true
+      && !scope.captureSuspended
+      && Array.isArray(scope.intended)
+      && scope.intended.length > 0
+    ) {
+      void elevatedHotkeyEnsurer.ensureForForeground({
+        gameForeground: true,
+        gamePid: scope.processId,
+        source
       })
     }
   }
@@ -82,10 +173,17 @@ export function registerShortcutHandlers(
       recentTriggers.delete(id)
       try { onboardingTelemetry?.recordShortcutTriggerFailure?.(key, reason) } catch { /* 不影响原有分发 */ }
     }
+    let handledInMain = false
     try {
       const hook = onTriggered?.(key)
-      if (hook?.then) Promise.resolve(hook).catch(() => fail('dispatch_failed'))
+      if (hook && typeof hook === 'object' && hook.handled === true) {
+        handledInMain = true
+        if (hook.promise?.then) Promise.resolve(hook.promise).catch(() => fail('dispatch_failed'))
+      } else if (hook?.then) {
+        Promise.resolve(hook).catch(() => fail('dispatch_failed'))
+      }
     } catch { fail('dispatch_failed') }
+    if (handledInMain) return
     try {
       const mainWindow = getMainWindow()
       // Electron 窗口销毁后，仅访问 webContents 属性就可能抛错。
@@ -105,8 +203,9 @@ export function registerShortcutHandlers(
   // IPC: 注册全局快捷键
   ipcMain.handle('register-global-shortcut', async (_event, accelerator, callbackId) => {
     const key = callbackId || accelerator
-    if (['itemContextMenu', 'mapTrackerKills'].includes(key)) return { success: false, error: '该快捷键功能已移除' }
-    const result = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
+    if (['itemContextMenu', 'mapTrackerKills', 'mechanicRollProbe'].includes(key)) return { success: false, error: '该快捷键功能已移除' }
+    const rawResult = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
+    const result = rawResult?.pendingSync ? await rawResult.pendingSync : rawResult
     if (!result.success) {
       recordShortcutFailure({
         failed: result.failed || [result.accelerator || accelerator],
@@ -114,6 +213,7 @@ export function registerShortcutHandlers(
       })
     }
     broadcastScopeState()
+    if (result.success) maybeEnsureElevatedHotkeys('register-shortcut')
     return {
       success: result.success,
       deferred: Boolean(result.deferred),
@@ -128,23 +228,30 @@ export function registerShortcutHandlers(
   ipcMain.handle('unregister-global-shortcut', async (_event, accelerator) => {
     const result = unregisterConfiguredShortcut(accelerator)
     broadcastScopeState()
+    if (result.success) maybeEnsureElevatedHotkeys('register-shortcut')
     return { success: result.success }
   })
 
   // IPC: 初始化快捷键（从设置中读取）
   ipcMain.handle('init-shortcuts-from-settings', async (_event, shortcuts, options = {}) => {
+    // 渲染层重新初始化或提交快捷键配置时，清除可能因页面重载/HMR 残留的录制暂挂标记
+    if (activeCaptureCleanup || getScopeState?.()?.captureSuspended) {
+      releaseCaptureSuspension({ broadcast: false })
+    }
     const entries = Object.entries(shortcuts || {})
-      .filter(([key]) => !['itemContextMenu', 'mapTrackerKills'].includes(key))
+      .filter(([key]) => !['itemContextMenu', 'mapTrackerKills', 'mechanicRollProbe'].includes(key))
       .filter(([, accelerator]) => Boolean(accelerator))
       .map(([key, accelerator]) => ({ key, accelerator, callback: () => sendTriggered(key) }))
     const rollbackOnFailure = options?.rollbackOnFailure !== false
     const targetKey = typeof options?.targetKey === 'string' ? options.targetKey.trim() : ''
-    const result = targetKey
+    const rawResult = targetKey
       ? setConfiguredShortcuts(entries, { rollbackOnFailure, targetKey })
       : setConfiguredShortcuts(entries, { rollbackOnFailure })
+    const result = rawResult?.pendingSync ? await rawResult.pendingSync : rawResult
     if (!result.success) {
       recordShortcutFailure(result)
     }
+    if (entries.length > 0) maybeEnsureElevatedHotkeys('init-shortcuts')
     return {
       ...getScopeState(),
       success: result.success,
@@ -174,7 +281,8 @@ export function registerShortcutHandlers(
     return getScopeState()
   })
 
-  ipcMain.handle('begin-shortcut-capture', () => {
+  ipcMain.handle('begin-shortcut-capture', (event) => {
+    watchCaptureSender(event?.sender)
     if (typeof setCaptureSuspended === 'function') {
       setCaptureSuspended(true)
       return { success: true }
@@ -186,39 +294,32 @@ export function registerShortcutHandlers(
   })
 
   ipcMain.handle('end-shortcut-capture', () => {
-    if (typeof setCaptureSuspended === 'function') {
-      const result = setCaptureSuspended(false)
-      if (result?.failed?.length > 0) {
-        recordShortcutFailure(result, 'shortcut_scope')
-      }
-      const response = {
-        success: result?.success !== false,
-        failed: Array.isArray(result?.failed) ? result.failed : [],
-        failedDetails: Array.isArray(result?.failedDetails) ? result.failedDetails : []
-      }
-      if (Array.isArray(result?.deferred) && result.deferred.length > 0) {
-        response.deferred = result.deferred
-      }
-      return response
+    return releaseCaptureSuspension({ broadcast: false })
+  })
+
+  // IPC: 游戏前台热键拦截/报错的非抢焦游戏内轻提示（纯展示浮窗，绝不抢占游戏焦点）
+  ipcMain.handle('shortcut-show-game-feedback', (_event, payload = {}) => {
+    if (!mechanicFeedbackOverlay || typeof mechanicFeedbackOverlay.showGameNotice !== 'function') {
+      return { shown: false, reason: 'overlay_unavailable' }
     }
-    if (!suspendedShortcuts) return { success: true, failed: [] }
-    const toRestore = suspendedShortcuts
-    suspendedShortcuts = null
     const scope = getScopeState?.() || {}
-    const scopeEnabled = scope.enabled ?? scope.scopeEnabled
-    const scopeAvailable = scope.available ?? scope.scopeAvailable
-    const shouldRegisterNow = !scopeEnabled || !scopeAvailable || scope.gameForeground
-    if (!shouldRegisterNow) {
-      // 门禁开启且游戏未在前台时，绝不绕过前台门禁强行恢复全局注册
-      return { success: true, failed: [], deferred: [...toRestore.keys()] }
+    const mainWindow = getMainWindow?.()
+    const mainFocused = Boolean(mainWindow && !mainWindow.isDestroyed?.() && mainWindow.isFocused?.())
+    const shouldShow = Boolean(
+      payload?.force === true
+      || scope.gameForeground === true
+      || (scope.available === false && !mainFocused)
+    )
+    if (!shouldShow) {
+      return { shown: false, reason: 'not_foreground' }
     }
-    const failed = []
-    toRestore.forEach((callback, accelerator) => {
-      if (!registerGlobalShortcut(accelerator, callback)) failed.push(accelerator)
+    const sessionId = mechanicFeedbackOverlay.showGameNotice({
+      tone: payload?.tone || 'warning',
+      badge: payload?.badge ?? '提示',
+      title: payload?.title || '',
+      detail: payload?.detail || '',
+      durationMs: payload?.durationMs || 2800
     })
-    if (failed.length > 0) {
-      recordShortcutFailure({ failed }, 'shortcut_scope')
-    }
-    return { success: failed.length === 0, failed }
+    return { shown: Boolean(sessionId), sessionId: sessionId || null }
   })
 }

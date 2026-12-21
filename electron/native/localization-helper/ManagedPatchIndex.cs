@@ -18,25 +18,42 @@ internal static class ManagedPatchIndex {
         return false;
     }
 
-    internal static bool HasManagedReferences(string game, string indexPath) {
-        var data = Read(indexPath);
+    internal static bool HasManagedReferences(string game, string indexPath) => HasManagedReferences(NativeBundleValidation.ReadIndex(indexPath));
+
+    internal static bool HasManagedReferences(byte[] indexBytes) {
+        var data = ReadBytes(indexBytes);
         foreach (var file in Files(data)) if (Managed(data.Bundles[file.Bundle].Path)) return true;
         return false;
     }
 
-    internal static bool ReferencesAnyGeneration(string indexPath, IEnumerable<string> generations) {
-        var data = Read(indexPath);
+    internal static bool ReferencesAnyGeneration(string indexPath, IEnumerable<string> generations) =>
+        ReferencesAnyGeneration(NativeBundleValidation.ReadIndex(indexPath), generations);
+
+    internal static bool ReferencesAnyGeneration(byte[] indexBytes, IEnumerable<string> generations) {
+        var data = ReadBytes(indexBytes);
         var prefixes = generations.Select(generation => "PoEHelper/" + generation + "/").ToArray();
         var bundles = data.Bundles.Select(bundle => prefixes.Any(prefix => bundle.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToArray();
         return bundles.Contains(true) && Files(data).Any(file => bundles[file.Bundle]);
     }
 
     internal static byte[] Rebase(string game, string currentIndexPath, string originalIndexPath, string recordedIndexPath,
-        string generation, IReadOnlyDictionary<string, string>? originalHashes) {
+        string generation, IReadOnlyDictionary<string, string>? originalHashes) =>
+        RebaseBytes(
+            game,
+            NativeBundleValidation.ReadIndex(currentIndexPath),
+            NativeBundleValidation.ReadIndex(originalIndexPath),
+            NativeBundleValidation.ReadIndex(recordedIndexPath),
+            generation,
+            originalHashes,
+            relative => NativeBundleValidation.OpenRead(NativeBundleValidation.Resolve(Path.Combine(game, "Bundles2"), relative)),
+            originalIndexPath);
+
+    internal static byte[] RebaseBytes(string game, byte[] currentIndexBytes, byte[] originalIndexBytes, byte[] recordedIndexBytes,
+        string generation, IReadOnlyDictionary<string, string>? originalHashes, Func<string, Stream> openBundle, string? originalIndexPath = null) {
         if (!Regex.IsMatch(generation, @"^[A-Za-z0-9_-]{1,80}$")) throw new UserError("旧汉化代际标识无效，未迁移游戏资源");
-        var current = Read(currentIndexPath);
-        var original = Read(originalIndexPath);
-        var recorded = Read(recordedIndexPath);
+        var current = ReadBytes(currentIndexBytes);
+        var original = ReadBytes(originalIndexBytes);
+        var recorded = ReadBytes(recordedIndexBytes);
         var prefix = "PoEHelper/" + generation + "/";
         var selected = new Dictionary<ulong, FileInfo>();
         foreach (var file in Files(current)) {
@@ -50,7 +67,7 @@ internal static class ManagedPatchIndex {
         Dictionary<ulong, string>? legacyPaths = null;
         if (originalHashes == null) {
             legacyPaths = new Dictionary<ulong, string>();
-            using var paths = Program.Open(game, indexPath: originalIndexPath);
+            using var paths = Program.Open(game, indexPath: originalIndexPath, indexBytes: originalIndexPath == null ? originalIndexBytes : null);
             foreach (var hash in selected.Keys) {
                 if (!paths.Files.TryGetValue(hash, out var file) || string.IsNullOrEmpty(file.Path))
                     throw new UserError("旧汉化缺少可核验的原始资源路径，未迁移游戏资源");
@@ -76,14 +93,14 @@ internal static class ManagedPatchIndex {
             var sources = new Dictionary<ulong, byte[]>();
             foreach (var group in replacements.GroupBy(item => item.Bundle)) {
                 var expected = current.Bundles[group.Key];
-                using var stream = NativeBundleValidation.OpenRead(NativeBundleValidation.Resolve(Path.Combine(game, "Bundles2"), expected.Path + ".bundle.bin"));
+                using var stream = openBundle(expected.Path + ".bundle.bin");
                 using var bundle = new Bundle(stream, true);
                 if (bundle.UncompressedSize != expected.Size) throw new UserError("原始资源包实际大小与备份不同，未迁移游戏资源");
                 foreach (var item in group) sources.Add(item.Current.Hash, bundle.ReadWithoutCache(item.Original.Offset, item.Original.Size).ToArray());
             }
             foreach (var group in replacements.GroupBy(item => oldFiles[item.Current.Hash].Bundle)) {
                 var expected = recorded.Bundles[group.Key];
-                using var stream = NativeBundleValidation.OpenRead(NativeBundleValidation.Resolve(Path.Combine(game, "Bundles2"), expected.Path + ".bundle.bin"));
+                using var stream = openBundle(expected.Path + ".bundle.bin");
                 using var bundle = new Bundle(stream, true);
                 if (bundle.UncompressedSize != expected.Size) throw new UserError("旧补丁资源包实际大小与记录不同，未迁移游戏资源");
                 foreach (var item in group) {
@@ -96,8 +113,7 @@ internal static class ManagedPatchIndex {
         // Validate source bytes before changing any row; the caller guards legacy snapshots without hashes.
         foreach (var group in replacements.GroupBy(item => item.Bundle)) {
             var expected = current.Bundles[group.Key];
-            var path = NativeBundleValidation.Resolve(Path.Combine(game, "Bundles2"), expected.Path + ".bundle.bin");
-            using var stream = NativeBundleValidation.OpenRead(path);
+            using var stream = openBundle(expected.Path + ".bundle.bin");
             using var bundle = new Bundle(stream, true);
             if (bundle.UncompressedSize != expected.Size) throw new UserError("原始资源包实际大小与备份不同，未迁移游戏资源");
             foreach (var item in group) {
@@ -127,8 +143,8 @@ internal static class ManagedPatchIndex {
         return result;
     }
 
-    private static IndexData Read(string path) {
-        var envelope = NativeBundleValidation.ReadIndex(path);
+    private static IndexData ReadBytes(byte[] envelope) {
+        NativeBundleValidation.ValidateCompressedIndex(envelope);
         using var stream = new MemoryStream(envelope, false);
         using var bundle = new Bundle(stream, true);
         var body = bundle.ReadWithoutCache();

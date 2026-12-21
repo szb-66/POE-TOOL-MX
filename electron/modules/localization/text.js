@@ -577,6 +577,7 @@ export function createLocalizationDictionary(entries = []) {
     }
     return statVariantApplies(parent, captured) !== false
   }
+  const APPROXIMATE_RESOLVE_BUDGET_MS = 80
   let approximateIndex = null
   const approximateMatches = new Set()
   const approximateStats = () => approximateIndex ||= createApproximateStatIndex({
@@ -585,7 +586,7 @@ export function createLocalizationDictionary(entries = []) {
     template,
     isItemStat: isPrimaryItemStatEntry
   })
-  function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false } = {}) {
+  function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false, approximateBudget = null } = {}) {
     const text = compact(displayText(value))
     const applicable = entry => fragmentApplies(entry, context) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
     const collect = (query) => {
@@ -617,17 +618,28 @@ export function createLocalizationDictionary(entries = []) {
       if (simplified && simplified !== text) ({ contextual, candidates, candidateEntries } = collect(simplified))
     }
     if (!candidates.size && approximate && cjk.test(text)) {
-      // 精确与繁简转换均未命中时，按词缀骨架近似匹配唯一词缀组（客户端文本与资源轻微漂移）。
-      for (const candidate of approximateStats().match(text).candidates) {
-        if (!allowEntry(candidate.entry) || statVariantApplies(candidate.entry) === false ||
-          statVariantApplies(candidate.entry, candidate.values) === false) continue
-        let rendered
-        try { rendered = render(candidate.en, candidate.values) } catch { continue }
-        candidates.add(rendered)
-        if (!candidateEntries.has(rendered)) candidateEntries.set(rendered, [])
-        candidateEntries.get(rendered).push(candidate.entry)
+      const remainingBudget = approximateBudget ? approximateBudget.remainingMs : APPROXIMATE_RESOLVE_BUDGET_MS
+      if (remainingBudget > 0) {
+        // 精确与繁简转换均未命中时，按词缀骨架近似匹配唯一词缀组（客户端文本与资源轻微漂移）。
+        const approxIndex = approximateStats()
+        const startedAt = Date.now()
+        const deadline = startedAt + remainingBudget
+        const matched = approxIndex.match(text, { deadline })
+        if (approximateBudget) {
+          const spent = Math.max(0, Date.now() - startedAt)
+          approximateBudget.remainingMs = matched.timedOut ? 0 : Math.max(0, approximateBudget.remainingMs - spent)
+        }
+        for (const candidate of matched.candidates) {
+          if (!allowEntry(candidate.entry) || statVariantApplies(candidate.entry) === false ||
+            statVariantApplies(candidate.entry, candidate.values) === false) continue
+          let rendered
+          try { rendered = render(candidate.en, candidate.values) } catch { continue }
+          candidates.add(rendered)
+          if (!candidateEntries.has(rendered)) candidateEntries.set(rendered, [])
+          candidateEntries.get(rendered).push(candidate.entry)
+        }
+        if (candidates.size) approximateMatches.add(text)
       }
-      if (candidates.size) approximateMatches.add(text)
     }
     if (contextual.size) candidates = contextual
     if (preferItemStats && candidates.size > 1) {
@@ -831,8 +843,9 @@ export function createLocalizationDictionary(entries = []) {
     },
     localize,
     localizeBatch,
-    resolve(source, { normalizeStatSigns = false, catalog = null, resolveStatAmbiguity = null, allowUnresolvedModifiers = false } = {}) {
+    resolve(source, { normalizeStatSigns = false, catalog = null, resolveStatAmbiguity = null, allowUnresolvedModifiers = false, approximateBudgetMs = APPROXIMATE_RESOLVE_BUDGET_MS } = {}) {
       approximateMatches.clear()
+      const approximateBudget = { remainingMs: Number.isFinite(approximateBudgetMs) && approximateBudgetMs >= 0 ? approximateBudgetMs : APPROXIMATE_RESOLVE_BUDGET_MS }
       const lookupState = value => {
         if (!value) return undefined
         const direct = states.get(value) || dynamicStates.get(value)
@@ -1188,7 +1201,7 @@ export function createLocalizationDictionary(entries = []) {
         }
         const translated = lookupState(body) || (!suffix && index > headerEnd && lookupState(marked)) ||
           supportGem.resolve(body, { catalog, type: lineType }) ||
-          translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), { lines: input, index }, { preferItemStats: index > headerEnd, approximate: index > headerEnd })
+          translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), { lines: input, index }, { preferItemStats: index > headerEnd, approximate: index > headerEnd, approximateBudget })
         return (index === uniqueNameIndex && translated === body ? uniqueName(body, translate) || translated : translated) + tail
       }
       const translated = []

@@ -201,8 +201,18 @@ defineEmits(['confirm', 'close'])
 
 .completion-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  align-items: center;
+  gap: var(--overlay-space-2);
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 8px;
   pointer-events: auto;
+
+  :deep(.el-button) {
+    margin-left: 0;
+    max-width: 100%;
+  }
 }
 </style>

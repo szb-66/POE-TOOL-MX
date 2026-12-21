@@ -90,11 +90,16 @@
       if (document.documentElement.dataset.startupPriceCheck === 'true') {
         const loading = document.getElementById('app-loading')
         loading.querySelector('.loading-text').textContent = '正在启动查价器…'
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        let notified = false
+        const notifyLoadingReady = () => {
+          if (notified) return
+          notified = true
           if (document.getElementById('app-loading') === loading) {
             window.electronAPI?.notifyPriceCheckOverlayLoadingReady?.()
           }
-        }))
+        }
+        setTimeout(notifyLoadingReady, 32)
+        requestAnimationFrame(() => requestAnimationFrame(notifyLoadingReady))
       } else if (document.documentElement.dataset.startupWindow === 'standalone') {
         document.getElementById('app-loading')?.remove()
       }

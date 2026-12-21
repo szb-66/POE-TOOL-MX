@@ -358,18 +358,24 @@ export async function initBagAutomation({ restoreEnabled = true } = {}) {
     // 国际服每次启动须由用户手动启用；不重写保存的配置。
     bagStore.moduleEnabled = false
     bagStore.allflameReceiverEnabled = false
-    return
+    return { success: true }
   }
 
   if (bagStore.moduleEnabled) {
     try {
-      await startBagDetection({ silent: true })
+      const result = await startBagDetection({ silent: true })
+      if (result?.success === false) {
+        return { success: false, error: result?.error || '背包检测恢复失败' }
+      }
+      return { success: true }
     } catch (error) {
       bagStore.setDetectionStatus(false)
       bagStore.setStopReason(error.message, error, { reportDiagnostic: false })
       void reportDiagnosticFailure('bag', 'detection', error, 'automation_failed')
+      return { success: false, error: error?.message || String(error) }
     }
   }
+  return { success: true }
 }
 
 export function disposeBagAutomation() {

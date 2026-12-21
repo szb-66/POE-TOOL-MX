@@ -42,7 +42,6 @@ import { PriceCheckService } from '../modules/priceCheck/service.js'
 import { PriceCheckSelectionHabitStore } from '../modules/priceCheck/selectionHabits.js'
 import { PriceCheckOverlayManager } from '../modules/priceCheck/overlay.js'
 import {
-  assertWindowsGameForeground,
   capturePoeItemText,
   disposeWindowsClipboardHelper,
   sendWindowsCopy,
@@ -283,14 +282,15 @@ export async function createServices({
     getFastForegroundContext: () => {
       const scope = shortcutManager.getScopeState?.() || {}
       const detectState = container.interfaceDetection?.getState?.() || {}
-      const detectionFresh = Boolean(
+      // 界面检测进程仅在状态变化时上报，失焦会在 200ms 内立即发 foreground=false；
+      // 因此运行中且未重载、收到过首帧且仍为 foreground=true 时直接视为游戏前台，避免开仓停留超过 2 秒误退回慢路径。
+      const detectionForeground = Boolean(
         detectState.running
         && !detectState.reloading
         && detectState.foreground === true
         && Number(detectState.receivedAt) > 0
-        && (Date.now() - Number(detectState.receivedAt)) <= 2000
       )
-      const foreground = detectionFresh || Boolean(scope.gameForeground)
+      const foreground = detectionForeground || Boolean(scope.gameForeground)
       const broker = container.elevatedAutomation
       const elevationVerified = Boolean(
         broker?.currentElevatedCache === true
@@ -604,7 +604,8 @@ export async function createServices({
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,
     logger: startupLog,
-    titleRegistryPath: serverMode.dataPath('interface-titles.json')
+    titleRegistryPath: serverMode.dataPath('interface-titles.json'),
+    initialReconcileDelayMs: 40
   })
 
   const chaosAuth = new PoeCnAuthService({
@@ -676,7 +677,8 @@ export async function createServices({
   const sharedInternationalDcRateService = serverMode.mode === 'international'
     ? new InternationalDcRateService({
         server: serverMode.server,
-        cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json')
+        cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json'),
+        fetchImpl: electronNetFetch
       })
     : null
   const sharedFaustusDcRateService = serverMode.mode === 'international'
@@ -796,6 +798,7 @@ export async function createServices({
   container.priceCheckService = new PriceCheckService({
     appVersion: applicationVersion,
     analysisRules: container.analysisRules,
+    isHeavyWarmUpDeferred: () => Boolean(container.interfaceDetection?.isStarting?.()),
     observationReporter: sharedCnPriceObservationReporter,
     onTelemetryError: (code) => {
       container.onboardingTelemetryService?.recordError?.(code)
@@ -891,10 +894,11 @@ export async function createServices({
     captureClipboard: async () => {
       return capturePoeItemText({
         clipboard,
-        pollMs: 10,
+        pollMs: 5,
         releaseDelayMs: 0,
-        retryCopyAfterMs: 180,
-        assertForeground: () => assertWindowsGameForeground(pythonDetector.detectPythonPath()),
+        retryCopyAfterMs: 80,
+        // price_copy_helper.py 的 copy 动作在发送 Ctrl+C 前原子校验游戏前台与权限边界（返回 23/24），
+        // 合并 check+copy 两次跨进程往返为单次调用，失败时立即还原原剪贴板。
         sendCopy: () => sendWindowsCopy(pythonDetector.detectPythonPath())
       })
     }

@@ -128,17 +128,26 @@ export function createAwakenedTradeRequest(filters, stats, mercenarySkillGroups 
     }
     query.stats[0].filters.push(statToQuery(stat))
   }
+  let hasMercenaryGroup = false
   for (const group of mercenarySkillGroups) {
     if (!group?.enabled || !group.skill?.id) continue
-    const ids = [
-      group.skill.id,
-      ...(group.supports || []).filter((support) => support.enabled).map((support) => support.id)
-    ]
+    const enabledSupportIds = (group.supports || [])
+      .filter((support) => support.enabled && support.id)
+      .map((support) => support.id)
+    if (enabledSupportIds.length === 0) {
+      query.stats[0].filters.push({ id: group.skill.id })
+      continue
+    }
+    const ids = [group.skill.id, ...enabledSupportIds]
     query.stats.push({
       type: 'mercenary',
       value: { min: ids.length },
       filters: ids.map((id) => ({ id }))
     })
+    hasMercenaryGroup = true
+  }
+  if (hasMercenaryGroup && query.stats[0].filters.length === 0) {
+    query.stats.shift()
   }
   return body
 }

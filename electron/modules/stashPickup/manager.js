@@ -129,17 +129,24 @@ export class StashPickupManager {
 
   spawnProcess(args, onEvent, pythonExe = this.pythonPath()) {
     const isPreview = Array.isArray(args) && args.includes('--preview')
+    const env = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUNBUFFERED: '1',
+      ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+      ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+    }
     const child = isPreview
       ? spawn(pythonExe, [this.scriptPath(), ...args], {
           shell: false, windowsHide: true,
-          env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' }
+          env
         })
       : spawnOperationProcess({
           operationId: 'stash-pickup.run',
           pythonPath: pythonExe,
           scriptPath: this.scriptPath(),
           args,
-          env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+          env,
           stdin: 'ignore',
           fallbackSpawn: spawn
         })

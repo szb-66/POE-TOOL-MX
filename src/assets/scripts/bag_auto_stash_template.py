@@ -975,14 +975,79 @@ def load_grayscale_image(image_path):
         return None
 
 
+def _normalize_rect_box(rect):
+    if not isinstance(rect, dict):
+        return None
+    try:
+        left = int(round(float(rect.get("left", rect.get("x", 0)))))
+        top = int(round(float(rect.get("top", rect.get("y", 0)))))
+        if "right" in rect and rect.get("right") is not None:
+            right = int(round(float(rect.get("right"))))
+        elif "width" in rect and rect.get("width") is not None:
+            right = left + int(round(float(rect.get("width"))))
+        else:
+            return None
+        if "bottom" in rect and rect.get("bottom") is not None:
+            bottom = int(round(float(rect.get("bottom"))))
+        elif "height" in rect and rect.get("height") is not None:
+            bottom = top + int(round(float(rect.get("height"))))
+        else:
+            return None
+    except (TypeError, ValueError):
+        return None
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0:
+        return None
+    return {
+        "left": left,
+        "top": top,
+        "right": right,
+        "bottom": bottom,
+        "width": width,
+        "height": height,
+    }
+
+
+def _rect_within_bounds(region, bounds):
+    norm_region = _normalize_rect_box(region)
+    norm_bounds = _normalize_rect_box(bounds)
+    if norm_region is None or norm_bounds is None:
+        return False
+    return (
+        norm_region["left"] >= norm_bounds["left"] - 24
+        and norm_region["top"] >= norm_bounds["top"] - 24
+        and norm_region["right"] <= norm_bounds["right"] + 24
+        and norm_region["bottom"] <= norm_bounds["bottom"] + 24
+    )
+
+
 class InterfaceMatcher:
+    FALLBACK_SEARCH_INTERVAL_SECONDS = 0.5
+    TRACKED_SEARCH_MARGIN_PX = 16
+    TARGET_CONFIG_PREFIX = {
+        "stash": "stash",
+        "inventory": "inventory",
+        "reward": "junfeng_reward",
+        "allflame_receiver": "allflame_receiver",
+    }
+
     def __init__(self, config):
         ensure_vision_dependencies()
         self.config = config
         self.templates = {}
         self._sct = None
+        self._game_bounds = None
+        self._tracked_anchors = {}
+        self._resized_templates = {}
+        self._last_fallback_at = {}
+        self._last_fallback_bounds = {}
+        self._last_translation_hint = None
         self._active_targets = self._resolve_active_targets(config)
         self._load_templates()
+
+    def set_game_bounds(self, game_bounds):
+        self._game_bounds = _normalize_rect_box(game_bounds)
 
     @staticmethod
     def _resolve_active_targets(config):
@@ -1051,18 +1116,313 @@ class InterfaceMatcher:
                     raise
         return None
 
+    def _template_for_scale(self, name, scale):
+        template = self.templates.get(name)
+        if template is None:
+            return None
+        if abs(float(scale) - 1.0) <= 0.008:
+            return template
+        target_w = max(8, int(round(template.shape[1] * float(scale))))
+        target_h = max(8, int(round(template.shape[0] * float(scale))))
+        cache = getattr(self, "_resized_templates", None)
+        if cache is None:
+            cache = {}
+            self._resized_templates = cache
+        key = (name, target_w, target_h)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        interpolation = cv2.INTER_AREA if float(scale) < 1.0 else cv2.INTER_LINEAR
+        resized = cv2.resize(template, (target_w, target_h), interpolation=interpolation)
+        if len(cache) >= 32:
+            cache.clear()
+        cache[key] = resized
+        return resized
+
+    @staticmethod
+    def _anchor_edge(name, box, bounds):
+        if name == "inventory":
+            return "right"
+        if name == "stash":
+            return "left"
+        norm_box = _normalize_rect_box(box)
+        norm_bounds = _normalize_rect_box(bounds)
+        if norm_box and norm_bounds:
+            box_center_x = (norm_box["left"] + norm_box["right"]) / 2.0
+            bounds_center_x = (norm_bounds["left"] + norm_bounds["right"]) / 2.0
+            if box_center_x >= bounds_center_x:
+                return "right"
+        return "left"
+
+    def _capture_anchor_from_config(self, name, region):
+        template = self.templates.get(name)
+        norm_region = _normalize_rect_box(region)
+        if template is None or norm_region is None:
+            return None
+        prefix = self.TARGET_CONFIG_PREFIX.get(name, name)
+        templates_cfg = self.config.get("templates", {}) if isinstance(self.config, dict) else {}
+        cap_bounds = _normalize_rect_box(templates_cfg.get(f"{prefix}_capture_game_bounds"))
+        if cap_bounds is None:
+            return None
+        th, tw = int(template.shape[0]), int(template.shape[1])
+        box_left = int(round((norm_region["left"] + norm_region["right"] - tw) / 2.0))
+        box_top = int(round((norm_region["top"] + norm_region["bottom"] - th) / 2.0))
+        box = {
+            "left": box_left,
+            "top": box_top,
+            "right": box_left + tw,
+            "bottom": box_top + th,
+        }
+        edge = self._anchor_edge(name, box, cap_bounds)
+        offset_x = (cap_bounds["right"] - box["right"]) if edge == "right" else (box["left"] - cap_bounds["left"])
+        offset_y = box["top"] - cap_bounds["top"]
+        return {
+            "edge": edge,
+            "offset_x": float(offset_x),
+            "offset_y": float(offset_y),
+            "game_height": int(cap_bounds["height"]),
+            "scale": 1.0,
+            "tpl_w": tw,
+            "tpl_h": th,
+        }
+
+    def _project_anchor(self, anchor, bounds):
+        scale_ratio = float(bounds["height"]) / float(max(1, anchor["game_height"]))
+        if not (0.4 <= scale_ratio <= 2.5):
+            scale_ratio = 1.0
+        effective_scale = float(anchor["scale"]) * scale_ratio
+        tpl_w = max(8, int(round(anchor["tpl_w"] * scale_ratio)))
+        tpl_h = max(8, int(round(anchor["tpl_h"] * scale_ratio)))
+        margin = self.TRACKED_SEARCH_MARGIN_PX
+        if anchor["edge"] == "right":
+            right = int(round(bounds["right"] - anchor["offset_x"] * scale_ratio))
+            left = right - tpl_w
+        else:
+            left = int(round(bounds["left"] + anchor["offset_x"] * scale_ratio))
+            right = left + tpl_w
+        top = int(round(bounds["top"] + anchor["offset_y"] * scale_ratio))
+        bottom = top + tpl_h
+        search_left = max(bounds["left"], left - margin)
+        search_top = max(bounds["top"], top - margin)
+        search_right = min(bounds["right"], right + margin)
+        search_bottom = min(bounds["bottom"], bottom + margin)
+        if search_right - search_left < tpl_w:
+            search_left = max(bounds["left"], min(left, bounds["right"] - tpl_w))
+            search_right = min(bounds["right"], search_left + tpl_w)
+        if search_bottom - search_top < tpl_h:
+            search_top = max(bounds["top"], min(top, bounds["bottom"] - tpl_h))
+            search_bottom = min(bounds["bottom"], search_top + tpl_h)
+        if search_right <= search_left or search_bottom <= search_top:
+            return None, effective_scale
+        return {
+            "left": int(search_left),
+            "top": int(search_top),
+            "right": int(search_right),
+            "bottom": int(search_bottom),
+        }, effective_scale
+
+    def _record_matched_anchor(self, name, matched_box, bounds, scale, config_region):
+        if matched_box is None or bounds is None:
+            return
+        tracked = getattr(self, "_tracked_anchors", None)
+        if tracked is None:
+            tracked = {}
+            self._tracked_anchors = tracked
+        edge = self._anchor_edge(name, matched_box, bounds)
+        offset_x = (bounds["right"] - matched_box["right"]) if edge == "right" else (matched_box["left"] - bounds["left"])
+        offset_y = matched_box["top"] - bounds["top"]
+        tw = matched_box["right"] - matched_box["left"]
+        th = matched_box["bottom"] - matched_box["top"]
+        tracked[name] = {
+            "edge": edge,
+            "offset_x": float(offset_x),
+            "offset_y": float(offset_y),
+            "game_height": int(bounds["height"]),
+            "scale": float(scale),
+            "tpl_w": int(tw),
+            "tpl_h": int(th),
+        }
+        norm_region = _normalize_rect_box(config_region)
+        if norm_region is not None and abs(float(scale) - 1.0) <= 0.008:
+            expected_left = (norm_region["left"] + norm_region["right"] - tw) / 2.0
+            expected_top = (norm_region["top"] + norm_region["bottom"] - th) / 2.0
+            self._last_translation_hint = {
+                "bounds": dict(bounds),
+                "dx": int(round(matched_box["left"] - expected_left)),
+                "dy": int(round(matched_box["top"] - expected_top)),
+            }
+
+    def _fallback_region_for_target(self, name, bounds, template):
+        gl, gt, gr, gb = bounds["left"], bounds["top"], bounds["right"], bounds["bottom"]
+        gh = bounds["height"]
+        th, tw = int(template.shape[0]), int(template.shape[1])
+        if name == "inventory":
+            left = max(gl, int(round(gr - max(0.65 * gh, tw + 96))))
+            right = gr
+            top = gt
+            bottom = min(gb, int(round(gt + max(0.22 * gh, th + 96))))
+        elif name == "stash":
+            left = gl
+            right = min(gr, int(round(gl + max(0.65 * gh, tw + 96))))
+            top = gt
+            bottom = min(gb, int(round(gt + max(0.22 * gh, th + 96))))
+        else:
+            left = gl
+            right = gr
+            top = gt
+            bottom = min(gb, int(round(gt + max(0.30 * gh, th + 128))))
+        if right - left < tw or bottom - top < th:
+            return None
+        return {
+            "left": int(left),
+            "top": int(top),
+            "right": int(right),
+            "bottom": int(bottom),
+        }
+
+    def _containing_monitor_height(self, bounds):
+        sct = getattr(self, "_sct", None)
+        monitors = getattr(sct, "monitors", None) if sct is not None else None
+        if not monitors or len(monitors) < 2:
+            return 0
+        cx = (bounds["left"] + bounds["right"]) / 2.0
+        cy = (bounds["top"] + bounds["bottom"]) / 2.0
+        for mon in monitors[1:]:
+            ml = int(mon.get("left", 0))
+            mt = int(mon.get("top", 0))
+            mw = int(mon.get("width", 0))
+            mh = int(mon.get("height", 0))
+            if ml <= cx < ml + mw and mt <= cy < mt + mh and mh > 0:
+                return mh
+        return 0
+
+    def _fallback_scale_candidates(self, bounds, base_score):
+        candidates = []
+        mon_h = self._containing_monitor_height(bounds)
+        if mon_h > 0:
+            ratio_down = float(bounds["height"]) / float(mon_h)
+            if 0.75 <= ratio_down <= 0.985:
+                candidates.append(ratio_down)
+            elif abs(bounds["height"] - mon_h) <= 4 and base_score >= 0.55:
+                candidates.append(1.06)
+        return candidates
+
+    def _match_in_image(self, image, region, template):
+        if image is None or template is None or template.shape[0] > image.shape[0] or template.shape[1] > image.shape[1]:
+            return 0.0, None
+        result = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(result)
+        left = int(region.get("left", 0)) + int(max_loc[0])
+        top = int(region.get("top", 0)) + int(max_loc[1])
+        matched_box = {
+            "left": left,
+            "top": top,
+            "right": left + int(template.shape[1]),
+            "bottom": top + int(template.shape[0]),
+        }
+        return float(max_val), matched_box
+
+    def _match_region_once(self, region, template):
+        if not region or template is None:
+            return 0.0, None
+        image = self._capture(region)
+        return self._match_in_image(image, region, template)
+
     def _match(self, name, region):
         if not self._is_target_active(name):
             return False, 0.0
         template = self.templates.get(name)
         if template is None:
             return False, 0.0
-        image = self._capture(region)
-        if image is None or template.shape[0] > image.shape[0] or template.shape[1] > image.shape[1]:
-            return False, 0.0
-        result = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
-        score = float(cv2.minMaxLoc(result)[1])
-        return score >= float(self.config.get("match_threshold", 0.8)), score
+        threshold = float(self.config.get("match_threshold", 0.8))
+        bounds = getattr(self, "_game_bounds", None)
+        tracked_anchors = getattr(self, "_tracked_anchors", None)
+        if tracked_anchors is None:
+            tracked_anchors = {}
+            self._tracked_anchors = tracked_anchors
+
+        primary_region = region
+        primary_scale = 1.0
+        used_derived_primary = False
+        if bounds is not None:
+            anchor = tracked_anchors.get(name) or self._capture_anchor_from_config(name, region)
+            if anchor is not None:
+                projected, projected_scale = self._project_anchor(anchor, bounds)
+                if projected is not None:
+                    primary_region = projected
+                    primary_scale = projected_scale
+                    used_derived_primary = True
+            else:
+                hint = getattr(self, "_last_translation_hint", None)
+                norm_region = _normalize_rect_box(region)
+                if hint and norm_region is not None and hint.get("bounds") == bounds and (hint.get("dx") or hint.get("dy")):
+                    primary_region = {
+                        "left": norm_region["left"] + int(hint["dx"]),
+                        "top": norm_region["top"] + int(hint["dy"]),
+                        "right": norm_region["right"] + int(hint["dx"]),
+                        "bottom": norm_region["bottom"] + int(hint["dy"]),
+                    }
+                    used_derived_primary = True
+
+        primary_tpl = self._template_for_scale(name, primary_scale)
+        best_score, matched_box = self._match_region_once(primary_region, primary_tpl)
+        if best_score >= threshold:
+            if bounds is not None:
+                self._record_matched_anchor(name, matched_box, bounds, primary_scale, region)
+            return True, best_score
+
+        if bounds is None:
+            return False, best_score
+
+        if used_derived_primary and _rect_within_bounds(region, bounds) and _normalize_rect_box(region) != _normalize_rect_box(primary_region):
+            raw_score, raw_box = self._match_region_once(region, template)
+            if raw_score > best_score:
+                best_score = raw_score
+            if raw_score >= threshold:
+                self._record_matched_anchor(name, raw_box, bounds, 1.0, region)
+                return True, raw_score
+
+        last_fallback_at = getattr(self, "_last_fallback_at", None)
+        if last_fallback_at is None:
+            last_fallback_at = {}
+            self._last_fallback_at = last_fallback_at
+        last_fallback_bounds = getattr(self, "_last_fallback_bounds", None)
+        if last_fallback_bounds is None:
+            last_fallback_bounds = {}
+            self._last_fallback_bounds = last_fallback_bounds
+
+        now = time.monotonic()
+        bounds_changed = last_fallback_bounds.get(name) != bounds
+        if not bounds_changed and (now - last_fallback_at.get(name, -1e9)) < self.FALLBACK_SEARCH_INTERVAL_SECONDS:
+            return False, best_score
+
+        last_fallback_at[name] = now
+        last_fallback_bounds[name] = dict(bounds)
+        fallback_region = self._fallback_region_for_target(name, bounds, template)
+        if fallback_region is None:
+            return False, best_score
+
+        strip = self._capture(fallback_region)
+        if strip is None:
+            return False, best_score
+
+        fb_score, fb_box = self._match_in_image(strip, fallback_region, template)
+        if fb_score > best_score:
+            best_score = fb_score
+        if fb_score >= threshold:
+            self._record_matched_anchor(name, fb_box, bounds, 1.0, region)
+            return True, fb_score
+
+        for cand_scale in self._fallback_scale_candidates(bounds, fb_score):
+            cand_tpl = self._template_for_scale(name, cand_scale)
+            cand_score, cand_box = self._match_in_image(strip, fallback_region, cand_tpl)
+            if cand_score > best_score:
+                best_score = cand_score
+            if cand_score >= threshold:
+                self._record_matched_anchor(name, cand_box, bounds, cand_scale, region)
+                return True, cand_score
+
+        return False, best_score
 
     def check_interface(self):
         templates = self.config.get("templates", {})
@@ -1121,6 +1481,8 @@ class InterfaceMatcher:
         return result
 
     def check_ready(self, mode):
+        if getattr(self, "_game_bounds", None) is None:
+            self.set_game_bounds(get_game_client_bounds())
         templates = self.config.get("templates", {})
         inventory_ok, _inventory_score = self._match("inventory", templates.get("inventory_region", {}))
         if mode == "reward":
@@ -1923,6 +2285,8 @@ def run_detection(config):
                     continue
 
                 game_bounds = get_game_client_bounds()
+                if hasattr(matcher, "set_game_bounds"):
+                    matcher.set_game_bounds(game_bounds)
                 matches, scores = matcher.check_interface()
                 if isinstance(matches, bool):
                     matches = {"stashMatched": matches, "rewardMatched": False,
@@ -3014,6 +3378,8 @@ def main():
     if not args.config:
         emit(error_event(args.mode), reason="缺少 --config 参数")
         return 2
+    if args.mode == "detect":
+        emit("detection-starting", stage="loading-vision")
     deps_ok = (
         ensure_vision_dependencies() if args.mode == "detect"
         else ensure_input_dependencies() if args.mode == "stash"

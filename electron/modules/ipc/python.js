@@ -35,7 +35,7 @@ export function stopCurrentScript() {
   return stopScriptHandler()
 }
 
-export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null } = {}) {
+export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null, automationLock = null } = {}) {
   const {
     detectPythonPath,
     resolvePythonRuntime,
@@ -51,6 +51,18 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
   let activeCraftingKind = null
   let activeBatchMode = null
   let startingScriptLaunch = false
+  let activeLockOwner = ''
+  let activeLockToken = 0
+  let lockSequence = 0
+
+  const releaseScriptLock = (token = null) => {
+    if (!activeLockOwner) return
+    if (token !== null && token !== activeLockToken) return
+    const ownerToRelease = activeLockOwner
+    activeLockOwner = ''
+    activeLockToken = 0
+    automationLock?.release?.(ownerToRelease)
+  }
 
   const sendScriptStatus = (payload) => {
     const mainWindow = getMainWindow()
@@ -132,6 +144,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         
         clearCurrentScriptProcess()
         activeBatchMode = null
+        releaseScriptLock()
         fileWatcher.stopFileWatcher()
         sendScriptStatus({
           status: 'stopped',
@@ -146,6 +159,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         const craftingKind = activeCraftingKind
         const processId = currentScriptProcess.pid
         clearCurrentScriptProcess()
+        releaseScriptLock()
         fileWatcher.stopFileWatcher()
         sendScriptStatus({
           status: 'error',
@@ -158,6 +172,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         return { success: false, error: error.message }
       }
     }
+    if (!startingScriptLaunch) releaseScriptLock()
     return { success: true, stopped: false, message: '没有正在执行的脚本', isRunning: false, processId: null, mode: null }
   }
   stopScriptHandler = stopScript
@@ -172,6 +187,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       // 检查进程是否已被终止
       if (currentScriptProcess.exitCode !== null || currentScriptProcess.signalCode !== null) {
         clearCurrentScriptProcess()
+        releaseScriptLock()
         fileWatcher.stopFileWatcher()
         return {
           isRunning: false,
@@ -187,6 +203,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       } catch (error) {
         // 进程不存在，清理引用
         clearCurrentScriptProcess()
+        releaseScriptLock()
         fileWatcher.stopFileWatcher()
         return {
           isRunning: false,
@@ -237,9 +254,11 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       return { success: false, error: error.message, code: error.code || 'INVALID_SCRIPT_REQUEST' }
     }
     if (startingScriptLaunch) {
-      return { success: false, error: '制作脚本正在启动中，请勿重复触发', code: 'SCRIPT_START_IN_PROGRESS' }
+      return { success: false, busy: true, error: '制作脚本正在启动中，请勿重复触发', code: 'SCRIPT_START_IN_PROGRESS' }
     }
     startingScriptLaunch = true
+    let myLockToken = null
+    let lockHandedOffToProcess = false
     try {
       try {
         // Environment validation must not interrupt a task that is already running.
@@ -253,6 +272,17 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       const filePaths = fileWatcher.getFilePaths()
       const mainWindow = getMainWindow()
       const { mode, craftingKind, templateId, templatePath, runtimeConfig, configPath } = trusted
+      const lockOwner = mode === 'map' ? '地图制作' : '物品制作'
+      const currentLockState = automationLock?.getState?.()
+      if (currentLockState?.locked && currentLockState.owner && currentLockState.owner !== activeLockOwner) {
+        return {
+          success: false,
+          busy: true,
+          code: 'AUTOMATION_LOCK_BUSY',
+          lockOwner: currentLockState.owner,
+          error: `另一项自动化正在运行：${currentLockState.owner}`
+        }
+      }
       const batchMode = mode === 'items' && trusted.generationConfig?.batchConfig?.enabled
         ? (trusted.generationConfig.batchConfig.mode === 'auto-scan' ? 'auto-scan' : 'snapshot')
         : null
@@ -274,6 +304,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           }
         }
         clearCurrentScriptProcess()
+        releaseScriptLock()
         fileWatcher.stopFileWatcher()
         sendScriptStatus({
           status: 'stopped',
@@ -283,6 +314,20 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           exitCode: null
         })
       }
+
+      const lockGate = automationLock?.acquire?.(lockOwner) || { success: true }
+      if (!lockGate.success) {
+        return {
+          success: false,
+          busy: true,
+          code: 'AUTOMATION_LOCK_BUSY',
+          lockOwner: lockGate.owner || '',
+          error: lockGate.error || `另一项自动化正在运行：${lockGate.owner || '其他任务'}`
+        }
+      }
+      myLockToken = ++lockSequence
+      activeLockToken = myLockToken
+      activeLockOwner = lockOwner
 
       if (config?.batchRecoveryContext) {
         const checkpoint = batchRecoveryStore.begin(config.batchRecoveryContext, config.usageSessionId)
@@ -528,6 +573,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       // 监听进程错误事件
       pythonProcess.on('error', (err) => {
         cleanupLocalConfig()
+        releaseScriptLock(myLockToken)
         const errorMsg = `[错误] Python进程启动失败: ${err.message}`
         stderr = appendBoundedTail(stderr, errorMsg)
         const wasCurrent = getCurrentScriptProcess() === pythonProcess
@@ -557,6 +603,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
 
       pythonProcess.on('close', (code) => {
         cleanupLocalConfig()
+        releaseScriptLock(myLockToken)
         const wasCurrent = getCurrentScriptProcess() === pythonProcess
         const wasIntentionallyStopped = intentionallyStopped.has(pythonProcess) || scriptTermination === 'manual'
         const termination = scriptTermination === 'completed' && code === 0 ? 'completed' : 'abnormal'
@@ -667,6 +714,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         }
       })
 
+      lockHandedOffToProcess = true
+
       try {
         await Promise.all([launch.started, startupPromise, overlayDispatcher.readyPromise])
       } catch (error) {
@@ -676,12 +725,13 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         if (getCurrentScriptProcess() === pythonProcess) {
           intentionallyStopped.add(pythonProcess)
           try {
-            await killPythonProcessTree(pythonProcess.pid)
+            await stopPythonProcess(pythonProcess, { killTree: killPythonProcessTree })
           } catch {
             try { pythonProcess.kill('SIGKILL') } catch { /* 进程可能已先一步退出 */ }
           }
           clearCurrentScriptProcess()
         }
+        releaseScriptLock(myLockToken)
         fileWatcher.stopFileWatcher()
         sendScriptStatus({
           status: 'error',
@@ -719,8 +769,12 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       if (config?.mode === 'items') batchRecoveryStore.markAbnormal({ reason: error.message, code: 'SCRIPT_START_FAILED' })
       fileWatcher.stopFileWatcher()
       clearCurrentScriptProcess()
+      releaseScriptLock(myLockToken)
       return { success: false, error: error.message }
     } finally {
+      if (myLockToken !== null && !lockHandedOffToProcess) {
+        releaseScriptLock(myLockToken)
+      }
       startingScriptLaunch = false
     }
   }

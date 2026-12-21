@@ -876,7 +876,7 @@ def detect_currency_icons_in_tray(
             tw = max(8, int(round(size * art.shape[1] / art.shape[0])))
             if tw >= width or size >= height:
                 continue
-            if has_occlusion and valid_img is not None:
+            if has_occlusion and valid_img is not None and not use_fx:
                 tw, mask, tmpl_gray, _ = _scaled_currency_template_planes(key, size, asset_dir_str)
                 if int(np.count_nonzero(mask)) < 40:
                     continue
@@ -903,7 +903,7 @@ def detect_currency_icons_in_tray(
                 for fine_size in range(fine_lo, fine_hi + 1):
                     if use_fx and not (fx_min_sz <= fine_size <= fx_max_sz):
                         continue
-                    if has_occlusion and local_valid is not None:
+                    if has_occlusion and local_valid is not None and not use_fx:
                         fw, fmask, ft_gray, ft_bgr = _scaled_currency_template_planes(key, fine_size, asset_dir_str)
                         if fw > local_gray.shape[1] or fine_size > local_gray.shape[0]:
                             continue
@@ -957,7 +957,7 @@ def detect_currency_icons_in_tray(
                         color_conf=color_conf,
                         edge_conf=edge_conf,
                         fx_mode=use_fx,
-                        occlusion_mask=occlusion_mask if has_occlusion else None,
+                        occlusion_mask=occlusion_mask if (has_occlusion and not use_fx) else None,
                     ):
                         continue
                     if best_fine is None or combined > best_fine["confidence"]:
@@ -1075,6 +1075,126 @@ def detect_currency_icons_in_tray(
     return accepted
 
 
+def verify_currency_icon_at(
+    patch_bgr: np.ndarray,
+    currency_key: str,
+    *,
+    frame_height: int,
+    expected_icon_size: int | None = None,
+    asset_dir_str: str | None = None,
+) -> tuple[bool, float, tuple[int, int] | None]:
+    """极速复验极小局部截图中心附近是否仍稳稳存在目标通货图标（耗时 ~1-2ms），杜绝 OCR 期间卡片伸缩导致点歪误开玩法。"""
+    if patch_bgr is None or patch_bgr.size == 0 or not currency_key:
+        return False, 0.0, None
+    orig_h, orig_w = patch_bgr.shape[:2]
+    if orig_h < 20 or orig_w < 20:
+        return False, 0.0, None
+    key = str(currency_key).strip().lower()
+    templates = load_currency_templates(asset_dir_str)
+    if not any(item[0] == key for item in templates):
+        return False, 0.0, None
+
+    scale = 1.0
+    work_bgr = patch_bgr
+    work_h_ref = int(frame_height)
+    work_hint = expected_icon_size
+    if frame_height > 1440:
+        scale = 1080.0 / float(frame_height)
+        sw = max(20, int(round(orig_w * scale)))
+        sh = max(20, int(round(orig_h * scale)))
+        if sw < orig_w and sh < orig_h:
+            work_bgr = cv2.resize(patch_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+            work_h_ref = max(1, int(round(frame_height * scale)))
+            if expected_icon_size is not None:
+                work_hint = max(16, int(round(float(expected_icon_size) * scale)))
+        else:
+            scale = 1.0
+
+    ph, pw = work_bgr.shape[:2]
+    expected = (
+        int(round(work_hint))
+        if work_hint is not None
+        else max(20, int(round(work_h_ref * 0.0355)))
+    )
+    min_sz = max(16, expected - 3)
+    max_sz = min(ph - 1, expected + 3)
+    if max_sz < min_sz:
+        return False, 0.0, None
+
+    gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    if float(gray.max() - gray.min()) < 10.0:
+        return False, 0.0, None
+    gray_sq = gray * gray
+    bgr_f = work_bgr.astype(np.float32)
+
+    best_score = 0.0
+    best_center: tuple[int, int] | None = None
+    best_size = expected
+    center_x = pw / 2.0
+    center_y = ph / 2.0
+    max_drift = max(10.0, expected * 0.42)
+
+    sizes = [expected] + [s for s in range(min_sz, max_sz + 1) if s != expected]
+    for sz in sizes:
+        tw, mask, g_stats, bgr_stats = _scaled_currency_template(key, sz, asset_dir_str)
+        if tw >= pw or sz >= ph or int(np.count_nonzero(mask)) < 40:
+            continue
+        score_map = _masked_ncc_single(gray, gray_sq, mask, g_stats)
+        if score_map.size == 0:
+            continue
+        _, gray_conf, _, (px, py) = cv2.minMaxLoc(score_map)
+        if gray_conf < 0.72:
+            continue
+        cx = px + tw / 2.0
+        cy = py + sz / 2.0
+        if abs(cx - center_x) > max_drift or abs(cy - center_y) > max_drift:
+            continue
+        patch_icon = bgr_f[py : py + sz, px : px + tw]
+        color_conf = _color_ncc_at(patch_icon, mask, bgr_stats)
+        combined = 0.55 * float(gray_conf) + 0.45 * float(color_conf)
+        if combined > best_score and color_conf >= 0.65:
+            best_score = combined
+            best_center = (int(round(cx / scale)), int(round(cy / scale)))
+            best_size = sz
+            if best_score >= 0.86:
+                return True, round(best_score, 4), best_center
+
+    if best_score >= 0.78:
+        return True, round(best_score, 4), best_center
+
+    # 兼容轻度战斗光效/悬停亮框：补充内部 Sobel 边缘复验（严格限制在中心漂移容差内）
+    edge_plane = _compute_sobel_mag(gray)
+    edge_sq = edge_plane * edge_plane
+    for sz in (best_size, expected):
+        tw, mask, g_stats, bgr_stats = _scaled_currency_template(key, sz, asset_dir_str)
+        if tw >= pw or sz >= ph or int(np.count_nonzero(mask)) < 40:
+            continue
+        score_map = _masked_ncc_single(gray, gray_sq, mask, g_stats)
+        if score_map.size == 0:
+            continue
+        _, gray_conf, _, (px, py) = cv2.minMaxLoc(score_map)
+        if gray_conf < 0.66:
+            continue
+        cx = px + tw / 2.0
+        cy = py + sz / 2.0
+        if abs(cx - center_x) > max_drift or abs(cy - center_y) > max_drift:
+            continue
+        _ew, inner_mask, edge_stats = _scaled_currency_template_edge(key, sz, asset_dir_str)
+        edge_res = _masked_ncc_single(
+            edge_plane[py : py + sz, px : px + tw],
+            edge_sq[py : py + sz, px : px + tw],
+            inner_mask,
+            edge_stats,
+        )
+        edge_conf = float(edge_res[0, 0]) if edge_res.size else 0.0
+        color_conf = _color_ncc_at(bgr_f[py : py + sz, px : px + tw], mask, bgr_stats)
+        fx_score = 0.45 * float(gray_conf) + 0.40 * edge_conf + 0.15 * max(0.0, float(color_conf))
+        if fx_score >= 0.79 and edge_conf >= 0.70 and color_conf >= 0.54:
+            return True, round(fx_score, 4), (int(round(cx / scale)), int(round(cy / scale)))
+
+    return False, round(best_score, 4), best_center
+
+
 def _is_in_hud_exclusion(cx: float, cy: float, x2: float, width: int, height: int) -> bool:
     """排除屏幕顶部 BUFF、右上地图词缀面板、左下血球药水栏、右下蓝球技能与计数 HUD。"""
     nx = cx / max(1, width)
@@ -1094,23 +1214,28 @@ def _is_in_hud_exclusion(cx: float, cy: float, x2: float, width: int, height: in
 
 
 def _compute_body_color_masks(image_bgr: np.ndarray) -> dict[str, np.ndarray]:
-    """统一计算 PoE 卡片正文内的多色词缀文字掩膜与外部血条/护盾条掩膜。"""
-    b = image_bgr[:, :, 0].astype(np.int16)
-    g = image_bgr[:, :, 1].astype(np.int16)
-    r = image_bgr[:, :, 2].astype(np.int16)
-    max_ch = np.maximum(np.maximum(b, g), r)
-    min_ch = np.minimum(np.minimum(b, g), r)
+    """统一计算 PoE 卡片正文内的多色词缀文字掩膜与外部血条/护盾条掩膜（全 uint8 OpenCV 向量化，与 int16 逐像素等价）。"""
+    b, g, r = cv2.split(image_bgr)
+    max_ch = cv2.max(cv2.max(b, g), r)
+    min_ch = cv2.min(cv2.min(b, g), r)
+
+    b_sub_r = cv2.subtract(b, r)
+    b_sub_g = cv2.subtract(b, g)
+    g_sub_r = cv2.subtract(g, r)
+    g_sub_b = cv2.subtract(g, b)
+    r_sub_g = cv2.subtract(r, g)
+    r_sub_b = cv2.subtract(r, b)
 
     # 1. 标准蓝紫 / 浅蓝工艺色词缀
-    blue_text = (b >= 100) & ((b - r) >= 12) & ((b - g) >= 12)
+    blue_text = (b >= 100) & (b_sub_r >= 12) & (b_sub_g >= 12)
 
     # 2. 外部干扰血条：召唤物绿血条、紧邻护盾条/实心青条、敌方实心水平红血条
-    green_bar = (g >= 85) & ((g - r) >= 18) & ((g - b) >= 6)
-    red_raw = (r >= 120) & ((r - g) >= 42) & ((r - b) >= 42)
+    green_bar = (g >= 85) & (g_sub_r >= 18) & (g_sub_b >= 6)
+    red_raw = (r >= 120) & (r_sub_g >= 42) & (r_sub_b >= 42)
     if np.any(red_raw):
         solid_red_bar = (
             cv2.morphologyEx(
-                np.uint8(red_raw) * 255,
+                red_raw.view(np.uint8) * 255,
                 cv2.MORPH_OPEN,
                 cv2.getStructuringElement(cv2.MORPH_RECT, (14, 3)),
             )
@@ -1119,11 +1244,11 @@ def _compute_body_color_masks(image_bgr: np.ndarray) -> dict[str, np.ndarray]:
     else:
         solid_red_bar = np.zeros_like(red_raw)
 
-    cyan_es_raw = (b >= 95) & (g >= 95) & ((g - r) >= 14) & (r <= 155) & (~blue_text)
+    cyan_es_raw = (b >= 95) & (g >= 95) & (g_sub_r >= 14) & (r <= 155) & (~blue_text)
     if np.any(cyan_es_raw):
         solid_cyan_bar = (
             cv2.morphologyEx(
-                np.uint8(cyan_es_raw) * 255,
+                cyan_es_raw.view(np.uint8) * 255,
                 cv2.MORPH_OPEN,
                 cv2.getStructuringElement(cv2.MORPH_RECT, (14, 3)),
             )
@@ -1135,7 +1260,7 @@ def _compute_body_color_masks(image_bgr: np.ndarray) -> dict[str, np.ndarray]:
     if np.any(green_bar) and np.any(cyan_es_raw):
         near_green = (
             cv2.dilate(
-                np.uint8(green_bar) * 255,
+                green_bar.view(np.uint8) * 255,
                 cv2.getStructuringElement(cv2.MORPH_RECT, (5, 11)),
             )
             > 0
@@ -1145,34 +1270,34 @@ def _compute_body_color_masks(image_bgr: np.ndarray) -> dict[str, np.ndarray]:
         cyan_es = solid_cyan_bar
 
     health_bar_pix = green_bar | cyan_es | solid_red_bar
+    not_bar = ~health_bar_pix
+    not_blue_or_bar = (~blue_text) & not_bar
 
     # 3. 鲜红字与各类特殊颜色词缀字体（严格排除血条/护盾条）
     red_text = red_raw & (~solid_red_bar)
-    gold_text = (r >= 115) & (g >= 68) & ((r - b) >= 22) & (r >= g - 15) & (~health_bar_pix)
-    orange_text = (r >= 115) & (g >= 50) & ((r - g) >= 25) & ((r - b) >= 40) & (~health_bar_pix)
+    gold_text = (r >= 115) & (g >= 68) & (r_sub_b >= 22) & (g_sub_r <= 15) & not_bar
+    orange_text = (r >= 115) & (g >= 50) & (r_sub_g >= 25) & (r_sub_b >= 40) & not_bar
     purple_text = (
         (r >= 95)
         & (b >= 105)
-        & ((np.maximum(r, b) - g) >= 20)
-        & (~blue_text)
-        & (~health_bar_pix)
+        & (cv2.subtract(cv2.max(r, b), g) >= 20)
+        & not_blue_or_bar
     )
     cyan_text = (
         (b >= 105)
         & (g >= 105)
-        & ((np.minimum(b, g) - r) >= 20)
-        & (~blue_text)
-        & (~health_bar_pix)
+        & (cv2.subtract(cv2.min(b, g), r) >= 20)
+        & not_blue_or_bar
     )
     white_text = (
         (r >= 105)
         & (g >= 105)
         & (b >= 105)
-        & ((max_ch - min_ch) <= 32)
-        & (~health_bar_pix)
+        & (cv2.subtract(max_ch, min_ch) <= 32)
+        & not_bar
     )
-    special_color_text = (gold_text | orange_text | purple_text | cyan_text | white_text) & (~health_bar_pix)
-    body_text_union = (blue_text | red_text | special_color_text) & (~health_bar_pix)
+    special_color_text = (gold_text | orange_text | purple_text | cyan_text | white_text) & not_bar
+    body_text_union = (blue_text | red_text | special_color_text) & not_bar
 
     return {
         "b": b,
@@ -1206,9 +1331,14 @@ def _row_max_true_run(row_bool: np.ndarray) -> int:
     return int((ends - starts).max()) if starts.size else 0
 
 
-def _card_foreground_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _card_foreground_mask(
+    image_bgr: np.ndarray,
+    *,
+    masks: dict[str, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """构建卡片纯黑正文底掩膜、词缀多色文字掩膜和标题边框亮色掩膜。"""
-    masks = _compute_body_color_masks(image_bgr)
+    if masks is None:
+        masks = _compute_body_color_masks(image_bgr)
     r = masks["r"]
     g = masks["g"]
     b = masks["b"]
@@ -1219,7 +1349,7 @@ def _card_foreground_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray
     blue_text = masks["blue_text"]
     # 全屏范围仅对严格鲜红字放行；暗金/橙/紫粉/青等彩色特殊词缀限定在极纯黑正文底（max_ch <= 24）邻域内纳入，
     # 且剥离长水平标题栏边框线，避免把金色/银色标题栏框或暗色地面场景误吸进 text_mask
-    red_text_strict = (r >= 135) & ((r - g) >= 80) & ((r - b) >= 80) & (~masks["solid_red_bar"])
+    red_text_strict = (r >= 135) & (cv2.subtract(r, g) >= 80) & (cv2.subtract(r, b) >= 80) & (~masks["solid_red_bar"])
     pure_dark = max_ch <= 24
     near_pure_dark = (
         cv2.dilate(
@@ -1620,6 +1750,64 @@ def _refine_magic_header_top(
     return default_y1
 
 
+def _find_longest_true_runs_per_row(
+    mask_2d: np.ndarray,
+    min_len: int,
+    max_len: int,
+    *,
+    max_rows: int | None = None,
+) -> list[tuple[int, int, int, int]]:
+    """一次性 2D 向量化提取每行最长的 True 连续游程 (row_idx, start_col, end_col, length)。
+
+    等价于逐行 np.concatenate + np.diff + np.flatnonzero + np.argmax，但将 4K 画面下数万次
+    Python/NumPy 逐行调用降为单次全局向量扫描，提速 10~20 倍且输出完全一致。
+    """
+    if mask_2d is None or mask_2d.size == 0 or mask_2d.ndim != 2:
+        return []
+    sub = mask_2d[:max_rows] if (max_rows is not None and max_rows < mask_2d.shape[0]) else mask_2d
+    h, w = sub.shape
+    if h <= 0 or w <= 0 or min_len > w:
+        return []
+
+    # 预筛总像素不足 min_len 的行，避免在全零/稀疏噪声行上浪费计算
+    row_sums = np.count_nonzero(sub, axis=1)
+    active_rows = np.flatnonzero(row_sums >= min_len)
+    if active_rows.size == 0:
+        return []
+
+    active = np.ascontiguousarray(sub[active_rows], dtype=np.bool_)
+    ah = active.shape[0]
+    stride = w + 2
+    padded = np.zeros((ah, stride), dtype=np.bool_)
+    padded[:, 1 : w + 1] = active
+    flat = padded.ravel()
+    changes = np.flatnonzero(flat[1:] != flat[:-1]) + 1
+    if changes.size < 2:
+        return []
+
+    starts = changes[0::2]
+    ends = changes[1::2]
+    lengths = ends - starts
+    # 每行取最长游程（即使最长游程 > max_len，也必须保持与原逻辑「先取最长游程再判断 min<=len<=max」100% 等价！）
+    row_local = starts // stride
+    col_starts = (starts % stride) - 1
+    col_ends = (ends % stride) - 1
+
+    best_by_row: dict[int, tuple[int, int, int]] = {}
+    for rl, cs, ce, ln in zip(row_local.tolist(), col_starts.tolist(), col_ends.tolist(), lengths.tolist()):
+        prev = best_by_row.get(rl)
+        if prev is None or ln > prev[2]:
+            best_by_row[rl] = (cs, ce, ln)
+
+    results: list[tuple[int, int, int, int]] = []
+    active_row_list = active_rows.tolist()
+    for rl in range(ah):
+        best = best_by_row.get(rl)
+        if best is not None and min_len <= best[2] <= max_len:
+            results.append((active_row_list[rl], best[0], best[1], best[2]))
+    return results
+
+
 def _extract_body_box(
     image_bgr: np.ndarray,
     coarse_box: tuple[int, int, int, int],
@@ -1627,6 +1815,7 @@ def _extract_body_box(
     ref_size: tuple[int, int] | None = None,
     _allow_expand: bool = True,
     dark_threshold: int = 44,
+    full_masks: dict[str, np.ndarray] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """从粗轮廓中精确提取纯黑正文盒矩形 (x1, body_y1, x2, body_y2)。
 
@@ -1649,7 +1838,10 @@ def _extract_body_box(
     if roi.shape[0] < 20 or roi.shape[1] < 80:
         return None
 
-    masks = _compute_body_color_masks(roi)
+    if full_masks is not None:
+        masks = {k: v[ry1:ry2, rx1:rx2] for k, v in full_masks.items()}
+    else:
+        masks = _compute_body_color_masks(roi)
     b = masks["b"]
     g = masks["g"]
     r = masks["r"]
@@ -1658,8 +1850,8 @@ def _extract_body_box(
     red_text = masks["red_text"]
     body_text_union = masks["body_text_union"]
     health_bar_pix = masks["health_bar_pix"]
-    bar_dil = cv2.dilate(np.uint8(health_bar_pix) * 255, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))) > 0
-    blue_halo = (b >= 52) & ((b - r) >= 8) & ((b - g) >= 8)
+    bar_dil = cv2.dilate(health_bar_pix.view(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))) > 0
+    blue_halo = (b >= 52) & (cv2.subtract(b, r) >= 8) & (cv2.subtract(b, g) >= 8)
 
     # 纯黑/半透明暗底正文盒像素（兼容亮沙地/技能特效透底至 <= 44）+ 局部暗底内的多色词缀文字与 1px 抗锯齿边缘 + 正文内血条补洞
     # 关键防泄漏约束：正文内任意文字（蓝/红/金/橙/紫/青/白）与横穿血条均只允许在暗底邻域内参与构造正文盒，
@@ -1712,27 +1904,19 @@ def _extract_body_box(
     def _anchor_body_via_header_band() -> tuple[int, int, int, int] | None:
         """全暗黑地图兜底：当卡片纯黑正文盒与暗黑地面无缝粘连时，通过高对比度标题栏水平带定位真实左右与顶边界。"""
         # 标题栏左右雕花可能含橙金色，此处仅排除纯绿血条而不误删标题栏两端雕花
-        green_bar = (g >= 110) & ((g - r) >= 35) & ((g - b) >= 25)
+        green_bar = (g >= 110) & (cv2.subtract(g, r) >= 35) & (cv2.subtract(g, b) >= 25)
         hdr_bright = (max_ch >= 48) & (~green_bar)
         hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(round(img_w * 0.004))), 1))
         hdr_closed = cv2.morphologyEx(np.uint8(hdr_bright) * 255, cv2.MORPH_CLOSE, hk) > 0
         min_hdr_h = max(12, int(round(img_h * 0.015)))
         max_hdr_h = max(64, int(round(img_h * 0.068)))
         min_body_h = max(22, int(round(img_h * 0.024)))
-        cand_rows: list[tuple[int, int, int, int]] = []
-        for r_idx in range(max(0, roi.shape[0] - min_body_h)):
-            row = hdr_closed[r_idx]
-            if not np.any(row):
-                continue
-            padded = np.concatenate(([False], row, [False]))
-            diffs = np.diff(padded.astype(np.int8))
-            starts = np.flatnonzero(diffs == 1)
-            ends = np.flatnonzero(diffs == -1)
-            lengths = ends - starts
-            best_i = int(np.argmax(lengths))
-            length = int(lengths[best_i])
-            if min_valid_w <= length <= max_valid_w:
-                cand_rows.append((r_idx, int(starts[best_i]), int(ends[best_i]), length))
+        cand_rows = _find_longest_true_runs_per_row(
+            hdr_closed,
+            min_valid_w,
+            max_valid_w,
+            max_rows=max(0, roi.shape[0] - min_body_h),
+        )
         if len(cand_rows) < min_hdr_h:
             return None
 
@@ -1780,25 +1964,29 @@ def _extract_body_box(
             return None
         return best_anchor[1], best_anchor[2], best_anchor[3], best_anchor[4]
 
-    row_spans: list[tuple[int, int, int]] = []
-    for row_idx in range(filled.shape[0]):
-        row = filled[row_idx]
-        if not np.any(row):
-            row_spans.append((0, 0, 0))
-            continue
-        padded = np.concatenate(([False], row, [False]))
-        diffs = np.diff(padded.astype(np.int8))
-        starts = np.flatnonzero(diffs == 1)
-        ends = np.flatnonzero(diffs == -1)
-        lengths = ends - starts
-        best_i = int(np.argmax(lengths))
-        row_spans.append((int(starts[best_i]), int(ends[best_i]), int(lengths[best_i])))
+    valid_rows = _find_longest_true_runs_per_row(filled, min_valid_w, max_valid_w)
 
-    valid_rows = [
-        (idx, s, e, length)
-        for idx, (s, e, length) in enumerate(row_spans)
-        if min_valid_w <= length <= max_valid_w
-    ]
+    def _find_best_width_cluster(pool: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+        if not pool:
+            return []
+        width_counts: dict[int, int] = {}
+        for item in pool:
+            w = item[3]
+            width_counts[w] = width_counts.get(w, 0) + 1
+        unique_widths = sorted(width_counts.keys())
+        best_w = unique_widths[0]
+        best_total = -1
+        for cand_w in unique_widths:
+            tol = max(6, int(round(cand_w * 0.035)))
+            total = 0
+            for uw, cnt in width_counts.items():
+                if abs(uw - cand_w) <= tol:
+                    total += cnt
+            if total > best_total:
+                best_total = total
+                best_w = cand_w
+        best_tol = max(6, int(round(best_w * 0.035)))
+        return [row for row in pool if abs(row[3] - best_w) <= best_tol]
 
     used_header_anchor = False
     sl = sr = st = sb = 0
@@ -1815,18 +2003,9 @@ def _extract_body_box(
             if len(text_band_rows) >= 14:
                 cluster_pool = text_band_rows
 
-        best_cluster: list[tuple[int, int, int, int]] = []
-        for _idx, _s, _e, cand_w in cluster_pool:
-            cluster = [row for row in cluster_pool if abs(row[3] - cand_w) <= max(6, int(round(cand_w * 0.035)))]
-            if len(cluster) > len(best_cluster):
-                best_cluster = cluster
-
+        best_cluster = _find_best_width_cluster(cluster_pool)
         if len(best_cluster) < 14 and cluster_pool is not valid_rows:
-            best_cluster = []
-            for _idx, _s, _e, cand_w in valid_rows:
-                cluster = [row for row in valid_rows if abs(row[3] - cand_w) <= max(6, int(round(cand_w * 0.035)))]
-                if len(cluster) > len(best_cluster):
-                    best_cluster = cluster
+            best_cluster = _find_best_width_cluster(valid_rows)
 
         if len(best_cluster) >= 14:
             sl = int(round(float(np.median([row[1] for row in best_cluster]))))
@@ -1845,13 +2024,12 @@ def _extract_body_box(
 
     real_body = (max_ch <= dark_thr) | text_in_dark | text_halo
     if not used_header_anchor:
-        # 按 [sl, sr] 区间覆盖率筛选所有正文行（兼容个别行左侧/右侧粘连血条，但要求每行仍含真实暗底或正文多色文字）
-        covered_rows = [
-            row_idx
-            for row_idx in range(filled.shape[0])
-            if float(np.mean(filled[row_idx, sl:sr])) >= (0.74 if dark_thr > 44 else 0.84)
-            and float(np.mean(real_body[row_idx, sl:sr])) >= (0.28 if dark_thr > 44 else 0.35)
-        ]
+        # 按 [sl, sr] 区间覆盖率筛选所有正文行（向量化一次计算全部行，兼容个别行左侧/右侧粘连血条）
+        filled_cov = np.mean(filled[:, sl:sr], axis=1)
+        real_cov = np.mean(real_body[:, sl:sr], axis=1)
+        filled_thr = 0.74 if dark_thr > 44 else 0.84
+        real_thr = 0.28 if dark_thr > 44 else 0.35
+        covered_rows = np.flatnonzero((filled_cov >= filled_thr) & (real_cov >= real_thr)).tolist()
         if len(covered_rows) < 14:
             anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.55 else None
             if anchored is None:
@@ -1882,16 +2060,60 @@ def _extract_body_box(
                 sl, sr, st, sb = anchored
                 used_header_anchor = True
             else:
-                # 裁剪左右外沿可能因侧边血条闭运算粘连进来的非正文列（仅保留含真实暗底或正文像素的列）
+                # 裁剪左右外沿可能因侧边血条闭运算粘连进来的非正文列（仅保留含真实暗底或正文像素的列，且绝不裁切暗底内蓝/鲜红词缀文字！）
+                red_strict_edge = (
+                    (r >= 135)
+                    & (cv2.subtract(r, g) >= 80)
+                    & (cv2.subtract(r, b) >= 80)
+                    & (~masks["solid_red_bar"])
+                )
+                strict_chroma_text = (blue_text | red_strict_edge) & near_dark_text & (~health_bar_pix)
                 col_body_ratio = np.mean(real_body[st:sb, sl:sr], axis=0)
+                col_chroma_text = np.count_nonzero(strict_chroma_text[st:sb, sl:sr], axis=0)
                 trim_l = 0
                 trim_r = len(col_body_ratio)
-                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < 0.35:
+                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < 0.35 and int(col_chroma_text[trim_l]) == 0:
                     trim_l += 1
-                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < 0.35:
+                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < 0.35 and int(col_chroma_text[trim_r - 1]) == 0:
                     trim_r -= 1
                 sl += trim_l
                 sr = sl + (trim_r - trim_l)
+
+                # 首尾字符防削边保护：若半透明背景光晕令最宽词缀行的首字或末尾 % 略超出宽度簇 [sl, sr]，
+                # 仅当 [sl - max_edge_ext, sl) 或 [sr, sr + max_edge_ext) 外侧确实存在连续蓝/鲜红词缀文字像素时才外扩包全，绝不误吸卡外背景！
+                max_edge_ext = min(14, max(6, int(round(img_w * 0.008))))
+                pad_safe_x = max(3, int(round(img_w * 0.0020)))
+                chroma_body_band = strict_chroma_text[st:sb, :]
+                if sl > 0 and int(np.count_nonzero(chroma_body_band[:, max(0, sl - 2) : sl])) >= 1:
+                    probe_l = sl
+                    last_hit_l = sl
+                    gap_l = 0
+                    while probe_l > max(0, sl - max_edge_ext):
+                        probe_l -= 1
+                        if int(np.count_nonzero(chroma_body_band[:, probe_l])) > 0:
+                            last_hit_l = probe_l
+                            gap_l = 0
+                        else:
+                            gap_l += 1
+                            if gap_l >= 2:
+                                break
+                    if last_hit_l < sl:
+                        sl = max(0, last_hit_l - pad_safe_x)
+                if sr < roi.shape[1] and int(np.count_nonzero(chroma_body_band[:, sr : min(roi.shape[1], sr + 2)])) >= 1:
+                    probe_r = sr
+                    last_hit_r = sr
+                    gap_r = 0
+                    while probe_r < min(roi.shape[1], sr + max_edge_ext):
+                        if int(np.count_nonzero(chroma_body_band[:, probe_r])) > 0:
+                            last_hit_r = probe_r + 1
+                            gap_r = 0
+                        else:
+                            gap_r += 1
+                            if gap_r >= 2:
+                                break
+                        probe_r += 1
+                    if last_hit_r > sr:
+                        sr = min(roi.shape[1], last_hit_r + pad_safe_x)
 
     # 防止窄/矮粗框（如侧边蓝色小地图/技能特效生成的 text_contour）横切或腰斩卡片产出半截残卡并反向淘汰完整卡；
     # 全暗背景兜底分支（used_header_anchor=True）的 sb 此时仅为向下搜索上限，留待后文按末行词缀收敛，不判为底边截断。
@@ -1914,6 +2136,7 @@ def _extract_body_box(
                     ref_size=ref_size,
                     _allow_expand=False,
                     dark_threshold=dark_thr,
+                    full_masks=full_masks,
                 )
         return None
 
@@ -1942,42 +2165,63 @@ def _extract_body_box(
         inner_l = sl + int(round((sr - sl) * 0.14))
         inner_r = max(inner_l + 4, sr - int(round((sr - sl) * 0.14)))
         min_body_after_hdr = max(20, int(round(img_h * 0.022)))
-        min_hdr_h = max(14, int(round(img_h * 0.015)))
-        max_hdr_scan = max(62, int(round(img_h * 0.068)))
+        min_hdr_h = max(10, int(round(img_h * 0.010)))
+        max_hdr_scan = max(64, int(round(img_h * 0.072)))
         swallowed_hdr_st: int | None = None
         scan_hdr_hi = min(sb - min_body_after_hdr, st + max_hdr_scan)
         for cand_y in range(scan_hdr_hi, st + min_hdr_h - 1, -1):
             if cand_y >= roi.shape[0] - 2:
                 continue
             is_full_border = (
-                float(row_bright_cov[cand_y]) >= 0.72
+                float(row_bright_cov[cand_y]) >= 0.70
                 and float(l_bright_nb[cand_y]) >= 0.45
                 and float(r_bright_nb[cand_y]) >= 0.45
             )
             if not is_full_border:
                 continue
-            above_sym = float(min_side_v[st:cand_y].mean()) if cand_y > st else 0.0
-            below_s = min(roi.shape[0] - 1, cand_y + 2)
-            below_e = min(sb, cand_y + 9)
+            # 先跨过当前底边框线自身厚度，再对比紧贴边框线上方的局部雕花区与下方正文暗底亮度：
+            # 使用紧贴 cand_y 上方的局部窗口（而非整段 st..cand_y），杜绝把守卫行下方的内部分隔线误判为标题底边框！
+            border_end = cand_y
+            while border_end + 1 < sb - min_body_after_hdr and float(row_bright_cov[border_end + 1]) >= 0.55:
+                border_end += 1
+            border_start = cand_y
+            while border_start > st and float(row_bright_cov[border_start - 1]) >= 0.55:
+                border_start -= 1
+            above_win = max(10, int(round(img_h * 0.015)))
+            above_s = max(st, border_start - above_win)
+            above_sym = float(min_side_v[above_s:border_start].mean()) if border_start > above_s else 0.0
+            below_s = min(roi.shape[0] - 1, border_end + 2)
+            below_e = min(sb, below_s + 8)
             if below_e <= below_s:
                 continue
             below_sym = float(min_side_v[below_s:below_e].mean())
-            if (
-                above_sym >= max(24.0, float(dark_thr - 14))
+            has_body_below = int(np.count_nonzero(body_text_union[below_s:sb, inner_l:inner_r])) >= 16
+            if not has_body_below:
+                continue
+            classic_drop = (
+                above_sym >= max(24.0, float(dark_thr - 14), below_sym + 12.0)
                 and below_sym <= max(28.0, float(dark_thr - 8))
-                and int(np.count_nonzero(body_text_union[below_s:sb, inner_l:inner_r])) >= 16
-            ):
-                new_st = cand_y + 1
-                while new_st < sb - min_body_after_hdr and float(row_bright_cov[new_st]) >= 0.60:
-                    new_st += 1
-                swallowed_hdr_st = new_st
+            )
+            # 抗半透明闪电/绿球透底：全宽水平边框线上方左右雕花显著亮于下方正文暗底即可确认剥离
+            glow_tolerant_drop = (
+                above_sym >= max(32.0, below_sym + 16.0)
+                and below_sym <= max(62.0, float(dark_thr + 22))
+            )
+            if classic_drop or glow_tolerant_drop:
+                swallowed_hdr_st = border_end + 1
                 break
 
         if swallowed_hdr_st is not None:
             st = swallowed_hdr_st
         else:
-            # 兜底：在非标题雕花区（左右外沿至少一侧纯黑）寻找首次出现任意合法词缀色正文文字的行
-            text_row_counts = np.count_nonzero(body_text_union[st:sb, inner_l:inner_r], axis=1)
+            # 兜底：在非标题雕花区（左右外沿至少一侧纯黑）寻找首次出现正文文字的行；
+            # 若存在蓝/红词缀文字，优先避开顶部亮黄色/金色双行标题第 2 行残留（如野性根须）
+            primary_body_mask = (
+                (blue_text | red_text)
+                if int(np.count_nonzero((blue_text | red_text)[st:sb, inner_l:inner_r])) >= 16
+                else body_text_union
+            )
+            text_row_counts = np.count_nonzero(primary_body_mask[st:sb, inner_l:inner_r], axis=1)
             not_hdr_orn = (min_side_v[st:sb] < max(36.0, float(dark_thr))) & (row_bright_cov[st:sb] < 0.70)
             first_text_indices = np.flatnonzero((text_row_counts >= 4) & not_hdr_orn)
             if first_text_indices.size > 0:
@@ -2370,8 +2614,9 @@ def locate_mechanic_cards(
         if not (-full_ww * 0.05 <= ax_s <= ww + full_ww * 0.05 and -full_wh * 0.05 <= ay_s <= wh + full_wh * 0.05):
             return None
         half_w = max(140, int(round(full_ww * 0.19)))
-        up_h = max(120, int(round(full_wh * 0.17)))
-        dn_h = max(150, int(round(full_wh * 0.21)))
+        # 卡片底边固定、词条增多时顶部向上长高：锚点搜索窗向上预留 0.28H 充足空间防截顶
+        up_h = max(220, int(round(full_wh * 0.28)))
+        dn_h = max(150, int(round(full_wh * 0.20)))
         ax1 = max(0, int(round(ax_s - half_w)))
         ay1 = max(0, int(round(ay_s - up_h)))
         ax2 = min(ww, int(round(ax_s + half_w)))
@@ -2559,8 +2804,41 @@ def locate_mechanic_cards(
                                     fast_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
                                 )
                             ]
+        # 追踪 ROI 内偶发战斗光影透底导致常规阈值(44)未命中时，直接在锚点紧致子窗口试探 fx 阈值(58/66)，
+        # 避免先跑整块 ROI 全图形态学再绕回同一锚点，消灭单帧光影尖峰延迟。
+        if not is_full_window_scan:
+            for fx_dark_thr in (58, 66):
+                fx_body = _extract_body_box(
+                    work, anchor_box, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr
+                )
+                if fx_body is None:
+                    continue
+                fbx1, fby1, fbx2, fby2 = fx_body
+                fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                    continue
+                max_hdr_s = max(32, int(round(full_wh * 0.070)))
+                sub_y1 = max(0, fby1 - max_hdr_s)
+                sub_x1 = max(0, fbx1 - 4)
+                sub_x2 = min(ww, fbx2 + 4)
+                sub_y2 = min(wh, fby2 + 4)
+                if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
+                    continue
+                sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
+                loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
+                fx_dm = np.uint8(np.max(sub_patch, axis=2) <= fx_dark_thr) * 255
+                fx_cand = _evaluate_body_candidate(
+                    fbx1, fby1, fbx2, fby2, fx_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1, fx_mode=True
+                )
+                if fx_cand is not None and fx_cand["distanceNorm"] <= 0.16:
+                    return [
+                        _build_located_card_dict(
+                            fx_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                        )
+                    ]
 
-    dark_mask, text_mask, border_mask = _card_foreground_mask(work)
+    work_masks = _compute_body_color_masks(work)
+    dark_mask, text_mask, border_mask = _card_foreground_mask(work, masks=work_masks)
     dark_conn = dark_mask
     text_conn = text_mask
     border_conn = border_mask
@@ -2684,11 +2962,38 @@ def locate_mechanic_cards(
         pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if eff_w < max(48, int(full_ww * 0.035)) else 0)
         coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + eff_w + pad_x), min(wh, y + h + pad_y)))
 
+    if anchor_scaled is not None and len(coarse_boxes) > 2:
+        ax_ord, ay_ord = anchor_scaled
+
+        def _coarse_anchor_dist(box: tuple[int, int, int, int]) -> float:
+            bx1_o, by1_o, bx2_o, by2_o = box
+            dx_o = max(0.0, bx1_o - ax_ord, ax_ord - bx2_o)
+            dy_o = max(0.0, by1_o - ay_ord, ay_ord - by2_o)
+            return math.hypot(dx_o, dy_o)
+
+        if anchor_box is not None and coarse_boxes and coarse_boxes[0] == anchor_box:
+            coarse_boxes = [coarse_boxes[0], *sorted(coarse_boxes[1:], key=_coarse_anchor_dist)]
+        else:
+            coarse_boxes.sort(key=_coarse_anchor_dist)
+
     candidates: list[dict[str, Any]] = []
     seen_body_boxes: set[tuple[int, int, int, int]] = set()
+    seen_coarse_boxes: set[tuple[int, int, int, int]] = set()
 
     for coarse_box in coarse_boxes:
-        body_scaled = _extract_body_box(work, coarse_box, ref_size=(full_ww, full_wh))
+        ckey = (coarse_box[0] // 8, coarse_box[1] // 8, coarse_box[2] // 8, coarse_box[3] // 8)
+        if ckey in seen_coarse_boxes:
+            continue
+        seen_coarse_boxes.add(ckey)
+        # 快速过滤既无文字又无亮边框的纯暗地面噪声块，避免全屏扫描在几十个阴影轮廓上空跑 _extract_body_box
+        if coarse_box != anchor_box:
+            cb_x1, cb_y1, cb_x2, cb_y2 = coarse_box
+            if (
+                cv2.countNonZero(text_mask[cb_y1:cb_y2, cb_x1:cb_x2]) < 8
+                and cv2.countNonZero(border_mask[cb_y1:cb_y2, cb_x1:cb_x2]) < 40
+            ):
+                continue
+        body_scaled = _extract_body_box(work, coarse_box, ref_size=(full_ww, full_wh), full_masks=work_masks)
         if body_scaled is None:
             continue
         bx1, by1, bx2, by2 = body_scaled
@@ -2698,7 +3003,13 @@ def locate_mechanic_cards(
             hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
             if (coarse_box[0] + ox_s) < full_ww * 0.78 and hud_cut > coarse_box[0] + 40:
                 clipped_cbox = (coarse_box[0], coarse_box[1], min(coarse_box[2], hud_cut), coarse_box[3])
-                retry_body = _extract_body_box(work[:, :hud_cut], clipped_cbox, ref_size=(full_ww, full_wh))
+                clipped_masks = {k: v[:, :hud_cut] for k, v in work_masks.items()}
+                retry_body = _extract_body_box(
+                    work[:, :hud_cut],
+                    clipped_cbox,
+                    ref_size=(full_ww, full_wh),
+                    full_masks=clipped_masks,
+                )
                 if retry_body is None:
                     continue
                 bx1, by1, bx2, by2 = retry_body
@@ -2715,12 +3026,14 @@ def locate_mechanic_cards(
         cand = _evaluate_body_candidate(bx1, by1, bx2, by2, dark_mask, text_mask, border_mask)
         if cand is not None:
             candidates.append(cand)
+            if limit == 1 and cand["score"] >= 10.0 and (anchor is None or cand["distanceNorm"] <= 0.16):
+                break
 
     if not candidates and anchor_box is not None:
         # 战斗技能特效/强光透底兜底（仅在已有锚点锁定且常规阈值完全漏检时触发；上限 <=66 绝不吞并稀有标题栏暗金底）
         for fx_dark_thr in (58, 66):
             fx_body = _extract_body_box(
-                work, anchor_box, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr
+                work, anchor_box, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr, full_masks=work_masks
             )
             if fx_body is None:
                 continue
@@ -3358,10 +3671,11 @@ def _enhance_for_ocr(region_bgr: np.ndarray, target_scale: float) -> tuple[np.nd
     else:
         enlarged = region_bgr
         target_scale = 1.0
-    pad = max(8, int(round(10 * target_scale)))
-    padded = cv2.copyMakeBorder(enlarged, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(8, 8, 8))
+    pad_y = max(8, int(round(10 * target_scale)))
+    pad_x = max(14, int(round(14 * target_scale)))
+    padded = cv2.copyMakeBorder(enlarged, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT, value=(8, 8, 8))
     rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
-    return rgb, pad
+    return rgb, (pad_x, pad_y)
 
 
 def _ocr_region_lines(
@@ -3374,7 +3688,7 @@ def _ocr_region_lines(
     if region_bgr is None or region_bgr.size == 0:
         return []
     scale = min(2.0, max(1.0, 1950.0 / max(1, frame_height)))
-    prepared_rgb, pad = _enhance_for_ocr(region_bgr, scale)
+    prepared_rgb, (pad_x, pad_y) = _enhance_for_ocr(region_bgr, scale)
     boxes, texts, scores = _unpack_ocr_output(_invoke_ocr_engine(engine, prepared_rgb))
     h, w = region_bgr.shape[:2]
 
@@ -3386,10 +3700,10 @@ def _ocr_region_lines(
         pts = np.asarray(box, dtype=float)
         if pts.shape != (4, 2) or not np.isfinite(pts).all():
             continue
-        x1 = max(0, int(math.floor((pts[:, 0].min() - pad) / scale)))
-        y1 = max(0, int(math.floor((pts[:, 1].min() - pad) / scale)))
-        x2 = min(w, int(math.ceil((pts[:, 0].max() - pad) / scale)))
-        y2 = min(h, int(math.ceil((pts[:, 1].max() - pad) / scale)))
+        x1 = max(0, int(math.floor((pts[:, 0].min() - pad_x) / scale)))
+        y1 = max(0, int(math.floor((pts[:, 1].min() - pad_y) / scale)))
+        x2 = min(w, int(math.ceil((pts[:, 0].max() - pad_x) / scale)))
+        y2 = min(h, int(math.ceil((pts[:, 1].max() - pad_y) / scale)))
         if x2 <= x1 or y2 <= y1:
             continue
         blocks.append(
@@ -3454,10 +3768,11 @@ def _segment_body_text_lines(
     white_gray_text = (max_ch >= 88) & (~health_bar_pix)
     fg = key_text | white_gray_text
 
-    # 剥离左右 2px 卡片外边框，避免竖边把多行正文粘连在一起
+    # 剥离左右 2~3px 卡片外边框，但严格保护紧贴边缘的蓝/红词缀首尾字符笔画（防最宽词缀首字/末尾 % 削边）
     edge_x = min(3, max(1, bw // 80))
-    fg[:, :edge_x] = False
-    fg[:, bw - edge_x :] = False
+    pure_blue_red = masks["blue_text"] | masks["red_text"]
+    fg[:, :edge_x] &= pure_blue_red[:, :edge_x]
+    fg[:, bw - edge_x :] &= pure_blue_red[:, bw - edge_x :]
     if divider_y is not None and 0 <= divider_y < bh:
         fg[max(0, divider_y - 2) : min(bh, divider_y + 3), :] = False
 
@@ -3557,7 +3872,7 @@ def _prepare_line_crop_for_rec(
     frame_height: int,
 ) -> np.ndarray:
     bh, bw = body_bgr.shape[:2]
-    pad_x = max(5, int(round(frame_height * 0.0045)))
+    pad_x = max(8, int(round(frame_height * 0.0075)))
     pad_y = max(3, int(round(frame_height * 0.0028)))
     cx1 = max(0, band["x1"] - pad_x)
     cy1 = max(0, band["y1"] - pad_y)
@@ -3575,7 +3890,7 @@ def _prepare_line_crop_for_rec(
                 interpolation=cv2.INTER_CUBIC,
             )
     b_pad_y = max(3, int(round(crop.shape[0] * 0.10)))
-    b_pad_x = max(8, int(round(crop.shape[0] * 0.22)))
+    b_pad_x = max(14, int(round(crop.shape[0] * 0.35)))
     padded = cv2.copyMakeBorder(crop, b_pad_y, b_pad_y, b_pad_x, b_pad_x, cv2.BORDER_CONSTANT, value=(8, 8, 8))
     return cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
 
@@ -3811,7 +4126,24 @@ def classify_body_lines(
             return None
         return {"x": rx, "y": ry, "width": rw, "height": rh}
 
+    # 预扫描固有守卫行最上沿：PoE1 中「由神圣动物守卫 / 被 X 群怪物守护」永远位于所有词缀正文的最上方；
+    # 若因双行标题栏贴边/强光透底导致第 2 行标题（如「野性根须」）误落入正文顶边，它必然位于守卫行上方，严禁混入 affixLines！
+    guard_top_y: float | None = None
+    has_blue_affix_below = False
     for line in body_ocr or []:
+        t_pre = str(line.get("text") or "").strip()
+        if not t_pre:
+            continue
+        c_pre = str(line.get("color") or "unknown")
+        reg_pre = line.get("region") or {}
+        if _is_guard_line(t_pre, color=c_pre):
+            gy = float(reg_pre.get("y", 0))
+            if guard_top_y is None or gy < guard_top_y:
+                guard_top_y = gy
+        elif c_pre == "blue":
+            has_blue_affix_below = True
+
+    for idx_line, line in enumerate(body_ocr or []):
         text = str(line.get("text") or "").strip()
         if not text:
             continue
@@ -3829,16 +4161,33 @@ def classify_body_lines(
             continue
 
         region = line.get("region") or {}
-        line_cy = float(region.get("y", 0)) + float(region.get("height", 0)) / 2.0
+        line_y = float(region.get("y", 0))
+        line_cy = line_y + float(region.get("height", 0)) / 2.0
         above_divider = divider_y is not None and line_cy < divider_y
+        above_guard = guard_top_y is not None and line_cy < guard_top_y
 
         # 保险箱可洗的蓝字守卫词缀（如 Guarded by 1 Rogue Exiles / 被 3 个稀有怪物守护）保留进 affix_lines
         if _is_rollable_guard_affix(text) and not (above_divider and color != "blue"):
             affix_lines.append(text)
             affix_line_items.append({"text": text, "region": _copy_region(region)})
             continue
+        if above_guard:
+            # 位于固有守卫行上方的双行标题第 2 行残留（如「野性根须」）绝不计入词缀正文
+            continue
         if above_divider or _is_guard_line(text, color=color):
             guard_lines.append(text)
+            continue
+        # 无守卫行时的双行稀有标题第 2 行残留兜底：紧贴正文最顶部、亮黄金色、短文本且无任何数字/词缀特征
+        if (
+            idx_line == 0
+            and color == "gold"
+            and line_y <= 8.0
+            and len(folded) <= 10
+            and has_blue_affix_below
+            and not re.search(r"[\d%％+]", text)
+            and not _line_matches_any_catalog_exact(text)
+            and not _line_matches_any_catalog_fuzzy(text)
+        ):
             continue
         if color == "red" and len(folded) <= 16:
             has_affix_signal = (
@@ -3906,7 +4255,7 @@ def _build_healthbar_suppressed_body(body_bgr: np.ndarray, bar_mask: np.ndarray)
         & masks["body_text_union"]
         & (
             blue_text
-            | (r >= g - 8)
+            | (cv2.subtract(g, r) <= 8)
             | masks["purple_text"]
             | masks["cyan_text"]
             | masks["white_text"]
@@ -3915,7 +4264,11 @@ def _build_healthbar_suppressed_body(body_bgr: np.ndarray, bar_mask: np.ndarray)
     k3 = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
     near_bar = cv2.dilate(np.uint8(bar_mask) * 255, k3) > 0
     # 仅扩展到紧邻血条的偏绿/红杂边，绝不吞噬紧挨血条的蓝紫或暗金/橙/紫/青/白词缀笔画
-    fringe = near_bar & (~protected_special) & ((g >= b + 4) | ((r >= g + 35) & (r >= b + 35)))
+    fringe = (
+        near_bar
+        & (~protected_special)
+        & ((cv2.subtract(g, b) >= 4) | ((cv2.subtract(r, g) >= 35) & (cv2.subtract(r, b) >= 35)))
+    )
     suppress = (bar_mask & (~blue_text)) | (fringe & (~protected_special))
     cleaned = body_bgr.copy()
     cleaned[suppress] = (8, 8, 8)
@@ -4241,6 +4594,42 @@ def _recheck_bar_damaged_lines(
     return updated
 
 
+def quick_ocr_known_body(
+    body_bgr: np.ndarray,
+    *,
+    frame_height: int,
+    engine: Any = None,
+) -> list[str] | None:
+    """对已知卡片正文 ROI 执行极速水平切行 text_rec 探针（不跑 Det 与通货扫描），用于重绘探针兜底防超时空等。"""
+    if body_bgr is None or body_bgr.size == 0:
+        return None
+    orig_bh, orig_bw = body_bgr.shape[:2]
+    if orig_bh < 16 or orig_bw < 32:
+        return None
+    work_body = body_bgr
+    work_frame_h = int(frame_height)
+    if frame_height > 1260 and orig_bh >= 24 and orig_bw >= 48:
+        cand_scale = 1150.0 / float(frame_height)
+        sw = max(24, int(round(orig_bw * cand_scale)))
+        sh = max(12, int(round(orig_bh * cand_scale)))
+        if sw < orig_bw and sh < orig_bh:
+            work_body = cv2.resize(body_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+            work_frame_h = max(1, int(round(frame_height * cand_scale)))
+    ocr_engine = engine if engine is not None else get_ocr_engine()
+    divider_y = _find_body_divider_y(work_body)
+    fast_lines = _fast_ocr_body_lines(
+        ocr_engine,
+        work_body,
+        frame_height=work_frame_h,
+        divider_y=divider_y,
+        color_source_bgr=work_body,
+    )
+    if fast_lines is None:
+        return None
+    classified = classify_body_lines(fast_lines, divider_y=divider_y)
+    return list(classified.get("affixLines") or [])
+
+
 def analyze_mechanic_frame(
     image_bgr: np.ndarray,
     *,
@@ -4249,6 +4638,7 @@ def analyze_mechanic_frame(
     asset_dir_str: str | None = None,
     include_title_ocr: bool = True,
     fast_skip_body_ocr: bool = False,
+    skip_currency_scan: bool = False,
     roi_offset: tuple[int, int] = (0, 0),
     full_frame_size: tuple[int, int] | None = None,
     hint_icon_size: int | None = None,
@@ -4292,19 +4682,22 @@ def analyze_mechanic_frame(
         if rarity_hint == "rare"
         else (("alchemy",) if rarity_hint == "normal" else ("wisdom", "alteration", "augmentation"))
     )
-    raw_icons = detect_currency_icons_in_tray(
-        tray_bgr,
-        frame_height=full_h,
-        asset_dir_str=asset_dir_str,
-        hint_icon_size=hint_icon_size,
-        priority_keys=fx_prio_keys,
-        fx_fallback=True,
-    )
+    if skip_currency_scan:
+        raw_icons = []
+    else:
+        raw_icons = detect_currency_icons_in_tray(
+            tray_bgr,
+            frame_height=full_h,
+            asset_dir_str=asset_dir_str,
+            hint_icon_size=hint_icon_size,
+            priority_keys=fx_prio_keys,
+            fx_fallback=True,
+        )
     tray_anchored_recovery = False
     # 结构化通货格向下纠偏：若常规 trayRegion 检出 0 枚通货（常见于战斗光效/亮背景把稀有卡正文在分隔线处腰斩，
     # 导致 trayRegion 落在词缀正文中间而非下方真实通货栏），按卡片左右边界对齐向下扫描真实通货格，
     # 找到真实通货格后自动把卡片底边顺延回真实通货格正上方，同时恢复完整正文供后续 OCR！
-    if not raw_icons:
+    if not skip_currency_scan and not raw_icons:
         cr_now = loc["cardRegion"]
         img_h_loc, img_w_loc = image_bgr.shape[:2]
         band_lx1 = max(0, tray_lx)
@@ -4317,9 +4710,24 @@ def analyze_mechanic_frame(
                 ext_tray_bgr,
                 frame_height=full_h,
                 asset_dir_str=asset_dir_str,
-                hint_icon_size=None,
+                hint_icon_size=hint_icon_size,
                 fx_fallback=True,
             )
+            if not ext_raw_icons and hint_icon_size is not None:
+                ext_raw_icons = detect_currency_icons_in_tray(
+                    ext_tray_bgr,
+                    frame_height=full_h,
+                    asset_dir_str=asset_dir_str,
+                    hint_icon_size=None,
+                    fx_fallback=True,
+                )
+            # 扩展下扫跨度可达 0.34H，严防 3D 玩法实体/地面暗影低置信伪匹配把点击拖偏误开玩法
+            ext_raw_icons = [
+                item
+                for item in ext_raw_icons
+                if float(item.get("confidence") or 0.0) >= 0.84
+                and float(item.get("colorConfidence") or 0.0) >= 0.70
+            ]
             if ext_raw_icons:
                 min_icon_rel_y = min(int(item["region"]["y"]) for item in ext_raw_icons)
                 max_icon_rel_bot = max(

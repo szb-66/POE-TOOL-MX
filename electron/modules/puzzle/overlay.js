@@ -58,7 +58,10 @@ export class PuzzleOverlayManager {
         if (window.isDestroyed()) return
         window.setBounds(bounds, false)
         window.webContents.send('puzzle-auto-placement-updated', { ...this.snapshot, regionType: type })
-        if (!this.hiddenTypes.has(type)) window.showInactive()
+        if (!this.hiddenTypes.has(type)) {
+          window.setAlwaysOnTop?.(true, 'screen-saver')
+          window.showInactive()
+        }
       })
       window.on('closed', () => this.windows.delete(type))
     }
@@ -91,11 +94,19 @@ export class PuzzleOverlayManager {
     if (type) {
       this.hiddenTypes.delete(type)
       const window = this.windows.get(type)
-      if (window && !window.isDestroyed()) window.showInactive()
+      if (window && !window.isDestroyed()) {
+        window.setAlwaysOnTop?.(true, 'screen-saver')
+        window.showInactive()
+      }
       return
     }
     this.hiddenTypes.clear()
-    for (const window of this.windows.values()) if (!window.isDestroyed()) window.showInactive()
+    for (const window of this.windows.values()) {
+      if (!window.isDestroyed()) {
+        window.setAlwaysOnTop?.(true, 'screen-saver')
+        window.showInactive()
+      }
+    }
   }
 
   close() {

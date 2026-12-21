@@ -1,0 +1,508 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createPinia } from 'pinia'
+import { load } from 'cheerio'
+import { fileURLToPath } from 'node:url'
+import {
+  REQUIRED_ENGINE_EXPORTS,
+  loadSandboxedAnalysisEngine
+} from '../electron/modules/analysisRules/sandbox.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { createListingLocalizer } from '../electron/modules/priceCheck/listingLocalizer.js'
+import { buildListingItemPreview } from '../electron/modules/priceCheck/listingPreview.js'
+import { PriceCheckOverlayPresentation } from '../electron/modules/priceCheck/presentation.js'
+import {
+  PRICE_CHECK_OVERLAY_CLOSE_REASONS,
+  PriceCheckOverlayFocusSession
+} from '../electron/modules/priceCheck/overlayFocus.js'
+import { getPriceCheckOverlayBounds } from '../electron/modules/priceCheck/overlayPosition.js'
+import { PriceCheckOverlaySizeController } from '../electron/modules/priceCheck/overlaySize.js'
+import { createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
+import {
+  WINDOW_TITLES,
+  createOverlayWindowOptions,
+  lockWindowTitle
+} from '../electron/modules/window/createAppWindow.js'
+import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
+
+const readRepoFile = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+
+function createOverlayHarness() {
+  const instances = []
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      this.options = options
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 480, height: options.height ?? 640 }
+      this.visible = Boolean(options.show ?? false)
+      this.opacity = options.opacity ?? 1
+      this.focusable = options.focusable ?? true
+      this.destroyed = false
+      this.crashed = false
+      this.webContents = Object.assign(new EventEmitter(), {
+        sent: [],
+        send: (...args) => this.webContents.sent.push(args),
+        isLoadingMainFrame: () => false,
+        isDestroyed: () => this.destroyed,
+        isCrashed: () => this.crashed,
+        setBackgroundThrottling: () => {}
+      })
+      instances.push(this)
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setIgnoreMouseEvents() {}
+    setFocusable(value) { this.focusable = value }
+    setOpacity(value) { this.opacity = value }
+    setMinimumSize() {}
+    setMaximumSize() {}
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next } }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false; this.emit('hide') }
+    focus() {}
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    destroy() {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.visible = false
+      this.emit('closed')
+    }
+  }
+
+  const overlaySource = readRepoFile('electron/modules/priceCheck/overlay.js')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+    .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
+    .replace('export class', 'class')
+    .replace(/^export \{[^}]+\}\s*$/gm, '')
+
+  const display = { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+  const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
+    BrowserWindow: FakeBrowserWindow,
+    screen: {
+      getCursorScreenPoint: () => ({ x: 400, y: 400 }),
+      getDisplayNearestPoint: () => display
+    },
+    path,
+    process: { ...process, env: {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => ({ unref() {} }),
+    clearInterval: () => {},
+    structuredClone,
+    createLoadAwarePublisher,
+    PriceCheckOverlayPresentation,
+    PriceCheckOverlayFocusSession,
+    PRICE_CHECK_OVERLAY_CLOSE_REASONS,
+    PriceCheckOverlaySizeController,
+    getPriceCheckOverlayBounds,
+    cursorInsideBounds: () => false,
+    hasLeftPriceCheckIntent: () => false,
+    loadPriceCheckOverlaySize: () => null,
+    savePriceCheckOverlaySize: () => {},
+    WINDOW_TITLES,
+    createOverlayWindowOptions,
+    lockWindowTitle
+  })
+  return { manager: new Manager({ renderTimeoutMs: 1500 }), instances }
+}
+
+function buildSampleDictionaryEntries() {
+  return [
+    { kind: 'dat', table: 'passiveskills', id: 'AscendancyOccultist7', field: 'Name', en: 'Profane Bloom', cn: '秽言亡语', tw: '穢言亡語' },
+    { kind: 'dat', table: 'passiveskills', id: 'NotableWhispers', field: 'Name', en: 'Whispers of Doom', cn: '灭世之语', tw: '滅世之語' },
+    { kind: 'dat', table: 'passiveskills', id: 'KeystoneCI', field: 'Name', en: 'Chaos Inoculation', cn: '异灵之体', tw: '異靈之體' },
+    { kind: 'dat', table: 'words', id: 'hash:ff1', field: 'Text2', en: 'Forbidden Flesh', cn: '禁断之肉', tw: '禁忌血肉' },
+    { kind: 'dat', table: 'words', id: 'hash:ff2', field: 'Text2', en: 'Forbidden Flame', cn: '禁断之火', tw: '禁忌烈焰' },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Jewels/JewelInt', field: 'Name', en: 'Cobalt Jewel', cn: '钴蓝珠宝', tw: '鈷藍珠寶' },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Jewels/JewelStr', field: 'Name', en: 'Crimson Jewel', cn: '赤红珠宝', tw: '赤紅珠寶' },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Armours/BodyArmours/BodyInt16', field: 'Name', en: 'Vaal Regalia', cn: '瓦尔法衣', tw: '瓦爾法衣' },
+    { kind: 'dat', table: 'baseitemtypes', id: 'Metadata/Items/Flasks/FlaskUtility6', field: 'Name', en: 'Quicksilver Flask', cn: '水银药剂', tw: '水銀藥劑' },
+    { kind: 'dat', table: 'activeskills', id: 'aspect_spider', field: 'DisplayedName', en: 'Aspect of the Spider', cn: '蛛之势', tw: '蛛之勢' },
+    { kind: 'dat', table: 'grantedeffects', id: 'SupportHypothermia', field: 'SupportName', en: 'Hypothermia Support', cn: '急冻（辅）', tw: '急凍輔助' },
+    { kind: 'dat', table: 'elderguardians', id: 'Eradicator', field: 'Name', en: 'The Eradicator', cn: '裂界守卫：寂灭', tw: '裂界守衛：寂滅' },
+    { kind: 'dat', table: 'clientstrings', id: 'StatDescripotionTreeExpansionJewelGrantedSmallStat', field: 'Text', en: 'Added Small Passive Skills grant: {0}', cn: '增加的小天赋获得：{0}', tw: '附加的小型天賦給予：{0}' },
+    { kind: 'dat', table: 'clientstrings', id: 'ModGrantsSupportEffectWithLevel', field: 'Text', en: 'Socketed Gems are Supported by Level {1} {0}', cn: '镶嵌的宝石被 {1} 级 {0} 辅助', tw: '插槽中的寶石被等級 {1} 的 {0} 輔助' },
+    { kind: 'dat', table: 'clientstrings', id: 'ModGrantsEffectWithLevel', field: 'Text', en: 'Grants Level {1} {0}', cn: '赋予 {1} 级 {0}', tw: '賦予等級 {1} 的 {0}' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'unique_jewel_grants_notable_hash_part_2', field: 'variant:0', en: 'Allocates {0} if you have the matching modifier on Forbidden Flame', cn: '禁断之火上有匹配的词缀则配置 {0}', tw: '若禁忌烈焰上有符合的詞綴，配置 {0}' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'unique_jewel_grants_notable_hash_part_1', field: 'variant:0', en: 'Allocates {0} if you have the matching modifier on Forbidden Flesh', cn: '禁断之肉上有匹配的词缀则配置 {0}', tw: '若禁忌血肉上有符合的詞綴，配置 {0}' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'mod_granted_passive_hash', field: 'variant:0', en: 'Allocates {0}', cn: '配置 {0}', tw: '配置 {0}' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'local_affliction_notable_chilling_presence', field: 'variant:0', en: '1 Added Passive Skill is Chilling Presence', cn: '其中 1 个增加的天赋为惊寒降临', tw: '1 個附加天賦為冰緩光環' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'local_unique_jewel_disconnected_passives_can_be_allocated_around_keystone_hash', field: 'variant:0', en: 'Passive Skills in Radius of {0} can be Allocated\nwithout being connected to your tree\nPassage', cn: '{}范围内的天赋无需连接天赋树即可配置', tw: '範圍內 {} 的天賦無需連接天賦樹即可配置' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'base_maximum_life', field: 'variant:0', en: '{0:+d} to maximum Life', cn: '{0:+d} 最大生命', tw: '{0:+d} 最大生命' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'chaos_damage_+%', field: 'variant:0', en: '{0}% increased Chaos Damage', cn: '混沌伤害提高 {0}%', tw: '增加 {0}% 混沌傷害' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'all_elemental_resistances_%', field: 'variant:0', en: '{0:+d}% to All Elemental Resistances', cn: '所有元素抗性 {0:+d}%', tw: '{0:+d}% 全部元素抗性' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'base_movement_velocity_+%', field: 'variant:0', en: '{0}% increased Movement Speed', cn: '移动速度加快 {0}%', tw: '增加 {0}% 移動速度' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'base_cannot_be_frozen', field: 'variant:0', en: 'Cannot be Frozen', cn: '无法被冰冻', tw: '不能被冰凍' },
+    // 故意制造 monster_stat_descriptions 冲突条目（模拟真实 177k 词库中导致旧 resolver 返回英文的场景）
+    { kind: 'stat', table: 'metadata/statdescriptions/monster_stat_descriptions.csd', id: 'base_avoid_freeze_%', field: 'variant:1', en: 'Cannot be Frozen', cn: '免疫冰冻', tw: '不會被冰凍' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'veiled_prefix', field: 'variant:0', en: 'Veiled Prefix', cn: '隐匿前缀', tw: '隱匿前綴' },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'map_elder_boss_variation', field: 'variant:0', en: 'Map is occupied by {0}', cn: '地图被{0}占据', tw: '地圖被{0}佔據' }
+  ]
+}
+
+test('问题一回归：重启冷态首次直驱查价期间后台 refreshCatalog 完成，绝不中止查询或将浮窗清空变黑', async () => {
+  const { manager, instances } = createOverlayHarness()
+  const { catalog, status } = await loadTradeCatalog()
+  let resolveRefresh
+  let resolveSearch
+  let searchAborted = false
+  let cacheCleared = 0
+
+  const client = {
+    server: { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' },
+    clearCache() { cacheCleared += 1 },
+    async search(_league, _query, { signal } = {}) {
+      signal?.addEventListener('abort', () => { searchAborted = true })
+      return new Promise((resolve, reject) => {
+        resolveSearch = resolve
+        signal?.addEventListener('abort', () => reject(new DOMException('查询已取消', 'AbortError')))
+      })
+    },
+    async fetch() {
+      return {
+        result: [{
+          id: 'listing-first-1',
+          listing: { price: { amount: 340, currency: 'divine' }, account: { name: 'Fiore#7965', online: {} } },
+          item: {
+            frameType: 3,
+            name: 'Forbidden Flesh',
+            typeLine: 'Cobalt Jewel',
+            baseType: 'Cobalt Jewel',
+            ilvl: 86,
+            corrupted: true,
+            explicitMods: ['Allocates Profane Bloom if you have the matching modifier on Forbidden Flame']
+          }
+        }]
+      }
+    }
+  }
+
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'Tester' }) },
+    client,
+    catalog,
+    catalogStatus: status,
+    overlay: manager,
+    catalogRefresher: () => new Promise((resolve) => { resolveRefresh = resolve }),
+    captureClipboard: async () => [
+      'Item Class: Jewels',
+      'Rarity: Unique',
+      'Forbidden Flesh',
+      'Cobalt Jewel',
+      '--------',
+      'Item Level: 86',
+      '--------',
+      'Corrupted'
+    ].join('\n'),
+    localizationProvider: () => buildSampleDictionaryEntries(),
+    localizationRevisionProvider: () => 'rev-test-1'
+  })
+
+  // 1. 重启后 updateRuntime 预热浮窗并同步快捷键/汇率：不得在未查价时拼出无 status 的半成品快照
+  service.updateRuntime({ enabled: true, league: 'Covens', shortcut: 'Ctrl+D', queryImmediately: true })
+  assert.equal(instances.length, 1)
+  assert.equal(manager.getState(), null, '停泊冷态下 updateRuntime 不应制造半成品快照')
+  assert.equal(manager.isActiveSession(), false)
+
+  // 模拟预热窗口就绪并完成初始挂载
+  const win = instances[0]
+  win.emit('ready-to-show')
+  await new Promise((r) => setTimeout(r, 30))
+  manager.markRendered(win.webContents, null)
+  assert.equal(manager.rendererMounted, true)
+
+  // 2. 启动后台 refreshCatalog（模拟 10.75MB 国际服目录正在后台下载刷新）
+  const refreshPromise = service.refreshCatalog()
+  assert.equal(manager.getState(), null, '后台 refreshCatalog 启动时也不应污染停泊态快照')
+
+  // 3. 用户重启后首次按 Ctrl+D 查价：先弹出 parsing 骨架，随后进入 loading 查询态
+  const direct = service.triggerHotkeyCapture()
+  assert.equal(direct.handled, true)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(manager.isActiveSession(), true)
+  assert.equal(manager.getState()?.status, 'loading')
+
+  // 4. 关键竞态点：首次查价 loading 进行中，后台 refreshCatalog 刚好完成！
+  resolveRefresh({
+    catalog: structuredClone(catalog),
+    status: { ...status, provider: 'official', gameVersion: 'live', loading: false, warning: '' }
+  })
+  await refreshPromise
+
+  assert.equal(searchAborted, false, '后台目录刷新不得中止正在进行的首次查价')
+  assert.ok(cacheCleared >= 1, '仍应清理旧交易缓存以便后续使用新目录')
+  assert.equal(manager.isActiveSession(), true, '可见查价浮窗不得被清空或关闭')
+  assert.equal(manager.getState()?.status, 'loading', '浮窗状态不得被覆写成 idle')
+  assert.equal(manager.getState()?.catalog?.gameVersion, 'live', '最新目录状态应同步到当前浮窗')
+
+  // 5. 首次查价完成：完整展示 status: ready、模型与挂单结果，绝不变空
+  resolveSearch({ id: 'q_first_ok', total: 1, result: ['listing-first-1'] })
+  const checkResult = await direct.promise
+  assert.equal(checkResult?.result?.listings?.length, 1)
+  const finalState = manager.getState()
+  assert.equal(finalState?.status, 'ready')
+  assert.ok(finalState?.model)
+  assert.equal(finalState?.result?.listings?.length, 1)
+  assert.equal(finalState?.shortcut, 'Ctrl+D')
+  assert.ok(manager.getPresentation()?.version >= 3)
+
+  // 6. 防御兜底：若活动会话期间意外收到 update({ status: 'idle' })，应安全停泊关闭而非留下顶栏+黑屏空窗
+  manager.update({ status: 'idle' })
+  assert.equal(manager.isActiveSession(), false)
+  assert.equal(manager.getState(), null)
+  const lastResetFrame = win.webContents.sent.at(-1)
+  assert.equal(lastResetFrame?.[1]?.status, 'idle')
+  assert.equal(lastResetFrame?.[2]?.reset, true)
+})
+
+test('问题二回归：宿主侧 listingLocalizer 覆盖禁断之火/肉、涂油、星团、技能/辅助、冲突词缀与属性汉化，且兼容旧云端规则沙箱与 loadMore', async () => {
+  const entries = buildSampleDictionaryEntries()
+  const localizer = createListingLocalizer(entries)
+
+  // 1. 核心枚举/占位符/冲突词缀精准译出简体中文
+  assert.equal(
+    localizer.localizeMod('Allocates Profane Bloom if you have the matching modifier on Forbidden Flame', { locale: 'cn' }),
+    '禁断之火上有匹配的词缀则配置 秽言亡语'
+  )
+  assert.equal(
+    localizer.localizeMod('Allocates Profane Bloom if you have the matching modifier on Forbidden Flesh', { locale: 'cn' }),
+    '禁断之肉上有匹配的词缀则配置 秽言亡语'
+  )
+  assert.equal(
+    localizer.localizeMod('Allocates Whispers of Doom', { locale: 'cn' }),
+    '配置 灭世之语'
+  )
+  assert.equal(
+    localizer.localizeMod('Added Small Passive Skills grant: 12% increased Chaos Damage', { locale: 'cn' }),
+    '增加的小天赋获得：混沌伤害提高 12%'
+  )
+  assert.equal(
+    localizer.localizeMod('Added Small Passive Skills also grant: +4% to All Elemental Resistances', { locale: 'cn' }),
+    '增加的小天赋还获得：所有元素抗性 +4%'
+  )
+  assert.equal(
+    localizer.localizeMod('1 Added Passive Skill is Chilling Presence', { locale: 'cn' }),
+    '其中 1 个增加的天赋为惊寒降临'
+  )
+  assert.equal(
+    localizer.localizeMod('Socketed Gems are Supported by Level 20 Hypothermia', { locale: 'cn' }),
+    '镶嵌的宝石被 20 级 急冻 辅助'
+  )
+  assert.equal(
+    localizer.localizeMod('Grants Level 20 Aspect of the Spider Skill', { locale: 'cn' }),
+    '赋予 20 级 蛛之势技能'
+  )
+  assert.equal(
+    localizer.localizeMod('Cannot be Frozen', { locale: 'cn' }),
+    '无法被冰冻',
+    '主 stat_descriptions 优先级应高于 monster_stat_descriptions，不再因歧义退回英文'
+  )
+  assert.equal(
+    localizer.localizeMod('Passive Skills in Radius of Chaos Inoculation can be Allocated\nwithout being connected to your tree', { locale: 'cn' }),
+    '异灵之体范围内的天赋无需连接天赋树即可配置'
+  )
+  assert.equal(localizer.localizeBaseType('Superior Vaal Regalia', { locale: 'cn' }), '精良的瓦尔法衣')
+  assert.equal(localizer.localizeBaseType('Blighted Map (Tier 16)', { locale: 'cn' }), '菌潮地图（16阶）')
+
+  // 2. 挂单预览完整覆盖 utility / veiled / enchant / implicit / fractured / explicit / crafted 及属性行
+  const preview = buildListingItemPreview({
+    id: 'listing-multi',
+    listing: { price: { amount: 20, currency: 'divine' } },
+    item: {
+      frameType: 2,
+      name: 'Blight Charm',
+      typeLine: 'Quicksilver Flask',
+      baseType: 'Quicksilver Flask',
+      ilvl: 85,
+      enchantMods: ['Allocates Whispers of Doom'],
+      utilityMods: ['40% increased Movement Speed'],
+      explicitMods: ['+92 to maximum Life', 'Cannot be Frozen'],
+      veiledMods: ['Veiled Prefix'],
+      extended: {
+        category: 'flasks',
+        mods: {
+          explicit: [
+            { name: 'Athlete', tier: 'P1', magnitudes: [{ hash: 'explicit.stat_3299347043', min: '80', max: '99' }] }
+          ]
+        },
+        hashes: {
+          explicit: [
+            ['explicit.stat_3299347043', [0]],
+            ['explicit.stat_cannot_freeze', []]
+          ]
+        }
+      }
+    }
+  }, {
+    serverMode: 'international',
+    language: 'cn',
+    listingLocalizer: localizer
+  })
+  assert.equal(preview.typeLine, '水银药剂')
+  assert.equal(preview.modGroups.find((g) => g.type === 'enchant')?.mods[0]?.text, '配置 灭世之语')
+  assert.equal(preview.modGroups.find((g) => g.type === 'utility')?.mods[0]?.text, '移动速度加快 40%')
+  assert.equal(preview.modGroups.find((g) => g.type === 'explicit')?.mods[0]?.inlineText, '+92(80-99) 最大生命')
+  assert.equal(preview.modGroups.find((g) => g.type === 'explicit')?.mods[1]?.text, '无法被冰冻')
+  assert.equal(preview.modGroups.find((g) => g.type === 'veiled')?.mods[0]?.text, '隐匿前缀')
+
+  // 3. 模拟宿主激活旧版云端规则沙箱（旧 resolver.localize 无法翻译 Forbidden Flame 与 Cannot be Frozen）
+  //    验证查价首页与 loadMore 分页均由宿主侧 listingLocalizer 100% 汉化生效
+  const stubs = REQUIRED_ENGINE_EXPORTS.map((name) => `${name}: () => null`).join(',\n')
+  const legacyCloudCode = `
+    globalThis.__ANALYSIS_ENGINE__ = {
+      ENGINE_API_VERSION: 1,
+      ${stubs},
+      sanitizePriceCheckOptions: (opts) => ({ status: 'available', listed: 'any', currency: 'any', collapseListings: false, initialSelection: 'auto', ...(opts || {}) }),
+      sanitizePriceCheckModel: (m) => m,
+      buildOfficialTradeQuery: () => ({ query: { status: { option: 'available' }, stats: [{ type: 'and', filters: [] }] }, sort: { price: 'asc' } }),
+      createLocalizationDictionary: () => ({
+        // 模拟旧云端规则 20261220-1252：遇到禁断之火/冲突词缀直接退回英文原文
+        localize: (text) => text,
+        resolve: (text) => ({ text, localized: false, lineMappings: [] })
+      }),
+      applyGameTextPresentation: (model) => {
+        model.presentation = { language: 'cn', texts: { 'Forbidden Flesh': '禁断之肉', 'Cobalt Jewel': '钴蓝珠宝' } }
+        return model
+      }
+    };
+  `
+  const sandboxedEngine = loadSandboxedAnalysisEngine({ code: legacyCloudCode, timeoutMs: 120, heavyTimeoutMs: 400 })
+  const rulesProxy = {
+    call: (method, ...args) => sandboxedEngine[method](...args),
+    getVersionSummary: () => ({ source: 'cloud', releaseId: '20261220-1252', ruleSeq: 2026122012, gameVersion: '3.30.0' })
+  }
+
+  const page1Ids = Array.from({ length: 10 }, (_, idx) => `p1-${idx}`)
+  const page2Ids = ['p2-0']
+  const makeEntry = (id, name, typeLine, mods) => ({
+    id,
+    listing: { price: { amount: 340, currency: 'divine' }, account: { name: `Seller_${id}`, online: {} } },
+    item: { frameType: 3, name, typeLine, baseType: typeLine, ilvl: 86, corrupted: true, explicitMods: mods }
+  })
+  const entryMap = new Map([
+    ...page1Ids.map((id) => [id, makeEntry(id, 'Forbidden Flesh', 'Cobalt Jewel', ['Allocates Profane Bloom if you have the matching modifier on Forbidden Flame'])]),
+    ['p2-0', makeEntry('p2-0', 'Forbidden Flame', 'Crimson Jewel', ['Allocates Profane Bloom if you have the matching modifier on Forbidden Flesh', 'Cannot be Frozen'])]
+  ])
+
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'Tester' }) },
+    client: {
+      server: { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' },
+      clearCache() {},
+      async search() { return { id: 'q_legacy_cloud', total: 11, result: [...page1Ids, ...page2Ids] } },
+      async fetch(_qid, ids) { return { result: ids.map((id) => entryMap.get(id)).filter(Boolean) } }
+    },
+    catalog: { items: [], stats: [], currencyLabels: { chaos: 'Chaos Orb', divine: 'Divine Orb' } },
+    catalogStatus: { provider: 'official', gameVersion: 'live', counts: { stats: 18459 } },
+    analysisRules: rulesProxy,
+    localizationProvider: () => entries,
+    localizationRevisionProvider: () => 'rev-cloud-compat'
+  })
+  service.updateRuntime({ enabled: true, league: 'Covens', shortcut: 'Ctrl+D' })
+
+  const sampleModel = {
+    item: { rarity: '传奇', name: 'Forbidden Flesh', baseType: 'Cobalt Jewel', category: '珠宝', itemLevel: 86 },
+    identity: { name: 'Forbidden Flesh', type: 'Cobalt Jewel', category: 'jewel' },
+    facts: { identified: true, corrupted: true },
+    stats: []
+  }
+
+  const firstPage = await service.check({ model: sampleModel, league: 'Covens', execute: true, queryImmediately: true })
+  assert.equal(firstPage.result.listings.length, 10)
+  assert.equal(firstPage.result.listings[0].itemPreview.name, '禁断之肉')
+  assert.equal(firstPage.result.listings[0].itemPreview.typeLine, '钴蓝珠宝')
+  assert.equal(
+    firstPage.result.listings[0].itemPreview.modGroups[0].mods[0].text,
+    '禁断之火上有匹配的词缀则配置 秽言亡语',
+    '旧云端规则 20261220-1252 下首屏挂单悬停词缀也必须 100% 汉化'
+  )
+
+  const afterLoadMore = await service.loadMore()
+  assert.equal(afterLoadMore.result.listings.length, 11)
+  const secondPageListing = afterLoadMore.result.listings[10]
+  assert.equal(secondPageListing.itemPreview.name, '禁断之火')
+  assert.equal(secondPageListing.itemPreview.typeLine, '赤红珠宝')
+  assert.equal(secondPageListing.itemPreview.modGroups[0].mods[0].text, '禁断之肉上有匹配的词缀则配置 秽言亡语')
+  assert.equal(secondPageListing.itemPreview.modGroups[0].mods[1].text, '无法被冰冻')
+})
+
+test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，且无 model/error 降级态渲染兜底占位而非黑屏', async () => {
+  const overlayVueSource = readRepoFile('src/domains/priceCheck/PriceCheckOverlayView.vue')
+  assert.match(overlayVueSource, /snapshotVersion < latestSnapshotVersion/)
+  assert.match(overlayVueSource, /snapshot\?\.status === 'idle' && !isExplicitReset/)
+  assert.match(overlayVueSource, /若未自动刷新，请回到游戏重新按查价快捷键重试/)
+
+  const rootDir = fileURLToPath(new URL('..', import.meta.url))
+  const server = await createServer({
+    configFile: false,
+    root: rootDir,
+    logLevel: 'silent',
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': path.resolve(rootDir, 'src') } },
+    server: { middlewareMode: true, watch: null },
+    appType: 'custom'
+  })
+  try {
+    const { default: PriceCheckOverlayView } = await server.ssrLoadModule('/src/domains/priceCheck/PriceCheckOverlayView.vue')
+    const { default: ListingItemPreviewCard } = await server.ssrLoadModule('/src/domains/priceCheck/ListingItemPreviewCard.vue')
+
+    // 1. 降级无 model 的非 idle 快照必须渲染兜底提示，不允许仅剩顶栏主体全空
+    const degradedApp = createSSRApp(PriceCheckOverlayView, {
+      previewMode: true,
+      previewState: {
+        status: 'loading',
+        shortcut: 'Ctrl+D',
+        dcRate: { value: 232.9, source: 'poe.ninja' },
+        catalog: { provider: 'official', gameVersion: 'live', counts: { stats: 18459 } }
+      }
+    }).use(createPinia())
+    for (const name of ['el-icon', 'el-select', 'el-option', 'el-input-number']) {
+      degradedApp.component(name, { render() { return h('div', this.$slots.default?.()) } })
+    }
+    const degradedHtml = await renderToString(degradedApp)
+    const $degraded = load(degradedHtml)
+    assert.ok($degraded('.parsing-skeleton').length >= 1, '无 model 非 idle 状态必须渲染兜底加载面板')
+    assert.match($degraded.text(), /正在加载查价内容/)
+
+    // 2. 挂单悬浮详情卡渲染禁断之肉中文词缀与 utility/veiled 分组徽标
+    const cardApp = createSSRApp({
+      render: () => h(ListingItemPreviewCard, {
+        language: 'cn',
+        preview: {
+          rarity: 'unique',
+          name: '禁断之肉',
+          typeLine: '钴蓝珠宝',
+          itemLevel: 86,
+          flags: [{ key: 'corrupted', label: '已腐化', tone: 'danger' }],
+          modGroups: [
+            { type: 'explicit', mods: [{ text: '禁断之火上有匹配的词缀则配置 秽言亡语', segments: [{ text: '禁断之火上有匹配的词缀则配置 秽言亡语' }] }] },
+            { type: 'utility', mods: [{ text: '移动速度加快 40%', segments: [{ text: '移动速度加快 40%' }] }] },
+            { type: 'veiled', mods: [{ text: '隐匿前缀', segments: [{ text: '隐匿前缀' }] }] }
+          ]
+        }
+      })
+    })
+    const cardHtml = await renderToString(cardApp)
+    const $card = load(cardHtml)
+    assert.match($card.text(), /禁断之肉/)
+    assert.match($card.text(), /钴蓝珠宝/)
+    assert.match($card.text(), /禁断之火上有匹配的词缀则配置 秽言亡语/)
+    assert.match($card.text(), /功能/)
+    assert.match($card.text(), /隐匿/)
+  } finally {
+    await server.close()
+  }
+})

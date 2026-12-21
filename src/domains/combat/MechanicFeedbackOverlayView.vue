@@ -18,7 +18,9 @@
 
     <!-- 1. 顶部状态反馈横幅 -->
     <main
+      ref="bannerElement"
       v-if="showBanner"
+      :key="overlayState.id"
       class="mechanic-feedback-banner"
       :class="[`tone-${overlayState.tone || 'info'}`, { 'is-fading': isFading, 'is-positioned': hasCustomBannerRect }]"
       :style="bannerStyle"
@@ -86,7 +88,7 @@
         <span class="hl-corner hl-tr" />
         <span class="hl-corner hl-bl" />
         <span class="hl-corner hl-br" />
-        <span class="hl-badge">
+        <span v-if="box.badgeSide !== 'hidden'" class="hl-badge" :class="{ 'is-left': box.badgeSide === 'left' }">
           <svg viewBox="0 0 16 16" fill="none">
             <path d="M3.2 8.4l3 3.1L12.8 4.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
@@ -104,6 +106,7 @@ import { electronApi } from '../../api/electron.js'
 
 const route = useRoute()
 const overlayState = ref(null)
+const bannerElement = ref(null)
 const isFading = ref(false)
 const previewModeKey = ref('')
 let removeListener = null
@@ -226,6 +229,15 @@ function clearFadeTimer() {
   }
 }
 
+// 双 RAF 给浏览器一次绘制机会。可见 DOM 回执不等于系统合成器已把像素送到显示器。
+function reportVisibleFrame(id, appliedAt) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (overlayState.value?.id !== id || !showBanner.value || document.hidden ||
+      !bannerElement.value?.getClientRects().length) return
+    void electronApi.combat.notifyMechanicRollerFeedbackFrame(id, appliedAt, Date.now()).catch(() => {})
+  }))
+}
+
 function applyBanner(data, { staticPreview = false } = {}) {
   if (!data || data.visible === false) {
     clearFadeTimer()
@@ -249,6 +261,7 @@ function applyBanner(data, { staticPreview = false } = {}) {
   }
   clearFadeTimer()
   isFading.value = false
+  if (!staticPreview && data.tone === 'matched') reportVisibleFrame(data.id, Date.now())
   if (!staticPreview && data.tone !== 'starting' && data.bannerVisible !== false) {
     const duration = Math.max(800, Number(data.durationMs || 4000))
     fadeTimer = setTimeout(() => {
@@ -618,6 +631,11 @@ html, body, #app {
   border-bottom-right-radius: 4px;
 }
 
+.hl-badge.is-left {
+  left: auto;
+  right: calc(100% + 7px);
+}
+
 .hl-badge {
   position: absolute;
   left: calc(100% + 7px);
@@ -648,8 +666,8 @@ html, body, #app {
 
 @keyframes banner-in {
   from {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.985);
+    opacity: 0.72;
+    transform: translateY(-4px) scale(0.992);
   }
   to {
     opacity: 1;
@@ -674,8 +692,8 @@ html, body, #app {
 
 @keyframes highlight-pop {
   from {
-    opacity: 0;
-    transform: scale(0.975);
+    opacity: 0.72;
+    transform: scale(0.985);
   }
   to {
     opacity: 1;

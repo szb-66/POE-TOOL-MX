@@ -5,7 +5,134 @@ import { encodeTradeQueryId } from './queryId.js'
 const ORIGIN = 'https://poe.game.qq.com'
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
 const CACHE_TTL_MS = 15_000
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 22_000
+const DEFAULT_MAX_RETRIES = 1
+const DEFAULT_RETRY_DELAY_MS = 350
+
+const RETRYABLE_NET_ERROR_PATTERN = /ERR_(?:CONNECTION_CLOSED|CONNECTION_RESET|CONNECTION_ABORTED|EMPTY_RESPONSE|HTTP2_PROTOCOL_ERROR|HTTP2_PING_FAILED|HTTP2_SERVER_REFUSED_STREAM|INCOMPLETE_CHUNKED_ENCODING|SOCKET_NOT_CONNECTED|TIMED_OUT|CONNECTION_TIMED_OUT|NETWORK_CHANGED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/i
+const RETRYABLE_NODE_CODES = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ESHUTDOWN',
+  'ENOTCONN',
+  'ETIMEDOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+  'UND_ERR_DESTROYED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'ERR_SOCKET_TIMEOUT',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_STREAM_PREMATURE_CLOSE'
+])
+const RETRYABLE_ERROR_NAMES = new Set([
+  'TimeoutError',
+  'ConnectTimeoutError',
+  'HeadersTimeoutError',
+  'BodyTimeoutError',
+  'SocketError'
+])
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  CHAOS_ERROR_CODES.RATE_LIMITED,
+  CHAOS_ERROR_CODES.SESSION_EXPIRED,
+  CHAOS_ERROR_CODES.API_INCOMPATIBLE,
+  CHAOS_ERROR_CODES.INVALID_REQUEST,
+  'ACCESS_DENIED'
+])
+
+function collectErrorChain(error) {
+  const nodes = []
+  const visited = new Set()
+  const walk = (item, depth) => {
+    if (!item || typeof item !== 'object' || visited.has(item) || depth > 5) return
+    visited.add(item)
+    nodes.push(item)
+    if (item.cause && typeof item.cause === 'object') walk(item.cause, depth + 1)
+    if (Array.isArray(item.errors)) {
+      for (const nested of item.errors.slice(0, 4)) walk(nested, depth + 1)
+    }
+  }
+  walk(error, 0)
+  return nodes
+}
+
+/**
+ * 构建符合官方市集规范的请求头。
+ * 绝不覆写 User-Agent，保持 Electron Session 默认 Chromium UA 与 Cloudflare cf_clearance Cookie 一致；
+ * GET 等无请求体请求不发送冗余 Content-Type。
+ */
+export function buildTradeRequestHeaders({ origin = '', server = getServer(), league = '', hasBody = false } = {}) {
+  const safeOrigin = String(origin || server?.origin || ORIGIN).replace(/\/+$/, '')
+  const safeLeague = String(league || '').trim()
+  const referer = safeLeague
+    ? `${safeOrigin}/trade/search/${encodeURIComponent(safeLeague)}`
+    : `${safeOrigin}/trade`
+  return {
+    Accept: 'application/json',
+    ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+    'Cache-Control': 'no-cache',
+    Pragma: 'no-cache',
+    Origin: safeOrigin,
+    Referer: referer,
+    'X-Requested-With': 'XMLHttpRequest',
+    'Accept-Language': server?.id === 'cn' ? 'zh-CN,zh;q=0.9' : 'en-US,en;q=0.9'
+  }
+}
+
+export function isRetryableTradeClientError(error, { signal, timeoutSignal } = {}) {
+  if (!error || signal?.aborted) return false
+  if (NON_RETRYABLE_ERROR_CODES.has(error?.code)) return false
+  if (error?.name === 'TimeoutError' || (timeoutSignal?.aborted && !signal?.aborted)) return true
+  if (error?.name === 'AbortError' && !signal?.aborted) return true
+
+  const nodes = collectErrorChain(error)
+  const codes = nodes.map((node) => (typeof node.code === 'string' ? node.code.trim() : '')).filter(Boolean)
+  const names = nodes.map((node) => (typeof node.name === 'string' ? node.name.trim() : '')).filter(Boolean)
+  const messages = nodes.map((node) => (typeof node.message === 'string' ? node.message.trim() : '')).filter(Boolean)
+  if (!messages.length && typeof error === 'string' && error.trim()) messages.push(error.trim())
+  const combined = messages.join(' | ')
+
+  if (codes.some((code) => NON_RETRYABLE_ERROR_CODES.has(code))) return false
+  if (codes.some((code) => RETRYABLE_NODE_CODES.has(code))) return true
+  if (names.some((name) => RETRYABLE_ERROR_NAMES.has(name))) return true
+  if (RETRYABLE_NET_ERROR_PATTERN.test(combined)) return true
+  if (/socket hang up|other side closed|connection reset|connection closed|premature close|timed?\s*out|fetch failed|failed to fetch/i.test(combined)) {
+    return true
+  }
+  return false
+}
+
+async function refreshSessionConnections(session) {
+  if (!session || typeof session !== 'object') return
+  if (typeof session.forceReloadProxyConfig === 'function') {
+    try { await session.forceReloadProxyConfig() } catch { /* 忽略代理热重载异常 */ }
+  }
+  if (typeof session.closeAllConnections === 'function') {
+    try { await session.closeAllConnections() } catch { /* 忽略清理连接池异常 */ }
+  }
+}
+
+function waitWithSignal(ms, signal) {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new DOMException('Aborted', 'AbortError'))
+  }
+  if (!(ms > 0)) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 function combineRequestSignal(signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
   const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
@@ -167,7 +294,14 @@ export function parseRateLimitHeaders(headers, now = Date.now()) {
 }
 
 export class PoeCnTradeClient {
-  constructor({ session, now = () => Date.now(), server = getServer(), requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS }) {
+  constructor({
+    session,
+    now = () => Date.now(),
+    server = getServer(),
+    requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    maxRetries = DEFAULT_MAX_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS
+  }) {
     this.server = server
     this.origin = server.origin
     this.session = session
@@ -175,6 +309,12 @@ export class PoeCnTradeClient {
     this.requestTimeoutMs = Number.isFinite(Number(requestTimeoutMs)) && Number(requestTimeoutMs) > 0
       ? Number(requestTimeoutMs)
       : DEFAULT_REQUEST_TIMEOUT_MS
+    this.maxRetries = Number.isFinite(Number(maxRetries)) && Number(maxRetries) >= 0
+      ? Math.floor(Number(maxRetries))
+      : DEFAULT_MAX_RETRIES
+    this.retryDelayMs = Number.isFinite(Number(retryDelayMs)) && Number(retryDelayMs) >= 0
+      ? Number(retryDelayMs)
+      : DEFAULT_RETRY_DELAY_MS
     this.cache = new Map()
     this.blockedUntil = new Map()
     this.rateLimitState = new Map()
@@ -257,7 +397,8 @@ export class PoeCnTradeClient {
     )
   }
 
-  async request(path, { method = 'GET', body, signal } = {}) {
+  async request(path, { method = 'GET', body, signal, league = '', retryable } = {}) {
+    const normalizedMethod = String(method || 'GET').toUpperCase()
     const group = path.includes('/fetch/')
       ? 'fetch'
       : (path.includes('/search/') || path.includes('/exchange/'))
@@ -265,34 +406,62 @@ export class PoeCnTradeClient {
         : path.includes('/whisper')
           ? 'whisper'
           : 'other'
-    this.assertNotRateLimited(group)
-    const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, this.requestTimeoutMs)
+    const canRetryRequest = retryable !== undefined
+      ? Boolean(retryable)
+      : (group !== 'whisper' && (normalizedMethod === 'GET' || group === 'search'))
+    const retryLimit = canRetryRequest ? this.maxRetries : 0
+    const headers = buildTradeRequestHeaders({
+      origin: this.origin,
+      server: this.server,
+      league,
+      hasBody: body != null
+    })
+    const serializedBody = body == null ? undefined : JSON.stringify(body)
+
     let response
     let now
     let text
-    try {
-      response = await this.session.fetch(`${this.origin}${path}`, {
-        method,
-        cache: 'no-store',
-        signal: requestSignal,
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'Cache-Control': 'no-cache',
-          Origin: this.origin,
-          'X-Requested-With': 'XMLHttpRequest'
-        },
-        body: body == null ? undefined : JSON.stringify(body)
-      })
-      now = this.now()
-      this.recordRateLimitHeaders(group, response?.headers, now)
-      text = await readResponseText(response, requestSignal)
-    } catch (error) {
-      if (error?.name === 'AbortError' && signal?.aborted) throw error
-      if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
-        throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `连接${this.server.label}交易接口超时，请稍后重试`)
+    for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+      this.assertNotRateLimited(group)
+      if (signal?.aborted) {
+        throw signal.reason || new DOMException('Aborted', 'AbortError')
       }
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${this.server.label}交易接口：${error.message}`)
+      const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, this.requestTimeoutMs)
+      try {
+        response = await this.session.fetch(`${this.origin}${path}`, {
+          method: normalizedMethod,
+          cache: 'no-store',
+          signal: requestSignal,
+          headers,
+          body: serializedBody
+        })
+        now = this.now()
+        this.recordRateLimitHeaders(group, response?.headers, now)
+        text = await readResponseText(response, requestSignal)
+        break
+      } catch (error) {
+        if (signal?.aborted) {
+          throw error?.name === 'AbortError' ? error : (signal.reason || new DOMException('Aborted', 'AbortError'))
+        }
+        if (attempt < retryLimit && isRetryableTradeClientError(error, { signal, timeoutSignal })) {
+          await refreshSessionConnections(this.session)
+          if (signal?.aborted) {
+            throw signal.reason || new DOMException('Aborted', 'AbortError')
+          }
+          await waitWithSignal(this.retryDelayMs, signal)
+          continue
+        }
+        if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
+          const timeoutMessage = this.server?.id === 'international'
+            ? '连接国际服交易接口超时，可能处于高峰拥堵或受网络代理 / 加速器节点影响，请稍后重试'
+            : `连接${this.server.label}交易接口超时，请稍后重试`
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, timeoutMessage, { timeout: true })
+        }
+        const networkMessage = this.server?.id === 'international'
+          ? `无法连接国际服交易接口：${error.message}（请检查网络代理 / 加速器节点连接）`
+          : `无法连接${this.server.label}交易接口：${error.message}`
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, networkMessage)
+      }
     }
     try {
       return parseJsonResponse(response, text, now, this.server.label)
@@ -311,7 +480,13 @@ export class PoeCnTradeClient {
     const cacheKey = JSON.stringify([safeLeague, query])
     const cached = this.cache.get(cacheKey)
     if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) return structuredClone(cached.value)
-    const value = await this.request(`/api/trade/search/${encodeURIComponent(safeLeague)}`, { method: 'POST', body: query, signal })
+    const value = await this.request(`/api/trade/search/${encodeURIComponent(safeLeague)}`, {
+      method: 'POST',
+      body: query,
+      signal,
+      league: safeLeague,
+      retryable: true
+    })
     encodeTradeQueryId(value?.id)
     if (!value.result || typeof value.result !== 'object') {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易搜索响应缺少查询编号或结果`)
@@ -326,7 +501,13 @@ export class PoeCnTradeClient {
     const cacheKey = JSON.stringify(['exchange', safeLeague, query])
     const cached = this.cache.get(cacheKey)
     if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) return structuredClone(cached.value)
-    const value = await this.request(`/api/trade/exchange/${encodeURIComponent(safeLeague)}`, { method: 'POST', body: query, signal })
+    const value = await this.request(`/api/trade/exchange/${encodeURIComponent(safeLeague)}`, {
+      method: 'POST',
+      body: query,
+      signal,
+      league: safeLeague,
+      retryable: true
+    })
     encodeTradeQueryId(value?.id)
     if (!value.result || typeof value.result !== 'object') {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}通货交易搜索响应缺少查询编号或结果`)
@@ -336,7 +517,7 @@ export class PoeCnTradeClient {
   }
 
   async getStats({ signal } = {}) {
-    const value = await this.request('/api/trade/data/stats', { signal })
+    const value = await this.request('/api/trade/data/stats', { signal, retryable: true })
     if (!Array.isArray(value?.result)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}官方词缀目录响应结构不兼容`)
     }
@@ -344,21 +525,25 @@ export class PoeCnTradeClient {
   }
 
   async getItems({ signal } = {}) {
-    const value = await this.request('/api/trade/data/items', { signal })
+    const value = await this.request('/api/trade/data/items', { signal, retryable: true })
     if (!Array.isArray(value?.result)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}官方物品目录响应结构不兼容`)
     }
     return value
   }
 
-  async fetch(queryId, resultIds, { signal } = {}) {
+  async fetch(queryId, resultIds, { signal, league = '' } = {}) {
     const encodedQueryId = encodeTradeQueryId(queryId)
     if (!Array.isArray(resultIds) || resultIds.some((id) => typeof id !== 'string' || !/^[a-zA-Z0-9]+$/.test(id))) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易响应包含无效的挂单编号`)
     }
     const ids = resultIds.slice(0, 10)
     if (!ids.length) return { result: [] }
-    const value = await this.request(`/api/trade/fetch/${ids.join(',')}?query=${encodedQueryId}`, { signal })
+    const value = await this.request(`/api/trade/fetch/${ids.join(',')}?query=${encodedQueryId}`, {
+      signal,
+      league,
+      retryable: true
+    })
     if (!Array.isArray(value?.result)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易挂单响应结构不兼容`)
     }
@@ -373,7 +558,8 @@ export class PoeCnTradeClient {
     return await this.request('/api/trade/whisper', {
       method: 'POST',
       body: { token: safeToken },
-      signal
+      signal,
+      retryable: false
     })
   }
 }

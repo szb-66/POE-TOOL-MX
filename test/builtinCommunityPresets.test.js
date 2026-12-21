@@ -19,7 +19,13 @@ import { generateMapRegex } from '../src/domains/regex/mapRegex.js'
 import { generateBeastRegex } from '../src/domains/regex/beastRegex.js'
 import { matchMapRequirements } from '../electron/modules/item/matcher.js'
 import { createDefaultCombatAssist } from '../shared/combatAssist.js'
-import { createDefaultMechanicRollerPresets, validateMechanicPreset } from '../shared/mapMechanicRoller.js'
+import {
+  UNIVERSAL_MECHANIC_PRESET_ID,
+  createDefaultMechanicRollerPresets,
+  resolveCatalogEntriesForMechanicKeyword,
+  validateMechanicPreset
+} from '../shared/mapMechanicRoller.js'
+import mechanicAffixCatalog from '../shared/mapMechanicAffixCatalog.json' with { type: 'json' }
 import {
   CONFIGURATION_ACTIONS,
   collectMechanicRollerConfigurationIssues,
@@ -144,17 +150,51 @@ test('3.30 正则内置预设：商城/地图/野兽正则在国服与国际服�
   }
 })
 
-test('喝药默认预填生命药按键 1（保持关闭）、玩法洗词 3 套预设双语合法、mergeMissingBuiltinPresets 去重不覆盖老用户预设', () => {
+test('喝药默认预填生命药按键 1（保持关闭）、玩法洗词唯一通用预设三语合法且阈值无满值超限、mergeMissingBuiltinPresets 去重不覆盖老用户预设', () => {
   const combat = createDefaultCombatAssist()
   assert.equal(combat.potion.health.enabled, false)
   assert.deepEqual(combat.potion.health.keys, ['1'])
 
-  for (const lang of ['zh-CN', 'en']) {
+  const rangeBoundsByEntryId = new Map()
+  for (const entry of mechanicAffixCatalog.entries) {
+    const m = String(entry.exampleEn || '').match(/\(\s*(\d+(?:\.\d+)?)\s*[—–-]\s*(\d+(?:\.\d+)?)\s*\)/)
+    if (m) rangeBoundsByEntryId.set(entry.id, { min: Number(m[1]), max: Number(m[2]) })
+  }
+
+  // 校对词库原满值 defaultValue 已修正
+  const chestLevelEntry = mechanicAffixCatalog.entries.find(item => item.id === 'sb-chest-level')
+  const extraSocketsEntry = mechanicAffixCatalog.entries.find(item => item.id === 'sb-extra-sockets')
+  assert.equal(chestLevelEntry?.defaultValue, 1)
+  assert.equal(extraSocketsEntry?.defaultValue, 1)
+
+  for (const [lang, expectedName] of [
+    ['zh-CN', '庄园根须 + 保险箱（通用）'],
+    ['zh-TW', '莊園根鬚 + 保險箱（通用）'],
+    ['en', 'Sacred Flora + Strongbox (Universal)']
+  ]) {
     const mechPresets = createDefaultMechanicRollerPresets(lang)
-    assert.equal(mechPresets.length, 3)
-    assert.equal(mechPresets[2].name, '通货/命运卡保险箱（复制+额外物品）')
-    for (const preset of mechPresets) {
-      assert.equal(validateMechanicPreset(preset).isValid, true, `${lang} 预设 ${preset.name} 应有效`)
+    assert.equal(mechPresets.length, 1)
+    const universal = mechPresets[0]
+    assert.equal(universal.id, UNIVERSAL_MECHANIC_PRESET_ID)
+    assert.equal(universal.name, expectedName)
+    assert.equal(universal.strategy, 'chaos')
+    assert.deepEqual(universal.blacklist, [])
+    assert.equal(universal.targetGroups.length, 4)
+    assert.equal(validateMechanicPreset(universal).isValid, true, `${lang} 预设 ${universal.name} 应有效`)
+
+    // 校验所有规则 100% 命中真实离线词库，且带数值阈值严格低于游戏基础最大值（不设满值、不超上限）
+    for (const group of universal.targetGroups) {
+      for (const rule of group.rules) {
+        const records = resolveCatalogEntriesForMechanicKeyword(rule.keyword)
+        assert.equal(records.length, 1, `${lang} 规则应唯一命中词库: ${rule.keyword}`)
+        const bounds = rangeBoundsByEntryId.get(records[0].id)
+        if (rule.operator !== 'none' && bounds) {
+          assert.ok(
+            rule.value >= bounds.min && rule.value < bounds.max,
+            `${lang} ${records[0].id} 阈值 ${rule.value} 应在基础范围 [${bounds.min}, ${bounds.max}) 内`
+          )
+        }
+      }
     }
   }
 

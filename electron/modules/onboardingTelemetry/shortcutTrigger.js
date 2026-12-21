@@ -2,7 +2,7 @@ import { eventMetadata } from './eventMetadata.js'
 
 // 离线数据也按固定协议重新构造。旧调用方可能将实际组合键用作 callbackId。
 const features = new Set([
-  'itemStart', 'mapStart', 'end', 'portal', 'mechanicRollStart', 'mechanicRollProbe',
+  'itemStart', 'mapStart', 'end', 'portal', 'mechanicRollStart',
   'storyPrevious', 'storyNext', 'storyTimerToggle', 'priceCheck'
 ])
 const reasons = new Set(['dispatch_failed', 'handler_missing', 'handler_exception', 'target_unavailable'])

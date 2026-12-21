@@ -12,16 +12,29 @@ const TERMINAL_STASH_EVENTS = new Set(['stash-completed', 'stash-aborted', 'stas
 export class BagStashWorkerManager {
   constructor({
     spawnWorker,
-    readyTimeoutMs = 8000,
+    readyTimeoutMs = 15000,
+    spawnTimeoutMs = null,
     cancelGraceMs = 600,
     onLog = () => {},
-    onStderr = () => {}
+    onStderr = () => {},
+    onUnexpectedExit = () => {}
   } = {}) {
     this._spawnWorker = spawnWorker
-    this._readyTimeoutMs = Math.max(500, Number(readyTimeoutMs) || 8000)
+    this._readyTimeoutMs = Math.max(500, Number(readyTimeoutMs) || 15000)
+    const explicitSpawnTimeout = Number(spawnTimeoutMs)
+    const defaultSpawnTimeout = this._readyTimeoutMs >= 8000
+      ? Math.max(20000, this._readyTimeoutMs)
+      : this._readyTimeoutMs
+    this._spawnTimeoutMs = Math.max(
+      500,
+      Number.isFinite(explicitSpawnTimeout) && explicitSpawnTimeout > 0
+        ? explicitSpawnTimeout
+        : defaultSpawnTimeout
+    )
     this._cancelGraceMs = Math.max(20, Number(cancelGraceMs) || 600)
     this._onLog = onLog
     this._onStderr = onStderr
+    this._onUnexpectedExit = onUnexpectedExit
     this._child = null
     this._ready = false
     this._warmingPromise = null
@@ -29,15 +42,38 @@ export class BagStashWorkerManager {
     this._cancelTimer = null
     this._disposed = false
     this._elevated = null
+    this._intendedElevated = null
   }
 
   get pid() {
     return this._child?.pid ?? null
   }
 
+  get isWarming() {
+    return Boolean(this._warmingPromise)
+  }
+
+  get intendedElevated() {
+    if (this._child && this._child.isAttachPending !== true) {
+      return Boolean(this._child.isRemoteElevated || this._child.constructor?.name === 'RemoteElevatedChild')
+    }
+    if (typeof this._child?.intendedElevated === 'boolean') {
+      return this._child.intendedElevated
+    }
+    return this._intendedElevated
+  }
+
   get isElevated() {
     if (this._child) {
+      if (this._child.isAttachPending === true) {
+        if (typeof this._child.intendedElevated === 'boolean') return this._child.intendedElevated
+        if (typeof this._intendedElevated === 'boolean') return this._intendedElevated
+        return null
+      }
       return Boolean(this._child.isRemoteElevated || this._child.constructor?.name === 'RemoteElevatedChild')
+    }
+    if (this._warmingPromise) {
+      return this._intendedElevated
     }
     return this._elevated
   }
@@ -74,9 +110,11 @@ export class BagStashWorkerManager {
 
   _detachChild(child, { code = null, error = null } = {}) {
     if (this._child !== child) return
+    const wasReady = this._ready
     this._clearCancelTimer()
     this._child = null
     this._ready = false
+    if (!this._warmingPromise) this._intendedElevated = null
     const run = this._activeRun
     this._activeRun = null
     if (run && !run.settled) {
@@ -87,31 +125,58 @@ export class BagStashWorkerManager {
         error: error ? String(error.message || error) : ''
       })
     }
+    const skipRecoveryCodes = new Set([
+      'ELEVATION_CANCELLED',
+      'ELEVATION_BLOCKED_BY_AV',
+      'ELEVATED_BROKER_CLOSED',
+      'HOST_DISCONNECTED',
+      'HOST_SHUTDOWN'
+    ])
+    if (!this._disposed && !skipRecoveryCodes.has(error?.code) && (wasReady || (code !== null && code !== 0))) {
+      try {
+        this._onUnexpectedExit?.({ code, error, wasReady })
+      } catch {
+        // 忽略异常退出回调错误
+      }
+    }
   }
 
-  async warmup() {
+  async warmup({ intendedElevated = null } = {}) {
     if (this.isReady()) return { ready: true, pid: this.pid }
     if (this._warmingPromise) return this._warmingPromise
     this._disposed = false
+    this._intendedElevated = typeof intendedElevated === 'boolean' ? intendedElevated : null
 
     const pending = new Promise((resolve, reject) => {
       let settled = false
       let child = null
       let stderrTail = ''
+      let timer = null
+      const clearTimer = () => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+      }
       const finish = (err, value) => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
+        clearTimer()
         if (err) reject(err)
         else resolve(value)
       }
+      const armTimer = (timeoutMs, code, message) => {
+        clearTimer()
+        timer = setTimeout(() => {
+          if (child) this._killChild(child)
+          this._detachChild(child)
+          finish(Object.assign(new Error(message), { code }))
+        }, timeoutMs)
+        timer.unref?.()
+      }
 
-      const timer = setTimeout(() => {
-        if (child) this._killChild(child)
-        this._detachChild(child)
-        finish(new Error('常驻入库进程预热超时'))
-      }, this._readyTimeoutMs)
-      timer.unref?.()
+      // 阶段一：等待进程真正 spawn（涵盖 Python 路径解析与提权宿主建连），避免把握手耗时挤占初始化预算。
+      armTimer(this._spawnTimeoutMs, 'WORKER_SPAWN_TIMEOUT', '常驻入库进程等待启动超时')
 
       Promise.resolve()
         .then(() => this._spawnWorker())
@@ -124,12 +189,35 @@ export class BagStashWorkerManager {
           }
           this._child = child
           this._ready = false
-          this._elevated = Boolean(child?.isRemoteElevated || child?.constructor?.name === 'RemoteElevatedChild')
+          if (child?.isAttachPending === true) {
+            if (typeof child.intendedElevated === 'boolean') {
+              this._intendedElevated = child.intendedElevated
+            }
+            this._elevated = this._intendedElevated
+          } else {
+            const actualElevated = Boolean(child?.isRemoteElevated || child?.constructor?.name === 'RemoteElevatedChild')
+            this._elevated = actualElevated
+            this._intendedElevated = actualElevated
+          }
+
+          const enterReadyPhase = () => {
+            if (settled || this._child !== child) return
+            armTimer(this._readyTimeoutMs, 'WORKER_READY_TIMEOUT', '常驻入库进程预热超时')
+          }
+          if (child?.isAttachPending !== true && Number.isSafeInteger(child?.pid) && child.pid > 0) {
+            enterReadyPhase()
+          } else if (typeof child?.once === 'function') {
+            child.once('spawn', enterReadyPhase)
+          } else {
+            enterReadyPhase()
+          }
 
           const parser = createEventLineParser((event) => {
             if (event.event === 'worker-ready') {
               this._ready = true
-              this._elevated = Boolean(child?.isRemoteElevated || child?.constructor?.name === 'RemoteElevatedChild')
+              const actualElevated = Boolean(child?.isRemoteElevated || child?.constructor?.name === 'RemoteElevatedChild')
+              this._elevated = actualElevated
+              this._intendedElevated = actualElevated
               finish(null, { ready: true, pid: child.pid ?? null, modelPreloaded: Boolean(event.modelPreloaded) })
               return
             }
@@ -182,9 +270,9 @@ export class BagStashWorkerManager {
     return wrapped
   }
 
-  async startRun({ config, onEvent = () => {}, onClose = () => {} } = {}) {
+  async startRun({ config, intendedElevated = null, onEvent = () => {}, onClose = () => {} } = {}) {
     if (this._activeRun) throw new Error('常驻入库进程已有进行中的任务')
-    await this.warmup()
+    await this.warmup({ intendedElevated })
     if (!this.isReady() || !this._child?.stdin) {
       throw new Error('常驻入库进程未就绪')
     }
@@ -238,6 +326,7 @@ export class BagStashWorkerManager {
     this._child = null
     this._ready = false
     this._elevated = null
+    this._intendedElevated = null
     const run = this._activeRun
     this._activeRun = null
     if (run && !run.settled) {

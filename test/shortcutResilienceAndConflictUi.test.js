@@ -63,6 +63,7 @@ function loadShortcutManager(globalShortcutMock) {
     `${transformed}
 globalThis.__mgr = {
   setServerInputPolicy,
+  setElevatedHotkeyBridge,
   registerConfiguredShortcut,
   unregisterConfiguredShortcut,
   setConfiguredShortcuts,
@@ -490,6 +491,164 @@ test('前端冲突详情解析、格式化修复与会话级提示去重及设�
   assert.match(generalPanel, /storyTimerToggle/)
   assert.match(keyCapture, /invalid:\s*\{\s*type:\s*Boolean,\s*default:\s*false\s*\}/)
   assert.match(keyCapture, /\.key-capture\.invalid:not\(\.capturing\)/)
+  assert.match(keyCapture, /window\.addEventListener\('blur',\s*handleWindowBlur,\s*true\)/)
+  assert.match(keyCapture, /document\.addEventListener\('visibilitychange',\s*handleVisibilityChange,\s*true\)/)
+  assert.match(keyCapture, /await stopCapture\(\{\s*blur:\s*true\s*\}\)/)
   assert.match(scriptService, /formatShortcutFailureSummary/)
   assert.match(scriptService, /notifyConfirmedShortcutConflicts/)
+})
+
+test('快捷键录制防死锁：页面重载/HMR/崩溃与重新初始化均自动释放 captureSuspended，避免 F1 等全局热键永久失灵', async () => {
+  const mock = createGlobalShortcutMock()
+  const mgr = loadShortcutManager(mock)
+
+  const ipcSource = readRepoFile('electron/modules/ipc/shortcut.js')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=function)/g, '')
+  const handlers = new Map()
+  const broadcasts = []
+  const fakeMainWindow = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (channel, payload) => broadcasts.push({ channel, payload })
+    }
+  }
+  const ipcSandbox = {
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+    Map, Array, Object, Boolean, String, Promise
+  }
+  vm.runInNewContext(`${ipcSource}\nglobalThis.reg = registerShortcutHandlers`, ipcSandbox)
+  ipcSandbox.reg(mgr, { getMainWindow: () => fakeMainWindow })
+
+  // 先注册单功能键 F1 与急停 Alt+3，游戏窗口前台生效
+  await handlers.get('init-shortcuts-from-settings')({}, { end: 'Alt+3', mechanicRollStart: 'F1' })
+  mgr.setScopeActive(true)
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mock.registered.has('Alt+3'), true)
+
+  // 场景 1：进入录制态后模拟渲染进程重载 / Vite HMR（did-start-loading）-> 自动释放 captureSuspended 并恢复 F1
+  const sender1 = new EventEmitter()
+  handlers.get('begin-shortcut-capture')({ sender: sender1 })
+  assert.equal(mgr.getScopeState().captureSuspended, true)
+  assert.equal(mock.registered.size, 0)
+
+  sender1.emit('did-start-loading')
+  assert.equal(mgr.getScopeState().captureSuspended, false)
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mock.registered.has('Alt+3'), true)
+  assert.ok(broadcasts.some(item => item.channel === 'shortcut-scope-changed' && item.payload.captureSuspended === false))
+
+  // 场景 2：进入录制态后渲染进程崩溃（render-process-gone）-> 自动释放
+  const sender2 = new EventEmitter()
+  handlers.get('begin-shortcut-capture')({ sender: sender2 })
+  assert.equal(mgr.getScopeState().captureSuspended, true)
+  sender2.emit('render-process-gone')
+  assert.equal(mgr.getScopeState().captureSuspended, false)
+  assert.equal(mock.registered.has('F1'), true)
+
+  // 场景 3：即使残留 captureSuspended=true，重新调用 init-shortcuts-from-settings 也会自动清除并成功注册 F1
+  handlers.get('begin-shortcut-capture')({})
+  assert.equal(mgr.getScopeState().captureSuspended, true)
+  const reinitRes = await handlers.get('init-shortcuts-from-settings')(
+    {},
+    { end: 'Alt+3', mechanicRollStart: 'F1' },
+    { targetKey: 'mechanicRollStart' }
+  )
+  assert.equal(reinitRes.success, true)
+  assert.equal(reinitRes.captureSuspended, false)
+  assert.equal(mgr.getScopeState().captureSuspended, false)
+  assert.equal(mock.registered.has('F1'), true)
+})
+
+test('高权限热键桥接无缝接管与降级：Host 连接前先释放本地 Electron 热键避免冲突，UIPI 下由高权限 Host 触发并随失焦/录制/断连自愈', async () => {
+  const mock = createGlobalShortcutMock()
+  const mgr = loadShortcutManager(mock)
+
+  let hostAvailable = false
+  let triggerListener = null
+  let availabilityListener = null
+  const hostSyncCalls = []
+  const asyncUpdates = []
+  let f1Triggered = 0
+  let alt3Triggered = 0
+
+  mgr.setConfiguredShortcuts([
+    { key: 'mechanicRollStart', accelerator: 'F1', callback: () => { f1Triggered += 1 } },
+    { key: 'end', accelerator: 'Alt+3', callback: () => { alt3Triggered += 1 } }
+  ])
+  mgr.setScopeActive(true)
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mgr.getScopeState().backend, 'electron')
+
+  mgr.setElevatedHotkeyBridge({
+    isAvailable: () => hostAvailable,
+    syncHotkeys: async entries => {
+      hostSyncCalls.push(entries.map(item => `${item.key}:${item.accelerator}`))
+      return {
+        supported: true,
+        connected: true,
+        registered: entries.map(item => item.accelerator),
+        failed: [],
+        failedDetails: []
+      }
+    },
+    onTriggered: handler => {
+      triggerListener = handler
+      return () => { triggerListener = null }
+    },
+    onAvailabilityChange: handler => {
+      availabilityListener = handler
+      return () => { availabilityListener = null }
+    },
+    onAsyncStateChange: (scopeState, result) => {
+      asyncUpdates.push({ scopeState, result })
+    }
+  })
+
+  // 1. 喝药等高权限任务拉起 Host 连接成功 -> 立即同步注销 Medium-IL Electron 注册并迁移至高权限 Host
+  hostAvailable = true
+  availabilityListener(true)
+  assert.equal(mock.registered.size, 0, '切入高权限 Host 前必须先释放本地 Electron 注册，避免 ERROR_HOTKEY_ALREADY_REGISTERED')
+  assert.equal(mgr.getScopeState().backend, 'elevated-host')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], ['mechanicRollStart:F1', 'end:Alt+3'])
+
+  // 2. 高权限 Host 收到管理员游戏窗口前台的 WM_HOTKEY(F1) -> 正常触发玩法洗词回调
+  triggerListener({ key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.equal(f1Triggered, 1)
+
+  // 3. 切出游戏窗口（失焦）-> 高权限 Host 清空注册，且滞后触发事件被门禁拦截
+  mgr.setScopeActive(false)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], [])
+  triggerListener({ key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.equal(f1Triggered, 1)
+
+  // 4. 切回游戏后进入录制态 -> 高权限 Host 清空注册且拦截触发；退出录制态自动恢复
+  mgr.setScopeActive(true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  mgr.setCaptureSuspended(true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], [])
+  triggerListener({ key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.equal(f1Triggered, 1)
+
+  mgr.setCaptureSuspended(false)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], ['mechanicRollStart:F1', 'end:Alt+3'])
+  triggerListener({ key: 'end', accelerator: 'Alt+3' })
+  assert.equal(alt3Triggered, 1)
+
+  // 5. 高权限 Host 意外断开 -> 自动无感回落至本地 Electron globalShortcut
+  hostAvailable = false
+  availabilityListener(false)
+  assert.equal(mgr.getScopeState().backend, 'electron')
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mock.registered.has('Alt+3'), true)
+
+  // 6. 主进程入口接线契约：registerAllIpc.js 绑定桥接器，lifecycle.js 退出时清理
+  const regSrc = readRepoFile('electron/bootstrap/registerAllIpc.js')
+  const lifecycleSrc = readRepoFile('electron/bootstrap/lifecycle.js')
+  assert.match(regSrc, /shortcutManager\.setElevatedHotkeyBridge/)
+  assert.match(lifecycleSrc, /shortcutManager\.setElevatedHotkeyBridge\?\.\(null\)/)
 })

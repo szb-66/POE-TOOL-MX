@@ -1,0 +1,735 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+import {
+  THAUMATURGIC_DUST_LABELS,
+  computeThaumaturgicDustValue,
+  computeUniqueDustForModel,
+  computeUniqueDustForTradeItem,
+  getThaumaturgicDustLabel
+} from '../electron/modules/priceCheck/disenchantDust.js'
+import { buildListingItemPreview } from '../electron/modules/priceCheck/listingPreview.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from '../electron/modules/priceCheck/overlayFocus.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
+
+const source = (relativePath) => readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8')
+
+test('奇术之尘官方多语言译名严格对齐且不包含非官方译名', () => {
+  assert.equal(THAUMATURGIC_DUST_LABELS.cn, '奇术之尘')
+  assert.equal(THAUMATURGIC_DUST_LABELS.tw, '奇術魔塵')
+  assert.equal(THAUMATURGIC_DUST_LABELS.en, 'Thaumaturgic Dust')
+  assert.equal(getThaumaturgicDustLabel('cn'), '奇术之尘')
+  assert.equal(getThaumaturgicDustLabel('tw'), '奇術魔塵')
+  assert.equal(getThaumaturgicDustLabel('en'), 'Thaumaturgic Dust')
+
+  const overlayVue = source('src/domains/priceCheck/PriceCheckOverlayView.vue')
+  const cardVue = source('src/domains/priceCheck/ListingItemPreviewCard.vue')
+  assert.doesNotMatch(overlayVue, /秘术奇珍/)
+  assert.doesNotMatch(cardVue, /秘术奇珍/)
+})
+
+test('奇术之尘精确整数公式、物等夹紧、品质/影响/腐化基底与同名底材消歧验证', () => {
+  // 赌神芬多 (Ventor's Gamble) val = 8.29，与 PoEDB Kingsmarch 表格逐位核对
+  assert.equal(computeThaumaturgicDustValue({ baseVal: 8.29, itemLevel: 84, quality: 0 }), 20725)
+  assert.equal(computeThaumaturgicDustValue({ baseVal: 8.29, itemLevel: 84, quality: 20 }), 29015)
+  assert.equal(computeThaumaturgicDustValue({ baseVal: 8.29, itemLevel: 100, quality: 0 }), 20725)
+  assert.equal(computeThaumaturgicDustValue({ baseVal: 8.29, itemLevel: 60, quality: 0 }), 1035)
+  assert.equal(computeThaumaturgicDustValue({ baseVal: 8.29, itemLevel: 84, quality: 20, influencesCount: 1, corruptedImplicitsCount: 1 }), 49740)
+
+  // 同名中文传奇「时空扭曲」按底材精确消歧
+  const amulet = computeUniqueDustForTradeItem({
+    frameType: 3,
+    name: '时空扭曲',
+    typeLine: '青玉护身符',
+    baseType: '青玉护身符',
+    ilvl: 84,
+    extended: { category: 'accessories' }
+  }, { priceAmount: 10, priceCurrency: 'chaos' })
+  assert.equal(amulet?.currentDust, 13300)
+  assert.equal(amulet?.q20Dust, 18620)
+  assert.equal(amulet?.dustPerChaos, 1330)
+
+  const ring = computeUniqueDustForTradeItem({
+    frameType: 3,
+    name: '时空扭曲',
+    typeLine: '月光石戒指',
+    baseType: '月光石戒指',
+    ilvl: 84,
+    extended: { category: 'accessories' }
+  }, { priceAmount: 1, priceCurrency: 'divine', dcRate: { value: 150 } })
+  assert.equal(ring?.currentDust, 5075)
+  assert.equal(ring?.chaosEquivalent, 150)
+  assert.equal(ring?.dustPerChaos, 34)
+
+  // 不可打品质的传奇（卡兰德之触 / 已腐化装备）不显示 q20Dust
+  const kalandra = computeUniqueDustForTradeItem({
+    frameType: 3,
+    name: "Kalandra's Touch",
+    baseType: 'Ring',
+    ilvl: 84,
+    duplicated: true,
+    extended: { category: 'accessories' }
+  })
+  assert.equal(kalandra?.currentDust, 1430000)
+  assert.equal(kalandra?.q20Dust, undefined)
+})
+
+test('奇术之尘严格按装备大类白名单过滤：药剂/珠宝/星团/地图/稀有装备均返回 null', () => {
+  const blockedItems = [
+    { frameType: 3, name: '守望之眼', baseType: '三相珠宝', ilvl: 86, extended: { category: 'jewels' } },
+    { frameType: 3, name: '妄想症', baseType: '中型星团珠宝', ilvl: 84, extended: { category: 'jewels' } },
+    { frameType: 3, name: '瓶中信仰', baseType: '硫磺药剂', ilvl: 85, extended: { category: 'flasks' } },
+    { frameType: 3, name: '脑层【仿品】', baseType: '地图', ilvl: 83, extended: { category: 'maps' } },
+    { frameType: 2, name: '毁灭之握', baseType: '金光戒指', ilvl: 85, extended: { category: 'accessories' } },
+    { frameType: 3, name: '赌神芬多', baseType: '金光戒指', ilvl: 85, identified: false, extended: { category: 'accessories' } }
+  ]
+  for (const item of blockedItems) {
+    assert.equal(computeUniqueDustForTradeItem(item), null, `应过滤不可分解物品：${item.name}`)
+  }
+
+  // 当前查价模型（model）白名单验证
+  const validModel = {
+    item: { rarity: '传奇', name: '赌神芬多', baseType: '金光戒指', category: '戒指', itemLevel: 85, quality: 0, influences: ['shaper'], corrupted: false },
+    identity: { name: '赌神芬多', type: '金光戒指', category: 'accessory.ring' },
+    facts: { identified: true, corrupted: false, searing: false, tangled: false },
+    stats: []
+  }
+  const modelDust = computeUniqueDustForModel(validModel)
+  assert.equal(modelDust?.currentDust, 31085)
+  assert.equal(modelDust?.q20Dust, 39375)
+
+  const jewelModel = {
+    item: { rarity: '传奇', name: '守望之眼', baseType: '三相珠宝', category: '珠宝', itemLevel: 86, quality: 0, influences: [] },
+    identity: { name: '守望之眼', type: '三相珠宝', category: 'jewel' },
+    facts: { identified: true },
+    stats: []
+  }
+  assert.equal(computeUniqueDustForModel(jewelModel), null)
+})
+
+test('挂单装备属性预览提取：含分组词缀、Tier、Roll 区间、标记清洗、奇术之尘与国际服汉化回填', () => {
+  const cnEntry = {
+    id: 'listing-ventor',
+    listing: {
+      price: { amount: 12, currency: 'chaos' }
+    },
+    item: {
+      frameType: 3,
+      name: '<<set:MS>>赌神芬多',
+      typeLine: '金光戒指',
+      baseType: '金光戒指',
+      ilvl: 85,
+      corrupted: true,
+      properties: [{ name: '品质（抗性词缀）', values: [['+20%', 1]], type: 6 }],
+      implicitMods: ['物品稀有度提高 14%'],
+      explicitMods: [
+        '+48 最大生命',
+        '物品数量提高 9%',
+        '-12% 火焰抗性'
+      ],
+      extended: {
+        category: 'accessories',
+        mods: {
+          implicit: [{ name: '', tier: '', magnitudes: [{ hash: 'implicit.stat_3917489142', min: '6', max: '15' }] }],
+          explicit: [
+            { name: '', tier: '', magnitudes: [{ hash: 'explicit.stat_3299347043', min: '0', max: '60' }] },
+            { name: '', tier: '', magnitudes: [{ hash: 'explicit.stat_2923486259', min: '-10', max: '10' }] },
+            { name: '', tier: '', magnitudes: [{ hash: 'explicit.stat_3372524247', min: '-25', max: '50' }] }
+          ]
+        },
+        hashes: {
+          implicit: [['implicit.stat_3917489142', [0]]],
+          explicit: [
+            ['explicit.stat_3299347043', [0]],
+            ['explicit.stat_2923486259', [1]],
+            ['explicit.stat_3372524247', [2]]
+          ]
+        }
+      }
+    }
+  }
+
+  const cnPreview = buildListingItemPreview(cnEntry, { serverMode: 'cn', language: 'cn' })
+  assert.equal(cnPreview.name, '赌神芬多')
+  assert.equal(cnPreview.rarity, 'unique')
+  assert.equal(cnPreview.quality, 20)
+  assert.equal(cnPreview.flags[0].key, 'corrupted')
+  assert.equal(cnPreview.modGroups.length, 2)
+  assert.deepEqual(cnPreview.modGroups[1].mods[1].ranges, ['-10~10'])
+  assert.equal(cnPreview.modGroups[1].mods[1].inlineText, '物品数量提高 9(-10~10)%')
+  assert.equal(cnPreview.modGroups[1].mods[1].statId, 'explicit.stat_2923486259')
+  assert.equal(cnPreview.modGroups[1].mods[1].rollPercent, 95)
+  assert.equal(cnPreview.modGroups[1].mods[2].inlineText, '-12(-25~50)% 火焰抗性')
+  assert.equal(cnPreview.dust?.currentDust, 29015)
+  assert.equal(cnPreview.dust?.dustPerChaos, 2418)
+
+  // 国际服英文挂单 + 简中汉化回填 + 稀有黄装 Tier 与武器 DPS
+  const mockResolver = {
+    localize(text, { locale } = {}) {
+      if (locale !== 'cn') return text
+      const map = {
+        'Steel Ring': '合金戒指',
+        '+78 to maximum Life': '+78 最大生命',
+        '+44% to Cold Resistance': '+44% 冰霜抗性'
+      }
+      return map[text] || text
+    }
+  }
+  const intlEntry = {
+    id: 'listing-intl-rare',
+    listing: { price: { amount: 2, currency: 'divine' } },
+    item: {
+      frameType: 2,
+      name: 'Miracle Band',
+      typeLine: 'Steel Ring',
+      baseType: 'Steel Ring',
+      ilvl: 86,
+      explicitMods: ['+78 to maximum Life', '+44% to Cold Resistance', 'Unmapped Custom Line'],
+      extended: {
+        category: 'accessories',
+        mods: {
+          explicit: [
+            { name: 'Virile', tier: 'P1', magnitudes: [{ hash: 'explicit.stat_3299347043', min: '70', max: '79' }] },
+            { name: 'of the Polar Bear', tier: 'S2', magnitudes: [{ hash: 'explicit.stat_4220027924', min: '42', max: '45' }] },
+            { name: '', tier: '', magnitudes: [] }
+          ]
+        },
+        hashes: {
+          explicit: [
+            ['explicit.stat_3299347043', [0]],
+            ['explicit.stat_4220027924', [1]],
+            ['explicit.stat_unknown', [2]]
+          ]
+        }
+      }
+    }
+  }
+
+  const intlPreview = buildListingItemPreview(intlEntry, {
+    serverMode: 'international',
+    language: 'cn',
+    localizationResolver: mockResolver
+  })
+  assert.equal(intlPreview.typeLine, '合金戒指')
+  assert.equal(intlPreview.modGroups[0].mods[0].text, '+78 最大生命')
+  assert.equal(intlPreview.modGroups[0].mods[0].inlineText, '+78(70-79) 最大生命')
+  assert.equal(intlPreview.modGroups[0].mods[0].tier, 'P1')
+  assert.equal(intlPreview.modGroups[0].mods[0].tierLabel, '前缀 T1')
+  assert.equal(intlPreview.modGroups[0].mods[0].tierRank, 1)
+  assert.deepEqual(intlPreview.modGroups[0].mods[0].ranges, ['70-79'])
+  assert.equal(intlPreview.modGroups[0].mods[1].text, '+44% 冰霜抗性')
+  assert.equal(intlPreview.modGroups[0].mods[1].inlineText, '+44(42-45)% 冰霜抗性')
+  assert.equal(intlPreview.modGroups[0].mods[1].tier, 'S2')
+  assert.equal(intlPreview.modGroups[0].mods[1].tierLabel, '后缀 T2')
+  assert.equal(intlPreview.modGroups[0].mods[1].tierRank, 2)
+  // 未命中汉化时安全回退英文
+  assert.equal(intlPreview.modGroups[0].mods[2].text, 'Unmapped Custom Line')
+  // 稀有装备不显示奇术之尘
+  assert.equal(intlPreview.dust, undefined)
+})
+
+test('真实官方 /api/trade/fetch 对象化词缀结构：无 extended.mods 时精准提取前/后缀 T 级、内联数值区间与 Two-Toned Boots 汉化消歧', () => {
+  const mockResolver = {
+    localize(text, { locale, tables, ids } = {}) {
+      if (locale !== 'cn') return text
+      // 模拟真实 baseitemtypes 中 Two-Toned Boots 因 3 变体同名导致不传 ids 时返回原文
+      if (text === 'Two-Toned Boots') {
+        if (ids?.includes('Metadata/Items/Armours/Boots/BootsAtlas1')) return '异色鞋(冰闪)'
+        if (ids?.includes('Metadata/Items/Armours/Boots/BootsAtlas2')) return '异色鞋 (火冰)'
+        if (ids?.includes('Metadata/Items/Armours/Boots/BootsAtlas3')) return '异色鞋 (火闪)'
+        if (tables?.includes('achievementitems')) return '异色鞋'
+        return text
+      }
+      const map = {
+        'Omen Wand': '预兆法杖',
+        'Citadel Bow': '城塞弓',
+        'Gold Ring': '金光戒指',
+        "Ventor's Gamble": '赌神芬多',
+        '+16% to Cold and Lightning Resistances': '+16% 冰霜与闪电抗性',
+        '+14% chance to Suppress Spell Damage': '法术伤害压制率 +14%',
+        '94% increased Evasion and Energy Shield': '该装备的闪避与能量护盾提高 94%',
+        '+123 to maximum Life': '+123 最大生命',
+        'Regenerate 74.3 Life per second': '每秒再生 74.3 生命',
+        '+13% to Item Rarity': '物品稀有度 +13%',
+        '14% increased Movement Speed': '移动速度加快 14%',
+        '41% increased Armour and Evasion': '该装备的护甲与闪避提高 41%',
+        '+1 to Level of all Spell Skill Gems': '所有法术主动技能石等级 +1',
+        'Adds 29 to 48 Fire Damage to Spells': '给法术附加 29 到 48 点火焰伤害',
+        'Adds 2 to 11 Lightning Damage': '附加 2 到 11 点闪电伤害',
+        '203% increased Physical Damage': '物理伤害提高 203%',
+        '13% increased Cast Speed': '施法速度加快 13%',
+        '+15% to Item Rarity': '物品稀有度 +15%',
+        '+21 to maximum Life': '+21 最大生命',
+        '+26% to Item Rarity': '物品稀有度 +26%',
+        '+4% to Fire Resistance': '+4% 火焰抗性',
+        '-9% to Cold Resistance': '-9% 冰霜抗性',
+        '14% reduced Mana Reservation Efficiency of Skills': '技能的魔力保留效能降低 14%'
+      }
+      return map[text] || text
+    },
+    aliasesFor(text) {
+      if (text === 'Two-Toned Boots') {
+        return ['Two-Toned Boots', '异色鞋', '異色鞋', '异色鞋 (火闪)', '异色鞋 (火冰)', '异色鞋(冰闪)']
+      }
+      return [text]
+    }
+  }
+
+  // 1. 复刻真机国际服稀有鞋 Corpse Spur / Two-Toned Boots（完整真实对象化结构，无 extended.mods）
+  const realBootsEntry = {
+    id: 'real-intl-two-toned-boots',
+    listing: { price: { amount: 2, currency: 'divine' } },
+    item: {
+      frameType: 2,
+      name: 'Corpse Spur',
+      typeLine: 'Two-Toned Boots',
+      baseType: 'Two-Toned Boots',
+      ilvl: 85,
+      sockets: [
+        { group: 0, attr: 'D', sColour: 'G' },
+        { group: 0, attr: 'D', sColour: 'G' },
+        { group: 0, attr: 'I', sColour: 'B' },
+        { group: 0, attr: 'I', sColour: 'B' }
+      ],
+      implicitMods: [
+        {
+          description: '+16% to Cold and Lightning Resistances',
+          domain: 'implicit',
+          hash: 'stat.implicit.stat_4277795662',
+          mods: [{ level: 78, magnitudes: [{ min: '16', max: '20' }] }]
+        }
+      ],
+      explicitMods: [
+        {
+          description: '41% increased Armour and Evasion',
+          flags: { fractured: true },
+          domain: 'fractured',
+          hash: 'stat.fractured.stat_2451402625',
+          mods: [{ name: "Mammoth's", tier: 'P1', level: 78, magnitudes: [{ min: '39', max: '42' }] }]
+        },
+        {
+          description: '+14% chance to Suppress Spell Damage',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3680664274',
+          mods: [{ name: 'of Snuffing', tier: 'S1', level: 85, magnitudes: [{ min: '13', max: '14' }] }]
+        },
+        {
+          description: '94% increased Evasion and Energy Shield',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_1999113824',
+          mods: [{ name: 'Illusory', tier: 'P1', level: 84, magnitudes: [{ min: '92', max: '100' }] }]
+        },
+        {
+          description: '+123 to maximum Life',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3299347043',
+          mods: [{ name: 'Rapturous', tier: 'P1', level: 86, magnitudes: [{ min: '120', max: '129' }] }]
+        },
+        {
+          description: 'Regenerate 74.3 Life per second',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3325883026',
+          mods: [{ name: 'of the Phoenix', tier: 'S1', level: 74, magnitudes: [{ min: '64.1', max: '96' }] }]
+        },
+        {
+          description: '+13% to [PlayerItemRarity|Item Rarity]',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3917489142',
+          mods: [{ name: 'of Excavation', tier: 'S5', level: 30, magnitudes: [{ min: '11', max: '15' }] }]
+        },
+        {
+          description: '14% increased Movement Speed',
+          flags: { crafted: true },
+          domain: 'crafted',
+          hash: 'stat.crafted.stat_2250533757',
+          mods: [{ name: 'Upgraded', tier: 'R2', level: 40, magnitudes: [{ min: '13', max: '15' }] }]
+        }
+      ],
+      extended: {
+        ev: 314,
+        es: 65,
+        base_defence_percentile: 49,
+        hashes: {
+          implicit: [['implicit.stat_4277795662', [0]]],
+          explicit: [['explicit.stat_3680664274', [0]]]
+        }
+      }
+    }
+  }
+
+  const bootsPreview = buildListingItemPreview(realBootsEntry, {
+    serverMode: 'international',
+    language: 'cn',
+    localizationResolver: mockResolver
+  })
+  assert.equal(bootsPreview.typeLine, '异色鞋（冰闪）')
+  const implicitGroup = bootsPreview.modGroups.find((g) => g.type === 'implicit')
+  const fracturedGroup = bootsPreview.modGroups.find((g) => g.type === 'fractured')
+  const explicitGroup = bootsPreview.modGroups.find((g) => g.type === 'explicit')
+  const craftedGroup = bootsPreview.modGroups.find((g) => g.type === 'crafted')
+
+  assert.equal(implicitGroup.mods[0].inlineText, '+16(16-20)% 冰霜与闪电抗性')
+  assert.equal(implicitGroup.mods[0].statId, 'implicit.stat_4277795662')
+  assert.equal(fracturedGroup.mods[0].tierLabel, '前缀 T1')
+  assert.equal(fracturedGroup.mods[0].inlineText, '该装备的护甲与闪避提高 41(39-42)%')
+
+  assert.equal(explicitGroup.mods[0].tierLabel, '后缀 T1')
+  assert.equal(explicitGroup.mods[0].tierRank, 1)
+  assert.equal(explicitGroup.mods[0].statId, 'explicit.stat_3680664274')
+  assert.equal(explicitGroup.mods[0].inlineText, '法术伤害压制率 +14(13-14)%')
+  assert.equal(explicitGroup.mods[1].tierLabel, '前缀 T1')
+  assert.equal(explicitGroup.mods[1].inlineText, '该装备的闪避与能量护盾提高 94(92-100)%')
+  assert.equal(explicitGroup.mods[2].tierLabel, '前缀 T1')
+  assert.equal(explicitGroup.mods[2].inlineText, '+123(120-129) 最大生命')
+  assert.equal(explicitGroup.mods[3].tierLabel, '后缀 T1')
+  assert.equal(explicitGroup.mods[3].inlineText, '每秒再生 74.3(64.1-96) 生命')
+  assert.equal(explicitGroup.mods[4].tierLabel, '后缀 T5')
+  assert.equal(explicitGroup.mods[4].tierRank, 5)
+  assert.equal(explicitGroup.mods[4].inlineText, '物品稀有度 +13(11-15)%')
+
+  assert.equal(craftedGroup.mods[0].craftedBadgeLabel, '前缀·工艺')
+  assert.equal(craftedGroup.mods[0].inlineText, '移动速度加快 14(13-15)%')
+
+  // 无防御/基底提示的未鉴定 Two-Toned Boots 也能安全回退为“异色鞋”
+  const unidBoots = buildListingItemPreview({
+    id: 'unid-two-toned',
+    item: { frameType: 2, typeLine: 'Two-Toned Boots', baseType: 'Two-Toned Boots', identified: false, ilvl: 84 }
+  }, { serverMode: 'international', language: 'cn', localizationResolver: mockResolver })
+  assert.equal(unidBoots.typeLine, '异色鞋')
+
+  // 2. 真实固定单值 +1 技能石等级 T1 + 双数值点伤（含首槽固定/次槽浮动）+ 双前缀叠加 + 后缀工艺
+  const realWeaponEntry = {
+    id: 'real-intl-weapon',
+    listing: { price: { amount: 5, currency: 'divine' } },
+    item: {
+      frameType: 2,
+      name: 'Blood Chant',
+      typeLine: 'Omen Wand',
+      baseType: 'Omen Wand',
+      ilvl: 84,
+      explicitMods: [
+        {
+          description: '+1 to Level of all Spell Skill Gems',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_124131830',
+          mods: [{ name: "Magister's", tier: 'P1', level: 55, magnitudes: [{ min: '1', max: '1' }] }]
+        },
+        {
+          description: 'Adds 29 to 48 Fire Damage to Spells',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_1133016593',
+          mods: [{
+            name: 'Flaming',
+            tier: 'P5',
+            level: 33,
+            magnitudes: [{ min: '22', max: '29' }, { min: '43', max: '51' }]
+          }]
+        },
+        {
+          description: 'Adds 2 to 11 Lightning Damage',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3336890334',
+          mods: [{
+            name: 'Humming',
+            tier: 'P10',
+            level: 3,
+            magnitudes: [{ min: '2', max: '2' }, { min: '10', max: '11' }]
+          }]
+        },
+        {
+          description: '203% increased Physical Damage',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_1509134228',
+          mods: [
+            { name: "Emperor's", tier: 'P2', level: 73, magnitudes: [{ min: '65', max: '74' }] },
+            { name: 'Cruel', tier: 'P3', level: 60, magnitudes: [{ min: '135', max: '154' }] }
+          ]
+        },
+        {
+          description: '13% increased Cast Speed',
+          flags: { crafted: true },
+          domain: 'crafted',
+          hash: 'stat.crafted.stat_2891184298',
+          mods: [{ name: 'of Craft', tier: 'R1', level: 30, magnitudes: [{ min: '10', max: '13' }] }]
+        }
+      ],
+      extended: { dps: 128.4, pdps: 84.2, edps: 44.2 }
+    }
+  }
+
+  const weaponPreview = buildListingItemPreview(realWeaponEntry, {
+    serverMode: 'international',
+    language: 'cn',
+    localizationResolver: mockResolver
+  })
+  const wExplicit = weaponPreview.modGroups.find((g) => g.type === 'explicit').mods
+  const wCrafted = weaponPreview.modGroups.find((g) => g.type === 'crafted').mods
+
+  // 固定值 +1 技能石等级：显示 前缀 T1，不显示 (1-1)
+  assert.equal(wExplicit[0].tierLabel, '前缀 T1')
+  assert.equal(wExplicit[0].inlineText, '所有法术主动技能石等级 +1')
+  assert.equal(wExplicit[0].ranges, undefined)
+
+  // 双数值点伤：两个数值各自紧跟括号区间
+  assert.equal(wExplicit[1].tierLabel, '前缀 T5')
+  assert.equal(wExplicit[1].inlineText, '给法术附加 29(22-29) 到 48(43-51) 点火焰伤害')
+
+  // 首槽固定 2-2 + 次槽浮动 10-11：绝不错位贴到 2 后面
+  assert.equal(wExplicit[2].inlineText, '附加 2 到 11(10-11) 点闪电伤害')
+
+  // 双前缀叠加：显示 前缀 T2+T3，上下界累加为 200-228
+  assert.equal(wExplicit[3].tier, 'P2+P3')
+  assert.equal(wExplicit[3].tierLabel, '前缀 T2+T3')
+  assert.equal(wExplicit[3].tierRank, 2)
+  assert.equal(wExplicit[3].inlineText, '物理伤害提高 203(200-228)%')
+
+  // 后缀大师工艺
+  assert.equal(wCrafted[0].craftedBadgeLabel, '后缀·工艺')
+  assert.equal(wCrafted[0].inlineText, '施法速度加快 13(10-13)%')
+
+  // 3. 真实 Ventor's Gamble 赌神芬多传奇戒指（正负区间 + reduced 反向 roll + 无空白 T 级 + 奇术之尘）
+  const realVentorEntry = {
+    id: 'real-intl-ventor',
+    listing: { price: { amount: 15, currency: 'chaos' } },
+    item: {
+      frameType: 3,
+      name: "Ventor's Gamble",
+      typeLine: 'Gold Ring',
+      baseType: 'Gold Ring',
+      ilvl: 85,
+      implicitMods: [
+        {
+          description: '+15% to [PlayerItemRarity|Item Rarity]',
+          domain: 'implicit',
+          hash: 'stat.implicit.stat_3917489142',
+          mods: [{ level: 25, magnitudes: [{ min: '6', max: '15' }] }]
+        }
+      ],
+      explicitMods: [
+        {
+          description: '+21 to maximum Life',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3299347043',
+          mods: [{ level: 82, magnitudes: [{ min: '0', max: '60' }] }]
+        },
+        {
+          description: '+26% to [PlayerItemRarity|Item Rarity]',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3917489142',
+          mods: [{ magnitudes: [{ min: '-40', max: '40' }] }]
+        },
+        {
+          description: '+4% to Fire Resistance',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3372524247',
+          mods: [{ magnitudes: [{ min: '-25', max: '50' }] }]
+        },
+        {
+          description: '-9% to Cold Resistance',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_4220027924',
+          mods: [{ magnitudes: [{ min: '-25', max: '50' }] }]
+        },
+        {
+          description: '14% reduced Mana Reservation Efficiency of Skills',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_4237190083',
+          mods: [{ magnitudes: [{ min: '-15', max: '15' }] }]
+        }
+      ],
+      extended: { category: 'accessories' }
+    }
+  }
+
+  const ventorPreview = buildListingItemPreview(realVentorEntry, {
+    serverMode: 'international',
+    language: 'cn',
+    localizationResolver: mockResolver
+  })
+  assert.equal(ventorPreview.name, '赌神芬多')
+  assert.equal(ventorPreview.typeLine, '金光戒指')
+  assert.equal(ventorPreview.dust?.currentDust, 20725)
+  assert.equal(ventorPreview.dust?.dustPerChaos, 1382)
+  const vExplicit = ventorPreview.modGroups.find((g) => g.type === 'explicit').mods
+  assert.equal(vExplicit[0].tierLabel, undefined)
+  assert.equal(vExplicit[0].inlineText, '+21(0-60) 最大生命')
+  assert.equal(vExplicit[1].inlineText, '物品稀有度 +26(-40~40)%')
+  assert.equal(vExplicit[2].inlineText, '+4(-25~50)% 火焰抗性')
+  assert.equal(vExplicit[3].inlineText, '-9(-25~50)% 冰霜抗性')
+  assert.equal(vExplicit[4].inlineText, '技能的魔力保留效能降低 14(-15~15)%')
+  assert.equal(vExplicit[4].rollPercent, 3)
+
+  // 4. 验证前端预览卡片已彻底移除右侧独立区间胶囊并采用内联区间 + 分级 T 级徽标
+  const cardVue = source('src/domains/priceCheck/ListingItemPreviewCard.vue')
+  assert.doesNotMatch(cardVue, /lpc-mod-range/)
+  assert.match(cardVue, /lpc-inline-range/)
+  assert.match(cardVue, /tier-t1/)
+  assert.match(cardVue, /tier-t23/)
+  assert.match(cardVue, /tier-low/)
+})
+
+test('PriceCheckService：剔除 overlay IPC 冗余 rawEntries、透传 hasHideoutToken，并验证一键进藏身处与过期令牌刷新重试', async () => {
+  const closedReasons = []
+  let overlayState = null
+  const travelCalls = []
+  const fetchCalls = []
+
+  const overlay = {
+    create(snapshot) { overlayState = structuredClone(snapshot) },
+    update(snapshot) { overlayState = { ...(overlayState || {}), ...structuredClone(snapshot) } },
+    getState() { return overlayState ? structuredClone(overlayState) : null },
+    close(reason) { closedReasons.push(reason) }
+  }
+
+  let failFirstExpired = true
+  const client = {
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    clearCache() {},
+    async fetch(queryId, ids) {
+      fetchCalls.push({ queryId, ids })
+      if (ids[0] === 'listing-expired') {
+        return { result: [{ id: 'listing-expired', listing: { hideout_token: 'tok_refreshed_ok' } }] }
+      }
+      if (ids[0] === 'listing-sold') {
+        return { result: [] }
+      }
+      return { result: [] }
+    },
+    async travelToHideout(token) {
+      travelCalls.push(token)
+      if (token === 'tok_expired' && failFirstExpired) {
+        failFirstExpired = false
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '国服交易接口返回 HTTP 400', { status: 400 })
+      }
+      if (token === 'tok_rate_limit') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '国服交易接口已限制请求频率，请在 5 秒后重试', { retryAfter: 5 })
+      }
+      return { success: true }
+    }
+  }
+
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'MyAccount' }) },
+    client,
+    catalog: { items: [], stats: [], currencyLabels: { chaos: '混沌石', divine: '神圣石' } },
+    catalogStatus: { provider: 'official', gameVersion: '3.30.0', counts: { stats: 0 } },
+    overlay
+  })
+  service.updateRuntime({ enabled: true, league: 'S30' })
+
+  const sampleModel = {
+    item: { rarity: '传奇', name: '赌神芬多', baseType: '金光戒指', category: '戒指', itemLevel: 85, quality: 0, influences: [] },
+    identity: { name: '赌神芬多', type: '金光戒指', category: 'accessory.ring' },
+    facts: { identified: true, corrupted: false },
+    stats: []
+  }
+  const rawEntries = [
+    {
+      id: 'listing-ok',
+      item: { frameType: 3, name: '赌神芬多', typeLine: '金光戒指', ilvl: 85, explicitMods: ['+45 最大生命'], extended: { category: 'accessories' } },
+      listing: {
+        indexed: new Date().toISOString(),
+        method: 'securable',
+        hideout_token: 'tok_direct_1',
+        whisper: '@Seller1 hi',
+        price: { amount: 10, currency: 'chaos' },
+        account: { name: 'Seller1', online: {} }
+      }
+    },
+    {
+      id: 'listing-expired',
+      item: { frameType: 3, name: '赌神芬多', typeLine: '金光戒指', ilvl: 84, explicitMods: ['+30 最大生命'], extended: { category: 'accessories' } },
+      listing: {
+        indexed: new Date().toISOString(),
+        method: 'psapi',
+        hideout_token: 'tok_expired',
+        whisper: '@Seller2 hi',
+        price: { amount: 15, currency: 'chaos' },
+        account: { name: 'Seller2', online: {} }
+      }
+    },
+    {
+      id: 'listing-no-token',
+      item: { frameType: 3, name: '赌神芬多', typeLine: '金光戒指', ilvl: 84, explicitMods: ['+20 最大生命'], extended: { category: 'accessories' } },
+      listing: {
+        indexed: new Date().toISOString(),
+        whisper: '@Seller3 hi',
+        price: { amount: 20, currency: 'chaos' },
+        account: { name: 'Seller3', online: {} }
+      }
+    },
+    {
+      id: 'listing-rl',
+      item: { frameType: 3, name: '赌神芬多', typeLine: '金光戒指', ilvl: 84, extended: { category: 'accessories' } },
+      listing: {
+        hideout_token: 'tok_rate_limit',
+        price: { amount: 25, currency: 'chaos' },
+        account: { name: 'Seller4', online: {} }
+      }
+    }
+  ]
+
+  const result = service.createResult('q_test_123', 4, rawEntries, 'S30', sampleModel)
+  service.latest = {
+    league: 'S30',
+    model: sampleModel,
+    result,
+    rawEntries,
+    remainingResultIds: []
+  }
+  service.updateOverlay({ status: 'ready', ...service.latest })
+
+  // 1. 验证 overlaySnapshot 剔除了 rawEntries，但包含 itemDust、itemPreview 与 hasHideoutToken
+  const snap = overlay.getState()
+  assert.equal(snap.rawEntries, undefined, '发往浮窗的快照不应包含冗余 rawEntries')
+  assert.equal(snap.itemDust?.currentDust, 20725)
+  assert.equal(snap.itemDust?.q20Dust, 29015)
+  assert.equal(snap.result.listings[0].hasHideoutToken, true)
+  assert.equal(snap.result.listings[0].itemPreview?.dust?.currentDust, 20725)
+  assert.equal(snap.result.listings[2].hasHideoutToken, false)
+
+  // 2. 直接携带有效 hideout_token 前往藏身处：成功后关闭浮窗并归还焦点
+  const r1 = await service.travelToHideout({ listingId: 'listing-ok', queryId: 'q_test_123' })
+  assert.deepEqual(r1, { travelled: true, refreshedToken: false })
+  assert.equal(travelCalls[0], 'tok_direct_1')
+  assert.equal(closedReasons.at(-1), PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+
+  // 3. 令牌 400 过期时自动 fetch 刷新令牌并重试成功
+  const r2 = await service.travelToHideout({ listingId: 'listing-expired', queryId: 'q_test_123' })
+  assert.deepEqual(r2, { travelled: true, refreshedToken: true })
+  assert.deepEqual(fetchCalls[0], { queryId: 'q_test_123', ids: ['listing-expired'] })
+  assert.equal(travelCalls.at(-1), 'tok_refreshed_ok')
+  assert.equal(closedReasons.length, 2)
+
+  // 4. 挂单已售出/无令牌：不关闭浮窗并抛出清晰中文错误
+  await assert.rejects(
+    () => service.travelToHideout({ listingId: 'listing-sold', queryId: 'q_test_123' }),
+    /已售出或暂不支持直接前往藏身处/
+  )
+  assert.equal(closedReasons.length, 2)
+
+  // 5. 触发 429 频控：不关闭浮窗并透传频控错误
+  await assert.rejects(
+    () => service.travelToHideout({ listingId: 'listing-rl', queryId: 'q_test_123' }),
+    /限制请求频率/
+  )
+  assert.equal(closedReasons.length, 2)
+})
+
+test('serverIpcPolicy 双服均放行 price-check-travel-to-hideout 且前端布局符合规范', () => {
+  assert.equal(serverChannelFailure({ id: 'cn', capabilities: {} }, 'price-check-travel-to-hideout', false, []), null)
+  assert.equal(serverChannelFailure({ id: 'international', capabilities: {} }, 'price-check-travel-to-hideout', false, []), null)
+
+  const overlayVue = source('src/domains/priceCheck/PriceCheckOverlayView.vue')
+  // 挂单列表仅保留 6 列：价格 | 物等 | 状态 | 时间 | 卖家 | 藏身处（移除最右侧复制私聊列）
+  assert.match(overlayVue, /<div class="listing-head">\s*<span>价格<\/span><span[^>]*>物等<\/span><span[^>]*>状态<\/span><span[^>]*>时间<\/span><span>卖家<\/span><span[^>]*>藏身处<\/span>\s*<\/div>/)
+  assert.match(overlayVue, /进藏身处/)
+  assert.match(overlayVue, /travel-unavailable/)
+  assert.match(overlayVue, /普通在线挂单暂不支持直传藏身处/)
+  assert.doesNotMatch(overlayVue, /复制私聊|handleCopyWhisper|copyWhisper|copiedListingId|copy-placeholder/)
+  // 严禁在查价浮窗中使用 forward 穿透
+  assert.doesNotMatch(overlayVue, /setIgnoreMouseEvents/)
+})

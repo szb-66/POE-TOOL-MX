@@ -21,7 +21,7 @@ public static class NativeBundleValidation {
         NoLinks(target);
         return target;
     }
-    private static void ValidateRelative(string relative) {
+    internal static void ValidateRelative(string relative) {
         if (string.IsNullOrEmpty(relative) || relative.Length > MaxPathBytes || Path.IsPathRooted(relative) || relative.Contains('\\') ||
             relative.Any(character => character < 32 || character == ':' || character == '\0') ||
             relative.Split('/').Any(part => part.Length == 0 || part is "." or ".." || part.EndsWith(' ') || part.EndsWith('.'))) throw new InvalidDataException("Invalid relative bundle path");
@@ -48,7 +48,7 @@ public static class NativeBundleValidation {
 
     private static int Int(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(offset, 4));
     private static void Require(bool condition, string reason) { if (!condition) throw new InvalidDataException(reason); }
-    private static void ValidateEnvelope(Stream stream, int maximumDecodedBytes = int.MaxValue) {
+    internal static void ValidateEnvelope(Stream stream, int maximumDecodedBytes = int.MaxValue) {
         Require(stream.CanSeek && stream.Length >= 60, "Truncated bundle header");
         stream.Position = 0;
         Span<byte> header = stackalloc byte[60]; stream.ReadExactly(header);
@@ -137,6 +137,28 @@ public static class NativeBundleValidation {
             if (inBase) prefixes.Add((combined, depth));
             position++;
         }
+    }
+
+    internal static byte[] BuildRawEnvelope(byte[] payload) {
+        int count = payload.Length == 0 ? 0 : 1, packed = count == 0 ? 0 : payload.Length + 2;
+        byte[] output = new byte[60 + count * 4 + packed];
+        BinaryPrimitives.WriteInt32LittleEndian(output, payload.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(4), packed);
+        BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(8), 48 + 4 * count);
+        BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(12), 8);
+        BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(16), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(output.AsSpan(20), payload.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(output.AsSpan(28), packed);
+        BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(36), count);
+        BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(40), 262144);
+        if (count != 0) { BinaryPrimitives.WriteInt32LittleEndian(output.AsSpan(60), packed); output[64] = 0xcc; output[65] = 6; payload.CopyTo(output, 66); }
+        return output;
+    }
+
+    internal static byte[] BuildEmptyIndexEnvelope() {
+        byte[] empty = new byte[12 + 60];
+        BuildRawEnvelope([]).CopyTo(empty, 12);
+        return BuildRawEnvelope(empty);
     }
 
     public static int SelfTest(string directory) {

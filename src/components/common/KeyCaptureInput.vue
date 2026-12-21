@@ -42,28 +42,85 @@ const emit = defineEmits(['update:modelValue', 'change'])
 const capturing = ref(false)
 const root = ref(null)
 const activeModifiers = new Set()
+let captureSession = 0
+let capturePending = false
+let captureSuspendedBySelf = false
+let isUnmounted = false
 
-async function startCapture(event) {
-  if (props.disabled) return
-  if (!capturing.value) await electronApi.shortcut.beginCapture()
-  capturing.value = true
-  event.currentTarget?.focus?.()
+function attachCaptureListeners() {
   window.addEventListener('keydown', handleKeydown, true)
   window.addEventListener('keyup', handleKeyup, true)
   window.addEventListener('pointerdown', handleOutsidePointer, true)
+  window.addEventListener('blur', handleWindowBlur, true)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange, true)
+  }
 }
 
-async function stopCapture() {
-  capturing.value = false
-  activeModifiers.clear()
+function detachCaptureListeners() {
   window.removeEventListener('keydown', handleKeydown, true)
   window.removeEventListener('keyup', handleKeyup, true)
   window.removeEventListener('pointerdown', handleOutsidePointer, true)
-  await electronApi.shortcut.endCapture()
+  window.removeEventListener('blur', handleWindowBlur, true)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange, true)
+  }
+}
+
+async function startCapture(event) {
+  if (props.disabled) return
+  if (capturing.value || capturePending) {
+    event?.currentTarget?.focus?.()
+    return
+  }
+  const session = ++captureSession
+  capturePending = true
+  attachCaptureListeners()
+  try {
+    await electronApi.shortcut.beginCapture()
+  } catch {
+    if (session === captureSession) {
+      capturePending = false
+      capturing.value = false
+      activeModifiers.clear()
+      detachCaptureListeners()
+    }
+    return
+  }
+  if (isUnmounted || session !== captureSession || !capturePending) {
+    try {
+      await electronApi.shortcut.endCapture()
+    } catch {
+      /* 忽略取消竞态下的结束录制异常 */
+    }
+    return
+  }
+  capturePending = false
+  captureSuspendedBySelf = true
+  capturing.value = true
+  event?.currentTarget?.focus?.()
+}
+
+async function stopCapture({ blur = false } = {}) {
+  captureSession += 1
+  const shouldEndCapture = captureSuspendedBySelf
+  capturePending = false
+  captureSuspendedBySelf = false
+  capturing.value = false
+  activeModifiers.clear()
+  detachCaptureListeners()
+  if (blur) root.value?.blur?.()
+  if (shouldEndCapture) {
+    try {
+      await electronApi.shortcut.endCapture()
+    } catch {
+      /* 忽略结束录制异常，确保本地录制态已退出 */
+    }
+  }
 }
 
 async function cancelCapture() {
-  await stopCapture()
+  await stopCapture({ blur: true })
 }
 
 function clearValue() {
@@ -74,6 +131,16 @@ function clearValue() {
 
 function handleOutsidePointer(event) {
   if (!root.value?.contains(event.target)) void cancelCapture()
+}
+
+function handleWindowBlur() {
+  if (capturing.value || capturePending) void cancelCapture()
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && (capturing.value || capturePending)) {
+    void cancelCapture()
+  }
 }
 
 function handleKeyup(event) {
@@ -89,13 +156,14 @@ async function handleKeydown(event) {
   if (result.type === 'cancel') return cancelCapture()
   if (result.type === 'clear' && !props.allowEmpty) return
   if (result.type === 'pending') return
-  await stopCapture()
+  await stopCapture({ blur: true })
   emit('update:modelValue', result.value)
   emit('change', result.value)
 }
 
 onBeforeUnmount(() => {
-  if (capturing.value) void stopCapture()
+  isUnmounted = true
+  if (capturing.value || capturePending || captureSuspendedBySelf) void stopCapture()
 })
 </script>
 

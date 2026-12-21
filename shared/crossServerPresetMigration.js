@@ -1,7 +1,17 @@
 import { createDefaultCombatAssist, normalizeCombatAssist } from './combatAssist.js'
+import {
+  MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY,
+  MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
+  MAP_MECHANIC_ROLLER_STORAGE_KEY,
+  UNIVERSAL_MECHANIC_PRESET_ID,
+  buildMechanicPresetSemanticSignature,
+  createDefaultMechanicRollerPresets,
+  isUntouchedLegacyBuiltinMechanicPreset,
+  normalizeMechanicPreset
+} from './mapMechanicRoller.js'
 
 export const CROSS_SERVER_MIGRATION_FLAG_KEY = 'crossServerPresets:migrationVersion'
-export const CROSS_SERVER_MIGRATION_VERSION = '1'
+export const CROSS_SERVER_MIGRATION_VERSION = '2'
 export const STORY_CONTEXT_STORAGE_KEY = 'storyGuide:context:v1'
 
 const INTL_PREFIX = 'server:international:'
@@ -273,6 +283,131 @@ function migrateCombatAssist(storage) {
   return true
 }
 
+function stripMechanicPresetsFromRuntime(rawObj, nextActivePresetId) {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return null
+  const { presets: _removed, ...rest } = rawObj
+  return {
+    ...rest,
+    schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
+    ...(nextActivePresetId ? { activePresetId: nextActivePresetId } : {})
+  }
+}
+
+export function migrateMapMechanicRollerPresets(storage) {
+  const cnKey = MAP_MECHANIC_ROLLER_STORAGE_KEY
+  const intlKey = `${INTL_PREFIX}${MAP_MECHANIC_ROLLER_STORAGE_KEY}`
+  const sharedKey = MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY
+
+  const cnRaw = readJson(storage, cnKey)
+  const intlRaw = readJson(storage, intlKey)
+  const sharedRaw = readJson(storage, sharedKey)
+
+  const cnHasPresets = Array.isArray(cnRaw?.presets)
+  const intlHasPresets = Array.isArray(intlRaw?.presets)
+  const sharedList = Array.isArray(sharedRaw?.presets)
+    ? sharedRaw.presets
+    : Array.isArray(sharedRaw)
+      ? sharedRaw
+      : null
+
+  if (!cnHasPresets && !intlHasPresets) return false
+
+  const merged = []
+  const usedIds = new Set()
+  const usedNames = new Set()
+  const existingSignatures = new Map()
+  const cnIdRemap = new Map()
+  const intlIdRemap = new Map()
+  let sawLegacyUntouched = false
+
+  const registerKeptPreset = (rawPreset, { isIntl = false } = {}) => {
+    if (!rawPreset || typeof rawPreset !== 'object') return
+    const originalId = String(rawPreset.id || '').trim()
+    if (isUntouchedLegacyBuiltinMechanicPreset(rawPreset)) {
+      sawLegacyUntouched = true
+      if (originalId) {
+        if (isIntl) intlIdRemap.set(originalId, UNIVERSAL_MECHANIC_PRESET_ID)
+        else cnIdRemap.set(originalId, UNIVERSAL_MECHANIC_PRESET_ID)
+      }
+      return
+    }
+
+    const normalized = normalizeMechanicPreset(rawPreset, merged.length)
+    const sig = buildMechanicPresetSemanticSignature(normalized)
+    if (existingSignatures.has(sig)) {
+      const targetId = existingSignatures.get(sig)
+      if (originalId) {
+        if (isIntl) intlIdRemap.set(originalId, targetId)
+        else cnIdRemap.set(originalId, targetId)
+      }
+      return
+    }
+
+    const nextId = usedIds.has(normalized.id)
+      ? allocateUniqueId(isIntl ? `${normalized.id}_intl` : normalized.id, usedIds)
+      : (usedIds.add(normalized.id), normalized.id)
+    const nextName = allocateUniqueName(normalized.name, usedNames, isIntl)
+    const finalPreset = { ...normalized, id: nextId, name: nextName }
+    merged.push(finalPreset)
+    existingSignatures.set(sig, nextId)
+    if (originalId) {
+      if (isIntl) intlIdRemap.set(originalId, nextId)
+      else cnIdRemap.set(originalId, nextId)
+    }
+  }
+
+  for (const preset of sharedList || []) {
+    registerKeptPreset(preset, { isIntl: false })
+  }
+  for (const preset of cnHasPresets ? cnRaw.presets : []) {
+    registerKeptPreset(preset, { isIntl: false })
+  }
+  for (const preset of intlHasPresets ? intlRaw.presets : []) {
+    registerKeptPreset(preset, { isIntl: true })
+  }
+
+  if (sawLegacyUntouched || merged.length === 0) {
+    const universalPreset = createDefaultMechanicRollerPresets('zh-CN')[0]
+    const universalSig = buildMechanicPresetSemanticSignature(universalPreset)
+    const hasUniversal = merged.some(item => (
+      item.id === UNIVERSAL_MECHANIC_PRESET_ID
+      || buildMechanicPresetSemanticSignature(item) === universalSig
+    ))
+    if (!hasUniversal) {
+      const nextId = usedIds.has(universalPreset.id)
+        ? allocateUniqueId(universalPreset.id, usedIds)
+        : (usedIds.add(universalPreset.id), universalPreset.id)
+      const nextName = usedNames.has(universalPreset.name)
+        ? allocateUniqueName(universalPreset.name, usedNames, false)
+        : (usedNames.add(universalPreset.name), universalPreset.name)
+      merged.unshift({ ...universalPreset, id: nextId, name: nextName })
+    }
+  }
+
+  const resolveActiveId = (requested, idRemap) => {
+    const rawId = String(requested || '').trim()
+    const mapped = rawId ? (idRemap.get(rawId) || rawId) : ''
+    if (mapped && merged.some(item => item.id === mapped)) return mapped
+    return merged[0]?.id || UNIVERSAL_MECHANIC_PRESET_ID
+  }
+
+  storage.setItem(sharedKey, JSON.stringify({
+    schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
+    presets: merged
+  }))
+
+  if (cnRaw && cnHasPresets) {
+    const nextCn = stripMechanicPresetsFromRuntime(cnRaw, resolveActiveId(cnRaw.activePresetId, cnIdRemap))
+    if (nextCn) storage.setItem(cnKey, JSON.stringify(nextCn))
+  }
+  if (intlRaw && intlHasPresets) {
+    const nextIntl = stripMechanicPresetsFromRuntime(intlRaw, resolveActiveId(intlRaw.activePresetId, intlIdRemap))
+    if (nextIntl) storage.setItem(intlKey, JSON.stringify(nextIntl))
+  }
+
+  return true
+}
+
 const checkedStorages = new WeakSet()
 
 export function migrateCrossServerPresets(storage) {
@@ -281,43 +416,58 @@ export function migrateCrossServerPresets(storage) {
   }
   if (checkedStorages.has(storage)) return { migrated: false }
   try {
-    if (storage.getItem(CROSS_SERVER_MIGRATION_FLAG_KEY) === CROSS_SERVER_MIGRATION_VERSION) {
+    const currentVersion = Number(storage.getItem(CROSS_SERVER_MIGRATION_FLAG_KEY) || 0)
+    const targetVersion = Number(CROSS_SERVER_MIGRATION_VERSION)
+    if (currentVersion >= targetVersion) {
       checkedStorages.add(storage)
       return { migrated: false }
     }
-    const hasLegacyIntlData = PRESET_LIST_SPECS.some(spec => storage.getItem(`${INTL_PREFIX}${spec.key}`) != null)
+
+    const needV1 = currentVersion < 1
+    const hasLegacyV1Data = needV1 && (
+      PRESET_LIST_SPECS.some(spec => storage.getItem(`${INTL_PREFIX}${spec.key}`) != null)
       || storage.getItem(`${INTL_PREFIX}storyGuide:v1`) != null
       || Object.hasOwn(readJson(storage, `${INTL_PREFIX}settings`) || {}, 'combatAssist')
+    )
+    const cnMechanicRaw = readJson(storage, MAP_MECHANIC_ROLLER_STORAGE_KEY)
+    const intlMechanicRaw = readJson(storage, `${INTL_PREFIX}${MAP_MECHANIC_ROLLER_STORAGE_KEY}`)
+    const hasLegacyMechanicData = Array.isArray(cnMechanicRaw?.presets) || Array.isArray(intlMechanicRaw?.presets)
 
-    if (!hasLegacyIntlData) {
+    if (!hasLegacyV1Data && !hasLegacyMechanicData) {
       checkedStorages.add(storage)
       return { migrated: false }
     }
 
     let migratedCount = 0
-    for (const spec of PRESET_LIST_SPECS) {
-      const intlKey = `${INTL_PREFIX}${spec.key}`
-      const intlList = readJson(storage, intlKey)
-      if (!Array.isArray(intlList)) {
-        if (storage.getItem(intlKey) != null) storage.removeItem(intlKey)
-        continue
-      }
-      const cnList = readJson(storage, spec.key)
-      const { changed, merged, idRemap } = mergePresetLists(cnList, intlList, spec)
-      if (changed && Array.isArray(merged)) {
-        storage.setItem(spec.key, JSON.stringify(merged))
-        const intlCurrentKey = `${INTL_PREFIX}${spec.currentKey}`
-        const currentIntlId = storage.getItem(intlCurrentKey)
-        if (currentIntlId && idRemap.has(currentIntlId)) {
-          storage.setItem(intlCurrentKey, idRemap.get(currentIntlId))
+    if (hasLegacyV1Data) {
+      for (const spec of PRESET_LIST_SPECS) {
+        const intlKey = `${INTL_PREFIX}${spec.key}`
+        const intlList = readJson(storage, intlKey)
+        if (!Array.isArray(intlList)) {
+          if (storage.getItem(intlKey) != null) storage.removeItem(intlKey)
+          continue
         }
-        migratedCount += 1
+        const cnList = readJson(storage, spec.key)
+        const { changed, merged, idRemap } = mergePresetLists(cnList, intlList, spec)
+        if (changed && Array.isArray(merged)) {
+          storage.setItem(spec.key, JSON.stringify(merged))
+          const intlCurrentKey = `${INTL_PREFIX}${spec.currentKey}`
+          const currentIntlId = storage.getItem(intlCurrentKey)
+          if (currentIntlId && idRemap.has(currentIntlId)) {
+            storage.setItem(intlCurrentKey, idRemap.get(currentIntlId))
+          }
+          migratedCount += 1
+        }
+        storage.removeItem(intlKey)
       }
-      storage.removeItem(intlKey)
+
+      if (migrateStoryData(storage)) migratedCount += 1
+      if (migrateCombatAssist(storage)) migratedCount += 1
     }
 
-    if (migrateStoryData(storage)) migratedCount += 1
-    if (migrateCombatAssist(storage)) migratedCount += 1
+    if (hasLegacyMechanicData && migrateMapMechanicRollerPresets(storage)) {
+      migratedCount += 1
+    }
 
     storage.setItem(CROSS_SERVER_MIGRATION_FLAG_KEY, CROSS_SERVER_MIGRATION_VERSION)
     checkedStorages.add(storage)

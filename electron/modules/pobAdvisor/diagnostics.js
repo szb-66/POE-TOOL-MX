@@ -1,5 +1,6 @@
 import { pobLocalizer } from './localizer.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
+import { detectMercenaryBuildProfile, getMercenaryArchetype } from '../../../shared/pobAdvisor.js'
 import { resolveDiagnosticThresholds } from '../../../shared/pobAdvisorPatchRules.js'
 
 let activeDiagnosticThresholdsFingerprint = ''
@@ -426,7 +427,40 @@ export function runDiagnostics(snapshot, options = {}) {
   }
 
   const resistanceProfile = analyzeResistanceProfile(snapshot)
-  const { elements, flags, mechanics } = resistanceProfile
+  const { elements, flags } = resistanceProfile
+  const mechanics = [...(resistanceProfile.mechanics || [])]
+  const mercenaryConfig = options?.mercenaryConfig || null
+  const mercProfile = detectMercenaryBuildProfile(snapshot, mercenaryConfig)
+
+  if (mercProfile.isMercenaryCarryArchetype) {
+    const linkLabels = mercProfile.activeLinks.map(l => pobLocalizer.skill(l) || l)
+    const arch = mercProfile.isCarryConfigured ? getMercenaryArchetype(mercenaryConfig?.archetypeId) : null
+    const mercSkillZh = m.mercenarySkillNameZh || (mercProfile.mercenarySkill ? pobLocalizer.skill(mercProfile.mercenarySkill) : '')
+    const detailParts = []
+    if (mercProfile.isCarryConfigured) {
+      detailParts.push(`${arch?.nameZh || mercenaryConfig?.name || '佣兵'}${mercSkillZh ? ` · ${mercSkillZh}` : ''}`)
+    } else {
+      detailParts.push('待配置佣兵以实算输出')
+    }
+    if (linkLabels.length) detailParts.push(linkLabels.join('/'))
+    if (mercProfile.luminaryNodes.goldenGlory) detailParts.push('照亮转连接')
+    if (mercProfile.luminaryNodes.bestowedKnighthood) detailParts.push('佣兵光环+50%')
+    mechanics.push({
+      id: 'mercenary_carry',
+      tag: '佣兵主 C',
+      name: mercProfile.isLuminary ? '光明使者 · 佣兵主力输出' : '佣兵主力输出体系',
+      detail: detailParts.join(' · ')
+    })
+  } else if (mercProfile.isSupportConfigured) {
+    const auraCount = (mercenaryConfig?.auras || []).length
+    const gearCount = (mercenaryConfig?.gearIds || []).length
+    mechanics.push({
+      id: 'mercenary_support',
+      tag: '辅助佣兵',
+      name: mercenaryConfig?.name || '辅助增益佣兵',
+      detail: [auraCount ? `${auraCount} 个光环` : '', gearCount ? `${gearCount} 件增益装` : ''].filter(Boolean).join(' · ') || '已计入 PoB'
+    })
+  }
 
   // 1. Elemental Resistances (special-mechanic aware)
   const eleList = [elements.fire, elements.cold, elements.lightning]
@@ -654,8 +688,20 @@ export function runDiagnostics(snapshot, options = {}) {
     add('critical', 'attributes', '角色属性不满足装备或宝石需求', attrDeficits.join('；'), '需先通过项链/戒指/天赋大点补足属性，否则部分装备或宝石会失效。')
   }
 
-  // 4. Hit Chance (attacks)
-  if (m.hitChance > 0 && m.hitChance < 99.5) {
+  // 4. Hit Chance (attacks — exempt player utility/movement hit chance on Mercenary Carry builds; check mercenary's own hit chance instead)
+  if (mercProfile.isMercenaryCarryArchetype) {
+    const mercHit = Number(m.mercenaryHitChance)
+    if (mercProfile.isCarryConfigured && Number.isFinite(mercHit) && mercHit > 0 && mercHit < 98.5) {
+      add(
+        mercHit < 93 ? 'critical' : 'warning',
+        'offense',
+        `佣兵攻击命中率偏低（${mercHit.toFixed(1)}%）`,
+        '佣兵为主力输出源，命中率未满将直接按比例损失佣兵输出并二次惩罚暴击判定。',
+        '建议开启/升级「精准（Precision）」光环、提升光环效果，或在佣兵装备中补充命中值。',
+        { actionType: 'mercenaryConfig' }
+      )
+    }
+  } else if (m.hitChance > 0 && m.hitChance < 99.5) {
     add(
       m.hitChance < 95 ? 'critical' : 'warning',
       'offense',
@@ -663,6 +709,63 @@ export function runDiagnostics(snapshot, options = {}) {
       '未满命中率不仅直接按比例损失输出，还会二次惩罚暴击判定。',
       '可通过精准光环、手套/头盔/戒指命中词缀或天赋命中专精补至 100%。'
     )
+  }
+
+  // 4b. Mercenary Carry build diagnostics (setup prompt, Link skill check, Golden Glory light radius, aura synergy)
+  if (mercProfile.isMercenaryCarryArchetype) {
+    if (mercProfile.needsMercenaryConfig) {
+      add(
+        'warning',
+        'offense',
+        '检测到佣兵主力输出流派，尚未添加佣兵配置',
+        '当前角色以光环/连接辅助佣兵输出为主，未配置佣兵时本地 PoB 无法计算佣兵真实 DPS 与换装增益。',
+        '请展开上方「光环与战斗配置 → 佣兵配置」，选择预设模板、粘贴游戏内佣兵凭证或导入佣兵 PoB 链接后重算。',
+        { actionType: 'mercenaryConfig' }
+      )
+    } else if (mercProfile.isCarryConfigured) {
+      if ((mercProfile.luminaryNodes.oathOfFealty || mercProfile.luminaryNodes.goldenGlory) && !mercProfile.hasOffensiveLink) {
+        add(
+          'warning',
+          'offense',
+          '已点亮连接相关升华，但未启用进攻连接技能',
+          '检测到已点亮「誓约效忠 / 金色荣光」等连接升华，但当前技能栏未启用烈焰连接（Flame Link）或破坏连接（Destructive Link）。',
+          '请检查技能插槽并启用对应连接技能，以最大化对佣兵的输出传导倍率。',
+          { actionType: 'auraConfig' }
+        )
+      }
+      if (mercProfile.luminaryNodes.goldenGlory && mercProfile.hasOffensiveLink) {
+        const lrInc = Number(m.lightRadiusInc || 0)
+        if (lrInc < 15) {
+          add(
+            'info',
+            'offense',
+            `已点亮照亮转连接升华，当前照亮范围加成偏低（+${Math.round(lrInc)}%）`,
+            '光明使者「金色荣光（Golden Glory）」会将照亮范围增减的 50% 转化为对佣兵的连接技能效果，当前照亮范围加成仍有较高提升空间。',
+            '可在头盔/胸甲/戒指/珠宝或天赋中顺带补充「照亮范围提高」词缀以显著放大烈焰/破坏连接收益。'
+          )
+        }
+      }
+      if (mercProfile.luminaryNodes.bestowedKnighthood && mercProfile.activeOffensiveAuras.length === 0) {
+        add(
+          'info',
+          'offense',
+          '已点亮「佣兵非诅咒光环效果 +50%」，可进一步补充进攻光环',
+          '当前技能栏未检出愤怒/雷霆/憎恨/迅捷/精准等进攻向光环，尚未充分利用光明使者的佣兵光环放大乘区。',
+          '建议在保留余量允许下补入适配佣兵伤害类型的进攻光环，或确认上方光环开关已开启。',
+          { actionType: 'auraConfig' }
+        )
+      }
+      if (mercProfile.luminaryNodes.legendaryArms && Number(mercenaryConfig?.uniqueItemCount || 0) <= 1) {
+        add(
+          'info',
+          'offense',
+          `已点亮「传奇武装」，当前记录佣兵传奇装仅 ${Number(mercenaryConfig?.uniqueItemCount || 0)} 件`,
+          '光明使者「传奇武装（Legendary Arms）」使佣兵每穿戴 1 件传奇装备获得 8% 更多伤害。',
+          '可在上方佣兵配置中如实填写佣兵当前穿戴的传奇装备件数，以更准确计算该独立增伤乘区。',
+          { actionType: 'mercenaryConfig' }
+        )
+      }
+    }
   }
 
   // 5. Spell Suppression
@@ -802,9 +905,12 @@ export function runDiagnostics(snapshot, options = {}) {
     add('warning', 'flask', `检测到 ${dupFlaskMods.length} 组药剂后缀效果重复`, '同类药剂百分比后缀（如移速/护甲/闪避/暴击/抗性）生效期间无法叠加，仅取最高值。', '建议洗掉重复后缀替换为免流血、减诅咒效果或其他有效词缀。')
   }
 
-  // 10. Main skill gem completeness (respect real naturalMaxLevel, exempt Empower/Enlighten/Enhance 0% quality at max level, CWDT groups, and item-granted skills)
+  // 10. Main skill gem completeness (respect real naturalMaxLevel, exempt Empower/Enlighten/Enhance 0% quality at max level, CWDT groups, item-granted skills, and utility/AG main groups on Mercenary Carry builds)
   const mainGroup = skills.find(g => g.isMain)
-  if (mainGroup) {
+  const mainGroupIsMercSupportUtility = mercProfile.isMercenaryCarryArchetype && mainGroup && (
+    !(mainGroup.gems || []).some(g => g?.enabled && /^(?:Flame|Destructive|Intuitive)\s+Link$/i.test(String(g.name || '')))
+  )
+  if (mainGroup && !mainGroupIsMercSupportUtility) {
     const groupHasCwdt = isCwdtGroup(mainGroup)
     const lowGems = []
     for (const g of mainGroup.gems || []) {

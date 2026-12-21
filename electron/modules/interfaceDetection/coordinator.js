@@ -16,6 +16,27 @@ import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver'])
+const TARGET_TEMPLATE_KEYS = Object.freeze({
+  inventory: ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
+  stash: ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
+  reward: ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
+  allflame_receiver: ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds']
+})
+
+function normalizeOptionalGameBounds(bounds) {
+  if (!bounds || typeof bounds !== 'object') return null
+  const left = Number(bounds.left ?? bounds.x)
+  const top = Number(bounds.top ?? bounds.y)
+  const right = bounds.right !== undefined ? Number(bounds.right) : left + Number(bounds.width)
+  const bottom = bounds.bottom !== undefined ? Number(bounds.bottom) : top + Number(bounds.height)
+  if (![left, top, right, bottom].every(Number.isFinite)) return null
+  const width = Math.round(right - left)
+  const height = Math.round(bottom - top)
+  if (width <= 0 || height <= 0) return null
+  const normLeft = Math.round(left)
+  const normTop = Math.round(top)
+  return { left: normLeft, top: normTop, right: normLeft + width, bottom: normTop + height, width, height }
+}
 
 function stopChild(child) {
   if (!child || child.exitCode !== null || child.signalCode) return Promise.resolve()
@@ -28,6 +49,10 @@ function stopChild(child) {
 }
 
 function normalizeTemplates(templates = {}) {
+  const stashCaptureBounds = normalizeOptionalGameBounds(templates.stash_capture_game_bounds)
+  const inventoryCaptureBounds = normalizeOptionalGameBounds(templates.inventory_capture_game_bounds)
+  const junfengCaptureBounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
+  const allflameCaptureBounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
   return {
     stash_title: String(templates.stash_title || ''),
     inventory_title: String(templates.inventory_title || ''),
@@ -36,7 +61,11 @@ function normalizeTemplates(templates = {}) {
     stash_region: templates.stash_region || {},
     inventory_region: templates.inventory_region || {},
     junfeng_reward_region: templates.junfeng_reward_region || {},
-    allflame_receiver_region: templates.allflame_receiver_region || {}
+    allflame_receiver_region: templates.allflame_receiver_region || {},
+    ...(stashCaptureBounds ? { stash_capture_game_bounds: stashCaptureBounds } : {}),
+    ...(inventoryCaptureBounds ? { inventory_capture_game_bounds: inventoryCaptureBounds } : {}),
+    ...(junfengCaptureBounds ? { junfeng_reward_capture_game_bounds: junfengCaptureBounds } : {}),
+    ...(allflameCaptureBounds ? { allflame_receiver_capture_game_bounds: allflameCaptureBounds } : {})
   }
 }
 
@@ -67,25 +96,39 @@ function inferConsumerTargets(consumerId, config = {}) {
 }
 
 function stableConfig(config = {}) {
+  const templates = normalizeTemplates(config.templates || {})
+  const activeTargets = Array.isArray(config.active_targets) ? [...new Set(config.active_targets)].sort() : []
+  const effectiveTemplates = {}
+  for (const target of activeTargets) {
+    const keys = TARGET_TEMPLATE_KEYS[target]
+    if (!keys) continue
+    for (const key of keys) {
+      if (Object.hasOwn(templates, key)) effectiveTemplates[key] = templates[key]
+    }
+  }
   return JSON.stringify({
-    templates: normalizeTemplates(config.templates || {}),
+    templates: effectiveTemplates,
     match_threshold: Number(config.match_threshold ?? config.matchThreshold ?? 0.8),
     inventory_only: config.inventory_only === true,
-    active_targets: Array.isArray(config.active_targets) ? [...new Set(config.active_targets)].sort() : [],
+    active_targets: activeTargets,
     interface_titles: config.interface_titles || {}
   })
 }
 
 export class InterfaceDetectionCoordinator {
-  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null } = {}) {
+  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null, initialReconcileDelayMs = 0 } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.logger = logger
     this.pythonLogBuffer = pythonLogBuffer
+    this.initialReconcileDelayMs = Math.max(0, Number(initialReconcileDelayMs) || 0)
     this.childDiagnostics = new WeakMap()
     this.child = null
+    this.startingChild = null
     this.consumers = new Set()
     this.consumerConfigs = new Map()
+    this.consumerRevisions = new Map()
+    this.rollbackRecoveryScheduled = false
     this.listeners = new Set()
     this.titleRegistry = new InterfaceTitleRegistry(titleRegistryPath || path.join(app.getPath('userData'), 'interface-titles.json'))
     this.config = null
@@ -93,6 +136,8 @@ export class InterfaceDetectionCoordinator {
     this.lifecycle = Promise.resolve()
     this.draining = Promise.resolve()
     this.pendingReconcile = null
+    this.pendingReconcileTimer = null
+    this.pendingReconcileResolve = null
     this.state = {
       running: false,
       reloading: false,
@@ -161,6 +206,10 @@ export class InterfaceDetectionCoordinator {
     return structuredClone({ ...this.state, consumers: [...this.consumers] })
   }
 
+  isStarting() {
+    return Boolean(this.pendingReconcile || this.pendingReconcileTimer || this.startingChild)
+  }
+
   getTitleConfig() {
     const issues = { ...this.state.titleIssues }
     for (const [key, entry] of Object.entries(this.titleRegistry.templates)) {
@@ -180,13 +229,30 @@ export class InterfaceDetectionCoordinator {
     return task
   }
 
+  _clearPendingReconcileTimer() {
+    if (this.pendingReconcileTimer) {
+      clearTimeout(this.pendingReconcileTimer)
+      this.pendingReconcileTimer = null
+    }
+  }
+
   scheduleReconcile() {
     if (!this.pendingReconcile) {
       this.pendingReconcile = new Promise((resolve, reject) => {
-        setImmediate(() => {
+        this.pendingReconcileResolve = resolve
+        const flush = () => {
+          this.pendingReconcileTimer = null
           this.pendingReconcile = null
+          this.pendingReconcileResolve = null
           this.enqueue(() => this.reconcile()).then(resolve, reject)
-        })
+        }
+        const delayMs = !this.child ? this.initialReconcileDelayMs : 0
+        if (delayMs > 0) {
+          this.pendingReconcileTimer = setTimeout(flush, delayMs)
+          this.pendingReconcileTimer.unref?.()
+        } else {
+          setImmediate(flush)
+        }
       })
     }
     return this.pendingReconcile
@@ -205,18 +271,26 @@ export class InterfaceDetectionCoordinator {
       if (templates.stash_title && !mergedTemplates.stash_title) {
         mergedTemplates.stash_title = String(templates.stash_title)
         mergedTemplates.stash_region = templates.stash_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.stash_capture_game_bounds)
+        if (bounds) mergedTemplates.stash_capture_game_bounds = bounds
       }
       if (templates.inventory_title && !mergedTemplates.inventory_title) {
         mergedTemplates.inventory_title = String(templates.inventory_title)
         mergedTemplates.inventory_region = templates.inventory_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.inventory_capture_game_bounds)
+        if (bounds) mergedTemplates.inventory_capture_game_bounds = bounds
       }
       if (templates.junfeng_reward_title && !mergedTemplates.junfeng_reward_title) {
         mergedTemplates.junfeng_reward_title = String(templates.junfeng_reward_title)
         mergedTemplates.junfeng_reward_region = templates.junfeng_reward_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
+        if (bounds) mergedTemplates.junfeng_reward_capture_game_bounds = bounds
       }
       if (templates.allflame_receiver_title && !mergedTemplates.allflame_receiver_title) {
         mergedTemplates.allflame_receiver_title = String(templates.allflame_receiver_title)
         mergedTemplates.allflame_receiver_region = templates.allflame_receiver_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
+        if (bounds) mergedTemplates.allflame_receiver_capture_game_bounds = bounds
       }
       if (consumerId !== 'sanctum-control') {
         hasNonSanctumConsumer = true
@@ -268,17 +342,20 @@ export class InterfaceDetectionCoordinator {
   mergeLatestTemplates(incoming = {}) {
     const baseTemplates = normalizeTemplates(this.config?.templates || {})
     const nextTemplates = incoming.templates || {}
-    for (const [titleKey, regionKey] of [
-      ['stash_title', 'stash_region'],
-      ['inventory_title', 'inventory_region'],
-      ['junfeng_reward_title', 'junfeng_reward_region'],
-      ['allflame_receiver_title', 'allflame_receiver_region']
+    for (const [titleKey, regionKey, boundsKey] of [
+      ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
+      ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
+      ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
+      ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds']
     ]) {
       if (Object.hasOwn(nextTemplates, titleKey)) {
         const value = String(nextTemplates[titleKey] || '')
         if (value || !baseTemplates[titleKey]) {
           baseTemplates[titleKey] = value
           baseTemplates[regionKey] = nextTemplates[regionKey] || {}
+          const bounds = normalizeOptionalGameBounds(nextTemplates[boundsKey])
+          if (bounds) baseTemplates[boundsKey] = bounds
+          else if (Object.hasOwn(nextTemplates, boundsKey)) delete baseTemplates[boundsKey]
         }
       }
     }
@@ -290,18 +367,54 @@ export class InterfaceDetectionCoordinator {
     }
   }
 
+  _scheduleRollbackRecovery() {
+    if (this.rollbackRecoveryScheduled) return
+    this.rollbackRecoveryScheduled = true
+    setImmediate(() => {
+      this.rollbackRecoveryScheduled = false
+      if (this.consumers.size === 0) return
+      if (!this.child && !this.pendingReconcile) {
+        void this.scheduleReconcile().catch(error => {
+          this.publish({ reason: error.message })
+        })
+      }
+    })
+  }
+
   async registerConsumer(consumer, config = this.config || {}) {
     const id = String(consumer || '')
     if (!id) throw new Error('检测消费者不能为空')
+    const hadConsumer = this.consumers.has(id)
+    const previousConfig = hadConsumer ? structuredClone(this.consumerConfigs.get(id) || {}) : null
+    const revision = (this.consumerRevisions.get(id) || 0) + 1
+    this.consumerRevisions.set(id, revision)
     this.consumers.add(id)
     const cloned = structuredClone(config || {})
     this.consumerConfigs.set(id, cloned)
     this.mergeLatestTemplates(cloned)
-    return this.scheduleReconcile()
+    try {
+      return await this.scheduleReconcile()
+    } catch (error) {
+      if (this.consumerRevisions.get(id) === revision) {
+        if (hadConsumer) {
+          this.consumerConfigs.set(id, previousConfig)
+        } else {
+          this.consumers.delete(id)
+          this.consumerConfigs.delete(id)
+        }
+        if (this.consumers.size === 0) {
+          this.stop('startup_rollback')
+        } else {
+          this._scheduleRollbackRecovery()
+        }
+      }
+      throw error
+    }
   }
 
   unregisterConsumer(consumer) {
     const id = String(consumer || '')
+    if (id) this.consumerRevisions.set(id, (this.consumerRevisions.get(id) || 0) + 1)
     this.consumers.delete(id)
     this.consumerConfigs.delete(id)
     if (this.consumers.size === 0) this.stop('no_consumers')
@@ -317,7 +430,9 @@ export class InterfaceDetectionCoordinator {
   async updateConfig(config, consumer = '') {
     const cloned = structuredClone(config || {})
     if (consumer) {
-      this.consumerConfigs.set(String(consumer), cloned)
+      const id = String(consumer)
+      this.consumerRevisions.set(id, (this.consumerRevisions.get(id) || 0) + 1)
+      this.consumerConfigs.set(id, cloned)
       this.mergeLatestTemplates(cloned)
     } else {
       // 全局更新（如用户修改了模板或阈值）时保留各消费者自身声明的 active_targets，同时更新共享模板与阈值。
@@ -355,7 +470,14 @@ export class InterfaceDetectionCoordinator {
       ], {
         shell: false,
         windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', PYTHONFAULTHANDLER: '1' }
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUNBUFFERED: '1',
+          PYTHONFAULTHANDLER: '1',
+          ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+          ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+        }
       })
     } catch (error) {
       diagnostic.record({ phase: 'interface-detection-error', outcome: 'failed', reasonCode: 'spawn_failed', error })
@@ -474,6 +596,7 @@ export class InterfaceDetectionCoordinator {
         configurationIssueId: ''
       })
     })
+    this.startingChild = child
     try {
       await waitForDetectionStartup(child, {
         getFailureReason: (code) => describeDetectionExit({ code, terminalReason, stderr, spawnError })
@@ -490,6 +613,8 @@ export class InterfaceDetectionCoordinator {
       await this.draining
       this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, foreground: false, reason: error.message })
       throw error
+    } finally {
+      if (this.startingChild === child) this.startingChild = null
     }
   }
 
@@ -504,6 +629,13 @@ export class InterfaceDetectionCoordinator {
   }
 
   stop(reason = 'explicit_stop') {
+    if (this.consumers.size === 0 && this.pendingReconcileTimer) {
+      this._clearPendingReconcileTimer()
+      const resolvePending = this.pendingReconcileResolve
+      this.pendingReconcile = null
+      this.pendingReconcileResolve = null
+      resolvePending?.(this.getState())
+    }
     const child = this.child
     this.child = null
     if (child) this.childDiagnostics.get(child)?.stop(reason)
@@ -514,6 +646,8 @@ export class InterfaceDetectionCoordinator {
   cleanup() {
     this.consumers.clear()
     this.consumerConfigs.clear()
+    this.consumerRevisions.clear()
+    this.startingChild = null
     this.stop('application_cleanup')
     this.listeners.clear()
   }
