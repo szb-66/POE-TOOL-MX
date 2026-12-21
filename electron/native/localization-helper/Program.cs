@@ -213,6 +213,7 @@ public static class Program {
     }
     private static int ErrorClassificationSelfTest() {
         var cases = new (Exception Error, string Phase, string ExpectedCode, string ExpectedReason)[] {
+            (new UserError("官网校验还原", "standalone_integrity_reverted"), "apply", "LOCALIZATION_FAILED", "standalone_integrity_reverted"),
             (new UserError("链接目录", "reparse_link_unsupported"), "scan", "LOCALIZATION_FAILED", "reparse_link_unsupported"),
             (new DllNotFoundException("oo2core.dll"), "scan", "CODEC_UNAVAILABLE", "codec_unavailable"),
             (new UnauthorizedAccessException(@"C:\SecretUser\denied"), "apply", "LOCALIZATION_FAILED", "access_denied"),
@@ -297,6 +298,7 @@ public static class Program {
         string mode=GameTransaction.ValidateMode(requestedMode);
         transaction ??= Transaction(request); transaction.RequireWritable(); transaction.Recover();
         var snapshot=transaction.EstablishBaseline();
+        transaction.GuardStandaloneExternalRevert();
         string game=request["gameDirectory"]!.GetValue<string>();
         string release=request["manifest"]?["releaseId"]?.GetValue<string>() ?? "native-tw";
         if(snapshot.Applied && snapshot.ReleaseId==release && snapshot.Mode==mode) { var unchanged=JsonSerializer.SerializeToNode(transaction.EnsureAppliedLanguage(release,mode),Json)!.AsObject();unchanged["resourceVersion"]=release;unchanged["unchanged"]=true;return unchanged; }

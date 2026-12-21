@@ -590,3 +590,236 @@ test('LocalizationService 双版本路径记忆、旧配置兼容、自动探测
   assert.equal(serverChannelFailure({ id: 'cn' }, 'localization:select-client').code, 'SERVER_FEATURE_UNAVAILABLE')
   assert.equal(serverChannelFailure({ id: 'international' }, 'localization:select-client', true).code, 'SERVER_SWITCHING')
 })
+
+test('官网版同版本被官方启动器还原后：清除陈旧 applied、拦截重复追加且不影响 Steam 路径与已汉化状态', async t => {
+  const root = temporary(t)
+  const storageRoot = path.join(root, 'storage')
+  const standaloneDir = path.join(root, 'POE Guojifu')
+  const steamDir = makeSteamFixture(root, 'steam-dual', '27317162', 'steam-patched-index')
+  const baselineIndexBytes = Buffer.from('official-3-30-0f-baseline-index')
+  const patchedIndexBytes = Buffer.from('patched-3-30-0f-simplified-index')
+  const baselineHash = createHash('sha256').update(baselineIndexBytes).digest('hex')
+  const patchedHash = createHash('sha256').update(patchedIndexBytes).digest('hex')
+  const steamPatchedHash = createHash('sha256').update('steam-patched-index').digest('hex')
+  const standaloneFixture = createStandaloneGameFixture(standaloneDir, { indexBytes: patchedIndexBytes })
+  const standaloneRoot = localizationInstallationRoot(storageRoot, standaloneDir)
+  const steamRoot = localizationInstallationRoot(storageRoot, steamDir)
+  fs.mkdirSync(standaloneRoot, { recursive: true })
+  fs.mkdirSync(steamRoot, { recursive: true })
+
+  fs.writeFileSync(path.join(standaloneRoot, 'baseline.json'), JSON.stringify({
+    version: 1,
+    buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+    gameVersion: '3.30.0f',
+    indexHash: baselineHash,
+    indexFile: 'baselines/test.index.bin',
+    clientKind: 'standalone'
+  }))
+  fs.writeFileSync(path.join(standaloneRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'standalone',
+    buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+    outputHash: patchedHash,
+    releaseId: 'shared-rel-1',
+    generation: 'g-standalone',
+    mode: 'simplified'
+  }))
+  fs.writeFileSync(path.join(steamRoot, 'transaction-active.json'), JSON.stringify({
+    version: 1,
+    clientKind: 'steam',
+    buildId: '27317162',
+    outputHash: steamPatchedHash,
+    releaseId: 'shared-rel-1',
+    generation: 'g-steam',
+    mode: 'simplified'
+  }))
+  fs.writeFileSync(path.join(storageRoot, 'active.json'), JSON.stringify({ manifest: { releaseId: 'shared-rel-1' } }))
+  fs.writeFileSync(path.join(storageRoot, 'settings.json'), JSON.stringify({
+    clientKind: 'standalone',
+    gameDirectory: standaloneDir,
+    gameDirectories: { standalone: standaloneDir, steam: steamDir },
+    preferredMode: 'simplified',
+    preferredModes: { standalone: 'simplified', steam: 'simplified' }
+  }))
+
+  const sharedBundle = {
+    manifest: { releaseId: 'shared-rel-1', gameVersion: '3.30.0f' },
+    entries: [{
+      kind: 'dat',
+      table: 'baseitemtypes',
+      id: 'Metadata/Items/Armours/BodyArmours/BodyInt16',
+      field: 'Name',
+      en: 'Vaal Regalia',
+      tw: '瓦爾法衣',
+      cn: '瓦尔法衣',
+      sourceHash: createHash('sha256').update('Vaal Regalia').digest('hex')
+    }],
+    envelope: {}
+  }
+
+  let checkCalled = 0
+  const helperCalls = []
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader: {
+      load: file => file === 'active.json' ? sharedBundle : null,
+      check: async () => { checkCalled += 1; throw new Error('should not check when reverted') },
+      activate: () => {}
+    },
+    helper: {
+      available: () => true,
+      run: async (op, input) => {
+        helperCalls.push({ op, input })
+        if (op === 'scan') {
+          return {
+            clientKind: 'standalone',
+            gameVersion: '3.30.0f',
+            applied: false,
+            externalRevertDetected: true,
+            externalRevertCode: 'standalone_integrity_reverted',
+            externalRevertMessage: '检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，已阻止重复追加。'
+          }
+        }
+        if (op === 'apply') {
+          throw Object.assign(
+            new Error('检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，已阻止重复追加。'),
+            { code: 'LOCALIZATION_FAILED', reasonCode: 'standalone_integrity_reverted', phase: 'apply' }
+          )
+        }
+        throw new Error(`unexpected op ${op}`)
+      }
+    },
+    discover: async () => [
+      { clientKind: 'standalone', gameDirectory: standaloneDir, ggpkPath: standaloneFixture.ggpkPath },
+      { clientKind: 'steam', gameDirectory: steamDir }
+    ],
+    assertWritable: async dir => inspectGameClient(dir)
+  })
+
+  // Simulate session state right after previous standalone apply succeeded.
+  service.state.scan = { clientKind: 'standalone', gameVersion: '3.30.0f', applied: true, mode: 'simplified', resourceVersion: 'shared-rel-1' }
+  assert.equal(service.getStatus().mappingState, 'active')
+  assert.equal(service.getStatus().scan.applied, true)
+
+  // Official standalone launcher reverts _.index.bin back to same-version baselineHash.
+  const revertedGgpk = buildSyntheticGgpk({ indexBytes: baselineIndexBytes })
+  fs.writeFileSync(standaloneFixture.ggpkPath, revertedGgpk.buffer)
+
+  const statusAfterRevert = service.getStatus()
+  assert.equal(statusAfterRevert.mappingState, 'unavailable')
+  assert.equal(statusAfterRevert.mode, null)
+  assert.equal(statusAfterRevert.scan.applied, false)
+  assert.equal(statusAfterRevert.scan.externalRevertDetected, true)
+  assert.match(statusAfterRevert.mappingWarning, /官网启动器联网校验/)
+  assert.match(statusAfterRevert.mappingWarning, /恢复原版/)
+  assert.equal(service.getActiveEntries().length, 0)
+
+  // Retry apply on standalone must skip cloud check/download and reject with standalone_integrity_reverted,
+  // while keeping shared active.json and Steam installation untouched!
+  await assert.rejects(
+    () => service.apply({ clientKind: 'standalone', gameDirectory: standaloneDir, mode: 'simplified' }),
+    error => error.reasonCode === 'standalone_integrity_reverted'
+  )
+  assert.equal(checkCalled, 0)
+  assert.deepEqual(helperCalls.map(c => c.op), ['scan', 'apply'])
+  assert.equal(fs.existsSync(path.join(storageRoot, 'active.json')), true)
+
+  // Switching to Steam after standalone revert must preserve Steam's path, applied mode, and active dictionary!
+  const steamStatus = await service.selectClient({ clientKind: 'steam' })
+  assert.equal(steamStatus.clientKind, 'steam')
+  assert.equal(steamStatus.gameDirectory, path.resolve(steamDir))
+  assert.deepEqual(steamStatus.gameDirectories, {
+    standalone: path.resolve(standaloneDir),
+    steam: path.resolve(steamDir)
+  })
+  assert.equal(steamStatus.mode, 'simplified')
+  assert.equal(steamStatus.mappingState, 'active')
+  assert.equal(steamStatus.mappingWarning, '')
+  assert.equal(steamStatus.resourceWarning, '')
+  assert.equal(service.getActiveEntries().length, 1)
+
+  // Switching back to standalone after stale active cleanup still reports post-restore revert notice cleanly.
+  fs.unlinkSync(path.join(standaloneRoot, 'transaction-active.json'))
+  fs.writeFileSync(path.join(standaloneRoot, 'baseline.json'), JSON.stringify({
+    version: 1,
+    buildId: `ggpk-${baselineHash.slice(0, 16)}`,
+    gameVersion: '3.30.0f',
+    indexHash: baselineHash,
+    indexFile: 'baselines/test.index.bin',
+    clientKind: 'standalone',
+    revertedIndexHash: baselineHash,
+    revertedReasonCode: 'standalone_integrity_reverted'
+  }))
+  const standalonePostRestore = await service.selectClient({ clientKind: 'standalone' })
+  assert.equal(standalonePostRestore.clientKind, 'standalone')
+  assert.equal(standalonePostRestore.gameDirectory, path.resolve(standaloneDir))
+  assert.equal(standalonePostRestore.mappingState, 'none')
+  assert.equal(standalonePostRestore.mappingWarning, '')
+  assert.match(standalonePostRestore.resourceWarning, /官网启动器联网校验/)
+})
+
+test('GameLocalizationSettings 在官网版不误报绿灯成功，并在被还原后准确显示未生效且切 Steam 不串态', async t => {
+  const standaloneAppliedState = {
+    helperAvailable: true,
+    busy: false,
+    clientKind: 'standalone',
+    mode: 'simplified',
+    mappingState: 'active',
+    gameDirectory: 'E:\\POE Guojifu',
+    gameDirectories: {
+      standalone: 'E:\\POE Guojifu',
+      steam: 'E:\\SteamLibrary\\steamapps\\common\\Path of Exile'
+    },
+    scan: { clientKind: 'standalone', gameVersion: '3.30.0f', applied: true, mode: 'simplified' }
+  }
+  let emitState
+  const view = mountSettings(
+    {
+      status: async () => ({ success: true, data: standaloneAppliedState }),
+      onState: cb => { emitState = cb; return () => {} },
+      selectClient: async ({ clientKind }) => ({
+        success: true,
+        data: clientKind === 'steam'
+          ? {
+              helperAvailable: true,
+              busy: false,
+              clientKind: 'steam',
+              mode: 'simplified',
+              mappingState: 'active',
+              gameDirectory: 'E:\\SteamLibrary\\steamapps\\common\\Path of Exile',
+              gameDirectories: standaloneAppliedState.gameDirectories,
+              scan: { clientKind: 'steam', gameVersion: '3.30.0f', applied: true, mode: 'simplified' }
+            }
+          : standaloneAppliedState
+      })
+    },
+    { status: async () => ({ success: true, data: { state: 'disabled', autoEnabled: false, enabled: false, busy: false } }), onState: () => () => {} }
+  )
+  t.after(() => view.app.unmount())
+  await flush()
+  const appliedText = view.text(view.root)
+  assert.doesNotMatch(appliedText, /已切换简体，可以启动游戏/)
+  assert.match(appliedText, /已写入官网版简体补丁.*官网启动器正常联网校验可能会下载还原官方索引/)
+
+  // After standalone external revert detected: no applied alert at all, clear status label.
+  emitState({
+    ...standaloneAppliedState,
+    mode: null,
+    mappingState: 'unavailable',
+    mappingWarning: '检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版',
+    scan: { clientKind: 'standalone', gameVersion: '3.30.0f', applied: false, externalRevertDetected: true }
+  })
+  await Vue.nextTick()
+  const revertedText = view.text(view.root)
+  assert.match(revertedText, /已被官网校验还原（未生效）/)
+  assert.doesNotMatch(revertedText, /已写入官网版简体补丁|已切换简体，可以启动游戏/)
+
+  // Switch segmented control to Steam: Steam still displays normal green applied status!
+  const segmented = view.find(node => node.props.ariaLabel === '国际服客户端版本' || node.props['aria-label'] === '国际服客户端版本')
+  await segmented.props.onChange('steam')
+  await flush()
+  const steamText = view.text(view.root)
+  assert.match(steamText, /已切换简体，可以启动游戏/)
+  assert.doesNotMatch(steamText, /已被官网校验还原/)
+})

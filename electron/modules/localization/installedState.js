@@ -62,28 +62,65 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
     try {
       const installationRoot = resolveInstalledLocalizationRoot(storageRoot, gameDirectory)
       const activeFile = path.join(installationRoot, 'transaction-active.json')
+      const baselineFile = path.join(installationRoot, 'baseline.json')
       const journalFile = path.join(installationRoot, 'transaction.json')
       if (fs.existsSync(journalFile)) return unavailable('存在未完成的汉化事务，中文物品查价暂不可用；请重新切换游戏语言以恢复', { installed: true })
-      if (!fs.existsSync(activeFile)) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false })
-      for (const filename of [storageRoot, gameDirectory, activeFile]) ordinaryPath(filename)
-      if (fs.statSync(activeFile).size > 1024 * 1024) return unavailable('本机汉化事务记录无效，中文物品查价暂不可用', { installed: true })
+      for (const filename of [storageRoot, gameDirectory]) ordinaryPath(filename)
+      const hasActiveFile = fs.existsSync(activeFile)
+      const hasBaselineFile = fs.existsSync(baselineFile)
+      if (hasActiveFile) {
+        ordinaryPath(activeFile)
+        if (fs.statSync(activeFile).size > 1024 * 1024) return unavailable('本机汉化事务记录无效，中文物品查价暂不可用', { installed: true })
+      }
+      if (hasBaselineFile) {
+        ordinaryPath(baselineFile)
+        if (fs.statSync(baselineFile).size > 1024 * 1024) return unavailable('本机汉化基线记录无效，中文物品查价暂不可用', { installed: false })
+      }
       const game = inspect(gameDirectory)
       const clientKind = game.clientKind || (game.ggpkPath ? 'standalone' : 'steam')
       if (clientKind === 'standalone') {
-        const trackedFiles = [activeFile, game.ggpkPath, game.executablePath].filter(Boolean)
+        if (!hasActiveFile && !hasBaselineFile) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false })
+        const trackedFiles = [hasActiveFile ? activeFile : null, hasBaselineFile ? baselineFile : null, game.ggpkPath, game.executablePath].filter(Boolean)
         for (const filename of trackedFiles) ordinaryPath(filename)
         const before = trackedFiles.map(identity).join('|')
         const signature = `standalone|${game.gameDirectory}|${installationRoot}|${releaseId || ''}|${allowTraditional}|${before}`
         if (memo?.signature === signature) return memo.result
-        const active = JSON.parse(fs.readFileSync(activeFile, 'utf8'))
-        const mode = active.mode === undefined ? 'simplified' : active.mode
+        const active = hasActiveFile ? JSON.parse(fs.readFileSync(activeFile, 'utf8')) : null
+        const baseline = hasBaselineFile ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null
+        const currentIndexHash = hashGgpkIndex(game.ggpkPath).indexHash
         let result
-        if (active.version !== 1 || (active.clientKind && active.clientKind !== 'standalone') || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) {
-          result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true })
-        } else if (hashGgpkIndex(game.ggpkPath).indexHash !== active.outputHash) {
-          result = unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true })
+        if (!active) {
+          if (baseline?.version === 1 && typeof baseline.revertedIndexHash === 'string' && baseline.revertedIndexHash === currentIndexHash) {
+            result = unavailable('检测到官网启动器联网校验曾将当前版本的 Content.ggpk 索引还原为官方原版；在不绕过官方校验的前提下，同一版本无法保留 GGPK 汉化，已阻止重复写入。', {
+              installed: false,
+              clientKind: 'standalone',
+              hasActiveRecord: false,
+              externalRevertDetected: true,
+              externalRevertCode: baseline.revertedReasonCode || 'standalone_integrity_reverted'
+            })
+          } else {
+            result = unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'standalone' })
+          }
         } else {
-          result = { ready: true, installed: true, clientKind: 'standalone', buildId: active.buildId || '', indexHash: active.outputHash, resourceVersion: active.releaseId, mode }
+          const mode = active.mode === undefined ? 'simplified' : active.mode
+          if (active.version !== 1 || (active.clientKind && active.clientKind !== 'standalone') || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) {
+            result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true, clientKind: 'standalone', hasActiveRecord: true })
+          } else if (currentIndexHash !== active.outputHash) {
+            const sameVersionRevert = baseline?.version === 1
+              && baseline.indexHash === currentIndexHash
+              && (!active.buildId || !baseline.buildId || active.buildId === baseline.buildId)
+            result = sameVersionRevert
+              ? unavailable('检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，汉化未生效且旧中文映射已停用。请勿反复重试切换，可点击「恢复原版」清理残留状态与语言配置。', {
+                  installed: true,
+                  clientKind: 'standalone',
+                  hasActiveRecord: true,
+                  externalRevertDetected: true,
+                  externalRevertCode: baseline.revertedReasonCode || 'standalone_integrity_reverted'
+                })
+              : unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true, clientKind: 'standalone', hasActiveRecord: true })
+          } else {
+            result = { ready: true, installed: true, hasActiveRecord: true, clientKind: 'standalone', buildId: active.buildId || '', indexHash: active.outputHash, resourceVersion: active.releaseId, mode }
+          }
         }
         const after = trackedFiles.map(identity).join('|')
         if (before !== after || fs.existsSync(journalFile) || resolveInstalledLocalizationRoot(storageRoot, gameDirectory) !== installationRoot) {
@@ -92,6 +129,7 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
         memo = { signature, result }
         return result
       }
+      if (!hasActiveFile) return unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false })
       for (const filename of [game.manifestPath, game.indexPath]) ordinaryPath(filename)
       if (game.stateFlags !== 4) return unavailable('Steam 安装或更新状态不明确，中文物品查价暂不可用', { installed: true })
       const before = [identity(activeFile), identity(game.manifestPath), identity(game.indexPath)].join('|')

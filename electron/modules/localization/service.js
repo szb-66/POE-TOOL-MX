@@ -91,6 +91,7 @@ function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
     case 'helper_spawn_failed': return 'runtime_unavailable'
     case 'reparse_link_unsupported':
     case 'reparse_point_unsupported':
+    case 'standalone_integrity_reverted':
     case 'localization_user_error': return 'invalid_configuration'
     case 'resource_unavailable': return 'network_unavailable'
     case 'helper_timeout':
@@ -301,12 +302,34 @@ export class LocalizationService extends EventEmitter {
       releaseId: candidate?.manifest.releaseId,
       allowTraditional: true
     })
+    const externalReverted = Boolean(verification.externalRevertDetected)
+    if (!verification.ready && (this.state.scan?.applied || externalReverted)) {
+      const nextScan = {
+        ...(this.state.scan || {}),
+        ...(verification.clientKind ? { clientKind: verification.clientKind } : {}),
+        applied: false,
+        mode: null,
+        resourceVersion: null,
+        ...(externalReverted ? {
+          externalRevertDetected: true,
+          externalRevertCode: verification.externalRevertCode || 'standalone_integrity_reverted',
+          externalRevertMessage: verification.reason || ''
+        } : {})
+      }
+      this.state.scan = nextScan
+      if (this.state.gameDirectory) this.rememberScan(this.state.gameDirectory, nextScan)
+    }
     if (!verification.ready && verification.installed === false && this.state.gameDirectory) {
       this.active = null
-      Object.assign(this.state, { mode: null, mappingState: 'none', mappingWarning: '' })
+      Object.assign(this.state, {
+        mode: null,
+        mappingState: 'none',
+        mappingWarning: '',
+        ...(externalReverted ? { resourceWarning: verification.reason || '' } : {})
+      })
       return
     }
-    if (!candidate && !this.state.mode && !verification.mode) return
+    if (!candidate && !this.state.mode && !verification.mode && !verification.hasActiveRecord && !externalReverted) return
     this.active = verification.ready && candidate && (!verification.resourceVersion || verification.resourceVersion === candidate.manifest.releaseId) ? candidate : null
     if (verification.clientKind && !this.state.clientKind) this.state.clientKind = verification.clientKind
     Object.assign(this.state, {
@@ -542,7 +565,11 @@ export class LocalizationService extends EventEmitter {
     if (scan?.clientKind && !this.state.clientKind) this.state.clientKind = scan.clientKind
     if (scan?.applied === false) {
       this.clearActive({ keepSharedIfOtherActive: true })
-      Object.assign(this.state, { mappingState: 'none', mappingWarning: '' })
+      Object.assign(this.state, {
+        mappingState: 'none',
+        mappingWarning: '',
+        ...(scan.externalRevertDetected && scan.externalRevertMessage ? { resourceWarning: scan.externalRevertMessage } : {})
+      })
       return
     }
     if (scan?.applied !== true) return
@@ -617,6 +644,12 @@ export class LocalizationService extends EventEmitter {
         this.reconcileApplied(restored)
         this.publish({ scan: restored })
       }
+      if (this.state.scan?.clientKind === 'standalone' && this.state.scan?.externalRevertDetected) {
+        this.publish({ phase: 'apply', progress: null })
+        game = await this.assertWritable(game.gameDirectory)
+        await this.helper.run('apply', { ...this.helperInput(game, null), mode, entries: [] }, this.progress)
+        throw new Error(this.state.scan.externalRevertMessage || '检测到官网启动器联网校验已将当前版本 Content.ggpk 索引还原为官方原版，已阻止重复写入')
+      }
       const gameVersion = this.state.scan?.gameVersion
       let bundle = gameVersion && !['unknown', 'unverified'].includes(gameVersion) ? [this.ready, this.active].find(value => value && value.manifest.gameVersion === gameVersion) || null : null
       if (mode === 'simplified') {
@@ -665,6 +698,10 @@ export class LocalizationService extends EventEmitter {
       if (resolvedKind) this.preferredModes[resolvedKind] = mode
       this.state.preferredMode = mode
       this.saveSettings()
+      if (scan.clientKind === 'standalone') {
+        const standaloneNote = '已写入官网版 Content.ggpk 补丁，但官网启动器（PathOfExile_x64.exe）正常联网启动时会校验并下载还原官方索引，游戏内可能无法保持汉化；如被还原请勿重复切换，可点击「恢复原版」清理残留状态。'
+        this.state.resourceWarning = this.state.resourceWarning ? `${this.state.resourceWarning} ${standaloneNote}` : standaloneNote
+      }
       return this.publish({ scan })
     })
   }

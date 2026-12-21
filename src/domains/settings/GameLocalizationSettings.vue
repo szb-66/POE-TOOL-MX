@@ -48,7 +48,7 @@
       </div>
       <p v-if="marketNotice" class="market-notice" role="status" aria-live="polite">{{ marketNotice }}</p>
       <p v-if="busy" role="status" aria-live="polite">{{ phaseLabel }}<span v-if="state.progress?.total">：{{ state.progress.completed }} / {{ state.progress.total }}</span></p>
-      <el-alert v-else-if="applied && activeState.mappingState !== 'unavailable' && !activeState.error && !error" :title="appliedMode === 'traditional' ? '已切换繁体，可以启动游戏。' : '已切换简体，可以启动游戏。'" type="success" :closable="false" />
+      <el-alert v-else-if="applied && activeState.mappingState !== 'unavailable' && !activeState.error && !error" :title="appliedAlertTitle" :type="isStandalone ? 'warning' : 'success'" :closable="false" />
       <dl>
         <dt>游戏版本</dt><dd>{{ activeState.scan?.gameVersion || '点击切换按钮后自动检测' }}</dd>
         <template v-if="clientKindLabel"><dt>客户端类型</dt><dd>{{ clientKindLabel }}</dd></template>
@@ -137,10 +137,18 @@ const directoryPlaceholder = computed(() => selectedClientKind.value === 'standa
   : '留空自动检测，或选择 Steam 库中的 Path of Exile 文件夹')
 const busy = computed(() => waiting.value || state.value.busy || state.value.closing)
 const targetMode = computed(() => state.value.targetMode || pendingMode.value)
-const applied = computed(() => Boolean(activeState.value.mode || activeState.value.resourceVersion || activeState.value.scan?.applied))
+const applied = computed(() => Boolean((activeState.value.mode || activeState.value.resourceVersion || activeState.value.scan?.applied) && activeState.value.mappingState !== 'unavailable' && !activeState.value.scan?.externalRevertDetected))
 const appliedMode = computed(() => activeState.value.mode || activeState.value.scan?.mode || 'simplified')
+const appliedAlertTitle = computed(() => {
+  if (isStandalone.value) {
+    return appliedMode.value === 'traditional'
+      ? '已写入官网版繁体补丁（官网启动器正常联网校验可能会下载还原官方索引）。'
+      : '已写入官网版简体补丁（官网启动器正常联网校验可能会下载还原官方索引）。'
+  }
+  return appliedMode.value === 'traditional' ? '已切换繁体，可以启动游戏。' : '已切换简体，可以启动游戏。'
+})
 const counts = computed(() => activeState.value.scan?.counts || {})
-const localizationStatus = computed(() => activeState.value.mappingState === 'unavailable' ? '需要重新切换语言' : applied.value ? appliedMode.value === 'traditional' ? '已切换繁体' : '已切换简体' : activeState.value.preferredMode ? '已保留语言选择，等待重新应用' : activeState.value.scan ? '尚未切换' : '等待检测')
+const localizationStatus = computed(() => activeState.value.scan?.externalRevertDetected ? '已被官网校验还原（未生效）' : activeState.value.mappingState === 'unavailable' ? '需要重新切换语言' : applied.value ? appliedMode.value === 'traditional' ? '已切换繁体' : '已切换简体' : activeState.value.preferredMode ? '已保留语言选择，等待重新应用' : activeState.value.scan ? '尚未切换' : '等待检测')
 const phaseLabel = computed(() => ({ scan: '正在检测游戏版本', check: '正在检查汉化资源更新', download: '正在下载汉化资源', apply: targetMode.value === 'traditional' ? '正在切换繁体' : '正在切换简体', restore: '正在恢复原版' })[state.value.phase] || (state.value.closing ? '正在退出或重启' : '正在准备'))
 let unsubscribe = null
 let unsubscribeMarket = null

@@ -14,10 +14,15 @@ namespace LocalizationHelper;
 public sealed partial class GameTransaction {
     public sealed record BaselineStatus(bool Ready, string Reason);
     public sealed record Snapshot(string BuildId, string GameVersion, string IndexHash, BaselineStatus Baseline,
-        bool Applied, string? ReleaseId, bool RecoveryNeeded, string? Mode = null, string ClientKind = "steam");
+        bool Applied, string? ReleaseId, bool RecoveryNeeded, string? Mode = null, string ClientKind = "steam",
+        bool ExternalRevertDetected = false, string? ExternalRevertCode = null, string? ExternalRevertMessage = null);
     private sealed record Baseline(int Version, string BuildId, string GameVersion, string IndexHash, string IndexFile,
         DateTime VerificationCompleted, string VerificationLogHash, string? OriginalLanguage, string? PendingIndexHash = null,
-        string ClientKind = "steam", long? OrigGgpkLength = null, long? OrigBundles2Offset = null, long? RootBundles2EntryOffset = null);
+        string ClientKind = "steam", long? OrigGgpkLength = null, long? OrigBundles2Offset = null, long? RootBundles2EntryOffset = null,
+        string? RevertedIndexHash = null, string? RevertedReasonCode = null, DateTime? RevertedDetectedAt = null);
+    private const string StandaloneRevertReasonCode = "standalone_integrity_reverted";
+    private const string StandaloneRevertMessage =
+        "检测到官网启动器联网校验已将当前版本的 Content.ggpk 索引还原为官方原版，汉化未生效。在不绕过官方校验的前提下，对同一版本重复写入仍会被重新下载覆盖并导致 Content.ggpk 体积持续增大，已阻止重复追加。可点击「恢复原版」清理残留状态与语言配置。";
     private sealed record Active(int Version, string BuildId, string OutputHash, string ReleaseId, string Generation, string Mode = "simplified",
         string? IndexFile = null, Dictionary<string, string>? OriginalHashes = null,
         string ClientKind = "steam", long? GgpkLength = null, long? OrigGgpkLength = null, long? RootBundles2EntryOffset = null,
@@ -238,8 +243,36 @@ public sealed partial class GameTransaction {
         }
         bool applied = active is { Version: 1, Mode: "simplified" or "traditional" } && active.BuildId == build && active.OutputHash == hash;
         bool ready = ValidBaseline(baseline, build) && (hash == baseline!.IndexHash || applied || hash == baseline.PendingIndexHash);
+        bool externalRevert = IsStandalone && !applied && ValidBaseline(baseline, build) && hash == baseline!.IndexHash && (
+            (active is { Version: 1 } && (active.ClientKind == null || active.ClientKind == "standalone") && active.BuildId == baseline.BuildId) ||
+            baseline.RevertedIndexHash == hash);
+        string? revertCode = externalRevert ? (baseline!.RevertedReasonCode ?? StandaloneRevertReasonCode) : null;
+        string? revertMessage = externalRevert ? StandaloneRevertMessage : null;
         return new(build, GameVersion(), hash, new(ready, ready ? "" : "应用汉化时将自动检查并备份游戏资源"),
-            applied, applied ? active!.ReleaseId : null, File.Exists(journalFile), applied ? active!.Mode : null, ClientKind);
+            applied, applied ? active!.ReleaseId : null, File.Exists(journalFile), applied ? active!.Mode : null, ClientKind,
+            externalRevert, revertCode, revertMessage);
+    }
+
+    public void GuardStandaloneExternalRevert() {
+        if (!IsStandalone) return;
+        using var guard = Lock(); RequireWritable(); PrepareStorage();
+        GuardStandaloneExternalRevertInternal();
+    }
+
+    private void GuardStandaloneExternalRevertInternal() {
+        if (!IsStandalone) return;
+        var snapshot = Inspect();
+        if (!snapshot.ExternalRevertDetected) return;
+        var baseline = Read<Baseline>(baselineFile);
+        if (baseline != null && ValidBaseline(baseline, snapshot.BuildId) && baseline.RevertedIndexHash != snapshot.IndexHash) {
+            Save(baselineFile, baseline with {
+                RevertedIndexHash = snapshot.IndexHash,
+                RevertedReasonCode = snapshot.ExternalRevertCode ?? StandaloneRevertReasonCode,
+                RevertedDetectedAt = DateTime.UtcNow
+            });
+        }
+        if (File.Exists(activeFile)) File.Delete(activeFile);
+        throw new UserError(snapshot.ExternalRevertMessage ?? StandaloneRevertMessage, snapshot.ExternalRevertCode ?? StandaloneRevertReasonCode);
     }
 
     public void RequireWritable() {
@@ -470,7 +503,8 @@ public sealed partial class GameTransaction {
             return false;
         if (currentLoc.Header.FileLength != active.GgpkLength.Value ||
             currentLoc.Bundles2.Offset != active.Bundles2Offset.Value ||
-            currentLoc.RootBundles2EntryOffsetPosition != active.RootBundles2EntryOffset.Value)
+            currentLoc.RootBundles2EntryOffsetPosition != active.RootBundles2EntryOffset.Value ||
+            currentLoc.Header.FirstFreeOffset >= active.OrigGgpkLength.Value)
             return false;
         try {
             return GgpkArchive.HashIndexAtBundles2(stream, active.OrigBundles2Offset.Value, out _, validateBundleIndex: false) == baseline.IndexHash;
@@ -505,6 +539,7 @@ public sealed partial class GameTransaction {
         var outputHash = Hash(candidate);
         var previousActive = Read<Active>(activeFile);
         if (IsStandalone) {
+            GuardStandaloneExternalRevertInternal();
             return CommitStandalone(snapshot, baseline, previousActive, candidate, bundles, allFiles, releaseId, generation, mode, outputHash, originalHashes);
         }
 
@@ -627,7 +662,15 @@ public sealed partial class GameTransaction {
             throw new UserError(IsStandalone ? "备份与当前官网客户端版本不同，禁止恢复旧版完整索引" : "备份与当前 Steam 版本不同，禁止恢复旧版完整索引");
         if (!snapshot.Baseline.Ready) throw new UserError("游戏索引与受管状态不一致，禁止覆盖第三方修改");
         if (!snapshot.Applied && snapshot.IndexHash == baseline!.IndexHash) {
-            // Steam validation or PackCheck may already have restored the index; undo our remaining language setting too.
+            // Steam validation, standalone online integrity check, or PackCheck may already have restored the index;
+            // undo our remaining language setting safely without touching Content.ggpk or unmanaged data.
+            if (IsStandalone && snapshot.ExternalRevertDetected && baseline.RevertedIndexHash != snapshot.IndexHash) {
+                Save(baselineFile, baseline with {
+                    RevertedIndexHash = snapshot.IndexHash,
+                    RevertedReasonCode = snapshot.ExternalRevertCode ?? StandaloneRevertReasonCode,
+                    RevertedDetectedAt = DateTime.UtcNow
+                });
+            }
             if (Language() == "fr" && !OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
             if (File.Exists(activeFile)) File.Delete(activeFile);
             return Inspect();
@@ -1320,23 +1363,82 @@ public sealed partial class GameTransaction {
         if (tx.Inspect().Applied || tx.Inspect().RecoveryNeeded || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(originalGgpk) || File.ReadAllText(ini) != originalConfig)
             throw new InvalidDataException("Standalone post-flip WAL crash recovery failed to restore pristine GGPK");
 
-        // 8. External PackCheck / official clean restore while applied -> Inspect sees not applied, Restore clears language=fr without modifying GGPK.
+        // 8. External PackCheck / official launcher clean restore while applied ->
+        //    Inspect detects external revert, retry Apply is blocked with zero GGPK growth & cleans stale active,
+        //    Restore safely cleans language=fr without truncating/modifying official GGPK data.
         Program.Apply(request, tx);
-        File.WriteAllBytes(ggpkFile, originalGgpk);
-        if (tx.Inspect().Applied) throw new InvalidDataException("Standalone retained applied state after external restore");
+        long ggpkSizeBeforeLauncher = new FileInfo(ggpkFile).Length;
+        // Simulate official launcher rewriting Content.ggpk: mark helper tail FREE, append official _.index.bin + official Bundles2 PDIR + trailing FREE.
+        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile)) {
+            var patchedLoc = GgpkArchive.LocateIndex(rw);
+            long tailFreeLen = patchedLoc.Header.FileLength - originalGgpk.Length;
+            rw.Position = originalGgpk.Length;
+            Span<byte> freeHdr = stackalloc byte[16];
+            BinaryPrimitives.WriteUInt32LittleEndian(freeHdr, checked((uint)tailFreeLen));
+            BinaryPrimitives.WriteInt32LittleEndian(freeHdr.Slice(4, 4), GgpkArchive.TagFree);
+            BinaryPrimitives.WriteInt64LittleEndian(freeHdr.Slice(8, 8), patchedLoc.Header.FirstFreeOffset);
+            rw.Write(freeHdr);
+            rw.Position = 20;
+            Span<byte> firstFreePtr = stackalloc byte[8];
+            BinaryPrimitives.WriteInt64LittleEndian(firstFreePtr, originalGgpk.Length);
+            rw.Write(firstFreePtr);
+            GgpkArchive.AppendRestore(rw, patchedLoc, indexEnvelope);
+            long extraFreeOffset = rw.Length;
+            rw.Position = extraFreeOffset;
+            byte[] trailingFree = new byte[128];
+            BinaryPrimitives.WriteUInt32LittleEndian(trailingFree, (uint)trailingFree.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(trailingFree.AsSpan(4, 4), GgpkArchive.TagFree);
+            BinaryPrimitives.WriteInt64LittleEndian(trailingFree.AsSpan(8, 8), 0);
+            rw.Write(trailingFree);
+            rw.Flush(true);
+        }
+        byte[] launcherRestoredGgpk = File.ReadAllBytes(ggpkFile);
+        if (launcherRestoredGgpk.Length <= ggpkSizeBeforeLauncher)
+            throw new InvalidDataException("Simulated launcher restore did not extend GGPK");
+        var afterLauncherSnap = tx.Inspect();
+        if (afterLauncherSnap.Applied || !afterLauncherSnap.ExternalRevertDetected || afterLauncherSnap.ExternalRevertCode != StandaloneRevertReasonCode)
+            throw new InvalidDataException("Standalone failed to detect official launcher same-version revert");
+        bool revertBlocked = false;
+        try { Program.Apply(request, tx); }
+        catch (UserError err) when (err.ReasonCode == StandaloneRevertReasonCode) { revertBlocked = true; }
+        if (!revertBlocked)
+            throw new InvalidDataException("Standalone retry apply was not blocked after official launcher revert");
+        if (!File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(launcherRestoredGgpk))
+            throw new InvalidDataException("Blocked standalone retry mutated or grew Content.ggpk");
+        if (File.Exists(tx.activeFile))
+            throw new InvalidDataException("Blocked standalone retry left stale transaction-active.json");
+        // Second retry must still block with zero GGPK growth even after stale active file was deleted.
+        bool secondRevertBlocked = false;
+        try { Program.Apply(request, tx); }
+        catch (UserError err) when (err.ReasonCode == StandaloneRevertReasonCode) { secondRevertBlocked = true; }
+        if (!secondRevertBlocked || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(launcherRestoredGgpk))
+            throw new InvalidDataException("Second standalone retry after stale cleanup was not blocked");
+        // Restore after launcher revert must restore language=en without truncating or touching official GGPK bytes.
         tx.Restore();
-        if (File.ReadAllText(ini) != originalConfig || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(originalGgpk))
-            throw new InvalidDataException("Standalone restore after external PackCheck failed");
+        if (File.ReadAllText(ini) != originalConfig || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(launcherRestoredGgpk))
+            throw new InvalidDataException("Standalone restore after external launcher revert altered GGPK or failed to restore language");
+        // After official update to a NEW version (new indexHash), baseline resets and apply works again.
+        byte[] updatedOfficialGgpk = GgpkArchive.BuildSyntheticGgpk(FixtureIndex("official-3-30-next"), [("fixture.bundle.bin", bundleEnvelope)]);
+        File.WriteAllBytes(ggpkFile, updatedOfficialGgpk);
+        var newVerSnap = tx.Inspect();
+        if (newVerSnap.ExternalRevertDetected)
+            throw new InvalidDataException("New official version inherited old version external revert flag");
 
         // 9. External official update while pending journal -> retires/archives journal and preserves new official GGPK.
-        Program.Apply(request, tx);
-        var activeForRetire = Read<Active>(tx.activeFile)!;
-        Save(tx.journalFile, new Journal(1, "apply", baseline.BuildId, baseline.IndexHash, activeForRetire.OutputHash, baseline.IndexFile, "en", activeForRetire.Generation, null, activeForRetire,
+        File.WriteAllBytes(ggpkFile, originalGgpk);
+        File.WriteAllText(ini, originalConfig);
+        var retireStore = Path.Combine(root, "retire-journal-cache");
+        var retireTx = new GameTransaction(game, retireStore, ini, () => true);
+        request["storageRoot"] = retireStore;
+        Program.Apply(request, retireTx);
+        var retireBaseline = Read<Baseline>(retireTx.baselineFile)!;
+        var activeForRetire = Read<Active>(retireTx.activeFile)!;
+        Save(retireTx.journalFile, new Journal(1, "apply", retireBaseline.BuildId, retireBaseline.IndexHash, activeForRetire.OutputHash, retireBaseline.IndexFile, "en", activeForRetire.Generation, null, activeForRetire,
             "standalone", originalGgpk.Length, originalGgpk.Length, origLoc.RootBundles2EntryOffsetPosition, origLoc.Bundles2.Offset, origLoc.Bundles2.Offset));
         byte[] newOfficialGgpk = GgpkArchive.BuildSyntheticGgpk(FixtureIndex("official-3-30-1"), [("fixture.bundle.bin", bundleEnvelope)]);
         File.WriteAllBytes(ggpkFile, newOfficialGgpk);
-        tx.Recover();
-        if (tx.Inspect().RecoveryNeeded || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(newOfficialGgpk) || tx.Language() != "en")
+        retireTx.Recover();
+        if (retireTx.Inspect().RecoveryNeeded || !File.ReadAllBytes(ggpkFile).AsSpan().SequenceEqual(newOfficialGgpk) || retireTx.Language() != "en")
             throw new InvalidDataException("Standalone failed to retire stale journal after clean official update");
 
         // 10. Rebase after external update modifies unrelated resource in _.index.bin while keeping PoEHelper/<gen>/.
