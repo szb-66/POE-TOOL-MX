@@ -222,21 +222,26 @@ function computeEffectiveCastPool(metrics, hasEB) {
   return 0
 }
 
+function safeFiniteNumber(value, fallback = 0) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : fallback
+}
+
 export function computeEffectiveEhpPct(delta) {
-  const rawEhpPct = Number(delta?.ehpPct) || 0
-  if (rawEhpPct <= 30) return rawEhpPct
+  const rawEhpPct = safeFiniteNumber(delta?.ehpPct, 0)
+  if (rawEhpPct <= 0) return rawEhpPct
   const hasMaxHit = delta?.physMaxHitPct != null || delta?.eleMaxHitPct != null
   if (hasMaxHit) {
     const maxHitGain = Math.max(
-      Number(delta?.physMaxHitPct) || 0,
-      Number(delta?.eleMaxHitPct) || 0,
+      safeFiniteNumber(delta?.physMaxHitPct, 0),
+      safeFiniteNumber(delta?.eleMaxHitPct, 0),
       0
     )
-    // Cap asymptotic EHP spikes (e.g. Aegis Aurora / recovery-on-block near block cap)
+    // Smoothly cap asymptotic EHP spikes (e.g. Aegis Aurora / recovery-on-block near block cap)
     // where TotalEHP jumps sharply while actual one-shot MaxHit barely changes.
-    if (rawEhpPct > 30 && maxHitGain < 8) {
-      return Math.min(rawEhpPct, 15 + maxHitGain * 1.5)
-    }
+    // Monotonic in both rawEhpPct and maxHitGain (avoids the 30%/8% cliff inversion).
+    const maxHitAnchoredCap = Math.min(80, 15 + maxHitGain * 1.5)
+    return Math.min(rawEhpPct, maxHitAnchoredCap)
   }
   return Math.min(rawEhpPct, 80)
 }

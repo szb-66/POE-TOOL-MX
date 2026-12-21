@@ -232,14 +232,13 @@ end
 
 local function computeEffectiveEhpPct(delta)
 	local rawEhpPct = num(delta and delta.ehpPct, 0)
-	if rawEhpPct <= 30 then
+	if rawEhpPct <= 0 then
 		return rawEhpPct
 	end
 	if delta and (delta.physMaxHitPct ~= nil or delta.eleMaxHitPct ~= nil) then
 		local maxHitGain = math.max(num(delta.physMaxHitPct, 0), num(delta.eleMaxHitPct, 0), 0)
-		if rawEhpPct > 30 and maxHitGain < 8 then
-			return math.min(rawEhpPct, 15 + maxHitGain * 1.5)
-		end
+		local maxHitAnchoredCap = math.min(80, 15 + maxHitGain * 1.5)
+		return math.min(rawEhpPct, maxHitAnchoredCap)
 	end
 	return math.min(rawEhpPct, 80)
 end

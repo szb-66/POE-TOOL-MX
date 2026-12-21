@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   computeEffectiveEhpPct,
   evaluateConstraints,
@@ -10,6 +13,7 @@ import {
 import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
 import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
 import { inferSmartConfig } from '../electron/modules/pobAdvisor/smartConfig.js'
+import { resolvePythonRuntimeAsync } from '../electron/modules/python/detector.js'
 
 function findInstalledPobDir() {
   try {
@@ -376,6 +380,124 @@ test('P0-8: constraintGuard intercepts newly added disruptive keystones, sustain
   // Genuine huge EHP upgrade with MaxHit gain still gets fair credit up to 80%
   assert.equal(computeEffectiveEhpPct({ ehpPct: 65, physMaxHitPct: 35, eleMaxHitPct: 30 }), 65)
   assert.equal(computeEffectiveEhpPct({ ehpPct: 140, physMaxHitPct: 50, eleMaxHitPct: 45 }), 80)
+})
+
+test('computeEffectiveEhpPct: monotonic without 30%/8% cliff inversion, handles boundaries, and matches advisor_bridge.lua', async () => {
+  // 1. Fixed maxHitGain: effectiveEhpPct must be monotonically non-decreasing in rawEhpPct
+  const ehpGrid = [-50, -10, 0, 5, 14.9, 15, 15.1, 20, 28, 29.03, 30, 30.01, 32.2, 38.08, 50, 65, 80, 119.62, 200]
+  for (const maxHit of [0, 0.84, 2.54, 5, 7.9, 8, 12, 25, 35, 50]) {
+    let prev = -Infinity
+    for (const rawEhp of ehpGrid) {
+      const val = computeEffectiveEhpPct({ ehpPct: rawEhp, physMaxHitPct: maxHit, eleMaxHitPct: maxHit })
+      assert.ok(
+        val >= prev - 1e-12,
+        `maxHit=${maxHit}: rawEhp=${rawEhp} (${val}) 不得低于前值 (${prev})`
+      )
+      prev = val
+    }
+  }
+
+  // 2. Fixed rawEhpPct: effectiveEhpPct must be monotonically non-decreasing in maxHitGain
+  const maxHitGrid = [-10, 0, 1, 2.54, 5, 7.9, 8, 8.1, 15, 30, 43.33, 50, 80]
+  for (const rawEhp of [0, 10, 15, 28, 30, 31, 38.08, 50, 80, 140]) {
+    let prev = -Infinity
+    for (const maxHit of maxHitGrid) {
+      const val = computeEffectiveEhpPct({ ehpPct: rawEhp, physMaxHitPct: maxHit, eleMaxHitPct: 0 })
+      assert.ok(
+        val >= prev - 1e-12,
+        `rawEhp=${rawEhp}: maxHit=${maxHit} (${val}) 不得低于前值 (${prev})`
+      )
+      prev = val
+    }
+  }
+
+  // 3. Exact regression for the_fish Gloves vs Boots cliff inversion
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 28, physMaxHitPct: 0, eleMaxHitPct: 0 }), 15)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 38.08, physMaxHitPct: 0, eleMaxHitPct: 0 }), 15)
+  assert.ok(
+    computeEffectiveEhpPct({ ehpPct: 29.03, physMaxHitPct: 2.54, eleMaxHitPct: 2.54 }) <=
+    computeEffectiveEhpPct({ ehpPct: 38.08, physMaxHitPct: 2.55, eleMaxHitPct: 2.55 })
+  )
+
+  // 4. Boundary & malformed inputs
+  assert.equal(computeEffectiveEhpPct(null), 0)
+  assert.equal(computeEffectiveEhpPct(undefined), 0)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: -12, physMaxHitPct: 0, eleMaxHitPct: 0 }), -12)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: -12 }), -12)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 0, physMaxHitPct: 0, eleMaxHitPct: 0 }), 0)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 120 }), 80)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 25, physMaxHitPct: -5, eleMaxHitPct: -3 }), 15)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 25, physMaxHitPct: 4 }), 21)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 25, eleMaxHitPct: 4 }), 21)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: Number.NaN, physMaxHitPct: 0 }), 0)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: Number.POSITIVE_INFINITY, physMaxHitPct: 0 }), 0)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 25, physMaxHitPct: Number.NaN, eleMaxHitPct: Number.POSITIVE_INFINITY }), 15)
+
+  // 5. JS / Lua parity against electron/modules/pobAdvisor/lua/advisor_bridge.lua
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const bridgePath = path.join(repoRoot, 'electron', 'modules', 'pobAdvisor', 'lua', 'advisor_bridge.lua')
+  const bridgeSrc = fs.readFileSync(bridgePath, 'utf8')
+  const numFnMatch = bridgeSrc.match(/local function num\([\s\S]*?\nend/)
+  const ehpFnMatch = bridgeSrc.match(/local function computeEffectiveEhpPct\([\s\S]*?\nend/)
+  assert.ok(numFnMatch && ehpFnMatch, 'advisor_bridge.lua 必须包含 num 与 computeEffectiveEhpPct')
+  assert.doesNotMatch(ehpFnMatch[0], /rawEhpPct\s*<=\s*30|maxHitGain\s*<\s*8/, 'Lua 实现不得保留 30%/8% 断崖逻辑')
+
+  const pobDir = findInstalledPobDir()
+  const pyInfo = pobDir ? await resolvePythonRuntimeAsync([]).catch(() => null) : null
+  if (pobDir && pyInfo?.ready && pyInfo?.path) {
+    const vectors = [
+      { label: 'nil_delta', lua: 'nil', js: null },
+      { label: 'neg_ehp', lua: '{ ehpPct = -12, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: -12, physMaxHitPct: 0, eleMaxHitPct: 0 } },
+      { label: 'zero_ehp', lua: '{ ehpPct = 0, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: 0, physMaxHitPct: 0, eleMaxHitPct: 0 } },
+      { label: 'no_maxhit_18', lua: '{ ehpPct = 18 }', js: { ehpPct: 18 } },
+      { label: 'no_maxhit_120', lua: '{ ehpPct = 120 }', js: { ehpPct: 120 } },
+      { label: 'gloves_supp_28', lua: '{ ehpPct = 28, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: 28, physMaxHitPct: 0, eleMaxHitPct: 0 } },
+      { label: 'boots_supp_38', lua: '{ ehpPct = 38.08, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: 38.08, physMaxHitPct: 0, eleMaxHitPct: 0 } },
+      { label: 'gloves_life_29', lua: '{ ehpPct = 29.03, physMaxHitPct = 2.07, eleMaxHitPct = 2.54 }', js: { ehpPct: 29.03, physMaxHitPct: 2.07, eleMaxHitPct: 2.54 } },
+      { label: 'boots_life_38', lua: '{ ehpPct = 38.08, physMaxHitPct = 2.07, eleMaxHitPct = 2.55 }', js: { ehpPct: 38.08, physMaxHitPct: 2.07, eleMaxHitPct: 2.55 } },
+      { label: 'maxhit_7_9', lua: '{ ehpPct = 50, physMaxHitPct = 7.9, eleMaxHitPct = 0 }', js: { ehpPct: 50, physMaxHitPct: 7.9, eleMaxHitPct: 0 } },
+      { label: 'maxhit_8_0', lua: '{ ehpPct = 50, physMaxHitPct = 8.0, eleMaxHitPct = 0 }', js: { ehpPct: 50, physMaxHitPct: 8.0, eleMaxHitPct: 0 } },
+      { label: 'genuine_65', lua: '{ ehpPct = 65, physMaxHitPct = 35, eleMaxHitPct = 30 }', js: { ehpPct: 65, physMaxHitPct: 35, eleMaxHitPct: 30 } },
+      { label: 'cap_80', lua: '{ ehpPct = 140, physMaxHitPct = 50, eleMaxHitPct = 45 }', js: { ehpPct: 140, physMaxHitPct: 50, eleMaxHitPct: 45 } },
+      { label: 'neg_maxhit', lua: '{ ehpPct = 25, physMaxHitPct = -5, eleMaxHitPct = -3 }', js: { ehpPct: 25, physMaxHitPct: -5, eleMaxHitPct: -3 } },
+      { label: 'single_phys', lua: '{ ehpPct = 25, physMaxHitPct = 4 }', js: { ehpPct: 25, physMaxHitPct: 4 } },
+      { label: 'single_ele', lua: '{ ehpPct = 25, eleMaxHitPct = 4 }', js: { ehpPct: 25, eleMaxHitPct: 4 } },
+      { label: 'aegis_538', lua: '{ ehpPct = 538.16, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: 538.16, physMaxHitPct: 0, eleMaxHitPct: 0 } },
+      { label: 'non_finite_ehp', lua: '{ ehpPct = math.huge, physMaxHitPct = 0 }', js: { ehpPct: Number.POSITIVE_INFINITY, physMaxHitPct: 0 } },
+      { label: 'nan_maxhit', lua: '{ ehpPct = 25, physMaxHitPct = 0/0, eleMaxHitPct = math.huge }', js: { ehpPct: 25, physMaxHitPct: Number.NaN, eleMaxHitPct: Number.POSITIVE_INFINITY } }
+    ]
+
+    const tmpLua = path.join(os.tmpdir(), `pob-ehp-parity-${process.pid}-${Date.now()}.lua`)
+    const hostScript = path.join(repoRoot, 'electron', 'modules', 'pobAdvisor', 'host', 'pob_luajit_host.py')
+    const luaCode = [
+      numFnMatch[0],
+      ehpFnMatch[0],
+      ...vectors.map(v => `io.write(string.format("${v.label}=%.12f\\n", computeEffectiveEhpPct(${v.lua})))`)
+    ].join('\n\n')
+    fs.writeFileSync(tmpLua, luaCode, 'utf8')
+    try {
+      const stdout = execFileSync(pyInfo.path, ['-u', hostScript, pobDir, tmpLua], {
+        encoding: 'utf8',
+        timeout: 15_000
+      })
+      const luaMap = new Map()
+      for (const line of stdout.split(/\r?\n/)) {
+        const idx = line.indexOf('=')
+        if (idx > 0) luaMap.set(line.slice(0, idx).trim(), Number(line.slice(idx + 1).trim()))
+      }
+      for (const v of vectors) {
+        const jsVal = computeEffectiveEhpPct(v.js)
+        const luaVal = luaMap.get(v.label)
+        assert.ok(Number.isFinite(luaVal), `Lua 未返回 ${v.label}`)
+        assert.ok(
+          Math.abs(jsVal - luaVal) <= 1e-9,
+          `JS/Lua 不一致 (${v.label}): js=${jsVal}, lua=${luaVal}`
+        )
+      }
+    } finally {
+      fs.rmSync(tmpLua, { force: true })
+    }
+  }
 })
 
 // ===========================================================================
