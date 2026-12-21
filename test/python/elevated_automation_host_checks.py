@@ -441,7 +441,24 @@ def test_blocked_sync_and_stdin_do_not_block_portal_or_stop():
     assert not thread.is_alive()
 
 
+def test_mechanic_pipe_timing_does_not_change_unicode_payload():
+    import io
+    api = mock.Mock()
+    channel = host.PipeChannel(api, 1)
+    worker = object.__new__(host.ManagedWorker)
+    worker.request_id = "mechanic"
+    worker.trace_stdout = True
+    worker.on_event = channel.send
+    line = 'EVENT {"event":"match_preview","reason":"已命中"}\n'
+    with mock.patch.object(host.time, "time_ns", side_effect=[1000000, 8000000]):
+        worker._pump_stream(io.BytesIO(line.encode("utf-8")), "stdout")
+    payload = json.loads(api.write_pipe.call_args.args[1])
+    assert payload["data"] == line
+    assert (payload["hostReadAt"], payload["hostSendAt"]) == (1, 8)
+
+
 def main():
+    test_mechanic_pipe_timing_does_not_change_unicode_payload()
     test_blocked_sync_and_stdin_do_not_block_portal_or_stop()
     test_descriptor_and_chinese_path()
     test_allowlist_and_env_guard()

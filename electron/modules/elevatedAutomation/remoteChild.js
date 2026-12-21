@@ -86,6 +86,9 @@ export class RemoteElevatedChild extends EventEmitter {
       return true
     }
     if (message.type === 'stdout') {
+      if (this.operationId === 'combat.mechanic-roll') {
+        this.stdoutTiming = { hostReadAt: message.hostReadAt, hostSendAt: message.hostSendAt, receivedAt: Date.now() }
+      }
       this.stdout.write(String(message.data || ''), 'utf8')
       return true
     }

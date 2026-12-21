@@ -589,6 +589,7 @@ export class MechanicFeedbackOverlayManager {
     // 窗口创建时一次性常驻开启内容保护（WDA_EXCLUDEFROMCAPTURE），确保游戏截屏天然 100% 穿透浮窗且运行期绝不动态翻转触发 DWM 重排。
     window.setContentProtection?.(true)
     this.window = window
+    this.loadStartedAt = Date.now()
     this.rendererReady = false
     const devServerUrl = process.env.VITE_DEV_SERVER_URL
     if (process.env.NODE_ENV === 'development' && devServerUrl) {
@@ -601,6 +602,7 @@ export class MechanicFeedbackOverlayManager {
     // 若监听 did-start-loading 会将已就绪的 rendererReady 误清为 false 导致命中浮窗偶发延迟或无法弹出！
     window.webContents.on?.('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (this.window === window && isMainFrame !== false && isInPlace !== true) {
+        this.loadStartedAt = Date.now()
         this.rendererReady = false
       }
     })
@@ -787,10 +789,26 @@ export class MechanicFeedbackOverlayManager {
     const window = this.window
     if (!window || window.isDestroyed()) return null
     if (sender && window.webContents !== sender) return null
+    this.readyAt = Date.now()
     this.rendererReady = true
     if (!this.snapshot) return null
     this.publishCurrent()
     return this.snapshot ? structuredClone(this.snapshot) : null
+  }
+
+  markFrame(sender, id, appliedAt, frameAt) {
+    const trace = this.frameTrace
+    if (!trace || !this.window?.isVisible?.() || this.window.webContents !== sender ||
+      this.snapshot?.id !== id || !this.snapshot.bannerVisible || !trace.sentAt ||
+      !Number.isSafeInteger(appliedAt) || !Number.isSafeInteger(frameAt)) return false
+    this.frameTrace = null
+    trace.onFrame({
+      overlayId: id, reused: trace.reused, readyAtRequest: trace.ready,
+      loadMs: this.readyAt - this.loadStartedAt, waitToSendMs: trace.sentAt - trace.requestedAt,
+      showMs: trace.shownAt - trace.sentAt, ipcMs: Math.max(0, appliedAt - trace.sentAt),
+      renderMs: Math.max(0, frameAt - appliedAt), frameAt, ackMs: Math.max(0, Date.now() - frameAt)
+    })
+    return true
   }
 
   publishCurrent() {
@@ -804,12 +822,14 @@ export class MechanicFeedbackOverlayManager {
       return false
     }
     // 优先推送渲染快照，让 Vue DOM 更新与主进程 Win32 置顶/重定位并行推进，消除展示首帧空白延迟
+    if (this.frameTrace) this.frameTrace.sentAt = Date.now()
     window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
     if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
     // 每次展示前重申 screen-saver 置顶并在 showInactive 后提至 Z 序顶端，防止在无边框全屏游戏（High IL）后掉层
     this._assertTopmost(window)
     window.showInactive()
     window.moveTop?.()
+    if (this.frameTrace) this.frameTrace.shownAt = Date.now()
     this.cancelHideTimer()
     const sessionId = snapshot.id
     if (snapshot.highlightsVisible && Array.isArray(snapshot.highlightBoxes) && snapshot.highlightBoxes.length > 0) {
@@ -824,12 +844,16 @@ export class MechanicFeedbackOverlayManager {
     return true
   }
 
-  showBanner(banner, { gameBounds, matchedScreenRegions = [] } = {}) {
+  showBanner(banner, { gameBounds, matchedScreenRegions = [], onFrame } = {}) {
     if (!banner || typeof banner !== 'object') return null
+    const requestedAt = Date.now()
     const resolvedGameBounds = gameBounds !== undefined ? gameBounds : this.resolveGameBounds?.()
     const regionsForLayout = banner.tone === 'matched' ? matchedScreenRegions : []
     const layout = computeMechanicOverlayLayout(resolvedGameBounds, regionsForLayout, this.screenApi, this.platform)
     if (!layout) return null
+    this.frameTrace = typeof onFrame === 'function'
+      ? { onFrame, requestedAt, ready: this.rendererReady, reused: this._isWindowHealthy() }
+      : null
     this.cancelHideTimer()
     this.cancelCursorMonitor()
     const sessionId = ++this.generation
@@ -907,6 +931,7 @@ export class MechanicFeedbackOverlayManager {
 
   hide(sessionId) {
     if (sessionId && sessionId !== this.generation) return false
+    this.frameTrace = null
     this.cancelHideTimer()
     this.cancelCursorMonitor()
     this.snapshot = null
@@ -925,6 +950,7 @@ export class MechanicFeedbackOverlayManager {
   }
 
   close() {
+    this.frameTrace = null
     this.cancelHideTimer()
     this.cancelCursorMonitor()
     this.generation += 1

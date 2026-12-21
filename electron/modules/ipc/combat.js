@@ -871,6 +871,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     return mechanicFeedbackOverlay?.markRendererReady?.(event?.sender) || null
   })
 
+  ipcMain.handle('combat-mechanic-feedback-frame', (event, id, appliedAt, frameAt) =>
+    mechanicFeedbackOverlay?.markFrame?.(event.sender, id, appliedAt, frameAt) || false)
+
   ipcMain.handle('combat-mechanic-roll-sync-runtime', async (_event, payload = {}) => {
     if (!mechanicRollerManager) return { success: false }
     const normalizedPayload = isPlainObject(payload) ? payload : {}

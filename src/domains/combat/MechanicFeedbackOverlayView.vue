@@ -18,6 +18,7 @@
 
     <!-- 1. 顶部状态反馈横幅 -->
     <main
+      ref="bannerElement"
       v-if="showBanner"
       :key="overlayState.id"
       class="mechanic-feedback-banner"
@@ -105,6 +106,7 @@ import { electronApi } from '../../api/electron.js'
 
 const route = useRoute()
 const overlayState = ref(null)
+const bannerElement = ref(null)
 const isFading = ref(false)
 const previewModeKey = ref('')
 let removeListener = null
@@ -227,6 +229,15 @@ function clearFadeTimer() {
   }
 }
 
+// 双 RAF 给浏览器一次绘制机会。可见 DOM 回执不等于系统合成器已把像素送到显示器。
+function reportVisibleFrame(id, appliedAt) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (overlayState.value?.id !== id || !showBanner.value || document.hidden ||
+      !bannerElement.value?.getClientRects().length) return
+    void electronApi.combat.notifyMechanicRollerFeedbackFrame(id, appliedAt, Date.now()).catch(() => {})
+  }))
+}
+
 function applyBanner(data, { staticPreview = false } = {}) {
   if (!data || data.visible === false) {
     clearFadeTimer()
@@ -250,6 +261,7 @@ function applyBanner(data, { staticPreview = false } = {}) {
   }
   clearFadeTimer()
   isFading.value = false
+  if (!staticPreview && data.tone === 'matched') reportVisibleFrame(data.id, Date.now())
   if (!staticPreview && data.tone !== 'starting' && data.bannerVisible !== false) {
     const duration = Math.max(800, Number(data.durationMs || 4000))
     fadeTimer = setTimeout(() => {

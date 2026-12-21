@@ -416,8 +416,9 @@ class _SerialInbox:
 class ManagedWorker:
     """运行单个受管 Python 子进程并双向桥接 stdin/stdout/stderr。"""
 
-    def __init__(self, request_id, process, job, temp_dir, on_event, on_done, *, resident=False):
+    def __init__(self, request_id, process, job, temp_dir, on_event, on_done, *, resident=False, trace_stdout=False):
         self.request_id = request_id
+        self.trace_stdout = trace_stdout
         self.process = process
         self.job = job
         self.temp_dir = temp_dir
@@ -521,6 +522,7 @@ class ManagedWorker:
                         "type": kind,
                         "requestId": self.request_id,
                         "data": text,
+                        **({"hostReadAt": time.time_ns() // 1_000_000} if self.trace_stdout and kind == "stdout" else {}),
                     })
             tail = decoder.decode(b"", final=True)
             if tail:
@@ -639,6 +641,7 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
         on_event,
         on_done,
         resident=bool(request.get("resident", False)),
+        trace_stdout=request["operationId"] == "combat.mechanic-roll",
     )
 
 
@@ -688,12 +691,18 @@ class PipeChannel:
     def send(self, message):
         if self.closed or not _plain_object(message):
             return False
-        body = (json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        if len(body) > MAX_MESSAGE_BYTES:
-            raise HostBoundaryError("MESSAGE_TOO_LARGE", "命名管道消息超限")
+        def encode(payload):
+            body = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            if len(body) > MAX_MESSAGE_BYTES:
+                raise HostBoundaryError("MESSAGE_TOO_LARGE", "命名管道消息超限")
+            return body
+
+        body = None if "hostReadAt" in message else encode(message)
         with self.write_lock:
             if self.closed:
                 return False
+            if body is None:
+                body = encode({**message, "hostSendAt": time.time_ns() // 1_000_000})
             self.api.write_pipe(self.handle, body)
             return True
 

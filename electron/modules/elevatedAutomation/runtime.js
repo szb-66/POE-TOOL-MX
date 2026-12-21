@@ -109,6 +109,10 @@ export class SmartChildProxy extends EventEmitter {
     return this._child?.pid ?? null
   }
 
+  get stdoutTiming() {
+    return this._child?.stdoutTiming
+  }
+
   get exitCode() {
     return this._exitCode
   }

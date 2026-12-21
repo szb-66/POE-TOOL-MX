@@ -1651,6 +1651,7 @@ class MapMechanicRollerSession:
         last_click_monotonic = 0.0
         last_clicked_currency = ""
         match_already_previewed = False
+        match_timing = {}
         invalid_click_guard_streak = 0
         matched_screen_regions: list[dict[str, Any]] = []
         card_screen_region: dict[str, int] | None = None
@@ -1684,6 +1685,7 @@ class MapMechanicRollerSession:
                     raise MechanicOcrError(f"OCR 引擎初始化失败：{error}") from error
             with mss_capture_context(self.grabber) as grabber:
                 while not self.stop_event.is_set():
+                    round_started = time.monotonic()
                     if self._user_moved_mouse():
                         stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
                         break
@@ -2000,6 +2002,7 @@ class MapMechanicRollerSession:
                             locked_icon_size = detected_sz
                             locked_win_h = win_h
 
+                    decision_started = time.monotonic()
                     decision = decide_next_action(obs, self.preset)
 
                     # 疑似缺失通货时，严禁单帧定生死：
@@ -2101,6 +2104,13 @@ class MapMechanicRollerSession:
                             if burst_aborted:
                                 break
 
+                    if decision.get("stopCode") == "matched" or decision.get("postMatchAction"):
+                        match_timing = {
+                            "decidedAt": time.time_ns() // 1_000_000,
+                            "recognitionMs": round((decision_started - round_started) * 1000),
+                            "decisionAndRetryMs": round((time.monotonic() - decision_started) * 1000),
+                            "postMatch": bool(decision.get("postMatchAction")),
+                        }
                     last_observation = _compact_observation_for_event(obs)
                     compact_decision = _compact_decision_for_event(decision)
                     last_decision = compact_decision
@@ -2203,6 +2213,7 @@ class MapMechanicRollerSession:
                                 # 第 0ms 立即推送 match_preview，秒弹命中浮窗与绿框高亮，不拖慢首帧体验
                                 self.emit(
                                     "match_preview",
+                                    matchTiming={**match_timing, "emittedAt": time.time_ns() // 1_000_000},
                                     stopCode="matched",
                                     reason=stop_reason,
                                     operations=self.operations,
@@ -2215,6 +2226,7 @@ class MapMechanicRollerSession:
                                     **_speed_metrics(),
                                 )
                                 match_already_previewed = True
+                                verify_started = time.monotonic()
                                 preview_thumb, preview_rect = self._extract_repaint_probe(frame, obs, bounds, roi_offset)
                                 preview_text_key = _normalized_affix_text_key(obs)
 
@@ -2330,6 +2342,11 @@ class MapMechanicRollerSession:
                                                     self._prefetched_roi_frame = None
                                                     self.emit(
                                                         "match_reverted",
+                                                        matchTiming={
+                                                            **match_timing,
+                                                            "verifyMs": round((time.monotonic() - verify_started) * 1000),
+                                                            "emittedAt": time.time_ns() // 1_000_000,
+                                                        },
                                                         operations=self.operations,
                                                         maxOperations=self.max_operations,
                                                         observation=last_observation,
@@ -2341,6 +2358,7 @@ class MapMechanicRollerSession:
                                                     )
                                                     continue
 
+                                match_timing["verifyMs"] = round((time.monotonic() - verify_started) * 1000)
                             if auto_trigger_enabled and not missing_notes:
                                 ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(
                                     obs, last_window_bounds or bounds
@@ -2908,6 +2926,7 @@ class MapMechanicRollerSession:
             autoTriggered=auto_triggered,
             triggeredPoint=triggered_point,
             alreadyPreviewed=bool(match_already_previewed and stop_code == "matched"),
+            **({"matchTiming": {**match_timing, "emittedAt": time.time_ns() // 1_000_000}} if stop_code == "matched" else {}),
             diagnostic=(
                 last_round_diag
                 if stop_code in ("card_lost", "missing_currency", "ocr_failed", "runtime_error")

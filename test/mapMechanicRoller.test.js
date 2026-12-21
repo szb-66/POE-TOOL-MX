@@ -7724,17 +7724,27 @@ test('消除命中浮窗偶发慢尾：页内导航不误清 rendererReady、did
 
   // 2. publishCurrent() 必须先 send 再 showInactive，让 Vue DOM 更新与 Win32 置顶并行推进
   win.events.length = 0
-  overlay.showForStatus({
+  const frames = []
+  const matchId = overlay.showForStatus({
     event: 'stopped',
     lastStopCode: 'matched',
     lastStopReason: '已洗出目标词条',
     operations: 5,
     windowBounds: { left: 0, top: 0, right: 3840, bottom: 2160 },
     matchedScreenRegions: [{ left: 1400, top: 900, width: 400, height: 40, text: 'test', keyword: 'test' }]
-  })
+  }, { onFrame: timing => frames.push(timing) })
   const sendIdx = win.events.findIndex(e => e.type === 'send' && e.tone === 'matched')
   const showIdx = win.events.findIndex(e => e.type === 'showInactive')
   assert.ok(sendIdx >= 0 && showIdx > sendIdx, `应先发送渲染快照再 showInactive: ${JSON.stringify(win.events)}`)
+  win.isVisible = () => win.visible
+  const applied = Date.now()
+  assert.equal(overlay.markFrame({}, matchId, applied, applied), false)
+  assert.equal(overlay.markFrame(win.webContents, matchId - 1, applied, applied), false)
+  assert.equal(frames.length, 0)
+  assert.equal(overlay.markFrame(win.webContents, matchId, applied, applied + 16), true)
+  assert.equal(overlay.markFrame(win.webContents, matchId, applied, applied + 32), false)
+  assert.equal(frames[0].renderMs, 16)
+  assert.equal(frames[0].readyAtRequest, true)
 
   // 3. 非同页整页重载触发 did-start-navigation(isInPlace=false, isMainFrame=true) 才重置，重新握手后立刻恢复投递
   win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/mechanic-feedback-overlay', false, true)
@@ -8281,6 +8291,11 @@ assert len(preview_evs) == 1 and len(stopped_evs) == 1, [e[0] for e in rtt_state
 preview_latency_ms = (preview_evs[0][1] - rtt_state["hit_seen_at"]) * 1000.0
 assert preview_latency_ms < 30.0, f"命中瞬间 match_preview 必须 <30ms 极速发出: {preview_latency_ms:.1f}ms"
 assert stopped_evs[0][2].get("alreadyPreviewed") is True, stopped_evs[0][2]
+preview_timing = preview_evs[0][2]["matchTiming"]
+final_timing = stopped_evs[0][2]["matchTiming"]
+assert "verifyMs" not in preview_timing
+assert final_timing["decidedAt"] == preview_timing["decidedAt"]
+assert final_timing["verifyMs"] >= 135
 assert stopped_evs[0][2]["observation"]["affixLines"] == ["额外生成 3 只稀有 3 阶神圣动物", "神圣动物掉落的命能数量提高 112%"]
 
 # 3. 命中后稳态复核期间发生极端滞后回包覆盖成未命中词条 -> 撤回误命中(match_reverted)、继续洗到真正稳定命中！
@@ -8649,4 +8664,23 @@ test('玩法命中框在混合 DPI 副屏按本屏原点还原，紧凑态保留
       assert.ok(box.badgeSide === 'left' ? box.x >= 60 : bounds.width - box.x - box.width >= 60)
     }
   }
+})
+
+test('玩法洗词独立浮窗冷启动不等待主界面模块，预览参数也能保留', () => {
+  const script = `
+    import assert from 'node:assert/strict'
+    import { registerHooks } from 'node:module'
+    globalThis.window = { location: { hash: '#/mechanic-feedback-overlay?preview=matched_highlight' } }
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith('/src/main.js')) throw new Error('main graph blocked')
+      if (url.endsWith('/src/startup/mechanicFeedback.js')) {
+        return { format: 'module', source: 'export function mountMechanicFeedback(){window.started = window.location.hash}', shortCircuit: true }
+      }
+      return next(url, context)
+    } })
+    await import('./src/startup/bootstrap.js')
+    await new Promise(setImmediate)
+    assert.equal(window.started, window.location.hash, window.__bootstrapError)
+  `
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, windowsHide: true })
 })

@@ -916,6 +916,7 @@ const mockApi = {
     onMechanicRollerStatus: () => () => {},
     onMechanicRollerFeedbackUpdated: () => () => {},
     notifyMechanicRollerFeedbackReady: () => Promise.resolve(null),
+    notifyMechanicRollerFeedbackFrame: () => Promise.resolve(false),
     syncMechanicRollerRuntime: () => Promise.resolve({ success: false }),
     onStatus: () => () => {}
   },
@@ -1411,6 +1412,7 @@ export const electronApi = isElectron ? {
     onMechanicRollerStatus: (callback) => window.electronAPI.onMechanicRollerStatus?.(callback) || (() => {}),
     onMechanicRollerFeedbackUpdated: (callback) => window.electronAPI.onMechanicRollerFeedbackUpdated?.(callback) || (() => {}),
     notifyMechanicRollerFeedbackReady: () => window.electronAPI.notifyMechanicRollerFeedbackReady?.() ?? Promise.resolve(null),
+    notifyMechanicRollerFeedbackFrame: (...args) => window.electronAPI.notifyMechanicRollerFeedbackFrame?.(...args) ?? Promise.resolve(false),
     syncMechanicRollerRuntime: (payload) => window.electronAPI.syncMechanicRollerRuntime?.(craftingIpcPayload(payload)) ?? Promise.resolve({ success: false }),
     onStatus: (callback) => window.electronAPI.onCombatStatus?.(callback) || (() => {})
   },

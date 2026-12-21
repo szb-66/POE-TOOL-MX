@@ -199,10 +199,41 @@ export class MapMechanicRollerManager {
       return
     }
     try {
-      this.feedbackOverlay.showForStatus(payload)
+      if (payload.lastStopCode === 'matched' && payload.event === 'stopped' && this.diagnosticLogPath) {
+        const run = this.runGeneration
+        const receivedAt = this.matchReceivedAt
+        this.feedbackOverlay.showForStatus(payload, {
+          onFrame: timing => this._recordMatchTiming({ event: 'match_frame', run, receivedAt, ...timing })
+        })
+      } else {
+        this.feedbackOverlay.showForStatus(payload)
+      }
     } catch {
       // 状态浮窗展示异常不阻断主进程流程
     }
+  }
+
+  _recordMatchTiming(record) {
+    // 复用有界诊断日志，避免在转发预览前同步访问磁盘。
+    if (this.diagnosticLogPath) setImmediate(() => this._appendDiagnosticRecord(record))
+  }
+
+  _traceMatch(child, event) {
+    const now = Date.now()
+    this.matchReceivedAt = now
+    const { decidedAt, emittedAt, recognitionMs, decisionAndRetryMs, verifyMs, postMatch } = event.matchTiming || {}
+    const { hostReadAt, hostSendAt, receivedAt } = child.stdoutTiming || {}
+    // Python 和 Electron 的系统时钟精度不同，同毫秒事件可能相差一个时钟刻度。
+    const delta = (end, start) => Number.isFinite(end) && Number.isFinite(start) ? Math.max(0, end - start) : undefined
+    this._recordMatchTiming({
+      event: 'match_timing', stage: event.event, run: this.runGeneration, operations: event.operations,
+      elevated: Boolean(child.isRemoteElevated), recognitionMs, decisionAndRetryMs, postMatch, verifyMs,
+      decidedAt, emittedAt, receivedAt: now, decisionToEmitMs: delta(emittedAt, decidedAt),
+      workerToHostMs: delta(hostReadAt, emittedAt), hostQueueMs: delta(hostSendAt, hostReadAt),
+      pipeToMainMs: delta(receivedAt, hostSendAt), emitToMainMs: delta(now, emittedAt),
+      mainLagMaxMs: Math.max(this.mainLagMaxMs || 0, now - (this.lastMainTick || now) - 100),
+      rendererReady: Boolean(this.feedbackOverlay?.rendererReady), alreadyPreviewed: Boolean(event.alreadyPreviewed)
+    })
   }
 
   _emitStatus(extra = {}) {
@@ -491,6 +522,8 @@ export class MapMechanicRollerManager {
   }
 
   _releaseLock() {
+    clearInterval(this.mainLagTimer)
+    this.mainLagTimer = null
     if (!this.lockHeld) return
     this.lockHeld = false
     try {
@@ -811,6 +844,8 @@ export class MapMechanicRollerManager {
   _handleWorkerEvent(child, event = {}, readyTimer = null) {
     if (!this._isActiveWorker(child)) return
     const kind = String(event.event || '')
+    if (this.diagnosticLogPath && (kind === 'match_preview' || kind === 'match_reverted' ||
+      (kind === 'stopped' && event.stopCode === 'matched'))) this._traceMatch(child, event)
     if (kind === 'ready') {
       if (readyTimer) clearTimeout(readyTimer)
       this.workerReady = true
@@ -1292,6 +1327,16 @@ export class MapMechanicRollerManager {
       // 下发新一轮 roll 指令前同步清空上一轮残留高亮框
       this._clearFeedbackHighlightsBeforeRoll()
       this.rollCommandSent = true
+      if (this.diagnosticLogPath) {
+        this.lastMainTick = Date.now()
+        this.mainLagMaxMs = 0
+        this.mainLagTimer = setInterval(() => {
+          const now = Date.now()
+          this.mainLagMaxMs = Math.max(this.mainLagMaxMs, now - this.lastMainTick - 100)
+          this.lastMainTick = now
+        }, 100)
+        this.mainLagTimer.unref?.()
+      }
       this._writeCommand({
         cmd: 'roll',
         requestId: randomUUID(),
