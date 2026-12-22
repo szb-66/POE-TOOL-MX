@@ -472,9 +472,9 @@ export function parseItemInfo(clipboardText) {
       flushModifier()
       const headerModifierName = line.match(/"([^"]*)"/)?.[1] || ''
       const semanticHeader = line.replace(/"[^"]*"/g, '""').split('—')[0]
-      const affixType = /前[缀綴](?:[属屬]性|[词詞][缀綴])?|\bPrefix Modifier\b/i.test(semanticHeader)
+      const affixType = /(?:^|[\s{▲▽])前[缀綴](?:[属屬]性|[词詞][缀綴])?(?=[\s"}(（]|$)|\bPrefix Modifier\b/i.test(semanticHeader)
         ? 'prefix'
-        : (/[后後][缀綴](?:[属屬]性|[词詞][缀綴])?|\bSuffix Modifier\b/i.test(semanticHeader) ? 'suffix' : null)
+        : (/(?:^|[\s{▲▽])[后後][缀綴](?:[属屬]性|[词詞][缀綴])?(?=[\s"}(（]|$)|\bSuffix Modifier\b/i.test(semanticHeader) ? 'suffix' : null)
       if (/[秽穢]生|\bFoulborn\b/i.test(semanticHeader)) itemInfo.isMutated = true
       // 当前游戏的详细复制会输出类似“破碎的 后缀属性”。语义来源必须先于
       // 前/后缀位置判断，否则破碎词缀会被错误归为 explicit。
