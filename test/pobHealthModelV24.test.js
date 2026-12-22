@@ -3,18 +3,24 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
 import {
   ADVISOR_OBJECTIVES,
   buildTopPriorityActions,
   compareCardsBySortMode,
   createDefaultAdvisorPreferences,
-  groupRecommendations
+  groupRecommendations,
+  projectTradeResultsForSortMode,
+  resolveTradeSlotResultForSortMode
 } from '../shared/pobAdvisor.js'
+import { electronApi } from '../src/api/electron.js'
+import { usePobAdvisorStore } from '../src/domains/pobAdvisor/advisorStore.js'
 import { evaluateConstraints } from '../electron/modules/pobAdvisor/constraintGuard.js'
 import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
 import {
   MODEL_VERSION,
   attachReadOnlySwapHealthImpact,
+  buildPostSwapSnapshot,
   evaluateBuildHealth,
   evaluateSwapHealthImpact
 } from '../electron/modules/pobAdvisor/healthModel.js'
@@ -1854,5 +1860,535 @@ test('GPT round-2 fix 3 & 4: real scanSlot across 3 objectives x 2 sortModes x 2
         }
       }
     }
+  }
+})
+
+test('GPT P1-1: lost/kept/gained Hits cannot be Evaded (unit + live Headless PoB 3.30 Smite Rusted Sword)', { timeout: 120_000 }, async t => {
+  // 1a. Unit consistency across constraintGuard, healthModel, and diagnostics
+  const oldSwordRaw = [
+    'Rarity: RARE',
+    'Old Surestrike',
+    'Rusted Sword',
+    'Implicits: 0',
+    'Hits can\'t be Evaded'
+  ].join('\n')
+  const noCannotSwordRaw = [
+    'Rarity: RARE',
+    'Heavy Blade',
+    'Rusted Sword',
+    'Implicits: 0',
+    'Adds 80 to 170 Physical Damage',
+    '+450 to Accuracy Rating',
+    '20% increased Attack Speed'
+  ].join('\n')
+  const keptCannotSwordRaw = [
+    'Rarity: RARE',
+    'Better Surestrike',
+    'Rusted Sword',
+    'Implicits: 0',
+    'Adds 80 to 170 Physical Damage',
+    '20% increased Attack Speed',
+    'Hits can\'t be Evaded'
+  ].join('\n')
+
+  const smiteSnap = makeHealthySnapshot({
+    summary: { level: 90, className: 'Templar', ascendClassName: 'Inquisitor', mainSocketGroup: 1, mainSkillName: 'Smite' },
+    metrics: {
+      isAttackSkill: true, isSpellSkill: false, isMinionSkill: false,
+      hitChance: 100, hitChanceKnown: true, cannotBeEvaded: true,
+      primaryDps: 1_000_000, ehp: 60_000
+    },
+    slots: [
+      { slotName: 'Weapon 1', equipped: true, name: 'Old Surestrike', baseName: 'Rusted Sword', rarity: 'RARE', mods: ["Hits can't be Evaded"], raw: oldSwordRaw },
+      { slotName: 'Amulet', equipped: true, name: 'Test Amulet', anoints: ['Charisma'], mods: [] }
+    ],
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Smite', level: 20, quality: 20, enabled: true }] }]
+  })
+
+  // Lost "Hits can't be Evaded" (100 -> 51) MUST be intercepted with HIT_UNCAP and show post-swap hit risk in healthModel & diagnostics!
+  const lostAfterMetrics = { ...smiteSnap.metrics, primaryDps: 1_082_650, hitChance: 51, cannotBeEvaded: false }
+  const lostCheck = evaluateConstraints({
+    before: smiteSnap.metrics,
+    after: lostAfterMetrics,
+    delta: { dpsPct: 8.265, ehpPct: 0 },
+    slotInfo: smiteSnap.slots[0],
+    isTradeUpgrade: true,
+    options: { snapshot: smiteSnap, slotName: 'Weapon 1', replacementRawText: noCannotSwordRaw },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(lostCheck.passed, false, '失去必中且命中 100->51 必须被 HIT_UNCAP 拦截')
+  assert.ok(lostCheck.violations.some(v => v.code === 'HIT_UNCAP'))
+  // Even without Lua cannotBeEvaded (old online payload) or without replacementRawText, 100->51 MUST STILL intercept HIT_UNCAP!
+  const lostLegacyOnlineMetrics = { ...lostAfterMetrics }
+  delete lostLegacyOnlineMetrics.cannotBeEvaded
+  const lostLegacyCheck = evaluateConstraints({
+    before: { ...smiteSnap.metrics, cannotBeEvaded: undefined },
+    after: lostLegacyOnlineMetrics,
+    delta: { dpsPct: 8.265, ehpPct: 0 },
+    slotInfo: smiteSnap.slots[0],
+    isTradeUpgrade: true,
+    options: { snapshot: smiteSnap, slotName: 'Weapon 1' },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(lostLegacyCheck.passed, false)
+  assert.ok(lostLegacyCheck.violations.some(v => v.code === 'HIT_UNCAP'))
+  // Unified post-swap diagnostics & healthModel
+  const postLostSnap = buildPostSwapSnapshot(smiteSnap, { slotName: 'Weapon 1', rawText: noCannotSwordRaw, metrics: lostAfterMetrics })
+  const postLostDiag = runDiagnostics(postLostSnap, { scenario: 'pinnacle' })
+  assert.ok(postLostDiag.findings.some(f => f.title.includes('命中率')))
+  const lostSwapHealth = evaluateSwapHealthImpact(smiteSnap, smiteSnap.metrics, lostAfterMetrics, { dpsPct: 8.265, ehpPct: 0 }, {
+    scenario: 'pinnacle',
+    slotName: 'Weapon 1',
+    replacementRawText: noCannotSwordRaw
+  })
+  assert.equal(lostSwapHealth.rawAfterSubItemStatuses?.hitChance || postLostDiag.healthModel.subItemStatuses.hitChance, 'applicable')
+  assert.ok(postLostDiag.healthModel.defects.some(d => d.code === 'HIT_CHANCE_LOW') || postLostDiag.healthModel.blockers.some(b => b.code === 'HIT_CHANCE_LOW'))
+
+  // Kept "Hits can't be Evaded" (100 -> 100) MUST PASS!
+  const keptCheck = evaluateConstraints({
+    before: smiteSnap.metrics,
+    after: { ...smiteSnap.metrics, primaryDps: 1_120_000, hitChance: 100, cannotBeEvaded: true },
+    delta: { dpsPct: 12, ehpPct: 0 },
+    slotInfo: smiteSnap.slots[0],
+    isTradeUpgrade: true,
+    options: { snapshot: smiteSnap, slotName: 'Weapon 1', replacementRawText: keptCannotSwordRaw },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(keptCheck.passed, true, '保留必中词缀且命中 100% 不得误拦')
+
+  // Gained "Hits can't be Evaded" (51 -> 100) MUST PASS and resolve HIT_CHANCE_LOW!
+  const gainedBaseSnap = buildPostSwapSnapshot(smiteSnap, {
+    slotName: 'Weapon 1',
+    rawText: noCannotSwordRaw,
+    metrics: { ...smiteSnap.metrics, hitChance: 51, cannotBeEvaded: false }
+  })
+  const gainedAfterMetrics = { ...smiteSnap.metrics, primaryDps: 1_200_000, hitChance: 100, cannotBeEvaded: true }
+  const gainedCheck = evaluateConstraints({
+    before: gainedBaseSnap.metrics,
+    after: gainedAfterMetrics,
+    delta: { dpsPct: 20, ehpPct: 0 },
+    slotInfo: gainedBaseSnap.slots[0],
+    isTradeUpgrade: true,
+    options: { snapshot: gainedBaseSnap, slotName: 'Weapon 1', replacementRawText: keptCannotSwordRaw },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(gainedCheck.passed, true, '新增必中词缀（51->100%）必须放行')
+  const gainedPostSnap = buildPostSwapSnapshot(gainedBaseSnap, { slotName: 'Weapon 1', rawText: keptCannotSwordRaw, metrics: gainedAfterMetrics })
+  assert.equal(runDiagnostics(gainedPostSnap, { scenario: 'pinnacle' }).healthModel.subItemStatuses.hitChance, 'exempt')
+
+  // 1b. Live Headless PoB 3.30 Smite + Rusted Sword through real TradeAdvisor.evaluateListingBatch
+  const cfgPath = path.join(process.env.APPDATA || '', '流放助手', 'pob-launcher.json')
+  const pobDir = fs.existsSync(cfgPath) ? resolvePobPortableDir(JSON.parse(fs.readFileSync(cfgPath, 'utf8'))) : ''
+  if (!pobDir) {
+    t.skip('本地未安装 PathOfBuildingCommunity-Portable，跳过真实 PoB 3.30 Smite 必中联测')
+    return
+  }
+
+  const makeSmiteXml = (weaponMods) => [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<PathOfBuilding>',
+    '\t<Build level="90" targetVersion="3_0" className="Templar" ascendClassName="Inquisitor" mainSocketGroup="1"/>',
+    '\t<Tree activeSpec="1"><Spec classId="5" ascendClassId="1" nodes="" treeVersion="3_30"><Sockets/></Spec></Tree>',
+    `\t<Items activeItemSet="1"><Item id="1">\nRarity: RARE\nBase Rusted Sword\nRusted Sword\nImplicits: 0\n${weaponMods.join('\n')}\n</Item><ItemSet id="1"><Slot name="Weapon 1" itemId="1"/></ItemSet></Items>`,
+    '\t<Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" slot="Weapon 1"><Gem enabled="true" level="20" quality="20" nameSpec="Smite" skillId="Smite"/></Skill></SkillSet></Skills>',
+    '\t<Config activeConfigSet="1"><ConfigSet id="1"/></Config>',
+    '</PathOfBuilding>'
+  ].join('\n')
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ state: { directory: path.dirname(pobDir) } })
+  })
+  try {
+    const xmlWithCannot = makeSmiteXml(["Hits can't be Evaded"])
+    const liveSnap = await runtime.call('loadBuildXml', { xml: xmlWithCannot, mainSocketGroup: 1 })
+    assert.equal(liveSnap.metrics.isAttackSkill, true)
+    assert.equal(liveSnap.metrics.cannotBeEvaded, true)
+    assert.ok(liveSnap.metrics.hitChance >= 99.5)
+
+    const liveDiag = runDiagnostics(liveSnap, { scenario: 'pinnacle' })
+    const liveAdvisor = new TradeAdvisor({
+      tradeClient: { origin: 'https://www.pathofexile.com' },
+      priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+      server: { id: 'international', label: '国际服', language: 'en' }
+    })
+
+    const listingRecords = [
+      {
+        sourceKind: 'rare', routeKey: 'weighted_main', queryId: 'q-smite',
+        entry: {
+          id: 'sword-no-cannot',
+          listing: { price: { amount: 1, currency: 'divine' }, account: { name: 'seller_s1' } },
+          item: {
+            name: 'No-Cannot Rusted Sword', typeLine: 'Rusted Sword', baseType: 'Rusted Sword',
+            rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: true,
+            explicitMods: ['Adds 80 to 170 Physical Damage', '+450 to Accuracy Rating', '20% increased Attack Speed']
+          }
+        }
+      },
+      {
+        sourceKind: 'rare', routeKey: 'weighted_main', queryId: 'q-smite',
+        entry: {
+          id: 'sword-keep-cannot',
+          listing: { price: { amount: 2, currency: 'divine' }, account: { name: 'seller_s2' } },
+          item: {
+            name: 'Kept-Cannot Rusted Sword', typeLine: 'Rusted Sword', baseType: 'Rusted Sword',
+            rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: true,
+            explicitMods: ['Adds 80 to 170 Physical Damage', '20% increased Attack Speed', "Hits can't be Evaded"]
+          }
+        }
+      }
+    ]
+    const batch = await liveAdvisor.evaluateListingBatch({
+      runtime,
+      session: {
+        effectiveXml: xmlWithCannot,
+        snapshot: liveSnap,
+        diagnostics: liveDiag,
+        preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 10 },
+        smartConfig: { configOverrides: {}, activateUtilityFlasks: false },
+        league: 'TestLeague'
+      },
+      slotName: 'Weapon 1',
+      slotInfo: liveSnap.slots.find(s => s.slotName === 'Weapon 1'),
+      slotWeightEntry: { slotName: 'Weapon 1', slotGap: null },
+      listingRecords,
+      dcRate: 150
+    })
+
+    // Sword without "Hits can't be Evaded" drops real PoB hitChance (100 -> ~51%) despite positive DPS -> MUST BE INTERCEPTED with HIT_UNCAP!
+    const interceptedLost = batch.intercepted.find(c => c.listingId === 'sword-no-cannot')
+    assert.ok(interceptedLost, '真实 PoB 3.30 Smite 卸下必中剑换无必中剑必须被拦截')
+    assert.ok(interceptedLost.violations.some(v => v.code === 'HIT_UNCAP'), `拦截原因必须含 HIT_UNCAP，实际=${JSON.stringify(interceptedLost.violations)}`)
+    assert.ok(interceptedLost.delta.dpsPct > 0, `无必中剑 DPS 增益应为正，实际=${interceptedLost.delta.dpsPct}`)
+
+    // Sword keeping "Hits can't be Evaded" stays 100% hit -> MUST BE RECOMMENDED!
+    const passedKept = batch.recommended.find(c => c.listingId === 'sword-keep-cannot')
+    assert.ok(passedKept, '真实 PoB 3.30 Smite 保留必中剑必须正常通过推荐')
+    assert.equal(batch.recommended.some(c => c.listingId === 'sword-no-cannot'), false)
+
+    // Gaining "Hits can't be Evaded" on live Headless PoB 3.30 (base sword without cannotBeEvaded -> sword with cannotBeEvaded)
+    const xmlNoCannot = makeSmiteXml(['Adds 80 to 170 Physical Damage', '+450 to Accuracy Rating', '20% increased Attack Speed'])
+    const baseNoCannotSnap = await runtime.call('loadBuildXml', { xml: xmlNoCannot, mainSocketGroup: 1 })
+    assert.equal(baseNoCannotSnap.metrics.cannotBeEvaded, false)
+    assert.ok(baseNoCannotSnap.metrics.hitChance < 90, `无必中 Smite 真实命中应显著低于 90%，实际=${baseNoCannotSnap.metrics.hitChance}`)
+    const gainBatch = await liveAdvisor.evaluateListingBatch({
+      runtime,
+      session: {
+        effectiveXml: xmlNoCannot,
+        snapshot: baseNoCannotSnap,
+        diagnostics: runDiagnostics(baseNoCannotSnap, { scenario: 'pinnacle' }),
+        preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 10 },
+        smartConfig: { configOverrides: {}, activateUtilityFlasks: false },
+        league: 'TestLeague'
+      },
+      slotName: 'Weapon 1',
+      slotInfo: baseNoCannotSnap.slots.find(s => s.slotName === 'Weapon 1'),
+      slotWeightEntry: { slotName: 'Weapon 1', slotGap: null },
+      listingRecords: [listingRecords[1]],
+      dcRate: 150
+    })
+    assert.equal(gainBatch.recommended.length, 1, '真实 PoB 3.30 Smite 新增必中剑应正常推荐')
+    assert.equal(gainBatch.recommended[0].listingId, 'sword-keep-cannot')
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('GPT P1-2: multi-sortMode winning variants, zero-refetch bidirectional switching, Top 3 & selection consistency, legacy cache invalidation, and stale-result guard', async () => {
+  const baseSnap = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Arc' },
+    metrics: { isAttackSkill: false, isSpellSkill: true, fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 40 }
+  })
+  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
+  const makeOpenSuffixRingEntry = (id, name, priceDivine) => ({
+    id,
+    listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: {
+      name, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: false,
+      explicitMods: ['+70 to maximum Life', '+12% increased Cast Speed'],
+      extended: {
+        mods: {
+          explicit: [
+            { name: 'Virile', tier: 'P2', magnitudes: [{ hash: 'explicit.stat_3299347043', min: 70, max: 70 }] },
+            { name: 'of Finesse', tier: 'S2', magnitudes: [{ hash: 'explicit.stat_2891184298', min: 12, max: 12 }] }
+          ]
+        },
+        hashes: { explicit: [['explicit.stat_3299347043', [0]], ['explicit.stat_2891184298', [1]]] }
+      }
+    }
+  })
+  const makeCorruptedRingEntry = (id, name, priceDivine) => ({
+    id,
+    listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: {
+      name, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: true,
+      explicitMods: ['+70 to maximum Life', '+11% increased Cast Speed']
+    }
+  })
+
+  // 3 listings in Ring 1:
+  // - ring-big-2d (2D, corrupted): score 12.0 -> 6.0/D (#1 in max_upgrade)
+  // - ring-02d-craftable (0.2D, open-suffix): base=10.0 (50.0/D, #1 in value_per_divine!), craft(0.2267D)=10.3 (45.43/D, #2 in max_upgrade!)
+  // - ring-02d-rival (0.2D, corrupted): score 9.9 -> 49.5/D (#2 in value_per_divine, #3 in max_upgrade)
+  // Notice: ring-02d-rival is #3 in max_upgrade (would be truncated by slice(0,2) if overview truncated BEFORE mode switch!)
+  const entries = [
+    makeCorruptedRingEntry('ring-big-2d', 'Big 2D Ring', 2),
+    makeOpenSuffixRingEntry('ring-02d-craftable', 'Craftable 0.2D Ring', 0.2),
+    makeCorruptedRingEntry('ring-02d-rival', 'Rival 0.2D Ring', 0.2)
+  ]
+  const slotWeightEntry = {
+    slotName: 'Ring 1',
+    itemType: 'Ring',
+    slotGap: { fireResGap: 20, totalEleResGap: 20 },
+    statWeights: []
+  }
+  const makeRuntime = () => ({
+    mode: 'local',
+    async call(method, params) {
+      if (method === 'screenSlotUniques') return { candidates: [] }
+      return {
+        results: params.candidates.map(c => {
+          if (c.id === 'ring-big-2d') return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 12, ehpPct: 12 } }
+          if (c.id === 'ring-02d-craftable') return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10, ehpPct: 10 } }
+          if (c.id.startsWith('ring-02d-craftable::craft::')) return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10.3, ehpPct: 10.3 } }
+          return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 9.9, ehpPct: 9.9 } }
+        })
+      }
+    }
+  })
+
+  const advisor = new TradeAdvisor({
+    tradeClient: {
+      origin: 'https://www.pathofexile.com',
+      getRecommendedDelayMs: () => 0,
+      async search() { return { id: 'q-p12', total: 3, result: entries.map(e => e.id) } },
+      async fetch() { return { result: entries } }
+    },
+    priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+    server: { id: 'international', label: '国际服', language: 'en' }
+  })
+
+  // Scan once in max_upgrade AND scan fresh in value_per_divine with identical inputs
+  const scanMax = await advisor.scanSlot({
+    runtime: makeRuntime(),
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 2 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      localOptimizations: { slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    league: 'TestLeague'
+  })
+  const scanRoiFresh = await advisor.scanSlot({
+    runtime: makeRuntime(),
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'value_per_divine', budgetDivine: 2 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      localOptimizations: { slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    league: 'TestLeague'
+  })
+
+  // 2a. scanMax preserves BOTH modes' complete winners before truncation!
+  assert.deepEqual(scanMax.recommended.map(c => c.listingId), ['ring-big-2d', 'ring-02d-craftable', 'ring-02d-rival'])
+  assert.equal(scanMax.recommended[1].hasCraftedUpgrade, true)
+  assert.equal(scanMax.recommended[1].score, 10.3)
+
+  // Projecting scanMax -> value_per_divine MUST match fresh value_per_divine scan 100% (50/D original > 49.5/D rival > 6/D big)!
+  const projectedToRoi = projectTradeResultsForSortMode({ 'Ring 1': scanMax }, 'value_per_divine')['Ring 1']
+  assert.deepEqual(
+    projectedToRoi.recommended.map(c => ({ id: c.id, hasCraftedUpgrade: c.hasCraftedUpgrade, totalCostDivine: c.totalCostDivine, valuePerDivine: c.valuePerDivine, score: c.score })),
+    scanRoiFresh.recommended.map(c => ({ id: c.id, hasCraftedUpgrade: c.hasCraftedUpgrade, totalCostDivine: c.totalCostDivine, valuePerDivine: c.valuePerDivine, score: c.score }))
+  )
+  assert.deepEqual(projectedToRoi.recommended.map(c => c.listingId), ['ring-02d-craftable', 'ring-02d-rival', 'ring-big-2d'])
+  assert.equal(projectedToRoi.recommended[0].hasCraftedUpgrade, false)
+  assert.equal(projectedToRoi.recommended[0].totalCostDivine, 0.2)
+  assert.equal(projectedToRoi.recommended[0].valuePerDivine, 50)
+
+  // Round-trip back to max_upgrade MUST match scanMax 100% (10.3 crafted, NOT 10.0 original)!
+  const projectedBackToMax = projectTradeResultsForSortMode({ 'Ring 1': projectedToRoi }, 'max_upgrade')['Ring 1']
+  assert.deepEqual(
+    projectedBackToMax.recommended.map(c => ({ id: c.id, hasCraftedUpgrade: c.hasCraftedUpgrade, score: c.score, totalCostDivine: c.totalCostDivine })),
+    scanMax.recommended.map(c => ({ id: c.id, hasCraftedUpgrade: c.hasCraftedUpgrade, score: c.score, totalCostDivine: c.totalCostDivine }))
+  )
+
+  // 2b. Service buildOverviewList selects Top 2 per slot AFTER projecting to active sortMode
+  const svc = new PobAdvisorService({ pobExport: null, pobLauncher: null, tradeClient: null, priceCheckService: null, auth: null, userData: '', server: { id: 'international', language: 'en' } })
+  try {
+    const fakeSession = {
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 2 },
+      localOptimizations: { gems: [], anoints: { items: [] }, passives: { items: [] }, selfCrafts: [] },
+      tradeResultsBySlot: { 'Ring 1': scanMax }
+    }
+    const ovMax = svc.buildOverviewList(fakeSession, { sortMode: 'max_upgrade' })
+    const ovRoi = svc.buildOverviewList(fakeSession, { sortMode: 'value_per_divine' })
+    assert.deepEqual(ovMax.map(c => ({ id: c.id, score: c.score, craft: c.hasCraftedUpgrade })), [
+      { id: 'trade:Ring 1:ring-big-2d', score: 12, craft: false },
+      { id: 'trade:Ring 1:ring-02d-craftable', score: 10.3, craft: true }
+    ])
+    assert.deepEqual(ovRoi.map(c => ({ id: c.id, vpd: c.valuePerDivine, craft: c.hasCraftedUpgrade })), [
+      { id: 'trade:Ring 1:ring-02d-craftable', vpd: 50, craft: false },
+      { id: 'trade:Ring 1:ring-02d-rival', vpd: 49.5, craft: false }
+    ])
+    // Top 3 groups by optimization slot (`slot:Ring 1`) and reflects exact active-mode primary + alternatives!
+    const topMax = buildTopPriorityActions({ ...fakeSession, overview: ovMax }, 3, { sortMode: 'max_upgrade' })
+    const topRoi = buildTopPriorityActions({ ...fakeSession, overview: ovRoi }, 3, { sortMode: 'value_per_divine' })
+    assert.equal(topMax[0].id, 'trade:Ring 1:ring-big-2d')
+    assert.equal(topMax[0].alternatives[0].id, 'trade:Ring 1:ring-02d-craftable')
+    assert.equal(topMax[0].alternatives[0].hasCraftedUpgrade, true)
+    assert.equal(topMax[0].alternatives[0].score, 10.3)
+    assert.equal(topRoi[0].id, 'trade:Ring 1:ring-02d-craftable')
+    assert.equal(topRoi[0].card.hasCraftedUpgrade, false)
+    assert.equal(topRoi[0].card.valuePerDivine, 50)
+    assert.equal(topRoi[0].alternatives[0].id, 'trade:Ring 1:ring-02d-rival')
+    assert.equal(topRoi[0].alternatives[0].valuePerDivine, 49.5)
+  } finally {
+    svc.dispose()
+  }
+
+  // 2c. Legacy cache lacking recommendedBySortMode explicitly invalidates on mode switch to value_per_divine
+  const legacySlot = {
+    slotName: 'Ring 1',
+    sortMode: 'max_upgrade',
+    recommended: scanMax.recommended,
+    intercepted: []
+  }
+  const legacyMax = resolveTradeSlotResultForSortMode(legacySlot, 'max_upgrade')
+  assert.equal(legacyMax.valid, true)
+  assert.equal(legacyMax.staleForSortMode, false)
+  const legacyRoi = resolveTradeSlotResultForSortMode(legacySlot, 'value_per_divine')
+  assert.equal(legacyRoi.valid, false)
+  assert.equal(legacyRoi.staleForSortMode, true)
+  assert.deepEqual(legacyRoi.recommended, [])
+  assert.ok(legacyRoi.staleReason.includes('重新扫描'))
+
+  // 2d. Real Pinia advisorStore end-to-end: single-slot + batch scan, bidirectional sortMode switch (0 extra requests),
+  //     selectedItems patch/price sync, legacy cache invalidation clearing selection, and late-arriving stale result rejection!
+  setActivePinia(createPinia())
+  const store = usePobAdvisorStore()
+  store.status = { loaded: true, computeMode: 'local', pobInstalled: true, pobDir: 'C:\\mock-pob' }
+  store.preferences = { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 2 }
+  store.sortMode = 'max_upgrade'
+  store.report = {
+    sessionId: 'sess-p12',
+    league: 'TestLeague',
+    computeMode: 'local',
+    preferences: { ...store.preferences },
+    snapshot: baseSnap,
+    diagnostics: diag,
+    overview: [],
+    localOptimizations: { gems: [], anoints: { items: [] }, passives: { items: [] }, selfCrafts: [], slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+    tradeResultsBySlot: {}
+  }
+
+  let scanSlotCalls = 0
+  let scanTopCalls = 0
+  let resolveLateScan = null
+  let markLateScanEntered = null
+  const lateScanEntered = new Promise(resolve => { markLateScanEntered = resolve })
+  const origScanSlot = electronApi.pobAdvisor.scanTradeSlot
+  const origScanTop = electronApi.pobAdvisor.scanTradeTop
+  electronApi.pobAdvisor.scanTradeSlot = async (req) => {
+    scanSlotCalls++
+    if (req.slotName === 'Ring 2') {
+      return await new Promise(resolve => {
+        resolveLateScan = () => resolve({ success: true, data: { ...scanMax, slotName: 'Ring 2' } })
+        markLateScanEntered()
+      })
+    }
+    return { success: true, data: structuredClone(scanMax) }
+  }
+  electronApi.pobAdvisor.scanTradeTop = async () => {
+    scanTopCalls++
+    return { success: true, data: { 'Ring 1': structuredClone(scanMax) } }
+  }
+  try {
+    // Single-slot scan in max_upgrade (1 IPC request)
+    const okSingle = await store.scanTradeSlot('Ring 1', 'TestLeague')
+    assert.equal(okSingle, true)
+    assert.equal(scanSlotCalls, 1)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[1].hasCraftedUpgrade, true)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[1].score, 10.3)
+
+    // Select the craftable listing into bundle selection (crafted patch!)
+    const craftedCard = store.report.tradeResultsBySlot['Ring 1'].recommended[1]
+    store.toggleSelectCard(craftedCard)
+    assert.equal(store.selectedItems.length, 1)
+    const craftedRawBeforeSwitch = store.selectedItems[0].patch.rawText
+    const craftedPriceBeforeSwitch = store.selectedItems[0].priceText
+    assert.ok(craftedPriceBeforeSwitch.includes('工艺改造'))
+
+    // Switch max_upgrade -> value_per_divine: ZERO extra requests!
+    store.setSortMode('value_per_divine')
+    assert.equal(scanSlotCalls, 1, '切换排序模式绝不可触发重复请求')
+    const roiSlot = store.report.tradeResultsBySlot['Ring 1']
+    assert.deepEqual(roiSlot.recommended.map(c => c.listingId), ['ring-02d-craftable', 'ring-02d-rival', 'ring-big-2d'])
+    assert.equal(roiSlot.recommended[0].hasCraftedUpgrade, false, '每 D 模式必须切回 0.2D 原件 (50/D) 并击败 49.5/D 对手')
+    assert.equal(roiSlot.recommended[0].valuePerDivine, 50)
+    assert.equal(roiSlot.recommended[0].totalCostDivine, 0.2)
+    // Overview & Top 3 updated consistently to exact 50/D unmodified original!
+    const storeTopRoi = buildTopPriorityActions(store.report, 3, { sortMode: store.sortMode })
+    assert.equal(storeTopRoi[0].id, 'trade:Ring 1:ring-02d-craftable')
+    assert.equal(storeTopRoi[0].card.hasCraftedUpgrade, false)
+    assert.equal(storeTopRoi[0].card.valuePerDivine, 50)
+    // Selected item synced to exact unmodified original patch & price!
+    assert.equal(store.selectedItems.length, 1)
+    assert.notEqual(store.selectedItems[0].patch.rawText, craftedRawBeforeSwitch, '已选中挂单的 patch 必须随排序模式切换同步为原件')
+    assert.equal(store.selectedItems[0].priceText, '0.2 D')
+
+    // Switch back value_per_divine -> max_upgrade: ZERO extra requests!
+    store.setSortMode('max_upgrade')
+    assert.equal(scanSlotCalls, 1)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[1].hasCraftedUpgrade, true)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[1].score, 10.3)
+    assert.equal(store.selectedItems[0].patch.rawText, craftedRawBeforeSwitch, '切回极限模式后选中项 patch 必须无损恢复为工艺变体')
+    assert.equal(store.selectedItems[0].priceText, craftedPriceBeforeSwitch)
+
+    // Batch scanTradeTop in value_per_divine mode -> projects & syncs consistently
+    store.setSortMode('value_per_divine')
+    const okBatch = await store.scanTradeTop('TestLeague', 3)
+    assert.equal(okBatch, true)
+    assert.equal(scanTopCalls, 1)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[0].valuePerDivine, 50)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[0].hasCraftedUpgrade, false)
+
+    // Legacy cache lacking recommendedBySortMode -> switching to value_per_divine invalidates & drops stale selection
+    store.setSortMode('max_upgrade')
+    store.report = {
+      ...store.report,
+      tradeResultsBySlot: { 'Ring 1': structuredClone(legacySlot) }
+    }
+    store.selectedItems = []
+    store.toggleSelectCard(legacySlot.recommended[1])
+    assert.equal(store.selectedItems.length, 1)
+    store.setSortMode('value_per_divine')
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].staleForSortMode, true)
+    assert.deepEqual(store.report.tradeResultsBySlot['Ring 1'].recommended, [])
+    assert.equal(store.selectedItems.length, 0, '旧缓存失效时必须清理失效槽位的已选挂单')
+
+    // Stale / late-arriving scan result guard: budget changes mid-flight -> late response MUST be discarded!
+    store.preferences.budgetDivine = 2
+    const pendingLate = store.scanTradeSlot('Ring 2', 'TestLeague')
+    await lateScanEntered
+    assert.ok(typeof resolveLateScan === 'function')
+    store.preferences.budgetDivine = 5
+    resolveLateScan()
+    const lateApplied = await pendingLate
+    assert.equal(lateApplied, false, '预算变更后迟到的旧扫描结果绝不可串用写入')
+    assert.equal(store.report.tradeResultsBySlot['Ring 2'], undefined)
+  } finally {
+    electronApi.pobAdvisor.scanTradeSlot = origScanSlot
+    electronApi.pobAdvisor.scanTradeTop = origScanTop
   }
 })

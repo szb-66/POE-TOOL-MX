@@ -2005,6 +2005,34 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 	local isDotPrimary = (effectiveDotDps > 0) and (primaryDps <= 0 or (effectiveDotDps / math.max(1, primaryDps)) >= 0.45)
 	local hitChanceKnown = (output.HitChance ~= nil)
+	-- Authoritative "Hits can't be Evaded" status (only inspect mainEnv when isMainOutput is true to avoid stale before-swap state!)
+	local cannotBeEvaded = nil
+	if isAttackSkill == true then
+		if isMainOutput and mainSkillForClass then
+			local sml = mainSkillForClass.skillModList
+			local sd = mainSkillForClass.skillData
+			local edb = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.enemyDB or nil
+			local globalCannot = (sd and sd.cannotBeEvaded == true)
+				or (edb and edb:Flag(nil, "CannotEvade") == true)
+			if globalCannot then
+				cannotBeEvaded = true
+			elseif sml then
+				local w1 = mainSkillForClass.weapon1Cfg
+				local w2 = mainSkillForClass.weapon2Cfg
+				if w1 and w2 then
+					cannotBeEvaded = (sml:Flag(w1, "CannotBeEvaded") == true) and (sml:Flag(w2, "CannotBeEvaded") == true)
+				elseif w1 then
+					cannotBeEvaded = (sml:Flag(w1, "CannotBeEvaded") == true)
+				elseif w2 then
+					cannotBeEvaded = (sml:Flag(w2, "CannotBeEvaded") == true)
+				else
+					cannotBeEvaded = (sml:Flag(mainSkillForClass.skillCfg, "CannotBeEvaded") == true)
+				end
+			end
+		elseif hitChanceKnown and num(output.HitChance, 100) < 99.5 then
+			cannotBeEvaded = false
+		end
+	end
 	local manaUnreservedKnown = (output.ManaUnreserved ~= nil)
 	local netLifeRegenKnown = (output.NetLifeRegen ~= nil or output.LifeRegenRecovery ~= nil or output.LifeRegen ~= nil)
 	local netEsRegenKnown = (output.NetEnergyShieldRegen ~= nil or output.EnergyShieldRegenRecovery ~= nil or output.EnergyShieldRegen ~= nil)
@@ -2253,6 +2281,7 @@ local function extractMetrics(output, buildObj, ctx)
 		spellSuppressionChance = num(output.SpellSuppressionChance, 0),
 		hitChance = num(output.HitChance, 100),
 		hitChanceKnown = hitChanceKnown,
+		cannotBeEvaded = cannotBeEvaded,
 		isAttackSkill = isAttackSkill,
 		isSpellSkill = isSpellSkill,
 		isMinionSkill = isMinionSkill,

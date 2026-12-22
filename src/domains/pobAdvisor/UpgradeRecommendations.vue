@@ -1483,7 +1483,10 @@
                       打开官方市集筛选页
                     </el-button>
                   </div>
-                  <div v-if="!tradeResults[slot.slotName].recommended.length" class="empty-mini">
+                  <div v-if="tradeResults[slot.slotName].staleForSortMode" class="empty-mini">
+                    {{ tradeResults[slot.slotName].staleReason || '旧版缓存缺少该排序模式的完整候选变体，请点击「重新试算市集」更新。' }}
+                  </div>
+                  <div v-else-if="!tradeResults[slot.slotName].recommended.length" class="empty-mini">
                     当前预算与硬约束下暂未找到更优的在售珠宝。
                   </div>
                   <template v-else>
@@ -1918,7 +1921,10 @@
                     </div>
                   </div>
 
-                  <div v-if="!tradeResults[slot.slotName].recommended.length" class="empty-mini">
+                  <div v-if="tradeResults[slot.slotName].staleForSortMode" class="empty-mini">
+                    {{ tradeResults[slot.slotName].staleReason || '旧版缓存缺少该排序模式的完整候选变体，请点击「重新试算市集」更新。' }}
+                  </div>
+                  <div v-else-if="!tradeResults[slot.slotName].recommended.length" class="empty-mini">
                     当前预算、必留词缀与硬约束下暂未找到比现有装备更优的在售方案；可放宽保留词缀、提高预算或勾选显示被拦截胚子。
                   </div>
 
@@ -2365,10 +2371,13 @@ import {
   filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   groupRecommendations,
+  hasCompleteSortModeVariants,
   isMaxLevelCharacter,
   partitionDiagnosticsByGroup,
+  projectTradeResultsForSortMode,
   resolveActiveLevelUpCard,
   resolveCardRoiDisplay,
+  resolveTradeSlotResultForSortMode,
   resolveUpgradeDisplayMeta,
   slotLabel
 } from '../../../shared/pobAdvisor.js'
@@ -2610,7 +2619,9 @@ const referenceRoadmapCounts = computed(() => {
     bundleResolved: b.filter(c => c.bundleSwap?.passed).length
   }
 })
-const tradeResults = computed(() => report.value?.tradeResultsBySlot || {})
+const tradeResults = computed(() =>
+  projectTradeResultsForSortMode(report.value?.tradeResultsBySlot || {}, store.sortMode)
+)
 const scannedSlotCount = computed(() => Object.keys(tradeResults.value || {}).length)
 
 const offenseUpgradeCount = computed(() =>
@@ -2816,8 +2827,12 @@ function modChipClass(modText) {
 }
 
 function visibleTradeCards(slotName) {
-  const raw = tradeResults.value?.[slotName]?.recommended || []
-  const list = [...raw].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
+  const slotResult = tradeResults.value?.[slotName]
+  const resolved = resolveTradeSlotResultForSortMode(slotResult, store.sortMode)
+  if (!resolved.valid) return []
+  const list = hasCompleteSortModeVariants(slotResult)
+    ? resolved.recommended
+    : [...resolved.recommended].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
   return isExpanded(`trade:${slotName}`) ? list.slice(0, 6) : list.slice(0, 1)
 }
 

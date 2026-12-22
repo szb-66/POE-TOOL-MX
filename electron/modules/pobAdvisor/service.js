@@ -22,6 +22,7 @@ import {
   parsePriceTextToDivine,
   resolveAnimateGuardianEffects,
   resolveAnimateGuardianRawItems,
+  resolveTradeSlotResultForSortMode,
   sanitizeMercenaryConfig,
   sanitizeRetainedModsBySlot,
   toLuaMercenaryConfig
@@ -1096,11 +1097,21 @@ export class PobAdvisorService extends EventEmitter {
                 totalCostDivine: totalCost.totalCostDivine
               })
             }
+            const hydrateByModeMap = (mapObj) => {
+              if (!mapObj || typeof mapObj !== 'object') return mapObj
+              const out = {}
+              for (const [mKey, list] of Object.entries(mapObj)) {
+                out[mKey] = Array.isArray(list) ? list.map(hydrateCard) : list
+              }
+              return out
+            }
             return {
               ...bucket,
               dcRate: bucketDcRate,
               recommended: Array.isArray(bucket.recommended) ? bucket.recommended.map(hydrateCard) : bucket.recommended,
-              intercepted: Array.isArray(bucket.intercepted) ? bucket.intercepted.map(hydrateCard) : bucket.intercepted
+              intercepted: Array.isArray(bucket.intercepted) ? bucket.intercepted.map(hydrateCard) : bucket.intercepted,
+              ...(bucket.recommendedBySortMode ? { recommendedBySortMode: hydrateByModeMap(bucket.recommendedBySortMode) } : {}),
+              ...(bucket.interceptedBySortMode ? { interceptedBySortMode: hydrateByModeMap(bucket.interceptedBySortMode) } : {})
             }
           }
           if (restored.tradeResultsBySlot && typeof restored.tradeResultsBySlot === 'object') {
@@ -2143,8 +2154,9 @@ export class PobAdvisorService extends EventEmitter {
     const effectiveSortMode = normalizeSortMode(sortMode || session.preferences?.sortMode)
     const tradeTopCards = []
     for (const slotResult of Object.values(session.tradeResultsBySlot || {})) {
-      const recs = Array.isArray(slotResult?.recommended) ? slotResult.recommended : []
-      const passedTop = recs.filter(i => i && i.passed).slice(0, 2)
+      const resolved = resolveTradeSlotResultForSortMode(slotResult, effectiveSortMode)
+      if (!resolved.valid) continue
+      const passedTop = resolved.recommended.filter(i => i && i.passed).slice(0, 2)
       tradeTopCards.push(...passedTop)
     }
     // Pass all constraint-passed candidates across categories (including self-crafts & scanned trade Top 2 per slot)

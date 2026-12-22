@@ -471,7 +471,11 @@ export async function runSelfCraftProbe(runtime, {
       delta: outcome.delta,
       slotInfo: meta.slotInfo,
       isTradeUpgrade: true,
-      options: guardOptions,
+      options: {
+        ...guardOptions,
+        slotName: meta.slotName,
+        replacementRawText: meta.rawText
+      },
       preferences
     })
 

@@ -1,5 +1,5 @@
 import { ADVISOR_OBJECTIVES, normalizeObjective } from '../../../shared/pobAdvisor.js'
-import { detectHitApplicable } from './healthModel.js'
+import { buildPostSwapSnapshot, detectHitApplicable } from './healthModel.js'
 import { resolveResistanceGuardContext } from './resistanceMechanics.js'
 
 export const SYNERGY_SCORE_THRESHOLD = 5.0
@@ -599,8 +599,19 @@ export function evaluateConstraints({
     }
   } else {
     const baseSnapshot = options?.snapshot && typeof options.snapshot === 'object' ? options.snapshot : null
+    const swappedSlotName = String(options?.slotName || slotInfo?.slotName || '').trim()
+    const replacementRawText = typeof options?.replacementRawText === 'string' ? options.replacementRawText : null
     const beforeHitCheck = detectHitApplicable(baseSnapshot ? { ...baseSnapshot, metrics: before } : { metrics: before })
-    const afterHitCheck = detectHitApplicable(baseSnapshot ? { ...baseSnapshot, metrics: after } : { metrics: after })
+    const afterHitSnap = options?.afterSnapshot && typeof options.afterSnapshot === 'object'
+      ? { ...options.afterSnapshot, metrics: after }
+      : (baseSnapshot
+          ? buildPostSwapSnapshot(baseSnapshot, {
+              slotName: swappedSlotName,
+              rawText: replacementRawText,
+              metrics: after
+            })
+          : { metrics: after })
+    const afterHitCheck = detectHitApplicable(afterHitSnap)
     const bHit = Number(before.hitChance)
     const aHit = Number(after.hitChance)
     const hitDropped = hitKnownBoth && Number.isFinite(bHit) && Number.isFinite(aHit) && bHit >= 99.5 && aHit < 99.0

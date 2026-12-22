@@ -1,4 +1,4 @@
-import { ADVISOR_ERROR_CODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel, toLuaMercenaryConfig } from '../../../shared/pobAdvisor.js'
+import { ADVISOR_ERROR_CODES, TRADE_SORT_MODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel, toLuaMercenaryConfig } from '../../../shared/pobAdvisor.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, extractDcRateValue } from './costEstimator.js'
@@ -953,6 +953,9 @@ export class TradeAdvisor {
       return {
         recommended: [],
         intercepted: [],
+        recommendedBySortMode: { max_upgrade: [], value_per_divine: [] },
+        interceptedBySortMode: { max_upgrade: [], value_per_divine: [] },
+        craftedWinsBySortMode: { max_upgrade: 0, value_per_divine: 0 },
         skippedCount,
         skipReasons: [...skipReasons],
         variantsEvaluated: 0,
@@ -990,7 +993,10 @@ export class TradeAdvisor {
         })
       : await runtime.call('evaluateCandidateItems', evalParams, { signal })
 
-    const bestOutcomeByListing = new Map()
+    const bestOutcomeBySortMode = {
+      max_upgrade: new Map(),
+      value_per_divine: new Map()
+    }
     const failedListings = new Set()
     const sortMode = normalizeSortMode(session.preferences?.sortMode)
     const budgetDivine = normalizeBudget(session.preferences?.budgetDivine)
@@ -1023,7 +1029,9 @@ export class TradeAdvisor {
         allowUniqueReplacement: true,
         options: {
           resistanceProfile: session.diagnostics?.resistanceProfile,
-          snapshot: session.snapshot
+          snapshot: session.snapshot,
+          slotName,
+          replacementRawText: meta.variant.rawText
         },
         preferences: session.preferences
       })
@@ -1040,25 +1048,28 @@ export class TradeAdvisor {
         }
       )
       const wrapped = { outcome, check, variant: meta.variant, priceDivine, listingPriceText, totalCost, valueMetrics }
-      const prev = bestOutcomeByListing.get(meta.listingId)
-      bestOutcomeByListing.set(meta.listingId, pickBetterVariantOutcome(prev, wrapped, { sortMode }))
+      for (const modeKey of TRADE_SORT_MODES) {
+        const modeMap = bestOutcomeBySortMode[modeKey]
+        const prev = modeMap.get(meta.listingId)
+        modeMap.set(meta.listingId, pickBetterVariantOutcome(prev, wrapped, { sortMode: modeKey }))
+      }
     }
 
+    const activeBestMap = bestOutcomeBySortMode[sortMode]
     for (const listingId of failedListings) {
-      if (!bestOutcomeByListing.has(listingId)) {
+      if (!activeBestMap.has(listingId)) {
         skippedCount++
       }
     }
 
-    const recommended = []
-    const intercepted = []
-    const violationCounts = {}
-    const passedByRoute = {}
-    let craftedWins = 0
-
-    for (const [listingId, best] of bestOutcomeByListing.entries()) {
+    const cardCacheByOutcomeId = new Map()
+    const buildListingCard = (listingId, best) => {
+      const cacheKey = `${listingId}::${best.outcome.id}`
+      if (cardCacheByOutcomeId.has(cacheKey)) {
+        return cardCacheByOutcomeId.get(cacheKey)
+      }
       const ctx = listingContextById.get(listingId)
-      if (!ctx) continue
+      if (!ctx) return null
       const { entry, translated, sourceKind, routeKey, queryId = '' } = ctx
       const { outcome, check, variant, priceDivine, listingPriceText, totalCost } = best
 
@@ -1125,32 +1136,59 @@ export class TradeAdvisor {
         totalCostDivine: totalCost.totalCostDivine
       }), session.snapshot, outcome.before, outcome.after, outcome.delta, {
         scenario: session.preferences?.scenario || 'pinnacle',
-        mercenaryConfig: session.mercenaryConfig || null
+        mercenaryConfig: session.mercenaryConfig || null,
+        slotName,
+        replacementRawText: variant.rawText
       })
+      cardCacheByOutcomeId.set(cacheKey, card)
+      return card
+    }
 
-      if (card.passed) {
-        if (card.score > 0.2) {
-          recommended.push(card)
-          passedByRoute[routeKey] = (passedByRoute[routeKey] || 0) + 1
-          if (craftingSteps.length > 0) craftedWins++
-        }
-      } else {
-        for (const v of check.violations || []) {
-          if (v?.code) violationCounts[v.code] = (violationCounts[v.code] || 0) + 1
-        }
-        if (card.score > 0.5) {
-          intercepted.push(card)
+    const recommendedBySortMode = { max_upgrade: [], value_per_divine: [] }
+    const interceptedBySortMode = { max_upgrade: [], value_per_divine: [] }
+    const craftedWinsBySortMode = { max_upgrade: 0, value_per_divine: 0 }
+    const violationCounts = {}
+    const passedByRoute = {}
+
+    for (const modeKey of TRADE_SORT_MODES) {
+      const modeMap = bestOutcomeBySortMode[modeKey]
+      const isActiveMode = modeKey === sortMode
+      for (const [listingId, best] of modeMap.entries()) {
+        const ctx = listingContextById.get(listingId)
+        if (!ctx) continue
+        const card = buildListingCard(listingId, best)
+        if (!card) continue
+        if (card.passed) {
+          if (card.score > 0.2) {
+            recommendedBySortMode[modeKey].push(card)
+            if (card.craftingSteps?.length > 0) craftedWinsBySortMode[modeKey]++
+            if (isActiveMode) {
+              passedByRoute[ctx.routeKey] = (passedByRoute[ctx.routeKey] || 0) + 1
+            }
+          }
+        } else {
+          if (isActiveMode) {
+            for (const v of best.check.violations || []) {
+              if (v?.code) violationCounts[v.code] = (violationCounts[v.code] || 0) + 1
+            }
+          }
+          if (card.score > 0.5) {
+            interceptedBySortMode[modeKey].push(card)
+          }
         }
       }
     }
 
     return {
-      recommended,
-      intercepted,
+      recommended: recommendedBySortMode[sortMode],
+      intercepted: interceptedBySortMode[sortMode],
+      recommendedBySortMode,
+      interceptedBySortMode,
+      craftedWinsBySortMode,
       skippedCount,
       skipReasons: [...skipReasons],
       variantsEvaluated: candidates.length,
-      craftedWins,
+      craftedWins: craftedWinsBySortMode[sortMode],
       violationCounts,
       passedByRoute
     }
@@ -1462,6 +1500,9 @@ export class TradeAdvisor {
       : {
           recommended: [],
           intercepted: [],
+          recommendedBySortMode: { max_upgrade: [], value_per_divine: [] },
+          interceptedBySortMode: { max_upgrade: [], value_per_divine: [] },
+          craftedWinsBySortMode: { max_upgrade: 0, value_per_divine: 0 },
           skippedCount: 0,
           skipReasons: [],
           variantsEvaluated: 0,
@@ -1470,18 +1511,28 @@ export class TradeAdvisor {
           passedByRoute: {}
         }
 
-    const recommended = [...batch1.recommended]
-    const intercepted = [...batch1.intercepted]
+    const recommendedBySortMode = {
+      max_upgrade: [...(batch1.recommendedBySortMode?.max_upgrade || batch1.recommended || [])],
+      value_per_divine: [...(batch1.recommendedBySortMode?.value_per_divine || batch1.recommended || [])]
+    }
+    const interceptedBySortMode = {
+      max_upgrade: [...(batch1.interceptedBySortMode?.max_upgrade || batch1.intercepted || [])],
+      value_per_divine: [...(batch1.interceptedBySortMode?.value_per_divine || batch1.intercepted || [])]
+    }
+    const craftedWinsBySortMode = {
+      max_upgrade: Number(batch1.craftedWinsBySortMode?.max_upgrade ?? batch1.craftedWins ?? 0),
+      value_per_divine: Number(batch1.craftedWinsBySortMode?.value_per_divine ?? batch1.craftedWins ?? 0)
+    }
+    const sortMode = normalizeSortMode(session.preferences?.sortMode)
     let skippedCount = batch1.skippedCount
     const skipReasons = new Set(batch1.skipReasons)
     let totalVariantsEvaluated = batch1.variantsEvaluated
-    let craftedWins = batch1.craftedWins
     const violationCounts = { ...batch1.violationCounts }
     const passedByRoute = { ...batch1.passedByRoute }
     let fallbackTriggered = false
 
     // 5. Path C: Automatic relaxed fallback if 0 candidates passed
-    if (recommended.length === 0) {
+    if (recommendedBySortMode[sortMode].length === 0) {
       const fallbackQuery = buildRelaxedFallbackQuery({
         slotWeightEntry,
         preferences: session.preferences,
@@ -1535,12 +1586,14 @@ export class TradeAdvisor {
               signal,
               onProgress
             })
-            recommended.push(...batch2.recommended)
-            intercepted.push(...batch2.intercepted)
+            for (const modeKey of TRADE_SORT_MODES) {
+              recommendedBySortMode[modeKey].push(...(batch2.recommendedBySortMode?.[modeKey] || batch2.recommended || []))
+              interceptedBySortMode[modeKey].push(...(batch2.interceptedBySortMode?.[modeKey] || batch2.intercepted || []))
+              craftedWinsBySortMode[modeKey] += Number(batch2.craftedWinsBySortMode?.[modeKey] ?? batch2.craftedWins ?? 0)
+            }
             skippedCount += batch2.skippedCount
             for (const r of batch2.skipReasons) skipReasons.add(r)
             totalVariantsEvaluated += batch2.variantsEvaluated
-            craftedWins += batch2.craftedWins
             for (const [k, v] of Object.entries(batch2.violationCounts)) {
               violationCounts[k] = (violationCounts[k] || 0) + v
             }
@@ -1559,9 +1612,14 @@ export class TradeAdvisor {
       r.passed = passedByRoute[r.key] || 0
     }
 
-    const sortMode = normalizeSortMode(session.preferences?.sortMode)
-    recommended.sort(sortMode === 'value_per_divine' ? sortByValuePerDivine : sortByMaxUpgrade)
-    intercepted.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+    recommendedBySortMode.max_upgrade.sort(sortByMaxUpgrade)
+    recommendedBySortMode.value_per_divine.sort(sortByValuePerDivine)
+    for (const modeKey of TRADE_SORT_MODES) {
+      interceptedBySortMode[modeKey].sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+    }
+    const recommended = recommendedBySortMode[sortMode]
+    const intercepted = interceptedBySortMode[sortMode]
+    const craftedWins = craftedWinsBySortMode[sortMode]
 
     const violationSummary = Object.entries(violationCounts)
       .map(([code, count]) => ({
@@ -1575,6 +1633,8 @@ export class TradeAdvisor {
       slotName,
       slotLabel: slotLabel(slotName),
       league: targetLeague,
+      objective: session.preferences?.objective || 'balanced',
+      sortMode,
       budgetDivine,
       retainedMods: retainedSummary,
       slotGap: slotWeightEntry.slotGap || null,
@@ -1585,6 +1645,9 @@ export class TradeAdvisor {
       officialSearchUrl,
       recommended,
       intercepted,
+      recommendedBySortMode,
+      interceptedBySortMode,
+      craftedWinsBySortMode,
       skippedCount,
       skipReasons: [...skipReasons],
       diagnostics: {
@@ -1856,7 +1919,9 @@ export class TradeAdvisor {
           allowUniqueReplacement: true,
           options: {
             resistanceProfile: session.diagnostics?.resistanceProfile,
-            snapshot: session.snapshot
+            snapshot: session.snapshot,
+            slotName: targetSlotName,
+            replacementRawText: translated.text
           },
           preferences: session.preferences
         })

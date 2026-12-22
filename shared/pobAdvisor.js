@@ -1562,3 +1562,114 @@ export function buildTopPriorityActions(report, maxCount = 3, options = {}) {
 
   return items
 }
+
+export const TRADE_SORT_MODES = Object.freeze(['max_upgrade', 'value_per_divine'])
+
+export function hasCompleteSortModeVariants(slotResult) {
+  const byMode = slotResult?.recommendedBySortMode
+  if (!byMode || typeof byMode !== 'object') return false
+  return Array.isArray(byMode.max_upgrade) && Array.isArray(byMode.value_per_divine)
+}
+
+/**
+ * Resolve a scanned trade slot result for the requested `sortMode` without triggering
+ * any re-request:
+ * - If `recommendedBySortMode` contains full per-mode winners, return that mode's exact
+ *   pre-sorted list directly (preserving mode-specific original vs crafted variants).
+ * - If loading a legacy cache that lacks `recommendedBySortMode`, explicitly invalidate
+ *   when switching to a mode whose per-listing winners cannot be proven (e.g. `value_per_divine`
+ *   or any mode mismatch), preventing stale wrong-variant cards from leaking into UI / Top 3.
+ */
+export function resolveTradeSlotResultForSortMode(slotResult, sortMode = 'max_upgrade') {
+  const mode = normalizeSortMode(sortMode)
+  if (!slotResult || typeof slotResult !== 'object') {
+    return {
+      valid: false,
+      staleForSortMode: false,
+      staleReason: '',
+      sortMode: mode,
+      recommended: [],
+      intercepted: [],
+      craftedWins: 0
+    }
+  }
+  if (hasCompleteSortModeVariants(slotResult)) {
+    const recs = Array.isArray(slotResult.recommendedBySortMode[mode])
+      ? slotResult.recommendedBySortMode[mode]
+      : []
+    const ints = Array.isArray(slotResult.interceptedBySortMode?.[mode])
+      ? slotResult.interceptedBySortMode[mode]
+      : (Array.isArray(slotResult.intercepted) ? slotResult.intercepted : [])
+    const craftedWins = Number.isFinite(Number(slotResult.craftedWinsBySortMode?.[mode]))
+      ? Number(slotResult.craftedWinsBySortMode[mode])
+      : recs.filter(c => Boolean(c?.hasCraftedUpgrade || c?.craftingSteps?.length)).length
+    return {
+      valid: true,
+      staleForSortMode: false,
+      staleReason: '',
+      sortMode: mode,
+      recommended: recs,
+      intercepted: ints,
+      craftedWins
+    }
+  }
+
+  const cachedMode = slotResult.sortMode ? normalizeSortMode(slotResult.sortMode) : null
+  const isInsufficientLegacyCache = mode === 'value_per_divine' || (cachedMode != null && cachedMode !== mode)
+  if (isInsufficientLegacyCache) {
+    return {
+      valid: false,
+      staleForSortMode: true,
+      staleReason: '旧版市集缓存缺少该排序模式的完整原件/工艺候选数据，请重新扫描该槽位',
+      sortMode: mode,
+      recommended: [],
+      intercepted: [],
+      craftedWins: 0
+    }
+  }
+
+  const recs = Array.isArray(slotResult.recommended) ? slotResult.recommended : []
+  const ints = Array.isArray(slotResult.intercepted) ? slotResult.intercepted : []
+  return {
+    valid: true,
+    staleForSortMode: false,
+    staleReason: '',
+    sortMode: mode,
+    recommended: recs,
+    intercepted: ints,
+    craftedWins: Number.isFinite(Number(slotResult.diagnostics?.craftedWins))
+      ? Number(slotResult.diagnostics.craftedWins)
+      : recs.filter(c => Boolean(c?.hasCraftedUpgrade || c?.craftingSteps?.length)).length
+  }
+}
+
+export function projectTradeSlotResultForSortMode(slotResult, sortMode = 'max_upgrade') {
+  if (!slotResult || typeof slotResult !== 'object') return slotResult
+  const resolved = resolveTradeSlotResultForSortMode(slotResult, sortMode)
+  const nextDiagnostics = slotResult.diagnostics && typeof slotResult.diagnostics === 'object'
+    ? {
+        ...slotResult.diagnostics,
+        passedCount: resolved.recommended.length,
+        interceptedCount: resolved.intercepted.length,
+        craftedWins: resolved.craftedWins
+      }
+    : slotResult.diagnostics
+  return {
+    ...slotResult,
+    sortMode: resolved.sortMode,
+    staleForSortMode: resolved.staleForSortMode,
+    staleReason: resolved.staleReason,
+    recommended: resolved.recommended,
+    intercepted: resolved.intercepted,
+    ...(nextDiagnostics ? { diagnostics: nextDiagnostics } : {})
+  }
+}
+
+export function projectTradeResultsForSortMode(tradeResultsBySlot = {}, sortMode = 'max_upgrade') {
+  if (!tradeResultsBySlot || typeof tradeResultsBySlot !== 'object') return {}
+  const out = {}
+  for (const [slotName, slotResult] of Object.entries(tradeResultsBySlot)) {
+    out[slotName] = projectTradeSlotResultForSortMode(slotResult, sortMode)
+  }
+  return out
+}

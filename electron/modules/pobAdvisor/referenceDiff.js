@@ -840,7 +840,11 @@ export async function runReferenceDiff(runtime, {
         slotInfo: curSlot,
         isReferenceReplacement: true,
         allowUniqueReplacement: true,
-        options: guardOptions,
+        options: {
+          ...guardOptions,
+          slotName: refSlot.slotName,
+          replacementRawText: refSlot.raw
+        },
         preferences
       })
       const repairabilityTips = !check.passed
@@ -1327,7 +1331,11 @@ export async function runReferenceDiff(runtime, {
           slotInfo: meta.state.curSlot,
           isReferenceReplacement: true,
           allowUniqueReplacement: true,
-          options: guardOptions,
+          options: {
+            ...guardOptions,
+            slotName: meta.state.refSlot?.slotName || meta.state.curSlot?.slotName || '',
+            replacementRawText: meta.variant?.rawText ?? null
+          },
           preferences
         })
         const effScore = Number(check.effectiveScore ?? check.score) || 0

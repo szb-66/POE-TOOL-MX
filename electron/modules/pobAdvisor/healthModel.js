@@ -270,6 +270,70 @@ function isUtilityFlask(f) {
   return Boolean(f && !isTincture(f) && !isLifeFlask(f) && !isManaFlask(f))
 }
 
+const CANNOT_BE_EVADED_RE = /hits\s+can['’]?t\s+be\s+evaded|hits\s+cannot\s+be\s+evaded/i
+
+/**
+ * Construct an accurate post-swap snapshot view by replacing (or stripping when rawText is absent)
+ * the mutated equipment/jewel slot so text-corpus detectors NEVER read stale mods from an unequipped item.
+ */
+export function buildPostSwapSnapshot(baseSnapshot, { slotName = '', rawText = null, metrics = null } = {}) {
+  const base = baseSnapshot && typeof baseSnapshot === 'object' ? baseSnapshot : {}
+  const targetSlot = String(slotName || '').trim()
+  const hasReplacementText = typeof rawText === 'string' && rawText.trim().length > 0
+  const next = { ...base }
+  if (metrics && typeof metrics === 'object') {
+    next.metrics = metrics
+  }
+  if (!targetSlot) return next
+
+  const replacementEntry = hasReplacementText
+    ? {
+        slotName: targetSlot,
+        equipped: true,
+        name: '',
+        baseName: '',
+        mods: [],
+        raw: rawText
+      }
+    : null
+
+  let replacedInSlots = false
+  if (Array.isArray(base.slots)) {
+    const nextSlots = []
+    for (const s of base.slots) {
+      if (s && s.slotName === targetSlot) {
+        replacedInSlots = true
+        if (replacementEntry) nextSlots.push(replacementEntry)
+      } else {
+        nextSlots.push(s)
+      }
+    }
+    if (!replacedInSlots && replacementEntry && !/^Jewel\s+\d+$/i.test(targetSlot) && !/Abyssal Socket/i.test(targetSlot)) {
+      nextSlots.push(replacementEntry)
+    }
+    next.slots = nextSlots
+  }
+
+  let replacedInJewels = false
+  if (Array.isArray(base.jewels)) {
+    const nextJewels = []
+    for (const j of base.jewels) {
+      if (j && j.slotName === targetSlot) {
+        replacedInJewels = true
+        if (replacementEntry) nextJewels.push(replacementEntry)
+      } else {
+        nextJewels.push(j)
+      }
+    }
+    if (!replacedInJewels && replacementEntry && (/^Jewel\s+\d+$/i.test(targetSlot) || /Abyssal Socket/i.test(targetSlot))) {
+      nextJewels.push(replacementEntry)
+    }
+    next.jewels = nextJewels
+  }
+
+  return next
+}
+
 function collectTextCorpus(snapshot) {
   const parts = []
   for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || [])]) {
@@ -556,7 +620,19 @@ export function detectHitApplicable(snapshot, corpus = null, mercProfile = null)
     return { applicable: false, status: 'na', reason: '召唤流派不考核角色攻击命中率' }
   }
   const ks = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
-  if (ks.has('resolute technique') || /hits can't be evaded/i.test(resolvedCorpus)) {
+  const hasRT = ks.has('resolute technique')
+  const hitValFinite = m.hitChanceKnown !== false && isFiniteNum(m.hitChance) ? Number(m.hitChance) : null
+  // Authoritative "Hits can't be Evaded" exemption:
+  // 1) Respect Lua `m.cannotBeEvaded` when present (never overridden by stale text corpus).
+  // 2) Never let text corpus exempt an attack skill whose actual calculated hitChance is < 99.5%.
+  const hasCannotBeEvaded = m.cannotBeEvaded === true
+    ? (hitValFinite === null || hitValFinite >= 99.5)
+    : (
+        m.cannotBeEvaded === false
+          ? false
+          : (CANNOT_BE_EVADED_RE.test(resolvedCorpus) && (hitValFinite === null || hitValFinite >= 99.5))
+      )
+  if (hasRT || hasCannotBeEvaded) {
     return { applicable: false, status: 'exempt', reason: '必中 / 无法被闪避机制生效' }
   }
   if (m.isAttackSkill === false || (m.isSpellSkill === true && m.isAttackSkill !== true)) {
@@ -1874,7 +1950,11 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
   })
   const rawAfterSnap = hasFullAfterSnapshot
     ? { ...options.afterSnapshot, metrics: afterMetrics }
-    : { ...baseSnapshot, metrics: afterMetrics }
+    : buildPostSwapSnapshot(baseSnapshot, {
+        slotName: options.slotName || '',
+        rawText: options.replacementRawText ?? null,
+        metrics: afterMetrics
+      })
   const rawAfterEval = evaluateBuildHealthV2(rawAfterSnap, {
     ...options,
     resistanceProfile: undefined
@@ -2155,7 +2235,16 @@ export function attachReadOnlySwapHealthImpact(card, baseSnapshot, beforeMetrics
   }
   if (!snap || !before || !after) return card
   try {
-    const impact = evaluateSwapHealthImpact(snap, before, after, d, opts)
+    const resolvedSlotName = opts?.slotName || card.patch?.slotName || card.slotName || ''
+    const resolvedRawText = opts?.replacementRawText !== undefined
+      ? opts.replacementRawText
+      : (typeof card.patch?.rawText === 'string' ? card.patch.rawText : null)
+    const mergedOpts = {
+      ...(opts || {}),
+      ...(resolvedSlotName ? { slotName: resolvedSlotName } : {}),
+      ...(resolvedRawText !== null ? { replacementRawText: resolvedRawText } : {})
+    }
+    const impact = evaluateSwapHealthImpact(snap, before, after, d, mergedOpts)
     return {
       ...card,
       swapHealthImpact: impact

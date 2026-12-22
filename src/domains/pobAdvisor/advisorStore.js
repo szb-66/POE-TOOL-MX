@@ -10,6 +10,9 @@ import {
   isLevelUpPassiveCard,
   normalizeComputeMode,
   normalizeSortMode,
+  projectTradeResultsForSortMode,
+  projectTradeSlotResultForSortMode,
+  resolveTradeSlotResultForSortMode,
   sanitizeMercenaryConfig,
   sanitizeRetainedModsBySlot
 } from '../../../shared/pobAdvisor.js'
@@ -54,7 +57,8 @@ function getStoreMeta(store) {
     meta = {
       retiredTaskIds: new Set(),
       retiredJobIds: new Set(),
-      pendingPreviousReport: null
+      pendingPreviousReport: null,
+      tradeScanSeq: 0
     }
     storeMetaMap.set(store, meta)
   }
@@ -100,21 +104,29 @@ function wrapReportReadonlyBranches(report) {
   }
 }
 
-function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsBySlot = {}, updatedSlotNames = [], sortMode = 'max_upgrade') {
-  const updatedSet = new Set((updatedSlotNames || []).filter(Boolean))
+function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsBySlot = {}, updatedSlotNames = null, sortMode = 'max_upgrade') {
+  const replaceAllTradeSlots = updatedSlotNames == null
+  const updatedSet = replaceAllTradeSlots ? null : new Set((updatedSlotNames || []).filter(Boolean))
   const retained = (Array.isArray(currentOverview) ? currentOverview : []).filter(card => {
     if (!card) return false
     if (card.category !== 'trade') return true
+    if (card.subType === 'watchersEye') return true
+    if (replaceAllTradeSlots) return false
     const cardSlot = card.slotName || card.patch?.slotName || ''
     return !updatedSet.has(cardSlot)
   })
 
   const added = []
   const seenIds = new Set(retained.map(c => c.id).filter(Boolean))
-  for (const slotName of updatedSet) {
+  const targetSlots = replaceAllTradeSlots
+    ? Object.keys(nextTradeResultsBySlot || {})
+    : [...updatedSet]
+  for (const slotName of targetSlots) {
     const slotResult = nextTradeResultsBySlot?.[slotName]
-    const recs = Array.isArray(slotResult?.recommended) ? slotResult.recommended : []
-    const passedTop = recs.filter(card => card && card.passed !== false).slice(0, 2)
+    const resolved = resolveTradeSlotResultForSortMode(slotResult, sortMode)
+    if (!resolved.valid) continue
+    // Select Top 2 per slot strictly AFTER resolving & sorting for the active sortMode
+    const passedTop = resolved.recommended.filter(card => card && card.passed !== false).slice(0, 2)
     for (const card of passedTop) {
       if (card.id && seenIds.has(card.id)) continue
       if (card.id) seenIds.add(card.id)
@@ -124,6 +136,85 @@ function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsByS
 
   const merged = [...retained, ...added].sort((a, b) => compareCardsBySortMode(a, b, sortMode))
   return markRaw(merged)
+}
+
+function projectReportForSortMode(report, sortMode = 'max_upgrade') {
+  if (!report || typeof report !== 'object') return report
+  const mode = normalizeSortMode(sortMode)
+  const projectedTrade = projectTradeResultsForSortMode(report.tradeResultsBySlot || {}, mode)
+  const projectedOverview = mergeTradeResultsIntoOverview(report.overview || [], projectedTrade, null, mode)
+  return wrapReportReadonlyBranches({
+    ...report,
+    preferences: {
+      ...(report.preferences || {}),
+      sortMode: mode
+    },
+    tradeResultsBySlot: projectedTrade,
+    overview: projectedOverview
+  })
+}
+
+function syncSelectedTradeItemsWithSlots(selectedItems = [], projectedTradeResultsBySlot = {}) {
+  if (!Array.isArray(selectedItems) || !selectedItems.length) {
+    return { items: selectedItems, changed: false }
+  }
+  const cardById = new Map()
+  for (const slotResult of Object.values(projectedTradeResultsBySlot || {})) {
+    if (!slotResult || slotResult.staleForSortMode) continue
+    for (const card of [...(slotResult.recommended || []), ...(slotResult.intercepted || [])]) {
+      if (card?.id && !cardById.has(card.id)) {
+        cardById.set(card.id, card)
+      }
+    }
+  }
+
+  let changed = false
+  const nextItems = []
+  for (const item of selectedItems) {
+    if (!item || item.category !== 'trade' || item.subType === 'watchersEye') {
+      nextItems.push(item)
+      continue
+    }
+    const slotName = item.patch?.slotName || item.slotName || ''
+    const slotResult = slotName ? projectedTradeResultsBySlot?.[slotName] : null
+    if (slotResult?.staleForSortMode) {
+      changed = true
+      continue
+    }
+    const updatedCard = cardById.get(item.id)
+    if (!updatedCard) {
+      nextItems.push(item)
+      continue
+    }
+    const nextPatches = Array.isArray(updatedCard.bundlePatches) && updatedCard.bundlePatches.length
+      ? updatedCard.bundlePatches
+      : (Array.isArray(updatedCard.bundleSwap?.patches) && updatedCard.bundleSwap.patches.length
+          ? updatedCard.bundleSwap.patches
+          : (updatedCard.patch ? [updatedCard.patch] : []))
+    if (!nextPatches.length) {
+      changed = true
+      continue
+    }
+    const nextTitle = updatedCard.bundleSwap?.passed
+      ? `${updatedCard.title}（${updatedCard.bundleSwap.label}）`
+      : updatedCard.title
+    const nextPriceText = updatedCard.costDisplayText || updatedCard.priceText || ''
+    const prevRaw = item.patch?.rawText || ''
+    const nextRaw = nextPatches[0]?.rawText || ''
+    if (prevRaw !== nextRaw || item.priceText !== nextPriceText || item.title !== nextTitle) {
+      changed = true
+      nextItems.push({
+        ...item,
+        title: nextTitle,
+        priceText: nextPriceText,
+        patch: markRaw(nextPatches[0]),
+        patches: markRaw(nextPatches)
+      })
+    } else {
+      nextItems.push(item)
+    }
+  }
+  return { items: nextItems, changed }
 }
 
 function isSupportSetPatch(patch) {
@@ -356,6 +447,16 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         sortMode: next
       }
       saveSortMode(next)
+      if (this.report) {
+        const projected = projectReportForSortMode(this.report, next)
+        this.report = projected
+        const synced = syncSelectedTradeItemsWithSlots(this.selectedItems, projected.tradeResultsBySlot)
+        if (synced.changed) {
+          this.selectedItems = synced.items
+          this.bundleResult = null
+          this.bundleError = ''
+        }
+      }
     },
 
     syncMinionDraftFromReport(report = this.report) {
@@ -406,7 +507,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           this.syncActiveTaskFromMain(envStatus.activeTask)
         }
         if (myClearEpoch === this._clearEpoch && !this.report && lastReport) {
-          this.report = wrapReportReadonlyBranches(lastReport)
+          this.report = projectReportForSortMode(lastReport, this.sortMode)
           this.preferences = {
             ...this.preferences,
             ...(lastReport.preferences || {}),
@@ -705,7 +806,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const modeMismatch = Boolean(finished.mode && finished.mode !== this.computeMode)
       const canApplyResult = !modeMismatch && Boolean(finished.recovered || this.hasActiveTask)
       if (finished.report && canApplyResult) {
-        this.report = wrapReportReadonlyBranches(finished.report)
+        this.report = projectReportForSortMode(finished.report, this.sortMode)
         meta.pendingPreviousReport = null
         this.preferences = {
           ...this.preferences,
@@ -863,7 +964,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           }
           return false
         }
-        this.report = wrapReportReadonlyBranches(res.data)
+        this.report = projectReportForSortMode(res.data, this.sortMode)
         committed = true
         this.preferences = {
           ...this.preferences,
@@ -935,7 +1036,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           }
           return false
         }
-        this.report = wrapReportReadonlyBranches(res.data)
+        this.report = projectReportForSortMode(res.data, this.sortMode)
         committed = true
         this.preferences = {
           ...this.preferences,
@@ -1040,10 +1141,23 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (!this.report || this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
       if (!ready) return false
+      const meta = getStoreMeta(this)
+      const myScanSeq = ++meta.tradeScanSeq
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const isStale = () => myTaskEpoch !== this._taskEpoch || myClearEpoch !== this._clearEpoch || myMode !== this.computeMode
+      const mySessionId = this.report?.sessionId || ''
+      const myObjective = this.preferences.objective
+      const myBudget = this.preferences.budgetDivine
+      const isStale = () => (
+        myTaskEpoch !== this._taskEpoch ||
+        myClearEpoch !== this._clearEpoch ||
+        myMode !== this.computeMode ||
+        myScanSeq !== meta.tradeScanSeq ||
+        (this.report?.sessionId || '') !== mySessionId ||
+        this.preferences.objective !== myObjective ||
+        this.preferences.budgetDivine !== myBudget
+      )
       const startedAt = Date.now()
       this.tradeScanningSlot = slotName
       this.tradeError = ''
@@ -1085,15 +1199,23 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           }
           return false
         }
+        const activeSortMode = this.sortMode
+        const projectedSlot = projectTradeSlotResultForSortMode(res.data, activeSortMode)
         const nextTradeResultsBySlot = {
           ...(this.report.tradeResultsBySlot || {}),
-          [slotName]: res.data
+          [slotName]: projectedSlot
         }
         this.report = {
           ...this.report,
-          preferences: { ...(this.report.preferences || {}), ...tradePrefs },
+          preferences: { ...(this.report.preferences || {}), ...tradePrefs, sortMode: activeSortMode },
           tradeResultsBySlot: nextTradeResultsBySlot,
-          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, [slotName], this.sortMode)
+          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, [slotName], activeSortMode)
+        }
+        const synced = syncSelectedTradeItemsWithSlots(this.selectedItems, nextTradeResultsBySlot)
+        if (synced.changed) {
+          this.selectedItems = synced.items
+          this.bundleResult = null
+          this.bundleError = ''
         }
         return true
       } catch (err) {
@@ -1109,10 +1231,23 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (!this.report || this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
       if (!ready) return false
+      const meta = getStoreMeta(this)
+      const myScanSeq = ++meta.tradeScanSeq
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const isStale = () => myTaskEpoch !== this._taskEpoch || myClearEpoch !== this._clearEpoch || myMode !== this.computeMode
+      const mySessionId = this.report?.sessionId || ''
+      const myObjective = this.preferences.objective
+      const myBudget = this.preferences.budgetDivine
+      const isStale = () => (
+        myTaskEpoch !== this._taskEpoch ||
+        myClearEpoch !== this._clearEpoch ||
+        myMode !== this.computeMode ||
+        myScanSeq !== meta.tradeScanSeq ||
+        (this.report?.sessionId || '') !== mySessionId ||
+        this.preferences.objective !== myObjective ||
+        this.preferences.budgetDivine !== myBudget
+      )
       const startedAt = Date.now()
       this.tradeScanningTop = true
       this.tradeError = ''
@@ -1144,7 +1279,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           }
           return false
         }
-        const incoming = res.data || {}
+        const activeSortMode = this.sortMode
+        const incoming = projectTradeResultsForSortMode(res.data || {}, activeSortMode)
         const updatedSlots = Object.keys(incoming)
         const nextTradeResultsBySlot = {
           ...(this.report.tradeResultsBySlot || {}),
@@ -1152,9 +1288,15 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         }
         this.report = {
           ...this.report,
-          preferences: { ...(this.report.preferences || {}), ...tradePrefs },
+          preferences: { ...(this.report.preferences || {}), ...tradePrefs, sortMode: activeSortMode },
           tradeResultsBySlot: nextTradeResultsBySlot,
-          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, updatedSlots, this.sortMode)
+          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, updatedSlots, activeSortMode)
+        }
+        const synced = syncSelectedTradeItemsWithSlots(this.selectedItems, nextTradeResultsBySlot)
+        if (synced.changed) {
+          this.selectedItems = synced.items
+          this.bundleResult = null
+          this.bundleError = ''
         }
         return true
       } catch (err) {
