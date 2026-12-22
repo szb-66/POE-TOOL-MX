@@ -77,6 +77,7 @@ function sortByPassedAndEffectiveScore(a, b) {
 }
 
 export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '', snapshot = null } = {}) {
+  const effectiveGuardOptions = snapshot && !guardOptions.snapshot ? { ...guardOptions, snapshot } : guardOptions
   const gemCards = []
   const swapHealthOpts = { scenario: preferences?.scenario || 'pinnacle' }
   for (const item of [...(gemsRaw?.upgrades || []), ...(gemsRaw?.replacements || [])]) {
@@ -87,7 +88,7 @@ export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {},
       before: item.before,
       after: item.after,
       delta: item.delta,
-      options: guardOptions,
+      options: effectiveGuardOptions,
       preferences
     })
     if (check.score <= 0.2 && check.passed) continue
@@ -131,6 +132,7 @@ export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {},
 }
 
 export function processAnointsStage(anointRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '', snapshot = null } = {}) {
+  const effectiveGuardOptions = snapshot && !guardOptions.snapshot ? { ...guardOptions, snapshot } : guardOptions
   const currentAnointZh = anointRaw?.currentAnoint ? pobLocalizer.passive(anointRaw.currentAnoint) : null
   const anointCards = []
   const swapHealthOpts = { scenario: preferences?.scenario || 'pinnacle' }
@@ -139,7 +141,7 @@ export function processAnointsStage(anointRaw, preferences = {}, { guardOptions 
       before: item.before,
       after: item.after,
       delta: item.delta,
-      options: guardOptions,
+      options: effectiveGuardOptions,
       preferences
     })
     const nodeZh = pobLocalizer.passive(item.nodeName)
@@ -182,6 +184,7 @@ export function processAnointsStage(anointRaw, preferences = {}, { guardOptions 
 }
 
 export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
+  const effectiveGuardOptions = snapshot && !guardOptions.snapshot ? { ...guardOptions, snapshot } : guardOptions
   const passiveCards = []
   const swapHealthOpts = { scenario: preferences?.scenario || 'pinnacle' }
   const remainingLevelUpPoints = getRemainingLevelUpPoints(snapshot?.summary?.level)
@@ -191,7 +194,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       before: mSwap.before,
       after: mSwap.after,
       delta: mSwap.delta,
-      options: guardOptions,
+      options: effectiveGuardOptions,
       preferences
     })
     const nodeZh = pobLocalizer.passive(mSwap.nodeName)
@@ -232,7 +235,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       after: swap.after,
       delta: swap.delta,
       removedSynergyKeystones: removedSynergy,
-      options: guardOptions,
+      options: effectiveGuardOptions,
       preferences
     })
     const removeZh = pobLocalizer.passive(swap.removeNode)
@@ -315,7 +318,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       before: nextNode.before,
       after: nextNode.after,
       delta: nextNode.delta,
-      options: guardOptions,
+      options: effectiveGuardOptions,
       preferences
     })
     const nodeZh = pobLocalizer.passive(nextNode.nodeName)
@@ -427,7 +430,7 @@ export async function processSlotWeightsStage(slotWeightsRaw, snapshot, { server
   }
 }
 
-export async function processWatchersEyeStage(weRaw, { server = null, serverId = '', league = '', preferences = {}, resistanceProfile = null } = {}) {
+export async function processWatchersEyeStage(weRaw, { server = null, serverId = '', league = '', preferences = {}, resistanceProfile = null, snapshot = null } = {}) {
   if (!weRaw || typeof weRaw !== 'object') return null
   const effectiveServer = server || {
     id: serverId || 'cn',
@@ -438,14 +441,18 @@ export async function processWatchersEyeStage(weRaw, { server = null, serverId =
     server: effectiveServer,
     league,
     preferences,
-    resistanceProfile
+    resistanceProfile,
+    snapshot
   })
 }
 
 export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '', server = null, costEstimator = null, league = '' } = {}) {
   const objective = preferences?.objective || 'balanced'
   const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
-  const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
+  const guardOptions = {
+    ...(resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}),
+    ...(snapshot ? { snapshot } : {})
+  }
   const estimator = costEstimator || new CostEstimator()
 
   // 1. All-skill-group gem upgrades & protected support replacements
@@ -487,7 +494,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       serverId,
       league,
       preferences,
-      resistanceProfile: resolvedResistanceProfile
+      resistanceProfile: resolvedResistanceProfile,
+      snapshot
     })
   } catch (err) {
     if (err?.code === 'CANCELLED' || err?.name === 'AbortError') throw err

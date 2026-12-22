@@ -1768,7 +1768,8 @@ test('tradeAdvisor adaptive multi-route recall, rate-limit header awareness, cra
     id: 's-adaptive',
     league: 'Covens',
     effectiveXml: '<PathOfBuilding/>',
-    preferences: { objective: 'balanced', scenario: 'pinnacle', budgetDivine: 50, unlockedUniqueSlots: [] },
+    // 50D listing + ~4C bench craft totals ~50.03D; budgetDivine=51 includes crafting headroom under strict total-cost budget guard
+    preferences: { objective: 'balanced', scenario: 'pinnacle', budgetDivine: 51, unlockedUniqueSlots: [] },
     smartConfig: { configOverrides: {}, activateUtilityFlasks: true, assumptions: [] },
     snapshot: { summary: { mainSocketGroup: 1 }, slots: [{ slotName: 'Gloves', equipped: true, isUnique: false }] },
     diagnostics: { findings: [] },

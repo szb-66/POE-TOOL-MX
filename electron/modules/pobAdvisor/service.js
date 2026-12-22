@@ -591,7 +591,10 @@ export class PobAdvisorService extends EventEmitter {
               after: ev.after,
               delta: ev.delta,
               isReferenceReplacement: true,
-              options: { resistanceProfile: this.session?.diagnostics?.resistanceProfile },
+              options: {
+                resistanceProfile: this.session?.diagnostics?.resistanceProfile,
+                snapshot: this.session?.snapshot
+              },
               preferences: this.session?.preferences || createDefaultAdvisorPreferences()
             })
             const bundleSwapHealthImpact = (this.session?.snapshot && ev.before && ev.after)
@@ -1662,7 +1665,10 @@ export class PobAdvisorService extends EventEmitter {
       })
       acc.snapshot = snapshot
       acc.diagnostics = diagnostics
-      acc.guardOptions = diagnostics?.resistanceProfile ? { resistanceProfile: diagnostics.resistanceProfile } : {}
+      acc.guardOptions = {
+        ...(diagnostics?.resistanceProfile ? { resistanceProfile: diagnostics.resistanceProfile } : {}),
+        ...(snapshot ? { snapshot } : {})
+      }
       acc.toggleableSkills = this.extractToggleableSkills(snapshot)
       acc.smartConfig = loadStage.smartConfig || inferSmartConfig(snapshotRaw, {
         scenario: preferences.scenario,
@@ -1729,7 +1735,8 @@ export class PobAdvisorService extends EventEmitter {
           serverId: this.server?.id || '',
           league,
           preferences,
-          resistanceProfile: acc.diagnostics?.resistanceProfile || null
+          resistanceProfile: acc.diagnostics?.resistanceProfile || null,
+          snapshot: acc.snapshot || null
         })
       } else {
         acc.localOptimizations.watchersEye = null
@@ -2915,7 +2922,10 @@ export class PobAdvisorService extends EventEmitter {
         after: ev.after,
         delta: ev.delta,
         isReferenceReplacement: true,
-        options: { resistanceProfile: this.session.diagnostics?.resistanceProfile },
+        options: {
+          resistanceProfile: this.session.diagnostics?.resistanceProfile,
+          snapshot: this.session.snapshot
+        },
         preferences: this.session.preferences
       })
 

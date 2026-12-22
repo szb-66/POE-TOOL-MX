@@ -1,4 +1,5 @@
 import { ADVISOR_OBJECTIVES, normalizeObjective } from '../../../shared/pobAdvisor.js'
+import { detectHitApplicable } from './healthModel.js'
 import { resolveResistanceGuardContext } from './resistanceMechanics.js'
 
 export const SYNERGY_SCORE_THRESHOLD = 5.0
@@ -383,9 +384,20 @@ export function evaluateConstraints({
 
   const beforeManaKnown = before.manaUnreservedKnown !== false && before.manaUnreserved != null && Number.isFinite(Number(before.manaUnreserved))
   const afterManaKnown = after.manaUnreservedKnown !== false && after.manaUnreserved != null && Number.isFinite(Number(after.manaUnreserved))
+  const beforeCastPoolVerified = Boolean(before.bloodMagic) || beforeHasEB || beforeManaKnown
   const afterCastPoolVerified = Boolean(after.bloodMagic) || afterHasEB || afterManaKnown
 
-  const overReserved = !after.bloodMagic && beforeManaKnown && afterManaKnown && (Number(after.manaUnreserved) || 0) < 0 && (Number(before.manaUnreserved) || 0) >= 0
+  // Confirmed infeasible after-state MUST NOT be masked by unknown before-state;
+  // preserve true unknown after, legal exceptions (Blood Magic / EB / 0 cost), and existing-deficit semantics
+  // (including already-over-reserved builds where +max Mana scales negative unreserved mana at unchanged reserve %).
+  const bManaVal = Number(before.manaUnreserved) || 0
+  const aManaVal = Number(after.manaUnreserved) || 0
+  const overReserved = Boolean(
+    !after.bloodMagic &&
+    afterManaKnown &&
+    aManaVal < 0 &&
+    (!beforeManaKnown || bManaVal >= 0)
+  )
   if (overReserved) {
     violations.push({
       code: 'MANA_OVER_RESERVED',
@@ -401,7 +413,12 @@ export function evaluateConstraints({
     afterCastPoolVerified &&
     reqAfterCost > 0 &&
     afterCastPool < reqAfterCost &&
-    ((beforeManaKnown || beforeHasEB || Boolean(before.bloodMagic)) && (beforeCastPool >= reqBeforeCost || beforeHasEB)) &&
+    (
+      !beforeCastPoolVerified ||
+      beforeCastPool >= reqBeforeCost ||
+      beforeHasEB ||
+      (bManaVal >= 0 && aManaVal >= 0 && (reqAfterCost - afterCastPool) > (reqBeforeCost - beforeCastPool))
+    ) &&
     (!overReserved || removedEB)
   ) {
     manaInsufficientTriggered = true
@@ -568,17 +585,8 @@ export function evaluateConstraints({
     }
   }
 
-  // 7. Accuracy / Spell Suppression cap guard (skip non-attack skills and unknown hitChanceKnown === false)
+  // 7. Accuracy / Spell Suppression cap guard (unified with healthModel.detectHitApplicable)
   const isMercCarry = before.activeDpsField === 'MercenaryDPS' || after.activeDpsField === 'MercenaryDPS'
-  const isConfirmedNonAttack =
-    before.isAttackSkill === false ||
-    after.isAttackSkill === false ||
-    (before.isSpellSkill === true && before.isAttackSkill !== true) ||
-    (after.isSpellSkill === true && after.isAttackSkill !== true) ||
-    before.isMinionSkill === true ||
-    after.isMinionSkill === true ||
-    before.activeDpsField === 'MinionDPS' ||
-    after.activeDpsField === 'MinionDPS'
   const hitKnownBoth = before.hitChanceKnown !== false && after.hitChanceKnown !== false
   if (isMercCarry) {
     const bMercHit = Number(before.mercenaryHitChance)
@@ -589,11 +597,35 @@ export function evaluateConstraints({
         message: `佣兵命中率跌破 100%（降至 ${aMercHit.toFixed(1)}%）`
       })
     }
-  } else if (!isConfirmedNonAttack && hitKnownBoth && before.hitChance >= 99.5 && after.hitChance < 99.0) {
-    violations.push({
-      code: 'HIT_UNCAP',
-      message: `命中率跌破 100%（降至 ${after.hitChance.toFixed(1)}%）`
-    })
+  } else {
+    const baseSnapshot = options?.snapshot && typeof options.snapshot === 'object' ? options.snapshot : null
+    const beforeHitCheck = detectHitApplicable(baseSnapshot ? { ...baseSnapshot, metrics: before } : { metrics: before })
+    const afterHitCheck = detectHitApplicable(baseSnapshot ? { ...baseSnapshot, metrics: after } : { metrics: after })
+    const bHit = Number(before.hitChance)
+    const aHit = Number(after.hitChance)
+    const hitDropped = hitKnownBoth && Number.isFinite(bHit) && Number.isFinite(aHit) && bHit >= 99.5 && aHit < 99.0
+
+    if (
+      afterHitCheck.status === 'applicable' &&
+      (
+        (beforeHitCheck.status === 'applicable' && hitDropped) ||
+        (beforeHitCheck.status === 'exempt' && after.hitChanceKnown !== false && Number.isFinite(aHit) && aHit < 99.0)
+      )
+    ) {
+      violations.push({
+        code: 'HIT_UNCAP',
+        message: `命中率跌破 100%（降至 ${aHit.toFixed(1)}%）`
+      })
+    } else if (
+      hitDropped &&
+      beforeHitCheck.status !== 'na' &&
+      afterHitCheck.status !== 'na' &&
+      beforeHitCheck.status !== 'exempt' &&
+      afterHitCheck.status !== 'exempt'
+    ) {
+      // Missing Lua skill type & unlisted/absent skill: NEVER fabricate attack (HIT_UNCAP) or spell without evidence.
+      warnings.push(`命中率数值下降（${bHit.toFixed(1)}% → ${aHit.toFixed(1)}%），但缺少可信技能类型信息，无法确认是否适用攻击命中，请自行核对`)
+    }
   }
   if (before.spellSuppressionChance >= 99.5 && after.spellSuppressionChance < 99.0) {
     violations.push({

@@ -265,7 +265,8 @@ export async function enrichWatchersEyeReport(raw, {
   preferences = {},
   intlCatalog = null,
   cnCatalog = null,
-  resistanceProfile = null
+  resistanceProfile = null,
+  snapshot = null
 } = {}) {
   if (!raw || typeof raw !== 'object') return null
 
@@ -285,7 +286,10 @@ export async function enrichWatchersEyeReport(raw, {
   const origin = server?.origin || (serverId === 'cn' ? 'https://poe.game.qq.com' : 'https://www.pathofexile.com')
   const budgetDivine = normalizeBudget(preferences?.budgetDivine)
   const statusOption = preferences?.tradeOnlineStatus || 'instant'
-  const guardOptions = resistanceProfile ? { resistanceProfile } : {}
+  const guardOptions = {
+    ...(resistanceProfile ? { resistanceProfile } : {}),
+    ...(snapshot ? { snapshot } : {})
+  }
   const targetMeta = buildTargetMeta(raw)
   const canApplyPatch = targetMeta.targetMode !== 'virtual_socket' && Boolean(raw.targetSlotName)
 

@@ -4,11 +4,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  ADVISOR_OBJECTIVES,
   buildTopPriorityActions,
   compareCardsBySortMode,
   createDefaultAdvisorPreferences,
   groupRecommendations
 } from '../shared/pobAdvisor.js'
+import { evaluateConstraints } from '../electron/modules/pobAdvisor/constraintGuard.js'
 import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
 import {
   MODEL_VERSION,
@@ -18,7 +20,7 @@ import {
 } from '../electron/modules/pobAdvisor/healthModel.js'
 import { analyzeResistanceProfile } from '../electron/modules/pobAdvisor/resistanceMechanics.js'
 import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
-import { TradeAdvisor, sortTradeCandidates } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
+import { TradeAdvisor, pickBetterVariantOutcome, sortTradeCandidates } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
 import { runLocalOptimizers } from '../electron/modules/pobAdvisor/optimizers.js'
 import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
 import { formatHealthPillarSummary, formatSwapHealthDisplay } from '../src/domains/pobAdvisor/swapHealthDisplay.js'
@@ -501,10 +503,31 @@ test('Owner optimality standard: explicit non-CI chaos drop IS intercepted (fixi
     { id: 'bf-G-res', price: 1, dpsPct: 30, ehpPct: 10, after: { ...spellBase.metrics, primaryDps: 3_900_000, ehp: 88_000, fireRes: 60, fireResOverCap: 0 }, feasible: { dps: false, balanced: false, ehp: false } }
   ]
 
-  const objWeights = { dps: [0.85, 0.15], balanced: [0.6, 0.4], ehp: [0.2, 0.8] }
+  // Lock production objective weight contract (NEVER change production weights!)
+  assert.deepEqual(
+    {
+      dps: [ADVISOR_OBJECTIVES.dps.dpsWeight, ADVISOR_OBJECTIVES.dps.ehpWeight],
+      balanced: [ADVISOR_OBJECTIVES.balanced.dpsWeight, ADVISOR_OBJECTIVES.balanced.ehpWeight],
+      ehp: [ADVISOR_OBJECTIVES.ehp.dpsWeight, ADVISOR_OBJECTIVES.ehp.ehpWeight]
+    },
+    { dps: [0.9, 0.1], balanced: [0.6, 0.4], ehp: [0.25, 0.75] },
+    '生产目标权重合同必须严格锁定为 dps=90/10, balanced=60/40, ehp=25/75'
+  )
+
+  const objWeights = { dps: [0.9, 0.1], balanced: [0.6, 0.4], ehp: [0.25, 0.75] }
+  // Add equal-price distinguishing pairs that separate 90/10 from 85/15 and 25/75 from 20/80:
+  // - DPS pair (2D): (10, 1) -> 90/10=9.1 > (9, 8) -> 90/10=8.9 (whereas wrong 85/15 gives 8.65 < 8.85!)
+  // - EHP pair (2D): (12, 8) -> 25/75=9.0 > (2, 11) -> 25/75=8.75 (whereas wrong 20/80 gives 8.80 < 9.20!)
+  const extendedPool = [
+    ...pool,
+    { id: 'bf-H-dps90', price: 2, dpsPct: 10, ehpPct: 1, after: { ...spellBase.metrics, primaryDps: 3_300_000, ehp: 80_800 }, feasible: { dps: true, balanced: true, ehp: true } },
+    { id: 'bf-I-dps85trap', price: 2, dpsPct: 9, ehpPct: 8, after: { ...spellBase.metrics, primaryDps: 3_270_000, ehp: 86_400 }, feasible: { dps: true, balanced: true, ehp: true } },
+    { id: 'bf-J-ehp25', price: 2, dpsPct: 12, ehpPct: 8, after: { ...spellBase.metrics, primaryDps: 3_360_000, ehp: 86_400 }, feasible: { dps: true, balanced: true, ehp: true } },
+    { id: 'bf-K-ehp20trap', price: 2, dpsPct: 2, ehpPct: 11, after: { ...spellBase.metrics, primaryDps: 3_060_000, ehp: 88_800 }, feasible: { dps: true, balanced: true, ehp: true } }
+  ]
   for (const objective of ['dps', 'balanced', 'ehp']) {
     const [wDps, wEhp] = objWeights[objective]
-    const feasibleExpected = pool.filter(p => p.feasible[objective]).map(p => {
+    const feasibleExpected = extendedPool.filter(p => p.feasible[objective]).map(p => {
       const sc = Number((p.dpsPct * wDps + Math.min(p.ehpPct, 80) * wEhp).toFixed(2))
       const roi = sc > 0 ? Number((sc / Math.max(p.price, 0.05)).toFixed(2)) : null
       return { id: `trade:Ring 1:${p.id}`, score: sc, roi, price: p.price }
@@ -517,7 +540,7 @@ test('Owner optimality standard: explicit non-CI chaos drop IS intercepted (fixi
           mode: 'local',
           call: async (_m, params) => ({
             results: (params.candidates || []).map(c => {
-              const p = pool.find(x => x.id === c.id)
+              const p = extendedPool.find(x => x.id === c.id)
               return { id: c.id, ok: true, before: spellBase.metrics, after: p.after, delta: { dpsPct: p.dpsPct, ehpPct: p.ehpPct, lifeDiff: 0, esDiff: 0 } }
             })
           })
@@ -533,7 +556,7 @@ test('Owner optimality standard: explicit non-CI chaos drop IS intercepted (fixi
         slotName: 'Ring 1',
         slotInfo: spellBase.slots[1],
         slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
-        listingRecords: pool.map(p => makeRec(p.id, p.id, p.price)),
+        listingRecords: extendedPool.map(p => makeRec(p.id, p.id, p.price)),
         dcRate: 150
       })
 
@@ -544,7 +567,7 @@ test('Owner optimality standard: explicit non-CI chaos drop IS intercepted (fixi
         new Set(feasibleExpected.map(x => x.id)),
         `${objective}/${sortMode} 可行集必须精确匹配真实硬约束`
       )
-      // Independent brute-force winner over feasible set
+      // Independent brute-force order over feasible set using exact 90/10, 60/40, 25/75 contract
       const bfSorted = [...feasibleExpected].sort((a, b) => {
         if (sortMode === 'value_per_divine') {
           if (Math.abs(b.roi - a.roi) > 0.05) return b.roi - a.roi
@@ -553,6 +576,19 @@ test('Owner optimality standard: explicit non-CI chaos drop IS intercepted (fixi
         return a.price - b.price
       })
       assert.equal(sorted[0].id, bfSorted[0].id, `${objective}/${sortMode} 首选必须为穷举可行集最优解`)
+      // Verify distinguishing contract pairs:
+      if (objective === 'dps') {
+        assert.ok(
+          sorted.findIndex(c => c.id === 'trade:Ring 1:bf-H-dps90') < sorted.findIndex(c => c.id === 'trade:Ring 1:bf-I-dps85trap'),
+          `dps/${sortMode} 下 (10,1)=9.1 必须严格胜过 (9,8)=8.9（区分 90/10 与 85/15）`
+        )
+      }
+      if (objective === 'ehp') {
+        assert.ok(
+          sorted.findIndex(c => c.id === 'trade:Ring 1:bf-J-ehp25') < sorted.findIndex(c => c.id === 'trade:Ring 1:bf-K-ehp20trap'),
+          `ehp/${sortMode} 下 (12,8)=9.0 必须严格胜过 (2,11)=8.75（区分 25/75 与 20/80）`
+        )
+      }
       // Verify exact tie-break: bf-B-tie (2D) strictly beats bf-A (4D)
       assert.ok(
         sorted.findIndex(c => c.id === 'trade:Ring 1:bf-B-tie') < sorted.findIndex(c => c.id === 'trade:Ring 1:bf-A'),
@@ -1186,5 +1222,637 @@ test('Old cached session restore upgrades diagnostics to v2.4 while preserving e
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('GPT round-2 fix 1: unknown before mana MUST NOT mask confirmed infeasible after state (preserving true unknown, exceptions, and deficit improvement)', async () => {
+  const baseSnap = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Arc' },
+    metrics: {
+      isAttackSkill: false,
+      isSpellSkill: true,
+      manaUnreserved: 0,
+      effectiveCastPool: 0,
+      manaUnreservedKnown: false,
+      manaCost: 22
+    }
+  })
+
+  // 1a. Direct constraintGuard: unknown before (0) -> confirmed over-reserved after (-20, cost 22) MUST block with MANA_OVER_RESERVED
+  const overResCheck = evaluateConstraints({
+    before: baseSnap.metrics,
+    after: { ...baseSnap.metrics, manaUnreserved: -20, effectiveCastPool: -20, manaUnreservedKnown: true, manaCost: 22 },
+    delta: { dpsPct: 25, ehpPct: 10 },
+    isTradeUpgrade: true,
+    options: { snapshot: baseSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(overResCheck.passed, false)
+  assert.ok(overResCheck.violations.some(v => v.code === 'MANA_OVER_RESERVED'))
+
+  // 1b. Unknown before -> confirmed insufficient cast pool (10 < 22) MUST block with MANA_INSUFFICIENT
+  const insuffCheck = evaluateConstraints({
+    before: baseSnap.metrics,
+    after: { ...baseSnap.metrics, manaUnreserved: 10, effectiveCastPool: 10, manaUnreservedKnown: true, manaCost: 22 },
+    delta: { dpsPct: 12, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: baseSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(insuffCheck.passed, false)
+  assert.ok(insuffCheck.violations.some(v => v.code === 'MANA_INSUFFICIENT'))
+
+  // 1c. True unknown after -> NOT falsely blocked, emits warning
+  const trueUnknownAfter = evaluateConstraints({
+    before: { ...baseSnap.metrics, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true },
+    after: { ...baseSnap.metrics, manaUnreserved: 0, effectiveCastPool: 0, manaUnreservedKnown: false, manaCost: 22 },
+    delta: { dpsPct: 12, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: baseSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(trueUnknownAfter.passed, true)
+  assert.ok(trueUnknownAfter.warnings.some(w => w.includes('未保留魔力字段缺失')))
+
+  // 1d. Legal exceptions: Blood Magic / Eldritch Battery with sufficient ES / 0 manaCost MUST pass
+  for (const { beforePatch, afterPatch } of [
+    {
+      beforePatch: { bloodMagic: true, allocatedKeystones: ['Blood Magic'] },
+      afterPatch: { bloodMagic: true, allocatedKeystones: ['Blood Magic'], manaUnreserved: -20, effectiveCastPool: -20, manaUnreservedKnown: true, manaCost: 22 }
+    },
+    {
+      beforePatch: { eldritchBattery: true, allocatedKeystones: ['Eldritch Battery'], energyShield: 500 },
+      afterPatch: { eldritchBattery: true, allocatedKeystones: ['Eldritch Battery'], energyShield: 600, manaUnreserved: 0, effectiveCastPool: 600, manaUnreservedKnown: true, manaCost: 22 }
+    },
+    {
+      beforePatch: {},
+      afterPatch: { manaUnreserved: 0, effectiveCastPool: 0, manaUnreservedKnown: true, manaCost: 0, maxActiveSkillManaCost: 0 }
+    }
+  ]) {
+    const okCheck = evaluateConstraints({
+      before: { ...baseSnap.metrics, ...beforePatch },
+      after: { ...baseSnap.metrics, ...afterPatch },
+      delta: { dpsPct: 10, ehpPct: 5 },
+      isTradeUpgrade: true,
+      options: { snapshot: baseSnap },
+      preferences: { objective: 'balanced' }
+    })
+    assert.equal(okCheck.passed, true)
+  }
+
+  // 1e. Existing deficit improvement semantics preserved: -50 -> -20 and (10 -> 18 for cost 22) MUST pass; worsening (10 -> 5) MUST block
+  const improvedOverRes = evaluateConstraints({
+    before: { ...baseSnap.metrics, manaUnreserved: -50, effectiveCastPool: -50, manaUnreservedKnown: true, manaCost: 22 },
+    after: { ...baseSnap.metrics, manaUnreserved: -20, effectiveCastPool: -20, manaUnreservedKnown: true, manaCost: 22 },
+    delta: { dpsPct: 10, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: baseSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(improvedOverRes.passed, true)
+
+  const improvedCastPool = evaluateConstraints({
+    before: { ...baseSnap.metrics, manaUnreserved: 10, effectiveCastPool: 10, manaUnreservedKnown: true, manaCost: 22 },
+    after: { ...baseSnap.metrics, manaUnreserved: 18, effectiveCastPool: 18, manaUnreservedKnown: true, manaCost: 22 },
+    delta: { dpsPct: 10, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: baseSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(improvedCastPool.passed, true)
+
+  const worsenedCastPool = evaluateConstraints({
+    before: { ...baseSnap.metrics, manaUnreserved: 10, effectiveCastPool: 10, manaUnreservedKnown: true, manaCost: 22 },
+    after: { ...baseSnap.metrics, manaUnreserved: 5, effectiveCastPool: 5, manaUnreservedKnown: true, manaCost: 22 },
+    delta: { dpsPct: 10, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: baseSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(worsenedCastPool.passed, false)
+  assert.ok(worsenedCastPool.violations.some(v => v.code === 'MANA_INSUFFICIENT'))
+
+  // 1f. Exact GPT online scanSlot scenario: balanced, budget 2D, two 1D rings (+25/+10 over-reserved vs +8/+8 safe)
+  const makeEntry = (id, name) => ({
+    id,
+    listing: { price: { amount: 1, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: { name, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: true, explicitMods: ['+12% increased Cast Speed'] }
+  })
+  const advisor = new TradeAdvisor({
+    tradeClient: {
+      origin: 'https://www.pathofexile.com',
+      getRecommendedDelayMs: () => 0,
+      async search() { return { id: 'q-mana', total: 2, result: ['over-res-1d', 'safe-1d'] } },
+      async fetch() { return { result: [makeEntry('over-res-1d', 'Over Reserved Ring'), makeEntry('safe-1d', 'Safe Ring')] } }
+    },
+    priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+    server: { id: 'international', label: '国际服', language: 'en' }
+  })
+  const scanRes = await advisor.scanSlot({
+    runtime: {
+      mode: 'online',
+      async screenSlotUniques() { return { candidates: [] } },
+      async evaluateCandidateItems(params) {
+        return {
+          results: params.candidates.map(c => c.id === 'over-res-1d'
+            ? {
+                id: c.id, ok: true,
+                before: { ...baseSnap.metrics },
+                after: { ...baseSnap.metrics, primaryDps: 5_625_000, ehp: 104_500, manaUnreserved: -20, effectiveCastPool: -20, manaUnreservedKnown: true, manaCost: 22 },
+                delta: { dpsPct: 25, ehpPct: 10 }
+              }
+            : {
+                id: c.id, ok: true,
+                before: { ...baseSnap.metrics },
+                after: { ...baseSnap.metrics, primaryDps: 4_860_000, ehp: 102_600, manaUnreserved: 95, effectiveCastPool: 95, manaUnreservedKnown: true, manaCost: 22 },
+                delta: { dpsPct: 8, ehpPct: 8 }
+              })
+        }
+      }
+    },
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: runDiagnostics(baseSnap, { scenario: 'pinnacle' }),
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 2 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      localOptimizations: { slotWeights: [{ slotName: 'Ring 1', itemType: 'Ring', statWeights: [], slotGap: null }], jewelSlotWeights: [] },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    league: 'TestLeague'
+  })
+  assert.deepEqual(scanRes.recommended.map(c => c.id), ['trade:Ring 1:safe-1d'])
+  assert.deepEqual(scanRes.intercepted.map(c => c.id), ['trade:Ring 1:over-res-1d'])
+  assert.ok(scanRes.intercepted[0].violations.some(v => v.code === 'MANA_OVER_RESERVED'))
+})
+
+test('GPT round-2 fix 2: full-cost + budget + sortMode variant selection (0.2D 50/D original vs 0.2267D craft 45.43/D; 1D budget forbids 1.0267D craft)', async () => {
+  const baseSnap = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Arc' },
+    metrics: { isAttackSkill: false, isSpellSkill: true, fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 40 }
+  })
+  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
+
+  const makeOpenSuffixRingEntry = (id, name, priceDivine) => ({
+    id,
+    listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: {
+      name,
+      typeLine: 'Coral Ring',
+      baseType: 'Coral Ring',
+      rarity: 'Rare',
+      frameType: 2,
+      ilvl: 84,
+      corrupted: false,
+      explicitMods: ['+70 to maximum Life', '+12% increased Cast Speed'],
+      extended: {
+        mods: {
+          explicit: [
+            { name: 'Virile', tier: 'P2', magnitudes: [{ hash: 'explicit.stat_3299347043', min: 70, max: 70 }] },
+            { name: 'of Finesse', tier: 'S2', magnitudes: [{ hash: 'explicit.stat_2891184298', min: 12, max: 12 }] }
+          ]
+        },
+        hashes: { explicit: [['explicit.stat_3299347043', [0]], ['explicit.stat_2891184298', [1]]] }
+      }
+    }
+  })
+  const makeCorruptedRingEntry = (id, name, priceDivine) => ({
+    id,
+    listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: {
+      name,
+      typeLine: 'Coral Ring',
+      baseType: 'Coral Ring',
+      rarity: 'Rare',
+      frameType: 2,
+      ilvl: 84,
+      corrupted: true,
+      explicitMods: ['+70 to maximum Life', '+11% increased Cast Speed']
+    }
+  })
+
+  // 2a. Exact GPT value_per_divine counterexample (batch):
+  //     item-A (0.2D open-suffix): original score 10.0 -> 50.0/D; craft (0.2267D, +4C at 150C/D) score 10.3 -> 45.43/D
+  //     item-B (0.2D corrupted): score 9.9 -> 49.5/D
+  //     In value_per_divine: item-A MUST keep unmodified 0.2D original (50.0/D) and beat item-B (49.5/D)!
+  //     In max_upgrade: item-A MAY pick crafted variant (10.3 > 10.0, within 2D budget) and beat item-B (9.9)!
+  const advisor = new TradeAdvisor({
+    tradeClient: {
+      origin: 'https://www.pathofexile.com',
+      getRecommendedDelayMs: () => 0,
+      async search() { return { id: 'q-craft-roi', total: 2, result: ['ring-02d-craftable', 'ring-02d-rival'] } },
+      async fetch() { return { result: [makeOpenSuffixRingEntry('ring-02d-craftable', 'Craftable 0.2D Ring', 0.2), makeCorruptedRingEntry('ring-02d-rival', 'Rival 0.2D Ring', 0.2)] } }
+    },
+    priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+    server: { id: 'international', label: '国际服', language: 'en' }
+  })
+  const craftRuntime = {
+    mode: 'local',
+    async call(method, params) {
+      if (method === 'screenSlotUniques') return { candidates: [] }
+      if (method === 'evaluateCandidateItems') {
+        return {
+          results: params.candidates.map(c => {
+            if (c.id === 'ring-02d-craftable') {
+              return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10, ehpPct: 10 } } // balanced=10.0 -> 50.0/D
+            }
+            if (c.id.startsWith('ring-02d-craftable::craft::')) {
+              return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10.3, ehpPct: 10.3 } } // balanced=10.3 -> 45.43/D at 0.2267D
+            }
+            return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 9.9, ehpPct: 9.9 } } // balanced=9.9 -> 49.5/D
+          })
+        }
+      }
+      throw new Error(`Unexpected method ${method}`)
+    }
+  }
+  const slotWeightEntry = {
+    slotName: 'Ring 1',
+    itemType: 'Ring',
+    slotGap: { fireResGap: 20, coldResGap: 0, lightningResGap: 0, totalEleResGap: 20 },
+    statWeights: []
+  }
+
+  const roiScan = await advisor.scanSlot({
+    runtime: craftRuntime,
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'value_per_divine', budgetDivine: 2 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      localOptimizations: { slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    league: 'TestLeague'
+  })
+  assert.deepEqual(roiScan.recommended.map(c => c.id), ['trade:Ring 1:ring-02d-craftable', 'trade:Ring 1:ring-02d-rival'])
+  assert.equal(roiScan.recommended[0].hasCraftedUpgrade, false, '每 D 性价比模式下 0.2D 原件 (50/D) 绝不可被 0.2267D 做装 (45.43/D) 覆盖')
+  assert.equal(roiScan.recommended[0].totalCostDivine, 0.2)
+  assert.equal(roiScan.recommended[0].valuePerDivine, 50)
+  assert.equal(roiScan.recommended[1].valuePerDivine, 49.5)
+
+  const maxScan = await advisor.scanSlot({
+    runtime: craftRuntime,
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 2 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      localOptimizations: { slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    league: 'TestLeague'
+  })
+  assert.deepEqual(maxScan.recommended.map(c => c.id), ['trade:Ring 1:ring-02d-craftable', 'trade:Ring 1:ring-02d-rival'])
+  assert.equal(maxScan.recommended[0].hasCraftedUpgrade, true, '极限提升模式在预算内应选出更高收益做装变体 (10.3 > 10.0)')
+  assert.ok(maxScan.recommended[0].craftingSteps.length > 0)
+  assert.ok(maxScan.recommended[0].totalCostDivine > 0.2 && maxScan.recommended[0].totalCostDivine <= 2)
+
+  // 2b. Exact GPT single-item 1D budget counterexample: 1D original + 0.0267D craft = 1.0267D > 1D MUST BE FORBIDDEN!
+  const single1dAdvisor = new TradeAdvisor({
+    tradeClient: { origin: 'https://www.pathofexile.com' },
+    priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+    server: { id: 'international', label: '国际服', language: 'en' }
+  })
+  const singleRecord = [{
+    entry: makeOpenSuffixRingEntry('single-1d', '1D Open Suffix Ring', 1),
+    sourceKind: 'rare',
+    routeKey: 'weighted_main',
+    queryId: 'q-1d'
+  }]
+  // Subcase 1: 1D original passes (score 10), 1.0267D craft passes PoB (score 14) -> MUST keep 1D original (NOT 1.0267D)!
+  const singleKeepBase = await single1dAdvisor.evaluateListingBatch({
+    runtime: {
+      mode: 'local',
+      async call(_m, params) {
+        return {
+          results: params.candidates.map(c => c.id === 'single-1d'
+            ? { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10, ehpPct: 10 } }
+            : { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 14, ehpPct: 14 } })
+        }
+      }
+    },
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 1 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    slotInfo: baseSnap.slots[1],
+    slotWeightEntry,
+    listingRecords: singleRecord,
+    dcRate: 150
+  })
+  assert.equal(singleKeepBase.recommended.length, 1)
+  assert.equal(singleKeepBase.recommended[0].hasCraftedUpgrade, false, '1D 预算下绝不可用 1.0267D 做装变体覆盖预算内 1D 原件')
+  assert.equal(singleKeepBase.recommended[0].totalCostDivine, 1)
+  assert.equal(singleKeepBase.recommended[0].craftingSteps.length, 0)
+
+  // Subcase 2: 1D original fails fireRes, 1.0267D craft rescues fireRes -> MUST NOT enter recommended (OVER_BUDGET)!
+  const singleOverBudgetRescue = await single1dAdvisor.evaluateListingBatch({
+    runtime: {
+      mode: 'local',
+      async call(_m, params) {
+        return {
+          results: params.candidates.map(c => c.id === 'single-1d'
+            ? { id: c.id, ok: true, before: baseSnap.metrics, after: { ...baseSnap.metrics, fireRes: 55 }, delta: { dpsPct: 10, ehpPct: 10 } }
+            : { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 14, ehpPct: 14 } })
+        }
+      }
+    },
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 1 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    slotInfo: baseSnap.slots[1],
+    slotWeightEntry,
+    listingRecords: singleRecord,
+    dcRate: 150
+  })
+  assert.equal(singleOverBudgetRescue.recommended.length, 0, '1D 预算下 1.0267D 做装救活变体超预算，绝不可进入推荐列表')
+  assert.equal(singleOverBudgetRescue.intercepted.length, 1)
+  assert.ok(
+    singleOverBudgetRescue.intercepted[0].violations.some(v => v.code === 'OVER_BUDGET' || v.code === 'RES_UNCAP')
+  )
+
+  // Verify direct pickBetterVariantOutcome consistency
+  const origWrapped = {
+    check: { passed: true, score: 10, effectiveScore: 10, violations: [] },
+    variant: { variantId: 'base', craftingSteps: [] },
+    totalCost: { totalCostDivine: 0.2 },
+    valueMetrics: { totalCostDivine: 0.2, valuePerDivine: 50 }
+  }
+  const craftWrapped = {
+    check: { passed: true, score: 10.3, effectiveScore: 10.3, violations: [] },
+    variant: { variantId: 'bench_res', craftingSteps: [{ kind: 'bench_craft' }] },
+    totalCost: { totalCostDivine: 0.2267 },
+    valueMetrics: { totalCostDivine: 0.2267, valuePerDivine: 45.43 }
+  }
+  assert.equal(pickBetterVariantOutcome(origWrapped, craftWrapped, { sortMode: 'value_per_divine' }).variant.variantId, 'base')
+  assert.equal(pickBetterVariantOutcome(origWrapped, craftWrapped, { sortMode: 'max_upgrade' }).variant.variantId, 'bench_res')
+})
+
+test('GPT round-2 fix 3 & 4: real scanSlot across 3 objectives x 2 sortModes x 2 budgets (2D/5D) with exact 90/10, 60/40, 25/75 contract + old-online Arc & unknown skill hit semantics', async () => {
+  // Old online Arc snapshot: omits isAttackSkill / isSpellSkill, has trustworthy mainSkillName='Arc'
+  const oldOnlineArc = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Arc' },
+    metrics: {
+      fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 40,
+      hitChance: 100, hitChanceKnown: true,
+      manaUnreserved: 0, effectiveCastPool: 0, manaUnreservedKnown: false, manaCost: 22
+    },
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Arc', level: 20, quality: 20, enabled: true }] }]
+  })
+  delete oldOnlineArc.metrics.isAttackSkill
+  delete oldOnlineArc.metrics.isSpellSkill
+  delete oldOnlineArc.metrics.isMinionSkill
+
+  // 4a. Old online Arc missing skill booleans: hitChance 100->65 MUST NOT trigger HIT_UNCAP or diagnostics hit finding
+  const arcDiag = runDiagnostics(oldOnlineArc, { scenario: 'pinnacle' })
+  assert.equal(arcDiag.findings.some(f => f.title.includes('命中率')), false)
+  const arcHitDropCheck = evaluateConstraints({
+    before: oldOnlineArc.metrics,
+    after: { ...oldOnlineArc.metrics, hitChance: 65, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true },
+    delta: { dpsPct: 10, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: oldOnlineArc },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(arcHitDropCheck.passed, true, '旧在线 Arc 缺 isAttackSkill 时命中 100->65 绝不可误报 HIT_UNCAP')
+  assert.equal(arcHitDropCheck.violations.some(v => v.code === 'HIT_UNCAP'), false)
+  assert.equal(arcHitDropCheck.warnings.some(w => w.includes('命中率')), false)
+
+  // 4b. Unlisted / unknown skill missing skill booleans: MUST NOT fabricate attack (HIT_UNCAP) OR assert spell!
+  const unknownSkillSnap = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Unlisted Custom Skill' },
+    metrics: { hitChance: 100, hitChanceKnown: true },
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Unlisted Custom Skill', level: 20, quality: 20, enabled: true }] }]
+  })
+  delete unknownSkillSnap.metrics.isAttackSkill
+  delete unknownSkillSnap.metrics.isSpellSkill
+  delete unknownSkillSnap.metrics.isMinionSkill
+  const unknownSkillDiag = runDiagnostics(unknownSkillSnap, { scenario: 'pinnacle' })
+  assert.equal(unknownSkillDiag.findings.some(f => f.title.includes('命中率')), false)
+  assert.equal(unknownSkillDiag.healthModel.subItemStatuses.hitChance, 'unknown')
+  const unknownSkillCheck = evaluateConstraints({
+    before: unknownSkillSnap.metrics,
+    after: { ...unknownSkillSnap.metrics, hitChance: 65 },
+    delta: { dpsPct: 10, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: unknownSkillSnap },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(unknownSkillCheck.passed, true, '缺技能类型依据时绝不可凭空断言攻击而误拦 HIT_UNCAP')
+  assert.equal(unknownSkillCheck.violations.some(v => v.code === 'HIT_UNCAP'), false)
+  assert.ok(unknownSkillCheck.warnings.some(w => w.includes('缺少可信技能类型信息')))
+
+  // 4c. Old online Lightning Arrow (confirmed attack in dictionary) missing isAttackSkill: 100->65 MUST still intercept HIT_UNCAP!
+  const oldOnlineLa = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Lightning Arrow' },
+    metrics: { hitChance: 100, hitChanceKnown: true },
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Lightning Arrow', level: 20, quality: 20, enabled: true }] }]
+  })
+  delete oldOnlineLa.metrics.isAttackSkill
+  delete oldOnlineLa.metrics.isSpellSkill
+  const laCheck = evaluateConstraints({
+    before: oldOnlineLa.metrics,
+    after: { ...oldOnlineLa.metrics, hitChance: 65 },
+    delta: { dpsPct: 10, ehpPct: 5 },
+    isTradeUpgrade: true,
+    options: { snapshot: oldOnlineLa },
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(laCheck.passed, false)
+  assert.ok(laCheck.violations.some(v => v.code === 'HIT_UNCAP'))
+
+  // 3. Full real TradeAdvisor.scanSlot across 3 objectives x 2 sortModes x 2 budgets (2D / 5D) — ZERO re-sorting in test!
+  const catalog = [
+    // Item 1 (1D, open-suffix): base=(10, 1) [DPS 90/10=9.1], craft (+0.0267D)=(10.2, 1.2) -> ROI drops in value_per_divine, beats base in max_upgrade!
+    {
+      id: 'c-dps90', price: 1, openSuffix: true,
+      base: { dpsPct: 10, ehpPct: 1, after: { ...oldOnlineArc.metrics, hitChance: 65, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } },
+      craft: { dpsPct: 10.2, ehpPct: 1.2, after: { ...oldOnlineArc.metrics, hitChance: 65, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } }
+    },
+    // Item 2 (1D, corrupted): (9, 8) [DPS 90/10=8.9 < 9.1, whereas wrong 85/15=8.85 > 8.65!]
+    {
+      id: 'c-dps85trap', price: 1, openSuffix: false,
+      base: { dpsPct: 9, ehpPct: 8, after: { ...oldOnlineArc.metrics, hitChance: 65, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } }
+    },
+    // Item 3 (2D, open-suffix): base=(12, 8) [EHP 25/75=9.0], craft (2.0267D)=(15, 10) -> FORBIDDEN under 2D budget, ALLOWED under 5D budget!
+    {
+      id: 'c-ehp25-2d', price: 2, openSuffix: true,
+      base: { dpsPct: 12, ehpPct: 8, after: { ...oldOnlineArc.metrics, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } },
+      craft: { dpsPct: 15, ehpPct: 10, after: { ...oldOnlineArc.metrics, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } }
+    },
+    // Item 4 (2D, corrupted): (2, 11) [EHP 25/75=8.75 < 9.0, whereas wrong 20/80=9.20 > 8.80!]
+    {
+      id: 'c-ehp20trap-2d', price: 2, openSuffix: false,
+      base: { dpsPct: 2, ehpPct: 11, after: { ...oldOnlineArc.metrics, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } }
+    },
+    // Item 5 (1D, corrupted): unknown before mana -> confirmed over-reserved after (-20) -> MUST BE INTERCEPTED in all 12 runs!
+    {
+      id: 'c-mana-overres-1d', price: 1, openSuffix: false,
+      base: { dpsPct: 25, ehpPct: 10, after: { ...oldOnlineArc.metrics, manaUnreserved: -20, effectiveCastPool: -20, manaUnreservedKnown: true } }
+    },
+    // Item 6 (4D, corrupted): high-tier 4D item (20, 18) -> excluded by budget=2D, included & #1 max_upgrade under budget=5D!
+    {
+      id: 'c-high-4d', price: 4, openSuffix: false,
+      base: { dpsPct: 20, ehpPct: 18, after: { ...oldOnlineArc.metrics, manaUnreserved: 120, effectiveCastPool: 120, manaUnreservedKnown: true } }
+    }
+  ]
+
+  const makeCatalogEntry = item => ({
+    id: item.id,
+    listing: { price: { amount: item.price, currency: 'divine' }, account: { name: `s_${item.id}` } },
+    item: item.openSuffix
+      ? {
+          name: item.id, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: false,
+          explicitMods: ['+70 to maximum Life', '+12% increased Cast Speed'],
+          extended: {
+            mods: {
+              explicit: [
+                { name: 'Virile', tier: 'P2', magnitudes: [{ hash: 'explicit.stat_3299347043', min: 70, max: 70 }] },
+                { name: 'of Finesse', tier: 'S2', magnitudes: [{ hash: 'explicit.stat_2891184298', min: 12, max: 12 }] }
+              ]
+            },
+            hashes: { explicit: [['explicit.stat_3299347043', [0]], ['explicit.stat_2891184298', [1]]] }
+          }
+        }
+      : {
+          name: item.id, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: true,
+          explicitMods: ['+70 to maximum Life', '+12% increased Cast Speed']
+        }
+  })
+
+  const exactWeights = { dps: [0.9, 0.1], balanced: [0.6, 0.4], ehp: [0.25, 0.75] }
+  const slotWeightEntry = { slotName: 'Ring 1', itemType: 'Ring', slotGap: { fireResGap: 20, totalEleResGap: 20 }, statWeights: [] }
+
+  for (const budgetDivine of [2, 5]) {
+    const tradeClient = {
+      origin: 'https://www.pathofexile.com',
+      getRecommendedDelayMs: () => 0,
+      async search(_league, query) {
+        const maxP = query?.query?.filters?.trade_filters?.filters?.price?.max ?? Infinity
+        const matched = catalog.filter(x => x.price <= maxP).map(x => x.id)
+        return { id: `q-${budgetDivine}`, total: matched.length, result: matched }
+      },
+      async fetch(_qid, ids) {
+        return { result: ids.map(id => makeCatalogEntry(catalog.find(x => x.id === id))) }
+      }
+    }
+    const scanAdvisor = new TradeAdvisor({
+      tradeClient,
+      priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+      server: { id: 'international', label: '国际服', language: 'en' }
+    })
+    const runtime = {
+      mode: 'online',
+      async screenSlotUniques() { return { candidates: [] } },
+      async evaluateCandidateItems(params) {
+        return {
+          results: params.candidates.map(c => {
+            const [baseId, craftTag] = String(c.id).split('::craft::')
+            const spec = catalog.find(x => x.id === baseId)
+            const chosen = craftTag && spec.craft ? spec.craft : spec.base
+            return { id: c.id, ok: true, before: oldOnlineArc.metrics, after: chosen.after, delta: { dpsPct: chosen.dpsPct, ehpPct: chosen.ehpPct } }
+          })
+        }
+      }
+    }
+
+    for (const objective of ['dps', 'balanced', 'ehp']) {
+      const [wDps, wEhp] = exactWeights[objective]
+      for (const sortMode of ['max_upgrade', 'value_per_divine']) {
+        const scanRes = await scanAdvisor.scanSlot({
+          runtime,
+          session: {
+            effectiveXml: '<PathOfBuilding/>',
+            snapshot: oldOnlineArc,
+            diagnostics: arcDiag,
+            preferences: { ...createDefaultAdvisorPreferences(), objective, sortMode, budgetDivine },
+            smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+            localOptimizations: { slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+            league: 'TestLeague'
+          },
+          slotName: 'Ring 1',
+          league: 'TestLeague'
+        })
+
+        // Independent brute-force oracle over all feasible variants within budgetDivine (4C craft = 0.0267D at 150C/D)
+        const expectedCards = []
+        for (const item of catalog) {
+          if (item.price > budgetDivine) continue
+          if (item.id === 'c-mana-overres-1d') continue // confirmed MANA_OVER_RESERVED
+          const variants = [{ isCraft: false, cost: item.price, ...item.base }]
+          if (item.openSuffix && item.craft) {
+            const craftCost = Number((item.price + 4 / 150).toFixed(4))
+            if (craftCost <= budgetDivine + 1e-6) {
+              variants.push({ isCraft: true, cost: craftCost, ...item.craft })
+            }
+          }
+          const scored = variants.map(v => {
+            const score = Number((v.dpsPct * wDps + Math.min(v.ehpPct, 80) * wEhp).toFixed(2))
+            const roi = Number((score / Math.max(v.cost, 0.05)).toFixed(2))
+            return { ...v, score, roi }
+          }).sort((a, b) => {
+            if (sortMode === 'value_per_divine' && Math.abs(b.roi - a.roi) > 0.05) return b.roi - a.roi
+            if (Math.abs(b.score - a.score) > 0.1) return b.score - a.score
+            if (Math.abs(a.cost - b.cost) > 1e-6) return a.cost - b.cost
+            return Number(a.isCraft) - Number(b.isCraft)
+          })
+          expectedCards.push({ id: `trade:Ring 1:${item.id}`, ...scored[0] })
+        }
+        expectedCards.sort((a, b) => {
+          if (sortMode === 'value_per_divine' && Math.abs(b.roi - a.roi) > 0.05) return b.roi - a.roi
+          if (Math.abs(b.score - a.score) > 0.1) return b.score - a.score
+          return a.cost - b.cost
+        })
+
+        // Compare ACTUAL scanRes.recommended order directly — NO re-sorting in test!
+        assert.deepEqual(
+          scanRes.recommended.map(c => c.id),
+          expectedCards.map(c => c.id),
+          `真实 scanSlot (${objective}/${sortMode}/budget=${budgetDivine}D) 实际顺序必须精确匹配独立 90/10,60/40,25/75 穷举最优解`
+        )
+        assert.ok(scanRes.intercepted.some(c => c.id === 'trade:Ring 1:c-mana-overres-1d' && c.violations.some(v => v.code === 'MANA_OVER_RESERVED')))
+        // Budget=2D: c-ehp25-2d MUST NOT be crafted (2.0267D > 2D); budget=5D: max_upgrade picks crafted (15,10)
+        const ehp25Card = scanRes.recommended.find(c => c.id === 'trade:Ring 1:c-ehp25-2d')
+        assert.ok(ehp25Card)
+        if (budgetDivine === 2) {
+          assert.equal(ehp25Card.hasCraftedUpgrade, false, '2D 预算下 2D 装备做装后 2.0267D 超预算，必须保留 2D 原件')
+          assert.equal(ehp25Card.totalCostDivine, 2)
+        } else {
+          assert.equal(ehp25Card.hasCraftedUpgrade, true, '5D 预算下 2.0267D 做装显著优于原件，应选中做装变体')
+        }
+        // Distinguishing contract assertions directly on scanRes.recommended!
+        if (objective === 'dps') {
+          assert.ok(
+            scanRes.recommended.findIndex(c => c.id === 'trade:Ring 1:c-dps90') <
+            scanRes.recommended.findIndex(c => c.id === 'trade:Ring 1:c-dps85trap'),
+            `scanSlot dps/${sortMode}/${budgetDivine}D: (10,1) 必胜 (9,8)`
+          )
+        }
+        if (objective === 'ehp') {
+          assert.ok(
+            scanRes.recommended.findIndex(c => c.id === 'trade:Ring 1:c-ehp25-2d') <
+            scanRes.recommended.findIndex(c => c.id === 'trade:Ring 1:c-ehp20trap-2d'),
+            `scanSlot ehp/${sortMode}/${budgetDivine}D: (12,8) 必胜 (2,11)`
+          )
+        }
+      }
+    }
   }
 })

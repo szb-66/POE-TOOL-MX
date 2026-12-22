@@ -53,7 +53,8 @@ const VIOLATION_LABELS = {
   DPS_REGRESSION: '输出下降超出容忍',
   EHP_REGRESSION: '生存下降超出容忍',
   HARD_MECHANIC_BROKEN: '核心运转机制破坏',
-  SYNERGY_MECHANIC_GUARD: '协同机制保护拦截'
+  SYNERGY_MECHANIC_GUARD: '协同机制保护拦截',
+  OVER_BUDGET: '总成本超出预算'
 }
 
 const ITEM_TYPE_TO_TRADE_CATEGORY = {
@@ -690,33 +691,72 @@ function buildLuaMinionConfig(session) {
   }
 }
 
-function pickBetterVariantOutcome(currentBest, candidate) {
+function resolveVariantBudgetCheck(check, totalCostDivine, budgetDivine) {
+  if (budgetDivine == null || totalCostDivine == null || !Number.isFinite(Number(totalCostDivine))) {
+    return check
+  }
+  const safeTotal = Number(totalCostDivine)
+  if (safeTotal <= budgetDivine + 1e-6) {
+    return check
+  }
+  const existing = Array.isArray(check?.violations) ? check.violations : []
+  if (existing.some(v => v?.code === 'OVER_BUDGET')) return check
+  return {
+    ...check,
+    passed: false,
+    violations: [
+      ...existing,
+      {
+        code: 'OVER_BUDGET',
+        message: `含工艺改造总成本约 ${Number(safeTotal.toFixed(4))} D，超出当前预算上限（${budgetDivine} D）`
+      }
+    ]
+  }
+}
+
+export function pickBetterVariantOutcome(currentBest, candidate, { sortMode = 'max_upgrade' } = {}) {
   if (!currentBest) return candidate
-  // 1. Valid (passed) strictly beats intercepted
+  // 1. Valid (passed & within actual budget) strictly beats intercepted / over-budget
   if (candidate.check.passed !== currentBest.check.passed) {
     return candidate.check.passed ? candidate : currentBest
   }
   const curEff = currentBest.check.effectiveScore ?? currentBest.check.score ?? -Infinity
   const nextEff = candidate.check.effectiveScore ?? candidate.check.score ?? -Infinity
+  const curCost = currentBest.totalCost?.totalCostDivine ?? currentBest.valueMetrics?.totalCostDivine ?? Number.POSITIVE_INFINITY
+  const nextCost = candidate.totalCost?.totalCostDivine ?? candidate.valueMetrics?.totalCostDivine ?? Number.POSITIVE_INFINITY
+  const curSteps = currentBest.variant.craftingSteps?.length || 0
+  const nextSteps = candidate.variant.craftingSteps?.length || 0
+  const mode = normalizeSortMode(sortMode)
+
   if (candidate.check.passed) {
-    if (Math.abs(nextEff - curEff) > 0.15) {
+    if (mode === 'value_per_divine') {
+      const curHasVpd = currentBest.valueMetrics?.valuePerDivine != null && Number.isFinite(Number(currentBest.valueMetrics.valuePerDivine))
+      const nextHasVpd = candidate.valueMetrics?.valuePerDivine != null && Number.isFinite(Number(candidate.valueMetrics.valuePerDivine))
+      if (curHasVpd !== nextHasVpd) return nextHasVpd ? candidate : currentBest
+      if (curHasVpd && nextHasVpd) {
+        const vDiff = Number(candidate.valueMetrics.valuePerDivine) - Number(currentBest.valueMetrics.valuePerDivine)
+        if (Math.abs(vDiff) > 0.05) return vDiff > 0 ? candidate : currentBest
+      }
+    }
+    if (Math.abs(nextEff - curEff) > 0.1) {
       return nextEff > curEff ? candidate : currentBest
     }
-    // Nearly identical gain: prefer fewer crafting steps (unmodified item wins ties)
-    const curSteps = currentBest.variant.craftingSteps?.length || 0
-    const nextSteps = candidate.variant.craftingSteps?.length || 0
+    if (Math.abs(nextCost - curCost) > 1e-6) {
+      return nextCost < curCost ? candidate : currentBest
+    }
     if (nextSteps !== curSteps) return nextSteps < curSteps ? candidate : currentBest
     return nextEff > curEff ? candidate : currentBest
   }
-  // Both intercepted: fewer violations first, then higher score (fewer crafting steps wins ties)
+  // Both intercepted: fewer violations first, then higher score, then lower total cost, then fewer crafting steps
   const curViols = currentBest.check.violations?.length || 0
   const nextViols = candidate.check.violations?.length || 0
   if (nextViols !== curViols) return nextViols < curViols ? candidate : currentBest
-  if (Math.abs(nextEff - curEff) > 0.15) {
+  if (Math.abs(nextEff - curEff) > 0.1) {
     return nextEff > curEff ? candidate : currentBest
   }
-  const curSteps = currentBest.variant.craftingSteps?.length || 0
-  const nextSteps = candidate.variant.craftingSteps?.length || 0
+  if (Math.abs(nextCost - curCost) > 1e-6) {
+    return nextCost < curCost ? candidate : currentBest
+  }
   if (nextSteps !== curSteps) return nextSteps < curSteps ? candidate : currentBest
   return nextEff > curEff ? candidate : currentBest
 }
@@ -952,6 +992,8 @@ export class TradeAdvisor {
 
     const bestOutcomeByListing = new Map()
     const failedListings = new Set()
+    const sortMode = normalizeSortMode(session.preferences?.sortMode)
+    const budgetDivine = normalizeBudget(session.preferences?.budgetDivine)
 
     for (const outcome of evalResponse?.results || []) {
       const meta = variantMetaByCandidateId.get(outcome.id)
@@ -961,19 +1003,45 @@ export class TradeAdvisor {
         failedListings.add(meta.listingId)
         continue
       }
-      const check = evaluateConstraints({
+      const ctx = listingContextById.get(meta.listingId)
+      const price = ctx?.entry?.listing?.price || {}
+      const priceDivine = normalizeListingPriceToDivine(price, dcRate)
+      const listingPriceText = formatPriceLabel(price)
+      const craftingSteps = Array.isArray(meta.variant.craftingSteps) ? meta.variant.craftingSteps : []
+      const totalCost = this.costEstimator.estimateListingTotalCost({
+        priceDivine,
+        listingPriceText,
+        craftingSteps,
+        league: session.league || ''
+      })
+      const rawCheck = evaluateConstraints({
         before: outcome.before,
         after: outcome.after,
         delta: outcome.delta,
         slotInfo: slotInfo ? { ...slotInfo, hasUniqueMechanic: Boolean(slotWeightEntry?.hasUniqueMechanic || slotInfo?.hasUniqueMechanic) } : null,
         isTradeUpgrade: true,
         allowUniqueReplacement: true,
-        options: { resistanceProfile: session.diagnostics?.resistanceProfile },
+        options: {
+          resistanceProfile: session.diagnostics?.resistanceProfile,
+          snapshot: session.snapshot
+        },
         preferences: session.preferences
       })
-      const wrapped = { outcome, check, variant: meta.variant }
+      const check = resolveVariantBudgetCheck(rawCheck, totalCost.totalCostDivine, budgetDivine)
+      const valueMetrics = attachValueMetrics(
+        {
+          score: check.score,
+          effectiveScore: check.effectiveScore ?? check.score
+        },
+        priceDivine,
+        {
+          craftCostDivine: totalCost.craftCostDivine,
+          totalCostDivine: totalCost.totalCostDivine
+        }
+      )
+      const wrapped = { outcome, check, variant: meta.variant, priceDivine, listingPriceText, totalCost, valueMetrics }
       const prev = bestOutcomeByListing.get(meta.listingId)
-      bestOutcomeByListing.set(meta.listingId, pickBetterVariantOutcome(prev, wrapped))
+      bestOutcomeByListing.set(meta.listingId, pickBetterVariantOutcome(prev, wrapped, { sortMode }))
     }
 
     for (const listingId of failedListings) {
@@ -992,9 +1060,7 @@ export class TradeAdvisor {
       const ctx = listingContextById.get(listingId)
       if (!ctx) continue
       const { entry, translated, sourceKind, routeKey, queryId = '' } = ctx
-      const { outcome, check, variant } = best
-      const price = entry?.listing?.price || {}
-      const priceDivine = normalizeListingPriceToDivine(price, dcRate)
+      const { outcome, check, variant, priceDivine, listingPriceText, totalCost } = best
 
       const warnings = [...(check.warnings || [])]
       if (!translated.complete) {
@@ -1007,13 +1073,6 @@ export class TradeAdvisor {
         .join(' · ')
       const effectiveScore = check.effectiveScore ?? check.score
       const hideoutToken = String(entry?.listing?.hideout_token || '')
-      const listingPriceText = formatPriceLabel(price)
-      const totalCost = this.costEstimator.estimateListingTotalCost({
-        priceDivine,
-        listingPriceText,
-        craftingSteps,
-        league: session.league || ''
-      })
 
       const isJewelSlot = isJewelSlotName(slotName) || slotWeightEntry?.slotKind === 'jewel' || slotWeightEntry?.slotKind === 'abyss_jewel'
       const card = attachReadOnlySwapHealthImpact(attachValueMetrics({
@@ -1795,7 +1854,10 @@ export class TradeAdvisor {
           delta: outcome.delta,
           isTradeUpgrade: true,
           allowUniqueReplacement: true,
-          options: { resistanceProfile: session.diagnostics?.resistanceProfile },
+          options: {
+            resistanceProfile: session.diagnostics?.resistanceProfile,
+            snapshot: session.snapshot
+          },
           preferences: session.preferences
         })
 

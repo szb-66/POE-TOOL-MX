@@ -609,7 +609,10 @@ export async function runReferenceDiff(runtime, {
   if (!referenceXml) return null
   const isOnline = runtime?.mode === 'online'
   const resolvedResistanceProfile = resistanceProfile || (currentSnapshot ? analyzeResistanceProfile(currentSnapshot) : null)
-  const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
+  const guardOptions = {
+    ...(resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}),
+    ...(currentSnapshot ? { snapshot: currentSnapshot } : {})
+  }
   const estimator = costEstimator || new CostEstimator(server ? { server } : {})
   const statusOption = preferences?.tradeOnlineStatus || 'instant'
 

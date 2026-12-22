@@ -454,7 +454,10 @@ export async function runSelfCraftProbe(runtime, {
       }, { signal })
 
   const candById = new Map(candidates.map(c => [c.id, c]))
-  const guardOptions = resistanceProfile ? { resistanceProfile } : {}
+  const guardOptions = {
+    ...(resistanceProfile ? { resistanceProfile } : {}),
+    ...(snapshot ? { snapshot } : {})
+  }
   const passedBySlot = new Map()
   const intercepted = []
 

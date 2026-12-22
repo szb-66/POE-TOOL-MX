@@ -547,8 +547,9 @@ export function detectHitApplicable(snapshot, corpus = null, mercProfile = null)
   const fallbackMainGem = mainGroup?.gems?.find(g => g && g.enabled !== false && !g.isSupport)?.name || ''
   const mainSkillName = String(snapshot?.summary?.mainSkillName || fallbackMainGem || '').trim()
   const baseSkill = normalizeBaseSkillName(mainSkillName)
+  const gemBaseSkill = normalizeBaseSkillName(fallbackMainGem)
 
-  if ((!mainGroup && !mainSkillName) && num(m.primaryDps, 0) < 100) {
+  if ((!mainGroup && !mainSkillName) && isFiniteNum(m.primaryDps) && num(m.primaryDps, 0) < 100) {
     return { applicable: false, status: 'na', reason: '未检测到有效主力攻击技能' }
   }
   if (m.activeDpsField === 'MinionDPS' || m.isMinionSkill === true) {
@@ -561,7 +562,7 @@ export function detectHitApplicable(snapshot, corpus = null, mercProfile = null)
   if (m.isAttackSkill === false || (m.isSpellSkill === true && m.isAttackSkill !== true)) {
     return { applicable: false, status: 'na', reason: '法术/非攻击技能不考核命中率' }
   }
-  if ((!mainSkillName || /^技能组|^default attack/i.test(mainSkillName)) && num(m.primaryDps, 0) < 100 && m.isAttackSkill !== true) {
+  if ((!mainSkillName || /^技能组|^default attack/i.test(mainSkillName)) && isFiniteNum(m.primaryDps) && num(m.primaryDps, 0) < 100 && m.isAttackSkill !== true) {
     return { applicable: false, status: 'na', reason: '未装配有效主技能，暂不按默认普攻判定命中' }
   }
 
@@ -569,9 +570,9 @@ export function detectHitApplicable(snapshot, corpus = null, mercProfile = null)
   let confirmedAttack = false
   if (m.isAttackSkill === true || hasTriggerAttack) {
     confirmedAttack = true
-  } else if (EXACT_NON_ATTACK_SKILLS.has(baseSkill)) {
+  } else if (EXACT_NON_ATTACK_SKILLS.has(baseSkill) || (gemBaseSkill && EXACT_NON_ATTACK_SKILLS.has(gemBaseSkill))) {
     return { applicable: false, status: 'na', reason: '法术/持续/链接技能不考核攻击命中率' }
-  } else if (EXACT_ATTACK_SKILLS.has(baseSkill)) {
+  } else if (EXACT_ATTACK_SKILLS.has(baseSkill) || (gemBaseSkill && EXACT_ATTACK_SKILLS.has(gemBaseSkill))) {
     confirmedAttack = true
   } else {
     // Missing Lua isAttackSkill & unlisted skill: DO NOT fabricate certainty from PoB default hitChance=100!
