@@ -2938,3 +2938,206 @@ test('GPT P1-B (51ec30d4 audit): task ownership strictly separated from result v
     electronApi.pobAdvisor.cancelTradeScan = origCancelTrade
   }
 })
+
+test('GPT non-blocking regression (71df24b3 audit): recalculate & analyze distinguish same-task applyTaskFinished update from real session switch/cancel/new task, return true without duplicate apply, and keep busy cleanup intact', async () => {
+  const baseSnap = makeHealthySnapshot({
+    metrics: {
+      primaryDps: 2_000_000, ehp: 60_000,
+      str: 150, reqStr: 100, dex: 150, reqDex: 100, int: 150, reqInt: 100,
+      fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 35
+    }
+  })
+  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
+  const makeReport = (sessionId, dps = 2_000_000) => ({
+    sessionId,
+    league: 'TestLeague',
+    computeMode: 'local',
+    preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 5 },
+    snapshot: { ...baseSnap, metrics: { ...baseSnap.metrics, primaryDps: dps } },
+    diagnostics: diag,
+    overview: [],
+    localOptimizations: { gems: [], anoints: { items: [] }, passives: { items: [] }, selfCrafts: [], slotWeights: [], jewelSlotWeights: [] },
+    tradeResultsBySlot: {}
+  })
+
+  setActivePinia(createPinia())
+  const store = usePobAdvisorStore()
+  store.status = { loaded: true, computeMode: 'local', pobInstalled: true, pobDir: 'C:\\mock-pob' }
+  store.preferences = { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 5 }
+  store.sortMode = 'max_upgrade'
+  store.report = makeReport('sess-init', 2_000_000)
+
+  const origRecalc = electronApi.pobAdvisor.recalculate
+  const origAnalyze = electronApi.pobAdvisor.analyze
+  const origCancelTask = electronApi.pobAdvisor.cancelTask
+  const origSyncMinion = store.syncMinionDraftFromReport.bind(store)
+  let syncCalls = 0
+  store.syncMinionDraftFromReport = (...args) => {
+    syncCalls++
+    return origSyncMinion(...args)
+  }
+
+  electronApi.pobAdvisor.cancelTask = async () => ({ success: true })
+
+  try {
+    // 1. Event arrives BEFORE recalculate IPC response (exact service.js:2592 finishActiveTask -> return report order)
+    syncCalls = 0
+    const nextReport1 = makeReport('sess-recalc-event-first', 2_500_000)
+    let reportRefAfterEvent = null
+    electronApi.pobAdvisor.recalculate = async () => {
+      store.applyTaskFinished({
+        taskId: 'task-recalc-1',
+        kind: 'recalculate',
+        mode: 'local',
+        success: true,
+        report: nextReport1
+      })
+      reportRefAfterEvent = store.report
+      return { success: true, data: nextReport1 }
+    }
+    const okEventFirst = await store.recalculate({ preferences: { objective: 'dps' } })
+    assert.equal(okEventFirst, true, '同任务 finishActiveTask 先更新 sessionId 后，recalculate() 必须返回 true 而不是误判过期返回 false')
+    assert.equal(store.report.sessionId, 'sess-recalc-event-first')
+    assert.equal(store.report, reportRefAfterEvent, '同任务事件已应用后，IPC 返回不得重复重建/覆写 report')
+    assert.equal(syncCalls, 1, '同任务事件先到时仅应应用一次，不得重复同步')
+    assert.equal(store.hasActiveTask, false, '重算完成后必须正常清忙')
+    assert.equal(store.recalculating, false)
+
+    // 2. IPC response arrives BEFORE onTaskFinished event: returns true & late event does NOT re-apply!
+    syncCalls = 0
+    const nextReport2 = makeReport('sess-recalc-ipc-first', 2_800_000)
+    electronApi.pobAdvisor.recalculate = async () => ({ success: true, data: nextReport2 })
+    const okIpcFirst = await store.recalculate({ preferences: { objective: 'balanced' } })
+    assert.equal(okIpcFirst, true)
+    assert.equal(store.report.sessionId, 'sess-recalc-ipc-first')
+    const reportRefAfterIpc = store.report
+    assert.equal(syncCalls, 1)
+    assert.equal(store.hasActiveTask, false)
+    // Late event arrives after IPC finished
+    store.applyTaskFinished({
+      taskId: 'task-recalc-2',
+      kind: 'recalculate',
+      mode: 'local',
+      success: true,
+      report: nextReport2
+    })
+    assert.equal(store.report, reportRefAfterIpc, '返回先到后迟到的同任务完成事件不得重复应用')
+    assert.equal(syncCalls, 1)
+
+    // 3. Real external session switch mid-flight -> MUST be treated as genuinely stale (returns false, does NOT overwrite switched session, STILL clears busy!)
+    syncCalls = 0
+    let resolveSwitched = null
+    let markSwitchedEntered = null
+    const switchedEntered = new Promise(r => { markSwitchedEntered = r })
+    electronApi.pobAdvisor.recalculate = async () => {
+      markSwitchedEntered()
+      return await new Promise(resolve => { resolveSwitched = resolve })
+    }
+    const pendingSwitched = store.recalculate({ preferences: { objective: 'ehp' } })
+    await switchedEntered
+    assert.equal(store.hasActiveTask, true)
+    const externalReport = makeReport('sess-external-switched', 9_999_999)
+    store.report = externalReport
+    // Even if an event from the stale recalculate arrives after external switch, it MUST NOT overwrite externalReport
+    store.applyTaskFinished({
+      taskId: 'task-recalc-3',
+      kind: 'recalculate',
+      mode: 'local',
+      success: true,
+      report: makeReport('sess-stale-after-switch', 1_111_111)
+    })
+    assert.equal(store.report.sessionId, 'sess-external-switched', '外部切换会话后，旧任务事件不得覆盖新会话')
+    resolveSwitched({ success: true, data: makeReport('sess-stale-after-switch', 1_111_111) })
+    const okSwitched = await pendingSwitched
+    assert.equal(okSwitched, false, '重算中途外部切换会话，旧重算返回必须判过期返回 false')
+    assert.equal(store.report.sessionId, 'sess-external-switched', '外部切换的新会话必须保持不被旧重算覆盖')
+    assert.equal(store.hasActiveTask, false, '虽因会话切换判过期，但作为任务所有者仍须正确清忙')
+    assert.equal(syncCalls, 0)
+
+    // 4. Cancel -> immediately start new recalculate -> old task event & old task resolve arrive late:
+    //    old result discarded (false), NEVER clears new task's busy state, NEVER overwrites new task, new task returns true & cleans up!
+    syncCalls = 0
+    let resolveOldRecalc = null
+    let markOldEntered = null
+    const oldEntered = new Promise(r => { markOldEntered = r })
+    let resolveNewRecalc = null
+    let markNewEntered = null
+    const newEntered = new Promise(r => { markNewEntered = r })
+    let callIdx = 0
+    electronApi.pobAdvisor.recalculate = async () => {
+      callIdx++
+      if (callIdx === 1) {
+        markOldEntered()
+        return await new Promise(resolve => { resolveOldRecalc = resolve })
+      }
+      markNewEntered()
+      return await new Promise(resolve => { resolveNewRecalc = resolve })
+    }
+
+    const pOld = store.recalculate({ preferences: { objective: 'dps' } })
+    await oldEntered
+    store.taskState.taskId = 'task-old-recalc'
+    await store.cancelActiveTask()
+    assert.equal(store.hasActiveTask, false)
+
+    const pNew = store.recalculate({ preferences: { objective: 'ehp' } })
+    await newEntered
+    store.taskState.taskId = 'task-new-recalc'
+    assert.equal(store.hasActiveTask, true)
+    assert.equal(store.recalculating, true)
+
+    // Late event & late IPC resolve from cancelled old task
+    const oldZombieReport = makeReport('sess-old-zombie', 100)
+    store.applyTaskFinished({
+      taskId: 'task-old-recalc',
+      kind: 'recalculate',
+      mode: 'local',
+      success: true,
+      report: oldZombieReport
+    })
+    resolveOldRecalc({ success: true, data: oldZombieReport })
+    assert.equal(await pOld, false, '被取消的旧重算迟到必须返回 false')
+    assert.equal(store.hasActiveTask, true, '旧重算迟到绝不可误清新重算任务的忙状态')
+    assert.equal(store.recalculating, true)
+    assert.notEqual(store.report.sessionId, 'sess-old-zombie')
+
+    // Now finish new task via event-first + IPC return -> returns true, applies once, clears busy!
+    const newWinReport = makeReport('sess-new-recalc-win', 3_500_000)
+    store.applyTaskFinished({
+      taskId: 'task-new-recalc',
+      kind: 'recalculate',
+      mode: 'local',
+      success: true,
+      report: newWinReport
+    })
+    resolveNewRecalc({ success: true, data: newWinReport })
+    assert.equal(await pNew, true, '新重算事件先到+返回后到必须返回 true')
+    assert.equal(store.report.sessionId, 'sess-new-recalc-win')
+    assert.equal(syncCalls, 1, '新重算结果只应应用一次')
+    assert.equal(store.hasActiveTask, false)
+    assert.equal(store.recalculating, false)
+
+    // 5. Analyze event-first also returns true without duplicate apply
+    syncCalls = 0
+    const analyzeReport = makeReport('sess-analyze-event-first', 4_200_000)
+    electronApi.pobAdvisor.analyze = async () => {
+      store.applyTaskFinished({
+        taskId: 'task-analyze-1',
+        kind: 'analyze',
+        mode: 'local',
+        success: true,
+        report: analyzeReport
+      })
+      return { success: true, data: analyzeReport }
+    }
+    assert.equal(await store.analyze({ source: 'code', code: 'mock' }), true)
+    assert.equal(store.report.sessionId, 'sess-analyze-event-first')
+    assert.equal(syncCalls, 1)
+    assert.equal(store.hasActiveTask, false)
+  } finally {
+    electronApi.pobAdvisor.recalculate = origRecalc
+    electronApi.pobAdvisor.analyze = origAnalyze
+    electronApi.pobAdvisor.cancelTask = origCancelTask
+    store.syncMinionDraftFromReport = origSyncMinion
+  }
+})

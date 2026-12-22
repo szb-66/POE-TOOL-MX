@@ -66,20 +66,27 @@ function getStoreMeta(store) {
     meta = {
       retiredTaskIds: new Set(),
       retiredJobIds: new Set(),
+      appliedReportSessionIds: new Set(),
       pendingPreviousReport: null,
       tradeScanSeq: 0,
       activeTaskSeq: 0,
-      activeTaskOwner: 0
+      activeTaskOwner: 0,
+      activeTaskBaseSessionId: null,
+      activeTaskAppliedOwner: 0,
+      activeTaskAppliedSessionId: ''
     }
     storeMetaMap.set(key, meta)
   }
   return meta
 }
 
-function claimActiveTaskOwner(store) {
+function claimActiveTaskOwner(store, { baseSessionId = null } = {}) {
   const meta = getStoreMeta(store)
   const ownerSeq = ++meta.activeTaskSeq
   meta.activeTaskOwner = ownerSeq
+  meta.activeTaskBaseSessionId = baseSessionId
+  meta.activeTaskAppliedOwner = 0
+  meta.activeTaskAppliedSessionId = ''
   return ownerSeq
 }
 
@@ -694,7 +701,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     },
 
     resetActiveTaskFlags() {
-      getStoreMeta(this).activeTaskOwner = 0
+      const meta = getStoreMeta(this)
+      meta.activeTaskOwner = 0
+      meta.activeTaskBaseSessionId = null
+      meta.activeTaskAppliedOwner = 0
+      meta.activeTaskAppliedSessionId = ''
       this.analyzing = false
       this.recalculating = false
       this.tradeScanningSlot = ''
@@ -828,17 +839,48 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         rememberRetiredId(meta.retiredJobIds, this.taskState.jobId)
       }
       const modeMismatch = Boolean(finished.mode && finished.mode !== this.computeMode)
-      const canApplyResult = !modeMismatch && Boolean(finished.recovered || this.hasActiveTask)
+      const kindMismatch = Boolean(
+        !finished.recovered &&
+        finished.kind &&
+        this.taskState.kind &&
+        finished.kind !== this.taskState.kind
+      )
+      const taskIdMismatch = Boolean(
+        !finished.recovered &&
+        finished.taskId &&
+        this.taskState.taskId &&
+        finished.taskId !== this.taskState.taskId
+      )
+      const externalSessionSwitched = Boolean(
+        !finished.recovered &&
+        meta.activeTaskBaseSessionId !== null &&
+        !this.report?.partial &&
+        meta.activeTaskAppliedOwner !== meta.activeTaskOwner &&
+        (this.report?.sessionId || '') !== meta.activeTaskBaseSessionId
+      )
+      const canApplyResult = !modeMismatch && !kindMismatch && !taskIdMismatch && !externalSessionSwitched && Boolean(finished.recovered || this.hasActiveTask)
       if (finished.report && canApplyResult) {
-        this.report = projectReportForSortMode(finished.report, this.sortMode)
-        meta.pendingPreviousReport = null
-        this.preferences = {
-          ...this.preferences,
-          ...(finished.report.preferences || {}),
-          sortMode: this.sortMode,
-          retainedModsBySlot: sanitizeRetainedModsBySlot(finished.report.preferences?.retainedModsBySlot)
+        const sid = String(finished.report.sessionId || '')
+        const alreadyApplied = Boolean(
+          (meta.activeTaskOwner > 0 && meta.activeTaskAppliedOwner === meta.activeTaskOwner && (!sid || sid === meta.activeTaskAppliedSessionId)) ||
+          (!finished.recovered && sid && meta.appliedReportSessionIds.has(sid))
+        )
+        if (!alreadyApplied) {
+          this.report = projectReportForSortMode(finished.report, this.sortMode)
+          meta.pendingPreviousReport = null
+          this.preferences = {
+            ...this.preferences,
+            ...(finished.report.preferences || {}),
+            sortMode: this.sortMode,
+            retainedModsBySlot: sanitizeRetainedModsBySlot(finished.report.preferences?.retainedModsBySlot)
+          }
+          this.syncMinionDraftFromReport(finished.report)
+          if (sid) rememberRetiredId(meta.appliedReportSessionIds, sid)
+          if (meta.activeTaskOwner > 0) {
+            meta.activeTaskAppliedOwner = meta.activeTaskOwner
+            meta.activeTaskAppliedSessionId = sid
+          }
         }
-        this.syncMinionDraftFromReport(finished.report)
       } else if (finished.bundleResult && canApplyResult) {
         this.bundleResult = finished.bundleResult
       } else if ((!finished.success || finished.cancelled) && this.report?.partial) {
@@ -998,15 +1040,25 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           }
           return false
         }
-        this.report = projectReportForSortMode(res.data, this.sortMode)
-        committed = true
-        this.preferences = {
-          ...this.preferences,
-          ...(res.data.preferences || {}),
-          sortMode: this.sortMode,
-          retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
+        const sid = String(res.data?.sessionId || '')
+        const alreadyAppliedByEvent = (
+          meta.activeTaskAppliedOwner === myOwnerSeq &&
+          (!sid || sid === meta.activeTaskAppliedSessionId)
+        )
+        if (!alreadyAppliedByEvent) {
+          this.report = projectReportForSortMode(res.data, this.sortMode)
+          this.preferences = {
+            ...this.preferences,
+            ...(res.data.preferences || {}),
+            sortMode: this.sortMode,
+            retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
+          }
+          this.syncMinionDraftFromReport(res.data)
+          if (sid) rememberRetiredId(meta.appliedReportSessionIds, sid)
+          meta.activeTaskAppliedOwner = myOwnerSeq
+          meta.activeTaskAppliedSessionId = sid
         }
-        this.syncMinionDraftFromReport(res.data)
+        committed = true
         return true
       } catch (err) {
         if (isResultStale()) return false
@@ -1031,18 +1083,22 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const ready = await this.ensureReadyForComputeAction()
       if (!ready || !this.report || this.hasActiveTask) return false
       const meta = getStoreMeta(this)
-      const myOwnerSeq = claimActiveTaskOwner(this)
+      const mySessionId = this.report?.sessionId || ''
+      const myOwnerSeq = claimActiveTaskOwner(this, { baseSessionId: mySessionId })
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const mySessionId = this.report?.sessionId || ''
       const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isSameTaskSessionUpdate = () => (
+        (meta.activeTaskAppliedOwner === myOwnerSeq && (this.report?.sessionId || '') === meta.activeTaskAppliedSessionId) ||
+        Boolean(this.report?.partial)
+      )
       const isResultStale = () => (
         !isTaskOwner() ||
         myTaskEpoch !== this._taskEpoch ||
         myClearEpoch !== this._clearEpoch ||
         myMode !== this.computeMode ||
-        (this.report?.sessionId || '') !== mySessionId
+        (!isSameTaskSessionUpdate() && (this.report?.sessionId || '') !== mySessionId)
       )
       const previousReport = this.report?.partial ? meta.pendingPreviousReport : this.report
       meta.pendingPreviousReport = previousReport
@@ -1079,15 +1135,25 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           }
           return false
         }
-        this.report = projectReportForSortMode(res.data, this.sortMode)
-        committed = true
-        this.preferences = {
-          ...this.preferences,
-          ...(res.data.preferences || {}),
-          sortMode: this.sortMode,
-          retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
+        const sid = String(res.data?.sessionId || '')
+        const alreadyAppliedByEvent = (
+          meta.activeTaskAppliedOwner === myOwnerSeq &&
+          (!sid || sid === meta.activeTaskAppliedSessionId)
+        )
+        if (!alreadyAppliedByEvent) {
+          this.report = projectReportForSortMode(res.data, this.sortMode)
+          this.preferences = {
+            ...this.preferences,
+            ...(res.data.preferences || {}),
+            sortMode: this.sortMode,
+            retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
+          }
+          this.syncMinionDraftFromReport(res.data)
+          if (sid) rememberRetiredId(meta.appliedReportSessionIds, sid)
+          meta.activeTaskAppliedOwner = myOwnerSeq
+          meta.activeTaskAppliedSessionId = sid
         }
-        this.syncMinionDraftFromReport(res.data)
+        committed = true
         return true
       } catch (err) {
         if (isResultStale()) return false
