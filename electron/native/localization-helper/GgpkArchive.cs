@@ -182,7 +182,7 @@ internal static class GgpkArchive {
         string generation,
         IReadOnlyList<(string RelativeUnderGen, byte[] Bytes)> bundleFiles,
         byte[] candidateIndexBytes,
-        string? previousGenerationToRemove = null,
+        IEnumerable<string>? previousGenerationsToRemove = null,
         Action? beforeIndexWrite = null) {
         if (!SafeGenerationRegex.IsMatch(generation)) {
             throw new UserError("补丁事务标识无效");
@@ -210,11 +210,26 @@ internal static class GgpkArchive {
         ggpk.Flush();
         rw.Flush(true);
 
-        if (!string.IsNullOrEmpty(previousGenerationToRemove) &&
-            !string.Equals(previousGenerationToRemove, generation, StringComparison.OrdinalIgnoreCase)) {
-            RemoveManagedGenerationNode(bundles2, previousGenerationToRemove);
-            ggpk.Flush();
-            rw.Flush(true);
+        if (previousGenerationsToRemove != null) {
+            var distinctGenerations = previousGenerationsToRemove
+                .Where(g => !string.IsNullOrWhiteSpace(g) &&
+                    SafeGenerationRegex.IsMatch(g) &&
+                    !string.Equals(g, generation, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (distinctGenerations.Length > 0) {
+                bool removedAny = false;
+                foreach (string prevGen in distinctGenerations) {
+                    if (!ManagedPatchIndex.ReferencesAnyGeneration(candidateIndexBytes, [prevGen])) {
+                        RemoveManagedGenerationNode(bundles2, prevGen);
+                        removedAny = true;
+                    }
+                }
+                if (removedAny) {
+                    ggpk.Flush();
+                    rw.Flush(true);
+                }
+            }
         }
     }
 

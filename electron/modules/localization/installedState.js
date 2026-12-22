@@ -40,16 +40,107 @@ export function localizationInstallationRoot(storageRoot, gameDirectory) {
   return path.join(storageRoot, 'installations', key)
 }
 
+function absoluteDirectory(value) {
+  return typeof value === 'string' && value.trim() && path.isAbsolute(value.trim()) ? path.resolve(value.trim()) : null
+}
+
+function readBoundedJson(filename, maxBytes) {
+  try {
+    if (!fs.existsSync(filename)) return null
+    ordinaryPath(filename)
+    if (fs.statSync(filename).size > maxBytes) return null
+    return JSON.parse(fs.readFileSync(filename, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function inferRecordClientKind(record) {
+  if (!record || typeof record !== 'object') return null
+  if (record.clientKind === 'standalone' || record.clientKind === 'steam') return record.clientKind
+  if (typeof record.buildId === 'string' && record.buildId.startsWith('ggpk-')) return 'standalone'
+  if (typeof record.buildId === 'string' && record.buildId.length > 0) return 'steam'
+  return null
+}
+
+function isLegacySteamRecord(record) {
+  if (!record || typeof record !== 'object') return false
+  if (record.clientKind === 'steam') return true
+  if (record.clientKind) return false
+  return !(typeof record.buildId === 'string' && record.buildId.startsWith('ggpk-'))
+}
+
+function isStandaloneRecord(record) {
+  if (!record || typeof record !== 'object') return false
+  if (record.clientKind === 'standalone') return true
+  if (record.clientKind) return false
+  return typeof record.buildId === 'string' && record.buildId.startsWith('ggpk-')
+}
+
+function readLegacyDirectory(storageRoot, legacyKind = null) {
+  const settings = readBoundedJson(path.join(storageRoot, 'settings.json'), 65536)
+  if (!settings || typeof settings !== 'object') return null
+  const explicitLegacy = absoluteDirectory(settings.legacyGameDirectory)
+  if (explicitLegacy) return explicitLegacy
+  if (!settings.gameDirectories || typeof settings.gameDirectories !== 'object') {
+    return absoluteDirectory(settings.gameDirectory)
+  }
+  if (legacyKind === 'steam') return absoluteDirectory(settings.gameDirectories.steam)
+  if (legacyKind === 'standalone') return absoluteDirectory(settings.gameDirectories.standalone)
+  return absoluteDirectory(settings.gameDirectories.steam) || absoluteDirectory(settings.gameDirectory)
+}
+
 export function resolveInstalledLocalizationRoot(storageRoot, gameDirectory) {
   const scoped = localizationInstallationRoot(storageRoot, gameDirectory)
   if (fs.existsSync(scoped)) return scoped
   const marker = path.join(storageRoot, 'transaction-installation.json')
-  if (!fs.existsSync(marker)) return storageRoot // The legacy record still needs its index hash verified.
-  ordinaryPath(marker)
-  if (fs.statSync(marker).size > 65536) throw new Error('旧版汉化事务目录记录无效')
-  const owner = JSON.parse(fs.readFileSync(marker, 'utf8')).gameDirectory
-  if (typeof owner !== 'string' || !path.isAbsolute(owner)) throw new Error('旧版汉化事务目录记录无效')
-  return directoryKey(owner) === directoryKey(gameDirectory) ? storageRoot : scoped
+  if (fs.existsSync(marker)) {
+    ordinaryPath(marker)
+    if (fs.statSync(marker).size > 65536) throw new Error('旧版汉化事务目录记录无效')
+    const owner = JSON.parse(fs.readFileSync(marker, 'utf8')).gameDirectory
+    if (typeof owner !== 'string' || !path.isAbsolute(owner)) throw new Error('旧版汉化事务目录记录无效')
+    return directoryKey(owner) === directoryKey(gameDirectory) ? storageRoot : scoped
+  }
+  const rootActiveFile = path.join(storageRoot, 'transaction-active.json')
+  const rootJournalFile = path.join(storageRoot, 'transaction.json')
+  const rootBaselineFile = path.join(storageRoot, 'baseline.json')
+  if (!fs.existsSync(rootActiveFile) && !fs.existsSync(rootJournalFile) && !fs.existsSync(rootBaselineFile)) {
+    return scoped
+  }
+  const rootActive = readBoundedJson(rootActiveFile, 1024 * 1024)
+  const rootJournal = readBoundedJson(rootJournalFile, 1024 * 1024)
+  const rootBaseline = readBoundedJson(rootBaselineFile, 1024 * 1024)
+  const presentRecords = [rootActive, rootJournal, rootBaseline].filter(Boolean)
+  const steamIndex = path.join(gameDirectory, 'Bundles2', '_.index.bin')
+  const standaloneGgpk = path.join(gameDirectory, 'Content.ggpk')
+  const dirIsSteam = fs.existsSync(steamIndex)
+  const dirIsStandalone = !dirIsSteam && fs.existsSync(standaloneGgpk)
+  if (dirIsStandalone && presentRecords.length > 0 && presentRecords.every(isLegacySteamRecord)) {
+    return scoped
+  }
+  if (dirIsSteam && presentRecords.length > 0 && presentRecords.every(isStandaloneRecord)) {
+    return scoped
+  }
+  if (rootActive || rootJournal) {
+    try {
+      if (dirIsSteam) {
+        ordinaryPath(steamIndex)
+        const currentHash = hashFile(steamIndex)
+        if (currentHash === rootActive?.outputHash || currentHash === rootJournal?.afterHash) return storageRoot
+      } else if (dirIsStandalone) {
+        ordinaryPath(standaloneGgpk)
+        const { indexHash: currentHash } = hashGgpkIndex(standaloneGgpk)
+        if (currentHash === rootActive?.outputHash || currentHash === rootJournal?.afterHash) return storageRoot
+      }
+    } catch { /* Fall back to configured legacy directory check. */ }
+  }
+  const legacyKind = inferRecordClientKind(rootActive) || inferRecordClientKind(rootJournal) || inferRecordClientKind(rootBaseline)
+  const configured = readLegacyDirectory(storageRoot, legacyKind)
+  if (configured) {
+    return directoryKey(configured) === directoryKey(gameDirectory) ? storageRoot : scoped
+  }
+  if (dirIsStandalone) return scoped
+  return storageRoot
 }
 
 // Local reads only: verify on startup, then reuse a hash while all file identities
@@ -85,8 +176,10 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
         const before = trackedFiles.map(identity).join('|')
         const signature = `standalone|${game.gameDirectory}|${installationRoot}|${releaseId || ''}|${allowTraditional}|${before}`
         if (memo?.signature === signature) return memo.result
-        const active = hasActiveFile ? JSON.parse(fs.readFileSync(activeFile, 'utf8')) : null
-        const baseline = hasBaselineFile ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null
+        const rawActive = hasActiveFile ? JSON.parse(fs.readFileSync(activeFile, 'utf8')) : null
+        const rawBaseline = hasBaselineFile ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null
+        const active = rawActive && !isLegacySteamRecord(rawActive) ? rawActive : null
+        const baseline = rawBaseline && !isLegacySteamRecord(rawBaseline) ? rawBaseline : null
         const { indexHash: currentIndexHash, location } = hashGgpkIndex(game.ggpkPath)
         const hasPoeHelperDir = Boolean(location?.hasPoeHelperDir)
         let result
@@ -104,7 +197,7 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
           }
         } else {
           const mode = active.mode === undefined ? 'simplified' : active.mode
-          if (active.version !== 1 || (active.clientKind && active.clientKind !== 'standalone') || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) {
+          if (active.version !== 1 || (active.clientKind && active.clientKind !== 'standalone') || (!active.clientKind && !(typeof active.buildId === 'string' && active.buildId.startsWith('ggpk-'))) || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) {
             result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true, clientKind: 'standalone', hasActiveRecord: true })
           } else if (currentIndexHash !== active.outputHash) {
             const sameVersionRevert = baseline?.version === 1
@@ -146,10 +239,11 @@ export function createInstalledLocalizationVerifier({ inspect = inspectGameClien
       const active = JSON.parse(fs.readFileSync(activeFile, 'utf8'))
       const mode = active.mode === undefined ? 'simplified' : active.mode
       let result
-      if (active.version !== 1 || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true })
-      else if (active.buildId !== game.buildId) result = unavailable('Steam 游戏版本已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true })
-      else if (hashFile(game.indexPath) !== active.outputHash) result = unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true })
-      else result = { ready: true, installed: true, clientKind: 'steam', buildId: game.buildId, indexHash: active.outputHash, resourceVersion: active.releaseId, mode }
+      if (isStandaloneRecord(active)) result = unavailable('无法核实当前国际服游戏与汉化事务记录，中文物品查价暂不可用；请切换游戏语言', { installed: false, clientKind: 'steam' })
+      else if (active.version !== 1 || (active.clientKind && active.clientKind !== 'steam') || !['simplified', 'traditional'].includes(mode) || !/^[a-zA-Z0-9._-]{1,120}$/.test(active.releaseId || '') || (active.releaseId !== releaseId && !(allowTraditional && mode === 'traditional')) || !/^[a-f0-9]{64}$/.test(active.outputHash || '')) result = unavailable('已应用汉化与词库版本不匹配，中文物品查价暂不可用；请重新切简体', { installed: true, clientKind: 'steam', hasActiveRecord: true })
+      else if (active.buildId !== game.buildId) result = unavailable('Steam 游戏版本已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true, clientKind: 'steam', hasActiveRecord: true })
+      else if (hashFile(game.indexPath) !== active.outputHash) result = unavailable('游戏资源索引已改变，旧中文映射已停用；请重新切换游戏语言', { installed: true, clientKind: 'steam', hasActiveRecord: true })
+      else result = { ready: true, installed: true, hasActiveRecord: true, clientKind: 'steam', buildId: game.buildId, indexHash: active.outputHash, resourceVersion: active.releaseId, mode }
       const after = [identity(activeFile), identity(game.manifestPath), identity(game.indexPath)].join('|')
       if (before !== after || fs.existsSync(journalFile) || resolveInstalledLocalizationRoot(storageRoot, gameDirectory) !== installationRoot) return unavailable('核对期间游戏资源发生变化，中文物品查价暂不可用；请稍后重试切换游戏语言', { installed: true })
       memo = { signature, result }

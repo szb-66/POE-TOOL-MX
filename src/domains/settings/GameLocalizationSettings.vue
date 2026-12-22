@@ -89,6 +89,8 @@ const marketError = ref('')
 let hasUserSelectedKind = false
 let lastSelectedKind = 'steam'
 let selectionRequestId = 0
+let preserveSwitchError = false
+let pendingCommit = null
 
 function inferKindFromState(snapshot) {
   if (snapshot?.clientKind === 'standalone' || snapshot?.clientKind === 'steam') return snapshot.clientKind
@@ -147,16 +149,7 @@ let unsubscribe = null
 let unsubscribeMarket = null
 let disposed = false
 
-function receive(next) {
-  if (disposed || !next || typeof next !== 'object') return
-  const prevState = state.value
-  const prevKind = inferKindFromState(prevState)
-  const nextKind = inferKindFromState(next)
-  const directoryChanged = prevState.gameDirectory !== next.gameDirectory
-  const kindChanged = prevKind !== nextKind
-  if (!next.error && !next.busy && (next.mode || next.scan?.applied)) error.value = ''
-  state.value = next
-
+function updateRememberedDirectories(next, nextKind) {
   const nextDirectories = { ...rememberedDirectories.value }
   if (next.gameDirectories && typeof next.gameDirectories === 'object') {
     nextDirectories.standalone = String(next.gameDirectories.standalone || '')
@@ -175,6 +168,26 @@ function receive(next) {
     }
   }
   rememberedDirectories.value = nextDirectories
+  return nextDirectories
+}
+
+function receive(next, { preserveError = false } = {}) {
+  if (disposed || !next || typeof next !== 'object') return
+  const nextKind = inferKindFromState(next)
+  if (switchingClient.value && nextKind && nextKind !== selectedClientKind.value) {
+    updateRememberedDirectories(next, nextKind)
+    return
+  }
+  const prevState = state.value
+  const prevKind = inferKindFromState(prevState)
+  const directoryChanged = prevState.gameDirectory !== next.gameDirectory
+  const kindChanged = prevKind !== nextKind
+  if (!preserveError && !preserveSwitchError && !next.error && !next.busy && (next.mode || next.scan?.applied)) {
+    error.value = ''
+  }
+  state.value = next
+
+  const nextDirectories = updateRememberedDirectories(next, nextKind)
 
   if (nextKind && (kindChanged || !hasUserSelectedKind)) {
     selectedClientKind.value = nextKind
@@ -223,17 +236,31 @@ async function commitDirectory() {
   rememberedDirectories.value = { ...rememberedDirectories.value, [kind]: trimmed }
   if (!desktop || typeof electronApi.localization.selectClient !== 'function' || trimmed === serverDir) return
   const requestId = ++selectionRequestId
-  try {
-    const response = await electronApi.localization.selectClient({ clientKind: kind, gameDirectory: trimmed })
-    if (disposed || requestId !== selectionRequestId || busy.value) return
-    if (!response?.success) {
-      error.value = response?.error?.message || '无法保存目录设置'
-      return
+  const commitPromise = (async () => {
+    try {
+      const response = await electronApi.localization.selectClient({ clientKind: kind, gameDirectory: trimmed })
+      if (!response?.success) {
+        const message = response?.error?.message || '无法保存目录设置'
+        if (!disposed && requestId === selectionRequestId && !busy.value) error.value = message
+        return { ok: false, message }
+      }
+      if (!disposed && requestId === selectionRequestId && !busy.value) {
+        error.value = ''
+        receive(response.data)
+      }
+      return { ok: true, message: '' }
+    } catch (reason) {
+      const message = reason?.message || '无法保存目录设置'
+      if (!disposed && requestId === selectionRequestId) error.value = message
+      return { ok: false, message }
     }
-    error.value = ''
-    receive(response.data)
-  } catch (reason) {
-    if (!disposed && requestId === selectionRequestId) error.value = reason.message
+  })()
+  const tracked = { kind, promise: commitPromise }
+  pendingCommit = tracked
+  try {
+    await commitPromise
+  } finally {
+    if (pendingCommit === tracked) pendingCommit = null
   }
 }
 
@@ -242,6 +269,9 @@ async function handleClientKindChange(nextKind) {
   const prevKind = lastSelectedKind
   const prevDirty = directoryDirty.value
   const prevDraft = String(gameDirectory.value || '').trim()
+  const activePrevCommit = !prevDirty && prevKind && prevKind !== nextKind && pendingCommit?.kind === prevKind
+    ? pendingCommit
+    : null
   hasUserSelectedKind = true
   lastSelectedKind = nextKind
   selectedClientKind.value = nextKind
@@ -251,24 +281,43 @@ async function handleClientKindChange(nextKind) {
   gameDirectory.value = String(rememberedDirectories.value[nextKind] || '')
   directoryDirty.value = false
   error.value = ''
+  preserveSwitchError = false
   if (!desktop || typeof electronApi.localization.selectClient !== 'function') return
   const requestId = ++selectionRequestId
   switchingClient.value = true
+  let prevSaveError = ''
   try {
     if (prevDirty && prevKind && prevKind !== nextKind) {
-      const savedPrev = await electronApi.localization.selectClient({ clientKind: prevKind, gameDirectory: prevDraft })
-      if (!savedPrev?.success && !disposed && requestId === selectionRequestId) {
-        error.value = savedPrev?.error?.message || '无法保存目录设置'
+      try {
+        const savedPrev = await electronApi.localization.selectClient({ clientKind: prevKind, gameDirectory: prevDraft })
+        if (!savedPrev?.success) {
+          prevSaveError = savedPrev?.error?.message || '无法保存目录设置'
+        }
+      } catch (reason) {
+        prevSaveError = reason?.message || '无法保存目录设置'
       }
+    } else if (activePrevCommit) {
+      const commitOutcome = await activePrevCommit.promise
+      if (!commitOutcome?.ok) {
+        prevSaveError = commitOutcome?.message || '无法保存目录设置'
+      }
+    }
+    if (disposed || requestId !== selectionRequestId) return
+    if (prevSaveError) {
+      error.value = prevSaveError
+      preserveSwitchError = true
     }
     const response = await electronApi.localization.selectClient({ clientKind: nextKind })
     if (disposed || requestId !== selectionRequestId) return
     if (!response?.success) throw new Error(response?.error?.message || '无法切换客户端版本')
-    receive(response.data)
+    receive(response.data, { preserveError: Boolean(prevSaveError) })
   } catch (reason) {
     if (!disposed && requestId === selectionRequestId) error.value = reason.message
   } finally {
-    if (!disposed && requestId === selectionRequestId) switchingClient.value = false
+    if (!disposed && requestId === selectionRequestId) {
+      switchingClient.value = false
+      preserveSwitchError = false
+    }
   }
 }
 

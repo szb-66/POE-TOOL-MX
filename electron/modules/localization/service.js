@@ -138,6 +138,7 @@ export class LocalizationService extends EventEmitter {
     this.gameDirectories = { standalone: '', steam: '' }
     this.preferredModes = { standalone: null, steam: null }
     this.scanByDirectory = new Map()
+    this.revisionCandidates = new Map()
     this.clearedClients = new Set()
     this.reconcileAttempted = new Set()
     this.reconcilePending = null
@@ -216,7 +217,8 @@ export class LocalizationService extends EventEmitter {
         const previous = JSON.parse(fs.readFileSync(path.join(storageRoot, 'transaction-active.json'), 'utf8'))
         if (previous.version === 1 && (previous.mode === undefined || ['simplified', 'traditional'].includes(previous.mode))) {
           const mode = previous.mode || 'simplified'
-          const kind = normalizeClientKind(previous.clientKind) || activeKind
+          const kind = normalizeClientKind(previous.clientKind)
+            || (typeof previous.buildId === 'string' && previous.buildId.startsWith('ggpk-') ? 'standalone' : 'steam')
           if (kind) this.preferredModes[kind] = mode
           else this.state.preferredMode = mode
         }
@@ -265,38 +267,53 @@ export class LocalizationService extends EventEmitter {
     if (scan && typeof scan === 'object') this.scanByDirectory.set(key, structuredClone(scan))
     else this.scanByDirectory.delete(key)
   }
-  resolveVerificationCandidate() {
-    if (this.activeCandidate) return this.activeCandidate
-    const directory = this.state.gameDirectory
-    if (!directory) return null
-    try {
-      const installationRoot = resolveInstalledLocalizationRoot(this.storageRoot, directory)
-      const active = JSON.parse(fs.readFileSync(path.join(installationRoot, 'transaction-active.json'), 'utf8'))
-      const releaseId = typeof active?.releaseId === 'string' ? active.releaseId : ''
-      if (!releaseId) return null
-      if (this.ready?.manifest?.releaseId === releaseId) return this.ready
-      return this.downloader.loadRevision?.(releaseId) || null
-    } catch {
-      return null
+  resolveVerificationCandidate(directory = this.state.gameDirectory) {
+    if (directory) {
+      try {
+        const installationRoot = resolveInstalledLocalizationRoot(this.storageRoot, directory)
+        const activeFile = path.join(installationRoot, 'transaction-active.json')
+        if (fs.existsSync(activeFile)) {
+          const active = JSON.parse(fs.readFileSync(activeFile, 'utf8'))
+          const releaseId = typeof active?.releaseId === 'string' ? active.releaseId : ''
+          if (releaseId) {
+            if (this.active?.manifest?.releaseId === releaseId) return this.active
+            if (this.activeCandidate?.manifest?.releaseId === releaseId) return this.activeCandidate
+            if (this.ready?.manifest?.releaseId === releaseId) return this.ready
+            if (this.revisionCandidates.has(releaseId)) return this.revisionCandidates.get(releaseId)
+            const loaded = this.downloader.loadRevision?.(releaseId) || null
+            if (loaded) {
+              this.revisionCandidates.set(releaseId, loaded)
+              return loaded
+            }
+            return null
+          }
+        }
+      } catch {
+        return this.activeCandidate || null
+      }
     }
+    return this.activeCandidate || null
   }
   hasOtherActiveSimplified() {
     const currentKind = normalizeClientKind(this.state.clientKind)
     const otherKind = otherClientKind(currentKind)
     const otherDir = otherKind ? this.gameDirectories[otherKind] : ''
-    if (!otherDir || !this.activeCandidate) return false
+    if (!otherDir) return false
+    const otherCandidate = this.resolveVerificationCandidate(otherDir)
+    if (!otherCandidate?.manifest?.releaseId) return false
     try {
       const verified = this.verifyInstalled({
         storageRoot: this.storageRoot,
         gameDirectory: otherDir,
-        releaseId: this.activeCandidate.manifest.releaseId,
+        releaseId: otherCandidate.manifest.releaseId,
         allowTraditional: false
       })
-      return Boolean(verified?.ready)
+      return Boolean(verified?.ready && verified.mode === 'simplified')
     } catch { return false }
   }
   standaloneVerificationCandidate() {
     return this.resolveVerificationCandidate()
+      || this.activeCandidate
       || this.ready
       || this.downloader?.loadCachedHistory?.()
       || null
@@ -625,7 +642,9 @@ export class LocalizationService extends EventEmitter {
     if (scan?.applied !== true) return
     this.state.mode = scan.mode || 'simplified'
     const revision = scan.resourceVersion
-    const bundle = [this.activeCandidate, this.ready].find(value => value && value.manifest.releaseId === revision) || this.downloader.loadRevision?.(revision)
+    const bundle = [this.active, this.activeCandidate, this.ready].find(value => value && value.manifest.releaseId === revision)
+      || this.revisionCandidates.get(revision)
+      || this.downloader.loadRevision?.(revision)
     if (!bundle) {
       this.clearActive({ keepSharedIfOtherActive: true })
       if (scan.mode === 'traditional') Object.assign(this.state, { mode: 'traditional', mappingState: 'none', mappingWarning: '' })
@@ -633,6 +652,7 @@ export class LocalizationService extends EventEmitter {
       return
     }
     this.downloader.activate(bundle.envelope)
+    this.revisionCandidates.set(bundle.manifest.releaseId, bundle)
     this.activeCandidate = bundle
     this.active = bundle
     Object.assign(this.state, { mappingState: 'active', mappingWarning: '' })

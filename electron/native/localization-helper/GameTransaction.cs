@@ -653,6 +653,19 @@ public sealed partial class GameTransaction {
         } catch { RecoverInternal(); throw; }
     }
 
+    private static string[] CollectUnreferencedGenerationsToRemove(byte[] beforeIndexBytes, byte[] targetIndexBytes, params string?[] extraGenerations) {
+        var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var gen in extraGenerations) {
+            if (!string.IsNullOrWhiteSpace(gen)) candidates.Add(gen);
+        }
+        foreach (var gen in ManagedPatchIndex.ExtractManagedGenerations(beforeIndexBytes)) {
+            candidates.Add(gen);
+        }
+        return candidates
+            .Where(gen => !ManagedPatchIndex.ReferencesAnyGeneration(targetIndexBytes, [gen]))
+            .ToArray();
+    }
+
     private Snapshot CommitStandalone(
         Snapshot snapshot, Baseline baseline, Active? previousActive,
         string candidate, string bundles, string[] allFiles,
@@ -674,6 +687,10 @@ public sealed partial class GameTransaction {
         DurableWrite(Stored(recorded), candidateBytes);
         // Only treat previousActive as live before-state if its outputHash matches current Content.ggpk.
         Active? liveBeforeActive = previousActive is { Version: 1 } && previousActive.OutputHash == snapshot.IndexHash ? previousActive : null;
+        var previousGenerationsToRemove = CollectUnreferencedGenerationsToRemove(
+            beforeIndexBytes,
+            candidateBytes,
+            liveBeforeActive?.Generation);
         var finalActive = new Active(
             1, snapshot.BuildId, outputHash, releaseId, generation, mode, recorded, originalHashes,
             "standalone", WriterEngine: "libggpk3");
@@ -689,7 +706,7 @@ public sealed partial class GameTransaction {
                 generation,
                 bundlePayloads,
                 candidateBytes,
-                previousGenerationToRemove: liveBeforeActive?.Generation);
+                previousGenerationsToRemove: previousGenerationsToRemove);
             GgpkArchive.VerifyBundledReadback(ggpkPath, outputHash, expectedOutputs);
             SetLanguage("fr");
             Save(activeFile, finalActive);
@@ -769,7 +786,10 @@ public sealed partial class GameTransaction {
             "standalone", WriterEngine: "libggpk3"));
         try {
             RequireWritable();
-            var generationsToRemove = active?.Generation != null ? new[] { active.Generation } : Array.Empty<string>();
+            var generationsToRemove = CollectUnreferencedGenerationsToRemove(
+                beforeIndexBytes,
+                baselineBytes,
+                active?.Generation);
             GgpkArchive.RestoreIndex(ggpkPath, snapshot.IndexHash, baselineBytes, generationsToRemove);
             GgpkArchive.VerifyBundledReadback(ggpkPath, baseline.IndexHash);
             if (!OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
@@ -833,38 +853,59 @@ public sealed partial class GameTransaction {
 
         // Case 2: Interrupted after _.index.bin was updated to journal.AfterHash (post-commit).
         if (currentHash == journal.AfterHash) {
+            byte[]? verifiedBeforeBytes = null;
+            string[] beforeManagedGenerations = Array.Empty<string>();
+            try {
+                string beforeCandidatePath = Stored(journal.BeforeIndex);
+                if (File.Exists(beforeCandidatePath) && Hash(beforeCandidatePath) == journal.BeforeHash) {
+                    verifiedBeforeBytes = File.ReadAllBytes(beforeCandidatePath);
+                    beforeManagedGenerations = ManagedPatchIndex.ExtractManagedGenerations(verifiedBeforeBytes);
+                }
+            } catch { /* Handled below when beforeBytes is required for pre-state rollback. */ }
+
             if (journal.Operation == "restore") {
-                if (journal.BeforeActive?.Generation is { } oldGen && GgpkArchive.HasManagedGeneration(ggpkPath, oldGen)) {
-                    GgpkArchive.RemoveUnreferencedGeneration(ggpkPath, currentHash, oldGen);
+                var restoreCleanupGens = new HashSet<string>(beforeManagedGenerations, StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(journal.BeforeActive?.Generation)) restoreCleanupGens.Add(journal.BeforeActive.Generation);
+                foreach (string oldGen in restoreCleanupGens) {
+                    if (!ManagedPatchIndex.ReferencesAnyGeneration(currentBytes, [oldGen]) &&
+                        GgpkArchive.HasManagedGeneration(ggpkPath, oldGen)) {
+                        GgpkArchive.RemoveUnreferencedGeneration(ggpkPath, currentHash, oldGen);
+                    }
                 }
                 if (baseline != null && !OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
                 if (File.Exists(activeFile)) File.Delete(activeFile);
                 File.Delete(journalFile);
                 return;
             }
-            bool canRestoreBefore = journal.BeforeActive == null ||
-                (!string.IsNullOrEmpty(journal.BeforeActive.Generation) && GgpkArchive.HasManagedGeneration(ggpkPath, journal.BeforeActive.Generation));
+            bool allBeforeGenerationsPresent = beforeManagedGenerations.All(gen => GgpkArchive.HasManagedGeneration(ggpkPath, gen));
+            bool canRestoreBefore = allBeforeGenerationsPresent && (journal.BeforeActive == null ||
+                (!string.IsNullOrEmpty(journal.BeforeActive.Generation) && GgpkArchive.HasManagedGeneration(ggpkPath, journal.BeforeActive.Generation)));
             if (canRestoreBefore) {
-                string beforePath = Stored(journal.BeforeIndex);
-                if (!File.Exists(beforePath) || Hash(beforePath) != journal.BeforeHash) {
+                if (verifiedBeforeBytes == null) {
                     throw new UserError("事务备份损坏，未覆盖游戏资源");
                 }
-                byte[] beforeBytes = File.ReadAllBytes(beforePath);
-                var toRemove = journal.Generation != null && !string.Equals(journal.Generation, journal.BeforeActive?.Generation, StringComparison.OrdinalIgnoreCase)
+                var toRemove = journal.Generation != null &&
+                    !string.Equals(journal.Generation, journal.BeforeActive?.Generation, StringComparison.OrdinalIgnoreCase) &&
+                    !ManagedPatchIndex.ReferencesAnyGeneration(verifiedBeforeBytes, [journal.Generation])
                     ? new[] { journal.Generation }
                     : Array.Empty<string>();
-                GgpkArchive.RestoreIndex(ggpkPath, currentHash, beforeBytes, toRemove);
+                GgpkArchive.RestoreIndex(ggpkPath, currentHash, verifiedBeforeBytes, toRemove);
                 SetLanguage(journal.BeforeLanguage);
                 if (journal.BeforeActive != null) Save(activeFile, journal.BeforeActive); else if (File.Exists(activeFile)) File.Delete(activeFile);
                 File.Delete(journalFile);
                 return;
             }
-            // Mode-switch rollback when the prior generation was already removed after commit: roll back cleanly to pristine baseline.
+            // Mode-switch or post-rebase rollback when the prior generation was already removed after commit: roll back cleanly to pristine baseline.
             if (baseline == null || !ValidBaseline(baseline, journal.BuildId)) {
                 throw new UserError("原始基线缺失或损坏，无法回滚未完成事务；请运行 PackCheck.exe 修复");
             }
             byte[] baselineBytes = File.ReadAllBytes(Stored(baseline.IndexFile));
-            var gens = new[] { journal.Generation, journal.BeforeActive?.Generation }.Where(g => !string.IsNullOrEmpty(g)).Cast<string>().ToArray();
+            var gens = new[] { journal.Generation, journal.BeforeActive?.Generation }
+                .Concat(beforeManagedGenerations)
+                .Where(g => !string.IsNullOrEmpty(g))
+                .Cast<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
             GgpkArchive.RestoreIndex(ggpkPath, currentHash, baselineBytes, gens);
             if (!OtherManagedLanguageBaselines().Any()) SetLanguage(baseline.OriginalLanguage);
             if (File.Exists(activeFile)) File.Delete(activeFile);
@@ -1464,6 +1505,7 @@ public sealed partial class GameTransaction {
         var rebaseTx2 = new GameTransaction(game, rebaseStore, ini, () => true);
         request["storageRoot"] = rebaseStore;
         Program.Apply(request, rebaseTx2);
+        string rebaseFirstGen = Read<Active>(rebaseTx2.activeFile)!.Generation;
         byte[] livePatchedIndex = GgpkArchive.ReadIndexBytes(ggpkFile);
         byte[] liveHybridIndex;
         using (var mem = new MemoryStream()) {
@@ -1485,12 +1527,62 @@ public sealed partial class GameTransaction {
         }
         if (rebaseTx2.Inspect().Applied) throw new InvalidDataException("Standalone hybrid update retained stale applied status");
         Program.Apply(request, rebaseTx2);
+        string rebaseSecondGen = Read<Active>(rebaseTx2.activeFile)!.Generation;
         if (DisplayText() != "電球") throw new InvalidDataException("Standalone changed English source received stale CN translation");
+        if (GgpkArchive.HasManagedGeneration(ggpkFile, rebaseFirstGen) || !GgpkArchive.HasManagedGeneration(ggpkFile, rebaseSecondGen))
+            throw new InvalidDataException("Standalone rebase re-apply left orphaned pre-rebase PoEHelper generation");
         rebaseTx2.Restore();
         using (var restoredAfterHybrid = Program.Open(game)) {
             restoredAfterHybrid.TryGetFile("data/clientstrings.datc64", out var english);
             if (new DatTable(english!.Read().ToArray(), clientStringsSchema, 2).ReadText("ModeFixture", "Text") != "Nova")
                 throw new InvalidDataException("Standalone rebase restore overwrote unrelated official resource update");
+        }
+        using (var s = GgpkArchive.OpenReadShared(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(s)) {
+            var (b2, _) = GgpkArchive.LocateBundles2AndIndex(g);
+            if (b2["PoEHelper"] != null)
+                throw new InvalidDataException("Standalone rebase restore left PoEHelper directory");
+        }
+        // Direct Restore after external update (Rebase -> RestoreStandalone without intermediate Apply) must also reclaim PoEHelper/<gen>.
+        File.WriteAllBytes(ggpkFile, originalGgpk);
+        File.WriteAllText(ini, originalConfig);
+        var directRebaseStore = Path.Combine(root, "rebase-direct-restore-cache");
+        var directRebaseTx = new GameTransaction(game, directRebaseStore, ini, () => true);
+        request["storageRoot"] = directRebaseStore;
+        Program.Apply(request, directRebaseTx);
+        string directRebaseGen = Read<Active>(directRebaseTx.activeFile)!.Generation;
+        byte[] directLivePatched = GgpkArchive.ReadIndexBytes(ggpkFile);
+        byte[] directHybridIndex;
+        using (var mem = new MemoryStream()) {
+            mem.Write(directLivePatched); mem.Position = 0;
+            using (var idx = new LibBundle3.Index(mem, true, false, new GgpkReadOnlyBundleFactory(ggpkFile))) {
+                idx.TryGetFile("data/clientstrings.datc64", out var en);
+                idx.TryGetFile("data/extra.datc64", out var extra);
+                en!.Redirect(extra!.BundleRecord, extra.Offset, extra.Size);
+                idx.Save();
+            }
+            directHybridIndex = mem.ToArray();
+        }
+        using (var rw = GgpkArchive.OpenReadWriteExclusive(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(rw)) {
+            var (_, idxFile) = GgpkArchive.LocateBundles2AndIndex(g);
+            idxFile.Write(directHybridIndex);
+            g.Flush();
+            rw.Flush(true);
+        }
+        directRebaseTx.Restore();
+        if (directRebaseTx.Inspect().Applied || GgpkArchive.HasManagedGeneration(ggpkFile, directRebaseGen))
+            throw new InvalidDataException("Standalone direct restore after rebase left orphaned PoEHelper generation");
+        using (var s = GgpkArchive.OpenReadShared(ggpkFile))
+        using (var g = GgpkArchive.OpenGgpk(s)) {
+            var (b2, _) = GgpkArchive.LocateBundles2AndIndex(g);
+            if (b2["PoEHelper"] != null)
+                throw new InvalidDataException("Standalone direct restore after rebase left PoEHelper directory");
+        }
+        using (var restoredDirect = Program.Open(game)) {
+            restoredDirect.TryGetFile("data/clientstrings.datc64", out var english);
+            if (new DatTable(english!.Read().ToArray(), clientStringsSchema, 2).ReadText("ModeFixture", "Text") != "Nova")
+                throw new InvalidDataException("Standalone direct restore after rebase overwrote unrelated official resource update");
         }
 
         // 12. Prototype cryptographic reconciliation: verified PoEHelper/<gen> with stale legacy transaction-active.json

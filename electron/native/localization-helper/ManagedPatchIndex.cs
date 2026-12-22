@@ -98,6 +98,20 @@ internal static class ManagedPatchIndex {
         return bundles.Contains(true) && Files(data).Any(file => bundles[file.Bundle]);
     }
 
+    internal static string[] ExtractManagedGenerations(byte[] indexBytes) {
+        var data = ReadBytes(indexBytes);
+        var generations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var bundle in data.Bundles) {
+            if (!bundle.Path.StartsWith("PoEHelper/", StringComparison.OrdinalIgnoreCase)) continue;
+            string rest = bundle.Path["PoEHelper/".Length..];
+            int slash = rest.IndexOf('/');
+            if (slash <= 0) continue;
+            string gen = rest[..slash];
+            if (SafeGenerationRegex.IsMatch(gen)) generations.Add(gen);
+        }
+        return generations.ToArray();
+    }
+
     internal static byte[] Rebase(string game, string currentIndexPath, string originalIndexPath, string recordedIndexPath,
         string generation, IReadOnlyDictionary<string, string>? originalHashes) =>
         RebaseBytes(
