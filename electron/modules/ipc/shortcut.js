@@ -299,27 +299,34 @@ export function registerShortcutHandlers(
 
   // IPC: 游戏前台热键拦截/报错的非抢焦游戏内轻提示（纯展示浮窗，绝不抢占游戏焦点）
   ipcMain.handle('shortcut-show-game-feedback', (_event, payload = {}) => {
-    if (!mechanicFeedbackOverlay || typeof mechanicFeedbackOverlay.showGameNotice !== 'function') {
-      return { shown: false, reason: 'overlay_unavailable' }
+    try {
+      if (!mechanicFeedbackOverlay || typeof mechanicFeedbackOverlay.showGameNotice !== 'function') {
+        return { shown: false, reason: 'overlay_unavailable' }
+      }
+      const scope = getScopeState?.() || {}
+      const mainWindow = getMainWindow?.()
+      const mainFocused = Boolean(mainWindow && !mainWindow.isDestroyed?.() && mainWindow.isFocused?.())
+      const shouldShow = Boolean(
+        payload?.force === true
+        || scope.gameForeground === true
+        || (scope.available === false && !mainFocused)
+      )
+      if (!shouldShow) {
+        return { shown: false, reason: 'not_foreground' }
+      }
+      const badge = String(payload?.badge ?? '提示').slice(0, 32)
+      const title = String(payload?.title || '').slice(0, 200)
+      const detail = String(payload?.detail || '').slice(0, 400)
+      const sessionId = mechanicFeedbackOverlay.showGameNotice({
+        tone: payload?.tone || 'warning',
+        badge,
+        title,
+        detail,
+        durationMs: payload?.durationMs || 2800
+      })
+      return { shown: Boolean(sessionId), sessionId: sessionId || null }
+    } catch {
+      return { shown: false, reason: 'overlay_error' }
     }
-    const scope = getScopeState?.() || {}
-    const mainWindow = getMainWindow?.()
-    const mainFocused = Boolean(mainWindow && !mainWindow.isDestroyed?.() && mainWindow.isFocused?.())
-    const shouldShow = Boolean(
-      payload?.force === true
-      || scope.gameForeground === true
-      || (scope.available === false && !mainFocused)
-    )
-    if (!shouldShow) {
-      return { shown: false, reason: 'not_foreground' }
-    }
-    const sessionId = mechanicFeedbackOverlay.showGameNotice({
-      tone: payload?.tone || 'warning',
-      badge: payload?.badge ?? '提示',
-      title: payload?.title || '',
-      detail: payload?.detail || '',
-      durationMs: payload?.durationMs || 2800
-    })
-    return { shown: Boolean(sessionId), sessionId: sessionId || null }
   })
 }

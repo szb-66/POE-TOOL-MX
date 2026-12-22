@@ -480,13 +480,23 @@ export class ClientEventsService {
     return this.detectRequest
   }
   async runDetectLogPath({ enable = true } = {}) {
+    const generation = this.generation
+    const supersededResult = (preservedPrevious = false) => ({
+      detected: false,
+      changed: false,
+      preservedPrevious,
+      reason: 'superseded',
+      status: this.snapshot()
+    })
     await (this.settingsPending || this.initializationPromise || Promise.resolve()).catch(() => {})
     while (this.settingsPending) {
       await this.settingsPending.catch(() => {})
     }
+    if (generation !== this.generation) return supersededResult(false)
     const current = this.settings?.get
       ? await this.settings.get()
       : { enabled: this.status.enabled, logPath: this.status.logPath }
+    if (generation !== this.generation) return supersededResult(false)
     const previousPath = current.logPath || ''
     const shouldEnable = enable === true || current.enabled === true
 
@@ -496,6 +506,7 @@ export class ClientEventsService {
     } catch {
       detected = ''
     }
+    if (generation !== this.generation) return supersededResult(Boolean(previousPath))
 
     if (detected) {
       const alreadyListeningSame = Boolean(
@@ -529,6 +540,7 @@ export class ClientEventsService {
     // 探测未命中：绝不清空已有路径；若原路径可用则保留/复挂，若暂不可访问或无路径则保持 waiting 等待游戏启动自动继续
     if (previousPath) {
       const previousAccessible = Boolean(await this.validateLogFile(previousPath))
+      if (generation !== this.generation) return supersededResult(true)
       const alreadyListeningPrevious = Boolean(
         previousAccessible
         && this.tailer
@@ -552,7 +564,7 @@ export class ClientEventsService {
           && this.status.state === 'waiting'
           && this.samePath(this.status.logPath, previousPath)
         const status = alreadyWaitingSame
-          ? (this.scheduleDetectPoll(this.generation), this.snapshot())
+          ? (this.scheduleDetectPoll(generation), this.snapshot())
           : await this.updateSettings({ enabled: true })
         return {
           detected: false,
@@ -577,7 +589,7 @@ export class ClientEventsService {
         && this.status.state === 'waiting'
         && !this.status.logPath
       const status = alreadyWaitingEmpty
-        ? (this.scheduleDetectPoll(this.generation), this.snapshot())
+        ? (this.scheduleDetectPoll(generation), this.snapshot())
         : await this.updateSettings({ enabled: true })
       return {
         detected: false,

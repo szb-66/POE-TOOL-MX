@@ -71,10 +71,10 @@ function fallbackScreenToDip(rect, screenApi) {
       try {
         origin = screenApi.dipToScreenPoint?.({ x: b.x, y: b.y })
       } catch {
-        // Electron 43 的 nativeOrigin 以该显示器自己的比例表示。
+        // Electron 43 的 display.nativeOrigin 已为物理像素坐标，降级时无需再乘以 scale。
       }
       if (!origin && display.nativeOrigin) {
-        origin = { x: Math.round(display.nativeOrigin.x * scale), y: Math.round(display.nativeOrigin.y * scale) }
+        origin = { x: Math.round(display.nativeOrigin.x), y: Math.round(display.nativeOrigin.y) }
       }
       if (!origin && b.x === 0 && b.y === 0) origin = { x: 0, y: 0 }
       if (!origin) continue
@@ -197,9 +197,12 @@ export function computeCompactHighlightsLayout(currentBounds, highlightBoxes, ta
     contentMaxX = Math.max(contentMaxX, item.absX + item.width)
     contentMaxY = Math.max(contentMaxY, item.absY + item.height)
 
+    const rightMargin = (item.box.badgeSide === 'left' || item.box.badgeSide === 'hidden')
+      ? HIGHLIGHT_OUTER_MARGIN
+      : HIGHLIGHT_BADGE_MARGIN
     minX = Math.min(minX, item.absX - (item.box.badgeSide === 'left' ? HIGHLIGHT_BADGE_MARGIN : HIGHLIGHT_OUTER_MARGIN))
     minY = Math.min(minY, item.absY - HIGHLIGHT_OUTER_MARGIN)
-    maxX = Math.max(maxX, item.absX + item.width + HIGHLIGHT_BADGE_MARGIN)
+    maxX = Math.max(maxX, item.absX + item.width + rightMargin)
     maxY = Math.max(maxY, item.absY + item.height + HIGHLIGHT_OUTER_MARGIN)
   }
 
@@ -280,9 +283,12 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
   let maxY = bannerBounds.y + bannerBounds.height
 
   for (const rect of highlightDipRects) {
+    const rightMargin = (rect.badgeSide === 'left' || rect.badgeSide === 'hidden')
+      ? HIGHLIGHT_OUTER_MARGIN
+      : HIGHLIGHT_BADGE_MARGIN
     minX = Math.min(minX, rect.x - (rect.badgeSide === 'left' ? HIGHLIGHT_BADGE_MARGIN : HIGHLIGHT_OUTER_MARGIN))
     minY = Math.min(minY, rect.y - HIGHLIGHT_OUTER_MARGIN)
-    maxX = Math.max(maxX, rect.x + rect.width + HIGHLIGHT_BADGE_MARGIN)
+    maxX = Math.max(maxX, rect.x + rect.width + rightMargin)
     maxY = Math.max(maxY, rect.y + rect.height + HIGHLIGHT_OUTER_MARGIN)
   }
 

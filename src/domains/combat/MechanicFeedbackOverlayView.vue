@@ -282,7 +282,12 @@ watch(() => route.query?.preview, () => {
   syncPreviewFromRoute()
 })
 
+const OVERLAY_ROOT_CLASS = 'mechanic-feedback-overlay-root'
+
 onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.add(OVERLAY_ROOT_CLASS)
+  }
   syncPreviewFromRoute()
   removeListener = electronApi.combat.onMechanicRollerFeedbackUpdated?.(data => {
     applyBanner(data)
@@ -297,13 +302,18 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove(OVERLAY_ROOT_CLASS)
+  }
   clearFadeTimer()
   removeListener?.()
 })
 </script>
 
 <style>
-html, body, #app {
+html.mechanic-feedback-overlay-root,
+html.mechanic-feedback-overlay-root body,
+html.mechanic-feedback-overlay-root #app {
   width: 100%;
   height: 100%;
   margin: 0;

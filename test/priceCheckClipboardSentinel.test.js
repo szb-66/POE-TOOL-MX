@@ -241,6 +241,7 @@ test('captureAndCheck / parse / check 入口兜底拦截哨兵文本且不写入
   })
 
   service.updateRuntime({ enabled: true, league: 'S31赛季' })
+  await new Promise((resolve) => setImmediate(resolve))
 
   assert.throws(
     () => service.parse(SAMPLE_SENTINEL),
@@ -451,6 +452,7 @@ test('PriceCheckService 追踪连续 CLIPBOARD_CAPTURE_EMPTY 次数并在成功�
   })
 
   service.updateRuntime({ enabled: true, league: 'S31赛季' })
+  await new Promise((resolve) => setImmediate(resolve))
 
   // 第 1 次捕获为空：streak = 1
   await assert.rejects(
@@ -584,7 +586,7 @@ test('captureFreshClipboardText 内部重试遇到 GAME_NOT_FOREGROUND 标记 co
     captureClipboard: () => captureFreshClipboardText({
       clipboard,
       pollMs: 2,
-      timeoutMs: 200,
+      timeoutMs: 1000,
       retryCopyAfterMs: 10,
       sendCopy: async (meta) => {
         copyAttempts += 1
@@ -605,6 +607,7 @@ test('captureFreshClipboardText 内部重试遇到 GAME_NOT_FOREGROUND 标记 co
   })
 
   service.updateRuntime({ enabled: true, league: 'S31赛季' })
+  await new Promise((resolve) => setImmediate(resolve))
 
   // 第 1 次独立触发：内部执行了 2 次 sendCopy，但仅应记为 1 次独立触发，且首次即写入诊断记录
   let err1 = null
@@ -693,6 +696,7 @@ test('PriceCheckService 不同错误码隔离计数且浮窗销毁重建不重�
   })
 
   service.updateRuntime({ enabled: true, league: 'S31赛季' })
+  await new Promise((resolve) => setImmediate(resolve))
 
   // 1. 不同错误各独立触发 1 次：彼此完全隔离，各自为 1
   mode = 'fg'

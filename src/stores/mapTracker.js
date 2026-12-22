@@ -86,7 +86,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     if (
       value.initializationState === 'ready'
       && (!Array.isArray(value.errors) || value.errors.length === 0)
-      && error.value === '地图跟踪初始化失败'
+      && (error.value === '地图跟踪初始化失败' || error.value === '日志初始化失败')
     ) {
       error.value = ''
     }

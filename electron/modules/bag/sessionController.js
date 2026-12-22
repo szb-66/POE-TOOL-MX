@@ -936,6 +936,7 @@ export class BagRuntimeController {
       const started = await worker.startRun({
         config: frozenConfig,
         intendedElevated: needsElevatedWorker ? true : null,
+        isCancelled: () => !isRunCurrent() || !this.moduleRunning,
         onEvent: handleStashEvent,
         onClose: ({ code, unexpected } = {}) => {
           const wasCurrent = this.stashWorkerRunActive && isRunCurrent()
@@ -955,7 +956,7 @@ export class BagRuntimeController {
         }
       })
       if (!isRunCurrent()) {
-        worker.cancelRun('user-stopped')
+        worker.cancelRun('user-stopped', { expectedRunId: started.runId })
         return { success: false, canceled: true, error: '自动入库已取消' }
       }
       this.recordStashFeatureUsage()

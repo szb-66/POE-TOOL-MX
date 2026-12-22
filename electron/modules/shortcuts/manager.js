@@ -148,7 +148,8 @@ function syncElevatedBackend(
     expectedRevision = stateRevision,
     preservedInvalidDetails = [],
     forceReregister = false,
-    rollbackContext = null
+    rollbackContext = null,
+    isRetry = false
   } = {}
 ) {
   // 切入高权限托管前先同步注销本地 Medium-IL 注册，杜绝自身互斥报错 ERROR_HOTKEY_ALREADY_REGISTERED
@@ -196,7 +197,8 @@ function syncElevatedBackend(
           bridge.onAsyncStateChange?.(getScopeState(), {
             ...fallbackResult,
             success: fallbackResult.failed.length === 0,
-            fallback: true
+            fallback: true,
+            isRetry
           })
           return {
             success: fallbackResult.failed.length === 0,
@@ -206,10 +208,20 @@ function syncElevatedBackend(
             deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
           }
         }
+        if (isRetry) {
+          const invalidFailed = preservedInvalidDetails.map(item => item.accelerator)
+          bridge.onAsyncStateChange?.(getScopeState(), {
+            success: preservedInvalidDetails.length === 0,
+            failed: invalidFailed,
+            failedDetails: cloneFailedDetails(preservedInvalidDetails),
+            backend: 'elevated-host',
+            isRetry: true
+          })
+        }
         return {
-          success: true,
-          failed: [],
-          failedDetails: [],
+          success: preservedInvalidDetails.length === 0,
+          failed: preservedInvalidDetails.map(item => item.accelerator),
+          failedDetails: cloneFailedDetails(preservedInvalidDetails),
           rolledBack: false,
           deferred: []
         }
@@ -296,7 +308,8 @@ function syncElevatedBackend(
         success: failedDetails.length === 0,
         failed,
         failedDetails: cloneFailedDetails(failedDetails),
-        backend: 'elevated-host'
+        backend: 'elevated-host',
+        isRetry
       })
       if (rollbackContext?.mode === 'single') {
         return {
@@ -333,7 +346,8 @@ function syncElevatedBackend(
         bridge.onAsyncStateChange?.(getScopeState(), {
           ...fallbackResult,
           success: fallbackResult.failed.length === 0,
-          fallback: true
+          fallback: true,
+          isRetry
         })
         return {
           success: fallbackResult.failed.length === 0,
@@ -343,10 +357,20 @@ function syncElevatedBackend(
           deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
         }
       }
+      if (isRetry) {
+        const invalidFailed = preservedInvalidDetails.map(item => item.accelerator)
+        bridge.onAsyncStateChange?.(getScopeState(), {
+          success: preservedInvalidDetails.length === 0,
+          failed: invalidFailed,
+          failedDetails: cloneFailedDetails(preservedInvalidDetails),
+          backend: 'elevated-host',
+          isRetry: true
+        })
+      }
       return {
         success: false,
-        failed: [],
-        failedDetails: [],
+        failed: preservedInvalidDetails.map(item => item.accelerator),
+        failedDetails: cloneFailedDetails(preservedInvalidDetails),
         rolledBack: false,
         deferred: []
       }
@@ -588,6 +612,12 @@ export function registerConfiguredShortcut(accelerator, key, callback) {
   const success = tryRegister(normalized, intendedShortcuts.get(normalized).callback)
   if (!success) {
     intendedShortcuts.delete(normalized)
+    for (const [prevAcc, prevEntry] of replacedBindings) {
+      intendedShortcuts.set(prevAcc, prevEntry)
+      if (shouldRegister()) {
+        tryRegister(prevAcc, prevEntry.callback)
+      }
+    }
     const detail = { key: normalizedKey, accelerator: normalized, reason: 'occupied' }
     return {
       success: false,
@@ -819,18 +849,21 @@ export function retryFailedShortcuts() {
   if (isElevatedBackendActive()) {
     const allowed = collectAllowedIntendedEntries()
     const retried = [...allowed.keys()].filter(acc => !elevatedRegisteredKeys.has(acc))
-    syncElevatedBackend(allowed, {
+    const pendingSync = syncElevatedBackend(allowed, {
       expectedRevision: stateRevision,
-      preservedInvalidDetails
+      preservedInvalidDetails,
+      isRetry: true
     })
-    return {
+    return attachPendingSync({
       success: preservedInvalidDetails.length === 0,
+      pending: Boolean(pendingSync),
+      isRetry: true,
       skipped: false,
       retried,
       recovered: [],
       failed: preservedInvalidDetails.map(item => item.accelerator),
       failedDetails: cloneFailedDetails(preservedInvalidDetails)
-    }
+    }, pendingSync)
   }
 
   const retried = []

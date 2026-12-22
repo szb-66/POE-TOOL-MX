@@ -112,6 +112,14 @@ export async function stopPythonProcess(child, {
   forceTimeoutMs = 500
 } = {}) {
   if (hasProcessExited(child)) return true
+  if (child?.isAttachPending) {
+    if (typeof child.stop === 'function') {
+      try { await child.stop() } catch { /* 挂起代理中止异常交由后续 kill 兜底 */ }
+    } else {
+      try { child.kill('SIGTERM') } catch { /* ignore */ }
+    }
+    if (hasProcessExited(child)) return true
+  }
   if (child?.isRemoteElevated && typeof child.stop === 'function') {
     try { await child.stop() } catch { /* 远程提权句柄可能已断开，继续走后续进程退出等待与兜底清理 */ }
     if (await waitForProcessExit(child, Math.max(gracefulTimeoutMs, 1500))) return true

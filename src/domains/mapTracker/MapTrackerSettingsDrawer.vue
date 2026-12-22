@@ -314,7 +314,7 @@ async function onLeagueChange(league) {
 
 async function refreshPrices() {
   const league = String(leagueInput.value || '').trim()
-  if (!league) {
+  if (store.isInternational && !league) {
     ElMessage.warning('请先选择或输入国际服赛季名称')
     return
   }

@@ -323,7 +323,8 @@ test('主进程和浮窗接入同一失败原因并保持完成状态互斥', ()
   const ipc = source('../electron/modules/ipc/python.js')
   assert.match(ipc, /currency-preflight-failed/)
   assert.match(ipc, /runtimeError = scriptEvent\.reason/)
-  assert.match(ipc, /status: failed \? 'error' : 'stopped'/)
+  assert.match(ipc, /if \(failed\)\s*\{\s*sendErrorStatusOnce\(\{[\s\S]*?status: 'error'/)
+  assert.match(ipc, /\}\s*else\s*\{\s*sendScriptStatus\(\{[\s\S]*?status: 'stopped'/)
 
   const overlay = source('../src/domains/overlay/OverlayView.vue')
   const content = [

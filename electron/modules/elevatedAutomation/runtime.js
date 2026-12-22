@@ -85,7 +85,7 @@ export function resolveElevatedResourceRoot({ isPackaged = false, resourcesPath 
  * 本地子进程或远程高权限 Host 子进程，避免同步调用点出现竞态或重写。
  */
 export class SmartChildProxy extends EventEmitter {
-  constructor(promise, { stdinMode = 'ignore', intendedElevated = null } = {}) {
+  constructor(promise, { stdinMode = 'ignore', intendedElevated = null, cancelToken = null } = {}) {
     super()
     this.stdout = new PassThrough()
     this.stderr = new PassThrough()
@@ -93,6 +93,7 @@ export class SmartChildProxy extends EventEmitter {
     this.stdin.on('error', () => {})
     this._stdinMode = stdinMode
     this._intendedElevated = typeof intendedElevated === 'boolean' ? intendedElevated : null
+    this._cancelToken = cancelToken
     this._child = null
     this._killRequested = null
     this._terminated = false
@@ -139,6 +140,19 @@ export class SmartChildProxy extends EventEmitter {
     return this._intendedElevated === true
   }
 
+  _cancelPendingAttach(signal = 'SIGTERM') {
+    if (this._terminated || this._child) return
+    if (this._cancelToken) this._cancelToken.cancelled = true
+    this._terminated = true
+    this._exitCode = 1
+    this._signalCode = typeof signal === 'string' && signal ? signal : 'SIGTERM'
+    this.stdout.end()
+    this.stderr.end()
+    this.stdin.destroy()
+    this.emit('exit', this._exitCode, this._signalCode)
+    this.emit('close', this._exitCode, this._signalCode)
+  }
+
   kill(signal = 'SIGTERM') {
     if (signal === 0 || signal === '0') {
       if (this._terminated) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
@@ -151,6 +165,7 @@ export class SmartChildProxy extends EventEmitter {
     if (this._child) {
       try { return this._child.kill(signal) } catch { return false }
     }
+    this._cancelPendingAttach(signal)
     return true
   }
 
@@ -161,7 +176,9 @@ export class SmartChildProxy extends EventEmitter {
     if (this._child?.stop) return this._child.stop()
     if (this._child) {
       try { this._child.kill('SIGTERM') } catch {}
+      return true
     }
+    this._cancelPendingAttach('SIGTERM')
     return true
   }
 
@@ -258,6 +275,7 @@ export function spawnOperationProcess({
 } = {}) {
   if (broker && broker.isElevatedOperation?.(operationId)) {
     const intendedElevated = predictIntendedElevation(broker, { forceElevated })
+    const cancelToken = { cancelled: false }
     return new SmartChildProxy(
       broker.spawnSmart({
         operationId,
@@ -270,9 +288,10 @@ export function spawnOperationProcess({
         scriptContent,
         copyStashTabSelector,
         forceElevated,
-        resident
+        resident,
+        cancelToken
       }),
-      { stdinMode: stdin, intendedElevated }
+      { stdinMode: stdin, intendedElevated, cancelToken }
     )
   }
   return fallbackSpawn(pythonPath, [scriptPath, ...args], {

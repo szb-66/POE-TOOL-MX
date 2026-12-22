@@ -27,8 +27,8 @@ const RUN_ONCE_TIMEOUT_MS = 15000
 let potionProcess = null
 let loopProcess = null
 let portalProcess = null
-let startingPotion = false
-let startingLoop = false
+let startingPotion = null
+let startingLoop = null
 let startingPortal = null
 let upgradingPotion = false
 let upgradingLoop = false
@@ -260,11 +260,13 @@ async function hotUpgradeCombatProcess({
       forceElevated: true,
       onStatus: status => sendStatus(window, status),
       onFailed: (error, proc) => {
-        if (getProcess() === proc) setProcess(null)
+        if (getProcess() !== proc) return
+        setProcess(null)
         sendStatus(window, { running: false, ...(origin ? { origin } : {}), event: 'error', error: error.message })
       },
       onClosed: (code, proc) => {
-        if (getProcess() === proc) setProcess(null)
+        if (getProcess() !== proc) return
+        setProcess(null)
         sendStatus(window, { running: false, ...(origin ? { origin } : {}), event: 'stopped', code })
       }
     })
@@ -310,7 +312,7 @@ function bindElevatedBrokerHotUpgrade(broker) {
       setProcess: next => { potionProcess = next },
       getLatestConfig: () => latestPotionConfig,
       setConfigPath: next => { potionConfigPath = next },
-      isStarting: () => startingPotion,
+      isStarting: () => Boolean(startingPotion),
       isUpgrading: () => upgradingPotion,
       setUpgrading: next => { upgradingPotion = next }
     })
@@ -322,7 +324,7 @@ function bindElevatedBrokerHotUpgrade(broker) {
       setProcess: next => { loopProcess = next },
       getLatestConfig: () => latestLoopConfig,
       setConfigPath: next => { loopConfigPath = next },
-      isStarting: () => startingLoop,
+      isStarting: () => Boolean(startingLoop),
       isUpgrading: () => upgradingLoop,
       setUpgrading: next => { upgradingLoop = next }
     })
@@ -336,17 +338,20 @@ function bindElevatedBrokerHotUpgrade(broker) {
 
 async function stopCombatProcess(processRef, clear, statusPayload, errorMessage) {
   if (!isAlive(processRef)) {
-    clear()
+    clear(processRef)
     return { success: true, stopped: false, alreadyStopped: true }
   }
   const target = processRef
+  retiredCombatProcesses.add(target)
   let success = await stopPythonProcess(target, {
     killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
   })
   if (!success && !isAlive(target)) success = true
   if (success) {
-    clear()
+    clear(target)
     if (statusPayload) sendStatus(processTools?.window, statusPayload)
+  } else {
+    retiredCombatProcesses.delete(target)
   }
   return success
     ? { success: true, stopped: true }
@@ -354,18 +359,28 @@ async function stopCombatProcess(processRef, clear, statusPayload, errorMessage)
 }
 
 export function stopPotionAutomation() {
+  if (startingPotion && !isAlive(potionProcess)) {
+    startingPotion.cancelled = true
+    return Promise.resolve({ success: true, stopped: true })
+  }
+  if (startingPotion) startingPotion.cancelled = true
   return stopCombatProcess(
     potionProcess,
-    () => { potionProcess = null },
+    target => { if (!target || potionProcess === target) potionProcess = null },
     { running: false, event: 'stopped' },
     '停止自动喝药进程失败'
   )
 }
 
 export function stopLoopAutomation() {
+  if (startingLoop && !isAlive(loopProcess)) {
+    startingLoop.cancelled = true
+    return Promise.resolve({ success: true, stopped: true })
+  }
+  if (startingLoop) startingLoop.cancelled = true
   return stopCombatProcess(
     loopProcess,
-    () => { loopProcess = null },
+    target => { if (!target || loopProcess === target) loopProcess = null },
     { running: false, origin: 'loop', event: 'stopped' },
     '停止主动循环进程失败'
   )
@@ -378,7 +393,7 @@ export function stopPortalAutomation() {
   }
   return stopCombatProcess(
     portalProcess,
-    () => { portalProcess = null },
+    target => { if (!target || portalProcess === target) portalProcess = null },
     null,
     '停止一键回城进程失败'
   )
@@ -574,13 +589,17 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     if (startingPotion) {
       return { success: false, busy: true, error: '自动喝药正在启动中，请勿重复触发' }
     }
-    startingPotion = true
+    const startToken = { cancelled: false }
+    startingPotion = startToken
     try {
       const initialConfig = normalizeValidPotionConfig(payload.config)
       const startRevision = potionConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
       autoPauseInSafeZone = initialConfig.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
+      if (startToken.cancelled) {
+        return { success: false, cancelled: true, code: 'EMERGENCY_STOPPED', error: '自动喝药已停止' }
+      }
       if (isAlive(potionProcess)) {
         return { success: true, alreadyRunning: true, processId: potionProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
@@ -595,11 +614,13 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         config: combatRuntimeConfig(config, latestAutomationTiming, areaGate),
         suffix: 'potion',
         onStatus: status => sendStatus(window, status),
-        onFailed: error => {
+        onFailed: (error, proc) => {
+          if (potionProcess !== proc) return
           potionProcess = null
           sendStatus(window, { running: false, event: 'error', error: error.message })
         },
-        onClosed: code => {
+        onClosed: (code, proc) => {
+          if (potionProcess !== proc) return
           potionProcess = null
           sendStatus(window, { running: false, event: 'stopped', code })
         }
@@ -611,10 +632,10 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       sendStatus(window, { running: true, event: 'starting', processId: potionProcess.pid, areaGate })
       return { success: true, processId: potionProcess.pid, config, revision: potionConfigRevision, areaGate }
     } catch (error) {
-      potionProcess = null
+      if (!isAlive(potionProcess)) potionProcess = null
       return { success: false, error: error.message }
     } finally {
-      startingPotion = false
+      if (startingPotion === startToken) startingPotion = null
     }
   })
 
@@ -676,7 +697,8 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     if (startingLoop) {
       return { success: false, busy: true, error: '循环按键正在启动中，请勿重复触发' }
     }
-    startingLoop = true
+    const startToken = { cancelled: false }
+    startingLoop = startToken
     try {
       const initialConfig = normalizeValidLoopConfig(payload.config)
       const startRevision = loopConfigRevision
@@ -685,6 +707,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       if (!initialValidation.isValid) throw new Error(initialValidation.errors[0] || '循环按键配置无效')
       autoPauseInSafeZone = initialConfig.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
+      if (startToken.cancelled) {
+        return { success: false, cancelled: true, code: 'EMERGENCY_STOPPED', error: '循环按键已停止' }
+      }
       if (isAlive(loopProcess)) {
         return { success: true, alreadyRunning: true, processId: loopProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
@@ -702,11 +727,13 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         suffix: 'loop',
         origin: 'loop',
         onStatus: status => sendStatus(window, status),
-        onFailed: error => {
+        onFailed: (error, proc) => {
+          if (loopProcess !== proc) return
           loopProcess = null
           sendStatus(window, { running: false, origin: 'loop', event: 'error', error: error.message })
         },
-        onClosed: code => {
+        onClosed: (code, proc) => {
+          if (loopProcess !== proc) return
           loopProcess = null
           sendStatus(window, { running: false, origin: 'loop', event: 'stopped', code })
         }
@@ -718,10 +745,10 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       sendStatus(window, { running: true, origin: 'loop', event: 'starting', processId: loopProcess.pid, areaGate })
       return { success: true, processId: loopProcess.pid, config, revision: loopConfigRevision, areaGate }
     } catch (error) {
-      loopProcess = null
+      if (!isAlive(loopProcess)) loopProcess = null
       return { success: false, error: error.message }
     } finally {
-      startingLoop = false
+      if (startingLoop === startToken) startingLoop = null
     }
   })
 
@@ -894,7 +921,7 @@ export async function cleanupCombatProcesses() {
     tasks.push(target.cleanup())
   }
   const processes = [potionProcess, loopProcess, portalProcess].filter(isAlive)
-  if (processes.length || startingPortal) {
+  if (processes.length || startingPortal || startingPotion || startingLoop) {
     tasks.push(
       stopPotionAutomation(),
       stopLoopAutomation(),

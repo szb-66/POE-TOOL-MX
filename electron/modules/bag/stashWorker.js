@@ -270,9 +270,16 @@ export class BagStashWorkerManager {
     return wrapped
   }
 
-  async startRun({ config, intendedElevated = null, onEvent = () => {}, onClose = () => {} } = {}) {
+  async startRun({ config, intendedElevated = null, isCancelled = null, onEvent = () => {}, onClose = () => {} } = {}) {
     if (this._activeRun) throw new Error('常驻入库进程已有进行中的任务')
+    if (isCancelled?.()) {
+      throw Object.assign(new Error('自动入库已取消'), { code: 'RUN_CANCELLED', canceled: true })
+    }
     await this.warmup({ intendedElevated })
+    if (isCancelled?.()) {
+      throw Object.assign(new Error('自动入库已取消'), { code: 'RUN_CANCELLED', canceled: true })
+    }
+    if (this._activeRun) throw new Error('常驻入库进程已有进行中的任务')
     if (!this.isReady() || !this._child?.stdin) {
       throw new Error('常驻入库进程未就绪')
     }
@@ -297,9 +304,10 @@ export class BagStashWorkerManager {
     }
   }
 
-  cancelRun(reason = 'user-stopped') {
+  cancelRun(reason = 'user-stopped', { expectedRunId = null } = {}) {
     const run = this._activeRun
     if (!run) return false
+    if (expectedRunId && run.runId !== expectedRunId) return false
     const child = this._child
     if (child?.stdin && !child.stdin.destroyed) {
       try {

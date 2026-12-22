@@ -161,7 +161,7 @@
 
       <section v-if="state.model?.identityPrecision?.requiresConsent" class="panel identity-resolver">
         <p>{{ state.model.identityPrecision.message }}</p>
-        <label><input v-model="state.model.identityPrecision.allowNameOnly" type="checkbox">仅按传奇名称查询（可能包含普通版本）</label>
+        <label class="check-label"><input v-model="state.model.identityPrecision.allowNameOnly" type="checkbox">仅按传奇名称查询（可能包含普通版本）</label>
       </section>
 
       <template v-if="state.model && !filtersCollapsed">
@@ -808,9 +808,12 @@ function toggleExpandedListing(listing) {
   expandedListingIds.value = next
 }
 
+let hoverPreviewGeneration = 0
+
 function clearHoverPreviewImmediately() {
   clearTimeout(hoverPreviewTimer)
   hoverPreviewTimer = null
+  hoverPreviewGeneration += 1
   hoveredPreview.visible = false
   hoveredPreview.listing = null
 }
@@ -819,6 +822,7 @@ function cancelHoverPreview(listingId) {
   clearTimeout(hoverPreviewTimer)
   hoverPreviewTimer = null
   if (!listingId || hoveredPreview.listing?.id === listingId) {
+    hoverPreviewGeneration += 1
     hoveredPreview.visible = false
     hoveredPreview.listing = null
   }
@@ -826,6 +830,7 @@ function cancelHoverPreview(listingId) {
 
 async function positionHoverPopover(anchorRect) {
   if (!anchorRect || typeof window === 'undefined') return
+  const generation = ++hoverPreviewGeneration
   const shellRect = overlayShellRef.value?.getBoundingClientRect?.() || {
     left: 0,
     top: 0,
@@ -849,6 +854,7 @@ async function positionHoverPopover(anchorRect) {
   hoveredPreview.y = Math.round(preferAbove ? Math.max(shellRect.top + margin, anchorRect.top - maxHeight - gap) : anchorRect.bottom + gap)
 
   await nextTick()
+  if (generation !== hoverPreviewGeneration || !hoveredPreview.visible) return
   const popEl = hoverPreviewRef.value
   if (!popEl) return
   const popRect = popEl.getBoundingClientRect()
@@ -1128,10 +1134,15 @@ async function applySnapshot(snapshot, presentation = null, { fromLoad = false }
 
 async function load() {
   if (props.previewMode) return
-  const response = await electronApi.priceCheck.getOverlayState()
-  if (response?.success && response.data) {
-    await applySnapshot(response.data, response.presentation, { fromLoad: true })
-  } else {
+  try {
+    const response = await electronApi.priceCheck.getOverlayState()
+    if (response?.success && response.data) {
+      await applySnapshot(response.data, response.presentation, { fromLoad: true })
+    } else {
+      electronApi.priceCheck.rendered(null)
+    }
+  } catch (error) {
+    actionError.value = error?.message || '读取查价浮窗状态失败'
     electronApi.priceCheck.rendered(null)
   }
 }
@@ -1139,25 +1150,45 @@ async function rerun() {
   if (props.previewMode) return
   if (!state.value?.model || !state.value?.league) return
   busy.value = true
+  actionError.value = ''
   try {
-    await electronApi.priceCheck.rerun({
+    const response = await electronApi.priceCheck.rerun({
       league: state.value.league,
       model: state.value.model,
       options: { ...queryOptions }
     })
+    if (response?.success === false) {
+      actionError.value = response?.error?.message || '重新查询失败'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '重新查询失败'
   } finally { busy.value = false }
 }
 async function loadMore() {
   if (props.previewMode) return
   busy.value = true
-  try { await electronApi.priceCheck.loadMore() } finally { busy.value = false }
+  actionError.value = ''
+  try {
+    const response = await electronApi.priceCheck.loadMore()
+    if (response?.success === false) {
+      actionError.value = response?.error?.message || '加载更多挂单失败'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '加载更多挂单失败'
+  } finally { busy.value = false }
 }
 async function retryCatalog() {
   if (props.previewMode) return
   busy.value = true
+  actionError.value = ''
   try {
     const response = await electronApi.priceCheck.retryCatalog()
     if (response?.success && state.value) state.value.catalog = response.data
+    else if (response?.success === false) {
+      actionError.value = response?.error?.message || '重试加载交易目录失败'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '重试加载交易目录失败'
   } finally { busy.value = false }
 }
 const canLoadMoreDistribution = computed(() => shouldShowManualDistributionLoad({

@@ -1051,7 +1051,11 @@ export class PriceCheckService {
     this.suppressedHotkeyCaptures = 0
     this.lastSuppressedHotkeyAt = 0
 
-    const run = this.captureAndCheck(request).then(
+    const run = this.captureAndCheck(request, {
+      onCaptureSettled: () => {
+        capture.settled = true
+      }
+    }).then(
       (data) => {
         capture.settled = true
         try { onSuccess?.(data) } catch { /* 埋点异常不影响查价结果 */ }
@@ -1160,13 +1164,23 @@ export class PriceCheckService {
     return this.captureAndCheck(request)
   }
 
-  async captureAndCheck(request) {
-    if (!this.runtime.enabled) throw new ChaosRecipeError('PRICE_CHECK_DISABLED', '查价器尚未启用')
+  async captureAndCheck(request, { onCaptureSettled = null } = {}) {
+    let captureSettled = false
+    const markCaptureSettled = () => {
+      if (captureSettled) return
+      captureSettled = true
+      try { onCaptureSettled?.() } catch { /* 忽略捕获占锁释放回调异常 */ }
+    }
+    if (!this.runtime.enabled) {
+      markCaptureSettled()
+      throw new ChaosRecipeError('PRICE_CHECK_DISABLED', '查价器尚未启用')
+    }
     const preCapture = this.consumePendingHotkeyCapture()
     if (!preCapture && this.suppressedHotkeyCaptures > 0) {
       const now = this.now()
       if (now - this.lastSuppressedHotkeyAt >= 0 && now - this.lastSuppressedHotkeyAt <= HOTKEY_CAPTURE_TTL_MS) {
         this.suppressedHotkeyCaptures -= 1
+        markCaptureSettled()
         throw new DOMException('查询已取消', 'AbortError')
       }
       this.suppressedHotkeyCaptures = 0
@@ -1174,6 +1188,7 @@ export class PriceCheckService {
     }
     const captureSequence = ++this.captureSequence
     if (!this.captureClipboard && !preCapture) {
+      markCaptureSettled()
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持从游戏捕获物品')
     }
     this.requestSequence += 1
@@ -1184,7 +1199,12 @@ export class PriceCheckService {
     this.lastItemText = ''
     let capturedText = ''
     try {
-      capturedText = await (preCapture ? preCapture.promise : this.captureClipboard())
+      try {
+        capturedText = await (preCapture ? preCapture.promise : this.captureClipboard())
+      } finally {
+        // 仅在剪贴板捕获阶段占锁，进入解析与网络查询后立即释放，允许玩家随时切查新物品并中止旧请求
+        markCaptureSettled()
+      }
       if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
       if (isClipboardCaptureSentinel(capturedText)) throw createSentinelCaptureError()
       this.consecutiveClipboardCaptureEmptyCount = 0
@@ -1244,17 +1264,25 @@ export class PriceCheckService {
           source: 'capture'
         })
       }
-      if (captureSequence === this.captureSequence && error?.name !== 'AbortError') this.createOverlay({
-        ...this.latest,
-        status: 'error',
-        error: errorSnapshot(error, CHAOS_ERROR_CODES.INVALID_REQUEST),
-        errorEntryId: error?.priceCheckErrorEntryId || '',
-        errorFeedbackCount,
-        consecutiveCaptureEmptyCount,
-        catalog: this.catalogStatus,
-        auth: this.auth.getStatus(),
-        league: request?.league
-      }, { reposition: true })
+      if (captureSequence === this.captureSequence && error?.name !== 'AbortError') {
+        const errorOverlayState = {
+          ...this.latest,
+          status: 'error',
+          loadingProgress: null,
+          error: errorSnapshot(error, CHAOS_ERROR_CODES.INVALID_REQUEST),
+          errorEntryId: error?.priceCheckErrorEntryId || '',
+          errorFeedbackCount,
+          consecutiveCaptureEmptyCount,
+          catalog: this.catalogStatus,
+          auth: this.auth.getStatus(),
+          league: request?.league
+        }
+        if (error?.priceCheckOverlayShown) {
+          this.updateOverlay(errorOverlayState)
+        } else {
+          this.createOverlay(errorOverlayState, { reposition: true })
+        }
+      }
       throw error
     }
   }
@@ -2033,6 +2061,7 @@ export class PriceCheckService {
       const error = new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${this.client.server?.label || '国服'}账号`)
       this.recordFailure('precondition', error, { league, options, itemText, model, source })
       this.createOverlay({ status: 'error', error: error.toJSON(), catalog: this.catalogStatus, auth: this.auth.getStatus(), league }, { reposition })
+      try { error.priceCheckOverlayShown = true } catch { /* 冻结错误对象不影响抛出 */ }
       throw error
     }
     let currentModel
@@ -2061,6 +2090,7 @@ export class PriceCheckService {
         auth: this.auth.getStatus(),
         league
       }, { reposition })
+      try { error.priceCheckOverlayShown = true } catch { /* 冻结错误对象不影响抛出 */ }
       throw error
     }
     if (currentModel.unknownStats?.length) {
@@ -2328,12 +2358,14 @@ export class PriceCheckService {
         }
       }
       this.updateOverlay({
+        ...this.latest,
         status: 'error',
         loadingProgress: null,
         error: errorSnapshot(error),
         errorEntryId: error?.priceCheckErrorEntryId || '',
         auth: this.auth.getStatus()
       })
+      try { error.priceCheckOverlayShown = true } catch { /* 冻结错误对象不影响抛出 */ }
       throw error
     } finally {
       clearSessionSlowTimer()

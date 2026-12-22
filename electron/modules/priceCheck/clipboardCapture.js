@@ -474,7 +474,26 @@ export async function captureFreshClipboardText({
     let copyChannel = readCopyChannel(firstCopyResult)
     const startedAt = Date.now()
     const deadline = startedAt + timeoutMs
+    const shouldRetryCopy = retryCopyAfterMs > 0 && retryCopyAfterMs < timeoutMs
     let retried = false
+    const performRetryCopy = async () => {
+      retried = true
+      let retryCopyResult
+      try {
+        retryCopyResult = await sendCopy({ attempt: 2, retry: true, holdMs: retryCopyHoldMs })
+      } catch (error) {
+        throw attachForegroundStage(error, 'copy_retry')
+      }
+      assertActive()
+      const retryChannel = readCopyChannel(retryCopyResult)
+      if (retryChannel) copyChannel = retryChannel
+      const afterRetry = clipboard.readText()
+      if (afterRetry && afterRetry !== sentinel && !isClipboardCaptureSentinel(afterRetry)) {
+        restorePreviousIfOwned(afterRetry)
+        return afterRetry
+      }
+      return null
+    }
     do {
       assertActive()
       const current = clipboard.readText()
@@ -482,30 +501,33 @@ export async function captureFreshClipboardText({
         restorePreviousIfOwned(current)
         return current
       }
-      if (!retried && retryCopyAfterMs > 0 && Date.now() - startedAt >= retryCopyAfterMs && Date.now() < deadline) {
-        retried = true
-        let retryCopyResult
-        try {
-          retryCopyResult = await sendCopy({ attempt: 2, retry: true, holdMs: retryCopyHoldMs })
-        } catch (error) {
-          throw attachForegroundStage(error, 'copy_retry')
-        }
-        assertActive()
-        const retryChannel = readCopyChannel(retryCopyResult)
-        if (retryChannel) copyChannel = retryChannel
-        const afterRetry = clipboard.readText()
-        if (afterRetry && afterRetry !== sentinel && !isClipboardCaptureSentinel(afterRetry)) {
-          restorePreviousIfOwned(afterRetry)
-          return afterRetry
-        }
+      if (!retried && shouldRetryCopy && Date.now() - startedAt >= retryCopyAfterMs) {
+        const retryText = await performRetryCopy()
+        if (retryText !== null) return retryText
       }
       await wait(pollMs)
     } while (Date.now() < deadline)
     assertActive()
-    const finalText = clipboard.readText()
+    let finalText = clipboard.readText()
     if (finalText && finalText !== sentinel && !isClipboardCaptureSentinel(finalText)) {
       restorePreviousIfOwned(finalText)
       return finalText
+    }
+    // 防止单次事件循环抖动导致尚未补发重试即直接越过 deadline 丢掉唯一一次重试机会
+    if (!retried && shouldRetryCopy) {
+      const retryText = await performRetryCopy()
+      if (retryText !== null) return retryText
+      const graceMs = Math.min(Math.max(pollMs * 2, 20), Math.max(20, timeoutMs - retryCopyAfterMs))
+      const graceDeadline = Date.now() + graceMs
+      while (Date.now() < graceDeadline) {
+        await wait(pollMs)
+        assertActive()
+        finalText = clipboard.readText()
+        if (finalText && finalText !== sentinel && !isClipboardCaptureSentinel(finalText)) {
+          restorePreviousIfOwned(finalText)
+          return finalText
+        }
+      }
     }
     const clipboardState = (finalText === sentinel || isClipboardCaptureSentinel(finalText)) ? 'sentinel' : 'empty'
     throw new ChaosRecipeError(

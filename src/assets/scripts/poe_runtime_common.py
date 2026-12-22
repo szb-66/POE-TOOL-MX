@@ -905,6 +905,29 @@ class _GdiBitmapInfo(ctypes.Structure):
     ]
 
 
+class _Win32MonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+_MONITOR_ENUM_PROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    wintypes.BOOL,
+    wintypes.HMONITOR,
+    wintypes.HDC,
+    ctypes.POINTER(wintypes.RECT),
+    wintypes.LPARAM,
+)
+_MONITORINFOF_PRIMARY = 0x00000001
+_SM_XVIRTUALSCREEN = 76
+_SM_YVIRTUALSCREEN = 77
+_SM_CXVIRTUALSCREEN = 78
+_SM_CYVIRTUALSCREEN = 79
+
+
 class GdiScreenShot:
     """兼容 mss ScreenShot 接口（.bgra/.width/.height 与 numpy.array(shot)）的截图对象。"""
 
@@ -967,6 +990,20 @@ class Win32SrcCopyCapturer:
         u.GetDC.restype = wintypes.HDC
         u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
         u.ReleaseDC.restype = ctypes.c_int
+        if hasattr(u, "EnumDisplayMonitors"):
+            u.EnumDisplayMonitors.argtypes = [
+                wintypes.HDC,
+                ctypes.POINTER(wintypes.RECT),
+                _MONITOR_ENUM_PROC,
+                wintypes.LPARAM,
+            ]
+            u.EnumDisplayMonitors.restype = wintypes.BOOL
+        if hasattr(u, "GetMonitorInfoW"):
+            u.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_Win32MonitorInfo)]
+            u.GetMonitorInfoW.restype = wintypes.BOOL
+        if hasattr(u, "GetSystemMetrics"):
+            u.GetSystemMetrics.argtypes = [ctypes.c_int]
+            u.GetSystemMetrics.restype = ctypes.c_int
         g.CreateCompatibleDC.argtypes = [wintypes.HDC]
         g.CreateCompatibleDC.restype = wintypes.HDC
         g.DeleteDC.argtypes = [wintypes.HDC]
@@ -991,6 +1028,79 @@ class Win32SrcCopyCapturer:
         g.BitBlt.restype = wintypes.BOOL
         g.GdiFlush.argtypes = []
         g.GdiFlush.restype = wintypes.BOOL
+
+    @property
+    def monitors(self):
+        """暴露与 mss 兼容的显示器物理矩形列表：[虚拟桌面, 显示器1, 显示器2, ...]。"""
+        u = self._user32
+        primary = []
+        secondary = []
+        enum_fn = getattr(u, "EnumDisplayMonitors", None)
+        get_info_fn = getattr(u, "GetMonitorInfoW", None)
+        if callable(enum_fn):
+            def _on_monitor(hmon, _hdc, lprc, _lparam):
+                rect = None
+                is_primary = False
+                if callable(get_info_fn):
+                    info = _Win32MonitorInfo()
+                    info.cbSize = ctypes.sizeof(_Win32MonitorInfo)
+                    try:
+                        if get_info_fn(hmon, ctypes.byref(info)):
+                            rect = info.rcMonitor
+                            is_primary = bool(info.dwFlags & _MONITORINFOF_PRIMARY)
+                    except Exception:
+                        rect = None
+                if rect is None and lprc:
+                    try:
+                        rect = lprc.contents
+                    except Exception:
+                        rect = None
+                if rect is not None:
+                    left = int(rect.left)
+                    top = int(rect.top)
+                    width = int(rect.right) - left
+                    height = int(rect.bottom) - top
+                    if width > 0 and height > 0:
+                        entry = {"left": left, "top": top, "width": width, "height": height}
+                        if is_primary:
+                            primary.append(entry)
+                        else:
+                            secondary.append(entry)
+                return 1
+
+            try:
+                cb = _MONITOR_ENUM_PROC(_on_monitor)
+                enum_fn(0, None, cb, 0)
+            except Exception:
+                pass
+
+        physical = primary + secondary
+        if physical:
+            min_left = min(m["left"] for m in physical)
+            min_top = min(m["top"] for m in physical)
+            max_right = max(m["left"] + m["width"] for m in physical)
+            max_bottom = max(m["top"] + m["height"] for m in physical)
+            virtual = {
+                "left": min_left,
+                "top": min_top,
+                "width": max_right - min_left,
+                "height": max_bottom - min_top,
+            }
+            return [virtual, *physical]
+
+        get_metrics = getattr(u, "GetSystemMetrics", None)
+        if callable(get_metrics):
+            try:
+                vx = int(get_metrics(_SM_XVIRTUALSCREEN))
+                vy = int(get_metrics(_SM_YVIRTUALSCREEN))
+                vw = int(get_metrics(_SM_CXVIRTUALSCREEN))
+                vh = int(get_metrics(_SM_CYVIRTUALSCREEN))
+                if vw > 0 and vh > 0:
+                    entry = {"left": vx, "top": vy, "width": vw, "height": vh}
+                    return [entry, dict(entry)]
+            except Exception:
+                pass
+        return []
 
     def _ensure_dc(self):
         if self._srcdc and self._memdc:

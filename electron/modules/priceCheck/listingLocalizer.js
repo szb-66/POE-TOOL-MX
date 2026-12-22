@@ -149,9 +149,10 @@ function compileNumericTemplate(enText) {
     parts.push(escapeRegExp(text.slice(cursor, match.index)))
     const prevChar = match.index > 0 ? text[match.index - 1] : ''
     if (prevChar === '+' || prevChar === '-') {
-      // 允许模板写成 +{0} 时同样匹配不带 + 或带 - 的挂单文本
-      parts[parts.length - 1] = parts[parts.length - 1].slice(0, -2)
-      parts.push(`[+-]?${NUMBER_CAPTURE_RE.slice(1)}`)
+      // 允许模板写成 +{0} / -{0} 时同样匹配不带符号或相反符号的挂单文本，且不吞掉前导非符号字符
+      const escapedSignLen = prevChar === '+' ? 2 : 1
+      parts[parts.length - 1] = parts[parts.length - 1].slice(0, -escapedSignLen)
+      parts.push('[+-]?(\\d+(?:\\.\\d+)?)')
     } else {
       parts.push(NUMBER_CAPTURE_RE)
     }
@@ -446,7 +447,7 @@ export function createListingLocalizer(entries = []) {
     for (let i = 0; i < bucket.length; i += 1) {
       const item = bucket[i]
       if (tableSet && !tableSet.has(item.table)) continue
-      if (idSet && !idSet.has(item.id)) continue
+      if (idSet && !idSet.has(item.entry?.id ?? item.id)) continue
       if (!item.cn && !item.tw) continue
       if (item.compiled === undefined) {
         item.compiled = compileNumericTemplate(item.en)

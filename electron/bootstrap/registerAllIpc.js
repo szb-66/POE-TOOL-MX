@@ -403,7 +403,7 @@ export function schedulePostWindowServices({
         if (result?.success === false && Array.isArray(result.failedDetails) && result.failedDetails.length > 0) {
           shortcutRetryController.handleScopeAttemptResult(result, {
             operation: 'shortcut_scope',
-            allowRetry: Boolean(scopeState?.gameForeground)
+            allowRetry: !result.isRetry && Boolean(scopeState?.gameForeground)
           })
           return
         }
@@ -413,6 +413,7 @@ export function schedulePostWindowServices({
   }
   let lastMismatchProbeAt = 0
   setImmediate(() => {
+    if (isShuttingDown()) return
     services.foregroundWatcher = startForegroundWatcher({
       pythonPath: services.startupPythonPath,
       scriptPath: resolveForegroundWatcherScriptPath(app),

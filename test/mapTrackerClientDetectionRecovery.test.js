@@ -168,8 +168,7 @@ test('已有路径暂不可访问时保留路径等待恢复，原文件恢复�
   assert.equal((await repo.get()).logPath, savedLog)
 
   // 文件恢复可读后，后台轮询自动挂接监听且仅挂接一次
-  await writeFile(savedLog, '', 'utf8')
-  await new Promise((resolve, reject) => {
+  const waitStarted = new Promise((resolve, reject) => {
     const deadline = setTimeout(() => reject(new Error('等待原路径自动恢复超时')), 2000)
     const dispose = service.onSnapshot((snap) => {
       if (snap.state === 'started' && snap.logPath === savedLog) {
@@ -179,6 +178,8 @@ test('已有路径暂不可访问时保留路径等待恢复，原文件恢复�
       }
     })
   })
+  await writeFile(savedLog, '', 'utf8')
+  await waitStarted
 
   assert.equal(stats.active, 1)
   assert.equal(stats.starts.length, 1)

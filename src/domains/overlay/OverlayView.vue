@@ -424,9 +424,11 @@ async function handleRetry() {
       restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
       return
     }
-    stopReason.value = ''
-    stopTermination.value = null
-    isStopped.value = false
+    if (overlayFailureEventCount === failureCountBefore) {
+      stopReason.value = ''
+      stopTermination.value = null
+      isStopped.value = false
+    }
   } catch (error) {
     const nextFailure = resolveRetryFailureState({
       snapshot,
@@ -445,6 +447,8 @@ async function handleRetry() {
 async function handleBatchResume() {
   if (isRestarting.value || !canResumeBatch.value) return
   const snapshot = stoppedSnapshot()
+  const resetCountBefore = overlayRunResetCount
+  const failureCountBefore = overlayFailureEventCount
   isRestarting.value = true
   try {
     const checkpoint = await refreshBatchRecovery()
@@ -466,16 +470,34 @@ async function handleBatchResume() {
       startMapRolling
     })
     if (!result?.success) {
-      restoreStoppedState(snapshot, result?.error?.message || result?.error)
+      const nextFailure = resolveRetryFailureState({
+        snapshot,
+        result,
+        currentFailureDetail: failureDetail.value,
+        currentStopReason: stopReason.value,
+        receivedNewReset: overlayRunResetCount > resetCountBefore,
+        receivedNewFailure: overlayFailureEventCount > failureCountBefore
+      })
+      restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
       return
     }
     batchRecoveryCheckpoint.value = null
     batchRecoveryChecked.value = false
-    stopReason.value = ''
-    stopTermination.value = null
-    isStopped.value = false
+    if (overlayFailureEventCount === failureCountBefore) {
+      stopReason.value = ''
+      stopTermination.value = null
+      isStopped.value = false
+    }
   } catch (error) {
-    restoreStoppedState(snapshot, error?.message)
+    const nextFailure = resolveRetryFailureState({
+      snapshot,
+      result: { error },
+      currentFailureDetail: failureDetail.value,
+      currentStopReason: stopReason.value,
+      receivedNewReset: overlayRunResetCount > resetCountBefore,
+      receivedNewFailure: overlayFailureEventCount > failureCountBefore
+    })
+    restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
   } finally {
     isRestarting.value = false
   }

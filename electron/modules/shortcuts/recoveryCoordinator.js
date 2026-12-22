@@ -169,10 +169,10 @@ export function createShortcutRetryController({
       return { status: 'succeeded', retrying: false }
     }
 
-    // 已经在本会话确认过的冲突，不再反复等待重试，立即广播当前状态（去重器确保不重复记遥测）
+    // 已经在本会话确认过的冲突或本轮已为重试结果，不再反复等待重试，立即广播当前状态（去重器确保不重复记遥测）
     const alreadyKnown = Boolean(failureTracker?.hasReportedAll?.(result))
     const currentState = shortcuts?.getScopeState?.() || {}
-    const shouldRetry = allowRetry && !alreadyKnown && retryDelayMs > 0 && isScopeStillActive(currentState)
+    const shouldRetry = allowRetry && !result?.isRetry && !alreadyKnown && retryDelayMs > 0 && isScopeStillActive(currentState)
 
     if (!shouldRetry) {
       broadcastScopeState({ retrying: false })
@@ -199,6 +199,7 @@ export function createShortcutRetryController({
         : (shortcuts?.reregisterActive?.() || { success: true, failed: [], failedDetails: [] })
 
       if (retryResult?.skipped) return
+      if (retryResult?.pending) return
       broadcastScopeState({ retrying: false })
       if (retryResult?.success === false) {
         failureTracker?.recordConfirmedFailure?.(retryResult, { operation })

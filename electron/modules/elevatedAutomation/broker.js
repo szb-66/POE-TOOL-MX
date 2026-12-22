@@ -611,12 +611,19 @@ export class ElevatedAutomationBroker extends EventEmitter {
     stdin = 'ignore',
     config = undefined,
     forceElevated = false,
-    resident = undefined
+    resident = undefined,
+    cancelToken = null
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
       throw new ElevatedAutomationError('UNKNOWN_OPERATION', `未注册的高权限操作：${operationId}`)
     }
+    if (cancelToken?.cancelled) {
+      throw new ElevatedAutomationError('SPAWN_CANCELLED', '自动化操作启动前已取消')
+    }
     const useElevated = await this.shouldUseElevatedHost({ pythonPath, env, forceElevated })
+    if (cancelToken?.cancelled) {
+      throw new ElevatedAutomationError('SPAWN_CANCELLED', '自动化操作启动前已取消')
+    }
     if (useElevated) {
       return this.spawnElevated({ operationId, args, env, stdin, config, resident })
     }
@@ -680,11 +687,14 @@ export class ElevatedAutomationBroker extends EventEmitter {
   }
 
   async stopAll({ includeResident = true } = {}) {
-    const connection = this.connection || await this.startupPromise?.catch(() => null)
-    if (!usable(connection)) return { success: true, stopped: false }
     const targets = [...this.active.values()].filter(child => (
       child && !child.terminated && (includeResident || !child.isResident)
     ))
+    for (const child of targets) {
+      try { child.kill('SIGTERM') } catch { /* 忽略单个子进程取消异常，继续通知 Host 兜底急停 */ }
+    }
+    const connection = this.connection || await this.startupPromise?.catch(() => null)
+    if (!usable(connection)) return { success: true, stopped: targets.length > 0 }
     if (targets.length === 0) {
       return { success: true, stopped: false }
     }
