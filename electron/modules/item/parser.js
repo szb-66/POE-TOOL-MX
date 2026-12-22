@@ -472,40 +472,45 @@ export function parseItemInfo(clipboardText) {
       flushModifier()
       const headerModifierName = line.match(/"([^"]*)"/)?.[1] || ''
       const semanticHeader = line.replace(/"[^"]*"/g, '""').split('—')[0]
-      const affixType = /前缀(?:属性|词缀)|Prefix Modifier/i.test(semanticHeader)
+      const affixType = /前[缀綴](?:[属屬]性|[词詞][缀綴])?|\bPrefix Modifier\b/i.test(semanticHeader)
         ? 'prefix'
-        : (/后缀(?:属性|词缀)|Suffix Modifier/i.test(semanticHeader) ? 'suffix' : null)
-      if (/秽生|\bFoulborn\b/i.test(semanticHeader)) itemInfo.isMutated = true
+        : (/[后後][缀綴](?:[属屬]性|[词詞][缀綴])?|\bSuffix Modifier\b/i.test(semanticHeader) ? 'suffix' : null)
+      if (/[秽穢]生|\bFoulborn\b/i.test(semanticHeader)) itemInfo.isMutated = true
       // 当前游戏的详细复制会输出类似“破碎的 后缀属性”。语义来源必须先于
       // 前/后缀位置判断，否则破碎词缀会被错误归为 explicit。
       const semanticType = [
-        [/(?:破碎|破裂|分裂)(?:的)?|\bFractured\b/i, 'fractured'],
-        [/大师级|工艺(?:属性|词缀)|\b(?:Master Crafted|Crafted)\b/i, 'crafted'],
-        [/附魔(?:属性|词缀)|\bEnchant(?:ment)?\b/i, 'enchant'],
-        [/焚界者基底词缀|灭界者基底词缀|\b(?:Searing Exarch|Eater of Worlds) Implicit Modifier\b/i, 'implicit'],
-        [/腐化基底|瓦尔基底|\bCorrupted Implicit\b/i, 'implicit'],
-        [/隐式(?:属性|词缀)|\bImplicit\b/i, 'implicit'],
-        [/基底(?:属性|词缀)|\bBase Modifier\b/i, 'base'],
-        [/传奇(?:属性|词缀)|\bUnique Modifier\b/i, 'unique'],
-        [/稀有限定|\bRare-only\b/i, 'explicit'],
-        [/影匿|解密|隐匿(?:属性|词缀)|\bVeiled\b/i, 'veiled'],
+        [/已破裂|(?:破碎|破裂|分裂)的?|\bFractured\b/i, 'fractured'],
+        [/已大[师師]工[艺藝]|大[师師][级級]|工[艺藝](?:[属屬]性|[词詞][缀綴])?|\b(?:Master Crafted|Crafted)\b/i, 'crafted'],
+        [/附魔(?:(?:基底|固定)?(?:[属屬]性|[词詞][缀綴]))?|\bEnchant(?:ment)?\b/i, 'enchant'],
+        [/焚界者基底(?:[属屬]性|[词詞][缀綴])|灭界者基底(?:[属屬]性|[词詞][缀綴])|灼烙總督固定(?:[属屬]性|[词詞][缀綴])|吞噬天地固定(?:[属屬]性|[词詞][缀綴])|\b(?:Searing Exarch|Eater of Worlds) Implicit Modifier\b/i, 'implicit'],
+        [/(?:腐化|瓦[尔爾])基底|已[污汙]染固定(?:[属屬]性|[词詞][缀綴])|\bCorrupt(?:ed|ion) Implicit\b/i, 'implicit'],
+        [/退化基底(?:[属屬]性|[词詞][缀綴])|[残殘]存固定(?:[属屬]性|[词詞][缀綴])|\bVestigial Implicit\b/i, 'implicit'],
+        [/(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?|\bImplicit\b/i, 'implicit'],
+        [/基底(?:[属屬]性|[词詞][缀綴])|\bBase Modifier\b/i, 'base'],
+        [/[传傳]奇(?:[属屬]性|[词詞][缀綴])|\bUnique Modifier\b/i, 'unique'],
+        [/影匿|解密|[隐隱]匿(?:[属屬]性|[词詞][缀綴])|\bVeiled\b/i, 'veiled'],
         [/灌注|\bImbued\b/i, 'imbued'],
-        [/异度天灾|灾魇(?:属性|词缀)|\bScourge\b/i, 'scourge'],
+        [/(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])?|\bScourge\b/i, 'scourge'],
         [/佣兵|雇佣兵|\bMercenary\b/i, 'mercenary'],
         [/地心|\bDelve\b/i, 'delve'],
         [/致命贪婪|\bUltimatum\b/i, 'ultimatum'],
         [/禁域|\bSanctum\b/i, 'sanctum'],
-        [/古神熔炉|\bCrucible\b/i, 'crucible']
+        [/古神熔[炉爐]|分配熔[炉爐]天[赋賦]|配置熔火天[赋賦]|\bCrucible\b/i, 'crucible']
       ].find(([pattern]) => pattern.test(semanticHeader))?.[1] ||
         (/影匿|\bof .*Veil\b/i.test(headerModifierName) ? 'veiled' : null)
-      const type = semanticType || affixType
+      // Rare-only / Desecrated 是包在前/后缀外层的修饰语：带前/后缀时保留 prefix/suffix，
+      // 仅在独立出现（无前/后缀标记）时归入 explicit。
+      const fallbackExplicitType = /[仅僅]限稀有|稀有限定|\bRare-only\b|[亵褻][渎瀆]的|已[亵褻][渎瀆]|\bDesecrated\b/i.test(semanticHeader)
+        ? 'explicit'
+        : null
+      const type = semanticType || affixType || fallbackExplicitType
       if (type) {
         try {
           const nameMatch = line.match(/"([^"]+)"/);
           const name = nameMatch ? nameMatch[1] : '';
           
-          const tierMatch = semanticHeader.match(/(?:等阶|位阶|等階|位階|階級|階層)[：:]\s*(\d+)|\bTier\s*[：:]\s*(\d+)/i) ||
-            (type === 'crafted' ? semanticHeader.match(/(?:等级|等級|\bLvl)\s*[：:]\s*(\d+)/i) : null);
+          const tierMatch = semanticHeader.match(/(?:等[阶階]|位[阶階]|[阶階][级級]|[阶階][层層])[：:]\s*(\d+)|\b(?:Tier|Rank)\s*[：:]\s*(\d+)/i) ||
+            (type === 'crafted' ? semanticHeader.match(/(?:等[级級]|\bLvl)\s*[：:]\s*(\d+)/i) : null);
           const tier = tierMatch ? parseInt(tierMatch[1] || tierMatch[2]) : 0;
           
           const tagsPart = line.split('—')[1];
@@ -517,13 +522,13 @@ export function parseItemInfo(clipboardText) {
             name,
             tier,
             tags,
-            sourceSubtype: /秽生|\bFoulborn\b/i.test(semanticHeader)
+            sourceSubtype: /[秽穢]生|\bFoulborn\b/i.test(semanticHeader)
               ? 'foulborn'
-              : /焚界者|Searing Exarch/i.test(semanticHeader)
+              : /焚界者|灼烙總督|\bSearing Exarch\b/i.test(semanticHeader)
                 ? 'searing-exarch'
-                : /灭界者|Eater of Worlds/i.test(semanticHeader)
+                : /灭界者|吞噬天地|\bEater of Worlds\b/i.test(semanticHeader)
                   ? 'eater-of-worlds'
-                  : /腐化|瓦尔|Corrupted/i.test(semanticHeader)
+                  : /腐化|瓦[尔爾]|已[污汙]染|\bCorrupt(?:ed|ion)\b/i.test(semanticHeader)
                     ? 'corrupted'
                     : type === 'enchant'
                       ? 'enchant'

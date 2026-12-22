@@ -240,26 +240,26 @@ function normalizeHeader(line) {
   // These are the stable ModDescriptionLine / EldritchCurrencyTier display fields;
   // quoted modifier names and descriptive tags are not structural metadata.
   let text = structure.replace(/[（]/g, '(').replace(/[）]/g, ')').replace(/：/g, ':').replace(/，/g, ',')
-    .replace(/焚界者基底(?:词缀|詞綴)|灼烙總督固定詞綴/g, 'Searing Exarch Implicit Modifier')
-    .replace(/灭界者基底(?:词缀|詞綴)|吞噬天地固定詞綴/g, 'Eater of Worlds Implicit Modifier')
-    .replace(/腐化基底(?:属性|词缀)|已汙染固定詞綴/g, 'Corruption Implicit Modifier')
-    .replace(/退化基底词缀|殘存固定詞綴/g, 'Vestigial Implicit Modifier')
-    .replace(/秽生传奇词缀/g, 'Foulborn Unique Modifier')
-    .replace(/附魔基底属性|附魔固定詞綴/g, 'Enchantment Modifier')
-    .replace(/天灾词缀|災魘詞綴/g, 'Scourge Modifier')
-    .replace(/怪物(?:属性|詞綴)/g, 'Monster Modifier')
-    .replace(/分配熔炉天赋|配置熔火天賦/g, 'Allocated Crucible Passive Skill')
-    .replace(/稀有限定/g, 'Rare-only')
-    .replace(/亵渎的|已褻瀆/g, 'Desecrated')
-    .replace(/已大師工藝|大[师師][级級]|工[艺藝](?:[属屬]性|[词詞][缀綴])?/g, 'Master Crafted')
+    .replace(/焚界者基底(?:[属屬]性|[词詞][缀綴])|灼烙總督固定(?:[属屬]性|[词詞][缀綴])/g, 'Searing Exarch Implicit Modifier')
+    .replace(/灭界者基底(?:[属屬]性|[词詞][缀綴])|吞噬天地固定(?:[属屬]性|[词詞][缀綴])/g, 'Eater of Worlds Implicit Modifier')
+    .replace(/(?:腐化|瓦[尔爾])基底(?:[属屬]性|[词詞][缀綴])|已[污汙]染固定(?:[属屬]性|[词詞][缀綴])/g, 'Corruption Implicit Modifier')
+    .replace(/退化基底(?:[属屬]性|[词詞][缀綴])|[残殘]存固定(?:[属屬]性|[词詞][缀綴])/g, 'Vestigial Implicit Modifier')
+    .replace(/[秽穢]生[传傳]奇(?:[属屬]性|[词詞][缀綴])/g, 'Foulborn Unique Modifier')
+    .replace(/附魔(?:基底|固定)(?:[属屬]性|[词詞][缀綴])/g, 'Enchantment Modifier')
+    .replace(/(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])/g, 'Scourge Modifier')
+    .replace(/怪物(?:[属屬]性|[词詞][缀綴])/g, 'Monster Modifier')
+    .replace(/分配熔[炉爐]天[赋賦]|配置熔火天[赋賦]/g, 'Allocated Crucible Passive Skill')
+    .replace(/[仅僅]限稀有|稀有限定|\bRare-only\b/gi, 'Rare-only')
+    .replace(/[亵褻][渎瀆]的|已[亵褻][渎瀆]/g, 'Desecrated')
+    .replace(/已大[师師]工[艺藝]|大[师師][级級]|工[艺藝](?:[属屬]性|[词詞][缀綴])?/g, 'Master Crafted')
     .replace(/已破裂|(?:破碎|破裂|分裂)的?/g, 'Fractured')
     .replace(/前[缀綴](?:[属屬]性|[词詞][缀綴])?/g, 'Prefix Modifier')
     .replace(/[后後][缀綴](?:[属屬]性|[词詞][缀綴])?/g, 'Suffix Modifier')
     .replace(/(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?/g, 'Implicit Modifier')
     .replace(/基底(?:[属屬]性|[词詞][缀綴])/g, 'Implicit Modifier')
-    .replace(/(?:[传傳]奇)(?:[属屬]性|[词詞][缀綴])/g, 'Unique Modifier')
+    .replace(/[传傳]奇(?:[属屬]性|[词詞][缀綴])/g, 'Unique Modifier')
     .replace(/附魔(?:[属屬]性|[词詞][缀綴])?/g, 'Enchant')
-    .replace(/(?:等[阶階]|位[阶階]|階級|階層)\s*:/g, 'Tier:')
+    .replace(/(?:等[阶階]|位[阶階]|[阶階][级級]|[阶階][层層])\s*:/g, 'Tier:')
     .replace(/等[级級]\s*:/g, 'Lvl:')
   const grades = new Map([
     ['Lesser', 'Lesser'], ['次级', 'Lesser'], ['低階', 'Lesser'],
@@ -271,7 +271,7 @@ function normalizeHeader(line) {
   ])
   text = text.replace(/\(([^()]*)\)/g, (match, value) => grades.has(value.trim()) ? `(${grades.get(value.trim())})` : match)
     .replace(/\s*\(/g, ' (')
-  if (!/\b(?:Prefix|Suffix|Implicit|Base|Unique|Crafted|Enchant(?:ment)?|Fractured|Rare-only|Scourge|Monster|Allocated Crucible Passive Skill)\b/.test(text)) {
+  if (!/\b(?:Prefix|Suffix|Implicit|Base|Unique|Crafted|Enchant(?:ment)?|Fractured|Rare-only|Desecrated|Scourge|Monster|Allocated Crucible Passive Skill)\b/.test(text)) {
     throw failure('LOCALIZATION_HEADER_UNRESOLVED', '详细词缀类型无法识别，已阻止查询', [line])
   }
   const sources = [...text.matchAll(/\b(?:Searing Exarch|Eater of Worlds)\b/g)]
@@ -1165,6 +1165,7 @@ export function createLocalizationDictionary(entries = []) {
           statType = /Fractured/.test(header) ? 'fractured' : /Crafted/.test(header) ? 'crafted' : /Enchant/.test(header) ? 'enchant' : /Implicit|Base|Corruption/.test(header) ? 'implicit' : 'explicit'
           return header
         }
+        if (line.startsWith('{')) throw failure('LOCALIZATION_HEADER_UNRESOLVED', '详细词缀头不完整，已停止解析', [line])
         if (logbook && index > headerEnd && !/[{}:：]/u.test(body) && !suffix) {
           try {
             const logbookMeta = translate(body, ['expeditionfactions', 'worldareas'], null, null,

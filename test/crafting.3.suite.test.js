@@ -88,6 +88,7 @@ import _m13_test from 'node:test'
 import _m13_assert from 'node:assert/strict'
 import { createHash as _m13_createHash } from 'node:crypto'
 import { LocalizationRuntime as _m13_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
+import { parseItemInfo as _m13_parseItemInfo } from '../electron/modules/item/parser.js'
 import { matchAffixes as _m13_matchAffixes, matchEldritchImplicits as _m13_matchEldritchImplicits } from '../electron/modules/item/matcher.js'
 
 // === Merged from eldritchRules.test.js ===
@@ -1280,6 +1281,7 @@ await (async () => {
   const assert = _m13_assert
   const createHash = _m13_createHash
   const LocalizationRuntime = _m13_LocalizationRuntime
+  const parseItemInfo = _m13_parseItemInfo
   const matchAffixes = _m13_matchAffixes
   const matchEldritchImplicits = _m13_matchEldritchImplicits
 // Verbatim stable fields and source hashes from the signed 3.30.0b export.
@@ -1292,6 +1294,19 @@ const entries = [
   field('ModDescriptionLineLevel', ' (Lvl: {0})', ' （等级：{0}）', ' (等級: {0})', '517fdb3e14dc691f6ac0d76d347c8a4a75850fbf96703af1c0ebd5d5821bbddc'),
   field('ModDescriptionLineCrafted', 'Master Crafted {0}', '大师级 {0}', '已大師工藝 {0}', '01ba9446dfac48e45db5e69d85492969a43aaa9ae56372bb7d62712b7599680f'),
   field('ModDescriptionLineFractured', 'Fractured {0}', '破碎的 {0}', '已破裂 {0}', '48553f09dafff3b8cb94958145572757314877712c7b52c818b1d8e0fbbeaf62'),
+  field('ModDescriptionLineRareOnly', 'Rare-only {0}', '仅限稀有 {0}', '稀有限定 {0}', '9a9bbf361da61f96ba3da658f813cad1b4086b478caa5f49c9a85834ac4dbc24'),
+  field('ModDescriptionLineDesecrated', 'Desecrated {0}', '亵渎的 {0}', '已褻瀆 {0}', 'd57c49ee988c826e31ccc9674b73792f5439c96209d8b974921d570b45db277c'),
+  field('ModDescriptionLineCorruptedImplicit', 'Corruption Implicit Modifier', '腐化基底属性', '已汙染固定詞綴', '1d18dde074496c7b7cfa1f55c84600291801e811b610549ebfb218d6f428f8ef'),
+  field('ModDescriptionLineDivergentImplicit', 'Vestigial Implicit Modifier', '退化基底词缀', '殘存固定詞綴', 'dce25d4ded2a712191d77c2ee18d86106a7150409d8eee99a2afc099e193dc76'),
+  field('ModDescriptionLineEnchantmentImplicit', 'Enchantment Modifier', '附魔基底属性', '附魔固定詞綴', '79404461658bfd43328c5d71744b597f089a937b5db6a6651c48793ce86561c5'),
+  field('ModDescriptionLineBrequelMutated', 'Foulborn Unique Modifier', '秽生传奇词缀', 'Foulborn Unique Modifier', 'f77c1271ff8f2378ea11bc4f849d9cd8d12a1cc4a8a75c320e50b9909ac37cbf'),
+  field('ModDescriptionLineHellscape', 'Scourge Modifier', '天灾词缀', '災魘詞綴', 'd19ab5e0ec0da78e1944be79f6797d3b7c7bf2101cd069f56da06810eb3b5fc6'),
+  field('ModDescriptionLineImplicit', 'Implicit Modifier', '基底属性', '固定詞綴', '892fc02f5e1f8463d6caa03b1b1b169b049bfa758794310f61bb71b9fed36232'),
+  field('ModDescriptionLineMonster', 'Monster Modifier', '怪物属性', '怪物詞綴', '3136283f1cd38d6bd46f2b8b4ef71d1f2511e27ff3262c6ddbefdd7c1af0e33a'),
+  field('ModDescriptionLineUnique', 'Unique Modifier', '传奇属性', '傳奇詞綴', '836a4facca28b3d78ab8ecedc988e4a495a9f1267a7f543c2a64864bba43dcd0'),
+  field('ModDescriptionLineWeaponPassiveTreeAllocated', 'Allocated Crucible Passive Skill', '分配熔炉天赋', '配置熔火天賦', 'ed871f86138f4df44207a583d6d9e15c40b040ef62c4a9c57f76ed2d6a7b4c3b'),
+  field('ModDescriptionLineRank', ' (Rank: {0})', ' (等级：{0})', '(階級：{0})', 'f09a4f0a7406ae8f3de0673a69c585818d4b1b6c5eb5b9cfa52d3df187ff7474'),
+  field('ModDescriptionLineRankLevel', ' (Rank: {0}, Lvl: {1})', ' （等级：{0}，等级：{1}）', ' (階級: {0}, 等級: {1})', '205e7889f33d69e6b85a321bc3821fa5f196674b4e4b0c6a520521b54b08c7bb'),
   field('ModDescriptionLineCleansingFireImplicit', 'Searing Exarch Implicit Modifier ({0})', '焚界者基底词缀（{0}）', '灼烙總督固定詞綴 ({0})', '2b0ebb2f3673bfab8cf757602dedbedb8c08fa7c9ab5b5dd9e92e6f086db304a'),
   field('ModDescriptionLineGreatTangleImplicit', 'Eater of Worlds Implicit Modifier ({0})', '灭界者基底词缀（{0}）', '吞噬天地固定詞綴 ({0})', 'e570d3c068ddc9f438a746c33644fc02c1790341a53bf229aee1a19e5ac1a57c'),
   field('EldritchCurrencyTier1', 'Lesser', '次级', '低階', '3bd2e8b6d8d3cf97edba247acb3c6f871ecaf11090f26e739321be118351a9f0'),
@@ -1369,5 +1384,54 @@ test('结构归一不猜译引用词缀名与标签，未知来源、级别或�
     '前缀属性 "A" 后缀属性 "B" (等阶: 1)',
     '前綴 "Healthy" (階層: 1, Tier: 2)'
   ]) assert.throws(() => parse(header), error => error.code === 'LOCALIZATION_HEADER_UNRESOLVED', header)
+})
+
+test('覆盖 PoE 3.30 全部 ModDescriptionLine 词缀头模板（简/繁/英）及直接解析一致性', () => {
+  // 1. 包装器 Rare-only / Desecrated 包裹前/后缀时保留 prefix/suffix 归类、词缀名与等阶
+  for (const locale of ['en', 'cn', 'tw']) for (const wrapper of ['ModDescriptionLineRareOnly', 'ModDescriptionLineDesecrated']) for (const role of ['Prefix', 'Suffix']) {
+    const inner = render(`ModDescriptionLine${role}`, locale, ['Healthy']) + render('ModDescriptionLineTier', locale, [1])
+    const header = render(wrapper, locale, [inner])
+    const intlItem = parse(header)
+    assert.equal(intlItem.modifiers[0].type, role.toLowerCase(), `${locale}:${wrapper}:${role}:intl`)
+    assert.equal(intlItem.modifiers[0].affixType, role.toLowerCase())
+    assert.equal(intlItem.modifiers[0].name, 'Healthy')
+    assert.equal(intlItem.modifiers[0].tier, 1)
+    assert.equal(matches(intlItem), true)
+
+    const directItem = parseItemInfo(`物品类别: 头部\n稀有度: 稀有\n测试头\n皇家战盔\n--------\n物品等级: 86\n--------\n{ ${header} }\n+120 最大生命`)
+    assert.equal(directItem.modifiers[0].type, role.toLowerCase(), `${locale}:${wrapper}:${role}:direct`)
+    assert.equal(directItem.modifiers[0].affixType, role.toLowerCase())
+    assert.equal(directItem.modifiers[0].tier, 1)
+  }
+
+  // 2. 特殊域独立词缀头（腐化基底、退化基底、附魔、秽生传奇、天灾、熔炉、怪物、Rank/RankLevel）
+  const specialCases = [
+    ['ModDescriptionLineCorruptedImplicit', 'implicit', 'corrupted'],
+    ['ModDescriptionLineDivergentImplicit', 'implicit', null],
+    ['ModDescriptionLineEnchantmentImplicit', 'enchant', 'enchant'],
+    ['ModDescriptionLineBrequelMutated', 'unique', 'foulborn'],
+    ['ModDescriptionLineHellscape', 'scourge', null],
+    ['ModDescriptionLineWeaponPassiveTreeAllocated', 'crucible', null]
+  ]
+  for (const locale of ['en', 'cn', 'tw']) for (const [id, expectedType, expectedSubtype] of specialCases) {
+    const header = render(id, locale)
+    const intlItem = parse(header)
+    assert.equal(intlItem.modifiers[0].type, expectedType, `${locale}:${id}:intl`)
+    assert.equal(intlItem.modifiers[0].sourceSubtype, expectedSubtype, `${locale}:${id}:subtype`)
+    if (id === 'ModDescriptionLineBrequelMutated') assert.equal(intlItem.isMutated, true)
+
+    const directItem = parseItemInfo(`物品类别: 头部\n稀有度: 稀有\n测试头\n皇家战盔\n--------\n物品等级: 86\n--------\n{ ${header} }\n+120 最大生命`)
+    assert.equal(directItem.modifiers[0].type, expectedType, `${locale}:${id}:direct`)
+    assert.equal(directItem.modifiers[0].sourceSubtype, expectedSubtype, `${locale}:${id}:direct-subtype`)
+  }
+
+  for (const locale of ['en', 'cn', 'tw']) {
+    const monsterItem = parse(render('ModDescriptionLineMonster', locale))
+    assert.ok(monsterItem.canonicalText.includes('{ Monster Modifier }'), `${locale}:monster`)
+    const rankOnly = parse(render('ModDescriptionLinePrefix', locale, ['Healthy']) + render('ModDescriptionLineRank', locale, [2]))
+    assert.equal(rankOnly.modifiers[0].type, 'prefix', `${locale}:rank`)
+    const rankLevel = parse(render('ModDescriptionLineSuffix', locale, ['Healthy']) + render('ModDescriptionLineRankLevel', locale, [2, 80]))
+    assert.equal(rankLevel.modifiers[0].type, 'suffix', `${locale}:rankLevel`)
+  }
 })
 })()

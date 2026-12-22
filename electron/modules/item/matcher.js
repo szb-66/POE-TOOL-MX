@@ -200,7 +200,7 @@ const FLASK_CATEGORIES = new Set([
   '生命药剂', '魔力药剂', '复合药剂', '功能药剂',
   'Life Flasks', 'Mana Flasks', 'Hybrid Flasks', 'Utility Flasks'
 ])
-const EXPLICIT_MODIFIER_TYPES = new Set(['prefix', 'suffix', 'fractured', 'crafted'])
+const EXPLICIT_MODIFIER_TYPES = new Set(['prefix', 'suffix', 'explicit', 'fractured', 'crafted'])
 
 function isFlaskCategory(category = '') {
   const text = String(category || '').trim()

@@ -984,7 +984,7 @@ def ensure_scouring_preprocessable(result):
 def explicit_affix_count(result):
     modifiers = result.get("modifiers", []) if isinstance(result, dict) else []
     if isinstance(modifiers, list) and modifiers:
-        counted_types = {"prefix", "suffix", "fractured", "crafted"}
+        counted_types = {"prefix", "suffix", "explicit", "fractured", "crafted"}
         structured = [
             modifier for modifier in modifiers
             if isinstance(modifier, dict) and modifier.get("type") in counted_types

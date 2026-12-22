@@ -34,7 +34,8 @@ import _m6_assert from 'node:assert/strict'
 import { createHash as _m6_createHash } from 'node:crypto'
 import { readFileSync as _m6_readFileSync } from 'node:fs'
 import { LocalizationRuntime as _m6_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
-import { matchMapRequirements as _m6_matchMapRequirements } from '../electron/modules/item/matcher.js'
+import { evaluateAlterationPlan as _m6_evaluateAlterationPlan, matchAffixes as _m6_matchAffixes, matchMapRequirements as _m6_matchMapRequirements } from '../electron/modules/item/matcher.js'
+import { parseItemInfo as _m6_parseItemInfo } from '../electron/modules/item/parser.js'
 import _m7_test from 'node:test'
 import _m7_assert from 'node:assert/strict'
 import { readFile as _m7_readFile } from 'node:fs/promises'
@@ -1412,6 +1413,9 @@ await (async () => {
   const readFileSync = _m6_readFileSync
   const LocalizationRuntime = _m6_LocalizationRuntime
   const matchMapRequirements = _m6_matchMapRequirements
+  const matchAffixes = _m6_matchAffixes
+  const evaluateAlterationPlan = _m6_evaluateAlterationPlan
+  const parseItemInfo = _m6_parseItemInfo
 const catalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url)))
 const hash = value => createHash('sha256').update(String(value)).digest('hex')
 const signed = entry => ({ ...entry, sourceHash: hash(entry.en) })
@@ -1483,6 +1487,52 @@ const entries = [
     kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
     id: 'map_area_contains_mirage', field: 'variant:0',
     en: 'Area contains a Mirage', cn: '区域内有一个沙海幻境', tw: '區域內含有一座蜃景'
+  }),
+  signed({
+    kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id: 'map_monsters_avoid_poison_impale_bleed_%', field: 'variant:0',
+    en: 'Monsters have a {0}% chance to avoid Poison, Impale, and Bleeding',
+    cn: '怪物有 {0}% 的几率避免中毒、穿刺、流血',
+    tw: '怪物有 {0}% 機率避免中毒、穿刺和流血'
+  }),
+  signed({
+    kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id: 'map_azmeri_league', field: 'variant:0',
+    en: 'Area contains the Viridian Wildwood',
+    cn: '区域内有维里迪安荒林',
+    tw: '區域內含有翠綠荒林'
+  }),
+  signed({
+    kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id: 'map_monsters_critical_strike_damage_taken_+%', field: 'variant:1',
+    en: 'Monsters take {0}% reduced Extra Damage from Critical Strikes',
+    cn: '怪物受到的暴击伤害降低 {0}%',
+    tw: '減少 {0}% 怪物承受的暴擊傷害'
+  }),
+  signed({
+    kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id: 'map_monsters_gain_power_charge_on_hit_%', field: 'variant:0',
+    en: 'Monsters gain a Power Charge on Hit',
+    cn: '怪物在击中时获得暴击球',
+    tw: '怪物擊中時獲得 1 顆暴擊球'
+  }),
+  signed({
+    kind: 'dat', table: 'mods', id: 'MapMonsterAvoidPoisonImpaleBleed', field: 'Name',
+    en: 'Impervious', cn: '避毒的', tw: '無畏的'
+  }),
+  signed({
+    kind: 'dat', table: 'mods', id: 'MapViridianWildwood', field: 'Name',
+    en: 'of the Woods', cn: '森林之', tw: '森林之'
+  }),
+  signed({
+    kind: 'dat', table: 'mods', id: 'MapMonsterPowerCharges', field: 'Name',
+    en: 'of Power', cn: '暴击之', tw: '暴擊之'
+  }),
+  signed({
+    kind: 'dat', table: 'clientstrings', id: 'ItemDescriptionMap', field: 'Text',
+    en: 'Travel to a Map of this tier or lower by using this in a personal Map Device. Maps can only be used once. ',
+    cn: '在私人地图装置中使用该物品，前往该等阶或更低等阶的地图。只能被使用一次。',
+    tw: '透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。'
   })
 ]
 
@@ -1588,7 +1638,13 @@ test('支持 稀有限定 / Rare-only 及新增详细词缀头，并归入显性
     revision: () => 'fixture',
     catalog: () => catalog
   })
-  for (const header of ['{ 稀有限定 (等阶：1) }', '{ Rare-only (Tier: 1) }']) {
+  for (const header of [
+    '{ 仅限稀有 (等阶：1) }',
+    '{ 僅限稀有 (階層：1) }',
+    '{ 稀有限定 (等阶：1) }',
+    '{ Rare-only (Tier: 1) }',
+    '{ Rare-Only (Tier: 1) }'
+  ]) {
     const item = runtime.parseItem(makeMap([header, '区域内有一个沙海幻境']), 'fixture')
     assert.deepEqual(item.explicitMods, ['Area contains a Mirage'])
     assert.equal(item.modifiers[0].type, 'explicit')
@@ -1611,6 +1667,166 @@ test('支持 稀有限定 / Rare-only 及新增详细词缀头，并归入显性
   ]) {
     const item = runtime.parseItem(makeMap([header, '怪物免疫诅咒']), 'fixture')
     assert.ok(item.canonicalText.includes('Monsters are Hexproof'), header)
+  }
+})
+
+test('实机复现 T16 地图（含 { 仅限稀有 后缀属性 "森林之" (等阶：1) } 及繁/英变体）准确归类为后缀并支持洗词与制作匹配', () => {
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => entries,
+    revision: () => 'fixture',
+    catalog: () => catalog
+  })
+  const realMapCn = `物品类别: 地图
+稀 有 度: 稀有
+暴行 密境
+地图（16阶）
+--------
+异界掉落: +46% (augmented)
+物品稀有度: +28% (augmented)
+怪物群大小: +18% (augmented)
+--------
+物品等级: 83
+--------
+怪物等级: 83
+--------
+{ 前缀属性 "避毒的" (等阶：1)— 物理,混沌,攻擊,異常狀態 }
+怪物有 50% 的几率避免中毒、穿刺、流血
+{ 仅限稀有 后缀属性 "森林之" (等阶：1) }
+区域内有维里迪安荒林
+{ 后缀属性 "坚韧之" (等阶：1)— 傷害,暴擊 }
+怪物受到的暴击伤害降低 36(36-40)%
+{ 后缀属性 "暴击之" (等阶：1) }
+怪物在击中时获得暴击球
+--------
+在私人地图装置中使用该物品，前往该等阶或更低等阶的地图。只能被使用一次。`
+
+  const realMapTw = `物品種類: 地圖
+稀 有 度: 稀有
+暴行 密境
+地圖（16階）
+--------
+異界掉落: +46% (augmented)
+物品稀有度: +28% (augmented)
+怪物群大小: +18% (augmented)
+--------
+物品等級: 83
+--------
+怪物等級: 83
+--------
+{ 前綴 "無畏的" (階層：1)— 物理,混沌,攻擊,異常狀態 }
+怪物有 50% 機率避免中毒、穿刺和流血
+{ 稀有限定 後綴 "森林之" (階層：1) }
+區域內含有翠綠荒林
+{ 後綴 "堅韌之" (階層：1)— 傷害,暴擊 }
+減少 36(36-40)% 怪物承受的暴擊傷害
+{ 後綴 "暴擊之" (階層：1) }
+怪物擊中時獲得 1 顆暴擊球
+--------
+透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。`
+
+  const realMapEn = `Item Class: Maps
+Rarity: Rare
+Atrocity Maze
+Map (Tier 16)
+--------
+Atlas Drops: +46% (augmented)
+Item Rarity: +28% (augmented)
+Monster Pack Size: +18% (augmented)
+--------
+Item Level: 83
+--------
+Monster Level: 83
+--------
+{ Prefix Modifier "Impervious" (Tier: 1) — Physical, Chaos, Attack, Ailment }
+Monsters have a 50% chance to avoid Poison, Impale, and Bleeding
+{ Rare-only Suffix Modifier "of the Woods" (Tier: 1) }
+Area contains the Viridian Wildwood
+{ Suffix Modifier "of Toughness" (Tier: 1) — Damage, Critical }
+Monsters take 36(36-40)% reduced Extra Damage from Critical Strikes
+{ Suffix Modifier "of Power" (Tier: 1) }
+Monsters gain a Power Charge on Hit
+--------
+Travel to a Map of this tier or lower by using this in a personal Map Device. Maps can only be used once.`
+
+  for (const [label, text] of [
+    ['cn', realMapCn],
+    ['tw-rare-only', realMapTw],
+    ['tw-alt', realMapTw.replace('稀有限定', '僅限稀有')],
+    ['en', realMapEn],
+    ['en-titlecase', realMapEn.replace('Rare-only', 'Rare-Only')]
+  ]) {
+    const parsed = runtime.parseItem(text, 'fixture')
+    assert.equal(parsed.category, '异界地图', label)
+    assert.equal(parsed.rarity, '稀有', label)
+    assert.equal(parsed.mapTier, 16, label)
+    assert.equal(parsed.atlasDrops, 46, label)
+    assert.equal(parsed.itemRarity, 28, label)
+    assert.equal(parsed.monsterPackSize, 18, label)
+    assert.equal(parsed.affixFormatUnsupported, false, label)
+    assert.equal(parsed.modifiers.length, 4, label)
+
+    const wildwood = parsed.modifiers[1]
+    assert.equal(wildwood.type, 'suffix', label)
+    assert.equal(wildwood.affixType, 'suffix', label)
+    assert.equal(wildwood.name, 'of the Woods', label)
+    assert.equal(wildwood.tier, 1, label)
+    assert.equal(wildwood.text, 'Area contains the Viridian Wildwood', label)
+    assert.ok(parsed.explicitMods.includes('Area contains the Viridian Wildwood'), label)
+    assert.ok(parsed.detailedMods.some(mod => mod.type === 'suffix' && mod.text === 'Area contains the Viridian Wildwood'), label)
+
+    // 地图洗词黑白名单与必出词缀匹配（中文/繁体/英文均生效）
+    for (const term of ['区域内有维里迪安荒林', '维里迪安荒林', '區域內含有翠綠荒林', 'Viridian Wildwood']) {
+      assert.equal(matchMapRequirements(parsed, { targetKind: 'atlas', match: { whitelist: [term] } }).isMatch, true, `${label}:white:${term}`)
+      assert.equal(matchMapRequirements(parsed, { targetKind: 'atlas', match: { blacklist: [term] } }).isMatch, false, `${label}:black:${term}`)
+      assert.equal(matchMapRequirements(parsed, { targetKind: 'atlas', match: { requiredMods: [term] } }).isMatch, true, `${label}:req:${term}`)
+    }
+
+    // 装备制作词缀匹配（必选/挑选与阶级门槛）
+    assert.equal(matchAffixes(parsed, [{ requiredAffixes: [{ keyword: '维里迪安荒林', minTier: 1 }], selectedAffixes: [] }]).isMatch, true, `${label}:affix-req`)
+    assert.equal(matchAffixes(parsed, [{ requiredAffixes: [], selectedAffixes: [{ keyword: 'Viridian Wildwood', minTier: 1 }], selectedCount: 1 }]).isMatch, true, `${label}:affix-sel`)
+  }
+
+  // 国服原生直解析（不经国际服翻译）同样正确归类为 suffix 并保留中文词条与词缀名
+  const cnDirect = parseItemInfo(realMapCn)
+  assert.equal(cnDirect.modifiers[1].type, 'suffix')
+  assert.equal(cnDirect.modifiers[1].affixType, 'suffix')
+  assert.equal(cnDirect.modifiers[1].name, '森林之')
+  assert.equal(cnDirect.modifiers[1].tier, 1)
+  assert.equal(cnDirect.modifiers[1].text, '区域内有维里迪安荒林')
+  assert.equal(matchMapRequirements(cnDirect, { targetKind: 'atlas', match: { whitelist: ['区域内有维里迪安荒林'] } }).isMatch, true)
+  assert.equal(matchMapRequirements(cnDirect, { targetKind: 'atlas', match: { blacklist: ['维里迪安荒林'] } }).isMatch, false)
+  assert.equal(matchAffixes(cnDirect, [{ requiredAffixes: [{ keyword: '区域内有维里迪安荒林', minTier: 1 }], selectedAffixes: [] }]).isMatch, true)
+
+  // 改造/增幅/富豪规划：含 Rare-only 后缀的装备准确计入显性词缀槽位
+  const singleRareOnlySuffixItem = parseItemInfo([
+    '物品类别: 戒指',
+    '稀 有 度: 魔法',
+    '森林之 珊瑚戒指',
+    '--------',
+    '物品等级: 84',
+    '--------',
+    '{ 仅限稀有 后缀属性 "森林之" (等阶：1) }',
+    '区域内有维里迪安荒林'
+  ].join('\n'))
+  assert.equal(singleRareOnlySuffixItem.modifiers[0].type, 'suffix')
+  const altPlan = evaluateAlterationPlan(singleRareOnlySuffixItem, [{
+    requiredAffixes: [{ keyword: '区域内有维里迪安荒林', minTier: 1 }, { keyword: '最大生命' }],
+    selectedAffixes: []
+  }], { enableAugmentation: true })
+  assert.equal(altPlan.shouldAugment, true)
+
+  // 安全边界：损坏、截断、未知结构词仍严格阻断
+  for (const invalidHeader of [
+    '{ 仅限稀有 未知修饰 后缀属性 "森林之" (等阶：1) }',
+    '{ Rare-only UnknownTag Suffix Modifier "of the Woods" (Tier: 1) }',
+    '{ 仅限稀有 后缀属性 "森林之" (等阶：1)'
+  ]) {
+    assert.throws(
+      () => runtime.parseItem(makeMap([invalidHeader, '区域内有维里迪安荒林']), 'fixture'),
+      error => error.code === 'LOCALIZATION_HEADER_UNRESOLVED',
+      invalidHeader
+    )
   }
 })
 })()
