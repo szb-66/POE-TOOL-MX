@@ -17,6 +17,7 @@ import {
   evaluateSwapHealthImpact
 } from '../electron/modules/pobAdvisor/healthModel.js'
 import { analyzeResistanceProfile } from '../electron/modules/pobAdvisor/resistanceMechanics.js'
+import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
 import { TradeAdvisor, sortTradeCandidates } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
 import { runLocalOptimizers } from '../electron/modules/pobAdvisor/optimizers.js'
 import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
@@ -337,17 +338,287 @@ test('v2.4 boundaries: explicit non-CI life=1->2 never misclassified as CI acros
     }
   })
 
-  const profile1 = analyzeResistanceProfile(snap1)
-  assert.equal(profile1.flags.chaosInoculation, false, '显式 chaosInoculation=false 时绝不可按 life=1 误判 CI')
-  assert.equal(profile1.elements.chaos.exempt, false)
+  // Opt-in diagnostic profile respects explicit chaosInoculation=false; default preserves legacy b1f3ea21 guard contract
+  const profile1Display = analyzeResistanceProfile(snap1, { respectExplicitNonCi: true })
+  assert.equal(profile1Display.flags.chaosInoculation, false, '诊断展示口径在显式 chaosInoculation=false 时绝不可按 life=1 误判 CI')
+  assert.equal(profile1Display.elements.chaos.exempt, false)
+  const profile1Legacy = analyzeResistanceProfile(snap1)
+  assert.equal(profile1Legacy.flags.chaosInoculation, true, '默认 guard 口径须保留 b1f3ea21 兼容行为以确保候选筛选不变')
 
   const diag1 = runDiagnostics(snap1, { scenario: 'pinnacle' })
   assert.ok(diag1.criticalCount >= 1)
-  assert.equal(diag1.resistanceProfile.flags.chaosInoculation, false)
+  assert.equal(diag1.displayResistanceProfile.flags.chaosInoculation, false)
+  assert.equal(diag1.resistanceProfile.flags.chaosInoculation, true)
 
   const swap = evaluateSwapHealthImpact(snap1, snap1.metrics, snap2.metrics, {}, { scenario: 'pinnacle' })
   assert.equal(swap.comparable, true)
   assert.ok(swap.healthDeltaExact >= -1e-9, `显式非CI生命1→2与混抗一击1→2不可倒扣: ${swap.healthDeltaExact}`)
+})
+
+test('GPT audit fix 1: simulated old online lacking after.defenseMechanics keeps b1f3ea21 candidate/ranking for explicit non-CI while preserving chaos risk warning in display', async () => {
+  const baseSnap = makeHealthySnapshot({
+    metrics: {
+      chaosInoculation: false,
+      life: 1,
+      lifeUnreserved: 1,
+      energyShield: 6000,
+      chaosRes: 75,
+      chaosResMax: 75,
+      primaryDps: 3_000_000,
+      ehp: 90_000
+    }
+  })
+  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
+  // Legacy resistanceProfile preserves b1f3ea21 guard contract; display & healthModel treat as non-CI
+  assert.equal(diag.resistanceProfile.elements.chaos.exempt, true)
+  assert.equal(diag.displayResistanceProfile.elements.chaos.exempt, false)
+  assert.equal(diag.healthModel.resistanceProfile.flags.chaosInoculation, false)
+
+  const advisor = new TradeAdvisor({
+    tradeClient: null,
+    priceCheckService: null,
+    server: { id: 'international', language: 'en' }
+  })
+  const listingRecords = [{
+    listingId: 'nonci-chaos-drop',
+    sourceKind: 'rare',
+    routeKey: 'weighted_main',
+    queryId: 'q-nonci',
+    entry: {
+      id: 'nonci-chaos-drop',
+      listing: { price: { amount: 5, currency: 'divine' }, account: { name: 'seller_x' } },
+      item: {
+        name: 'DPS Ring', typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2,
+        ilvl: 84, corrupted: true, explicitMods: ['+14% increased Cast Speed']
+      }
+    }
+  }]
+  // Simulated old online runtime: omits after.defenseMechanics, chaosRes drops 75 -> 55, DPS +14%
+  const oldOnlineRuntime = {
+    mode: 'online',
+    evaluateCandidateItems: async (params) => ({
+      results: (params.candidates || []).map(c => ({
+        id: c.id,
+        ok: true,
+        before: { ...baseSnap.metrics },
+        after: {
+          ...baseSnap.metrics,
+          primaryDps: 3_420_000,
+          chaosRes: 55
+          // intentionally NO defenseMechanics (old online payload)
+        },
+        delta: { dpsPct: 14, ehpPct: 0, lifeDiff: 0, esDiff: 0 }
+      }))
+    })
+  }
+  const res = await advisor.evaluateListingBatch({
+    runtime: oldOnlineRuntime,
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 20 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    slotInfo: baseSnap.slots[1],
+    slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
+    listingRecords,
+    dcRate: 150
+  })
+
+  // Candidate MUST remain recommended (NOT intercepted as CHAOS_RES_UNCAP) to preserve b1f3ea21
+  assert.deepEqual(res.recommended.map(c => c.id), ['trade:Ring 1:nonci-chaos-drop'])
+  assert.equal(res.intercepted.length, 0)
+  // Read-only swapHealthImpact STILL warns about real chaos res drop 75 -> 55
+  const impact = res.recommended[0].swapHealthImpact
+  assert.ok(impact.tradeoffs.some(t => t.code === 'CHAOS_RES_DROP'), '展示层仍须保留真实混抗 75%->55% 下降风险警告')
+  const uiFmt = formatSwapHealthDisplay(res.recommended[0])
+  assert.ok(uiFmt.riskLines.some(r => r.text.includes('混抗 75% → 55%')))
+})
+
+test('GPT audit fix 2: unified unknown vs N/A vs effective zero across healthModel, swapHealthDisplay, diagnostics, and Top 3', () => {
+  const base = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Fireball' },
+    metrics: {
+      isAttackSkill: false,
+      isSpellSkill: true,
+      hitChance: 65,
+      hitChanceKnown: true,
+      netLifeRegen: 320,
+      netLifeRegenKnown: true,
+      lifeLeechRate: 0,
+      manaUnreserved: 0,
+      effectiveCastPool: 0,
+      manaUnreservedKnown: false,
+      manaCost: 22
+    },
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Fireball', level: 20, quality: 20, enabled: true }] }]
+  })
+
+  // 2a. Spell with 65% hitChance (N/A) + unknown mana 0 must NOT produce hit/mana findings or Top 3 redline
+  const diagSpell = runDiagnostics(base, { scenario: 'pinnacle' })
+  assert.equal(diagSpell.findings.some(f => f.title.includes('命中率')), false, '法术 65% 命中绝不可在旧诊断报错')
+  assert.equal(diagSpell.findings.some(f => f.title.includes('魔力') || f.title.includes('蓝耗')), false, '未知魔力 0 绝不可报缺蓝')
+  const top3Spell = buildTopPriorityActions({
+    snapshot: base,
+    diagnostics: diagSpell,
+    overview: [],
+    localOptimizations: { gems: [], anoints: { items: [] }, passives: { items: [] } }
+  }, 3)
+  assert.equal(top3Spell.some(t => String(t.title || '').includes('命中')), false, '法术 65% 命中绝不可进入 Top 3')
+  assert.equal(diagSpell.healthModel.blockers.some(b => b.code === 'SKILL_UNCASTABLE' || b.code === 'MANA_OVER_RESERVED'), false)
+  assert.equal(diagSpell.healthModel.subItemStatuses.castPool, 'unknown')
+
+  // 2b. Effective zero (manaUnreservedKnown=true, manaUnreserved=0, manaCost=22) MUST still flag real shortage!
+  const effectiveZeroMana = makeHealthySnapshot({
+    metrics: { manaUnreserved: 0, effectiveCastPool: 0, manaUnreservedKnown: true, manaCost: 22 }
+  })
+  const diagZeroMana = runDiagnostics(effectiveZeroMana, { scenario: 'pinnacle' })
+  assert.ok(diagZeroMana.findings.some(f => f.title.includes('未保留魔力低于主技能蓝耗')), '已知真实 0 剩余魔力必须保留缺蓝警告')
+  assert.ok(diagZeroMana.healthModel.blockers.some(b => b.code === 'SKILL_UNCASTABLE'), '已知真实 0 剩余魔力必须保留无法施法阻断')
+
+  // 2c. Effective zero hitChance on attack skill (hitChanceKnown=true, hitChance=0) vs unknown (hitChanceKnown=false)
+  const atkUnknownHit = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Lightning Arrow' },
+    metrics: { isAttackSkill: true, isSpellSkill: false, hitChance: 0, hitChanceKnown: false }
+  })
+  assert.equal(runDiagnostics(atkUnknownHit).findings.some(f => f.title.includes('命中率')), false)
+  const atkZeroHit = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Lightning Arrow' },
+    metrics: { isAttackSkill: true, isSpellSkill: false, hitChance: 0, hitChanceKnown: true }
+  })
+  assert.ok(runDiagnostics(atkZeroHit).findings.some(f => f.severity === 'critical' && f.title.includes('命中率')))
+
+  // 2d. Unknown netLifeRegen placeholder 0 must NOT emit fake REGEN_DROP tradeoff or score as RECOVERY_WEAK!
+  const swapUnknownRegen = evaluateSwapHealthImpact(
+    base,
+    { ...base.metrics, manaUnreserved: 150, effectiveCastPool: 150, manaUnreservedKnown: true, netLifeRegen: 320, netLifeRegenKnown: true },
+    { ...base.metrics, manaUnreserved: 150, effectiveCastPool: 150, manaUnreservedKnown: true, netLifeRegen: 0, netLifeRegenKnown: false, lifeLeechRate: 0 },
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(swapUnknownRegen.comparable, false)
+  assert.equal(swapUnknownRegen.healthDelta, null)
+  assert.equal(swapUnknownRegen.tradeoffs.some(t => t.code === 'REGEN_DROP'), false, 'netLifeRegenKnown=false 占位 0 绝不可输出 320->0 净秒回下降代价')
+  const uiUnknownRegen = formatSwapHealthDisplay(swapUnknownRegen)
+  assert.equal(uiUnknownRegen.badgeText, '健康分不可比')
+  assert.equal(uiUnknownRegen.riskLines.some(r => r.text.includes('320/s → 0/s')), false)
+
+  // Unknown netLifeRegen=0 with no positive leech -> recovery pillar marks primaryRecovery as unknown (not RECOVERY_WEAK)
+  const unknownRecEval = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { netLifeRegen: 0, netLifeRegenKnown: false, lifeLeechRate: 0, netEsRegen: 0, netEsRegenKnown: false, esLeechRate: 0, energyShieldRecharge: 0 }
+  }), { scenario: 'pinnacle' })
+  assert.equal(unknownRecEval.subItemStatuses.primaryRecovery, 'unknown')
+  assert.equal(unknownRecEval.defects.some(d => d.code === 'RECOVERY_WEAK'), false)
+
+  // Effective zero netLifeRegen=0 (known=true) with 0 leech -> MUST still flag RECOVERY_WEAK!
+  const zeroRecEval = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { netLifeRegen: 0, netLifeRegenKnown: true, lifeLeechRate: 0, netEsRegen: 0, netEsRegenKnown: true, esLeechRate: 0, energyShieldRecharge: 0 }
+  }), { scenario: 'pinnacle' })
+  assert.equal(zeroRecEval.subItemStatuses.primaryRecovery, 'applicable')
+  assert.ok(zeroRecEval.defects.some(d => d.code === 'RECOVERY_WEAK'))
+})
+
+test('GPT audit fix 3: MoM actual ratio & pool (0%/10%/40%), EB+MoM no double-count, old-online fallback, and live PoB 3.30 sharedMindOverMatter', { timeout: 120_000 }, async t => {
+  // 3a. Unit math verification: exact ratio L * r / (1 - r) & zero ES double-count
+  const mom0 = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { life: 4500, lifeUnreserved: 4500, energyShield: 1000, manaUnreserved: 2000, mindOverMatter: false, mindOverMatterPct: 0, mindOverMatterKnown: true, eldritchBattery: false }
+  }), { scenario: 'pinnacle' })
+  const mom10 = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { life: 4500, lifeUnreserved: 4500, energyShield: 1000, manaUnreserved: 2000, mindOverMatter: true, mindOverMatterPct: 10, mindOverMatterKnown: true, eldritchBattery: false }
+  }), { scenario: 'pinnacle' })
+  const mom40 = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { life: 4500, lifeUnreserved: 4500, energyShield: 1000, manaUnreserved: 2000, mindOverMatter: true, mindOverMatterPct: 40, mindOverMatterKnown: true, eldritchBattery: false }
+  }), { scenario: 'pinnacle' })
+
+  assert.equal(mom0.defensivePoolBreakdown.momBufferPool, 0)
+  // At 10%: min(2000, 4500 * 0.1/0.9 = 500) = 500 (NOT 4500 * 0.67 = 3015!); ES=1000 counted once in defensiveEsPool
+  assert.equal(mom10.defensivePoolBreakdown.mindOverMatterPct, 10)
+  assert.equal(mom10.defensivePoolBreakdown.momBufferPool, 500)
+  assert.equal(mom10.defensivePoolBreakdown.defensiveEsPool, 1000)
+  // At 40%: min(2000, 4500 * 0.4/0.6 = 3000) = 2000 (capped by available unreserved mana, NOT double-counting ES!)
+  assert.equal(mom40.defensivePoolBreakdown.mindOverMatterPct, 40)
+  assert.equal(mom40.defensivePoolBreakdown.momBufferPool, 2000)
+  assert.equal(mom40.defensivePoolBreakdown.defensiveEsPool, 1000)
+  assert.ok(mom40.defensivePoolBreakdown.primaryPool > mom10.defensivePoolBreakdown.primaryPool)
+  assert.ok(mom10.defensivePoolBreakdown.primaryPool > mom0.defensivePoolBreakdown.primaryPool)
+
+  // 3b. EB + MoM: defensiveEsPool = 0, availableMomResource = mana(500) + ES(1800) = 2300, capped by L * r / (1 - r)
+  const ebMom10 = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { life: 4500, lifeUnreserved: 4500, energyShield: 1800, manaUnreserved: 500, mindOverMatter: true, mindOverMatterPct: 10, mindOverMatterKnown: true, eldritchBattery: true }
+  }), { scenario: 'pinnacle' })
+  const ebMom40 = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { life: 4500, lifeUnreserved: 4500, energyShield: 1800, manaUnreserved: 500, mindOverMatter: true, mindOverMatterPct: 40, mindOverMatterKnown: true, eldritchBattery: true }
+  }), { scenario: 'pinnacle' })
+  assert.equal(ebMom10.defensivePoolBreakdown.defensiveEsPool, 0)
+  assert.equal(ebMom10.defensivePoolBreakdown.momBufferPool, 500) // min(500+1800, 500) = 500
+  assert.equal(ebMom40.defensivePoolBreakdown.defensiveEsPool, 0)
+  assert.equal(ebMom40.defensivePoolBreakdown.momBufferPool, 2300) // min(500+1800, 3000) = 2300, zero double-count
+
+  // 3c. Old-online fallback when mindOverMatterPct is absent: infers from chest mod 10% + keystone 40%
+  const oldOnline10 = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { life: 4500, lifeUnreserved: 4500, energyShield: 0, manaUnreserved: 2000, eldritchBattery: false },
+    slots: [
+      { slotName: 'Body Armour', equipped: true, name: 'Test Chest', mods: ['10% of Damage is taken from Mana before Life'] }
+    ]
+  }), { scenario: 'pinnacle' })
+  assert.equal(oldOnline10.defensivePoolBreakdown.mindOverMatterPct, 10)
+  assert.equal(oldOnline10.defensivePoolBreakdown.momBufferPool, 500)
+
+  // 3d. Live Headless PoB 3.30 verification: synthetic Fireball + 0% / 10% / 40% DamageTakenFromManaBeforeLife chest
+  const cfgPath = path.join(process.env.APPDATA || '', '流放助手', 'pob-launcher.json')
+  const pobDir = fs.existsSync(cfgPath) ? resolvePobPortableDir(JSON.parse(fs.readFileSync(cfgPath, 'utf8'))) : ''
+  if (!pobDir) {
+    t.skip('本地未安装 PathOfBuildingCommunity-Portable，跳过真实 PoB 3.30 MoM 联测')
+    return
+  }
+  const makeFireballXml = (chestModLine = '') => [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<PathOfBuilding>',
+    '\t<Build level="90" targetVersion="3_0" className="Witch" ascendClassName="Elementalist" mainSocketGroup="1"/>',
+    '\t<Tree activeSpec="1"><Spec classId="3" ascendClassId="2" nodes="54447,57226,57283,61981" treeVersion="3_30"><Sockets/></Spec></Tree>',
+    `\t<Items activeItemSet="1"><Item id="1">\nRarity: RARE\nMoM Test Chest\nSimple Robe\nImplicits: 0\n+120 to maximum Life\n+400 to maximum Mana\n${chestModLine}\n</Item><ItemSet id="1"><Slot name="Body Armour" itemId="1"/></ItemSet></Items>`,
+    '\t<Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Fireball" skillId="Fireball"/></Skill></SkillSet></Skills>',
+    '\t<Config activeConfigSet="1"><ConfigSet id="1"/></Config>',
+    '</PathOfBuilding>'
+  ].join('\n')
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ state: { directory: path.dirname(pobDir) } })
+  })
+  try {
+    const snap0 = await runtime.call('loadBuildXml', { xml: makeFireballXml(''), mainSocketGroup: 1 })
+    const snap10 = await runtime.call('loadBuildXml', { xml: makeFireballXml('10% of Damage is taken from Mana before Life'), mainSocketGroup: 1 })
+    const snap40 = await runtime.call('loadBuildXml', { xml: makeFireballXml('40% of Damage is taken from Mana before Life'), mainSocketGroup: 1 })
+
+    assert.equal(snap0.metrics.mindOverMatterKnown, true)
+    assert.equal(snap0.metrics.mindOverMatter, false)
+    assert.equal(snap0.metrics.mindOverMatterPct, 0)
+
+    assert.equal(snap10.metrics.mindOverMatterKnown, true)
+    assert.equal(snap10.metrics.mindOverMatter, true)
+    assert.equal(snap10.metrics.mindOverMatterPct, 10)
+
+    assert.equal(snap40.metrics.mindOverMatterKnown, true)
+    assert.equal(snap40.metrics.mindOverMatter, true)
+    assert.equal(snap40.metrics.mindOverMatterPct, 40)
+
+    assert.ok(snap10.metrics.physMaxHit > snap0.metrics.physMaxHit, `10% MoM 物理一击线应高于 0%: ${snap0.metrics.physMaxHit} -> ${snap10.metrics.physMaxHit}`)
+    assert.ok(snap40.metrics.physMaxHit > snap10.metrics.physMaxHit, `40% MoM 物理一击线应高于 10%: ${snap10.metrics.physMaxHit} -> ${snap40.metrics.physMaxHit}`)
+
+    const ev0 = evaluateBuildHealth(snap0, { scenario: 'pinnacle' })
+    const ev10 = evaluateBuildHealth(snap10, { scenario: 'pinnacle' })
+    const ev40 = evaluateBuildHealth(snap40, { scenario: 'pinnacle' })
+    assert.equal(ev0.defensivePoolBreakdown.momBufferPool, 0)
+    assert.ok(ev10.defensivePoolBreakdown.momBufferPool > 0, '真实 PoB 3.30 10% MoM 应产出正数缓冲池')
+    assert.ok(ev40.defensivePoolBreakdown.momBufferPool > ev10.defensivePoolBreakdown.momBufferPool, '真实 PoB 3.30 40% MoM 缓冲池应高于 10%')
+    assert.ok(ev40.healthScoreExact >= ev10.healthScoreExact - 1e-9)
+    assert.ok(ev10.healthScoreExact >= ev0.healthScoreExact - 1e-9)
+  } finally {
+    await runtime.dispose()
+  }
 })
 
 test('v2.4 boundaries: Lua authoritative skill types & unknown vs numeric 0 flags, attributes, and level stages', () => {

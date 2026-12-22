@@ -1,6 +1,6 @@
 import { pobLocalizer } from './localizer.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
-import { evaluateBuildHealth } from './healthModel.js'
+import { detectHitApplicable, evaluateBuildHealth } from './healthModel.js'
 import { detectMercenaryBuildProfile, getMercenaryArchetype } from '../../../shared/pobAdvisor.js'
 import { resolveDiagnosticThresholds } from '../../../shared/pobAdvisorPatchRules.js'
 
@@ -427,9 +427,13 @@ export function runDiagnostics(snapshot, options = {}) {
     })
   }
 
+  // Keep legacy resistanceProfile (respectExplicitNonCi: false) on diagnostics.resistanceProfile so
+  // tradeAdvisor / optimizers / referenceDiff / constraintGuard retain 100% b1f3ea21 filtering & ranking invariance.
+  // Use displayResistanceProfile (respectExplicitNonCi: true) strictly for diagnostic display & v2.4 healthModel.
   const resistanceProfile = analyzeResistanceProfile(snapshot)
-  const { elements, flags } = resistanceProfile
-  const mechanics = [...(resistanceProfile.mechanics || [])]
+  const displayResistanceProfile = analyzeResistanceProfile(snapshot, { respectExplicitNonCi: true })
+  const { elements, flags } = displayResistanceProfile
+  const mechanics = [...(displayResistanceProfile.mechanics || [])]
   const mercenaryConfig = options?.mercenaryConfig || null
   const mercProfile = detectMercenaryBuildProfile(snapshot, mercenaryConfig)
 
@@ -689,10 +693,10 @@ export function runDiagnostics(snapshot, options = {}) {
     add('critical', 'attributes', '角色属性不满足装备或宝石需求', attrDeficits.join('；'), '需先通过项链/戒指/天赋大点补足属性，否则部分装备或宝石会失效。')
   }
 
-  // 4. Hit Chance (attacks — exempt player utility/movement hit chance on Mercenary Carry builds; check mercenary's own hit chance instead)
+  // 4. Hit Chance (unified with healthModel.detectHitApplicable: spells/minions/RT are N/A, hitChanceKnown=false is Unknown, known 0% is real defect!)
   if (mercProfile.isMercenaryCarryArchetype) {
     const mercHit = Number(m.mercenaryHitChance)
-    if (mercProfile.isCarryConfigured && Number.isFinite(mercHit) && mercHit > 0 && mercHit < 98.5) {
+    if (mercProfile.isCarryConfigured && m.mercenaryIsAttackSkill !== false && m.mercenaryHitChance != null && Number.isFinite(mercHit) && mercHit >= 0 && mercHit < 98.5) {
       add(
         mercHit < 93 ? 'critical' : 'warning',
         'offense',
@@ -702,14 +706,20 @@ export function runDiagnostics(snapshot, options = {}) {
         { actionType: 'mercenaryConfig' }
       )
     }
-  } else if (m.hitChance > 0 && m.hitChance < 99.5) {
-    add(
-      m.hitChance < 95 ? 'critical' : 'warning',
-      'offense',
-      `攻击命中率未满（${m.hitChance.toFixed(1)}%）`,
-      '未满命中率不仅直接按比例损失输出，还会二次惩罚暴击判定。',
-      '可通过精准光环、手套/头盔/戒指命中词缀或天赋命中专精补至 100%。'
-    )
+  } else {
+    const hitCheck = detectHitApplicable(snapshot, null, mercProfile)
+    const hitVal = Number(m.hitChance)
+    const hitKnown = m.hitChanceKnown !== false && m.hitChance != null && m.hitChance !== '' && Number.isFinite(hitVal)
+    const isApplicableAttack = hitCheck.status === 'applicable'
+    if (isApplicableAttack && hitKnown && (hitVal > 0 || m.hitChanceKnown === true) && hitVal < 99.5) {
+      add(
+        hitVal < 95 ? 'critical' : 'warning',
+        'offense',
+        `攻击命中率未满（${hitVal.toFixed(1)}%）`,
+        '未满命中率不仅直接按比例损失输出，还会二次惩罚暴击判定。',
+        '可通过精准光环、手套/头盔/戒指命中词缀或天赋命中专精补至 100%。'
+      )
+    }
   }
 
   // 4b. Mercenary Carry build diagnostics (setup prompt, Link skill check, Golden Glory light radius, aura synergy)
@@ -782,8 +792,9 @@ export function runDiagnostics(snapshot, options = {}) {
     add('ok', 'defense', '法术压制已满（100%）', '法术伤害稳定减半。')
   }
 
-  // 6. Mana Reservation & Cost
-  if (!m.bloodMagic && m.manaUnreserved < 0) {
+  // 6. Mana Reservation & Cost (respect manaUnreservedKnown=false so unknown placeholder 0 is never flagged as shortage!)
+  const manaUnreservedKnown = m.manaUnreservedKnown !== false && m.manaUnreserved != null && m.manaUnreserved !== '' && Number.isFinite(Number(m.manaUnreserved))
+  if (manaUnreservedKnown && !m.bloodMagic && Number(m.manaUnreserved) < 0) {
     const activeVaalAuras = []
     for (const g of skills) {
       for (const gem of g.gems || []) {
@@ -797,7 +808,7 @@ export function runDiagnostics(snapshot, options = {}) {
       ? `检测到瓦尔光环「${activeVaalAuras.join('、')}」开启了常驻保留；若仅白嫖瓦尔技能，请在上方切换为“仅用瓦尔”。也可展开魔力保留明细核对启蒙/古灵/星团保留是否生效。`
       : '可在上方「光环与战斗配置」中关闭不常驻的光环，并对照「魔力保留明细」核对启蒙、头盔古灵、星团珠宝或专精保留词缀。'
     add('critical', 'resource', `魔力保留溢出（剩余 ${Math.round(m.manaUnreserved)}）`, `当前勾选开启的光环超过了 100% 魔力上限。${effNote}`, hint, { actionType: 'auraConfig' })
-  } else if (!m.bloodMagic && !m.eldritchBattery && m.manaCost > 0 && m.manaUnreserved < m.manaCost) {
+  } else if (manaUnreservedKnown && !m.bloodMagic && !m.eldritchBattery && Number(m.manaCost) > 0 && Number(m.manaUnreserved) < Number(m.manaCost)) {
     add('warning', 'resource', `未保留魔力低于主技能蓝耗（${Math.round(m.manaUnreserved)} < ${Math.round(m.manaCost)}）`, '实战可能出现卡蓝无法施放主技能的情况。', '通过戒指 -魔力消耗工艺台词缀、补保留或调整光环开关解决。', { actionType: 'auraConfig' })
   }
 
@@ -993,8 +1004,10 @@ export function runDiagnostics(snapshot, options = {}) {
   const hasSelfBurn = hasConstantSelfBurnSkill(snapshot)
   const specialSustainExempt = hasSpecialSustainExemption(snapshot)
 
+  const netEsKnown = m.netEsRegenKnown !== false && m.netEsRegen != null && m.netEsRegen !== '' && Number.isFinite(Number(m.netEsRegen))
+  const netLifeKnown = m.netLifeRegenKnown !== false && m.netLifeRegen != null && m.netLifeRegen !== '' && Number.isFinite(Number(m.netLifeRegen))
   if (isEsPrimaryBuild) {
-    if (m.netEsRegen != null && Number(m.netEsRegen) < -20) {
+    if (netEsKnown && Number(m.netEsRegen) < -20) {
       const netEs = Number(m.netEsRegen)
       const esLeech = Number(m.esLeechRate || 0)
       const coveredByLeech = !hasSelfBurn && (esLeech >= Math.abs(netEs) || specialSustainExempt)
@@ -1009,7 +1022,7 @@ export function runDiagnostics(snapshot, options = {}) {
         )
       }
     }
-  } else if (m.netLifeRegen != null && Number(m.netLifeRegen) < -20) {
+  } else if (netLifeKnown && Number(m.netLifeRegen) < -20) {
     const netLife = Number(m.netLifeRegen)
     const lifeLeech = Number(m.lifeLeechRate || 0)
     const coveredByLeech = !hasSelfBurn && (lifeLeech >= Math.abs(netLife) || specialSustainExempt)
@@ -1239,7 +1252,7 @@ export function runDiagnostics(snapshot, options = {}) {
     stageMode: options?.stageMode || 'smooth',
     stage: options?.stage || null,
     mercenaryConfig,
-    resistanceProfile
+    resistanceProfile: displayResistanceProfile
   })
 
   return {
@@ -1249,6 +1262,7 @@ export function runDiagnostics(snapshot, options = {}) {
     criticalCount,
     warningCount,
     resistanceProfile,
+    displayResistanceProfile,
     mechanics,
     findings,
     healthModel

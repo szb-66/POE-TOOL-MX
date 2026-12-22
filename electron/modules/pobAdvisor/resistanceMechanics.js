@@ -296,7 +296,7 @@ function collectConversionSourceNames(corpus) {
  * Prefers native PoB Lua calculation data (metrics.defenseMechanics) when present,
  * and falls back to equipment/jewel/flask/passive inspection for cached snapshots or unit tests.
  */
-export function analyzeResistanceProfile(snapshot = {}) {
+export function analyzeResistanceProfile(snapshot = {}, options = {}) {
   const m = snapshot?.metrics || {}
   const luaMech = m.defenseMechanics && typeof m.defenseMechanics === 'object' ? m.defenseMechanics : {}
   const corpus = collectEquipmentCorpus(snapshot)
@@ -345,17 +345,27 @@ export function analyzeResistanceProfile(snapshot = {}) {
     }
   }
 
-  // Detect special mechanics flags
-  // Explicit boolean chaosInoculation === false MUST override the legacy life === 1 heuristic
-  // unless Chaos Inoculation keystone is actually allocated.
+  // Detect special mechanics flags.
+  // Default behavior preserves legacy b1f3ea21 contract so constraintGuard / tradeAdvisor
+  // candidate filtering & ranking stay 100% invariant (including old online payloads lacking
+  // after.defenseMechanics). Diagnostic/display callers opt in via { respectExplicitNonCi: true }.
   const hasCiKeystone = corpus.keystones.has('chaos inoculation') || corpus.keystones.has('混沌免疫')
-  const explicitNonCi = m.chaosInoculation === false && !hasCiKeystone
+  const respectExplicitNonCi = Boolean(options?.respectExplicitNonCi)
+  const explicitNonCi = respectExplicitNonCi && m.chaosInoculation === false && !hasCiKeystone
   const chaosInoculation = explicitNonCi
     ? false
     : Boolean(
-        m.chaosInoculation === true ||
-        hasCiKeystone ||
-        (m.chaosInoculation === undefined && m.life != null && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
+        respectExplicitNonCi
+          ? (
+              m.chaosInoculation === true ||
+              hasCiKeystone ||
+              (m.chaosInoculation === undefined && m.life != null && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
+            )
+          : (
+              m.chaosInoculation ||
+              hasCiKeystone ||
+              (m.life != null && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
+            )
       )
 
   const doryaniPrototype = Boolean(

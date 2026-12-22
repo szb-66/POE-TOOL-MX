@@ -533,16 +533,19 @@ export function normalizeMaxHitForResistance(rawMaxHit, elemKey, resVal, reqFloo
  *      numeric hitChance so 99 -> 100 can NEVER trigger a status-flip inversion!).
  *   4. On confirmed Attack skills, numeric 0 -> 'applicable' (score 0); undefined -> 'unknown'.
  */
-export function detectHitApplicable(snapshot, corpus, mercProfile) {
+export function detectHitApplicable(snapshot, corpus = null, mercProfile = null) {
   const m = snapshot?.metrics || {}
-  if (mercProfile.isMercenaryCarryArchetype) {
-    if (!mercProfile.isCarryConfigured) return { applicable: false, status: 'unknown', reason: '佣兵主 C 未配置' }
+  const resolvedCorpus = typeof corpus === 'string' ? corpus : collectTextCorpus(snapshot)
+  const resolvedMerc = mercProfile || defaultDetectMercenaryBuildProfile(snapshot, null)
+  if (resolvedMerc.isMercenaryCarryArchetype) {
+    if (!resolvedMerc.isCarryConfigured) return { applicable: false, status: 'unknown', reason: '佣兵主 C 未配置' }
     if (m.mercenaryIsAttackSkill === false) return { applicable: false, status: 'na', reason: '佣兵主技能非攻击命中模型' }
     if (!isFiniteNum(m.mercenaryHitChance)) return { applicable: false, status: 'unknown', reason: '佣兵命中率字段缺失' }
     return { applicable: true, status: 'applicable', value: clamp(Number(m.mercenaryHitChance), 0, 100), isMerc: true }
   }
   const mainGroup = (snapshot?.skills || []).find(g => g?.isMain && g.enabled !== false)
-  const mainSkillName = String(snapshot?.summary?.mainSkillName || '').trim()
+  const fallbackMainGem = mainGroup?.gems?.find(g => g && g.enabled !== false && !g.isSupport)?.name || ''
+  const mainSkillName = String(snapshot?.summary?.mainSkillName || fallbackMainGem || '').trim()
   const baseSkill = normalizeBaseSkillName(mainSkillName)
 
   if ((!mainGroup && !mainSkillName) && num(m.primaryDps, 0) < 100) {
@@ -552,7 +555,7 @@ export function detectHitApplicable(snapshot, corpus, mercProfile) {
     return { applicable: false, status: 'na', reason: '召唤流派不考核角色攻击命中率' }
   }
   const ks = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
-  if (ks.has('resolute technique') || /hits can't be evaded/i.test(corpus)) {
+  if (ks.has('resolute technique') || /hits can't be evaded/i.test(resolvedCorpus)) {
     return { applicable: false, status: 'exempt', reason: '必中 / 无法被闪避机制生效' }
   }
   if (m.isAttackSkill === false || (m.isSpellSkill === true && m.isAttackSkill !== true)) {
@@ -714,7 +717,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const analyzeRes = options.analyzeResistanceProfile || defaultAnalyzeResistanceProfile
   const detectMerc = options.detectMercenaryBuildProfile || defaultDetectMercenaryBuildProfile
 
-  let resProfile = options.resistanceProfile || analyzeRes(snapshot)
+  let resProfile = options.resistanceProfile || analyzeRes(snapshot, { respectExplicitNonCi: true })
   const ksSet = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
   const explicitNonCi = m.chaosInoculation === false && !ksSet.has('chaos inoculation') && !ksSet.has('混沌免疫')
   let productionAdapterCiOverrideApplied = false
@@ -782,8 +785,34 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
         ksSet.has('混沌免疫') ||
         (m.chaosInoculation === undefined && isFiniteNum(m.life) && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
       )
-  const hasMoM = Boolean(m.mindOverMatter === true || ksSet.has('mind over matter') || /\bmind over matter\b/i.test(corpus))
+  // Resolve Mind over Matter actual share (0..99%) matching PoB 3.30 CalcDefence.lua:2380 (`sharedMindOverMatter`).
+  // - Authoritative path: m.mindOverMatterPct from Lua output.sharedMindOverMatter
+  // - Legacy / old-online fallback when mindOverMatterPct is absent:
+  //   keystone Mind Over Matter (40%) + gear/jewel/flask "% of Damage is taken from Mana before Life" mods.
   const hasEB = Boolean(m.eldritchBattery === true || ksSet.has('eldritch battery'))
+  let momPct = 0
+  if (m.mindOverMatterKnown !== false && isFiniteNum(m.mindOverMatterPct)) {
+    momPct = clamp(Number(m.mindOverMatterPct), 0, 99)
+  } else if (m.mindOverMatterKnown === true && m.mindOverMatter === false) {
+    momPct = 0
+  } else {
+    let inferredPct = ksSet.has('mind over matter') ? 40 : 0
+    const modSources = [
+      ...slots.flatMap(s => Array.isArray(s?.mods) ? s.mods : []),
+      ...(snapshot?.jewels || []).flatMap(j => Array.isArray(j?.mods) ? j.mods : []),
+      ...flasks.filter(f => f?.active !== false).flatMap(f => Array.isArray(f?.mods) ? f.mods : [])
+    ]
+    for (const line of modSources) {
+      const match = String(line || '').match(/(\d+(?:\.\d+)?)%\s+of\s+damage\s+is\s+taken\s+from\s+mana\s+before\s+life/i)
+      if (match) inferredPct += Number(match[1]) || 0
+    }
+    if (inferredPct <= 0 && m.mindOverMatter === true) {
+      inferredPct = 40
+    }
+    momPct = clamp(inferredPct, 0, 99)
+  }
+  const momRatio = clamp(momPct / 100, 0, 0.99)
+  const hasMoM = momRatio > 0
 
   const lifeVal = Math.max(0, num(m.life, 0))
   const lifeUnres = isFiniteNum(m.lifeUnreserved) ? Math.max(0, Number(m.lifeUnreserved)) : lifeVal
@@ -792,15 +821,17 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const manaUnresKnown = m.manaUnreservedKnown !== false && isFiniteNum(m.manaUnreserved)
   const manaUnres = manaUnresKnown ? Number(m.manaUnreserved) : 0
 
-  // Defensive ES pool:
-  //   - Without EB: ES directly protects Life -> defensiveEsPool = esVal
-  //   - With EB + MoM: ES protects Mana which absorbs MoM damage -> folded into momBonusPool (capped at 0.67 * lifeUnres)
-  //   - With EB WITHOUT MoM: ES ONLY pays mana costs, does NOT protect Life! -> defensiveEsPool = 0, momBonusPool = 0!
+  // Defensive ES & MoM buffer pool (exact PoB CalcDefence.lua:2383 ratio, ZERO double counting):
+  //   - Without EB: ES protects Life directly -> defensiveEsPool = esVal; MoM draws ONLY from unreserved Mana.
+  //   - With EB + MoM: ES protects Mana (defensiveEsPool = 0), so (unreserved Mana + ES) fund MoM capped by L * r / (1 - r).
+  //   - With EB WITHOUT MoM (momPct = 0): ES only pays skill costs -> defensiveEsPool = 0, momBufferPool = 0.
   const effectiveLifePool = isCi ? 0 : lifeUnres
   const defensiveEsPool = hasEB ? 0 : esVal
-  const momBufferPool = hasMoM
-    ? Math.min(Math.max(0, manaUnres) + (hasEB ? esVal : 0), effectiveLifePool * 0.67)
+  const availableMomResource = (manaUnresKnown ? Math.max(0, manaUnres) : 0) + (hasEB ? esVal : 0)
+  const maxMomByRatio = (hasMoM && effectiveLifePool > 0)
+    ? effectiveLifePool * (momRatio / (1 - momRatio))
     : 0
+  const momBufferPool = hasMoM ? Math.min(availableMomResource, maxMomByRatio) : 0
   const primaryPool = effectiveLifePool + defensiveEsPool + wardVal * 1.6 + momBufferPool
 
   // Display-only archetype tag (ZERO scoring branches!)
@@ -854,10 +885,15 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     })
   }
 
-  // B2 + B3 Unified Monotonic Resource Continuum (Fixes -45 -> 0 cliff!)
-  const effCastPool = isFiniteNum(m.effectiveCastPool)
-    ? Number(m.effectiveCastPool)
-    : (m.bloodMagic ? lifeUnres : (hasEB ? manaUnres + esVal : manaUnres))
+  // B2 + B3 Unified Monotonic Resource Continuum (Fixes -45 -> 0 cliff & respects manaUnreservedKnown=false!)
+  const effCastPoolKnown = Boolean(m.bloodMagic)
+    ? (isFiniteNum(m.effectiveCastPool) || isFiniteNum(m.lifeUnreserved) || isFiniteNum(m.life))
+    : (hasEB ? (manaUnresKnown || isFiniteNum(m.energyShield)) : manaUnresKnown)
+  const effCastPool = effCastPoolKnown
+    ? (isFiniteNum(m.effectiveCastPool) && (Boolean(m.bloodMagic) || manaUnresKnown)
+        ? Number(m.effectiveCastPool)
+        : (m.bloodMagic ? lifeUnres : (hasEB ? (manaUnresKnown ? manaUnres : 0) + esVal : manaUnres)))
+    : undefined
   const mainCost = Math.max(0, num(m.manaCost, 0))
   const auxMaxCost = Math.max(mainCost, num(m.maxActiveSkillManaCost, 0))
   const resContinuum = evaluateUnifiedResourceContinuum({
@@ -889,7 +925,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
       detail: '实战将无法正常施放核心主力技能。',
       impactPoints: Number(resContinuum.unifiedBlockerPenalty.toFixed(2))
     })
-  } else if (!m.bloodMagic && !resContinuum.overReserved && !resContinuum.uncastable && auxMaxCost > mainCost && isFiniteNum(m.manaUnreserved) && effCastPool < auxMaxCost) {
+  } else if (!m.bloodMagic && !resContinuum.overReserved && !resContinuum.uncastable && auxMaxCost > mainCost && effCastPoolKnown && effCastPool < auxMaxCost) {
     addFinding(opportunities, {
       code: 'AUX_SKILL_MANA_TIGHT',
       pillar: 'resources',
@@ -1285,8 +1321,13 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   // Pillar 2: Recovery & Sustain (20 pts) — Smooth, Zero Mode-Switch, EB-aware!
   // =========================================================================
   const recItems = []
-  const hasLifeRecData = isFiniteNum(m.netLifeRegen) || isFiniteNum(m.lifeLeechRate)
-  const hasEsRecData = isFiniteNum(m.netEsRegen) || isFiniteNum(m.esLeechRate) || isFiniteNum(m.energyShieldRecharge)
+  const hasLifeLeechPos = isFiniteNum(m.lifeLeechRate) && Number(m.lifeLeechRate) > 0
+  const hasEsLeechOrRechargePos = (isFiniteNum(m.esLeechRate) && Number(m.esLeechRate) > 0)
+    || (isFiniteNum(m.energyShieldRecharge) && Number(m.energyShieldRecharge) > 0)
+  // Respect explicit netLifeRegenKnown / netEsRegenKnown: unknown placeholder 0 must NOT
+  // masquerade as known zero recovery! Effective zero (known=true, value=0) still evaluates normally.
+  const hasLifeRecData = hasNetLife || (m.netLifeRegenKnown !== false && isFiniteNum(m.lifeLeechRate)) || hasLifeLeechPos
+  const hasEsRecData = hasNetEs || (m.netEsRegenKnown !== false && (isFiniteNum(m.esLeechRate) || isFiniteNum(m.energyShieldRecharge))) || hasEsLeechOrRechargePos
   const hasAnyRecData = isCi
     ? hasEsRecData
     : (hasEB && !hasMoM ? hasLifeRecData : (hasLifeRecData || hasEsRecData))
@@ -1296,10 +1337,10 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     const leechWeight = scenario === 'pinnacle' ? 0.85 : 0.95
     const rechargeWeight = (specialRec.hasWickedWard || specialRec.hasGhostDance) ? 0.75 : 0.45
 
-    const rawUncondLife = Math.max(0, num(m.netLifeRegen, 0))
+    const rawUncondLife = hasNetLife ? Math.max(0, Number(m.netLifeRegen)) : 0
     const rawCondLife = Math.max(0, num(m.lifeLeechRate, 0)) * leechWeight
 
-    const rawUncondEs = Math.max(0, num(m.netEsRegen, 0)) + Math.max(0, num(m.energyShieldRecharge, 0)) * rechargeWeight
+    const rawUncondEs = (hasNetEs ? Math.max(0, Number(m.netEsRegen)) : 0) + Math.max(0, num(m.energyShieldRecharge, 0)) * rechargeWeight
     const rawCondEs = Math.max(0, num(m.esLeechRate, 0)) * leechWeight
 
     const rawUncondMana = Math.max(0, num(m.netManaRegen, 0)) * 0.55
@@ -1732,6 +1773,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     defensivePoolBreakdown: {
       effectiveLifePool: Math.round(effectiveLifePool),
       defensiveEsPool: Math.round(defensiveEsPool),
+      mindOverMatterPct: Number(momPct.toFixed(1)),
       momBufferPool: Math.round(momBufferPool),
       wardPool: Math.round(wardVal),
       primaryPool: Math.round(primaryPool)
@@ -1861,8 +1903,12 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
   const maskedUnknownFields = []
   for (const k of COMPARABLE_METRIC_KEYS) {
     const knownFlag = `${k}Known`
-    const bKnown = beforeMetrics?.[knownFlag] !== false && isFiniteNum(beforeMetrics?.[k])
-    const aKnown = afterMetrics?.[knownFlag] !== false && isFiniteNum(afterMetrics?.[k])
+    let bKnown = beforeMetrics?.[knownFlag] !== false && isFiniteNum(beforeMetrics?.[k])
+    let aKnown = afterMetrics?.[knownFlag] !== false && isFiniteNum(afterMetrics?.[k])
+    if (k === 'effectiveCastPool') {
+      if (!beforeMetrics?.bloodMagic && !beforeMetrics?.eldritchBattery && beforeMetrics?.manaUnreservedKnown === false) bKnown = false
+      if (!afterMetrics?.bloodMagic && !afterMetrics?.eldritchBattery && afterMetrics?.manaUnreservedKnown === false) aKnown = false
+    }
     if (bKnown !== aKnown) {
       if (CRITICAL_BLOCKER_KEYS.has(k)) {
         missingCriticalKeys.push(k)
@@ -2033,13 +2079,16 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
       }
     }
   }
-  if (!afterMetrics?.chaosInoculation && isFiniteNum(beforeMetrics?.chaosRes) && isFiniteNum(afterMetrics?.chaosRes) && Number(beforeMetrics.chaosRes) - Number(afterMetrics.chaosRes) >= 6) {
+  const afterIsCi = Boolean(rawAfterEval?.resistanceProfile?.flags?.chaosInoculation)
+  if (!afterIsCi && isFiniteNum(beforeMetrics?.chaosRes) && isFiniteNum(afterMetrics?.chaosRes) && Number(beforeMetrics.chaosRes) - Number(afterMetrics.chaosRes) >= 6) {
     tradeoffs.push({ code: 'CHAOS_RES_DROP', severity: 'mild', label: `混抗 ${Math.round(beforeMetrics.chaosRes)}% → ${Math.round(afterMetrics.chaosRes)}%` })
   }
   if (isFiniteNum(beforeMetrics?.spellSuppressionChance) && isFiniteNum(afterMetrics?.spellSuppressionChance) && Number(beforeMetrics.spellSuppressionChance) - Number(afterMetrics.spellSuppressionChance) >= 5) {
     tradeoffs.push({ code: 'SUPP_DROP', severity: 'moderate', label: `法压 ${Math.round(beforeMetrics.spellSuppressionChance)}% → ${Math.round(afterMetrics.spellSuppressionChance)}%` })
   }
-  if (isFiniteNum(beforeMetrics?.netLifeRegen) && isFiniteNum(afterMetrics?.netLifeRegen)) {
+  const bNetLifeKnown = beforeMetrics?.netLifeRegenKnown !== false && isFiniteNum(beforeMetrics?.netLifeRegen)
+  const aNetLifeKnown = afterMetrics?.netLifeRegenKnown !== false && isFiniteNum(afterMetrics?.netLifeRegen)
+  if (bNetLifeKnown && aNetLifeKnown) {
     const bReg = Number(beforeMetrics.netLifeRegen)
     const aReg = Number(afterMetrics.netLifeRegen)
     if (bReg >= 150 && (bReg - aReg) >= 80 && aReg < bReg * 0.85) {

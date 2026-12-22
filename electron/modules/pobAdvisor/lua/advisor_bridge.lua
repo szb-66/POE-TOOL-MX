@@ -1961,22 +1961,21 @@ local function extractMetrics(output, buildObj, ctx)
 		chaosInoculation = (lifeVal == 1 and esVal > 0)
 	end
 
+	local mindOverMatterPct = nil
+	if output.sharedMindOverMatter ~= nil then
+		mindOverMatterPct = math.max(0, math.min(100, num(output.sharedMindOverMatter, 0)))
+	elseif output.DamageTakenFromManaBeforeLife ~= nil then
+		mindOverMatterPct = math.max(0, math.min(100, num(output.DamageTakenFromManaBeforeLife, 0)))
+	elseif isMainOutput and mainModDB then
+		mindOverMatterPct = math.max(0, math.min(100, num(mainModDB:Sum("BASE", nil, "DamageTakenFromManaBeforeLife"), 0)))
+	end
+	local mindOverMatterKnown = (mindOverMatterPct ~= nil)
 	local mindOverMatter = false
-	if output.DamageTakenFromManaBeforeLife ~= nil then
-		mindOverMatter = num(output.DamageTakenFromManaBeforeLife, 0) > 0
+	if mindOverMatterPct ~= nil then
+		mindOverMatter = mindOverMatterPct > 0
 	elseif ksSet["Mind Over Matter"] == true then
 		mindOverMatter = true
-	elseif isMainOutput and mainModDB then
-		mindOverMatter = (mainModDB:Flag(nil, "MindOverMatter") == true)
-	elseif mainModDB then
-		local removedMoM = false
-		if buildObj and buildObj.spec and buildObj.spec.nodes then
-			for nid in pairs(removedSet) do
-				local rn = buildObj.spec.nodes[nid]
-				if rn and rn.dn == "Mind Over Matter" then removedMoM = true; break end
-			end
-		end
-		mindOverMatter = (not removedMoM) and (mainModDB:Flag(nil, "MindOverMatter") == true)
+		mindOverMatterPct = 40
 	end
 
 	-- Authoritative main-skill classification (nil when unknown; never fabricate!)
@@ -2262,6 +2261,8 @@ local function extractMetrics(output, buildObj, ctx)
 		netLifeRegenKnown = netLifeRegenKnown,
 		netEsRegenKnown = netEsRegenKnown,
 		mindOverMatter = mindOverMatter,
+		mindOverMatterPct = mindOverMatterPct,
+		mindOverMatterKnown = mindOverMatterKnown,
 		critChance = num(output.CritChance, 0),
 		critMultiplier = num(output.CritMultiplier, 1.5),
 		attackBlockChance = num(output.EffectiveBlockChance, num(output.BlockChance, 0)),
