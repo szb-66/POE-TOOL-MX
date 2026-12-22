@@ -16,7 +16,7 @@ const READ_ONLY_CHANNELS = new Set([
   'combat-update-potion-config', 'combat-update-loop-config',
   'combat-mechanic-roll-status', 'combat-mechanic-feedback-ready', 'combat-prewarm-mechanic-roller',
   'stash-pickup-status', 'junfeng-status',
-  'client-events-status', 'client-events-select-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
+  'client-events-status', 'client-events-select-log', 'client-events-detect-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',
   'screen-picker-region-select', 'coordinate-picker-cancel', 'capture-bag-template', 'capture-bag-templates-auto',
   'select-overlay-background', 'import-overlay-background', 'set-devtools-visible', 'get-devtools-visible', 'open-debug-overlay'

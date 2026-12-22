@@ -597,6 +597,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getClientEventsStatus: () => ipcRenderer.invoke('client-events-status'),
   updateClientEventsSettings: (input) => ipcRenderer.invoke('client-events-settings-update', input),
   selectClientEventsLogFile: () => ipcRenderer.invoke('client-events-select-log'),
+  detectClientEventsLogPath: (options) => ipcRenderer.invoke('client-events-detect-log', options),
   onClientEventsSnapshot: (callback) => {
     const listener = (_event, snapshot) => callback(snapshot)
     ipcRenderer.on('client-events-snapshot', listener)

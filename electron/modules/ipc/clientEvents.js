@@ -14,4 +14,7 @@ export function registerClientEventsHandlers(service) {
     ...(Object.hasOwn(patch || {}, 'logPath') ? { logPath: String(patch.logPath || '') } : {})
   })))
   ipcMain.handle('client-events-select-log', invoke(() => service.selectLogFile()))
+  ipcMain.handle('client-events-detect-log', invoke((options) => service.detectLogPath({
+    enable: options?.enable !== false
+  })))
 }

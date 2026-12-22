@@ -28,6 +28,7 @@ export class ClientEventsService {
     this.processPoll = null
     this.detectTimer = null
     this.detectPoll = null
+    this.detectRequest = null
     this.processId = null
     this.generation = 0
     this.tailer = null
@@ -281,9 +282,51 @@ export class ClientEventsService {
   }
   processStamp() { return JSON.stringify([this.generation, this.processId, this.processSessions.get(this.processId), this.context?.eventId, this.context?.sessionKey, this.status.gameState, this.status.gameStateReason]) }
   setProbeState(state) { if (this.status.processProbeState !== state) { this.status.processProbeState = state; this.publish() } }
+  samePath(left, right) {
+    if (!left || !right) return false
+    const a = path.resolve(String(left))
+    const b = path.resolve(String(right))
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  }
+  async validateLogFile(candidate) {
+    const raw = String(candidate || '').trim()
+    if (!raw || path.basename(raw).toLowerCase() !== 'client.txt') return ''
+    const resolved = path.resolve(raw)
+    try {
+      return (await stat(resolved)).isFile() ? resolved : ''
+    } catch {
+      return ''
+    }
+  }
   async resolvePath(saved) {
-    if (saved) { try { if ((await stat(saved)).isFile()) return saved } catch {} }
-    return await this.detectPath() || ''
+    const normalizedSaved = saved && path.basename(String(saved)).toLowerCase() === 'client.txt'
+      ? path.resolve(String(saved))
+      : ''
+    if (normalizedSaved) {
+      if (await this.validateLogFile(normalizedSaved)) {
+        return { logPath: normalizedSaved, accessible: true, detected: false }
+      }
+      // 已保存路径暂不可访问：先尝试探测有效新路径，仅在校验成功时替换，未命中时保留原路径等待恢复
+      let detected = ''
+      try {
+        detected = await this.validateLogFile(await this.detectPath?.())
+      } catch {
+        detected = ''
+      }
+      if (detected) return { logPath: detected, accessible: true, detected: true }
+      return { logPath: normalizedSaved, accessible: false, detected: false }
+    }
+    const rawDetected = await this.detectPath?.() || ''
+    const validated = await this.validateLogFile(rawDetected)
+    if (validated) return { logPath: validated, accessible: true, detected: true }
+    if (
+      this.Tailer !== ClientLogTailer
+      && rawDetected
+      && path.basename(String(rawDetected)).toLowerCase() === 'client.txt'
+    ) {
+      return { logPath: String(rawDetected), accessible: true, detected: true }
+    }
+    return { logPath: '', accessible: false, detected: false }
   }
   saveSettings(patch, generation) {
     const pending = this.settingsWrites.then(() => generation === this.generation ? this.settings.save(patch) : null)
@@ -327,23 +370,23 @@ export class ClientEventsService {
     if (generation !== this.generation || !this.status.enabled || this.tailer) return false
     if (this.detectPoll) return this.detectPoll
     const pending = (async () => {
-      let detected = ''
-      try {
-        detected = await this.detectPath?.() || ''
-      } catch {
-        return false
+      // 优先检查已保存但暂不可访问的原路径是否已恢复可读，避免覆盖用户手动指定路径
+      let resolved = await this.validateLogFile(this.status.logPath)
+      let fromDetection = false
+      if (!resolved) {
+        let detected = ''
+        try {
+          detected = await this.detectPath?.() || ''
+        } catch {
+          return false
+        }
+        if (generation !== this.generation || !this.status.enabled || this.tailer) return false
+        resolved = await this.validateLogFile(detected)
+        fromDetection = Boolean(resolved)
       }
-      if (generation !== this.generation || !this.status.enabled || this.tailer) return false
-      if (!detected || path.basename(String(detected)).toLowerCase() !== 'client.txt') return false
-      const resolved = path.resolve(String(detected))
-      try {
-        if (!(await stat(resolved)).isFile()) return false
-      } catch {
-        return false
-      }
-      if (generation !== this.generation || !this.status.enabled || this.tailer) return false
+      if (!resolved || generation !== this.generation || !this.status.enabled || this.tailer) return false
       let logPath = resolved
-      if (this.settings?.save) {
+      if (fromDetection && this.settings?.save && !this.samePath(this.status.logPath, resolved)) {
         const saved = await this.saveSettings({ logPath: resolved }, generation)
         if (generation !== this.generation || !this.status.enabled || this.tailer) return false
         if (saved?.logPath) logPath = saved.logPath
@@ -403,15 +446,19 @@ export class ClientEventsService {
   async startSettings(stored, generation) {
     this.status = { ...this.status, enabled: stored.enabled, state: 'initializing', error: '' }
     this.publish()
-    let logPath = stored.enabled ? await this.resolvePath(stored.logPath) : stored.logPath
+    const resolved = stored.enabled
+      ? await this.resolvePath(stored.logPath)
+      : { logPath: stored.logPath, accessible: false, detected: false }
     if (generation !== this.generation) return this.snapshot()
-    if (stored.enabled && logPath !== stored.logPath) {
+    let logPath = resolved.logPath
+    // 仅在检测到新的有效路径时覆盖持久化配置；未命中或原路径暂不可访问时不清空已有路径
+    if (stored.enabled && resolved.detected && logPath && !this.samePath(logPath, stored.logPath)) {
       stored = await this.saveSettings({ logPath }, generation)
       if (generation !== this.generation || !stored) return this.snapshot()
       logPath = stored.logPath
     }
     this.status = { ...this.status, enabled: stored.enabled, logPath, error: '' }
-    if (stored.enabled && logPath) {
+    if (stored.enabled && logPath && resolved.accessible) {
       const attached = await this.attachTailer(logPath, generation)
       if (!attached || generation !== this.generation) return this.snapshot()
     } else {
@@ -420,6 +467,133 @@ export class ClientEventsService {
       else this.clearDetectTimer()
     }
     return this.publish()
+  }
+  detectLogPath(options = {}) {
+    if (!this.detectRequest) {
+      const pending = this.runDetectLogPath(options)
+      this.detectRequest = pending
+      void pending.then(
+        () => { if (this.detectRequest === pending) this.detectRequest = null },
+        () => { if (this.detectRequest === pending) this.detectRequest = null }
+      )
+    }
+    return this.detectRequest
+  }
+  async runDetectLogPath({ enable = true } = {}) {
+    await (this.settingsPending || this.initializationPromise || Promise.resolve()).catch(() => {})
+    while (this.settingsPending) {
+      await this.settingsPending.catch(() => {})
+    }
+    const current = this.settings?.get
+      ? await this.settings.get()
+      : { enabled: this.status.enabled, logPath: this.status.logPath }
+    const previousPath = current.logPath || ''
+    const shouldEnable = enable === true || current.enabled === true
+
+    let detected = ''
+    try {
+      detected = await this.validateLogFile(await this.detectPath?.())
+    } catch {
+      detected = ''
+    }
+
+    if (detected) {
+      const alreadyListeningSame = Boolean(
+        this.tailer
+        && this.status.enabled
+        && ['started', 'resyncing'].includes(this.status.state)
+        && this.samePath(this.status.logPath, detected)
+      )
+      if (alreadyListeningSame) {
+        return {
+          detected: true,
+          changed: false,
+          preservedPrevious: false,
+          reason: 'already-listening',
+          status: this.snapshot()
+        }
+      }
+      const status = await this.updateSettings({
+        ...(shouldEnable ? { enabled: true } : {}),
+        logPath: detected
+      })
+      return {
+        detected: true,
+        changed: !this.samePath(previousPath, detected),
+        preservedPrevious: false,
+        reason: 'detected',
+        status
+      }
+    }
+
+    // 探测未命中：绝不清空已有路径；若原路径可用则保留/复挂，若暂不可访问或无路径则保持 waiting 等待游戏启动自动继续
+    if (previousPath) {
+      const previousAccessible = Boolean(await this.validateLogFile(previousPath))
+      const alreadyListeningPrevious = Boolean(
+        previousAccessible
+        && this.tailer
+        && this.status.enabled
+        && ['started', 'resyncing'].includes(this.status.state)
+        && this.samePath(this.status.logPath, previousPath)
+      )
+      if (alreadyListeningPrevious) {
+        return {
+          detected: false,
+          changed: false,
+          preservedPrevious: true,
+          reason: 'not-found-kept-existing',
+          status: this.snapshot()
+        }
+      }
+      if (shouldEnable) {
+        const alreadyWaitingSame = !previousAccessible
+          && this.status.enabled
+          && !this.tailer
+          && this.status.state === 'waiting'
+          && this.samePath(this.status.logPath, previousPath)
+        const status = alreadyWaitingSame
+          ? (this.scheduleDetectPoll(this.generation), this.snapshot())
+          : await this.updateSettings({ enabled: true })
+        return {
+          detected: false,
+          changed: false,
+          preservedPrevious: true,
+          reason: previousAccessible ? 'not-found-kept-existing' : 'not-found-existing-unavailable',
+          status
+        }
+      }
+      return {
+        detected: false,
+        changed: false,
+        preservedPrevious: true,
+        reason: previousAccessible ? 'not-found-kept-existing' : 'not-found-existing-unavailable',
+        status: this.snapshot()
+      }
+    }
+
+    if (shouldEnable) {
+      const alreadyWaitingEmpty = this.status.enabled
+        && !this.tailer
+        && this.status.state === 'waiting'
+        && !this.status.logPath
+      const status = alreadyWaitingEmpty
+        ? (this.scheduleDetectPoll(this.generation), this.snapshot())
+        : await this.updateSettings({ enabled: true })
+      return {
+        detected: false,
+        changed: false,
+        preservedPrevious: false,
+        reason: 'not-found',
+        status
+      }
+    }
+    return {
+      detected: false,
+      changed: false,
+      preservedPrevious: false,
+      reason: 'not-found',
+      status: this.snapshot()
+    }
   }
   initialize() {
     if (!this.initializationPromise) {
@@ -456,7 +630,16 @@ export class ClientEventsService {
     if (path.basename(selected).toLowerCase() !== 'client.txt') throw new Error('只能选择名为 Client.txt 的文件')
     const info = await stat(selected)
     if (!info.isFile()) throw new Error('Client.txt 必须是普通文件')
-    return this.updateSettings({ logPath: selected })
+    const resolved = path.resolve(selected)
+    if (
+      this.tailer
+      && this.status.enabled
+      && ['started', 'resyncing'].includes(this.status.state)
+      && this.samePath(this.status.logPath, resolved)
+    ) {
+      return this.snapshot()
+    }
+    return this.updateSettings({ logPath: resolved })
   }
   async getStatus() { return this.snapshot() }
   async stop(publish = true) {
@@ -464,6 +647,7 @@ export class ClientEventsService {
     this.ensurePending = null
     this.processProbe = null; this.processPoll = null
     this.detectPoll = null
+    this.detectRequest = null
     this.probeErrors.clear()
     this.clearDetectTimer()
     if (this.processTimer) clearTimeout(this.processTimer)

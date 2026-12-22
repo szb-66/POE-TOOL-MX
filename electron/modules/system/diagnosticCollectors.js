@@ -389,7 +389,8 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
     priceCheckRaw,
     shortcutsRaw,
     detectionRaw,
-    clientEventsRaw
+    clientEventsRaw,
+    mapTrackerRaw
   ] = await Promise.all([
     safeReadProvider(input.analysisRules, ['getStatus']),
     safeReadProvider(input.localization, ['getStatus']),
@@ -397,7 +398,8 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
     safeReadProvider(input.priceCheck, ['getStatus']),
     safeReadProvider(input.shortcuts, ['getScopeState', 'getStatus']),
     safeReadProvider(input.interfaceDetection, ['getState', 'getStatus']),
-    safeReadProvider(input.clientEvents, ['snapshot', 'getStatus'])
+    safeReadProvider(input.clientEvents, ['snapshot', 'getStatus']),
+    safeReadProvider(input.mapTracker, ['getDiagnostics', 'snapshot'])
   ])
 
   const result = {
@@ -505,7 +507,27 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
         ? clientEventsRaw.hasLogPath
         : Boolean(clientEventsRaw.logPath),
       error: clientEventsRaw.error || null
-    } : null
+    } : null,
+    ...(mapTrackerRaw ? {
+      mapTracker: {
+        initializationState: mapTrackerRaw.initializationState || mapTrackerRaw.diagnostics?.initializationState || null,
+        enabled: typeof mapTrackerRaw.enabled === 'boolean'
+          ? mapTrackerRaw.enabled
+          : Boolean(mapTrackerRaw.settings?.enabled),
+        paused: typeof mapTrackerRaw.paused === 'boolean'
+          ? mapTrackerRaw.paused
+          : Boolean(mapTrackerRaw.settings?.paused),
+        errorCount: Number.isFinite(Number(mapTrackerRaw.errorCount))
+          ? Number(mapTrackerRaw.errorCount)
+          : (Array.isArray(mapTrackerRaw.errors) ? mapTrackerRaw.errors.length : 0),
+        lastFailureStage: mapTrackerRaw.lastFailureStage || mapTrackerRaw.diagnostics?.lastFailureStage || null,
+        lastFailureReasonCode: mapTrackerRaw.lastFailureReasonCode || mapTrackerRaw.diagnostics?.lastFailureReasonCode || null,
+        lastFailureErrorCode: mapTrackerRaw.lastFailureErrorCode || mapTrackerRaw.diagnostics?.lastFailureErrorCode || null,
+        lastFailureMessage: mapTrackerRaw.lastFailureMessage || mapTrackerRaw.diagnostics?.lastFailureMessage || null,
+        lastFailureAt: mapTrackerRaw.lastFailureAt || mapTrackerRaw.diagnostics?.lastFailureAt || null,
+        recoveredAt: mapTrackerRaw.recoveredAt || mapTrackerRaw.diagnostics?.recoveredAt || null
+      }
+    } : {})
   }
 
   return sanitizeDiagnosticValue(result, homeDirectory)

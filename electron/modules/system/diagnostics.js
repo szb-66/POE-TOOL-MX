@@ -612,6 +612,7 @@ function sanitizeSubsystems(subsystems = {}) {
   const shortcuts = input.shortcuts && typeof input.shortcuts === 'object' ? input.shortcuts : null
   const detection = input.interfaceDetection && typeof input.interfaceDetection === 'object' ? input.interfaceDetection : null
   const clientEvents = input.clientEvents && typeof input.clientEvents === 'object' ? input.clientEvents : null
+  const mapTracker = input.mapTracker && typeof input.mapTracker === 'object' ? input.mapTracker : null
 
   return {
     analysisRules: rules ? {
@@ -721,7 +722,23 @@ function sanitizeSubsystems(subsystems = {}) {
         ? clientEvents.hasLogPath
         : Boolean(clientEvents.logPath),
       error: clientEvents.error ? redactDiagnosticText(String(clientEvents.error)).slice(0, 240) : null
-    } : null
+    } : null,
+    ...(mapTracker ? {
+      mapTracker: {
+        initializationState: safeShortString(mapTracker.initializationState, 40),
+        enabled: typeof mapTracker.enabled === 'boolean' ? mapTracker.enabled : null,
+        paused: typeof mapTracker.paused === 'boolean' ? mapTracker.paused : null,
+        errorCount: safeNonNegativeInt(mapTracker.errorCount) ?? 0,
+        lastFailureStage: safeShortString(mapTracker.lastFailureStage, 64),
+        lastFailureReasonCode: safeReasonCode(mapTracker.lastFailureReasonCode),
+        lastFailureErrorCode: safeShortString(mapTracker.lastFailureErrorCode, 64),
+        lastFailureMessage: mapTracker.lastFailureMessage
+          ? redactDiagnosticText(String(mapTracker.lastFailureMessage)).slice(0, 240)
+          : null,
+        lastFailureAt: safeIsoTimestamp(mapTracker.lastFailureAt),
+        recoveredAt: safeIsoTimestamp(mapTracker.recoveredAt)
+      }
+    } : {})
   }
 }
 

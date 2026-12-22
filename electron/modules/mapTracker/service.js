@@ -13,10 +13,51 @@ import {
   resolveEffectiveChaosPerDivine,
   resolveTrackedLootEntry
 } from '../../../shared/mapTrackerDashboard.js'
+import { redactDiagnosticText } from '../system/diagnostics.js'
 
 const HOUR = 3_600_000
 const ACTIVE_RUN_PERSIST_INTERVAL_MS = 10_000
+const ERROR_SLOT_ORDER = Object.freeze(['init', 'clientLog', 'legacyLoot', 'summary', 'stash', 'runtime'])
+const SAFE_SHORT_CODE_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
 const clean = (value, max = 120) => String(value || '').trim().slice(0, max)
+
+function sanitizeErrorCode(value, fallback = 'INIT_FAILED') {
+  const normalized = String(value || '').trim().replace(/[^A-Za-z0-9._:-]+/g, '_').slice(0, 64)
+  return SAFE_SHORT_CODE_PATTERN.test(normalized) ? normalized : fallback
+}
+
+function classifyInitFailure(error, stage = 'unknown') {
+  const rawCode = typeof error?.code === 'string' && error.code.trim() ? error.code.trim() : ''
+  const rawName = typeof error?.name === 'string' && error.name.trim() ? error.name.trim() : ''
+  let reasonCode = 'unknown_failure'
+  let errorCode = sanitizeErrorCode(rawCode || rawName, 'INIT_FAILED')
+
+  if (stage === 'client_events_ready') {
+    reasonCode = ['EACCES', 'EPERM'].includes(rawCode) ? 'permission_denied' : 'unavailable'
+    errorCode = sanitizeErrorCode(rawCode, 'CLIENT_EVENTS_INIT_FAILED')
+  } else if (error instanceof SyntaxError || /json/i.test(rawName)) {
+    reasonCode = 'data_invalid'
+    errorCode = 'CORRUPT_JSON'
+  } else if (['EACCES', 'EPERM'].includes(rawCode)) {
+    reasonCode = 'permission_denied'
+    errorCode = rawCode
+  } else if (['ENOSPC', 'EROFS', 'EBUSY'].includes(rawCode)) {
+    reasonCode = 'write_failed'
+    errorCode = rawCode
+  } else if (rawCode) {
+    reasonCode = 'data_unavailable'
+    errorCode = sanitizeErrorCode(rawCode, 'FS_ERROR')
+  }
+
+  const rawMessage = String(error?.message || error || '').trim()
+  const strippedPaths = rawMessage
+    .replace(/\\\\[^\s"'<>|;,]+/g, '[local-path]')
+    .replace(/\b[A-Za-z]:[\\/][^\s"'<>|;,]+/g, '[local-path]')
+    .replace(/\/(?:Users|home)\/[^\s"'<>|;,]+/gi, '[local-path]')
+    .replace(/%USERPROFILE%[^\s"'<>|;,]*/gi, '[local-path]')
+  const safeMessage = strippedPaths ? redactDiagnosticText(strippedPaths).slice(0, 240) : null
+  return { stage, reasonCode, errorCode, safeMessage }
+}
 
 export function sanitizeTrackedItem(item = {}) {
   const normalized = normalizeTrackedStashEvent(item)
@@ -58,6 +99,8 @@ export class MapTrackerService {
     server = null,
     now = () => Date.now(),
     trace = null,
+    diagnosticEvents = null,
+    logger = null,
     onFeatureUsed = null,
     activePersistIntervalMs = ACTIVE_RUN_PERSIST_INTERVAL_MS
   } = {}) {
@@ -65,6 +108,8 @@ export class MapTrackerService {
     this.clientEvents = clientEvents
     this.priceAdapter = priceAdapter || createMapTrackerPriceAdapter({ server })
     this.now = now
+    this.diagnosticEvents = diagnosticEvents
+    this.logger = logger
     this.onFeatureUsed = typeof onFeatureUsed === 'function' ? onFeatureUsed : null
     this.activePersistIntervalMs = Math.max(0, Number(activePersistIntervalMs) || 0)
     this.settings = normalizeMapTrackerSettings()
@@ -72,8 +117,25 @@ export class MapTrackerService {
     this.foreground = false
     this.listeners = new Set()
     this.unsubscribeEvents = null
+    this.unsubscribeClientSnapshot = null
     this.tickTimer = null
+    this.errorSlots = {
+      init: [],
+      clientLog: [],
+      legacyLoot: [],
+      summary: [],
+      stash: [],
+      runtime: []
+    }
     this.errors = []
+    this.initDiagnostics = {
+      lastFailureStage: null,
+      lastFailureReasonCode: null,
+      lastFailureErrorCode: null,
+      lastFailureMessage: null,
+      lastFailureAt: null,
+      recoveredAt: null
+    }
     this.dashboardRuns = []
     this.stashEvents = []
     this.pendingStashEvents = new Map()
@@ -103,24 +165,116 @@ export class MapTrackerService {
     this.cachedSummaryMeta = null
   }
 
+  syncErrors() {
+    const merged = []
+    const seen = new Set()
+    for (const slot of ERROR_SLOT_ORDER) {
+      for (const entry of this.errorSlots[slot] || []) {
+        const text = clean(entry, 200)
+        if (!text || seen.has(text)) continue
+        seen.add(text)
+        merged.push(text)
+      }
+    }
+    this.errors = merged
+    return merged
+  }
+
+  setErrorSlot(slot, messages = [], { publish = true } = {}) {
+    if (!Object.hasOwn(this.errorSlots, slot)) return
+    const next = (Array.isArray(messages) ? messages : [messages])
+      .map((item) => clean(item?.message || item, 200))
+      .filter(Boolean)
+    const prev = this.errorSlots[slot]
+    const unchanged = prev.length === next.length && prev.every((item, index) => item === next[index])
+    this.errorSlots[slot] = next
+    this.syncErrors()
+    if (publish && !unchanged) this.publish()
+  }
+
+  clearErrorSlot(slot, { publish = true } = {}) {
+    this.setErrorSlot(slot, [], { publish })
+  }
+
+  getDiagnostics() {
+    return {
+      initializationState: this.initializationState,
+      enabled: Boolean(this.settings?.enabled),
+      paused: Boolean(this.settings?.paused),
+      errorCount: this.errors.length,
+      lastFailureStage: this.initDiagnostics.lastFailureStage,
+      lastFailureReasonCode: this.initDiagnostics.lastFailureReasonCode,
+      lastFailureErrorCode: this.initDiagnostics.lastFailureErrorCode,
+      lastFailureMessage: this.initDiagnostics.lastFailureMessage,
+      lastFailureAt: this.initDiagnostics.lastFailureAt,
+      recoveredAt: this.initDiagnostics.recoveredAt
+    }
+  }
+
   initialize() {
     if (!this.initializationPromise) {
       this.initializationState = 'initializing'
+      const tracker = { stage: 'client_events_ready' }
       const operation = async () => {
         if (this.stopping) return this.snapshot()
+        tracker.stage = 'client_events_ready'
         if (this.clientEvents?.whenReady) await this.clientEvents.whenReady()
         else await this.clientEvents?.initialize?.()
         if (this.stopping) return this.snapshot()
-        return this.initializeState()
+        return this.initializeState(tracker)
       }
       const pending = (this.trace ? this.trace.measure('map-tracker', operation) : operation()).then(() => {
         this.initializationState = this.stopping ? 'stopped' : 'ready'
+        if (!this.stopping) {
+          // 仅清除初始化失败槽位，不误清分片损坏、入库或客户端日志等其他真实异常
+          this.clearErrorSlot('init', { publish: false })
+          if (this.initDiagnostics.lastFailureAt && !this.initDiagnostics.recoveredAt) {
+            this.initDiagnostics.recoveredAt = new Date(this.now()).toISOString()
+            void this.diagnosticEvents?.record?.({
+              area: 'mapTracker',
+              operation: 'data_load',
+              outcome: 'recovered',
+              stageCode: 'startup'
+            })
+            this.logger?.record?.({
+              phase: 'map-tracker-init',
+              outcome: 'recovered',
+              reasonCode: 'none',
+              message: JSON.stringify({ stage: this.initDiagnostics.lastFailureStage })
+            })
+          }
+        }
         return this.publish()
       }, (error) => {
         this.unsubscribeEvents?.()
         this.unsubscribeEvents = null
+        this.unsubscribeClientSnapshot?.()
+        this.unsubscribeClientSnapshot = null
         this.initializationState = this.stopping ? 'stopped' : 'failed'
-        this.report(new Error('地图跟踪初始化失败'))
+        const classified = classifyInitFailure(error, tracker.stage)
+        this.initDiagnostics = {
+          lastFailureStage: classified.stage,
+          lastFailureReasonCode: classified.reasonCode,
+          lastFailureErrorCode: classified.errorCode,
+          lastFailureMessage: classified.safeMessage,
+          lastFailureAt: new Date(this.now()).toISOString(),
+          recoveredAt: null
+        }
+        void this.diagnosticEvents?.record?.({
+          area: 'mapTracker',
+          operation: 'data_load',
+          outcome: 'failed',
+          reasonCode: classified.reasonCode,
+          stageCode: 'startup',
+          metadata: { errorCode: classified.errorCode }
+        })
+        this.logger?.record?.({
+          phase: 'map-tracker-init',
+          outcome: 'failed',
+          reasonCode: classified.reasonCode,
+          message: JSON.stringify({ stage: classified.stage, errorCode: classified.errorCode })
+        })
+        this.setErrorSlot('init', ['地图跟踪初始化失败'], { publish: true })
         if (this.initializationPromise === pending) this.initializationPromise = null
         throw error
       })
@@ -135,17 +289,20 @@ export class MapTrackerService {
     if (this.stopping) throw new Error('地图跟踪已停止')
   }
 
-  async initializeState() {
+  async initializeState(tracker = { stage: 'initialize_state' }) {
+    tracker.stage = 'load_settings'
     this.settings = await this.repository.getSettings()
     if (this.stopping) return
+    tracker.stage = 'clear_legacy_loot'
     try {
-      this.errors.push(...await this.repository.clearLegacyLoot())
+      this.setErrorSlot('legacyLoot', await this.repository.clearLegacyLoot(), { publish: false })
     } catch {
-      this.errors.push('旧入库数据清理失败，将在下次启动重试')
+      this.setErrorSlot('legacyLoot', ['旧入库数据清理失败，将在下次启动重试'], { publish: false })
     }
     if (this.settings.valuation?.league) {
       await this.priceAdapter.loadCached?.(this.settings.valuation.league).catch(() => {})
     }
+    tracker.stage = 'load_stash_events'
     await this.refreshStashEvents()
     if (this.stopping) return
     this.machine = new MapTrackerStateMachine({ now: this.now })
@@ -153,27 +310,49 @@ export class MapTrackerService {
     this.machine.setEnabled(this.settings.enabled)
     this.machine.setPaused(this.settings.paused)
     this.machine.setDefaultMapCostChaos(this.settings.valuation?.defaultMapCostChaos || 0)
+    tracker.stage = 'load_active_run'
     const draft = await this.repository.getActiveRun()
     if (draft) this.machine.restore(draft)
     if (this.stopping) return
+    tracker.stage = 'load_history'
     await this.refreshSummary()
     if (this.stopping) return
     const historyForResume = this.dashboardRuns.length > 0
       ? this.dashboardRuns
       : (await this.repository.all({})).runs
     this.machine.loadHistory(historyForResume)
+    tracker.stage = 'subscribe_client_events'
+    this.unsubscribeEvents?.()
     this.unsubscribeEvents = this.clientEvents?.onEvent?.((event) => {
       if (!this.stopping) void this.handleEvent(event).catch((error) => this.report(error))
+    }) || null
+    this.unsubscribeClientSnapshot?.()
+    this.unsubscribeClientSnapshot = this.clientEvents?.onSnapshot?.((clientSnapshot) => {
+      if (this.stopping) return
+      const ready = Boolean(
+        clientSnapshot?.enabled
+        && clientSnapshot?.logPath
+        && ['started', 'resyncing'].includes(clientSnapshot?.state)
+      )
+      if (ready && this.errorSlots.clientLog.length > 0) {
+        this.clearErrorSlot('clientLog', { publish: true })
+      }
     }) || null
     if (this.settings.enabled) {
       try {
         await this.clientEvents?.ensureStarted?.()
-        if (!this.stopping) this.restoreClientContext()
+        if (!this.stopping) {
+          this.clearErrorSlot('clientLog', { publish: false })
+          this.restoreClientContext()
+        }
       } catch (error) {
-        if (!this.stopping) this.report(error)
+        if (!this.stopping) this.setErrorSlot('clientLog', [error], { publish: true })
       }
+    } else {
+      this.clearErrorSlot('clientLog', { publish: false })
     }
     if (this.stopping) return
+    if (this.tickTimer) clearInterval(this.tickTimer)
     this.tickTimer = setInterval(() => { void this.runScheduledTick() }, 1000)
     this.tickTimer.unref?.()
     return this.publish()
@@ -191,9 +370,8 @@ export class MapTrackerService {
     this.invalidateSummary()
   }
 
-  report(error) {
-    this.errors = [clean(error?.message || error, 200)].filter(Boolean)
-    this.publish()
+  report(error, { slot = 'runtime' } = {}) {
+    this.setErrorSlot(slot, [error], { publish: true })
   }
 
   computeSummary(active, now) {
@@ -253,6 +431,7 @@ export class MapTrackerService {
       foreground: this.foreground,
       priceStatus: this.priceAdapter.getStatus(),
       summary: dashboard,
+      diagnostics: this.getDiagnostics(),
       errors: this.errors
     })
   }
@@ -351,7 +530,7 @@ export class MapTrackerService {
     const fromMs = this.summaryWindowStartMs(now)
     const { runs, errors = [] } = await this.repository.recentRuns(fromMs)
     this.dashboardRuns = runs
-    if (errors.length) this.errors = errors
+    this.setErrorSlot('summary', errors, { publish: false })
     this.invalidateSummary()
   }
 
@@ -360,7 +539,7 @@ export class MapTrackerService {
     const fromMs = this.summaryWindowStartMs(now)
     const { events, errors } = await this.repository.getStashEvents(now, { fromMs })
     this.stashEvents = events
-    if (errors.length) this.errors = [...this.errors, ...errors]
+    this.setErrorSlot('stash', errors, { publish: false })
     this.invalidateSummary()
   }
 
@@ -382,9 +561,11 @@ export class MapTrackerService {
     }
     const hasCompleted = this.machine.completed.length > 0
     await this.persistCurrentTransition({ forceActiveWrite: hasCompleted })
+    const hadRuntimeError = this.errorSlots.runtime.length > 0
+    if (hadRuntimeError) this.clearErrorSlot('runtime', { publish: false })
     const durationChanged = this.machine.activeRun?.activeDurationMs !== prevDuration
     const minuteChanged = this.cachedSummaryMeta && this.cachedSummaryMeta.minuteBucket !== Math.floor(now / 60_000)
-    if (durationChanged || hasCompleted || dateRolled || minuteChanged || (wasRunning !== Boolean(this.machine.activeRun))) {
+    if (hadRuntimeError || durationChanged || hasCompleted || dateRolled || minuteChanged || (wasRunning !== Boolean(this.machine.activeRun))) {
       this.publish()
     }
   }
@@ -414,6 +595,7 @@ export class MapTrackerService {
     }
     this.invalidateSummary()
     await this.persistCurrentTransition({ forceActiveWrite: true })
+    if (this.errorSlots.runtime.length > 0) this.clearErrorSlot('runtime', { publish: false })
     this.publish()
   }
 
@@ -424,8 +606,12 @@ export class MapTrackerService {
 
   async applySettings(patch = {}) {
     const enabling = patch.enabled === true && !this.settings.enabled
-    if (enabling) await this.clientEvents?.ensureStarted?.()
+    if (enabling) {
+      await this.clientEvents?.ensureStarted?.()
+      this.clearErrorSlot('clientLog', { publish: false })
+    }
     if (patch.enabled === false) {
+      this.clearErrorSlot('clientLog', { publish: false })
       this.machine.finish('disabled', this.now())
       await this.persistCurrentTransition({ forceActiveWrite: true })
     }
@@ -799,6 +985,8 @@ export class MapTrackerService {
     this.initializationState = 'stopped'
     this.unsubscribeEvents?.()
     this.unsubscribeEvents = null
+    this.unsubscribeClientSnapshot?.()
+    this.unsubscribeClientSnapshot = null
     if (this.tickTimer) clearInterval(this.tickTimer)
     this.tickTimer = null
     await this.initializationPromise?.catch(() => {})

@@ -81,12 +81,20 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   )
 
   function apply(value) {
-    if (value) snapshot.value = value
+    if (!value) return
+    snapshot.value = value
+    if (
+      value.initializationState === 'ready'
+      && (!Array.isArray(value.errors) || value.errors.length === 0)
+      && error.value === '地图跟踪初始化失败'
+    ) {
+      error.value = ''
+    }
   }
 
-  async function refresh() {
+  async function refresh(options = undefined) {
     try {
-      apply(unwrap(await electronApi.mapTracker.getStatus()))
+      apply(unwrap(await electronApi.mapTracker.getStatus(options)))
       error.value = ''
     } catch (reason) {
       error.value = reason.message
@@ -119,7 +127,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
       const accountStore = usePoeAccountStore()
       const accountLeague = String(accountStore.settings?.league || '').trim()
       if (accountLeague) {
-        await commitSettings({ valuation: { league: accountLeague } })
+        await commitSettings({ valuation: { league: accountLeague } }, { silentError: true })
       }
     } catch { /* ignore account store fallback */ }
   }
@@ -148,14 +156,14 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     ])
   }
 
-  async function commitSettings(patch) {
+  async function commitSettings(patch, { silentError = false } = {}) {
     busy.value = true
     try {
       apply(unwrap(await electronApi.mapTracker.updateSettings(patch)))
       error.value = ''
       return snapshot.value
     } catch (reason) {
-      error.value = reason.message
+      if (!silentError) error.value = reason.message
       throw reason
     } finally {
       busy.value = false
@@ -172,7 +180,11 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
         await refreshClient()
         if (!clientCheck().ok) {
           try {
-            unwrap(await electronApi.clientEvents.updateSettings({ enabled: true }))
+            if (typeof electronApi.clientEvents.detectLogPath === 'function') {
+              unwrap(await electronApi.clientEvents.detectLogPath({ enable: true }))
+            } else {
+              unwrap(await electronApi.clientEvents.updateSettings({ enabled: true }))
+            }
           } catch (reason) {
             error.value = reason.message
           }

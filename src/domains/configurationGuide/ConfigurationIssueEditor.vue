@@ -668,9 +668,29 @@ async function loadShopTabs() {
 async function enableClientLog() {
   if (picking.value) return
   picking.value = props.issue.editorId
-  try { const result = await electronApi.clientEvents.updateSettings({ enabled: true }); if (result?.success === false) throw new Error(result.error?.message || '启用失败'); await mapTracker.refreshClient(); configured() }
-  catch (error) { ElMessage.error(error?.message || '启用 Client.txt 监听失败') }
-  finally { picking.value = '' }
+  try {
+    const hasDetect = typeof electronApi.clientEvents.detectLogPath === 'function'
+    const result = hasDetect
+      ? await electronApi.clientEvents.detectLogPath({ enable: true })
+      : await electronApi.clientEvents.updateSettings({ enabled: true })
+    if (result?.success === false) throw new Error(result.error?.message || '启用失败')
+    await mapTracker.refreshClient()
+    const ready = mapTracker.clientStatus.enabled
+      && mapTracker.clientStatus.logPath
+      && ['started', 'resyncing'].includes(mapTracker.clientStatus.state)
+    if (!ready) {
+      ElMessage.warning(
+        result?.data?.preservedPrevious
+          ? '未检测到运行中的游戏客户端，已保留原有日志路径；请先启动游戏或手动选择 Client.txt'
+          : '未检测到运行中的游戏客户端，启动游戏后会自动继续定位，或点击「选择 Client.txt」手动指定'
+      )
+    }
+    configured()
+  } catch (error) {
+    ElMessage.error(error?.message || '启用 Client.txt 监听失败')
+  } finally {
+    picking.value = ''
+  }
 }
 
 async function selectClientLog() {

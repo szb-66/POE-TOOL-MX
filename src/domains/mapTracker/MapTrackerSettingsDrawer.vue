@@ -24,6 +24,7 @@
           <el-button size="small" :loading="logBusy" @click="prepareLog">自动检测</el-button>
           <el-button size="small" :disabled="logBusy" @click="selectLog">选择日志文件</el-button>
         </div>
+        <p v-if="logGuideHint" class="log-guide-hint">{{ logGuideHint }}</p>
       </section>
 
       <!-- 2. 入库收益采集与单图成本 -->
@@ -209,6 +210,17 @@ const logTagType = computed(() => ({
   error: 'danger'
 }[store.clientStatus.state] || 'info'))
 
+const logGuideHint = computed(() => {
+  if (store.clientStatus.state === 'started' || store.clientStatus.state === 'resyncing') return ''
+  if (store.clientStatus.logPath && store.clientStatus.state === 'waiting') {
+    return '当前路径暂不可访问，已保留原路径；启动游戏或文件恢复后会自动继续监听，也可手动重选。'
+  }
+  if (!store.clientStatus.logPath) {
+    return '自动检测需先启动游戏（启动后也会自动继续定位）；也可点击「选择日志文件」手动选中游戏目录 logs 文件夹下的 Client.txt。'
+  }
+  return ''
+})
+
 const overrideCount = computed(() => Object.keys(store.valuation.overrides || {}).length)
 const excludedCount = computed(() => (store.valuation.excludedKeys || []).length)
 
@@ -239,14 +251,44 @@ async function load() {
   syncLocalInputs()
 }
 
+async function retryTrackerInitIfNeeded() {
+  if (store.snapshot.initializationState !== 'failed') return
+  const ready = store.clientStatus.enabled
+    && store.clientStatus.logPath
+    && ['started', 'resyncing'].includes(store.clientStatus.state)
+  if (!ready) return
+  await store.refresh({ waitForReady: true })
+}
+
 async function prepareLog() {
   logBusy.value = true
   try {
     await act(async () => {
-      const result = await electronApi.clientEvents.updateSettings({ enabled: true, logPath: '' })
-      if (result?.success === false) throw new Error(result.error?.message)
+      const hasDetect = typeof electronApi.clientEvents.detectLogPath === 'function'
+      const result = hasDetect
+        ? await electronApi.clientEvents.detectLogPath({ enable: true })
+        : await electronApi.clientEvents.updateSettings({ enabled: true })
+      if (result?.success === false) throw new Error(result.error?.message || '自动检测日志失败')
       await store.refreshClient()
-    }, '已完成日志检测')
+      await retryTrackerInitIfNeeded()
+
+      if (hasDetect && result?.data && typeof result.data.detected === 'boolean') {
+        if (result.data.detected) {
+          ElMessage.success(result.data.changed ? '已自动定位 Client.txt 并开始监听' : '已确认当前 Client.txt 监听正常')
+        } else if (result.data.preservedPrevious) {
+          ElMessage.warning('未检测到运行中的游戏客户端，已保留原有日志路径；请先启动游戏或手动选择日志文件')
+        } else {
+          ElMessage.warning('未检测到运行中的游戏客户端，启动游戏后将自动继续定位，或手动选择 Client.txt')
+        }
+        return
+      }
+
+      const ready = store.clientStatus.enabled
+        && store.clientStatus.logPath
+        && ['started', 'resyncing'].includes(store.clientStatus.state)
+      if (ready) ElMessage.success('已确认当前 Client.txt 监听正常')
+      else ElMessage.warning('未检测到运行中的游戏客户端，请先启动游戏或手动选择 Client.txt')
+    })
   } finally {
     logBusy.value = false
   }
@@ -259,6 +301,7 @@ async function selectLog() {
       const result = await electronApi.clientEvents.selectLogFile()
       if (result?.success === false) throw new Error(result.error?.message)
       await store.refreshClient()
+      await retryTrackerInitIfNeeded()
     })
   } finally {
     logBusy.value = false

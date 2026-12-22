@@ -152,6 +152,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
       shortcuts: shortcutManager,
       interfaceDetection: services.interfaceDetection,
       clientEvents: services.clientEventsService,
+      mapTracker: services.mapTrackerService,
       elevatedAutomation: services.elevatedAutomation,
       applicationUpdate: services.applicationUpdate,
       serverMode: serverMode.mode,

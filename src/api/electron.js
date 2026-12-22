@@ -885,6 +885,7 @@ const mockApi = {
     getStatus: () => Promise.resolve({ success: true, data: { enabled: false, logPath: '', state: 'stopped', error: '', events: [] } }),
     updateSettings: () => Promise.reject(new Error('仅 Electron 客户端支持事件中心')),
     selectLogFile: () => Promise.reject(new Error('仅 Electron 客户端支持选择日志')),
+    detectLogPath: () => Promise.reject(new Error('仅 Electron 客户端支持自动检测日志')),
     onSnapshot: () => () => {}
   },
   mapTracker: {
@@ -1380,6 +1381,7 @@ export const electronApi = isElectron ? {
     getStatus: () => window.electronAPI.getClientEventsStatus?.(),
     updateSettings: (input) => window.electronAPI.updateClientEventsSettings?.(craftingIpcPayload(input)),
     selectLogFile: () => window.electronAPI.selectClientEventsLogFile?.(),
+    detectLogPath: (options) => window.electronAPI.detectClientEventsLogPath?.(craftingIpcPayload(options || {})),
     onSnapshot: (callback) => window.electronAPI.onClientEventsSnapshot?.(callback) || (() => {})
   },
   mapTracker: {

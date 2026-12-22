@@ -65,10 +65,13 @@ import {
   summarizeModules
 } from './dashboardStatus'
 
-export function moduleDiagnosticReason(module, { scriptErrorReasonCode = null } = {}) {
+export function moduleDiagnosticReason(module, { scriptErrorReasonCode = null, mapTrackerReasonCode = null } = {}) {
   if (module?.state === 'attention') return 'invalid_configuration'
   if (module?.state === 'error' && (module.id === 'items' || module.id === 'map')) {
     return scriptErrorReasonCode || 'process_exit'
+  }
+  if (module?.state === 'error' && module.id === 'mapTracker') {
+    return mapTrackerReasonCode || null
   }
   return null
 }
@@ -301,7 +304,12 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         ...module,
         featureId,
         reasonCode: moduleDiagnosticReason(module, {
-          scriptErrorReasonCode: scriptStore.lastMode === module.id ? scriptStore.lastErrorReasonCode : null
+          scriptErrorReasonCode: scriptStore.lastMode === module.id ? scriptStore.lastErrorReasonCode : null,
+          mapTrackerReasonCode: module.id === 'mapTracker'
+            ? (mapTrackerStore.snapshot?.diagnostics?.recoveredAt
+                ? null
+                : mapTrackerStore.snapshot?.diagnostics?.lastFailureReasonCode || null)
+            : null
         }),
         pending: Boolean(pending[module.id]),
         controls: controlsFor(module, activeRecipeId),

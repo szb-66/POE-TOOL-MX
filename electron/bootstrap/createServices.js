@@ -921,7 +921,9 @@ export async function createServices({
     logger: startupLog,
     processPresenceProvider: detectClientProcessExists,
     settings: new ClientEventSettingsRepository(serverMode.dataPath('client-events-settings.json')),
-    detectPath: detectRunningClientLogPath,
+    detectPath: () => detectRunningClientLogPath({
+      processNames: container.gameWindowTitles?.getProcessNames?.()
+    }),
     selectFile: async () => {
       const result = await dialog.showOpenDialog(getMainWindow(), {
         title: '选择 Client.txt',
@@ -961,6 +963,8 @@ export async function createServices({
     priceAdapter: mapTrackerPriceAdapter,
     server: serverMode.server,
     trace: startupTrace,
+    diagnosticEvents: container.diagnosticEvents,
+    logger: startupLog,
     onFeatureUsed: () => container.featureUsageService?.record({ featureId: 'map_tracker' })
   })
   container.mapTrackerOverlay = new MapTrackerOverlayManager({ service: container.mapTrackerService })
