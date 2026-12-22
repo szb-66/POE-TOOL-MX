@@ -739,9 +739,9 @@ local function evalDefenseMechanicsForOverride(buildObj, override, ksSet)
 	if out.ChaosInoculation ~= nil then
 		ci = out.ChaosInoculation == true
 	elseif p.modDB then
-		ci = (p.modDB:Flag(nil, "ChaosInoculation") == true) or (num(out.Life, 0) == 1)
+		ci = (p.modDB:Flag(nil, "ChaosInoculation") == true) or (ksSet and ksSet["Chaos Inoculation"] == true)
 	else
-		ci = (num(out.Life, 0) == 1) or (ksSet and ksSet["Chaos Inoculation"] == true)
+		ci = (ksSet and ksSet["Chaos Inoculation"] == true) or (num(out.Life, 0) == 1 and num(out.EnergyShield, 0) > 0)
 	end
 	return compactDefenseMechanics(extractDefenseMechanics(p, out, ksSet, ci))
 end
@@ -1945,10 +1945,70 @@ local function extractMetrics(output, buildObj, ctx)
 	if output.ChaosInoculation ~= nil then
 		chaosInoculation = output.ChaosInoculation == true
 	elseif isMainOutput and mainModDB then
-		chaosInoculation = mainModDB:Flag(nil, "ChaosInoculation") or (lifeVal == 1)
+		chaosInoculation = (mainModDB:Flag(nil, "ChaosInoculation") == true) or (ksSet["Chaos Inoculation"] == true)
+	elseif ksSet["Chaos Inoculation"] == true then
+		chaosInoculation = true
+	elseif mainModDB then
+		local removedCI = false
+		if buildObj and buildObj.spec and buildObj.spec.nodes then
+			for nid in pairs(removedSet) do
+				local rn = buildObj.spec.nodes[nid]
+				if rn and rn.dn == "Chaos Inoculation" then removedCI = true; break end
+			end
+		end
+		chaosInoculation = (not removedCI) and (mainModDB:Flag(nil, "ChaosInoculation") == true)
 	else
-		chaosInoculation = (lifeVal == 1) or (ksSet["Chaos Inoculation"] == true)
+		chaosInoculation = (lifeVal == 1 and esVal > 0)
 	end
+
+	local mindOverMatter = false
+	if output.DamageTakenFromManaBeforeLife ~= nil then
+		mindOverMatter = num(output.DamageTakenFromManaBeforeLife, 0) > 0
+	elseif ksSet["Mind Over Matter"] == true then
+		mindOverMatter = true
+	elseif isMainOutput and mainModDB then
+		mindOverMatter = (mainModDB:Flag(nil, "MindOverMatter") == true)
+	elseif mainModDB then
+		local removedMoM = false
+		if buildObj and buildObj.spec and buildObj.spec.nodes then
+			for nid in pairs(removedSet) do
+				local rn = buildObj.spec.nodes[nid]
+				if rn and rn.dn == "Mind Over Matter" then removedMoM = true; break end
+			end
+		end
+		mindOverMatter = (not removedMoM) and (mainModDB:Flag(nil, "MindOverMatter") == true)
+	end
+
+	-- Authoritative main-skill classification (nil when unknown; never fabricate!)
+	local isAttackSkill = nil
+	local isSpellSkill = nil
+	local isMinionSkill = nil
+	local mainSkillForClass = player and player.mainSkill or nil
+	if activeDpsField == "MinionDPS" then
+		isMinionSkill = true
+		isAttackSkill = false
+		isSpellSkill = false
+	elseif mainSkillForClass then
+		local sf = mainSkillForClass.skillFlags
+		local st = mainSkillForClass.skillTypes
+		local hasSkillMeta = (type(sf) == "table") or (type(st) == "table" and SkillType ~= nil)
+		if hasSkillMeta then
+			local atkFlag = (type(sf) == "table" and sf.attack == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Attack] == true)
+			local splFlag = (type(sf) == "table" and sf.spell == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Spell] == true)
+			local minFlag = (type(sf) == "table" and sf.minion == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Minion] == true)
+			isAttackSkill = atkFlag == true
+			isSpellSkill = splFlag == true
+			isMinionSkill = minFlag == true
+		end
+	end
+	local isDotPrimary = (effectiveDotDps > 0) and (primaryDps <= 0 or (effectiveDotDps / math.max(1, primaryDps)) >= 0.45)
+	local hitChanceKnown = (output.HitChance ~= nil)
+	local manaUnreservedKnown = (output.ManaUnreserved ~= nil)
+	local netLifeRegenKnown = (output.NetLifeRegen ~= nil or output.LifeRegenRecovery ~= nil or output.LifeRegen ~= nil)
+	local netEsRegenKnown = (output.NetEnergyShieldRegen ~= nil or output.EnergyShieldRegenRecovery ~= nil or output.EnergyShieldRegen ~= nil)
 
 	local eldritchBattery = false
 	if output.EnergyShieldProtectsMana ~= nil then
@@ -2193,6 +2253,15 @@ local function extractMetrics(output, buildObj, ctx)
 		chaosResOverCap = num(output.ChaosResistOverCap, 0),
 		spellSuppressionChance = num(output.SpellSuppressionChance, 0),
 		hitChance = num(output.HitChance, 100),
+		hitChanceKnown = hitChanceKnown,
+		isAttackSkill = isAttackSkill,
+		isSpellSkill = isSpellSkill,
+		isMinionSkill = isMinionSkill,
+		isDotPrimary = isDotPrimary,
+		manaUnreservedKnown = manaUnreservedKnown,
+		netLifeRegenKnown = netLifeRegenKnown,
+		netEsRegenKnown = netEsRegenKnown,
+		mindOverMatter = mindOverMatter,
 		critChance = num(output.CritChance, 0),
 		critMultiplier = num(output.CritMultiplier, 1.5),
 		attackBlockChance = num(output.EffectiveBlockChance, num(output.BlockChance, 0)),

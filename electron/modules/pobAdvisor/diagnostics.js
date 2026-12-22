@@ -1,5 +1,6 @@
 import { pobLocalizer } from './localizer.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
+import { evaluateBuildHealth } from './healthModel.js'
 import { detectMercenaryBuildProfile, getMercenaryArchetype } from '../../../shared/pobAdvisor.js'
 import { resolveDiagnosticThresholds } from '../../../shared/pobAdvisorPatchRules.js'
 
@@ -982,7 +983,7 @@ export function runDiagnostics(snapshot, options = {}) {
   }
 
   // 12. Constant Net Degeneration Warning (primary health pool net regen < -20; leech-covered Blood Rage exempt)
-  const isCiBuild = flags.chaosInoculation || (m.life != null && Number(m.life) <= 10)
+  const isCiBuild = flags.chaosInoculation || (m.chaosInoculation === undefined && m.life != null && Number(m.life) <= 10)
   const lifeVal = Number(m.life || 0)
   const lifeUnresVal = Number(m.lifeUnreserved ?? lifeVal)
   const esVal = Number(m.energyShield || 0)
@@ -1233,17 +1234,23 @@ export function runDiagnostics(snapshot, options = {}) {
   findings.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9))
   const criticalCount = findings.filter(f => f.severity === 'critical').length
   const warningCount = findings.filter(f => f.severity === 'warning').length
-  const healthScore = Math.max(
-    10,
-    Math.min(100, 100 - criticalCount * 22 - warningCount * 8)
-  )
+  const healthModel = evaluateBuildHealth(snapshot, {
+    scenario: options?.scenario || 'pinnacle',
+    stageMode: options?.stageMode || 'smooth',
+    stage: options?.stage || null,
+    mercenaryConfig,
+    resistanceProfile
+  })
 
   return {
-    healthScore,
+    healthScore: healthModel.healthScore,
+    healthScoreInt: healthModel.healthScoreInt,
+    healthScoreExact: healthModel.healthScoreExact,
     criticalCount,
     warningCount,
     resistanceProfile,
     mechanics,
-    findings
+    findings,
+    healthModel
   }
 }

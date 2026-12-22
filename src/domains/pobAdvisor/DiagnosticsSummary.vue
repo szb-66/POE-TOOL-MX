@@ -27,6 +27,12 @@
               Lv.{{ summary.level }} {{ summary.ascendClassNameZh || summary.classNameZh || summary.ascendClassName || summary.className }} · {{ heroMainSkillLabel }}
             </h2>
             <span class="verdict-pill" :class="healthTone">{{ verdictTag }}</span>
+            <span v-if="healthSummary?.grade" class="meta-pill meta-pill--grade" :class="healthTone">
+              {{ healthSummary.grade }} · {{ healthSummary.stageLabelZh }}
+            </span>
+            <span v-for="flag in (healthSummary?.conditionalLabels || [])" :key="flag" class="meta-pill meta-pill--cond">
+              {{ flag }}
+            </span>
             <span v-if="report.hasReferenceBuild" class="meta-pill">已载入参考 PoB</span>
           </div>
           <p class="hero-verdict-line">{{ verdictLine }}</p>
@@ -57,6 +63,91 @@
           <el-icon><MagicStick /></el-icon>
           <span>AI 解读</span>
         </el-button>
+      </div>
+    </div>
+
+    <!-- 四维构筑健康拆解（v2.4 只读体检，不参与推荐排序） -->
+    <div v-if="healthSummary" class="health-pillars-panel">
+      <div class="health-pillars-head">
+        <div class="health-pillars-meta">
+          <span class="hp-title">四维构筑健康拆解</span>
+          <span v-if="healthSummary.dataCoveragePct != null" class="hp-sub">
+            字段覆盖 {{ healthSummary.dataCoveragePct }}%
+          </span>
+          <span v-if="healthSummary.blockerCount > 0 && healthSummary.blockerCap != null" class="hp-cap-warn">
+            {{ healthSummary.blockerCount }} 项阻断封顶 {{ healthSummary.blockerCap }}
+          </span>
+          <span class="hp-readonly-hint">仅作体检展示，不参与推荐排序</span>
+        </div>
+        <el-button link size="small" type="primary" @click="showHealthBreakdown = !showHealthBreakdown">
+          {{ showHealthBreakdown ? '收起评分拆解' : '展开评分拆解' }}
+        </el-button>
+      </div>
+
+      <div class="health-pillars-grid">
+        <div
+          v-for="pillar in healthSummary.pillars"
+          :key="pillar.key"
+          class="pillar-card"
+          :class="pillar.tone"
+        >
+          <div class="pillar-top">
+            <span class="pillar-name">{{ pillar.label }} <small>({{ pillar.weightPct }}%)</small></span>
+            <strong class="pillar-score">{{ pillar.scoreText }}</strong>
+          </div>
+          <div class="pillar-bar">
+            <div class="pillar-bar-fill" :style="{ width: `${Math.max(0, Math.min(100, pillar.score))}%` }" />
+          </div>
+        </div>
+      </div>
+
+      <div v-if="showHealthBreakdown" class="health-breakdown-drawer">
+        <div v-if="healthSummary.blockers.length" class="hb-group hb-group--danger">
+          <span class="hb-group-label">阻断红线 ({{ healthSummary.blockers.length }})</span>
+          <ul class="hb-list">
+            <li v-for="(b, idx) in healthSummary.blockers" :key="`${b.code || idx}`">
+              <strong>{{ b.title }}</strong><span v-if="b.detail">：{{ b.detail }}</span>
+            </li>
+          </ul>
+        </div>
+        <div v-if="healthSummary.defects.length" class="hb-group hb-group--warn">
+          <span class="hb-group-label">主要短板 ({{ healthSummary.defects.length }})</span>
+          <ul class="hb-list">
+            <li v-for="(d, idx) in healthSummary.defects" :key="`${d.code || idx}`">
+              <strong>{{ d.title }}</strong><span v-if="d.detail">：{{ d.detail }}</span>
+            </li>
+          </ul>
+        </div>
+        <div v-if="healthSummary.opportunities.length" class="hb-group hb-group--info">
+          <span class="hb-group-label">可选提升空间 ({{ healthSummary.opportunities.length }})</span>
+          <ul class="hb-list">
+            <li v-for="(o, idx) in healthSummary.opportunities" :key="`${o.code || idx}`">
+              <strong>{{ o.title }}</strong><span v-if="o.detail">：{{ o.detail }}</span>
+            </li>
+          </ul>
+        </div>
+        <div v-if="healthSummary.exemptions.length" class="hb-group hb-group--exempt">
+          <span class="hb-group-label">机制豁免 ({{ healthSummary.exemptions.length }})</span>
+          <ul class="hb-list">
+            <li v-for="(ex, idx) in healthSummary.exemptions" :key="`${ex.code || idx}`">
+              <strong>{{ ex.title }}</strong><span v-if="ex.detail">：{{ ex.detail }}</span>
+            </li>
+          </ul>
+        </div>
+        <div v-if="healthSummary.unknowns.length" class="hb-group hb-group--muted">
+          <span class="hb-group-label">未知/未提供字段 ({{ healthSummary.unknowns.length }})</span>
+          <ul class="hb-list">
+            <li v-for="(u, idx) in healthSummary.unknowns" :key="`${u.code || idx}`">
+              <strong>{{ u.title }}</strong><span v-if="u.detail">：{{ u.detail }}</span>
+            </li>
+          </ul>
+        </div>
+        <div
+          v-if="!healthSummary.blockers.length && !healthSummary.defects.length && !healthSummary.opportunities.length && !healthSummary.exemptions.length && !healthSummary.unknowns.length"
+          class="hb-empty"
+        >
+          当前各项核心指标均达标，暂无明显短板或阻断项。
+        </div>
       </div>
     </div>
 
@@ -177,17 +268,20 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { InfoFilled, MagicStick, QuestionFilled } from '@element-plus/icons-vue'
 import { buildTopPriorityActions } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
+import { formatHealthPillarSummary } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
+const showHealthBreakdown = ref(false)
 
 const report = computed(() => store.report)
 const summary = computed(() => report.value?.snapshot?.summary || {})
 const metrics = computed(() => report.value?.snapshot?.metrics || {})
 const diagnostics = computed(() => report.value?.diagnostics || { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] })
+const healthSummary = computed(() => formatHealthPillarSummary(diagnostics.value?.healthModel))
 const resistanceProfile = computed(() => diagnostics.value?.resistanceProfile || null)
 const activeMechanics = computed(() => resistanceProfile.value?.mechanics || diagnostics.value?.mechanics || [])
 const topActionCount = computed(() => buildTopPriorityActions(report.value, 3).length)
@@ -834,9 +928,163 @@ function onChangeMainSkill(selectionKey) {
   .res-pills { grid-template-columns: 1fr; }
 }
 
+.meta-pill--grade {
+  font-weight: 600;
+  &.good {
+    border-color: color-mix(in srgb, var(--success-color) 36%, transparent);
+    background: color-mix(in srgb, var(--success-color) 11%, transparent);
+    color: var(--success-color);
+  }
+  &.warn {
+    border-color: color-mix(in srgb, var(--warning-color) 38%, transparent);
+    background: color-mix(in srgb, var(--warning-color) 11%, transparent);
+    color: var(--warning-color);
+  }
+  &.danger {
+    border-color: color-mix(in srgb, var(--danger-color) 40%, transparent);
+    background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+    color: var(--danger-color);
+  }
+}
+.meta-pill--cond {
+  border-color: color-mix(in srgb, var(--info-color, #709CC6) 36%, transparent);
+  background: color-mix(in srgb, var(--info-color, #709CC6) 10%, transparent);
+  color: var(--info-color, #709CC6);
+}
+
+.health-pillars-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--bg-secondary));
+}
+.health-pillars-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.health-pillars-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.hp-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.hp-sub,
+.hp-readonly-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.hp-cap-warn {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: var(--danger-color);
+  background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger-color) 35%, transparent);
+}
+.health-pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.pillar-card {
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  &.good .pillar-score { color: var(--success-color); }
+  &.good .pillar-bar-fill { background: var(--success-color); }
+  &.warn .pillar-score { color: var(--warning-color); }
+  &.warn .pillar-bar-fill { background: var(--warning-color); }
+  &.danger .pillar-score { color: var(--danger-color); }
+  &.danger .pillar-bar-fill { background: var(--danger-color); }
+}
+.pillar-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pillar-name {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  small {
+    font-size: 10px;
+    opacity: 0.85;
+  }
+}
+.pillar-score {
+  font-family: var(--font-numeric, monospace);
+  font-size: 13px;
+  font-weight: 700;
+}
+.pillar-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-hover, var(--border-lighter));
+  overflow: hidden;
+}
+.pillar-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.25s ease;
+}
+.health-breakdown-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-base);
+  font-size: 12px;
+}
+.hb-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  &.hb-group--danger .hb-group-label { color: var(--danger-color); }
+  &.hb-group--warn .hb-group-label { color: var(--warning-color); }
+  &.hb-group--info .hb-group-label { color: var(--brand-color); }
+  &.hb-group--exempt .hb-group-label { color: var(--info-color, #709CC6); }
+  &.hb-group--muted .hb-group-label { color: var(--text-secondary); }
+}
+.hb-group-label {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.hb-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-regular);
+  line-height: 1.45;
+}
+.hb-empty {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
 .warn-ul { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
 
 @media (max-width: 1120px) {
+  .health-pillars-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .hero-top {
     flex-direction: column;
     align-items: stretch;

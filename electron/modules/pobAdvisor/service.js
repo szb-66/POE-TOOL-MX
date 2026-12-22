@@ -37,6 +37,7 @@ import { isBuildUrlInput, resolveBuildCodeOrLink } from './buildLinkImport.js'
 import { applyAdvisorConstraintPatches, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { applyAdvisorBaselinePricePatches, CostEstimator } from './costEstimator.js'
 import { applyAdvisorDiagnosticPatches, runDiagnostics } from './diagnostics.js'
+import { evaluateSwapHealthImpact } from './healthModel.js'
 import { pobLocalizer } from './localizer.js'
 import { OnlinePobClient } from './onlineClient.js'
 import {
@@ -593,6 +594,12 @@ export class PobAdvisorService extends EventEmitter {
               options: { resistanceProfile: this.session?.diagnostics?.resistanceProfile },
               preferences: this.session?.preferences || createDefaultAdvisorPreferences()
             })
+            const bundleSwapHealthImpact = (this.session?.snapshot && ev.before && ev.after)
+              ? evaluateSwapHealthImpact(this.session.snapshot, ev.before, ev.after, ev.delta, {
+                  scenario: this.session?.preferences?.scenario || 'pinnacle',
+                  mercenaryConfig: this.session?.mercenaryConfig || null
+                })
+              : null
             const bundleResult = {
               recovered: true,
               itemTitles: Array.isArray(ctx?.itemTitles) ? ctx.itemTitles : [],
@@ -601,6 +608,7 @@ export class PobAdvisorService extends EventEmitter {
               after: ev.after,
               delta: ev.delta,
               constraints,
+              ...(bundleSwapHealthImpact ? { swapHealthImpact: bundleSwapHealthImpact } : {}),
               code: ctx?.includeCode && ev.patchedXml ? encodePobCode(ev.patchedXml) : ''
             }
             this.finishActiveTask(task, {
@@ -1008,10 +1016,11 @@ export class PobAdvisorService extends EventEmitter {
             }
           }
           // Re-run latest diagnostics on cached snapshot so special-mechanic exemptions,
-          // attribute-sufficiency rules, health score, and findings are always up to date.
+          // attribute-sufficiency rules, health score, healthModel, and findings are always up to date.
           if (restored.snapshot && typeof restored.snapshot === 'object') {
             restored.diagnostics = runDiagnostics(restored.snapshot, {
-              mercenaryConfig: restored.mercenaryConfig || null
+              mercenaryConfig: restored.mercenaryConfig || null,
+              scenario: restored.preferences?.scenario || 'pinnacle'
             })
           }
           const restoredLevel = restored.snapshot?.summary?.level
@@ -1524,7 +1533,10 @@ export class PobAdvisorService extends EventEmitter {
 
     const snapshot = pobLocalizer.localizeSnapshot(snapshotRaw)
     const toggleableSkills = this.extractToggleableSkills(snapshot)
-    const diagnostics = runDiagnostics(snapshot, { mercenaryConfig: normalizedMercenaryConfig })
+    const diagnostics = runDiagnostics(snapshot, {
+      mercenaryConfig: normalizedMercenaryConfig,
+      scenario: preferences?.scenario || 'pinnacle'
+    })
     const localOptimizations = await runLocalOptimizers(this.runtime, snapshot, preferences, {
       signal,
       onProgress: info => this.emitProgress(info),
@@ -1644,7 +1656,10 @@ export class PobAdvisorService extends EventEmitter {
       const loadStage = stagesObj.load
       const snapshotRaw = loadStage.snapshot || loadStage
       const snapshot = pobLocalizer.localizeSnapshot(snapshotRaw)
-      const diagnostics = runDiagnostics(snapshot, { mercenaryConfig: ctx.mercenaryConfig || null })
+      const diagnostics = runDiagnostics(snapshot, {
+        mercenaryConfig: ctx.mercenaryConfig || null,
+        scenario: preferences?.scenario || 'pinnacle'
+      })
       acc.snapshot = snapshot
       acc.diagnostics = diagnostics
       acc.guardOptions = diagnostics?.resistanceProfile ? { resistanceProfile: diagnostics.resistanceProfile } : {}
@@ -1669,7 +1684,8 @@ export class PobAdvisorService extends EventEmitter {
       acc.localOptimizations.gems = processGemsStage(stagesObj.gems, preferences, {
         guardOptions: acc.guardOptions,
         estimator: this.costEstimator,
-        league
+        league,
+        snapshot: acc.snapshot
       })
       acc.processedStages.add('gems')
       changed = true
@@ -1679,7 +1695,8 @@ export class PobAdvisorService extends EventEmitter {
       acc.localOptimizations.anoints = processAnointsStage(stagesObj.anoints, preferences, {
         guardOptions: acc.guardOptions,
         estimator: this.costEstimator,
-        league
+        league,
+        snapshot: acc.snapshot
       })
       acc.processedStages.add('anoints')
       changed = true
@@ -2902,11 +2919,19 @@ export class PobAdvisorService extends EventEmitter {
         preferences: this.session.preferences
       })
 
+      const swapHealthImpact = (this.session?.snapshot && ev.before && ev.after)
+        ? evaluateSwapHealthImpact(this.session.snapshot, ev.before, ev.after, ev.delta, {
+            scenario: this.session.preferences?.scenario || 'pinnacle',
+            mercenaryConfig: this.session.mercenaryConfig || null
+          })
+        : null
+
       const result = {
         before: ev.before,
         after: ev.after,
         delta: ev.delta,
         constraints,
+        ...(swapHealthImpact ? { swapHealthImpact } : {}),
         code: includeCode && ev.patchedXml ? encodePobCode(ev.patchedXml) : ''
       }
       this.finishActiveTask(task, { success: true, resultSummary: '组合试算完成' })

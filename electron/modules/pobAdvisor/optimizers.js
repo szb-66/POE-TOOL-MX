@@ -1,6 +1,7 @@
 import { getRemainingLevelUpPoints, isAwakenedGemName } from '../../../shared/pobAdvisor.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, formatOilRecipeZh } from './costEstimator.js'
+import { attachReadOnlySwapHealthImpact } from './healthModel.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { pobLocalizer } from './localizer.js'
 import { runSelfCraftProbe } from './selfCraftAdvisor.js'
@@ -75,8 +76,9 @@ function sortByPassedAndEffectiveScore(a, b) {
   return (b.score ?? 0) - (a.score ?? 0)
 }
 
-export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
+export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '', snapshot = null } = {}) {
   const gemCards = []
+  const swapHealthOpts = { scenario: preferences?.scenario || 'pinnacle' }
   for (const item of [...(gemsRaw?.upgrades || []), ...(gemsRaw?.replacements || [])]) {
     if (item.kind === 'awakened' || isAwakenedGemName(item.toGem) || isAwakenedGemName(item.fromGem)) {
       continue
@@ -103,7 +105,7 @@ export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {},
       subtitleParts.push(`${fromZh} (${item.fromLevel}/${item.fromQuality}) → ${toZh} (${item.toLevel}/${item.toQuality})`)
     }
     const gemCost = estimator.estimateGemUpgradeCost(item, { league })
-    gemCards.push(attachValueMetrics({
+    gemCards.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: buildItemId('gem', [item.kind, item.groupIndex, item.gemIndex, item.toGem, item.toLevel, item.toQuality]),
       category: 'gem',
       subType: item.kind,
@@ -122,15 +124,16 @@ export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {},
       violations: check.violations,
       warnings: check.warnings,
       patch: item.patch
-    }, null, { totalCostDivine: gemCost.divine }))
+    }, null, { totalCostDivine: gemCost.divine }), snapshot, item.before, item.after, item.delta, swapHealthOpts))
   }
   gemCards.sort(sortByPassedAndEffectiveScore)
   return gemCards
 }
 
-export function processAnointsStage(anointRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
+export function processAnointsStage(anointRaw, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '', snapshot = null } = {}) {
   const currentAnointZh = anointRaw?.currentAnoint ? pobLocalizer.passive(anointRaw.currentAnoint) : null
   const anointCards = []
+  const swapHealthOpts = { scenario: preferences?.scenario || 'pinnacle' }
   for (const item of anointRaw?.candidates || []) {
     const check = evaluateConstraints({
       before: item.before,
@@ -144,7 +147,7 @@ export function processAnointsStage(anointRaw, preferences = {}, { guardOptions 
     const oilCostLabel = OIL_COST_TIER_LABELS[oilCostTier] || ''
     const anointCost = estimator.estimateAnointCost(item.recipe || [], { league })
     const recipeText = anointCost.recipeSummary || (formatRecipe(item.recipe) ? `配方：${formatRecipe(item.recipe)}` : '')
-    anointCards.push(attachValueMetrics({
+    anointCards.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: buildItemId('anoint', [item.nodeId, item.nodeName]),
       category: 'anoint',
       title: `项链涂油：${nodeZh}`,
@@ -169,7 +172,7 @@ export function processAnointsStage(anointRaw, preferences = {}, { guardOptions 
       violations: check.violations,
       warnings: check.warnings,
       patch: item.patch
-    }, null, { totalCostDivine: anointCost.divine }))
+    }, null, { totalCostDivine: anointCost.divine }), snapshot, item.before, item.after, item.delta, swapHealthOpts))
   }
   anointCards.sort(sortByPassedAndEffectiveScore)
   return {
@@ -180,6 +183,7 @@ export function processAnointsStage(anointRaw, preferences = {}, { guardOptions 
 
 export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { guardOptions = {}, estimator = new CostEstimator(), league = '' } = {}) {
   const passiveCards = []
+  const swapHealthOpts = { scenario: preferences?.scenario || 'pinnacle' }
   const remainingLevelUpPoints = getRemainingLevelUpPoints(snapshot?.summary?.level)
 
   for (const mSwap of passiveRaw?.masterySwaps || []) {
@@ -194,7 +198,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
     const oldStatsZh = (mSwap.oldStats || []).map(s => pobLocalizer.modLine(s))
     const newStatsZh = (mSwap.newStats || []).map(s => pobLocalizer.modLine(s))
     const masteryCost = estimator.estimatePassiveCost({ subType: 'mastery', patch: mSwap.patch }, { league })
-    passiveCards.push(attachValueMetrics({
+    passiveCards.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: buildItemId('passive-mastery', [mSwap.nodeId, mSwap.effectId]),
       category: 'passive',
       subType: 'mastery',
@@ -216,7 +220,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       violations: check.violations,
       warnings: check.warnings,
       patch: mSwap.patch
-    }, null, { totalCostDivine: masteryCost.divine }))
+    }, null, { totalCostDivine: masteryCost.divine }), snapshot, mSwap.before, mSwap.after, mSwap.delta, swapHealthOpts))
   }
 
   for (const swap of passiveRaw?.swaps || []) {
@@ -266,7 +270,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       pointsFreed,
       patch: swap.patch
     }, { league })
-    passiveCards.push(attachValueMetrics({
+    passiveCards.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: buildItemId('passive-swap', [...(swap.patch?.removeNodeIds || []), ...addIds]),
       category: 'passive',
       subType: isMulti ? 'branchSwap' : 'swap',
@@ -290,7 +294,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       violations: check.violations,
       warnings: check.warnings,
       patch: targetNodeId != null ? { ...swap.patch, targetNodeId } : swap.patch
-    }, null, { totalCostDivine: swapCost.divine }))
+    }, null, { totalCostDivine: swapCost.divine }), snapshot, swap.before, swap.after, swap.delta, swapHealthOpts))
   }
 
   const rawNextNodes = Array.isArray(passiveRaw?.bestNextNodes) ? passiveRaw.bestNextNodes : []
@@ -341,7 +345,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       pointCost,
       patch: nextNode.patch
     }, { league })
-    passiveCards.push(attachValueMetrics({
+    passiveCards.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: buildItemId('passive-next', [nextNode.nodeId, nextNode.effectId || '']),
       category: 'passive',
       subType: isMultiStep ? 'multiNext' : 'next',
@@ -363,7 +367,7 @@ export function processPassivesStage(passiveRaw, snapshot, preferences = {}, { g
       violations: check.violations,
       warnings: check.warnings,
       patch: nextNode.patch
-    }, null, { totalCostDivine: nextCost.divine }))
+    }, null, { totalCostDivine: nextCost.divine }), snapshot, nextNode.before, nextNode.after, nextNode.delta, swapHealthOpts))
   }
   passiveCards.sort(sortByPassedAndEffectiveScore)
 
@@ -450,12 +454,12 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     groupIndex: snapshot.summary.mainSocketGroup,
     objective
   }, { signal })
-  const gemCards = processGemsStage(gemsRaw, preferences, { guardOptions, estimator, league })
+  const gemCards = processGemsStage(gemsRaw, preferences, { guardOptions, estimator, league, snapshot })
 
   // 2. Amulet anoints (objective-aware + pre-filtered in Lua + oil cost tier)
   onProgress?.({ phase: 'anoints', percent: 54, message: '正在用 PoB 全量遍历项链涂油方案…' })
   const anointRaw = await runtime.call('optimizeAnoints', { limit: 12, objective }, { signal })
-  const anoints = processAnointsStage(anointRaw, preferences, { guardOptions, estimator, league })
+  const anoints = processAnointsStage(anointRaw, preferences, { guardOptions, estimator, league, snapshot })
 
   // 3. Deep passive tree optimizer (mastery swaps, multi-step BFS, branch pruning, dual-layer mechanic guard)
   onProgress?.({ phase: 'passives', percent: 72, message: '正在用 PoB 深度计算专精切换、多步寻路与天赋分支重组…' })

@@ -346,12 +346,17 @@ export function analyzeResistanceProfile(snapshot = {}) {
   }
 
   // Detect special mechanics flags
-  const chaosInoculation = Boolean(
-    m.chaosInoculation ||
-    corpus.keystones.has('chaos inoculation') ||
-    corpus.keystones.has('混沌免疫') ||
-    (m.life === 1 && num(m.energyShield, 0) > 0)
-  )
+  // Explicit boolean chaosInoculation === false MUST override the legacy life === 1 heuristic
+  // unless Chaos Inoculation keystone is actually allocated.
+  const hasCiKeystone = corpus.keystones.has('chaos inoculation') || corpus.keystones.has('混沌免疫')
+  const explicitNonCi = m.chaosInoculation === false && !hasCiKeystone
+  const chaosInoculation = explicitNonCi
+    ? false
+    : Boolean(
+        m.chaosInoculation === true ||
+        hasCiKeystone ||
+        (m.chaosInoculation === undefined && m.life != null && Number(m.life) === 1 && num(m.energyShield, 0) > 0)
+      )
 
   const doryaniPrototype = Boolean(
     luaMech.ignoreLightningRes ||

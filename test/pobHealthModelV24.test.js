@@ -1,0 +1,795 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  buildTopPriorityActions,
+  compareCardsBySortMode,
+  createDefaultAdvisorPreferences,
+  groupRecommendations
+} from '../shared/pobAdvisor.js'
+import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
+import {
+  MODEL_VERSION,
+  attachReadOnlySwapHealthImpact,
+  evaluateBuildHealth,
+  evaluateSwapHealthImpact
+} from '../electron/modules/pobAdvisor/healthModel.js'
+import { analyzeResistanceProfile } from '../electron/modules/pobAdvisor/resistanceMechanics.js'
+import { TradeAdvisor, sortTradeCandidates } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
+import { runLocalOptimizers } from '../electron/modules/pobAdvisor/optimizers.js'
+import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
+import { formatHealthPillarSummary, formatSwapHealthDisplay } from '../src/domains/pobAdvisor/swapHealthDisplay.js'
+
+function makeHealthySnapshot(overrides = {}) {
+  const baseMetrics = {
+    primaryDps: 4_500_000,
+    totalDps: 4_500_000,
+    totalDotDps: 0,
+    activeDpsField: 'CombinedDPS',
+    ehp: 95_000,
+    life: 4800,
+    lifeUnreserved: 4800,
+    energyShield: 400,
+    mana: 1000,
+    manaUnreserved: 180,
+    effectiveCastPool: 180,
+    manaCost: 22,
+    manaRegen: 60,
+    manaLeechRate: 0,
+    netLifeRegen: 320,
+    lifeLeechRate: 450,
+    netEsRegen: 0,
+    esLeechRate: 0,
+    fireRes: 75,
+    fireResMax: 75,
+    fireResOverCap: 35,
+    coldRes: 75,
+    coldResMax: 75,
+    coldResOverCap: 35,
+    lightningRes: 75,
+    lightningResMax: 75,
+    lightningResOverCap: 35,
+    chaosRes: 55,
+    chaosResMax: 75,
+    chaosInoculation: false,
+    eldritchBattery: false,
+    mindOverMatter: false,
+    bloodMagic: false,
+    str: 160,
+    reqStr: 155,
+    dex: 160,
+    reqDex: 155,
+    int: 160,
+    reqInt: 155,
+    spellSuppressionChance: 100,
+    hitChance: 100,
+    hitChanceKnown: true,
+    manaUnreservedKnown: true,
+    netLifeRegenKnown: true,
+    netEsRegenKnown: true,
+    isAttackSkill: false,
+    isSpellSkill: true,
+    isMinionSkill: false,
+    physMaxHit: 18_000,
+    fireMaxHit: 48_000,
+    coldMaxHit: 48_000,
+    lightningMaxHit: 48_000,
+    chaosMaxHit: 22_000,
+    armour: 24_000,
+    evasion: 18_000,
+    attackBlockChance: 30,
+    spellBlockChance: 25
+  }
+  return {
+    summary: {
+      level: 95,
+      className: 'Ranger',
+      ascendClassName: 'Deadeye',
+      mainSocketGroup: 1,
+      mainSkillName: 'Arc',
+      ...(overrides.summary || {})
+    },
+    metrics: {
+      ...baseMetrics,
+      ...(overrides.metrics || {})
+    },
+    slots: overrides.slots || [
+      { slotName: 'Amulet', equipped: true, name: 'Rare Amulet', anoints: ['Charisma'], mods: [] },
+      { slotName: 'Ring 1', equipped: true, name: 'Coral Ring', baseName: 'Coral Ring', rarity: 'RARE', mods: ['+70 to maximum Life', '+30% to Fire Resistance'] }
+    ],
+    flasks: overrides.flasks || [
+      { slotName: 'Flask 1', baseName: 'Granite Flask', quality: 20, mods: [] }
+    ],
+    jewels: overrides.jewels || [],
+    skills: overrides.skills || [
+      { index: 1, enabled: true, isMain: true, gems: [{ name: 'Arc', level: 20, quality: 20, enabled: true }] }
+    ]
+  }
+}
+
+// ===========================================================================
+// 1. v2.4 Boundary Regressions
+// ===========================================================================
+test('v2.4 boundaries: spell suppression 92->84 monotonic, resistance overcap & 50% fire-to-chaos non-inversion', () => {
+  const base = makeHealthySnapshot()
+  const s100 = evaluateBuildHealth({ ...base, metrics: { ...base.metrics, spellSuppressionChance: 100 } }, { scenario: 'pinnacle' })
+  const s92 = evaluateBuildHealth({ ...base, metrics: { ...base.metrics, spellSuppressionChance: 92 } }, { scenario: 'pinnacle' })
+  const s84 = evaluateBuildHealth({ ...base, metrics: { ...base.metrics, spellSuppressionChance: 84 } }, { scenario: 'pinnacle' })
+  const s0 = evaluateBuildHealth({ ...base, metrics: { ...base.metrics, spellSuppressionChance: 0 } }, { scenario: 'pinnacle' })
+
+  assert.equal(s100.modelVersion, MODEL_VERSION)
+  assert.ok(s100.healthScoreExact > s92.healthScoreExact)
+  assert.ok(s92.healthScoreExact > s84.healthScoreExact)
+  assert.ok(s84.healthScoreExact >= s0.healthScoreExact)
+  assert.ok((s92.healthScoreExact - s84.healthScoreExact) < 5, '92->84 法压应平滑扣分，不应出现断崖')
+
+  // 50% Fire -> Chaos conversion (e.g. Divine Flesh): fireRes 70 -> 75 must strictly improve or stay equal
+  const dfBase = makeHealthySnapshot({
+    metrics: {
+      fireRes: 70,
+      fireResMax: 75,
+      fireResOverCap: 0,
+      chaosRes: 75,
+      chaosResMax: 80,
+      allocatedKeystones: ['Divine Flesh'],
+      damageTakenSplit: { fire: { toChaos: 50 } }
+    }
+  })
+  const df70 = evaluateBuildHealth(dfBase, { scenario: 'pinnacle' })
+  const df75 = evaluateBuildHealth({
+    ...dfBase,
+    metrics: { ...dfBase.metrics, fireRes: 75, fireResOverCap: 5 }
+  }, { scenario: 'pinnacle' })
+  assert.ok(df75.healthScoreExact > df70.healthScoreExact, '50%火转混且混抗75时火抗70→75绝不可倒扣')
+})
+
+test('v2.4 boundaries: Righteous Fire symmetric swap comparison (bidirectional missing, complete resolve/regress/gain, Rule B)', () => {
+  const rfBase = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Righteous Fire' },
+    metrics: {
+      isAttackSkill: false,
+      isSpellSkill: true,
+      manaCost: 0,
+      lifeLeechRate: 0,
+      energyShield: 300
+    },
+    skills: [
+      { index: 1, enabled: true, isMain: true, gems: [{ name: 'Righteous Fire', level: 21, quality: 20, enabled: true }] }
+    ]
+  })
+
+  // 1. Forward missing: before netLifeRegen missing -> after -900, ES 300 -> 1500
+  const mBeforeMissing = { ...rfBase.metrics }
+  delete mBeforeMissing.netLifeRegen
+  delete mBeforeMissing.netLifeRegenKnown
+  const mAfterBurn = { ...rfBase.metrics, netLifeRegen: -900, netLifeRegenKnown: true, energyShield: 1500 }
+  const fwd = evaluateSwapHealthImpact(
+    { ...rfBase, metrics: mBeforeMissing },
+    mBeforeMissing,
+    mAfterBurn,
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(fwd.comparable, false)
+  assert.equal(fwd.healthDelta, null)
+  assert.ok(fwd.newBlockers.some(b => b.code === 'SELF_BURN_UNCOVERED'), '前态缺失后态新增正火自焚阻断不得被掩码吞掉')
+  assert.ok(fwd.rawAfterScore < fwd.rawBeforeScore)
+
+  // 2. Reverse missing: before -900 -> after missing, ES 300 -> 1500
+  const mBeforeBurn = { ...rfBase.metrics, netLifeRegen: -900, netLifeRegenKnown: true, energyShield: 300 }
+  const mAfterMissing = { ...rfBase.metrics, energyShield: 1500 }
+  delete mAfterMissing.netLifeRegen
+  delete mAfterMissing.netLifeRegenKnown
+  const rev = evaluateSwapHealthImpact(
+    { ...rfBase, metrics: mBeforeBurn },
+    mBeforeBurn,
+    mAfterMissing,
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(rev.comparable, false)
+  assert.equal(rev.healthDelta, null)
+  assert.ok(rev.unverifiedBeforeBlockers.some(b => b.code === 'SELF_BURN_UNCOVERED'), '后态缺失时必须保留前态未验证阻断')
+
+  // 3. Complete resolve: -900 -> +200
+  const resolved = evaluateSwapHealthImpact(
+    { ...rfBase, metrics: mBeforeBurn },
+    mBeforeBurn,
+    { ...rfBase.metrics, netLifeRegen: 200, netLifeRegenKnown: true },
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(resolved.comparable, true)
+  assert.ok(resolved.healthDelta > 0)
+  assert.ok(resolved.repairedIssues.some(b => b.code === 'SELF_BURN_UNCOVERED'))
+
+  // 4. Complete regress: +200 -> -900
+  const regressed = evaluateSwapHealthImpact(
+    { ...rfBase, metrics: { ...rfBase.metrics, netLifeRegen: 200, netLifeRegenKnown: true } },
+    { ...rfBase.metrics, netLifeRegen: 200, netLifeRegenKnown: true },
+    { ...rfBase.metrics, netLifeRegen: -900, netLifeRegenKnown: true },
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(regressed.comparable, true)
+  assert.ok(regressed.healthDelta < 0)
+  assert.ok(regressed.newBlockers.some(b => b.code === 'SELF_BURN_UNCOVERED'))
+
+  // 5. Rule B: RF before netLifeRegen missing -> after +200 (non-critical missing key)
+  const ruleB = evaluateSwapHealthImpact(
+    { ...rfBase, metrics: mBeforeMissing },
+    mBeforeMissing,
+    { ...rfBase.metrics, netLifeRegen: 200, netLifeRegenKnown: true, energyShield: 1500 },
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(ruleB.comparable, false)
+  assert.equal(ruleB.healthDelta, null)
+  assert.equal(ruleB.newBlockers.length, 0)
+
+  // 6. Complete normal gain: +200 -> +300, ES 300 -> 1500
+  const normalGain = evaluateSwapHealthImpact(
+    { ...rfBase, metrics: { ...rfBase.metrics, netLifeRegen: 200, netLifeRegenKnown: true, energyShield: 300 } },
+    { ...rfBase.metrics, netLifeRegen: 200, netLifeRegenKnown: true, energyShield: 300 },
+    { ...rfBase.metrics, netLifeRegen: 300, netLifeRegenKnown: true, energyShield: 1500 },
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(normalGain.comparable, true)
+  assert.ok(normalGain.healthDelta >= 0)
+})
+
+test('v2.4 boundaries: mana crossing zero (-80 -> -45 -> 0 -> +15 -> +22 -> +80) strictly monotonic', () => {
+  const base = makeHealthySnapshot({
+    metrics: { mana: 1200, manaCost: 22 }
+  })
+  const points = [-80, -45, -1, 0, 15, 22, 80]
+  const scores = points.map(val => {
+    const ev = evaluateBuildHealth({
+      ...base,
+      metrics: {
+        ...base.metrics,
+        mana: val >= 0 ? 1245 : 1200,
+        manaUnreserved: val,
+        effectiveCastPool: val
+      }
+    }, { scenario: 'pinnacle' })
+    return ev.healthScoreExact
+  })
+  for (let i = 1; i < scores.length; i++) {
+    assert.ok(
+      scores[i] >= scores[i - 1] - 1e-9,
+      `魔力跨零必须单调非降: ${points[i - 1]}(${scores[i - 1].toFixed(4)}) -> ${points[i]}(${scores[i].toFixed(4)})`
+    )
+  }
+})
+
+test('v2.4 boundaries: low-life ES 1499->1500 smooth pool blend, EB without MoM vs EB+MoM', () => {
+  const llBase = makeHealthySnapshot({
+    metrics: {
+      life: 4800,
+      lifeUnreserved: 1900,
+      energyShield: 1499,
+      physMaxHit: 18_000,
+      fireMaxHit: 48_000,
+      coldMaxHit: 48_000,
+      lightningMaxHit: 48_000
+    }
+  })
+  const ll1499 = evaluateBuildHealth(llBase, { scenario: 'pinnacle' })
+  const ll1500 = evaluateBuildHealth({
+    ...llBase,
+    metrics: {
+      ...llBase.metrics,
+      energyShield: 1500,
+      physMaxHit: 18_018,
+      fireMaxHit: 48_048,
+      coldMaxHit: 48_048,
+      lightningMaxHit: 48_048
+    }
+  }, { scenario: 'pinnacle' })
+  assert.ok(
+    ll1500.healthScoreExact >= ll1499.healthScoreExact - 1e-9,
+    `低血 ES 1499→1500 绝不可倒扣: ${ll1499.healthScoreExact} -> ${ll1500.healthScoreExact}`
+  )
+
+  // EB without MoM: ES must NOT inflate defensive pool; EB + MoM DOES count ES
+  const ebNoMomLowEs = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { eldritchBattery: true, mindOverMatter: false, life: 4500, energyShield: 300, manaUnreserved: 50, effectiveCastPool: 300 }
+  }), { scenario: 'pinnacle' })
+  const ebNoMomHighEs = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { eldritchBattery: true, mindOverMatter: false, life: 4500, energyShield: 4000, manaUnreserved: 50, effectiveCastPool: 4000 }
+  }), { scenario: 'pinnacle' })
+  assert.equal(ebNoMomLowEs.pillars.survivability.score100, ebNoMomHighEs.pillars.survivability.score100, '无 MoM 的 EB 不应将 ES 计入防御生命池')
+
+  const ebWithMomLowEs = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { eldritchBattery: true, mindOverMatter: true, life: 4500, energyShield: 300, manaUnreserved: 50, effectiveCastPool: 300 }
+  }), { scenario: 'pinnacle' })
+  const ebWithMomHighEs = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { eldritchBattery: true, mindOverMatter: true, life: 4500, energyShield: 4000, manaUnreserved: 50, effectiveCastPool: 4000 }
+  }), { scenario: 'pinnacle' })
+  assert.ok(ebWithMomHighEs.pillars.survivability.score100 >= ebWithMomLowEs.pillars.survivability.score100, 'EB + MoM 应允许 ES 参与防御池评估')
+})
+
+test('v2.4 boundaries: explicit non-CI life=1->2 never misclassified as CI across resistanceMechanics, diagnostics, and healthModel', () => {
+  const snap1 = makeHealthySnapshot({
+    metrics: {
+      chaosInoculation: false,
+      life: 1,
+      lifeUnreserved: 1,
+      energyShield: 6500,
+      chaosRes: -60,
+      chaosMaxHit: 1,
+      chaosMaxHitInfinite: false
+    }
+  })
+  const snap2 = makeHealthySnapshot({
+    metrics: {
+      chaosInoculation: false,
+      life: 2,
+      lifeUnreserved: 2,
+      energyShield: 6500,
+      chaosRes: -60,
+      chaosMaxHit: 2,
+      chaosMaxHitInfinite: false
+    }
+  })
+
+  const profile1 = analyzeResistanceProfile(snap1)
+  assert.equal(profile1.flags.chaosInoculation, false, '显式 chaosInoculation=false 时绝不可按 life=1 误判 CI')
+  assert.equal(profile1.elements.chaos.exempt, false)
+
+  const diag1 = runDiagnostics(snap1, { scenario: 'pinnacle' })
+  assert.ok(diag1.criticalCount >= 1)
+  assert.equal(diag1.resistanceProfile.flags.chaosInoculation, false)
+
+  const swap = evaluateSwapHealthImpact(snap1, snap1.metrics, snap2.metrics, {}, { scenario: 'pinnacle' })
+  assert.equal(swap.comparable, true)
+  assert.ok(swap.healthDeltaExact >= -1e-9, `显式非CI生命1→2与混抗一击1→2不可倒扣: ${swap.healthDeltaExact}`)
+})
+
+test('v2.4 boundaries: Lua authoritative skill types & unknown vs numeric 0 flags, attributes, and level stages', () => {
+  // 1. Lua isAttackSkill / isSpellSkill override skill name heuristics
+  const tornadoAsSpell = evaluateBuildHealth(makeHealthySnapshot({
+    summary: { mainSkillName: 'Tornado Shot' },
+    metrics: { isAttackSkill: false, isSpellSkill: true, hitChance: 60, hitChanceKnown: true }
+  }), { scenario: 'pinnacle' })
+  assert.equal(tornadoAsSpell.blockers.some(b => b.code === 'HIT_CHANCE_LOW'), false, 'Lua 显式 isAttackSkill=false 时不应误判攻击命中缺陷')
+
+  // 2. hitChanceKnown=false treated as unknown (not fabricated 100%, not penalized as 0%)
+  const unknownHit = evaluateBuildHealth(makeHealthySnapshot({
+    summary: { mainSkillName: 'Lightning Arrow' },
+    metrics: { isAttackSkill: true, isSpellSkill: false, hitChance: 0, hitChanceKnown: false }
+  }), { scenario: 'pinnacle' })
+  assert.ok(unknownHit.unknowns.some(u => u.code === 'HIT_MODEL_UNVERIFIED'))
+  assert.equal(unknownHit.defects.some(d => d.code === 'HIT_CHANCE_LOW'), false)
+
+  // 3. hitChanceKnown=true, hitChance=0 treated as real 0% defect
+  const zeroHit = evaluateBuildHealth(makeHealthySnapshot({
+    summary: { mainSkillName: 'Lightning Arrow' },
+    metrics: { isAttackSkill: true, isSpellSkill: false, hitChance: 0, hitChanceKnown: true }
+  }), { scenario: 'pinnacle' })
+  assert.ok(zeroHit.defects.some(d => d.code === 'HIT_CHANCE_LOW') || zeroHit.blockers.some(b => b.code === 'HIT_CHANCE_LOW'))
+
+  // 4. Unknown -> known hitChance swap must be incomparable (no fake drop)
+  const snapHitUnknown = makeHealthySnapshot({
+    summary: { mainSkillName: 'Lightning Arrow' },
+    metrics: { isAttackSkill: true, isSpellSkill: false, hitChance: 100, hitChanceKnown: false }
+  })
+  const swapHit = evaluateSwapHealthImpact(
+    snapHitUnknown,
+    snapHitUnknown.metrics,
+    { ...snapHitUnknown.metrics, hitChance: 1, hitChanceKnown: true },
+    {},
+    { scenario: 'pinnacle' }
+  )
+  assert.equal(swapHit.comparable, false)
+  assert.equal(swapHit.healthDelta, null)
+
+  // 5. manaUnreservedKnown=false must not fabricate SKILL_UNCASTABLE blocker when numeric is 0
+  const unknownMana = evaluateBuildHealth(makeHealthySnapshot({
+    metrics: { manaUnreserved: 0, effectiveCastPool: 0, manaCost: 22, manaUnreservedKnown: false }
+  }), { scenario: 'pinnacle' })
+  assert.equal(unknownMana.blockers.some(b => b.code === 'SKILL_UNCASTABLE' || b.code === 'MANA_OVER_RESERVED'), false)
+
+  // 6. Level boundaries 67/68, 79/80, 82/83, 91/92, 100
+  const stageOf = (level, scenario = 'mapping') =>
+    evaluateBuildHealth(makeHealthySnapshot({ summary: { level } }), { scenario }).stage
+  assert.equal(stageOf(67, 'mapping'), 'campaign')
+  assert.equal(stageOf(68, 'mapping'), 'early_maps')
+  assert.equal(stageOf(79, 'mapping'), 'early_maps')
+  assert.equal(stageOf(80, 'mapping'), 'early_maps')
+  assert.equal(stageOf(82, 'mapping'), 'early_maps')
+  assert.equal(stageOf(83, 'mapping'), 'red_maps')
+  assert.equal(stageOf(91, 'mapping'), 'red_maps')
+  assert.equal(stageOf(92, 'pinnacle'), 'endgame')
+  assert.equal(stageOf(100, 'pinnacle'), 'endgame')
+})
+
+test('UI formatter swapHealthDisplay enforces no fake delta on incomparable & graceful fallback for legacy cache', () => {
+  // Legacy card without swapHealthImpact
+  assert.equal(formatSwapHealthDisplay({ id: 'old-card' }), null)
+  assert.equal(formatHealthPillarSummary(null), null)
+
+  // Comparable positive card
+  const pos = formatSwapHealthDisplay({
+    swapHealthImpact: {
+      comparable: true,
+      healthDelta: 3.4,
+      beforeScore: 81.2,
+      afterScore: 84.6,
+      rawBeforeScore: 81.2,
+      rawAfterScore: 84.6,
+      pillarDeltas: { survival: 5.0, recovery: 0, resource: 0, offense: 1.2 },
+      newBlockers: [],
+      resolvedBlockers: [{ code: 'RES_UNCAP', title: '元素抗性未满' }],
+      unverifiedBeforeBlockers: [],
+      tradeoffs: [],
+      incomparableReasons: []
+    }
+  })
+  assert.equal(pos.comparable, true)
+  assert.equal(pos.badgeText, '健康 +3.4')
+  assert.equal(pos.badgeTone, 'up')
+  assert.ok(pos.riskLines.some(r => r.tone === 'ok' && r.text.includes('元素抗性未满')))
+
+  // Incomparable card with newly exposed blocker -> NEVER shows numeric delta in badgeText, ALWAYS surfaces risk!
+  const inc = formatSwapHealthDisplay({
+    swapHealthImpact: {
+      comparable: false,
+      healthDelta: null,
+      beforeScore: null,
+      afterScore: null,
+      rawBeforeScore: 79.9,
+      rawAfterScore: 55.9,
+      newBlockers: [{ code: 'SELF_BURN_UNCOVERED', title: '正火自焚无法覆盖', detail: '净秒回 -900' }],
+      resolvedBlockers: [],
+      unverifiedBeforeBlockers: [],
+      tradeoffs: [],
+      incomparableReasons: ['净生命秒回缺失变化']
+    }
+  })
+  assert.equal(inc.comparable, false)
+  assert.equal(inc.badgeText, '健康分不可比')
+  assert.equal(/[+-]\d/.test(inc.badgeText), false, '不可比时徽章绝不可展示虚假数字分差')
+  assert.equal(inc.badgeTone, 'down')
+  assert.ok(inc.tooltip.includes('79.9'))
+  assert.ok(inc.tooltip.includes('55.9'))
+  assert.ok(inc.riskLines.some(r => r.tone === 'danger' && r.text.includes('正火自焚无法覆盖')))
+})
+
+// ===========================================================================
+// 2. Strict Ranking Invariance across dps / balanced / ehp x max_upgrade / value_per_divine
+//    Covering: single-item, batch, local optimizers, tradeAdvisor, simulated-online, old cache
+// ===========================================================================
+test('Ranking invariance: healthScore & swapHealthImpact NEVER alter candidate set or order across 3 objectives x 2 sort modes', async () => {
+  const snapshot = makeHealthySnapshot({
+    metrics: {
+      primaryDps: 3_000_000,
+      ehp: 80_000,
+      fireRes: 75,
+      fireResOverCap: 30,
+      coldRes: 75,
+      coldResOverCap: 30,
+      lightningRes: 75,
+      lightningResOverCap: 30,
+      chaosRes: 40,
+      spellSuppressionChance: 92,
+      netLifeRegen: 250,
+      netLifeRegenKnown: true
+    }
+  })
+
+  // Construct 5 trade listings with DELIBERATELY conflicting healthScore vs DPS/EHP ranking:
+  // - item A: +14% DPS, +1% EHP, drops suppression 92->84 (health drops) - 5D
+  // - item B: +8% DPS, +12% EHP, raises suppression 92->100 (health rises strongly) - 10D
+  // - item C: +5% DPS, +2% EHP, incomparable (missing netLifeRegen after!) - 1D (highest valuePerDivine!)
+  // - item D: +1% DPS, +18% EHP, lowers overcap slightly - 4D
+  // - item E: +20% DPS, breaks fireRes 75->60 (hard constraint intercepted!) - 2D
+  const makeListingRecord = (id, name, priceDivine, modLine) => ({
+    listingId: id,
+    sourceKind: 'rare',
+    routeKey: 'weighted_main',
+    queryId: 'q-test',
+    entry: {
+      id,
+      listing: {
+        price: { amount: priceDivine, currency: 'divine' },
+        account: { name: `seller_${id}` }
+      },
+      item: {
+        name,
+        typeLine: 'Coral Ring',
+        baseType: 'Coral Ring',
+        rarity: 'Rare',
+        frameType: 2,
+        ilvl: 84,
+        corrupted: true, // keep craft simulation off so 1:1 listing outcomes are exact
+        explicitMods: [modLine]
+      }
+    }
+  })
+
+  const listingRecords = [
+    makeListingRecord('list-A', 'Ring A', 5, '+50 to maximum Life'),
+    makeListingRecord('list-B', 'Ring B', 10, '+80 to maximum Life'),
+    makeListingRecord('list-C', 'Ring C', 1, '+40 to maximum Life'),
+    makeListingRecord('list-D', 'Ring D', 4, '+90 to maximum Life'),
+    makeListingRecord('list-E', 'Ring E', 2, '+30 to maximum Life')
+  ]
+
+  const outcomeByListingId = {
+    'list-A': {
+      before: snapshot.metrics,
+      after: { ...snapshot.metrics, primaryDps: 3_420_000, ehp: 80_800, spellSuppressionChance: 84 },
+      delta: { dpsPct: 14, ehpPct: 1, lifeDiff: 0, esDiff: 0 }
+    },
+    'list-B': {
+      before: snapshot.metrics,
+      after: { ...snapshot.metrics, primaryDps: 3_240_000, ehp: 89_600, spellSuppressionChance: 100 },
+      delta: { dpsPct: 8, ehpPct: 12, lifeDiff: 80, esDiff: 0 }
+    },
+    'list-C': {
+      before: snapshot.metrics,
+      after: (() => {
+        const m = { ...snapshot.metrics, primaryDps: 3_150_000, ehp: 81_600 }
+        delete m.netLifeRegen
+        delete m.netLifeRegenKnown
+        return m
+      })(),
+      delta: { dpsPct: 5, ehpPct: 2, lifeDiff: 0, esDiff: 0 }
+    },
+    'list-D': {
+      before: snapshot.metrics,
+      after: { ...snapshot.metrics, primaryDps: 3_030_000, ehp: 94_400, fireResOverCap: 5 },
+      delta: { dpsPct: 1, ehpPct: 18, lifeDiff: 90, esDiff: 0 }
+    },
+    'list-E': {
+      before: snapshot.metrics,
+      after: { ...snapshot.metrics, primaryDps: 3_600_000, ehp: 78_000, fireRes: 60, fireResOverCap: 0 },
+      delta: { dpsPct: 20, ehpPct: -2.5, lifeDiff: 0, esDiff: 0 }
+    }
+  }
+
+  const makeMockRuntime = (mode = 'local') => {
+    const evalCandidates = async (params) => ({
+      results: (params.candidates || []).map(c => {
+        const baseId = String(c.id).split('::')[0]
+        const o = outcomeByListingId[baseId]
+        return { id: c.id, ok: true, before: o.before, after: o.after, delta: o.delta }
+      })
+    })
+    if (mode === 'online') {
+      return {
+        mode: 'online',
+        evaluateCandidateItems: evalCandidates
+      }
+    }
+    return {
+      mode: 'local',
+      call: async (method, params) => {
+        if (method === 'evaluateCandidateItems') return evalCandidates(params)
+        if (method === 'optimizeGems') {
+          return {
+            upgrades: [
+              { kind: 'level21', groupIndex: 1, gemIndex: 1, fromGem: 'Arc', toGem: 'Arc', fromLevel: 20, fromQuality: 20, toLevel: 21, toQuality: 20, before: snapshot.metrics, after: { ...snapshot.metrics, primaryDps: 3_300_000, spellSuppressionChance: 84 }, delta: { dpsPct: 10, ehpPct: 0 }, patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 1, level: 21, quality: 20 } },
+              { kind: 'quality20', groupIndex: 1, gemIndex: 2, fromGem: 'Added Lightning Damage Support', toGem: 'Added Lightning Damage Support', fromLevel: 20, fromQuality: 0, toLevel: 20, toQuality: 20, before: snapshot.metrics, after: { ...snapshot.metrics, primaryDps: 3_120_000, spellSuppressionChance: 100 }, delta: { dpsPct: 4, ehpPct: 6 }, patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, level: 20, quality: 20 } }
+            ],
+            replacements: []
+          }
+        }
+        if (method === 'optimizeAnoints') {
+          return {
+            currentAnoint: 'Charisma',
+            candidates: [
+              { nodeId: 1001, nodeName: 'Whispers of Doom', recipe: ['GoldenOil', 'GoldenOil', 'GoldenOil'], before: snapshot.metrics, after: { ...snapshot.metrics, primaryDps: 3_360_000, spellSuppressionChance: 84 }, delta: { dpsPct: 12, ehpPct: 0 }, patch: { type: 'setAnoint', nodeName: 'Whispers of Doom' } },
+              { nodeId: 1002, nodeName: 'Soul of Steel', recipe: ['ClearOil', 'SepiaOil', 'AmberOil'], before: snapshot.metrics, after: { ...snapshot.metrics, primaryDps: 3_060_000, ehp: 88_800, spellSuppressionChance: 100 }, delta: { dpsPct: 2, ehpPct: 11 }, patch: { type: 'setAnoint', nodeName: 'Soul of Steel' } }
+            ]
+          }
+        }
+        if (method === 'optimizePassives') {
+          return { items: [], bestNextNodes: [] }
+        }
+        return {}
+      }
+    }
+  }
+
+  const objectives = ['dps', 'balanced', 'ehp']
+  const sortModes = ['max_upgrade', 'value_per_divine']
+
+  // Expected pure mathematical order per objective x sortMode (derived strictly from dpsPct, ehpPct, priceDivine):
+  // objective weights: dps=(0.85, 0.15), balanced=(0.6, 0.4), ehp=(0.2, 0.8)
+  // list-A (5D):  dps=12.05, bal=8.8,  ehp=3.6
+  // list-B (10D): dps=8.6,   bal=9.6,  ehp=11.2
+  // list-C (1D):  dps=4.55,  bal=3.8,  ehp=2.6
+  // list-D (4D):  dps=3.55,  bal=7.8,  ehp=14.6
+  // list-E (2D):  intercepted (fireRes 60 < 75)
+  const expectedOrder = {
+    'dps:max_upgrade': ['trade:Ring 1:list-A', 'trade:Ring 1:list-B', 'trade:Ring 1:list-C', 'trade:Ring 1:list-D'],
+    'dps:value_per_divine': ['trade:Ring 1:list-C', 'trade:Ring 1:list-A', 'trade:Ring 1:list-B', 'trade:Ring 1:list-D'],
+    'balanced:max_upgrade': ['trade:Ring 1:list-B', 'trade:Ring 1:list-A', 'trade:Ring 1:list-D', 'trade:Ring 1:list-C'],
+    'balanced:value_per_divine': ['trade:Ring 1:list-C', 'trade:Ring 1:list-D', 'trade:Ring 1:list-A', 'trade:Ring 1:list-B'],
+    'ehp:max_upgrade': ['trade:Ring 1:list-D', 'trade:Ring 1:list-B', 'trade:Ring 1:list-A', 'trade:Ring 1:list-C'],
+    'ehp:value_per_divine': ['trade:Ring 1:list-D', 'trade:Ring 1:list-C', 'trade:Ring 1:list-B', 'trade:Ring 1:list-A']
+  }
+
+  const advisor = new TradeAdvisor({
+    tradeClient: null,
+    priceCheckService: null,
+    server: { id: 'international', language: 'en' }
+  })
+  const baseDiag = runDiagnostics(snapshot, { scenario: 'pinnacle' })
+
+  for (const mode of ['local', 'online']) {
+    for (const objective of objectives) {
+      for (const sortMode of sortModes) {
+        const preferences = { ...createDefaultAdvisorPreferences(), objective, sortMode, budgetDivine: 20 }
+        const session = {
+          effectiveXml: '<PathOfBuilding/>',
+          snapshot,
+          diagnostics: baseDiag,
+          preferences,
+          smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+          league: 'TestLeague'
+        }
+
+        // Single-item evaluation check
+        const singleRes = await advisor.evaluateListingBatch({
+          runtime: makeMockRuntime(mode),
+          session,
+          slotName: 'Ring 1',
+          slotInfo: snapshot.slots[1],
+          slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
+          listingRecords: [listingRecords[0]],
+          dcRate: 150
+        })
+        assert.deepEqual(singleRes.recommended.map(c => c.id), ['trade:Ring 1:list-A'])
+        assert.equal(singleRes.recommended[0].swapHealthImpact?.comparable, true)
+
+        // Batch evaluation check
+        const res = await advisor.evaluateListingBatch({
+          runtime: makeMockRuntime(mode),
+          session,
+          slotName: 'Ring 1',
+          slotInfo: snapshot.slots[1],
+          slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
+          listingRecords,
+          dcRate: 150
+        })
+
+        // 1. Exact candidate set & order match pure ranking formula (via sortTradeCandidates as in scanSlot)
+        const sortedRecommended = sortTradeCandidates(res.recommended, sortMode)
+        const recIds = sortedRecommended.map(c => c.id)
+        const intIds = res.intercepted.map(c => c.id)
+        assert.deepEqual(
+          recIds,
+          expectedOrder[`${objective}:${sortMode}`],
+          `${mode} ${objective}/${sortMode} 排序必须严格不受 healthScore 影响`
+        )
+        assert.deepEqual(intIds, ['trade:Ring 1:list-E'])
+
+        // 2. Read-only swapHealthImpact IS attached and accurate (including incomparable list-C & intercepted list-E)
+        const cardA = sortedRecommended.find(c => c.id === 'trade:Ring 1:list-A')
+        const cardB = sortedRecommended.find(c => c.id === 'trade:Ring 1:list-B')
+        const cardC = sortedRecommended.find(c => c.id === 'trade:Ring 1:list-C')
+        const cardE = res.intercepted[0]
+        assert.equal(cardA.swapHealthImpact.comparable, true)
+        assert.ok(cardB.swapHealthImpact.healthDelta > cardA.swapHealthImpact.healthDelta)
+        assert.equal(cardC.swapHealthImpact.comparable, false)
+        assert.equal(cardC.swapHealthImpact.healthDelta, null)
+        assert.ok(cardE.swapHealthImpact.newBlockers.some(b => b.code === 'ELE_RES_BELOW_75'))
+
+        // 3. Adversarial check: violently mutating swapHealthImpact cannot change sortTradeCandidates or compareCardsBySortMode
+        const mutated = sortedRecommended.map((c, idx) => ({
+          ...c,
+          swapHealthImpact: {
+            comparable: idx % 2 === 0,
+            healthDelta: idx % 2 === 0 ? (idx === 0 ? -99 : 99) : null,
+            newBlockers: idx === 0 ? [{ code: 'FAKE', title: 'FAKE' }] : []
+          }
+        }))
+        const resortedTrade = sortTradeCandidates(mutated, sortMode).map(c => c.id)
+        const resortedShared = [...mutated].sort((a, b) => compareCardsBySortMode(a, b, sortMode)).map(c => c.id)
+        assert.deepEqual(resortedTrade, recIds)
+        assert.deepEqual(resortedShared, recIds)
+      }
+    }
+  }
+
+  // Local optimizers + buildTopPriorityActions invariance across all 6 combinations
+  for (const objective of objectives) {
+    const localOpt = await runLocalOptimizers(makeMockRuntime('local'), snapshot, { objective })
+    const allCards = [...localOpt.gems, ...localOpt.anoints.items]
+    assert.ok(allCards.length >= 4)
+    assert.ok(allCards.every(c => c.swapHealthImpact && typeof c.swapHealthImpact.comparable === 'boolean'))
+
+    for (const sortMode of sortModes) {
+      const strippedCards = allCards.map(({ swapHealthImpact: _drop, ...rest }) => rest)
+      const withReport = {
+        snapshot,
+        diagnostics: { criticalCount: 0, warningCount: 0, findings: [] },
+        overview: allCards,
+        localOptimizations: localOpt
+      }
+      const withoutReport = {
+        snapshot,
+        diagnostics: { criticalCount: 0, warningCount: 0, findings: [] },
+        overview: strippedCards,
+        localOptimizations: {
+          ...localOpt,
+          gems: localOpt.gems.map(({ swapHealthImpact: _drop, ...rest }) => rest),
+          anoints: {
+            ...localOpt.anoints,
+            items: localOpt.anoints.items.map(({ swapHealthImpact: _drop, ...rest }) => rest)
+          }
+        }
+      }
+      const topWith = buildTopPriorityActions(withReport, 3, { sortMode }).map(x => x.id)
+      const topWithout = buildTopPriorityActions(withoutReport, 3, { sortMode }).map(x => x.id)
+      assert.deepEqual(topWith, topWithout, `Top 3 (${objective}/${sortMode}) 绝不可因 swapHealthImpact 改变`)
+
+      const groupedWith = groupRecommendations(allCards, { sortMode }).map(g => g.primary.id)
+      const groupedWithout = groupRecommendations(strippedCards, { sortMode }).map(g => g.primary.id)
+      assert.deepEqual(groupedWith, groupedWithout)
+    }
+  }
+})
+
+test('Old cached session restore upgrades diagnostics to v2.4 while preserving existing recommendations order', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-v24-cache-'))
+  try {
+    const snapshot = makeHealthySnapshot()
+    const cachedCards = [
+      { id: 'trade:Ring 1:1', category: 'trade', slotName: 'Ring 1', title: 'Old Card 1', delta: { dpsPct: 9, ehpPct: 2 }, score: 6.2, effectiveScore: 6.2, priceDivine: 3, valuePerDivine: 2.06, passed: true, violations: [], warnings: [] },
+      { id: 'trade:Ring 1:2', category: 'trade', slotName: 'Ring 1', title: 'Old Card 2', delta: { dpsPct: 4, ehpPct: 5 }, score: 4.4, effectiveScore: 4.4, priceDivine: 1, valuePerDivine: 4.4, passed: true, violations: [], warnings: [] }
+    ]
+    const oldSession = {
+      schemaVersion: 2,
+      savedAt: '2026-12-01T00:00:00.000Z',
+      session: {
+        id: 'legacy-v1-cache',
+        effectiveXml: '<PathOfBuilding/>',
+        preferences: createDefaultAdvisorPreferences(),
+        smartConfig: { assumptions: [], configOverrides: {}, activateUtilityFlasks: true },
+        snapshot,
+        diagnostics: { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] },
+        localOptimizations: { gems: [], anoints: { items: [] }, passives: { items: [] }, slotWeights: [] },
+        tradeResultsBySlot: {
+          'Ring 1': {
+            slotName: 'Ring 1',
+            recommended: cachedCards,
+            intercepted: []
+          }
+        }
+      },
+      characterProfiles: {}
+    }
+    fs.writeFileSync(path.join(tmpDir, 'pob-advisor-session.international.json'), JSON.stringify(oldSession))
+    const svc = new PobAdvisorService({
+      pobExport: null,
+      pobLauncher: null,
+      tradeClient: null,
+      priceCheckService: null,
+      auth: null,
+      userData: tmpDir,
+      server: { id: 'international', label: '国际服', language: 'en' }
+    })
+    try {
+      await svc.restorePersistedSessionIfNeeded()
+      assert.equal(svc.session.diagnostics.healthModel?.modelVersion, MODEL_VERSION)
+      assert.deepEqual(
+        svc.session.tradeResultsBySlot['Ring 1'].recommended.map(c => c.id),
+        ['trade:Ring 1:1', 'trade:Ring 1:2']
+      )
+      // Old cached cards without swapHealthImpact render cleanly (null)
+      assert.equal(formatSwapHealthDisplay(svc.session.tradeResultsBySlot['Ring 1'].recommended[0]), null)
+    } finally {
+      svc.dispose()
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

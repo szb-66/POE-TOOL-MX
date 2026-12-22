@@ -1,6 +1,7 @@
 import { slotLabel } from '../../../shared/pobAdvisor.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator } from './costEstimator.js'
+import { attachReadOnlySwapHealthImpact } from './healthModel.js'
 import {
   applyBenchCraft,
   BENCH_CRAFTS,
@@ -474,7 +475,7 @@ export async function runSelfCraftProbe(runtime, {
     const costEstimate = estimator.estimateCraftingStepsCost(meta.craftingSteps, { league })
     const sLabel = slotLabel(meta.slotName)
     const stepSummary = meta.craftingSteps.map(s => s.label).join(' + ')
-    const card = attachValueMetrics({
+    const card = attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: `selfCraft:${meta.slotName}:${meta.variantId}`,
       category: 'selfCraft',
       subType: meta.craftingSteps.some(s => s.type === 'eldritch') ? 'eldritch' : 'bench',
@@ -502,6 +503,8 @@ export async function runSelfCraftProbe(runtime, {
     }, null, {
       craftCostDivine: costEstimate.divine,
       totalCostDivine: costEstimate.divine
+    }), snapshot, outcome.before, outcome.after, outcome.delta, {
+      scenario: preferences?.scenario || 'pinnacle'
     })
 
     if (!check.passed) {

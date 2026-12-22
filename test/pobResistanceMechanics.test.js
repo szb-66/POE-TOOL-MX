@@ -121,9 +121,15 @@ test('Sublime Vision (Purity of Fire) + Tempered by War + Dawnbreaker fully exem
   })
 
   const diag = runDiagnostics(snapshot)
+  const cappedCompare = runDiagnostics({
+    ...snapshot,
+    metrics: { ...snapshot.metrics, coldRes: 90, coldResOverCap: 42, lightningRes: 90, lightningResOverCap: 42 }
+  })
   assert.equal(diag.criticalCount, 0)
   assert.equal(diag.warningCount, 0)
-  assert.equal(diag.healthScore, 100)
+  assert.equal(diag.healthModel?.blockers?.length, 0)
+  assert.ok(diag.healthScore >= 95)
+  assert.equal(diag.healthScore, cappedCompare.healthScore, '全额豁免的负冰/闪抗绝不可扣减健康分')
   assert.equal(diag.resistanceProfile.elements.cold.exempt, true)
   assert.equal(diag.resistanceProfile.elements.cold.exemptionMode, 'full_conversion')
   assert.equal(diag.resistanceProfile.elements.lightning.exempt, true)
@@ -164,9 +170,15 @@ test('Hit 100% + DoT 80% shift (Sublime Vision + Tempered by War + Watcher Eye) 
   })
 
   const diag = runDiagnostics(snapshot)
+  const cappedCompare = runDiagnostics({
+    ...snapshot,
+    metrics: { ...snapshot.metrics, coldRes: 75, coldResOverCap: 30, lightningRes: 75, lightningResOverCap: 30 }
+  })
   assert.equal(diag.criticalCount, 0)
   assert.equal(diag.warningCount, 0)
-  assert.equal(diag.healthScore, 100)
+  assert.equal(diag.healthModel?.blockers?.length, 0)
+  assert.ok(diag.healthScore >= 95)
+  assert.equal(diag.healthScore, cappedCompare.healthScore, '高比例豁免的负冰/闪抗绝不可扣减健康分')
   assert.equal(diag.resistanceProfile.elements.cold.exemptionMode, 'hit_full_dot_high')
   assert.equal(diag.resistanceProfile.elements.cold.dotRemainPct, 20)
   assert.ok(diag.findings.some(f => f.severity === 'info' && f.title.includes('高比例承伤转换')))
@@ -769,7 +781,13 @@ test('[重要-1] Cached legacy session restoration re-runs runDiagnostics and cl
     try {
       await svc.restorePersistedSessionIfNeeded()
       assert.equal(svc.session.diagnostics.criticalCount, 0)
-      assert.equal(svc.session.diagnostics.healthScore, 100)
+      assert.equal(svc.session.diagnostics.healthModel?.modelVersion, '2.4.0')
+      assert.equal(svc.session.diagnostics.healthModel?.blockers?.length, 0)
+      assert.ok(svc.session.diagnostics.healthScore > 78, '清除旧缓存误报红线后健康分应显著高于旧缓存 78 分')
+      assert.equal(
+        svc.session.diagnostics.healthScore,
+        runDiagnostics(legacySnapshot, { scenario: staleCached.session.preferences.scenario }).healthScore
+      )
       assert.equal(svc.session.diagnostics.findings.some(f => f.title.includes('元素抗性未达上限')), false)
       assert.equal(svc.session.diagnostics.resistanceProfile.elements.lightning.exempt, true)
     } finally {

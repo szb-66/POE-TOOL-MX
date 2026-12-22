@@ -3,6 +3,7 @@ import { translateOfficialItemToPobText } from '../pobExport/converter.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, extractDcRateValue } from './costEstimator.js'
 import { generateCraftedVariants } from './craftSimulator.js'
+import { attachReadOnlySwapHealthImpact } from './healthModel.js'
 import { pobLocalizer } from './localizer.js'
 import { PobAdvisorError } from './runtime.js'
 import {
@@ -1015,7 +1016,7 @@ export class TradeAdvisor {
       })
 
       const isJewelSlot = isJewelSlotName(slotName) || slotWeightEntry?.slotKind === 'jewel' || slotWeightEntry?.slotKind === 'abyss_jewel'
-      const card = attachValueMetrics({
+      const card = attachReadOnlySwapHealthImpact(attachValueMetrics({
         id: `trade:${slotName}:${listingId}`,
         listingId,
         queryId: String(queryId || ''),
@@ -1063,6 +1064,9 @@ export class TradeAdvisor {
       }, priceDivine, {
         craftCostDivine: totalCost.craftCostDivine,
         totalCostDivine: totalCost.totalCostDivine
+      }), session.snapshot, outcome.before, outcome.after, outcome.delta, {
+        scenario: session.preferences?.scenario || 'pinnacle',
+        mercenaryConfig: session.mercenaryConfig || null
       })
 
       if (card.passed) {
@@ -1813,7 +1817,7 @@ export class TradeAdvisor {
           warnings.push(`含未完全识别词缀（${translated.warnings.join('；')}），结果仅供参考`)
         }
 
-        const card = attachValueMetrics({
+        const card = attachReadOnlySwapHealthImpact(attachValueMetrics({
           id: `trade:we:${comboId || 'custom'}:${outcome.id}`,
           comboId: String(comboId || ''),
           listingId: outcome.id,
@@ -1854,6 +1858,9 @@ export class TradeAdvisor {
         }, priceDivine, {
           craftCostDivine: 0,
           totalCostDivine: totalCost.totalCostDivine
+        }), session.snapshot, outcome.before, outcome.after, outcome.delta, {
+          scenario: session.preferences?.scenario || 'pinnacle',
+          mercenaryConfig: session.mercenaryConfig || null
         })
 
         if (card.passed) {

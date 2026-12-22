@@ -173,9 +173,8 @@ test('Batch3-2: diagnostics flags RF net degen, exempts leech-covered Blood Rage
   assert.equal(freezeInfo?.severity, 'info')
   assert.match(freezeInfo?.detail || '', /惊海之王/)
   assert.equal(cbInfo?.severity, 'info')
-  assert.equal(noImm.healthScore, 100, '冰冻与腐化之血 info 提醒绝不可扣健康分')
 
-  // Flask Staunching + Arctic Armour -> 0 freeze/CB info
+  // Flask Staunching + Arctic Armour -> 0 freeze/CB info, and healthScore is identical (0 deduction for info-only)
   const hasImm = runDiagnostics({
     summary: { level: 95 },
     metrics: { ...CAP_RES, freezeImmune: false, corruptedBloodImmune: false },
@@ -184,6 +183,7 @@ test('Batch3-2: diagnostics flags RF net degen, exempts leech-covered Blood Rage
     skills: [{ index: 1, enabled: true, gems: [{ name: 'Arctic Armour', enabled: true }] }]
   })
   assert.equal(hasImm.findings.some(f => f.title.includes('冰冻免疫') || f.title.includes('腐化之血')), false)
+  assert.equal(noImm.healthScore, hasImm.healthScore, '冰冻与腐化之血 info 提醒绝不可扣健康分')
 })
 
 // ===========================================================================

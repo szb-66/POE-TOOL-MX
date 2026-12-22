@@ -2380,9 +2380,14 @@ test('diagnostics treats sufficient attributes (margin >= 0) as non-defects whil
 
   // Exact match (margin 0) and tight margins (1..20) must NEVER produce attribute warnings or deduct healthScore
   const tightDiag = runDiagnostics(healthyBase)
+  const spaciousDiag = runDiagnostics({
+    ...healthyBase,
+    metrics: { ...healthyBase.metrics, str: 250, dex: 250, int: 250 }
+  })
   assert.equal(tightDiag.criticalCount, 0)
   assert.equal(tightDiag.warningCount, 0)
-  assert.equal(tightDiag.healthScore, 100)
+  assert.equal(tightDiag.healthModel?.blockers?.length, 0)
+  assert.equal(tightDiag.healthScore, spaciousDiag.healthScore)
   assert.equal(tightDiag.findings.some(f => f.category === 'attributes' || /属性余量/.test(f.title)), false)
 
   // Also verify margin = 20 and all margins = 0
@@ -2391,15 +2396,16 @@ test('diagnostics treats sufficient attributes (margin >= 0) as non-defects whil
     metrics: { ...healthyBase.metrics, str: 111, reqStr: 111, dex: 155, reqDex: 155, int: 175, reqInt: 155 }
   })
   assert.equal(allZeroMargin.warningCount, 0)
-  assert.equal(allZeroMargin.healthScore, 100)
+  assert.equal(allZeroMargin.healthScore, spaciousDiag.healthScore)
   assert.equal(allZeroMargin.findings.some(f => f.category === 'attributes'), false)
 
-  // Genuine deficit (current < req) MUST still be flagged as critical
+  // Genuine deficit (current < req) MUST still be flagged as critical and reduce healthScore
   const deficitDiag = runDiagnostics({
     ...healthyBase,
     metrics: { ...healthyBase.metrics, str: 154, reqStr: 155 }
   })
   assert.equal(deficitDiag.criticalCount, 1)
+  assert.ok(deficitDiag.healthScore < tightDiag.healthScore, '真实属性缺口必须扣减健康分')
   assert.ok(deficitDiag.findings.some(f => f.severity === 'critical' && f.category === 'attributes' && f.title.includes('角色属性不满足')))
 })
 
@@ -2518,7 +2524,13 @@ test('aiExplainer prompt and cached session restoration enforce level 100 and at
     })
     await svc.restorePersistedSessionIfNeeded()
     assert.equal(svc.session.diagnostics.warningCount, 0)
-    assert.equal(svc.session.diagnostics.healthScore, 100)
+    assert.equal(svc.session.diagnostics.criticalCount, 0)
+    assert.equal(svc.session.diagnostics.healthModel?.modelVersion, '2.4.0')
+    assert.equal(svc.session.diagnostics.healthModel?.blockers?.length, 0)
+    assert.equal(
+      svc.session.diagnostics.healthScore,
+      runDiagnostics(legacySession.snapshot, { scenario: legacySession.preferences.scenario }).healthScore
+    )
     assert.equal(svc.session.diagnostics.findings.some(f => f.title === '属性余量紧张'), false)
     assert.equal(svc.session.localOptimizations.passives.items.some(c => isLevelUpPassiveCard(c)), false)
     assert.deepEqual(svc.session.localOptimizations.passives.bestNextNodes, [])

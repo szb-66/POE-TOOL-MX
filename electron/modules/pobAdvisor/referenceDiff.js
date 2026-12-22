@@ -1,5 +1,6 @@
 import { filterAwakenedGemCards, isAwakenedGemName, slotLabel } from '../../../shared/pobAdvisor.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
+import { attachReadOnlySwapHealthImpact } from './healthModel.js'
 import { CostEstimator, formatOilRecipeZh } from './costEstimator.js'
 import {
   analyzeReferenceRepairability,
@@ -865,7 +866,7 @@ export async function runReferenceDiff(runtime, {
         intlCatalog: catalogs.intlCatalog,
         cnCatalog: catalogs.cnCatalog
       })
-      const card = {
+      const card = attachReadOnlySwapHealthImpact({
         id: `ref:slot:${refSlot.slotName}`,
         category: 'reference',
         subType: 'slot',
@@ -897,7 +898,7 @@ export async function runReferenceDiff(runtime, {
           slotName: refSlot.slotName,
           rawText: refSlot.raw
         }
-      }
+      }, { snapshot: currentSnapshot, before: outcome.before, after: outcome.after, scenario: preferences?.scenario })
       items.push(card)
       evalStateByCardId.set(card.id, {
         card,
@@ -985,9 +986,12 @@ export async function runReferenceDiff(runtime, {
         warnings: check.warnings,
         patch: flaskPatch
       }
-      const card = normalFlaskCost
-        ? attachValueMetrics(baseCard, null, { totalCostDivine: normalFlaskCost.divine })
-        : baseCard
+      const card = attachReadOnlySwapHealthImpact(
+        normalFlaskCost
+          ? attachValueMetrics(baseCard, null, { totalCostDivine: normalFlaskCost.divine })
+          : baseCard,
+        { snapshot: currentSnapshot, before: outcome.before, after: outcome.after, scenario: preferences?.scenario }
+      )
       items.push(card)
       evalStateByCardId.set(card.id, { ...flaskState, card })
     }
@@ -1048,7 +1052,7 @@ export async function runReferenceDiff(runtime, {
     })
     if (check.score <= 0.2 && check.passed && !refJewel.isUnique) continue
     const curNameZh = curJewel ? pobLocalizer.itemName(curJewel.name || curJewel.baseName) : ''
-    const jewelCard = {
+    const jewelCard = attachReadOnlySwapHealthImpact({
       id: `ref:jewel:${outcome.slotName}:${refJewel.name || refJewel.baseName}`,
       category: 'reference',
       subType: 'jewel',
@@ -1074,7 +1078,7 @@ export async function runReferenceDiff(runtime, {
         nodeId: refJewel.nodeId || null,
         rawText: refJewel.raw
       }
-    }
+    }, { snapshot: currentSnapshot, before: outcome.before, after: outcome.after, scenario: preferences?.scenario })
     items.push(jewelCard)
     evalStateByCardId.set(jewelCard.id, {
       card: jewelCard,
@@ -1109,7 +1113,7 @@ export async function runReferenceDiff(runtime, {
       if (addedZh.length) subParts.push(`新增：${addedZh.join('、')}`)
       if (removedZh.length) subParts.push(`替换掉：${removedZh.join('、')}`)
       const supCost = estimateSupportSwapCost(estimator, supportDiffSummary, league)
-      items.push(attachValueMetrics({
+      items.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
         id: `ref:supports:${supOutcome.groupIndex}`,
         category: 'reference',
         subType: 'supportSet',
@@ -1127,7 +1131,12 @@ export async function runReferenceDiff(runtime, {
         violations: check.violations,
         warnings: check.warnings,
         patch: supOutcome.patch
-      }, null, { totalCostDivine: supCost.divine }))
+      }, null, { totalCostDivine: supCost.divine }), {
+        snapshot: currentSnapshot,
+        before: supOutcome.before,
+        after: supOutcome.after,
+        scenario: preferences?.scenario
+      }))
     }
   }
 
@@ -1170,9 +1179,12 @@ export async function runReferenceDiff(runtime, {
       warnings: check.warnings,
       patch: anointPatch
     }
-    const anointCard = anointCost
-      ? attachValueMetrics(baseAnointCard, null, { totalCostDivine: anointCost.divine })
-      : baseAnointCard
+    const anointCard = attachReadOnlySwapHealthImpact(
+      anointCost
+        ? attachValueMetrics(baseAnointCard, null, { totalCostDivine: anointCost.divine })
+        : baseAnointCard,
+      { snapshot: currentSnapshot, before: anointOutcome.before, after: anointOutcome.after, scenario: preferences?.scenario }
+    )
     items.push(anointCard)
     evalStateByCardId.set(anointCard.id, {
       card: anointCard,
@@ -1206,7 +1218,7 @@ export async function runReferenceDiff(runtime, {
     const rgZh = pobLocalizer.skill(refGem.name)
     const cgZh = pobLocalizer.skill(curGem.name)
     const gemCost = estimateReferenceGemCost(estimator, curGem, refGem, league)
-    items.push(attachValueMetrics({
+    items.push(attachReadOnlySwapHealthImpact(attachValueMetrics({
       id: `ref:gem:${curGem.gemIndex}:${refGem.name}:${refGem.level}:${refGem.quality}`,
       category: 'reference',
       subType: 'gem',
@@ -1222,7 +1234,12 @@ export async function runReferenceDiff(runtime, {
       violations: check.violations,
       warnings: check.warnings,
       patch: gOut.patch
-    }, null, { totalCostDivine: gemCost.divine }))
+    }, null, { totalCostDivine: gemCost.divine }), {
+      snapshot: currentSnapshot,
+      before: gOut.before,
+      after: gOut.after,
+      scenario: preferences?.scenario
+    }))
   }
 
   // 5f. Process Key Passive / Mastery Diffs
@@ -1339,7 +1356,7 @@ export async function runReferenceDiff(runtime, {
         if (!state?.card) continue
         const card = state.card
         const stepSummary = best.variant.craftingSteps.map(s => s.label).join(' + ')
-        const upgraded = attachValueMetrics({
+        const upgraded = attachReadOnlySwapHealthImpact(attachValueMetrics({
           ...card,
           passed: true,
           craftRescued: true,
@@ -1364,6 +1381,11 @@ export async function runReferenceDiff(runtime, {
         }, null, {
           craftCostDivine: best.costEstimate.divine,
           totalCostDivine: best.costEstimate.divine
+        }), {
+          snapshot: currentSnapshot,
+          before: best.outcome.before,
+          after: best.outcome.after,
+          scenario: preferences?.scenario
         })
 
         const idx = items.indexOf(card)
@@ -1546,7 +1568,7 @@ export async function runReferenceDiff(runtime, {
         if (!best) continue
         const partnerLabels = best.partners.map(p => p.shortLabel)
         const patches = [anchor.card.patch, ...best.partners.map(p => p.patch)]
-        anchor.card.bundleSwap = {
+        anchor.card.bundleSwap = attachReadOnlySwapHealthImpact({
           passed: true,
           partnerCount: best.partners.length,
           partners: best.partners.map(p => ({
@@ -1564,7 +1586,12 @@ export async function runReferenceDiff(runtime, {
           effectiveScore: best.check.effectiveScore ?? best.check.score,
           warnings: best.check.warnings || [],
           patches
-        }
+        }, {
+          snapshot: currentSnapshot,
+          before: best.outcome.before,
+          after: best.outcome.after,
+          scenario: preferences?.scenario
+        })
         anchor.card.bundlePatches = patches
         anchor.card.remainingDeficitSummary = ''
       }

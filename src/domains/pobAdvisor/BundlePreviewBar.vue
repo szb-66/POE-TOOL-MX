@@ -46,8 +46,31 @@
         <span>
           联合总 EHP：<strong>{{ fmtPct(store.bundleResult.delta.ehpPct) }}</strong>
         </span>
+        <el-tooltip
+          v-if="bundleHealthDisplay"
+          :content="bundleHealthDisplay.tooltip"
+          placement="top"
+          :show-after="160"
+        >
+          <span
+            class="bundle-health-pill cursor-help"
+            :class="`tone-${bundleHealthDisplay.badgeTone}`"
+          >
+            {{ bundleHealthDisplay.badgeText }}
+          </span>
+        </el-tooltip>
         <span v-if="!store.bundleResult.constraints.passed" class="bundle-error">
           {{ store.bundleResult.constraints.violations.map(v => v.message).join('；') }}
+        </span>
+      </div>
+      <div v-if="bundleHealthDisplay?.riskLines?.length" class="bundle-health-risks">
+        <span
+          v-for="(line, rIdx) in bundleHealthDisplay.riskLines"
+          :key="rIdx"
+          class="bundle-risk-line"
+          :class="`tone-${line.tone}`"
+        >
+          {{ line.text }}
         </span>
       </div>
     </div>
@@ -74,8 +97,10 @@ import { computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import { usePobAdvisorStore } from './advisorStore.js'
+import { formatSwapHealthDisplay } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
+const bundleHealthDisplay = computed(() => formatSwapHealthDisplay(store.bundleResult))
 
 const recoveredItemTitles = computed(() =>
   Array.isArray(store.bundleResult?.itemTitles)
@@ -135,5 +160,46 @@ async function copyBundleCode() {
   padding-top: 4px;
 }
 .bundle-error { color: var(--el-color-danger); font-size: 12px; }
+.bundle-health-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--font-numeric, monospace);
+  border: 1px solid var(--border-base);
+  &.tone-up {
+    color: var(--success-color);
+    border-color: color-mix(in srgb, var(--success-color) 36%, transparent);
+    background: color-mix(in srgb, var(--success-color) 11%, transparent);
+  }
+  &.tone-down {
+    color: var(--danger-color);
+    border-color: color-mix(in srgb, var(--danger-color) 42%, transparent);
+    background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+  }
+  &.tone-warn {
+    color: var(--warning-color);
+    border-color: color-mix(in srgb, var(--warning-color) 40%, transparent);
+    background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  }
+  &.tone-neu {
+    color: var(--text-secondary);
+    background: var(--surface-2, var(--bg-secondary));
+  }
+}
+.bundle-health-risks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+}
+.bundle-risk-line {
+  &.tone-danger { color: var(--danger-color); font-weight: 600; }
+  &.tone-warn { color: var(--warning-color); }
+  &.tone-ok { color: var(--success-color); }
+}
+.cursor-help { cursor: help; }
 .bundle-actions { display: flex; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
 </style>

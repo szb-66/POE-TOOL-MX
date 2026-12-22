@@ -96,6 +96,16 @@
                 <div v-if="item.activeCard?.warnings?.length" class="action-warn">
                   {{ item.activeCard.warnings.join('；') }}
                 </div>
+                <div v-if="resolveSwapHealth(item.activeCard)?.riskLines?.length" class="swap-risk-list">
+                  <div
+                    v-for="(line, rIdx) in resolveSwapHealth(item.activeCard).riskLines"
+                    :key="rIdx"
+                    class="swap-risk-line"
+                    :class="`tone-${line.tone}`"
+                  >
+                    {{ line.text }}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -114,6 +124,19 @@
                   <span v-if="Math.abs(item.ehpPct) >= 0.05" class="delta-pill" :class="deltaClass(item.ehpPct)">
                     EHP {{ fmtPct(item.ehpPct) }}
                   </span>
+                  <el-tooltip
+                    v-if="resolveSwapHealth(item.activeCard)"
+                    :content="resolveSwapHealth(item.activeCard).tooltip"
+                    placement="top"
+                    :show-after="160"
+                  >
+                    <span
+                      class="delta-pill swap-health-pill cursor-help"
+                      :class="`tone-${resolveSwapHealth(item.activeCard).badgeTone}`"
+                    >
+                      {{ resolveSwapHealth(item.activeCard).badgeText }}
+                    </span>
+                  </el-tooltip>
                 </template>
               </div>
 
@@ -361,6 +384,16 @@
                       <div v-if="resolveGroupActiveCard(group).violations?.length" class="violation-line">
                         {{ resolveGroupActiveCard(group).violations.map(v => v.message).join('；') }}
                       </div>
+                      <div v-if="resolveSwapHealth(resolveGroupActiveCard(group))?.riskLines?.length" class="swap-risk-list">
+                        <div
+                          v-for="(line, rIdx) in resolveSwapHealth(resolveGroupActiveCard(group)).riskLines"
+                          :key="rIdx"
+                          class="swap-risk-line"
+                          :class="`tone-${line.tone}`"
+                        >
+                          {{ line.text }}
+                        </div>
+                      </div>
                       <el-button
                         v-if="group.isLevelUpGroup && groupOptions(group).length >= 2"
                         text
@@ -378,6 +411,19 @@
                     <div class="delta-group">
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.ehpPct)">EHP {{ fmtPct(resolveGroupActiveCard(group).delta?.ehpPct) }}</span>
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.dpsPct)">DPS {{ fmtPct(resolveGroupActiveCard(group).delta?.dpsPct) }}</span>
+                      <el-tooltip
+                        v-if="resolveSwapHealth(resolveGroupActiveCard(group))"
+                        :content="resolveSwapHealth(resolveGroupActiveCard(group)).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveSwapHealth(resolveGroupActiveCard(group)).badgeTone}`"
+                        >
+                          {{ resolveSwapHealth(resolveGroupActiveCard(group)).badgeText }}
+                        </span>
+                      </el-tooltip>
                     </div>
                     <el-button
                       v-if="canTravelToHideout(resolveGroupActiveCard(group))"
@@ -547,6 +593,16 @@
                     </div>
                     <div v-if="anointGroup.primary.warnings?.length" class="warn-line">{{ anointGroup.primary.warnings.join('；') }}</div>
                     <div v-if="anointGroup.primary.violations?.length" class="violation-line">约束提示：{{ anointGroup.primary.violations.map(v => v.message).join('；') }}</div>
+                    <div v-if="resolveSwapHealth(anointGroup.primary)?.riskLines?.length" class="swap-risk-list">
+                      <div
+                        v-for="(line, rIdx) in resolveSwapHealth(anointGroup.primary).riskLines"
+                        :key="rIdx"
+                        class="swap-risk-line"
+                        :class="`tone-${line.tone}`"
+                      >
+                        {{ line.text }}
+                      </div>
+                    </div>
                     <el-button
                       v-if="anointGroup.alternatives.length"
                       link
@@ -563,6 +619,19 @@
                   <div class="delta-group">
                     <span class="delta-pill" :class="deltaClass(anointGroup.primary.delta?.dpsPct)">DPS {{ fmtPct(anointGroup.primary.delta?.dpsPct) }}</span>
                     <span class="delta-pill" :class="deltaClass(anointGroup.primary.delta?.ehpPct)">EHP {{ fmtPct(anointGroup.primary.delta?.ehpPct) }}</span>
+                    <el-tooltip
+                      v-if="resolveSwapHealth(anointGroup.primary)"
+                      :content="resolveSwapHealth(anointGroup.primary).tooltip"
+                      placement="top"
+                      :show-after="160"
+                    >
+                      <span
+                        class="delta-pill swap-health-pill cursor-help"
+                        :class="`tone-${resolveSwapHealth(anointGroup.primary).badgeTone}`"
+                      >
+                        {{ resolveSwapHealth(anointGroup.primary).badgeText }}
+                      </span>
+                    </el-tooltip>
                   </div>
                 </div>
               </div>
@@ -654,6 +723,16 @@
                       <div class="compact-card-sub">{{ group.primary.subtitle }}</div>
                       <div v-if="group.primary.warnings?.length" class="warn-line">{{ group.primary.warnings.join('；') }}</div>
                       <div v-if="group.primary.violations?.length" class="violation-line">约束提示：{{ group.primary.violations.map(v => v.message).join('；') }}</div>
+                      <div v-if="resolveSwapHealth(group.primary)?.riskLines?.length" class="swap-risk-list">
+                        <div
+                          v-for="(line, rIdx) in resolveSwapHealth(group.primary).riskLines"
+                          :key="rIdx"
+                          class="swap-risk-line"
+                          :class="`tone-${line.tone}`"
+                        >
+                          {{ line.text }}
+                        </div>
+                      </div>
                       <el-button
                         v-if="group.alternatives.length"
                         link
@@ -670,6 +749,19 @@
                     <div class="delta-group">
                       <span class="delta-pill" :class="deltaClass(group.primary.delta?.dpsPct)">DPS {{ fmtPct(group.primary.delta?.dpsPct) }}</span>
                       <span class="delta-pill" :class="deltaClass(group.primary.delta?.ehpPct)">EHP {{ fmtPct(group.primary.delta?.ehpPct) }}</span>
+                      <el-tooltip
+                        v-if="resolveSwapHealth(group.primary)"
+                        :content="resolveSwapHealth(group.primary).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveSwapHealth(group.primary).badgeTone}`"
+                        >
+                          {{ resolveSwapHealth(group.primary).badgeText }}
+                        </span>
+                      </el-tooltip>
                     </div>
                   </div>
                 </div>
@@ -765,6 +857,16 @@
                       <div v-if="resolveGroupActiveCard(group).violations?.length" class="violation-line">
                         约束提示：{{ resolveGroupActiveCard(group).violations.map(v => v.message).join('；') }}
                       </div>
+                      <div v-if="resolveSwapHealth(resolveGroupActiveCard(group))?.riskLines?.length" class="swap-risk-list">
+                        <div
+                          v-for="(line, rIdx) in resolveSwapHealth(resolveGroupActiveCard(group)).riskLines"
+                          :key="rIdx"
+                          class="swap-risk-line"
+                          :class="`tone-${line.tone}`"
+                        >
+                          {{ line.text }}
+                        </div>
+                      </div>
                       <el-button
                         v-if="group.isLevelUpGroup && groupOptions(group).length >= 2"
                         text
@@ -792,6 +894,19 @@
                     <div class="delta-group">
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.dpsPct)">DPS {{ fmtPct(resolveGroupActiveCard(group).delta?.dpsPct) }}</span>
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.ehpPct)">EHP {{ fmtPct(resolveGroupActiveCard(group).delta?.ehpPct) }}</span>
+                      <el-tooltip
+                        v-if="resolveSwapHealth(resolveGroupActiveCard(group))"
+                        :content="resolveSwapHealth(resolveGroupActiveCard(group)).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveSwapHealth(resolveGroupActiveCard(group)).badgeTone}`"
+                        >
+                          {{ resolveSwapHealth(resolveGroupActiveCard(group)).badgeText }}
+                        </span>
+                      </el-tooltip>
                     </div>
                     <el-button
                       v-if="canLocatePassive(resolveGroupActiveCard(group))"
@@ -1180,12 +1295,35 @@
                             >{{ m }}</span>
                           </div>
                           <div v-if="card.warnings?.length" class="warn-line">{{ card.warnings.join('；') }}</div>
+                          <div v-if="resolveSwapHealth(card)?.riskLines?.length" class="swap-risk-list">
+                            <div
+                              v-for="(line, rIdx) in resolveSwapHealth(card).riskLines"
+                              :key="rIdx"
+                              class="swap-risk-line"
+                              :class="`tone-${line.tone}`"
+                            >
+                              {{ line.text }}
+                            </div>
+                          </div>
                         </div>
                       </div>
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
                           <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveSwapHealth(card)"
+                            :content="resolveSwapHealth(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveSwapHealth(card).badgeTone}`"
+                            >
+                              {{ resolveSwapHealth(card).badgeText }}
+                            </span>
+                          </el-tooltip>
                         </div>
                         <el-button
                           v-if="canTravelToHideout(card)"
@@ -1385,12 +1523,35 @@
                               :class="modChipClass(m)"
                             >{{ m }}</span>
                           </div>
+                          <div v-if="resolveSwapHealth(card)?.riskLines?.length" class="swap-risk-list">
+                            <div
+                              v-for="(line, rIdx) in resolveSwapHealth(card).riskLines"
+                              :key="rIdx"
+                              class="swap-risk-line"
+                              :class="`tone-${line.tone}`"
+                            >
+                              {{ line.text }}
+                            </div>
+                          </div>
                         </div>
                       </div>
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
                           <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveSwapHealth(card)"
+                            :content="resolveSwapHealth(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveSwapHealth(card).badgeTone}`"
+                            >
+                              {{ resolveSwapHealth(card).badgeText }}
+                            </span>
+                          </el-tooltip>
                         </div>
                         <el-button
                           v-if="canTravelToHideout(card)"
@@ -1660,6 +1821,19 @@
                       >
                         EHP {{ fmtPct(selfCraftForSlot(slot.slotName).delta?.ehpPct) }}
                       </span>
+                      <el-tooltip
+                        v-if="resolveSwapHealth(selfCraftForSlot(slot.slotName))"
+                        :content="resolveSwapHealth(selfCraftForSlot(slot.slotName)).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveSwapHealth(selfCraftForSlot(slot.slotName)).badgeTone}`"
+                        >
+                          {{ resolveSwapHealth(selfCraftForSlot(slot.slotName)).badgeText }}
+                        </span>
+                      </el-tooltip>
                     </div>
                     <el-tooltip
                       v-if="resolveRoiInfo(selfCraftForSlot(slot.slotName))"
@@ -1800,12 +1974,35 @@
                             >{{ m }}</span>
                           </div>
                           <div v-if="card.warnings?.length" class="warn-line">{{ card.warnings.join('；') }}</div>
+                          <div v-if="resolveSwapHealth(card)?.riskLines?.length" class="swap-risk-list">
+                            <div
+                              v-for="(line, rIdx) in resolveSwapHealth(card).riskLines"
+                              :key="rIdx"
+                              class="swap-risk-line"
+                              :class="`tone-${line.tone}`"
+                            >
+                              {{ line.text }}
+                            </div>
+                          </div>
                         </div>
                       </div>
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
                           <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveSwapHealth(card)"
+                            :content="resolveSwapHealth(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveSwapHealth(card).badgeTone}`"
+                            >
+                              {{ resolveSwapHealth(card).badgeText }}
+                            </span>
+                          </el-tooltip>
                         </div>
                         <el-button
                           v-if="canTravelToHideout(card)"
@@ -1851,12 +2048,35 @@
                             {{ card.title }} <span class="price-inline">{{ card.priceText }}</span>
                           </div>
                           <div class="violation-line">拦截原因：{{ card.violations.map(v => v.message).join('；') }}</div>
+                          <div v-if="resolveSwapHealth(card)?.riskLines?.length" class="swap-risk-list">
+                            <div
+                              v-for="(line, rIdx) in resolveSwapHealth(card).riskLines"
+                              :key="rIdx"
+                              class="swap-risk-line"
+                              :class="`tone-${line.tone}`"
+                            >
+                              {{ line.text }}
+                            </div>
+                          </div>
                         </div>
                       </div>
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
                           <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveSwapHealth(card)"
+                            :content="resolveSwapHealth(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveSwapHealth(card).badgeTone}`"
+                            >
+                              {{ resolveSwapHealth(card).badgeText }}
+                            </span>
+                          </el-tooltip>
                         </div>
                         <el-button
                           v-if="canTravelToHideout(card)"
@@ -2037,6 +2257,19 @@
                         <div v-if="card.warnings?.length && !card.bundleSwap?.passed" class="warn-line">
                           {{ card.warnings.join('；') }}
                         </div>
+                        <div
+                          v-if="resolveSwapHealth(card.bundleSwap?.passed ? card.bundleSwap : card)?.riskLines?.length"
+                          class="swap-risk-list"
+                        >
+                          <div
+                            v-for="(line, rIdx) in resolveSwapHealth(card.bundleSwap?.passed ? card.bundleSwap : card).riskLines"
+                            :key="rIdx"
+                            class="swap-risk-line"
+                            :class="`tone-${line.tone}`"
+                          >
+                            {{ line.text }}
+                          </div>
+                        </div>
                       </div>
                     </div>
 
@@ -2049,6 +2282,19 @@
                           <span class="delta-pill" :class="deltaClass(card.bundleSwap.delta?.ehpPct)">
                             联合 EHP {{ fmtPct(card.bundleSwap.delta?.ehpPct) }}
                           </span>
+                          <el-tooltip
+                            v-if="resolveSwapHealth(card.bundleSwap)"
+                            :content="resolveSwapHealth(card.bundleSwap).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveSwapHealth(card.bundleSwap).badgeTone}`"
+                            >
+                              {{ resolveSwapHealth(card.bundleSwap).badgeText }}
+                            </span>
+                          </el-tooltip>
                         </template>
                         <template v-else-if="isInfoOnlyCard(card)">
                           <span class="delta-pill neu">差异参考</span>
@@ -2056,6 +2302,19 @@
                         <template v-else>
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
                           <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveSwapHealth(card)"
+                            :content="resolveSwapHealth(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveSwapHealth(card).badgeTone}`"
+                            >
+                              {{ resolveSwapHealth(card).badgeText }}
+                            </span>
+                          </el-tooltip>
                         </template>
                       </div>
 
@@ -2115,6 +2374,7 @@ import {
 } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 import PassiveTreeLocatorDialog from './PassiveTreeLocatorDialog.vue'
+import { formatSwapHealthDisplay } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
 const defenseGroupRef = ref(null)
@@ -2521,6 +2781,10 @@ function resolveRoiInfo(card, fallbackDcRate = null) {
     dcRate: fallbackDcRate || card.dcRate || card.costEstimate?.dcRate || card.craftCost?.dcRate || undefined,
     objective: store.preferences?.objective || report.value?.preferences?.objective || 'balanced'
   })
+}
+
+function resolveSwapHealth(card) {
+  return formatSwapHealthDisplay(card)
 }
 
 function formatValuePerDivine(card, fallbackDcRate = null) {
@@ -4035,6 +4299,42 @@ async function openTrade(url) {
 .ref-card-right {
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.swap-health-pill {
+  border: 1px solid var(--border-base);
+  &.tone-up {
+    color: var(--success-color);
+    border-color: color-mix(in srgb, var(--success-color) 36%, transparent);
+    background: color-mix(in srgb, var(--success-color) 11%, transparent);
+  }
+  &.tone-down {
+    color: var(--danger-color);
+    border-color: color-mix(in srgb, var(--danger-color) 42%, transparent);
+    background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+  }
+  &.tone-warn {
+    color: var(--warning-color);
+    border-color: color-mix(in srgb, var(--warning-color) 40%, transparent);
+    background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  }
+  &.tone-neu {
+    color: var(--text-secondary);
+    background: var(--surface-2, var(--bg-secondary));
+  }
+}
+.swap-risk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 3px;
+}
+.swap-risk-line {
+  font-size: 11.5px;
+  line-height: 1.4;
+  &.tone-danger { color: var(--danger-color); font-weight: 600; }
+  &.tone-warn { color: var(--warning-color); }
+  &.tone-ok { color: var(--success-color); }
 }
 
 @media (max-width: 1120px) {
