@@ -10,8 +10,17 @@ const authorSite = Object.freeze({
   imageUrl: ''
 })
 
+const qqGroupSite = Object.freeze({
+  id: 'qq-group',
+  name: '流放助手 QQ 群',
+  url: 'https://qm.qq.com/q/mneeHU1Vfw',
+  description: '加入流放助手 QQ 群，交流使用问题与功能反馈。',
+  imageUrl: ''
+})
+
 export const DEFAULT_TOOL_SITES = Object.freeze([
   authorSite,
+  qqGroupSite,
   { id: 'poe-cn-official', name: '流放之路国服官网', url: 'https://poe.qq.com/', description: '国服新闻、赛季资讯与游戏下载。', imageUrl: '' },
   { id: 'poe-cn-trade', name: '国服交易市集', url: 'https://poe.game.qq.com/trade', description: '搜索国服玩家公开出售的物品。', imageUrl: '' },
   { id: 'poe-global-official', name: 'Path of Exile 官网', url: 'https://www.pathofexile.com/', description: '国际服新闻、论坛与账号服务。', imageUrl: '' },
@@ -39,10 +48,12 @@ export function normalizeWebUrl(value) {
   }
 }
 
-// 同一作者主页的分享参数、锚点和末尾斜线不影响身份，其他站点保留完整查询参数。
+// 同一作者主页或 QQ 群邀请链接的分享参数、锚点和末尾斜线不影响身份，其他站点保留完整查询参数。
 export function toolSiteUrlKey(value) {
   const url = normalizeWebUrl(value)
-  return /^https?:\/\/space\.bilibili\.com\/268636758\/?(?:[?#]|$)/.test(url) ? authorSite.url : url
+  if (/^https?:\/\/space\.bilibili\.com\/268636758\/?(?:[?#]|$)/.test(url)) return authorSite.url
+  if (/^https?:\/\/qm\.qq\.com\/q\/mneeHU1Vfw\/?(?:[?#]|$)/.test(url)) return qqGroupSite.url
+  return url
 }
 
 export function validateToolSite(input = {}, sites = [], editingId = '') {
@@ -92,12 +103,17 @@ export function saveToolSites(sites, storage = localStorage) {
     storage?.setItem(TOOL_SITES_STORAGE_KEY, JSON.stringify({
       version: TOOL_SITES_STORAGE_VERSION,
       authorSiteMigrated: true,
+      qqGroupSiteMigrated: true,
       sites
     }))
     return Boolean(storage)
   } catch {
     return false
   }
+}
+
+function allocateUniqueId(sites, preferredId) {
+  return sites.some(site => site.id === preferredId) ? createToolSiteId() : preferredId
 }
 
 function readDirectory(storage, persist) {
@@ -107,10 +123,15 @@ function readDirectory(storage, persist) {
   } catch { /* 损坏的目录使用默认值 */ }
 
   const sites = parseStoredToolSites(value)
-  if (sites && value.authorSiteMigrated === true) return sites
-  if (sites && !sites.some(site => toolSiteUrlKey(site.url) === authorSite.url)) {
-    const id = sites.some(site => site.id === authorSite.id) ? createToolSiteId() : authorSite.id
-    sites.unshift({ ...authorSite, id })
+  if (sites && value.authorSiteMigrated === true && value.qqGroupSiteMigrated === true) return sites
+  if (sites) {
+    if (value.authorSiteMigrated !== true && !sites.some(site => toolSiteUrlKey(site.url) === authorSite.url)) {
+      sites.unshift({ ...authorSite, id: allocateUniqueId(sites, authorSite.id) })
+    }
+    if (value.qqGroupSiteMigrated !== true && !sites.some(site => toolSiteUrlKey(site.url) === qqGroupSite.url)) {
+      const insertIndex = Math.min(1, sites.length)
+      sites.splice(insertIndex, 0, { ...qqGroupSite, id: allocateUniqueId(sites, qqGroupSite.id) })
+    }
   }
   const directory = sites ?? cloneSites(DEFAULT_TOOL_SITES)
   if (persist) saveToolSites(directory, storage)

@@ -1311,43 +1311,74 @@ function createStorage(initial = {}) {
   }
 }
 
-test('首次加载写入十一个默认站点，返回值与常量互不共享', () => {
+test('首次加载写入十二个默认站点，前两位依次为作者主页与流放助手 QQ 群', () => {
   const storage = createStorage()
   const sites = loadToolSites(storage)
-  assert.equal(sites.length, 11)
+  assert.equal(sites.length, 12)
+  assert.equal(sites[0].id, 'author-bilibili')
   assert.equal(sites[0].url, 'https://space.bilibili.com/268636758?spm_id_from=333.1007.0.0')
+  assert.equal(sites[1].id, 'qq-group')
+  assert.equal(sites[1].name, '流放助手 QQ 群')
+  assert.equal(sites[1].url, 'https://qm.qq.com/q/mneeHU1Vfw')
   assert.deepEqual(sites, DEFAULT_TOOL_SITES)
   assert.notStrictEqual(sites[0], DEFAULT_TOOL_SITES[0])
-  assert.equal(JSON.parse(storage.value(TOOL_SITES_STORAGE_KEY)).version, 1)
+  assert.notStrictEqual(sites[1], DEFAULT_TOOL_SITES[1])
+  const stored = JSON.parse(storage.value(TOOL_SITES_STORAGE_KEY))
+  assert.equal(stored.version, 1)
+  assert.equal(stored.authorSiteMigrated, true)
+  assert.equal(stored.qqGroupSiteMigrated, true)
 })
 
-test('损坏数据回退默认目录，合法空列表保持为空', () => {
+test('损坏数据回退默认目录，合法空列表在迁移后保持为空', () => {
   const damaged = createStorage({ [TOOL_SITES_STORAGE_KEY]: '{bad json' })
-  assert.equal(loadToolSites(damaged).length, 11)
+  assert.equal(loadToolSites(damaged).length, 12)
 
   const empty = createStorage({
     [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, sites: [] })
   })
-  assert.deepEqual(loadToolSites(empty), [DEFAULT_TOOL_SITES[0]])
+  assert.deepEqual(loadToolSites(empty), [DEFAULT_TOOL_SITES[0], DEFAULT_TOOL_SITES[1]])
   saveToolSites([], empty)
   assert.deepEqual(loadToolSites(empty), [])
 })
 
-test('旧目录只补一次作者主页，保留自定义顺序、同名 ID 和已有分享链接', () => {
-  const [author, first, second] = DEFAULT_TOOL_SITES
-  const legacy = sites => createStorage({ [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, sites }) })
-  const custom = { ...first, id: author.id }
-  const storage = legacy([second, custom])
+test('旧目录只补一次内置预设，保留自定义顺序、同名 ID 和已有分享链接', () => {
+  const [author, qqGroup, first, second] = DEFAULT_TOOL_SITES
+  const legacy = (sites, extra = {}) => createStorage({
+    [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, ...extra, sites })
+  })
+
+  // 未执行过任何内置预设迁移的早期老目录：同时补入作者主页（首位）与 QQ 群（第二位），并避免 ID 冲突
+  const customAuthorId = { ...first, id: author.id }
+  const customQqId = { ...second, id: qqGroup.id }
+  const storage = legacy([customQqId, customAuthorId])
   const sites = loadToolSites(storage)
   assert.equal(sites[0].url, author.url)
-  assert.notEqual(sites[0].id, custom.id)
-  assert.deepEqual(sites.slice(1), [second, custom])
-  const reordered = moveToolSite(sites, 0, 2)
+  assert.notEqual(sites[0].id, customAuthorId.id)
+  assert.equal(sites[1].url, qqGroup.url)
+  assert.notEqual(sites[1].id, customQqId.id)
+  assert.deepEqual(sites.slice(2), [customQqId, customAuthorId])
+  const reordered = moveToolSite(sites, 1, 3)
   saveToolSites(reordered, storage)
   assert.deepEqual(loadToolSites(storage), reordered)
-  const alias = { ...author, name: '我的收藏', url: 'https://space.bilibili.com/268636758/?from=share' }
-  assert.deepEqual(loadToolSites(legacy([first, alias])), [first, alias])
-  assert.equal(addToolSite([alias], author).success, false)
+
+  // 已完成作者主页迁移的老目录升级：将 QQ 群自动插入第二位并保留自定义站点与后续顺序，且不强行恢复已删作者主页
+  const customUserSite = { id: 'my-tool', name: '自定义站', url: 'https://my.tool.test/', description: '个人收藏', imageUrl: '' }
+  const authorMigratedStorage = legacy([author, first, customUserSite], { authorSiteMigrated: true })
+  assert.deepEqual(loadToolSites(authorMigratedStorage), [author, qqGroup, first, customUserSite])
+  const afterDeleteQq = deleteToolSite(loadToolSites(authorMigratedStorage), qqGroup.id)
+  saveToolSites(afterDeleteQq, authorMigratedStorage)
+  assert.deepEqual(loadToolSites(authorMigratedStorage), [author, first, customUserSite])
+
+  const authorDeletedStorage = legacy([first, customUserSite], { authorSiteMigrated: true })
+  assert.deepEqual(loadToolSites(authorDeletedStorage), [first, qqGroup, customUserSite])
+
+  // 已有分享参数变体时识别为同一站点，不重复插入也不允许重复添加
+  const authorAlias = { ...author, name: '我的收藏', url: 'https://space.bilibili.com/268636758/?from=share' }
+  const qqAlias = { ...qqGroup, name: '交流群收藏', url: 'https://qm.qq.com/q/mneeHU1Vfw/?from=share#join' }
+  assert.deepEqual(loadToolSites(legacy([first, authorAlias])), [first, qqGroup, authorAlias])
+  assert.deepEqual(loadToolSites(legacy([first, authorAlias, qqAlias])), [first, authorAlias, qqAlias])
+  assert.equal(addToolSite([authorAlias], author).success, false)
+  assert.equal(addToolSite([qqAlias], qqGroup).success, false)
 })
 
 test('加载时规范化站点字段并拒绝非法结构', () => {
@@ -1357,14 +1388,14 @@ test('加载时规范化站点字段并拒绝非法结构', () => {
       sites: [{ id: ' custom ', name: '  Example  ', url: 'https://example.com', description: '  描述  ', imageUrl: '' }]
     })
   })
-  assert.deepEqual(loadToolSites(storage), [DEFAULT_TOOL_SITES[0], {
+  assert.deepEqual(loadToolSites(storage), [DEFAULT_TOOL_SITES[0], DEFAULT_TOOL_SITES[1], {
     id: 'custom', name: 'Example', url: 'https://example.com/', description: '描述', imageUrl: ''
   }])
 
   const invalid = createStorage({
     [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, sites: [{ id: '', name: 'bad' }] })
   })
-  assert.equal(loadToolSites(invalid).length, 11)
+  assert.equal(loadToolSites(invalid).length, 12)
 })
 
 test('站点校验限制协议、必填项和重复地址', () => {
