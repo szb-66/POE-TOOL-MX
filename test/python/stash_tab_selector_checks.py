@@ -149,11 +149,145 @@ focus_lost_preview = FocusLostPreviewSelector().preview()
 assert not focus_lost_preview["success"] and focus_lost_preview["code"] == "game-not-foreground"
 
 
+# 无滚动条模式：成功路径只识别 1 次、不滚动；失败路径同样绝不触发 restore_top / 滚轮
+class NoScrollbarSelector(selector.StashTabSelector):
+    def __init__(self, rows):
+        super().__init__({
+            "rootRegion": {"x": 100, "y": 200, "width": 160, "height": 500},
+            "names": {"currency": "通货"}, "targetName": "通货", "hasScrollbar": False
+        }, ocr_engine=lambda _image: None)
+        self._rows = rows
+        self.capture_calls = 0
+        self.recognize_calls = 0
+        self.top_calls = 0
+        self.scroll_calls = []
+        self.fake_mouse = FakeMouse()
+
+    def validate_environment(self):
+        return selector.result(True)
+
+    def scroll_to_top(self):
+        self.top_calls += 1
+        return selector.result(True, steps=0)
+
+    def scroll(self, notches):
+        self.scroll_calls.append(notches)
+
+    def capture(self):
+        self.capture_calls += 1
+        return np.zeros((500, 160, 4), dtype=np.uint8)
+
+    def recognize(self, _image):
+        self.recognize_calls += 1
+        return list(self._rows)
+
+    def _mouse_controller(self):
+        return self.fake_mouse
+
+    def _wait_for_frame_change(self, _before):
+        return True
+
+
+no_scroll_ok = NoScrollbarSelector([row("地图", 10), row("通货", 40)])
+no_scroll_res = no_scroll_ok.select()
+assert no_scroll_res["success"] is True and no_scroll_res["scrollStep"] == 0
+assert no_scroll_ok.recognize_calls == 1, f"无滚动条不应重复整图 OCR，实际 {no_scroll_ok.recognize_calls}"
+assert no_scroll_ok.top_calls == 0 and no_scroll_ok.scroll_calls == []
+assert no_scroll_ok.fake_mouse.clicks == 1
+
+no_scroll_missing = NoScrollbarSelector([row("地图", 10), row("碎片", 40)])
+missing_res = no_scroll_missing.select()
+assert not missing_res["success"] and missing_res["code"] == "target-not-found"
+assert no_scroll_missing.top_calls == 0 and no_scroll_missing.scroll_calls == []
+assert no_scroll_missing.fake_mouse.clicks == 0
+
+no_scroll_dup = NoScrollbarSelector([row("通货", 10), row("通货", 40)])
+dup_res = no_scroll_dup.select()
+assert not dup_res["success"] and dup_res["code"] == "target-not-unique"
+assert no_scroll_dup.top_calls == 0 and no_scroll_dup.scroll_calls == []
+assert no_scroll_dup.fake_mouse.clicks == 0
+
+
+# 110% 非标准缩放环境校验：允许 ±2px 物理边界舍入误差，并按显示器 DPI 缩放比对
+class FakeMssContext:
+    def __init__(self, monitors):
+        self.monitors = monitors
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+orig_window_matches = selector.window_matches_game
+orig_get_monitor_scale = selector.get_window_monitor_scale_factor
+orig_mss = selector.mss.mss
+try:
+    selector.window_matches_game = lambda _hwnd: True
+    # 模拟 1920x1080 显示器开启 Windows 110% 缩放：Electron 算得 1921x1080，mss 返回 1920x1080；显示器 DPI=106/96≈1.104
+    selector.mss.mss = lambda: FakeMssContext([
+        {"left": 0, "top": 0, "width": 1920, "height": 1080},
+        {"left": 0, "top": 0, "width": 1920, "height": 1080},
+    ])
+    selector.get_window_monitor_scale_factor = lambda _hwnd: 106.0 / 96.0
+    env_110 = selector.StashTabSelector({
+        "rootRegion": {
+            "x": 100, "y": 120, "width": 160, "height": 600,
+            "scaleFactor": 1.100000023841858,
+            "displayPhysicalBounds": {"x": 0, "y": 0, "width": 1921, "height": 1080},
+        },
+        "names": {"currency": "通货"}, "targetName": "通货", "hasScrollbar": False,
+    }).validate_environment()
+    assert env_110["success"] is True, f"110% 缩放 ±1px 与显示器 DPI 应通过校验: {env_110}"
+
+    # 真实分辨率变化（1920 -> 2560）仍必须拦截
+    selector.mss.mss = lambda: FakeMssContext([
+        {"left": 0, "top": 0, "width": 2560, "height": 1440},
+        {"left": 0, "top": 0, "width": 2560, "height": 1440},
+    ])
+    env_res_changed = selector.StashTabSelector({
+        "rootRegion": {
+            "x": 100, "y": 120, "width": 160, "height": 600,
+            "scaleFactor": 1.100000023841858,
+            "displayPhysicalBounds": {"x": 0, "y": 0, "width": 1921, "height": 1080},
+        },
+        "names": {"currency": "通货"}, "targetName": "通货", "hasScrollbar": False,
+    }).validate_environment()
+    assert not env_res_changed["success"] and env_res_changed["code"] == "display-environment-changed"
+
+    # 真实系统缩放倍率变化（110% -> 125%）仍必须拦截
+    selector.mss.mss = lambda: FakeMssContext([
+        {"left": 0, "top": 0, "width": 1920, "height": 1080},
+        {"left": 0, "top": 0, "width": 1920, "height": 1080},
+    ])
+    selector.get_window_monitor_scale_factor = lambda _hwnd: 1.25
+    env_dpi_changed = selector.StashTabSelector({
+        "rootRegion": {
+            "x": 100, "y": 120, "width": 160, "height": 600,
+            "scaleFactor": 1.100000023841858,
+            "displayPhysicalBounds": {"x": 0, "y": 0, "width": 1921, "height": 1080},
+        },
+        "names": {"currency": "通货"}, "targetName": "通货", "hasScrollbar": False,
+    }).validate_environment()
+    assert not env_dpi_changed["success"] and env_dpi_changed["code"] == "dpi-environment-changed"
+finally:
+    selector.window_matches_game = orig_window_matches
+    selector.get_window_monitor_scale_factor = orig_get_monitor_scale
+    selector.mss.mss = orig_mss
+
+
+# 验证 RapidOCR 引擎参数已启用 max 限制与关闭方向分类
+engine_for_fixtures = selector.create_rapidocr_engine()
+assert getattr(engine_for_fixtures.text_det, "limit_type", None) == "max"
+assert getattr(engine_for_fixtures, "use_cls", None) is False
+
+
 def fixture_result(path):
     image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert image is not None
     cropped = image[:, 58:min(image.shape[1], 255)]
-    output = selector.create_rapidocr_engine()(cropped)
+    output = engine_for_fixtures(cropped)
     rows = selector.filter_ocr_rows(output, cropped.shape[1], cropped.shape[0], 0.72)
     values = [row["normalizedText"] for row in rows]
     currency_rows = [row for row in rows if row["normalizedText"] in ("通货", "通货2")]

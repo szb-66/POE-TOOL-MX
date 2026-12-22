@@ -213,6 +213,28 @@ def test_stash_tab_selector_temp_cleanup():
         leftovers = [name for name in (after_temp - before_temp) if name.startswith("stash_tab_selector_")]
         assert not leftovers, f"leftover temp selector dirs/files: {leftovers}"
 
+        # 超时分支应保留子进程已输出的尾部诊断信息并清理临时目录
+        slow_selector = Path(root) / "slow_selector.py"
+        slow_selector.write_text(
+            'import sys, time\n'
+            'print("STAGE: rapidocr-init-start", file=sys.stderr, flush=True)\n'
+            'time.sleep(5)\n',
+            encoding="utf-8",
+        )
+        timeout_res = common.run_stash_tab_selector_subprocess(
+            mode="map",
+            stash_tab_selection={"enabled": True, "names": {"currency": "通货"}},
+            selector_script_path=str(slow_selector),
+            is_running_fn=lambda: True,
+            timeout_seconds=0.3,
+        )
+        assert timeout_res["success"] is False and timeout_res["code"] == "selector-timeout"
+        assert timeout_res["timedOut"] is True
+        assert "STAGE: rapidocr-init-start" in timeout_res.get("diagnostic", "")
+        after_timeout_temp = set(os.listdir(tempfile.gettempdir()))
+        leftovers_after_timeout = [name for name in (after_timeout_temp - before_temp) if name.startswith("stash_tab_selector_")]
+        assert not leftovers_after_timeout, f"leftover temp dirs after timeout: {leftovers_after_timeout}"
+
 
 def test_parent_watchdog_triggers_on_child_parent_exit():
     # 启动一个短命中间父进程，由它启动子进程；中间父进程立即退出，验证孙进程在 2 秒内自动退出

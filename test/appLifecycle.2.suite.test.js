@@ -1161,6 +1161,10 @@ test('诊断分类区分识别、模板、坐标、网络、解析和数据故�
   assert.equal(classifyDiagnosticError({ code: 'RESPONSE_PARSE_FAILED' }, 'request_failed'), 'response_parse_failed')
   assert.equal(classifyDiagnosticError({ code: 'DATA_INVALID' }, 'data_unavailable'), 'data_invalid')
   assert.equal(classifyDiagnosticStage({ code: 'OCR_EMPTY' }, 'analysis'), 'recognition')
+  assert.equal(classifyDiagnosticStage({ code: 'selector-timeout' }, 'script_start'), 'recognition')
+  assert.equal(classifyDiagnosticStage({ code: 'SELECTOR-TIMEOUT' }, 'script_start'), 'recognition')
+  assert.equal(classifyDiagnosticStage({ code: 'target-selection-timeout' }, 'script_start'), 'recognition')
+  assert.equal(classifyDiagnosticStage({ code: 'REQUEST_TIMEOUT' }, 'query'), 'network')
 })
 
 test('诊断结论只聚合当前会话并优先未恢复的直接证据', () => {

@@ -138,6 +138,8 @@ KEY_HOLD_SECONDS = 0.015
 BUTTON_HOLD_SECONDS = 0.015
 RELEASE_SETTLE_SECONDS = 0.01
 CLIPBOARD_RESPONSE_MIN_SECONDS = 0.12
+QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS = 0.38
+QUICK_PROBE_CLIPBOARD_POLL_INTERVAL_SECONDS = 0.03
 STASH_TAB_SETTLE_SECONDS = 0.15
 STASH_SETTLE_SECONDS = 0.08
 
@@ -2083,6 +2085,20 @@ def _quick_probe_currency_at_position(currency):
     except Exception:
         before_text = ""
     clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    if clipboard_text is False and is_running:
+        extra_wait = max(0.0, QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS - CLIPBOARD_RESPONSE_MIN_SECONDS)
+        poll_deadline = time.monotonic() + extra_wait
+        while is_running and time.monotonic() < poll_deadline:
+            remaining = poll_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(QUICK_PROBE_CLIPBOARD_POLL_INTERVAL_SECONDS, remaining))
+            if not is_running or not require_game_foreground():
+                break
+            polled = clipboard_changed(sequence_before, before_text, allow_unchanged_text=True)
+            if polled:
+                clipboard_text = polled
+                break
     if not clipboard_text:
         return False
     try:
@@ -2115,6 +2131,9 @@ def select_currency_stash_tab(mode):
             "skippedOcr": True
         }, ensure_ascii=False), flush=True)
         return True
+    if not is_running:
+        release_all_keys()
+        return False
     selector_timeout_seconds = 120.0 if stash_tab_selection.get("hasScrollbar") else 30.0
     response = run_stash_tab_selector_subprocess(
         mode=mode,
@@ -2129,6 +2148,8 @@ def select_currency_stash_tab(mode):
         return False
     if not response.get("success"):
         fatal_error_reason = response.get("reason") or "仓库页自动选择失败"
+        if response.get("diagnostic"):
+            print(f"[仓库页识别诊断] {response['diagnostic']}", file=sys.stderr, flush=True)
         is_running = False
         release_all_keys()
         print("EVENT " + json.dumps({

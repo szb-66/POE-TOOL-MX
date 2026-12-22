@@ -1835,15 +1835,20 @@ def run_stash_tab_selector_subprocess(
                 selector_output.flush()
                 selector_output.seek(0)
                 selector_output_text = selector_output.read()
+            diagnostic = "\n".join(selector_output_text.splitlines()[-8:]).strip()
+            if len(diagnostic) > 1200:
+                diagnostic = diagnostic[-1200:]
             if timed_out:
-                return {
+                payload = {
                     "success": False,
                     "code": "selector-timeout",
                     "reason": f"仓库页识别超过 {timeout_seconds:.0f} 秒，已停止；请检查框选区域和滚动条设置",
                     "timedOut": True,
                 }
+                if diagnostic:
+                    payload["diagnostic"] = diagnostic
+                return payload
             line = next((item for item in reversed(selector_output_text.splitlines()) if item.startswith("RESULT ")), "")
-            diagnostic = "\n".join(selector_output_text.splitlines()[-8:]).strip()
             if line:
                 response = json.loads(line[7:])
                 response.setdefault("timedOut", False)

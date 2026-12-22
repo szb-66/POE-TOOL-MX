@@ -170,6 +170,81 @@ orig_print(json.dumps({"okSelect": ok_select, "okPreflight": ok_preflight, "move
   }
 })
 
+test('高负载慢剪贴板场景：快速探测短轮询命中首通货即跳过 OCR，且失焦时不再拉起选择器子进程', () => {
+  for (const [label, moduleName, mode] of [
+    ['items', 'crafting_template', 'items'],
+    ['map', 'map_rolling_template', 'map']
+  ]) {
+    const result = runPython(`
+import json, sys, builtins
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import ${moduleName} as mod
+mod.currency_expected_names = {"wisdom": ["知识卷轴"]}
+mod.currency_positions = {"wisdom": {"x": 100, "y": 100}}
+mod.required_currency_types = ["wisdom"]
+mod.stash_tab_selection = {"enabled": True, "names": {"currency": "通货"}}
+mod.verified_currency_types = set()
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.CLIPBOARD_RESPONSE_MIN_SECONDS = 0.02
+mod.QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS = 0.14
+mod.QUICK_PROBE_CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
+events = []
+seq = {"n": 10}
+polls = {"n": 0}
+subprocess_calls = {"n": 0}
+orig_print = builtins.print
+mod.print = lambda msg="", **_kw: events.append(json.loads(msg[6:])) if str(msg).startswith("EVENT ") else None
+mod.move_mouse = lambda x, y: True
+mod.require_game_foreground = lambda: True
+mod.GetClipboardSequenceNumber = lambda: seq["n"]
+class FakeClip:
+    @staticmethod
+    def paste(): return "物品类别: 通货\\n稀 有 度: 通货\\n知识卷轴\\n--------" if seq["n"] > 10 else ""
+mod.pyperclip = FakeClip
+# 模拟首次 120ms 未就绪返回 False，随后在第 2 次短轮询时剪贴板序列号更新
+mod.send_copy_command = lambda *_a, **_kw: False
+orig_changed = mod.clipboard_changed
+def delayed_changed(before_seq, before_text, allow_unchanged_text=False):
+    polls["n"] += 1
+    if polls["n"] >= 2:
+        seq["n"] = 11
+    return orig_changed(before_seq, before_text, allow_unchanged_text=allow_unchanged_text)
+mod.clipboard_changed = delayed_changed
+def fail_if_called(*_a, **_kw):
+    subprocess_calls["n"] += 1
+    return {"success": False, "code": "should-not-run"}
+mod.run_stash_tab_selector_subprocess = fail_if_called
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+
+ok_delayed = mod.select_currency_stash_tab("${mode}")
+
+# 场景 2：快速探测期间游戏失焦（is_running=False）时立即退出，绝不拉起 OCR 子进程
+mod.verified_currency_types = set()
+mod.is_running = True
+def focus_lost_move(_x, _y):
+    mod.is_running = False
+    return False
+mod.move_mouse = focus_lost_move
+ok_lost = mod.select_currency_stash_tab("${mode}")
+
+orig_print(json.dumps({
+    "okDelayed": ok_delayed,
+    "polls": polls["n"],
+    "okLost": ok_lost,
+    "subprocessCalls": subprocess_calls["n"],
+    "skippedOcr": any(e.get("event") == "stash-tab-selection-succeeded" and e.get("skippedOcr") for e in events)
+}, ensure_ascii=False))
+`)
+    assert.equal(result.okDelayed, true, `${label} 短轮询应命中延迟剪贴板`)
+    assert.equal(result.polls, 2, `${label} 应在剪贴板就绪后立刻结束轮询`)
+    assert.equal(result.skippedOcr, true, `${label} 命中后应跳过 OCR`)
+    assert.equal(result.okLost, false, `${label} 失焦时应直接返回 False`)
+    assert.equal(result.subprocessCalls, 0, `${label} 命中或失焦均不得拉起仓库页选择器子进程`)
+  }
+})
+
 test('批量快照模式按件即时核对：单件空位或低物等自动跳过并继续完成后续物品', () => {
   const result = runPython(`
 import json, sys, builtins, types

@@ -36,6 +36,9 @@ ensure_utf8_stdio()
 MIN_CONFIDENCE = 0.72
 MAX_SCROLL_STEPS = 30
 SCROLL_NOTCHES = 6
+DISPLAY_BOUNDS_TOLERANCE_PX = 2
+MONITOR_DEFAULTTONEAREST = 2
+MDT_EFFECTIVE_DPI = 0
 GAME_WINDOW_TITLES = ("流放之路", "Path of Exile", "流亡黯道")
 _game_window_titles_cache = GAME_WINDOW_TITLES
 _game_window_titles_mtime_ns = None
@@ -164,6 +167,42 @@ def enable_per_monitor_dpi_awareness() -> None:
 enable_per_monitor_dpi_awareness()
 
 
+def get_window_monitor_scale_factor(hwnd: int) -> float | None:
+    """读取游戏窗口所在显示器的系统 DPI 缩放倍率（与框选保存的 display.scaleFactor 同口径）。"""
+    if os.name != "nt" or not hwnd:
+        return None
+    user32 = ctypes.windll.user32
+    try:
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        hmonitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        if hmonitor:
+            shcore = ctypes.windll.shcore
+            shcore.GetDpiForMonitor.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.POINTER(wintypes.UINT),
+                ctypes.POINTER(wintypes.UINT),
+            ]
+            shcore.GetDpiForMonitor.restype = ctypes.c_long
+            dpi_x = wintypes.UINT(0)
+            dpi_y = wintypes.UINT(0)
+            hr = shcore.GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x), ctypes.byref(dpi_y))
+            if hr == 0 and dpi_x.value > 0:
+                return float(dpi_x.value) / 96.0
+    except Exception:
+        pass
+    try:
+        user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+        user32.GetDpiForWindow.restype = wintypes.UINT
+        window_dpi = int(user32.GetDpiForWindow(hwnd))
+        if window_dpi > 0:
+            return float(window_dpi) / 96.0
+    except Exception:
+        pass
+    return None
+
+
 def normalize_text(value: Any) -> str:
     text = unicodedata.normalize("NFKC", str(value or ""))
     return "".join(text.split()).casefold()
@@ -181,13 +220,27 @@ def fail(code: str, reason: str, **payload: Any) -> dict[str, Any]:
     return result(False, code=code, reason=reason, **payload)
 
 
-def create_rapidocr_engine():
+def create_rapidocr_engine(threads: int | None = None):
     # OmegaConf 2.0（唯一无需本地编译即可随 Python 3.13 分发的兼容版本）
     # 不接受 pathlib.Path；显式传字符串可避免 RapidOCR 默认路径赋值失败。
+    # 仓库页列表呈窄长竖条，默认 Det.limit_type="min" 会按短边放大导致 CPU 推理超时；
+    # 列表文字均为正向，关闭方向分类并限制 ONNXRuntime 线程避免与游戏争抢 CPU。
     import rapidocr
     from rapidocr import RapidOCR
     model_root = str(Path(rapidocr.__file__).resolve().parent / "models")
-    return RapidOCR(params={"Global.model_root_dir": model_root})
+    resolved_threads = (
+        min(4, max(1, (os.cpu_count() or 2) // 2))
+        if threads is None
+        else max(1, int(threads))
+    )
+    return RapidOCR(params={
+        "Global.model_root_dir": model_root,
+        "Global.use_cls": False,
+        "Det.limit_type": "max",
+        "Det.limit_side_len": 1600,
+        "EngineConfig.onnxruntime.intra_op_num_threads": resolved_threads,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+    })
 
 
 def box_rect(box: Any) -> dict[str, int] | None:
@@ -233,8 +286,9 @@ def filter_ocr_rows(output: Any, image_width: int, image_height: int,
         normalized = normalize_text(text)
         if not rect or not normalized:
             continue
-        # 用户框选包含左侧图标；只接受从文字列开始且符合单行尺寸的候选。
-        if rect["x"] < icon_cutoff or rect["height"] > max_line_height:
+        # 用户框选包含左侧图标；过滤中心落在图标列内或高度超出单行的候选，
+        # 同时兼容普通页签（无左侧专有图标）文字框贴近左缘的情况。
+        if rect["x"] + rect["width"] / 2.0 < icon_cutoff or rect["height"] > max_line_height:
             continue
         rows.append({
             "text": str(text).strip(), "normalizedText": normalized,
@@ -383,25 +437,26 @@ class StashTabSelector:
         if bounds:
             with mss.mss() as capture:
                 current = [m for m in capture.monitors[1:] if
-                           self.region.x >= m["left"] and self.region.y >= m["top"] and
-                           self.region.x + self.region.width <= m["left"] + m["width"] and
-                           self.region.y + self.region.height <= m["top"] + m["height"]]
+                           self.region.x >= m["left"] - DISPLAY_BOUNDS_TOLERANCE_PX and
+                           self.region.y >= m["top"] - DISPLAY_BOUNDS_TOLERANCE_PX and
+                           self.region.x + self.region.width <= m["left"] + m["width"] + DISPLAY_BOUNDS_TOLERANCE_PX and
+                           self.region.y + self.region.height <= m["top"] + m["height"] + DISPLAY_BOUNDS_TOLERANCE_PX]
             expected_width = int(bounds.get("width", 0))
             expected_height = int(bounds.get("height", 0))
             expected_x = int(bounds.get("x", bounds.get("left", 0)))
             expected_y = int(bounds.get("y", bounds.get("top", 0)))
-            if not current or (expected_width and expected_height and
-                               (current[0]["width"] != expected_width or current[0]["height"] != expected_height or
-                                current[0]["left"] != expected_x or current[0]["top"] != expected_y)):
+            if not current or (expected_width and expected_height and (
+                abs(current[0]["width"] - expected_width) > DISPLAY_BOUNDS_TOLERANCE_PX or
+                abs(current[0]["height"] - expected_height) > DISPLAY_BOUNDS_TOLERANCE_PX or
+                abs(current[0]["left"] - expected_x) > DISPLAY_BOUNDS_TOLERANCE_PX or
+                abs(current[0]["top"] - expected_y) > DISPLAY_BOUNDS_TOLERANCE_PX
+            )):
                 return fail("display-environment-changed", "显示器分辨率或仓库列表位置已变化，请重新框选")
         expected_scale = float(self.config.get("rootRegion", {}).get("scaleFactor") or 1)
-        try:
-            current_scale = float(user32.GetDpiForWindow(hwnd)) / 96.0
-            if abs(current_scale - expected_scale) > 0.05:
-                return fail("dpi-environment-changed", "游戏窗口 DPI 缩放已变化，请重新框选",
-                            expectedScale=expected_scale, currentScale=round(current_scale, 3))
-        except Exception:
-            pass
+        current_scale = get_window_monitor_scale_factor(hwnd)
+        if current_scale is not None and abs(current_scale - expected_scale) > 0.05:
+            return fail("dpi-environment-changed", "游戏窗口 DPI 缩放已变化，请重新框选",
+                        expectedScale=expected_scale, currentScale=round(current_scale, 3))
         return result(True, windowTitle=window_title)
 
     def require_environment(self) -> None:
@@ -457,6 +512,8 @@ class StashTabSelector:
         return fail("scroll-bottom-limit", "扫描仓库列表超过 30 次，已恢复到顶部", sequence=sequence, pages=pages)
 
     def restore_top(self) -> None:
+        if not self.config.get("hasScrollbar"):
+            return
         self.scroll_to_top()
 
     def select(self) -> dict[str, Any]:
@@ -497,7 +554,9 @@ class StashTabSelector:
                     return restored
                 for _ in range(page["step"]):
                     self.scroll(-SCROLL_NOTCHES)
-            rows = self.recognize(self.capture())
+                rows = self.recognize(self.capture())
+            else:
+                rows = page["rows"]
             matches = exact_target_rows(rows, self.target_name)
             if len(matches) != 1:
                 self.restore_top()

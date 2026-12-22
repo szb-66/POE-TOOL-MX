@@ -49,7 +49,7 @@ export function classifyDiagnosticStage(error, operation = '') {
   if (code === 'UNSUPPORTED_POE2_ITEM') return 'parsing'
   if (/CONFIG|VALIDATION/.test(code)) return 'configuration'
   if (/SCREEN|CAPTURE|PICKER/.test(code)) return 'capture'
-  if (/OCR|TEMPLATE|IMAGE_MATCH|MATCH_THRESHOLD|DETECT/.test(code)) return 'recognition'
+  if (/OCR|TEMPLATE|IMAGE_MATCH|MATCH_THRESHOLD|DETECT|SELECTOR[-_]?TIMEOUT|TARGET[-_]?SELECTION[-_]?TIMEOUT/.test(code)) return 'recognition'
   if (/CALIBRAT|REGION|COORDINATE|CLICK|POSITION/.test(code)) return 'calibration'
   if (/AUTH|SESSION|LOGIN/.test(code) || operation === 'authentication') return 'authentication'
   if (/NETWORK|HTTP|REQUEST|TIMEOUT/.test(code) || ['query', 'refresh'].includes(operation)) return 'network'
