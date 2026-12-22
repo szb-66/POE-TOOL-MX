@@ -2,7 +2,7 @@
   <div v-if="stopReason" class="failure-reason" role="alert">
     <div class="failure-title">制作已停止</div>
     <div class="failure-message">{{ stopReason }}</div>
-    <div v-if="failureDetail?.expected" class="failure-detail">
+    <div v-if="showFailureDetail" class="failure-detail">
       <span>预期：{{ failureDetail.expected }}</span>
       <span>实际：{{ failureDetail.actual || '未检测到物品' }}</span>
     </div>
@@ -46,6 +46,18 @@ const props = defineProps({
 defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
 
 const isCurrencyIssue = computed(() => String(props.failureDetail?.configurationIssueId || '').startsWith('currency.'))
+const showFailureDetail = computed(() => {
+  const expected = String(props.failureDetail?.expected || '').trim()
+  if (!expected) return false
+  const reason = String(props.stopReason || '')
+  if (!reason) return true
+  const actual = String(props.failureDetail?.actual || '').trim()
+  const mentionsExpected = reason.includes(expected)
+  const mentionsActual = actual && actual !== '未检测到物品'
+    ? reason.includes(actual)
+    : /没有可复制物品|未检测到物品|无法复制/.test(reason)
+  return !(mentionsExpected && mentionsActual)
+})
 const currencyHintText = computed(() => (
   String(props.stopReason || '').includes('仓库页')
     ? '若已在通货仓库页，点击下方「重新定位」更新该通货坐标'

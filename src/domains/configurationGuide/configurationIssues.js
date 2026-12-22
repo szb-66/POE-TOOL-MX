@@ -124,17 +124,14 @@ function issue(moduleId, actionId, id, kind, title, message, editorId, state = '
 function formatSuspectedCurrencyMessage(label, context = null) {
   if (!context || typeof context !== 'object') return `请重新抓取${label}坐标后再重试`
   const failureCode = text(context.failureCode).toUpperCase()
-  const expected = text(context.expected) || label
+  const expected = text(context.expected)
   const actual = text(context.actual)
   const reason = text(context.reason)
-  if (failureCode === 'CURRENCY_NOT_FOUND' || (!actual && reason.includes('没有可复制物品'))) {
-    return `该坐标未检测到物品（预期：${expected}），请先确认游戏已切到通货仓库页，再重新抓取坐标`
-  }
-  if (actual && actual !== '未检测到物品') {
-    return `该坐标检测到「${actual}」（预期：${expected}），请先确认游戏已切到通货仓库页，再重新抓取坐标`
+  if (expected || actual || failureCode === 'CURRENCY_NOT_FOUND' || failureCode === 'CURRENCY_TYPE_MISMATCH') {
+    return '请先确认游戏已切到通货仓库页，再重新抓取该通货坐标'
   }
   if (reason) {
-    return `${reason}；请先确认游戏已切到通货仓库页，再重新抓取${label}坐标`
+    return reason.includes('仓库页') ? reason : `${reason}；请先确认游戏已切到通货仓库页，再重新抓取该通货坐标`
   }
   return `请重新抓取${label}坐标后再重试`
 }

@@ -471,9 +471,8 @@ test('sanitizeOverlayGuideRequest 与 suspectedCurrencyIssue 透传并格式化�
     expected: '增幅石',
     actual: '混沌石'
   })
-  assert.match(mismatchIssue.message, /检测到「混沌石」/)
-  assert.match(mismatchIssue.message, /预期：增幅石/)
-  assert.match(mismatchIssue.message, /通货仓库页/)
+  assert.equal(mismatchIssue.message, '请先确认游戏已切到通货仓库页，再重新抓取该通货坐标')
+  assert.doesNotMatch(mismatchIssue.message, /预期：|混沌石|增幅石/)
   assert.deepEqual(mismatchIssue.detail, {
     failureCode: 'CURRENCY_TYPE_MISMATCH',
     expected: '增幅石',
@@ -485,8 +484,13 @@ test('sanitizeOverlayGuideRequest 与 suspectedCurrencyIssue 透传并格式化�
     expected: '改造石',
     actual: '未检测到物品'
   })
-  assert.match(missingItemIssue.message, /未检测到物品/)
-  assert.match(missingItemIssue.message, /通货仓库页/)
+  assert.equal(missingItemIssue.message, '请先确认游戏已切到通货仓库页，再重新抓取该通货坐标')
+  assert.doesNotMatch(missingItemIssue.message, /预期：|未检测到物品/)
+  assert.deepEqual(missingItemIssue.detail, {
+    failureCode: 'CURRENCY_NOT_FOUND',
+    expected: '改造石',
+    actual: '未检测到物品'
+  })
 
   // 无上下文默认保持原兼容文案
   const plainIssue = suspectedCurrencyIssue('items', 'start', 'wisdom')
@@ -520,6 +524,7 @@ test('OverlayFailureBanner SSR 渲染在通货定位失败时展示预期/实际
     return renderToString(app)
   }
 
+  // 主文案已明确包含预期与实际检测信息时，隐藏重复的“预期/实际”副行，仅保留下一步指引
   const currencyHtml = await renderBanner({
     stopReason: '通货位置错误：需要增幅石，实际检测到混沌石',
     failureDetail: {
@@ -533,10 +538,44 @@ test('OverlayFailureBanner SSR 渲染在通货定位失败时展示预期/实际
     canRelocate: true,
     canRetry: true
   })
-  assert.match(currencyHtml, /预期：增幅石/)
-  assert.match(currencyHtml, /实际：混沌石/)
-  assert.match(currencyHtml, /通货仓库页/)
+  assert.doesNotMatch(currencyHtml, /class="failure-detail"/)
+  assert.doesNotMatch(currencyHtml, /预期：增幅石/)
+  assert.match(currencyHtml, /请确认游戏已切到通货仓库页，或点击下方「重新定位」更新该通货坐标/)
   assert.match(currencyHtml, /重新定位/)
+
+  // 主文案包含“没有可复制物品”和“仓库页”时，同样隐藏重复副行且下一步指引自动避重
+  const missingHtml = await renderBanner({
+    stopReason: '改造石坐标下没有可复制物品，请确认已切换到正确仓库页',
+    failureDetail: {
+      failureCode: 'CURRENCY_NOT_FOUND',
+      configurationIssueId: 'currency.alteration',
+      currency: 'alteration',
+      expected: '改造石',
+      actual: '未检测到物品'
+    },
+    isStopped: true,
+    canRelocate: true,
+    canRetry: true
+  })
+  assert.doesNotMatch(missingHtml, /class="failure-detail"/)
+  assert.match(missingHtml, /若已在通货仓库页，点击下方「重新定位」更新该通货坐标/)
+
+  // 主文案为笼统兜底提示时，仍保留“预期/实际”副行，不丢失关键信息
+  const genericHtml = await renderBanner({
+    stopReason: '通货启动预检失败',
+    failureDetail: {
+      failureCode: 'CURRENCY_TYPE_MISMATCH',
+      configurationIssueId: 'currency.augmentation',
+      currency: 'augmentation',
+      expected: '增幅石',
+      actual: '混沌石'
+    },
+    isStopped: true,
+    canRelocate: true,
+    canRetry: true
+  })
+  assert.match(genericHtml, /预期：增幅石/)
+  assert.match(genericHtml, /实际：混沌石/)
 
   const gridHtml = await renderBanner({
     stopReason: '背包内未检测到地图',
