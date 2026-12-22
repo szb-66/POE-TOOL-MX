@@ -1473,13 +1473,22 @@
 
                 <div v-if="tradeResults[slot.slotName]" class="trade-result-box">
                   <div class="trade-result-meta">
-                    <span>
+                    <span v-if="tradeResults[slot.slotName].staleForSortMode">
+                      旧版市集缓存已失效（需重新扫描）
+                    </span>
+                    <span v-else>
                       <template v-if="tradeResults[slot.slotName].budgetDivine != null">
                         预算 ≤{{ tradeResults[slot.slotName].budgetDivine }}D ·
                       </template>
                       匹配 {{ tradeResults[slot.slotName].totalMatched }} 颗 · 通过 {{ tradeResults[slot.slotName].recommended.length }} 颗
                     </span>
-                    <el-button link size="small" type="primary" @click="openTrade(tradeResults[slot.slotName].officialSearchUrl)">
+                    <el-button
+                      v-if="!tradeResults[slot.slotName].staleForSortMode && tradeResults[slot.slotName].officialSearchUrl"
+                      link
+                      size="small"
+                      type="primary"
+                      @click="openTrade(tradeResults[slot.slotName].officialSearchUrl)"
+                    >
                       打开官方市集筛选页
                     </el-button>
                   </div>
@@ -1857,7 +1866,10 @@
                 <!-- 已扫描的市集在售挂单验算结果 -->
                 <div v-if="tradeResults[slot.slotName]" class="trade-result-box">
                   <div class="trade-result-meta">
-                    <span>
+                    <span v-if="tradeResults[slot.slotName].staleForSortMode">
+                      旧版市集缓存已失效（需重新扫描）
+                    </span>
+                    <span v-else>
                       <template v-if="tradeResults[slot.slotName].budgetDivine != null">
                         预算 ≤{{ tradeResults[slot.slotName].budgetDivine }}D ·
                       </template>
@@ -1866,7 +1878,7 @@
                         · 拦截 {{ tradeResults[slot.slotName].intercepted.length }} 件
                       </template>
                     </span>
-                    <div class="trade-meta-actions">
+                    <div v-if="!tradeResults[slot.slotName].staleForSortMode" class="trade-meta-actions">
                       <el-button
                         v-if="tradeResults[slot.slotName].diagnostics"
                         link
@@ -1883,7 +1895,7 @@
                   </div>
 
                   <div
-                    v-if="tradeResults[slot.slotName].diagnostics && isExpanded(`diag:${slot.slotName}`)"
+                    v-if="!tradeResults[slot.slotName].staleForSortMode && tradeResults[slot.slotName].diagnostics && isExpanded(`diag:${slot.slotName}`)"
                     class="diag-panel"
                   >
                     <div class="diag-line">
@@ -2622,7 +2634,9 @@ const referenceRoadmapCounts = computed(() => {
 const tradeResults = computed(() =>
   projectTradeResultsForSortMode(report.value?.tradeResultsBySlot || {}, store.sortMode)
 )
-const scannedSlotCount = computed(() => Object.keys(tradeResults.value || {}).length)
+const scannedSlotCount = computed(() =>
+  Object.values(tradeResults.value || {}).filter(r => r && !r.staleForSortMode).length
+)
 
 const offenseUpgradeCount = computed(() =>
   (anointGroup.value ? 1 : 0) + gemGroups.value.length + passiveGroups.value.length
@@ -2996,7 +3010,7 @@ function serializeRetainedSignature(list = []) {
 
 function isRetainedDirty(slot) {
   const result = tradeResults.value?.[slot.slotName]
-  if (!result) return false
+  if (!result || result.staleForSortMode) return false
   const currentSig = serializeRetainedSignature(retainedListForSlot(slot))
   const lastSig = serializeRetainedSignature(result.retainedMods || [])
   return currentSig !== lastSig

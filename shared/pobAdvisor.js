@@ -1571,14 +1571,24 @@ export function hasCompleteSortModeVariants(slotResult) {
   return Array.isArray(byMode.max_upgrade) && Array.isArray(byMode.value_per_divine)
 }
 
+export function extractTrustedSlotSortMode(slotResult) {
+  if (!slotResult || typeof slotResult !== 'object') return null
+  const raw = slotResult.sourceSortMode !== undefined
+    ? slotResult.sourceSortMode
+    : slotResult.sortMode
+  return (raw === 'max_upgrade' || raw === 'value_per_divine') ? raw : null
+}
+
 /**
  * Resolve a scanned trade slot result for the requested `sortMode` without triggering
  * any re-request:
  * - If `recommendedBySortMode` contains full per-mode winners, return that mode's exact
  *   pre-sorted list directly (preserving mode-specific original vs crafted variants).
- * - If loading a legacy cache that lacks `recommendedBySortMode`, explicitly invalidate
- *   when switching to a mode whose per-listing winners cannot be proven (e.g. `value_per_divine`
- *   or any mode mismatch), preventing stale wrong-variant cards from leaking into UI / Top 3.
+ * - If loading a legacy cache that lacks `recommendedBySortMode`:
+ *   - Must NEVER infer its scan mode from current user preferences or default to `max_upgrade`.
+ *   - If the slot itself has no trusted explicit sortMode marker, or its trusted sortMode does
+ *     not match the requested `sortMode`, or it was already invalidated, explicitly invalidate it
+ *     so stale / unknown-mode cards can never leak into overview, Top 3, or slot UI.
  */
 export function resolveTradeSlotResultForSortMode(slotResult, sortMode = 'max_upgrade') {
   const mode = normalizeSortMode(sortMode)
@@ -1614,9 +1624,32 @@ export function resolveTradeSlotResultForSortMode(slotResult, sortMode = 'max_up
     }
   }
 
-  const cachedMode = slotResult.sortMode ? normalizeSortMode(slotResult.sortMode) : null
-  const isInsufficientLegacyCache = mode === 'value_per_divine' || (cachedMode != null && cachedMode !== mode)
-  if (isInsufficientLegacyCache) {
+  if (slotResult.staleForSortMode) {
+    return {
+      valid: false,
+      staleForSortMode: true,
+      staleReason: slotResult.staleReason || '旧版市集缓存缺少该排序模式的完整原件/工艺候选数据，请重新扫描该槽位',
+      sortMode: mode,
+      recommended: [],
+      intercepted: [],
+      craftedWins: 0
+    }
+  }
+
+  const trustedMode = extractTrustedSlotSortMode(slotResult)
+  if (trustedMode == null) {
+    return {
+      valid: false,
+      staleForSortMode: true,
+      staleReason: '旧版市集缓存缺少可信排序模式与完整双模式候选数据，请重新扫描该槽位',
+      sortMode: mode,
+      recommended: [],
+      intercepted: [],
+      craftedWins: 0
+    }
+  }
+
+  if (trustedMode !== mode) {
     return {
       valid: false,
       staleForSortMode: true,
@@ -1645,6 +1678,8 @@ export function resolveTradeSlotResultForSortMode(slotResult, sortMode = 'max_up
 
 export function projectTradeSlotResultForSortMode(slotResult, sortMode = 'max_upgrade') {
   if (!slotResult || typeof slotResult !== 'object') return slotResult
+  const hasComplete = hasCompleteSortModeVariants(slotResult)
+  const trustedMode = extractTrustedSlotSortMode(slotResult)
   const resolved = resolveTradeSlotResultForSortMode(slotResult, sortMode)
   const nextDiagnostics = slotResult.diagnostics && typeof slotResult.diagnostics === 'object'
     ? {
@@ -1656,7 +1691,8 @@ export function projectTradeSlotResultForSortMode(slotResult, sortMode = 'max_up
     : slotResult.diagnostics
   return {
     ...slotResult,
-    sortMode: resolved.sortMode,
+    sourceSortMode: hasComplete ? resolved.sortMode : trustedMode,
+    sortMode: resolved.valid ? resolved.sortMode : trustedMode,
     staleForSortMode: resolved.staleForSortMode,
     staleReason: resolved.staleReason,
     recommended: resolved.recommended,

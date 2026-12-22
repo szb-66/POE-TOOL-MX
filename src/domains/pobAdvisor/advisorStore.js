@@ -1,4 +1,4 @@
-import { markRaw } from 'vue'
+import { markRaw, toRaw } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '../../api/electron.js'
 import {
@@ -51,18 +51,40 @@ let globalListenerDisposers = null
 let globalNotifyCallback = null
 const storeMetaMap = new WeakMap()
 
+function resolveStoreMetaKey(store) {
+  if (!store || typeof store !== 'object') return store
+  if (store.$state && typeof store.$state === 'object') {
+    return toRaw(store.$state)
+  }
+  return toRaw(store)
+}
+
 function getStoreMeta(store) {
-  let meta = storeMetaMap.get(store)
+  const key = resolveStoreMetaKey(store)
+  let meta = storeMetaMap.get(key)
   if (!meta) {
     meta = {
       retiredTaskIds: new Set(),
       retiredJobIds: new Set(),
       pendingPreviousReport: null,
-      tradeScanSeq: 0
+      tradeScanSeq: 0,
+      activeTaskSeq: 0,
+      activeTaskOwner: 0
     }
-    storeMetaMap.set(store, meta)
+    storeMetaMap.set(key, meta)
   }
   return meta
+}
+
+function claimActiveTaskOwner(store) {
+  const meta = getStoreMeta(store)
+  const ownerSeq = ++meta.activeTaskSeq
+  meta.activeTaskOwner = ownerSeq
+  return ownerSeq
+}
+
+function isActiveTaskOwner(store, ownerSeq) {
+  return ownerSeq > 0 && getStoreMeta(store).activeTaskOwner === ownerSeq
 }
 
 function rememberRetiredId(set, id) {
@@ -649,6 +671,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     syncActiveTaskFromMain(activeTask) {
       if (!activeTask) return
+      claimActiveTaskOwner(this)
       const kind = activeTask.kind || 'analyze'
       const mode = activeTask.mode || this.computeMode
       this.taskState = {
@@ -671,6 +694,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     },
 
     resetActiveTaskFlags() {
+      getStoreMeta(this).activeTaskOwner = 0
       this.analyzing = false
       this.recalculating = false
       this.tradeScanningSlot = ''
@@ -863,6 +887,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async cancelActiveTask() {
       if (!this.hasActiveTask) return
       const meta = getStoreMeta(this)
+      const cancelOwnerSeq = claimActiveTaskOwner(this)
       this._taskEpoch += 1
       if (this.taskState.taskId) rememberRetiredId(meta.retiredTaskIds, this.taskState.taskId)
       if (this.taskState.jobId) rememberRetiredId(meta.retiredJobIds, this.taskState.jobId)
@@ -875,12 +900,14 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           await electronApi.pobAdvisor.cancelTradeScan?.()
         }
       } finally {
-        if (this.report?.partial) {
-          this.report = meta.pendingPreviousReport
-          this.syncMinionDraftFromReport(meta.pendingPreviousReport)
-          meta.pendingPreviousReport = null
+        if (isActiveTaskOwner(this, cancelOwnerSeq)) {
+          if (this.report?.partial) {
+            this.report = meta.pendingPreviousReport
+            this.syncMinionDraftFromReport(meta.pendingPreviousReport)
+            meta.pendingPreviousReport = null
+          }
+          this.resetActiveTaskFlags()
         }
-        this.resetActiveTaskFlags()
       }
     },
 
@@ -897,12 +924,19 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async analyze(input) {
       if (this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
-      if (!ready) return false
+      if (!ready || this.hasActiveTask) return false
       const meta = getStoreMeta(this)
+      const myOwnerSeq = claimActiveTaskOwner(this)
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const isStale = () => myTaskEpoch !== this._taskEpoch || myClearEpoch !== this._clearEpoch || myMode !== this.computeMode
+      const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isResultStale = () => (
+        !isTaskOwner() ||
+        myTaskEpoch !== this._taskEpoch ||
+        myClearEpoch !== this._clearEpoch ||
+        myMode !== this.computeMode
+      )
       const previousReport = this.report?.partial ? meta.pendingPreviousReport : this.report
       meta.pendingPreviousReport = previousReport
       this.analyzing = true
@@ -954,7 +988,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           payload.mercenaryConfig = this.buildCleanMercenaryDraft()
         }
         const res = await electronApi.pobAdvisor.analyze(payload)
-        if (isStale()) return false
+        if (isResultStale()) return false
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '构筑分析失败'
@@ -975,13 +1009,13 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.syncMinionDraftFromReport(res.data)
         return true
       } catch (err) {
-        if (isStale()) return false
+        if (isResultStale()) return false
         if (err?.code !== 'CANCELLED') {
           this.error = err?.message || '构筑分析发生异常'
         }
         return false
       } finally {
-        if (!isStale()) {
+        if (isTaskOwner()) {
           if (!committed && this.report?.partial) {
             this.report = previousReport
             this.syncMinionDraftFromReport(previousReport)
@@ -995,12 +1029,21 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async recalculate(patch = {}) {
       if (!this.report || this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
-      if (!ready) return false
+      if (!ready || !this.report || this.hasActiveTask) return false
       const meta = getStoreMeta(this)
+      const myOwnerSeq = claimActiveTaskOwner(this)
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const isStale = () => myTaskEpoch !== this._taskEpoch || myClearEpoch !== this._clearEpoch || myMode !== this.computeMode
+      const mySessionId = this.report?.sessionId || ''
+      const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isResultStale = () => (
+        !isTaskOwner() ||
+        myTaskEpoch !== this._taskEpoch ||
+        myClearEpoch !== this._clearEpoch ||
+        myMode !== this.computeMode ||
+        (this.report?.sessionId || '') !== mySessionId
+      )
       const previousReport = this.report?.partial ? meta.pendingPreviousReport : this.report
       meta.pendingPreviousReport = previousReport
       this.recalculating = true
@@ -1026,7 +1069,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       let committed = false
       try {
         const res = await electronApi.pobAdvisor.recalculate(patch)
-        if (isStale()) return false
+        if (isResultStale()) return false
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '重算失败'
@@ -1047,13 +1090,13 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.syncMinionDraftFromReport(res.data)
         return true
       } catch (err) {
-        if (isStale()) return false
+        if (isResultStale()) return false
         if (err?.code !== 'CANCELLED') {
           this.error = err?.message || '重算发生异常'
         }
         return false
       } finally {
-        if (!isStale()) {
+        if (isTaskOwner()) {
           if (!committed && this.report?.partial) {
             this.report = previousReport
             this.syncMinionDraftFromReport(previousReport)
@@ -1140,8 +1183,9 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async scanTradeSlot(slotName, league = '') {
       if (!this.report || this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
-      if (!ready) return false
+      if (!ready || !this.report || this.hasActiveTask) return false
       const meta = getStoreMeta(this)
+      const myOwnerSeq = claimActiveTaskOwner(this)
       const myScanSeq = ++meta.tradeScanSeq
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
@@ -1149,7 +1193,9 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const mySessionId = this.report?.sessionId || ''
       const myObjective = this.preferences.objective
       const myBudget = this.preferences.budgetDivine
-      const isStale = () => (
+      const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isResultStale = () => (
+        !isTaskOwner() ||
         myTaskEpoch !== this._taskEpoch ||
         myClearEpoch !== this._clearEpoch ||
         myMode !== this.computeMode ||
@@ -1192,7 +1238,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           league: league || this.report.league,
           preferences: tradePrefs
         })
-        if (isStale() || !this.report) return false
+        if (isResultStale() || !this.report) return false
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.tradeError = res?.error?.message || '市集试算失败'
@@ -1219,19 +1265,20 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         }
         return true
       } catch (err) {
-        if (isStale()) return false
+        if (isResultStale()) return false
         this.tradeError = err?.message || '市集试算异常'
         return false
       } finally {
-        if (!isStale()) this.resetActiveTaskFlags()
+        if (isTaskOwner()) this.resetActiveTaskFlags()
       }
     },
 
     async scanTradeTop(league = '', count = 3) {
       if (!this.report || this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
-      if (!ready) return false
+      if (!ready || !this.report || this.hasActiveTask) return false
       const meta = getStoreMeta(this)
+      const myOwnerSeq = claimActiveTaskOwner(this)
       const myScanSeq = ++meta.tradeScanSeq
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
@@ -1239,7 +1286,9 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const mySessionId = this.report?.sessionId || ''
       const myObjective = this.preferences.objective
       const myBudget = this.preferences.budgetDivine
-      const isStale = () => (
+      const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isResultStale = () => (
+        !isTaskOwner() ||
         myTaskEpoch !== this._taskEpoch ||
         myClearEpoch !== this._clearEpoch ||
         myMode !== this.computeMode ||
@@ -1272,7 +1321,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           count,
           preferences: tradePrefs
         })
-        if (isStale() || !this.report) return false
+        if (isResultStale() || !this.report) return false
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.tradeError = res?.error?.message || '批量市集试算失败'
@@ -1300,11 +1349,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         }
         return true
       } catch (err) {
-        if (isStale()) return false
+        if (isResultStale()) return false
         this.tradeError = err?.message || '批量市集试算异常'
         return false
       } finally {
-        if (!isStale()) this.resetActiveTaskFlags()
+        if (isTaskOwner()) this.resetActiveTaskFlags()
       }
     },
 
@@ -1312,11 +1361,24 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (!this.report || !combo?.comboId || !combo?.statIds?.length) return false
       if (this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
-      if (!ready) return false
+      if (!ready || !this.report || this.hasActiveTask) return false
+      const myOwnerSeq = claimActiveTaskOwner(this)
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const isStale = () => myTaskEpoch !== this._taskEpoch || myClearEpoch !== this._clearEpoch || myMode !== this.computeMode
+      const mySessionId = this.report?.sessionId || ''
+      const myObjective = this.preferences.objective
+      const myBudget = this.preferences.budgetDivine
+      const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isResultStale = () => (
+        !isTaskOwner() ||
+        myTaskEpoch !== this._taskEpoch ||
+        myClearEpoch !== this._clearEpoch ||
+        myMode !== this.computeMode ||
+        (this.report?.sessionId || '') !== mySessionId ||
+        this.preferences.objective !== myObjective ||
+        this.preferences.budgetDivine !== myBudget
+      )
       const startedAt = Date.now()
       this.watchersEyeScanningComboId = combo.comboId
       this.watchersEyeError = ''
@@ -1343,7 +1405,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           league: league || this.report.league,
           preferences: tradePrefs
         })
-        if (isStale() || !this.report) return false
+        if (isResultStale() || !this.report) return false
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.watchersEyeError = res?.error?.message || '守望之眼在售试算失败'
@@ -1361,11 +1423,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         }
         return true
       } catch (err) {
-        if (isStale()) return false
+        if (isResultStale()) return false
         this.watchersEyeError = err?.message || '守望之眼在售试算异常'
         return false
       } finally {
-        if (!isStale()) this.resetActiveTaskFlags()
+        if (isTaskOwner()) this.resetActiveTaskFlags()
       }
     },
 
@@ -1541,11 +1603,20 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async simulateBundle() {
       if (!this.selectedItems.length || this.hasActiveTask) return false
       const ready = await this.ensureReadyForComputeAction()
-      if (!ready) return false
+      if (!ready || !this.selectedItems.length || this.hasActiveTask) return false
+      const myOwnerSeq = claimActiveTaskOwner(this)
       const myTaskEpoch = this._taskEpoch
       const myClearEpoch = this._clearEpoch
       const myMode = this.computeMode
-      const isStale = () => myTaskEpoch !== this._taskEpoch || myClearEpoch !== this._clearEpoch || myMode !== this.computeMode
+      const mySessionId = this.report?.sessionId || ''
+      const isTaskOwner = () => isActiveTaskOwner(this, myOwnerSeq)
+      const isResultStale = () => (
+        !isTaskOwner() ||
+        myTaskEpoch !== this._taskEpoch ||
+        myClearEpoch !== this._clearEpoch ||
+        myMode !== this.computeMode ||
+        (this.report?.sessionId || '') !== mySessionId
+      )
       const startedAt = Date.now()
       this.bundleLoading = true
       this.bundleError = ''
@@ -1563,7 +1634,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           itemTitles: this.selectedItems.map(item => String(item?.title || '').trim()).filter(Boolean),
           includeCode: true
         })
-        if (isStale()) return false
+        if (isResultStale()) return false
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.bundleError = res?.error?.message || '组合试算失败'
@@ -1573,11 +1644,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.bundleResult = res.data
         return true
       } catch (err) {
-        if (isStale()) return false
+        if (isResultStale()) return false
         this.bundleError = err?.message || '组合试算异常'
         return false
       } finally {
-        if (!isStale()) this.resetActiveTaskFlags()
+        if (isTaskOwner()) this.resetActiveTaskFlags()
       }
     },
 

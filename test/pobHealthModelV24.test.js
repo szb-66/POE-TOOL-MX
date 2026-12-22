@@ -2377,18 +2377,564 @@ test('GPT P1-2: multi-sortMode winning variants, zero-refetch bidirectional swit
     assert.deepEqual(store.report.tradeResultsBySlot['Ring 1'].recommended, [])
     assert.equal(store.selectedItems.length, 0, '旧缓存失效时必须清理失效槽位的已选挂单')
 
-    // Stale / late-arriving scan result guard: budget changes mid-flight -> late response MUST be discarded!
+    // Stale / late-arriving scan result guard: budget changes mid-flight -> late response MUST be discarded AND busy state cleared!
     store.preferences.budgetDivine = 2
     const pendingLate = store.scanTradeSlot('Ring 2', 'TestLeague')
     await lateScanEntered
     assert.ok(typeof resolveLateScan === 'function')
+    assert.equal(store.hasActiveTask, true)
     store.preferences.budgetDivine = 5
     resolveLateScan()
     const lateApplied = await pendingLate
     assert.equal(lateApplied, false, '预算变更后迟到的旧扫描结果绝不可串用写入')
     assert.equal(store.report.tradeResultsBySlot['Ring 2'], undefined)
+    assert.equal(store.hasActiveTask, false, '结果过期但仍为任务所有者时，完成后必须释放忙状态')
+    assert.equal(store.tradeScanningSlot, '')
   } finally {
     electronApi.pobAdvisor.scanTradeSlot = origScanSlot
     electronApi.pobAdvisor.scanTradeTop = origScanTop
+  }
+})
+
+test('GPT P1-A (51ec30d4 audit): persisted legacy dd25b324 cache without slot sortMode invalidates cleanly without losing build config, while new dual-mode cache restores & switches losslessly', async () => {
+  const baseSnap = makeHealthySnapshot({
+    metrics: {
+      primaryDps: 1_000_000,
+      ehp: 50_000,
+      str: 150, reqStr: 100, dex: 150, reqDex: 100, int: 150, reqInt: 100,
+      fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 30
+    }
+  })
+  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
+  const slotWeightEntry = {
+    slotName: 'Ring 1',
+    itemType: 'Ring',
+    potentialScore: 80,
+    slotGap: { fireResGap: 20, totalEleResGap: 20 },
+    statWeights: [],
+    currentMods: []
+  }
+
+  // Build authentic new dual-mode scan result using real craftSimulator (no monkey-patching!)
+  const makeOpenSuffixRingEntry = (id, name, priceDivine) => ({
+    id,
+    listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: {
+      name, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84,
+      explicitMods: ['+70 to maximum Life', '+10% increased Cast Speed'],
+      extended: {
+        mods: {
+          explicit: [
+            { name: 'Virile', tier: 'P1', magnitudes: [{ hash: 'explicit.stat_3299347043', min: 70, max: 70 }] },
+            { name: 'of Skill', tier: 'S1', magnitudes: [{ hash: 'explicit.stat_2891184298', min: 10, max: 10 }] }
+          ]
+        },
+        hashes: { explicit: [['explicit.stat_3299347043', [0]], ['explicit.stat_2891184298', [1]]] }
+      }
+    }
+  })
+  const makeCorruptedRingEntry = (id, name, priceDivine) => ({
+    id,
+    listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `s_${id}` } },
+    item: {
+      name, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2, ilvl: 84, corrupted: true,
+      explicitMods: ['+70 to maximum Life', '+11% increased Cast Speed']
+    }
+  })
+  const listings = [
+    makeCorruptedRingEntry('ring-big-2d', 'Big 2D Ring', 2),
+    makeOpenSuffixRingEntry('ring-02d-craftable', 'Craftable 0.2D Ring', 0.2),
+    makeCorruptedRingEntry('ring-02d-rival', 'Rival 0.2D Ring', 0.2)
+  ]
+  const advisor = new TradeAdvisor({
+    tradeClient: {
+      origin: 'https://www.pathofexile.com',
+      getRecommendedDelayMs: () => 0,
+      async search() { return { id: 'q-p1a', result: listings.map(l => l.id), total: listings.length } },
+      async fetch() { return { result: listings } }
+    },
+    priceCheckService: { getStatus: () => ({ league: 'TestLeague', dcRate: 150 }) },
+    server: { id: 'international', label: '国际服', language: 'en' }
+  })
+  const mockRuntime = {
+    mode: 'local',
+    async call(method, params) {
+      if (method === 'screenSlotUniques') return { candidates: [] }
+      return {
+        results: (params.candidates || []).map(c => {
+          if (c.id === 'ring-big-2d') return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 12, ehpPct: 12 } }
+          if (c.id === 'ring-02d-craftable') return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10, ehpPct: 10 } }
+          if (c.id.startsWith('ring-02d-craftable::craft::')) return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 10.3, ehpPct: 10.3 } }
+          return { id: c.id, ok: true, before: baseSnap.metrics, after: baseSnap.metrics, delta: { dpsPct: 9.9, ehpPct: 9.9 } }
+        })
+      }
+    }
+  }
+  const newDualModeScan = await advisor.scanSlot({
+    runtime: mockRuntime,
+    session: {
+      effectiveXml: '<PathOfBuilding/>',
+      snapshot: baseSnap,
+      diagnostics: diag,
+      preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'value_per_divine', budgetDivine: 2 },
+      smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+      localOptimizations: { slotWeights: [slotWeightEntry], jewelSlotWeights: [] },
+      league: 'TestLeague'
+    },
+    slotName: 'Ring 1',
+    league: 'TestLeague'
+  })
+
+  // Construct exact legacy dd25b324 on-disk slot payload (scanned under value_per_divine: NO slot-level sortMode, NO recommendedBySortMode)
+  const legacyDd25b324Slot = {
+    slotName: 'Ring 1',
+    slotLabel: '戒指 1',
+    league: 'TestLeague',
+    budgetDivine: 2,
+    totalMatched: 3,
+    dcRate: 150,
+    officialSearchUrl: 'https://www.pathofexile.com/trade/search/TestLeague/q-p1a',
+    recommended: structuredClone(newDualModeScan.recommendedBySortMode.value_per_divine), // [10 (0.2D orig, 50/D), 9.9 (49.5/D), 12 (2D, 6/D)]
+    intercepted: [],
+    diagnostics: { routes: [{ key: 'weighted_main', label: '主检索', totalMatched: 3, passed: 3 }], passedCount: 3, interceptedCount: 0 }
+  }
+  assert.equal('sortMode' in legacyDd25b324Slot, false)
+  assert.equal('recommendedBySortMode' in legacyDd25b324Slot, false)
+
+  // Unit check: missing slot sortMode + missing recommendedBySortMode MUST invalidate under BOTH modes!
+  const resMaxUnknown = resolveTradeSlotResultForSortMode(legacyDd25b324Slot, 'max_upgrade')
+  const resRoiUnknown = resolveTradeSlotResultForSortMode(legacyDd25b324Slot, 'value_per_divine')
+  assert.equal(resMaxUnknown.valid, false, '无槽级 sortMode 且无双模式结果的旧缓存，在极限模式下必须失效，禁止倒推放行')
+  assert.equal(resMaxUnknown.staleForSortMode, true)
+  assert.deepEqual(resMaxUnknown.recommended, [])
+  assert.equal(resRoiUnknown.valid, false, '无槽级 sortMode 且无双模式结果的旧缓存，在每D模式下也必须失效')
+  assert.equal(resRoiUnknown.staleForSortMode, true)
+  assert.deepEqual(resRoiUnknown.recommended, [])
+
+  // Projection must NOT forge a fake sortMode onto an untrusted legacy slot!
+  const projLegacy = projectTradeResultsForSortMode({ 'Ring 1': legacyDd25b324Slot }, 'max_upgrade')['Ring 1']
+  assert.equal(projLegacy.staleForSortMode, true)
+  assert.equal(projLegacy.sortMode, null)
+  assert.equal(projLegacy.sourceSortMode, null)
+  assert.deepEqual(projLegacy.recommended, [])
+  assert.equal(resolveTradeSlotResultForSortMode(projLegacy, 'max_upgrade').valid, false)
+
+  // Real disk persistence + restart recovery: legacy dd25b324 cache after user switches to max_upgrade
+  const tmpDirLegacy = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-p1a-legacy-'))
+  const tmpDirNew = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-p1a-new-'))
+  const gemCard = {
+    id: 'gem:keep-me',
+    category: 'gem',
+    title: '辅助宝石升级保留项',
+    delta: { dpsPct: 4.5, ehpPct: 0 },
+    score: 2.7,
+    effectiveScore: 2.7,
+    passed: true,
+    patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, level: 21, quality: 20 }
+  }
+  const customMinion = { spectres: ['Perfect Forest Tiger'], animateGuardian: { enabled: false, items: {}, gloveVaalCurse: '' } }
+  const customRetained = { 'Ring 1': [{ modKey: 'explicit.stat_life', min: 55 }] }
+  try {
+    const legacyDiskPayload = {
+      schemaVersion: 2,
+      savedAt: '2026-12-22T01:00:00.000Z',
+      session: {
+        id: 'sess-dd25b324-legacy',
+        effectiveXml: '<PathOfBuilding><Build level="95"/></PathOfBuilding>',
+        sourceLabel: 'TestHero (TestLeague)',
+        league: 'TestLeague',
+        preferences: {
+          ...createDefaultAdvisorPreferences(),
+          objective: 'balanced',
+          budgetDivine: 2,
+          sortMode: 'max_upgrade', // Even if persisted preferences say max_upgrade, slot without sortMode MUST NOT inherit it!
+          retainedModsBySlot: customRetained
+        },
+        smartConfig: { assumptions: [], configOverrides: { enemyIsBoss: 'Pinnacle' }, activateUtilityFlasks: true },
+        minionConfig: customMinion,
+        snapshot: baseSnap,
+        diagnostics: diag,
+        localOptimizations: {
+          gems: [gemCard],
+          anoints: { items: [] },
+          passives: { items: [] },
+          selfCrafts: [],
+          slotWeights: [slotWeightEntry],
+          jewelSlotWeights: []
+        },
+        tradeResultsBySlot: { 'Ring 1': legacyDd25b324Slot }
+      },
+      characterProfiles: {}
+    }
+    fs.writeFileSync(path.join(tmpDirLegacy, 'pob-advisor-session.international.json'), JSON.stringify(legacyDiskPayload), 'utf8')
+
+    const svcLegacy = new PobAdvisorService({
+      pobExport: null, pobLauncher: null, tradeClient: null, priceCheckService: null, auth: null,
+      userData: tmpDirLegacy, server: { id: 'international', label: '国际服', language: 'en' }
+    })
+    try {
+      await svcLegacy.restorePersistedSessionIfNeeded()
+      // 1. Overview MUST NOT leak legacy value_per_divine Top 2 ([10, 9.9]) while dropping 12 / 10.3 craft!
+      const ovMax = svcLegacy.buildOverviewList(svcLegacy.session, { sortMode: 'max_upgrade' })
+      assert.deepEqual(ovMax.map(c => c.id), ['gem:keep-me'], '失效旧缓存不得混入 overview，本地优化项须完好保留')
+      const pubLegacy = svcLegacy.buildPublicSessionPayload()
+      assert.equal(pubLegacy.tradeResultsBySlot['Ring 1'].staleForSortMode, true)
+      assert.deepEqual(pubLegacy.tradeResultsBySlot['Ring 1'].recommended, [])
+      assert.deepEqual(pubLegacy.overview.map(c => c.id), ['gem:keep-me'])
+      // 2. Build config & user preferences MUST be preserved intact!
+      assert.equal(pubLegacy.sourceLabel, 'TestHero (TestLeague)')
+      assert.equal(pubLegacy.preferences.budgetDivine, 2)
+      assert.deepEqual(pubLegacy.preferences.retainedModsBySlot, customRetained)
+      assert.deepEqual(pubLegacy.minionConfig.spectres, ['Perfect Forest Tiger'])
+      assert.equal(pubLegacy.localOptimizations.gems.length, 1)
+      assert.equal(pubLegacy.diagnostics.healthModel?.modelVersion, '2.4.0')
+
+      // 3. Frontend Pinia store refreshStatus() restore under max_upgrade keeps build config & invalidates only legacy trade cache
+      setActivePinia(createPinia())
+      const storeLegacy = usePobAdvisorStore()
+      storeLegacy.sortMode = 'max_upgrade'
+      const origGetStatus = electronApi.pobAdvisor.getStatus
+      electronApi.pobAdvisor.getStatus = async () => ({
+        success: true,
+        data: { computeMode: 'local', pobInstalled: true, pobDir: 'C:\\mock-pob', lastReport: structuredClone(pubLegacy) }
+      })
+      try {
+        await storeLegacy.refreshStatus({ checkOnline: false })
+        assert.equal(storeLegacy.report.tradeResultsBySlot['Ring 1'].staleForSortMode, true)
+        assert.deepEqual(storeLegacy.report.tradeResultsBySlot['Ring 1'].recommended, [])
+        assert.deepEqual(storeLegacy.report.overview.map(c => c.id), ['gem:keep-me'])
+        assert.equal(storeLegacy.preferences.budgetDivine, 2)
+        assert.deepEqual(storeLegacy.preferences.retainedModsBySlot, customRetained)
+        assert.deepEqual(storeLegacy.minionDraft.spectres, ['Perfect Forest Tiger'])
+        // Switching modes on invalidated legacy cache must stay invalidated (never resurrect)
+        storeLegacy.setSortMode('value_per_divine')
+        assert.equal(storeLegacy.report.tradeResultsBySlot['Ring 1'].staleForSortMode, true)
+        storeLegacy.setSortMode('max_upgrade')
+        assert.equal(storeLegacy.report.tradeResultsBySlot['Ring 1'].staleForSortMode, true)
+      } finally {
+        electronApi.pobAdvisor.getStatus = origGetStatus
+      }
+    } finally {
+      svcLegacy.dispose()
+    }
+
+    // 4. New dual-mode persisted cache survives restart & restores exact per-mode Top 2 + lossless bidirectional switching!
+    const newDiskPayload = {
+      ...legacyDiskPayload,
+      session: {
+        ...legacyDiskPayload.session,
+        id: 'sess-51ec30d4-dual',
+        tradeResultsBySlot: { 'Ring 1': structuredClone(newDualModeScan) }
+      }
+    }
+    fs.writeFileSync(path.join(tmpDirNew, 'pob-advisor-session.international.json'), JSON.stringify(newDiskPayload), 'utf8')
+    const svcNew = new PobAdvisorService({
+      pobExport: null, pobLauncher: null, tradeClient: null, priceCheckService: null, auth: null,
+      userData: tmpDirNew, server: { id: 'international', label: '国际服', language: 'en' }
+    })
+    try {
+      await svcNew.restorePersistedSessionIfNeeded()
+      const pubNew = svcNew.buildPublicSessionPayload()
+      assert.equal(pubNew.tradeResultsBySlot['Ring 1'].staleForSortMode, false)
+      // Under max_upgrade, overview Top 2 MUST be 12 (2D) + 10.3 (0.22D crafted), NOT 10 + 9.9!
+      const tradeInOvMax = pubNew.overview.filter(c => c.category === 'trade')
+      assert.deepEqual(tradeInOvMax.map(c => ({ id: c.listingId, score: c.score, craft: c.hasCraftedUpgrade, cost: c.totalCostDivine })), [
+        { id: 'ring-big-2d', score: 12, craft: false, cost: 2 },
+        { id: 'ring-02d-craftable', score: 10.3, craft: true, cost: 0.22 }
+      ])
+      // Bidirectional switch in Pinia store after restart restore (0 extra requests!)
+      setActivePinia(createPinia())
+      const storeNew = usePobAdvisorStore()
+      storeNew.sortMode = 'max_upgrade'
+      const origGetStatus = electronApi.pobAdvisor.getStatus
+      electronApi.pobAdvisor.getStatus = async () => ({
+        success: true,
+        data: { computeMode: 'local', pobInstalled: true, pobDir: 'C:\\mock-pob', lastReport: structuredClone(pubNew) }
+      })
+      try {
+        await storeNew.refreshStatus({ checkOnline: false })
+        assert.deepEqual(
+          storeNew.report.tradeResultsBySlot['Ring 1'].recommended.map(c => ({ id: c.listingId, score: c.score, craft: c.hasCraftedUpgrade })),
+          [
+            { id: 'ring-big-2d', score: 12, craft: false },
+            { id: 'ring-02d-craftable', score: 10.3, craft: true },
+            { id: 'ring-02d-rival', score: 9.9, craft: false }
+          ]
+        )
+        storeNew.setSortMode('value_per_divine')
+        assert.deepEqual(
+          storeNew.report.overview.filter(c => c.category === 'trade').map(c => ({ id: c.listingId, vpd: c.valuePerDivine, craft: c.hasCraftedUpgrade })),
+          [
+            { id: 'ring-02d-craftable', vpd: 50, craft: false },
+            { id: 'ring-02d-rival', vpd: 49.5, craft: false }
+          ]
+        )
+        storeNew.setSortMode('max_upgrade')
+        assert.deepEqual(
+          storeNew.report.overview.filter(c => c.category === 'trade').map(c => ({ id: c.listingId, score: c.score, craft: c.hasCraftedUpgrade })),
+          [
+            { id: 'ring-big-2d', score: 12, craft: false },
+            { id: 'ring-02d-craftable', score: 10.3, craft: true }
+          ]
+        )
+      } finally {
+        electronApi.pobAdvisor.getStatus = origGetStatus
+      }
+    } finally {
+      svcNew.dispose()
+    }
+  } finally {
+    fs.rmSync(tmpDirLegacy, { recursive: true, force: true })
+    fs.rmSync(tmpDirNew, { recursive: true, force: true })
+  }
+})
+
+test('GPT P1-B (51ec30d4 audit): task ownership strictly separated from result validity across mid-flight budget change, error, cancel, late arrival, and immediate re-scan', async () => {
+  const baseSnap = makeHealthySnapshot({
+    metrics: {
+      primaryDps: 1_000_000, ehp: 50_000,
+      str: 150, reqStr: 100, dex: 150, reqDex: 100, int: 150, reqInt: 100,
+      fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 30
+    }
+  })
+  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
+  const makeSlotResult = (slotName, budgetDivine, tag) => {
+    const card = {
+      id: `trade:${slotName}:${tag}`,
+      listingId: tag,
+      category: 'trade',
+      slotName,
+      title: `Item ${tag}`,
+      delta: { dpsPct: 10, ehpPct: 5 },
+      score: 8,
+      effectiveScore: 8,
+      totalCostDivine: Math.min(budgetDivine, 1),
+      valuePerDivine: 8,
+      priceText: `${Math.min(budgetDivine, 1)} D`,
+      passed: true,
+      violations: [],
+      warnings: []
+    }
+    return {
+      slotName,
+      sortMode: 'max_upgrade',
+      budgetDivine,
+      totalMatched: 1,
+      recommended: [card],
+      intercepted: [],
+      recommendedBySortMode: { max_upgrade: [card], value_per_divine: [card] },
+      interceptedBySortMode: { max_upgrade: [], value_per_divine: [] },
+      craftedWinsBySortMode: { max_upgrade: 0, value_per_divine: 0 }
+    }
+  }
+
+  setActivePinia(createPinia())
+  const store = usePobAdvisorStore()
+  store.status = { loaded: true, computeMode: 'local', pobInstalled: true, pobDir: 'C:\\mock-pob' }
+  store.preferences = { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 2 }
+  store.sortMode = 'max_upgrade'
+  store.report = {
+    sessionId: 'sess-p1b',
+    league: 'TestLeague',
+    computeMode: 'local',
+    preferences: { ...store.preferences },
+    snapshot: baseSnap,
+    diagnostics: diag,
+    overview: [],
+    localOptimizations: { gems: [], anoints: { items: [] }, passives: { items: [] }, selfCrafts: [], slotWeights: [{ slotName: 'Ring 1', currentMods: [] }], jewelSlotWeights: [] },
+    tradeResultsBySlot: {}
+  }
+
+  const origScanSlot = electronApi.pobAdvisor.scanTradeSlot
+  const origScanTop = electronApi.pobAdvisor.scanTradeTop
+  const origCancelTask = electronApi.pobAdvisor.cancelTask
+  const origCancelTrade = electronApi.pobAdvisor.cancelTradeScan
+  const deferredQueue = []
+  const enqueueDeferred = () => {
+    let resolveFn, rejectFn
+    const promise = new Promise((resolve, reject) => {
+      resolveFn = resolve
+      rejectFn = reject
+    })
+    let enteredResolve
+    const entered = new Promise(r => { enteredResolve = r })
+    const item = { promise, resolve: resolveFn, reject: rejectFn, entered, markEntered: enteredResolve, req: null }
+    deferredQueue.push(item)
+    return item
+  }
+
+  electronApi.pobAdvisor.scanTradeSlot = async (req) => {
+    const next = deferredQueue.shift()
+    if (!next) return { success: true, data: makeSlotResult(req.slotName, req.preferences.budgetDivine, `auto-${req.preferences.budgetDivine}`) }
+    next.req = req
+    next.markEntered()
+    return await next.promise
+  }
+  electronApi.pobAdvisor.scanTradeTop = async (req) => {
+    const next = deferredQueue.shift()
+    if (!next) return { success: true, data: { 'Ring 1': makeSlotResult('Ring 1', req.preferences.budgetDivine, `top-${req.preferences.budgetDivine}`) } }
+    next.req = req
+    next.markEntered()
+    return await next.promise
+  }
+  electronApi.pobAdvisor.cancelTask = async () => ({ success: true })
+  electronApi.pobAdvisor.cancelTradeScan = async () => ({ success: true })
+
+  try {
+    // 1. Single-slot scan: budget 2 -> 5 mid-flight, finishes OK -> stale result discarded, busy cleared, immediate re-scan succeeds!
+    store.preferences.budgetDivine = 2
+    const d1 = enqueueDeferred()
+    const p1 = store.scanTradeSlot('Ring 1', 'TestLeague')
+    await d1.entered
+    assert.equal(store.hasActiveTask, true)
+    assert.equal(store.tradeScanningSlot, 'Ring 1')
+    store.preferences.budgetDivine = 5
+    d1.resolve({ success: true, data: makeSlotResult('Ring 1', 2, 'stale-2d') })
+    assert.equal(await p1, false, '单件扫描中途改预算 2->5，过期 2D 结果不得回填')
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'], undefined)
+    assert.equal(store.preferences.budgetDivine, 5)
+    assert.equal(store.hasActiveTask, false, '单件扫描中途改预算 2->5 完成后必须清忙')
+    assert.equal(store.tradeScanningSlot, '')
+
+    const okRescanSingle = await store.scanTradeSlot('Ring 1', 'TestLeague')
+    assert.equal(okRescanSingle, true, '清忙后以 5D 再次单件扫描必须返回 true')
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].budgetDivine, 5)
+    assert.equal(store.hasActiveTask, false)
+
+    // 2. Batch scanTradeTop: budget 5 -> 10 mid-flight, finishes OK -> stale result discarded, busy cleared, immediate re-scan succeeds!
+    store.preferences.budgetDivine = 5
+    const d2 = enqueueDeferred()
+    const p2 = store.scanTradeTop('TestLeague', 3)
+    await d2.entered
+    assert.equal(store.hasActiveTask, true)
+    assert.equal(store.tradeScanningTop, true)
+    store.preferences.budgetDivine = 10
+    d2.resolve({ success: true, data: { 'Ring 1': makeSlotResult('Ring 1', 5, 'stale-top-5d') } })
+    assert.equal(await p2, false, '批量扫描中途改预算 5->10，过期 5D 批量结果不得回填')
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[0].listingId, 'auto-5')
+    assert.equal(store.hasActiveTask, false, '批量扫描中途改预算 5->10 完成后必须清忙')
+    assert.equal(store.tradeScanningTop, false)
+
+    const okRescanTop = await store.scanTradeTop('TestLeague', 3)
+    assert.equal(okRescanTop, true, '清忙后以 10D 再次批量扫描必须返回 true')
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].budgetDivine, 10)
+    assert.equal(store.hasActiveTask, false)
+
+    // 3. Mid-flight budget change + error rejection & CANCELLED response: no stale error leak, busy cleared, re-scan succeeds!
+    const d3Err = enqueueDeferred()
+    const p3Err = store.scanTradeSlot('Ring 1', 'TestLeague')
+    await d3Err.entered
+    store.preferences.budgetDivine = 15
+    d3Err.reject(new Error('旧任务网络超时'))
+    assert.equal(await p3Err, false)
+    assert.equal(store.tradeError, '', '过期任务的异常不得污染当前 tradeError')
+    assert.equal(store.hasActiveTask, false, '过期任务异常后所有者仍须清忙')
+
+    const d3Cancel = enqueueDeferred()
+    const p3Cancel = store.scanTradeTop('TestLeague', 3)
+    await d3Cancel.entered
+    store.preferences.budgetDivine = 20
+    d3Cancel.resolve({ success: false, error: { code: 'CANCELLED', message: '已取消' } })
+    assert.equal(await p3Cancel, false)
+    assert.equal(store.tradeError, '')
+    assert.equal(store.hasActiveTask, false, '过期任务取消后所有者仍须清忙')
+
+    // 4. Normal (non-stale) error & CANCELLED: error recorded on real failure, NOT on CANCELLED, both clear busy!
+    const d4Fail = enqueueDeferred()
+    const p4Fail = store.scanTradeSlot('Ring 1', 'TestLeague')
+    await d4Fail.entered
+    d4Fail.reject(new Error('市集接口限流'))
+    assert.equal(await p4Fail, false)
+    assert.equal(store.tradeError, '市集接口限流')
+    assert.equal(store.hasActiveTask, false)
+
+    const d4Cancel = enqueueDeferred()
+    const p4Cancel = store.scanTradeSlot('Ring 1', 'TestLeague')
+    await d4Cancel.entered
+    d4Cancel.resolve({ success: false, error: { code: 'CANCELLED', message: '已取消' } })
+    assert.equal(await p4Cancel, false)
+    assert.equal(store.tradeError, '')
+    assert.equal(store.hasActiveTask, false)
+
+    // 5. Cancel task 1 -> immediately start task 2 -> task 1 arrives late (both resolve & reject cases):
+    //    old task MUST NEVER clear new task's busy flags or overwrite new task's result/error!
+    const dOldResolve = enqueueDeferred()
+    const pOldResolve = store.scanTradeSlot('Ring 1', 'TestLeague')
+    await dOldResolve.entered
+    await store.cancelTradeScan()
+    assert.equal(store.hasActiveTask, false)
+
+    const dNew = enqueueDeferred()
+    const pNew = store.scanTradeSlot('Ring 1', 'TestLeague')
+    await dNew.entered
+    assert.equal(store.hasActiveTask, true)
+    assert.equal(store.tradeScanningSlot, 'Ring 1')
+
+    // Old task resolves late while new task is still running!
+    dOldResolve.resolve({ success: true, data: makeSlotResult('Ring 1', 20, 'zombie-old-resolve') })
+    assert.equal(await pOldResolve, false)
+    assert.equal(store.hasActiveTask, true, '迟到旧任务成功返回绝不可误清正在运行的新任务忙态')
+    assert.equal(store.tradeScanningSlot, 'Ring 1')
+    assert.notEqual(store.report.tradeResultsBySlot['Ring 1'].recommended[0].listingId, 'zombie-old-resolve')
+
+    // Finish new task cleanly
+    dNew.resolve({ success: true, data: makeSlotResult('Ring 1', 20, 'fresh-new-win') })
+    assert.equal(await pNew, true)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[0].listingId, 'fresh-new-win')
+    assert.equal(store.hasActiveTask, false)
+
+    // Repeat with late REJECT from old batch task while new batch task is active!
+    const dOldReject = enqueueDeferred()
+    const pOldReject = store.scanTradeTop('TestLeague', 3)
+    await dOldReject.entered
+    await store.cancelTradeScan()
+    assert.equal(store.hasActiveTask, false)
+
+    const dNewBatch = enqueueDeferred()
+    const pNewBatch = store.scanTradeTop('TestLeague', 3)
+    await dNewBatch.entered
+    assert.equal(store.hasActiveTask, true)
+    assert.equal(store.tradeScanningTop, true)
+
+    dOldReject.reject(new Error('迟到旧批量任务异常'))
+    assert.equal(await pOldReject, false)
+    assert.equal(store.tradeError, '', '迟到旧任务异常不得覆盖新任务错误状态')
+    assert.equal(store.hasActiveTask, true, '迟到旧任务异常绝不可误清新批量任务忙态')
+    assert.equal(store.tradeScanningTop, true)
+
+    dNewBatch.resolve({ success: true, data: { 'Ring 1': makeSlotResult('Ring 1', 20, 'fresh-batch-win') } })
+    assert.equal(await pNewBatch, true)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[0].listingId, 'fresh-batch-win')
+    assert.equal(store.hasActiveTask, false)
+
+    // 6. Browser Pinia dev wrapWithProxy simulation (distinct Proxy `this` per action call):
+    //    storeMeta WeakMap keyed by toRaw($state) MUST preserve ownership across per-call Proxies!
+    const wrapCall = (actionName, ...args) => {
+      const tracked = new Proxy(store, {
+        get: (...gArgs) => Reflect.get(...gArgs),
+        set: (...sArgs) => Reflect.set(...sArgs)
+      })
+      return store[actionName].apply(tracked, args)
+    }
+    const dProxyOld = enqueueDeferred()
+    const pProxyOld = wrapCall('scanTradeSlot', 'Ring 1', 'TestLeague')
+    await dProxyOld.entered
+    await wrapCall('cancelTradeScan')
+    const dProxyNew = enqueueDeferred()
+    const pProxyNew = wrapCall('scanTradeSlot', 'Ring 1', 'TestLeague')
+    await dProxyNew.entered
+    dProxyOld.resolve({ success: true, data: makeSlotResult('Ring 1', 20, 'proxy-zombie') })
+    assert.equal(await pProxyOld, false)
+    assert.equal(store.hasActiveTask, true, 'Pinia Proxy 包装下迟到旧任务绝不可误清新任务忙态')
+    assert.equal(store.tradeScanningSlot, 'Ring 1')
+    dProxyNew.resolve({ success: true, data: makeSlotResult('Ring 1', 20, 'proxy-winner') })
+    assert.equal(await pProxyNew, true)
+    assert.equal(store.report.tradeResultsBySlot['Ring 1'].recommended[0].listingId, 'proxy-winner')
+    assert.equal(store.hasActiveTask, false)
+  } finally {
+    electronApi.pobAdvisor.scanTradeSlot = origScanSlot
+    electronApi.pobAdvisor.scanTradeTop = origScanTop
+    electronApi.pobAdvisor.cancelTask = origCancelTask
+    electronApi.pobAdvisor.cancelTradeScan = origCancelTrade
   }
 })

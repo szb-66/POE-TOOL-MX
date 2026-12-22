@@ -20,6 +20,7 @@ import {
   parseMercenaryPobXml,
   parseMercenaryWarrantText,
   parsePriceTextToDivine,
+  projectTradeResultsForSortMode,
   resolveAnimateGuardianEffects,
   resolveAnimateGuardianRawItems,
   resolveTradeSlotResultForSortMode,
@@ -2180,7 +2181,9 @@ export class PobAdvisorService extends EventEmitter {
     if (!this.session) return null
     const s = this.session
     const profileKey = this.resolveProfileKey(s)
-    const overview = this.buildOverviewList(s)
+    const effectiveSortMode = normalizeSortMode(s.preferences?.sortMode)
+    const overview = this.buildOverviewList(s, { sortMode: effectiveSortMode })
+    const projectedTradeResults = projectTradeResultsForSortMode(s.tradeResultsBySlot || {}, effectiveSortMode)
 
     const manualSkillOverrideCount = (s.skillOverrides || []).filter(o => !o?.auto).length
     const manualConfigOverrideCount = Object.keys(s.userConfigOverrides || {}).length
@@ -2213,7 +2216,7 @@ export class PobAdvisorService extends EventEmitter {
       overview,
       localOptimizations: s.localOptimizations,
       referenceDiff: s.referenceDiff,
-      tradeResultsBySlot: s.tradeResultsBySlot,
+      tradeResultsBySlot: projectedTradeResults,
       watchersEyeResultsByCombo: s.watchersEyeResultsByCombo || {}
     }
   }
