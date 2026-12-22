@@ -381,7 +381,11 @@ export function evaluateConstraints({
   const reqBeforeCost = Math.max(Number(before.manaCost) || 0, Number(before.maxActiveSkillManaCost) || 0)
   const reqAfterCost = Math.max(Number(after.manaCost) || 0, Number(after.maxActiveSkillManaCost) || 0)
 
-  const overReserved = !after.bloodMagic && (Number(after.manaUnreserved) || 0) < 0 && (Number(before.manaUnreserved) || 0) >= 0
+  const beforeManaKnown = before.manaUnreservedKnown !== false && before.manaUnreserved != null && Number.isFinite(Number(before.manaUnreserved))
+  const afterManaKnown = after.manaUnreservedKnown !== false && after.manaUnreserved != null && Number.isFinite(Number(after.manaUnreserved))
+  const afterCastPoolVerified = Boolean(after.bloodMagic) || afterHasEB || afterManaKnown
+
+  const overReserved = !after.bloodMagic && beforeManaKnown && afterManaKnown && (Number(after.manaUnreserved) || 0) < 0 && (Number(before.manaUnreserved) || 0) >= 0
   if (overReserved) {
     violations.push({
       code: 'MANA_OVER_RESERVED',
@@ -390,11 +394,14 @@ export function evaluateConstraints({
   }
 
   let manaInsufficientTriggered = false
-  if (
+  if (!after.bloodMagic && !afterCastPoolVerified && reqAfterCost > 0) {
+    warnings.push('换后未保留魔力字段缺失，无法核验施法蓝量是否满足技能消耗')
+  } else if (
     !after.bloodMagic &&
+    afterCastPoolVerified &&
     reqAfterCost > 0 &&
     afterCastPool < reqAfterCost &&
-    (beforeCastPool >= reqBeforeCost || beforeHasEB) &&
+    ((beforeManaKnown || beforeHasEB || Boolean(before.bloodMagic)) && (beforeCastPool >= reqBeforeCost || beforeHasEB)) &&
     (!overReserved || removedEB)
   ) {
     manaInsufficientTriggered = true
@@ -435,9 +442,11 @@ export function evaluateConstraints({
   }
 
   // 6c. Sustain / Recovery Floor Guard (Net Life/ES/Mana Regen & Life/ES/Mana Leech)
+  // Respect explicit *Known === false flags so unknown placeholder 0 is never treated as confirmed sustain collapse.
   if (!isReferenceReplacement && !options?.ignoreSustain) {
-    const hasNetLife = before.netLifeRegen != null && after.netLifeRegen != null
-    const hasLifeReg = before.lifeRegen != null && after.lifeRegen != null
+    const netLifeKnownBoth = before.netLifeRegenKnown !== false && after.netLifeRegenKnown !== false
+    const hasNetLife = netLifeKnownBoth && before.netLifeRegen != null && after.netLifeRegen != null
+    const hasLifeReg = netLifeKnownBoth && before.lifeRegen != null && after.lifeRegen != null
     if (!after.chaosInoculation && (hasNetLife || hasLifeReg)) {
       const bNetLife = Number(hasNetLife ? before.netLifeRegen : before.lifeRegen)
       const aNetLife = Number(hasNetLife ? after.netLifeRegen : after.lifeRegen)
@@ -486,8 +495,9 @@ export function evaluateConstraints({
       }
     }
 
-    const hasNetEs = before.netEsRegen != null && after.netEsRegen != null
-    const hasEsReg = before.esRegen != null && after.esRegen != null
+    const netEsKnownBoth = before.netEsRegenKnown !== false && after.netEsRegenKnown !== false
+    const hasNetEs = netEsKnownBoth && before.netEsRegen != null && after.netEsRegen != null
+    const hasEsReg = netEsKnownBoth && before.esRegen != null && after.esRegen != null
     if (hasNetEs || hasEsReg) {
       const bNetEs = Number(hasNetEs ? before.netEsRegen : before.esRegen)
       const aNetEs = Number(hasNetEs ? after.netEsRegen : after.esRegen)
@@ -558,18 +568,28 @@ export function evaluateConstraints({
     }
   }
 
-  // 7. Accuracy / Spell Suppression cap guard
+  // 7. Accuracy / Spell Suppression cap guard (skip non-attack skills and unknown hitChanceKnown === false)
   const isMercCarry = before.activeDpsField === 'MercenaryDPS' || after.activeDpsField === 'MercenaryDPS'
+  const isConfirmedNonAttack =
+    before.isAttackSkill === false ||
+    after.isAttackSkill === false ||
+    (before.isSpellSkill === true && before.isAttackSkill !== true) ||
+    (after.isSpellSkill === true && after.isAttackSkill !== true) ||
+    before.isMinionSkill === true ||
+    after.isMinionSkill === true ||
+    before.activeDpsField === 'MinionDPS' ||
+    after.activeDpsField === 'MinionDPS'
+  const hitKnownBoth = before.hitChanceKnown !== false && after.hitChanceKnown !== false
   if (isMercCarry) {
     const bMercHit = Number(before.mercenaryHitChance)
     const aMercHit = Number(after.mercenaryHitChance)
-    if (Number.isFinite(bMercHit) && Number.isFinite(aMercHit) && bMercHit >= 99.5 && aMercHit < 99.0) {
+    if (before.mercenaryIsAttackSkill !== false && after.mercenaryIsAttackSkill !== false && Number.isFinite(bMercHit) && Number.isFinite(aMercHit) && bMercHit >= 99.5 && aMercHit < 99.0) {
       violations.push({
         code: 'HIT_UNCAP',
         message: `佣兵命中率跌破 100%（降至 ${aMercHit.toFixed(1)}%）`
       })
     }
-  } else if (before.hitChance >= 99.5 && after.hitChance < 99.0) {
+  } else if (!isConfirmedNonAttack && hitKnownBoth && before.hitChance >= 99.5 && after.hitChance < 99.0) {
     violations.push({
       code: 'HIT_UNCAP',
       message: `命中率跌破 100%（降至 ${after.hitChance.toFixed(1)}%）`

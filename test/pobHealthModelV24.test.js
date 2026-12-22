@@ -338,25 +338,28 @@ test('v2.4 boundaries: explicit non-CI life=1->2 never misclassified as CI acros
     }
   })
 
-  // Opt-in diagnostic profile respects explicit chaosInoculation=false; default preserves legacy b1f3ea21 guard contract
-  const profile1Display = analyzeResistanceProfile(snap1, { respectExplicitNonCi: true })
-  assert.equal(profile1Display.flags.chaosInoculation, false, '诊断展示口径在显式 chaosInoculation=false 时绝不可按 life=1 误判 CI')
-  assert.equal(profile1Display.elements.chaos.exempt, false)
-  const profile1Legacy = analyzeResistanceProfile(snap1)
-  assert.equal(profile1Legacy.flags.chaosInoculation, true, '默认 guard 口径须保留 b1f3ea21 兼容行为以确保候选筛选不变')
+  const profile1 = analyzeResistanceProfile(snap1)
+  assert.equal(profile1.flags.chaosInoculation, false, '显式 chaosInoculation=false 时绝不可按 life=1 误判 CI')
+  assert.equal(profile1.elements.chaos.exempt, false)
 
   const diag1 = runDiagnostics(snap1, { scenario: 'pinnacle' })
   assert.ok(diag1.criticalCount >= 1)
-  assert.equal(diag1.displayResistanceProfile.flags.chaosInoculation, false)
-  assert.equal(diag1.resistanceProfile.flags.chaosInoculation, true)
+  assert.equal(diag1.resistanceProfile.flags.chaosInoculation, false)
 
   const swap = evaluateSwapHealthImpact(snap1, snap1.metrics, snap2.metrics, {}, { scenario: 'pinnacle' })
   assert.equal(swap.comparable, true)
   assert.ok(swap.healthDeltaExact >= -1e-9, `显式非CI生命1→2与混抗一击1→2不可倒扣: ${swap.healthDeltaExact}`)
 })
 
-test('GPT audit fix 1: simulated old online lacking after.defenseMechanics keeps b1f3ea21 candidate/ranking for explicit non-CI while preserving chaos risk warning in display', async () => {
-  const baseSnap = makeHealthySnapshot({
+test('Owner optimality standard: explicit non-CI chaos drop IS intercepted (fixing b1f3ea21 miss), true exemptions & missing fields are NOT falsely blocked, and brute-force feasible-set optimal wins across 3x2', async () => {
+  const advisor = new TradeAdvisor({
+    tradeClient: null,
+    priceCheckService: null,
+    server: { id: 'international', language: 'en' }
+  })
+
+  // 1a. Explicit non-CI (chaosInoculation=false, life=1, ES=6000, no other exemption) dropping chaosRes 75->55 MUST be intercepted (CHAOS_RES_UNCAP)
+  const nonCiSnap = makeHealthySnapshot({
     metrics: {
       chaosInoculation: false,
       life: 1,
@@ -368,74 +371,195 @@ test('GPT audit fix 1: simulated old online lacking after.defenseMechanics keeps
       ehp: 90_000
     }
   })
-  const diag = runDiagnostics(baseSnap, { scenario: 'pinnacle' })
-  // Legacy resistanceProfile preserves b1f3ea21 guard contract; display & healthModel treat as non-CI
-  assert.equal(diag.resistanceProfile.elements.chaos.exempt, true)
-  assert.equal(diag.displayResistanceProfile.elements.chaos.exempt, false)
-  assert.equal(diag.healthModel.resistanceProfile.flags.chaosInoculation, false)
+  const nonCiDiag = runDiagnostics(nonCiSnap, { scenario: 'pinnacle' })
+  assert.equal(nonCiDiag.resistanceProfile.elements.chaos.exempt, false)
 
-  const advisor = new TradeAdvisor({
-    tradeClient: null,
-    priceCheckService: null,
-    server: { id: 'international', language: 'en' }
-  })
-  const listingRecords = [{
-    listingId: 'nonci-chaos-drop',
+  const makeRec = (id, name, priceDivine, modLine = '+10% increased Cast Speed') => ({
+    listingId: id,
     sourceKind: 'rare',
     routeKey: 'weighted_main',
-    queryId: 'q-nonci',
+    queryId: 'q-opt',
     entry: {
-      id: 'nonci-chaos-drop',
-      listing: { price: { amount: 5, currency: 'divine' }, account: { name: 'seller_x' } },
+      id,
+      listing: { price: { amount: priceDivine, currency: 'divine' }, account: { name: `seller_${id}` } },
       item: {
-        name: 'DPS Ring', typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2,
-        ilvl: 84, corrupted: true, explicitMods: ['+14% increased Cast Speed']
+        name, typeLine: 'Coral Ring', baseType: 'Coral Ring', rarity: 'Rare', frameType: 2,
+        ilvl: 84, corrupted: true, explicitMods: [modLine]
       }
     }
-  }]
-  // Simulated old online runtime: omits after.defenseMechanics, chaosRes drops 75 -> 55, DPS +14%
-  const oldOnlineRuntime = {
-    mode: 'online',
-    evaluateCandidateItems: async (params) => ({
-      results: (params.candidates || []).map(c => ({
-        id: c.id,
-        ok: true,
-        before: { ...baseSnap.metrics },
-        after: {
-          ...baseSnap.metrics,
-          primaryDps: 3_420_000,
-          chaosRes: 55
-          // intentionally NO defenseMechanics (old online payload)
-        },
-        delta: { dpsPct: 14, ehpPct: 0, lifeDiff: 0, esDiff: 0 }
-      }))
-    })
-  }
-  const res = await advisor.evaluateListingBatch({
-    runtime: oldOnlineRuntime,
+  })
+
+  const nonCiRun = await advisor.evaluateListingBatch({
+    runtime: {
+      mode: 'online',
+      evaluateCandidateItems: async (params) => ({
+        results: (params.candidates || []).map(c => ({
+          id: c.id,
+          ok: true,
+          before: { ...nonCiSnap.metrics },
+          after: c.id === 'nonci-drop'
+            ? { ...nonCiSnap.metrics, primaryDps: 3_420_000, chaosRes: 55 } // omits after.defenseMechanics (old online)
+            : { ...nonCiSnap.metrics, primaryDps: 3_240_000, ehp: 94_500, chaosRes: 75 },
+          delta: c.id === 'nonci-drop'
+            ? { dpsPct: 14, ehpPct: 0, lifeDiff: 0, esDiff: 0 }
+            : { dpsPct: 8, ehpPct: 5, lifeDiff: 0, esDiff: 0 }
+        }))
+      })
+    },
     session: {
       effectiveXml: '<PathOfBuilding/>',
-      snapshot: baseSnap,
-      diagnostics: diag,
+      snapshot: nonCiSnap,
+      diagnostics: nonCiDiag,
       preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 20 },
       smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
       league: 'TestLeague'
     },
     slotName: 'Ring 1',
-    slotInfo: baseSnap.slots[1],
+    slotInfo: nonCiSnap.slots[1],
     slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
-    listingRecords,
+    listingRecords: [makeRec('nonci-drop', 'Uncapped Chaos Ring', 5), makeRec('nonci-safe', 'Capped Chaos Ring', 5)],
     dcRate: 150
   })
+  assert.deepEqual(nonCiRun.recommended.map(c => c.id), ['trade:Ring 1:nonci-safe'], '显式非CI混抗75->55不得留作推荐，应选择可行集最优项')
+  assert.deepEqual(nonCiRun.intercepted.map(c => c.id), ['trade:Ring 1:nonci-drop'])
+  assert.ok(nonCiRun.intercepted[0].violations.some(v => v.code === 'CHAOS_RES_UNCAP'))
 
-  // Candidate MUST remain recommended (NOT intercepted as CHAOS_RES_UNCAP) to preserve b1f3ea21
-  assert.deepEqual(res.recommended.map(c => c.id), ['trade:Ring 1:nonci-chaos-drop'])
-  assert.equal(res.intercepted.length, 0)
-  // Read-only swapHealthImpact STILL warns about real chaos res drop 75 -> 55
-  const impact = res.recommended[0].swapHealthImpact
-  assert.ok(impact.tradeoffs.some(t => t.code === 'CHAOS_RES_DROP'), '展示层仍须保留真实混抗 75%->55% 下降风险警告')
-  const uiFmt = formatSwapHealthDisplay(res.recommended[0])
-  assert.ok(uiFmt.riskLines.some(r => r.text.includes('混抗 75% → 55%')))
+  // 1b. True CI (chaosInoculation=true) & True non-CI exemption (Tainted Pact) MUST NOT be falsely intercepted!
+  for (const [label, snapMod] of [
+    ['True CI', { metrics: { ...nonCiSnap.metrics, chaosInoculation: true } }],
+    ['Tainted Pact', { metrics: { ...nonCiSnap.metrics, chaosInoculation: false }, slots: [...nonCiSnap.slots, { slotName: 'Amulet', equipped: true, name: 'Tainted Pact', mods: ['Taking Chaos Damage over Time heals you instead while Leeching Life'] }] }],
+    ['Missing chaosInoculation (undefined)', { metrics: (() => { const m = { ...nonCiSnap.metrics }; delete m.chaosInoculation; return m })() }]
+  ]) {
+    const s = { ...nonCiSnap, ...snapMod }
+    const d = runDiagnostics(s, { scenario: 'pinnacle' })
+    const r = await advisor.evaluateListingBatch({
+      runtime: {
+        mode: 'online',
+        evaluateCandidateItems: async (params) => ({
+          results: (params.candidates || []).map(c => ({
+            id: c.id, ok: true,
+            before: { ...s.metrics },
+            after: { ...s.metrics, primaryDps: 3_420_000, chaosRes: 55 },
+            delta: { dpsPct: 14, ehpPct: 0, lifeDiff: 0, esDiff: 0 }
+          }))
+        })
+      },
+      session: {
+        effectiveXml: '<PathOfBuilding/>',
+        snapshot: s,
+        diagnostics: d,
+        preferences: { ...createDefaultAdvisorPreferences(), objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 20 },
+        smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+        league: 'TestLeague'
+      },
+      slotName: 'Ring 1',
+      slotInfo: s.slots[1],
+      slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
+      listingRecords: [makeRec('exempt-check', 'Ring', 5)],
+      dcRate: 150
+    })
+    assert.equal(r.recommended.length, 1, `${label} 场景下绝不可误拦`)
+    assert.equal(r.intercepted.length, 0, `${label} 场景下绝不可误拦`)
+  }
+
+  // 1c. Independent brute-force feasible-set optimality check across 3 objectives x 2 sortModes
+  // Covers: normal feasible, exact score tie (cheaper cost wins), missing netLifeRegen/manaUnreserved (NOT falsely blocked),
+  // spell hitChance drop 100->85 (NOT falsely blocked), real hard violation (fireRes 75->60), and gain inversion (DPS/EHP regression).
+  const spellBase = makeHealthySnapshot({
+    summary: { level: 95, mainSkillName: 'Arc' },
+    metrics: {
+      isAttackSkill: false,
+      isSpellSkill: true,
+      hitChance: 100,
+      hitChanceKnown: true,
+      primaryDps: 3_000_000,
+      ehp: 80_000,
+      netLifeRegen: 320,
+      netLifeRegenKnown: true,
+      manaUnreserved: 180,
+      effectiveCastPool: 180,
+      manaUnreservedKnown: true,
+      manaCost: 22
+    }
+  })
+  const spellDiag = runDiagnostics(spellBase, { scenario: 'pinnacle' })
+
+  const pool = [
+    // Feasible A: high DPS, small EHP, 4D
+    { id: 'bf-A', price: 4, dpsPct: 12, ehpPct: 2, after: { ...spellBase.metrics, primaryDps: 3_360_000, ehp: 81_600 }, feasible: { dps: true, balanced: true, ehp: true } },
+    // Feasible B: exact balanced tie with A (within <=0.1) or close, CHEAPER 2D -> must beat A on tie!
+    { id: 'bf-B-tie', price: 2, dpsPct: 12, ehpPct: 2, after: { ...spellBase.metrics, primaryDps: 3_360_000, ehp: 81_600 }, feasible: { dps: true, balanced: true, ehp: true } },
+    // Feasible C: high EHP, moderate DPS, 5D
+    { id: 'bf-C-ehp', price: 5, dpsPct: 2, ehpPct: 16, after: { ...spellBase.metrics, primaryDps: 3_060_000, ehp: 92_800 }, feasible: { dps: true, balanced: true, ehp: true } },
+    // Feasible D: Spell hitChance 100->85 + unknown netLifeRegen=0 (known=false) + unknown mana=0 (known=false), 1D (highest ROI!) -> MUST NOT be falsely blocked!
+    { id: 'bf-D-unknown-spell', price: 1, dpsPct: 7, ehpPct: 4, after: { ...spellBase.metrics, primaryDps: 3_210_000, ehp: 83_200, hitChance: 85, netLifeRegen: 0, netLifeRegenKnown: false, manaUnreserved: 0, effectiveCastPool: 0, manaUnreservedKnown: false }, feasible: { dps: true, balanced: true, ehp: true } },
+    // Infeasible E: gain inversion (huge DPS +25%, severe EHP -12% -> violates EHP_REGRESSION in all 3 modes!)
+    { id: 'bf-E-inv-ehp', price: 1, dpsPct: 25, ehpPct: -12, after: { ...spellBase.metrics, primaryDps: 3_750_000, ehp: 70_400 }, feasible: { dps: false, balanced: false, ehp: false } },
+    // Infeasible F: gain inversion (huge EHP +25%, DPS -6% -> infeasible in dps & balanced, feasible in ehp!)
+    { id: 'bf-F-inv-dps', price: 3, dpsPct: -6, ehpPct: 25, after: { ...spellBase.metrics, primaryDps: 2_820_000, ehp: 100_000 }, feasible: { dps: false, balanced: false, ehp: true } },
+    // Infeasible G: fireRes drops 75->60 -> hard RES_UNCAP in all 3 modes
+    { id: 'bf-G-res', price: 1, dpsPct: 30, ehpPct: 10, after: { ...spellBase.metrics, primaryDps: 3_900_000, ehp: 88_000, fireRes: 60, fireResOverCap: 0 }, feasible: { dps: false, balanced: false, ehp: false } }
+  ]
+
+  const objWeights = { dps: [0.85, 0.15], balanced: [0.6, 0.4], ehp: [0.2, 0.8] }
+  for (const objective of ['dps', 'balanced', 'ehp']) {
+    const [wDps, wEhp] = objWeights[objective]
+    const feasibleExpected = pool.filter(p => p.feasible[objective]).map(p => {
+      const sc = Number((p.dpsPct * wDps + Math.min(p.ehpPct, 80) * wEhp).toFixed(2))
+      const roi = sc > 0 ? Number((sc / Math.max(p.price, 0.05)).toFixed(2)) : null
+      return { id: `trade:Ring 1:${p.id}`, score: sc, roi, price: p.price }
+    })
+
+    for (const sortMode of ['max_upgrade', 'value_per_divine']) {
+      const preferences = { ...createDefaultAdvisorPreferences(), objective, sortMode, budgetDivine: 20 }
+      const res = await advisor.evaluateListingBatch({
+        runtime: {
+          mode: 'local',
+          call: async (_m, params) => ({
+            results: (params.candidates || []).map(c => {
+              const p = pool.find(x => x.id === c.id)
+              return { id: c.id, ok: true, before: spellBase.metrics, after: p.after, delta: { dpsPct: p.dpsPct, ehpPct: p.ehpPct, lifeDiff: 0, esDiff: 0 } }
+            })
+          })
+        },
+        session: {
+          effectiveXml: '<PathOfBuilding/>',
+          snapshot: spellBase,
+          diagnostics: spellDiag,
+          preferences,
+          smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+          league: 'TestLeague'
+        },
+        slotName: 'Ring 1',
+        slotInfo: spellBase.slots[1],
+        slotWeightEntry: { slotName: 'Ring 1', slotGap: null },
+        listingRecords: pool.map(p => makeRec(p.id, p.id, p.price)),
+        dcRate: 150
+      })
+
+      const sorted = sortTradeCandidates(res.recommended, sortMode)
+      // Verify exact feasible set membership
+      assert.deepEqual(
+        new Set(sorted.map(c => c.id)),
+        new Set(feasibleExpected.map(x => x.id)),
+        `${objective}/${sortMode} 可行集必须精确匹配真实硬约束`
+      )
+      // Independent brute-force winner over feasible set
+      const bfSorted = [...feasibleExpected].sort((a, b) => {
+        if (sortMode === 'value_per_divine') {
+          if (Math.abs(b.roi - a.roi) > 0.05) return b.roi - a.roi
+        }
+        if (Math.abs(b.score - a.score) > 0.1) return b.score - a.score
+        return a.price - b.price
+      })
+      assert.equal(sorted[0].id, bfSorted[0].id, `${objective}/${sortMode} 首选必须为穷举可行集最优解`)
+      // Verify exact tie-break: bf-B-tie (2D) strictly beats bf-A (4D)
+      assert.ok(
+        sorted.findIndex(c => c.id === 'trade:Ring 1:bf-B-tie') < sorted.findIndex(c => c.id === 'trade:Ring 1:bf-A'),
+        `${objective}/${sortMode} 同分候选必须优先更低成本`
+      )
+    }
+  }
 })
 
 test('GPT audit fix 2: unified unknown vs N/A vs effective zero across healthModel, swapHealthDisplay, diagnostics, and Top 3', () => {

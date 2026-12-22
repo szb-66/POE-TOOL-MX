@@ -717,7 +717,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const analyzeRes = options.analyzeResistanceProfile || defaultAnalyzeResistanceProfile
   const detectMerc = options.detectMercenaryBuildProfile || defaultDetectMercenaryBuildProfile
 
-  let resProfile = options.resistanceProfile || analyzeRes(snapshot, { respectExplicitNonCi: true })
+  let resProfile = options.resistanceProfile || analyzeRes(snapshot)
   const ksSet = new Set((m.allocatedKeystones || []).map(k => String(k || '').toLowerCase()))
   const explicitNonCi = m.chaosInoculation === false && !ksSet.has('chaos inoculation') && !ksSet.has('混沌免疫')
   let productionAdapterCiOverrideApplied = false

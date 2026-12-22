@@ -427,13 +427,9 @@ export function runDiagnostics(snapshot, options = {}) {
     })
   }
 
-  // Keep legacy resistanceProfile (respectExplicitNonCi: false) on diagnostics.resistanceProfile so
-  // tradeAdvisor / optimizers / referenceDiff / constraintGuard retain 100% b1f3ea21 filtering & ranking invariance.
-  // Use displayResistanceProfile (respectExplicitNonCi: true) strictly for diagnostic display & v2.4 healthModel.
   const resistanceProfile = analyzeResistanceProfile(snapshot)
-  const displayResistanceProfile = analyzeResistanceProfile(snapshot, { respectExplicitNonCi: true })
-  const { elements, flags } = displayResistanceProfile
-  const mechanics = [...(displayResistanceProfile.mechanics || [])]
+  const { elements, flags } = resistanceProfile
+  const mechanics = [...(resistanceProfile.mechanics || [])]
   const mercenaryConfig = options?.mercenaryConfig || null
   const mercProfile = detectMercenaryBuildProfile(snapshot, mercenaryConfig)
 
@@ -1252,7 +1248,7 @@ export function runDiagnostics(snapshot, options = {}) {
     stageMode: options?.stageMode || 'smooth',
     stage: options?.stage || null,
     mercenaryConfig,
-    resistanceProfile: displayResistanceProfile
+    resistanceProfile
   })
 
   return {
@@ -1262,7 +1258,6 @@ export function runDiagnostics(snapshot, options = {}) {
     criticalCount,
     warningCount,
     resistanceProfile,
-    displayResistanceProfile,
     mechanics,
     findings,
     healthModel

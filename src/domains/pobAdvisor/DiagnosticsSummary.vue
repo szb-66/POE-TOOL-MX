@@ -282,7 +282,7 @@ const summary = computed(() => report.value?.snapshot?.summary || {})
 const metrics = computed(() => report.value?.snapshot?.metrics || {})
 const diagnostics = computed(() => report.value?.diagnostics || { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] })
 const healthSummary = computed(() => formatHealthPillarSummary(diagnostics.value?.healthModel))
-const resistanceProfile = computed(() => diagnostics.value?.displayResistanceProfile || diagnostics.value?.resistanceProfile || null)
+const resistanceProfile = computed(() => diagnostics.value?.resistanceProfile || null)
 const activeMechanics = computed(() => resistanceProfile.value?.mechanics || diagnostics.value?.mechanics || [])
 const topActionCount = computed(() => buildTopPriorityActions(report.value, 3).length)
 const effectiveCriticalCount = computed(() => {
