@@ -421,21 +421,59 @@ test('MapTrackerService 记录初始化失败阶段与脱敏诊断，重试/恢�
   assert.ok(afterSummaryRefresh.some(msg => msg.includes('旧入库数据清理失败')), '刷新汇总不应误清 legacyLoot 槽位异常')
 })
 
-test('MapTrackerService 记录 settings.json 损坏的精确阶段 load_settings 与 CORRUPT_JSON 原因码', async (t) => {
+test('MapTrackerService 遇到 settings.json 损坏时自动隔离自愈并记录诊断；不可恢复 SyntaxError 仍精确记录 load_settings 与 CORRUPT_JSON', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'poe-map-tracker-corrupt-'))
   const mapTrackerDir = path.join(root, 'map-tracker')
   await mkdir(mapTrackerDir, { recursive: true })
   await writeFile(path.join(mapTrackerDir, 'settings.json'), '{not-valid-json', 'utf8')
   t.after(() => rm(root, { recursive: true, force: true }))
 
+  const diagnosticStore = new DiagnosticEventStore({
+    userDataPath: root,
+    appVersion: '2.7.0',
+    sessionId: '44444444-4444-4444-8444-444444444444'
+  })
   const service = new MapTrackerService({
     repository: new MapTrackerRepository(root),
+    diagnosticEvents: diagnosticStore,
     clientEvents: { whenReady: async () => ({ enabled: true, state: 'waiting', logPath: '' }) }
   })
   t.after(() => service.shutdown({ normal: false }))
 
-  await assert.rejects(service.initialize(), SyntaxError)
-  const diag = service.getDiagnostics()
+  await service.initialize()
+  const snap = service.snapshot()
+  assert.equal(snap.initializationState, 'ready')
+  assert.equal(snap.errors.includes('地图跟踪初始化失败'), false)
+  const files = await readdir(mapTrackerDir)
+  assert.equal(files.includes('settings.json'), false)
+  assert.equal(files.filter((name) => name.startsWith('settings.json.corrupt-')).length, 1)
+  const eventDoc = await diagnosticStore.read()
+  assert.ok(
+    eventDoc.events.some((entry) => entry.area === 'mapTracker'
+      && entry.operation === 'data_load'
+      && entry.outcome === 'failed'
+      && entry.reasonCode === 'data_invalid'
+      && entry.metadata?.errorCode === 'CORRUPT_JSON'),
+    '损坏自愈应记录损坏原因诊断事件'
+  )
+  assert.ok(
+    eventDoc.events.some((entry) => entry.area === 'mapTracker'
+      && entry.operation === 'data_load'
+      && entry.outcome === 'recovered'
+      && entry.metadata?.errorCode === 'CORRUPT_JSON'),
+    '损坏自愈应记录恢复诊断事件'
+  )
+
+  const failingService = new MapTrackerService({
+    repository: {
+      getSettings: async () => { throw new SyntaxError("Unexpected token '\\u0000'") }
+    },
+    clientEvents: { whenReady: async () => ({ enabled: true, state: 'waiting', logPath: '' }) }
+  })
+  t.after(() => failingService.shutdown({ normal: false }))
+
+  await assert.rejects(failingService.initialize(), SyntaxError)
+  const diag = failingService.getDiagnostics()
   assert.equal(diag.initializationState, 'failed')
   assert.equal(diag.lastFailureStage, 'load_settings')
   assert.equal(diag.lastFailureReasonCode, 'data_invalid')

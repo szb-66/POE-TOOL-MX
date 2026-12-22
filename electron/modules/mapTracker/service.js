@@ -157,6 +157,36 @@ export class MapTrackerService {
     this.summaryRevision = 0
     this.cachedSummary = null
     this.cachedSummaryMeta = null
+
+    if (this.repository && typeof this.repository.setCorruptHandler === 'function' && !this.repository.onCorrupt) {
+      this.repository.setCorruptHandler((event) => {
+        void this.diagnosticEvents?.record?.({
+          area: 'mapTracker',
+          operation: 'data_load',
+          outcome: 'failed',
+          reasonCode: 'data_invalid',
+          stageCode: 'startup',
+          metadata: { errorCode: 'CORRUPT_JSON' }
+        })
+        void this.diagnosticEvents?.record?.({
+          area: 'mapTracker',
+          operation: 'data_load',
+          outcome: 'recovered',
+          stageCode: 'startup',
+          metadata: { errorCode: 'CORRUPT_JSON' }
+        })
+        this.logger?.record?.({
+          phase: 'map-tracker-init',
+          outcome: 'recovered',
+          reasonCode: 'data_invalid',
+          message: JSON.stringify({
+            file: event.relativePath || event.fileName,
+            reason: event.reason,
+            backup: event.backupName
+          })
+        })
+      })
+    }
   }
 
   invalidateSummary() {

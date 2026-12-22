@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
 import { classifyArea } from '../electron/modules/mapTracker/areaCatalog.js'
 import { sanitizeMapTrackerPatch, sanitizeMapTrackerQuery } from '../electron/modules/ipc/mapTrackerValidation.js'
 import { createMapRun, normalizeMapTrackerSettings } from '../electron/modules/mapTracker/model.js'
-import { MapTrackerRepository, runsToCsv } from '../electron/modules/mapTracker/repository.js'
+import { MapTrackerRepository, atomicWrite, runsToCsv, writeJson } from '../electron/modules/mapTracker/repository.js'
 import { MapTrackerService } from '../electron/modules/mapTracker/service.js'
 import {
   CnPlaceholderPriceAdapter,
@@ -410,4 +410,168 @@ test('刷图收益与每张图平均收益指标卡提供小问号悬停口径�
   assert.equal(stopClickCount, 2, '两张收益卡片的小问号图标均应阻止点击冒泡')
   assert.doesNotMatch(liveStrip, /class="kpi-help-icon"[^>]*\btitle=/, '不得使用原生 title 属性替代 el-tooltip')
   assert.doesNotMatch(drawer, /class="summary-help-icon"[^>]*\btitle=/, '不得使用原生 title 属性替代 el-tooltip')
+})
+
+test('settings.json 全空字节、截断坏 JSON 或类型不兼容时自动隔离备份并自愈，且历史刷图记录完好保留', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-corrupt-settings-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const repository = new MapTrackerRepository(root)
+  const historyRun = createMapRun({
+    id: 'history-keep-1',
+    areaId: 'MapWorldsStrand',
+    areaName: '致命岩滩',
+    mapTier: 16,
+    startedAt: '2026-12-22T08:00:00.000Z',
+    endedAt: '2026-12-22T08:04:00.000Z',
+    activeDurationMs: 240_000,
+    costChaos: 15
+  })
+  await repository.saveRun(historyRun)
+  const historyShardPath = repository.shardPath(historyRun)
+  const historyShardBefore = await readFile(historyShardPath, 'utf8')
+
+  // 1. 全 \u0000 空字节（复现工单 FB-20261222-789621BA）
+  await writeFile(repository.settingsPath, '\u0000'.repeat(128), 'utf8')
+  const recoveredNull = await repository.getSettings()
+  assert.deepEqual(recoveredNull, normalizeMapTrackerSettings())
+  const filesAfterNull = await readdir(repository.root)
+  assert.equal(filesAfterNull.includes('settings.json'), false, '损坏的 settings.json 应已重命名隔离')
+  const nullBackups = filesAfterNull.filter((name) => name.startsWith('settings.json.corrupt-'))
+  assert.equal(nullBackups.length, 1)
+  assert.equal(await readFile(path.join(repository.root, nullBackups[0]), 'utf8'), '\u0000'.repeat(128))
+
+  // 2. 截断坏 JSON 时 MapTrackerService.initialize() 正常完成初始化，不报「地图跟踪初始化失败」
+  await writeFile(repository.settingsPath, '{"enabled":true,"valuation":{"league":', 'utf8')
+  const service = new MapTrackerService({
+    repository,
+    now: () => Date.parse('2026-12-22T09:00:00.000Z')
+  })
+  t.after(() => service.shutdown({ normal: false }))
+  await service.initialize()
+  const snap = service.snapshot()
+  assert.equal(snap.initializationState, 'ready')
+  assert.equal(snap.settings.enabled, false)
+  assert.equal(snap.errors.includes('地图跟踪初始化失败'), false)
+  assert.deepEqual(snap.errors, [])
+  assert.equal(snap.summary.todayCount, 1)
+  assert.equal(await readFile(historyShardPath, 'utf8'), historyShardBefore, '历史刷图记录分片应完好保留')
+
+  // 3. 结构类型与预期对象不兼容（如 null / 原始值 / 数组）也应隔离自愈，且后续保存可重新落盘
+  for (const invalidPayload of ['null', '123', '"broken"', '[]']) {
+    await writeFile(repository.settingsPath, invalidPayload, 'utf8')
+    const settings = await repository.getSettings()
+    assert.deepEqual(settings, normalizeMapTrackerSettings())
+  }
+  await service.updateSettings({ enabled: true, valuation: { defaultMapCostChaos: 18 } })
+  const persisted = JSON.parse(await readFile(repository.settingsPath, 'utf8'))
+  assert.equal(persisted.enabled, true)
+  assert.equal(persisted.valuation.defaultMapCostChaos, 18)
+  assert.equal(await readFile(historyShardPath, 'utf8'), historyShardBefore)
+})
+
+test('active-run.json 全空字节、截断坏 JSON 或非法结构时自动隔离自愈且不影响初始化与历史记录', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-corrupt-active-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const repository = new MapTrackerRepository(root)
+  const historyRun = createMapRun({
+    id: 'history-keep-active',
+    areaId: 'MapWorldsCemetery',
+    areaName: '晨曦墓地',
+    mapTier: 16,
+    startedAt: '2026-12-22T07:00:00.000Z',
+    endedAt: '2026-12-22T07:05:00.000Z',
+    activeDurationMs: 300_000
+  })
+  await repository.saveRun(historyRun)
+  const historyShardPath = repository.shardPath(historyRun)
+  const historyShardBefore = await readFile(historyShardPath, 'utf8')
+
+  // 1. 直接读取全空字节 active-run.json -> 隔离并返回 null
+  await writeFile(repository.activePath, '\u0000'.repeat(64), 'utf8')
+  assert.equal(await repository.getActiveRun(), null)
+  let files = await readdir(repository.root)
+  assert.equal(files.includes('active-run.json'), false)
+  assert.equal(files.filter((name) => name.startsWith('active-run.json.corrupt-')).length, 1)
+
+  // 2. 截断坏 JSON 时走完整 MapTrackerService.initialize()（含 clearLegacyLoot + load_active_run）
+  await writeFile(repository.activePath, '{"schemaVersion":1,"run":{"id":', 'utf8')
+  const service = new MapTrackerService({
+    repository,
+    now: () => Date.parse('2026-12-22T09:00:00.000Z')
+  })
+  t.after(() => service.shutdown({ normal: false }))
+  await service.initialize()
+  const snap = service.snapshot()
+  assert.equal(snap.initializationState, 'ready')
+  assert.equal(snap.activeRun, null)
+  assert.deepEqual(snap.errors, [], 'active-run.json 损坏自愈后不应残留初始化失败或旧入库清理错误')
+  assert.equal(snap.summary.todayCount, 1)
+  assert.equal(await readFile(historyShardPath, 'utf8'), historyShardBefore)
+
+  // 3. 结构类型非法（如 null / 缺少 run / run 非对象）同样隔离返回 null
+  for (const invalidPayload of ['null', '{}', '{"schemaVersion":1,"run":"bad"}']) {
+    await writeFile(repository.activePath, invalidPayload, 'utf8')
+    assert.equal(await repository.getActiveRun(), null)
+  }
+  files = await readdir(repository.root)
+  assert.equal(files.includes('active-run.json'), false)
+  assert.equal(files.filter((name) => name.startsWith('active-run.json.corrupt-')).length, 3)
+})
+
+test('损坏备份按同前缀上限保留最近 3 份，且原子写入遵循同目录临时文件与读写一致', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-corrupt-cap-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  let tick = Date.parse('2026-12-22T10:00:00.000Z')
+  const repository = new MapTrackerRepository(root, { now: () => tick })
+  await mkdir(repository.root, { recursive: true })
+
+  // 先为 active-run.json 制造 1 份备份，确保清理 settings.json 备份时绝不误删其他前缀文件
+  await writeFile(repository.activePath, '{bad-active', 'utf8')
+  assert.equal(await repository.getActiveRun(), null)
+
+  // 连续触发 5 次 settings.json 损坏隔离
+  for (let i = 1; i <= 5; i += 1) {
+    tick += 1000
+    await writeFile(repository.settingsPath, `corrupt-payload-${i}`, 'utf8')
+    await repository.getSettings()
+  }
+
+  const files = await readdir(repository.root)
+  const settingsBackups = files.filter((name) => name.startsWith('settings.json.corrupt-')).sort()
+  const activeBackups = files.filter((name) => name.startsWith('active-run.json.corrupt-'))
+  assert.equal(settingsBackups.length, 3, '同前缀 .corrupt-* 备份最多保留最近 3 份')
+  assert.equal(activeBackups.length, 1, '不应误删其他文件的 .corrupt-* 备份')
+  const keptContents = await Promise.all(
+    settingsBackups.map((name) => readFile(path.join(repository.root, name), 'utf8'))
+  )
+  assert.deepEqual(keptContents, ['corrupt-payload-3', 'corrupt-payload-4', 'corrupt-payload-5'])
+
+  // 验证原子写入（writeJson / atomicWrite）使用同目录 .tmp-<pid>-<seq> 临时文件、支持占用重试且读写一致
+  assert.equal(writeJson, atomicWrite)
+  const target = path.join(repository.root, 'atomic-check.json')
+  const tempNames = []
+  let attempts = 0
+  await writeJson(target, { schemaVersion: 2, enabled: true, nested: { cost: 42 } }, {
+    sleep: async () => {},
+    replace: async (from, to) => {
+      tempNames.push(path.basename(from))
+      assert.equal(path.dirname(from), path.dirname(to))
+      assert.match(path.basename(from), /^\.atomic-check\.json\.tmp-\d+-\d+$/)
+      attempts += 1
+      if (attempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return rename(from, to)
+    }
+  })
+  assert.equal(attempts, 2)
+  assert.equal(tempNames.length, 2)
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), {
+    schemaVersion: 2,
+    enabled: true,
+    nested: { cost: 42 }
+  })
+  const afterWriteFiles = await readdir(repository.root)
+  assert.equal(afterWriteFiles.some((name) => name.includes('.tmp-')), false, '原子写入完成后不应残留临时文件')
 })

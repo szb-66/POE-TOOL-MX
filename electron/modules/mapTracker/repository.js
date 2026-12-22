@@ -1,9 +1,12 @@
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { createMapRun, normalizeMapTrackerSettings } from './model.js'
 
 const SCHEMA_VERSION = 1
+const DEFAULT_MAX_CORRUPT_BACKUPS = 3
+const RETRYABLE_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const IGNORABLE_SYNC_ERROR_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS'])
+const BLANK_OR_NULL_PATTERN = /^[\s\u0000]*$/
 // Legacy experience records are excluded before normalization, including null fields.
 const hasLegacyExperience = (run) => Object.keys(run || {}).some((key) => key.startsWith('experience'))
 const EDITABLE_FIELDS = new Set(['areaName', 'costChaos', 'manualAdjustments'])
@@ -62,32 +65,202 @@ async function retryFileOperation(operation, sleep = (ms) => new Promise((resolv
     try {
       return await operation()
     } catch (error) {
-      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === delays.length) throw error
+      if (!RETRYABLE_FS_CODES.has(error?.code) || attempt === delays.length) throw error
       await sleep(delays[attempt])
     }
   }
 }
 
+let atomicWriteSeq = 0
+let corruptBackupSeq = 0
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function cloneFallback(fallback) {
+  if (fallback === null || fallback === undefined || typeof fallback !== 'object') return fallback
+  return structuredClone(fallback)
+}
+
+function isCompatibleWithFallback(parsed, fallback) {
+  if (fallback === null || fallback === undefined) return true
+  if (Array.isArray(fallback)) return Array.isArray(parsed)
+  if (isPlainObject(fallback)) return isPlainObject(parsed)
+  return typeof parsed === typeof fallback
+}
+
+function isValidActiveRunEnvelope(value) {
+  return isPlainObject(value) && isPlainObject(value.run)
+}
+
+function formatCorruptTimestamp(nowMs = Date.now()) {
+  const date = new Date(nowMs)
+  const iso = Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString()
+  const compact = iso.replace(/[-:]/g, '').replace('.', '')
+  corruptBackupSeq = (corruptBackupSeq + 1) % 10_000
+  return `${compact}-${String(corruptBackupSeq).padStart(4, '0')}`
+}
+
+async function pruneCorruptBackups(filePath, { keepFileName = '', maxBackups = DEFAULT_MAX_CORRUPT_BACKUPS, sleep } = {}) {
+  const limit = Math.max(1, Number.isInteger(maxBackups) ? maxBackups : DEFAULT_MAX_CORRUPT_BACKUPS)
+  const dir = path.dirname(filePath)
+  const prefix = `${path.basename(filePath)}.corrupt-`
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const backups = entries
+    .filter((entry) => entry.isFile() && entry.name.startsWith(prefix))
+    .map((entry) => entry.name)
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  const excess = backups.length - limit
+  if (excess <= 0) return
+  const removable = backups.filter((name) => name !== keepFileName).slice(0, excess)
+  for (const name of removable) {
+    await retryFileOperation(() => unlink(path.join(dir, name)), sleep).catch(() => {})
+  }
+}
+
+async function quarantineCorruptFile(filePath, {
+  reason = 'corrupt_json',
+  error = null,
+  maxBackups = DEFAULT_MAX_CORRUPT_BACKUPS,
+  sleep,
+  now = () => Date.now(),
+  onCorrupt = null
+} = {}) {
+  const dir = path.dirname(filePath)
+  const baseName = path.basename(filePath)
+  const backupName = `${baseName}.corrupt-${formatCorruptTimestamp(now())}`
+  const backupPath = path.join(dir, backupName)
+  try {
+    await retryFileOperation(() => rename(filePath, backupPath), sleep)
+  } catch (renameError) {
+    if (renameError?.code === 'ENOENT') {
+      return { quarantined: false, backupPath: null, backupName: null }
+    }
+    console.warn(
+      `[MapTrackerRepository] 隔离损坏文件失败 (${baseName}, reason=${reason}): ${renameError?.message || renameError}`
+    )
+    return { quarantined: false, backupPath: null, backupName: null }
+  }
+
+  await pruneCorruptBackups(filePath, { keepFileName: backupName, maxBackups, sleep })
+  const detail = error?.message ? ` (${error.message})` : ''
+  console.warn(
+    `[MapTrackerRepository] 检测到损坏 JSON 文件 ${baseName} [${reason}]${detail}，已隔离备份为 ${backupName} 并回退默认状态`
+  )
+  try {
+    onCorrupt?.({
+      filePath,
+      fileName: baseName,
+      backupPath,
+      backupName,
+      reason,
+      errorMessage: error?.message || null
+    })
+  } catch {
+    // 忽略诊断回调异常，确保自愈回退不受阻断
+  }
+  return { quarantined: true, backupPath, backupName }
+}
+
+async function writeFileAndSync(filePath, content) {
+  const handle = await open(filePath, 'w')
+  try {
+    await handle.writeFile(content, 'utf8')
+    try {
+      await handle.sync()
+    } catch (error) {
+      if (!IGNORABLE_SYNC_ERROR_CODES.has(error?.code)) throw error
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
 async function atomicWrite(filePath, value, { replace = rename, sleep } = {}) {
   const content = JSON.stringify(value, null, 2)
+  if (typeof content !== 'string') {
+    throw new TypeError('JSON 写入内容无法序列化')
+  }
   await mkdir(path.dirname(filePath), { recursive: true })
-  const temporary = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`)
+  const temporary = path.join(
+    path.dirname(filePath),
+    `.${path.basename(filePath)}.tmp-${process.pid}-${++atomicWriteSeq}`
+  )
   try {
-    await writeFile(temporary, content, 'utf8')
+    await writeFileAndSync(temporary, content)
     await retryFileOperation(() => replace(temporary, filePath), sleep)
   } catch (error) {
-    await retryFileOperation(() => unlink(temporary)).catch(() => {})
+    await retryFileOperation(() => unlink(temporary), sleep).catch(() => {})
     throw error
   }
 }
 
-async function readJson(filePath, fallback) {
+async function readJson(filePath, fallback, {
+  recoverCorrupt = false,
+  validate = null,
+  maxCorruptBackups = DEFAULT_MAX_CORRUPT_BACKUPS,
+  sleep,
+  now,
+  onCorrupt = null
+} = {}) {
+  let raw
   try {
-    return JSON.parse(await readFile(filePath, 'utf8'))
+    raw = await readFile(filePath, 'utf8')
   } catch (error) {
-    if (error.code === 'ENOENT') return fallback
+    if (error?.code === 'ENOENT') return cloneFallback(fallback)
     throw error
   }
+
+  if (recoverCorrupt && BLANK_OR_NULL_PATTERN.test(raw)) {
+    await quarantineCorruptFile(filePath, {
+      reason: 'empty_or_null_bytes',
+      maxBackups: maxCorruptBackups,
+      sleep,
+      now,
+      onCorrupt
+    })
+    return cloneFallback(fallback)
+  }
+
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    if (!recoverCorrupt) throw error
+    await quarantineCorruptFile(filePath, {
+      reason: 'syntax_error',
+      error,
+      maxBackups: maxCorruptBackups,
+      sleep,
+      now,
+      onCorrupt
+    })
+    return cloneFallback(fallback)
+  }
+
+  if (recoverCorrupt) {
+    const structureValid = typeof validate === 'function'
+      ? Boolean(validate(parsed))
+      : isCompatibleWithFallback(parsed, fallback)
+    if (!structureValid) {
+      await quarantineCorruptFile(filePath, {
+        reason: 'invalid_structure',
+        maxBackups: maxCorruptBackups,
+        sleep,
+        now,
+        onCorrupt
+      })
+      return cloneFallback(fallback)
+    }
+  }
+
+  return parsed
 }
 
 function compareRuns(a, b, direction = 'desc') {
@@ -113,10 +286,31 @@ export function runsToCsv(runs) {
 }
 
 export class MapTrackerRepository {
-  constructor(userDataPath) {
+  constructor(userDataPath, { maxCorruptBackups = DEFAULT_MAX_CORRUPT_BACKUPS, onCorrupt = null, now = () => Date.now() } = {}) {
     this.root = path.join(path.resolve(userDataPath), 'map-tracker')
     this.settingsPath = path.join(this.root, 'settings.json')
     this.activePath = path.join(this.root, 'active-run.json')
+    this.maxCorruptBackups = maxCorruptBackups
+    this.onCorrupt = typeof onCorrupt === 'function' ? onCorrupt : null
+    this.now = typeof now === 'function' ? now : () => Date.now()
+  }
+
+  setCorruptHandler(handler) {
+    this.onCorrupt = typeof handler === 'function' ? handler : null
+  }
+
+  corruptReadOptions(validate = null) {
+    return {
+      recoverCorrupt: true,
+      validate,
+      maxCorruptBackups: this.maxCorruptBackups,
+      now: this.now,
+      onCorrupt: (event) => {
+        if (typeof this.onCorrupt === 'function') {
+          this.onCorrupt({ ...event, relativePath: this.relative(event.filePath) })
+        }
+      }
+    }
   }
 
   shardPath(run) {
@@ -204,9 +398,14 @@ export class MapTrackerRepository {
     for (const filePath of [this.activePath, ...await this.listShardPaths()]) {
       try {
         await serializeMutation(filePath, async () => {
-          const data = await readJson(filePath, null)
+          const isActive = filePath === this.activePath
+          const data = await readJson(
+            filePath,
+            null,
+            isActive ? this.corruptReadOptions(isValidActiveRunEnvelope) : undefined
+          )
           if (!data) return
-          const runs = filePath === this.activePath ? [data.run] : data.runs
+          const runs = isActive ? [data.run] : data.runs
           if (!Array.isArray(runs)) throw new Error('schema')
           let changed = false
           for (const run of runs) {
@@ -225,7 +424,9 @@ export class MapTrackerRepository {
   }
 
   async getSettings() {
-    return normalizeMapTrackerSettings(await readJson(this.settingsPath, {}))
+    return normalizeMapTrackerSettings(
+      await readJson(this.settingsPath, {}, this.corruptReadOptions())
+    )
   }
 
   async saveSettings(patch) {
@@ -255,7 +456,7 @@ export class MapTrackerRepository {
   }
 
   async getActiveRun() {
-    const value = await readJson(this.activePath, null)
+    const value = await readJson(this.activePath, null, this.corruptReadOptions(isValidActiveRunEnvelope))
     return value?.run ? createMapRun(value.run) : null
   }
 
@@ -419,4 +620,4 @@ export class MapTrackerRepository {
   }
 }
 
-export { atomicWrite, safeSegment }
+export { atomicWrite, atomicWrite as writeJson, DEFAULT_MAX_CORRUPT_BACKUPS, readJson, safeSegment }
