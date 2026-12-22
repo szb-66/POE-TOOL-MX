@@ -6,6 +6,9 @@
       <span>预期：{{ failureDetail.expected }}</span>
       <span>实际：{{ failureDetail.actual || '未检测到物品' }}</span>
     </div>
+    <div v-if="isCurrencyIssue" class="failure-hint">
+      {{ currencyHintText }}
+    </div>
     <div v-if="isStopped" class="failure-actions">
       <el-button v-if="canRelocate" type="warning" size="small" :disabled="isRestarting" @click="$emit('relocate')">
         {{ failureDetail?.configurationIssueId === 'inventory.grid' ? '重新定位背包网格' : '重新定位' }}
@@ -27,7 +30,9 @@
 </template>
 
 <script setup>
-defineProps({
+import { computed } from 'vue'
+
+const props = defineProps({
   stopReason: { type: String, default: '' },
   failureDetail: { type: Object, default: null },
   isStopped: { type: Boolean, default: false },
@@ -39,6 +44,13 @@ defineProps({
 })
 
 defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
+
+const isCurrencyIssue = computed(() => String(props.failureDetail?.configurationIssueId || '').startsWith('currency.'))
+const currencyHintText = computed(() => (
+  String(props.stopReason || '').includes('仓库页')
+    ? '若已在通货仓库页，点击下方「重新定位」更新该通货坐标'
+    : '请确认游戏已切到通货仓库页，或点击下方「重新定位」更新该通货坐标'
+))
 </script>
 
 <style lang="less" scoped>
@@ -75,6 +87,14 @@ defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
     color: color-mix(in srgb, var(--warning-color) 72%, var(--text-primary));
     font-family: var(--font-numeric);
     font-size: var(--overlay-font-size-small);
+    word-break: break-word;
+  }
+
+  .failure-hint {
+    margin-top: 4px;
+    color: var(--text-regular);
+    font-size: var(--overlay-font-size-small);
+    line-height: 1.4;
     word-break: break-word;
   }
 

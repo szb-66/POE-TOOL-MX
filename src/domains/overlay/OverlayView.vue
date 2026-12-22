@@ -46,6 +46,7 @@ import {
   createCraftingOperationState,
   visibleCraftingOperations
 } from './craftingOperationLog.js'
+import { extractFailureDetail, resolveRetryFailureState } from './overlayRetryState.js'
 
 const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
@@ -75,6 +76,8 @@ const batchProgress = ref(null)
 const batchRecoveryCheckpoint = ref(null)
 const batchRecoveryChecked = ref(false)
 let outputLineBuffer = ''
+let overlayRunResetCount = 0
+let overlayFailureEventCount = 0
 const isMapCategory = (category) => category === '异界地图' || category === '地图' || ['海图', '契约', '蓝图'].includes(category)
 const isAutoScanBatch = computed(() => activeBatchMode.value === 'auto-scan' || batchProgress.value?.mode === 'auto-scan')
 const isSnapshotBatch = computed(() => Boolean(batchRecoveryCheckpoint.value) || activeBatchMode.value === 'snapshot' || (Boolean(batchProgress.value) && !isAutoScanBatch.value))
@@ -265,14 +268,7 @@ function applyStructuredScriptEvent(line) {
     stopCraftingKind.value = event.craftingKind || stopCraftingKind.value
     stopTermination.value = 'abnormal'
     recoveryCheckpoint.value = event.recovery || recoveryCheckpoint.value
-    failureDetail.value = event.configurationIssueId ? {
-      failureCode: String(event.failureCode || event.code || ''),
-      configurationIssueId: String(event.configurationIssueId || ''),
-      currency: String(event.currency || ''),
-      expected: String(event.expected || ''),
-      actual: String(event.actual || ''),
-      position: event.position || null
-    } : null
+    failureDetail.value = extractFailureDetail(event)
     stopReason.value = event.reason || (event.event === 'stash-tab-selection-failed'
       ? '仓库页自动选择失败'
       : event.event === 'currency-preflight-failed'
@@ -280,6 +276,7 @@ function applyStructuredScriptEvent(line) {
         : event.event === 'crafting-runtime-stopped'
           ? '游戏窗口运行中失去前台'
           : '制作脚本启动失败')
+    overlayFailureEventCount += 1
     isStopped.value = true
     isCompleted.value = false
     batchRecoveryChecked.value = false
@@ -400,6 +397,8 @@ async function handleRestart() {
 async function handleRetry() {
   if (isRestarting.value || !canRetry.value) return
   const snapshot = stoppedSnapshot()
+  const resetCountBefore = overlayRunResetCount
+  const failureCountBefore = overlayFailureEventCount
   isRestarting.value = true
   try {
     const result = await retryAutomationWithLatestConfig({
@@ -414,14 +413,30 @@ async function handleRetry() {
           startMapRolling
         })
     if (!result?.success) {
-      restoreStoppedState(snapshot, result?.error?.message || result?.error)
+      const nextFailure = resolveRetryFailureState({
+        snapshot,
+        result,
+        currentFailureDetail: failureDetail.value,
+        currentStopReason: stopReason.value,
+        receivedNewReset: overlayRunResetCount > resetCountBefore,
+        receivedNewFailure: overlayFailureEventCount > failureCountBefore
+      })
+      restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
       return
     }
     stopReason.value = ''
     stopTermination.value = null
     isStopped.value = false
   } catch (error) {
-    restoreStoppedState(snapshot, error?.message)
+    const nextFailure = resolveRetryFailureState({
+      snapshot,
+      result: { error },
+      currentFailureDetail: failureDetail.value,
+      currentStopReason: stopReason.value,
+      receivedNewReset: overlayRunResetCount > resetCountBefore,
+      receivedNewFailure: overlayFailureEventCount > failureCountBefore
+    })
+    restoreStoppedState(nextFailure.snapshot, nextFailure.stopReason)
   } finally {
     isRestarting.value = false
   }
@@ -482,7 +497,11 @@ async function handleRelocate() {
   const response = await electronApi.configurationGuide.openFromOverlay({
     moduleId: stopMode.value === 'map' ? 'map' : 'items',
     actionId: 'start',
-    focusIssueId: failureDetail.value.configurationIssueId
+    focusIssueId: failureDetail.value.configurationIssueId,
+    ...(failureDetail.value.failureCode ? { failureCode: failureDetail.value.failureCode } : {}),
+    ...(failureDetail.value.expected ? { expected: failureDetail.value.expected } : {}),
+    ...(failureDetail.value.actual ? { actual: failureDetail.value.actual } : {}),
+    ...(stopReason.value ? { reason: stopReason.value } : {})
   })
   if (!response?.success) {
     stopReason.value = response?.error?.message || '无法打开重新定位引导'
@@ -506,6 +525,7 @@ onMounted(async () => {
   registerOverlayListener(electronApi.events.onUpdateOverlay((data) => {
     if (overlayUnmounted) return
     if (data.reset) {
+      overlayRunResetCount += 1
       resetOverlayState()
       if (Object.prototype.hasOwnProperty.call(data, 'batchMode')) {
         activeBatchMode.value = data.batchMode || null
@@ -593,18 +613,13 @@ onMounted(async () => {
       }
       stopTermination.value = data.termination || 'abnormal'
       recoveryCheckpoint.value = data.recovery || recoveryCheckpoint.value
-      if (data.configurationIssueId) {
-        failureDetail.value = {
-          failureCode: String(data.failureCode || data.errorCode || ''),
-          configurationIssueId: String(data.configurationIssueId || ''),
-          currency: String(data.currency || ''),
-          expected: String(data.expected || ''),
-          actual: String(data.actual || ''),
-          position: data.position || null
-        }
+      const nextFailureDetail = extractFailureDetail(data)
+      if (nextFailureDetail) {
+        failureDetail.value = nextFailureDetail
       }
 
       if (!isCompleted.value && (data.error || stopTermination.value === 'abnormal')) {
+        overlayFailureEventCount += 1
         stopReason.value = data.error || stopReason.value || '制作异常停止，可重试'
         isStopped.value = true
         isCompleted.value = false

@@ -45,6 +45,19 @@ function safeId(value) {
   return /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(normalized) ? normalized : ''
 }
 
+function normalizeIssueDetail(value) {
+  if (!value || typeof value !== 'object') return null
+  const failureCode = text(value.failureCode)
+  const expected = text(value.expected)
+  const actual = text(value.actual)
+  if (!failureCode && !expected && !actual) return null
+  return Object.freeze({
+    ...(failureCode ? { failureCode } : {}),
+    ...(expected ? { expected } : {}),
+    ...(actual ? { actual } : {})
+  })
+}
+
 export function createConfigurationIssue(value = {}) {
   const id = safeId(value.id)
   const moduleId = safeId(value.moduleId)
@@ -53,6 +66,7 @@ export function createConfigurationIssue(value = {}) {
   if (!id || !moduleId || !actionId || !editorId) {
     throw new TypeError('配置问题缺少合法的 id、moduleId、actionId 或 editorId')
   }
+  const detail = normalizeIssueDetail(value.detail)
   return Object.freeze({
     id,
     moduleId,
@@ -62,7 +76,8 @@ export function createConfigurationIssue(value = {}) {
     message: text(value.message, '请完成此项配置后继续'),
     editorId,
     state: ISSUE_STATES.has(value.state) ? value.state : 'missing',
-    blocking: value.blocking !== false
+    blocking: value.blocking !== false,
+    ...(detail ? { detail } : {})
   })
 }
 
@@ -106,18 +121,40 @@ function issue(moduleId, actionId, id, kind, title, message, editorId, state = '
   return createConfigurationIssue({ id, moduleId, actionId, kind, title, message, editorId, state })
 }
 
-function currencyIssue(moduleId, actionId, currency, state = 'missing') {
+function formatSuspectedCurrencyMessage(label, context = null) {
+  if (!context || typeof context !== 'object') return `请重新抓取${label}坐标后再重试`
+  const failureCode = text(context.failureCode).toUpperCase()
+  const expected = text(context.expected) || label
+  const actual = text(context.actual)
+  const reason = text(context.reason)
+  if (failureCode === 'CURRENCY_NOT_FOUND' || (!actual && reason.includes('没有可复制物品'))) {
+    return `该坐标未检测到物品（预期：${expected}），请先确认游戏已切到通货仓库页，再重新抓取坐标`
+  }
+  if (actual && actual !== '未检测到物品') {
+    return `该坐标检测到「${actual}」（预期：${expected}），请先确认游戏已切到通货仓库页，再重新抓取坐标`
+  }
+  if (reason) {
+    return `${reason}；请先确认游戏已切到通货仓库页，再重新抓取${label}坐标`
+  }
+  return `请重新抓取${label}坐标后再重试`
+}
+
+function currencyIssue(moduleId, actionId, currency, state = 'missing', context = null) {
   const label = CURRENCY_NAMES[currency] || currency
-  return issue(
+  const detail = state === 'suspect' ? normalizeIssueDetail(context) : null
+  return createConfigurationIssue({
+    id: `currency.${currency}`,
     moduleId,
     actionId,
-    `currency.${currency}`,
-    'coordinate',
-    `${label}坐标`,
-    state === 'suspect' ? `请重新抓取${label}坐标后再重试` : `还未标记「${label}」在仓库中的位置`,
-    `currency.${currency}`,
-    state
-  )
+    kind: 'coordinate',
+    title: `${label}坐标`,
+    message: state === 'suspect'
+      ? formatSuspectedCurrencyMessage(label, context)
+      : `还未标记「${label}」在仓库中的位置`,
+    editorId: `currency.${currency}`,
+    state,
+    ...(detail ? { detail } : {})
+  })
 }
 
 function inventoryGridIssue(moduleId, actionId, inventory, state = 'missing') {
@@ -482,8 +519,8 @@ export function collectConfigurationIssues(moduleId, actionId, context = {}) {
   return createConfigurationCheck([])
 }
 
-export function suspectedCurrencyIssue(moduleId, actionId, currency) {
-  return currencyIssue(moduleId, actionId, currency, 'suspect')
+export function suspectedCurrencyIssue(moduleId, actionId, currency, context = null) {
+  return currencyIssue(moduleId, actionId, currency, 'suspect', context)
 }
 
 export function suspectedInventoryGridIssue(moduleId, actionId) {

@@ -65,8 +65,11 @@ import {
   summarizeModules
 } from './dashboardStatus'
 
-function moduleDiagnosticReason(module) {
+export function moduleDiagnosticReason(module, { scriptErrorReasonCode = null } = {}) {
   if (module?.state === 'attention') return 'invalid_configuration'
+  if (module?.state === 'error' && (module.id === 'items' || module.id === 'map')) {
+    return scriptErrorReasonCode || 'process_exit'
+  }
   return null
 }
 
@@ -297,7 +300,9 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       return {
         ...module,
         featureId,
-        reasonCode: moduleDiagnosticReason(module),
+        reasonCode: moduleDiagnosticReason(module, {
+          scriptErrorReasonCode: scriptStore.lastMode === module.id ? scriptStore.lastErrorReasonCode : null
+        }),
         pending: Boolean(pending[module.id]),
         controls: controlsFor(module, activeRecipeId),
         actions: calibrationAction ? [calibrationAction, ...baseActions] : baseActions

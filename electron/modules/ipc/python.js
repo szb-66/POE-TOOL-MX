@@ -373,11 +373,49 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       let runtimeErrorCode = null
       let runtimeFailureCode = ''
       let runtimeConfigurationIssueId = ''
+      let runtimeFailureDetail = null
+      let errorStatusSent = false
       let latestRecovery = null
       let latestMapStats = null
       let scriptTermination = null
       let manualStopNotified = false
       let localConfigPathToCleanup = null
+      const sendErrorStatusOnce = (payload) => {
+        if (errorStatusSent) return
+        errorStatusSent = true
+        sendScriptStatus(payload)
+      }
+      const normalizeFailureDetail = (eventPayload) => {
+        const configurationIssueId = String(eventPayload?.configurationIssueId || '').trim()
+        if (!configurationIssueId) return null
+        const pos = eventPayload?.position
+        return {
+          failureCode: String(eventPayload?.failureCode || eventPayload?.code || '').trim(),
+          configurationIssueId,
+          currency: String(eventPayload?.currency || '').trim(),
+          expected: String(eventPayload?.expected || '').trim(),
+          actual: String(eventPayload?.actual || '').trim(),
+          position: pos && typeof pos === 'object' && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))
+            ? { x: Number(pos.x), y: Number(pos.y) }
+            : null
+        }
+      }
+      const buildAbnormalFailureFields = () => {
+        if (runtimeFailureDetail) {
+          return {
+            failureCode: runtimeFailureDetail.failureCode || runtimeFailureCode || runtimeErrorCode || '',
+            configurationIssueId: runtimeFailureDetail.configurationIssueId || runtimeConfigurationIssueId || '',
+            currency: runtimeFailureDetail.currency,
+            expected: runtimeFailureDetail.expected,
+            actual: runtimeFailureDetail.actual,
+            position: runtimeFailureDetail.position
+          }
+        }
+        return {
+          failureCode: runtimeFailureCode || runtimeErrorCode || '',
+          configurationIssueId: runtimeConfigurationIssueId || ''
+        }
+      }
       const cleanupLocalConfig = () => {
         if (!localConfigPathToCleanup) return
         const target = localConfigPathToCleanup
@@ -520,6 +558,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           runtimeErrorCode = scriptEvent.code || runtimeErrorCode
           runtimeFailureCode = scriptEvent.failureCode || scriptEvent.code || runtimeFailureCode
           runtimeConfigurationIssueId = scriptEvent.configurationIssueId || runtimeConfigurationIssueId
+          const parsedFailureDetail = normalizeFailureDetail(scriptEvent)
+          if (parsedFailureDetail) runtimeFailureDetail = parsedFailureDetail
           runtimeError = scriptEvent.reason || (scriptEvent.event === 'stash-tab-selection-failed'
             ? '仓库页自动选择失败'
             : scriptEvent.event === 'currency-preflight-failed'
@@ -530,7 +570,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
                 ? '游戏窗口运行中失去前台'
                 : '制作脚本启动失败')
           if (mode === 'items') batchRecoveryStore.markAbnormal({ reason: runtimeError, code: runtimeErrorCode })
-          sendScriptStatus({
+          sendErrorStatusOnce({
             status: 'error',
             mode,
             craftingKind,
@@ -583,7 +623,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         }
         fileWatcher.stopFileWatcher()
         if (wasCurrent && !intentionallyStopped.has(pythonProcess)) {
-          sendScriptStatus({
+          sendErrorStatusOnce({
             status: 'error',
             mode,
             processId: pythonProcess.pid ?? null,
@@ -623,16 +663,25 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         fileWatcher.stopFileWatcher()
         if (wasCurrent && !wasIntentionallyStopped) {
           const failed = termination === 'abnormal'
-          sendScriptStatus({
-            status: failed ? 'error' : 'stopped',
-            mode,
-            craftingKind,
-            processId: pythonProcess.pid ?? null,
-            exitCode: code,
-            error: failed
-              ? (runtimeError || stderr.trim() || `脚本异常退出，退出代码: ${code}`)
-              : undefined
-          })
+          if (failed) {
+            sendErrorStatusOnce({
+              status: 'error',
+              mode,
+              craftingKind,
+              processId: pythonProcess.pid ?? null,
+              exitCode: code,
+              error: runtimeError || stderr.trim() || `脚本异常退出，退出代码: ${code}`
+            })
+          } else {
+            sendScriptStatus({
+              status: 'stopped',
+              mode,
+              craftingKind,
+              processId: pythonProcess.pid ?? null,
+              exitCode: code,
+              error: undefined
+            })
+          }
         }
         
         // 发送脚本停止事件到overlay（用于地图制作）
@@ -667,6 +716,9 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             }
           }
           
+          const abnormalFailureFields = termination === 'abnormal'
+            ? buildAbnormalFailureFields()
+            : { failureCode: '', configurationIssueId: '' }
           overlayDispatcher.send('script-stopped', {
             code,
             mode,
@@ -674,8 +726,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             batchMode,
             termination,
             errorCode: termination === 'abnormal' ? runtimeErrorCode : null,
-            failureCode: termination === 'abnormal' ? (runtimeFailureCode || runtimeErrorCode || '') : '',
-            configurationIssueId: termination === 'abnormal' ? runtimeConfigurationIssueId : '',
+            ...abnormalFailureFields,
             error: termination === 'abnormal' ? runtimeError : null,
             recovery: latestRecovery,
             ...currencyUsageLedger.snapshot(),
@@ -733,7 +784,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         }
         releaseScriptLock(myLockToken)
         fileWatcher.stopFileWatcher()
-        sendScriptStatus({
+        const abnormalFailureFields = buildAbnormalFailureFields()
+        sendErrorStatusOnce({
           status: 'error',
           mode,
           craftingKind,
@@ -747,13 +799,26 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           craftingKind,
           batchMode,
           termination: 'abnormal',
-          errorCode: 'PROCESS_START_FAILED',
+          errorCode: runtimeErrorCode || 'PROCESS_START_FAILED',
+          ...abnormalFailureFields,
           error: startupError,
           recovery: null,
           ...currencyUsageLedger.snapshot(),
           mapStats: null
         })
-        return { success: false, error: startupError }
+        return {
+          success: false,
+          error: startupError,
+          ...(runtimeErrorCode ? { errorCode: runtimeErrorCode } : {}),
+          ...(abnormalFailureFields.failureCode ? { failureCode: abnormalFailureFields.failureCode } : {}),
+          ...(abnormalFailureFields.configurationIssueId ? { configurationIssueId: abnormalFailureFields.configurationIssueId } : {}),
+          ...(runtimeFailureDetail ? {
+            currency: runtimeFailureDetail.currency,
+            expected: runtimeFailureDetail.expected,
+            actual: runtimeFailureDetail.actual,
+            position: runtimeFailureDetail.position
+          } : {})
+        }
       }
 
       sendScriptStatus({

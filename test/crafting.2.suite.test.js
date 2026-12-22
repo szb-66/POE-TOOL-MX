@@ -25,6 +25,7 @@ import { computed as _m4_computed, ref as _m4_ref, watch as _m4_watch, effectSco
 import { parse as _m4_parse } from '@vue/compiler-sfc'
 import { createOverlayOutsideClickCloser as _m4_createOverlayOutsideClickCloser } from '../electron/modules/window/overlayOutsideClickClose.js'
 import * as _m4_operationLog from '../src/domains/overlay/craftingOperationLog.js'
+import * as _m4_overlayRetryState from '../src/domains/overlay/overlayRetryState.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { EventEmitter as _m5_EventEmitter } from 'node:events'
@@ -549,6 +550,7 @@ async function harness(t) {
     electronApi: api, useSettingsStore: () => ({ overlaySettings: {} }), usePresetStore: () => ({}),
     normalizeCurrencyUsage: value => value, isCorrectableConfigurationFailure: (detail) => Boolean(detail?.configurationIssueId),
     ...operationLog,
+    ..._m4_overlayRetryState,
     retryAutomationWithLatestConfig: async () => { handlers.update({ reset: true }); return { success: true } },
     startCrafting: () => {}, startMapRolling: () => {}
   }))

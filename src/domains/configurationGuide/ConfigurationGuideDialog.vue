@@ -55,6 +55,10 @@
               </el-tag>
               <h3>{{ activeIssue.title }}</h3>
               <p>{{ activeIssue.message }}</p>
+              <div v-if="!activeIssue.completed && activeIssue.detail?.expected" class="configuration-guide__detail">
+                <span>预期：{{ activeIssue.detail.expected }}</span>
+                <span>实际：{{ activeIssue.detail.actual || '未检测到物品' }}</span>
+              </div>
             </header>
             <el-scrollbar class="configuration-guide__scroll" max-height="56vh">
               <ConfigurationIssueEditor
@@ -195,7 +199,17 @@ function openOverlayCorrectionGuide(request = {}) {
   }
   const forcedIssue = isInventoryGridIssue
     ? suspectedInventoryGridIssue(request.moduleId, request.actionId)
-    : suspectedCurrencyIssue(request.moduleId, request.actionId, focusIssueId.slice('currency.'.length))
+    : suspectedCurrencyIssue(
+      request.moduleId,
+      request.actionId,
+      focusIssueId.slice('currency.'.length),
+      {
+        failureCode: request.failureCode,
+        expected: request.expected,
+        actual: request.actual,
+        reason: request.reason
+      }
+    )
   store.open({
     moduleId: request.moduleId,
     actionId: request.actionId,
@@ -253,7 +267,17 @@ onUnmounted(() => {
 .configuration-guide__editor header { flex: 0 0 auto; margin-bottom: 14px; }
 .configuration-guide__scroll { min-height: 0; flex: 1 1 auto; }
 .configuration-guide__editor h3 { margin: 8px 0 4px; }
-.configuration-guide__editor p { margin: 0; color: var(--text-secondary); }
+.configuration-guide__editor p { margin: 0; color: var(--text-secondary); line-height: 1.5; }
+.configuration-guide__detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+  color: var(--el-color-warning);
+  font-family: var(--font-numeric);
+  font-size: 12px;
+  line-height: 1.4;
+}
 @media (max-width: 800px) {
   .configuration-guide__summary, .configuration-guide__body { grid-template-columns: 1fr; }
   .configuration-guide__body { height: auto; max-height: 70vh; overflow-y: auto; }

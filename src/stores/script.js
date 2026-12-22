@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { reportDiagnosticFailure, reportDiagnosticRecovery } from '../utils/diagnostics.js'
+import { classifyDiagnosticError, reportDiagnosticFailure, reportDiagnosticRecovery } from '../utils/diagnostics.js'
 import { useBatchCraftingStore } from './batchCrafting.js'
 
 function createEmptyBatchRuntime() {
@@ -27,6 +27,7 @@ export const useScriptStore = defineStore('script', () => {
   const craftingKind = ref(null)
   const processId = ref(null)
   const lastError = ref('')
+  const lastErrorReasonCode = ref(null)
   const lastMode = ref(null)
   const lastCraftingKind = ref(null)
   const itemRuntime = ref({ eldritchImplicitMatch: false, matchedEldritchTargetName: '', error: '' })
@@ -126,9 +127,11 @@ export const useScriptStore = defineStore('script', () => {
     processId.value = running ? (status.processId ?? null) : null
     if (status.status === 'error') {
       lastError.value = status.error || '制作脚本异常退出'
+      lastErrorReasonCode.value = classifyDiagnosticError(status, 'process_exit')
       void reportDiagnosticFailure(lastMode.value || 'items', 'script_runtime', status, 'process_exit')
     } else if (running || status.status === 'stopped') {
       lastError.value = ''
+      lastErrorReasonCode.value = null
       if (lastMode.value) void reportDiagnosticRecovery(lastMode.value, 'script_runtime')
     }
   }
@@ -139,6 +142,7 @@ export const useScriptStore = defineStore('script', () => {
     craftingKind.value = null
     processId.value = null
     lastError.value = ''
+    lastErrorReasonCode.value = null
     lastMode.value = null
     lastCraftingKind.value = null
     resetItemRuntime()
@@ -150,6 +154,7 @@ export const useScriptStore = defineStore('script', () => {
     craftingKind,
     processId,
     lastError,
+    lastErrorReasonCode,
     lastMode,
     lastCraftingKind,
     itemRuntime,
