@@ -248,9 +248,24 @@ export function classifyTradeNetworkError(error) {
   if (NON_RETRYABLE_ERROR_CODES.has(error?.code) || error?.name === 'AbortError') return null
 
   const nodes = collectErrorChain(error)
-  const codes = nodes.map(n => (typeof n.code === 'string' ? n.code.trim() : '')).filter(Boolean)
-  const names = nodes.map(n => (typeof n.name === 'string' ? n.name.trim() : '')).filter(Boolean)
-  const messages = nodes.map(n => (typeof n.message === 'string' ? n.message.trim() : '')).filter(Boolean)
+  const codes = nodes
+    .flatMap(n => [
+      typeof n.code === 'string' ? n.code.trim() : '',
+      typeof n.details?.causeCode === 'string' ? n.details.causeCode.trim() : ''
+    ])
+    .filter(Boolean)
+  const names = nodes
+    .flatMap(n => [
+      typeof n.name === 'string' ? n.name.trim() : '',
+      typeof n.details?.causeName === 'string' ? n.details.causeName.trim() : ''
+    ])
+    .filter(Boolean)
+  const messages = nodes
+    .flatMap(n => [
+      typeof n.message === 'string' ? n.message.trim() : '',
+      typeof n.details?.rawMessage === 'string' ? n.details.rawMessage.trim() : ''
+    ])
+    .filter(Boolean)
   if (!messages.length && typeof error === 'string' && error.trim()) messages.push(error.trim())
   const combined = messages.join(' | ')
 
@@ -499,13 +514,19 @@ export function createPobTradeRequester({
         throw new ChaosRecipeError(
           CHAOS_ERROR_CODES.NETWORK_ERROR,
           `连接${server.label}交易接口超时`,
-          { timeout: true, causeName: error?.name || 'TimeoutError' }
+          { timeout: true, causeName: error?.name || 'TimeoutError', causeCode: error?.code || error?.cause?.code || '' },
+          { cause: error }
         )
       }
       throw new ChaosRecipeError(
         CHAOS_ERROR_CODES.NETWORK_ERROR,
         `无法连接${server.label}交易接口：${error?.message || '网络连接失败'}`,
-        { rawMessage: String(error?.message || ''), causeCode: error?.code || error?.cause?.code || '' }
+        {
+          rawMessage: String(error?.message || ''),
+          causeCode: error?.code || error?.cause?.code || '',
+          causeName: error?.cause?.name || error?.name || ''
+        },
+        { cause: error }
       )
     }
 

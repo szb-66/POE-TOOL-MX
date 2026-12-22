@@ -164,6 +164,7 @@ export class InternationalDcRateService {
     this.fetchImpl = resolveDcRateFetchImpl({ fetchImpl, session, net })
     this.now = now
     this.initialized = false
+    this.loadPromise = null
     this.leaguesCache = { items: [], fetchedAt: 0 }
     this.ratesCache = new Map()
     this.inFlight = new Map()
@@ -178,34 +179,43 @@ export class InternationalDcRateService {
 
   async ensureLoaded() {
     if (this.initialized) return
-    this.initialized = true
-    if (!this.cacheFile) return
-    try {
-      const raw = JSON.parse(await fs.readFile(this.cacheFile, 'utf8'))
-      if (Array.isArray(raw?.leagues?.items)) {
-        this.leaguesCache = {
-          items: parsePoeNinjaLeagues(raw.leagues.items),
-          fetchedAt: Number(raw.leagues.fetchedAt) || 0
-        }
-      }
-      if (raw?.rates && typeof raw.rates === 'object') {
-        for (const [league, entry] of Object.entries(raw.rates)) {
-          const rawValue = positiveFinite(entry?.rawChaosPerDivine)
-          const fetchedAt = Number(entry?.fetchedAt) || 0
-          if (SAFE_LEAGUE_PATTERN.test(league) && rawValue && fetchedAt > 0) {
-            this.ratesCache.set(league, {
-              league,
-              rawChaosPerDivine: rawValue,
-              chaosPerDivine: Math.max(1, Math.round(rawValue)),
-              fetchedAt,
-              updatedAt: String(entry.updatedAt || new Date(fetchedAt).toISOString())
-            })
+    if (this.loadPromise) return this.loadPromise
+    if (!this.cacheFile) {
+      this.initialized = true
+      return
+    }
+    this.loadPromise = (async () => {
+      try {
+        const raw = JSON.parse(await fs.readFile(this.cacheFile, 'utf8'))
+        if (Array.isArray(raw?.leagues?.items)) {
+          this.leaguesCache = {
+            items: parsePoeNinjaLeagues(raw.leagues.items),
+            fetchedAt: Number(raw.leagues.fetchedAt) || 0
           }
         }
+        if (raw?.rates && typeof raw.rates === 'object') {
+          for (const [league, entry] of Object.entries(raw.rates)) {
+            const rawValue = positiveFinite(entry?.rawChaosPerDivine)
+            const fetchedAt = Number(entry?.fetchedAt) || 0
+            if (SAFE_LEAGUE_PATTERN.test(league) && rawValue && fetchedAt > 0) {
+              this.ratesCache.set(league, {
+                league,
+                rawChaosPerDivine: rawValue,
+                chaosPerDivine: Math.max(1, Math.round(rawValue)),
+                fetchedAt,
+                updatedAt: String(entry.updatedAt || new Date(fetchedAt).toISOString())
+              })
+            }
+          }
+        }
+      } catch {
+        // 本地缓存缺失或损坏时忽略并重新拉取。
+      } finally {
+        this.initialized = true
+        this.loadPromise = null
       }
-    } catch {
-      // 本地缓存缺失或损坏时忽略并重新拉取。
-    }
+    })()
+    return this.loadPromise
   }
 
   async persistCache() {
@@ -225,7 +235,8 @@ export class InternationalDcRateService {
   async listLeagues({ force = false } = {}) {
     this.assertInternational()
     await this.ensureLoaded()
-    const fresh = !force && this.leaguesCache.items.length > 0 && (this.now() - this.leaguesCache.fetchedAt < LEAGUES_TTL_MS)
+    const leaguesAge = this.now() - this.leaguesCache.fetchedAt
+    const fresh = !force && this.leaguesCache.items.length > 0 && leaguesAge >= 0 && leaguesAge < LEAGUES_TTL_MS
     if (fresh) return [...this.leaguesCache.items]
     if (this.leaguesInFlight) return this.leaguesInFlight
 
@@ -269,7 +280,7 @@ export class InternationalDcRateService {
     const resolvedLeague = requestedLeague || pickDefaultInternationalLeague(leagues)
     const cached = this.ratesCache.get(resolvedLeague)
     const age = cached ? this.now() - cached.fetchedAt : Infinity
-    const canReuse = cached && ((!force && age < CACHE_TTL_MS) || (force && age < FORCE_COOLDOWN_MS))
+    const canReuse = cached && age >= 0 && ((!force && age < CACHE_TTL_MS) || (force && age < FORCE_COOLDOWN_MS))
     if (canReuse) {
       return {
         serverId: 'international',

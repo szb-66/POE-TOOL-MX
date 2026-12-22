@@ -211,7 +211,7 @@
               size="small"
               active-text="已启用"
               inactive-text="未启用"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
             />
           </div>
           <div class="merc-head-actions">
@@ -221,7 +221,7 @@
               plain
               type="primary"
               :loading="mercImporting"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
               @click="importDetectedMercenaryUrl"
             >
               载入构筑附带佣兵 PoB
@@ -229,7 +229,7 @@
             <el-button
               size="small"
               plain
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
               @click="mercImportOpen = !mercImportOpen"
             >
               {{ mercImportOpen ? '收起导入框' : '粘贴凭证 / 佣兵 PoB' }}
@@ -239,7 +239,7 @@
               size="small"
               link
               type="danger"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
               @click="removeMercenary"
             >
               移除佣兵
@@ -247,7 +247,7 @@
             <el-button
               size="small"
               type="primary"
-              :disabled="store.recalculating || store.analyzing || !mercenaryDirty"
+              :disabled="store.hasActiveTask || !mercenaryDirty"
               @click="applyMercenaryConfig"
             >
               {{ mercenaryDirty ? '应用佣兵配置并重算 PoB' : '当前佣兵配置已生效' }}
@@ -262,7 +262,7 @@
             :rows="3"
             size="small"
             placeholder="粘贴游戏内 Ctrl+C 佣兵凭证（支持简中/繁中/英文）、PoB 笔记 Merc Skills 文本，或佣兵 PoB 构筑码 / pobb.in 链接"
-            :disabled="mercImporting || store.recalculating || store.analyzing"
+            :disabled="mercImporting || store.hasActiveTask"
           />
           <div class="merc-import-actions">
             <span v-if="mercImportError" class="merc-import-err">{{ mercImportError }}</span>
@@ -272,7 +272,7 @@
               size="small"
               type="primary"
               :loading="mercImporting"
-              :disabled="!mercImportText.trim() || store.recalculating || store.analyzing"
+              :disabled="!mercImportText.trim() || store.hasActiveTask"
               @click="parseAndFillMercenary"
             >
               解析并填充
@@ -286,7 +286,7 @@
             <el-radio-group
               v-model="store.mercenaryDraft.role"
               size="small"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
               @change="onMercenaryRoleChange"
             >
               <el-radio-button value="carry">主力输出（佣兵主 C）</el-radio-button>
@@ -302,7 +302,7 @@
               filterable
               class="merc-preset-select"
               placeholder="一键选用 3.30 热门佣兵模板…"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
               @change="onSelectMercenaryPreset"
             >
               <el-option-group label="主力输出（佣兵主 C）">
@@ -332,7 +332,7 @@
               v-model="store.mercenaryDraft.archetypeId"
               size="small"
               class="ag-slot-select"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
               @change="onMercenaryArchetypeChange"
             >
               <el-option
@@ -354,7 +354,7 @@
                 :max="100"
                 controls-position="right"
                 class="merc-num-input"
-                :disabled="store.recalculating || store.analyzing"
+                :disabled="store.hasActiveTask"
               />
             </div>
             <div class="merc-num-field">
@@ -366,7 +366,7 @@
                 :max="10"
                 controls-position="right"
                 class="merc-num-input"
-                :disabled="store.recalculating || store.analyzing"
+                :disabled="store.hasActiveTask"
               />
             </div>
           </div>
@@ -382,7 +382,7 @@
               size="small"
               class="ag-slot-select"
               placeholder="选择佣兵开启的光环"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
             >
               <el-option
                 v-for="aura in MERCENARY_AURA_OPTIONS"
@@ -409,7 +409,7 @@
               size="small"
               class="ag-slot-select"
               placeholder="选择佣兵施加的诅咒或印记"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
             >
               <el-option
                 v-for="curse in MERCENARY_CURSE_OPTIONS"
@@ -436,7 +436,7 @@
               size="small"
               class="ag-slot-select"
               placeholder="选择佣兵穿戴的关键暗金（如魔暴之痕、仇恨之拥、珀奎尔之趾、王者之刃、多里亚尼原型…）"
-              :disabled="store.recalculating || store.analyzing"
+              :disabled="store.hasActiveTask"
             >
               <el-option
                 v-for="gear in MERCENARY_GEAR_OPTIONS"
@@ -781,7 +781,7 @@ function onMercenaryArchetypeChange(archId) {
 
 async function parseAndFillMercenary() {
   const raw = mercImportText.value.trim()
-  if (!raw || mercImporting.value) return
+  if (!raw || mercImporting.value || store.hasActiveTask) return
   mercImporting.value = true
   mercImportError.value = ''
   mercImportHint.value = ''
@@ -807,7 +807,7 @@ async function parseAndFillMercenary() {
 
 async function importDetectedMercenaryUrl() {
   const url = detectedMercUrl.value
-  if (!url || mercImporting.value) return
+  if (!url || mercImporting.value || store.hasActiveTask) return
   mercImportText.value = url
   await parseAndFillMercenary()
   if (!mercImportError.value && store.mercenaryDraft.enabled) {
@@ -816,14 +816,14 @@ async function importDetectedMercenaryUrl() {
 }
 
 function applyMercenaryConfig() {
-  if (store.recalculating || store.analyzing) return
+  if (store.hasActiveTask) return
   store.recalculate({
     mercenaryConfig: store.buildCleanMercenaryDraft()
   })
 }
 
 function removeMercenary() {
-  if (store.recalculating || store.analyzing) return
+  if (store.hasActiveTask) return
   store.mercenaryDraft = createEmptyMercenaryConfig()
   mercImportError.value = ''
   mercImportHint.value = ''

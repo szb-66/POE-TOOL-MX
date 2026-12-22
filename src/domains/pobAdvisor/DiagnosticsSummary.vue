@@ -272,7 +272,7 @@ import { computed, ref } from 'vue'
 import { InfoFilled, MagicStick, QuestionFilled } from '@element-plus/icons-vue'
 import { buildTopPriorityActions } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
-import { formatHealthPillarSummary } from './swapHealthDisplay.js'
+import { formatHealthPillarSummary, resolveDiagnosticsHeaderVerdict } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
 const showHealthBreakdown = ref(false)
@@ -285,14 +285,9 @@ const healthSummary = computed(() => formatHealthPillarSummary(diagnostics.value
 const resistanceProfile = computed(() => diagnostics.value?.resistanceProfile || null)
 const activeMechanics = computed(() => resistanceProfile.value?.mechanics || diagnostics.value?.mechanics || [])
 const topActionCount = computed(() => buildTopPriorityActions(report.value, 3).length)
-const effectiveCriticalCount = computed(() => {
-  const list = diagnostics.value?.findings || []
-  return list.length ? list.filter(f => f?.severity === 'critical').length : Number(diagnostics.value.criticalCount || 0)
-})
-const effectiveWarningCount = computed(() => {
-  const list = diagnostics.value?.findings || []
-  return list.length ? list.filter(f => f?.severity === 'warning').length : Number(diagnostics.value.warningCount || 0)
-})
+const headerVerdict = computed(() => resolveDiagnosticsHeaderVerdict(diagnostics.value, healthSummary.value))
+const effectiveCriticalCount = computed(() => headerVerdict.value.criticalCount)
+const effectiveWarningCount = computed(() => headerVerdict.value.warningCount)
 
 const activeSkillGroups = computed(() =>
   (report.value?.snapshot?.skills || []).filter(g => g.enabled && ((g.activeSkills && g.activeSkills.length) || (g.gems && g.gems.length)))
@@ -447,24 +442,18 @@ const ringOffset = computed(() => {
   return Number((ringCircumference * (1 - score / 100)).toFixed(1))
 })
 
-const healthTone = computed(() => {
-  if (effectiveCriticalCount.value > 0 || diagnostics.value.healthScore < 60) return 'danger'
-  if (effectiveWarningCount.value > 0 || diagnostics.value.healthScore < 85) return 'warn'
-  return 'good'
-})
+const healthTone = computed(() => headerVerdict.value.tone)
 
-const verdictTag = computed(() => {
-  if (effectiveCriticalCount.value > 0) return `存在 ${effectiveCriticalCount.value} 项严重红线`
-  if (effectiveWarningCount.value > 0) return `0 红线 · ${effectiveWarningCount.value} 项待优化`
-  return '构筑健康 · 0 红线'
-})
+const verdictTag = computed(() => headerVerdict.value.verdictTag)
 
 const verdictLine = computed(() => {
-  const critFindings = (diagnostics.value.findings || []).filter(f => f.severity === 'critical')
+  const critTitles = headerVerdict.value.criticalTitles
   const mechNames = activeMechanics.value.slice(0, 2).map(m => m.name)
   const mechPrefix = mechNames.length ? `已自动识别「${mechNames.join('、')}」等防御机制；` : ''
-  if (critFindings.length) {
-    return `${mechPrefix}当前存在 ${critFindings.length} 项高优先级红线（${critFindings.slice(0, 2).map(f => f.title).join('、')}），建议先处理下方首位建议。`
+  if (effectiveCriticalCount.value > 0) {
+    const titlePart = critTitles.length ? `（${critTitles.slice(0, 2).join('、')}）` : ''
+    const label = healthSummary.value ? '关键阻断' : '高优先级红线'
+    return `${mechPrefix}当前存在 ${effectiveCriticalCount.value} 项${label}${titlePart}，建议先处理下方首位建议。`
   }
   const n = topActionCount.value
   if (effectiveWarningCount.value > 0) {

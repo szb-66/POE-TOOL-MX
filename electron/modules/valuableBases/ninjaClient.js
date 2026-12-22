@@ -319,6 +319,7 @@ export class ValuableBasesNinjaClient {
     this.retryDelayMs = retryDelayMs
     this.leaguesCache = { items: [], fetchedAt: 0 }
     this.leaguesLoaded = false
+    this.leaguesLoadPromise = null
     this.leaguesInFlight = null
     this.lastLeaguesMeta = { fromFallback: false, error: '' }
     this.memoryCache = new Map()
@@ -335,20 +336,29 @@ export class ValuableBasesNinjaClient {
 
   async ensureLeaguesLoaded() {
     if (this.leaguesLoaded) return
-    this.leaguesLoaded = true
+    if (this.leaguesLoadPromise) return this.leaguesLoadPromise
     const file = this.leaguesCachePath()
-    if (!file) return
-    try {
-      const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
-      if (Array.isArray(parsed?.items)) {
-        this.leaguesCache = {
-          items: parsePoeNinjaLeagues(parsed.items),
-          fetchedAt: Number(parsed.fetchedAt) || 0
-        }
-      }
-    } catch {
-      // 忽略缺失或损坏的缓存
+    if (!file) {
+      this.leaguesLoaded = true
+      return
     }
+    this.leaguesLoadPromise = (async () => {
+      try {
+        const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
+        if (Array.isArray(parsed?.items)) {
+          this.leaguesCache = {
+            items: parsePoeNinjaLeagues(parsed.items),
+            fetchedAt: Number(parsed.fetchedAt) || 0
+          }
+        }
+      } catch {
+        // 忽略缺失或损坏的缓存
+      } finally {
+        this.leaguesLoaded = true
+        this.leaguesLoadPromise = null
+      }
+    })()
+    return this.leaguesLoadPromise
   }
 
   async persistLeagues() {
@@ -364,9 +374,11 @@ export class ValuableBasesNinjaClient {
 
   async listLeaguesDetailed({ force = false, signal } = {}) {
     await this.ensureLeaguesLoaded()
+    const leaguesAge = this.now() - this.leaguesCache.fetchedAt
     const fresh = !force
       && this.leaguesCache.items.length > 0
-      && (this.now() - this.leaguesCache.fetchedAt < this.leaguesTtlMs)
+      && leaguesAge >= 0
+      && leaguesAge < this.leaguesTtlMs
     if (fresh) {
       this.lastLeaguesMeta = { fromFallback: false, error: '' }
       return {
@@ -478,7 +490,7 @@ export class ValuableBasesNinjaClient {
     const resolvedLeague = requestedLeague || pickDefaultInternationalLeague(leagues)
     const cached = await this.loadCachedSnapshot(resolvedLeague)
     const age = cached ? this.now() - Number(cached.fetchedAt || 0) : Infinity
-    const canReuse = Boolean(cached) && (
+    const canReuse = Boolean(cached) && age >= 0 && (
       (!force && age < this.cacheTtlMs)
       || (force && age < this.forceCooldownMs)
     )
@@ -489,7 +501,7 @@ export class ValuableBasesNinjaClient {
         leaguesFallback: Boolean(leaguesMeta.fromFallback),
         fromCache: true,
         stale: false,
-        cooldownRemainingSec: force && age < this.forceCooldownMs
+        cooldownRemainingSec: force && age >= 0 && age < this.forceCooldownMs
           ? Math.max(1, Math.ceil((this.forceCooldownMs - age) / 1000))
           : 0
       }

@@ -2024,7 +2024,7 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
   })
   const afterSnapForEval = hasFullAfterSnapshot
     ? { ...options.afterSnapshot, metrics: alignedAfter }
-    : { ...baseSnapshot, metrics: alignedAfter }
+    : { ...rawAfterSnap, metrics: alignedAfter }
   const afterEval = evaluateBuildHealthV2(afterSnapForEval, {
     ...options,
     resistanceProfile: undefined

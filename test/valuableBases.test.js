@@ -57,6 +57,7 @@ import {
   formatValuableBasesError,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
+  resolveValuableBasesChaosPerDivine,
   shouldRefreshAltCombosAfterMarket,
   sortAltComboRows
 } from '../src/domains/valuableBases/formatting.js'
@@ -1595,4 +1596,66 @@ test('国际服与国服目标改造词缀及新增弹窗全量中文展示无�
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('[Spec-P1-14] 国服模式下高价改造词缀组合严格使用国服汇率，不被 Tab 1 poe.ninja 国际服 D:C 汇率覆盖，且豁免 cn-price-db 重拉', () => {
+  // 国服 Tab 2 (scope: 'alt')：即使 Tab 1 加载了国际服 150 C/D，也必须严格使用国服 395 C/D
+  assert.equal(
+    resolveValuableBasesChaosPerDivine({
+      isInternational: false,
+      marketChaosPerDivine: 150,
+      altChaosPerDivine: 395,
+      scope: 'alt'
+    }),
+    395
+  )
+  // 国服 Tab 2 尚未拿到国服汇率时返回 0（不回退到国际服 150 C/D）
+  assert.equal(
+    resolveValuableBasesChaosPerDivine({
+      isInternational: false,
+      marketChaosPerDivine: 150,
+      altChaosPerDivine: 0,
+      scope: 'alt'
+    }),
+    0
+  )
+  // 国服 Tab 1 (scope: 'market') 仍使用 poe.ninja 国际服参考汇率
+  assert.equal(
+    resolveValuableBasesChaosPerDivine({
+      isInternational: false,
+      marketChaosPerDivine: 150,
+      altChaosPerDivine: 395,
+      scope: 'market'
+    }),
+    150
+  )
+  // 国际服 Tab 2 可正常回退至 marketChaosPerDivine
+  assert.equal(
+    resolveValuableBasesChaosPerDivine({
+      isInternational: true,
+      marketChaosPerDivine: 150,
+      altChaosPerDivine: 0,
+      scope: 'alt'
+    }),
+    150
+  )
+
+  const intlMarketData = {
+    chaosPerDivine: 150,
+    currencyRates: { chaosPerDivine: 150, alterationChaos: 0.25, augmentationChaos: 0.05 }
+  }
+  assert.equal(
+    shouldRefreshAltCombosAfterMarket({ source: 'cn-price-db', chaosPerDivine: 395, alterationChaos: 0.12, augmentationChaos: 0.05 }, intlMarketData),
+    false,
+    'cn-price-db 价格来源必须豁免 Tab 1 国际服行情触发的重拉'
+  )
+  assert.equal(
+    shouldRefreshAltCombosAfterMarket({ source: 'fallback', chaosPerDivine: 180, alterationChaos: 0.1, augmentationChaos: 0.04 }, intlMarketData, { isInternational: false }),
+    false,
+    '国服模式下即使回退默认价也不应因 Tab 1 国际服行情重拉 Tab 2'
+  )
+
+  const viewSrc = readFileSync(path.resolve('src/domains/valuableBases/ValuableBasesView.vue'), 'utf8')
+  assert.doesNotMatch(viewSrc, /\beffectiveChaosPerDivine\b/, 'ValuableBasesView 应拆分 marketChaosPerDivine 与 altChaosPerDivine')
+  assert.match(viewSrc, /chaosPerDivine:\s*altChaosPerDivine\.value/)
 })

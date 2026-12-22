@@ -419,6 +419,8 @@ export class PobAdvisorService extends EventEmitter {
     if (!normalized) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '无效的计算模式')
     }
+    const previousMode = this.resolveEffectiveComputeMode()
+    const modeChanged = normalized !== previousMode || this.settings.computeMode !== normalized
     if (this.activeTask) {
       if (!cancelActive) {
         throw new PobAdvisorError(
@@ -428,6 +430,8 @@ export class PobAdvisorService extends EventEmitter {
       }
       this.operationEpoch += 1
       await this.cancelActiveTask()
+    } else if (modeChanged) {
+      this.operationEpoch += 1
     }
     this.settings.computeMode = normalized
     await this.saveSettings()
@@ -473,6 +477,7 @@ export class PobAdvisorService extends EventEmitter {
   }
 
   async probeBackgroundRecovery() {
+    await this.loadSettingsIfNeeded()
     if (this.onlineProvider && !this.activeTask && !this.recoveryPromise) {
       await this.recoverPersistedOnlineJobIfNeeded()
     }
@@ -480,9 +485,18 @@ export class PobAdvisorService extends EventEmitter {
   }
 
   async recoverPersistedOnlineJobIfNeeded() {
+    await this.loadSettingsIfNeeded()
     if (!this.onlineProvider || this.activeTask || this.recoveryPromise) return
-    const saved = await this.onlineProvider.readPersistedActiveJob()
+    if (this.resolveEffectiveComputeMode() !== 'online') return
+    let saved = null
+    try {
+      saved = await this.onlineProvider.readPersistedActiveJob()
+    } catch {
+      return
+    }
     if (!saved?.jobId || !saved?.jobToken) return
+    if (this.activeTask || this.recoveryPromise) return
+    if (this.resolveEffectiveComputeMode() !== 'online') return
     const recoveryEpoch = this.operationEpoch
     this.recoveryPromise = (async () => {
       try {
@@ -496,7 +510,7 @@ export class PobAdvisorService extends EventEmitter {
           }
           return
         }
-        if (recoveryEpoch !== this.operationEpoch) return
+        if (recoveryEpoch !== this.operationEpoch || this.resolveEffectiveComputeMode() !== 'online') return
         if (!probe || ['cancelled', 'expired', 'failed'].includes(probe.status)) {
           await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
           return
@@ -515,7 +529,7 @@ export class PobAdvisorService extends EventEmitter {
             } catch { /* best-effort release */ }
           }
           await this.onlineProvider.clearPersistedActiveJob(saved.jobId)
-          if (recoveryEpoch !== this.operationEpoch) return
+          if (recoveryEpoch !== this.operationEpoch || this.resolveEffectiveComputeMode() !== 'online') return
           this.emitTaskFinished({
             taskId: `recovered_${saved.jobId}`,
             kind: taskKind,
@@ -533,6 +547,9 @@ export class PobAdvisorService extends EventEmitter {
           return
         }
 
+        if (recoveryEpoch !== this.operationEpoch || this.activeTask || this.resolveEffectiveComputeMode() !== 'online') {
+          return
+        }
         const task = this.beginActiveTask({
           kind: taskKind,
           mode: 'online',
@@ -626,6 +643,8 @@ export class PobAdvisorService extends EventEmitter {
           const cancelled = err?.code === ADVISOR_ERROR_CODES.CANCELLED || task.controller.signal.aborted || recoveryEpoch !== this.operationEpoch
           this.finishActiveTask(task, { success: false, cancelled, error: cancelled ? null : err })
         }
+      } catch {
+        // 防御性捕获：避免后台恢复链路异常冒泡为主进程未捕获 Promise 拒绝
       } finally {
         this.recoveryPromise = null
       }
@@ -1156,8 +1175,8 @@ export class PobAdvisorService extends EventEmitter {
       ? await this.onlineProvider.inspectStatus()
       : (this.onlineProvider?.lastServiceStatus || null)
 
-    if (this.onlineProvider && !this.activeTask && !this.recoveryPromise) {
-      void this.recoverPersistedOnlineJobIfNeeded()
+    if (this.onlineProvider && !this.activeTask && !this.recoveryPromise && effectiveMode === 'online') {
+      void this.recoverPersistedOnlineJobIfNeeded().catch(() => {})
     }
 
     return {
@@ -1574,6 +1593,7 @@ export class PobAdvisorService extends EventEmitter {
           skillOverrides: effectiveSkillOverrides,
           fullDpsGroupIndices: resolvedFullDpsIndices,
           minionConfig: luaMinionConfig,
+          mercenaryConfig: luaMercenaryConfig,
           preferences,
           resistanceProfile: diagnostics.resistanceProfile,
           server: this.server,

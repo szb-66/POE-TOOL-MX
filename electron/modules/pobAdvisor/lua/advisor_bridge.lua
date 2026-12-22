@@ -1201,6 +1201,9 @@ local function detectLuminaryNodesInEnv(env, buildObj)
 		legendaryArms = false,
 		loyalBodyguard = false,
 		mercDamageSmallCount = 0,
+		mercLifeSmallCount = 0,
+		mercenaryDamageSmallCount = 0,
+		mercenaryLifeSmallCount = 0,
 	}
 	local alloc = (env and env.spec and env.spec.allocNodes) or (buildObj and buildObj.spec and buildObj.spec.allocNodes)
 	if type(alloc) ~= "table" then return flags end
@@ -1221,11 +1224,16 @@ local function detectLuminaryNodesInEnv(env, buildObj)
 				flags.loyalBodyguard = true
 			elseif dn:find("mercenary damage", 1, true) then
 				flags.mercDamageSmallCount = flags.mercDamageSmallCount + 1
+			elseif dn:find("mercenary life", 1, true) then
+				flags.mercLifeSmallCount = flags.mercLifeSmallCount + 1
 			elseif type(node.sd) == "table" then
 				for _, line in ipairs(node.sd) do
 					local ll = tostring(line or ""):lower()
 					if ll:find("your mercenary and their minions deal 15% increased damage", 1, true) then
 						flags.mercDamageSmallCount = flags.mercDamageSmallCount + 1
+						break
+					elseif ll:find("your mercenary and their minions have 15% increased maximum life", 1, true) then
+						flags.mercLifeSmallCount = flags.mercLifeSmallCount + 1
 						break
 					elseif ll:find("light radius also apply to effect of", 1, true) then
 						flags.goldenGlory = true
@@ -1233,11 +1241,15 @@ local function detectLuminaryNodesInEnv(env, buildObj)
 						flags.bestowedKnighthood = true
 					elseif ll:find("8% more damage for", 1, true) and ll:find("mercenary", 1, true) then
 						flags.legendaryArms = true
+					elseif ll:find("taken from your mercenary's life before you", 1, true) then
+						flags.loyalBodyguard = true
 					end
 				end
 			end
 		end
 	end
+	flags.mercenaryDamageSmallCount = flags.mercDamageSmallCount
+	flags.mercenaryLifeSmallCount = flags.mercLifeSmallCount
 	return flags
 end
 
@@ -1683,7 +1695,7 @@ local function evaluateMercenaryCarryDps(carryCtx, curState)
 
 	local finalDps = math.max(0, dps * mult)
 	local hitChance = carryCtx.mercBaseHitChance or 100
-	if dAcc ~= 0 and hitChance < 100 then
+	if not isSpell and dAcc ~= 0 and hitChance < 100 then
 		hitChance = math.max(50, math.min(100, hitChance + dAcc * 0.005))
 	end
 	return finalDps, hitChance
@@ -1740,6 +1752,7 @@ local function extractMetrics(output, buildObj, ctx)
 	-- driven by the player's current auras, links (Flame Link / Destructive Link), light radius, curses, and Luminary ascendancy.
 	local mercenaryDps = 0
 	local mercenaryHitChance = nil
+	local mercenaryIsAttackSkill = nil
 	local mercenaryCritChance = nil
 	local mercenaryCritMultiplier = nil
 	local mercenarySpeed = nil
@@ -1764,6 +1777,7 @@ local function extractMetrics(output, buildObj, ctx)
 			local mDps, mHit = evaluateMercenaryCarryDps(activeMercenaryCarryCtx, supportState)
 			mercenaryDps = mDps
 			mercenaryHitChance = mHit
+			mercenaryIsAttackSkill = (activeMercenaryCarryCtx.mercIsSpell ~= true)
 			mercenaryCritChance = activeMercenaryCarryCtx.mercBaseCritChance
 			mercenaryCritMultiplier = activeMercenaryCarryCtx.mercBaseCritMulti
 			mercenarySpeed = activeMercenaryCarryCtx.mercBaseSpeed
@@ -2212,6 +2226,7 @@ local function extractMetrics(output, buildObj, ctx)
 		playerRawDps = playerRawDps,
 		mercenaryDps = mercenaryDps,
 		mercenaryHitChance = mercenaryHitChance,
+		mercenaryIsAttackSkill = mercenaryIsAttackSkill,
 		mercenaryCritChance = mercenaryCritChance,
 		mercenaryCritMultiplier = mercenaryCritMultiplier,
 		mercenarySpeed = mercenarySpeed,
@@ -3458,6 +3473,24 @@ local function serializeAllocatedPassives(b)
 	return out
 end
 
+local function serializeAllocatedAscendancyPassives(b)
+	local out = {}
+	if not b.spec or not b.spec.allocNodes then return out end
+	for id, node in pairs(b.spec.allocNodes) do
+		if node and node.ascendancyName and not node.isAscendancyStart then
+			out[#out + 1] = {
+				id = id,
+				name = node.dn or ("Node " .. tostring(id)),
+				type = node.type or "Normal",
+				ascendancyName = tostring(node.ascendancyName),
+				stats = node.sd or {},
+			}
+		end
+	end
+	table.sort(out, function(a, b2) return (tonumber(a.id) or 0) < (tonumber(b2.id) or 0) end)
+	return out
+end
+
 local function gemHasSkillType(ge, typeName)
 	if not ge or not ge.skillTypes or not SkillType then return false end
 	local key = SkillType[typeName]
@@ -4446,6 +4479,8 @@ local function buildSnapshot(b)
 		curseProfile = serializeCurseProfile(b),
 		jewelAudit = serializeJewelAudit(b),
 		allocatedPassives = serializeAllocatedPassives(b),
+		allocatedAscendancyPassives = serializeAllocatedAscendancyPassives(b),
+		luminaryNodes = detectLuminaryNodesInEnv(b.calcsTab and b.calcsTab.mainEnv, b),
 		config = serializeConfig(b),
 	}
 end

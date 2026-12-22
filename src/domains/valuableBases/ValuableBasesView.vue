@@ -10,8 +10,8 @@
           当前区服：{{ serverLabel }}
           <template v-if="authLeague"> · {{ authLeague }}</template>
         </el-tag>
-        <el-tag v-if="effectiveChaosPerDivine > 0" type="warning" effect="plain" size="small" class="mono-num">
-          1 D ≈ {{ Math.round(effectiveChaosPerDivine) }} C
+        <el-tag v-if="headerChaosPerDivine > 0" type="warning" effect="plain" size="small" class="mono-num">
+          1 D ≈ {{ Math.round(headerChaosPerDivine) }} C
         </el-tag>
         <el-radio-group v-model="priceUnit" size="small">
           <el-radio-button value="auto">智能</el-radio-button>
@@ -157,7 +157,7 @@
                     <el-option value="10" label="≥ 10 C" />
                     <el-option value="30" label="≥ 30 C" />
                     <el-option value="100" label="≥ 100 C" />
-                    <el-option value="1d" :label="`≥ 1 D (${Math.round(effectiveChaosPerDivine || 150)} C)`" />
+                    <el-option value="1d" :label="`≥ 1 D (${Math.round(marketChaosPerDivine || 150)} C)`" />
                     <el-option value="custom" label="自定义 C" />
                   </el-select>
                   <el-input-number
@@ -246,10 +246,10 @@
                   <template #default="{ row }">
                     <div class="price-cell mono-num">
                       <strong class="price-cell__primary">
-                        {{ formatPrimaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
+                        {{ formatPrimaryPrice(row.chaosValue, marketChaosPerDivine, priceUnit) }}
                       </strong>
-                      <span v-if="formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit)" class="price-cell__sub">
-                        {{ formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
+                      <span v-if="formatSecondaryPrice(row.chaosValue, marketChaosPerDivine, priceUnit)" class="price-cell__sub">
+                        {{ formatSecondaryPrice(row.chaosValue, marketChaosPerDivine, priceUnit) }}
                       </span>
                     </div>
                   </template>
@@ -518,7 +518,7 @@
                       :content="`纯改造：约 ${row.estimate.altOnly.expectedAlts} 颗（概率 ${formatProbabilityPercent(row.estimate.altOnly.hitProbability)}）；改造+增幅：约 ${row.estimate.altAug.expectedAlts} 改造 + ${row.estimate.altAug.expectedAugs} 增幅（概率 ${formatProbabilityPercent(row.estimate.altAug.hitProbability)}）`"
                     >
                       <div class="cost-cell mono-num">
-                        <strong>{{ formatPrimaryPrice(row.estimate.estimatedChaos, effectiveChaosPerDivine, priceUnit) }}</strong>
+                        <strong>{{ formatPrimaryPrice(row.estimate.estimatedChaos, altChaosPerDivine, priceUnit) }}</strong>
                         <span class="cost-cell__orbs">
                           {{ row.estimate.altAug.expectedAlts }} 改 + {{ row.estimate.altAug.expectedAugs }} 增
                         </span>
@@ -604,7 +604,7 @@
                   <template #default="{ row }">
                     <template v-if="marginFor(row)">
                       <div class="margin-cell mono-num" :class="marginFor(row).profitable ? 'is-profit' : 'is-loss'">
-                        <strong>{{ formatSignedPriceDiff(marginFor(row).diffChaos, effectiveChaosPerDivine, priceUnit) }}</strong>
+                        <strong>{{ formatSignedPriceDiff(marginFor(row).diffChaos, altChaosPerDivine, priceUnit) }}</strong>
                         <span>{{ marginFor(row).roiPct > 0 ? '+' : '' }}{{ marginFor(row).roiPct }}%</span>
                       </div>
                     </template>
@@ -652,7 +652,7 @@
 
         <CustomAltComboDialog
           v-model="customDialogVisible"
-          :chaos-per-divine="effectiveChaosPerDivine"
+          :chaos-per-divine="altChaosPerDivine"
           @saved="onCustomComboSaved"
         />
   </PrimaryPageShell>
@@ -686,6 +686,7 @@ import {
   formatValuableBasesError,
   resolveMarketEmptyState,
   resolveMarketQuoteChaos,
+  resolveValuableBasesChaosPerDivine,
   shouldRefreshAltCombosAfterMarket,
   sortAltComboRows
 } from './formatting.js'
@@ -795,8 +796,28 @@ const canMarketCheck = computed(() => {
   return isInternational.value ? true : authAuthenticated.value
 })
 
-const effectiveChaosPerDivine = computed(() =>
-  marketMeta.chaosPerDivine || altCurrencyPrices.value?.chaosPerDivine || 0
+const marketChaosPerDivine = computed(() =>
+  resolveValuableBasesChaosPerDivine({
+    isInternational: isInternational.value,
+    marketChaosPerDivine: marketMeta.chaosPerDivine,
+    altChaosPerDivine: altCurrencyPrices.value?.chaosPerDivine,
+    scope: 'market'
+  })
+)
+
+const altChaosPerDivine = computed(() =>
+  resolveValuableBasesChaosPerDivine({
+    isInternational: isInternational.value,
+    marketChaosPerDivine: marketMeta.chaosPerDivine,
+    altChaosPerDivine: altCurrencyPrices.value?.chaosPerDivine,
+    scope: 'alt'
+  })
+)
+
+const headerChaosPerDivine = computed(() =>
+  activeTab.value === 'alt-combos'
+    ? altChaosPerDivine.value
+    : (marketChaosPerDivine.value || altChaosPerDivine.value)
 )
 
 const filteredBaseItems = computed(() => filterBaseMarketItems(baseItems.value, filters))
@@ -841,7 +862,7 @@ const sortedAltCombos = computed(() => sortAltComboRows(filteredAltCombos.value,
   sortProp: altSort.prop,
   sortOrder: altSort.order,
   quotes: altQuotes,
-  chaosPerDivine: effectiveChaosPerDivine.value
+  chaosPerDivine: altChaosPerDivine.value
 }))
 
 function onAltSortChange({ prop, order } = {}) {
@@ -900,9 +921,10 @@ function formatTime(iso) {
 
 function formatQuotePrice(quote) {
   if (!quote) return '--'
-  const chaos = resolveMarketQuoteChaos(quote, effectiveChaosPerDivine.value)
+  const rate = altChaosPerDivine.value
+  const chaos = resolveMarketQuoteChaos(quote, rate)
   if (chaos !== null && chaos > 0) {
-    return formatPrimaryPrice(chaos, effectiveChaosPerDivine.value, priceUnit.value)
+    return formatPrimaryPrice(chaos, rate, priceUnit.value)
   }
   if (quote.dominantMedian > 0 && quote.dominantCurrency) {
     return `${quote.dominantMedian} ${quote.dominantCurrency}`
@@ -911,7 +933,7 @@ function formatQuotePrice(quote) {
 }
 
 function marginFor(combo) {
-  return computeEstimatedMargin(altQuotes[combo.id], combo.estimate, effectiveChaosPerDivine.value)
+  return computeEstimatedMargin(altQuotes[combo.id], combo.estimate, altChaosPerDivine.value)
 }
 
 function startCooldown(seconds) {
@@ -929,7 +951,7 @@ function startCooldown(seconds) {
 
 function onMinPricePresetChange(value) {
   if (value === '1d') {
-    filters.minChaos = Math.round(effectiveChaosPerDivine.value || 150)
+    filters.minChaos = Math.round(marketChaosPerDivine.value || 150)
   } else if (value !== 'custom') {
     filters.minChaos = Number(value) || 0
   }
@@ -1091,7 +1113,7 @@ function onNinjaLeagueChange() {
 }
 
 function maybeSyncAltCombosWithMarket(marketData) {
-  if (!shouldRefreshAltCombosAfterMarket(altCurrencyPrices.value, marketData)) return
+  if (!shouldRefreshAltCombosAfterMarket(altCurrencyPrices.value, marketData, { isInternational: isInternational.value })) return
   const sig = buildMarketRateSignature(marketData)
   if (!sig || sig === lastSyncedMarketRateSig) return
   lastSyncedMarketRateSig = sig

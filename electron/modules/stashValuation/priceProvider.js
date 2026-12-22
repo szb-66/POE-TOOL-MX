@@ -503,7 +503,7 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     for (const [valuationKey, entry] of Object.entries(store)) {
       if (!entry || typeof entry !== 'object') continue
       const age = now - Number(entry.fetchedAt || 0)
-      if (age < this.cacheTtlMs) {
+      if (age >= 0 && age < this.cacheTtlMs) {
         fresh[valuationKey] = entry
       }
     }
@@ -518,7 +518,8 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     const merged = {}
     for (const [k, v] of Object.entries({ ...existing, ...quotesObj })) {
       if (!v || typeof v !== 'object') continue
-      if (now - Number(v.fetchedAt || 0) < this.cacheTtlMs * 2) {
+      const age = now - Number(v.fetchedAt || 0)
+      if (age >= 0 && age < this.cacheTtlMs * 2) {
         merged[k] = v
       }
     }
@@ -577,7 +578,7 @@ export class PoeNinjaPriceProvider extends PriceProvider {
     for (const target of deduped) {
       const cached = existingQuotes[target.valuationKey]
       const age = cached ? now - Number(cached.fetchedAt || 0) : Infinity
-      const canReuse = Boolean(cached) && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
+      const canReuse = Boolean(cached) && age >= 0 && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
       if (canReuse) {
         cachedCount += 1
       } else {
@@ -704,7 +705,7 @@ export class PoeNinjaPriceProvider extends PriceProvider {
 
     const cached = await this.loadCachedCatalog(leagueName)
     const age = cached ? this.now() - Number(cached.fetchedAt || 0) : Infinity
-    const canReuse = Boolean(cached) && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
+    const canReuse = Boolean(cached) && age >= 0 && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
     if (canReuse) {
       return { ...cached, fromCache: true }
     }

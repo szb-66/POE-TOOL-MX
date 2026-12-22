@@ -18,6 +18,7 @@ import {
 } from '../shared/pobAdvisor.js'
 import { evaluateConstraints } from '../electron/modules/pobAdvisor/constraintGuard.js'
 import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
+import { detectHitApplicable } from '../electron/modules/pobAdvisor/healthModel.js'
 import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
 import { INTERNATIONAL_THUNDERQUIVER_WARRANT, MERCENARY_WARRANT_FIXTURES } from './fixtures/mercenaryWarrants.js'
 
@@ -425,6 +426,211 @@ IIIMirage Archer</Notes>
     // Remove mercenary
     const removed = await svc.recalculate({ mercenaryConfig: createEmptyMercenaryConfig() })
     assert.equal(removed.mercenaryConfig.enabled, false)
+  } finally {
+    svc.dispose()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('[Spec-P1-6 / Spec-P1-7] local runReferenceDiff forwards mercenaryConfig, Lua exports ascendancy/luminaryNodes & mercenaryIsAttackSkill, and spell carry merc is N/A for hit checks', async () => {
+  // 1. [Spec-P1-7] Lua bridge source contract checks
+  const luaSrc = fs.readFileSync(path.resolve('electron/modules/pobAdvisor/lua/advisor_bridge.lua'), 'utf8')
+  assert.match(luaSrc, /allocatedAscendancyPassives\s*=\s*serializeAllocatedAscendancyPassives\(b\)/)
+  assert.match(luaSrc, /luminaryNodes\s*=\s*detectLuminaryNodesInEnv\(/)
+  assert.match(luaSrc, /mercenaryIsAttackSkill\s*=\s*\(activeMercenaryCarryCtx\.mercIsSpell\s*~=\s*true\)/)
+  assert.match(luaSrc, /if\s+not\s+isSpell\s+and\s+dAcc\s*~=\s*0\s+and\s+hitChance\s*<\s*100\s+then/)
+
+  // 2. [Spec-P1-7] detectMercenaryBuildProfile reads snapshot.luminaryNodes & snapshot.allocatedAscendancyPassives even when allocatedPassives excludes ascendancies
+  const carryCfg = {
+    ...createEmptyMercenaryConfig(),
+    enabled: true,
+    role: 'carry',
+    archetypeId: 'stormmage',
+    name: '风暴法师',
+    primarySkill: 'Arc',
+    uniqueItemCount: 1
+  }
+  const spellMercSnapshot = {
+    summary: { level: 95, className: 'Scion', ascendClassName: 'Luminary', mainSocketGroup: 1, mainActiveSkill: 1, mainSkillName: 'Flame Link' },
+    metrics: {
+      activeDpsField: 'MercenaryDPS',
+      primaryDps: 8_500_000,
+      mercenaryDps: 8_500_000,
+      mercenaryHitChance: 82,
+      mercenaryIsAttackSkill: false,
+      mercenaryRole: 'carry',
+      mercenarySkillName: 'Arc',
+      lightRadiusInc: 5,
+      ehp: 80_000,
+      life: 4800,
+      es: 0,
+      mana: 1000,
+      manaUnreserved: 220,
+      fireRes: 75,
+      coldRes: 75,
+      lightRes: 75,
+      chaosRes: 35,
+      fireResMax: 75,
+      coldResMax: 75,
+      lightResMax: 75,
+      chaosResMax: 75,
+      physMaxHit: 18_000
+    },
+    allocatedPassives: [], // intentionally no ascendancy nodes here, mirroring Lua serializeAllocatedPassives
+    allocatedAscendancyPassives: [
+      { id: 9001, name: 'Golden Glory', type: 'Notable', ascendancyName: 'Luminary', stats: ['Increases and Reductions to Light Radius also apply to Effect of Link Skill Buffs on your Mercenary at 50% of their value'] },
+      { id: 9002, name: 'Legendary Arms', type: 'Notable', ascendancyName: 'Luminary', stats: ['Your Mercenary and their Minions deal 8% more Damage for each Unique Item equipped by your Mercenary'] },
+      { id: 9003, name: 'Mercenary Damage', type: 'Normal', ascendancyName: 'Luminary', stats: ['Your Mercenary and their Minions deal 15% increased Damage'] }
+    ],
+    luminaryNodes: {
+      nobleBlood: true,
+      oathOfFealty: false,
+      goldenGlory: true,
+      bestowedKnighthood: false,
+      legendaryArms: true,
+      loyalBodyguard: false,
+      mercenaryDamageSmallCount: 1,
+      mercenaryLifeSmallCount: 0
+    },
+    skills: [
+      { index: 1, enabled: true, isMain: true, gems: [{ name: 'Flame Link', enabled: true, isSupport: false }] }
+    ],
+    slots: []
+  }
+
+  const profile = detectMercenaryBuildProfile(spellMercSnapshot, carryCfg)
+  assert.equal(profile.luminaryNodes.nobleBlood, true)
+  assert.equal(profile.luminaryNodes.goldenGlory, true)
+  assert.equal(profile.luminaryNodes.legendaryArms, true)
+  assert.equal(profile.luminaryNodes.mercenaryDamageSmallCount, 1)
+
+  // Spell carry merc must be N/A for hit chance in healthModel, diagnostics, and constraintGuard
+  const hitCheck = detectHitApplicable(spellMercSnapshot, null, profile)
+  assert.equal(hitCheck.status, 'na')
+  assert.equal(hitCheck.applicable, false)
+
+  const diag = runDiagnostics(spellMercSnapshot, { mercenaryConfig: carryCfg })
+  assert.equal(
+    diag.findings.some(f => /佣兵攻击命中率偏低/.test(f.title)),
+    false,
+    'spell mercenary must not trigger attack hit chance warning'
+  )
+  assert.ok(
+    diag.findings.some(f => /照亮范围加成偏低/.test(f.title)),
+    'Golden Glory diagnostic must activate from exported ascendancy/luminaryNodes'
+  )
+  assert.ok(
+    diag.findings.some(f => /传奇武装/.test(f.title)),
+    'Legendary Arms diagnostic must activate from exported ascendancy/luminaryNodes'
+  )
+
+  const guard = evaluateConstraints({
+    before: { activeDpsField: 'MercenaryDPS', mercenaryHitChance: 100, mercenaryIsAttackSkill: false },
+    after: { activeDpsField: 'MercenaryDPS', mercenaryHitChance: 80, mercenaryIsAttackSkill: false },
+    delta: {}
+  })
+  assert.equal(guard.violations.some(v => v.code === 'HIT_UNCAP'), false, 'spell mercenary must not trigger HIT_UNCAP')
+
+  // 3. [Spec-P1-6] Local analyze with referenceCode must pass mercenaryConfig into runReferenceDiff
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-merc-refdiff-'))
+  const loadBuildCalls = []
+  let refDiffBatchParams = null
+  const fakeRuntime = {
+    syncedRulePatchFingerprint: 'builtin:empty',
+    async inspectEnvironment() { return { pobInstalled: true, pobDir: tmpDir, pobVersion: '2.68.0', pythonReady: true, ready: true } },
+    async call(method, params) {
+      if (method === 'loadBuildXml') {
+        loadBuildCalls.push(params)
+        return {
+          summary: { level: 95, className: 'Scion', ascendClassName: 'Luminary', mainSocketGroup: 1, mainActiveSkill: 1, mainSkillName: 'Flame Link' },
+          metrics: {
+            activeDpsField: 'MercenaryDPS',
+            primaryDps: 12_000_000,
+            mercenaryDps: 12_000_000,
+            mercenaryHitChance: 100,
+            mercenaryIsAttackSkill: true,
+            ehp: 75_000,
+            life: 4800,
+            es: 0,
+            mana: 1000,
+            manaUnreserved: 200,
+            fireRes: 75,
+            coldRes: 75,
+            lightRes: 75,
+            chaosRes: 40,
+            fireResMax: 75,
+            coldResMax: 75,
+            lightResMax: 75,
+            chaosResMax: 75
+          },
+          skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Flame Link', enabled: true, isSupport: false }] }],
+          slots: [],
+          flasks: [],
+          jewels: [],
+          allocatedPassives: [],
+          allocatedAscendancyPassives: [],
+          config: {}
+        }
+      }
+      if (method === 'evaluateReferenceDiffBatch') {
+        refDiffBatchParams = params
+        return { slotResults: [], jewelResults: [], gemResults: [], anointResult: null, mainSupportResult: null }
+      }
+      if (method === 'optimizeGems') return { upgrades: [], replacements: [] }
+      if (method === 'optimizeAnoints') return { candidates: [] }
+      if (method === 'analyzePassiveNodes') return { masterySwaps: [], swaps: [], bestNextNodes: [] }
+      if (method === 'computeSlotWeights') return { slots: [], jewelSlots: [] }
+      if (method === 'evaluateCandidateItems') {
+        return { results: [] }
+      }
+      if (method === 'evaluatePatches') {
+        return { before: { primaryDps: 12_000_000, ehp: 75_000 }, after: { primaryDps: 13_000_000, ehp: 75_000 }, delta: { dpsPct: 8.3, ehpPct: 0 } }
+      }
+      return {}
+    },
+    dispose() {}
+  }
+
+  const svc = new PobAdvisorService({
+    pobExport: {},
+    pobLauncher: { snapshot: () => ({ directory: tmpDir }) },
+    userData: tmpDir,
+    runtime: fakeRuntime
+  })
+  try {
+    const currentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+  <Build level="95" className="Scion" ascendClassName="Luminary"/>
+  <Items activeItemSet="1">
+    <Item id="2">Rarity: UNIQUE
+Voltaxic Rift
+Spine Bow</Item>
+    <ItemSet id="1" title="Default"/>
+    <ItemSet id="2" title="Mercenary Gear"><Slot name="Weapon 1" itemId="2"/></ItemSet>
+  </Items>
+  <Notes>Merc Skills
+Tornado Shot</Notes>
+</PathOfBuilding>`
+    const refXml = `<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+  <Build level="98" className="Scion" ascendClassName="Luminary"/>
+  <Items activeItemSet="1"/>
+</PathOfBuilding>`
+
+    await svc.analyze({
+      source: 'code',
+      code: currentXml,
+      referenceSource: { type: 'code', code: refXml },
+      character: 'RefMercHero'
+    })
+    assert.ok(loadBuildCalls.length >= 2, `expected >= 2 loadBuildXml calls (current + ref), got ${loadBuildCalls.length}`)
+    assert.ok(refDiffBatchParams, 'local runReferenceDiff must invoke evaluateReferenceDiffBatch')
+    assert.equal(
+      refDiffBatchParams?.mercenaryConfig?.enabled,
+      true,
+      'local runReferenceDiff must forward mercenaryConfig into evaluateReferenceDiffBatch'
+    )
+    assert.equal(refDiffBatchParams?.mercenaryConfig?.primarySkill, 'Tornado Shot')
   } finally {
     svc.dispose()
     fs.rmSync(tmpDir, { recursive: true, force: true })

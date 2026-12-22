@@ -1543,17 +1543,25 @@ export function detectMercenaryBuildProfile(snapshot = null, mercenaryConfig = n
   const ascendLower = String(summary.ascendClassName || '').trim().toLowerCase()
   const isLuminary = ascendLower === 'luminary'
 
+  const rawLum = snapshot?.luminaryNodes && typeof snapshot.luminaryNodes === 'object'
+    ? snapshot.luminaryNodes
+    : null
   const luminaryNodes = {
-    nobleBlood: false,
-    oathOfFealty: false,
-    goldenGlory: false,
-    bestowedKnighthood: false,
-    legendaryArms: false,
-    loyalBodyguard: false,
-    mercenaryDamageSmallCount: 0,
-    mercenaryLifeSmallCount: 0
+    nobleBlood: Boolean(rawLum?.nobleBlood),
+    oathOfFealty: Boolean(rawLum?.oathOfFealty),
+    goldenGlory: Boolean(rawLum?.goldenGlory),
+    bestowedKnighthood: Boolean(rawLum?.bestowedKnighthood),
+    legendaryArms: Boolean(rawLum?.legendaryArms),
+    loyalBodyguard: Boolean(rawLum?.loyalBodyguard),
+    mercenaryDamageSmallCount: Number(rawLum?.mercenaryDamageSmallCount ?? rawLum?.mercDamageSmallCount ?? 0) || 0,
+    mercenaryLifeSmallCount: Number(rawLum?.mercenaryLifeSmallCount ?? rawLum?.mercLifeSmallCount ?? 0) || 0
   }
-  for (const p of passives) {
+  const ascendancyPassives = Array.isArray(snapshot?.allocatedAscendancyPassives)
+    ? snapshot.allocatedAscendancyPassives
+    : []
+  let scannedDamageSmall = 0
+  let scannedLifeSmall = 0
+  for (const p of [...ascendancyPassives, ...passives]) {
     const n = String(p?.name || '').trim().toLowerCase()
     const statsJoined = (p?.stats || []).join(' ').toLowerCase()
     if (n === 'noble blood' || /hire a mercenary permanently/.test(statsJoined)) luminaryNodes.nobleBlood = true
@@ -1562,9 +1570,11 @@ export function detectMercenaryBuildProfile(snapshot = null, mercenaryConfig = n
     if (n === 'bestowed knighthood' || /your mercenary has 50% increased effect of non-curse auras/.test(statsJoined)) luminaryNodes.bestowedKnighthood = true
     if (n === 'legendary arms' || /your mercenary and their minions deal 8% more damage/.test(statsJoined)) luminaryNodes.legendaryArms = true
     if (n === 'loyal bodyguard' || /taken from your mercenary's life before you/.test(statsJoined)) luminaryNodes.loyalBodyguard = true
-    if (/your mercenary and their minions deal 15% increased damage/.test(statsJoined)) luminaryNodes.mercenaryDamageSmallCount += 1
-    if (/your mercenary and their minions have 15% increased maximum life/.test(statsJoined)) luminaryNodes.mercenaryLifeSmallCount += 1
+    if (/your mercenary and their minions deal 15% increased damage/.test(statsJoined)) scannedDamageSmall += 1
+    if (/your mercenary and their minions have 15% increased maximum life/.test(statsJoined)) scannedLifeSmall += 1
   }
+  luminaryNodes.mercenaryDamageSmallCount = Math.max(luminaryNodes.mercenaryDamageSmallCount, scannedDamageSmall)
+  luminaryNodes.mercenaryLifeSmallCount = Math.max(luminaryNodes.mercenaryLifeSmallCount, scannedLifeSmall)
 
   const activeLinks = []
   const activeOffensiveAuras = []

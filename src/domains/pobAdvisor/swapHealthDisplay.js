@@ -228,3 +228,60 @@ export function formatHealthPillarSummary(healthModel) {
     conditionalLabels
   }
 }
+
+/**
+ * Align the top-bar header badge & tone with healthModel v2.4 blockers/defects
+ * whenever healthModel is present, preventing contradictions like
+ * "构筑健康 · 0 红线" alongside "存在致命阻断".
+ */
+export function resolveDiagnosticsHeaderVerdict(diagnostics = null, healthSummary = null) {
+  const diag = diagnostics || { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] }
+  const score = Number(diag.healthScore ?? 100)
+  const hasHealthModel = Boolean(healthSummary)
+  const findings = Array.isArray(diag.findings) ? diag.findings : []
+  const legacyCriticalFindings = findings.filter(f => f?.severity === 'critical')
+  const legacyWarningCount = findings.length
+    ? findings.filter(f => f?.severity === 'warning').length
+    : Number(diag.warningCount || 0)
+  const legacyCriticalCount = findings.length
+    ? legacyCriticalFindings.length
+    : Number(diag.criticalCount || 0)
+
+  const criticalCount = hasHealthModel
+    ? (Array.isArray(healthSummary.blockers) ? healthSummary.blockers.length : 0)
+    : legacyCriticalCount
+  const warningCount = hasHealthModel
+    ? (Array.isArray(healthSummary.defects) ? healthSummary.defects.length : 0)
+    : legacyWarningCount
+
+  const criticalTitles = hasHealthModel
+    ? (healthSummary.blockers || []).map(b => String(b?.title || b?.label || b?.code || '').trim()).filter(Boolean)
+    : legacyCriticalFindings.map(f => String(f?.title || '').trim()).filter(Boolean)
+
+  let tone = 'good'
+  if (criticalCount > 0 || score < 60) tone = 'danger'
+  else if (warningCount > 0 || score < 85) tone = 'warn'
+
+  let verdictTag = ''
+  if (criticalCount > 0) {
+    verdictTag = hasHealthModel
+      ? `存在 ${criticalCount} 项关键阻断`
+      : `存在 ${criticalCount} 项严重红线`
+  } else if (warningCount > 0) {
+    verdictTag = hasHealthModel
+      ? `0 阻断 · ${warningCount} 项待优化`
+      : `0 红线 · ${warningCount} 项待优化`
+  } else if (hasHealthModel && score < 74) {
+    verdictTag = '0 阻断 · 存在明显风险'
+  } else {
+    verdictTag = hasHealthModel ? '构筑健康 · 0 阻断' : '构筑健康 · 0 红线'
+  }
+
+  return {
+    criticalCount,
+    warningCount,
+    criticalTitles,
+    tone,
+    verdictTag
+  }
+}

@@ -322,6 +322,7 @@ export class CnPriceDbProvider extends PriceProvider {
 
     this.cachedEnvelope = null
     this.diskLoaded = false
+    this.diskLoadPromise = null
     this.catalogCache = new Map()
     this.inFlight = null
   }
@@ -333,23 +334,32 @@ export class CnPriceDbProvider extends PriceProvider {
 
   async ensureDiskLoaded() {
     if (this.diskLoaded) return this.cachedEnvelope
-    this.diskLoaded = true
+    if (this.diskLoadPromise) return this.diskLoadPromise
     const file = this.snapshotCachePath()
-    if (!file) return null
-    try {
-      const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
-      if (parsed && parsed.version === 1 && parsed.snapshot && typeof parsed.snapshot === 'object') {
-        this.cachedEnvelope = {
-          version: 1,
-          etag: String(parsed.etag || ''),
-          fetchedAt: Number(parsed.fetchedAt) || 0,
-          snapshot: parsed.snapshot
-        }
-      }
-    } catch {
-      // 忽略缺失或损坏的本地缓存
+    if (!file) {
+      this.diskLoaded = true
+      return null
     }
-    return this.cachedEnvelope
+    this.diskLoadPromise = (async () => {
+      try {
+        const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
+        if (parsed && parsed.version === 1 && parsed.snapshot && typeof parsed.snapshot === 'object') {
+          this.cachedEnvelope = {
+            version: 1,
+            etag: String(parsed.etag || ''),
+            fetchedAt: Number(parsed.fetchedAt) || 0,
+            snapshot: parsed.snapshot
+          }
+        }
+      } catch {
+        // 忽略缺失或损坏的本地缓存
+      } finally {
+        this.diskLoaded = true
+        this.diskLoadPromise = null
+      }
+      return this.cachedEnvelope
+    })()
+    return this.diskLoadPromise
   }
 
   async persistEnvelope(envelope) {
@@ -418,6 +428,7 @@ export class CnPriceDbProvider extends PriceProvider {
     const existing = this.cachedEnvelope
     const age = existing ? this.now() - Number(existing.fetchedAt || 0) : Infinity
     const canReuse = Boolean(existing?.snapshot)
+      && age >= 0
       && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
     if (canReuse) {
       return {

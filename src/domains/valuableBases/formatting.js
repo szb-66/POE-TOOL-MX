@@ -56,9 +56,32 @@ export function buildMarketRateSignature(marketData) {
   return `${div.toFixed(4)}|${alt.toFixed(4)}|${aug.toFixed(4)}`
 }
 
-export function shouldRefreshAltCombosAfterMarket(currentCurrencyPrices, marketData) {
+export function resolveValuableBasesChaosPerDivine({
+  isInternational = false,
+  marketChaosPerDivine = 0,
+  altChaosPerDivine = 0,
+  scope = 'alt'
+} = {}) {
+  const marketRate = Number(marketChaosPerDivine) || 0
+  const altRate = Number(altChaosPerDivine) || 0
+  if (scope === 'market') {
+    if (marketRate > 0) return marketRate
+    return isInternational && altRate > 0 ? altRate : 0
+  }
+  // Tab 2 (alt combos) & local server trade quotes:
+  // In CN mode, NEVER fall back to or be overwritten by international poe.ninja Tab 1 rate.
+  if (!isInternational) {
+    return altRate > 0 ? altRate : 0
+  }
+  return altRate > 0 ? altRate : (marketRate > 0 ? marketRate : 0)
+}
+
+const CN_ALT_COMBO_PRICE_SOURCES = new Set(['cn-currency', 'cn-price-db', 'crafting-override'])
+
+export function shouldRefreshAltCombosAfterMarket(currentCurrencyPrices, marketData, { isInternational = true } = {}) {
+  if (!isInternational) return false
   if (!marketData || typeof marketData !== 'object') return false
-  if (currentCurrencyPrices?.source === 'cn-currency') return false
+  if (CN_ALT_COMBO_PRICE_SOURCES.has(String(currentCurrencyPrices?.source || ''))) return false
   const rates = marketData.currencyRates || {}
   const nextDiv = Number(rates.chaosPerDivine || marketData.chaosPerDivine) || 0
   const nextAlt = Number(rates.alterationChaos) || 0

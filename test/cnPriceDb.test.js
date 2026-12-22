@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { getServer, featureAvailability, serverContext } from '../shared/serverMode.js'
 import { isChallengeCurrencyIsolatedLeague as sharedIsIsolatedLeague } from '../shared/leagueScope.js'
 import { isLiveMarketLookupSupportedItem, isRemoveOnlyTabName } from '../shared/stashValuation.js'
@@ -33,8 +33,11 @@ import { StashValuationService } from '../electron/modules/stashValuation/servic
 import { createMapTrackerPriceAdapter } from '../electron/modules/mapTracker/priceAdapter.js'
 import { CraftingPriceService } from '../electron/modules/crafting/priceService.js'
 import { CnDcRateService } from '../electron/modules/faustus/cnDcRate.js'
+import { InternationalDcRateService } from '../electron/modules/faustus/internationalDcRate.js'
 import { FaustusManager } from '../electron/modules/faustus/manager.js'
+import { ValuableBasesNinjaClient } from '../electron/modules/valuableBases/ninjaClient.js'
 import { ValuableBasesService } from '../electron/modules/valuableBases/service.js'
+import { PoeNinjaPriceProvider } from '../electron/modules/stashValuation/priceProvider.js'
 import { CostEstimator } from '../electron/modules/pobAdvisor/costEstimator.js'
 
 const SAMPLE_SNAPSHOT = Object.freeze({
@@ -760,7 +763,8 @@ test('mapTracker、crafting、faustus、valuableBases、pobAdvisor 全链路消�
     // 2. crafting/priceService: 通过 CnPriceDbProvider 刷新，不直连 poecurrency.top
     const craftingPrices = new CraftingPriceService({
       storageRoot: path.join(tmpDir, 'crafting'),
-      cnPriceDbProvider: provider
+      cnPriceDbProvider: provider,
+      now: () => Date.parse('2026-12-20T04:00:00.000Z')
     })
     await craftingPrices.initialize()
     const craftSnap = await craftingPrices.refresh({ force: true })
@@ -851,7 +855,8 @@ test('盲审回归 P0-1：非标准赛季（永久 / 专家 / 无情 / 独狼）
     const craftingPrices = new CraftingPriceService({
       storageRoot: path.join(tmpDir, 'crafting'),
       cnPriceDbProvider: provider,
-      getLeague: () => activeLeague
+      getLeague: () => activeLeague,
+      now: () => Date.parse('2026-12-20T04:00:00.000Z')
     })
     await craftingPrices.initialize()
     const s31Snap = await craftingPrices.refresh({ force: true })
@@ -1345,4 +1350,163 @@ test('审查回归：国服 PriceCheckService.currentDcRate 严守赛季匹配 &
   assert.equal(stashSvc.resolveEffectiveChaosPerDivine('永久区', 0), 410, '国服永久区应回退本服 trade-sample 汇率')
   assert.equal(stashSvc.resolveEffectiveChaosPerDivine('S31赛季（专家）', 0), 0, '国服专家区不可采信 cn-price-db 汇率')
   assert.equal(stashSvc.resolveEffectiveChaosPerDivine('S31赛季', 395), 395)
+})
+
+test('[Spec-P1-13] 并发冷启动读盘单飞串行化 & 系统时钟回拨（age < 0）不锁死缓存与冷却', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'cn-p1-13-'))
+  try {
+    // 1. CnPriceDbProvider: 并发冷启动 ensureDiskLoaded 共享单飞读盘，绝不返回空缓存；时钟回拨穿透缓存与冷却
+    const cnCacheDir = path.join(tmpDir, 'cn-cache')
+    let cnNow = Date.parse('2026-12-20T04:00:00.000Z')
+    const seedProvider = new CnPriceDbProvider({
+      config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+      cacheDir: cnCacheDir,
+      now: () => cnNow,
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers({ etag: '"e-seed"' }),
+        json: async () => SAMPLE_SNAPSHOT
+      })
+    })
+    await seedProvider.fetchSnapshot({ force: true })
+
+    let cnFetchCount = 0
+    const coldProvider = new CnPriceDbProvider({
+      config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+      cacheDir: cnCacheDir,
+      now: () => cnNow,
+      fetchImpl: async () => {
+        cnFetchCount += 1
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers({ etag: '"e-fresh"' }),
+          json: async () => SAMPLE_SNAPSHOT
+        }
+      }
+    })
+    const [r1, r2, r3] = await Promise.all([
+      coldProvider.loadCachedCatalog('S31赛季'),
+      coldProvider.loadCachedCatalog('S31赛季'),
+      coldProvider.ensureDiskLoaded()
+    ])
+    assert.ok(r1 && r1.chaosPerDivine === 395, '并发冷启动第一个调用方必须等到磁盘缓存读完')
+    assert.ok(r2 && r2.chaosPerDivine === 395, '并发冷启动第二个调用方不得因提前置位读到 null')
+    assert.ok(r3?.snapshot, '并发 ensureDiskLoaded 必须共享单飞结果')
+
+    // 时钟回拨（now < fetchedAt -> age < 0）时，普通与强制刷新均不可被旧缓存锁死
+    cnNow -= 3_600_000
+    const rolledRes = await coldProvider.fetchSnapshot({ force: true })
+    assert.equal(cnFetchCount, 1, '时钟回拨后 force 刷新必须穿透冷却重新请求')
+    assert.equal(rolledRes.fromCache, false)
+
+    // 2. InternationalDcRateService: 并发冷启动 ensureLoaded 单飞 & 时钟回拨不锁死
+    const dcFile = path.join(tmpDir, 'intl-dc-cache.json')
+    let dcNow = Date.parse('2026-12-20T04:00:00.000Z')
+    await writeFile(dcFile, JSON.stringify({
+      leagues: { items: [{ id: 'Settlers', name: 'Settlers' }], fetchedAt: dcNow },
+      rates: { Settlers: { rawChaosPerDivine: 165, fetchedAt: dcNow } }
+    }), 'utf8')
+    let dcFetchCalls = 0
+    const dcService = new InternationalDcRateService({
+      server: getServer('international'),
+      cacheFile: dcFile,
+      now: () => dcNow,
+      fetchImpl: async (url) => {
+        dcFetchCalls += 1
+        if (url.includes('leagues') || url.includes('index-state')) {
+          return { ok: true, status: 200, json: async () => [{ id: 'Settlers', text: 'Settlers' }] }
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ lines: [{ currencyTypeName: 'Divine Orb', chaosEquivalent: 170 }] })
+        }
+      }
+    })
+    const [d1, d2] = await Promise.all([
+      dcService.fetchRate({ league: 'Settlers' }),
+      dcService.fetchRate({ league: 'Settlers' })
+    ])
+    assert.equal(d1.chaosPerDivine, 165)
+    assert.equal(d2.chaosPerDivine, 165)
+    assert.equal(dcFetchCalls, 0, '并发冷启动命中本地磁盘缓存，无需多余网络请求')
+
+    dcNow -= 3_600_000
+    const dcAfterRollback = await dcService.fetchRate({ league: 'Settlers', force: true })
+    assert.ok(dcFetchCalls >= 1, '时钟回拨后国际服 D/C 汇率必须穿透缓存与冷却')
+    assert.equal(dcAfterRollback.chaosPerDivine, 170)
+
+    // 3. ValuableBasesNinjaClient: 并发冷启动 ensureLeaguesLoaded & 时钟回拨不产生异常大冷却倒计时
+    const vbCacheDir = path.join(tmpDir, 'vb-ninja')
+    let vbNow = Date.parse('2026-12-20T04:00:00.000Z')
+    const seedNinja = new ValuableBasesNinjaClient({ cacheDir: vbCacheDir, now: () => vbNow })
+    seedNinja.leaguesCache = { items: [{ id: 'Settlers', name: 'Settlers' }], fetchedAt: vbNow }
+    await seedNinja.persistLeagues()
+    await seedNinja.saveCachedSnapshot('Settlers', {
+      version: 1,
+      league: 'Settlers',
+      fetchedAt: vbNow,
+      updatedAt: new Date(vbNow).toISOString(),
+      chaosPerDivine: 160,
+      currencyRates: { chaosPerDivine: 160, alterationChaos: 0.2, augmentationChaos: 0.05 },
+      items: []
+    })
+
+    let vbFetchCalls = 0
+    const coldNinja = new ValuableBasesNinjaClient({
+      cacheDir: vbCacheDir,
+      now: () => vbNow,
+      fetchImpl: async (url) => {
+        vbFetchCalls += 1
+        if (url.includes('index-state') || url.includes('leagues')) {
+          return { ok: true, status: 200, json: async () => ({ economyLeagues: [{ name: 'Settlers', url: 'settlers' }] }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ lines: [], items: [] }) }
+      }
+    })
+    const [l1, l2] = await Promise.all([
+      coldNinja.listLeagues(),
+      coldNinja.listLeagues()
+    ])
+    assert.equal(l1[0]?.id, 'Settlers')
+    assert.equal(l2[0]?.id, 'Settlers')
+    assert.equal(vbFetchCalls, 0)
+
+    vbNow -= 86_400_000
+    const snapAfterRollback = await coldNinja.fetchSnapshot({ league: 'Settlers', force: true })
+    assert.ok(vbFetchCalls >= 1, '时钟回拨后 poe.ninja 快照必须重新拉取而非被负 age 锁死')
+    assert.equal(snapAfterRollback.cooldownRemainingSec || 0, 0)
+
+    // 4. PoeNinjaPriceProvider (stashValuation): 时钟回拨使 catalog 与 pairQuotes 缓存失效
+    const stashCacheDir = path.join(tmpDir, 'stash-ninja')
+    let stashNow = Date.parse('2026-12-20T04:00:00.000Z')
+    let stashFetchCalls = 0
+    const stashProvider = new PoeNinjaPriceProvider({
+      cacheDir: stashCacheDir,
+      now: () => stashNow,
+      fetchImpl: async () => {
+        stashFetchCalls += 1
+        return { ok: true, status: 200, json: async () => ({ core: { rates: { divine: 1 / 160 } }, lines: [], items: [] }) }
+      }
+    })
+    await stashProvider.saveCachedCatalog('Settlers', {
+      version: 1,
+      league: 'Settlers',
+      fetchedAt: stashNow,
+      chaosPerDivine: 160,
+      indexes: { exactByName: {} }
+    })
+    await stashProvider.saveCachedPairQuotes('Settlers', {
+      'exact:divine': { fetchedAt: stashNow, detailsId: 'divine', exchangeType: 'Currency', chaos: { value: 160 }, divine: null }
+    })
+    stashNow -= 3_600_000
+    const rolledPairs = await stashProvider.loadCachedPairQuotes('Settlers')
+    assert.deepEqual(rolledPairs, {}, '时钟回拨后双价缓存条目必须判定过期')
+    await stashProvider.fetchLeaguePrices({ league: 'Settlers', force: true })
+    assert.ok(stashFetchCalls > 0, '时钟回拨后 stashValuation 价格库必须穿透冷却重新拉取')
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true })
+  }
 })

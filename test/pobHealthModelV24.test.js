@@ -29,7 +29,11 @@ import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/p
 import { TradeAdvisor, pickBetterVariantOutcome, sortTradeCandidates } from '../electron/modules/pobAdvisor/tradeAdvisor.js'
 import { runLocalOptimizers } from '../electron/modules/pobAdvisor/optimizers.js'
 import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
-import { formatHealthPillarSummary, formatSwapHealthDisplay } from '../src/domains/pobAdvisor/swapHealthDisplay.js'
+import {
+  formatHealthPillarSummary,
+  formatSwapHealthDisplay,
+  resolveDiagnosticsHeaderVerdict
+} from '../src/domains/pobAdvisor/swapHealthDisplay.js'
 
 function makeHealthySnapshot(overrides = {}) {
   const baseMetrics = {
@@ -3140,4 +3144,95 @@ test('GPT non-blocking regression (71df24b3 audit): recalculate & analyze distin
     electronApi.pobAdvisor.cancelTask = origCancelTask
     store.syncMinionDraftFromReport = origSyncMinion
   }
+})
+
+test('[Spec-P1-4 / Spec-P2-3] evaluateSwapHealthImpact uses rawAfterSnap for lightweight afterEval and DiagnosticsSummary top-bar verdict aligns with healthModel blockers', () => {
+  // 1. [Spec-P1-4] Lightweight swap replacing a "Hits can't be Evaded" weapon with a normal weapon (no afterSnapshot):
+  //    Even when an unrelated non-critical field (e.g. armour) is asymmetric and masked, afterEval MUST evaluate rawAfterSnap
+  //    (with the replacement weapon text, NOT stale baseSnapshot weapon text) so no false drift occurs and the low hitChance is detected!
+  const baseSnap = makeHealthySnapshot({
+    summary: { level: 95, className: 'Duelist', ascendClassName: 'Slayer', mainSocketGroup: 1, mainActiveSkill: 1, mainSkillName: 'Smite' },
+    metrics: {
+      isAttackSkill: true,
+      hitChance: 100,
+      hitChanceKnown: true,
+      cannotBeEvaded: undefined,
+      armour: 18_000,
+      armourKnown: true
+    },
+    slots: [
+      {
+        slotName: 'Weapon 1',
+        equipped: true,
+        name: 'Crafted Foil',
+        baseName: 'Jewelled Foil',
+        rawText: 'Rarity: RARE\nCrafted Foil\nJewelled Foil\nHits can\'t be Evaded\n+25% increased Attack Speed'
+      }
+    ]
+  })
+  const beforeMetrics = { ...baseSnap.metrics }
+  const afterMetrics = {
+    ...baseSnap.metrics,
+    hitChance: 82,
+    hitChanceKnown: true,
+    cannotBeEvaded: undefined,
+    armour: undefined,
+    armourKnown: false
+  }
+  const replacementRawText = 'Rarity: RARE\nNew Foil\nJewelled Foil\n+30% increased Attack Speed\n+120% increased Physical Damage'
+
+  const swap = evaluateSwapHealthImpact(baseSnap, beforeMetrics, afterMetrics, {}, {
+    slotName: 'Weapon 1',
+    replacementRawText
+  })
+  assert.equal(
+    swap.incomparableReasons.some(r => /后态原分或缺陷失真|改变后态阻断项/.test(r)),
+    false,
+    `afterSnapForEval must use rawAfterSnap instead of stale baseSnapshot (got reasons: ${swap.incomparableReasons.join('; ')})`
+  )
+  assert.ok(
+    swap.rawAfterScore < swap.rawBeforeScore,
+    'losing Hits cannot be Evaded with 82% hitChance must drop rawAfterScore'
+  )
+
+  // 2. [Spec-P2-3] DiagnosticsSummary top-bar verdict aligns with healthModel blockers/defects
+  const noDpsSnap = makeHealthySnapshot({
+    metrics: {
+      primaryDps: 0,
+      totalDps: 0,
+      combinedDps: 0,
+      totalDotDps: 0
+    }
+  })
+  const hmNoDps = evaluateBuildHealth(noDpsSnap)
+  assert.ok(hmNoDps.blockers.some(b => b.code === 'NO_EFFECTIVE_DPS'))
+  const summaryNoDps = formatHealthPillarSummary(hmNoDps)
+  const verdictNoDps = resolveDiagnosticsHeaderVerdict(
+    { healthScore: hmNoDps.healthScoreInt, criticalCount: 0, warningCount: 0, findings: [] },
+    summaryNoDps
+  )
+  assert.equal(verdictNoDps.tone, 'danger')
+  assert.ok(verdictNoDps.criticalCount >= 1)
+  assert.doesNotMatch(verdictNoDps.verdictTag, /0 红线|构筑健康/)
+  assert.match(verdictNoDps.verdictTag, /关键阻断/)
+
+  const uncastableSnap = makeHealthySnapshot({
+    metrics: {
+      mana: 800,
+      manaUnreserved: 10,
+      manaUnreservedKnown: true,
+      manaCost: 45,
+      effectiveCastPool: 10,
+      effectiveCastPoolKnown: true
+    }
+  })
+  const hmUncastable = evaluateBuildHealth(uncastableSnap)
+  assert.ok(hmUncastable.blockers.some(b => b.code === 'SKILL_UNCASTABLE'))
+  const verdictUncastable = resolveDiagnosticsHeaderVerdict(
+    { healthScore: hmUncastable.healthScoreInt, criticalCount: 0, warningCount: 1, findings: [{ severity: 'warning', title: '未保留魔力低于主技能蓝耗' }] },
+    formatHealthPillarSummary(hmUncastable)
+  )
+  assert.equal(verdictUncastable.tone, 'danger')
+  assert.ok(verdictUncastable.criticalCount >= 1)
+  assert.match(verdictUncastable.verdictTag, /关键阻断/)
 })

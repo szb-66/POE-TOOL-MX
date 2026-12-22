@@ -1767,3 +1767,151 @@ Adds 60 to 120 Lightning Damage
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('[Spec-P0-2 / Spec-P1-5 / Standards-P1-3] background online recovery before status load never misjudges modeMismatch or freezes UI, mode switch & concurrent task guard recovery cleanly, and AuraCombatConfigPanel mercenary controls use hasActiveTask', async () => {
+  const { electronApi } = await import('../src/api/electron.js')
+  const { usePobAdvisorStore } = await import('../src/domains/pobAdvisor/advisorStore.js')
+
+  // 1. [Spec-P0-2] Fresh store (status.loaded === false, status.computeMode === null) on Home page
+  const origPobAdvisorApi = electronApi.pobAdvisor
+  try {
+    setActivePinia(createPinia())
+    const store = usePobAdvisorStore()
+    assert.equal(store.status.loaded, false)
+    assert.equal(store.status.computeMode, null)
+
+    const notifications = []
+    store.installGlobalListeners({ onTaskFinishedNotify: ev => notifications.push(ev) })
+    store.advisorPageVisible = false
+
+    // Background recovery emits online progress before refreshStatus() was ever called
+    store.setProgress({
+      taskId: 'task-bg-rec-1',
+      jobId: 'job-bg-rec-1',
+      mode: 'online',
+      recovered: true,
+      jobStatus: 'running',
+      stage: 'load',
+      percent: 40,
+      message: '恢复中的在线任务'
+    })
+    assert.equal(store.hasActiveTask, true)
+    assert.equal(store.taskState.recovered, true)
+
+    // Task finishes while still on Home page (status.loaded is STILL false!)
+    store.applyTaskFinished({
+      taskId: 'task-bg-rec-1',
+      jobId: 'job-bg-rec-1',
+      kind: 'analyze',
+      mode: 'online',
+      recovered: true,
+      success: true,
+      cancelled: false,
+      resultSummary: '在线构筑分析已完成',
+      report: {
+        sessionId: 'sess-bg-recovered-1',
+        sourceLabel: 'HomePageRecoveredHero',
+        computeMode: 'online',
+        snapshot: makeSampleSnapshot()
+      }
+    })
+    assert.equal(store.report?.sessionId, 'sess-bg-recovered-1', 'recovered online report must NOT be dropped due to unloaded status defaulting to local')
+    assert.equal(store.hasActiveTask, false, 'taskState.active must cleanly reset after recovered finish')
+    assert.equal(notifications.length, 1, 'recovered online finish must still fire notification')
+
+    // Even if modeMismatch is true (status loaded as local) for an active recovered task, resetActiveTaskFlags MUST still close out
+    store.status.loaded = true
+    store.status.computeMode = 'local'
+    store.taskState = {
+      ...store.taskState,
+      active: true,
+      taskId: 'task-bg-rec-2',
+      mode: 'online',
+      recovered: true
+    }
+    store.applyTaskFinished({
+      taskId: 'task-bg-rec-2',
+      jobId: 'job-bg-rec-2',
+      kind: 'analyze',
+      mode: 'online',
+      recovered: true,
+      success: true,
+      cancelled: false,
+      report: {
+        sessionId: 'sess-bg-should-ignore',
+        sourceLabel: 'ShouldIgnore',
+        computeMode: 'online',
+        snapshot: makeSampleSnapshot()
+      }
+    })
+    assert.equal(store.report?.sessionId, 'sess-bg-recovered-1', 'explicit local mode must reject mismatched online report')
+    assert.equal(store.hasActiveTask, false, 'mismatched recovered finish must STILL reset active task flags so UI never freezes')
+  } finally {
+    electronApi.pobAdvisor = origPobAdvisorApi
+  }
+
+  // 2. [Spec-P1-5] setComputeMode bumps operationEpoch even when activeTask === null, and recovery aborts cleanly on mode switch or concurrent task without unhandled rejection
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pob-p1-5-'))
+  try {
+    let releaseGetJob = null
+    const probeClient = {
+      async getStatus() { return { available: true, reachable: true, state: 'online', pobVersion: '2.68.0' } },
+      async getJob() {
+        return await new Promise(resolve => { releaseGetJob = resolve })
+      },
+      async cancelJob() { return { cancelled: true } }
+    }
+    const svc = new PobAdvisorService({
+      userData: tmpDir,
+      serverId: 'cn',
+      runtime: {
+        async inspectEnvironment() { return { pobInstalled: true, pobDir: tmpDir, pobVersion: '2.68.0', pythonReady: true, ready: true } },
+        dispose() {}
+      },
+      onlineClient: probeClient
+    })
+    await svc.setComputeMode({ mode: 'online' })
+    await svc.onlineProvider.persistActiveJob({
+      jobId: 'job-race-switch',
+      jobToken: 'tok-race-switch',
+      jobType: 'evaluate_patches',
+      taskKind: 'bundle',
+      context: { kind: 'bundle', sourceLabel: 'RaceHero', itemTitles: ['A'], patchCount: 1 }
+    })
+
+    const epochBefore = svc.operationEpoch
+    const recoveryKickoff = svc.recoverPersistedOnlineJobIfNeeded()
+    await recoveryKickoff
+    assert.ok(svc.recoveryPromise, 'recovery should be awaiting getJob')
+
+    // Switch online -> local while activeTask is null and getJob is still in-flight
+    await svc.setComputeMode({ mode: 'local' })
+    assert.ok(svc.operationEpoch > epochBefore, 'setComputeMode must bump operationEpoch even when activeTask is null')
+
+    // Resolve getJob after mode switched to local -> must NOT start an online active task
+    releaseGetJob({ status: 'running' })
+    if (svc.recoveryPromise) await svc.recoveryPromise
+    assert.equal(svc.activeTask, null, 'recovery must abort cleanly after online->local switch during getJob')
+    assert.equal(svc.resolveEffectiveComputeMode(), 'local')
+
+    // Also verify starting another activeTask during await getJob does NOT throw UnhandledPromiseRejection
+    await svc.setComputeMode({ mode: 'online' })
+    let releaseGetJob2 = null
+    probeClient.getJob = async () => await new Promise(resolve => { releaseGetJob2 = resolve })
+    await svc.recoverPersistedOnlineJobIfNeeded()
+    const competingTask = svc.beginActiveTask({ kind: 'analyze', mode: 'online', label: 'NewTask' })
+    releaseGetJob2({ status: 'running' })
+    if (svc.recoveryPromise) await svc.recoveryPromise
+    assert.equal(svc.activeTask?.id, competingTask.id, 'recovery must yield cleanly to newer activeTask without throwing')
+    svc.finishActiveTask(competingTask, { success: false, cancelled: true })
+    await svc.dispose()
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+
+  // 3. [Standards-P1-3] AuraCombatConfigPanel mercenary controls and submit/remove guards must all use store.hasActiveTask
+  const panelSrc = await fs.readFile(path.resolve('src/domains/pobAdvisor/AuraCombatConfigPanel.vue'), 'utf8')
+  assert.doesNotMatch(panelSrc, /store\.recalculating\s*\|\|\s*store\.analyzing/, 'AuraCombatConfigPanel must not use legacy recalculating||analyzing guard')
+  assert.match(panelSrc, /function applyMercenaryConfig\(\)\s*\{\s*if \(store\.hasActiveTask\) return/)
+  assert.match(panelSrc, /function removeMercenary\(\)\s*\{\s*if \(store\.hasActiveTask\) return/)
+})

@@ -680,7 +680,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (!activeTask) return
       claimActiveTaskOwner(this)
       const kind = activeTask.kind || 'analyze'
-      const mode = activeTask.mode || this.computeMode
+      const normalizedActiveMode = normalizeComputeMode(activeTask.mode)
+      if (!this.status.loaded && !this.status.computeMode && normalizedActiveMode) {
+        this.status.computeMode = normalizedActiveMode
+      }
+      const mode = normalizedActiveMode || this.computeMode
       this.taskState = {
         ...createEmptyTaskState(),
         active: true,
@@ -744,6 +748,12 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       // Never revive an inactive/cancelled task from a late out-of-order progress packet
       if (!this.hasActiveTask && !progress.recovered) {
         return
+      }
+      if (progress.recovered && !this.status.loaded && !this.status.computeMode) {
+        const recoveredMode = normalizeComputeMode(progress.mode)
+        if (recoveredMode) {
+          this.status.computeMode = recoveredMode
+        }
       }
       if (progress.message) this.progressText = progress.message
       if (progress.phase) this.progressPhase = progress.phase
@@ -838,7 +848,20 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (this.taskState.jobId && (!finished.taskId || finished.taskId === this.taskState.taskId)) {
         rememberRetiredId(meta.retiredJobIds, this.taskState.jobId)
       }
-      const modeMismatch = Boolean(finished.mode && finished.mode !== this.computeMode)
+      const knownComputeMode = this.status.loaded ? normalizeComputeMode(this.status.computeMode) : null
+      const modeMismatch = Boolean(
+        finished.mode && (
+          knownComputeMode
+            ? finished.mode !== knownComputeMode
+            : (!finished.recovered && finished.mode !== this.computeMode)
+        )
+      )
+      if (finished.recovered && !modeMismatch && !this.status.loaded && !this.status.computeMode) {
+        const recoveredMode = normalizeComputeMode(finished.mode)
+        if (recoveredMode) {
+          this.status.computeMode = recoveredMode
+        }
+      }
       const kindMismatch = Boolean(
         !finished.recovered &&
         finished.kind &&
@@ -888,7 +911,13 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.syncMinionDraftFromReport(meta.pendingPreviousReport)
         meta.pendingPreviousReport = null
       }
-      if (finished.recovered && !modeMismatch) {
+      const shouldResetRecoveredTask = Boolean(
+        finished.recovered && (
+          !modeMismatch ||
+          (this.taskState.recovered && (!finished.taskId || !this.taskState.taskId || finished.taskId === this.taskState.taskId))
+        )
+      )
+      if (shouldResetRecoveredTask) {
         this.resetActiveTaskFlags()
       }
       if (!finished.cancelled && canApplyResult && typeof globalNotifyCallback === 'function') {

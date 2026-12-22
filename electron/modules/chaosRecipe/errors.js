@@ -17,8 +17,8 @@ export const CHAOS_ERROR_CODES = Object.freeze({
 })
 
 export class ChaosRecipeError extends Error {
-  constructor(code, message, details = {}) {
-    super(message)
+  constructor(code, message, details = {}, options = undefined) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined)
     this.name = 'ChaosRecipeError'
     this.code = code
     this.details = details

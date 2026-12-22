@@ -481,3 +481,49 @@ test('fetch 阶段失败与前往藏身处网络失败同样映射到可读的�
   assert.ok(mappedTimeout.message.includes('网络代理 / 加速器'))
   assert.equal(mappedTimeout.details?.networkKind, 'timeout')
 })
+
+test('[Spec-P2-2] classifyTradeNetworkError inspects details.causeCode/causeName and ChaosRecipeError preserves cause chain so fatal DNS/proxy/TLS errors are never misclassified as retryable fetch failed', () => {
+  const dnsWrapped = new ChaosRecipeError(
+    CHAOS_ERROR_CODES.NETWORK_ERROR,
+    '无法连接国际服交易接口：fetch failed',
+    { rawMessage: 'fetch failed', causeCode: 'ENOTFOUND', causeName: 'Error' }
+  )
+  const dnsClass = classifyTradeNetworkError(dnsWrapped)
+  assert.equal(dnsClass?.kind, 'dns')
+  assert.equal(dnsClass?.tag, 'ENOTFOUND')
+  assert.equal(dnsClass?.retryable, false)
+  assert.equal(isRetryableTradeTransportError(dnsWrapped), false)
+
+  const proxyWrapped = new ChaosRecipeError(
+    CHAOS_ERROR_CODES.NETWORK_ERROR,
+    '无法连接国际服交易接口：fetch failed',
+    { rawMessage: 'fetch failed', causeCode: 'ECONNREFUSED', causeName: 'Error' }
+  )
+  const proxyClass = classifyTradeNetworkError(proxyWrapped)
+  assert.equal(proxyClass?.kind, 'proxy')
+  assert.equal(proxyClass?.retryable, false)
+
+  const tlsWrapped = new ChaosRecipeError(
+    CHAOS_ERROR_CODES.NETWORK_ERROR,
+    '无法连接国际服交易接口：fetch failed',
+    { rawMessage: 'fetch failed', causeCode: 'CERT_HAS_EXPIRED', causeName: 'Error' }
+  )
+  const tlsClass = classifyTradeNetworkError(tlsWrapped)
+  assert.equal(tlsClass?.kind, 'tls')
+  assert.equal(tlsClass?.retryable, false)
+
+  const timeoutByCauseName = new ChaosRecipeError(
+    CHAOS_ERROR_CODES.NETWORK_ERROR,
+    '无法连接国际服交易接口：fetch failed',
+    { rawMessage: 'fetch failed', causeName: 'ConnectTimeoutError' }
+  )
+  const timeoutClass = classifyTradeNetworkError(timeoutByCauseName)
+  assert.equal(timeoutClass?.kind, 'timeout')
+  assert.equal(timeoutClass?.retryable, true)
+
+  const rootCause = Object.assign(new Error('getaddrinfo EAI_AGAIN www.pathofexile.com'), { code: 'EAI_AGAIN' })
+  const withCause = new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, '无法连接国际服交易接口：fetch failed', {}, { cause: rootCause })
+  assert.equal(withCause.cause, rootCause)
+  assert.equal(classifyTradeNetworkError(withCause)?.kind, 'dns')
+  assert.equal(isRetryableTradeTransportError(withCause), false)
+})
