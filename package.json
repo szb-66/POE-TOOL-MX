@@ -1,6 +1,6 @@
 {
   "name": "poe-cn-helper",
-  "version": "2.6.4",
+  "version": "2.7.0",
   "license": "GPL-3.0-or-later",
   "description": "流放之路物品制作助手工具",
   "type": "module",
@@ -102,7 +102,12 @@
       {
         "from": ".runtime/localization-helper",
         "to": "localization-helper",
-        "filter": ["**/*", "!**/*.pdb", "!MarketLocalizationSelfTest.*", "!*.xml"]
+        "filter": [
+          "**/*",
+          "!**/*.pdb",
+          "!MarketLocalizationSelfTest.*",
+          "!*.xml"
+        ]
       },
       {
         "from": "src/assets/scripts/poe_runtime_common.py",
