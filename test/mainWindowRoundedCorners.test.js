@@ -137,7 +137,7 @@ test('主窗口在最大化、还原、全屏、恢复及刷新时准确同步�
   win.emit('resized')
   assert.equal(win.sentMessages.filter(m => m.channel === 'window-state-changed').length, stateMsgCountBeforeResize)
 
-  // F5 刷新后 did-finish-load 强制重发最新状态
+  // 页面重载后 did-finish-load 强制重发最新状态
   win.maximized = true
   win.webContents.emit('did-finish-load')
   assert.deepEqual(

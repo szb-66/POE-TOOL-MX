@@ -566,9 +566,13 @@ test('Ctrl+Shift+R 触发强制刷新', () => {
   assert.equal(getReloadAction(keyDown('r', { control: true, shift: true })), 'force-reload')
 })
 
-test('F5 触发普通刷新', () => {
-  assert.equal(getReloadAction(keyDown('F5')), 'reload')
-  assert.equal(getReloadAction(keyDown('f5')), 'reload')
+test('F5（含修饰键组合）不再触发页面刷新', () => {
+  assert.equal(getReloadAction(keyDown('F5')), null)
+  assert.equal(getReloadAction(keyDown('f5')), null)
+  assert.equal(getReloadAction(keyDown('F5', { control: true })), null)
+  assert.equal(getReloadAction(keyDown('F5', { shift: true })), null)
+  assert.equal(getReloadAction(keyDown('F5', { alt: true })), null)
+  assert.equal(getReloadAction(keyDown('F5', { meta: true })), null)
 })
 
 test('其他按键与抬起事件不触发刷新', () => {

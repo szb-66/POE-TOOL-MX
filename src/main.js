@@ -8,6 +8,9 @@ import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/notification/style/css'
 import './styles/index.less'
 import { syncMainWindowTheme } from './theme/mainWindowTheme'
+import { installDisableF5RefreshGuard } from './utils/disableF5Refresh'
+
+installDisableF5RefreshGuard()
 
 let rendererMounted = false
 
