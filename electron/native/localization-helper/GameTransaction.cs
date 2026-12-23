@@ -60,6 +60,7 @@ public sealed partial class GameTransaction {
         cacheRoot = FullDirectory(storageRoot);
         config = Path.GetFullPath(configPath);
         ClientKind = Program.DetectClientKind(game);
+        if (ClientKind == "wegame_cn") throw new UserError("所选目录为国服客户端，游戏汉化仅支持国际服客户端", "cn_client_unsupported");
         ggpkPath = Path.Combine(game, "Content.ggpk");
         index = Path.Combine(game, "Bundles2", "_.index.bin");
         if (!IsStandalone) {

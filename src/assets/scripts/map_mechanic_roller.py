@@ -738,6 +738,40 @@ def _compact_decision_for_event(decision: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+GREEN_MASK_STREAK_THRESHOLD = 3
+GREEN_MASK_MIN_PIXELS = 80
+GREEN_MASK_MAX_EFFECTIVE_AFFIXES = 1
+
+
+def evaluate_green_mask_streak(
+    prev_streak: int,
+    obs: dict[str, Any] | None,
+    *,
+    already_emitted: bool = False,
+) -> tuple[int, dict[str, Any] | None]:
+    """检测卡片正文是否连续多帧因大量绿色像素被绿血条掩膜抑制而有效词缀极少/为空。"""
+    if not isinstance(obs, dict) or not obs.get("found"):
+        return prev_streak, None
+    if obs.get("unidentified") or obs.get("skippedBodyOcr") or obs.get("rarity") == "normal":
+        return 0, None
+    suppressed = bool(obs.get("healthbarSuppressed"))
+    green_px = int(obs.get("greenBarPixels") or 0)
+    affixes = obs.get("affixLines") or []
+    effective_count = len([line for line in affixes if str(line or "").strip()])
+    if suppressed and green_px >= GREEN_MASK_MIN_PIXELS and effective_count <= GREEN_MASK_MAX_EFFECTIVE_AFFIXES:
+        next_streak = prev_streak + 1
+        if next_streak >= GREEN_MASK_STREAK_THRESHOLD and not already_emitted:
+            return next_streak, {
+                "code": "green_color_mask",
+                "consecutiveFrames": next_streak,
+                "greenPixels": green_px,
+                "effectiveAffixCount": effective_count,
+                "message": "连续多帧检测到卡片正文大量绿色像素被绿血条过滤屏蔽且有效词缀极少，疑似使用了绿色词缀改色补丁；建议关闭绿色改色补丁或还原原版蓝字。",
+            }
+        return next_streak, None
+    return 0, None
+
+
 def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
     if not obs.get("found"):
         return {"found": False, "metrics": obs.get("metrics") or {}}
@@ -1653,6 +1687,8 @@ class MapMechanicRollerSession:
         match_already_previewed = False
         match_timing = {}
         invalid_click_guard_streak = 0
+        green_mask_empty_streak = 0
+        green_patch_hint_emitted = False
         matched_screen_regions: list[dict[str, Any]] = []
         card_screen_region: dict[str, int] | None = None
         last_window_bounds: dict[str, int] | None = None
@@ -2114,6 +2150,14 @@ class MapMechanicRollerSession:
                     last_observation = _compact_observation_for_event(obs)
                     compact_decision = _compact_decision_for_event(decision)
                     last_decision = compact_decision
+                    green_mask_empty_streak, green_patch_hint = evaluate_green_mask_streak(
+                        green_mask_empty_streak,
+                        obs,
+                        already_emitted=green_patch_hint_emitted,
+                    )
+                    if green_patch_hint is not None:
+                        green_patch_hint_emitted = True
+                        self.emit("affix_patch_hint", **green_patch_hint)
 
                     # 缺少通货采用多帧防抖复核：先安全移鼠排除光标/悬停框/Tooltip 遮挡，清空局部 ROI 与锁尺度确保全画面全尺度复核
                     if decision.get("stop") and decision.get("stopCode") == "missing_currency":

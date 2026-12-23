@@ -144,6 +144,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const lastStopCode = ref('')
   const lastStopReason = ref('')
   const lastError = ref('')
+  const affixPatchHint = ref(null)
   const lastObservation = ref(null)
   const lastDecision = ref(null)
   const recognitionHistory = ref([])
@@ -556,15 +557,23 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     }
 
     if (typeof payload.message === 'string') lastEventMessage.value = payload.message
+    if (payload.event === 'affix_patch_hint' && payload.affixPatchHint) {
+      affixPatchHint.value = cloneSnapshot(payload.affixPatchHint)
+    }
     if (payload.event === 'error' && payload.error) {
       lastError.value = String(payload.error)
     }
     if (payload.event === 'starting' || payload.event === 'started') {
       lastError.value = ''
+      affixPatchHint.value = null
       lastStopCode.value = ''
       lastStopReason.value = ''
     }
     return true
+  }
+
+  function clearAffixPatchHint() {
+    affixPatchHint.value = null
   }
 
   return {
@@ -582,6 +591,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     lastStopCode,
     lastStopReason,
     lastError,
+    affixPatchHint,
+    clearAffixPatchHint,
     lastObservation,
     lastDecision,
     recognitionHistory,

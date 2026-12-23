@@ -71,6 +71,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     if (localizationRevision === services.localization.getActiveRevision()) return
     localizationRevision = services.localization.getActiveRevision()
     services.priceCheckService.clear()
+    void services.affixPatchService?.checkInBackground?.({ force: false }).catch(() => {})
     void localizationStop.stopAll('localization-changed')
       .catch(error => startupLog.warn('localization', '汉化变更后停止任务失败', error))
     for (const window of BrowserWindow.getAllWindows()) {
@@ -120,6 +121,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     chaosRecipe: services.chaosRecipeService,
     priceCheck: services.priceCheckService,
     analysisRules: services.analysisRules,
+    affixPatch: services.affixPatchService,
     clientEvents: services.clientEventsService,
     mapTracker: services.mapTrackerService,
     mapTrackerOverlay: services.mapTrackerOverlay,
@@ -333,6 +335,10 @@ export function schedulePostWindowServices({
     void startupTrace.measure('client-events', () => services.clientEventsService.initialize())
       .then(() => { if (!isShuttingDown()) return services.mapTrackerService.initialize() })
       .catch(error => startupLog.warn('background-services', '后台服务初始化失败', error))
+    if (services.affixPatchService) {
+      void startupTrace.measure('affix-patch-check', () => services.affixPatchService.checkInBackground({ force: false }))
+        .catch(error => startupLog.warn('affix-patch', '启动后台检测词缀补丁失败', error))
+    }
   })
 
   setImmediate(() => {

@@ -23,6 +23,7 @@ public static class Program {
             if (!string.IsNullOrWhiteSpace(op) && Regex.IsMatch(op, @"^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant)) phase = op;
             object data = op switch {
                 "scan" => Scan(request),
+                "inspect-patches" => PatchInspector.Inspect(request),
                 "reconcile-standalone" => ReconcileStandalone(request),
                 "self-test" => SelfTest(),
                 "export" => Export(request),
@@ -100,8 +101,29 @@ public static class Program {
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
+    internal static bool IsTencentCnDirectory(string gameDirectory) {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
+        if (File.Exists(Path.Combine(full, "PathOfExileTencent.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64Tencent.exe"))) {
+            return true;
+        }
+        bool hasWeGameMarker =
+            File.Exists(Path.Combine(full, "wegame.ini")) ||
+            Directory.Exists(Path.Combine(full, "TCLS")) ||
+            Directory.Exists(Path.Combine(full, "rail_files")) ||
+            Directory.Exists(Path.Combine(full, "WeGameLauncher")) ||
+            Directory.Exists(Path.Combine(full, "AntiCheatExpert")) ||
+            File.Exists(Path.Combine(full, "PathOfExile_x64Base.dll"));
+        if (!hasWeGameMarker) return false;
+        return File.Exists(Path.Combine(full, "Bundles2", "_.index.bin"))
+            || File.Exists(Path.Combine(full, "Content.ggpk"))
+            || File.Exists(Path.Combine(full, "PathOfExile_x64.exe"))
+            || File.Exists(Path.Combine(full, "PathOfExile.exe"));
+    }
     internal static string DetectClientKind(string gameDirectory) {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
+        if (IsTencentCnDirectory(full)) {
+            return "wegame_cn";
+        }
         string? parentName = Directory.GetParent(full)?.Name;
         string? steamapps = Directory.GetParent(full)?.Parent?.FullName;
         bool isSteamLayout = string.Equals(parentName, "common", StringComparison.OrdinalIgnoreCase)
@@ -112,9 +134,7 @@ public static class Program {
             return "steam";
         }
         if (File.Exists(Path.Combine(full, "Content.ggpk"))
-            && (File.Exists(Path.Combine(full, "PathOfExile.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64.exe")))
-            && !File.Exists(Path.Combine(full, "PathOfExileTencent.exe"))
-            && !File.Exists(Path.Combine(full, "PathOfExile_x64Tencent.exe"))) {
+            && (File.Exists(Path.Combine(full, "PathOfExile.exe")) || File.Exists(Path.Combine(full, "PathOfExile_x64.exe")))) {
             return "standalone";
         }
         return "steam";
@@ -182,6 +202,7 @@ public static class Program {
             dataCases = LocalizationDataSelfTest.Run(),
             bundleCases = NativeBundleValidation.SelfTest(tempRoot),
             ggpkCases = GgpkArchive.SelfTest(tempRoot),
+            patchInspectorCases = PatchInspector.SelfTest(),
             transaction = GameTransaction.SelfTest(tempRoot)
         };
     }

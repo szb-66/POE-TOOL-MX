@@ -5138,6 +5138,7 @@ def analyze_mechanic_frame(
     body_ocr: list[dict[str, Any]] = []
     used_healthbar_suppression = False
     used_fast_rec = False
+    green_bar_pixels = 0
 
     if not skipped_body_ocr or include_title_ocr:
         ocr_engine = engine if engine is not None else get_ocr_engine()
@@ -5154,6 +5155,12 @@ def analyze_mechanic_frame(
         if not skipped_body_ocr:
             has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(work_body_bgr)
             if has_bar_intrusion:
+                try:
+                    gb_masks = _compute_body_color_masks(work_body_bgr)
+                    gb_inner = gb_masks["green_bar"][:-4, :] if work_body_bgr.shape[0] >= 36 else gb_masks["green_bar"]
+                    green_bar_pixels = int(np.count_nonzero(gb_inner))
+                except Exception:
+                    green_bar_pixels = 0
                 # 前置单次去血条后再跑主 OCR，彻底消除召唤流双倍整卡 OCR 耗时
                 clean_body = _build_healthbar_suppressed_body(work_body_bgr, bar_mask)
                 clean_divider_y = _find_body_divider_y(clean_body)
@@ -5272,6 +5279,7 @@ def analyze_mechanic_frame(
         "corrupted": corrupted,
         "detectedLanguage": detected_language,
         "healthbarSuppressed": used_healthbar_suppression,
+        "greenBarPixels": int(green_bar_pixels),
         "trayAnchoredRecovery": tray_anchored_recovery,
         "fastBodyOcr": used_fast_rec,
         "skippedBodyOcr": skipped_body_ocr,

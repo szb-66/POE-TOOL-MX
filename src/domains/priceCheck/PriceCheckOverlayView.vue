@@ -138,6 +138,11 @@
         </div>
       </section>
 
+      <div v-if="affixPatchHintText" class="affix-patch-hint" role="note" aria-live="polite">
+        <span class="affix-patch-hint-badge">补丁提示</span>
+        <span class="affix-patch-hint-text">{{ affixPatchHintText }}</span>
+      </div>
+
       <section v-if="state.status === 'identity-required'" class="panel identity-resolver">
         <h3>请选择未鉴定传奇</h3>
         <p>{{ gameText(state.model.identityResolution?.baseType) }} 可能对应以下物品：</p>
@@ -733,6 +738,9 @@ const currentItemDust = computed(() => {
   const dust = state.value?.itemDust
   return dust && Number(dust.currentDust) > 0 ? dust : null
 })
+const affixPatchHintText = computed(() => (
+  String(state.value?.affixPatchHint?.message || state.value?.model?.affixPatchHint?.message || '').trim()
+))
 const currentItemDustTooltip = computed(() => {
   const dust = currentItemDust.value
   if (!dust) return ''
@@ -2004,6 +2012,9 @@ button:disabled { opacity: .45; cursor: default; }
 .distribution-row.highest .distribution-track span { background: var(--success-color); }
 .distribution-note { margin: 8px 4px 2px; color: var(--text-secondary); font-size: 10px; }
 .rate-limit-warning { margin: 0 4px; }
+.affix-patch-hint { display: flex; align-items: flex-start; gap: 7px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--warning-color) 48%, var(--border-base)); border-radius: var(--overlay-radius-sm); background: color-mix(in srgb, var(--warning-color) 11%, var(--surface-1)); color: var(--text-primary); font-size: 11px; line-height: 1.5; }
+.affix-patch-hint-badge { flex: 0 0 auto; padding: 1px 6px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--warning-color) 55%, var(--border-base)); background: color-mix(in srgb, var(--warning-color) 18%, var(--surface-2)); color: var(--warning-color); font-size: 10px; font-weight: 700; line-height: 1.4; }
+.affix-patch-hint-text { min-width: 0; flex: 1; color: var(--text-primary); overflow-wrap: anywhere; }
 .action-row .primary { color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); }
 .action-row .primary:hover:not(:disabled) { color: var(--brand-on-color); background: color-mix(in srgb, var(--brand-color) 84%, white); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
 .action-row .secondary { color: var(--text-primary); background: var(--surface-2); border-color: var(--border-base); }

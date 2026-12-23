@@ -920,6 +920,21 @@ export class MapMechanicRollerManager {
       })
       return
     }
+    if (kind === 'affix_patch_hint') {
+      const hint = {
+        code: String(event.code || 'green_color_mask'),
+        consecutiveFrames: Number(event.consecutiveFrames) || 0,
+        greenPixels: Number(event.greenPixels) || 0,
+        effectiveAffixCount: Number(event.effectiveAffixCount) || 0,
+        message: String(event.message || '连续多帧检测到卡片正文大量绿色像素被血条屏蔽，请检查是否安装了绿色词缀改色补丁。')
+      }
+      this.affixPatchHint = hint
+      this._emitStatus({
+        event: 'affix_patch_hint',
+        affixPatchHint: hint
+      })
+      return
+    }
     if (kind === 'error') {
       this.lastError = String(event.error || '玩法洗词执行错误')
       this._emitStatus({

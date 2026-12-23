@@ -117,6 +117,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   updateGameWindowTitles: (titles) => ipcRenderer.invoke('system-update-game-window-titles', titles),
   updateGameWindowProcessNames: (processNames) => ipcRenderer.invoke('system-update-game-window-process-names', processNames),
   getStartupHealth: () => ipcRenderer.invoke('system-get-startup-health'),
+  getAffixPatchStatus: () => ipcRenderer.invoke('system-get-affix-patch-status'),
+  recheckAffixPatch: () => ipcRenderer.invoke('system-recheck-affix-patch'),
+  dismissAffixPatch: () => ipcRenderer.invoke('system-dismiss-affix-patch'),
+  onAffixPatchChanged: (callback) => {
+    const listener = (_event, item) => callback(item)
+    ipcRenderer.on('system-affix-patch-changed', listener)
+    return () => ipcRenderer.removeListener('system-affix-patch-changed', listener)
+  },
   getDiagnostics: (payload) => ipcRenderer.invoke('system-get-diagnostics', payload),
   previewDiagnostics: (payload) => ipcRenderer.invoke('system-preview-diagnostics', payload),
   exportDiagnostics: (payload) => ipcRenderer.invoke('system-export-diagnostics', payload),

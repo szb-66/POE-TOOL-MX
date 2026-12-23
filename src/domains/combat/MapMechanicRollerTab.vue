@@ -50,6 +50,15 @@
           :closable="false"
         />
       </div>
+      <div v-if="store.affixPatchHint?.message" class="status-banner">
+        <el-alert
+          type="warning"
+          :title="store.affixPatchHint.message"
+          show-icon
+          closable
+          @close="store.clearAffixPatchHint()"
+        />
+      </div>
 
       <details class="roller-help">
         <summary>使用方法与识别设置 · {{ emergencyShortcut }} 急停</summary>

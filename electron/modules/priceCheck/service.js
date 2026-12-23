@@ -405,6 +405,7 @@ export class PriceCheckService {
     sampledDcRateFile = '',
     analysisRules = null,
     observationReporter = null,
+    affixPatchService = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
     slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
@@ -417,6 +418,7 @@ export class PriceCheckService {
     this.client = client
     this.analysisRules = analysisRules
     this.observationReporter = observationReporter
+    this.affixPatchService = affixPatchService
     this.onTelemetryError = typeof onTelemetryError === 'function' ? onTelemetryError : null
     this.baseCatalog = catalog
     this.catalog = this.buildEffectiveCatalog(catalog)
@@ -1930,6 +1932,10 @@ export class PriceCheckService {
       }
       this.callRule('applyOriginalModifierText', model, lineMappings)
       if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
+      const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: text, item, model })
+      if (runtimePatchHint) {
+        model.affixPatchHint = runtimePatchHint
+      }
       return this.client.server?.id === 'international'
         ? this.callRule('applyGameTextPresentation', model, {
             source: text,
@@ -1941,8 +1947,63 @@ export class PriceCheckService {
           })
         : model
     } catch (error) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
+      const wrapped = new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
+      const runtimePatchHint = this.detectRuntimeAffixPatchHint({ itemText: text, item, error: wrapped })
+      if (runtimePatchHint) wrapped.affixPatchHint = runtimePatchHint
+      throw wrapped
     }
+  }
+
+  detectRuntimeAffixPatchHint({ itemText = '', item = null, model = null, error = null } = {}) {
+    try {
+      if (this.affixPatchService && typeof this.affixPatchService.analyzeRuntimeClipboard === 'function') {
+        const detected = this.affixPatchService.analyzeRuntimeClipboard({ itemText, item, model, error })
+        if (detected?.message) {
+          return {
+            message: detected.message,
+            issueFlags: detected.issueFlags || [],
+            source: detected.source || 'runtime_clipboard'
+          }
+        }
+        return null
+      }
+      // 无外部服务注入时的内置轻量归因兜底（便于单测与降级运行）
+      const rawText = String(itemText || '')
+      const hasRawMarkup = /<(?:rgba?\(|size:|#[0-9a-f]{3,8})/i.test(rawText)
+      if (item?.affixFormatUnsupported === true) {
+        return {
+          message: '疑似使用了未适配的词缀补丁（详细词缀头无法解析），可能导致查价丢失词缀；建议还原原版词缀文件或检查规则更新。',
+          issueFlags: ['unsupported_header'],
+          source: 'runtime_clipboard'
+        }
+      }
+      const unknownStats = Array.isArray(model?.unknownStats) ? model.unknownStats : []
+      const decoratedUnknowns = unknownStats.filter(entry => /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})|\[[^\[\]|]+\]/iu.test(String(entry?.text || '')))
+      if (decoratedUnknowns.length >= 2 || (decoratedUnknowns.length >= 1 && hasRawMarkup)) {
+        return {
+          message: '检测到词缀含未兼容补丁标记或异常格式，部分词缀未能参与查价；建议还原原版词缀补丁。',
+          issueFlags: hasRawMarkup ? ['raw_markup_leaked', 'unstripped_decoration'] : ['unstripped_decoration'],
+          source: 'runtime_clipboard'
+        }
+      }
+      const errCode = String(error?.code || '')
+      const errMsg = String(error?.message || '')
+      if ((errCode === 'INVALID_REQUEST' || /Unknown item|未匹配.*交易目录|无法用于查价/i.test(errMsg)) && rawText) {
+        const lines = rawText.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+        const sep = lines.indexOf('--------')
+        const headerBlock = sep > 0 ? lines.slice(0, sep) : lines.slice(0, 5)
+        if (headerBlock.some(line => !/[:：]/.test(line) && /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})/iu.test(line))) {
+          return {
+            message: '疑似第三方补丁改写了物品/底材名称（含未兼容标注），导致官方市集无法识别；建议还原原版底材文本。',
+            issueFlags: ['base_name_rewritten'],
+            source: 'runtime_clipboard'
+          }
+        }
+      }
+    } catch {
+      /* 补丁归因绝不阻断查价流程 */
+    }
+    return null
   }
 
   // 繁体/简体译文一句对应多条英文时，把各英文候选映射到官方过滤项，交给界面“使用 …”按钮由用户选择。
@@ -2082,10 +2143,13 @@ export class PriceCheckService {
       if (!error?.priceCheckErrorLogged) {
         this.recordFailure(model ? 'model' : 'parse', error, { league, options, itemText, model, source })
       }
+      const parseAffixPatchHint = error?.affixPatchHint
+        || this.detectRuntimeAffixPatchHint({ itemText, model, error })
       this.createOverlay({
         status: 'error',
         error: { code: error.code || CHAOS_ERROR_CODES.INVALID_REQUEST, message: error.message },
         errorEntryId: error?.priceCheckErrorEntryId || '',
+        ...(parseAffixPatchHint ? { affixPatchHint: parseAffixPatchHint } : {}),
         catalog: this.catalogStatus,
         auth: this.auth.getStatus(),
         league
@@ -2357,12 +2421,15 @@ export class PriceCheckService {
           result: null, rawEntries: [], remainingResultIds: [], updatedAt: new Date().toISOString()
         }
       }
+      const searchAffixPatchHint = currentModel?.affixPatchHint
+        || this.detectRuntimeAffixPatchHint({ itemText, model: currentModel, error })
       this.updateOverlay({
         ...this.latest,
         status: 'error',
         loadingProgress: null,
         error: errorSnapshot(error),
         errorEntryId: error?.priceCheckErrorEntryId || '',
+        ...(searchAffixPatchHint ? { affixPatchHint: searchAffixPatchHint } : {}),
         auth: this.auth.getStatus()
       })
       try { error.priceCheckOverlayShown = true } catch { /* 冻结错误对象不影响抛出 */ }

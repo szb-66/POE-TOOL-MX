@@ -3,15 +3,41 @@
     <QuickSessionBar />
 
     <section v-if="healthHasIssues" class="health-issue-strip" aria-label="需要处理" aria-live="polite">
-      <div v-for="item in attentionHealthItems" :key="item.id" class="health-issue-row">
+      <div v-for="item in attentionHealthItems" :key="item.id" class="health-issue-row" :class="{ 'is-affix-patch': item.id === 'affixPatch' }">
         <div class="health-issue-copy">
           <strong>{{ item.label }}</strong>
           <span>{{ item.text }}</span>
+          <span v-if="item.affectedModules?.length" class="health-issue-modules">
+            <span class="health-issue-modules-label">受影响模块：</span>
+            <span
+              v-for="mod in item.affectedModules"
+              :key="mod"
+              class="health-issue-module-tag"
+            >{{ mod }}</span>
+          </span>
         </div>
-        <el-button v-if="item.action" size="small" type="warning" plain @click="openHealthAction(item.action)">
-          {{ item.action.label }}
-        </el-button>
-        <el-button v-else size="small" :loading="refreshing" @click="refresh">重新检测</el-button>
+        <div class="health-issue-actions">
+          <el-button v-if="item.action" size="small" type="warning" plain @click="openHealthAction(item.action)">
+            {{ item.action.label }}
+          </el-button>
+          <el-button
+            v-if="item.id === 'affixPatch' && item.canDismiss"
+            size="small"
+            plain
+            @click="dismissAffixPatch"
+          >
+            已知悉，当前补丁不再提醒
+          </el-button>
+          <el-button
+            v-if="item.id === 'affixPatch'"
+            size="small"
+            :loading="affixPatchChecking"
+            @click="recheckAffixPatch"
+          >
+            重新检测
+          </el-button>
+          <el-button v-else-if="!item.action" size="small" :loading="refreshing" @click="refresh">重新检测</el-button>
+        </div>
       </div>
     </section>
 
@@ -112,9 +138,12 @@
       :modules="modules.filter(module => module.state === item.state)"
       :health-items="healthItems"
       :module-icons="moduleIcons"
+      :affix-patch-checking="affixPatchChecking"
       @update:model-value="value => { if (!value) selectedState = '' }"
       @open-module="module => openAfterDetailsClose(() => openDashboardModule(module))"
       @open-health="action => openAfterDetailsClose(() => openHealthAction(action))"
+      @recheck-affix-patch="recheckAffixPatch"
+      @dismiss-affix-patch="dismissAffixPatch"
       @closed="finishDetailsClose"
     />
     <MapTrackerDrawer v-model="mapTrackerDetailsVisible" />
@@ -186,7 +215,10 @@ const {
   attentionHealthItems,
   healthHasIssues,
   refreshing,
+  affixPatchChecking,
   refresh,
+  recheckAffixPatch,
+  dismissAffixPatch,
   runAction,
   changeModuleControl,
   openModule,
@@ -285,10 +317,53 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+  flex: 1;
   flex-wrap: wrap;
 
   strong { font-size: 13px; color: var(--text-primary); }
   span { font-size: 12px; color: var(--text-regular); overflow-wrap: anywhere; }
+}
+.health-issue-modules {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.health-issue-modules-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.health-issue-module-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 45%, var(--border-base));
+  background: color-mix(in srgb, var(--el-color-warning) 14%, var(--surface-1, var(--bg-primary)));
+  color: var(--el-color-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.health-issue-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@media (max-width: 720px) {
+  .health-issue-row.is-affix-patch {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .health-issue-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
 }
 
 .business-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; padding-bottom: 4px; }

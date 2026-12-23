@@ -542,7 +542,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null, affixPatch = null } = {}) {
   processTools = { python, window, fileWatcher }
   combatFeatureUsage = featureUsage || null
   unsubscribeClientEvents?.()
@@ -561,6 +561,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         onStatus: payload => {
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
             try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+          }
+          if (payload?.event === 'affix_patch_hint' && payload.affixPatchHint) {
+            try { affixPatch?.reportRuntimeOcrGreenMask?.(payload.affixPatchHint) } catch { /* ignore affix patch attribution failure */ }
           }
           const mainWindow = window?.getMainWindow?.()
           if (mainWindow && !mainWindow.isDestroyed()) {

@@ -50,6 +50,8 @@ import {
 import { LocalizationService } from '../modules/localization/service.js'
 import { LocalizationRuntime } from '../modules/localization/runtime.js'
 import { MarketLocalizationService } from '../modules/marketLocalization/service.js'
+import { AffixPatchDetectionService } from '../modules/affixPatch/service.js'
+import { AffixPatchTelemetryReporter } from '../modules/affixPatch/telemetryReporter.js'
 import { AnalysisRulesManager } from '../modules/analysisRules/manager.js'
 import { ClientEventSettingsRepository } from '../modules/clientEvents/settingsRepository.js'
 import { ClientEventsService } from '../modules/clientEvents/service.js'
@@ -175,6 +177,8 @@ export async function createServices({
     localization: null,
     localizationRuntime: null,
     marketLocalization: null,
+    affixPatchService: null,
+    affixPatchTelemetryReporter: null,
     clientEventsService: null,
     mapTrackerService: null,
     mapTrackerOverlay: null,
@@ -1120,6 +1124,32 @@ export async function createServices({
     fetchImpl: electronNetFetch,
     appVersion: applicationVersion
   })
+
+  container.affixPatchTelemetryReporter = new AffixPatchTelemetryReporter({
+    userDataPath: app.getPath('userData'),
+    config: FEEDBACK_CONFIG,
+    auth: feedbackAuth,
+    fetchImpl: electronNetFetch,
+    appVersion: applicationVersion,
+    runtimeMode: app.isPackaged ? 'packaged' : 'development',
+    logger: startupLog
+  })
+  container.affixPatchService = new AffixPatchDetectionService({
+    userDataPath: app.getPath('userData'),
+    serverId: serverMode.mode,
+    helperExecutable,
+    analysisRules: container.analysisRules,
+    localizationService: container.localization,
+    clientEventsService: container.clientEventsService,
+    priceCheckService: container.priceCheckService,
+    telemetryReporter: container.affixPatchTelemetryReporter,
+    logger: startupLog
+  })
+  if (container.priceCheckService) {
+    container.priceCheckService.affixPatchService = container.affixPatchService
+  }
+  app.once('before-quit', () => container.affixPatchService?.dispose())
+  app.once('will-quit', () => container.affixPatchService?.dispose())
 
   startupLog.record({ phase: 'services', outcome: 'succeeded', reasonCode: 'none' })
   return container

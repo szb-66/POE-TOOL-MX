@@ -105,6 +105,7 @@ export async function createStartupHealth({
   runtime = {},
   gameDpi = {},
   administrator = null,
+  affixPatch = null,
   platform = process.platform,
   arch = process.arch,
   release = os.release(),
@@ -120,7 +121,8 @@ export async function createStartupHealth({
       evaluateNetworkInterfaces(networkInterfaces),
       evaluateRuntime(runtime),
       evaluateGameWindow(gameDpi),
-      evaluateGameDisplayMode(gameDpi)
+      evaluateGameDisplayMode(gameDpi),
+      ...(affixPatch ? [affixPatch] : [])
     ]
   }
 }

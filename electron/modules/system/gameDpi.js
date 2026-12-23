@@ -391,6 +391,8 @@ export async function detectGameDpi({
       return {
         found: false,
         windowTitle: selected.title,
+        processName: selected.processName || '',
+        executablePath: selected.executablePath || '',
         error: serverMismatch?.mismatch ? serverMismatch.message : '无法读取游戏窗口 DPI',
         ...(serverMismatch ? { serverMismatch } : {})
       }
@@ -402,6 +404,8 @@ export async function detectGameDpi({
       dpi,
       scaleFactor: Number((dpi / 96).toFixed(4)),
       windowTitle: selected.title,
+      processName: selected.processName || '',
+      executablePath: selected.executablePath || '',
       minimized: Boolean(selected.minimized),
       ...(clientRect ? { clientRect } : {}),
       displayMode: displayMode.mode,

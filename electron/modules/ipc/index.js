@@ -120,7 +120,8 @@ export function registerIpcHandlers(dependencies) {
     mechanicFeedbackOverlay,
     elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     featureUsage,
-    onboardingTelemetry
+    onboardingTelemetry,
+    affixPatch: dependencies.affixPatch || null
   })
   if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop, featureUsage, onboardingTelemetry })
   if (faustus && featureUsage) faustus.featureUsage = featureUsage
@@ -137,7 +138,8 @@ export function registerIpcHandlers(dependencies) {
     session: dependencies.session,
     userDataPath: dependencies.userDataPath,
     featureUsage,
-    onboardingTelemetry
+    onboardingTelemetry,
+    affixPatch: dependencies.affixPatch || null
   })
   feedback?.setDiagnosticsBuilder?.(system?.buildSnapshot)
   registerFeedbackHandlers(feedback, { buildDiagnostics: system?.buildSnapshot, diagnostics, getMainWindow })

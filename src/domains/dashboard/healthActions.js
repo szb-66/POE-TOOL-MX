@@ -8,7 +8,8 @@ const HEALTH_ACTIONS = Object.freeze({
   userData: Object.freeze({ type: 'help', label: '查看排障', target: 'faq-config-location' }),
   platform: Object.freeze({ type: 'help', label: '查看排障', target: 'faq-system-environment' }),
   administrator: Object.freeze({ type: 'help', label: '查看排障', target: 'faq-system-environment' }),
-  network: Object.freeze({ type: 'help', label: '查看排障', target: 'faq-system-environment' })
+  network: Object.freeze({ type: 'help', label: '查看排障', target: 'faq-system-environment' }),
+  affixPatch: Object.freeze({ type: 'help', label: '还原指引', target: 'faq-affix-patch' })
 })
 
 export function healthActionForItem(item) {

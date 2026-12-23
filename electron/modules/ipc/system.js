@@ -31,7 +31,7 @@ import {
 const HEALTH_OPERATIONS = {
   platform: 'platform_check', userData: 'user_data_check', administrator: 'administrator_check',
   displays: 'display_check', network: 'network_check', runtime: 'runtime_check', game: 'game_window_check',
-  gameDisplayMode: 'game_display_mode_check'
+  gameDisplayMode: 'game_display_mode_check', affixPatch: 'affix_patch_check'
 }
 
 function healthReasonCode(item) {
@@ -49,6 +49,7 @@ function healthReasonCode(item) {
     return 'game_window_not_found'
   }
   if (item.id === 'gameDisplayMode') return 'unsupported_display_mode'
+  if (item.id === 'affixPatch') return 'unsupported_affix_patch'
   return 'unavailable'
 }
 
@@ -78,7 +79,8 @@ export function registerSystemHandlers(
     session = null,
     userDataPath = null,
     featureUsage = null,
-    onboardingTelemetry = null
+    onboardingTelemetry = null,
+    affixPatch = null
   } = options || {}
 
   const resolveUserDataPath = () => userDataPath || app.getPath('userData')
@@ -139,6 +141,9 @@ export function registerSystemHandlers(
         )
       } catch { /* ignore telemetry failure */ }
     }
+    if (result?.executablePath && affixPatch) {
+      void affixPatch.checkInBackground?.({ gameDpi: result }).catch(() => {})
+    }
     return { ...result, primaryScaleFactor }
   }, { cacheDurationMs: 15000 })
   const refreshGameDpi = (refreshOptions = {}) => {
@@ -163,8 +168,12 @@ export function registerSystemHandlers(
         || Promise.resolve({ ready: Boolean(python.detectPythonPath?.()), source: 'system' }),
       detectDpi()
     ])
+    const affixPatchItem = affixPatch?.getHealthItem?.() || null
+    if (affixPatch && (!affixPatchItem || affixPatchItem.compatibility === 'pending' || affixPatchItem.compatibility === 'not_located')) {
+      void affixPatch.checkInBackground?.({ gameDpi }).catch(() => {})
+    }
     const health = await createStartupHealth({
-      userDataPath: resolveUserDataPath(), displays, runtime, gameDpi, administrator
+      userDataPath: resolveUserDataPath(), displays, runtime, gameDpi, administrator, affixPatch: affixPatchItem
     })
     return { displays, administrator, runtime, gameDpi, health }
   }
@@ -308,6 +317,23 @@ export function registerSystemHandlers(
     await recordHealth(environment.health.items)
     return environment.health
   })
+  if (affixPatch?.on) {
+    affixPatch.on('state-changed', (item) => {
+      const mainWindow = getMainWindow?.()
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('system-affix-patch-changed', item)
+      }
+    })
+  }
+  ipcMain.handle('system-get-affix-patch-status', async () => affixPatch?.getHealthItem?.() || null)
+  ipcMain.handle('system-recheck-affix-patch', async () => {
+    if (!affixPatch) return null
+    const gameDpi = await detectDpi().catch(() => null)
+    return affixPatch.checkInBackground({ force: true, gameDpi })
+  })
+  ipcMain.handle('system-dismiss-affix-patch', async () => (
+    affixPatch ? affixPatch.dismissCurrentPatch() : { dismissed: false, item: null }
+  ))
   ipcMain.handle('system-get-diagnostics', (_event, payload) => snapshot(payload))
   ipcMain.handle('system-preview-diagnostics', async (_event, payload) => {
     try {

@@ -18,6 +18,59 @@ const STANDALONE_REGISTRY_KEYS = [
   'HKLM\\SOFTWARE\\WOW6432Node\\GrindingGearGames\\Path of Exile'
 ]
 
+const CN_WEGAME_REGISTRY_KEYS = [
+  'HKCU\\Software\\Tencent\\流放之路'
+]
+
+function buildCnRegistryQueryCommand(key) {
+  const registryPath = `Registry::${key.replace(/^HKCU\\/i, 'HKEY_CURRENT_USER\\').replace(/^HKLM\\/i, 'HKEY_LOCAL_MACHINE\\')}`
+  const escaped = registryPath.replace(/'/g, "''")
+  return `[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $p=Get-ItemProperty -LiteralPath '${escaped}' -ErrorAction SilentlyContinue; if($p){ [PSCustomObject]@{ InstallPath=[string]$p.InstallPath; setup_x64=[string]$p.setup_x64 } | ConvertTo-Json -Compress }`
+}
+
+function parseCnRegistryStdout(stdout) {
+  const candidates = []
+  const text = String(stdout || '').trim()
+  if (!text) return candidates
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text)
+      const rawDir = String(parsed?.InstallPath || '').trim().replace(/^"(.*)"$/, '$1')
+      if (rawDir && path.isAbsolute(rawDir)) candidates.push(path.resolve(rawDir))
+      const rawExe = String(parsed?.setup_x64 || '').trim().replace(/^"(.*)"$/, '$1')
+      if (rawExe && path.isAbsolute(rawExe)) candidates.push(path.resolve(path.dirname(rawExe)))
+      return candidates
+    } catch { /* 回退到 reg.exe 文本格式解析 */ }
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const installMatch = line.match(/^\s*InstallPath\s+REG_(?:SZ|EXPAND_SZ)\s+(.+?)\s*$/i)
+    if (installMatch) {
+      const rawDir = installMatch[1].trim().replace(/^"(.*)"$/, '$1')
+      if (path.isAbsolute(rawDir)) candidates.push(path.resolve(rawDir))
+    }
+    const setupMatch = line.match(/^\s*setup_x64\s+REG_(?:SZ|EXPAND_SZ)\s+(.+?)\s*$/i)
+    if (setupMatch) {
+      const rawExe = setupMatch[1].trim().replace(/^"(.*)"$/, '$1')
+      if (path.isAbsolute(rawExe)) candidates.push(path.resolve(path.dirname(rawExe)))
+    }
+  }
+  return candidates
+}
+
+const CN_TENCENT_EXECUTABLES = [
+  'PathOfExileTencent.exe',
+  'PathOfExile_x64Tencent.exe'
+]
+
+const CN_WEGAME_MARKERS = [
+  'wegame.ini',
+  'TCLS',
+  'rail_files',
+  'WeGameLauncher',
+  'AntiCheatExpert',
+  'PathOfExile_x64Base.dll'
+]
+
 function isSteamDirectoryLayout(gameRoot, exists) {
   const steamapps = path.resolve(gameRoot, '..', '..')
   if (path.basename(path.dirname(gameRoot)).toLowerCase() === 'common'
@@ -28,16 +81,103 @@ function isSteamDirectoryLayout(gameRoot, exists) {
   return exists(path.join(gameRoot, 'PathOfExileSteam.exe')) || exists(path.join(gameRoot, 'PathOfExile_x64Steam.exe'))
 }
 
+export function isTencentCnDirectory(gameDirectory, { exists = fs.existsSync } = {}) {
+  if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) return false
+  const gameRoot = path.resolve(gameDirectory)
+  if (CN_TENCENT_EXECUTABLES.some(file => exists(path.join(gameRoot, file)))) {
+    return true
+  }
+  const hasWeGameMarker = CN_WEGAME_MARKERS.some(entry => exists(path.join(gameRoot, entry)))
+  if (!hasWeGameMarker) return false
+  return (
+    exists(path.join(gameRoot, 'Bundles2', '_.index.bin'))
+    || exists(path.join(gameRoot, 'Content.ggpk'))
+    || exists(path.join(gameRoot, 'PathOfExile_x64.exe'))
+    || exists(path.join(gameRoot, 'PathOfExile.exe'))
+  )
+}
+
+export function detectGameClientKind(gameDirectory, { exists = fs.existsSync } = {}) {
+  if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) return 'unknown'
+  const gameRoot = path.resolve(gameDirectory)
+  if (isTencentCnDirectory(gameRoot, { exists })) return 'wegame_cn'
+  if (isSteamDirectoryLayout(gameRoot, exists)) return 'steam'
+  if (exists(path.join(gameRoot, 'Content.ggpk'))) return 'standalone'
+  if (exists(path.join(gameRoot, 'Bundles2', '_.index.bin'))) return 'steam'
+  return 'unknown'
+}
+
+export function inspectCnGame(gameDirectory, { exists = fs.existsSync } = {}) {
+  if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) {
+    throw new Error('请选择有效的国服客户端安装目录')
+  }
+  const gameRoot = path.resolve(gameDirectory)
+  if (!isTencentCnDirectory(gameRoot, { exists })) {
+    throw new Error('所选目录不是有效的国服流放之路客户端目录')
+  }
+  const indexPath = path.join(gameRoot, 'Bundles2', '_.index.bin')
+  const ggpkPath = path.join(gameRoot, 'Content.ggpk')
+  const hasIndex = exists(indexPath)
+  const hasGgpk = exists(ggpkPath)
+  if (!hasIndex && !hasGgpk) {
+    throw new Error('国服客户端目录缺少 Bundles2/_.index.bin 或 Content.ggpk')
+  }
+  const exeCandidates = [
+    path.join(gameRoot, 'PathOfExile_x64.exe'),
+    path.join(gameRoot, 'PathOfExile_x64Tencent.exe'),
+    path.join(gameRoot, 'PathOfExileTencent.exe'),
+    path.join(gameRoot, 'PathOfExile.exe')
+  ]
+  const executablePath = exeCandidates.find(candidate => exists(candidate)) || ''
+  return {
+    clientKind: 'wegame_cn',
+    gameDirectory: gameRoot,
+    indexPath: hasIndex ? indexPath : '',
+    ggpkPath: hasGgpk ? ggpkPath : '',
+    executablePath
+  }
+}
+
+export async function discoverCnGames({
+  platform = process.platform,
+  execFileImpl = runFile,
+  exists = fs.existsSync
+} = {}) {
+  if (platform !== 'win32') return []
+  const candidates = new Set()
+  for (const key of CN_WEGAME_REGISTRY_KEYS) {
+    try {
+      // 使用 PowerShell 强制 UTF-8 输出，避免中文注册表路径在 GBK 控制台下经 reg.exe 乱码
+      const command = buildCnRegistryQueryCommand(key)
+      const { stdout } = await execFileImpl(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', command],
+        { windowsHide: true, timeout: 5000, encoding: 'utf8' }
+      )
+      for (const dir of parseCnRegistryStdout(stdout)) {
+        candidates.add(dir)
+      }
+    } catch { /* 注册表键不存在或无权限时静默跳过 */ }
+  }
+  const games = []
+  for (const directory of candidates) {
+    try {
+      games.push(inspectCnGame(directory, { exists }))
+    } catch { /* 目录已卸载或结构不匹配时忽略 */ }
+  }
+  return [...new Map(games.map(game => [game.gameDirectory.toLowerCase(), game])).values()]
+}
+
 export function inspectStandaloneGame(gameDirectory, { exists = fs.existsSync, stat = fs.statSync } = {}) {
   if (typeof gameDirectory !== 'string' || !path.isAbsolute(gameDirectory)) {
     throw new Error('请选择有效的国际服官网独立客户端安装目录')
   }
   const gameRoot = path.resolve(gameDirectory)
+  if (isTencentCnDirectory(gameRoot, { exists })) {
+    throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
+  }
   if (isSteamDirectoryLayout(gameRoot, exists)) {
     throw new Error('所选目录为 Steam 国际服客户端，请按 Steam 模式检测')
-  }
-  if (exists(path.join(gameRoot, 'PathOfExileTencent.exe')) || exists(path.join(gameRoot, 'PathOfExile_x64Tencent.exe'))) {
-    throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
   }
   const ggpkPath = path.join(gameRoot, 'Content.ggpk')
   if (!exists(ggpkPath)) throw new Error('官网独立客户端目录缺少 Content.ggpk')
@@ -66,6 +206,9 @@ export function inspectGameClient(gameDirectory, { readFile = fs.readFileSync, e
     throw new Error('请选择有效的国际服游戏安装目录（Steam 或官网独立客户端）')
   }
   const gameRoot = path.resolve(gameDirectory)
+  if (isTencentCnDirectory(gameRoot, { exists })) {
+    throw new Error('所选目录为国服客户端，游戏汉化仅支持国际服客户端')
+  }
   if (isSteamDirectoryLayout(gameRoot, exists)) {
     return { clientKind: 'steam', ...inspectSteamGame(gameRoot, { readFile, exists }) }
   }

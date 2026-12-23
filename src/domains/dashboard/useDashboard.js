@@ -97,7 +97,20 @@ function healthDiagnosticReason(item) {
 // 导致系统环境面板展开又收起、页面跳动。模块级共享后只在首次初始化。
 const pythonHealth = ref({ status: 'pending', text: '正在检测 Python 环境' })
 const startupHealth = ref([])
+const affixPatchHealth = ref(null)
+const affixPatchChecking = ref(false)
+let affixPatchUnsubscribe = null
 let activeDashboardRefresh = null
+
+function ensureAffixPatchListener() {
+  if (affixPatchUnsubscribe) return
+  if (typeof electronApi.system?.onAffixPatchChanged !== 'function') return
+  affixPatchUnsubscribe = electronApi.system.onAffixPatchChanged((item) => {
+    if (item && typeof item === 'object') {
+      affixPatchHealth.value = item
+    }
+  })
+}
 
 export function useDashboard({ openHelp = () => {} } = {}) {
   const router = useRouter()
@@ -357,14 +370,18 @@ export function useDashboard({ openHelp = () => {} } = {}) {
             ? { status: 'attention', text: serverMismatchStore.message }
             : { status: 'attention', text: '未检测到游戏窗口，无法判断显示模式' })
     const extraHealth = startupHealth.value.filter(item => (
-      !['runtime', 'game'].includes(item.id) && !(displayModeStatus && item.id === 'gameDisplayMode')
+      !['runtime', 'game', 'affixPatch'].includes(item.id) && !(displayModeStatus && item.id === 'gameDisplayMode')
     ))
+    const resolvedAffixPatch = affixPatchHealth.value
+      || startupHealth.value.find(item => item.id === 'affixPatch')
+      || null
     return [
       { id: 'python', label: 'Python', ...pythonHealth.value },
       { id: 'shortcuts', label: '快捷键', ...shortcutStatus },
       { id: 'dpi', label: '游戏窗口 / DPI', ...dpiStatus },
       ...(displayModeStatus ? [{ id: 'gameDisplayMode', label: '游戏显示模式', ...displayModeStatus }] : []),
-      ...extraHealth
+      ...extraHealth,
+      ...(resolvedAffixPatch ? [resolvedAffixPatch] : [])
     ].map(item => ({ ...item, action: healthActionForItem(item) }))
   })
   const attentionHealthItems = computed(() => healthItems.value.filter(item => item.status === 'attention' || item.status === 'error'))
@@ -1090,6 +1107,10 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       startupHealth.value = healthResult.status === 'fulfilled' && Array.isArray(healthResult.value?.items)
         ? healthResult.value.items
         : []
+      const patchFromHealth = startupHealth.value.find(item => item.id === 'affixPatch')
+      if (patchFromHealth) {
+        affixPatchHealth.value = patchFromHealth
+      }
     } catch (error) {
       pythonHealth.value = { status: 'error', text: error?.message || '首页状态刷新失败' }
     }
@@ -1143,7 +1164,46 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     return undefined
   }
 
+  const recheckAffixPatch = async () => {
+    if (affixPatchChecking.value) return null
+    affixPatchChecking.value = true
+    try {
+      const nextItem = await electronApi.system.recheckAffixPatch?.()
+      if (nextItem && typeof nextItem === 'object') {
+        affixPatchHealth.value = nextItem
+        if (nextItem.status === 'ready') {
+          ElMessage.success(nextItem.text || '词缀补丁兼容性检测正常')
+        } else {
+          ElMessage.warning('仍检测到未完全适配的第三方词缀补丁')
+        }
+      }
+      return nextItem
+    } catch (error) {
+      ElMessage.error(error?.message || '词缀补丁重新检测失败')
+      return null
+    } finally {
+      affixPatchChecking.value = false
+    }
+  }
+
+  const dismissAffixPatch = async () => {
+    try {
+      const result = await electronApi.system.dismissAffixPatch?.()
+      if (result?.item) {
+        affixPatchHealth.value = result.item
+      }
+      if (result?.dismissed) {
+        ElMessage.info('已忽略当前补丁提醒；补丁文件变化或手动重检后会自动恢复提醒')
+      }
+      return result
+    } catch (error) {
+      ElMessage.error(error?.message || '操作失败')
+      return null
+    }
+  }
+
   onMounted(() => {
+    ensureAffixPatchListener()
     void mapTrackerStore.initialize().finally(refresh)
   })
 
@@ -1156,7 +1216,10 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     attentionHealthItems,
     healthHasIssues,
     refreshing,
+    affixPatchChecking,
     refresh,
+    recheckAffixPatch,
+    dismissAffixPatch,
     runAction,
     changeModuleControl,
     openModule,
