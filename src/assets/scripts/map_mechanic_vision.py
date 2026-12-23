@@ -1816,6 +1816,7 @@ def _extract_body_box(
     _allow_expand: bool = True,
     dark_threshold: int = 44,
     full_masks: dict[str, np.ndarray] | None = None,
+    anchor_y: float | None = None,
 ) -> tuple[int, int, int, int] | None:
     """从粗轮廓中精确提取纯黑正文盒矩形 (x1, body_y1, x2, body_y2)。
 
@@ -2088,99 +2089,133 @@ def _extract_body_box(
             return None
 
     real_body = (max_ch <= dark_thr) | text_in_dark | text_halo
+    used_strict_rocky_trim = used_2d_density_lr
     if not used_header_anchor:
         # 按 [sl, sr] 区间覆盖率筛选所有正文行（向量化一次计算全部行，兼容个别行左侧/右侧粘连血条）
         filled_cov = np.mean(filled[:, sl:sr], axis=1)
         real_cov = np.mean(real_body[:, sl:sr], axis=1)
         filled_thr = 0.74 if dark_thr > 44 else 0.84
-        # 高亮透底模式(dark_thr>44)下提高单行真实覆盖率门槛，避免碎石/亮沙背景把卡片与顶部 Buff 栏桥接成一体
-        real_thr = 0.66 if (used_2d_density_lr or dark_thr > 44) else 0.35
-        covered_rows = np.flatnonzero((filled_cov >= filled_thr) & (real_cov >= real_thr)).tolist()
-        if len(covered_rows) < 14:
+        max_gap = max(16, int(round(img_h * 0.022)))
+        min_seg_h = max(22, int(round(img_h * 0.024)))
+
+        def _extract_best_segment(r_thr: float) -> tuple[int, int] | None:
+            c_rows = np.flatnonzero((filled_cov >= filled_thr) & (real_cov >= r_thr)).tolist()
+            if len(c_rows) < 14:
+                return None
+            segs: list[list[int]] = []
+            for r_idx in c_rows:
+                if segs and r_idx - segs[-1][-1] <= max_gap:
+                    segs[-1].append(r_idx)
+                else:
+                    segs.append([r_idx])
+
+            def _seg_score(seg: list[int]) -> tuple[int, int, int, int]:
+                seg_st, seg_sb = seg[0], seg[-1] + 1
+                t_cnt = int(np.count_nonzero(text_in_dark[seg_st:seg_sb, sl:sr]))
+                has_text = 1 if t_cnt >= 24 else 0
+                if anchor_y is not None and len(segs) > 1:
+                    ay_local = anchor_y - float(ry1)
+                    est_top = float(seg_st) - max(36.0, img_h * 0.052)
+                    est_bot = float(seg_sb) + max(48.0, img_h * 0.090)
+                    seg_dist = max(0.0, est_top - ay_local, ay_local - est_bot)
+                    direct_hit = 1 if seg_dist <= 0.0 else 0
+                    dist_bucket = -int(seg_dist // max(8.0, img_h * 0.012))
+                    return (has_text, direct_hit, dist_bucket, t_cnt * 2 + (seg_sb - seg_st))
+                return (has_text, 0, 0, t_cnt * 2 + (seg_sb - seg_st))
+
+            b_seg = max(segs, key=_seg_score)
+            s_top, s_bot = b_seg[0], b_seg[-1] + 1
+            if s_bot - s_top < min_seg_h:
+                return None
+            return s_top, s_bot
+
+        # 常规高亮透底(dark_thr>44)保持 0.28 容错以兼容条状战斗光效；
+        # 仅在已触发 2D 密度分离，或常规阈值导致正文段向上桥接顶部 Buff 栏/触顶异常时，才升至 0.66 剥离碎石桥接。
+        base_real_thr = 0.66 if used_2d_density_lr else (0.28 if dark_thr > 44 else 0.35)
+        seg_res = _extract_best_segment(base_real_thr)
+        if seg_res is not None and dark_thr > 44 and not used_2d_density_lr:
+            st0, sb0 = seg_res
+            top_hud_band = max(20, int(round(img_h * 0.035)))
+            bridged_top = (ry1 + st0) <= top_hud_band or (ry1 > 0 and st0 <= 2)
+            tall_with_bridge = (
+                (sb0 - st0) > max(180, int(round(img_h * 0.36)))
+                and float(np.min(real_cov[st0:sb0])) < 0.52
+            )
+            if bridged_top or tall_with_bridge:
+                strict_res = _extract_best_segment(0.66)
+                if strict_res is not None and ((ry1 + strict_res[0]) > top_hud_band or strict_res[0] > st0):
+                    seg_res = strict_res
+                    used_strict_rocky_trim = True
+
+        if seg_res is None:
             anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.55 else None
             if anchored is None:
                 return None
             sl, sr, st, sb = anchored
             used_header_anchor = True
         else:
-            # 合并被正文内部细分隔线或并排血条打断的上下段落（间隙 <= 2.2% H）
-            max_gap = max(16, int(round(img_h * 0.022)))
-            segments: list[list[int]] = []
-            for r_idx in covered_rows:
-                if segments and r_idx - segments[-1][-1] <= max_gap:
-                    segments[-1].append(r_idx)
-                else:
-                    segments.append([r_idx])
-
-            def seg_score(seg: list[int]) -> tuple[int, int]:
-                seg_st, seg_sb = seg[0], seg[-1] + 1
-                t_cnt = int(np.count_nonzero(text_in_dark[seg_st:seg_sb, sl:sr]))
-                return (1 if t_cnt >= 24 else 0, t_cnt * 2 + (seg_sb - seg_st))
-
-            best_seg = max(segments, key=seg_score)
-            st, sb = best_seg[0], best_seg[-1] + 1
-            if sb - st < max(22, int(round(img_h * 0.024))):
-                anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.55 else None
-                if anchored is None:
-                    return None
-                sl, sr, st, sb = anchored
-                used_header_anchor = True
+            st, sb = seg_res
+            # 裁剪左右外沿可能因侧边血条闭运算粘连进来的非正文列（仅保留含真实暗底或正文像素的列，且绝不裁切暗底内蓝/鲜红词缀文字！）
+            red_strict_edge = (
+                (r >= 135)
+                & (cv2.subtract(r, g) >= 80)
+                & (cv2.subtract(r, b) >= 80)
+                & (~masks["solid_red_bar"])
+            )
+            strict_chroma_text = (blue_text | red_strict_edge) & near_dark_text & (~health_bar_pix)
+            col_body_ratio = np.mean(real_body[st:sb, sl:sr], axis=0)
+            col_chroma_text = np.count_nonzero(strict_chroma_text[st:sb, sl:sr], axis=0)
+            trim_l = 0
+            trim_r = len(col_body_ratio)
+            if used_strict_rocky_trim:
+                col_trim_thr = 0.62
+            elif dark_thr > 44 and col_body_ratio.size > 0:
+                # 自适应列裁剪：正文内部实心(中位>=0.87)时按 0.62 剥离侧边碎石粘连；内部含条状战斗光效(中位偏低)时自动回落至 0.35 防过裁
+                col_trim_thr = min(0.62, max(0.35, float(np.median(col_body_ratio)) - 0.25))
             else:
-                # 裁剪左右外沿可能因侧边血条闭运算粘连进来的非正文列（仅保留含真实暗底或正文像素的列，且绝不裁切暗底内蓝/鲜红词缀文字！）
-                red_strict_edge = (
-                    (r >= 135)
-                    & (cv2.subtract(r, g) >= 80)
-                    & (cv2.subtract(r, b) >= 80)
-                    & (~masks["solid_red_bar"])
-                )
-                strict_chroma_text = (blue_text | red_strict_edge) & near_dark_text & (~health_bar_pix)
-                col_body_ratio = np.mean(real_body[st:sb, sl:sr], axis=0)
-                col_chroma_text = np.count_nonzero(strict_chroma_text[st:sb, sl:sr], axis=0)
-                trim_l = 0
-                trim_r = len(col_body_ratio)
-                col_trim_thr = 0.62 if dark_thr > 44 else 0.35
-                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < col_trim_thr and int(col_chroma_text[trim_l]) == 0:
-                    trim_l += 1
-                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < col_trim_thr and int(col_chroma_text[trim_r - 1]) == 0:
-                    trim_r -= 1
-                sl += trim_l
-                sr = sl + (trim_r - trim_l)
+                col_trim_thr = 0.35
+            while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < col_trim_thr and int(col_chroma_text[trim_l]) == 0:
+                trim_l += 1
+            while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < col_trim_thr and int(col_chroma_text[trim_r - 1]) == 0:
+                trim_r -= 1
+            sl += trim_l
+            sr = sl + (trim_r - trim_l)
 
-                # 首尾字符防削边保护：若半透明背景光晕令最宽词缀行的首字或末尾 % 略超出宽度簇 [sl, sr]，
-                # 仅当 [sl - max_edge_ext, sl) 或 [sr, sr + max_edge_ext) 外侧确实存在连续蓝/鲜红词缀文字像素时才外扩包全，绝不误吸卡外背景！
-                max_edge_ext = min(14, max(6, int(round(img_w * 0.008))))
-                pad_safe_x = max(3, int(round(img_w * 0.0020)))
-                chroma_body_band = strict_chroma_text[st:sb, :]
-                if sl > 0 and int(np.count_nonzero(chroma_body_band[:, max(0, sl - 2) : sl])) >= 1:
-                    probe_l = sl
-                    last_hit_l = sl
-                    gap_l = 0
-                    while probe_l > max(0, sl - max_edge_ext):
-                        probe_l -= 1
-                        if int(np.count_nonzero(chroma_body_band[:, probe_l])) > 0:
-                            last_hit_l = probe_l
-                            gap_l = 0
-                        else:
-                            gap_l += 1
-                            if gap_l >= 2:
-                                break
-                    if last_hit_l < sl:
-                        sl = max(0, last_hit_l - pad_safe_x)
-                if sr < roi.shape[1] and int(np.count_nonzero(chroma_body_band[:, sr : min(roi.shape[1], sr + 2)])) >= 1:
-                    probe_r = sr
-                    last_hit_r = sr
-                    gap_r = 0
-                    while probe_r < min(roi.shape[1], sr + max_edge_ext):
-                        if int(np.count_nonzero(chroma_body_band[:, probe_r])) > 0:
-                            last_hit_r = probe_r + 1
-                            gap_r = 0
-                        else:
-                            gap_r += 1
-                            if gap_r >= 2:
-                                break
-                        probe_r += 1
-                    if last_hit_r > sr:
-                        sr = min(roi.shape[1], last_hit_r + pad_safe_x)
+            # 首尾字符防削边保护：若半透明背景光晕令最宽词缀行的首字或末尾 % 略超出宽度簇 [sl, sr]，
+            # 仅当 [sl - max_edge_ext, sl) 或 [sr, sr + max_edge_ext) 外侧确实存在连续蓝/鲜红词缀文字像素时才外扩包全，绝不误吸卡外背景！
+            max_edge_ext = min(14, max(6, int(round(img_w * 0.008))))
+            pad_safe_x = max(3, int(round(img_w * 0.0020)))
+            chroma_body_band = strict_chroma_text[st:sb, :]
+            if sl > 0 and int(np.count_nonzero(chroma_body_band[:, max(0, sl - 2) : sl])) >= 1:
+                probe_l = sl
+                last_hit_l = sl
+                gap_l = 0
+                while probe_l > max(0, sl - max_edge_ext):
+                    probe_l -= 1
+                    if int(np.count_nonzero(chroma_body_band[:, probe_l])) > 0:
+                        last_hit_l = probe_l
+                        gap_l = 0
+                    else:
+                        gap_l += 1
+                        if gap_l >= 2:
+                            break
+                if last_hit_l < sl:
+                    sl = max(0, last_hit_l - pad_safe_x)
+            if sr < roi.shape[1] and int(np.count_nonzero(chroma_body_band[:, sr : min(roi.shape[1], sr + 2)])) >= 1:
+                probe_r = sr
+                last_hit_r = sr
+                gap_r = 0
+                while probe_r < min(roi.shape[1], sr + max_edge_ext):
+                    if int(np.count_nonzero(chroma_body_band[:, probe_r])) > 0:
+                        last_hit_r = probe_r + 1
+                        gap_r = 0
+                    else:
+                        gap_r += 1
+                        if gap_r >= 2:
+                            break
+                    probe_r += 1
+                if last_hit_r > sr:
+                    sr = min(roi.shape[1], last_hit_r + pad_safe_x)
 
     # 防止窄/矮粗框（如侧边蓝色小地图/技能特效生成的 text_contour）横切或腰斩卡片产出半截残卡并反向淘汰完整卡；
     # 全暗背景兜底分支（used_header_anchor=True）的 sb 此时仅为向下搜索上限，留待后文按末行词缀收敛，不判为底边截断。
@@ -2204,6 +2239,7 @@ def _extract_body_box(
                     _allow_expand=False,
                     dark_threshold=dark_thr,
                     full_masks=full_masks,
+                    anchor_y=anchor_y,
                 )
         return None
 
@@ -2825,9 +2861,12 @@ def locate_mechanic_cards(
             distance_norm = dist / max(1.0, math.hypot(full_ww, full_wh))
             if dist <= full_wh * 0.25:
                 score += 4.0 - distance_norm * 10.0
-                # 光标停在通货栏时卡片位于光标上方；若候选正文整体位于光标下方（典型为通货悬停 Tooltip），降低其锚点加分
-                if by1 > ay + max(16.0, full_wh * 0.02):
-                    score -= 3.5
+                # 光标直接落在卡片（含标题栏）或下方通货栏范围内（dx==0 且 dy==0）给予直击加分：
+                # 悬停通货栏时上方真卡稳定压过下方通货 Tooltip，同时绝不误罚光标停在双行标题栏或略高于下卡顶边的双卡目标！
+                if dx == 0.0 and dy == 0.0:
+                    score += 2.0
+                elif fy1_s > ay + max(10.0, full_wh * 0.010) and rarity_conf < 0.55:
+                    score -= 1.5
             else:
                 score -= distance_norm * 12.0
 
@@ -2862,90 +2901,127 @@ def locate_mechanic_cards(
             upper_anchor_box = (anchor_box[0], anchor_box[1], anchor_box[2], u_y2)
     anchor_search_boxes = [box for box in (anchor_box, upper_anchor_box) if box is not None]
 
+    def _is_suspect_below_tooltip(cand: dict[str, Any]) -> bool:
+        """基于整卡含标题栏顶边 fy1 判断候选是否可能是光标下方弹出的通货悬停 Tooltip（绝不误伤双行标题栏上半部）。"""
+        if anchor_scaled is None:
+            return False
+        ay_s = anchor_scaled[1]
+        fy1_s = float(cand["cardBox"][1]) * scale
+        by1_s = float(cand["bodyTop"]) * scale
+        if fy1_s > ay_s + max(10.0, full_wh * 0.010):
+            return True
+        r_scores = cand.get("rarityScores") or {}
+        r_conf = max(r_scores.values()) if r_scores else 0.0
+        return by1_s > ay_s + max(44.0, full_wh * 0.046) and r_conf < 0.55
+
     # 单卡追踪/锚点极速直达路径：仅对锚点紧致子窗口做 1 次局部正文盒提取 + 卡片自身区域前景掩膜校验，
     # 命中近锚点有效卡片即刻返回，跳过全图/全 ROI 前景掩膜、4 套形态学聚类与多次冗余提取（实测提速 6~20 倍）。
     if limit == 1 and anchor_search_boxes:
-        ay_fast_thresh = (
-            anchor_scaled[1] + max(16.0, full_wh * 0.02) if anchor_scaled is not None else float("inf")
-        )
         micro_body_h_lim = max(28, int(round(full_wh * 0.036)))
         below_probe_pad = max(48, int(round(full_wh * 0.14)))
-        for abox in anchor_search_boxes:
-            fast_body = _extract_body_box(work, abox, ref_size=(full_ww, full_wh))
-            if fast_body is not None:
-                fbx1, fby1, fbx2, fby2 = fast_body
-                fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
-                    hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
-                    if (abox[0] + ox_s) < full_ww * 0.78 and hud_cut > abox[0] + 40:
-                        clipped_ab = (abox[0], abox[1], min(abox[2], hud_cut), abox[3])
-                        fast_body = _extract_body_box(work[:, :hud_cut], clipped_ab, ref_size=(full_ww, full_wh))
-                    else:
-                        fast_body = None
-                if fast_body is not None:
-                    fbx1, fby1, fbx2, fby2 = fast_body
+
+        def _eval_fast_box(abox: tuple[int, int, int, int], dark_thr: int | None = None) -> dict[str, Any] | None:
+            ay_hint = anchor_scaled[1] if anchor_scaled is not None else None
+            if dark_thr is None:
+                f_body = _extract_body_box(work, abox, ref_size=(full_ww, full_wh), anchor_y=ay_hint)
+            else:
+                f_body = _extract_body_box(
+                    work, abox, ref_size=(full_ww, full_wh), dark_threshold=dark_thr, anchor_y=ay_hint
+                )
+            if f_body is None:
+                return None
+            fbx1, fby1, fbx2, fby2 = f_body
+            fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+            if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                if dark_thr is not None:
+                    return None
+                hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
+                if (abox[0] + ox_s) < full_ww * 0.78 and hud_cut > abox[0] + 40:
+                    clipped_ab = (abox[0], abox[1], min(abox[2], hud_cut), abox[3])
+                    f_body = _extract_body_box(
+                        work[:, :hud_cut], clipped_ab, ref_size=(full_ww, full_wh), anchor_y=ay_hint
+                    )
+                    if f_body is None:
+                        return None
+                    fbx1, fby1, fbx2, fby2 = f_body
                     fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                    if not _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
-                        # 候选正文整体位于光标下方时极可能是通货悬停 Tooltip，不在此抢先早退，留待 upper_anchor_box / 完整候选评分裁决
-                        if upper_anchor_box is not None and fby1 > ay_fast_thresh:
-                            continue
-                        max_hdr_s = max(32, int(round(full_wh * 0.070)))
-                        sub_y1 = max(0, fby1 - max_hdr_s)
-                        sub_x1 = max(0, fbx1 - 4)
-                        sub_x2 = min(ww, fbx2 + 4)
-                        extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
-                        sub_y2 = min(wh, fby2 + extra_below)
-                        if sub_x2 > sub_x1 and sub_y2 > sub_y1:
-                            loc_dm, loc_tm, loc_bm = _card_foreground_mask(work[sub_y1:sub_y2, sub_x1:sub_x2])
-                            fast_cand = _evaluate_body_candidate(
-                                fbx1, fby1, fbx2, fby2, loc_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1
-                            )
-                            if fast_cand is not None and fast_cand["distanceNorm"] <= 0.16:
-                                return [
-                                    _build_located_card_dict(
-                                        fast_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
-                                    )
-                                ]
+                    if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                        return None
+                else:
+                    return None
+            max_hdr_s = max(32, int(round(full_wh * 0.070)))
+            sub_y1 = max(0, fby1 - max_hdr_s)
+            sub_x1 = max(0, fbx1 - 4)
+            sub_x2 = min(ww, fbx2 + 4)
+            extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
+            sub_y2 = min(wh, fby2 + extra_below)
+            if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
+                return None
+            sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
+            loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
+            if dark_thr is None:
+                cand = _evaluate_body_candidate(
+                    fbx1, fby1, fbx2, fby2, loc_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1
+                )
+            else:
+                fx_dm = np.uint8(np.max(sub_patch, axis=2) <= dark_thr) * 255
+                cand = _evaluate_body_candidate(
+                    fbx1, fby1, fbx2, fby2, fx_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1, fx_mode=True
+                )
+            if cand is not None and cand["distanceNorm"] <= 0.16:
+                return cand
+            return None
+
+        best_fast_cand: dict[str, Any] | None = None
+        if anchor_box is not None:
+            cand_main = _eval_fast_box(anchor_box)
+            if cand_main is not None:
+                best_fast_cand = cand_main
+                if not _is_suspect_below_tooltip(cand_main):
+                    return [
+                        _build_located_card_dict(
+                            cand_main, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                        )
+                    ]
+        # 若主锚点未命中，或仅命中整卡位于光标下方的疑似通货 Tooltip，则在快路径内直接复核 upper_anchor_box（不回退全图慢扫描！）
+        if upper_anchor_box is not None:
+            cand_up = _eval_fast_box(upper_anchor_box)
+            if cand_up is not None and (best_fast_cand is None or cand_up["score"] > best_fast_cand["score"]):
+                best_fast_cand = cand_up
+            if best_fast_cand is None or _is_suspect_below_tooltip(best_fast_cand):
+                for fx_dark_thr in (58, 66):
+                    cand_up_fx = _eval_fast_box(upper_anchor_box, dark_thr=fx_dark_thr)
+                    if cand_up_fx is not None and (
+                        best_fast_cand is None or cand_up_fx["score"] > best_fast_cand["score"]
+                    ):
+                        best_fast_cand = cand_up_fx
+        if best_fast_cand is not None:
+            return [
+                _build_located_card_dict(
+                    best_fast_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                )
+            ]
         # 追踪 ROI 内偶发战斗光影/亮沙透底导致常规阈值(44)未命中时，直接在锚点紧致子窗口试探 fx 阈值(58/66)，
         # 比较 58 与 66 择优取最高分完整卡片，避免局部亮沙(59~64)在 58 阈值下把卡片竖向切半后提前返回。
         if not is_full_window_scan:
             best_fast_fx: dict[str, Any] | None = None
             for abox in anchor_search_boxes:
                 for fx_dark_thr in (58, 66):
-                    fx_body = _extract_body_box(
-                        work, abox, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr
-                    )
-                    if fx_body is None:
-                        continue
-                    fbx1, fby1, fbx2, fby2 = fx_body
-                    fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                    if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
-                        continue
-                    if upper_anchor_box is not None and abox == anchor_box and fby1 > ay_fast_thresh:
-                        continue
-                    max_hdr_s = max(32, int(round(full_wh * 0.070)))
-                    sub_y1 = max(0, fby1 - max_hdr_s)
-                    sub_x1 = max(0, fbx1 - 4)
-                    sub_x2 = min(ww, fbx2 + 4)
-                    extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
-                    sub_y2 = min(wh, fby2 + extra_below)
-                    if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
-                        continue
-                    sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
-                    loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
-                    fx_dm = np.uint8(np.max(sub_patch, axis=2) <= fx_dark_thr) * 255
-                    fx_cand = _evaluate_body_candidate(
-                        fbx1, fby1, fbx2, fby2, fx_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1, fx_mode=True
-                    )
-                    if fx_cand is not None and fx_cand["distanceNorm"] <= 0.16:
-                        if best_fast_fx is None or fx_cand["score"] > best_fast_fx["score"]:
-                            best_fast_fx = fx_cand
-                if best_fast_fx is not None:
+                    fx_cand = _eval_fast_box(abox, dark_thr=fx_dark_thr)
+                    if fx_cand is not None and (best_fast_fx is None or fx_cand["score"] > best_fast_fx["score"]):
+                        best_fast_fx = fx_cand
+                if best_fast_fx is not None and not _is_suspect_below_tooltip(best_fast_fx):
                     return [
                         _build_located_card_dict(
                             best_fast_fx, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
                         )
                     ]
+            if best_fast_fx is not None:
+                return [
+                    _build_located_card_dict(
+                        best_fast_fx, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                    )
+                ]
 
     work_masks = _compute_body_color_masks(work)
     dark_mask, text_mask, border_mask = _card_foreground_mask(work, masks=work_masks)
@@ -3139,16 +3215,13 @@ def locate_mechanic_cards(
             if limit == 1 and cand["score"] >= 10.0 and (anchor is None or cand["distanceNorm"] <= 0.16):
                 break
 
-    # 若常规阈值(44)仅检出整体位于光标下方的疑似通货悬停 Tooltip（而上方可能存在亮沙透底的真实玩法卡片），
+    # 若常规阈值(44)仅检出整卡位于光标下方的疑似通货悬停 Tooltip（而上方可能存在亮沙透底的真实玩法卡片），
     # 同样放行 upper_anchor_box 的 fx 阈值(58/66) 探测，由评分择优裁决！
     only_below_anchor_cands = (
         bool(candidates)
         and upper_anchor_box is not None
         and anchor_scaled is not None
-        and all(
-            (item["bodyTop"] * scale) > anchor_scaled[1] + max(16.0, full_wh * 0.02)
-            for item in candidates
-        )
+        and all(_is_suspect_below_tooltip(item) for item in candidates)
     )
     if not candidates or only_below_anchor_cands:
         # 战斗技能特效/亮沙地+小地图叠层透底兜底（常规阈值 44 完全漏检或仅命中光标下方 Tooltip 时触发；上限 <=66 绝不吞并稀有标题栏暗金底）

@@ -8815,3 +8815,112 @@ print(json.dumps({'ok': True}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('回归(审查P1/P2)：光标停在双行标题栏上半部不串卡且命中快路径 + 透底卡片叠加条状战斗光效不截顶', () => {
+  const pyCheck = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+font_t = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 18)
+font_b = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 15)
+
+def draw_rare_card(canvas, x1, y1, cw=350, hh=52, bh=128, body_bg=(14, 14, 16), lines=None):
+    x2, by1, by2 = x1 + cw, y1 + hh, y1 + hh + bh
+    canvas[y1:by1, x1:x2] = (20, 38, 60)
+    cv2.rectangle(canvas, (x1, y1), (x2, y1 + 3), (30, 168, 215), -1)
+    cv2.rectangle(canvas, (x1, by1 - 3), (x2, by1), (30, 168, 215), -1)
+    cv2.rectangle(canvas, (x1 + 6, y1 + 6), (x1 + 36, by1 - 6), (36, 155, 208), -1)
+    cv2.rectangle(canvas, (x2 - 36, y1 + 6), (x2 - 6, by1 - 6), (36, 155, 208), -1)
+    canvas[by1:by2, x1:x2] = body_bg
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    d = ImageDraw.Draw(pil)
+    d.text((x1 + 120, y1 + 4), '缠结 灌木丛', font=font_t, fill=(255, 255, 119))
+    d.text((x1 + 130, y1 + 27), '鲜活根须', font=font_t, fill=(255, 255, 119))
+    lines = lines or [
+        '由神圣动物守卫',
+        '遭遇战完成时释放的荒林鬼灵提高 66%',
+        '神圣动物提供的经验值提高 160%',
+        '神圣动物掉落的命能数量提高 95%',
+    ]
+    for i, ln in enumerate(lines):
+        d.text((x1 + 18, by1 + 10 + i * 26), ln, font=font_b, fill=(136, 136, 255))
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+
+# 1. P1a：上下双卡（同词条 & 上长下短非对称双卡），光标停在下卡双行标题栏上半部必须锁定下卡绝不串卡
+dual = np.full((1080, 1920, 3), (42, 66, 98), dtype=np.uint8)
+dual = draw_rare_card(dual, 780, 100)
+dual = draw_rare_card(dual, 780, 430)
+for ay in (438, 452, 415):
+    loc_full = v.locate_mechanic_card(dual, anchor=(950, ay))
+    assert loc_full is not None and abs(loc_full['cardRegion']['y'] - 430) <= 8, (ay, loc_full)
+    roi = r._compute_initial_anchor_roi((950, ay), 1920, 1080)
+    assert roi is not None
+    ox, oy, rw, rh = roi
+    loc_roi = v.locate_mechanic_card(dual[oy:oy+rh, ox:ox+rw], anchor=(950, ay), roi_offset=(ox, oy), full_frame_size=(1920, 1080))
+    assert loc_roi is not None and abs(loc_roi['cardRegion']['y'] - 430) <= 8, (ay, loc_roi)
+
+dual_asym = np.full((1080, 1920, 3), (42, 66, 98), dtype=np.uint8)
+dual_asym = draw_rare_card(dual_asym, 780, 80, bh=168, lines=[
+    '由神圣动物守卫',
+    '神圣动物生成率提高 103%',
+    '遭遇战完成时释放的荒林鬼灵提高 78%',
+    '神圣动物提供的经验值提高 160%',
+    '神圣动物掉落的命能数量提高 95%',
+    '额外生成 3 只稀有 3 阶神圣动物',
+])
+dual_asym = draw_rare_card(dual_asym, 780, 430, bh=80, lines=['由神圣动物守卫', '神圣动物生成率提高 85%'])
+for ay in (438, 452):
+    loc_asym = v.locate_mechanic_card(dual_asym, anchor=(950, ay))
+    assert loc_asym is not None and abs(loc_asym['cardRegion']['y'] - 430) <= 8, (ay, loc_asym)
+
+# 2. P1b：单卡光标停在双行标题栏上半部时必须走 fast path（绝不回退全帧 _card_foreground_mask 扫描）
+single = np.full((1080, 1920, 3), (42, 66, 98), dtype=np.uint8)
+single = draw_rare_card(single, 780, 430)
+orig_fg = v._card_foreground_mask
+seen_shapes = []
+def spy_fg(img_bgr, *args, **kwargs):
+    seen_shapes.append(img_bgr.shape[:2])
+    return orig_fg(img_bgr, *args, **kwargs)
+v._card_foreground_mask = spy_fg
+try:
+    for ay in (438, 452):
+        seen_shapes.clear()
+        loc_s = v.locate_mechanic_card(single, anchor=(950, ay))
+        assert loc_s is not None and abs(loc_s['cardRegion']['y'] - 430) <= 8, (ay, loc_s)
+        assert seen_shapes and all(sh[0] * sh[1] < 1920 * 1080 * 0.25 for sh in seen_shapes), (
+            f'光标在双行标题栏上半部(ay={ay})不应回退全图慢扫描: {seen_shapes}'
+        )
+finally:
+    v._card_foreground_mask = orig_fg
+
+# 3. P2：透底卡片(max_ch=54)叠加周期条状强光战斗特效时必须完整框出标题栏与全部正文，不得截顶
+fx = np.full((1080, 1920, 3), (45, 78, 125), dtype=np.uint8)
+fx = draw_rare_card(fx, 755, 240, cw=390, hh=54, bh=145, body_bg=(40, 48, 54))
+for sx in range(755, 1145, 29):
+    fx[294:439, sx:min(1145, sx + 15)] = (72, 92, 115)
+pil_f = Image.fromarray(cv2.cvtColor(fx, cv2.COLOR_BGR2RGB))
+df = ImageDraw.Draw(pil_f)
+for i, ln in enumerate([
+    '由神圣动物守卫',
+    '遭遇战完成时释放的荒林鬼灵提高 66%',
+    '神圣动物提供的经验值提高 160%',
+    '神圣动物掉落的命能数量提高 95%',
+]):
+    df.text((755 + 18, 294 + 12 + i * 28), ln, font=font_b, fill=(136, 136, 255))
+fx = cv2.cvtColor(np.array(pil_f), cv2.COLOR_RGB2BGR)
+loc_fx = v.locate_mechanic_card(fx, anchor=(950, 360))
+assert loc_fx is not None and loc_fx['rarity'] == 'rare', loc_fx
+assert abs(loc_fx['cardRegion']['y'] - 240) <= 10 and loc_fx['cardRegion']['height'] >= 180, (
+    f'透底条状强光卡片不得截顶: {loc_fx["cardRegion"]}'
+)
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
