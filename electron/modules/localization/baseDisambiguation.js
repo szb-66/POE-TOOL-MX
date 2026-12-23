@@ -1,27 +1,30 @@
 import baseItemProfiles from './baseItemProfiles.json' with { type: 'json' }
+import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 
 const CJK_RE = /[\u3400-\u9fff]/u
-const SPECIAL_IMPLICIT_HEADER_RE = /\b(?:Corruption|Corrupted|Searing Exarch|Eater of Worlds|Vestigial|Enchant(?:ment)?|Scourge)\b|腐化|瓦[尔爾]|已?[污汙]染|焚界|灼烙|灭界|滅界|吞噬|退化|[残殘]存|附魔|天[灾災]|[灾災][魇魘]/iu
+const SPECIAL_IMPLICIT_HEADER_RE = /\b(?:Corruption|Corrupted|Searing Exarch|Eater of Worlds|Vestigial|Enchant(?:ment)?|Scourge)\b|腐化|瓦[尔爾]|已?[污汙]染|焚界|[灼卓]烙|灭界|滅界|吞噬|退化|[残殘]存|附魔|天[灾災]|[灾災][魇魘]/iu
+const ENCHANT_HEADER_RE = /\bEnchant(?:ment)?\b|附魔/iu
+const ENCHANT_SUFFIX_RE = /[（(](?:enchant|附魔)[）)]$/iu
 const IMPLICIT_HEADER_RE = /\b(?:Implicit Modifier|Base)\b|基底(?:[属屬]性|[词詞][缀綴])|(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?/iu
 const IMPLICIT_SUFFIX_RE = /\s*[（(](?:implicit|固定|隐式|隱式)[）)]$/iu
 const AUGMENTED_RE = /[（(](?:augmented|增幅)[）)]/iu
 const GEM_OR_JEWEL_RE = /[（(](?:gem|jewel|宝石|寶石|珠宝|珠寶)[）)]/iu
-const ATTR_REQ_MOD_RE = /\bAttribute Requirements\b|[属屬]性需求/iu
-const LEVEL_REQ_MOD_RE = /\bLevel Requirement\b|等[级級]需求/iu
-const QUALITY_NO_PHYS_RE = /\bQuality does not increase Physical Damage\b|品[质質]不提高物理[伤傷]害/iu
-const MOD_EFFECT_BOOST_RE = /\bModifiers have\b.*\bEffect\b|[词詞][缀綴]效果(?:提高|增加|降低|[减減]少)/iu
-const LOCAL_PHYSICAL_MOD_RE = /(?:\b(?:increased|reduced)\s+Physical Damage\b|\bAdds\s+\d+(?:\s*[（(]\d+[-–—]\d+[）)])?\s+to\s+\d+(?:\s*[（(]\d+[-–—]\d+[）)])?\s+Physical Damage\b(?!\s+to\s+(?:Attacks|Spells))|[该該][装裝][备備]的物理[伤傷]害|[该該][装裝][备備]附加.*物理[伤傷]害|增加\s*\d+(?:[（(][^）)]+[）)])?%\s*物理[伤傷]害|附加\s*\d+.*物理[伤傷]害(?!.*(?:攻[击擊]|法[术術])))/iu
-const LOCAL_CRIT_MOD_RE = /\b(?:increased|reduced)\s+Critical Strike Chance\b(?!\s+for\s+Spells)|[该該][装裝][备備]的暴[击擊]率|增加\s*\d+(?:[（(][^）)]+[）)])?%\s*暴[击擊]率/iu
-const LOCAL_ATTACK_SPEED_MOD_RE = /\b(?:increased|reduced)\s+Attack Speed\b|[该該][装裝][备備]的攻[击擊]速度|增加\s*\d+(?:[（(][^）)]+[）)])?%\s*攻[击擊]速度/iu
+const ATTR_REQ_MOD_RE = /(?:\bAttribute Requirements?\b|\b(?:Strength|Dexterity|Intelligence)\s+Requirements?\b|\bHas no Attribute Requirements\b|能力值需求|[无無]能力限制|穿戴[对對]人物[属屬]性[无無]需求|人物[属屬]性[无無]需求|[无無](?:力量|敏捷|智慧|[属屬]性)需求|(?:力量|敏捷|智慧|[属屬]性)需求)/iu
+const LEVEL_REQ_MOD_RE = /\bLevel Requirements?\b|等[级級]需求|[无無]等[级級](?:需求|限制)/iu
+const QUALITY_NO_PHYS_RE = /\bQuality does not increase Physical Damage\b|品[质質]不[会會]?(?:提高|增加)物理[伤傷]害/iu
+const MOD_EFFECT_BOOST_RE = /\bModifiers have\b.*\bEffect\b|\bModifier magnitudes\b|[词詞][缀綴]效果(?:提高|增加|降低|[减減]少)|[词詞][缀綴]增幅|[词詞][缀綴]的大小/iu
+const LOCAL_PHYSICAL_MOD_RE = /(?:\b(?:increased|reduced|more|less)\s+Physical Damage\b|\bAdds\s+\d+(?:\s*[（(]\d+[-–—]\d+[）)])?\s+to\s+\d+(?:\s*[（(]\d+[-–—]\d+[）)])?\s+Physical Damage\b(?!\s+to\s+(?:Attacks|Spells))|物理[伤傷]害(?:提高|增加|降低|[减減]少|[总總][增降]|更多|更少)|(?:增加|提高|[减減]少|降低)\s*\d+(?:[（(][^）)]+[）)])?%\s*物理[伤傷]害|(?:[该該][装裝][备備])?附加.*物理[伤傷]害(?!.*(?:攻[击擊]|法[术術])))/iu
+const LOCAL_CRIT_MOD_RE = /(?:\b(?:increased|reduced|more|less)\s+Critical Strike Chance\b(?!\s+for\s+Spells)|\bto\s+(?:Attack\s+)?Critical Strike Chance\b(?!\s+for\s+Spells)|(?:[该該][装裝][备備]的)?(?:攻[击擊])?暴[击擊]率(?:提高|增加|降低|[减減]少)|(?:增加|提高|[减減]少|降低)\s*\d+(?:[（(][^）)]+[）)])?%\s*(?:攻[击擊])?暴[击擊]率|(?:基[础礎])?(?:攻[击擊])?暴[击擊]率)/iu
+const LOCAL_ATTACK_SPEED_MOD_RE = /(?:\b(?:increased|reduced|more|less)\s+Attack Speed\b|(?:[该該][装裝][备備]的)?攻[击擊]速度(?:加快|提高|增加|[减減]慢|降低|[减減]少)|(?:增加|提高|加快|[减減]少|降低|[减減]慢)\s*\d+(?:[（(][^）)]+[）)])?%\s*攻[击擊]速度)/iu
 const NON_MONSTER_ITEM_CLASSES = new Set([
   'Abyss Jewels', 'Amulets', 'Belts', 'Blueprints', 'Body Armours', 'Boots', 'Bows', 'Breachstones',
-  'Claws', 'Cluster Jewels', 'Contracts', 'Critical Utility Flasks', 'Daggers', 'Divination Cards',
+  'Claws', 'Cluster Jewels', 'Contracts', 'Corpses', 'Critical Utility Flasks', 'Daggers', 'Divination Cards',
   'Expedition Logbooks', 'Fishing Rods', 'Gloves', 'Heist Brooches', 'Heist Cloaks', 'Heist Gear',
   'Heist Targets', 'Heist Tools', 'Helmets', 'Hybrid Flasks', 'Jewels', 'Life Flasks', 'Mana Flasks',
   'Map Fragments', 'Maps', 'One Hand Axes', 'One Hand Maces', 'One Hand Swords', 'Quest Items',
   'Quivers', 'Rings', 'Rune Daggers', 'Sceptres', 'Shields', 'Skill Gems', 'Active Skill Gems',
-  'Support Gems', 'Staves', 'Thrusting One Hand Swords', 'Tinctures', 'Trinkets', 'Two Hand Axes',
-  'Two Hand Maces', 'Two Hand Swords', 'Utility Flasks', 'Vault Keys', 'Viscera', 'Wands', 'Warstaves'
+  'Stackable Currency', 'Support Gems', 'Staves', 'Thrusting One Hand Swords', 'Tinctures', 'Trinkets',
+  'Two Hand Axes', 'Two Hand Maces', 'Two Hand Swords', 'Utility Flasks', 'Vault Keys', 'Viscera', 'Wands', 'Warstaves'
 ])
 
 // 全游戏 1~21 级技能石单属性需求上限 ≤ 159；超过 170 的单属性需求不可能由插槽技能石引起，
@@ -163,6 +166,7 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
   let hasAttributeRequirementMod = false
   let hasLevelRequirementMod = false
   let hasModEffectBoost = false
+  let hasEnchant = false
   let talismanTier = null
   let isSynthesised = false
   let isCorruptedOrEldritch = false
@@ -184,6 +188,7 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
       hasAttributeRequirementMod,
       hasLevelRequirementMod,
       hasModEffectBoost,
+      hasEnchant,
       talismanTier,
       isSynthesised,
       isCorruptedOrEldritch,
@@ -239,7 +244,7 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
   const untaggedImplicitLines = []
 
   for (let i = headerEnd + 1; i < lines.length; i++) {
-    const rawLine = String(lines[i] || '').trim().replace(/^##\s+/, '')
+    const rawLine = stripFixedValueAnnotation(String(lines[i] || '')).trim().replace(/^##\s+/, '')
     if (!rawLine) continue
     if (/^-{3,}$/.test(rawLine)) {
       inRequirementsBlock = false
@@ -247,14 +252,16 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
       continue
     }
 
-    const state = lookupState?.(rawLine)
+    const state = lookupState?.(rawLine) || rawLine
     if (state === 'Synthesised Item') isSynthesised = true
-    if (state === 'Corrupted' || state === 'Twice Corrupted' || state === 'Searing Exarch Item' || state === 'Eater of Worlds Item') {
+    if (state === 'Corrupted' || state === 'Twice Corrupted' || state === 'Searing Exarch Item' ||
+        state === 'Eater of Worlds Item' || state === 'Scourged') {
       isCorruptedOrEldritch = true
     }
 
     if (rawLine.startsWith('{') && rawLine.endsWith('}')) {
       hasAdvancedHeaders = true
+      if (ENCHANT_HEADER_RE.test(rawLine)) hasEnchant = true
       if (SPECIAL_IMPLICIT_HEADER_RE.test(rawLine)) {
         currentHeaderKind = 'special'
       } else if (IMPLICIT_HEADER_RE.test(rawLine)) {
@@ -298,6 +305,7 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
     }
 
     if (i >= propertiesLimit) {
+      if (ENCHANT_SUFFIX_RE.test(rawLine)) hasEnchant = true
       if (QUALITY_NO_PHYS_RE.test(rawLine)) qualityDoesNotIncreasePhysical = true
       if (MOD_EFFECT_BOOST_RE.test(rawLine)) hasModEffectBoost = true
       if (ATTR_REQ_MOD_RE.test(rawLine)) hasAttributeRequirementMod = true
@@ -334,6 +342,7 @@ export function extractObservedBaseFeatures(lines, { headerEnd, propertiesEnd, i
     hasAttributeRequirementMod,
     hasLevelRequirementMod,
     hasModEffectBoost,
+    hasEnchant,
     talismanTier,
     isSynthesised,
     isCorruptedOrEldritch,
@@ -494,6 +503,8 @@ export function selectBaseItemCandidate(candidates, { features, baseEntriesByEn,
   }
 
   // 4. 武器原生面板数值（Physical Damage / Critical Strike Chance / Attacks per Second）
+  // 对魔法/稀有/传奇武器仅在未增幅（augmented === false）时比对原生面板，禁止依赖不封闭黑名单反推增幅面板；
+  // 纯品质增幅反推仅限无附魔、非腐化、非忆境的纯净普通白装。
   if (features.weapon?.physical) {
     const { min, max, augmented } = features.weapon.physical
     if (!augmented && (features.quality === 0 || features.qualityDoesNotIncreasePhysical) && !features.hasLocalPhysicalMod) {
@@ -505,7 +516,17 @@ export function selectBaseItemCandidate(candidates, { features, baseEntriesByEn,
       pool = step.pool
       verified ||= step.verified
       if (pool.length === 1 && verified) return pool[0]
-    } else if (augmented && features.quality > 0 && !features.qualityDoesNotIncreasePhysical && !features.hasLocalPhysicalMod && !features.hasModEffectBoost) {
+    } else if (
+      augmented &&
+      features.rarity === 'Normal' &&
+      !features.hasEnchant &&
+      !features.isCorruptedOrEldritch &&
+      !features.isSynthesised &&
+      features.quality > 0 &&
+      !features.qualityDoesNotIncreasePhysical &&
+      !features.hasLocalPhysicalMod &&
+      !features.hasModEffectBoost
+    ) {
       const factor = 1 + features.quality / 100
       const step = narrowCandidates(pool, candidate => {
         const profile = verifiedProfileOf(candidate)
@@ -560,7 +581,7 @@ export function selectBaseItemCandidate(candidates, { features, baseEntriesByEn,
       if (pool.length === 1 && verified) return pool[0]
     }
 
-    if (!features.hasAttributeRequirementMod) {
+    if (!features.hasAttributeRequirementMod && features.rarity !== 'Unique') {
       const obsStr = req.str?.value || 0
       const obsDex = req.dex?.value || 0
       const obsInt = req.int?.value || 0
@@ -597,8 +618,10 @@ export function selectBaseItemCandidate(candidates, { features, baseEntriesByEn,
       }
     }
 
-    // 5c. 无槽普通白装：无词缀也无插槽宝石，等级需求精确等于底材自身需求
-    if (features.rarity === 'Normal' && !features.sockets.present && !features.hasLevelRequirementMod &&
+    // 5c. 纯净无槽普通白装：无词缀/附魔/腐化/忆境且无插槽宝石，等级需求精确等于底材自身需求
+    if (features.rarity === 'Normal' && !features.sockets.present &&
+        !features.isCorruptedOrEldritch && !features.isSynthesised && !features.hasEnchant &&
+        !features.hasLevelRequirementMod &&
         req.level && req.level.value > 1 && !req.level.fromGemOrJewel) {
       const step = narrowCandidates(pool, candidate => {
         const profile = verifiedProfileOf(candidate)

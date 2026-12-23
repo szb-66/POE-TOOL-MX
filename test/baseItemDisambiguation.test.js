@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -173,11 +174,26 @@ test('召集法杖在仅具备单一确定性特征（基底/物理面板/纯品
     '物品等级: 85'
   ].join('\n')), 'Convening Wand')
 
-  // 4. 纯品质 +20% 增幅（无本地物理词缀）
+  // 3b. 繁中「品質不會增加物理傷害」收获附魔下的未增幅物理面板（P1-2）
+  assert.equal(resolveBaseName(dict, [
+    '物品種類: 法杖',
+    '稀有度: 稀有',
+    '海怪 織術者',
+    '召集法杖',
+    '--------',
+    '法杖',
+    '品質: +20% (augmented)',
+    '物理傷害: 28-52',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '品質不會增加物理傷害 (enchant)'
+  ].join('\n')), 'Convoking Wand')
+
+  // 4. 纯品质 +20% 增幅推算仅限纯净普通白装（无附魔/无腐化/无忆境）
   assert.equal(resolveBaseName(dict, [
     '物品类别: 法杖',
-    '稀 有 度: 稀有',
-    '海怪 织术者',
+    '稀 有 度: 普通',
     '召集法杖',
     '--------',
     '法杖',
@@ -453,4 +469,389 @@ test('云端 analysisRules 规则包打包后在 vm 沙箱内与内置引擎一�
 
   assert.equal(sandboxResolved.text, builtinResolved.text)
   assert.ok(sandboxResolved.text.includes('\nConvoking Wand\n'))
+})
+
+test('盲审 P0/P1/P2 全部攻击向量回归：禁止增幅黑名单误判、全面守卫简繁英升降属性需求、纯净白装与状态行防护', () => {
+  const dict = createLocalizationDictionary(entries)
+  const assertAmbiguous = (text, label, options = { catalog: intlCatalog, allowUnresolvedModifiers: true }) => {
+    assert.throws(
+      () => dict.resolve(text, options),
+      error => error.code === 'LOCALIZATION_AMBIGUOUS',
+      label
+    )
+  }
+
+  // [P0-1] 简/繁局部物伤 + 20% 品质低阶法杖与细剑，以及稀有/附魔武器带 augmented 面板绝不得反推误判
+  assertAmbiguous([
+    '物品类别: 法杖',
+    '稀 有 度: 稀有',
+    '海怪 织术者',
+    '召集法杖',
+    '--------',
+    '法杖',
+    '品质: +20% (augmented)',
+    '物理伤害: 33-62 (augmented)',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '物理伤害提高 10%'
+  ].join('\n'), 'P0-1: 简中 Convening Wand + 20%品质 + 物理伤害提高 10% 不得误判为 Convoking Wand')
+
+  assertAmbiguous([
+    '物品类别: 细剑',
+    '稀 有 度: 稀有',
+    '赤红 之锋',
+    '龙骨细剑',
+    '--------',
+    '细剑',
+    '品质: +20% (augmented)',
+    '物理伤害: 23-89 (augmented)',
+    '--------',
+    '物品等级: 80',
+    '--------',
+    '物理伤害提高 46%'
+  ].join('\n'), 'P0-1: 简中 Wyrmbone Rapier + 20%品质 + 物理伤害提高 46% 不得误判为 Dragonbone Rapier')
+
+  assertAmbiguous([
+    '物品種類: 法杖',
+    '稀有度: 稀有',
+    '海怪 織術者',
+    '召集法杖',
+    '--------',
+    '法杖',
+    '品質: +20% (augmented)',
+    '物理傷害: 34-63 (augmented)',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '物理傷害增加 12%'
+  ].join('\n'), 'P0-1: 繁中 Convening Wand + 20%品质 + 物理傷害增加 12% 不得误判为 Convoking Wand')
+
+  assertAmbiguous([
+    '物品类别: 法杖',
+    '稀 有 度: 稀有',
+    '海怪 织术者',
+    '召集法杖',
+    '--------',
+    '法杖',
+    '品质: +20% (augmented)',
+    '物理伤害: 34-62 (augmented)',
+    '--------',
+    '物品等级: 85'
+  ].join('\n'), 'P0-1: 稀有武器不得依赖 augmented 物理面板反推纯品质')
+
+  assertAmbiguous([
+    '物品类别: 法杖',
+    '稀 有 度: 普通',
+    '召集法杖',
+    '--------',
+    '法杖',
+    '品质: +20% (augmented)',
+    '物理伤害: 34-62 (augmented)',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '每 4% 品质使效果区域扩大 1% (enchant)'
+  ].join('\n'), 'P0-1: 带附魔的普通白装不得反推纯品质物理面板')
+
+  // [P0-2] 简/繁/英属性需求变动守卫（降需求与升需求双方向）
+  assertAmbiguous([
+    '物品種類: 法杖',
+    '稀有度: 稀有',
+    '海怪 織術者',
+    '召集法杖',
+    '--------',
+    '需求:',
+    '等級: 72',
+    '智慧: 198',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '減少 18% 能力值需求'
+  ].join('\n'), 'P0-2: 繁中 Convoking Wand + 減少 18% 能力值需求 不得误判为 Convening Wand')
+
+  assertAmbiguous([
+    '物品種類: 細劍',
+    '稀有度: 稀有',
+    '赤紅 之鋒',
+    '龍骨細劍',
+    '--------',
+    '需求:',
+    '等級: 58',
+    '敏捷: 151',
+    '--------',
+    '物品等級: 80',
+    '--------',
+    '減少 18% 能力值需求'
+  ].join('\n'), 'P0-2: 繁中 Dragonbone Rapier + 減少 18% 能力值需求 不得误判为 Wyrmbone Rapier')
+
+  assertAmbiguous([
+    '物品種類: 鞋子',
+    '稀有度: 稀有',
+    '暗影 之步',
+    '術士長靴',
+    '--------',
+    '需求:',
+    '等級: 84',
+    '智慧: 145',
+    '--------',
+    '物品等級: 86',
+    '--------',
+    '減少 18% 能力值需求'
+  ].join('\n'), 'P0-2: 繁中 Warlock Boots + 減少 18% 能力值需求 不得误判为 Sorcerer Boots')
+
+  assertAmbiguous([
+    '物品種類: 手套',
+    '稀有度: 稀有',
+    '風暴之握',
+    '丝绸手套',
+    '--------',
+    '需求:',
+    '等級: 70',
+    '智慧: 64',
+    '--------',
+    '物品等級: 80',
+    '--------',
+    '減少 32% 能力值需求',
+    '--------',
+    '灼烙總督物品'
+  ].join('\n'), 'P0-2: 古灵替换基底 Fingerless Silk Gloves + 減少 32% 能力值需求 不得误判为 Silk Gloves')
+
+  assertAmbiguous([
+    '物品类别: 法杖',
+    '稀 有 度: 稀有',
+    '海怪 织术者',
+    '召集法杖',
+    '--------',
+    '需求:',
+    '等级: 72',
+    '智慧: 183',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '智慧需求降低 25%'
+  ].join('\n'), 'P0-2: 简中 Convoking Wand + 智慧需求降低 25% 不得误判为 Convening Wand')
+
+  assertAmbiguous([
+    '物品类别: 手套',
+    '稀 有 度: 稀有',
+    '风暴之握',
+    '丝绸手套',
+    '--------',
+    '需求:',
+    '等级: 70',
+    '智慧: 50 (gem)',
+    '--------',
+    '插槽: B-B-B-B',
+    '--------',
+    '物品等级: 80',
+    '--------',
+    '穿戴对人物属性无需求'
+  ].join('\n'), 'P0-2: 简中 Fingerless Silk Gloves + 穿戴对人物属性无需求 + 宝石智慧 不得误判为 Silk Gloves')
+
+  assertAmbiguous([
+    '物品種類: 法杖',
+    '稀有度: 稀有',
+    '海怪 織術者',
+    '召集法杖',
+    '--------',
+    '需求:',
+    '等級: 72',
+    '智慧: 242',
+    '--------',
+    '物品等級: 85',
+    '--------',
+    '增加 32% 能力值需求 (enchant)'
+  ].join('\n'), 'P0-2: 繁中 Convening Wand + Heist 增加 32% 能力值需求 不得误判为 Convoking Wand')
+
+  assertAmbiguous([
+    '物品类别: 鞋子',
+    '稀 有 度: 稀有',
+    '暗影 之步',
+    '術士長靴',
+    '--------',
+    '需求:',
+    '等级: 84',
+    '智慧: 177',
+    '--------',
+    '物品等级: 86',
+    '--------',
+    '+54 智慧需求'
+  ].join('\n'), 'P0-2: 简中 Sorcerer Boots +54 智慧需求 不得误判为 Warlock Boots')
+
+  assertAmbiguous([
+    '物品種類: 手套',
+    '稀有度: 稀有',
+    '風暴之握',
+    '丝绸手套',
+    '--------',
+    '需求:',
+    '等級: 70',
+    '智慧: 40',
+    '--------',
+    '物品等級: 80',
+    '--------',
+    '無能力限制'
+  ].join('\n'), 'P0-2: 繁中無能力限制不得误判')
+
+  // [P0-3] 腐化/忆境/附魔无槽普通白装不得触发 5c 精确等级归属
+  assertAmbiguous([
+    '物品类别: 箭袋',
+    '稀 有 度: 普通',
+    '重矢箭袋',
+    '--------',
+    '需求:',
+    '等级: 61',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '已腐化'
+  ].join('\n'), 'P0-3: 腐化无槽白装 Heavy Quiver（等级抬到 61）不得误判为 Heavy Arrow Quiver')
+
+  assertAmbiguous([
+    '物品类别: 箭袋',
+    '稀 有 度: 普通',
+    '重矢箭袋',
+    '--------',
+    '需求:',
+    '等级: 61',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '某附魔 (enchant)'
+  ].join('\n'), 'P0-3: 带附魔无槽白装不得触发 5c 精确等级匹配')
+
+  assert.equal(resolveBaseName(dict, [
+    '物品类别: 箭袋',
+    '稀 有 度: 普通',
+    '重矢箭袋',
+    '--------',
+    '需求:',
+    '等级: 61',
+    '--------',
+    '物品等级: 85'
+  ].join('\n')), 'Heavy Arrow Quiver')
+
+  // [P0-4] 繁中官方「灼烙總督物品」及半汉化英文原文状态行必须阻断非原生基底误判
+  for (const stateLine of ['灼烙總督物品', '卓烙總督物品', 'Synthesised Item', 'Corrupted', 'Twice Corrupted', 'Searing Exarch Item', 'Eater of Worlds Item', 'Scourged']) {
+    assertAmbiguous([
+      '物品类别: 手套',
+      '稀 有 度: 稀有',
+      '风暴之握',
+      '丝绸手套',
+      '--------',
+      '物品等级: 80',
+      '--------',
+      '法术伤害提高 24% (implicit)',
+      '--------',
+      stateLine
+    ].join('\n'), `P0-4: 状态行 ${stateLine} 下的基底不得误判为 Fingerless Silk Gloves`)
+  }
+
+  // [P1-1] 传奇物品排除 5a/5b 属性需求（如 Doryani's Delusion 双底材同名传奇）
+  assertAmbiguous([
+    '物品種類: 鞋子',
+    '稀有度: 傳奇',
+    "Doryani's Delusion",
+    '術士長靴',
+    '--------',
+    '需求:',
+    '等級: 84',
+    '智慧: 145',
+    '--------',
+    '物品等級: 86'
+  ].join('\n'), "P1-1: 同名双底材传奇 Doryani's Delusion 不得经属性需求误判为 Sorcerer Boots")
+
+  assertAmbiguous([
+    '物品类别: 手套',
+    '稀 有 度: 传奇',
+    'Black Zenith',
+    '丝绸手套',
+    '--------',
+    '需求:',
+    '等级: 70',
+    '智慧: 50 (gem)',
+    '--------',
+    '物品等级: 80'
+  ].join('\n'), 'P1-1: 无 catalog 缩窄时的传奇物品不得经属性需求误判', { allowUnresolvedModifiers: true })
+
+  // [P1-2] Heist 词缀增幅附魔（Modifier magnitudes / 外延词缀增幅 / 變動詞綴的大小）跳过基底数值范围淘汰
+  for (const boostEnchant of [
+    'Explicit Caster Modifiers have 8% increased Effect (enchant)',
+    '外延法术词缀增幅 8% (enchant)',
+    '變動法術詞綴的大小增加 8% (enchant)',
+    'Modifier magnitudes are increased by 8% (enchant)'
+  ]) {
+    assertAmbiguous([
+      '物品类别: 法杖',
+      '稀 有 度: 稀有',
+      '海怪 织术者',
+      '召集法杖',
+      '--------',
+      '物品等级: 85',
+      '--------',
+      boostEnchant,
+      '--------',
+      '{ 基底属性 — 傷害, 召喚物 }',
+      '召唤生物的伤害提高 26%'
+    ].join('\n'), `P1-2: 附魔 ${boostEnchant} 触发 hasModEffectBoost 不得误用基底范围淘汰`)
+  }
+
+  // [P1-3] 基底末尾附带 — 数值不可调整 / — 無法使用的值 / — Unscalable Value 时仍可准确解析并消歧
+  assert.equal(resolveBaseName(dict, [
+    '物品类别: 箭袋',
+    '稀 有 度: 稀有',
+    '猎鹰 之矢',
+    '重矢箭袋',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '攻击附加 1 - 4 基础物理伤害 (implicit) — 数值不可调整'
+  ].join('\n')), 'Heavy Quiver')
+
+  assert.equal(resolveBaseName(dict, [
+    '物品类别: 箭袋',
+    '稀 有 度: 稀有',
+    '猎鹰 之矢',
+    '重矢箭袋',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '攻击附加 14 - 26 基础物理伤害 (implicit) — 無法使用的值'
+  ].join('\n')), 'Heavy Arrow Quiver')
+
+  assert.equal(resolveBaseName(dict, [
+    '物品类别: 箭袋',
+    '稀 有 度: 稀有',
+    '猎鹰 之矢',
+    '重矢箭袋',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '攻击附加 14 - 26 基础物理伤害 (implicit) — Unscalable Value'
+  ].join('\n')), 'Heavy Arrow Quiver')
+
+  // [P2-1] Stackable Currency / Corpses 与 monstervarieties 撞名时淘汰怪物候选
+  const currencyMonsterDict = createLocalizationDictionary([
+    ...entries,
+    {
+      table: 'monstervarieties',
+      id: 'Metadata/Monsters/Test/TestCurrencyMonster',
+      field: 'Name',
+      en: 'Mock Currency Monster',
+      kind: 'dat',
+      sourceHash: createHash('sha256').update('Mock Currency Monster').digest('hex'),
+      cn: '裂界之玉',
+      tw: '裂界之玉'
+    }
+  ])
+  assert.equal(resolveBaseName(currencyMonsterDict, '物品类别: 通货\n稀 有 度: 通货\n裂界之玉\n--------\n堆叠数量: 1/20', { allowUnresolvedModifiers: true }), 'Unshaping Orb')
+
+  // [P2-2] 同一 catalog 多次 resolve 走 WeakMap 缓存且不同 catalog 互不串缓存
+  const customCatalogA = { items: [{ name: 'Convoking Wand', baseType: 'Convoking Wand' }] }
+  const customCatalogB = { items: [{ name: 'Convening Wand', baseType: 'Convening Wand' }] }
+  const minimalWand = '物品类别: 法杖\n稀 有 度: 稀有\n海怪 织术者\n召集法杖\n--------\n物品等级: 85'
+  assert.equal(resolveBaseName(dict, minimalWand, { catalog: customCatalogA, allowUnresolvedModifiers: true }), 'Convoking Wand')
+  assert.equal(resolveBaseName(dict, minimalWand, { catalog: customCatalogA, allowUnresolvedModifiers: true }), 'Convoking Wand')
+  assert.equal(resolveBaseName(dict, minimalWand, { catalog: customCatalogB, allowUnresolvedModifiers: true }), 'Convening Wand')
 })

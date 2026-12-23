@@ -159,7 +159,7 @@ for (const [canonical, aliases] of Object.entries({
   'Synthesised Item': ['忆境物品', '憶境物品', '追憶之物'], 'Shaper Item': ['塑界者物品', '塑界之器', '塑者之物'],
   'Elder Item': ['裂界者物品', '裂界之器', '尊師之物'], 'Crusader Item': ['圣战者物品', '聖戰者物品', '圣战之器', '聖戰軍王物品'],
   'Redeemer Item': ['救赎者物品', '救贖者物品', '救赎之器'], 'Hunter Item': ['狩猎者物品', '狩獵者物品', '狩猎之器'],
-  'Warlord Item': ['督军物品', '督軍物品', '督军之器', '總督軍物品'], 'Searing Exarch Item': ['焚界者物品', '卓烙總督物品'],
+  'Warlord Item': ['督军物品', '督軍物品', '督军之器', '總督軍物品'], 'Searing Exarch Item': ['焚界者物品', '灼烙總督物品', '卓烙總督物品'],
   'Eater of Worlds Item': ['灭界者物品', '滅界者物品', '吞噬天地物品'],
   'Fractured Item': ['分裂之物', '破裂之物', '破碎之物', '破裂物品']
 })) for (const alias of aliases) states.set(alias, canonical)
@@ -273,6 +273,25 @@ export function createLocalizationDictionary(entries = []) {
   const english = new Map()
   const englishPatterns = new Map()
   const tradeMatcherCache = new WeakMap()
+  const catalogIdentitiesCache = new WeakMap()
+  const getCatalogIdentities = (catalog) => {
+    if (!catalog || typeof catalog !== 'object') return null
+    const items = Array.isArray(catalog.items) ? catalog.items : null
+    if (!items) return new Set()
+    const cached = catalogIdentitiesCache.get(catalog)
+    if (cached && cached.items === items && cached.length === items.length) return cached.set
+    const set = new Set()
+    for (let i = 0; i < items.length; i++) {
+      const entry = items[i]
+      if (!entry) continue
+      if (entry.name) set.add(entry.name)
+      if (entry.baseType) set.add(entry.baseType)
+      if (entry.type) set.add(entry.type)
+      if (entry.text) set.add(entry.text)
+    }
+    catalogIdentitiesCache.set(catalog, { items, length: items.length, set })
+    return set
+  }
   const hashCache = new Map()
   const hashOf = (text) => {
     let digest = hashCache.get(text)
@@ -924,7 +943,7 @@ export function createLocalizationDictionary(entries = []) {
       const tincture = itemClass === 'Tinctures'
       const heistEquipment = ['Heist Tools', 'Heist Cloaks', 'Heist Brooches', 'Heist Gear'].includes(itemClass)
       const logbook = itemClass === 'Expedition Logbooks'
-      const identities = catalog && new Set((catalog.items || []).flatMap(entry => [entry.name, entry.baseType, entry.type, entry.text]).filter(Boolean))
+      const identities = getCatalogIdentities(catalog)
       for (let index = 0; index < headerEnd; index++) {
         const field = input[index].match(/^([^:：]+)[:：]/)
         const fieldKey = field?.[1]?.replace(/\s+/g, '')
