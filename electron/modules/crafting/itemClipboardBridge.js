@@ -520,7 +520,23 @@ function isPlainEnchantLine(rawLine) {
   const line = String(rawLine || '').trim()
   if (!line) return false
   if (/\(enchant\)\s*$/i.test(line)) return true
+  if (/\((?:crafted|fractured|implicit)\)\s*$/i.test(line)) return false
   return /^(?:品质不会增加|品質不會增加|Quality does not increase|分配\s+|配置\s+|Allocates\s+|附魔一件|Enchant a )/i.test(line)
+    || /(?:^|\s)(?:每\s*\d+%?\s*品[质質]|品[质質]每(?:\s*增加)?\s*\d+%?|per\s+\d+%\s+Quality)/i.test(line)
+    || /(?:[词詞][缀綴]的[数數]值幅度|[词詞][缀綴]效果(?:提高|增加|降低|[减減]少)|Magnitude of .+ Modifiers|插槽[颜顏]色|非[链連][结接]插槽|[链連][结接]插槽|Has \d+ (?:White )?Sockets?|Sockets are (?:not )?Linked|All Sockets are White|[无無]插槽|Has no Sockets|最大插槽[数數]|Maximum Sockets)/i.test(line)
+}
+
+function isPlainEnchantSection(lines) {
+  if (!Array.isArray(lines) || !lines.length) return false
+  if (lines.some((line) => /\((?:crafted|fractured|implicit)\)\s*$/i.test(line))) return false
+  if (lines.every((line) => isPlainEnchantLine(line))) return true
+  // Harvest 2-line quality enchantments without `(enchant)` suffix:
+  // line 1: "品质不会增加防御属性" / "Quality does not increase Defences"
+  // line 2: "每 2% 品质增加 +1 最大生命" / "Grants +1 to Maximum Life per 2% Quality"
+  if (lines.length <= 3 && /^(?:品质不会增加|品質不會增加|Quality does not increase)/i.test(String(lines[0] || '').trim())) {
+    return true
+  }
+  return false
 }
 
 function splitClipboardSections(normalizedText) {
@@ -615,7 +631,7 @@ function extractClipboardBaseFeatures(normalizedText, parsed) {
   const postIlvlSections = ilvlSectionIdx >= 0 ? sections.slice(ilvlSectionIdx + 1) : sections.slice(1)
   const contentSections = postIlvlSections
     .map((sec) => sec.filter((line) => !isClipboardMetadataOrStateLine(line) && !/^\{.*\}$/.test(line)))
-    .filter((sec) => sec.length > 0 && !sec.every((line) => isPlainEnchantLine(line)))
+    .filter((sec) => sec.length > 0 && !isPlainEnchantSection(sec))
 
   for (const sec of contentSections) {
     for (const line of sec) {
@@ -1276,11 +1292,14 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
   const implicitEntries = []
   const untaggedModSections = []
 
+  const index = getBridgeIndex(dataset)
+
   const sectionMatchesImplicitCatalog = (lines) => {
     if (!lines.length) return false
+    // P2-2: Check explicit suffixes on raw lines BEFORE stripModifierTagSuffix removes them
+    if (lines.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))) return false
     const cleanLines = lines.map(stripModifierTagSuffix).filter(Boolean)
     if (!cleanLines.length) return false
-    if (cleanLines.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))) return false
     const matchesBase = baseImplicitDefs.length > 0 && cleanLines.every((line) =>
       baseImplicitDefs.some((def) => lineMatchesBaseImplicitDef(line, def, targetLang))
     )
@@ -1293,11 +1312,54 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     return false
   }
 
+  // P2-1: Strict check for an unmodified base's own implicit section (exact template + in-range values)
+  const sectionStrictlyMatchesBaseImplicits = (lines) => {
+    if (!lines.length || parsed.isCorrupted || isSynthesised || !baseImplicitDefs.length) return false
+    if (lines.length > baseImplicitDefs.length) return false
+    if (lines.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))) return false
+    const cleanLines = lines.map(stripModifierTagSuffix).filter(Boolean)
+    if (!cleanLines.length) return false
+    return cleanLines.every((line) => baseImplicitDefs.some((def) => {
+      if (!lineMatchesBaseImplicitDef(line, def, targetLang)) return false
+      const nums = extractNumbers(line)
+      return valueFitsRanges(nums, def.values ?? [], 0).exact
+    }))
+  }
+
+  // Count how many lines in a section match explicit/crafted modifier templates (single-line or adjacent 2-line hybrid)
+  const countExplicitCatalogHits = (lines) => {
+    if (!lines.length) return 0
+    const cleanLines = lines.map(stripModifierTagSuffix).filter(Boolean)
+    let hits = 0
+    for (let i = 0; i < cleanLines.length; i += 1) {
+      const line = cleanLines[i]
+      if (matchBenchMetaCraft(line)) { hits += 1; continue }
+      if (
+        lookupTemplateCandidates(index.tierByTemplate, index.tierByCompact, line, targetLang).candidates.length > 0 ||
+        lookupTemplateCandidates(index.craftedByTemplate, index.craftedByCompact, line, targetLang).candidates.length > 0
+      ) {
+        hits += 1
+        continue
+      }
+      if (i + 1 < cleanLines.length) {
+        const pair = `${line}\n${cleanLines[i + 1]}`
+        if (
+          lookupTemplateCandidates(index.tierByTemplate, index.tierByCompact, pair, targetLang).candidates.length > 0 ||
+          lookupTemplateCandidates(index.craftedByTemplate, index.craftedByCompact, pair, targetLang).candidates.length > 0
+        ) {
+          hits += 2
+          i += 1
+        }
+      }
+    }
+    return hits
+  }
+
   for (const rawSection of postSections) {
     const filtered = rawSection.filter((line) => !isClipboardMetadataOrStateLine(line))
     if (!filtered.length) continue
 
-    if (filtered.every((line) => isPlainEnchantLine(line))) {
+    if (isPlainEnchantSection(filtered)) {
       for (const line of filtered) {
         const cleaned = stripModifierTagSuffix(line)
         if (cleaned) enchantLines.push(cleaned)
@@ -1321,22 +1383,51 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     untaggedModSections.push(filtered)
   }
 
+  // P1-2: Drop unknown trailing note/league-banner sections when the preceding section is clearly
+  // the real explicit affix block (matches explicit catalog & is not itself an implicit section).
+  while (untaggedModSections.length >= 2) {
+    const tail = untaggedModSections[untaggedModSections.length - 1]
+    const prev = untaggedModSections[untaggedModSections.length - 2]
+    const tailHasExplicitTag = tail.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
+    const prevIsGenuineExplicit = prev.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line)) || (
+      countExplicitCatalogHits(prev) > 0 && (
+        !sectionMatchesImplicitCatalog(prev) ||
+        untaggedModSections.length >= 3 ||
+        !sectionStrictlyMatchesBaseImplicits(prev)
+      )
+    )
+    if (
+      !tailHasExplicitTag &&
+      countExplicitCatalogHits(tail) === 0 &&
+      !sectionMatchesImplicitCatalog(tail) &&
+      prevIsGenuineExplicit
+    ) {
+      untaggedModSections.pop()
+      continue
+    }
+    break
+  }
+
   // Classify untagged post-ilvl modifier sections:
-  // In POE plain Ctrl+C, explicit affixes are ALWAYS the final modifier section.
+  // In POE plain Ctrl+C, explicit affixes are the final modifier section.
   // Earlier untagged sections are enchantments or implicits (e.g. CN plain Ctrl+C omits `(implicit)` suffix).
   let explicitSectionLines = []
   if (untaggedModSections.length >= 2) {
     const earlierSections = untaggedModSections.slice(0, -1)
-    explicitSectionLines = untaggedModSections[untaggedModSections.length - 1]
+    explicitSectionLines = [...untaggedModSections[untaggedModSections.length - 1]]
 
     for (const sec of earlierSections) {
       const hasExplicitTag = sec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
-      const looksLikeImplicit = !hasExplicitTag && (
-        sectionMatchesImplicitCatalog(sec)
-        || (baseImplicitDefs.length > 0 && sec.length <= 3)
-        || (isSynthesised && sec.length <= 3)
-      )
-      if (looksLikeImplicit) {
+      const matchesCatalogImplicit = !hasExplicitTag && sectionMatchesImplicitCatalog(sec)
+      // Only allow the base-has-implicit heuristic fallback when no implicit has been captured yet
+      // AND the section does not already match known explicit modifiers.
+      const allowHeuristicImplicit = !hasExplicitTag &&
+        implicitEntries.length === 0 &&
+        countExplicitCatalogHits(sec) === 0 && (
+          (baseImplicitDefs.length > 0 && sec.length <= 3) ||
+          (isSynthesised && sec.length <= 3)
+        )
+      if (matchesCatalogImplicit || allowHeuristicImplicit) {
         for (const line of sec) {
           const cleaned = stripModifierTagSuffix(line)
           if (cleaned) {
@@ -1347,13 +1438,18 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
           }
         }
       } else {
-        explicitSectionLines = [...sec, ...explicitSectionLines]
+        // P1-1: Never prepend unknown earlier sections ahead of genuine explicit affixes
+        explicitSectionLines = [...explicitSectionLines, ...sec]
       }
     }
   } else if (untaggedModSections.length === 1) {
     const onlySec = untaggedModSections[0]
     const hasExplicitTag = onlySec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
-    if (!hasExplicitTag && (rarity === 'normal' || parsed.isUnidentified) && sectionMatchesImplicitCatalog(onlySec)) {
+    const isImplicitOnly = !hasExplicitTag && (
+      ((rarity === 'normal' || parsed.isUnidentified) && sectionMatchesImplicitCatalog(onlySec)) ||
+      sectionStrictlyMatchesBaseImplicits(onlySec)
+    )
+    if (isImplicitOnly) {
       for (const line of onlySec) {
         const cleaned = stripModifierTagSuffix(line)
         if (cleaned) {

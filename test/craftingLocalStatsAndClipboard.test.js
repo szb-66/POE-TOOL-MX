@@ -733,6 +733,165 @@ describe('itemClipboardBridge 剪贴板导入与导出', () => {
     assert.equal(detailedRes.variant.kind, 'fractured')
     assert.equal(detailedRes.explicitTargets.filter((item) => item.isFracturedOnSource).length, 1)
   })
+
+  test('红队分段边界回归：无 (enchant) 庄园双行/劫盗附魔、未知尾部提示段、0 显式词缀稀有基底胚子与 crafted/fractured 标签保护', () => {
+    // [P1-1a] 无 (enchant) 后缀的庄园双行品质附魔 + 6 词瓦尔法衣（含双行复合 ES），绝不挤丢真前缀
+    const harvestEnchantRegalia = [
+      '物品类别: 胸甲',
+      '稀 有 度: 稀有',
+      '星辉 圣袍',
+      '瓦尔法衣',
+      '--------',
+      '品质: +20% (augmented)',
+      '能量护盾: 680 (augmented)',
+      '--------',
+      '需求:',
+      '等级: 68',
+      '智慧: 194',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '品质不会增加防御属性',
+      '每 2% 品质增加 +1 最大生命',
+      '--------',
+      '+95 最大能量护盾',
+      '该装备的能量护盾提高 105%',
+      '该装备的能量护盾提高 40%',
+      '晕眩回复和格挡回复提高 16%',
+      '+42% 火焰抗性',
+      '+44% 冰霜抗性',
+      '+41% 闪电抗性'
+    ].join('\n')
+    const harvestManual = parseClipboardToManualSession(cnDataset, harvestEnchantRegalia, { seed: 31 })
+    assert.equal(harvestManual.session.state.enchanted, true)
+    assert.match(harvestManual.session.state.qualityEffect, /品质不会增加防御属性/)
+    assert.match(harvestManual.session.state.qualityEffect, /每 2% 品质增加 \+1 最大生命/)
+    assert.equal(harvestManual.session.state.prefixes.length, 3)
+    assert.equal(harvestManual.session.state.suffixes.length, 3)
+    assert.equal(harvestManual.diagnostics.matchedCount, 6)
+    assert.equal(harvestManual.diagnostics.unmappedCount, 0)
+    assert.deepEqual(harvestManual.diagnostics.warnings, [])
+    const harvestTarget = parseFinishedItemTarget(cnDataset, harvestEnchantRegalia)
+    assert.equal(harvestTarget.explicitTargets.length, 6)
+    assert.equal(harvestTarget.unmappedLines.length, 0)
+
+    // [P1-1b] 无 (enchant) 后缀的劫盗裁剪石附魔（词缀数值幅度提高）归入附魔，不占前缀槽位
+    const heistEnchantRegalia = [
+      '物品类别: 胸甲',
+      '稀 有 度: 稀有',
+      '劫盗 圣袍',
+      '瓦尔法衣',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '防御词缀的数值幅度提高 8%',
+      '--------',
+      '+95 最大能量护盾',
+      '该装备的能量护盾提高 105%',
+      '+42% 火焰抗性'
+    ].join('\n')
+    const heistManual = parseClipboardToManualSession(cnDataset, heistEnchantRegalia, { seed: 32 })
+    assert.equal(heistManual.session.state.enchanted, true)
+    assert.match(heistManual.session.state.qualityEffect, /防御词缀的数值幅度提高 8%/)
+    assert.equal(heistManual.session.state.prefixes.length, 2)
+    assert.equal(heistManual.session.state.suffixes.length, 1)
+    assert.equal(heistManual.diagnostics.matchedCount, 3)
+    assert.equal(heistManual.diagnostics.unmappedCount, 0)
+
+    // [P1-2] 原生基底装备遇到未收录尾部提示段时，绝不把真显式词缀吞进 implicitEntries
+    const unknownTailWand = [
+      '物品类别: 法杖',
+      '稀 有 度: 稀有',
+      '尾部测试 魔杖',
+      '召集法杖',
+      '--------',
+      '需求:',
+      '等级: 72',
+      '智慧: 242',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '召唤生物的伤害提高 30%',
+      '--------',
+      '所有法术主动技能石等级 +1',
+      '所有召唤生物主动技能石等级 +1',
+      '--------',
+      '某些未收录的新赛季提示文本'
+    ].join('\n')
+    const tailManual = parseClipboardToManualSession(cnDataset, unknownTailWand, { seed: 33 })
+    assert.equal(tailManual.session.state.baseImplicits[0].rolledValues[0], 30)
+    assert.equal(tailManual.session.state.prefixes.length, 2)
+    assert.equal(tailManual.diagnostics.matchedCount, 2)
+    assert.equal(tailManual.diagnostics.unmappedCount, 0)
+    assert.ok(tailManual.session.state.prefixes.some((a) => a.rolledText === '所有法术主动技能石等级 +1'))
+    assert.ok(tailManual.session.state.prefixes.some((a) => a.rolledText === '所有召唤生物主动技能石等级 +1'))
+
+    // [P1-2b] 原生基底 + 同名显式前缀（93%）+ 未知尾部提示段，同样绝不误吞显式前缀
+    const sameTemplateTailWand = [
+      '物品类别: 法杖',
+      '稀 有 度: 稀有',
+      '同名尾部 魔杖',
+      '召集法杖',
+      '--------',
+      '需求:',
+      '等级: 72',
+      '智慧: 242',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '召唤生物的伤害提高 30%',
+      '--------',
+      '召唤生物的伤害提高 93%',
+      '--------',
+      '某些未收录的新赛季提示文本'
+    ].join('\n')
+    const sameTailManual = parseClipboardToManualSession(cnDataset, sameTemplateTailWand, { seed: 34 })
+    assert.equal(sameTailManual.session.state.baseImplicits[0].rolledValues[0], 30)
+    assert.equal(sameTailManual.session.state.prefixes.length, 1)
+    assert.equal(sameTailManual.session.state.prefixes[0].rolledText, '召唤生物的伤害提高 93%')
+    assert.equal(sameTailManual.diagnostics.unmappedCount, 0)
+
+    // [P2-1] 剥离成 0 显式词缀的稀有/魔法基底胚子，唯一基底段正确识别为 baseImplicits 而非 T6 显式前缀
+    for (const [rarityLabel, expectedRarity] of [['稀有', 'rare'], ['魔法', 'magic']]) {
+      const zeroExplicitWand = [
+        '物品类别: 法杖',
+        `稀 有 度: ${rarityLabel}`,
+        ...(expectedRarity === 'rare' ? ['剥空 魔杖', '召集法杖'] : ['召集法杖']),
+        '--------',
+        '需求:',
+        '等级: 72',
+        '智慧: 242',
+        '--------',
+        '物品等级: 86',
+        '--------',
+        '召唤生物的伤害提高 30%'
+      ].join('\n')
+      const zeroRes = parseClipboardToManualSession(cnDataset, zeroExplicitWand, { seed: 35 })
+      assert.equal(zeroRes.session.state.rarity, expectedRarity)
+      assert.equal(zeroRes.session.state.baseImplicits[0].rolledValues[0], 30)
+      assert.equal(zeroRes.session.state.prefixes.length, 0)
+      assert.equal(zeroRes.session.state.suffixes.length, 0)
+    }
+
+    // [P2-2] 带 (crafted)/(fractured) 标签且文案与基底同名的词缀绝不会被误判为基底
+    const craftedSameNameWand = [
+      '物品类别: 法杖',
+      '稀 有 度: 稀有',
+      '工艺同名 魔杖',
+      '召集法杖',
+      '--------',
+      '需求:',
+      '等级: 72',
+      '智慧: 242',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '召唤生物的伤害提高 30% (crafted)'
+    ].join('\n')
+    const craftedSameRes = parseClipboardToManualSession(cnDataset, craftedSameNameWand, { seed: 36 })
+    assert.equal(craftedSameRes.session.state.prefixes.length, 1)
+    assert.equal(craftedSameRes.session.state.prefixes[0].source, 'crafted')
+  })
 })
 
 describe('manual/itemEditor 自由捏胚子', () => {
