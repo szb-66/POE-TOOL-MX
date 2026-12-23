@@ -17,6 +17,7 @@ import {
   removeAffix,
   resolveProtectedAffixSet
 } from '../craftState.js'
+import { findTierById } from '../datasetIndex.js'
 import { ELDRITCH_ITEM_CLASSES } from '../eldritchRules.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
@@ -1135,6 +1136,21 @@ export function solveEldritchSecondSideMDP({
     suffixes: [],
     influences: [],
     meta: {}
+  }
+  if (variant?.kind === 'fractured' && variant.fracturedTierId) {
+    const fracLoc = findTierById(dataset, variant.fracturedTierId)
+    if (fracLoc?.modifier && fracLoc.modifier.affixType === secondSide) {
+      const sideKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
+      emptyState[sideKey].push({
+        goalId: fracLoc.modifier.goalId,
+        modifierId: fracLoc.modifier.id,
+        tierId: fracLoc.tier.id,
+        groupId: fracLoc.modifier.groupId,
+        affixType: secondSide,
+        source: fracLoc.modifier.source || 'natural',
+        fractured: true
+      })
+    }
   }
   const sidePool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, {
     sources: ['natural'],

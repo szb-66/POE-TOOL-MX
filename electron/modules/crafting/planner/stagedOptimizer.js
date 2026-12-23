@@ -2727,7 +2727,24 @@ function evaluateTwoSideStagedCombinations({
   }
 
   // Real first-side non-fractured count upper bound from Stage 1's actual hitSlotDist!
-  const firstFracCount = firstSideAllSpecs.filter((s) => s.isFracturedOnSource && variant.kind === 'fractured').length
+  // Check actual fractured modifier in `variant` (supports self-fracture / alternate-fracture, NOT just isFracturedOnSource!)
+  const fracLocInVariant = (variant?.kind === 'fractured' && variant.fracturedTierId)
+    ? findTierById(dataset, variant.fracturedTierId)
+    : null
+  const isSpecFracturedInVariant = (sp) => Boolean(
+    variant?.kind === 'fractured'
+    && fracLocInVariant?.modifier
+    && sp.affixType === fracLocInVariant.modifier.affixType
+    && (
+      sp.minTierId === variant.fracturedTierId
+      || sp.groupId === fracLocInVariant.modifier.groupId
+      || sp.goalId === fracLocInVariant.modifier.goalId
+    )
+  )
+  const firstFracCount = Math.max(
+    firstSideAllSpecs.filter(isSpecFracturedInVariant).length,
+    Math.max(0, firstSideAllSpecs.length - firstSideNonFracCount)
+  )
   let maxFirstTotalFromS1 = firstSideAllSpecs.length
   let avgFirstTotalFromS1 = firstSideAllSpecs.length
   if (s1Stage?.hitSlotDist?.length) {
@@ -2771,7 +2788,7 @@ function evaluateTwoSideStagedCombinations({
     for (const sp of firstSideAllSpecs) {
       const list = firstSide === 'prefix' ? st.prefixes : st.suffixes
       if (!list.some((a) => a.goalId === sp.goalId)) {
-        list.push(makeSyntheticAffixFromSpec(sp, { fractured: sp.isFracturedOnSource && variant.kind === 'fractured' }))
+        list.push(makeSyntheticAffixFromSpec(sp, { fractured: isSpecFracturedInVariant(sp) }))
       }
     }
     for (const sp of secondSidePreSpecs) {
