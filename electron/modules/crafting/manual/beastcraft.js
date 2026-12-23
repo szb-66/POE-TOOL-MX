@@ -1,11 +1,11 @@
 import { BENCH_META_CRAFTS, bucketModifierFamilies, createDefaultActionRegistry, pickWeighted, rebuildMetaState, rolledAffix } from '../actionProviders.js'
-import { eligibleModifierTiers, removeAffix } from '../craftState.js'
+import { effectiveLockedCount, eligibleModifierTiers, removeAffix, resolveProtectedAffixSet } from '../craftState.js'
 import { findBaseById } from '../datasetIndex.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { normalizeCraftState } from '../model.js'
 import { BEASTCRAFT_RECIPES, BEAST_ASPECT_RECIPES, BEAST_INFLUENCE_RECIPES, beastRecipeView, createAspectAffix } from '../beastcraftRules.js'
 import { createSockets, fullLinks, naturalSocketLimit, rollLinks } from '../equipmentPropertyRules.js'
-import { SEASON_BASELINE } from '../../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../../shared/seasonBaseline.js'
 import {
   actionContext,
   captureSessionAux,
@@ -31,28 +31,20 @@ function beastAddCandidates(dataset, base, session, state, affixType, itemLevel 
     .filter(({ modifier }) => !blockedByRollMeta(state, modifier))
 }
 
-function removableOppositeAffixes(state, addType) {
+function removableOppositeAffixes(state, addType, rng = null) {
   const removeType = addType === 'prefix' ? 'suffix' : 'prefix'
   const removeKey = removeType === 'prefix' ? 'prefixes' : 'suffixes'
-  const locked = removeType === 'prefix' ? state.meta.prefixesLocked : state.meta.suffixesLocked
-  if (locked) return []
+  if (rng) {
+    const protectedSet = resolveProtectedAffixSet(state, rng)
+    return state[removeKey]
+      .map((entry, index) => ({ entry, index, removeType, removeKey }))
+      .filter(({ entry }) => !protectedSet.has(entry))
+  }
+  const nonFrac = state[removeKey].filter((entry) => !entry.fractured)
+  if (nonFrac.length <= effectiveLockedCount(state, removeType)) return []
   return state[removeKey]
     .map((entry, index) => ({ entry, index, removeType, removeKey }))
     .filter(({ entry }) => !entry.fractured)
-}
-
-function addRemoveOutcomes(dataset, base, session, addType, beastLevel) {
-  if (affixCapacity(session.state, base, addType) <= 0) return []
-  const removable = removableOppositeAffixes(session.state, addType)
-  if (!removable.length) return []
-  return removable.flatMap(({ entry: removed, index: removedIndex, removeType, removeKey }) => {
-    const state = normalizeCraftState(session.state)
-    const target = state[removeKey][removedIndex]
-    if (target) removeAffix(state, { type: removeType, entry: target })
-    rebuildMetaState(state)
-    return beastAddCandidates(dataset, base, session, state, addType, beastLevel)
-      .map((candidate) => ({ removed, removedIndex, state, candidate }))
-  })
 }
 
 function influenceCandidates(dataset, base, session, influence) {
@@ -103,7 +95,7 @@ function addRemoveUnavailableReason(dataset, base, session, addType, beastLevel)
   const removeLabel = addType === 'prefix' ? '后缀' : '前缀'
   if (affixCapacity(session.state, base, addType) <= 0) return `当前装备${addLabel}位已满`
   if (!removableOppositeAffixes(session.state, addType).length) return `当前装备没有未受锁定或破裂保护的可移除${removeLabel}`
-  return addRemoveOutcomes(dataset, base, session, addType, beastLevel).length ? '' : `当前状态没有可完成的合法新增${addLabel}结果`
+  return beastAddCandidates(dataset, base, session, session.state, addType, beastLevel).length ? '' : `当前状态没有可完成的合法新增${addLabel}结果`
 }
 
 function beastRecipeReason(dataset, base, session, recipe, registry, beastLevel) {
@@ -119,7 +111,7 @@ function beastRecipeReason(dataset, base, session, recipe, registry, beastLevel)
   }
   if (recipe.id === 'add-random-meta') {
     if (session.state.rarity === 'normal') return '添加随机工艺元词缀不能用于普通物品，仅可用于魔法或稀有物品'
-    return randomMetaCandidates(session, base, registry).length ? '' : '五种元工艺中没有可正常添加的候选'
+    return randomMetaCandidates(session, base, registry).length ? '' : '元工艺中没有可正常添加的候选'
   }
   if (recipe.category === 'aspect') {
     if (session.state.rarity === 'normal') return '添加势技能不能用于普通物品，仅可用于魔法或稀有物品'
@@ -149,7 +141,7 @@ export function listManualBeastcrafts(dataset, inputSession, input = {}, registr
   const beastLevel = Math.max(68, Math.min(100, Math.trunc(Number(input.beastLevel ?? session.beastLevel) || 83)))
   const items = BEASTCRAFT_RECIPES.map((recipe) => beastRecipeView(recipe, beastRecipeReason(dataset, base, session, recipe, registry, beastLevel)))
   return {
-    ruleset: { game: SEASON_BASELINE.game, patch: SEASON_BASELINE.patch, locale: SEASON_BASELINE.locale }, beastLevel,
+    ruleset: { game: CRAFTING_SEASON_BASELINE.game, patch: CRAFTING_SEASON_BASELINE.patch, locale: CRAFTING_SEASON_BASELINE.locale }, beastLevel,
     items, total: items.length, executableCount: items.filter((entry) => entry.canApply).length,
     pendingSplitResults: structuredClone(session.pendingSplitResults), imprint: structuredClone(session.imprint), foreseeing: session.foreseeing
   }
@@ -187,22 +179,21 @@ export function executeManualBeastcraft(dataset, inputSession, recipeId, input =
 
   if (recipe.id === 'add-prefix-remove-suffix' || recipe.id === 'add-suffix-remove-prefix') {
     const addType = recipe.id === 'add-prefix-remove-suffix' ? 'prefix' : 'suffix'
-    const outcomes = addRemoveOutcomes(dataset, base, session, addType, beastLevel)
-    const groups = new Map()
-    outcomes.forEach((outcome) => {
-      const key = String(outcome.removedIndex)
-      const group = groups.get(key) ?? { removed: outcome.removed, state: outcome.state, candidates: [] }
-      group.candidates.push(outcome.candidate)
-      groups.set(key, group)
-    })
-    const selectedGroup = selectByIndex([...groups.values()], rng)
-    context.state = normalizeCraftState(selectedGroup.state)
-    const selected = pickBeastCandidate(selectedGroup.candidates, rng)
-    context.state[addType === 'prefix' ? 'prefixes' : 'suffixes'].push(rolledAffix(selected.modifier, selected.tier, rng))
+    const candidates = beastAddCandidates(dataset, base, session, context.state, addType, beastLevel)
+    const selected = pickBeastCandidate(candidates, rng)
+    if (!selected) throw new Error(`当前状态没有可完成的合法新增${addType === 'prefix' ? '前缀' : '后缀'}结果`)
+    const addedAffix = rolledAffix(selected.modifier, selected.tier, rng)
+    context.state[addType === 'prefix' ? 'prefixes' : 'suffixes'].push(addedAffix)
+
+    const removable = removableOppositeAffixes(context.state, addType, rng)
+    const removedTarget = selectByIndex(removable, rng)
+    if (!removedTarget) throw new Error(`当前装备没有未受锁定或破裂保护的可移除${addType === 'prefix' ? '后缀' : '前缀'}`)
+    removeAffix(context.state, { type: removedTarget.removeType, entry: removedTarget.entry })
     rebuildMetaState(context.state)
+
     session.state = normalizeCraftState(context.state)
-    details.removedModifier = structuredClone(selectedGroup.removed)
-    details.addedModifier = structuredClone(session.state[addType === 'prefix' ? 'prefixes' : 'suffixes'].at(-1))
+    details.removedModifier = structuredClone(removedTarget.entry)
+    details.addedModifier = structuredClone(addedAffix)
     details.poolItemLevel = beastLevel
   } else {
     const influence = BEAST_INFLUENCE_RECIPES.find((entry) => entry.id === recipe.id)?.influence

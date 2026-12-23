@@ -2,6 +2,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CraftingDataRepository } from './dataRepository.js'
 import { CraftingPriceService } from './priceService.js'
+import { CraftingMarketQuoteService } from './marketQuoteService.js'
+import { listRequiredCraftingResources } from './resourceCatalog.js'
 import { CraftingDataUpdater } from './updater.js'
 import { CraftingTaskManager } from './taskManager.js'
 import { ManualSessionManager } from './manualSessionManager.js'
@@ -16,17 +18,46 @@ import { getServer } from '../../../shared/serverMode.js'
 import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEdit, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, openManualVeiledUnveil, previewManualAction, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, switchManualMirrorSource, undoManualAction } from './manualCrafting.js'
 
 export class CraftingService {
-  constructor({ storageRoot, protocol, net, fetchImpl = fetch, cnPriceDbProvider = null, getLeague = () => '', server = getServer(), localizationRuntime = null }) {
+  constructor({
+    storageRoot,
+    protocol,
+    net,
+    fetchImpl = fetch,
+    cnPriceDbProvider = null,
+    poeNinjaPriceProvider = null,
+    priceCheckService = null,
+    getLeague = () => '',
+    server = getServer(),
+    localizationRuntime = null
+  }) {
     this.storageRoot = storageRoot
     this.protocol = protocol
     this.net = net
+    this.server = server
+    this.getLeague = typeof getLeague === 'function' ? getLeague : () => ''
+    this.priceCheckService = priceCheckService
     this.repository = new CraftingDataRepository({ userDataRoot: path.join(storageRoot, 'datasets'), server, localizationRuntime })
     this.prices = new CraftingPriceService({
       storageRoot: path.join(storageRoot, 'prices'),
       fetchImpl,
       cnPriceDbProvider,
-      getLeague,
+      poeNinjaPriceProvider,
+      server,
+      getLeague: this.getLeague,
       getRequiredResources: () => this.requiredPriceResources()
+    })
+    this.marketQuotes = new CraftingMarketQuoteService({
+      getDataset: () => this.repository.getDataset(),
+      getPriceCheckService: () => this.priceCheckService,
+      getPriceSnapshot: () => {
+        try {
+          return this.prices.getSnapshot()
+        } catch {
+          return null
+        }
+      },
+      getLeague: this.getLeague,
+      getServer: () => this.repository.server || this.server
     })
     this.updater = new CraftingDataUpdater({ repository: this.repository, storageRoot: path.join(storageRoot, 'datasets'), fetchImpl })
     this.tasks = new CraftingTaskManager()
@@ -35,6 +66,15 @@ export class CraftingService {
     })
     this.ready = null
     this.pricesReady = null
+  }
+
+  setMarketQuoteDependencies({ priceCheckService = undefined, poeNinjaPriceProvider = undefined } = {}) {
+    if (priceCheckService !== undefined) {
+      this.priceCheckService = priceCheckService
+    }
+    if (poeNinjaPriceProvider !== undefined && poeNinjaPriceProvider !== null) {
+      this.prices.setPoeNinjaPriceProvider(poeNinjaPriceProvider)
+    }
   }
 
   initialize() {
@@ -118,6 +158,28 @@ export class CraftingService {
     }
   }
 
+  _resolveInternationalClipboardText(rawText) {
+    let sourceText = String(rawText ?? '')
+    if (this.repository.server?.id === 'international' && /[\u3400-\u9fff]/u.test(sourceText)) {
+      this.repository.refreshLocalization()
+      const dictionary = this.repository.getDictionary()
+      if (dictionary) {
+        try {
+          const catalogProvider = this.repository.localizationRuntime?.catalogProvider
+          const catalog = typeof catalogProvider === 'function' ? catalogProvider() : (catalogProvider || null)
+          const resolved = dictionary.resolve(sourceText, {
+            catalog,
+            allowUnresolvedModifiers: true
+          })
+          if (resolved?.text) sourceText = resolved.text
+        } catch {
+          // 汉化文本整体解析失败时回退原始文本，交由跨服映射与未映射占位逻辑处理
+        }
+      }
+    }
+    return sourceText
+  }
+
   _localizeManualView(view) {
     if (!view) return view
     const ctx = this._localizationContext()
@@ -164,24 +226,7 @@ export class CraftingService {
   // V2 sessionId-managed manual crafting API
   createManualSessionV2(input) { return this._localizeManualView(this.manualSessions.createSession(input)) }
   importClipboardSession(rawText, options) {
-    let sourceText = String(rawText ?? '')
-    if (this.repository.server?.id === 'international' && /[\u3400-\u9fff]/u.test(sourceText)) {
-      this.repository.refreshLocalization()
-      const dictionary = this.repository.getDictionary()
-      if (dictionary) {
-        try {
-          const catalogProvider = this.repository.localizationRuntime?.catalogProvider
-          const catalog = typeof catalogProvider === 'function' ? catalogProvider() : (catalogProvider || null)
-          const resolved = dictionary.resolve(sourceText, {
-            catalog,
-            allowUnresolvedModifiers: true
-          })
-          if (resolved?.text) sourceText = resolved.text
-        } catch {
-          // 汉化文本整体解析失败时回退原始文本，交由跨服映射与未映射占位逻辑处理
-        }
-      }
-    }
+    const sourceText = this._resolveInternationalClipboardText(rawText)
     return this._localizeManualView(this.manualSessions.importClipboardSession(sourceText, options))
   }
   exportManualSessionText(sessionId, options) { return this.manualSessions.exportSessionText(sessionId, options) }
@@ -204,12 +249,35 @@ export class CraftingService {
   deleteManualSnapshot(sessionId, snapshotId, options) { return this._localizeManualView(this.manualSessions.deleteSnapshot(sessionId, snapshotId, options)) }
   listAwakenerDonorCandidatesV2(sessionId, input) { return this._localizeDonorCandidates(this.manualSessions.listAwakenerDonorCandidates(sessionId, input)) }
 
+  async parseOptimizerTarget(rawText) {
+    await this.initialize()
+    const resolvedText = this._resolveInternationalClipboardText(rawText)
+    const { parseFinishedItemTarget } = await import('./planner/targetParser.js')
+    return parseFinishedItemTarget(this.repository.getDataset(), resolvedText, this._localizationContext())
+  }
+
+  async quoteOptimizerMarket(request = {}) {
+    await this.initialize()
+    await this.initializePrices().catch(() => null)
+    return this.marketQuotes.quote(request)
+  }
+
   requiredPriceResources() {
     const dataset = this.repository.getDataset()
     const resources = new Map()
-    const addCosts = (costs) => (costs || []).forEach((entry) => {
-      if (entry?.resourceId && entry?.resourceName) resources.set(`${entry.resourceId}:${entry.resourceName}`, entry)
-    })
+    const addEntry = (entry) => {
+      if (entry?.resourceId && entry?.resourceName && !resources.has(entry.resourceId)) {
+        resources.set(entry.resourceId, entry)
+      }
+    }
+    const addCosts = (costs) => (costs || []).forEach(addEntry)
+
+    // 1. 全品类标准做装耗材目录（基础/秽生/古灵/势力/隐匿通货、精华、化石、共振器、命能、野兽、催化剂等）
+    for (const catalogEntry of listRequiredCraftingResources({ locale: 'zh-CN' })) {
+      addEntry(catalogEntry)
+    }
+
+    // 2. 数据集内置工艺与工艺台选项消耗
     dataset.crafts.forEach((craft) => addCosts(craft.cost))
     dataset.modifierFamilies.forEach((family) => family.entries.forEach((modifier) => {
       modifier.craftedOptions.forEach((option) => addCosts(option.cost))
@@ -236,5 +304,6 @@ export class CraftingService {
     this.updater.cancel()
     this.tasks.cleanup()
     this.manualSessions.clear()
+    this.marketQuotes.clearCache()
   }
 }

@@ -1,16 +1,32 @@
 <template>
-  <PrimaryPageShell ref="page" class="craft-page" :help-topics="helpTopics" help-title="做装模拟帮助">
+  <PrimaryPageShell
+    ref="page"
+    v-model:active-tab="activePageMode"
+    class="craft-page"
+    :tabs="PAGE_TABS"
+    :help-topics="helpTopics"
+    help-title="做装模拟帮助"
+    @tab-change="handlePageModeChange"
+  >
     <template #toolbar>
       <el-tooltip placement="bottom-start" :content="snapshotDetails">
         <span class="heading-sub" tabindex="0">
-          {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || '做装模拟' }}
+          {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || optimizerStore.priceSnapshot?.league || '做装模拟' }}
           <template v-if="store.status?.patch"> · {{ store.status.patch }}</template>
         </span>
       </el-tooltip>
       <div class="header-actions">
-        <template v-if="store.session">
+        <template v-if="activePageMode === 'simulator' && store.session">
           <el-button size="small" @click="openCreateBar">底材</el-button>
           <el-button size="small" type="primary" plain @click="actions.$el.scrollIntoView()">制作操作</el-button>
+        </template>
+        <template v-else-if="activePageMode === 'optimizer'">
+          <el-button size="small" type="primary" plain @click="optimizerPanelRef?.openPasteDialog?.()">
+            粘贴装备试算
+          </el-button>
+          <el-button size="small" @click="optimizerPanelRef?.openPriceDrawer?.()">
+            耗材与底材行情
+          </el-button>
         </template>
         <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
         <el-tag v-if="isInternational" type="info" size="small">内置离线快照</el-tag>
@@ -31,45 +47,53 @@
       class="page-alert"
     />
 
-    <!-- Three-Entry Starting Bar (Create Base + Variant + Ctrl+C Import) -->
-    <CraftCreateBar
-      ref="createBarRef"
-      @created="onSessionReady"
-      @open-import="importDialogVisible = true"
-      @error="pageError = $event"
-    />
+    <!-- Tab 1: Manual Simulator Workbench (Zero mutation or side-effect coupling with Optimizer) -->
+    <div v-show="activePageMode === 'simulator'" class="simulator-pane">
+      <CraftCreateBar
+        ref="createBarRef"
+        @created="onSessionReady"
+        @open-import="importDialogVisible = true"
+        @error="pageError = $event"
+      />
 
-    <!-- Main Workbench -->
-    <template v-if="store.session">
-      <el-row class="workbench app-grid" :gutter="16">
-        <el-col tag="section" :xs="24" :lg="11" :xl="10" class="item-column">
-          <CraftItemPreviewCard />
-          <CraftItemEditorPanel />
-          <CraftHistoryCard />
-        </el-col>
-        <el-col ref="actions" :xs="24" :lg="13" :xl="14">
-          <CraftActionPanel ref="actionPanelRef" @error="pageError = $event" />
-        </el-col>
-      </el-row>
+      <template v-if="store.session">
+        <el-row class="workbench app-grid" :gutter="16">
+          <el-col tag="section" :xs="24" :lg="11" :xl="10" class="item-column">
+            <CraftItemPreviewCard />
+            <CraftItemEditorPanel />
+            <CraftHistoryCard />
+          </el-col>
+          <el-col ref="actions" :xs="24" :lg="13" :xl="14">
+            <CraftActionPanel ref="actionPanelRef" @error="pageError = $event" />
+          </el-col>
+        </el-row>
 
-      <CraftCatalogPanel />
-    </template>
+        <CraftCatalogPanel />
+      </template>
 
-    <p v-else class="workbench-hint">
-      搜索底材并设置等级、品质与变体，或在游戏中按 Ctrl+C 复制装备后导入。
-    </p>
+      <p v-else class="workbench-hint">
+        搜索底材并设置等级、品质与变体，或在游戏中按 Ctrl+C 复制装备后导入。
+      </p>
 
-    <CraftImportDialog v-model="importDialogVisible" @imported="onItemImported" />
+      <CraftImportDialog v-model="importDialogVisible" @imported="onItemImported" />
+    </div>
+
+    <!-- Tab 2: Dedicated Read-Only Optimal Crafting Path & Instant-Buyout Comparison Panel -->
+    <div v-if="optimizerActivated" v-show="activePageMode === 'optimizer'" class="optimizer-pane">
+      <CraftOptimizerPanel ref="optimizerPanelRef" />
+    </div>
   </PrimaryPageShell>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
+import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence.js'
 import { useCraftingStore } from './craftingStore.js'
+import { useCraftOptimizerStore } from './craftOptimizerStore.js'
 import CraftCreateBar from './components/CraftCreateBar.vue'
 import CraftImportDialog from './components/CraftImportDialog.vue'
 import CraftItemPreviewCard from './components/CraftItemPreviewCard.vue'
@@ -77,13 +101,27 @@ import CraftItemEditorPanel from './components/CraftItemEditorPanel.vue'
 import CraftHistoryCard from './components/CraftHistoryCard.vue'
 import CraftActionPanel from './components/CraftActionPanel.vue'
 import CraftCatalogPanel from './components/CraftCatalogPanel.vue'
+import CraftOptimizerPanel from './components/CraftOptimizerPanel.vue'
 import { formatDate } from './components/craftLabels.js'
 
+const PAGE_MODE_STORAGE_KEY = 'crafting.activePageMode'
+const PAGE_MODE_VALUES = ['simulator', 'optimizer']
+const PAGE_TABS = [
+  { name: 'simulator', label: '手动模拟' },
+  { name: 'optimizer', label: '最优路径试算' }
+]
+
 const store = useCraftingStore()
+const optimizerStore = useCraftOptimizerStore()
 const isInternational = currentServer.id === 'international'
 const helpTopics = [...moduleHelpTopicsById('crafting'), ...CRAFTING_TOPICS]
+
+const activePageMode = ref(readPersistentTab(PAGE_MODE_STORAGE_KEY, PAGE_MODE_VALUES, 'simulator'))
+const optimizerActivated = ref(activePageMode.value === 'optimizer')
+
 const page = ref(null)
 const actions = ref(null)
+const optimizerPanelRef = ref(null)
 const snapshotDetails = computed(() => {
   const { generatedAt, counts } = store.status || {}
   return [formatDate(generatedAt), counts && `${counts.bases} 底材 / ${counts.modifierEntries} 词缀`,
@@ -103,6 +141,21 @@ const updatePercent = computed(() => (
     : 0
 ))
 
+watch(activePageMode, (mode) => {
+  writePersistentTab(PAGE_MODE_STORAGE_KEY, mode, PAGE_MODE_VALUES, 'simulator')
+  if (mode === 'optimizer') {
+    optimizerActivated.value = true
+  }
+})
+
+function handlePageModeChange(mode) {
+  activePageMode.value = writePersistentTab(PAGE_MODE_STORAGE_KEY, mode, PAGE_MODE_VALUES, 'simulator')
+  if (activePageMode.value === 'optimizer') {
+    optimizerActivated.value = true
+  }
+  page.value?.setScrollTop?.(0)
+}
+
 let initializationFeedbackToken = ''
 let viewDisposed = false
 
@@ -114,7 +167,11 @@ onMounted(async () => {
       return void electronApi.loadingFeedback.finish(initializationFeedbackToken)
     }
     await store.initialize()
-    await createBarRef.value?.loadBases?.()
+    if (activePageMode.value === 'simulator') {
+      await createBarRef.value?.loadBases?.()
+    } else {
+      void createBarRef.value?.loadBases?.()
+    }
   } catch (error) {
     pageError.value = error?.message || '模拟数据初始化失败'
   } finally {
@@ -127,6 +184,7 @@ onBeforeUnmount(() => {
   viewDisposed = true
   if (initializationFeedbackToken) void electronApi.loadingFeedback.finish(initializationFeedbackToken)
   store.dispose()
+  optimizerStore.dispose()
 })
 
 function openCreateBar() {
@@ -155,6 +213,9 @@ async function updateData() {
   try {
     await store.updateData()
     await createBarRef.value?.loadBases?.()
+    if (optimizerActivated.value) {
+      await optimizerStore.searchBases({ page: 1, pageSize: 80 })
+    }
     ElMessage.success('POEDB 数据已更新')
   } catch (error) {
     console.warn('[CraftPlannerView] 更新 POEDB 数据失败:', error)

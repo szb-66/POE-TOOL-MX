@@ -4,7 +4,8 @@ import {
   eligibleModifierTiers,
   mutableAffixes,
   rebuildMetaState,
-  removeAffix
+  removeAffix,
+  resolveProtectedAffixSet
 } from './craftState.js'
 import { findModifierById } from './datasetIndex.js'
 import {
@@ -173,12 +174,61 @@ export function canAddCraftedAffix(state, base, affixType, groupId) {
   return state.meta.multimod ? count < 3 : count === 0
 }
 
+const WEAPON_META_CLASSES = new Set([
+  'Claw', 'Dagger', 'RuneDagger', 'Wand', 'OneHandSword', 'ThrustingOneHandSword',
+  'OneHandAxe', 'OneHandMace', 'Sceptre', 'Bow', 'Staff', 'Warstaff',
+  'TwoHandSword', 'TwoHandAxe', 'TwoHandMace',
+  '爪', '匕首', '符文匕首', '法杖', '单手剑', '细剑', '单手斧', '单手锤', '权杖', '短杖',
+  '弓', '长杖', '战杖', '双手剑', '双手斧', '双手锤'
+])
+
+const ARMOUR_SHIELD_QUIVER_META_CLASSES = new Set([
+  'BodyArmour', 'Helmet', 'Gloves', 'Boots', 'Shield', 'Quiver',
+  '胸甲', '护甲', '头盔', '头部', '手套', '鞋子', '盾', '盾牌', '箭袋'
+])
+
+const JEWELLERY_META_CLASSES = new Set([
+  'Ring', 'Amulet', 'Belt',
+  '戒指', '项链', '护身符', '腰带'
+])
+
+export function metaCraftCostForBase(definition, base = null) {
+  if (!definition) return []
+  if (definition.id === 'lock-prefixes' || definition.id === 'lock-suffixes') {
+    const itemClass = String(base?.itemClass || '')
+    if (WEAPON_META_CLASSES.has(itemClass) || base?.qualityType === 'weapon') {
+      return [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:sacred', resourceName: '圣玉', amount: 1 }
+      ]
+    }
+    if (ARMOUR_SHIELD_QUIVER_META_CLASSES.has(itemClass) || base?.qualityType === 'armour') {
+      return [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:blessed', resourceName: '祝福石', amount: 4 }
+      ]
+    }
+    if (JEWELLERY_META_CLASSES.has(itemClass) || base?.category === '首饰') {
+      return [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:exalted', resourceName: '崇高石', amount: 8 }
+      ]
+    }
+    return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 }]
+  }
+  return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: Number(definition.cost) || 1 }]
+}
+
 export const BENCH_META_CRAFTS = [
-  { id: 'lock-prefixes', name: '前缀无法被变更', flag: 'prefixesLocked', affixType: 'suffix', cost: 2, consequences: '后续尊重元工艺的重铸或移除会保留现有前缀；元工艺本身占用一条后缀' },
-  { id: 'lock-suffixes', name: '后缀无法被变更', flag: 'suffixesLocked', affixType: 'prefix', cost: 2, consequences: '后续尊重元工艺的重铸或移除会保留现有后缀；元工艺本身占用一条前缀' },
-  { id: 'cannot-roll-attack', name: '无法骰出攻击词缀', flag: 'cannotRollAttack', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的新增或重铸不会生成带攻击标签的词缀' },
-  { id: 'cannot-roll-caster', name: '无法骰出法术词缀', flag: 'cannotRollCaster', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的新增或重铸不会生成带施法标签的词缀' },
-  { id: 'multimod', name: '可以拥有最多 3 个工艺词缀', flag: 'multimod', affixType: 'suffix', cost: 2, consequences: '允许最多三条工艺词缀；本元工艺自身计入一条' }
+  { id: 'lock-prefixes', name: '前缀不能改变', flag: 'prefixesLocked', lockedPrefixCount: Infinity, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 4, consequences: '后续尊重元工艺的重铸或移除会保留全部现有前缀；元工艺本身占用一条后缀' },
+  { id: 'lock-1-prefix', name: '1 个前缀不能改变', lockedPrefixCount: 1, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的重铸或移除随机保护 1 条现有非破裂前缀（仅 1 条时必保）；元工艺本身占用一条后缀' },
+  { id: 'lock-2-prefixes', name: '2 个前缀不能改变', lockedPrefixCount: 2, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 2, consequences: '后续尊重元工艺的重铸或移除随机保护 2 条现有非破裂前缀（不超过 2 条时全保）；元工艺本身占用一条后缀' },
+  { id: 'lock-suffixes', name: '后缀不能改变', flag: 'suffixesLocked', lockedSuffixCount: Infinity, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 4, consequences: '后续尊重元工艺的重铸或移除会保留全部现有后缀；元工艺本身占用一条前缀' },
+  { id: 'lock-1-suffix', name: '1 个后缀不能改变', lockedSuffixCount: 1, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 1, consequences: '后续尊重元工艺的重铸或移除随机保护 1 条现有非破裂后缀（仅 1 条时必保）；元工艺本身占用一条前缀' },
+  { id: 'lock-2-suffixes', name: '2 个后缀不能改变', lockedSuffixCount: 2, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 2, consequences: '后续尊重元工艺的重铸或移除随机保护 2 条现有非破裂后缀（不超过 2 条时全保）；元工艺本身占用一条前缀' },
+  { id: 'cannot-roll-attack', name: '无法骰出攻击词缀', flag: 'cannotRollAttack', groupId: 'bench-meta:cannot-roll-attack', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的新增或重铸不会生成带攻击标签的词缀（3.30.0 起不再保护移除）' },
+  { id: 'cannot-roll-caster', name: '无法骰出法术词缀', flag: 'cannotRollCaster', groupId: 'bench-meta:cannot-roll-caster', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的新增或重铸不会生成带施法标签的词缀（3.30.0 起不再保护移除）' },
+  { id: 'multimod', name: '可以拥有最多 3 个工艺词缀', flag: 'multimod', groupId: 'bench-meta:multimod', affixType: 'suffix', cost: 2, consequences: '允许最多三条工艺词缀；本元工艺自身计入一条' }
 ]
 
 export function removeCraftedAffixes(state) {
@@ -189,38 +239,39 @@ export function removeCraftedAffixes(state) {
   return state
 }
 
-function affixHasTag(entry, dataset, needles) {
-  if (entry.metaCraft) return false
-  const tagSet = new Set()
-  for (const tag of entry.displayTags ?? []) {
-    const id = String(tag?.id ?? tag ?? '').toLowerCase()
-    const label = String(tag?.label ?? '').toLowerCase()
-    if (id) tagSet.add(id)
-    if (label) tagSet.add(label)
-  }
-  const modifier = dataset ? findModifierById(dataset, entry.modifierId) : null
-  for (const tag of modifier?.tags ?? []) {
-    tagSet.add(String(tag).toLowerCase())
-  }
-  return needles.some((needle) => tagSet.has(needle))
+export function annulableAffixes(state, _dataset = null, rng = null) {
+  return mutableAffixes(state, { respectMeta: true, rng })
 }
 
-export function annulableAffixes(state, dataset = null) {
-  let pool = mutableAffixes(state)
-  if (state.meta.cannotRollAttack) {
-    pool = pool.filter(({ entry }) => !affixHasTag(entry, dataset, ['attack', '攻击']))
-  }
-  if (state.meta.cannotRollCaster) {
-    pool = pool.filter(({ entry }) => !affixHasTag(entry, dataset, ['caster', '法术', '施法']))
-  }
-  return pool
+function divineTargets(state, rng = null) {
+  return mutableAffixes(state, { respectMeta: true, rng })
+    .map(({ entry }) => entry)
+    .filter((entry) => entry.valueRanges?.some((range) => Number(range.max) > Number(range.min)))
 }
 
-function divineTargets(state) {
-  return [
-    ...(state.meta.prefixesLocked ? [] : state.prefixes),
-    ...(state.meta.suffixesLocked ? [] : state.suffixes)
-  ].filter((entry) => entry.valueRanges?.some((range) => Number(range.max) > Number(range.min)))
+export function foulbornTierFilter(entries = []) {
+  if (!Array.isArray(entries) || !entries.length) return []
+  const byModifier = new Map()
+  for (const entry of entries) {
+    const modId = entry?.modifier?.id
+    if (!modId) continue
+    let list = byModifier.get(modId)
+    if (!list) {
+      list = []
+      byModifier.set(modId, list)
+    }
+    list.push(entry)
+  }
+  const result = []
+  for (const list of byModifier.values()) {
+    const sorted = [...list].sort((a, b) => Number(a.tier?.tier ?? 999) - Number(b.tier?.tier ?? 999))
+    const n = sorted.length
+    const k = n <= 6 ? Math.ceil(n / 2) : Math.floor(n / 2) + 1
+    for (let i = 0; i < k; i += 1) {
+      result.push(sorted[i])
+    }
+  }
+  return result
 }
 
 export function addRandomAffix(context, { tag = null, forcedType = null, sources = null, poolTransform = null } = {}) {
@@ -234,18 +285,9 @@ export function addRandomAffix(context, { tag = null, forcedType = null, sources
     : eligibleModifierTiers(dataset, base, request.itemLevel, request.variant, state, poolOptions)
   pool = pool.filter((entry) => types.includes(entry.modifier.affixType))
   if (state.meta.cannotRollAttack) pool = pool.filter((entry) => !entry.modifier.tags.includes('attack') && !entry.modifier.tags.includes('攻击'))
-  if (state.meta.cannotRollCaster) pool = pool.filter((entry) => !entry.modifier.tags.includes('caster') && !entry.modifier.tags.includes('法术'))
+  if (state.meta.cannotRollCaster) pool = pool.filter((entry) => !entry.modifier.tags.includes('caster') && !entry.modifier.tags.includes('法术') && !entry.modifier.tags.includes('施法'))
   if (!pool.length) return false
-  // 未指定 forcedType 且前后缀均存在空位和候选时，先以 50/50 决定本侧再按权重抽取
-  let activePool = pool
-  if (!forcedType && types.length === 2) {
-    const prefixPool = pool.filter((entry) => entry.modifier.affixType === 'prefix')
-    const suffixPool = pool.filter((entry) => entry.modifier.affixType === 'suffix')
-    if (prefixPool.length && suffixPool.length) {
-      activePool = rng() < 0.5 ? prefixPool : suffixPool
-    }
-  }
-  const selectedFamily = pickWeighted(bucketModifierFamilies(activePool), rng)
+  const selectedFamily = pickWeighted(bucketModifierFamilies(pool), rng)
   const selected = selectedFamily ? pickWeighted(selectedFamily.entries, rng) : null
   if (!selected) return false
   const affixType = selected.modifier.affixType
@@ -262,9 +304,11 @@ export function rollAffixCount(rarity, rng = Math.random, maxTotal = 6) {
   return roll < 8 / 12 ? 4 : roll < 11 / 12 ? 5 : 6
 }
 
-export function rollItem(context, rarity, { requiredTag = null, guaranteedAffix = null, guaranteedAffixes = null, sources = null, poolTransform = null, luckyValues = false } = {}) {
+export function rollItem(context, rarity, { requiredTag = null, guaranteedAffix = null, guaranteedAffixes = null, sources = null, poolTransform = null, luckyValues = false, skipClear = false, protectedSet = null } = {}) {
   const state = context.state
-  clearMutableAffixes(state)
+  if (!skipClear) {
+    clearMutableAffixes(state, context.rng, protectedSet)
+  }
   rebuildMetaState(state)
   state.rarity = rarity
   const maxTotal = context.base.maxAffixes.prefix + context.base.maxAffixes.suffix
@@ -549,7 +593,7 @@ function applyVaalOrb(context) {
 }
 
 function applyDivineOrb({ state, rng }) {
-  const targets = divineTargets(state)
+  const targets = divineTargets(state, rng)
   if (!targets.length) return state
   const before = targets.map((entry) => [...(entry.rolledValues ?? [])])
   const mutableSlots = []
@@ -647,11 +691,13 @@ export function createCurrencyProviders() {
     currencyProvider('transmutation', '蜕变石', '将普通物品升级为魔法物品。', '仅普通、未腐化装备', '生成一至两条随机魔法词缀', false, ({ state }) => state.rarity === 'normal', () => '蜕变石仅能用于普通物品', (context) => rollItem(context, 'magic')),
     currencyProvider('alteration', '改造石', '重置魔法物品上的全部显式词缀。', '仅魔法、未腐化装备', '原有可变词缀被一至两条新词缀替换', true, ({ state }) => state.rarity === 'magic', () => '改造石仅能重铸魔法物品', (context) => rollItem(context, 'magic')),
     currencyProvider('augmentation', '增幅石', '为只有一条词缀的魔法物品增加一条随机词缀。', '魔法物品且仍有词缀位', '保留原词缀并增加一条合法词缀', false, ({ state, base }) => state.rarity === 'magic' && state.prefixes.length + state.suffixes.length < 2 && (canAdd(state, base, 'prefix') || canAdd(state, base, 'suffix')), ({ state }) => state.rarity !== 'magic' ? '增幅石仅能用于魔法物品' : '该魔法物品已经拥有两条词缀', (context) => { addRandomAffix(context); return context.state }),
+    currencyProvider('foulborn-augmentation', '秽生增幅石', '为只有一条词缀的魔法物品增加一条高阶随机词缀。', '魔法物品且仍有词缀位', '剔除每个词缀组的低阶阶级，仅从高阶池中增加一条合法词缀', false, ({ state, base }) => state.rarity === 'magic' && state.prefixes.length + state.suffixes.length < 2 && (canAdd(state, base, 'prefix') || canAdd(state, base, 'suffix')), ({ state }) => state.rarity !== 'magic' ? '秽生增幅石仅能用于魔法物品' : '该魔法物品已经拥有两条词缀', (context) => { addRandomAffix(context, { poolTransform: foulbornTierFilter }); return context.state }),
     currencyProvider('regal', '富豪石', '将魔法物品升级为稀有物品并增加一条词缀。', '仅魔法、未腐化装备', '保留现有词缀，升级为稀有并增加一条合法词缀', false, ({ state }) => state.rarity === 'magic', () => '富豪石仅能用于魔法物品', (context) => { context.state.rarity = 'rare'; addRandomAffix(context); return context.state }),
+    currencyProvider('foulborn-regal', '秽生富豪石', '将魔法物品升级为稀有物品并增加一条高阶词缀。', '仅魔法、未腐化装备', '保留现有词缀，升级为稀有并仅从高阶池中增加一条合法词缀', false, ({ state }) => state.rarity === 'magic', () => '秽生富豪石仅能用于魔法物品', (context) => { context.state.rarity = 'rare'; addRandomAffix(context, { poolTransform: foulbornTierFilter }); return context.state }),
     currencyProvider('alchemy', '点金石', '将普通物品升级为稀有物品。', '仅普通、未腐化装备', '生成四至六条随机稀有词缀', false, ({ state }) => state.rarity === 'normal', () => '点金石仅能用于普通物品', (context) => rollItem(context, 'rare')),
     currencyProvider('chaos', '混沌石', '用新的随机属性重铸一件稀有物品。', '仅稀有、未腐化装备', '现有可变显式词缀被四至六条新词缀替换', true, ({ state }) => state.rarity === 'rare', () => '混沌石仅能重铸稀有物品', (context) => rollItem(context, 'rare')),
-    currencyProvider('scouring', '重铸石', '移除物品上的全部可变显式词缀。', '魔法或稀有、未腐化装备', '清空未锁定侧可变词缀；无剩余词缀变为普通物品，仅剩最多 1 前 1 后时降为魔法物品', true, ({ state }) => state.rarity !== 'normal', () => '普通物品没有可重铸的显式词缀', ({ state }) => {
-      clearMutableAffixes(state)
+    currencyProvider('scouring', '重铸石', '移除物品上的全部可变显式词缀。', '魔法或稀有、未腐化装备', '清空未受保护可变词缀；无剩余词缀变为普通物品，仅剩最多 1 前 1 后时降为魔法物品', true, ({ state }) => state.rarity !== 'normal', () => '普通物品没有可重铸的显式词缀', ({ state, rng }) => {
+      clearMutableAffixes(state, rng)
       const total = state.prefixes.length + state.suffixes.length
       if (total === 0) state.rarity = 'normal'
       else if (state.prefixes.length <= 1 && state.suffixes.length <= 1) state.rarity = 'magic'
@@ -659,8 +705,9 @@ export function createCurrencyProviders() {
       return state
     }),
     currencyProvider('exalted', '崇高石', '为稀有物品增加一条新的随机词缀。', '稀有物品且仍有词缀位', '保留现有词缀并增加一条合法词缀', false, ({ state, base }) => state.rarity === 'rare' && (canAdd(state, base, 'prefix') || canAdd(state, base, 'suffix')), ({ state }) => state.rarity !== 'rare' ? '崇高石仅能用于稀有物品' : '该稀有物品没有可添加的词缀位', (context) => { addRandomAffix(context); return context.state }),
-    currencyProvider('annulment', '剥离石', '随机移除一条可变显式词缀。', '至少有一条未受元工艺与破裂保护的显式词缀', '遵守锁前/锁后及无法骰出攻击/法术保护，随机移除一条显式词缀', true, ({ state, dataset }) => annulableAffixes(state, dataset).length > 0, () => '当前物品没有可移除的显式词缀', ({ state, dataset, rng }) => {
-      const pool = annulableAffixes(state, dataset)
+    currencyProvider('foulborn-exalted', '秽生崇高石', '为稀有物品增加一条新的高阶随机词缀。', '稀有物品且仍有词缀位', '保留现有词缀，剔除每个词缀组的低阶阶级并增加一条高阶合法词缀', false, ({ state, base }) => state.rarity === 'rare' && (canAdd(state, base, 'prefix') || canAdd(state, base, 'suffix')), ({ state }) => state.rarity !== 'rare' ? '秽生崇高石仅能用于稀有物品' : '该稀有物品没有可添加的词缀位', (context) => { addRandomAffix(context, { poolTransform: foulbornTierFilter }); return context.state }),
+    currencyProvider('annulment', '剥离石', '随机移除一条可变显式词缀。', '至少有一条未受前/后缀锁与破裂保护的显式词缀', '遵守破裂与前/后缀（含 1/2 部分锁）保护，随机移除一条显式词缀（3.30.0 起无法骰出攻击/法术不再保护移除）', true, ({ state, dataset }) => annulableAffixes(state, dataset).length > 0, () => '当前物品没有可移除的显式词缀', ({ state, dataset, rng }) => {
+      const pool = annulableAffixes(state, dataset, rng)
       if (!pool.length) return state
       removeAffix(state, pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))])
       rebuildMetaState(state)
@@ -686,21 +733,24 @@ export function createCurrencyProviders() {
 }
 
 function metaProvider(definition) {
-  const { id, name, flag, affixType } = definition
-  const groupId = `bench-meta:${id}`
+  const { id, name, affixType } = definition
+  const modifierId = `bench-meta:${id}`
+  const groupId = definition.groupId ?? modifierId
   return {
     id: `bench:${id}`, name, category: 'bench', definition,
+    cost: metaCraftCostForBase(definition),
+    costForBase: (base) => metaCraftCostForBase(definition, base),
     canApply: ({ state, base }) => !state.corrupted && canAddCraftedAffix(state, base, affixType, groupId),
     apply: ({ state }) => {
       if (state.rarity === 'normal') state.rarity = 'magic'
       const key = affixType === 'prefix' ? 'prefixes' : 'suffixes'
       state[key].push({
-        goalId: groupId, modifierId: groupId, optionId: `bench:${id}`, tierId: `bench:${id}`,
+        goalId: modifierId, modifierId, optionId: `bench:${id}`, tierId: `bench:${id}`,
         groupId, source: 'crafted', sourceItemId: null, sourceItemName: '', fractured: false,
         affixType, name, tierName: '工艺台', text: name, rolledText: name,
         valueRanges: [], rolledValues: [], displayTags: [{ id: 'meta', label: '元工艺' }], weight: 0, metaCraft: true
       })
-      state.meta[flag] = true
+      rebuildMetaState(state)
       return state
     }
   }

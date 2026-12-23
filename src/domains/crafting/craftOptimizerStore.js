@@ -1,0 +1,1290 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { electronApi } from '../../api/electron.js'
+import {
+  ELDRITCH_TIER_LABELS,
+  formatChaosAmount,
+  formatDivineAmount
+} from './components/craftLabels.js'
+
+const DEFAULT_DC_RATE = 180
+const AUTO_SYNC_DEBOUNCE_MS = 380
+
+function unwrapPayload(response) {
+  if (response && typeof response === 'object' && 'data' in response && ('success' in response || 'ok' in response)) {
+    if (response.success === false) {
+      throw new Error(response?.error?.message || response?.error || response?.message || '请求失败')
+    }
+    if (response.data && typeof response.data === 'object') return response.data
+  }
+  return response
+}
+
+function toPositiveChaos(amount, unit = 'C', dcRate = DEFAULT_DC_RATE) {
+  if (amount === null || amount === undefined || amount === '') return null
+  const num = Number(amount)
+  if (!Number.isFinite(num) || num < 0) return null
+  const rate = Number(dcRate) > 0 ? Number(dcRate) : DEFAULT_DC_RATE
+  return String(unit || 'C').toUpperCase() === 'D' ? num * rate : num
+}
+
+function formatPriceBrief(chaosValue, dcRate = DEFAULT_DC_RATE) {
+  const c = Number(chaosValue)
+  if (!Number.isFinite(c)) return '—'
+  const rate = Number(dcRate) > 0 ? Number(dcRate) : DEFAULT_DC_RATE
+  if (rate > 0 && Math.abs(c / rate) >= 0.5) {
+    return `${formatDivineAmount(c / rate)}（${formatChaosAmount(c)}）`
+  }
+  return formatChaosAmount(c)
+}
+
+export function normalizeAvailableTiers(rawTiers = [], fallback = {}) {
+  const list = Array.isArray(rawTiers)
+    ? rawTiers
+      .filter(Boolean)
+      .map((entry) => {
+        const tierId = String(entry.tierId || entry.id || fallback.minTierId || '')
+        const tierNum = entry.tier != null ? Number(entry.tier) : (fallback.tierNumber != null ? Number(fallback.tierNumber) : 1)
+        const tierName = String(entry.tierName || entry.displayName || entry.name || (Number.isFinite(tierNum) ? `T${tierNum}` : 'T1'))
+        return {
+          tierId,
+          tier: Number.isFinite(tierNum) ? tierNum : 1,
+          tierName,
+          text: String(entry.displayText || entry.text || fallback.text || fallback.name || ''),
+          requiredLevel: Number(entry.requiredLevel) || 1,
+          values: Array.isArray(entry.values) ? entry.values : (Array.isArray(entry.valueRanges) ? entry.valueRanges : [])
+        }
+      })
+      .filter((entry) => entry.tierId)
+    : []
+
+  if (!list.length && (fallback.minTierId || fallback.goalId || fallback.modifierId)) {
+    const fallbackId = String(fallback.minTierId || fallback.goalId || fallback.modifierId)
+    const fallbackTier = Number.isFinite(Number(fallback.tierNumber)) ? Number(fallback.tierNumber) : 1
+    list.push({
+      tierId: fallbackId,
+      tier: fallbackTier,
+      tierName: String(fallback.tierName || `T${fallbackTier}`),
+      text: String(fallback.text || fallback.name || '目标词缀'),
+      requiredLevel: Number(fallback.requiredLevel) || 1,
+      values: Array.isArray(fallback.values) ? fallback.values : []
+    })
+  }
+
+  list.sort((a, b) => (a.tier - b.tier) || (b.requiredLevel - a.requiredLevel))
+  return list
+}
+
+export function normalizeExplicitTarget(entry, index = 0) {
+  if (!entry || typeof entry !== 'object') return null
+  const availableTiers = normalizeAvailableTiers(entry.availableTiers, entry)
+  const initialTierId = String(entry.minTierId || entry.tierId || entry.goalId || availableTiers[0]?.tierId || '')
+  const matchedTier = availableTiers.find((t) => t.tierId === initialTierId) || availableTiers[0] || null
+  const resolvedMinTierId = matchedTier?.tierId || initialTierId
+  const tierNumber = matchedTier?.tier ?? (Number.isFinite(Number(entry.tierNumber ?? entry.minTier ?? entry.tier)) ? Number(entry.tierNumber ?? entry.minTier ?? entry.tier) : 1)
+  const affixType = entry.affixType === 'suffix' ? 'suffix' : 'prefix'
+  const source = String(entry.source || (entry.isCraftedOnSource ? 'crafted' : 'natural'))
+  const id = String(entry.id || `${affixType}:${entry.modifierId || resolvedMinTierId || index}:${index}`)
+
+  return {
+    id,
+    goalId: String(entry.goalId || resolvedMinTierId || entry.modifierId || id),
+    modifierId: String(entry.modifierId || entry.goalId || resolvedMinTierId || id),
+    minTierId: resolvedMinTierId,
+    tierNumber,
+    minTier: tierNumber,
+    tierName: String(matchedTier?.tierName || entry.tierName || `T${tierNumber}`),
+    affixType,
+    name: String(entry.displayName || entry.name || matchedTier?.text || entry.text || '目标词缀'),
+    text: String(entry.displayText || entry.text || matchedTier?.text || entry.name || '目标词缀'),
+    source,
+    isFracturedOnSource: Boolean(entry.isFracturedOnSource || entry.fractured),
+    isCraftedOnSource: Boolean(entry.isCraftedOnSource || source === 'crafted'),
+    enabled: entry.enabled !== false,
+    values: Array.isArray(matchedTier?.values) && matchedTier.values.length
+      ? matchedTier.values
+      : (Array.isArray(entry.values) ? entry.values : []),
+    availableTiers
+  }
+}
+
+export function normalizeEldritchSlot(slot, source) {
+  if (!slot || typeof slot !== 'object' || !slot.familyId) return null
+  const tier = Math.max(1, Math.min(6, Math.trunc(Number(slot.tier ?? slot.minTier) || 1)))
+  return {
+    source,
+    enabled: slot.enabled !== false,
+    familyId: String(slot.familyId),
+    tier,
+    minTier: tier,
+    tierLabel: ELDRITCH_TIER_LABELS[tier] || `T${tier}`,
+    tierId: String(slot.tierId || `${source}:${slot.familyId}:t${tier}`),
+    text: String(slot.displayText || slot.text || slot.exampleText || slot.displayName || slot.familyId)
+  }
+}
+
+function formatPlanErrors(errors) {
+  if (!Array.isArray(errors)) return ''
+  return errors
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : String(entry?.message || entry?.code || '').trim()))
+    .filter(Boolean)
+    .join('；')
+}
+
+export function normalizeParsedTargetDraft(rawDraft = {}, sourceRawText = '') {
+  const unwrapped = unwrapPayload(rawDraft) || {}
+  const rawVariant = unwrapped.variant && typeof unwrapped.variant === 'object' ? unwrapped.variant : {}
+  const influences = Array.isArray(rawVariant.influences)
+    ? rawVariant.influences.filter(Boolean).slice(0, 2)
+    : (Array.isArray(unwrapped.influences) ? unwrapped.influences.filter(Boolean).slice(0, 2) : [])
+  const implicits = Array.isArray(rawVariant.implicits)
+    ? rawVariant.implicits.filter(Boolean).slice(0, 3)
+    : (Array.isArray(unwrapped.synthesizedImplicits) ? unwrapped.synthesizedImplicits.filter(Boolean).slice(0, 3) : [])
+  const fracturedTierId = rawVariant.fracturedTierId || unwrapped.fracturedTierId || null
+  const variantKind = rawVariant.kind
+    || (influences.length ? 'influenced' : (implicits.length ? 'synthesized' : (fracturedTierId ? 'fractured' : 'normal')))
+
+  const explicitTargets = (Array.isArray(unwrapped.explicitTargets) ? unwrapped.explicitTargets : [])
+    .map((entry, idx) => normalizeExplicitTarget(entry, idx))
+    .filter(Boolean)
+
+  const eldritchRaw = unwrapped.eldritchTargets && typeof unwrapped.eldritchTargets === 'object'
+    ? unwrapped.eldritchTargets
+    : {}
+
+  const hasSpecialLockedVariant = variantKind === 'influenced' || variantKind === 'synthesized'
+
+  return {
+    baseId: String(unwrapped.baseId || ''),
+    baseName: String(unwrapped.baseName || ''),
+    displayBaseName: String(unwrapped.displayBaseName || unwrapped.baseName || ''),
+    itemClass: String(unwrapped.itemClass || ''),
+    itemLevel: Math.max(1, Math.min(100, Math.trunc(Number(unwrapped.itemLevel) || 86))),
+    rarity: String(unwrapped.rarity || 'rare'),
+    variantMode: hasSpecialLockedVariant ? 'locked' : 'auto',
+    variant: {
+      kind: variantKind,
+      influences,
+      fracturedTierId,
+      implicits
+    },
+    explicitTargets,
+    eldritchTargets: {
+      exarch: normalizeEldritchSlot(eldritchRaw.exarch, 'exarch'),
+      eater: normalizeEldritchSlot(eldritchRaw.eater, 'eater')
+    },
+    unmappedLines: Array.isArray(unwrapped.unmappedLines)
+      ? unwrapped.unmappedLines
+        .map((item) => (typeof item === 'string' ? item.trim() : String(item?.text || item?.rolledText || '').trim()))
+        .filter(Boolean)
+      : [],
+    sourceRawText: String(sourceRawText || '')
+  }
+}
+
+export function buildBaseCostOverridesChaos({
+  baseCostInputs = {},
+  customFracturedByTierId = {},
+  customInfluencedByInfluence = {},
+  customDonorByTierId = {},
+  activeTargets = [],
+  variant = {},
+  dcRate = DEFAULT_DC_RATE
+} = {}) {
+  const cleanBaseChaos = toPositiveChaos(baseCostInputs.clean?.amount, baseCostInputs.clean?.unit, dcRate)
+
+  const fracturedBaseByTierId = {}
+  for (const [tierId, val] of Object.entries(customFracturedByTierId || {})) {
+    const num = Number(val)
+    if (tierId && Number.isFinite(num) && num >= 0) fracturedBaseByTierId[tierId] = num
+  }
+  const fracChaos = toPositiveChaos(baseCostInputs.fractured?.amount, baseCostInputs.fractured?.unit, dcRate)
+  if (fracChaos !== null) {
+    const selectedTierId = String(baseCostInputs.fractured?.tierId || '__auto__')
+    if (selectedTierId && selectedTierId !== '__auto__' && selectedTierId !== '__all__') {
+      fracturedBaseByTierId[selectedTierId] = fracChaos
+    } else {
+      if (variant?.fracturedTierId) fracturedBaseByTierId[variant.fracturedTierId] = fracChaos
+      for (const target of activeTargets) {
+        if (target?.minTierId) fracturedBaseByTierId[target.minTierId] = fracChaos
+        if (target?.goalId) fracturedBaseByTierId[target.goalId] = fracChaos
+      }
+    }
+  }
+
+  const influencedBaseByInfluence = {}
+  for (const [inf, val] of Object.entries(customInfluencedByInfluence || {})) {
+    const num = Number(val)
+    if (inf && Number.isFinite(num) && num >= 0) influencedBaseByInfluence[inf] = num
+  }
+  const infChaos = toPositiveChaos(baseCostInputs.influenced?.amount, baseCostInputs.influenced?.unit, dcRate)
+  if (infChaos !== null) {
+    const selectedInf = String(baseCostInputs.influenced?.influence || '__auto__')
+    if (selectedInf && selectedInf !== '__auto__') {
+      influencedBaseByInfluence[selectedInf] = infChaos
+    } else {
+      const targetInfs = Array.isArray(variant?.influences) && variant.influences.length
+        ? variant.influences
+        : ['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord']
+      for (const inf of targetInfs) influencedBaseByInfluence[inf] = infChaos
+    }
+  }
+
+  const donorBaseByTierId = {}
+  for (const [tierId, val] of Object.entries(customDonorByTierId || {})) {
+    const num = Number(val)
+    if (tierId && Number.isFinite(num) && num >= 0) donorBaseByTierId[tierId] = num
+  }
+  const donorChaos = toPositiveChaos(baseCostInputs.donor?.amount, baseCostInputs.donor?.unit, dcRate)
+  if (donorChaos !== null) {
+    const selectedDonorTier = String(baseCostInputs.donor?.tierId || '__auto__')
+    if (selectedDonorTier && selectedDonorTier !== '__auto__') {
+      donorBaseByTierId[selectedDonorTier] = donorChaos
+    } else {
+      for (const target of activeTargets) {
+        if (target?.minTierId) donorBaseByTierId[target.minTierId] = donorChaos
+        if (target?.goalId) donorBaseByTierId[target.goalId] = donorChaos
+      }
+    }
+  }
+
+  return {
+    cleanBaseChaos,
+    fracturedBaseByTierId,
+    influencedBaseByInfluence,
+    donorBaseByTierId
+  }
+}
+
+export function computeMarketVsCraftVerdict({ marketQuote = null, topPlan = null, dcRate = DEFAULT_DC_RATE } = {}) {
+  const effectiveRate = Number(marketQuote?.dcRate) > 0
+    ? Number(marketQuote.dcRate)
+    : (Number(dcRate) > 0 ? Number(dcRate) : DEFAULT_DC_RATE)
+
+  if (!topPlan || !Number.isFinite(Number(topPlan.expectedChaos))) {
+    return {
+      kind: 'pending',
+      tone: 'info',
+      badge: '待试算',
+      title: '配置目标装备后即可对比「市集一口价 vs 最优自制」',
+      summary: '粘贴 Ctrl+C 成品装备或手动添加目标词缀，系统将同步评估 3.30.0 最优做装路径与官方市集可立即购买均价。',
+      deltaChaos: null,
+      deltaPercent: null,
+      p90ToMarketRatio: null,
+      showBreakEvenFallback: false
+    }
+  }
+
+  const expectedChaos = Number(topPlan.expectedChaos)
+  const p50Chaos = Number.isFinite(Number(topPlan.p50Chaos)) ? Number(topPlan.p50Chaos) : expectedChaos
+  const p90Chaos = Number.isFinite(Number(topPlan.p90Chaos)) ? Number(topPlan.p90Chaos) : expectedChaos
+  const quoteStatus = marketQuote?.quoteStatus || ''
+  const exactBase = marketQuote?.exactBase !== false
+
+  if (quoteStatus === 'ok' && Number(marketQuote?.referenceChaos) > 0) {
+    const marketChaos = Number(marketQuote.referenceChaos)
+    const deltaChaos = marketChaos - expectedChaos
+    const deltaPercent = marketChaos > 0 ? (deltaChaos / marketChaos) * 100 : 0
+    const p90Ratio = marketChaos > 0 ? p90Chaos / marketChaos : 1
+    const scopeSuffix = exactBase ? '' : '（注：当前市集参考价来自放宽后的同装备类别）'
+
+    if (expectedChaos < marketChaos) {
+      const savedText = formatPriceBrief(deltaChaos, effectiveRate)
+      const pctText = `${Math.max(0.1, deltaPercent).toFixed(1).replace(/\.0$/, '')}%`
+      if (p90Ratio > 1.5) {
+        return {
+          kind: 'craft_risky',
+          tone: 'warning',
+          badge: '期望更省 · 黑脸高危',
+          title: `期望自制更省（省 ${savedText} / ${pctText}），但黑脸 P90 高达 ${formatPriceBrief(p90Chaos, effectiveRate)}`,
+          summary: `自制中位成本约 ${formatPriceBrief(p50Chaos, effectiveRate)}，但 10% 黑脸情况下总花费会超过市集一口价 ${p90Ratio.toFixed(2)} 倍。流动预算不足建议直接购买市集一口价成品。${scopeSuffix}`,
+          deltaChaos,
+          deltaPercent,
+          p90ToMarketRatio: p90Ratio,
+          showBreakEvenFallback: false
+        }
+      }
+      if (p90Ratio > 1.25) {
+        return {
+          kind: 'craft_moderate_risk',
+          tone: 'warning',
+          badge: '自制略省 · 注意波动',
+          title: `期望自制可省 ${savedText}（${pctText}），黑脸 P90 约 ${formatPriceBrief(p90Chaos, effectiveRate)}`,
+          summary: `期望与 P50 中位价（${formatPriceBrief(p50Chaos, effectiveRate)}）均低于市集一口价，建议准备至少 ${formatPriceBrief(p90Chaos, effectiveRate)} 预算再动手。${scopeSuffix}`,
+          deltaChaos,
+          deltaPercent,
+          p90ToMarketRatio: p90Ratio,
+          showBreakEvenFallback: false
+        }
+      }
+      return {
+        kind: 'craft_recommended',
+        tone: 'success',
+        badge: '推荐自己做',
+        title: `推荐自制（期望省 ${savedText} / ${pctText}，黑脸风险可控）`,
+        summary: `即便遭遇 P90 黑脸（约 ${formatPriceBrief(p90Chaos, effectiveRate)}）仍低于或接近市集一口价（${formatPriceBrief(marketChaos, effectiveRate)}），自制性价比显著占优。${scopeSuffix}`,
+        deltaChaos,
+        deltaPercent,
+        p90ToMarketRatio: p90Ratio,
+        showBreakEvenFallback: false
+      }
+    }
+
+    const extraChaos = expectedChaos - marketChaos
+    return {
+      kind: 'buy_recommended',
+      tone: 'primary',
+      badge: '建议直购成品',
+      title: `建议市集直购一口价成品（比自制期望省 ${formatPriceBrief(extraChaos, effectiveRate)}）`,
+      summary: `当前市集可立即购买参考价（${formatPriceBrief(marketChaos, effectiveRate)}）已低于最优自制期望成本（${formatPriceBrief(expectedChaos, effectiveRate)}，黑脸 P90 达 ${formatPriceBrief(p90Chaos, effectiveRate)}），直接买成品更划算。${scopeSuffix}`,
+      deltaChaos,
+      deltaPercent,
+      p90ToMarketRatio: p90Ratio,
+      showBreakEvenFallback: false
+    }
+  }
+
+  if (quoteStatus === 'empty') {
+    return {
+      kind: 'market_empty',
+      tone: 'warning',
+      badge: exactBase ? '严格同底材 0 在售' : '同类装备 0 在售',
+      title: `市集暂无可立即购买同款，最优自制期望约 ${formatPriceBrief(expectedChaos, effectiveRate)}（P90 约 ${formatPriceBrief(p90Chaos, effectiveRate)}）`,
+      summary: exactBase
+        ? '当前严格同底材下未检索到异步商人一口价挂单，可点击左侧「放宽至同装备类别重查」获取近似成品锚点，或参考下方底材盈亏平衡临界价。'
+        : '放宽至同装备类别后仍无达标一口价挂单，该词缀组合属稀缺孤品，自制是主要获取途径。',
+      deltaChaos: null,
+      deltaPercent: null,
+      p90ToMarketRatio: null,
+      showBreakEvenFallback: true
+    }
+  }
+
+  if (quoteStatus === 'auth_required') {
+    return {
+      kind: 'market_auth_required',
+      tone: 'info',
+      badge: '未登录市集会话',
+      title: `尚未连接官方市集账号，最优自制期望约 ${formatPriceBrief(expectedChaos, effectiveRate)}`,
+      summary: `${marketQuote?.message || '登录市集账号后可自动拉取异步商人一口价对比'}；当前自制中位 P50 约 ${formatPriceBrief(p50Chaos, effectiveRate)}，黑脸 P90 约 ${formatPriceBrief(p90Chaos, effectiveRate)}。`,
+      deltaChaos: null,
+      deltaPercent: null,
+      p90ToMarketRatio: null,
+      showBreakEvenFallback: true
+    }
+  }
+
+  if (quoteStatus === 'rate_limited') {
+    return {
+      kind: 'market_rate_limited',
+      tone: 'warning',
+      badge: '市集请求限流中',
+      title: `官方市集触发频率限制，自制期望约 ${formatPriceBrief(expectedChaos, effectiveRate)}（P90 ${formatPriceBrief(p90Chaos, effectiveRate)}）`,
+      summary: `${marketQuote?.message || '已自动跳过市集询价以保护账号配额，稍后可手动点击重查市集'}；可先参考下方盈亏平衡阈值。`,
+      deltaChaos: null,
+      deltaPercent: null,
+      p90ToMarketRatio: null,
+      showBreakEvenFallback: true
+    }
+  }
+
+  return {
+    kind: 'craft_only',
+    tone: 'info',
+    badge: '自制成本评估',
+    title: `最优自制期望约 ${formatPriceBrief(expectedChaos, effectiveRate)}（P50 ${formatPriceBrief(p50Chaos, effectiveRate)} / P90 ${formatPriceBrief(p90Chaos, effectiveRate)}）`,
+    summary: marketQuote?.message || '可参考下方分阶段步骤树、耗材采购清单及起手底材盈亏平衡临界价决策。',
+    deltaChaos: null,
+    deltaPercent: null,
+    p90ToMarketRatio: null,
+    showBreakEvenFallback: true
+  }
+}
+
+export async function openOfficialTradeUrl(tradeUrl) {
+  const url = String(tradeUrl || '').trim()
+  if (!url) return false
+  if (typeof electronApi.openExternal === 'function') {
+    await electronApi.openExternal(url)
+    return true
+  }
+  if (typeof electronApi.crafting?.openTradeUrl === 'function') {
+    const res = await electronApi.crafting.openTradeUrl(url)
+    if (res && res.success !== false) return true
+  }
+  if (typeof electronApi.valuableBases?.openTradeUrl === 'function') {
+    try {
+      const res = await electronApi.valuableBases.openTradeUrl(url)
+      if (res && (res.opened || res.success === true)) return true
+    } catch {
+      // Fallback to browser window.open below
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(url, '_blank', 'noopener,noreferrer')
+    return true
+  }
+  return false
+}
+
+function emptyDraft() {
+  return {
+    baseId: '',
+    baseName: '',
+    displayBaseName: '',
+    itemClass: '',
+    itemLevel: 86,
+    rarity: 'rare',
+    variantMode: 'auto',
+    variant: {
+      kind: 'normal',
+      influences: [],
+      fracturedTierId: null,
+      implicits: []
+    },
+    explicitTargets: [],
+    eldritchTargets: {
+      exarch: null,
+      eater: null
+    },
+    unmappedLines: [],
+    sourceRawText: ''
+  }
+}
+
+function emptyBaseCostInputs() {
+  return {
+    clean: { amount: null, unit: 'C' },
+    fractured: { amount: null, unit: 'D', tierId: '__auto__' },
+    influenced: { amount: null, unit: 'C', influence: '__auto__' },
+    donor: { amount: null, unit: 'C', tierId: '__auto__' }
+  }
+}
+
+export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
+  const initialized = ref(false)
+  const initializing = ref(false)
+  const categories = ref([])
+  const bases = ref([])
+  const baseTotal = ref(0)
+
+  const draft = ref(emptyDraft())
+  const baseCostInputs = ref(emptyBaseCostInputs())
+  const customFracturedByTierId = ref({})
+  const customInfluencedByInfluence = ref({})
+  const customDonorByTierId = ref({})
+
+  const priceSnapshot = ref({
+    fetchedAt: 0,
+    serverId: '',
+    isolated: false,
+    league: '',
+    dcRate: null,
+    records: [],
+    overrides: {},
+    warning: ''
+  })
+  const pricesLoading = ref(false)
+  const priceError = ref('')
+
+  const parseLoading = ref(false)
+  const parseError = ref('')
+
+  const activeTaskId = ref('')
+  const planRunning = ref(false)
+  const planPhase = ref('')
+  const planProgress = ref(null)
+  const planResult = ref(null)
+  const planError = ref('')
+  const selectedCandidateId = ref('')
+
+  const marketExactBase = ref(true)
+  const marketLoading = ref(false)
+  const marketQuote = ref(null)
+  const marketError = ref('')
+
+  const autoSyncEnabled = ref(true)
+  const isDirty = ref(false)
+  const hasEvaluatedOnce = ref(false)
+
+  let stopPlanEvents = null
+  let searchBasesSeq = 0
+  let planGeneration = 0
+  let marketGeneration = 0
+  let autoSyncTimer = null
+  let manualTargetCounter = 0
+
+  const dcRate = computed(() => {
+    const overrideDivine = Number(priceSnapshot.value?.overrides?.['currency:divine'])
+    if (overrideDivine > 0) return overrideDivine
+    const snapRate = Number(priceSnapshot.value?.dcRate)
+    if (snapRate > 0) return snapRate
+    const recordDivine = (priceSnapshot.value?.records || []).find((r) => r.resourceId === 'currency:divine' && Number(r.chaosValue) > 0)
+    if (recordDivine) return Number(recordDivine.chaosValue)
+    const marketRate = Number(marketQuote.value?.dcRate)
+    if (marketRate > 0) return marketRate
+    const planRate = Number(planResult.value?.dcRate)
+    if (planRate > 0) return planRate
+    return DEFAULT_DC_RATE
+  })
+
+  const prefixTargets = computed(() => (draft.value.explicitTargets || []).filter((t) => t.affixType !== 'suffix'))
+  const suffixTargets = computed(() => (draft.value.explicitTargets || []).filter((t) => t.affixType === 'suffix'))
+
+  const activeExplicitTargets = computed(() => (draft.value.explicitTargets || []).filter((t) => t.enabled !== false))
+  const activePrefixCount = computed(() => activeExplicitTargets.value.filter((t) => t.affixType !== 'suffix').length)
+  const activeSuffixCount = computed(() => activeExplicitTargets.value.filter((t) => t.affixType === 'suffix').length)
+
+  const activeEldritchTargets = computed(() => {
+    const exarch = draft.value.eldritchTargets?.exarch
+    const eater = draft.value.eldritchTargets?.eater
+    return {
+      exarch: exarch && exarch.enabled !== false ? { ...exarch } : null,
+      eater: eater && eater.enabled !== false ? { ...eater } : null
+    }
+  })
+
+  const hasActiveTargets = computed(() => Boolean(
+    draft.value.baseId && (
+      activeExplicitTargets.value.length > 0
+      || activeEldritchTargets.value.exarch
+      || activeEldritchTargets.value.eater
+    )
+  ))
+
+  const targetValidationWarning = computed(() => {
+    if (activePrefixCount.value > 3) return `已勾选 ${activePrefixCount.value} 条前缀（装备最多 3 条前缀），请取消勾选多余凑数词缀`
+    if (activeSuffixCount.value > 3) return `已勾选 ${activeSuffixCount.value} 条后缀（装备最多 3 条后缀），请取消勾选多余凑数词缀`
+    return ''
+  })
+
+  const canStartOptimization = computed(() => Boolean(hasActiveTargets.value && !targetValidationWarning.value))
+
+  const baseCostOverrides = computed(() => buildBaseCostOverridesChaos({
+    baseCostInputs: baseCostInputs.value,
+    customFracturedByTierId: customFracturedByTierId.value,
+    customInfluencedByInfluence: customInfluencedByInfluence.value,
+    customDonorByTierId: customDonorByTierId.value,
+    activeTargets: activeExplicitTargets.value,
+    variant: draft.value.variant,
+    dcRate: dcRate.value
+  }))
+
+  const plans = computed(() => (Array.isArray(planResult.value?.plans) ? planResult.value.plans : []))
+  const topPlan = computed(() => plans.value[0] || null)
+  const selectedPlan = computed(() => (
+    plans.value.find((p) => p.candidateId === selectedCandidateId.value) || topPlan.value
+  ))
+
+  const marketVerdict = computed(() => computeMarketVsCraftVerdict({
+    marketQuote: marketQuote.value,
+    topPlan: topPlan.value,
+    dcRate: dcRate.value
+  }))
+
+  const overrideCount = computed(() => Object.keys(priceSnapshot.value?.overrides || {}).length)
+
+  function ensurePlanEventSubscription() {
+    if (stopPlanEvents) return
+    stopPlanEvents = electronApi.crafting.onPlanEvent?.((message) => {
+      handlePlanEvent(message)
+    }) || null
+  }
+
+  function handlePlanEvent(message) {
+    if (!message || !message.taskId || message.taskId !== activeTaskId.value) return
+    if (message.type === 'progress') {
+      planProgress.value = message.progress || null
+      if (message.progress?.phase) planPhase.value = String(message.progress.phase)
+      return
+    }
+    if (message.type === 'result') {
+      if (message.result) {
+        planResult.value = message.result
+        planPhase.value = message.result.phase || 'quick'
+        if (message.result.valid === false && Array.isArray(message.result.errors) && message.result.errors.length) {
+          planError.value = formatPlanErrors(message.result.errors)
+        }
+        syncSelectedCandidate(message.result.plans)
+      }
+      return
+    }
+    if (message.type === 'complete') {
+      planRunning.value = false
+      activeTaskId.value = ''
+      planProgress.value = null
+      if (message.result) {
+        planResult.value = message.result
+        planPhase.value = message.result.phase || 'refined'
+        if (message.result.valid === false && Array.isArray(message.result.errors) && message.result.errors.length) {
+          planError.value = formatPlanErrors(message.result.errors)
+        }
+        syncSelectedCandidate(message.result.plans)
+      }
+      return
+    }
+    if (message.type === 'cancelled') {
+      planRunning.value = false
+      activeTaskId.value = ''
+      planProgress.value = null
+      return
+    }
+    if (message.type === 'error') {
+      planRunning.value = false
+      activeTaskId.value = ''
+      planProgress.value = null
+      planError.value = message.error || '路径求解失败'
+    }
+  }
+
+  function syncSelectedCandidate(nextPlans = []) {
+    if (!Array.isArray(nextPlans) || !nextPlans.length) {
+      selectedCandidateId.value = ''
+      return
+    }
+    if (!selectedCandidateId.value || !nextPlans.some((p) => p.candidateId === selectedCandidateId.value)) {
+      selectedCandidateId.value = nextPlans[0].candidateId
+    }
+  }
+
+  function clearAutoSyncTimer() {
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer)
+      autoSyncTimer = null
+    }
+  }
+
+  async function cancelActivePlan() {
+    clearAutoSyncTimer()
+    planGeneration += 1
+    const taskId = activeTaskId.value
+    activeTaskId.value = ''
+    planRunning.value = false
+    planProgress.value = null
+    if (taskId && typeof electronApi.crafting?.cancelPlan === 'function') {
+      try {
+        await electronApi.crafting.cancelPlan(taskId)
+      } catch {
+        // Ignore cancellation errors on already-finished worker tasks
+      }
+    }
+  }
+
+  function markInputsEdited({ autoSync = true, resetMarketExactBase = false, quoteMarket = true } = {}) {
+    void cancelActivePlan()
+    marketGeneration += 1
+    marketLoading.value = false
+    if (resetMarketExactBase) marketExactBase.value = true
+    isDirty.value = true
+
+    if (autoSync && autoSyncEnabled.value && hasEvaluatedOnce.value && canStartOptimization.value) {
+      autoSyncTimer = setTimeout(() => {
+        autoSyncTimer = null
+        void runOptimizationAndMarketQuote({ quoteMarket })
+      }, AUTO_SYNC_DEBOUNCE_MS)
+    }
+  }
+
+  async function initializeOptimizer() {
+    ensurePlanEventSubscription()
+    if (initialized.value || initializing.value) return
+    initializing.value = true
+    try {
+      const [catList] = await Promise.all([
+        electronApi.crafting.listCategories?.().catch(() => []),
+        loadPrices({ refreshIfEmpty: true }),
+        searchBases({ page: 1, pageSize: 80 }).catch(() => null)
+      ])
+      if (Array.isArray(catList)) categories.value = catList
+      initialized.value = true
+    } finally {
+      initializing.value = false
+    }
+  }
+
+  async function searchBases(input = {}) {
+    const seq = ++searchBasesSeq
+    const result = await electronApi.crafting.searchBases({
+      query: input.query || '',
+      category: input.category || '',
+      itemClass: input.itemClass || '',
+      page: input.page || 1,
+      pageSize: input.pageSize || 80
+    })
+    if (seq !== searchBasesSeq) return result
+    bases.value = Array.isArray(result?.items) ? result.items : []
+    baseTotal.value = Number(result?.total) || bases.value.length
+    return result
+  }
+
+  async function loadPrices({ refreshIfEmpty = false } = {}) {
+    pricesLoading.value = true
+    priceError.value = ''
+    try {
+      const snap = unwrapPayload(await electronApi.crafting.getPrices())
+      if (snap && typeof snap === 'object') {
+        priceSnapshot.value = {
+          fetchedAt: Number(snap.fetchedAt) || 0,
+          serverId: String(snap.serverId || ''),
+          isolated: Boolean(snap.isolated),
+          league: String(snap.league || ''),
+          dcRate: Number(snap.dcRate) > 0 ? Number(snap.dcRate) : null,
+          records: Array.isArray(snap.records) ? snap.records : [],
+          overrides: snap.overrides && typeof snap.overrides === 'object' ? { ...snap.overrides } : {},
+          warning: String(snap.warning || '')
+        }
+      }
+      if (
+        refreshIfEmpty
+        && !priceSnapshot.value.isolated
+        && !priceSnapshot.value.records.some((r) => r.valid && r.resourceId !== 'currency:chaos')
+        && typeof electronApi.crafting.refreshPrices === 'function'
+      ) {
+        try {
+          await refreshPrices(false)
+        } catch {
+          // Non-fatal in offline/preview environments
+        }
+      }
+      return priceSnapshot.value
+    } catch (error) {
+      priceError.value = error?.message || '获取耗材行情失败'
+      return priceSnapshot.value
+    } finally {
+      pricesLoading.value = false
+    }
+  }
+
+  async function refreshPrices(force = true) {
+    pricesLoading.value = true
+    priceError.value = ''
+    try {
+      const snap = unwrapPayload(await electronApi.crafting.refreshPrices(Boolean(force)))
+      if (snap && typeof snap === 'object') {
+        priceSnapshot.value = {
+          fetchedAt: Number(snap.fetchedAt) || 0,
+          serverId: String(snap.serverId || ''),
+          isolated: Boolean(snap.isolated),
+          league: String(snap.league || ''),
+          dcRate: Number(snap.dcRate) > 0 ? Number(snap.dcRate) : null,
+          records: Array.isArray(snap.records) ? snap.records : [],
+          overrides: snap.overrides && typeof snap.overrides === 'object' ? { ...snap.overrides } : {},
+          warning: String(snap.warning || '')
+        }
+      }
+      return priceSnapshot.value
+    } catch (error) {
+      priceError.value = error?.message || '刷新耗材行情失败'
+      throw error
+    } finally {
+      pricesLoading.value = false
+    }
+  }
+
+  async function setConsumablePriceOverride(resourceId, chaosValue) {
+    const snap = unwrapPayload(await electronApi.crafting.setPriceOverride(resourceId, Number(chaosValue)))
+    if (snap && Array.isArray(snap.records)) {
+      priceSnapshot.value = {
+        ...priceSnapshot.value,
+        ...snap,
+        overrides: snap.overrides ? { ...snap.overrides } : {}
+      }
+    } else {
+      await loadPrices()
+    }
+    markInputsEdited({ autoSync: true, quoteMarket: false })
+  }
+
+  async function removeConsumablePriceOverride(resourceId) {
+    const snap = unwrapPayload(await electronApi.crafting.removePriceOverride(resourceId))
+    if (snap && Array.isArray(snap.records)) {
+      priceSnapshot.value = {
+        ...priceSnapshot.value,
+        ...snap,
+        overrides: snap.overrides ? { ...snap.overrides } : {}
+      }
+    } else {
+      await loadPrices()
+    }
+    markInputsEdited({ autoSync: true, quoteMarket: false })
+  }
+
+  async function parseTargetFromText(rawText, { autoRun = true } = {}) {
+    const trimmed = String(rawText || '').trim()
+    if (!trimmed) throw new Error('请粘贴有效的装备文本')
+    if (typeof electronApi.crafting?.parseOptimizerTarget !== 'function') {
+      throw new Error('当前环境暂未就绪成品目标解析接口')
+    }
+    parseLoading.value = true
+    parseError.value = ''
+    await cancelActivePlan()
+    marketGeneration += 1
+    try {
+      const response = await electronApi.crafting.parseOptimizerTarget(trimmed)
+      const normalized = normalizeParsedTargetDraft(response, trimmed)
+      draft.value = normalized
+      marketExactBase.value = true
+      marketQuote.value = null
+      marketError.value = ''
+      planResult.value = null
+      planError.value = ''
+      selectedCandidateId.value = ''
+      isDirty.value = true
+
+      if (normalized.baseId && !bases.value.some((b) => b.id === normalized.baseId)) {
+        bases.value = [
+          {
+            id: normalized.baseId,
+            name: normalized.baseName || normalized.displayBaseName,
+            displayName: normalized.displayBaseName || normalized.baseName,
+            itemClass: normalized.itemClass,
+            categoryPath: [normalized.itemClass || '装备'],
+            requiredLevel: 1
+          },
+          ...bases.value
+        ]
+      }
+
+      if (autoRun && canStartOptimization.value) {
+        await runOptimizationAndMarketQuote({ quoteMarket: true, exactBase: true })
+      }
+      return normalized
+    } catch (error) {
+      parseError.value = error?.message || '无法解析装备文本，请确认粘贴了完整的 POE 装备信息'
+      throw error
+    } finally {
+      parseLoading.value = false
+    }
+  }
+
+  function resetManualDraft() {
+    void cancelActivePlan()
+    marketGeneration += 1
+    draft.value = emptyDraft()
+    baseCostInputs.value = emptyBaseCostInputs()
+    customFracturedByTierId.value = {}
+    customInfluencedByInfluence.value = {}
+    customDonorByTierId.value = {}
+    planResult.value = null
+    planError.value = ''
+    selectedCandidateId.value = ''
+    marketExactBase.value = true
+    marketQuote.value = null
+    marketError.value = ''
+    hasEvaluatedOnce.value = false
+    isDirty.value = false
+  }
+
+  function setBaseSelection(baseEntry, { itemLevel = null, autoSync = false } = {}) {
+    if (!baseEntry) return
+    const prevBaseId = draft.value.baseId
+    const nextBaseId = String(baseEntry.id || baseEntry.baseId || '')
+    const baseChanged = Boolean(prevBaseId && prevBaseId !== nextBaseId)
+
+    draft.value = {
+      ...draft.value,
+      baseId: nextBaseId,
+      baseName: String(baseEntry.name || baseEntry.baseName || ''),
+      displayBaseName: String(baseEntry.displayName || baseEntry.displayBaseName || baseEntry.name || ''),
+      itemClass: String(baseEntry.itemClass || ''),
+      itemLevel: itemLevel != null
+        ? Math.max(1, Math.min(100, Math.trunc(Number(itemLevel) || 86)))
+        : Math.max(Number(baseEntry.requiredLevel) || 1, draft.value.itemLevel || 86),
+      ...(baseChanged ? {
+        explicitTargets: [],
+        eldritchTargets: { exarch: null, eater: null },
+        unmappedLines: [],
+        variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+      } : {})
+    }
+    if (baseChanged) {
+      planResult.value = null
+      marketQuote.value = null
+    }
+    markInputsEdited({ autoSync, resetMarketExactBase: true })
+  }
+
+  function setItemLevel(nextLevel, { autoSync = true } = {}) {
+    const normalized = Math.max(1, Math.min(100, Math.trunc(Number(nextLevel) || 86)))
+    if (draft.value.itemLevel === normalized) return
+    draft.value.itemLevel = normalized
+    markInputsEdited({ autoSync })
+  }
+
+  function setVariantMode(mode, { autoSync = true } = {}) {
+    const normalized = mode === 'locked' ? 'locked' : 'auto'
+    if (draft.value.variantMode === normalized) return
+    draft.value.variantMode = normalized
+    markInputsEdited({ autoSync, quoteMarket: false })
+  }
+
+  function setVariantConfig(patch = {}, { autoSync = true } = {}) {
+    const current = draft.value.variant || { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const nextKind = patch.kind || current.kind || 'normal'
+    const nextInfluences = Array.isArray(patch.influences) ? patch.influences.filter(Boolean).slice(0, 2) : current.influences
+    const nextFractured = patch.fracturedTierId !== undefined ? patch.fracturedTierId : current.fracturedTierId
+    const nextImplicits = Array.isArray(patch.implicits) ? patch.implicits.filter(Boolean).slice(0, 3) : current.implicits
+
+    draft.value.variant = {
+      kind: nextKind,
+      influences: nextKind === 'influenced' ? nextInfluences : [],
+      fracturedTierId: nextKind === 'fractured' ? nextFractured : null,
+      implicits: nextKind === 'synthesized' ? nextImplicits : []
+    }
+    if (nextKind === 'influenced' || nextKind === 'synthesized') {
+      draft.value.variantMode = 'locked'
+    }
+    markInputsEdited({ autoSync })
+  }
+
+  function toggleExplicitTarget(targetId, enabled, { autoSync = true } = {}) {
+    const item = draft.value.explicitTargets.find((t) => t.id === targetId)
+    if (!item) return
+    const nextEnabled = enabled !== undefined ? Boolean(enabled) : !item.enabled
+    if (item.enabled === nextEnabled) return
+    item.enabled = nextEnabled
+    markInputsEdited({ autoSync })
+  }
+
+  function setExplicitTargetMinTier(targetId, minTierId, { autoSync = true } = {}) {
+    const item = draft.value.explicitTargets.find((t) => t.id === targetId)
+    if (!item || !minTierId || item.minTierId === minTierId) return
+    item.minTierId = String(minTierId)
+    const matched = (item.availableTiers || []).find((t) => t.tierId === item.minTierId)
+    if (matched) {
+      item.tierNumber = matched.tier
+      item.minTier = matched.tier
+      item.tierName = matched.tierName
+      item.text = matched.text || item.text
+      if (Array.isArray(matched.values) && matched.values.length) {
+        item.values = matched.values
+      }
+    }
+    markInputsEdited({ autoSync })
+  }
+
+  function addManualExplicitTarget(rawTarget, { autoSync = true } = {}) {
+    const normalized = normalizeExplicitTarget({
+      ...rawTarget,
+      id: rawTarget?.id || `manual:${++manualTargetCounter}:${rawTarget?.modifierId || rawTarget?.minTierId || ''}`
+    }, draft.value.explicitTargets.length)
+    if (!normalized) return null
+
+    const existingIdx = draft.value.explicitTargets.findIndex((t) => (
+      t.modifierId && normalized.modifierId && t.modifierId === normalized.modifierId
+    ))
+    if (existingIdx >= 0) {
+      draft.value.explicitTargets.splice(existingIdx, 1, {
+        ...normalized,
+        id: draft.value.explicitTargets[existingIdx].id
+      })
+    } else {
+      draft.value.explicitTargets.push(normalized)
+    }
+    markInputsEdited({ autoSync })
+    return normalized
+  }
+
+  function removeExplicitTarget(targetId, { autoSync = true } = {}) {
+    const idx = draft.value.explicitTargets.findIndex((t) => t.id === targetId)
+    if (idx < 0) return
+    draft.value.explicitTargets.splice(idx, 1)
+    markInputsEdited({ autoSync })
+  }
+
+  function setEldritchTarget(source, slotPatch, { autoSync = true } = {}) {
+    const side = source === 'eater' ? 'eater' : 'exarch'
+    if (!slotPatch) {
+      draft.value.eldritchTargets[side] = null
+    } else {
+      const current = draft.value.eldritchTargets[side] || {}
+      draft.value.eldritchTargets[side] = normalizeEldritchSlot({ ...current, ...slotPatch }, side)
+    }
+    markInputsEdited({ autoSync })
+  }
+
+  function setBaseCostInput(kind, patch = {}, { autoSync = true } = {}) {
+    if (!baseCostInputs.value[kind]) return
+    baseCostInputs.value[kind] = {
+      ...baseCostInputs.value[kind],
+      ...patch
+    }
+    markInputsEdited({ autoSync, quoteMarket: false })
+  }
+
+  function buildPlanRequestPayload() {
+    return {
+      mode: 'finished-item',
+      baseId: draft.value.baseId,
+      itemLevel: draft.value.itemLevel,
+      variantMode: draft.value.variantMode === 'locked' ? 'locked' : 'auto',
+      variant: {
+        kind: draft.value.variant?.kind || 'normal',
+        influences: [...(draft.value.variant?.influences || [])],
+        fracturedTierId: draft.value.variant?.fracturedTierId || null,
+        implicits: [...(draft.value.variant?.implicits || [])]
+      },
+      explicitTargets: activeExplicitTargets.value.map((t) => ({ ...t, availableTiers: [...(t.availableTiers || [])] })),
+      eldritchTargets: {
+        exarch: activeEldritchTargets.value.exarch ? { ...activeEldritchTargets.value.exarch } : null,
+        eater: activeEldritchTargets.value.eater ? { ...activeEldritchTargets.value.eater } : null
+      },
+      baseCostOverrides: baseCostOverrides.value
+    }
+  }
+
+  function buildMarketQuoteRequestPayload(exactBase = marketExactBase.value) {
+    return {
+      kind: 'finished',
+      baseId: draft.value.baseId,
+      itemLevel: draft.value.itemLevel,
+      exactBase: Boolean(exactBase),
+      variant: {
+        kind: draft.value.variant?.kind || 'normal',
+        influences: [...(draft.value.variant?.influences || [])],
+        fracturedTierId: draft.value.variant?.fracturedTierId || null,
+        implicits: [...(draft.value.variant?.implicits || [])]
+      },
+      explicitTargets: activeExplicitTargets.value.map((t) => ({ ...t, availableTiers: [...(t.availableTiers || [])] })),
+      eldritchTargets: {
+        exarch: activeEldritchTargets.value.exarch ? { ...activeEldritchTargets.value.exarch } : null,
+        eater: activeEldritchTargets.value.eater ? { ...activeEldritchTargets.value.eater } : null
+      },
+      league: priceSnapshot.value?.league || ''
+    }
+  }
+
+  async function startPlanCalculation(options = {}) {
+    ensurePlanEventSubscription()
+    if (!canStartOptimization.value) {
+      planError.value = targetValidationWarning.value || '请先选择底材并至少勾选一条目标词缀'
+      return null
+    }
+    await cancelActivePlan()
+    const myGeneration = ++planGeneration
+    planRunning.value = true
+    planPhase.value = 'quick'
+    planProgress.value = { phase: 'quick', completed: 0, total: 1 }
+    planError.value = ''
+    isDirty.value = false
+    hasEvaluatedOnce.value = true
+
+    try {
+      const request = buildPlanRequestPayload()
+      const response = unwrapPayload(await electronApi.crafting.startPlan(request, options))
+      if (myGeneration !== planGeneration) {
+        if (response?.taskId) void electronApi.crafting.cancelPlan?.(response.taskId)
+        return null
+      }
+      if (response?.result && !response?.taskId) {
+        planResult.value = response.result
+        planPhase.value = response.result.phase || 'refined'
+        planRunning.value = false
+        if (response.result.valid === false && Array.isArray(response.result.errors) && response.result.errors.length) {
+          planError.value = formatPlanErrors(response.result.errors)
+        }
+        syncSelectedCandidate(response.result.plans)
+        return response.result
+      }
+      activeTaskId.value = String(response?.taskId || '')
+      if (!activeTaskId.value) {
+        planRunning.value = false
+      }
+      return response
+    } catch (error) {
+      if (myGeneration === planGeneration) {
+        planRunning.value = false
+        activeTaskId.value = ''
+        planError.value = error?.message || '启动最优路径求解失败'
+      }
+      throw error
+    }
+  }
+
+  async function quoteFinishedMarket({ exactBase = marketExactBase.value } = {}) {
+    if (!hasActiveTargets.value) return null
+    marketExactBase.value = Boolean(exactBase)
+    const reqGen = ++marketGeneration
+    marketLoading.value = true
+    marketError.value = ''
+
+    if (typeof electronApi.crafting?.quoteOptimizerMarket !== 'function') {
+      marketLoading.value = false
+      marketQuote.value = {
+        ok: false,
+        quoteStatus: 'error',
+        statusMode: 'instant',
+        exactBase: marketExactBase.value,
+        league: priceSnapshot.value?.league || '',
+        matchedTotal: 0,
+        referenceChaos: null,
+        referenceDivine: null,
+        dcRate: dcRate.value,
+        sampleCount: 0,
+        listings: [],
+        tradeUrl: '',
+        message: '当前运行环境暂未连接官方市集一口价询价服务'
+      }
+      return marketQuote.value
+    }
+
+    try {
+      const payload = buildMarketQuoteRequestPayload(marketExactBase.value)
+      const res = unwrapPayload(await electronApi.crafting.quoteOptimizerMarket(payload))
+      if (reqGen !== marketGeneration) return null
+      const normalizedQuote = {
+        ok: Boolean(res?.ok),
+        quoteStatus: String(res?.quoteStatus || (res?.matchedTotal > 0 ? 'ok' : 'empty')),
+        statusMode: 'instant',
+        exactBase: res?.exactBase !== undefined ? Boolean(res.exactBase) : marketExactBase.value,
+        league: String(res?.league || priceSnapshot.value?.league || ''),
+        matchedTotal: Number(res?.matchedTotal) || 0,
+        referenceChaos: Number(res?.referenceChaos) > 0 ? Number(res.referenceChaos) : null,
+        referenceDivine: Number(res?.referenceDivine) > 0 ? Number(res.referenceDivine) : null,
+        dcRate: Number(res?.dcRate) > 0 ? Number(res.dcRate) : dcRate.value,
+        sampleCount: Number(res?.sampleCount) || (Array.isArray(res?.listings) ? res.listings.length : 0),
+        listings: Array.isArray(res?.listings) ? res.listings.slice(0, 5) : [],
+        tradeUrl: String(res?.tradeUrl || ''),
+        message: String(res?.message || '')
+      }
+      marketQuote.value = normalizedQuote
+      return normalizedQuote
+    } catch (error) {
+      if (reqGen === marketGeneration) {
+        marketError.value = error?.message || '市集一口价查询失败'
+        marketQuote.value = {
+          ok: false,
+          quoteStatus: 'error',
+          statusMode: 'instant',
+          exactBase: marketExactBase.value,
+          league: priceSnapshot.value?.league || '',
+          matchedTotal: 0,
+          referenceChaos: null,
+          referenceDivine: null,
+          dcRate: dcRate.value,
+          sampleCount: 0,
+          listings: [],
+          tradeUrl: '',
+          message: marketError.value
+        }
+      }
+      return marketQuote.value
+    } finally {
+      if (reqGen === marketGeneration) {
+        marketLoading.value = false
+      }
+    }
+  }
+
+  async function relaxMarketToClass() {
+    return await quoteFinishedMarket({ exactBase: false })
+  }
+
+  async function restoreExactBaseMarket() {
+    return await quoteFinishedMarket({ exactBase: true })
+  }
+
+  async function runOptimizationAndMarketQuote({ quoteMarket = true, exactBase = marketExactBase.value, planOptions = {} } = {}) {
+    clearAutoSyncTimer()
+    if (!canStartOptimization.value) {
+      planError.value = targetValidationWarning.value || '请先选择底材并至少勾选一条目标词缀'
+      return { plan: null, market: null }
+    }
+    const tasks = [
+      startPlanCalculation(planOptions).catch(() => null),
+      quoteMarket ? quoteFinishedMarket({ exactBase }).catch(() => null) : Promise.resolve(marketQuote.value)
+    ]
+    const [plan, market] = await Promise.all(tasks)
+    return { plan, market }
+  }
+
+  function selectCandidate(candidateId) {
+    selectedCandidateId.value = String(candidateId || '')
+  }
+
+  function dispose() {
+    clearAutoSyncTimer()
+    void cancelActivePlan()
+    marketGeneration += 1
+    searchBasesSeq += 1
+    stopPlanEvents?.()
+    stopPlanEvents = null
+  }
+
+  return {
+    initialized,
+    initializing,
+    categories,
+    bases,
+    baseTotal,
+    draft,
+    baseCostInputs,
+    customFracturedByTierId,
+    customInfluencedByInfluence,
+    customDonorByTierId,
+    priceSnapshot,
+    pricesLoading,
+    priceError,
+    parseLoading,
+    parseError,
+    activeTaskId,
+    planRunning,
+    planPhase,
+    planProgress,
+    planResult,
+    planError,
+    selectedCandidateId,
+    marketExactBase,
+    marketLoading,
+    marketQuote,
+    marketError,
+    autoSyncEnabled,
+    isDirty,
+    hasEvaluatedOnce,
+    dcRate,
+    prefixTargets,
+    suffixTargets,
+    activeExplicitTargets,
+    activePrefixCount,
+    activeSuffixCount,
+    activeEldritchTargets,
+    hasActiveTargets,
+    targetValidationWarning,
+    canStartOptimization,
+    baseCostOverrides,
+    plans,
+    topPlan,
+    selectedPlan,
+    marketVerdict,
+    overrideCount,
+    initializeOptimizer,
+    searchBases,
+    loadPrices,
+    refreshPrices,
+    setConsumablePriceOverride,
+    removeConsumablePriceOverride,
+    parseTargetFromText,
+    resetManualDraft,
+    setBaseSelection,
+    setItemLevel,
+    setVariantMode,
+    setVariantConfig,
+    toggleExplicitTarget,
+    setExplicitTargetMinTier,
+    addManualExplicitTarget,
+    removeExplicitTarget,
+    setEldritchTarget,
+    setBaseCostInput,
+    buildPlanRequestPayload,
+    buildMarketQuoteRequestPayload,
+    startPlanCalculation,
+    quoteFinishedMarket,
+    relaxMarketToClass,
+    restoreExactBaseMarket,
+    runOptimizationAndMarketQuote,
+    cancelActivePlan,
+    selectCandidate,
+    handlePlanEvent,
+    dispose
+  }
+})

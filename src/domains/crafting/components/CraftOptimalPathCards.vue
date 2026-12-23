@@ -1,0 +1,1256 @@
+<template>
+  <el-card class="optimal-paths-card" shadow="never">
+    <template #header>
+      <div class="paths-header">
+        <div class="paths-title-group">
+          <b class="paths-title">3.30.0 推荐做装路线与步骤详单</b>
+          <el-tag size="small" type="info">纯只读步骤树 · 耗材采购清单</el-tag>
+          <el-tag
+            v-if="optimizerStore.planPhase"
+            size="small"
+            :type="optimizerStore.planRunning ? 'warning' : 'success'"
+          >
+            {{ optimizerStore.planRunning ? '精算收敛中' : (optimizerStore.planPhase === 'refined' ? '精算已收敛' : '快速估算') }}
+          </el-tag>
+        </div>
+        <small v-if="planResult?.candidatesEvaluated" class="evaluated-count">
+          已评估 {{ planResult.candidatesEvaluated }} 条候选策略
+        </small>
+      </div>
+    </template>
+
+    <el-alert
+      v-if="optimizerStore.planError"
+      :title="optimizerStore.planError"
+      type="error"
+      show-icon
+      :closable="false"
+      class="paths-alert"
+    />
+
+    <template v-if="plans.length">
+      <!-- Top-1 Recommended Route Card (Full-width, step-by-step rows) -->
+      <div class="routes-stack">
+        <section
+          v-if="primaryPlan"
+          class="route-plan-card is-top1"
+          :class="{ 'is-active': selectedPlan?.candidateId === primaryPlan.candidateId }"
+          role="button"
+          tabindex="0"
+          :aria-pressed="String(selectedPlan?.candidateId === primaryPlan.candidateId)"
+          @click="optimizerStore.selectCandidate(primaryPlan.candidateId)"
+          @keydown.enter.prevent="optimizerStore.selectCandidate(primaryPlan.candidateId)"
+          @keydown.space.prevent="optimizerStore.selectCandidate(primaryPlan.candidateId)"
+        >
+          <div class="route-card-header">
+            <div class="route-badges">
+              <span class="rank-pill is-gold">最优 #1</span>
+              <span v-if="primaryPlan.summaryTag" class="summary-tag">
+                {{ cleanCraftDisplayText(primaryPlan.summaryTag) }}
+              </span>
+              <span class="delta-pill is-best">最低期望路线</span>
+              <span class="variant-chip">
+                起手：{{ formatStartingVariantLabel(primaryPlan.startingVariant) }}
+              </span>
+            </div>
+
+            <div class="route-metrics">
+              <div class="route-metric-main">
+                <small>期望总成本</small>
+                <strong class="route-expected">{{ formatPrimaryPrice(primaryPlan.expectedChaos, dcRate) }}</strong>
+                <span class="route-chaos-sub">{{ formatChaosAmount(primaryPlan.expectedChaos) }}</span>
+              </div>
+              <div class="route-metric-sub">
+                <span>P50 {{ formatPrimaryPrice(primaryPlan.p50Chaos ?? primaryPlan.expectedChaos, dcRate) }}</span>
+                <span>P90 {{ formatPrimaryPrice(primaryPlan.p90Chaos ?? primaryPlan.expectedChaos, dcRate) }}</span>
+              </div>
+              <span class="inspect-status-pill" :class="{ 'is-current': selectedPlan?.candidateId === primaryPlan.candidateId }">
+                {{ selectedPlan?.candidateId === primaryPlan.candidateId ? '下方展示此详单' : '点击查看此详单' }}
+              </span>
+            </div>
+          </div>
+
+          <!-- Clean Step-by-Step Ordered Rows -->
+          <ol class="route-steps-list" aria-label="最优路线分步概览">
+            <li
+              v-for="step in derivePlanStepSummaryRows(primaryPlan)"
+              :key="step.key"
+              class="route-step-row"
+            >
+              <span class="step-idx-badge">{{ step.stepNumber }}</span>
+              <div class="step-main-text">
+                <span v-if="step.phaseLabel" class="step-phase-tag">{{ step.phaseLabel }}</span>
+                <strong class="step-action-label">{{ step.actionLabel }}</strong>
+              </div>
+              <div class="step-right-pills">
+                <span v-if="step.hitProbability !== null && !step.isDeterministic" class="step-prob-pill">
+                  命中 {{ formatStageHitRate(step.hitProbability) }}
+                  <template v-if="step.expectedAttempts"> · 约 {{ formatExpectedTries(step.expectedAttempts) }}</template>
+                </span>
+                <span v-else-if="step.expectedChaos !== null" class="step-prob-pill is-det">
+                  确定性步骤
+                </span>
+                <span v-if="step.expectedChaos !== null" class="step-cost-pill">
+                  {{ formatPrimaryPrice(step.expectedChaos, dcRate) }}
+                </span>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- Default-Collapsed Alternative Routes (#2..#N) -->
+        <div v-if="alternativePlans.length" class="alternatives-wrapper">
+          <div class="alternatives-toggle-bar">
+            <div class="alternatives-summary">
+              <strong class="alt-bar-title">备选路线（共 {{ alternativePlans.length }} 条）</strong>
+              <span v-if="alternativesDeltaRangeText" class="alt-bar-range">
+                期望成本较最优 {{ alternativesDeltaRangeText }}
+              </span>
+              <span v-if="selectedAlternativeRank" class="alt-selected-indicator">
+                当前正查看：备选 #{{ selectedAlternativeRank }}
+              </span>
+            </div>
+
+            <el-button
+              size="small"
+              plain
+              class="alternatives-toggle-btn"
+              :aria-expanded="String(alternativesExpanded)"
+              @click="toggleAlternatives"
+            >
+              {{ alternativesExpanded ? '收起备选路线 ▴' : `展开备选路线 (${alternativePlans.length}) ▾` }}
+            </el-button>
+          </div>
+
+          <div v-if="alternativesExpanded" class="alternatives-vertical-list">
+            <section
+              v-for="(altPlan, aIdx) in alternativePlans"
+              :key="altPlan.candidateId || aIdx"
+              class="route-plan-card is-alternative"
+              :class="{ 'is-active': selectedPlan?.candidateId === altPlan.candidateId }"
+              role="button"
+              tabindex="0"
+              :aria-pressed="String(selectedPlan?.candidateId === altPlan.candidateId)"
+              @click="optimizerStore.selectCandidate(altPlan.candidateId)"
+              @keydown.enter.prevent="optimizerStore.selectCandidate(altPlan.candidateId)"
+              @keydown.space.prevent="optimizerStore.selectCandidate(altPlan.candidateId)"
+            >
+              <div class="route-card-header">
+                <div class="route-badges">
+                  <span class="rank-pill">备选 #{{ altPlan.rank || (aIdx + 2) }}</span>
+                  <span v-if="altPlan.summaryTag" class="summary-tag">
+                    {{ cleanCraftDisplayText(altPlan.summaryTag) }}
+                  </span>
+                  <span class="delta-pill">{{ formatDeltaVsTop1(altPlan) }}</span>
+                  <span class="variant-chip">
+                    起手：{{ formatStartingVariantLabel(altPlan.startingVariant) }}
+                  </span>
+                </div>
+
+                <div class="route-metrics">
+                  <div class="route-metric-main">
+                    <small>期望</small>
+                    <strong class="route-expected">{{ formatPrimaryPrice(altPlan.expectedChaos, dcRate) }}</strong>
+                    <span class="route-chaos-sub">{{ formatChaosAmount(altPlan.expectedChaos) }}</span>
+                  </div>
+                  <div class="route-metric-sub">
+                    <span>P90 {{ formatPrimaryPrice(altPlan.p90Chaos ?? altPlan.expectedChaos, dcRate) }}</span>
+                  </div>
+                  <span class="inspect-status-pill" :class="{ 'is-current': selectedPlan?.candidateId === altPlan.candidateId }">
+                    {{ selectedPlan?.candidateId === altPlan.candidateId ? '下方展示此详单' : '点击查看此详单' }}
+                  </span>
+                </div>
+              </div>
+
+              <ol class="route-steps-list is-compact" :aria-label="`备选路线 ${altPlan.rank || (aIdx + 2)} 分步概览`">
+                <li
+                  v-for="step in derivePlanStepSummaryRows(altPlan)"
+                  :key="step.key"
+                  class="route-step-row"
+                >
+                  <span class="step-idx-badge">{{ step.stepNumber }}</span>
+                  <div class="step-main-text">
+                    <span v-if="step.phaseLabel" class="step-phase-tag">{{ step.phaseLabel }}</span>
+                    <strong class="step-action-label">{{ step.actionLabel }}</strong>
+                  </div>
+                  <div class="step-right-pills">
+                    <span v-if="step.hitProbability !== null && !step.isDeterministic" class="step-prob-pill">
+                      命中 {{ formatStageHitRate(step.hitProbability) }}
+                      <template v-if="step.expectedAttempts"> · 约 {{ formatExpectedTries(step.expectedAttempts) }}</template>
+                    </span>
+                    <span v-if="step.expectedChaos !== null" class="step-cost-pill">
+                      {{ formatPrimaryPrice(step.expectedChaos, dcRate) }}
+                    </span>
+                  </div>
+                </li>
+              </ol>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- Selected Plan Read-Only Detail Panel -->
+      <div v-if="selectedPlan" class="selected-plan-body">
+        <!-- Plan Overview Strip -->
+        <div class="plan-overview-strip">
+          <div class="overview-item">
+            <small>当前详单路线</small>
+            <b>
+              {{ (selectedPlan.rank || 1) === 1 ? '最优 #1' : `备选 #${selectedPlan.rank}` }}
+              <template v-if="selectedPlan.summaryTag"> · {{ cleanCraftDisplayText(selectedPlan.summaryTag) }}</template>
+            </b>
+          </div>
+          <div class="overview-item">
+            <small>推荐起手胚子</small>
+            <b>{{ formatStartingVariantLabel(selectedPlan.startingVariant) }}</b>
+          </div>
+          <div class="overview-item">
+            <small>期望总成本（含底材）</small>
+            <b class="is-accent">{{ formatCurrencyDual(selectedPlan.expectedChaos, dcRate) }}</b>
+          </div>
+          <div class="overview-item">
+            <small>P50 中位 / P90 黑脸</small>
+            <b>
+              {{ formatPrimaryPrice(selectedPlan.p50Chaos ?? selectedPlan.expectedChaos, dcRate) }}
+              /
+              {{ formatPrimaryPrice(selectedPlan.p90Chaos ?? selectedPlan.expectedChaos, dcRate) }}
+            </b>
+          </div>
+          <div v-if="confidenceText" class="overview-item">
+            <small>95% 置信区间</small>
+            <b>{{ confidenceText }}</b>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="selectedPlan.reliable === false"
+          title="该路线单阶段命中率极低或方差较大，P90 黑脸实际消耗可能显著高于期望均价，请预留充足预算。"
+          type="warning"
+          show-icon
+          :closable="false"
+        />
+
+        <!-- Multi-Stage Detailed Step Tree -->
+        <section class="stages-section">
+          <div class="section-subhead">
+            <b>分阶段制作步骤详单（共 {{ selectedPlan.stages?.length || 0 }} 阶段）</b>
+            <small>严格基于 POE1 3.30.0 元工艺与权重池规则推导</small>
+          </div>
+
+          <ol class="stage-timeline">
+            <li
+              v-for="(stage, sIdx) in (selectedPlan.stages || [])"
+              :key="stage.stageId || sIdx"
+              class="stage-node"
+            >
+              <div class="stage-rail">
+                <span class="stage-num">{{ stage.stageIndex ?? (sIdx + 1) }}</span>
+                <span v-if="sIdx < (selectedPlan.stages.length - 1)" class="stage-connector" />
+              </div>
+
+              <div class="stage-card">
+                <div class="stage-card-head">
+                  <div class="stage-head-left">
+                    <strong class="stage-title">{{ cleanCraftDisplayText(stage.title || `阶段 ${sIdx + 1}`) }}</strong>
+                    <span v-if="stage.methodLabel" class="method-pill">
+                      {{ cleanCraftDisplayText(stage.methodLabel) }}
+                    </span>
+                  </div>
+                  <div class="stage-head-right">
+                    <strong class="stage-cost">{{ formatCurrencyDual(stage.expectedChaos, dcRate) }}</strong>
+                    <small v-if="stageCostShare(stage) !== null" class="stage-share">
+                      占总期望 {{ stageCostShare(stage) }}%
+                    </small>
+                  </div>
+                </div>
+
+                <p v-if="stage.actionSummary" class="stage-action-summary">
+                  {{ cleanCraftDisplayText(stage.actionSummary) }}
+                </p>
+
+                <!-- Per-attempt material badges -->
+                <div v-if="stage.costsPerAttempt?.length" class="attempt-costs-row">
+                  <small class="attempt-label">单次操作消耗：</small>
+                  <span
+                    v-for="(cost, cIdx) in stage.costsPerAttempt"
+                    :key="`${cost.resourceId}:${cIdx}`"
+                    class="attempt-cost-chip"
+                  >
+                    <img :src="resolveResourceIcon(cost.resourceId)" alt="" class="res-icon" />
+                    <span>{{ formatExpectedQuantity(cost.amount) }}× {{ cleanCraftDisplayText(cost.resourceName || cost.resourceId) }}</span>
+                  </span>
+                </div>
+
+                <!-- Blocking tip callout -->
+                <div v-if="stage.blockingTip" class="callout-box is-blocking">
+                  <span class="callout-tag">前置阻塞技巧</span>
+                  <span>{{ cleanCraftDisplayText(stage.blockingTip) }}</span>
+                </div>
+
+                <!-- Stage Metrics Bar -->
+                <div class="stage-metrics-bar">
+                  <span>单步命中率：<b>{{ formatStageHitRate(stage.hitProbability) }}</b></span>
+                  <span>期望尝试次数：<b>{{ formatExpectedTries(stage.expectedAttempts) }}</b></span>
+                  <span v-if="stage.p50Chaos != null">阶段 P50：<b>{{ formatPrimaryPrice(stage.p50Chaos, dcRate) }}</b></span>
+                  <span v-if="stage.p90Chaos != null">阶段 P90：<b>{{ formatPrimaryPrice(stage.p90Chaos, dcRate) }}</b></span>
+                </div>
+
+                <!-- Success Condition & Failure Fallback -->
+                <div v-if="stage.successCondition || stage.failureFallback" class="stage-flow-notes">
+                  <div v-if="stage.successCondition" class="flow-line is-success">
+                    <span class="flow-icon">✓</span>
+                    <span><b>达标推进：</b>{{ cleanCraftDisplayText(stage.successCondition) }}</span>
+                  </div>
+                  <div v-if="stage.failureFallback" class="flow-line is-fallback">
+                    <span class="flow-icon">↩</span>
+                    <span><b>失败回退：</b>{{ cleanCraftDisplayText(stage.failureFallback) }}</span>
+                  </div>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- Break-Even Threshold Notes -->
+        <section v-if="selectedPlan.breakEvenNotes?.length" class="breakeven-section">
+          <div class="section-subhead">
+            <b>底材与起手路线盈亏平衡临界价</b>
+            <small>当市集现成胚子低于临界价时优先直购胚子，高于临界价时改用自敲或白底路线</small>
+          </div>
+          <div class="breakeven-grid">
+            <div
+              v-for="(note, nIdx) in selectedPlan.breakEvenNotes"
+              :key="nIdx"
+              class="breakeven-card"
+            >
+              <div class="breakeven-card-top">
+                <strong>{{ cleanCraftDisplayText(note.label) }}</strong>
+                <span class="breakeven-threshold">
+                  临界价 ≤ {{ formatCurrencyDual(note.thresholdChaos, dcRate) }}
+                </span>
+              </div>
+              <p v-if="note.explanation" class="breakeven-desc">{{ cleanCraftDisplayText(note.explanation) }}</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Material Shopping List -->
+        <section v-if="selectedPlan.shoppingList?.length" class="shopping-section">
+          <div class="section-subhead">
+            <b>期望耗材与底材采购清单（共 {{ selectedPlan.shoppingList.length }} 项）</b>
+            <small>期望消耗数量按大数均值折算，实际备货建议参考 P90 预算上浮</small>
+          </div>
+
+          <div class="shopping-table-wrap">
+            <table class="shopping-native-table">
+              <thead>
+                <tr>
+                  <th class="col-name">耗材 / 底材</th>
+                  <th class="col-num">期望用量</th>
+                  <th class="col-num">单价</th>
+                  <th class="col-num">期望小计</th>
+                  <th class="col-src">价格来源</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(row, rIdx) in selectedPlan.shoppingList"
+                  :key="`${row.resourceId}:${rIdx}`"
+                >
+                  <td class="col-name">
+                    <div class="shopping-res-cell">
+                      <img :src="resolveResourceIcon(row.resourceId)" alt="" class="res-icon" />
+                      <span class="res-name">{{ cleanCraftDisplayText(row.resourceName || row.resourceId) }}</span>
+                    </div>
+                  </td>
+                  <td class="col-num">
+                    <span class="num-cell">{{ formatExpectedQuantity(row.expectedAmount) }}</span>
+                  </td>
+                  <td class="col-num">
+                    <span class="num-cell">{{ formatChaosAmount(row.unitChaos) }}</span>
+                  </td>
+                  <td class="col-num">
+                    <strong class="num-cell subtotal-text">{{ formatCurrencyDual(row.subtotalChaos, dcRate) }}</strong>
+                  </td>
+                  <td class="col-src">
+                    <el-tag
+                      size="small"
+                      :type="isOverrideSource(row.priceSource) ? 'warning' : 'info'"
+                    >
+                      {{ priceSourceLabel(row.priceSource) }}
+                    </el-tag>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Scope & Data Version Footer -->
+        <footer class="scope-footer">
+          <div class="scope-meta-row">
+            <span>规则基线：<b>POE1 {{ planResult?.datasetVersion || '3.30.0' }} (S31)</b></span>
+            <span>汇率基准：<b>1 神圣石 ≈ {{ Math.round(dcRate) }} 混沌石</b></span>
+            <span v-if="planResult?.priceTime && planResult.priceTime !== 'unknown'">
+              行情时间：{{ formatDate(planResult.priceTime) }}
+            </span>
+          </div>
+          <p v-if="selectedPlan.scopeNotice" class="scope-notice">{{ selectedPlan.scopeNotice }}</p>
+          <p v-if="unpricedLabels.length" class="unpriced-warn">
+            注意：部分候选路线因缺少以下耗材行情未纳入排序（可在右上角「行情与覆盖」手填单价后重算）：{{ unpricedLabels.slice(0, 6).join('、') }}
+          </p>
+        </footer>
+      </div>
+    </template>
+
+    <div v-else-if="optimizerStore.planRunning" class="paths-skeleton">
+      <el-skeleton :rows="6" animated />
+    </div>
+
+    <el-empty
+      v-else
+      description="在左侧粘贴成品装备文本或手动配置目标词缀，点击「开始试算最优路径」生成 3.30.0 分阶段最优方案"
+      :image-size="68"
+    />
+  </el-card>
+</template>
+
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { useCraftOptimizerStore } from '../craftOptimizerStore.js'
+import { getCurrencyIcon, materialIconSrc } from '../currencyIcons.js'
+import {
+  cleanCraftDisplayText,
+  derivePlanStepSummaryRows,
+  formatChaosAmount,
+  formatCurrencyDual,
+  formatDate,
+  formatExpectedQuantity,
+  formatExpectedTries,
+  formatPrimaryPrice,
+  formatStageHitRate,
+  formatStartingVariantLabel,
+  priceSourceLabel
+} from './craftLabels.js'
+
+const props = defineProps({
+  defaultAlternativesExpanded: { type: Boolean, default: false }
+})
+
+const optimizerStore = useCraftOptimizerStore()
+const alternativesExpanded = ref(Boolean(props.defaultAlternativesExpanded))
+
+function toggleAlternatives() {
+  alternativesExpanded.value = !alternativesExpanded.value
+}
+
+const planResult = computed(() => optimizerStore.planResult)
+const plans = computed(() => optimizerStore.plans)
+const primaryPlan = computed(() => plans.value[0] || null)
+const alternativePlans = computed(() => plans.value.slice(1))
+const selectedPlan = computed(() => optimizerStore.selectedPlan)
+const dcRate = computed(() => optimizerStore.dcRate)
+
+// Reset alternatives to default collapsed state whenever a brand-new plan task starts
+watch(() => optimizerStore.activeTaskId, (nextTaskId, prevTaskId) => {
+  if (nextTaskId && nextTaskId !== prevTaskId) {
+    alternativesExpanded.value = false
+  }
+})
+
+const selectedAlternativeRank = computed(() => {
+  if (!selectedPlan.value || !primaryPlan.value) return null
+  if (selectedPlan.value.candidateId === primaryPlan.value.candidateId) return null
+  const idx = alternativePlans.value.findIndex((p) => p.candidateId === selectedPlan.value.candidateId)
+  if (idx < 0) return null
+  return alternativePlans.value[idx].rank || (idx + 2)
+})
+
+const alternativesDeltaRangeText = computed(() => {
+  if (!alternativePlans.value.length || !primaryPlan.value) return ''
+  const firstDelta = formatDeltaVsTop1(alternativePlans.value[0])
+  if (alternativePlans.value.length === 1) return firstDelta
+  const lastDelta = formatDeltaVsTop1(alternativePlans.value[alternativePlans.value.length - 1])
+  return firstDelta === lastDelta ? firstDelta : `${firstDelta} ~ ${lastDelta}`
+})
+
+const unpricedLabels = computed(() => {
+  const raw = planResult.value?.unpriced
+  if (!Array.isArray(raw) || !raw.length) return []
+  const seen = new Set()
+  const out = []
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const label = entry.trim()
+      if (label && !seen.has(label)) { seen.add(label); out.push(label) }
+      continue
+    }
+    if (Array.isArray(entry?.missingPrices) && entry.missingPrices.length) {
+      for (const m of entry.missingPrices) {
+        const label = String(m?.resourceName || m?.resourceId || '').trim()
+        if (label && !seen.has(label)) { seen.add(label); out.push(label) }
+      }
+      continue
+    }
+    const fallback = String(entry?.resourceName || entry?.name || entry?.candidateId || '').trim()
+    if (fallback && !seen.has(fallback)) { seen.add(fallback); out.push(fallback) }
+  }
+  return out
+})
+
+const confidenceText = computed(() => {
+  const ci = selectedPlan.value?.expectedChaosConfidence95
+  if (!ci) return ''
+  if (Array.isArray(ci) && ci.length === 2 && Number.isFinite(Number(ci[0])) && Number.isFinite(Number(ci[1]))) {
+    return `${formatPrimaryPrice(ci[0], dcRate.value)} ~ ${formatPrimaryPrice(ci[1], dcRate.value)}`
+  }
+  if (typeof ci === 'object') {
+    const low = ci.low ?? ci.lower ?? ci.min
+    const high = ci.high ?? ci.upper ?? ci.max
+    if (Number.isFinite(Number(low)) && Number.isFinite(Number(high))) {
+      return `${formatPrimaryPrice(low, dcRate.value)} ~ ${formatPrimaryPrice(high, dcRate.value)}`
+    }
+  }
+  if (Number.isFinite(Number(ci)) && Number(ci) > 0) {
+    return `± ${formatChaosAmount(ci)}`
+  }
+  return ''
+})
+
+function formatDeltaVsTop1(plan) {
+  const topChaos = Number(plans.value[0]?.expectedChaos)
+  const curChaos = Number(plan?.expectedChaos)
+  if (!(topChaos > 0) || !Number.isFinite(curChaos)) return ''
+  const pct = ((curChaos - topChaos) / topChaos) * 100
+  if (pct <= 0.05) return '持平最优'
+  return `+${pct.toFixed(1).replace(/\.0$/, '')}%`
+}
+
+function stageCostShare(stage) {
+  const total = Number(selectedPlan.value?.expectedChaos)
+  const sub = Number(stage?.expectedChaos)
+  if (!(total > 0) || !Number.isFinite(sub) || sub < 0) return null
+  return Math.min(100, Math.round((sub / total) * 100))
+}
+
+function resolveResourceIcon(resourceId) {
+  if (!resourceId) return getCurrencyIcon('currency:chaos').fallbackSrc
+  return materialIconSrc(resourceId) || getCurrencyIcon(resourceId).fallbackSrc
+}
+
+function isOverrideSource(source) {
+  const s = String(source || '').toLowerCase()
+  return s.includes('override') || s === 'manual'
+}
+
+defineExpose({ alternativesExpanded, toggleAlternatives })
+</script>
+
+<style scoped lang="less">
+.optimal-paths-card {
+  border-color: var(--border-base);
+  background: var(--surface-1);
+  :deep(.el-card__header) { padding: 10px 14px; }
+  :deep(.el-card__body) { padding: 12px 14px; }
+}
+
+.paths-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.paths-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.paths-title {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.evaluated-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.paths-alert {
+  margin-bottom: 12px;
+}
+
+.routes-stack {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.route-plan-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+
+  &:hover {
+    border-color: var(--control-hover-border);
+  }
+  &.is-active {
+    border-color: var(--brand-color);
+    background: var(--el-color-primary-light-9);
+    box-shadow: inset 0 0 0 1px var(--brand-color);
+  }
+  &.is-alternative {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+}
+
+.route-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.route-badges {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rank-pill {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--el-fill-color-dark);
+  color: var(--text-primary);
+  &.is-gold {
+    background: var(--brand-color);
+    color: var(--brand-on-color, #15110a);
+  }
+}
+
+.summary-tag {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--surface-1);
+  border: 1px solid var(--border-lighter);
+  color: var(--text-regular);
+}
+
+.delta-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-family: var(--font-numeric);
+  background: var(--el-fill-color-light);
+  color: var(--text-secondary);
+  &.is-best {
+    color: var(--el-color-success);
+    background: var(--el-color-success-light-9);
+    border: 1px solid var(--el-color-success-light-7);
+    font-weight: 600;
+  }
+}
+
+.variant-chip {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.route-metrics {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.route-metric-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  small { font-size: 11px; color: var(--text-secondary); }
+}
+
+.route-expected {
+  font-size: 17px;
+  font-weight: 700;
+  font-family: var(--font-numeric);
+  color: var(--brand-color);
+}
+
+.route-chaos-sub {
+  font-size: 11.5px;
+  font-family: var(--font-numeric);
+  color: var(--text-secondary);
+}
+
+.route-metric-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  font-family: var(--font-numeric);
+  color: var(--text-regular);
+}
+
+.inspect-status-pill {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-base);
+  color: var(--text-secondary);
+  &.is-current {
+    color: var(--brand-color);
+    border-color: var(--el-color-primary-light-5);
+    font-weight: 600;
+  }
+}
+
+/* Step-by-step ordered rows inside each route card */
+.route-steps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+
+  &.is-compact {
+    gap: 4px;
+    .route-step-row { padding: 5px 9px; }
+  }
+}
+
+.route-step-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-1);
+}
+
+.step-idx-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-numeric);
+  color: var(--brand-color);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-5);
+}
+
+.step-main-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.step-phase-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--el-fill-color-light);
+}
+
+.step-action-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.step-right-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.step-prob-pill {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-family: var(--font-numeric);
+  color: var(--text-regular);
+  background: var(--el-fill-color-extra-light);
+  border: 1px solid var(--border-lighter);
+  &.is-det {
+    color: var(--text-secondary);
+  }
+}
+
+.step-cost-pill {
+  min-width: 58px;
+  text-align: right;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--font-numeric);
+  color: var(--brand-color);
+  background: var(--el-color-primary-light-9);
+}
+
+/* Collapsible Alternatives Bar & Full-Width Vertical List */
+.alternatives-wrapper {
+  display: grid;
+  gap: 8px;
+}
+
+.alternatives-toggle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-base);
+  background: var(--surface-2);
+}
+
+.alternatives-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.alt-bar-title {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.alt-bar-range {
+  font-size: 12px;
+  font-family: var(--font-numeric);
+  color: var(--text-secondary);
+}
+
+.alt-selected-indicator {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-color);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-5);
+}
+
+.alternatives-vertical-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.selected-plan-body {
+  display: grid;
+  gap: 14px;
+}
+
+.plan-overview-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-2);
+}
+
+.overview-item {
+  display: grid;
+  gap: 2px;
+  small { font-size: 11px; color: var(--text-secondary); }
+  b { font-size: 13px; color: var(--text-primary); font-family: var(--font-numeric); }
+  b.is-accent { color: var(--brand-color); }
+}
+
+.section-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  b { font-size: 13px; color: var(--text-primary); }
+  small { font-size: 11px; color: var(--text-secondary); }
+}
+
+.stage-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.stage-node {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.stage-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.stage-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-numeric);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--brand-color);
+  color: var(--brand-color);
+  flex-shrink: 0;
+}
+
+.stage-connector {
+  flex: 1;
+  width: 2px;
+  margin-top: 4px;
+  background: var(--border-base);
+}
+
+.stage-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+}
+
+.stage-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stage-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stage-title {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.method-pill {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--pob-craft-bg, var(--el-fill-color-light));
+  border: 1px solid var(--pob-craft-border, var(--border-base));
+  color: var(--pob-craft-text, var(--text-regular));
+}
+
+.stage-head-right {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stage-cost {
+  font-size: 13px;
+  font-family: var(--font-numeric);
+  color: var(--brand-color);
+}
+
+.stage-share {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.stage-action-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.attempt-costs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.attempt-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.attempt-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-lighter);
+  font-size: 11.5px;
+  color: var(--text-regular);
+  font-family: var(--font-numeric);
+}
+
+.res-icon {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.callout-box {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  &.is-blocking {
+    background: var(--pob-craft-bg, var(--el-color-info-light-9));
+    border: 1px solid var(--pob-craft-border, var(--el-color-info-light-5));
+    color: var(--text-primary);
+  }
+}
+
+.callout-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--pob-craft-accent, var(--el-color-info));
+  color: #fff;
+}
+
+.stage-metrics-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border-radius: 4px;
+  background: var(--el-fill-color-extra-light);
+  font-size: 12px;
+  color: var(--text-regular);
+  b {
+    color: var(--text-primary);
+    font-family: var(--font-numeric);
+  }
+}
+
+.stage-flow-notes {
+  display: grid;
+  gap: 5px;
+}
+
+.flow-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  &.is-success {
+    background: var(--el-color-success-light-9);
+    border: 1px solid var(--el-color-success-light-7);
+    color: var(--text-primary);
+    .flow-icon { color: var(--el-color-success); font-weight: 700; }
+  }
+  &.is-fallback {
+    background: var(--el-color-warning-light-9);
+    border: 1px solid var(--el-color-warning-light-7);
+    color: var(--text-primary);
+    .flow-icon { color: var(--el-color-warning); font-weight: 700; }
+  }
+}
+
+.breakeven-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.breakeven-card {
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 5px;
+  border: 1px solid var(--el-color-primary-light-7);
+  background: var(--surface-2);
+}
+
+.breakeven-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  strong { font-size: 12.5px; color: var(--text-primary); }
+}
+
+.breakeven-threshold {
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-numeric);
+  color: var(--brand-color);
+}
+
+.breakeven-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-regular);
+  line-height: 1.45;
+}
+
+.shopping-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+}
+
+.shopping-native-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+
+  th,
+  td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-lighter);
+  }
+
+  thead th {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--el-fill-color-light);
+    white-space: nowrap;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  tbody tr:hover {
+    background: var(--surface-hover);
+  }
+
+  .col-name { text-align: left; min-width: 180px; }
+  .col-num { text-align: right; white-space: nowrap; }
+  .col-src { text-align: center; width: 110px; white-space: nowrap; }
+}
+
+.shopping-res-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.res-name {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.num-cell {
+  font-family: var(--font-numeric);
+}
+
+.subtotal-text {
+  color: var(--brand-color);
+}
+
+.scope-footer {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-lighter);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.scope-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  b { color: var(--text-regular); }
+}
+
+.scope-notice,
+.unpriced-warn {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.unpriced-warn {
+  color: var(--el-color-warning);
+}
+
+.paths-skeleton {
+  padding: 12px 0;
+}
+
+@media (max-width: 720px) {
+  .route-step-row {
+    flex-wrap: wrap;
+  }
+  .step-right-pills {
+    width: 100%;
+    justify-content: flex-end;
+    padding-left: 29px;
+  }
+}
+</style>

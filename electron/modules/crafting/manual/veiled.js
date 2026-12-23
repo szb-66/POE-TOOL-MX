@@ -1,8 +1,8 @@
 import { rebuildMetaState, rollItem, rolledAffix } from '../actionProviders.js'
-import { clearMutableAffixes } from '../craftState.js'
+import { clearMutableAffixes, resolveProtectedAffixSet } from '../craftState.js'
 import { findModifierById } from '../datasetIndex.js'
 import { normalizeCraftState } from '../model.js'
-import { VEILED_CURRENCY_DEFINITIONS, createVeiledGuaranteedAffix, createVeiledPlaceholder, pendingVeiledAffix, sampleVeiledOptions, veiledCandidateFamilyCount, veiledChaosPositions, veiledChaosUnavailableReason, veiledExaltedOutcomes, veiledExaltedUnavailableReason, veiledOptionView } from '../veiledRules.js'
+import { VEILED_CURRENCY_DEFINITIONS, availableVeiledPositions, createVeiledGuaranteedAffix, createVeiledPlaceholder, pendingVeiledAffix, sampleVeiledOptions, veiledCandidateFamilyCount, veiledChaosPositions, veiledChaosUnavailableReason, veiledExaltedOutcomes, veiledExaltedUnavailableReason, veiledOptionView } from '../veiledRules.js'
 import { harvestRollSources } from './harvest.js'
 import {
   actionContext,
@@ -94,7 +94,7 @@ export function executeManualVeiledCraft(dataset, inputSession, actionId) {
   session.pendingUnveilOptions = []
 
   if (definition.kind === 'exalted') {
-    const outcome = selectByIndex(veiledExaltedOutcomes(dataset, session), rng)
+    const outcome = selectByIndex(veiledExaltedOutcomes(dataset, session, rng), rng)
     const key = outcome.removeType === 'prefix' ? 'prefixes' : 'suffixes'
     const [removed] = session.state[key].splice(outcome.removeIndex, 1)
     rebuildMetaState(session.state)
@@ -104,19 +104,24 @@ export function executeManualVeiledCraft(dataset, inputSession, actionId) {
     details.removedModifier = structuredClone(removed)
     details.pendingVeil = structuredClone(placeholder)
   } else {
-    const postClearState = normalizeCraftState(session.state)
-    clearMutableAffixes(postClearState)
-    rebuildMetaState(postClearState)
-    const effectiveRollMeta = {
-      cannotRollAttack: Boolean(postClearState.meta.cannotRollAttack),
-      cannotRollCaster: Boolean(postClearState.meta.cannotRollCaster)
-    }
-    const affixType = selectByIndex(veiledChaosPositions(dataset, session), rng)
     const context = actionContext(dataset, session, rng)
+    const protectedSet = resolveProtectedAffixSet(context.state, rng)
+    clearMutableAffixes(context.state, rng, protectedSet)
+    rebuildMetaState(context.state)
+    const effectiveRollMeta = {
+      cannotRollAttack: Boolean(context.state.meta.cannotRollAttack),
+      cannotRollCaster: Boolean(context.state.meta.cannotRollCaster)
+    }
+    const retainedVeiled = [...context.state.prefixes, ...context.state.suffixes].some(
+      (affix) => affix.veiled || affix.source === 'veiled-pending' || affix.source === 'veiled'
+    )
+    const positions = retainedVeiled ? [] : availableVeiledPositions(dataset, session, context.state)
+    const affixType = positions.length ? selectByIndex(positions, rng) : null
     rollItem(context, 'rare', {
-      guaranteedAffix: createVeiledGuaranteedAffix(affixType),
+      guaranteedAffix: affixType ? createVeiledGuaranteedAffix(affixType) : null,
       sources: harvestRollSources(session),
-      poolTransform: veiledRollPoolTransform(effectiveRollMeta)
+      poolTransform: veiledRollPoolTransform(effectiveRollMeta),
+      skipClear: true
     })
     session.state = context.state
     details.pendingVeil = structuredClone(pendingVeiledAffix(session.state)?.affix)

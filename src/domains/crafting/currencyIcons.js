@@ -156,7 +156,22 @@ const RAW_ICONS = [
 
   // Veiled currencies
   defineIcon('veiled:exalted', { src: PNG_URLS.veiledExalted, shortLabel: '加密崇高', badgeText: '密崇', accent: '#6bc49c', tier: 'veiled' }),
-  defineIcon('veiled:chaos', { shortLabel: '加密混沌', badgeText: '密混', accent: '#5cb892', secondary: '#9d7ce6', tier: 'veiled', shape: 'orb' })
+  defineIcon('veiled:chaos', { shortLabel: '加密混沌', badgeText: '密混', accent: '#5cb892', secondary: '#9d7ce6', tier: 'veiled', shape: 'orb' }),
+
+  // 3.30.0 Core Foulborn currencies
+  defineIcon('currency:foulborn-augmentation', { shortLabel: '秽生增幅', badgeText: '秽增', accent: '#b07cf0', secondary: '#62a0e0', tier: 'foulborn', shape: 'orb' }),
+  defineIcon('currency:foulborn-regal', { shortLabel: '秽生富豪', badgeText: '秽富', accent: '#c58af5', secondary: '#d9b563', tier: 'foulborn', shape: 'orb' }),
+  defineIcon('currency:foulborn-exalted', { shortLabel: '秽生崇高', badgeText: '秽崇', accent: '#d896ff', secondary: '#f0cf7b', tier: 'foulborn', shape: 'orb' }),
+
+  // Harvest Lifeforce & Key Beasts
+  defineIcon('resource:harvest:wild-crystallised-lifeforce', { shortLabel: '紫晶命能', badgeText: '紫命', accent: '#b967e8', tier: 'harvest', shape: 'diamond' }),
+  defineIcon('resource:harvest:vivid-crystallised-lifeforce', { shortLabel: '黄晶命能', badgeText: '黄命', accent: '#e5c158', tier: 'harvest', shape: 'diamond' }),
+  defineIcon('resource:harvest:primal-crystallised-lifeforce', { shortLabel: '蓝晶命能', badgeText: '蓝命', accent: '#5ba8f0', tier: 'harvest', shape: 'diamond' }),
+  defineIcon('resource:harvest:sacred-crystallised-lifeforce', { shortLabel: '白晶命能', badgeText: '白命', accent: '#e8e6df', secondary: '#d8c593', tier: 'harvest', shape: 'diamond' }),
+  defineIcon('beast:wild-bristle-matron', { shortLabel: '鬃毛母兽', badgeText: '母兽', accent: '#d97a54', secondary: '#8c4b32', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:craicic-chimeral', { shortLabel: '奇美拉', badgeText: '拓印', accent: '#58b2dc', secondary: '#2f6d94', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:farric-wolf-alpha', { shortLabel: '大地狼王', badgeText: '加前', accent: '#c98a4b', secondary: '#6e4720', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:farric-lynx-alpha', { shortLabel: '山猫首领', badgeText: '加后', accent: '#b8944f', secondary: '#665024', tier: 'beast', shape: 'hex' })
 ]
 
 export const CURRENCY_ICON_MAP = Object.freeze(
@@ -219,7 +234,18 @@ const RESOURCE_ID_ALIASES = Object.freeze({
   'currency:divine-orb': 'currency:divine',
   'currency:blessed-orb': 'currency:blessed',
   'currency:sacred-orb': 'currency:sacred',
-  'currency:fracturing-orb': 'currency:fracturing'
+  'currency:fracturing-orb': 'currency:fracturing',
+  'currency:foulborn-orb-of-augmentation': 'currency:foulborn-augmentation',
+  'currency:foulborn-regal-orb': 'currency:foulborn-regal',
+  'currency:foulborn-exalted-orb': 'currency:foulborn-exalted',
+  'lifeforce:wild': 'resource:harvest:wild-crystallised-lifeforce',
+  'lifeforce:vivid': 'resource:harvest:vivid-crystallised-lifeforce',
+  'lifeforce:primal': 'resource:harvest:primal-crystallised-lifeforce',
+  'lifeforce:sacred': 'resource:harvest:sacred-crystallised-lifeforce',
+  'harvest:wild-lifeforce': 'resource:harvest:wild-crystallised-lifeforce',
+  'harvest:vivid-lifeforce': 'resource:harvest:vivid-crystallised-lifeforce',
+  'harvest:primal-lifeforce': 'resource:harvest:primal-crystallised-lifeforce',
+  'harvest:sacred-lifeforce': 'resource:harvest:sacred-crystallised-lifeforce'
 })
 
 export const CURRENCY_SHORT_LABELS = Object.freeze(

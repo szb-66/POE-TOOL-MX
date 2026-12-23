@@ -411,8 +411,8 @@ await (async () => {
   const BEAST_INFLUENCE_RECIPES = _m5_BEAST_INFLUENCE_RECIPES
   const beastRecipeView = _m5_beastRecipeView
   const createAspectAffix = _m5_createAspectAffix
-test('3.29 野兽装备目录移除旧分裂并准确禁用魔符破裂配方', () => {
-  assert.deepEqual(BEASTCRAFT_RULESET, { game: 'poe1', patch: '3.29', locale: 'zh-CN' })
+test('3.30.0 野兽装备目录移除旧分裂并准确禁用魔符破裂配方', () => {
+  assert.deepEqual(BEASTCRAFT_RULESET, { game: 'poe1', patch: '3.30.0', locale: 'zh-CN' })
   assert.equal(BEAST_INFLUENCE_RECIPES.length, 6)
   assert.equal(BEAST_ASPECT_RECIPES.length, 8)
   assert.equal(BEASTCRAFT_RECIPES.filter((entry) => entry.supported).length, 22)
@@ -487,7 +487,7 @@ function recipe(current, id, beastLevel = 83) { return listManualBeastcrafts(dat
 test('野兽目录按当前状态计算 27 条配方的可执行性', () => {
   const catalog = listManualBeastcrafts(dataset, session(10))
   assert.equal(catalog.total, 27)
-  assert.equal(catalog.ruleset.patch, '3.29')
+  assert.equal(catalog.ruleset.patch, '3.30.0')
   assert.equal(catalog.items.filter((entry) => !entry.supported).length, 5)
   assert.equal(catalog.items.some((entry) => ['split-two', 'split-three'].includes(entry.id)), false)
   assert.match(recipe(session(10), 'fracture-talisman-one').unavailableReason, /3\.29.*魔符/)
@@ -554,7 +554,11 @@ test('随机元工艺和八种势技能拒绝普通物品并按正常词缀位�
   const meta = applyManualBeastcraft(dataset, magicMetaBase, 'add-random-meta')
   assert.equal(affixes(meta.session.state).length, 1)
   assert.equal(affixes(meta.session.state)[0].metaCraft, true)
-  assert.ok(['prefixesLocked', 'suffixesLocked', 'cannotRollAttack', 'cannotRollCaster', 'multimod'].some((flag) => meta.session.state.meta[flag]))
+  assert.ok(
+    ['prefixesLocked', 'suffixesLocked', 'cannotRollAttack', 'cannotRollCaster', 'multimod'].some((flag) => meta.session.state.meta[flag])
+    || meta.session.state.meta.lockedPrefixCount > 0
+    || meta.session.state.meta.lockedSuffixCount > 0
+  )
 
   const magicAspectBase = applyManualCurrency(dataset, session(41), 'currency:transmutation').session
   magicAspectBase.state.suffixes = []
@@ -1376,7 +1380,7 @@ test('优化器发布快速和精算结果并按期望成本排序', async () =>
   assert.deepEqual(result.plans.map(({ candidateId, samples, successes, successProbability, expectedChaos }) => ({ candidateId, samples, successes, successProbability, expectedChaos })), [
     { candidateId: 'chaos-spam', samples: 2000, successes: 2000, successProbability: 1, expectedChaos: 0.2 },
     { candidateId: 'alchemy-scour', samples: 2000, successes: 2000, successProbability: 1, expectedChaos: 0.2 },
-    { candidateId: 'alteration-spam', samples: 2000, successes: 155, successProbability: 0.0775, expectedChaos: 2.480645161290323 }
+    { candidateId: 'alteration-spam', samples: 2000, successes: 151, successProbability: 0.0755, expectedChaos: 2.5490066225165564 }
   ])
   assert.ok(performance.now() - startedAt < 5000)
 })

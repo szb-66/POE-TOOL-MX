@@ -1,4 +1,4 @@
-import { BENCH_META_CRAFTS, craftedAffixes, createDefaultActionRegistry, removeCraftedAffixes, rollItem } from '../actionProviders.js'
+import { BENCH_META_CRAFTS, craftedAffixes, createDefaultActionRegistry, metaCraftCostForBase, rebuildMetaState, removeCraftedAffixes, rollItem } from '../actionProviders.js'
 import { findBaseById, findModifierById } from '../datasetIndex.js'
 import { normalizeCraftState } from '../model.js'
 import { BENCH_SUPPORTED_ITEM_CLASSES, craftedOptionMatchesBase, modifierMatchesBase } from '../variantRules.js'
@@ -93,7 +93,7 @@ export function executeManualEssence(dataset, inputSession, essenceId) {
   // Essences ignore all metamods and overwrite all non-fractured explicit affixes
   session.state.prefixes = session.state.prefixes.filter((entry) => entry.fractured)
   session.state.suffixes = session.state.suffixes.filter((entry) => entry.fractured)
-  session.state.meta = { prefixesLocked: false, suffixesLocked: false, cannotRollAttack: false, cannotRollCaster: false, multimod: false }
+  rebuildMetaState(session.state)
   const context = actionContext(dataset, session, rng, poolItemLevel)
   rollItem(context, 'rare', { guaranteedAffix: { modifier, tier, sourceItem: tier.sourceItem } })
   session.state = normalizeCraftState(context.state)
@@ -190,8 +190,8 @@ export function listManualBenchCrafts(dataset, session) {
         id: `bench:${definition.id}`, kind: 'meta', providerActionId: `bench:${definition.id}`,
         modifierId: `bench-meta:${definition.id}`, optionId: `bench:${definition.id}`,
         name: definition.name, effect: definition.name, affixType: definition.affixType,
-        groupId: `bench-meta:${definition.id}`, requiredLevel: 1, displayTags: [{ id: 'meta', label: '元工艺' }],
-        cost: [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: definition.cost }],
+        groupId: definition.groupId ?? `bench-meta:${definition.id}`, requiredLevel: 1, displayTags: [{ id: 'meta', label: '元工艺' }],
+        cost: metaCraftCostForBase(definition, base),
         unlock: '特殊地图配方', isMeta: true, description: definition.name, consequences: definition.consequences
       }))
     })

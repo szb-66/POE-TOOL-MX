@@ -13,15 +13,21 @@ const BENCH_CLASS_GROUPS = {
   Claw: '单手近战', Dagger: '单手近战', RuneDagger: '单手近战', OneHandSword: '单手近战',
   ThrustingOneHandSword: '单手近战', OneHandAxe: '单手近战', OneHandMace: '单手近战', Sceptre: '单手近战',
   Wand: '单手远程', TwoHandSword: '双手近战', TwoHandAxe: '双手近战', TwoHandMace: '双手近战',
-  Staff: '双手近战', Warstaff: '双手近战', Bow: '双手远程', BodyArmour: '护甲', Gloves: '手套',
-  Boots: '鞋子', Helmet: '头盔', Shield: '盾', Ring: '戒指', Amulet: '项链', Belt: '腰带', Quiver: '箭袋'
+  Staff: '双手近战', Warstaff: '双手近战', Bow: '双手远程', BodyArmour: '胸甲', Gloves: '手套',
+  Boots: '靴子', Helmet: '头盔', Shield: '盾', Ring: '戒指', Amulet: '项链', Belt: '腰带', Quiver: '箭袋'
 }
-export const BENCH_SUPPORTED_ITEM_CLASSES = [...new Set(Object.values(BENCH_CLASS_GROUPS))]
+const BENCH_CLASS_ALIASES = {
+  BodyArmour: ['胸甲', '护甲'],
+  Boots: ['靴子', '鞋子']
+}
+export const BENCH_SUPPORTED_ITEM_CLASSES = [...new Set([...Object.values(BENCH_CLASS_GROUPS), '护甲', '鞋子'])]
 export const EQUIPMENT_ITEM_CLASSES = Object.freeze(Object.keys(BENCH_CLASS_GROUPS))
 export const HOLLOW_FOSSIL_ITEM_CLASSES = Object.freeze(EQUIPMENT_ITEM_CLASSES.filter((itemClass) => !['Shield', 'Ring', 'Amulet', 'Belt', 'Quiver'].includes(itemClass)))
 
 export function craftedOptionMatchesBase(option, base) {
   if (!option.itemClasses?.length) return true
+  const aliases = BENCH_CLASS_ALIASES[base.itemClass]
+  if (aliases) return aliases.some((label) => option.itemClasses.includes(label))
   const group = BENCH_CLASS_GROUPS[base.itemClass]
   return Boolean(group && option.itemClasses.includes(group))
 }

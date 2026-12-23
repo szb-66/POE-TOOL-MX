@@ -3,14 +3,35 @@ import path from 'node:path'
 import { FEEDBACK_CONFIG } from '../feedback/config.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { cnPriceSnapshotUrl } from '../cnPriceDb/cnPriceDbProvider.js'
+import { PoeNinjaPriceProvider } from '../stashValuation/priceProvider.js'
+import { parsePoeNinjaLeagues, pickDefaultInternationalLeague } from '../faustus/internationalDcRate.js'
 import { normalizePriceRecord, stableCraftingId } from './model.js'
+import {
+  expandPriceMapAliases,
+  expandPriceSourceAliases,
+  getCraftingResourceById,
+  resolveCraftingResource,
+  resolveCraftingResourceId
+} from './resourceCatalog.js'
 
 const CACHE_TTL_MS = 60 * 60 * 1000
 const STALE_MS = 24 * 60 * 60 * 1000
 const YESTERDAY_STALE_MS = 48 * 60 * 60 * 1000
+const POE_NINJA_CRAFTING_CATEGORIES = new Set([
+  'currency',
+  'eldritch',
+  'influence',
+  'essence',
+  'fossil',
+  'resonator',
+  'lifeforce',
+  'beast',
+  'catalyst',
+  'tainted'
+])
 
 function parseTimestamp(raw) {
-  const normalized = raw.replace(' ', 'T')
+  const normalized = String(raw || '').replace(' ', 'T')
   const withTz = /[zZ]|[+-]\d\d:?\d\d$/.test(normalized) ? normalized : `${normalized}+08:00`
   return Date.parse(withTz)
 }
@@ -24,27 +45,66 @@ function flattenSummary(payload) {
   })
 }
 
-function resourceIdFor(item) {
-  const name = item.item_name || item.itemName || ''
-  const english = item.engname || ''
-  const known = [
-    [['混沌石', 'Chaos Orb'], 'currency:chaos'], [['神圣石', 'Divine Orb'], 'currency:divine'],
-    [['崇高石', 'Exalted Orb'], 'currency:exalted'], [['改造石', 'Orb of Alteration'], 'currency:alteration'],
-    [['增幅石', 'Orb of Augmentation'], 'currency:augmentation'], [['富豪石', 'Regal Orb'], 'currency:regal'],
-    [['点金石', 'Orb of Alchemy'], 'currency:alchemy'], [['重铸石', 'Orb of Scouring'], 'currency:scouring'],
-    [['蜕变石', 'Orb of Transmutation'], 'currency:transmutation'], [['无效石', '剥离石', 'Orb of Annulment'], 'currency:annulment']
-  ].find(([names]) => names.includes(name) || names.includes(english))
-  return known?.[1] || stableCraftingId('resource', english || name)
+export function resourceIdFor(item) {
+  const name = item?.item_name || item?.itemName || item?.name || ''
+  const english = item?.engname || item?.englishName || ''
+  const canonical = resolveCraftingResourceId({
+    resourceId: item?.resourceId,
+    name,
+    engname: english
+  })
+  if (canonical) return canonical
+  return stableCraftingId('resource', english || name)
 }
 
 function comparableResourceName(value) {
   return String(value || '').replace(/\s+x\s*\d+(?:\.\d+)?\s*$/i, '').replace(/\s+/g, '').trim()
 }
 
+function deduplicateRecordsByResourceId(records = []) {
+  const byId = new Map()
+  for (const record of records) {
+    if (!record?.resourceId) continue
+    const existing = byId.get(record.resourceId)
+    if (!existing) {
+      byId.set(record.resourceId, record)
+      continue
+    }
+    const existingPositive = Number(existing.sellAverage) > 0 && !existing.validationError
+    const candidatePositive = Number(record.sellAverage) > 0 && !record.validationError
+    if (!existingPositive && candidatePositive) {
+      byId.set(record.resourceId, record)
+    }
+  }
+  return [...byId.values()]
+}
+
 export function filterCraftingPrices(records, resources = []) {
   if (!Array.isArray(resources) || !resources.length) return records
-  const ids = new Set(resources.map((resource) => resource?.resourceId).filter(Boolean))
-  const names = new Set(resources.map((resource) => comparableResourceName(resource?.resourceName)).filter(Boolean))
+  const ids = new Set()
+  const names = new Set()
+  for (const resource of resources) {
+    const rawId = resource?.resourceId
+    if (rawId) {
+      ids.add(rawId)
+      const catalogEntry = getCraftingResourceById(rawId)
+      if (catalogEntry) {
+        ids.add(catalogEntry.resourceId)
+        for (const legacyId of catalogEntry.legacyIds) ids.add(legacyId)
+        for (const alias of [...catalogEntry.aliasesCn, ...catalogEntry.aliasesEn]) {
+          const norm = comparableResourceName(alias)
+          if (norm) names.add(norm)
+        }
+      }
+    }
+    const resolvedByObj = resolveCraftingResource(resource)
+    if (resolvedByObj) {
+      ids.add(resolvedByObj.resourceId)
+      for (const legacyId of resolvedByObj.legacyIds) ids.add(legacyId)
+    }
+    const normName = comparableResourceName(resource?.resourceName)
+    if (normName) names.add(normName)
+  }
   return records.filter((record) => ids.has(record.resourceId) || names.has(comparableResourceName(record.itemName)))
 }
 
@@ -62,7 +122,7 @@ export function normalizeCnSnapshotPrices(payload) {
   const currency = payload?.currency || payload || {}
   const rawItems = Array.isArray(currency.items) ? currency.items : []
   const observedAt = String(currency.cleanedAt || payload?.generatedAt || new Date().toISOString())
-  return rawItems
+  const mapped = rawItems
     .filter((item) => item && (item.name || item.engname))
     .map((item, index) => {
       const chaosValue = Number(item.chaos)
@@ -85,6 +145,63 @@ export function normalizeCnSnapshotPrices(payload) {
         warning: currency.isStale ? '国服价格库上游数据暂未刷新' : ''
       }
     })
+  return deduplicateRecordsByResourceId(mapped)
+}
+
+export function normalizeCatalogExactPrices(catalog, {
+  sourcePrefix = 'cn-price-db:catalog',
+  preferChineseName = true,
+  observedAtFallback = ''
+} = {}) {
+  const exactMap = catalog?.indexes?.exactByName
+  if (!exactMap || typeof exactMap !== 'object') return []
+  const fallbackTime = String(
+    catalog?.updatedAt ||
+    catalog?.snapshotGeneratedAt ||
+    catalog?.currencyCleanedAt ||
+    observedAtFallback ||
+    (Number(catalog?.fetchedAt) > 0 ? new Date(Number(catalog.fetchedAt)).toISOString() : new Date().toISOString())
+  )
+  const uniqueEntries = [...new Set(Object.values(exactMap))]
+  const records = []
+  let index = 0
+  for (const entry of uniqueEntries) {
+    if (!entry || typeof entry !== 'object') continue
+    const chaosValue = Number(entry.chaosValue ?? entry.chaos)
+    if (!(Number.isFinite(chaosValue) && chaosValue > 0)) continue
+    const catalogEntry = resolveCraftingResource({
+      name: entry.name,
+      engname: entry.engname
+    })
+    if (!catalogEntry || !POE_NINJA_CRAFTING_CATEGORIES.has(catalogEntry.category)) continue
+    const observedAt = String(entry.lastObservedAt || fallbackTime)
+    const itemName = preferChineseName
+      ? (catalogEntry.nameCn || entry.name || catalogEntry.nameEn)
+      : (catalogEntry.nameEn || entry.name || catalogEntry.nameCn)
+    records.push({
+      ...normalizePriceRecord({
+        resourceId: catalogEntry.resourceId,
+        itemName,
+        sellAverage: chaosValue,
+        priceField: 'sell_avg',
+        currencyUnit: 'c',
+        observedAt,
+        error: false,
+        errorInfo: ''
+      }, index++),
+      source: String(entry.source || sourcePrefix),
+      validationError: '',
+      warning: entry.lowConfidence ? '样本量较低，价格仅供参考' : ''
+    })
+  }
+  return deduplicateRecordsByResourceId(records)
+}
+
+export function normalizePoeNinjaCatalogPrices(catalog, { preferChineseName = true } = {}) {
+  return normalizeCatalogExactPrices(catalog, {
+    sourcePrefix: 'poe.ninja',
+    preferChineseName
+  })
 }
 
 export function normalizeSummaryPrices(payload) {
@@ -139,15 +256,34 @@ export function normalizeSummaryPrices(payload) {
   })
 }
 
-function findBenchmark(records, names, now) {
-  return records.find((record) => names.includes(record.itemName) && record.currencyUnit === 'c' && priceHealth(record, now).valid)?.sellAverage
+function findBenchmark(records, resourceId, names, now) {
+  return records.find((record) =>
+    (record.resourceId === resourceId || names.includes(record.itemName)) &&
+    record.currencyUnit === 'c' &&
+    priceHealth(record, now).valid
+  )?.sellAverage
+}
+
+function resolveOverrideValue(overrides, resourceId) {
+  if (!overrides || typeof overrides !== 'object') return 0
+  const direct = Number(overrides[resourceId])
+  if (Number.isFinite(direct) && direct > 0) return direct
+  const entry = getCraftingResourceById(resourceId)
+  if (!entry) return 0
+  const canonical = Number(overrides[entry.resourceId])
+  if (Number.isFinite(canonical) && canonical > 0) return canonical
+  for (const legacyId of entry.legacyIds) {
+    const val = Number(overrides[legacyId])
+    if (Number.isFinite(val) && val > 0) return val
+  }
+  return 0
 }
 
 export function convertPricesToChaos(records, overrides = {}, now = Date.now()) {
-  const divineInChaos = Number(overrides['currency:divine']) || findBenchmark(records, ['神圣石', 'Divine Orb'], now)
-  const exaltedInChaos = Number(overrides['currency:exalted']) || findBenchmark(records, ['崇高石', 'Exalted Orb'], now)
+  const divineInChaos = resolveOverrideValue(overrides, 'currency:divine') || findBenchmark(records, 'currency:divine', ['神圣石', 'Divine Orb'], now)
+  const exaltedInChaos = resolveOverrideValue(overrides, 'currency:exalted') || findBenchmark(records, 'currency:exalted', ['崇高石', 'Exalted Orb'], now)
   return records.map((record) => {
-    const override = Number(overrides[record.resourceId])
+    const override = resolveOverrideValue(overrides, record.resourceId)
     if (override > 0) return { ...record, chaosValue: override, valid: true, reason: '', source: 'override' }
     if (record.resourceId === 'currency:chaos') return { ...record, sellAverage: 1, chaosValue: 1, valid: true, reason: '', source: 'fixed-chaos' }
     const health = priceHealth(record, now)
@@ -170,12 +306,24 @@ function usableRemoteCount(records, now) {
 }
 
 export function estimateResources(resources, prices, overrides = {}) {
-  const byId = new Map(convertPricesToChaos(prices, overrides).map((record) => [record.resourceId, record]))
+  const converted = convertPricesToChaos(prices, overrides)
+  const byId = new Map()
+  for (const record of converted) {
+    byId.set(record.resourceId, record)
+    const entry = getCraftingResourceById(record.resourceId)
+    if (entry) {
+      if (!byId.has(entry.resourceId)) byId.set(entry.resourceId, record)
+      for (const legacyId of entry.legacyIds) {
+        if (!byId.has(legacyId)) byId.set(legacyId, record)
+      }
+    }
+  }
+  const expandedOverrides = expandPriceMapAliases(overrides)
   const details = resources.map((resource) => {
-    const override = Number(overrides[resource.resourceId])
+    const override = Number(expandedOverrides[resource.resourceId])
     const price = override > 0
       ? { chaosValue: override, valid: true, source: 'override', reason: '' }
-      : byId.get(resource.resourceId)
+      : (byId.get(resource.resourceId) || byId.get(resolveCraftingResourceId(resource)))
     if (!price?.valid) return { ...resource, chaosValue: null, subtotalChaos: null, valid: false, reason: price?.reason || '没有公开价格或本地覆盖' }
     return { ...resource, chaosValue: price.chaosValue, subtotalChaos: resource.amount * price.chaosValue, valid: true, source: price.source }
   })
@@ -183,11 +331,37 @@ export function estimateResources(resources, prices, overrides = {}) {
   return { valid: invalid.length === 0, totalChaos: invalid.length ? null : details.reduce((sum, entry) => sum + entry.subtotalChaos, 0), details, reasons: invalid.map((entry) => `${entry.resourceName || entry.resourceId}：${entry.reason}`), baseCostChaos: 0 }
 }
 
+export function buildPlanPricingContext(snapshot = {}) {
+  const rawPriceMap = {}
+  const rawPriceSources = {}
+  for (const record of Array.isArray(snapshot?.records) ? snapshot.records : []) {
+    if (!record?.valid || !record?.resourceId) continue
+    rawPriceMap[record.resourceId] = record.chaosValue
+    if (record.source) {
+      rawPriceSources[record.resourceId] = String(record.source)
+    }
+  }
+  for (const [id, value] of Object.entries(snapshot?.overrides || {})) {
+    const num = Number(value)
+    if (!(Number.isFinite(num) && num > 0)) continue
+    rawPriceMap[id] = num
+    rawPriceSources[id] = 'override'
+  }
+  const priceMap = expandPriceMapAliases(rawPriceMap)
+  const priceSources = expandPriceSourceAliases(rawPriceSources)
+  const dcRate = Number(snapshot?.dcRate) > 0
+    ? Number(snapshot.dcRate)
+    : (Number(priceMap['currency:divine']) > 0 ? Number(priceMap['currency:divine']) : null)
+  return { priceMap, priceSources, dcRate }
+}
+
 export class CraftingPriceService {
   constructor({
     storageRoot,
     fetchImpl = fetch,
     cnPriceDbProvider = null,
+    poeNinjaPriceProvider = null,
+    server = null,
     getLeague = () => '',
     config = FEEDBACK_CONFIG,
     now = () => Date.now(),
@@ -197,6 +371,9 @@ export class CraftingPriceService {
     this.storageRoot = storageRoot
     this.fetchImpl = fetchImpl
     this.cnPriceDbProvider = cnPriceDbProvider
+    this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.defaultPoeNinjaProvider = null
+    this.server = server
     this.getLeague = typeof getLeague === 'function' ? getLeague : () => ''
     this.config = config
     this.now = now
@@ -204,7 +381,65 @@ export class CraftingPriceService {
     this.logger = logger
     this.records = []
     this.fetchedAt = 0
+    this.lastDcRate = 0
+    this.lastLeague = ''
     this.overrides = {}
+  }
+
+  serverMode() {
+    return this.server?.id === 'international' ? 'international' : 'cn'
+  }
+
+  isIsolatedLeague(league = '') {
+    if (this.serverMode() === 'international') return false
+    return isChallengeCurrencyIsolatedLeague(league)
+  }
+
+  setPoeNinjaPriceProvider(provider) {
+    if (provider) this.poeNinjaPriceProvider = provider
+  }
+
+  _resolvePoeNinjaProvider() {
+    if (this.poeNinjaPriceProvider) return this.poeNinjaPriceProvider
+    if (!this.defaultPoeNinjaProvider) {
+      this.defaultPoeNinjaProvider = new PoeNinjaPriceProvider({
+        cacheDir: this.storageRoot ? path.join(this.storageRoot, 'poe-ninja-cache') : '',
+        fetchImpl: this.fetchImpl,
+        now: this.now
+      })
+    }
+    return this.defaultPoeNinjaProvider
+  }
+
+  async _resolveInternationalLeague(explicitLeague = '') {
+    const trimmed = String(explicitLeague || '').trim()
+    if (trimmed) return trimmed
+    if (this.lastLeague) return this.lastLeague
+    const urls = [
+      'https://poe.ninja/poe1/api/economy/leagues',
+      'https://poe.ninja/api/data/getindexstate'
+    ]
+    for (const url of urls) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 8000)
+      timer.unref?.()
+      try {
+        const res = await this.fetchImpl(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal
+        })
+        if (res?.ok) {
+          const leagues = parsePoeNinjaLeagues(await res.json())
+          if (leagues.length) return pickDefaultInternationalLeague(leagues)
+        }
+      } catch {
+        // 回退下一个候选或 Standard
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    return 'Standard'
   }
 
   get cacheFile() { return path.join(this.storageRoot, 'prices.json') }
@@ -218,8 +453,18 @@ export class CraftingPriceService {
     await mkdir(this.storageRoot, { recursive: true })
     try {
       const cached = JSON.parse(await readFile(this.cacheFile, 'utf8'))
-      this.records = cached.records.map((record, index) => ({ ...normalizePriceRecord(record, index), source: record.source, validationError: record.validationError || '', warning: record.warning || '' }))
-      this.fetchedAt = Number(cached.fetchedAt) || 0
+      const cachedServer = cached.serverId || 'cn'
+      if (!this.server || cachedServer === this.serverMode()) {
+        this.records = (cached.records || []).map((record, index) => ({
+          ...normalizePriceRecord(record, index),
+          source: record.source,
+          validationError: record.validationError || '',
+          warning: record.warning || ''
+        }))
+        this.fetchedAt = Number(cached.fetchedAt) || 0
+        this.lastDcRate = Number(cached.dcRate) || 0
+        this.lastLeague = String(cached.league || '')
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.logger?.warn?.('[crafting/priceService] 读取本地价格缓存失败，已回退为空缓存:', error?.message || error)
@@ -239,31 +484,99 @@ export class CraftingPriceService {
     return String(league || this.getLeague?.() || '').trim()
   }
 
-  async refresh({ force = false, league = '' } = {}) {
-    const targetLeague = this.resolveLeague(league)
-    if (isChallengeCurrencyIsolatedLeague(targetLeague)) {
-      return this.getSnapshot({ league: targetLeague })
-    }
-    if (!force && this.relevantRecords().length && this.now() - this.fetchedAt < CACHE_TTL_MS) {
-      return this.getSnapshot({ league: targetLeague })
-    }
-    let rawNormalized
+  async _fetchCnPrices({ targetLeague, force }) {
+    let rawNormalized = []
+    let detectedDcRate = 0
     if (this.cnPriceDbProvider && typeof this.cnPriceDbProvider.fetchCurrencySummary === 'function') {
       const summary = await this.cnPriceDbProvider.fetchCurrencySummary({ league: targetLeague, force })
       if (summary?.isolated) {
-        return this.getSnapshot({ league: targetLeague, forceIsolated: true })
+        return { isolated: true, records: [], dcRate: 0 }
       }
       rawNormalized = normalizeCnSnapshotPrices(summary)
-    } else {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), 12000)
+      if (Number(summary?.divineChaosRate) > 0) {
+        detectedDcRate = Number(summary.divineChaosRate)
+      }
+
+      // 合并国服价格库众包/仓库类耗材（例如野兽 beast:*、特殊共振器等）
+      let catalog = null
       try {
-        const response = await this.fetchImpl(cnPriceSnapshotUrl(this.config), { signal: controller.signal })
-        if (!response.ok) throw new Error(`价格服务返回 HTTP ${response.status}`)
-        rawNormalized = normalizeSummaryPrices(await response.json())
-      } finally { clearTimeout(timer) }
+        if (typeof this.cnPriceDbProvider.getCatalog === 'function') {
+          catalog = await this.cnPriceDbProvider.getCatalog({ league: targetLeague, force })
+        } else if (typeof this.cnPriceDbProvider.getCachedCatalogSync === 'function') {
+          catalog = this.cnPriceDbProvider.getCachedCatalogSync(targetLeague)
+        } else if (typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
+          catalog = await this.cnPriceDbProvider.loadCachedCatalog(targetLeague)
+        }
+      } catch (error) {
+        this.logger?.warn?.('[crafting/priceService] 读取国服价格库扩展目录失败，仅保留浮士德通货快照:', error?.message || error)
+      }
+
+      if (catalog && !catalog.isolatedLeague) {
+        if (!(detectedDcRate > 0) && Number(catalog.chaosPerDivine) > 0) {
+          detectedDcRate = Number(catalog.chaosPerDivine)
+        }
+        const catalogRecords = normalizeCatalogExactPrices(catalog, {
+          sourcePrefix: 'cn-price-db:catalog',
+          preferChineseName: true,
+          observedAtFallback: summary?.cleanedAt || ''
+        })
+        rawNormalized = deduplicateRecordsByResourceId([...rawNormalized, ...catalogRecords])
+      }
+      return { isolated: false, records: rawNormalized, dcRate: detectedDcRate }
     }
-    const nextRecords = filterCraftingPrices(rawNormalized, this.getRequiredResources())
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 12000)
+    try {
+      const response = await this.fetchImpl(cnPriceSnapshotUrl(this.config), { signal: controller.signal })
+      if (!response.ok) throw new Error(`价格服务返回 HTTP ${response.status}`)
+      const payload = await response.json()
+      rawNormalized = normalizeSummaryPrices(payload)
+      if (Number(payload?.currency?.divineChaosRate) > 0) {
+        detectedDcRate = Number(payload.currency.divineChaosRate)
+      }
+      return { isolated: false, records: rawNormalized, dcRate: detectedDcRate }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async _fetchInternationalPrices({ targetLeague, force }) {
+    const effectiveLeague = await this._resolveInternationalLeague(targetLeague)
+    const provider = this._resolvePoeNinjaProvider()
+    const catalog = await provider.fetchLeaguePrices({ league: effectiveLeague, force })
+    const records = normalizePoeNinjaCatalogPrices(catalog, { preferChineseName: true })
+    const dcRate = Number(catalog?.chaosPerDivine) > 0 ? Number(catalog.chaosPerDivine) : 0
+    return {
+      isolated: false,
+      league: catalog?.league || effectiveLeague,
+      records,
+      dcRate
+    }
+  }
+
+  async refresh({ force = false, league = '' } = {}) {
+    const targetLeague = this.resolveLeague(league)
+    if (this.isIsolatedLeague(targetLeague)) {
+      return this.getSnapshot({ league: targetLeague })
+    }
+    const sameLeague = !targetLeague || !this.lastLeague || targetLeague === this.lastLeague
+    if (!force && sameLeague && this.relevantRecords().length && this.now() - this.fetchedAt < CACHE_TTL_MS) {
+      return this.getSnapshot({ league: targetLeague || this.lastLeague })
+    }
+
+    let fetched
+    if (this.serverMode() === 'international') {
+      fetched = await this._fetchInternationalPrices({ targetLeague, force })
+    } else {
+      fetched = await this._fetchCnPrices({ targetLeague, force })
+    }
+
+    if (fetched.isolated) {
+      return this.getSnapshot({ league: targetLeague, forceIsolated: true })
+    }
+
+    const nextRecords = filterCraftingPrices(fetched.records, this.getRequiredResources())
     const previousValid = usableRemoteCount(this.relevantRecords(), this.now())
     const nextValid = usableRemoteCount(nextRecords, this.now())
     const suspiciousThreshold = Math.max(1, Math.floor(previousValid * 0.3))
@@ -271,10 +584,21 @@ export class CraftingPriceService {
       throw new Error(`价格服务有效价格异常（${previousValid} → ${nextValid}），已保留上次有效缓存`)
     }
     if (!nextRecords.length || nextValid === 0) throw new Error('价格服务没有返回有效价格，已保留上次有效缓存')
+
     this.records = nextRecords
     this.fetchedAt = this.now()
-    await writeFile(this.cacheFile, JSON.stringify({ fetchedAt: this.fetchedAt, records: this.records }, null, 2))
-    return this.getSnapshot({ league: targetLeague })
+    this.lastLeague = String(fetched.league || targetLeague || this.lastLeague || '')
+    if (Number(fetched.dcRate) > 0) {
+      this.lastDcRate = Number(fetched.dcRate)
+    }
+    await writeFile(this.cacheFile, JSON.stringify({
+      serverId: this.serverMode(),
+      league: this.lastLeague,
+      dcRate: this.lastDcRate || null,
+      fetchedAt: this.fetchedAt,
+      records: this.records
+    }, null, 2))
+    return this.getSnapshot({ league: this.lastLeague || targetLeague })
   }
 
   async setOverride(resourceId, chaosValue) {
@@ -292,37 +616,58 @@ export class CraftingPriceService {
     return this.getSnapshot()
   }
 
+  _resolveEffectiveDcRate(convertedRecords = [], isolated = false) {
+    const manualDivine = resolveOverrideValue(this.overrides, 'currency:divine')
+    if (manualDivine > 0) return manualDivine
+    if (isolated) return null
+    const divineRecord = convertedRecords.find((r) => r.resourceId === 'currency:divine' && r.valid && Number(r.chaosValue) > 0)
+    if (divineRecord) return Number(divineRecord.chaosValue)
+    if (Number(this.lastDcRate) > 0) return Number(this.lastDcRate)
+    return null
+  }
+
   getSnapshot({ league = '', forceIsolated = false } = {}) {
-    const targetLeague = this.resolveLeague(league)
-    const isolated = forceIsolated || isChallengeCurrencyIsolatedLeague(targetLeague)
+    const serverId = this.serverMode()
+    const targetLeague = this.resolveLeague(league) || (serverId === 'international' ? this.lastLeague : '')
+    const isolated = forceIsolated || this.isIsolatedLeague(targetLeague)
     if (isolated) {
       const overrideRecords = Object.entries(this.overrides)
         .filter(([, value]) => Number(value) > 0)
-        .map(([resourceId, value]) => ({
-          resourceId,
-          itemName: resourceId,
-          chaosValue: Number(value),
-          valid: true,
-          source: 'override',
-          reason: '',
-          warning: ''
-        }))
+        .map(([resourceId, value]) => {
+          const entry = getCraftingResourceById(resourceId)
+          return {
+            resourceId,
+            itemName: entry?.nameCn || resourceId,
+            chaosValue: Number(value),
+            valid: true,
+            source: 'override',
+            reason: '',
+            warning: ''
+          }
+        })
       return {
         fetchedAt: 0,
+        serverId,
         isolated: true,
         league: targetLeague,
+        dcRate: this._resolveEffectiveDcRate([], true),
         records: overrideRecords,
         overrides: { ...this.overrides },
         warning: `当前赛季「${targetLeague || '非标准挑战区'}」不套用挑战赛季浮士德通货行情，仅使用本地手动覆盖价格。`
       }
     }
+    const convertedRecords = convertPricesToChaos(this.relevantRecords(), this.overrides, this.now())
     return {
       fetchedAt: this.fetchedAt,
+      serverId,
       isolated: false,
       league: targetLeague,
-      records: convertPricesToChaos(this.relevantRecords(), this.overrides, this.now()),
+      dcRate: this._resolveEffectiveDcRate(convertedRecords, false),
+      records: convertedRecords,
       overrides: { ...this.overrides },
-      warning: '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。'
+      warning: serverId === 'international'
+        ? '国际服耗材价格来自 poe.ninja 当前赛季快照，仅供参考；底材成本单独计算。'
+        : '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。'
     }
   }
 }

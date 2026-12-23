@@ -266,8 +266,8 @@ test('珠宝匠、幻色与链接石分别维护孔位不变量及各自不应�
   const fused = applyManualCurrency(dataset, current, 'currency:fusing')
   assert.deepEqual(fused.session.state.sockets.map((socket) => socket.color), colorsBefore)
   assert.equal(new Set(fused.session.state.links.flat()).size, fused.session.state.sockets.length)
-  assert.equal(currency(fused.session, 'currency:jewellers').probabilityModel, 'poe1-3.29-community-v2')
-  assert.equal(currency(fused.session, 'currency:fusing').probabilityModel, 'poe1-3.29-community-v2')
+  assert.equal(currency(fused.session, 'currency:jewellers').probabilityModel, 'poe1-3.30.0-community-v2')
+  assert.equal(currency(fused.session, 'currency:fusing').probabilityModel, 'poe1-3.30.0-community-v2')
 })
 
 test('祝福石重掷可变普通固有词缀且不改变种类', () => {
@@ -407,7 +407,7 @@ test('孔色按属性需求偏向且无需求等权', () => {
 })
 
 test('珠宝匠和链接经验模型版本化且品质单调改善高结果权重', () => {
-  assert.match(SOCKET_MODEL_VERSION, /3\.29/)
+  assert.match(SOCKET_MODEL_VERSION, /3\.30\.0/)
   assert.ok(socketCountWeights(6, 20).at(-1).weight > socketCountWeights(6, 0).at(-1).weight)
   assert.ok(linkSizeWeights(6, 20).at(-1).weight > linkSizeWeights(6, 0).at(-1).weight)
   assert.notEqual(rollSocketCount(4, 0, 1, () => 0), 1)

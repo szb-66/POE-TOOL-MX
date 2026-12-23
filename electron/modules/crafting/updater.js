@@ -4,7 +4,7 @@ import path from 'node:path'
 import { CRAFTING_SCHEMA_VERSION, normalizeCraftingDataset, stableCraftingId } from './model.js'
 import { POEDB_BASE_PAGES, POEDB_MODIFIER_PAGES, SPECIAL_MODIFIER_PROFILES } from './poedbSources.js'
 import { createFossilCrafts } from './fossilRules.js'
-import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
 async function fetchOrThrow(fetchImpl, url, signal) {
   let lastError
@@ -23,7 +23,7 @@ async function fetchOrThrow(fetchImpl, url, signal) {
 }
 
 function detectLeague(html) {
-  if (String(html).includes(SEASON_BASELINE.league)) return SEASON_BASELINE.league
+  if (String(html).includes(CRAFTING_SEASON_BASELINE.league)) return CRAFTING_SEASON_BASELINE.league
   const matches = [...html.matchAll(/<img[^>]+alt="([^"]+)"[^>]+(?:league|League|Allflame|Mirage|Settlers|Mercenaries)/gi)]
   return matches[0]?.[1] || 'current'
 }

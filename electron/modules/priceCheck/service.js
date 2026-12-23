@@ -10,7 +10,7 @@ import {
   UNSUPPORTED_POE2_ITEM_MESSAGE,
   detectPoe2ItemText
 } from '../../../shared/poe2ItemDetection.js'
-import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { isPermanentLeagueName, PRICE_CHECK_CLASSIC_INFLUENCES, resolvePriceCheckCategory } from '../../../shared/priceCheckMetadata.js'
 import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { applyOriginalModifierText } from './displayText.js'
 import { applyGameTextPresentation } from './gameText.js'
@@ -377,6 +377,163 @@ export function buildPriceDistribution(entries, accountName = '', dcRate = null,
     converted: canConvert,
     groups: points,
     disclaimer: '已抓取挂单样本分布，不代表全部挂单或实际成交价'
+  }
+}
+
+function convertQuoteCurrencyToChaos(amount, currency, dcRateValue) {
+  const num = Number(amount)
+  if (!(Number.isFinite(num) && num > 0)) return null
+  const key = String(currency || '').trim().toLowerCase()
+  if (key === 'chaos') return num
+  if (key === 'divine') return dcRateValue > 0 ? num * dcRateValue : null
+  if (key === 'alch' || key === 'alchemy') return num * 0.15
+  if (key === 'alt' || key === 'alteration') return num * 0.1
+  if (key === 'regal' || key === 'scour' || key === 'scouring' || key === 'blessed') return num * 0.5
+  if (key === 'exalted') return dcRateValue > 0 ? num * Math.min(25, Math.max(5, dcRateValue * 0.08)) : null
+  return null
+}
+
+function computeBottomTrimmedMedian(sortedValues = []) {
+  const rawCount = sortedValues.length
+  if (!rawCount) return { value: null, sampleCount: 0 }
+  const dropLowCount = rawCount >= 8
+    ? Math.min(2, Math.floor(rawCount * 0.2))
+    : (rawCount >= 5 ? 1 : 0)
+  const afterLowTrim = sortedValues.slice(dropLowCount)
+  const anchor = medianSorted(afterLowTrim)
+  const core = anchor > 0
+    ? afterLowTrim.filter((v) => v >= anchor * 0.5 && v <= anchor * 2.2)
+    : afterLowTrim
+  const finalPool = core.length >= 2 ? core : afterLowTrim
+  const med = medianSorted(finalPool)
+  return {
+    value: med > 0 ? med : null,
+    sampleCount: finalPool.length
+  }
+}
+
+function extractQuoteListingSummaryLines(entry, listingLocalizer = null) {
+  const item = entry?.item
+  if (!item || typeof item !== 'object') return []
+  const localizeLine = (line) => {
+    const raw = String(line || '').trim()
+    if (!raw) return ''
+    if (listingLocalizer && typeof listingLocalizer.translateLine === 'function') {
+      try {
+        return listingLocalizer.translateLine(raw) || raw
+      } catch {
+        return raw
+      }
+    }
+    return raw
+  }
+  const lines = []
+  for (const mod of item.fracturedMods || []) {
+    const t = localizeLine(mod)
+    if (t) lines.push(`[破裂] ${t}`)
+  }
+  for (const mod of item.implicitMods || []) {
+    const t = localizeLine(mod)
+    if (t) lines.push(t)
+  }
+  for (const mod of item.explicitMods || []) {
+    const t = localizeLine(mod)
+    if (t) lines.push(t)
+  }
+  for (const mod of item.craftedMods || []) {
+    const t = localizeLine(mod)
+    if (t) lines.push(`[工艺] ${t}`)
+  }
+  return lines.slice(0, 8)
+}
+
+export function computeInstantMarketQuoteSummary(entries = [], {
+  accountName = '',
+  dcRate = null,
+  currencyLabels = {},
+  listingLocalizer = null
+} = {}) {
+  const dcRateValue = Number(dcRate) > 0 ? Number(dcRate) : 0
+  const seenSellers = new Set()
+  const usableListings = []
+
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const price = entry?.listing?.price
+    const amount = Number(price?.amount)
+    const currency = String(price?.currency || '').trim().toLowerCase()
+    if (!(Number.isFinite(amount) && amount > 0 && currency)) continue
+
+    const account = entry?.listing?.account || {}
+    const sellerAccount = String(account.name || '')
+    if (accountName && sellerAccount === accountName) continue
+
+    const sellerKey = String(account.name || account.lastCharacterName || entry?.id || '')
+    if (sellerKey && seenSellers.has(sellerKey)) continue
+    if (sellerKey) seenSellers.add(sellerKey)
+
+    const chaosEquiv = convertQuoteCurrencyToChaos(amount, currency, dcRateValue)
+    const indexedAt = String(entry?.listing?.indexed || '')
+    const currencyLabel = String(currencyLabels?.[currency] || currency)
+
+    usableListings.push({
+      id: String(entry?.id || ''),
+      chaosValue: chaosEquiv !== null ? Number(chaosEquiv.toFixed(1)) : null,
+      priceAmount: amount,
+      priceCurrency: currency,
+      amount,
+      currency,
+      currencyLabel,
+      accountName: sellerAccount,
+      characterName: String(account.lastCharacterName || ''),
+      seller: sellerKey,
+      indexedAt,
+      indexed: indexedAt,
+      itemLevel: Number(entry?.item?.ilvl) || null,
+      instantBuyout: true,
+      summaryLines: extractQuoteListingSummaryLines(entry, listingLocalizer)
+    })
+  }
+
+  const sortedChaos = usableListings
+    .map((item) => item.chaosValue)
+    .filter((val) => val !== null && val > 0)
+    .sort((a, b) => a - b)
+
+  if (sortedChaos.length > 0) {
+    const trimmed = computeBottomTrimmedMedian(sortedChaos)
+    const referenceChaos = trimmed.value !== null ? Number(trimmed.value.toFixed(1)) : null
+    const referenceDivine = referenceChaos !== null && dcRateValue > 0
+      ? Number((referenceChaos / dcRateValue).toFixed(2))
+      : null
+    return {
+      referenceChaos,
+      referenceDivine,
+      sampleCount: trimmed.sampleCount,
+      listings: usableListings.slice(0, 5)
+    }
+  }
+
+  // 当 D:C 汇率暂未就绪但挂单以神圣石标价时，仍可返回神圣石一口价参考
+  const sortedDivine = usableListings
+    .filter((item) => item.priceCurrency === 'divine')
+    .map((item) => item.priceAmount)
+    .sort((a, b) => a - b)
+
+  if (sortedDivine.length > 0) {
+    const trimmedDiv = computeBottomTrimmedMedian(sortedDivine)
+    return {
+      referenceChaos: null,
+      referenceDivine: trimmedDiv.value !== null ? Number(trimmedDiv.value.toFixed(2)) : null,
+      sampleCount: trimmedDiv.sampleCount,
+      listings: usableListings.slice(0, 5)
+    }
+  }
+
+  return {
+    referenceChaos: null,
+    referenceDivine: null,
+    sampleCount: 0,
+    listings: usableListings.slice(0, 5)
   }
 }
 
@@ -2948,5 +3105,371 @@ export class PriceCheckService {
     }
     this.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.EXTERNAL_ACTION)
     return { opened: true }
+  }
+
+  _parseHeadless(rawText, options = {}) {
+    const inputRaw = String(rawText || '').trim()
+    if (!inputRaw || isClipboardCaptureSentinel(inputRaw)) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少可识别的装备文本')
+    }
+    const poe2Match = detectPoe2ItemText(inputRaw)
+    if (poe2Match) {
+      throw new ChaosRecipeError(UNSUPPORTED_POE2_ITEM_CODE, UNSUPPORTED_POE2_ITEM_MESSAGE, {
+        reason: poe2Match.reason,
+        line: poe2Match.line
+      })
+    }
+
+    let input = inputRaw
+    let lineMappings = []
+    if (this.client?.server?.id === 'international') {
+      const revision = String(this.localizationRevisionProvider?.() || '')
+      if (revision !== this.localizationRevision) {
+        this.localizationRevision = revision
+        this.localizationResolver = null
+        this.listingLocalizer = null
+        this.mercenaryResolver = null
+        this.localizedCurrencyCache.clear()
+      }
+      if (/[\u3400-\u9fff]/u.test(input)) {
+        this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider?.() || [])
+        if (!this.callRule('isMercenaryWarrantText', input)) {
+          const resolved = this.localizationResolver.resolve(input, {
+            normalizeStatSigns: true,
+            catalog: this.catalog,
+            allowUnresolvedModifiers: true
+          })
+          if (resolved?.text) {
+            input = resolved.text
+            lineMappings = resolved.lineMappings || []
+          }
+        }
+      }
+    }
+
+    const item = this.callRule('parseItemInfo', input)
+    if (!item) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '无法解析询价物品文本')
+    }
+    if (item.category === '盾牌') {
+      item.category = '盾'
+    }
+
+    const model = this.callRule(
+      'createPriceCheckModel',
+      structuredClone(item),
+      this.catalog,
+      options,
+      null,
+      null
+    )
+    if (lineMappings.length) {
+      this.callRule('applyOriginalModifierText', model, lineMappings)
+    }
+    if (!model.identity?.category && item.category) {
+      const resolvedCat = resolvePriceCheckCategory(item.category)
+      if (resolvedCat) {
+        model.identity = {
+          ...model.identity,
+          category: resolvedCat.category,
+          categoryLabel: resolvedCat.categoryLabel
+        }
+      }
+    }
+    return model
+  }
+
+  /**
+   * 无头查询官方市集「仅可立即购买（异步商人一口价）」挂单：
+   * - 绝不打开、关闭或修改查价悬浮窗与 this.latest；
+   * - 硬性固定 status: 'instant'（query.query.status.option === 'securable'）；
+   * - 支持 exactBase: false 去除具体底材限制、保留同装备大类过滤。
+   */
+  async quoteInstantMarket({
+    itemText,
+    league = '',
+    exactBase = true,
+    statThresholds = null,
+    minItemLevel = null,
+    rarityFilter = null,
+    stateFilters = null,
+    dcRateOverride = null,
+    signal
+  } = {}) {
+    const useExactBase = exactBase !== false
+    const targetLeague = String(
+      league ||
+      this.runtime.league ||
+      this.auth?.getStatus?.()?.league ||
+      ''
+    ).trim()
+
+    const resolveDcValue = () => {
+      const overrideNum = Number(dcRateOverride)
+      if (Number.isFinite(overrideNum) && overrideNum > 0) return overrideNum
+      const current = this.currentDcRate(targetLeague)
+      const val = Number(current?.value)
+      return Number.isFinite(val) && val > 0 ? val : null
+    }
+
+    let dcRateValue = resolveDcValue()
+    const makeEmptyResponse = (quoteStatus, message = '', extra = {}) => ({
+      ok: quoteStatus === 'ok' || quoteStatus === 'empty',
+      quoteStatus,
+      statusMode: 'instant',
+      exactBase: useExactBase,
+      league: targetLeague,
+      matchedTotal: 0,
+      referenceChaos: null,
+      referenceDivine: null,
+      dcRate: dcRateValue,
+      sampleCount: 0,
+      listings: [],
+      tradeUrl: '',
+      ...(message ? { message } : {}),
+      ...extra
+    })
+
+    const authStatus = this.auth?.getStatus?.() || {}
+    if (!authStatus.authenticated) {
+      return makeEmptyResponse(
+        'auth_required',
+        `请先在「设置 → 账号与赛季」中登录${this.client?.server?.label || '官方'}市集账号`
+      )
+    }
+    if (!targetLeague) {
+      return makeEmptyResponse(
+        'auth_required',
+        `请先选择${this.client?.server?.label || '当前'}赛季后再查询市集一口价`
+      )
+    }
+
+    if (!(dcRateValue > 0) && !this.isIsolatedDcLeague(targetLeague)) {
+      await this.refreshDcRate(targetLeague, { allowTradeSampleFallback: false }).catch(() => null)
+      dcRateValue = resolveDcValue()
+    }
+
+    // 硬性约束：强制 status: 'instant'（仅可立即购买 securable）
+    const options = this.callRule('sanitizePriceCheckOptions', {
+      status: 'instant',
+      collapseListings: true,
+      initialSelection: 'all'
+    })
+
+    let model
+    try {
+      model = this._parseHeadless(itemText, options)
+    } catch (error) {
+      return makeEmptyResponse('error', error?.message || '目标物品无法构建市集查询')
+    }
+
+    const classicInfluenceIds = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map((inf) => inf.statId))
+    const hasNonPseudoStats = (model.stats || []).some((stat) => stat.type !== 'pseudo' && stat.enabled)
+    if (hasNonPseudoStats) {
+      for (const stat of model.stats || []) {
+        if (stat.type === 'pseudo' && !classicInfluenceIds.has(stat.id)) {
+          stat.enabled = false
+        }
+      }
+    }
+
+    if (Array.isArray(statThresholds)) {
+      for (const threshold of statThresholds) {
+        if (!threshold || typeof threshold !== 'object') continue
+        const targetStat = (model.stats || []).find((s) =>
+          (threshold.id && s.id === threshold.id) ||
+          (threshold.key && s.key === threshold.key) ||
+          (threshold.text && s.text === threshold.text)
+        )
+        if (!targetStat) continue
+        if (typeof threshold.enabled === 'boolean') targetStat.enabled = threshold.enabled
+        if (threshold.min === null) targetStat.min = undefined
+        else if (Number.isFinite(Number(threshold.min))) targetStat.min = Number(threshold.min)
+        if (threshold.max === null) targetStat.max = undefined
+        else if (Number.isFinite(Number(threshold.max))) targetStat.max = Number(threshold.max)
+      }
+    } else if (statThresholds && typeof statThresholds === 'object') {
+      for (const [statKey, spec] of Object.entries(statThresholds)) {
+        const targetStat = (model.stats || []).find((s) => s.id === statKey || s.key === statKey)
+        if (!targetStat) continue
+        if (typeof spec === 'number' && Number.isFinite(spec)) {
+          targetStat.min = spec
+        } else if (spec && typeof spec === 'object') {
+          if (typeof spec.enabled === 'boolean') targetStat.enabled = spec.enabled
+          if (spec.min === null) targetStat.min = undefined
+          else if (Number.isFinite(Number(spec.min))) targetStat.min = Number(spec.min)
+          if (spec.max === null) targetStat.max = undefined
+          else if (Number.isFinite(Number(spec.max))) targetStat.max = Number(spec.max)
+        }
+      }
+    }
+
+    if (Number.isFinite(Number(minItemLevel)) && Number(minItemLevel) > 0) {
+      const targetIlvl = Math.trunc(Number(minItemLevel))
+      model.properties = Array.isArray(model.properties) ? model.properties : []
+      const ilvlProp = model.properties.find((prop) => prop.id === 'misc.itemLevel')
+      if (ilvlProp) {
+        ilvlProp.enabled = true
+        ilvlProp.min = targetIlvl
+        ilvlProp.max = undefined
+      } else {
+        model.properties.push({
+          id: 'misc.itemLevel',
+          label: '物品等级',
+          value: targetIlvl,
+          enabled: true,
+          min: targetIlvl,
+          max: undefined
+        })
+      }
+    }
+
+    if (rarityFilter) {
+      model.rarityFilter = rarityFilter
+    }
+    if (stateFilters && typeof stateFilters === 'object') {
+      model.stateFilters = { ...(model.stateFilters || {}), ...stateFilters }
+    }
+
+    if (!useExactBase) {
+      if (!model.identity?.category) {
+        return makeEmptyResponse('error', '无法识别该装备的物品大类，暂不支持放宽至同类别查询')
+      }
+      model.identity = {
+        ...model.identity,
+        name: '',
+        type: '',
+        nameEnabled: false
+      }
+      delete model.identity.queryName
+      delete model.identity.queryType
+    } else if (model.identity) {
+      model.identity = {
+        ...model.identity,
+        nameEnabled: true
+      }
+    }
+
+    let effectiveQuery
+    try {
+      effectiveQuery = this.callRule('buildOfficialTradeQuery', model, options)
+    } catch (error) {
+      return makeEmptyResponse('error', error?.message || '构建官方市集查询失败')
+    }
+
+    // 兜底不变量：确保任何分支下均固定为仅可立即购买（securable）
+    effectiveQuery.query ||= {}
+    effectiveQuery.query.status = { option: 'securable' }
+    if (!useExactBase) {
+      delete effectiveQuery.query.type
+      delete effectiveQuery.query.name
+    }
+
+    try {
+      let search
+      try {
+        search = await this.client.search(targetLeague, effectiveQuery, { signal })
+      } catch (error) {
+        if (useExactBase && isUnknownBaseTypeError(error) && effectiveQuery.query?.type && effectiveQuery.query?.filters?.type_filters?.filters?.category?.option) {
+          effectiveQuery = withoutBaseType(effectiveQuery)
+          delete effectiveQuery.query.name
+          search = await this.client.search(targetLeague, effectiveQuery, { signal })
+        } else {
+          throw error
+        }
+      }
+
+      const queryId = search?.id ? encodeTradeQueryId(search.id) : ''
+      const origin = this.client?.origin || this.client?.server?.origin || POE_CN_TRADE_ORIGIN
+      const tradeUrl = queryId
+        ? `${origin}/trade/search/${encodeURIComponent(targetLeague)}/${queryId}`
+        : ''
+      const allIds = resultIds(search)
+      const matchedTotal = Number.isFinite(Number(search?.total))
+        ? Number(search.total)
+        : allIds.length
+      const ids = allIds.slice(0, 10)
+
+      if (!ids.length || matchedTotal <= 0) {
+        return {
+          ok: true,
+          quoteStatus: 'empty',
+          statusMode: 'instant',
+          exactBase: useExactBase,
+          league: targetLeague,
+          matchedTotal: 0,
+          referenceChaos: null,
+          referenceDivine: null,
+          dcRate: dcRateValue,
+          sampleCount: 0,
+          listings: [],
+          tradeUrl,
+          message: useExactBase
+            ? '严格同底材暂无可立即购买一口价挂单，可放宽至同装备类别重查'
+            : '同装备类别下暂无符合条件的可立即购买一口价挂单'
+        }
+      }
+
+      const fetched = await this.client.fetch(search.id, ids, { signal, league: targetLeague })
+      const rawEntries = Array.isArray(fetched?.result) ? fetched.result.filter(Boolean) : []
+      const summary = computeInstantMarketQuoteSummary(rawEntries, {
+        accountName: String(authStatus.accountName || ''),
+        dcRate: dcRateValue,
+        currencyLabels: this.catalog?.currencyLabels || {},
+        listingLocalizer: this.serverMode() === 'international' ? this.getListingLocalizer() : null
+      })
+
+      const hasValidReference = summary.referenceChaos !== null || summary.referenceDivine !== null
+      return {
+        ok: true,
+        quoteStatus: hasValidReference ? 'ok' : 'empty',
+        statusMode: 'instant',
+        exactBase: useExactBase,
+        league: targetLeague,
+        matchedTotal,
+        referenceChaos: summary.referenceChaos,
+        referenceDivine: summary.referenceDivine,
+        dcRate: dcRateValue,
+        sampleCount: summary.sampleCount,
+        listings: summary.listings,
+        tradeUrl,
+        message: hasValidReference ? '' : '匹配挂单均缺少可折算的一口价标价'
+      }
+    } catch (error) {
+      if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
+        await this.auth?.expire?.()
+      }
+      const code = String(error?.code || '').toUpperCase()
+      const httpStatus = Number(error?.details?.status ?? error?.status)
+      if (
+        code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+        code === 'RATE_LIMITED' ||
+        httpStatus === 429
+      ) {
+        return makeEmptyResponse(
+          'rate_limited',
+          error?.message || '官方市集请求触发限流，已跳过实时询价并继续展示自制路径',
+          { retryAfter: Number(error?.details?.retryAfter) || null }
+        )
+      }
+      if (
+        code === CHAOS_ERROR_CODES.UNAUTHENTICATED ||
+        code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+        code === 'ACCESS_DENIED' ||
+        httpStatus === 401 ||
+        httpStatus === 403
+      ) {
+        return makeEmptyResponse(
+          'auth_required',
+          error?.message || '官方市集登录会话已失效，请重新登录后再查一口价'
+        )
+      }
+      return makeEmptyResponse(
+        'error',
+        error?.name === 'AbortError'
+          ? '市集询价已取消'
+          : (error?.message || '官方市集询价失败')
+      )
+    }
   }
 }

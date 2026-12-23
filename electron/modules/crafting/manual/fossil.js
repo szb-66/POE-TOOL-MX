@@ -27,13 +27,21 @@ function hollowCandidates(dataset, base, session, state = emptyRareState(session
     .filter(({ modifier }) => modifier.groupId === 'AbyssJewelSocket')
 }
 
+export const GLYPHIC_CORRUPTED_ESSENCE_IDS = Object.freeze([
+  'Essence_of_Hysteria',
+  'Essence_of_Insanity',
+  'Essence_of_Horror',
+  'Essence_of_Delirium'
+])
+const CORRUPTED_ESSENCE_ID_SET = new Set(GLYPHIC_CORRUPTED_ESSENCE_IDS)
+
 function glyphicCandidates(dataset, base, session, state = emptyRareState(session)) {
   const occupied = new Set([...state.prefixes, ...state.suffixes].map((entry) => entry.groupId))
   return dataset.modifiers.flatMap((modifier) => {
     if (modifier.source !== 'essence' || occupied.has(modifier.groupId) || !modifierMatchesBase(modifier, base, session.variant)) return []
     const key = modifier.affixType === 'prefix' ? 'prefixes' : 'suffixes'
     if (state[key].length >= base.maxAffixes[modifier.affixType]) return []
-    return modifier.tiers.filter((tier) => tier.requiredLevel <= session.itemLevel && tier.sourceItem?.tier === 8)
+    return modifier.tiers.filter((tier) => tier.requiredLevel <= session.itemLevel && CORRUPTED_ESSENCE_ID_SET.has(tier.sourceItem?.id))
       .map((tier) => ({ modifier, tier, weight: Math.max(1, tier.weight || 1) }))
   })
 }

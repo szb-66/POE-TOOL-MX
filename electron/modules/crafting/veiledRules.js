@@ -1,5 +1,5 @@
 import { bucketModifierFamilies, pickWeighted } from './actionProviders.js'
-import { clearMutableAffixes, eligibleModifierTiers, mutableAffixes } from './craftState.js'
+import { clearMutableAffixes, effectiveLockedCount, eligibleModifierTiers, mutableAffixes } from './craftState.js'
 import { findBaseById } from './datasetIndex.js'
 import { normalizeCraftState } from './model.js'
 import { modifierMatchesBase } from './variantRules.js'
@@ -134,7 +134,7 @@ function hasVeiledOrCraftedVersion(dataset, session) {
   return affixes.some((affix) => affix.source === 'crafted' && veiledGroups.has(affix.groupId))
 }
 
-function availablePositions(dataset, session, state) {
+export function availableVeiledPositions(dataset, session, state) {
   const base = findBaseById(dataset, session.baseId)
   if (!base) return []
   return ['prefix', 'suffix'].filter((affixType) => {
@@ -144,15 +144,18 @@ function availablePositions(dataset, session, state) {
   })
 }
 
-export function veiledExaltedOutcomes(dataset, session) {
+export function veiledExaltedOutcomes(dataset, session, rng = null) {
   if (hasVeiledOrCraftedVersion(dataset, session)) return []
-  return mutableAffixes(session.state, { respectMeta: true }).flatMap((selected) => {
+  const candidates = rng
+    ? mutableAffixes(session.state, { respectMeta: true, rng })
+    : mutableAffixes(session.state, { respectMeta: true })
+  return candidates.flatMap((selected) => {
     const state = normalizeCraftState(session.state)
     const key = selected.type === 'prefix' ? 'prefixes' : 'suffixes'
     const index = session.state[key].indexOf(selected.entry)
     if (index < 0) return []
     state[key].splice(index, 1)
-    const positions = availablePositions(dataset, session, state)
+    const positions = availableVeiledPositions(dataset, session, state)
     return positions.length ? [{ removeType: selected.type, removeIndex: index, positions }] : []
   })
 }
@@ -166,19 +169,21 @@ export function veiledExaltedUnavailableReason(dataset, session, outcomes = null
   return ''
 }
 
-export function veiledChaosPositions(dataset, session) {
+export function veiledChaosPositions(dataset, session, rng = () => 0) {
   const state = normalizeCraftState(session.state)
-  clearMutableAffixes(state)
+  clearMutableAffixes(state, rng)
   state.rarity = 'rare'
-  return availablePositions(dataset, session, state)
+  return availableVeiledPositions(dataset, session, state)
 }
 
 export function veiledChaosUnavailableReason(dataset, session, positions = null) {
   if (session.state.corrupted) return '已腐化物品不能使用加密混沌石'
   if (session.state.rarity !== 'rare') return '加密混沌石只能用于稀有物品'
+  const prefixNonFrac = session.state.prefixes.filter((entry) => !entry.fractured)
+  const suffixNonFrac = session.state.suffixes.filter((entry) => !entry.fractured)
   const protectedAffixes = [
-    ...(session.state.meta.prefixesLocked ? session.state.prefixes : []),
-    ...(session.state.meta.suffixesLocked ? session.state.suffixes : [])
+    ...(prefixNonFrac.length <= effectiveLockedCount(session.state, 'prefix') ? session.state.prefixes : session.state.prefixes.filter((entry) => entry.fractured)),
+    ...(suffixNonFrac.length <= effectiveLockedCount(session.state, 'suffix') ? session.state.suffixes : session.state.suffixes.filter((entry) => entry.fractured))
   ]
   if (protectedAffixes.some((affix) => affix.veiled || affix.source === 'veiled-pending' || affix.source === 'veiled')) {
     return '前后缀锁会保留已有加密词缀，不能再保证第二条加密词缀'

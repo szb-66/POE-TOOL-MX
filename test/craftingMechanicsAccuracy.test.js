@@ -5,13 +5,21 @@ import path from 'node:path'
 
 import { normalizeCraftingDataset, normalizeCraftState } from '../electron/modules/crafting/model.js'
 import {
+  BENCH_META_CRAFTS,
   addRandomAffix,
   annulableAffixes,
   createDefaultActionRegistry,
+  foulbornTierFilter,
+  metaCraftCostForBase,
   rollAffixCount,
   rollTierValues,
   rolledAffix
 } from '../electron/modules/crafting/actionProviders.js'
+import { resolveProtectedAffixSet } from '../electron/modules/crafting/craftState.js'
+import { CRAFTING_SEASON_BASELINE, SEASON_BASELINE, S30_SKILL_SENTINELS, S30_UNIQUE_SENTINELS } from '../shared/seasonBaseline.js'
+import { FOULBORN_CURRENCY_CATALOG } from '../shared/craftingCurrencyCatalog.js'
+import { exportSessionToItemText, parseClipboardToManualSession } from '../electron/modules/crafting/itemClipboardBridge.js'
+import { translateResourceName } from '../electron/modules/crafting/manualLocalization.js'
 import {
   findBaseById,
   findBaseByName,
@@ -153,8 +161,8 @@ describe('Core Engine 机制准确性', () => {
     assert.ok(Math.abs(jewelCounts[4] / N - 0.35) < 0.015, `珠宝4词缀比例偏离: ${jewelCounts[4] / N}`)
   })
 
-  test('addRandomAffix 未指定 forcedType 且两侧有空位时前后缀 50/50 侧选统计检验', () => {
-    // 构造极度不平衡权重：前缀总权重 10000，后缀总权重 10；若不先 50/50 选侧则前缀会占 99.9%
+  test('addRandomAffix 未指定 forcedType 且两侧有空位时直接按合并总权重池抽样（无 50/50 先选侧）', () => {
+    // M4: 前缀总权重 10000，后缀总权重 10；合并池直接按 weight/totalWeight 抽样，前缀应约占 10000/10010 ≈ 99.9%
     const miniDataset = {
       bases: [{
         id: 'base:skew', name: 'Skew Base', itemClass: 'Ring', modifierProfileId: 'Skew',
@@ -194,8 +202,9 @@ describe('Core Engine 机制准确性', () => {
       if (state.prefixes.length === 1) prefixCount += 1
       else if (state.suffixes.length === 1) suffixCount += 1
     }
-    assert.ok(Math.abs(prefixCount / N - 0.5) < 0.03, `前后缀侧选应接近 50/50，实际前缀比例 ${(prefixCount / N).toFixed(4)}`)
-    assert.ok(Math.abs(suffixCount / N - 0.5) < 0.03)
+    const expectedPrefixRatio = 10000 / 10010
+    assert.ok(Math.abs(prefixCount / N - expectedPrefixRatio) < 0.005, `合并池前缀比例应接近 ${expectedPrefixRatio.toFixed(4)}，实际 ${(prefixCount / N).toFixed(4)}`)
+    assert.equal(prefixCount + suffixCount, N)
   })
 
   test('神圣石遵守锁前/锁后并保证多值区间至少变化一处', () => {
@@ -242,7 +251,7 @@ describe('Core Engine 机制准确性', () => {
     }
   })
 
-  test('剥离石遵守锁前/锁后及无法攻击/法术并在移除元工艺后立即 rebuildMetaState', () => {
+  test('3.30.0 剥离石与古灵无效石不再受无法攻击/法术保护，但新增生成仍阻断标签，移除元工艺后立即 rebuildMetaState', () => {
     const miniDataset = {
       bases: [{
         id: 'base:annul', name: 'Test Wand', itemClass: 'Wand', modifierProfileId: 'Wands',
@@ -256,33 +265,89 @@ describe('Core Engine 机制准确性', () => {
           name: 'Atk', affixType: 'prefix', source: 'natural', tags: ['attack'], displayTags: [{ id: 'attack', label: '攻击' }],
           spawnTags: ['wand'], requiredTags: [], itemClasses: ['Wand'], influences: [],
           tiers: [{ id: 't:atk', tier: 1, name: 'T1', requiredLevel: 1, weight: 100, text: '+10 命中', values: [] }]
+        },
+        {
+          id: 'm:cast', goalId: 'g:cast', familyId: 'f:cast', modifierProfileId: 'Wands', groupId: 'gcast',
+          name: 'Cast', affixType: 'prefix', source: 'natural', tags: ['caster'], displayTags: [{ id: 'caster', label: '施法' }],
+          spawnTags: ['wand'], requiredTags: [], itemClasses: ['Wand'], influences: [],
+          tiers: [{ id: 't:cast', tier: 1, name: 'T1', requiredLevel: 1, weight: 100, text: '+10 法伤', values: [] }]
         }
       ]
     }
-    const session = createManualSession(miniDataset, { baseId: 'base:annul', itemLevel: 84, variant: { kind: 'normal' }, seed: 12 })
-    session.state.rarity = 'rare'
-    session.state.prefixes = [{
-      goalId: 'g:atk', modifierId: 'm:atk', tierId: 't:atk', groupId: 'gatk', source: 'natural',
-      affixType: 'prefix', name: 'Atk', tierName: 'T1', text: '+10 命中', rolledText: '+10 命中',
-      valueRanges: [], rolledValues: [], displayTags: [{ id: 'attack', label: '攻击' }], weight: 100, fractured: false, metaCraft: false
-    }]
-    session.state.suffixes = [{
+    const baseSession = createManualSession(miniDataset, { baseId: 'base:annul', itemLevel: 84, variant: { kind: 'normal' }, seed: 12 })
+    baseSession.state.rarity = 'rare'
+    baseSession.state.prefixes = [
+      {
+        goalId: 'g:atk', modifierId: 'm:atk', tierId: 't:atk', groupId: 'gatk', source: 'natural',
+        affixType: 'prefix', name: 'Atk', tierName: 'T1', text: '+10 命中', rolledText: '+10 命中',
+        valueRanges: [], rolledValues: [], displayTags: [{ id: 'attack', label: '攻击' }], weight: 100, fractured: false, metaCraft: false
+      },
+      {
+        goalId: 'g:cast', modifierId: 'm:cast', tierId: 't:cast', groupId: 'gcast', source: 'natural',
+        affixType: 'prefix', name: 'Cast', tierName: 'T1', text: '+10 法伤', rolledText: '+10 法伤',
+        valueRanges: [], rolledValues: [], displayTags: [{ id: 'caster', label: '施法' }], weight: 100, fractured: false, metaCraft: false
+      }
+    ]
+    baseSession.state.suffixes = [
+      {
+        goalId: 'bench-meta:cannot-roll-attack', modifierId: 'bench-meta:cannot-roll-attack', tierId: 'bench:cannot-roll-attack',
+        groupId: 'bench-meta:cannot-roll-attack', source: 'crafted', affixType: 'suffix', name: '无法骰出攻击词缀',
+        tierName: '工艺台', text: '无法骰出攻击词缀', rolledText: '无法骰出攻击词缀', valueRanges: [], rolledValues: [],
+        displayTags: [{ id: 'meta', label: '元工艺' }], weight: 0, fractured: false, metaCraft: true
+      },
+      {
+        goalId: 'bench-meta:cannot-roll-caster', modifierId: 'bench-meta:cannot-roll-caster', tierId: 'bench:cannot-roll-caster',
+        groupId: 'bench-meta:cannot-roll-caster', source: 'crafted', affixType: 'suffix', name: '无法骰出法术词缀',
+        tierName: '工艺台', text: '无法骰出法术词缀', rolledText: '无法骰出法术词缀', valueRanges: [], rolledValues: [],
+        displayTags: [{ id: 'meta', label: '元工艺' }], weight: 0, fractured: false, metaCraft: true
+      }
+    ]
+    baseSession.state.meta.cannotRollAttack = true
+    baseSession.state.meta.cannotRollCaster = true
+
+    // M3: 3.30.0 下攻击和法术词缀均不再受 cannotRollAttack / cannotRollCaster 剥离保护
+    const pool = annulableAffixes(baseSession.state, miniDataset)
+    assert.equal(pool.length, 4)
+
+    let removedAtk = false
+    let removedCast = false
+    let removedMeta = false
+    for (let idx = 1; idx <= 60; idx += 1) {
+      const s = structuredClone(baseSession)
+      s.rngState = (Math.imul(idx, 0x9e3779b1) >>> 0) || 1
+      const res = executeManualCurrency(miniDataset, s, 'currency:annulment')
+      if (!res.session.state.prefixes.some((a) => a.modifierId === 'm:atk')) removedAtk = true
+      if (!res.session.state.prefixes.some((a) => a.modifierId === 'm:cast')) removedCast = true
+      if (!res.session.state.suffixes.some((a) => a.modifierId === 'bench-meta:cannot-roll-attack')) {
+        removedMeta = true
+        assert.equal(res.session.state.meta.cannotRollAttack, false, '剥离元工艺后必须立即 rebuildMetaState')
+      }
+    }
+    assert.equal(removedAtk, true, '3.30.0 剥离石必须能移除带攻击标签的词缀')
+    assert.equal(removedCast, true, '3.30.0 剥离石必须能移除带施法标签的词缀')
+    assert.equal(removedMeta, true, '剥离石仍可移除元工艺本身')
+
+    // 古灵无效石在焚界者支配前缀时同样可以移除带攻击标签的前缀，不受后缀 cannotRollAttack 阻挡
+    const gloves = cnDataset.bases.find((b) => b.itemClass === 'Gloves' && b.allowedVariants.includes('normal'))
+    const atkGloveMod = cnDataset.modifiers.find(
+      (m) => m.affixType === 'prefix' && m.source === 'natural' && m.tags.includes('attack') && modifierMatchesBase(m, gloves, { kind: 'normal' }) && m.tiers.length > 0
+    )
+    assert.ok(gloves && atkGloveMod)
+    let eldSession = createManualSession(cnDataset, { baseId: gloves.id, itemLevel: 86, variant: { kind: 'normal' }, seed: 91 })
+    eldSession = executeManualEldritchCraft(cnDataset, eldSession, 'eldritch:exceptional-eldritch-ember').session
+    eldSession.state.rarity = 'rare'
+    eldSession.state.prefixes = [rolledAffix(atkGloveMod, atkGloveMod.tiers[0], createSeededRng(1))]
+    eldSession.state.suffixes = [{
       goalId: 'bench-meta:cannot-roll-attack', modifierId: 'bench-meta:cannot-roll-attack', tierId: 'bench:cannot-roll-attack',
       groupId: 'bench-meta:cannot-roll-attack', source: 'crafted', affixType: 'suffix', name: '无法骰出攻击词缀',
       tierName: '工艺台', text: '无法骰出攻击词缀', rolledText: '无法骰出攻击词缀', valueRanges: [], rolledValues: [],
       displayTags: [{ id: 'meta', label: '元工艺' }], weight: 0, fractured: false, metaCraft: true
     }]
-    session.state.meta.cannotRollAttack = true
-
-    // 攻击词缀受 cannotRollAttack 保护，可剥离池只能包含元工艺本身
-    const pool = annulableAffixes(session.state, miniDataset)
-    assert.equal(pool.length, 1)
-    assert.equal(pool[0].entry.modifierId, 'bench-meta:cannot-roll-attack')
-
-    const annulled = executeManualCurrency(miniDataset, session, 'currency:annulment')
-    assert.equal(annulled.session.state.prefixes.length, 1, '带 attack 标签词缀应被保护')
-    assert.equal(annulled.session.state.suffixes.length, 0, '元工艺自身应被剥离')
-    assert.equal(annulled.session.state.meta.cannotRollAttack, false, '剥离元工艺后必须立即 rebuildMetaState')
+    eldSession.state.meta.cannotRollAttack = true
+    const eldAnnulItem = listManualEldritchCrafts(cnDataset, eldSession).items.find((e) => e.id === 'eldritch:annulment')
+    assert.equal(eldAnnulItem.canApply, true, '3.30.0 古灵无效石不再受 cannotRollAttack 阻挡')
+    const eldAnnulled = executeManualEldritchCraft(cnDataset, eldSession, 'eldritch:annulment')
+    assert.equal(eldAnnulled.session.state.prefixes.length, 0)
   })
 
   test('重铸石保留单词缀降级为 magic、清空未锁侧后 rebuildMetaState；混沌/改造/点金保留锁侧标签保护', () => {
@@ -1012,3 +1077,394 @@ describe('Craft Systems 专项做装机制准确性', () => {
     assert.ok(Array.isArray(beastRes.event.costs) && beastRes.event.costs.length > 0, '野兽配方必须记录 event.costs')
   })
 })
+
+describe('POE1 3.30.0 (Covens of Umbra / S31) M1-M7 做装机制专项校准', () => {
+  test('M1: 全量锁前/锁后按部位多通货计费（武器 4D+1圣玉、防具/盾/箭袋 4D+4祝福、首饰 4D+8崇高）及 4 项部分锁注册互斥', () => {
+    assert.equal(BENCH_META_CRAFTS.length, 9)
+    const fullLockDef = BENCH_META_CRAFTS.find((d) => d.id === 'lock-prefixes')
+    const partial1Def = BENCH_META_CRAFTS.find((d) => d.id === 'lock-1-prefix')
+    const partial2Def = BENCH_META_CRAFTS.find((d) => d.id === 'lock-2-prefixes')
+    assert.ok(fullLockDef && partial1Def && partial2Def)
+
+    for (const cls of ['Claw', 'Dagger', 'RuneDagger', 'Wand', 'OneHandSword', 'ThrustingOneHandSword', 'OneHandAxe', 'OneHandMace', 'Sceptre', 'Bow', 'Staff', 'Warstaff', 'TwoHandSword', 'TwoHandAxe', 'TwoHandMace']) {
+      assert.deepEqual(metaCraftCostForBase(fullLockDef, { itemClass: cls }), [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:sacred', resourceName: '圣玉', amount: 1 }
+      ], `武器 ${cls} 全锁成本应为 4D+1圣玉`)
+    }
+    for (const cls of ['BodyArmour', 'Helmet', 'Gloves', 'Boots', 'Shield', 'Quiver']) {
+      assert.deepEqual(metaCraftCostForBase(fullLockDef, { itemClass: cls }), [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:blessed', resourceName: '祝福石', amount: 4 }
+      ], `防具/盾/箭袋 ${cls} 全锁成本应为 4D+4祝福`)
+    }
+    for (const cls of ['Ring', 'Amulet', 'Belt']) {
+      assert.deepEqual(metaCraftCostForBase(fullLockDef, { itemClass: cls }), [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:exalted', resourceName: '崇高石', amount: 8 }
+      ], `首饰 ${cls} 全锁成本应为 4D+8崇高`)
+    }
+
+    // 真实工艺台目录校验 & 同侧部分锁与全量锁在多大师下仍共享互斥 groupId
+    const wand = cnDataset.bases.find((b) => b.itemClass === 'Wand' && b.allowedVariants.includes('normal'))
+    const body = cnDataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.allowedVariants.includes('normal'))
+    const ring = cnDataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('normal'))
+
+    const wandBench = listManualBenchCrafts(cnDataset, createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 1 }))
+    assert.deepEqual(wandBench.items.find((c) => c.id === 'bench:lock-prefixes').cost, [
+      { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+      { resourceId: 'currency:sacred', resourceName: '圣玉', amount: 1 }
+    ])
+    assert.deepEqual(wandBench.items.find((c) => c.id === 'bench:lock-1-prefix').cost, [
+      { resourceId: 'currency:divine', resourceName: '神圣石', amount: 1 }
+    ])
+    assert.deepEqual(wandBench.items.find((c) => c.id === 'bench:lock-2-prefixes').cost, [
+      { resourceId: 'currency:divine', resourceName: '神圣石', amount: 2 }
+    ])
+
+    const bodyBench = listManualBenchCrafts(cnDataset, createManualSession(cnDataset, { baseId: body.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 2 }))
+    assert.deepEqual(bodyBench.items.find((c) => c.id === 'bench:lock-suffixes').cost, [
+      { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+      { resourceId: 'currency:blessed', resourceName: '祝福石', amount: 4 }
+    ])
+
+    const ringBench = listManualBenchCrafts(cnDataset, createManualSession(cnDataset, { baseId: ring.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 3 }))
+    assert.deepEqual(ringBench.items.find((c) => c.id === 'bench:lock-prefixes').cost, [
+      { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+      { resourceId: 'currency:exalted', resourceName: '崇高石', amount: 8 }
+    ])
+
+    // 多大师 + 1 个前缀不能改变后，2 个前缀不能改变与前缀不能改变必须因同 groupId 被拒绝
+    let multi = createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 4 })
+    multi.state.rarity = 'rare'
+    multi = executeManualBenchCraft(cnDataset, multi, 'bench:multimod').session
+    multi = executeManualBenchCraft(cnDataset, multi, 'bench:lock-1-prefix').session
+    assert.equal(multi.state.meta.lockedPrefixCount, 1)
+    assert.equal(multi.state.meta.prefixesLocked, false)
+    const afterLock1Catalog = listManualBenchCrafts(cnDataset, multi)
+    assert.equal(afterLock1Catalog.items.find((c) => c.id === 'bench:lock-2-prefixes').canApply, false)
+    assert.equal(afterLock1Catalog.items.find((c) => c.id === 'bench:lock-prefixes').canApply, false)
+    // 对侧 1 个后缀不能改变（前缀位）则仍可添加
+    assert.equal(afterLock1Catalog.items.find((c) => c.id === 'bench:lock-1-suffix').canApply, true)
+  })
+
+  test('M1: resolveProtectedAffixSet 与部分锁在重铸/混沌/剥离/神圣/花园/加密/统御及剪贴板导入导出的完整联动', () => {
+    const wand = cnDataset.bases.find((b) => b.itemClass === 'Wand' && b.allowedVariants.includes('normal'))
+    const mkAffix = (id, affixType, extra = {}) => ({
+      goalId: id, modifierId: id, tierId: id, groupId: id, source: 'natural',
+      affixType, name: id, tierName: 'T1', text: '+(10—50) 测试', rolledText: '+25 测试',
+      valueRanges: [{ min: 10, max: 50 }], rolledValues: [25], displayTags: [], weight: 100,
+      fractured: false, metaCraft: false, ...extra
+    })
+
+    // 1. 破裂始终保护；非破裂 <= lockedCount 全保；> lockedCount 等权无放回保护
+    const rng = createSeededRng(2026330)
+    const pFrac = mkAffix('pf', 'prefix', { fractured: true })
+    const p1 = mkAffix('p1', 'prefix')
+    const p2 = mkAffix('p2', 'prefix')
+    const state1of2 = normalizeCraftState({
+      rarity: 'rare',
+      prefixes: [pFrac, p1, p2],
+      suffixes: [],
+      meta: { lockedPrefixCount: 1 }
+    })
+    const [normFrac, normP1, normP2] = state1of2.prefixes
+    const keptCounts = { p1: 0, p2: 0 }
+    const trials = 1200
+    for (let i = 0; i < trials; i += 1) {
+      const set = resolveProtectedAffixSet(state1of2, rng)
+      assert.equal(set.has(normFrac), true, '破裂词缀必须始终受保护')
+      assert.equal(set.size, 2, '1 破裂 + 2 非破裂在 1锁前下每次应恰好保护 2 条')
+      if (set.has(normP1)) keptCounts.p1 += 1
+      if (set.has(normP2)) keptCounts.p2 += 1
+    }
+    assert.ok(Math.abs(keptCounts.p1 / trials - 0.5) < 0.04, `p1 受保率应接近 50%，实际 ${keptCounts.p1 / trials}`)
+    assert.ok(Math.abs(keptCounts.p2 / trials - 0.5) < 0.04)
+
+    // 2. 3 条非破裂前缀 + 2 个前缀不能改变 + 重铸石：等权保留任意 2 条前缀（每条保留率 ≈ 2/3），保持 rare 并清空元工艺
+    const baseScourSession = createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 10 })
+    baseScourSession.state.rarity = 'rare'
+    baseScourSession.state.prefixes = [mkAffix('p1', 'prefix'), mkAffix('p2', 'prefix'), mkAffix('p3', 'prefix')]
+    baseScourSession.state = executeManualBenchCraft(cnDataset, baseScourSession, 'bench:lock-2-prefixes').session.state
+    const survive2of3 = { p1: 0, p2: 0, p3: 0 }
+    for (let s = 1; s <= 900; s += 1) {
+      const cur = structuredClone(baseScourSession)
+      cur.rngState = (Math.imul(s, 0x9e3779b1) >>> 0) || 1
+      const scoured = executeManualCurrency(cnDataset, cur, 'currency:scouring').session
+      assert.equal(scoured.state.prefixes.length, 2)
+      assert.equal(scoured.state.suffixes.length, 0)
+      assert.equal(scoured.state.rarity, 'rare')
+      assert.equal(scoured.state.meta.lockedPrefixCount, 0)
+      for (const p of scoured.state.prefixes) survive2of3[p.modifierId] += 1
+    }
+    for (const key of ['p1', 'p2', 'p3']) {
+      assert.ok(Math.abs(survive2of3[key] / 900 - 2 / 3) < 0.05, `${key} 在 2锁前重铸存活率应接近 2/3，实际 ${survive2of3[key] / 900}`)
+    }
+
+    // 3. 神圣石在 2 前缀 + 1 个前缀不能改变下，每次恰好保护 1 条前缀不变、重骰另 1 条前缀
+    let divSession = createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 33 })
+    divSession.state.rarity = 'rare'
+    divSession.state.prefixes = [
+      mkAffix('dp1', 'prefix', { rolledValues: [20], valueRanges: [{ min: 10, max: 90 }] }),
+      mkAffix('dp2', 'prefix', { rolledValues: [30], valueRanges: [{ min: 10, max: 90 }] })
+    ]
+    divSession = executeManualBenchCraft(cnDataset, divSession, 'bench:lock-1-prefix').session
+    const divRes = executeManualCurrency(cnDataset, divSession, 'currency:divine').session
+    const p1Unchanged = divRes.state.prefixes[0].rolledValues[0] === 20
+    const p2Unchanged = divRes.state.prefixes[1].rolledValues[0] === 30
+    assert.equal(p1Unchanged !== p2Unchanged, true, '1锁前 + 2可变前缀用神圣石应恰好保护其中 1 条、改变另 1 条')
+
+    // 4. 仅 1 条非破裂前缀 + 1 个前缀不能改变：混沌石/花园重铸/加密混沌 100% 保住该前缀；剥离石与加密崇高石 100% 只移除后缀锁本身
+    const realPrefixMod = cnDataset.modifiers.find((m) => m.affixType === 'prefix' && m.source === 'natural' && modifierMatchesBase(m, wand, { kind: 'normal' }) && m.tiers.length > 0)
+    assert.ok(realPrefixMod)
+    let oneLocked = createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 55 })
+    oneLocked.state.rarity = 'rare'
+    const anchorPrefix = rolledAffix(realPrefixMod, realPrefixMod.tiers[0], createSeededRng(5))
+    oneLocked.state.prefixes = [anchorPrefix]
+    oneLocked = executeManualBenchCraft(cnDataset, oneLocked, 'bench:lock-1-prefix').session
+
+    const chaosed = executeManualCurrency(cnDataset, oneLocked, 'currency:chaos').session
+    assert.equal(chaosed.state.prefixes.some((a) => a.modifierId === anchorPrefix.modifierId && a.tierId === anchorPrefix.tierId), true, '1前缀+1锁前用混沌石必保该前缀')
+
+    const fireHarvest = listManualHarvestCrafts(cnDataset, oneLocked).items.find((c) => c.effectKind === 'reforge_tag' && c.params?.tag === 'fire')
+    const harvested = executeManualHarvestCraft(cnDataset, oneLocked, fireHarvest.id).session
+    assert.equal(harvested.state.prefixes.some((a) => a.modifierId === anchorPrefix.modifierId && a.tierId === anchorPrefix.tierId), true, '1前缀+1锁前用花园重铸必保该前缀')
+
+    const veiledChaos = executeManualVeiledCraft(cnDataset, oneLocked, 'veiled:chaos').session
+    assert.equal(veiledChaos.state.prefixes.some((a) => a.modifierId === anchorPrefix.modifierId && a.tierId === anchorPrefix.tierId), true, '1前缀+1锁前用加密混沌必保该前缀')
+
+    const veiledEx = executeManualVeiledCraft(cnDataset, oneLocked, 'veiled:exalted')
+    assert.equal(veiledEx.event.removedModifier.modifierId, 'bench-meta:lock-1-prefix', '1前缀+1锁前用加密崇高只能移除后缀上的锁本身')
+    assert.equal(veiledEx.session.state.prefixes.some((a) => a.modifierId === anchorPrefix.modifierId), true)
+
+    const annulled = executeManualCurrency(cnDataset, oneLocked, 'currency:annulment').session
+    assert.equal(annulled.state.prefixes.length, 1)
+    assert.equal(annulled.state.suffixes.length, 0)
+
+    // 5. 统御宝珠遵守 1 个前缀不能改变（1 条可升阶塑界前缀 + 1锁前 + 1 条塑界后缀 -> 100% 移除后缀并升阶前缀）
+    const helmet = cnDataset.bases.find((b) => b.itemClass === 'Helmet' && b.allowedVariants.includes('influenced'))
+    const infVariant = { kind: 'influenced', influences: ['shaper'] }
+    const shaperMods = cnDataset.modifiers.filter((m) => m.influences.includes('shaper') && modifierMatchesBase(m, helmet, infVariant))
+    const upgPre = shaperMods.find((m) => m.affixType === 'prefix' && m.tiers.some((t) => t.tier === 1 && t.weight === 0) && m.tiers.some((t) => t.tier === 2 && t.weight > 0))
+    const sacSuf = shaperMods.find((m) => m.affixType === 'suffix' && m.groupId !== upgPre.groupId && m.tiers.some((t) => t.weight > 0))
+    let domSession = createManualSession(cnDataset, { baseId: helmet.id, itemLevel: 100, variant: infVariant, seed: 77 })
+    domSession.state.rarity = 'rare'
+    domSession.state.prefixes = [rolledAffix(upgPre, upgPre.tiers.find((t) => t.tier === 2), createSeededRng(1), { source: 'shaper' })]
+    domSession.state.suffixes = [rolledAffix(sacSuf, sacSuf.tiers.find((t) => t.weight > 0), createSeededRng(2), { source: 'shaper' })]
+    domSession = executeManualBenchCraft(cnDataset, domSession, 'bench:lock-1-prefix').session
+    assert.equal(dominancePairs(cnDataset, domSession).length, 1)
+    const domOut = executeManualInfluenceCraft(cnDataset, domSession, 'influence:orb-of-dominance')
+    assert.equal(domOut.event.removedModifier.modifierId, sacSuf.id)
+    assert.equal(domOut.event.upgradedTo.modifierId, upgPre.id)
+
+    // 6. itemClipboardBridge 双语导入/导出 1/2 个前/后缀不能改变往返
+    const exportedCn = exportSessionToItemText(multiSessionForClipboard(cnDataset, wand, 'bench:lock-2-prefixes'), null, { dataset: cnDataset })
+    assert.match(exportedCn, /\{crafted\}2 个前缀不能改变/)
+    const parsedCn = parseClipboardToManualSession(cnDataset, exportedCn)
+    assert.equal(parsedCn.session.state.meta.lockedPrefixCount, 2)
+    assert.equal(parsedCn.session.state.meta.prefixesLocked, false)
+
+    const enWand = enDataset.bases.find((b) => b.itemClass === 'Wand' && b.allowedVariants.includes('normal'))
+    const exportedEn = exportSessionToItemText(multiSessionForClipboard(enDataset, enWand, 'bench:lock-1-suffix'), null, { dataset: enDataset })
+    assert.match(exportedEn, /\{crafted\}1 Suffix Modifier cannot be changed/)
+    const parsedEn = parseClipboardToManualSession(enDataset, exportedEn)
+    assert.equal(parsedEn.session.state.meta.lockedSuffixCount, 1)
+    assert.equal(parsedEn.session.state.meta.suffixesLocked, false)
+  })
+
+  test('M2: 3.30.0 荒野鬃毛母兽在满 3 后缀 + 空前缀时等权 1/3 产出 1锁后 / 2锁后 / 全锁后', () => {
+    const helmet = cnDataset.bases.find((b) => b.itemClass === 'Helmet' && b.allowedVariants.includes('normal'))
+    const sufMods = cnDataset.modifiers.filter((m) => m.affixType === 'suffix' && m.source === 'natural' && modifierMatchesBase(m, helmet, { kind: 'normal' }) && m.tiers.length > 0)
+    const distinctSuf = []
+    const usedGroups = new Set()
+    for (const mod of sufMods) {
+      if (!usedGroups.has(mod.groupId)) {
+        usedGroups.add(mod.groupId)
+        distinctSuf.push(mod)
+        if (distinctSuf.length === 3) break
+      }
+    }
+    assert.equal(distinctSuf.length, 3)
+
+    const baseSession = createManualSession(cnDataset, { baseId: helmet.id, itemLevel: 86, variant: { kind: 'normal' }, seed: 100 })
+    baseSession.state.rarity = 'rare'
+    baseSession.state.prefixes = []
+    baseSession.state.suffixes = distinctSuf.map((m, idx) => rolledAffix(m, m.tiers[0], createSeededRng(idx + 1)))
+
+    const counts = {
+      'bench-meta:lock-1-suffix': 0,
+      'bench-meta:lock-2-suffixes': 0,
+      'bench-meta:lock-suffixes': 0
+    }
+    const N = 900
+    for (let s = 1; s <= N; s += 1) {
+      const cur = structuredClone(baseSession)
+      cur.rngState = (Math.imul(s, 0x9e3779b1) >>> 0) || 1
+      const res = executeManualBeastcraft(cnDataset, cur, 'add-random-meta')
+      assert.equal(res.session.state.prefixes.length, 1)
+      const modId = res.session.state.prefixes[0].modifierId
+      assert.ok(Object.hasOwn(counts, modId), `意外的前缀元工艺 ${modId}`)
+      counts[modId] += 1
+    }
+    for (const [id, count] of Object.entries(counts)) {
+      assert.ok(Math.abs(count / N - 1 / 3) < 0.05, `${id} 命中比例应接近 1/3，实际 ${(count / N).toFixed(4)}`)
+    }
+  })
+
+  test('M5: 大地狼首领/大地山猫首领严格先按野兽等级与对侧元工艺添加新词缀，再移除对侧词缀', () => {
+    const miniDataset = {
+      bases: [{
+        id: 'base:wolf', name: 'Caster Wand', itemClass: 'Wand', modifierProfileId: 'WolfWand',
+        requiredLevel: 1, requirements: { level: 1, strength: 0, dexterity: 0, intelligence: 0 },
+        qualityType: 'weapon', socketLimit: 3, baseStats: [], implicitModifiers: [], tags: ['wand'],
+        maxAffixes: { prefix: 3, suffix: 3 }, allowedVariants: ['normal']
+      }],
+      modifiers: [
+        {
+          id: 'm:heavy-attack-p', goalId: 'g:heavy-attack-p', familyId: 'f:heavy-attack-p', modifierProfileId: 'WolfWand', groupId: 'g_atk_p',
+          name: 'HeavyAttackPrefix', affixType: 'prefix', source: 'natural', tags: ['attack'], displayTags: [{ id: 'attack', label: '攻击' }],
+          spawnTags: ['wand'], requiredTags: [], itemClasses: ['Wand'], influences: [],
+          tiers: [{ id: 't:atk-p', tier: 1, name: 'T1', requiredLevel: 1, weight: 50000, text: '+100 攻击点伤', values: [] }]
+        },
+        {
+          id: 'm:gem-p', goalId: 'g:gem-p', familyId: 'f:gem-p', modifierProfileId: 'WolfWand', groupId: 'g_gem_p',
+          name: 'PlusOneGem', affixType: 'prefix', source: 'natural', tags: ['caster', 'gem'], displayTags: [{ id: 'gem', label: '宝石' }],
+          spawnTags: ['wand'], requiredTags: [], itemClasses: ['Wand'], influences: [],
+          tiers: [
+            { id: 't:gem-high', tier: 1, name: 'T1', requiredLevel: 82, weight: 50, text: '+1 所有法术技能石', values: [] },
+            { id: 't:gem-low', tier: 2, name: 'T2', requiredLevel: 68, weight: 50, text: '+1 低阶技能石', values: [] }
+          ]
+        }
+      ]
+    }
+    // 后缀仅有“无法骰出攻击词缀”1 条词缀：若错误地先删后缀再加前缀，则 99.8% 会骰出 HeavyAttackPrefix；
+    // M5 先加后删下必须 100% 阻断攻击前缀（且受 beastLevel=70 限制只出 T2），随后移除该唯一后缀并清空 cannotRollAttack
+    let baseSession = createManualSession(miniDataset, { baseId: 'base:wolf', itemLevel: 86, variant: { kind: 'normal' }, seed: 1 })
+    baseSession.state.rarity = 'rare'
+    baseSession = executeManualBenchCraft(miniDataset, baseSession, 'bench:cannot-roll-attack').session
+    for (let s = 1; s <= 50; s += 1) {
+      const cur = structuredClone(baseSession)
+      cur.rngState = (Math.imul(s, 0x9e3779b1) >>> 0) || 1
+      const res = executeManualBeastcraft(miniDataset, cur, 'add-prefix-remove-suffix', { beastLevel: 70 })
+      assert.equal(res.session.state.prefixes.length, 1)
+      assert.equal(res.session.state.prefixes[0].modifierId, 'm:gem-p', '先加后删必须受后缀 cannotRollAttack 阻断攻击前缀')
+      assert.equal(res.session.state.prefixes[0].tierId, 't:gem-low', '新增词缀必须遵守 beastLevel=70 上限')
+      assert.equal(res.session.state.suffixes.length, 0, '添加后再移除唯一的无法攻击后缀')
+      assert.equal(res.session.state.meta.cannotRollAttack, false, '移除后缀后应同步清空 cannotRollAttack')
+    }
+  })
+
+  test('M6: foulbornTierFilter 精确截断公式（N=1..12）及秽生增幅/富豪/崇高石注册、执行与本地化', () => {
+    const expectedTopK = {
+      1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3,
+      7: 4, 8: 5, 9: 5, 10: 6, 11: 6, 12: 7
+    }
+    for (let n = 1; n <= 12; n += 1) {
+      const entries = Array.from({ length: n }, (_, idx) => ({
+        modifier: { id: `mod:${n}` },
+        tier: { id: `t:${n}:${idx + 1}`, tier: idx + 1 },
+        weight: 100
+      })).reverse()
+      const filtered = foulbornTierFilter(entries)
+      assert.equal(filtered.length, expectedTopK[n], `N=${n} 时秽生应保留最高 ${expectedTopK[n]} 阶`)
+      assert.deepEqual(
+        filtered.map((e) => e.tier.tier),
+        Array.from({ length: expectedTopK[n] }, (_, idx) => idx + 1)
+      )
+    }
+
+    assert.equal(FOULBORN_CURRENCY_CATALOG.length, 3)
+    assert.equal(translateResourceName('Foulborn Orb of Augmentation'), '秽生增幅石')
+    assert.equal(translateResourceName('Foulborn Regal Orb'), '秽生富豪石')
+    assert.equal(translateResourceName('Foulborn Exalted Orb'), '秽生崇高石')
+
+    // 构造 8 阶词缀（高阶权重低、低阶权重高），验证秽生增幅 -> 秽生富豪 -> 秽生崇高绝不产出被剔除的 T6..T8
+    const make8Tiers = (prefix) => Array.from({ length: 8 }, (_, idx) => ({
+      id: `${prefix}:t${idx + 1}`, tier: idx + 1, name: `T${idx + 1}`, requiredLevel: 1,
+      weight: idx >= 5 ? 10000 : 100, text: `${prefix} tier ${idx + 1}`, values: []
+    }))
+    const foulDataset = {
+      bases: [{
+        id: 'base:foul', name: 'Foul Ring', itemClass: 'Ring', modifierProfileId: 'FoulRing',
+        requiredLevel: 1, requirements: { level: 1, strength: 0, dexterity: 0, intelligence: 0 },
+        qualityType: 'none', socketLimit: 0, baseStats: [], implicitModifiers: [], tags: ['ring'],
+        maxAffixes: { prefix: 3, suffix: 3 }, allowedVariants: ['normal']
+      }],
+      modifiers: [
+        {
+          id: 'm:fp1', goalId: 'g:fp1', familyId: 'f:fp1', modifierProfileId: 'FoulRing', groupId: 'gfp1',
+          name: 'FP1', affixType: 'prefix', source: 'natural', tags: ['life'], displayTags: [],
+          spawnTags: ['ring'], requiredTags: [], itemClasses: ['Ring'], influences: [], tiers: make8Tiers('fp1')
+        },
+        {
+          id: 'm:fs1', goalId: 'g:fs1', familyId: 'f:fs1', modifierProfileId: 'FoulRing', groupId: 'gfs1',
+          name: 'FS1', affixType: 'suffix', source: 'natural', tags: ['fire'], displayTags: [],
+          spawnTags: ['ring'], requiredTags: [], itemClasses: ['Ring'], influences: [], tiers: make8Tiers('fs1')
+        },
+        {
+          id: 'm:fs2', goalId: 'g:fs2', familyId: 'f:fs2', modifierProfileId: 'FoulRing', groupId: 'gfs2',
+          name: 'FS2', affixType: 'suffix', source: 'natural', tags: ['cold'], displayTags: [],
+          spawnTags: ['ring'], requiredTags: [], itemClasses: ['Ring'], influences: [], tiers: make8Tiers('fs2')
+        }
+      ]
+    }
+
+    for (let s = 1; s <= 60; s += 1) {
+      let session = createManualSession(foulDataset, { baseId: 'base:foul', itemLevel: 86, variant: { kind: 'normal' }, seed: s })
+      session.state.rarity = 'magic'
+      const aug = executeManualCurrency(foulDataset, session, 'currency:foulborn-augmentation')
+      assert.deepEqual(aug.event.costs, [{ resourceId: 'currency:foulborn-augmentation', resourceName: '秽生增幅石', amount: 1 }])
+      const reg = executeManualCurrency(foulDataset, aug.session, 'currency:foulborn-regal')
+      assert.equal(reg.session.state.rarity, 'rare')
+      assert.deepEqual(reg.event.costs, [{ resourceId: 'currency:foulborn-regal', resourceName: '秽生富豪石', amount: 1 }])
+      const ex = executeManualCurrency(foulDataset, reg.session, 'currency:foulborn-exalted')
+      assert.deepEqual(ex.event.costs, [{ resourceId: 'currency:foulborn-exalted', resourceName: '秽生崇高石', amount: 1 }])
+
+      const allRolled = [...ex.session.state.prefixes, ...ex.session.state.suffixes]
+      assert.equal(allRolled.length, 3)
+      for (const affix of allRolled) {
+        const tierNum = Number(affix.tierName.replace('T', ''))
+        assert.ok(tierNum >= 1 && tierNum <= 5, `8 阶词缀秽生保留前 5 阶，绝不可出现 ${affix.tierName}`)
+      }
+    }
+  })
+
+  test('M7: 雕刻化石严格限定 4 种腐化精华（排除 3.30 哀恸精华与诡计精华）且做装赛季基线为 3.30.0 / S31', () => {
+    assert.equal(CRAFTING_SEASON_BASELINE.patch, '3.30.0')
+    assert.equal(CRAFTING_SEASON_BASELINE.season, 'S31')
+    assert.equal(CRAFTING_SEASON_BASELINE.league, 'Covens of Umbra')
+    // 保留历史导出兼容
+    assert.ok(SEASON_BASELINE && S30_SKILL_SENTINELS.length > 0 && S30_UNIQUE_SENTINELS.length > 0)
+
+    const allowedIds = new Set(['Essence_of_Hysteria', 'Essence_of_Insanity', 'Essence_of_Horror', 'Essence_of_Delirium'])
+    // 挑选在快照中同时拥有 4 腐化精华及 3.30 哀恸/诡计精华词缀的底材验证
+    for (const ds of [cnDataset, enDataset]) {
+      const targetBase = ds.bases.find((b) =>
+        b.itemClass === 'Helmet'
+        && b.allowedVariants.includes('normal')
+        && ds.modifiers.some((m) => m.source === 'essence' && modifierMatchesBase(m, b, { kind: 'normal' }) && m.tiers.some((t) => t.sourceItem?.id === 'Essence_of_Desolation' || t.sourceItem?.id === 'Essence_of_Trickery'))
+      ) ?? ds.bases.find((b) => b.itemClass === 'Helmet' && b.allowedVariants.includes('normal'))
+      assert.ok(targetBase)
+      let rare = createManualSession(ds, { baseId: targetBase.id, itemLevel: 86, variant: { kind: 'normal' }, seed: 330 })
+      rare = executeManualCurrency(ds, rare, 'currency:alchemy').session
+      const seenSources = new Set()
+      for (let s = 1; s <= 120; s += 1) {
+        const cur = structuredClone(rare)
+        cur.rngState = (Math.imul(s, 0x9e3779b1) >>> 0) || 1
+        const res = executeManualFossils(ds, cur, { sockets: 1, fossilIds: ['glyphic'] })
+        const essAffixes = [...res.session.state.prefixes, ...res.session.state.suffixes].filter((a) => a.source === 'essence')
+        assert.equal(essAffixes.length, 1)
+        assert.ok(allowedIds.has(essAffixes[0].sourceItemId), `雕刻化石不得产出非四腐化精华: ${essAffixes[0].sourceItemId}`)
+        seenSources.add(essAffixes[0].sourceItemId)
+      }
+      assert.equal(seenSources.size, 4, '多次雕刻化石应覆盖全部 4 种腐化精华')
+    }
+  })
+})
+
+function multiSessionForClipboard(dataset, base, benchId) {
+  let s = createManualSession(dataset, { baseId: base.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 88 })
+  s.state.rarity = 'rare'
+  s = executeManualBenchCraft(dataset, s, benchId).session
+  return s
+}

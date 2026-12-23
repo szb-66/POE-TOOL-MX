@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { buildPlanPricingContext } from '../crafting/priceService.js'
 
 function safeQuery(value, maximum = 120) {
   return String(value ?? '').slice(0, maximum)
@@ -70,7 +71,7 @@ function safePlanOptions(input = {}) {
   const integer = (value, fallback, min, max) => Math.max(min, Math.min(max, Math.trunc(Number(value) || fallback)))
   return {
     seed: integer(input.seed, 20260721, 1, 0x7fffffff),
-    quickSamples: integer(input.quickSamples, 10_000, 100, 10_000),
+    quickSamples: integer(input.quickSamples, 10_000, 100, 50_000),
     refineMinimum: integer(input.refineMinimum, 100_000, 1_000, 500_000),
     refineMaximum: integer(input.refineMaximum, 500_000, 1_000, 500_000),
     confidenceRelativeWidth: Math.max(0.01, Math.min(0.2, Number(input.confidenceRelativeWidth) || 0.05))
@@ -255,14 +256,41 @@ export function registerCraftingHandlers(service) {
   ipcMain.handle('crafting-refresh-prices', async (_event, force = false) => { await service.initializePrices(); return service.prices.refresh({ force: Boolean(force) }) })
   ipcMain.handle('crafting-set-price-override', async (_event, resourceId, value) => { await service.initializePrices(); return service.prices.setOverride(safeId(resourceId), value) })
   ipcMain.handle('crafting-remove-price-override', async (_event, resourceId) => { await service.initializePrices(); return service.prices.removeOverride(safeId(resourceId)) })
+  ipcMain.handle('crafting-parse-optimizer-target', async (_event, rawText) => {
+    await service.initialize()
+    return service.parseOptimizerTarget(String(rawText ?? '').slice(0, 64_000))
+  })
+  ipcMain.handle('crafting-quote-optimizer-market', async (_event, request = {}) => {
+    await service.initialize()
+    const payload = request && typeof request === 'object' ? request : {}
+    return service.quoteOptimizerMarket({
+      ...payload,
+      kind: payload.kind === 'base' ? 'base' : 'finished',
+      ...(payload.baseId ? { baseId: safeId(payload.baseId) } : {}),
+      ...(payload.league ? { league: safeQuery(payload.league, 80) } : {}),
+      ...(typeof payload.itemText === 'string' ? { itemText: payload.itemText.slice(0, 64_000) } : {})
+    })
+  })
   ipcMain.handle('crafting-start-plan', async (event, request, options = {}) => {
     await service.initializePrices()
     const snapshot = service.prices.getSnapshot()
-    const priceMap = Object.fromEntries(snapshot.records.filter((record) => record.valid).map((record) => [record.resourceId, record.chaosValue]))
-    Object.entries(snapshot.overrides).forEach(([id, value]) => { priceMap[id] = value })
+    const { priceMap, priceSources, dcRate } = buildPlanPricingContext(snapshot)
+    const normalizedRequest = request && typeof request === 'object'
+      ? {
+          ...request,
+          ...(request.mode === 'finished-item' ? { mode: 'finished-item' } : {})
+        }
+      : request
     const taskId = service.tasks.start({
-      request, dataset: service.repository.getDataset(), priceMap, priceTime: snapshot.fetchedAt ? new Date(snapshot.fetchedAt).toISOString() : 'unknown',
-      options: safePlanOptions(options),
+      request: normalizedRequest,
+      dataset: service.repository.getDataset(),
+      priceMap,
+      priceTime: snapshot.fetchedAt ? new Date(snapshot.fetchedAt).toISOString() : 'unknown',
+      options: {
+        ...safePlanOptions(options),
+        dcRate,
+        priceSources
+      },
       onEvent: (message) => { if (senderAlive(event.sender)) event.sender.send('crafting-plan-event', message) }
     })
     return { taskId }

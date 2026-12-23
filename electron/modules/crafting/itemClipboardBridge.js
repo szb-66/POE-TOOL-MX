@@ -104,12 +104,50 @@ const CATALYST_EXPORT_QUALIFIERS = Object.freeze({
 })
 
 const BENCH_META_PATTERNS = Object.freeze([
-  { id: 'lock-prefixes', patterns: ['前缀无法被变更', 'prefixes cannot be changed'] },
-  { id: 'lock-suffixes', patterns: ['后缀无法被变更', 'suffixes cannot be changed'] },
-  { id: 'cannot-roll-attack', patterns: ['无法骰出攻击词缀', 'cannot roll attack modifiers'] },
-  { id: 'cannot-roll-caster', patterns: ['无法骰出法术词缀', 'cannot roll caster modifiers'] },
-  { id: 'multimod', patterns: ['可以拥有最多 # 个工艺词缀', 'can have up to # crafted modifiers'] }
+  {
+    id: 'lock-prefixes',
+    patterns: ['前缀不能改变', '前缀无法被变更', '前綴不能改變', '前綴無法被變更', 'prefixes cannot be changed', 'prefix modifiers cannot be changed']
+  },
+  {
+    id: 'lock-1-prefix',
+    number: 1,
+    patterns: ['# 个前缀不能改变', '#个前缀不能改变', '# 個前綴不能改變', '#個前綴不能改變', '# prefix modifier cannot be changed', '# prefix modifiers cannot be changed']
+  },
+  {
+    id: 'lock-2-prefixes',
+    number: 2,
+    patterns: ['# 个前缀不能改变', '#个前缀不能改变', '# 個前綴不能改變', '#個前綴不能改變', '# prefix modifier cannot be changed', '# prefix modifiers cannot be changed']
+  },
+  {
+    id: 'lock-suffixes',
+    patterns: ['后缀不能改变', '后缀无法被变更', '後綴不能改變', '後綴無法被變更', 'suffixes cannot be changed', 'suffix modifiers cannot be changed']
+  },
+  {
+    id: 'lock-1-suffix',
+    number: 1,
+    patterns: ['# 个后缀不能改变', '#个后缀不能改变', '# 個後綴不能改變', '#個後綴不能改變', '# suffix modifier cannot be changed', '# suffix modifiers cannot be changed']
+  },
+  {
+    id: 'lock-2-suffixes',
+    number: 2,
+    patterns: ['# 个后缀不能改变', '#个后缀不能改变', '# 個後綴不能改變', '#個後綴不能改變', '# suffix modifier cannot be changed', '# suffix modifiers cannot be changed']
+  },
+  { id: 'cannot-roll-attack', patterns: ['无法骰出攻击词缀', '無法骰出攻擊詞綴', 'cannot roll attack modifiers'] },
+  { id: 'cannot-roll-caster', patterns: ['无法骰出法术词缀', '無法骰出法術詞綴', 'cannot roll caster modifiers'] },
+  { id: 'multimod', patterns: ['可以拥有最多 # 个工艺词缀', '可以擁有最多 # 個工藝詞綴', 'can have up to # crafted modifiers'] }
 ])
+
+const BENCH_META_EXPORT_EN = Object.freeze({
+  'bench-meta:lock-prefixes': 'Prefixes cannot be changed',
+  'bench-meta:lock-1-prefix': '1 Prefix Modifier cannot be changed',
+  'bench-meta:lock-2-prefixes': '2 Prefix Modifiers cannot be changed',
+  'bench-meta:lock-suffixes': 'Suffixes cannot be changed',
+  'bench-meta:lock-1-suffix': '1 Suffix Modifier cannot be changed',
+  'bench-meta:lock-2-suffixes': '2 Suffix Modifiers cannot be changed',
+  'bench-meta:cannot-roll-attack': 'Cannot roll Attack Modifiers',
+  'bench-meta:cannot-roll-caster': 'Cannot roll Caster Modifiers',
+  'bench-meta:multimod': 'Can have up to 3 Crafted Modifiers'
+})
 
 const datasetCache = new WeakMap()
 
@@ -457,14 +495,16 @@ function valueFitsRanges(values, ranges, catalystAmount = 0) {
 
 function matchBenchMetaCraft(line) {
   const tpl = normalizeTemplate(line, false)
+  const nums = extractNumbers(line)
   for (const entry of BENCH_META_PATTERNS) {
-    if (entry.patterns.includes(tpl)) {
+    if (entry.patterns.includes(tpl) && (entry.number == null || nums[0] === entry.number)) {
       const def = BENCH_META_CRAFTS.find((item) => item.id === entry.id)
       if (def) {
-        const groupId = `bench-meta:${def.id}`
+        const modifierId = `bench-meta:${def.id}`
+        const groupId = def.groupId ?? modifierId
         return {
-          goalId: groupId,
-          modifierId: groupId,
+          goalId: modifierId,
+          modifierId,
           optionId: `bench:${def.id}`,
           tierId: `bench:${def.id}`,
           groupId,
@@ -1303,10 +1343,13 @@ export function exportSessionToItemText(session, computedStats = null, options =
   // Explicit affixes section
   const explicitLines = []
   const allAffixes = [...(state.prefixes ?? []), ...(state.suffixes ?? [])]
+  const exportLocale = options.dataset?.manifest?.locale || 'zh-CN'
   for (const affix of allAffixes) {
     const rawText = affix.veiled
       ? (affix.affixType === 'prefix' ? 'Veiled Prefix' : 'Veiled Suffix')
-      : (affix.rolledText || affix.text || affix.name)
+      : (exportLocale === 'en' && affix.metaCraft && BENCH_META_EXPORT_EN[affix.modifierId])
+        ? BENCH_META_EXPORT_EN[affix.modifierId]
+        : (affix.rolledText || affix.text || affix.name)
     const tagPrefix = affix.fractured
       ? '{fractured}'
       : affix.source === 'crafted'

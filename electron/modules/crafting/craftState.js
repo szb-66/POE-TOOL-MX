@@ -8,26 +8,75 @@ import {
   getModifiersByProfileId
 } from './datasetIndex.js'
 
-const META_CRAFT_FLAG_MAP = Object.freeze({
-  'bench-meta:lock-prefixes': 'prefixesLocked',
-  'bench-meta:lock-suffixes': 'suffixesLocked',
-  'bench-meta:cannot-roll-attack': 'cannotRollAttack',
-  'bench-meta:cannot-roll-caster': 'cannotRollCaster',
-  'bench-meta:multimod': 'multimod'
+const META_CRAFT_SPECS = Object.freeze({
+  'bench-meta:lock-prefixes': { lockedPrefixCount: Infinity },
+  'bench:lock-prefixes': { lockedPrefixCount: Infinity },
+  'bench-meta:lock-1-prefix': { lockedPrefixCount: 1 },
+  'bench:lock-1-prefix': { lockedPrefixCount: 1 },
+  'bench-meta:lock-2-prefixes': { lockedPrefixCount: 2 },
+  'bench:lock-2-prefixes': { lockedPrefixCount: 2 },
+  'bench-meta:lock-suffixes': { lockedSuffixCount: Infinity },
+  'bench:lock-suffixes': { lockedSuffixCount: Infinity },
+  'bench-meta:lock-1-suffix': { lockedSuffixCount: 1 },
+  'bench:lock-1-suffix': { lockedSuffixCount: 1 },
+  'bench-meta:lock-2-suffixes': { lockedSuffixCount: 2 },
+  'bench:lock-2-suffixes': { lockedSuffixCount: 2 },
+  'bench-meta:cannot-roll-attack': { flag: 'cannotRollAttack' },
+  'bench:cannot-roll-attack': { flag: 'cannotRollAttack' },
+  'bench-meta:cannot-roll-caster': { flag: 'cannotRollCaster' },
+  'bench:cannot-roll-caster': { flag: 'cannotRollCaster' },
+  'bench-meta:multimod': { flag: 'multimod' },
+  'bench:multimod': { flag: 'multimod' }
 })
 
-export function rebuildMetaState(state) {
-  state.meta = {
-    prefixesLocked: false,
-    suffixesLocked: false,
-    cannotRollAttack: false,
-    cannotRollCaster: false,
-    multimod: false
+export function effectiveLockedCount(state, affixType) {
+  const isPrefix = affixType === 'prefix'
+  const boolFlag = isPrefix ? state?.meta?.prefixesLocked : state?.meta?.suffixesLocked
+  if (boolFlag) return Infinity
+  const countVal = isPrefix ? state?.meta?.lockedPrefixCount : state?.meta?.lockedSuffixCount
+  if (countVal === Infinity) return Infinity
+  if (countVal === 1 || countVal === 2) return countVal
+  let best = 0
+  for (const affix of [...(state?.prefixes ?? []), ...(state?.suffixes ?? [])]) {
+    if (affix?.source !== 'crafted') continue
+    const spec = META_CRAFT_SPECS[affix.modifierId]
+      ?? META_CRAFT_SPECS[affix.optionId]
+      ?? META_CRAFT_SPECS[affix.tierId]
+      ?? META_CRAFT_SPECS[affix.groupId]
+    if (!spec) continue
+    const sideCount = isPrefix ? (spec.lockedPrefixCount || 0) : (spec.lockedSuffixCount || 0)
+    if (sideCount > best) best = sideCount
   }
-  for (const affix of [...state.prefixes, ...state.suffixes]) {
+  return best
+}
+
+export function rebuildMetaState(state) {
+  let lockedPrefixCount = 0
+  let lockedSuffixCount = 0
+  let cannotRollAttack = false
+  let cannotRollCaster = false
+  let multimod = false
+  for (const affix of [...(state.prefixes ?? []), ...(state.suffixes ?? [])]) {
     if (affix.source !== 'crafted') continue
-    const flag = META_CRAFT_FLAG_MAP[affix.groupId] ?? META_CRAFT_FLAG_MAP[affix.modifierId]
-    if (flag) state.meta[flag] = true
+    const spec = META_CRAFT_SPECS[affix.modifierId]
+      ?? META_CRAFT_SPECS[affix.optionId]
+      ?? META_CRAFT_SPECS[affix.tierId]
+      ?? META_CRAFT_SPECS[affix.groupId]
+    if (!spec) continue
+    if (spec.lockedPrefixCount) lockedPrefixCount = Math.max(lockedPrefixCount, spec.lockedPrefixCount)
+    if (spec.lockedSuffixCount) lockedSuffixCount = Math.max(lockedSuffixCount, spec.lockedSuffixCount)
+    if (spec.flag === 'cannotRollAttack') cannotRollAttack = true
+    if (spec.flag === 'cannotRollCaster') cannotRollCaster = true
+    if (spec.flag === 'multimod') multimod = true
+  }
+  state.meta = {
+    prefixesLocked: lockedPrefixCount === Infinity,
+    suffixesLocked: lockedSuffixCount === Infinity,
+    lockedPrefixCount,
+    lockedSuffixCount,
+    cannotRollAttack,
+    cannotRollCaster,
+    multimod
   }
   return state
 }
@@ -207,10 +256,65 @@ export function createEligibleModifierTierResolver(dataset, base, itemLevel, var
   }
 }
 
-export function mutableAffixes(state, { respectMeta = true } = {}) {
+function pickSubsetWithoutReplacement(items, count, rng = Math.random) {
+  const pool = [...items]
+  const chosen = []
+  const take = Math.min(count, pool.length)
+  for (let i = 0; i < take; i += 1) {
+    const idx = Math.min(pool.length - 1, Math.floor(rng() * pool.length))
+    chosen.push(pool[idx])
+    pool.splice(idx, 1)
+  }
+  return chosen
+}
+
+export function resolveProtectedAffixSet(state, rng = Math.random) {
+  const protectedSet = new Set()
+  for (const [affixType, key] of [['prefix', 'prefixes'], ['suffix', 'suffixes']]) {
+    const list = state?.[key] ?? []
+    const nonFractured = []
+    for (const entry of list) {
+      if (entry.fractured) {
+        protectedSet.add(entry)
+      } else {
+        nonFractured.push(entry)
+      }
+    }
+    const lockedCount = effectiveLockedCount(state, affixType)
+    if (lockedCount > 0 && nonFractured.length > 0) {
+      if (nonFractured.length <= lockedCount) {
+        for (const entry of nonFractured) protectedSet.add(entry)
+      } else {
+        for (const entry of pickSubsetWithoutReplacement(nonFractured, lockedCount, rng)) {
+          protectedSet.add(entry)
+        }
+      }
+    }
+  }
+  return protectedSet
+}
+
+export function mutableAffixes(state, { respectMeta = true, rng = null, protectedSet = null } = {}) {
+  if (!respectMeta) {
+    return [
+      ...state.prefixes.filter((entry) => !entry.fractured).map((entry) => ({ type: 'prefix', entry })),
+      ...state.suffixes.filter((entry) => !entry.fractured).map((entry) => ({ type: 'suffix', entry }))
+    ]
+  }
+  if (protectedSet || typeof rng === 'function') {
+    const keep = protectedSet ?? resolveProtectedAffixSet(state, rng)
+    return [
+      ...state.prefixes.filter((entry) => !keep.has(entry)).map((entry) => ({ type: 'prefix', entry })),
+      ...state.suffixes.filter((entry) => !keep.has(entry)).map((entry) => ({ type: 'suffix', entry }))
+    ]
+  }
+  const prefixNonFrac = state.prefixes.filter((entry) => !entry.fractured)
+  const suffixNonFrac = state.suffixes.filter((entry) => !entry.fractured)
+  const prefixLocked = effectiveLockedCount(state, 'prefix')
+  const suffixLocked = effectiveLockedCount(state, 'suffix')
   return [
-    ...(respectMeta && state.meta.prefixesLocked ? [] : state.prefixes.filter((entry) => !entry.fractured).map((entry) => ({ type: 'prefix', entry }))),
-    ...(respectMeta && state.meta.suffixesLocked ? [] : state.suffixes.filter((entry) => !entry.fractured).map((entry) => ({ type: 'suffix', entry })))
+    ...(prefixNonFrac.length <= prefixLocked ? [] : prefixNonFrac.map((entry) => ({ type: 'prefix', entry }))),
+    ...(suffixNonFrac.length <= suffixLocked ? [] : suffixNonFrac.map((entry) => ({ type: 'suffix', entry })))
   ]
 }
 
@@ -220,8 +324,9 @@ export function removeAffix(state, selected) {
   if (index >= 0) state[key].splice(index, 1)
 }
 
-export function clearMutableAffixes(state) {
-  if (!state.meta.prefixesLocked) state.prefixes = state.prefixes.filter((entry) => entry.fractured)
-  if (!state.meta.suffixesLocked) state.suffixes = state.suffixes.filter((entry) => entry.fractured)
+export function clearMutableAffixes(state, rng = Math.random, protectedSet = null) {
+  const keep = protectedSet ?? resolveProtectedAffixSet(state, rng)
+  state.prefixes = state.prefixes.filter((entry) => keep.has(entry))
+  state.suffixes = state.suffixes.filter((entry) => keep.has(entry))
   return rebuildMetaState(state)
 }

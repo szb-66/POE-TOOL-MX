@@ -1,8 +1,8 @@
 import { renderRangeText, rollRange } from './equipmentPropertyRules.js'
 import { getCorruptedFamiliesByItemClass } from './datasetIndex.js'
-import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
-export const VAAL_MODEL_VERSION = `${SEASON_BASELINE.game}-${SEASON_BASELINE.patch}-vaal-v1`
+export const VAAL_MODEL_VERSION = `${CRAFTING_SEASON_BASELINE.game}-${CRAFTING_SEASON_BASELINE.patch}-vaal-v1`
 export const VAAL_OUTCOMES = Object.freeze(['implicit', 'white-sockets', 'rare-reforge', 'no-change'])
 export const VAAL_OUTCOME_LABELS = Object.freeze({
   implicit: '腐化隐式', 'white-sockets': '白色插槽', 'rare-reforge': '稀有重铸', 'no-change': '仅腐化'

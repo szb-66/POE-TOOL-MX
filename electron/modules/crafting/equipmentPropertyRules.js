@@ -1,6 +1,6 @@
-import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
-export const SOCKET_MODEL_VERSION = `${SEASON_BASELINE.game}-${SEASON_BASELINE.patch}-community-v2`
+export const SOCKET_MODEL_VERSION = `${CRAFTING_SEASON_BASELINE.game}-${CRAFTING_SEASON_BASELINE.patch}-community-v2`
 export const SOCKET_COUNT_BASE_WEIGHTS = Object.freeze([100, 90, 80, 30, 5, 1])
 export const LINK_SIZE_BASE_WEIGHTS = Object.freeze([100, 80, 30, 10, 2, 0.2])
 // 逐连接位条件延续概率（0%Q 基准）：2L≈72%, 3L≈40%, 4L≈18%, 5L≈1/120, 6L≈1/1439；

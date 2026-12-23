@@ -554,13 +554,25 @@ export function normalizeCraftState(input = {}) {
         }
       : null,
     qualityEffect: String(value.qualityEffect ?? '').trim(),
-    meta: {
-      prefixesLocked: boolean(value.meta?.prefixesLocked),
-      suffixesLocked: boolean(value.meta?.suffixesLocked),
-      cannotRollAttack: boolean(value.meta?.cannotRollAttack),
-      cannotRollCaster: boolean(value.meta?.cannotRollCaster),
-      multimod: boolean(value.meta?.multimod)
-    }
+    meta: (() => {
+      const prefixesLocked = boolean(value.meta?.prefixesLocked) || value.meta?.lockedPrefixCount === Infinity
+      const suffixesLocked = boolean(value.meta?.suffixesLocked) || value.meta?.lockedSuffixCount === Infinity
+      const lockedPrefixCount = prefixesLocked
+        ? Infinity
+        : (value.meta?.lockedPrefixCount === 1 || value.meta?.lockedPrefixCount === 2 ? value.meta.lockedPrefixCount : 0)
+      const lockedSuffixCount = suffixesLocked
+        ? Infinity
+        : (value.meta?.lockedSuffixCount === 1 || value.meta?.lockedSuffixCount === 2 ? value.meta.lockedSuffixCount : 0)
+      return {
+        prefixesLocked,
+        suffixesLocked,
+        lockedPrefixCount,
+        lockedSuffixCount,
+        cannotRollAttack: boolean(value.meta?.cannotRollAttack),
+        cannotRollCaster: boolean(value.meta?.cannotRollCaster),
+        multimod: boolean(value.meta?.multimod)
+      }
+    })()
   }
 }
 

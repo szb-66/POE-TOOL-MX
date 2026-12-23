@@ -16,7 +16,11 @@ parentPort.on('message', async (message) => {
   try {
     const dataset = normalizeCraftingDataset(message.dataset)
     const result = await optimizeCrafting(message.request, dataset, message.priceMap, {
-      ...message.options, signal, priceTime: message.priceTime,
+      ...message.options,
+      signal,
+      priceTime: message.priceTime ?? message.options?.priceTime,
+      dcRate: message.dcRate ?? message.options?.dcRate ?? null,
+      priceSources: message.priceSources ?? message.options?.priceSources ?? null,
       onProgress: (progress) => parentPort.postMessage({ type: 'progress', taskId: message.taskId, progress }),
       onResult: (resultEvent) => parentPort.postMessage({ type: 'result', taskId: message.taskId, result: resultEvent })
     })

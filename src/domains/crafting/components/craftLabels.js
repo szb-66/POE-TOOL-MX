@@ -44,7 +44,7 @@ export const ELDRITCH_TIER_LABELS = Object.freeze({
   2: '高级',
   3: '上级',
   4: '卓越',
-  5: '精良',
+  5: '精美',
   6: '完美'
 })
 
@@ -193,9 +193,10 @@ export function formatShortTime(value) {
 
 export function resourceCategoryKey(resourceId = '') {
   const id = String(resourceId || '')
+  if (id.startsWith('base:')) return 'base'
   if (id.startsWith('essence:')) return 'essence'
   if (id.startsWith('fossil:') || id.startsWith('resonator:')) return 'fossil'
-  if (id.startsWith('harvest:') || id.includes('lifeforce') || id.includes('blossom') || id.includes('crystallised')) return 'harvest'
+  if (id.startsWith('harvest:') || id.startsWith('lifeforce:') || id.includes('lifeforce') || id.includes('blossom') || id.includes('crystallised')) return 'harvest'
   if (id.startsWith('eldritch:') || id.includes('eldritch-') || id.includes('orb-of-conflict')) return 'eldritch'
   if (id.startsWith('influence:') || id.startsWith('veiled:') || id.includes('crusader-') || id.includes('redeemer-') || id.includes('hunter-') || id.includes('warlord-') || id.includes('dominance') || id.includes('awakeners') || id.includes('veiled-')) return 'influence-veiled'
   if (id.startsWith('beast:')) return 'beast'
@@ -215,5 +216,221 @@ export const RESOURCE_CATEGORY_META = Object.freeze([
   { id: 'eldritch', label: '古灵通货' },
   { id: 'influence-veiled', label: '势力与加密' },
   { id: 'beast', label: '野兽配方' },
+  { id: 'base', label: '起手底材' },
   { id: 'other', label: '其他消耗' }
 ])
+
+export const ITEM_CLASS_LABELS_CN = Object.freeze({
+  Claw: '爪',
+  Dagger: '匕首',
+  RuneDagger: '符文匕首',
+  Wand: '法杖',
+  OneHandSword: '单手剑',
+  ThrustingOneHandSword: '细剑',
+  OneHandAxe: '单手斧',
+  OneHandMace: '单手锤',
+  Sceptre: '短杖',
+  Bow: '弓',
+  Staff: '长杖',
+  Warstaff: '征战长杖',
+  TwoHandSword: '双手剑',
+  TwoHandAxe: '双手斧',
+  TwoHandMace: '双手锤',
+  BodyArmour: '胸甲',
+  Helmet: '头盔',
+  Gloves: '手套',
+  Boots: '鞋子',
+  Shield: '盾牌',
+  Quiver: '箭袋',
+  Amulet: '项链',
+  Ring: '戒指',
+  Belt: '腰带',
+  Jewel: '珠宝',
+  AbyssJewel: '深渊珠宝',
+  UtilityFlask: '功能药剂',
+  LifeFlask: '生命药剂',
+  ManaFlask: '魔力药剂',
+  HybridFlask: '复合药剂'
+})
+
+export function itemClassLabel(itemClass) {
+  return ITEM_CLASS_LABELS_CN[itemClass] || itemClass || '装备'
+}
+
+export function formatChaosAmount(chaosValue) {
+  const num = Number(chaosValue)
+  if (!Number.isFinite(num)) return '—'
+  if (num === 0) return '0 C'
+  if (Math.abs(num) >= 1000) return `${Math.round(num).toLocaleString('zh-CN')} C`
+  if (Math.abs(num) >= 10) return `${num.toFixed(1).replace(/\.0$/, '')} C`
+  if (Math.abs(num) >= 1) return `${num.toFixed(2).replace(/\.?0+$/, '')} C`
+  return `${num.toFixed(3).replace(/\.?0+$/, '')} C`
+}
+
+export function formatDivineAmount(divineValue) {
+  const num = Number(divineValue)
+  if (!Number.isFinite(num)) return '—'
+  if (num === 0) return '0 D'
+  if (Math.abs(num) >= 100) return `${num.toFixed(1).replace(/\.0$/, '')} D`
+  if (Math.abs(num) >= 1) return `${num.toFixed(2).replace(/\.?0+$/, '')} D`
+  return `${num.toFixed(2).replace(/\.?0+$/, '')} D`
+}
+
+export function formatCurrencyDual(chaosValue, dcRate = 180, { preferDivineThreshold = 0.5 } = {}) {
+  const chaos = Number(chaosValue)
+  if (!Number.isFinite(chaos)) return '—'
+  if (chaos === 0) return '0 C'
+  const rate = Number(dcRate) > 0 ? Number(dcRate) : 0
+  if (!(rate > 0)) return formatChaosAmount(chaos)
+  const div = chaos / rate
+  if (Math.abs(div) >= preferDivineThreshold) {
+    return `${formatDivineAmount(div)}（≈ ${formatChaosAmount(chaos)}）`
+  }
+  return `${formatChaosAmount(chaos)}（≈ ${div.toFixed(2)} D）`
+}
+
+export function formatPrimaryPrice(chaosValue, dcRate = 180) {
+  const chaos = Number(chaosValue)
+  if (!Number.isFinite(chaos)) return '—'
+  if (chaos === 0) return '0 C'
+  const rate = Number(dcRate) > 0 ? Number(dcRate) : 0
+  if (rate > 0 && Math.abs(chaos / rate) >= 0.8) {
+    return formatDivineAmount(chaos / rate)
+  }
+  return formatChaosAmount(chaos)
+}
+
+export function formatStageHitRate(probability) {
+  const p = Number(probability)
+  if (!Number.isFinite(p) || p <= 0) return '—'
+  const pct = p * 100
+  if (pct >= 99.95) return '100%'
+  if (pct >= 10) return `${pct.toFixed(1).replace(/\.0$/, '')}%`
+  if (pct >= 1) return `${pct.toFixed(2).replace(/\.?0+$/, '')}%`
+  if (pct >= 0.05) return `${pct.toFixed(3).replace(/\.?0+$/, '')}%`
+  return `${pct.toExponential(2)}%`
+}
+
+export function formatExpectedTries(attempts) {
+  const n = Number(attempts)
+  if (!Number.isFinite(n) || n <= 0) return '—'
+  if (Math.abs(n - 1) < 1e-3) return '1 次'
+  if (n >= 100) return `${Math.round(n).toLocaleString('zh-CN')} 次`
+  if (n >= 10) return `${n.toFixed(1).replace(/\.0$/, '')} 次`
+  return `${n.toFixed(2).replace(/\.?0+$/, '')} 次`
+}
+
+export function formatExpectedQuantity(amount) {
+  const n = Number(amount)
+  if (!Number.isFinite(n)) return '—'
+  if (Math.abs(n - Math.round(n)) < 1e-3) return Math.round(n).toLocaleString('zh-CN')
+  if (n >= 100) return Math.round(n).toLocaleString('zh-CN')
+  if (n >= 10) return n.toFixed(1).replace(/\.0$/, '')
+  return n.toFixed(2).replace(/\.?0+$/, '')
+}
+
+const CJK_CLAUSE_END_RE = /(?:提高|扩大|加快|降低|缩短|减少|加成|上限|回复|穿透|吸取|再生|保留|效果|几率|速度|伤害|抗性|护甲|闪避|护盾|魔力|生命|等级|暴击率|暴击伤害|压制率)\s+[+-]?#(?!\d)%?\s+(?=[\u4e00-\u9fff])/g
+
+export function cleanCraftDisplayText(rawText = '') {
+  const input = String(rawText ?? '').trim()
+  if (!input || !input.includes('#')) return input
+
+  return input
+    // Remove numeric range placeholders such as (#—#), # - #, # to # (never touching #1, #2 rank tags)
+    .replace(/(?:\(\s*)?[+-]?#(?!\d)\s*(?:[—–~-]|to)\s*[+-]?#(?!\d)(?:\s*\))?%?/gi, ' ')
+    // Separate adjacent CJK stat clauses joined by a raw # placeholder
+    .replace(CJK_CLAUSE_END_RE, (match) => {
+      const head = match.replace(/\s+[+-]?#(?!\d)%?\s+$/, '')
+      return `${head} · `
+    })
+    // Strip remaining standalone +#%, -#%, #%, +# or # placeholders (preserving #1, #2...)
+    .replace(/[+-]?#(?!\d)%?/g, '')
+    // Clean up redundant spaces inside brackets and between words
+    .replace(/([【（[(])\s+/g, '$1')
+    .replace(/\s+([】）\])])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+export function derivePlanStepSummaryRows(plan = {}) {
+  const stages = Array.isArray(plan?.stages) ? plan.stages : []
+  if (stages.length > 0) {
+    return stages.map((stage, idx) => {
+      const stepNumber = Number(stage?.stageIndex) > 0 ? Number(stage.stageIndex) : (idx + 1)
+      const rawTitle = cleanCraftDisplayText(stage?.title || '')
+        .replace(/^阶段\s*\d+\s*[：:]\s*/, '')
+        .trim()
+      const rawMethod = cleanCraftDisplayText(stage?.methodLabel || '')
+      const rawSummary = cleanCraftDisplayText(stage?.actionSummary || '')
+      const actionLabel = rawMethod || rawTitle || rawSummary || `步骤 ${stepNumber}`
+      const phaseLabel = rawMethod && rawTitle && rawTitle !== rawMethod ? rawTitle : ''
+      const hitProb = Number(stage?.hitProbability)
+      const attempts = Number(stage?.expectedAttempts)
+      const isDeterministic = !(hitProb > 0 && hitProb < 0.9995) && !(attempts > 1.005)
+      return {
+        key: String(stage?.stageId || `step-${stepNumber}-${idx}`),
+        stepNumber,
+        phaseLabel,
+        actionLabel,
+        expectedChaos: Number.isFinite(Number(stage?.expectedChaos)) ? Number(stage.expectedChaos) : null,
+        hitProbability: Number.isFinite(hitProb) && hitProb > 0 ? hitProb : null,
+        expectedAttempts: Number.isFinite(attempts) && attempts > 0 ? attempts : null,
+        isDeterministic
+      }
+    })
+  }
+
+  const rawName = String(plan?.name || '').trim()
+  if (!rawName) return []
+  return rawName
+    .split(/\s*(?:→|->)\s*/)
+    .map((part) => cleanCraftDisplayText(part))
+    .filter(Boolean)
+    .map((segment, idx) => ({
+      key: `name-step-${idx + 1}`,
+      stepNumber: idx + 1,
+      phaseLabel: '',
+      actionLabel: segment,
+      expectedChaos: null,
+      hitProbability: null,
+      expectedAttempts: null,
+      isDeterministic: true
+    }))
+}
+
+export function formatStartingVariantLabel(variant) {
+  if (!variant) return '普通白底'
+  if (typeof variant === 'string') {
+    if (variant === 'normal' || variant === 'clean') return '普通白底'
+    return cleanCraftDisplayText(variant)
+  }
+  const label = variant.label || variant.summary || variant.displayName
+  if (label) return cleanCraftDisplayText(label)
+  if (variant.kind === 'fractured') {
+    return variant.fracturedAffixName
+      ? `现成破裂底（${cleanCraftDisplayText(variant.fracturedAffixName)}）`
+      : '破裂起手底材'
+  }
+  if (variant.kind === 'self-fracture' || variant.selfFracture) {
+    return '白底 + 1/4 破溃宝珠自敲破裂'
+  }
+  if (variant.kind === 'influenced') {
+    const inf = formatInfluences(variant.influences || [])
+    return inf !== '无' ? `势力底（${inf}）` : '势力起手底材'
+  }
+  if (variant.kind === 'synthesized') return '追忆隐式底材'
+  return '普通白底'
+}
+
+export function priceSourceLabel(source = '') {
+  const key = String(source || '').toLowerCase()
+  if (key === 'override' || key === 'base-override' || key === 'manual') return '手动覆盖'
+  if (key === 'fixed-chaos' || key === 'fixed') return '基准混沌'
+  if (key === 'snapshot') return '行情快照'
+  if (key.includes('ninja')) return 'poe.ninja'
+  if (key.includes('cn-price-db') || key.includes('faustus')) return '浮士德行情'
+  if (key.includes('market') || key.includes('instant')) return '市集一口价'
+  if (key.includes('fallback') || key.includes('default')) return '估算兜底'
+  if (key.includes('remote')) return '实时行情'
+  return source || '行情'
+}

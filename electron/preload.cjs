@@ -783,6 +783,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   refreshCraftingPrices: (force) => ipcRenderer.invoke('crafting-refresh-prices', force),
   setCraftingPriceOverride: (resourceId, value) => ipcRenderer.invoke('crafting-set-price-override', resourceId, value),
   removeCraftingPriceOverride: (resourceId) => ipcRenderer.invoke('crafting-remove-price-override', resourceId),
+  parseCraftingOptimizerTarget: (rawText) => ipcRenderer.invoke('crafting-parse-optimizer-target', rawText),
+  quoteCraftingOptimizerMarket: (request) => ipcRenderer.invoke('crafting-quote-optimizer-market', request),
   startCraftingPlan: (request, options) => ipcRenderer.invoke('crafting-start-plan', request, options),
   cancelCraftingPlan: (taskId) => ipcRenderer.invoke('crafting-cancel-plan', taskId),
   onCraftingUpdateProgress: (callback) => {

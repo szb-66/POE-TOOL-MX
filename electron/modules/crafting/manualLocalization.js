@@ -77,7 +77,25 @@ export const CRAFTING_RESOURCE_LABELS = Object.freeze({
   'Vivid Crystallised Lifeforce': '生机结晶命能',
   'Primal Crystallised Lifeforce': '原始结晶命能',
   'Crystallised Rancour': '结晶怨恨',
-  'Sacred Crystallised Lifeforce': '神圣结晶命能'
+  'Sacred Crystallised Lifeforce': '神圣结晶命能',
+  'Foulborn Orb of Augmentation': '秽生增幅石',
+  'Foulborn Regal Orb': '秽生富豪石',
+  'Foulborn Exalted Orb': '秽生崇高石',
+  'Fracturing Orb': '破溃宝珠',
+  'Veiled Chaos Orb': '加密混沌石',
+  'Veiled Exalted Orb': '加密崇高石',
+  "Hinekora's Lock": '希内科拉之锁',
+  'Mirror of Kalandra': '卡兰德之镜',
+  "Crusader's Exalted Orb": '圣战者的崇高石',
+  "Redeemer's Exalted Orb": '救赎者的崇高石',
+  "Hunter's Exalted Orb": '狩猎者的崇高石',
+  "Warlord's Exalted Orb": '督军的崇高石',
+  'Orb of Dominance': '统御宝珠',
+  "Awakener's Orb": '觉醒者之石',
+  'Orb of Conflict': '冲突石',
+  'Eldritch Chaos Orb': '古灵混沌石',
+  'Eldritch Exalted Orb': '古灵崇高石',
+  'Eldritch Orb of Annulment': '古灵无效石'
 })
 
 const ESSENCE_TIER_LABELS = Object.freeze({

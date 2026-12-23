@@ -8,6 +8,16 @@ export const SEASON_BASELINE = Object.freeze({
   releasedAt: '2026-07-31'
 })
 
+export const CRAFTING_SEASON_BASELINE = Object.freeze({
+  game: 'poe1',
+  patch: '3.30.0',
+  season: 'S31',
+  league: 'Covens of Umbra',
+  cnLeagueName: '暗影女巫会',
+  locale: 'zh-CN',
+  releasedAt: '2026-11-21'
+})
+
 export const S30_SKILL_SENTINELS = Object.freeze([
   '/cn/Mana-Infused_Staff',
   '/cn/Pact_of_Beidat',

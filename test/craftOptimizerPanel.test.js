@@ -1,0 +1,892 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createPinia, setActivePinia } from 'pinia'
+import { electronApi } from '../src/api/electron.js'
+import { useCraftingStore } from '../src/domains/crafting/craftingStore.js'
+import {
+  buildBaseCostOverridesChaos,
+  computeMarketVsCraftVerdict,
+  normalizeParsedTargetDraft,
+  openOfficialTradeUrl,
+  useCraftOptimizerStore
+} from '../src/domains/crafting/craftOptimizerStore.js'
+import { getCurrencyIcon } from '../src/domains/crafting/currencyIcons.js'
+import {
+  ELDRITCH_TIER_LABELS,
+  cleanCraftDisplayText,
+  derivePlanStepSummaryRows,
+  priceSourceLabel
+} from '../src/domains/crafting/components/craftLabels.js'
+
+function withStorage(t, initial = {}) {
+  const values = new Map(Object.entries(initial))
+  globalThis.localStorage = {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key)
+  }
+  t.after(() => { delete globalThis.localStorage })
+  return values
+}
+
+function withCraftingApi(t, overrides = {}) {
+  const prevKeys = new Map()
+  const hadOwn = new Map()
+  for (const key of Object.keys(overrides)) {
+    hadOwn.set(key, Object.prototype.hasOwnProperty.call(electronApi.crafting, key))
+    prevKeys.set(key, electronApi.crafting[key])
+  }
+  Object.assign(electronApi.crafting, overrides)
+  t.after(() => {
+    for (const key of Object.keys(overrides)) {
+      if (hadOwn.get(key)) electronApi.crafting[key] = prevKeys.get(key)
+      else delete electronApi.crafting[key]
+    }
+  })
+}
+
+function sampleParsedDraft() {
+  return {
+    baseId: 'base:profane-wand',
+    baseName: 'Profane Wand',
+    displayBaseName: '亵渎法杖',
+    itemClass: 'Wand',
+    itemLevel: 86,
+    rarity: 'rare',
+    variant: {
+      kind: 'normal',
+      influences: [],
+      fracturedTierId: null,
+      implicits: []
+    },
+    explicitTargets: [
+      {
+        id: 't-all-spell',
+        goalId: 'tier:all-spell-1',
+        modifierId: 'mod:all-spell',
+        minTierId: 'tier:all-spell-1',
+        tierNumber: 1,
+        tierName: 'T1',
+        affixType: 'prefix',
+        name: '+1 所有法术技能石',
+        text: '所有法术主动技能石等级 +1',
+        source: 'natural',
+        isFracturedOnSource: false,
+        isCraftedOnSource: false,
+        enabled: true,
+        availableTiers: [
+          { tierId: 'tier:all-spell-1', tier: 1, tierName: 'T1', text: '所有法术主动技能石等级 +1', requiredLevel: 55, values: [{ min: 1, max: 1 }] }
+        ]
+      },
+      {
+        id: 't-spell-dmg',
+        goalId: 'tier:spell-dmg-1',
+        modifierId: 'mod:spell-dmg',
+        minTierId: 'tier:spell-dmg-1',
+        tierNumber: 1,
+        tierName: 'T1',
+        affixType: 'prefix',
+        name: '法术伤害提高',
+        text: '法术伤害提高 105%',
+        source: 'natural',
+        isFracturedOnSource: false,
+        isCraftedOnSource: false,
+        enabled: true,
+        availableTiers: [
+          { tierId: 'tier:spell-dmg-1', tier: 1, tierName: 'T1', text: '法术伤害提高 (100—109)%', requiredLevel: 84, values: [{ min: 100, max: 109 }] },
+          { tierId: 'tier:spell-dmg-2', tier: 2, tierName: 'T2', text: '法术伤害提高 (90—99)%', requiredLevel: 78, values: [{ min: 90, max: 99 }] }
+        ]
+      },
+      {
+        id: 't-cast-speed',
+        goalId: 'tier:cast-speed-1',
+        modifierId: 'mod:cast-speed',
+        minTierId: 'tier:cast-speed-1',
+        tierNumber: 1,
+        tierName: 'T1',
+        affixType: 'suffix',
+        name: '施法速度',
+        text: '施法速度加快 25%',
+        source: 'natural',
+        isFracturedOnSource: false,
+        isCraftedOnSource: false,
+        enabled: true,
+        availableTiers: [
+          { tierId: 'tier:cast-speed-1', tier: 1, tierName: 'T1', text: '施法速度加快 (23—25)%', requiredLevel: 83, values: [{ min: 23, max: 25 }] },
+          { tierId: 'tier:cast-speed-2', tier: 2, tierName: 'T2', text: '施法速度加快 (19—22)%', requiredLevel: 72, values: [{ min: 19, max: 22 }] }
+        ]
+      },
+      {
+        id: 't-junk-stun',
+        goalId: 'tier:stun-4',
+        modifierId: 'mod:stun-recovery',
+        minTierId: 'tier:stun-4',
+        tierNumber: 4,
+        tierName: 'T4',
+        affixType: 'suffix',
+        name: '眩晕与格挡回复',
+        text: '眩晕与格挡回复提高 13%',
+        source: 'natural',
+        isFracturedOnSource: false,
+        isCraftedOnSource: false,
+        enabled: true,
+        availableTiers: [
+          { tierId: 'tier:stun-4', tier: 4, tierName: 'T4', text: '眩晕与格挡回复提高 (12—14)%', requiredLevel: 18, values: [{ min: 12, max: 14 }] }
+        ]
+      }
+    ],
+    eldritchTargets: { exarch: null, eater: null },
+    unmappedLines: []
+  }
+}
+
+test('useCraftOptimizerStore 与手动工作台 useCraftingStore 状态完全隔离且互不污染', async (t) => {
+  withStorage(t)
+  const pinia = createPinia()
+  setActivePinia(pinia)
+
+  let planListener = null
+  withCraftingApi(t, {
+    createManualSessionV2: async () => ({
+      sessionId: 'manual-session-1',
+      baseId: 'base:spine-bow',
+      itemLevel: 85,
+      stateVersion: 1,
+      base: { id: 'base:spine-bow', name: 'Spine Bow', displayName: '脊弓', itemClass: 'Bow' },
+      state: { rarity: 'normal', prefixes: [], suffixes: [] }
+    }),
+    searchModifierCatalog: async () => ({ groups: [], sourceCoverage: {}, totalFamilies: 0 }),
+    parseOptimizerTarget: async () => sampleParsedDraft(),
+    startPlan: async () => ({ taskId: 'opt-task-1' }),
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: (cb) => { planListener = cb; return () => { planListener = null } },
+    quoteOptimizerMarket: async () => ({
+      ok: true,
+      quoteStatus: 'ok',
+      statusMode: 'instant',
+      exactBase: true,
+      league: 'S31',
+      matchedTotal: 12,
+      referenceChaos: 3600,
+      referenceDivine: 20,
+      dcRate: 180,
+      sampleCount: 5,
+      listings: [{ id: 'l1', chaosValue: 3600, priceAmount: 20, priceCurrency: 'divine', accountName: 'exile1', summaryLines: ['+1 法术'] }],
+      tradeUrl: 'https://poe.game.qq.com/trade/search/S31/abc'
+    })
+  })
+
+  const manualStore = useCraftingStore()
+  const optimizerStore = useCraftOptimizerStore()
+
+  await manualStore.createSession({ baseId: 'base:spine-bow', itemLevel: 85, quality: 20, variant: { kind: 'normal' } })
+  assert.equal(manualStore.sessionId, 'manual-session-1')
+  assert.equal(optimizerStore.draft.baseId, '', '创建手动模拟会话不应改变规划面板状态')
+
+  await optimizerStore.parseTargetFromText('稀 有 度: 稀有\n亵渎法杖', { autoRun: true })
+  assert.equal(optimizerStore.draft.baseId, 'base:profane-wand')
+  assert.equal(optimizerStore.activeTaskId, 'opt-task-1')
+
+  planListener?.({
+    type: 'complete',
+    taskId: 'opt-task-1',
+    result: {
+      valid: true,
+      phase: 'refined',
+      mode: 'finished-item',
+      dcRate: 180,
+      plans: [{
+        candidateId: 'plan-a',
+        rank: 1,
+        name: '破裂法伤底 + 改造富豪 + 1锁前隐匿',
+        expectedChaos: 2160,
+        expectedDivine: 12,
+        p50Chaos: 1800,
+        p90Chaos: 3900,
+        baseCostChaos: 720,
+        craftCostChaos: 1440,
+        reliable: true,
+        stages: [],
+        shoppingList: [],
+        breakEvenNotes: []
+      }]
+    }
+  })
+
+  assert.equal(optimizerStore.plans.length, 1)
+  assert.equal(manualStore.sessionId, 'manual-session-1', '试算完成不应修改手动工作台当前会话')
+  assert.equal(manualStore.session.baseId, 'base:spine-bow', '手动工作台底材与词缀保持零变更')
+
+  optimizerStore.dispose()
+})
+
+test('修改词缀勾选或放宽最低 T 级立即取消旧任务并拦截延迟事件，重算同步更新做装与市集过滤条件', async (t) => {
+  withStorage(t)
+  setActivePinia(createPinia())
+
+  let planListener = null
+  const cancelledTaskIds = []
+  const startedPlanRequests = []
+  const marketRequests = []
+  let taskCounter = 0
+
+  let resolveFirstMarket = null
+  const firstMarketPromise = new Promise((resolve) => { resolveFirstMarket = resolve })
+
+  withCraftingApi(t, {
+    parseOptimizerTarget: async () => sampleParsedDraft(),
+    startPlan: async (request) => {
+      startedPlanRequests.push(request)
+      taskCounter += 1
+      return { taskId: `task-${taskCounter}` }
+    },
+    cancelPlan: async (taskId) => {
+      cancelledTaskIds.push(taskId)
+      return { success: true }
+    },
+    onPlanEvent: (cb) => { planListener = cb; return () => { planListener = null } },
+    quoteOptimizerMarket: async (req) => {
+      marketRequests.push(req)
+      if (marketRequests.length === 1) {
+        return await firstMarketPromise
+      }
+      return {
+        ok: true,
+        quoteStatus: 'ok',
+        statusMode: 'instant',
+        exactBase: req.exactBase,
+        matchedTotal: 8,
+        referenceChaos: 1800,
+        referenceDivine: 10,
+        dcRate: 180,
+        sampleCount: 4,
+        listings: [],
+        tradeUrl: 'https://www.pathofexile.com/trade/search/Covens/xyz'
+      }
+    }
+  })
+
+  const optimizerStore = useCraftOptimizerStore()
+  optimizerStore.autoSyncEnabled = false
+
+  await optimizerStore.parseTargetFromText('Rarity: Rare\nProfane Wand', { autoRun: false })
+  const firstRun = optimizerStore.runOptimizationAndMarketQuote({ quoteMarket: true })
+  await new Promise((r) => setTimeout(r, 10))
+
+  assert.equal(optimizerStore.activeTaskId, 'task-1')
+  assert.equal(optimizerStore.planRunning, true)
+  assert.equal(startedPlanRequests[0].explicitTargets.length, 4)
+
+  // 玩家取消勾选第 4 条凑数眩晕回复词缀，并将法术伤害从 T1 放宽到 T2
+  optimizerStore.toggleExplicitTarget('t-junk-stun', false, { autoSync: false })
+  assert.deepEqual(cancelledTaskIds, ['task-1'], '修改词缀勾选必须立即取消正在运行的旧任务')
+  assert.equal(optimizerStore.activeTaskId, '')
+  assert.equal(optimizerStore.planRunning, false)
+
+  optimizerStore.setExplicitTargetMinTier('t-spell-dmg', 'tier:spell-dmg-2', { autoSync: false })
+
+  // 模拟旧任务 task-1 延迟送达结果，验证防串线丢弃
+  planListener?.({
+    type: 'complete',
+    taskId: 'task-1',
+    result: { valid: true, plans: [{ candidateId: 'stale-plan', expectedChaos: 99999 }] }
+  })
+  assert.equal(optimizerStore.planResult, null, '已取消旧任务的迟到事件必须被丢弃')
+
+  // 启动第二次重算
+  const secondRunPromise = optimizerStore.runOptimizationAndMarketQuote({ quoteMarket: true })
+
+  // 此时第一次慢速市集请求才返回，也必须被防串线丢弃
+  resolveFirstMarket({
+    ok: true,
+    quoteStatus: 'ok',
+    statusMode: 'instant',
+    exactBase: true,
+    matchedTotal: 1,
+    referenceChaos: 99999,
+    referenceDivine: 555,
+    dcRate: 180,
+    listings: []
+  })
+  await firstRun
+  await secondRunPromise
+
+  assert.equal(startedPlanRequests.length, 2)
+  assert.equal(marketRequests.length, 2)
+
+  // 验证做装请求与市集查价请求的词缀列表与最低 T 级门槛 100% 同步
+  const planTargets = startedPlanRequests[1].explicitTargets
+  const marketTargets = marketRequests[1].explicitTargets
+  assert.equal(planTargets.length, 3, '凑数词缀已从做装目标剔除')
+  assert.equal(marketTargets.length, 3, '凑数词缀同步从市集查价条件剔除')
+  assert.equal(planTargets.some((item) => item.id === 't-junk-stun'), false)
+  assert.equal(planTargets.find((item) => item.id === 't-spell-dmg').minTierId, 'tier:spell-dmg-2')
+  assert.equal(planTargets.find((item) => item.id === 't-spell-dmg').tierNumber, 2)
+  assert.equal(marketTargets.find((item) => item.id === 't-spell-dmg').minTierId, 'tier:spell-dmg-2')
+  assert.equal(optimizerStore.marketQuote.referenceChaos, 1800, '市集报价采用新请求结果，未被旧响应覆盖')
+
+  optimizerStore.dispose()
+})
+
+test('严格同底材 0 挂单时支持一键放宽至同装备类别重查并可切回严格同底材', async (t) => {
+  withStorage(t)
+  setActivePinia(createPinia())
+
+  const seenExactFlags = []
+  withCraftingApi(t, {
+    parseOptimizerTarget: async () => sampleParsedDraft(),
+    startPlan: async () => ({ taskId: 'task-exact-flow' }),
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: () => () => {},
+    quoteOptimizerMarket: async (req) => {
+      seenExactFlags.push(req.exactBase)
+      if (req.exactBase) {
+        return {
+          ok: true,
+          quoteStatus: 'empty',
+          statusMode: 'instant',
+          exactBase: true,
+          matchedTotal: 0,
+          referenceChaos: null,
+          referenceDivine: null,
+          dcRate: 180,
+          sampleCount: 0,
+          listings: [],
+          tradeUrl: 'https://poe.game.qq.com/trade/search/S31/exact0'
+        }
+      }
+      return {
+        ok: true,
+        quoteStatus: 'ok',
+        statusMode: 'instant',
+        exactBase: false,
+        matchedTotal: 6,
+        referenceChaos: 2700,
+        referenceDivine: 15,
+        dcRate: 180,
+        sampleCount: 5,
+        listings: [{ id: 'l-class-1', chaosValue: 2700, priceAmount: 15, priceCurrency: 'divine', accountName: 'sellerA' }],
+        tradeUrl: 'https://poe.game.qq.com/trade/search/S31/relaxed6'
+      }
+    }
+  })
+
+  const optimizerStore = useCraftOptimizerStore()
+  await optimizerStore.parseTargetFromText('Rarity: Rare\nProfane Wand', { autoRun: true })
+
+  assert.equal(optimizerStore.marketExactBase, true)
+  assert.equal(optimizerStore.marketQuote.quoteStatus, 'empty')
+  assert.equal(optimizerStore.marketQuote.matchedTotal, 0)
+
+  await optimizerStore.relaxMarketToClass()
+  assert.equal(optimizerStore.marketExactBase, false)
+  assert.equal(optimizerStore.marketQuote.quoteStatus, 'ok')
+  assert.equal(optimizerStore.marketQuote.exactBase, false)
+  assert.equal(optimizerStore.marketQuote.referenceDivine, 15)
+
+  await optimizerStore.restoreExactBaseMarket()
+  assert.equal(optimizerStore.marketExactBase, true)
+  assert.equal(optimizerStore.marketQuote.quoteStatus, 'empty')
+  assert.deepEqual(seenExactFlags, [true, false, true])
+
+  optimizerStore.dispose()
+})
+
+test('风险感知买 vs 做决策引擎正确识别自制稳赚、期望省但 P90 黑脸爆仓、直购更优及无挂单兜底', () => {
+  // 1) 自制期望显著更省且 P90 可控
+  const safeCraft = computeMarketVsCraftVerdict({
+    marketQuote: { quoteStatus: 'ok', exactBase: true, referenceChaos: 3600, dcRate: 180 },
+    topPlan: { expectedChaos: 1800, p50Chaos: 1440, p90Chaos: 3240 },
+    dcRate: 180
+  })
+  assert.equal(safeCraft.kind, 'craft_recommended')
+  assert.equal(safeCraft.tone, 'success')
+
+  // 2) 期望自制更省，但黑脸 P90 远高于市集一口价 (> 1.5x)
+  const riskyCraft = computeMarketVsCraftVerdict({
+    marketQuote: { quoteStatus: 'ok', exactBase: true, referenceChaos: 2000, dcRate: 200 },
+    topPlan: { expectedChaos: 1500, p50Chaos: 1100, p90Chaos: 4200 },
+    dcRate: 200
+  })
+  assert.equal(riskyCraft.kind, 'craft_risky')
+  assert.equal(riskyCraft.tone, 'warning')
+  assert.match(riskyCraft.title, /黑脸 P90/)
+
+  // 3) 市集一口价低于自制期望 -> 建议直接买成品
+  const buyBetter = computeMarketVsCraftVerdict({
+    marketQuote: { quoteStatus: 'ok', exactBase: true, referenceChaos: 1200, dcRate: 200 },
+    topPlan: { expectedChaos: 1900, p50Chaos: 1600, p90Chaos: 3500 },
+    dcRate: 200
+  })
+  assert.equal(buyBetter.kind, 'buy_recommended')
+  assert.equal(buyBetter.tone, 'primary')
+
+  // 4) 市集 0 在售 / 限流 / 未登录 -> 开启盈亏平衡临界价兜底展示
+  for (const status of ['empty', 'auth_required', 'rate_limited']) {
+    const fallback = computeMarketVsCraftVerdict({
+      marketQuote: { quoteStatus: status, exactBase: true, referenceChaos: null, dcRate: 180 },
+      topPlan: { expectedChaos: 2160, p50Chaos: 1800, p90Chaos: 3960 },
+      dcRate: 180
+    })
+    assert.equal(fallback.showBreakEvenFallback, true, `${status} 状态应展示盈亏平衡兜底`)
+  }
+})
+
+test('底材 C/D 双单位覆盖转换、3.30 秽生通货图标及外链打开辅助函数工作正常', async (t) => {
+  const overrides = buildBaseCostOverridesChaos({
+    baseCostInputs: {
+      clean: { amount: 40, unit: 'C' },
+      fractured: { amount: 6, unit: 'D', tierId: '__auto__' },
+      influenced: { amount: 1.5, unit: 'D', influence: '__auto__' },
+      donor: { amount: 2, unit: 'D', tierId: '__auto__' }
+    },
+    activeTargets: [{ minTierId: 'tier:spell-1', goalId: 'tier:spell-1' }],
+    variant: { kind: 'influenced', influences: ['shaper'] },
+    dcRate: 200
+  })
+  assert.equal(overrides.cleanBaseChaos, 40)
+  assert.equal(overrides.fracturedBaseByTierId['tier:spell-1'], 1200)
+  assert.equal(overrides.influencedBaseByInfluence.shaper, 300)
+  assert.equal(overrides.donorBaseByTierId['tier:spell-1'], 400)
+
+  // 校验 3.30 秽生通货拥有专属中文徽章图标
+  assert.equal(getCurrencyIcon('currency:foulborn-augmentation').shortLabel, '秽生增幅')
+  assert.equal(getCurrencyIcon('currency:foulborn-regal').shortLabel, '秽生富豪')
+  assert.equal(getCurrencyIcon('currency:foulborn-exalted').shortLabel, '秽生崇高')
+
+  // 校验 openOfficialTradeUrl 优先调用 electronApi.openExternal
+  const openedUrls = []
+  const prevOpenExternal = electronApi.openExternal
+  electronApi.openExternal = async (url) => { openedUrls.push(url) }
+  t.after(() => {
+    if (prevOpenExternal === undefined) delete electronApi.openExternal
+    else electronApi.openExternal = prevOpenExternal
+  })
+  const ok = await openOfficialTradeUrl('https://www.pathofexile.com/trade/search/Covens/test123')
+  assert.equal(ok, true)
+  assert.deepEqual(openedUrls, ['https://www.pathofexile.com/trade/search/Covens/test123'])
+
+  // 校验 priceSourceLabel 覆盖 solver 的 fixed / snapshot / override / cn-price-db / poe.ninja 标签
+  assert.equal(priceSourceLabel('fixed'), '基准混沌')
+  assert.equal(priceSourceLabel('snapshot'), '行情快照')
+  assert.equal(priceSourceLabel('override'), '手动覆盖')
+  assert.equal(priceSourceLabel('cn-price-db'), '浮士德行情')
+  assert.equal(priceSourceLabel('poe.ninja'), 'poe.ninja')
+
+  // 校验古灵 T5 阶数文案对齐 eldritchRules.js 的「精美」，且占位符清洗与分步拆解消除 # 与箭头长文本墙
+  assert.equal(ELDRITCH_TIER_LABELS[5], '精美')
+  assert.equal(
+    cleanCraftDisplayText('市集直购破裂【T1 天选的 效果区域扩大 # 范围伤害提高 #】'),
+    '市集直购破裂【T1 天选的 效果区域扩大 · 范围伤害提高】'
+  )
+  assert.equal(cleanCraftDisplayText('工艺【# 敏捷】'), '工艺【敏捷】')
+  assert.equal(cleanCraftDisplayText('最优 #1 / 备选 #2'), '最优 #1 / 备选 #2')
+
+  const derivedFromStages = derivePlanStepSummaryRows({
+    name: 'A → B → C',
+    stages: [
+      { stageId: 's1', stageIndex: 1, title: '阶段 1：起手胚子获取', methodLabel: '直购破裂【效果区域扩大 # 范围伤害提高 #】', expectedChaos: 360, hitProbability: 1, expectedAttempts: 1 },
+      { stageId: 's2', stageIndex: 2, title: '阶段 2：后缀推进', methodLabel: '花园【速度】重铸', expectedChaos: 900, hitProbability: 0.125, expectedAttempts: 8 }
+    ]
+  })
+  assert.equal(derivedFromStages.length, 2)
+  assert.equal(derivedFromStages[0].phaseLabel, '起手胚子获取')
+  assert.equal(derivedFromStages[0].actionLabel, '直购破裂【效果区域扩大 · 范围伤害提高】')
+  assert.equal(derivedFromStages[0].isDeterministic, true)
+  assert.equal(derivedFromStages[1].isDeterministic, false)
+
+  const derivedFallback = derivePlanStepSummaryRows({
+    name: '市集直购破裂【T1 # 生命】 → 【轻视之尖啸精华】重铸 → 工艺【# 敏捷】',
+    stages: []
+  })
+  assert.deepEqual(
+    derivedFallback.map((s) => s.actionLabel),
+    ['市集直购破裂【T1 生命】', '【轻视之尖啸精华】重铸', '工艺【敏捷】']
+  )
+})
+
+test('对象结构的 unmappedLines、errors 及 unpriced 与 solver 输出完全对齐且绝不渲染 [object Object]', async (t) => {
+  withStorage(t)
+  setActivePinia(createPinia())
+
+  const normalized = normalizeParsedTargetDraft({
+    ...sampleParsedDraft(),
+    unmappedLines: [
+      { text: '插槽中技能石受到 30 级 优雅 辅助', affixType: 'suffix', crafted: false, fractured: false, reason: 'special' },
+      { rolledText: '无法识别的测试词缀' },
+      '纯文本未映射词缀'
+    ]
+  })
+  assert.deepEqual(normalized.unmappedLines, [
+    '插槽中技能石受到 30 级 优雅 辅助',
+    '无法识别的测试词缀',
+    '纯文本未映射词缀'
+  ])
+
+  let planListener = null
+  withCraftingApi(t, {
+    parseOptimizerTarget: async () => normalized,
+    startPlan: async () => ({ taskId: 'task-err-obj' }),
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: (cb) => { planListener = cb; return () => { planListener = null } },
+    quoteOptimizerMarket: async () => ({ ok: true, quoteStatus: 'empty', statusMode: 'instant', exactBase: true, listings: [] })
+  })
+
+  const optimizerStore = useCraftOptimizerStore()
+  await optimizerStore.parseTargetFromText('Rarity: Rare\nProfane Wand', { autoRun: true })
+  planListener?.({
+    type: 'complete',
+    taskId: 'task-err-obj',
+    result: {
+      valid: false,
+      errors: [
+        { code: 'NO_VALID_ROUTE', message: '缺少统御宝珠价格，无法评估尊崇升阶路线' },
+        { code: 'UNREACHABLE_MOD', message: '目标物等不足以骰出 T1 法术伤害' }
+      ],
+      plans: []
+    }
+  })
+  assert.equal(
+    optimizerStore.planError,
+    '缺少统御宝珠价格，无法评估尊崇升阶路线；目标物等不足以骰出 T1 法术伤害'
+  )
+  assert.doesNotMatch(optimizerStore.planError, /\[object Object\]/)
+
+  // 同步返回 result 的错误格式化分支
+  withCraftingApi(t, {
+    startPlan: async () => ({
+      result: {
+        valid: false,
+        errors: [{ code: 'SYNC_ERR', message: '同步校验未通过' }],
+        plans: []
+      }
+    })
+  })
+  await optimizerStore.startPlanCalculation()
+  assert.equal(optimizerStore.planError, '同步校验未通过')
+
+  optimizerStore.dispose()
+})
+
+test('模板契约校验：PrimaryPageShell 独立双标签、纯只读路径卡绝无跳转手动工作台按钮且暗亮双主题就绪', () => {
+  const plannerView = readFileSync(new URL('../src/domains/crafting/CraftPlannerView.vue', import.meta.url), 'utf8')
+  const optimizerPanel = readFileSync(new URL('../src/domains/crafting/components/CraftOptimizerPanel.vue', import.meta.url), 'utf8')
+  const compareCard = readFileSync(new URL('../src/domains/crafting/components/CraftMarketCompareCard.vue', import.meta.url), 'utf8')
+  const pathCards = readFileSync(new URL('../src/domains/crafting/components/CraftOptimalPathCards.vue', import.meta.url), 'utf8')
+  const priceDrawer = readFileSync(new URL('../src/domains/crafting/components/CraftPriceDrawer.vue', import.meta.url), 'utf8')
+
+  // 1) CraftPlannerView 接入 PrimaryPageShell 原生顶部标签
+  assert.match(plannerView, /<PrimaryPageShell[\s\S]*?v-model:active-tab="activePageMode"[\s\S]*?:tabs="PAGE_TABS"/)
+  assert.match(plannerView, /name:\s*'simulator',\s*label:\s*'手动模拟'/)
+  assert.match(plannerView, /name:\s*'optimizer',\s*label:\s*'最优路径试算'/)
+  assert.match(plannerView, /v-if="optimizerActivated"\s+v-show="activePageMode === 'optimizer'"/, '打开手动模拟 Tab 时按需懒挂载规划面板，不触发行情与市集请求')
+
+  // 2) 市集对比卡标注「仅可立即购买（一口价）」与放宽同装备类别按钮
+  assert.match(compareCard, /仅可立即购买（一口价）/)
+  assert.match(compareCard, /严格同底材/)
+  assert.match(compareCard, /放宽至同装备类别重查/)
+
+  // 3) 严格校验四个新规划组件完全不引用 useCraftingStore，也绝无任何“跳转/导入到手动模拟工作台”按钮
+  for (const [name, source] of [
+    ['CraftOptimizerPanel.vue', optimizerPanel],
+    ['CraftMarketCompareCard.vue', compareCard],
+    ['CraftOptimalPathCards.vue', pathCards],
+    ['CraftPriceDrawer.vue', priceDrawer]
+  ]) {
+    assert.doesNotMatch(source, /useCraftingStore/, `${name} 不得耦合手动模拟 Store`)
+    assert.doesNotMatch(source, /createManualSession|importClipboardSession|applyManual/, `${name} 不得调用手动模拟变更接口`)
+    assert.doesNotMatch(source, /导入到工作台|跳转工作台|发送到工作台|载入工作台|导入手动模拟|前往手动模拟/, `${name} 必须保持纯只读，严禁添加跳转手动工作台按钮`)
+  }
+
+  // 4) 校验路线卡采用分步列表展示、备选路线默认收起且支持按需展开，无裸 plan.name 文本墙
+  assert.match(pathCards, /const alternativesExpanded = ref\(Boolean\(props\.defaultAlternativesExpanded\)\)/)
+  assert.match(pathCards, /defaultAlternativesExpanded:\s*\{\s*type:\s*Boolean,\s*default:\s*false\s*\}/)
+  assert.match(pathCards, /route-steps-list/)
+  assert.match(pathCards, /alternatives-vertical-list/)
+  assert.doesNotMatch(pathCards, /\{\{\s*(?:plan|primaryPlan|altPlan|topPlan)\.name\s*\}\}/, '严禁直接输出箭头拼接的整段 plan.name 文本墙')
+  assert.doesNotMatch(compareCard, /\{\{\s*topPlan\.name\s*\}\}/, '市集对比卡亦不得拼接整段 topPlan.name 箭头文本墙')
+})
+
+async function withViteServer(t) {
+  const { createServer } = await import('vite')
+  const server = await createServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+    ssr: { noExternal: ['element-plus'] }
+  })
+  t.after(() => server.close())
+  return server
+}
+
+test('全部新增 Vue 组件通过 Vite 编译转换，且打开手动模拟 Tab 时零触发耗材行情或市集查价请求', async (t) => {
+  const server = await withViteServer(t)
+  const [
+    plannerMod,
+    panelMod,
+    compareMod,
+    pathsMod,
+    drawerMod,
+    { electronApi: viteApi }
+  ] = await Promise.all([
+    server.ssrLoadModule('/src/domains/crafting/CraftPlannerView.vue'),
+    server.ssrLoadModule('/src/domains/crafting/components/CraftOptimizerPanel.vue'),
+    server.ssrLoadModule('/src/domains/crafting/components/CraftMarketCompareCard.vue'),
+    server.ssrLoadModule('/src/domains/crafting/components/CraftOptimalPathCards.vue'),
+    server.ssrLoadModule('/src/domains/crafting/components/CraftPriceDrawer.vue'),
+    server.ssrLoadModule('/src/api/electron.js')
+  ])
+
+  assert.ok(plannerMod.default)
+  assert.ok(panelMod.default)
+  assert.ok(compareMod.default)
+  assert.ok(pathsMod.default)
+  assert.ok(drawerMod.default)
+
+  let priceFetchCount = 0
+  let marketQuoteCount = 0
+  const origCrafting = { ...viteApi.crafting }
+  t.after(() => Object.assign(viteApi.crafting, origCrafting))
+  Object.assign(viteApi.crafting, {
+    getStatus: async () => ({ source: 'builtin', league: 'Covens of Umbra', patch: '3.30.0' }),
+    listCategories: async () => [],
+    searchBases: async () => ({ items: [], total: 0 }),
+    onUpdateProgress: () => () => {},
+    getPrices: async () => { priceFetchCount += 1; return { records: [], overrides: {} } },
+    refreshPrices: async () => { priceFetchCount += 1; return { records: [], overrides: {} } },
+    quoteOptimizerMarket: async () => { marketQuoteCount += 1; return { ok: true, quoteStatus: 'empty', listings: [] } }
+  })
+
+  const [
+    { createSSRApp, h },
+    { createPinia: createSsrPinia, setActivePinia: setSsrPinia },
+    { renderToString },
+    { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY }
+  ] = await Promise.all([
+    import('vue'),
+    import('pinia'),
+    import('@vue/server-renderer'),
+    server.ssrLoadModule('element-plus')
+  ])
+
+  const mountSsr = (component) => {
+    const ssrPinia = createSsrPinia()
+    setSsrPinia(ssrPinia)
+    const app = createSSRApp({ render: () => h(component) })
+    app.use(ssrPinia)
+    app.provide(ID_INJECTION_KEY, { prefix: 1024, current: 0 })
+    app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+    return { app, ssrPinia }
+  }
+
+  withStorage(t, { 'crafting.activePageMode': 'simulator' })
+  const { app } = mountSsr(plannerMod.default)
+  const html = await renderToString(app)
+
+  assert.match(html, /手动模拟/)
+  assert.match(html, /最优路径试算/)
+  assert.equal(priceFetchCount, 0, '默认打开手动模拟 Tab 绝不触发耗材行情请求')
+  assert.equal(marketQuoteCount, 0, '默认打开手动模拟 Tab 绝不触发官方市集查询')
+
+  // 切换到 optimizer Tab 并注入完整试算方案与市集一口价数据，验证纯只读渲染无异常
+  withStorage(t, { 'crafting.activePageMode': 'optimizer' })
+  const { app: optApp } = mountSsr(plannerMod.default)
+  const { useCraftOptimizerStore: useViteOptimizerStore } = await server.ssrLoadModule('/src/domains/crafting/craftOptimizerStore.js')
+  const optStore = useViteOptimizerStore()
+  optStore.draft = {
+    ...sampleParsedDraft(),
+    itemClass: 'Gloves',
+    variantMode: 'auto',
+    eldritchTargets: {
+      exarch: { enabled: true, familyId: 'exarch:max-cold-res', tier: 5, minTier: 5, tierLabel: '精美', tierId: 'exarch:t5', text: '+2% 冰霜抗性上限' },
+      eater: null
+    },
+    unmappedLines: normalizeParsedTargetDraft({
+      ...sampleParsedDraft(),
+      unmappedLines: [{ text: '特殊腐化词缀占位', affixType: 'implicit', reason: 'unmapped' }]
+    }).unmappedLines
+  }
+  optStore.marketQuote = {
+    ok: true,
+    quoteStatus: 'ok',
+    statusMode: 'instant',
+    exactBase: true,
+    league: 'Covens of Umbra',
+    matchedTotal: 9,
+    referenceChaos: 3600,
+    referenceDivine: 20,
+    dcRate: 180,
+    sampleCount: 5,
+    listings: [{ id: 'l1', chaosValue: 3600, priceAmount: 20, priceCurrency: 'divine', accountName: 'exile', summaryLines: ['+1 法术'] }],
+    tradeUrl: 'https://www.pathofexile.com/trade/search/Covens/abc'
+  }
+  optStore.planResult = {
+    valid: true,
+    phase: 'refined',
+    mode: 'finished-item',
+    datasetVersion: '3.30.0',
+    dcRate: 180,
+    candidatesEvaluated: 18,
+    plans: [
+      {
+        candidateId: 'cand-1',
+        rank: 1,
+        name: '市集直购破裂【T1 天选的 效果区域扩大 # 范围伤害提高 #】 → 改造 + 秽生富豪 → 工艺【# 敏捷】',
+        summaryTag: '直购破裂底 · 秽生 · 部分锁',
+        startingVariant: { kind: 'fractured', label: '现成破裂底（T1 天选的 效果区域扩大 # 范围伤害提高 #）' },
+        expectedChaos: 2160,
+        expectedDivine: 12,
+        p50Chaos: 1800,
+        p90Chaos: 3420,
+        expectedChaosConfidence95: [2080, 2240],
+        baseCostChaos: 720,
+        craftCostChaos: 1440,
+        reliable: true,
+        stages: [
+          {
+            stageId: 's0',
+            stageIndex: 1,
+            title: '阶段 1：起手胚子获取',
+            methodLabel: '市集直购破裂【T1 天选的 效果区域扩大 # 范围伤害提高 #】',
+            actionSummary: '购买带破裂词缀的底材',
+            hitProbability: 1,
+            expectedAttempts: 1,
+            expectedChaos: 720,
+            p50Chaos: 720,
+            p90Chaos: 720,
+            costsPerAttempt: []
+          },
+          {
+            stageId: 's1',
+            stageIndex: 2,
+            title: '阶段 2：前缀成型',
+            methodLabel: '改造 + 秽生富豪',
+            actionSummary: '洗出 +1 全法术后使用奇美拉拓印并点秽生富豪石',
+            blockingTip: '揭露前先在工艺台附魔高权重阻塞词缀',
+            successCondition: '同时拥有 T1 法伤与 +1 全法术前缀',
+            failureFallback: '若富豪出杂词且剥离失败，使用拓印回退重来',
+            hitProbability: 0.085,
+            expectedAttempts: 11.8,
+            expectedChaos: 1440,
+            p50Chaos: 900,
+            p90Chaos: 2700,
+            costsPerAttempt: [{ resourceId: 'currency:foulborn-regal', resourceName: '秽生富豪石', amount: 1 }]
+          }
+        ],
+        shoppingList: [{
+          resourceId: 'currency:foulborn-regal',
+          resourceName: '秽生富豪石',
+          category: 'currency',
+          expectedAmount: 11.8,
+          unitChaos: 45,
+          subtotalChaos: 531,
+          priceSource: 'snapshot'
+        }],
+        breakEvenNotes: [{
+          kind: 'fractured-base',
+          label: 'T1 法术伤害破裂底盈亏平衡价',
+          thresholdChaos: 1260,
+          thresholdDivine: 7,
+          explanation: '低于 7 D 时优先直购现成破裂底，高于 7 D 时改用 1/4 破溃宝珠自敲'
+        }],
+        scopeNotice: '基于 POE1 3.30.0 词缀权重池与分级锁词规则计算'
+      },
+      {
+        candidateId: 'cand-2',
+        rank: 2,
+        name: '备选二号路线箭头拼接名 A → B',
+        summaryTag: '破空精华 · 花园速度',
+        startingVariant: { kind: 'fractured', label: '现成破裂底' },
+        expectedChaos: 2340,
+        p50Chaos: 1980,
+        p90Chaos: 3780,
+        stages: [
+          { stageId: 'c2-s1', stageIndex: 1, title: '阶段 1：精华重铸', methodLabel: '【轻视之破空精华】重铸', hitProbability: 0.05, expectedAttempts: 20, expectedChaos: 2340 }
+        ],
+        shoppingList: [],
+        breakEvenNotes: []
+      },
+      {
+        candidateId: 'cand-3',
+        rank: 3,
+        name: '备选三号路线箭头拼接名 C → D',
+        summaryTag: '1/4 破溃自敲 · 花园攻击',
+        startingVariant: { kind: 'self-fracture', label: '白底 + 1/4 破溃宝珠自敲' },
+        expectedChaos: 2520,
+        p50Chaos: 2160,
+        p90Chaos: 4140,
+        stages: [
+          { stageId: 'c3-s1', stageIndex: 1, title: '阶段 1：自敲破溃', methodLabel: '1/4 破溃宝珠自敲破裂底', hitProbability: 0.25, expectedAttempts: 4, expectedChaos: 2520 }
+        ],
+        shoppingList: [],
+        breakEvenNotes: []
+      }
+    ],
+    unpriced: [
+      {
+        candidateId: 'cand-unpriced-1',
+        name: '统御升阶候选',
+        missingPrices: [
+          { resourceId: 'influence:orb-of-dominance', resourceName: '统御宝珠' },
+          { resourceId: 'beast:wild-bristle-matron', resourceName: '荒野鬃毛母兽' }
+        ]
+      },
+      {
+        candidateId: 'cand-unpriced-2',
+        name: '重复缺失项测试',
+        missingPrices: [
+          { resourceId: 'influence:orb-of-dominance', resourceName: '统御宝珠' }
+        ]
+      }
+    ]
+  }
+  optStore.selectedCandidateId = 'cand-1'
+
+  const ssrCtx = {}
+  const optHtml = await renderToString(optApp, ssrCtx)
+  const fullOptRendered = optHtml + Object.values(ssrCtx.teleports || {}).join('')
+  assert.doesNotMatch(fullOptRendered, /\[object Object\]/, 'SSR 渲染结果严禁出现 [object Object]')
+  assert.doesNotMatch(fullOptRendered, /效果区域扩大 # 范围伤害提高 #/, '裸 # 词缀模板占位符必须被清洗')
+  assert.match(optHtml, /效果区域扩大 · 范围伤害提高/, '清洗后的分步说明清晰可读')
+  assert.match(fullOptRendered, /≥ T5 精美/, '古灵 T5 门槛文案须显示为「精美」')
+  assert.doesNotMatch(fullOptRendered, /精良/, '严禁残留旧版「精良」T5 文案')
+  assert.match(optHtml, /route-steps-list/, '最优 #1 卡片按有序步骤逐行渲染')
+  assert.match(optHtml, /备选路线（共 2 条）/, '显示备选路线折叠汇总条')
+  assert.match(optHtml, /aria-expanded="false"/, '备选路线默认处于收起状态')
+  assert.match(optHtml, /展开备选路线 \(2\)/)
+  assert.doesNotMatch(optHtml, /备选 #2/, '默认收起时不渲染备选 #2 卡片内容')
+  assert.doesNotMatch(optHtml, /备选 #3/, '默认收起时不渲染备选 #3 卡片内容')
+  assert.match(optHtml, /仅可立即购买（一口价）/)
+  assert.match(optHtml, /推荐自己做/)
+  assert.match(optHtml, /前置阻塞技巧/)
+  assert.match(optHtml, /失败回退/)
+  assert.match(optHtml, /秽生富豪石/)
+  assert.match(optHtml, /行情快照/)
+  assert.match(optHtml, /特殊腐化词缀占位/)
+  assert.match(optHtml, /统御宝珠、荒野鬃毛母兽/)
+
+  // 验证展开备选路线后：全宽纵向单列逐张卡片分步渲染备选 #2 与备选 #3
+  const expandedPinia = createSsrPinia()
+  setSsrPinia(expandedPinia)
+  const expApp2 = createSSRApp({
+    render: () => h(pathsMod.default, { defaultAlternativesExpanded: true })
+  })
+  expApp2.use(expandedPinia)
+  expApp2.provide(ID_INJECTION_KEY, { prefix: 2048, current: 0 })
+  expApp2.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+  const expStore = useViteOptimizerStore()
+  expStore.planResult = optStore.planResult
+  expStore.selectedCandidateId = 'cand-2'
+
+  const expandedHtml = await renderToString(expApp2)
+  assert.match(expandedHtml, /aria-expanded="true"/)
+  assert.match(expandedHtml, /收起备选路线/)
+  assert.match(expandedHtml, /当前正查看：备选 #2/)
+  assert.match(expandedHtml, /alternatives-vertical-list/)
+  assert.match(expandedHtml, /备选 #2/)
+  assert.match(expandedHtml, /备选 #3/)
+  assert.match(expandedHtml, /【轻视之破空精华】重铸/)
+  assert.match(expandedHtml, /1\/4 破溃宝珠自敲破裂底/)
+  assert.doesNotMatch(expandedHtml, /备选二号路线箭头拼接名/, '展开后备选卡片同样按阶段分步展示而非拼接箭头名')
+})

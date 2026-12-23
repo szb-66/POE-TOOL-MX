@@ -1,5 +1,5 @@
 import { addRandomAffix, bucketModifierFamilies, pickWeighted, rebuildMetaState, rollItem, rolledAffix } from '../actionProviders.js'
-import { clearMutableAffixes, eligibleModifierTiers, mutableAffixes, removeAffix } from '../craftState.js'
+import { clearMutableAffixes, effectiveLockedCount, eligibleModifierTiers, mutableAffixes, removeAffix, resolveProtectedAffixSet } from '../craftState.js'
 import { findBaseById, findModifierById } from '../datasetIndex.js'
 import { HARVEST_CATEGORY_LABELS, HARVEST_INFLUENCES, HARVEST_LESS_MULTIPLIER, HARVEST_MORE_MULTIPLIER, HARVEST_TAG_LABELS, blockedByRollMeta, conversionSources, conversionTargets, createSameTypePoolTransform, existingHarvestTags, harvestCraftCategory, harvestUnavailableExplanation, isEquipmentHarvestCraft, qualityEffectMatchesBase } from '../harvestRules.js'
 import { normalizeCraftState } from '../model.js'
@@ -17,11 +17,17 @@ export function harvestRollSources(session) {
   return ['natural', ...new Set(session.state.influences ?? session.variant.influences ?? [])]
 }
 
-function harvestReforgeState(session) {
+function harvestReforgeState(session, rng = () => 0) {
   const state = normalizeCraftState(session.state)
-  clearMutableAffixes(state)
+  clearMutableAffixes(state, rng)
   rebuildMetaState(state)
   return state
+}
+
+function sideCanMutate(state, affixType) {
+  const key = affixType === 'prefix' ? 'prefixes' : 'suffixes'
+  const nonFrac = (state[key] ?? []).filter((entry) => !entry.fractured)
+  return nonFrac.length > effectiveLockedCount(state, affixType)
 }
 
 function candidateFitsState(entry, state, base) {
@@ -43,15 +49,13 @@ function viableAugmentCandidates(dataset, base, session, tag) {
     .filter((entry) => {
       if (!entry.modifier.tags.includes(tag) || !candidateFitsState(entry, state, base)) return false
       if (hasExistingRemovable) return true
-      const addedSideLocked = entry.modifier.affixType === 'prefix'
-        ? Boolean(state.meta.prefixesLocked)
-        : Boolean(state.meta.suffixesLocked)
-      return !addedSideLocked
+      const addedSide = entry.modifier.affixType
+      const nonFracAfterAdd = state[addedSide === 'prefix' ? 'prefixes' : 'suffixes'].filter((affix) => !affix.fractured).length + 1
+      return nonFracAfterAdd > effectiveLockedCount(state, addedSide)
     })
 }
 
-function influenceReforgeCandidates(dataset, base, session) {
-  const state = harvestReforgeState(session)
+function influenceReforgeCandidates(dataset, base, session, state = harvestReforgeState(session)) {
   const influences = new Set(session.state.influences)
   return eligibleModifierTiers(dataset, base, session.itemLevel, session.variant, state, { sources: harvestRollSources(session) })
     .filter((entry) => entry.modifier.influences.some((influence) => influences.has(influence)) && candidateFitsState(entry, state, base))
@@ -72,7 +76,7 @@ function randomizeInfluenceBlockedReason(dataset, session) {
   if (session.state.influences.length > 2) return '势力数量必须为一至二种'
   const lockedInfluenced = [...session.state.prefixes, ...session.state.suffixes].some((affix) => {
     const modifier = findModifierById(dataset, affix.modifierId)
-    const locked = affix.affixType === 'prefix' ? session.state.meta.prefixesLocked : session.state.meta.suffixesLocked
+    const locked = effectiveLockedCount(session.state, affix.affixType) > 0
     return locked && modifier?.influences?.length
   })
   if (lockedInfluenced) return '锁定侧含有势力词缀，随机势力会产生非法保留结果'
@@ -106,6 +110,7 @@ function harvestCraftAvailability(dataset, session, base, craft) {
   if (['convert_resistance', 'convert_damage'].includes(craft.effectKind)) {
     const kind = craft.effectKind === 'convert_resistance' ? 'resistance' : 'damage'
     const sources = conversionSources(dataset, session.state, { ...craft.params, kind })
+      .filter((source) => sideCanMutate(session.state, source.affix.affixType))
     const options = sources.flatMap((source) => conversionTargets(dataset, base, session.itemLevel, session.variant, session.state, source, { ...craft.params, kind }).map((target) => ({ source, target })))
     const reason = sources.length ? '目标元素没有同侧、近似阶级且无 Mod Group 冲突的词缀' : `当前装备没有可转换的${HARVEST_TAG_LABELS[craft.params.fromTag] ?? ''}${kind === 'resistance' ? '抗性' : '伤害'}词缀`
     return { canApply: options.length > 0, reason: options.length ? '' : reason, candidateCount: options.length }
@@ -192,22 +197,29 @@ export function executeManualHarvestCraft(dataset, inputSession, craftId) {
     details.weightMultiplier = direction === 'more' ? HARVEST_MORE_MULTIPLIER : HARVEST_LESS_MULTIPLIER
   } else if (['convert_resistance', 'convert_damage'].includes(craft.effectKind)) {
     const kind = craft.effectKind === 'convert_resistance' ? 'resistance' : 'damage'
-    const pairs = conversionSources(dataset, session.state, { ...craft.params, kind }).flatMap((source) => conversionTargets(dataset, base, session.itemLevel, session.variant, session.state, source, { ...craft.params, kind }).map((target) => ({ source, target })))
-    const pair = selectByIndex(pairs, rng)
-    if (!pair) throw new Error('当前状态没有合法转换结果')
-    const selected = pair.source.affix.affixType === 'prefix'
-      ? { type: 'prefix', entry: session.state.prefixes.find((entry) => entry.modifierId === pair.source.affix.modifierId && entry.tierId === pair.source.affix.tierId) }
-      : { type: 'suffix', entry: session.state.suffixes.find((entry) => entry.modifierId === pair.source.affix.modifierId && entry.tierId === pair.source.affix.tierId) }
-    removeAffix(session.state, selected)
-    const target = pair.target
-    const affix = rolledAffix(target.modifier, target.tier, rng, {
-      source: pair.source.affix.source,
-      optionId: target.crafted ? target.tier.optionId : null
-    })
-    session.state[affix.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(affix)
-    rebuildMetaState(session.state)
-    details.convertedFrom = structuredClone(pair.source.affix)
-    details.convertedTo = structuredClone(affix)
+    const protectedSet = resolveProtectedAffixSet(session.state, rng)
+    const pairs = conversionSources(dataset, session.state, { ...craft.params, kind })
+      .filter((source) => !protectedSet.has(source.affix))
+      .flatMap((source) => conversionTargets(dataset, base, session.itemLevel, session.variant, session.state, source, { ...craft.params, kind }).map((target) => ({ source, target })))
+    if (pairs.length) {
+      const pair = selectByIndex(pairs, rng)
+      const selected = pair.source.affix.affixType === 'prefix'
+        ? { type: 'prefix', entry: session.state.prefixes.find((entry) => entry === pair.source.affix) ?? session.state.prefixes.find((entry) => entry.modifierId === pair.source.affix.modifierId && entry.tierId === pair.source.affix.tierId) }
+        : { type: 'suffix', entry: session.state.suffixes.find((entry) => entry === pair.source.affix) ?? session.state.suffixes.find((entry) => entry.modifierId === pair.source.affix.modifierId && entry.tierId === pair.source.affix.tierId) }
+      removeAffix(session.state, selected)
+      const target = pair.target
+      const affix = rolledAffix(target.modifier, target.tier, rng, {
+        source: pair.source.affix.source,
+        optionId: target.crafted ? target.tier.optionId : null
+      })
+      session.state[affix.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(affix)
+      rebuildMetaState(session.state)
+      details.convertedFrom = structuredClone(pair.source.affix)
+      details.convertedTo = structuredClone(affix)
+    } else {
+      details.protectedByPartialLock = true
+    }
+    context.state = session.state
   } else if (craft.effectKind === 'remove_add_tag') {
     const candidates = viableAugmentCandidates(dataset, base, session, craft.params.tag)
     if (!candidates.length) throw new Error('当前状态没有合法的先添加再移除结果')
@@ -223,7 +235,7 @@ export function executeManualHarvestCraft(dataset, inputSession, craftId) {
     if (!addedOk) throw new Error('当前状态没有合法的目标标签词缀可添加')
     const addedAffix = session.state.prefixes[prefixCount] ?? session.state.suffixes[suffixCount] ?? null
     details.addedModifier = structuredClone(addedAffix)
-    const removable = mutableAffixes(session.state, { respectMeta: true })
+    const removable = mutableAffixes(session.state, { respectMeta: true, rng })
     const selected = selectByIndex(removable, rng)
     if (!selected) throw new Error('添加后没有未受保护的可移除词缀')
     details.removedModifier = structuredClone(selected.entry)
@@ -231,9 +243,10 @@ export function executeManualHarvestCraft(dataset, inputSession, craftId) {
     removeAffix(session.state, selected)
     rebuildMetaState(session.state)
   } else if (craft.effectKind === 'reforge_influence') {
-    const selected = pickHarvestTier(influenceReforgeCandidates(dataset, base, session), rng)
+    clearMutableAffixes(context.state, rng)
+    const selected = pickHarvestTier(influenceReforgeCandidates(dataset, base, session, context.state), rng)
     if (!selected) throw new Error('当前势力没有合法保证词缀')
-    rollItem(context, 'rare', { guaranteedAffix: selected, sources: harvestRollSources(session) })
+    rollItem(context, 'rare', { guaranteedAffix: selected, sources: harvestRollSources(session), skipClear: true })
     details.guaranteedInfluenceModifier = { name: selected.modifier.name, text: selected.tier.text, source: selected.modifier.source }
   } else if (craft.effectKind === 'randomize_influence') {
     const oldInfluences = [...session.state.influences]
@@ -244,7 +257,7 @@ export function executeManualHarvestCraft(dataset, inputSession, craftId) {
     session.variant = { ...session.variant, kind: 'influenced', influences: [...newInfluences] }
     context = actionContext(dataset, session, rng)
     if (originalRarity === 'normal') {
-      clearMutableAffixes(context.state)
+      clearMutableAffixes(context.state, rng)
       context.state.rarity = 'normal'
       rebuildMetaState(context.state)
     } else {

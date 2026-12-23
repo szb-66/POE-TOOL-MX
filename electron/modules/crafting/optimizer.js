@@ -1,5 +1,8 @@
 import { createEligibleModifierTierResolver, createInitialCraftState, createTargetMatcher, qualifyingCraftedOptions, validateCraftRequest } from './craftState.js'
 import { createDefaultActionRegistry } from './actionProviders.js'
+import { optimizeFinishedEquipment } from './planner/stagedOptimizer.js'
+
+export { optimizeFinishedEquipment }
 
 export function createSeededRandom(seed = 0x9e3779b9) {
   let state = Number(seed) >>> 0 || 1
@@ -281,6 +284,9 @@ function rankResults(results) {
 }
 
 export async function optimizeCrafting(requestInput, dataset, priceMap, options = {}) {
+  if (requestInput?.mode === 'finished-item') {
+    return optimizeFinishedEquipment(requestInput, dataset, priceMap, options)
+  }
   const registry = options.registry ?? createDefaultActionRegistry()
   const generated = generateStrategyCandidates(requestInput, dataset, registry)
   if (!generated.validation.valid) return { valid: false, errors: generated.validation.errors, phase: 'validation', plans: [], unpriced: [] }

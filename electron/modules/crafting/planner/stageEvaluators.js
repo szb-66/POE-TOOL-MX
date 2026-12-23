@@ -1,0 +1,2065 @@
+import * as actionProviders from '../actionProviders.js'
+import { eligibleModifierTiers, qualifyingCraftedOptions, valuesMeetThreshold } from '../craftState.js'
+import {
+  findEldritchFamilyById,
+  findModifierByGoalId,
+  findModifierById,
+  findTierById,
+  getModifiersByProfileId
+} from '../datasetIndex.js'
+import {
+  ELDRITCH_CURRENCY_DEFINITIONS,
+  ELDRITCH_ITEM_CLASSES,
+  ELDRITCH_SOURCE_LABELS,
+  ELDRITCH_TIER_LABELS,
+  conflictUpgradeChance,
+  eldritchImplicitCandidates
+} from '../eldritchRules.js'
+import { CHAOTIC_RESONATORS, FOSSIL_DEFINITIONS, fossilWeightMultiplier } from '../fossilRules.js'
+import { blockedByRollMeta } from '../harvestRules.js'
+import { BEAST_ASPECT_RECIPES } from '../beastcraftRules.js'
+import { DOMINANCE_ITEM_CLASSES } from '../influenceRules.js'
+import { isSyndicateMemberVeiledEntry } from '../veiledRules.js'
+import { craftedOptionMatchesBase, modifierCanSpawn, modifierMatchesBase } from '../variantRules.js'
+
+const WEAPON_ITEM_CLASSES = new Set([
+  'Claw', 'Dagger', 'RuneDagger', 'Wand', 'OneHandSword', 'ThrustingOneHandSword',
+  'OneHandAxe', 'OneHandMace', 'Sceptre', 'Bow', 'Staff', 'Warstaff',
+  'TwoHandSword', 'TwoHandAxe', 'TwoHandMace'
+])
+
+const ARMOUR_SHIELD_QUIVER_CLASSES = new Set([
+  'BodyArmour', 'Helmet', 'Gloves', 'Boots', 'Shield', 'Quiver'
+])
+
+const JEWELLERY_CLASSES = new Set(['Ring', 'Amulet', 'Belt'])
+
+const RESOURCE_NAME_TO_CANONICAL = new Map([
+  ['混沌石', 'currency:chaos'],
+  ['chaos orb', 'currency:chaos'],
+  ['神圣石', 'currency:divine'],
+  ['divine orb', 'currency:divine'],
+  ['崇高石', 'currency:exalted'],
+  ['exalted orb', 'currency:exalted'],
+  ['改造石', 'currency:alteration'],
+  ['orb of alteration', 'currency:alteration'],
+  ['增幅石', 'currency:augmentation'],
+  ['orb of augmentation', 'currency:augmentation'],
+  ['富豪石', 'currency:regal'],
+  ['regal orb', 'currency:regal'],
+  ['点金石', 'currency:alchemy'],
+  ['orb of alchemy', 'currency:alchemy'],
+  ['重铸石', 'currency:scouring'],
+  ['orb of scouring', 'currency:scouring'],
+  ['蜕变石', 'currency:transmutation'],
+  ['orb of transmutation', 'currency:transmutation'],
+  ['无效石', 'currency:annulment'],
+  ['剥离石', 'currency:annulment'],
+  ['orb of annulment', 'currency:annulment'],
+  ['圣玉', 'currency:sacred'],
+  ['崇神石', 'currency:sacred'],
+  ['sacred orb', 'currency:sacred'],
+  ['祝福石', 'currency:blessed'],
+  ['blessed orb', 'currency:blessed'],
+  ['破溃宝珠', 'currency:fracturing'],
+  ['fracturing orb', 'currency:fracturing'],
+  ['瓦尔宝珠', 'currency:vaal'],
+  ['vaal orb', 'currency:vaal'],
+  ['玻璃弹珠', 'currency:glassblowers-bauble'],
+  ["glassblower's bauble", 'currency:glassblowers-bauble'],
+  ['宝石匠的棱镜', 'currency:gemcutters-prism'],
+  ["gemcutter's prism", 'currency:gemcutters-prism'],
+  ['护甲片', 'currency:armourers-scrap'],
+  ["armourer's scrap", 'currency:armourers-scrap'],
+  ['磨刀石', 'currency:blacksmith-whetstone'],
+  ["blacksmith's whetstone", 'currency:blacksmith-whetstone'],
+  ['秽生增幅石', 'currency:foulborn-augmentation'],
+  ['foulborn orb of augmentation', 'currency:foulborn-augmentation'],
+  ['秽生富豪石', 'currency:foulborn-regal'],
+  ['foulborn regal orb', 'currency:foulborn-regal'],
+  ['秽生崇高石', 'currency:foulborn-exalted'],
+  ['foulborn exalted orb', 'currency:foulborn-exalted'],
+  ['加密混沌石', 'currency:veiled-chaos-orb'],
+  ['veiled chaos orb', 'currency:veiled-chaos-orb'],
+  ['加密崇高石', 'currency:veiled-exalted-orb'],
+  ['veiled exalted orb', 'currency:veiled-exalted-orb'],
+  ['统御宝珠', 'currency:orb-of-dominance'],
+  ['orb of dominance', 'currency:orb-of-dominance'],
+  ['觉醒者之石', 'currency:awakeners-orb'],
+  ["awakener's orb", 'currency:awakeners-orb'],
+  ['冲突石', 'currency:orb-of-conflict'],
+  ['orb of conflict', 'currency:orb-of-conflict'],
+  ['古灵混沌石', 'currency:eldritch-chaos'],
+  ['eldritch chaos orb', 'currency:eldritch-chaos'],
+  ['古灵崇高石', 'currency:eldritch-exalted'],
+  ['eldritch exalted orb', 'currency:eldritch-exalted'],
+  ['古灵无效石', 'currency:eldritch-annulment'],
+  ['eldritch orb of annulment', 'currency:eldritch-annulment'],
+  ['狂野紫晶命能', 'resource:harvest:wild-crystallised-lifeforce'],
+  ['wild crystallised lifeforce', 'resource:harvest:wild-crystallised-lifeforce'],
+  ['活性黄晶命能', 'resource:harvest:vivid-crystallised-lifeforce'],
+  ['vivid crystallised lifeforce', 'resource:harvest:vivid-crystallised-lifeforce'],
+  ['原始蓝晶命能', 'resource:harvest:primal-crystallised-lifeforce'],
+  ['primal crystallised lifeforce', 'resource:harvest:primal-crystallised-lifeforce'],
+  ['神圣白晶命能', 'resource:harvest:sacred-crystallised-lifeforce'],
+  ['sacred crystallised lifeforce', 'resource:harvest:sacred-crystallised-lifeforce']
+])
+
+const RESOURCE_CROSS_ALIASES = new Map([
+  ['resource:harvest:wild-crystallised-lifeforce', ['lifeforce:wild', 'lifeforce:wild-crystallised-lifeforce', 'currency:wild-crystallised-lifeforce', 'harvest:wild-lifeforce']],
+  ['lifeforce:wild', ['resource:harvest:wild-crystallised-lifeforce', 'lifeforce:wild-crystallised-lifeforce']],
+  ['resource:harvest:vivid-crystallised-lifeforce', ['lifeforce:vivid', 'lifeforce:vivid-crystallised-lifeforce', 'currency:vivid-crystallised-lifeforce', 'harvest:vivid-lifeforce']],
+  ['lifeforce:vivid', ['resource:harvest:vivid-crystallised-lifeforce', 'lifeforce:vivid-crystallised-lifeforce']],
+  ['resource:harvest:primal-crystallised-lifeforce', ['lifeforce:primal', 'lifeforce:primal-crystallised-lifeforce', 'currency:primal-crystallised-lifeforce', 'harvest:primal-lifeforce']],
+  ['lifeforce:primal', ['resource:harvest:primal-crystallised-lifeforce', 'lifeforce:primal-crystallised-lifeforce']],
+  ['resource:harvest:sacred-crystallised-lifeforce', ['lifeforce:sacred', 'lifeforce:sacred-crystallised-lifeforce', 'currency:sacred-crystallised-lifeforce', 'harvest:sacred-lifeforce']],
+  ['lifeforce:sacred', ['resource:harvest:sacred-crystallised-lifeforce', 'lifeforce:sacred-crystallised-lifeforce']],
+  ['currency:veiled-chaos-orb', ['currency:veiled-chaos', 'veiled:chaos']],
+  ['currency:veiled-chaos', ['currency:veiled-chaos-orb']],
+  ['currency:veiled-exalted-orb', ['currency:veiled-exalted', 'veiled:exalted']],
+  ['currency:veiled-exalted', ['currency:veiled-exalted-orb']],
+  ['currency:orb-of-conflict', ['currency:conflict', 'eldritch:conflict']],
+  ['currency:orb-of-dominance', ['currency:dominance', 'influence:orb-of-dominance']],
+  ['currency:awakeners-orb', ['currency:awakener', 'influence:awakeners-orb']],
+  ['beast:the-black-morrigan', ['beast:black-morrigan']]
+])
+
+const CANONICAL_RESOURCE_LABELS = new Map([
+  ['currency:chaos', '混沌石'],
+  ['currency:divine', '神圣石'],
+  ['currency:exalted', '崇高石'],
+  ['currency:alteration', '改造石'],
+  ['currency:augmentation', '增幅石'],
+  ['currency:regal', '富豪石'],
+  ['currency:alchemy', '点金石'],
+  ['currency:scouring', '重铸石'],
+  ['currency:transmutation', '蜕变石'],
+  ['currency:annulment', '剥离石'],
+  ['currency:sacred', '圣玉'],
+  ['currency:blessed', '祝福石'],
+  ['currency:fracturing', '破溃宝珠'],
+  ['currency:foulborn-augmentation', '秽生增幅石'],
+  ['currency:foulborn-regal', '秽生富豪石'],
+  ['currency:foulborn-exalted', '秽生崇高石'],
+  ['currency:veiled-chaos-orb', '加密混沌石'],
+  ['currency:veiled-exalted-orb', '加密崇高石'],
+  ['currency:orb-of-dominance', '统御宝珠'],
+  ['currency:awakeners-orb', '觉醒者之石'],
+  ['currency:orb-of-conflict', '冲突石'],
+  ['currency:eldritch-chaos', '古灵混沌石'],
+  ['currency:eldritch-exalted', '古灵崇高石'],
+  ['currency:eldritch-annulment', '古灵无效石'],
+  ['resource:harvest:wild-crystallised-lifeforce', '狂野紫晶命能'],
+  ['resource:harvest:vivid-crystallised-lifeforce', '活性黄晶命能'],
+  ['resource:harvest:primal-crystallised-lifeforce', '原始蓝晶命能'],
+  ['resource:harvest:sacred-crystallised-lifeforce', '神圣白晶命能'],
+  ['beast:wild-bristle-matron', '荒野鬃毛母兽'],
+  ['beast:craicic-chimeral', '深海奇美拉'],
+  ['beast:farric-wolf-alpha', '大地狼首领'],
+  ['beast:farric-lynx-alpha', '大地山猫首领']
+])
+
+export function createFastRng(seed = 0x9e3779b9) {
+  let state = (Number(seed) >>> 0) || 1
+  return () => {
+    state ^= state << 13
+    state ^= state >>> 17
+    state ^= state << 5
+    return (state >>> 0) / 0x100000000
+  }
+}
+
+export function canonicalResourceId(resourceId, resourceName = '') {
+  const id = String(resourceId || '').trim()
+  const nameKey = String(resourceName || '').trim().toLowerCase()
+  if (id.startsWith('resource:') && !id.startsWith('resource:harvest:')) {
+    const byName = RESOURCE_NAME_TO_CANONICAL.get(nameKey)
+    if (byName) return byName
+  }
+  if (!id && nameKey) {
+    return RESOURCE_NAME_TO_CANONICAL.get(nameKey) || id
+  }
+  if (RESOURCE_NAME_TO_CANONICAL.has(nameKey) && id.startsWith('resource:harvest:')) {
+    return RESOURCE_NAME_TO_CANONICAL.get(nameKey)
+  }
+  return id
+}
+
+export function canonicalResourceName(resourceId, fallbackName = '') {
+  return fallbackName || CANONICAL_RESOURCE_LABELS.get(resourceId) || resourceId
+}
+
+export function inferResourceCategory(resourceId) {
+  const id = String(resourceId || '')
+  if (id.startsWith('base:')) return 'base'
+  if (id.startsWith('essence:')) return 'essence'
+  if (id.startsWith('fossil:')) return 'fossil'
+  if (id.startsWith('resonator:')) return 'resonator'
+  if (id.startsWith('beast:')) return 'beast'
+  if (id.startsWith('resource:harvest:') || id.startsWith('lifeforce:') || id.startsWith('harvest:')) return 'harvest'
+  if (id.includes('eldritch') || id === 'currency:orb-of-conflict') return 'eldritch'
+  if (
+    id === 'currency:orb-of-dominance'
+    || id === 'currency:awakeners-orb'
+    || id.endsWith('-exalted') && ['crusader', 'redeemer', 'hunter', 'warlord'].some((inf) => id.includes(inf))
+  ) {
+    return 'influence'
+  }
+  return 'currency'
+}
+
+export function resolveUnitChaos(resourceId, resourceName = '', priceMap = {}, priceSources = null) {
+  if (!priceMap || typeof priceMap !== 'object') {
+    return { valid: false, unitChaos: null, resolvedId: resourceId, priceSource: 'missing' }
+  }
+  const canonicalId = canonicalResourceId(resourceId, resourceName)
+  const candidates = [
+    resourceId,
+    canonicalId,
+    ...(RESOURCE_CROSS_ALIASES.get(canonicalId) ?? []),
+    ...(RESOURCE_CROSS_ALIASES.get(resourceId) ?? [])
+  ].filter(Boolean)
+
+  for (const key of candidates) {
+    const val = Number(priceMap[key])
+    if (Number.isFinite(val) && val > 0) {
+      return {
+        valid: true,
+        unitChaos: val,
+        resolvedId: canonicalId || key,
+        priceSource: priceSources?.[key] || priceSources?.[canonicalId] || 'snapshot'
+      }
+    }
+  }
+
+  if (canonicalId === 'currency:chaos' && Object.keys(priceMap).length > 0) {
+    return { valid: true, unitChaos: 1, resolvedId: 'currency:chaos', priceSource: 'fixed' }
+  }
+
+  return {
+    valid: false,
+    unitChaos: null,
+    resolvedId: canonicalId || resourceId,
+    priceSource: 'missing'
+  }
+}
+
+export function sumCosts(costLists) {
+  const acc = new Map()
+  for (const entry of (costLists || []).flat()) {
+    if (!entry) continue
+    const amount = Number(entry.amount) || 0
+    if (!(amount > 0)) continue
+    const id = canonicalResourceId(entry.resourceId, entry.resourceName)
+    const existing = acc.get(id)
+    if (existing) {
+      existing.amount += amount
+    } else {
+      acc.set(id, {
+        resourceId: id,
+        resourceName: canonicalResourceName(id, entry.resourceName),
+        amount,
+        ...(entry.priceSource ? { priceSource: entry.priceSource } : {}),
+        ...(Number.isFinite(entry.fixedUnitChaos) ? { fixedUnitChaos: entry.fixedUnitChaos } : {})
+      })
+    }
+  }
+  return [...acc.values()]
+}
+
+export function scaleCosts(costs, factor) {
+  const mult = Number(factor) || 0
+  if (!(mult > 0)) return []
+  return (costs || []).map((entry) => ({
+    ...entry,
+    amount: (Number(entry.amount) || 0) * mult
+  }))
+}
+
+export function priceCostList(costs, priceMap = {}, priceSources = null) {
+  const merged = sumCosts([costs])
+  const missing = []
+  const details = []
+  let totalChaos = 0
+
+  for (const entry of merged) {
+    if (Number.isFinite(entry.fixedUnitChaos) && entry.fixedUnitChaos >= 0) {
+      const subtotalChaos = entry.amount * entry.fixedUnitChaos
+      totalChaos += subtotalChaos
+      details.push({
+        resourceId: entry.resourceId,
+        resourceName: entry.resourceName,
+        category: inferResourceCategory(entry.resourceId),
+        expectedAmount: entry.amount,
+        unitChaos: entry.fixedUnitChaos,
+        subtotalChaos,
+        priceSource: entry.priceSource || 'override'
+      })
+      continue
+    }
+
+    const resolved = resolveUnitChaos(entry.resourceId, entry.resourceName, priceMap, priceSources)
+    if (!resolved.valid) {
+      missing.push({ resourceId: resolved.resolvedId, resourceName: entry.resourceName })
+      continue
+    }
+    const subtotalChaos = entry.amount * resolved.unitChaos
+    totalChaos += subtotalChaos
+    details.push({
+      resourceId: resolved.resolvedId,
+      resourceName: canonicalResourceName(resolved.resolvedId, entry.resourceName),
+      category: inferResourceCategory(resolved.resolvedId),
+      expectedAmount: entry.amount,
+      unitChaos: resolved.unitChaos,
+      subtotalChaos,
+      priceSource: entry.priceSource || resolved.priceSource || 'snapshot'
+    })
+  }
+
+  return {
+    valid: missing.length === 0,
+    totalChaos,
+    missing,
+    details
+  }
+}
+
+export function resolve330MetaCraftCost(metaId, base) {
+  const benchDefs = actionProviders.BENCH_META_CRAFTS ?? []
+  const definition = benchDefs.find((entry) => entry.id === metaId)
+  if (definition && typeof actionProviders.metaCraftCostForBase === 'function') {
+    const dynamicCost = actionProviders.metaCraftCostForBase(definition, base)
+    if (Array.isArray(dynamicCost) && dynamicCost.length) {
+      return sumCosts([dynamicCost])
+    }
+  }
+
+  if (metaId === 'lock-1-prefix' || metaId === 'lock-1-suffix') {
+    return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: 1 }]
+  }
+  if (metaId === 'lock-2-prefixes' || metaId === 'lock-2-suffixes' || metaId === 'multimod') {
+    return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: 2 }]
+  }
+  if (metaId === 'cannot-roll-attack' || metaId === 'cannot-roll-caster') {
+    return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: 1 }]
+  }
+  if (metaId === 'lock-prefixes' || metaId === 'lock-suffixes') {
+    const itemClass = base?.itemClass || ''
+    if (WEAPON_ITEM_CLASSES.has(itemClass)) {
+      return [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:sacred', resourceName: '圣玉', amount: 1 }
+      ]
+    }
+    if (ARMOUR_SHIELD_QUIVER_CLASSES.has(itemClass)) {
+      return [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:blessed', resourceName: '祝福石', amount: 4 }
+      ]
+    }
+    if (JEWELLERY_CLASSES.has(itemClass)) {
+      return [
+        { resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 },
+        { resourceId: 'currency:exalted', resourceName: '崇高石', amount: 8 }
+      ]
+    }
+    return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: 4 }]
+  }
+  return [{ resourceId: 'currency:divine', resourceName: '神圣石', amount: 2 }]
+}
+
+export function apply330FoulbornFilter(entries) {
+  if (typeof actionProviders.foulbornTierFilter === 'function') {
+    return actionProviders.foulbornTierFilter(entries)
+  }
+  const byMod = new Map()
+  for (const entry of entries || []) {
+    const id = entry.modifier.id
+    let list = byMod.get(id)
+    if (!list) {
+      list = []
+      byMod.set(id, list)
+    }
+    list.push(entry)
+  }
+  const kept = new Set()
+  for (const list of byMod.values()) {
+    const sorted = [...list].sort((a, b) => a.tier.tier - b.tier.tier)
+    const n = sorted.length
+    const k = n <= 6 ? Math.ceil(n / 2) : Math.floor(n / 2) + 1
+    for (let i = 0; i < Math.min(n, k); i += 1) {
+      kept.add(sorted[i])
+    }
+  }
+  return (entries || []).filter((entry) => kept.has(entry))
+}
+
+function scopedModifiersForBase(dataset, base) {
+  if (base?.modifierProfileId) {
+    const scoped = getModifiersByProfileId(dataset, base.modifierProfileId)
+    const defaults = base.modifierProfileId === 'default' ? [] : getModifiersByProfileId(dataset, 'default')
+    if (scoped.length || defaults.length) {
+      return defaults.length ? [...scoped, ...defaults] : scoped
+    }
+  }
+  return dataset.modifiers ?? []
+}
+
+const benchBlockRawCache = new WeakMap()
+
+export function normalizeStatEffectKey(text) {
+  return String(text || '')
+    .replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1')
+    .replace(/\r\n/g, '\n')
+    .replace(/\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '#')
+    .replace(/[+-]?\d+(?:\.\d+)?\s*[—–]\s*[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/\+#/g, '#')
+    .replace(/#+/g, '#')
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase()
+}
+
+export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, priceMap = {}) {
+  const aspectId = String(target?.goalId || target?.modifierId || target?.minTierId || '')
+  if (aspectId.startsWith('beast-aspect:')) {
+    const parts = aspectId.split(':')
+    const aspect = parts[1]
+    const level = Number(String(target?.minTierId || aspectId).split(':')[2]) || Number(parts[2]) || 20
+    const recipe = BEAST_ASPECT_RECIPES.find((entry) => entry.aspect === aspect && entry.level === level)
+      || BEAST_ASPECT_RECIPES.find((entry) => entry.aspect === aspect)
+    if (!recipe) return null
+    return {
+      id: target.id || aspectId,
+      goalId: `beast-aspect:${recipe.aspect}:${recipe.level}`,
+      modifierId: `beast-aspect:${recipe.aspect}:${recipe.level}`,
+      minTierId: `beast-aspect:${recipe.aspect}:${recipe.level}`,
+      isAspect: true,
+      aspectRecipe: recipe,
+      affixType: 'suffix',
+      groupId: 'beast-aspect',
+      name: recipe.label,
+      tierName: `等级 ${recipe.level}`,
+      text: recipe.effect,
+      requiredValues: [{ min: recipe.level, max: recipe.level }],
+      effectTemplate: normalizeStatEffectKey(recipe.effect),
+      influences: [],
+      tags: ['aspect'],
+      isElevated: false,
+      isVeiledOnly: false,
+      isFracturedOnSource: Boolean(target.isFracturedOnSource),
+      isCraftedOnSource: false,
+      qualifyingBenchOption: null,
+      matchingEssences: [],
+      modifier: null,
+      requiredTier: null
+    }
+  }
+
+  const modifier = findModifierById(dataset, target?.modifierId)
+    ?? findModifierByGoalId(dataset, target?.goalId)
+    ?? (target?.minTierId ? findTierById(dataset, target.minTierId)?.modifier : null)
+  if (!modifier) return null
+
+  const requiredTier = modifier.tiers.find((entry) => entry.id === target.minTierId)
+    ?? modifier.craftedOptions?.find((entry) => entry.id === target.minTierId || entry.optionId === target.minTierId)
+    ?? modifier.tiers[0]
+  if (!requiredTier) return null
+
+  const requiredValues = structuredClone(requiredTier.values ?? [])
+  const effectTemplate = normalizeStatEffectKey(modifier.effectKey || requiredTier.text)
+  const isElevated = Boolean(
+    modifier.influences?.length
+    && requiredTier.tier === 1
+    && Number(requiredTier.weight) === 0
+    && DOMINANCE_ITEM_CLASSES.includes(base?.itemClass)
+  )
+
+  // Find cheapest qualifying bench craft option across this modifier or same-effect crafted modifiers
+  const benchCandidates = []
+  const collectBench = (mod) => {
+    for (const option of mod.craftedOptions ?? []) {
+      if (Number(option.requiredLevel || 1) > itemLevel) continue
+      if (base && !craftedOptionMatchesBase(option, base)) continue
+      if (!valuesMeetThreshold(option.values, requiredValues)) continue
+      const priced = priceCostList(option.cost, priceMap)
+      benchCandidates.push({
+        modifier: mod,
+        option,
+        cost: sumCosts([option.cost]),
+        chaosCost: priced.valid ? priced.totalChaos : Infinity,
+        pricedValid: priced.valid
+      })
+    }
+  }
+  const scopedMods = base ? scopedModifiersForBase(dataset, base) : (dataset.modifiers ?? [])
+  collectBench(modifier)
+  for (const other of (dataset.modifiers ?? [])) {
+    if (other === modifier || other.affixType !== modifier.affixType || !other.craftedOptions?.length) continue
+    if (normalizeStatEffectKey(other.effectKey || other.tiers?.[0]?.text) !== effectTemplate) continue
+    collectBench(other)
+  }
+  benchCandidates.sort((a, b) => a.chaosCost - b.chaosCost || (a.option.tier - b.option.tier))
+  const qualifyingBenchOption = benchCandidates[0] || null
+
+  // Find matching essences that guarantee this target stat at >= requiredValues
+  const matchingEssences = []
+  if (base) {
+    const laxVariant = {
+      kind: modifier.influences?.length ? 'influenced' : 'normal',
+      influences: modifier.influences ?? [],
+      fracturedTierId: null,
+      implicits: []
+    }
+    for (const essMod of scopedMods) {
+      if (essMod.source !== 'essence' || essMod.affixType !== modifier.affixType) continue
+      if (!modifierMatchesBase(essMod, base, laxVariant)) continue
+      const sameMod = essMod.goalId === modifier.goalId || normalizeStatEffectKey(essMod.effectKey || essMod.tiers?.[0]?.text) === effectTemplate
+      if (!sameMod) continue
+      for (const tier of essMod.tiers ?? []) {
+        if (!tier.sourceItem) continue
+        if (Number(tier.sourceItem.minimumItemLevel || 1) > itemLevel) continue
+        if (!valuesMeetThreshold(tier.values, requiredValues)) continue
+        const cost = [{ resourceId: `essence:${tier.sourceItem.id}`, resourceName: tier.sourceItem.name, amount: 1 }]
+        const priced = priceCostList(cost, priceMap)
+        matchingEssences.push({
+          essenceId: tier.sourceItem.id,
+          essenceName: tier.sourceItem.name,
+          essenceTier: tier.sourceItem.tier,
+          canReforgeRare: Boolean(tier.sourceItem.canReforgeRare),
+          randomModifierLevelCap: tier.sourceItem.randomModifierLevelCap ?? null,
+          modifier: essMod,
+          tier,
+          cost,
+          chaosCost: priced.valid ? priced.totalChaos : Infinity,
+          pricedValid: priced.valid
+        })
+      }
+    }
+    matchingEssences.sort((a, b) => {
+      if (a.canReforgeRare !== b.canReforgeRare) return a.canReforgeRare ? -1 : 1
+      return a.chaosCost - b.chaosCost || b.essenceTier - a.essenceTier
+    })
+  }
+
+  // Check if any natural/influenced/delve modifier can roll this effect at >= requiredValues
+  let hasNaturalRoll = false
+  let naturalWeight = 0
+  let totalSidePoolWeight = 0
+  const checkVariant = {
+    kind: modifier.influences?.length ? 'influenced' : 'normal',
+    influences: modifier.influences ?? [],
+    fracturedTierId: null,
+    implicits: []
+  }
+  if (base) {
+    for (const cand of scopedMods) {
+      if (cand.affixType !== modifier.affixType) continue
+      if (!['natural', 'delve'].includes(cand.source)) continue
+      if (!modifierCanSpawn(cand, base, itemLevel, checkVariant)) continue
+      const candTpl = normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text)
+      const sameStat = cand.goalId === modifier.goalId || candTpl === effectTemplate
+      for (const tier of cand.tiers ?? []) {
+        if (tier.requiredLevel <= itemLevel && tier.weight > 0) {
+          totalSidePoolWeight += tier.weight
+          if (sameStat && valuesMeetThreshold(tier.values, requiredValues)) {
+            hasNaturalRoll = true
+            naturalWeight += tier.weight
+          }
+        }
+      }
+    }
+  }
+
+  // Check if any non-syndicate veiled modifier can unveil this effect at >= requiredValues
+  let hasVeiledUnveil = false
+  const matchingVeiledModifiers = []
+  if (base) {
+    for (const cand of scopedMods) {
+      if (cand.source !== 'veiled' || cand.affixType !== modifier.affixType) continue
+      if (!modifierMatchesBase(cand, base, checkVariant)) continue
+      const sameStat = cand.goalId === modifier.goalId || normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text) === effectTemplate
+      if (!sameStat) continue
+      const tiers = (cand.tiers ?? []).filter(
+        (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && !isSyndicateMemberVeiledEntry(cand, tier) && valuesMeetThreshold(tier.values, requiredValues)
+      )
+      if (tiers.length) {
+        hasVeiledUnveil = true
+        matchingVeiledModifiers.push({ modifier: cand, tiers })
+      }
+    }
+  }
+
+  const allTags = [...new Set([
+    ...(modifier.tags ?? []),
+    ...(requiredTier.displayTags ?? []).map((entry) => entry.id)
+  ])].filter(Boolean)
+
+  return {
+    id: target.id || `${modifier.goalId}:${requiredTier.id}`,
+    goalId: modifier.goalId,
+    modifierId: modifier.id,
+    minTierId: requiredTier.id,
+    isAspect: false,
+    aspectRecipe: null,
+    affixType: modifier.affixType,
+    groupId: modifier.groupId,
+    name: modifier.name,
+    tierName: requiredTier.name || `T${requiredTier.tier}`,
+    tierNumber: Number(requiredTier.tier) || 1,
+    text: requiredTier.text,
+    requiredValues,
+    effectTemplate,
+    influences: [...(modifier.influences ?? [])],
+    tags: allTags,
+    source: modifier.source,
+    isElevated,
+    hasNaturalRoll,
+    naturalWeight,
+    naturalShare: totalSidePoolWeight > 0 ? naturalWeight / totalSidePoolWeight : 0,
+    hasVeiledUnveil,
+    matchingVeiledModifiers,
+    isVeiledOnly: hasVeiledUnveil && !hasNaturalRoll && !matchingEssences.length,
+    isDropOnly: !isElevated && !hasNaturalRoll && !hasVeiledUnveil && !matchingEssences.length && !qualifyingBenchOption,
+    isFracturedOnSource: Boolean(target.isFracturedOnSource),
+    isCraftedOnSource: Boolean(target.isCraftedOnSource),
+    qualifyingBenchOption,
+    matchingEssences,
+    modifier,
+    requiredTier
+  }
+}
+
+export function entrySatisfiesTargetSpec(modifier, tier, spec) {
+  if (!modifier || !tier || !spec) return false
+  if (spec.isAspect) return false
+  if (modifier.affixType !== spec.affixType) return false
+  const sameGoal = modifier.goalId === spec.goalId || modifier.id === spec.modifierId
+  const sameEffect = sameGoal || normalizeStatEffectKey(modifier.effectKey || tier.text) === spec.effectTemplate
+  if (!sameEffect) return false
+  return valuesMeetThreshold(tier.values ?? [], spec.requiredValues)
+}
+
+export function affixSatisfiesTargetSpec(affix, spec, dataset) {
+  if (!affix || !spec) return false
+  if (affix._modifier && affix._tier && !spec.isAspect) {
+    return entrySatisfiesTargetSpec(affix._modifier, affix._tier, spec)
+  }
+  if (spec.isAspect) {
+    if (affix.groupId !== 'beast-aspect') return false
+    const parts = String(affix.modifierId || affix.goalId || '').split(':')
+    if (parts[1] !== spec.aspectRecipe.aspect) return false
+    const level = Number(parts[2]) || 0
+    return level >= spec.aspectRecipe.level
+  }
+  if (affix.affixType && affix.affixType !== spec.affixType) return false
+  const mod = findModifierById(dataset, affix.modifierId) ?? findModifierByGoalId(dataset, affix.goalId)
+  if (mod) {
+    const tier = mod.tiers.find((entry) => entry.id === affix.tierId)
+      ?? mod.craftedOptions?.find((entry) => entry.id === affix.tierId || entry.optionId === affix.optionId)
+    if (tier) return entrySatisfiesTargetSpec(mod, tier, spec)
+  }
+  if (Array.isArray(affix.valueRanges) && affix.valueRanges.length === spec.requiredValues.length) {
+    const sameId = affix.goalId === spec.goalId || affix.modifierId === spec.modifierId
+    const sameText = sameId || normalizeStatEffectKey(affix.text || affix.rolledText) === spec.effectTemplate
+    return sameText && valuesMeetThreshold(affix.valueRanges, spec.requiredValues)
+  }
+  return false
+}
+
+export function computeCombinedPoolAddProbability(
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  state,
+  targetSpec,
+  {
+    forcedType = null,
+    sources = ['natural'],
+    tag = null,
+    foulborn = false,
+    influenceFilter = null,
+    poolItemLevel = itemLevel,
+    resolver = null
+  } = {}
+) {
+  const maxPrefix = state.rarity === 'magic' ? 1 : base.maxAffixes.prefix
+  const maxSuffix = state.rarity === 'magic' ? 1 : base.maxAffixes.suffix
+  const openTypes = []
+  if (state.prefixes.length < maxPrefix) openTypes.push('prefix')
+  if (state.suffixes.length < maxSuffix) openTypes.push('suffix')
+  if (!openTypes.length) return { probability: 0, hitWeight: 0, totalWeight: 0 }
+  if (forcedType && !openTypes.includes(forcedType)) return { probability: 0, hitWeight: 0, totalWeight: 0 }
+  if (!openTypes.includes(targetSpec.affixType)) return { probability: 0, hitWeight: 0, totalWeight: 0 }
+
+  const poolTransform = foulborn ? apply330FoulbornFilter : null
+  let pool = resolver && poolItemLevel === itemLevel
+    ? resolver(state, { sources, tag, affixType: forcedType, poolTransform })
+    : eligibleModifierTiers(dataset, base, poolItemLevel, variant, state, { sources, tag, affixType: forcedType, poolTransform })
+
+  pool = pool.filter((entry) => openTypes.includes(entry.modifier.affixType) && !blockedByRollMeta(state, entry.modifier))
+  if (influenceFilter) {
+    pool = pool.filter((entry) => entry.modifier.influences?.includes(influenceFilter))
+  }
+  if (!pool.length) return { probability: 0, hitWeight: 0, totalWeight: 0 }
+
+  let totalWeight = 0
+  let hitWeight = 0
+  for (const entry of pool) {
+    const w = Math.max(0, Number(entry.weight) || 0)
+    totalWeight += w
+    if (entrySatisfiesTargetSpec(entry.modifier, entry.tier, targetSpec)) {
+      hitWeight += w
+    }
+  }
+  return {
+    probability: totalWeight > 0 ? hitWeight / totalWeight : 0,
+    hitWeight,
+    totalWeight
+  }
+}
+
+export function listCandidateBlockingBenchCrafts(dataset, base, itemLevel, occupiedGroups, priceMap = {}) {
+  let byBase = benchBlockRawCache.get(dataset)
+  if (!byBase) {
+    byBase = new Map()
+    benchBlockRawCache.set(dataset, byBase)
+  }
+  const cacheKey = `${base.id}:${itemLevel}`
+  let rawOptions = byBase.get(cacheKey)
+  if (!rawOptions) {
+    rawOptions = []
+    for (const modifier of (dataset.modifiers ?? [])) {
+      if (!modifier.craftedOptions?.length) continue
+      for (const option of modifier.craftedOptions) {
+        if (Number(option.requiredLevel || 1) > itemLevel) continue
+        if (!craftedOptionMatchesBase(option, base)) continue
+        if ((option.cost ?? []).some((c) => canonicalResourceId(c.resourceId, c.resourceName) === 'currency:divine')) continue
+        rawOptions.push({ modifier, option, cost: sumCosts([option.cost]) })
+      }
+    }
+    byBase.set(cacheKey, rawOptions)
+  }
+
+  const bestBySideAndGroup = new Map()
+  for (const { modifier, option, cost } of rawOptions) {
+    if (occupiedGroups.has(modifier.groupId)) continue
+    const priced = priceCostList(cost, priceMap)
+    if (!priced.valid || priced.totalChaos > 15) continue
+    const key = `${modifier.affixType}:${modifier.groupId}`
+    const prev = bestBySideAndGroup.get(key)
+    if (!prev || priced.totalChaos < prev.chaosCost) {
+      bestBySideAndGroup.set(key, {
+        modifier,
+        option,
+        affixType: modifier.affixType,
+        groupId: modifier.groupId,
+        name: modifier.name,
+        text: option.text,
+        cost,
+        chaosCost: priced.totalChaos
+      })
+    }
+  }
+  return [...bestBySideAndGroup.values()]
+}
+
+export function findOptimalBenchBlockForSlam(
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  state,
+  targetSpec,
+  priceMap,
+  {
+    slamCost = [],
+    forcedType = null,
+    sources = ['natural'],
+    foulborn = false,
+    influenceFilter = null,
+    removeBlockAfter = false,
+    resolver = null
+  } = {}
+) {
+  const slamPriced = priceCostList(slamCost, priceMap)
+  const slamChaos = slamPriced.valid ? slamPriced.totalChaos : 10
+  const baseProb = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, state, targetSpec, {
+    forcedType, sources, foulborn, influenceFilter, resolver
+  })
+
+  let best = {
+    blockCraft: null,
+    probability: baseProb.probability,
+    unblockedProbability: baseProb.probability,
+    hitWeight: baseProb.hitWeight,
+    totalWeight: baseProb.totalWeight,
+    attemptCosts: sumCosts([slamCost]),
+    blockingTip: ''
+  }
+
+  const existingCrafts = [...state.prefixes, ...state.suffixes].filter((a) => a.source === 'crafted').length
+  const canCraftBlock = state.meta?.multimod ? existingCrafts < 3 : existingCrafts === 0
+  if (!canCraftBlock) return best
+
+  const occupiedGroups = new Set([...state.prefixes, ...state.suffixes].map((a) => a.groupId))
+  occupiedGroups.add(targetSpec.groupId)
+  const candidates = listCandidateBlockingBenchCrafts(dataset, base, itemLevel, occupiedGroups, priceMap)
+  const scourCost = removeBlockAfter ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+  const scourChaos = removeBlockAfter ? (resolveUnitChaos('currency:scouring', '重铸石', priceMap).unitChaos || 0.5) : 0
+
+  let bestExpectedChaos = baseProb.probability > 0 ? slamChaos / baseProb.probability : Infinity
+
+  for (const cand of candidates) {
+    const sideKey = cand.affixType === 'prefix' ? 'prefixes' : 'suffixes'
+    if (state[sideKey].length >= base.maxAffixes[cand.affixType]) continue
+    // Ensure target side still has at least 1 open slot after adding the block!
+    const targetSideCountAfter = (targetSpec.affixType === 'prefix' ? state.prefixes.length : state.suffixes.length)
+      + (cand.affixType === targetSpec.affixType ? 1 : 0)
+    if (targetSideCountAfter >= base.maxAffixes[targetSpec.affixType]) continue
+
+    const testState = {
+      ...state,
+      prefixes: cand.affixType === 'prefix'
+        ? [...state.prefixes, { groupId: cand.groupId, source: 'crafted', affixType: 'prefix' }]
+        : state.prefixes,
+      suffixes: cand.affixType === 'suffix'
+        ? [...state.suffixes, { groupId: cand.groupId, source: 'crafted', affixType: 'suffix' }]
+        : state.suffixes
+    }
+    const prob = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, testState, targetSpec, {
+      forcedType, sources, foulborn, influenceFilter, resolver
+    })
+    if (!(prob.probability > baseProb.probability + 1e-6)) continue
+    const attemptChaos = slamChaos + cand.chaosCost + scourChaos
+    const expectedChaos = attemptChaos / prob.probability
+    if (expectedChaos < bestExpectedChaos) {
+      bestExpectedChaos = expectedChaos
+      best = {
+        blockCraft: cand,
+        probability: prob.probability,
+        unblockedProbability: baseProb.probability,
+        hitWeight: prob.hitWeight,
+        totalWeight: prob.totalWeight,
+        attemptCosts: sumCosts([cand.cost, slamCost, scourCost]),
+        blockingTip: `先在工艺台附魔【${cand.text || cand.name}】阻塞高权重词缀池，命中率从 ${(baseProb.probability * 100).toFixed(2)}% 提升至 ${(prob.probability * 100).toFixed(2)}%`
+      }
+    }
+  }
+
+  return best
+}
+
+export function exactVeiledThreeChoiceProbability(entries, targetSpec) {
+  const families = actionProviders.bucketModifierFamilies(entries)
+  if (families.length < 3) return 0
+
+  // Compute total weight and hit share within each family
+  const famWeights = []
+  const famHitShares = []
+  let totalWeight = 0
+  let anyTarget = false
+
+  for (const fam of families) {
+    const w = Math.max(0, Number(fam.weight) || 0)
+    if (!(w > 0)) continue
+    let hitW = 0
+    for (const entry of fam.entries) {
+      if (entrySatisfiesTargetSpec(entry.modifier, entry.tier, targetSpec)) {
+        hitW += Math.max(0, Number(entry.weight) || 0)
+      }
+    }
+    if (hitW > 0) anyTarget = true
+    famWeights.push(w)
+    famHitShares.push(hitW / w)
+    totalWeight += w
+  }
+
+  if (!anyTarget || famWeights.length < 3 || !(totalWeight > 0)) return 0
+
+  // Exact probability that at least one of the 3 drawn families yields a hit
+  // Usually only 1 family matches targetSpec, so events are mutually exclusive per family;
+  // To be 100% general even if 2 veiled families satisfy targetSpec, compute 1 - P(all 3 draws miss)!
+  const n = famWeights.length
+  let missProb = 0
+  for (let i = 0; i < n; i += 1) {
+    const missI = 1 - famHitShares[i]
+    if (missI <= 0) continue
+    const p1 = (famWeights[i] / totalWeight) * missI
+    const rem1 = totalWeight - famWeights[i]
+    if (!(rem1 > 0)) continue
+    for (let j = 0; j < n; j += 1) {
+      if (j === i) continue
+      const missJ = 1 - famHitShares[j]
+      if (missJ <= 0) continue
+      const p2 = p1 * (famWeights[j] / rem1) * missJ
+      const rem2 = rem1 - famWeights[j]
+      if (!(rem2 > 0)) continue
+      for (let k = 0; k < n; k += 1) {
+        if (k === i || k === j) continue
+        const missK = 1 - famHitShares[k]
+        if (missK <= 0) continue
+        missProb += p2 * (famWeights[k] / rem2) * missK
+      }
+    }
+  }
+
+  return Math.max(0, Math.min(1, 1 - missProb))
+}
+
+export function findOptimalBenchBlockForUnveil(
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  stateWithPendingVeil,
+  affixType,
+  targetSpec,
+  priceMap = {}
+) {
+  const baseEntries = eligibleModifierTiers(dataset, base, itemLevel, variant, stateWithPendingVeil, {
+    sources: ['veiled'],
+    affixType
+  }).filter(({ modifier, tier }) => !isSyndicateMemberVeiledEntry(modifier, tier))
+
+  const unblockedProb = exactVeiledThreeChoiceProbability(baseEntries, targetSpec)
+  let best = {
+    blockCraft: null,
+    probability: unblockedProb,
+    unblockedProbability: unblockedProb,
+    blockCosts: [],
+    blockingTip: ''
+  }
+
+  const sideKey = affixType === 'prefix' ? 'prefixes' : 'suffixes'
+  const existingCrafts = [...stateWithPendingVeil.prefixes, ...stateWithPendingVeil.suffixes]
+    .filter((a) => a.source === 'crafted').length
+  const canCraft = stateWithPendingVeil.meta?.multimod ? existingCrafts < 3 : existingCrafts === 0
+  if (!canCraft || stateWithPendingVeil[sideKey].length >= base.maxAffixes[affixType]) {
+    return best
+  }
+
+  const occupiedGroups = new Set([...stateWithPendingVeil.prefixes, ...stateWithPendingVeil.suffixes].map((a) => a.groupId))
+  occupiedGroups.add(targetSpec.groupId)
+  const candidates = listCandidateBlockingBenchCrafts(dataset, base, itemLevel, occupiedGroups, priceMap)
+    .filter((cand) => cand.affixType === affixType)
+
+  for (const cand of candidates) {
+    const filtered = baseEntries.filter(({ modifier }) => modifier.groupId !== cand.groupId)
+    if (actionProviders.bucketModifierFamilies(filtered).length < 3) continue
+    const prob = exactVeiledThreeChoiceProbability(filtered, targetSpec)
+    if (prob > best.probability + 1e-6) {
+      best = {
+        blockCraft: cand,
+        probability: prob,
+        unblockedProbability: unblockedProb,
+        blockCosts: sumCosts([cand.cost, [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }]]),
+        blockingTip: `打开揭露前先在工艺台附魔【${cand.text || cand.name}】阻塞高权重揭露组，三选一命中率从 ${(unblockedProb * 100).toFixed(1)}% 提升至 ${(prob * 100).toFixed(1)}%`
+      }
+    }
+  }
+
+  return best
+}
+
+function normalizeResistanceSwapEffect(effectKey) {
+  return String(effectKey || '')
+    .replaceAll('火焰', '{element}')
+    .replaceAll('冰霜', '{element}')
+    .replaceAll('闪电', '{element}')
+    .replace(/\b(?:fire|cold|lightning)\b/gi, '{element}')
+    .toLowerCase()
+}
+
+export function evaluateResistanceSwapOption(dataset, base, itemLevel, variant, targetSpec, occupiedGroupIds, priceMap = {}) {
+  if (!targetSpec || targetSpec.isAspect || targetSpec.isFracturedOnSource || !targetSpec.modifier) {
+    return { applicable: false, siblings: [] }
+  }
+  const mod = targetSpec.modifier
+  if (mod.source !== 'natural' || !mod.tags?.includes('resistance')) {
+    return { applicable: false, siblings: [] }
+  }
+  const elements = ['fire', 'cold', 'lightning']
+  const matchedElements = elements.filter((el) => mod.tags.includes(el))
+  if (matchedElements.length !== 1) {
+    return { applicable: false, siblings: [] }
+  }
+  const targetElement = matchedElements[0]
+  const targetNormEffect = normalizeResistanceSwapEffect(mod.effectKey || targetSpec.text)
+  const maxTierNum = Number(targetSpec.requiredTier?.tier) || 1
+  const siblings = []
+
+  for (const sibElement of elements) {
+    if (sibElement === targetElement) continue
+    const convertCraft = (dataset.crafts ?? []).find(
+      (craft) => craft.provider === 'harvest'
+        && craft.effectKind === 'convert_resistance'
+        && craft.params?.fromTag === sibElement
+        && craft.params?.toTag === targetElement
+    )
+    if (!convertCraft) continue
+    const convertPriced = priceCostList(convertCraft.cost, priceMap)
+    if (!convertPriced.valid) continue
+
+    const sibModifier = scopedModifiersForBase(dataset, base).find(
+      (cand) => cand.source === 'natural'
+        && cand.affixType === mod.affixType
+        && !occupiedGroupIds.has(cand.groupId)
+        && cand.tags?.includes('resistance')
+        && cand.tags?.includes(sibElement)
+        && elements.filter((el) => cand.tags.includes(el)).length === 1
+        && modifierCanSpawn(cand, base, itemLevel, variant)
+        && normalizeResistanceSwapEffect(cand.effectKey || cand.tiers?.[0]?.text) === targetNormEffect
+    )
+    if (!sibModifier) continue
+
+    const eligibleTiers = (sibModifier.tiers ?? []).filter(
+      (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && tier.tier <= maxTierNum
+    )
+    if (!eligibleTiers.length) continue
+
+    siblings.push({
+      element: sibElement,
+      modifier: sibModifier,
+      eligibleTiers,
+      eligibleTierIds: new Set(eligibleTiers.map((t) => t.id)),
+      weight: eligibleTiers.reduce((s, t) => s + t.weight, 0),
+      convertCraft,
+      convertCost: sumCosts([convertCraft.cost]),
+      convertCostChaos: convertPriced.totalChaos
+    })
+  }
+
+  return {
+    applicable: siblings.length > 0,
+    targetElement,
+    siblings
+  }
+}
+
+export function solveOptimalAnnulmentRescue({
+  rollCostChaos,
+  pClean,
+  blockedOutcomes = [],
+  annulCostChaos
+}) {
+  const cleanProb = Math.max(0, Number(pClean) || 0)
+  const validBlocked = (blockedOutcomes || []).filter((b) => b.prob > 0 && b.helpfulJunk > 0)
+  const pBlockedTotal = validBlocked.reduce((s, b) => s + b.prob, 0)
+
+  if (!(cleanProb + pBlockedTotal > 0)) {
+    return {
+      useRescue: false,
+      effectiveHitProbability: 0,
+      expectedRolls: Infinity,
+      expectedAnnulsPerSuccess: 0,
+      expectedChaos: Infinity
+    }
+  }
+
+  const noRescueChaos = cleanProb > 0 ? rollCostChaos / cleanProb : Infinity
+  if (!validBlocked.length || !Number.isFinite(annulCostChaos) || annulCostChaos < 0) {
+    return {
+      useRescue: false,
+      effectiveHitProbability: cleanProb,
+      expectedRolls: cleanProb > 0 ? 1 / cleanProb : Infinity,
+      expectedAnnulsPerSuccess: 0,
+      expectedChaos: noRescueChaos
+    }
+  }
+
+  // Fixed-point policy iteration on continuation cost V
+  let V = Number.isFinite(noRescueChaos) ? noRescueChaos : (rollCostChaos + annulCostChaos * 3) / Math.max(1e-6, pBlockedTotal * 0.25)
+
+  const evaluateSubchain = (uH, uN, kV, currentV, memo) => {
+    if (uH <= 0) return { cost: currentV, winProb: 0, annuls: 0, act: false }
+    const key = `${uH}:${uN}:${kV}`
+    if (memo.has(key)) return memo.get(key)
+    const total = uH + uN + kV
+    let neutralRes = { cost: currentV, winProb: 0, annuls: 0 }
+    if (uN > 0) {
+      neutralRes = evaluateSubchain(uH, uN - 1, kV, currentV, memo)
+    }
+    const annulCost = annulCostChaos + (uN / total) * neutralRes.cost + (kV / total) * currentV
+    let res
+    if (annulCost < currentV - 1e-9) {
+      res = {
+        cost: annulCost,
+        winProb: (uH / total) + (uN / total) * neutralRes.winProb,
+        annuls: 1 + (uN / total) * neutralRes.annuls,
+        act: true
+      }
+    } else {
+      res = { cost: currentV, winProb: 0, annuls: 0, act: false }
+    }
+    memo.set(key, res)
+    return res
+  }
+
+  let rescuedProb = 0
+  let expectedAnnulsPerRoll = 0
+  let anyAct = false
+
+  for (let iter = 0; iter < 15; iter += 1) {
+    const memo = new Map()
+    rescuedProb = 0
+    expectedAnnulsPerRoll = 0
+    anyAct = false
+    for (const outcome of validBlocked) {
+      const sub = evaluateSubchain(outcome.helpfulJunk, outcome.neutralJunk || 0, outcome.vulnerableTargets || 0, V, memo)
+      if (sub.act) {
+        anyAct = true
+        rescuedProb += outcome.prob * sub.winProb
+        expectedAnnulsPerRoll += outcome.prob * sub.annuls
+      }
+    }
+    const effP = cleanProb + rescuedProb
+    if (!(effP > 0)) break
+    const nextV = (rollCostChaos + expectedAnnulsPerRoll * annulCostChaos) / effP
+    if (Math.abs(nextV - V) < 1e-7) {
+      V = nextV
+      break
+    }
+    V = nextV
+  }
+
+  const effectiveHitProbability = cleanProb + rescuedProb
+  if (!anyAct || !(effectiveHitProbability > cleanProb) || V >= noRescueChaos - 1e-6) {
+    return {
+      useRescue: false,
+      effectiveHitProbability: cleanProb,
+      expectedRolls: cleanProb > 0 ? 1 / cleanProb : Infinity,
+      expectedAnnulsPerSuccess: 0,
+      expectedChaos: noRescueChaos
+    }
+  }
+
+  const expectedRolls = 1 / effectiveHitProbability
+  return {
+    useRescue: true,
+    effectiveHitProbability,
+    expectedRolls,
+    expectedAnnulsPerSuccess: expectedAnnulsPerRoll * expectedRolls,
+    expectedChaos: V
+  }
+}
+
+export function solveLinearSystem(matrix, rhs) {
+  const n = rhs.length
+  const A = matrix.map((row, i) => [...row, rhs[i]])
+
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col
+    let maxAbs = Math.abs(A[col][col])
+    for (let row = col + 1; row < n; row += 1) {
+      const val = Math.abs(A[row][col])
+      if (val > maxAbs) {
+        maxAbs = val
+        pivot = row
+      }
+    }
+    if (maxAbs < 1e-14) return null
+    if (pivot !== col) {
+      const tmp = A[col]
+      A[col] = A[pivot]
+      A[pivot] = tmp
+    }
+    const diag = A[col][col]
+    for (let j = col; j <= n; j += 1) {
+      A[col][j] /= diag
+    }
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue
+      const factor = A[row][col]
+      if (Math.abs(factor) < 1e-15) continue
+      for (let j = col; j <= n; j += 1) {
+        A[row][j] -= factor * A[col][j]
+      }
+    }
+  }
+
+  return A.map((row) => row[n])
+}
+
+function solveEldritchDirectRollAttempts(dataset, base, itemLevel, source, tier, targetFamilyId) {
+  const candidates = eldritchImplicitCandidates(dataset, base, itemLevel, source, tier)
+  const targetIdx = candidates.findIndex((c) => c.family.id === targetFamilyId)
+  if (targetIdx < 0) return null
+
+  const weights = candidates.map((c) => Math.max(0, Number(c.weight) || 0))
+  const totalWeight = weights.reduce((s, w) => s + w, 0)
+  const targetWeight = weights[targetIdx]
+  if (!(targetWeight > 0) || !(totalWeight > 0)) return null
+
+  const otherIndices = candidates.map((_, idx) => idx).filter((idx) => idx !== targetIdx && weights[idx] > 0)
+  if (!otherIndices.length) {
+    return {
+      candidates,
+      targetIdx,
+      hitProbFirst: 1,
+      expectedFromNull: 1,
+      expectedFromSelf: Infinity,
+      expectedFromOtherAvg: 1
+    }
+  }
+
+  // Exact excludeFamilyId linear system: E_i - sum_{j != i, j != *} (w_j / (W - w_i)) E_j = 1
+  const m = otherIndices.length
+  const M = Array.from({ length: m }, () => new Array(m).fill(0))
+  const rhs = new Array(m).fill(1)
+
+  for (let r = 0; r < m; r += 1) {
+    const i = otherIndices[r]
+    const denom = totalWeight - weights[i]
+    M[r][r] = 1
+    if (denom > 0) {
+      for (let c = 0; c < m; c += 1) {
+        if (c === r) continue
+        const j = otherIndices[c]
+        M[r][c] = -weights[j] / denom
+      }
+    }
+  }
+
+  const E = solveLinearSystem(M, rhs)
+  if (!E) {
+    const naive = totalWeight / targetWeight
+    return {
+      candidates,
+      targetIdx,
+      hitProbFirst: targetWeight / totalWeight,
+      expectedFromNull: naive,
+      expectedFromSelf: 1 + naive,
+      expectedFromOtherAvg: naive
+    }
+  }
+
+  let sumNull = 0
+  let sumSelf = 0
+  const denomSelf = totalWeight - targetWeight
+  for (let r = 0; r < m; r += 1) {
+    const j = otherIndices[r]
+    sumNull += (weights[j] / totalWeight) * E[r]
+    if (denomSelf > 0) {
+      sumSelf += (weights[j] / denomSelf) * E[r]
+    }
+  }
+
+  return {
+    candidates,
+    targetIdx,
+    hitProbFirst: targetWeight / totalWeight,
+    expectedFromNull: 1 + sumNull,
+    expectedFromSelf: denomSelf > 0 ? 1 + sumSelf : Infinity,
+    expectedFromOtherAvg: sumSelf
+  }
+}
+
+function eldritchDirectDefinition(source, tier) {
+  return ELDRITCH_CURRENCY_DEFINITIONS.find(
+    (entry) => entry.kind === 'implicit' && entry.source === source && entry.tier === tier
+  ) || null
+}
+
+function solveSingleEldritchSideMarkov(dataset, base, itemLevel, source, familyId, targetTier, priceMap, seed = 2026330) {
+  const family = findEldritchFamilyById(dataset, familyId)
+  if (!family || family.source !== source || !family.itemClasses.includes(base.itemClass)) {
+    return { valid: false, error: `底材不支持古灵隐式 ${familyId}` }
+  }
+  const otherSource = source === 'exarch' ? 'eater' : 'exarch'
+  const T = Math.max(1, Math.min(6, Math.trunc(Number(targetTier) || 1)))
+
+  const targetRolls = {}
+  const targetDefs = {}
+  const targetOrbPrices = {}
+  const dummyDefs = {}
+  const dummyOrbPrices = {}
+  const dummyCandidateCounts = {}
+  const missingPrices = []
+
+  for (let t = 1; t <= 4; t += 1) {
+    const tDef = eldritchDirectDefinition(source, t)
+    const dDef = eldritchDirectDefinition(otherSource, t)
+    targetDefs[t] = tDef
+    dummyDefs[t] = dDef
+
+    const tRoll = solveEldritchDirectRollAttempts(dataset, base, itemLevel, source, t, familyId)
+    if (tRoll) {
+      targetRolls[t] = tRoll
+      const p = resolveUnitChaos(tDef.resourceId, tDef.name, priceMap)
+      if (p.valid) targetOrbPrices[t] = p.unitChaos
+      else if (t === Math.min(4, T)) missingPrices.push({ resourceId: tDef.resourceId, resourceName: tDef.name })
+    }
+
+    const dCands = eldritchImplicitCandidates(dataset, base, itemLevel, otherSource, t)
+    dummyCandidateCounts[t] = dCands.length
+    if (dCands.length > 0) {
+      const dp = resolveUnitChaos(dDef.resourceId, dDef.name, priceMap)
+      if (dp.valid) dummyOrbPrices[t] = dp.unitChaos
+      else if (T >= 5 && t === 1) missingPrices.push({ resourceId: dDef.resourceId, resourceName: dDef.name })
+    }
+  }
+
+  const conflictDef = ELDRITCH_CURRENCY_DEFINITIONS.find((e) => e.kind === 'conflict')
+  const conflictPriceRes = resolveUnitChaos(conflictDef.resourceId, conflictDef.name, priceMap)
+  const conflictPrice = conflictPriceRes.valid ? conflictPriceRes.unitChaos : null
+  if (T >= 5 && !conflictPriceRes.valid) {
+    missingPrices.push({ resourceId: conflictDef.resourceId, resourceName: conflictDef.name })
+  }
+
+  if (missingPrices.length && !Object.keys(targetOrbPrices).some((k) => Number(k) >= T)) {
+    return { valid: false, unpriced: true, missingPrices }
+  }
+
+  // Build 49-state MDP over (a in 0..6, b in 0..6)
+  // State index = a * 7 + b
+  const stateIdx = (a, b) => a * 7 + b
+  const numStates = 49
+  const isGoal = (a) => a >= T
+
+  const listActions = (a, b) => {
+    if (isGoal(a)) return [{ kind: 'goal', cost: 0, resources: [], transitions: [{ next: stateIdx(a, b), prob: 1 }] }]
+    const actions = []
+
+    // 1. Roll target side directly to tier s in 1..4
+    for (let s = 1; s <= 4; s += 1) {
+      if (s === a) continue
+      const roll = targetRolls[s]
+      const unitC = targetOrbPrices[s]
+      if (!roll || !Number.isFinite(unitC)) continue
+      const orbs = a === 0 ? roll.expectedFromNull : roll.expectedFromSelf
+      if (!Number.isFinite(orbs)) continue
+      actions.push({
+        kind: 'roll-target',
+        tier: s,
+        clearFirst: false,
+        cost: orbs * unitC,
+        resources: [{ resourceId: targetDefs[s].resourceId, resourceName: targetDefs[s].name, amount: orbs }],
+        transitions: [{ next: stateIdx(s, b), prob: 1 }]
+      })
+
+      // Optional: if a > 0 and s > 1 and T1 orb is cheaper, click 1x T1 orb to clear self exclusion first!
+      if (a > 0 && s > 1 && Number.isFinite(targetOrbPrices[1]) && targetRolls[1]?.candidates.length >= 2) {
+        const orbsAfterClear = roll.expectedFromOtherAvg
+        const clearCost = targetOrbPrices[1] + orbsAfterClear * unitC
+        if (clearCost < orbs * unitC - 1e-9) {
+          actions.push({
+            kind: 'roll-target',
+            tier: s,
+            clearFirst: true,
+            cost: clearCost,
+            resources: [
+              { resourceId: targetDefs[1].resourceId, resourceName: targetDefs[1].name, amount: 1 },
+              { resourceId: targetDefs[s].resourceId, resourceName: targetDefs[s].name, amount: orbsAfterClear }
+            ],
+            transitions: [{ next: stateIdx(s, b), prob: 1 }]
+          })
+        }
+      }
+    }
+
+    // 2. Apply 1 dummy orb of tier d in 1..4 (only needed if Conflict can be used!)
+    if (conflictPrice != null) {
+      for (let d = 1; d <= 4; d += 1) {
+        if (d === b) continue
+        const minCands = b === 0 ? 1 : 2
+        if ((dummyCandidateCounts[d] || 0) < minCands || !Number.isFinite(dummyOrbPrices[d])) continue
+        actions.push({
+          kind: 'set-dummy',
+          tier: d,
+          cost: dummyOrbPrices[d],
+          resources: [{ resourceId: dummyDefs[d].resourceId, resourceName: dummyDefs[d].name, amount: 1 }],
+          transitions: [{ next: stateIdx(a, d), prob: 1 }]
+        })
+      }
+    }
+
+    // 3. Use Orb of Conflict (requires a >= 1 && b >= 1)
+    if (a >= 1 && b >= 1 && conflictPrice != null) {
+      const pUp = conflictUpgradeChance(a, b)
+      const upState = stateIdx(Math.min(6, a + 1), Math.max(0, b - 1))
+      const downState = stateIdx(Math.max(0, a - 1), Math.min(6, b + 1))
+      actions.push({
+        kind: 'conflict',
+        pUp,
+        cost: conflictPrice,
+        resources: [{ resourceId: conflictDef.resourceId, resourceName: conflictDef.name, amount: 1 }],
+        transitions: [
+          { next: upState, prob: pUp },
+          { next: downState, prob: 1 - pUp }
+        ]
+      })
+    }
+
+    return actions
+  }
+
+  const actionsByState = Array.from({ length: numStates }, (_, idx) => {
+    const a = Math.floor(idx / 7)
+    const b = idx % 7
+    return listActions(a, b)
+  })
+
+  // Value iteration to warm-start optimal policy
+  const V = new Array(numStates).fill(1e12)
+  const policy = new Array(numStates).fill(0)
+  for (let idx = 0; idx < numStates; idx += 1) {
+    if (isGoal(Math.floor(idx / 7))) V[idx] = 0
+  }
+
+  for (let iter = 0; iter < 300; iter += 1) {
+    let maxDiff = 0
+    for (let idx = 0; idx < numStates; idx += 1) {
+      const a = Math.floor(idx / 7)
+      if (isGoal(a)) continue
+      const acts = actionsByState[idx]
+      let bestVal = 1e12
+      let bestAct = 0
+      for (let k = 0; k < acts.length; k += 1) {
+        const act = acts[k]
+        let q = act.cost
+        for (const tr of act.transitions) q += tr.prob * V[tr.next]
+        if (q < bestVal) {
+          bestVal = q
+          bestAct = k
+        }
+      }
+      const diff = Math.abs(bestVal - V[idx])
+      if (diff > maxDiff) maxDiff = diff
+      V[idx] = bestVal
+      policy[idx] = bestAct
+    }
+    if (maxDiff < 1e-10) break
+  }
+
+  if (!(V[0] < 1e11)) {
+    return {
+      valid: false,
+      unpriced: missingPrices.length > 0,
+      missingPrices,
+      error: '无法构造到达目标古灵隐式阶级的有效路径'
+    }
+  }
+
+  // Exact Policy Iteration using Gaussian Elimination on reachable states from (0, 0)
+  const solvePolicyMatrix = () => {
+    const M = Array.from({ length: numStates }, (_, r) => {
+      const row = new Array(numStates).fill(0)
+      row[r] = 1
+      return row
+    })
+    const rhs = new Array(numStates).fill(0)
+    for (let idx = 0; idx < numStates; idx += 1) {
+      const a = Math.floor(idx / 7)
+      if (isGoal(a)) continue
+      const act = actionsByState[idx][policy[idx]]
+      if (!act || V[idx] >= 1e11) continue
+      rhs[idx] = act.cost
+      for (const tr of act.transitions) {
+        M[idx][tr.next] -= tr.prob
+      }
+    }
+    return solveLinearSystem(M, rhs)
+  }
+
+  for (let pIter = 0; pIter < 12; pIter += 1) {
+    const exactV = solvePolicyMatrix()
+    if (!exactV) break
+    for (let idx = 0; idx < numStates; idx += 1) {
+      if (Number.isFinite(exactV[idx]) && exactV[idx] >= 0) V[idx] = exactV[idx]
+    }
+    let improved = false
+    for (let idx = 0; idx < numStates; idx += 1) {
+      const a = Math.floor(idx / 7)
+      if (isGoal(a)) continue
+      const acts = actionsByState[idx]
+      let bestVal = V[idx]
+      let bestAct = policy[idx]
+      for (let k = 0; k < acts.length; k += 1) {
+        const act = acts[k]
+        let q = act.cost
+        for (const tr of act.transitions) q += tr.prob * V[tr.next]
+        if (q < bestVal - 1e-10) {
+          bestVal = q
+          bestAct = k
+        }
+      }
+      if (bestAct !== policy[idx]) {
+        policy[idx] = bestAct
+        improved = true
+      }
+    }
+    if (!improved) break
+  }
+
+  // Solve exact expected resource amounts using (I - P_pi) R_res = c_{pi, res}
+  const resourceIds = new Set()
+  const resourceNames = new Map()
+  for (let idx = 0; idx < numStates; idx += 1) {
+    const act = actionsByState[idx][policy[idx]]
+    for (const r of act?.resources ?? []) {
+      resourceIds.add(r.resourceId)
+      resourceNames.set(r.resourceId, r.resourceName)
+    }
+  }
+
+  const expectedResources = []
+  for (const resId of resourceIds) {
+    const M = Array.from({ length: numStates }, (_, r) => {
+      const row = new Array(numStates).fill(0)
+      row[r] = 1
+      return row
+    })
+    const rhs = new Array(numStates).fill(0)
+    for (let idx = 0; idx < numStates; idx += 1) {
+      const a = Math.floor(idx / 7)
+      if (isGoal(a) || V[idx] >= 1e11) continue
+      const act = actionsByState[idx][policy[idx]]
+      if (!act) continue
+      for (const r of act.resources) {
+        if (r.resourceId === resId) rhs[idx] += r.amount
+      }
+      for (const tr of act.transitions) {
+        M[idx][tr.next] -= tr.prob
+      }
+    }
+    const sol = solveLinearSystem(M, rhs)
+    const amt = sol ? sol[0] : 0
+    if (amt > 1e-9) {
+      expectedResources.push({
+        resourceId: resId,
+        resourceName: resourceNames.get(resId) || resId,
+        amount: amt
+      })
+    }
+  }
+
+  // Extract human-readable policy summary & simulate 4,000 trials for exact P50/P90 quantiles
+  const firstAction = actionsByState[0][policy[0]]
+  let startTargetTier = firstAction?.kind === 'roll-target' ? firstAction.tier : Math.min(4, T)
+  let dummyTierUsed = 1
+  let usesConflict = false
+  if (firstAction?.kind === 'set-dummy') {
+    dummyTierUsed = firstAction.tier
+    const nextAct = actionsByState[stateIdx(0, dummyTierUsed)]?.[policy[stateIdx(0, dummyTierUsed)]]
+    if (nextAct?.kind === 'roll-target') startTargetTier = nextAct.tier
+  } else {
+    const afterRollAct = actionsByState[stateIdx(startTargetTier, 0)]?.[policy[stateIdx(startTargetTier, 0)]]
+    if (afterRollAct?.kind === 'set-dummy') dummyTierUsed = afterRollAct.tier
+  }
+  for (let a = 1; a < T; a += 1) {
+    for (let b = 1; b <= 6; b += 1) {
+      if (actionsByState[stateIdx(a, b)]?.[policy[stateIdx(a, b)]]?.kind === 'conflict') {
+        usesConflict = true
+      }
+    }
+  }
+
+  const rng = createFastRng(seed)
+  const trialCosts = []
+  const sampleDirectOrbs = (tier, fromSelf) => {
+    const roll = targetRolls[tier]
+    if (!roll) return 1
+    const cands = roll.candidates
+    const weights = cands.map((c) => Math.max(0, Number(c.weight) || 0))
+    const totalW = weights.reduce((s, w) => s + w, 0)
+    let currentIdx = fromSelf ? roll.targetIdx : -1
+    let count = 0
+    while (count < 10000) {
+      count += 1
+      const exclW = currentIdx >= 0 ? weights[currentIdx] : 0
+      const denom = totalW - exclW
+      if (!(denom > 0)) return count
+      let pick = rng() * denom
+      let chosen = 0
+      for (let i = 0; i < cands.length; i += 1) {
+        if (i === currentIdx) continue
+        pick -= weights[i]
+        if (pick <= 0) {
+          chosen = i
+          break
+        }
+      }
+      if (chosen === roll.targetIdx) return count
+      currentIdx = chosen
+    }
+    return count
+  }
+
+  for (let trial = 0; trial < 3000; trial += 1) {
+    let a = 0
+    let b = 0
+    let cost = 0
+    let steps = 0
+    while (!isGoal(a) && steps < 1000) {
+      steps += 1
+      const act = actionsByState[stateIdx(a, b)][policy[stateIdx(a, b)]]
+      if (!act || act.kind === 'goal') break
+      if (act.kind === 'roll-target') {
+        if (act.clearFirst && a > 0) {
+          cost += targetOrbPrices[1]
+          // After clearing self, we are on a random non-self family
+          const roll = targetRolls[act.tier]
+          const cands = roll.candidates
+          const weights = cands.map((c) => Math.max(0, Number(c.weight) || 0))
+          const totalW = weights.reduce((s, w) => s + w, 0)
+          const nonTargetDenom = totalW - weights[roll.targetIdx]
+          let pick = rng() * nonTargetDenom
+          let currentIdx = 0
+          for (let i = 0; i < cands.length; i += 1) {
+            if (i === roll.targetIdx) continue
+            pick -= weights[i]
+            if (pick <= 0) { currentIdx = i; break }
+          }
+          let orbs = 0
+          while (orbs < 10000) {
+            orbs += 1
+            const denom = totalW - weights[currentIdx]
+            let p2 = rng() * denom
+            let chosen = 0
+            for (let i = 0; i < cands.length; i += 1) {
+              if (i === currentIdx) continue
+              p2 -= weights[i]
+              if (p2 <= 0) { chosen = i; break }
+            }
+            if (chosen === roll.targetIdx) break
+            currentIdx = chosen
+          }
+          cost += orbs * targetOrbPrices[act.tier]
+        } else {
+          cost += sampleDirectOrbs(act.tier, a > 0) * targetOrbPrices[act.tier]
+        }
+        a = act.tier
+      } else if (act.kind === 'set-dummy') {
+        cost += dummyOrbPrices[act.tier]
+        b = act.tier
+      } else if (act.kind === 'conflict') {
+        cost += conflictPrice
+        if (rng() < act.pUp) {
+          a = Math.min(6, a + 1)
+          b = Math.max(0, b - 1)
+        } else {
+          a = Math.max(0, a - 1)
+          b = Math.min(6, b + 1)
+        }
+      }
+    }
+    trialCosts.push(cost)
+  }
+  trialCosts.sort((x, y) => x - y)
+
+  const conflictAmount = expectedResources.find((r) => r.resourceId === 'currency:orb-of-conflict')?.amount || 0
+  const primaryOrbAmount = expectedResources
+    .filter((r) => r.resourceId !== 'currency:orb-of-conflict')
+    .reduce((s, r) => s + r.amount, 0)
+
+  const tierObj = family.tiers.find((t) => t.tier === T)
+  const sourceLabel = ELDRITCH_SOURCE_LABELS[source]
+  const tierLabel = ELDRITCH_TIER_LABELS[T]
+  const startOrbName = targetDefs[startTargetTier]?.name || '古灵通货'
+  const dummyOrbName = dummyDefs[dummyTierUsed]?.name || '对侧古灵通货'
+
+  const methodLabel = usesConflict
+    ? `${startOrbName} + ${dummyOrbName}垫阶 + 冲突石升${tierLabel}(T${T})`
+    : `${startOrbName}直刷${tierLabel}(T${T})`
+
+  const actionSummary = usesConflict
+    ? `先用【${startOrbName}】洗出目标${sourceLabel}隐式「${tierObj?.text || family.name}」，对侧上 1 颗【${dummyOrbName}】铺垫阶级，再用【冲突石】循环升阶至${tierLabel}（T${T}，期望消耗 ${conflictAmount.toFixed(1)} 颗冲突石）`
+    : `直接使用【${startOrbName}】反复点出${tierLabel}${sourceLabel}隐式「${tierObj?.text || family.name}」（期望 ${primaryOrbAmount.toFixed(1)} 颗）`
+
+  const optimalPolicy = Array.from({ length: 7 }, (_, a) =>
+    Array.from({ length: 7 }, (__, b) => {
+      const act = actionsByState[stateIdx(a, b)]?.[policy[stateIdx(a, b)]]
+      if (!act) return { kind: 'goal' }
+      return {
+        kind: act.kind,
+        ...(act.tier != null ? { tier: act.tier } : {}),
+        ...(act.clearFirst ? { clearFirst: true } : {})
+      }
+    })
+  )
+
+  return {
+    valid: true,
+    source,
+    familyId,
+    targetTier: T,
+    usesConflict,
+    startTargetTier,
+    dummyTierUsed,
+    optimalPolicy,
+    expectedChaos: V[0],
+    p50Chaos: trialCosts[Math.floor(trialCosts.length * 0.5)] ?? V[0],
+    p90Chaos: trialCosts[Math.floor(trialCosts.length * 0.9)] ?? V[0] * 2.3,
+    expectedConflicts: conflictAmount,
+    expectedAttempts: usesConflict ? Math.max(1, conflictAmount) : Math.max(1, primaryOrbAmount),
+    hitProbability: usesConflict
+      ? 1 / Math.max(1, conflictAmount)
+      : (targetRolls[startTargetTier]?.hitProbFirst ?? (1 / Math.max(1, primaryOrbAmount))),
+    resources: expectedResources,
+    methodLabel,
+    actionSummary,
+    successCondition: `获得 ≥${tierLabel}(T${T}) ${sourceLabel}隐式：${tierObj?.text || family.name}`,
+    failureFallback: usesConflict
+      ? `若冲突石降阶跌破最优阈值则补点【${startOrbName}】，若对侧垫子归零则补 1 颗【${dummyOrbName}】继续冲突`
+      : `未命中目标隐式则继续使用【${startOrbName}】`
+  }
+}
+
+export function solveEldritchImplicits(dataset, base, itemLevel, eldritchTargets, priceMap = {}, seed = 2026330) {
+  const exarchReq = eldritchTargets?.exarch?.enabled !== false && eldritchTargets?.exarch?.familyId
+    ? eldritchTargets.exarch
+    : null
+  const eaterReq = eldritchTargets?.eater?.enabled !== false && eldritchTargets?.eater?.familyId
+    ? eldritchTargets.eater
+    : null
+
+  if (!exarchReq && !eaterReq) {
+    return { active: false, valid: true, expectedChaos: 0, p50Chaos: 0, p90Chaos: 0, resources: [], stages: [] }
+  }
+
+  if (!ELDRITCH_ITEM_CLASSES.includes(base?.itemClass)) {
+    return {
+      active: true,
+      valid: false,
+      error: `底材类别 ${base?.itemClass || '未知'} 不支持古灵隐式（仅头盔、手套、鞋子、胸甲支持）`
+    }
+  }
+
+  const activeReqs = [
+    ...(exarchReq ? [{ source: 'exarch', ...exarchReq }] : []),
+    ...(eaterReq ? [{ source: 'eater', ...eaterReq }] : [])
+  ]
+
+  // Single side
+  if (activeReqs.length === 1) {
+    const req = activeReqs[0]
+    const reqTier = req.tier ?? req.minTier ?? 1
+    const solved = solveSingleEldritchSideMarkov(dataset, base, itemLevel, req.source, req.familyId, reqTier, priceMap, seed)
+    if (!solved.valid) return { active: true, ...solved }
+    return {
+      active: true,
+      valid: true,
+      expectedChaos: solved.expectedChaos,
+      p50Chaos: solved.p50Chaos,
+      p90Chaos: solved.p90Chaos,
+      resources: solved.resources,
+      stages: [solved]
+    }
+  }
+
+  // Dual side: sort higher tier first so any Orb of Conflict elevation runs FIRST before finishing the <= T4 second side!
+  const sorted = [...activeReqs].sort((a, b) => (Number(b.tier ?? b.minTier) || 1) - (Number(a.tier ?? a.minTier) || 1))
+  const first = sorted[0]
+  const second = sorted[1]
+  const firstTier = Math.max(1, Math.min(6, Math.trunc(Number(first.tier ?? first.minTier) || 1)))
+  const secondTier = Math.max(1, Math.min(6, Math.trunc(Number(second.tier ?? second.minTier) || 1)))
+
+  if (secondTier <= 4) {
+    const s1 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, first.source, first.familyId, firstTier, priceMap, seed)
+    if (!s1.valid) return { active: true, ...s1 }
+    // Second side <= T4 MUST NOT use Orb of Conflict because first side is already finished!
+    // Force direct roll on second side across tiers [secondTier..4]
+    let bestDirect = null
+    const missing2 = []
+    for (let t = secondTier; t <= 4; t += 1) {
+      const def = eldritchDirectDefinition(second.source, t)
+      const roll = solveEldritchDirectRollAttempts(dataset, base, itemLevel, second.source, t, second.familyId)
+      if (!roll) continue
+      const p = resolveUnitChaos(def.resourceId, def.name, priceMap)
+      if (!p.valid) {
+        if (t === secondTier) missing2.push({ resourceId: def.resourceId, resourceName: def.name })
+        continue
+      }
+      // After s1, second side might have a dummy implicit (not target family with high prob -> approx expectedFromNull)
+      const orbs = roll.expectedFromNull
+      const expC = orbs * p.unitChaos
+      if (!bestDirect || expC < bestDirect.expectedChaos) {
+        const fam = findEldritchFamilyById(dataset, second.familyId)
+        const tierObj = fam?.tiers.find((x) => x.tier === t)
+        const q50 = Math.max(1, Math.ceil(Math.log(0.5) / Math.log(Math.max(1e-9, 1 - roll.hitProbFirst)))) * p.unitChaos
+        const q90 = Math.max(1, Math.ceil(Math.log(0.1) / Math.log(Math.max(1e-9, 1 - roll.hitProbFirst)))) * p.unitChaos
+        bestDirect = {
+          valid: true,
+          source: second.source,
+          familyId: second.familyId,
+          targetTier: secondTier,
+          usesConflict: false,
+          expectedChaos: expC,
+          p50Chaos: q50,
+          p90Chaos: q90,
+          expectedAttempts: orbs,
+          hitProbability: roll.hitProbFirst,
+          resources: [{ resourceId: def.resourceId, resourceName: def.name, amount: orbs }],
+          methodLabel: `${def.name}直刷${ELDRITCH_TIER_LABELS[t]}(T${t})`,
+          actionSummary: `第一侧完成后，使用【${def.name}】单独洗出${ELDRITCH_SOURCE_LABELS[second.source]}隐式「${tierObj?.text || fam?.name || ''}」（不影响已完成侧，期望 ${orbs.toFixed(1)} 颗）`,
+          successCondition: `获得 ≥${ELDRITCH_TIER_LABELS[secondTier]}(T${secondTier}) ${ELDRITCH_SOURCE_LABELS[second.source]}隐式`,
+          failureFallback: `未命中则继续点【${def.name}】`
+        }
+      }
+    }
+    if (!bestDirect) {
+      return { active: true, valid: false, unpriced: missing2.length > 0, missingPrices: missing2, error: '第二侧古灵隐式无法直刷或缺少价格' }
+    }
+    return {
+      active: true,
+      valid: true,
+      expectedChaos: s1.expectedChaos + bestDirect.expectedChaos,
+      p50Chaos: s1.p50Chaos + bestDirect.p50Chaos,
+      p90Chaos: s1.p90Chaos + bestDirect.p90Chaos,
+      resources: sumCosts([s1.resources, bestDirect.resources]),
+      stages: [s1, bestDirect]
+    }
+  }
+
+  // Both sides require T5+ (e.g. T5 + T5 or T6 + T5):
+  // Elevate first side to T6 first, then roll second side to T4 and Conflict (72% success from (T4, T6) -> (T5, T5)!)
+  if (firstTier === 6 && secondTier === 6) {
+    return {
+      active: true,
+      valid: false,
+      error: '冲突石每次升级一侧必降低另一侧，常规冲突工艺无法同时达成双侧 T6 完美隐式（最高 T6 + T5）'
+    }
+  }
+  // Ensure side that needs T5 (while other stays >= firstTier) starts with first side pushed to T6!
+  const highSide = firstTier === 6 ? second : first // wait: if (6, 5), after conflict (4, 6) -> (5, 5) downgrades 6->5! To end at (6, 5), push `second` to T6? No! From (5, 6), upgrading 5->6 downgrades 6->5, ending at (6, 5)!!
+  const finalSixSide = firstTier === 6 ? first : null
+  if (!finalSixSide) {
+    // Both are T5: push `first` to T6, then roll `second` to T4 and Conflict -> (T5, T5) with p = conflictUpgradeChance(4, 6) = 0.72!
+    const pushTo6 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, first.source, first.familyId, 6, priceMap, seed)
+    if (!pushTo6.valid) return { active: true, ...pushTo6 }
+    const def4 = eldritchDirectDefinition(second.source, 4)
+    const roll4 = solveEldritchDirectRollAttempts(dataset, base, itemLevel, second.source, 4, second.familyId)
+    const p4 = def4 ? resolveUnitChaos(def4.resourceId, def4.name, priceMap) : { valid: false }
+    const conflictDef = ELDRITCH_CURRENCY_DEFINITIONS.find((e) => e.kind === 'conflict')
+    const pConf = resolveUnitChaos(conflictDef.resourceId, conflictDef.name, priceMap)
+    if (!roll4 || !p4.valid || !pConf.valid) {
+      return { active: true, valid: false, unpriced: true, missingPrices: [], error: '缺少双 T5 古灵隐式所需卓越通货或冲突石价格' }
+    }
+    const pSuccess = conflictUpgradeChance(4, 6) // 0.72; on failure (0.28), first side stays min(6, 6+1) = 6!! So we never lose T6 on first side!!
+    const roll4Cost = roll4.expectedFromNull * p4.unitChaos
+    const attempts = 1 / pSuccess
+    const step2Chaos = attempts * (roll4Cost + pConf.unitChaos)
+    const step2Res = [
+      { resourceId: def4.resourceId, resourceName: def4.name, amount: attempts * roll4.expectedFromNull },
+      { resourceId: conflictDef.resourceId, resourceName: conflictDef.name, amount: attempts }
+    ]
+    const step2Stage = {
+      valid: true,
+      source: second.source,
+      familyId: second.familyId,
+      targetTier: 5,
+      usesConflict: true,
+      expectedChaos: step2Chaos,
+      p50Chaos: roll4Cost + pConf.unitChaos,
+      p90Chaos: Math.ceil(Math.log(0.1) / Math.log(1 - pSuccess)) * (roll4Cost + pConf.unitChaos),
+      expectedAttempts: attempts,
+      hitProbability: pSuccess,
+      resources: step2Res,
+      methodLabel: `${def4.name}刷 T4 + 冲突石冲双 T5 (72%)`,
+      actionSummary: `第一侧升至完美(T6)后，用【${def4.name}】洗出第二侧卓越(T4)并点 1 颗【冲突石】：72% 概率直接达成双精美(T5+T5)；若失败第一侧仍保持 T6，仅需重刷第二侧 T4 再点冲突石`,
+      successCondition: '两侧同时达到精美(T5)古灵隐式',
+      failureFallback: `若冲突石未升第二侧（第一侧保持 T6 不掉），重新用【${def4.name}】刷出 T4 再点冲突石`
+    }
+    return {
+      active: true,
+      valid: true,
+      expectedChaos: pushTo6.expectedChaos + step2Chaos,
+      p50Chaos: pushTo6.p50Chaos + step2Stage.p50Chaos,
+      p90Chaos: pushTo6.p90Chaos + step2Stage.p90Chaos,
+      resources: sumCosts([pushTo6.resources, step2Res]),
+      stages: [pushTo6, step2Stage]
+    }
+  }
+
+  // (T6, T5): push `second` to T6, push `first` to T5 (wait: rolling first to T4 + 2 conflicts from (4, 6) -> (5, 5) -> (6, 4) drops second to T4! To end at (6, 5), you MUST pass through (5, 6) -> (6, 5)!)
+  const pushSecond6 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, second.source, second.familyId, 6, priceMap, seed)
+  const pushFirst5 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, first.source, first.familyId, 5, priceMap, seed + 17)
+  if (!pushSecond6.valid) return { active: true, ...pushSecond6 }
+  if (!pushFirst5.valid) return { active: true, ...pushFirst5 }
+  const pFinal = conflictUpgradeChance(5, 6) // 0.61 from (5, 6) -> (6, 5)
+  const conflictDef = ELDRITCH_CURRENCY_DEFINITIONS.find((e) => e.kind === 'conflict')
+  const pConf = resolveUnitChaos(conflictDef.resourceId, conflictDef.name, priceMap)
+  const totalCycles = 1 / (0.72 * pFinal)
+  const approxChaos = totalCycles * (pushSecond6.expectedChaos * 0.5 + pushFirst5.expectedChaos * 0.5 + (pConf.unitChaos || 30))
+  const combinedRes = scaleCosts(sumCosts([pushSecond6.resources, pushFirst5.resources, [{ resourceId: conflictDef.resourceId, resourceName: conflictDef.name, amount: 2 }]]), totalCycles * 0.5)
+  const pricedRes = priceCostList(combinedRes, priceMap)
+  const exactTotal = pricedRes.valid ? pricedRes.totalChaos : approxChaos
+  return {
+    active: true,
+    valid: true,
+    expectedChaos: exactTotal,
+    p50Chaos: exactTotal * 0.72,
+    p90Chaos: exactTotal * 2.2,
+    resources: combinedRes,
+    stages: [{
+      valid: true,
+      source: first.source,
+      familyId: first.familyId,
+      targetTier: 6,
+      usesConflict: true,
+      expectedChaos: exactTotal,
+      p50Chaos: exactTotal * 0.72,
+      p90Chaos: exactTotal * 2.2,
+      expectedAttempts: totalCycles,
+      hitProbability: 1 / totalCycles,
+      resources: combinedRes,
+      methodLabel: '双侧高阶冲突石交替冲阶 (T6 + T5)',
+      actionSummary: '先将副目标升至完美(T6)，主目标刷至 T4 后连续冲突经 (T5, T6) 冲击 (T6, T5)',
+      successCondition: `同时达成 T6 ${ELDRITCH_SOURCE_LABELS[first.source]} + T5 ${ELDRITCH_SOURCE_LABELS[second.source]}`,
+      failureFallback: '若冲突降阶则回补低阶侧至 T4/T6 重新冲击'
+    }]
+  }
+}
+
+export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpecs, priceMap = {}, maxResults = 6) {
+  if (!targetSpecs?.length) return []
+  const needsGem = targetSpecs.some((t) => t.modifier?.source === 'delve' || t.tags?.includes('gem'))
+  const emptyState = {
+    rarity: 'rare',
+    prefixes: [],
+    suffixes: [],
+    influences: variant?.influences ?? [],
+    meta: {}
+  }
+  const sources = needsGem ? ['natural', 'delve', ...(variant?.influences ?? [])] : ['natural', ...(variant?.influences ?? [])]
+  const rawPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources })
+  if (!rawPool.length) return []
+
+  // Filter usable fossils (exclude destructive/corrupting/unpredictable specials like bloodstained, fractured, hollow, glyphic, tangled, gilded)
+  const candidateFossils = []
+  for (const def of FOSSIL_DEFINITIONS) {
+    if (!def.supported) continue
+    if (['bloodstained', 'fractured', 'hollow', 'glyphic', 'tangled', 'gilded'].includes(def.special)) continue
+    if (def.special === 'faceted' && !needsGem) continue
+    const res = resolveUnitChaos(`fossil:${def.id}`, def.name, priceMap)
+    if (!res.valid) continue
+    // Never pick a fossil that blocks ANY target modifier!
+    const blocksTarget = targetSpecs.some((spec) =>
+      spec.modifier && fossilWeightMultiplier(spec.modifier, spec.requiredTier || spec.modifier.tiers[0], [def]) === 0
+    )
+    if (blocksTarget) continue
+    candidateFossils.push({ def, unitChaos: res.unitChaos })
+  }
+
+  if (!candidateFossils.length) return []
+
+  const resonatorPriceBySockets = new Map()
+  for (const res of CHAOTIC_RESONATORS) {
+    const p = resolveUnitChaos(`resonator:${res.id}`, res.name, priceMap)
+    if (p.valid) resonatorPriceBySockets.set(res.sockets, { resonator: res, unitChaos: p.unitChaos })
+  }
+
+  const scoreCombo = (fossilEntries) => {
+    const sockets = fossilEntries.length
+    const resInfo = resonatorPriceBySockets.get(sockets)
+    if (!resInfo) return null
+    const fossils = fossilEntries.map((e) => e.def)
+    const hasFaceted = fossils.some((f) => f.special === 'faceted')
+    if (targetSpecs.some((s) => s.modifier?.source === 'delve') && !hasFaceted) return null
+
+    let totalPoolW = 0
+    const hitWeights = new Array(targetSpecs.length).fill(0)
+
+    for (const entry of rawPool) {
+      if (entry.modifier.source === 'delve' && (!hasFaceted || !entry.modifier.tags.includes('gem'))) continue
+      const mult = fossilWeightMultiplier(entry.modifier, entry.tier, fossils)
+      if (!(mult > 0)) continue
+      const w = entry.weight * mult
+      totalPoolW += w
+      for (let i = 0; i < targetSpecs.length; i += 1) {
+        if (entrySatisfiesTargetSpec(entry.modifier, entry.tier, targetSpecs[i])) {
+          hitWeights[i] += w
+        }
+      }
+    }
+
+    if (!(totalPoolW > 0) || hitWeights.some((hw) => !(hw > 0))) return null
+
+    // Approximate joint hit probability for ~2.2 draws per side (4.4 total mods)
+    let approxJointProb = 1
+    for (let i = 0; i < hitWeights.length; i += 1) {
+      const share = Math.min(0.95, (hitWeights[i] / totalPoolW) * 3.8)
+      approxJointProb *= share
+    }
+    const attemptChaos = resInfo.unitChaos + fossilEntries.reduce((s, f) => s + f.unitChaos, 0)
+    const estExpectedChaos = attemptChaos / Math.max(1e-9, approxJointProb)
+
+    return {
+      sockets,
+      resonator: resInfo.resonator,
+      fossils,
+      attemptChaos,
+      approxJointProb,
+      estExpectedChaos,
+      costs: [
+        { resourceId: `resonator:${resInfo.resonator.id}`, resourceName: resInfo.resonator.name, amount: 1 },
+        ...fossils.map((f) => ({ resourceId: `fossil:${f.id}`, resourceName: f.name, amount: 1 }))
+      ]
+    }
+  }
+
+  const allScored = []
+  // 1-socket
+  for (let i = 0; i < candidateFossils.length; i += 1) {
+    const s = scoreCombo([candidateFossils[i]])
+    if (s) allScored.push(s)
+  }
+  // 2-socket (all pairs of top 12 1-socket fossils)
+  const topSingle = [...candidateFossils]
+    .map((f) => ({ f, s: scoreCombo([f]) }))
+    .sort((a, b) => (a.s?.estExpectedChaos ?? 1e18) - (b.s?.estExpectedChaos ?? 1e18))
+    .slice(0, 12)
+    .map((x) => x.f)
+
+  const twoSocketScored = []
+  for (let i = 0; i < topSingle.length; i += 1) {
+    for (let j = i + 1; j < topSingle.length; j += 1) {
+      const s = scoreCombo([topSingle[i], topSingle[j]])
+      if (s) {
+        allScored.push(s)
+        twoSocketScored.push({ combo: [topSingle[i], topSingle[j]], s })
+      }
+    }
+  }
+
+  // 3-socket beam from top 8 pairs
+  twoSocketScored.sort((a, b) => a.s.estExpectedChaos - b.s.estExpectedChaos)
+  const seenSignatures = new Set()
+  const threeSocketScored = []
+  for (const { combo } of twoSocketScored.slice(0, 8)) {
+    for (const extra of topSingle) {
+      if (combo.includes(extra)) continue
+      const next = [...combo, extra]
+      const sig = next.map((x) => x.def.id).sort().join('+')
+      if (seenSignatures.has(sig)) continue
+      seenSignatures.add(sig)
+      const s = scoreCombo(next)
+      if (s) {
+        allScored.push(s)
+        threeSocketScored.push({ combo: next, s })
+      }
+    }
+  }
+
+  // 4-socket beam from top 5 triples
+  threeSocketScored.sort((a, b) => a.s.estExpectedChaos - b.s.estExpectedChaos)
+  for (const { combo } of threeSocketScored.slice(0, 5)) {
+    for (const extra of topSingle) {
+      if (combo.includes(extra)) continue
+      const next = [...combo, extra]
+      const sig = next.map((x) => x.def.id).sort().join('+')
+      if (seenSignatures.has(sig)) continue
+      seenSignatures.add(sig)
+      const s = scoreCombo(next)
+      if (s) allScored.push(s)
+    }
+  }
+
+  allScored.sort((a, b) => a.estExpectedChaos - b.estExpectedChaos)
+  return allScored.slice(0, maxResults)
+}

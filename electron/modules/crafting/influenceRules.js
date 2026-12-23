@@ -1,5 +1,5 @@
 import { rolledAffix } from './actionProviders.js'
-import { eligibleModifierTiers } from './craftState.js'
+import { effectiveLockedCount, eligibleModifierTiers, resolveProtectedAffixSet } from './craftState.js'
 import { findBaseById, findModifierById } from './datasetIndex.js'
 import { modifierMatchesBase } from './variantRules.js'
 
@@ -99,9 +99,17 @@ function dominanceUpgrade(dataset, affix, modifier) {
   return tier ? { modifier, tier, rerollOnly: false } : null
 }
 
-export function dominanceRemovableCandidates(dataset, session) {
-  const locked = { prefix: Boolean(session.state.meta?.prefixesLocked), suffix: Boolean(session.state.meta?.suffixesLocked) }
-  return influenceAffixes(dataset, session).filter(({ affix }) => !affix.fractured && !locked[affix.affixType])
+export function dominanceRemovableCandidates(dataset, session, rng = null) {
+  if (rng) {
+    const protectedSet = resolveProtectedAffixSet(session.state, rng)
+    return influenceAffixes(dataset, session).filter(({ affix }) => !protectedSet.has(affix))
+  }
+  return influenceAffixes(dataset, session).filter(({ affix }) => {
+    if (affix.fractured) return false
+    const key = affix.affixType === 'prefix' ? 'prefixes' : 'suffixes'
+    const nonFracCount = (session.state[key] ?? []).filter((entry) => !entry.fractured).length
+    return nonFracCount > effectiveLockedCount(session.state, affix.affixType)
+  })
 }
 
 export function dominanceUpgradableCandidates(dataset, session) {
@@ -112,8 +120,8 @@ export function dominanceUpgradableCandidates(dataset, session) {
   })
 }
 
-export function dominancePairs(dataset, session) {
-  const removables = dominanceRemovableCandidates(dataset, session)
+export function dominancePairs(dataset, session, rng = null) {
+  const removables = dominanceRemovableCandidates(dataset, session, rng)
   const upgradables = dominanceUpgradableCandidates(dataset, session)
   const pairs = []
   for (const removal of removables) {
@@ -124,8 +132,8 @@ export function dominancePairs(dataset, session) {
   return pairs
 }
 
-export function dominanceCandidates(dataset, session) {
-  return dominancePairs(dataset, session)
+export function dominanceCandidates(dataset, session, rng = null) {
+  return dominancePairs(dataset, session, rng)
 }
 
 export function dominanceUnavailableReason(dataset, session) {

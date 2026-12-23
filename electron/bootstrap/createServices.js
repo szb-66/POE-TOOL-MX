@@ -945,6 +945,10 @@ export async function createServices({
   const sharedPoeNinjaPriceProvider = serverMode.mode === 'international'
     ? new PoeNinjaPriceProvider({ cacheDir: serverMode.dataPath('stash-valuation/price-cache') })
     : null
+  container.craftingService?.setMarketQuoteDependencies?.({
+    priceCheckService: container.priceCheckService,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider
+  })
   const sharedStashPriceProvider = serverMode.mode === 'international'
     ? sharedPoeNinjaPriceProvider
     : sharedCnPriceDbProvider

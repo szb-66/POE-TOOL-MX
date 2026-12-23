@@ -1,6 +1,6 @@
-import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
-export const BEASTCRAFT_RULESET = Object.freeze({ game: SEASON_BASELINE.game, patch: SEASON_BASELINE.patch, locale: SEASON_BASELINE.locale })
+export const BEASTCRAFT_RULESET = Object.freeze({ game: CRAFTING_SEASON_BASELINE.game, patch: CRAFTING_SEASON_BASELINE.patch, locale: CRAFTING_SEASON_BASELINE.locale })
 
 export const BEAST_DISPLAY_NAMES = Object.freeze({
   'Farric Wolf Alpha': '大地狼首领',

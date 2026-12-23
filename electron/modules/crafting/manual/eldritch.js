@@ -1,5 +1,6 @@
 import { addRandomAffix, pickWeighted, rebuildMetaState } from '../actionProviders.js'
-import { findBaseById, findModifierById } from '../datasetIndex.js'
+import { effectiveLockedCount, resolveProtectedAffixSet } from '../craftState.js'
+import { findBaseById } from '../datasetIndex.js'
 import { ELDRITCH_CURRENCY_DEFINITIONS, conflictUpgradeChance, eldritchDominance, eldritchImplicitCandidates, replaceEldritchTier, rolledEldritchImplicit } from '../eldritchRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { normalizeCraftState } from '../model.js'
@@ -26,15 +27,15 @@ function eldritchNaturalPool(dataset, session, base, affixType) {
     .filter(({ modifier }) => !blockedByRollMeta(session.state, modifier))
 }
 
-function eldritchAnnulCandidates(dataset, state, affixType) {
-  if ((affixType === 'prefix' && state.meta.prefixesLocked) || (affixType === 'suffix' && state.meta.suffixesLocked)) return []
+function eldritchAnnulCandidates(_dataset, state, affixType, rng = null) {
   const key = affixType === 'prefix' ? 'prefixes' : 'suffixes'
-  return state[key].filter((affix) => {
-    if (affix.fractured) return false
-    const modifier = findModifierById(dataset, affix.modifierId)
-    const tags = modifier?.tags ?? affix.displayTags?.map((entry) => entry.id) ?? []
-    return !blockedByRollMeta(state, { tags })
-  })
+  if (rng) {
+    const protectedSet = resolveProtectedAffixSet(state, rng)
+    return state[key].filter((affix) => !protectedSet.has(affix))
+  }
+  const nonFrac = state[key].filter((affix) => !affix.fractured)
+  if (nonFrac.length <= effectiveLockedCount(state, affixType)) return []
+  return nonFrac
 }
 
 function eldritchAvailability(dataset, session, base, definition) {
@@ -147,7 +148,7 @@ export function executeManualEldritchCraft(dataset, inputSession, actionId) {
     if (!addRandomAffix(context, { forcedType: dominanceBefore.affixType, sources: ['natural'] })) throw new Error('目标侧没有合法可添加词缀')
     details.targetAffixType = dominanceBefore.affixType
   } else if (definition.kind === 'annulment') {
-    const candidates = eldritchAnnulCandidates(dataset, session.state, dominanceBefore.affixType)
+    const candidates = eldritchAnnulCandidates(dataset, session.state, dominanceBefore.affixType, rng)
     const affix = selectByIndex(candidates, rng)
     const key = dominanceBefore.affixType === 'prefix' ? 'prefixes' : 'suffixes'
     session.state[key] = session.state[key].filter((entry) => entry !== affix)

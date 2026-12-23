@@ -26,6 +26,16 @@ export const CRAFTING_CURRENCY_BY_KEY = new Map(
   CRAFTING_CURRENCY_CATALOG.map((entry) => [entry.key, entry])
 )
 
+export const FOULBORN_CURRENCY_CATALOG = Object.freeze([
+  { key: 'foulborn-augmentation', resourceId: 'currency:foulborn-augmentation', name: '秽生增幅石', enName: 'Foulborn Orb of Augmentation', tradeId: 'foulborn-aug' },
+  { key: 'foulborn-regal', resourceId: 'currency:foulborn-regal', name: '秽生富豪石', enName: 'Foulborn Regal Orb', tradeId: 'foulborn-regal' },
+  { key: 'foulborn-exalted', resourceId: 'currency:foulborn-exalted', name: '秽生崇高石', enName: 'Foulborn Exalted Orb', tradeId: 'foulborn-exalted' }
+].map((entry, order) => Object.freeze({ ...entry, order })))
+
+export const FOULBORN_CURRENCY_BY_KEY = new Map(
+  FOULBORN_CURRENCY_CATALOG.map((entry) => [entry.key, entry])
+)
+
 export function normalizeCurrencyUsage(usage) {
   const input = usage && typeof usage === 'object' && !Array.isArray(usage) ? usage : {}
   return Object.fromEntries(CRAFTING_CURRENCY_CATALOG.flatMap(({ key }) => {

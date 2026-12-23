@@ -8,10 +8,10 @@ import {
 } from './equipmentPropertyRules.js'
 import { mutableAffixes, rebuildMetaState, removeAffix } from './craftState.js'
 import { findModifierById } from './datasetIndex.js'
-import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
-export const TAINTED_RULESET = Object.freeze({ game: SEASON_BASELINE.game, patch: SEASON_BASELINE.patch, locale: SEASON_BASELINE.locale })
-export const TAINTED_SOCKET_MODEL_VERSION = `${SEASON_BASELINE.game}-${SEASON_BASELINE.patch}-tainted-sockets-v1`
+export const TAINTED_RULESET = Object.freeze({ game: CRAFTING_SEASON_BASELINE.game, patch: CRAFTING_SEASON_BASELINE.patch, locale: CRAFTING_SEASON_BASELINE.locale })
+export const TAINTED_SOCKET_MODEL_VERSION = `${CRAFTING_SEASON_BASELINE.game}-${CRAFTING_SEASON_BASELINE.patch}-tainted-sockets-v1`
 export const TAINTED_COMMUNITY_ESTIMATE_MODEL = 'community-estimate'
 
 export const TAINTED_CURRENCIES = Object.freeze([
