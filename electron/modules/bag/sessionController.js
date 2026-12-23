@@ -183,7 +183,7 @@ export function validateBagConfigIssue(config) {
 
 function stopChild(child) {
   if (!child || child.killed) return Promise.resolve(true)
-  return stopPythonProcess(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 }).catch(() => false)
+  return stopPythonProcess(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500, releaseModifiers: true }).catch(() => false)
 }
 
 function writeConfig(fileWatcher, name, config) {

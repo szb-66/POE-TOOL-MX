@@ -31,7 +31,7 @@ function eventError(event, fallback) {
 
 function stopChild(child, pendingStops = null) {
   if (!child || child.killed) return Promise.resolve(true)
-  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 })
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500, releaseModifiers: true })
   if (pendingStops) {
     pendingStops.add(promise)
     promise.finally(() => pendingStops.delete(promise))

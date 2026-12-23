@@ -162,7 +162,7 @@
           确认完成
         </el-button>
       </div>
-      <div v-else-if="!stopReason" class="placeholder-actions">
+      <div v-else-if="!stopReason" ref="placeholderCloseRef" class="placeholder-actions">
         <el-button type="danger" circle size="small" title="关闭" @click="$emit('close')">
           <el-icon><Close /></el-icon>
         </el-button>
@@ -178,7 +178,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Close } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
@@ -228,6 +228,37 @@ defineEmits(['confirm', 'restart', 'retry', 'resume-batch', 'rescan', 'relocate'
 
 const drag = createOverlayDrag((message) => electronApi.window.moveOverlay(message))
 const bgVideoRef = ref(null)
+const placeholderCloseRef = ref(null)
+
+function syncInteractiveHitRegions() {
+  const showPlaceholderClose = !hasContent.value && !props.isCompleted && !props.isStopped && !props.stopReason
+  let placeholderCloseRect = null
+  if (showPlaceholderClose && placeholderCloseRef.value?.getBoundingClientRect) {
+    const rect = placeholderCloseRef.value.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      const pad = 4
+      placeholderCloseRect = {
+        x: Math.max(0, Math.floor(rect.left - pad)),
+        y: Math.max(0, Math.floor(rect.top - pad)),
+        width: Math.ceil(rect.width + pad * 2),
+        height: Math.ceil(rect.height + pad * 2)
+      }
+    }
+  }
+  const payload = {
+    operationLogExpanded: Boolean(props.operationLogExpanded),
+    placeholderCloseRect
+  }
+  if (electronApi?.window?.syncOverlayInteractiveState) {
+    electronApi.window.syncOverlayInteractiveState(payload)
+  } else if (typeof window !== 'undefined' && window.electronAPI?.syncCraftingOverlayInteractiveState) {
+    window.electronAPI.syncCraftingOverlayInteractiveState(payload)
+  }
+}
+
+function scheduleInteractiveHitSync() {
+  void nextTick(() => syncInteractiveHitRegions())
+}
 
 function syncBackgroundVideoPlayback() {
   const video = bgVideoRef.value
@@ -254,6 +285,7 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', pauseBackgroundVideo)
   }
+  scheduleInteractiveHitSync()
 })
 
 onBeforeUnmount(() => {
@@ -284,6 +316,11 @@ watch(() => props.isStopped, (v) => {
   if (v) setIgnoreMouseEvents(false, { forward: false })
   else if (!props.isCompleted) setIgnoreMouseEvents(true, { forward: false })
 })
+
+watch(
+  [() => props.operationLogExpanded, () => props.isCompleted, () => props.isStopped, () => props.stopReason, () => props.itemInfo, () => props.mapStats],
+  () => scheduleInteractiveHitSync()
+)
 
 const isMapMode = computed(() => (
   ['异界地图', '地图', '海图', '契约', '蓝图'].includes(props.itemInfo?.category) || props.mapStats !== null

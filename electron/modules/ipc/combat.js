@@ -245,7 +245,8 @@ async function hotUpgradeCombatProcess({
   retiredCombatProcesses.add(current)
   try {
     await stopPythonProcess(current, {
-      killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
+      killTree: pid => processTools?.python?.killPythonProcessTree?.(pid),
+      releaseModifiers: true
     })
     // 若热升级期间用户已主动停止，则不再拉起新进程
     if (getProcess() !== current) return false
@@ -344,7 +345,8 @@ async function stopCombatProcess(processRef, clear, statusPayload, errorMessage)
   const target = processRef
   retiredCombatProcesses.add(target)
   let success = await stopPythonProcess(target, {
-    killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
+    killTree: pid => processTools?.python?.killPythonProcessTree?.(pid),
+    releaseModifiers: true
   })
   if (!success && !isAlive(target)) success = true
   if (success) {
@@ -515,7 +517,8 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
 
     const timer = setTimeout(() => {
       void stopPythonProcess(child, {
-        killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
+        killTree: pid => processTools?.python?.killPythonProcessTree?.(pid),
+        releaseModifiers: true
       })
       finish({ success: false, error: '操作执行超时，已强制中止进程', child })
     }, Math.max(1000, Number(timeoutMs) || RUN_ONCE_TIMEOUT_MS))

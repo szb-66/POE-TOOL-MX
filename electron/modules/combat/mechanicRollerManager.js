@@ -19,6 +19,7 @@ import {
   spawnOperationProcess as defaultSpawnOperation
 } from '../elevatedAutomation/index.js'
 import { stopPythonProcess as defaultStopPythonProcess } from '../python/process.js'
+import { withDefaultNativeThreadEnv } from '../python/launcher.js'
 import { createEventLineParser } from '../python/pythonEventProcess.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -680,12 +681,10 @@ export class MapMechanicRollerManager {
     })
 
     const spawnEnv = {
-      ...process.env,
+      ...withDefaultNativeThreadEnv(process.env),
       PYTHONIOENCODING: 'utf-8',
       PYTHONUNBUFFERED: '1',
-      OC_DISABLE_DOT_ACCESS_WARNING: '1',
-      OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || '1',
-      OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || '1'
+      OC_DISABLE_DOT_ACCESS_WARNING: '1'
     }
 
     let child
@@ -835,7 +834,8 @@ export class MapMechanicRollerManager {
     if (!target || !isAlive(target)) return true
     try {
       return await this.stopProcess(target, {
-        killTree: pid => this.python?.killPythonProcessTree?.(pid)
+        killTree: pid => this.python?.killPythonProcessTree?.(pid),
+        releaseModifiers: this.status !== 'idle'
       })
     } catch {
       try { target.kill() } catch { /* ignore */ }

@@ -14,7 +14,7 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
 function stopChild(child, pendingStops = null) {
   if (!child || child.killed) return Promise.resolve(true)
-  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1500, forceTimeoutMs: 500 })
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1500, forceTimeoutMs: 500, releaseModifiers: true })
   if (pendingStops) {
     pendingStops.add(promise)
     promise.finally(() => pendingStops.delete(promise))

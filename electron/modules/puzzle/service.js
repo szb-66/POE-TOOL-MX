@@ -32,9 +32,9 @@ const AUTOMATION_OWNER = '海图自动放置'
 const MOD_PROBE_OWNER = '海图词缀探测'
 const MOD_PROBE_MODULES = Object.freeze(['cv2', 'mss', 'numpy', 'pynput', 'pyperclip', 'rapidocr', 'onnxruntime'])
 
-function terminate(child, pendingStops = null) {
+function terminate(child, pendingStops = null, { releaseModifiers = false } = {}) {
   if (!child || child.killed) return Promise.resolve(true)
-  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 })
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500, releaseModifiers })
   if (pendingStops) {
     pendingStops.add(promise)
     promise.finally(() => pendingStops.delete(promise))
@@ -476,7 +476,7 @@ export class PuzzleAnalysisService {
       const child = this.automationChild
       this.automationChild = null
       if (child) {
-        terminate(child, this.pendingStops)
+        terminate(child, this.pendingStops, { releaseModifiers: true })
         this.restoreAutomationClipboard(child)
       } else {
         this.restoreClipboardSnapshot(pendingClipboardSnapshot)
@@ -491,7 +491,7 @@ export class PuzzleAnalysisService {
   failAutoPlacement(reason, code = 'AUTO_PLACEMENT_FAILED') {
     const child = this.automationChild
     this.automationChild = null
-    terminate(child, this.pendingStops)
+    terminate(child, this.pendingStops, { releaseModifiers: true })
     this.restoreAutomationClipboard(child)
     const error = { code, message: reason }
     this.setExecution({ status: 'error', reason, error }, { event: 'error', code, reason })
@@ -503,7 +503,7 @@ export class PuzzleAnalysisService {
   stopAutoPlacement(reason = 'user') {
     const child = this.automationChild
     this.automationChild = null
-    terminate(child, this.pendingStops)
+    terminate(child, this.pendingStops, { releaseModifiers: true })
     this.restoreAutomationClipboard(child)
     this.setExecution({ status: 'stopped', reason: String(reason || 'user'), error: null }, { event: 'stopped', reason })
     this.overlay?.close?.()

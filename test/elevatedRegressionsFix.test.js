@@ -241,7 +241,7 @@ test('P0-1: BagRuntimeController 在常驻 stashWorker 意外退出后带退避�
 test('P0-3: ipc/python.js 启动失败清理路径使用 stopPythonProcess 而非裸 killPythonProcessTree', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'electron/modules/ipc/python.js'), 'utf8')
   const catchSection = source.slice(source.indexOf('await Promise.all([launch.started, startupPromise, overlayDispatcher.readyPromise])'))
-  assert.match(catchSection, /await stopPythonProcess\(pythonProcess, \{ killTree: killPythonProcessTree \}\)/)
+  assert.match(catchSection, /await stopPythonProcess\(pythonProcess, \{ killTree: killPythonProcessTree(?:, releaseModifiers: true)? \}\)/)
   assert.doesNotMatch(catchSection, /await killPythonProcessTree\(pythonProcess\.pid\)/)
 })
 

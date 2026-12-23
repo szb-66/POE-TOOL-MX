@@ -21,6 +21,52 @@ import {
 } from './overlayDrag.js'
 
 export const CRAFTING_OVERLAY_SIZE = Object.freeze({ width: 300, height: 400 })
+export const CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT = 30
+export const CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT = 156
+
+function normalizeInteractiveRect(rect) {
+  if (!rect || typeof rect !== 'object') return null
+  const x = Number(rect.x)
+  const y = Number(rect.y)
+  const width = Number(rect.width)
+  const height = Number(rect.height)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null
+  }
+  if (width <= 0 || height <= 0) return null
+  return { x, y, width, height }
+}
+
+export function isPointInCraftingOverlayInteractiveArea(point, bounds, interactiveState = {}) {
+  if (!point || !bounds) return false
+  if (isPointInCenteredOverlayDragHandle(point, bounds)) return true
+
+  // 底部操作日志栏（收起 30px / 展开 156px）始终允许鼠标移入点击与滚动
+  const logHeight = interactiveState?.operationLogExpanded
+    ? CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT
+    : CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT
+  const logTop = bounds.y + Math.max(0, bounds.height - logHeight)
+  if (
+    point.x >= bounds.x && point.x < bounds.x + bounds.width &&
+    point.y >= logTop && point.y < bounds.y + bounds.height
+  ) {
+    return true
+  }
+
+  // 等待态占位关闭按钮（仅在等待物品信息显示该按钮时同步矩形）
+  const closeRect = normalizeInteractiveRect(interactiveState?.placeholderCloseRect)
+  if (closeRect) {
+    const left = bounds.x + closeRect.x
+    const top = bounds.y + closeRect.y
+    if (
+      point.x >= left && point.x < left + closeRect.width &&
+      point.y >= top && point.y < top + closeRect.height
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 export function createCraftingOverlayController({
   BrowserWindow,
@@ -31,11 +77,13 @@ export function createCraftingOverlayController({
   installExternalLinkPolicy
 }) {
   let overlayWindow = null
+  let interactiveState = { operationLogExpanded: false, placeholderCloseRect: null }
 
   const craftingOverlayDragPassthrough = new OverlayDragPassthroughController({
     getWindow: () => overlayWindow,
     getCursorPoint: () => screen.getCursorScreenPoint(),
-    isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible?.() !== false) && isPointInCenteredOverlayDragHandle(point, bounds)
+    isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible?.() !== false) &&
+      isPointInCraftingOverlayInteractiveArea(point, bounds, interactiveState)
   })
 
   const overlayOutsideClickCloser = createOverlayOutsideClickCloser({
@@ -81,13 +129,26 @@ export function createCraftingOverlayController({
 
     overlayWindow.setAlwaysOnTop(true, 'screen-saver')
     overlayWindow.setIgnoreMouseEvents(true, { forward: false }) // 禁止 forward: true，由主进程命中控制器切换拖拽热区与完整交互态
+    interactiveState = { operationLogExpanded: false, placeholderCloseRect: null }
     craftingOverlayDragPassthrough.setEnabled(true)
-    craftingOverlayDragPassthrough.start()
 
-    // 监听渲染进程发送的鼠标事件设置（无论渲染层传入何种 forward 参数，主进程统一强制 forward: false）
+    // 监听渲染进程发送的鼠标事件与交互热区状态（主进程统一强制 forward: false）
     overlayWindow.webContents.on('ipc-message', (_event, channel, ...args) => {
       if (channel === 'set-ignore-mouse-events') {
         craftingOverlayDragPassthrough.setEnabled(Boolean(args[0]))
+        return
+      }
+      if (channel === 'crafting-overlay-interactive-state') {
+        const payload = args[0] && typeof args[0] === 'object' ? args[0] : {}
+        interactiveState = {
+          operationLogExpanded: Object.prototype.hasOwnProperty.call(payload, 'operationLogExpanded')
+            ? Boolean(payload.operationLogExpanded)
+            : interactiveState.operationLogExpanded,
+          placeholderCloseRect: Object.prototype.hasOwnProperty.call(payload, 'placeholderCloseRect')
+            ? normalizeInteractiveRect(payload.placeholderCloseRect)
+            : interactiveState.placeholderCloseRect
+        }
+        craftingOverlayDragPassthrough.sync()
       }
     })
 
@@ -102,6 +163,7 @@ export function createCraftingOverlayController({
     }
     craftingWindow.on('show', () => {
       if (overlayWindow !== craftingWindow || craftingWindow.isDestroyed()) return
+      craftingWindow.setAlwaysOnTop?.(true, 'screen-saver')
       craftingOverlayDragPassthrough.start()
     })
     craftingWindow.on('hide', () => {

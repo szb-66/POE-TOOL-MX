@@ -1198,7 +1198,8 @@ export const electronApi = isElectron ? {
       ? window.electronAPI.captureRegionPreview(craftingIpcPayload(options))
       : Promise.resolve({ success: false, error: '当前预览窗口运行旧版主进程，请重启助手后使用画面网格预览' }),
     getGameClientBounds: () => window.electronAPI.getGameClientBounds?.(),
-    moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag))
+    moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag)),
+    syncOverlayInteractiveState: (state) => window.electronAPI.syncCraftingOverlayInteractiveState?.(state)
   },
   puzzle: {
     pickInventoryRegion: () => window.electronAPI.pickPuzzleInventoryRegion?.(),

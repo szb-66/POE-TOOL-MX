@@ -30,6 +30,22 @@ function appendBoundedTail(current, chunk, maxChars = MAX_OUTPUT_TAIL_CHARS) {
 
 let stopScriptHandler = null
 
+function shouldEnablePynputStopFallback(shortcut) {
+  try {
+    const scopeState = shortcut?.getScopeState?.()
+    if (!scopeState) return false
+    const failedDetails = Array.isArray(scopeState.failedDetails) ? scopeState.failedDetails : []
+    if (failedDetails.some(item => item?.key === 'end')) return true
+    const endAccelerator = typeof shortcut?.getConfiguredShortcutForKey === 'function'
+      ? shortcut.getConfiguredShortcutForKey('end')
+      : ''
+    const failed = Array.isArray(scopeState.failed) ? scopeState.failed : []
+    return Boolean(endAccelerator && failed.includes(endAccelerator))
+  } catch {
+    return false
+  }
+}
+
 export function stopCurrentScript() {
   if (!stopScriptHandler) return Promise.resolve({ success: true, stopped: false })
   return stopScriptHandler()
@@ -81,7 +97,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         const batchMode = activeBatchMode
         intentionallyStopped.add(currentScriptProcess)
 
-        const stopped = await stopPythonProcess(currentScriptProcess, { killTree: killPythonProcessTree })
+        const stopped = await stopPythonProcess(currentScriptProcess, { killTree: killPythonProcessTree, releaseModifiers: true })
         if (!stopped) {
           intentionallyStopped.delete(currentScriptProcess)
           return { success: false, stopped: false, error: '停止制作/地图进程失败，进程仍在运行' }
@@ -294,7 +310,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         const previousProcessId = currentScriptProcess.pid
         intentionallyStopped.add(currentScriptProcess)
         try {
-          await stopPythonProcess(currentScriptProcess, { killTree: killPythonProcessTree })
+          await stopPythonProcess(currentScriptProcess, { killTree: killPythonProcessTree, releaseModifiers: true })
           await new Promise(resolve => setTimeout(resolve, 300))
         } catch (killError) {
           try {
@@ -424,12 +440,14 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       }
       const broker = getElevatedAutomation()
       const useElevatedHost = broker ? await broker.shouldUseElevatedHost({ pythonPath }) : false
+      const enablePynputStopFallback = shouldEnablePynputStopFallback(shortcut)
+      const pynputFallbackEnv = enablePynputStopFallback ? { POE_ENABLE_PYNPUT_HOTKEY: '1' } : {}
       let launch
       if (useElevatedHost) {
         const remoteChild = broker.spawnElevated({
           operationId: templateId,
           stdin: 'pipe',
-          env: { ...withDefaultNativeThreadEnv(process.env), POE_PARSE_TRANSPORT: 'pipe' },
+          env: { ...withDefaultNativeThreadEnv(process.env), POE_PARSE_TRANSPORT: 'pipe', ...pynputFallbackEnv },
           config: runtimeConfig
         })
         const started = new Promise((resolve, reject) => {
@@ -453,7 +471,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           pythonPath,
           scriptPath: templatePath,
           args: ['--config', configPath],
-          enableParsePipe: true
+          enableParsePipe: true,
+          ...(enablePynputStopFallback ? { env: { ...process.env, ...pynputFallbackEnv } } : {})
         })
       }
       const pythonProcess = launch.process
@@ -776,7 +795,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         if (getCurrentScriptProcess() === pythonProcess) {
           intentionallyStopped.add(pythonProcess)
           try {
-            await stopPythonProcess(pythonProcess, { killTree: killPythonProcessTree })
+            await stopPythonProcess(pythonProcess, { killTree: killPythonProcessTree, releaseModifiers: true })
           } catch {
             try { pythonProcess.kill('SIGKILL') } catch { /* 进程可能已先一步退出 */ }
           }

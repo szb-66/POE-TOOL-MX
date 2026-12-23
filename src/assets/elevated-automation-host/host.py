@@ -28,6 +28,7 @@ CONNECT_TIMEOUT_SECONDS = 30.0
 ALLOWED_ENV_KEYS = frozenset({
     "POE_GAME_WINDOW_TITLES_FILE",
     "POE_PARSE_TRANSPORT",
+    "POE_ENABLE_PYNPUT_HOTKEY",
     "FAUSTUS_TIMING",
     "OC_DISABLE_DOT_ACCESS_WARNING",
     "OPENBLAS_NUM_THREADS",
@@ -110,24 +111,25 @@ class OperationSpec:
     script: str
     kind: str = "bundled"  # "bundled" or "configured-template"
     use_script_dir_cwd: bool = False
+    releases_modifiers_on_stop: bool = False
 
 
 OPERATION_SPECS = {
     "window.activate-game": OperationSpec("activate_game_window.py"),
-    "price.copy-item": OperationSpec("price_copy_helper.py"),
-    "crafting.items": OperationSpec("crafting_template.py", kind="configured-template", use_script_dir_cwd=True),
-    "crafting.maps": OperationSpec("map_rolling_template.py", kind="configured-template", use_script_dir_cwd=True),
-    "combat.assist": OperationSpec("combat_assist_template.py"),
-    "combat.mechanic-roll": OperationSpec("map_mechanic_roller.py", use_script_dir_cwd=True),
-    "bag.auto-stash": OperationSpec("bag_auto_stash_template.py"),
-    "chaos-recipe.pickup": OperationSpec("chaos_recipe_pick_template.py"),
+    "price.copy-item": OperationSpec("price_copy_helper.py", releases_modifiers_on_stop=True),
+    "crafting.items": OperationSpec("crafting_template.py", kind="configured-template", use_script_dir_cwd=True, releases_modifiers_on_stop=True),
+    "crafting.maps": OperationSpec("map_rolling_template.py", kind="configured-template", use_script_dir_cwd=True, releases_modifiers_on_stop=True),
+    "combat.assist": OperationSpec("combat_assist_template.py", releases_modifiers_on_stop=True),
+    "combat.mechanic-roll": OperationSpec("map_mechanic_roller.py", use_script_dir_cwd=True, releases_modifiers_on_stop=True),
+    "bag.auto-stash": OperationSpec("bag_auto_stash_template.py", releases_modifiers_on_stop=True),
+    "chaos-recipe.pickup": OperationSpec("chaos_recipe_pick_template.py", releases_modifiers_on_stop=True),
     "stash-tabs.select": OperationSpec("stash_tab_selector.py"),
-    "stash-pickup.run": OperationSpec("junfeng_highlight_pickup.py"),
-    "junfeng.pickup": OperationSpec("junfeng_highlight_pickup.py"),
+    "stash-pickup.run": OperationSpec("junfeng_highlight_pickup.py", releases_modifiers_on_stop=True),
+    "junfeng.pickup": OperationSpec("junfeng_highlight_pickup.py", releases_modifiers_on_stop=True),
     "puzzle.analyze": OperationSpec("puzzle_analyzer.py", use_script_dir_cwd=True),
     "puzzle.chart-mods": OperationSpec("chart_mods_probe.py", use_script_dir_cwd=True),
-    "puzzle.auto-place": OperationSpec("puzzle_auto_place.py", use_script_dir_cwd=True),
-    "faustus.repricing": OperationSpec("faustus_market_repricing.py"),
+    "puzzle.auto-place": OperationSpec("puzzle_auto_place.py", use_script_dir_cwd=True, releases_modifiers_on_stop=True),
+    "faustus.repricing": OperationSpec("faustus_market_repricing.py", releases_modifiers_on_stop=True),
     "sanctum.native": OperationSpec("sanctum_native.py"),
 }
 
@@ -483,7 +485,19 @@ class _SerialInbox:
 class ManagedWorker:
     """运行单个受管 Python 子进程并双向桥接 stdin/stdout/stderr。"""
 
-    def __init__(self, request_id, process, job, temp_dir, on_event, on_done, *, resident=False, trace_stdout=False):
+    def __init__(
+        self,
+        request_id,
+        process,
+        job,
+        temp_dir,
+        on_event,
+        on_done,
+        *,
+        resident=False,
+        trace_stdout=False,
+        releases_modifiers_on_stop=False,
+    ):
         self.request_id = request_id
         self.trace_stdout = trace_stdout
         self.process = process
@@ -492,12 +506,14 @@ class ManagedWorker:
         self.on_event = on_event
         self.on_done = on_done
         self.resident = bool(resident)
+        self.releases_modifiers_on_stop = bool(releases_modifiers_on_stop)
         self.stdin_inbox = _SerialInbox(
             "elevated-stdin-" + request_id[:8], self._write_input, self._close_input
         ) if process.stdin is not None else None
         self.lock = threading.RLock()
         self.cleaned = False
         self.stopped = False
+        self._modifiers_released = False
         self._stop_reaper_started = False
         self.stdout_thread = threading.Thread(target=self._pump_stream, args=(process.stdout, "stdout"), daemon=True)
         self.stderr_thread = threading.Thread(target=self._pump_stream, args=(process.stderr, "stderr"), daemon=True)
@@ -549,6 +565,13 @@ class ManagedWorker:
         except Exception:
             pass
 
+    def _release_modifiers_once(self):
+        with self.lock:
+            if not self.releases_modifiers_on_stop or self._modifiers_released:
+                return []
+            self._modifiers_released = True
+        return release_stuck_modifier_keys()
+
     def stop(self):
         should_spawn_reaper = False
         with self.lock:
@@ -572,8 +595,6 @@ class ManagedWorker:
                     name=f"elevated-worker-reap-{self.request_id[:8]}",
                     daemon=True,
                 ).start()
-        if not self.resident:
-            release_stuck_modifier_keys()
         return True
 
     def _pump_stream(self, stream, kind):
@@ -615,8 +636,8 @@ class ManagedWorker:
         except Exception:
             exit_code = 1
         finally:
-            if self.stopped and not self.resident:
-                release_stuck_modifier_keys()
+            if self.stopped and not self.resident and self.releases_modifiers_on_stop:
+                self._release_modifiers_once()
             self.stdout_thread.join(timeout=2.0)
             self.stderr_thread.join(timeout=2.0)
             self.cleanup()
@@ -716,6 +737,7 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
         on_done,
         resident=bool(request.get("resident", False)),
         trace_stdout=request["operationId"] == "combat.mechanic-roll",
+        releases_modifiers_on_stop=bool(spec.releases_modifiers_on_stop),
     )
 
 

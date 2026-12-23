@@ -240,6 +240,7 @@
     "src/assets/scripts/bag_auto_stash_template.py",
     "src/assets/scripts/chaos_recipe_pick_template.py",
     "src/assets/scripts/chart_mods_probe.py",
+    "src/assets/scripts/client_process_probe.py",
     "src/assets/scripts/combat_assist_template.py",
     "src/assets/scripts/crafting_template.py",
     "src/assets/scripts/faustus_market_repricing.py",

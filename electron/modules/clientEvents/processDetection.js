@@ -27,16 +27,41 @@ export class ProcessProbeError extends Error {
   }
 }
 
-export function resolveClientProcessProbeScriptPath(appLike = null) {
+function isVirtualAsarPath(targetPath) {
+  const normalized = String(targetPath || '').replaceAll('\\', '/')
+  if (!normalized) return false
+  return /(?:^|\/)[^/]+\.asar(?:\/|$)/i.test(normalized) && !/\.asar\.unpacked(?:\/|$)/i.test(normalized)
+}
+
+function isRealFilesystemFile(candidate, { existsSync = fs.existsSync, statSync = fs.statSync } = {}) {
+  if (!candidate || isVirtualAsarPath(candidate)) return false
+  try {
+    return Boolean(existsSync(candidate) && statSync(candidate).isFile())
+  } catch {
+    return false
+  }
+}
+
+export function resolveClientProcessProbeScriptPath(
+  appLike = null,
+  {
+    resourcesPath = process.resourcesPath,
+    existsSync = fs.existsSync,
+    statSync = fs.statSync
+  } = {}
+) {
   const candidates = []
-  if (appLike?.isPackaged && process.resourcesPath) {
-    candidates.push(path.join(process.resourcesPath, 'client_process_probe.py'))
+  if (typeof resourcesPath === 'string' && resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'client_process_probe.py'))
+    candidates.push(path.join(resourcesPath, 'app.asar.unpacked', 'src', 'assets', 'scripts', 'client_process_probe.py'))
   }
   candidates.push(path.resolve(moduleDir, '../../../src/assets/scripts/client_process_probe.py'))
   if (typeof appLike?.getAppPath === 'function') {
     candidates.push(path.join(appLike.getAppPath(), 'src/assets/scripts/client_process_probe.py'))
   }
-  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0]
+  const found = candidates.find(candidate => isRealFilesystemFile(candidate, { existsSync, statSync }))
+  if (found) return found
+  return candidates.find(candidate => !isVirtualAsarPath(candidate)) || ''
 }
 
 function parseSessionsPayload(value) {
@@ -207,6 +232,7 @@ export function createClientProcessProbeClient({
     spawnCount += 1
     child = spawned
     stdoutBuffer = ''
+    spawned.stdin?.on?.('error', () => {})
     spawned.stdout?.setEncoding?.('utf8')
     spawned.stdout?.on?.('data', chunk => {
       if (child !== spawned) return
@@ -299,11 +325,39 @@ export function createClientProcessProbeClient({
       if (platform !== 'win32' || !Number.isInteger(processId) || processId <= 0) return Promise.resolve(null)
       return sendCommand({ cmd: 'exists', pid: processId }, parseExistsPayload)
     },
-    releaseModifiers: () => {
+    releaseModifiers: ({ allowOneShotFallback = true, execFileImpl = execFile } = {}) => {
       if (platform !== 'win32') return Promise.resolve([])
-      return sendCommand({ cmd: 'release-modifiers' }, data => (
-        Array.isArray(data?.released) ? data.released : []
-      ))
+      // 若常驻探测 worker 已在线则零成本复用管道；若未启动（例如用户关闭了 ClientEventsService），
+      // 走短生命周期单次命令并在完成后立即退出，绝不因此将常驻探针拉起驻留后台。
+      const workerAlive = Boolean(child && child.exitCode === null && child.signalCode === null && !child.killed)
+      if (workerAlive && !closed) {
+        return sendCommand({ cmd: 'release-modifiers' }, data => (
+          Array.isArray(data?.released) ? data.released : []
+        ))
+      }
+      if (!allowOneShotFallback) return Promise.resolve([])
+      const { exe, script } = resolveRuntime()
+      if (!exe || !script) return Promise.resolve([])
+      return new Promise(resolve => {
+        try {
+          execFileImpl(
+            exe,
+            [script, '--mode', 'release-modifiers'],
+            { windowsHide: true, timeout: 3000, env: probeEnv() },
+            (error, output) => {
+              if (error) return resolve([])
+              try {
+                const parsed = JSON.parse(String(output || '{}'))
+                resolve(Array.isArray(parsed?.released) ? parsed.released : [])
+              } catch {
+                resolve([])
+              }
+            }
+          )
+        } catch {
+          resolve([])
+        }
+      })
     },
     stopWorker() {
       const running = child

@@ -11,7 +11,12 @@ import {
   isPointInCenteredOverlayDragHandle,
   STORY_OVERLAY_DRAG_HIT_TOP
 } from '../electron/modules/window/overlayDrag.js'
-import { createCraftingOverlayController } from '../electron/modules/window/craftingOverlay.js'
+import {
+  createCraftingOverlayController,
+  isPointInCraftingOverlayInteractiveArea,
+  CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT,
+  CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT
+} from '../electron/modules/window/craftingOverlay.js'
 import { createStoryOverlayController } from '../electron/modules/window/storyOverlay.js'
 import { isPointInStoryDividerGrip } from '../electron/modules/window/storyGrip.js'
 import {
@@ -22,7 +27,7 @@ import {
 } from '../electron/modules/clientEvents/processDetection.js'
 import { ClientEventsService, DEFAULT_PROCESS_POLL_INTERVAL_MS } from '../electron/modules/clientEvents/service.js'
 import { createPythonProcess, withDefaultNativeThreadEnv } from '../electron/modules/python/launcher.js'
-import { stopPythonProcess } from '../electron/modules/python/process.js'
+import { stopPythonProcess, setModifierReleaseHandler } from '../electron/modules/python/process.js'
 import { SanctumNativeClient } from '../electron/modules/sanctum/nativeClient.js'
 import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
 
@@ -69,6 +74,7 @@ test('一、craftingOverlay 隐藏停轮询、热区命中切换 forward:false �
   let cursor = { x: 10, y: 10 }
   let createdWin = null
 
+  const topCalls = []
   class FakeBrowserWindow extends EventEmitter {
     constructor(opts) {
       super()
@@ -79,7 +85,7 @@ test('一、craftingOverlay 隐藏停轮询、热区命中切换 forward:false �
       this.webContents.setWindowOpenHandler = () => {}
       createdWin = this
     }
-    setAlwaysOnTop() {}
+    setAlwaysOnTop(...args) { topCalls.push(args) }
     setTitle() {}
     setMenuBarVisibility() {}
     loadURL() {}
@@ -115,13 +121,66 @@ test('一、craftingOverlay 隐藏停轮询、热区命中切换 forward:false �
     assert.equal(opts?.forward, false, 'craftingOverlay 必须始终传 forward: false')
   }
 
-  // 显示后，移入顶部居中抓手（x=bounds.x+150, y=bounds.y+10）命中测试成立
+  // [P2-3] show 事件必须先重申 setAlwaysOnTop(true, 'screen-saver') 再启动轮询
+  topCalls.length = 0
   win.showInactive()
+  assert.deepEqual(topCalls.at(-1), [true, 'screen-saver'])
   const bounds = win.getBounds()
   assert.equal(isPointInCenteredOverlayDragHandle({ x: bounds.x + 150, y: bounds.y + 10 }, bounds), true)
   assert.equal(isPointInCenteredOverlayDragHandle({ x: bounds.x + 10, y: bounds.y + 200 }, bounds), false)
 
+  // [P1-2] 底部操作日志条（收起 30px / 展开 156px）与等待态关闭按钮命中区域
+  assert.equal(
+    isPointInCraftingOverlayInteractiveArea(
+      { x: bounds.x + 80, y: bounds.y + bounds.height - CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT + 5 },
+      bounds,
+      { operationLogExpanded: false }
+    ),
+    true,
+    '收起态底部 30px 操作日志条必须可点击'
+  )
+  assert.equal(
+    isPointInCraftingOverlayInteractiveArea(
+      { x: bounds.x + 80, y: bounds.y + bounds.height - 80 },
+      bounds,
+      { operationLogExpanded: false }
+    ),
+    false,
+    '收起态日志条上方区域保持穿透'
+  )
+  assert.equal(
+    isPointInCraftingOverlayInteractiveArea(
+      { x: bounds.x + 80, y: bounds.y + bounds.height - CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT + 10 },
+      bounds,
+      { operationLogExpanded: true }
+    ),
+    true,
+    '展开态底部 156px 操作日志列表区必须可滚动与点击'
+  )
+  // 通过 IPC 同步展开态与等待态关闭按钮矩形后，控制器立即响应命中切换
+  cursor = { x: bounds.x + 150, y: bounds.y + 210 }
+  win.webContents.emit('ipc-message', {}, 'crafting-overlay-interactive-state', {
+    operationLogExpanded: false,
+    placeholderCloseRect: { x: 132, y: 196, width: 36, height: 36 }
+  })
+  assert.deepEqual(ignoreCalls.at(-1), [false, { forward: false }], '鼠标位于等待态关闭按钮内应立即解除穿透')
+
+  // 进入内容态后清空等待态关闭按钮矩形，中部立即恢复穿透
+  win.webContents.emit('ipc-message', {}, 'crafting-overlay-interactive-state', {
+    operationLogExpanded: false,
+    placeholderCloseRect: null
+  })
+  assert.deepEqual(ignoreCalls.at(-1), [true, { forward: false }], '等待态关闭按钮移除后中部必须恢复穿透')
+
+  // 展开操作日志后，移入底部 156px 区间立即解除穿透
+  cursor = { x: bounds.x + 120, y: bounds.y + bounds.height - 100 }
+  win.webContents.emit('ipc-message', {}, 'crafting-overlay-interactive-state', {
+    operationLogExpanded: true
+  })
+  assert.deepEqual(ignoreCalls.at(-1), [false, { forward: false }], '展开操作日志后鼠标在列表内应解除穿透')
+
   // 完成/停止态由渲染层发 set-ignore-mouse-events(false) 解除整窗穿透（即使传 forward: true 也被强制 forward: false）
+  cursor = { x: 0, y: 0 }
   win.webContents.emit('ipc-message', {}, 'set-ignore-mouse-events', false, { forward: true })
   assert.deepEqual(ignoreCalls.at(-1), [false, { forward: false }])
 
@@ -404,17 +463,27 @@ test('三、mechanicRollerManager 在功能禁用态收到 broker connected 时�
   await mgr.cleanup()
 })
 
-test('四、普通模式 stopPythonProcess 强杀后调用修饰键释放兜底；远程提权模式交由 host.py 负责', async () => {
-  let localReleases = 0
-  const localChild = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, signalCode: null, kill() {} })
-  const stoppedLocal = await stopPythonProcess(localChild, {
-    killTree: async () => true,
-    releaseModifiers: async () => { localReleases += 1; return [0xA2] }
-  })
-  assert.equal(stoppedLocal, true)
-  assert.equal(localReleases, 1, '普通未提权模式强杀后应执行一次修饰键释放兜底')
+test('四、普通模式 stopPythonProcess 默认 opt-in 不误伤只读子进程，键鼠任务显式开启才释放；远程提权交由 host.py 负责', async (t) => {
+  let globalReleases = 0
+  setModifierReleaseHandler(async () => { globalReleases += 1; return [0xA2] })
+  t.after(() => setModifierReleaseHandler(null))
 
-  let remoteReleases = 0
+  // 1. 默认（只读监视器/分析子进程）严禁触发全局修饰键释放
+  const readOnlyChild = Object.assign(new EventEmitter(), { pid: 11111, exitCode: null, signalCode: null, kill() {} })
+  const stoppedReadOnly = await stopPythonProcess(readOnlyChild, { killTree: async () => true })
+  assert.equal(stoppedReadOnly, true)
+  assert.equal(globalReleases, 0, '未显式 opt-in 的只读子进程停止不得触发修饰键释放')
+
+  // 2. 键鼠输入型子进程显式传 releaseModifiers: true 触发全局处理器
+  const inputChild = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, signalCode: null, kill() {} })
+  const stoppedInput = await stopPythonProcess(inputChild, {
+    killTree: async () => true,
+    releaseModifiers: true
+  })
+  assert.equal(stoppedInput, true)
+  assert.equal(globalReleases, 1, '键鼠输入型任务显式 opt-in 应执行一次修饰键释放兜底')
+
+  // 3. 远程提权模式由 host.py 自身负责释放，即使传 true 也不重复触发本地处理器
   const remoteChild = Object.assign(new EventEmitter(), {
     pid: 23456,
     exitCode: null,
@@ -427,10 +496,10 @@ test('四、普通模式 stopPythonProcess 强杀后调用修饰键释放兜底�
   })
   const stoppedRemote = await stopPythonProcess(remoteChild, {
     killTree: async () => true,
-    releaseModifiers: async () => { remoteReleases += 1; return [] }
+    releaseModifiers: true
   })
   assert.equal(stoppedRemote, true)
-  assert.equal(remoteReleases, 0, '远程提权模式由 host.py 自身在管理员权限下兜底释放')
+  assert.equal(globalReleases, 1, '远程提权模式由 host.py 自身在管理员权限下兜底释放')
 })
 
 test('四、host.py 修饰键兜底释放仅释放按下状态的修饰键，并实测强杀按住 Ctrl 的子进程后自动恢复释放', (t) => {
@@ -464,6 +533,32 @@ assert released == [0xA2, 0xA0], f"unexpected released: {released}"
 assert len(fake_u32.events) == 2
 assert all(flags & 0x0002 for _, _, flags in fake_u32.events)
 
+# 1.5 OperationSpec 权限划分：仅键鼠输入型操作开启 releases_modifiers_on_stop
+for ro_op in ("window.activate-game", "stash-tabs.select", "puzzle.analyze", "puzzle.chart-mods", "sanctum.native"):
+    assert host.OPERATION_SPECS[ro_op].releases_modifiers_on_stop is False, f"{ro_op} 不应开启修饰键释放"
+for input_op in ("crafting.items", "crafting.maps", "bag.auto-stash", "combat.assist", "combat.mechanic-roll", "puzzle.auto-place", "faustus.repricing", "price.copy-item"):
+    assert host.OPERATION_SPECS[input_op].releases_modifiers_on_stop is True, f"{input_op} 应开启修饰键释放"
+
+# 1.6 ManagedWorker 去重与只读跳过验证
+release_calls = []
+orig_release = host.release_stuck_modifier_keys
+try:
+    host.release_stuck_modifier_keys = lambda *a, **kw: (release_calls.append(1) or [])
+    p_ro = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    w_ro = host.ManagedWorker("22222222-2222-4222-8222-222222222222", p_ro, host.WindowsJob(p_ro), None, lambda _e: None, lambda _id: None, resident=False, releases_modifiers_on_stop=False)
+    w_ro.stop()
+    w_ro.wait_thread.join(timeout=3.0)
+    assert len(release_calls) == 0, f"只读 worker 强杀不得触发修饰键释放: {release_calls}"
+
+    p_in = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    w_in = host.ManagedWorker("33333333-3333-4333-8333-333333333333", p_in, host.WindowsJob(p_in), None, lambda _e: None, lambda _id: None, resident=False, releases_modifiers_on_stop=True)
+    w_in.stop()
+    w_in.stop()
+    w_in.wait_thread.join(timeout=3.0)
+    assert len(release_calls) == 1, f"重复 stop() 仅应在进程退出后释放 1 次，实际 {len(release_calls)}"
+finally:
+    host.release_stuck_modifier_keys = orig_release
+
 # 2. 真实 OS 级测试：子进程按下 Ctrl 后被 host.ManagedWorker.stop() 通过 TerminateJobObject 强杀，验证 Ctrl 自动释放
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
@@ -490,7 +585,7 @@ proc = subprocess.Popen(
 )
 job = host.WindowsJob(proc)
 events = []
-worker = host.ManagedWorker("11111111-1111-4111-8111-111111111111", proc, job, None, events.append, lambda _id: None, resident=False)
+worker = host.ManagedWorker("11111111-1111-4111-8111-111111111111", proc, job, None, events.append, lambda _id: None, resident=False, releases_modifiers_on_stop=True)
 try:
     deadline = time.monotonic() + 5.0
     ready = False
@@ -502,9 +597,10 @@ try:
     assert ready, "child did not press Ctrl in time"
     # 强杀前确认 OS 级 VK_LCONTROL 处于按下态
     assert bool(user32.GetAsyncKeyState(0xA2) & 0x8000), "VK_LCONTROL should be pressed before stop()"
-    # 调用 host.ManagedWorker.stop() 执行 TerminateJobObject 强杀 + 修饰键释放兜底
+    # 调用 host.ManagedWorker.stop() 执行 TerminateJobObject 强杀，等待退出线程完成单次修饰键释放兜底
     worker.stop()
-    time.sleep(0.05)
+    worker.wait_thread.join(timeout=3.0)
+    time.sleep(0.03)
     after_lctrl = bool(user32.GetAsyncKeyState(0xA2) & 0x8000)
     after_ctrl = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
     assert not after_lctrl and not after_ctrl, f"Ctrl remained stuck after stop(): lctrl={after_lctrl}, ctrl={after_ctrl}"
@@ -561,4 +657,136 @@ print("PYNPUT_CLEANUP_OK")
 `
   const out = execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
   assert.match(out, /PYNPUT_CLEANUP_OK/)
+})
+
+test('红队回归：[P0-1] manifest 与 smokePackage 登记 client_process_probe.py，且 [P1-3] 无参路径解析过滤 app.asar', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'scripts/runtime/manifest.json'), 'utf8'))
+  assert.ok(manifest.requiredScripts.includes('src/assets/scripts/client_process_probe.py'), 'manifest.requiredScripts 漏登 client_process_probe.py')
+
+  const smokeSrc = fs.readFileSync(path.join(repoRoot, 'scripts/release/smokePackage.js'), 'utf8')
+  assert.match(smokeSrc, /path\.join\(resourcesRoot,\s*'client_process_probe\.py'\)/)
+  assert.match(smokeSrc, /'src\/assets\/scripts\/client_process_probe\.py'/)
+
+  // [P1-3] 模拟打包态无参调用：resourcesPath/client_process_probe.py 与 app.asar.unpacked 优先于虚拟 app.asar
+  const fakeResources = 'C:\\Program Files\\PoEHelper\\resources'
+  const packedDirect = path.join(fakeResources, 'client_process_probe.py')
+  const packedUnpacked = path.join(fakeResources, 'app.asar.unpacked', 'src', 'assets', 'scripts', 'client_process_probe.py')
+
+  assert.equal(
+    resolveClientProcessProbeScriptPath(null, {
+      resourcesPath: fakeResources,
+      existsSync: p => p === packedDirect || p.includes('app.asar'),
+      statSync: () => ({ isFile: () => true })
+    }),
+    packedDirect
+  )
+  assert.equal(
+    resolveClientProcessProbeScriptPath(null, {
+      resourcesPath: fakeResources,
+      existsSync: p => p === packedUnpacked || p.includes('app.asar'),
+      statSync: () => ({ isFile: () => true })
+    }),
+    packedUnpacked
+  )
+  // 当仅虚拟 app.asar 路径返回 existsSync=true 时，绝不能返回 app.asar 虚拟路径
+  const resolvedNoReal = resolveClientProcessProbeScriptPath({ getAppPath: () => path.join(fakeResources, 'app.asar') }, {
+    resourcesPath: fakeResources,
+    existsSync: p => p.includes('app.asar') && !p.includes('app.asar.unpacked'),
+    statSync: () => ({ isFile: () => true })
+  })
+  assert.equal(/\.asar(?:[\\/]|$)/i.test(resolvedNoReal) && !/\.asar\.unpacked/i.test(resolvedNoReal), false)
+})
+
+test('红队回归：[P2-1] stdin EPIPE 防护、[P1-1] 未启动常驻探针时不误拉起、[P2-2] 急停冲突兜底与 [P2-4] 非提权线程变量', async () => {
+  // 1. [P2-1] ensureWorker 绑定 stdin error 防未捕获 EPIPE，且 [P1-1] 未启动常驻探针时 releaseModifiers 不拉起常驻 worker
+  let workerSpawns = 0
+  let oneShotCalls = 0
+  let capturedStdin = null
+  const client = createClientProcessProbeClient({
+    platform: 'win32',
+    pythonPath: 'fake-python.exe',
+    scriptPath: 'fake-probe.py',
+    spawnImpl: () => {
+      workerSpawns += 1
+      const child = new EventEmitter()
+      child.exitCode = null
+      child.signalCode = null
+      child.killed = false
+      child.stdout = new EventEmitter()
+      child.stdout.setEncoding = () => {}
+      child.stdin = Object.assign(new EventEmitter(), {
+        destroy() {},
+        write(line, cb) {
+          const msg = JSON.parse(String(line).trim())
+          cb?.(null)
+          queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: msg.id, ok: true, data: [] })}\n`))
+        }
+      })
+      capturedStdin = child.stdin
+      child.kill = () => { child.killed = true; child.exitCode = 0 }
+      return child
+    }
+  })
+
+  // 未启动常驻 worker 时调用 releaseModifiers -> 走单次短生命周期命令，spawnCount 保持 0
+  const released = await client.releaseModifiers({
+    execFileImpl: (_exe, args, _opts, cb) => {
+      oneShotCalls += 1
+      assert.ok(args.includes('release-modifiers'))
+      cb(null, JSON.stringify({ released: [162] }))
+    }
+  })
+  assert.deepEqual(released, [162])
+  assert.equal(oneShotCalls, 1)
+  assert.equal(workerSpawns, 0, '未启用常驻探针时释放修饰键不得拉起常驻 worker')
+
+  // 启动 worker 后向 stdin 派发 EPIPE 错误不得崩溃
+  await client.detectSessions()
+  assert.equal(workerSpawns, 1)
+  assert.ok(capturedStdin.listenerCount('error') >= 1, 'spawned.stdin 必须绑定 error 监听器防 EPIPE')
+  assert.doesNotThrow(() => capturedStdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })))
+  client.close()
+
+  // 2. [P2-2] ipc/python.js 在 end 快捷键冲突时自动透传 POE_ENABLE_PYNPUT_HOTKEY=1，且白名单同步放行
+  const ipcPythonSrc = fs.readFileSync(path.join(repoRoot, 'electron/modules/ipc/python.js'), 'utf8')
+  assert.match(ipcPythonSrc, /shouldEnablePynputStopFallback/)
+  assert.match(ipcPythonSrc, /POE_ENABLE_PYNPUT_HOTKEY:\s*'1'/)
+  const brokerSrc = fs.readFileSync(path.join(repoRoot, 'electron/modules/elevatedAutomation/broker.js'), 'utf8')
+  const hostSrc = fs.readFileSync(path.join(repoRoot, 'src/assets/elevated-automation-host/host.py'), 'utf8')
+  assert.match(brokerSrc, /'POE_ENABLE_PYNPUT_HOTKEY'/)
+  assert.match(hostSrc, /"POE_ENABLE_PYNPUT_HOTKEY"/)
+
+  // 3. [P2-4] mechanicRollerManager.js 非提权分支同样复用 withDefaultNativeThreadEnv 补齐 4 项线程环境变量
+  let capturedReadOnlyEnv = null
+  const mgr = new MapMechanicRollerManager({
+    platform: 'win32',
+    python: { resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'python.exe' }) },
+    fallbackSpawn: (_exe, _args, opts) => {
+      capturedReadOnlyEnv = opts.env
+      const w = new EventEmitter()
+      w.stdout = new EventEmitter()
+      w.stderr = new EventEmitter()
+      w.stdin = { write() {}, end() {} }
+      w.kill = () => { w.exitCode = 0; w.emit('exit', 0) }
+      queueMicrotask(() => w.stdout.emit('data', 'EVENT {"event":"ready"}\n'))
+      return w
+    }
+  })
+  const prevMkl = process.env.MKL_NUM_THREADS
+  const prevNumexpr = process.env.NUMEXPR_NUM_THREADS
+  delete process.env.MKL_NUM_THREADS
+  delete process.env.NUMEXPR_NUM_THREADS
+  try {
+    await mgr.ensureWorker({ readOnlyFallback: true, requireInputAccess: false })
+    assert.equal(capturedReadOnlyEnv.OPENBLAS_NUM_THREADS, '1')
+    assert.equal(capturedReadOnlyEnv.OMP_NUM_THREADS, '1')
+    assert.equal(capturedReadOnlyEnv.MKL_NUM_THREADS, '1')
+    assert.equal(capturedReadOnlyEnv.NUMEXPR_NUM_THREADS, '1')
+  } finally {
+    if (prevMkl === undefined) delete process.env.MKL_NUM_THREADS
+    else process.env.MKL_NUM_THREADS = prevMkl
+    if (prevNumexpr === undefined) delete process.env.NUMEXPR_NUM_THREADS
+    else process.env.NUMEXPR_NUM_THREADS = prevNumexpr
+    await mgr.cleanup()
+  }
 })

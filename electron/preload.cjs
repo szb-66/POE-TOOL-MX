@@ -319,6 +319,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('chart-recognition-feedback-updated', listener)
   },
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
+  syncCraftingOverlayInteractiveState: (state) => ipcRenderer.send('crafting-overlay-interactive-state', state),
   moveCraftingOverlay: (drag) => ipcRenderer.send('crafting-overlay-move', drag),
   moveWindow: (x, y) => ipcRenderer.send('window-move', { x, y }),
   onWindowMaximized: (callback) => {

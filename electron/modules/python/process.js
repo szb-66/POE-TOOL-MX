@@ -126,7 +126,7 @@ export async function stopPythonProcess(child, {
   killTree = killPythonProcessTree,
   gracefulTimeoutMs = 500,
   forceTimeoutMs = 500,
-  releaseModifiers = undefined
+  releaseModifiers = false
 } = {}) {
   if (hasProcessExited(child)) return true
   if (child?.isAttachPending) {
@@ -141,10 +141,12 @@ export async function stopPythonProcess(child, {
     try { await child.stop() } catch { /* 远程提权句柄可能已断开，继续走后续进程退出等待与兜底清理 */ }
     if (await waitForProcessExit(child, Math.max(gracefulTimeoutMs, 1500))) return true
   }
-  const shouldReleaseLocalModifiers = !child?.isRemoteElevated
+  const shouldReleaseLocalModifiers = !child?.isRemoteElevated && (
+    releaseModifiers === true || typeof releaseModifiers === 'function'
+  )
   const releaseLocalModifiers = async () => {
     if (!shouldReleaseLocalModifiers) return
-    const fn = releaseModifiers !== undefined ? releaseModifiers : modifierReleaseHandler
+    const fn = typeof releaseModifiers === 'function' ? releaseModifiers : modifierReleaseHandler
     if (typeof fn === 'function') {
       await releaseStuckModifierKeys({ handler: fn })
     }
@@ -212,7 +214,7 @@ export async function cleanup() {
   const target = currentScriptProcess
   const pid = target.pid
   try {
-    const stopped = await stopPythonProcess(target, { killTree: killPythonProcessTree })
+    const stopped = await stopPythonProcess(target, { killTree: killPythonProcessTree, releaseModifiers: true })
     if (!stopped) throw new Error(`无法终止 Python 进程树：${pid}`)
     await new Promise(resolve => setTimeout(resolve, 200))
   } finally {
