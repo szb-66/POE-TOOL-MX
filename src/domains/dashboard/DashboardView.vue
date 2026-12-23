@@ -17,26 +17,29 @@
           </span>
         </div>
         <div class="health-issue-actions">
-          <el-button v-if="item.action" size="small" type="warning" plain @click="openHealthAction(item.action)">
-            {{ item.action.label }}
-          </el-button>
-          <el-button
-            v-if="item.id === 'affixPatch' && item.canDismiss"
-            size="small"
-            plain
-            @click="dismissAffixPatch"
-          >
-            已知悉，当前补丁不再提醒
-          </el-button>
-          <el-button
-            v-if="item.id === 'affixPatch'"
-            size="small"
-            :loading="affixPatchChecking"
-            @click="recheckAffixPatch"
-          >
-            重新检测
-          </el-button>
-          <el-button v-else-if="!item.action" size="small" :loading="refreshing" @click="refresh">重新检测</el-button>
+          <template v-if="item.id === 'affixPatch'">
+            <el-button
+              v-if="item.canDismiss"
+              size="small"
+              plain
+              @click="dismissAffixPatch"
+            >
+              已知悉，不再提醒
+            </el-button>
+            <el-button
+              size="small"
+              :loading="affixPatchChecking"
+              @click="recheckAffixPatch"
+            >
+              重新检测
+            </el-button>
+          </template>
+          <template v-else>
+            <el-button v-if="item.action" size="small" type="warning" plain @click="openHealthAction(item.action)">
+              {{ item.action.label }}
+            </el-button>
+            <el-button v-else size="small" :loading="refreshing" @click="refresh">重新检测</el-button>
+          </template>
         </div>
       </div>
     </section>

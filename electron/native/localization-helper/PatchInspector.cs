@@ -22,6 +22,22 @@ internal static class PatchInspector {
         "metadata/statdescriptions/chest_stat_descriptions.csd"
     ];
 
+    private static readonly string[] CoreEnvPaths = [
+        "metadata/environmentsettings/1_1_1.env",
+        "metadata/environmentsettings/1_1_2_night.env",
+        "metadata/environmentsettings/1_1_3a_dark.env",
+        "metadata/environmentsettings/1_1_4_1.env",
+        "metadata/environmentsettings/1_1_5.env",
+        "metadata/environmentsettings/1_2_1.env",
+        "metadata/environmentsettings/1_2_3.env",
+        "metadata/environmentsettings/1_3_1.env"
+    ];
+
+    private const string CharacterOtPath = "metadata/characters/character.ot";
+    private const string MonsterOtPath = "metadata/monsters/monster.ot";
+    private const string BloomGatherShaderPath = "shaders/bloomgather.hlsl";
+    private const string MinimapVisibilityShaderPath = "shaders/minimap_visibility_pixel.hlsl";
+
     // High-frequency stable stat IDs used for cross-checking text rewrites against catalog.json / mapMechanicAffixCatalog.json.
     private static readonly HashSet<string> ProbeStatIds = new(StringComparer.OrdinalIgnoreCase) {
         "base_maximum_life",
@@ -125,6 +141,11 @@ internal static class PatchInspector {
     private static readonly Regex NonLinkSquareBracketRegex = new(@"\[[^\[\]|]+\]", RegexOptions.CultureInvariant);
     private static readonly Regex RawMarkupPrefixRegex = new(@"<(?:rgba?\(|size:|#[0-9a-fA-F]{3,8})", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex BaseNameSuspiciousRegex = new(@"[<>\[\]【】=＝≈¥￥★☆✿◆●■▲▽※\uE000-\uF8FF]", RegexOptions.CultureInvariant);
+    private static readonly Regex BlockCommentRegex = new(@"/\*.*?\*/", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    private static readonly Regex LineCommentRegex = new(@"//[^\r\n]*", RegexOptions.CultureInvariant);
+    private static readonly Regex BloomZeroReturnRegex = new(@"\breturn\s+(?:0(?:\.0+)?f?\s*;|float4\s*\(\s*0(?:\.0+)?f?\s*,)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex MinimapGateRegex = new(@"\bif\s*\([^)]*visibility_fully_revealed", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex MonsterSmootherTokenRegex = new(@"\b(?:on_death|RemoveEffects)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private sealed record BundleEntry(string Path, int UncompressedSize);
     private readonly record struct MatchedFile(string LogicalPath, int BundleIndex, int Offset, int Size);
@@ -203,6 +224,11 @@ internal static class PatchInspector {
             targets[HashPath(lower)] = lower;
         }
         foreach (string csd in CoreCsdPaths) AddTarget(csd);
+        foreach (string envPath in CoreEnvPaths) AddTarget(envPath);
+        AddTarget(CharacterOtPath);
+        AddTarget(MonsterOtPath);
+        AddTarget(BloomGatherShaderPath);
+        AddTarget(MinimapVisibilityShaderPath);
         string enClientStringsPath = "data/clientstrings.datc64";
         string langClientStringsPath = $"data/{datLangDir}/clientstrings.datc64";
         string enBaseItemsPath = "data/baseitemtypes.datc64";
@@ -267,19 +293,14 @@ internal static class PatchInspector {
             if (inPoEHelper) targetFilesInPoEHelper += group.Count();
             if (inLibGgpk3) targetFilesInLibGgpk3 += group.Count();
 
-            Stream bundleStream;
             long bSize = 0;
             long bMtimeMs = 0;
+            using Stream bundleStream = useGgpk
+                ? GgpkArchive.OpenBundleStream(ggpkPath, relativeBundlePath)
+                : OpenLooseBundleWithMeta(bundlesDir, relativeBundlePath, out bSize, out bMtimeMs);
             if (useGgpk) {
-                bundleStream = GgpkArchive.OpenBundleStream(ggpkPath, relativeBundlePath);
                 bSize = bundleStream.Length;
                 bMtimeMs = indexFileMtimeMs;
-            } else {
-                string fullBundlePath = NativeBundleValidation.Resolve(bundlesDir, relativeBundlePath);
-                var bInfo = new FileInfo(fullBundlePath);
-                bSize = bInfo.Length;
-                bMtimeMs = new DateTimeOffset(bInfo.LastWriteTimeUtc).ToUnixTimeMilliseconds();
-                bundleStream = NativeBundleValidation.OpenRead(fullBundlePath);
             }
 
             touchedBundles.Add(new {
@@ -289,7 +310,6 @@ internal static class PatchInspector {
                 managed = inPoEHelper
             });
 
-            using (bundleStream)
             using (var bundle = new Bundle(bundleStream, true)) {
                 foreach (var item in group) {
                     if (item.Offset < 0 || item.Size < 0 || (long)item.Offset + item.Size > bundle.UncompressedSize) {
@@ -351,6 +371,9 @@ internal static class PatchInspector {
             effectiveServerMode,
             datErrors);
 
+        // 6. Analyze 3.30 graphics/QoL bundle files (character.ot, .env, shaders, monster.ot).
+        var (graphicsMods, graphicsSummary) = AnalyzeGraphicsFiles(extracted);
+
         long parseAndAnalyzeMs = readSw.ElapsedMilliseconds;
         totalSw.Stop();
 
@@ -383,6 +406,8 @@ internal static class PatchInspector {
                 extraNewlineBlocks = totalExtraNewlineBlocks,
                 suspiciousLines = totalSuspiciousCsdLines
             },
+            graphicsSummary,
+            graphicsMods,
             colorTags,
             csdSamples,
             csdSuspicious,
@@ -396,6 +421,14 @@ internal static class PatchInspector {
                 total = totalSw.ElapsedMilliseconds
             }
         };
+    }
+
+    private static Stream OpenLooseBundleWithMeta(string bundlesDir, string relativeBundlePath, out long size, out long mtimeMs) {
+        string fullBundlePath = NativeBundleValidation.Resolve(bundlesDir, relativeBundlePath);
+        var bInfo = new FileInfo(fullBundlePath);
+        size = bInfo.Length;
+        mtimeMs = new DateTimeOffset(bInfo.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+        return NativeBundleValidation.OpenRead(fullBundlePath);
     }
 
     private static (BundleEntry[] Bundles, List<MatchedFile> Matched, bool HasPoEHelper, bool HasLibGgpk3, string[] Generations)
@@ -786,25 +819,6 @@ internal static class PatchInspector {
         return false;
     }
 
-    private static JsonObject? LoadTableSchema(string tableName, bool preferCnSchema) {
-        string[] files = preferCnSchema
-            ? ["source-schema-cn.json", "schema.json"]
-            : ["schema.json", "source-schema-cn.json"];
-        foreach (string file in files) {
-            string full = Path.Combine(AppContext.BaseDirectory, file);
-            if (!File.Exists(full)) continue;
-            var root = JsonNode.Parse(File.ReadAllText(full));
-            var tables = root?["tables"] as JsonArray;
-            if (tables == null) continue;
-            foreach (var node in tables) {
-                if (string.Equals(node?["name"]?.GetValue<string>(), tableName, StringComparison.OrdinalIgnoreCase)) {
-                    return node?.AsObject();
-                }
-            }
-        }
-        return null;
-    }
-
     private static DatTable? TryParseDat(byte[] bytes, string tableName, bool preferCnSchema, out string? errorReason) {
         string[] files = preferCnSchema
             ? ["source-schema-cn.json", "schema.json"]
@@ -958,6 +972,213 @@ internal static class PatchInspector {
         return result;
     }
 
+    private static string DecodeGameText(byte[] bytes) {
+        if (bytes.Length == 0) return "";
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        }
+        // Heuristic UTF-16LE detection for PoE .ot / .env files without BOM
+        if (bytes.Length >= 4 && bytes.Length % 2 == 0) {
+            int probe = Math.Min(bytes.Length, 256);
+            int oddNulls = 0;
+            for (int i = 1; i < probe; i += 2) {
+                if (bytes[i] == 0) oddNulls++;
+            }
+            if (oddNulls * 4 >= probe) {
+                return Encoding.Unicode.GetString(bytes);
+            }
+        }
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static string StripComments(string text) {
+        if (string.IsNullOrEmpty(text)) return "";
+        string noBlocks = BlockCommentRegex.Replace(text, " ");
+        return LineCommentRegex.Replace(noBlocks, "");
+    }
+
+    private static string ExtractClientBlock(string strippedOt) {
+        int idx = strippedOt.IndexOf("client", StringComparison.OrdinalIgnoreCase);
+        while (idx >= 0) {
+            bool leftOk = idx == 0 || !char.IsLetterOrDigit(strippedOt[idx - 1]) && strippedOt[idx - 1] != '_';
+            int after = idx + 6;
+            bool rightOk = after < strippedOt.Length && (char.IsWhiteSpace(strippedOt[after]) || strippedOt[after] == '{');
+            if (leftOk && rightOk) {
+                int brace = strippedOt.IndexOf('{', after);
+                if (brace >= 0 && brace - after <= 64) {
+                    int depth = 0;
+                    for (int i = brace; i < strippedOt.Length; i++) {
+                        if (strippedOt[i] == '{') depth++;
+                        else if (strippedOt[i] == '}') {
+                            depth--;
+                            if (depth == 0) return strippedOt.Substring(brace, i - brace + 1);
+                        }
+                    }
+                    return strippedOt[brace..];
+                }
+            }
+            idx = strippedOt.IndexOf("client", idx + 6, StringComparison.OrdinalIgnoreCase);
+        }
+        return "";
+    }
+
+    private static bool TryGetJsonDouble(JsonNode? node, out double value) {
+        value = 0;
+        if (node is not JsonValue jv) return false;
+        if (jv.TryGetValue<double>(out value)) return !double.IsNaN(value) && !double.IsInfinity(value);
+        if (jv.TryGetValue<int>(out int iv)) { value = iv; return true; }
+        if (jv.TryGetValue<long>(out long lv)) { value = lv; return true; }
+        return false;
+    }
+
+    private static bool? TryGetJsonBool(JsonNode? node) {
+        if (node is JsonValue jv && jv.TryGetValue<bool>(out bool bv)) return bv;
+        return null;
+    }
+
+    internal static (List<object> Mods, object Summary) AnalyzeGraphicsFiles(Dictionary<string, byte[]> extracted) {
+        var mods = new List<object>();
+
+        // 1) Camera zoom: metadata/characters/character.ot
+        bool checkedCharacterOt = false;
+        if (extracted.TryGetValue(CharacterOtPath, out var charBytes)) {
+            checkedCharacterOt = true;
+            string stripped = StripComments(DecodeGameText(charBytes));
+            if (stripped.Contains("CreateCameraZoomNode", StringComparison.OrdinalIgnoreCase)) {
+                mods.Add(new {
+                    kind = "camera_zoom",
+                    target = "character.ot",
+                    detail = "CreateCameraZoomNode"
+                });
+            }
+        }
+
+        // 2) Env darkness / shadows / fog: metadata/environmentsettings/*.env
+        int envSampled = 0;
+        int envEmpty = 0;
+        int shadowsDisabled = 0;
+        int bothFogsOff = 0;
+        int brightAnomalies = 0;
+        var jsonOpts = new System.Text.Json.JsonDocumentOptions {
+            CommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+            AllowTrailingCommas = true
+        };
+
+        foreach (string envPath in CoreEnvPaths) {
+            if (!extracted.TryGetValue(envPath, out var envBytes)) continue;
+            envSampled++;
+            if (envBytes.Length < 128) {
+                envEmpty++;
+                continue;
+            }
+            try {
+                string envText = DecodeGameText(envBytes);
+                var root = JsonNode.Parse(envText, documentOptions: jsonOpts)?.AsObject();
+                if (root == null) continue;
+
+                var dirLight = root["directional_light"] as JsonObject;
+                var playerLight = root["player_light"] as JsonObject;
+                var fog = root["fog"] as JsonObject;
+
+                bool? shadowsEnabled = TryGetJsonBool(dirLight?["shadows_enabled"]) ?? TryGetJsonBool(root["shadows_enabled"]);
+                if (shadowsEnabled == false) shadowsDisabled++;
+
+                bool expFog = (TryGetJsonBool(fog?["exp_fog_is_enabled"]) ?? TryGetJsonBool(root["exp_fog_is_enabled"])) == true;
+                bool linearFog = (TryGetJsonBool(fog?["linear_fog_is_enabled"]) ?? TryGetJsonBool(root["linear_fog_is_enabled"])) == true;
+                if (!expFog && !linearFog) bothFogsOff++;
+
+                bool bright =
+                    (TryGetJsonDouble(root["env_brightness"], out double eb) && eb > 6.0)
+                    || (TryGetJsonDouble(dirLight?["multiplier"], out double dm) && dm > 6.0)
+                    || (TryGetJsonDouble(playerLight?["intensity"], out double pi) && pi > 4.0);
+                if (bright) brightAnomalies++;
+            } catch {
+                // Skip unparseable individual .env file without aborting inspection.
+            }
+        }
+
+        if (envSampled > 0) {
+            var envReasons = new List<string>();
+            if (shadowsDisabled >= 3) envReasons.Add($"shadows_disabled={shadowsDisabled}/{envSampled}");
+            if (bothFogsOff >= 5) envReasons.Add($"both_fogs_off={bothFogsOff}/{envSampled}");
+            if (brightAnomalies >= 3) envReasons.Add($"brightness_high={brightAnomalies}/{envSampled}");
+            if (envEmpty >= 3) envReasons.Add($"empty_env={envEmpty}/{envSampled}");
+            if (envReasons.Count > 0) {
+                mods.Add(new {
+                    kind = "env_lighting",
+                    target = "environmentsettings/*.env",
+                    detail = Truncate(string.Join(", ", envReasons), 160)
+                });
+            }
+        }
+
+        // 3) Bloom shader: shaders/bloomgather.hlsl
+        bool checkedBloom = false;
+        if (extracted.TryGetValue(BloomGatherShaderPath, out var bloomBytes)) {
+            checkedBloom = true;
+            string stripped = StripComments(DecodeGameText(bloomBytes));
+            bool missingSample = !stripped.Contains("SAMPLE_TEX2DLOD", StringComparison.OrdinalIgnoreCase);
+            bool tooSmall = bloomBytes.Length < 500;
+            bool zeroReturn = BloomZeroReturnRegex.IsMatch(stripped);
+            if (missingSample || tooSmall || zeroReturn) {
+                var reasons = new List<string>();
+                if (missingSample) reasons.Add("missing_SAMPLE_TEX2DLOD");
+                if (tooSmall) reasons.Add($"size={bloomBytes.Length}B");
+                if (zeroReturn) reasons.Add("return_zero");
+                mods.Add(new {
+                    kind = "bloom_shader",
+                    target = "bloomgather.hlsl",
+                    detail = Truncate(string.Join(", ", reasons), 160)
+                });
+            }
+        }
+
+        // 4) Minimap visibility shader: shaders/minimap_visibility_pixel.hlsl
+        bool checkedMinimap = false;
+        if (extracted.TryGetValue(MinimapVisibilityShaderPath, out var minimapBytes)) {
+            checkedMinimap = true;
+            string stripped = StripComments(DecodeGameText(minimapBytes));
+            if (!MinimapGateRegex.IsMatch(stripped)) {
+                mods.Add(new {
+                    kind = "minimap_shader",
+                    target = "minimap_visibility_pixel.hlsl",
+                    detail = "missing_visibility_fully_revealed_gate"
+                });
+            }
+        }
+
+        // 5) Monster corpse/effect smoother: metadata/monsters/monster.ot
+        bool checkedMonsterOt = false;
+        if (extracted.TryGetValue(MonsterOtPath, out var monsterBytes)) {
+            checkedMonsterOt = true;
+            string stripped = StripComments(DecodeGameText(monsterBytes));
+            string clientBlock = ExtractClientBlock(stripped);
+            if (!string.IsNullOrEmpty(clientBlock) && MonsterSmootherTokenRegex.IsMatch(clientBlock)) {
+                mods.Add(new {
+                    kind = "effect_smoother",
+                    target = "monster.ot",
+                    detail = "client_death_effect_hook"
+                });
+            }
+        }
+
+        object summary = new {
+            checkedCharacterOt,
+            envSampled,
+            shadowsDisabled,
+            bothFogsOff,
+            brightAnomalies,
+            envEmpty,
+            checkedBloom,
+            checkedMinimap,
+            checkedMonsterOt
+        };
+        return (mods, summary);
+    }
+
     private static string Truncate(string value, int maxLen) =>
         value.Length <= maxLen ? value : value[..maxLen];
 
@@ -1003,6 +1224,43 @@ internal static class PatchInspector {
         if (scanned != 2 || colorMap.Count != 1 || !colorMap.Values.Any(v => v.Tag == "<rgb(0,255,0)>") || suspicious.Count != 1) {
             throw new InvalidDataException("AnalyzeCsd self-test failed");
         }
-        return 3;
+
+        // 4) Graphics self-test: vanilla produces 0 mods (including commented CreateCameraZoomNode)
+        string vanillaCharOt = "client { Render {} // CreateCameraZoomNode(1,2,3)\n Targetable {} }";
+        string vanillaMonsterOt = "client { Render {} Targetable {} }";
+        string vanillaBloom = new string(' ', 600) + "float4 BloomGather() { return SAMPLE_TEX2DLOD(s, uv, 1); }";
+        string vanillaMinimap = "float4 RenderVisibility() { if (visibility_fully_revealed > 0.5f) return float4(1,0,0,1); return 0; }";
+        string vanillaEnvJson = "{\"env_brightness\":1.5,\"directional_light\":{\"shadows_enabled\":true,\"multiplier\":1.8},\"player_light\":{\"intensity\":0.5},\"fog\":{\"exp_fog_is_enabled\":true,\"linear_fog_is_enabled\":false},\"pad\":\"" + new string('a', 120) + "\"}";
+        var vanillaFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase) {
+            [CharacterOtPath] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(vanillaCharOt)],
+            [MonsterOtPath] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(vanillaMonsterOt)],
+            [BloomGatherShaderPath] = Encoding.UTF8.GetBytes(vanillaBloom),
+            [MinimapVisibilityShaderPath] = Encoding.UTF8.GetBytes(vanillaMinimap)
+        };
+        foreach (string envPath in CoreEnvPaths) {
+            vanillaFiles[envPath] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(vanillaEnvJson)];
+        }
+        var (vanillaMods, _) = AnalyzeGraphicsFiles(vanillaFiles);
+        if (vanillaMods.Count != 0) throw new InvalidDataException("AnalyzeGraphicsFiles vanilla self-test produced false positives");
+
+        // 5) Graphics self-test: patched character.ot, .env (no shadow & no fog), bloomgather.hlsl, minimap, monster.ot all detected
+        string patchedCharOt = "client { Positioned { on_initial_position_set = { CreateCameraZoomNode(1, 2, 1.5); } } }";
+        string patchedMonsterOt = "client { Render {} Life { on_death = \"RemoveEffects();\" } }";
+        string patchedBloom = "float4 BloomGather() { return float4(0, 0, 0, 0); }";
+        string patchedMinimap = "float4 RenderVisibility() { return float4(1.0f, 0.0f, 0.0f, 1.0f); }";
+        string patchedEnvJson = "{\"env_brightness\":8.5,\"directional_light\":{\"shadows_enabled\":false,\"multiplier\":7.0},\"fog\":{\"exp_fog_is_enabled\":false,\"linear_fog_is_enabled\":false},\"pad\":\"" + new string('a', 120) + "\"}";
+        var patchedFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase) {
+            [CharacterOtPath] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(patchedCharOt)],
+            [MonsterOtPath] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(patchedMonsterOt)],
+            [BloomGatherShaderPath] = Encoding.UTF8.GetBytes(patchedBloom),
+            [MinimapVisibilityShaderPath] = Encoding.UTF8.GetBytes(patchedMinimap)
+        };
+        foreach (string envPath in CoreEnvPaths) {
+            patchedFiles[envPath] = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(patchedEnvJson)];
+        }
+        var (patchedMods, _) = AnalyzeGraphicsFiles(patchedFiles);
+        if (patchedMods.Count != 5) throw new InvalidDataException($"AnalyzeGraphicsFiles patched self-test expected 5 mods, got {patchedMods.Count}");
+
+        return 5;
     }
 }

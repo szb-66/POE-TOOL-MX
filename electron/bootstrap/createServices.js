@@ -1136,6 +1136,7 @@ export async function createServices({
   })
   container.affixPatchService = new AffixPatchDetectionService({
     userDataPath: app.getPath('userData'),
+    documentsPath: app.getPath('documents'),
     serverId: serverMode.mode,
     helperExecutable,
     analysisRules: container.analysisRules,

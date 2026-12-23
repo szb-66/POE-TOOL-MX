@@ -926,7 +926,7 @@ export class MapMechanicRollerManager {
         consecutiveFrames: Number(event.consecutiveFrames) || 0,
         greenPixels: Number(event.greenPixels) || 0,
         effectiveAffixCount: Number(event.effectiveAffixCount) || 0,
-        message: String(event.message || '连续多帧检测到卡片正文大量绿色像素被血条屏蔽，请检查是否安装了绿色词缀改色补丁。')
+        message: String(event.message || '连续检测到绿色文字特征被血条过滤屏蔽，可能受词缀颜色修改影响。')
       }
       this.affixPatchHint = hint
       this._emitStatus({

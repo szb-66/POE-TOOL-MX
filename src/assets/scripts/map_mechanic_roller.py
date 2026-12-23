@@ -766,7 +766,7 @@ def evaluate_green_mask_streak(
                 "consecutiveFrames": next_streak,
                 "greenPixels": green_px,
                 "effectiveAffixCount": effective_count,
-                "message": "连续多帧检测到卡片正文大量绿色像素被绿血条过滤屏蔽且有效词缀极少，疑似使用了绿色词缀改色补丁；建议关闭绿色改色补丁或还原原版蓝字。",
+                "message": "连续检测到绿色文字特征被血条过滤屏蔽，可能受词缀颜色修改影响。",
             }
         return next_streak, None
     return 0, None

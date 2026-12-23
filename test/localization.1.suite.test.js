@@ -1148,9 +1148,15 @@ test('分发校验要求自包含运行时、匹配schema、公钥和实际组�
   marketRuntimeFixture(root)
   const success = (file, args, options) => {
     if (path.basename(file) === 'MarketLocalizationSelfTest.exe' || args[0] === '--market-host') return successfulMarketRun(file, args, options)
-    assert.equal(JSON.parse(options.input).operation, 'self-test'); return { status: 0, stdout: JSON.stringify({ protocolVersion: 1, type: 'result', success: true, data: { passed: true } }) }
+    assert.equal(JSON.parse(options.input).operation, 'self-test')
+    return { status: 0, stdout: JSON.stringify({ protocolVersion: 1, type: 'result', success: true, data: { passed: true, patchInspectorCases: 5 } }) }
   }
   assert.equal(verifyLocalizationRuntime(root, { run: success }).ready, true)
+  const missingPatchInspector = (file, args, options) => {
+    if (path.basename(file) === 'MarketLocalizationSelfTest.exe' || args[0] === '--market-host') return successfulMarketRun(file, args, options)
+    return { status: 0, stdout: JSON.stringify({ protocolVersion: 1, type: 'result', success: true, data: { passed: true } }) }
+  }
+  assert.throws(() => verifyLocalizationRuntime(root, { run: missingPatchInspector }), /patchInspectorCases/)
   fs.writeFileSync(path.join(helper, 'source-schema-cn.json'), '{"tampered":true}')
   assert.throws(() => verifyLocalizationRuntime(root, { run: success }), /指纹不一致/)
   fs.writeFileSync(path.join(helper, 'source-schema-cn.json'), '{}')

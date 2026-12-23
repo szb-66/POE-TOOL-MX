@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LocalizationHelperClient } from '../localization/helperClient.js'
 import { resolveGameDirectoryForAffixCheck } from './directoryResolver.js'
+import { readIniGraphicsConfig } from './iniInspector.js'
 import {
   AFFIX_PATCH_DETECTOR_VERSION,
   computePatchSignatureHash,
@@ -25,10 +26,14 @@ const LOCKED_OR_UNSUPPORTED_REASON_CODES = new Set([
   'ggpk_locked',
   'helper_unavailable',
   'helper_spawn_failed',
+  'helper_timeout',
+  'io_error',
   'codec_unavailable',
   'access_denied',
   'data_invalid'
 ])
+
+const ITEM_CLASS_LINE_RE = /^(?:物品类别|Item\s+Class)\s*[:：]\s*(.+)$/i
 
 async function writeJsonAtomic(filePath, value) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true })
@@ -57,6 +62,13 @@ function sameFingerprint(left, right) {
     && Math.abs(Number(left.mtimeMs) - Number(right.mtimeMs)) <= 1000
 }
 
+function sameIniFingerprint(left, right) {
+  if (!left || !right) return false
+  return String(left.fileName || '') === String(right.fileName || '')
+    && Number(left.size || 0) === Number(right.size || 0)
+    && Math.abs(Number(left.mtimeMs || 0) - Number(right.mtimeMs || 0)) <= 1000
+}
+
 function isGracefulHelperError(error) {
   const code = String(error?.code || '')
   const reason = String(error?.reasonCode || '')
@@ -64,18 +76,32 @@ function isGracefulHelperError(error) {
   if (
     code === 'LOCALIZATION_HELPER_UNAVAILABLE'
     || code === 'LOCALIZATION_HELPER_SPAWN_FAILED'
+    || code === 'LOCALIZATION_HELPER_TIMEOUT'
     || code === 'CODEC_UNAVAILABLE'
   ) {
     return true
   }
   if (LOCKED_OR_UNSUPPORTED_REASON_CODES.has(reason)) return true
-  if (/Unsupported operation/i.test(message)) return true
+  if (/Unsupported operation|timeout|timed out/i.test(message)) return true
   return false
+}
+
+function resolveRuntimeItemCategory({ item = null, model = null, lines = [] } = {}) {
+  const direct = String(item?.category || model?.item?.category || model?.identity?.category || '').trim()
+  if (direct) return direct.slice(0, 64)
+  for (const line of lines.slice(0, 8)) {
+    const match = String(line || '').match(ITEM_CLASS_LINE_RE)
+    if (match && match[1]?.trim()) {
+      return match[1].trim().slice(0, 64)
+    }
+  }
+  return 'unknown'
 }
 
 export class AffixPatchDetectionService extends EventEmitter {
   constructor({
     userDataPath = '',
+    documentsPath = '',
     serverId = 'cn',
     helperExecutable = '',
     helperClient = null,
@@ -87,12 +113,14 @@ export class AffixPatchDetectionService extends EventEmitter {
     catalogProvider = null,
     mapMechanicCatalogProvider = null,
     directoryResolver = resolveGameDirectoryForAffixCheck,
+    iniInspector = readIniGraphicsConfig,
     exists = fs.existsSync,
     now = () => Date.now(),
     logger = null
   } = {}) {
     super()
     this.userDataPath = userDataPath ? path.resolve(userDataPath) : ''
+    this.documentsPath = documentsPath ? path.resolve(documentsPath) : ''
     this.cachePath = this.userDataPath
       ? path.join(this.userDataPath, 'affix-patch-check-cache.json')
       : ''
@@ -109,6 +137,7 @@ export class AffixPatchDetectionService extends EventEmitter {
     this.catalogProvider = catalogProvider
     this.mapMechanicCatalogProvider = mapMechanicCatalogProvider
     this.directoryResolver = directoryResolver
+    this.iniInspector = iniInspector
     this.exists = exists
     this.now = now
     this.logger = logger
@@ -133,7 +162,7 @@ export class AffixPatchDetectionService extends EventEmitter {
       issueFlags: [],
       issueLabels: [],
       affectedModules: [],
-      text: '正在后台检测词缀补丁兼容性…',
+      text: '正在后台检测词缀与画面修改…',
       checkedAt: null,
       fromCache: false,
       runtimeHint: null
@@ -230,12 +259,13 @@ export class AffixPatchDetectionService extends EventEmitter {
     }
   }
 
-  async _isCacheValid(entry, { gameDirectory, ruleSeq }) {
+  async _isCacheValid(entry, { gameDirectory, ruleSeq, iniFingerprint }) {
     if (!entry || typeof entry !== 'object') return false
     if (entry.detectorVersion !== AFFIX_PATCH_DETECTOR_VERSION) return false
     if (entry.serverId !== this.serverId) return false
     if (String(entry.gameDirectory || '').toLowerCase() !== String(gameDirectory || '').toLowerCase()) return false
     if (Number(entry.ruleSeq) !== Number(ruleSeq)) return false
+    if (!sameIniFingerprint(iniFingerprint, entry.iniFingerprint)) return false
 
     const indexPath = entry.indexSource === 'ggpk'
       ? path.join(gameDirectory, 'Content.ggpk')
@@ -272,8 +302,8 @@ export class AffixPatchDetectionService extends EventEmitter {
 
   /**
    * 生成供首页系统环境健康项消费的结构。
-   * - 原版 / 助手自有国际服汉化 / 已兼容纯文本补丁 / 未定位目录 / 用户已忽略当前补丁指纹 -> status: 'ready'（顶部不弹提醒条）
-   * - 检出未支持补丁且未忽略 -> status: 'attention'（首页顶部提醒条 + 系统环境弹窗）
+   * - 原版 / 助手自有国际服汉化 / 已兼容纯文本补丁 / 仅无害画面特效精简 / 未定位目录 / 用户已忽略当前指纹 -> status: 'ready'（顶部不弹提醒条）
+   * - 检出未支持词缀或高关注度画面修改且未忽略 -> status: 'attention'（首页顶部提醒条 + 系统环境弹窗）
    */
   getHealthItem() {
     const snap = this.getSnapshot()
@@ -282,14 +312,14 @@ export class AffixPatchDetectionService extends EventEmitter {
 
     let text = snap.text
     if (isDismissedAttention) {
-      text = `已忽略当前补丁提醒（${snap.issueLabels.slice(0, 2).join('、') || '第三方词缀补丁'}）；包文件变化或手动重检时自动恢复提醒`
+      text = `已忽略当前补丁提醒（${snap.issueLabels.slice(0, 2).join('、') || '客户端修改'}）；文件变化或手动重检时自动恢复提醒`
     } else if (snap.status === 'pending') {
-      text = '正在后台检测词缀补丁兼容性…'
+      text = '正在后台检测词缀与画面修改…'
     }
 
     return {
       id: 'affixPatch',
-      label: '词缀补丁兼容性',
+      label: '词缀与画面兼容性',
       status,
       text,
       compatibility: snap.compatibility,
@@ -359,6 +389,63 @@ export class AffixPatchDetectionService extends EventEmitter {
     return task
   }
 
+  _applyIniOnlyOrReady({ iniResult, ruleSeq, located, clientKind = 'unknown', compatibility, text, force = false }) {
+    const checkedAt = new Date(this.now()).toISOString()
+    if (iniResult?.clayModeMod) {
+      const evaluation = evaluatePatchInspection(
+        { clientKind, graphicsMods: [] },
+        { serverMode: this.serverId, iniGraphicsMod: iniResult.clayModeMod }
+      )
+      const dismissedInfo = this.cacheDoc?.dismissedByServer?.[this.serverId]
+      const dismissed = !force && Boolean(
+        evaluation.status === 'attention'
+        && dismissedInfo?.patchSignatureHash
+        && dismissedInfo.patchSignatureHash === evaluation.patchSignatureHash
+      )
+      if (evaluation.status === 'attention') {
+        void this._enqueueStaticTelemetry(evaluation, ruleSeq)
+      }
+      return this._updateState({
+        status: evaluation.status,
+        compatibility: evaluation.compatibility,
+        source: evaluation.source || 'static_config',
+        serverMode: this.serverId,
+        clientKind: evaluation.clientKind || clientKind,
+        gameVersion: '',
+        ruleSeq,
+        located,
+        dismissed,
+        patchSignatureHash: evaluation.patchSignatureHash || '',
+        issueFlags: evaluation.issueFlags || [],
+        issueLabels: evaluation.issueLabels || [],
+        affectedModules: evaluation.affectedModules || [],
+        text: evaluation.text,
+        checkedAt,
+        fromCache: false
+      })
+    }
+
+    if (!located && this.runtimeSignal) {
+      return this.getHealthItem()
+    }
+    return this._updateState({
+      status: 'ready',
+      compatibility,
+      source: 'none',
+      located,
+      clientKind,
+      ruleSeq,
+      dismissed: false,
+      patchSignatureHash: '',
+      issueFlags: [],
+      issueLabels: [],
+      affectedModules: [],
+      text,
+      checkedAt,
+      fromCache: false
+    })
+  }
+
   async _runCheck({ force = false, gameDpi = null } = {}) {
     const effectiveGameDpi = gameDpi || this.lastGameDpi
     const ruleSeq = this.getCurrentRuleSeq()
@@ -366,6 +453,21 @@ export class AffixPatchDetectionService extends EventEmitter {
 
     if (force) {
       await this.clearDismissal()
+    }
+
+    let iniResult = {
+      fileName: '',
+      fingerprint: { fileName: '', size: 0, mtimeMs: 0 },
+      textureQualityRaw: '',
+      clayModeMod: null
+    }
+    try {
+      iniResult = await this.iniInspector({
+        serverId: this.serverId,
+        documentsPath: this.documentsPath
+      }) || iniResult
+    } catch {
+      /* INI 只读检查异常时静默降级 */
     }
 
     const cachedEntry = this.cacheDoc?.entries?.[this.serverId] || null
@@ -379,31 +481,21 @@ export class AffixPatchDetectionService extends EventEmitter {
     })
 
     if (!located?.gameDirectory) {
-      // 未定位游戏目录时，若已有运行时兜底检出信号则保留运行时提示，否则中性 ready
-      if (this.runtimeSignal) {
-        return this.getHealthItem()
-      }
-      return this._updateState({
-        status: 'ready',
-        compatibility: 'not_located',
-        source: 'none',
-        located: false,
+      return this._applyIniOnlyOrReady({
+        iniResult,
         ruleSeq,
-        dismissed: false,
-        patchSignatureHash: '',
-        issueFlags: [],
-        issueLabels: [],
-        affectedModules: [],
+        located: false,
+        clientKind: 'unknown',
+        compatibility: 'not_located',
         text: '未定位到游戏安装目录，启动游戏后自动检测',
-        checkedAt: new Date(this.now()).toISOString(),
-        fromCache: false
+        force
       })
     }
 
     const { gameDirectory, clientKind } = located
 
     // 命中有效缓存（< 1 ms）
-    if (!force && await this._isCacheValid(cachedEntry, { gameDirectory, ruleSeq })) {
+    if (!force && await this._isCacheValid(cachedEntry, { gameDirectory, ruleSeq, iniFingerprint: iniResult.fingerprint })) {
       const evaluation = cachedEntry.evaluation
       const dismissedInfo = this.cacheDoc?.dismissedByServer?.[this.serverId]
       const dismissed = Boolean(
@@ -417,7 +509,7 @@ export class AffixPatchDetectionService extends EventEmitter {
       return this._updateState({
         status: evaluation.status,
         compatibility: evaluation.compatibility,
-        source: 'static_bundle',
+        source: evaluation.source || 'static_bundle',
         serverMode: this.serverId,
         clientKind: evaluation.clientKind || clientKind,
         gameVersion: evaluation.gameVersion || '',
@@ -436,16 +528,14 @@ export class AffixPatchDetectionService extends EventEmitter {
 
     // 缓存未命中或手动重检：调用 LocalizationHelper inspect-patches（纯只读共享）
     if (!this.helper?.available?.()) {
-      return this._updateState({
-        status: 'ready',
-        compatibility: 'helper_unavailable',
-        source: 'none',
+      return this._applyIniOnlyOrReady({
+        iniResult,
+        ruleSeq,
         located: true,
         clientKind,
-        ruleSeq,
-        text: '当前环境未启用本地包体检测组件，仅启用运行时兜底检测',
-        checkedAt: new Date(this.now()).toISOString(),
-        fromCache: false
+        compatibility: 'helper_unavailable',
+        text: '当前环境未启用本地包体检测组件，仅启用配置文件与运行时检测',
+        force
       })
     }
 
@@ -456,29 +546,25 @@ export class AffixPatchDetectionService extends EventEmitter {
         serverMode: this.serverId
       })
     } catch (error) {
-      if (isGracefulHelperError(error)) {
-        // 旧版二进制无 inspect-patches 子命令或 WeGame 更新占锁：静默跳过
-        this.logger?.warn?.('affix-patch', '静默跳过包体补丁检测', {
+      const graceful = isGracefulHelperError(error)
+      this.logger?.warn?.(
+        'affix-patch',
+        graceful ? '静默跳过包体补丁检测' : '词缀与画面补丁检测异常，已降级跳过',
+        {
           code: error?.code || '',
           reasonCode: error?.reasonCode || ''
-        })
-        return this._updateState({
-          status: 'ready',
-          compatibility: 'skipped_busy_or_legacy',
-          source: 'none',
-          located: true,
-          clientKind,
-          ruleSeq,
-          text: '游戏资源文件更新占用或组件版本较低，本次已静默跳过包体检测',
-          checkedAt: new Date(this.now()).toISOString(),
-          fromCache: false
-        })
-      }
-      this.logger?.warn?.('affix-patch', '词缀补丁检测异常，已降级跳过', {
-        code: error?.code || '',
-        reasonCode: error?.reasonCode || ''
+        }
+      )
+      // 无论优雅跳过还是超时/IO异常，均收敛为 ready（或保留 INI 检出项），避免 pending 状态下重复触发 30s 扫描
+      return this._applyIniOnlyOrReady({
+        iniResult,
+        ruleSeq,
+        located: true,
+        clientKind,
+        compatibility: 'skipped_busy_or_legacy',
+        text: '游戏资源文件占用、超时或组件版本较低，本次已跳过包体检测',
+        force
       })
-      return this.getHealthItem()
     }
 
     const evaluation = evaluatePatchInspection(raw, {
@@ -487,12 +573,13 @@ export class AffixPatchDetectionService extends EventEmitter {
       mapMechanicCatalog: this._getMapMechanicCatalog(),
       localizationState: this._getLocalizationState(),
       analysisRules: this.analysisRules,
-      decorationRules: this._getDecorationRules()
+      decorationRules: this._getDecorationRules(),
+      iniGraphicsMod: iniResult.clayModeMod || null
     })
 
     const checkedAt = new Date(this.now()).toISOString()
     const dismissedInfo = this.cacheDoc?.dismissedByServer?.[this.serverId]
-    // 包文件变化导致签名变化时自动解除忽略
+    // 包文件或 INI 变化导致签名变化时自动解除忽略
     const stillDismissed = !force && Boolean(
       evaluation.status === 'attention'
       && dismissedInfo?.patchSignatureHash
@@ -514,6 +601,7 @@ export class AffixPatchDetectionService extends EventEmitter {
           serverId: this.serverId,
           gameDirectory,
           ruleSeq,
+          iniFingerprint: iniResult.fingerprint,
           indexSource: raw.indexSource || 'bundles2',
           indexFingerprint: raw.indexFingerprint || null,
           touchedBundles: Array.isArray(raw.touchedBundles) ? raw.touchedBundles : [],
@@ -531,7 +619,7 @@ export class AffixPatchDetectionService extends EventEmitter {
     return this._updateState({
       status: evaluation.status,
       compatibility: evaluation.compatibility,
-      source: 'static_bundle',
+      source: evaluation.source || 'static_bundle',
       serverMode: this.serverId,
       clientKind: evaluation.clientKind || clientKind,
       gameVersion: evaluation.gameVersion || '',
@@ -556,7 +644,7 @@ export class AffixPatchDetectionService extends EventEmitter {
       clientKind: evaluation.clientKind || 'unknown',
       gameVersion: evaluation.gameVersion || '',
       ruleSeq,
-      source: 'static_bundle',
+      source: evaluation.source || 'static_bundle',
       detectedAt: new Date(this.now()).toISOString(),
       issueFlags: evaluation.issueFlags,
       samples: evaluation.samples
@@ -573,7 +661,7 @@ export class AffixPatchDetectionService extends EventEmitter {
     const issueFlags = new Set()
     const runtimeUnknowns = []
 
-    const category = String(item?.category || model?.item?.category || model?.identity?.category || '').slice(0, 64)
+    const category = resolveRuntimeItemCategory({ item, model, lines })
     const rawHeaders = lines.filter(line => line.startsWith('{') && line.endsWith('}'))
     const sampleHeaderShape = rawHeaders.length > 0 ? sanitizeRuntimeHeaderShape(rawHeaders[0]) : ''
 
@@ -633,16 +721,17 @@ export class AffixPatchDetectionService extends EventEmitter {
       headers: [],
       csdMismatches: [],
       baseItems: [],
-      runtimeUnknowns: runtimeUnknowns.slice(0, 10)
+      runtimeUnknowns: runtimeUnknowns.slice(0, 10),
+      graphicsMods: []
     }
     const patchSignatureHash = computePatchSignatureHash({ issueFlags: orderedFlags, samples })
     const issueLabels = describeIssueFlags(orderedFlags)
     const affectedModules = deriveAffectedModules(orderedFlags)
     const hintText = orderedFlags.includes('unsupported_header')
-      ? '疑似使用了未适配的词缀补丁（详细词缀头无法解析），可能导致查价丢失词缀；建议还原原版词缀文件或检查规则更新。'
+      ? '检测到未适配的词缀格式修改（详细词缀头无法解析），可能导致部分词缀无法参与查价匹配。'
       : orderedFlags.includes('base_name_rewritten')
-        ? '疑似第三方补丁改写了物品/底材名称（含未兼容标注），导致官方市集无法识别；建议还原原版底材文本。'
-        : '检测到词缀含未兼容补丁标记或异常格式，部分词缀未能参与查价；建议还原原版词缀补丁。'
+        ? '检测到物品或底材名称存在未适配修改，可能导致市集目录无法识别。'
+        : '检测到词缀存在未适配标记或格式修改，可能导致部分词缀无法参与查价匹配。'
 
     const result = {
       source: 'runtime_clipboard',
@@ -673,10 +762,11 @@ export class AffixPatchDetectionService extends EventEmitter {
         category: 'MapMechanicCard',
         headerShape: '',
         modPattern: 'green_healthbar_mask_suppressed_affixes'
-      }]
+      }],
+      graphicsMods: []
     }
     const patchSignatureHash = computePatchSignatureHash({ issueFlags, samples })
-    const message = '连续多帧检测到卡片正文大量绿色像素被血条过滤屏蔽，疑似使用了绿色词缀改色补丁；建议还原原版蓝色词缀或关闭绿色改色补丁，以免洗词漏检。'
+    const message = '连续检测到绿色文字特征被血条过滤屏蔽，可能受词缀颜色修改影响。'
 
     const result = {
       source: 'runtime_ocr',

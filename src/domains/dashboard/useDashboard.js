@@ -1172,14 +1172,14 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       if (nextItem && typeof nextItem === 'object') {
         affixPatchHealth.value = nextItem
         if (nextItem.status === 'ready') {
-          ElMessage.success(nextItem.text || '词缀补丁兼容性检测正常')
+          ElMessage.success(nextItem.text || '客户端词缀与画面检测正常')
         } else {
-          ElMessage.warning('仍检测到未完全适配的第三方词缀补丁')
+          ElMessage.warning(nextItem.text || '仍检测到未适配的词缀或画面修改')
         }
       }
       return nextItem
     } catch (error) {
-      ElMessage.error(error?.message || '词缀补丁重新检测失败')
+      ElMessage.error(error?.message || '重新检测失败')
       return null
     } finally {
       affixPatchChecking.value = false
@@ -1193,7 +1193,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         affixPatchHealth.value = result.item
       }
       if (result?.dismissed) {
-        ElMessage.info('已忽略当前补丁提醒；补丁文件变化或手动重检后会自动恢复提醒')
+        ElMessage.info('已忽略当前补丁提醒；文件变化或手动重检后会自动恢复提醒')
       }
       return result
     } catch (error) {

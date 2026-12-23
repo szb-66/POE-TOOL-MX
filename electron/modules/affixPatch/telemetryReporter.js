@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { FEEDBACK_CONFIG, feedbackApiUrl, isDailyUsageConfigured } from '../feedback/config.js'
-import { ALLOWED_ISSUE_FLAGS } from './evaluator.js'
+import { ALLOWED_GRAPHICS_MOD_KINDS, ALLOWED_ISSUE_FLAGS } from './evaluator.js'
 
 const SCHEMA_VERSION = 1
 const MAX_BODY_BYTES = 32768
@@ -16,16 +16,17 @@ const DEFAULT_RETRY_MAX_MS = 30 * 60 * 1000
 const HASH_RE = /^[0-9a-f]{64}$/
 const ALLOWED_SERVER_MODES = new Set(['cn', 'international'])
 const ALLOWED_CLIENT_KINDS = new Set(['wegame_cn', 'steam', 'standalone', 'unknown'])
-const ALLOWED_SOURCES = new Set(['static_bundle', 'runtime_clipboard', 'runtime_ocr'])
+const ALLOWED_SOURCES = new Set(['static_bundle', 'static_config', 'runtime_clipboard', 'runtime_ocr'])
 const ALLOWED_ISSUE_FLAG_SET = new Set(ALLOWED_ISSUE_FLAGS)
+const ALLOWED_GRAPHICS_MOD_KIND_SET = new Set(ALLOWED_GRAPHICS_MOD_KINDS)
 
-// 双端隐私硬拦截（严格对齐 affix-patch-contract.md）
+// 双端隐私硬拦截（严格对齐 affix-patch-contract.md v1.1）
 const FORBIDDEN_PRIVACY_PATTERNS = [
   /[A-Za-z]:[\\/]/,
-  /^\\\\/,
+  /(?:^|[\s"'`])\\\\[^\s\\]+\\/,
   /[\\/]Users[\\/]/i,
   /~(?:price|b\/o)\b/i,
-  /^Note:\s/im
+  /^\s*Note:\s/im
 ]
 
 function trunc(value, maxLen) {
@@ -140,15 +141,33 @@ function sanitizeSamples(rawSamples = {}) {
   const runtimeUnknowns = []
   for (const item of Array.isArray(src.runtimeUnknowns) ? src.runtimeUnknowns : []) {
     if (runtimeUnknowns.length >= 10) break
-    const category = trunc(item?.category, 64)
+    const rawCategory = trunc(item?.category, 64)
+    if (containsForbiddenPrivacyText(rawCategory)) continue
+    const category = rawCategory || 'unknown'
     const headerShape = sanitizeRuntimeHeaderShape(item?.headerShape)
     const modPattern = sanitizeRuntimeModPattern(item?.modPattern)
-    if (containsForbiddenPrivacyText(category)) continue
     if (!headerShape && !modPattern) continue
     runtimeUnknowns.push({ category, headerShape, modPattern })
   }
 
-  return { colorTags, headers, csdMismatches, baseItems, runtimeUnknowns }
+  const graphicsMods = []
+  for (const item of Array.isArray(src.graphicsMods) ? src.graphicsMods : []) {
+    if (graphicsMods.length >= 10) break
+    const kind = trunc(item?.kind, 40)
+    const target = trunc(item?.target, 80)
+    const detail = trunc(item?.detail, 160)
+    if (!ALLOWED_GRAPHICS_MOD_KIND_SET.has(kind) || !target || !detail) continue
+    if (
+      containsForbiddenPrivacyText(kind)
+      || containsForbiddenPrivacyText(target)
+      || containsForbiddenPrivacyText(detail)
+    ) {
+      continue
+    }
+    graphicsMods.push({ kind, target, detail })
+  }
+
+  return { colorTags, headers, csdMismatches, baseItems, runtimeUnknowns, graphicsMods }
 }
 
 /**
@@ -173,7 +192,7 @@ export function buildSanitizedAffixPatchReport(input = {}) {
   const issueFlags = [...new Set(
     (Array.isArray(input.issueFlags) ? input.issueFlags : [])
       .filter(flag => ALLOWED_ISSUE_FLAG_SET.has(flag))
-  )].slice(0, 8)
+  )].slice(0, 12)
   if (issueFlags.length === 0) return null
 
   const samples = sanitizeSamples(input.samples)
@@ -209,7 +228,7 @@ function fitReportsWithinByteLimit({ schemaVersion, runtimeMode, clientVersion, 
     if (selected.length === 0) {
       // 单条超限时逐步裁剪样本数组确保严格 <= 32 KiB
       const trimmed = structuredClone(item)
-      const keys = ['csdMismatches', 'baseItems', 'colorTags', 'headers', 'runtimeUnknowns']
+      const keys = ['csdMismatches', 'baseItems', 'colorTags', 'headers', 'runtimeUnknowns', 'graphicsMods']
       for (const key of keys) {
         while (trimmed.samples[key].length > 1) {
           trimmed.samples[key].pop()
@@ -384,7 +403,7 @@ export class AffixPatchTelemetryReporter {
   }
 
   _mergeReports(base, incoming) {
-    const mergedFlags = [...new Set([...base.issueFlags, ...incoming.issueFlags])].slice(0, 8)
+    const mergedFlags = [...new Set([...base.issueFlags, ...incoming.issueFlags])].slice(0, 12)
     const mergeBy = (left, right, keyFn, limit) => {
       const map = new Map()
       for (const entry of [...(left || []), ...(right || [])]) {
@@ -404,7 +423,8 @@ export class AffixPatchTelemetryReporter {
         headers: mergeBy(base.samples.headers, incoming.samples.headers, x => `${x.id}|${x.cn}`, 10),
         csdMismatches: mergeBy(base.samples.csdMismatches, incoming.samples.csdMismatches, x => `${x.file}|${x.cnCleaned}`, 20),
         baseItems: mergeBy(base.samples.baseItems, incoming.samples.baseItems, x => `${x.itemId}|${x.cnCleaned}`, 15),
-        runtimeUnknowns: mergeBy(base.samples.runtimeUnknowns, incoming.samples.runtimeUnknowns, x => `${x.category}|${x.headerShape}|${x.modPattern}`, 10)
+        runtimeUnknowns: mergeBy(base.samples.runtimeUnknowns, incoming.samples.runtimeUnknowns, x => `${x.category}|${x.headerShape}|${x.modPattern}`, 10),
+        graphicsMods: mergeBy(base.samples.graphicsMods, incoming.samples.graphicsMods, x => `${x.kind}|${x.target}|${x.detail}`, 10)
       }
     }
   }

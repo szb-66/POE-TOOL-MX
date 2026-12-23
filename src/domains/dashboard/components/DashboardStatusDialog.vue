@@ -15,7 +15,7 @@
         <span class="status-dialog-eyebrow">运行与系统环境</span>
         <div class="status-dialog-title">
           <h2 :id="titleId" :class="titleClass">{{ title }}</h2>
-          <el-tag size="small" :type="kind === 'error' ? 'danger' : kind === 'running' ? 'success' : 'info'">{{ entries.length }} 项</el-tag>
+          <el-tag size="small" disable-transitions :type="kind === 'error' ? 'danger' : kind === 'running' ? 'success' : 'info'">{{ entries.length }} 项</el-tag>
         </div>
         <p>{{ subtitle }}</p>
       </div>
@@ -26,7 +26,7 @@
         <div class="status-detail-content">
           <div class="status-detail-title">
             <strong>{{ item.title || item.label }}</strong>
-            <el-tag size="small" :type="statusType(item)">{{ statusLabel(item) }}</el-tag>
+            <el-tag size="small" disable-transitions :type="statusType(item)">{{ statusLabel(item) }}</el-tag>
           </div>
           <p>{{ kind === 'environment' ? item.text : item.statusText }}</p>
           <div v-if="kind === 'environment' && item.id === 'affixPatch' && item.affectedModules?.length" class="status-detail-tags">
@@ -40,7 +40,6 @@
         </div>
         <el-button v-if="kind !== 'environment'" class="status-detail-action" size="small" plain :aria-label="`${item.title}：${kind === 'error' ? '前往处理' : '进入模块'}`" @click="$emit('open-module', item)">{{ kind === 'error' ? '前往处理' : '进入模块' }}<el-icon><ArrowRight /></el-icon></el-button>
         <div v-else-if="item.id === 'affixPatch'" class="status-detail-actions">
-          <el-button v-if="item.action" size="small" plain type="warning" :aria-label="`${item.label}：${item.action.label}`" @click="$emit('open-health', item.action)">{{ item.action.label }}</el-button>
           <el-button v-if="item.canDismiss" size="small" plain @click="$emit('dismiss-affix-patch')">不再提醒</el-button>
           <el-button size="small" plain :loading="affixPatchChecking" @click="$emit('recheck-affix-patch')">重新检测</el-button>
         </div>

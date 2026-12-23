@@ -29,8 +29,14 @@ import {
   sanitizeRuntimeModPattern
 } from '../electron/modules/affixPatch/telemetryReporter.js'
 import { AffixPatchDetectionService } from '../electron/modules/affixPatch/service.js'
+import {
+  evaluateTextureQualityValue,
+  parseDisplayTextureQuality,
+  readIniGraphicsConfig
+} from '../electron/modules/affixPatch/iniInspector.js'
 import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { healthActionForItem } from '../src/domains/dashboard/healthActions.js'
 
 async function makeTempDir(prefix) {
   return fsp.mkdtemp(path.join(os.tmpdir(), prefix))
@@ -662,4 +668,257 @@ test('查价器运行时补丁归因联动：识别未适配词缀头并联动�
   assert.equal(detectedReports.length, 1)
   assert.equal(detectedReports[0].source, 'runtime_clipboard')
   assert.equal(detectedReports[0].samples.runtimeUnknowns[0].headerShape, '{ 上级词条 "" (T#) }')
+  assert.equal(detectedReports[0].samples.runtimeUnknowns[0].category, '戒指')
+  assert.doesNotMatch(model.affixPatchHint.message, /建议|还原|检查规则更新/)
+})
+
+test('INI 泥人模式只读检测：国服/国际服读取顺序、官方值放行、泥人值命中与无绝对路径泄漏', async () => {
+  const tempDocs = await makeTempDir('affix-patch-ini-')
+  const poeDocs = path.join(tempDocs, 'My Games', 'Path of Exile')
+  await fsp.mkdir(poeDocs, { recursive: true })
+
+  try {
+    // 解析与枚举/整数边界测试
+    for (const okVal of ['High', 'Medium', 'Low', 'TextureQualityHigh', '0', '1', '2', '']) {
+      assert.equal(evaluateTextureQualityValue(okVal, 'poe1_production2_tc_Config.ini'), null)
+    }
+    for (const clayVal of ['3', '5', '10', '-1']) {
+      const hit = evaluateTextureQualityValue(clayVal, 'poe1_production2_tc_Config.ini')
+      assert.deepEqual(hit, {
+        kind: 'clay_ini',
+        target: 'poe1_production2_tc_Config.ini [DISPLAY]',
+        detail: `texture_quality=${clayVal}`
+      })
+    }
+
+    assert.equal(
+      parseDisplayTextureQuality('[SOUND]\ntexture_quality=9\n[DISPLAY]\ntexture_quality=5\n'),
+      '5'
+    )
+
+    // 国服仅存在 tencent_Config.ini 时回退读取
+    await fsp.writeFile(path.join(poeDocs, 'tencent_Config.ini'), '[DISPLAY]\ntexture_quality=5\n', 'utf8')
+    const cnFallback = await readIniGraphicsConfig({ serverId: 'cn', documentsPath: tempDocs })
+    assert.equal(cnFallback.fileName, 'tencent_Config.ini')
+    assert.deepEqual(cnFallback.clayModeMod, {
+      kind: 'clay_ini',
+      target: 'tencent_Config.ini [DISPLAY]',
+      detail: 'texture_quality=5'
+    })
+    assert.equal(containsForbiddenPrivacyText(cnFallback.clayModeMod.target), false)
+
+    // 国服存在 poe1_production2_tc_Config.ini 时优先读取
+    await fsp.writeFile(path.join(poeDocs, 'poe1_production2_tc_Config.ini'), '[DISPLAY]\ntexture_quality=High\n', 'utf8')
+    const cnPrimary = await readIniGraphicsConfig({ serverId: 'cn', documentsPath: tempDocs })
+    assert.equal(cnPrimary.fileName, 'poe1_production2_tc_Config.ini')
+    assert.equal(cnPrimary.clayModeMod, null)
+
+    // 国际服读取 production_Config.ini
+    await fsp.writeFile(path.join(poeDocs, 'production_Config.ini'), '[DISPLAY]\ntexture_quality=4\n', 'utf8')
+    const intlClay = await readIniGraphicsConfig({ serverId: 'international', documentsPath: tempDocs })
+    assert.equal(intlClay.fileName, 'production_Config.ini')
+    assert.deepEqual(intlClay.clayModeMod, {
+      kind: 'clay_ini',
+      target: 'production_Config.ini [DISPLAY]',
+      detail: 'texture_quality=4'
+    })
+  } finally {
+    await fsp.rm(tempDocs, { recursive: true, force: true })
+  }
+})
+
+test('画面修改分级评估与纯客观无指导文案铁律：高关注度弹 attention，纯特效精简保持 ready', () => {
+  const prescriptiveRe = /还原指引|建议还原|更换兼容补丁|建议关闭|检查规则更新|请还原|建议/
+
+  // 1) 仅无害性能优化（bloom_shader + effect_smoother）-> ready (不弹黄条)
+  const smootherOnly = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: [],
+    graphicsMods: [
+      { kind: 'bloom_shader', target: 'shaders/bloomgather.hlsl', detail: 'missing SAMPLE_TEX2DLOD (size=120B)' },
+      { kind: 'effect_smoother', target: 'metadata/monsters/monster.ot', detail: 'client block contains RemoveEffects' }
+    ]
+  }, { serverMode: 'cn' })
+  assert.equal(smootherOnly.status, 'ready')
+  assert.equal(smootherOnly.compatibility, 'graphics_smoother_only')
+  assert.match(smootherOnly.text, /画面特效精简/)
+  assert.doesNotMatch(smootherOnly.text, prescriptiveRe)
+
+  // 2) 去黑暗 + 视距 + 泥人 -> attention + 关联模块 + 纯客观文案
+  const heavyGraphics = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0e',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    colorTags: [],
+    headerSamples: [],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: [],
+    graphicsMods: [
+      { kind: 'camera_zoom', target: 'metadata/characters/character.ot', detail: 'CreateCameraZoomNode detected' },
+      { kind: 'env_lighting', target: 'metadata/environmentsettings/*.env', detail: 'shadows_off=5/8, both_fog_off=6/8' }
+    ]
+  }, {
+    serverMode: 'cn',
+    iniGraphicsMod: { kind: 'clay_ini', target: 'poe1_production2_tc_Config.ini [DISPLAY]', detail: 'texture_quality=5' }
+  })
+  assert.equal(heavyGraphics.status, 'attention')
+  assert.ok(heavyGraphics.issueFlags.includes('camera_zoom_mod'))
+  assert.ok(heavyGraphics.issueFlags.includes('env_light_or_fog_mod'))
+  assert.ok(heavyGraphics.issueFlags.includes('clay_texture_mode'))
+  assert.ok(heavyGraphics.affectedModules.includes('玩法洗词'))
+  assert.ok(heavyGraphics.affectedModules.includes('战斗辅助'))
+  assert.ok(heavyGraphics.affectedModules.includes('存取'))
+  assert.equal(heavyGraphics.samples.graphicsMods.length, 3)
+  assert.doesNotMatch(heavyGraphics.text, prescriptiveRe)
+
+  // 3) minimap_shader -> attention
+  const minimapMod = evaluatePatchInspection({
+    clientKind: 'steam',
+    gameVersion: '3.30.0f',
+    managed: { hasPoEHelper: false, hasLibGgpk3: false, targetFilesInPoEHelper: 0 },
+    graphicsMods: [
+      { kind: 'minimap_shader', target: 'shaders/minimap_visibility_pixel.hlsl', detail: 'visibility_fully_revealed conditional gate removed' }
+    ]
+  }, { serverMode: 'international' })
+  assert.equal(minimapMod.status, 'attention')
+  assert.ok(minimapMod.issueFlags.includes('shader_or_effect_mod'))
+  assert.doesNotMatch(minimapMod.text, prescriptiveRe)
+
+  // 4) 国际服自有汉化不遮蔽视距/去黑暗修改
+  const ownLocWithZoom = evaluatePatchInspection({
+    clientKind: 'steam',
+    gameVersion: '3.30.0f',
+    indexHash: 'abc123',
+    managed: { hasPoEHelper: true, hasLibGgpk3: false, targetFilesInPoEHelper: 5 },
+    graphicsMods: [
+      { kind: 'camera_zoom', target: 'metadata/characters/character.ot', detail: 'CreateCameraZoomNode detected' }
+    ]
+  }, {
+    serverMode: 'international',
+    localizationState: { applied: true, indexHash: 'abc123' }
+  })
+  assert.equal(ownLocWithZoom.status, 'attention')
+  assert.ok(ownLocWithZoom.issueFlags.includes('camera_zoom_mod'))
+
+  // 5) 首页健康项彻底移除「还原指引」动作入口
+  assert.equal(healthActionForItem({ id: 'affixPatch', status: 'attention' }), null)
+})
+
+test('审查修复项：P1 空 category 兜底 unknown、P2 超时/IO 状态收敛与契约 v1.1 隐私拦截', async () => {
+  const tempRoot = await makeTempDir('affix-patch-fixes-')
+  const docsDir = path.join(tempRoot, 'Documents')
+  const poeDocs = path.join(docsDir, 'My Games', 'Path of Exile')
+  await fsp.mkdir(poeDocs, { recursive: true })
+  await fsp.writeFile(path.join(poeDocs, 'poe1_production2_tc_Config.ini'), '[DISPLAY]\ntexture_quality=6\n', 'utf8')
+
+  try {
+    // P1: model=null / item=null 时从 rawText 提取物品类别，缺失时兜底 unknown，绝不为 ""
+    const telemetryQueue = []
+    const svc = new AffixPatchDetectionService({
+      userDataPath: path.join(tempRoot, 'userData'),
+      documentsPath: docsDir,
+      serverId: 'cn',
+      telemetryReporter: {
+        async enqueue(report) {
+          telemetryQueue.push(report)
+          return { queued: true }
+        }
+      },
+      directoryResolver: async () => null
+    })
+
+    const withClassLine = svc.analyzeRuntimeClipboard({
+      itemText: '物品类别: 戒指\n稀 有 度: 稀有\n【改名】锻铁戒指\n--------',
+      item: null,
+      model: null,
+      error: { code: 'INVALID_REQUEST', message: 'Unknown item' }
+    })
+    assert.equal(withClassLine.samples.runtimeUnknowns[0].category, '戒指')
+    assert.doesNotMatch(withClassLine.message, /建议|还原/)
+
+    const withoutClassLine = svc.analyzeRuntimeClipboard({
+      itemText: '【改名】神秘物体\n--------',
+      item: null,
+      model: null,
+      error: { code: 'INVALID_REQUEST', message: 'Unknown item' }
+    })
+    assert.equal(withoutClassLine.samples.runtimeUnknowns[0].category, 'unknown')
+
+    const sanitizedEmptyCat = buildSanitizedAffixPatchReport({
+      patchSignatureHash: 'c'.repeat(64),
+      serverMode: 'cn',
+      clientKind: 'wegame_cn',
+      gameVersion: '3.30.0',
+      ruleSeq: 1,
+      source: 'static_config',
+      issueFlags: ['clay_texture_mode'],
+      samples: {
+        runtimeUnknowns: [{ category: '', headerShape: '{ 测试 "" }', modPattern: '' }],
+        graphicsMods: [{ kind: 'clay_ini', target: 'poe1_production2_tc_Config.ini [DISPLAY]', detail: 'texture_quality=6' }]
+      }
+    })
+    assert.equal(sanitizedEmptyCat.source, 'static_config')
+    assert.equal(sanitizedEmptyCat.samples.runtimeUnknowns[0].category, 'unknown')
+    assert.equal(sanitizedEmptyCat.samples.graphicsMods.length, 1)
+
+    // 契约 v1.1 行内 UNC 路径与前导空白 Note: 拦截
+    assert.equal(containsForbiddenPrivacyText('prefix \\\\fileserver\\share\\a.txt'), true)
+    assert.equal(containsForbiddenPrivacyText('   Note: ~price 10 chaos'), true)
+
+    // 未定位游戏目录但 INI 命中泥人模式 -> static_config + attention
+    const iniOnly = await svc.checkInBackground({ force: true })
+    assert.equal(iniOnly.status, 'attention')
+    assert.equal(iniOnly.source, 'static_config')
+    assert.ok(iniOnly.issueFlags.includes('clay_texture_mode'))
+
+    // P2: 超时 / IO 异常 / 未知异常均收敛为 ready（不再滞留 pending 反复触发 30s 扫描）
+    const timeoutSvc = new AffixPatchDetectionService({
+      userDataPath: path.join(tempRoot, 'userDataTimeout'),
+      serverId: 'cn',
+      helperClient: {
+        available: () => true,
+        async run() {
+          throw Object.assign(new Error('helper timed out'), { code: 'LOCALIZATION_HELPER_TIMEOUT', reasonCode: 'helper_timeout' })
+        }
+      },
+      directoryResolver: async () => ({ gameDirectory: tempRoot, clientKind: 'wegame_cn', source: 'wegame_registry' })
+    })
+    const timeoutRes = await timeoutSvc.checkInBackground({ force: true })
+    assert.equal(timeoutRes.status, 'ready')
+    assert.equal(timeoutRes.compatibility, 'skipped_busy_or_legacy')
+    assert.notEqual(timeoutSvc.state.status, 'pending')
+
+    const unexpectedErrSvc = new AffixPatchDetectionService({
+      userDataPath: path.join(tempRoot, 'userDataErr'),
+      serverId: 'cn',
+      helperClient: {
+        available: () => true,
+        async run() {
+          throw Object.assign(new Error('disk read failure'), { code: 'EIO', reasonCode: 'io_error' })
+        }
+      },
+      directoryResolver: async () => ({ gameDirectory: tempRoot, clientKind: 'wegame_cn', source: 'wegame_registry' })
+    })
+    const ioErrRes = await unexpectedErrSvc.checkInBackground({ force: true })
+    assert.equal(ioErrRes.status, 'ready')
+    assert.equal(ioErrRes.compatibility, 'skipped_busy_or_legacy')
+    assert.notEqual(unexpectedErrSvc.state.status, 'pending')
+
+    // OCR 绿掩膜提示文案客观中性
+    const ocrHint = svc.reportRuntimeOcrGreenMask({ consecutiveFrames: 3, greenPixels: 180, effectiveAffixCount: 0 })
+    assert.doesNotMatch(ocrHint.message, /建议|还原|关闭/)
+
+    svc.dispose()
+    timeoutSvc.dispose()
+    unexpectedErrSvc.dispose()
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
 })

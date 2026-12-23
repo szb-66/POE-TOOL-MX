@@ -1972,7 +1972,7 @@ export class PriceCheckService {
       const hasRawMarkup = /<(?:rgba?\(|size:|#[0-9a-f]{3,8})/i.test(rawText)
       if (item?.affixFormatUnsupported === true) {
         return {
-          message: '疑似使用了未适配的词缀补丁（详细词缀头无法解析），可能导致查价丢失词缀；建议还原原版词缀文件或检查规则更新。',
+          message: '检测到未适配的词缀格式修改（详细词缀头无法解析），可能导致部分词缀无法参与查价匹配。',
           issueFlags: ['unsupported_header'],
           source: 'runtime_clipboard'
         }
@@ -1981,7 +1981,7 @@ export class PriceCheckService {
       const decoratedUnknowns = unknownStats.filter(entry => /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})|\[[^\[\]|]+\]/iu.test(String(entry?.text || '')))
       if (decoratedUnknowns.length >= 2 || (decoratedUnknowns.length >= 1 && hasRawMarkup)) {
         return {
-          message: '检测到词缀含未兼容补丁标记或异常格式，部分词缀未能参与查价；建议还原原版词缀补丁。',
+          message: '检测到词缀存在未适配标记或格式修改，可能导致部分词缀无法参与查价匹配。',
           issueFlags: hasRawMarkup ? ['raw_markup_leaked', 'unstripped_decoration'] : ['unstripped_decoration'],
           source: 'runtime_clipboard'
         }
@@ -1994,7 +1994,7 @@ export class PriceCheckService {
         const headerBlock = sep > 0 ? lines.slice(0, sep) : lines.slice(0, 5)
         if (headerBlock.some(line => !/[:：]/.test(line) && /[【】★☆✿◆●■▲▽※\uE000-\uF8FF]|<(?:rgba?\(|size:|#[0-9a-f]{3,8})/iu.test(line))) {
           return {
-            message: '疑似第三方补丁改写了物品/底材名称（含未兼容标注），导致官方市集无法识别；建议还原原版底材文本。',
+            message: '检测到物品或底材名称存在未适配修改，可能导致市集目录无法识别。',
             issueFlags: ['base_name_rewritten'],
             source: 'runtime_clipboard'
           }
