@@ -1593,6 +1593,7 @@ export function solveLockedRerollWithFullBrickMarkov({
   annulCostChaos,
   eldritchSafeAnnulCostChaos = null,
   nonFracFirstCount = 3,
+  nonFracFirstJunkCount = 0,
   nonFracSecondFullCount = 3
 }) {
   const pSuccess = pHitClean + pHitRescued
@@ -1601,15 +1602,24 @@ export function solveLockedRerollWithFullBrickMarkov({
   const useEldritchUnbrick = Number.isFinite(eldritchSafeAnnulCostChaos) && eldritchSafeAnnulCostChaos >= 0
   let unbrickAnnulCostPerTry = 0
   let pUnbrickBrickStage1 = 0
+  let unbrickAnnulsPerFullMiss = 1
 
   if (pMissFull > 0) {
     if (useEldritchUnbrick) {
       unbrickAnnulCostPerTry = pMissFull * eldritchSafeAnnulCostChaos
       pUnbrickBrickStage1 = 0
+      unbrickAnnulsPerFullMiss = 1
     } else if (Number.isFinite(annulCostChaos) && annulCostChaos >= 0) {
-      const totalRemovable = nonFracFirstCount + nonFracSecondFullCount
-      const pBrickGivenFull = totalRemovable > 0 ? nonFracFirstCount / totalRemovable : 1
-      unbrickAnnulCostPerTry = pMissFull * annulCostChaos
+      // P1-1 EXACT ABSORBING MARKOV FOR MULTI-STEP FULL-SLOT ANNULMENT WITH FIRST-SIDE JUNK:
+      // T = vulnerable non-fractured first-side TARGETS, J = non-fractured first-side JUNK, S = non-fractured second-side mods.
+      // Annulling repeats while secondSide is full (3/3): hitting J just reduces J by 1 without bricking Stage 1!
+      // By symmetry: pBrick = T / (T + S), and E[annuls] = 1 + J / (T + S + 1)!
+      const T = Math.max(0, nonFracFirstCount)
+      const J = Math.max(0, nonFracFirstJunkCount)
+      const S = Math.max(0, nonFracSecondFullCount)
+      const pBrickGivenFull = (T + S) > 0 ? T / (T + S) : 1
+      unbrickAnnulsPerFullMiss = (T + S + 1) > 0 ? 1 + (J / (T + S + 1)) : 1
+      unbrickAnnulCostPerTry = pMissFull * unbrickAnnulsPerFullMiss * annulCostChaos
       pUnbrickBrickStage1 = pMissFull * pBrickGivenFull
     } else {
       // Cannot unbrick without annulment -> treat full miss as restart
@@ -1624,7 +1634,7 @@ export function solveLockedRerollWithFullBrickMarkov({
   const expectedAttempts = 1 / pSuccess
   const expectedStage1Restarts = pBrickTotal / pSuccess
   const stage1Multiplier = 1 + expectedStage1Restarts
-  const expectedUnbrickAnnuls = pMissFull * expectedAttempts
+  const expectedUnbrickAnnuls = pMissFull * unbrickAnnulsPerFullMiss * expectedAttempts
   const expectedRescueAnnuls = annulsPerHitRescueAttempt * expectedAttempts
   const rescueAnnulCost = Number.isFinite(annulCostChaos) ? annulsPerHitRescueAttempt * annulCostChaos : 0
   const restartResetChaos = expectedStage1Restarts * Math.max(0, Number(stage1RestartResetChaos) || 0)
@@ -1659,6 +1669,7 @@ export function computeExactVeiledChaosMetrics({
   firstSideCount,
   secondSideFracCount = 0,
   veiledTarget,
+  reqOpenFirstAfter = 0,
   reqOpenSecondAfter = 0,
   priceMap,
   benchSpecs = []
@@ -1718,9 +1729,10 @@ export function computeExactVeiledChaosMetrics({
   const secondPoolW = emptyPool.filter((e) => e.modifier.affixType === secondSide).reduce((s, e) => s + e.weight, 0)
   const pExtraOnSecond = (firstPoolW + secondPoolW) > 0 ? secondPoolW / (firstPoolW + secondPoolW) : 0.5
 
-  // Forward DP for extra random draws after placing 1 veiled mod on secondSide
+  // Forward DP for extra random draws after placing 1 veiled mod on secondSide (tracks BOTH c1 and c2 for P0-1 fractured-only!)
   const countDist = rareAffixCountDistribution(maxP + maxS)
   const secondCountProb = new Map() // secondCount -> prob (conditioned on veiled mod landing on secondSide)
+  const jointCountProb = new Map() // `${c1}:${c2}` -> prob
 
   for (const { count: targetTotal, prob: cProb } of countDist) {
     let dist = new Map()
@@ -1748,48 +1760,61 @@ export function computeExactVeiledChaosMetrics({
     for (const [k, p] of dist) {
       const c2 = Number(k.split(':')[1])
       secondCountProb.set(c2, (secondCountProb.get(c2) || 0) + cProb * p)
+      jointCountProb.set(k, (jointCountProb.get(k) || 0) + cProb * p)
     }
   }
 
-  // Precompute low-tier finish bench conflict probability for extra random draws on secondSide
-  const sameSideBench = (benchSpecs || []).filter((bs) => bs && bs.affixType === secondSide && bs.groupId)
+  // Precompute low-tier finish bench conflict probability for extra random draws on BOTH sides (handles fractured-only!)
+  const secondSideBench = (benchSpecs || []).filter((bs) => bs && bs.affixType === secondSide && bs.groupId)
+  const firstSideBench = (benchSpecs || []).filter((bs) => bs && bs.affixType === firstSide && bs.groupId)
   const secondPoolEntries = emptyPool.filter((e) => e.modifier.affixType === secondSide)
-  let finishLowW = 0
-  for (const bs of sameSideBench) {
+  const firstPoolEntries = emptyPool.filter((e) => e.modifier.affixType === firstSide)
+  let finishLowSecondW = 0
+  for (const bs of secondSideBench) {
     for (const e of secondPoolEntries) {
       if (e.modifier.groupId === bs.groupId && !entrySatisfiesTargetSpec(e.modifier, e.tier, bs)) {
-        finishLowW += e.weight
+        finishLowSecondW += e.weight
       }
     }
   }
-  const pSingleExtraBenchConflict = secondPoolW > 0 ? Math.min(1, finishLowW / secondPoolW) : 0
+  let finishLowFirstW = 0
+  for (const bs of firstSideBench) {
+    for (const e of firstPoolEntries) {
+      if (e.modifier.groupId === bs.groupId && !entrySatisfiesTargetSpec(e.modifier, e.tier, bs)) {
+        finishLowFirstW += e.weight
+      }
+    }
+  }
+  const pSingleExtraSecondConflict = secondPoolW > 0 ? Math.min(1, finishLowSecondW / secondPoolW) : 0
+  const pSingleExtraFirstConflict = firstPoolW > 0 ? Math.min(1, finishLowFirstW / firstPoolW) : 0
 
-  // Now evaluate exact probabilities:
-  // - If c2 < maxSecond: we CAN craft a bench block (if blockCraft exists) before unveiling!
-  // - If c2 === maxSecond: cannot bench block; uses unblockedProbability; AND if unveil hits & reqOpenSecondAfter > 0, needs annul rescue; if unveil misses, secondSide is FULL (brick risk!).
+  // Now evaluate exact probabilities over joint (c1, c2) outcomes:
   let pHitClean = 0
   let pHitFullBlocked = 0
   let pMissFull = 0
   let pBlockApplied = 0
   let pBlockRemovedAfterHit = 0
 
-  for (const [c2, prob] of secondCountProb.entries()) {
+  for (const [k, prob] of jointCountProb.entries()) {
+    const [c1, c2] = k.split(':').map(Number)
     const canBlock = c2 < maxSecond && Boolean(unveilOpt.blockCraft)
     const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
     const pState = sidePlacementProb * prob
     const extraSecondRandom = Math.max(0, c2 - secondSideFracCount - 1)
-    const pNoFinishConflict = Math.pow(Math.max(0, 1 - pSingleExtraBenchConflict), extraSecondRandom)
+    const extraFirstRandom = Math.max(0, c1 - firstSideCount)
+    const pNoFinishConflict = Math.pow(Math.max(0, 1 - pSingleExtraSecondConflict), extraSecondRandom)
+      * Math.pow(Math.max(0, 1 - pSingleExtraFirstConflict), extraFirstRandom)
 
     if (canBlock) {
       pBlockApplied += pState
     }
 
-    const openAfterUnveil = maxSecond - c2
-    if (openAfterUnveil >= reqOpenSecondAfter) {
+    const openFirstAfter = maxFirst - c1
+    const openSecondAfter = maxSecond - c2
+    if (openFirstAfter >= reqOpenFirstAfter && openSecondAfter >= reqOpenSecondAfter) {
       pHitClean += pState * pUnveil * pNoFinishConflict
-      // If unveil hit but rolled a low-tier finish conflict, we need rescue/retry; count block removal on clean hits
       if (canBlock) pBlockRemovedAfterHit += pState * pUnveil
-    } else if (c2 >= maxSecond) {
+    } else if (openFirstAfter >= reqOpenFirstAfter && c2 >= maxSecond) {
       pHitFullBlocked += pState * pUnveil * pNoFinishConflict
     }
 

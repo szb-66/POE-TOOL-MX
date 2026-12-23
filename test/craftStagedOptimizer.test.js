@@ -267,12 +267,13 @@ test('5 词无势力防具/武器寻优：自动发现破裂底（买底/1/4自�
   const dexMod = gMods.find((m) => m.source === 'natural' && m.effectKey === '+# 敏捷' && m.craftedOptions.length > 0)
   assert.ok(lifeMod && flatPhysMod && veiledPrefix && iasMod && dexMod)
 
+  const lifeBenchTier = lifeMod.tiers.find((t) => (t.values?.[0]?.min ?? 999) <= 65 && (t.values?.[0]?.max ?? 0) >= 56) || lifeMod.tiers[4]
   const targets = [
     buildExplicitTargetEntry(dataset, gloves, 86, { modifier: flatPhysMod, minTierId: flatPhysMod.tiers[0].id }),
-    buildExplicitTargetEntry(dataset, gloves, 86, { modifier: lifeMod, minTierId: lifeMod.tiers[1].id }), // T2 Life (essence-satisfiable)
+    buildExplicitTargetEntry(dataset, gloves, 86, { modifier: lifeMod, minTierId: lifeBenchTier.id }), // Bench-satisfiable Life (prefix finish!)
     buildExplicitTargetEntry(dataset, gloves, 86, { modifier: veiledPrefix, minTierId: veiledPrefix.tiers[0].id }),
     buildExplicitTargetEntry(dataset, gloves, 86, { modifier: iasMod, minTierId: iasMod.tiers[1].id }), // T2 IAS (Zeal essence-satisfiable)
-    buildExplicitTargetEntry(dataset, gloves, 86, { modifier: dexMod, minTierId: dexMod.craftedOptions[0].id, isCraftedOnSource: true })
+    buildExplicitTargetEntry(dataset, gloves, 86, { modifier: dexMod, minTierId: dexMod.tiers[1].id }) // T2 Dex (suffix core!)
   ]
 
   const prices = buildBaselinePriceMap()

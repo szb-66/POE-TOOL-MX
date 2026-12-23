@@ -27,6 +27,7 @@ import {
   canonicalResourceId,
   createFastRng,
   entrySatisfiesTargetSpec,
+  listCandidateBlockingBenchCrafts,
   priceCostList,
   resolve330MetaCraftCost,
   resolveUnitChaos,
@@ -1126,7 +1127,8 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
     useImprint = false,
     reqOpenP = 0,
     reqOpenS = 0,
-    isolateCleanRare = false
+    isolateCleanRare = false,
+    padToFourModsForFracture = false
   } = policy
 
   const targetPCount = targetSpecs.filter((s) => s.affixType === 'prefix').length
@@ -1203,6 +1205,11 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
     }
 
     if (!requireRegal) return state
+
+    // P1-3b: When preparing a 4-mod rare for Fracturing Orb, legally Augment a 1-mod magic item to 2-mod magic BEFORE Regal!
+    if (padToFourModsForFracture && state.rarity === 'magic' && state.prefixes.length + state.suffixes.length === 1) {
+      runner.applyAugmentation(state, false)
+    }
 
     runner.applyRegal(state, useFoulbornRegal)
     const needsCleanup = () => {
@@ -1369,6 +1376,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
   const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
   const secondKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
   const firstKey = firstSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const maxFirst = runner.base.maxAffixes[firstSide]
   const maxSecond = runner.base.maxAffixes[secondSide]
 
   if (stage2.mode === 'eldritch-mdp') {
@@ -1544,7 +1552,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
       else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
 
-      const res = runner.applyVeiledExaltAndUnveil(state, secondSide, veiledTarget, blockCraft)
+      const res = runner.applyVeiledExaltedAndUnveil(state, secondSide, veiledTarget, blockCraft)
       if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
         return { done: false, brickedStage1: true }
       }
@@ -1613,7 +1621,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
         else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
 
-        const vRes = runner.applyVeiledExaltAndUnveil(state, secondSide, specB, blockCraft)
+        const vRes = runner.applyVeiledExaltedAndUnveil(state, secondSide, specB, blockCraft)
         if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
           return { done: false, brickedStage1: true }
         }
@@ -1636,6 +1644,15 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
 
       if (step2b.kind === 'slam') {
         const { specA, specB, slamKind, blockCraft = null, reqOpenAfter = 0, useEldritchAnnulRetry = false } = step2b
+        // Short-circuit if Step 2a already rolled BOTH specA and specB cleanly!
+        if (
+          stateMatchesSpec(state, specA, runner.dataset).matched
+          && stateMatchesSpec(state, specB, runner.dataset).matched
+          && (maxSecond - state[secondKey].length) >= reqOpenAfter
+          && stateReadyForFinish(state, finish, runner.dataset)
+        ) {
+          return { done: true, brickedStage1: false }
+        }
         let slamGuard = 0
         while (slamGuard++ < 5000) {
           let appliedBlock = false
@@ -1699,6 +1716,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       veiledTarget = null,
       blockCraft = null,
       reqOpenAfter = 0,
+      reqOpenFirstAfter = 0,
       resSwapPlan = null,
       useEldritchUnbrick = false
     } = stage2
@@ -1711,7 +1729,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         if (craftedAffixes(state).some((a) => a.affixType === secondSide)) {
           runner.applyBenchRemoveCrafted(state)
         }
-        if (state[secondKey].length >= maxSecond) {
+        // P1-1: Loop annulments while secondSide remains full (e.g. if annul removes a firstSide junk mod)
+        let unbrickGuard = 0
+        while (state[secondKey].length >= maxSecond && unbrickGuard++ < 10) {
           if (useEldritchUnbrick && runner.supportsEldritch) {
             runner.applyEldritchDominance(state, secondSide)
             runner.applyEldritchAnnul(state)
@@ -1722,6 +1742,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
             }
           }
         }
+        if (state[secondKey].length >= maxSecond) {
+          return { done: false, brickedStage1: true }
+        }
       }
 
       // Apply lock
@@ -1729,6 +1752,25 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
       } else if (lockKind === 'bench-lock' && lockMetaId) {
         runner.applyBenchMeta(state, lockMetaId)
+      }
+
+      const firstSlotsOk = () => (maxFirst - state[firstKey].length) >= reqOpenFirstAfter
+      const secondSlotsOk = () => (maxSecond - state[secondKey].length) >= reqOpenAfter
+      const tryRescueOpenSlots = () => {
+        const lackFirst = !firstSlotsOk()
+        const lackSecond = !secondSlotsOk()
+        if (!lackFirst && !lackSecond) return { bricked: false, acted: false }
+        if (useEldritchUnbrick && runner.supportsEldritch && (lackFirst !== lackSecond)) {
+          const lackSide = lackSecond ? secondSide : firstSide
+          runner.applyEldritchDominance(state, lackSide)
+          runner.applyEldritchAnnul(state)
+          return { bricked: false, acted: true }
+        }
+        runner.applyAnnulment(state)
+        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+          return { bricked: true, acted: true }
+        }
+        return { bricked: false, acted: true }
       }
 
       if (stage2.mode === 'locked-harvest') {
@@ -1742,8 +1784,8 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
               state,
               targetSpecs,
               opportunisticBenchSpecs,
-              secondSide === 'prefix' ? reqOpenAfter : 0,
-              secondSide === 'suffix' ? reqOpenAfter : 0,
+              secondSide === 'prefix' ? reqOpenAfter : reqOpenFirstAfter,
+              secondSide === 'suffix' ? reqOpenAfter : reqOpenFirstAfter,
               runner,
               resSwapPlan
             )
@@ -1752,7 +1794,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
           if (!m.matched || !stateReadyForFinish(state, finish, runner.dataset)) return { ok: false, ready: false }
           return {
             ok: true,
-            ready: (maxSecond - state[secondKey].length) >= reqOpenAfter,
+            ready: secondSlotsOk() && firstSlotsOk(),
             swapSibling: m.swapSibling,
             swapAffix: m.swapAffix
           }
@@ -1763,19 +1805,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
           applyResSwapIfNeeded(runner, state, resSwapPlan, cur.swapSibling, cur.swapAffix)
           return { done: true, brickedStage1: false }
         }
-        if (useEldritchUnbrick && runner.supportsEldritch) {
-          runner.applyEldritchDominance(state, secondSide)
-          runner.applyEldritchAnnul(state)
-          const rec = checkHarvest()
-          if (rec.ok && rec.ready) {
-            applyResSwapIfNeeded(runner, state, resSwapPlan, rec.swapSibling, rec.swapAffix)
-            return { done: true, brickedStage1: false }
-          }
-        } else if ((maxSecond - state[secondKey].length) < reqOpenAfter) {
-          runner.applyAnnulment(state)
-          if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-            return { done: false, brickedStage1: true }
-          }
+        const rescue = tryRescueOpenSlots()
+        if (rescue.bricked) return { done: false, brickedStage1: true }
+        if (rescue.acted) {
           const rec = checkHarvest()
           if (rec.ok && rec.ready) {
             applyResSwapIfNeeded(runner, state, resSwapPlan, rec.swapSibling, rec.swapAffix)
@@ -1789,7 +1821,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
           return { done: false, brickedStage1: true }
         }
         if (!res.hit) {
-          if (res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
+          if (lockKind !== 'fractured-only' && res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
             return { done: false, brickedStage1: true }
           }
           continue
@@ -1797,21 +1829,13 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         if (res.blocked && craftedAffixes(state).length > 0) {
           runner.applyBenchRemoveCrafted(state)
         }
-        if ((maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+        if (secondSlotsOk() && firstSlotsOk() && stateReadyForFinish(state, finish, runner.dataset)) {
           return { done: true, brickedStage1: false }
         }
-        if (useEldritchUnbrick && runner.supportsEldritch) {
-          runner.applyEldritchDominance(state, secondSide)
-          runner.applyEldritchAnnul(state)
-          if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-            return { done: true, brickedStage1: false }
-          }
-        } else if ((maxSecond - state[secondKey].length) < reqOpenAfter) {
-          runner.applyAnnulment(state)
-          if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-            return { done: false, brickedStage1: true }
-          }
-          if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+        const rescue = tryRescueOpenSlots()
+        if (rescue.bricked) return { done: false, brickedStage1: true }
+        if (rescue.acted) {
+          if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && secondSlotsOk() && firstSlotsOk() && stateReadyForFinish(state, finish, runner.dataset)) {
             return { done: true, brickedStage1: false }
           }
         }
@@ -1897,27 +1921,31 @@ function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
       throw new IllegalCraftActionError('自制破溃策略缺少前置 4 词准备步骤')
     }
 
-    // If Alt+Aug+Regal produced a 2-mod or 3-mod rare, pad to exact 4 mods (Aug before Regal already handled; add cheap bench craft for 4th mod)
+    // P1-3b: Legally pad to exact 4 mods on rare item before Fracturing Orb!
+    // (1-mod magic is augmented to 2-mod BEFORE Regal in executeAltAugRegalPolicy;
+    //  here 3-mod rare uses the cheapest real bench craft on benchable bases, or Exalted Orb on Jewels!)
     if (exactFourModRare) {
-      if (state.prefixes.length + state.suffixes.length === 2) {
-        runner.charge('currency:augmentation', '增幅石', 1)
-        const pool = runner.mainPool()
-        runner.addOneFromCompiled(pool, state)
+      while (state.prefixes.length + state.suffixes.length < 3) {
+        runner.applyExalt(state, false)
       }
       if (state.prefixes.length + state.suffixes.length === 3) {
-        runner.charge('currency:alchemy', '点金石', 1)
-        const side = state.prefixes.length < runner.maxP ? 'prefix' : 'suffix'
-        state[side === 'prefix' ? 'prefixes' : 'suffixes'].push({
-          goalId: 'bench:filler',
-          modifierId: 'bench:filler',
-          tierId: 'bench:filler',
-          groupId: 'bench:filler',
-          affixType: side,
-          source: 'crafted',
-          fractured: false,
-          metaCraft: false,
-          valueRanges: []
-        })
+        if (runner.supportsBench) {
+          const occupied = new Set([...state.prefixes, ...state.suffixes].map((a) => a.groupId))
+          const cands = listCandidateBlockingBenchCrafts(runner.dataset, runner.base, runner.itemLevel, occupied, runner.priceMap)
+            .filter((c) => {
+              const sideKey = c.affixType === 'prefix' ? 'prefixes' : 'suffixes'
+              return state[sideKey].length < runner.base.maxAffixes[c.affixType]
+            })
+            .sort((a, b) => a.chaosCost - b.chaosCost)
+          if (cands.length > 0) {
+            const pick = cands[0]
+            runner.applyBenchCraftOption(state, pick.modifier, pick.option, pick.cost)
+          } else {
+            runner.applyExalt(state, false)
+          }
+        } else {
+          runner.applyExalt(state, false)
+        }
       }
     }
 

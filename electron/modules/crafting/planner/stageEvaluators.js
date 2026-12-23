@@ -440,6 +440,55 @@ const DUAL_STAT_TEMPLATE_EXPANSIONS = Object.freeze({
   '# 全属性': ['# 力量', '# 敏捷', '# 智慧']
 })
 
+export function areSplitMergedTemplatesEquivalent(tplA, tplB) {
+  if (!tplA || !tplB) return false
+  if (tplA === tplB) return true
+  const linesA = tplA.split('\n')
+  const linesB = tplB.split('\n')
+  let single = null
+  let pair = null
+  if (linesA.length === 1 && linesB.length === 2) {
+    single = linesA[0]
+    pair = linesB
+  } else if (linesA.length === 2 && linesB.length === 1) {
+    single = linesB[0]
+    pair = linesA
+  } else {
+    return false
+  }
+  const [l1, l2] = pair
+  if (!l1 || !l2 || l1 === l2) return false
+  let preLen = 0
+  const minLen = Math.min(l1.length, l2.length)
+  while (preLen < minLen && l1[preLen] === l2[preLen]) preLen += 1
+  let sufLen = 0
+  while (sufLen < minLen - preLen && l1[l1.length - 1 - sufLen] === l2[l2.length - 1 - sufLen]) sufLen += 1
+  const pre = l1.slice(0, preLen)
+  const suf = sufLen > 0 ? l1.slice(l1.length - sufLen) : ''
+  const m1 = l1.slice(preLen, l1.length - sufLen)
+  const m2 = l2.slice(preLen, l2.length - sufLen)
+  if (!m1 || !m2) return false
+  return (
+    single === `${pre}${m1}和${m2}${suf}`
+    || single === `${pre}${m1}与${m2}${suf}`
+    || single === `${pre}${m2}和${m1}${suf}`
+    || single === `${pre}${m2}与${m1}${suf}`
+  )
+}
+
+export function valuesMeetThresholdEquivalent(actualValues, requiredValues) {
+  const a = Array.isArray(actualValues) ? actualValues : []
+  const r = Array.isArray(requiredValues) ? requiredValues : []
+  if (a.length === r.length) return valuesMeetThreshold(a, r)
+  if (a.length === 1 && r.length === 2) {
+    return valuesMeetThreshold([a[0]], [r[0]]) && valuesMeetThreshold([a[0]], [r[1]])
+  }
+  if (a.length === 2 && r.length === 1) {
+    return valuesMeetThreshold([a[0]], [r[0]]) && valuesMeetThreshold([a[1]], [r[0]])
+  }
+  return false
+}
+
 export function expandDualStatEffects(text, values = []) {
   const tpl = normalizeStatEffectKey(text)
   const expanded = DUAL_STAT_TEMPLATE_EXPANSIONS[tpl]
@@ -561,13 +610,20 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
   const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
 
   // Effect-First Discovery: find ALL modifiers on this base providing the exact same effectTemplate across ALL sources!
+  // P1-3c: Also include same-group split/merged equivalent templates (e.g. 2-line crafted minion atk/cast speed <-> 1-line natural merged)!
+  const isEquivalentCandMod = (cand, candTpl) => (
+    cand.goalId === rawModifier.goalId
+    || candTpl === effectTemplate
+    || Boolean(cand.groupId && rawModifier.groupId && cand.groupId === rawModifier.groupId && areSplitMergedTemplatesEquivalent(candTpl, effectTemplate))
+  )
+
   const sameEffectMods = scopedMods.filter((cand) => {
     if (cand.affixType !== rawModifier.affixType) return false
     const candTpl = normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text || cand.craftedOptions?.[0]?.text)
-    return cand.goalId === rawModifier.goalId || candTpl === effectTemplate
+    return isEquivalentCandMod(cand, candTpl)
   })
 
-  // Find cheapest qualifying bench craft option (exact same effect OR dual-stat bench craft providing this effect!)
+  // Find cheapest qualifying bench craft option (exact same effect, split/merged same-group, OR dual-stat bench craft!)
   const benchCandidates = []
   const seenBenchKey = new Set()
   const collectBench = (mod, isDualMatch = false) => {
@@ -578,7 +634,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       if (seenBenchKey.has(key)) continue
       let ok = false
       if (!isDualMatch) {
-        ok = valuesMeetThreshold(option.values, requiredValues)
+        ok = valuesMeetThresholdEquivalent(option.values, requiredValues)
       } else {
         const comps = expandDualStatEffects(option.text, option.values)
         ok = comps.some((c) => c.effectTemplate === effectTemplate && valuesMeetThreshold(c.values, requiredValues))
@@ -600,7 +656,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
   for (const other of (dataset.modifiers ?? [])) {
     if (other === rawModifier || other.affixType !== rawModifier.affixType || !other.craftedOptions?.length) continue
     const otherTpl = normalizeStatEffectKey(other.effectKey || other.tiers?.[0]?.text || other.craftedOptions?.[0]?.text)
-    if (otherTpl === effectTemplate) {
+    if (isEquivalentCandMod(other, otherTpl)) {
       collectBench(other, false)
     } else if (DUAL_STAT_TEMPLATE_EXPANSIONS[otherTpl]?.includes(effectTemplate)) {
       collectBench(other, true)
@@ -618,12 +674,12 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     for (const essMod of scopedMods) {
       if (essMod.source !== 'essence' || essMod.affixType !== rawModifier.affixType) continue
       if (!modifierMatchesBase(essMod, base, normalVariant)) continue
-      const sameMod = essMod.goalId === rawModifier.goalId || normalizeStatEffectKey(essMod.effectKey || essMod.tiers?.[0]?.text) === effectTemplate
-      if (!sameMod) continue
+      const essTpl = normalizeStatEffectKey(essMod.effectKey || essMod.tiers?.[0]?.text)
+      if (!isEquivalentCandMod(essMod, essTpl)) continue
       for (const tier of essMod.tiers ?? []) {
         if (!tier.sourceItem) continue
         if (Number(tier.sourceItem.minimumItemLevel || 1) > itemLevel) continue
-        if (!valuesMeetThreshold(tier.values, requiredValues)) continue
+        if (!valuesMeetThresholdEquivalent(tier.values, requiredValues)) continue
         const cost = [{ resourceId: `essence:${tier.sourceItem.id}`, resourceName: tier.sourceItem.name, amount: 1 }]
         const priced = priceCostList(cost, priceMap)
         matchingEssences.push({
@@ -662,14 +718,14 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       if (!['natural', 'delve'].includes(cand.source)) continue
       const candInfs = cand.influences ?? []
       const candTpl = normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text)
-      const sameStat = cand.goalId === rawModifier.goalId || candTpl === effectTemplate
+      const sameStat = isEquivalentCandMod(cand, candTpl)
 
       if (candInfs.length === 0) {
         if (!modifierCanSpawn(cand, base, itemLevel, normalVariant)) continue
         for (const tier of cand.tiers ?? []) {
           if (tier.requiredLevel <= itemLevel && tier.weight > 0) {
             totalNormalSideWeight += tier.weight
-            if (sameStat && valuesMeetThreshold(tier.values, requiredValues)) {
+            if (sameStat && valuesMeetThresholdEquivalent(tier.values, requiredValues)) {
               hasNonInfluencedNatural = true
               nonInfluencedWeight += tier.weight
               if (cand.source === 'natural' && !canonicalNaturalModifier) {
@@ -686,7 +742,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
             const elevOk = isElevated && tier.tier === 1 && Number(tier.weight) === 0
               && (cand.tiers ?? []).some((t2) => t2.tier === 2 && t2.requiredLevel <= itemLevel)
             if ((tier.requiredLevel <= itemLevel && tier.weight > 0) || elevOk) {
-              if (valuesMeetThreshold(tier.values, requiredValues)) {
+              if (valuesMeetThresholdEquivalent(tier.values, requiredValues)) {
                 qualifyingInfluenceSet.add(inf)
                 influencedWeightByInf.set(inf, (influencedWeightByInf.get(inf) || 0) + Math.max(0, Number(tier.weight) || 0))
               }
@@ -704,10 +760,11 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     for (const cand of scopedMods) {
       if (cand.source !== 'veiled' || cand.affixType !== rawModifier.affixType) continue
       if (!modifierMatchesBase(cand, base, normalVariant)) continue
-      const sameStat = cand.goalId === rawModifier.goalId || normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text) === effectTemplate
+      const candTpl = normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text)
+      const sameStat = isEquivalentCandMod(cand, candTpl)
       if (!sameStat) continue
       const tiers = (cand.tiers ?? []).filter(
-        (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && !isSyndicateMemberVeiledEntry(cand, tier) && valuesMeetThreshold(tier.values, requiredValues)
+        (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && !isSyndicateMemberVeiledEntry(cand, tier) && valuesMeetThresholdEquivalent(tier.values, requiredValues)
       )
       if (tiers.length) {
         hasVeiledUnveil = true
@@ -821,9 +878,15 @@ export function entrySatisfiesTargetSpec(modifier, tier, spec) {
     || modifier.id === spec.modifierId
     || (spec.sourceModifierId && modifier.id === spec.sourceModifierId)
   const candTpl = normalizeStatEffectKey(modifier.effectKey || tier.text)
-  const sameEffect = sameGoal || candTpl === spec.effectTemplate
+  const sameSplitMerged = Boolean(
+    modifier.groupId
+    && spec.groupId
+    && modifier.groupId === spec.groupId
+    && areSplitMergedTemplatesEquivalent(candTpl, spec.effectTemplate)
+  )
+  const sameEffect = sameGoal || candTpl === spec.effectTemplate || sameSplitMerged
   if (sameEffect) {
-    return valuesMeetThreshold(tier.values ?? [], spec.requiredValues)
+    return valuesMeetThresholdEquivalent(tier.values ?? [], spec.requiredValues)
   }
   // Dual-stat / hybrid crafted or unveiled affixes (e.g. "+(13-15)% 火焰与混沌抗性", "+(17-20)% 火焰与冰霜抗性")
   if (modifier.source === 'crafted' || modifier.source === 'veiled') {
@@ -853,13 +916,18 @@ export function affixSatisfiesTargetSpec(affix, spec, dataset) {
     if (tier) return entrySatisfiesTargetSpec(mod, tier, spec)
   }
   if (Array.isArray(affix.valueRanges) && affix.valueRanges.length) {
-    if (affix.valueRanges.length === spec.requiredValues.length) {
-      const sameId = affix.goalId === spec.goalId
-        || affix.modifierId === spec.modifierId
-        || (spec.sourceModifierId && affix.modifierId === spec.sourceModifierId)
-      const sameText = sameId || normalizeStatEffectKey(affix.text || affix.rolledText) === spec.effectTemplate
-      if (sameText && valuesMeetThreshold(affix.valueRanges, spec.requiredValues)) return true
-    }
+    const sameId = affix.goalId === spec.goalId
+      || affix.modifierId === spec.modifierId
+      || (spec.sourceModifierId && affix.modifierId === spec.sourceModifierId)
+    const affixTpl = normalizeStatEffectKey(affix.text || affix.rolledText)
+    const sameSplitMerged = Boolean(
+      affix.groupId
+      && spec.groupId
+      && affix.groupId === spec.groupId
+      && areSplitMergedTemplatesEquivalent(affixTpl, spec.effectTemplate)
+    )
+    const sameText = sameId || affixTpl === spec.effectTemplate || sameSplitMerged
+    if (sameText && valuesMeetThresholdEquivalent(affix.valueRanges, spec.requiredValues)) return true
     if (affix.source === 'crafted' || affix.source === 'veiled') {
       const comps = expandDualStatEffects(affix.text || affix.rolledText, affix.valueRanges)
       if (comps.some((c) => c.effectTemplate === spec.effectTemplate && valuesMeetThreshold(c.values, spec.requiredValues))) {
@@ -2119,16 +2187,75 @@ export function solveEldritchImplicits(dataset, base, itemLevel, eldritchTargets
 export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpecs, priceMap = {}, maxResults = 6) {
   if (!targetSpecs?.length) return []
   const needsGem = targetSpecs.some((t) => t.modifier?.source === 'delve' || t.tags?.includes('gem'))
+
+  let baseP = 0
+  let baseS = 0
+  const preOccupiedGroups = new Set()
+  if (variant?.kind === 'fractured' && variant?.fracturedTierId) {
+    const loc = findTierById(dataset, variant.fracturedTierId)
+    if (loc?.modifier) {
+      if (loc.modifier.affixType === 'prefix') baseP = 1
+      else baseS = 1
+      if (loc.modifier.groupId) preOccupiedGroups.add(loc.modifier.groupId)
+    }
+  }
+
   const emptyState = {
     rarity: 'rare',
-    prefixes: [],
-    suffixes: [],
+    prefixes: baseP ? [{ groupId: [...preOccupiedGroups][0], fractured: true }] : [],
+    suffixes: baseS ? [{ groupId: [...preOccupiedGroups][0], fractured: true }] : [],
     influences: variant?.influences ?? [],
     meta: {}
   }
   const sources = needsGem ? ['natural', 'delve', ...(variant?.influences ?? [])] : ['natural', ...(variant?.influences ?? [])]
   const rawPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources })
   if (!rawPool.length) return []
+
+  const maxP = base?.maxAffixes?.prefix ?? 3
+  const maxS = base?.maxAffixes?.suffix ?? 3
+  const rareCountDist = (maxP + maxS) <= 4
+    ? [{ total: 3, p: 0.65 }, { total: 4, p: 0.35 }]
+    : [{ total: 4, p: 8 / 12 }, { total: 5, p: 3 / 12 }, { total: 6, p: 1 / 12 }]
+
+  // Pre-compile pool entries with target bitmask & side/group metadata for fast exact side-wise scoring!
+  const pTargetIdxs = []
+  const sTargetIdxs = []
+  const targetGroupIds = targetSpecs.map((sp) => sp.groupId || sp.modifier?.groupId || sp.goalId)
+  for (let i = 0; i < targetSpecs.length; i += 1) {
+    if (targetSpecs[i].affixType === 'prefix') pTargetIdxs.push(i)
+    else sTargetIdxs.push(i)
+  }
+
+  const compiledPool = []
+  for (const entry of rawPool) {
+    const isDelve = entry.modifier.source === 'delve'
+    const isDelveGem = isDelve && entry.modifier.tags.includes('gem')
+    const isPrefix = entry.modifier.affixType === 'prefix'
+    const gid = entry.modifier.groupId || entry.modifier.id
+    let hitMask = 0
+    let groupMask = 0
+    for (let i = 0; i < targetSpecs.length; i += 1) {
+      if (entry.modifier.affixType !== targetSpecs[i].affixType) continue
+      if (gid === targetGroupIds[i] || (targetSpecs[i].equivalentGroupIds?.includes(gid))) {
+        groupMask |= (1 << i)
+      }
+      if (entrySatisfiesTargetSpec(entry.modifier, entry.tier, targetSpecs[i])) {
+        hitMask |= (1 << i)
+        groupMask |= (1 << i)
+      }
+    }
+    compiledPool.push({
+      modifier: entry.modifier,
+      tier: entry.tier,
+      weight: entry.weight,
+      isDelve,
+      isDelveGem,
+      isPrefix,
+      gid,
+      hitMask,
+      groupMask
+    })
+  }
 
   // Filter usable fossils (exclude destructive/corrupting/unpredictable specials like bloodstained, fractured, hollow, glyphic, tangled, gilded)
   const candidateFossils = []
@@ -2154,40 +2281,201 @@ export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpe
     if (p.valid) resonatorPriceBySockets.set(res.sockets, { resonator: res, unitChaos: p.unitChaos })
   }
 
-  const scoreCombo = (fossilEntries) => {
+  // Exact without-replacement side hit probability for m <= 3 targets drawn across `draws` picks from `groupCount` ModGroups.
+  // Explicitly captures deterministic ModGroup exhaustion when `draws >= groupCount`!
+  const evalSideHitProb = (sideTotalW, groupCount, sideTargets, draws) => {
+    const m = sideTargets.length
+    if (m === 0) return 1
+    if (draws < m || groupCount < m) return 0
+    let tierRatioProd = 1
+    let sumTargetGroupW = 0
+    for (let i = 0; i < m; i += 1) {
+      const { groupW, hitW } = sideTargets[i]
+      if (!(hitW > 0) || !(groupW > 0)) return 0
+      tierRatioProd *= Math.min(1, hitW / groupW)
+      sumTargetGroupW += groupW
+    }
+    // Exhaustion: drawing >= total surviving ModGroups guarantees hitting EVERY surviving ModGroup!
+    if (draws >= groupCount) {
+      return tierRatioProd
+    }
+    const otherGroups = Math.max(0, groupCount - m)
+    const otherTotalW = Math.max(0, sideTotalW - sumTargetGroupW)
+    const fullMask = (1 << m) - 1
+    let dp = new Float64Array(1 << m)
+    dp[0] = 1
+    for (let step = 0; step < draws; step += 1) {
+      const next = new Float64Array(1 << m)
+      for (let mask = 0; mask <= fullMask; mask += 1) {
+        const curP = dp[mask]
+        if (!(curP > 1e-15)) continue
+        let hitCount = 0
+        let remTargetW = 0
+        for (let i = 0; i < m; i += 1) {
+          if (mask & (1 << i)) hitCount += 1
+          else remTargetW += sideTargets[i].groupW
+        }
+        const junkDrawn = step - hitCount
+        if (junkDrawn > otherGroups) continue
+        const remOtherW = otherGroups > 0
+          ? otherTotalW * ((otherGroups - junkDrawn) / otherGroups)
+          : 0
+        const denom = remOtherW + remTargetW
+        if (!(denom > 0)) continue
+        if (remOtherW > 0 && junkDrawn < otherGroups) {
+          next[mask] += curP * (remOtherW / denom)
+        }
+        for (let i = 0; i < m; i += 1) {
+          if (mask & (1 << i)) continue
+          next[mask | (1 << i)] += curP * (sideTargets[i].groupW / denom)
+        }
+      }
+      dp = next
+    }
+    return dp[fullMask] * tierRatioProd
+  }
+
+  // Exact 6-step slot DP computing (kp, ks) distribution under PoE 1 4/5/6 rare affix count + side weight / exhaustion dynamics!
+  const computeSideDrawDist = (totalWP, gP, totalWS, gS) => {
+    const maxDrawP = Math.min(maxP - baseP, gP)
+    const maxDrawS = Math.min(maxS - baseS, gS)
+    const stride = 4
+    const finalDist = new Float64Array(16)
+    const maxExtra = Math.max(...rareCountDist.map((d) => d.total)) - (baseP + baseS)
+
+    let dp = new Float64Array(16)
+    dp[0] = 1
+    for (let step = 0; step <= maxExtra; step += 1) {
+      const curTotal = baseP + baseS + step
+      for (const entry of rareCountDist) {
+        if (entry.total === curTotal) {
+          for (let idx = 0; idx < 16; idx += 1) finalDist[idx] += dp[idx] * entry.p
+        }
+      }
+      if (step === maxExtra) break
+      const next = new Float64Array(16)
+      for (let kp = 0; kp <= maxDrawP; kp += 1) {
+        const ks = step - kp
+        if (ks < 0 || ks > maxDrawS) continue
+        const p = dp[kp * stride + ks]
+        if (!(p > 1e-15)) continue
+        const canP = kp < maxDrawP
+        const canS = ks < maxDrawS
+        if (!canP && !canS) {
+          next[kp * stride + ks] += p
+          continue
+        }
+        const remWP = canP ? totalWP * ((gP - kp) / Math.max(1, gP)) : 0
+        const remWS = canS ? totalWS * ((gS - ks) / Math.max(1, gS)) : 0
+        const denom = remWP + remWS
+        if (!(denom > 0)) {
+          next[kp * stride + ks] += p
+          continue
+        }
+        if (canP && remWP > 0) next[(kp + 1) * stride + ks] += p * (remWP / denom)
+        if (canS && remWS > 0) next[kp * stride + (ks + 1)] += p * (remWS / denom)
+      }
+      dp = next
+    }
+    return finalDist
+  }
+
+  const scoreCombo = (fossilEntries, allowEmpty = false) => {
     const sockets = fossilEntries.length
-    const resInfo = resonatorPriceBySockets.get(sockets)
-    if (!resInfo) return null
+    let resInfo = null
+    if (!allowEmpty) {
+      resInfo = resonatorPriceBySockets.get(sockets)
+      if (!resInfo) return null
+    }
     const fossils = fossilEntries.map((e) => e.def)
     const hasFaceted = fossils.some((f) => f.special === 'faceted')
-    if (targetSpecs.some((s) => s.modifier?.source === 'delve') && !hasFaceted) return null
+    if (!allowEmpty && targetSpecs.some((s) => s.modifier?.source === 'delve') && !hasFaceted) return null
 
-    let totalPoolW = 0
-    const hitWeights = new Array(targetSpecs.length).fill(0)
+    let totalWP = 0
+    let totalWS = 0
+    const groupsP = new Set()
+    const groupsS = new Set()
+    const hitWeights = new Float64Array(targetSpecs.length)
+    const groupWeights = new Float64Array(targetSpecs.length)
 
-    for (const entry of rawPool) {
-      if (entry.modifier.source === 'delve' && (!hasFaceted || !entry.modifier.tags.includes('gem'))) continue
-      const mult = fossilWeightMultiplier(entry.modifier, entry.tier, fossils)
+    for (let idx = 0; idx < compiledPool.length; idx += 1) {
+      const entry = compiledPool[idx]
+      if (entry.isDelve && (!hasFaceted || !entry.isDelveGem)) continue
+      const mult = fossils.length ? fossilWeightMultiplier(entry.modifier, entry.tier, fossils) : 1
       if (!(mult > 0)) continue
       const w = entry.weight * mult
-      totalPoolW += w
-      for (let i = 0; i < targetSpecs.length; i += 1) {
-        if (entrySatisfiesTargetSpec(entry.modifier, entry.tier, targetSpecs[i])) {
-          hitWeights[i] += w
+      if (entry.isPrefix) {
+        totalWP += w
+        groupsP.add(entry.gid)
+      } else {
+        totalWS += w
+        groupsS.add(entry.gid)
+      }
+      if (entry.groupMask) {
+        let gm = entry.groupMask
+        while (gm) {
+          const bit = gm & -gm
+          const tIdx = Math.clz32(bit) ^ 31
+          groupWeights[tIdx] += w
+          gm ^= bit
+        }
+      }
+      if (entry.hitMask) {
+        let hm = entry.hitMask
+        while (hm) {
+          const bit = hm & -hm
+          const tIdx = Math.clz32(bit) ^ 31
+          hitWeights[tIdx] += w
+          hm ^= bit
         }
       }
     }
 
-    if (!(totalPoolW > 0) || hitWeights.some((hw) => !(hw > 0))) return null
-
-    // Approximate joint hit probability for ~2.2 draws per side (4.4 total mods)
-    let approxJointProb = 1
-    for (let i = 0; i < hitWeights.length; i += 1) {
-      const share = Math.min(0.95, (hitWeights[i] / totalPoolW) * 3.8)
-      approxJointProb *= share
+    for (let i = 0; i < targetSpecs.length; i += 1) {
+      if (!(hitWeights[i] > 0) || !(groupWeights[i] > 0)) return null
     }
+
+    const gP = groupsP.size
+    const gS = groupsS.size
+    const pTargets = pTargetIdxs.map((i) => ({ groupW: groupWeights[i], hitW: hitWeights[i] }))
+    const sTargets = sTargetIdxs.map((i) => ({ groupW: groupWeights[i], hitW: hitWeights[i] }))
+
+    // Compute blocking metrics specifically on the target-bearing side(s)!
+    let targetSideOtherGroups = 0
+    let targetSideOtherW = 0
+    if (pTargets.length > 0) {
+      targetSideOtherGroups += Math.max(0, gP - pTargets.length)
+      targetSideOtherW += Math.max(0, totalWP - pTargets.reduce((s, t) => s + t.groupW, 0))
+    }
+    if (sTargets.length > 0) {
+      targetSideOtherGroups += Math.max(0, gS - sTargets.length)
+      targetSideOtherW += Math.max(0, totalWS - sTargets.reduce((s, t) => s + t.groupW, 0))
+    }
+
+    // Precompute side hit probs for k = 0..3
+    const pHitByK = [0, 1, 2, 3].map((k) => evalSideHitProb(totalWP, gP, pTargets, k))
+    const sHitByK = [0, 1, 2, 3].map((k) => evalSideHitProb(totalWS, gS, sTargets, k))
+    const drawDist = computeSideDrawDist(totalWP, gP, totalWS, gS)
+
+    let approxJointProb = 0
+    for (let kp = 0; kp <= 3; kp += 1) {
+      const pp = pHitByK[kp]
+      if (!(pp > 0)) continue
+      for (let ks = 0; ks <= 3; ks += 1) {
+        const sp = sHitByK[ks]
+        if (!(sp > 0)) continue
+        const dp = drawDist[kp * 4 + ks]
+        if (dp > 0) approxJointProb += dp * pp * sp
+      }
+    }
+    if (!(approxJointProb > 0)) return null
+
+    if (allowEmpty) {
+      return { approxJointProb, targetSideOtherGroups, targetSideOtherW }
+    }
+
     const attemptChaos = resInfo.unitChaos + fossilEntries.reduce((s, f) => s + f.unitChaos, 0)
-    const estExpectedChaos = attemptChaos / Math.max(1e-9, approxJointProb)
+    const estExpectedChaos = attemptChaos / Math.max(1e-12, approxJointProb)
 
     return {
       sockets,
@@ -2196,6 +2484,8 @@ export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpe
       attemptChaos,
       approxJointProb,
       estExpectedChaos,
+      targetSideOtherGroups,
+      targetSideOtherW,
       costs: [
         { resourceId: `resonator:${resInfo.resonator.id}`, resourceName: resInfo.resonator.name, amount: 1 },
         ...fossils.map((f) => ({ resourceId: `fossil:${f.id}`, resourceName: f.name, amount: 1 }))
@@ -2203,19 +2493,63 @@ export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpe
     }
   }
 
+  const baseBaseline = scoreCombo([], true)
+  const baseOtherGroups = baseBaseline?.targetSideOtherGroups ?? 999
+  const baseOtherW = baseBaseline?.targetSideOtherW ?? 1e9
+
   const allScored = []
+  const singleScored = []
   // 1-socket
   for (let i = 0; i < candidateFossils.length; i += 1) {
     const s = scoreCombo([candidateFossils[i]])
-    if (s) allScored.push(s)
+    if (s) {
+      allScored.push(s)
+      singleScored.push({ f: candidateFossils[i], s })
+    }
   }
-  // 2-socket (all pairs of top 12 1-socket fossils)
-  const topSingle = [...candidateFossils]
-    .map((f) => ({ f, s: scoreCombo([f]) }))
-    .sort((a, b) => (a.s?.estExpectedChaos ?? 1e18) - (b.s?.estExpectedChaos ?? 1e18))
-    .slice(0, 12)
-    .map((x) => x.f)
 
+  // P0-2: Union of top cost-efficient single fossils AND top pure-blocking single fossils on target side(s)!
+  const singleByCost = [...singleScored]
+    .sort((a, b) => a.s.estExpectedChaos - b.s.estExpectedChaos)
+    .slice(0, 10)
+  const singleByBlocking = [...singleScored]
+    .filter((x) => x.s.targetSideOtherGroups < baseOtherGroups || x.s.targetSideOtherW < baseOtherW * 0.85)
+    .sort((a, b) =>
+      (a.s.targetSideOtherGroups - b.s.targetSideOtherGroups)
+      || (a.s.targetSideOtherW - b.s.targetSideOtherW)
+      || (a.s.estExpectedChaos - b.s.estExpectedChaos)
+    )
+    .slice(0, 10)
+
+  const topSingleSet = new Set()
+  const topSingle = []
+  for (const x of [...singleByCost, ...singleByBlocking]) {
+    if (topSingleSet.has(x.f)) continue
+    topSingleSet.add(x.f)
+    topSingle.push(x.f)
+    if (topSingle.length >= 18) break
+  }
+
+  const selectBeamSeeds = (scoredList, costLimit, blockLimit) => {
+    const byCost = [...scoredList].sort((a, b) => a.s.estExpectedChaos - b.s.estExpectedChaos).slice(0, costLimit)
+    const byBlock = [...scoredList]
+      .sort((a, b) =>
+        (a.s.targetSideOtherGroups - b.s.targetSideOtherGroups)
+        || (a.s.targetSideOtherW - b.s.targetSideOtherW)
+        || (a.s.estExpectedChaos - b.s.estExpectedChaos)
+      )
+      .slice(0, blockLimit)
+    const seen = new Set()
+    const out = []
+    for (const item of [...byCost, ...byBlock]) {
+      if (seen.has(item)) continue
+      seen.add(item)
+      out.push(item)
+    }
+    return out
+  }
+
+  // 2-socket (all pairs of topSingle)
   const twoSocketScored = []
   for (let i = 0; i < topSingle.length; i += 1) {
     for (let j = i + 1; j < topSingle.length; j += 1) {
@@ -2227,11 +2561,10 @@ export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpe
     }
   }
 
-  // 3-socket beam from top 8 pairs
-  twoSocketScored.sort((a, b) => a.s.estExpectedChaos - b.s.estExpectedChaos)
+  // 3-socket beam from top cost pairs U top blocking pairs
   const seenSignatures = new Set()
   const threeSocketScored = []
-  for (const { combo } of twoSocketScored.slice(0, 8)) {
+  for (const { combo } of selectBeamSeeds(twoSocketScored, 10, 8)) {
     for (const extra of topSingle) {
       if (combo.includes(extra)) continue
       const next = [...combo, extra]
@@ -2246,9 +2579,8 @@ export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpe
     }
   }
 
-  // 4-socket beam from top 5 triples
-  threeSocketScored.sort((a, b) => a.s.estExpectedChaos - b.s.estExpectedChaos)
-  for (const { combo } of threeSocketScored.slice(0, 5)) {
+  // 4-socket beam from top cost triples U top blocking triples
+  for (const { combo } of selectBeamSeeds(threeSocketScored, 10, 8)) {
     for (const extra of topSingle) {
       if (combo.includes(extra)) continue
       const next = [...combo, extra]
@@ -2261,5 +2593,19 @@ export function rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpe
   }
 
   allScored.sort((a, b) => a.estExpectedChaos - b.estExpectedChaos)
-  return allScored.slice(0, maxResults)
+  const topRes = allScored.slice(0, maxResults)
+  // Also ensure the minimal-ModGroup blocking combo(s) get evaluated by exact DP even if slightly outside cost-rank cutoff
+  const topBlockCombos = [...allScored]
+    .sort((a, b) =>
+      (a.targetSideOtherGroups - b.targetSideOtherGroups)
+      || (a.estExpectedChaos - b.estExpectedChaos)
+    )
+    .slice(0, 2)
+  for (const bc of topBlockCombos) {
+    if (!topRes.includes(bc) && topRes.length >= 2) {
+      topRes[topRes.length - 1] = bc
+      topRes.sort((a, b) => a.estExpectedChaos - b.estExpectedChaos)
+    }
+  }
+  return topRes
 }

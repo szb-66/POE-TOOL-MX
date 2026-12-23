@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
-import { eligibleModifierTiers } from '../electron/modules/crafting/craftState.js'
+import { eligibleModifierTiers, valuesMeetThreshold } from '../electron/modules/crafting/craftState.js'
 import { craftedOptionMatchesBase } from '../electron/modules/crafting/variantRules.js'
-import { FOSSIL_DEFINITIONS, CHAOTIC_RESONATORS } from '../electron/modules/crafting/fossilRules.js'
+import { FOSSIL_DEFINITIONS, CHAOTIC_RESONATORS, createFossilPoolTransform } from '../electron/modules/crafting/fossilRules.js'
 import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/stagedOptimizer.js'
 import { buildExplicitTargetEntry, parseFinishedItemTarget } from '../electron/modules/crafting/planner/targetParser.js'
 import { createManualSession } from '../electron/modules/crafting/manual/sessionState.js'
@@ -14,6 +14,7 @@ import { executeManualHarvestCraft } from '../electron/modules/crafting/manual/h
 import { rolledAffix } from '../electron/modules/crafting/actionProviders.js'
 import { createSeededRandom } from '../electron/modules/crafting/optimizer.js'
 import {
+  entrySatisfiesTargetSpec,
   evaluateResistanceSwapOption,
   findOptimalBenchBlockForUnveil,
   priceCostList,
@@ -1614,5 +1615,620 @@ test('主人顶层原则专项验证（工艺转普通+缺什么补什么+破裂
       `[E5] 征服者崇高失败换新底解析 (${conqPlan.expectedChaos.toFixed(1)}c) 必须与含报废重买白底 MC (${conqMc.meanChaos.toFixed(1)}±${(1.96 * conqMc.stdErrChaos).toFixed(1)}c) 一致`
     )
     console.log(`[E5 · 重试还原成本] 征服者崇高含失败报废换底(150c/件): 解析=${conqPlan.expectedChaos.toFixed(1)}c vs MC=${conqMc.meanChaos.toFixed(1)}±${(1.96 * conqMc.stdErrChaos).toFixed(1)}c (期望 ${conqStage.expectedAttempts.toFixed(2)} 件白底)`)
+  }
+})
+
+// =========================================================================
+// 第二批训练回归组（原第一轮盲测 HO-01..HO-08 晋升，与 BM-01..BM-12 组成 20 组成熟对照）
+// =========================================================================
+test('第二批成熟对照回归组（HO-01..HO-08 晋升）：8/8 自动策略 <= 成熟攻略、0 policy:null、0 非法且解析与 MC 一致', async () => {
+  const prices = buildRealisticPriceMap()
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const findBase = (name) => dataset.bases.find((b) => b.name.includes(name))
+  const buildSpecs = (base, ilvl, targets) => targets.map((t) => resolveExplicitTargetSpec(dataset, base, ilvl, t, prices))
+  const findCraft = (kind, tag) =>
+    dataset.crafts.find((c) => c.provider === 'harvest' && c.effectKind === kind && c.params?.tag === tag)
+  const findEssence = (spec, minTier = 6) =>
+    spec.matchingEssences.find((e) => e.canReforgeRare && e.essenceTier >= minTier) || spec.matchingEssences.find((e) => e.canReforgeRare)
+
+  const summaryRows = []
+
+  const runHoCase = async ({
+    id,
+    title,
+    base,
+    itemLevel = 86,
+    request,
+    targets,
+    matureEval,
+    autoTrials = 500,
+    matureTrials = 400,
+    extraAssert = null
+  }) => {
+    const specs = buildSpecs(base, itemLevel, targets)
+    const mature = await matureEval(specs)
+    assert.ok(Number.isFinite(mature.expectedChaos) && mature.expectedChaos > 0, `[${id}] 成熟对照解析成本必须为有限正数，实得 ${mature.expectedChaos}`)
+    const matureMc = simulatePolicyMonteCarlo(mature.policy, {
+      dataset, base, itemLevel,
+      variant: mature.variant || normalVariant,
+      targetSpecs: specs, priceMap: prices,
+      baseCostChaos: mature.baseCostChaos || 0,
+      trials: matureTrials,
+      seed: 202680 + summaryRows.length * 19
+    })
+    assert.equal(matureMc.illegalCount, 0, `[${id}] 成熟对照策略本身必须 0 非法: ${JSON.stringify(matureMc.sampleErrors)}`)
+    assert.equal(matureMc.successRate, 1, `[${id}] 成熟对照策略必须 100% 达标`)
+    const matureMcTol = Math.max(4.0 * matureMc.stdErrChaos, matureMc.meanChaos * 0.22, 30)
+    assert.ok(
+      Math.abs(mature.expectedChaos - matureMc.meanChaos) <= matureMcTol,
+      `[${id}] 成熟对照解析 (${mature.expectedChaos.toFixed(1)}c) 与 MC (${matureMc.meanChaos.toFixed(1)}±${(1.96 * matureMc.stdErrChaos).toFixed(1)}c) 偏差过大`
+    )
+
+    const autoRes = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true, seed: 202690 + summaryRows.length })
+    assert.equal(autoRes.valid, true, `[${id}] 自动求解器必须返回有效方案`)
+    assert.ok(autoRes.plans.length >= 1, `[${id}] 至少返回 1 个方案`)
+    for (const plan of autoRes.plans) {
+      assert.ok(plan.policy && typeof plan.policy === 'object', `[${id}] 禁止 policy: null 逃避真值校验: ${plan.name}`)
+      const leg = validatePolicyLegality(plan.policy, dataset, base, itemLevel, plan.startingVariant)
+      assert.equal(leg.legal, true, `[${id}] 候选方案静态合法性校验失败: ${leg.violations?.join('; ')}`)
+    }
+
+    const top = autoRes.plans[0]
+    const autoMc = simulatePolicyMonteCarlo(top.policy, {
+      dataset, base, itemLevel,
+      variant: top.startingVariant,
+      targetSpecs: specs, priceMap: prices,
+      baseCostChaos: top.baseCostChaos || 0,
+      trials: autoTrials,
+      seed: 202695 + summaryRows.length * 23
+    })
+    assert.equal(autoMc.illegalCount, 0, `[${id}] 自动 Top-1 必须 0 非法: ${JSON.stringify(autoMc.sampleErrors)}`)
+    assert.equal(autoMc.successRate, 1, `[${id}] 自动 Top-1 必须 100% 达标`)
+
+    const autoMcTol = Math.max(4.0 * autoMc.stdErrChaos, autoMc.meanChaos * 0.18, 25)
+    assert.ok(
+      Math.abs(top.expectedChaos - autoMc.meanChaos) <= autoMcTol,
+      `[${id}] 自动解析 (${top.expectedChaos.toFixed(1)}c) 与 MC (${autoMc.meanChaos.toFixed(1)}±${(1.96 * autoMc.stdErrChaos).toFixed(1)}c) 偏差过大`
+    )
+
+    assert.ok(
+      top.expectedChaos <= mature.expectedChaos * (1 + 1e-6),
+      `[${id}] 红线违背！自动解析 (${top.expectedChaos.toFixed(1)}c) 劣于成熟策略 (${mature.expectedChaos.toFixed(1)}c)`
+    )
+
+    if (extraAssert) extraAssert({ autoRes, top, specs, autoMc, mature, matureMc })
+
+    const pct = ((top.expectedChaos - mature.expectedChaos) / Math.max(1e-9, mature.expectedChaos)) * 100
+    summaryRows.push({
+      id, title,
+      matureA: mature.expectedChaos, matureMc,
+      autoA: top.expectedChaos, autoMc,
+      pct, route: top.name
+    })
+  }
+
+  // HO-01: 帝国战爪 双元素点伤 + T2攻速 + >=T3/工艺暴击率 (Maxroll Claw Guide)
+  {
+    const claw = findBase('帝国战爪')
+    const cMods = dataset.modifiers.filter((m) => m.modifierProfileId === claw.modifierProfileId && m.source === 'natural')
+    const flatFire = cMods.find((m) => m.affixType === 'prefix' && m.effectKey === '该装备附加 # - # 基础火焰伤害')
+    const flatLight = cMods.find((m) => m.affixType === 'prefix' && m.effectKey === '该装备附加 # - # 基础闪电伤害')
+    const ias = cMods.find((m) => m.affixType === 'suffix' && m.effectKey === '攻击速度加快 #%')
+    const crit = cMods.find((m) => m.affixType === 'suffix' && m.effectKey === '该装备的攻击暴击率提高 #%')
+    const critT3 = crit.tiers.find((t) => t.tier === 3) || crit.tiers[2]
+    const targets = [
+      buildExplicitTargetEntry(dataset, claw, 86, { modifier: flatFire, minTierId: flatFire.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, claw, 86, { modifier: flatLight, minTierId: flatLight.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, claw, 86, { modifier: ias, minTierId: ias.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, claw, 86, { modifier: crit, minTierId: critT3.id })
+    ]
+    await runHoCase({
+      id: 'HO-01', title: '帝国战爪（双元素点伤+T2攻速+暴击率）', base: claw, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: claw.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 300, matureTrials: 300,
+      matureEval: (specs) => {
+        // Mature: Wrath/Anger Essence for dual flat ele prefixes (open suffix) -> Lock Prefixes (4D full lock) + Harvest Reforge Speed -> Bench Crit
+        const [sFire, sLight, sIas, sCrit] = specs
+        const ess = findEssence(sFire, 6)
+        const emptySt = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+        const mainPool = eligibleModifierTiers(dataset, claw, 86, normalVariant, emptySt, { sources: ['natural'] })
+        const gAffix = { _modifier: ess.modifier, _tier: ess.tier, goalId: ess.modifier.goalId, modifierId: ess.modifier.id, tierId: ess.tier.id, groupId: ess.modifier.groupId, affixType: 'prefix', fractured: false, valueRanges: ess.tier.values }
+        const d1 = computeExactRareRollDistribution({ maxP: 3, maxS: 3, mainPool, guaranteedAffix: gAffix, targetSpecs: [sFire, sLight], reqOpenP: 0, reqOpenS: 1 })
+        const s1Chaos = (1 / d1.pHitClean) * ess.chaosCost
+        const baseP = [
+          { goalId: sFire.goalId, modifierId: sFire.modifierId, tierId: sFire.minTierId, groupId: sFire.groupId, affixType: 'prefix', fractured: false },
+          { goalId: sLight.goalId, modifierId: sLight.modifierId, tierId: sLight.minTierId, groupId: sLight.groupId, affixType: 'prefix', fractured: false }
+        ]
+        const speedCraft = findCraft('reforge_tag', 'speed')
+        const tagPool = eligibleModifierTiers(dataset, claw, 86, normalVariant, emptySt, { sources: ['natural'], tag: 'speed' })
+        const d2 = computeExactRareRollDistribution({ basePrefixes: baseP, baseSuffixes: [], maxP: 3, maxS: 3, mainPool, tagPool, targetSpecs: [sIas], reqOpenP: 0, reqOpenS: 1, benchSpecs: [sCrit] })
+        const lockCost = resolve330MetaCraftCost('lock-prefixes', claw)
+        const attChaos = priceCostList(sumCosts([lockCost, speedCraft.cost]), prices).totalChaos
+        const avgFirstJunk = d1.hitSlotDist.reduce((acc, sl) => acc + Math.max(0, sl.p - 2) * sl.condProb, 0)
+        const mk = solveLockedRerollWithFullBrickMarkov({
+          stage1Chaos: s1Chaos, attemptChaos: attChaos, pHitClean: d2.pHitClean, pMissFull: d2.missFullSProb,
+          annulCostChaos: prices['currency:annulment'], nonFracFirstCount: 2, nonFracFirstJunkCount: avgFirstJunk, nonFracSecondFullCount: 3
+        })
+        return {
+          expectedChaos: mk.totalChaos + sCrit.qualifyingBenchOption.chaosCost,
+          policy: {
+            kind: 'two-side-staged', firstSide: 'prefix', firstSideSpecs: [sFire, sLight],
+            stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: ess, targetSpecs: [sFire, sLight], reqOpenP: 0, reqOpenS: 1 },
+            stage2: { mode: 'locked-harvest', lockKind: 'bench-lock', lockMetaId: 'lock-prefixes', harvestTag: 'speed', harvestCost: speedCraft.cost, targetSpecs: [sIas], reqOpenAfter: 1 },
+            finish: { benchSpecs: [sCrit], aspectSpec: null, usesMultimod: false }
+          }
+        }
+      }
+    })
+  }
+
+  // HO-02: 召集法杖 +1全法术 + +1全召唤 + 工艺触发法术 (GhazzyTV 4-Socket Blocking Fossil!)
+  {
+    const wand = findBase('召集法杖')
+    const mAllSpell = dataset.modifiers.find((m) => m.modifierProfileId === wand.modifierProfileId && m.affixType === 'prefix' && m.tiers?.some((t) => t.text.includes('所有法术') && t.text.includes('+1')))
+    const mAllMinion = dataset.modifiers.find((m) => m.modifierProfileId === wand.modifierProfileId && m.affixType === 'prefix' && m.tiers?.some((t) => t.text.includes('所有召唤生物') && t.text.includes('+1')))
+    const mTrigger = dataset.modifiers.find((m) => m.affixType === 'suffix' && m.craftedOptions?.some((o) => o.text.includes('触发') && o.text.includes('法术')))
+    const targets = [
+      buildExplicitTargetEntry(dataset, wand, 86, { modifier: mAllSpell, minTierId: mAllSpell.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, wand, 86, { modifier: mAllMinion, minTierId: mAllMinion.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, wand, 86, { modifier: mTrigger, minTierId: mTrigger.craftedOptions[0].id })
+    ]
+    await runHoCase({
+      id: 'HO-02', title: '召集法杖（+1全法术++1全召唤+工艺触发）', base: wand, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: wand.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 800, matureTrials: 800,
+      matureEval: (specs) => {
+        // GhazzyTV classic 4-socket: Corroded + Jagged + Metallic + Shuddering + Annul Rescue + Bench Trigger
+        const [sSpell, sMinion, sTrig] = specs
+        const fossilIds = ['corroded', 'jagged', 'metallic', 'shuddering']
+        const fossils = fossilIds.map((id) => FOSSIL_DEFINITIONS.find((f) => f.id === id))
+        const res = CHAOTIC_RESONATORS.find((r) => r.sockets === 4)
+        const costs = [
+          { resourceId: `resonator:${res.id}`, resourceName: res.name, amount: 1 },
+          ...fossils.map((f) => ({ resourceId: `fossil:${f.id}`, resourceName: f.name, amount: 1 }))
+        ]
+        const emptySt = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+        const fossilPool = eligibleModifierTiers(dataset, wand, 86, normalVariant, emptySt, {
+          sources: ['natural'],
+          poolTransform: createFossilPoolTransform(fossils)
+        })
+        const dist = computeExactRareRollDistribution({ maxP: 3, maxS: 3, mainPool: fossilPool, targetSpecs: [sSpell, sMinion], reqOpenP: 0, reqOpenS: 1, benchSpecs: [sTrig] })
+        const attChaos = priceCostList(costs, prices).totalChaos
+        let pRescued = 0
+        let annulsPerTry = 0
+        for (const b of dist.blockedOutcomes) {
+          const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets
+          if (tot > 0) {
+            pRescued += b.prob * (b.helpfulJunk / tot)
+            annulsPerTry += b.prob
+          }
+        }
+        const pEff = dist.pHitClean + pRescued
+        const expectedChaos = prices['currency:alchemy'] + (1 / pEff) * (attChaos + annulsPerTry * prices['currency:annulment']) + sTrig.qualifyingBenchOption.chaosCost
+        return {
+          expectedChaos,
+          policy: {
+            kind: 'joint-roll', rollKind: 'fossil', fossilCombo: { resonator: res, fossils, costs },
+            targetSpecs: [sSpell, sMinion], reqOpenP: 0, reqOpenS: 1, rescueKind: 'regular-annul',
+            finish: { benchSpecs: [sTrig], aspectSpec: null, usesMultimod: false }
+          }
+        }
+      },
+      extraAssert: ({ top }) => {
+        assert.ok(top.expectedChaos <= 1050, `[HO-02] P0-2 修复后必须自动发现 4 洞阻塞化石 (~1038c)，实得 ${top.expectedChaos.toFixed(1)}c`)
+      }
+    })
+  }
+
+  // HO-03: 虚影短杖 +1火焰 + T2持续伤害加成 + >=T5火持续 + >=T5火伤 (Pohx RF Sceptre, P0-1 regression!)
+  {
+    const scep = findBase('虚影短杖')
+    const mFireGem = dataset.modifiers.find((m) => m.modifierProfileId === scep.modifierProfileId && m.affixType === 'prefix' && m.tiers?.some((t) => t.text.includes('火焰法术') && t.text.includes('+1')))
+    const mDot = dataset.modifiers.find((m) => m.modifierProfileId === scep.modifierProfileId && m.affixType === 'suffix' && m.tiers?.some((t) => t.text.includes('持续伤害加成') && !t.text.includes('火焰') && !t.text.includes('冰霜') && !t.text.includes('混沌') && !t.text.includes('物理')))
+    const mFireDot = dataset.modifiers.find((m) => m.modifierProfileId === scep.modifierProfileId && m.affixType === 'suffix' && m.tiers?.some((t) => t.text.includes('持续火焰伤害加成') || t.text.includes('火焰持续伤害加成')))
+    const mFireDmg = dataset.modifiers.find((m) => m.modifierProfileId === scep.modifierProfileId && m.affixType === 'prefix' && m.source === 'natural' && m.tiers?.some((t) => /^火焰伤害提高/.test(t.text)))
+    const targets = [
+      buildExplicitTargetEntry(dataset, scep, 86, { modifier: mFireGem, minTierId: mFireGem.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, scep, 86, { modifier: mDot, minTierId: (mDot.tiers.find((t) => t.tier === 2) || mDot.tiers[0]).id }),
+      buildExplicitTargetEntry(dataset, scep, 86, { modifier: mFireDot, minTierId: (mFireDot.tiers.find((t) => t.tier === 5) || mFireDot.tiers[mFireDot.tiers.length - 1]).id }),
+      buildExplicitTargetEntry(dataset, scep, 86, { modifier: mFireDmg, minTierId: (mFireDmg.tiers.find((t) => t.tier === 5) || mFireDmg.tiers[mFireDmg.tiers.length - 1]).id })
+    ]
+    await runHoCase({
+      id: 'HO-03', title: '虚影短杖（+1火+T2持续伤害+多大师双火工艺）', base: scep, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: scep.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 20, matureTrials: 20,
+      matureEval: (specs) => {
+        // Pohx classic: Alt + Aug + Regal + Annul isolate (+1 Fire + T2 DoT Multi) -> Multimod + Fire DoT + Fire Dmg
+        const [sFireGem, sDot, sFireDot, sFireDmg] = specs
+        const alt = computeExactMagicAltAug({
+          dataset, base: scep, itemLevel: 86, variant: normalVariant, targetSpecs: [sFireGem, sDot],
+          priceMap: prices, requireRegal: true, isolateCleanRare: true, reqOpenP: 1, reqOpenS: 2
+        })
+        const mmCost = priceCostList(sumCosts([resolve330MetaCraftCost('multimod', scep), sFireDot.qualifyingBenchOption.cost, sFireDmg.qualifyingBenchOption.cost]), prices).totalChaos
+        return {
+          expectedChaos: alt.expectedChaos + mmCost,
+          policy: {
+            kind: 'alt-aug-regal', targetSpecs: [sFireGem, sDot], useAug: alt.usedAug, requireRegal: true, isolateCleanRare: true, reqOpenP: 1, reqOpenS: 2,
+            finish: { benchSpecs: [sFireDot, sFireDmg], aspectSpec: null, usesMultimod: true }
+          }
+        }
+      }
+    })
+  }
+
+  // HO-04: 幽魂之甲 T2平闪避ES + T2%闪避ES + T2法压 + T2智慧 (Maxroll Trickster Necrotic Armour)
+  {
+    const chest = findBase('幽魂之甲')
+    const chMods = dataset.modifiers.filter((m) => m.modifierProfileId === chest.modifierProfileId && m.source === 'natural')
+    const flatEvEs = chMods.find((m) => m.affixType === 'prefix' && m.effectKey.includes('闪避值') && m.effectKey.includes('最大能量护盾'))
+    const pctEvEs = chMods.find((m) => m.affixType === 'prefix' && m.effectKey === '该装备的闪避与能量护盾提高 #%')
+    const supp = chMods.find((m) => m.affixType === 'suffix' && /法术伤害压制率/.test(m.effectKey))
+    const intel = chMods.find((m) => m.affixType === 'suffix' && m.effectKey === '+# 智慧')
+    const targets = [
+      buildExplicitTargetEntry(dataset, chest, 86, { modifier: flatEvEs, minTierId: flatEvEs.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, chest, 86, { modifier: pctEvEs, minTierId: pctEvEs.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, chest, 86, { modifier: supp, minTierId: supp.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, chest, 86, { modifier: intel, minTierId: intel.tiers[1].id })
+    ]
+    await runHoCase({
+      id: 'HO-04', title: '幽魂之甲（双T2闪避ES+T2法压+T2智慧）', base: chest, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: chest.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 120, matureTrials: 60,
+      matureEval: (specs) => {
+        // Traditional: Spite Essence for T2 Int + T2 Supp -> Eldritch Chaos spam prefixes for flat+pct Ev/ES
+        const [sFlat, sPct, sSupp, sInt] = specs
+        const ess = findEssence(sInt, 6)
+        const emptySt = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+        const mainPool = eligibleModifierTiers(dataset, chest, 86, normalVariant, emptySt, { sources: ['natural'] })
+        const gAffix = { _modifier: ess.modifier, _tier: ess.tier, goalId: ess.modifier.goalId, modifierId: ess.modifier.id, tierId: ess.tier.id, groupId: ess.modifier.groupId, affixType: 'suffix', fractured: false, valueRanges: ess.tier.values }
+        const d1 = computeExactRareRollDistribution({ maxP: 3, maxS: 3, mainPool, guaranteedAffix: gAffix, targetSpecs: [sInt, sSupp] })
+        const s1Chaos = (1 / d1.pHitClean) * ess.chaosCost
+        const prefPool = eligibleModifierTiers(dataset, chest, 86, normalVariant, emptySt, { sources: ['natural'], affixType: 'prefix' })
+        const baseS2 = [
+          { goalId: sInt.goalId, modifierId: sInt.modifierId, tierId: sInt.minTierId, groupId: sInt.groupId, affixType: 'suffix', fractured: false },
+          { goalId: sSupp.goalId, modifierId: sSupp.modifierId, tierId: sSupp.minTierId, groupId: sSupp.groupId, affixType: 'suffix', fractured: false }
+        ]
+        const baseS3 = [...baseS2, { goalId: 'junk:s3', modifierId: 'junk:s3', tierId: 'junk:s3', groupId: 'junk:s3', affixType: 'suffix', fractured: false }]
+        const d2s2 = computeExactRareRollDistribution({ basePrefixes: [], baseSuffixes: baseS2, maxP: 3, maxS: 3, mainPool: prefPool, targetSpecs: [sFlat, sPct], rollKind: 'eldritch-chaos' })
+        const d2s3 = computeExactRareRollDistribution({ basePrefixes: [], baseSuffixes: baseS3, maxP: 3, maxS: 3, mainPool: prefPool, targetSpecs: [sFlat, sPct], rollKind: 'eldritch-chaos' })
+        const pS2 = d1.hitSlotDist.filter((sl) => sl.s === 2).reduce((acc, sl) => acc + sl.condProb, 0)
+        const pS3 = d1.hitSlotDist.filter((sl) => sl.s >= 3).reduce((acc, sl) => acc + sl.condProb, 0)
+        const s2Chaos = prices['currency:lesser-eldritch-ember'] + (pS2 / d2s2.pHitClean + pS3 / d2s3.pHitClean) * prices['currency:eldritch-chaos']
+        return {
+          expectedChaos: s1Chaos + s2Chaos,
+          policy: {
+            kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sInt, sSupp],
+            stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: ess, targetSpecs: [sInt, sSupp], reqOpenP: 0, reqOpenS: 0 },
+            stage2: { mode: 'eldritch-chaos', targetSpecs: [sFlat, sPct], reqOpenAfter: 0, useEldritchRescue: true }
+          }
+        }
+      }
+    })
+  }
+
+  // HO-05: 深渊腰带 5词含3条可工艺 (T2生命 + T2混抗 + >=T5火抗 + >=T5冰抗 + 攻元伤)
+  {
+    const belt = findBase('深渊腰带')
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === belt.modifierProfileId && m.source === 'natural')
+    const life = bMods.find((m) => m.affixType === 'prefix' && m.effectKey === '+# 最大生命')
+    const wed = bMods.find((m) => m.affixType === 'prefix' && m.effectKey === '攻击技能的元素伤害提高 #%')
+    const chaos = bMods.find((m) => m.affixType === 'suffix' && m.effectKey === '+#% 混沌抗性')
+    const fire = bMods.find((m) => m.affixType === 'suffix' && m.effectKey === '+#% 火焰抗性')
+    const cold = bMods.find((m) => m.affixType === 'suffix' && m.effectKey === '+#% 冰霜抗性')
+    const wedBenchId = wed.craftedOptions?.[0]?.id || wed.tiers[wed.tiers.length - 1].id
+    const targets = [
+      buildExplicitTargetEntry(dataset, belt, 86, { modifier: life, minTierId: life.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, belt, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, belt, 86, { modifier: fire, minTierId: fire.tiers[4].id }),
+      buildExplicitTargetEntry(dataset, belt, 86, { modifier: cold, minTierId: cold.tiers[4].id }),
+      buildExplicitTargetEntry(dataset, belt, 86, { modifier: wed, minTierId: wedBenchId })
+    ]
+    await runHoCase({
+      id: 'HO-05', title: '深渊腰带（5词含3条可工艺动态收尾）', base: belt, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: belt.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 300, matureTrials: 200,
+      matureEval: (specs) => {
+        // Traditional: Envy Essence for Chaos+Fire+Cold -> Lock Suffixes (4D full lock) + Harvest Reforge Life -> Bench WED
+        const [sLife, sChaos, sFire, sCold, sWed] = specs
+        const ess = findEssence(sChaos, 6)
+        const emptySt = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+        const mainPool = eligibleModifierTiers(dataset, belt, 86, normalVariant, emptySt, { sources: ['natural'] })
+        const gAffix = { _modifier: ess.modifier, _tier: ess.tier, goalId: ess.modifier.goalId, modifierId: ess.modifier.id, tierId: ess.tier.id, groupId: ess.modifier.groupId, affixType: 'suffix', fractured: false, valueRanges: ess.tier.values }
+        const d1 = computeExactRareRollDistribution({ maxP: 3, maxS: 3, mainPool, guaranteedAffix: gAffix, targetSpecs: [sChaos, sFire, sCold], reqOpenP: 1, reqOpenS: 0 })
+        const s1Chaos = (1 / d1.pHitClean) * ess.chaosCost
+        const baseS = [sChaos, sFire, sCold].map((sp) => ({ goalId: sp.goalId, modifierId: sp.modifierId, tierId: sp.minTierId, groupId: sp.groupId, affixType: 'suffix', fractured: false }))
+        const lifeCraft = findCraft('reforge_tag', 'life')
+        const tagPool = eligibleModifierTiers(dataset, belt, 86, normalVariant, emptySt, { sources: ['natural'], tag: 'life' })
+        const d2 = computeExactRareRollDistribution({ basePrefixes: [], baseSuffixes: baseS, maxP: 3, maxS: 3, mainPool, tagPool, targetSpecs: [sLife], reqOpenP: 1, reqOpenS: 0, benchSpecs: [sWed] })
+        const lockCost = resolve330MetaCraftCost('lock-suffixes', belt)
+        const attChaos = priceCostList(sumCosts([lockCost, lifeCraft.cost]), prices).totalChaos
+        const mk = solveLockedRerollWithFullBrickMarkov({
+          stage1Chaos: s1Chaos, attemptChaos: attChaos, pHitClean: d2.pHitClean, pMissFull: d2.missFullPProb,
+          annulCostChaos: prices['currency:annulment'], nonFracFirstCount: 3, nonFracSecondFullCount: 3
+        })
+        return {
+          expectedChaos: mk.totalChaos + sWed.qualifyingBenchOption.chaosCost,
+          policy: {
+            kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sChaos, sFire, sCold],
+            stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: ess, targetSpecs: [sChaos, sFire, sCold], reqOpenP: 1, reqOpenS: 0 },
+            stage2: { mode: 'locked-harvest', lockKind: 'bench-lock', lockMetaId: 'lock-suffixes', harvestTag: 'life', harvestCost: lifeCraft.cost, targetSpecs: [sLife], reqOpenAfter: 1 },
+            finish: { benchSpecs: [sWed], aspectSpec: null, usesMultimod: false }
+          }
+        }
+      }
+    })
+  }
+
+  // HO-06: 玛瑙护身符 T2生命 + T2暴伤 + T2火抗 + 纯工艺 -7 非吟唱魔耗 (P0-3 负值严格门槛!)
+  {
+    const amu = findBase('玛瑙护身符')
+    const aMods = dataset.modifiers.filter((m) => m.modifierProfileId === amu.modifierProfileId && m.source === 'natural')
+    const life = aMods.find((m) => m.affixType === 'prefix' && m.effectKey === '+# 最大生命')
+    const critM = aMods.find((m) => m.affixType === 'suffix' && m.effectKey === '+#% 全域暴击伤害加成')
+    const fire = aMods.find((m) => m.affixType === 'suffix' && m.effectKey === '+#% 火焰抗性')
+    const manaCost = dataset.modifiers.find((m) => m.affixType === 'prefix' && m.craftedOptions?.some((o) => o.text.includes('非吟唱技能的总魔力消耗')))
+    const optMinus7 = manaCost.craftedOptions.find((o) => o.values?.[0]?.min === -7)
+    const targets = [
+      buildExplicitTargetEntry(dataset, amu, 86, { modifier: life, minTierId: life.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, amu, 86, { modifier: critM, minTierId: critM.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, amu, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, amu, 86, { modifier: manaCost, minTierId: optMinus7.id })
+    ]
+    // Verify P0-3 availableTiers order & dedup!
+    const tierTexts = targets[3].availableTiers.map((t) => t.text)
+    assert.equal(tierTexts.length, 3, '[HO-06] 负值魔耗档位应严格去重为 3 档 (-7, -5, -4)')
+    assert.ok(tierTexts[0].includes('-7'), `[HO-06] T1 (-7—-6) 必须排首位，实得: ${tierTexts.join(' | ')}`)
+    assert.ok(tierTexts[2].includes('-4'), `[HO-06] T3 (-4) 必须排末位，实得: ${tierTexts.join(' | ')}`)
+
+    await runHoCase({
+      id: 'HO-06', title: '玛瑙护身符（T2生命+T2暴伤+T2火抗+纯工艺-7魔耗）', base: amu, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: amu.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 300, matureTrials: 200,
+      matureEval: (specs) => {
+        // Traditional: Scorn Essence for Crit Multi + Fire Res -> Lock Suffixes (4D full lock) + Harvest Reforge Life -> Bench -7 Mana Cost
+        const [sLife, sCritM, sFire, sMana] = specs
+        const ess = findEssence(sCritM, 6)
+        const emptySt = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+        const mainPool = eligibleModifierTiers(dataset, amu, 86, normalVariant, emptySt, { sources: ['natural'] })
+        const gAffix = { _modifier: ess.modifier, _tier: ess.tier, goalId: ess.modifier.goalId, modifierId: ess.modifier.id, tierId: ess.tier.id, groupId: ess.modifier.groupId, affixType: 'suffix', fractured: false, valueRanges: ess.tier.values }
+        const d1 = computeExactRareRollDistribution({ maxP: 3, maxS: 3, mainPool, guaranteedAffix: gAffix, targetSpecs: [sCritM, sFire], reqOpenP: 1, reqOpenS: 0 })
+        const s1Chaos = (1 / d1.pHitClean) * ess.chaosCost
+        const baseS2 = [sCritM, sFire].map((sp) => ({ goalId: sp.goalId, modifierId: sp.modifierId, tierId: sp.minTierId, groupId: sp.groupId, affixType: 'suffix', fractured: false }))
+        const baseS3 = [...baseS2, { goalId: 'junk:s3', modifierId: 'junk:s3', tierId: 'junk:s3', groupId: 'junk:s3', affixType: 'suffix', fractured: false }]
+        const lifeCraft = findCraft('reforge_tag', 'life')
+        const tagPool = eligibleModifierTiers(dataset, amu, 86, normalVariant, emptySt, { sources: ['natural'], tag: 'life' })
+        const lockCost = resolve330MetaCraftCost('lock-suffixes', amu)
+        const attChaos = priceCostList(sumCosts([lockCost, lifeCraft.cost]), prices).totalChaos
+        const pS2 = d1.hitSlotDist.filter((sl) => sl.s === 2).reduce((acc, sl) => acc + sl.condProb, 0)
+        const pS3 = d1.hitSlotDist.filter((sl) => sl.s >= 3).reduce((acc, sl) => acc + sl.condProb, 0)
+        const evalDistForS = (bS, jCount) => {
+          const d2 = computeExactRareRollDistribution({ basePrefixes: [], baseSuffixes: bS, maxP: 3, maxS: 3, mainPool, tagPool, targetSpecs: [sLife], reqOpenP: 1, reqOpenS: 0, benchSpecs: [sMana] })
+          let pRescued = 0
+          let annulsPerRescue = 0
+          let pRescueBrick = 0
+          for (const b of d2.blockedOutcomes) {
+            const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + 2 + jCount
+            if (tot > 0) {
+              pRescued += b.prob * (b.helpfulJunk / tot)
+              pRescueBrick += b.prob * (2 / tot)
+              annulsPerRescue += b.prob
+            }
+          }
+          return solveLockedRerollWithFullBrickMarkov({
+            stage1Chaos: s1Chaos, attemptChaos: attChaos, pHitClean: d2.pHitClean,
+            pHitRescued: pRescued, annulsPerHitRescueAttempt: annulsPerRescue, pHitRescueBrickStage1: pRescueBrick,
+            pMissFull: d2.missFullPProb, annulCostChaos: prices['currency:annulment'],
+            nonFracFirstCount: 2, nonFracFirstJunkCount: jCount, nonFracSecondFullCount: 3
+          }).totalChaos
+        }
+        const totalMature = pS2 * evalDistForS(baseS2, 0) + pS3 * evalDistForS(baseS3, 1)
+        return {
+          expectedChaos: totalMature + sMana.qualifyingBenchOption.chaosCost,
+          policy: {
+            kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sCritM, sFire],
+            stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: ess, targetSpecs: [sCritM, sFire], reqOpenP: 1, reqOpenS: 0 },
+            stage2: { mode: 'locked-harvest', lockKind: 'bench-lock', lockMetaId: 'lock-suffixes', harvestTag: 'life', harvestCost: lifeCraft.cost, targetSpecs: [sLife], reqOpenAfter: 1 },
+            finish: { benchSpecs: [sMana], aspectSpec: null, usesMultimod: false }
+          }
+        }
+      },
+      extraAssert: ({ specs }) => {
+        assert.ok(specs[3].qualifyingBenchOption?.option?.text?.includes('-7'), `[HO-06] 必须严格选中 T1 (-7—-6) 工艺，严禁降档为 -4/-5！实得: ${specs[3].qualifyingBenchOption?.option?.text}`)
+      }
+    })
+  }
+
+  // HO-07: 原矢箭袋 +1额外箭矢 + T1弓伤 + T1生命 + T1弓暴伤 (P1-1 满槽循环剥离回归!)
+  {
+    const quiv = findBase('原矢箭袋')
+    const qMods = dataset.modifiers.filter((m) => m.modifierProfileId === quiv.modifierProfileId && m.source === 'natural')
+    const arrow = qMods.find((m) => m.affixType === 'suffix' && m.effectKey === '弓类攻击发射 # 支额外箭矢')
+    const bowDmg = qMods.find((m) => m.affixType === 'prefix' && m.effectKey === '弓类技能伤害提高 #%')
+    const life = qMods.find((m) => m.affixType === 'prefix' && m.effectKey === '+# 最大生命')
+    const bowCritM = qMods.find((m) => m.affixType === 'suffix' && m.effectKey === '弓类攻击 +#% 暴击伤害加成')
+    const targets = [
+      buildExplicitTargetEntry(dataset, quiv, 86, { modifier: arrow, minTierId: arrow.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, quiv, 86, { modifier: bowDmg, minTierId: bowDmg.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, quiv, 86, { modifier: life, minTierId: life.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, quiv, 86, { modifier: bowCritM, minTierId: bowCritM.tiers[0].id })
+    ]
+    await runHoCase({
+      id: 'HO-07', title: '原矢箭袋（+1箭矢+T1弓伤+T1生命+T1弓暴伤）', base: quiv, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: quiv.id, itemLevel: 86, variantMode: 'auto', explicitTargets: targets },
+      targets, autoTrials: 120, matureTrials: 80,
+      matureEval: (specs) => {
+        // Traditional: Harvest Reforge Crit for +1 Arrow + T1 Bow Crit Multi -> Lock Suffixes (full) + Harvest Reforge Life for T1 Life + T1 Bow Dmg
+        const [sArrow, sBowDmg, sLife, sCritM] = specs
+        const emptySt = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+        const mainPool = eligibleModifierTiers(dataset, quiv, 86, normalVariant, emptySt, { sources: ['natural'] })
+        const critCraft = findCraft('reforge_tag', 'critical')
+        const critPool = eligibleModifierTiers(dataset, quiv, 86, normalVariant, emptySt, { sources: ['natural'], tag: 'critical' })
+        const d1 = computeExactRareRollDistribution({ maxP: 3, maxS: 3, mainPool, tagPool: critPool, targetSpecs: [sArrow, sCritM], reqOpenP: 1, reqOpenS: 0 })
+        const s1Chaos = prices['currency:alchemy'] + (1 / d1.pHitClean) * priceCostList(critCraft.cost, prices).totalChaos
+        const baseS = [sArrow, sCritM].map((sp) => ({ goalId: sp.goalId, modifierId: sp.modifierId, tierId: sp.minTierId, groupId: sp.groupId, affixType: 'suffix', fractured: false }))
+        const lifeCraft = findCraft('reforge_tag', 'life')
+        const lifePool = eligibleModifierTiers(dataset, quiv, 86, normalVariant, emptySt, { sources: ['natural'], tag: 'life' })
+        const d2 = computeExactRareRollDistribution({ basePrefixes: [], baseSuffixes: baseS, maxP: 3, maxS: 3, mainPool, tagPool: lifePool, targetSpecs: [sLife, sBowDmg] })
+        const lockCost = resolve330MetaCraftCost('lock-suffixes', quiv)
+        const attChaos = priceCostList(sumCosts([lockCost, lifeCraft.cost]), prices).totalChaos
+        const avgFirstJunk = d1.hitSlotDist.reduce((acc, sl) => acc + Math.max(0, sl.s - 2) * sl.condProb, 0)
+        const mk = solveLockedRerollWithFullBrickMarkov({
+          stage1Chaos: s1Chaos, attemptChaos: attChaos, pHitClean: d2.pHitClean, pMissFull: d2.missFullPProb,
+          annulCostChaos: prices['currency:annulment'], nonFracFirstCount: 2, nonFracFirstJunkCount: avgFirstJunk, nonFracSecondFullCount: 3
+        })
+        return {
+          expectedChaos: mk.totalChaos,
+          policy: {
+            kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sArrow, sCritM],
+            stage1Policy: { kind: 'joint-roll', rollKind: 'harvest-reforge', harvestTag: 'critical', harvestCost: critCraft.cost, targetSpecs: [sArrow, sCritM], reqOpenP: 1, reqOpenS: 0 },
+            stage2: { mode: 'locked-harvest', lockKind: 'bench-lock', lockMetaId: 'lock-suffixes', harvestTag: 'life', harvestCost: lifeCraft.cost, targetSpecs: [sLife, sBowDmg], reqOpenAfter: 0 }
+          }
+        }
+      }
+    })
+  }
+
+  // HO-08: 「来源陷阱」威武皮盔 剪贴板粘贴（含 圣战者物品 + fractured + 精华档混抗 + crafted生命）
+  {
+    const trapHelmetText = [
+      '物品类别: 头部',
+      '稀 有 度: 稀有',
+      '末日面具',
+      '威武皮盔',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '法术伤害压制率 +14% (fractured)',
+      '+34% 混沌抗性',
+      '+44% 火焰抗性',
+      '+65 最大生命 (crafted)',
+      '--------',
+      '圣战者物品'
+    ].join('\n')
+    const parsed = parseFinishedItemTarget(dataset, trapHelmetText)
+    assert.ok(parsed.baseId && parsed.explicitTargets.length === 4, '[HO-08] 剪贴板解析必须成功并识别 4 条目标词缀')
+    assert.equal(parsed.unmappedLines.length, 0, `[HO-08] 不应出现未映射词条: ${JSON.stringify(parsed.unmappedLines)}`)
+    const helm = dataset.bases.find((b) => b.id === parsed.baseId)
+    const crusaderVar = { kind: 'influenced', influences: ['crusader'], fracturedTierId: null, implicits: [] }
+
+    await runHoCase({
+      id: 'HO-08', title: '「来源陷阱」威武皮盔（自动剥离冗余圣战势力+工艺转普通）', base: helm, itemLevel: 86,
+      request: { mode: 'finished-item', baseId: helm.id, itemLevel: 86, variantMode: 'auto', variant: parsed.variant, explicitTargets: parsed.explicitTargets },
+      targets: parsed.explicitTargets, autoTrials: 300, matureTrials: 300,
+      matureEval: async () => {
+        // Naive locked-Crusader strategy (refuses to drop redundant Crusader influence -> blocks Eldritch & Fracture!)
+        const lockedRes = await optimizeFinishedEquipment({
+          mode: 'finished-item', baseId: helm.id, itemLevel: 86, variantMode: 'locked', variant: crusaderVar, explicitTargets: parsed.explicitTargets
+        }, dataset, prices, { includePolicy: true })
+        assert.equal(lockedRes.valid, true)
+        return {
+          expectedChaos: lockedRes.plans[0].expectedChaos,
+          variant: crusaderVar,
+          policy: lockedRes.plans[0].policy
+        }
+      },
+      extraAssert: ({ top }) => {
+        assert.equal(top.startingVariant.influences.length, 0, '[HO-08] 自动模式必须彻底剥离冗余圣战势力！')
+      }
+    })
+  }
+
+  console.log('\n================ 第二批成熟对照回归组（HO-01..HO-08）· 真值对比总表 ================')
+  for (const r of summaryRows) {
+    const deltaStr = Math.abs(r.pct) < 0.05 ? '持平(0%)' : `${r.pct.toFixed(1)}%`
+    console.log(
+      `${r.id} | 成熟解析=${r.matureA.toFixed(1)}c (MC=${r.matureMc.meanChaos.toFixed(1)}±${(1.96 * r.matureMc.stdErrChaos).toFixed(1)}c) | `
+      + `自动解析=${r.autoA.toFixed(1)}c (MC=${r.autoMc.meanChaos.toFixed(1)}±${(1.96 * r.autoMc.stdErrChaos).toFixed(1)}c) | `
+      + `优幅=${deltaStr} | ${r.title}\n      自动路线: ${r.route}`
+    )
+  }
+  console.log('==================================================================================\n')
+})
+
+// =========================================================================
+// E6: 第一轮盲测 7 项通用机制修复专项回归（P0-4 / P0-3 / P1-1 / P1-3c）
+// =========================================================================
+test('E6 · 盲测 7 项通用机制专项回归（加密崇高闭环 / 负值门槛 / 满槽循环剥离 / 同组双行拆分等效）', async () => {
+  const prices = buildRealisticPriceMap()
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+
+  // E6-1 (P0-3): Direct negative-benefit threshold unit assertions
+  assert.equal(valuesMeetThreshold([{ min: -4, max: -4 }], [{ min: -7, max: -6 }]), false, '[E6-1] -4 绝不可满足 -7..-6 负值门槛')
+  assert.equal(valuesMeetThreshold([{ min: -5, max: -5 }], [{ min: -7, max: -6 }]), false, '[E6-1] -5 绝不可满足 -7..-6 负值门槛')
+  assert.equal(valuesMeetThreshold([{ min: -7, max: -6 }], [{ min: -7, max: -6 }]), true, '[E6-1] -7..-6 必须满足 -7..-6 门槛')
+  assert.equal(valuesMeetThreshold([{ min: -8, max: -7 }], [{ min: -7, max: -6 }]), true, '[E6-1] 更负的 -8..-7 必须满足 -7..-6 门槛')
+
+  // E6-2 (P0-4): Veiled Exalted Orb closed-loop MC (both locked-veiled-exalt AND two-step-second-side veiled-exalt!)
+  {
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const supp = bMods.find((m) => m.source === 'natural' && /法术伤害压制率/.test(m.effectKey))
+    const fire = bMods.find((m) => m.source === 'natural' && m.effectKey === '+#% 火焰抗性')
+    const chaos = bMods.find((m) => m.source === 'natural' && m.effectKey === '+#% 混沌抗性')
+    const veiledMs = bMods.find((m) => m.source === 'veiled' && m.affixType === 'prefix' && /移动速度加快/.test(m.effectKey) && /猛攻/.test(m.effectKey))
+    const life = bMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const fracVar = { kind: 'fractured', influences: [], fracturedTierId: supp.tiers[0].id, implicits: [] }
+
+    const sSupp = resolveExplicitTargetSpec(dataset, boots, 86, buildExplicitTargetEntry(dataset, boots, 86, { modifier: supp, minTierId: supp.tiers[0].id, isFracturedOnSource: true }), prices)
+    const sFire = resolveExplicitTargetSpec(dataset, boots, 86, buildExplicitTargetEntry(dataset, boots, 86, { modifier: fire, minTierId: fire.tiers[1].id }), prices)
+    const sChaos = resolveExplicitTargetSpec(dataset, boots, 86, buildExplicitTargetEntry(dataset, boots, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }), prices)
+    const sVeil = resolveExplicitTargetSpec(dataset, boots, 86, buildExplicitTargetEntry(dataset, boots, 86, { modifier: veiledMs, minTierId: veiledMs.tiers[0].id }), prices)
+    const sLife = resolveExplicitTargetSpec(dataset, boots, 86, buildExplicitTargetEntry(dataset, boots, 86, { modifier: life, minTierId: life.tiers[1].id }), prices)
+    const envyEss = sChaos.matchingEssences.find((e) => e.canReforgeRare && e.essenceTier >= 6)
+
+    // Mode A: locked-veiled-exalt
+    const polVe1 = {
+      kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sSupp, sChaos, sFire],
+      stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: envyEss, targetSpecs: [sChaos, sFire], reqOpenP: 1, reqOpenS: 0 },
+      stage2: { mode: 'locked-veiled-exalt', lockKind: 'bench-lock', lockMetaId: 'lock-2-suffixes', veiledTarget: sVeil, blockCraft: null, reqOpenAfter: 0, useEldritchUnbrick: true }
+    }
+    const mcVe1 = simulatePolicyMonteCarlo(polVe1, {
+      dataset, base: boots, itemLevel: 86, variant: fracVar, targetSpecs: [sSupp, sChaos, sFire, sVeil], priceMap: prices, trials: 120, seed: 202661
+    })
+    assert.equal(mcVe1.illegalCount, 0, `[E6-2a] locked-veiled-exalt 必须 0 非法零崩溃: ${JSON.stringify(mcVe1.sampleErrors)}`)
+    assert.equal(mcVe1.successRate, 1)
+
+    // Mode B: two-step-second-side with step2b.kind === 'veiled-exalt'
+    const polVe2 = {
+      kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sSupp, sChaos, sFire],
+      stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: envyEss, targetSpecs: [sChaos, sFire], reqOpenP: 1, reqOpenS: 0 },
+      stage2: {
+        mode: 'two-step-second-side',
+        step2a: { mode: 'eldritch-chaos', targetSpecs: [sLife], reqOpenAfter: 2, useEldritchRescue: true },
+        step2b: { kind: 'veiled-exalt', lockKind: 'bench-lock', lockMetaId: 'lock-2-suffixes', specA: sLife, specB: sVeil, blockCraft: null, reqOpenAfter: 0 }
+      }
+    }
+    const mcVe2 = simulatePolicyMonteCarlo(polVe2, {
+      dataset, base: boots, itemLevel: 86, variant: fracVar, targetSpecs: [sSupp, sChaos, sFire, sLife, sVeil], priceMap: prices, trials: 60, seed: 202662
+    })
+    assert.equal(mcVe2.illegalCount, 0, `[E6-2b] two-step veiled-exalt 必须 0 非法零崩溃: ${JSON.stringify(mcVe2.sampleErrors)}`)
+    assert.equal(mcVe2.successRate, 1)
+    console.log(`[E6-2 · P0-4 加密崇高闭环] locked-veiled-exalt MC=${mcVe1.meanChaos.toFixed(1)}c (0非法), two-step veiled-exalt MC=${mcVe2.meanChaos.toFixed(1)}c (0非法)`)
+  }
+
+  // E6-3 (P1-1): Multi-step full-slot annulment Markov exact formula vs closed-loop MC (T=2, J=1, S=3)
+  {
+    const mk = solveLockedRerollWithFullBrickMarkov({
+      stage1Chaos: 100, attemptChaos: 50, pHitClean: 0.25, pMissFull: 0.5,
+      annulCostChaos: 8, nonFracFirstCount: 2, nonFracFirstJunkCount: 1, nonFracSecondFullCount: 3
+    })
+    // Closed form check: pBrickGivenFull = T/(T+S) = 2/5 = 0.4; annulsPerFullMiss = 1 + J/(T+S+1) = 1 + 1/6 = 7/6
+    // expectedAttempts = 1/0.25 = 4; expectedUnbrickAnnuls = 4 * 0.5 * (7/6) = 7/3; expectedStage1Restarts = 4 * 0.5 * 0.4 = 0.8
+    assert.ok(Math.abs(mk.expectedUnbrickAnnuls - (7 / 3)) < 1e-9, `[E6-3] 期望多步剥离石应为 7/3，实得 ${mk.expectedUnbrickAnnuls}`)
+    assert.ok(Math.abs(mk.expectedStage1Restarts - 0.8) < 1e-9, `[E6-3] 期望重启次数应为 0.8，实得 ${mk.expectedStage1Restarts}`)
+  }
+
+  // E6-4 (P1-3c): Same-group split 2-line crafted vs merged 1-line natural (MinionAttackSpeedAndCastSpeed)
+  {
+    const wand = dataset.bases.find((b) => b.name.includes('召集法杖'))
+    const natMinionSpd = dataset.modifiers.find((m) => m.modifierProfileId === wand.modifierProfileId && m.source === 'natural' && m.groupId === 'MinionAttackSpeedAndCastSpeed')
+    const craftMinionSpd = dataset.modifiers.find((m) => m.source === 'crafted' && m.groupId === 'MinionAttackSpeedAndCastSpeed' && m.craftedOptions?.length)
+    assert.ok(natMinionSpd && craftMinionSpd, '[E6-4] 召集法杖应存在自然单行与工艺双行 MinionAttackSpeedAndCastSpeed')
+    const optTop = craftMinionSpd.craftedOptions[0]
+    const specFromCraft = resolveExplicitTargetSpec(dataset, wand, 86, buildExplicitTargetEntry(dataset, wand, 86, { modifier: craftMinionSpd, minTierId: optTop.id }), prices)
+    assert.equal(specFromCraft.hasNaturalRoll, true, '[E6-4] 双行工艺召唤攻施速应识别到自然单行合并词缀池')
+    assert.equal(entrySatisfiesTargetSpec(natMinionSpd, natMinionSpd.tiers[0], specFromCraft), true, '[E6-4] 自然 T1 单行合并召唤攻施速必须满足双行工艺门槛')
+    assert.equal(entrySatisfiesTargetSpec(natMinionSpd, natMinionSpd.tiers[natMinionSpd.tiers.length - 1], specFromCraft), false, '[E6-4] 自然低阶单行召唤攻施速不可满足高阶双行工艺门槛')
+    console.log('[E6-4 · P1-3c 同组双行拆分等效] MinionAttackSpeedAndCastSpeed 自然 T1 ↔ 工艺双行 双向映射验证通过')
   }
 })

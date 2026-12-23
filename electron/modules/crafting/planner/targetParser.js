@@ -5,6 +5,7 @@ import { findBaseById, findModifierByGoalId, findModifierById, findTierById } fr
 import { DOMINANCE_ITEM_CLASSES } from '../influenceRules.js'
 import { normalizeVariant } from '../manual/sessionState.js'
 import { BENCH_SUPPORTED_ITEM_CLASSES, craftedOptionMatchesBase, modifierMatchesBase } from '../variantRules.js'
+import { areSplitMergedTemplatesEquivalent, valuesMeetThresholdEquivalent } from './stageEvaluators.js'
 
 const ASPECT_CN_MAP = Object.freeze({
   猫之势: 'cat',
@@ -120,6 +121,13 @@ function normalizeEffectTemplate(text) {
     .toLowerCase()
 }
 
+function isEquivalentTemplateMod(modA, tplA, modB, tplB) {
+  if (!modA || !modB) return false
+  if (modA.goalId === modB.goalId) return true
+  if (tplA && tplB && tplA === tplB) return true
+  return Boolean(modA.groupId && modB.groupId && modA.groupId === modB.groupId && areSplitMergedTemplatesEquivalent(tplA, tplB))
+}
+
 function collectBenchOptionsForEffect(dataset, base, itemLevel, modifier) {
   if (!modifier) return []
   if (base && !craftedOptionMatchesBase({ itemClasses: BENCH_SUPPORTED_ITEM_CLASSES }, base)) return []
@@ -135,7 +143,8 @@ function collectBenchOptionsForEffect(dataset, base, itemLevel, modifier) {
   scan(modifier)
   for (const other of dataset?.modifiers ?? []) {
     if (other === modifier || other.affixType !== modifier.affixType || !other.craftedOptions?.length) continue
-    if (normalizeEffectTemplate(other.effectKey || other.tiers?.[0]?.text || other.craftedOptions?.[0]?.text) !== tpl) continue
+    const otherTpl = normalizeEffectTemplate(other.effectKey || other.tiers?.[0]?.text || other.craftedOptions?.[0]?.text)
+    if (!isEquivalentTemplateMod(other, otherTpl, modifier, tpl)) continue
     scan(other)
   }
   return out
@@ -151,7 +160,7 @@ function collectEquivalentModifiersForEffect(dataset, base, sourceMod) {
     if (m.affixType !== sourceMod.affixType) continue
     if (base && m.modifierProfileId !== base.modifierProfileId && m.modifierProfileId !== 'default') continue
     const mTpl = normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text || m.craftedOptions?.[0]?.text)
-    if (m.goalId !== sourceMod.goalId && mTpl !== tpl) continue
+    if (!isEquivalentTemplateMod(m, mTpl, sourceMod, tpl)) continue
     if (seen.has(m.id)) continue
     seen.add(m.id)
     out.push(m)
@@ -173,26 +182,27 @@ function findMatchingNaturalModifier(dataset, base, itemLevel, sourceMod) {
   )
   return scoped.find((m) => m.groupId === sourceMod.groupId && normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text) === tpl)
     || scoped.find((m) => normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text) === tpl)
+    || scoped.find((m) => m.groupId === sourceMod.groupId && areSplitMergedTemplatesEquivalent(normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text), tpl))
     || null
 }
 
 function summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods, benchOptions, values) {
   const channels = new Set()
   const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
-  if (benchOptions.some((opt) => valuesMeetThreshold(opt.values, values))) {
+  if (benchOptions.some((opt) => valuesMeetThresholdEquivalent(opt.values, values))) {
     channels.add('工艺')
   }
   for (const m of equivMods) {
     if (m.source === 'essence') {
       if (base && !modifierMatchesBase(m, base, normalVariant)) continue
-      if ((m.tiers ?? []).some((t) => t.sourceItem && Number(t.sourceItem.minimumItemLevel || 1) <= itemLevel && valuesMeetThreshold(t.values, values))) {
+      if ((m.tiers ?? []).some((t) => t.sourceItem && Number(t.sourceItem.minimumItemLevel || 1) <= itemLevel && valuesMeetThresholdEquivalent(t.values, values))) {
         channels.add('精华')
       }
       continue
     }
     if (m.source === 'veiled') {
       if (base && !modifierMatchesBase(m, base, normalVariant)) continue
-      if ((m.tiers ?? []).some((t) => Number(t.requiredLevel || 1) <= itemLevel && Number(t.weight || 0) > 0 && valuesMeetThreshold(t.values, values))) {
+      if ((m.tiers ?? []).some((t) => Number(t.requiredLevel || 1) <= itemLevel && Number(t.weight || 0) > 0 && valuesMeetThresholdEquivalent(t.values, values))) {
         channels.add('隐匿')
       }
       continue
@@ -203,7 +213,7 @@ function summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods,
         ? { kind: 'influenced', influences: [...m.influences], fracturedTierId: null, implicits: [] }
         : normalVariant
       if (base && !modifierMatchesBase(m, base, checkVar)) continue
-      const ok = (m.tiers ?? []).some((t) => Number(t.requiredLevel || 1) <= itemLevel && Number(t.weight || 0) > 0 && valuesMeetThreshold(t.values, values))
+      const ok = (m.tiers ?? []).some((t) => Number(t.requiredLevel || 1) <= itemLevel && Number(t.weight || 0) > 0 && valuesMeetThresholdEquivalent(t.values, values))
       if (ok) channels.add(hasInf ? '势力' : '自然')
     }
   }
@@ -217,7 +227,7 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
   const tier2 = (modifier.tiers ?? []).find((entry) => entry.tier === 2)
   const benchOptions = collectBenchOptionsForEffect(dataset, base, itemLevel, modifier)
   const equivMods = collectEquivalentModifiersForEffect(dataset, base, modifier)
-  const isBenchSatisfiable = (vals) => benchOptions.some((opt) => valuesMeetThreshold(opt.values, vals))
+  const isBenchSatisfiable = (vals) => benchOptions.some((opt) => valuesMeetThresholdEquivalent(opt.values, vals))
 
   for (const tier of modifier.tiers ?? []) {
     const elevated = isElevatedInfluenceTier(modifier, tier, base)
@@ -284,10 +294,7 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
     if (!matchesBase || !levelLegal) continue
     if (!tierId || seenTierIds.has(tierId)) continue
     const sig = valueSignature(option.values)
-    if (tierId !== currentTierId && seenValSigs.has(sig)) continue
-    seenTierIds.add(tierId)
-    seenValSigs.add(sig)
-    rows.push({
+    const nextRow = {
       tierId,
       tier: modifier.source === 'crafted' ? option.tier : maxNaturalTier + (Number(option.tier) || 1),
       tierName: localizeTierLabel(option.name, `工艺档 T${option.tier}`, localizationCtx),
@@ -298,7 +305,20 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
       providerChannels: summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods, benchOptions, option.values ?? []),
       isCrafted: isPureCraftedMod,
       isElevated: false
-    })
+    }
+    if (seenValSigs.has(sig)) {
+      if (tierId === currentTierId || modifier.source === 'crafted') {
+        const dupIdx = rows.findIndex((r) => valueSignature(r.values) === sig)
+        if (dupIdx >= 0) {
+          rows[dupIdx] = nextRow
+          seenTierIds.add(tierId)
+        }
+      }
+      continue
+    }
+    seenTierIds.add(tierId)
+    seenValSigs.add(sig)
+    rows.push(nextRow)
   }
 
   rows.sort((a, b) => {
@@ -306,7 +326,10 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
     const bHasVal = Array.isArray(b.values) && b.values.length > 0
     if (aHasVal && bHasVal && a.values.length === b.values.length) {
       for (let i = 0; i < a.values.length; i += 1) {
-        const diff = Number(b.values[i]?.min ?? 0) - Number(a.values[i]?.min ?? 0)
+        const aMin = Number(a.values[i]?.min ?? 0)
+        const bMin = Number(b.values[i]?.min ?? 0)
+        // P0-3 FIX: For negative beneficial ranges (e.g. -7..-6 mana cost vs -5 vs -4), more negative is stronger!
+        const diff = (aMin < 0 && bMin < 0) ? (aMin - bMin) : (bMin - aMin)
         if (Math.abs(diff) > 1e-9) return diff
       }
     }

@@ -129,8 +129,24 @@ export function targetSatisfied(target, state, dataset) {
   })
 }
 
+export function isNegativeBenefitRange(range) {
+  return Number(range?.min) < 0 && Number(range?.max) <= 0
+}
+
 export function valuesMeetThreshold(actual = [], required = []) {
-  return actual.length === required.length && required.every((range, index) => Number(actual[index]?.min) >= Number(range.min))
+  if (actual.length !== required.length) return false
+  return required.every((range, index) => {
+    const aMin = Number(actual[index]?.min)
+    const aMax = Number(actual[index]?.max)
+    const rMin = Number(range?.min)
+    const rMax = Number(range?.max)
+    if (!Number.isFinite(aMin) || !Number.isFinite(rMin)) return false
+    if (isNegativeBenefitRange(range)) {
+      // Negative beneficial stats (e.g. -7..-6 mana cost vs -5 vs -4): more negative = stronger!
+      return aMin < 0 && aMax <= 0 && aMin <= rMin && (!Number.isFinite(aMax) || !Number.isFinite(rMax) || aMax <= rMax)
+    }
+    return aMin >= rMin
+  })
 }
 
 export function qualifyingCraftedOptions(modifier, requiredTier, base = null, itemLevel = 100) {
