@@ -892,6 +892,150 @@ describe('itemClipboardBridge 剪贴板导入与导出', () => {
     assert.equal(craftedSameRes.session.state.prefixes.length, 1)
     assert.equal(craftedSameRes.session.state.prefixes[0].source, 'crafted')
   })
+
+  test('二轮红队回归：腐化/古灵/催化/3段带野兽势绝不误删、忆境未知尾段不吞显式词缀、20%催化0显式紫晶戒正确识别基底', () => {
+    // [P1-A.1] 腐化瓦尔法衣：腐化基底 + 显式「赋予 20 级猫之势技能」+ 已腐化
+    const vaalCatRegalia = [
+      '物品类别: 胸甲',
+      '稀 有 度: 稀有',
+      '腐化 圣袍',
+      '瓦尔法衣',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '+19% 混沌抗性',
+      '--------',
+      '赋予 20 级猫之势技能',
+      '--------',
+      '已腐化'
+    ].join('\n')
+    const vaalCatManual = parseClipboardToManualSession(cnDataset, vaalCatRegalia, { seed: 41 })
+    assert.ok(vaalCatManual.session.state.vaalImplicit, '腐化基底必须正确识别为 vaalImplicit')
+    assert.equal(vaalCatManual.session.state.vaalImplicit.rolledValues[0], 19)
+    assert.equal(vaalCatManual.diagnostics.unmappedCount, 1)
+    assert.match(vaalCatManual.diagnostics.unmappedLines[0].text, /猫之势/)
+    const vaalCatTarget = parseFinishedItemTarget(cnDataset, vaalCatRegalia)
+    assert.equal(vaalCatTarget.unmappedLines.length, 0)
+    assert.equal(vaalCatTarget.explicitTargets.length, 1)
+    assert.equal(vaalCatTarget.explicitTargets[0].goalId, 'beast-aspect:cat:20')
+
+    // [P1-A.2] 古灵瓦尔法衣：焚界基底 + 显式「赋予 20 级猫之势技能」+ 焚界者物品
+    const eldritchCatRegalia = [
+      '物品类别: 胸甲',
+      '稀 有 度: 稀有',
+      '焚界 圣袍',
+      '瓦尔法衣',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '+1% 冰霜抗性上限',
+      '--------',
+      '赋予 20 级猫之势技能',
+      '--------',
+      '焚界者物品'
+    ].join('\n')
+    const eldritchCatManual = parseClipboardToManualSession(cnDataset, eldritchCatRegalia, { seed: 42 })
+    assert.ok(eldritchCatManual.session.state.eldritchImplicits.exarch, '焚界基底必须正确识别，绝不反转为显式词缀')
+    assert.equal(eldritchCatManual.diagnostics.unmappedCount, 1)
+    const eldritchCatTarget = parseFinishedItemTarget(cnDataset, eldritchCatRegalia)
+    assert.ok(eldritchCatTarget.eldritchTargets.exarch)
+    assert.equal(eldritchCatTarget.explicitTargets.length, 1)
+    assert.equal(eldritchCatTarget.explicitTargets[0].goalId, 'beast-aspect:cat:20')
+
+    // [P1-A.3] 20% 抗性催化紫晶戒指：催化放大基底 +22% 混沌抗性（3.30 基底 13-19% 经 20% 催化最高 22%）+ 显式「赋予 20 级猫之势技能」
+    const catRingWithAspect = [
+      '物品类别: 戒指',
+      '稀 有 度: 稀有',
+      '催化 猫戒',
+      '紫晶戒指',
+      '--------',
+      '品质（抗性词缀）: +20% (augmented)',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '+22% 混沌抗性',
+      '--------',
+      '赋予 20 级猫之势技能'
+    ].join('\n')
+    const catRingManual = parseClipboardToManualSession(cnDataset, catRingWithAspect, { seed: 43 })
+    assert.equal(catRingManual.session.state.baseImplicits[0].rolledValues[0], 22)
+    assert.equal(catRingManual.diagnostics.unmappedCount, 1)
+    const catRingTarget = parseFinishedItemTarget(cnDataset, catRingWithAspect)
+    assert.equal(catRingTarget.explicitTargets.length, 1)
+    assert.equal(catRingTarget.explicitTargets[0].goalId, 'beast-aspect:cat:20')
+
+    // [P1-A.4] 3 段召集法杖（未识别附魔 + 原生基底 30% + 显式「赋予 20 级猫之势技能」）：原生基底与猫之势均完整保留
+    const threeSecAspectWand = [
+      '物品类别: 法杖',
+      '稀 有 度: 稀有',
+      '三段 猫杖',
+      '召集法杖',
+      '--------',
+      '需求:',
+      '等级: 72',
+      '智慧: 242',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '冰霜技能的冷却回复速度加快 12%',
+      '--------',
+      '召唤生物的伤害提高 30%',
+      '--------',
+      '赋予 20 级猫之势技能'
+    ].join('\n')
+    const threeSecManual = parseClipboardToManualSession(cnDataset, threeSecAspectWand, { seed: 44 })
+    assert.equal(threeSecManual.session.state.baseImplicits[0].rolledValues[0], 30)
+    const threeSecTarget = parseFinishedItemTarget(cnDataset, threeSecAspectWand)
+    assert.ok(threeSecTarget.explicitTargets.some((item) => item.goalId === 'beast-aspect:cat:20'), '猫之势绝不能被静默删除')
+
+    // [P1-B] 忆境装备遇到未知尾部提示段：保留忆境基底与全部真显式词缀，不吞显式段
+    const synthUnknownTailRing = [
+      '物品类别: 戒指',
+      '稀 有 度: 稀有',
+      '忆境 尾戒',
+      '忆境 紫晶戒指',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '+10% 火焰抗性',
+      '--------',
+      '+70 最大生命',
+      '+42% 闪电抗性',
+      '--------',
+      '某些未收录的新赛季提示文本',
+      '--------',
+      '忆境物品'
+    ].join('\n')
+    const synthManual = parseClipboardToManualSession(cnDataset, synthUnknownTailRing, { seed: 45 })
+    assert.equal(synthManual.session.variant.kind, 'synthesized')
+    assert.deepEqual(synthManual.session.state.implicits, ['+10% 火焰抗性'])
+    assert.equal(synthManual.session.state.prefixes.length, 1)
+    assert.equal(synthManual.session.state.suffixes.length, 1)
+    assert.equal(synthManual.diagnostics.matchedCount, 2)
+    assert.equal(synthManual.diagnostics.unmappedCount, 0)
+    assert.ok(synthManual.session.state.prefixes.some((a) => a.rolledText === '+70 最大生命'))
+    assert.ok(synthManual.session.state.suffixes.some((a) => a.rolledText === '+42% 闪电抗性'))
+
+    // [P2-A] 20% 抗性催化 0 显式稀有紫晶戒指（3.30 基底 13-19% 催化后 15-22%）：+22% 混沌抗性正确归入 baseImplicits 而非显式后缀
+    const catalysedZeroExplicitRing = [
+      '物品类别: 戒指',
+      '稀 有 度: 稀有',
+      '催化 剥空戒',
+      '紫晶戒指',
+      '--------',
+      '品质（抗性词缀）: +20% (augmented)',
+      '--------',
+      '物品等级: 84',
+      '--------',
+      '+22% 混沌抗性'
+    ].join('\n')
+    const catZeroRes = parseClipboardToManualSession(cnDataset, catalysedZeroExplicitRing, { seed: 46 })
+    assert.equal(catZeroRes.session.state.rarity, 'rare')
+    assert.deepEqual(catZeroRes.session.state.catalystQuality, { type: 'resistance', amount: 20 })
+    assert.equal(catZeroRes.session.state.baseImplicits[0].rolledValues[0], 22)
+    assert.equal(catZeroRes.session.state.prefixes.length, 0)
+    assert.equal(catZeroRes.session.state.suffixes.length, 0)
+  })
 })
 
 describe('manual/itemEditor 自由捏胚子', () => {

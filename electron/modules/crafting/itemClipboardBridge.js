@@ -1274,7 +1274,7 @@ function matchBaseImplicits(base, implicitLines, initialRng, targetLang = 'zh-CN
   return { baseImplicits: matched, unmatchedImplicits: remaining }
 }
 
-function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { rarity, isSynthesised, pobHints }) {
+function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { rarity, isSynthesised, pobHints, catalystAmount = 0 }) {
   const sections = splitClipboardSections(normalizedText)
   if (!sections.length) return null
 
@@ -1294,6 +1294,23 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
 
   const index = getBridgeIndex(dataset)
 
+  const candidateMatchesBaseLoosely = (candidate) => {
+    if (!candidate?.modifier) return false
+    const { modifier } = candidate
+    if (candidate.kind === 'crafted') {
+      return craftedOptionMatchesBase(candidate.option, base) && (
+        !modifier.itemClasses?.length ||
+        modifierMatchesBase(modifier, base, { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] })
+      )
+    }
+    return modifierMatchesBase(modifier, base, {
+      kind: modifier.influences?.length ? 'influenced' : 'normal',
+      influences: modifier.influences ?? [],
+      fracturedTierId: null,
+      implicits: []
+    })
+  }
+
   const sectionMatchesImplicitCatalog = (lines) => {
     if (!lines.length) return false
     // P2-2: Check explicit suffixes on raw lines BEFORE stripModifierTagSuffix removes them
@@ -1308,11 +1325,10 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     const matchesEldritch = cleanLines.every((line) => Boolean(matchEldritchImplicit(dataset, base, line, null)))
     if (matchesEldritch && (hasEldritchInf || cleanLines.length <= 2)) return true
     if (parsed.isCorrupted && cleanLines.every((line) => Boolean(matchVaalImplicit(dataset, base, line)))) return true
-    if (isSynthesised && cleanLines.length <= 3) return true
     return false
   }
 
-  // P2-1: Strict check for an unmodified base's own implicit section (exact template + in-range values)
+  // P2-1 & P2-A: Strict check for an unmodified base's own implicit section (exact template + catalyst-aware in-range values)
   const sectionStrictlyMatchesBaseImplicits = (lines) => {
     if (!lines.length || parsed.isCorrupted || isSynthesised || !baseImplicitDefs.length) return false
     if (lines.length > baseImplicitDefs.length) return false
@@ -1322,37 +1338,43 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     return cleanLines.every((line) => baseImplicitDefs.some((def) => {
       if (!lineMatchesBaseImplicitDef(line, def, targetLang)) return false
       const nums = extractNumbers(line)
-      return valueFitsRanges(nums, def.values ?? [], 0).exact
+      return valueFitsRanges(nums, def.values ?? [], catalystAmount).exact
     }))
   }
 
-  // Count how many lines in a section match explicit/crafted modifier templates (single-line or adjacent 2-line hybrid)
+  // Count how many lines in a section match explicit/crafted modifiers legal for THIS base
   const countExplicitCatalogHits = (lines) => {
     if (!lines.length) return 0
     const cleanLines = lines.map(stripModifierTagSuffix).filter(Boolean)
+    const hasBaseHit = (text) => (
+      lookupTemplateCandidates(index.tierByTemplate, index.tierByCompact, text, targetLang).candidates.some(candidateMatchesBaseLoosely) ||
+      lookupTemplateCandidates(index.craftedByTemplate, index.craftedByCompact, text, targetLang).candidates.some(candidateMatchesBaseLoosely)
+    )
     let hits = 0
     for (let i = 0; i < cleanLines.length; i += 1) {
       const line = cleanLines[i]
       if (matchBenchMetaCraft(line)) { hits += 1; continue }
-      if (
-        lookupTemplateCandidates(index.tierByTemplate, index.tierByCompact, line, targetLang).candidates.length > 0 ||
-        lookupTemplateCandidates(index.craftedByTemplate, index.craftedByCompact, line, targetLang).candidates.length > 0
-      ) {
+      if (hasBaseHit(line)) {
         hits += 1
         continue
       }
       if (i + 1 < cleanLines.length) {
         const pair = `${line}\n${cleanLines[i + 1]}`
-        if (
-          lookupTemplateCandidates(index.tierByTemplate, index.tierByCompact, pair, targetLang).candidates.length > 0 ||
-          lookupTemplateCandidates(index.craftedByTemplate, index.craftedByCompact, pair, targetLang).candidates.length > 0
-        ) {
+        if (hasBaseHit(pair)) {
           hits += 2
           i += 1
         }
       }
     }
     return hits
+  }
+
+  const isPlainNonAffixBannerSection = (lines) => {
+    if (!lines.length) return false
+    if (lines.some((line) => /\((?:crafted|fractured|implicit|enchant)\)\s*$/i.test(line))) return false
+    // Never silently drop a section containing numeric values or beast aspect phrasing
+    if (lines.some((line) => /\d/.test(line) || /猫之势|鸟之势|蟹之势|蛛之势|Aspect of the/i.test(line))) return false
+    return countExplicitCatalogHits(lines) === 0 && !sectionMatchesImplicitCatalog(lines)
   }
 
   for (const rawSection of postSections) {
@@ -1383,25 +1405,32 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     untaggedModSections.push(filtered)
   }
 
-  // P1-2: Drop unknown trailing note/league-banner sections when the preceding section is clearly
-  // the real explicit affix block (matches explicit catalog & is not itself an implicit section).
+  // P1-A / P1-2: Drop unknown trailing non-affix note/league-banner sections ONLY when:
+  // 1) `tail` is strictly non-numeric non-affix banner text (`isPlainNonAffixBannerSection`), AND
+  // 2) `prev` is unmistakably the real explicit affix block (never a base/corrupted/eldritch implicit section).
   while (untaggedModSections.length >= 2) {
     const tail = untaggedModSections[untaggedModSections.length - 1]
     const prev = untaggedModSections[untaggedModSections.length - 2]
-    const tailHasExplicitTag = tail.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
-    const prevIsGenuineExplicit = prev.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line)) || (
-      countExplicitCatalogHits(prev) > 0 && (
-        !sectionMatchesImplicitCatalog(prev) ||
-        untaggedModSections.length >= 3 ||
-        !sectionStrictlyMatchesBaseImplicits(prev)
-      )
-    )
-    if (
-      !tailHasExplicitTag &&
-      countExplicitCatalogHits(tail) === 0 &&
-      !sectionMatchesImplicitCatalog(tail) &&
-      prevIsGenuineExplicit
-    ) {
+    if (!isPlainNonAffixBannerSection(tail)) break
+
+    const prevHasExplicitTag = prev.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
+    let prevIsGenuineExplicit = prevHasExplicitTag
+    if (!prevIsGenuineExplicit && countExplicitCatalogHits(prev) > 0) {
+      if (untaggedModSections.length === 2) {
+        // With only 2 sections, never treat a matching implicit section (base/corrupted/eldritch) or sole synth implicit as explicit
+        prevIsGenuineExplicit = !sectionMatchesImplicitCatalog(prev) && (!isSynthesised || implicitEntries.length > 0)
+      } else {
+        // With >= 3 sections, require an actual prior implicit section before `prev` so `[unknown enchant, base implicit, tail]` is never misclassified
+        const priorSections = untaggedModSections.slice(0, -2)
+        const hasPriorImplicit = implicitEntries.length > 0 || priorSections.some((sec) => (
+          sectionMatchesImplicitCatalog(sec) ||
+          (isSynthesised && sec.length <= 3 && !sec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line)))
+        ))
+        prevIsGenuineExplicit = hasPriorImplicit && !sectionStrictlyMatchesBaseImplicits(prev)
+      }
+    }
+
+    if (prevIsGenuineExplicit) {
       untaggedModSections.pop()
       continue
     }
@@ -1419,15 +1448,17 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     for (const sec of earlierSections) {
       const hasExplicitTag = sec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
       const matchesCatalogImplicit = !hasExplicitTag && sectionMatchesImplicitCatalog(sec)
-      // Only allow the base-has-implicit heuristic fallback when no implicit has been captured yet
+      // P1-B: Synthesised items always have 1-3 implicit lines whose wording can overlap with explicit mods,
+      // so allow the FIRST untagged earlier section (when implicitEntries is still empty) to be captured as synth implicit.
+      const allowSynthImplicit = !hasExplicitTag && isSynthesised && implicitEntries.length === 0 && sec.length <= 3
+      // For non-synthesised bases, only allow heuristic base-implicit fallback when no implicit has been captured yet
       // AND the section does not already match known explicit modifiers.
-      const allowHeuristicImplicit = !hasExplicitTag &&
+      const allowBaseFallbackImplicit = !hasExplicitTag &&
         implicitEntries.length === 0 &&
-        countExplicitCatalogHits(sec) === 0 && (
-          (baseImplicitDefs.length > 0 && sec.length <= 3) ||
-          (isSynthesised && sec.length <= 3)
-        )
-      if (matchesCatalogImplicit || allowHeuristicImplicit) {
+        countExplicitCatalogHits(sec) === 0 &&
+        baseImplicitDefs.length > 0 &&
+        sec.length <= 3
+      if (matchesCatalogImplicit || allowSynthImplicit || allowBaseFallbackImplicit) {
         for (const line of sec) {
           const cleaned = stripModifierTagSuffix(line)
           if (cleaned) {
@@ -1446,7 +1477,7 @@ function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { 
     const onlySec = untaggedModSections[0]
     const hasExplicitTag = onlySec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
     const isImplicitOnly = !hasExplicitTag && (
-      ((rarity === 'normal' || parsed.isUnidentified) && sectionMatchesImplicitCatalog(onlySec)) ||
+      ((rarity === 'normal' || parsed.isUnidentified) && (sectionMatchesImplicitCatalog(onlySec) || (isSynthesised && onlySec.length <= 3))) ||
       sectionStrictlyMatchesBaseImplicits(onlySec)
     )
     if (isImplicitOnly) {
@@ -1666,7 +1697,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
     (mod.affixType || mod.name || mod.tier > 0 || mod.sourceSubtype)
   )
   const plainSections = (!hasStructuredHeaders && !pobHints.hasImplicitsHeader)
-    ? extractPlainClipboardSections(normalizedText, base, dataset, parsed, { rarity, isSynthesised, pobHints })
+    ? extractPlainClipboardSections(normalizedText, base, dataset, parsed, { rarity, isSynthesised, pobHints, catalystAmount })
     : null
 
   // Enchantments
