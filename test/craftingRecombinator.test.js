@@ -20,7 +20,10 @@ import {
   validateRecombinatorInputs
 } from '../electron/modules/crafting/recombinatorEngine.js'
 import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/stagedOptimizer.js'
-import { generateRecombinatorStageCandidates } from '../electron/modules/crafting/planner/recombinatorPlanner.js'
+import {
+  generateRecombinatorStageCandidates,
+  resolveRecombinatorBaseUnitChaos
+} from '../electron/modules/crafting/planner/recombinatorPlanner.js'
 import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
 import { resolveExplicitTargetSpec } from '../electron/modules/crafting/planner/stageEvaluators.js'
 import {
@@ -722,4 +725,222 @@ test('3 组重铸台优势纯自然多 T1 题型：解析解 vs 2000 次独立�
   console.log('\n================ 重铸台解析解 vs 2000 次独立 MC 真值对比 ================')
   for (const line of resultsLog) console.log(line)
   console.log('=========================================================================\n')
+})
+
+// =========================================================================
+// 4. 红队盲审回归（OOS-2 单势力 200C 防白嫖 + 双毁态 freeEdit/beast 拦截 + OOS-5 古灵混沌加权）
+// =========================================================================
+test('红队回归 OOS-2（P0）：单势力 200C 塑界底重铸台严禁 5C 白嫖，且 MC 独立计价消除同谋盲区', async () => {
+  const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('influenced'))
+  const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+  const shaperMod = rMods.find(
+    (m) => m.source === 'natural' && m.influences?.includes('shaper') && m.tiers.some((t) => t.requiredLevel <= 86 && t.weight > 0)
+  )
+  const lifeMod = rMods.find((m) => m.source === 'natural' && m.influences.length === 0 && m.effectKey === '+# 最大生命')
+  assert.ok(ring && shaperMod && lifeMod)
+
+  const shaperTier = shaperMod.tiers.find((t) => t.requiredLevel <= 86 && t.weight > 0)
+  const variant = { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] }
+  const overrides = { cleanBaseChaos: 5, influencedBaseByInfluence: { shaper: 200 } }
+
+  // 1) 单势力底价解析：有 influencedBaseByInfluence 时必须严格取 200C；未填时必须启用势力底保底价 (>=25C)，绝不取 5C
+  const pricedExplicit = resolveRecombinatorBaseUnitChaos(ring, 86, overrides, variant)
+  assert.equal(pricedExplicit.unitChaos, 200)
+  assert.equal(pricedExplicit.influence, 'shaper')
+  const pricedFallback = resolveRecombinatorBaseUnitChaos(ring, 86, { cleanBaseChaos: 5 }, variant)
+  assert.ok(pricedFallback.unitChaos >= 25, `单势力未填价保底应 >=25C，实得 ${pricedFallback.unitChaos}C`)
+
+  // 2) 重铸台候选按 200C/件 如实计费并标注「塑界者」底材名（严禁标成「白底」）
+  const targets = [
+    buildExplicitTargetEntry(dataset, ring, 86, { modifier: shaperMod, minTierId: shaperTier.id }),
+    buildExplicitTargetEntry(dataset, ring, 86, { modifier: lifeMod, minTierId: lifeMod.tiers[0].id })
+  ]
+  const specs = targets.map((t) => resolveExplicitTargetSpec(dataset, ring, 86, t, prices))
+  const recombCands = generateRecombinatorStageCandidates({
+    dataset,
+    base: ring,
+    itemLevel: 86,
+    variant,
+    targetSpecs: specs,
+    priceMap: prices,
+    baseCostOverrides: overrides,
+    topN: 4
+  })
+  assert.ok(recombCands.length >= 1)
+  for (const cand of recombCands) {
+    assert.equal(cand.policy.baseChaosPerDonor, 200, '每件塑界供体必须按 200C 计价')
+    assert.ok(cand.expectedChaos > 600, `200C 塑界底多胚子重铸期望 (${cand.expectedChaos.toFixed(1)}c) 绝不可能仅 ~60C`)
+    const baseRes = cand.totalResources.find((r) => String(r.resourceId).includes(':shaper:recomb-donor'))
+    assert.ok(baseRes && /塑界者/.test(baseRes.resourceName) && !/白底/.test(baseRes.resourceName), `资源名应如实标注塑界者底材: ${baseRes?.resourceName}`)
+  }
+
+  // 3) 全局优化器锁定塑界底（200C）时，重铸台绝不得虚假击败单件底材直洗路线！
+  const optRes = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: ring.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant,
+    explicitTargets: targets,
+    baseCostOverrides: overrides
+  }, dataset, prices, { includePolicy: true, seed: 2026331 })
+  assert.equal(optRes.valid, true)
+  const topPlan = optRes.plans[0]
+  assert.ok(!/重铸台/.test(topPlan.name), `200C 高价塑界底时重铸台不应虚假排第 1，当前第 1: ${topPlan.name} (${topPlan.expectedChaos.toFixed(1)}c)`)
+
+  // 4) MC 独立计价防同谋验证：即使人为篡改 policy.baseChaosPerDonor = 5，传入 baseCostOverrides 的 MC 仍按 200C/件 独立扣费！
+  const predCand = recombCands.find((c) => c.recombinatorMode === 'predictable') || recombCands[0]
+  const tamperedPolicy = { ...predCand.policy, baseChaosPerDonor: 5 }
+  const mc = simulatePolicyMonteCarlo(tamperedPolicy, {
+    dataset,
+    base: ring,
+    itemLevel: 86,
+    variant,
+    targetSpecs: specs,
+    priceMap: prices,
+    baseCostChaos: 0,
+    baseCostOverrides: overrides,
+    trials: 300,
+    seed: 2026332
+  })
+  assert.equal(mc.valid, true)
+  assert.equal(mc.illegalCount, 0)
+  assert.equal(mc.successRate, 1)
+  assert.ok(
+    Math.abs(predCand.expectedChaos - mc.meanChaos) <= Math.max(3.5 * mc.stdErrChaos, mc.meanChaos * 0.15),
+    `MC 独立计价 (${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c) 应与真实 200C 解析 (${predCand.expectedChaos.toFixed(1)}c) 吻合而非同谋 5C`
+  )
+})
+
+test('红队回归 P1-1：手动模拟可预测失败双毁后彻底拦截 freeEdit 与 beastcraft 并清理势力/拓印，Undo 完整还原', () => {
+  const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('influenced'))
+  const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId && m.source === 'natural')
+  const natPrefixes = rMods
+    .filter((m) => m.affixType === 'prefix' && m.influences.length === 0 && m.tiers.some((t) => t.weight > 0))
+    .reduce((acc, m) => {
+      if (!acc.some((x) => x.groupId === m.groupId)) acc.push(m)
+      return acc
+    }, [])
+  assert.ok(ring && natPrefixes.length >= 3)
+
+  let verified = false
+  for (let s = 1; s <= 40; s += 1) {
+    const mgr = new ManualSessionManager({ dataset })
+    const created = mgr.createSession({
+      baseId: ring.id,
+      itemLevel: 86,
+      rarity: 'rare',
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      seed: 12000 + s,
+      activeTab: 'recombinator'
+    })
+    const sid = created.sessionId
+    mgr.applyEdit(sid, { type: 'addAffix', modifierId: natPrefixes[0].id, tierId: natPrefixes[0].tiers[0].id })
+    mgr.applyEdit(sid, { type: 'addAffix', modifierId: natPrefixes[1].id, tierId: natPrefixes[1].tiers[0].id })
+    mgr.applyAction(sid, {
+      domain: 'recombinator',
+      actionId: 'recombinator:create-partner',
+      payload: { baseId: ring.id, itemLevel: 86, rarity: 'rare', affixes: [{ tierId: natPrefixes[2].tiers[0].id }] },
+      activeTab: 'recombinator'
+    })
+    const cat = mgr.getTabCatalog(sid, 'recombinator').tabCatalog
+    const selKeys = [cat.itemA.affixes[0].key, cat.itemA.affixes[1].key, cat.itemB.affixes[0].key]
+    const vRes = mgr.applyAction(sid, {
+      domain: 'recombinator',
+      actionId: 'recombinator:execute-predictable',
+      payload: { selectedKeys: selKeys },
+      activeTab: 'recombinator'
+    })
+    if (!vRes.recombinatorDestroyed) continue
+
+    verified = true
+    // 1) 双毁时残留势力与拓印必须同步清空
+    assert.deepEqual(vRes.state.influences, [], '双毁后残留势力必须清空')
+    assert.equal(vRes.variant.kind, 'normal', '双毁后变体应重置为 normal')
+    assert.equal(vRes.imprint, null, '双毁后拓印应清空')
+
+    // 2) freeEdit 全部操作必须被拦截
+    assert.throws(() => mgr.applyEdit(sid, { type: 'setRarity', rarity: 'rare' }), /损毁/)
+    assert.throws(() => mgr.applyEdit(sid, { type: 'addAffix', modifierId: natPrefixes[0].id, tierId: natPrefixes[0].tiers[0].id }), /损毁/)
+    assert.throws(() => mgr.applyEdit(sid, { type: 'setItemLevel', itemLevel: 85 }), /损毁/)
+
+    // 3) beastcraft 全部配方均不可用且执行报错
+    const beastCat = mgr.getTabCatalog(sid, 'beast').tabCatalog
+    assert.equal(beastCat.executableCount, 0, '双毁后野兽工艺可执行数必须为 0')
+    assert.throws(() => mgr.applyAction(sid, { domain: 'beast', actionId: 'beast:add-shaper-mod' }), /损毁/)
+
+    // 4) Undo 完整还原塑界者势力、词缀与胚子 B
+    const vUndo = mgr.undo(sid, { activeTab: 'recombinator' })
+    assert.equal(vUndo.recombinatorDestroyed, false)
+    assert.deepEqual(vUndo.state.influences, ['shaper'], 'Undo 必须完整恢复塑界者势力')
+    assert.equal(vUndo.state.prefixes.length, 2)
+    assert.equal(vUndo.recombinatorPartner.state.prefixes.length, 1)
+    break
+  }
+  assert.equal(verified, true, '应触发塑界戒指可预测双毁并验证 freeEdit/beastcraft 拦截与 Undo 恢复')
+})
+
+test('红队回归 OOS-5（P1-2）：随机重铸大池 → 古灵混沌石按 hitSlotDist 第一侧槽位加权，1000 次 MC 收敛到 95% CI 内', async () => {
+  const esChest = dataset.bases.find(
+    (b) => b.itemClass === 'BodyArmour' && b.tags.includes('int_armour') && !b.tags.includes('str_armour') && !b.tags.includes('dex_armour') && b.allowedVariants.includes('normal')
+  )
+  const mods = dataset.modifiers.filter((m) => m.modifierProfileId === esChest.modifierProfileId && m.source === 'natural' && m.influences.length === 0)
+  const esPct = mods.find((m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercent')
+  const esFlat = mods.find((m) => m.affixType === 'prefix' && m.groupId === 'BaseLocalDefences')
+  const intMod = mods.find((m) => m.affixType === 'suffix' && /智慧/.test(m.effectKey))
+  const fireRes = mods.find((m) => m.affixType === 'suffix' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+  assert.ok(esChest && esPct && esFlat && intMod && fireRes)
+
+  const targets = [
+    buildExplicitTargetEntry(dataset, esChest, 86, { modifier: esPct, minTierId: esPct.tiers[0].id }),
+    buildExplicitTargetEntry(dataset, esChest, 86, { modifier: esFlat, minTierId: esFlat.tiers[0].id }),
+    buildExplicitTargetEntry(dataset, esChest, 86, { modifier: intMod, minTierId: intMod.tiers[0].id }),
+    buildExplicitTargetEntry(dataset, esChest, 86, { modifier: fireRes, minTierId: fireRes.tiers[fireRes.tiers.length - 1].id })
+  ]
+  const variant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const specs = targets.map((t) => resolveExplicitTargetSpec(dataset, esChest, 86, t, prices))
+
+  const optRes = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: esChest.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant,
+    explicitTargets: targets,
+    baseCostOverrides: { cleanBaseChaos: 5 }
+  }, dataset, prices, { includePolicy: true, seed: 2026335 })
+  assert.equal(optRes.valid, true)
+
+  const unpredEldPlan = optRes.plans.find(
+    (p) => p.policy?.kind === 'two-side-staged'
+      && p.policy?.stage1Policy?.kind === 'recombine-unpredictable'
+      && p.policy?.stage2?.mode === 'eldritch-chaos'
+  )
+  assert.ok(unpredEldPlan, '候选方案中应包含「随机重铸大池 → 古灵混沌石」两阶段路线')
+
+  const mc = simulatePolicyMonteCarlo(unpredEldPlan.policy, {
+    dataset,
+    base: esChest,
+    itemLevel: 86,
+    variant,
+    targetSpecs: specs,
+    priceMap: prices,
+    baseCostChaos: 0,
+    baseCostOverrides: { cleanBaseChaos: 5 },
+    trials: 1000,
+    seed: 2026336
+  })
+  assert.equal(mc.valid, true)
+  assert.equal(mc.illegalCount, 0)
+  assert.equal(mc.successRate, 1)
+
+  const relErr = Math.abs(unpredEldPlan.expectedChaos - mc.meanChaos) / mc.meanChaos
+  const ciHalf = 2.5 * mc.stdErrChaos
+  console.log(
+    `[OOS-5 随机大池→古灵混沌] 解析=${unpredEldPlan.expectedChaos.toFixed(1)}c | MC(1000)=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c | 偏差=${((unpredEldPlan.expectedChaos - mc.meanChaos) / mc.meanChaos * 100).toFixed(1)}%`
+  )
+  assert.ok(
+    Math.abs(unpredEldPlan.expectedChaos - mc.meanChaos) <= Math.max(ciHalf, mc.meanChaos * 0.08),
+    `OOS-5 随机大池→古灵混沌解析 (${unpredEldPlan.expectedChaos.toFixed(1)}c) 应与 1000 次 MC (${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c) 高度收敛（relErr=${(relErr * 100).toFixed(1)}%）`
+  )
 })

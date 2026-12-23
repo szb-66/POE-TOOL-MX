@@ -10,7 +10,7 @@ import {
 } from '../equipmentPropertyRules.js'
 import { INFLUENCE_LABELS } from '../influenceRules.js'
 import { normalizeCraftState } from '../model.js'
-import { captureSessionAux, normalizeSessionAux, normalizeVariant } from './sessionState.js'
+import { captureSessionAux, normalizeSessionAux, normalizeVariant, recombinatorDestroyedReason } from './sessionState.js'
 
 const VALID_INFLUENCES = new Set(Object.keys(INFLUENCE_LABELS))
 const VALID_SOCKET_COLORS = new Set(['R', 'G', 'B', 'W'])
@@ -219,6 +219,8 @@ export function executeManualEdit(dataset, inputSession, editOp) {
   }
 
   const session = normalizeSessionAux(structuredClone(inputSession))
+  const destroyedReason = recombinatorDestroyedReason(session)
+  if (destroyedReason) throw new Error(destroyedReason)
   const base = dataset?.bases?.find((entry) => entry.id === session.baseId) || session.base
   if (!base) throw new Error('所选底材不存在')
 

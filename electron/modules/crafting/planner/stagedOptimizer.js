@@ -3000,30 +3000,96 @@ function evaluateTwoSideStagedCombinations({
     const ecP = resolveUnitChaos('currency:eldritch-chaos', '古灵混沌石', priceMap)
     if (ecP.valid) {
       const eldPool = resolver({ prefixes: [], suffixes: [] }, { sources: ['natural'], affixType: secondSide })
-      const fixedP = secondSide === 'prefix' ? [] : baseSt.prefixes
-      const fixedS = secondSide === 'suffix' ? [] : baseSt.suffixes
-      const res = evaluateExactRollMethod({
-        id: `s2:eldritch-chaos:${secondSide}`,
-        rollKind: 'eldritch-chaos',
-        methodLabel: `古灵支配 + 【古灵混沌石】无锁重铸${secondLabel}`,
-        actionDesc: `先上 1 颗【${eldritchProt.domOrb.name}】建立支配，随后点【古灵混沌石】只重铸${secondLabel}（0 锁费，第一侧 100% 无损）`,
-        attemptCosts: [{ resourceId: 'currency:eldritch-chaos', resourceName: '古灵混沌石', amount: 1 }],
-        initialSetupCosts: [{ resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 }],
-        basePrefixes: fixedP,
-        baseSuffixes: fixedS,
-        maxP: base.maxAffixes.prefix,
-        maxS: base.maxAffixes.suffix,
-        mainPool: eldPool,
-        targetSpecs: secondSideRem,
-        reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : 0,
-        reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : 0,
-        priceMap,
-        allowEldritchRescue: true,
-        resSwapOption: resSwapOpt,
-        benchSpecs,
-        opportunisticBenchSpecs
-      })
-      if (res.valid) {
+      const baseFirstList = secondSide === 'prefix' ? baseSt.suffixes : baseSt.prefixes
+      const maxFirst = base.maxAffixes[firstSide]
+      const minFirst = baseFirstList.length
+
+      // 按 s1Stage.hitSlotDist 实际第一侧词缀数 k（如 2 前缀 vs 3 前缀）精确加权计算古灵混沌石洗第二侧分布！
+      const countWeights = new Map()
+      if (s1Stage?.hitSlotDist?.length) {
+        for (const entry of s1Stage.hitSlotDist) {
+          const w = Number(entry.condProb ?? entry.prob ?? 0)
+          if (!(w > 1e-6)) continue
+          const rawK = firstSide === 'prefix' ? entry.p : entry.s
+          const k = Math.max(minFirst, Math.min(maxFirst, Number(rawK) || minFirst))
+          countWeights.set(k, (countWeights.get(k) || 0) + w)
+        }
+      }
+      if (!countWeights.size) {
+        countWeights.set(minFirst, 1)
+      }
+      const wNorm = [...countWeights.values()].reduce((s, x) => s + x, 0) || 1
+
+      const weightedResults = []
+      let allBucketsValid = true
+      for (const [k, rawW] of countWeights.entries()) {
+        const wk = rawW / wNorm
+        const paddedFirst = [...baseFirstList]
+        for (let j = baseFirstList.length; j < k; j += 1) {
+          paddedFirst.push({
+            groupId: `__s1_first_filler_${j}`,
+            affixType: firstSide,
+            fractured: false,
+            source: 'natural'
+          })
+        }
+        const fixedP = secondSide === 'prefix' ? [] : paddedFirst
+        const fixedS = secondSide === 'suffix' ? [] : paddedFirst
+        const rk = evaluateExactRollMethod({
+          id: `s2:eldritch-chaos:${secondSide}:k${k}`,
+          rollKind: 'eldritch-chaos',
+          methodLabel: `古灵支配 + 【古灵混沌石】无锁重铸${secondLabel}`,
+          actionDesc: `先上 1 颗【${eldritchProt.domOrb.name}】建立支配，随后点【古灵混沌石】只重铸${secondLabel}（0 锁费，第一侧 100% 无损）`,
+          attemptCosts: [{ resourceId: 'currency:eldritch-chaos', resourceName: '古灵混沌石', amount: 1 }],
+          initialSetupCosts: [{ resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 }],
+          basePrefixes: fixedP,
+          baseSuffixes: fixedS,
+          maxP: base.maxAffixes.prefix,
+          maxS: base.maxAffixes.suffix,
+          mainPool: eldPool,
+          targetSpecs: secondSideRem,
+          reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : 0,
+          reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : 0,
+          priceMap,
+          allowEldritchRescue: true,
+          resSwapOption: resSwapOpt,
+          benchSpecs,
+          opportunisticBenchSpecs
+        })
+        if (!rk.valid) {
+          allBucketsValid = false
+          break
+        }
+        weightedResults.push({ k, wk, res: rk })
+      }
+
+      if (allBucketsValid && weightedResults.length > 0) {
+        let res
+        if (weightedResults.length === 1) {
+          res = { ...weightedResults[0].res, id: `s2:eldritch-chaos:${secondSide}` }
+        } else {
+          const primary = weightedResults[0].res
+          const expectedChaos = weightedResults.reduce((s, x) => s + x.wk * x.res.expectedChaos, 0)
+          const expectedAttempts = weightedResults.reduce((s, x) => s + x.wk * x.res.expectedAttempts, 0)
+          const p50Chaos = weightedResults.reduce((s, x) => s + x.wk * x.res.p50Chaos, 0)
+          const p90Chaos = weightedResults.reduce((s, x) => s + x.wk * x.res.p90Chaos, 0)
+          const avgOppBenchChaos = weightedResults.reduce((s, x) => s + x.wk * (x.res.avgOppBenchChaos || 0), 0)
+          const totalResources = sumCosts(weightedResults.map((x) => scaleCosts(x.res.totalResources || [], x.wk)))
+          const avgOppBenchCosts = sumCosts(weightedResults.map((x) => scaleCosts(x.res.avgOppBenchCosts || [], x.wk)))
+          res = {
+            ...primary,
+            id: `s2:eldritch-chaos:${secondSide}`,
+            hitProbability: expectedAttempts > 0 ? (1 / expectedAttempts) : primary.hitProbability,
+            expectedAttempts,
+            expectedChaos,
+            p50Chaos,
+            p90Chaos,
+            avgOppBenchChaos,
+            avgOppBenchCosts,
+            totalResources,
+            usedResSwap: weightedResults.some((x) => x.res.usedResSwap)
+          }
+        }
         const s2Stage = { ...res, stageKind: 'second-side', title: `第二侧（${secondLabel}）古灵混沌无锁重铸`, successCondition: `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}` }
         combinations.push({
           totalChaos: s1Chaos + s2Stage.expectedChaos,
@@ -4788,7 +4854,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
               ...startRoute,
               id: `var:recomb:${st.recombinatorMode}:${startRoute.id}`,
               acquisitionMode: st.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
-              label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+              label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
               baseCostChaos: 0,
               stage0: null
             }
@@ -5003,7 +5069,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
               ...startRoute,
               id: `var:recomb:${st.recombinatorMode}:${startRoute.id}`,
               acquisitionMode: st.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
-              label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+              label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
               baseCostChaos: 0,
               stage0: null
             }
@@ -5262,7 +5328,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
                   ...startRoute,
                   id: `var:recomb:${s1Chain.recombinatorMode}:${startRoute.id}`,
                   acquisitionMode: s1Chain.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
-                  label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+                  label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
                   baseCostChaos: 0,
                   stage0: null
                 }

@@ -697,13 +697,19 @@ export function executeManualRecombinatorAction(dataset, inputSession, actionId,
       return { session, event }
     }
 
-    // 可预测失败：双胚子同时损毁！
+    // 可预测失败：双胚子同时损毁！同步清理残留势力/拓印/预见/古灵支配状态（Undo 仍可从 snap 完整还原）
     session.recombinatorDestroyed = true
+    session.variant = normalizeVariant({ kind: 'normal' })
+    session.imprint = null
+    session.foreseeing = null
+    session.pendingSplitResults = []
     session.state = normalizeCraftState({
       ...session.state,
       rarity: 'normal',
       prefixes: [],
-      suffixes: []
+      suffixes: [],
+      influences: [],
+      eldritchDominance: null
     })
     const event = {
       actionId,

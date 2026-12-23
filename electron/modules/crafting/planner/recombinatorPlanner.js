@@ -29,10 +29,19 @@ import {
   formatSpecEffectCn,
   formatSpecWithTierCn,
   normalizeSimplifiedCnText,
-  translateBaseNameToCn
+  translateBaseNameToCn,
+  translateResourceNameToCn
 } from './displayLocalizer.js'
 
 const EXCLUSIVE_SPEC_SOURCES = new Set(['essence', 'delve', 'incursion', 'veiled', 'crafted', 'beast'])
+const INFLUENCE_LABELS_CN = Object.freeze({
+  shaper: '塑界者',
+  elder: '裂界者',
+  crusader: '圣战者',
+  redeemer: '救赎者',
+  hunter: '狩猎者',
+  warlord: '督军'
+})
 
 function roundChaos(val) {
   return Number.isFinite(val) ? Number(val.toFixed(4)) : val
@@ -55,25 +64,60 @@ function findHarvestCraft(dataset, effectKind, tag = null) {
 }
 
 /**
- * 重铸台多胚子白底单价解析：
- * 若用户显式填写了白底单价（> 0），直接使用用户填的价格；
- * 若用户未填或留空（0），启用合理的废底保底单价，严禁以 0 C 无限白嫖几十件白底导致虚假碾压。
+ * 重铸台多胚子底材单价解析（区分普通白底 vs 单势力底材）：
+ * 1. 单势力起手（variant.kind === 'influenced' 且单势力）：
+ *    优先读取 baseCostOverrides.influencedBaseByInfluence?.[inf]；
+ *    若未手填，启用合理单势力底材保底估价（且不低于 cleanBaseChaos），绝不能按 5 C 白底白嫖高价势力底！
+ * 2. 普通白底起手：
+ *    若用户显式填写了 cleanBaseChaos (> 0)，直接使用；否则启用合理废底保底单价，严禁以 0 C 无限白嫖。
  */
-export function resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides = {}) {
-  const explicit = Number(baseCostOverrides?.cleanBaseChaos)
-  if (Number.isFinite(explicit) && explicit > 0) {
+export function resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides = {}, variant = null) {
+  const ilvl = Math.trunc(Number(itemLevel) || 84)
+  const explicitClean = Number(baseCostOverrides?.cleanBaseChaos)
+  const hasExplicitClean = Number.isFinite(explicitClean) && explicitClean > 0
+
+  const singleInf = variant?.kind === 'influenced' && Array.isArray(variant.influences) && variant.influences.length === 1
+    ? String(variant.influences[0])
+    : null
+
+  if (singleInf) {
+    const explicitInf = Number(baseCostOverrides?.influencedBaseByInfluence?.[singleInf])
+    if (Number.isFinite(explicitInf) && explicitInf > 0) {
+      return {
+        unitChaos: explicitInf,
+        isFallback: false,
+        priceSource: 'override',
+        influence: singleInf,
+        influenceLabel: INFLUENCE_LABELS_CN[singleInf] || singleInf
+      }
+    }
+    const infFallback = ilvl >= 86 ? 25 : ilvl >= 84 ? 15 : 10
+    const unitChaos = hasExplicitClean ? Math.max(explicitClean, infFallback) : infFallback
     return {
-      unitChaos: explicit,
-      isFallback: false,
-      priceSource: 'override'
+      unitChaos,
+      isFallback: true,
+      priceSource: 'fallback',
+      influence: singleInf,
+      influenceLabel: INFLUENCE_LABELS_CN[singleInf] || singleInf
     }
   }
-  const ilvl = Math.trunc(Number(itemLevel) || 84)
+
+  if (hasExplicitClean) {
+    return {
+      unitChaos: explicitClean,
+      isFallback: false,
+      priceSource: 'override',
+      influence: null,
+      influenceLabel: ''
+    }
+  }
   const fallback = ilvl >= 86 ? 5 : ilvl >= 84 ? 3 : 2
   return {
     unitChaos: fallback,
     isFallback: true,
-    priceSource: 'fallback'
+    priceSource: 'fallback',
+    influence: null,
+    influenceLabel: ''
   }
 }
 
@@ -325,11 +369,13 @@ function evaluateDonorPrepOptions({
   }
 
   // Helper to evaluate a rare roll method (produces 4-6 mod rare -> great for 3.30 4~6 mod big pool!)
-  const pushRareRoll = ({ id, rollKind, methodLabel, actionDesc, attemptCosts, setupCosts = [], tagPool = null, guaranteedAffix = null, essence = null, fossilCombo = null, harvestTag = null, harvestCost = null, usesExclusiveEssence = false }) => {
+  const pushRareRoll = ({ id, rollKind, methodLabel, actionDesc, attemptCosts, setupCosts = [], firstAttemptCosts = null, tagPool = null, guaranteedAffix = null, essence = null, fossilCombo = null, harvestTag = null, harvestCost = null, usesExclusiveEssence = false }) => {
     const pAttempt = priceCostList(attemptCosts, priceMap)
     if (!pAttempt.valid) return
     const pSetup = setupCosts.length ? priceCostList(setupCosts, priceMap) : { valid: true, totalChaos: 0 }
     if (!pSetup.valid) return
+    const pFirst = firstAttemptCosts?.length ? priceCostList(firstAttemptCosts, priceMap) : null
+    if (pFirst && !pFirst.valid) return
     const dist = computeExactRareRollDistribution({
       maxP,
       maxS,
@@ -340,8 +386,12 @@ function evaluateDonorPrepOptions({
     })
     if (!(dist.pHitClean > 1e-6)) return
     const attempts = 1 / dist.pHitClean
-    const totalRes = sumCosts([setupCosts, scaleCosts(attemptCosts, attempts)])
-    const expectedChaos = pSetup.totalChaos + attempts * pAttempt.totalChaos
+    const totalRes = firstAttemptCosts?.length
+      ? sumCosts([setupCosts, firstAttemptCosts, scaleCosts(attemptCosts, Math.max(0, attempts - 1))])
+      : sumCosts([setupCosts, scaleCosts(attemptCosts, attempts)])
+    const expectedChaos = pFirst
+      ? (pSetup.totalChaos + pFirst.totalChaos + Math.max(0, attempts - 1) * pAttempt.totalChaos)
+      : (pSetup.totalChaos + attempts * pAttempt.totalChaos)
     const slotDist = (dist.hitSlotDist || [])
       .map((x) => ({ p: x.p, s: x.s, prob: x.condProb ?? (x.prob / dist.pHitClean) }))
       .filter((x) => x.prob > 1e-5)
@@ -436,7 +486,7 @@ function evaluateDonorPrepOptions({
         rollKind: 'alch-scour',
         methodLabel: '点金+重铸洗稀有胚子',
         actionDesc: `使用点金石+重铸石洗出「${targetNames}」`,
-        setupCosts: [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }],
+        firstAttemptCosts: [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }],
         attemptCosts: [
           { resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 },
           { resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }
@@ -455,7 +505,9 @@ function evaluateDonorPrepOptions({
       const fPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources: fSources, poolTransform: transform })
       if (!fPool.length) continue
       const fCosts = combo.costs
-      const comboLabel = `${combo.resonator?.name || '共振器'}（${combo.fossils.map((f) => f.name).join(' + ')}）`
+      const resNameCn = translateResourceNameToCn(combo.resonator?.name || '共振器')
+      const fossilNamesCn = combo.fossils.map((f) => translateResourceNameToCn(f.name)).join(' + ')
+      const comboLabel = `${resNameCn}（${fossilNamesCn}）`
       const dist = computeExactRareRollDistribution({
         maxP,
         maxS,
@@ -598,7 +650,7 @@ function evaluateUnpredictableRecombinePlan({
   const exclB = specsB.filter((s) => isSpecExclusiveForRecomb(s, dataset)).length + (prepB.usesExclusiveEssence && !specsB.some((s) => isSpecExclusiveForRecomb(s, dataset)) ? 1 : 0)
   if (exclA + exclB > 1) return null
 
-  const basePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides)
+  const basePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides, variant)
   const feePricing = resolveRecombinatorFeePricing(baseCostOverrides)
   const maxP = base.maxAffixes.prefix
   const maxS = base.maxAffixes.suffix
@@ -904,11 +956,15 @@ function evaluateUnpredictableRecombinePlan({
     }
   }
 
+  const donorBasePrefix = basePricing.influence ? basePricing.influenceLabel : '白底'
+  const donorBaseResourceId = basePricing.influence
+    ? `base:${base.id}:${basePricing.influence}:recomb-donor`
+    : `base:${base.id}:recomb-donor`
   const baseResourceEntry = [{
-    resourceId: `base:${base.id}:recomb-donor`,
+    resourceId: donorBaseResourceId,
     resourceName: basePricing.isFallback
-      ? `白底${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
-      : `白底${baseDisplayName}（重铸胚子）`,
+      ? `${donorBasePrefix}${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
+      : `${donorBasePrefix}${baseDisplayName}（重铸胚子）`,
     amount: expectedBases,
     fixedUnitChaos: basePricing.unitChaos,
     priceSource: basePricing.priceSource
@@ -971,7 +1027,7 @@ function evaluateUnpredictableRecombinePlan({
   const targetLabel = targetSpecs.map((s) => formatSpecWithTierCn(s)).join(' + ')
   const reuseTip = reuseEnabled
     ? `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品并仅重做另一件胚子`
-    : `若合成失败未出齐目标词缀，换新白底重新制备双胚子`
+    : `若合成失败未出齐目标词缀，换新${donorBasePrefix}底材重新制备双胚子`
 
   return {
     valid: true,
@@ -980,7 +1036,7 @@ function evaluateUnpredictableRecombinePlan({
     title: stageTitle || '君锋镇重铸台 · 随机模式大池合装',
     methodLabel: `重铸台随机合成（${prepA.methodLabel} + ${prepB.methodLabel}）`,
     actionSummary: normalizeSimplifiedCnText(
-      `① 胚子 A：在白底【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同底材上${prepB.actionDesc}；③ 放入君锋镇重铸台执行「随机合成（不可预测）」，严禁添加工艺填充词避免触发 3.30.0e 独占冲突（${recombinatorFee.note}）`
+      `① 胚子 A：在${donorBasePrefix}【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同${basePricing.influence ? `${donorBasePrefix}势力` : ''}底材上${prepB.actionDesc}；③ 放入君锋镇重铸台执行「随机合成（不可预测）」，严禁添加工艺填充词避免触发 3.30.0e 独占冲突（${recombinatorFee.note}）`
     ),
     blockingTip: `3.30.0 规则提示：1~3 词小池已大幅削弱，优先利用自然伴生词凑足 4~6 词池提升 3 词留存率；无物等平摊，两件胚子均需达到目标物等 iLvl ${itemLevel}。`,
     successCondition: normalizeSimplifiedCnText(`成品同时保留「${targetLabel}」${reqOpenP > 0 ? `并留 ≥${reqOpenP} 空前缀` : ''}${reqOpenS > 0 ? `并留 ≥${reqOpenS} 空后缀` : ''}`),
@@ -994,8 +1050,8 @@ function evaluateUnpredictableRecombinePlan({
     avgOppBenchCosts,
     attemptCosts: sumCosts([
       [{
-        resourceId: `base:${base.id}:recomb-donor`,
-        resourceName: `白底${baseDisplayName}`,
+        resourceId: donorBaseResourceId,
+        resourceName: `${donorBasePrefix}${baseDisplayName}`,
         amount: 2,
         fixedUnitChaos: basePricing.unitChaos,
         priceSource: basePricing.priceSource
@@ -1056,7 +1112,7 @@ function evaluatePredictableRecombinePlan({
   const exclCount = targetSpecs.filter((s) => isSpecExclusiveForRecomb(s, dataset)).length
   if (exclCount > 1) return null
 
-  const basePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides)
+  const basePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides, variant)
   const feePricing = resolveRecombinatorFeePricing(baseCostOverrides)
   const maxP = base.maxAffixes.prefix
   const maxS = base.maxAffixes.suffix
@@ -1110,11 +1166,15 @@ function evaluatePredictableRecombinePlan({
   const p90Chaos = geometricQuantileAttempts(pSuccess, 0.9) * perAttemptTotalChaos
 
   const baseDisplayName = translateBaseNameToCn(base, displayOverrides)
+  const donorBasePrefix = basePricing.influence ? basePricing.influenceLabel : '白底'
+  const donorBaseResourceId = basePricing.influence
+    ? `base:${base.id}:${basePricing.influence}:recomb-donor`
+    : `base:${base.id}:recomb-donor`
   const baseResourceEntry = [{
-    resourceId: `base:${base.id}:recomb-donor`,
+    resourceId: donorBaseResourceId,
     resourceName: basePricing.isFallback
-      ? `白底${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
-      : `白底${baseDisplayName}（重铸胚子）`,
+      ? `${donorBasePrefix}${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
+      : `${donorBasePrefix}${baseDisplayName}（重铸胚子）`,
     amount: expectedBases,
     fixedUnitChaos: basePricing.unitChaos,
     priceSource: basePricing.priceSource
@@ -1170,11 +1230,11 @@ function evaluatePredictableRecombinePlan({
     title: stageTitle || '君锋镇重铸台 · 可预测模式定向合装',
     methodLabel: `重铸台可预测合成（${(pSuccess * 100).toFixed(1)}% 成功率）`,
     actionSummary: normalizeSimplifiedCnText(
-      `① 胚子 A：在白底【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同底材上${prepB.actionDesc}；③ 切换君锋镇重铸台「可预测模式」，精准勾选「${targetLabel}」执行定向合成（单次成功率 ${(pSuccess * 100).toFixed(1)}%，${recombinatorFee.note}）`
+      `① 胚子 A：在${donorBasePrefix}【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同${basePricing.influence ? `${donorBasePrefix}势力` : ''}底材上${prepB.actionDesc}；③ 切换君锋镇重铸台「可预测模式」，精准勾选「${targetLabel}」执行定向合成（单次成功率 ${(pSuccess * 100).toFixed(1)}%，${recombinatorFee.note}）`
     ),
     blockingTip: `可预测模式成功时产出纯净无杂词成品（${targetPCount}前/${targetSCount}后），可直接衔接后续锁前/锁后或工艺台收尾；失败时两件胚子同时损毁（已严格按期望 ${expectedAttempts.toFixed(1)} 轮双胚子损耗计费）。`,
     successCondition: normalizeSimplifiedCnText(`可预测定向合成成功，产出纯净携带「${targetLabel}」的成品`),
-    failureFallback: `若合成失败（${((1 - pSuccess) * 100).toFixed(1)}% 概率），两件输入胚子同时销毁，需使用 2 件新白底重新制备并重铸`,
+    failureFallback: `若合成失败（${((1 - pSuccess) * 100).toFixed(1)}% 概率），两件输入胚子同时销毁，需使用 2 件新${donorBasePrefix}底材重新制备并重铸`,
     hitProbability: pSuccess,
     expectedAttempts,
     expectedChaos,
@@ -1184,8 +1244,8 @@ function evaluatePredictableRecombinePlan({
     avgOppBenchCosts: [],
     attemptCosts: sumCosts([
       [{
-        resourceId: `base:${base.id}:recomb-donor`,
-        resourceName: `白底${baseDisplayName}`,
+        resourceId: donorBaseResourceId,
+        resourceName: `${donorBasePrefix}${baseDisplayName}`,
         amount: 2,
         fixedUnitChaos: basePricing.unitChaos,
         priceSource: basePricing.priceSource

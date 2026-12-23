@@ -13,6 +13,7 @@ import {
   createSeededRng,
   normalizeSessionAux,
   pendingSplitReason,
+  recombinatorDestroyedReason,
   selectByIndex,
   summarize
 } from './sessionState.js'
@@ -59,11 +60,11 @@ function randomMetaCandidates(session, base, registry) {
 }
 
 function commonBeastReason(session) {
-  return pendingSplitReason(session) || (session.state.corrupted ? '已腐化物品不能使用该野兽工艺' : '') || (session.state.mirrored ? '镜像物品不能使用该野兽工艺' : '')
+  return recombinatorDestroyedReason(session) || pendingSplitReason(session) || (session.state.corrupted ? '已腐化物品不能使用该野兽工艺' : '') || (session.state.mirrored ? '镜像物品不能使用该野兽工艺' : '')
 }
 
 function imprintUnavailableReason(session, restore = false) {
-  const common = pendingSplitReason(session)
+  const common = recombinatorDestroyedReason(session) || pendingSplitReason(session)
   if (common) return common
   if (!restore) {
     if (session.state.corrupted) return '已腐化物品不能创建拓印'
@@ -80,7 +81,7 @@ function imprintUnavailableReason(session, restore = false) {
 }
 
 function hinekoraUnavailableReason(session) {
-  const common = pendingSplitReason(session)
+  const common = recombinatorDestroyedReason(session) || pendingSplitReason(session)
   if (common) return common
   if (session.state.rarity !== 'magic') return '该野兽配方只能对魔法物品应用希内科拉之锁'
   if (session.state.corrupted) return '已腐化魔法物品不能应用希内科拉之锁'
@@ -154,6 +155,8 @@ function pickBeastCandidate(entries, rng) {
 
 export function executeManualBeastcraft(dataset, inputSession, recipeId, input = {}, registry = createDefaultActionRegistry()) {
   const session = normalizeSessionAux(structuredClone(inputSession))
+  const destroyedReason = recombinatorDestroyedReason(session)
+  if (destroyedReason) throw new Error(destroyedReason)
   const base = findBaseById(dataset, session.baseId)
   if (!base) throw new Error('所选底材不存在')
   const beastLevel = Math.max(68, Math.min(100, Math.trunc(Number(input.beastLevel ?? session.beastLevel) || 83)))

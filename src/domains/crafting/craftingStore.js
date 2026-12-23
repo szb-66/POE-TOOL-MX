@@ -220,6 +220,9 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     }
 
     session.value = view
+    if (view.recombinatorDestroyed) {
+      editMode.value = false
+    }
     if (view.activeTab && view.tabCatalog != null) {
       assignTabCatalog(view.activeTab, view.tabCatalog)
       loadedTabVersions.set(view.activeTab, nextVersion)

@@ -42,6 +42,7 @@ import {
   sumCosts
 } from './stageEvaluators.js'
 import { baseSupportsBenchCrafts, baseSupportsEldritch } from './exactRollMath.js'
+import { resolveRecombinatorBaseUnitChaos } from './recombinatorPlanner.js'
 
 export class IllegalCraftActionError extends Error {
   constructor(message) {
@@ -151,13 +152,14 @@ function compileWeightedEntries(entries) {
  * Every single action strictly enforces real PoE 1 game rules and tracks real resource consumption.
  */
 class GroundTruthCraftRunner {
-  constructor({ dataset, base, itemLevel, variant, priceMap, rng }) {
+  constructor({ dataset, base, itemLevel, variant, priceMap, rng, baseCostOverrides = null }) {
     this.dataset = dataset
     this.base = base
     this.itemLevel = itemLevel
     this.variant = variant
     this.priceMap = priceMap
     this.rng = rng
+    this.baseCostOverrides = baseCostOverrides
     this.maxP = base.maxAffixes.prefix
     this.maxS = base.maxAffixes.suffix
     this.maxTotal = this.maxP + this.maxS
@@ -1998,9 +2000,19 @@ function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
   throw new IllegalCraftActionError('自制破溃宝珠循环超时')
 }
 
-function buildRecombinatorDonor(runner, prepPolicy, baseChaosPerDonor) {
-  if (baseChaosPerDonor > 0) {
-    runner.totalChaos += baseChaosPerDonor
+function buildRecombinatorDonor(runner, prepPolicy, policyBaseChaos) {
+  // 独立从 variant + baseCostOverrides 核验每件重铸供体底材成本，杜绝 planner 与 MC 同谋按低价白嫖势力底/高价白底！
+  const independent = resolveRecombinatorBaseUnitChaos(
+    runner.base,
+    runner.itemLevel,
+    runner.baseCostOverrides || {},
+    runner.variant
+  )
+  const effectiveBaseChaos = runner.baseCostOverrides
+    ? independent.unitChaos
+    : Math.max(Number(policyBaseChaos) || 0, independent.unitChaos)
+  if (effectiveBaseChaos > 0) {
+    runner.totalChaos += effectiveBaseChaos
   }
   const donorState = createInitialSimState(runner.dataset, runner.variant)
   executePolicyNode(runner, donorState, prepPolicy, false)
@@ -2314,6 +2326,7 @@ export function simulatePolicyMonteCarlo(policy, {
   targetSpecs = [],
   priceMap,
   baseCostChaos = 0,
+  baseCostOverrides = null,
   trials = 1000,
   seed = 20260330
 }) {
@@ -2335,7 +2348,7 @@ export function simulatePolicyMonteCarlo(policy, {
   let totalActions = 0
   const sampleErrors = []
   const aggResources = new Map()
-  const runner = new GroundTruthCraftRunner({ dataset, base, itemLevel, variant, priceMap, rng })
+  const runner = new GroundTruthCraftRunner({ dataset, base, itemLevel, variant, priceMap, rng, baseCostOverrides })
 
   const selfManagedBaseCost = policy?.kind === 'self-fracture'
     || policy?.kind === 'recombine-unpredictable'

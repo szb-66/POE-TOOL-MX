@@ -390,6 +390,7 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
+import { electronApi } from '../../../api/electron.js'
 import { useCraftingStore } from '../craftingStore.js'
 import { INFLUENCE_LABELS, rarityLabel } from './craftLabels.js'
 
@@ -436,9 +437,39 @@ const predictableToneClass = computed(() => {
   return 'is-low'
 })
 
+const partnerBaseCatalog = ref(null)
+let partnerCatalogReqId = 0
+
+watch(
+  () => [partnerForm.baseId, partnerForm.itemLevel, store.session?.baseId],
+  async ([targetBaseId, targetIlvl, mainBaseId]) => {
+    const reqId = ++partnerCatalogReqId
+    if (!targetBaseId || targetBaseId === mainBaseId) {
+      partnerBaseCatalog.value = null
+      return
+    }
+    try {
+      const res = await electronApi.crafting.searchModifierCatalog?.({
+        baseId: targetBaseId,
+        itemLevel: Number(targetIlvl) || 86
+      })
+      if (reqId === partnerCatalogReqId) {
+        partnerBaseCatalog.value = res || null
+      }
+    } catch {
+      if (reqId === partnerCatalogReqId) {
+        partnerBaseCatalog.value = null
+      }
+    }
+  },
+  { immediate: true }
+)
+
 const partnerModifierOptions = computed(() => {
   const out = []
-  const groups = store.catalog?.groups || []
+  const isDifferentBase = Boolean(partnerForm.baseId && store.session?.baseId && partnerForm.baseId !== store.session.baseId)
+  const sourceCatalog = isDifferentBase ? partnerBaseCatalog.value : store.catalog
+  const groups = sourceCatalog?.groups || []
   for (const grp of groups) {
     for (const entry of (grp.entries || grp.modifiers || [])) {
       const sideLabel = entry.affixType === 'suffix' ? '后缀' : '前缀'

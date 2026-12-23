@@ -14,6 +14,7 @@
           <el-button
             size="small"
             :type="store.editMode ? 'primary' : 'default'"
+            :disabled="store.recombinatorDestroyed || store.applying"
             @click="store.editMode = !store.editMode"
           >
             {{ store.editMode ? '完成编辑' : '自由编辑' }}
