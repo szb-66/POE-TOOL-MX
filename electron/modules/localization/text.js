@@ -12,6 +12,7 @@ import { itemNamePrefixTemplates, resolvePrefixedItemName } from './itemNamePref
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { createApproximateStatIndex } from './approximateStat.js'
+import { extractObservedBaseFeatures, selectBaseItemCandidate } from './baseDisambiguation.js'
 
 const cjk = /[\u3400-\u9fff]/u
 const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
@@ -65,30 +66,6 @@ const sameStatIdentifiers = (left, right) => {
     other.every((id, index) => id === ids[index])
 }
 const itemRarityStats = new Set(['base_item_found_rarity_+%', 'item_found_rarity_+%', 'map_implicit_item_drop_rarity_+%'])
-const armourClassDirectories = new Map([
-  ['Body Armours', 'BodyArmours'],
-  ['Boots', 'Boots'],
-  ['Gloves', 'Gloves'],
-  ['Helmets', 'Helmets'],
-  ['Shields', 'Shields']
-])
-const armourDefenceLabels = new Set(['Armour', 'Evasion Rating', 'Energy Shield', 'Ward'])
-
-function armourBaseDefences(entry) {
-  if (!entry?.sourceHash || entry.kind !== 'dat' || entry.field !== 'Name' ||
-    !/(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) return null
-  const match = String(entry.id || '').match(
-    /^Metadata\/Items\/Armours\/(BodyArmours|Boots|Gloves|Helmets|Shields)\/(?:Body|Boots|Gloves|Helmet|Shield)(?:Atlas)?(StrDexInt|StrDex|StrInt|DexInt|Str|Dex|Int|Expedition)(?:\d|E|Gamble|Ritual|Temp|$)/
-  )
-  if (!match) return null
-  const code = match[2]
-  if (code === 'Expedition') return { directory: match[1], defences: new Set(['Ward']) }
-  const defences = new Set()
-  if (code.includes('Str')) defences.add('Armour')
-  if (code.includes('Dex')) defences.add('Evasion Rating')
-  if (code.includes('Int')) defences.add('Energy Shield')
-  return { directory: match[1], defences }
-}
 
 // These are clipboard structure tokens, not item identities or translated stat names.
 const labels = new Map(Object.entries({
@@ -291,7 +268,7 @@ function normalizeHeader(line) {
 export function createLocalizationDictionary(entries = []) {
   const aliases = new Map()
   const bases = new Map()
-  const armourBaseEntries = new Map()
+  const baseEntriesByEn = new Map()
   const patterns = new Map()
   const english = new Map()
   const englishPatterns = new Map()
@@ -454,12 +431,14 @@ export function createLocalizationDictionary(entries = []) {
       if (!englishPatterns.has(key)) englishPatterns.set(key, [])
       englishPatterns.get(key).push({ ...target, values, entry })
     }
-    if (!target && entry.kind === 'dat' && entry.field === 'Name' && /(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
-      if (!armourBaseEntries.has(en)) armourBaseEntries.set(en, [])
-      armourBaseEntries.get(en).push(entry)
-      for (const value of values.map(compact)) {
-        if (!bases.has(value)) bases.set(value, new Set())
-        bases.get(value).add(en)
+    if (!target && entry.kind === 'dat' && entry.field === 'Name' && /(?:^|[/\\])(?:baseitemtypes|monstervarieties)(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
+      if (!baseEntriesByEn.has(en)) baseEntriesByEn.set(en, [])
+      baseEntriesByEn.get(en).push(entry)
+      if (/(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) {
+        for (const value of values.map(compact)) {
+          if (!bases.has(value)) bases.set(value, new Set())
+          bases.get(value).add(en)
+        }
       }
     }
     const localizedValues = [entry.tw, entry.cn]
@@ -487,28 +466,6 @@ export function createLocalizationDictionary(entries = []) {
         aliases.get(alias).get(en).push(entry)
       }
     }
-  }
-  function selectArmourBaseCandidate(candidates, itemClass, observedDefences) {
-    const directory = armourClassDirectories.get(itemClass)
-    if (!directory || !observedDefences?.size || candidates.length < 2) return null
-    const compatible = []
-    let verified = false
-    for (const candidate of candidates) {
-      const rows = armourBaseEntries.get(candidate)
-      if (!rows?.length) {
-        compatible.push(candidate)
-        continue
-      }
-      const infos = rows.map(armourBaseDefences)
-      const matchesVerified = infos.some(info => info && info.directory === directory &&
-        [...info.defences].every(defence => observedDefences.has(defence)))
-      const hasUnknown = infos.some(info => !info)
-      if (matchesVerified || hasUnknown) {
-        compatible.push(candidate)
-        if (matchesVerified) verified = true
-      }
-    }
-    return compatible.length === 1 && verified ? compatible[0] : null
   }
   const baseMatchers = [...bases].map(([alias, values]) => ({ needle: normalizeIdentity(alias), values }))
   function resolveMagicBaseName(value, headers = [], extraBases = [], selectCandidate = null) {
@@ -650,6 +607,7 @@ export function createLocalizationDictionary(entries = []) {
     if (candidates.size > 1 && identities) {
       const known = [...candidates].filter(candidate => identities.has(candidate))
       if (known.length === 1) return known[0]
+      if (known.length > 1) candidates = new Set(known)
     }
     if (candidates.size > 1 && selectCandidate) {
       const selected = selectCandidate([...candidates])
@@ -966,19 +924,6 @@ export function createLocalizationDictionary(entries = []) {
       const tincture = itemClass === 'Tinctures'
       const heistEquipment = ['Heist Tools', 'Heist Cloaks', 'Heist Brooches', 'Heist Gear'].includes(itemClass)
       const logbook = itemClass === 'Expedition Logbooks'
-      const observedArmourDefences = new Set()
-      if (armourClassDirectories.has(itemClass) && headerEnd >= 0) {
-        const propertiesLimit = propertiesEnd > headerEnd ? propertiesEnd : input.length
-        for (const rawLine of input.slice(headerEnd + 1, propertiesLimit)) {
-          const field = rawLine.trim().replace(/^##\s+/, '').match(/^([^:：]+)[:：]/)
-          if (!field) continue
-          const canonicalLabel = labels.get(field[1].replace(/\s+/g, '')) || field[1].trim()
-          if (armourDefenceLabels.has(canonicalLabel)) observedArmourDefences.add(canonicalLabel)
-        }
-      }
-      const selectArmourBase = observedArmourDefences.size
-        ? candidates => selectArmourBaseCandidate(candidates, itemClass, observedArmourDefences)
-        : null
       const identities = catalog && new Set((catalog.items || []).flatMap(entry => [entry.name, entry.baseType, entry.type, entry.text]).filter(Boolean))
       for (let index = 0; index < headerEnd; index++) {
         const field = input[index].match(/^([^:：]+)[:：]/)
@@ -1002,6 +947,39 @@ export function createLocalizationDictionary(entries = []) {
       // Equipment and map implicit rarity have identical Chinese text but distinct game stats.
       const statScope = type => entry => type !== 'implicit' || !itemClass || !itemRarityStats.has(entry.id) ||
         (entry.id === 'map_implicit_item_drop_rarity_+%') === (itemClass === 'Maps')
+      let observedBaseFeatures = null
+      const getObservedBaseFeatures = () => (observedBaseFeatures ||= extractObservedBaseFeatures(originalLines, {
+        headerEnd,
+        propertiesEnd,
+        itemClass,
+        rarity: rarityValue,
+        labels,
+        lookupState
+      }))
+      const translateImplicitCandidates = line => {
+        try {
+          const translatedLine = translate(
+            line,
+            null,
+            null,
+            candidates => resolveStatAmbiguity?.(candidates, { type: 'implicit' }),
+            statScope('implicit'),
+            null,
+            { preferItemStats: true }
+          )
+          return translatedLine ? [translatedLine] : []
+        } catch (error) {
+          if (error?.code === 'LOCALIZATION_AMBIGUOUS' && Array.isArray(error.candidates)) {
+            return error.candidates
+          }
+          return []
+        }
+      }
+      const selectDisambiguatedBase = candidates => selectBaseItemCandidate(candidates, {
+        features: getObservedBaseFeatures(),
+        baseEntriesByEn,
+        translateImplicitCandidates
+      })
       const translateLine = (raw, index) => {
         let line = raw.trim()
         const marked = line.replace(/^##\s+/, '')
@@ -1034,12 +1012,12 @@ export function createLocalizationDictionary(entries = []) {
           const namedUnique = unique && identityIndexes.length > 1 && index === uniqueNameIndex
           const tables = namedUnique ? ['words'] : gem ? ['baseitemtypes', 'activeskills', 'gemeffects'] : ['baseitemtypes', 'monstervarieties']
           const scopeBase = value => {
-            const direct = tryTranslate(value, ['baseitemtypes'], identities, selectArmourBase)
+            const direct = tryTranslate(value, ['baseitemtypes'], identities, selectDisambiguatedBase)
             if (direct && direct !== value && !cjk.test(direct)) return direct
             // 底材带显示前缀（如“忆境 军团手套”）时，用内层底材限定传奇名候选。
             let inner = null
             resolvePrefixedItemName(value, itemNamePrefixes, part => {
-              const translatedPart = tryTranslate(part, ['baseitemtypes'], identities, selectArmourBase)
+              const translatedPart = tryTranslate(part, ['baseitemtypes'], identities, selectDisambiguatedBase)
               if (translatedPart && translatedPart !== part && !cjk.test(translatedPart)) { inner ||= translatedPart; return translatedPart }
               return null
             })
@@ -1054,7 +1032,7 @@ export function createLocalizationDictionary(entries = []) {
           const scopedIdentities = uniqueBase
             ? new Set(catalog.items.filter(entry => entry.baseType === uniqueBase).map(entry => entry.name).filter(Boolean))
             : (uniqueBases?.size ? uniqueBases : identities)
-          const selectBase = namedUnique ? null : selectArmourBase
+          const selectBase = namedUnique ? null : selectDisambiguatedBase
           const resolved = translate(line, tables, scopedIdentities, selectBase)
           if (!namedUnique && resolved === line && cjk.test(line)) {
             const prefixed = resolvePrefixedItemName(line, itemNamePrefixes, inner => {
@@ -1261,7 +1239,7 @@ export function createLocalizationDictionary(entries = []) {
         .filter(({ line, index }) => index < separator && line && !knownLabels.has(line.match(/^([^:]+):/)?.[1]))
       let magicBaseName = null
       if (rarity === 'Magic' && nameIndexes.length === 1 && cjk.test(nameIndexes[0].line)) {
-        const resolved = resolveMagicBaseName(nameIndexes[0].line, translated, [], selectArmourBase)
+        const resolved = resolveMagicBaseName(nameIndexes[0].line, translated, [], selectDisambiguatedBase)
         if (resolved !== nameIndexes[0].line) {
           translated[nameIndexes[0].index] = resolved
           magicBaseName = resolved

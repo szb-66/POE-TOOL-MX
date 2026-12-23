@@ -1,0 +1,814 @@
+[
+  {
+    "cn": "恶魔",
+    "en": "Daemon",
+    "field": "Name",
+    "id": "Metadata/Monsters/AtlasInvaders/CleansingMonsters/CleansingPhantasmPossessionDemon",
+    "kind": "dat",
+    "sourceHash": "aa7fc908228260b49b7837767419fdb1ab6be7f1a6930175fd00795cb1bd19fc",
+    "table": "monstervarieties",
+    "tw": "惡魔"
+  },
+  {
+    "cn": "品质不提高物理伤害",
+    "en": "Quality does not increase Physical Damage",
+    "field": "variant:0",
+    "id": "local_quality_does_not_increase_physical_damage",
+    "kind": "stat",
+    "sourceHash": "20a32840add58e52980113c8061f2712950a2e09014279fa84f0be1e501e8a92",
+    "stats": {
+      "ids": [
+        "local_quality_does_not_increase_physical_damage"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": []
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "品質不會增加物理傷害"
+  },
+  {
+    "cn": "每 4% 品质使效果区域扩大 {0}%",
+    "en": "Grants {0}% increased Area of Effect per 4% Quality",
+    "field": "variant:0",
+    "id": "local_area_of_effect_+%_per_4%_quality",
+    "kind": "stat",
+    "sourceHash": "81cb1809cddd08bddbb75d36debfbca9f6f1f2105f10db7fbd1a76659f9988dd",
+    "stats": {
+      "ids": [
+        "local_area_of_effect_+%_per_4%_quality"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "每 4% 品質增加 {0}% 範圍效果"
+  },
+  {
+    "cn": "攻击附加 {0} - {1} 基础物理伤害",
+    "en": "Adds {0} to {1} Physical Damage to Attacks",
+    "field": "variant:0",
+    "id": "attack_minimum_added_physical_damage attack_maximum_added_physical_damage",
+    "kind": "stat",
+    "sourceHash": "c3148c35ef8ba2649e0bec2aa3f38d3aa290d464a4fb8f863cb0283287ae609c",
+    "stats": {
+      "ids": [
+        "attack_minimum_added_physical_damage",
+        "attack_maximum_added_physical_damage"
+      ],
+      "variants": [
+        {
+          "condition": "# #",
+          "handlers": "",
+          "placeholders": [
+            "{0}",
+            "{1}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "攻擊附加 {0} 至 {1} 物理傷害"
+  },
+  {
+    "cn": "召唤生物的攻击和施法速度加快 {0}%",
+    "en": "Minions have {0}% increased Attack and Cast Speed",
+    "field": "variant:0",
+    "id": "minion_attack_and_cast_speed_+%",
+    "kind": "stat",
+    "sourceHash": "e2df754cd1286db25300128f78a71207aab1fdfb597c3173007fd134e06aa80c",
+    "stats": {
+      "ids": [
+        "minion_attack_and_cast_speed_+%"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "召喚物增加 {0}% 攻擊和施放速度"
+  },
+  {
+    "cn": "该装备附加 {0} - {1} 基础火焰伤害",
+    "en": "Adds {0} to {1} Fire Damage",
+    "field": "variant:0",
+    "id": "global_minimum_added_fire_damage global_maximum_added_fire_damage",
+    "kind": "stat",
+    "sourceHash": "e6872ee0a7d01057451911d7982a001027b3dbec6c1e427832056f242f96fa82",
+    "stats": {
+      "ids": [
+        "global_minimum_added_fire_damage",
+        "global_maximum_added_fire_damage"
+      ],
+      "variants": [
+        {
+          "condition": "# #",
+          "handlers": "",
+          "placeholders": [
+            "{0}",
+            "{1}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "附加 {0} 至 {1} 火焰傷害"
+  },
+  {
+    "cn": "属性需求降低 {0}%",
+    "en": "{0}% reduced Attribute Requirements",
+    "field": "variant:1",
+    "id": "local_attribute_requirements_+%",
+    "kind": "stat",
+    "sourceHash": "8c61b113a7a7ec5a4094fa2b2ce5d6e67481bbe9be927ba3730fe2366f5c544c",
+    "stats": {
+      "ids": [
+        "local_attribute_requirements_+%"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "reminderstring ReminderTextAttributes",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1 reminderstring ReminderTextAttributes",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "減少 {0}% 能力值需求"
+  },
+  {
+    "cn": "所有召唤生物主动技能石等级 {0:+d}",
+    "en": "{0:+d} to Level of all Minion Skill Gems",
+    "field": "variant:0",
+    "id": "minion_skill_gem_level_+",
+    "kind": "stat",
+    "sourceHash": "f521175a511463f8200d03856bf8f9a15ed4f1dc1339062faf0bfed86e53dcd7",
+    "stats": {
+      "ids": [
+        "minion_skill_gem_level_+"
+      ],
+      "variants": [
+        {
+          "condition": "#",
+          "handlers": "",
+          "placeholders": [
+            "{0:+d}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "全部召喚物技能寶石 {0:+d} 等級"
+  },
+  {
+    "cn": "法术伤害提高 {0}%",
+    "en": "{0}% increased Spell Damage",
+    "field": "variant:0",
+    "id": "spell_damage_+%",
+    "kind": "stat",
+    "sourceHash": "0bb9e7af65e9dbd4ea9f404e7a5d5c4217cbf852b6b6e3fe6a2efdb6f08f0557",
+    "stats": {
+      "ids": [
+        "spell_damage_+%"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "增加 {0}% 法術傷害"
+  },
+  {
+    "cn": "召唤生物的伤害提高 {0}%",
+    "en": "Minions deal {0}% increased Damage",
+    "field": "variant:0",
+    "id": "virtual_minion_damage_+%",
+    "kind": "stat",
+    "sourceHash": "cbbfd54f9bfb5054358818493935a334fcd992ff505723ebeef7a551d6be7116",
+    "stats": {
+      "ids": [
+        "virtual_minion_damage_+%"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "增加 {0}% 召喚物所造成的傷害"
+  },
+  {
+    "cn": "每击败一名敌人获得{0}点生命",
+    "en": "Gain {0} Life per Enemy Killed",
+    "field": "variant:0",
+    "id": "base_life_gained_on_enemy_death",
+    "kind": "stat",
+    "sourceHash": "8f36ed07be8ecaa270282de9162ef54ca45b6e19902b38e49d914f22c97eed0b",
+    "stats": {
+      "ids": [
+        "base_life_gained_on_enemy_death"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1",
+          "placeholders": [
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "每個被擊殺的敵人，獲得 {0} 生命"
+  },
+  {
+    "cn": "该装备附加 {0} - {1} 基础火焰伤害",
+    "en": "Adds {0} to {1} Fire Damage",
+    "field": "variant:0",
+    "id": "local_minimum_added_fire_damage local_maximum_added_fire_damage",
+    "kind": "stat",
+    "sourceHash": "e6872ee0a7d01057451911d7982a001027b3dbec6c1e427832056f242f96fa82",
+    "stats": {
+      "ids": [
+        "local_minimum_added_fire_damage",
+        "local_maximum_added_fire_damage"
+      ],
+      "variants": [
+        {
+          "condition": "# #",
+          "handlers": "",
+          "placeholders": [
+            "{0}",
+            "{1}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "附加 {0} 至 {1} 火焰傷害"
+  },
+  {
+    "cn": "召唤生物的伤害提高 {0}%",
+    "en": "Minions deal {0}% increased Damage",
+    "field": "variant:0",
+    "id": "minion_damage_+%",
+    "kind": "stat",
+    "sourceHash": "cbbfd54f9bfb5054358818493935a334fcd992ff505723ebeef7a551d6be7116",
+    "stats": {
+      "ids": [
+        "minion_damage_+%"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "增加 {0}% 召喚物所造成的傷害"
+  },
+  {
+    "cn": "相位的",
+    "en": "Phased",
+    "field": "Name",
+    "id": "LocalIncreasedEvasionRating6",
+    "kind": "dat",
+    "sourceHash": "2dd057b48e70ee5e9f6c238855e3317082cab5cb888ef6abd377a89b4f0e6af9",
+    "table": "mods",
+    "tw": "相位的"
+  },
+  {
+    "cn": "狼王魔符",
+    "en": "Greatwolf Talisman",
+    "field": "Name",
+    "id": "Metadata/Items/Amulets/Talismans/Talisman4",
+    "kind": "dat",
+    "sourceHash": "e3299566f16807eab66a8439d249020b6af676c0e413f831a477235cb34bc48d",
+    "table": "baseitemtypes",
+    "tw": "狼王魔符"
+  },
+  {
+    "cn": "狼王魔符",
+    "en": "Greatwolf Talisman",
+    "field": "Name",
+    "id": "Metadata/Items/Amulets/Talismans/TalismanGreatwolf",
+    "kind": "dat",
+    "sourceHash": "e3299566f16807eab66a8439d249020b6af676c0e413f831a477235cb34bc48d",
+    "table": "baseitemtypes",
+    "tw": "巨狼魔符"
+  },
+  {
+    "cn": "恶魔",
+    "en": "The Demon",
+    "field": "Name",
+    "id": "Metadata/Items/DivinationCards/DivinationCardTheDemon",
+    "kind": "dat",
+    "sourceHash": "dd68cc7d0bc00448766af3955c9e6708c9f91e5d197e08465d2890466605f55c",
+    "table": "baseitemtypes",
+    "tw": "惡魔"
+  },
+  {
+    "cn": "能量之刃",
+    "en": "Energy Sword",
+    "field": "Name",
+    "id": "Metadata/Items/DivinationCards/DivinationCardEnergySword",
+    "kind": "dat",
+    "sourceHash": "3dbd8b2caa2a18602c41b8c1959ea195871a14fb18e835cc228b70c78b7ed2f5",
+    "table": "baseitemtypes",
+    "tw": "能量之劍"
+  },
+  {
+    "cn": "天堂之石",
+    "en": "The Celestial Stone",
+    "field": "Name",
+    "id": "Metadata/Items/DivinationCards/DivinationCardTheCelestialStone",
+    "kind": "dat",
+    "sourceHash": "36fbca681a6786d85f14880b4bc46c0ce64020b8dda0d9b39d78d98a4452a2e8",
+    "table": "baseitemtypes",
+    "tw": "璀璨之石"
+  },
+  {
+    "cn": "能量之刃",
+    "en": "Energy Blade",
+    "field": "Name",
+    "id": "Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/StormBladeOneHand",
+    "kind": "dat",
+    "sourceHash": "fde6fd8acac83065a9c48ab1c3ab83c4706d41acec667bddc47dccac435dfd1b",
+    "table": "baseitemtypes",
+    "tw": "能量之刃"
+  },
+  {
+    "cn": "能量之刃",
+    "en": "Energy Blade",
+    "field": "Name",
+    "id": "Metadata/Items/Weapons/TwoHandWeapons/TwoHandSwords/StormBladeTwoHand",
+    "kind": "dat",
+    "sourceHash": "fde6fd8acac83065a9c48ab1c3ab83c4706d41acec667bddc47dccac435dfd1b",
+    "table": "baseitemtypes",
+    "tw": "能量之刃"
+  },
+  {
+    "cn": "头狼魔符",
+    "en": "Wolf Alpha Talisman",
+    "field": "Name",
+    "id": "Metadata/Items/Amulets/Talismans/TalismanWolf",
+    "kind": "dat",
+    "sourceHash": "0175e7e7245252d4e2f353611134e6b9ffc7033b7f7ac557dce10785c9e202e6",
+    "table": "baseitemtypes",
+    "tw": "狼王魔符"
+  },
+  {
+    "cn": "能量之刃",
+    "en": "Energy Blade",
+    "field": "Name",
+    "id": "Metadata/Items/Gems/SkillGemEnergyBlade",
+    "kind": "dat",
+    "sourceHash": "fde6fd8acac83065a9c48ab1c3ab83c4706d41acec667bddc47dccac435dfd1b",
+    "table": "baseitemtypes",
+    "tw": "能量之刃"
+  },
+  {
+    "cn": "扎洛卡",
+    "en": "Imperfect Adherent of Zarokh",
+    "field": "Name",
+    "id": "Metadata/Items/ItemisedCorpses/FaridunAstralAcolyteLow",
+    "kind": "dat",
+    "sourceHash": "2b4295b35d56e9e9ab9d315e44f90c4a341e3b5373d47aa1b0c0083d17792cf4",
+    "table": "baseitemtypes",
+    "tw": "不完美澤洛克的黨羽"
+  },
+  {
+    "cn": "咒士之靴",
+    "en": "Warlock Boots",
+    "field": "Name",
+    "id": "Metadata/Items/Armours/Boots/BootsInt11",
+    "kind": "dat",
+    "sourceHash": "26f1bbc61ee290285aa3a2ebc437754f22ff81ee22bf160114963e61a86fbaac",
+    "table": "baseitemtypes",
+    "tw": "術士長靴"
+  },
+  {
+    "cn": "扎洛卡",
+    "en": "Perfect Adherent of Zarokh",
+    "field": "Name",
+    "id": "Metadata/Items/ItemisedCorpses/FaridunAstralAcolyteHigh",
+    "kind": "dat",
+    "sourceHash": "42c6eb00d7f485cf87f6e8ff0ea24772af3993f9bbfc3e52e7a819d7a2f788ed",
+    "table": "baseitemtypes",
+    "tw": "完美澤洛克的黨羽"
+  },
+  {
+    "cn": "召集法杖",
+    "en": "Convoking Wand",
+    "field": "Name",
+    "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/WandAtlas1",
+    "kind": "dat",
+    "sourceHash": "8837a48a2f004f811324238002ee49e6da36719f99ff3955dda389f3d9b131fc",
+    "table": "baseitemtypes",
+    "tw": "召喚法杖"
+  },
+  {
+    "cn": "裂界之玉",
+    "en": "Elder's Orb",
+    "field": "Name",
+    "id": "Metadata/Items/QuestItems/MapUpgrades/MapUpgradeTierTo16",
+    "kind": "dat",
+    "sourceHash": "7946b004b616524014c3a090d2863b077c7f2428dcf3636a7407546b01736a8e",
+    "table": "baseitemtypes",
+    "tw": "尊師玉"
+  },
+  {
+    "cn": "重矢箭袋",
+    "en": "Heavy Quiver",
+    "field": "Name",
+    "id": "Metadata/Items/Quivers/Quiver4",
+    "kind": "dat",
+    "sourceHash": "a95d550951bcbc5829a0b001e9363fd08b85e6dfcbdf0dbf64333ff9a43f3cc8",
+    "table": "baseitemtypes",
+    "tw": "重矢箭袋"
+  },
+  {
+    "cn": "龙骨细剑",
+    "en": "Dragonbone Rapier",
+    "field": "Name",
+    "id": "Metadata/Items/Weapons/OneHandWeapons/OneHandThrustingSwords/Rapier16",
+    "kind": "dat",
+    "sourceHash": "7a627ebe80770159c9831e556133e4df208fad48e763d524cb3f859118d8d4ed",
+    "table": "baseitemtypes",
+    "tw": "龍骨細劍"
+  },
+  {
+    "cn": "龙骨细剑",
+    "en": "Wyrmbone Rapier",
+    "field": "Name",
+    "id": "Metadata/Items/Weapons/OneHandWeapons/OneHandThrustingSwords/Rapier9",
+    "kind": "dat",
+    "sourceHash": "8d1d6bb0c505442bf1e441a2117c7cd3d06c1170bc604acc2fe49038fa1e51c3",
+    "table": "baseitemtypes",
+    "tw": "龍骨細劍"
+  },
+  {
+    "cn": "重矢箭袋",
+    "en": "Heavy Arrow Quiver",
+    "field": "Name",
+    "id": "Metadata/Items/Quivers/QuiverNew12",
+    "kind": "dat",
+    "sourceHash": "8281894ae4e7137f24d369e7b6cb81acdff362978c7559dd25389341ffa9d5a8",
+    "table": "baseitemtypes",
+    "tw": "沉頓箭袋"
+  },
+  {
+    "cn": "丝绸手套",
+    "en": "Fingerless Silk Gloves",
+    "field": "Name",
+    "id": "Metadata/Items/Armours/Gloves/GlovesAtlasInt",
+    "kind": "dat",
+    "sourceHash": "b5645e1c89dc84ce8538ea86f97c52541dd4f8ae7c1558b9db60c3b222dcf91d",
+    "table": "baseitemtypes",
+    "tw": "魔指手套"
+  },
+  {
+    "cn": "裂界之玉",
+    "en": "Unshaping Orb",
+    "field": "Name",
+    "id": "Metadata/Items/Currency/CurrencyRespecShapersOrb",
+    "kind": "dat",
+    "sourceHash": "37ab04ee07e538b5261cac01026870860f67249b621a81c664306051f16e6a39",
+    "table": "baseitemtypes",
+    "tw": "還原玉"
+  },
+  {
+    "cn": "召集法杖",
+    "en": "Convening Wand",
+    "field": "Name",
+    "id": "Metadata/Items/Weapons/OneHandWeapons/Wands/WandMinion2",
+    "kind": "dat",
+    "sourceHash": "ce5bb2b02b1f1e6b0b1655ea8acbfc6680cdb6b8844f3dfd8bf7dfde38d1fced",
+    "table": "baseitemtypes",
+    "tw": "召集法杖"
+  },
+  {
+    "cn": "术士长靴",
+    "en": "Sorcerer Boots",
+    "field": "Name",
+    "id": "Metadata/Items/Armours/Boots/BootsInt9",
+    "kind": "dat",
+    "sourceHash": "6fb101aa3fc81c7dbae5bf42b8bc65686f99d5e6120637ca34e664415e8b7dea",
+    "table": "baseitemtypes",
+    "tw": "術士長靴"
+  },
+  {
+    "cn": "天堂之石",
+    "en": "Celestial Stone",
+    "field": "Name",
+    "id": "Metadata/Items/Heist/HeistFinalObjective12",
+    "kind": "dat",
+    "sourceHash": "d5216ea077e37ae215995fdaa3abeb8c3362ded338533838928b03aee906bb17",
+    "table": "baseitemtypes",
+    "tw": "璀璨之石"
+  },
+  {
+    "cn": "丝绸手套",
+    "en": "Silk Gloves",
+    "field": "Name",
+    "id": "Metadata/Items/Armours/Gloves/GlovesInt3",
+    "kind": "dat",
+    "sourceHash": "3e68f198cedde0f1e7774f54c561be68c1ceecddee2b28febba6b4c89acbc7b5",
+    "table": "baseitemtypes",
+    "tw": "絲綢手套"
+  },
+  {
+    "cn": "扎洛卡",
+    "en": "Adherent of Zarokh",
+    "field": "Name",
+    "id": "Metadata/Items/ItemisedCorpses/FaridunAstralAcolyteMid",
+    "kind": "dat",
+    "sourceHash": "e6d57f1ae3c5d337de5580532ab2dbc5769d51a31bfd698fbbe956a5bba3e04b",
+    "table": "baseitemtypes",
+    "tw": "澤洛克的黨羽"
+  },
+  {
+    "cn": "精良的 {0}",
+    "en": "Superior {0}",
+    "field": "Text",
+    "id": "QualityItem",
+    "kind": "dat",
+    "sourceHash": "0acf62c2123220658343ec30c461216fa43c441157db70858ca5bfb215b3dd19",
+    "table": "clientstrings",
+    "tw": "精良的 {0}"
+  },
+  {
+    "cn": "灵柩",
+    "en": "Corpses",
+    "field": "Name",
+    "id": "ItemisedCorpse",
+    "kind": "dat",
+    "sourceHash": "b80332398bb30bdb0974e156ef4c6a62d967c30b51a96d9e5548db9dfda151b1",
+    "table": "itemclasses",
+    "tw": "屍體"
+  },
+  {
+    "cn": "箭袋",
+    "en": "Quivers",
+    "field": "Name",
+    "id": "Quiver",
+    "kind": "dat",
+    "sourceHash": "b026626ae1b2f2a8a4160c05c79be28fde6cc4f28331126179e372eeec82fd35",
+    "table": "itemclasses",
+    "tw": "箭袋"
+  },
+  {
+    "cn": "靴子",
+    "en": "Boots",
+    "field": "Name",
+    "id": "Boots",
+    "kind": "dat",
+    "sourceHash": "929433e4be1dbd23ffc6b076da2e6f3854ccc5fe606a1e59419110b71fe0a833",
+    "table": "itemclasses",
+    "tw": "鞋子"
+  },
+  {
+    "cn": "法杖",
+    "en": "Wands",
+    "field": "Name",
+    "id": "Wand",
+    "kind": "dat",
+    "sourceHash": "7edc4daecbea3b47759503b1b6215bcf419f91cc5aa688d272dffdad116f187f",
+    "table": "itemclasses",
+    "tw": "法杖"
+  },
+  {
+    "cn": "手套",
+    "en": "Gloves",
+    "field": "Name",
+    "id": "Gloves",
+    "kind": "dat",
+    "sourceHash": "5c4a86a81eca111d4f09d9c877b5e3a0c5c0a713fd4834a66112807410d633cb",
+    "table": "itemclasses",
+    "tw": "手套"
+  },
+  {
+    "cn": "任务物品",
+    "en": "Quest Items",
+    "field": "Name",
+    "id": "QuestItem",
+    "kind": "dat",
+    "sourceHash": "aac2b718ff1a512d9ae47bbb00792344f12d9063a4bf30e1eda7417df47a7929",
+    "table": "itemclasses",
+    "tw": "任務物品"
+  },
+  {
+    "cn": "命运卡",
+    "en": "Divination Cards",
+    "field": "Name",
+    "id": "DivinationCard",
+    "kind": "dat",
+    "sourceHash": "5193dcfb96e69580c9ec85e1d7edd66564ecdcf294a217935fe6a705c34120d5",
+    "table": "itemclasses",
+    "tw": "命運卡"
+  },
+  {
+    "cn": "赏金目标",
+    "en": "Heist Targets",
+    "field": "Name",
+    "id": "HeistObjective",
+    "kind": "dat",
+    "sourceHash": "8f5d7fc2979bca4afbe89ed8798028a7dab664223553c6d27ea3f4155a0eac0b",
+    "table": "itemclasses",
+    "tw": "劫盜目標"
+  },
+  {
+    "cn": "项链",
+    "en": "Amulets",
+    "field": "Name",
+    "id": "Amulet",
+    "kind": "dat",
+    "sourceHash": "a709b1d3efa929a10bd0b7f0289833c1cc2bc34e95aceed7db0a05f6d8cacafb",
+    "table": "itemclasses",
+    "tw": "項鍊"
+  },
+  {
+    "cn": "可堆叠通货",
+    "en": "Stackable Currency",
+    "field": "Name",
+    "id": "StackableCurrency",
+    "kind": "dat",
+    "sourceHash": "85b27d0755b5b613d9621dbb1e06e9f08ea2905a8ba057576796b452fa07822b",
+    "table": "itemclasses",
+    "tw": "可堆疊通貨"
+  },
+  {
+    "cn": "细剑",
+    "en": "Thrusting One Hand Swords",
+    "field": "Name",
+    "id": "Thrusting One Hand Sword",
+    "kind": "dat",
+    "sourceHash": "c2059547c409d310af5c690473370f908f8fdc2d7468443fac5c1d5dbee92987",
+    "table": "itemclasses",
+    "tw": "細劍"
+  },
+  {
+    "cn": "技能宝石",
+    "en": "Skill Gems",
+    "field": "Name",
+    "id": "Active Skill Gem",
+    "kind": "dat",
+    "sourceHash": "79516725ecf210de79f51cc9c934239745ca6112b53374232806563da8b0b916",
+    "table": "itemclasses",
+    "tw": "技能寶石"
+  },
+  {
+    "cn": "你使用技能时触发一个插入的法术，它有 8 秒冷却时间\\n通过这种方式触发的法术消耗总增 150%",
+    "en": "Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown\\nSpells Triggered this way have 150% more Cost",
+    "field": "variant:1",
+    "id": "trigger_socketed_spell_on_skill_use_%",
+    "kind": "stat",
+    "sourceHash": "db2e462be1422c63fefd82834ef5630abf86e2ddd9118a2aaf3e7a673ffd8c7a",
+    "stats": {
+      "ids": [
+        "trigger_socketed_spell_on_skill_use_%"
+      ],
+      "variants": [
+        {
+          "condition": "1|99",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "100|#",
+          "handlers": "",
+          "placeholders": [
+            "%"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/stat_descriptions.csd",
+    "tw": "使用技能時觸發插槽中的 1 個法術，有 8 秒冷卻時間\\n以此方式觸發的法術有 150% 更多消耗"
+  },
+  {
+    "cn": "召唤生物的伤害提高 {0}%",
+    "en": "Grants Minions {0}% increased Damage",
+    "field": "variant:0",
+    "id": "damage_+%",
+    "kind": "stat",
+    "sourceHash": "ef246e1166100f95dc404ac0c3454482c76048f06eee13b8e3aeac72624cb3d1",
+    "stats": {
+      "ids": [
+        "damage_+%"
+      ],
+      "variants": [
+        {
+          "condition": "1|#",
+          "handlers": "",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        },
+        {
+          "condition": "#|-1",
+          "handlers": "negate 1",
+          "placeholders": [
+            "%",
+            "{0}"
+          ]
+        }
+      ]
+    },
+    "table": "metadata/statdescriptions/offering_skill_stat_descriptions.csd",
+    "tw": "獲得召喚物增加 {0}% 傷害"
+  }
+]
