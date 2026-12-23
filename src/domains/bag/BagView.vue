@@ -56,7 +56,11 @@
                   <template #label>
                     <span class="label-with-help">
                       视觉判空
-                      <el-tooltip content="开启后先通过画面识别背包内有物品的非保护格并逐一存入，不受连续空格数量限制；关闭后按「设置 → 连续空格判空阈值」提前停止（若你习惯把不存的杂物放在背包最右侧且未标保护格，建议关闭或标记右侧保护格）。" placement="top">
+                      <el-tooltip
+                        content="开启后先通过画面识别背包内有物品的非保护格并逐一存入，不受连续空格数量限制；关闭后按「设置 → 连续空格判空阈值」提前停止（若你习惯把不存的杂物放在背包最右侧且未标保护格，建议关闭或标记右侧保护格）。"
+                        placement="top"
+                        popper-style="max-width: 340px"
+                      >
                         <el-icon class="help-icon" tabindex="0" aria-label="视觉判空说明"><QuestionFilled /></el-icon>
                       </el-tooltip>
                     </span>

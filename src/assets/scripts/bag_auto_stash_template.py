@@ -2483,6 +2483,19 @@ def _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=
     return (left, top, right, bottom)
 
 
+def _resolve_strict_empty_threshold(config):
+    model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
+    raw = model_config.get("threshold")
+    if raw is not None:
+        try:
+            value = float(raw)
+            if math.isfinite(value) and 0.0 < value <= 1.0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_EMPTY_SLOT_THRESHOLD
+
+
 def _resolve_tail_empty_threshold(config):
     model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
     raw = model_config.get("tailThreshold", model_config.get("tail_threshold"))
@@ -2575,14 +2588,8 @@ def _resolve_inventory_capture_bounds(
     for count in range(1, req_extra + 1):
         cand_left = int(round(n_left - count * cell_w))
         if visible_bounds is not None:
-            v_left, v_top, v_right, v_bottom = visible_bounds
+            v_left = visible_bounds[0]
             if v_left is not None and cand_left < v_left:
-                break
-            if v_top is not None and n_top < v_top:
-                break
-            if v_right is not None and n_right > v_right:
-                break
-            if v_bottom is not None and n_bottom > v_bottom:
                 break
         valid_extra = count
     capture_left = int(round(n_left - valid_extra * cell_w)) if valid_extra > 0 else n_left
@@ -2690,30 +2697,74 @@ def _copy_slot(controller, ctrl_held=False, slot_expected_non_empty=False, had_r
     return controller.copy_item_text()
 
 
-def _find_potential_multislot_neighbors(col, row, remaining_targets, phase_col_min, phase_col_max, excluded_slots=None):
-    """查找与 (col, row) 同相且可能属于同一件多占格装备（最大 2×4）的后续待点格。"""
-    excluded = excluded_slots or ()
+def _find_potential_multislot_neighbors(
+    col,
+    row,
+    remaining_targets,
+    phase_col_min,
+    phase_col_max,
+    excluded_slots=None,
+    empty_slots=None,
+):
+    """仅当 (col, row) 在 2×4 范围内存在紧邻连通的右侧或下方已占用格时，返回同一连通块内的后续待点格。"""
+    excluded = set(excluded_slots or ())
+    empties = empty_slots or ()
+    non_empty_excluded = {slot for slot in excluded if slot not in empties}
+    bridge_slots = set(remaining_targets) | non_empty_excluded
+    if not bridge_slots:
+        return []
+
+    has_excluded_above = (col, row - 1) in non_empty_excluded
+    direct_adjacent = (
+        (col + 1 <= phase_col_max and (col + 1, row) in bridge_slots)
+        or (row + 1 < NATIVE_INVENTORY_ROWS and (col, row + 1) in bridge_slots)
+        or has_excluded_above
+    )
+    if not direct_adjacent:
+        return []
+
+    col_max = min(phase_col_max, col + 1)
+    row_min = max(0, row - 3) if has_excluded_above else row
+    row_max = min(NATIVE_INVENTORY_ROWS - 1, row + 3)
+
+    visited = {(col, row)}
+    stack = [(col, row)]
     neighbors = []
-    has_excluded_above = any((col, r) in excluded for r in range(max(0, row - 3), row))
-    for dc in (0, 1):
-        nc = col + dc
-        if nc < phase_col_min or nc > phase_col_max:
-            continue
-        row_start = max(0, row - 3) if (dc == 1 and has_excluded_above) else row
-        row_end = min(NATIVE_INVENTORY_ROWS, row + 4)
-        for nr in range(row_start, row_end):
-            if dc == 0 and nr <= row:
+    while stack:
+        cur_c, cur_r = stack.pop()
+        for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nc, nr = cur_c + dc, cur_r + dr
+            if nc < col or nc > col_max or nr < row_min or nr > row_max:
                 continue
+            if (nc, nr) in visited or (nc, nr) not in bridge_slots:
+                continue
+            visited.add((nc, nr))
+            stack.append((nc, nr))
             if (nc, nr) in remaining_targets:
                 neighbors.append((nc, nr))
+    neighbors.sort()
     return neighbors
 
 
-def _rescan_cleared_multislot_neighbors(config, clicked_slot, remaining_targets, phase_col_min, phase_col_max, excluded_slots=None):
-    """点击某有物品格后，若同相存在疑似多占格相邻待点格，做一次极快局部复扫返回已变为空格的坐标集合。"""
+def _rescan_cleared_multislot_neighbors(
+    config,
+    clicked_slot,
+    remaining_targets,
+    phase_col_min,
+    phase_col_max,
+    excluded_slots=None,
+    empty_slots=None,
+):
+    """点击某有物品格后，若存在 2×4 连通邻格则做局部复扫：仅当原格在严格阈值下确认已变空时，才跳过同步变空的连通邻格。"""
     col, row = clicked_slot
     neighbors = _find_potential_multislot_neighbors(
-        col, row, remaining_targets, phase_col_min, phase_col_max, excluded_slots=excluded_slots
+        col,
+        row,
+        remaining_targets,
+        phase_col_min,
+        phase_col_max,
+        excluded_slots=excluded_slots,
+        empty_slots=empty_slots,
     )
     if not neighbors:
         return set()
@@ -2722,23 +2773,28 @@ def _rescan_cleared_multislot_neighbors(config, clicked_slot, remaining_targets,
     time.sleep(MULTISLOT_RESCAN_SETTLE_SECONDS)
     if not is_running or not is_game_foreground():
         return set()
-    tail_threshold = _resolve_tail_empty_threshold(config)
+    strict_threshold = _resolve_strict_empty_threshold(config)
+    probe_slots = [clicked_slot] + neighbors
     neighbor_set = set(neighbors)
     if classify_inventory_subgrid_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_SUBGRID_EMPTY_SLOTS:
         empty, summary = classify_inventory_subgrid_empty_slots(
-            config, neighbors, threshold_override=tail_threshold
+            config, probe_slots, threshold_override=strict_threshold
         )
-        return (empty & neighbor_set) if summary.get("mode") in ("model", "heuristic") else set()
-    if classify_inventory_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_EMPTY_SLOTS:
+    elif classify_inventory_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_EMPTY_SLOTS:
         rescan_model_cfg = dict(config.get("emptySlotModel") or {})
-        rescan_model_cfg["threshold"] = tail_threshold
+        rescan_model_cfg["threshold"] = strict_threshold
         rescan_cfg = {**config, "emptySlotModel": rescan_model_cfg}
         empty, summary = classify_inventory_empty_slots(rescan_cfg)
-        return (empty & neighbor_set) if summary.get("mode") in ("model", "heuristic") else set()
-    empty, summary = classify_inventory_subgrid_empty_slots(
-        config, neighbors, threshold_override=tail_threshold
-    )
-    return (empty & neighbor_set) if summary.get("mode") in ("model", "heuristic") else set()
+    else:
+        empty, summary = classify_inventory_subgrid_empty_slots(
+            config, probe_slots, threshold_override=strict_threshold
+        )
+    if summary.get("mode") not in ("model", "heuristic"):
+        return set()
+    # 原格变空前置硬门控：若刚点击的原格尚未确认变空（如满仓或国际服高 RTT 仍弹着暗色 Tooltip 遮挡邻格），严禁跳过任何邻格。
+    if clicked_slot not in empty:
+        return set()
+    return empty & neighbor_set
 
 
 def _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
@@ -2774,6 +2830,7 @@ def _run_visual_direct_click_all_phases(
         "region": _normalize_inventory_region(region),
     }
     clicked_slots = []
+    skipped_by_rescan_slots = []
     tail_retries = 0
     for phase_index, phase in enumerate(scan_phases):
         if not phase:
@@ -2835,18 +2892,27 @@ def _run_visual_direct_click_all_phases(
 
             if remaining_targets:
                 cleared = _rescan_cleared_multislot_neighbors(
-                    config, (column, row), remaining_targets, phase_col_min, phase_col_max, excluded_slots=excluded_set
+                    config,
+                    (column, row),
+                    remaining_targets,
+                    phase_col_min,
+                    phase_col_max,
+                    excluded_slots=excluded_set,
+                    empty_slots=empty_slots,
                 )
                 if cleared:
-                    for cleared_slot in cleared:
+                    for cleared_slot in sorted(cleared):
                         visited_or_skipped.add(cleared_slot)
                         remaining_targets.discard(cleared_slot)
+                        skipped_by_rescan_slots.append(cleared_slot)
                     stats["skippedOccupiedSlots"] += len(cleared)
                     stats["scannedSlots"] += len(cleared)
                     emit_progress(stats, total_slots)
 
-    # 尾帧 1 轮残余复核补点（同样覆盖原生与额外背包，不受连续空格早停截断）
-    if clicked_slots:
+    # 尾帧 1 轮无遮挡兜底复核（覆盖已点击格与主循环因局部复扫跳过的格子，确保 0% 漏存）
+    tail_check_slots = list(dict.fromkeys(clicked_slots + skipped_by_rescan_slots))
+    skipped_by_rescan_set = set(skipped_by_rescan_slots)
+    if tail_check_slots:
         if not is_running:
             return False, runtime_stop_reason or "user-stopped", tail_retries
         if not is_game_foreground():
@@ -2866,7 +2932,7 @@ def _run_visual_direct_click_all_phases(
         tail_config = {**config, "emptySlotModel": tail_model_config}
         tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
         if tail_summary.get("mode") in ("model", "heuristic"):
-            residual = [slot for slot in clicked_slots if slot not in tail_empty]
+            residual = [slot for slot in tail_check_slots if slot not in tail_empty]
             if residual:
                 if adaptive is not None:
                     adaptive.record_anomaly("tail-residual")
@@ -2885,6 +2951,9 @@ def _run_visual_direct_click_all_phases(
                     click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
                     if not click_fn():
                         return False, runtime_stop_reason or "transfer-unconfirmed", tail_retries
+                    if (column, row) in skipped_by_rescan_set:
+                        stats["stashedSlots"] += 1
+                        stats["skippedOccupiedSlots"] = max(0, stats["skippedOccupiedSlots"] - 1)
                     if adaptive is None:
                         time.sleep(STASH_SETTLE_SECONDS)
     return True, "", tail_retries
@@ -3075,8 +3144,7 @@ def run_stash(config):
                 stats["scannedSlots"] = total_slots
                 stats["progress"] = 100
                 emit_progress(stats, total_slots)
-                extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=use_direct_click, tail_retries=0)} if adaptive is not None else {}
-                emit("stash-completed", **stats, **extra)
+                emit("stash-completed", **stats)
                 return 0
 
         # 整轮持续持有 Ctrl（仅对真实初始化的 InputController 生效，保持旧单测 mock 兼容）
@@ -3312,7 +3380,13 @@ def run_stash(config):
                         and not (footprint and footprint.get("width") == 1 and footprint.get("height") == 1)
                     ):
                         cleared = _rescan_cleared_multislot_neighbors(
-                            config, (column, row), remaining_targets, phase_col_min, phase_col_max, excluded_slots=excluded_set
+                            config,
+                            (column, row),
+                            remaining_targets,
+                            phase_col_min,
+                            phase_col_max,
+                            excluded_slots=excluded_set,
+                            empty_slots=model_empty_slots,
                         )
                         if cleared:
                             resolved_slots.update(cleared)
@@ -3670,7 +3744,7 @@ def classify_inventory_subgrid_empty_slots(
     if sub_bounds is None:
         return set(), {"mode": "fallback", "fallbackReason": "model-capture-failed"}
     threshold = float(
-        threshold_override if threshold_override is not None else _resolve_tail_empty_threshold(config)
+        threshold_override if threshold_override is not None else _resolve_strict_empty_threshold(config)
     )
     model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
     weights_path = str(model_config.get("weightsPath") or model_config.get("modelPath") or "")
@@ -3698,14 +3772,9 @@ def classify_inventory_subgrid_empty_slots(
                     grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
                 )
                 visible = _resolve_visible_screen_bounds(screen, native_bounds) if native_bounds else None
-                if visible is not None:
-                    v_left, v_top, v_right, v_bottom = visible
-                    if (
-                        (v_left is not None and sub_bounds[0] < v_left)
-                        or (v_top is not None and sub_bounds[1] < v_top)
-                        or (v_right is not None and sub_bounds[2] > v_right)
-                        or (v_bottom is not None and sub_bounds[3] > v_bottom)
-                    ):
+                if visible is not None and min_c < 0:
+                    v_left = visible[0]
+                    if v_left is not None and sub_bounds[0] < v_left:
                         return set(), {"mode": "fallback", "fallbackReason": "subgrid-out-of-bounds"}
                 image = _capture_inventory_box(sub_bounds, screen=screen)
         if classifier is not None:

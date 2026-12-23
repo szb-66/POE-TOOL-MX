@@ -145,6 +145,7 @@ test('配置归一化、Pinia bagStore 持久化、sessionController 与 orchest
   const bagServiceSource = fs.readFileSync(new URL('../src/utils/bagService.js', import.meta.url), 'utf8')
   assert.match(bagViewSource, /视觉判空/)
   assert.match(bagViewSource, /aria-label="视觉判空说明"/)
+  assert.match(bagViewSource, /popper-style="max-width: 340px"/)
   assert.match(bagViewSource, /开启后先通过画面识别背包内有物品的非保护格并逐一存入，不受连续空格数量限制；关闭后按「设置 → 连续空格判空阈值」提前停止/)
   assert.match(bagViewSource, /:model-value="bagStore\.visualOccupancyEnabled"/)
   assert.match(bagViewSource, /function setVisualOccupancyEnabled\(visualOccupancyEnabled\)[\s\S]*applyBagRuntimePatch\(\{ visualOccupancyEnabled \}\)/)
@@ -402,7 +403,7 @@ def run_multislot_case(stats_active, stash_full=False):
     )
 
     def fake_subgrid(_cfg, slots, threshold_override=None):
-        subgrid_calls.append(sorted(list(slots)))
+        subgrid_calls.append({"slots": sorted(list(slots)), "threshold": threshold_override})
         empty_in_sub = {s for s in slots if s not in occupied}
         return empty_in_sub, {"mode": "model", "skippedModelEmpty": len(empty_in_sub)}
 
@@ -427,6 +428,7 @@ def run_multislot_case(stats_active, stash_full=False):
         "clicked": [list(s) for s in clicked],
         "cPresses": c_presses[0],
         "subgridCalls": len(subgrid_calls),
+        "subgridThresholds": [c["threshold"] for c in subgrid_calls],
         "skippedOccupiedSlots": completed.get("skippedOccupiedSlots", 0),
         "stashedSlots": completed.get("stashedSlots", 0),
     }
@@ -444,6 +446,7 @@ print(json.dumps({
   assert.equal(result.directDedup.cPresses, 0)
   assert.equal(result.directDedup.skippedOccupiedSlots, 5)
   assert.equal(result.directDedup.subgridCalls, 1)
+  assert.deepEqual(result.directDedup.subgridThresholds, [0.98], '局部复扫必须使用严格阈值 0.98 而非 0.85')
 
   // 2. 刷图收益复制模式（无静态 footprint 时）：同样仅复制并点击 (2,0) 和 (2,3)，跳过胸甲其余 5 格不空读剪贴板
   assert.equal(result.copyDedup.code, 0)
@@ -451,11 +454,323 @@ print(json.dumps({
   assert.equal(result.copyDedup.cPresses, 2)
   assert.equal(result.copyDedup.skippedOccupiedSlots, 5)
   assert.equal(result.copyDedup.subgridCalls, 1)
+  assert.deepEqual(result.copyDedup.subgridThresholds, [0.98])
 
   // 3. 仓库满格存不进去时：7 个候选格首轮各最多点 1 次 + 尾帧 1 轮复核 = 14 次，绝不死循环
   assert.equal(result.stashFullNoLoop.code, 0)
   assert.equal(result.stashFullNoLoop.clicked.length, 14)
   assert.equal(result.stashFullNoLoop.stashedSlots, 7)
+})
+
+test('红队回归[P0/P1/P2]：真实 weights.npz 满仓/高延迟 Tooltip 遮挡不误跳邻格、尾帧补点兜底、2×4 连通性收窄、0 物品不污染画像与右/下贴边不丢额外列', () => {
+  const result = runPython(`
+import importlib.util, json, sys, types
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+module.ensure_scan_vision_dependencies()
+np = module.np
+
+# ---------- 1. [P0] 使用真实 weights.npz 验证满仓/高延迟暗色 Tooltip 遮挡邻格（神圣石）不会被误跳 ----------
+CELL_W, CELL_H = 52, 52
+REG = {"left": 1000, "top": 200, "right": 1000 + 12 * CELL_W, "bottom": 200 + 5 * CELL_H}
+
+def make_inventory_frame(item_slots, tooltip_slots=()):
+    frame = np.full((5 * CELL_H, 12 * CELL_W, 3), 10, dtype=np.uint8)
+    for col, row in item_slots:
+        x0, x1 = col * CELL_W + 6, (col + 1) * CELL_W - 6
+        y0, y1 = row * CELL_H + 6, (row + 1) * CELL_H - 6
+        # 模拟亮色物品图标 + PoE 蓝底背景
+        frame[y0:y1, x0:x1] = (90, 45, 35)
+        frame[y0 + 8:y1 - 8, x0 + 8:x1 - 8] = (70, 200, 240)
+    for col, row in tooltip_slots:
+        x0, x1 = col * CELL_W, (col + 1) * CELL_W
+        y0, y1 = row * CELL_H, (row + 1) * CELL_H
+        # 模拟 PoE 物品暗黑 Tooltip 面板（近黑底色 + 极细浅灰字线），实测易被 weights.npz 判空
+        frame[y0:y1, x0:x1] = (14, 14, 16)
+        frame[y0 + 14:y0 + 16, x0 + 10:x1 - 10] = (46, 46, 50)
+        frame[y0 + 26:y0 + 28, x0 + 12:x1 - 14] = (42, 42, 46)
+    return frame
+
+class FrameShot:
+    def __init__(self, bgr):
+        h, w, _ = bgr.shape
+        self.width = w
+        self.height = h
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[:, :, :3] = bgr
+        bgra[:, :, 3] = 255
+        self.bgra = bgra.tobytes()
+
+def run_tooltip_occlusion_case(stats_active):
+    # 场景：格 (2,0) 是满仓/高RTT未立即消失的物品，右侧邻格 (3,0) 是神圣石；点击 (2,0) 15ms 后原格仍在且暗色 Tooltip 盖住了 (3,0)
+    current_items = {(2, 0), (3, 0)}
+    tooltip_active = [False]
+    clicked = []
+    c_presses = [0]
+    emitted = []
+    seq = [1]
+    clip = [""]
+    clock = [0.0]
+    module.time.sleep = lambda s: clock.__setitem__(0, clock[0] + float(s))
+    module.time.monotonic = lambda: clock[0]
+    module.is_game_foreground = lambda: True
+    module.is_ctrl_pressed = lambda: True
+    module.sys = types.SimpleNamespace(platform="test", stderr=sys.stderr, stdout=sys.stdout)
+
+    def make_screen():
+        class DynamicScreen:
+            monitors = [{"left": 0, "top": 0, "width": 2560, "height": 1440}] * 2
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def grab(self, box):
+                full = make_inventory_frame(current_items, tooltip_slots={(3, 0)} if tooltip_active[0] else ())
+                lx = max(0, box["left"] - REG["left"])
+                ty = max(0, box["top"] - REG["top"])
+                crop = full[ty:ty + box["height"], lx:lx + box["width"]]
+                return FrameShot(crop)
+        return DynamicScreen()
+
+    module.mss_capture_context = make_screen
+    module.classify_inventory_empty_slots = module._DEFAULT_CLASSIFY_INVENTORY_EMPTY_SLOTS
+    module.classify_inventory_subgrid_empty_slots = module._DEFAULT_CLASSIFY_INVENTORY_SUBGRID_EMPTY_SLOTS
+
+    class FakeKey:
+        ctrl = "Key.ctrl"
+        shift = "Key.shift"
+    class FakeButton:
+        left = "Button.left"
+    class Keyboard:
+        def press(self, key):
+            if key == "c":
+                c_presses[0] += 1
+                col = int(round((mouse_inst.position[0] - REG["left"]) / float(CELL_W) - 0.5))
+                row = int(round((mouse_inst.position[1] - REG["top"]) / float(CELL_H) - 0.5))
+                if (col, row) == (2, 0):
+                    clip[0] = "Item Class: Body Armours\\nRarity: Rare\\nUnmapped Chest\\nCustom Base\\n--------"
+                    seq[0] += 1
+                elif (col, row) == (3, 0):
+                    clip[0] = "Item Class: Stackable Currency\\nRarity: Currency\\nDivine Orb\\nStack Size: 1/20\\n--------"
+                    seq[0] += 1
+                else:
+                    clip[0] = ""
+        def release(self, _k): pass
+    class Mouse:
+        def __init__(self): self.position = (0, 0)
+        def press(self, _b):
+            col = int(round((self.position[0] - REG["left"]) / float(CELL_W) - 0.5))
+            row = int(round((self.position[1] - REG["top"]) / float(CELL_H) - 0.5))
+            clicked.append([col, row])
+            if (col, row) == (2, 0):
+                # 模拟国际服高延迟/满仓：点击 (2,0) 后原格仍在且弹出暗色 Tooltip 盖住 (3,0)
+                tooltip_active[0] = True
+            elif (col, row) == (3, 0):
+                # 移到 (3,0) 点击神圣石：神圣石成功入库且 Tooltip 移走
+                tooltip_active[0] = False
+                current_items.discard((3, 0))
+                current_items.discard((2, 0))  # 模拟随后延迟回包 (2,0) 也入库
+        def release(self, _b): pass
+
+    mouse_inst = Mouse()
+    module.Key = FakeKey
+    module.Button = FakeButton
+    module.keyboard = types.SimpleNamespace(Controller=Keyboard)
+    module.mouse = types.SimpleNamespace(Controller=lambda: mouse_inst)
+    module.clipboard_sequence_number = lambda: seq[0]
+    module.pyperclip = types.SimpleNamespace(paste=lambda: clip[0], copy=lambda v: clip.__setitem__(0, v))
+    module.emit = lambda event, **payload: emitted.append({"event": event, **payload})
+    module.is_running = True
+
+    # 先验证暗色 Tooltip 格 (3,0) 确实会被真实 weights.npz 判为空格（确认红队复现条件成立）
+    tooltip_frame = make_inventory_frame({(2, 0)}, tooltip_slots={(3, 0)})
+    from slot_highlight_classifier import classify_empty_slots, load_classifier
+    real_clf = load_classifier(${JSON.stringify(weightsPath)})
+    probs, _ = classify_empty_slots(tooltip_frame, 12, 5, real_clf, empty_threshold=0.98, order="column-major")
+    p_empty_origin = float(probs[2 * 5 + 0][2])
+    p_empty_tooltip = float(probs[3 * 5 + 0][2])
+
+    code = module.run_stash({
+        "speed_mode": "adaptive",
+        "visual_occupancy_enabled": True,
+        "statistics_collection_active": stats_active,
+        "operation_delay_ms": 20,
+        "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98, "tailThreshold": 0.85},
+        "inventory": {"region": REG, "emptySlotThreshold": 5, "itemFootprints": {}},
+    })
+    return {
+        "code": code,
+        "clicked": clicked,
+        "cPresses": c_presses[0],
+        "pEmptyOrigin": round(p_empty_origin, 4),
+        "pEmptyTooltip": round(p_empty_tooltip, 4),
+        "divineStashed": [3, 0] in clicked,
+    }
+
+p0_direct = run_tooltip_occlusion_case(stats_active=False)
+p0_copy = run_tooltip_occlusion_case(stats_active=True)
+
+# ---------- 2. [P0-②] 尾帧无遮挡兜底覆盖被局部复扫跳过的格子 ----------
+tail_recovery_clicked = []
+emitted_tail = []
+clock_t = [0.0]
+module.time.sleep = lambda s: clock_t.__setitem__(0, clock_t[0] + float(s))
+module.time.monotonic = lambda: clock_t[0]
+module.is_game_foreground = lambda: True
+module.is_ctrl_pressed = lambda: True
+module.is_running = True
+module.emit = lambda event, **payload: emitted_tail.append({"event": event, **payload})
+
+class FakeKeyT:
+    ctrl = "Key.ctrl"
+    shift = "Key.shift"
+class FakeButtonT:
+    left = "Button.left"
+class KeyboardT:
+    def press(self, _k): pass
+    def release(self, _k): pass
+class MouseT:
+    def __init__(self): self.position = (0, 0)
+    def press(self, _b):
+        col = int(round((self.position[0] - REG["left"]) / float(CELL_W) - 0.5))
+        row = int(round((self.position[1] - REG["top"]) / float(CELL_H) - 0.5))
+        tail_recovery_clicked.append([col, row])
+    def release(self, _b): pass
+
+module.Key = FakeKeyT
+module.Button = FakeButtonT
+module.keyboard = types.SimpleNamespace(Controller=KeyboardT)
+module.mouse = types.SimpleNamespace(Controller=MouseT)
+
+all_native = {(c, r) for c in range(12) for r in range(5)}
+classify_calls = [0]
+def fake_classify_tail_safety(_cfg):
+    classify_calls[0] += 1
+    if classify_calls[0] == 1:
+        # 开局：(2,0) 和 (3,0) 均有物品
+        return all_native - {(2, 0), (3, 0)}, {"mode": "model", "skippedModelEmpty": 58, "fallbackReason": ""}
+    # 尾帧（光标已移出背包零遮挡）：发现此前被局部复扫误跳的 (3,0) 仍有神圣石残留！
+    return all_native - {(3, 0)}, {"mode": "model", "skippedModelEmpty": 59, "fallbackReason": ""}
+
+# 模拟极端异常帧撕裂：局部复扫把 (2,0) 和 (3,0) 都误报为空，导致主循环跳过 (3,0)
+module.classify_inventory_empty_slots = fake_classify_tail_safety
+module.classify_inventory_subgrid_empty_slots = lambda _cfg, slots, threshold_override=None: (set(slots), {"mode": "model"})
+
+tail_code = module.run_stash({
+    "speed_mode": "adaptive",
+    "visual_occupancy_enabled": True,
+    "operation_delay_ms": 20,
+    "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98, "tailThreshold": 0.85},
+    "inventory": {"region": REG, "emptySlotThreshold": 5},
+})
+tail_done = next(e for e in emitted_tail if e["event"] == "stash-completed")
+tail_recovery_snapshot = list(tail_recovery_clicked)
+
+# ---------- 3. [P1] 2×4 连通性收窄：孤立 1×1 与跨空格独立物品零局部复扫 ----------
+isolated_neighbors = module._find_potential_multislot_neighbors(
+    0, 0, {(0, 2), (1, 1), (1, 3)}, 0, 11, excluded_slots=set(), empty_slots=set()
+)
+gap_neighbors = module._find_potential_multislot_neighbors(
+    0, 0, {(0, 1), (0, 3)}, 0, 11, excluded_slots=set(), empty_slots={(0, 2)}
+)
+chest_neighbors = module._find_potential_multislot_neighbors(
+    2, 0, {(2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (2, 4)}, 0, 11, excluded_slots=set(), empty_slots=set()
+)
+
+# 孤立 1×1 散货完整 run_stash 零次局部复扫
+iso_subgrid_calls = [0]
+module.classify_inventory_empty_slots = lambda _cfg: (
+    all_native - {(0, 0), (0, 2), (1, 1), (4, 4)},
+    {"mode": "model", "skippedModelEmpty": 56, "fallbackReason": ""},
+)
+def count_subgrid(_cfg, slots, threshold_override=None):
+    iso_subgrid_calls[0] += 1
+    return set(), {"mode": "model"}
+module.classify_inventory_subgrid_empty_slots = count_subgrid
+module.is_running = True
+iso_code = module.run_stash({
+    "speed_mode": "adaptive",
+    "visual_occupancy_enabled": True,
+    "operation_delay_ms": 20,
+    "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98},
+    "inventory": {"region": REG, "emptySlotThreshold": 5},
+})
+
+# ---------- 4. [P2-1] 0 物品快速结束不上报 speedProfileSummary ----------
+emitted_zero = []
+module.emit = lambda event, **payload: emitted_zero.append({"event": event, **payload})
+module.classify_inventory_empty_slots = lambda _cfg: (all_native, {"mode": "model", "skippedModelEmpty": 60, "fallbackReason": ""})
+module.is_running = True
+zero_adaptive_code = module.run_stash({
+    "speed_mode": "adaptive",
+    "visual_occupancy_enabled": True,
+    "operation_delay_ms": 40,
+    "emptySlotModel": {"weightsPath": "fake.npz", "threshold": 0.98},
+    "inventory": {"region": REG, "emptySlotThreshold": 5},
+    "environment_key": "env-zero",
+    "adaptive_profile": {"stableMoveDelayMs": 12.0, "emaCopyMs": 6.0},
+})
+zero_completed = next(e for e in emitted_zero if e["event"] == "stash-completed")
+
+# ---------- 5. [P2-2] 额外背包左扩展仅校验左边界 cand_left < v_left ----------
+# 原生背包右缘/底缘轻微越出屏幕 2px (right=1922 > 1920, bottom=1082 > 1080)，左侧额外列完全在屏内 (>=0)
+edge_bounds, edge_valid_extra = module._resolve_inventory_capture_bounds(
+    1347, 855, 50, 50,
+    region={"left": 1322, "top": 832, "right": 1922, "bottom": 1082},
+    extra_columns=3,
+    visible_bounds=(0, 0, 1920, 1080),
+)
+
+print(json.dumps({
+    "p0Direct": p0_direct,
+    "p0Copy": p0_copy,
+    "tailCode": tail_code,
+    "tailRecoveryClicked": tail_recovery_snapshot,
+    "tailStashedSlots": tail_done.get("stashedSlots"),
+    "tailSkippedOccupied": tail_done.get("skippedOccupiedSlots"),
+    "isolatedNeighbors": isolated_neighbors,
+    "gapNeighbors": gap_neighbors,
+    "chestNeighbors": chest_neighbors,
+    "isoCode": iso_code,
+    "isoSubgridCalls": iso_subgrid_calls[0],
+    "zeroAdaptiveCode": zero_adaptive_code,
+    "zeroHasSpeedSummary": "speedProfileSummary" in zero_completed,
+    "edgeValidExtra": edge_valid_extra,
+    "edgeBounds": list(edge_bounds),
+}))
+`)
+
+  // [P0] 真实 weights.npz 下暗色 Tooltip 确有高判空概率，但原格变空硬门控拦截了误跳，神圣石 (3,0) 100% 入库！
+  assert.equal(result.p0Direct.code, 0)
+  assert.ok(result.p0Direct.pEmptyTooltip >= 0.85, `暗色 Tooltip 应确实被模型高概率判空以复现红队场景: ${result.p0Direct.pEmptyTooltip}`)
+  assert.ok(result.p0Direct.pEmptyOrigin < 0.5, `原格物品仍在时不得被判空: ${result.p0Direct.pEmptyOrigin}`)
+  assert.equal(result.p0Direct.divineStashed, true, '直点模式下满仓/高延迟 Tooltip 遮挡绝不得漏存神圣石')
+
+  assert.equal(result.p0Copy.code, 0)
+  assert.equal(result.p0Copy.divineStashed, true, '刷图收益复制模式下 Tooltip 遮挡绝不得漏存神圣石')
+  assert.equal(result.p0Copy.cPresses, 2)
+
+  // [P0-②] 尾帧兜底找回主循环被局部复扫误跳的 (3,0)
+  assert.equal(result.tailCode, 0)
+  assert.deepEqual(result.tailRecoveryClicked, [[2, 0], [3, 0]])
+  assert.equal(result.tailStashedSlots, 2)
+  assert.equal(result.tailSkippedOccupied, 0)
+
+  // [P1] 2×4 连通性收窄
+  assert.deepEqual(result.isolatedNeighbors, [], '孤立 1×1（无紧邻右侧或下方占用格）直接返回空')
+  assert.deepEqual(result.gapNeighbors, [[0, 1]], '不跨越空格把独立物品 (0,3) 纳入复扫')
+  assert.deepEqual(result.chestNeighbors, [[2, 1], [2, 2], [3, 0], [3, 1], [3, 2]], '2×3 连通块限制在 2×4 窗口内不含 (2,4)')
+  assert.equal(result.isoCode, 0)
+  assert.equal(result.isoSubgridCalls, 0, '孤立 1×1 散货零次局部复扫')
+
+  // [P2-1] 0 物品快速结束不上报 speedProfileSummary
+  assert.equal(result.zeroAdaptiveCode, 0)
+  assert.equal(result.zeroHasSpeedSummary, false, '0 物品快速结束不得上报未实测的 speedProfileSummary')
+
+  // [P2-2] 原生背包右/下轻微贴边越界不连坐丢弃左侧屏内额外列
+  assert.equal(result.edgeValidExtra, 3)
+  assert.deepEqual(result.edgeBounds, [1172, 832, 1922, 1082])
 })
 
 test('国服额外背包（extraColumns）视觉判空全扫、可视左边界校验、0物品快速结束及缺权重保守启发式回退', () => {
