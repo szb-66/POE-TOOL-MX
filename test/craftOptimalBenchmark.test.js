@@ -1388,8 +1388,12 @@ test('主人顶层原则专项验证（工艺转普通+缺什么补什么+破裂
       ]
     }, dataset, prices, { includePolicy: true })
     assert.equal(res.valid, true)
-    assert.equal(res.plans[0].startingVariant.acquisitionMode, 'clean', `[E3a] 破裂更贵时必须自动放弃破裂走白底直做，实得: ${res.plans[0].startingVariant.acquisitionMode} (${res.plans[0].name})`)
-    console.log(`[E3a · 破裂更贵不用破裂] 自动选择白底直做=${res.plans[0].expectedChaos.toFixed(1)}c (< 4x破溃宝珠 ${4 * prices['currency:fracturing']}c)`)
+    assert.equal(res.plans[0].startingVariant.kind, 'normal', `[E3a] 破裂更贵时必须自动放弃破裂走普通白底起手，实得: ${res.plans[0].startingVariant.kind} (${res.plans[0].name})`)
+    assert.ok(
+      ['clean', 'recombine-unpredictable', 'recombine-predictable'].includes(res.plans[0].startingVariant.acquisitionMode),
+      `[E3a] 破裂更贵时必须自动放弃破裂走白底直做或白底重铸台，实得: ${res.plans[0].startingVariant.acquisitionMode} (${res.plans[0].name})`
+    )
+    console.log(`[E3a · 破裂更贵不用破裂] 自动选择白底起手=${res.plans[0].expectedChaos.toFixed(1)}c (< 4x破溃宝珠 ${4 * prices['currency:fracturing']}c, ${res.plans[0].name})`)
   }
 
   // E3b: Hard multi-mod item where clean roll is MUCH more expensive than 4x Fracturing Orb -> MUST auto-select 1/4 Self-Fracture + match full-loop MC!

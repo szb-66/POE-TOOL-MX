@@ -232,7 +232,20 @@ export class CraftingService {
   exportManualSessionText(sessionId, options) { return this.manualSessions.exportSessionText(sessionId, options) }
   disposeManualSession(sessionId) { return this.manualSessions.disposeSession(sessionId) }
   getManualTabCatalog(sessionId, tab, params) { return this._localizeTabCatalogResult(this.manualSessions.getTabCatalog(sessionId, tab, params)) }
-  applyManualAction(sessionId, input) { return this._localizeManualView(this.manualSessions.applyAction(sessionId, input)) }
+  applyManualAction(sessionId, input) {
+    const normalizedInput = input && typeof input === 'object' ? { ...input } : {}
+    if (
+      String(normalizedInput.domain || '').toLowerCase() === 'recombinator'
+      && normalizedInput.actionId === 'recombinator:import-partner-clipboard'
+      && typeof normalizedInput.payload?.rawText === 'string'
+    ) {
+      normalizedInput.payload = {
+        ...normalizedInput.payload,
+        rawText: this._resolveInternationalClipboardText(normalizedInput.payload.rawText)
+      }
+    }
+    return this._localizeManualView(this.manualSessions.applyAction(sessionId, normalizedInput))
+  }
   previewManualAction(sessionId, input) {
     if (typeof sessionId === 'string') return this._localizePreviewResult(this.manualSessions.previewAction(sessionId, input))
     return previewManualAction(this.repository.getDataset(), sessionId, input)

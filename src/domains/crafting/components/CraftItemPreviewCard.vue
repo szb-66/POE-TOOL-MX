@@ -23,6 +23,22 @@
       </div>
     </template>
 
+    <!-- Recombinator Destroyed Recovery Banner -->
+    <div v-if="store.recombinatorDestroyed" class="recomb-destroyed-banner">
+      <div class="recomb-destroyed-text">
+        <b>可预测重铸合成失败：双胚子已损毁</b>
+        <small>点击「撤销」可完整还原合成前的胚子 A 与胚子 B，或点击「重新开胚」。</small>
+      </div>
+      <div class="recomb-destroyed-btns">
+        <el-button type="primary" size="small" :disabled="!store.canUndo || store.applying" @click="doUndo">
+          撤销恢复
+        </el-button>
+        <el-button size="small" plain :disabled="store.applying" @click="recoverDestroyedItem">
+          重新开胚
+        </el-button>
+      </div>
+    </div>
+
     <!-- Mirror Return Banner -->
     <div v-if="store.hasMirrorSource" class="mirror-banner">
       <div class="mirror-banner-text">
@@ -642,6 +658,14 @@ async function chooseSplitResult(result) {
     ElMessage.error(error?.message || '无法选择分裂产物')
   }
 }
+
+async function recoverDestroyedItem() {
+  try {
+    await store.recoverDestroyedRecombinator()
+  } catch (error) {
+    ElMessage.error(error?.message || '重新开胚失败')
+  }
+}
 </script>
 
 <style scoped lang="less">
@@ -677,6 +701,31 @@ async function chooseSplitResult(result) {
   gap: 5px;
   flex-wrap: wrap;
   :deep(.el-button + .el-button) { margin-left: 0; }
+}
+
+/* Recombinator destroyed banner */
+.recomb-destroyed-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--el-color-danger-light-5);
+  border-radius: 6px;
+  background: var(--el-color-danger-light-9);
+}
+.recomb-destroyed-text {
+  display: grid;
+  gap: 2px;
+  b { font-size: 13px; color: var(--el-color-danger); }
+  small { font-size: 11px; color: var(--text-regular); }
+}
+.recomb-destroyed-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Mirror return banner */

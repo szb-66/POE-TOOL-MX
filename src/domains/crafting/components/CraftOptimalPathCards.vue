@@ -96,6 +96,11 @@
               </div>
             </li>
           </ol>
+
+          <div v-if="primaryPlan.recombinatorFee" class="recomb-fee-strip">
+            <span class="recomb-fee-tag">君锋镇重铸台 · {{ primaryPlan.recombinatorFee.modelLabel || '3.30 社区实测模型' }}</span>
+            <span>{{ primaryPlan.recombinatorFee.note }}</span>
+          </div>
         </section>
 
         <!-- Default-Collapsed Alternative Routes (#2..#N) -->
@@ -184,6 +189,11 @@
                   </div>
                 </li>
               </ol>
+
+              <div v-if="altPlan.recombinatorFee" class="recomb-fee-strip">
+                <span class="recomb-fee-tag">君锋镇重铸台</span>
+                <span>{{ altPlan.recombinatorFee.note }}</span>
+              </div>
             </section>
           </div>
         </div>
@@ -290,6 +300,11 @@
                     <img :src="resolveResourceIcon(cost.resourceId)" alt="" class="res-icon" />
                     <span>{{ formatExpectedQuantity(cost.amount) }}× {{ cleanCraftDisplayText(cost.resourceName || cost.resourceId) }}</span>
                   </span>
+                </div>
+
+                <div v-if="stage.recombinatorFee" class="callout-box is-recomb-fee">
+                  <span class="callout-tag">重铸台金币与粉尘</span>
+                  <span>{{ stage.recombinatorFee.note }}</span>
                 </div>
 
                 <!-- Blocking tip callout -->
@@ -776,6 +791,38 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   border-radius: 5px;
   border: 1px solid var(--border-lighter);
   background: var(--surface-1);
+}
+
+.recomb-fee-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1);
+  font-size: 11.5px;
+  color: var(--text-regular);
+}
+
+.recomb-fee-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning);
+  border: 1px solid var(--el-color-warning-light-7);
+}
+
+.callout-box.is-recomb-fee {
+  border-color: var(--el-color-warning-light-7);
+  background: var(--el-color-warning-light-9);
+  .callout-tag {
+    background: var(--el-color-warning);
+    color: #fff;
+  }
 }
 
 .step-idx-badge {

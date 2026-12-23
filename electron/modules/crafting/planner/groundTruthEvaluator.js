@@ -23,6 +23,14 @@ import { createFossilPoolTransform } from '../fossilRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { isSyndicateMemberVeiledEntry } from '../veiledRules.js'
 import {
+  RECOMBINATOR_RESOURCE_IDS,
+  RECOMBINATOR_RESOURCE_NAMES,
+  buildAffixKey,
+  executePredictableRecombine,
+  executeUnpredictableRecombine,
+  isExclusiveAffix
+} from '../recombinatorEngine.js'
+import {
   affixSatisfiesTargetSpec,
   canonicalResourceId,
   createFastRng,
@@ -160,8 +168,30 @@ class GroundTruthCraftRunner {
     this.resolver = createEligibleModifierTierResolver(dataset, base, itemLevel, variant)
     this.poolCache = new Map()
     this.totalChaos = 0
+    this.totalGold = 0
+    this.totalDust = 0
     this.actionsTaken = 0
     this.resourceTotals = new Map()
+  }
+
+  chargeRecombinatorFee(fee, { dustPer10kChaos = 0, goldPer10kChaos = 0 } = {}) {
+    if (!fee) return
+    const gold = Math.max(0, Number(fee.gold) || 0)
+    const dust = Math.max(0, Number(fee.dust) || 0)
+    this.totalGold += gold
+    this.totalDust += dust
+    if (gold > 0) {
+      this.resourceTotals.set(RECOMBINATOR_RESOURCE_IDS.gold, (this.resourceTotals.get(RECOMBINATOR_RESOURCE_IDS.gold) || 0) + gold)
+      if (goldPer10kChaos > 0) {
+        this.totalChaos += (gold / 10000) * goldPer10kChaos
+      }
+    }
+    if (dust > 0) {
+      this.resourceTotals.set(RECOMBINATOR_RESOURCE_IDS.dust, (this.resourceTotals.get(RECOMBINATOR_RESOURCE_IDS.dust) || 0) + dust)
+      if (dustPer10kChaos > 0) {
+        this.totalChaos += (dust / 10000) * dustPer10kChaos
+      }
+    }
   }
 
   getCompiledPool(key, factory) {
@@ -994,6 +1024,14 @@ function applyFinishStep(runner, state, finish) {
 
 function resetStateForPolicy(runner, state, nextPolicy) {
   if (!nextPolicy) return
+  if (nextPolicy.kind === 'recombine-unpredictable' || nextPolicy.kind === 'recombine-predictable') {
+    state.rarity = 'normal'
+    state.prefixes = []
+    state.suffixes = []
+    state.eldritchDominance = null
+    rebuildMetaState(state)
+    return
+  }
   if (
     nextPolicy.kind === 'joint-roll'
     && ['essence', 'fossil', 'chaos', 'harvest-reforge'].includes(nextPolicy.rollKind)
@@ -1960,6 +1998,167 @@ function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
   throw new IllegalCraftActionError('自制破溃宝珠循环超时')
 }
 
+function buildRecombinatorDonor(runner, prepPolicy, baseChaosPerDonor) {
+  if (baseChaosPerDonor > 0) {
+    runner.totalChaos += baseChaosPerDonor
+  }
+  const donorState = createInitialSimState(runner.dataset, runner.variant)
+  executePolicyNode(runner, donorState, prepPolicy, false)
+  // 3.30.0 重铸台严格禁止普通（白装）放入，若异常产出白装立即报错
+  if (donorState.rarity === 'normal') {
+    throw new IllegalCraftActionError('重铸台胚子为普通白装，违反 3.30.0 重铸台准入规则')
+  }
+  return {
+    baseId: runner.base.id,
+    base: runner.base,
+    itemLevel: runner.itemLevel,
+    variant: runner.variant,
+    state: donorState
+  }
+}
+
+function recombineOutputSatisfies(state, policy, dataset, maxP, maxS) {
+  const { targetSpecs = [], reqOpenP = 0, reqOpenS = 0, opportunisticBenchSpecs = [] } = policy
+  const all = [...state.prefixes, ...state.suffixes]
+  const missing = targetSpecs.filter((spec) => !all.some((af) => affixSatisfiesTargetSpec(af, spec, dataset)))
+  if (missing.length === 0) {
+    return state.prefixes.length + reqOpenP <= maxP && state.suffixes.length + reqOpenS <= maxS
+  }
+  if (missing.length === 1 && opportunisticBenchSpecs.includes(missing[0])) {
+    const m = missing[0]
+    const occupied = new Set(all.map((a) => a.groupId))
+    if (occupied.has(m.groupId)) return false
+    const needP = reqOpenP + (m.affixType === 'prefix' ? 1 : 0)
+    const needS = reqOpenS + (m.affixType === 'suffix' ? 1 : 0)
+    return state.prefixes.length + needP <= maxP && state.suffixes.length + needS <= maxS
+  }
+  return false
+}
+
+function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = 50000) {
+  const {
+    baseChaosPerDonor = 0,
+    dustPer10kChaos = 0,
+    goldPer10kChaos = 0,
+    prepA,
+    prepB,
+    specsA = [],
+    specsB = [],
+    reuseEnabled = false,
+    primarySide = null,
+    minSideForReuseA = 0,
+    minSideForReuseB = 0
+  } = policy
+
+  let cachedA = null
+  let cachedB = null
+
+  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+    const itemA = cachedA || buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
+    const itemB = cachedB || buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
+    cachedA = null
+    cachedB = null
+
+    runner.actionsTaken += 1
+    const res = executeUnpredictableRecombine(runner.dataset, itemA, itemB, runner.rng)
+    if (!res.ok) {
+      throw new IllegalCraftActionError(`不可预测重铸台执行失败: ${res.error}`)
+    }
+    runner.chargeRecombinatorFee(res.fee, { dustPer10kChaos, goldPer10kChaos })
+
+    const outState = res.state
+    if (recombineOutputSatisfies(outState, policy, runner.dataset, runner.maxP, runner.maxS)) {
+      state.rarity = outState.rarity
+      state.prefixes = outState.prefixes
+      state.suffixes = outState.suffixes
+      state.influences = [...(outState.influences ?? [])]
+      state.eldritchDominance = null
+      rebuildMetaState(state)
+      return state
+    }
+
+    if (reuseEnabled && ['magic', 'rare'].includes(outState.rarity)) {
+      const all = [...outState.prefixes, ...outState.suffixes]
+      const sideLen = primarySide === 'prefix'
+        ? outState.prefixes.length
+        : (primarySide === 'suffix' ? outState.suffixes.length : all.length)
+      const keepA = specsA.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
+      const keepB = specsB.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
+      if (keepA && sideLen >= minSideForReuseA) {
+        cachedA = {
+          baseId: res.baseId,
+          base: runner.base,
+          itemLevel: res.itemLevel,
+          variant: res.variant,
+          state: outState
+        }
+      } else if (keepB && sideLen >= minSideForReuseB) {
+        cachedB = {
+          baseId: res.baseId,
+          base: runner.base,
+          itemLevel: res.itemLevel,
+          variant: res.variant,
+          state: outState
+        }
+      }
+    }
+  }
+  throw new IllegalCraftActionError('重铸台随机合成循环超时')
+}
+
+function executeRecombinePredictablePolicy(runner, state, policy, maxIter = 50000) {
+  const {
+    baseChaosPerDonor = 0,
+    dustPer10kChaos = 0,
+    goldPer10kChaos = 0,
+    prepA,
+    prepB,
+    specsA = [],
+    specsB = []
+  } = policy
+
+  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+    const itemA = buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
+    const itemB = buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
+
+    const selectedKeys = []
+    const pickKeys = (item, specs, sideTag) => {
+      const used = new Set()
+      for (const spec of specs) {
+        const listKey = spec.affixType === 'prefix' ? 'prefixes' : 'suffixes'
+        const list = item.state[listKey] || []
+        const idx = list.findIndex((af, i) => !used.has(`${listKey}:${i}`) && affixSatisfiesTargetSpec(af, spec, runner.dataset))
+        if (idx < 0) {
+          throw new IllegalCraftActionError(`可预测重铸胚子 ${sideTag} 缺失目标词缀 ${spec.name}`)
+        }
+        used.add(`${listKey}:${idx}`)
+        selectedKeys.push(buildAffixKey(sideTag, spec.affixType, idx, list[idx]))
+      }
+    }
+    pickKeys(itemA, specsA, 'A')
+    pickKeys(itemB, specsB, 'B')
+
+    runner.actionsTaken += 1
+    const res = executePredictableRecombine(runner.dataset, itemA, itemB, selectedKeys, runner.rng)
+    if (!res.ok) {
+      throw new IllegalCraftActionError(`可预测重铸台执行失败: ${res.error}`)
+    }
+    runner.chargeRecombinatorFee(res.fee, { dustPer10kChaos, goldPer10kChaos })
+
+    if (res.succeeded && !res.destroyed && res.state) {
+      state.rarity = res.state.rarity
+      state.prefixes = res.state.prefixes
+      state.suffixes = res.state.suffixes
+      state.influences = [...(res.state.influences ?? [])]
+      state.eldritchDominance = null
+      rebuildMetaState(state)
+      return state
+    }
+    // 失败双毁：两件输入胚子同时销毁，继续下一轮从白底重新制备
+  }
+  throw new IllegalCraftActionError('重铸台可预测合成循环超时')
+}
+
 function executePolicyNode(runner, state, policy, runFinish = true) {
   if (!policy) return state
   if (policy.kind === 'finish-only') {
@@ -1968,6 +2167,16 @@ function executePolicyNode(runner, state, policy, runFinish = true) {
   }
   if (policy.kind === 'self-fracture') {
     return executeSelfFracturePolicy(runner, state, policy)
+  }
+  if (policy.kind === 'recombine-unpredictable') {
+    executeRecombineUnpredictablePolicy(runner, state, policy)
+    if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
+    return state
+  }
+  if (policy.kind === 'recombine-predictable') {
+    executeRecombinePredictablePolicy(runner, state, policy)
+    if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
+    return state
   }
   if (policy.kind === 'joint-roll') {
     executeJointRollPolicy(runner, state, policy)
@@ -2068,6 +2277,21 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       }
       walk(node.prepPolicy, { preFractureClean: true })
       walk(node.postFracturePolicy, { preFractureClean: false })
+    } else if (node.kind === 'recombine-unpredictable' || node.kind === 'recombine-predictable') {
+      if (variant?.kind === 'fractured' || variant?.kind === 'synthesized') {
+        violations.push('重铸台多胚子白底路线不支持破裂或追忆起手变体')
+      }
+      if ((variant?.influences?.length || 0) > 1) {
+        violations.push('3.30.0 重铸台不支持双势力合装')
+      }
+      if (!node.prepA || !node.prepB) {
+        violations.push('重铸台策略缺少双胚子制备子节点')
+      }
+      if (node.opportunisticBenchSpecs?.length && !supportsBench) {
+        violations.push(`${base.name} (${base.itemClass}) 不支持动态工艺收尾`)
+      }
+      walk(node.prepA, { preFractureClean: true })
+      walk(node.prepB, { preFractureClean: true })
     } else if (node.kind === 'finish-only') {
       checkFinish(node.finish)
     }
@@ -2113,9 +2337,19 @@ export function simulatePolicyMonteCarlo(policy, {
   const aggResources = new Map()
   const runner = new GroundTruthCraftRunner({ dataset, base, itemLevel, variant, priceMap, rng })
 
+  const selfManagedBaseCost = policy?.kind === 'self-fracture'
+    || policy?.kind === 'recombine-unpredictable'
+    || policy?.kind === 'recombine-predictable'
+    || (policy?.kind === 'two-side-staged' && ['recombine-unpredictable', 'recombine-predictable'].includes(policy?.stage1Policy?.kind))
+
+  let sumGold = 0
+  let sumDust = 0
+
   for (let t = 0; t < trials; t += 1) {
-    // For self-fracture policies, cleanBaseChaos is charged per attempt inside executeSelfFracturePolicy!
-    runner.totalChaos = policy?.kind === 'self-fracture' ? 0 : baseCostChaos
+    // For self-fracture and recombinator policies, baseChaos is charged per fresh donor inside the policy executor!
+    runner.totalChaos = selfManagedBaseCost ? 0 : baseCostChaos
+    runner.totalGold = 0
+    runner.totalDust = 0
     runner.actionsTaken = 0
     runner.resourceTotals.clear()
 
@@ -2128,6 +2362,8 @@ export function simulatePolicyMonteCarlo(policy, {
         successCount += 1
         costs.push(runner.totalChaos)
         totalActions += runner.actionsTaken
+        sumGold += runner.totalGold
+        sumDust += runner.totalDust
         for (const [resId, amt] of runner.resourceTotals.entries()) {
           aggResources.set(resId, (aggResources.get(resId) || 0) + amt)
         }
@@ -2185,6 +2421,8 @@ export function simulatePolicyMonteCarlo(policy, {
     p50Chaos: sorted[Math.floor(n * 0.5)],
     p90Chaos: sorted[Math.floor(n * 0.9)],
     avgActions: totalActions / n,
+    meanGold: sumGold / n,
+    meanDust: sumDust / n,
     avgResources
   }
 }

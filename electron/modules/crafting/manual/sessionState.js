@@ -88,12 +88,19 @@ export function createManualSession(dataset, input) {
   })
   return {
     baseId: base.id,
+    initialBaseId: base.id,
     base: {
       id: base.id, name: base.name, displayName: base.displayName, itemClass: base.itemClass, categoryPath: base.categoryPath,
       maxAffixes: base.maxAffixes, requiredLevel: base.requiredLevel, requirements: base.requirements,
       qualityType: base.qualityType, socketLimit: base.socketLimit
     },
+    initialBase: {
+      id: base.id, name: base.name, displayName: base.displayName, itemClass: base.itemClass, categoryPath: base.categoryPath,
+      maxAffixes: base.maxAffixes, requiredLevel: base.requiredLevel, requirements: base.requirements,
+      qualityType: base.qualityType, socketLimit: base.socketLimit
+    },
     itemLevel,
+    initialItemLevel: itemLevel,
     variant,
     initialVariant: structuredClone(variant),
     seed,
@@ -102,6 +109,9 @@ export function createManualSession(dataset, input) {
     initialState,
     awakenerDonor: null,
     initialAwakenerDonor: null,
+    recombinatorPartner: null,
+    initialRecombinatorPartner: null,
+    recombinatorDestroyed: false,
     activeItemId: `item:${seed.toString(16)}:0`,
     pendingSplitResults: [],
     pendingUnveilOptions: null,
@@ -132,6 +142,14 @@ export function normalizeSessionAux(session) {
   session.imprint = session.imprint && typeof session.imprint === 'object' ? {
     itemId: String(session.imprint.itemId), state: normalizeCraftState(session.imprint.state), variant: normalizeVariant(session.imprint.variant)
   } : null
+  session.recombinatorPartner = session.recombinatorPartner && typeof session.recombinatorPartner === 'object' ? {
+    baseId: String(session.recombinatorPartner.baseId || ''),
+    base: structuredClone(session.recombinatorPartner.base || null),
+    itemLevel: Math.max(1, Math.min(100, Math.trunc(Number(session.recombinatorPartner.itemLevel) || 84))),
+    variant: normalizeVariant(session.recombinatorPartner.variant),
+    state: normalizeCraftState(session.recombinatorPartner.state)
+  } : null
+  session.recombinatorDestroyed = Boolean(session.recombinatorDestroyed)
   session.foreseeing = Boolean(session.foreseeing)
   session.beastLevel = Math.max(68, Math.min(100, Math.trunc(Number(session.beastLevel) || 83)))
   return session
@@ -145,6 +163,8 @@ export function captureSessionAux(session) {
     pendingUnveilOptions: session.pendingUnveilOptions,
     mirrorSourceItem: session.mirrorSourceItem,
     imprint: session.imprint,
+    recombinatorPartner: session.recombinatorPartner,
+    recombinatorDestroyed: session.recombinatorDestroyed,
     foreseeing: session.foreseeing
   })
 }
@@ -156,12 +176,18 @@ export function restoreSessionAux(session, snapshot) {
   session.pendingUnveilOptions = value.pendingUnveilOptions ?? null
   session.mirrorSourceItem = value.mirrorSourceItem ?? null
   session.imprint = value.imprint
+  if ('recombinatorPartner' in value) session.recombinatorPartner = value.recombinatorPartner ?? null
+  if ('recombinatorDestroyed' in value) session.recombinatorDestroyed = Boolean(value.recombinatorDestroyed)
   session.foreseeing = value.foreseeing
   return normalizeSessionAux(session)
 }
 
 export function pendingSplitReason(session) {
   return session.pendingSplitResults?.length ? '请先选择一件分裂产物继续制作' : ''
+}
+
+export function recombinatorDestroyedReason(session) {
+  return session.recombinatorDestroyed ? '当前装备已在可预测重铸失败中损毁，请点击「撤销」恢复双胚子或重新开胚' : ''
 }
 
 export function consumeForeseeing(session) {
@@ -172,6 +198,8 @@ export function consumeForeseeing(session) {
 
 export function beginItemMutation(inputSession) {
   const session = normalizeSessionAux(structuredClone(inputSession))
+  const destroyedReason = recombinatorDestroyedReason(session)
+  if (destroyedReason) throw new Error(destroyedReason)
   const reason = pendingSplitReason(session)
   if (reason) throw new Error(reason)
   if (session.state.mirrored) throw new Error('镜像物品不能被修改')

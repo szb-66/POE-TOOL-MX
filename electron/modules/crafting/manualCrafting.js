@@ -7,8 +7,10 @@ import {
   createSeededRng,
   normalizeSessionAux,
   pendingSplitReason,
+  recombinatorDestroyedReason,
   restoreSessionAux
 } from './manual/sessionState.js'
+import { executeManualRecombinatorAction, listManualRecombinatorState } from './manual/recombinator.js'
 import { executeManualBeastcraft, executeSelectManualSplitResult, listManualBeastcrafts } from './manual/beastcraft.js'
 import { executeManualBenchCraft, executeManualEssence, listManualBenchCrafts, listManualEssences } from './manual/essenceAndBench.js'
 import { executeManualFossils, listManualFossils } from './manual/fossil.js'
@@ -48,6 +50,7 @@ export {
   listManualFossils,
   listManualHarvestCrafts,
   listManualInfluenceCrafts,
+  listManualRecombinatorState,
   listManualVeiledCrafts,
   previewManualCurrency
 }
@@ -61,7 +64,8 @@ export const MANUAL_TAB_NAMES = Object.freeze([
   'eldritch',
   'veiled',
   'influence',
-  'beast'
+  'beast',
+  'recombinator'
 ])
 
 const TAB_ALIASES = Object.freeze({
@@ -79,7 +83,9 @@ const TAB_ALIASES = Object.freeze({
   veiled: 'veiled',
   influence: 'influence',
   beast: 'beast',
-  beastcraft: 'beast'
+  beastcraft: 'beast',
+  recombinator: 'recombinator',
+  recombine: 'recombinator'
 })
 
 const DOMAIN_ALIASES = Object.freeze({
@@ -97,7 +103,9 @@ const DOMAIN_ALIASES = Object.freeze({
   veiled: 'veiled',
   beastcraft: 'beastcraft',
   beast: 'beastcraft',
-  split: 'split'
+  split: 'split',
+  recombinator: 'recombinator',
+  recombine: 'recombinator'
 })
 
 export function normalizeManualTab(tab) {
@@ -116,6 +124,40 @@ export function normalizeManualDomain(domain) {
 }
 
 function applyBlockingOverlay(tabName, catalog, session) {
+  if (tabName === 'recombinator') return catalog
+  const destroyedReason = recombinatorDestroyedReason(session)
+  if (destroyedReason) {
+    if (Array.isArray(catalog)) {
+      return catalog.map((entry) => ({ ...entry, canApply: false, unavailableReason: destroyedReason }))
+    }
+    if (catalog && typeof catalog === 'object') {
+      if (Array.isArray(catalog.items)) {
+        catalog.items = catalog.items.map((entry) => ({
+          ...entry,
+          canApply: false,
+          selectable: false,
+          unavailableReason: destroyedReason
+        }))
+      }
+      if (Array.isArray(catalog.resonators)) {
+        catalog.resonators = catalog.resonators.map((entry) => ({
+          ...entry,
+          canApply: false,
+          unavailableReason: destroyedReason
+        }))
+      }
+      if ('executableCount' in catalog) catalog.executableCount = 0
+      if ('canUnveil' in catalog) {
+        catalog.canUnveil = false
+        catalog.unveilUnavailableReason = destroyedReason
+      }
+      if ('canOpenUnveil' in catalog) {
+        catalog.canOpenUnveil = false
+        catalog.openUnveilUnavailableReason = destroyedReason
+      }
+    }
+    return catalog
+  }
   if (['currency', 'currencies', 'beast', 'beastcraft'].includes(tabName)) return catalog
   const reason = pendingSplitReason(session)
   const blockingReason = reason || (session.state.mirrored ? '镜像物品不能被修改' : '')
@@ -178,6 +220,9 @@ export function getManualSingleTabCatalog(dataset, session, tab = 'currency', pa
     case 'beast':
       catalog = listManualBeastcrafts(dataset, session, { beastLevel: params?.beastLevel ?? session.beastLevel }, registry)
       break
+    case 'recombinator':
+      catalog = listManualRecombinatorState(dataset, session, params)
+      break
   }
   return {
     tab: normalizedTab,
@@ -195,7 +240,8 @@ function manualCatalogs(dataset, session, registry) {
     eldritch: listManualEldritchCrafts(dataset, session),
     influence: listManualInfluenceCrafts(dataset, session),
     veiled: listManualVeiledCrafts(dataset, session),
-    beastcraft: listManualBeastcrafts(dataset, session, { beastLevel: session.beastLevel }, registry)
+    beastcraft: listManualBeastcrafts(dataset, session, { beastLevel: session.beastLevel }, registry),
+    recombinator: listManualRecombinatorState(dataset, session)
   }
   for (const [name, catalog] of Object.entries(catalogs)) {
     applyBlockingOverlay(name, catalog, session)
@@ -280,6 +326,9 @@ export function executeManualDomainAction(dataset, inputSession, { domain, actio
         result = executeSelectManualSplitResult(inputSession, safePayload.itemId ?? actionId)
       }
       break
+    case 'recombinator':
+      result = executeManualRecombinatorAction(dataset, inputSession, actionId, safePayload)
+      break
   }
 
   ensureInitialItemLevel(result.session, inputSession?.initialItemLevel ?? inputSession?.itemLevel)
@@ -293,7 +342,17 @@ const NON_PREVIEWABLE_ACTIONS = new Set([
   'influence:clear-donor',
   'split:select-result',
   'beast:select-split-result',
-  'select-split-result'
+  'select-split-result',
+  'recombinator:stash-to-partner',
+  'recombinator:copy-main-to-partner',
+  'recombinator:swap',
+  'recombinator:import-partner-clipboard',
+  'recombinator:create-partner',
+  'recombinator:partner-add-affix',
+  'recombinator:partner-remove-affix',
+  'recombinator:partner-toggle-fractured',
+  'recombinator:clear-partner',
+  'recombinator:recover-destroyed'
 ])
 
 export function previewManualAction(dataset, inputSession, { domain, actionId = '', payload = {} } = {}, registry = createDefaultActionRegistry()) {
@@ -411,6 +470,10 @@ export function applyManualBenchCraft(dataset, inputSession, benchCraftId, regis
   return withCatalogs(dataset, executeManualBenchCraft(dataset, inputSession, benchCraftId, registry), registry)
 }
 
+export function applyManualRecombinatorAction(dataset, inputSession, actionId, payload = {}, registry = createDefaultActionRegistry()) {
+  return withCatalogs(dataset, executeManualRecombinatorAction(dataset, inputSession, actionId, payload), registry)
+}
+
 export function applyManualEdit(dataset, inputSession, editOp, registry = createDefaultActionRegistry()) {
   const result = executeManualEdit(dataset, inputSession, editOp)
   ensureInitialItemLevel(result.session, inputSession?.initialItemLevel ?? inputSession?.itemLevel)
@@ -425,6 +488,8 @@ export function executeUndoManualAction(inputSession) {
   session.rngState = record.rngBefore
   if (record.variantBefore) session.variant = structuredClone(record.variantBefore)
   if ('donorBefore' in record) session.awakenerDonor = structuredClone(record.donorBefore)
+  if (record.baseIdBefore) session.baseId = record.baseIdBefore
+  if (record.baseBefore) session.base = structuredClone(record.baseBefore)
   if (Number.isFinite(Number(record.itemLevelBefore))) session.itemLevel = Math.trunc(Number(record.itemLevelBefore))
   if (record.auxBefore) {
     restoreSessionAux(session, record.auxBefore)
@@ -458,6 +523,8 @@ export function executeRedoManualAction(inputSession) {
   session.rngState = record.rngAfter
   if (record.variantAfter) session.variant = structuredClone(record.variantAfter)
   if ('donorAfter' in record) session.awakenerDonor = structuredClone(record.donorAfter)
+  if (record.baseIdAfter) session.baseId = record.baseIdAfter
+  if (record.baseAfter) session.base = structuredClone(record.baseAfter)
   if (Number.isFinite(Number(record.itemLevelAfter))) session.itemLevel = Math.trunc(Number(record.itemLevelAfter))
   if (record.auxAfter) {
     restoreSessionAux(session, record.auxAfter)
@@ -483,9 +550,13 @@ export function executeRedoManualAction(inputSession) {
 export function executeResetManualSession(inputSession) {
   const session = normalizeSessionAux(structuredClone(inputSession))
   session.state = structuredClone(session.initialState)
+  if (session.initialBaseId) session.baseId = session.initialBaseId
+  if (session.initialBase) session.base = structuredClone(session.initialBase)
   if (session.initialVariant) session.variant = structuredClone(session.initialVariant)
   if (Number.isFinite(Number(session.initialItemLevel))) session.itemLevel = Math.trunc(Number(session.initialItemLevel))
   session.awakenerDonor = structuredClone(session.initialAwakenerDonor ?? null)
+  session.recombinatorPartner = structuredClone(session.initialRecombinatorPartner ?? null)
+  session.recombinatorDestroyed = false
   session.activeItemId = `item:${(Number(session.seed) >>> 0).toString(16)}:0`
   session.pendingSplitResults = []
   session.pendingUnveilOptions = null

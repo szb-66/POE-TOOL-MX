@@ -142,6 +142,7 @@ function summarizeHistoryRecord(record, step) {
   if (event.beastLevel != null) summary.beastLevel = event.beastLevel
   if (event.snapshotId) summary.snapshotId = event.snapshotId
   if (event.snapshotName) summary.snapshotName = event.snapshotName
+  if (event.recombinatorResult) summary.recombinatorResult = structuredClone(event.recombinatorResult)
 
   // Lightweight item references only (never embed full item state snapshots)
   if (event.createdItem?.itemId) summary.createdItem = { itemId: event.createdItem.itemId }
@@ -317,7 +318,14 @@ export class ManualSessionManager {
     const beastLevel = normalizedTab === 'beast'
       ? Math.max(68, Math.min(100, Math.trunc(Number(params?.beastLevel ?? entry.session.beastLevel) || 83)))
       : null
-    const cacheKey = normalizedTab === 'beast' ? `beast:${beastLevel}` : normalizedTab
+    const selectedKeys = normalizedTab === 'recombinator' && Array.isArray(params?.selectedKeys)
+      ? params.selectedKeys.map(String)
+      : []
+    const cacheKey = normalizedTab === 'beast'
+      ? `beast:${beastLevel}`
+      : normalizedTab === 'recombinator'
+        ? `recombinator:${selectedKeys.join('|')}`
+        : normalizedTab
     if (entry.tabCache.map.has(cacheKey)) {
       return { tab: normalizedTab, catalog: entry.tabCache.map.get(cacheKey), cached: true }
     }
@@ -325,7 +333,7 @@ export class ManualSessionManager {
       dataset,
       entry.session,
       normalizedTab,
-      beastLevel != null ? { beastLevel } : params,
+      beastLevel != null ? { beastLevel } : (normalizedTab === 'recombinator' ? { selectedKeys } : params),
       this.registry
     )
     entry.tabCache.map.set(cacheKey, computed.catalog)
@@ -362,6 +370,8 @@ export class ManualSessionManager {
       state: structuredClone(session.state),
       computedStats: structuredClone(computedStats),
       awakenerDonor: structuredClone(session.awakenerDonor ?? null),
+      recombinatorPartner: structuredClone(session.recombinatorPartner ?? null),
+      recombinatorDestroyed: Boolean(session.recombinatorDestroyed),
       activeItemId: session.activeItemId,
       pendingSplitResults,
       imprint: structuredClone(session.imprint ?? null),
@@ -559,6 +569,8 @@ export class ManualSessionManager {
       itemLevel: session.itemLevel,
       summary: buildSnapshotSummary(session),
       _payload: {
+        baseId: session.baseId,
+        base: structuredClone(session.base),
         state: structuredClone(session.state),
         variant: structuredClone(session.variant),
         itemLevel: session.itemLevel,
@@ -592,6 +604,8 @@ export class ManualSessionManager {
 
     const session = normalizeSessionAux(structuredClone(entry.session))
     const before = structuredClone(session.state)
+    const baseIdBefore = session.baseId
+    const baseBefore = structuredClone(session.base)
     const variantBefore = structuredClone(session.variant)
     const donorBefore = structuredClone(session.awakenerDonor ?? null)
     const itemLevelBefore = session.itemLevel
@@ -599,6 +613,8 @@ export class ManualSessionManager {
     const rngBefore = session.rngState
 
     const payload = snapshot._payload
+    if (payload.baseId) session.baseId = payload.baseId
+    if (payload.base) session.base = structuredClone(payload.base)
     session.state = structuredClone(payload.state)
     session.variant = structuredClone(payload.variant)
     session.itemLevel = payload.itemLevel
@@ -622,6 +638,10 @@ export class ManualSessionManager {
       after: structuredClone(session.state),
       rngBefore,
       rngAfter: session.rngState,
+      baseIdBefore,
+      baseIdAfter: session.baseId,
+      baseBefore,
+      baseAfter: structuredClone(session.base),
       variantBefore,
       variantAfter: structuredClone(session.variant),
       donorBefore,

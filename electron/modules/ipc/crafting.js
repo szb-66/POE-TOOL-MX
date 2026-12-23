@@ -60,6 +60,32 @@ function safeActionPayload(domain, payload) {
       ...(payload.itemId ? { itemId: safeId(payload.itemId) } : {})
     }
   }
+  if (key === 'recombinator' || key === 'recombine') {
+    return {
+      ...(payload.resetMain !== undefined ? { resetMain: Boolean(payload.resetMain) } : {}),
+      ...(typeof payload.rawText === 'string' ? { rawText: payload.rawText.slice(0, 64_000) } : {}),
+      ...(payload.baseId ? { baseId: safeId(payload.baseId) } : {}),
+      ...(payload.itemLevel !== undefined ? { itemLevel: Math.trunc(Number(payload.itemLevel) || 84) } : {}),
+      ...(payload.rarity && ['magic', 'rare'].includes(payload.rarity) ? { rarity: payload.rarity } : {}),
+      ...(payload.modifierId ? { modifierId: safeId(payload.modifierId) } : {}),
+      ...(payload.tierId ? { tierId: safeId(payload.tierId) } : {}),
+      ...(payload.affixType && ['prefix', 'suffix'].includes(payload.affixType) ? { affixType: payload.affixType } : {}),
+      ...(payload.index !== undefined ? { index: Math.trunc(Number(payload.index)) } : {}),
+      ...(payload.fractured !== undefined ? { fractured: Boolean(payload.fractured) } : {}),
+      ...(Array.isArray(payload.selectedKeys)
+        ? { selectedKeys: payload.selectedKeys.slice(0, 12).map((k) => String(k).slice(0, 220)) }
+        : {}),
+      ...(Array.isArray(payload.affixes)
+        ? {
+            affixes: payload.affixes.slice(0, 8).map((a) => ({
+              ...(a?.tierId ? { tierId: safeId(a.tierId) } : {}),
+              ...(a?.fractured !== undefined ? { fractured: Boolean(a.fractured) } : {})
+            }))
+          }
+        : {}),
+      ...(payload.variant && typeof payload.variant === 'object' ? { variant: payload.variant } : {})
+    }
+  }
   return {}
 }
 
@@ -184,10 +210,18 @@ export function registerCraftingHandlers(service) {
   })
   ipcMain.handle('crafting-get-manual-tab-catalog', async (_event, sessionId, tab, params = {}) => {
     await service.initialize()
+    const safeParams = params && typeof params === 'object'
+      ? {
+          ...(params.beastLevel !== undefined ? { beastLevel: params.beastLevel } : {}),
+          ...(Array.isArray(params.selectedKeys)
+            ? { selectedKeys: params.selectedKeys.slice(0, 12).map((k) => String(k).slice(0, 220)) }
+            : {})
+        }
+      : {}
     return service.getManualTabCatalog(
       safeId(sessionId),
       tab ? safeId(tab) : 'currency',
-      params && typeof params === 'object' ? { ...(params.beastLevel !== undefined ? { beastLevel: params.beastLevel } : {}) } : {}
+      safeParams
     )
   })
   ipcMain.handle('crafting-apply-manual-action', async (_event, sessionId, input = {}) => {

@@ -529,6 +529,11 @@
           </button>
         </div>
       </el-tab-pane>
+
+      <!-- 10. Recombinator (3.30.0 Kingsmarch Dual-Mode) -->
+      <el-tab-pane label="重铸台" name="recombinator">
+        <CraftRecombinatorPanel @error="emit('error', $event)" />
+      </el-tab-pane>
     </el-tabs>
 
     <!-- Single Shared Virtual-Trigger Game Tooltip + Hinekora Live Preview -->
@@ -624,6 +629,7 @@
 
 <script setup>
 import MaterialCosts from './MaterialCosts.vue'
+import CraftRecombinatorPanel from './CraftRecombinatorPanel.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useCraftingStore } from '../craftingStore.js'
 import { CURRENCY_LAYOUT_GROUPS, getCurrencyIcon, materialIconSrc } from '../currencyIcons.js'

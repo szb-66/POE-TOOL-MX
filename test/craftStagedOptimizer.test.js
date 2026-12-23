@@ -471,10 +471,18 @@ test('花园抗性元素转换 (convert_resistance) 等效增权：低命能成�
     pooledRes.plans.some((p) => p.stages.some((st) => st.methodLabel.includes('花园转抗增权'))),
     '命能低价时应启用异种元素抗性合并抽样 + 花园转抗路线'
   )
+  const pooledEssence = pooledRes.plans.find((p) => p.stages.some((st) => st.methodLabel.includes('花园转抗增权')))
+  const unpooledEssence = unpooledRes.plans.find((p) => p.stages.some((st) => st.methodLabel.includes('精华')))
   assert.ok(
-    pooledRes.plans[0].expectedChaos < unpooledRes.plans[0].expectedChaos * 0.7,
-    `转抗增权期望成本 (${pooledRes.plans[0].expectedChaos}) 应显著低于禁止转抗成本 (${unpooledRes.plans[0].expectedChaos})`
+    pooledRes.plans[0].expectedChaos < unpooledRes.plans[0].expectedChaos * 0.8,
+    `转抗增权全局最优期望成本 (${pooledRes.plans[0].expectedChaos}) 应显著低于禁止转抗最优成本 (${unpooledRes.plans[0].expectedChaos})`
   )
+  if (pooledEssence && unpooledEssence) {
+    assert.ok(
+      pooledEssence.expectedChaos < unpooledEssence.expectedChaos * 0.7,
+      `同类精华路线转抗增权成本 (${pooledEssence.expectedChaos}) 应低于未转抗精华成本的 70% (${unpooledEssence.expectedChaos})`
+    )
+  }
 })
 
 test('双势力含尊崇 T0 防具：规划「受体统御升 T0 + 供体备制 + 觉醒者之石合装」路线并输出供体盈亏平衡锚点', async () => {

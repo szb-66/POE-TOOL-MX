@@ -255,11 +255,16 @@ export function buildBaseCostOverridesChaos({
     }
   }
 
+  const dustPer10kChaos = toPositiveChaos(baseCostInputs.dustPer10k?.amount, baseCostInputs.dustPer10k?.unit, dcRate) || 0
+  const goldPer10kChaos = toPositiveChaos(baseCostInputs.goldPer10k?.amount, baseCostInputs.goldPer10k?.unit, dcRate) || 0
+
   return {
     cleanBaseChaos,
     fracturedBaseByTierId,
     influencedBaseByInfluence,
-    donorBaseByTierId
+    donorBaseByTierId,
+    dustPer10kChaos,
+    goldPer10kChaos
   }
 }
 
@@ -542,7 +547,9 @@ function emptyBaseCostInputs() {
     clean: { amount: null, unit: 'C' },
     fractured: { amount: null, unit: 'D', tierId: '__auto__' },
     influenced: { amount: null, unit: 'C', influence: '__auto__' },
-    donor: { amount: null, unit: 'C', tierId: '__auto__' }
+    donor: { amount: null, unit: 'C', tierId: '__auto__' },
+    dustPer10k: { amount: 0, unit: 'C' },
+    goldPer10k: { amount: 0, unit: 'C' }
   }
 }
 

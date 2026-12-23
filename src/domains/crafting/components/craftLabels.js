@@ -194,6 +194,7 @@ export function formatShortTime(value) {
 export function resourceCategoryKey(resourceId = '') {
   const id = String(resourceId || '')
   if (id.startsWith('base:')) return 'base'
+  if (id.startsWith('resource:recombinator:')) return 'recombinator'
   if (id.startsWith('essence:')) return 'essence'
   if (id.startsWith('fossil:') || id.startsWith('resonator:')) return 'fossil'
   if (id.startsWith('harvest:') || id.startsWith('lifeforce:') || id.includes('lifeforce') || id.includes('blossom') || id.includes('crystallised')) return 'harvest'
@@ -216,6 +217,7 @@ export const RESOURCE_CATEGORY_META = Object.freeze([
   { id: 'eldritch', label: '古灵通货' },
   { id: 'influence-veiled', label: '势力与加密' },
   { id: 'beast', label: '野兽配方' },
+  { id: 'recombinator', label: '君锋镇重铸台' },
   { id: 'base', label: '起手底材' },
   { id: 'other', label: '其他消耗' }
 ])

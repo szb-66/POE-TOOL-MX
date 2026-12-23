@@ -233,6 +233,38 @@
                     </el-button>
                   </div>
                 </div>
+
+                <div class="inline-cost-field">
+                  <label>每万奇术之尘折算 (C)</label>
+                  <div class="cost-control">
+                    <el-input-number
+                      :model-value="optimizerStore.baseCostInputs.dustPer10k.amount"
+                      :min="0"
+                      :precision="2"
+                      :controls="false"
+                      size="small"
+                      placeholder="默认 0 不计入"
+                      @update:model-value="optimizerStore.setBaseCostInput('dustPer10k', { amount: $event ?? 0 })"
+                    />
+                    <span class="unit-static-label">C</span>
+                  </div>
+                </div>
+
+                <div class="inline-cost-field">
+                  <label>每万金币折算 (C)</label>
+                  <div class="cost-control">
+                    <el-input-number
+                      :model-value="optimizerStore.baseCostInputs.goldPer10k.amount"
+                      :min="0"
+                      :precision="2"
+                      :controls="false"
+                      size="small"
+                      placeholder="默认 0 不计入"
+                      @update:model-value="optimizerStore.setBaseCostInput('goldPer10k', { amount: $event ?? 0 })"
+                    />
+                    <span class="unit-static-label">C</span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1103,7 +1135,7 @@ defineExpose({ openPasteDialog, openPriceDrawer })
 }
 
 .inline-base-costs {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
 }
 
 .inline-cost-field {
@@ -1113,6 +1145,16 @@ defineExpose({ openPasteDialog, openPriceDrawer })
     font-size: 11px;
     color: var(--text-secondary);
   }
+}
+
+.unit-static-label {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  border: 1px solid var(--border-base);
 }
 
 .cost-control {

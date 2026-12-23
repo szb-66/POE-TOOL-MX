@@ -148,6 +148,40 @@
               </el-radio-group>
             </div>
           </div>
+
+          <div class="base-input-item">
+            <label>每万奇术之尘折算 (C) · 重铸台</label>
+            <div class="unit-input-row">
+              <el-input-number
+                :model-value="optimizerStore.baseCostInputs.dustPer10k.amount"
+                :min="0"
+                :precision="2"
+                :controls="false"
+                size="small"
+                placeholder="默认 0（不计入总价）"
+                class="num-input"
+                @update:model-value="optimizerStore.setBaseCostInput('dustPer10k', { amount: $event ?? 0 })"
+              />
+              <span class="unit-fixed-tag">C / 万尘</span>
+            </div>
+          </div>
+
+          <div class="base-input-item">
+            <label>每万金币折算 (C) · 重铸台</label>
+            <div class="unit-input-row">
+              <el-input-number
+                :model-value="optimizerStore.baseCostInputs.goldPer10k.amount"
+                :min="0"
+                :precision="2"
+                :controls="false"
+                size="small"
+                placeholder="默认 0（不计入总价）"
+                class="num-input"
+                @update:model-value="optimizerStore.setBaseCostInput('goldPer10k', { amount: $event ?? 0 })"
+              />
+              <span class="unit-fixed-tag">C / 万金</span>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -441,6 +475,16 @@ async function clearOverride(resourceId) {
   align-items: center;
   gap: 6px;
   .num-input { flex: 1; }
+}
+
+.unit-fixed-tag {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  border: 1px solid var(--border-base);
 }
 
 .filter-bar {

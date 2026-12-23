@@ -722,6 +722,67 @@ export function localizeTabCatalog(tab, catalog, ctx) {
       ...(catalog.donor ? { donor: localizeDonor(catalog.donor, ctx) } : {})
     }
   }
+  if (tab === 'recombinator' && typeof catalog === 'object') {
+    const localizeSummary = (summary) => {
+      if (!summary || typeof summary !== 'object') return summary
+      return {
+        ...summary,
+        ...(summary.base?.name
+          ? { base: { ...summary.base, displayName: ctx.translateBaseName(summary.base.name) || summary.base.displayName } }
+          : {}),
+        ...(Array.isArray(summary.affixes)
+          ? { affixes: summary.affixes.map((af) => localizeAffixEntry(af, ctx)) }
+          : {})
+      }
+    }
+    const localizeConflictList = (list) => (
+      Array.isArray(list)
+        ? list.map((c) => (c?.text ? { ...c, text: ctx.translateAffix(c.text) || c.text } : c))
+        : list
+    )
+    const localizeBaseChoice = (bc) => {
+      if (!bc || typeof bc !== 'object') return bc
+      return {
+        ...bc,
+        ...(bc.baseAName ? { baseAName: ctx.translateBaseName(bc.baseAName) || bc.baseAName } : {}),
+        ...(bc.baseBName ? { baseBName: ctx.translateBaseName(bc.baseBName) || bc.baseBName } : {})
+      }
+    }
+    return {
+      ...catalog,
+      itemA: localizeSummary(catalog.itemA),
+      itemB: localizeSummary(catalog.itemB),
+      ...(Array.isArray(catalog.sameClassBases)
+        ? {
+            sameClassBases: catalog.sameClassBases.map((b) => ({
+              ...b,
+              displayName: ctx.translateBaseName(b.name) || b.displayName
+            }))
+          }
+        : {}),
+      ...(catalog.unpredictable
+        ? {
+            unpredictable: {
+              ...catalog.unpredictable,
+              baseChoiceProbabilities: localizeBaseChoice(catalog.unpredictable.baseChoiceProbabilities),
+              exclusiveAffixes: localizeConflictList(catalog.unpredictable.exclusiveAffixes),
+              nnnConflicts: {
+                onBaseA: localizeConflictList(catalog.unpredictable.nnnConflicts?.onBaseA),
+                onBaseB: localizeConflictList(catalog.unpredictable.nnnConflicts?.onBaseB)
+              }
+            }
+          }
+        : {}),
+      ...(catalog.predictable
+        ? {
+            predictable: {
+              ...catalog.predictable,
+              baseChoiceProbabilities: localizeBaseChoice(catalog.predictable.baseChoiceProbabilities)
+            }
+          }
+        : {})
+    }
+  }
   return catalog
 }
 
@@ -826,6 +887,12 @@ export function localizeManualView(view, ctx) {
     view.awakenerDonor = localizeDonor(view.awakenerDonor, ctx)
     if (view.awakenerDonor.base?.name && view.awakenerDonor.base?.displayName !== view.awakenerDonor.base?.name) {
       baseReplacements.push([view.awakenerDonor.base.name, view.awakenerDonor.base.displayName])
+    }
+  }
+  if (view.recombinatorPartner) {
+    view.recombinatorPartner = localizeDonor(view.recombinatorPartner, ctx)
+    if (view.recombinatorPartner.base?.name && view.recombinatorPartner.base?.displayName !== view.recombinatorPartner.base?.name) {
+      baseReplacements.push([view.recombinatorPartner.base.name, view.recombinatorPartner.base.displayName])
     }
   }
   if (view.state) {

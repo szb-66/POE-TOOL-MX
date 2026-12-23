@@ -15,7 +15,8 @@ export const CRAFT_TABS = Object.freeze([
   'eldritch',
   'veiled',
   'influence',
-  'beast'
+  'beast',
+  'recombinator'
 ])
 
 const CRAFT_TAB_STORAGE_KEY = 'crafting.activeActionTab'
@@ -42,7 +43,18 @@ function emptyTabDefaults() {
       canUnveil: false,
       unveilUnavailableReason: ''
     },
-    beast: { items: [], total: 0, executableCount: 0, beastLevel: 83, pendingSplitResults: [], imprint: null, foreseeing: false }
+    beast: { items: [], total: 0, executableCount: 0, beastLevel: 83, pendingSplitResults: [], imprint: null, foreseeing: false },
+    recombinator: {
+      modelLabel: '3.30 社区实测模型',
+      destroyed: false,
+      destroyedReason: '',
+      itemA: null,
+      itemB: null,
+      sameClassBases: [],
+      inputValidation: { valid: false, errors: [], warnings: [] },
+      unpredictable: { valid: false, errors: [], warnings: [], affixKeepProbabilities: {}, sideCountDistributions: { prefix: {}, suffix: {} } },
+      predictable: { valid: false, errors: [], warnings: [], selectedKeys: [], successProbability: 0, destroyProbability: 0 }
+    }
   }
 }
 
@@ -69,6 +81,7 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
   const influence = ref(defaults.influence)
   const veiled = ref(defaults.veiled)
   const beastcraft = ref(defaults.beast)
+  const recombinator = ref(defaults.recombinator)
   const awakenerDonorOptions = ref({ bases: [], influences: [], candidates: [] })
 
   const lastEvent = ref(null)
@@ -102,6 +115,8 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
   const hasMirrorSource = computed(() => Boolean(session.value?.hasMirrorSource))
   const foreseeing = computed(() => Boolean(session.value?.foreseeing))
   const pendingSplitResults = computed(() => session.value?.pendingSplitResults ?? [])
+  const recombinatorPartner = computed(() => session.value?.recombinatorPartner ?? null)
+  const recombinatorDestroyed = computed(() => Boolean(session.value?.recombinatorDestroyed))
 
   function assignTabCatalog(tab, payload) {
     if (!payload) return
@@ -134,6 +149,9 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
       case 'beast':
         beastcraft.value = data
         break
+      case 'recombinator':
+        recombinator.value = data
+        break
     }
   }
 
@@ -148,6 +166,7 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     influence.value = fresh.influence
     veiled.value = fresh.veiled
     beastcraft.value = fresh.beast
+    recombinator.value = fresh.recombinator
     loadedTabVersions.clear()
     previewCache.clear()
   }
@@ -436,6 +455,60 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     return applyAction({ domain: 'split', actionId: 'split:select-result', payload: { itemId } })
   }
 
+  async function refreshRecombinatorPreview(selectedKeys = []) {
+    if (!sessionId.value) return recombinator.value
+    await loadTabCatalog('recombinator', { selectedKeys: [...selectedKeys] }, { force: true })
+    return recombinator.value
+  }
+
+  function stashToRecombinatorPartner(resetMain = true) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:stash-to-partner', payload: { resetMain } })
+  }
+
+  function copyToRecombinatorPartner() {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:copy-main-to-partner' })
+  }
+
+  function swapRecombinatorItems() {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:swap' })
+  }
+
+  function importRecombinatorPartnerClipboard(rawText) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:import-partner-clipboard', payload: { rawText } })
+  }
+
+  function createRecombinatorPartner(input) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:create-partner', payload: input })
+  }
+
+  function partnerAddAffix(input) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:partner-add-affix', payload: input })
+  }
+
+  function partnerRemoveAffix(affixType, index) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:partner-remove-affix', payload: { affixType, index } })
+  }
+
+  function partnerToggleFractured(affixType, index) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:partner-toggle-fractured', payload: { affixType, index } })
+  }
+
+  function clearRecombinatorPartner() {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:clear-partner' })
+  }
+
+  function executeUnpredictableRecombine() {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:execute-unpredictable' })
+  }
+
+  function executePredictableRecombine(selectedKeys = []) {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:execute-predictable', payload: { selectedKeys } })
+  }
+
+  function recoverDestroyedRecombinator() {
+    return applyAction({ domain: 'recombinator', actionId: 'recombinator:recover-destroyed' })
+  }
+
   async function previewAction({ domain, actionId, payload = {} }) {
     if (!sessionId.value || !foreseeing.value) return { ok: false, preview: null, reason: '未处于希内科拉预见状态' }
     const cacheKey = `${session.value?.stateVersion}:${domain}:${actionId}:${JSON.stringify(payload || {})}`
@@ -557,6 +630,9 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     influence,
     veiled,
     beastcraft,
+    recombinator,
+    recombinatorPartner,
+    recombinatorDestroyed,
     awakenerDonorOptions,
     lastEvent,
     lastDiagnostics,
@@ -604,6 +680,19 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     loadBeastcrafts,
     applyBeastcraft,
     selectSplitResult,
+    refreshRecombinatorPreview,
+    stashToRecombinatorPartner,
+    copyToRecombinatorPartner,
+    swapRecombinatorItems,
+    importRecombinatorPartnerClipboard,
+    createRecombinatorPartner,
+    partnerAddAffix,
+    partnerRemoveAffix,
+    partnerToggleFractured,
+    clearRecombinatorPartner,
+    executeUnpredictableRecombine,
+    executePredictableRecombine,
+    recoverDestroyedRecombinator,
     previewAction,
     applyEdit,
     undo,

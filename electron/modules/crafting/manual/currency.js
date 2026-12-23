@@ -8,11 +8,14 @@ import {
   normalizeSessionAux,
   normalizeVariant,
   pendingSplitReason,
+  recombinatorDestroyedReason,
   summarize
 } from './sessionState.js'
 
 function performManualCurrency(dataset, inputSession, actionId, registry) {
   const session = normalizeSessionAux(structuredClone(inputSession))
+  const destroyedReason = recombinatorDestroyedReason(session)
+  if (destroyedReason) throw new Error(destroyedReason)
   const pendingReason = pendingSplitReason(session)
   if (pendingReason) throw new Error(pendingReason)
   const rng = createSeededRng(session.rngState)
@@ -54,9 +57,11 @@ function performManualCurrency(dataset, inputSession, actionId, registry) {
 export function inspectManualCurrencies(dataset, session, registry = createDefaultActionRegistry()) {
   normalizeSessionAux(session)
   const context = actionContext(dataset, session, () => 0.5)
+  const destroyedReason = recombinatorDestroyedReason(session)
   const pendingReason = pendingSplitReason(session)
   return registry.list().filter((entry) => entry.category === 'currency').map((entry) => {
     const inspected = registry.inspect(entry.id, context)
+    if (destroyedReason) return { ...inspected, canApply: false, unavailableReason: destroyedReason, preview: null }
     if (session.state.mirrored) return {
       ...inspected, canApply: false,
       unavailableReason: entry.id === 'currency:mirror-of-kalandra' ? '镜像副本不能再次复制' : '镜像物品不能被修改',

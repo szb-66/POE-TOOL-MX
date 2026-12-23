@@ -177,6 +177,8 @@ const RAW_ICONS = [
   defineIcon('beast:saqawal-first-of-the-sky', { shortLabel: '萨卡瓦尔', badgeText: '鸟势', accent: '#56b8d8', secondary: '#1f5a75', tier: 'beast', shape: 'hex' }),
   defineIcon('beast:craiceann-first-of-the-deep', { shortLabel: '克莱森', badgeText: '蟹势', accent: '#d86654', secondary: '#6e281d', tier: 'beast', shape: 'hex' }),
   defineIcon('beast:the-black-morrigan', { shortLabel: '黑羽莫尔根', badgeText: '黑羽', accent: '#a855c7', secondary: '#2f1a42', tier: 'beast', shape: 'hex' }),
+  defineIcon('resource:recombinator:gold', { shortLabel: '君锋镇金币', badgeText: '金币', accent: '#d9a441', secondary: '#7a5618', tier: 'core', shape: 'orb' }),
+  defineIcon('resource:recombinator:dust', { shortLabel: '奇术之尘', badgeText: '粉尘', accent: '#9d7ce6', secondary: '#45327a', tier: 'core', shape: 'diamond' }),
   defineIcon('base:equipment', { shortLabel: '装备底材', badgeText: '底材', accent: '#d4a64a', secondary: '#5e4a22', tier: 'core', shape: 'diamond' })
 ]
 

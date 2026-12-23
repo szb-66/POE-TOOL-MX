@@ -42,6 +42,10 @@ import {
   translateBaseNameToCn,
   translateResourceNameToCn
 } from './displayLocalizer.js'
+import {
+  formatRecombinatorFeeNote,
+  generateRecombinatorStageCandidates
+} from './recombinatorPlanner.js'
 
 const EXALT_NAMES = Object.freeze({
   crusader: '圣战者的崇高石',
@@ -2791,6 +2795,11 @@ function evaluateTwoSideStagedCombinations({
     priceMap
   )
   const benchLocks = protections.options.filter((p) => !p.isEldritch)
+  const firstSideCanGrowOnReroll = firstSideNonFracCount > 0 && firstSideAllSpecs.length < base.maxAffixes[firstSide]
+  const rerollMinLockCapacity = firstSideCanGrowOnReroll
+    ? Math.max(firstSideNonFracCount, base.maxAffixes[firstSide] - firstFracCount)
+    : maxPossibleNonFracOnFirst
+  const rerollBenchLocks = benchLocks.filter((l) => l.kind === 'fractured-only' || l.lockCapacity >= rerollMinLockCapacity)
   const cheapestLock = benchLocks[0] || null
   const eldritchProt = protections.options.find((p) => p.isEldritch) || null
 
@@ -3050,7 +3059,7 @@ function evaluateTwoSideStagedCombinations({
     if (resSwapOpt?.applicable) resSwapOpt.siblings.forEach((sib) => tags.add(sib.element))
     const mainPool = resolver({ prefixes: [], suffixes: [] }, { sources })
 
-    for (const lock of benchLocks.slice(0, 2)) {
+    for (const lock of rerollBenchLocks.slice(0, 2)) {
       const effectiveReqOpenFirst = lock.kind === 'fractured-only' ? reqOpenFirstAfter : 0
       for (const tag of [...tags].slice(0, 4)) {
         checkAborted(signal)
@@ -3289,7 +3298,7 @@ function evaluateTwoSideStagedCombinations({
       const useEldUnbrick = Boolean(eldritchProt && eldAnnulP.valid)
       const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
 
-      for (const lock of benchLocks.slice(0, 2)) {
+      for (const lock of rerollBenchLocks.slice(0, 2)) {
         const effectiveReqOpenFirst = lock.kind === 'fractured-only' ? reqOpenFirstAfter : 0
         const vcMetrics = getVcMetrics(effectiveReqOpenFirst)
         if (!vcMetrics.valid) continue
@@ -4146,6 +4155,24 @@ function aggregatePlanRiskAndShoppingList({
       unitChaos: roundChaos(d.unitChaos)
     }))
 
+    let scaledRecombFee = null
+    if (st.recombinatorFee) {
+      const baseAttempts = Number(st.recombinatorFee.baseExpectedAttempts) || Number(st.expectedAttempts) || 1
+      const scale = Math.max(1, (Number(st.expectedAttempts) || baseAttempts) / Math.max(1e-9, baseAttempts))
+      const expectedGold = Math.round((Number(st.recombinatorFee.expectedGold) || 0) * scale)
+      const expectedDust = Math.round((Number(st.recombinatorFee.expectedDust) || 0) * scale)
+      const goldChaos = roundChaos((Number(st.recombinatorFee.goldChaos) || 0) * scale)
+      const dustChaos = roundChaos((Number(st.recombinatorFee.dustChaos) || 0) * scale)
+      scaledRecombFee = {
+        ...st.recombinatorFee,
+        expectedGold,
+        expectedDust,
+        goldChaos,
+        dustChaos,
+        note: formatRecombinatorFeeNote({ expectedGold, expectedDust, goldChaos, dustChaos })
+      }
+    }
+
     return {
       stageId: `${candidateId}:stage:${idx + 1}`,
       stageIndex: idx + 1,
@@ -4163,9 +4190,33 @@ function aggregatePlanRiskAndShoppingList({
       p50Chaos: roundChaos(st.p50Chaos ?? stageExpectedChaos),
       p90Chaos: roundChaos(st.p90Chaos ?? stageExpectedChaos),
       costsPerAttempt,
-      stageResources
+      stageResources,
+      ...(st.recombinatorMode ? { recombinatorMode: st.recombinatorMode } : {}),
+      ...(scaledRecombFee ? { recombinatorFee: scaledRecombFee } : {})
     }
   })
+
+  const recombStages = formattedStages.filter((st) => st.recombinatorFee)
+  const planRecombinatorFee = recombStages.length
+    ? (() => {
+        const expectedGold = recombStages.reduce((s, st) => s + (st.recombinatorFee.expectedGold || 0), 0)
+        const expectedDust = recombStages.reduce((s, st) => s + (st.recombinatorFee.expectedDust || 0), 0)
+        const goldChaos = roundChaos(recombStages.reduce((s, st) => s + (st.recombinatorFee.goldChaos || 0), 0))
+        const dustChaos = roundChaos(recombStages.reduce((s, st) => s + (st.recombinatorFee.dustChaos || 0), 0))
+        const first = recombStages[0].recombinatorFee
+        return {
+          mode: first.mode,
+          modelLabel: first.modelLabel,
+          expectedGold,
+          expectedDust,
+          goldChaos,
+          dustChaos,
+          dustPer10kChaos: first.dustPer10kChaos || 0,
+          goldPer10kChaos: first.goldPer10kChaos || 0,
+          note: formatRecombinatorFeeNote({ expectedGold, expectedDust, goldChaos, dustChaos })
+        }
+      })()
+    : null
 
   const expectedChaos = roundChaos(formattedStages.reduce((s, st) => s + st.expectedChaos, 0))
   const baseCostChaos = roundChaos(
@@ -4251,6 +4302,7 @@ function aggregatePlanRiskAndShoppingList({
     datasetVersion,
     priceTime,
     scopeNotice: '基于 POE1 3.30.0 精确解析概率池、全流程吸收态马尔可夫方程与古灵/剥离决策树求解',
+    ...(planRecombinatorFee ? { recombinatorFee: planRecombinatorFee } : {}),
     ...(includePolicy && policy ? { policy } : {})
   }
 }
@@ -4538,7 +4590,9 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
         : startRoute.acquisitionMode === 'self-fracture' ? '1/4 破溃自敲'
           : startRoute.acquisitionMode === 'awakener-merge' ? '双势力觉醒合装'
             : startRoute.acquisitionMode === 'conqueror-exalt' ? '征服者崇高定向'
-              : '白底起手',
+              : startRoute.acquisitionMode === 'recombine-unpredictable' ? (sideTag ? '君锋镇重铸台' : '重铸台随机合装')
+                : startRoute.acquisitionMode === 'recombine-predictable' ? (sideTag ? '君锋镇重铸台' : '重铸台可预测定向')
+                  : '白底起手',
       sideTag || '',
       finishPart.usesMultimod
         ? '多大师收尾'
@@ -4680,6 +4734,73 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             policy: st.policy,
             sideTag: '缺什么补什么'
           })
+        }
+
+        // 1b) Recombinator Channel A opportunistic pass (unpredictable big-pool + dynamic bench finish!)
+        if (startRoute.preSatisfiedSpecs.length === 0 && (startRoute.variant.kind === 'normal' || (startRoute.variant.kind === 'influenced' && (startRoute.variant.influences?.length || 0) === 1))) {
+          const recombOppStages = generateRecombinatorStageCandidates({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            targetSpecs: remTargets,
+            reqOpenP: 0,
+            reqOpenS: oppReqOpenS,
+            opportunisticBenchSpecs: remOppBench,
+            priceMap,
+            baseCostOverrides: requestInput.baseCostOverrides || {},
+            displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+            stageTitle: '重铸台合出核心词缀（动态工艺收尾）',
+            stageKind: 'first-side',
+            stageCache,
+            topN: 2
+          })
+          for (const st of recombOppStages) {
+            if (!st) continue
+            const benchNames = remOppBench.map((s) => String(s.name || '').replace(/\s*\r?\n\s*/g, ' / ')).join(' / ')
+            const rollOnlyChaos = Math.max(0, st.expectedChaos - (st.avgOppBenchChaos || 0))
+            const benchOnlyRes = st.avgOppBenchCosts || []
+            const rollOnlyRes = sumCosts([
+              st.totalResources,
+              benchOnlyRes.map((r) => ({ ...r, amount: -r.amount }))
+            ]).filter((r) => r.amount > 1e-9)
+            const rollStage = { ...st, expectedChaos: rollOnlyChaos, totalResources: rollOnlyRes }
+            const dynFinishStage = {
+              valid: true,
+              stageKind: 'finish',
+              title: '动态工艺台收尾（缺什么补什么）',
+              methodLabel: remOppBench.length > 1
+                ? `动态工艺补位（${benchNames}）`
+                : `工艺补位【${benchNames}】（自然出则省去）`,
+              actionSummary: `若重铸成品已出齐目标词缀则直接完工；若恰缺【${benchNames}】中任意 1 条且未占坑、有空位，直接在工艺台补齐`,
+              blockingTip: '自然合出高阶目标词缀时直接生效，绝不锁死工艺槽位',
+              successCondition: '所有目标词缀全部达标（重铸直出或工艺补齐）',
+              failureFallback: '确定性工艺台收尾，100% 一次成功',
+              hitProbability: 1,
+              expectedAttempts: 1,
+              expectedChaos: st.avgOppBenchChaos || 0,
+              p50Chaos: st.avgOppBenchChaos || 0,
+              p90Chaos: st.avgOppBenchChaos || 0,
+              attemptCosts: benchOnlyRes,
+              totalResources: benchOnlyRes
+            }
+            const recombStartRoute = {
+              ...startRoute,
+              id: `var:recomb:${st.recombinatorMode}:${startRoute.id}`,
+              acquisitionMode: st.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+              label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+              baseCostChaos: 0,
+              stage0: null
+            }
+            pushCandidatePlan({
+              candidateId: `finish:opp::${recombStartRoute.id}::${st.id}`,
+              startRoute: recombStartRoute,
+              finishPart: { ...oppFinishPart, opportunisticBenchSpecs: remOppBench },
+              stages: [rollStage, dynFinishStage, ...(aspectFinish ? [aspectFinish] : [])],
+              policy: st.policy,
+              sideTag: '缺什么补什么'
+            })
+          }
         }
 
         // 2) Two-Side Staged Channel C opportunistic pass (P1-3a: Stage 1 firstSide -> Stage 2 secondSide dynamic bench finish!)
@@ -4851,6 +4972,51 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             sideTag: remainingCore.length > 0 ? '直洗成型' : ''
           })
         }
+
+        // ================================================================
+        // CHANNEL A-RECOMB: 3.30.0 Kingsmarch Recombinator (Unpredictable + Predictable, NO toggle gate!)
+        // ================================================================
+        if (
+          startRoute.preSatisfiedSpecs.length === 0
+          && remainingCore.length >= 2
+          && remainingCore.length <= 3
+          && (startRoute.variant.kind === 'normal' || (startRoute.variant.kind === 'influenced' && (startRoute.variant.influences?.length || 0) === 1))
+        ) {
+          const recombJointStages = generateRecombinatorStageCandidates({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            targetSpecs: remainingCore,
+            reqOpenP: finishPart.requiredOpenPrefix,
+            reqOpenS: finishPart.requiredOpenSuffix,
+            priceMap,
+            baseCostOverrides: requestInput.baseCostOverrides || {},
+            displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+            stageTitle: '君锋镇重铸台合出核心词缀',
+            stageKind: 'first-side',
+            stageCache,
+            topN: 3
+          })
+          for (const st of recombJointStages) {
+            const recombStartRoute = {
+              ...startRoute,
+              id: `var:recomb:${st.recombinatorMode}:${startRoute.id}`,
+              acquisitionMode: st.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+              label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+              baseCostChaos: 0,
+              stage0: null
+            }
+            pushCandidatePlan({
+              candidateId: `${finishPart.id}::${recombStartRoute.id}::${st.id}`,
+              startRoute: recombStartRoute,
+              finishPart,
+              stages: [st, ...(finishStage ? [finishStage] : [])],
+              policy: st.policy,
+              sideTag: st.recombinatorMode === 'predictable' ? '可预测定向' : '随机大池'
+            })
+          }
+        }
       }
 
       // ================================================================
@@ -5000,6 +5166,43 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
           }
         }
 
+        // Also include 3.30.0 Kingsmarch Recombinator Stage 1 chains (Unpredictable + Predictable -> seamless Stage 2!)
+        if (
+          startRoute.preSatisfiedSpecs.length === 0
+          && firstSideRem.length >= 2
+          && firstSideRem.length <= 3
+          && (startRoute.variant.kind === 'normal' || (startRoute.variant.kind === 'influenced' && (startRoute.variant.influences?.length || 0) === 1))
+        ) {
+          const recombS1 = generateRecombinatorStageCandidates({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            targetSpecs: firstSideRem,
+            reqOpenP: firstSide === 'prefix' ? finishOpenFirst : s1ReqOpenSecond,
+            reqOpenS: firstSide === 'suffix' ? finishOpenFirst : s1ReqOpenSecond,
+            priceMap,
+            baseCostOverrides: requestInput.baseCostOverrides || {},
+            displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+            stageTitle: `第一侧（${firstSide === 'prefix' ? '前缀' : '后缀'}）重铸台成型`,
+            stageKind: 'first-side',
+            stageCache,
+            topN: 2
+          })
+          for (const st of recombS1) {
+            s1Chains.push({
+              id: st.id,
+              stages: [st],
+              expectedChaos: st.expectedChaos,
+              totalResources: st.totalResources,
+              hitSlotDist: st.hitSlotDist,
+              isExactCleanSide: Boolean(st.isExactCleanSide),
+              policy: st.policy,
+              recombinatorMode: st.recombinatorMode
+            })
+          }
+        }
+
         s1Chains.sort((a, b) => a.expectedChaos - b.expectedChaos)
 
         for (const s1Chain of s1Chains.slice(0, 5)) {
@@ -5054,9 +5257,20 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
               finalStages = [...scaledS1List, ...combo.stages.slice(1)]
             }
 
+            const effectiveStartRoute = s1Chain.recombinatorMode
+              ? {
+                  ...startRoute,
+                  id: `var:recomb:${s1Chain.recombinatorMode}:${startRoute.id}`,
+                  acquisitionMode: s1Chain.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+                  label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+                  baseCostChaos: 0,
+                  stage0: null
+                }
+              : startRoute
+
             pushCandidatePlan({
-              candidateId: `${finishPart.id}::${startRoute.id}::${firstSide}::${s1Chain.id}::c${cIdx}`,
-              startRoute,
+              candidateId: `${finishPart.id}::${effectiveStartRoute.id}::${firstSide}::${s1Chain.id}::c${cIdx}`,
+              startRoute: effectiveStartRoute,
               finishPart,
               stages: [...finalStages, ...(finishStage ? [finishStage] : [])],
               policy: combo.policy,
