@@ -80,11 +80,19 @@ export function createStoryOverlayController({
     if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
       storyOverlayWindow.setOpacity(nativeOpacity)
       if (storyOverlayOpacity === 0) {
+        storyOverlayDragPassthrough.stop()
         if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
+        return true
       } else if (!storyOverlayWindow.isVisible?.() && !storyOverlayWindow.webContents?.isLoadingMainFrame?.()) {
         storyOverlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
         storyOverlayWindow.showInactive()
+        storyOverlayDragPassthrough.start()
+        return true
       }
+    }
+    if (storyOverlayOpacity === 0) {
+      storyOverlayDragPassthrough.stop()
+      return true
     }
     storyOverlayDragPassthrough.sync()
     return true
@@ -132,8 +140,11 @@ export function createStoryOverlayController({
       if (storyOverlayOpacity > 0) {
         storyOverlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
         storyOverlayWindow.showInactive()
-      } else if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
-      storyOverlayDragPassthrough.start()
+        storyOverlayDragPassthrough.start()
+      } else {
+        storyOverlayDragPassthrough.stop()
+        if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
+      }
       if (initialSnapshot) storyOverlayWindow.webContents.send('story-overlay-state', initialSnapshot)
       publishStoryDividerRatio()
       return storyOverlayWindow
@@ -159,7 +170,7 @@ export function createStoryOverlayController({
     storyOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
     loadAppRoute(storyOverlayWindow, { hash: '/story-overlay' })
 
-    storyOverlayWindow.setIgnoreMouseEvents(true, { forward: true })
+    storyOverlayWindow.setIgnoreMouseEvents(true, { forward: false })
     storyOverlayWindow.setOpacity(storyOverlayOpacity / 100)
     const overlayWindow = storyOverlayWindow
     overlayWindow.webContents.once('did-finish-load', () => {
@@ -168,8 +179,11 @@ export function createStoryOverlayController({
       if (storyOverlayOpacity > 0) {
         overlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
         overlayWindow.showInactive()
-      } else if (overlayWindow.isVisible?.()) overlayWindow.hide()
-      storyOverlayDragPassthrough.start()
+        storyOverlayDragPassthrough.start()
+      } else {
+        storyOverlayDragPassthrough.stop()
+        if (overlayWindow.isVisible?.()) overlayWindow.hide()
+      }
       publishStoryDividerRatio()
     })
 

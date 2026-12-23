@@ -25,6 +25,7 @@ import {
 import { PuzzleFailureEvidenceSession } from './failureEvidenceSession.js'
 import { finalizeInventoryAnalysisResult, resolveFragmentCopy } from './fragmentRecognition.js'
 import { createEventLineParser, createTailBuffer, stopManagedChild } from '../python/pythonEventProcess.js'
+import { withDefaultNativeThreadEnv } from '../python/launcher.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTOMATION_OWNER = '海图自动放置'
@@ -443,7 +444,7 @@ export class PuzzleAnalysisService {
         scriptPath: this.autoScriptPath(),
         args: ['--config', configPath],
         cwd: path.dirname(this.autoScriptPath()),
-        env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+        env: { ...withDefaultNativeThreadEnv(process.env), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
         stdin: 'ignore',
         fallbackSpawn: spawn
       })
@@ -539,7 +540,7 @@ export class PuzzleAnalysisService {
         pythonPath: this.pythonPath(),
         scriptPath: this.scriptPath(),
         args: ['--config', configPath],
-        env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+        env: { ...withDefaultNativeThreadEnv(process.env), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
         stdin: 'ignore',
         fallbackSpawn: spawn
       })
@@ -624,7 +625,7 @@ export class PuzzleAnalysisService {
         scriptPath: this.modProbeScriptPath(),
         args: ['--config', configPath],
         env: {
-          ...process.env,
+          ...withDefaultNativeThreadEnv(process.env),
           PYTHONUNBUFFERED: '1',
           PYTHONIOENCODING: 'utf-8',
           PYTHONUTF8: '1',

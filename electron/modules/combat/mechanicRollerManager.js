@@ -301,6 +301,7 @@ export class MapMechanicRollerManager {
     if (!this._pendingElevatedUpgrade) return
     if (this._cleanedUp || this._shuttingDown || this.status !== 'idle') return
     this._pendingElevatedUpgrade = false
+    if (this.runtimeConfig && this.runtimeConfig.enabled === false) return
     const broker = this._resolveElevatedBroker()
     if (this.platform !== 'win32' || !broker || broker.currentElevatedCache === true) return
     if (!broker.hasActiveConnection?.()) return
@@ -321,6 +322,7 @@ export class MapMechanicRollerManager {
     if (!broker || typeof broker.on !== 'function') return
     const onConnected = () => {
       if (this.platform !== 'win32' || this._cleanedUp || this._shuttingDown) return
+      if (this.runtimeConfig && this.runtimeConfig.enabled === false) return
       if (broker.currentElevatedCache === true) return
       if (this.status !== 'idle') {
         this._pendingElevatedUpgrade = true

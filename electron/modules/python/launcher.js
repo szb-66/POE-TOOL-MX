@@ -2,6 +2,20 @@ import { spawn } from 'node:child_process'
 
 export const CRAFTING_PYTHON_MODULES = Object.freeze(['pynput', 'pyperclip'])
 export const STASH_TAB_CRAFTING_MODULES = Object.freeze(['rapidocr', 'onnxruntime', 'cv2', 'mss', 'numpy'])
+export const DEFAULT_NATIVE_THREAD_ENV = Object.freeze({
+  OPENBLAS_NUM_THREADS: '1',
+  OMP_NUM_THREADS: '1',
+  MKL_NUM_THREADS: '1',
+  NUMEXPR_NUM_THREADS: '1'
+})
+
+export function withDefaultNativeThreadEnv(env = process.env) {
+  const merged = env && typeof env === 'object' ? { ...env } : {}
+  for (const [key, value] of Object.entries(DEFAULT_NATIVE_THREAD_ENV)) {
+    if (!merged[key]) merged[key] = value
+  }
+  return merged
+}
 
 export function resolveCraftingPython(python, requireStashTabOcr = false) {
   if (typeof python?.detectPythonPathWithModules !== 'function') return null
@@ -36,7 +50,7 @@ export function createPythonProcess({
     shell: false,
     windowsHide: true,
     env: {
-      ...env,
+      ...withDefaultNativeThreadEnv(env),
       PYTHONUNBUFFERED: '1',
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',

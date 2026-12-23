@@ -611,7 +611,7 @@ for (const termination of ['abnormal', 'manual', 'completed']) {
     await nextTick()
     assert.equal(h.state.isCompleted.value, termination === 'completed')
     assert.equal(h.state.isStopped.value, termination !== 'completed')
-    assert.equal(h.closer.isArmed(), termination === 'completed')
+    assert.equal(h.closer.isArmed(), true)
   })
 }
 
@@ -622,7 +622,7 @@ test('物品停止消息携带空地图统计时，单件达标也不能覆盖�
   await nextTick()
   assert.equal(h.state.isCompleted.value, false)
   assert.equal(h.state.isStopped.value, true)
-  assert.equal(h.closer.isArmed(), false)
+  assert.equal(h.closer.isArmed(), true)
 })
 
 test('自动扫包批量异常停止时仅保留重新定位与重试，不与返回重新扫描重复并存', async t => {

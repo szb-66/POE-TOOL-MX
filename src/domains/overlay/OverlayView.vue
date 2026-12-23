@@ -314,10 +314,10 @@ function handleConfirmCompletion() {
   electronApi.window.closeOverlay()
 }
 
-// 完成状态布防"点击外部自动关闭"：点击浮窗外任意位置失焦即关闭；
+// 完成或停止态（含 Alt+3 急停与报错停止）均布防"点击外部自动关闭"，避免透明置顶窗长期空挂在游戏上方；
 // 重新开始/重新运行时解除布防，防止游戏窗口抢焦点误关浮窗
-watch(isCompleted, (completed) => {
-  if (completed) electronApi.window.armOverlayOutsideClickClose()
+watch([isCompleted, isStopped], ([completed, stopped]) => {
+  if (completed || stopped) electronApi.window.armOverlayOutsideClickClose()
   else electronApi.window.disarmOverlayOutsideClickClose()
 })
 
@@ -367,6 +367,7 @@ function restoreStoppedState(snapshot, error) {
   stopReason.value = error || snapshot.reason || '重新启动制作失败'
   isCompleted.value = false
   isStopped.value = true
+  electronApi.window.armOverlayOutsideClickClose()
 }
 
 async function handleRestart() {
@@ -400,6 +401,7 @@ async function handleRetry() {
   const resetCountBefore = overlayRunResetCount
   const failureCountBefore = overlayFailureEventCount
   isRestarting.value = true
+  electronApi.window.disarmOverlayOutsideClickClose()
   try {
     const result = await retryAutomationWithLatestConfig({
           mode: stopMode.value === 'map' ? 'map' : 'items',
@@ -450,6 +452,7 @@ async function handleBatchResume() {
   const resetCountBefore = overlayRunResetCount
   const failureCountBefore = overlayFailureEventCount
   isRestarting.value = true
+  electronApi.window.disarmOverlayOutsideClickClose()
   try {
     const checkpoint = await refreshBatchRecovery()
     if (checkpoint === undefined) {

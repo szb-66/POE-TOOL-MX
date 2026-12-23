@@ -16,10 +16,26 @@ const execFileAsync = promisify(execFile)
 let currentScriptProcess = null
 let currentScriptMode = null
 let pythonLogBufferOverride = null
+let modifierReleaseHandler = null
 const attachedStderrProcesses = new WeakSet()
 
 export function setPythonLogBuffer(buffer) {
   pythonLogBufferOverride = buffer && typeof buffer.push === 'function' ? buffer : null
+}
+
+export function setModifierReleaseHandler(handler) {
+  modifierReleaseHandler = typeof handler === 'function' ? handler : null
+}
+
+export async function releaseStuckModifierKeys({ handler = modifierReleaseHandler } = {}) {
+  if (typeof handler !== 'function') return []
+  try {
+    const released = await handler()
+    return Array.isArray(released) ? released : []
+  } catch {
+    // 兜底释放修饰键失败不应阻断进程停止主流程
+    return []
+  }
 }
 
 export function recordPythonStderr(source, chunk) {
@@ -109,7 +125,8 @@ function waitForProcessExit(child, timeoutMs) {
 export async function stopPythonProcess(child, {
   killTree = killPythonProcessTree,
   gracefulTimeoutMs = 500,
-  forceTimeoutMs = 500
+  forceTimeoutMs = 500,
+  releaseModifiers = undefined
 } = {}) {
   if (hasProcessExited(child)) return true
   if (child?.isAttachPending) {
@@ -124,19 +141,35 @@ export async function stopPythonProcess(child, {
     try { await child.stop() } catch { /* 远程提权句柄可能已断开，继续走后续进程退出等待与兜底清理 */ }
     if (await waitForProcessExit(child, Math.max(gracefulTimeoutMs, 1500))) return true
   }
+  const shouldReleaseLocalModifiers = !child?.isRemoteElevated
+  const releaseLocalModifiers = async () => {
+    if (!shouldReleaseLocalModifiers) return
+    const fn = releaseModifiers !== undefined ? releaseModifiers : modifierReleaseHandler
+    if (typeof fn === 'function') {
+      await releaseStuckModifierKeys({ handler: fn })
+    }
+  }
   if (child?.pid) {
     try {
-      if (await killTree(child.pid)) return true
+      if (await killTree(child.pid)) {
+        await releaseLocalModifiers()
+        return true
+      }
     } catch {
       // 进程树终止失败后继续尝试当前子进程句柄。
     }
   }
 
   try { child.kill('SIGTERM') } catch { /* 子进程可能已先一步退出 */ }
-  if (await waitForProcessExit(child, gracefulTimeoutMs)) return true
+  if (await waitForProcessExit(child, gracefulTimeoutMs)) {
+    await releaseLocalModifiers()
+    return true
+  }
 
   try { child.kill('SIGKILL') } catch { /* 子进程可能已先一步退出 */ }
-  return waitForProcessExit(child, forceTimeoutMs)
+  const exited = await waitForProcessExit(child, forceTimeoutMs)
+  if (exited) await releaseLocalModifiers()
+  return exited
 }
 
 export function getCurrentScriptMode() {

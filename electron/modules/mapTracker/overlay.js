@@ -20,13 +20,12 @@ export class MapTrackerOverlayManager {
     const position = this.snapshot?.settings?.overlay || {}; const defaults = this.defaultBounds()
     this.window = new BrowserWindow(createOverlayWindowOptions({ ...defaults, ...(Number.isFinite(position.x) ? { x: position.x } : {}), ...(Number.isFinite(position.y) ? { y: position.y } : {}), frame: false, transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: true, show: false, focusable: false, webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, webSecurity: true } }, { title: WINDOW_TITLES.MAP_TRACKER_OVERLAY }))
     lockWindowTitle(this.window, WINDOW_TITLES.MAP_TRACKER_OVERLAY)
-    this.window.setAlwaysOnTop(true, 'screen-saver'); this.window.setIgnoreMouseEvents(true, { forward: true })
+    this.window.setAlwaysOnTop(true, 'screen-saver'); this.window.setIgnoreMouseEvents(true, { forward: false })
     this.dragPassthrough = new OverlayDragPassthroughController({
       getWindow: () => this.window,
       getCursorPoint: () => screen.getCursorScreenPoint(),
       isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible()) && this.shouldShow() && isPointInCenteredOverlayDragHandle(point, bounds)
     })
-    this.dragPassthrough.start()
     this.window.webContents.on('did-finish-load', () => { this.loaded = true; this.send() })
     this.window.on('moved', () => { if (this.dragSession.active) return; if (!this.window || this.window.isDestroyed()) return; const [x, y] = this.window.getPosition(); void this.service.updateSettings({ overlay: { ...this.snapshot.settings.overlay, x, y } }) })
     this.window.on('closed', () => { this.window = null; this.loaded = false; this.dragPassthrough?.stop() })
@@ -46,13 +45,15 @@ export class MapTrackerOverlayManager {
         win.setAlwaysOnTop?.(true, 'screen-saver')
         win.showInactive()
       }
+      this.dragPassthrough?.start()
     } else {
+      this.dragPassthrough?.stop()
       this.window?.hide()
     }
   }
   async control(action) {
     if (action === 'show') this.update(this.service.snapshot())
-    else if (action === 'hide') this.window?.hide()
+    else if (action === 'hide') { this.dragPassthrough?.stop(); this.window?.hide() }
     else if (action === 'reset') { const bounds = this.defaultBounds(); this.ensureWindow().setBounds(bounds); await this.service.updateSettings({ overlay: { ...this.snapshot.settings.overlay, x: bounds.x, y: bounds.y } }) }
     return { available: true, visible: Boolean(this.window?.isVisible()) }
   }

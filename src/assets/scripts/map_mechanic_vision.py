@@ -22,6 +22,11 @@ import unicodedata
 import cv2
 import numpy as np
 
+try:
+    cv2.setNumThreads(1)
+except Exception:
+    pass
+
 os.environ.setdefault("OC_DISABLE_DOT_ACCESS_WARNING", "1")
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -3860,6 +3865,7 @@ def get_ocr_engine(threads: int | None = None):
         _OCR_ENGINE = RapidOCR(
             params={
                 "Global.model_root_dir": model_root,
+                "Global.use_cls": False,
                 "Det.limit_type": "max",
                 "EngineConfig.onnxruntime.intra_op_num_threads": resolved_threads,
                 "EngineConfig.onnxruntime.inter_op_num_threads": 1,

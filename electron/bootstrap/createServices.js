@@ -58,7 +58,11 @@ import { AnalysisRulesManager } from '../modules/analysisRules/manager.js'
 import { ClientEventSettingsRepository } from '../modules/clientEvents/settingsRepository.js'
 import { ClientEventsService } from '../modules/clientEvents/service.js'
 import { detectRunningClientLogPath } from '../modules/clientEvents/pathDetection.js'
-import { detectClientProcessSessions, detectClientProcessExists } from '../modules/clientEvents/processDetection.js'
+import {
+  createClientProcessProbeClient,
+  resolveClientProcessProbeScriptPath
+} from '../modules/clientEvents/processDetection.js'
+import { setModifierReleaseHandler } from '../modules/python/process.js'
 import { MapTrackerRepository } from '../modules/mapTracker/repository.js'
 import { MapTrackerService } from '../modules/mapTracker/service.js'
 import { MapTrackerOverlayManager } from '../modules/mapTracker/overlay.js'
@@ -923,11 +927,21 @@ export async function createServices({
     scriptPath: resolveOverlayOutsideClickScriptPath(app)
   })
 
+  const clientProcessProbe = createClientProcessProbeClient({
+    getPythonPath: () => container.startupPythonPath || pythonDetector.detectPythonPath?.() || '',
+    scriptPath: resolveClientProcessProbeScriptPath(app)
+  })
+  container.clientProcessProbe = clientProcessProbe
+  setModifierReleaseHandler(() => clientProcessProbe.releaseModifiers())
+  app.once('before-quit', () => clientProcessProbe.close())
+  app.once('will-quit', () => clientProcessProbe.close())
+
   container.clientEventsService = new ClientEventsService({
     trace: startupTrace,
-    processProvider: detectClientProcessSessions,
+    processProvider: () => clientProcessProbe.detectSessions(),
     logger: startupLog,
-    processPresenceProvider: detectClientProcessExists,
+    processPresenceProvider: (processId) => clientProcessProbe.detectExists(processId),
+    onStop: () => clientProcessProbe.stopWorker(),
     settings: new ClientEventSettingsRepository(serverMode.dataPath('client-events-settings.json')),
     detectPath: () => detectRunningClientLogPath({
       processNames: container.gameWindowTitles?.getProcessNames?.()

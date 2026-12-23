@@ -1813,10 +1813,20 @@ def run_stash_tab_selector_subprocess(
                 json.dump(config, handle, ensure_ascii=False)
             timed_out = False
             with open(selector_output_path, "w+", encoding="utf-8", errors="replace") as selector_output:
+                selector_env = dict(os.environ)
+                for _thread_key in (
+                    "OPENBLAS_NUM_THREADS",
+                    "OMP_NUM_THREADS",
+                    "MKL_NUM_THREADS",
+                    "NUMEXPR_NUM_THREADS",
+                ):
+                    if not selector_env.get(_thread_key):
+                        selector_env[_thread_key] = "1"
                 process = subprocess.Popen(
                     [sys.executable, str(selector_script_path), "--mode", "select", "--config", config_path],
                     stdout=selector_output,
                     stderr=subprocess.STDOUT,
+                    env=selector_env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 deadline = time.monotonic() + float(timeout_seconds)

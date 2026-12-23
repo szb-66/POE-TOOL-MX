@@ -52,7 +52,8 @@ export class OverlayDragPassthroughController {
     const ignore = this.enabled && !this.dragging && !overHandle
     if (ignore === this.ignoring) return
     this.ignoring = ignore
-    window.setIgnoreMouseEvents(ignore, { forward: true })
+    // 禁用 forward: true，杜绝 Electron 在 Windows 主进程挂载 WH_MOUSE_LL 全局低级鼠标钩子导致整机鼠标假死
+    window.setIgnoreMouseEvents(ignore, { forward: false })
   }
 
   start() {

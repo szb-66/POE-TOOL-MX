@@ -1206,7 +1206,44 @@ def apply_currency_and_read(currency_type, x, y):
         return {"error": f"使用{CURRENCY_NAMES.get(currency_type, currency_type)}失败"}
     return read_current_rolling_target(x, y)
 
+_active_hotkey_listener = None
+
+
+def _should_enable_pynput_stop_hotkey():
+    """受管模式（POE_PARSE_TRANSPORT=pipe）下主进程/提权宿主 RegisterHotKey 已接管急停，默认不挂载冗余 WH_KEYBOARD_LL 钩子。"""
+    if os.environ.get("POE_ENABLE_PYNPUT_HOTKEY") == "1":
+        return True
+    return os.environ.get("POE_PARSE_TRANSPORT") != "pipe"
+
+
+def _stop_pynput_stop_hotkey():
+    global _active_hotkey_listener
+    listener = _active_hotkey_listener
+    _active_hotkey_listener = None
+    if listener is not None:
+        stop_fn = getattr(listener, "stop", None)
+        if callable(stop_fn):
+            try:
+                stop_fn()
+            except Exception:
+                pass
+
+
 def start_map_rolling():
+    try:
+        return _run_map_rolling()
+    finally:
+        listener = globals().pop("_active_hotkey_listener", None)
+        if listener is not None:
+            stop_fn = getattr(listener, "stop", None)
+            if callable(stop_fn):
+                try:
+                    stop_fn()
+                except Exception:
+                    pass
+
+
+def _run_map_rolling():
     """Purpose: 主控循环，按网格遍历地图、读取解析结果、套用策略并更新统计。
     Inputs: grid_config 坐标与行列，map_config 洗图策略，GetClipboardSequenceNumber 等外部依赖。
     Outputs: 写入 item_info_file/item_info_result_file；日志输出；可选存仓动作。
@@ -1233,23 +1270,38 @@ def start_map_rolling():
     print(f"[配置] 网格配置: {grid_config}")
     print(f"[配置] 地图配置: {map_config}")
     
-    # 注册快捷键
-    try:
-        def on_stop():
-            global is_running
-            print("\n[快捷键] 停止脚本")
-            print("EVENT " + json.dumps({
-                "event": "crafting-manual-stopped", "mode": "map",
-                "termination": "manual", "reason": "用户主动停止地图或海图洗练"
-            }, ensure_ascii=False), flush=True)
-            is_running = False
-            release_all_keys()
-            
-        listener = keyboard.GlobalHotKeys({pynput_stop_shortcut: on_stop})
-        listener.start()
-        print(f"[快捷键] 停止快捷键已注册: {pynput_stop_shortcut}")
-    except Exception as e:
-        print(f"[警告] 快捷键注册失败: {e}")
+    # 受管模式下由主进程与提权宿主原生 RegisterHotKey 接管急停，仅在独立命令行模式按需挂载并在 finally 中显式释放
+    import os as _os
+    _enable_pynput_hotkey = (
+        _os.environ.get("POE_ENABLE_PYNPUT_HOTKEY") == "1"
+        or _os.environ.get("POE_PARSE_TRANSPORT") != "pipe"
+    )
+    if _enable_pynput_hotkey:
+        try:
+            def on_stop():
+                global is_running
+                print("\n[快捷键] 停止脚本")
+                print("EVENT " + json.dumps({
+                    "event": "crafting-manual-stopped", "mode": "map",
+                    "termination": "manual", "reason": "用户主动停止地图或海图洗练"
+                }, ensure_ascii=False), flush=True)
+                is_running = False
+                release_all_keys()
+
+            prev_listener = globals().pop("_active_hotkey_listener", None)
+            if prev_listener is not None:
+                prev_stop = getattr(prev_listener, "stop", None)
+                if callable(prev_stop):
+                    try:
+                        prev_stop()
+                    except Exception:
+                        pass
+            listener = keyboard.GlobalHotKeys({pynput_stop_shortcut: on_stop})
+            globals()["_active_hotkey_listener"] = listener
+            listener.start()
+            print(f"[快捷键] 停止快捷键已注册: {pynput_stop_shortcut}")
+        except Exception as e:
+            print(f"[警告] 快捷键注册失败: {e}")
 
     if not is_game_foreground():
         fatal_error_reason = "无法激活游戏窗口，请确认《流放之路》已启动且窗口可见"
@@ -2206,6 +2258,7 @@ def main(argv=None):
         traceback.print_exc()
         return 1
     finally:
+        _stop_pynput_stop_hotkey()
         watchdog.stop()
         release_shift_if_held()
 

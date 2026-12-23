@@ -19,6 +19,11 @@ import cv2
 import mss
 import numpy as np
 
+try:
+    cv2.setNumThreads(1)
+except Exception:
+    pass
+
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:

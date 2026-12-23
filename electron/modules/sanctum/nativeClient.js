@@ -1,6 +1,6 @@
 import { SANCTUM_TIMEOUTS, sanctumError } from './errors.js'
 import { fileURLToPath } from 'node:url'
-import { createPythonProcess } from '../python/launcher.js'
+import { createPythonProcess, withDefaultNativeThreadEnv } from '../python/launcher.js'
 import { getElevatedAutomation, spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { resolvePythonRuntimeAsync } from '../python/detector.js'
 import { randomUUID } from 'node:crypto'
@@ -50,7 +50,7 @@ export class SanctumNativeClient {
           }
         : this.launch
       const { process: child, started } = launchFn({ pythonPath: runtime.path,
-        scriptPath: sanctumNativeScriptPath(), stdin: 'pipe', env: this.env })
+        scriptPath: sanctumNativeScriptPath(), stdin: 'pipe', env: withDefaultNativeThreadEnv(this.env) })
       this.child = child
       this.configuration = null
       this.drain = new Promise(resolve => child.once('close', resolve))

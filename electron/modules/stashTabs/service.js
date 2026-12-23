@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+import { withDefaultNativeThreadEnv } from '../python/launcher.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 export const STASH_TAB_OCR_MODULES = Object.freeze(['rapidocr', 'onnxruntime', 'cv2', 'mss', 'numpy'])
@@ -38,14 +39,14 @@ export function runStashTabSelector({ python, fileWatcher, mode, config }) {
           pythonPath,
           scriptPath: resolveStashTabSelectorPath(),
           args: ['--mode', mode, '--config', configPath],
-          env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+          env: { ...withDefaultNativeThreadEnv(process.env), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
           stdin: 'ignore',
           fallbackSpawn: spawn
         })
       : spawn(pythonPath, [resolveStashTabSelectorPath(), '--mode', mode, '--config', configPath], {
           shell: false,
           windowsHide: true,
-          env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+          env: { ...withDefaultNativeThreadEnv(process.env), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
         })
     let stdout = ''
     let stderr = ''

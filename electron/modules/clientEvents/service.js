@@ -5,8 +5,10 @@ import { ClientLogTailer } from './tailer.js'
 import { parseClientLogLine } from './parser.js'
 import { ProcessProbeError } from './processDetection.js'
 
+export const DEFAULT_PROCESS_POLL_INTERVAL_MS = 4000
+
 export class ClientEventsService {
-  constructor({ settings, selectFile, detectPath = async () => '', processProvider = null, processPresenceProvider = async () => null, Tailer = ClientLogTailer, now = () => new Date().toISOString(), trace = null, logger = null, detectRetryIntervalMs = 5000 } = {}) {
+  constructor({ settings, selectFile, detectPath = async () => '', processProvider = null, processPresenceProvider = async () => null, onStop = null, Tailer = ClientLogTailer, now = () => new Date().toISOString(), trace = null, logger = null, detectRetryIntervalMs = 5000, processPollIntervalMs = DEFAULT_PROCESS_POLL_INTERVAL_MS } = {}) {
     this.settings = settings
     this.selectFile = selectFile
     this.detectPath = detectPath
@@ -14,9 +16,11 @@ export class ClientEventsService {
     this.now = now
     this.processProvider = processProvider
     this.processPresenceProvider = processPresenceProvider
+    this.onStop = typeof onStop === 'function' ? onStop : null
     this.trace = trace
     this.logger = logger
     this.detectRetryIntervalMs = Math.max(20, Number(detectRetryIntervalMs) || 5000)
+    this.processPollIntervalMs = Math.max(20, Number(processPollIntervalMs) || DEFAULT_PROCESS_POLL_INTERVAL_MS)
     this.probeErrors = new Map()
     this.probeDiagnostics = new Map()
     this.initializationPromise = null
@@ -176,7 +180,7 @@ export class ClientEventsService {
       this.processTimer = null
       try { await this.pollProcess() }
       finally { this.scheduleProcessPoll(generation) }
-    }, 1000)
+    }, this.processPollIntervalMs)
     this.processTimer.unref?.()
   }
   async recover(entries, processes, generation = this.generation) {
@@ -240,12 +244,20 @@ export class ClientEventsService {
     // A completion belongs only to an existing region from this same client.
     if (event.type === 'game-state' && event.state === 'in-game'
       && (!pid || !this.context || this.context.processId !== Number(pid))) return
-    if (pid) this.processId = Number(pid)
-    const details = metadata.sourceId ? this.eventMetadata(metadata, Number(pid) || this.processId) : { processId: Number(pid) || null }
+    const parsedPid = pid ? Number(pid) : null
+    const pidChangedOrUnknown = Boolean(
+      parsedPid && (parsedPid !== this.processId || !this.processSessions.has(parsedPid))
+    )
+    if (parsedPid) this.processId = parsedPid
+    const details = metadata.sourceId ? this.eventMetadata(metadata, parsedPid || this.processId) : { processId: parsedPid || null }
     if (details.eventId && this.seen.has(details.eventId)) return
     if (details.eventId) { this.seen.add(details.eventId); if (this.seen.size > 4096) this.seen.delete(this.seen.values().next().value) }
     if (event.type === 'game-state' && event.reason === 'area-loading') this.context = null
     this.push({ ...event, ...details })
+    // Client.txt 出现新进程或未知会话 PID 时立即触发轻量进程核验，无需等待常规轮询周期
+    if (pidChangedOrUnknown && this.processProvider && this.status.enabled && this.tailer) {
+      void this.pollProcess()
+    }
   }
   async pollProcess(processes) {
     if (!this.processProvider || !this.status.enabled) return
@@ -665,6 +677,7 @@ export class ClientEventsService {
     if (this.processTimer) clearTimeout(this.processTimer)
     this.processTimer = null; this.processId = null
     this.tailer?.stop(); this.tailer = null
+    try { this.onStop?.() } catch { /* 停止探测辅助进程失败不影响状态切换 */ }
     this.setState({ state: 'stopped' })
     if (publish) return this.publish()
   }

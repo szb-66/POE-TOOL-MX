@@ -36,6 +36,7 @@
     <div v-if="backgroundMedia !== 'none'" class="background-layer" :style="backgroundStyle">
       <video
         v-if="backgroundMedia === 'video'"
+        ref="bgVideoRef"
         :src="formattedBackgroundPath"
         autoplay
         loop
@@ -177,7 +178,7 @@
 </template>
 
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Close } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
@@ -226,8 +227,46 @@ const props = defineProps({
 defineEmits(['confirm', 'restart', 'retry', 'resume-batch', 'rescan', 'relocate', 'toggle-operation-log', 'close'])
 
 const drag = createOverlayDrag((message) => electronApi.window.moveOverlay(message))
+const bgVideoRef = ref(null)
 
-function setIgnoreMouseEvents(ignore, forward = true) {
+function syncBackgroundVideoPlayback() {
+  const video = bgVideoRef.value
+  if (!video) return
+  if (typeof document !== 'undefined' && document.hidden) {
+    try { video.pause?.() } catch {}
+    return
+  }
+  if (backgroundMedia.value === 'video') {
+    try { video.play?.()?.catch?.(() => {}) } catch {}
+  }
+}
+
+function pauseBackgroundVideo() {
+  const video = bgVideoRef.value
+  if (!video) return
+  try { video.pause?.() } catch {}
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', syncBackgroundVideoPlayback)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', pauseBackgroundVideo)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', syncBackgroundVideoPlayback)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pagehide', pauseBackgroundVideo)
+  }
+  pauseBackgroundVideo()
+})
+
+function setIgnoreMouseEvents(ignore, forward = false) {
   const options = { forward: Boolean(typeof forward === 'object' ? forward.forward : forward) }
   if (electronApi && electronApi.setIgnoreMouseEvents) {
     electronApi.setIgnoreMouseEvents(ignore, options)
@@ -238,12 +277,12 @@ function setIgnoreMouseEvents(ignore, forward = true) {
 
 watch(() => props.isCompleted, (v) => {
   if (v) setIgnoreMouseEvents(false, { forward: false })
-  else if (!props.isStopped) setIgnoreMouseEvents(true, { forward: true })
+  else if (!props.isStopped) setIgnoreMouseEvents(true, { forward: false })
 })
 
 watch(() => props.isStopped, (v) => {
   if (v) setIgnoreMouseEvents(false, { forward: false })
-  else if (!props.isCompleted) setIgnoreMouseEvents(true, { forward: true })
+  else if (!props.isCompleted) setIgnoreMouseEvents(true, { forward: false })
 })
 
 const isMapMode = computed(() => (

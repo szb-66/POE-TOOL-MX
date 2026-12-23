@@ -35,7 +35,7 @@ export function createCraftingOverlayController({
   const craftingOverlayDragPassthrough = new OverlayDragPassthroughController({
     getWindow: () => overlayWindow,
     getCursorPoint: () => screen.getCursorScreenPoint(),
-    isPointInHandle: (point, bounds) => isPointInCenteredOverlayDragHandle(point, bounds)
+    isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible?.() !== false) && isPointInCenteredOverlayDragHandle(point, bounds)
   })
 
   const overlayOutsideClickCloser = createOverlayOutsideClickCloser({
@@ -80,11 +80,11 @@ export function createCraftingOverlayController({
     loadAppRoute(overlayWindow, { hash: '/overlay' })
 
     overlayWindow.setAlwaysOnTop(true, 'screen-saver')
-    overlayWindow.setIgnoreMouseEvents(true, { forward: true }) // 允许鼠标事件转发，实现部分区域可交互
+    overlayWindow.setIgnoreMouseEvents(true, { forward: false }) // 禁止 forward: true，由主进程命中控制器切换拖拽热区与完整交互态
     craftingOverlayDragPassthrough.setEnabled(true)
     craftingOverlayDragPassthrough.start()
 
-    // 监听渲染进程发送的鼠标事件设置
+    // 监听渲染进程发送的鼠标事件设置（无论渲染层传入何种 forward 参数，主进程统一强制 forward: false）
     overlayWindow.webContents.on('ipc-message', (_event, channel, ...args) => {
       if (channel === 'set-ignore-mouse-events') {
         craftingOverlayDragPassthrough.setEnabled(Boolean(args[0]))
@@ -100,6 +100,14 @@ export function createCraftingOverlayController({
       const { x, y } = craftingWindow.getBounds()
       saveWindowState({ craftingOverlayBounds: { x, y } })
     }
+    craftingWindow.on('show', () => {
+      if (overlayWindow !== craftingWindow || craftingWindow.isDestroyed()) return
+      craftingOverlayDragPassthrough.start()
+    })
+    craftingWindow.on('hide', () => {
+      if (overlayWindow !== craftingWindow) return
+      craftingOverlayDragPassthrough.stop()
+    })
     craftingWindow.on('move', () => {
       clearTimeout(saveTimer)
       saveTimer = setTimeout(savePosition, 250)

@@ -769,7 +769,44 @@ def preflight_batch_targets():
     return True
 
 # 主函数
+_active_hotkey_listener = None
+
+
+def _should_enable_pynput_stop_hotkey():
+    """受管模式（POE_PARSE_TRANSPORT=pipe）下主进程/提权宿主 RegisterHotKey 已接管急停，默认不挂载冗余 WH_KEYBOARD_LL 钩子。"""
+    if os.environ.get("POE_ENABLE_PYNPUT_HOTKEY") == "1":
+        return True
+    return os.environ.get("POE_PARSE_TRANSPORT") != "pipe"
+
+
+def _stop_pynput_stop_hotkey():
+    global _active_hotkey_listener
+    listener = _active_hotkey_listener
+    _active_hotkey_listener = None
+    if listener is not None:
+        stop_fn = getattr(listener, "stop", None)
+        if callable(stop_fn):
+            try:
+                stop_fn()
+            except Exception:
+                pass
+
+
 def start_crafting():
+    try:
+        return _run_crafting()
+    finally:
+        listener = globals().pop("_active_hotkey_listener", None)
+        if listener is not None:
+            stop_fn = getattr(listener, "stop", None)
+            if callable(stop_fn):
+                try:
+                    stop_fn()
+                except Exception:
+                    pass
+
+
+def _run_crafting():
     # 开始制作
     global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name
     is_running = True
@@ -784,29 +821,44 @@ def start_crafting():
     if "currency_remaining_counts" in globals():
         currency_remaining_counts.clear()
     
-    # 注册停止快捷键监听
-    try:
-        # 停止快捷键回调
-        def on_stop_hotkey():
-            global is_running
-            print(f"\n[快捷键] 监测到停止快捷键 ({stop_shortcut})")
-            print("EVENT " + json.dumps({
-                "event": "crafting-manual-stopped", "mode": "items",
-                "craftingKind": globals().get("crafting_kind", "general"),
-                "termination": "manual", "reason": "用户主动停止制作"
-            }, ensure_ascii=False), flush=True)
-            is_running = False
-            # 强制释放所有键
-            release_all_keys()
+    # 受管模式下由主进程与提权宿主原生 RegisterHotKey 接管急停，仅在独立命令行模式按需挂载并在 finally 中显式释放
+    import os as _os
+    _enable_pynput_hotkey = (
+        _os.environ.get("POE_ENABLE_PYNPUT_HOTKEY") == "1"
+        or _os.environ.get("POE_PARSE_TRANSPORT") != "pipe"
+    )
+    if _enable_pynput_hotkey:
+        try:
+            # 停止快捷键回调
+            def on_stop_hotkey():
+                global is_running
+                print(f"\n[快捷键] 监测到停止快捷键 ({stop_shortcut})")
+                print("EVENT " + json.dumps({
+                    "event": "crafting-manual-stopped", "mode": "items",
+                    "craftingKind": globals().get("crafting_kind", "general"),
+                    "termination": "manual", "reason": "用户主动停止制作"
+                }, ensure_ascii=False), flush=True)
+                is_running = False
+                # 强制释放所有键
+                release_all_keys()
 
-        # 启动监听 (后台线程)
-        hotkey_listener = keyboard.GlobalHotKeys({
-            pynput_stop_shortcut: on_stop_hotkey
-        })
-        hotkey_listener.start()
-        print(f"[启动] 停止快捷键监听已启动: {stop_shortcut}")
-    except Exception as e:
-        print(f"[警告] 无法注册停止快捷键监听: {e}")
+            # 启动监听 (后台线程)
+            prev_listener = globals().pop("_active_hotkey_listener", None)
+            if prev_listener is not None:
+                prev_stop = getattr(prev_listener, "stop", None)
+                if callable(prev_stop):
+                    try:
+                        prev_stop()
+                    except Exception:
+                        pass
+            hotkey_listener = keyboard.GlobalHotKeys({
+                pynput_stop_shortcut: on_stop_hotkey
+            })
+            globals()["_active_hotkey_listener"] = hotkey_listener
+            hotkey_listener.start()
+            print(f"[启动] 停止快捷键监听已启动: {stop_shortcut}")
+        except Exception as e:
+            print(f"[警告] 无法注册停止快捷键监听: {e}")
 
     # 立即输出启动信息，验证输出管道
     print("=" * 50)
@@ -3001,6 +3053,7 @@ def main(argv=None):
         traceback.print_exc()
         return 1
     finally:
+        _stop_pynput_stop_hotkey()
         watchdog.stop()
         release_shift_if_held()
 

@@ -1180,12 +1180,12 @@ test('穿透控制器仅在命中状态实际改变时切换鼠标穿透', () =>
 
   controller.sync()
   controller.sync()
-  assert.deepEqual(calls, [[true, { forward: true }]])
+  assert.deepEqual(calls, [[true, { forward: false }]])
 
   cursor = { x: 150, y: 10 }
   controller.sync()
   controller.sync()
-  assert.deepEqual(calls.at(-1), [false, { forward: true }])
+  assert.deepEqual(calls.at(-1), [false, { forward: false }])
   assert.equal(calls.length, 2)
 
   controller.setDragging(true)
@@ -1196,7 +1196,7 @@ test('穿透控制器仅在命中状态实际改变时切换鼠标穿透', () =>
   controller.setEnabled(false)
   assert.equal(calls.length, 2)
   controller.setEnabled(true)
-  assert.deepEqual(calls.at(-1), [true, { forward: true }])
+  assert.deepEqual(calls.at(-1), [true, { forward: false }])
 })
 
 test('统一拖动边界保留规范尺寸并限制在当前屏幕工作区', () => {

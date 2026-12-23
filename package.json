@@ -93,6 +93,7 @@
       "src/assets/scripts/map_mechanic_*.py",
       "src/assets/scripts/interface_titles.py",
       "src/assets/scripts/foreground_watcher.py",
+      "src/assets/scripts/client_process_probe.py",
       "src/assets/scripts/chart_mods_probe.py",
       "src/assets/scripts/poe_runtime_common.py",
       "src/assets/images/sanctum-calibration/**/*",
@@ -174,6 +175,10 @@
         "to": "foreground_watcher.py"
       },
       {
+        "from": "src/assets/scripts/client_process_probe.py",
+        "to": "client_process_probe.py"
+      },
+      {
         "from": "src/assets/scripts/overlay_outside_click.py",
         "to": "overlay_outside_click.py"
       },
@@ -246,6 +251,7 @@
       "src/assets/scripts/map_mechanic_*.py",
       "src/assets/scripts/interface_titles.py",
       "src/assets/scripts/foreground_watcher.py",
+      "src/assets/scripts/client_process_probe.py",
       "src/assets/scripts/chart_mods_probe.py",
       "src/assets/scripts/poe_runtime_common.py",
       "src/assets/images/sanctum-calibration/**/*",

@@ -537,14 +537,17 @@ test('纯展示浮窗使用 forward:false 鼠标穿透，避免额外挂载全�
   assert.deepEqual(ignoreCalls, [['ignoreMouse', true, { forward: false }]])
   debugCtrl.closeDebugWindow()
 
-  // 2. 源码审计：纯展示浮窗（debugOverlay / chaosRecipe / puzzle）不得使用 forward: true
+  // 2. 源码审计：所有悬浮窗与拖拽穿透控制器均不得使用 forward: true（杜绝 Windows WH_MOUSE_LL 全局鼠标钩子）
   for (const rel of [
     'electron/modules/window/debugOverlay.js',
+    'electron/modules/window/overlayDrag.js',
+    'electron/modules/window/craftingOverlay.js',
+    'electron/modules/window/storyOverlay.js',
+    'electron/modules/mapTracker/overlay.js',
     'electron/modules/chaosRecipe/overlay.js',
     'electron/modules/puzzle/overlay.js'
   ]) {
     const content = readFileSync(path.join(repoRoot, rel), 'utf8')
-    assert.match(content, /setIgnoreMouseEvents\(\s*true\s*,\s*\{\s*forward:\s*false\s*\}\s*\)/, `${rel} 应使用 { forward: false }`)
     assert.doesNotMatch(content, /setIgnoreMouseEvents\([^)]*forward:\s*true/, `${rel} 不应使用 { forward: true }`)
   }
 })

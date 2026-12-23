@@ -10,7 +10,7 @@
 import { ipcMain } from 'electron'
 import fs from 'fs'
 import path from 'path'
-import { createPythonProcess, resolveCraftingPythonAsync } from '../python/launcher.js'
+import { createPythonProcess, resolveCraftingPythonAsync, withDefaultNativeThreadEnv } from '../python/launcher.js'
 import { stopPythonProcess } from '../python/process.js'
 import { parseScriptEventLine, waitForScriptStartup } from '../python/scriptEvents.js'
 import { CraftingCurrencyUsageLedger } from '../python/currencyUsageLedger.js'
@@ -429,7 +429,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         const remoteChild = broker.spawnElevated({
           operationId: templateId,
           stdin: 'pipe',
-          env: { ...process.env, POE_PARSE_TRANSPORT: 'pipe' },
+          env: { ...withDefaultNativeThreadEnv(process.env), POE_PARSE_TRANSPORT: 'pipe' },
           config: runtimeConfig
         })
         const started = new Promise((resolve, reject) => {

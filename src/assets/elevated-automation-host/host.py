@@ -32,10 +32,77 @@ ALLOWED_ENV_KEYS = frozenset({
     "OC_DISABLE_DOT_ACCESS_WARNING",
     "OPENBLAS_NUM_THREADS",
     "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
     "PYTHONUNBUFFERED",
     "PYTHONIOENCODING",
     "PYTHONUTF8",
 })
+DEFAULT_NATIVE_THREAD_ENV_KEYS = (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
+MODIFIER_VIRTUAL_KEYS = (
+    0xA2,  # VK_LCONTROL
+    0xA3,  # VK_RCONTROL
+    0x11,  # VK_CONTROL
+    0xA0,  # VK_LSHIFT
+    0xA1,  # VK_RSHIFT
+    0x10,  # VK_SHIFT
+    0xA4,  # VK_LMENU
+    0xA5,  # VK_RMENU
+    0x12,  # VK_MENU
+)
+_EXTENDED_MODIFIER_VKS = frozenset({0xA3, 0xA5})
+_KEYEVENTF_EXTENDEDKEY = 0x0001
+_KEYEVENTF_KEYUP = 0x0002
+_MODIFIER_USER32 = None
+
+
+def _get_modifier_user32():
+    global _MODIFIER_USER32
+    if _MODIFIER_USER32 is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        user32.MapVirtualKeyW.restype = wintypes.UINT
+        user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_void_p]
+        user32.keybd_event.restype = None
+        _MODIFIER_USER32 = user32
+    return _MODIFIER_USER32
+
+
+def release_stuck_modifier_keys(user32=None):
+    """检查并释放当前仍处于按下状态的 Ctrl/Shift/Alt 修饰键，防止强杀自动化子进程后 OS 级卡键。"""
+    if os.name != "nt" and user32 is None:
+        return []
+    released = []
+    try:
+        u32 = user32 if user32 is not None else _get_modifier_user32()
+    except Exception:
+        return released
+    for vk in MODIFIER_VIRTUAL_KEYS:
+        try:
+            state = int(u32.GetAsyncKeyState(vk))
+        except Exception:
+            continue
+        if not (state & 0x8000):
+            continue
+        scancode = 0
+        try:
+            scancode = int(u32.MapVirtualKeyW(vk, 0)) & 0xFF
+        except Exception:
+            scancode = 0
+        flags = _KEYEVENTF_KEYUP | (_KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_MODIFIER_VKS else 0)
+        try:
+            u32.keybd_event(vk, scancode, flags, 0)
+            released.append(vk)
+        except Exception:
+            continue
+    return released
 
 
 @dataclass(frozen=True)
@@ -505,6 +572,8 @@ class ManagedWorker:
                     name=f"elevated-worker-reap-{self.request_id[:8]}",
                     daemon=True,
                 ).start()
+        if not self.resident:
+            release_stuck_modifier_keys()
         return True
 
     def _pump_stream(self, stream, kind):
@@ -546,6 +615,8 @@ class ManagedWorker:
         except Exception:
             exit_code = 1
         finally:
+            if self.stopped and not self.resident:
+                release_stuck_modifier_keys()
             self.stdout_thread.join(timeout=2.0)
             self.stderr_thread.join(timeout=2.0)
             self.cleanup()
@@ -595,6 +666,9 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    for thread_key in DEFAULT_NATIVE_THREAD_ENV_KEYS:
+        if not env.get(thread_key):
+            env[thread_key] = "1"
     env.update(request["env"])
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
