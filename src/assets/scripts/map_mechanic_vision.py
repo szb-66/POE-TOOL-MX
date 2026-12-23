@@ -1879,9 +1879,29 @@ def _extract_body_box(
         )
         > 0
     )
+    red_strict_text = (
+        (r >= 135)
+        & (cv2.subtract(r, g) >= 80)
+        & (cv2.subtract(r, b) >= 80)
+        & (~masks["solid_red_bar"])
+    )
+    # 剥离亮沙地/红褐岩石地形上的 2D 实心暖色色块，保留 1080p 缩放下细笔画的暗金/橙/红词缀文字，
+    # 防止沙漠碎石暗裂隙通过 gold_text/orange_text/red_text 与卡片正文左右粘连塌缩。
+    warm_text = masks["gold_text"] | masks["orange_text"] | masks["red_text"]
+    if np.any(warm_text):
+        k_blob = max(5, int(round(img_h * 0.005)))
+        blob_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_blob, k_blob))
+        warm_blob = cv2.morphologyEx(np.uint8(warm_text) * 255, cv2.MORPH_OPEN, blob_kernel) > 0
+        if np.any(warm_blob):
+            warm_blob_dil = cv2.dilate(np.uint8(warm_blob) * 255, blob_kernel) > 0
+            clean_body_text = body_text_union & (~warm_blob_dil)
+        else:
+            clean_body_text = body_text_union
+    else:
+        clean_body_text = body_text_union
     text_in_dark = (
-        ((blue_text | red_text) & near_dark_text)
-        | (body_text_union & near_dark_local)
+        ((blue_text | red_strict_text) & near_dark_text)
+        | (clean_body_text & near_dark_local)
     ) & (~health_bar_pix)
     text_dil1 = (
         cv2.dilate(
@@ -2011,9 +2031,54 @@ def _extract_body_box(
             sl = int(round(float(np.median([row[1] for row in best_cluster]))))
             sr = int(round(float(np.median([row[2] for row in best_cluster]))))
 
-    # 全暗背景兜底：仅在 ROI 主体为暗黑地图且常规宽度簇失效或撑满 ROI 全宽时，改由标题栏高对比度水平带锚定
+    def _find_sl_sr_via_2d_density() -> tuple[int, int] | None:
+        """抗碎石暗裂隙/亮沙粘连兜底：用 2D 局部块密度过滤离散岩石阴影，提取实心矩形正文盒的 [sl, sr]。"""
+        kd_w = max(13, int(round(img_w * 0.010))) | 1
+        kd_h = max(11, int(round(img_h * 0.014))) | 1
+        dens = cv2.blur(body_pix.astype(np.float32), (kd_w, kd_h))
+        dens_thr = 0.72 if dark_thr > 44 else 0.76
+        solid_2d = dens >= dens_thr
+        solid_rows = _find_longest_true_runs_per_row(solid_2d, min_valid_w, max_valid_w)
+        if len(solid_rows) < 12:
+            return None
+        cand_pool = solid_rows
+        chroma_rows = np.flatnonzero(
+            np.count_nonzero((blue_text | red_strict_text) & near_dark_text & (~health_bar_pix), axis=1) >= 3
+        )
+        if chroma_rows.size > 0:
+            b_pad = max(16, int(round(img_h * 0.020)))
+            c_lo = max(0, int(chroma_rows[0]) - b_pad)
+            c_hi = min(solid_2d.shape[0] - 1, int(chroma_rows[-1]) + b_pad)
+            chroma_solid = [row for row in solid_rows if c_lo <= row[0] <= c_hi]
+            if len(chroma_solid) >= 12:
+                cand_pool = chroma_solid
+        cl = _find_best_width_cluster(cand_pool)
+        if len(cl) < 12 and cand_pool is not solid_rows:
+            cl = _find_best_width_cluster(solid_rows)
+        if len(cl) < 12:
+            return None
+        c_sl = int(round(float(np.median([row[1] for row in cl]))))
+        c_sr = int(round(float(np.median([row[2] for row in cl]))))
+        if c_sr - c_sl < min_valid_w or c_sr - c_sl > max_valid_w:
+            return None
+        return c_sl, c_sr
+
+    # 全暗背景或碎石暗影粘连兜底：
+    # - 非全暗背景(roi_dark_ratio<0.55)下常规宽度簇失效或左右边触及内部边界时，优先尝试 2D 实心密度分离（剥离紧贴卡片侧边的沙漠岩石裂隙）；
+    # - 全暗背景(roi_dark_ratio>=0.55)保持原有标题栏高对比度水平带锚定路径不变。
+    used_2d_density_lr = False
     roi_dark_ratio = float(np.mean(dark_strict))
     spans_full_roi = roi_dark_ratio >= 0.60 and sr - sl >= roi.shape[1] - 4 and roi.shape[1] > min_valid_w + 16
+    side_edge_leak = (rx1 > 0 and sl <= 2) or (rx2 < roi_w and sr >= roi.shape[1] - 2)
+    if roi_dark_ratio < 0.55 and (sr - sl < min_valid_w or side_edge_leak):
+        dens_lr = _find_sl_sr_via_2d_density()
+        if dens_lr is not None:
+            d_sl, d_sr = dens_lr
+            d_leaks = (rx1 > 0 and d_sl <= 2) or (rx2 < roi_w and d_sr >= roi.shape[1] - 2)
+            if not d_leaks:
+                sl, sr = d_sl, d_sr
+                spans_full_roi = False
+                used_2d_density_lr = True
     if sr - sl < min_valid_w or spans_full_roi:
         anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.55 else None
         if anchored is not None:
@@ -2028,7 +2093,8 @@ def _extract_body_box(
         filled_cov = np.mean(filled[:, sl:sr], axis=1)
         real_cov = np.mean(real_body[:, sl:sr], axis=1)
         filled_thr = 0.74 if dark_thr > 44 else 0.84
-        real_thr = 0.28 if dark_thr > 44 else 0.35
+        # 高亮透底模式(dark_thr>44)下提高单行真实覆盖率门槛，避免碎石/亮沙背景把卡片与顶部 Buff 栏桥接成一体
+        real_thr = 0.66 if (used_2d_density_lr or dark_thr > 44) else 0.35
         covered_rows = np.flatnonzero((filled_cov >= filled_thr) & (real_cov >= real_thr)).tolist()
         if len(covered_rows) < 14:
             anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.55 else None
@@ -2072,9 +2138,10 @@ def _extract_body_box(
                 col_chroma_text = np.count_nonzero(strict_chroma_text[st:sb, sl:sr], axis=0)
                 trim_l = 0
                 trim_r = len(col_body_ratio)
-                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < 0.35 and int(col_chroma_text[trim_l]) == 0:
+                col_trim_thr = 0.62 if dark_thr > 44 else 0.35
+                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < col_trim_thr and int(col_chroma_text[trim_l]) == 0:
                     trim_l += 1
-                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < 0.35 and int(col_chroma_text[trim_r - 1]) == 0:
+                while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < col_trim_thr and int(col_chroma_text[trim_r - 1]) == 0:
                     trim_r -= 1
                 sl += trim_l
                 sr = sl + (trim_r - trim_l)
@@ -2481,7 +2548,8 @@ def _extract_body_box(
     while sb - st > 20 and float(np.mean(real_body[sb - 1, sl:sr])) < 0.45:
         sb -= 1
 
-    if sb - st < max(20, int(round(img_h * 0.022))):
+    max_body_h = max(120, int(round(img_h * 0.55)))
+    if sb - st < max(20, int(round(img_h * 0.022))) or sb - st > max_body_h:
         return None
 
     t_cnt = int(np.count_nonzero(body_text_union[st:sb, sl:sr]))
@@ -2643,6 +2711,7 @@ def locate_mechanic_cards(
         m_ox: int = 0,
         m_oy: int = 0,
         fx_mode: bool = False,
+        strict_header_dark: bool = False,
     ) -> dict[str, Any] | None:
         fx1 = max(0, int(round(bx1 / scale)))
         f_body_y1 = max(0, int(round(by1 / scale)))
@@ -2712,7 +2781,8 @@ def locate_mechanic_cards(
             mid_py : max(mid_py + 1, hdr_max_ch.shape[0] - mid_py),
             mid_px : max(mid_px + 1, hdr_max_ch.shape[1] - mid_px),
         ]
-        hdr_mid_dark = float(np.mean(hdr_mid_max <= (155 if fx_mode else 105))) if hdr_mid_max.size > 0 else 0.0
+        hdr_dark_lim = 155 if (fx_mode and not strict_header_dark) else 105
+        hdr_mid_dark = float(np.mean(hdr_mid_max <= hdr_dark_lim)) if hdr_mid_max.size > 0 else 0.0
         rarity_conf = max(rarity_scores.values()) if rarity_scores else 0.0
         has_header_h_border = max(hdr_top_edge, hdr_bot_edge) >= 0.55 and (
             min(hdr_top_edge, hdr_bot_edge) >= 0.30
@@ -2728,6 +2798,13 @@ def locate_mechanic_cards(
             return None
         body_text_ratio = float(np.mean(tm[ml_by1:ml_by2, ml_x1:ml_x2] > 0))
         body_text_count = int(np.count_nonzero(tm[ml_by1:ml_by2, ml_x1:ml_x2]))
+        # 防止半透明卡片在常规阈值下把双行金色标题第 2 行误当矮正文盒（正文内零词缀像素而紧邻下方即是大片蓝/红词缀）
+        if (by2 - by1) <= max(28, int(round(full_wh * 0.036))) and body_text_count < 16:
+            below_probe_y1 = min(tm.shape[0], ml_by2 + 2)
+            below_probe_y2 = min(tm.shape[0], ml_by2 + max(48, int(round(full_wh * 0.14))))
+            if below_probe_y2 > below_probe_y1:
+                if int(np.count_nonzero(tm[below_probe_y1:below_probe_y2, ml_x1:ml_x2])) >= 120:
+                    return None
         score = (
             body_dark_ratio * 3.5
             + min(body_text_ratio * 24.0, 2.5)
@@ -2748,6 +2825,9 @@ def locate_mechanic_cards(
             distance_norm = dist / max(1.0, math.hypot(full_ww, full_wh))
             if dist <= full_wh * 0.25:
                 score += 4.0 - distance_norm * 10.0
+                # 光标停在通货栏时卡片位于光标上方；若候选正文整体位于光标下方（典型为通货悬停 Tooltip），降低其锚点加分
+                if by1 > ay + max(16.0, full_wh * 0.02):
+                    score -= 3.5
             else:
                 score -= distance_norm * 12.0
 
@@ -2770,70 +2850,100 @@ def locate_mechanic_cards(
         }
 
     anchor_box = _compute_anchor_box()
+    # 光标悬停在通货图标（如混沌石）上时，PoE 会在光标正下方弹出深黑通货说明 Tooltip，
+    # 额外构造仅覆盖光标及上方区域的 upper_anchor_box，防止下方通货说明框吞并或抢占上方玩法卡片。
+    upper_anchor_box: tuple[int, int, int, int] | None = None
+    if anchor_box is not None and anchor_scaled is not None:
+        u_y2 = min(anchor_box[3], int(round(anchor_scaled[1] + full_wh * 0.025)))
+        if (
+            u_y2 - anchor_box[1] >= max(80, int(round(full_wh * 0.10)))
+            and anchor_box[3] - u_y2 >= max(40, int(round(full_wh * 0.05)))
+        ):
+            upper_anchor_box = (anchor_box[0], anchor_box[1], anchor_box[2], u_y2)
+    anchor_search_boxes = [box for box in (anchor_box, upper_anchor_box) if box is not None]
+
     # 单卡追踪/锚点极速直达路径：仅对锚点紧致子窗口做 1 次局部正文盒提取 + 卡片自身区域前景掩膜校验，
     # 命中近锚点有效卡片即刻返回，跳过全图/全 ROI 前景掩膜、4 套形态学聚类与多次冗余提取（实测提速 6~20 倍）。
-    if limit == 1 and anchor_box is not None:
-        fast_body = _extract_body_box(work, anchor_box, ref_size=(full_ww, full_wh))
-        if fast_body is not None:
-            fbx1, fby1, fbx2, fby2 = fast_body
-            fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-            if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
-                hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
-                if (anchor_box[0] + ox_s) < full_ww * 0.78 and hud_cut > anchor_box[0] + 40:
-                    clipped_ab = (anchor_box[0], anchor_box[1], min(anchor_box[2], hud_cut), anchor_box[3])
-                    fast_body = _extract_body_box(work[:, :hud_cut], clipped_ab, ref_size=(full_ww, full_wh))
-                else:
-                    fast_body = None
+    if limit == 1 and anchor_search_boxes:
+        ay_fast_thresh = (
+            anchor_scaled[1] + max(16.0, full_wh * 0.02) if anchor_scaled is not None else float("inf")
+        )
+        micro_body_h_lim = max(28, int(round(full_wh * 0.036)))
+        below_probe_pad = max(48, int(round(full_wh * 0.14)))
+        for abox in anchor_search_boxes:
+            fast_body = _extract_body_box(work, abox, ref_size=(full_ww, full_wh))
             if fast_body is not None:
                 fbx1, fby1, fbx2, fby2 = fast_body
                 fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                if not _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                    hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
+                    if (abox[0] + ox_s) < full_ww * 0.78 and hud_cut > abox[0] + 40:
+                        clipped_ab = (abox[0], abox[1], min(abox[2], hud_cut), abox[3])
+                        fast_body = _extract_body_box(work[:, :hud_cut], clipped_ab, ref_size=(full_ww, full_wh))
+                    else:
+                        fast_body = None
+                if fast_body is not None:
+                    fbx1, fby1, fbx2, fby2 = fast_body
+                    fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+                    if not _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                        # 候选正文整体位于光标下方时极可能是通货悬停 Tooltip，不在此抢先早退，留待 upper_anchor_box / 完整候选评分裁决
+                        if upper_anchor_box is not None and fby1 > ay_fast_thresh:
+                            continue
+                        max_hdr_s = max(32, int(round(full_wh * 0.070)))
+                        sub_y1 = max(0, fby1 - max_hdr_s)
+                        sub_x1 = max(0, fbx1 - 4)
+                        sub_x2 = min(ww, fbx2 + 4)
+                        extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
+                        sub_y2 = min(wh, fby2 + extra_below)
+                        if sub_x2 > sub_x1 and sub_y2 > sub_y1:
+                            loc_dm, loc_tm, loc_bm = _card_foreground_mask(work[sub_y1:sub_y2, sub_x1:sub_x2])
+                            fast_cand = _evaluate_body_candidate(
+                                fbx1, fby1, fbx2, fby2, loc_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1
+                            )
+                            if fast_cand is not None and fast_cand["distanceNorm"] <= 0.16:
+                                return [
+                                    _build_located_card_dict(
+                                        fast_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                                    )
+                                ]
+        # 追踪 ROI 内偶发战斗光影/亮沙透底导致常规阈值(44)未命中时，直接在锚点紧致子窗口试探 fx 阈值(58/66)，
+        # 比较 58 与 66 择优取最高分完整卡片，避免局部亮沙(59~64)在 58 阈值下把卡片竖向切半后提前返回。
+        if not is_full_window_scan:
+            best_fast_fx: dict[str, Any] | None = None
+            for abox in anchor_search_boxes:
+                for fx_dark_thr in (58, 66):
+                    fx_body = _extract_body_box(
+                        work, abox, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr
+                    )
+                    if fx_body is None:
+                        continue
+                    fbx1, fby1, fbx2, fby2 = fx_body
+                    fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+                    if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                        continue
+                    if upper_anchor_box is not None and abox == anchor_box and fby1 > ay_fast_thresh:
+                        continue
                     max_hdr_s = max(32, int(round(full_wh * 0.070)))
                     sub_y1 = max(0, fby1 - max_hdr_s)
                     sub_x1 = max(0, fbx1 - 4)
                     sub_x2 = min(ww, fbx2 + 4)
-                    sub_y2 = min(wh, fby2 + 4)
-                    if sub_x2 > sub_x1 and sub_y2 > sub_y1:
-                        loc_dm, loc_tm, loc_bm = _card_foreground_mask(work[sub_y1:sub_y2, sub_x1:sub_x2])
-                        fast_cand = _evaluate_body_candidate(
-                            fbx1, fby1, fbx2, fby2, loc_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1
-                        )
-                        if fast_cand is not None and fast_cand["distanceNorm"] <= 0.16:
-                            return [
-                                _build_located_card_dict(
-                                    fast_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
-                                )
-                            ]
-        # 追踪 ROI 内偶发战斗光影透底导致常规阈值(44)未命中时，直接在锚点紧致子窗口试探 fx 阈值(58/66)，
-        # 避免先跑整块 ROI 全图形态学再绕回同一锚点，消灭单帧光影尖峰延迟。
-        if not is_full_window_scan:
-            for fx_dark_thr in (58, 66):
-                fx_body = _extract_body_box(
-                    work, anchor_box, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr
-                )
-                if fx_body is None:
-                    continue
-                fbx1, fby1, fbx2, fby2 = fx_body
-                fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
-                    continue
-                max_hdr_s = max(32, int(round(full_wh * 0.070)))
-                sub_y1 = max(0, fby1 - max_hdr_s)
-                sub_x1 = max(0, fbx1 - 4)
-                sub_x2 = min(ww, fbx2 + 4)
-                sub_y2 = min(wh, fby2 + 4)
-                if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
-                    continue
-                sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
-                loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
-                fx_dm = np.uint8(np.max(sub_patch, axis=2) <= fx_dark_thr) * 255
-                fx_cand = _evaluate_body_candidate(
-                    fbx1, fby1, fbx2, fby2, fx_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1, fx_mode=True
-                )
-                if fx_cand is not None and fx_cand["distanceNorm"] <= 0.16:
+                    extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
+                    sub_y2 = min(wh, fby2 + extra_below)
+                    if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
+                        continue
+                    sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
+                    loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
+                    fx_dm = np.uint8(np.max(sub_patch, axis=2) <= fx_dark_thr) * 255
+                    fx_cand = _evaluate_body_candidate(
+                        fbx1, fby1, fbx2, fby2, fx_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1, fx_mode=True
+                    )
+                    if fx_cand is not None and fx_cand["distanceNorm"] <= 0.16:
+                        if best_fast_fx is None or fx_cand["score"] > best_fast_fx["score"]:
+                            best_fast_fx = fx_cand
+                if best_fast_fx is not None:
                     return [
                         _build_located_card_dict(
-                            fx_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                            best_fast_fx, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
                         )
                     ]
 
@@ -2877,8 +2987,8 @@ def locate_mechanic_cards(
     # 1) 常规暗底+文本轮廓（放宽合并阴影高度上限至 0.85H；超大暗区改用紧邻暗底的标题亮框子聚类）；
     # 2) 暗底内紧致蓝/红/特殊字簇（彻底剥离亮地面小地图蓝线与技能特效污染）+ 全图文本簇兜底。
     coarse_boxes: list[tuple[int, int, int, int]] = []
-    if anchor_box is not None:
-        coarse_boxes.append(anchor_box)
+    for abox in anchor_search_boxes:
+        coarse_boxes.append(abox)
 
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
@@ -2986,7 +3096,7 @@ def locate_mechanic_cards(
             continue
         seen_coarse_boxes.add(ckey)
         # 快速过滤既无文字又无亮边框的纯暗地面噪声块，避免全屏扫描在几十个阴影轮廓上空跑 _extract_body_box
-        if coarse_box != anchor_box:
+        if coarse_box not in anchor_search_boxes:
             cb_x1, cb_y1, cb_x2, cb_y2 = coarse_box
             if (
                 cv2.countNonZero(text_mask[cb_y1:cb_y2, cb_x1:cb_x2]) < 8
@@ -3029,34 +3139,155 @@ def locate_mechanic_cards(
             if limit == 1 and cand["score"] >= 10.0 and (anchor is None or cand["distanceNorm"] <= 0.16):
                 break
 
-    if not candidates and anchor_box is not None:
-        # 战斗技能特效/强光透底兜底（仅在已有锚点锁定且常规阈值完全漏检时触发；上限 <=66 绝不吞并稀有标题栏暗金底）
-        for fx_dark_thr in (58, 66):
-            fx_body = _extract_body_box(
-                work, anchor_box, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr, full_masks=work_masks
-            )
-            if fx_body is None:
-                continue
-            fbx1, fby1, fbx2, fby2 = fx_body
-            fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-            if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
-                continue
-            max_hdr_s = max(32, int(round(full_wh * 0.070)))
-            sub_y1 = max(0, fby1 - max_hdr_s)
-            sub_x1 = max(0, fbx1 - 4)
-            sub_x2 = min(ww, fbx2 + 4)
-            sub_y2 = min(wh, fby2 + 4)
-            if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
-                continue
-            sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
-            loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
-            fx_dm = np.uint8(np.max(sub_patch, axis=2) <= fx_dark_thr) * 255
-            cand = _evaluate_body_candidate(
-                fbx1, fby1, fbx2, fby2, fx_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1, fx_mode=True
-            )
-            if cand is not None and cand["distanceNorm"] <= 0.25:
-                candidates.append(cand)
+    # 若常规阈值(44)仅检出整体位于光标下方的疑似通货悬停 Tooltip（而上方可能存在亮沙透底的真实玩法卡片），
+    # 同样放行 upper_anchor_box 的 fx 阈值(58/66) 探测，由评分择优裁决！
+    only_below_anchor_cands = (
+        bool(candidates)
+        and upper_anchor_box is not None
+        and anchor_scaled is not None
+        and all(
+            (item["bodyTop"] * scale) > anchor_scaled[1] + max(16.0, full_wh * 0.02)
+            for item in candidates
+        )
+    )
+    if not candidates or only_below_anchor_cands:
+        # 战斗技能特效/亮沙地+小地图叠层透底兜底（常规阈值 44 完全漏检或仅命中光标下方 Tooltip 时触发；上限 <=66 绝不吞并稀有标题栏暗金底）
+        fx_boxes: list[tuple[int, int, int, int]] = (
+            [upper_anchor_box] if only_below_anchor_cands and upper_anchor_box is not None else list(anchor_search_boxes)
+        )
+        micro_body_h_lim = max(28, int(round(full_wh * 0.036)))
+        below_probe_pad = max(48, int(round(full_wh * 0.14)))
+        found_fx_anchor = False
+        for fx_box in fx_boxes:
+            for fx_dark_thr in (58, 66):
+                fx_body = _extract_body_box(
+                    work, fx_box, ref_size=(full_ww, full_wh), dark_threshold=fx_dark_thr, full_masks=work_masks
+                )
+                if fx_body is None:
+                    continue
+                fbx1, fby1, fbx2, fby2 = fx_body
+                fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                    continue
+                max_hdr_s = max(32, int(round(full_wh * 0.070)))
+                sub_y1 = max(0, fby1 - max_hdr_s)
+                sub_x1 = max(0, fbx1 - 4)
+                sub_x2 = min(ww, fbx2 + 4)
+                extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
+                sub_y2 = min(wh, fby2 + extra_below)
+                if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
+                    continue
+                sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
+                loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
+                fx_dm = np.uint8(np.max(sub_patch, axis=2) <= fx_dark_thr) * 255
+                cand = _evaluate_body_candidate(
+                    fbx1,
+                    fby1,
+                    fbx2,
+                    fby2,
+                    fx_dm,
+                    loc_tm,
+                    loc_bm,
+                    m_ox=sub_x1,
+                    m_oy=sub_y1,
+                    fx_mode=True,
+                )
+                if cand is not None and (anchor_scaled is None or cand["distanceNorm"] <= 0.25):
+                    candidates.append(cand)
+                    found_fx_anchor = True
+            if found_fx_anchor:
                 break
+
+    if not candidates:
+        # 无锚点或锚点偏离场景的亮背景半透明卡片兜底：仅在 max_ch<=66 暗底邻域内聚类纯净蓝/严红词缀文字簇（彻底隔绝沙漠黄/橙岩石）
+        fx_dark_66 = np.uint8(work_masks["max_ch"] <= 66) * 255
+        fx_red_strict = (
+            (work_masks["r"] >= 135)
+            & (cv2.subtract(work_masks["r"], work_masks["g"]) >= 80)
+            & (cv2.subtract(work_masks["r"], work_masks["b"]) >= 80)
+            & (~work_masks["solid_red_bar"])
+        )
+        fx_br_text = np.uint8(work_masks["blue_text"] | fx_red_strict) * 255
+        if is_full_window_scan and ww >= 160 and wh >= 120:
+            edge_x = max(8, int(round(full_ww * 0.012)))
+            edge_top = max(12, int(round(full_wh * 0.035)))
+            edge_bot = max(16, int(round(full_wh * 0.14)))
+            for arr in (fx_dark_66, fx_br_text):
+                arr[:, :edge_x] = 0
+                arr[:, max(0, ww - edge_x) :] = 0
+                arr[:edge_top, :] = 0
+                arr[max(0, wh - edge_bot) :, :] = 0
+        if has_hud_overlap:
+            fx_dark_66[:local_hud_ry, local_hud_rx:] = 0
+            fx_br_text[:local_hud_ry, local_hud_rx:] = 0
+        fx_text_on_dark = cv2.bitwise_and(
+            fx_br_text,
+            cv2.dilate(fx_dark_66, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 7))),
+        )
+        if cv2.countNonZero(fx_text_on_dark) >= 40:
+            tk_fx = cv2.getStructuringElement(cv2.MORPH_RECT, (max(29, full_ww // 45), max(16, full_wh // 48)))
+            fx_closed = cv2.morphologyEx(fx_text_on_dark, cv2.MORPH_CLOSE, tk_fx)
+            fx_contours, _ = cv2.findContours(fx_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            fx_ranked: list[tuple[int, tuple[int, int, int, int]]] = []
+            for cnt in fx_contours:
+                x, y, w_c, h_c = cv2.boundingRect(cnt)
+                if w_c < min_text_w or h_c < min_text_h:
+                    continue
+                if _is_in_hud_exclusion(x + w_c / 2.0 + ox_s, y + h_c / 2.0 + oy_s, x + w_c + ox_s, full_ww, full_wh):
+                    continue
+                px_cnt = int(cv2.countNonZero(fx_text_on_dark[y : y + h_c, x : x + w_c]))
+                if px_cnt < 40:
+                    continue
+                pad_x = max(54, int(round(w_c * 0.28)), int(round(full_ww * 0.13)) if w_c < max(48, int(full_ww * 0.035)) else 0)
+                pad_y = max(30, int(round(h_c * 0.35)), int(round(full_wh * 0.08)) if w_c < max(48, int(full_ww * 0.035)) else 0)
+                fx_cbox = (max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w_c + pad_x), min(wh, y + h_c + pad_y))
+                fx_ranked.append((px_cnt, fx_cbox))
+            fx_ranked.sort(key=lambda item: item[0], reverse=True)
+            micro_body_h_lim = max(28, int(round(full_wh * 0.036)))
+            below_probe_pad = max(48, int(round(full_wh * 0.14)))
+            seen_fx_boxes: set[tuple[int, int, int, int]] = set()
+            for _px_cnt, fx_cbox in fx_ranked[:6]:
+                fx_body = _extract_body_box(
+                    work, fx_cbox, ref_size=(full_ww, full_wh), dark_threshold=66, full_masks=work_masks
+                )
+                if fx_body is None:
+                    continue
+                fbx1, fby1, fbx2, fby2 = fx_body
+                fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                    continue
+                bkey = (fbx1 // 4, fby1 // 4, fbx2 // 4, fby2 // 4)
+                if bkey in seen_fx_boxes:
+                    continue
+                seen_fx_boxes.add(bkey)
+                max_hdr_s = max(32, int(round(full_wh * 0.070)))
+                sub_y1 = max(0, fby1 - max_hdr_s)
+                sub_x1 = max(0, fbx1 - 4)
+                sub_x2 = min(ww, fbx2 + 4)
+                extra_below = below_probe_pad if (fby2 - fby1) <= micro_body_h_lim else 4
+                sub_y2 = min(wh, fby2 + extra_below)
+                if sub_x2 <= sub_x1 or sub_y2 <= sub_y1:
+                    continue
+                sub_patch = work[sub_y1:sub_y2, sub_x1:sub_x2]
+                loc_dm, loc_tm, loc_bm = _card_foreground_mask(sub_patch)
+                fx_dm = np.uint8(np.max(sub_patch, axis=2) <= 66) * 255
+                cand = _evaluate_body_candidate(
+                    fbx1,
+                    fby1,
+                    fbx2,
+                    fby2,
+                    fx_dm,
+                    loc_tm,
+                    loc_bm,
+                    m_ox=sub_x1,
+                    m_oy=sub_y1,
+                    fx_mode=True,
+                    strict_header_dark=True,
+                )
+                if cand is not None:
+                    candidates.append(cand)
+                    if limit == 1 and cand["score"] >= 10.0 and (anchor is None or cand["distanceNorm"] <= 0.16):
+                        break
 
     if not candidates:
         return []

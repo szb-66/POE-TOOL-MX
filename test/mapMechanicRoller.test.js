@@ -8684,3 +8684,134 @@ test('玩法洗词独立浮窗冷启动不等待主界面模块，预览参数�
   `
   execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, windowsHide: true })
 })
+
+test('回归(FB-20261222-B8DB66F4)：亮沙碎石地形+半透明透底庄园卡+光标悬停混沌石Tooltip下精准锁卡与零误检', () => {
+  const pyCheck = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+# 1. 复现 1707x996 窗口模式亮沙地（暮色沙丘）+ 左侧高密碎石暗裂隙 + 顶部 Buff 栏
+W, H = 1707, 996
+rng = np.random.default_rng(20261223)
+bg = np.full((H, W, 3), (33, 111, 153), dtype=np.uint8)
+# 左侧与中上部铺设贴合卡片左边的碎石暗缝（模拟暮色沙丘岩壁，约 38% 暗裂隙 + 45% 黄橙岩面）
+for _ in range(950):
+    rx = int(rng.integers(0, 760))
+    ry = int(rng.integers(50, 900))
+    rw = int(rng.integers(6, 26))
+    rh = int(rng.integers(5, 22))
+    col = (17, 22, 26) if rng.random() < 0.52 else (45, 128, 175)
+    cv2.rectangle(bg, (rx, ry), (min(W, rx + rw), min(H, ry + rh)), col, -1)
+# 顶部 Buff 栏（y=0..64 暗底与图标框）
+bg[0:62, :] = (24, 26, 28)
+for bx in range(40, 1460, 64):
+    cv2.rectangle(bg, (bx, 4), (bx + 44, 48), (42, 95, 130), -1)
+
+# 2. 绘制悬停混沌石弹出的纯黑物品说明 Tooltip（位于通货栏正下方，且含「未鉴定」说明字样）
+tip_x1, tip_y1, tip_w, tip_hh, tip_bh = 644, 338, 496, 32, 92
+tip_x2, tip_by1, tip_by2 = tip_x1 + tip_w, tip_y1 + tip_hh, tip_y1 + tip_hh + tip_bh
+bg[tip_y1:tip_by1, tip_x1:tip_x2] = (34, 40, 44)
+cv2.rectangle(bg, (tip_x1, tip_y1), (tip_x2, tip_y1 + 2), (118, 126, 132), -1)
+cv2.rectangle(bg, (tip_x1, tip_by1 - 2), (tip_x2, tip_by1), (118, 126, 132), -1)
+bg[tip_by1:tip_by2, tip_x1:tip_x2] = (14, 18, 22)
+
+font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 18)
+font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 15)
+pil_neg = Image.fromarray(cv2.cvtColor(bg, cv2.COLOR_BGR2RGB))
+draw_neg = ImageDraw.Draw(pil_neg)
+draw_neg.text((tip_x1 + 205, tip_y1 + 5), '◆混沌石', font=font_title, fill=(195, 185, 165))
+draw_neg.text((tip_x1 + 175, tip_by1 + 8), '堆叠数量: 18 / 20', font=font_body, fill=(210, 210, 210))
+draw_neg.text((tip_x1 + 145, tip_by1 + 34), '重置一件稀有物品上的所有属性', font=font_body, fill=(136, 136, 255))
+draw_neg.text((tip_x1 + 42, tip_by1 + 60), '【混沌石配方】:物品等级60-74的一整套未鉴定金装。', font=font_body, fill=(136, 136, 255))
+neg_frame = cv2.cvtColor(np.array(pil_neg), cv2.COLOR_RGB2BGR)
+
+# 负样本：仅保留碎石地形 + 顶部 Buff 栏 + 混沌石 Tooltip（无庄园卡片）必须零误检
+assert v.locate_mechanic_cards(neg_frame, max_cards=2) == [], '无卡碎石+混沌石Tooltip必须零误检'
+assert v.detect_watchable_mechanic_cards(neg_frame, max_cards=2) == []
+
+# 3. 叠加半透明亮底（BGR=[39,48,56], max_ch=56 > 44）双行金标庄园卡 + 混沌石/重铸石
+pos_frame = neg_frame.copy()
+x1, y1, cw, hh, bh = 742, 111, 356, 50, 124
+x2, by1, by2 = x1 + cw, y1 + hh, y1 + hh + bh
+pos_frame[y1:by1, x1:x2] = (24, 34, 42)
+cv2.rectangle(pos_frame, (x1, y1), (x2, y1 + 3), (26, 166, 208), -1)
+cv2.rectangle(pos_frame, (x1, by1 - 3), (x2, by1), (26, 166, 208), -1)
+cv2.rectangle(pos_frame, (x1 + 6, y1 + 6), (x1 + 36, by1 - 6), (34, 152, 204), -1)
+cv2.rectangle(pos_frame, (x2 - 36, y1 + 6), (x2 - 6, by1 - 6), (34, 152, 204), -1)
+# 半透明正文底（模拟亮沙地 + Tab 小地图叠加透底，max_ch 介于 52~62）
+pos_frame[by1:by2, x1:x2] = (39, 48, 56)
+pos_frame[by1:by2, x1 + 40:x1 + 180] = (41, 52, 62)
+
+pil_p = Image.fromarray(cv2.cvtColor(pos_frame, cv2.COLOR_BGR2RGB))
+draw_p = ImageDraw.Draw(pil_p)
+draw_p.text((x1 + 126, y1 + 3), '缠结 灌木丛', font=font_title, fill=(255, 255, 119))
+draw_p.text((x1 + 136, y1 + 25), '鲜活根须', font=font_title, fill=(255, 255, 119))
+card_lines = [
+    ('由神圣动物守卫', (136, 136, 255)),
+    ('额外生成 3 只稀有 3 阶神圣动物', (218, 162, 62)),
+    ('遭遇战完成时释放的荒林鬼灵提高 66%', (136, 136, 255)),
+    ('神圣动物提供的经验值提高 160%', (136, 136, 255)),
+    ('3 阶神圣动物掉落 4 个额外通货物品', (219, 135, 42)),
+]
+for idx, (txt, col) in enumerate(card_lines):
+    draw_p.text((x1 + 24, by1 + 6 + idx * 22), txt, font=font_body, fill=col)
+pos_frame = cv2.cvtColor(np.array(pil_p), cv2.COLOR_RGB2BGR)
+
+chaos_x, chaos_y = 873, 294
+scour_x, scour_y = 932, 296
+cv2.rectangle(pos_frame, (chaos_x - 5, chaos_y - 5), (chaos_x + 41, chaos_y + 40), (14, 16, 18), -1)
+paste_rgba(pos_frame, icon_map['chaos'], chaos_x, chaos_y, 35)
+cv2.rectangle(pos_frame, (scour_x - 5, scour_y - 5), (scour_x + 40, scour_y + 39), (14, 16, 18), -1)
+paste_rgba(pos_frame, icon_map['scouring'], scour_x, scour_y, 33)
+
+chaos_anchor = (chaos_x + 18, chaos_y + 17)
+engine = v.get_ocr_engine()
+
+# 4a. 光标悬停在混沌石上（全窗 + 首帧 initial_anchor_roi）：必须锁定上方庄园卡而非下方混沌石 Tooltip
+obs_full = v.analyze_mechanic_frame(pos_frame, anchor=chaos_anchor, engine=engine)
+assert obs_full['found'] is True and obs_full['rarity'] == 'rare' and obs_full['unidentified'] is False, obs_full
+assert abs(obs_full['cardRegion']['y'] - y1) <= 12 and abs(obs_full['cardRegion']['height'] - (hh + bh)) <= 16, obs_full['cardRegion']
+assert set(obs_full['currencyKeys']) >= {'chaos', 'scouring'}, obs_full['currencyKeys']
+assert len(obs_full['affixLines']) == 4, obs_full['affixLines']
+
+init_roi = r._compute_initial_anchor_roi(chaos_anchor, W, H)
+assert init_roi is not None
+rx, ry, rw, rh = init_roi
+obs_roi = v.analyze_mechanic_frame(
+    pos_frame[ry:ry+rh, rx:rx+rw],
+    anchor=chaos_anchor,
+    engine=engine,
+    roi_offset=(rx, ry),
+    full_frame_size=(W, H),
+)
+assert obs_roi['found'] is True and obs_roi['rarity'] == 'rare' and obs_roi['unidentified'] is False, obs_roi
+assert set(obs_roi['currencyKeys']) >= {'chaos', 'scouring'}, obs_roi['currencyKeys']
+assert len(obs_roi['affixLines']) == 4, obs_roi['affixLines']
+
+# 4b. 无锚点全图扫描 + watchable 轻感知同样精准检出
+obs_no_anchor = v.analyze_mechanic_frame(pos_frame, anchor=None, engine=engine)
+assert obs_no_anchor['found'] is True and obs_no_anchor['rarity'] == 'rare', obs_no_anchor
+assert set(obs_no_anchor['currencyKeys']) >= {'chaos', 'scouring'}, obs_no_anchor['currencyKeys']
+watch = v.detect_watchable_mechanic_cards(pos_frame, max_cards=2)
+assert len(watch) == 1 and watch[0]['rarity'] == 'rare' and set(watch[0]['currencyKeys']) >= {'chaos', 'scouring'}, watch
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
