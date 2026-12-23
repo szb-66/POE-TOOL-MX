@@ -168,6 +168,7 @@ RATE_LIMIT_MIN_INTERVAL_MS = 28.0
 RATE_LIMIT_BURST_CAPACITY = 18.0
 RATE_LIMIT_REFILL_PER_SEC = 26.0
 DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS = 0.055
+MULTISLOT_RESCAN_SETTLE_SECONDS = 0.015
 CURSOR_PARK_SETTLE_SECONDS = 0.02
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
@@ -2330,13 +2331,35 @@ def _has_enabled_blacklist_rules(rules):
     return any(rule["enabled"] for rule in normalize_blacklist(rules))
 
 
+def _is_visual_occupancy_enabled(config):
+    if not isinstance(config, dict):
+        return False
+    return bool(config.get("visual_occupancy_enabled") or config.get("visualOccupancyEnabled"))
+
+
+def _resolve_requested_extra_columns(inventory):
+    layout = inventory.get("layout", {}) if isinstance(inventory, dict) else {}
+    if not bool(layout.get("extraEnabled", False)):
+        return 0
+    try:
+        return max(1, min(EXTRA_INVENTORY_MAX_COLUMNS, int(layout.get("extraColumns", 1))))
+    except (TypeError, ValueError):
+        return 1
+
+
 def can_use_direct_click(config, pre_screen_summary):
     if not isinstance(config, dict) or not isinstance(pre_screen_summary, dict):
         return False
-    if config.get("speed_mode") != "adaptive":
-        return False
-    if pre_screen_summary.get("mode") != "model":
-        return False
+    visual_occupancy = _is_visual_occupancy_enabled(config)
+    mode = pre_screen_summary.get("mode")
+    if visual_occupancy:
+        if mode not in ("model", "heuristic"):
+            return False
+    else:
+        if config.get("speed_mode") != "adaptive":
+            return False
+        if mode != "model":
+            return False
     if bool(config.get("force_unique_stash", False)):
         return False
     if bool(config.get("statistics_collection_active", False)):
@@ -2497,7 +2520,98 @@ def compute_inventory_park_position(start_x, start_y, width, height, region=None
     return (park_x, park_y)
 
 
-def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=None, region=None):
+def _resolve_visible_screen_bounds(screen, native_bounds):
+    """根据 mss.monitors 推导包含原生背包的屏幕可视边界；无 monitors 时按坐标原点保守校验。"""
+    n_left, n_top, n_right, n_bottom = native_bounds
+    monitors = getattr(screen, "monitors", None) if screen is not None else None
+    if isinstance(monitors, (list, tuple)) and monitors:
+        cx = (n_left + n_right) / 2.0
+        cy = (n_top + n_bottom) / 2.0
+        candidates = monitors[1:] if len(monitors) > 1 else monitors
+        for mon in candidates:
+            if not isinstance(mon, dict):
+                continue
+            ml = int(mon.get("left", 0))
+            mt = int(mon.get("top", 0))
+            mw = int(mon.get("width", 0))
+            mh = int(mon.get("height", 0))
+            if mw > 0 and mh > 0 and ml <= cx < ml + mw and mt <= cy < mt + mh:
+                return (ml, mt, ml + mw, mt + mh)
+        virtual = monitors[0]
+        if isinstance(virtual, dict):
+            vl = int(virtual.get("left", 0))
+            vt = int(virtual.get("top", 0))
+            vw = int(virtual.get("width", 0))
+            vh = int(virtual.get("height", 0))
+            if vw > 0 and vh > 0:
+                return (vl, vt, vl + vw, vt + vh)
+    if n_left >= 0 and n_top >= 0:
+        return (0, 0, None, None)
+    return None
+
+
+def _resolve_inventory_capture_bounds(
+    start_x,
+    start_y,
+    slot_width,
+    slot_height,
+    region=None,
+    extra_columns=0,
+    visible_bounds=None,
+):
+    native_bounds = _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=region)
+    if native_bounds is None:
+        return None, 0
+    n_left, n_top, n_right, n_bottom = native_bounds
+    grid_w = n_right - n_left
+    grid_h = n_bottom - n_top
+    if grid_w <= 0 or grid_h <= 0:
+        return None, 0
+    req_extra = max(0, min(EXTRA_INVENTORY_MAX_COLUMNS, int(extra_columns or 0)))
+    if req_extra <= 0:
+        return native_bounds, 0
+    cell_w = grid_w / float(NATIVE_INVENTORY_COLUMNS)
+    valid_extra = 0
+    for count in range(1, req_extra + 1):
+        cand_left = int(round(n_left - count * cell_w))
+        if visible_bounds is not None:
+            v_left, v_top, v_right, v_bottom = visible_bounds
+            if v_left is not None and cand_left < v_left:
+                break
+            if v_top is not None and n_top < v_top:
+                break
+            if v_right is not None and n_right > v_right:
+                break
+            if v_bottom is not None and n_bottom > v_bottom:
+                break
+        valid_extra = count
+    capture_left = int(round(n_left - valid_extra * cell_w)) if valid_extra > 0 else n_left
+    return (capture_left, n_top, n_right, n_bottom), valid_extra
+
+
+def _resolve_inventory_subgrid_bounds(grid, min_col, min_row, max_col, max_row):
+    native_bounds = _resolve_inventory_bounds(
+        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+    )
+    if native_bounds is None:
+        return None
+    n_left, n_top, n_right, n_bottom = native_bounds
+    grid_w = n_right - n_left
+    grid_h = n_bottom - n_top
+    if grid_w <= 0 or grid_h <= 0:
+        return None
+    cell_w = grid_w / float(NATIVE_INVENTORY_COLUMNS)
+    cell_h = grid_h / float(NATIVE_INVENTORY_ROWS)
+    sub_left = int(round(n_left + min_col * cell_w))
+    sub_right = int(round(n_left + (max_col + 1) * cell_w))
+    sub_top = int(round(n_top + min_row * cell_h))
+    sub_bottom = int(round(n_top + (max_row + 1) * cell_h))
+    if sub_right <= sub_left or sub_bottom <= sub_top:
+        return None
+    return (sub_left, sub_top, sub_right, sub_bottom)
+
+
+def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=None, region=None, extra_columns=0):
     bounds = _resolve_inventory_bounds(start_x, start_y, width, height, region=region)
     if bounds is None:
         return False
@@ -2510,7 +2624,8 @@ def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=N
     cell_h = grid_h / float(NATIVE_INVENTORY_ROWS)
     margin_x = max(12, int(round(cell_w / 2.0)))
     margin_y = max(12, int(round(cell_h / 2.0)))
-    left_guard = left - max(margin_x, int(round(cell_w * 2.2)))
+    extra_guard_cols = max(2.2, float(max(0, int(extra_columns or 0))) + 0.5)
+    left_guard = left - max(margin_x, int(round(cell_w * extra_guard_cols)))
     current = None
     native = getattr(controller, "_native_input", None)
     if native is not None:
@@ -2573,6 +2688,206 @@ def _copy_slot(controller, ctrl_held=False, slot_expected_non_empty=False, had_r
         except TypeError:
             return controller.copy_item_text()
     return controller.copy_item_text()
+
+
+def _find_potential_multislot_neighbors(col, row, remaining_targets, phase_col_min, phase_col_max, excluded_slots=None):
+    """查找与 (col, row) 同相且可能属于同一件多占格装备（最大 2×4）的后续待点格。"""
+    excluded = excluded_slots or ()
+    neighbors = []
+    has_excluded_above = any((col, r) in excluded for r in range(max(0, row - 3), row))
+    for dc in (0, 1):
+        nc = col + dc
+        if nc < phase_col_min or nc > phase_col_max:
+            continue
+        row_start = max(0, row - 3) if (dc == 1 and has_excluded_above) else row
+        row_end = min(NATIVE_INVENTORY_ROWS, row + 4)
+        for nr in range(row_start, row_end):
+            if dc == 0 and nr <= row:
+                continue
+            if (nc, nr) in remaining_targets:
+                neighbors.append((nc, nr))
+    return neighbors
+
+
+def _rescan_cleared_multislot_neighbors(config, clicked_slot, remaining_targets, phase_col_min, phase_col_max, excluded_slots=None):
+    """点击某有物品格后，若同相存在疑似多占格相邻待点格，做一次极快局部复扫返回已变为空格的坐标集合。"""
+    col, row = clicked_slot
+    neighbors = _find_potential_multislot_neighbors(
+        col, row, remaining_targets, phase_col_min, phase_col_max, excluded_slots=excluded_slots
+    )
+    if not neighbors:
+        return set()
+    if not is_running or not is_game_foreground():
+        return set()
+    time.sleep(MULTISLOT_RESCAN_SETTLE_SECONDS)
+    if not is_running or not is_game_foreground():
+        return set()
+    tail_threshold = _resolve_tail_empty_threshold(config)
+    neighbor_set = set(neighbors)
+    if classify_inventory_subgrid_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_SUBGRID_EMPTY_SLOTS:
+        empty, summary = classify_inventory_subgrid_empty_slots(
+            config, neighbors, threshold_override=tail_threshold
+        )
+        return (empty & neighbor_set) if summary.get("mode") in ("model", "heuristic") else set()
+    if classify_inventory_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_EMPTY_SLOTS:
+        rescan_model_cfg = dict(config.get("emptySlotModel") or {})
+        rescan_model_cfg["threshold"] = tail_threshold
+        rescan_cfg = {**config, "emptySlotModel": rescan_model_cfg}
+        empty, summary = classify_inventory_empty_slots(rescan_cfg)
+        return (empty & neighbor_set) if summary.get("mode") in ("model", "heuristic") else set()
+    empty, summary = classify_inventory_subgrid_empty_slots(
+        config, neighbors, threshold_override=tail_threshold
+    )
+    return (empty & neighbor_set) if summary.get("mode") in ("model", "heuristic") else set()
+
+
+def _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
+    if phase_index <= 0 or column >= 0:
+        return False
+    classified_extra = pre_screen_summary.get("extraColumnsClassified") if isinstance(pre_screen_summary, dict) else None
+    if classified_extra is None:
+        return False
+    return column < -int(classified_extra)
+
+
+def _run_visual_direct_click_all_phases(
+    config,
+    controller,
+    scan_phases,
+    start_x,
+    start_y,
+    width,
+    height,
+    empty_slots,
+    pre_screen_summary,
+    total_slots,
+    stats,
+    adaptive,
+    region=None,
+    requested_extra=0,
+):
+    grid = {
+        "start_x": start_x,
+        "start_y": start_y,
+        "slot_w": width,
+        "slot_h": height,
+        "region": _normalize_inventory_region(region),
+    }
+    clicked_slots = []
+    tail_retries = 0
+    for phase_index, phase in enumerate(scan_phases):
+        if not phase:
+            continue
+        phase_col_min = min(entry["column"] for entry in phase)
+        phase_col_max = max(entry["column"] for entry in phase)
+        excluded_set = {(entry["column"], entry["row"]) for entry in phase if entry["excluded"]}
+        phase_targets = []
+        skipped_empty_in_phase = 0
+        skipped_oob_in_phase = 0
+        for target in phase:
+            if target["excluded"]:
+                continue
+            column, row = target["column"], target["row"]
+            if _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
+                skipped_oob_in_phase += 1
+                continue
+            if (column, row) in empty_slots:
+                skipped_empty_in_phase += 1
+                continue
+            phase_targets.append((column, row))
+        if skipped_empty_in_phase > 0 or skipped_oob_in_phase > 0:
+            stats["emptySlots"] += skipped_empty_in_phase
+            stats["scannedSlots"] += skipped_empty_in_phase + skipped_oob_in_phase
+            emit_progress(stats, total_slots)
+
+        remaining_targets = set(phase_targets)
+        visited_or_skipped = set()
+        for column, row in phase_targets:
+            if (column, row) in visited_or_skipped:
+                continue
+            if not is_running:
+                return False, runtime_stop_reason or "user-stopped", tail_retries
+            if not is_game_foreground():
+                return False, "game-not-foreground", tail_retries
+            visited_or_skipped.add((column, row))
+            remaining_targets.discard((column, row))
+            x, y = _compute_inventory_slot_center(grid, column, row)
+            if not _move_slot(controller, x, y):
+                if not is_running:
+                    return False, runtime_stop_reason or "user-stopped", tail_retries
+                stats["unreadableSlots"] += 1
+                stats["scannedSlots"] += 1
+                emit_progress(stats, total_slots)
+                continue
+            click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
+            if not click_fn():
+                stats["scannedSlots"] += 1
+                emit_progress(stats, total_slots)
+                return False, runtime_stop_reason or "transfer-unconfirmed", tail_retries
+            if adaptive is None:
+                time.sleep(STASH_SETTLE_SECONDS)
+            clicked_slots.append((column, row))
+            stats["stashedSlots"] += 1
+            stats["scannedSlots"] += 1
+            if adaptive is not None:
+                adaptive.record_direct_click_success()
+            emit_progress(stats, total_slots)
+
+            if remaining_targets:
+                cleared = _rescan_cleared_multislot_neighbors(
+                    config, (column, row), remaining_targets, phase_col_min, phase_col_max, excluded_slots=excluded_set
+                )
+                if cleared:
+                    for cleared_slot in cleared:
+                        visited_or_skipped.add(cleared_slot)
+                        remaining_targets.discard(cleared_slot)
+                    stats["skippedOccupiedSlots"] += len(cleared)
+                    stats["scannedSlots"] += len(cleared)
+                    emit_progress(stats, total_slots)
+
+    # 尾帧 1 轮残余复核补点（同样覆盖原生与额外背包，不受连续空格早停截断）
+    if clicked_slots:
+        if not is_running:
+            return False, runtime_stop_reason or "user-stopped", tail_retries
+        if not is_game_foreground():
+            return False, "game-not-foreground", tail_retries
+        _park_cursor_outside_inventory(
+            start_x, start_y, width, height, controller,
+            region=grid["region"], extra_columns=requested_extra,
+        )
+        time.sleep(max(DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS, STASH_SETTLE_SECONDS * 3.0))
+        if not is_running:
+            return False, runtime_stop_reason or "user-stopped", tail_retries
+        if not is_game_foreground():
+            return False, "game-not-foreground", tail_retries
+        tail_threshold = _resolve_tail_empty_threshold(config)
+        tail_model_config = dict(config.get("emptySlotModel") or {})
+        tail_model_config["threshold"] = tail_threshold
+        tail_config = {**config, "emptySlotModel": tail_model_config}
+        tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
+        if tail_summary.get("mode") in ("model", "heuristic"):
+            residual = [slot for slot in clicked_slots if slot not in tail_empty]
+            if residual:
+                if adaptive is not None:
+                    adaptive.record_anomaly("tail-residual")
+                retry_delay = adaptive.move_delay_seconds() if adaptive is not None else None
+                tail_retries = len(residual)
+                for column, row in residual:
+                    if not is_running:
+                        return False, runtime_stop_reason or "user-stopped", tail_retries
+                    if not is_game_foreground():
+                        return False, "game-not-foreground", tail_retries
+                    x, y = _compute_inventory_slot_center(grid, column, row)
+                    if not _move_slot(controller, x, y, delay_seconds=retry_delay):
+                        if not is_running:
+                            return False, runtime_stop_reason or "user-stopped", tail_retries
+                        continue
+                    click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
+                    if not click_fn():
+                        return False, runtime_stop_reason or "transfer-unconfirmed", tail_retries
+                    if adaptive is None:
+                        time.sleep(STASH_SETTLE_SECONDS)
+    return True, "", tail_retries
 
 
 def _run_direct_click_native_phase(
@@ -2696,6 +3011,7 @@ def run_stash(config):
         return abort("game-not-foreground", stats)
     controller = InputController(config)
     speed_mode = "adaptive" if config.get("speed_mode") == "adaptive" else "fixed"
+    visual_occupancy_enabled = _is_visual_occupancy_enabled(config)
     adaptive = None
     if speed_mode == "adaptive" and getattr(controller, "_initialized", False):
         adaptive = AdaptiveSpeedController(
@@ -2709,6 +3025,7 @@ def run_stash(config):
     grid = _resolve_inventory_grid(inventory)
     start_x, start_y = grid["start_x"], grid["start_y"]
     width, height = grid["slot_w"], grid["slot_h"]
+    requested_extra = _resolve_requested_extra_columns(inventory)
     rules = config.get("blacklist", [])
     force_unique_stash = bool(config.get("force_unique_stash", False))
     item_footprints = inventory.get("itemFootprints", {})
@@ -2722,20 +3039,65 @@ def run_stash(config):
     pre_screen_summary = {"mode": "fallback"}
     try:
         weights_path = str((config.get("emptySlotModel") or {}).get("weightsPath") or "")
-        if speed_mode == "adaptive" and weights_path and ((grid["region"] is not None) or (width > 0 and height > 0)):
-            _park_cursor_outside_inventory(start_x, start_y, width, height, controller, region=grid["region"])
+        has_valid_grid = (grid["region"] is not None) or (width > 0 and height > 0)
+        should_prescreen = has_valid_grid and (visual_occupancy_enabled or (speed_mode == "adaptive" and bool(weights_path)))
+        if should_prescreen:
+            _park_cursor_outside_inventory(
+                start_x, start_y, width, height, controller,
+                region=grid["region"], extra_columns=requested_extra if visual_occupancy_enabled else 0,
+            )
             if not is_running:
                 return abort(runtime_stop_reason or "user-stopped", stats)
             if not is_game_foreground():
                 return abort("game-not-foreground", stats)
             model_empty_slots, pre_screen_summary = classify_inventory_empty_slots(config)
 
+        visual_prescreen_ok = pre_screen_summary.get("mode") in ("model", "heuristic")
+        use_direct_click = can_use_direct_click(config, pre_screen_summary)
+
+        # 视觉判空开启且全盘识别为 0 个非保护有物品格：无需按 Ctrl 或移动点击，直接快速结束本轮入库。
+        if visual_occupancy_enabled and visual_prescreen_ok:
+            visual_target_count = 0
+            visual_empty_count = 0
+            for phase_index, phase in enumerate(scan_phases):
+                for target in phase:
+                    if target["excluded"]:
+                        continue
+                    column, row = target["column"], target["row"]
+                    if _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
+                        continue
+                    if (column, row) in model_empty_slots:
+                        visual_empty_count += 1
+                    else:
+                        visual_target_count += 1
+            if visual_target_count == 0:
+                stats["emptySlots"] = visual_empty_count
+                stats["scannedSlots"] = total_slots
+                stats["progress"] = 100
+                emit_progress(stats, total_slots)
+                extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=use_direct_click, tail_retries=0)} if adaptive is not None else {}
+                emit("stash-completed", **stats, **extra)
+                return 0
+
         # 整轮持续持有 Ctrl（仅对真实初始化的 InputController 生效，保持旧单测 mock 兼容）
         if getattr(controller, "_initialized", False) and hasattr(controller, "hold_ctrl_session"):
             if not controller.hold_ctrl_session():
                 return abort(runtime_stop_reason or "transfer-unconfirmed", stats)
 
-        use_direct_click = can_use_direct_click(config, pre_screen_summary)
+        if visual_occupancy_enabled and use_direct_click:
+            direct_click_used = True
+            ok, reason, tail_retries = _run_visual_direct_click_all_phases(
+                config, controller, scan_phases, start_x, start_y, width, height,
+                model_empty_slots, pre_screen_summary, total_slots, stats, adaptive,
+                region=grid["region"], requested_extra=requested_extra,
+            )
+            if not ok:
+                return abort(reason, stats)
+            stats["progress"] = 100
+            extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=True, tail_retries=tail_retries)} if adaptive is not None else {}
+            emit("stash-completed", **stats, **extra)
+            return 0
+
         last_copied_text = ""
 
         prescreened_empty_streak = 0
@@ -2771,24 +3133,51 @@ def run_stash(config):
             ambiguous_slots = {
                 (entry["column"], entry["row"]) for entry in phase if entry["excluded"]
             }
+            phase_visually_classified = (
+                visual_prescreen_ok if visual_occupancy_enabled else (phase_index == 0 and pre_screen_summary.get("mode") == "model")
+            )
+            phase_col_min = min((entry["column"] for entry in phase), default=0)
+            phase_col_max = max((entry["column"] for entry in phase), default=0)
+            excluded_set = set(ambiguous_slots)
+            remaining_targets = {
+                (entry["column"], entry["row"])
+                for entry in phase
+                if (
+                    not entry["excluded"]
+                    and not (visual_occupancy_enabled and _is_extra_slot_out_of_bounds(entry["column"], phase_index, pre_screen_summary))
+                    and not (phase_visually_classified and (entry["column"], entry["row"]) in model_empty_slots)
+                )
+            }
             if phase_index > 0:
                 _flush_interrupted_empty_streak()
             for target in phase:
                 if target["excluded"]:
-                    _flush_interrupted_empty_streak()
+                    if not visual_occupancy_enabled:
+                        _flush_interrupted_empty_streak()
                     continue
                 if not is_running:
                     return abort(runtime_stop_reason or "user-stopped", stats)
                 if not is_game_foreground():
                     return abort("game-not-foreground", stats)
                 column, row = target["column"], target["row"]
+                if visual_occupancy_enabled and _is_extra_slot_out_of_bounds(column, phase_index, pre_screen_summary):
+                    stats["scannedSlots"] += 1
+                    emit_progress(stats, total_slots)
+                    continue
                 if (column, row) in resolved_slots:
-                    _flush_interrupted_empty_streak()
+                    remaining_targets.discard((column, row))
+                    if not visual_occupancy_enabled:
+                        _flush_interrupted_empty_streak()
                     stats["skippedOccupiedSlots"] += 1
                     stats["scannedSlots"] += 1
                     emit_progress(stats, total_slots)
                     continue
-                if phase_index == 0 and pre_screen_summary.get("mode") == "model" and (column, row) in model_empty_slots:
+                if phase_visually_classified and (column, row) in model_empty_slots:
+                    if visual_occupancy_enabled:
+                        stats["emptySlots"] += 1
+                        stats["scannedSlots"] += 1
+                        emit_progress(stats, total_slots)
+                        continue
                     prescreened_empty_streak += 1
                     consecutive_empty_slots = prescreened_empty_streak + copy_empty_streak
                     stats["scannedSlots"] += 1
@@ -2804,10 +3193,12 @@ def run_stash(config):
                     emit_progress(stats, total_slots)
                     continue
 
+                remaining_targets.discard((column, row))
                 x, y = _compute_inventory_slot_center(grid, column, row)
                 copy_status = "unreadable"
                 handled_item = None
-                slot_expected_non_empty = (phase_index == 0 and pre_screen_summary.get("mode") == "model" and (column, row) not in model_empty_slots)
+                item_transferred = False
+                slot_expected_non_empty = (phase_visually_classified and (column, row) not in model_empty_slots)
                 ctrl_held = bool(getattr(controller, "ctrl_session_held", False))
                 if not _move_slot(controller, x, y):
                     stats["unreadableSlots"] += 1
@@ -2904,12 +3295,34 @@ def run_stash(config):
                                 tracked_item["zhName"] = item["originalHeader"]["name"]
                             emit("stash-item-transferred", item=tracked_item)
                             handled_item = item
+                            item_transferred = True
                 if not is_running:
                     return abort(runtime_stop_reason or "user-stopped", stats)
                 if handled_item:
                     footprint = resolve_item_footprint(handled_item, item_footprints)
-                    resolved_slots.update(resolved_footprint_slots(
-                        target, footprint, phase, ambiguous_slots))
+                    resolved = resolved_footprint_slots(target, footprint, phase, ambiguous_slots)
+                    resolved_slots.update(resolved)
+                    remaining_targets.difference_update(resolved)
+                    if (
+                        visual_occupancy_enabled
+                        and item_transferred
+                        and phase_visually_classified
+                        and remaining_targets
+                        and not resolved
+                        and not (footprint and footprint.get("width") == 1 and footprint.get("height") == 1)
+                    ):
+                        cleared = _rescan_cleared_multislot_neighbors(
+                            config, (column, row), remaining_targets, phase_col_min, phase_col_max, excluded_slots=excluded_set
+                        )
+                        if cleared:
+                            resolved_slots.update(cleared)
+                            remaining_targets.difference_update(cleared)
+                if visual_occupancy_enabled:
+                    if copy_status == "empty":
+                        stats["emptySlots"] += 1
+                    stats["scannedSlots"] += 1
+                    emit_progress(stats, total_slots)
+                    continue
                 if copy_status == "empty":
                     copy_empty_streak += 1
                     consecutive_empty_slots = prescreened_empty_streak + copy_empty_streak
@@ -2977,26 +3390,117 @@ def _scan_item(target, parsed, fingerprint, catalog, footprint=None, selectable=
 EMPTY_SLOT_MODEL_LABELS = ("highlighted", "dimmed", "empty")
 
 
-def _capture_inventory_grid(start_x, start_y, slot_width, slot_height, region=None):
+def _capture_inventory_box(bounds, screen=None):
     ensure_scan_vision_dependencies()
-    bounds = _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=region)
     if bounds is None:
         raise RuntimeError("inventory-capture-invalid")
     left, top, right, bottom = bounds
-    capture_width = right - left
-    capture_height = bottom - top
+    capture_width = int(right - left)
+    capture_height = int(bottom - top)
     if capture_width <= 0 or capture_height <= 0:
         raise RuntimeError("inventory-capture-invalid")
-    with mss_capture_context() as screen:
+    if screen is not None:
         shot = screen.grab({
-            "left": left, "top": top,
+            "left": int(left), "top": int(top),
             "width": capture_width, "height": capture_height
         })
+    else:
+        with mss_capture_context() as active_screen:
+            shot = active_screen.grab({
+                "left": int(left), "top": int(top),
+                "width": capture_width, "height": capture_height
+            })
     frame = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
     image = np.ascontiguousarray(frame[:, :, :3])
     if image is None or not image.size:
         raise RuntimeError("inventory-capture-empty")
     return image
+
+
+def _capture_inventory_grid(start_x, start_y, slot_width, slot_height, region=None):
+    ensure_scan_vision_dependencies()
+    bounds = _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=region)
+    return _capture_inventory_box(bounds)
+
+
+def _capture_inventory_grid_extended(start_x, start_y, slot_width, slot_height, region=None, extra_columns=0):
+    ensure_scan_vision_dependencies()
+    native_bounds = _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=region)
+    if native_bounds is None:
+        raise RuntimeError("inventory-capture-invalid")
+    if int(extra_columns or 0) <= 0:
+        return _capture_inventory_box(native_bounds), 0
+    with mss_capture_context() as screen:
+        visible_bounds = _resolve_visible_screen_bounds(screen, native_bounds)
+        capture_bounds, valid_extra = _resolve_inventory_capture_bounds(
+            start_x, start_y, slot_width, slot_height,
+            region=region, extra_columns=extra_columns, visible_bounds=visible_bounds,
+        )
+        image = _capture_inventory_box(capture_bounds, screen=screen)
+    return image, valid_extra
+
+
+def _extract_grid_tiles_safe(image, columns, rows, margin_ratio=0.08, order="column-major"):
+    try:
+        from slot_highlight_classifier import extract_grid_tiles
+        return extract_grid_tiles(image, columns, rows, margin_ratio=margin_ratio, order=order)
+    except Exception:
+        pass
+    height, width = int(image.shape[0]), int(image.shape[1])
+    coords = (
+        ((column, row) for column in range(columns) for row in range(rows))
+        if order == "column-major"
+        else ((column, row) for row in range(rows) for column in range(columns))
+    )
+    tiles = []
+    for column, row in coords:
+        x0 = int(round(column * width / columns))
+        x1 = int(round((column + 1) * width / columns))
+        y0 = int(round(row * height / rows))
+        y1 = int(round((row + 1) * height / rows))
+        cell_w = max(1, x1 - x0)
+        cell_h = max(1, y1 - y0)
+        margin_x = max(1, int(round(cell_w * margin_ratio))) if cell_w > 2 else 0
+        margin_y = max(1, int(round(cell_h * margin_ratio))) if cell_h > 2 else 0
+        ix0 = min(x1 - 1, x0 + margin_x) if x1 > x0 else x0
+        ix1 = max(ix0 + 1, x1 - margin_x) if x1 > x0 else x1
+        iy0 = min(y1 - 1, y0 + margin_y) if y1 > y0 else y0
+        iy1 = max(iy0 + 1, y1 - margin_y) if y1 > y0 else y1
+        tile = image[iy0:iy1, ix0:ix1, :3]
+        if tile.size == 0:
+            raise RuntimeError("grid-tile-empty")
+        tiles.append({"column": column, "row": row, "bounds": (x0, y0, x1, y1), "image": tile})
+    return tiles
+
+
+def _classify_empty_slots_heuristic(image, columns, rows, col_offset=0, row_offset=0):
+    """模型权重异常缺失时的保守视觉像素启发式判空：仅将极暗、无彩度、无纹理的纯空格判空，不确定一律视作非空。"""
+    tiles = _extract_grid_tiles_safe(image, columns, rows, margin_ratio=0.08, order="column-major")
+    empty_slots = set()
+    for tile in tiles:
+        arr = np.asarray(tile["image"], dtype=np.float32) * (1.0 / 255.0)
+        if arr.ndim != 3 or arr.shape[2] < 3 or arr.shape[0] <= 0 or arr.shape[1] <= 0:
+            continue
+        if arr.shape[0] > 4 and arr.shape[1] > 4:
+            arr = arr[1:-1, 1:-1, :3]
+        else:
+            arr = arr[:, :, :3]
+        b, g, r = arr[..., 0], arr[..., 1], arr[..., 2]
+        cmax = np.maximum(np.maximum(r, g), b)
+        cmin = np.minimum(np.minimum(r, g), b)
+        chroma = cmax - cmin
+        luma = 0.114 * b + 0.587 * g + 0.299 * r
+        l_flat = luma.reshape(-1)
+        c_flat = chroma.reshape(-1)
+        l_mean = float(l_flat.mean())
+        l_std = float(l_flat.std())
+        l_q90 = float(np.percentile(l_flat, 90))
+        c_q90 = float(np.percentile(c_flat, 90))
+        gx = float(np.abs(np.diff(luma, axis=1)).mean()) if luma.shape[1] > 1 else 0.0
+        gy = float(np.abs(np.diff(luma, axis=0)).mean()) if luma.shape[0] > 1 else 0.0
+        if l_mean < 0.085 and l_q90 < 0.14 and c_q90 < 0.06 and l_std < 0.035 and (gx + gy) < 0.045:
+            empty_slots.add((int(tile["column"]) + col_offset, int(tile["row"]) + row_offset))
+    return empty_slots
 
 
 def select_high_confidence_empty_slots(probabilities, threshold):
@@ -3012,6 +3516,9 @@ def select_high_confidence_empty_slots(probabilities, threshold):
 
 def classify_inventory_empty_slots(config, capture_image=None, classifier_factory=None, threshold_override=None):
     ensure_scan_vision_dependencies()
+    visual_occupancy = _is_visual_occupancy_enabled(config)
+    inventory = config.get("inventory", {}) if isinstance(config, dict) else {}
+    requested_extra = _resolve_requested_extra_columns(inventory) if visual_occupancy else 0
     model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
     threshold = float(
         threshold_override
@@ -3024,38 +3531,106 @@ def classify_inventory_empty_slots(config, capture_image=None, classifier_factor
         "fallbackReason": "model-config-missing"
     }
     weights_path = str(model_config.get("weightsPath") or model_config.get("modelPath") or "")
+    if visual_occupancy and not weights_path:
+        try:
+            from slot_highlight_classifier import default_weights_path
+            candidate = default_weights_path()
+            if candidate and os.path.isfile(candidate):
+                weights_path = candidate
+        except Exception:
+            pass
     try:
+        classifier = None
+        model_fallback_reason = ""
         if not weights_path:
-            return set(), summary
-        if not os.path.isfile(weights_path):
-            summary["fallbackReason"] = "model-file-missing"
-            return set(), summary
-        from slot_highlight_classifier import classify_empty_slots, load_classifier
-        classifier = (classifier_factory or load_classifier)(weights_path)
-        summary["modelVersion"] = str(getattr(classifier, "version", "") or "")
-        inventory = config.get("inventory", {})
-        grid = _resolve_inventory_grid(inventory)
-        if capture_image is None:
-            image = _capture_inventory_grid(
-                grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
-                region=grid["region"],
-            )
+            model_fallback_reason = "model-config-missing"
+            if not visual_occupancy:
+                return set(), summary
+        elif not os.path.isfile(weights_path):
+            model_fallback_reason = "model-file-missing"
+            if not visual_occupancy:
+                summary["fallbackReason"] = model_fallback_reason
+                return set(), summary
         else:
             try:
-                image = capture_image(
+                from slot_highlight_classifier import classify_empty_slots, load_classifier
+                classifier = (classifier_factory or load_classifier)(weights_path)
+                summary["modelVersion"] = str(getattr(classifier, "version", "") or "")
+            except Exception as model_exc:
+                reason = str(model_exc)
+                if "weights-contract" in reason:
+                    model_fallback_reason = "model-contract-invalid"
+                elif "weights-file-missing" in reason:
+                    model_fallback_reason = "model-file-missing"
+                else:
+                    model_fallback_reason = "model-inference-failed"
+                if not visual_occupancy:
+                    summary["fallbackReason"] = model_fallback_reason
+                    return set(), summary
+
+        grid = _resolve_inventory_grid(inventory)
+        valid_extra = 0
+        if capture_image is None:
+            if requested_extra > 0:
+                image, valid_extra = _capture_inventory_grid_extended(
+                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                    region=grid["region"], extra_columns=requested_extra,
+                )
+            else:
+                image = _capture_inventory_grid(
                     grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
                     region=grid["region"],
                 )
-            except TypeError:
-                image = capture_image(
-                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
-                )
-        _probabilities, skipped = classify_empty_slots(
-            image, NATIVE_INVENTORY_COLUMNS, NATIVE_INVENTORY_ROWS, classifier,
-            empty_threshold=threshold, order="column-major",
+        else:
+            captured = None
+            if requested_extra > 0:
+                try:
+                    captured = capture_image(
+                        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                        region=grid["region"], extra_columns=requested_extra,
+                    )
+                except TypeError:
+                    captured = None
+            if captured is None:
+                try:
+                    captured = capture_image(
+                        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                        region=grid["region"],
+                    )
+                except TypeError:
+                    captured = capture_image(
+                        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                    )
+            if isinstance(captured, tuple) and len(captured) == 2:
+                image, valid_extra = captured[0], int(captured[1])
+            else:
+                image = captured
+                valid_extra = requested_extra
+
+        total_columns = NATIVE_INVENTORY_COLUMNS + max(0, int(valid_extra))
+        if classifier is not None:
+            from slot_highlight_classifier import classify_empty_slots
+            _probabilities, raw_skipped = classify_empty_slots(
+                image, total_columns, NATIVE_INVENTORY_ROWS, classifier,
+                empty_threshold=threshold, order="column-major",
+            )
+            skipped = {(col - valid_extra, row) for col, row in raw_skipped}
+            summary.update({
+                "mode": "model",
+                "skippedModelEmpty": len(skipped),
+                "fallbackReason": "",
+                **({"extraColumnsRequested": requested_extra, "extraColumnsClassified": valid_extra} if requested_extra > 0 else {}),
+            })
+            return skipped, summary
+
+        skipped = _classify_empty_slots_heuristic(
+            image, total_columns, NATIVE_INVENTORY_ROWS, col_offset=-valid_extra
         )
         summary.update({
-            "mode": "model", "skippedModelEmpty": len(skipped), "fallbackReason": ""
+            "mode": "heuristic",
+            "skippedModelEmpty": len(skipped),
+            "fallbackReason": model_fallback_reason or "model-file-missing",
+            **({"extraColumnsRequested": requested_extra, "extraColumnsClassified": valid_extra} if requested_extra > 0 else {}),
         })
         return skipped, summary
     except Exception as exc:
@@ -3069,6 +3644,87 @@ def classify_inventory_empty_slots(config, capture_image=None, classifier_factor
         else:
             summary["fallbackReason"] = "model-inference-failed"
         return set(), summary
+
+
+def classify_inventory_subgrid_empty_slots(
+    config,
+    slots,
+    capture_box=None,
+    classifier_factory=None,
+    threshold_override=None,
+):
+    """仅截取待复核相邻格子的最小包围盒（至多 2×4），极快刷新局部判空状态。"""
+    slot_set = {(int(c), int(r)) for c, r in (slots or ())}
+    if not slot_set:
+        return set(), {"mode": "fallback", "fallbackReason": "no-slots"}
+    ensure_scan_vision_dependencies()
+    inventory = config.get("inventory", {}) if isinstance(config, dict) else {}
+    grid = _resolve_inventory_grid(inventory)
+    min_c = min(c for c, _ in slot_set)
+    max_c = max(c for c, _ in slot_set)
+    min_r = min(r for _, r in slot_set)
+    max_r = max(r for _, r in slot_set)
+    cols = max_c - min_c + 1
+    rows = max_r - min_r + 1
+    sub_bounds = _resolve_inventory_subgrid_bounds(grid, min_c, min_r, max_c, max_r)
+    if sub_bounds is None:
+        return set(), {"mode": "fallback", "fallbackReason": "model-capture-failed"}
+    threshold = float(
+        threshold_override if threshold_override is not None else _resolve_tail_empty_threshold(config)
+    )
+    model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
+    weights_path = str(model_config.get("weightsPath") or model_config.get("modelPath") or "")
+    classifier = None
+    if not weights_path:
+        try:
+            from slot_highlight_classifier import default_weights_path
+            candidate = default_weights_path()
+            if candidate and os.path.isfile(candidate):
+                weights_path = candidate
+        except Exception:
+            pass
+    if weights_path and (classifier_factory is not None or os.path.isfile(weights_path)):
+        try:
+            from slot_highlight_classifier import load_classifier
+            classifier = (classifier_factory or load_classifier)(weights_path)
+        except Exception:
+            classifier = None
+    try:
+        if capture_box is not None:
+            image = capture_box(sub_bounds)
+        else:
+            with mss_capture_context() as screen:
+                native_bounds = _resolve_inventory_bounds(
+                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+                )
+                visible = _resolve_visible_screen_bounds(screen, native_bounds) if native_bounds else None
+                if visible is not None:
+                    v_left, v_top, v_right, v_bottom = visible
+                    if (
+                        (v_left is not None and sub_bounds[0] < v_left)
+                        or (v_top is not None and sub_bounds[1] < v_top)
+                        or (v_right is not None and sub_bounds[2] > v_right)
+                        or (v_bottom is not None and sub_bounds[3] > v_bottom)
+                    ):
+                        return set(), {"mode": "fallback", "fallbackReason": "subgrid-out-of-bounds"}
+                image = _capture_inventory_box(sub_bounds, screen=screen)
+        if classifier is not None:
+            from slot_highlight_classifier import classify_empty_slots
+            _probs, raw_empty = classify_empty_slots(
+                image, cols, rows, classifier, empty_threshold=threshold, order="column-major"
+            )
+            empty = {(c + min_c, r + min_r) for c, r in raw_empty} & slot_set
+            return empty, {"mode": "model", "skippedModelEmpty": len(empty)}
+        empty = _classify_empty_slots_heuristic(
+            image, cols, rows, col_offset=min_c, row_offset=min_r
+        ) & slot_set
+        return empty, {"mode": "heuristic", "skippedModelEmpty": len(empty)}
+    except Exception:
+        return set(), {"mode": "fallback", "fallbackReason": "subgrid-rescan-failed"}
+
+
+_DEFAULT_CLASSIFY_INVENTORY_EMPTY_SLOTS = classify_inventory_empty_slots
+_DEFAULT_CLASSIFY_INVENTORY_SUBGRID_EMPTY_SLOTS = classify_inventory_subgrid_empty_slots
 
 
 def _unknown_components(items):

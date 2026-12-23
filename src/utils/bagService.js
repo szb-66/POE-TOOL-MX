@@ -47,6 +47,7 @@ function currentConfig(overrides = {}) {
   const { inventory, operationDelayMs, fixedTiming, ...bagOverrides } = overrides
   return buildBagRuntimeConfig({
     forceUniqueStash: bagStore.forceUniqueStash,
+    visualOccupancyEnabled: bagStore.visualOccupancyEnabled,
     speedMode: bagStore.speedMode,
     templates: bagStore.templates,
     matchThreshold: bagStore.matchThreshold,
@@ -77,6 +78,7 @@ export function updateBagRuntimeConfig(patch = {}) {
     if ('blacklist' in patch) bagStore.setBlacklist(patch.blacklist)
     if ('inventoryLayout' in patch) bagStore.setInventoryLayout(patch.inventoryLayout)
     if ('forceUniqueStash' in patch) bagStore.setForceUniqueStash(patch.forceUniqueStash)
+    if ('visualOccupancyEnabled' in patch) bagStore.setVisualOccupancyEnabled(patch.visualOccupancyEnabled)
     if ('speedMode' in patch) bagStore.setSpeedMode(patch.speedMode)
     if ('moduleEnabled' in patch) bagStore.setModuleEnabled(patch.moduleEnabled)
     if ('allflameReceiverEnabled' in patch) bagStore.setAllflameReceiverEnabled(patch.allflameReceiverEnabled)

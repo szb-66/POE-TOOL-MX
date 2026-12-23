@@ -141,12 +141,13 @@ export const hasEnabledBlacklistRules = (blacklist = []) => {
 
 export const canUseDirectClickStash = ({
   speedMode = 'adaptive',
+  visualOccupancyEnabled = false,
   forceUniqueStash = false,
   blacklist = [],
   statisticsCollectionActive = false,
   emptySlotModelAvailable = false
 } = {}) => (
-  speedMode === 'adaptive' &&
+  (speedMode === 'adaptive' || Boolean(visualOccupancyEnabled)) &&
   Boolean(emptySlotModelAvailable) &&
   !forceUniqueStash &&
   !statisticsCollectionActive &&
@@ -169,6 +170,7 @@ export const buildStashRunSnapshot = (latestConfig = {}, {
   const frozen = structuredClone(latestConfig || {})
   const speedMode = frozen.speed_mode === 'fixed' ? 'fixed' : 'adaptive'
   frozen.speed_mode = speedMode
+  frozen.visual_occupancy_enabled = Boolean(frozen.visual_occupancy_enabled ?? frozen.visualOccupancyEnabled)
   frozen.statistics_collection_active = Boolean(statisticsCollectionActive)
   frozen.environment_key = String(environmentKey || 'default')
   frozen.adaptive_profile = adaptiveProfile && typeof adaptiveProfile === 'object' ? structuredClone(adaptiveProfile) : null

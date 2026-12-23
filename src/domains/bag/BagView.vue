@@ -55,6 +55,17 @@
                 <el-form-item class="module-summary-item">
                   <template #label>
                     <span class="label-with-help">
+                      视觉判空
+                      <el-tooltip content="开启后先通过画面识别背包内有物品的非保护格并逐一存入，不受连续空格数量限制；关闭后按「设置 → 连续空格判空阈值」提前停止（若你习惯把不存的杂物放在背包最右侧且未标保护格，建议关闭或标记右侧保护格）。" placement="top">
+                        <el-icon class="help-icon" tabindex="0" aria-label="视觉判空说明"><QuestionFilled /></el-icon>
+                      </el-tooltip>
+                    </span>
+                  </template>
+                  <el-switch :model-value="bagStore.visualOccupancyEnabled" @change="setVisualOccupancyEnabled" />
+                </el-form-item>
+                <el-form-item class="module-summary-item">
+                  <template #label>
+                    <span class="label-with-help">
                       入库速度
                       <el-tooltip content="自适应极限模式按当前机型帧率与剪贴板响应自动调速并启用空格预筛与防踢线限流；切回固定时序则严格按全局操作延迟执行" placement="top">
                         <el-icon class="help-icon" tabindex="0" aria-label="入库速度模式说明"><QuestionFilled /></el-icon>
@@ -790,6 +801,10 @@ function setExtraInventoryEnabled(extraEnabled) {
 
 function setForceUniqueStash(forceUniqueStash) {
   return applyBagRuntimePatch({ forceUniqueStash })
+}
+
+function setVisualOccupancyEnabled(visualOccupancyEnabled) {
+  return applyBagRuntimePatch({ visualOccupancyEnabled })
 }
 
 function setSpeedMode(speedMode) {

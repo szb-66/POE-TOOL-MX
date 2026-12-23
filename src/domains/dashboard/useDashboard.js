@@ -195,6 +195,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     moduleEnabled: bagStore.moduleEnabled,
     allflameReceiverEnabled: false,
     forceUniqueStash: bagStore.forceUniqueStash,
+    visualOccupancyEnabled: bagStore.visualOccupancyEnabled,
     templates: bagStore.templates,
     matchThreshold: bagStore.matchThreshold,
     blacklist: bagStore.blacklist,

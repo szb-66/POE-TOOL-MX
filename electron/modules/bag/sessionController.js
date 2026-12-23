@@ -138,6 +138,7 @@ export function buildBagRuntimeConfigPayload(config = {}) {
     allflame_receiver_enabled: Boolean(config.allflameReceiverEnabled),
     active_targets: bagActiveTargets(config),
     force_unique_stash: Boolean(config.forceUniqueStash),
+    visual_occupancy_enabled: Boolean(config.visualOccupancyEnabled ?? config.visual_occupancy_enabled),
     speed_mode: config.speedMode === 'fixed' ? 'fixed' : 'adaptive',
     templates: buildRuntimeTemplatesPayload(config.templates),
     match_threshold: Number(config.matchThreshold ?? 0.8),
@@ -737,7 +738,9 @@ export class BagRuntimeController {
 
   async spawnPython(python, mode, configPath, { forceElevated = false } = {}) {
     const requiredModules = mode === 'stash'
-      ? ['pyperclip', 'pynput']
+      ? (this.latestConfig?.visual_occupancy_enabled || this.latestConfig?.speed_mode === 'adaptive'
+          ? ['mss', 'numpy', 'pyperclip', 'pynput']
+          : ['pyperclip', 'pynput'])
       : (mode === 'scan' || mode === 'worker')
         ? ['mss', 'numpy', 'pyperclip', 'pynput']
         : ['cv2', 'mss', 'numpy', 'pyperclip', 'pynput']

@@ -82,6 +82,7 @@ export function createDefaultBagSettings() {
     moduleEnabled: false,
     allflameReceiverEnabled: false,
     forceUniqueStash: false,
+    visualOccupancyEnabled: false,
     speedMode: 'adaptive',
     templates: {
       stashTitle: '',
@@ -171,6 +172,7 @@ export function normalizeBagSettings(raw = {}) {
     moduleEnabled: Boolean(raw.moduleEnabled),
     allflameReceiverEnabled: Boolean(raw.allflameReceiverEnabled),
     forceUniqueStash: Boolean(raw.forceUniqueStash),
+    visualOccupancyEnabled: Boolean(raw.visualOccupancyEnabled),
     speedMode: normalizeBagSpeedMode(raw.speedMode),
     templates: {
       stashTitle: String(raw.templates?.stashTitle || ''),
@@ -235,6 +237,7 @@ export function buildBagRuntimeConfig(bagSettings, settings) {
     moduleEnabled: bag.moduleEnabled,
     allflameReceiverEnabled: bag.allflameReceiverEnabled,
     forceUniqueStash: bag.forceUniqueStash,
+    visualOccupancyEnabled: bag.visualOccupancyEnabled,
     speedMode: bag.speedMode,
     templates: bag.templates,
     matchThreshold: bag.matchThreshold,
