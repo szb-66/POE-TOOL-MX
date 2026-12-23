@@ -42,7 +42,7 @@ function resolveForegroundWatcherScriptPath(app) {
 export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) {
   const { serverMode, startupLog, startupDiagnostics, exitDiagnostics } = lifecycle
 
-  registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime, services.onboardingTelemetryService)
+  registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime, services.onboardingTelemetryService, services.localizationVersionMonitor)
   registerMarketLocalizationHandlers(services.marketLocalization, getMainWindow, ipcMain)
   if (services.analysisRules) registerAnalysisRulesHandlers(services.analysisRules, { ipcMain, BrowserWindow })
 
@@ -122,6 +122,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     priceCheck: services.priceCheckService,
     analysisRules: services.analysisRules,
     affixPatch: services.affixPatchService,
+    localizationVersionMonitor: services.localizationVersionMonitor,
     clientEvents: services.clientEventsService,
     mapTracker: services.mapTrackerService,
     mapTrackerOverlay: services.mapTrackerOverlay,
@@ -332,6 +333,14 @@ export function schedulePostWindowServices({
     if (isShuttingDown()) return
     void startupTrace.measure('market-localization', () => services.marketLocalization.initialize())
       .catch(error => startupLog.warn('market-localization', '市集汉化服务初始化失败', error))
+    if (services.localizationVersionMonitor && serverMode.mode === 'international') {
+      const startupVersionTimer = setTimeout(() => {
+        if (isShuttingDown()) return
+        void services.localizationVersionMonitor.checkConfiguredInstallations({ detectionSource: 'startup_check' })
+          .catch(error => startupLog.warn('localization-version', '启动静默版本检测失败', error))
+      }, 3000)
+      startupVersionTimer?.unref?.()
+    }
     void startupTrace.measure('client-events', () => services.clientEventsService.initialize())
       .then(() => { if (!isShuttingDown()) return services.mapTrackerService.initialize() })
       .catch(error => startupLog.warn('background-services', '后台服务初始化失败', error))

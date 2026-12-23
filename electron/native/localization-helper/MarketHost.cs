@@ -34,7 +34,7 @@ internal sealed partial class MarketHost : IDisposable {
         using var host = new MarketHost();
         try { return host.RunAsync().GetAwaiter().GetResult(); }
         catch (Exception error) {
-            WriteResult(false, host.Snapshot(), ErrorCode(error), PublicMessage(error));
+            WriteResult(false, host.Snapshot(), ErrorCode(error), PublicMessage(error), FailureCode(error));
             return 1;
         }
     }
@@ -71,7 +71,7 @@ internal sealed partial class MarketHost : IDisposable {
                 } catch (Exception error) {
                     await StopAsync();
                     state = "error"; reason = PublicMessage(error);
-                    WriteResult(false, Snapshot(), ErrorCode(error), reason);
+                    WriteResult(false, Snapshot(), ErrorCode(error), reason, FailureCode(error));
                 } finally { commands.Release(); }
             }
         } finally {
@@ -233,11 +233,12 @@ internal sealed partial class MarketHost : IDisposable {
         ["pid"] = gamePid == 0 ? null : gamePid, ["reason"] = reason, ["native"] = nativeState?.DeepClone()
     };
 
-    private static void WriteResult(bool success, object data, string? code = null, string? message = null) => Console.WriteLine(JsonSerializer.Serialize(new {
+    private static void WriteResult(bool success, object data, string? code = null, string? message = null, string? reasonCode = null) => Console.WriteLine(JsonSerializer.Serialize(new {
         marketProtocolVersion = 1, type = "result", success, data,
-        error = success ? null : new { code, message }
+        error = success ? null : new { code, message, reasonCode }
     }, Json));
     private static string ErrorCode(Exception error) => error is ResumeUnavailable ? "MARKET_RESUME_UNAVAILABLE" : error is OperationCanceledException or TimeoutException ? "MARKET_TIMEOUT" : "MARKET_UNAVAILABLE";
+    private static string? FailureCode(Exception error) => error is UserError user && !string.IsNullOrWhiteSpace(user.ReasonCode) && user.ReasonCode != "localization_user_error" ? user.ReasonCode : null;
     private static string PublicMessage(Exception error) => error is UserError or ResumeUnavailable ? error.Message : error is OperationCanceledException or TimeoutException
         ? "市集组件连接或操作超时，已停止本次会话" : "市集组件校验或通信失败，已停止本次会话";
 

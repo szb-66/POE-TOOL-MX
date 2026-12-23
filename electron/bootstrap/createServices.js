@@ -49,6 +49,8 @@ import {
 } from '../modules/priceCheck/clipboardCapture.js'
 import { LocalizationService } from '../modules/localization/service.js'
 import { LocalizationRuntime } from '../modules/localization/runtime.js'
+import { LocalizationVersionMonitor } from '../modules/localization/versionMonitor.js'
+import { LocalizationVersionTelemetryReporter } from '../modules/localization/versionTelemetryReporter.js'
 import { MarketLocalizationService } from '../modules/marketLocalization/service.js'
 import { AffixPatchDetectionService } from '../modules/affixPatch/service.js'
 import { AffixPatchTelemetryReporter } from '../modules/affixPatch/telemetryReporter.js'
@@ -176,6 +178,8 @@ export async function createServices({
     priceCheckService: null,
     localization: null,
     localizationRuntime: null,
+    localizationVersionMonitor: null,
+    localizationVersionTelemetryReporter: null,
     marketLocalization: null,
     affixPatchService: null,
     affixPatchTelemetryReporter: null,
@@ -1151,6 +1155,34 @@ export async function createServices({
   }
   app.once('before-quit', () => container.affixPatchService?.dispose())
   app.once('will-quit', () => container.affixPatchService?.dispose())
+
+  container.localizationVersionTelemetryReporter = new LocalizationVersionTelemetryReporter({
+    userDataPath: app.getPath('userData'),
+    config: FEEDBACK_CONFIG,
+    auth: feedbackAuth,
+    fetchImpl: electronNetFetch,
+    appVersion: applicationVersion,
+    runtimeMode: app.isPackaged ? 'packaged' : 'development',
+    logger: startupLog
+  })
+  const runtimeMarketProfilePath = path.join(path.dirname(helperExecutable), 'market-compatibility.json')
+  const devMarketProfilePath = fileURLToPath(new URL('../native/market-localization/compatibility.json', import.meta.url))
+  const resolvedMarketProfilePath = fs.existsSync(runtimeMarketProfilePath)
+    ? runtimeMarketProfilePath
+    : (!app.isPackaged && fs.existsSync(devMarketProfilePath) ? devMarketProfilePath : runtimeMarketProfilePath)
+  container.localizationVersionMonitor = new LocalizationVersionMonitor({
+    serverId: serverMode.mode,
+    storageRoot: serverMode.dataPath('localization'),
+    localizationService: container.localization,
+    marketLocalizationService: container.marketLocalization,
+    marketProfilePath: resolvedMarketProfilePath,
+    telemetryReporter: container.localizationVersionTelemetryReporter,
+    logger: startupLog
+  })
+  container.localization.onVersionEvent = (payload) => container.localizationVersionMonitor.checkGameDirectory(payload)
+  container.marketLocalization.onVersionCheck = (payload) => container.localizationVersionMonitor.checkGameDirectory(payload)
+  app.once('before-quit', () => container.localizationVersionMonitor?.dispose())
+  app.once('will-quit', () => container.localizationVersionMonitor?.dispose())
 
   startupLog.record({ phase: 'services', outcome: 'succeeded', reasonCode: 'none' })
   return container

@@ -116,7 +116,7 @@ function mapLocalizationDiagnosticStage(phase) {
 }
 
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, logger = null, now = () => new Date(), ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, now = () => new Date(), ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -128,6 +128,7 @@ export class LocalizationService extends EventEmitter {
     this.assertWritable = assertWritable
     this.verifyInstalled = verifyInstalled
     this.diagnosticEvents = diagnosticEvents
+    this.onVersionEvent = typeof onVersionEvent === 'function' ? onVersionEvent : null
     this.logger = logger
     this.now = now
     const startupObjects = new Map()
@@ -457,6 +458,12 @@ export class LocalizationService extends EventEmitter {
       })).catch(() => { /* 诊断落盘失败不影响汉化主流程 */ })
     }
   }
+  notifyVersionEvent(payload) {
+    if (!this.onVersionEvent) return
+    try {
+      void Promise.resolve(this.onVersionEvent(payload)).catch(() => { /* 版本上报异常不影响汉化主流程 */ })
+    } catch { /* 版本上报异常不影响汉化主流程 */ }
+  }
   recordOperationFailure(fallbackPhase, error) {
     const failedPhase = safeDiagnosticToken(error?.phase) || safeDiagnosticToken(this.state.phase) || safeDiagnosticToken(fallbackPhase) || 'unknown'
     const errorCode = safeDiagnosticToken(error?.code) || 'LOCALIZATION_FAILED'
@@ -487,6 +494,14 @@ export class LocalizationService extends EventEmitter {
           ...(Number.isInteger(error?.exitCode) ? { exitCode: error.exitCode } : {})
         }
       })).catch(() => { /* 诊断落盘失败不影响错误返回 */ })
+    }
+    if (reasonCode === 'dat_schema_mismatch' || reasonCode === 'dat_probe_mismatch') {
+      this.notifyVersionEvent({
+        gameDirectory: this.state.gameDirectory,
+        clientKind: this.state.clientKind,
+        errorReasonCode: reasonCode,
+        detectionSource: 'apply_scan'
+      })
     }
   }
   async perform(phase, action) {
@@ -682,13 +697,31 @@ export class LocalizationService extends EventEmitter {
     this.rememberScan(game.gameDirectory, scan)
     this.reconcileApplied(scan)
     this.publish({ scan })
+    this.notifyVersionEvent({
+      gameDirectory: game.gameDirectory,
+      clientKind: game.clientKind,
+      scan,
+      detectionSource: 'apply_scan'
+    })
     return game
   }
   async scan(input = {}) {
     return this.perform('scan', () => this.scanGame(input))
   }
   async check() {
-    return this.perform('check', async () => this.publish({ update: await this.downloader.check() }))
+    return this.perform('check', async () => {
+      const update = await this.downloader.check()
+      const status = this.publish({ update })
+      if (this.state.gameDirectory) {
+        this.notifyVersionEvent({
+          gameDirectory: this.state.gameDirectory,
+          clientKind: this.state.clientKind,
+          update,
+          detectionSource: 'apply_scan'
+        })
+      }
+      return status
+    })
   }
   async download() {
     return this.perform('download', async () => {
@@ -764,6 +797,13 @@ export class LocalizationService extends EventEmitter {
       if (resolvedKind) this.preferredModes[resolvedKind] = mode
       this.state.preferredMode = mode
       this.saveSettings()
+      this.notifyVersionEvent({
+        gameDirectory: game.gameDirectory,
+        clientKind: resolvedKind,
+        scan,
+        update: this.state.update,
+        detectionSource: 'apply_scan'
+      })
       return this.publish({ scan })
     })
   }

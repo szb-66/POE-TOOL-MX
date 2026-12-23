@@ -1,7 +1,7 @@
 import { ipcMain, dialog } from 'electron'
 import { localizedSearchExpression } from '../localization/searchExpression.js'
 
-export function registerLocalizationHandlers(service, getMainWindow, runtime = null, onboardingTelemetry = null) {
+export function registerLocalizationHandlers(service, getMainWindow, runtime = null, onboardingTelemetry = null, versionMonitor = null) {
   const operations = {
     status: () => service.getStatus(),
     'select-client': value => service.selectClient(value),
@@ -24,7 +24,18 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
     ipcMain.handle(`localization:${name}`, async (event, input) => {
       const owner = getMainWindow()
       if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { success: false, error: { code: 'LOCALIZATION_OWNER_REQUIRED', message: '仅允许主窗口操作游戏汉化' } }
-      try { service.requireInternational(); return { success: true, data: await operation(input) } }
+      try {
+        service.requireInternational()
+        const data = await operation(input)
+        if ((name === 'status' || name === 'select-client') && versionMonitor && data?.gameDirectory) {
+          void versionMonitor.checkGameDirectory?.({
+            gameDirectory: data.gameDirectory,
+            clientKind: data.clientKind || null,
+            detectionSource: 'page_inspect'
+          }).catch(() => { /* 页面静默版本探测失败不影响状态返回 */ })
+        }
+        return { success: true, data }
+      }
       catch (error) {
         if (error?.code === 'LOCALIZATION_UNAVAILABLE') {
           try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }

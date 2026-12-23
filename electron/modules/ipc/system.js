@@ -80,7 +80,8 @@ export function registerSystemHandlers(
     userDataPath = null,
     featureUsage = null,
     onboardingTelemetry = null,
-    affixPatch = null
+    affixPatch = null,
+    localizationVersionMonitor = null
   } = options || {}
 
   const resolveUserDataPath = () => userDataPath || app.getPath('userData')
@@ -171,6 +172,9 @@ export function registerSystemHandlers(
     const affixPatchItem = affixPatch?.getHealthItem?.() || null
     if (affixPatch && (!affixPatchItem || affixPatchItem.compatibility === 'pending' || affixPatchItem.compatibility === 'not_located')) {
       void affixPatch.checkInBackground?.({ gameDpi }).catch(() => {})
+    }
+    if (localizationVersionMonitor) {
+      void localizationVersionMonitor.checkConfiguredInstallations?.({ detectionSource: 'startup_check' }).catch(() => {})
     }
     const health = await createStartupHealth({
       userDataPath: resolveUserDataPath(), displays, runtime, gameDpi, administrator, affixPatch: affixPatchItem

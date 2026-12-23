@@ -56,6 +56,7 @@ export function verifyLocalizationRuntime(projectRoot, { run = spawnSync } = {})
   const terminal = messages.filter(message => message.type === 'result')
   if (terminal.length !== 1 || terminal[0].protocolVersion !== 1 || terminal[0].success !== true || terminal[0].data?.passed !== true) throw new Error('汉化组件未通过协议与资源读写自检')
   if (!(Number(terminal[0].data?.patchInspectorCases) > 0)) throw new Error('汉化组件缺少词缀与画面补丁检测自检（patchInspectorCases），请重新执行 npm run localization:build')
+  if (!(Number(terminal[0].data?.compatibilityProbeCases) > 0)) throw new Error('汉化组件缺少版本与兼容探测自检（compatibilityProbeCases），请重新执行 npm run localization:build')
   const market = verifyMarketRuntime(projectRoot, { run })
   return { ready: true, protocolVersion: 1, engineVersion: 1, schemaSha256: schemaHash, market }
 }

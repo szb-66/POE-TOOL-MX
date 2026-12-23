@@ -121,7 +121,8 @@ export function registerIpcHandlers(dependencies) {
     elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     featureUsage,
     onboardingTelemetry,
-    affixPatch: dependencies.affixPatch || null
+    affixPatch: dependencies.affixPatch || null,
+    localizationVersionMonitor: dependencies.localizationVersionMonitor || null
   })
   if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop, featureUsage, onboardingTelemetry })
   if (faustus && featureUsage) faustus.featureUsage = featureUsage
@@ -139,7 +140,8 @@ export function registerIpcHandlers(dependencies) {
     userDataPath: dependencies.userDataPath,
     featureUsage,
     onboardingTelemetry,
-    affixPatch: dependencies.affixPatch || null
+    affixPatch: dependencies.affixPatch || null,
+    localizationVersionMonitor: dependencies.localizationVersionMonitor || null
   })
   feedback?.setDiagnosticsBuilder?.(system?.buildSnapshot)
   registerFeedbackHandlers(feedback, { buildDiagnostics: system?.buildSnapshot, diagnostics, getMainWindow })

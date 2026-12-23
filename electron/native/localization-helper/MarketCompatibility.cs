@@ -13,16 +13,16 @@ internal static class MarketCompatibility {
     private sealed record Section(string Name, uint Rva, int Raw, int Size, uint Flags);
     private sealed record Function(uint Start, uint End);
     private sealed record Range(uint Start, uint End);
-    private static UserError Invalid(string reason) => new("市集结构无法确认兼容，已停止翻译：" + reason + "；请等待组件适配");
-    private static void Require(bool valid, string reason) { if (!valid) throw Invalid(reason); }
-    private static uint Address(JsonNode? value) {
+    private static UserError Invalid(string reason, string failureCode = "pe_layout_invalid") => new("市集结构无法确认兼容，已停止翻译：" + reason + "；请等待组件适配", failureCode);
+    private static void Require(bool valid, string reason, string failureCode = "pe_layout_invalid") { if (!valid) throw Invalid(reason, failureCode); }
+    private static uint Address(JsonNode? value, string failureCode = "profile_invalid") {
         string? text = value?.GetValue<string>();
-        Require(text != null && Regex.IsMatch(text, "^0x[0-9a-fA-F]{1,8}$"), "兼容资料地址无效");
+        Require(text != null && Regex.IsMatch(text, "^0x[0-9a-fA-F]{1,8}$"), "兼容资料地址无效", failureCode);
         return Convert.ToUInt32(text![2..], 16);
     }
-    private static byte[] Hex(JsonNode? value) {
+    private static byte[] Hex(JsonNode? value, string failureCode = "profile_invalid") {
         string? text = value?.GetValue<string>();
-        Require(text != null && text.Length is > 0 and <= 262144 && Regex.IsMatch(text, "^(?:[0-9a-fA-F]{2})+$"), "兼容资料指纹无效");
+        Require(text != null && text.Length is > 0 and <= 262144 && Regex.IsMatch(text, "^(?:[0-9a-fA-F]{2})+$"), "兼容资料指纹无效", failureCode);
         return Convert.FromHexString(text!);
     }
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -92,26 +92,26 @@ internal static class MarketCompatibility {
             Require(relocationBytes <= 16777216 && (relocationBytes == 0 || Relocations != 0), "重定位目录无效");
             RelocationSize = (int)relocationBytes;
         }
-        internal uint Unique(byte[] pattern) {
+        internal uint Unique(byte[] pattern, string failureCode = "pe_layout_invalid") {
             var code = Bytes.AsSpan(Text.Raw, Text.Size); int offset = code.IndexOf(pattern);
-            Require(offset >= 0, "关键指令不存在");
-            Require(code[(offset + 1)..].IndexOf(pattern) < 0, "关键指令存在多个候选");
+            Require(offset >= 0, "关键指令不存在", failureCode);
+            Require(code[(offset + 1)..].IndexOf(pattern) < 0, "关键指令存在多个候选", failureCode);
             return checked(Text.Rva + (uint)offset);
         }
         internal int CheckRelocations(List<Range> ranges) {
             if (RelocationSize == 0) return 0;
             int start = Offset(Relocations, RelocationSize), end = start + RelocationSize, checkedCount = 0;
             for (int position = start; position < end;) {
-                Require(position <= end - 8, "重定位块被截断");
+                Require(position <= end - 8, "重定位块被截断", "pe_layout_invalid");
                 uint page = U32(position), size = U32(position + 4);
-                Require(size >= 8 && size % 2 == 0 && size <= end - position, "重定位块大小无效");
+                Require(size >= 8 && size % 2 == 0 && size <= end - position, "重定位块大小无效", "pe_layout_invalid");
                 for (int entry = position + 8; entry < position + size; entry += 2) {
                     ushort value = U16(entry); int kind = value >> 12;
                     if (kind == 0) continue;
-                    Require(kind is 3 or 10, "重定位类型不受支持");
+                    Require(kind is 3 or 10, "重定位类型不受支持", "relocation_conflict");
                     ulong target = (ulong)page + (uint)(value & 0xfff), width = kind == 10 ? 8UL : 4UL;
-                    Require(target + width <= Size, "重定位地址越界");
-                    Require(!ranges.Any(range => target < range.End && target + width > range.Start), "关键函数或字段包含ASLR重定位");
+                    Require(target + width <= Size, "重定位地址越界", "pe_layout_invalid");
+                    Require(!ranges.Any(range => target < range.End && target + width > range.Start), "关键函数或字段包含ASLR重定位", "relocation_conflict");
                     checkedCount++;
                 }
                 position += (int)size;
@@ -120,66 +120,85 @@ internal static class MarketCompatibility {
         }
     }
 
+    internal static (string Status, string? FailureCode, JsonObject? Resolved) Probe(byte[] executable, JsonObject trustedProfile) {
+        try {
+            var resolved = Resolve(executable, trustedProfile);
+            return ("compatible", null, resolved);
+        } catch (UserError error) {
+            string code = !string.IsNullOrWhiteSpace(error.ReasonCode)
+                && Regex.IsMatch(error.ReasonCode, @"^[A-Za-z0-9:._-]{1,120}$", RegexOptions.CultureInvariant)
+                && error.ReasonCode != "localization_user_error"
+                ? error.ReasonCode
+                : "pe_layout_invalid";
+            return ("incompatible", code, null);
+        } catch {
+            return ("incompatible", "pe_layout_invalid", null);
+        }
+    }
+
     internal static JsonObject Resolve(byte[] executable, JsonObject trustedProfile) {
         try { return ResolveCore(executable, trustedProfile); }
         catch (UserError) { throw; }
         catch (Exception error) when (error is InvalidOperationException or FormatException or OverflowException or ArgumentException or KeyNotFoundException) {
-            throw Invalid("兼容资料或可执行文件结构无效");
+            throw Invalid("兼容资料或可执行文件结构无效", "pe_layout_invalid");
         }
     }
     private static JsonObject ResolveCore(byte[] executable, JsonObject trustedProfile) {
         Require(trustedProfile["schemaVersion"]?.GetValue<int>() == 1 && trustedProfile["structureVersion"]?.GetValue<int>() == 1 &&
             trustedProfile["game"]?.GetValue<string>() == "poe1" && trustedProfile["abi"]?.GetValue<string>() == Abi &&
-            trustedProfile["validatedInGame"]?.GetValue<bool>() == true, "缺少已验证的结构基准");
+            trustedProfile["validatedInGame"]?.GetValue<bool>() == true, "缺少已验证的结构基准", "profile_invalid");
         var image = new Image(executable);
         var resolved = trustedProfile.DeepClone().AsObject();
         var methods = new Dictionary<string, (uint Rva, int Size)>();
         var ranges = new List<Range>();
         foreach (string name in Methods) {
-            var method = trustedProfile[name]?.AsObject() ?? throw Invalid("关键函数基准不完整");
-            var prologue = Hex(method["prologue"]); int size = method["bodySize"]?.GetValue<int>() ?? 0;
+            string fnFailure = $"function_mismatch:{name}";
+            var method = trustedProfile[name]?.AsObject() ?? throw Invalid("关键函数基准不完整", $"profile_invalid:{name}");
+            var prologue = Hex(method["prologue"], $"profile_invalid:{name}"); int size = method["bodySize"]?.GetValue<int>() ?? 0;
             string hash = method["bodySha256"]?.GetValue<string>() ?? "";
-            Require(prologue.Length is >= 64 and <= 128 && size >= prologue.Length && size <= 262144 && Regex.IsMatch(hash, "^[a-f0-9]{64}$"), "完整函数指纹无效");
-            uint rva = image.Unique(prologue);
-            Require(image.Functions.TryGetValue(rva, out var function) && function.End - function.Start == size, "关键函数边界已改变");
+            Require(prologue.Length is >= 64 and <= 128 && size >= prologue.Length && size <= 262144 && Regex.IsMatch(hash, "^[a-f0-9]{64}$"), "完整函数指纹无效", $"profile_invalid:{name}");
+            uint rva = image.Unique(prologue, fnFailure);
+            Require(image.Functions.TryGetValue(rva, out var function) && function.End - function.Start == size, "关键函数边界已改变", fnFailure);
             int offset = image.Offset(rva, size, code: true);
-            Require(Hash(executable.AsSpan(offset, size)) == hash, "关键函数完整内容已改变");
+            Require(Hash(executable.AsSpan(offset, size)) == hash, "关键函数完整内容已改变", fnFailure);
             uint end = checked(rva + (uint)size);
-            Require(!ranges.Any(range => rva < range.End && end > range.Start), "关键函数范围重叠");
+            Require(!ranges.Any(range => rva < range.End && end > range.Start), "关键函数范围重叠", fnFailure);
             ranges.Add(new(rva, end)); methods.Add(name, (rva, size));
             resolved[name]!["rva"] = Rva(rva);
         }
-        Require(trustedProfile["sites"] is JsonArray { Count: 12 }, "目录调用点基准不完整");
+        Require(trustedProfile["sites"] is JsonArray { Count: 12 }, "目录调用点基准不完整", "site_profile_invalid");
         var sites = trustedProfile["sites"]!.AsArray(); var currentSites = resolved["sites"]!.AsArray();
         var seen = new HashSet<uint>(); var sectionCounts = new Dictionary<string, int>();
         for (int index = 0; index < sites.Count; index++) {
-            var site = sites[index]?.AsObject() ?? throw Invalid("调用点基准无效");
+            var site = sites[index]?.AsObject() ?? throw Invalid("调用点基准无效", "site_profile_invalid");
             string section = site["section"]?.GetValue<string>() ?? "", field = site["field"]?.GetValue<string>() ?? "";
-            Require(section is "items" or "stats" or "filters" && field is "label" or "type" or "text" or "name" or "title" or "placeholder", "调用点字段无效");
-            Require(site["fieldKey"]?.GetValue<string>() == field, "调用点缺少可靠字段键");
-            string reader = section + "Reader"; uint oldReader = Address(trustedProfile[reader]?["rva"]);
-            uint oldContext = Address(site["contextRva"]), oldCall = Address(site["callRva"]), oldReturn = Address(site["returnRva"]);
-            byte[] context = Hex(site["contextBytes"]), callBytes = Hex(site["callBytes"]);
+            Require(section is "items" or "stats" or "filters" && field is "label" or "type" or "text" or "name" or "title" or "placeholder", "调用点字段无效", "site_profile_invalid");
+            string reader = section + "Reader";
+            string siteFailure = $"site_mismatch:{reader}";
+            Require(site["fieldKey"]?.GetValue<string>() == field, "调用点缺少可靠字段键", $"site_profile_invalid:{reader}");
+            uint oldReader = Address(trustedProfile[reader]?["rva"], $"site_profile_invalid:{reader}");
+            uint oldContext = Address(site["contextRva"], $"site_profile_invalid:{reader}"), oldCall = Address(site["callRva"], $"site_profile_invalid:{reader}"), oldReturn = Address(site["returnRva"], $"site_profile_invalid:{reader}");
+            byte[] context = Hex(site["contextBytes"], $"site_profile_invalid:{reader}"), callBytes = Hex(site["callBytes"], $"site_profile_invalid:{reader}");
             Require(oldContext >= oldReader && oldCall >= oldContext && oldReturn == (ulong)oldCall + 5 &&
                 (ulong)oldReturn < (ulong)oldContext + (uint)context.Length && context.Length is >= 20 and <= 128 &&
-                (ulong)(oldContext - oldReader) + (uint)context.Length <= (uint)methods[reader].Size, "调用点相对函数边界无效");
+                (ulong)(oldContext - oldReader) + (uint)context.Length <= (uint)methods[reader].Size, "调用点相对函数边界无效", siteFailure);
             uint contextRva = checked(methods[reader].Rva + oldContext - oldReader), callRva = checked(contextRva + oldCall - oldContext), returnRva = checked(callRva + 5);
-            Require(seen.Add(callRva) && image.Unique(context) == contextRva, "调用点位置或唯一性已改变");
+            Require(seen.Add(callRva) && image.Unique(context, siteFailure) == contextRva, "调用点位置或唯一性已改变", siteFailure);
             int contextOffset = image.Offset(contextRva, context.Length, code: true), callOffset = image.Offset(callRva, 5, code: true);
             Require(callBytes.Length == 5 && callBytes.AsSpan().SequenceEqual(executable.AsSpan(callOffset, 5)) && executable[callOffset] == 0xe8 &&
-                (long)returnRva + BinaryPrimitives.ReadInt32LittleEndian(executable.AsSpan(callOffset + 1, 4)) == methods["lookup"].Rva, "调用点不再指向目录读取函数");
-            Require(context[0] == 0x48 && context[1] == 0x8d && context[2] == 0x15, "字段键寻址方式已改变");
+                (long)returnRva + BinaryPrimitives.ReadInt32LittleEndian(executable.AsSpan(callOffset + 1, 4)) == methods["lookup"].Rva, "调用点不再指向目录读取函数", siteFailure);
+            Require(context[0] == 0x48 && context[1] == 0x8d && context[2] == 0x15, "字段键寻址方式已改变", siteFailure);
             long keyAddress = (long)contextRva + 7 + BinaryPrimitives.ReadInt32LittleEndian(executable.AsSpan(contextOffset + 3, 4));
-            Require(keyAddress >= 0 && keyAddress <= uint.MaxValue, "字段键地址越界");
+            Require(keyAddress >= 0 && keyAddress <= uint.MaxValue, "字段键地址越界", siteFailure);
             byte[] expectedKey = Encoding.UTF8.GetBytes(field + "\0"); uint keyRva = (uint)keyAddress;
             int keyOffset = image.Offset(keyRva, expectedKey.Length, constant: true);
-            Require(expectedKey.AsSpan().SequenceEqual(executable.AsSpan(keyOffset, expectedKey.Length)), "目录字段键已改变");
+            Require(expectedKey.AsSpan().SequenceEqual(executable.AsSpan(keyOffset, expectedKey.Length)), "目录字段键已改变", siteFailure);
             ranges.Add(new(keyRva, checked(keyRva + (uint)expectedKey.Length)));
             var current = currentSites[index]!.AsObject();
             current["contextRva"] = Rva(contextRva); current["callRva"] = Rva(callRva); current["returnRva"] = Rva(returnRva);
             sectionCounts[section] = sectionCounts.GetValueOrDefault(section) + 1;
         }
-        Require(sectionCounts.Count == 3 && sectionCounts.Values.All(count => count == 4), "目录调用分组不完整");
+        Require(sectionCounts.Count == 3 && sectionCounts.Values.All(count => count == 4), "目录调用分组不完整", "site_group_incomplete");
         int relocations = image.CheckRelocations(ranges);
         resolved["referenceBuildId"] = trustedProfile["buildId"]?.DeepClone();
         resolved["referenceSha256"] = trustedProfile["sha256"]?.DeepClone();
@@ -220,6 +239,8 @@ internal static class MarketCompatibility {
         var unvalidated = profile.DeepClone().AsObject(); unvalidated["validatedInGame"] = false; Reject(() => Resolve(bytes, unvalidated));
         return cases;
     }
+
+    internal static (byte[] Bytes, JsonObject Profile) CreateTestFixture() => Fixture();
 
     private static (byte[] Bytes, JsonObject Profile) Fixture() {
         byte[] bytes = new byte[0x2200];

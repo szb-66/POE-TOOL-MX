@@ -117,7 +117,10 @@ export class MarketHostClient {
           const pending = this.pending
           this.pending = null
           if (message.success) pending.resolve(message.data)
-          else pending.reject(Object.assign(unavailable(message.error?.message || '市集组件操作失败'), { code: message.error?.code || 'MARKET_UNAVAILABLE' }))
+          else pending.reject(Object.assign(unavailable(message.error?.message || '市集组件操作失败'), {
+            code: message.error?.code || 'MARKET_UNAVAILABLE',
+            ...(message.error?.reasonCode ? { reasonCode: message.error.reasonCode } : {})
+          }))
         } catch (error) { fail(error); return }
       }
     })
@@ -178,10 +181,11 @@ export class MarketHostClient {
 export class MarketLocalizationService extends EventEmitter {
   constructor({ executable, catalogPath, sourceProfilePath = null, storageRoot, localization, serverId = 'cn', platform = process.platform,
     processProbe = probeGameProcesses, hostFactory = () => new MarketHostClient({ executable }),
-    statFn = fsp.stat, archiveStatFn = null,
+    statFn = fsp.stat, archiveStatFn = null, onVersionCheck = null,
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, pollMs = 1000 } = {}) {
     super()
     Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, statFn, archiveStatFn, setTimeoutFn, clearTimeoutFn, pollMs })
+    this.onVersionCheck = typeof onVersionCheck === 'function' ? onVersionCheck : null
     this.settingsPath = path.join(storageRoot, 'market-settings.json')
     this.state = { state: 'disabled', autoEnabled: false, enabled: false, busy: false, closing: false, mode: null, pid: null, reason: '', restartRequired: false }
     this.helperAvailable = null
@@ -378,8 +382,15 @@ export class MarketLocalizationService extends EventEmitter {
     }, this.pollMs)
     this.timer?.unref?.()
   }
+  notifyVersionCheck(payload) {
+    if (!this.onVersionCheck) return
+    try {
+      void Promise.resolve(this.onVersionCheck(payload)).catch(() => { /* 版本上报异常不影响市集翻译主流程 */ })
+    } catch { /* 版本上报异常不影响市集翻译主流程 */ }
+  }
   async tick(generation) {
     let processes = []
+    const prevState = this.state.state
     try {
       if (!this.state.autoEnabled || this.state.closing || generation !== this.generation) return
       if (!this.host) {
@@ -413,11 +424,19 @@ export class MarketLocalizationService extends EventEmitter {
       if (snapshot.state === 'disabled') {
         await this.host.close(); this.host = null
         this.publish({ state: 'waiting', enabled: true, busy: false, pid: null, reason: '', restartRequired: false })
-      } else if (snapshot.state === 'active' && snapshot.mode === this.managed.mode && Number.isInteger(snapshot.pid) && snapshot.pid > 0)
+      } else if (snapshot.state === 'active' && snapshot.mode === this.managed.mode && Number.isInteger(snapshot.pid) && snapshot.pid > 0) {
         this.publish({ state: 'active', busy: false, pid: snapshot.pid, reason: '', restartRequired: true })
-      else throw unavailable(snapshot.reason || '市集组件未确认启用，已停止本次会话')
+        if (prevState !== 'active' && this.managed?.gameDirectory) {
+          this.notifyVersionCheck({
+            gameDirectory: this.managed.gameDirectory,
+            clientKind: 'steam',
+            detectionSource: 'market_poll'
+          })
+        }
+      } else throw unavailable(snapshot.reason || '市集组件未确认启用，已停止本次会话')
     } catch (error) {
       if (generation !== this.generation) return
+      const targetDirectory = this.managed?.gameDirectory || this.localization?.getStatus?.()?.gameDirectory || ''
       for (const pid of processes || []) this.blockedPids.add(pid)
       if (this.state.pid) this.blockedPids.add(this.state.pid)
       if (this.host) { await this.host.close(); this.host = null }
@@ -425,6 +444,14 @@ export class MarketLocalizationService extends EventEmitter {
       this.publish({ state: error.code === 'MARKET_RESUME_UNAVAILABLE' ? 'waiting' : 'error',
         enabled: error.code === 'MARKET_RESUME_UNAVAILABLE', busy: false, pid: null, reason: error.message,
         ...(error.code === 'MARKET_RESUME_UNAVAILABLE' ? { restartRequired: true } : {}) })
+      if (error.code !== 'MARKET_RESUME_UNAVAILABLE' && targetDirectory) {
+        this.notifyVersionCheck({
+          gameDirectory: targetDirectory,
+          clientKind: 'steam',
+          detectionSource: 'market_poll',
+          marketError: error
+        })
+      }
     } finally { this.schedule(generation) }
   }
   disable({ persist = true } = {}) {

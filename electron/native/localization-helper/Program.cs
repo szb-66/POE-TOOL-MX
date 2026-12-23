@@ -12,6 +12,7 @@ public static class Program {
     internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All) };
     public static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--market-host") return MarketHost.Run();
+        if (args.Length >= 1 && args[0] == "probe-compatibility") return CompatibilityProbe.RunCli(args[1..]);
         Console.InputEncoding = new UTF8Encoding(false); Console.OutputEncoding = new UTF8Encoding(false);
         string phase = "init";
         try {
@@ -23,6 +24,7 @@ public static class Program {
             if (!string.IsNullOrWhiteSpace(op) && Regex.IsMatch(op, @"^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant)) phase = op;
             object data = op switch {
                 "scan" => Scan(request),
+                "probe-compatibility" => CompatibilityProbe.Probe(request),
                 "inspect-patches" => PatchInspector.Inspect(request),
                 "reconcile-standalone" => ReconcileStandalone(request),
                 "self-test" => SelfTest(),
@@ -203,6 +205,7 @@ public static class Program {
             bundleCases = NativeBundleValidation.SelfTest(tempRoot),
             ggpkCases = GgpkArchive.SelfTest(tempRoot),
             patchInspectorCases = PatchInspector.SelfTest(),
+            compatibilityProbeCases = CompatibilityProbe.SelfTest(tempRoot),
             transaction = GameTransaction.SelfTest(tempRoot)
         };
     }
@@ -261,17 +264,18 @@ public static class Program {
         return cases.Length;
     }
     internal static void Progress(string phase,int completed,int total) => Console.WriteLine(JsonSerializer.Serialize(new{protocolVersion=1,type="progress",phase,completed,total},Json));
-    internal static string GameVersion(string game) {
+    internal static (string Version, string? Source) GameVersionWithSource(string game) {
         foreach (string name in new[] { "LatestClient.txt", "Client.txt" }) {
             string file = Path.Combine(game, "logs", name);
             if (!File.Exists(file)) continue;
             string? sample = ReadLogTail(file);
             if (sample == null) continue;
-            string version = VersionFromLog(sample);
-            if (version != "unverified") return version;
+            var parsed = VersionFromLogWithSource(sample);
+            if (parsed.Version != "unverified") return parsed;
         }
-        return "unverified";
+        return ("unverified", null);
     }
+    internal static string GameVersion(string game) => GameVersionWithSource(game).Version;
     internal static string? ReadLogTail(string file, int maxBytes = 2 * 1024 * 1024, int headBytes = 64 * 1024) {
         try {
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -302,12 +306,13 @@ public static class Program {
         }
         return totalRead;
     }
-    internal static string VersionFromLog(string log) {
+    internal static (string Version, string? Source) VersionFromLogWithSource(string log) {
         var matches = Regex.Matches(log, @"(?:release|poe1_production2_tc)/tags/([a-zA-Z0-9._-]+)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
-        if (matches.Count > 0) return matches[^1].Groups[1].Value;
+        if (matches.Count > 0) return (matches[^1].Groups[1].Value, "tag");
         var webRootMatches = Regex.Matches(log, @"Web root:\s*https?://patch\.poecdn\.com/([0-9][a-zA-Z0-9._-]+)/", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
-        return webRootMatches.Count > 0 ? webRootMatches[^1].Groups[1].Value : "unverified";
+        return webRootMatches.Count > 0 ? (webRootMatches[^1].Groups[1].Value, "web_root") : ("unverified", null);
     }
+    internal static string VersionFromLog(string log) => VersionFromLogWithSource(log).Version;
     private static GameTransaction Transaction(JsonObject request) => new(request["gameDirectory"]!.GetValue<string>(),request["storageRoot"]!.GetValue<string>(),request["configPath"]?.GetValue<string>(),request["legacyGameDirectory"]?.GetValue<string>());
     private static object Export(JsonObject request) {
         string? sourceIndex=request["storageRoot"] == null ? null : Transaction(request).BaselineIndexPath;
