@@ -109,7 +109,7 @@ internal static class CompatibilityProbe {
         string? marketProfilePath = request["marketProfilePath"]?.GetValue<string>();
 
         string? buildId = clientKind == "steam" ? TryReadSteamBuildId(game) : null;
-        var (rawVersion, versionSource) = Program.GameVersionWithSource(game);
+        var (rawVersion, versionSource, logMtimeMs) = Program.GameVersionDetails(game);
         string? detectedGameVersion = rawVersion != "unverified" && SafeVersionRegex.IsMatch(rawVersion) ? rawVersion : null;
 
         // Executable hash & optional Steam market PE compatibility probe (strictly read-only).
@@ -161,17 +161,28 @@ internal static class CompatibilityProbe {
             schemaStatus = schemaResult.Status;
             mismatchedTables = schemaResult.MismatchedTables;
             checkedTables = schemaResult.CheckedTables;
-        } catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserError { ReasonCode: "ggpk_locked" or "file_locked" or "access_denied" or "io_error" }) {
-            // File locked by game/updater/PackCheck: degrade gracefully without crashing.
+        } catch (Exception error) when (
+            error is IOException
+            or UnauthorizedAccessException
+            or UserError
+            or InvalidDataException
+            or JsonException
+            or DllNotFoundException
+            or IndexOutOfRangeException
+            or ArgumentOutOfRangeException
+            or OverflowException
+            or FormatException) {
+            // Archive/index corruption, file lock, reparse link, schema.json corruption, or codec/decode errors
+            // must degrade safely to check_deferred so we never falsely emit schema_mismatch or drop market results.
             schemaStatus = "check_deferred";
-        } catch (InvalidDataException) {
-            schemaStatus = "schema_mismatch";
+            mismatchedTables = [];
         }
 
         return new {
             clientKind,
             detectedGameVersion,
             detectedGameVersionSource = detectedGameVersion != null ? versionSource : null,
+            detectedGameVersionLogMtimeMs = detectedGameVersion != null ? logMtimeMs : null,
             buildId,
             executableSha256,
             currentIndexHash,
@@ -277,8 +288,10 @@ internal static class CompatibilityProbe {
 
     private static SchemaProbeResult ProbeSchemas(string game, string clientKind, byte[] rawIndex) {
         string schemaPath = Path.Combine(AppContext.BaseDirectory, "schema.json");
-        var schemaRoot = JsonNode.Parse(File.ReadAllText(schemaPath))!.AsObject();
-        var tables = schemaRoot["tables"]!.AsArray();
+        var schemaRoot = TryLoadJsonObjectShared(schemaPath, 16 * 1024 * 1024);
+        if (schemaRoot?["tables"] is not JsonArray tables) {
+            return new SchemaProbeResult("check_deferred", [], 0);
+        }
         ResourceEngine.EnableDisplayTextFields(tables);
 
         var targetSchemas = new List<(string Name, string LowerName, JsonObject Schema)>();
@@ -340,24 +353,25 @@ internal static class CompatibilityProbe {
         }
 
         if (filesToExtract.Count == 0) {
-            return new SchemaProbeResult("schema_mismatch", ["ClientStrings"], 0);
+            return new SchemaProbeResult("check_deferred", [], 0);
         }
 
         int checkedCount = 0;
+        int extractFailures = 0;
         bool sawClientStrings = false;
         BundleIndex.Extract(filesToExtract, (file, maybeBytes) => {
             if (!fileMap.TryGetValue(file.PathHash, out var meta)) return false;
-            checkedCount++;
             if (maybeBytes == null) {
-                RecordMismatch(meta.Name);
+                extractFailures++;
                 return false;
             }
+            checkedCount++;
             byte[] data = maybeBytes.Value.ToArray();
             if (meta.IsClientStrings) {
                 sawClientStrings = true;
                 try {
                     var table = new DatTable(data, meta.Schema, meta.CodeUnitSize);
-                    if (table.IdField != "Id" || table.ReadText("GameName", "Text") != "Path of Exile") {
+                    if (table.IdField != "Id") {
                         RecordMismatch("ClientStrings");
                     }
                 } catch (Exception error) when (error is InvalidDataException or DecoderFallbackException) {
@@ -371,14 +385,14 @@ internal static class CompatibilityProbe {
             return false;
         });
 
-        if (!sawClientStrings) {
-            RecordMismatch("ClientStrings");
+        if (mismatched.Count > 0) {
+            return new SchemaProbeResult("schema_mismatch", mismatched, checkedCount);
+        }
+        if (checkedCount == 0 || !sawClientStrings || extractFailures > 0) {
+            return new SchemaProbeResult("check_deferred", [], checkedCount);
         }
 
-        return new SchemaProbeResult(
-            mismatched.Count > 0 ? "schema_mismatch" : "compatible",
-            mismatched,
-            checkedCount);
+        return new SchemaProbeResult("compatible", [], checkedCount);
     }
 
     internal static bool ValidateDatTableStructure(byte[] bytes, JsonObject schema, int codeUnitSize) {
@@ -510,13 +524,41 @@ internal static class CompatibilityProbe {
         var cliReq = ParseCliArgs(["--game", Path.Combine(tempRoot, "fake-game"), "--client-kind", "steam", "--market-profile", Path.Combine(tempRoot, "profile.json")]);
         Require(cliReq["operation"]?.GetValue<string>() == "probe-compatibility" && cliReq["clientKind"]?.GetValue<string>() == "steam", "CLI parse failed"); cases++;
 
+        // 4. Corrupted Bundles2/_.index.bin must degrade to check_deferred (never schema_mismatch) and preserve marketCompatibilityStatus.
+        string corruptRoot = Path.Combine(Path.GetFullPath(tempRoot), "probe-corrupt-" + Guid.NewGuid().ToString("N"));
+        try {
+            string steamapps = Path.Combine(corruptRoot, "steamapps");
+            string fakeGame = Path.Combine(steamapps, "common", "Path of Exile");
+            Directory.CreateDirectory(Path.Combine(fakeGame, "Bundles2"));
+            File.WriteAllText(Path.Combine(steamapps, "appmanifest_238960.acf"), "\"AppState\" { \"appid\" \"238960\" \"installdir\" \"Path of Exile\" \"buildid\" \"27400000\" \"StateFlags\" \"4\" }");
+            File.WriteAllBytes(Path.Combine(fakeGame, "Bundles2", "_.index.bin"), [1, 2, 3, 4, 5]);
+            File.WriteAllBytes(Path.Combine(fakeGame, "PathOfExileSteam.exe"), exeBytes);
+            string profilePath = Path.Combine(corruptRoot, "market-compatibility.json");
+            File.WriteAllText(profilePath, profile.ToJsonString());
+            var probeNode = JsonSerializer.SerializeToNode(Probe(new JsonObject {
+                ["protocolVersion"] = 1,
+                ["operation"] = "probe-compatibility",
+                ["gameDirectory"] = fakeGame,
+                ["clientKind"] = "steam",
+                ["marketProfilePath"] = profilePath
+            }), Program.Json)!.AsObject();
+            Require(probeNode["localizationSchemaStatus"]?.GetValue<string>() == "check_deferred", "corrupt index must yield check_deferred");
+            Require((probeNode["mismatchedTables"] as JsonArray)?.Count == 0, "corrupt index must have empty mismatchedTables");
+            Require(probeNode["marketCompatibilityStatus"]?.GetValue<string>() == "compatible", "corrupt index must preserve marketCompatibilityStatus");
+            cases++;
+        } finally {
+            if (Directory.Exists(corruptRoot)) {
+                try { Directory.Delete(corruptRoot, true); } catch { }
+            }
+        }
+
         return cases;
     }
 
     private static byte[] BuildSimpleDat64((string Id, string Text)[] rows) {
         using var pool = new MemoryStream();
         pool.Write([0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb]);
-        var table = new MemoryStream();
+        using var table = new MemoryStream();
         byte[] countBytes = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(countBytes, (uint)rows.Length);
         table.Write(countBytes);

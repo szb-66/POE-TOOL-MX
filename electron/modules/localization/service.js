@@ -495,7 +495,7 @@ export class LocalizationService extends EventEmitter {
         }
       })).catch(() => { /* 诊断落盘失败不影响错误返回 */ })
     }
-    if (reasonCode === 'dat_schema_mismatch' || reasonCode === 'dat_probe_mismatch') {
+    if (reasonCode === 'dat_schema_mismatch') {
       this.notifyVersionEvent({
         gameDirectory: this.state.gameDirectory,
         clientKind: this.state.clientKind,

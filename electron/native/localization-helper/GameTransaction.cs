@@ -113,15 +113,28 @@ public sealed partial class GameTransaction {
     private static string? AbsolutePath(string? value) =>
         !string.IsNullOrWhiteSpace(value) && Path.IsPathFullyQualified(value) ? FullDirectory(value) : null;
 
+    private static byte[] ReadBytesShared(string file, int maxBytes) {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (stream.Length > maxBytes) throw new UserError("本机汉化事务记录损坏，请保留诊断并修复");
+        byte[] buffer = new byte[checked((int)stream.Length)];
+        int total = 0;
+        while (total < buffer.Length) {
+            int read = stream.Read(buffer, total, buffer.Length - total);
+            if (read <= 0) break;
+            total += read;
+        }
+        return total == buffer.Length ? buffer : buffer[..total];
+    }
+
     private static string? ReadLegacyDirectory(string root) {
         string filename = Path.Combine(root, "settings.json");
         try {
-            if (!File.Exists(filename) || new FileInfo(filename).Length > 65536) return null;
+            if (!File.Exists(filename)) return null;
             RequireOrdinaryPath(filename);
-            var settings = JsonNode.Parse(File.ReadAllText(filename))?.AsObject();
+            var settings = JsonNode.Parse(ReadBytesShared(filename, 65536))?.AsObject();
             var value = settings?["legacyGameDirectory"] ?? settings?["gameDirectory"];
             return value is JsonValue json && json.TryGetValue<string>(out var directory) ? AbsolutePath(directory) : null;
-        } catch (Exception error) when (error is JsonException or IOException or ArgumentException or InvalidOperationException or UserError) { return null; }
+        } catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or UserError) { return null; }
     }
 
     private static string? LegacyOwner(string game, string root, string? hint, bool verifyIndex) {
@@ -203,8 +216,7 @@ public sealed partial class GameTransaction {
     private static T? Read<T>(string file) where T : class {
         if (!File.Exists(file)) return null;
         RequireOrdinaryPath(file);
-        if (new FileInfo(file).Length > 1024 * 1024) throw new UserError("本机汉化事务记录损坏，请保留诊断并修复");
-        try { return JsonSerializer.Deserialize<T>(File.ReadAllBytes(file), Json) ?? throw new JsonException(); }
+        try { return JsonSerializer.Deserialize<T>(ReadBytesShared(file, 1024 * 1024), Json) ?? throw new JsonException(); }
         catch (JsonException) { throw new UserError("本机汉化事务记录损坏，请保留诊断并修复"); }
     }
     private static void DurableWrite(string destination, ReadOnlySpan<byte> bytes) {

@@ -455,9 +455,14 @@ export class LocalizationVersionTelemetryReporter {
       reports: entries.map(([, report]) => report)
     })
     if (batch.length === 0) {
-      for (const [key] of entries) this.pendingByKey.delete(key)
+      for (const [key, ref] of entries) {
+        if (this.pendingByKey.get(key) === ref) this.pendingByKey.delete(key)
+      }
       return { sent: 0, dropped: entries.length }
     }
+
+    const sentKeys = batch.map(report => this.dedupKeyFor(report))
+    const sentRefs = new Map(sentKeys.map(key => [key, this.pendingByKey.get(key)]))
 
     const bodyObject = {
       schemaVersion: SCHEMA_VERSION,
@@ -466,15 +471,14 @@ export class LocalizationVersionTelemetryReporter {
       reports: batch
     }
     if (deepContainsForbiddenPrivacy(bodyObject)) {
-      for (const report of batch) {
-        this.pendingByKey.delete(this.dedupKeyFor(report))
+      for (const key of sentKeys) {
+        if (this.pendingByKey.get(key) === sentRefs.get(key)) this.pendingByKey.delete(key)
       }
       return { sent: 0, blockedByPrivacy: true }
     }
 
     const bodyText = JSON.stringify(bodyObject)
     const url = feedbackApiUrl(this.config, '/localization-version-reports')
-    const sentKeys = batch.map(report => this.dedupKeyFor(report))
 
     const sendOnce = async (forceRefreshToken = false) => {
       const controller = new AbortController()
@@ -510,8 +514,10 @@ export class LocalizationVersionTelemetryReporter {
       if (status >= 200 && status < 300) {
         const ts = this.now()
         for (const key of sentKeys) {
-          this.pendingByKey.delete(key)
-          this.sentKeys.set(key, ts)
+          if (this.pendingByKey.get(key) === sentRefs.get(key)) {
+            this.pendingByKey.delete(key)
+            this.sentKeys.set(key, ts)
+          }
         }
         this.retryAttempt = 0
         await this.persistState()
@@ -523,7 +529,9 @@ export class LocalizationVersionTelemetryReporter {
 
       if (status === 400 || status === 422) {
         for (const key of sentKeys) {
-          this.pendingByKey.delete(key)
+          if (this.pendingByKey.get(key) === sentRefs.get(key)) {
+            this.pendingByKey.delete(key)
+          }
         }
         this.retryAttempt = 0
         if (this.pendingByKey.size > 0) this._scheduleDebounce()

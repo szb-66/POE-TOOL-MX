@@ -264,18 +264,28 @@ public static class Program {
         return cases.Length;
     }
     internal static void Progress(string phase,int completed,int total) => Console.WriteLine(JsonSerializer.Serialize(new{protocolVersion=1,type="progress",phase,completed,total},Json));
-    internal static (string Version, string? Source) GameVersionWithSource(string game) {
+    internal static (string Version, string? Source, long? LogMtimeMs) GameVersionDetails(string game) {
         foreach (string name in new[] { "LatestClient.txt", "Client.txt" }) {
             string file = Path.Combine(game, "logs", name);
             if (!File.Exists(file)) continue;
             string? sample = ReadLogTail(file);
             if (sample == null) continue;
             var parsed = VersionFromLogWithSource(sample);
-            if (parsed.Version != "unverified") return parsed;
+            if (parsed.Version != "unverified") {
+                long? mtimeMs = null;
+                try {
+                    mtimeMs = new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeMilliseconds();
+                } catch { /* ignore stat error */ }
+                return (parsed.Version, parsed.Source, mtimeMs);
+            }
         }
-        return ("unverified", null);
+        return ("unverified", null, null);
     }
-    internal static string GameVersion(string game) => GameVersionWithSource(game).Version;
+    internal static (string Version, string? Source) GameVersionWithSource(string game) {
+        var details = GameVersionDetails(game);
+        return (details.Version, details.Source);
+    }
+    internal static string GameVersion(string game) => GameVersionDetails(game).Version;
     internal static string? ReadLogTail(string file, int maxBytes = 2 * 1024 * 1024, int headBytes = 64 * 1024) {
         try {
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

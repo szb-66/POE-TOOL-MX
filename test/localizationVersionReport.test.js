@@ -22,6 +22,7 @@ import {
 } from '../electron/modules/localization/versionTelemetryReporter.js'
 import { LocalizationVersionMonitor } from '../electron/modules/localization/versionMonitor.js'
 import { LocalizationService } from '../electron/modules/localization/service.js'
+import { MarketLocalizationService } from '../electron/modules/marketLocalization/service.js'
 import { resolveInstalledLocalizationRoot } from '../electron/modules/localization/installedState.js'
 
 const HASH_A = 'a'.repeat(64)
@@ -128,10 +129,13 @@ test('comparePoeVersion 覆盖主次版本、字母补丁、4+段数字及跨格
   assert.equal(comparePoeVersion('3.30.0.10.1', '3.30.0.9.2'), 1)
   assert.equal(comparePoeVersion('3.30.0f', '3.30.0f'), 0)
 
-  // 关键防误报：同 major.minor.patch 跨格式（字母标签 vs web_root 4+ 段纯数字）必须返回 0
-  assert.equal(comparePoeVersion('3.30.0f', '3.30.0.9.2'), 0)
-  assert.equal(comparePoeVersion('3.30.0.9.2', '3.30.0f'), 0)
-  assert.equal(comparePoeVersion('3.30.0', '3.30.0.9.2'), 0)
+  // 关键防误报（P1-2）：同 major.minor.patch 跨格式（字母标签 vs web_root 4+ 段纯数字）或不可解析必须返回 null（绝不返回 0）
+  assert.equal(comparePoeVersion('3.30.0f', '3.30.0.9.2'), null)
+  assert.equal(comparePoeVersion('3.30.0.9.2', '3.30.0f'), null)
+  assert.equal(comparePoeVersion('3.30.0', '3.30.0.9.2'), null)
+  assert.equal(comparePoeVersion('3.30.0f', '3.30.0.10.2'), null)
+  assert.equal(comparePoeVersion('unknown', '3.30.0f'), null)
+  assert.equal(comparePoeVersion('3.30.0f', 'bad-version'), null)
   // 不同 major.minor.patch 仍可正确比较
   assert.equal(comparePoeVersion('3.30.1.0.1', '3.30.0f'), 1)
   assert.equal(comparePoeVersion('3.31.0', '3.30.0.9.2'), 1)
@@ -180,6 +184,26 @@ test('日志解析与陈旧日志新鲜度防污染：Steam 更新未开游戏�
     indexMtimeMs: t0 + 120_000,
     isActiveManagedIndex: false
   }), '3.30.0g')
+
+  // P1-3: 缺少 logMtimeMs 但存在二进制/非受管归档时间戳时，不得跳过新鲜度校验
+  assert.equal(resolveFreshDetectedGameVersion({
+    clientKind: 'steam',
+    logVersion: '3.30.0f',
+    logMtimeMs: null,
+    executableMtimeMs: t0 + 120_000,
+    indexMtimeMs: t0 + 120_000,
+    isActiveManagedIndex: false
+  }), null)
+
+  // P1-3: Standalone 跨版本陈旧日志（如 baseline 3.30.0e，日志 3.30.0f，ggpk 已热修 3.30.0g 未开游戏）必须置 null
+  assert.equal(resolveFreshDetectedGameVersion({
+    clientKind: 'standalone',
+    logVersion: '3.30.0f',
+    logMtimeMs: t0,
+    executableMtimeMs: t0 - 10_000,
+    ggpkMtimeMs: t0 + 120_000,
+    isActiveManagedIndex: false
+  }), null)
 
   // 纯 JS reader 缓存与文件读取验证
   const tempDir = await makeTempDir('poe-log-reader-')
@@ -760,12 +784,269 @@ test('LocalizationService onVersionEvent 联动：scan 完成与 dat_schema_mism
     assert.equal(events[0].errorReasonCode, 'dat_schema_mismatch')
     assert.equal(events[0].detectionSource, 'apply_scan')
     assert.equal(events[0].clientKind, 'steam')
+    // 3. P2-1: dat_probe_mismatch（第三方汉化改写英文表）不得误标为 explicitSchemaError / schema_mismatch
+    await assert.rejects(() => new LocalizationService({
+      storageRoot,
+      serverId: 'international',
+      executable: '',
+      discover: async () => [{
+        clientKind: 'steam',
+        gameDirectory: fixture.gameDir,
+        indexPath: fixture.indexPath,
+        manifestPath: fixture.manifestPath,
+        buildId: '27400000',
+        stateFlags: 4
+      }],
+      helper: {
+        available: () => true,
+        run: async () => {
+          throw Object.assign(new Error('DAT full-string probe mismatch'), {
+            code: 'LOCALIZATION_FAILED',
+            reasonCode: 'dat_probe_mismatch',
+            phase: 'scan'
+          })
+        }
+      },
+      onVersionEvent: (payload) => { events.push(payload) }
+    }).scan({ clientKind: 'steam', gameDirectory: fixture.gameDir }), /DAT full-string/)
+    assert.equal(events.length, 1)
   } finally {
     await fsp.rm(tempRoot, { recursive: true, force: true })
   }
 })
 
-test('LocalizationHelper.exe 原生 self-test 与 probe-compatibility 子命令只读实测', () => {
+test('P0-1 回归：游戏每秒写日志 + MarketLocalizationService 连续 3 次 tick() 仅拉起 LocalizationHelper 1 次', async () => {
+  const tempRoot = await makeTempDir('poe-p0-poll-throttle-')
+  try {
+    const storageRoot = path.join(tempRoot, 'localization')
+    fs.mkdirSync(storageRoot, { recursive: true })
+    const marketProfilePath = path.join(tempRoot, 'market-compatibility.json')
+    writeMarketProfile(marketProfilePath, { buildId: '27317162', gameVersion: '3.30.0f', exeSha: HASH_A })
+
+    const t0 = new Date('2026-12-20T12:00:00Z')
+    const fixture = writeSteamFixture(tempRoot, {
+      buildId: '27400999',
+      stateFlags: '4',
+      logText: '2026/12/20 12:00:00 [INFO Client 1] User agent: PoE release/tags/3.30.0g Windows x64\n',
+      logMtime: t0,
+      exeMtime: t0,
+      indexMtime: t0
+    })
+
+    let nowMs = 1_700_000_000_000
+    let helperSpawnCount = 0
+    let notifyCount = 0
+    const monitor = new LocalizationVersionMonitor({
+      serverId: 'international',
+      storageRoot,
+      marketProfilePath,
+      now: () => nowMs,
+      downloader: { check: async () => ({ releaseId: 'rel-330f', gameVersion: '3.30.0f' }) },
+      helper: {
+        available: () => true,
+        run: async () => {
+          helperSpawnCount += 1
+          return {
+            clientKind: 'steam',
+            executableSha256: fixture.exeHash,
+            currentIndexHash: fixture.indexHash,
+            officialIndexHash: fixture.indexHash,
+            hasManagedPatch: false,
+            localizationSchemaStatus: 'compatible',
+            mismatchedTables: [],
+            marketCompatibilityStatus: 'incompatible',
+            marketFailureCode: 'function_mismatch:searchBuilder',
+            marketBaselineBuildId: '27317162'
+          }
+        }
+      },
+      telemetryReporter: { enqueue: async () => ({ queued: true }), stop: () => {} }
+    })
+
+    const pendingChecks = []
+    const marketService = new MarketLocalizationService({
+      executable: path.join(tempRoot, 'LocalizationHelper.exe'),
+      catalogPath: path.join(tempRoot, 'catalog.json'),
+      storageRoot,
+      serverId: 'international',
+      platform: 'win32',
+      now: () => nowMs,
+      versionCheckCooldownMs: 60_000,
+      processProbe: async () => [4321],
+      localization: {
+        getStatus: () => ({
+          busy: false,
+          closing: false,
+          clientKind: 'steam',
+          mode: null,
+          mappingState: 'unavailable',
+          gameDirectory: fixture.gameDir
+        })
+      },
+      onVersionCheck: (payload) => {
+        notifyCount += 1
+        const p = monitor.checkGameDirectory(payload)
+        pendingChecks.push(p)
+        return p
+      },
+      setTimeoutFn: () => 0,
+      clearTimeoutFn: () => {}
+    })
+    marketService.state.autoEnabled = true
+    marketService.generation = 1
+
+    // 连续 3 次 1s tick，且每次游戏都向 LatestClient.txt 追加进图日志并推进 mtime
+    for (let i = 1; i <= 3; i += 1) {
+      nowMs += 1000
+      const logTime = new Date(t0.getTime() + i * 1000)
+      fs.appendFileSync(fixture.logPath, `2026/12/20 12:00:0${i} [INFO Client 1] You have entered Lioneye's Watch.\n`)
+      fs.utimesSync(fixture.logPath, logTime, logTime)
+      await marketService.tick(1)
+    }
+    await Promise.all(pendingChecks)
+    assert.equal(notifyCount, 1)
+    assert.equal(helperSpawnCount, 1)
+
+    // 即使跳过 MarketLocalizationService 冷却，直接再调 monitor（含重复 explicitMarketError + 持续追加日志），依然命中缓存，helper 仅 1 次！
+    nowMs += 65_000
+    const logTime4 = new Date(t0.getTime() + 65_000)
+    fs.appendFileSync(fixture.logPath, '2026/12/20 12:01:05 [INFO Client 1] You have entered Oriath.\n')
+    fs.utimesSync(fixture.logPath, logTime4, logTime4)
+    await monitor.checkGameDirectory({
+      gameDirectory: fixture.gameDir,
+      clientKind: 'steam',
+      detectionSource: 'market_poll',
+      marketError: Object.assign(new Error('市集结构无法确认兼容'), { reasonCode: 'function_mismatch:searchBuilder' })
+    })
+    assert.equal(helperSpawnCount, 1)
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('P1-2 回归：跨格式 web_root 3.30.0.10.2 对比云端 3.30.0f 不被误判为 covered_by_cloud_dictionary', async () => {
+  const tempRoot = await makeTempDir('poe-p1-cross-format-')
+  try {
+    const storageRoot = path.join(tempRoot, 'localization')
+    fs.mkdirSync(storageRoot, { recursive: true })
+    const marketProfilePath = path.join(tempRoot, 'market-compatibility.json')
+    writeMarketProfile(marketProfilePath, { buildId: '27317162', gameVersion: '3.30.0f', exeSha: HASH_A })
+
+    const t0 = new Date('2026-12-20T12:00:00Z')
+    const fixture = writeSteamFixture(tempRoot, {
+      buildId: '27400999',
+      stateFlags: '4',
+      logText: '2026/12/20 12:00:00 [INFO Client 1] Web root: https://patch.poecdn.com/3.30.0.10.2/\n',
+      logMtime: t0,
+      exeMtime: t0,
+      indexMtime: t0
+    })
+
+    const reported = []
+    const monitor = new LocalizationVersionMonitor({
+      serverId: 'international',
+      storageRoot,
+      marketProfilePath,
+      downloader: { check: async () => ({ releaseId: 'rel-330f', gameVersion: '3.30.0f' }) },
+      helper: {
+        available: () => true,
+        run: async () => ({
+          clientKind: 'steam',
+          executableSha256: fixture.exeHash,
+          currentIndexHash: fixture.indexHash,
+          officialIndexHash: fixture.indexHash,
+          hasManagedPatch: false,
+          localizationSchemaStatus: 'compatible',
+          mismatchedTables: [],
+          marketCompatibilityStatus: 'compatible',
+          marketFailureCode: null,
+          marketBaselineBuildId: '27317162'
+        })
+      },
+      telemetryReporter: { enqueue: async (r) => { reported.push(r); return { queued: true } }, stop: () => {} }
+    })
+
+    const res = await monitor.checkGameDirectory({ gameDirectory: fixture.gameDir, detectionSource: 'startup_check' })
+    assert.equal(res.reported, true)
+    assert.equal(reported.length, 1)
+    assert.equal(reported[0].detectedGameVersion, '3.30.0.10.2')
+    assert.equal(reported[0].versionFingerprint, 'steam:build:27400999')
+    assert.ok(reported[0].triggerReasons.includes('market_binary_updated'))
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('P2-4 回归：TelemetryReporter 在途期间同 dedupKey 合并增量不被成功回调删除', async () => {
+  const tempUserData = await makeTempDir('poe-p2-inflight-merge-')
+  try {
+    let releaseFirstSend
+    const firstSendBlocked = new Promise((resolve) => { releaseFirstSend = resolve })
+    const sentBodies = []
+    const reporter = new LocalizationVersionTelemetryReporter({
+      userDataPath: tempUserData,
+      config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+      auth: { getSession: async () => ({ uid: 'u1', accessToken: 'tok-1' }) },
+      fetchImpl: async (_url, opts) => {
+        const body = JSON.parse(opts.body)
+        sentBodies.push(body)
+        if (sentBodies.length === 1) await firstSendBlocked
+        return { status: 200, ok: true, json: async () => ({ ok: true }) }
+      },
+      appVersion: '2.7.0',
+      runtimeMode: 'packaged',
+      debounceMs: 5
+    })
+
+    const baseReport = {
+      clientKind: 'steam',
+      versionFingerprint: 'steam:build:27400000',
+      detectedGameVersion: '3.30.0g',
+      buildId: '27400000',
+      executableSha256: HASH_A,
+      officialIndexHash: HASH_B,
+      dictionaryReleaseId: 'rel-330f',
+      dictionaryGameVersion: '3.30.0f',
+      marketBaselineBuildId: '27317162',
+      triggerReasons: ['version_newer_than_dictionary'],
+      localizationSchemaStatus: 'compatible',
+      mismatchedTables: [],
+      marketCompatibilityStatus: 'compatible',
+      marketFailureCode: null,
+      detectionSource: 'startup_check'
+    }
+
+    await reporter.enqueue(baseReport)
+    const flushPromise = reporter.flush()
+    // 等待第一次请求真正发出进入 in-flight
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(sentBodies.length, 1)
+
+    // 在途期间同 key 合并新增 triggerReason
+    await reporter.enqueue({
+      ...baseReport,
+      triggerReasons: ['active_localization_overwritten', 'market_binary_updated']
+    })
+    releaseFirstSend()
+    await flushPromise
+
+    // 增量对象必须保留在 pendingByKey 中，后续 flush 能补发出去
+    assert.equal(reporter.pendingByKey.size, 1)
+    const flush2 = await reporter.flush()
+    assert.equal(flush2.sent, 1)
+    assert.equal(sentBodies.length, 2)
+    assert.deepEqual(sentBodies[1].reports[0].triggerReasons, [
+      'version_newer_than_dictionary',
+      'active_localization_overwritten',
+      'market_binary_updated'
+    ])
+    reporter.stop()
+  } finally {
+    await fsp.rm(tempUserData, { recursive: true, force: true })
+  }
+})
+
+test('LocalizationHelper.exe 原生 self-test 与 probe-compatibility 子命令只读实测（含损坏索引降级 check_deferred）', async () => {
   const helperExe = path.resolve('.runtime/localization-helper/LocalizationHelper.exe')
   if (!fs.existsSync(helperExe)) {
     return
@@ -781,5 +1062,28 @@ test('LocalizationHelper.exe 原生 self-test 与 probe-compatibility 子命令�
   const payload = JSON.parse(resultLine)
   assert.equal(payload.success, true)
   assert.equal(payload.data.passed, true)
-  assert.ok(Number(payload.data.compatibilityProbeCases) >= 9, `expected compatibilityProbeCases >= 9, got ${payload.data.compatibilityProbeCases}`)
+  assert.ok(Number(payload.data.compatibilityProbeCases) >= 10, `expected compatibilityProbeCases >= 10, got ${payload.data.compatibilityProbeCases}`)
+
+  // P1-1: 损坏的 Bundles2/_.index.bin 必须返回 check_deferred + 空 mismatchedTables，且退出码 0
+  const tempRoot = await makeTempDir('poe-corrupt-index-cli-')
+  try {
+    const fixture = writeSteamFixture(tempRoot, {
+      buildId: '27400000',
+      stateFlags: '4',
+      indexBytes: Buffer.from([1, 2, 3, 4, 5, 6, 7])
+    })
+    const cli = spawnSync(helperExe, ['probe-compatibility', '--game', fixture.gameDir, '--client-kind', 'steam'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 30000
+    })
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout)
+    const cliResult = JSON.parse(String(cli.stdout || '').trim().split(/\r?\n/).at(-1))
+    assert.equal(cliResult.success, true)
+    assert.equal(cliResult.data.localizationSchemaStatus, 'check_deferred')
+    assert.deepEqual(cliResult.data.mismatchedTables, [])
+    assert.equal(typeof cliResult.data.detectedGameVersionLogMtimeMs, 'number')
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
 })

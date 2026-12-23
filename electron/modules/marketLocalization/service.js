@@ -182,10 +182,15 @@ export class MarketLocalizationService extends EventEmitter {
   constructor({ executable, catalogPath, sourceProfilePath = null, storageRoot, localization, serverId = 'cn', platform = process.platform,
     processProbe = probeGameProcesses, hostFactory = () => new MarketHostClient({ executable }),
     statFn = fsp.stat, archiveStatFn = null, onVersionCheck = null,
+    versionCheckCooldownMs = 60_000, now = () => Date.now(),
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, pollMs = 1000 } = {}) {
     super()
     Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, statFn, archiveStatFn, setTimeoutFn, clearTimeoutFn, pollMs })
     this.onVersionCheck = typeof onVersionCheck === 'function' ? onVersionCheck : null
+    this.versionCheckCooldownMs = Math.max(0, Number(versionCheckCooldownMs) || 0)
+    this.now = typeof now === 'function' ? now : () => Date.now()
+    this.lastVersionCheckSignature = ''
+    this.lastVersionCheckAt = 0
     this.settingsPath = path.join(storageRoot, 'market-settings.json')
     this.state = { state: 'disabled', autoEnabled: false, enabled: false, busy: false, closing: false, mode: null, pid: null, reason: '', restartRequired: false }
     this.helperAvailable = null
@@ -384,6 +389,21 @@ export class MarketLocalizationService extends EventEmitter {
   }
   notifyVersionCheck(payload) {
     if (!this.onVersionCheck) return
+    const dir = String(payload?.gameDirectory || '').trim().toLowerCase()
+    const err = payload?.marketError
+    const signature = [
+      dir,
+      err ? 'err' : 'active',
+      String(err?.code || ''),
+      String(err?.reasonCode || ''),
+      String(err?.message || '')
+    ].join('|')
+    const nowMs = this.now()
+    if (signature === this.lastVersionCheckSignature && (nowMs - this.lastVersionCheckAt) < this.versionCheckCooldownMs) {
+      return
+    }
+    this.lastVersionCheckSignature = signature
+    this.lastVersionCheckAt = nowMs
     try {
       void Promise.resolve(this.onVersionCheck(payload)).catch(() => { /* 版本上报异常不影响市集翻译主流程 */ })
     } catch { /* 版本上报异常不影响市集翻译主流程 */ }

@@ -101,19 +101,19 @@ function compareExtraToken(a, b) {
 
 /**
  * 比较 PoE 版本号（支持 3.30.0 / 3.30.0f / 3.30.0g / 3.30.1b 及 web_root 4+ 段纯数字 3.30.0.9.2）。
- * 跨格式防误判：当 major.minor.patch 相同，一方为字母标签、另一方为 4+ 段纯数字时返回 0。
+ * 无法解析或同 major.minor.patch 跨格式（例如字母标签 3.30.0f vs 4+ 段纯数字 3.30.0.9.2）不可比时返回 null（绝不返回 0）。
  */
 export function comparePoeVersion(a, b) {
   const left = parsePoeVersion(a)
   const right = parsePoeVersion(b)
-  if (!left || !right) return 0
+  if (!left || !right) return null
 
   if (left.major !== right.major) return left.major < right.major ? -1 : 1
   if (left.minor !== right.minor) return left.minor < right.minor ? -1 : 1
   if (left.patch !== right.patch) return left.patch < right.patch ? -1 : 1
 
-  // 同 major.minor.patch 跨格式（例如 3.30.0f vs 3.30.0.9.2 或 3.30.0 vs 3.30.0.9.2）不可判新旧
-  if (left.kind !== right.kind) return 0
+  // 同 major.minor.patch 跨格式（例如 3.30.0f vs 3.30.0.9.2 或 3.30.0 vs 3.30.0.9.2）不可比较
+  if (left.kind !== right.kind) return null
 
   if (left.kind === 'numeric') {
     const maxLen = Math.max(left.rest.length, right.rest.length)
@@ -245,8 +245,9 @@ export function createGameLogVersionReader({ fsImpl = fsp } = {}) {
 
 /**
  * 陈旧日志版本号防污染：
- * - Steam：PathOfExileSteam.exe 比日志新 > 60s，或非受管 _.index.bin 比日志新 > 60s -> 日志属于旧版，返回 null。
- * - Standalone：exe 比日志新 > 60s，或非受管 Content.ggpk 比日志新 > 60s 且日志仍停留在 baselineGameVersion -> 返回 null。
+ * - 缺少 logMtimeMs 但存在有效二进制/非受管归档时间戳时无法证明日志新鲜，返回 null。
+ * - Steam：PathOfExileSteam.exe 比日志新 > 60s，或非受管 _.index.bin 比日志新 > 60s -> 返回 null。
+ * - Standalone：exe 比日志新 > 60s，或非受管 Content.ggpk 比日志新 > 60s -> 返回 null。
  */
 export function resolveFreshDetectedGameVersion({
   clientKind,
@@ -256,12 +257,18 @@ export function resolveFreshDetectedGameVersion({
   indexMtimeMs = null,
   ggpkMtimeMs = null,
   isActiveManagedIndex = false,
-  baselineGameVersion = null,
   staleThresholdMs = DEFAULT_LOG_STALE_THRESHOLD_MS
 } = {}) {
   const normalized = normalizeDetectedGameVersion(logVersion)
   if (!normalized) return null
-  if (!Number.isFinite(logMtimeMs)) return normalized
+
+  const hasFreshnessAnchor = Number.isFinite(executableMtimeMs)
+    || (clientKind === 'steam' && !isActiveManagedIndex && Number.isFinite(indexMtimeMs))
+    || (clientKind === 'standalone' && !isActiveManagedIndex && Number.isFinite(ggpkMtimeMs))
+
+  if (!Number.isFinite(logMtimeMs)) {
+    return hasFreshnessAnchor ? null : normalized
+  }
 
   const threshold = Number.isFinite(staleThresholdMs) && staleThresholdMs >= 0
     ? staleThresholdMs
@@ -279,13 +286,7 @@ export function resolveFreshDetectedGameVersion({
   }
 
   if (clientKind === 'standalone') {
-    const normalizedBaseline = normalizeDetectedGameVersion(baselineGameVersion)
-    if (
-      !isActiveManagedIndex
-      && Number.isFinite(ggpkMtimeMs)
-      && (ggpkMtimeMs - logMtimeMs) > threshold
-      && (!normalizedBaseline || normalized === normalizedBaseline)
-    ) {
+    if (!isActiveManagedIndex && Number.isFinite(ggpkMtimeMs) && (ggpkMtimeMs - logMtimeMs) > threshold) {
       return null
     }
     return normalized

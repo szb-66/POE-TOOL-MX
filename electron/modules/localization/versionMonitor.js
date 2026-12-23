@@ -15,6 +15,7 @@ import {
 } from './versionComparison.js'
 
 const DEFAULT_CLOUD_CHECK_COOLDOWN_MS = 30 * 60 * 1000
+const DEFAULT_PROBE_DEFERRED_COOLDOWN_MS = 60 * 1000
 const HASH64_RE = /^[0-9a-f]{64}$/
 const BUILD_ID_RE = /^[0-9]{4,20}$/
 const MAX_SMALL_JSON_BYTES = 1024 * 1024
@@ -128,6 +129,7 @@ export class LocalizationVersionMonitor {
     hashGgpkIndexImpl = hashGgpkIndex,
     readLogVersion = createGameLogVersionReader(),
     cloudCheckCooldownMs = DEFAULT_CLOUD_CHECK_COOLDOWN_MS,
+    probeDeferredCooldownMs = DEFAULT_PROBE_DEFERRED_COOLDOWN_MS,
     now = () => Date.now(),
     logger = null
   } = {}) {
@@ -143,12 +145,14 @@ export class LocalizationVersionMonitor {
     this.hashGgpkIndexImpl = hashGgpkIndexImpl
     this.readLogVersion = readLogVersion
     this.cloudCheckCooldownMs = Math.max(0, Number(cloudCheckCooldownMs) || 0)
+    this.probeDeferredCooldownMs = Math.max(0, Number(probeDeferredCooldownMs) || 0)
     this.now = now
     this.logger = logger
 
     this.disposed = false
     this.inFlightByDir = new Map()
-    this.fastPassCache = new Map() // dirKey -> { signature, result }
+    this.fastPassCache = new Map() // dirKey -> { binarySignature, signature, logWasFresh, result }
+    this.probeCache = new Map() // probeKey -> { probeData, cachedAt, isDeferred }
     this.fileHashCache = new Map() // `${file}|${identity}` -> hash / ggpkResult
     this.lastCloudCheckAt = 0
     this.lastCloudManifest = null
@@ -182,7 +186,7 @@ export class LocalizationVersionMonitor {
     const sha256 = typeof parsed.sha256 === 'string' && HASH64_RE.test(parsed.sha256.trim().toLowerCase())
       ? parsed.sha256.trim().toLowerCase()
       : null
-    const profile = { path: this.marketProfilePath, buildId, gameVersion, sha256 }
+    const profile = { path: this.marketProfilePath, identity: stat.identity, buildId, gameVersion, sha256 }
     this.marketProfileCache = { path: this.marketProfilePath, identity: stat.identity, profile }
     return profile
   }
@@ -228,7 +232,7 @@ export class LocalizationVersionMonitor {
     const channelMeta = extractManifestMeta(channelData)
     if (channelMeta && inMemory) {
       const cmp = comparePoeVersion(channelMeta.gameVersion, inMemory.gameVersion)
-      return cmp >= 0 ? channelMeta : inMemory
+      return (cmp !== null && cmp >= 0) ? channelMeta : inMemory
     }
     if (channelMeta) return channelMeta
     if (inMemory) return inMemory
@@ -477,7 +481,6 @@ export class LocalizationVersionMonitor {
       indexStat,
       ggpkStat,
       manifestStat,
-      logInfo,
       localDict,
       marketProfile
     ] = await Promise.all([
@@ -487,16 +490,18 @@ export class LocalizationVersionMonitor {
       clientKind === 'steam' ? statFileSafe(game.indexPath) : Promise.resolve(null),
       clientKind === 'standalone' ? statFileSafe(game.ggpkPath) : Promise.resolve(null),
       clientKind === 'steam' ? statFileSafe(game.manifestPath) : Promise.resolve(null),
-      this.readLogVersion(game.gameDirectory),
       this._readLocalDictionaryBaseline(),
       clientKind === 'steam' ? this._readMarketProfile() : Promise.resolve(null)
     ])
 
-    const explicitSchemaError = errorReasonCode === 'dat_schema_mismatch' || errorReasonCode === 'dat_probe_mismatch'
+    const explicitSchemaError = errorReasonCode === 'dat_schema_mismatch'
     const explicitMarketError = Boolean(marketError && isMarketStructureError(marketError))
+    const marketErrorSignature = explicitMarketError
+      ? (extractMarketFailureCodeFromError(marketError) || 'market_err')
+      : ''
 
     const dirKey = game.gameDirectory.toLowerCase()
-    const fastSignature = [
+    const binarySignature = [
       clientKind,
       game.buildId || '',
       activeStat?.identity || '',
@@ -505,23 +510,28 @@ export class LocalizationVersionMonitor {
       indexStat?.identity || '',
       ggpkStat?.identity || '',
       manifestStat?.identity || '',
-      logInfo.version || '',
-      logInfo.logMtimeMs ?? '',
       localDict?.releaseId || '',
       localDict?.gameVersion || '',
-      marketProfile?.buildId || '',
+      marketProfile?.identity || marketProfile?.buildId || '',
       explicitSchemaError ? 'schema_err' : '',
-      explicitMarketError ? 'market_err' : ''
+      marketErrorSignature
     ].join('|')
 
-    if (!force && !explicitSchemaError && !explicitMarketError && !scan && !update) {
+    const cacheCheckNow = this.now()
+    const isFreshFastCache = (entry) => Boolean(
+      entry && (!entry.isDeferred || (cacheCheckNow - entry.cachedAt) < this.probeDeferredCooldownMs)
+    )
+
+    // 若二进制/归档/配置身份均未变化且上次已确认日志新鲜，游戏持续写日志期间直接零开销命中缓存（不重读 2MiB 日志、不哈希、不拉起原生进程）
+    if (!force && !explicitSchemaError && !scan && !update) {
       const cached = this.fastPassCache.get(dirKey)
-      if (cached && cached.signature === fastSignature) {
+      if (isFreshFastCache(cached) && cached.binarySignature === binarySignature && cached.logWasFresh) {
         return cached.result
       }
     }
 
-    const [active, baseline] = await Promise.all([
+    const [logInfo, active, baseline] = await Promise.all([
+      this.readLogVersion(game.gameDirectory),
       activeStat ? readBoundedJsonAsync(activeFile) : Promise.resolve(null),
       baselineStat ? readBoundedJsonAsync(baselineFile) : Promise.resolve(null)
     ])
@@ -537,13 +547,6 @@ export class LocalizationVersionMonitor {
       hasPoeHelperDir = Boolean(ggpkInfo?.hasPoeHelperDir)
     }
 
-    // 官网独立版同版本外部还原防误报铁律
-    if (currentIndexHash && isStandaloneExternalRevert(clientKind, currentIndexHash, active, baseline)) {
-      const result = { reported: false, reason: 'standalone_external_revert' }
-      this._rememberLimited(this.fastPassCache, dirKey, { signature: fastSignature, result })
-      return result
-    }
-
     const isActiveManagedIndex = Boolean(
       active?.version === 1
       && typeof active.outputHash === 'string'
@@ -551,7 +554,7 @@ export class LocalizationVersionMonitor {
       && active.outputHash === currentIndexHash
     )
 
-    // 原始日志版本号 + 新鲜度防污染
+    // 原始日志版本号 + 新鲜度防污染（先计算派生新鲜版本，再拼入 fastSignature，绝不拼接持续跳动的原始 logMtimeMs）
     const rawLogVersion = logInfo.version || normalizeDetectedGameVersion(scan?.gameVersion)
     let detectedGameVersion = resolveFreshDetectedGameVersion({
       clientKind,
@@ -560,9 +563,29 @@ export class LocalizationVersionMonitor {
       executableMtimeMs: exeStat?.mtimeMs ?? null,
       indexMtimeMs: indexStat?.mtimeMs ?? null,
       ggpkMtimeMs: ggpkStat?.mtimeMs ?? null,
-      isActiveManagedIndex,
-      baselineGameVersion: baseline?.gameVersion || null
+      isActiveManagedIndex
     })
+    const derivedVersionToken = detectedGameVersion || 'stale_or_none'
+    const fastSignature = `${binarySignature}|${derivedVersionToken}`
+
+    if (!force && !explicitSchemaError && !scan && !update) {
+      const cached = this.fastPassCache.get(dirKey)
+      if (isFreshFastCache(cached) && cached.signature === fastSignature) {
+        return cached.result
+      }
+    }
+
+    // 官网独立版同版本外部还原防误报铁律
+    if (currentIndexHash && isStandaloneExternalRevert(clientKind, currentIndexHash, active, baseline)) {
+      const result = { reported: false, reason: 'standalone_external_revert' }
+      this._rememberLimited(this.fastPassCache, dirKey, {
+        binarySignature,
+        signature: fastSignature,
+        logWasFresh: Boolean(detectedGameVersion),
+        result
+      })
+      return result
+    }
 
     // 初步信号判定（任一命中才拉云端信封与启动只读原生探测）
     const activeBuildCompare = clientKind === 'steam' && active?.version === 1 && active.buildId
@@ -587,14 +610,19 @@ export class LocalizationVersionMonitor {
     const prelimVersionNewer = Boolean(
       detectedGameVersion
       && (
-        (localDict?.gameVersion && comparePoeVersion(detectedGameVersion, localDict.gameVersion) > 0)
-        || (baseline?.gameVersion && comparePoeVersion(detectedGameVersion, baseline.gameVersion) > 0)
+        (localDict?.gameVersion && comparePoeVersion(detectedGameVersion, localDict.gameVersion) === 1)
+        || (baseline?.gameVersion && comparePoeVersion(detectedGameVersion, baseline.gameVersion) === 1)
       )
     )
 
     if (!signalActiveOverwritten && !signalMarketBinaryUpdated && !prelimVersionNewer && !explicitSchemaError) {
       const result = { reported: false, reason: 'up_to_date' }
-      this._rememberLimited(this.fastPassCache, dirKey, { signature: fastSignature, result })
+      this._rememberLimited(this.fastPassCache, dirKey, {
+        binarySignature,
+        signature: fastSignature,
+        logWasFresh: Boolean(detectedGameVersion),
+        result
+      })
       return result
     }
 
@@ -603,9 +631,25 @@ export class LocalizationVersionMonitor {
     const dictionaryReleaseId = cloudDict?.releaseId || localDict?.releaseId || null
     const dictionaryGameVersion = cloudDict?.gameVersion || localDict?.gameVersion || null
 
-    // 2. 启动只读原生兼容探测（schema.json + Steam MarketCompatibility）
+    // 2. 启动只读原生兼容探测（基于不可变二进制/归档身份缓存，防止轮询或日志写入期间反复拉起进程）
+    const probeCacheKey = [
+      clientKind,
+      game.buildId || '',
+      exeStat?.identity || '',
+      (clientKind === 'steam' ? indexStat?.identity : ggpkStat?.identity) || '',
+      marketProfile?.identity || ''
+    ].join('|')
+    const nowMs = this.now()
     let probeData = null
-    if (this.helper && typeof this.helper.run === 'function' && this.helper.available?.() !== false) {
+    const cachedProbe = this.probeCache.get(probeCacheKey)
+    const probeCacheHit = Boolean(
+      !force
+      && cachedProbe
+      && (!cachedProbe.isDeferred || (nowMs - cachedProbe.cachedAt) < this.probeDeferredCooldownMs)
+    )
+    if (probeCacheHit) {
+      probeData = cachedProbe.probeData
+    } else if (this.helper && typeof this.helper.run === 'function' && this.helper.available?.() !== false) {
       try {
         probeData = await this.helper.run('probe-compatibility', {
           gameDirectory: game.gameDirectory,
@@ -617,19 +661,27 @@ export class LocalizationVersionMonitor {
       } catch {
         probeData = null
       }
+      const isDeferred = !probeData || probeData.localizationSchemaStatus === 'check_deferred'
+      this._rememberLimited(this.probeCache, probeCacheKey, {
+        probeData,
+        cachedAt: this.now(),
+        isDeferred
+      })
     }
 
-    // 若 probe 返回了更准确的日志版本，仍必须经过同样的新鲜度防污染过滤
+    // 若 probe 返回了日志版本，必须附带对应 logMtimeMs 经过同样的新鲜度防污染过滤
     if (!detectedGameVersion && probeData?.detectedGameVersion) {
+      const effectiveLogMtimeMs = Number.isFinite(probeData?.detectedGameVersionLogMtimeMs)
+        ? probeData.detectedGameVersionLogMtimeMs
+        : logInfo.logMtimeMs
       detectedGameVersion = resolveFreshDetectedGameVersion({
         clientKind,
         logVersion: probeData.detectedGameVersion,
-        logMtimeMs: logInfo.logMtimeMs,
+        logMtimeMs: effectiveLogMtimeMs,
         executableMtimeMs: exeStat?.mtimeMs ?? null,
         indexMtimeMs: indexStat?.mtimeMs ?? null,
         ggpkMtimeMs: ggpkStat?.mtimeMs ?? null,
-        isActiveManagedIndex,
-        baselineGameVersion: baseline?.gameVersion || null
+        isActiveManagedIndex
       })
     }
 
@@ -688,19 +740,23 @@ export class LocalizationVersionMonitor {
       : null
 
     // 3. 最终云端覆盖抑制规则：
-    // 若云端已发布 >= detectedGameVersion 的词库、且 schema 兼容、且市集未不兼容 -> 直接跳过不上报
-    const cloudCoversGameVersion = Boolean(
-      detectedGameVersion
-      && dictionaryGameVersion
-      && comparePoeVersion(dictionaryGameVersion, detectedGameVersion) >= 0
-    )
+    // 若云端已发布 >= detectedGameVersion 的词库（严格可比且 >= 0）、且 schema 兼容、且市集未不兼容 -> 直接跳过不上报
+    const cloudCmp = (detectedGameVersion && dictionaryGameVersion)
+      ? comparePoeVersion(dictionaryGameVersion, detectedGameVersion)
+      : null
+    const cloudCoversGameVersion = cloudCmp !== null && cloudCmp >= 0
     if (
       cloudCoversGameVersion
       && localizationSchemaStatus === 'compatible'
       && marketCompatibilityStatus !== 'incompatible'
     ) {
       const result = { reported: false, reason: 'covered_by_cloud_dictionary' }
-      this._rememberLimited(this.fastPassCache, dirKey, { signature: fastSignature, result })
+      this._rememberLimited(this.fastPassCache, dirKey, {
+        binarySignature,
+        signature: `${binarySignature}|${detectedGameVersion || 'stale_or_none'}`,
+        logWasFresh: Boolean(detectedGameVersion),
+        result
+      })
       return result
     }
 
@@ -708,7 +764,7 @@ export class LocalizationVersionMonitor {
     const isVersionNewer = Boolean(
       detectedGameVersion
       && dictionaryGameVersion
-      && comparePoeVersion(detectedGameVersion, dictionaryGameVersion) > 0
+      && comparePoeVersion(detectedGameVersion, dictionaryGameVersion) === 1
     )
     const triggerReasons = []
     if (isVersionNewer) triggerReasons.push('version_newer_than_dictionary')
@@ -723,7 +779,12 @@ export class LocalizationVersionMonitor {
 
     if (triggerReasons.length === 0) {
       const result = { reported: false, reason: 'no_trigger_reason' }
-      this._rememberLimited(this.fastPassCache, dirKey, { signature: fastSignature, result })
+      this._rememberLimited(this.fastPassCache, dirKey, {
+        binarySignature,
+        signature: `${binarySignature}|${detectedGameVersion || 'stale_or_none'}`,
+        logWasFresh: Boolean(detectedGameVersion),
+        result
+      })
       return result
     }
 
@@ -767,7 +828,14 @@ export class LocalizationVersionMonitor {
       enqueueResult,
       report
     }
-    this._rememberLimited(this.fastPassCache, dirKey, { signature: fastSignature, result })
+    this._rememberLimited(this.fastPassCache, dirKey, {
+      binarySignature,
+      signature: `${binarySignature}|${detectedGameVersion || 'stale_or_none'}`,
+      logWasFresh: Boolean(detectedGameVersion),
+      isDeferred: localizationSchemaStatus === 'check_deferred',
+      cachedAt: this.now(),
+      result
+    })
     return result
   }
 
