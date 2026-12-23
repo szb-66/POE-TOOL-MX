@@ -749,31 +749,36 @@ export class CraftingDataRepository {
     }
   }
 
-  _localizeWithDictionary(dictionary, text) {
+  _localizeWithDictionary(dictionary, text, { allowAnyLocaleFallback = true } = {}) {
     if (!dictionary || !text) return text
     const locale = this.localizationLocale || 'cn'
     let translated = this._cachedLocalize(dictionary, text, locale)
-    if (isTranslatedText(text, translated)) return translated
+    if (isTranslatedText(text, translated)) {
+      return locale === 'cn' ? simplifyChinese(translated) : translated
+    }
     if (locale === 'tw') {
       translated = this._cachedLocalize(dictionary, text, 'cn')
       if (isTranslatedText(text, translated)) return translated
     }
+    if (!allowAnyLocaleFallback) return text
     translated = this._cachedLocalize(dictionary, text, '')
-    if (isTranslatedText(text, translated)) return translated
+    if (isTranslatedText(text, translated)) {
+      return locale === 'cn' ? simplifyChinese(translated) : translated
+    }
     return text
   }
 
-  _localizeRangeWithDictionary(dictionary, text) {
+  _localizeRangeWithDictionary(dictionary, text, options = {}) {
     const probe = buildRangeProbeCandidates(text)
     if (!probe) return text
-    let localized = this._localizeWithDictionary(dictionary, probe.inRangeProbed)
+    let localized = this._localizeWithDictionary(dictionary, probe.inRangeProbed, options)
     if (localized && localized !== probe.inRangeProbed) {
       for (const { token, full } of probe.inRangeTokens) {
         localized = localized.replace(token, full)
       }
       return localized
     }
-    localized = this._localizeWithDictionary(dictionary, probe.fallbackProbed)
+    localized = this._localizeWithDictionary(dictionary, probe.fallbackProbed, options)
     if (localized && localized !== probe.fallbackProbed) {
       for (const { token, full } of probe.fallbackRanges) {
         localized = localized.replace(token, full)
@@ -794,7 +799,10 @@ export class CraftingDataRepository {
   displayText(value, { allowFallback = false, eldritch = null } = {}) {
     if (!this.isLocalizationActive() || !value) return value
     const source = String(value)
-    if (AFFIX_ALIAS_PATTERN.test(source)) return source
+    const locale = this.localizationLocale || 'cn'
+    if (AFFIX_ALIAS_PATTERN.test(source)) {
+      return locale === 'cn' ? simplifyChinese(source) : source
+    }
     const dictionary = this.getDictionary()
     const result = []
     let nextLine = 0
@@ -802,9 +810,13 @@ export class CraftingDataRepository {
       if (start !== nextLine) continue
       let translated = text
       if (dictionary) {
-        translated = this._localizeWithDictionary(dictionary, text)
+        // In simplified Chinese mode, prefer strict `cn` dictionary match before falling back to
+        // canonical simplified Chinese affix tables (`translateAffixFallback`), so ambiguous multi-row
+        // dictionary entries do not leak Traditional Chinese (`tw`) phrasing into CN UI.
+        const allowAnyBeforeFallback = !(locale === 'cn' && allowFallback)
+        translated = this._localizeWithDictionary(dictionary, text, { allowAnyLocaleFallback: allowAnyBeforeFallback })
         if (translated === text) {
-          translated = this._localizeRangeWithDictionary(dictionary, text)
+          translated = this._localizeRangeWithDictionary(dictionary, text, { allowAnyLocaleFallback: allowAnyBeforeFallback })
         }
       }
       if (translated === text && allowFallback) {
@@ -814,8 +826,14 @@ export class CraftingDataRepository {
           allowLineSplit: end === start + 1
         })
       }
+      if (translated === text && dictionary && locale === 'cn' && allowFallback) {
+        translated = this._localizeWithDictionary(dictionary, text, { allowAnyLocaleFallback: true })
+        if (translated === text) {
+          translated = this._localizeRangeWithDictionary(dictionary, text, { allowAnyLocaleFallback: true })
+        }
+      }
       if (translated === text && end > start + 1) continue
-      result.push(translated)
+      result.push(locale === 'cn' && AFFIX_ALIAS_PATTERN.test(translated) ? simplifyChinese(translated) : translated)
       nextLine = end
     }
     return result.join('\n')

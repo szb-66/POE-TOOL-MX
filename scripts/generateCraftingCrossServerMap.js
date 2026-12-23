@@ -177,6 +177,19 @@ async function main() {
     })
   }
 
+  // 3. Pair bases via exact sourceId alignment (supports CN <-> EN clipboard base lookup without loading full 70MB dataset)
+  const cnToSourceIds = new Map()
+  const sourceIdToCn = new Map()
+  for (const base of cn.bases || []) {
+    if (!base?.sourceId || !base?.name) continue
+    const cnName = String(base.name).trim()
+    if (!cnName) continue
+    if (!cnToSourceIds.has(cnName)) cnToSourceIds.set(cnName, [])
+    const list = cnToSourceIds.get(cnName)
+    if (!list.includes(base.sourceId)) list.push(base.sourceId)
+    if (!sourceIdToCn.has(base.sourceId)) sourceIdToCn.set(base.sourceId, cnName)
+  }
+
   const payload = {
     schemaVersion: 1,
     patch: '3.30.0',
@@ -184,6 +197,10 @@ async function main() {
     modifiers: {
       cnToEn: Object.fromEntries([...cnToEn.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))),
       enToCn: Object.fromEntries([...enToCn.entries()].sort((a, b) => a[0].localeCompare(b[0], 'en')))
+    },
+    bases: {
+      cnToSourceIds: Object.fromEntries([...cnToSourceIds.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))),
+      sourceIdToCn: Object.fromEntries([...sourceIdToCn.entries()].sort((a, b) => a[0].localeCompare(b[0], 'en')))
     },
     eldritch: eldritchPairs
   }

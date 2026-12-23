@@ -1,10 +1,13 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { getServer } from '../shared/serverMode.js'
 import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
 import { createManualSession } from '../electron/modules/crafting/manual/sessionState.js'
 import {
@@ -21,6 +24,10 @@ import {
   exportSessionToItemText,
   parseClipboardToManualSession
 } from '../electron/modules/crafting/itemClipboardBridge.js'
+import { parseFinishedItemTarget } from '../electron/modules/crafting/planner/targetParser.js'
+import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/stagedOptimizer.js'
+import { CraftingService } from '../electron/modules/crafting/service.js'
+import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import {
   MANUAL_EDIT_TYPES,
   executeManualEdit
@@ -354,6 +361,377 @@ describe('itemClipboardBridge 剪贴板导入与导出', () => {
     assert.equal(roundtrip.session.state.corrupted, true)
     assert.deepEqual(roundtrip.session.state.sockets.map((s) => s.color), ['R', 'G', 'B', 'W'])
     assert.equal(roundtrip.session.state.eldritchImplicits.exarch?.familyId, exarchFamily.id)
+  })
+
+  test('国服 79 级召集法杖原样剪贴板文本端到端解析（手动模拟 + 目标解析 + 做装推理 + 国际服简体模式无繁体泄露）', async (t) => {
+    const convokingWandCnText = [
+      '物品类别: 法杖',
+      '稀 有 度: 稀有',
+      '忧伤 魔针',
+      '召集法杖',
+      '--------',
+      '法杖',
+      '品质: +20% (augmented)',
+      '物理伤害: 34-62 (augmented)',
+      '攻击暴击率: 8.00%',
+      '每秒攻击次数: 1.50',
+      '--------',
+      '需求:',
+      '等级: 72',
+      '智慧: 242',
+      '--------',
+      '插槽: G-B-B ',
+      '--------',
+      '物品等级: 79',
+      '--------',
+      '召唤生物的伤害提高 30%',
+      '--------',
+      '召唤生物的伤害提高 93%',
+      '+25% 全域暴击伤害加成',
+      '所有法术主动技能石等级 +1',
+      '所有召唤生物主动技能石等级 +1',
+      '每击败一名敌人获得7点魔力',
+      '召唤生物的攻击和施法速度加快 21%',
+      '--------',
+      '分裂之物',
+      '--------',
+      '出售获得通货:非绑定'
+    ].join('\n')
+
+    const expectedConvokingCn = cnDataset.bases.find((b) => b.sourceId === 'Convoking_Wand')
+    const expectedConvokingEn = enDataset.bases.find((b) => b.sourceId === 'Convoking_Wand')
+    assert.ok(expectedConvokingCn && expectedConvokingEn)
+
+    // 1. 国服手动模拟导入：精准识别 Convoking_Wand (需求等级 72)，剥离无 (implicit) 基底并还原 30%，6 词全认无丢词
+    const manualCn = parseClipboardToManualSession(cnDataset, convokingWandCnText, { seed: 1 })
+    assert.equal(manualCn.session.baseId, expectedConvokingCn.id, '必须消歧为需求等级 72 的 Convoking_Wand，不能错选 50 级 Convening_Wand')
+    assert.equal(manualCn.session.itemLevel, 79)
+    assert.equal(manualCn.session.state.baseImplicits.length, 1)
+    assert.equal(manualCn.session.state.baseImplicits[0].rolledText, '召唤生物的伤害提高 30%')
+    assert.deepEqual(manualCn.session.state.baseImplicits[0].rolledValues, [30])
+    assert.equal(manualCn.session.state.prefixes.length, 3)
+    assert.equal(manualCn.session.state.suffixes.length, 3)
+    assert.equal(manualCn.diagnostics.matchedCount, 6)
+    assert.equal(manualCn.diagnostics.unmappedCount, 0)
+    assert.deepEqual(manualCn.diagnostics.warnings, [])
+    assert.ok(manualCn.session.state.prefixes.some((a) => a.rolledText === '召唤生物的伤害提高 93%'))
+    assert.ok(manualCn.session.state.prefixes.some((a) => a.rolledText === '所有法术主动技能石等级 +1'))
+    assert.ok(manualCn.session.state.prefixes.some((a) => a.rolledText === '所有召唤生物主动技能石等级 +1'))
+    assert.ok(manualCn.session.state.suffixes.some((a) => a.rolledText === '+25% 全域暴击伤害加成'))
+    assert.ok(manualCn.session.state.suffixes.some((a) => a.rolledText === '每击败一名敌人获得7点魔力'))
+    assert.ok(manualCn.session.state.suffixes.some((a) => a.rolledText === '召唤生物的攻击和施法速度加快 21%'))
+
+    // 2. 国服装备方案推理目标解析 + stagedOptimizer 合法路径求解
+    const targetCn = parseFinishedItemTarget(cnDataset, convokingWandCnText)
+    assert.equal(targetCn.baseId, expectedConvokingCn.id)
+    assert.equal(targetCn.itemLevel, 79)
+    assert.equal(targetCn.unmappedLines.length, 0)
+    assert.equal(targetCn.explicitTargets.length, 6)
+    assert.equal(targetCn.explicitTargets.filter((item) => item.affixType === 'prefix').length, 3)
+    assert.equal(targetCn.explicitTargets.filter((item) => item.affixType === 'suffix').length, 3)
+    assert.ok(targetCn.explicitTargets.every((item) => item.providerChannels.includes('自然')), '6 条自然池词缀均应带「自然」来源通道')
+
+    const optRes = await optimizeFinishedEquipment({
+      baseId: targetCn.baseId,
+      itemLevel: targetCn.itemLevel,
+      variantMode: 'auto',
+      variant: targetCn.variant,
+      explicitTargets: targetCn.explicitTargets,
+      eldritchTargets: targetCn.eldritchTargets
+    }, cnDataset, {
+      'currency:chaos': 1,
+      'currency:divine': 200,
+      'currency:exalted': 15,
+      'currency:annul': 10,
+      'currency:alteration': 0.1,
+      'currency:augmentation': 0.05,
+      'currency:transmutation': 0.02,
+      'currency:regal': 0.5,
+      'currency:scouring': 0.4,
+      'currency:alchemy': 0.1,
+      'currency:fracturing-orb': 1200,
+      'currency:wild-lifeforce': 0.03,
+      'currency:vivid-lifeforce': 0.04,
+      'currency:primal-lifeforce': 0.03
+    }, { dcRate: 200, quickSamples: 500 })
+    assert.equal(optRes.valid, true)
+    assert.ok(Array.isArray(optRes.plans) && optRes.plans.length > 0, '完整 6 词召集法杖应能正常产出合法做装路径')
+
+    // 3. 国际服无汉化词典时直接粘贴国服文本仍可跨服识别 Convoking Wand 与全部 6 词缀
+    const targetEnNoLoc = parseFinishedItemTarget(enDataset, convokingWandCnText)
+    assert.equal(targetEnNoLoc.baseId, expectedConvokingEn.id)
+    assert.equal(targetEnNoLoc.baseName, 'Convoking Wand')
+    assert.equal(targetEnNoLoc.explicitTargets.length, 6)
+    assert.equal(targetEnNoLoc.unmappedLines.length, 0)
+
+    // 4. 国际服简体中文汉化模式（含多条目歧义与台服繁体别名）：手动作装与最优路径试算均输出规范简体中文，绝不泄露台服繁体
+    const storageRoot = await mkdtemp(path.join(os.tmpdir(), 'craft-convoking-loc-'))
+    t.after(async () => {
+      await rm(storageRoot, { recursive: true, force: true })
+    })
+    const hash = (value) => createHash('sha256').update(value).digest('hex')
+    const locEntry = (table, id, field, en, cn, tw, extra = {}) => ({
+      kind: table.includes('stat') ? 'stat' : 'dat',
+      table,
+      id,
+      field,
+      en,
+      cn,
+      tw,
+      sourceHash: hash(en),
+      ...extra
+    })
+    const runtime = new LocalizationRuntime({
+      serverId: 'international',
+      entries: () => [
+        locEntry('baseitemtypes', 'Metadata/Items/Weapons/OneHandWeapons/Wands/WandAtlas1', 'Name', 'Convoking Wand', '召集法杖', '召集法杖'),
+        locEntry('item_stat_descriptions', 'stat:minion_dmg_a', 'Text', 'Minions deal {0}% increased Damage', '召唤生物的伤害提高 {0}%', '增加 {0}% 召喚物所造成的傷害', {
+          stats: { ids: ['minion_damage_+%'], variants: [{ condition: '1|#', handlers: '' }] }
+        }),
+        locEntry('item_stat_descriptions', 'stat:minion_dmg_b', 'Text', 'Minions deal {0}% increased Damage', '召唤生物伤害提高 {0}%', '增加 {0}% 召喚物所造成的傷害', {
+          stats: { ids: ['minion_damage_+%_alt'], variants: [{ condition: '1|#', handlers: '' }] }
+        }),
+        locEntry('item_stat_descriptions', 'stat:spell_gem', 'Text', '+{0} to Level of all Spell Skill Gems', '所有法术主动技能石等级 +{0}', '所有法術技能寶石等級 +{0}', {
+          stats: { ids: ['all_spell_skill_gem_level_+'], variants: [{ condition: '1|#', handlers: '' }] }
+        }),
+        locEntry('item_stat_descriptions', 'stat:minion_gem', 'Text', '+{0} to Level of all Minion Skill Gems', '所有召唤生物主动技能石等级 +{0}', '所有召喚物技能寶石等級 +{0}', {
+          stats: { ids: ['all_minion_skill_gem_level_+'], variants: [{ condition: '1|#', handlers: '' }] }
+        })
+      ],
+      revision: () => 'r-convoking-cn-sim',
+      statusProvider: () => ({ mode: 'simplified', mappingState: 'ready' })
+    })
+    const service = new CraftingService({
+      storageRoot,
+      server: getServer('international'),
+      localizationRuntime: runtime,
+      protocol: { handle() {} },
+      net: {}
+    })
+    t.after(() => service.cleanup())
+    await service.initialize()
+
+    const intlTarget = await service.parseOptimizerTarget(convokingWandCnText)
+    assert.equal(intlTarget.baseName, 'Convoking Wand')
+    assert.equal(intlTarget.displayBaseName, '召集法杖')
+    assert.equal(intlTarget.explicitTargets.length, 6)
+    assert.equal(intlTarget.unmappedLines.length, 0)
+    assert.ok(intlTarget.explicitTargets.some((item) => item.text === '召唤生物的伤害提高 93%'), '简体模式必须回显规范简体「召唤生物的伤害提高 93%」')
+    assert.equal(intlTarget.explicitTargets.some((item) => /[召喚傷害]/.test(item.text) && item.text.includes('召喚')), false, '简体模式绝不能泄露台服繁体文案')
+    assert.ok(intlTarget.explicitTargets.every((item) => item.providerChannels.includes('自然')))
+
+    const intlManual = service.importClipboardSession(convokingWandCnText, { seed: 2 })
+    assert.equal(intlManual.base.name, 'Convoking Wand')
+    assert.equal(intlManual.state.baseImplicits[0].displayText, '召唤生物的伤害提高 30%')
+    assert.equal(intlManual.state.prefixes.length, 3)
+    assert.equal(intlManual.state.suffixes.length, 3)
+    assert.equal(intlManual.diagnostics.unmappedCount, 0)
+    assert.ok(intlManual.state.prefixes.some((a) => a.displayText === '召唤生物的伤害提高 93%'))
+  })
+
+  test('国服同名底材精准消歧（召集法杖 / 龙骨细剑 / 丝绒手套 / 丝绸手套）与无基底装备不误剥离显式词缀', () => {
+    // 1. 召集法杖 50 级（Convening_Wand）vs 72 级（Convoking_Wand）
+    const conveningText = [
+      '物品类别: 法杖', '稀 有 度: 稀有', '测试 魔杖', '召集法杖',
+      '--------', '物理伤害: 25-47', '--------', '需求:', '等级: 50', '智慧: 183',
+      '--------', '物品等级: 62', '--------', '召唤生物的伤害提高 22%',
+      '--------', '所有法术主动技能石等级 +1'
+    ].join('\n')
+    const conveningRes = parseClipboardToManualSession(cnDataset, conveningText, { seed: 11 })
+    assert.equal(cnDataset.bases.find((b) => b.id === conveningRes.session.baseId)?.sourceId, 'Convening_Wand')
+    assert.equal(conveningRes.session.state.baseImplicits[0].rolledValues[0], 22)
+    assert.equal(conveningRes.session.state.prefixes.length, 1)
+
+    // 2. 龙骨细剑 37 级（Wyrmbone_Rapier）vs 58 级（Dragonbone_Rapier）
+    const dragonboneText = [
+      '物品类别: 细剑', '稀 有 度: 稀有', '测试 细剑', '龙骨细剑',
+      '--------', '物理伤害: 19-75', '--------', '需求:', '等级: 58', '敏捷: 185',
+      '--------', '物品等级: 80', '--------', '+25% 全域暴击伤害加成',
+      '--------', '+30% 全域暴击伤害加成'
+    ].join('\n')
+    const dragonboneRes = parseClipboardToManualSession(cnDataset, dragonboneText, { seed: 12 })
+    assert.equal(cnDataset.bases.find((b) => b.id === dragonboneRes.session.baseId)?.sourceId, 'Dragonbone_Rapier')
+
+    // 3. 丝绒手套（无基底）：84 级闪避 Velour_Gloves vs 12 级护盾 Velvet_Gloves，且唯一显式段落绝不误剥离
+    const velourText = [
+      '物品类别: 手套', '稀 有 度: 稀有', '测试 护手', '丝绒手套',
+      '--------', '闪避值: 380', '--------', '需求:', '等级: 84', '敏捷: 144',
+      '--------', '物品等级: 85', '--------', '+75 最大生命', '+40% 火焰抗性',
+      '--------', '出售获得通货:绑定'
+    ].join('\n')
+    const velourRes = parseClipboardToManualSession(cnDataset, velourText, { seed: 13 })
+    assert.equal(cnDataset.bases.find((b) => b.id === velourRes.session.baseId)?.sourceId, 'Velour_Gloves')
+    assert.equal(velourRes.session.state.prefixes.length, 1)
+    assert.equal(velourRes.session.state.suffixes.length, 1)
+    assert.equal(velourRes.diagnostics.unmappedCount, 0)
+
+    const velvetText = [
+      '物品类别: 手套', '稀 有 度: 稀有', '测试 布手', '丝绒手套',
+      '--------', '能量护盾: 20', '--------', '需求:', '等级: 12', '智慧: 21',
+      '--------', '物品等级: 50', '--------', '+30 最大生命'
+    ].join('\n')
+    const velvetRes = parseClipboardToManualSession(cnDataset, velvetText, { seed: 14 })
+    assert.equal(cnDataset.bases.find((b) => b.id === velvetRes.session.baseId)?.sourceId, 'Velvet_Gloves')
+
+    // 4. 丝绸手套：25 级无基底 Silk_Gloves vs 70 级带法术伤基底 Fingerless_Silk_Gloves
+    const fingerlessText = [
+      '物品类别: 手套', '稀 有 度: 稀有', '测试 丝手', '丝绸手套',
+      '--------', '能量护盾: 55', '--------', '需求:', '等级: 70', '智慧: 95',
+      '--------', '物品等级: 84', '--------', '法术伤害提高 24%',
+      '--------', '+70 最大生命', '+42% 闪电抗性'
+    ].join('\n')
+    const fingerlessRes = parseClipboardToManualSession(cnDataset, fingerlessText, { seed: 15 })
+    assert.equal(cnDataset.bases.find((b) => b.id === fingerlessRes.session.baseId)?.sourceId, 'Fingerless_Silk_Gloves')
+    assert.equal(fingerlessRes.session.state.baseImplicits[0].rolledValues[0], 24)
+    assert.equal(fingerlessRes.session.state.prefixes.length + fingerlessRes.session.state.suffixes.length, 2)
+
+    // 5. 白装带无后缀基底不误转为显式词缀
+    const normalWandText = [
+      '物品类别: 法杖', '稀 有 度: 普通', '召集法杖',
+      '--------', '需求:', '等级: 72', '智慧: 242',
+      '--------', '物品等级: 84', '--------', '召唤生物的伤害提高 29%'
+    ].join('\n')
+    const normalWand = parseClipboardToManualSession(cnDataset, normalWandText, { seed: 16 })
+    assert.equal(normalWand.session.state.rarity, 'normal')
+    assert.equal(normalWand.session.state.prefixes.length, 0)
+    assert.equal(normalWand.session.state.suffixes.length, 0)
+    assert.equal(normalWand.session.state.baseImplicits[0].rolledValues[0], 29)
+  })
+
+  test('系统性国服官中/台服词缀归一化（主动技能石变体、无空格/多空格数字、同义词、辅助技能石防误伤、Ctrl+Alt+C 与低物等精华高档位）', () => {
+    // 1. 各类所有[类型]技能石（省略「主动」/词序差异）+ 带空格数字 + 同义词 + 繁体 + 备注与绑定行过滤
+    const cnVariantWand = [
+      '物品类别: 法杖', '稀 有 度: 稀有', '变体 魔杖', '召集法杖',
+      '--------', '需求:', '等级: 72', '智慧: 242',
+      '--------', '物品等级: 82',
+      '--------', '召唤生物的伤害提高 28%',
+      '--------',
+      '所有法术技能石等级 +1',
+      '所有物理法术主动技能石等级 +1',
+      '增加 90% 召喚物所造成的傷害',
+      '+28% 全域暴击加成',
+      '每击败一名敌人获得 8 点魔力',
+      '召唤生物的攻击和施法速度加快 20%',
+      '--------',
+      '分裂之物',
+      '--------',
+      '出售获得通货:绑定',
+      'Note: ~b/o 15 divine'
+    ].join('\n')
+    const varRes = parseClipboardToManualSession(cnDataset, cnVariantWand, { seed: 21 })
+    assert.equal(varRes.diagnostics.matchedCount, 6)
+    assert.equal(varRes.diagnostics.unmappedCount, 0)
+    assert.equal(varRes.session.state.prefixes.length, 3)
+    assert.equal(varRes.session.state.suffixes.length, 3)
+
+    // 2. 火焰/冰霜/闪电/混沌法术技能石省略「主动」均可跨服解析到国际服数据集，且防具/饰品同义词（冰冷抗性/每秒再生生命）双服均识别
+    const elemGemWand = [
+      '物品类别: 法杖', '稀 有 度: 稀有', '元素 魔杖', '召集法杖',
+      '--------', '需求:', '等级: 72', '智慧: 242',
+      '--------', '物品等级: 82',
+      '--------', '召唤生物的伤害提高 26%',
+      '--------',
+      '所有火焰法术技能石等级 +1',
+      '+28% 全域暴击加成',
+      '每击败一名敌人获得 8 点魔力'
+    ].join('\n')
+    const elemCn = parseClipboardToManualSession(cnDataset, elemGemWand, { seed: 22 })
+    assert.equal(elemCn.diagnostics.matchedCount, 3)
+    assert.equal(elemCn.diagnostics.unmappedCount, 0)
+    const elemEn = parseClipboardToManualSession(enDataset, elemGemWand, { seed: 23 })
+    assert.equal(elemEn.diagnostics.matchedCount, 3)
+    assert.equal(elemEn.diagnostics.unmappedCount, 0)
+
+    const synRingText = [
+      '物品类别: 戒指', '稀 有 度: 稀有', '同义 戒指', '珊瑚戒指',
+      '--------', '物品等级: 84',
+      '--------', '+28 最大生命',
+      '--------',
+      '+35% 冰冷抗性',
+      '每秒再生 50 生命'
+    ].join('\n')
+    const synRingCn = parseClipboardToManualSession(cnDataset, synRingText, { seed: 231 })
+    assert.equal(synRingCn.diagnostics.matchedCount, 2)
+    assert.equal(synRingCn.diagnostics.unmappedCount, 0)
+    assert.equal(synRingCn.session.state.baseImplicits[0].rolledValues[0], 28)
+    const synRingEn = parseClipboardToManualSession(enDataset, synRingText, { seed: 232 })
+    assert.equal(synRingEn.diagnostics.matchedCount, 2)
+    assert.equal(synRingEn.diagnostics.unmappedCount, 0)
+
+    // 2b. 星团珠宝（无基底 + 附魔 + 说明段落）不误剥离显式词缀
+    const clusterText = [
+      '物品类别: 珠宝', '稀 有 度: 稀有', '测试 星团', '大型星团珠宝',
+      '--------', '物品等级: 84',
+      '--------', '增加 8 个天赋技能 (enchant)',
+      '--------',
+      '增加的小天赋还获得：+9 最大生命',
+      '增加的小天赋还获得：+7 力量',
+      '--------',
+      '放入天赋树上配置好的大型珠宝槽。增加的天赋跟珠宝范围无关。可以右键点击从插槽中移除。'
+    ].join('\n')
+    const clusterRes = parseClipboardToManualSession(cnDataset, clusterText, { seed: 233 })
+    assert.equal(clusterRes.session.state.prefixes.length, 1)
+    assert.equal(clusterRes.session.state.suffixes.length, 1)
+    assert.equal(clusterRes.diagnostics.unmappedCount, 0)
+
+    // 3. 防误伤：含「辅助技能石」词缀绝不被错配成主动技能石
+    const supportGemWand = [
+      '物品类别: 法杖', '稀 有 度: 稀有', '辅助 魔杖', '召集法杖',
+      '--------', '需求:', '等级: 72', '智慧: 242',
+      '--------', '物品等级: 84',
+      '--------', '召唤生物的伤害提高 28%',
+      '--------', '此物品上装备的辅助技能石等级 +2 (crafted)'
+    ].join('\n')
+    const supRes = parseClipboardToManualSession(cnDataset, supportGemWand, { seed: 24 })
+    assert.equal(supRes.diagnostics.matchedCount, 1)
+    assert.match(supRes.session.state.prefixes[0].text, /辅助技能石等级/)
+
+    // 4. 低物等（ilvl 75）跨来源破空精华高档位：施法速度 31%（自然 T1 需 ilvl 83，破空精华 minIlvl 65）与法术暴击 115%（超自然 T1 109%）
+    const essenceWand = [
+      '物品类别: 法杖', '稀 有 度: 稀有', '精华 魔杖', '召集法杖',
+      '--------', '需求:', '等级: 72', '智慧: 242',
+      '--------', '物品等级: 75',
+      '--------', '召唤生物的伤害提高 30%',
+      '--------',
+      '施法速度加快 31%',
+      '法术暴击几率提高 115%'
+    ].join('\n')
+    const essenceTarget = parseFinishedItemTarget(cnDataset, essenceWand)
+    assert.equal(essenceTarget.unmappedLines.length, 0)
+    assert.equal(essenceTarget.explicitTargets.length, 2)
+    const castTarget = essenceTarget.explicitTargets.find((item) => /施法速度/.test(item.name))
+    const critTarget = essenceTarget.explicitTargets.find((item) => /法术暴击几率/.test(item.name))
+    assert.ok(castTarget && castTarget.providerChannels.includes('精华'), 'ilvl 75 下 31% 施速超出自然池上限，必须识别为合法精华档')
+    assert.ok(critTarget && critTarget.providerChannels.includes('精华'), 'ilvl 75 下 115% 法爆超自然 T1，必须识别为合法精华档并保留自然降档选项')
+    assert.ok(critTarget.availableTiers.length >= 2, '精华高档位下方应保留合法自然档供玩家降档')
+
+    // 5. Ctrl+Alt+C 详细词缀格式回归
+    const detailedWand = [
+      '物品类别: 法杖', '稀 有 度: 稀有', '详细 魔针', '召集法杖',
+      '--------', '需求:', '等级: 72', '智慧: 242',
+      '--------', '物品等级: 79',
+      '--------',
+      '{ 基底属性 — 伤害, 召唤生物 }',
+      '召唤生物的伤害提高 30(26-30)%',
+      '--------',
+      '{ 破碎的 前缀属性 "女王的" (等阶：2) — 伤害, 召唤生物 }',
+      '召唤生物的伤害提高 93(85-99)%',
+      '{ 前缀属性 "导师的" (等阶：1) — 施法, 宝石 }',
+      '所有法术主动技能石等级 +1',
+      '{ 前缀属性 "严格的" (等阶：1) — 召唤生物, 宝石 }',
+      '所有召唤生物主动技能石等级 +1',
+      '{ 后缀属性 "挑衅之" (等阶：2) — 攻击, 施法, 速度, 召唤生物 }',
+      '召唤生物的攻击和施法速度加快 21(20-22)%',
+      '--------',
+      '分裂之物',
+      '--------',
+      '出售获得通货:非绑定'
+    ].join('\n')
+    const detailedRes = parseFinishedItemTarget(cnDataset, detailedWand)
+    assert.equal(detailedRes.unmappedLines.length, 0)
+    assert.equal(detailedRes.explicitTargets.length, 4)
+    assert.equal(detailedRes.variant.kind, 'fractured')
+    assert.equal(detailedRes.explicitTargets.filter((item) => item.isFracturedOnSource).length, 1)
   })
 })
 

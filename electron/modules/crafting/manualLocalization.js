@@ -242,20 +242,24 @@ function getTradeCatalogEnToCn(catalog) {
   for (const stat of catalog.stats || []) {
     const label = typeof stat?.label === 'string' ? stat.label.trim() : ''
     const matchers = Array.isArray(stat?.matchers) ? stat.matchers : []
+    const negatedSet = new Set(Array.isArray(stat?.negatedMatchers) ? stat.negatedMatchers.map((m) => String(m || '').trim()) : [])
     const refs = Array.isArray(stat?.refs) ? stat.refs : []
     const zhCandidates = []
-    if (label && hasCjk(label)) zhCandidates.push(label)
-    for (const value of matchers) {
-      if (typeof value === 'string') {
-        const trimmed = value.trim()
-        if (trimmed && hasCjk(trimmed) && !zhCandidates.includes(trimmed)) zhCandidates.push(trimmed)
-      }
+    const pushZh = (raw) => {
+      if (typeof raw !== 'string') return
+      const cleaned = raw.trim().replace(/\s*(?:\((?:Local|区域)\)|（区域）)\s*$/i, '').trim()
+      if (!cleaned || !hasCjk(cleaned) || negatedSet.has(raw.trim())) return
+      if (!zhCandidates.includes(cleaned)) zhCandidates.push(cleaned)
     }
+    // Prefer official primary CN matcher[0] over label/legacy aliases
+    if (matchers.length) pushZh(matchers[0])
+    pushZh(label)
+    for (const value of matchers.slice(1)) pushZh(value)
     if (!zhCandidates.length) continue
     for (const value of [label, ...matchers, ...refs]) {
       if (typeof value !== 'string') continue
       const trimmed = value.trim()
-      if (!trimmed || hasCjk(trimmed)) continue
+      if (!trimmed || hasCjk(trimmed) || negatedSet.has(trimmed)) continue
       const key = cleanPatternKey(trimmed)
       if (!key) continue
       let bucket = index.get(key)

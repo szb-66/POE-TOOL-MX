@@ -1,9 +1,15 @@
 import { parseItemInfo } from '../item/parser.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
+import { isItemNoteLine, isUnidentifiedStateLine } from '../../../shared/itemTextLanguage.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
 import { BENCH_META_CRAFTS, rebuildMetaState, renderRolledText } from './actionProviders.js'
 import { CATALYST_LABELS, catalysedValue, inferCatalystDisplayTags } from './catalystRules.js'
-import { translateAffixPattern } from './crossServerMap.js'
+import {
+  compactEffectKey,
+  lookupCrossServerBaseSourceIds,
+  translateAffixPattern
+} from './crossServerMap.js'
 import { ELDRITCH_SOURCE_LABELS, ELDRITCH_TIER_LABELS } from './eldritchRules.js'
 import {
   inferBaseDefencePercentile,
@@ -185,76 +191,141 @@ function extractNumbers(text) {
   return [...cleaned.matchAll(/-?\d+(?:\.\d+)?/g)].map((match) => Number(match[0]))
 }
 
+function normalizeBaseAliasKey(name) {
+  return String(name || '')
+    .trim()
+    .normalize('NFKC')
+    .replace(/[’']/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+}
+
+function sourceIdToEnglishName(sourceId) {
+  const raw = String(sourceId || '').trim()
+  if (!raw) return ''
+  let decoded = raw
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {
+    decoded = raw
+  }
+  return decoded.replace(/_/g, ' ').trim()
+}
+
 function getBridgeIndex(dataset) {
   let index = datasetCache.get(dataset)
   if (index) return index
 
   const basesByLower = new Map()
+  const basesByAlias = new Map()
+  const basesBySourceId = new Map()
   const basesSortedByLength = []
+  const pushUnique = (map, key, base) => {
+    if (!key) return
+    let bucket = map.get(key)
+    if (!bucket) { bucket = []; map.set(key, bucket) }
+    if (!bucket.includes(base)) bucket.push(base)
+  }
+
   for (const base of dataset?.bases ?? []) {
+    if (base.sourceId) basesBySourceId.set(base.sourceId, base)
     const names = new Set([base.name, base.displayName].filter(Boolean))
     for (const name of names) {
       const key = name.trim().toLowerCase()
-      if (!basesByLower.has(key)) basesByLower.set(key, [])
-      basesByLower.get(key).push(base)
+      pushUnique(basesByLower, key, base)
+      pushUnique(basesByAlias, normalizeBaseAliasKey(name), base)
       basesSortedByLength.push({ base, name, lower: key, length: name.length })
+    }
+    if (base.sourceId) {
+      const enFromSource = sourceIdToEnglishName(base.sourceId)
+      if (enFromSource) {
+        pushUnique(basesByAlias, normalizeBaseAliasKey(enFromSource), base)
+      }
     }
   }
   basesSortedByLength.sort((a, b) => b.length - a.length)
 
   const tierByTemplate = new Map()
+  const tierByCompact = new Map()
   const craftedByTemplate = new Map()
+  const craftedByCompact = new Map()
   const addEntry = (map, key, value) => {
     if (!key) return
     let bucket = map.get(key)
     if (!bucket) { bucket = []; map.set(key, bucket) }
     bucket.push(value)
   }
+  const addDualEntry = (exactMap, compactMap, tpl, value) => {
+    addEntry(exactMap, tpl, value)
+    const comp = compactEffectKey(tpl)
+    if (comp) addEntry(compactMap, comp, value)
+  }
 
   for (const modifier of dataset?.modifiers ?? []) {
     for (const tier of modifier.tiers ?? []) {
       const tpl = normalizeTemplate(tier.text, true)
-      addEntry(tierByTemplate, tpl, { modifier, tier, kind: 'tier' })
+      addDualEntry(tierByTemplate, tierByCompact, tpl, { modifier, tier, kind: 'tier' })
       // For multi-line mods, also index reversed line order for resilience
       if (tpl.includes('\n')) {
         const reversed = tpl.split('\n').reverse().join('\n')
-        if (reversed !== tpl) addEntry(tierByTemplate, reversed, { modifier, tier, kind: 'tier', reversed: true })
+        if (reversed !== tpl) addDualEntry(tierByTemplate, tierByCompact, reversed, { modifier, tier, kind: 'tier', reversed: true })
       }
     }
     for (const option of modifier.craftedOptions ?? []) {
       const tpl = normalizeTemplate(option.text, true)
-      addEntry(craftedByTemplate, tpl, { modifier, option, kind: 'crafted' })
+      addDualEntry(craftedByTemplate, craftedByCompact, tpl, { modifier, option, kind: 'crafted' })
       if (tpl.includes('\n')) {
         const reversed = tpl.split('\n').reverse().join('\n')
-        if (reversed !== tpl) addEntry(craftedByTemplate, reversed, { modifier, option, kind: 'crafted', reversed: true })
+        if (reversed !== tpl) addDualEntry(craftedByTemplate, craftedByCompact, reversed, { modifier, option, kind: 'crafted', reversed: true })
       }
     }
   }
 
   const eldritchByTemplate = new Map()
+  const eldritchByCompact = new Map()
   for (const family of dataset?.eldritchImplicitFamilies ?? []) {
     for (const tier of family.tiers ?? []) {
       const tpl = normalizeTemplate(tier.text, true)
-      addEntry(eldritchByTemplate, tpl, { family, tier })
+      addDualEntry(eldritchByTemplate, eldritchByCompact, tpl, { family, tier })
     }
   }
 
   const vaalByTemplate = new Map()
+  const vaalByCompact = new Map()
   for (const family of dataset?.corruptedImplicitFamilies ?? []) {
     for (const tier of family.tiers ?? []) {
       const tpl = normalizeTemplate(tier.text, true)
-      addEntry(vaalByTemplate, tpl, { family, tier })
+      addDualEntry(vaalByTemplate, vaalByCompact, tpl, { family, tier })
     }
   }
 
-  index = { basesByLower, basesSortedByLength, tierByTemplate, craftedByTemplate, eldritchByTemplate, vaalByTemplate }
+  index = {
+    basesByLower,
+    basesByAlias,
+    basesBySourceId,
+    basesSortedByLength,
+    tierByTemplate,
+    tierByCompact,
+    craftedByTemplate,
+    craftedByCompact,
+    eldritchByTemplate,
+    eldritchByCompact,
+    vaalByTemplate,
+    vaalByCompact
+  }
   datasetCache.set(dataset, index)
   return index
 }
 
 function preprocessClipboardText(rawText) {
   const source = String(rawText || '').replace(/\r\n/g, '\n').trim()
-  if (!source) return { normalizedText: '', pobHints: { implicitHints: new Map(), veiledLines: new Set() } }
+  if (!source) {
+    return {
+      normalizedText: '',
+      pobHints: { implicitHints: new Map(), veiledLines: new Set(), hasImplicitsHeader: false }
+    }
+  }
 
   const lines = source.split('\n')
   const hasItemClass = lines.some((line) => /^(?:Item Class|物品类别|物品种类|物品種類|物品類別)\s*[:：]/i.test(line.trim()))
@@ -267,6 +338,7 @@ function preprocessClipboardText(rawText) {
 
   const implicitHints = new Map()
   const veiledLines = new Set()
+  let hasImplicitsHeader = false
   let remainingPobImplicits = 0
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -293,6 +365,7 @@ function preprocessClipboardText(rawText) {
     // Handle PoB "Implicits: N" header
     const implicitsCountMatch = line.match(/^Implicits\s*:\s*(\d+)$/i)
     if (implicitsCountMatch) {
+      hasImplicitsHeader = true
       remainingPobImplicits = Number(implicitsCountMatch[1]) || 0
       continue
     }
@@ -356,7 +429,7 @@ function preprocessClipboardText(rawText) {
     out.push(line)
   }
 
-  return { normalizedText: out.join('\n'), pobHints: { implicitHints, veiledLines } }
+  return { normalizedText: out.join('\n'), pobHints: { implicitHints, veiledLines, hasImplicitsHeader } }
 }
 
 function mapRarity(rawRarity) {
@@ -385,32 +458,350 @@ function mapCatalystQualifier(qualifier) {
   return null
 }
 
-function resolveBaseItem(dataset, parsed) {
+const CJK_RE = /[\u3400-\u9fff]/u
+
+const CLIPBOARD_STATE_AND_INFLUENCE_LINES = new Set([
+  '已腐化', '二次腐化', '二次污染', '二次汙染', 'corrupted', 'twice corrupted',
+  '未鉴定', '未鑑定', 'unidentified',
+  '已复制', '已複製', '镜像复制', 'mirrored',
+  '已分裂', '分裂', '分化', '分裂物品', 'split',
+  '分裂之物', '破裂之物', '破碎之物', '破裂物品', 'fractured item',
+  '不可改变', '无法改变', '不可调整的', '不可調整的', 'unmodifiable', 'cannot be modified',
+  '烫金传奇', '貼模傳奇', 'foil unique',
+  '账号绑定', '帳號綁定', '账户绑定', '交易绑定', '角色绑定', '非绑定', '已绑定', 'account-bound',
+  '赏金宝藏', '违禁品', '違禁品', 'contraband',
+  '打捞', '打撈', 'dredge',
+  '天灾', '災魘', 'scourged',
+  '辛格拉的锁', '悉妮蔻拉的发丝', '悉妮蔻拉的髮絲', "hinekora's lock",
+  '已灌注', '已注能', 'imbued',
+  '秽生', '秽生物品', '穢生', '穢生物品', 'foulborn', 'foulborn item',
+  '忆境物品', '憶境物品', '追忆之物', '追憶之物', 'synthesised item',
+  '塑界者物品', '塑界之器', '塑者之物', 'shaper item',
+  '裂界者物品', '裂界之器', '尊师之物', '尊師之物', 'elder item',
+  '圣战者物品', '聖戰者物品', '圣战之器', '圣战军王物品', '聖戰軍王物品', 'crusader item',
+  '救赎者物品', '救贖者物品', '救赎之器', 'redeemer item',
+  '狩猎者物品', '狩獵者物品', '狩猎之器', 'hunter item',
+  '督军物品', '督軍物品', '督军之器', '总督军物品', '總督軍物品', 'warlord item',
+  '焚界者物品', '灼烙总督物品', '灼烙總督物品', '卓烙总督物品', '卓烙總督物品', 'searing exarch item',
+  '灭界者物品', '滅界者物品', '吞噬天地物品', 'eater of worlds item'
+])
+
+const CLIPBOARD_METADATA_LINE_PATTERNS = [
+  /^出售获得通货\s*[:：]/i,
+  /^(?:仅限|限制|上限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|回忆束丝|Memory Strands|Talisman Tier|Limit|Radius|Item Level|物品等级|物品等級|Quality|品质|品質|Requirements|需求|需求條件|Sockets|插槽|Stack Size|堆叠数量|堆疊數量)\s*[:：]/i,
+  /^(?:Item Class|物品类别|物品种类|物品種類|物品類別|Rarity|稀\s*有\s*度)\s*[:：]/i,
+  /^(?:Physical Damage|Elemental Damage|Chaos Damage|Critical Strike Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Evasion|Energy Shield|Ward|Chance to Block|Block Chance|物理伤害|物理傷害|元素伤害|元素傷害|火焰伤害|冰霜伤害|闪电伤害|混沌伤害|混沌傷害|攻击暴击率|攻擊暴擊率|暴击率|暴擊率|每秒攻击次数|每秒攻擊次數|武器范围|武器範圍|护甲|護甲|闪避值|閃避值|能量护盾|能量護盾|结界|結界|格挡几率|格擋率|虚化|虛化)\s*[:：]/i,
+  /^(?:Level|Str|Dex|Int|等级|等級|力量|敏捷|智慧)\s*[:：]/i,
+  /^你近期为此物品指派过价格|^暂时无法变更或移除该物品|^你最近剛為此物品設定過價格|^暫時無法修改或移除該物品|^You assigned a price to this item recently|^and cannot modify or remove the item yet/i,
+  /^(?:点击右键|點擊右鍵|右键点击|右鍵點擊|放入天赋树上配置好的|放入天賦樹上配置好的|Place into an allocated|Right[- ]click|Shift[- ]click|仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性|Cannot be traded or modified|Can only be modified|Modifiable (?:with limited currency|only with ))/i
+]
+
+const WEAPON_SUBCLASS_LINES = new Set([
+  '法杖', '单手剑', '细剑', '单手斧', '单手锤', '权杖', '短杖', '匕首', '符文匕首', '爪', '弓', '长杖', '战杖', '双手剑', '双手斧', '双手锤',
+  'wand', 'one hand sword', 'thrusting one hand sword', 'one hand axe', 'one hand mace', 'sceptre', 'dagger', 'rune dagger', 'claw', 'bow', 'staff', 'warstaff', 'two hand sword', 'two hand axe', 'two hand mace'
+])
+
+function isClipboardMetadataOrStateLine(rawLine) {
+  const line = String(rawLine || '').trim().replace(/^##\s+/, '')
+  if (!line || /^-{3,}$/.test(line)) return true
+  if (/^[（(].*[）)]$/.test(line)) return true
+  if (isItemNoteLine(line) || isUnidentifiedStateLine(line)) return true
+  const lower = line.toLowerCase()
+  if (CLIPBOARD_STATE_AND_INFLUENCE_LINES.has(lower)) return true
+  if (CJK_RE.test(line)) {
+    const simplified = toSimplifiedChinese(line, { from: 'tw', to: 'cn' }).toLowerCase()
+    if (CLIPBOARD_STATE_AND_INFLUENCE_LINES.has(simplified)) return true
+  }
+  if (WEAPON_SUBCLASS_LINES.has(lower)) return true
+  return CLIPBOARD_METADATA_LINE_PATTERNS.some((pattern) => pattern.test(line))
+}
+
+function isPlainEnchantLine(rawLine) {
+  const line = String(rawLine || '').trim()
+  if (!line) return false
+  if (/\(enchant\)\s*$/i.test(line)) return true
+  return /^(?:品质不会增加|品質不會增加|Quality does not increase|分配\s+|配置\s+|Allocates\s+|附魔一件|Enchant a )/i.test(line)
+}
+
+function splitClipboardSections(normalizedText) {
+  const sections = []
+  let current = []
+  for (const rawLine of String(normalizedText || '').split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (/^-{3,}$/.test(line)) {
+      if (current.length) sections.push(current)
+      current = []
+    } else {
+      current.push(line)
+    }
+  }
+  if (current.length) sections.push(current)
+  return sections
+}
+
+function stripModifierTagSuffix(line) {
+  return String(line || '')
+    .replace(/\s*\((?:implicit|crafted|fractured|enchant)\)\s*$/i, '')
+    .trim()
+}
+
+function lineMatchesBaseImplicitDef(line, def, targetLang) {
+  const cleanLine = stripModifierTagSuffix(line)
+  if (!cleanLine || !def?.text) return false
+  if (normalizeTemplate(cleanLine, false) === normalizeTemplate(def.text, true)) return true
+  const defCompact = compactEffectKey(def.text)
+  if (defCompact && compactEffectKey(cleanLine) === defCompact) return true
+  const translated = translateAffixPattern(cleanLine, targetLang)
+  if (translated && translated !== cleanLine) {
+    if (normalizeTemplate(translated, true) === normalizeTemplate(def.text, true)) return true
+    if (defCompact && compactEffectKey(translated) === defCompact) return true
+  }
+  return false
+}
+
+function extractClipboardBaseFeatures(normalizedText, parsed) {
+  const sections = splitClipboardSections(normalizedText)
+  const reqs = { present: false, level: null, strength: null, dexterity: null, intelligence: null }
+  const armourDefences = new Set()
+  let weaponPhysical = null
+  let hasLocalPhysicalMod = false
+  let hasAttrReqMod = false
+  let hasLevelReqMod = false
+  const taggedImplicits = []
+  let ilvlSectionIdx = -1
+
+  for (let sIdx = 0; sIdx < sections.length; sIdx += 1) {
+    const sec = sections[sIdx]
+    const isReqSec = sec.some((line) => /^(?:需求|需求條件|Requirements)\s*[:：]?$/i.test(line))
+    if (isReqSec) {
+      reqs.present = true
+      for (const line of sec) {
+        const gemScoped = /[（(](?:gem|jewel|宝石|寶石|珠宝|珠寶)[）)]/i.test(line)
+        const mLevel = line.match(/^(?:等级|等級|Level)\s*[:：]\s*(\d+)/i)
+        if (mLevel && !gemScoped) reqs.level = Number(mLevel[1])
+        const mStr = line.match(/^(?:力量|Str)\s*[:：]\s*(\d+)/i)
+        if (mStr && !gemScoped) reqs.strength = Number(mStr[1])
+        const mDex = line.match(/^(?:敏捷|Dex)\s*[:：]\s*(\d+)/i)
+        if (mDex && !gemScoped) reqs.dexterity = Number(mDex[1])
+        const mInt = line.match(/^(?:智慧|Int)\s*[:：]\s*(\d+)/i)
+        if (mInt && !gemScoped) reqs.intelligence = Number(mInt[1])
+      }
+    }
+
+    for (const line of sec) {
+      if (/^(?:物品等级|物品等級|Item Level)\s*[:：]/i.test(line)) ilvlSectionIdx = sIdx
+      if (/^(?:护甲|護甲|Armour)\s*[:：]/i.test(line)) armourDefences.add('armour')
+      if (/^(?:闪避值|閃避值|Evasion Rating|Evasion)\s*[:：]/i.test(line)) armourDefences.add('evasion')
+      if (/^(?:能量护盾|能量護盾|Energy Shield)\s*[:：]/i.test(line)) armourDefences.add('energyShield')
+      if (/^(?:结界|結界|Ward)\s*[:：]/i.test(line)) armourDefences.add('ward')
+      if (/^(?:物理伤害|物理傷害|Physical Damage)\s*[:：]/i.test(line)) {
+        const rangeMatch = line.match(/(\d+)\s*[-–—]\s*(\d+)/)
+        if (rangeMatch) {
+          weaponPhysical = {
+            min: Number(rangeMatch[1]),
+            max: Number(rangeMatch[2]),
+            augmented: /[（(](?:augmented|增幅)[）)]/i.test(line)
+          }
+        }
+      }
+      if (/\(implicit\)\s*$/i.test(line)) {
+        taggedImplicits.push(stripModifierTagSuffix(line))
+      }
+    }
+  }
+
+  // Gather candidate post-ilvl modifier sections for plain Ctrl+C implicit observation
+  const postIlvlSections = ilvlSectionIdx >= 0 ? sections.slice(ilvlSectionIdx + 1) : sections.slice(1)
+  const contentSections = postIlvlSections
+    .map((sec) => sec.filter((line) => !isClipboardMetadataOrStateLine(line) && !/^\{.*\}$/.test(line)))
+    .filter((sec) => sec.length > 0 && !sec.every((line) => isPlainEnchantLine(line)))
+
+  for (const sec of contentSections) {
+    for (const line of sec) {
+      if (/(?:物理[伤傷]害(?:提高|增加|降低|[减減]少)|附加.*物理[伤傷]害(?!.*(?:攻[击擊]|法[术術]))|\b(?:increased|reduced)\s+Physical Damage\b|\bAdds\s+\d+\s+to\s+\d+\s+Physical Damage\b(?!\s+to\s+(?:Attacks|Spells)))/i.test(line)) {
+        hasLocalPhysicalMod = true
+      }
+      if (/(?:[属屬]性需求|能力值需求|\bAttribute Requirements?\b|\b(?:Strength|Dexterity|Intelligence)\s+Requirements?\b)/i.test(line)) {
+        hasAttrReqMod = true
+      }
+      if (/(?:等[级級]需求|\bLevel Requirements?\b)/i.test(line)) {
+        hasLevelReqMod = true
+      }
+    }
+  }
+
+  const candidateImplicitLines = taggedImplicits.length
+    ? taggedImplicits
+    : (contentSections.length >= 2 ? contentSections[0].map(stripModifierTagSuffix) : [])
+
+  return {
+    reqs,
+    armourDefences,
+    weaponPhysical,
+    quality: Number(parsed?.quality) || 0,
+    hasLocalPhysicalMod,
+    hasAttrReqMod,
+    hasLevelReqMod,
+    candidateImplicitLines,
+    hasMultiModSections: contentSections.length >= 2,
+    isSynthesised: (parsed?.influences ?? []).includes('synthesised'),
+    isCorruptedOrEldritch: Boolean(parsed?.isCorrupted) || (parsed?.influences ?? []).some((i) => i === 'searing-exarch' || i === 'eater-of-worlds')
+  }
+}
+
+function baseDefenceKinds(base) {
+  const kinds = new Set()
+  for (const stat of base?.baseStats ?? []) {
+    const label = String(stat?.label || '')
+    if (/护甲|護甲|Armour/i.test(label)) kinds.add('armour')
+    else if (/闪避|閃避|Evasion/i.test(label)) kinds.add('evasion')
+    else if (/能量护盾|能量護盾|Energy Shield/i.test(label)) kinds.add('energyShield')
+    else if (/结界|結界|Ward/i.test(label)) kinds.add('ward')
+  }
+  return kinds
+}
+
+function basePhysicalRange(base) {
+  for (const stat of base?.baseStats ?? []) {
+    if (/物理伤害|物理傷害|Physical Damage/i.test(String(stat?.label || '')) && stat?.values?.length >= 2) {
+      return { min: Number(stat.values[0].min), max: Number(stat.values[1].min) }
+    }
+  }
+  return null
+}
+
+function disambiguateBaseCandidates(candidates, features, targetLang) {
+  if (!candidates?.length) return null
+  if (candidates.length === 1 || !features) return candidates[0]
+
+  const scored = candidates.map((base) => {
+    let score = 0
+
+    // 1. Armour defence type exact match (e.g. Velour Gloves Evasion vs Velvet Gloves Energy Shield)
+    if (features.armourDefences.size > 0 && base.qualityType === 'armour') {
+      const baseKinds = baseDefenceKinds(base)
+      if (baseKinds.size > 0) {
+        const sameSize = baseKinds.size === features.armourDefences.size
+        const allPresent = [...baseKinds].every((k) => features.armourDefences.has(k))
+        score += (sameSize && allPresent) ? 240 : -240
+      }
+    }
+
+    // 2. Attribute & level requirement invariants (e.g. Convoking Wand 72/242 vs Convening Wand 50/183)
+    if (features.reqs.present) {
+      const bReq = base.requirements || {}
+      if (!features.hasAttrReqMod) {
+        const pairs = [
+          [Number(bReq.strength) || 0, features.reqs.strength],
+          [Number(bReq.dexterity) || 0, features.reqs.dexterity],
+          [Number(bReq.intelligence) || 0, features.reqs.intelligence]
+        ]
+        for (const [baseAttr, obsAttr] of pairs) {
+          const observed = obsAttr == null ? 0 : obsAttr
+          if (baseAttr > 0 && observed === baseAttr) score += 140
+          else if (baseAttr > observed) score -= 220
+          else if (baseAttr > 0 && observed > baseAttr) score += 10
+        }
+      }
+      if (!features.hasLevelReqMod && features.reqs.level != null) {
+        const baseLvl = Number(base.requiredLevel || bReq.level || 0)
+        if (baseLvl === features.reqs.level) score += 90
+        else if (baseLvl > features.reqs.level) score -= 220
+        else score += 10
+      }
+    }
+
+    // 3. Base implicit template + value range match (e.g. Convoking Wand 26-30% vs Convening Wand 20-24%; Fingerless Silk Gloves vs Silk Gloves)
+    const baseImps = base.implicitModifiers ?? []
+    if (!features.isSynthesised && !features.isCorruptedOrEldritch) {
+      if (features.candidateImplicitLines.length > 0) {
+        let matchedAny = false
+        for (const def of baseImps) {
+          for (const impLine of features.candidateImplicitLines) {
+            if (!lineMatchesBaseImplicitDef(impLine, def, targetLang)) continue
+            matchedAny = true
+            const nums = extractNumbers(impLine)
+            const fit = valueFitsRanges(nums, def.values ?? [], 0)
+            score += fit.exact ? 200 : -60
+          }
+        }
+        if (baseImps.length > 0 && !matchedAny) score -= 50
+        if (baseImps.length === 0) score -= 40
+      } else if (!features.hasMultiModSections && baseImps.length === 0) {
+        score += 40
+      }
+    }
+
+    // 4. Weapon base physical damage match (accounting for quality when no local physical mod exists)
+    if (features.weaponPhysical && !features.hasLocalPhysicalMod) {
+      const bp = basePhysicalRange(base)
+      if (bp) {
+        const factor = features.weaponPhysical.augmented && features.quality > 0 ? (1 + features.quality / 100) : 1
+        const expMin = Math.round(bp.min * factor)
+        const expMax = Math.round(bp.max * factor)
+        if (Math.abs(expMin - features.weaponPhysical.min) <= 1 && Math.abs(expMax - features.weaponPhysical.max) <= 1) {
+          score += 160
+        } else {
+          score -= 80
+        }
+      }
+    }
+
+    return { base, score, requiredLevel: Number(base.requiredLevel) || 0 }
+  })
+
+  scored.sort((a, b) => (b.score - a.score) || (b.requiredLevel - a.requiredLevel))
+  return scored[0].base
+}
+
+function resolveBaseItem(dataset, parsed, normalizedText = '') {
   const index = getBridgeIndex(dataset)
+  const targetLang = dataset?.manifest?.locale || 'zh-CN'
   const allowedClasses = CATEGORY_TO_ITEM_CLASSES[parsed.category] || null
+  const features = normalizedText ? extractClipboardBaseFeatures(normalizedText, parsed) : null
+
   const pickPreferred = (candidates) => {
     if (!candidates?.length) return null
-    if (allowedClasses) {
-      const byClass = candidates.find((entry) => allowedClasses.includes(entry.itemClass))
-      if (byClass) return byClass
-    }
-    return candidates[0]
+    const classFiltered = allowedClasses
+      ? candidates.filter((entry) => allowedClasses.includes(entry.itemClass))
+      : candidates
+    const pool = classFiltered.length ? classFiltered : candidates
+    return disambiguateBaseCandidates(pool, features, targetLang)
   }
 
   const rawCandidates = [parsed.baseName, parsed.name]
     .filter(Boolean)
     .flatMap((text) => {
       const trimmed = String(text).trim()
+      const simplified = CJK_RE.test(trimmed) ? toSimplifiedChinese(trimmed, { from: 'tw', to: 'cn' }).trim() : trimmed
       const stripped = stripItemNameBasePrefixes(trimmed)
-      return stripped && stripped !== trimmed ? [trimmed, stripped] : [trimmed]
+      const strippedSimplified = CJK_RE.test(stripped) ? toSimplifiedChinese(stripped, { from: 'tw', to: 'cn' }).trim() : stripped
+      return [...new Set([trimmed, simplified, stripped, strippedSimplified].filter(Boolean))]
     })
 
+  // 1. Exact lower-case match in current dataset
   for (const candidate of rawCandidates) {
     const exact = pickPreferred(index.basesByLower.get(candidate.toLowerCase()))
     if (exact) return exact
   }
 
-  // Fallback for magic items where name contains prefix/suffix around base name
+  // 2. Normalized English / sourceId alias match (enables EN/PoB clipboard on CN dataset & apostrophe normalization)
+  for (const candidate of rawCandidates) {
+    const aliased = pickPreferred(index.basesByAlias.get(normalizeBaseAliasKey(candidate)))
+    if (aliased) return aliased
+  }
+
+  // 3. Cross-server CN base name -> sourceId lookup (enables CN clipboard directly on EN dataset even without localization dictionary)
+  for (const candidate of rawCandidates) {
+    const sourceIds = lookupCrossServerBaseSourceIds(candidate)
+    if (!sourceIds.length) continue
+    const mapped = sourceIds.map((id) => index.basesBySourceId.get(id)).filter(Boolean)
+    const preferred = pickPreferred(mapped)
+    if (preferred) return preferred
+  }
+
+  // 4. Fallback for magic items where name contains prefix/suffix around base name
   const searchStrings = rawCandidates.map((text) => text.toLowerCase())
   for (const text of searchStrings) {
     const isAscii = /^[a-z0-9\s'’-]+$/i.test(text)
@@ -550,14 +941,88 @@ const TWO_LINE_TEMPLATE_ALIASES = [
   }
 ]
 
-function lookupTemplateCandidates(map, rawText, targetLanguage) {
+function generateNormalizedTemplateVariants(directKey) {
+  const variants = new Set()
+  const baseKey = String(directKey || '')
+  if (!baseKey) return []
+  const simplified = CJK_RE.test(baseKey)
+    ? toSimplifiedChinese(baseKey, { from: 'tw', to: 'cn' })
+    : baseKey
+  if (simplified !== baseKey) variants.add(simplified)
+
+  const seeds = [baseKey, simplified]
+  for (const s of seeds) {
+    if (!CJK_RE.test(s)) continue
+    // 1. 仅限全局「所有...技能石等级」语境下的「主动」词序与省略安全归一化（绝不触碰辅助技能石/插槽中技能石）
+    if (/^所有/.test(s) && /技能石等级/.test(s) && !/辅助|召唤灵体/.test(s)) {
+      if (/主动法术技能石等级/.test(s)) {
+        variants.add(s.replace(/主动法术技能石等级/g, '法术主动技能石等级'))
+        variants.add(s.replace(/主动法术技能石等级/g, '法术技能石等级'))
+      } else if (/法术主动技能石等级/.test(s)) {
+        variants.add(s.replace(/法术主动技能石等级/g, '主动法术技能石等级'))
+        variants.add(s.replace(/法术主动技能石等级/g, '法术技能石等级'))
+      } else if (/法术技能石等级/.test(s)) {
+        variants.add(s.replace(/法术技能石等级/g, '法术主动技能石等级'))
+        variants.add(s.replace(/法术技能石等级/g, '主动法术技能石等级'))
+      } else if (/主动技能石等级/.test(s)) {
+        variants.add(s.replace(/主动技能石等级/g, '技能石等级'))
+      } else {
+        variants.add(s.replace(/技能石等级/g, '主动技能石等级'))
+      }
+    }
+    // 2. 国服官中/台服/PoEDB 高频词缀同义措辞
+    if (/冰冷抗性/.test(s)) variants.add(s.replace(/冰冷抗性/g, '冰霜抗性'))
+    if (/全域暴击加成/.test(s)) variants.add(s.replace(/全域暴击加成/g, '全域暴击伤害加成'))
+    if (/^每秒再生\s*#\s*生命$/.test(s)) variants.add('生命每秒再生 #')
+    if (/^生命每秒再生\s*#$/.test(s)) variants.add('每秒再生 # 生命')
+    if (/^增加\s*#%\s*召唤物所造成的伤害$/.test(s)) variants.add('召唤生物的伤害提高 #%')
+    if (/^召唤生物伤害提高\s*#%$/.test(s)) variants.add('召唤生物的伤害提高 #%')
+    if (/^击败敌人时有\s*#%\s*的几率获得猛攻状态[，,]\s*持续\s*#\s*秒$/.test(s)) {
+      variants.add('击败敌人时有 #% 的几率获得 # 秒猛攻状态')
+    }
+    if (/^该武器施加的中毒效果有\s*#%\s*的几率使中毒伤害总增\s*#%$/.test(s)) {
+      variants.add('使用此武器攻击所造成的中毒效果有 #% 的几率使中毒伤害总增 #%')
+    }
+    if (/^晕眩和格挡回复提高\s*#%$/.test(s)) variants.add('晕眩回复和格挡回复提高 #%')
+    if (/^#%\s*全部元素抗性$|^获得\s*#%\s*元素抗性$/.test(s)) variants.add('#% 所有元素抗性')
+    if (/^#\s*全能力$/.test(s)) variants.add('# 全属性')
+    if (/^增加\s*#%\s*最大生命$/.test(s)) variants.add('生命上限提高 #%')
+    if (/^增加\s*#%\s*最大能量护盾$/.test(s)) variants.add('能量护盾上限提高 #%')
+    if (/^增加\s*#%\s*最大魔力$/.test(s)) variants.add('魔力上限提高 #%')
+    if (/^增加\s*#%\s*移动速度$/.test(s)) variants.add('移动速度加快 #%')
+    if (/^增加\s*#%\s*攻击速度$/.test(s)) variants.add('攻击速度加快 #%')
+    if (/^增加\s*#%\s*施法速度$/.test(s)) variants.add('施法速度加快 #%')
+    if (/召唤物/.test(s)) variants.add(s.replace(/召唤物/g, '召唤生物'))
+  }
+  variants.delete(baseKey)
+  return [...variants]
+}
+
+function lookupTemplateCandidates(map, compactMap, rawText, targetLanguage) {
   const directKey = normalizeTemplate(rawText, false)
   const direct = map.get(directKey)
   if (direct?.length) return { candidates: direct, usedTranslation: false }
 
+  if (compactMap) {
+    const directCompact = compactMap.get(compactEffectKey(directKey))
+    if (directCompact?.length) return { candidates: directCompact, usedTranslation: false }
+  }
+
+  for (const variant of generateNormalizedTemplateVariants(directKey)) {
+    const hit = map.get(variant)
+    if (hit?.length) return { candidates: hit, usedTranslation: false }
+    if (compactMap) {
+      const compactHit = compactMap.get(compactEffectKey(variant))
+      if (compactHit?.length) return { candidates: compactHit, usedTranslation: false }
+    }
+  }
+
+  const simplifiedKey = CJK_RE.test(directKey)
+    ? toSimplifiedChinese(directKey, { from: 'tw', to: 'cn' })
+    : directKey
   for (const alias of TWO_LINE_TEMPLATE_ALIASES) {
-    if (alias.match.test(directKey)) {
-      const aliased = map.get(alias.canonical)
+    if (alias.match.test(directKey) || (simplifiedKey !== directKey && alias.match.test(simplifiedKey))) {
+      const aliased = map.get(alias.canonical) || compactMap?.get(compactEffectKey(alias.canonical))
       if (aliased?.length) return { candidates: aliased, usedTranslation: false }
     }
   }
@@ -565,13 +1030,13 @@ function lookupTemplateCandidates(map, rawText, targetLanguage) {
   const translated = translateAffixPattern(rawText, targetLanguage)
   if (translated && translated !== rawText) {
     const altKey = normalizeTemplate(translated, true)
-    const alt = map.get(altKey)
+    const alt = map.get(altKey) || compactMap?.get(compactEffectKey(altKey))
     if (alt?.length) return { candidates: alt, usedTranslation: true }
   }
   return { candidates: [], usedTranslation: false }
 }
 
-function matchAffixCandidate(dataset, base, itemLevel, variant, modSpec, catalystAmount) {
+function matchAffixCandidate(dataset, base, itemLevel, variant, modSpec, catalystAmount, usedGroupIds = null) {
   const index = getBridgeIndex(dataset)
   const targetLang = dataset?.manifest?.locale || 'zh-CN'
 
@@ -582,11 +1047,13 @@ function matchAffixCandidate(dataset, base, itemLevel, variant, modSpec, catalys
 
   const rawValues = extractNumbers(modSpec.text)
   const primaryMap = modSpec.crafted ? index.craftedByTemplate : index.tierByTemplate
+  const primaryCompact = modSpec.crafted ? index.craftedByCompact : index.tierByCompact
   const secondaryMap = modSpec.crafted ? index.tierByTemplate : index.craftedByTemplate
+  const secondaryCompact = modSpec.crafted ? index.tierByCompact : index.craftedByCompact
 
-  let { candidates } = lookupTemplateCandidates(primaryMap, modSpec.text, targetLang)
+  let { candidates } = lookupTemplateCandidates(primaryMap, primaryCompact, modSpec.text, targetLang)
   if (!candidates.length && modSpec.crafted) {
-    candidates = lookupTemplateCandidates(secondaryMap, modSpec.text, targetLang).candidates
+    candidates = lookupTemplateCandidates(secondaryMap, secondaryCompact, modSpec.text, targetLang).candidates
   }
   if (!candidates.length) return null
 
@@ -609,6 +1076,10 @@ function matchAffixCandidate(dataset, base, itemLevel, variant, modSpec, catalys
     })
     if (!looseBaseMatch) continue
 
+    const effectiveRequiredLevel = modifier.source === 'essence'
+      ? Number(tierObj.sourceItem?.minimumItemLevel ?? 1)
+      : Number(tierObj.requiredLevel ?? 1)
+    const levelLegal = effectiveRequiredLevel <= itemLevel
     const fit = valueFitsRanges(values, tierObj.values ?? [], catalystAmount)
     let score = 0
     if (baseMatch) score += 200
@@ -616,10 +1087,13 @@ function matchAffixCandidate(dataset, base, itemLevel, variant, modSpec, catalys
     if (modSpec.affixType && modifier.affixType === modSpec.affixType) score += 100
     if (modSpec.crafted && candidate.kind === 'crafted') score += 90
     if (modSpec.veiled && modifier.source === 'veiled') score += 90
+    if (levelLegal) score += 80
     if (!modSpec.crafted && !modSpec.veiled && modifier.source === 'natural') score += 40
     if (modSpec.name && tierObj.name && modSpec.name.toLowerCase() === tierObj.name.toLowerCase()) score += 120
     if (modSpec.tier && tierObj.tier === modSpec.tier) score += 80
-    if ((tierObj.requiredLevel ?? 1) <= itemLevel) score += 30
+    if (usedGroupIds && modifier.groupId && usedGroupIds.has(`${modifier.affixType}:${modifier.groupId}`)) {
+      score -= 300
+    }
     score -= fit.distance
 
     scored.push({ candidate, modifier, tierObj, values, score, exact: fit.exact })
@@ -695,7 +1169,7 @@ function createUnmappedAffix(modSpec, affixType, counter) {
 function matchEldritchImplicit(dataset, base, text, preferredSource = null) {
   const index = getBridgeIndex(dataset)
   const targetLang = dataset?.manifest?.locale || 'zh-CN'
-  const { candidates } = lookupTemplateCandidates(index.eldritchByTemplate, text, targetLang)
+  const { candidates } = lookupTemplateCandidates(index.eldritchByTemplate, index.eldritchByCompact, text, targetLang)
   if (!candidates.length) return null
 
   const values = extractNumbers(text)
@@ -729,7 +1203,7 @@ function matchEldritchImplicit(dataset, base, text, preferredSource = null) {
 function matchVaalImplicit(dataset, base, text) {
   const index = getBridgeIndex(dataset)
   const targetLang = dataset?.manifest?.locale || 'zh-CN'
-  const { candidates } = lookupTemplateCandidates(index.vaalByTemplate, text, targetLang)
+  const { candidates } = lookupTemplateCandidates(index.vaalByTemplate, index.vaalByCompact, text, targetLang)
   if (!candidates.length) return null
 
   const values = extractNumbers(text)
@@ -758,15 +1232,14 @@ function matchVaalImplicit(dataset, base, text) {
   }
 }
 
-function matchBaseImplicits(base, implicitLines, initialRng) {
+function matchBaseImplicits(base, implicitLines, initialRng, targetLang = 'zh-CN') {
   const rolled = rollBaseEntries(base.implicitModifiers ?? [], initialRng)
   if (!implicitLines.length || !rolled.length) return { baseImplicits: rolled, unmatchedImplicits: implicitLines }
 
   const remaining = [...implicitLines]
   const matched = []
   for (const def of rolled) {
-    const defTpl = normalizeTemplate(def.text, true)
-    const idx = remaining.findIndex((line) => normalizeTemplate(line, false) === defTpl)
+    const idx = remaining.findIndex((line) => lineMatchesBaseImplicitDef(line, def, targetLang))
     if (idx >= 0) {
       const rawLine = remaining.splice(idx, 1)[0]
       const nums = extractNumbers(rawLine)
@@ -783,6 +1256,147 @@ function matchBaseImplicits(base, implicitLines, initialRng) {
     }
   }
   return { baseImplicits: matched, unmatchedImplicits: remaining }
+}
+
+function extractPlainClipboardSections(normalizedText, base, dataset, parsed, { rarity, isSynthesised, pobHints }) {
+  const sections = splitClipboardSections(normalizedText)
+  if (!sections.length) return null
+
+  const ilvlSectionIdx = sections.findIndex((sec) =>
+    sec.some((line) => /^(?:物品等级|物品等級|Item Level)\s*[:：]/i.test(line))
+  )
+  // If there is no Item Level line, fall back to parser output to avoid accidentally stripping header lines
+  if (ilvlSectionIdx < 0) return null
+
+  const targetLang = dataset?.manifest?.locale || 'zh-CN'
+  const baseImplicitDefs = base?.implicitModifiers ?? []
+  const postSections = sections.slice(ilvlSectionIdx + 1)
+
+  const enchantLines = []
+  const implicitEntries = []
+  const untaggedModSections = []
+
+  const sectionMatchesImplicitCatalog = (lines) => {
+    if (!lines.length) return false
+    const cleanLines = lines.map(stripModifierTagSuffix).filter(Boolean)
+    if (!cleanLines.length) return false
+    if (cleanLines.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))) return false
+    const matchesBase = baseImplicitDefs.length > 0 && cleanLines.every((line) =>
+      baseImplicitDefs.some((def) => lineMatchesBaseImplicitDef(line, def, targetLang))
+    )
+    if (matchesBase) return true
+    const hasEldritchInf = (parsed.influences ?? []).includes('searing-exarch') || (parsed.influences ?? []).includes('eater-of-worlds')
+    const matchesEldritch = cleanLines.every((line) => Boolean(matchEldritchImplicit(dataset, base, line, null)))
+    if (matchesEldritch && (hasEldritchInf || cleanLines.length <= 2)) return true
+    if (parsed.isCorrupted && cleanLines.every((line) => Boolean(matchVaalImplicit(dataset, base, line)))) return true
+    if (isSynthesised && cleanLines.length <= 3) return true
+    return false
+  }
+
+  for (const rawSection of postSections) {
+    const filtered = rawSection.filter((line) => !isClipboardMetadataOrStateLine(line))
+    if (!filtered.length) continue
+
+    if (filtered.every((line) => isPlainEnchantLine(line))) {
+      for (const line of filtered) {
+        const cleaned = stripModifierTagSuffix(line)
+        if (cleaned) enchantLines.push(cleaned)
+      }
+      continue
+    }
+
+    if (filtered.every((line) => /\(implicit\)\s*$/i.test(line))) {
+      for (const line of filtered) {
+        const cleaned = stripModifierTagSuffix(line)
+        if (cleaned) {
+          implicitEntries.push({
+            text: cleaned,
+            sourceSubtype: pobHints.implicitHints.get(cleaned) || null
+          })
+        }
+      }
+      continue
+    }
+
+    untaggedModSections.push(filtered)
+  }
+
+  // Classify untagged post-ilvl modifier sections:
+  // In POE plain Ctrl+C, explicit affixes are ALWAYS the final modifier section.
+  // Earlier untagged sections are enchantments or implicits (e.g. CN plain Ctrl+C omits `(implicit)` suffix).
+  let explicitSectionLines = []
+  if (untaggedModSections.length >= 2) {
+    const earlierSections = untaggedModSections.slice(0, -1)
+    explicitSectionLines = untaggedModSections[untaggedModSections.length - 1]
+
+    for (const sec of earlierSections) {
+      const hasExplicitTag = sec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
+      const looksLikeImplicit = !hasExplicitTag && (
+        sectionMatchesImplicitCatalog(sec)
+        || (baseImplicitDefs.length > 0 && sec.length <= 3)
+        || (isSynthesised && sec.length <= 3)
+      )
+      if (looksLikeImplicit) {
+        for (const line of sec) {
+          const cleaned = stripModifierTagSuffix(line)
+          if (cleaned) {
+            implicitEntries.push({
+              text: cleaned,
+              sourceSubtype: pobHints.implicitHints.get(cleaned) || null
+            })
+          }
+        }
+      } else {
+        explicitSectionLines = [...sec, ...explicitSectionLines]
+      }
+    }
+  } else if (untaggedModSections.length === 1) {
+    const onlySec = untaggedModSections[0]
+    const hasExplicitTag = onlySec.some((line) => /\((?:crafted|fractured)\)\s*$/i.test(line))
+    if (!hasExplicitTag && (rarity === 'normal' || parsed.isUnidentified) && sectionMatchesImplicitCatalog(onlySec)) {
+      for (const line of onlySec) {
+        const cleaned = stripModifierTagSuffix(line)
+        if (cleaned) {
+          implicitEntries.push({
+            text: cleaned,
+            sourceSubtype: pobHints.implicitHints.get(cleaned) || null
+          })
+        }
+      }
+    } else {
+      explicitSectionLines = onlySec
+    }
+  }
+
+  const explicitSpecs = []
+  for (const rawLine of explicitSectionLines) {
+    const isImplicitLine = /\(implicit\)\s*$/i.test(rawLine)
+    const isEnchantLine = /\(enchant\)\s*$/i.test(rawLine)
+    const isCraftedLine = /\(crafted\)\s*$/i.test(rawLine)
+    const isFracturedLine = /\(fractured\)\s*$/i.test(rawLine)
+    const cleaned = stripModifierTagSuffix(rawLine)
+    if (!cleaned) continue
+    if (isImplicitLine) {
+      implicitEntries.push({ text: cleaned, sourceSubtype: pobHints.implicitHints.get(cleaned) || null })
+      continue
+    }
+    if (isEnchantLine) {
+      enchantLines.push(cleaned)
+      continue
+    }
+    explicitSpecs.push({
+      text: cleaned,
+      lines: [cleaned],
+      affixType: null,
+      name: '',
+      tier: 0,
+      crafted: isCraftedLine,
+      fractured: isFracturedLine,
+      veiled: pobHints.veiledLines.has(cleaned) || /^(?:Veiled\s+(?:Prefix|Suffix)|未揭露的加密)/i.test(cleaned)
+    })
+  }
+
+  return { enchantLines, implicitEntries, explicitSpecs }
 }
 
 function collectRawModifierSpecs(parsed, pobHints) {
@@ -919,7 +1533,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
     throw new Error(`暂不支持导入「${parsed.rarity || '未知'}」稀有度物品，请粘贴普通、魔法或稀有装备`)
   }
 
-  const base = resolveBaseItem(dataset, parsed)
+  const base = resolveBaseItem(dataset, parsed, normalizedText)
   if (!base) {
     throw new Error(`未在当前数据集中找到底材「${parsed.baseName || parsed.name || '未知'}」`)
   }
@@ -949,12 +1563,23 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   const classicInfluences = [...new Set((parsed.influences ?? []).filter((inf) => CLASSIC_INFLUENCES.has(inf)))].slice(0, 2)
   const isSynthesised = (parsed.influences ?? []).includes('synthesised')
     || /^(?:Synthesised\s|忆境\s|追憶之\s)/i.test(String(rawText || ''))
+  const targetLang = dataset?.manifest?.locale || 'zh-CN'
+
+  const hasStructuredHeaders = (parsed.modifiers ?? []).some((mod) =>
+    ['prefix', 'suffix', 'explicit', 'fractured', 'crafted', 'veiled', 'implicit', 'base'].includes(mod.type) &&
+    (mod.affixType || mod.name || mod.tier > 0 || mod.sourceSubtype)
+  )
+  const plainSections = (!hasStructuredHeaders && !pobHints.hasImplicitsHeader)
+    ? extractPlainClipboardSections(normalizedText, base, dataset, parsed, { rarity, isSynthesised, pobHints })
+    : null
 
   // Enchantments
-  const enchantLines = (parsed.modifiers ?? [])
-    .filter((mod) => mod.type === 'enchant')
-    .flatMap((mod) => mod.lines)
-    .filter(Boolean)
+  const enchantLines = plainSections
+    ? plainSections.enchantLines
+    : (parsed.modifiers ?? [])
+      .filter((mod) => mod.type === 'enchant')
+      .flatMap((mod) => mod.lines)
+      .filter(Boolean)
   const qualityEffect = enchantLines.join('；')
   const enchanted = enchantLines.length > 0
 
@@ -964,15 +1589,17 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   const regularImplicitLines = []
 
   const structuredImplicits = (parsed.modifiers ?? []).filter((mod) => mod.type === 'implicit' || mod.type === 'base')
-  const implicitEntries = structuredImplicits.length
-    ? structuredImplicits.map((mod) => ({
-        text: mod.lines.join('\n'),
-        sourceSubtype: mod.sourceSubtype || pobHints.implicitHints.get(mod.lines.join('\n')) || null
-      }))
-    : (parsed.implicitMods ?? []).map((line) => ({
-        text: line,
-        sourceSubtype: pobHints.implicitHints.get(line) || null
-      }))
+  const implicitEntries = plainSections
+    ? plainSections.implicitEntries
+    : structuredImplicits.length
+      ? structuredImplicits.map((mod) => ({
+          text: mod.lines.join('\n'),
+          sourceSubtype: mod.sourceSubtype || pobHints.implicitHints.get(mod.lines.join('\n')) || null
+        }))
+      : (parsed.implicitMods ?? []).map((line) => ({
+          text: line,
+          sourceSubtype: pobHints.implicitHints.get(line) || null
+        }))
 
   for (const imp of implicitEntries) {
     if (imp.sourceSubtype === 'searing-exarch' || imp.sourceSubtype === 'exarch') {
@@ -997,7 +1624,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
       if (matched) { eldritchImplicits.eater = matched; continue }
     }
     if (parsed.isCorrupted && !vaalImplicit && !isSynthesised) {
-      const matchesBase = (base.implicitModifiers ?? []).some((def) => normalizeTemplate(def.text, true) === normalizeTemplate(imp.text, false))
+      const matchesBase = (base.implicitModifiers ?? []).some((def) => lineMatchesBaseImplicitDef(imp.text, def, targetLang))
       if (!matchesBase) {
         const matched = matchVaalImplicit(dataset, base, imp.text)
         if (matched) { vaalImplicit = matched; continue }
@@ -1020,7 +1647,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
     baseImplicits = []
     customImplicits = []
   } else {
-    const matchedBaseImps = matchBaseImplicits(base, regularImplicitLines, initialRng)
+    const matchedBaseImps = matchBaseImplicits(base, regularImplicitLines, initialRng, targetLang)
     baseImplicits = matchedBaseImps.baseImplicits
     if (matchedBaseImps.unmatchedImplicits.length) {
       customImplicits = matchedBaseImps.unmatchedImplicits
@@ -1043,9 +1670,10 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   }
 
   // Parse explicit / crafted / fractured affixes
-  const rawSpecs = collectRawModifierSpecs(parsed, pobHints)
+  const rawSpecs = plainSections ? plainSections.explicitSpecs : collectRawModifierSpecs(parsed, pobHints)
   const prefixes = []
   const suffixes = []
+  const usedGroupIds = new Set()
   const unmappedLines = []
   let matchedCount = 0
   let unmappedCounter = 0
@@ -1062,6 +1690,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
     if (targetList.length < targetLimit) {
       affix.affixType = targetType
       targetList.push(affix)
+      if (!isUnmapped && affix.groupId) usedGroupIds.add(`${targetType}:${affix.groupId}`)
       return true
     }
     // Overflow fallback for unmapped affixes whose side wasn't known
@@ -1098,7 +1727,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
         text: `${spec.text}\n${rawSpecs[i + 1].text}`,
         lines: [spec.text, rawSpecs[i + 1].text]
       }
-      const hybridMatch = matchAffixCandidate(dataset, base, itemLevel, matchVariant, combinedSpec, catalystAmount)
+      const hybridMatch = matchAffixCandidate(dataset, base, itemLevel, matchVariant, combinedSpec, catalystAmount, usedGroupIds)
       if (hybridMatch) {
         if (placeAffix(hybridMatch, false)) matchedCount += 1
         i += 1
@@ -1106,7 +1735,7 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
       }
     }
 
-    const matched = matchAffixCandidate(dataset, base, itemLevel, matchVariant, spec, catalystAmount)
+    const matched = matchAffixCandidate(dataset, base, itemLevel, matchVariant, spec, catalystAmount, usedGroupIds)
     if (matched) {
       if (placeAffix(matched, false)) matchedCount += 1
       continue

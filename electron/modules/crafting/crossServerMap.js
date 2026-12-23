@@ -1,23 +1,102 @@
 import fs from 'node:fs'
+import { toSimplifiedChinese } from '../localization/opencc.js'
 
 const MAP_URL = new URL('../../assets/crafting-cross-server-map.json', import.meta.url)
 const PRICE_CHECK_CATALOG_URL = new URL('../priceCheck/catalog.json', import.meta.url)
 const CLUSTER_NOTABLE_CN_PATTERN = /^其中\s*1\s*个增加的天赋为/
 const CLUSTER_NOTABLE_EN_PATTERN = /^1 Added Passive Skill is /
+const CJK_RE = /[\u3400-\u9fff]/u
 
 let cachedIndex = null
 
 function cleanEffectPattern(text = '') {
   return String(text || '')
+    .replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1')
+    .replace(/\r\n/g, '\n')
+    .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
     .replace(/\(?[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\)?/g, '#')
     .replace(/[+\-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/\+#/g, '#')
     .replace(/#+/g, '#')
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
     .trim()
+}
+
+export function compactEffectKey(text = '') {
+  const cleaned = cleanEffectPattern(text)
+  if (!cleaned) return ''
+  const simplified = CJK_RE.test(cleaned)
+    ? toSimplifiedChinese(cleaned, { from: 'tw', to: 'cn' })
+    : cleaned
+  return simplified
+    .replace(/，/g, ',')
+    .replace(/：/g, ':')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/([+\-])#/g, '#')
+    .split('\n')
+    .map((line) => line
+      // Collapse whitespace next to CJK characters, #, %, or punctuation while keeping spaces between Latin words
+      .replace(/([\u3400-\u9fff#%:,()\-+])\s+/gu, '$1')
+      .replace(/\s+([\u3400-\u9fff#%:,()\-+])/gu, '$1')
+      .replace(/\s+/g, ' ')
+      .trim())
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase()
+}
+
+function generateCnPatternVariants(text = '') {
+  const cleaned = cleanEffectPattern(text)
+  if (!cleaned || !CJK_RE.test(cleaned)) return []
+  const simplified = toSimplifiedChinese(cleaned, { from: 'tw', to: 'cn' })
+  const out = new Set([cleaned, simplified])
+  const seed = [...out]
+  for (const s of seed) {
+    // 1. 仅限全局「所有...技能石等级」语境下的「主动」词序与省略变体（绝不触碰辅助技能石/插槽中技能石）
+    if (/^所有/.test(s) && /技能石等级/.test(s) && !/辅助|召唤灵体/.test(s)) {
+      if (/主动法术技能石等级/.test(s)) {
+        out.add(s.replace(/主动法术技能石等级/g, '法术主动技能石等级'))
+        out.add(s.replace(/主动法术技能石等级/g, '法术技能石等级'))
+      } else if (/法术主动技能石等级/.test(s)) {
+        out.add(s.replace(/法术主动技能石等级/g, '主动法术技能石等级'))
+        out.add(s.replace(/法术主动技能石等级/g, '法术技能石等级'))
+      } else if (/法术技能石等级/.test(s)) {
+        out.add(s.replace(/法术技能石等级/g, '法术主动技能石等级'))
+        out.add(s.replace(/法术技能石等级/g, '主动法术技能石等级'))
+      } else if (/主动技能石等级/.test(s)) {
+        out.add(s.replace(/主动技能石等级/g, '技能石等级'))
+      } else {
+        out.add(s.replace(/技能石等级/g, '主动技能石等级'))
+      }
+    }
+    // 2. 国服官中/台服简中常见同义措辞
+    if (/冰冷抗性/.test(s)) out.add(s.replace(/冰冷抗性/g, '冰霜抗性'))
+    if (/全域暴击加成/.test(s)) out.add(s.replace(/全域暴击加成/g, '全域暴击伤害加成'))
+    if (/^每秒再生\s*#\s*生命$/.test(s)) out.add('生命每秒再生 #')
+    if (/^生命每秒再生\s*#$/.test(s)) out.add('每秒再生 # 生命')
+    if (/^增加\s*#%\s*召唤物所造成的伤害$/.test(s)) out.add('召唤生物的伤害提高 #%')
+    if (/^召唤生物伤害提高\s*#%$/.test(s)) out.add('召唤生物的伤害提高 #%')
+    if (/^击败敌人时有\s*#%\s*的几率获得猛攻状态[，,]\s*持续\s*#\s*秒$/.test(s)) {
+      out.add('击败敌人时有 #% 的几率获得 # 秒猛攻状态')
+    }
+    if (/^该武器施加的中毒效果有\s*#%\s*的几率使中毒伤害总增\s*#%$/.test(s)) {
+      out.add('使用此武器攻击所造成的中毒效果有 #% 的几率使中毒伤害总增 #%')
+    }
+    if (/^晕眩和格挡回复提高\s*#%$/.test(s)) out.add('晕眩回复和格挡回复提高 #%')
+    if (/^#%\s*全部元素抗性$|^获得\s*#%\s*元素抗性$/.test(s)) out.add('#% 所有元素抗性')
+    if (/^#\s*全能力$/.test(s)) out.add('# 全属性')
+    if (/召唤物/.test(s)) out.add(s.replace(/召唤物/g, '召唤生物'))
+  }
+  return [...out]
 }
 
 export function loadCraftingCrossServerMap() {
   if (cachedIndex) return cachedIndex
-  let raw = { modifiers: { cnToEn: {}, enToCn: {} }, eldritch: [] }
+  let raw = { modifiers: { cnToEn: {}, enToCn: {} }, bases: { cnToSourceIds: {}, sourceIdToCn: {} }, eldritch: [] }
   try {
     raw = JSON.parse(fs.readFileSync(MAP_URL, 'utf8'))
   } catch {
@@ -25,25 +104,77 @@ export function loadCraftingCrossServerMap() {
   }
   const cnToEn = new Map(Object.entries(raw.modifiers?.cnToEn || {}))
   const enToCn = new Map(Object.entries(raw.modifiers?.enToCn || {}))
+  const cnToEnCompact = new Map()
+  const enToCnCompact = new Map()
+
+  const registerPair = (cnPattern, enPattern, overwrite = false) => {
+    const cnClean = cleanEffectPattern(cnPattern)
+    const enClean = cleanEffectPattern(enPattern)
+    if (cnClean && enClean) {
+      if (overwrite || !cnToEn.has(cnClean)) cnToEn.set(cnClean, enPattern)
+      if (overwrite || !enToCn.has(enClean)) enToCn.set(enClean, cnPattern)
+      const cnComp = compactEffectKey(cnClean)
+      const enComp = compactEffectKey(enClean)
+      if (cnComp && (overwrite || !cnToEnCompact.has(cnComp))) cnToEnCompact.set(cnComp, enPattern)
+      if (enComp && (overwrite || !enToCnCompact.has(enComp))) enToCnCompact.set(enComp, cnPattern)
+    }
+    if (cnPattern && enPattern) {
+      if (overwrite || !cnToEn.has(cnPattern)) cnToEn.set(cnPattern, enPattern)
+      if (overwrite || !enToCn.has(enPattern)) enToCn.set(enPattern, cnPattern)
+    }
+  }
+
+  for (const [cnPat, enPat] of cnToEn.entries()) {
+    const cnComp = compactEffectKey(cnPat)
+    const enComp = compactEffectKey(enPat)
+    if (cnComp && !cnToEnCompact.has(cnComp)) cnToEnCompact.set(cnComp, enPat)
+    if (enComp && !enToCnCompact.has(enComp)) enToCnCompact.set(enComp, cnPat)
+  }
+  for (const [enPat, cnPat] of enToCn.entries()) {
+    const enComp = compactEffectKey(enPat)
+    const cnComp = compactEffectKey(cnPat)
+    if (enComp && !enToCnCompact.has(enComp)) enToCnCompact.set(enComp, cnPat)
+    if (cnComp && !cnToEnCompact.has(cnComp)) cnToEnCompact.set(cnComp, enPat)
+  }
+
   try {
     const catalog = JSON.parse(fs.readFileSync(PRICE_CHECK_CATALOG_URL, 'utf8'))
     for (const stat of catalog.stats || []) {
-      if (!stat?.ids?.explicit || typeof stat.label !== 'string' || !CLUSTER_NOTABLE_CN_PATTERN.test(stat.label)) continue
+      const ids = stat?.ids
+      if (!ids || (!ids.explicit && !ids.implicit && !ids.crafted && !ids.fractured)) continue
       const matchers = Array.isArray(stat.matchers) ? stat.matchers : []
-      const en = (Array.isArray(stat.refs) && stat.refs.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(String(value || ''))))
-        || matchers.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(String(value || '')))
-      if (!en) continue
-      const cnClean = cleanEffectPattern(stat.label)
-      const enClean = cleanEffectPattern(en)
-      if (cnClean && enClean) {
-        if (!cnToEn.has(cnClean)) cnToEn.set(cnClean, en)
-        if (!enToCn.has(enClean)) enToCn.set(enClean, stat.label)
+      const refs = Array.isArray(stat.refs) ? stat.refs : []
+
+      if (typeof stat.label === 'string' && CLUSTER_NOTABLE_CN_PATTERN.test(stat.label)) {
+        const en = refs.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(String(value || '')))
+          || matchers.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(String(value || '')))
+        if (en) registerPair(stat.label, en, false)
+        continue
       }
-      if (!cnToEn.has(stat.label)) cnToEn.set(stat.label, en)
-      if (!enToCn.has(en)) enToCn.set(en, stat.label)
+
+      // Supplement missing CN <-> EN modifier mappings (e.g. +1 all Fire/Cold/Lightning/Chaos/Physical Spell Skill Gems)
+      // strictly using primary official CN matcher[0] and English ref[0] without overriding exact PoEDB pairs.
+      const primaryCn = String(matchers[0] || '').replace(/\s*(?:\((?:Local|区域)\)|（区域）)\s*$/i, '').trim()
+      const primaryEn = String(refs[0] || matchers.find((m) => typeof m === 'string' && m.trim() && !CJK_RE.test(m)) || '')
+        .replace(/\s*\(Local\)\s*$/i, '')
+        .trim()
+      if (primaryCn && CJK_RE.test(primaryCn) && primaryEn && !CJK_RE.test(primaryEn)) {
+        registerPair(primaryCn, primaryEn, false)
+      }
     }
   } catch {
     // Fallback when priceCheck catalog is unavailable
+  }
+
+  const baseCnToSourceIds = new Map()
+  const baseSourceIdToCn = new Map()
+  for (const [cnName, sourceIds] of Object.entries(raw.bases?.cnToSourceIds || {})) {
+    const key = String(cnName || '').trim().toLowerCase()
+    if (!key || !Array.isArray(sourceIds) || !sourceIds.length) continue
+    baseCnToSourceIds.set(key, [...sourceIds])
+  }
+  for (const [sourceId, cnName] of Object.entries(raw.bases?.sourceIdToCn || {})) {
+    if (sourceId && cnName) baseSourceIdToCn.set(sourceId, cnName)
   }
 
   const eldritchByCanonicalKey = new Map()
@@ -67,6 +198,10 @@ export function loadCraftingCrossServerMap() {
   cachedIndex = {
     cnToEn,
     enToCn,
+    cnToEnCompact,
+    enToCnCompact,
+    baseCnToSourceIds,
+    baseSourceIdToCn,
     eldritchByCanonicalKey,
     eldritchByCnFamilyId,
     eldritchByEnFamilyId,
@@ -76,6 +211,27 @@ export function loadCraftingCrossServerMap() {
   return cachedIndex
 }
 
+export function lookupCrossServerBaseSourceIds(name) {
+  const raw = String(name || '').trim()
+  if (!raw) return []
+  const map = loadCraftingCrossServerMap()
+  const direct = map.baseCnToSourceIds.get(raw.toLowerCase())
+  if (direct?.length) return direct
+  if (CJK_RE.test(raw)) {
+    const simplified = toSimplifiedChinese(raw, { from: 'tw', to: 'cn' }).trim().toLowerCase()
+    if (simplified && simplified !== raw.toLowerCase()) {
+      const hit = map.baseCnToSourceIds.get(simplified)
+      if (hit?.length) return hit
+    }
+  }
+  return []
+}
+
+export function lookupCrossServerBaseCnName(sourceId) {
+  if (!sourceId) return ''
+  return loadCraftingCrossServerMap().baseSourceIdToCn.get(String(sourceId)) || ''
+}
+
 export function canonicalAffixPattern(pattern) {
   const cleaned = cleanEffectPattern(pattern)
   if (!cleaned) return ''
@@ -83,6 +239,13 @@ export function canonicalAffixPattern(pattern) {
   if (map.enToCn.has(pattern)) return pattern
   if (map.enToCn.has(cleaned)) return cleaned
   if (map.cnToEn.has(cleaned)) return map.cnToEn.get(cleaned)
+  const comp = compactEffectKey(cleaned)
+  if (map.cnToEnCompact.has(comp)) return map.cnToEnCompact.get(comp)
+  for (const variant of generateCnPatternVariants(cleaned)) {
+    if (map.cnToEn.has(variant)) return map.cnToEn.get(variant)
+    const vComp = compactEffectKey(variant)
+    if (map.cnToEnCompact.has(vComp)) return map.cnToEnCompact.get(vComp)
+  }
   return ''
 }
 
@@ -90,16 +253,24 @@ export function translateAffixPattern(pattern, targetLanguage = 'zh-CN') {
   const cleaned = cleanEffectPattern(pattern)
   if (!cleaned) return pattern
   const map = loadCraftingCrossServerMap()
+  const comp = compactEffectKey(cleaned)
   if (targetLanguage === 'zh-CN') {
     if (map.cnToEn.has(pattern)) return pattern
     if (map.cnToEn.has(cleaned)) return cleaned
     if (map.enToCn.has(cleaned)) return map.enToCn.get(cleaned)
+    if (map.enToCnCompact.has(comp)) return map.enToCnCompact.get(comp)
     return pattern
   }
   if (targetLanguage === 'en') {
     if (map.enToCn.has(pattern)) return pattern
     if (map.enToCn.has(cleaned)) return cleaned
     if (map.cnToEn.has(cleaned)) return map.cnToEn.get(cleaned)
+    if (map.cnToEnCompact.has(comp)) return map.cnToEnCompact.get(comp)
+    for (const variant of generateCnPatternVariants(cleaned)) {
+      if (map.cnToEn.has(variant)) return map.cnToEn.get(variant)
+      const vComp = compactEffectKey(variant)
+      if (map.cnToEnCompact.has(vComp)) return map.cnToEnCompact.get(vComp)
+    }
     return pattern
   }
   return pattern
