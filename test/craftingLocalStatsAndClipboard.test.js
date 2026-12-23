@@ -490,6 +490,12 @@ describe('currencyIcons 图标与固定槽位映射', () => {
     }
     const urls = new Set()
     for (const id of materialIds) {
+      const iconEntry = CURRENCY_ICON_MAP[id]
+      if (iconEntry && !iconEntry.src && iconEntry.svg) {
+        assert.match(iconEntry.svg, /^<svg /, id)
+        assert.match(iconEntry.fallbackSrc, /^data:image\/svg\+xml/, id)
+        continue
+      }
       const src = materialIconSrc(id)
       assert.match(src, /\.png$/, id)
       const bytes = await readFile(fileURLToPath(src))
