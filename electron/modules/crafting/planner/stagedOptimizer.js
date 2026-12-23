@@ -703,6 +703,7 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
             prepPolicy: {
               kind: 'alt-aug-regal',
               targetSpecs: [effectiveSpec],
+              useAug: Boolean(altRes.usedAug),
               requireRegal: true,
               allowMagicStop: false,
               padToFourModsForFracture: true,
@@ -724,6 +725,7 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
         prepPolicy: {
           kind: 'alt-aug-regal',
           targetSpecs: [effectiveSpec],
+          useAug: Boolean(altRes.usedAug),
           requireRegal: false,
           allowMagicStop: true,
           reqOpenP: 0,
@@ -1158,7 +1160,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
               label: `白底先做普通词缀 + ${conqName}定向收势力`,
               baseCostChaos: cleanBaseChaos,
               preSatisfiedSpecs: [],
-              deferredConquerorSpec: { influence: inf, spec: infSpecs[0], orbId: conqId, orbName: conqName, orbChaos: conqP.unitChaos },
+              deferredConquerorSpec: { influence: inf, spec: infSpecs[0], orbId: conqId, orbName: conqName, orbChaos: conqP.unitChaos, cleanBaseChaos },
               preSatisfiedAreFractured: false,
               stage0: cleanBaseChaos > 0 ? {
                 valid: true,
@@ -1770,17 +1772,18 @@ function generateExactRollStageCandidates({
             isolateCleanRare
           })
           if (!altRes.valid) continue
-          const augLabel = useFoulAug ? '秽生增幅石' : '增幅石'
+          if (useFoulAug && !altRes.usedAug) continue
+          const augLabel = altRes.usedAug ? (useFoulAug ? ' + 秽生增幅石' : ' + 增幅石') : ''
           const methodLabel = !requireRegal
-            ? `改造 + ${augLabel}直出`
+            ? `改造${augLabel}直出`
             : altRes.usesAnnulCleanup
-              ? `改造 + ${augLabel} + 富豪 + 剥离清干净`
-              : `改造 + ${augLabel} + 富豪石`
+              ? `改造${augLabel} + 富豪 + 剥离清干净`
+              : `改造${augLabel} + 富豪石`
           const actionSummary = !requireRegal
-            ? `在魔法底材上循环使用【改造石】与【${augLabel}】洗出「${targetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次改造）`
+            ? `在魔法底材上循环使用【改造石】${altRes.usedAug ? `与【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出「${targetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次改造）`
             : altRes.usesAnnulCleanup
-              ? `用【改造石】+【${augLabel}】洗出目标词缀后点【富豪石】，若带出多余杂词则用【剥离石】清理至满足空位/纯净要求（剥离留存率 ${(altRes.annulWinProb * 100).toFixed(1)}%，剥歪则重铸回魔法重洗）`
-              : `在魔法底材上循环使用【改造石】+【${augLabel}】洗出「${targetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次），命中后点 1 颗【富豪石】升为稀有`
+              ? `用【改造石】${altRes.usedAug ? `+【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出目标词缀后点【富豪石】，若带出多余杂词则用【剥离石】清理至满足空位/纯净要求（剥离留存率 ${(altRes.annulWinProb * 100).toFixed(1)}%，剥歪则重铸回魔法重洗）`
+              : `在魔法底材上循环使用【改造石】${altRes.usedAug ? `+【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出「${targetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次），命中后点 1 颗【富豪石】升为稀有`
 
           record({
             valid: true,
@@ -1793,7 +1796,7 @@ function generateExactRollStageCandidates({
             blockingTip: '',
             failureFallback: altRes.usesAnnulCleanup
               ? '若剥离石误删目标词缀，使用重铸石 + 蜕变石回到魔法状态重洗'
-              : '未命中则继续点改造石（单非目标词缀补增幅石）',
+              : (altRes.usedAug ? '未命中则继续点改造石（单非目标词缀补增幅石）' : '未命中则直接继续点改造石'),
             hitProbability: altRes.hitProbability,
             expectedAttempts: altRes.expectedAttempts,
             expectedChaos: altRes.expectedChaos,
@@ -1804,8 +1807,8 @@ function generateExactRollStageCandidates({
             policy: {
               kind: 'alt-aug-regal',
               targetSpecs,
-              useFoulbornAug: useFoulAug,
-              useAug: true,
+              useFoulbornAug: Boolean(useFoulAug && altRes.usedAug),
+              useAug: Boolean(altRes.usedAug),
               requireRegal,
               useFoulbornRegal: false,
               reqOpenP,
@@ -1884,7 +1887,7 @@ function generateExactRollStageCandidates({
                   kind: 'alt-aug-regal',
                   targetSpecs,
                   rareTarget: rareT,
-                  useAug: true,
+                  useAug: Boolean(altT1.usedAug),
                   requireRegal: true,
                   useFoulbornRegal: useFoulRegal,
                   useImprint: false,
@@ -1930,7 +1933,7 @@ function generateExactRollStageCandidates({
                   kind: 'alt-aug-regal',
                   targetSpecs,
                   rareTarget: rareT,
-                  useAug: true,
+                  useAug: Boolean(altT1.usedAug),
                   requireRegal: true,
                   useFoulbornRegal: useFoulRegal,
                   useImprint: true,
@@ -2172,8 +2175,12 @@ function evaluateDeterministicAddRoutes({
             if (!stepPriced.valid) continue
 
             const cycles = 1 / pHitWeighted
+            const restarts = Math.max(0, cycles - 1)
+            const needsAltResetScour = prepStage?.policy?.kind === 'alt-aug-regal' && scourP.valid && restarts > 0
+            const resetScourRes = needsAltResetScour ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: restarts }] : []
+            const resetScourChaos = needsAltResetScour ? restarts * scourP.unitChaos : 0
             const prepChaos = prepStage ? prepStage.expectedChaos : 0
-            const totalChaos = cycles * (prepChaos + stepPriced.totalChaos)
+            const totalChaos = cycles * (prepChaos + stepPriced.totalChaos) + resetScourChaos
 
             const scaledPrep = prepStage
               ? {
@@ -2196,14 +2203,14 @@ function evaluateDeterministicAddRoutes({
                 ? `【${rb.label}】屏蔽全部干扰前缀池且后缀已占满，【${orbName}】100% 确定性必出「${addSpec.name}」！`
                 : `【${rb.label}】屏蔽大部分干扰词缀池，极大提高【${orbName}】命中「${addSpec.name}」概率`,
               successCondition: `成功点出「${addSpec.tierName} ${addSpec.name}」`,
-              failureFallback: pHitWeighted >= 0.99 ? '100% 确定性必出，零回退风险' : '若未点出目标词缀，回退重做前置准备',
+              failureFallback: pHitWeighted >= 0.99 ? '100% 确定性必出，零回退风险' : '若未点出目标词缀，重铸还原白底并回退重做前置准备',
               hitProbability: pHitWeighted,
               expectedAttempts: cycles,
-              expectedChaos: cycles * stepPriced.totalChaos,
+              expectedChaos: cycles * stepPriced.totalChaos + resetScourChaos,
               p50Chaos: geometricQuantileAttempts(pHitWeighted, 0.5) * stepPriced.totalChaos,
               p90Chaos: geometricQuantileAttempts(pHitWeighted, 0.9) * stepPriced.totalChaos,
               attemptCosts: stepCosts,
-              totalResources: scaleCosts(stepCosts, cycles)
+              totalResources: sumCosts([scaleCosts(stepCosts, cycles), resetScourRes])
             }
 
             results.push({
@@ -2247,8 +2254,12 @@ function evaluateDeterministicAddRoutes({
                 const stepPriced = priceCostList(stepCosts, priceMap)
                 if (stepPriced.valid) {
                   const cycles = 1 / probRes.probability
+                  const restarts = Math.max(0, cycles - 1)
+                  const needsAltResetScour = prepStage?.policy?.kind === 'alt-aug-regal' && scourP.valid && restarts > 0
+                  const resetScourRes = needsAltResetScour ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: restarts }] : []
+                  const resetScourChaos = needsAltResetScour ? restarts * scourP.unitChaos : 0
                   const prepChaos = prepStage ? prepStage.expectedChaos : 0
-                  const totalChaos = cycles * (prepChaos + stepPriced.totalChaos)
+                  const totalChaos = cycles * (prepChaos + stepPriced.totalChaos) + resetScourChaos
                   const scaledPrep = prepStage
                     ? {
                         ...prepStage,
@@ -2267,14 +2278,14 @@ function evaluateDeterministicAddRoutes({
                     actionSummary: `附魔【${rb.label}】（1 神圣石），执行【大地狼首领】严格先按元工艺屏蔽骰出新前缀「${addSpec.tierName} ${addSpec.name}」，再移除一条后缀（命中率 ${(probRes.probability * 100).toFixed(1)}%）`,
                     blockingTip: `大地狼首领强制添加前缀，即便后缀未满也能 100% 落在前缀位，且顺带吃掉【${rb.label}】`,
                     successCondition: `成功添加「${addSpec.tierName} ${addSpec.name}」`,
-                    failureFallback: probRes.probability >= 0.99 ? '100% 确定性必出' : '若未命中则回退重做前置准备',
+                    failureFallback: probRes.probability >= 0.99 ? '100% 确定性必出' : '若未命中则重铸还原白底并回退重做前置准备',
                     hitProbability: probRes.probability,
                     expectedAttempts: cycles,
-                    expectedChaos: cycles * stepPriced.totalChaos,
+                    expectedChaos: cycles * stepPriced.totalChaos + resetScourChaos,
                     p50Chaos: geometricQuantileAttempts(probRes.probability, 0.5) * stepPriced.totalChaos,
                     p90Chaos: geometricQuantileAttempts(probRes.probability, 0.9) * stepPriced.totalChaos,
                     attemptCosts: stepCosts,
-                    totalResources: scaleCosts(stepCosts, cycles)
+                    totalResources: sumCosts([scaleCosts(stepCosts, cycles), resetScourRes])
                   }
                   results.push({
                     id: `det:wolf:${addSpec.goalId}:${rb.id}:${prepStage?.id || 'none'}`,
@@ -2370,8 +2381,12 @@ function evaluateDeterministicAddRoutes({
             if (!stepPriced.valid) continue
 
             const cycles = 1 / probRes.probability
+            const restarts = Math.max(0, cycles - 1)
+            const needsAltResetScour = cleanPrep?.policy?.kind === 'alt-aug-regal' && scourP.valid && restarts > 0
+            const resetScourRes = needsAltResetScour ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: restarts }] : []
+            const resetScourChaos = needsAltResetScour ? restarts * scourP.unitChaos : 0
             const prepChaos = cleanPrep ? cleanPrep.expectedChaos : 0
-            const totalChaos = cycles * (prepChaos + stepPriced.totalChaos)
+            const totalChaos = cycles * (prepChaos + stepPriced.totalChaos) + resetScourChaos
             const tagLabel = HARVEST_TAG_LABELS[tag] || tag
 
             const scaledPrep = cleanPrep
@@ -2393,14 +2408,14 @@ function evaluateDeterministicAddRoutes({
               actionSummary: `在纯净前缀底材上附魔【多大师 + ${lockLabel} + ${rb.label}】占满 3 后缀并屏蔽干扰池，随后执行花园【${tagLabel}移除并添加】定向生成「${addSpec.tierName} ${addSpec.name}」（命中率 ${(probRes.probability * 100).toFixed(1)}%，前缀 100% 存活、移除必然落在工艺后缀上）`,
               blockingTip: `先剥离成纯净单前缀底材，再用【${lockLabel}】在先加后删全流程中 100% 保住原有与新加共 ${neededLockCount} 条前缀`,
               successCondition: `100% 保留前置前缀并新增「${addSpec.tierName} ${addSpec.name}」`,
-              failureFallback: probRes.probability >= 0.999 ? '100% 确定性必出，零黑脸风险' : '若骰出同标签低阶词缀则回退重做前置准备',
+              failureFallback: probRes.probability >= 0.999 ? '100% 确定性必出，零黑脸风险' : '若骰出同标签低阶词缀则重铸还原白底并回退重做前置准备',
               hitProbability: probRes.probability,
               expectedAttempts: cycles,
-              expectedChaos: cycles * stepPriced.totalChaos,
+              expectedChaos: cycles * stepPriced.totalChaos + resetScourChaos,
               p50Chaos: geometricQuantileAttempts(probRes.probability, 0.5) * stepPriced.totalChaos,
               p90Chaos: geometricQuantileAttempts(probRes.probability, 0.9) * stepPriced.totalChaos,
               attemptCosts: stepCosts,
-              totalResources: scaleCosts(stepCosts, cycles)
+              totalResources: sumCosts([scaleCosts(stepCosts, cycles), resetScourRes])
             }
 
             results.push({
@@ -2624,23 +2639,35 @@ function evaluateTwoSideStagedCombinations({
       const priced = priceCostList(optBlock.attemptCosts, priceMap)
       if (priced.valid) {
         const cycles = 1 / optBlock.probability
+        const extraBases = Math.max(0, cycles - 1)
+        const conqCleanBaseChaos = Math.max(0, Number(deferredConquerorSpec.cleanBaseChaos) || 0)
+        const extraBaseChaos = extraBases * conqCleanBaseChaos
+        const extraBaseRes = extraBaseChaos > 0
+          ? [{
+              resourceId: `base:${base.id}:clean`,
+              resourceName: `白底${base.name}（含征服者崇高失败换新底）`,
+              amount: extraBases,
+              fixedUnitChaos: conqCleanBaseChaos,
+              priceSource: 'override'
+            }]
+          : []
         const scaledS1 = s1Stage ? { ...s1Stage, expectedAttempts: s1Stage.expectedAttempts * cycles, expectedChaos: s1Chaos * cycles, totalResources: scaleCosts(s1Res, cycles) } : null
         const s2Stage = {
           valid: true,
           stageKind: 'second-side',
           title: `定向敲【${orbName}】附加${INFLUENCE_LABELS[influence]}词缀`,
           methodLabel: `${optBlock.blockCraft ? '工艺阻塞 + ' : ''}${orbName}`,
-          actionSummary: `${optBlock.blockCraft ? `先附魔【${optBlock.blockCraft.text}】阻塞杂词，随后` : ''}敲 1 颗【${orbName}】定向附加「${spec.tierName} ${spec.name}」（命中率 ${(optBlock.probability * 100).toFixed(1)}%）`,
+          actionSummary: `${optBlock.blockCraft ? `先附魔【${optBlock.blockCraft.text}】阻塞杂词，随后` : ''}敲 1 颗【${orbName}】定向附加「${spec.tierName} ${spec.name}」（命中率 ${(optBlock.probability * 100).toFixed(1)}%${extraBaseChaos > 0 ? `，已计入失败报废重买白底 ${extraBases.toFixed(2)} 件` : ''}）`,
           blockingTip: optBlock.blockingTip,
           successCondition: `命中「${spec.tierName} ${spec.name}」`,
-          failureFallback: optBlock.probability >= 0.999 ? '100% 必出目标势力词缀' : '若出同势力其他词缀则重做',
+          failureFallback: optBlock.probability >= 0.999 ? '100% 必出目标势力词缀' : '若出同势力其他词缀则底材永久带势力，需换新白底重做',
           hitProbability: optBlock.probability,
           expectedAttempts: cycles,
-          expectedChaos: cycles * priced.totalChaos,
+          expectedChaos: cycles * priced.totalChaos + extraBaseChaos,
           p50Chaos: geometricQuantileAttempts(optBlock.probability, 0.5) * priced.totalChaos,
           p90Chaos: geometricQuantileAttempts(optBlock.probability, 0.9) * priced.totalChaos,
           attemptCosts: optBlock.attemptCosts,
-          totalResources: scaleCosts(optBlock.attemptCosts, cycles)
+          totalResources: sumCosts([scaleCosts(optBlock.attemptCosts, cycles), extraBaseRes])
         }
         return {
           combinations: [{
@@ -2658,7 +2685,8 @@ function evaluateTwoSideStagedCombinations({
                 orbName,
                 targetSpec: spec,
                 blockCraft: optBlock.blockCraft,
-                reqOpenAfter: reqOpenSecondAfter
+                reqOpenAfter: reqOpenSecondAfter,
+                cleanBaseChaos: conqCleanBaseChaos
               }
             }
           }],
@@ -2999,8 +3027,10 @@ function evaluateTwoSideStagedCombinations({
             }
           }
 
+          const s1NeedsResetScour = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
           const mk = solveLockedRerollWithFullBrickMarkov({
             stage1Chaos: s1Chaos,
+            stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
             attemptChaos: pricedAtt.totalChaos,
             pHitClean: dist.pHitClean,
             pHitRescued,
@@ -3039,12 +3069,16 @@ function evaluateTwoSideStagedCombinations({
                 amount: totalAnnuls
               }]
             : []
+          const resetScourRes = (s1NeedsResetScour && mk.expectedStage1Restarts > 0)
+            ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: mk.expectedStage1Restarts }]
+            : []
 
           const s2TotalRes = sumCosts([
             scaleCosts(attemptCosts, mk.expectedAttempts),
             annulRes,
             domOrbOnce,
-            swapCosts
+            swapCosts,
+            resetScourRes
           ])
           const s2Priced = priceCostList(s2TotalRes, priceMap)
           const totalC = mk.stage1Multiplier * s1Chaos + (s2Priced.valid ? s2Priced.totalChaos : (mk.stage2DirectChaos + domOnceChaos + swapChaos))
@@ -3174,8 +3208,10 @@ function evaluateTwoSideStagedCombinations({
           }
 
           const pMissFull = lock.kind === 'fractured-only' ? 0 : vcMetrics.pMissFull
+          const s1NeedsResetScour = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
           const mk = solveLockedRerollWithFullBrickMarkov({
             stage1Chaos: s1Chaos,
+            stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
             attemptChaos: pricedAtt.totalChaos,
             pHitClean: vcMetrics.pHitClean,
             pHitRescued,
@@ -3201,11 +3237,15 @@ function evaluateTwoSideStagedCombinations({
                 amount: totalAnnuls
               }]
             : []
+          const resetScourRes = (s1NeedsResetScour && mk.expectedStage1Restarts > 0)
+            ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: mk.expectedStage1Restarts }]
+            : []
 
           const s2TotalRes = sumCosts([
             scaleCosts(attemptCosts, mk.expectedAttempts),
             annulRes,
-            domOrbOnce
+            domOrbOnce,
+            resetScourRes
           ])
           const s2Priced = priceCostList(s2TotalRes, priceMap)
           const s2Chaos = s2Priced.valid ? s2Priced.totalChaos : mk.stage2DirectChaos
@@ -3740,8 +3780,50 @@ function evaluateTwoSideStagedCombinations({
               const stepBCosts = [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }]
               const stepAMult = 1 / probRes.probability
               const stepBAttempts = 1 / probRes.probability
-              const stepBTotalRes = scaleCosts(stepBCosts, stepBAttempts)
-              const stepBChaos = stepBAttempts * orbP.unitChaos
+              const missedSlams = Math.max(0, stepBAttempts - 1)
+
+              // Rollback Unbrick Cost: when Unblocked-A leaves only 1 open slot and Slam misses, secondSide is FULL (3/3)!
+              // If Step 2a requires crafting a Lock (locked-harvest / locked-veiled-chaos), must unbrick 1 slot before re-locking!
+              const step2aMode = bestUnbACombo.policy.stage2?.mode
+              const needsFullUnbrick = ['locked-harvest', 'locked-veiled-chaos'].includes(step2aMode)
+                && bestUnbACombo.policy.stage2?.lockKind !== 'fractured-only'
+                && missedSlams > 0
+              let unbrickRes = []
+              let unbrickChaos = 0
+              let s1MultFromUnbrick = 1
+              if (needsFullUnbrick) {
+                const useEldUnb = Boolean(eldritchProt && eldAnnulP.valid)
+                if (useEldUnb) {
+                  unbrickRes = [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: missedSlams }]
+                  unbrickChaos = missedSlams * eldAnnulP.unitChaos
+                } else if (annulP.valid) {
+                  const nonFracSecFull = Math.max(1, maxSecSlots - secondSidePreSpecs.length)
+                  const pBrickS1 = firstSideNonFracCount / Math.max(1, firstSideNonFracCount + nonFracSecFull)
+                  unbrickRes = [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: missedSlams }]
+                  unbrickChaos = missedSlams * annulP.unitChaos
+                  s1MultFromUnbrick = 1 + missedSlams * pBrickS1
+                  if (s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid && s1MultFromUnbrick > 1) {
+                    unbrickRes.push({ resourceId: 'currency:scouring', resourceName: '重铸石', amount: s1MultFromUnbrick - 1 })
+                    unbrickChaos += (s1MultFromUnbrick - 1) * scourP.unitChaos
+                  }
+                } else {
+                  continue
+                }
+              }
+
+              const stepBTotalRes = sumCosts([scaleCosts(stepBCosts, stepBAttempts), unbrickRes])
+              const stepBChaos = stepBAttempts * orbP.unitChaos + unbrickChaos
+              const scaledS1ForUnb = s1Stage
+                ? (s1MultFromUnbrick > 1
+                    ? {
+                        ...s1Stage,
+                        expectedAttempts: s1Stage.expectedAttempts * s1MultFromUnbrick,
+                        expectedChaos: s1Chaos * s1MultFromUnbrick,
+                        p90Chaos: s1Stage.p90Chaos * s1MultFromUnbrick,
+                        totalResources: scaleCosts(s1Res, s1MultFromUnbrick)
+                      }
+                    : s1Stage)
+                : null
               const scaledA = {
                 ...bestUnbA,
                 title: `第二侧步骤 A：先做出首条${secondLabel}（${specA.name}，留 ≥1 空位）`,
@@ -3759,7 +3841,9 @@ function evaluateTwoSideStagedCombinations({
                 actionSummary: `在仅剩 1 空位时直接点【${sk.name}】冲「${specB.tierName} ${specB.name}」（无工艺阻塞，单次命中率 ${(probRes.probability * 100).toFixed(2)}%）`,
                 blockingTip: '',
                 successCondition: `成功补出「${specB.tierName} ${specB.name}」`,
-                failureFallback: '未命中则回退重刷第二侧步骤 A（第一侧全程无损）',
+                failureFallback: needsFullUnbrick
+                  ? '未命中满词则先剥离腾出空位，再回退重刷步骤 A（已计入腾空位及剥毁回退成本）'
+                  : '未命中则回退重刷第二侧步骤 A（第一侧全程无损）',
                 hitProbability: probRes.probability,
                 expectedAttempts: stepBAttempts,
                 expectedChaos: stepBChaos,
@@ -3769,8 +3853,8 @@ function evaluateTwoSideStagedCombinations({
                 totalResources: stepBTotalRes
               }
               combinations.push({
-                totalChaos: s1Chaos + scaledA.expectedChaos + stageB.expectedChaos,
-                stages: [...(s1Stage ? [s1Stage] : []), scaledA, stageB],
+                totalChaos: (scaledS1ForUnb?.expectedChaos || 0) + scaledA.expectedChaos + stageB.expectedChaos,
+                stages: [...(scaledS1ForUnb ? [scaledS1ForUnb] : []), scaledA, stageB],
                 policy: {
                   kind: 'two-side-staged',
                   firstSide,

@@ -1513,7 +1513,10 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
     ) {
       return { done: true, brickedStage1: false }
     }
-    // Conqueror Exalt permanently adds influence -> must restart on a fresh uninfluenced base!
+    // Conqueror Exalt permanently adds influence -> base is bricked & must restart on a fresh uninfluenced base!
+    if (Number(stage2.cleanBaseChaos) > 0) {
+      runner.totalChaos += Number(stage2.cleanBaseChaos)
+    }
     state.influences = []
     state.rarity = 'normal'
     state.prefixes = []

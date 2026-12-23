@@ -937,6 +937,7 @@ export function computeExactMagicAltAug({
       expectedChaos: transChaos + magicPriced.totalChaos,
       totalResources: totalRes,
       condTwoModMagicProb,
+      usedAug: augRatePerAlt > 0,
       postRegalSlotDist: null
     }
   }
@@ -1012,6 +1013,7 @@ export function computeExactMagicAltAug({
       expectedChaos: transChaos + magicPriced.totalChaos + regalUnit,
       totalResources: totalRes,
       condTwoModMagicProb,
+      usedAug: augRatePerAlt > 0,
       postRegalSlotDist: slotDist,
       usesAnnulCleanup: false
     }
@@ -1081,6 +1083,7 @@ export function computeExactMagicAltAug({
     expectedChaos: pricedTotal.totalChaos,
     totalResources: totalRes,
     condTwoModMagicProb,
+    usedAug: augRatePerAlt > 0,
     postRegalSlotDist: [{ p: targetPCount, s: targetSCount, prob: 1 }],
     usesAnnulCleanup: true,
     annulWinProb: totalWinProb
@@ -1579,6 +1582,7 @@ export function solveEldritchSecondSideMDP({
  */
 export function solveLockedRerollWithFullBrickMarkov({
   stage1Chaos,
+  stage1RestartResetChaos = 0,
   attemptChaos,
   pHitClean,
   pHitRescued = 0,
@@ -1615,30 +1619,28 @@ export function solveLockedRerollWithFullBrickMarkov({
 
   const pBrickTotal = pHitRescueBrickStage1 + pUnbrickBrickStage1 + Math.max(0, Number(pDirectBrickStage1) || 0)
 
-  // Exact linear equations for absorbing Markov chain:
-  // E_start = stage1Chaos + E_ready
-  // E_ready = attemptChaos + unbrickAnnulCostPerTry + annulsPerHitRescueAttempt * annulCost + pBrickTotal * E_start + (1 - pSuccess - pBrickTotal) * E_ready
-  // Substitute E_start = stage1Chaos + E_ready:
-  // (pSuccess) * E_ready = attemptChaos + unbrickAnnulCostPerTry + annulsPerHitRescueAttempt * annulCost + pBrickTotal * stage1Chaos
-  // Therefore:
-  // E_ready = (attemptChaos + unbrickAnnulCostPerTry + rescueAnnulCost + pBrickTotal * stage1Chaos) / pSuccess
-  // E_total = stage1Chaos * (1 + pBrickTotal / pSuccess) + (attemptChaos + unbrickAnnulCostPerTry + rescueAnnulCost) / pSuccess
+  // Exact absorbing Markov chain (including state-reset cost c_reset when restarting Stage 1 from Rare):
+  // E_total = E_stage1 + (pBrickTotal / pSuccess) * (E_stage1 + c_reset) + (c_att + c_unbrick + c_rescue) / pSuccess
   const expectedAttempts = 1 / pSuccess
-  const stage1Multiplier = 1 + (pBrickTotal / pSuccess)
+  const expectedStage1Restarts = pBrickTotal / pSuccess
+  const stage1Multiplier = 1 + expectedStage1Restarts
   const expectedUnbrickAnnuls = pMissFull * expectedAttempts
   const expectedRescueAnnuls = annulsPerHitRescueAttempt * expectedAttempts
   const rescueAnnulCost = Number.isFinite(annulCostChaos) ? annulsPerHitRescueAttempt * annulCostChaos : 0
-  const stage2DirectChaos = expectedAttempts * (attemptChaos + unbrickAnnulCostPerTry + rescueAnnulCost)
+  const restartResetChaos = expectedStage1Restarts * Math.max(0, Number(stage1RestartResetChaos) || 0)
+  const stage2DirectChaos = expectedAttempts * (attemptChaos + unbrickAnnulCostPerTry + rescueAnnulCost) + restartResetChaos
   const totalChaos = stage1Multiplier * stage1Chaos + stage2DirectChaos
 
   return {
     valid: true,
     pSuccess,
     expectedAttempts,
+    expectedStage1Restarts,
     stage1Multiplier,
     expectedUnbrickAnnuls,
     expectedRescueAnnuls,
     usedEldritchUnbrick: useEldritchUnbrick && pMissFull > 0,
+    restartResetChaos,
     stage2DirectChaos,
     totalChaos
   }

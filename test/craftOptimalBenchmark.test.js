@@ -1567,4 +1567,52 @@ test('主人顶层原则专项验证（工艺转普通+缺什么补什么+破裂
     assert.equal(mc.successRate, 1)
     console.log(`[E4b · 单槽双抗工艺] 发现双抗单槽收尾=${top.expectedChaos.toFixed(1)}c (MC=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c): ${top.name}`)
   }
+
+  // E5: Rollback / State-Reset Cost Precision (Deferred Conqueror base replacement + Rare->Normal Scour reset!)
+  {
+    const mkNoReset = solveLockedRerollWithFullBrickMarkov({
+      stage1Chaos: 100, stage1RestartResetChaos: 0, attemptChaos: 50,
+      pHitClean: 0.25, pMissFull: 0.5, annulCostChaos: 8, nonFracFirstCount: 3, nonFracSecondFullCount: 3
+    })
+    const mkWithReset = solveLockedRerollWithFullBrickMarkov({
+      stage1Chaos: 100, stage1RestartResetChaos: 0.45, attemptChaos: 50,
+      pHitClean: 0.25, pMissFull: 0.5, annulCostChaos: 8, nonFracFirstCount: 3, nonFracSecondFullCount: 3
+    })
+    // pBrickTotal = 0.5 * (3/6) = 0.25, expectedStage1Restarts = 0.25 / 0.25 = 1.0 -> exact diff = 0.45c!
+    assert.ok(Math.abs(mkWithReset.expectedStage1Restarts - 1.0) < 1e-9)
+    assert.ok(Math.abs((mkWithReset.totalChaos - mkNoReset.totalChaos) - 0.45) < 1e-9, '[E5] 吸收态马尔可夫重启必须精确计入每轮重启还原成本')
+
+    // Deferred Conqueror Exalt with cleanBaseChaos = 150c: analytical cost MUST match MC including base replacement on failed slams!
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const elusive = bMods.find((m) => m.influences?.includes('redeemer') && /灵巧/.test(m.effectKey) && m.tiers.some((t) => t.requiredLevel <= 86 && t.weight > 0))
+    const elTier = elusive.tiers.find((t) => t.requiredLevel <= 86 && t.weight > 0)
+    const fire = bMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const targets = [
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: elusive, minTierId: elTier.id })
+    ]
+    const resConq = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'auto',
+      baseCostOverrides: { cleanBaseChaos: 150, influencedBaseByInfluence: { redeemer: 50000 } },
+      explicitTargets: targets
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(resConq.valid, true)
+    const conqPlan = resConq.plans.find((p) => p.startingVariant?.acquisitionMode === 'conqueror-exalt')
+    assert.ok(conqPlan?.policy, '[E5] 应产出白底+救赎者崇高石方案')
+    const conqStage = conqPlan.stages.find((s) => /救赎者的崇高石/.test(s.methodLabel))
+    assert.ok(conqStage.expectedAttempts > 1.2, '[E5] 救赎灵巧并非 100% 必中，必然存在失败报废换新底')
+    const conqSpecs = buildSpecs(boots, 86, targets)
+    const conqMc = simulatePolicyMonteCarlo(conqPlan.policy, {
+      dataset, base: boots, itemLevel: 86, variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      targetSpecs: conqSpecs, priceMap: prices, baseCostChaos: 150, trials: 180, seed: 202655
+    })
+    assert.equal(conqMc.illegalCount, 0)
+    assert.equal(conqMc.successRate, 1)
+    assert.ok(
+      Math.abs(conqPlan.expectedChaos - conqMc.meanChaos) <= Math.max(3.5 * conqMc.stdErrChaos, conqMc.meanChaos * 0.14, 30),
+      `[E5] 征服者崇高失败换新底解析 (${conqPlan.expectedChaos.toFixed(1)}c) 必须与含报废重买白底 MC (${conqMc.meanChaos.toFixed(1)}±${(1.96 * conqMc.stdErrChaos).toFixed(1)}c) 一致`
+    )
+    console.log(`[E5 · 重试还原成本] 征服者崇高含失败报废换底(150c/件): 解析=${conqPlan.expectedChaos.toFixed(1)}c vs MC=${conqMc.meanChaos.toFixed(1)}±${(1.96 * conqMc.stdErrChaos).toFixed(1)}c (期望 ${conqStage.expectedAttempts.toFixed(2)} 件白底)`)
+  }
 })
