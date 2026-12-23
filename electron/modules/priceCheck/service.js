@@ -466,8 +466,13 @@ export function extractQuoteListingSummaryLines(entry, localizerOrOptions = null
     ? true
     : (localizerOrOptions?.shouldLocalize ?? Boolean(listingLocalizer || localizationResolver))
 
-  const localizeLine = (rawText) => {
-    const raw = cleanTradeDisplayText(rawText)
+  const normalizeLocalizedParts = (text) => String(text || '')
+    .split(/\r?\n/)
+    .map((part) => normalizeCnTradeTerm(cleanTradeDisplayText(part)))
+    .filter(Boolean)
+
+  const localizeSingleSegment = (rawSegment) => {
+    const raw = cleanTradeDisplayText(rawSegment).replace(/\r?\n/g, ' ').replace(/\s{2,}/g, ' ').trim()
     if (!raw) return ''
     if (/[\u3400-\u9fff]/u.test(raw)) {
       return normalizeCnTradeTerm(raw)
@@ -505,7 +510,7 @@ export function extractQuoteListingSummaryLines(entry, localizerOrOptions = null
     }
 
     try {
-      const fallback = translateAffixFallback(raw, { catalog })
+      const fallback = translateAffixFallback(raw, { catalog, allowLineSplit: false })
       if (fallback && fallback !== raw && /[\u3400-\u9fff]/u.test(fallback)) {
         return normalizeCnTradeTerm(fallback)
       }
@@ -514,6 +519,68 @@ export function extractQuoteListingSummaryLines(entry, localizerOrOptions = null
     }
 
     return raw
+  }
+
+  const localizeLine = (rawText) => {
+    const raw = cleanTradeDisplayText(rawText)
+    if (!raw) return ''
+    if (!/\r?\n/.test(raw)) {
+      const single = localizeSingleSegment(raw)
+      return normalizeLocalizedParts(single).join(' · ')
+    }
+
+    const rawLines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    if (!rawLines.length) return ''
+
+    const localizedParts = []
+    let translatedCount = 0
+    for (const subLine of rawLines) {
+      const localized = localizeSingleSegment(subLine)
+      if (localized && (localized !== subLine || /[\u3400-\u9fff]/u.test(localized))) {
+        translatedCount += 1
+      }
+      localizedParts.push(...normalizeLocalizedParts(localized || subLine))
+    }
+
+    // 若逐行均未命中，兜底尝试整体多行词缀查表后再拆行规整，确保无原始换行黏连
+    if (translatedCount === 0 && shouldLocalize) {
+      let wholeHit = ''
+      if (listingLocalizer) {
+        try {
+          if (typeof listingLocalizer.localizeMod === 'function') {
+            const hit = listingLocalizer.localizeMod(raw, { locale: 'cn' })
+            if (hit && hit !== raw && /[\u3400-\u9fff]/u.test(hit)) wholeHit = hit
+          }
+          if (!wholeHit && typeof listingLocalizer.translateLine === 'function') {
+            const hit = listingLocalizer.translateLine(raw)
+            if (hit && hit !== raw) wholeHit = hit
+          }
+        } catch {
+          // 回退下一级汉化管道
+        }
+      }
+      if (!wholeHit && localizationResolver && typeof localizationResolver.localize === 'function') {
+        try {
+          const hit = localizationResolver.localize(raw, { locale: 'cn' })
+          if (hit && hit !== raw && /[\u3400-\u9fff]/u.test(hit)) wholeHit = hit
+        } catch {
+          // 回退内置词缀表
+        }
+      }
+      if (!wholeHit) {
+        try {
+          const fallback = translateAffixFallback(raw, { catalog, allowLineSplit: false })
+          if (fallback && fallback !== raw && /[\u3400-\u9fff]/u.test(fallback)) wholeHit = fallback
+        } catch {
+          // 安全回退原文
+        }
+      }
+      if (wholeHit) {
+        return normalizeLocalizedParts(wholeHit).join(' · ')
+      }
+    }
+
+    return localizedParts.join(' · ')
   }
 
   const buckets = {
@@ -578,11 +645,14 @@ export function computeInstantMarketQuoteSummary(entries = [], {
     const sellerAccount = String(account.name || '')
     if (accountName && sellerAccount === accountName) continue
 
+    const chaosEquiv = convertQuoteCurrencyToChaos(amount, currency, dcRateValue)
+    const isFallbackDivine = dcRateValue <= 0 && currency === 'divine'
+    if (chaosEquiv === null && !isFallbackDivine) continue
+
     const sellerKey = String(account.name || account.lastCharacterName || entry?.id || '')
     if (sellerKey && seenSellers.has(sellerKey)) continue
     if (sellerKey) seenSellers.add(sellerKey)
 
-    const chaosEquiv = convertQuoteCurrencyToChaos(amount, currency, dcRateValue)
     const indexedAt = String(entry?.listing?.indexed || '')
     const currencyLabel = String(currencyLabels?.[currency] || currency)
 
@@ -610,12 +680,12 @@ export function computeInstantMarketQuoteSummary(entries = [], {
     })
   }
 
-  const sortedChaos = usableListings
-    .map((item) => item.chaosValue)
-    .filter((val) => val !== null && val > 0)
-    .sort((a, b) => a - b)
+  const chaosListings = usableListings
+    .filter((item) => item.chaosValue !== null && item.chaosValue > 0)
+    .sort((a, b) => a.chaosValue - b.chaosValue)
 
-  if (sortedChaos.length > 0) {
+  if (chaosListings.length > 0) {
+    const sortedChaos = chaosListings.map((item) => item.chaosValue)
     // 异步金币立即一口价（securable）：每一单均可直接进藏身处秒买，不存在私聊摆拍钓鱼，直接取有效直购最低价
     const anchor = isInstantMode
       ? { value: sortedChaos[0], sampleCount: sortedChaos.length }
@@ -628,17 +698,17 @@ export function computeInstantMarketQuoteSummary(entries = [], {
       referenceChaos,
       referenceDivine,
       sampleCount: anchor.sampleCount,
-      listings: usableListings.slice(0, 5)
+      listings: chaosListings.slice(0, 5)
     }
   }
 
   // 当 D:C 汇率暂未就绪但挂单以神圣石标价时，仍可返回神圣石一口价参考
-  const sortedDivine = usableListings
-    .filter((item) => item.priceCurrency === 'divine')
-    .map((item) => item.priceAmount)
-    .sort((a, b) => a - b)
+  const divineListings = usableListings
+    .filter((item) => item.priceCurrency === 'divine' && item.priceAmount > 0)
+    .sort((a, b) => a.priceAmount - b.priceAmount)
 
-  if (sortedDivine.length > 0) {
+  if (divineListings.length > 0) {
+    const sortedDivine = divineListings.map((item) => item.priceAmount)
     const anchorDiv = isInstantMode
       ? { value: sortedDivine[0], sampleCount: sortedDivine.length }
       : computeNonInstantAnchorPrice(sortedDivine)
@@ -646,7 +716,7 @@ export function computeInstantMarketQuoteSummary(entries = [], {
       referenceChaos: null,
       referenceDivine: anchorDiv.value !== null ? Number(anchorDiv.value.toFixed(2)) : null,
       sampleCount: anchorDiv.sampleCount,
-      listings: usableListings.slice(0, 5)
+      listings: divineListings.slice(0, 5)
     }
   }
 
@@ -654,7 +724,7 @@ export function computeInstantMarketQuoteSummary(entries = [], {
     referenceChaos: null,
     referenceDivine: null,
     sampleCount: 0,
-    listings: usableListings.slice(0, 5)
+    listings: []
   }
 }
 

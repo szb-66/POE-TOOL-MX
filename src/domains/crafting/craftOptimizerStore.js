@@ -288,8 +288,16 @@ export function computeMarketVsCraftVerdict({ marketQuote = null, topPlan = null
   const quoteStatus = marketQuote?.quoteStatus || ''
   const exactBase = marketQuote?.exactBase !== false
 
-  if (quoteStatus === 'ok' && Number(marketQuote?.referenceChaos) > 0) {
-    const marketChaos = Number(marketQuote.referenceChaos)
+  const knownDcRate = Number(marketQuote?.dcRate) > 0
+    ? Number(marketQuote.dcRate)
+    : (Number(dcRate) > 0 ? Number(dcRate) : 0)
+  const marketChaos = Number(marketQuote?.referenceChaos) > 0
+    ? Number(marketQuote.referenceChaos)
+    : (Number(marketQuote?.referenceDivine) > 0 && knownDcRate > 0
+        ? Number(marketQuote.referenceDivine) * knownDcRate
+        : 0)
+
+  if (quoteStatus === 'ok' && marketChaos > 0) {
     const deltaChaos = marketChaos - expectedChaos
     const deltaPercent = marketChaos > 0 ? (deltaChaos / marketChaos) * 100 : 0
     const p90Ratio = marketChaos > 0 ? p90Chaos / marketChaos : 1
@@ -408,16 +416,24 @@ export function computeMarketVsCraftVerdict({ marketQuote = null, topPlan = null
   }
 }
 
+function sanitizeSummaryLineText(value) {
+  return String(value || '')
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(' · ')
+}
+
 export function formatMarketListingSummaryLine(rawLine) {
   if (typeof rawLine === 'string') {
-    const trimmed = rawLine.trim()
-    return trimmed && trimmed !== '[object Object]' ? trimmed : ''
+    const cleaned = sanitizeSummaryLineText(rawLine)
+    return cleaned && cleaned !== '[object Object]' ? cleaned : ''
   }
   if (!rawLine || typeof rawLine !== 'object') return ''
   for (const field of ['displayText', 'text', 'inlineText', 'description', 'rawText']) {
     if (typeof rawLine[field] === 'string' && rawLine[field].trim()) {
-      const value = rawLine[field].trim()
-      if (value === '[object Object]') continue
+      const value = sanitizeSummaryLineText(rawLine[field])
+      if (!value || value === '[object Object]') continue
       const flags = rawLine.flags && typeof rawLine.flags === 'object' ? rawLine.flags : rawLine
       const domain = String(rawLine.domain || rawLine.type || '').toLowerCase()
       if ((flags.fractured === true || domain === 'fractured') && !value.startsWith('[破裂]')) {
@@ -465,10 +481,14 @@ export async function openOfficialTradeUrl(tradeUrl) {
   if (!url) return false
   if (typeof electronApi.openExternal === 'function') {
     const res = await electronApi.openExternal(url)
-    if (res && res.success === false) {
-      throw new Error(res?.error?.message || res?.error || '默认浏览器打开官方市集失败')
+    if (res && (res.opened === true || res.success === true)) {
+      return true
     }
-    return true
+    if (res && (res.success === false || res.opened === false)) {
+      if (res.error?.code !== 'IPC_UNAVAILABLE') {
+        throw new Error(res?.error?.message || res?.error || '默认浏览器打开官方市集失败')
+      }
+    }
   }
   if (typeof electronApi.crafting?.openTradeUrl === 'function') {
     const res = await electronApi.crafting.openTradeUrl(url)

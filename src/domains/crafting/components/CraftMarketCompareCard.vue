@@ -57,11 +57,11 @@
           <el-skeleton :rows="3" animated />
         </div>
 
-        <template v-else-if="quote?.quoteStatus === 'ok' && quote.referenceChaos > 0">
+        <template v-else-if="quote?.quoteStatus === 'ok' && (Number(quote.referenceChaos) > 0 || Number(quote.referenceDivine) > 0)">
           <div class="hero-price-row">
             <div class="hero-price-main">
               <strong class="price-primary">{{ formattedMarketPrimary }}</strong>
-              <span class="price-secondary">{{ formattedMarketSecondary }}</span>
+              <span v-if="formattedMarketSecondary" class="price-secondary">{{ formattedMarketSecondary }}</span>
             </div>
             <span class="anchor-hint">
               {{ quote?.statusMode === 'any' ? '卖家去重 · 低位稳健锚点' : '最低可直购价（异步金币秒买）' }}
@@ -70,7 +70,7 @@
 
           <div class="market-stats-strip">
             <span>匹配一口价挂单：<b>{{ quote.matchedTotal }}</b> 单</span>
-            <span>参考独立样本：<b>{{ quote.sampleCount || quote.listings.length }}</b> 单</span>
+            <span>参考独立样本：<b>{{ quote.sampleCount || quote.listings?.length || 0 }}</b> 单</span>
           </div>
 
           <div class="market-actions-row">
@@ -309,15 +309,21 @@ const currentClassLabel = computed(() => itemClassLabel(optimizerStore.draft.ite
 
 const formattedMarketPrimary = computed(() => {
   const q = quote.value
-  if (!q || !(q.referenceChaos > 0)) return '—'
-  if (Number(q.referenceDivine) >= 0.5) return formatDivineAmount(q.referenceDivine)
+  const hasChaos = Number(q?.referenceChaos) > 0
+  const hasDivine = Number(q?.referenceDivine) > 0
+  if (!q || (!hasChaos && !hasDivine)) return '—'
+  if (hasDivine && (!hasChaos || Number(q.referenceDivine) >= 0.5)) {
+    return formatDivineAmount(q.referenceDivine)
+  }
   return formatPrimaryPrice(q.referenceChaos, dcRate.value)
 })
 
 const formattedMarketSecondary = computed(() => {
   const q = quote.value
-  if (!q || !(q.referenceChaos > 0)) return ''
-  const div = Number(q.referenceDivine) > 0 ? Number(q.referenceDivine) : (dcRate.value > 0 ? q.referenceChaos / dcRate.value : 0)
+  const hasChaos = Number(q?.referenceChaos) > 0
+  const hasDivine = Number(q?.referenceDivine) > 0
+  if (!q || !hasChaos) return ''
+  const div = hasDivine ? Number(q.referenceDivine) : (dcRate.value > 0 ? Number(q.referenceChaos) / dcRate.value : 0)
   if (div >= 0.5) return `≈ ${formatChaosAmount(q.referenceChaos)}`
   return div > 0 ? `≈ ${div.toFixed(2)} D` : ''
 })

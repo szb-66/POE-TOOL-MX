@@ -892,5 +892,78 @@ test('实机回归（Item 448）：新版对象格式挂单词缀绝不输出 [o
   }, { shouldLocalize: true })
   assert.equal(fallbackLines[0], '召唤生物的伤害提高 90%')
   assert.equal(fallbackLines[1], 'Some Rare Unmapped Custom Mod +5')
+
+  // 场景 C（P1-2）：多行复合词缀（触发法术双句 / 双行庄园品质附魔 / 繁体多行含空行）逐行拆译并合并为 ' · '，零换行零中英混排
+  const multiLineSummary = extractQuoteListingSummaryLines({
+    item: {
+      enchantMods: [
+        { description: 'Quality does not increase Physical Damage\nGrants 1% increased Elemental Damage per 2% Quality' }
+      ],
+      craftedMods: [
+        { description: 'Trigger a Socketed Spell on Using a Skill, with a 8 second Cooldown\r\n\r\nSpells Triggered this way have 150% more Cost' }
+      ],
+      explicitMods: [
+        '品質不提高物理傷害\r\n  \n增加 15% 召喚物所造成的傷害'
+      ]
+    }
+  }, { listingLocalizer: localizer, shouldLocalize: true })
+
+  assert.equal(multiLineSummary.length, 3)
+  for (const line of multiLineSummary) {
+    assert.doesNotMatch(line, /[\r\n]/, `挂单词缀行不得残留换行符：${JSON.stringify(line)}`)
+    assert.doesNotMatch(line, /[A-Za-z]/, `已覆盖多行复合词缀不得中英混排：${line}`)
+    assert.doesNotMatch(line, /召喚物|傷害|品質/, `不得残留繁体字符：${line}`)
+  }
+  assert.equal(multiLineSummary[0], '[附魔] 品质不提高物理伤害 · 每 2% 品质使元素伤害提高 1%')
+  assert.equal(multiLineSummary[1], '品质不提高物理伤害 · 增加 15% 召唤生物所造成的伤害')
+  assert.equal(multiLineSummary[2], '[工艺] 使用技能时触发一个插入的法术，冷却时间 8 秒 · 通过这种方式触发的法术消耗总增 150%')
+})
+
+test('红队回归（P2-1）：过滤不可折算无效货币且明细严格按单价升序对齐顶部最低直购价（含 dcRate 未就绪纯神圣石场景）', () => {
+  const mixedEntries = [
+    makeTradeListing('u-invalid-1', 'SellerA', 100, 'invalid_orb'),
+    makeTradeListing('u-250', 'SellerB', 250, 'divine'),
+    makeTradeListing('u-mirror', 'SellerMirror', 1, 'mirror'),
+    makeTradeListing('u-211', 'SellerA', 211, 'divine'), // 同卖家前单为无效货币，不得阻挡其后续有效挂单
+    makeTradeListing('u-220', 'SellerC', 220, 'divine'),
+    makeTradeListing('u-247', 'SellerD', 247, 'divine')
+  ]
+
+  // 1) dcRate 就绪：过滤 invalid_orb 与不可折算货币，listings 按 chaosValue 升序，#1 严格对应最低直购价 211D
+  const withRate = computeInstantMarketQuoteSummary(mixedEntries, {
+    dcRate: 229,
+    statusMode: 'instant'
+  })
+  assert.equal(withRate.referenceDivine, 211)
+  assert.equal(withRate.referenceChaos, 211 * 229)
+  assert.equal(withRate.sampleCount, 4)
+  assert.deepEqual(
+    withRate.listings.map((l) => l.priceAmount),
+    [211, 220, 247, 250],
+    '明细列表必须剔除无效货币并严格按单价升序排列'
+  )
+  assert.equal(withRate.listings.some((l) => l.priceCurrency === 'invalid_orb' || l.priceCurrency === 'mirror'), false)
+
+  // 2) dcRate 未就绪（null / 0）：纯神圣石降级分支同样剔除无效货币并按神圣石单价升序排列
+  const withoutRate = computeInstantMarketQuoteSummary(mixedEntries, {
+    dcRate: null,
+    statusMode: 'instant'
+  })
+  assert.equal(withoutRate.referenceChaos, null)
+  assert.equal(withoutRate.referenceDivine, 211)
+  assert.equal(withoutRate.sampleCount, 4)
+  assert.deepEqual(
+    withoutRate.listings.map((l) => l.priceAmount),
+    [211, 220, 247, 250]
+  )
+
+  // 3) 全为无效货币时返回空明细与 null 参考价
+  const onlyInvalid = computeInstantMarketQuoteSummary([
+    makeTradeListing('bad-1', 'SellerX', 50, 'invalid_orb')
+  ], { dcRate: 200, statusMode: 'instant' })
+  assert.equal(onlyInvalid.referenceChaos, null)
+  assert.equal(onlyInvalid.referenceDivine, null)
+  assert.equal(onlyInvalid.sampleCount, 0)
+  assert.deepEqual(onlyInvalid.listings, [])
 })
 

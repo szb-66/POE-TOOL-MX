@@ -1586,7 +1586,19 @@ export const electronApi = isElectron ? {
     }
   })(),
 
-  openExternal: (url) => window.electronAPI.openExternal?.(String(url || ''))
+  openExternal: (url) => {
+    if (typeof window.electronAPI.openExternal !== 'function') {
+      return Promise.resolve({
+        opened: false,
+        success: false,
+        error: {
+          code: 'IPC_UNAVAILABLE',
+          message: '当前版本缺少系统默认浏览器外链接口，请重启客户端后重试'
+        }
+      })
+    }
+    return window.electronAPI.openExternal(String(url || ''))
+  }
 } : mockApi
 
 // 通用账号入口；旧属性保留供当前版本内部兼容。

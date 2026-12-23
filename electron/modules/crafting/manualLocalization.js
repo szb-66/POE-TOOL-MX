@@ -178,6 +178,8 @@ const BUILTIN_EXTRA_AFFIX_EN_TO_CN = Object.freeze({
   'spells triggered this way have #% more cost': '通过这种方式触发的法术消耗总增 #%',
   'minions deal #% increased damage': '召唤生物的伤害提高 #%',
   'minions deal # increased damage': '召唤生物的伤害提高 #%',
+  '#% increased minion damage': '召唤生物伤害提高 #%',
+  '# increased minion damage': '召唤生物伤害提高 #%',
   'minions have #% increased attack and cast speed': '召唤生物的攻击和施法速度加快 #%',
   'minions have # increased attack and cast speed': '召唤生物的攻击和施法速度加快 #%',
   'minions have #% increased attack speed': '召唤生物的攻击速度加快 #%',
@@ -192,7 +194,36 @@ const BUILTIN_EXTRA_AFFIX_EN_TO_CN = Object.freeze({
   '# to level of all chaos spell skill gems': '所有混沌法术技能石等级 +#',
   '# to level of all physical spell skill gems': '所有物理法术技能石等级 +#',
   '#% to global critical strike multiplier': '+#% 全域暴击伤害加成',
-  '# to global critical strike multiplier': '+#% 全域暴击伤害加成'
+  '# to global critical strike multiplier': '+#% 全域暴击伤害加成',
+  // 3.30 哀恸精华新词缀离线简中兜底
+  '#% increased attack and cast speed for each enemy within # metres, up to a maximum of #%': '{1} 米范围内每有一个敌人，攻击和施法速度提高 {0}%，最多提高上限为 {2}%',
+  '#% increased movement speed for each enemy within # metres, up to a maximum of #%': '{1} 米范围内每有一个敌人，移动速度提高 {0}%，最多提高上限为 {2}%',
+  '#% increased global defences if there are no defence modifiers on other equipped items': '如果装备的其他物品没有防御词缀，全局防御提高 #%',
+  '# to level of socketed gems while there is a single gem socketed in this item': '当此物品只插槽中了一颗宝石时，插槽中宝石的等级 +#',
+  '#% of armour applies to fire, cold and lightning damage taken from hits if you have blocked recently': '若你近期格挡过，则 #% 的护甲也作用于受到的火焰、冰霜和闪电伤害',
+  '#% chance to deal double damage against enemies for each type of ailment you have inflicted on them': '你对敌人施加的每种异常状态，都使你对他们造成双倍伤害的几率增加 #%',
+  'left ring slot: skills supported by unleash have # to maximum number of seals': '左戒指槽：受释出辅助的技能的封印上限 +#',
+  'right ring slot: shockwave has # to cooldown uses': '右戒指槽：震地波的冷却使用次数 +#',
+  // 庄园品质附魔双行词缀离线简中兜底
+  'quality does not increase physical damage': '品质不提高物理伤害',
+  'quality does not increase defences': '品质不提高防御属性',
+  'grants #% increased elemental damage per #% quality': '每 {1}% 品质使元素伤害提高 {0}%',
+  'grants # to maximum life per #% quality': '每 {1}% 品质 {+0} 最大生命',
+  'grants # to maximum mana per #% quality': '每 {1}% 品质 {+0} 最大魔力',
+  'grants # to strength per #% quality': '每 {1}% 品质 {+0} 力量',
+  'grants # to dexterity per #% quality': '每 {1}% 品质 {+0} 敏捷',
+  'grants # to intelligence per #% quality': '每 {1}% 品质 {+0} 智慧',
+  'grants #% to fire resistance per #% quality': '每 {1}% 品质 {+0}% 火焰抗性',
+  'grants #% to cold resistance per #% quality': '每 {1}% 品质 {+0}% 冰霜抗性',
+  'grants #% to lightning resistance per #% quality': '每 {1}% 品质 {+0}% 闪电抗性',
+  'grants #% increased area of effect per #% quality': '每 {1}% 品质使效果区域扩大 {0}%',
+  'grants #% increased accuracy per #% quality': '每 {1}% 品质使命中值提高 {0}%',
+  '#% increased attack speed per #% quality': '每 {1}% 品质使攻击速度加快 {0}%',
+  'has #% increased attack speed per #% quality': '每 {1}% 品质使攻击速度加快 {0}%',
+  '#% increased critical strike chance per #% quality': '每 {1}% 品质使暴击率提高 {0}%',
+  'has #% increased critical strike chance per #% quality': '每 {1}% 品质使暴击率提高 {0}%',
+  '# metre to weapon range per #% quality': '每 {1}% 品质使武器范围 {+0} 米',
+  '# metres to weapon range per #% quality': '每 {1}% 品质使武器范围 {+0} 米'
 })
 
 const tradeCatalogIndexCache = new WeakMap()
@@ -239,6 +270,26 @@ function extractValueTokens(text) {
 export function translateTemplateWithValues(sourceText, cnTemplate) {
   if (!cnTemplate || !hasCjk(cnTemplate)) return null
   const tokens = extractValueTokens(sourceText)
+  const indexedRe = /\{([+-]?)(\d+)\}/g
+  if (indexedRe.test(cnTemplate)) {
+    indexedRe.lastIndex = 0
+    let outOfBounds = false
+    const rendered = cnTemplate.replace(indexedRe, (full, templateSign, idxStr) => {
+      const token = tokens[Number(idxStr)]
+      if (!token) {
+        outOfBounds = true
+        return full
+      }
+      if (templateSign === '+') {
+        return token.sign === '-' ? `-${token.raw}` : `+${token.raw}`
+      }
+      if (templateSign === '-') {
+        return `-${token.raw}`
+      }
+      return token.full
+    })
+    return outOfBounds ? null : rendered
+  }
   const hashes = hashCount(cnTemplate)
   if (tokens.length !== hashes) return null
   if (hashes === 0) return cnTemplate

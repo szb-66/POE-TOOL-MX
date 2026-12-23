@@ -222,8 +222,12 @@ async function openSite(site) {
   if (!url) return
   if (typeof electronApi.openExternal === 'function') {
     try {
-      await electronApi.openExternal(url)
-      return
+      const res = await electronApi.openExternal(url)
+      if (res?.opened === true || res?.success === true) return
+      if (typeof window !== 'undefined' && window.electronAPI) {
+        ElMessage.warning(res?.error?.message || res?.error || '无法通过默认浏览器打开该站点')
+        return
+      }
     } catch (error) {
       ElMessage.warning(error?.message || '无法通过默认浏览器打开该站点')
       return

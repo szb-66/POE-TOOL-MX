@@ -513,7 +513,6 @@ export async function createServices({
     server: serverMode.server,
     icon: resolveAppIcon(nativeImage)
   })
-  const openTradeWindow = (url) => container.tradeBrowserWindow.open(url)
   app.once('will-quit', () => {
     container.tradeBrowserWindow?.close?.()
   })

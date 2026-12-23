@@ -458,7 +458,7 @@ test('底材 C/D 双单位覆盖转换、3.30 秽生通货图标及外链打开�
   // 校验 openOfficialTradeUrl 优先调用 electronApi.openExternal
   const openedUrls = []
   const prevOpenExternal = electronApi.openExternal
-  electronApi.openExternal = async (url) => { openedUrls.push(url) }
+  electronApi.openExternal = async (url) => { openedUrls.push(url); return { opened: true, url } }
   t.after(() => {
     if (prevOpenExternal === undefined) delete electronApi.openExternal
     else electronApi.openExternal = prevOpenExternal
@@ -889,6 +889,34 @@ test('全部新增 Vue 组件通过 Vite 编译转换，且打开手动模拟 Ta
   assert.match(expandedHtml, /【轻视之破空精华】重铸/)
   assert.match(expandedHtml, /1\/4 破溃宝珠自敲破裂底/)
   assert.doesNotMatch(expandedHtml, /备选二号路线箭头拼接名/, '展开后备选卡片同样按阶段分步展示而非拼接箭头名')
+
+  // P1-1 回归：dcRate 未就绪导致 referenceChaos 为 null、仅 referenceDivine > 0 时，市集卡片仍正常展示「211 D」而不落入空状态
+  const pureDivPinia = createSsrPinia()
+  setSsrPinia(pureDivPinia)
+  const pureDivApp = createSSRApp({ render: () => h(compareMod.default) })
+  pureDivApp.use(pureDivPinia)
+  pureDivApp.provide(ID_INJECTION_KEY, { prefix: 3072, current: 0 })
+  pureDivApp.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+  const pureDivStore = useViteOptimizerStore()
+  pureDivStore.marketQuote = {
+    ok: true,
+    quoteStatus: 'ok',
+    statusMode: 'instant',
+    exactBase: true,
+    league: 'Covens of Umbra',
+    matchedTotal: 4,
+    referenceChaos: null,
+    referenceDivine: 211,
+    dcRate: null,
+    sampleCount: 4,
+    listings: [{ id: 'd1', chaosValue: null, priceAmount: 211, priceCurrency: 'divine', accountName: 'ABBIDAGA#0902', summaryLines: ['召唤生物的伤害提高 94%'] }],
+    tradeUrl: 'https://www.pathofexile.com/trade/search/Covens/purediv'
+  }
+  const pureDivHtml = await renderToString(pureDivApp)
+  assert.match(pureDivHtml, /211 D/, '纯神圣石降级态必须正常渲染 211 D 主报价')
+  assert.match(pureDivHtml, /最低可直购价/, '纯神圣石降级态必须停留在有效报价视图')
+  assert.doesNotMatch(pureDivHtml, /≈ 0 C/, 'referenceChaos 为 null 时不得渲染伪造的 ≈ 0 C')
+  assert.doesNotMatch(pureDivHtml, /粘贴成品装备或选定目标词缀后，将在此自动查询/, '市集报价面板不得误落入空状态提示')
 })
 
 test('实机回归（Item 447/448/449/450）：默认浏览器安全外链校验、挂单明细防 [object Object]、国际服 79 级召集法杖零英文词缀/底材/繁体', async (t) => {
@@ -1083,4 +1111,64 @@ test('实机回归（Item 447/448/449/450）：默认浏览器安全外链校验
   assert.match(serializedPlans, /召唤生物的伤害提高/, '步骤详单必须展示简体中文词缀效果描述')
   assert.match(serializedPlans, /所有法术主动技能石等级 \+1/)
   assert.match(serializedPlans, /所有召唤生物主动技能石等级 \+1/)
+
+  // 4. 红队盲审闭环回归（P1-2 / P2-2 / P2-3 / P2-4）
+  // P1-2：前端挂单行双保险把残留换行转为 ' · '
+  assert.equal(
+    formatMarketListingSummaryLine('品质不提高物理伤害\n每 2% 品质使元素伤害提高 1%'),
+    '品质不提高物理伤害 · 每 2% 品质使元素伤害提高 1%'
+  )
+  assert.equal(
+    formatMarketListingSummaryLine({ description: '子句一\r\n\r\n子句二', domain: 'enchant' }),
+    '[附魔] 子句一 · 子句二'
+  )
+
+  // P2-2：openExternal 返回 undefined 或 IPC_UNAVAILABLE 时绝不假装成功
+  electronApi.openExternal = async () => undefined
+  globalThis.window = { electronAPI: {}, open: () => { windowOpenCalled = true } }
+  await assert.rejects(
+    () => openOfficialTradeUrl('https://www.pathofexile.com/trade/search/Covens/missing-bridge'),
+    /默认浏览器外链接口|仅 Electron/
+  )
+  assert.equal(windowOpenCalled, false)
+
+  electronApi.openExternal = async () => ({
+    opened: false,
+    success: false,
+    error: { code: 'IPC_UNAVAILABLE', message: '缺少外链接口' }
+  })
+  await assert.rejects(
+    () => openOfficialTradeUrl('https://www.pathofexile.com/trade/search/Covens/ipc-unavailable'),
+    /默认浏览器外链接口|仅 Electron/
+  )
+
+  const electronApiSrc = fs.readFileSync(new URL('../src/api/electron.js', import.meta.url), 'utf8')
+  const toolsViewSrc = fs.readFileSync(new URL('../src/domains/tools/ToolsView.vue', import.meta.url), 'utf8')
+  assert.match(electronApiSrc, /typeof window\.electronAPI\.openExternal !== 'function'/, 'electronApi.openExternal 必须校验桥接方法存在性')
+  assert.match(toolsViewSrc, /res\?\.opened === true/, 'ToolsView.vue 必须校验 openExternal 返回的 opened 状态')
+
+  // P2-3：createServices.js 已移除无引用的死代码局部变量 openTradeWindow
+  assert.doesNotMatch(createServicesSrc, /const openTradeWindow\s*=/, 'createServices.js 不得残留死代码局部变量 openTradeWindow')
+
+  // P2-4：离线兜底补齐全部 48 个药剂底材简中名 + 12% increased Minion Damage + 3.30 哀恸精华攻施速词缀
+  const { translateBaseNameToCn } = await import('../electron/modules/crafting/planner/displayLocalizer.js')
+  const { translateAffixFallback } = await import('../electron/modules/crafting/manualLocalization.js')
+  const flaskBases = intlDataset.bases.filter((b) => /Flask$/i.test(b.itemClass))
+  assert.equal(flaskBases.length, 48)
+  for (const flaskBase of flaskBases) {
+    const cnName = translateBaseNameToCn(flaskBase)
+    assert.match(cnName, /[\u3400-\u9fff]/u, `药剂底材 ${flaskBase.name} 应具备离线简中名，实际：${cnName}`)
+    assert.doesNotMatch(cnName, /[A-Za-z]/, `药剂底材 ${flaskBase.name} 不得残留英文：${cnName}`)
+  }
+  assert.equal(translateBaseNameToCn('Quicksilver Flask'), '水银药剂')
+  assert.equal(translateBaseNameToCn('Divine Life Flask'), '不朽生命药剂')
+  assert.equal(translateAffixFallback('12% increased Minion Damage'), '召唤生物伤害提高 12%')
+  assert.equal(
+    translateAffixFallback('5% increased Attack and Cast Speed for each Enemy within 6 metres, up to a maximum of 30%'),
+    '6 米范围内每有一个敌人，攻击和施法速度提高 5%，最多提高上限为 30%'
+  )
+  assert.equal(
+    translateAffixFallback('5% increased Movement Speed for each Enemy within 6 metres, up to a maximum of 50%'),
+    '6 米范围内每有一个敌人，移动速度提高 5%，最多提高上限为 50%'
+  )
 })
