@@ -239,7 +239,7 @@ test('targetParser 解析 Ctrl+C / PoB 成品文本：识别破裂、工艺、�
   assert.equal(draft.explicitTargets.length, 4)
   assert.ok(draft.explicitTargets.some((t) => t.goalId === iasMod.goalId && t.isFracturedOnSource === true))
   assert.ok(draft.explicitTargets.some((t) => t.goalId === lifeMod.goalId && t.availableTiers.length >= 3))
-  assert.ok(draft.explicitTargets.some((t) => t.goalId === dexMod.goalId && t.isCraftedOnSource === true))
+  assert.ok(draft.explicitTargets.some((t) => t.goalId === dexMod.goalId && t.canBenchCraft === true && t.isCraftedOnSource === false))
   assert.ok(draft.explicitTargets.some((t) => t.goalId === 'beast-aspect:cat:20' && t.source === 'beast'))
 
   assert.equal(draft.eldritchTargets.exarch?.familyId, exarchFam.id)

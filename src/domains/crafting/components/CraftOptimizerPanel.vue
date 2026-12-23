@@ -276,9 +276,17 @@
                         <span class="affix-desc">{{ target.text }}</span>
                       </div>
                       <div class="affix-badges">
-                        <span class="src-badge">{{ sourceLabel({ source: target.source }) }}</span>
-                        <span v-if="target.isFracturedOnSource" class="src-badge is-fractured">源装备破裂</span>
-                        <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">源工艺附魔</span>
+                        <span
+                          v-for="ch in (target.providerChannels?.length ? target.providerChannels.filter((c) => c !== '工艺') : [sourceLabel({ source: target.source })])"
+                          :key="ch"
+                          class="src-badge"
+                        >{{ ch }}</span>
+                        <span
+                          v-if="optimizerStore.draft.variantMode === 'locked' && optimizerStore.draft.variant?.kind === 'fractured' && optimizerStore.draft.variant?.fracturedTierId === target.minTierId"
+                          class="src-badge is-fractured"
+                        >已锁定破裂胚子</span>
+                        <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">工艺专属</span>
+                        <span v-else-if="target.canBenchCraft" class="src-badge is-benchable">可工艺收尾</span>
                         <span v-if="!target.enabled" class="src-badge is-ignored">已作为凑数剔除</span>
                       </div>
                     </div>
@@ -293,11 +301,11 @@
                       <el-option
                         v-for="tierOpt in target.availableTiers"
                         :key="tierOpt.tierId"
-                        :label="`≥ T${tierOpt.tier}`"
+                        :label="tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}`"
                         :value="tierOpt.tierId"
                       >
                         <div class="tier-option-row">
-                          <b>≥ T{{ tierOpt.tier }}</b>
+                          <b>{{ tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}` }}</b>
                           <span>{{ tierOpt.text }}</span>
                         </div>
                       </el-option>
@@ -343,9 +351,17 @@
                         <span class="affix-desc">{{ target.text }}</span>
                       </div>
                       <div class="affix-badges">
-                        <span class="src-badge">{{ sourceLabel({ source: target.source }) }}</span>
-                        <span v-if="target.isFracturedOnSource" class="src-badge is-fractured">源装备破裂</span>
-                        <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">源工艺附魔</span>
+                        <span
+                          v-for="ch in (target.providerChannels?.length ? target.providerChannels.filter((c) => c !== '工艺') : [sourceLabel({ source: target.source })])"
+                          :key="ch"
+                          class="src-badge"
+                        >{{ ch }}</span>
+                        <span
+                          v-if="optimizerStore.draft.variantMode === 'locked' && optimizerStore.draft.variant?.kind === 'fractured' && optimizerStore.draft.variant?.fracturedTierId === target.minTierId"
+                          class="src-badge is-fractured"
+                        >已锁定破裂胚子</span>
+                        <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">工艺专属</span>
+                        <span v-else-if="target.canBenchCraft" class="src-badge is-benchable">可工艺收尾</span>
                         <span v-if="!target.enabled" class="src-badge is-ignored">已作为凑数剔除</span>
                       </div>
                     </div>
@@ -360,11 +376,11 @@
                       <el-option
                         v-for="tierOpt in target.availableTiers"
                         :key="tierOpt.tierId"
-                        :label="`≥ T${tierOpt.tier}`"
+                        :label="tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}`"
                         :value="tierOpt.tierId"
                       >
                         <div class="tier-option-row">
-                          <b>≥ T{{ tierOpt.tier }}</b>
+                          <b>{{ tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}` }}</b>
                           <span>{{ tierOpt.text }}</span>
                         </div>
                       </el-option>
@@ -1057,6 +1073,13 @@ defineExpose({ openPasteDialog, openPriceDrawer })
   flex-wrap: wrap;
 }
 
+.variant-mode-group :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner),
+.locked-kind-row :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
+  color: #ffffff;
+  font-weight: 600;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
+}
+
 .locked-variant-box,
 .inline-base-costs {
   display: grid;
@@ -1192,6 +1215,11 @@ defineExpose({ openPasteDialog, openPriceDrawer })
   &.is-crafted {
     color: var(--pob-crafted-native-text, var(--el-color-info));
     background: var(--pob-crafted-native-bg, var(--el-color-info-light-9));
+  }
+  &.is-benchable {
+    color: var(--el-color-success);
+    background: var(--el-color-success-light-9);
+    border: 1px solid var(--el-color-success-light-7);
   }
   &.is-ignored {
     color: var(--el-color-warning);

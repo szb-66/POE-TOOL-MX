@@ -1,9 +1,10 @@
 import { parseClipboardToManualSession } from '../itemClipboardBridge.js'
 import { BEAST_ASPECT_RECIPES } from '../beastcraftRules.js'
+import { valuesMeetThreshold } from '../craftState.js'
 import { findBaseById, findModifierByGoalId, findModifierById, findTierById } from '../datasetIndex.js'
 import { DOMINANCE_ITEM_CLASSES } from '../influenceRules.js'
 import { normalizeVariant } from '../manual/sessionState.js'
-import { craftedOptionMatchesBase } from '../variantRules.js'
+import { BENCH_SUPPORTED_ITEM_CLASSES, craftedOptionMatchesBase, modifierMatchesBase } from '../variantRules.js'
 
 const ASPECT_CN_MAP = Object.freeze({
   猫之势: 'cat',
@@ -103,11 +104,120 @@ export function isElevatedInfluenceTier(modifier, tier, base) {
   return tier.tier === 1 && Number(tier.weight) === 0
 }
 
+function normalizeEffectTemplate(text) {
+  return String(text || '')
+    .replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1')
+    .replace(/\r\n/g, '\n')
+    .replace(/\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '#')
+    .replace(/[+-]?\d+(?:\.\d+)?\s*[—–]\s*[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/\+#/g, '#')
+    .replace(/#+/g, '#')
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase()
+}
+
+function collectBenchOptionsForEffect(dataset, base, itemLevel, modifier) {
+  if (!modifier) return []
+  if (base && !craftedOptionMatchesBase({ itemClasses: BENCH_SUPPORTED_ITEM_CLASSES }, base)) return []
+  const tpl = normalizeEffectTemplate(modifier.effectKey || modifier.tiers?.[0]?.text || modifier.craftedOptions?.[0]?.text)
+  const out = []
+  const scan = (mod) => {
+    for (const opt of mod.craftedOptions ?? []) {
+      if (Number(opt.requiredLevel || 1) > itemLevel) continue
+      if (base && !craftedOptionMatchesBase(opt, base)) continue
+      out.push(opt)
+    }
+  }
+  scan(modifier)
+  for (const other of dataset?.modifiers ?? []) {
+    if (other === modifier || other.affixType !== modifier.affixType || !other.craftedOptions?.length) continue
+    if (normalizeEffectTemplate(other.effectKey || other.tiers?.[0]?.text || other.craftedOptions?.[0]?.text) !== tpl) continue
+    scan(other)
+  }
+  return out
+}
+
+function collectEquivalentModifiersForEffect(dataset, base, sourceMod) {
+  if (!sourceMod) return []
+  const tpl = normalizeEffectTemplate(sourceMod.effectKey || sourceMod.craftedOptions?.[0]?.text || sourceMod.tiers?.[0]?.text)
+  if (!tpl) return [sourceMod]
+  const out = []
+  const seen = new Set()
+  for (const m of dataset?.modifiers ?? []) {
+    if (m.affixType !== sourceMod.affixType) continue
+    if (base && m.modifierProfileId !== base.modifierProfileId && m.modifierProfileId !== 'default') continue
+    const mTpl = normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text || m.craftedOptions?.[0]?.text)
+    if (m.goalId !== sourceMod.goalId && mTpl !== tpl) continue
+    if (seen.has(m.id)) continue
+    seen.add(m.id)
+    out.push(m)
+  }
+  return out.length ? out : [sourceMod]
+}
+
+function findMatchingNaturalModifier(dataset, base, itemLevel, sourceMod) {
+  if (!sourceMod) return null
+  if (sourceMod.source === 'natural' && !sourceMod.influences?.length && (sourceMod.tiers?.length ?? 0) > 0) return sourceMod
+  const tpl = normalizeEffectTemplate(sourceMod.effectKey || sourceMod.craftedOptions?.[0]?.text || sourceMod.tiers?.[0]?.text)
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const scoped = (dataset?.modifiers ?? []).filter((m) =>
+    m.source === 'natural'
+    && !m.influences?.length
+    && m.affixType === sourceMod.affixType
+    && (m.tiers?.length ?? 0) > 0
+    && (!base || m.modifierProfileId === base.modifierProfileId || modifierMatchesBase(m, base, normalVariant))
+  )
+  return scoped.find((m) => m.groupId === sourceMod.groupId && normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text) === tpl)
+    || scoped.find((m) => normalizeEffectTemplate(m.effectKey || m.tiers?.[0]?.text) === tpl)
+    || null
+}
+
+function summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods, benchOptions, values) {
+  const channels = new Set()
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  if (benchOptions.some((opt) => valuesMeetThreshold(opt.values, values))) {
+    channels.add('工艺')
+  }
+  for (const m of equivMods) {
+    if (m.source === 'essence') {
+      if (base && !modifierMatchesBase(m, base, normalVariant)) continue
+      if ((m.tiers ?? []).some((t) => t.sourceItem && Number(t.sourceItem.minimumItemLevel || 1) <= itemLevel && valuesMeetThreshold(t.values, values))) {
+        channels.add('精华')
+      }
+      continue
+    }
+    if (m.source === 'veiled') {
+      if (base && !modifierMatchesBase(m, base, normalVariant)) continue
+      if ((m.tiers ?? []).some((t) => Number(t.requiredLevel || 1) <= itemLevel && Number(t.weight || 0) > 0 && valuesMeetThreshold(t.values, values))) {
+        channels.add('隐匿')
+      }
+      continue
+    }
+    if (m.source === 'natural' || m.source === 'delve') {
+      const hasInf = (m.influences?.length ?? 0) > 0
+      const checkVar = hasInf
+        ? { kind: 'influenced', influences: [...m.influences], fracturedTierId: null, implicits: [] }
+        : normalVariant
+      if (base && !modifierMatchesBase(m, base, checkVar)) continue
+      const ok = (m.tiers ?? []).some((t) => Number(t.requiredLevel || 1) <= itemLevel && Number(t.weight || 0) > 0 && valuesMeetThreshold(t.values, values))
+      if (ok) channels.add(hasInf ? '势力' : '自然')
+    }
+  }
+  return [...channels]
+}
+
 export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifier, currentTierId = null, localizationCtx = null) {
   if (!modifier) return []
   const seenTierIds = new Set()
   const rows = []
   const tier2 = (modifier.tiers ?? []).find((entry) => entry.tier === 2)
+  const benchOptions = collectBenchOptionsForEffect(dataset, base, itemLevel, modifier)
+  const equivMods = collectEquivalentModifiersForEffect(dataset, base, modifier)
+  const isBenchSatisfiable = (vals) => benchOptions.some((opt) => valuesMeetThreshold(opt.values, vals))
 
   for (const tier of modifier.tiers ?? []) {
     const elevated = isElevatedInfluenceTier(modifier, tier, base)
@@ -116,6 +226,7 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
     if (!levelLegal) continue
     if (seenTierIds.has(tier.id)) continue
     seenTierIds.add(tier.id)
+    const providerChannels = summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods, benchOptions, tier.values ?? [])
     rows.push({
       tierId: tier.id,
       tier: tier.tier,
@@ -123,27 +234,69 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
       text: localizeTierText(tier.text, localizationCtx),
       requiredLevel: preElevationLegal ? Math.min(Number(tier.requiredLevel || 1), Number(tier2.requiredLevel || 1)) : Number(tier.requiredLevel || 1),
       values: structuredClone(tier.values ?? []),
-      isCrafted: modifier.source === 'crafted',
+      canBenchCraft: isBenchSatisfiable(tier.values ?? []),
+      providerChannels,
+      isCrafted: modifier.source === 'crafted' && !equivMods.some((m) => m.source !== 'crafted' && (m.tiers?.length ?? 0) > 0),
       isElevated: elevated
     })
   }
 
+  // If currentTierId points to an equivalent modifier's higher/distinct tier (e.g. Deafening Essence exceeding T1 natural)
+  // OR if a non-natural modifier (e.g. veiled / influenced) also has a lower-value bench craft tier, include it seamlessly!
+  const valueSignature = (vals) => JSON.stringify((vals ?? []).map((v) => [Number(v?.min ?? 0), Number(v?.max ?? 0)]))
+  const seenValSigs = new Set(rows.map((r) => valueSignature(r.values)))
+
+  if (currentTierId && !seenTierIds.has(currentTierId)) {
+    const loc = findTierById(dataset, currentTierId)
+    if (loc?.tier) {
+      seenTierIds.add(currentTierId)
+      const vals = loc.tier.values ?? []
+      seenValSigs.add(valueSignature(vals))
+      rows.push({
+        tierId: loc.tier.id,
+        tier: 0,
+        tierName: loc.modifier?.source === 'essence' ? '精华档' : localizeTierLabel(loc.tier.name, `T${loc.tier.tier}`, localizationCtx),
+        text: localizeTierText(loc.tier.text, localizationCtx),
+        requiredLevel: Number(loc.tier.requiredLevel || 1),
+        values: structuredClone(vals),
+        canBenchCraft: isBenchSatisfiable(vals),
+        providerChannels: summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods, benchOptions, vals),
+        isCrafted: false,
+        isElevated: false
+      })
+    }
+  }
+
+  // For modifiers with NO natural non-influenced tiers (e.g. veiled / influenced / pure-crafted / essence-only),
+  // expose equivalent non-duplicate bench options (e.g. Veiled MS+Onslaught 25-30% -> Bench MS+Onslaught 20-24%)
+  // so the user can smoothly lower the threshold into bench-craft range!
+  const hasNaturalNonInf = equivMods.some((m) => m.source === 'natural' && !m.influences?.length && (m.tiers?.length ?? 0) > 0)
+  const isPureCraftedMod = (modifier.tiers?.length ?? 0) === 0
   const maxNaturalTier = rows.reduce((maxT, r) => Math.max(maxT, Number(r.tier) || 0), 0)
-  for (const option of modifier.craftedOptions ?? []) {
-    const matchesBase = !base || craftedOptionMatchesBase(option, base)
-    const levelLegal = Number(option.requiredLevel || 1) <= itemLevel || option.id === currentTierId || option.optionId === currentTierId
-    if (!matchesBase || !levelLegal) continue
+  const benchToConsider = (isPureCraftedMod || !hasNaturalNonInf)
+    ? benchOptions
+    : (modifier.craftedOptions ?? []).filter((o) => (o.id || o.optionId) === currentTierId)
+
+  for (const option of benchToConsider) {
     const tierId = option.id || option.optionId
+    const matchesBase = !base || craftedOptionMatchesBase(option, base)
+    const levelLegal = Number(option.requiredLevel || 1) <= itemLevel || tierId === currentTierId
+    if (!matchesBase || !levelLegal) continue
     if (!tierId || seenTierIds.has(tierId)) continue
+    const sig = valueSignature(option.values)
+    if (tierId !== currentTierId && seenValSigs.has(sig)) continue
     seenTierIds.add(tierId)
+    seenValSigs.add(sig)
     rows.push({
       tierId,
       tier: modifier.source === 'crafted' ? option.tier : maxNaturalTier + (Number(option.tier) || 1),
-      tierName: localizeTierLabel(option.name, `工艺台 T${option.tier}`, localizationCtx),
+      tierName: localizeTierLabel(option.name, `工艺档 T${option.tier}`, localizationCtx),
       text: localizeTierText(option.text, localizationCtx),
       requiredLevel: Number(option.requiredLevel || 1),
       values: structuredClone(option.values ?? []),
-      isCrafted: true,
+      canBenchCraft: true,
+      providerChannels: summarizeProviderChannelsForValues(dataset, base, itemLevel, equivMods, benchOptions, option.values ?? []),
+      isCrafted: isPureCraftedMod,
       isElevated: false
     })
   }
@@ -203,17 +356,38 @@ export function buildExplicitTargetEntry(
   if (!resolvedModifier) return null
 
   const availableTiers = buildAvailableTiersForModifier(dataset, base, itemLevel, resolvedModifier, minTierId, localizationCtx)
+  const matchedAvailByRequested = availableTiers.find((r) => r.tierId === minTierId) || null
   const matchedTier = resolvedModifier.tiers.find((entry) => entry.id === minTierId)
     ?? resolvedModifier.craftedOptions?.find((entry) => entry.id === minTierId || entry.optionId === minTierId)
+    ?? (minTierId ? findTierById(dataset, minTierId)?.tier : null)
+    ?? (matchedAvailByRequested
+      ? {
+          id: matchedAvailByRequested.tierId,
+          tier: matchedAvailByRequested.tier,
+          name: matchedAvailByRequested.tierName,
+          text: matchedAvailByRequested.text,
+          values: matchedAvailByRequested.values
+        }
+      : null)
     ?? (availableTiers[0]
       ? (resolvedModifier.tiers.find((entry) => entry.id === availableTiers[0].tierId)
-        ?? resolvedModifier.craftedOptions?.find((entry) => entry.id === availableTiers[0].tierId || entry.optionId === availableTiers[0].tierId))
+        ?? resolvedModifier.craftedOptions?.find((entry) => entry.id === availableTiers[0].tierId || entry.optionId === availableTiers[0].tierId)
+        ?? {
+          id: availableTiers[0].tierId,
+          tier: availableTiers[0].tier,
+          name: availableTiers[0].tierName,
+          text: availableTiers[0].text,
+          values: availableTiers[0].values
+        })
       : resolvedModifier.tiers[0])
   if (!matchedTier) return null
 
   const resolvedTierId = matchedTier.id || matchedTier.optionId
+  const matchedAvail = availableTiers.find((r) => r.tierId === resolvedTierId)
+  const providerChannels = matchedAvail?.providerChannels ?? []
+  const isPureCraftedOnly = Boolean(matchedAvail?.isCrafted) && !providerChannels.some((c) => c !== '工艺')
   const resolvedSource = source
-    || (isCraftedOnSource ? 'crafted' : '')
+    || (isPureCraftedOnly ? 'crafted' : '')
     || resolvedModifier.influences?.[0]
     || resolvedModifier.source
     || 'natural'
@@ -224,13 +398,15 @@ export function buildExplicitTargetEntry(
     modifierId: resolvedModifier.id,
     minTierId: resolvedTierId,
     tierNumber: Number(matchedTier.tier) || 1,
-    tierName: localizeTierLabel(matchedTier.name, `T${matchedTier.tier ?? 1}`, localizationCtx),
+    tierName: matchedAvail?.tierName || localizeTierLabel(matchedTier.name, `T${matchedTier.tier ?? 1}`, localizationCtx),
     affixType: resolvedModifier.affixType,
     name: localizeModifierName(resolvedModifier.name, localizationCtx),
     text: localizeTierText(rolledText || matchedTier.text, localizationCtx),
     source: resolvedSource,
     isFracturedOnSource: Boolean(isFracturedOnSource),
-    isCraftedOnSource: Boolean(isCraftedOnSource),
+    isCraftedOnSource: Boolean(isCraftedOnSource && isPureCraftedOnly),
+    canBenchCraft: Boolean(matchedAvail?.canBenchCraft),
+    providerChannels,
     enabled: Boolean(enabled),
     availableTiers
   }
@@ -267,19 +443,82 @@ export function parseFinishedItemTarget(dataset, rawText, localizationCtx = null
       continue
     }
 
+    // OWNER EFFECT-FIRST PRINCIPLE:
+    // Decouple ALL source tags (crafted / essence / delve / incursion / veiled / influenced / fractured).
+    // Map to canonical natural non-influenced modifier whenever the base's natural pool provides the same effect,
+    // preserving exact value threshold (including essence tiers higher than natural T1 while allowing free downgrade!).
+    let targetModifierId = affix.modifierId
+    let targetGoalId = affix.goalId
+    let targetMinTierId = affix.tierId
+    let targetSource = affix.source
+    let targetIsCraftedOnSource = affix.source === 'crafted'
+
+    const srcMod = findModifierById(dataset, affix.modifierId) ?? findModifierByGoalId(dataset, affix.goalId)
+    if (srcMod) {
+      const natMod = findMatchingNaturalModifier(dataset, base, session.itemLevel, srcMod)
+      const pastedTierObj = srcMod.tiers?.find((t) => t.id === affix.tierId)
+        ?? srcMod.craftedOptions?.find((o) => o.id === affix.tierId || o.optionId === affix.optionId)
+      const refValues = pastedTierObj?.values?.length
+        ? pastedTierObj.values
+        : (affix.valueRanges?.length ? affix.valueRanges : [])
+
+      if (natMod && (natMod.id !== srcMod.id || affix.source === 'crafted')) {
+        const benchOpts = collectBenchOptionsForEffect(dataset, base, session.itemLevel, natMod)
+        const legalNatTiers = (natMod.tiers ?? [])
+          .filter((t) => Number(t.requiredLevel || 1) <= session.itemLevel && Number(t.weight || 0) > 0)
+          .sort((a, b) => a.tier - b.tier) // T1 first (highest value!)
+
+        const bestNatTier = legalNatTiers[0] || null
+        // Check if pasted Essence/Influenced value strictly exceeds natural T1
+        const exceedsNaturalT1 = affix.source !== 'crafted'
+          && bestNatTier
+          && refValues.length
+          && !valuesMeetThreshold(bestNatTier.values, refValues)
+
+        if (exceedsNaturalT1) {
+          // Use canonical natural modifier (so all natural tiers T1..Tn appear below!) while keeping pasted higher tier selected!
+          targetModifierId = natMod.id
+          targetGoalId = natMod.goalId
+          targetMinTierId = affix.tierId
+          targetSource = affix.source
+          targetIsCraftedOnSource = false
+        } else {
+          const matchedNatTier = legalNatTiers.find((t) =>
+            (refValues.length && valuesMeetThreshold(refValues, t.values))
+            || (affix.source === 'crafted' && benchOpts.some((opt) => valuesMeetThreshold(opt.values, t.values)))
+          ) || legalNatTiers[legalNatTiers.length - 1]
+          if (matchedNatTier) {
+            targetModifierId = natMod.id
+            targetGoalId = natMod.goalId
+            targetMinTierId = matchedNatTier.id
+            targetSource = 'natural'
+            targetIsCraftedOnSource = false
+          }
+        }
+      } else if (affix.source === 'crafted') {
+        // Even if no natural pool exists (e.g. Avoid Elemental Ailments on boots, or MS+Onslaught),
+        // check if another non-crafted equivalent exists so we don't lock it as pure crafted-only!
+        const equiv = collectEquivalentModifiersForEffect(dataset, base, srcMod)
+        const hasOtherSource = equiv.some((m) => m.source !== 'crafted' && (m.tiers?.length ?? 0) > 0)
+        if (hasOtherSource) {
+          targetIsCraftedOnSource = false
+        }
+      }
+    }
+
     const entry = buildExplicitTargetEntry(
       dataset,
       base,
       session.itemLevel,
       {
         index: explicitTargets.length,
-        modifierId: affix.modifierId,
-        goalId: affix.goalId,
-        minTierId: affix.tierId,
+        modifierId: targetModifierId,
+        goalId: targetGoalId,
+        minTierId: targetMinTierId,
         rolledText: affix.rolledText || affix.text,
-        source: affix.source,
+        source: targetSource,
         isFracturedOnSource: Boolean(affix.fractured),
-        isCraftedOnSource: affix.source === 'crafted',
+        isCraftedOnSource: targetIsCraftedOnSource,
         enabled: true
       },
       localizationCtx

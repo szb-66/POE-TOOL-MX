@@ -83,8 +83,21 @@ function randomizeInfluenceBlockedReason(dataset, session) {
   return ''
 }
 
-function harvestCommonReason(session, base) {
-  if (!EQUIPMENT_ITEM_CLASSES.includes(base.itemClass)) return '该配方不能用于当前底材类别'
+const HARVEST_JEWEL_ITEM_CLASSES = new Set(['Jewel', 'AbyssJewel'])
+const HARVEST_JEWEL_ALLOWED_EFFECTS = new Set([
+  'reforge_tag',
+  'reforge_more_likely',
+  'reforge_less_likely',
+  'convert_resistance',
+  'convert_damage',
+  'remove_add_tag'
+])
+
+function harvestCommonReason(session, base, craft = null) {
+  const isEquip = EQUIPMENT_ITEM_CLASSES.includes(base.itemClass)
+  const isJewelAllowed = HARVEST_JEWEL_ITEM_CLASSES.has(base.itemClass)
+    && (!craft || HARVEST_JEWEL_ALLOWED_EFFECTS.has(craft.effectKind))
+  if (!isEquip && !isJewelAllowed) return '该配方不能用于当前底材类别'
   if (session.state.corrupted) return '已腐化物品不能使用此花园工艺'
   return ''
 }
@@ -92,7 +105,7 @@ function harvestCommonReason(session, base) {
 function harvestCraftAvailability(dataset, session, base, craft) {
   if (!isEquipmentHarvestCraft(craft)) return { canApply: false, reason: harvestUnavailableExplanation(craft.effectKind), candidateCount: 0 }
   if (['synthesize_item', 'white_socket'].includes(craft.effectKind)) return { canApply: false, reason: harvestUnavailableExplanation(craft.effectKind), candidateCount: 0 }
-  const common = harvestCommonReason(session, base)
+  const common = harvestCommonReason(session, base, craft)
   if (common) return { canApply: false, reason: common, candidateCount: 0 }
 
   if (craft.effectKind === 'reforge_tag') {

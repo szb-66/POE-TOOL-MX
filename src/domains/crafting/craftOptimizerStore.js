@@ -52,7 +52,10 @@ export function normalizeAvailableTiers(rawTiers = [], fallback = {}) {
           tierName,
           text: String(entry.displayText || entry.text || fallback.text || fallback.name || ''),
           requiredLevel: Number(entry.requiredLevel) || 1,
-          values: Array.isArray(entry.values) ? entry.values : (Array.isArray(entry.valueRanges) ? entry.valueRanges : [])
+          values: Array.isArray(entry.values) ? entry.values : (Array.isArray(entry.valueRanges) ? entry.valueRanges : []),
+          canBenchCraft: Boolean(entry.canBenchCraft),
+          providerChannels: Array.isArray(entry.providerChannels) ? [...entry.providerChannels] : [],
+          isCrafted: Boolean(entry.isCrafted)
         }
       })
       .filter((entry) => entry.tierId)
@@ -99,7 +102,11 @@ export function normalizeExplicitTarget(entry, index = 0) {
     text: String(entry.displayText || entry.text || matchedTier?.text || entry.name || '目标词缀'),
     source,
     isFracturedOnSource: Boolean(entry.isFracturedOnSource || entry.fractured),
-    isCraftedOnSource: Boolean(entry.isCraftedOnSource || source === 'crafted'),
+    isCraftedOnSource: Boolean(entry.isCraftedOnSource),
+    canBenchCraft: Boolean(matchedTier?.canBenchCraft ?? entry.canBenchCraft),
+    providerChannels: Array.isArray(matchedTier?.providerChannels) && matchedTier.providerChannels.length
+      ? [...matchedTier.providerChannels]
+      : (Array.isArray(entry.providerChannels) ? [...entry.providerChannels] : []),
     enabled: entry.enabled !== false,
     values: Array.isArray(matchedTier?.values) && matchedTier.values.length
       ? matchedTier.values
@@ -152,7 +159,7 @@ export function normalizeParsedTargetDraft(rawDraft = {}, sourceRawText = '') {
     ? unwrapped.eldritchTargets
     : {}
 
-  const hasSpecialLockedVariant = variantKind === 'influenced' || variantKind === 'synthesized'
+  const hasSpecialLockedVariant = variantKind === 'synthesized'
 
   return {
     baseId: String(unwrapped.baseId || ''),
@@ -956,6 +963,9 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       item.minTier = matched.tier
       item.tierName = matched.tierName
       item.text = matched.text || item.text
+      item.canBenchCraft = Boolean(matched.canBenchCraft)
+      item.providerChannels = Array.isArray(matched.providerChannels) ? [...matched.providerChannels] : []
+      item.isCraftedOnSource = Boolean(matched.isCrafted && !item.providerChannels.some((c) => c !== '工艺'))
       if (Array.isArray(matched.values) && matched.values.length) {
         item.values = matched.values
       }

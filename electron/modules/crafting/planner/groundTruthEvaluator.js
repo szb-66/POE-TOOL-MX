@@ -781,65 +781,186 @@ class GroundTruthCraftRunner {
     const hit = chosenSide === targetSide && entrySatisfiesTargetSpec(picked.modifier, picked.tier, targetSpec)
     return { hit, removed, chosenSide, blocked, revealed }
   }
+
+  applyConquerorExalt(state, influence, orbId, orbName) {
+    if (state.rarity !== 'rare') throw new IllegalCraftActionError('征服者崇高石仅能用于稀有物品')
+    if (state.influences.length) throw new IllegalCraftActionError('征服者崇高石不能用于已有势力物品')
+    if (state.prefixes.length >= this.maxP && state.suffixes.length >= this.maxS) {
+      throw new IllegalCraftActionError('征服者崇高石要求至少 1 个空词缀位')
+    }
+    this.actionsTaken += 1
+    this.charge(orbId, orbName, 1)
+    state.influences = [influence]
+    const infKey = `conq:${influence}`
+    const pool = this.getCompiledPool(infKey, () =>
+      eligibleModifierTiers(this.dataset, this.base, this.itemLevel, { kind: 'influenced', influences: [influence], fracturedTierId: null, implicits: [] }, { prefixes: [], suffixes: [] }, {
+        sources: ['natural', influence]
+      }).filter((e) => e.modifier.influences?.includes(influence))
+    )
+    const added = this.addOneFromCompiled(pool, state, { respectRollMeta: true })
+    if (!added) throw new IllegalCraftActionError(`${orbName}无合法可添加势力词缀`)
+    rebuildMetaState(state)
+    return added
+  }
+
+  applyFracturingOrb(state) {
+    if (state.rarity !== 'rare') throw new IllegalCraftActionError('破溃宝珠仅能用于稀有物品')
+    if (state.influences.length) throw new IllegalCraftActionError('破溃宝珠不能用于势力物品')
+    const all = [...state.prefixes, ...state.suffixes]
+    if (all.some((a) => a.fractured)) throw new IllegalCraftActionError('物品已有破裂词缀，不能再次使用破溃宝珠')
+    if (all.length < 4) throw new IllegalCraftActionError('破溃宝珠要求稀有物品至少拥有 4 条显式词缀')
+    this.actionsTaken += 1
+    this.charge('currency:fracturing', '破溃宝珠', 1)
+    const idx = Math.min(all.length - 1, Math.floor(this.rng() * all.length))
+    all[idx].fractured = true
+    rebuildMetaState(state)
+    return all[idx]
+  }
 }
 
 function stateMatchesSpec(state, spec, dataset, resSwapPlan = null) {
   const list = spec.affixType === 'prefix' ? state.prefixes : state.suffixes
   if (list.some((a) => affixSatisfiesTargetSpec(a, spec, dataset))) {
-    return { matched: true, swapSibling: null }
+    return { matched: true, swapSibling: null, swapAffix: null }
   }
   if (resSwapPlan?.applicable && resSwapPlan.targetSpec === spec) {
+    // P0-1 STRICT POE 1 RULE: Harvest convert_resistance is FORBIDDEN when item already has ANY tier of target ModGroup!
+    if (list.some((a) => a.groupId === spec.groupId)) {
+      return { matched: false, swapSibling: null, swapAffix: null }
+    }
     for (const sib of resSwapPlan.siblings) {
-      if (list.some((a) => a.modifierId === sib.modifier.id && sib.eligibleTierIds.has(a.tierId))) {
-        return { matched: true, swapSibling: sib }
+      const matchedAffix = list.find((a) => a.modifierId === sib.modifier.id && sib.eligibleTierIds.has(a.tierId))
+      if (matchedAffix) {
+        return { matched: true, swapSibling: sib, swapAffix: matchedAffix }
       }
     }
   }
-  return { matched: false, swapSibling: null }
+  return { matched: false, swapSibling: null, swapAffix: null }
 }
 
 function stateMatchesAllSpecs(state, specs, dataset, resSwapPlan = null) {
   let swapSibling = null
+  let swapAffix = null
   for (const spec of specs) {
     const r = stateMatchesSpec(state, spec, dataset, resSwapPlan)
-    if (!r.matched) return { matched: false, swapSibling: null }
-    if (r.swapSibling) swapSibling = r.swapSibling
+    if (!r.matched) return { matched: false, swapSibling: null, swapAffix: null }
+    if (r.swapSibling) {
+      swapSibling = r.swapSibling
+      swapAffix = r.swapAffix
+    }
   }
-  return { matched: true, swapSibling }
+  return { matched: true, swapSibling, swapAffix }
 }
 
-function applyResSwapIfNeeded(runner, state, resSwapPlan, swapSibling) {
+function applyResSwapIfNeeded(runner, state, resSwapPlan, swapSibling, swapAffix = null) {
   if (!swapSibling || !resSwapPlan?.targetSpec) return
-  runner.chargeCostList(swapSibling.convertCost)
   const spec = resSwapPlan.targetSpec
   const key = spec.affixType === 'prefix' ? 'prefixes' : 'suffixes'
-  const idx = state[key].findIndex((a) => a.modifierId === swapSibling.modifier.id && swapSibling.eligibleTierIds.has(a.tierId))
-  if (idx >= 0) {
-    // Convert sibling resistance to target resistance of equivalent tier
-    const tier = spec.requiredTier || spec.modifier.tiers[0]
-    state[key][idx] = makeLightSimAffix(spec.modifier, tier)
+  // P0-1 HARD LEGALITY GUARD: Never allow creating duplicate ModGroup via Harvest resistance conversion!
+  if (state[key].some((a) => a.groupId === spec.groupId)) {
+    throw new IllegalCraftActionError(`园艺抗性转换非法：装备已存在同词缀组 ${spec.groupId}`)
+  }
+  const idx = swapAffix
+    ? state[key].indexOf(swapAffix)
+    : state[key].findIndex((a) => a.modifierId === swapSibling.modifier.id && swapSibling.eligibleTierIds.has(a.tierId))
+  if (idx < 0) {
+    throw new IllegalCraftActionError('园艺抗性转换失败：未找到待转换的源元素抗性词缀')
+  }
+  runner.chargeCostList(swapSibling.convertCost)
+  const srcTierNum = state[key][idx]?._tier?.tier
+  const matchedTier = (srcTierNum != null && spec.modifier.tiers.find((t) => t.tier === srcTierNum))
+    || spec.requiredTier
+    || spec.modifier.tiers[0]
+  state[key][idx] = makeLightSimAffix(spec.modifier, matchedTier)
+}
+
+function evalOpportunisticTargets(state, allSpecs, opportunisticBenchSpecs, extraReqOpenP, extraReqOpenS, runner, resSwapPlan = null) {
+  const oppSet = new Set(opportunisticBenchSpecs || [])
+  let swapSibling = null
+  let swapAffix = null
+  let missingSpec = null
+  const allAffixes = [...state.prefixes, ...state.suffixes]
+
+  for (const spec of allSpecs) {
+    const r = stateMatchesSpec(state, spec, runner.dataset, resSwapPlan)
+    if (r.matched) {
+      if (r.swapSibling) {
+        swapSibling = r.swapSibling
+        swapAffix = r.swapAffix
+      }
+      continue
+    }
+    if (missingSpec || !oppSet.has(spec)) {
+      return { ok: false, ready: false, missingSpec: null, swapSibling: null, swapAffix: null, effReqOpenP: extraReqOpenP, effReqOpenS: extraReqOpenS }
+    }
+    // Must not be burned by a lower-tier natural mod of the same ModGroup!
+    if (allAffixes.some((a) => a.groupId === spec.groupId)) {
+      return { ok: false, ready: false, missingSpec: null, swapSibling: null, swapAffix: null, effReqOpenP: extraReqOpenP, effReqOpenS: extraReqOpenS }
+    }
+    missingSpec = spec
+  }
+
+  const effReqOpenP = extraReqOpenP + (missingSpec?.affixType === 'prefix' ? 1 : 0)
+  const effReqOpenS = extraReqOpenS + (missingSpec?.affixType === 'suffix' ? 1 : 0)
+  const openP = runner.maxP - state.prefixes.length
+  const openS = runner.maxS - state.suffixes.length
+  return {
+    ok: true,
+    ready: openP >= effReqOpenP && openS >= effReqOpenS,
+    missingSpec,
+    swapSibling,
+    swapAffix,
+    effReqOpenP,
+    effReqOpenS
   }
 }
 
 function stateReadyForFinish(state, finish, dataset) {
-  if (!finish?.benchSpecs?.length) return true
+  if (!finish) return true
+  const specs = [...(finish.benchSpecs ?? []), ...(finish.opportunisticBenchSpecs ?? [])]
+  if (!specs.length) return true
   const allAffixes = [...state.prefixes, ...state.suffixes]
-  for (const spec of finish.benchSpecs) {
+  const missing = []
+  for (const spec of specs) {
+    if (spec.isDualBenchOption && Array.isArray(spec.coveredSpecs)) {
+      if (spec.coveredSpecs.every((s) => stateMatchesSpec(state, s, dataset).matched)) continue
+      if (allAffixes.some((a) => a.groupId === spec.groupId)) return false
+      missing.push(spec)
+      continue
+    }
     if (stateMatchesSpec(state, spec, dataset).matched) continue
     // If a lower-tier natural mod occupies the bench craft's ModGroup, we CANNOT bench craft it!
     if (allAffixes.some((a) => a.groupId === spec.groupId)) return false
+    missing.push(spec)
   }
+  const maxBench = finish.usesMultimod ? 2 : 1
+  if (missing.length > maxBench) return false
   return true
 }
 
 function applyFinishStep(runner, state, finish) {
   if (!finish) return state
-  const { benchSpecs = [], aspectSpec = null, usesMultimod = false } = finish
-  if (!benchSpecs.length && !aspectSpec) return state
+  const { benchSpecs = [], opportunisticBenchSpecs = [], aspectSpec = null, usesMultimod = false } = finish
+  const allBenchCandidates = [...benchSpecs, ...opportunisticBenchSpecs]
+  if (!allBenchCandidates.length && !aspectSpec) return state
 
-  const neededBench = benchSpecs.filter((spec) => !stateMatchesSpec(state, spec, runner.dataset).matched)
+  const neededBench = []
+  const seenGroup = new Set()
+  for (const spec of allBenchCandidates) {
+    if (seenGroup.has(spec.groupId)) continue
+    seenGroup.add(spec.groupId)
+    const satisfied = spec.isDualBenchOption && Array.isArray(spec.coveredSpecs)
+      ? spec.coveredSpecs.every((s) => stateMatchesSpec(state, s, runner.dataset).matched)
+      : stateMatchesSpec(state, spec, runner.dataset).matched
+    if (!satisfied) {
+      neededBench.push(spec)
+    }
+  }
   const needAspect = aspectSpec && !stateMatchesSpec(state, aspectSpec, runner.dataset).matched
-  if (!neededBench.length && !needAspect) return state
+  if (!neededBench.length && !needAspect) {
+    // All target mods already achieved naturally!
+    return state
+  }
 
   if (craftedAffixes(state).length > 0) {
     runner.applyBenchRemoveCrafted(state)
@@ -870,9 +991,27 @@ function applyFinishStep(runner, state, finish) {
   return state
 }
 
+function resetStateForPolicy(runner, state, nextPolicy) {
+  if (!nextPolicy) return
+  if (
+    nextPolicy.kind === 'joint-roll'
+    && ['essence', 'fossil', 'chaos', 'harvest-reforge'].includes(nextPolicy.rollKind)
+  ) {
+    // P0-4 FIX: Never scour a fractured rare item to magic before Essence/Fossil/Chaos/Harvest!
+    if (state.rarity === 'magic') {
+      runner.applyRegal(state)
+    }
+    return
+  }
+  if (state.rarity !== 'normal') {
+    runner.applyScouring(state)
+  }
+}
+
 /**
  * Executes a single roll loop (Essence / Fossil / Harvest Reforge / Chaos / Alch-Scour)
- * until `targetSpecs` and `(reqOpenP, reqOpenS)` are satisfied, using real annul/eldritch-annul rescue if enabled.
+ * until `targetSpecs` (with optional `opportunisticBenchSpecs`) and `(reqOpenP, reqOpenS)` are satisfied,
+ * using real annul/eldritch-annul rescue if enabled.
  */
 function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
   const {
@@ -882,11 +1021,13 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
     harvestTag = null,
     harvestCost = null,
     targetSpecs = [],
+    opportunisticBenchSpecs = [],
     reqOpenP = 0,
     reqOpenS = 0,
     resSwapPlan = null,
     rescueKind = 'none'
   } = policy
+  const hasOppBench = opportunisticBenchSpecs.length > 0
 
   // Ensure valid starting rarity
   if (state.rarity === 'normal' && ['chaos', 'harvest-reforge'].includes(rollKind)) {
@@ -895,8 +1036,10 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
 
   for (let iter = 0; iter < maxIter; iter += 1) {
     if (rollKind === 'essence') {
+      if (state.rarity === 'magic') runner.applyRegal(state)
       runner.applyEssence(state, essence)
     } else if (rollKind === 'fossil') {
+      if (state.rarity === 'magic') runner.applyRegal(state)
       runner.applyFossil(state, fossilCombo)
     } else if (rollKind === 'harvest-reforge') {
       if (state.rarity === 'normal') runner.applyAlchemy(state)
@@ -914,20 +1057,39 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
       throw new IllegalCraftActionError(`未知重铸方式: ${rollKind}`)
     }
 
-    const match = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-    if (!match.matched) continue
-    if (!stateReadyForFinish(state, policy.finish, runner.dataset)) continue
+    const evalState = () => {
+      if (hasOppBench) {
+        return evalOpportunisticTargets(state, targetSpecs, opportunisticBenchSpecs, reqOpenP, reqOpenS, runner, resSwapPlan)
+      }
+      const m = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
+      if (!m.matched) return { ok: false, ready: false }
+      const openP = runner.maxP - state.prefixes.length
+      const openS = runner.maxS - state.suffixes.length
+      return {
+        ok: true,
+        ready: openP >= reqOpenP && openS >= reqOpenS,
+        missingSpec: null,
+        swapSibling: m.swapSibling,
+        swapAffix: m.swapAffix,
+        effReqOpenP: reqOpenP,
+        effReqOpenS: reqOpenS
+      }
+    }
 
-    let openP = runner.maxP - state.prefixes.length
-    let openS = runner.maxS - state.suffixes.length
-    if (openP >= reqOpenP && openS >= reqOpenS) {
-      applyResSwapIfNeeded(runner, state, resSwapPlan, match.swapSibling)
+    const cur = evalState()
+    if (!cur.ok) continue
+    if (!hasOppBench && !stateReadyForFinish(state, policy.finish, runner.dataset)) continue
+
+    if (cur.ready) {
+      applyResSwapIfNeeded(runner, state, resSwapPlan, cur.swapSibling, cur.swapAffix)
       return state
     }
 
     // Attempt rescue if configured and only one side lacks slots
-    if (rescueKind !== 'none' && !(openP < reqOpenP && openS < reqOpenS)) {
-      const lackingSide = openP < reqOpenP ? 'prefix' : 'suffix'
+    const openP0 = runner.maxP - state.prefixes.length
+    const openS0 = runner.maxS - state.suffixes.length
+    if (rescueKind !== 'none' && !(openP0 < cur.effReqOpenP && openS0 < cur.effReqOpenS)) {
+      const lackingSide = openP0 < cur.effReqOpenP ? 'prefix' : 'suffix'
       let rescued = false
       while (true) {
         if (rescueKind === 'eldritch-annul' && runner.supportsEldritch) {
@@ -936,20 +1098,17 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
         } else {
           runner.applyAnnulment(state)
         }
-        const recheck = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-        if (!recheck.matched) break
-        openP = runner.maxP - state.prefixes.length
-        openS = runner.maxS - state.suffixes.length
-        if (openP >= reqOpenP && openS >= reqOpenS) {
-          applyResSwapIfNeeded(runner, state, resSwapPlan, recheck.swapSibling)
+        const rec = evalState()
+        if (!rec.ok) break
+        if (rec.ready) {
+          applyResSwapIfNeeded(runner, state, resSwapPlan, rec.swapSibling, rec.swapAffix)
           rescued = true
           break
         }
-        // Check if any helpful junk remains on lackingSide
         const key = lackingSide === 'prefix' ? 'prefixes' : 'suffixes'
-        const targetCountOnSide = targetSpecs.filter((s) => s.affixType === lackingSide).length
+        const natTargetOnSide = targetSpecs.filter((s) => s.affixType === lackingSide && s !== rec.missingSpec).length
         const nonFracOnSide = state[key].filter((a) => !a.fractured).length
-        if (nonFracOnSide <= targetCountOnSide) break
+        if (nonFracOnSide <= natTargetOnSide) break
       }
       if (rescued) return state
     }
@@ -1086,16 +1245,9 @@ function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
   const allCoreTargets = [...prepTargets, addSpec]
 
   for (let attempt = 0; attempt < maxIter; attempt += 1) {
-    // 1. Run prep policy (reset state on retry unless fractured-only anchor)
+    // 1. Run prep policy (reset state on retry cleanly without scouring fractured rare before Essence!)
     if (attempt > 0 && prepPolicy) {
-      if (state.rarity !== 'normal') {
-        if (runner.variant?.kind === 'fractured') {
-          runner.applyScouring(state)
-          if (state.rarity === 'magic') runner.applyRegal(state)
-        } else {
-          runner.applyScouring(state)
-        }
-      }
+      resetStateForPolicy(runner, state, prepPolicy)
     }
     if (prepPolicy) {
       const effectivePrep = finish && !prepPolicy.finish ? { ...prepPolicy, finish } : prepPolicy
@@ -1173,6 +1325,501 @@ function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
   throw new IllegalCraftActionError('确定性元工艺添加策略超时')
 }
 
+function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick }) {
+  const secondKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const maxSecond = runner.base.maxAffixes[secondSide]
+  const hasMutableSecond = () => state[secondKey].some((a) => !a.fractured)
+  if (!hasMutableSecond()) return { ok: true, brickedStage1: false }
+
+  if (useEldritchUnbrick && runner.supportsEldritch) {
+    runner.applyEldritchDominance(state, secondSide)
+    while (hasMutableSecond()) {
+      runner.applyEldritchAnnul(state)
+    }
+    return { ok: true, brickedStage1: false }
+  }
+
+  // Non-eldritch: Lock first side + Scouring (if secondSide is full, must annul 1 slot first!)
+  if (craftedAffixes(state).some((a) => a.affixType === secondSide)) {
+    runner.applyBenchRemoveCrafted(state)
+    if (!hasMutableSecond()) return { ok: true, brickedStage1: false }
+  }
+  if (state[secondKey].length >= maxSecond) {
+    runner.applyAnnulment(state)
+    if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+      return { ok: false, brickedStage1: true }
+    }
+    if (!hasMutableSecond()) return { ok: true, brickedStage1: false }
+    if (state[secondKey].length >= maxSecond) return { ok: false, brickedStage1: false }
+  }
+  if (lockKind === 'matron-lock') {
+    runner.applyWildBristleMatronLockSuffix(state, requiredMinLock || 2)
+  } else if (lockMetaId) {
+    runner.applyBenchMeta(state, lockMetaId)
+  }
+  runner.applyScouring(state)
+  if (state.rarity === 'magic') runner.applyRegal(state)
+  if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+    return { ok: false, brickedStage1: true }
+  }
+  return { ok: true, brickedStage1: false }
+}
+
+function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, finish }) {
+  const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
+  const secondKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const firstKey = firstSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const maxSecond = runner.base.maxAffixes[secondSide]
+
+  if (stage2.mode === 'eldritch-mdp') {
+    const { targetSpec, reqOpenAfter = 0, blockCraft = null, policyTable, benchSpecs = [] } = stage2
+    const sameSideBench = (benchSpecs || []).filter(
+      (bs) => bs && bs.affixType === secondSide && bs.groupId && bs.groupId !== targetSpec.groupId
+    )
+    const finishGroupSet = new Set(sameSideBench.map((bs) => bs.groupId))
+    const hasSingleNaturalFinish = sameSideBench.length === 1
+    runner.applyEldritchDominance(state, secondSide)
+    let guard = 0
+    while (guard++ < 50000) {
+      const hasHit = stateMatchesSpec(state, targetSpec, runner.dataset).matched ? 1 : 0
+      const hasBurned = (!hasHit && state[secondKey].some((a) => !a.fractured && a.source !== 'crafted' && a.groupId === targetSpec.groupId)) ? 1 : 0
+      const hasBlock = state[secondKey].some((a) => a.source === 'crafted') ? 1 : 0
+      let bState = 0
+      if (sameSideBench.length > 0) {
+        const hasConflict = sameSideBench.some((bs) =>
+          !stateMatchesSpec(state, bs, runner.dataset).matched
+          && state[secondKey].some((a) => !a.fractured && a.source !== 'crafted' && a.groupId === bs.groupId)
+        )
+        if (hasConflict) {
+          bState = 1
+        } else if (hasSingleNaturalFinish && stateMatchesSpec(state, sameSideBench[0], runner.dataset).matched && state[secondKey].some((a) => !a.fractured && a.source !== 'crafted' && a.groupId === sameSideBench[0].groupId)) {
+          bState = 2
+        }
+      }
+      const bSlot = bState > 0 ? 1 : 0
+      const nonFracCount = state[secondKey].filter((a) => !a.fractured).length
+      const junk = Math.max(0, nonFracCount - hasHit - hasBurned - bSlot - hasBlock)
+      const key5 = `${hasHit}:${hasBurned}:${bState}:${junk}:${hasBlock}`
+      const key4 = `${hasHit}:${hasBurned}:${junk}:${hasBlock}`
+      const act = policyTable[key5] ?? (bState === 0 ? policyTable[key4] : null) ?? 'goal'
+      if (act === 'goal') break
+      if (act === 'remove-block') {
+        runner.applyBenchRemoveCrafted(state)
+      } else if (act === 'apply-block') {
+        if (state[secondKey].some((a) => a.groupId === blockCraft.groupId)) {
+          runner.applyEldritchExalt(state)
+        } else {
+          runner.applyBenchCraftOption(state, blockCraft.modifier, blockCraft.option, blockCraft.cost)
+        }
+      } else if (act === 'eldritch-exalt') {
+        runner.applyEldritchExalt(state)
+      } else if (act === 'eldritch-annul') {
+        runner.applyEldritchAnnul(state)
+      } else if (act === 'eldritch-chaos') {
+        runner.applyEldritchChaos(state)
+      } else {
+        throw new IllegalCraftActionError(`未知古灵 MDP 动作: ${act}`)
+      }
+    }
+    const satisfiedNaturalFinish = hasSingleNaturalFinish && stateMatchesSpec(state, sameSideBench[0], runner.dataset).matched
+    const effReqOpen = satisfiedNaturalFinish ? Math.max(0, reqOpenAfter - 1) : reqOpenAfter
+    if (
+      stateMatchesSpec(state, targetSpec, runner.dataset).matched
+      && (maxSecond - state[secondKey].length) >= effReqOpen
+      && stateReadyForFinish(state, finish, runner.dataset)
+    ) {
+      return { done: true, brickedStage1: false }
+    }
+    return { done: false, brickedStage1: false }
+  }
+
+  if (stage2.mode === 'eldritch-chaos') {
+    const { targetSpecs = [], opportunisticBenchSpecs = [], reqOpenAfter = 0, resSwapPlan = null, useEldritchRescue = true } = stage2
+    const hasOppBench = opportunisticBenchSpecs.length > 0
+    runner.applyEldritchDominance(state, secondSide)
+    let guard = 0
+    while (guard++ < 100000) {
+      runner.applyEldritchChaos(state)
+      const checkNow = () => {
+        if (hasOppBench) {
+          return evalOpportunisticTargets(
+            state,
+            targetSpecs,
+            opportunisticBenchSpecs,
+            secondSide === 'prefix' ? reqOpenAfter : 0,
+            secondSide === 'suffix' ? reqOpenAfter : 0,
+            runner,
+            resSwapPlan
+          )
+        }
+        const m = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
+        if (!m.matched || !stateReadyForFinish(state, finish, runner.dataset)) return { ok: false, ready: false }
+        return {
+          ok: true,
+          ready: (maxSecond - state[secondKey].length) >= reqOpenAfter,
+          missingSpec: null,
+          swapSibling: m.swapSibling,
+          swapAffix: m.swapAffix,
+          effReqOpenP: secondSide === 'prefix' ? reqOpenAfter : 0,
+          effReqOpenS: secondSide === 'suffix' ? reqOpenAfter : 0
+        }
+      }
+      const cur = checkNow()
+      if (!cur.ok) continue
+      if (cur.ready) {
+        applyResSwapIfNeeded(runner, state, resSwapPlan, cur.swapSibling, cur.swapAffix)
+        return { done: true, brickedStage1: false }
+      }
+      if (useEldritchRescue) {
+        let ok = false
+        while (true) {
+          runner.applyEldritchAnnul(state)
+          const rec = checkNow()
+          if (!rec.ok) break
+          if (rec.ready) {
+            applyResSwapIfNeeded(runner, state, resSwapPlan, rec.swapSibling, rec.swapAffix)
+            ok = true
+            break
+          }
+          const natTargetOnSide = targetSpecs.filter((s) => s !== rec.missingSpec).length
+          const nonFracOnSide = state[secondKey].filter((a) => !a.fractured).length
+          if (nonFracOnSide <= natTargetOnSide) break
+        }
+        if (ok) return { done: true, brickedStage1: false }
+      }
+    }
+    return { done: false, brickedStage1: false }
+  }
+
+  if (stage2.mode === 'conqueror-exalt') {
+    const { influence, orbId, orbName, targetSpec, blockCraft = null, reqOpenAfter = 0 } = stage2
+    if (
+      blockCraft
+      && runner.supportsBench
+      && (maxSecond - state[secondKey].length) >= 2
+      && craftedAffixes(state).length === 0
+      && ![...state.prefixes, ...state.suffixes].some((a) => a.groupId === blockCraft.groupId)
+    ) {
+      runner.applyBenchCraftOption(state, blockCraft.modifier, blockCraft.option, blockCraft.cost)
+    }
+    runner.applyConquerorExalt(state, influence, orbId, orbName)
+    if (craftedAffixes(state).length > 0 && reqOpenAfter > 0) {
+      runner.applyBenchRemoveCrafted(state)
+    }
+    if (
+      stateMatchesSpec(state, targetSpec, runner.dataset).matched
+      && (maxSecond - state[secondKey].length) >= reqOpenAfter
+      && stateReadyForFinish(state, finish, runner.dataset)
+    ) {
+      return { done: true, brickedStage1: false }
+    }
+    // Conqueror Exalt permanently adds influence -> must restart on a fresh uninfluenced base!
+    state.influences = []
+    state.rarity = 'normal'
+    state.prefixes = []
+    state.suffixes = []
+    rebuildMetaState(state)
+    return { done: false, brickedStage1: true }
+  }
+
+  if (stage2.mode === 'locked-veiled-exalt') {
+    const {
+      lockKind = 'bench-lock',
+      lockMetaId = null,
+      requiredMinLock = 2,
+      veiledTarget,
+      blockCraft = null,
+      reqOpenAfter = 0,
+      useEldritchUnbrick = false
+    } = stage2
+    let guard = 0
+    while (guard++ < 50000) {
+      const cleaned = clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick })
+      if (cleaned.brickedStage1) return { done: false, brickedStage1: true }
+      if (!cleaned.ok) continue
+
+      if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
+      else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
+
+      const res = runner.applyVeiledExaltAndUnveil(state, secondSide, veiledTarget, blockCraft)
+      if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+        return { done: false, brickedStage1: true }
+      }
+      if (res.blocked && craftedAffixes(state).length > 0) {
+        runner.applyBenchRemoveCrafted(state)
+      }
+      if (res.hit && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+        return { done: true, brickedStage1: false }
+      }
+      if (res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
+        return { done: false, brickedStage1: true }
+      }
+    }
+    return { done: false, brickedStage1: false }
+  }
+
+  if (stage2.mode === 'locked-harvest-aug') {
+    const {
+      lockKind = 'bench-lock',
+      lockMetaId = null,
+      requiredMinLock = 2,
+      harvestTag,
+      harvestCost,
+      targetSpec,
+      reqOpenAfter = 0,
+      useEldritchUnbrick = false
+    } = stage2
+    let guard = 0
+    while (guard++ < 50000) {
+      const cleaned = clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick })
+      if (cleaned.brickedStage1) return { done: false, brickedStage1: true }
+      if (!cleaned.ok) continue
+
+      if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
+      else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
+
+      runner.applyHarvestRemoveAddTag(state, harvestTag, harvestCost)
+      if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+        return { done: false, brickedStage1: true }
+      }
+      if (craftedAffixes(state).length > 0) {
+        runner.applyBenchRemoveCrafted(state)
+      }
+      if (
+        stateMatchesSpec(state, targetSpec, runner.dataset).matched
+        && (maxSecond - state[secondKey].length) >= reqOpenAfter
+        && stateReadyForFinish(state, finish, runner.dataset)
+      ) {
+        return { done: true, brickedStage1: false }
+      }
+    }
+    return { done: false, brickedStage1: false }
+  }
+
+  if (stage2.mode === 'two-step-second-side') {
+    const { step2a, step2b } = stage2
+    let guard = 0
+    while (guard++ < 50000) {
+      const resA = executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2: step2a, finish: null })
+      if (resA.brickedStage1) return { done: false, brickedStage1: true }
+      if (!resA.done) continue
+
+      if (step2b.kind === 'veiled-exalt') {
+        const { lockKind, lockMetaId, requiredMinLock = 2, specA, specB, blockCraft = null, reqOpenAfter = 0 } = step2b
+        if (state[secondKey].length >= maxSecond) continue
+        if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
+        else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
+
+        const vRes = runner.applyVeiledExaltAndUnveil(state, secondSide, specB, blockCraft)
+        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+          return { done: false, brickedStage1: true }
+        }
+        if (vRes.blocked && craftedAffixes(state).length > 0) {
+          runner.applyBenchRemoveCrafted(state)
+        }
+        if (
+          vRes.hit
+          && stateMatchesSpec(state, specA, runner.dataset).matched
+          && (maxSecond - state[secondKey].length) >= reqOpenAfter
+          && stateReadyForFinish(state, finish, runner.dataset)
+        ) {
+          return { done: true, brickedStage1: false }
+        }
+        if (vRes.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
+          return { done: false, brickedStage1: true }
+        }
+        continue
+      }
+
+      if (step2b.kind === 'slam') {
+        const { specA, specB, slamKind, blockCraft = null, reqOpenAfter = 0, useEldritchAnnulRetry = false } = step2b
+        let slamGuard = 0
+        while (slamGuard++ < 5000) {
+          let appliedBlock = false
+          // Strictly enforce PoE 1 slot cap: Bench Block + Slam requires >= 2 open slots on secondSide!
+          if (
+            blockCraft
+            && runner.supportsBench
+            && (maxSecond - state[secondKey].length) >= 2
+            && craftedAffixes(state).length === 0
+            && ![...state.prefixes, ...state.suffixes].some((a) => a.groupId === blockCraft.groupId)
+          ) {
+            runner.applyBenchCraftOption(state, blockCraft.modifier, blockCraft.option, blockCraft.cost)
+            appliedBlock = true
+          }
+
+          if (slamKind === 'eldritch-exalted') {
+            runner.applyEldritchDominance(state, secondSide)
+            runner.applyEldritchExalt(state)
+          } else {
+            runner.applyExalt(state, slamKind === 'foulborn-exalted')
+          }
+
+          if (appliedBlock && craftedAffixes(state).length > 0) {
+            runner.applyBenchRemoveCrafted(state)
+          }
+
+          if (
+            stateMatchesSpec(state, specA, runner.dataset).matched
+            && stateMatchesSpec(state, specB, runner.dataset).matched
+            && (maxSecond - state[secondKey].length) >= reqOpenAfter
+            && stateReadyForFinish(state, finish, runner.dataset)
+          ) {
+            return { done: true, brickedStage1: false }
+          }
+
+          if (useEldritchAnnulRetry && runner.supportsEldritch) {
+            runner.applyEldritchDominance(state, secondSide)
+            runner.applyEldritchAnnul(state)
+            if (stateMatchesSpec(state, specA, runner.dataset).matched && (maxSecond - state[secondKey].length) >= 1) {
+              continue // Kept specA and opened slot -> retry slam directly!
+            }
+          }
+          break // Restart Step 2a!
+        }
+        continue
+      }
+      throw new IllegalCraftActionError(`未知 Step 2b 动作: ${step2b.kind}`)
+    }
+    return { done: false, brickedStage1: false }
+  }
+
+  if (stage2.mode === 'locked-harvest' || stage2.mode === 'locked-veiled-chaos') {
+    const {
+      lockKind = 'bench-lock', // 'fractured-only' | 'bench-lock' | 'matron-lock'
+      lockMetaId = null,
+      requiredMinLock = 2,
+      harvestTag = null,
+      harvestCost = null,
+      targetSpecs = [],
+      opportunisticBenchSpecs = [],
+      veiledTarget = null,
+      blockCraft = null,
+      reqOpenAfter = 0,
+      resSwapPlan = null,
+      useEldritchUnbrick = false
+    } = stage2
+    const hasOppBench = opportunisticBenchSpecs.length > 0
+
+    let guard = 0
+    while (guard++ < 100000) {
+      // Ensure open slot on secondSide to apply lock (if lock needed!)
+      if (lockKind !== 'fractured-only' && state[secondKey].length >= maxSecond) {
+        if (craftedAffixes(state).some((a) => a.affixType === secondSide)) {
+          runner.applyBenchRemoveCrafted(state)
+        }
+        if (state[secondKey].length >= maxSecond) {
+          if (useEldritchUnbrick && runner.supportsEldritch) {
+            runner.applyEldritchDominance(state, secondSide)
+            runner.applyEldritchAnnul(state)
+          } else {
+            runner.applyAnnulment(state)
+            if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+              return { done: false, brickedStage1: true }
+            }
+          }
+        }
+      }
+
+      // Apply lock
+      if (lockKind === 'matron-lock') {
+        runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
+      } else if (lockKind === 'bench-lock' && lockMetaId) {
+        runner.applyBenchMeta(state, lockMetaId)
+      }
+
+      if (stage2.mode === 'locked-harvest') {
+        runner.applyHarvestReforgeTag(state, harvestTag, harvestCost)
+        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+          return { done: false, brickedStage1: true }
+        }
+        const checkHarvest = () => {
+          if (hasOppBench) {
+            return evalOpportunisticTargets(
+              state,
+              targetSpecs,
+              opportunisticBenchSpecs,
+              secondSide === 'prefix' ? reqOpenAfter : 0,
+              secondSide === 'suffix' ? reqOpenAfter : 0,
+              runner,
+              resSwapPlan
+            )
+          }
+          const m = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
+          if (!m.matched || !stateReadyForFinish(state, finish, runner.dataset)) return { ok: false, ready: false }
+          return {
+            ok: true,
+            ready: (maxSecond - state[secondKey].length) >= reqOpenAfter,
+            swapSibling: m.swapSibling,
+            swapAffix: m.swapAffix
+          }
+        }
+        const cur = checkHarvest()
+        if (!cur.ok) continue
+        if (cur.ready) {
+          applyResSwapIfNeeded(runner, state, resSwapPlan, cur.swapSibling, cur.swapAffix)
+          return { done: true, brickedStage1: false }
+        }
+        if (useEldritchUnbrick && runner.supportsEldritch) {
+          runner.applyEldritchDominance(state, secondSide)
+          runner.applyEldritchAnnul(state)
+          const rec = checkHarvest()
+          if (rec.ok && rec.ready) {
+            applyResSwapIfNeeded(runner, state, resSwapPlan, rec.swapSibling, rec.swapAffix)
+            return { done: true, brickedStage1: false }
+          }
+        } else if ((maxSecond - state[secondKey].length) < reqOpenAfter) {
+          runner.applyAnnulment(state)
+          if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+            return { done: false, brickedStage1: true }
+          }
+          const rec = checkHarvest()
+          if (rec.ok && rec.ready) {
+            applyResSwapIfNeeded(runner, state, resSwapPlan, rec.swapSibling, rec.swapAffix)
+            return { done: true, brickedStage1: false }
+          }
+        }
+      } else {
+        // locked-veiled-chaos
+        const res = runner.applyVeiledChaosAndUnveil(state, secondSide, veiledTarget, blockCraft)
+        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+          return { done: false, brickedStage1: true }
+        }
+        if (!res.hit) {
+          if (res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
+            return { done: false, brickedStage1: true }
+          }
+          continue
+        }
+        if (res.blocked && craftedAffixes(state).length > 0) {
+          runner.applyBenchRemoveCrafted(state)
+        }
+        if ((maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+          return { done: true, brickedStage1: false }
+        }
+        if (useEldritchUnbrick && runner.supportsEldritch) {
+          runner.applyEldritchDominance(state, secondSide)
+          runner.applyEldritchAnnul(state)
+          if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+            return { done: true, brickedStage1: false }
+          }
+        } else if ((maxSecond - state[secondKey].length) < reqOpenAfter) {
+          runner.applyAnnulment(state)
+          if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+            return { done: false, brickedStage1: true }
+          }
+          if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+            return { done: true, brickedStage1: false }
+          }
+        }
+      }
+    }
+    return { done: false, brickedStage1: false }
+  }
+
+  throw new IllegalCraftActionError(`未知第二侧策略模式: ${stage2.mode}`)
+}
+
 function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000) {
   const {
     firstSide,
@@ -1181,227 +1828,116 @@ function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000) {
     stage2,
     finish = null
   } = policy
-  const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
-  const secondKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
-  const firstKey = firstSide === 'prefix' ? 'prefixes' : 'suffixes'
-  const maxSecond = runner.base.maxAffixes[secondSide]
 
   for (let outer = 0; outer < maxIter; outer += 1) {
-    // Stage 1
-    if (outer > 0 && state.rarity !== 'normal') {
-      runner.applyScouring(state)
+    if (outer > 0) {
+      resetStateForPolicy(runner, state, stage1Policy)
     }
     if (stage1Policy) {
-      executePolicyNode(runner, state, stage1Policy)
+      executePolicyNode(runner, state, stage1Policy, false)
     }
-
-    // Stage 2
-    if (stage2.mode === 'eldritch-mdp') {
-      const { targetSpec, reqOpenAfter = 0, blockCraft = null, policyTable } = stage2
-      runner.applyEldritchDominance(state, secondSide)
-      let guard = 0
-      while (guard++ < 50000) {
-        const hasHit = stateMatchesSpec(state, targetSpec, runner.dataset).matched ? 1 : 0
-        const hasBurned = (!hasHit && state[secondKey].some((a) => !a.fractured && a.source !== 'crafted' && a.groupId === targetSpec.groupId)) ? 1 : 0
-        const hasBlock = state[secondKey].some((a) => a.source === 'crafted') ? 1 : 0
-        const nonFracCount = state[secondKey].filter((a) => !a.fractured).length
-        const junk = Math.max(0, nonFracCount - hasHit - hasBurned - hasBlock)
-        const key = `${hasHit}:${hasBurned}:${junk}:${hasBlock}`
-        const act = policyTable[key] || 'goal'
-        if (act === 'goal') break
-        if (act === 'remove-block') {
-          runner.applyBenchRemoveCrafted(state)
-        } else if (act === 'apply-block') {
-          if (state[secondKey].some((a) => a.groupId === blockCraft.groupId)) {
-            // Current random junk already occupies the block's ModGroup! Skip bench craft & directly slam!
-            runner.applyEldritchExalt(state)
-          } else {
-            runner.applyBenchCraftOption(state, blockCraft.modifier, blockCraft.option, blockCraft.cost)
-          }
-        } else if (act === 'eldritch-exalt') {
-          runner.applyEldritchExalt(state)
-        } else if (act === 'eldritch-annul') {
-          runner.applyEldritchAnnul(state)
-        } else if (act === 'eldritch-chaos') {
-          runner.applyEldritchChaos(state)
-        } else {
-          throw new IllegalCraftActionError(`未知古灵 MDP 动作: ${act}`)
-        }
-      }
-      if (stateMatchesSpec(state, targetSpec, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter) {
-        applyFinishStep(runner, state, finish)
-        return state
-      }
-      continue
-    }
-
-    if (stage2.mode === 'eldritch-chaos') {
-      const { targetSpecs = [], reqOpenAfter = 0, resSwapPlan = null, useEldritchRescue = true } = stage2
-      runner.applyEldritchDominance(state, secondSide)
-      let guard = 0
-      while (guard++ < 100000) {
-        runner.applyEldritchChaos(state)
-        const m = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-        if (!m.matched) continue
-        if ((maxSecond - state[secondKey].length) >= reqOpenAfter) {
-          applyResSwapIfNeeded(runner, state, resSwapPlan, m.swapSibling)
-          applyFinishStep(runner, state, finish)
-          return state
-        }
-        if (useEldritchRescue) {
-          let ok = false
-          while ((maxSecond - state[secondKey].length) < reqOpenAfter) {
-            runner.applyEldritchAnnul(state)
-            const rm = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-            if (!rm.matched) break
-            if ((maxSecond - state[secondKey].length) >= reqOpenAfter) {
-              applyResSwapIfNeeded(runner, state, resSwapPlan, rm.swapSibling)
-              ok = true
-              break
-            }
-          }
-          if (ok) {
-            applyFinishStep(runner, state, finish)
-            return state
-          }
-        }
-      }
-      continue
-    }
-
-    if (stage2.mode === 'locked-harvest' || stage2.mode === 'locked-veiled-chaos') {
-      const {
-        lockKind = 'bench-lock', // 'fractured-only' | 'bench-lock' | 'matron-lock'
-        lockMetaId = null,
-        requiredMinLock = 2,
-        harvestTag = null,
-        harvestCost = null,
-        targetSpecs = [],
-        veiledTarget = null,
-        blockCraft = null,
-        reqOpenAfter = 0,
-        resSwapPlan = null,
-        useEldritchUnbrick = false
-      } = stage2
-
-      let brickedStage1 = false
-      let guard = 0
-      while (guard++ < 100000) {
-        // Ensure open slot on secondSide to apply lock (if lock needed!)
-        if (lockKind !== 'fractured-only' && state[secondKey].length >= maxSecond) {
-          if (craftedAffixes(state).some((a) => a.affixType === secondSide)) {
-            runner.applyBenchRemoveCrafted(state)
-          }
-          if (state[secondKey].length >= maxSecond) {
-            if (useEldritchUnbrick && runner.supportsEldritch) {
-              runner.applyEldritchDominance(state, secondSide)
-              runner.applyEldritchAnnul(state)
-            } else {
-              runner.applyAnnulment(state)
-              if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-                brickedStage1 = true
-                break
-              }
-            }
-          }
-        }
-
-        // Apply lock
-        if (lockKind === 'matron-lock') {
-          runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
-        } else if (lockKind === 'bench-lock' && lockMetaId) {
-          runner.applyBenchMeta(state, lockMetaId)
-        }
-
-        if (stage2.mode === 'locked-harvest') {
-          runner.applyHarvestReforgeTag(state, harvestTag, harvestCost)
-          // Check if firstSide survived (critical for 3.30 partial lock verification!)
-          if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-            brickedStage1 = true
-            break
-          }
-          const m = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-          if (!m.matched) continue
-          if ((maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-            applyResSwapIfNeeded(runner, state, resSwapPlan, m.swapSibling)
-            applyFinishStep(runner, state, finish)
-            return state
-          }
-          // Rescue open slot or conflicting low-tier finish mod if possible
-          if (useEldritchUnbrick && runner.supportsEldritch) {
-            runner.applyEldritchDominance(state, secondSide)
-            runner.applyEldritchAnnul(state)
-            const rm = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-            if (rm.matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-              applyResSwapIfNeeded(runner, state, resSwapPlan, rm.swapSibling)
-              applyFinishStep(runner, state, finish)
-              return state
-            }
-          } else if ((maxSecond - state[secondKey].length) < reqOpenAfter) {
-            runner.applyAnnulment(state)
-            if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-              brickedStage1 = true
-              break
-            }
-            const rm = stateMatchesAllSpecs(state, targetSpecs, runner.dataset, resSwapPlan)
-            if (rm.matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-              applyResSwapIfNeeded(runner, state, resSwapPlan, rm.swapSibling)
-              applyFinishStep(runner, state, finish)
-              return state
-            }
-          }
-        } else {
-          // locked-veiled-chaos
-          const res = runner.applyVeiledChaosAndUnveil(state, secondSide, veiledTarget, blockCraft)
-          if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-            brickedStage1 = true
-            break
-          }
-          if (!res.hit) {
-            // If veiled landed on firstSide by mistake (when firstSide wasn't full), it polluted firstSide -> restart if full!
-            if (res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
-              brickedStage1 = true
-              break
-            }
-            continue
-          }
-          if (res.blocked && craftedAffixes(state).length > 0) {
-            runner.applyBenchRemoveCrafted(state)
-          }
-          if ((maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-            applyFinishStep(runner, state, finish)
-            return state
-          }
-          // Hit veiled mod, but secondSide is full or has a low-tier finish ModGroup conflict!
-          if (useEldritchUnbrick && runner.supportsEldritch) {
-            runner.applyEldritchDominance(state, secondSide)
-            runner.applyEldritchAnnul(state)
-            if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-              applyFinishStep(runner, state, finish)
-              return state
-            }
-          } else if ((maxSecond - state[secondKey].length) < reqOpenAfter) {
-            runner.applyAnnulment(state)
-            if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
-              brickedStage1 = true
-              break
-            }
-            if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
-              applyFinishStep(runner, state, finish)
-              return state
-            }
-          }
-        }
-      }
-
-      if (brickedStage1) continue
+    const res = executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, finish })
+    if (res.done) {
+      applyFinishStep(runner, state, finish)
+      return state
     }
   }
   throw new IllegalCraftActionError('两阶段策略超过最大外层重试次数')
 }
 
+function executeAwakenerMergePolicy(runner, state, policy) {
+  const { recSpec, donSpec, stage0Costs = [], postMergePolicy = null, finish = null } = policy
+  // Execute Awakener's Orb merge: consumes prep + Awakener's Orb, guarantees recSpec + donSpec + 2..4 random affixes!
+  runner.chargeCostList(stage0Costs)
+  state.rarity = 'rare'
+  state.prefixes = []
+  state.suffixes = []
+  state.influences = [...new Set([...(recSpec.influences ?? []), ...(donSpec.influences ?? [])])].slice(0, 2)
+  const addFixed = (spec) => {
+    const af = makeLightSimAffix(spec.modifier, spec.requiredTier || spec.modifier.tiers[0], {
+      source: spec.influences?.[0] || 'natural'
+    })
+    state[spec.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(af)
+  }
+  addFixed(recSpec)
+  addFixed(donSpec)
+  const targetTotal = rollAffixCount('rare', runner.rng, runner.maxTotal)
+  const pool = runner.mainPool(['natural', ...state.influences], runner.itemLevel, false)
+  while (state.prefixes.length + state.suffixes.length < targetTotal) {
+    if (!runner.addOneFromCompiled(pool, state)) break
+  }
+  rebuildMetaState(state)
+  if (postMergePolicy) {
+    return executePolicyNode(runner, state, postMergePolicy, true)
+  }
+  if (finish) applyFinishStep(runner, state, finish)
+  return state
+}
+
+function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
+  const { targetSpec, cleanBaseChaos = 0, prepPolicy = null, exactFourModRare = false, postFracturePolicy = null } = policy
+  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+    // Every fracturing attempt starts on a fresh clean base (failed fractures permanently brick & scrap the base!)
+    if (cleanBaseChaos > 0) {
+      runner.totalChaos += cleanBaseChaos
+    }
+    state.rarity = 'normal'
+    state.prefixes = []
+    state.suffixes = []
+    state.influences = []
+    state.eldritchDominance = null
+    rebuildMetaState(state)
+
+    if (prepPolicy) {
+      executePolicyNode(runner, state, prepPolicy, false)
+    } else {
+      throw new IllegalCraftActionError('自制破溃策略缺少前置 4 词准备步骤')
+    }
+
+    // If Alt+Aug+Regal produced a 2-mod or 3-mod rare, pad to exact 4 mods (Aug before Regal already handled; add cheap bench craft for 4th mod)
+    if (exactFourModRare) {
+      if (state.prefixes.length + state.suffixes.length === 2) {
+        runner.charge('currency:augmentation', '增幅石', 1)
+        const pool = runner.mainPool()
+        runner.addOneFromCompiled(pool, state)
+      }
+      if (state.prefixes.length + state.suffixes.length === 3) {
+        runner.charge('currency:alchemy', '点金石', 1)
+        const side = state.prefixes.length < runner.maxP ? 'prefix' : 'suffix'
+        state[side === 'prefix' ? 'prefixes' : 'suffixes'].push({
+          goalId: 'bench:filler',
+          modifierId: 'bench:filler',
+          tierId: 'bench:filler',
+          groupId: 'bench:filler',
+          affixType: side,
+          source: 'crafted',
+          fractured: false,
+          metaCraft: false,
+          valueRanges: []
+        })
+      }
+    }
+
+    const fracturedAffix = runner.applyFracturingOrb(state)
+    if (affixSatisfiesTargetSpec(fracturedAffix, targetSpec, runner.dataset)) {
+      if (postFracturePolicy) {
+        return executePolicyNode(runner, state, postFracturePolicy, true)
+      }
+      return state
+    }
+  }
+  throw new IllegalCraftActionError('自制破溃宝珠循环超时')
+}
+
 function executePolicyNode(runner, state, policy, runFinish = true) {
   if (!policy) return state
+  if (policy.kind === 'finish-only') {
+    if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
+    return state
+  }
+  if (policy.kind === 'self-fracture') {
+    return executeSelfFracturePolicy(runner, state, policy)
+  }
   if (policy.kind === 'joint-roll') {
     executeJointRollPolicy(runner, state, policy)
     if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
@@ -1418,6 +1954,9 @@ function executePolicyNode(runner, state, policy, runFinish = true) {
   if (policy.kind === 'two-side-staged') {
     return executeTwoSideStagedPolicy(runner, state, policy)
   }
+  if (policy.kind === 'awakener-merge') {
+    return executeAwakenerMergePolicy(runner, state, policy)
+  }
   throw new IllegalCraftActionError(`未知策略节点类型: ${policy.kind}`)
 }
 
@@ -1431,7 +1970,8 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
 
   const checkFinish = (finish) => {
     if (!finish) return
-    if ((finish.benchSpecs?.length || finish.usesMultimod) && !supportsBench) {
+    const hasBench = Boolean(finish.benchSpecs?.length || finish.opportunisticBenchSpecs?.length || finish.usesMultimod)
+    if (hasBench && !supportsBench) {
       violations.push(`${base.name} (${base.itemClass}) 不支持工艺台附魔或多大师`)
     }
     if (finish.usesMultimod && (finish.benchSpecs?.length || 0) > 2) {
@@ -1439,19 +1979,39 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
     }
   }
 
-  const walk = (node) => {
+  const checkStage2 = (s2) => {
+    if (!s2) return
+    if (s2.mode === 'eldritch-mdp' || s2.mode === 'eldritch-chaos') {
+      if (!supportsEld) violations.push(`${base.name} (${variant?.kind}) 不支持古灵通货`)
+    }
+    if (['bench-lock', 'matron-lock'].includes(s2.lockKind) && !supportsBench) {
+      violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
+    }
+    if (s2.mode === 'locked-harvest-aug' && variant?.influences?.length) {
+      violations.push('势力物品不能使用花园先加后删工艺')
+    }
+    if (s2.mode === 'two-step-second-side') {
+      checkStage2(s2.step2a)
+      if (s2.step2b?.kind === 'slam' && s2.step2b.slamKind === 'eldritch-exalted' && !supportsEld) {
+        violations.push(`${base.name} (${variant?.kind}) 不支持古灵崇高石`)
+      }
+      if (s2.step2b?.blockCraft && !supportsBench) {
+        violations.push(`${base.name} (${base.itemClass}) 不支持工艺台阻塞`)
+      }
+      if (s2.step2b?.kind === 'veiled-exalt' && ['bench-lock', 'matron-lock'].includes(s2.step2b.lockKind) && !supportsBench) {
+        violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
+      }
+    }
+  }
+
+  const walk = (node, { preFractureClean = false } = {}) => {
     if (!node) return
     checkFinish(node.finish)
     if (node.kind === 'two-side-staged') {
-      walk(node.stage1Policy)
-      if (node.stage2?.mode === 'eldritch-mdp' || node.stage2?.mode === 'eldritch-chaos') {
-        if (!supportsEld) violations.push(`${base.name} (${variant?.kind}) 不支持古灵通货`)
-      }
-      if (['bench-lock', 'matron-lock'].includes(node.stage2?.lockKind) && !supportsBench) {
-        violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
-      }
+      walk(node.stage1Policy, { preFractureClean })
+      checkStage2(node.stage2)
     } else if (node.kind === 'deterministic-add') {
-      walk(node.prepPolicy)
+      walk(node.prepPolicy, { preFractureClean })
       if ((node.metaBlockId || node.useMultimodProtection || node.lockPrefixMetaId) && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持元工艺屏蔽`)
       }
@@ -1462,10 +2022,23 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (node.rescueKind === 'eldritch-annul' && !supportsEld) {
         violations.push(`${base.name} 不支持古灵无效石救援`)
       }
+      if (node.opportunisticBenchSpecs?.length && !supportsBench) {
+        violations.push(`${base.name} (${base.itemClass}) 不支持动态工艺收尾`)
+      }
     } else if (node.kind === 'alt-aug-regal') {
-      if (variant?.kind === 'fractured') {
+      if (variant?.kind === 'fractured' && !preFractureClean) {
         violations.push('破裂物品不能通过改造石洗词')
       }
+    } else if (node.kind === 'awakener-merge') {
+      walk(node.postMergePolicy, { preFractureClean })
+    } else if (node.kind === 'self-fracture') {
+      if (variant?.influences?.length || variant?.kind === 'synthesized') {
+        violations.push('势力或追忆物品不能使用破溃宝珠')
+      }
+      walk(node.prepPolicy, { preFractureClean: true })
+      walk(node.postFracturePolicy, { preFractureClean: false })
+    } else if (node.kind === 'finish-only') {
+      checkFinish(node.finish)
     }
   }
 
@@ -1510,11 +2083,12 @@ export function simulatePolicyMonteCarlo(policy, {
   const runner = new GroundTruthCraftRunner({ dataset, base, itemLevel, variant, priceMap, rng })
 
   for (let t = 0; t < trials; t += 1) {
-    runner.totalChaos = baseCostChaos
+    // For self-fracture policies, cleanBaseChaos is charged per attempt inside executeSelfFracturePolicy!
+    runner.totalChaos = policy?.kind === 'self-fracture' ? 0 : baseCostChaos
     runner.actionsTaken = 0
     runner.resourceTotals.clear()
 
-    const state = createInitialSimState(dataset, variant)
+    const state = createInitialSimState(dataset, policy?.kind === 'self-fracture' ? { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] } : variant)
     try {
       executePolicyNode(runner, state, policy)
       // Strictly verify EVERY target explicit modifier is present at >= required Tier!

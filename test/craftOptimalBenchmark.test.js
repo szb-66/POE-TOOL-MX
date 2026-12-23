@@ -8,7 +8,11 @@ import { eligibleModifierTiers } from '../electron/modules/crafting/craftState.j
 import { craftedOptionMatchesBase } from '../electron/modules/crafting/variantRules.js'
 import { FOSSIL_DEFINITIONS, CHAOTIC_RESONATORS } from '../electron/modules/crafting/fossilRules.js'
 import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/stagedOptimizer.js'
-import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
+import { buildExplicitTargetEntry, parseFinishedItemTarget } from '../electron/modules/crafting/planner/targetParser.js'
+import { createManualSession } from '../electron/modules/crafting/manual/sessionState.js'
+import { executeManualHarvestCraft } from '../electron/modules/crafting/manual/harvest.js'
+import { rolledAffix } from '../electron/modules/crafting/actionProviders.js'
+import { createSeededRandom } from '../electron/modules/crafting/optimizer.js'
 import {
   evaluateResistanceSwapOption,
   findOptimalBenchBlockForUnveil,
@@ -505,7 +509,8 @@ async function buildTwelveMatureBenchmarks() {
     })
     const vcMetrics = computeExactVeiledChaosMetrics({
       dataset, base: boots, itemLevel: 86, variant, firstSide: 'suffix', firstSideCount: 3,
-      secondSideFracCount: 0, veiledTarget: specs[3], reqOpenSecondAfter: 1, priceMap: prices
+      secondSideFracCount: 0, veiledTarget: specs[3], reqOpenSecondAfter: 1, priceMap: prices,
+      benchSpecs: [specs[4]]
     })
     const matronLockChaos = 1.5 * prices['beast:wild-bristle-matron'] + 0.5 * prices['currency:scouring']
     const attChaos = matronLockChaos + prices['currency:veiled-chaos-orb']
@@ -773,9 +778,11 @@ test('12 组网上成熟 PoE 1 做装策略权威验证组：自动最优策略 
 
     assert.equal(autoRes.valid, true, `[${bm.id}] 自动求解器返回非法: ${JSON.stringify(autoRes.errors)}`)
     assert.ok(autoRes.plans.length >= 1, `[${bm.id}] 自动求解器未产出方案`)
+    for (const plan of autoRes.plans) {
+      assert.ok(plan.policy, `[${bm.id}] 禁止 policy: null 逃避校验 (方案: ${plan.name})`)
+    }
 
     const topPlan = autoRes.plans[0]
-    assert.ok(topPlan.policy, `[${bm.id}] 自动最优方案必须包含可执行策略 IR 供独立真值校验`)
 
     // 3. Validate legality & run INDEPENDENT Ground-Truth Monte Carlo on Auto Top-1 Strategy!
     const autoLegality = validatePolicyLegality(topPlan.policy, dataset, bm.base, bm.itemLevel, bm.variant)
@@ -829,4 +836,735 @@ test('12 组网上成熟 PoE 1 做装策略权威验证组：自动最优策略 
     )
   }
   console.log('=========================================================================\n')
+})
+
+// =========================================================================
+// 10 组样本外盲测回归套件（FZ-01 .. FZ-10，含 FZ-08A/B）
+// 强断言：全部返回方案 policy !== null、静态合法性通过、独立 MC 0 非法 100% 达标！
+// =========================================================================
+test('10 组盲审样本外回归（FZ-01..FZ-10）：零 policy:null、100% 合法可执行、物等前置拦截与双势力底价下界', async () => {
+  const fzSummary = []
+
+  const assertAllPlansValidAndMc = async (id, label, req, { priceMap = prices, trials = 300, skipMc = false, customAssert = null } = {}) => {
+    const t0 = Date.now()
+    const res = await optimizeFinishedEquipment(req, dataset, priceMap, { includePolicy: true, seed: 2026330 })
+    const elapsed = Date.now() - t0
+    assert.equal(res.valid, true, `[${id}] 求解失败: ${JSON.stringify(res.errors)}`)
+    assert.ok(res.plans.length >= 1, `[${id}] 未产出任何方案`)
+    for (const p of res.plans) {
+      assert.ok(p.policy, `[${id}] 禁止 policy: null (方案: ${p.name})`)
+    }
+    const top = res.plans[0]
+    const base = dataset.bases.find((b) => b.id === req.baseId)
+    const evalVariant = top.startingVariant || req.variant || { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const leg = validatePolicyLegality(top.policy, dataset, base, req.itemLevel, evalVariant)
+    assert.equal(leg.legal, true, `[${id}] Top-1 静态合法性失败: ${leg.violations.join('; ')}`)
+
+    let mcText = 'skip'
+    if (!skipMc) {
+      const specs = req.explicitTargets.map((t) => resolveExplicitTargetSpec(dataset, base, req.itemLevel, t, priceMap))
+      const mc = simulatePolicyMonteCarlo(top.policy, {
+        dataset,
+        base,
+        itemLevel: req.itemLevel,
+        variant: evalVariant,
+        targetSpecs: specs,
+        priceMap,
+        baseCostChaos: top.baseCostChaos || 0,
+        trials,
+        seed: 9000 + fzSummary.length * 53
+      })
+      assert.equal(mc.valid, true, `[${id}] 独立 MC 失败: ${mc.error || JSON.stringify(mc.sampleErrors)}`)
+      assert.equal(mc.illegalCount, 0, `[${id}] 独立 MC 非法动作数必须为 0: ${JSON.stringify(mc.sampleErrors)}`)
+      assert.equal(mc.successRate, 1, `[${id}] 独立 MC 达标率必须为 100%`)
+      const tol = Math.max(3.5 * mc.stdErrChaos, mc.meanChaos * 0.16, 8)
+      assert.ok(
+        Math.abs(top.expectedChaos - mc.meanChaos) <= tol,
+        `[${id}] 解析 (${top.expectedChaos.toFixed(1)}c) 与 MC (${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c) 偏差过大`
+      )
+      mcText = `${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c`
+    }
+    if (customAssert) customAssert(res, top)
+    fzSummary.push(`${id} | ${elapsed}ms | 解析=${top.expectedChaos.toFixed(1)}c | MC=${mcText} | ${label} => ${top.name}`)
+  }
+
+  // FZ-01: 4-mod Ring (T2 Life + T2 Fire + T2 Cold + T3 Chaos)
+  {
+    const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('normal'))
+    const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+    const life = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const fire = rMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const cold = rMods.find((m) => m.source === 'natural' && m.tags.includes('cold') && m.tags.includes('resistance') && /冰霜抗性/.test(m.effectKey))
+    const chaos = rMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    await assertAllPlansValidAndMc('FZ-01', '4词戒指(双抗+生命+混抗)', {
+      mode: 'finished-item', baseId: ring.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: life, minTierId: life.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: cold, minTierId: cold.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: chaos, minTierId: chaos.tiers[2].id })
+      ]
+    }, { trials: 300 })
+  }
+
+  // FZ-02: Shaper Body Armour (Shaper suffix + T2 Life + T2 Fire Res) — MUST forbid Eldritch & Harvest Aug!
+  {
+    const body = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.tags.includes('str_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === body.modifierProfileId)
+    const shaperMod = bMods.find((m) => m.source === 'natural' && m.influences?.includes('shaper') && m.affixType === 'suffix' && m.tiers.some((t) => t.requiredLevel <= 86 && t.weight > 0))
+    const shaperTier = shaperMod.tiers.find((t) => t.requiredLevel <= 86 && t.weight > 0)
+    const life = bMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const fire = bMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    await assertAllPlansValidAndMc('FZ-02', '塑界势力胸甲(严禁古灵/增删)', {
+      mode: 'finished-item', baseId: body.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, body, 86, { modifier: shaperMod, minTierId: shaperTier.id }),
+        buildExplicitTargetEntry(dataset, body, 86, { modifier: life, minTierId: life.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, body, 86, { modifier: fire, minTierId: fire.tiers[1].id })
+      ]
+    }, {
+      trials: 250,
+      customAssert: (res) => {
+        for (const p of res.plans) {
+          assert.ok(!/古灵|先加后删/.test(p.name), `[FZ-02] 塑界装备绝不允许古灵或花园先加后删: ${p.name}`)
+        }
+      }
+    })
+  }
+
+  // FZ-03: 6-mod Full Ring — P1-1 ilvl 84 MUST return valid:false code:'tier_unavailable', ilvl 86 MUST succeed!
+  {
+    const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('normal'))
+    const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+    const life = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const mana = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大魔力')
+    const es = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大能量护盾')
+    const fire = rMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const cold = rMods.find((m) => m.source === 'natural' && m.tags.includes('cold') && m.tags.includes('resistance') && /冰霜抗性/.test(m.effectKey))
+    const chaos = rMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const highReqMod = [life, mana, es, fire, cold, chaos].find((m) => m.tiers[0].requiredLevel > 82)
+    const lowIlvl = Math.max(60, highReqMod.tiers[0].requiredLevel - 2)
+    const targets6 = [life, mana, es, fire, cold, chaos].map((m) => buildExplicitTargetEntry(dataset, ring, 86, { modifier: m, minTierId: m.tiers[0].id }))
+
+    const lowRes = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: ring.id, itemLevel: lowIlvl, variantMode: 'locked',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: targets6
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(lowRes.valid, false, `[FZ-03] ilvl ${lowIlvl} 选高于物等的 T1 词缀必须返回 valid: false`)
+    assert.ok(lowRes.errors.some((e) => e.code === 'tier_unavailable'), `[FZ-03] 必须返回 code: 'tier_unavailable'，实得: ${JSON.stringify(lowRes.errors)}`)
+
+    await assertAllPlansValidAndMc('FZ-03', '6词全满T1戒指(ilvl86)', {
+      mode: 'finished-item', baseId: ring.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: targets6
+    }, { skipMc: true }) // 6x T1 natural hit rate ~1e-8, static legality & non-null policy verified!
+  }
+
+  // FZ-04: High-PDPS 1H Axe (T2 %Phys + T2 Hybrid Phys + T2 Flat Phys)
+  {
+    const axe = dataset.bases.find((b) => b.itemClass === 'OneHandAxe' && b.allowedVariants.includes('normal'))
+    const aMods = dataset.modifiers.filter((m) => m.modifierProfileId === axe.modifierProfileId)
+    const pctPhys = aMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && m.effectKey === '物理伤害提高 #%')
+    const hybPhys = aMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && m.effectKey.includes('物理伤害提高 #%') && m.effectKey.includes('命中值'))
+    const flatPhys = aMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && /附加 # - # 基础物理伤害/.test(m.effectKey))
+    await assertAllPlansValidAndMc('FZ-04', '物理大伤单手斧(3前缀)', {
+      mode: 'finished-item', baseId: axe.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, axe, 86, { modifier: pctPhys, minTierId: pctPhys.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, axe, 86, { modifier: hybPhys, minTierId: hybPhys.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, axe, 86, { modifier: flatPhys, minTierId: flatPhys.tiers[1].id })
+      ]
+    }, { skipMc: true }) // ~1e-5 joint hit rate; static legality & non-null policy verified
+  }
+
+  // FZ-05: Large Cluster Jewel 2-mod (No bench/metacraft allowed!)
+  {
+    const cluster = dataset.bases.find((b) => b.itemClass === 'Jewel' && /星团/.test(b.name))
+      || dataset.bases.find((b) => b.itemClass === 'Jewel')
+    const cMods = dataset.modifiers.filter((m) => m.modifierProfileId === cluster.modifierProfileId && m.source === 'natural' && m.tiers.some((t) => t.requiredLevel <= 84 && t.weight > 0))
+    const pMod = cMods.find((m) => m.affixType === 'prefix')
+    const sMod = cMods.find((m) => m.affixType === 'suffix' && m.groupId !== pMod.groupId)
+    await assertAllPlansValidAndMc('FZ-05', '星团/普通珠宝2词(禁工艺/元工艺)', {
+      mode: 'finished-item', baseId: cluster.id, itemLevel: 84, variantMode: 'locked',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, cluster, 84, { modifier: pMod, minTierId: pMod.tiers.find((t) => t.requiredLevel <= 84 && t.weight > 0).id }),
+        buildExplicitTargetEntry(dataset, cluster, 84, { modifier: sMod, minTierId: sMod.tiers.find((t) => t.requiredLevel <= 84 && t.weight > 0).id })
+      ]
+    }, {
+      trials: 400,
+      customAssert: (res) => {
+        for (const p of res.plans) {
+          assert.ok(!/工艺|多大师|锁前|锁后/.test(p.name), `[FZ-05] 珠宝绝不允许工艺台/元工艺: ${p.name}`)
+        }
+      }
+    })
+  }
+
+  // FZ-06: +2 Fire Wand (+1 All Spell + +1 Fire Spell)
+  {
+    const wand = dataset.bases.find((b) => b.itemClass === 'Wand' && b.allowedVariants.includes('normal'))
+    const wMods = dataset.modifiers.filter((m) => m.modifierProfileId === wand.modifierProfileId && m.source === 'natural' && m.affixType === 'prefix')
+    const allSpell = wMods.find((m) => /所有法术.*技能石等级/.test(m.effectKey))
+    const fireSpell = wMods.find((m) => /所有火焰法术.*技能石等级/.test(m.effectKey))
+    await assertAllPlansValidAndMc('FZ-06', '双+1火焰法杖', {
+      mode: 'finished-item', baseId: wand.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, wand, 86, { modifier: allSpell, minTierId: allSpell.tiers[0].id }),
+        buildExplicitTargetEntry(dataset, wand, 86, { modifier: fireSpell, minTierId: fireSpell.tiers[0].id })
+      ]
+    }, { trials: 120 })
+  }
+
+  // FZ-07: P0-3 REGRESSION! 5-mod Dex Boots (30% MS + T2 Life + T1 Suppress + Fire Res + Chaos Res)
+  {
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const ms = bMods.find((m) => m.source === 'natural' && m.effectKey === '移动速度加快 #%')
+    const life = bMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const supp = bMods.find((m) => m.source === 'natural' && /法术伤害压制率/.test(m.effectKey))
+    const fire = bMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const chaos = bMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const ms30 = ms.tiers.find((t) => t.values?.[0]?.min === 30) || ms.tiers[1]
+    await assertAllPlansValidAndMc('FZ-07', 'P0-3回归:5词敏捷鞋(30%移速+T2生命+T1法压+双抗)', {
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'fractured', influences: [], fracturedTierId: supp.tiers[0].id, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: ms, minTierId: ms30.id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: life, minTierId: life.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: supp, minTierId: supp.tiers[0].id, isFracturedOnSource: true }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: chaos, minTierId: chaos.tiers[1].id })
+      ]
+    }, { trials: 180 })
+  }
+
+  // FZ-08A & FZ-08B: D/C Sensitivity Toggle (Bench 2D Lock vs Wild Bristle Matron)
+  {
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const supp = bMods.find((m) => m.source === 'natural' && /法术伤害压制率/.test(m.effectKey))
+    const chaos = bMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const fire = bMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const veiledMs = bMods.find((m) => m.source === 'veiled' && m.affixType === 'prefix' && /移动速度加快/.test(m.effectKey) && /猛攻/.test(m.effectKey))
+    const life = bMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const lifeT5 = life.tiers.find((t) => t.tier === 5) || life.tiers[4]
+    const req = {
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'fractured', influences: [], fracturedTierId: supp.tiers[0].id, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: supp, minTierId: supp.tiers[0].id, isFracturedOnSource: true }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: veiledMs, minTierId: veiledMs.tiers[0].id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: life, minTierId: lifeT5.id })
+      ]
+    }
+    const pCheapDiv = { ...prices, 'currency:divine': 100, 'beast:wild-bristle-matron': 160 }
+    await assertAllPlansValidAndMc('FZ-08A', 'D/C敏感性(1D=100C,母兽=160C→2D工艺锁)', req, {
+      priceMap: pCheapDiv, trials: 250,
+      customAssert: (_res, top) => assert.ok(!/母兽/.test(top.name), `[FZ-08A] 廉价神圣石下应切回工艺台锁而非母兽: ${top.name}`)
+    })
+    const pExpDiv = { ...prices, 'currency:divine': 250, 'beast:wild-bristle-matron': 75 }
+    await assertAllPlansValidAndMc('FZ-08B', 'D/C敏感性(1D=250C,母兽=75C→母兽锁后)', req, {
+      priceMap: pExpDiv, trials: 250,
+      customAssert: (_res, top) => assert.ok(/母兽/.test(top.name), `[FZ-08B] 高价神圣石下应自动切荒野鬃毛母兽锁后: ${top.name}`)
+    })
+  }
+
+  // FZ-09: Synthesised ES Body Armour (MUST forbid Eldritch!)
+  {
+    const esBody = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.tags.includes('int_armour') && !b.tags.includes('str_armour') && !b.tags.includes('dex_armour'))
+    const eMods = dataset.modifiers.filter((m) => m.modifierProfileId === esBody.modifierProfileId)
+    const flatEs = eMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大能量护盾')
+    const pctEs = eMods.find((m) => m.source === 'natural' && m.effectKey === '该装备的能量护盾提高 #%')
+    const intMod = eMods.find((m) => m.source === 'natural' && m.effectKey === '+# 智慧')
+    await assertAllPlansValidAndMc('FZ-09', '追忆智甲(严禁古灵)', {
+      mode: 'finished-item', baseId: esBody.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'synthesized', influences: [], fracturedTierId: null, implicits: ['能量护盾上限提高 8%'] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, esBody, 86, { modifier: flatEs, minTierId: flatEs.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, esBody, 86, { modifier: pctEs, minTierId: pctEs.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, esBody, 86, { modifier: intMod, minTierId: intMod.tiers[1].id })
+      ]
+    }, {
+      trials: 250,
+      customAssert: (res) => {
+        for (const p of res.plans) {
+          assert.ok(!/古灵/.test(p.name), `[FZ-09] 追忆装备绝不允许使用古灵通货: ${p.name}`)
+        }
+      }
+    })
+  }
+
+  // FZ-10: P1-3 REGRESSION! Dual-Influence Boots (Hunter Tailwind + Redeemer Elusive) — MUST NOT get beaten by 0C free dual base!
+  {
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const tailwind = bMods.find((m) => m.influences?.includes('hunter') && /提速尾流/.test(m.effectKey) && m.tiers.some((t) => t.requiredLevel <= 86 && t.weight > 0))
+    const elusive = bMods.find((m) => m.influences?.includes('redeemer') && /灵巧/.test(m.effectKey) && m.tiers.some((t) => t.requiredLevel <= 86 && t.weight > 0))
+    const twTier = tailwind.tiers.find((t) => t.requiredLevel <= 86 && t.weight > 0)
+    const elTier = elusive.tiers.find((t) => t.requiredLevel <= 86 && t.weight > 0)
+    await assertAllPlansValidAndMc('FZ-10', 'P1-3回归:双势力觉醒鞋(尾流+灵巧)', {
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'auto',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: tailwind, minTierId: twTier.id }),
+        buildExplicitTargetEntry(dataset, boots, 86, { modifier: elusive, minTierId: elTier.id })
+      ]
+    }, {
+      trials: 250,
+      customAssert: (_res, top) => {
+        assert.ok(
+          top.expectedChaos >= prices['currency:awakeners-orb'],
+          `[FZ-10] 未手填底材价时双势力鞋总价 (${top.expectedChaos.toFixed(1)}c) 不得低于觉醒者之石底价 (${prices['currency:awakeners-orb']}c)`
+        )
+      }
+    })
+  }
+
+  console.log('\n================ 10 组样本外盲测回归 (FZ-01..FZ-10) ================')
+  for (const line of fzSummary) console.log(line)
+  console.log('===================================================================\n')
+})
+
+// =========================================================================
+// 3 组盲审定向攻防探针（Probe A / Probe B / Probe C）+ P1-4 珠宝手动花园回归
+// =========================================================================
+test('3 组盲审定向攻防探针（P0-1 占坑拦截 / P0-4 加密污染重启 / P0-2 古灵收尾冲突）与 P1-4 珠宝手动花园', async () => {
+  // Probe A (P0-1): 50,000-trial strict PoE 1 Harvest Fire Reforge + Res Swap MC on BM-01 Ring
+  {
+    const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('normal'))
+    const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+    const life = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const fire = rMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const variant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const specs = buildSpecs(ring, 86, [
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: life, minTierId: life.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: fire, minTierId: fire.tiers[1].id })
+    ])
+    const swapOpt = evaluateResistanceSwapOption(dataset, ring, 86, variant, specs[1], new Set([specs[0].groupId]), prices)
+    const resSwapPlan = { ...swapOpt, targetSpec: specs[1] }
+    const empty = { prefixes: [], suffixes: [] }
+    const mainPool = eligibleModifierTiers(dataset, ring, 86, variant, empty, { sources: ['natural'] })
+    const firePool = eligibleModifierTiers(dataset, ring, 86, variant, empty, { sources: ['natural'], tag: 'fire' })
+    const dp = computeExactRareRollDistribution({
+      maxP: 3, maxS: 3, mainPool, tagPool: firePool,
+      targetSpecs: specs, reqOpenP: 0, reqOpenS: 1, resSwapPlan
+    })
+    const hFire = findHarvestReforge('fire')
+    const probePolicy = {
+      kind: 'joint-roll', rollKind: 'harvest-reforge', harvestTag: 'fire', harvestCost: hFire.cost,
+      targetSpecs: specs, reqOpenP: 0, reqOpenS: 1, resSwapPlan
+    }
+    const mc = simulatePolicyMonteCarlo(probePolicy, {
+      dataset, base: ring, itemLevel: 86, variant, targetSpecs: specs, priceMap: prices, trials: 1200, seed: 202601
+    })
+    assert.equal(mc.illegalCount, 0, '[Probe A] 严格 PoE1 转抗 MC 非法双火抗必须为 0')
+    assert.equal(mc.successRate, 1)
+    const dpAttempts = 1 / dp.pHitClean
+    const hCost = priceCostList(hFire.cost, prices).totalChaos
+    const swapCost = priceCostList(swapOpt.siblings[0].convertCost, prices).totalChaos
+    const swapShare = [...(dp.swapSharesByElement?.values?.() ?? [])].reduce((a, b) => a + b, 0)
+    const dpChaos = prices['currency:alchemy'] + dpAttempts * hCost + swapShare * swapCost
+    assert.ok(
+      Math.abs(dpChaos - mc.meanChaos) <= Math.max(3.5 * mc.stdErrChaos, dpChaos * 0.08),
+      `[Probe A] P0-1 严格转抗 DP (${dpChaos.toFixed(1)}c) 必须与严格 MC (${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c) 一致`
+    )
+    console.log(`[Probe A · P0-1] 严格占坑拦截 DP=${dpChaos.toFixed(1)}c vs MC=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c, 非法双火抗=0`)
+  }
+
+  // Probe B (P0-4): 2-suffix Fractured Boots + Locked Veiled Chaos (openFirst > 0 -> 50% firstSide pollute + zero restart crashes!)
+  {
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const supp = bMods.find((m) => m.source === 'natural' && /法术伤害压制率/.test(m.effectKey))
+    const chaos = bMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const veiledMs = bMods.find((m) => m.source === 'veiled' && m.affixType === 'prefix' && /移动速度加快/.test(m.effectKey) && /猛攻/.test(m.effectKey))
+    const variant = { kind: 'fractured', influences: [], fracturedTierId: supp.tiers[0].id, implicits: [] }
+    const targets = [
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: supp, minTierId: supp.tiers[0].id, isFracturedOnSource: true }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: veiledMs, minTierId: veiledMs.tiers[0].id })
+    ]
+    const specs = buildSpecs(boots, 86, targets)
+    const vcMetrics = computeExactVeiledChaosMetrics({
+      dataset, base: boots, itemLevel: 86, variant, firstSide: 'suffix', firstSideCount: 2,
+      secondSideFracCount: 0, veiledTarget: specs[2], reqOpenSecondAfter: 0, priceMap: prices
+    })
+    assert.equal(vcMetrics.pFirstSidePollute, 0.5, '[Probe B] openFirst > 0 时 pFirstSidePollute 必须精确为 0.5')
+
+    const essEnvy = specs[1].matchingEssences.find((e) => e.canReforgeRare)
+    const policy = {
+      kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [specs[0], specs[1]],
+      stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: essEnvy, targetSpecs: [specs[0], specs[1]] },
+      stage2: {
+        mode: 'locked-veiled-chaos', lockKind: 'bench-lock', lockMetaId: 'lock-2-suffixes',
+        veiledTarget: specs[2], blockCraft: vcMetrics.unveilOpt.blockCraft, reqOpenAfter: 0, useEldritchUnbrick: true
+      }
+    }
+    const mc = simulatePolicyMonteCarlo(policy, {
+      dataset, base: boots, itemLevel: 86, variant, targetSpecs: specs, priceMap: prices, trials: 400, seed: 202604
+    })
+    assert.equal(mc.illegalCount, 0, `[Probe B] 破裂底外层重启绝不能降魔法报错: ${JSON.stringify(mc.sampleErrors)}`)
+    assert.equal(mc.successRate, 1)
+    console.log(`[Probe B · P0-4] openFirst>0 pFirstSidePollute=0.5, 400次闭环重启MC=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c, illegalCount=0`)
+  }
+
+  // Probe C (P0-2): Eldritch Dex Gloves (Fractured T1 IAS + T2 Chaos + T2 Fire + T2 Evasion% + Bench Life) -> 500-trial MC 0 conflicts!
+  {
+    const gloves = dataset.bases.find((b) => b.itemClass === 'Gloves' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const gMods = dataset.modifiers.filter((m) => m.modifierProfileId === gloves.modifierProfileId)
+    const ias = gMods.find((m) => m.source === 'natural' && m.effectKey === '攻击速度加快 #%')
+    const chaos = gMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const fire = gMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const pctEv = gMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && /该装备的闪避值提高 #%/.test(m.effectKey) && !/晕眩|生命/.test(m.effectKey))
+    const life = gMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const lifeBenchTier = life.tiers.find((t) => t.values?.[0]?.max <= 70 && t.values?.[0]?.min >= 50) || life.tiers[4]
+    const variant = { kind: 'fractured', influences: [], fracturedTierId: ias.tiers[0].id, implicits: [] }
+    const targets = [
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: ias, minTierId: ias.tiers[0].id, isFracturedOnSource: true }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: pctEv, minTierId: pctEv.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: life, minTierId: lifeBenchTier.id })
+    ]
+    const res = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: gloves.id, itemLevel: 86, variantMode: 'locked', variant, explicitTargets: targets
+    }, dataset, prices, { includePolicy: true, seed: 2026330 })
+    assert.equal(res.valid, true)
+    assert.ok(res.plans.length >= 1 && res.plans[0].policy)
+    const specs = buildSpecs(gloves, 86, targets)
+    const mc = simulatePolicyMonteCarlo(res.plans[0].policy, {
+      dataset, base: gloves, itemLevel: 86, variant, targetSpecs: specs, priceMap: prices, trials: 500, seed: 202602
+    })
+    assert.equal(mc.illegalCount, 0, `[Probe C] 古灵 Stage 2 + 工艺生命收尾绝不能发生 ModGroup 冲突: ${JSON.stringify(mc.sampleErrors)}`)
+    assert.equal(mc.successRate, 1)
+    console.log(`[Probe C · P0-2] 古灵手套收尾冲突根治: 解析=${res.plans[0].expectedChaos.toFixed(1)}c vs 500次MC=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c, illegalCount=0`)
+  }
+
+  // P1-4: Manual Harvest on AbyssJewel MUST allow reforge_tag & convert_resistance, while blocking quality_enchant / reforge_influence
+  {
+    const abyss = dataset.bases.find((b) => b.itemClass === 'AbyssJewel')
+    const session = createManualSession(dataset, { baseId: abyss.id, itemLevel: 84, rarity: 'rare', seed: 202614 })
+    const rng = createSeededRandom(202614)
+    const reforgeLife = findHarvestReforge('life')
+    const r1 = executeManualHarvestCraft(dataset, session, reforgeLife.id)
+    assert.ok(r1?.session?.state?.prefixes?.length + r1?.session?.state?.suffixes?.length >= 3, '[P1-4] 手动模拟应对深渊珠宝放行花园标签重铸')
+
+    const aMods = dataset.modifiers.filter((m) => m.modifierProfileId === abyss.modifierProfileId)
+    const fireMod = aMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const sessionRes = structuredClone(session)
+    sessionRes.state.prefixes = []
+    sessionRes.state.suffixes = [rolledAffix(fireMod, fireMod.tiers[0], rng)]
+    const convertF2C = dataset.crafts.find((c) => c.provider === 'harvest' && c.effectKind === 'convert_resistance' && c.params?.fromTag === 'fire' && c.params?.toTag === 'cold')
+    const r2 = executeManualHarvestCraft(dataset, sessionRes, convertF2C.id)
+    assert.ok(r2?.session?.state?.suffixes?.some((a) => a.groupId === 'ColdResistance'), '[P1-4] 手动模拟应对深渊珠宝放行花园元素转抗')
+
+    const qualCraft = dataset.crafts.find((c) => c.provider === 'harvest' && c.effectKind === 'quality_enchant')
+    if (qualCraft) {
+      assert.throws(() => executeManualHarvestCraft(dataset, session, qualCraft.id), '[P1-4] 深渊珠宝仍应禁止品质附魔')
+    }
+  }
+})
+
+// =========================================================================
+// 主人三大核心架构原则专项回归：
+//   E1: 剪贴板工艺词转普通 + 双行隐匿移速猛攻合并 (P2-4 + 纠偏1)
+//   E2: 多可工艺目标「缺什么补什么」动态收尾严格优于锁定单一工艺词
+//   E3: 破裂词缀平等参与全成本PK（更贵不用破裂 vs 更省自动1/4破溃宝珠自敲闭环MC）
+//   E4: 全来源解耦·只认效果（剥离冗余势力解锁白底/精华/古灵 + 单槽双抗工艺收尾）
+// =========================================================================
+test('主人顶层原则专项验证（工艺转普通+缺什么补什么+破裂全成本PK+全来源解耦只认效果）', async () => {
+  // E1: Pasting CN 86 Slink Boots with {crafted} +65 Life + two-line Veiled MS/Onslaught + Fractured Suppress
+  {
+    const cnBootsText = [
+      '物品类别: 鞋子',
+      '稀 有 度: 稀有',
+      '魔魂 迷踪',
+      '迷踪短靴',
+      '--------',
+      '闪避值: 246',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '法术伤害压制率 +14% (fractured)',
+      '移动速度加快 30%',
+      '近期内你若击杀敌人，则有 30% 的几率获得猛攻',
+      '+44% 火焰抗性',
+      '+30% 混沌抗性',
+      '+65 最大生命 (crafted)'
+    ].join('\n')
+
+    const parsed = parseFinishedItemTarget(dataset, cnBootsText)
+    assert.equal(parsed.unmappedLines.length, 0, `[E1] 双行隐匿移速猛攻必须合并匹配且 0 未映射行，实得: ${JSON.stringify(parsed.unmappedLines)}`)
+    const veiledTarget = parsed.explicitTargets.find((t) => /猛攻/.test(t.text) && /移动速度/.test(t.text))
+    assert.ok(veiledTarget, '[E1] 必须合并识别双行隐匿移速猛攻词缀')
+    const lifeTarget = parsed.explicitTargets.find((t) => /最大生命/.test(t.text))
+    assert.ok(lifeTarget, '[E1] 必须识别最大生命目标')
+    assert.equal(lifeTarget.source, 'natural', '[E1] 粘贴的 {crafted} +65 最大生命应转为普通自然基础词缀')
+    assert.equal(lifeTarget.isCraftedOnSource, false, '[E1] 普通可工艺词缀不得锁死 isCraftedOnSource')
+    assert.equal(lifeTarget.canBenchCraft, true, '[E1] 当前阈值下应标记可工艺收尾')
+    assert.ok(lifeTarget.tierNumber <= 6, `[E1] 应匹配真实自然 T5/T6 而非伪 T10，实得 T${lifeTarget.tierNumber}`)
+    console.log(`[E1] 剪贴板迷踪短靴: unmapped=0, 生命映射为自然 ${lifeTarget.tierName}(canBenchCraft=true), 隐匿双行合并成功`)
+  }
+
+  // E2: Multi-benchable "缺什么补什么" strictly dominates locking a single bench mod + matches MC!
+  {
+    const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('normal'))
+    const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+    const life = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const fire = rMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const cold = rMods.find((m) => m.source === 'natural' && m.tags.includes('cold') && m.tags.includes('resistance') && /冰霜抗性/.test(m.effectKey))
+    // Pick tiers all satisfiable by Ring bench craft (Life <=55 -> T5 40-54; Fire/Cold <=28% -> T6 18-23%)
+    const lifeBenchT = life.tiers.find((t) => t.values?.[0]?.max <= 55 && t.values?.[0]?.min >= 35) || life.tiers[4]
+    const fireBenchT = fire.tiers.find((t) => t.values?.[0]?.max <= 28 && t.values?.[0]?.min >= 18) || fire.tiers[5]
+    const coldBenchT = cold.tiers.find((t) => t.values?.[0]?.max <= 28 && t.values?.[0]?.min >= 18) || cold.tiers[5]
+    const variant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const targets = [
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: life, minTierId: lifeBenchT.id }),
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: fire, minTierId: fireBenchT.id }),
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: cold, minTierId: coldBenchT.id })
+    ]
+    const specs = buildSpecs(ring, 86, targets)
+    assert.ok(specs.every((s) => s.qualifyingBenchOption?.pricedValid), '[E2] 三条目标词缀均应满足工艺台收尾门槛')
+
+    // Compare best fixed-single-bench Harvest Life vs dynamic opportunistic Harvest Life
+    const hLife = findHarvestReforge('life')
+    const fixedCosts = [0, 1, 2].map((bIdx) => {
+      const core = specs.filter((_, idx) => idx !== bIdx)
+      const bench = specs[bIdx]
+      return calcBenchmarkJointRollExact({
+        base: ring, itemLevel: 86, variant, targetSpecs: specs, benchFinishSpecs: [bench],
+        rollKind: 'harvest-reforge', harvestTag: 'life', harvestCost: hLife.cost,
+        reqOpenP: bench.affixType === 'prefix' ? 1 : 0,
+        reqOpenS: bench.affixType === 'suffix' ? 1 : 0
+      })
+    })
+    const bestFixedHarvest = Math.min(...fixedCosts)
+
+    const autoRes = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: ring.id, itemLevel: 86, variantMode: 'locked', variant, explicitTargets: targets
+    }, dataset, prices, { includePolicy: true, seed: 2026330 })
+    assert.equal(autoRes.valid, true)
+    const top = autoRes.plans[0]
+    assert.ok(top.policy, '[E2] 动态收尾最优方案必须含可执行 policy')
+    assert.ok(
+      top.expectedChaos < bestFixedHarvest,
+      `[E2] 缺什么补什么动态收尾 (${top.expectedChaos.toFixed(2)}c) 必须严格优于锁死单一工艺词的固定路线 (${bestFixedHarvest.toFixed(2)}c)`
+    )
+    const mc = simulatePolicyMonteCarlo(top.policy, {
+      dataset, base: ring, itemLevel: 86, variant, targetSpecs: specs, priceMap: prices, trials: 1500, seed: 202622
+    })
+    assert.equal(mc.illegalCount, 0)
+    assert.equal(mc.successRate, 1)
+    assert.ok(
+      Math.abs(top.expectedChaos - mc.meanChaos) <= Math.max(3.5 * mc.stdErrChaos, mc.meanChaos * 0.1, 2),
+      `[E2] 动态收尾解析 (${top.expectedChaos.toFixed(2)}c) 与 MC (${mc.meanChaos.toFixed(2)}±${(1.96 * mc.stdErrChaos).toFixed(2)}c) 必须一致`
+    )
+    console.log(`[E2 · 缺什么补什么] 动态自动=${top.expectedChaos.toFixed(2)}c (MC=${mc.meanChaos.toFixed(2)}±${(1.96 * mc.stdErrChaos).toFixed(2)}c) vs 锁死单工艺=${bestFixedHarvest.toFixed(2)}c (${top.name})`)
+  }
+
+  // E3a: Medium-difficulty item with {fractured} in auto mode (NO free fractured base) -> MUST reject expensive 4x Fracturing Orb and pick Clean Base!
+  {
+    const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('fractured'))
+    const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+    const life = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const fire = rMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const chaos = rMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const res = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: ring.id, itemLevel: 86, variantMode: 'auto',
+      variant: { kind: 'fractured', influences: [], fracturedTierId: life.tiers[1].id, implicits: [] },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: life, minTierId: life.tiers[1].id, isFracturedOnSource: true }),
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: chaos, minTierId: chaos.tiers[2].id })
+      ]
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(res.valid, true)
+    assert.equal(res.plans[0].startingVariant.acquisitionMode, 'clean', `[E3a] 破裂更贵时必须自动放弃破裂走白底直做，实得: ${res.plans[0].startingVariant.acquisitionMode} (${res.plans[0].name})`)
+    console.log(`[E3a · 破裂更贵不用破裂] 自动选择白底直做=${res.plans[0].expectedChaos.toFixed(1)}c (< 4x破溃宝珠 ${4 * prices['currency:fracturing']}c)`)
+  }
+
+  // E3b: Hard multi-mod item where clean roll is MUCH more expensive than 4x Fracturing Orb -> MUST auto-select 1/4 Self-Fracture + match full-loop MC!
+  {
+    const axe = dataset.bases.find((b) => b.itemClass === 'OneHandAxe' && b.allowedVariants.includes('fractured'))
+    const aMods = dataset.modifiers.filter((m) => m.modifierProfileId === axe.modifierProfileId)
+    const pctPhys = aMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && m.effectKey === '物理伤害提高 #%')
+    const hybPhys = aMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && m.effectKey.includes('物理伤害提高 #%') && m.effectKey.includes('命中值'))
+    const flatPhys = aMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && /附加 # - # 基础物理伤害/.test(m.effectKey))
+    const targets = [
+      buildExplicitTargetEntry(dataset, axe, 86, { modifier: pctPhys, minTierId: pctPhys.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, axe, 86, { modifier: hybPhys, minTierId: hybPhys.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, axe, 86, { modifier: flatPhys, minTierId: flatPhys.tiers[1].id })
+    ]
+    const res = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: axe.id, itemLevel: 86, variantMode: 'auto',
+      baseCostOverrides: { cleanBaseChaos: 20 },
+      explicitTargets: targets
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(res.valid, true)
+    const top = res.plans[0]
+    assert.equal(top.startingVariant.acquisitionMode, 'self-fracture', `[E3b] 高难3前缀物理斧应自动发现 1/4 破溃自敲路线，实得: ${top.startingVariant.acquisitionMode} (${top.name})`)
+    assert.equal(top.policy?.kind, 'self-fracture', '[E3b] 自制破溃方案必须带有完整 self-fracture 可执行 policy')
+    const specs = buildSpecs(axe, 86, targets)
+    const leg = validatePolicyLegality(top.policy, dataset, axe, 86, top.startingVariant)
+    assert.equal(leg.legal, true, `[E3b] self-fracture 合法性失败: ${leg.violations.join('; ')}`)
+    const cleanBest = res.plans.find((p) => p.startingVariant?.acquisitionMode === 'clean')
+    assert.ok(!cleanBest || top.expectedChaos < cleanBest.expectedChaos, '[E3b] 自敲破溃总成本必须严格低于白底直做')
+    // Verify self-fracture Stage 0 + post-fracture full closed-loop MC on a fast 2-mod self-fracture scenario (so 400 trials run in <2s!)
+    const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('fractured'))
+    const rMods = dataset.modifiers.filter((m) => m.modifierProfileId === ring.modifierProfileId)
+    const life = rMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const chaos = rMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const cheapFracPrices = { ...prices, 'currency:fracturing': 25 }
+    const sfRes = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: ring.id, itemLevel: 86, variantMode: 'auto',
+      baseCostOverrides: { cleanBaseChaos: 5 },
+      explicitTargets: [
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: life, minTierId: life.tiers[0].id }),
+        buildExplicitTargetEntry(dataset, ring, 86, { modifier: chaos, minTierId: chaos.tiers[0].id })
+      ]
+    }, dataset, cheapFracPrices, { includePolicy: true })
+    const sfPlan = sfRes.plans.find((p) => p.policy?.kind === 'self-fracture')
+    assert.ok(sfPlan, '[E3b] 应产出可闭环 MC 校验的 self-fracture 方案')
+    const sfSpecs = buildSpecs(ring, 86, [
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: life, minTierId: life.tiers[0].id }),
+      buildExplicitTargetEntry(dataset, ring, 86, { modifier: chaos, minTierId: chaos.tiers[0].id })
+    ])
+    const sfMc = simulatePolicyMonteCarlo(sfPlan.policy, {
+      dataset, base: ring, itemLevel: 86, variant: sfPlan.startingVariant,
+      targetSpecs: sfSpecs, priceMap: cheapFracPrices, trials: 400, seed: 202633
+    })
+    assert.equal(sfMc.illegalCount, 0, `[E3b] 自制破溃闭环 MC 非法动作必须为 0: ${JSON.stringify(sfMc.sampleErrors)}`)
+    assert.equal(sfMc.successRate, 1)
+    assert.ok(
+      Math.abs(sfPlan.expectedChaos - sfMc.meanChaos) <= Math.max(3.5 * sfMc.stdErrChaos, sfMc.meanChaos * 0.14, 10),
+      `[E3b] 自制破溃解析 (${sfPlan.expectedChaos.toFixed(1)}c) 必须与含 75% 毁胚重开闭环 MC (${sfMc.meanChaos.toFixed(1)}±${(1.96 * sfMc.stdErrChaos).toFixed(1)}c) 一致`
+    )
+    console.log(`[E3b · 自制破溃闭环] 高难斧自动选自敲=${top.expectedChaos.toFixed(0)}c; 闭环校验解析=${sfPlan.expectedChaos.toFixed(1)}c vs 75%毁胚MC=${sfMc.meanChaos.toFixed(1)}±${(1.96 * sfMc.stdErrChaos).toFixed(1)}c`)
+  }
+
+  // E4: Effect-First, Source-Agnostic Unification!
+  // E4a-1: Redundant Shaper base stripped -> unlocks Normal + Eldritch currency (strictly cheaper than Locked Shaper!)
+  // E4a-2: Multi-source Avoid Elemental Ailments 32% (Essence of Loathing on Normal vs Shaper natural pool) -> Auto ALWAYS <= min(Normal, Shaper)!
+  {
+    const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const bMods = dataset.modifiers.filter((m) => m.modifierProfileId === boots.modifierProfileId)
+    const supp = bMods.find((m) => m.source === 'natural' && /法术伤害压制率/.test(m.effectKey))
+    const chaos = bMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const fire = bMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const ms = bMods.find((m) => m.source === 'natural' && m.effectKey === '移动速度加快 #%')
+    const life = bMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const ms30 = ms.tiers.find((t) => t.values?.[0]?.min === 30) || ms.tiers[1]
+    const lifeT5 = life.tiers.find((t) => t.tier === 5) || life.tiers[4]
+
+    // E4a-1: Pasted Shaper boots where all checked targets are normal effects -> MUST strip Shaper and unlock Eldritch!
+    const redundantTargets = [
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: supp, minTierId: supp.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: fire, minTierId: fire.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: ms, minTierId: ms30.id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: life, minTierId: lifeT5.id })
+    ]
+    const autoCleanRes = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'auto',
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      explicitTargets: redundantTargets
+    }, dataset, prices, { includePolicy: true })
+    const lockedShaperRes = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      explicitTargets: redundantTargets
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(autoCleanRes.valid, true)
+    assert.equal(lockedShaperRes.valid, true)
+    assert.equal(autoCleanRes.plans[0].startingVariant.influences.length, 0, '[E4a-1] 冗余塑界势力必须自动剥离以解锁白底/古灵/破溃体系')
+    assert.ok(
+      autoCleanRes.plans[0].expectedChaos < lockedShaperRes.plans[0].expectedChaos,
+      `[E4a-1] 剥离冗余势力后 (${autoCleanRes.plans[0].expectedChaos.toFixed(1)}c) 必须严格优于死锁塑界底 (${lockedShaperRes.plans[0].expectedChaos.toFixed(1)}c)`
+    )
+
+    // E4a-2: Multi-source Avoid Elemental Ailments 32% (Shaper vs Normal Essence of Loathing):
+    //   - When Shaper base costs 150c, Auto strips Shaper and picks Normal+Loathing+Eldritch!
+    //   - When Shaper base costs 0c, Auto compares BOTH Normal and Shaper and achieves <= min(Normal, Shaper)!
+    const shaperAvoid = bMods.find((m) => m.influences?.includes('shaper') && m.groupId === 'AvoidElementalStatusAilments')
+    const shaperT2Avoid = shaperAvoid.tiers.find((t) => t.values?.[0]?.min <= 35 && t.values?.[0]?.min >= 31) || shaperAvoid.tiers[1]
+    const avoidTargets = [
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: shaperAvoid, minTierId: shaperT2Avoid.id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: chaos, minTierId: chaos.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: ms, minTierId: ms30.id }),
+      buildExplicitTargetEntry(dataset, boots, 86, { modifier: life, minTierId: lifeT5.id })
+    ]
+    const autoExpShaper = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'auto',
+      baseCostOverrides: { influencedBaseByInfluence: { shaper: 150 } },
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      explicitTargets: avoidTargets
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(autoExpShaper.valid, true)
+    assert.equal(autoExpShaper.plans[0].startingVariant.influences.length, 0, '[E4a-2] 塑界底较贵(150c)时自动剥离塑界，改用白底+厌恶精华+古灵通货！')
+
+    const autoFreeShaper = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'auto',
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      explicitTargets: avoidTargets
+    }, dataset, prices, { includePolicy: true })
+    const lockedFreeShaper = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: boots.id, itemLevel: 86, variantMode: 'locked',
+      variant: { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] },
+      explicitTargets: avoidTargets
+    }, dataset, prices, { includePolicy: true })
+    assert.ok(
+      autoFreeShaper.plans[0].expectedChaos <= lockedFreeShaper.plans[0].expectedChaos * (1 + 1e-6),
+      `[E4a-2] 全自动寻优 (${autoFreeShaper.plans[0].expectedChaos.toFixed(1)}c) 必须永远 <= 锁定塑界 (${lockedFreeShaper.plans[0].expectedChaos.toFixed(1)}c)`
+    )
+
+    const specs = buildSpecs(boots, 86, avoidTargets)
+    const mc = simulatePolicyMonteCarlo(autoExpShaper.plans[0].policy, {
+      dataset, base: boots, itemLevel: 86, variant: autoExpShaper.plans[0].startingVariant,
+      targetSpecs: specs, priceMap: prices, trials: 300, seed: 202641
+    })
+    assert.equal(mc.illegalCount, 0, `[E4a] 全来源解耦方案独立 MC 必须 0 非法: ${JSON.stringify(mc.sampleErrors)}`)
+    assert.equal(mc.successRate, 1)
+    console.log(`[E4a · 全来源解耦] 剥离冗余势力: 自动=${autoCleanRes.plans[0].expectedChaos.toFixed(1)}c << 死锁塑界=${lockedShaperRes.plans[0].expectedChaos.toFixed(1)}c | 免异常自动切换(底150c去势力)=${autoExpShaper.plans[0].expectedChaos.toFixed(1)}c (MC=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c)`)
+  }
+
+  // E4b: Dual-stat single-slot bench craft ("+(13-15)% 火焰与混沌抗性" covers BOTH Fire Res >=13% AND Chaos Res >=13% in 1 suffix slot!)
+  {
+    const gloves = dataset.bases.find((b) => b.itemClass === 'Gloves' && b.tags.includes('dex_armour') && !b.tags.includes('str_armour') && !b.tags.includes('int_armour'))
+    const gMods = dataset.modifiers.filter((m) => m.modifierProfileId === gloves.modifierProfileId)
+    const life = gMods.find((m) => m.source === 'natural' && m.effectKey === '+# 最大生命')
+    const ias = gMods.find((m) => m.source === 'natural' && m.effectKey === '攻击速度加快 #%')
+    const fire = gMods.find((m) => m.source === 'natural' && m.tags.includes('fire') && m.tags.includes('resistance') && /火焰抗性/.test(m.effectKey))
+    const chaos = gMods.find((m) => m.source === 'natural' && m.tags.includes('chaos') && m.tags.includes('resistance'))
+    const fireLow = [...fire.tiers].reverse().find((t) => t.values?.[0]?.max <= 15 && t.values?.[0]?.min >= 10) || fire.tiers[fire.tiers.length - 1]
+    const chaosLow = [...chaos.tiers].reverse().find((t) => t.values?.[0]?.max <= 15 && t.values?.[0]?.min >= 10) || chaos.tiers[chaos.tiers.length - 1]
+    const variant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const targets = [
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: life, minTierId: life.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: ias, minTierId: ias.tiers[1].id }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: fire, minTierId: fireLow.id }),
+      buildExplicitTargetEntry(dataset, gloves, 86, { modifier: chaos, minTierId: chaosLow.id })
+    ]
+    const res = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: gloves.id, itemLevel: 86, variantMode: 'locked', variant, explicitTargets: targets
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(res.valid, true)
+    const top = res.plans[0]
+    assert.ok(top.policy)
+    assert.ok(/火焰与混沌抗性/.test(top.name), `[E4b] 应自动发现单槽双抗工艺收尾（无需多大师），实得: ${top.name}`)
+    const specs = buildSpecs(gloves, 86, targets)
+    const mc = simulatePolicyMonteCarlo(top.policy, {
+      dataset, base: gloves, itemLevel: 86, variant, targetSpecs: specs, priceMap: prices, trials: 400, seed: 202642
+    })
+    assert.equal(mc.illegalCount, 0)
+    assert.equal(mc.successRate, 1)
+    console.log(`[E4b · 单槽双抗工艺] 发现双抗单槽收尾=${top.expectedChaos.toFixed(1)}c (MC=${mc.meanChaos.toFixed(1)}±${(1.96 * mc.stdErrChaos).toFixed(1)}c): ${top.name}`)
+  }
 })

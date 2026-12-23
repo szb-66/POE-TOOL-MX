@@ -217,7 +217,7 @@
             </b>
           </div>
           <div v-if="confidenceText" class="overview-item">
-            <small>95% 置信区间</small>
+            <small>{{ isExactAnalytical ? '求解精度' : '95% 置信区间' }}</small>
             <b>{{ confidenceText }}</b>
           </div>
         </div>
@@ -268,8 +268,19 @@
                   {{ cleanCraftDisplayText(stage.actionSummary) }}
                 </p>
 
-                <!-- Per-attempt material badges -->
-                <div v-if="stage.costsPerAttempt?.length" class="attempt-costs-row">
+                <!-- Per-attempt material badges OR Adaptive MDP expected resource overview (P2-2) -->
+                <div v-if="stage.isAdaptivePolicy && stage.stageResources?.length" class="attempt-costs-row">
+                  <small class="attempt-label">阶段组合策略期望耗材：</small>
+                  <span
+                    v-for="(cost, cIdx) in stage.stageResources"
+                    :key="`${cost.resourceId}:${cIdx}`"
+                    class="attempt-cost-chip"
+                  >
+                    <img :src="resolveResourceIcon(cost.resourceId)" alt="" class="res-icon" />
+                    <span>{{ formatExpectedQuantity(cost.amount) }}× {{ cleanCraftDisplayText(cost.resourceName || cost.resourceId) }}</span>
+                  </span>
+                </div>
+                <div v-else-if="stage.costsPerAttempt?.length" class="attempt-costs-row">
                   <small class="attempt-label">单次操作消耗：</small>
                   <span
                     v-for="(cost, cIdx) in stage.costsPerAttempt"
@@ -498,9 +509,28 @@ const unpricedLabels = computed(() => {
   return out
 })
 
+const isExactAnalytical = computed(() => {
+  const ci = selectedPlan.value?.expectedChaosConfidence95
+  if (!ci) return false
+  if (Array.isArray(ci) && ci.length === 2) {
+    return Math.abs(Number(ci[0]) - Number(ci[1])) < 1e-6
+  }
+  if (typeof ci === 'object') {
+    const low = ci.low ?? ci.lower ?? ci.min
+    const high = ci.high ?? ci.upper ?? ci.max
+    if (Number.isFinite(Number(low)) && Number.isFinite(Number(high))) {
+      return Math.abs(Number(low) - Number(high)) < 1e-6
+    }
+  }
+  return false
+})
+
 const confidenceText = computed(() => {
   const ci = selectedPlan.value?.expectedChaosConfidence95
   if (!ci) return ''
+  if (isExactAnalytical.value) {
+    return '精确解析解（无抽样误差）'
+  }
   if (Array.isArray(ci) && ci.length === 2 && Number.isFinite(Number(ci[0])) && Number.isFinite(Number(ci[1]))) {
     return `${formatPrimaryPrice(ci[0], dcRate.value)} ~ ${formatPrimaryPrice(ci[1], dcRate.value)}`
   }

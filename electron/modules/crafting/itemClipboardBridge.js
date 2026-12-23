@@ -530,10 +530,37 @@ function matchBenchMetaCraft(line) {
   return null
 }
 
+const TWO_LINE_TEMPLATE_ALIASES = [
+  {
+    // CN clipboard / PoB veiled boots Movement Speed + Onslaught phrasing variants
+    match: /^移动速度加快\s*#%\n(?:近期内你若击杀敌人|击败敌人时).*?#%.*?获得.*?猛攻/,
+    canonical: '移动速度加快 #%\n击败敌人时有 #% 的几率获得 # 秒猛攻状态'
+  },
+  {
+    match: /^#% increased movement speed\n.*?#% chance to gain onslaught.*$/i,
+    canonical: '移动速度加快 #%\n击败敌人时有 #% 的几率获得 # 秒猛攻状态'
+  },
+  {
+    match: /^移动速度加快\s*#%\n.*?#%.*?避免.*?冰缓/,
+    canonical: '移动速度加快 #%\n#% 几率避免被冰缓'
+  },
+  {
+    match: /^移动速度加快\s*#%\n若你近期内没有被击中.*?移动速度加快\s*#%/,
+    canonical: '移动速度加快 #%\n若你近期内没有被击中，则移动速度加快 #%'
+  }
+]
+
 function lookupTemplateCandidates(map, rawText, targetLanguage) {
   const directKey = normalizeTemplate(rawText, false)
   const direct = map.get(directKey)
   if (direct?.length) return { candidates: direct, usedTranslation: false }
+
+  for (const alias of TWO_LINE_TEMPLATE_ALIASES) {
+    if (alias.match.test(directKey)) {
+      const aliased = map.get(alias.canonical)
+      if (aliased?.length) return { candidates: aliased, usedTranslation: false }
+    }
+  }
 
   const translated = translateAffixPattern(rawText, targetLanguage)
   if (translated && translated !== rawText) {
@@ -1055,17 +1082,19 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   for (let i = 0; i < rawSpecs.length; i += 1) {
     const spec = rawSpecs[i]
 
-    // Try combining adjacent plain lines into a 2-line hybrid modifier first
+    // P2-4 FIX: Try combining adjacent single lines into a 2-line hybrid / veiled modifier first
+    // (works whether affixType is unknown OR both lines share the same side!)
     if (
       spec.lines.length === 1 &&
       i + 1 < rawSpecs.length &&
       rawSpecs[i + 1].lines.length === 1 &&
       spec.crafted === rawSpecs[i + 1].crafted &&
       spec.fractured === rawSpecs[i + 1].fractured &&
-      !spec.affixType && !rawSpecs[i + 1].affixType
+      spec.affixType === rawSpecs[i + 1].affixType
     ) {
       const combinedSpec = {
         ...spec,
+        veiled: Boolean(spec.veiled || rawSpecs[i + 1].veiled),
         text: `${spec.text}\n${rawSpecs[i + 1].text}`,
         lines: [spec.text, rawSpecs[i + 1].text]
       }

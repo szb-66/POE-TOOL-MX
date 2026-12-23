@@ -423,6 +423,61 @@ export function normalizeStatEffectKey(text) {
     .toLowerCase()
 }
 
+const DUAL_STAT_TEMPLATE_EXPANSIONS = Object.freeze({
+  '#% 火焰与冰霜抗性': ['#% 火焰抗性', '#% 冰霜抗性'],
+  '#% 冰霜与闪电抗性': ['#% 冰霜抗性', '#% 闪电抗性'],
+  '#% 火焰与闪电抗性': ['#% 火焰抗性', '#% 闪电抗性'],
+  '#% 火焰与混沌抗性': ['#% 火焰抗性', '#% 混沌抗性'],
+  '#% 冰霜与混沌抗性': ['#% 冰霜抗性', '#% 混沌抗性'],
+  '#% 闪电与混沌抗性': ['#% 闪电抗性', '#% 混沌抗性'],
+  '#% 全元素抗性': ['#% 火焰抗性', '#% 冰霜抗性', '#% 闪电抗性'],
+  '# 力量和敏捷': ['# 力量', '# 敏捷'],
+  '# 力量与敏捷': ['# 力量', '# 敏捷'],
+  '# 力量和智慧': ['# 力量', '# 智慧'],
+  '# 力量与智慧': ['# 力量', '# 智慧'],
+  '# 敏捷与智慧': ['# 敏捷', '# 智慧'],
+  '# 敏捷和智慧': ['# 敏捷', '# 智慧'],
+  '# 全属性': ['# 力量', '# 敏捷', '# 智慧']
+})
+
+export function expandDualStatEffects(text, values = []) {
+  const tpl = normalizeStatEffectKey(text)
+  const expanded = DUAL_STAT_TEMPLATE_EXPANSIONS[tpl]
+  if (!expanded || !Array.isArray(values) || values.length !== 1) return []
+  return expanded.map((effectTemplate) => ({
+    effectTemplate,
+    values
+  }))
+}
+
+export function findDualStatBenchCraftsForPair(dataset, base, itemLevel, specA, specB, priceMap = {}) {
+  if (!base || !specA || !specB || specA.affixType !== specB.affixType) return []
+  const matches = []
+  for (const mod of (dataset.modifiers ?? [])) {
+    if (mod.affixType !== specA.affixType || !mod.craftedOptions?.length) continue
+    for (const option of mod.craftedOptions) {
+      if (Number(option.requiredLevel || 1) > itemLevel) continue
+      if (!craftedOptionMatchesBase(option, base)) continue
+      const comps = expandDualStatEffects(option.text, option.values)
+      if (!comps.length) continue
+      const satA = comps.some((c) => c.effectTemplate === specA.effectTemplate && valuesMeetThreshold(c.values, specA.requiredValues))
+      const satB = comps.some((c) => c.effectTemplate === specB.effectTemplate && valuesMeetThreshold(c.values, specB.requiredValues))
+      if (!satA || !satB) continue
+      const cost = sumCosts([option.cost])
+      const priced = priceCostList(cost, priceMap)
+      matches.push({
+        modifier: mod,
+        option,
+        cost,
+        chaosCost: priced.valid ? priced.totalChaos : Infinity,
+        pricedValid: priced.valid
+      })
+    }
+  }
+  matches.sort((a, b) => a.chaosCost - b.chaosCost || (a.option.tier - b.option.tier))
+  return matches
+}
+
 export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, priceMap = {}) {
   const aspectId = String(target?.goalId || target?.modifierId || target?.minTierId || '')
   if (aspectId.startsWith('beast-aspect:')) {
@@ -441,12 +496,16 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       aspectRecipe: recipe,
       affixType: 'suffix',
       groupId: 'beast-aspect',
+      equivalentGroupIds: ['beast-aspect'],
       name: recipe.label,
       tierName: `等级 ${recipe.level}`,
       text: recipe.effect,
       requiredValues: [{ min: recipe.level, max: recipe.level }],
       effectTemplate: normalizeStatEffectKey(recipe.effect),
       influences: [],
+      optionalInfluences: [],
+      alternativeInfluences: [],
+      canSatisfyWithoutInfluence: true,
       tags: ['aspect'],
       isElevated: false,
       isVeiledOnly: false,
@@ -454,70 +513,112 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       isCraftedOnSource: false,
       qualifyingBenchOption: null,
       matchingEssences: [],
+      providerChannels: ['野兽'],
       modifier: null,
+      canonicalNaturalModifier: null,
       requiredTier: null
     }
   }
 
-  const modifier = findModifierById(dataset, target?.modifierId)
+  const rawModifier = findModifierById(dataset, target?.modifierId)
     ?? findModifierByGoalId(dataset, target?.goalId)
     ?? (target?.minTierId ? findTierById(dataset, target.minTierId)?.modifier : null)
-  if (!modifier) return null
+  if (!rawModifier) return null
 
-  const requiredTier = modifier.tiers.find((entry) => entry.id === target.minTierId)
-    ?? modifier.craftedOptions?.find((entry) => entry.id === target.minTierId || entry.optionId === target.minTierId)
-    ?? modifier.tiers[0]
+  const scopedMods = base ? scopedModifiersForBase(dataset, base) : (dataset.modifiers ?? [])
+  const rawTpl = normalizeStatEffectKey(rawModifier.effectKey || rawModifier.tiers?.[0]?.text || rawModifier.craftedOptions?.[0]?.text)
+  let requiredTier = rawModifier.tiers.find((entry) => entry.id === target.minTierId)
+    ?? rawModifier.craftedOptions?.find((entry) => entry.id === target.minTierId || entry.optionId === target.minTierId)
+    ?? null
+  if (!requiredTier && target?.minTierId) {
+    const byId = findTierById(dataset, target.minTierId)
+    if (byId?.tier) {
+      requiredTier = byId.tier
+    } else {
+      for (const cand of (dataset.modifiers ?? [])) {
+        if (cand.affixType !== rawModifier.affixType || !cand.craftedOptions?.length) continue
+        const foundOpt = cand.craftedOptions.find((entry) => entry.id === target.minTierId || entry.optionId === target.minTierId)
+        if (foundOpt) {
+          requiredTier = foundOpt
+          break
+        }
+      }
+    }
+  }
+  if (!requiredTier) requiredTier = rawModifier.tiers[0] ?? rawModifier.craftedOptions?.[0] ?? null
   if (!requiredTier) return null
 
   const requiredValues = structuredClone(requiredTier.values ?? [])
-  const effectTemplate = normalizeStatEffectKey(modifier.effectKey || requiredTier.text)
+  const effectTemplate = normalizeStatEffectKey(rawModifier.effectKey || requiredTier.text) || rawTpl
+  const tierOwnerMod = (target?.minTierId && findTierById(dataset, target.minTierId)?.modifier) || rawModifier
   const isElevated = Boolean(
-    modifier.influences?.length
+    tierOwnerMod.influences?.length
     && requiredTier.tier === 1
     && Number(requiredTier.weight) === 0
     && DOMINANCE_ITEM_CLASSES.includes(base?.itemClass)
   )
 
-  // Find cheapest qualifying bench craft option across this modifier or same-effect crafted modifiers
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+
+  // Effect-First Discovery: find ALL modifiers on this base providing the exact same effectTemplate across ALL sources!
+  const sameEffectMods = scopedMods.filter((cand) => {
+    if (cand.affixType !== rawModifier.affixType) return false
+    const candTpl = normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text || cand.craftedOptions?.[0]?.text)
+    return cand.goalId === rawModifier.goalId || candTpl === effectTemplate
+  })
+
+  // Find cheapest qualifying bench craft option (exact same effect OR dual-stat bench craft providing this effect!)
   const benchCandidates = []
-  const collectBench = (mod) => {
+  const seenBenchKey = new Set()
+  const collectBench = (mod, isDualMatch = false) => {
     for (const option of mod.craftedOptions ?? []) {
       if (Number(option.requiredLevel || 1) > itemLevel) continue
       if (base && !craftedOptionMatchesBase(option, base)) continue
-      if (!valuesMeetThreshold(option.values, requiredValues)) continue
+      const key = `${mod.id}:${option.id || option.optionId || option.text}`
+      if (seenBenchKey.has(key)) continue
+      let ok = false
+      if (!isDualMatch) {
+        ok = valuesMeetThreshold(option.values, requiredValues)
+      } else {
+        const comps = expandDualStatEffects(option.text, option.values)
+        ok = comps.some((c) => c.effectTemplate === effectTemplate && valuesMeetThreshold(c.values, requiredValues))
+      }
+      if (!ok) continue
+      seenBenchKey.add(key)
       const priced = priceCostList(option.cost, priceMap)
       benchCandidates.push({
         modifier: mod,
         option,
         cost: sumCosts([option.cost]),
         chaosCost: priced.valid ? priced.totalChaos : Infinity,
-        pricedValid: priced.valid
+        pricedValid: priced.valid,
+        isDualMatch
       })
     }
   }
-  const scopedMods = base ? scopedModifiersForBase(dataset, base) : (dataset.modifiers ?? [])
-  collectBench(modifier)
+  collectBench(rawModifier, false)
   for (const other of (dataset.modifiers ?? [])) {
-    if (other === modifier || other.affixType !== modifier.affixType || !other.craftedOptions?.length) continue
-    if (normalizeStatEffectKey(other.effectKey || other.tiers?.[0]?.text) !== effectTemplate) continue
-    collectBench(other)
+    if (other === rawModifier || other.affixType !== rawModifier.affixType || !other.craftedOptions?.length) continue
+    const otherTpl = normalizeStatEffectKey(other.effectKey || other.tiers?.[0]?.text || other.craftedOptions?.[0]?.text)
+    if (otherTpl === effectTemplate) {
+      collectBench(other, false)
+    } else if (DUAL_STAT_TEMPLATE_EXPANSIONS[otherTpl]?.includes(effectTemplate)) {
+      collectBench(other, true)
+    }
   }
-  benchCandidates.sort((a, b) => a.chaosCost - b.chaosCost || (a.option.tier - b.option.tier))
+  benchCandidates.sort((a, b) => {
+    if (a.isDualMatch !== b.isDualMatch) return a.isDualMatch ? 1 : -1
+    return a.chaosCost - b.chaosCost || (a.option.tier - b.option.tier)
+  })
   const qualifyingBenchOption = benchCandidates[0] || null
 
-  // Find matching essences that guarantee this target stat at >= requiredValues
+  // Find ALL matching essences on this base (ALWAYS check normal base — never restrict by source influence!)
   const matchingEssences = []
   if (base) {
-    const laxVariant = {
-      kind: modifier.influences?.length ? 'influenced' : 'normal',
-      influences: modifier.influences ?? [],
-      fracturedTierId: null,
-      implicits: []
-    }
     for (const essMod of scopedMods) {
-      if (essMod.source !== 'essence' || essMod.affixType !== modifier.affixType) continue
-      if (!modifierMatchesBase(essMod, base, laxVariant)) continue
-      const sameMod = essMod.goalId === modifier.goalId || normalizeStatEffectKey(essMod.effectKey || essMod.tiers?.[0]?.text) === effectTemplate
+      if (essMod.source !== 'essence' || essMod.affixType !== rawModifier.affixType) continue
+      if (!modifierMatchesBase(essMod, base, normalVariant)) continue
+      const sameMod = essMod.goalId === rawModifier.goalId || normalizeStatEffectKey(essMod.effectKey || essMod.tiers?.[0]?.text) === effectTemplate
       if (!sameMod) continue
       for (const tier of essMod.tiers ?? []) {
         if (!tier.sourceItem) continue
@@ -545,43 +646,65 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     })
   }
 
-  // Check if any natural/influenced/delve modifier can roll this effect at >= requiredValues
-  let hasNaturalRoll = false
-  let naturalWeight = 0
-  let totalSidePoolWeight = 0
-  const checkVariant = {
-    kind: modifier.influences?.length ? 'influenced' : 'normal',
-    influences: modifier.influences ?? [],
-    fracturedTierId: null,
-    implicits: []
-  }
+  // Scan ALL natural / delve / influenced pools independently to separate:
+  // (1) Non-influenced natural/delve fulfillment (works on clean/fractured/eldritch bases!)
+  // (2) Influenced fulfillment by influence (discovers alternative influences too!)
+  let hasNonInfluencedNatural = false
+  let nonInfluencedWeight = 0
+  let totalNormalSideWeight = 0
+  let canonicalNaturalModifier = null
+  const qualifyingInfluenceSet = new Set()
+  const influencedWeightByInf = new Map()
+
   if (base) {
     for (const cand of scopedMods) {
-      if (cand.affixType !== modifier.affixType) continue
+      if (cand.affixType !== rawModifier.affixType) continue
       if (!['natural', 'delve'].includes(cand.source)) continue
-      if (!modifierCanSpawn(cand, base, itemLevel, checkVariant)) continue
+      const candInfs = cand.influences ?? []
       const candTpl = normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text)
-      const sameStat = cand.goalId === modifier.goalId || candTpl === effectTemplate
-      for (const tier of cand.tiers ?? []) {
-        if (tier.requiredLevel <= itemLevel && tier.weight > 0) {
-          totalSidePoolWeight += tier.weight
-          if (sameStat && valuesMeetThreshold(tier.values, requiredValues)) {
-            hasNaturalRoll = true
-            naturalWeight += tier.weight
+      const sameStat = cand.goalId === rawModifier.goalId || candTpl === effectTemplate
+
+      if (candInfs.length === 0) {
+        if (!modifierCanSpawn(cand, base, itemLevel, normalVariant)) continue
+        for (const tier of cand.tiers ?? []) {
+          if (tier.requiredLevel <= itemLevel && tier.weight > 0) {
+            totalNormalSideWeight += tier.weight
+            if (sameStat && valuesMeetThreshold(tier.values, requiredValues)) {
+              hasNonInfluencedNatural = true
+              nonInfluencedWeight += tier.weight
+              if (cand.source === 'natural' && !canonicalNaturalModifier) {
+                canonicalNaturalModifier = cand
+              }
+            }
+          }
+        }
+      } else if (sameStat) {
+        for (const inf of candInfs) {
+          const infVar = { kind: 'influenced', influences: [inf], fracturedTierId: null, implicits: [] }
+          if (!modifierCanSpawn(cand, base, itemLevel, infVar)) continue
+          for (const tier of cand.tiers ?? []) {
+            const elevOk = isElevated && tier.tier === 1 && Number(tier.weight) === 0
+              && (cand.tiers ?? []).some((t2) => t2.tier === 2 && t2.requiredLevel <= itemLevel)
+            if ((tier.requiredLevel <= itemLevel && tier.weight > 0) || elevOk) {
+              if (valuesMeetThreshold(tier.values, requiredValues)) {
+                qualifyingInfluenceSet.add(inf)
+                influencedWeightByInf.set(inf, (influencedWeightByInf.get(inf) || 0) + Math.max(0, Number(tier.weight) || 0))
+              }
+            }
           }
         }
       }
     }
   }
 
-  // Check if any non-syndicate veiled modifier can unveil this effect at >= requiredValues
+  // Check if any non-syndicate veiled modifier can unveil this effect on a normal base at >= requiredValues
   let hasVeiledUnveil = false
   const matchingVeiledModifiers = []
   if (base) {
     for (const cand of scopedMods) {
-      if (cand.source !== 'veiled' || cand.affixType !== modifier.affixType) continue
-      if (!modifierMatchesBase(cand, base, checkVariant)) continue
-      const sameStat = cand.goalId === modifier.goalId || normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text) === effectTemplate
+      if (cand.source !== 'veiled' || cand.affixType !== rawModifier.affixType) continue
+      if (!modifierMatchesBase(cand, base, normalVariant)) continue
+      const sameStat = cand.goalId === rawModifier.goalId || normalizeStatEffectKey(cand.effectKey || cand.tiers?.[0]?.text) === effectTemplate
       if (!sameStat) continue
       const tiers = (cand.tiers ?? []).filter(
         (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && !isSyndicateMemberVeiledEntry(cand, tier) && valuesMeetThreshold(tier.values, requiredValues)
@@ -593,42 +716,99 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     }
   }
 
+  // Effect-First Influence Resolution:
+  // If ANY non-influenced source (natural/delve/essence/veiled/bench) can satisfy the threshold on a normal base,
+  // DO NOT lock this target to an influence! (Unlocks normal bases, Eldritch currencies, Fracturing, Harvest Aug!)
+  const canSatisfyWithoutInfluence = !isElevated && (
+    hasNonInfluencedNatural
+    || hasVeiledUnveil
+    || matchingEssences.length > 0
+    || Boolean(qualifyingBenchOption)
+  )
+  const alternativeInfluences = [...qualifyingInfluenceSet]
+  let resolvedInfluences = []
+  if (!canSatisfyWithoutInfluence) {
+    if (alternativeInfluences.length > 0) {
+      const origInf = rawModifier.influences?.[0]
+      resolvedInfluences = origInf && alternativeInfluences.includes(origInf)
+        ? [origInf]
+        : [alternativeInfluences[0]]
+    } else if (rawModifier.influences?.length) {
+      resolvedInfluences = [...rawModifier.influences]
+    }
+  }
+
+  const hasNaturalRoll = hasNonInfluencedNatural || (!canSatisfyWithoutInfluence && qualifyingInfluenceSet.size > 0 && !isElevated)
+  const naturalWeight = hasNonInfluencedNatural
+    ? nonInfluencedWeight
+    : (resolvedInfluences.length ? (influencedWeightByInf.get(resolvedInfluences[0]) || 0) : 0)
+
+  // Promote canonical natural modifier when the pasted/selected source was essence/crafted/delve/influenced
+  // but an identical-effect natural non-influenced modifier exists on this base!
+  const effectiveModifier = (canSatisfyWithoutInfluence && canonicalNaturalModifier)
+    ? canonicalNaturalModifier
+    : rawModifier
+  const equivalentGroupIds = [...new Set([
+    effectiveModifier.groupId,
+    rawModifier.groupId,
+    ...sameEffectMods.map((m) => m.groupId)
+  ].filter(Boolean))]
+
+  // Union tags across ALL equivalent modifiers (so Essence/Crafted targets still carry Harvest/Fossil tags!)
   const allTags = [...new Set([
-    ...(modifier.tags ?? []),
+    ...(effectiveModifier.tags ?? []),
+    ...(rawModifier.tags ?? []),
+    ...sameEffectMods.filter((m) => !m.influences?.length || !canSatisfyWithoutInfluence).flatMap((m) => m.tags ?? []),
     ...(requiredTier.displayTags ?? []).map((entry) => entry.id)
   ])].filter(Boolean)
 
+  const providerChannels = []
+  if (hasNonInfluencedNatural) providerChannels.push('自然')
+  if (matchingEssences.length) providerChannels.push('精华')
+  if (hasVeiledUnveil) providerChannels.push('隐匿')
+  if (qualifyingBenchOption) providerChannels.push('工艺')
+  if (alternativeInfluences.length && (!canSatisfyWithoutInfluence || isElevated)) providerChannels.push('势力')
+
+  const isPureCraftedOnly = Boolean(qualifyingBenchOption) && !isElevated && !hasNaturalRoll && !hasVeiledUnveil && !matchingEssences.length
+
   return {
-    id: target.id || `${modifier.goalId}:${requiredTier.id}`,
-    goalId: modifier.goalId,
-    modifierId: modifier.id,
+    id: target.id || `${effectiveModifier.goalId}:${requiredTier.id}`,
+    goalId: effectiveModifier.goalId,
+    modifierId: effectiveModifier.id,
+    sourceModifierId: rawModifier.id,
     minTierId: requiredTier.id,
     isAspect: false,
     aspectRecipe: null,
-    affixType: modifier.affixType,
-    groupId: modifier.groupId,
-    name: modifier.name,
+    affixType: effectiveModifier.affixType,
+    groupId: effectiveModifier.groupId,
+    equivalentGroupIds,
+    name: effectiveModifier.name,
     tierName: requiredTier.name || `T${requiredTier.tier}`,
     tierNumber: Number(requiredTier.tier) || 1,
     text: requiredTier.text,
     requiredValues,
     effectTemplate,
-    influences: [...(modifier.influences ?? [])],
+    influences: resolvedInfluences,
+    optionalInfluences: alternativeInfluences,
+    alternativeInfluences: canSatisfyWithoutInfluence ? [] : alternativeInfluences,
+    canSatisfyWithoutInfluence,
     tags: allTags,
-    source: modifier.source,
+    source: effectiveModifier.source,
     isElevated,
     hasNaturalRoll,
     naturalWeight,
-    naturalShare: totalSidePoolWeight > 0 ? naturalWeight / totalSidePoolWeight : 0,
+    naturalShare: totalNormalSideWeight > 0 ? naturalWeight / totalNormalSideWeight : 0,
     hasVeiledUnveil,
     matchingVeiledModifiers,
-    isVeiledOnly: hasVeiledUnveil && !hasNaturalRoll && !matchingEssences.length,
+    isVeiledOnly: hasVeiledUnveil && !hasNaturalRoll && !matchingEssences.length && !qualifyingBenchOption,
     isDropOnly: !isElevated && !hasNaturalRoll && !hasVeiledUnveil && !matchingEssences.length && !qualifyingBenchOption,
     isFracturedOnSource: Boolean(target.isFracturedOnSource),
-    isCraftedOnSource: Boolean(target.isCraftedOnSource),
+    isCraftedOnSource: Boolean(isPureCraftedOnly),
     qualifyingBenchOption,
     matchingEssences,
-    modifier,
+    providerChannels,
+    modifier: effectiveModifier,
+    canonicalNaturalModifier,
     requiredTier
   }
 }
@@ -637,10 +817,20 @@ export function entrySatisfiesTargetSpec(modifier, tier, spec) {
   if (!modifier || !tier || !spec) return false
   if (spec.isAspect) return false
   if (modifier.affixType !== spec.affixType) return false
-  const sameGoal = modifier.goalId === spec.goalId || modifier.id === spec.modifierId
-  const sameEffect = sameGoal || normalizeStatEffectKey(modifier.effectKey || tier.text) === spec.effectTemplate
-  if (!sameEffect) return false
-  return valuesMeetThreshold(tier.values ?? [], spec.requiredValues)
+  const sameGoal = modifier.goalId === spec.goalId
+    || modifier.id === spec.modifierId
+    || (spec.sourceModifierId && modifier.id === spec.sourceModifierId)
+  const candTpl = normalizeStatEffectKey(modifier.effectKey || tier.text)
+  const sameEffect = sameGoal || candTpl === spec.effectTemplate
+  if (sameEffect) {
+    return valuesMeetThreshold(tier.values ?? [], spec.requiredValues)
+  }
+  // Dual-stat / hybrid crafted or unveiled affixes (e.g. "+(13-15)% 火焰与混沌抗性", "+(17-20)% 火焰与冰霜抗性")
+  if (modifier.source === 'crafted' || modifier.source === 'veiled') {
+    const comps = expandDualStatEffects(tier.text || modifier.effectKey, tier.values ?? [])
+    return comps.some((c) => c.effectTemplate === spec.effectTemplate && valuesMeetThreshold(c.values, spec.requiredValues))
+  }
+  return false
 }
 
 export function affixSatisfiesTargetSpec(affix, spec, dataset) {
@@ -662,10 +852,20 @@ export function affixSatisfiesTargetSpec(affix, spec, dataset) {
       ?? mod.craftedOptions?.find((entry) => entry.id === affix.tierId || entry.optionId === affix.optionId)
     if (tier) return entrySatisfiesTargetSpec(mod, tier, spec)
   }
-  if (Array.isArray(affix.valueRanges) && affix.valueRanges.length === spec.requiredValues.length) {
-    const sameId = affix.goalId === spec.goalId || affix.modifierId === spec.modifierId
-    const sameText = sameId || normalizeStatEffectKey(affix.text || affix.rolledText) === spec.effectTemplate
-    return sameText && valuesMeetThreshold(affix.valueRanges, spec.requiredValues)
+  if (Array.isArray(affix.valueRanges) && affix.valueRanges.length) {
+    if (affix.valueRanges.length === spec.requiredValues.length) {
+      const sameId = affix.goalId === spec.goalId
+        || affix.modifierId === spec.modifierId
+        || (spec.sourceModifierId && affix.modifierId === spec.sourceModifierId)
+      const sameText = sameId || normalizeStatEffectKey(affix.text || affix.rolledText) === spec.effectTemplate
+      if (sameText && valuesMeetThreshold(affix.valueRanges, spec.requiredValues)) return true
+    }
+    if (affix.source === 'crafted' || affix.source === 'veiled') {
+      const comps = expandDualStatEffects(affix.text || affix.rolledText, affix.valueRanges)
+      if (comps.some((c) => c.effectTemplate === spec.effectTemplate && valuesMeetThreshold(c.values, spec.requiredValues))) {
+        return true
+      }
+    }
   }
   return false
 }

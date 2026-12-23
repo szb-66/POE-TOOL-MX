@@ -171,7 +171,13 @@ const RAW_ICONS = [
   defineIcon('beast:wild-bristle-matron', { shortLabel: '鬃毛母兽', badgeText: '母兽', accent: '#d97a54', secondary: '#8c4b32', tier: 'beast', shape: 'hex' }),
   defineIcon('beast:craicic-chimeral', { shortLabel: '奇美拉', badgeText: '拓印', accent: '#58b2dc', secondary: '#2f6d94', tier: 'beast', shape: 'hex' }),
   defineIcon('beast:farric-wolf-alpha', { shortLabel: '大地狼王', badgeText: '加前', accent: '#c98a4b', secondary: '#6e4720', tier: 'beast', shape: 'hex' }),
-  defineIcon('beast:farric-lynx-alpha', { shortLabel: '山猫首领', badgeText: '加后', accent: '#b8944f', secondary: '#665024', tier: 'beast', shape: 'hex' })
+  defineIcon('beast:farric-lynx-alpha', { shortLabel: '山猫首领', badgeText: '加后', accent: '#b8944f', secondary: '#665024', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:farrul-first-of-the-plains', { shortLabel: '法瑞尔', badgeText: '猫势', accent: '#e0a24a', secondary: '#7a4b16', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:fenumus-first-of-the-night', { shortLabel: '费努姆斯', badgeText: '蛛势', accent: '#8e6bd6', secondary: '#3e276b', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:saqawal-first-of-the-sky', { shortLabel: '萨卡瓦尔', badgeText: '鸟势', accent: '#56b8d8', secondary: '#1f5a75', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:craiceann-first-of-the-deep', { shortLabel: '克莱森', badgeText: '蟹势', accent: '#d86654', secondary: '#6e281d', tier: 'beast', shape: 'hex' }),
+  defineIcon('beast:the-black-morrigan', { shortLabel: '黑羽莫尔根', badgeText: '黑羽', accent: '#a855c7', secondary: '#2f1a42', tier: 'beast', shape: 'hex' }),
+  defineIcon('base:equipment', { shortLabel: '装备底材', badgeText: '底材', accent: '#d4a64a', secondary: '#5e4a22', tier: 'core', shape: 'diamond' })
 ]
 
 export const CURRENCY_ICON_MAP = Object.freeze(
@@ -245,6 +251,7 @@ const RESOURCE_ID_ALIASES = Object.freeze({
   'harvest:wild-lifeforce': 'resource:harvest:wild-crystallised-lifeforce',
   'harvest:vivid-lifeforce': 'resource:harvest:vivid-crystallised-lifeforce',
   'harvest:primal-lifeforce': 'resource:harvest:primal-crystallised-lifeforce',
+  'beast:black-morrigan': 'beast:the-black-morrigan',
   'harvest:sacred-lifeforce': 'resource:harvest:sacred-crystallised-lifeforce'
 })
 
@@ -335,6 +342,7 @@ export function getCurrencyIcon(actionId) {
   const key = String(actionId || '').trim()
   const resolved = RESOURCE_ID_ALIASES[key] || key
   if (CURRENCY_ICON_MAP[resolved]) return CURRENCY_ICON_MAP[resolved]
+  if (resolved.startsWith('base:')) return CURRENCY_ICON_MAP['base:equipment']
 
   if (!UNKNOWN_ICON_CACHE.has(key)) {
     const label = key.split(':').pop()?.slice(0, 4) || '通货'
@@ -352,5 +360,6 @@ export function getCurrencyIcon(actionId) {
 // Unknown costs (e.g. individual beasts) have no verified material image.
 export function materialIconSrc(resourceId) {
   const id = RESOURCE_ID_ALIASES[resourceId] || resourceId
+  if (id.startsWith('base:')) return CURRENCY_ICON_MAP['base:equipment']?.src || ''
   return CURRENCY_ICON_MAP[id]?.src || MATERIAL_ICONS[id] || ''
 }

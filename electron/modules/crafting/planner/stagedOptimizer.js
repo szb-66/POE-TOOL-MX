@@ -12,6 +12,7 @@ import {
   createFastRng,
   entrySatisfiesTargetSpec,
   evaluateResistanceSwapOption,
+  findDualStatBenchCraftsForPair,
   findOptimalBenchBlockForSlam,
   findOptimalBenchBlockForUnveil,
   priceCostList,
@@ -170,7 +171,7 @@ function makeMetaAffix(metaId, affixType, name) {
  * Enumerates valid deterministic Stage 3 finishes (None / 1 Bench Craft / Multimod + 2 Bench Crafts / Beast Aspect).
  * Strictly enforces baseSupportsBenchCrafts (Jewels / AbyssJewels cannot use bench crafts or multimod!).
  */
-function enumerateFinishPartitions(allSpecs, base) {
+function enumerateFinishPartitions(allSpecs, base, dataset = null, itemLevel = 86, priceMap = {}) {
   const aspectSpecs = allSpecs.filter((s) => s.isAspect)
   const nonAspectSpecs = allSpecs.filter((s) => !s.isAspect)
   if (aspectSpecs.length > 1) return []
@@ -201,15 +202,12 @@ function enumerateFinishPartitions(allSpecs, base) {
 
   if (!supportsBench) return partitions
 
-  // Partition 1: 1 single bench craft
+  // Partition 1: 1 single bench craft (Effect-First: NO source-crafted bias!)
   const benchCandidates = nonAspectSpecs
     .filter((s) => Boolean(s.qualifyingBenchOption))
-    .sort((a, b) => {
-      if (a.isCraftedOnSource !== b.isCraftedOnSource) return a.isCraftedOnSource ? -1 : 1
-      return (a.naturalShare || 0) - (b.naturalShare || 0)
-    })
+    .sort((a, b) => (a.naturalShare || 0) - (b.naturalShare || 0))
 
-  for (const benchSpec of benchCandidates.slice(0, 4)) {
+  for (const benchSpec of benchCandidates.slice(0, 5)) {
     const remaining = nonAspectSpecs.filter((s) => s !== benchSpec)
     if (remaining.some(isPureCraftedOnly)) continue
     const reqP = benchSpec.affixType === 'prefix' ? 1 : 0
@@ -226,6 +224,53 @@ function enumerateFinishPartitions(allSpecs, base) {
         requiredOpenPrefix: reqP,
         requiredOpenSuffix: reqS
       })
+    }
+  }
+
+  // Partition 1b: Dual-stat single-slot bench craft (e.g. "+(13-15)% 火焰与混沌抗性" covers BOTH fire res & chaos res in 1 slot!)
+  if (dataset && nonAspectSpecs.length >= 2) {
+    for (let i = 0; i < nonAspectSpecs.length; i += 1) {
+      for (let j = i + 1; j < nonAspectSpecs.length; j += 1) {
+        const sA = nonAspectSpecs[i]
+        const sB = nonAspectSpecs[j]
+        if (sA.affixType !== sB.affixType) continue
+        const dualOpts = findDualStatBenchCraftsForPair(dataset, base, itemLevel, sA, sB, priceMap)
+        if (!dualOpts.length) continue
+        const bestDual = dualOpts[0]
+        const remaining = nonAspectSpecs.filter((s) => s !== sA && s !== sB)
+        if (remaining.some(isPureCraftedOnly)) continue
+        const reqP = sA.affixType === 'prefix' ? 1 : 0
+        const reqS = (sA.affixType === 'suffix' ? 1 : 0) + aspectSuffixSlots
+        const coreP = remaining.filter((s) => s.affixType === 'prefix').length
+        const coreS = remaining.filter((s) => s.affixType === 'suffix').length
+        if (coreP + reqP <= base.maxAffixes.prefix && coreS + reqS <= base.maxAffixes.suffix) {
+          const dualBenchSpec = {
+            id: `dual-bench:${sA.goalId}+${sB.goalId}`,
+            goalId: bestDual.modifier.goalId,
+            modifierId: bestDual.modifier.id,
+            minTierId: bestDual.option.id || bestDual.option.optionId,
+            affixType: sA.affixType,
+            groupId: bestDual.modifier.groupId,
+            name: bestDual.modifier.name || `${sA.name}+${sB.name}`,
+            text: bestDual.option.text,
+            requiredValues: structuredClone(bestDual.option.values ?? []),
+            effectTemplate: '',
+            qualifyingBenchOption: bestDual,
+            isDualBenchOption: true,
+            coveredSpecs: [sA, sB],
+            modifier: bestDual.modifier
+          }
+          partitions.push({
+            id: `finish:dual1:${sA.goalId}+${sB.goalId}`,
+            coreSpecs: remaining,
+            benchSpecs: [dualBenchSpec],
+            aspectSpec: aspectSpecs[0] || null,
+            usesMultimod: false,
+            requiredOpenPrefix: reqP,
+            requiredOpenSuffix: reqS
+          })
+        }
+      }
     }
   }
 
@@ -342,7 +387,8 @@ function evaluateExactRollMethod({
   priceMap,
   allowEldritchRescue = false,
   resSwapOption = null,
-  benchSpecs = []
+  benchSpecs = [],
+  opportunisticBenchSpecs = []
 }) {
   const pricedAttempt = priceCostList(attemptCosts, priceMap)
   if (!pricedAttempt.valid) {
@@ -376,7 +422,8 @@ function evaluateExactRollMethod({
       reqOpenP,
       reqOpenS,
       resSwapPlan: activeSwap,
-      benchSpecs
+      benchSpecs,
+      opportunisticBenchSpecs
     })
 
     if (!(dist.pHitTotal > 0)) continue
@@ -463,17 +510,30 @@ function evaluateExactRollMethod({
     if (!(mode.effectiveProb > 0) || !Number.isFinite(mode.rollPlusRescueChaos)) continue
 
     const usedResSwap = Boolean(activeSwap && dist.swapSharesByElement.size > 0)
+    // Exact conditional average dynamic bench finish cost when opportunisticBenchSpecs is active!
+    let avgOppBenchChaos = 0
+    const avgOppBenchCosts = []
+    if (opportunisticBenchSpecs?.length && dist.benchFinishShares?.size > 0) {
+      for (const [bSpec, share] of dist.benchFinishShares.entries()) {
+        const opt = bSpec?.qualifyingBenchOption
+        if (opt && share > 0) {
+          avgOppBenchChaos += share * opt.chaosCost
+          avgOppBenchCosts.push(...scaleCosts(opt.cost, share))
+        }
+      }
+    }
     const totalResources = sumCosts([
       initialSetupCosts,
       scaleCosts(attemptCosts, mode.expectedRolls),
       mode.annulsPerSuccess > 0 ? scaleCosts(mode.annulRes, mode.annulsPerSuccess) : [],
       mode.domSetupRes,
-      usedResSwap ? avgSwapCosts : []
+      usedResSwap ? avgSwapCosts : [],
+      avgOppBenchCosts
     ])
     const pricedTotal = priceCostList(totalResources, priceMap)
     const expectedChaos = pricedTotal.valid
       ? pricedTotal.totalChaos
-      : (pricedSetup.totalChaos + mode.rollPlusRescueChaos + mode.domSetupChaos + (usedResSwap ? avgSwapChaos : 0))
+      : (pricedSetup.totalChaos + mode.rollPlusRescueChaos + mode.domSetupChaos + (usedResSwap ? avgSwapChaos : 0) + avgOppBenchChaos)
 
     if (!best || expectedChaos < best.expectedChaos - 1e-9) {
       best = {
@@ -482,7 +542,9 @@ function evaluateExactRollMethod({
         mode,
         usedResSwap,
         activeSwap: usedResSwap ? activeSwap : null,
-        dist
+        dist,
+        avgOppBenchChaos,
+        avgOppBenchCosts
       }
     }
   }
@@ -497,13 +559,17 @@ function evaluateExactRollMethod({
     }
   }
 
-  const { mode, usedResSwap, activeSwap, dist, expectedChaos, totalResources } = best
-  const unitAttemptChaos = Math.max(0, expectedChaos - pricedSetup.totalChaos) / Math.max(1, mode.expectedRolls)
-  const p50Chaos = pricedSetup.totalChaos + geometricQuantileAttempts(mode.effectiveProb, 0.5) * unitAttemptChaos
-  const p90Chaos = pricedSetup.totalChaos + geometricQuantileAttempts(mode.effectiveProb, 0.9) * unitAttemptChaos
+  const { mode, usedResSwap, activeSwap, dist, expectedChaos, totalResources, avgOppBenchChaos = 0, avgOppBenchCosts = [] } = best
+  const rollOnlyChaos = Math.max(0, expectedChaos - avgOppBenchChaos)
+  const unitAttemptChaos = Math.max(0, rollOnlyChaos - pricedSetup.totalChaos) / Math.max(1, mode.expectedRolls)
+  const p50Chaos = pricedSetup.totalChaos + geometricQuantileAttempts(mode.effectiveProb, 0.5) * unitAttemptChaos + avgOppBenchChaos
+  const p90Chaos = pricedSetup.totalChaos + geometricQuantileAttempts(mode.effectiveProb, 0.9) * unitAttemptChaos + avgOppBenchChaos
 
   const swapNote = usedResSwap
     ? `（合并火/冰/电同阶元素抗性命中池 + 花园抗性转换，有效命中率 ${(mode.effectiveProb * 100).toFixed(2)}%）`
+    : ''
+  const oppNote = opportunisticBenchSpecs?.length
+    ? `（支持「缺什么补什么」动态工艺收尾：自然全出直接完工，缺任意 1 条可工艺词缀且有空位即上工艺台补齐，有效命中率 ${(mode.effectiveProb * 100).toFixed(2)}%）`
     : ''
   const rescueFallback = mode.rescueKind === 'eldritch-annul'
     ? `若命中目标但${mode.lackingSide === 'prefix' ? '前缀' : '后缀'}满位，建立古灵支配后用【古灵无效石】精准清杂词空位；未命中或剥歪则继续重刷`
@@ -520,8 +586,11 @@ function evaluateExactRollMethod({
     hitSlotDist: dist.hitSlotDist,
     missFullPProb: dist.missFullPProb,
     missFullSProb: dist.missFullSProb,
+    benchFinishShares: dist.benchFinishShares,
+    avgOppBenchChaos,
+    avgOppBenchCosts,
     methodLabel: `${methodLabel}${usedResSwap ? ' + 花园转抗增权' : ''}${mode.rescueKind === 'eldritch-annul' ? ' + 古灵剥离清位' : mode.rescueKind === 'regular-annul' ? ' + 剥离救援' : ''}`,
-    actionSummary: `${actionDesc}${swapNote}`,
+    actionSummary: `${actionDesc}${swapNote}${oppNote}`,
     blockingTip: '',
     failureFallback: rescueFallback,
     hitProbability: mode.effectiveProb,
@@ -539,6 +608,7 @@ function evaluateExactRollMethod({
       harvestTag,
       harvestCost,
       targetSpecs,
+      opportunisticBenchSpecs,
       reqOpenP,
       reqOpenS,
       resSwapPlan: activeSwap,
@@ -583,7 +653,15 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
         expectedAttempts: 1,
         expectedChaos: priced.totalChaos,
         resources: ess.cost,
-        exactFourModRare: false
+        exactFourModRare: false,
+        prepPolicy: {
+          kind: 'joint-roll',
+          rollKind: 'essence',
+          essence: ess,
+          targetSpecs: [effectiveSpec],
+          reqOpenP: 0,
+          reqOpenS: 0
+        }
       })
       break
     }
@@ -621,7 +699,16 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
             expectedAttempts: altRes.expectedAttempts,
             expectedChaos: priced.totalChaos,
             resources: extraRes,
-            exactFourModRare: true
+            exactFourModRare: true,
+            prepPolicy: {
+              kind: 'alt-aug-regal',
+              targetSpecs: [effectiveSpec],
+              requireRegal: true,
+              allowMagicStop: false,
+              padToFourModsForFracture: true,
+              reqOpenP: 0,
+              reqOpenS: 0
+            }
           })
         }
       }
@@ -633,7 +720,15 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
         expectedAttempts: altRes.expectedAttempts,
         expectedChaos: altRes.expectedChaos,
         resources: altRes.totalResources,
-        exactFourModRare: false
+        exactFourModRare: false,
+        prepPolicy: {
+          kind: 'alt-aug-regal',
+          targetSpecs: [effectiveSpec],
+          requireRegal: false,
+          allowMagicStop: true,
+          reqOpenP: 0,
+          reqOpenS: 0
+        }
       })
     }
   }
@@ -673,7 +768,16 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
         expectedAttempts: attempts,
         expectedChaos: priced.totalChaos,
         resources: res,
-        exactFourModRare: false
+        exactFourModRare: false,
+        prepPolicy: {
+          kind: 'joint-roll',
+          rollKind: 'harvest-reforge',
+          harvestTag: tag,
+          harvestCost: craft.cost,
+          targetSpecs: [effectiveSpec],
+          reqOpenP: 0,
+          reqOpenS: 0
+        }
       })
     }
   }
@@ -885,6 +989,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
             baseCostChaos: recBaseChaos + (Number.isFinite(donorOverrideChaos) && donorOverrideChaos > 0 ? donorOverrideChaos : 0),
             preSatisfiedSpecs: [recSpec, donSpec],
             preSatisfiedAreFractured: false,
+            awakenerMeta: { recSpec, donSpec, stage0Costs: totalPrepRes },
             stage0,
             breakEvenDrafts
           })
@@ -897,32 +1002,52 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       }
     }
 
+    // P1-3 FIX: Dual-influenced items CANNOT drop naturally in PoE 1!
+    // Unless user explicitly locked an already-owned dual-influenced base or entered an explicit dual-base price,
+    // floor the dual-base acquisition cost at cleanBaseChaos + Awakener's Orb cost (+ single-influence base floors)!
+    const isLockedDualBase = variantMode === 'locked'
+      && lockedVariant.kind === 'influenced'
+      && (lockedVariant.influences?.length ?? 0) === 2
+    const hasExplicitDualPrice = Number(overrides.cleanBaseChaos) > 0
+    const awkFloorP = resolveUnitChaos('currency:awakeners-orb', '觉醒之石', priceMap)
+    const infAFloor = Math.max(0, Number(overrides.influencedBaseByInfluence?.[infA]) || 0)
+    const infBFloor = Math.max(0, Number(overrides.influencedBaseByInfluence?.[infB]) || 0)
+    const dualBaseChaos = (isLockedDualBase || hasExplicitDualPrice)
+      ? cleanBaseChaos
+      : (cleanBaseChaos + infAFloor + infBFloor + (awkFloorP.valid ? awkFloorP.unitChaos : 0))
+
     if (!coreSpecs.some((s) => s.isElevated)) {
-      const dualBaseRes = cleanBaseChaos > 0
-        ? [{ resourceId: `base:${base.id}:dual`, resourceName: `双势力${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+      const dualBaseRes = dualBaseChaos > 0
+        ? [{
+            resourceId: `base:${base.id}:dual`,
+            resourceName: `现成双势力${base.name}${(!isLockedDualBase && !hasExplicitDualPrice) ? '（按觉醒石底价下界估算）' : ''}`,
+            amount: 1,
+            fixedUnitChaos: dualBaseChaos,
+            priceSource: (isLockedDualBase || hasExplicitDualPrice) ? 'override' : 'snapshot'
+          }]
         : []
       routes.push({
         id: `var:dual-base:${infA}+${infB}`,
         variant: dualVariant,
         acquisitionMode: 'buy-influenced',
         label: `现成双势力底材（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）`,
-        baseCostChaos: cleanBaseChaos,
+        baseCostChaos: dualBaseChaos,
         preSatisfiedSpecs: [],
         preSatisfiedAreFractured: false,
-        stage0: cleanBaseChaos > 0 ? {
+        stage0: dualBaseChaos > 0 ? {
           valid: true,
           stageKind: 'base',
           title: '准备现成双势力底材',
           methodLabel: `购入双势力${base.name}`,
-          actionSummary: `准备物品等级 ≥${itemLevel} 的（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）双势力【${base.name}】`,
+          actionSummary: `准备物品等级 ≥${itemLevel} 的（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）双势力【${base.name}】${(!isLockedDualBase && !hasExplicitDualPrice) ? '（PoE 1 双势力不可自然掉落，未手填底材价时按觉醒之石合成底价下界计费）' : ''}`,
           blockingTip: '',
           successCondition: '获得可用双势力稀有底材',
           failureFallback: '市集一口价直购',
           hitProbability: 1,
           expectedAttempts: 1,
-          expectedChaos: cleanBaseChaos,
-          p50Chaos: cleanBaseChaos,
-          p90Chaos: cleanBaseChaos,
+          expectedChaos: dualBaseChaos,
+          p50Chaos: dualBaseChaos,
+          p90Chaos: dualBaseChaos,
           attemptCosts: dualBaseRes,
           totalResources: dualBaseRes
         } : null,
@@ -932,123 +1057,129 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
     return { routes, unpricedCandidates }
   }
 
-  // CASE 2: Single Influence
+  // CASE 2: Single Influence (Effect-First: compare ALL alternative influences that provide this effect in auto mode!)
   if (requiredInfluences.length === 1) {
-    const inf = requiredInfluences[0]
-    const singleVariant = { kind: 'influenced', influences: [inf], fracturedTierId: null, implicits: [] }
-    const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
-    const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
+    const infSpecsForChoice = coreSpecs.filter((s) => s.influences?.length > 0)
+    const singleInfList = (variantMode !== 'locked' && infSpecsForChoice.length === 1 && infSpecsForChoice[0].alternativeInfluences?.length > 1)
+      ? infSpecsForChoice[0].alternativeInfluences.slice(0, 3)
+      : [requiredInfluences[0]]
 
-    const elevatedSpec = coreSpecs.find((s) => s.isElevated)
-    if (elevatedSpec) {
-      const dom = evaluateDominanceElevation(dataset, base, itemLevel, inf, elevatedSpec, priceMap, buyInfChaos, base.name)
-      if (dom.valid) {
-        routes.push({
-          id: `var:single-elevated:${inf}`,
-          variant: singleVariant,
-          acquisitionMode: 'buy-influenced',
-          label: `${INFLUENCE_LABELS[inf]}底材 + 统御宝珠升尊崇 T0`,
-          baseCostChaos: buyInfChaos,
-          preSatisfiedSpecs: [elevatedSpec],
-          preSatisfiedAreFractured: false,
-          stage0: {
-            valid: true,
-            stageKind: 'base',
-            title: `${INFLUENCE_LABELS[inf]}底材尊崇 T0 升阶准备`,
-            methodLabel: dom.methodLabel,
-            actionSummary: dom.actionDesc,
-            blockingTip: '',
-            successCondition: `获得尊崇 T0「${elevatedSpec.tierName} ${elevatedSpec.name}」`,
-            failureFallback: '若统御宝珠移除主词缀则在同一底材上重洗双势力词缀再点统御',
-            hitProbability: dom.hitProbability,
-            expectedAttempts: dom.expectedAttempts,
-            expectedChaos: dom.expectedChaos,
-            p50Chaos: dom.expectedChaos * 0.65,
-            p90Chaos: dom.expectedChaos * 2.1,
-            attemptCosts: dom.attemptCosts,
-            totalResources: dom.resources
-          },
-          breakEvenDrafts
-        })
-      } else if (dom.unpriced) {
-        unpricedCandidates.push({ candidateId: `stage0:dominance:${inf}`, name: '单势力统御宝珠升阶', missingPrices: dom.missingPrices })
-      }
-      return { routes, unpricedCandidates }
-    }
+    for (const inf of singleInfList) {
+      const singleVariant = { kind: 'influenced', influences: [inf], fracturedTierId: null, implicits: [] }
+      const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
+      const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
 
-    const infBaseRes = buyInfChaos > 0
-      ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${base.name}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
-      : []
-    routes.push({
-      id: `var:buy-inf:${inf}`,
-      variant: singleVariant,
-      acquisitionMode: 'buy-influenced',
-      label: `现成${INFLUENCE_LABELS[inf]}底材`,
-      baseCostChaos: buyInfChaos,
-      preSatisfiedSpecs: [],
-      preSatisfiedAreFractured: false,
-      stage0: buyInfChaos > 0 ? {
-        valid: true,
-        stageKind: 'base',
-        title: `购入现成${INFLUENCE_LABELS[inf]}底材`,
-        methodLabel: `直购${INFLUENCE_LABELS[inf]}${base.name}`,
-        actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${base.name}】`,
-        blockingTip: '',
-        successCondition: `获得${INFLUENCE_LABELS[inf]}底材`,
-        failureFallback: '一口价直购',
-        hitProbability: 1,
-        expectedAttempts: 1,
-        expectedChaos: buyInfChaos,
-        p50Chaos: buyInfChaos,
-        p90Chaos: buyInfChaos,
-        attemptCosts: infBaseRes,
-        totalResources: infBaseRes
-      } : null,
-      breakEvenDrafts
-    })
-
-    if (variantMode !== 'locked' && CONQUEROR_INFLUENCES.includes(inf)) {
-      const conqId = `currency:${inf}-exalted`
-      const conqName = EXALT_NAMES[inf]
-      const conqP = resolveUnitChaos(conqId, conqName, priceMap)
-      if (conqP.valid) {
-        const selfInfChaos = cleanBaseChaos + conqP.unitChaos
-        breakEvenDrafts.push({
-          kind: 'influenced-base',
-          label: `${INFLUENCE_LABELS[inf]}底材 vs 白底敲${conqName}`,
-          thresholdChaos: roundChaos(selfInfChaos),
-          explanation: `白底（${cleanBaseChaos.toFixed(0)} C）+ 1 颗【${conqName}】（${conqP.unitChaos.toFixed(0)} C）= ${selfInfChaos.toFixed(0)} C；若现成势力底高于此价，用白底先做好普通词缀最后定向敲征服者崇高更优`
-        })
-        const infSpecs = coreSpecs.filter((s) => s.influences?.includes(inf))
-        if (infSpecs.length === 1) {
+      const elevatedSpec = coreSpecs.find((s) => s.isElevated)
+      if (elevatedSpec) {
+        const dom = evaluateDominanceElevation(dataset, base, itemLevel, inf, elevatedSpec, priceMap, buyInfChaos, base.name)
+        if (dom.valid) {
           routes.push({
-            id: `var:clean-then-conq:${inf}`,
-            variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
-            acquisitionMode: 'conqueror-exalt',
-            label: `白底先做普通词缀 + ${conqName}定向收势力`,
-            baseCostChaos: cleanBaseChaos,
-            preSatisfiedSpecs: [],
-            deferredConquerorSpec: { influence: inf, spec: infSpecs[0], orbId: conqId, orbName: conqName, orbChaos: conqP.unitChaos },
+            id: `var:single-elevated:${inf}`,
+            variant: singleVariant,
+            acquisitionMode: 'buy-influenced',
+            label: `${INFLUENCE_LABELS[inf]}底材 + 统御宝珠升尊崇 T0`,
+            baseCostChaos: buyInfChaos,
+            preSatisfiedSpecs: [elevatedSpec],
             preSatisfiedAreFractured: false,
-            stage0: cleanBaseChaos > 0 ? {
+            stage0: {
               valid: true,
               stageKind: 'base',
-              title: '准备无势力白底',
-              methodLabel: `购入白底${base.name}`,
-              actionSummary: `准备物品等级 ≥${itemLevel} 的普通无势力【${base.name}】（后续用${conqName}定向附加${INFLUENCE_LABELS[inf]}词缀）`,
+              title: `${INFLUENCE_LABELS[inf]}底材尊崇 T0 升阶准备`,
+              methodLabel: dom.methodLabel,
+              actionSummary: dom.actionDesc,
               blockingTip: '',
-              successCondition: '获得干净白底',
-              failureFallback: '一口价直购',
-              hitProbability: 1,
-              expectedAttempts: 1,
-              expectedChaos: cleanBaseChaos,
-              p50Chaos: cleanBaseChaos,
-              p90Chaos: cleanBaseChaos,
-              attemptCosts: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }],
-              totalResources: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
-            } : null,
+              successCondition: `获得尊崇 T0「${elevatedSpec.tierName} ${elevatedSpec.name}」`,
+              failureFallback: '若统御宝珠移除主词缀则在同一底材上重洗双势力词缀再点统御',
+              hitProbability: dom.hitProbability,
+              expectedAttempts: dom.expectedAttempts,
+              expectedChaos: dom.expectedChaos,
+              p50Chaos: dom.expectedChaos * 0.65,
+              p90Chaos: dom.expectedChaos * 2.1,
+              attemptCosts: dom.attemptCosts,
+              totalResources: dom.resources
+            },
             breakEvenDrafts
           })
+        } else if (dom.unpriced) {
+          unpricedCandidates.push({ candidateId: `stage0:dominance:${inf}`, name: '单势力统御宝珠升阶', missingPrices: dom.missingPrices })
+        }
+        continue
+      }
+
+      const infBaseRes = buyInfChaos > 0
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${base.name}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        : []
+      routes.push({
+        id: `var:buy-inf:${inf}`,
+        variant: singleVariant,
+        acquisitionMode: 'buy-influenced',
+        label: `现成${INFLUENCE_LABELS[inf]}底材`,
+        baseCostChaos: buyInfChaos,
+        preSatisfiedSpecs: [],
+        preSatisfiedAreFractured: false,
+        stage0: buyInfChaos > 0 ? {
+          valid: true,
+          stageKind: 'base',
+          title: `购入现成${INFLUENCE_LABELS[inf]}底材`,
+          methodLabel: `直购${INFLUENCE_LABELS[inf]}${base.name}`,
+          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${base.name}】`,
+          blockingTip: '',
+          successCondition: `获得${INFLUENCE_LABELS[inf]}底材`,
+          failureFallback: '一口价直购',
+          hitProbability: 1,
+          expectedAttempts: 1,
+          expectedChaos: buyInfChaos,
+          p50Chaos: buyInfChaos,
+          p90Chaos: buyInfChaos,
+          attemptCosts: infBaseRes,
+          totalResources: infBaseRes
+        } : null,
+        breakEvenDrafts
+      })
+
+      if (variantMode !== 'locked' && CONQUEROR_INFLUENCES.includes(inf)) {
+        const conqId = `currency:${inf}-exalted`
+        const conqName = EXALT_NAMES[inf]
+        const conqP = resolveUnitChaos(conqId, conqName, priceMap)
+        if (conqP.valid) {
+          const selfInfChaos = cleanBaseChaos + conqP.unitChaos
+          breakEvenDrafts.push({
+            kind: 'influenced-base',
+            label: `${INFLUENCE_LABELS[inf]}底材 vs 白底敲${conqName}`,
+            thresholdChaos: roundChaos(selfInfChaos),
+            explanation: `白底（${cleanBaseChaos.toFixed(0)} C）+ 1 颗【${conqName}】（${conqP.unitChaos.toFixed(0)} C）= ${selfInfChaos.toFixed(0)} C；若现成势力底高于此价，用白底先做好普通词缀最后定向敲征服者崇高更优`
+          })
+          const infSpecs = coreSpecs.filter((s) => s.influences?.includes(inf) || s.alternativeInfluences?.includes(inf))
+          if (infSpecs.length === 1) {
+            routes.push({
+              id: `var:clean-then-conq:${inf}`,
+              variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+              acquisitionMode: 'conqueror-exalt',
+              label: `白底先做普通词缀 + ${conqName}定向收势力`,
+              baseCostChaos: cleanBaseChaos,
+              preSatisfiedSpecs: [],
+              deferredConquerorSpec: { influence: inf, spec: infSpecs[0], orbId: conqId, orbName: conqName, orbChaos: conqP.unitChaos },
+              preSatisfiedAreFractured: false,
+              stage0: cleanBaseChaos > 0 ? {
+                valid: true,
+                stageKind: 'base',
+                title: '准备无势力白底',
+                methodLabel: `购入白底${base.name}`,
+                actionSummary: `准备物品等级 ≥${itemLevel} 的普通无势力【${base.name}】（后续用${conqName}定向附加${INFLUENCE_LABELS[inf]}词缀）`,
+                blockingTip: '',
+                successCondition: '获得干净白底',
+                failureFallback: '一口价直购',
+                hitProbability: 1,
+                expectedAttempts: 1,
+                expectedChaos: cleanBaseChaos,
+                p50Chaos: cleanBaseChaos,
+                p90Chaos: cleanBaseChaos,
+                attemptCosts: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }],
+                totalResources: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+              } : null,
+              breakEvenDrafts
+            })
+          }
         }
       }
     }
@@ -1148,30 +1279,30 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
     })
   }
 
-  // Auto-Enumerate Top Candidate Fractured Bases (Buy Ready-Made vs 1/4 Self-Fracture)
+  // Auto-Enumerate Candidate Fractured Bases FAIRLY across all fracturable targets (NO source-fractured bias!)
   if (variantMode !== 'locked' && base.allowedVariants?.includes('fractured') && coreSpecs.length >= 1) {
     const fractureCandidates = coreSpecs
-      .filter((s) => !s.isAspect && s.modifier && s.modifier.source !== 'crafted')
+      .filter((s) => !s.isAspect && (s.canonicalNaturalModifier || (s.modifier && s.modifier.source !== 'crafted')))
       .map((s) => {
-        const directTier = s.modifier.tiers.find((t) => t.id === s.minTierId)
-          ?? [...s.modifier.tiers]
-            .filter((t) => t.requiredLevel <= itemLevel)
+        const fracMod = s.canonicalNaturalModifier || s.modifier
+        const directTier = fracMod.tiers.find((t) => t.id === s.minTierId)
+          ?? [...fracMod.tiers]
+            .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
             .sort((a, b) => b.tier - a.tier)
-            .find((t) => entrySatisfiesTargetSpec(s.modifier, t, s))
+            .find((t) => entrySatisfiesTargetSpec(fracMod, t, s))
         return directTier ? { spec: s, fracTier: directTier } : null
       })
       .filter(Boolean)
       .sort((a, b) => {
         if (a.spec.isDropOnly !== b.spec.isDropOnly) return a.spec.isDropOnly ? -1 : 1
-        if (a.spec.isFracturedOnSource !== b.spec.isFracturedOnSource) return a.spec.isFracturedOnSource ? -1 : 1
         return (a.spec.naturalShare || 0) - (b.spec.naturalShare || 0)
       })
-      .slice(0, 3)
+      .slice(0, 5)
 
     const fracOrbP = resolveUnitChaos('currency:fracturing', '破溃宝珠', priceMap)
 
     for (const { spec, fracTier } of fractureCandidates) {
-      if (coreSpecs.length < 2 && !spec.isDropOnly && !spec.isFracturedOnSource) continue
+      if (coreSpecs.length < 2 && !spec.isDropOnly) continue
       const fracVariant = { kind: 'fractured', influences: [], fracturedTierId: fracTier.id, implicits: [] }
       if (!validateBaseVariant(base, fracVariant).valid) continue
 
@@ -1291,6 +1422,13 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           acquisitionMode: 'self-fracture',
           fracturedSpec: spec,
           fracturedTier: fracTier,
+          selfFractureMeta: {
+            cleanBaseChaos,
+            prepPolicy: selfFracInfo.prep.prepPolicy || null,
+            targetSpec: spec,
+            exactFourModRare: Boolean(selfFracInfo.prep.exactFourModRare),
+            fracTierId: fracTier.id
+          },
           label: `1/4 破溃宝珠自敲破裂（${fracTier.name || `T${fracTier.tier}`} ${spec.name}）`,
           baseCostChaos: selfFracInfo.basePortionChaos,
           preSatisfiedSpecs: [spec],
@@ -1315,6 +1453,50 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           breakEvenDrafts: routeNotes
         })
       }
+    }
+  }
+
+  // Effect-First Optional Influence Routes:
+  // If any target effect can be achieved on a Normal base (e.g. via Essence/Bench/Veiled) AND ALSO exists
+  // in an optional Influence pool (e.g. Shaper Avoid Elemental Ailments on Boots), include that optional
+  // influence base in auto comparison so auto ALWAYS satisfies E_auto <= min(E_normal, E_influenced)!
+  if (variantMode !== 'locked' && base.allowedVariants?.includes('influenced') && !request.eldritchTargets?.exarch?.enabled && !request.eldritchTargets?.eater?.enabled) {
+    const optInfluences = [...new Set(coreSpecs.flatMap((s) => s.optionalInfluences ?? []))].slice(0, 2)
+    for (const inf of optInfluences) {
+      const singleVariant = { kind: 'influenced', influences: [inf], fracturedTierId: null, implicits: [] }
+      if (!validateBaseVariant(base, singleVariant).valid) continue
+      const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
+      const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
+      const infBaseRes = buyInfChaos > 0
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${base.name}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        : []
+      routes.push({
+        id: `var:opt-inf:${inf}`,
+        variant: singleVariant,
+        acquisitionMode: 'buy-influenced',
+        label: `可选${INFLUENCE_LABELS[inf]}底材（扩展自然词池）`,
+        baseCostChaos: buyInfChaos,
+        preSatisfiedSpecs: [],
+        preSatisfiedAreFractured: false,
+        stage0: buyInfChaos > 0 ? {
+          valid: true,
+          stageKind: 'base',
+          title: `购入可选${INFLUENCE_LABELS[inf]}底材`,
+          methodLabel: `直购${INFLUENCE_LABELS[inf]}${base.name}`,
+          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${base.name}】（通过势力词池降低多词成型成本）`,
+          blockingTip: '',
+          successCondition: `获得${INFLUENCE_LABELS[inf]}底材`,
+          failureFallback: '一口价直购',
+          hitProbability: 1,
+          expectedAttempts: 1,
+          expectedChaos: buyInfChaos,
+          p50Chaos: buyInfChaos,
+          p90Chaos: buyInfChaos,
+          attemptCosts: infBaseRes,
+          totalResources: infBaseRes
+        } : null,
+        breakEvenDrafts
+      })
     }
   }
 
@@ -1348,12 +1530,14 @@ function generateExactRollStageCandidates({
   isolateCleanRare = false,
   allowMagicStop = false,
   benchSpecs = [],
+  opportunisticBenchSpecs = [],
   topN = 6
 }) {
   if (!targetSpecs.length) {
     return { validStages: [null], unpriced: [], unreliable: [] }
   }
-  if (targetSpecs.some((s) => s.isVeiledOnly || s.isDropOnly)) {
+  const oppSet = new Set(opportunisticBenchSpecs || [])
+  if (targetSpecs.some((s) => (s.isVeiledOnly || s.isDropOnly) && !oppSet.has(s))) {
     return { validStages: [], unpriced: [], unreliable: [] }
   }
 
@@ -1361,6 +1545,7 @@ function generateExactRollStageCandidates({
     v: variant,
     t: targetSpecs.map((s) => `${s.goalId}:${s.minTierId}`).sort(),
     b: (benchSpecs || []).map((s) => `${s.groupId}:${s.minTierId}`).sort(),
+    o: (opportunisticBenchSpecs || []).map((s) => `${s.groupId}:${s.minTierId}`).sort(),
     reqOpenP,
     reqOpenS,
     isolateCleanRare,
@@ -1471,7 +1656,8 @@ function generateExactRollStageCandidates({
           priceMap,
           allowEldritchRescue,
           resSwapOption,
-          benchSpecs
+          benchSpecs,
+          opportunisticBenchSpecs
         })
         record(res)
       }
@@ -1509,7 +1695,8 @@ function generateExactRollStageCandidates({
         priceMap,
         allowEldritchRescue,
         resSwapOption,
-        benchSpecs
+        benchSpecs,
+        opportunisticBenchSpecs
       })
       record(res)
     }
@@ -1549,14 +1736,15 @@ function generateExactRollStageCandidates({
         priceMap,
         allowEldritchRescue,
         resSwapOption,
-        benchSpecs
+        benchSpecs,
+        opportunisticBenchSpecs
       })
       record(res)
     }
   }
 
   // 4. ALTERATION + AUGMENTATION (+ REGAL + OPTIONAL ANNUL ISOLATION / IMPRINT)
-  if (variant.kind !== 'fractured' && targetSpecs.length <= 2 && !targetSpecs.some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')) {
+  if (!opportunisticBenchSpecs?.length && variant.kind !== 'fractured' && targetSpecs.length <= 2 && !targetSpecs.some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')) {
     const pTargets = targetSpecs.filter((s) => s.affixType === 'prefix')
     const sTargets = targetSpecs.filter((s) => s.affixType === 'suffix')
 
@@ -1777,7 +1965,8 @@ function generateExactRollStageCandidates({
       priceMap,
       allowEldritchRescue,
       resSwapOption,
-      benchSpecs
+      benchSpecs,
+      opportunisticBenchSpecs
     })
     record(chaosRes)
 
@@ -1802,7 +1991,8 @@ function generateExactRollStageCandidates({
         priceMap,
         allowEldritchRescue,
         resSwapOption,
-        benchSpecs
+        benchSpecs,
+        opportunisticBenchSpecs
       })
       record(alchScourRes)
     }
@@ -1907,8 +2097,11 @@ function evaluateDeterministicAddRoutes({
             const orbP = resolveUnitChaos(orbId, orbName, priceMap)
             if (!orbP.valid) continue
 
-            // Compute exact probability across normSlots when crafting `rb` on suffix then clicking Exalt!
+            // P1-2 FIX: Exact multi-slam Exalt model across normSlots (matching groundTruthEvaluator's consecutive slams!)
+            // When suffixes still have open slots after crafting cannot-roll-attack/caster, slamming Exalt up to 3 times
+            // fills remaining suffixes and then lands deterministically on prefixes!
             let pHitWeighted = 0
+            let expExaltsWeighted = 0
             for (const sl of normSlots) {
               const testSt = createBaseState(variant, dataset)
               testSt.rarity = 'rare'
@@ -1916,7 +2109,6 @@ function evaluateDeterministicAddRoutes({
                 const list = sp.affixType === 'prefix' ? testSt.prefixes : testSt.suffixes
                 if (!list.some((a) => a.goalId === sp.goalId)) list.push(makeSyntheticAffixFromSpec(sp))
               }
-              // Fill remaining non-target suffixes on sl.s as dummy occupied suffixes
               let dummyIdx = 0
               while (testSt.suffixes.length < sl.s) {
                 testSt.suffixes.push({ groupId: `dummy-s-${dummyIdx++}`, affixType: 'suffix', source: 'natural' })
@@ -1924,23 +2116,58 @@ function evaluateDeterministicAddRoutes({
               while (testSt.prefixes.length < sl.p) {
                 testSt.prefixes.push({ groupId: `dummy-p-${dummyIdx++}`, affixType: 'prefix', source: 'natural' })
               }
-              // Craft cannot-roll-attack/caster on suffix
               testSt.suffixes.push(makeMetaAffix(rb.id, 'suffix', rb.label))
               if (rb.id === 'cannot-roll-attack') testSt.meta.cannotRollAttack = true
               if (rb.id === 'cannot-roll-caster') testSt.meta.cannotRollCaster = true
 
-              const probRes = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, testSt, addSpec, {
+              const remOpenP0 = Math.max(0, base.maxAffixes.prefix - testSt.prefixes.length)
+              const remOpenS0 = Math.max(0, base.maxAffixes.suffix - testSt.suffixes.length)
+              if (remOpenP0 <= 0) continue
+
+              // Compute base non-blocked prefix & suffix weights for multi-slam recursion
+              const prefOnly = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, testSt, addSpec, {
+                forcedType: 'prefix',
                 sources,
                 foulborn: isFoul,
                 resolver
               })
-              pHitWeighted += sl.weight * probRes.probability
+              const combFirst = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, testSt, addSpec, {
+                sources,
+                foulborn: isFoul,
+                resolver
+              })
+              const wP = prefOnly.totalWeight || 0
+              const wHitP = prefOnly.hitWeight || 0
+              const wOtherP = Math.max(0, wP - wHitP)
+              const wS = remOpenS0 > 0 ? Math.max(0, (combFirst.totalWeight || 0) - wP) : 0
+
+              const evalMultiSlam = (opP, opS, slamsLeft) => {
+                if (opP <= 0 || slamsLeft <= 0) return { pHit: 0, exalts: 0 }
+                const curWP = opP > 0 ? wP : 0
+                const curWS = opS > 0 ? wS : 0
+                const totW = curWP + curWS
+                if (!(totW > 0)) return { pHit: 0, exalts: 0 }
+                const pDirectHit = wHitP / totW
+                const pWrongP = wOtherP / totW
+                const pLandS = curWS / totW
+                const nextP = (pWrongP > 0 && opP > 1) ? evalMultiSlam(opP - 1, opS, slamsLeft - 1) : { pHit: 0, exalts: 0 }
+                const nextS = (pLandS > 0 && opS > 0) ? evalMultiSlam(opP, opS - 1, slamsLeft - 1) : { pHit: 0, exalts: 0 }
+                return {
+                  pHit: pDirectHit + pWrongP * nextP.pHit + pLandS * nextS.pHit,
+                  exalts: 1 + pWrongP * nextP.exalts + pLandS * nextS.exalts
+                }
+              }
+
+              const ms = evalMultiSlam(remOpenP0, remOpenS0, 3)
+              pHitWeighted += sl.weight * ms.pHit
+              expExaltsWeighted += sl.weight * ms.exalts
             }
 
             if (!(pHitWeighted >= 0.08)) continue // Only keep high-value deterministic/semi-deterministic adds
 
             const removeAfterCost = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
-            const stepCosts = sumCosts([rb.cost, [{ resourceId: orbId, resourceName: orbName, amount: 1 }], removeAfterCost])
+            const exaltsPerTry = Math.max(1, expExaltsWeighted)
+            const stepCosts = sumCosts([rb.cost, [{ resourceId: orbId, resourceName: orbName, amount: exaltsPerTry }], removeAfterCost])
             const stepPriced = priceCostList(stepCosts, priceMap)
             if (!stepPriced.valid) continue
 
@@ -1964,7 +2191,7 @@ function evaluateDeterministicAddRoutes({
               stageKind: 'second-side',
               title: `元工艺屏蔽定向点【${orbName}】`,
               methodLabel: `${rb.label} + ${orbName}`,
-              actionSummary: `在空后缀附魔【${rb.label}】（1 神圣石）屏蔽全部干扰标签，直接点 1 颗【${orbName}】定向出「${addSpec.tierName} ${addSpec.name}」（综合单次命中率 ${(pHitWeighted * 100).toFixed(1)}%），成功后移除工艺词缀`,
+              actionSummary: `在空后缀附魔【${rb.label}】（1 神圣石）屏蔽全部干扰标签，点【${orbName}】${exaltsPerTry > 1.05 ? `（后缀未满时连点约 ${exaltsPerTry.toFixed(2)} 颗占满后缀后必落前缀）` : '1 颗'}定向出「${addSpec.tierName} ${addSpec.name}」（综合成功率 ${(pHitWeighted * 100).toFixed(1)}%），成功后移除工艺词缀`,
               blockingTip: pHitWeighted >= 0.99
                 ? `【${rb.label}】屏蔽全部干扰前缀池且后缀已占满，【${orbName}】100% 确定性必出「${addSpec.name}」！`
                 : `【${rb.label}】屏蔽大部分干扰词缀池，极大提高【${orbName}】命中「${addSpec.name}」概率`,
@@ -2346,6 +2573,7 @@ function evaluateTwoSideStagedCombinations({
   secondSideRem,
   deferredConquerorSpec = null,
   reqOpenSecondAfter,
+  benchSpecs = [],
   s1Stage,
   priceMap,
   signal,
@@ -2361,7 +2589,7 @@ function evaluateTwoSideStagedCombinations({
     return { combinations: [{ totalChaos: s1Chaos, stages: s1Stage ? [s1Stage] : [], policy: s1Stage?.policy || null }], unpriced: [], unreliable: [] }
   }
 
-  // Deferred Conqueror Exalt single-step slam
+  // Deferred Conqueror Exalt single-step slam (P0-3: check real open slots & attach executable policy!)
   if (deferredConquerorSpec && secondSideRem.length === 1 && secondSideRem[0] === deferredConquerorSpec.spec) {
     const { influence, spec, orbId, orbName } = deferredConquerorSpec
     const infVariant = { kind: 'influenced', influences: [influence], fracturedTierId: null, implicits: [] }
@@ -2369,14 +2597,30 @@ function evaluateTwoSideStagedCombinations({
     state.rarity = 'rare'
     for (const sp of firstSideAllSpecs) state[firstSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(sp))
     for (const sp of secondSidePreSpecs) state[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(sp))
+
+    // Check whether Stage 1 leaves >= 2 open slots on secondSide (required for bench blocking + slam!)
+    const maxSecFromS1 = s1Stage?.hitSlotDist?.length
+      ? Math.max(...s1Stage.hitSlotDist.map((sl) => (secondSide === 'prefix' ? sl.p : sl.s)))
+      : secondSidePreSpecs.length
+    const guaranteedOpenSecond = base.maxAffixes[secondSide] - maxSecFromS1
     const slamCost = [{ resourceId: orbId, resourceName: orbName, amount: 1 }]
-    const optBlock = findOptimalBenchBlockForSlam(dataset, base, itemLevel, infVariant, state, spec, priceMap, {
-      slamCost,
-      sources: ['natural', influence],
-      influenceFilter: influence,
-      removeBlockAfter: reqOpenSecondAfter > 0
-    })
-    if (optBlock.probability > 0) {
+    const optBlock = guaranteedOpenSecond >= 2
+      ? findOptimalBenchBlockForSlam(dataset, base, itemLevel, infVariant, state, spec, priceMap, {
+          slamCost,
+          sources: ['natural', influence],
+          influenceFilter: influence,
+          removeBlockAfter: reqOpenSecondAfter > 0
+        })
+      : {
+          blockCraft: null,
+          probability: computeCombinedPoolAddProbability(dataset, base, itemLevel, infVariant, state, spec, {
+            sources: ['natural', influence],
+            influenceFilter: influence
+          }).probability,
+          attemptCosts: slamCost,
+          blockingTip: ''
+        }
+    if (optBlock.probability > 0 && guaranteedOpenSecond >= 1) {
       const priced = priceCostList(optBlock.attemptCosts, priceMap)
       if (priced.valid) {
         const cycles = 1 / optBlock.probability
@@ -2402,7 +2646,21 @@ function evaluateTwoSideStagedCombinations({
           combinations: [{
             totalChaos: (scaledS1?.expectedChaos || 0) + s2Stage.expectedChaos,
             stages: scaledS1 ? [scaledS1, s2Stage] : [s2Stage],
-            policy: null
+            policy: {
+              kind: 'two-side-staged',
+              firstSide,
+              firstSideSpecs: firstSideAllSpecs,
+              stage1Policy: s1Stage?.policy || null,
+              stage2: {
+                mode: 'conqueror-exalt',
+                influence,
+                orbId,
+                orbName,
+                targetSpec: spec,
+                blockCraft: optBlock.blockCraft,
+                reqOpenAfter: reqOpenSecondAfter
+              }
+            }
           }],
           unpriced: [],
           unreliable: []
@@ -2512,11 +2770,12 @@ function evaluateTwoSideStagedCombinations({
       targetSpec: tSpec,
       reqOpenAfter: reqOpenSecondAfter,
       priceMap,
-      hasFracturedOnSecondSide: secondSidePreSpecs.length > 0
+      hasFracturedOnSecondSide: secondSidePreSpecs.length > 0,
+      benchSpecs
     })
 
     if (mdp.valid) {
-      // Exact initial distribution on secondSide handed over from Stage 1!
+      // Exact initial distribution on secondSide handed over from Stage 1 (including bState for P0-2!)
       const initDist = []
       const maxNonFracSec = base.maxAffixes[secondSide] - secondSidePreSpecs.length
       if (s1Stage?.hitSlotDist?.length) {
@@ -2525,21 +2784,35 @@ function evaluateTwoSideStagedCombinations({
           const pH = Math.min(1, m * mdp.pHitPerJunkDraw)
           const pB = Math.min(1 - pH, m * mdp.pBurnPerJunkDraw)
           const p0 = Math.max(0, 1 - pH - pB)
-          if (pH > 0) {
-            const idx = mdp.idxOf(1, 0, Math.max(0, m - 1), 0)
-            if (idx != null) initDist.push({ idx, prob: sl.condProb * pH })
+          const splitBState = (hit, burned, remSlots, weight) => {
+            if (!(weight > 1e-12)) return
+            if (!mdp.hasFinishConflictModel || remSlots <= 0) {
+              const idx = mdp.idxOf(hit, burned, remSlots, 0, 0)
+              if (idx != null) initDist.push({ idx, prob: weight })
+              return
+            }
+            const pFC = Math.min(1, remSlots * mdp.pFConfPerJunkDraw)
+            const pFN = mdp.hasSingleNaturalFinishBench ? Math.min(1 - pFC, remSlots * mdp.pFNatHitPerJunkDraw) : 0
+            const pF0 = Math.max(0, 1 - pFC - pFN)
+            if (pFC > 0) {
+              const idx = mdp.idxOf(hit, burned, Math.max(0, remSlots - 1), 0, 1)
+              if (idx != null) initDist.push({ idx, prob: weight * pFC })
+            }
+            if (pFN > 0) {
+              const idx = mdp.idxOf(hit, burned, Math.max(0, remSlots - 1), 0, 2)
+              if (idx != null) initDist.push({ idx, prob: weight * pFN })
+            }
+            if (pF0 > 0) {
+              const idx = mdp.idxOf(hit, burned, remSlots, 0, 0)
+              if (idx != null) initDist.push({ idx, prob: weight * pF0 })
+            }
           }
-          if (pB > 0) {
-            const idx = mdp.idxOf(0, 1, Math.max(0, m - 1), 0)
-            if (idx != null) initDist.push({ idx, prob: sl.condProb * pB })
-          }
-          if (p0 > 0) {
-            const idx = mdp.idxOf(0, 0, m, 0)
-            if (idx != null) initDist.push({ idx, prob: sl.condProb * p0 })
-          }
+          if (pH > 0) splitBState(1, 0, Math.max(0, m - 1), sl.condProb * pH)
+          if (pB > 0) splitBState(0, 1, Math.max(0, m - 1), sl.condProb * pB)
+          if (p0 > 0) splitBState(0, 0, m, sl.condProb * p0)
         }
       } else {
-        const idx = mdp.idxOf(0, 0, 0, 0)
+        const idx = mdp.idxOf(0, 0, 0, 0, 0)
         if (idx != null) initDist.push({ idx, prob: 1 })
       }
 
@@ -2556,20 +2829,21 @@ function evaluateTwoSideStagedCombinations({
         const s2Stage = {
           valid: true,
           stageKind: 'second-side',
+          isAdaptivePolicy: true,
           title: `第二侧（${secondLabel}）古灵支配马尔可夫最优推进`,
           methodLabel,
-          actionSummary: `打 1 颗【${eldritchProt.domOrb.name}】建立${secondSide === 'prefix' ? '焚界者' : '灭界者'}支配（第一侧 100% 无损），按最优决策树执行：${mdp.usesBlock && mdp.blockCraft ? `空位先附魔【${mdp.blockCraft.text || mdp.blockCraft.name}】阻塞高权重杂词池再点【古灵崇高石】（单次命中率 ${(mdp.slamHitProbBlocked * 100).toFixed(2)}%）；` : ''}${mdp.usesChaos ? '出低阶同名词缀或满位则用【古灵混沌石】重置；' : ''}命中但缺收尾空位时用【古灵无效石】精准清理`,
+          actionSummary: `打 1 颗【${eldritchProt.domOrb.name}】建立${secondSide === 'prefix' ? '焚界者' : '灭界者'}支配（第一侧 100% 无损），按最优决策树执行：${mdp.usesBlock && mdp.blockCraft ? `空位先附魔【${mdp.blockCraft.text || mdp.blockCraft.name}】阻塞高权重杂词池再点【古灵崇高石】（单次命中率 ${(mdp.slamHitProbBlocked * 100).toFixed(2)}%）；` : ''}${mdp.usesChaos ? '出低阶同名词缀或满位则用【古灵混沌石】重置；' : ''}命中但缺收尾空位或有低阶冲突时用【古灵无效石】精准清理`,
           blockingTip: mdp.usesBlock && mdp.blockCraft
-            ? `工艺挡词【${mdp.blockCraft.text || mdp.blockCraft.name}】使古灵崇高命中率从 ${(mdp.slamHitProbUnblocked * 100).toFixed(2)}% 提升至 ${(mdp.slamHitProbBlocked * 100).toFixed(2)}%`
+            ? `工艺挡词【${mdp.blockCraft.text || mdp.blockCraft.name}】使古灵崇高命中率从 ${(mdp.slamHitProbUnblocked * 100).toFixed(2)}% 提升至 ${(mdp.slamHitProbBlocked * 100).toFixed(2)}%（换正式工艺词前已计入 1× 重铸石移除挡词）`
             : '防具古灵支配全程免除 2D~4D 锁词费，第一侧 100% 免疫损毁',
-          successCondition: `获得「${tSpec.tierName} ${tSpec.name}」${reqOpenSecondAfter > 0 ? `且保留 ≥${reqOpenSecondAfter} 个空${secondLabel}` : ''}`,
-          failureFallback: '未命中或出低阶同名词缀时按决策树切换古灵混沌石/古灵无效石（第一侧 0 风险）',
+          successCondition: `获得「${tSpec.tierName} ${tSpec.name}」${reqOpenSecondAfter > 0 ? `且保留 ≥${reqOpenSecondAfter} 个空${secondLabel}（或自然直接达标收尾词缀）` : ''}`,
+          failureFallback: '未命中、出低阶同名词缀或与收尾工艺组冲突时，按决策树切换古灵混沌石/古灵无效石（第一侧 0 风险）',
           hitProbability: pEff,
           expectedAttempts: Math.max(1, 1 / pEff),
           expectedChaos: s2Chaos,
           p50Chaos: s2Chaos * 0.72,
           p90Chaos: s2Chaos * 2.25,
-          attemptCosts: s2Res.map((r) => ({ ...r, amount: Math.min(1, r.amount) })),
+          attemptCosts: [],
           totalResources: s2Res
         }
 
@@ -2586,7 +2860,8 @@ function evaluateTwoSideStagedCombinations({
               targetSpec: tSpec,
               reqOpenAfter: reqOpenSecondAfter,
               blockCraft: mdp.blockCraft,
-              policyTable: mdp.policyTable
+              policyTable: mdp.policyTable,
+              benchSpecs
             }
           }
         })
@@ -2624,7 +2899,8 @@ function evaluateTwoSideStagedCombinations({
         reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : 0,
         priceMap,
         allowEldritchRescue: true,
-        resSwapOption: resSwapOpt
+        resSwapOption: resSwapOpt,
+        benchSpecs
       })
       if (res.valid) {
         const s2Stage = { ...res, stageKind: 'second-side', title: `第二侧（${secondLabel}）古灵混沌无锁重铸`, successCondition: `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}` }
@@ -2689,7 +2965,8 @@ function evaluateTwoSideStagedCombinations({
             targetSpecs: secondSideRem,
             reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : 0,
             reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : 0,
-            resSwapPlan: activeSwap
+            resSwapPlan: activeSwap,
+            benchSpecs
           })
           if (!(dist.pHitTotal > 0)) continue
 
@@ -2857,7 +3134,8 @@ function evaluateTwoSideStagedCombinations({
         secondSideFracCount: secondSidePreSpecs.length,
         veiledTarget,
         reqOpenSecondAfter,
-        priceMap
+        priceMap,
+        benchSpecs
       })
 
       if (vcMetrics.valid) {
@@ -2903,6 +3181,7 @@ function evaluateTwoSideStagedCombinations({
             pHitRescued,
             annulsPerHitRescueAttempt: annulsPerHitRescue,
             pHitRescueBrickStage1: pHitRescueBrick,
+            pDirectBrickStage1: vcMetrics.pFirstSidePollute || 0,
             pMissFull,
             annulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
             eldritchSafeAnnulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : null,
@@ -2988,13 +3267,44 @@ function evaluateTwoSideStagedCombinations({
     }
   }
 
+  // Helper: Exact expected cost to clear any non-fractured junk on secondSide before Option 5/6
+  const computePreCleanCost = (lock) => {
+    const useEld = Boolean(eldritchProt && eldAnnulP.valid)
+    let expJunkCount = 0
+    let pAnyJunk = 0
+    if (s1Stage?.hitSlotDist?.length) {
+      for (const sl of s1Stage.hitSlotDist) {
+        const m = Math.max(0, (secondSide === 'prefix' ? sl.p : sl.s) - secondSidePreSpecs.length)
+        if (m > 0) {
+          pAnyJunk += sl.condProb
+          expJunkCount += sl.condProb * m
+        }
+      }
+    }
+    if (!(pAnyJunk > 0)) return { valid: true, resources: [], chaos: 0, useEld }
+    if (useEld) {
+      const res = sumCosts([
+        [{ resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 }],
+        [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expJunkCount }]
+      ])
+      const pr = priceCostList(res, priceMap)
+      return pr.valid ? { valid: true, resources: res, chaos: pr.totalChaos, useEld: true } : { valid: false }
+    }
+    if (!scourP.valid) return { valid: false }
+    const oneClean = sumCosts([lock.lockCostsPerAttempt, [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }]])
+    const res = scaleCosts(oneClean, pAnyJunk)
+    const pr = priceCostList(res, priceMap)
+    return pr.valid ? { valid: true, resources: res, chaos: pr.totalChaos, useEld: false } : { valid: false }
+  }
+
   // ------------------------------------------------------------------
-  // Option 5: Protected Veiled Exalted Orb (for 1 veiled mod on secondSide, esp. when firstSide is full OR step 2b!)
+  // Option 5: Protected Veiled Exalted Orb (P0-3: clean secondSide + executable policy!)
   // ------------------------------------------------------------------
   if (veiledTarget && cheapestLock && cheapestLock.occupiesSecondSideSlot && firstSideAllSpecs.length === base.maxAffixes[firstSide]) {
     const vePrice = resolveUnitChaos('currency:veiled-exalted-orb', '加密崇高石', priceMap)
     if (vePrice.valid) {
       const lock = cheapestLock
+      const preClean = computePreCleanCost(lock)
       const stateWithVeil = structuredClone(baseSt)
       stateWithVeil[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push({
         goalId: `veiled-pending:${secondSide}`,
@@ -3008,39 +3318,63 @@ function evaluateTwoSideStagedCombinations({
       const unveilOpt = findOptimalBenchBlockForUnveil(dataset, base, itemLevel, variant, stateWithVeil, secondSide, veiledTarget, priceMap)
       const canBlock = stateWithVeil[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].length < base.maxAffixes[secondSide]
       const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
-      if (pUnveil > 0) {
+      if (preClean.valid && pUnveil > 0) {
         const blockCostOnly = canBlock && unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
         const removeScour = canBlock && unveilOpt.blockCraft && scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+        const retryCleanOne = preClean.useEld
+          ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: 1 }]
+          : (scourP.valid ? sumCosts([lock.lockCostsPerAttempt, [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }]]) : [])
         const attemptCosts = sumCosts([
           lock.lockCostsPerAttempt,
           [{ resourceId: 'currency:veiled-exalted-orb', resourceName: '加密崇高石', amount: 1 }],
           blockCostOnly,
           removeScour
         ])
+        const attempts = 1 / pUnveil
+        const totalRes = sumCosts([
+          preClean.resources,
+          scaleCosts(attemptCosts, attempts),
+          scaleCosts(retryCleanOne, Math.max(0, attempts - 1))
+        ])
+        const pricedTotal = priceCostList(totalRes, priceMap)
         const pricedAtt = priceCostList(attemptCosts, priceMap)
-        if (pricedAtt.valid) {
-          const attempts = 1 / pUnveil
+        if (pricedTotal.valid && pricedAtt.valid) {
           const s2Stage = {
             valid: true,
             stageKind: 'second-side',
             title: `第二侧（${secondLabel}）加密崇高石精准揭露`,
             methodLabel: `${lock.label} + 加密崇高石${canBlock && unveilOpt.blockCraft ? ' + 工艺阻塞揭露' : ''}`,
-            actionSummary: `附魔【${lock.label}】后敲【加密崇高石】吃掉元工艺并添加加密${secondLabel}，${canBlock && unveilOpt.blockCraft ? `先附魔【${unveilOpt.blockCraft.text}】阻塞后` : ''}三选一揭露「${veiledTarget.name}」（单次成功率 ${(pUnveil * 100).toFixed(1)}%）`,
+            actionSummary: `${preClean.chaos > 0 ? `先清空${secondLabel}杂词，随后` : ''}附魔【${lock.label}】后敲【加密崇高石】100% 吃掉元工艺并添加加密${secondLabel}，${canBlock && unveilOpt.blockCraft ? `先附魔【${unveilOpt.blockCraft.text}】阻塞后` : ''}三选一揭露「${veiledTarget.name}」（单次成功率 ${(pUnveil * 100).toFixed(1)}%）`,
             blockingTip: [lock.matronNote, canBlock ? unveilOpt.blockingTip : ''].filter(Boolean).join('；'),
             successCondition: `成功揭露「${veiledTarget.name}」`,
-            failureFallback: `若未揭露命中则锁侧清理后重试`,
+            failureFallback: `若未揭露命中则${preClean.useEld ? '古灵无效石' : '锁侧重铸'}清理后重试`,
             hitProbability: pUnveil,
             expectedAttempts: attempts,
-            expectedChaos: attempts * pricedAtt.totalChaos,
-            p50Chaos: geometricQuantileAttempts(pUnveil, 0.5) * pricedAtt.totalChaos,
-            p90Chaos: geometricQuantileAttempts(pUnveil, 0.9) * pricedAtt.totalChaos,
+            expectedChaos: pricedTotal.totalChaos,
+            p50Chaos: preClean.chaos + geometricQuantileAttempts(pUnveil, 0.5) * pricedAtt.totalChaos,
+            p90Chaos: preClean.chaos + geometricQuantileAttempts(pUnveil, 0.9) * pricedAtt.totalChaos,
             attemptCosts,
-            totalResources: scaleCosts(attemptCosts, attempts)
+            totalResources: totalRes
           }
           combinations.push({
             totalChaos: s1Chaos + s2Stage.expectedChaos,
             stages: s1Stage ? [s1Stage, s2Stage] : [s2Stage],
-            policy: null
+            policy: {
+              kind: 'two-side-staged',
+              firstSide,
+              firstSideSpecs: firstSideAllSpecs,
+              stage1Policy: s1Stage?.policy || null,
+              stage2: {
+                mode: 'locked-veiled-exalt',
+                lockKind: lock.kind,
+                lockMetaId: lock.lockMetaId,
+                requiredMinLock: lock.requiredMinLock || 2,
+                veiledTarget,
+                blockCraft: canBlock ? unveilOpt.blockCraft : null,
+                reqOpenAfter: reqOpenSecondAfter,
+                useEldritchUnbrick: preClean.useEld
+              }
+            }
           })
         }
       }
@@ -3048,7 +3382,7 @@ function evaluateTwoSideStagedCombinations({
   }
 
   // ------------------------------------------------------------------
-  // Option 6: Protected Harvest remove_add_tag on secondSide (FIXED +1 newly added mod in removable count!)
+  // Option 6: Protected Harvest remove_add_tag on secondSide (P0-3: clean secondSide + executable policy!)
   // ------------------------------------------------------------------
   if (
     cheapestLock
@@ -3060,95 +3394,131 @@ function evaluateTwoSideStagedCombinations({
   ) {
     const tSpec = secondSideRem[0]
     const lock = cheapestLock
+    const preClean = computePreCleanCost(lock)
     const pSurvive = 1 / 2
     const st = structuredClone(baseSt)
     st[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeMetaAffix(lock.lockMetaId, secondSide, lock.label))
 
-    for (const tag of (tSpec.tags ?? []).slice(0, 3)) {
-      const craft = findHarvestCraft(dataset, 'remove_add_tag', tag)
-      if (!craft) continue
-      const probRes = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, st, tSpec, {
-        tag,
-        sources: ['natural'],
-        resolver
-      })
-      const pHit = probRes.probability * pSurvive
-      if (!(pHit > 0)) continue
+    if (preClean.valid && st[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].length < base.maxAffixes[secondSide]) {
+      for (const tag of (tSpec.tags ?? []).slice(0, 3)) {
+        const craft = findHarvestCraft(dataset, 'remove_add_tag', tag)
+        if (!craft) continue
+        const probRes = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, st, tSpec, {
+          tag,
+          sources: ['natural'],
+          resolver
+        })
+        const pHit = probRes.probability * pSurvive
+        if (!(pHit > 0)) continue
 
-      const cleanMiss = scourP.valid ? sumCosts([lock.lockCostsPerAttempt, [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }]]) : []
-      const attemptCosts = sumCosts([lock.lockCostsPerAttempt, craft.cost, scaleCosts(cleanMiss, (1 - pHit) * 0.5)])
-      const pricedAtt = priceCostList(attemptCosts, priceMap)
-      if (!pricedAtt.valid) continue
-      const tagLabel = HARVEST_TAG_LABELS[tag] || tag
-      const attempts = 1 / pHit
+        const cleanMissOne = preClean.useEld
+          ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: 1 }]
+          : (scourP.valid ? sumCosts([lock.lockCostsPerAttempt, [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }]]) : [])
+        const removeLeftoverLock = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+        const attemptCosts = sumCosts([lock.lockCostsPerAttempt, craft.cost, scaleCosts(removeLeftoverLock, 0.5)])
+        const attempts = 1 / pHit
+        // On a miss where the wrong newly-added mod survived (prob 0.5*(1-probRes.probability)), must clean secondSide before next try!
+        const missNeedCleanPerTry = 0.5 * (1 - probRes.probability)
+        const totalRes = sumCosts([
+          preClean.resources,
+          scaleCosts(attemptCosts, attempts),
+          scaleCosts(cleanMissOne, attempts * missNeedCleanPerTry)
+        ])
+        const pricedTotal = priceCostList(totalRes, priceMap)
+        const pricedAtt = priceCostList(attemptCosts, priceMap)
+        if (!pricedTotal.valid || !pricedAtt.valid) continue
+        const tagLabel = HARVEST_TAG_LABELS[tag] || tag
 
-      const s2Stage = {
-        valid: true,
-        stageKind: 'second-side',
-        title: `第二侧（${secondLabel}）锁侧花园【${tagLabel}先加后删】`,
-        methodLabel: `${lock.label} + 花园【${tagLabel}先加后删】`,
-        actionSummary: `附魔【${lock.label}】后执行庄园【${tagLabel}移除并添加】定向生成「${tSpec.tierName} ${tSpec.name}」（含 50% 不误删新词缀存活率，单次综合成功率 ${(pHit * 100).toFixed(1)}%）`,
-        blockingTip: lock.matronNote || '',
-        successCondition: `命中「${tSpec.tierName} ${tSpec.name}」且保留已完成${firstLabel}`,
-        failureFallback: `若移除误删新词缀或出同标签低阶词缀，锁侧重铸清理后重试`,
-        hitProbability: pHit,
-        expectedAttempts: attempts,
-        expectedChaos: attempts * pricedAtt.totalChaos,
-        p50Chaos: geometricQuantileAttempts(pHit, 0.5) * pricedAtt.totalChaos,
-        p90Chaos: geometricQuantileAttempts(pHit, 0.9) * pricedAtt.totalChaos,
-        attemptCosts,
-        totalResources: scaleCosts(attemptCosts, attempts)
+        const s2Stage = {
+          valid: true,
+          stageKind: 'second-side',
+          title: `第二侧（${secondLabel}）锁侧花园【${tagLabel}先加后删】`,
+          methodLabel: `${lock.label} + 花园【${tagLabel}先加后删】`,
+          actionSummary: `${preClean.chaos > 0 ? `先清空${secondLabel}杂词，随后` : ''}附魔【${lock.label}】后执行庄园【${tagLabel}移除并添加】定向生成「${tSpec.tierName} ${tSpec.name}」（含 50% 不误删新词缀存活率，单次综合成功率 ${(pHit * 100).toFixed(1)}%）`,
+          blockingTip: lock.matronNote || '',
+          successCondition: `命中「${tSpec.tierName} ${tSpec.name}」且保留已完成${firstLabel}`,
+          failureFallback: `若移除误删新词缀或出同标签低阶词缀，${preClean.useEld ? '古灵无效石' : '锁侧重铸'}清理后重试`,
+          hitProbability: pHit,
+          expectedAttempts: attempts,
+          expectedChaos: pricedTotal.totalChaos,
+          p50Chaos: preClean.chaos + geometricQuantileAttempts(pHit, 0.5) * pricedAtt.totalChaos,
+          p90Chaos: preClean.chaos + geometricQuantileAttempts(pHit, 0.9) * pricedAtt.totalChaos,
+          attemptCosts,
+          totalResources: totalRes
+        }
+
+        combinations.push({
+          totalChaos: s1Chaos + s2Stage.expectedChaos,
+          stages: s1Stage ? [s1Stage, s2Stage] : [s2Stage],
+          policy: {
+            kind: 'two-side-staged',
+            firstSide,
+            firstSideSpecs: firstSideAllSpecs,
+            stage1Policy: s1Stage?.policy || null,
+            stage2: {
+              mode: 'locked-harvest-aug',
+              lockKind: lock.kind,
+              lockMetaId: lock.lockMetaId,
+              requiredMinLock: lock.requiredMinLock || 2,
+              harvestTag: tag,
+              harvestCost: craft.cost,
+              targetSpec: tSpec,
+              reqOpenAfter: reqOpenSecondAfter,
+              useEldritchUnbrick: preClean.useEld
+            }
+          }
+        })
       }
-
-      combinations.push({
-        totalChaos: s1Chaos + s2Stage.expectedChaos,
-        stages: s1Stage ? [s1Stage, s2Stage] : [s2Stage],
-        policy: null
-      })
     }
   }
 
   // ------------------------------------------------------------------
-  // Option 7: Two-Step Stage 2a -> Stage 2b (when secondSideRem.length === 2, e.g. Veiled AoE via Veiled Chaos -> Eldritch Exalt T2 Life, OR Natural -> Veiled Exalt!)
+  // Option 7: Two-Step Stage 2a -> Stage 2b (P0-3: strict slot legality & executable policy!)
+  // - Clean-A (reqOpenA = 2): GUARANTEES >= 2 open slots on secondSide (0 junk when 0 frac) -> legal for Bench Block + Slam AND Lock + Veiled Exalt!
+  // - Unblocked-A (reqOpenA = 1 + reqOpenSecondAfter): ONLY allows unblocked direct Slam (NO Bench Block)!
   // ------------------------------------------------------------------
   if (secondSideRem.length === 2) {
     const orderings = [
       [secondSideRem[0], secondSideRem[1]],
       [secondSideRem[1], secondSideRem[0]]
     ]
+    const maxSecSlots = base.maxAffixes[secondSide]
+    const canHaveCleanA = (maxSecSlots - secondSidePreSpecs.length) >= 3 && reqOpenSecondAfter <= (maxSecSlots - secondSidePreSpecs.length - 2)
+
     for (const [specA, specB] of orderings) {
-      // Step 2a: build specA on secondSide while leaving >= (1 + reqOpenSecondAfter) open slots on secondSide!
-      const stepAEval = evaluateTwoSideStagedCombinations({
-        dataset,
-        base,
-        itemLevel,
-        variant,
-        firstSide,
-        firstSideAllSpecs,
-        firstSideNonFracCount,
-        secondSidePreSpecs,
-        secondSideRem: [specA],
-        reqOpenSecondAfter: 1 + reqOpenSecondAfter,
-        s1Stage: null,
-        priceMap,
-        signal,
-        stageCache
-      })
-      const bestStepA = stepAEval.combinations[0]?.stages?.[0]
-      if (!bestStepA) continue
+      // 7A. Clean-A evaluation (requires 2 open slots after specA -> 0 junk on secondSide!)
+      const cleanAEval = canHaveCleanA
+        ? evaluateTwoSideStagedCombinations({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            firstSide,
+            firstSideAllSpecs,
+            firstSideNonFracCount,
+            secondSidePreSpecs,
+            secondSideRem: [specA],
+            reqOpenSecondAfter: 2,
+            benchSpecs: [],
+            s1Stage: null,
+            priceMap,
+            signal,
+            stageCache
+          })
+        : { combinations: [] }
+      const bestCleanACombo = cleanAEval.combinations.find((c) => c.policy?.stage2)
+      const bestCleanA = bestCleanACombo?.stages?.[0] || null
 
-      const stateAfterA = structuredClone(baseSt)
-      stateAfterA[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(specA))
+      const stateAfterCleanA = structuredClone(baseSt)
+      stateAfterCleanA[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(specA))
 
-      // Step 2b-1: Protected Veiled Exalted Orb (50% eats lock meta-mod & keeps specA; 50% eats specA -> restarts Step 2a!)
-      if (specB.hasVeiledUnveil && cheapestLock && cheapestLock.occupiesSecondSideSlot) {
+      // Step 2b-1: Protected Veiled Exalted Orb (REQUIRES Clean-A so only [Lock, specA] are removable!)
+      if (bestCleanA && specB.hasVeiledUnveil && cheapestLock && cheapestLock.occupiesSecondSideSlot && firstSideAllSpecs.length === base.maxAffixes[firstSide]) {
         const vePrice = resolveUnitChaos('currency:veiled-exalted-orb', '加密崇高石', priceMap)
         if (vePrice.valid) {
           const lock = cheapestLock
-          const openFirst = base.maxAffixes[firstSide] - baseSt[firstSide === 'prefix' ? 'prefixes' : 'suffixes'].length
-          const sidePlacementProb = openFirst <= 0 ? 1 : 0.5
-          const pSurviveA = 0.5 // removable on secondSide = [lock, specA]
-          const stateWithVeil = structuredClone(stateAfterA)
+          const pSurviveA = 0.5 // removable on secondSide = [lock, specA] (guaranteed clean by reqOpenA = 2!)
+          const stateWithVeil = structuredClone(stateAfterCleanA)
           stateWithVeil[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push({
             goalId: `veiled-pending:${secondSide}`,
             modifierId: `veiled-pending:${secondSide}`,
@@ -3159,9 +3529,9 @@ function evaluateTwoSideStagedCombinations({
             veiled: true
           })
           const unveilOpt = findOptimalBenchBlockForUnveil(dataset, base, itemLevel, variant, stateWithVeil, secondSide, specB, priceMap)
-          const canBlock = stateWithVeil[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].length < base.maxAffixes[secondSide]
+          const canBlock = stateWithVeil[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].length < maxSecSlots
           const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
-          const pHitB = pSurviveA * sidePlacementProb * pUnveil
+          const pHitB = pSurviveA * pUnveil
 
           if (pHitB > 0) {
             const blockCostOnly = canBlock && unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
@@ -3176,13 +3546,13 @@ function evaluateTwoSideStagedCombinations({
             if (pricedB.valid) {
               const cycles = 1 / pHitB
               const scaledA = {
-                ...bestStepA,
-                title: `第二侧步骤 A：先做出首条${secondLabel}（${specA.name}）`,
-                expectedAttempts: bestStepA.expectedAttempts * cycles,
-                expectedChaos: bestStepA.expectedChaos * cycles,
-                p50Chaos: bestStepA.p50Chaos * geometricQuantileAttempts(pHitB, 0.5),
-                p90Chaos: bestStepA.p90Chaos * geometricQuantileAttempts(pHitB, 0.9),
-                totalResources: scaleCosts(bestStepA.totalResources, cycles)
+                ...bestCleanA,
+                title: `第二侧步骤 A：纯净做出首条${secondLabel}（${specA.name}，留 ≥2 空位）`,
+                expectedAttempts: bestCleanA.expectedAttempts * cycles,
+                expectedChaos: bestCleanA.expectedChaos * cycles,
+                p50Chaos: bestCleanA.p50Chaos * geometricQuantileAttempts(pHitB, 0.5),
+                p90Chaos: bestCleanA.p90Chaos * geometricQuantileAttempts(pHitB, 0.9),
+                totalResources: scaleCosts(bestCleanA.totalResources, cycles)
               }
               const stageB = {
                 valid: true,
@@ -3204,98 +3574,225 @@ function evaluateTwoSideStagedCombinations({
               combinations.push({
                 totalChaos: s1Chaos + scaledA.expectedChaos + stageB.expectedChaos,
                 stages: [...(s1Stage ? [s1Stage] : []), scaledA, stageB],
-                policy: null
+                policy: {
+                  kind: 'two-side-staged',
+                  firstSide,
+                  firstSideSpecs: firstSideAllSpecs,
+                  stage1Policy: s1Stage?.policy || null,
+                  stage2: {
+                    mode: 'two-step-second-side',
+                    step2a: bestCleanACombo.policy.stage2,
+                    step2b: {
+                      kind: 'veiled-exalt',
+                      lockKind: lock.kind,
+                      lockMetaId: lock.lockMetaId,
+                      requiredMinLock: lock.requiredMinLock || 2,
+                      specA,
+                      specB,
+                      blockCraft: canBlock ? unveilOpt.blockCraft : null,
+                      reqOpenAfter: reqOpenSecondAfter
+                    }
+                  }
+                }
               })
             }
           }
         }
       }
 
-      // Step 2b-2: Optimal Bench Block + Exalted / Foulborn Exalted / Eldritch Exalt for natural specB!
+      // Step 2b-2: Natural specB Slam (Evaluate Clean-A with Bench Block vs Unblocked-A without Bench Block!)
       if (specB.hasNaturalRoll && !specB.isVeiledOnly) {
         const slamKinds = [
-          ...(eldritchProt ? [{ id: 'currency:eldritch-exalted', name: '古灵崇高石', forcedType: secondSide, foulborn: false, isEldritch: true }] : []),
-          { id: 'currency:exalted', name: '崇高石', forcedType: null, foulborn: false, isEldritch: false },
-          { id: 'currency:foulborn-exalted', name: '秽生崇高石', forcedType: null, foulborn: true, isEldritch: false }
+          ...(eldritchProt ? [{ id: 'currency:eldritch-exalted', name: '古灵崇高石', slamKind: 'eldritch-exalted', forcedType: secondSide, foulborn: false, isEldritch: true }] : []),
+          { id: 'currency:exalted', name: '崇高石', slamKind: 'exalted', forcedType: null, foulborn: false, isEldritch: false },
+          { id: 'currency:foulborn-exalted', name: '秽生崇高石', slamKind: 'foulborn-exalted', forcedType: null, foulborn: true, isEldritch: false }
         ]
-        for (const sk of slamKinds) {
-          const orbP = resolveUnitChaos(sk.id, sk.name, priceMap)
-          if (!orbP.valid) continue
-          const optBlock = findOptimalBenchBlockForSlam(dataset, base, itemLevel, variant, stateAfterA, specB, priceMap, {
-            slamCost: [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }],
-            forcedType: sk.forcedType,
-            sources: sk.forcedType ? ['natural'] : sources,
-            foulborn: sk.foulborn,
-            removeBlockAfter: reqOpenSecondAfter > 0,
-            resolver
+
+        // 7B-i: Clean-A (guaranteed >= 2 open slots -> Bench Block + Slam AND exact 50/50 Eldritch Annul retry are 100% legal!)
+        if (bestCleanA && bestCleanACombo) {
+          for (const sk of slamKinds) {
+            const orbP = resolveUnitChaos(sk.id, sk.name, priceMap)
+            if (!orbP.valid) continue
+            const optBlock = findOptimalBenchBlockForSlam(dataset, base, itemLevel, variant, stateAfterCleanA, specB, priceMap, {
+              slamCost: [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }],
+              forcedType: sk.forcedType,
+              sources: sk.forcedType ? ['natural'] : sources,
+              foulborn: sk.foulborn,
+              removeBlockAfter: true,
+              resolver
+            })
+            if (!(optBlock.probability > 0)) continue
+            const pricedB = priceCostList(optBlock.attemptCosts, priceMap)
+            if (!pricedB.valid) continue
+
+            const useEldAnnulCandidate = sk.isEldritch && eldAnnulP.valid && !optBlock.blockCraft
+            let useEldAnnulRetry = false
+            let stepAMult = 1 / optBlock.probability
+            let stepBAttempts = 1 / optBlock.probability
+            let stepBTotalRes = scaleCosts(optBlock.attemptCosts, stepBAttempts)
+            let stepBChaos = stepBAttempts * pricedB.totalChaos
+            let fallbackText = '未命中则回退重刷第二侧步骤 A（第一侧全程无损）'
+
+            if (useEldAnnulCandidate) {
+              const p = optBlock.probability
+              const annulCost = eldAnnulP.unitChaos
+              const altStepAMult = (1 + p) / (2 * p)
+              const altAnnuls = (1 - p) / p
+              const altTotal = altStepAMult * bestCleanA.expectedChaos + stepBAttempts * pricedB.totalChaos + altAnnuls * annulCost + eldritchProt.domOrbChaos
+              if (altTotal < stepAMult * bestCleanA.expectedChaos + stepBChaos) {
+                useEldAnnulRetry = true
+                stepAMult = altStepAMult
+                stepBTotalRes = sumCosts([
+                  [{ resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 }],
+                  scaleCosts(optBlock.attemptCosts, stepBAttempts),
+                  [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: altAnnuls }]
+                ])
+                stepBChaos = priceCostList(stepBTotalRes, priceMap).totalChaos
+                fallbackText = '若点出杂词，用【古灵无效石】赌 50% 剥掉杂词继续点古灵崇高；若误删步骤 A 词缀则重做步骤 A（第一侧全程无损）'
+              }
+            }
+
+            const scaledA = {
+              ...bestCleanA,
+              title: `第二侧步骤 A：纯净做出首条${secondLabel}（${specA.name}，留 ≥2 空位）`,
+              expectedAttempts: bestCleanA.expectedAttempts * stepAMult,
+              expectedChaos: bestCleanA.expectedChaos * stepAMult,
+              p50Chaos: bestCleanA.p50Chaos * Math.max(1, stepAMult * 0.7),
+              p90Chaos: bestCleanA.p90Chaos * Math.max(1, stepAMult * 1.8),
+              totalResources: scaleCosts(bestCleanA.totalResources, stepAMult)
+            }
+            const stageB = {
+              valid: true,
+              stageKind: 'second-side',
+              title: `第二侧步骤 B：${optBlock.blockCraft ? '工艺阻塞 + ' : ''}${sk.name}${useEldAnnulRetry ? ' + 古灵剥离' : ''}冲「${specB.name}」`,
+              methodLabel: `${optBlock.blockCraft ? '工艺阻塞 + ' : ''}${sk.name}${useEldAnnulRetry ? ' + 古灵无效石' : ''}`,
+              actionSummary: `${optBlock.blockCraft ? `在 ≥2 空位下先附魔【${optBlock.blockCraft.text}】阻塞杂词，再` : ''}点【${sk.name}】冲「${specB.tierName} ${specB.name}」（单次命中率 ${(optBlock.probability * 100).toFixed(2)}%）`,
+              blockingTip: optBlock.blockingTip,
+              successCondition: `成功补出「${specB.tierName} ${specB.name}」`,
+              failureFallback: fallbackText,
+              hitProbability: optBlock.probability,
+              expectedAttempts: stepBAttempts,
+              expectedChaos: stepBChaos,
+              p50Chaos: geometricQuantileAttempts(optBlock.probability, 0.5) * pricedB.totalChaos,
+              p90Chaos: geometricQuantileAttempts(optBlock.probability, 0.9) * pricedB.totalChaos,
+              attemptCosts: optBlock.attemptCosts,
+              totalResources: stepBTotalRes
+            }
+            combinations.push({
+              totalChaos: s1Chaos + scaledA.expectedChaos + stageB.expectedChaos,
+              stages: [...(s1Stage ? [s1Stage] : []), scaledA, stageB],
+              policy: {
+                kind: 'two-side-staged',
+                firstSide,
+                firstSideSpecs: firstSideAllSpecs,
+                stage1Policy: s1Stage?.policy || null,
+                stage2: {
+                  mode: 'two-step-second-side',
+                  step2a: bestCleanACombo.policy.stage2,
+                  step2b: {
+                    kind: 'slam',
+                    specA,
+                    specB,
+                    slamKind: sk.slamKind,
+                    blockCraft: optBlock.blockCraft,
+                    reqOpenAfter: reqOpenSecondAfter,
+                    useEldritchAnnulRetry: useEldAnnulRetry
+                  }
+                }
+              }
+            })
+          }
+        }
+
+        // 7B-ii: Unblocked-A (only requires 1 + reqOpenSecondAfter open slots -> STRICTLY NO Bench Block!)
+        if (1 + reqOpenSecondAfter < 2) {
+          const unbAEval = evaluateTwoSideStagedCombinations({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            firstSide,
+            firstSideAllSpecs,
+            firstSideNonFracCount,
+            secondSidePreSpecs,
+            secondSideRem: [specA],
+            reqOpenSecondAfter: 1 + reqOpenSecondAfter,
+            benchSpecs: [],
+            s1Stage: null,
+            priceMap,
+            signal,
+            stageCache
           })
-          if (!(optBlock.probability > 0)) continue
-          const pricedB = priceCostList(optBlock.attemptCosts, priceMap)
-          if (!pricedB.valid) continue
-
-          // Exact Markov when Eldritch Annul can rescue a missed Eldritch Exalt (50% removes missed junk & keeps specA without restarting Step 2a!)
-          const nonFracOnSecAfterMiss = 2 // specA + missed junk (fractured mod is immune)
-          const useEldAnnulRetry = sk.isEldritch && eldAnnulP.valid && !optBlock.blockCraft
-          let stepAMult = 1 / optBlock.probability
-          let stepBAttempts = 1 / optBlock.probability
-          let stepBTotalRes = scaleCosts(optBlock.attemptCosts, stepBAttempts)
-          let stepBChaos = stepBAttempts * pricedB.totalChaos
-          let fallbackText = '未命中则回退重刷第二侧步骤 A（第一侧全程无损）'
-
-          if (useEldAnnulRetry) {
-            // Exact Markov: on miss (1-p), pay 1 Eldritch Annul:
-            //   1/2 removes missed junk -> retry slam immediately (0 Step 2a restart!)
-            //   1/2 removes specA -> restart Step 2a!
-            // Effective restart prob per slam = (1 - p) * (1 / 2)
-            // Expected slams = 1 / p, expected Step 2a runs = 1 + ((1 - p) / 2) / p = (1 + p) / (2p)!
-            const p = optBlock.probability
-            const annulCost = eldAnnulP.unitChaos
-            const altStepAMult = (1 + p) / (2 * p)
-            const altAnnuls = (1 - p) / p
-            const altTotal = altStepAMult * bestStepA.expectedChaos + stepBAttempts * pricedB.totalChaos + altAnnuls * annulCost + eldritchProt.domOrbChaos
-            if (altTotal < stepAMult * bestStepA.expectedChaos + stepBChaos) {
-              stepAMult = altStepAMult
-              stepBTotalRes = sumCosts([
-                [{ resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 }],
-                scaleCosts(optBlock.attemptCosts, stepBAttempts),
-                [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: altAnnuls }]
-              ])
-              stepBChaos = priceCostList(stepBTotalRes, priceMap).totalChaos
-              fallbackText = '若点出杂词，用【古灵无效石】赌 50% 剥掉杂词继续点古灵崇高；若误删步骤 A 词缀则重做步骤 A（第一侧全程无损）'
+          const bestUnbACombo = unbAEval.combinations.find((c) => c.policy?.stage2)
+          const bestUnbA = bestUnbACombo?.stages?.[0] || null
+          if (bestUnbA && bestUnbACombo) {
+            for (const sk of slamKinds) {
+              const orbP = resolveUnitChaos(sk.id, sk.name, priceMap)
+              if (!orbP.valid) continue
+              // Compute unblocked slam probability directly (NO bench block allowed when only 1 open slot!)
+              const probRes = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, stateAfterCleanA, specB, {
+                forcedType: sk.forcedType,
+                sources: sk.forcedType ? ['natural'] : sources,
+                foulborn: sk.foulborn,
+                resolver
+              })
+              if (!(probRes.probability > 0)) continue
+              const stepBCosts = [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }]
+              const stepAMult = 1 / probRes.probability
+              const stepBAttempts = 1 / probRes.probability
+              const stepBTotalRes = scaleCosts(stepBCosts, stepBAttempts)
+              const stepBChaos = stepBAttempts * orbP.unitChaos
+              const scaledA = {
+                ...bestUnbA,
+                title: `第二侧步骤 A：先做出首条${secondLabel}（${specA.name}，留 ≥1 空位）`,
+                expectedAttempts: bestUnbA.expectedAttempts * stepAMult,
+                expectedChaos: bestUnbA.expectedChaos * stepAMult,
+                p50Chaos: bestUnbA.p50Chaos * Math.max(1, stepAMult * 0.7),
+                p90Chaos: bestUnbA.p90Chaos * Math.max(1, stepAMult * 1.8),
+                totalResources: scaleCosts(bestUnbA.totalResources, stepAMult)
+              }
+              const stageB = {
+                valid: true,
+                stageKind: 'second-side',
+                title: `第二侧步骤 B：直接点【${sk.name}】冲「${specB.name}」`,
+                methodLabel: `直点${sk.name}`,
+                actionSummary: `在仅剩 1 空位时直接点【${sk.name}】冲「${specB.tierName} ${specB.name}」（无工艺阻塞，单次命中率 ${(probRes.probability * 100).toFixed(2)}%）`,
+                blockingTip: '',
+                successCondition: `成功补出「${specB.tierName} ${specB.name}」`,
+                failureFallback: '未命中则回退重刷第二侧步骤 A（第一侧全程无损）',
+                hitProbability: probRes.probability,
+                expectedAttempts: stepBAttempts,
+                expectedChaos: stepBChaos,
+                p50Chaos: geometricQuantileAttempts(probRes.probability, 0.5) * orbP.unitChaos,
+                p90Chaos: geometricQuantileAttempts(probRes.probability, 0.9) * orbP.unitChaos,
+                attemptCosts: stepBCosts,
+                totalResources: stepBTotalRes
+              }
+              combinations.push({
+                totalChaos: s1Chaos + scaledA.expectedChaos + stageB.expectedChaos,
+                stages: [...(s1Stage ? [s1Stage] : []), scaledA, stageB],
+                policy: {
+                  kind: 'two-side-staged',
+                  firstSide,
+                  firstSideSpecs: firstSideAllSpecs,
+                  stage1Policy: s1Stage?.policy || null,
+                  stage2: {
+                    mode: 'two-step-second-side',
+                    step2a: bestUnbACombo.policy.stage2,
+                    step2b: {
+                      kind: 'slam',
+                      specA,
+                      specB,
+                      slamKind: sk.slamKind,
+                      blockCraft: null,
+                      reqOpenAfter: reqOpenSecondAfter,
+                      useEldritchAnnulRetry: false
+                    }
+                  }
+                }
+              })
             }
           }
-
-          const scaledA = {
-            ...bestStepA,
-            title: `第二侧步骤 A：先做出首条${secondLabel}（${specA.name}）`,
-            expectedAttempts: bestStepA.expectedAttempts * stepAMult,
-            expectedChaos: bestStepA.expectedChaos * stepAMult,
-            p50Chaos: bestStepA.p50Chaos * Math.max(1, stepAMult * 0.7),
-            p90Chaos: bestStepA.p90Chaos * Math.max(1, stepAMult * 1.8),
-            totalResources: scaleCosts(bestStepA.totalResources, stepAMult)
-          }
-          const stageB = {
-            valid: true,
-            stageKind: 'second-side',
-            title: `第二侧步骤 B：${optBlock.blockCraft ? '工艺阻塞 + ' : ''}${sk.name}${useEldAnnulRetry ? ' + 古灵剥离' : ''}冲「${specB.name}」`,
-            methodLabel: `${optBlock.blockCraft ? '工艺阻塞 + ' : ''}${sk.name}${useEldAnnulRetry ? ' + 古灵无效石' : ''}`,
-            actionSummary: `${optBlock.blockCraft ? `先附魔【${optBlock.blockCraft.text}】阻塞杂词，再` : ''}点【${sk.name}】冲「${specB.tierName} ${specB.name}」（单次命中率 ${(optBlock.probability * 100).toFixed(2)}%）`,
-            blockingTip: optBlock.blockingTip,
-            successCondition: `成功补出「${specB.tierName} ${specB.name}」`,
-            failureFallback: fallbackText,
-            hitProbability: optBlock.probability,
-            expectedAttempts: stepBAttempts,
-            expectedChaos: stepBChaos,
-            p50Chaos: geometricQuantileAttempts(optBlock.probability, 0.5) * pricedB.totalChaos,
-            p90Chaos: geometricQuantileAttempts(optBlock.probability, 0.9) * pricedB.totalChaos,
-            attemptCosts: optBlock.attemptCosts,
-            totalResources: stepBTotalRes
-          }
-          combinations.push({
-            totalChaos: s1Chaos + scaledA.expectedChaos + stageB.expectedChaos,
-            stages: [...(s1Stage ? [s1Stage] : []), scaledA, stageB],
-            policy: null
-          })
         }
       }
     }
@@ -3387,10 +3884,18 @@ function aggregatePlanRiskAndShoppingList({
       unitChaos: roundChaos(d.unitChaos)
     }))
 
+    const stageResources = pricedStageTotal.details.map((d) => ({
+      resourceId: d.resourceId,
+      resourceName: d.resourceName,
+      amount: Number(d.expectedAmount.toFixed(3)),
+      unitChaos: roundChaos(d.unitChaos)
+    }))
+
     return {
       stageId: `${candidateId}:stage:${idx + 1}`,
       stageIndex: idx + 1,
       stageKind: st.stageKind || 'craft',
+      isAdaptivePolicy: Boolean(st.isAdaptivePolicy),
       title: `阶段 ${idx + 1}：${st.title}`,
       methodLabel: st.methodLabel,
       actionSummary: st.actionSummary,
@@ -3402,7 +3907,8 @@ function aggregatePlanRiskAndShoppingList({
       expectedChaos: roundChaos(stageExpectedChaos),
       p50Chaos: roundChaos(st.p50Chaos ?? stageExpectedChaos),
       p90Chaos: roundChaos(st.p90Chaos ?? stageExpectedChaos),
-      costsPerAttempt
+      costsPerAttempt,
+      stageResources
     }
   })
 
@@ -3545,6 +4051,36 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     groupSeen.set(spec.groupId, spec.goalId)
     if (spec.affixType === 'prefix') prefixCount += 1
     else suffixCount += 1
+
+    // P1-1 FIX: Check whether target tier is legally obtainable at `itemLevel`
+    // (Natural/influence/veiled/delve tier <= itemLevel, OR matching low-ilvl essence, OR qualifying bench craft, OR locked fractured, OR aspect!)
+    if (!spec.isAspect) {
+      const lockedFracTier = (requestInput.variantMode === 'locked'
+        && requestInput.variant?.kind === 'fractured'
+        && requestInput.variant?.fracturedTierId)
+        ? findTierById(dataset, requestInput.variant.fracturedTierId)
+        : null
+      const isLockedFracturedMatch = Boolean(
+        lockedFracTier && entrySatisfiesTargetSpec(lockedFracTier.modifier, lockedFracTier.tier, spec)
+      )
+      const reqLvl = Number(spec.requiredTier?.requiredLevel || 1)
+      let levelReachable = isLockedFracturedMatch || reqLvl <= itemLevel || spec.hasNaturalRoll || spec.hasVeiledUnveil
+      if (!levelReachable && spec.isElevated && spec.modifier) {
+        const tier2 = (spec.modifier.tiers ?? []).find((t) => t.tier === 2)
+        if (tier2 && Number(tier2.requiredLevel || 1) <= itemLevel) levelReachable = true
+      }
+      if (!levelReachable && spec.matchingEssences?.length > 0) levelReachable = true
+      if (!levelReachable && spec.qualifyingBenchOption && baseSupportsBenchCrafts(base)) levelReachable = true
+      if (!levelReachable) {
+        errors.push({
+          code: 'tier_unavailable',
+          targetIndex: index,
+          requiredLevel: reqLvl,
+          message: `目标词缀「${spec.tierName} ${spec.name}」至少需要物品等级 ${reqLvl}（当前底材仅 iLvl ${itemLevel}，且无低物等精华/工艺台替代）`
+        })
+      }
+    }
+
     explicitSpecs.push(spec)
   })
 
@@ -3665,7 +4201,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     return payload
   }
 
-  const finishPartitions = enumerateFinishPartitions(explicitSpecs, base)
+  const finishPartitions = enumerateFinishPartitions(explicitSpecs, base, dataset, itemLevel, priceMap)
   if (!finishPartitions.length) {
     return {
       valid: false,
@@ -3689,17 +4225,49 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
   let candidatesEvaluated = 0
   let stepCounter = 0
 
-  const attachFinishToPolicy = (pol, finishPart) => {
-    if (!pol) return null
-    if (!finishPart.benchSpecs.length && !finishPart.aspectSpec) return pol
-    return {
-      ...pol,
-      finish: {
-        benchSpecs: finishPart.benchSpecs,
-        aspectSpec: finishPart.aspectSpec,
-        usesMultimod: finishPart.usesMultimod
+  const attachFinishToPolicy = (pol, finishPart, startRoute = null) => {
+    let wrapped = pol
+    const hasFinish = Boolean(finishPart.benchSpecs.length || finishPart.opportunisticBenchSpecs?.length || finishPart.aspectSpec)
+    const finishObj = hasFinish
+      ? {
+          benchSpecs: finishPart.benchSpecs,
+          opportunisticBenchSpecs: finishPart.opportunisticBenchSpecs || [],
+          aspectSpec: finishPart.aspectSpec,
+          usesMultimod: finishPart.usesMultimod
+        }
+      : null
+    if (wrapped && finishObj) {
+      wrapped = {
+        ...wrapped,
+        finish: finishObj
+      }
+    } else if (!wrapped && finishObj && !startRoute?.awakenerMeta) {
+      wrapped = {
+        kind: 'finish-only',
+        finish: finishObj
       }
     }
+    if (startRoute?.selfFractureMeta) {
+      return {
+        kind: 'self-fracture',
+        cleanBaseChaos: startRoute.selfFractureMeta.cleanBaseChaos,
+        prepPolicy: startRoute.selfFractureMeta.prepPolicy,
+        targetSpec: startRoute.selfFractureMeta.targetSpec,
+        exactFourModRare: startRoute.selfFractureMeta.exactFourModRare,
+        postFracturePolicy: wrapped
+      }
+    }
+    if (startRoute?.awakenerMeta) {
+      return {
+        kind: 'awakener-merge',
+        recSpec: startRoute.awakenerMeta.recSpec,
+        donSpec: startRoute.awakenerMeta.donSpec,
+        stage0Costs: startRoute.awakenerMeta.stage0Costs,
+        postMergePolicy: wrapped,
+        finish: (!wrapped && finishObj) ? finishObj : null
+      }
+    }
+    return wrapped
   }
 
   const pushCandidatePlan = ({ candidateId, startRoute, finishPart, stages, policy, sideTag }) => {
@@ -3717,16 +4285,23 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             : startRoute.acquisitionMode === 'conqueror-exalt' ? '征服者崇高定向'
               : '白底起手',
       sideTag || '',
-      finishPart.usesMultimod ? '多大师收尾' : finishPart.benchSpecs.length ? '工艺台收尾' : ''
+      finishPart.usesMultimod
+        ? '多大师收尾'
+        : finishPart.opportunisticBenchSpecs?.length
+          ? '动态工艺收尾'
+          : finishPart.benchSpecs.length
+            ? '工艺台收尾'
+            : ''
     ].filter(Boolean).join(' · ')
 
+    const finalPolicy = attachFinishToPolicy(policy, finishPart, startRoute)
     const assembled = aggregatePlanRiskAndShoppingList({
       candidateId,
       name: routeName,
       summaryTag,
       startRoute,
       stages: stageList,
-      policy: attachFinishToPolicy(policy, finishPart),
+      policy: finalPolicy,
       includePolicy,
       eldritchSolved,
       priceMap,
@@ -3739,6 +4314,120 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     })
     if (assembled.valid) rawPlans.push(assembled)
     else if (assembled.unpriced) allUnpriced.push(assembled)
+  }
+
+  // =========================================================================
+  // OPPORTUNISTIC DYNAMIC BENCH FINISH ("缺什么补什么") CHANNEL A PASS!
+  // When >= 1 target can be satisfied by a single bench craft, roll ALL targets simultaneously:
+  //   - All targets hit naturally -> DONE immediately (0 bench cost, even if 6/6 full)!
+  //   - Exactly 1 bench-craftable target missed & unburned & open slot -> bench-craft whichever one is missing!
+  // Strictly dominates locking a single fixed bench mod whenever >= 1 target is bench-craftable!
+  // =========================================================================
+  if (baseSupportsBenchCrafts(base)) {
+    const oppAspectSpec = explicitSpecs.find((s) => s.isAspect) || null
+    const oppNonAspect = explicitSpecs.filter((s) => !s.isAspect)
+    const oppBenchCandidates = oppNonAspect.filter((s) => Boolean(s.qualifyingBenchOption?.pricedValid))
+    const pureCraftedCount = oppNonAspect.filter((s) => !s.hasNaturalRoll && !s.hasVeiledUnveil && !s.matchingEssences?.length && !s.isDropOnly).length
+    if (oppBenchCandidates.length >= 1 && oppNonAspect.length >= 2 && oppNonAspect.length <= 4 && pureCraftedCount <= 1) {
+      const oppReqOpenS = oppAspectSpec ? 1 : 0
+      const oppFinishPart = {
+        id: 'finish:opportunistic',
+        coreSpecs: oppNonAspect,
+        benchSpecs: [],
+        opportunisticBenchSpecs: oppBenchCandidates,
+        aspectSpec: oppAspectSpec,
+        usesMultimod: false,
+        requiredOpenPrefix: 0,
+        requiredOpenSuffix: oppReqOpenS
+      }
+      const { routes: oppStartRoutes } = enumerateStartingRoutes(
+        dataset,
+        base,
+        itemLevel,
+        requestInput,
+        oppNonAspect,
+        priceMap
+      )
+      for (const startRoute of oppStartRoutes) {
+        checkAborted(signal)
+        if (startRoute.deferredConquerorSpec || (!startRoute.preSatisfiedAreFractured && startRoute.preSatisfiedSpecs.length > 0)) continue
+        const preSet = new Set(startRoute.preSatisfiedSpecs)
+        const remTargets = oppNonAspect.filter((s) => !preSet.has(s))
+        const remOppBench = oppBenchCandidates.filter((s) => !preSet.has(s))
+        if (!remTargets.length || !remOppBench.length) continue
+        if (remTargets.some((s) => (s.isVeiledOnly || s.isDropOnly) && !remOppBench.includes(s))) continue
+
+        const oppEval = generateExactRollStageCandidates({
+          dataset,
+          base,
+          itemLevel,
+          variant: startRoute.variant,
+          preSatisfiedSpecs: startRoute.preSatisfiedSpecs,
+          targetSpecs: remTargets,
+          reqOpenP: 0,
+          reqOpenS: oppReqOpenS,
+          priceMap,
+          signal,
+          stageCache,
+          stageTitle: '全物品联合洗出核心词缀（动态工艺收尾）',
+          stageKind: 'first-side',
+          opportunisticBenchSpecs: remOppBench,
+          topN: 5
+        })
+
+        const aspectFinish = oppAspectSpec
+          ? buildFinishStage({ benchSpecs: [], aspectSpec: oppAspectSpec, usesMultimod: false }, base, priceMap)
+          : null
+        if (aspectFinish && !aspectFinish.valid) continue
+
+        for (const st of oppEval.validStages) {
+          if (!st) continue
+          // Separate dynamic bench finish cost into a clean readable stage while preserving exact totalResources!
+          const benchNames = remOppBench.map((s) => String(s.name || '').replace(/\s*\r?\n\s*/g, ' / ')).join(' / ')
+          const rollOnlyChaos = Math.max(0, st.expectedChaos - (st.avgOppBenchChaos || 0))
+          const benchOnlyRes = st.avgOppBenchCosts || []
+          const rollOnlyRes = sumCosts([
+            st.totalResources,
+            benchOnlyRes.map((r) => ({ ...r, amount: -r.amount }))
+          ]).filter((r) => r.amount > 1e-9)
+          const rollStage = {
+            ...st,
+            expectedChaos: rollOnlyChaos,
+            totalResources: rollOnlyRes
+          }
+          const dynFinishStage = {
+            valid: true,
+            stageKind: 'finish',
+            title: '动态工艺台收尾（缺什么补什么）',
+            methodLabel: remOppBench.length > 1
+              ? `动态工艺补位（${benchNames}）`
+              : `工艺补位【${benchNames}】（自然出则省去）`,
+            actionSummary: remOppBench.length > 1
+              ? `若全部目标词缀自然出齐则 0 成本直接完工；若恰缺【${benchNames}】中任意 1 条且未占坑、有空位，直接在工艺台补齐对应缺失词缀`
+              : `若【${benchNames}】已自然出齐则 0 成本直接完工；若缺失且未占坑、有空位，在工艺台直接附魔补齐`,
+            blockingTip: '自然摇出更高阶目标词缀时直接生效，绝不锁死工艺槽位',
+            successCondition: '所有目标词缀全部达标（自然直出或工艺补齐）',
+            failureFallback: '确定性工艺台收尾，100% 一次成功',
+            hitProbability: 1,
+            expectedAttempts: 1,
+            expectedChaos: st.avgOppBenchChaos || 0,
+            p50Chaos: st.avgOppBenchChaos || 0,
+            p90Chaos: st.avgOppBenchChaos || 0,
+            attemptCosts: benchOnlyRes,
+            totalResources: benchOnlyRes
+          }
+
+          pushCandidatePlan({
+            candidateId: `finish:opp::${startRoute.id}::joint::${st.id}`,
+            startRoute,
+            finishPart: { ...oppFinishPart, opportunisticBenchSpecs: remOppBench },
+            stages: [rollStage, dynFinishStage, ...(aspectFinish ? [aspectFinish] : [])],
+            policy: st.policy,
+            sideTag: '缺什么补什么'
+          })
+        }
+      }
+    }
   }
 
   for (const finishPart of finishPartitions) {
@@ -3979,6 +4668,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             secondSideRem,
             deferredConquerorSpec: startRoute.deferredConquerorSpec || null,
             reqOpenSecondAfter: finishOpenSecond,
+            benchSpecs: finishPart.benchSpecs,
             s1Stage: syntheticS1,
             priceMap,
             signal,
@@ -4034,6 +4724,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     .sort((a, b) => a.expectedChaos - b.expectedChaos)[0]
 
   if (bestCleanPlan) {
+    let bestFracturedBreakeven = null
     for (const plan of rawPlans) {
       if (plan.startingVariant?.kind === 'fractured' && plan.startingVariant.fracturedTierId) {
         const postFracCraftCost = plan.startingVariant.acquisitionMode === 'buy-fractured'
@@ -4049,7 +4740,19 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             explanation: `最优白底直做总期望约 ${bestCleanPlan.expectedChaos.toFixed(0)} C，破裂后剩余制作成本约 ${postFracCraftCost.toFixed(0)} C；只要现成破裂底市集一口价低于 ${maxBuyWorth.toFixed(0)} C，走该破裂路线就比白底直做更省`
           })
         }
+        if (maxBuyWorth > 0 && (!bestFracturedBreakeven || maxBuyWorth > bestFracturedBreakeven.maxBuyWorth)) {
+          bestFracturedBreakeven = { maxBuyWorth, postFracCraftCost, label: plan.startingVariant.label || '破裂底材' }
+        }
       }
+    }
+    if (bestFracturedBreakeven && !bestCleanPlan.breakEvenNotes.some((n) => n.kind === 'clean-vs-fractured-buy')) {
+      bestCleanPlan.breakEvenNotes.push({
+        kind: 'clean-vs-fractured-buy',
+        label: '改买现成破裂底材的临界参考价',
+        thresholdChaos: bestFracturedBreakeven.maxBuyWorth,
+        thresholdDivine: dcRate > 0 ? roundChaos(bestFracturedBreakeven.maxBuyWorth / dcRate) : null,
+        explanation: `当前普通白底直做总成本（${bestCleanPlan.expectedChaos.toFixed(0)} C）低于自敲破裂；除非市集能以低于 ${bestFracturedBreakeven.maxBuyWorth.toFixed(0)} C 买到现成破裂底（后续制作约 ${bestFracturedBreakeven.postFracCraftCost.toFixed(0)} C），否则直接白底起手更省`
+      })
     }
   }
 
