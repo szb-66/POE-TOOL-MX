@@ -221,11 +221,11 @@ export function metaCraftCostForBase(definition, base = null) {
 
 export const BENCH_META_CRAFTS = [
   { id: 'lock-prefixes', name: '前缀不能改变', flag: 'prefixesLocked', lockedPrefixCount: Infinity, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 4, consequences: '后续尊重元工艺的重铸或移除会保留全部现有前缀；元工艺本身占用一条后缀' },
-  { id: 'lock-1-prefix', name: '1 个前缀不能改变', lockedPrefixCount: 1, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的重铸或移除随机保护 1 条现有非破裂前缀（仅 1 条时必保）；元工艺本身占用一条后缀' },
-  { id: 'lock-2-prefixes', name: '2 个前缀不能改变', lockedPrefixCount: 2, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 2, consequences: '后续尊重元工艺的重铸或移除随机保护 2 条现有非破裂前缀（不超过 2 条时全保）；元工艺本身占用一条后缀' },
+  { id: 'lock-1-prefix', name: '1 个前缀不能改变', lockedPrefixCount: 1, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的重铸或移除会从该侧全部现有前缀（含破裂词缀）中随机保护 1 条（总前缀仅 1 条时必保；含破裂词且总前缀 ≥2 时抽中破裂词将浪费保护名额）；元工艺本身占用一条后缀' },
+  { id: 'lock-2-prefixes', name: '2 个前缀不能改变', lockedPrefixCount: 2, groupId: 'bench-meta:lock-prefixes', affixType: 'suffix', cost: 2, consequences: '后续尊重元工艺的重铸或移除会从该侧全部现有前缀（含破裂词缀）中随机保护 2 条（总前缀 ≤2 条时全保；满 3 前缀含 1 破裂词时有 2/3 概率漏保 1 条非破裂前缀）；元工艺本身占用一条后缀' },
   { id: 'lock-suffixes', name: '后缀不能改变', flag: 'suffixesLocked', lockedSuffixCount: Infinity, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 4, consequences: '后续尊重元工艺的重铸或移除会保留全部现有后缀；元工艺本身占用一条前缀' },
-  { id: 'lock-1-suffix', name: '1 个后缀不能改变', lockedSuffixCount: 1, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 1, consequences: '后续尊重元工艺的重铸或移除随机保护 1 条现有非破裂后缀（仅 1 条时必保）；元工艺本身占用一条前缀' },
-  { id: 'lock-2-suffixes', name: '2 个后缀不能改变', lockedSuffixCount: 2, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 2, consequences: '后续尊重元工艺的重铸或移除随机保护 2 条现有非破裂后缀（不超过 2 条时全保）；元工艺本身占用一条前缀' },
+  { id: 'lock-1-suffix', name: '1 个后缀不能改变', lockedSuffixCount: 1, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 1, consequences: '后续尊重元工艺的重铸或移除会从该侧全部现有后缀（含破裂词缀）中随机保护 1 条（总后缀仅 1 条时必保；含破裂词且总后缀 ≥2 时抽中破裂词将浪费保护名额）；元工艺本身占用一条前缀' },
+  { id: 'lock-2-suffixes', name: '2 个后缀不能改变', lockedSuffixCount: 2, groupId: 'bench-meta:lock-suffixes', affixType: 'prefix', cost: 2, consequences: '后续尊重元工艺的重铸或移除会从该侧全部现有后缀（含破裂词缀）中随机保护 2 条（总后缀 ≤2 条时全保；满 3 后缀含 1 破裂词时有 2/3 概率漏保 1 条非破裂后缀）；元工艺本身占用一条前缀' },
   { id: 'cannot-roll-attack', name: '无法骰出攻击词缀', flag: 'cannotRollAttack', groupId: 'bench-meta:cannot-roll-attack', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的新增或重铸不会生成带攻击标签的词缀（3.30.0 起不再保护移除）' },
   { id: 'cannot-roll-caster', name: '无法骰出法术词缀', flag: 'cannotRollCaster', groupId: 'bench-meta:cannot-roll-caster', affixType: 'suffix', cost: 1, consequences: '后续尊重元工艺的新增或重铸不会生成带施法标签的词缀（3.30.0 起不再保护移除）' },
   { id: 'multimod', name: '可以拥有最多 3 个工艺词缀', flag: 'multimod', groupId: 'bench-meta:multimod', affixType: 'suffix', cost: 2, consequences: '允许最多三条工艺词缀；本元工艺自身计入一条' }

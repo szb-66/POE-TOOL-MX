@@ -33,9 +33,8 @@ function eldritchAnnulCandidates(_dataset, state, affixType, rng = null) {
     const protectedSet = resolveProtectedAffixSet(state, rng)
     return state[key].filter((affix) => !protectedSet.has(affix))
   }
-  const nonFrac = state[key].filter((affix) => !affix.fractured)
-  if (nonFrac.length <= effectiveLockedCount(state, affixType)) return []
-  return nonFrac
+  if (state[key].length <= effectiveLockedCount(state, affixType)) return []
+  return state[key].filter((affix) => !affix.fractured)
 }
 
 function eldritchAvailability(dataset, session, base, definition) {

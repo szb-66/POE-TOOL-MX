@@ -76,8 +76,125 @@ export function rareAffixCountDistribution(maxTotal) {
 }
 
 /**
+ * Computes exact expected remaining non-target weight E[W_rem(k)] after drawing
+ * k = 0, 1, ..., maxK non-target ModGroups sequentially without replacement
+ * (size-biased Wallenius sampling: P(pick i) = w_i / W_remaining).
+ *
+ * - Exact O(n) closed form for k = 0, 1, 2 (covers all prefix/suffix draw states on PoE 1 3P/3S items).
+ * - Exact O(n^2) closed form for k = 3 (n <= 64) with Wallenius exponential-tilting fallback for larger k/n.
+ * - Strictly conserved within [sum of smallest (n - k) groups, sum of largest (n - k) groups],
+ *   preventing heavy-tail linear-subtraction underflow to zero when non-target groups remain.
+ */
+export function computeExactRemainingJunkWeights(groupWeights = [], maxDraws = 6) {
+  const sorted = groupWeights.filter((w) => Number.isFinite(w) && w > 0).sort((a, b) => b - a)
+  const n = sorted.length
+  if (n === 0) return [0]
+
+  const maxK = Math.min(n, Math.max(1, maxDraws))
+  const remW = new Array(maxK + 1).fill(0)
+
+  let sumW = 0
+  let sumW2 = 0
+  for (let i = 0; i < n; i += 1) {
+    const w = sorted[i]
+    sumW += w
+    sumW2 += w * w
+  }
+
+  const prefixSum = new Array(n + 1).fill(0)
+  for (let i = 0; i < n; i += 1) {
+    prefixSum[i + 1] = prefixSum[i] + sorted[i]
+  }
+  const minRemFor = (k) => (k >= n ? 0 : sumW - prefixSum[k])
+  const maxRemFor = (k) => (k >= n ? 0 : prefixSum[n - k])
+
+  remW[0] = sumW
+
+  if (maxK >= 1) {
+    if (n <= 1) {
+      remW[1] = 0
+    } else {
+      const e1 = sumW - sumW2 / sumW
+      remW[1] = Math.max(minRemFor(1), Math.min(maxRemFor(1), e1))
+    }
+  }
+
+  if (maxK >= 2) {
+    if (n <= 2) {
+      remW[2] = 0
+    } else {
+      let e2 = 0
+      for (let i = 0; i < n; i += 1) {
+        const wi = sorted[i]
+        const s1 = sumW - wi
+        if (!(s1 > 0)) continue
+        const remAfter2 = s1 - (sumW2 - wi * wi) / s1
+        e2 += (wi / sumW) * remAfter2
+      }
+      remW[2] = Math.max(minRemFor(2), Math.min(maxRemFor(2), e2))
+    }
+  }
+
+  for (let k = 3; k <= maxK; k += 1) {
+    if (k >= n) {
+      remW[k] = 0
+      continue
+    }
+    const minRem = minRemFor(k)
+    const maxRem = maxRemFor(k)
+    if (k === 3 && n <= 64) {
+      let e3 = 0
+      for (let i = 0; i < n; i += 1) {
+        const wi = sorted[i]
+        const s1 = sumW - wi
+        if (!(s1 > 0)) continue
+        const pi = wi / sumW
+        const s2After1 = sumW2 - wi * wi
+        for (let j = 0; j < n; j += 1) {
+          if (j === i) continue
+          const wj = sorted[j]
+          const s2 = s1 - wj
+          if (!(s2 > 0)) continue
+          const remAfter3 = s2 - (s2After1 - wj * wj) / s2
+          e3 += pi * (wj / s1) * remAfter3
+        }
+      }
+      remW[3] = Math.max(minRem, Math.min(maxRem, e3))
+    } else {
+      let lo = 0
+      let hi = 1 / Math.max(1e-12, sorted[n - 1])
+      while (hi < 1e12) {
+        let drawn = 0
+        for (let i = 0; i < n; i += 1) drawn += 1 - Math.exp(-hi * sorted[i])
+        if (drawn >= k) break
+        hi *= 2
+      }
+      for (let iter = 0; iter < 40; iter += 1) {
+        const mid = 0.5 * (lo + hi)
+        let drawn = 0
+        for (let i = 0; i < n; i += 1) drawn += 1 - Math.exp(-mid * sorted[i])
+        if (drawn < k) lo = mid
+        else hi = mid
+      }
+      const t = 0.5 * (lo + hi)
+      let eRem = 0
+      for (let i = 0; i < n; i += 1) eRem += sorted[i] * Math.exp(-t * sorted[i])
+      remW[k] = Math.max(minRem, Math.min(maxRem, eRem))
+    }
+  }
+
+  return remW
+}
+
+function remainingJunkWeight(poolStats, side, junkCount) {
+  const table = poolStats.remJunkW[side]
+  if (!table || junkCount < 0 || junkCount >= table.length) return 0
+  return table[junkCount]
+}
+
+/**
  * Summarizes a raw eligible pool into per-side total weights, group counts,
- * average non-target group weights (for accurate without-replacement subtraction),
+ * exact without-replacement remaining non-target weight tables (heavy-tail safe),
  * and exact target-group & target-hit weights.
  */
 function analyzePoolForTargets(rawPool, targetSpecs, occupiedGroups, resSwapPlan = null) {
@@ -132,8 +249,8 @@ function analyzePoolForTargets(rawPool, targetSpecs, occupiedGroups, resSwapPlan
   let nonTargetSuffixW = 0
   let nonTargetPrefixW2 = 0
   let nonTargetSuffixW2 = 0
-  let nonTargetPrefixCount = 0
-  let nonTargetSuffixCount = 0
+  const nonTargetPrefixWeights = []
+  const nonTargetSuffixWeights = []
 
   // Per target index: list of matching groups (1 normally, or up to 3 when resSwapPlan pools fire/cold/lightning!)
   const targetGroups = Array.from({ length: k }, () => [])
@@ -148,19 +265,28 @@ function analyzePoolForTargets(rawPool, targetSpecs, occupiedGroups, resSwapPlan
       if (info.side === 0) {
         nonTargetPrefixW += info.totalW
         nonTargetPrefixW2 += info.totalW * info.totalW
-        nonTargetPrefixCount += 1
+        nonTargetPrefixWeights.push(info.totalW)
       } else {
         nonTargetSuffixW += info.totalW
         nonTargetSuffixW2 += info.totalW * info.totalW
-        nonTargetSuffixCount += 1
+        nonTargetSuffixWeights.push(info.totalW)
       }
     }
   }
 
-  // Expected weight of a randomly drawn non-target group (size-biased expectation E[W_chosen] = sum(w^2) / sum(w))
+  const nonTargetPrefixCount = nonTargetPrefixWeights.length
+  const nonTargetSuffixCount = nonTargetSuffixWeights.length
+
+  // Expected weight of first randomly drawn non-target group (kept for diagnostics)
   const expectedJunkGroupW = [
     nonTargetPrefixW > 0 ? nonTargetPrefixW2 / nonTargetPrefixW : 0,
     nonTargetSuffixW > 0 ? nonTargetSuffixW2 / nonTargetSuffixW : 0
+  ]
+
+  // Exact heavy-tail conserved remaining non-target weights after k = 0, 1, 2, ... draws without replacement
+  const remJunkW = [
+    computeExactRemainingJunkWeights(nonTargetPrefixWeights),
+    computeExactRemainingJunkWeights(nonTargetSuffixWeights)
   ]
 
   // Summarize each target index:
@@ -207,6 +333,7 @@ function analyzePoolForTargets(rawPool, targetSpecs, occupiedGroups, resSwapPlan
     nonTargetW: [nonTargetPrefixW, nonTargetSuffixW],
     nonTargetCount: [nonTargetPrefixCount, nonTargetSuffixCount],
     expectedJunkGroupW,
+    remJunkW,
     targetMeta
   }
 }
@@ -421,9 +548,9 @@ export function computeExactRareRollDistribution({
       const junkP = Math.max(0, (p - initP) - targetDrawnP)
       const junkS = Math.max(0, (s - initS) - targetDrawnS)
 
-      // Remaining available non-target junk weight per side
-      const remJunkP = canP ? Math.max(0, poolStats.nonTargetW[0] - junkP * poolStats.expectedJunkGroupW[0]) : 0
-      const remJunkS = canS ? Math.max(0, poolStats.nonTargetW[1] - junkS * poolStats.expectedJunkGroupW[1]) : 0
+      // Remaining available non-target junk weight per side (heavy-tail conserved exact without-replacement expectation!)
+      const remJunkP = canP ? remainingJunkWeight(poolStats, 0, junkP) : 0
+      const remJunkS = canS ? remainingJunkWeight(poolStats, 1, junkS) : 0
 
       // Remaining active target-pool weights (exact for own vs remaining siblings)
       let remTargetP = 0
@@ -636,13 +763,13 @@ export function computeExactRareRollDistribution({
     for (const info of benchConflictInfos) {
       const m = info.side === 0 ? junkP : junkS
       if (m <= 0) continue
-      const baseW = mainStats.nonTargetW[info.side]
-      const avgW = mainStats.expectedJunkGroupW[info.side]
-      if (!(baseW > 0)) continue
+      if (!(mainStats.nonTargetW[info.side] > 0)) continue
       let pNotDrawn = 1
       for (let j = 0; j < m; j += 1) {
-        const remW = Math.max(info.grpW, baseW - j * avgW)
-        pNotDrawn *= Math.max(0, 1 - info.grpW / remW)
+        const remW = remainingJunkWeight(mainStats, info.side, j)
+        if (!(remW > 0)) break
+        const denom = Math.max(info.grpW, remW)
+        pNotDrawn *= Math.max(0, 1 - info.grpW / denom)
       }
       const pConflict = (1 - pNotDrawn) * info.lowRatio
       ok *= Math.max(0, 1 - pConflict)

@@ -513,10 +513,11 @@ async function buildTwelveMatureBenchmarks() {
       secondSideFracCount: 0, veiledTarget: specs[3], reqOpenSecondAfter: 1, priceMap: prices,
       benchSpecs: [specs[4]]
     })
-    const matronLockChaos = 1.5 * prices['beast:wild-bristle-matron'] + 0.5 * prices['currency:scouring']
+    // PoE 1 3.30.0: 满 3 后缀（含 1 破裂 + 2 非破裂）荒野鬃毛母兽仅 1/3 概率出全量锁后，且单工艺上限要求阻塞后无论命中/未命中均需 1 重铸石移除
+    const matronLockChaos = 3 * prices['beast:wild-bristle-matron'] + 2 * prices['currency:scouring']
     const attChaos = matronLockChaos + prices['currency:veiled-chaos-orb']
       + vcMetrics.pBlockApplied * (vcMetrics.unveilOpt.blockCraft?.chaosCost || 0)
-      + vcMetrics.pBlockRemovedAfterHit * prices['currency:scouring']
+      + vcMetrics.pBlockApplied * prices['currency:scouring']
     const mk = solveLockedRerollWithFullBrickMarkov({
       stage1Chaos: s1Exact, attemptChaos: attChaos,
       pHitClean: vcMetrics.pHitClean, pHitRescued: vcMetrics.pHitFullBlocked * (2 / 3),
@@ -537,7 +538,7 @@ async function buildTwelveMatureBenchmarks() {
         kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [specs[0], specs[1], specs[2]],
         stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: essEnvy, targetSpecs: [specs[0], specs[1], specs[2]], resSwapPlan },
         stage2: {
-          mode: 'locked-veiled-chaos', lockKind: 'matron-lock', requiredMinLock: 2,
+          mode: 'locked-veiled-chaos', lockKind: 'matron-lock', requiredMinLock: 3,
           veiledTarget: specs[3], blockCraft: vcMetrics.unveilOpt.blockCraft,
           reqOpenAfter: 1, useEldritchUnbrick: true
         },
@@ -2180,11 +2181,11 @@ test('E6 · 盲测 7 项通用机制专项回归（加密崇高闭环 / 负值�
     const sLife = resolveExplicitTargetSpec(dataset, boots, 86, buildExplicitTargetEntry(dataset, boots, 86, { modifier: life, minTierId: life.tiers[1].id }), prices)
     const envyEss = sChaos.matchingEssences.find((e) => e.canReforgeRare && e.essenceTier >= 6)
 
-    // Mode A: locked-veiled-exalt
+    // Mode A: locked-veiled-exalt (满 3 后缀含 1 破裂在 3.30.0 必须用全量锁后缀)
     const polVe1 = {
       kind: 'two-side-staged', firstSide: 'suffix', firstSideSpecs: [sSupp, sChaos, sFire],
       stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: envyEss, targetSpecs: [sChaos, sFire], reqOpenP: 1, reqOpenS: 0 },
-      stage2: { mode: 'locked-veiled-exalt', lockKind: 'bench-lock', lockMetaId: 'lock-2-suffixes', veiledTarget: sVeil, blockCraft: null, reqOpenAfter: 0, useEldritchUnbrick: true }
+      stage2: { mode: 'locked-veiled-exalt', lockKind: 'bench-lock', lockMetaId: 'lock-suffixes', veiledTarget: sVeil, blockCraft: null, reqOpenAfter: 0, useEldritchUnbrick: true }
     }
     const mcVe1 = simulatePolicyMonteCarlo(polVe1, {
       dataset, base: boots, itemLevel: 86, variant: fracVar, targetSpecs: [sSupp, sChaos, sFire, sVeil], priceMap: prices, trials: 120, seed: 202661
@@ -2199,7 +2200,7 @@ test('E6 · 盲测 7 项通用机制专项回归（加密崇高闭环 / 负值�
       stage2: {
         mode: 'two-step-second-side',
         step2a: { mode: 'eldritch-chaos', targetSpecs: [sLife], reqOpenAfter: 2, useEldritchRescue: true },
-        step2b: { kind: 'veiled-exalt', lockKind: 'bench-lock', lockMetaId: 'lock-2-suffixes', specA: sLife, specB: sVeil, blockCraft: null, reqOpenAfter: 0 }
+        step2b: { kind: 'veiled-exalt', lockKind: 'bench-lock', lockMetaId: 'lock-suffixes', specA: sLife, specB: sVeil, blockCraft: null, reqOpenAfter: 0 }
       }
     }
     const mcVe2 = simulatePolicyMonteCarlo(polVe2, {

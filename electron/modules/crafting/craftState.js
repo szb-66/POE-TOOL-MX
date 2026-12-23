@@ -288,23 +288,22 @@ export function resolveProtectedAffixSet(state, rng = Math.random) {
   const protectedSet = new Set()
   for (const [affixType, key] of [['prefix', 'prefixes'], ['suffix', 'suffixes']]) {
     const list = state?.[key] ?? []
-    const nonFractured = []
-    for (const entry of list) {
-      if (entry.fractured) {
-        protectedSet.add(entry)
-      } else {
-        nonFractured.push(entry)
-      }
-    }
     const lockedCount = effectiveLockedCount(state, affixType)
-    if (lockedCount > 0 && nonFractured.length > 0) {
-      if (nonFractured.length <= lockedCount) {
-        for (const entry of nonFractured) protectedSet.add(entry)
+    // PoE 1 3.30.0: Partial locks (1/2 Prefixes/Suffixes Cannot Be Changed) draw uniformly
+    // without replacement from ALL existing affixes on that side (INCLUDING fractured affixes!).
+    // If a lock slot lands on a fractured affix, that protection slot is wasted.
+    if (lockedCount > 0 && list.length > 0) {
+      if (list.length <= lockedCount) {
+        for (const entry of list) protectedSet.add(entry)
       } else {
-        for (const entry of pickSubsetWithoutReplacement(nonFractured, lockedCount, rng)) {
+        for (const entry of pickSubsetWithoutReplacement(list, lockedCount, rng)) {
           protectedSet.add(entry)
         }
       }
+    }
+    // Fractured affixes are always immune to modification/removal regardless of lock outcome.
+    for (const entry of list) {
+      if (entry.fractured) protectedSet.add(entry)
     }
   }
   return protectedSet
@@ -329,8 +328,8 @@ export function mutableAffixes(state, { respectMeta = true, rng = null, protecte
   const prefixLocked = effectiveLockedCount(state, 'prefix')
   const suffixLocked = effectiveLockedCount(state, 'suffix')
   return [
-    ...(prefixNonFrac.length <= prefixLocked ? [] : prefixNonFrac.map((entry) => ({ type: 'prefix', entry }))),
-    ...(suffixNonFrac.length <= suffixLocked ? [] : suffixNonFrac.map((entry) => ({ type: 'suffix', entry })))
+    ...(state.prefixes.length <= prefixLocked ? [] : prefixNonFrac.map((entry) => ({ type: 'prefix', entry }))),
+    ...(state.suffixes.length <= suffixLocked ? [] : suffixNonFrac.map((entry) => ({ type: 'suffix', entry })))
   ]
 }
 

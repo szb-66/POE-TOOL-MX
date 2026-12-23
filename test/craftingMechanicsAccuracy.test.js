@@ -1157,29 +1157,47 @@ describe('POE1 3.30.0 (Covens of Umbra / S31) M1-M7 做装机制专项校准', (
       fractured: false, metaCraft: false, ...extra
     })
 
-    // 1. 破裂始终保护；非破裂 <= lockedCount 全保；> lockedCount 等权无放回保护
+    // 1. 3.30.0 真实机制：部分锁从该侧全部词缀（含破裂词！）中均匀随机无放回抽取，抽中破裂词则名额浪费；破裂词本身始终受保护
     const rng = createSeededRng(2026330)
     const pFrac = mkAffix('pf', 'prefix', { fractured: true })
     const p1 = mkAffix('p1', 'prefix')
     const p2 = mkAffix('p2', 'prefix')
-    const state1of2 = normalizeCraftState({
+    const state1of3WithFrac = normalizeCraftState({
       rarity: 'rare',
       prefixes: [pFrac, p1, p2],
       suffixes: [],
       meta: { lockedPrefixCount: 1 }
     })
-    const [normFrac, normP1, normP2] = state1of2.prefixes
-    const keptCounts = { p1: 0, p2: 0 }
-    const trials = 1200
+    const [normFrac, normP1, normP2] = state1of3WithFrac.prefixes
+    const keptCounts = { p1: 0, p2: 0, wastedOnFrac: 0 }
+    const trials = 3000
     for (let i = 0; i < trials; i += 1) {
-      const set = resolveProtectedAffixSet(state1of2, rng)
+      const set = resolveProtectedAffixSet(state1of3WithFrac, rng)
       assert.equal(set.has(normFrac), true, '破裂词缀必须始终受保护')
-      assert.equal(set.size, 2, '1 破裂 + 2 非破裂在 1锁前下每次应恰好保护 2 条')
+      assert.ok(set.size === 1 || set.size === 2, '1 破裂 + 2 非破裂在 1锁前下应保护 1 条（抽中破裂词浪费）或 2 条')
+      if (set.size === 1) keptCounts.wastedOnFrac += 1
       if (set.has(normP1)) keptCounts.p1 += 1
       if (set.has(normP2)) keptCounts.p2 += 1
     }
-    assert.ok(Math.abs(keptCounts.p1 / trials - 0.5) < 0.04, `p1 受保率应接近 50%，实际 ${keptCounts.p1 / trials}`)
-    assert.ok(Math.abs(keptCounts.p2 / trials - 0.5) < 0.04)
+    assert.ok(Math.abs(keptCounts.p1 / trials - 1 / 3) < 0.03, `p1 受保率应接近 1/3，实际 ${keptCounts.p1 / trials}`)
+    assert.ok(Math.abs(keptCounts.p2 / trials - 1 / 3) < 0.03, `p2 受保率应接近 1/3，实际 ${keptCounts.p2 / trials}`)
+    assert.ok(Math.abs(keptCounts.wastedOnFrac / trials - 1 / 3) < 0.03, `抽中破裂词浪费率应接近 1/3，实际 ${keptCounts.wastedOnFrac / trials}`)
+
+    // 1b. 1 破裂 + 2 非破裂在 2锁前下：仅 1/3 概率同时保住 2 条非破裂词，2/3 概率漏保 1 条
+    const state2of3WithFrac = normalizeCraftState({
+      rarity: 'rare',
+      prefixes: [pFrac, p1, p2],
+      suffixes: [],
+      meta: { lockedPrefixCount: 2 }
+    })
+    const [f2, a2, b2] = state2of3WithFrac.prefixes
+    let bothKept = 0
+    for (let i = 0; i < trials; i += 1) {
+      const set = resolveProtectedAffixSet(state2of3WithFrac, rng)
+      assert.equal(set.has(f2), true)
+      if (set.has(a2) && set.has(b2)) bothKept += 1
+    }
+    assert.ok(Math.abs(bothKept / trials - 1 / 3) < 0.03, `1破裂+2非破裂在 2锁前下双非破裂同时存活率应接近 1/3，实际 ${bothKept / trials}`)
 
     // 2. 3 条非破裂前缀 + 2 个前缀不能改变 + 重铸石：等权保留任意 2 条前缀（每条保留率 ≈ 2/3），保持 rare 并清空元工艺
     const baseScourSession = createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 10 })

@@ -179,11 +179,9 @@ export function veiledChaosPositions(dataset, session, rng = () => 0) {
 export function veiledChaosUnavailableReason(dataset, session, positions = null) {
   if (session.state.corrupted) return '已腐化物品不能使用加密混沌石'
   if (session.state.rarity !== 'rare') return '加密混沌石只能用于稀有物品'
-  const prefixNonFrac = session.state.prefixes.filter((entry) => !entry.fractured)
-  const suffixNonFrac = session.state.suffixes.filter((entry) => !entry.fractured)
   const protectedAffixes = [
-    ...(prefixNonFrac.length <= effectiveLockedCount(session.state, 'prefix') ? session.state.prefixes : session.state.prefixes.filter((entry) => entry.fractured)),
-    ...(suffixNonFrac.length <= effectiveLockedCount(session.state, 'suffix') ? session.state.suffixes : session.state.suffixes.filter((entry) => entry.fractured))
+    ...(session.state.prefixes.length <= effectiveLockedCount(session.state, 'prefix') ? session.state.prefixes : session.state.prefixes.filter((entry) => entry.fractured)),
+    ...(session.state.suffixes.length <= effectiveLockedCount(session.state, 'suffix') ? session.state.suffixes : session.state.suffixes.filter((entry) => entry.fractured))
   ]
   if (protectedAffixes.some((affix) => affix.veiled || affix.source === 'veiled-pending' || affix.source === 'veiled')) {
     return '前后缀锁会保留已有加密词缀，不能再保证第二条加密词缀'

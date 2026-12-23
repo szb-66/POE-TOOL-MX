@@ -533,10 +533,6 @@ class GroundTruthCraftRunner {
     if (!this.supportsBench) throw new IllegalCraftActionError('该底材不支持工艺台元工艺')
     const def = BENCH_META_CRAFTS.find((d) => d.id === metaId)
     if (!def) throw new IllegalCraftActionError(`未知元工艺: ${metaId}`)
-    const existingCrafts = craftedAffixes(state)
-    if (existingCrafts.length === 1 && !state.meta.multimod && !existingCrafts[0].fractured) {
-      this.applyBenchRemoveCrafted(state)
-    }
     const key = def.affixType === 'prefix' ? 'prefixes' : 'suffixes'
     const lim = state.rarity === 'magic' ? 1 : this.base.maxAffixes[def.affixType]
     if (state[key].length >= lim) throw new IllegalCraftActionError(`元工艺 ${metaId} 槽位已满`)
@@ -545,7 +541,7 @@ class GroundTruthCraftRunner {
     }
     const curCrafts = craftedAffixes(state).length
     if (state.meta.multimod ? curCrafts >= 3 : curCrafts > 0) {
-      throw new IllegalCraftActionError('工艺词缀数量超限')
+      throw new IllegalCraftActionError('无多大师时装备已存在工艺词缀，须先花 1 重铸石移除工艺属性后再上元工艺')
     }
     this.actionsTaken += 1
     this.chargeCostList(resolve330MetaCraftCost(metaId, this.base))
@@ -556,10 +552,6 @@ class GroundTruthCraftRunner {
 
   applyBenchCraftOption(state, modifier, option, cost) {
     if (!this.supportsBench) throw new IllegalCraftActionError('该底材不支持工艺台词缀')
-    const existingCrafts = craftedAffixes(state)
-    if (existingCrafts.length === 1 && !state.meta.multimod && !existingCrafts[0].fractured) {
-      this.applyBenchRemoveCrafted(state)
-    }
     const key = modifier.affixType === 'prefix' ? 'prefixes' : 'suffixes'
     const lim = state.rarity === 'magic' ? 1 : this.base.maxAffixes[modifier.affixType]
     if (state[key].length >= lim) throw new IllegalCraftActionError(`工艺词缀 ${modifier.name} 槽位已满`)
@@ -568,7 +560,7 @@ class GroundTruthCraftRunner {
     }
     const curCrafts = craftedAffixes(state).length
     if (state.meta.multimod ? curCrafts >= 3 : curCrafts > 0) {
-      throw new IllegalCraftActionError('工艺词缀数量超限')
+      throw new IllegalCraftActionError('无多大师时装备已存在工艺词缀，须先花 1 重铸石移除工艺属性后再附魔工艺台词缀')
     }
     this.actionsTaken += 1
     this.chargeCostList(cost)
@@ -578,13 +570,14 @@ class GroundTruthCraftRunner {
     return state
   }
 
-  applyWildBristleMatronLockSuffix(state, requiredMinLock = 2) {
+  applyWildBristleMatronLockSuffix(state, requiredMinLock = 3) {
     if (!this.supportsBench) throw new IllegalCraftActionError('该底材不支持荒野鬃毛母兽元工艺')
     if (state.suffixes.length < this.maxS || state.prefixes.length >= this.maxP) {
       throw new IllegalCraftActionError('荒野鬃毛母兽定向锁后要求满后缀且有空前缀')
     }
-    if (craftedAffixes(state).length > 0) {
-      this.applyBenchRemoveCrafted(state)
+    const curCrafts = craftedAffixes(state).length
+    if (state.meta.multimod ? curCrafts >= 3 : curCrafts > 0) {
+      throw new IllegalCraftActionError('野兽元工艺属于工艺台词缀，无多大师时不可与已有工艺词缀并存（须先花 1 重铸石移除工艺属性）')
     }
     // 3.30.0: equal 1/3 among lock-1-suffix, lock-2-suffixes, lock-suffixes
     const pool = ['lock-1-suffix', 'lock-2-suffixes', 'lock-suffixes']
@@ -1313,6 +1306,9 @@ function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
         if (!stateMatchesAllSpecs(state, prepTargets, runner.dataset).matched) continue
         if (state.suffixes.length >= runner.maxS) continue
       }
+      if (craftedAffixes(state).some((a) => !a.fractured)) {
+        runner.applyBenchRemoveCrafted(state)
+      }
       runner.applyBenchMeta(state, clearPrefixLockId)
       runner.applyScouring(state)
       if (state.rarity === 'magic') runner.applyRegal(state)
@@ -1387,7 +1383,7 @@ function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, second
   }
 
   // Non-eldritch: Lock first side + Scouring (if secondSide is full, must annul 1 slot first!)
-  if (craftedAffixes(state).some((a) => a.affixType === secondSide)) {
+  if (craftedAffixes(state).some((a) => !a.fractured)) {
     runner.applyBenchRemoveCrafted(state)
     if (!hasMutableSecond()) return { ok: true, brickedStage1: false }
   }
@@ -1400,7 +1396,7 @@ function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, second
     if (state[secondKey].length >= maxSecond) return { ok: false, brickedStage1: false }
   }
   if (lockKind === 'matron-lock') {
-    runner.applyWildBristleMatronLockSuffix(state, requiredMinLock || 2)
+    runner.applyWildBristleMatronLockSuffix(state, requiredMinLock || 3)
   } else if (lockMetaId) {
     runner.applyBenchMeta(state, lockMetaId)
   }
@@ -1577,7 +1573,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
     const {
       lockKind = 'bench-lock',
       lockMetaId = null,
-      requiredMinLock = 2,
+      requiredMinLock = 3,
       veiledTarget,
       blockCraft = null,
       reqOpenAfter = 0,
@@ -1596,7 +1592,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
         return { done: false, brickedStage1: true }
       }
-      if (res.blocked && craftedAffixes(state).length > 0) {
+      if (craftedAffixes(state).some((a) => !a.fractured)) {
         runner.applyBenchRemoveCrafted(state)
       }
       if (res.hit && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
@@ -1613,7 +1609,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
     const {
       lockKind = 'bench-lock',
       lockMetaId = null,
-      requiredMinLock = 2,
+      requiredMinLock = 3,
       harvestTag,
       harvestCost,
       targetSpec,
@@ -1656,7 +1652,10 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       if (!resA.done) continue
 
       if (step2b.kind === 'veiled-exalt') {
-        const { lockKind, lockMetaId, requiredMinLock = 2, specA, specB, blockCraft = null, reqOpenAfter = 0 } = step2b
+        const { lockKind, lockMetaId, requiredMinLock = 3, specA, specB, blockCraft = null, reqOpenAfter = 0 } = step2b
+        if (craftedAffixes(state).some((a) => !a.fractured)) {
+          runner.applyBenchRemoveCrafted(state)
+        }
         if (state[secondKey].length >= maxSecond) continue
         if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
         else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
@@ -1665,7 +1664,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
           return { done: false, brickedStage1: true }
         }
-        if (vRes.blocked && craftedAffixes(state).length > 0) {
+        if (craftedAffixes(state).some((a) => !a.fractured)) {
           runner.applyBenchRemoveCrafted(state)
         }
         if (
@@ -1748,7 +1747,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
     const {
       lockKind = 'bench-lock', // 'fractured-only' | 'bench-lock' | 'matron-lock'
       lockMetaId = null,
-      requiredMinLock = 2,
+      requiredMinLock = 3,
       harvestTag = null,
       harvestCost = null,
       targetSpecs = [],
@@ -1860,14 +1859,16 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
           return { done: false, brickedStage1: true }
         }
+        // Single-craft mutex: on HIT always remove blocking bench craft; on MISS with bench/matron lock,
+        // MUST explicitly remove blocking bench craft (1 Scouring) before next lock/matron attempt!
+        if (res.blocked && craftedAffixes(state).some((a) => !a.fractured) && (res.hit || lockKind !== 'fractured-only')) {
+          runner.applyBenchRemoveCrafted(state)
+        }
         if (!res.hit) {
           if (lockKind !== 'fractured-only' && res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
             return { done: false, brickedStage1: true }
           }
           continue
-        }
-        if (res.blocked && craftedAffixes(state).length > 0) {
-          runner.applyBenchRemoveCrafted(state)
         }
         if (secondSlotsOk() && firstSlotsOk() && stateReadyForFinish(state, finish, runner.dataset)) {
           return { done: true, brickedStage1: false }
@@ -1992,6 +1993,13 @@ function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
     const fracturedAffix = runner.applyFracturingOrb(state)
     if (affixSatisfiesTargetSpec(fracturedAffix, targetSpec, runner.dataset)) {
       if (postFracturePolicy) {
+        if (
+          postFracturePolicy.kind === 'two-side-staged'
+          && !postFracturePolicy.stage1Policy
+          && craftedAffixes(state).some((a) => !a.fractured)
+        ) {
+          runner.applyBenchRemoveCrafted(state)
+        }
         return executePolicyNode(runner, state, postFracturePolicy, true)
       }
       return state

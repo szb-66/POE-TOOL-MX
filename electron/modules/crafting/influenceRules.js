@@ -107,8 +107,8 @@ export function dominanceRemovableCandidates(dataset, session, rng = null) {
   return influenceAffixes(dataset, session).filter(({ affix }) => {
     if (affix.fractured) return false
     const key = affix.affixType === 'prefix' ? 'prefixes' : 'suffixes'
-    const nonFracCount = (session.state[key] ?? []).filter((entry) => !entry.fractured).length
-    return nonFracCount > effectiveLockedCount(session.state, affix.affixType)
+    const sideCount = (session.state[key] ?? []).length
+    return sideCount > effectiveLockedCount(session.state, affix.affixType)
   })
 }
 

@@ -2387,9 +2387,9 @@ function evaluateDeterministicAddRoutes({
           })
         : { validStages: [null] }
 
-      const nonFracPrepP = prepRem.filter((s) => s.affixType === 'prefix').length
-        + preSatisfiedSpecs.filter((s) => s.affixType === 'prefix' && !s.isFracturedOnSource).length
-      const neededLockCount = nonFracPrepP + 1 // protect ALL existing non-frac prefixes + the newly added prefix!
+      // PoE 1 3.30.0: Partial locks draw from ALL existing prefixes (INCLUDING fractured affixes!)
+      // + the newly added prefix, so 100% lossless protection requires lockCapacity >= prepPCount + 1.
+      const neededLockCount = prepPCount + 1
       const lockId = neededLockCount <= 1 ? 'lock-1-prefix' : neededLockCount === 2 ? 'lock-2-prefixes' : 'lock-prefixes'
       const lockLabel = neededLockCount <= 1 ? '1 个前缀不能改变' : neededLockCount === 2 ? '2 个前缀不能改变' : '前缀无法被变更'
       const lockCost = resolve330MetaCraftCost(lockId, base)
@@ -2493,11 +2493,13 @@ function evaluateDeterministicAddRoutes({
 }
 
 /**
- * Resolves valid 3.30.0 cross-side protection options for `firstSide`.
+ * Resolves valid 3.30.0 cross-side 100%-lossless protection options for `firstSide`.
  * Strictly enforces baseSupportsBenchCrafts (Jewels get NO bench locks!).
- * Strictly distinguishes clean-exact vs random-junk firstSide for 3.30 partial locks!
+ * PoE 1 3.30.0 rule: Partial locks (1/2 Prefixes/Suffixes Cannot Be Changed) draw uniformly
+ * from ALL affixes on that side (INCLUDING fractured affixes!), so 100% lossless protection
+ * MUST compare lock capacity against `maxFirstTotalOnSide` (total affixes including fractured!).
  */
-function resolveStage2Protections(base, variant, firstSide, maxPossibleNonFracOnFirst, totalTargetModsOnFirst, nonFracTargetModsOnFirst, priceMap) {
+function resolveStage2Protections(base, variant, firstSide, maxFirstTotalOnSide, totalTargetModsOnFirst, nonFracTargetModsOnFirst, priceMap) {
   const options = []
   const missing = []
 
@@ -2519,12 +2521,13 @@ function resolveStage2Protections(base, variant, firstSide, maxPossibleNonFracOn
 
   // Bench locks & Wild Bristle Matron require bench-supported base!
   if (baseSupportsBenchCrafts(base)) {
-    // Only offer lock-1-* if maxPossibleNonFracOnFirst <= 1; lock-2-* if maxPossibleNonFracOnFirst <= 2; full lock always safe!
+    // 100% lossless partial-lock threshold uses TOTAL affixes on firstSide (INCLUDING fractured!):
+    // lock-1-* only lossless if maxFirstTotalOnSide <= 1; lock-2-* only lossless if maxFirstTotalOnSide <= 2; full lock always safe!
     const benchLocksToTry = []
-    if (maxPossibleNonFracOnFirst <= 1) {
+    if (maxFirstTotalOnSide <= 1) {
       benchLocksToTry.push(firstSide === 'prefix' ? 'lock-1-prefix' : 'lock-1-suffix')
     }
-    if (maxPossibleNonFracOnFirst <= 2) {
+    if (maxFirstTotalOnSide <= 2) {
       benchLocksToTry.push(firstSide === 'prefix' ? 'lock-2-prefixes' : 'lock-2-suffixes')
     }
     benchLocksToTry.push(firstSide === 'prefix' ? 'lock-prefixes' : 'lock-suffixes')
@@ -2560,11 +2563,15 @@ function resolveStage2Protections(base, variant, firstSide, maxPossibleNonFracOn
     }
 
     // 3.30.0 Wild Bristle Matron (ONLY when firstSide === 'suffix' and suffixes are FULL 3/3!)
+    // Since suffixes are full (3 total, even if 1 is fractured!), 1-lock and 2-lock draw from all 3
+    // suffixes and can waste a slot on the fractured suffix; ONLY full `lock-suffixes` (1/3 chance) is 100% lossless!
     if (firstSide === 'suffix' && totalTargetModsOnFirst === base.maxAffixes.suffix) {
       const matronP = resolveUnitChaos('beast:wild-bristle-matron', '荒野鬃毛母兽', priceMap)
       const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
       if (matronP.valid && scourP.valid) {
-        const hitShare = maxPossibleNonFracOnFirst <= 1 ? 1 : maxPossibleNonFracOnFirst === 2 ? (2 / 3) : (1 / 3)
+        const maxTotal = Math.max(maxFirstTotalOnSide, totalTargetModsOnFirst)
+        const requiredMinLock = maxTotal <= 1 ? 1 : maxTotal === 2 ? 2 : 3
+        const hitShare = requiredMinLock === 1 ? 1 : requiredMinLock === 2 ? (2 / 3) : (1 / 3)
         const matronTries = 1 / hitShare
         const scourTries = matronTries - 1
         const matronCosts = sumCosts([[
@@ -2574,19 +2581,17 @@ function resolveStage2Protections(base, variant, firstSide, maxPossibleNonFracOn
         const pricedMatron = priceCostList(matronCosts, priceMap)
         if (pricedMatron.valid) {
           options.push({
-            id: `prot:matron:${maxPossibleNonFracOnFirst}`,
+            id: `prot:matron:${maxTotal}`,
             kind: 'matron-lock',
-            label: `荒野鬃毛母兽锁后（3.30 命中率 ${maxPossibleNonFracOnFirst === 2 ? '2/3' : maxPossibleNonFracOnFirst === 3 ? '1/3' : '3/3'}）`,
-            lockMetaId: maxPossibleNonFracOnFirst === 2 ? 'lock-2-suffixes' : 'lock-suffixes',
-            requiredMinLock: maxPossibleNonFracOnFirst <= 1 ? 1 : maxPossibleNonFracOnFirst === 2 ? 2 : Infinity,
-            lockCapacity: maxPossibleNonFracOnFirst === 2 ? 2 : Infinity,
+            label: `荒野鬃毛母兽锁后（3.30 命中率 ${requiredMinLock === 2 ? '2/3' : requiredMinLock >= 3 ? '1/3' : '3/3'}）`,
+            lockMetaId: requiredMinLock === 1 ? 'lock-1-suffix' : requiredMinLock === 2 ? 'lock-2-suffixes' : 'lock-suffixes',
+            requiredMinLock,
+            lockCapacity: requiredMinLock >= 3 ? Infinity : requiredMinLock,
             lockCostsPerAttempt: matronCosts,
             lockChaosPerAttempt: pricedMatron.totalChaos,
             occupiesSecondSideSlot: true,
             isEldritch: false,
-            matronNote: maxPossibleNonFracOnFirst === 2
-              ? '满 3 后缀（1 破裂 + 2 非破裂）敲荒野鬃毛母兽：抽中【2锁后】或【全锁后】（共 2/3）均 100% 保护后缀，抽中【1锁后】（1/3）移除工艺重敲'
-              : '3.30 满 3 后缀敲荒野鬃毛母兽在 1锁/2锁/全锁间等权 1/3 随机，抽中低阶锁则移除工艺（1 重铸石）重敲'
+            matronNote: '3.30 满 3 后缀（无论是否含破裂词）敲荒野鬃毛母兽在 1锁/2锁/全锁间等权 1/3 随机，仅抽中全量【后缀不能改变】才 100% 无损保护，抽中低阶锁则移除工艺（1 重铸石）重敲'
           })
         }
       }
@@ -2751,7 +2756,7 @@ function evaluateTwoSideStagedCombinations({
     return { combinations: [], unpriced: [], unreliable: [] }
   }
 
-  // Real first-side non-fractured count upper bound from Stage 1's actual hitSlotDist!
+  // Real first-side TOTAL affix count upper bound (INCLUDING fractured affixes!) from Stage 1's actual hitSlotDist.
   // Check actual fractured modifier in `variant` (supports self-fracture / alternate-fracture, NOT just isFracturedOnSource!)
   const fracLocInVariant = (variant?.kind === 'fractured' && variant.fracturedTierId)
     ? findTierById(dataset, variant.fracturedTierId)
@@ -2766,10 +2771,6 @@ function evaluateTwoSideStagedCombinations({
       || sp.goalId === fracLocInVariant.modifier.goalId
     )
   )
-  const firstFracCount = Math.max(
-    firstSideAllSpecs.filter(isSpecFracturedInVariant).length,
-    Math.max(0, firstSideAllSpecs.length - firstSideNonFracCount)
-  )
   let maxFirstTotalFromS1 = firstSideAllSpecs.length
   let avgFirstTotalFromS1 = firstSideAllSpecs.length
   if (s1Stage?.hitSlotDist?.length) {
@@ -2783,22 +2784,25 @@ function evaluateTwoSideStagedCombinations({
   } else if (s1Stage && !s1Stage.isExactCleanSide && firstSideAllSpecs.length < base.maxAffixes[firstSide]) {
     maxFirstTotalFromS1 = base.maxAffixes[firstSide]
   }
-  const maxPossibleNonFracOnFirst = Math.max(firstSideNonFracCount, maxFirstTotalFromS1 - firstFracCount)
+  maxFirstTotalFromS1 = Math.max(firstSideAllSpecs.length, maxFirstTotalFromS1)
 
   const protections = resolveStage2Protections(
     base,
     variant,
     firstSide,
-    maxPossibleNonFracOnFirst,
+    maxFirstTotalFromS1,
     firstSideAllSpecs.length,
     firstSideNonFracCount,
     priceMap
   )
   const benchLocks = protections.options.filter((p) => !p.isEldritch)
   const firstSideCanGrowOnReroll = firstSideNonFracCount > 0 && firstSideAllSpecs.length < base.maxAffixes[firstSide]
+  // PoE 1 3.30.0: Partial locks draw uniformly from ALL affixes on firstSide (INCLUDING fractured!),
+  // so if a reroll can fill open firstSide slots up to maxAffixes[firstSide], 100% lossless protection
+  // across reroll iterations requires lockCapacity >= base.maxAffixes[firstSide].
   const rerollMinLockCapacity = firstSideCanGrowOnReroll
-    ? Math.max(firstSideNonFracCount, base.maxAffixes[firstSide] - firstFracCount)
-    : maxPossibleNonFracOnFirst
+    ? base.maxAffixes[firstSide]
+    : maxFirstTotalFromS1
   const rerollBenchLocks = benchLocks.filter((l) => l.kind === 'fractured-only' || l.lockCapacity >= rerollMinLockCapacity)
   const cheapestLock = benchLocks[0] || null
   const eldritchProt = protections.options.find((p) => p.isEldritch) || null
@@ -3313,7 +3317,7 @@ function evaluateTwoSideStagedCombinations({
               mode: 'locked-harvest',
               lockKind: lock.kind,
               lockMetaId: lock.lockMetaId,
-              requiredMinLock: lock.requiredMinLock || 2,
+              requiredMinLock: lock.requiredMinLock || 3,
               harvestTag: tag,
               harvestCost: craft.cost,
               targetSpecs: secondSideRem,
@@ -3370,11 +3374,16 @@ function evaluateTwoSideStagedCombinations({
         if (!vcMetrics.valid) continue
         const blockCostOnly = vcMetrics.unveilOpt.blockCraft ? vcMetrics.unveilOpt.blockCraft.cost : []
 
+        // Single-craft mutex: Veiled Chaos consumes the lock craft before unveiling, so blocking craft is legal on open slot;
+        // however, under bench/matron lock we MUST remove the blocking craft (1 Scouring) on BOTH hit AND miss before next lock!
+        const blockRemoveRate = lock.kind === 'fractured-only'
+          ? vcMetrics.pBlockRemovedAfterHit
+          : vcMetrics.pBlockApplied
         const attemptCosts = sumCosts([
           lock.lockCostsPerAttempt,
           [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
           ...(vcMetrics.pBlockApplied > 0 ? scaleCosts(blockCostOnly, vcMetrics.pBlockApplied) : []),
-          ...(vcMetrics.pBlockRemovedAfterHit > 0 ? scaleCosts(removeBlockScour, vcMetrics.pBlockRemovedAfterHit) : [])
+          ...(blockRemoveRate > 0 ? scaleCosts(removeBlockScour, blockRemoveRate) : [])
         ])
         const pricedAtt = priceCostList(attemptCosts, priceMap)
         if (!pricedAtt.valid) continue
@@ -3460,13 +3469,13 @@ function evaluateTwoSideStagedCombinations({
           valid: true,
           stageKind: 'second-side',
           title: `第二侧（${secondLabel}）跨侧保护隐匿揭露`,
-          methodLabel: `${lock.label} + 加密混沌石${vcMetrics.unveilOpt.blockCraft ? ' + 工艺阻塞揭露' : '三选一揭露'}`,
-          actionSummary: `附魔【${lock.label}】保护已完成${firstLabel}，使用【加密混沌石】重铸${secondLabel}生成加密词缀；${vcMetrics.unveilOpt.blockCraft ? `若有空位先附魔【${vcMetrics.unveilOpt.blockCraft.text}】阻塞高权重废词后` : ''}三选一揭露「${veiledTarget.name}」（精确综合单轮命中率 ${(mk.pSuccess * 100).toFixed(1)}%）`,
+          methodLabel: `${lock.label} → 加密混沌石${vcMetrics.unveilOpt.blockCraft ? ' →（重铸消耗锁工艺后）工艺阻塞揭露' : '三选一揭露'}`,
+          actionSummary: `先上【${lock.label}】保护已完成${firstLabel}，再使用【加密混沌石】重铸${secondLabel}（重铸会先消耗洗掉锁侧工艺，装备此时无工艺词）生成加密词缀；${vcMetrics.unveilOpt.blockCraft ? `随后若有空位再附魔【${vcMetrics.unveilOpt.blockCraft.text}】阻塞高权重废词后` : ''}三选一揭露「${veiledTarget.name}」${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '（无论命中或未命中均需花 1 重铸石移除阻塞工艺后再推进或重锁，无多大师绝不与锁工艺并存）' : ''}（精确综合单轮命中率 ${(mk.pSuccess * 100).toFixed(1)}%）`,
           blockingTip: [lock.matronNote, vcMetrics.unveilOpt.blockingTip].filter(Boolean).join('；'),
           successCondition: `成功揭露「${veiledTarget.name}」${reqOpenSecondAfter > 0 ? `并保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
           failureFallback: useEldUnbrick
-            ? `若未揭露命中，重新上【${lock.label}】继续加密混沌；若填满 3 词则用【古灵无效石】无损腾空位`
-            : `若未揭露命中，重新上【${lock.label}】继续加密混沌；若填满 3 词则点【剥离石】腾空位（已精确计入剥毁回退风险）`,
+            ? `若未揭露命中，${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '先花 1 重铸石移除阻塞工艺再' : ''}重新上【${lock.label}】继续加密混沌；若填满 3 词则用【古灵无效石】定向只剥${secondLabel}无损腾空位（100% 保护${firstLabel}）`
+            : `若未揭露命中，${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '先花 1 重铸石移除阻塞工艺再' : ''}重新上【${lock.label}】继续加密混沌；若填满 3 词则点【剥离石】腾空位（已精确计入剥毁回退风险）`,
           hitProbability: mk.pSuccess,
           expectedAttempts: mk.expectedAttempts,
           expectedChaos: s2Chaos,
@@ -3488,7 +3497,7 @@ function evaluateTwoSideStagedCombinations({
               mode: 'locked-veiled-chaos',
               lockKind: lock.kind,
               lockMetaId: lock.lockMetaId,
-              requiredMinLock: lock.requiredMinLock || 2,
+              requiredMinLock: lock.requiredMinLock || 3,
               veiledTarget,
               blockCraft: vcMetrics.unveilOpt.blockCraft,
               reqOpenAfter: reqOpenSecondAfter,
@@ -3573,15 +3582,15 @@ function evaluateTwoSideStagedCombinations({
         const pricedTotal = priceCostList(totalRes, priceMap)
         const pricedAtt = priceCostList(attemptCosts, priceMap)
         if (pricedTotal.valid && pricedAtt.valid) {
-          const s2Stage = {
+            const s2Stage = {
             valid: true,
             stageKind: 'second-side',
             title: `第二侧（${secondLabel}）加密崇高石精准揭露`,
-            methodLabel: `${lock.label} + 加密崇高石${canBlock && unveilOpt.blockCraft ? ' + 工艺阻塞揭露' : ''}`,
-            actionSummary: `${preClean.chaos > 0 ? `先清空${secondLabel}杂词，随后` : ''}附魔【${lock.label}】后敲【加密崇高石】100% 吃掉元工艺并添加加密${secondLabel}，${canBlock && unveilOpt.blockCraft ? `先附魔【${unveilOpt.blockCraft.text}】阻塞后` : ''}三选一揭露「${veiledTarget.name}」（单次成功率 ${(pUnveil * 100).toFixed(1)}%）`,
+            methodLabel: `${lock.label} → 加密崇高石（吃掉锁工艺）${canBlock && unveilOpt.blockCraft ? ' → 工艺阻塞揭露' : ''}`,
+            actionSummary: `${preClean.chaos > 0 ? `先清空${secondLabel}杂词，随后` : ''}先上【${lock.label}】再敲【加密崇高石】100% 吃掉锁侧工艺（装备归零工艺词）并添加加密${secondLabel}，${canBlock && unveilOpt.blockCraft ? `随后附魔【${unveilOpt.blockCraft.text}】阻塞（无多大师绝不与锁工艺并存）后` : ''}三选一揭露「${veiledTarget.name}」（单次成功率 ${(pUnveil * 100).toFixed(1)}%）`,
             blockingTip: [lock.matronNote, canBlock ? unveilOpt.blockingTip : ''].filter(Boolean).join('；'),
             successCondition: `成功揭露「${veiledTarget.name}」`,
-            failureFallback: `若未揭露命中则${preClean.useEld ? '古灵无效石' : '锁侧重铸'}清理后重试`,
+            failureFallback: `若未揭露命中则${canBlock && unveilOpt.blockCraft ? '先移除阻塞工艺，再' : ''}${preClean.useEld ? '用古灵无效石' : '锁侧重铸'}清理后重试`,
             hitProbability: pUnveil,
             expectedAttempts: attempts,
             expectedChaos: pricedTotal.totalChaos,
@@ -3602,7 +3611,7 @@ function evaluateTwoSideStagedCombinations({
                 mode: 'locked-veiled-exalt',
                 lockKind: lock.kind,
                 lockMetaId: lock.lockMetaId,
-                requiredMinLock: lock.requiredMinLock || 2,
+                requiredMinLock: lock.requiredMinLock || 3,
                 veiledTarget,
                 blockCraft: canBlock ? unveilOpt.blockCraft : null,
                 reqOpenAfter: reqOpenSecondAfter,
@@ -3694,7 +3703,7 @@ function evaluateTwoSideStagedCombinations({
               mode: 'locked-harvest-aug',
               lockKind: lock.kind,
               lockMetaId: lock.lockMetaId,
-              requiredMinLock: lock.requiredMinLock || 2,
+              requiredMinLock: lock.requiredMinLock || 3,
               harvestTag: tag,
               harvestCost: craft.cost,
               targetSpec: tSpec,
@@ -3791,8 +3800,12 @@ function evaluateTwoSideStagedCombinations({
           const pHitB = pSurviveA * pUnveil
 
           if (pHitB > 0) {
-            const blockCostOnly = canBlock && unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
-            const removeScour = canBlock && unveilOpt.blockCraft && scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+            // Single-craft mutex: blockCraft is ONLY crafted in the 50% branch where Veiled Exalt removed the lock craft
+            // (in the other 50% branch lock survives and specA was removed -> 1 Scouring clears leftover lock before retry!)
+            const blockCostOnly = canBlock && unveilOpt.blockCraft ? scaleCosts(unveilOpt.blockCraft.cost, pSurviveA) : []
+            const removeScour = scourP.valid
+              ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: (canBlock && unveilOpt.blockCraft ? pSurviveA : 0) + (1 - pSurviveA) }]
+              : []
             const stepBCosts = sumCosts([
               lock.lockCostsPerAttempt,
               [{ resourceId: 'currency:veiled-exalted-orb', resourceName: '加密崇高石', amount: 1 }],
@@ -3817,11 +3830,11 @@ function evaluateTwoSideStagedCombinations({
                 valid: true,
                 stageKind: 'second-side',
                 title: `第二侧步骤 B：锁侧 + 加密崇高石揭露「${specB.name}」`,
-                methodLabel: `${lock.label} + 加密崇高石${canBlock && unveilOpt.blockCraft ? ' + 工艺阻塞揭露' : ''}`,
-                actionSummary: `附魔【${lock.label}】后敲【加密崇高石】（50% 精准吃掉元工艺保留「${specA.name}」），${canBlock && unveilOpt.blockCraft ? `附魔【${unveilOpt.blockCraft.text}】阻塞后` : ''}三选一揭露「${specB.name}」（单轮综合成功率 ${(pHitB * 100).toFixed(1)}%）`,
+                methodLabel: `${lock.label} → 加密崇高石（吃掉锁工艺）${canBlock && unveilOpt.blockCraft ? ' → 工艺阻塞揭露' : ''}`,
+                actionSummary: `先上【${lock.label}】再敲【加密崇高石】（50% 精准吃掉锁侧工艺并保留「${specA.name}」，此时装备无工艺词），${canBlock && unveilOpt.blockCraft ? `仅在吃掉锁工艺后附魔【${unveilOpt.blockCraft.text}】阻塞（无多大师绝不与锁工艺并存）并` : ''}三选一揭露「${specB.name}」（单轮综合成功率 ${(pHitB * 100).toFixed(1)}%）`,
                 blockingTip: [lock.matronNote, canBlock ? unveilOpt.blockingTip : ''].filter(Boolean).join('；'),
                 successCondition: `同时保留「${specA.name}」并揭露命中「${specB.name}」`,
-                failureFallback: '若加密崇高吃掉首词或揭露未中，回退重刷第二侧步骤 A（已精确计入可能触发的第一侧重启成本）',
+                failureFallback: '若加密崇高吃掉首词或揭露未中，先花 1 重铸石清掉残留工艺再回退重刷第二侧步骤 A（已精确计入可能触发的第一侧重启成本）',
                 hitProbability: pHitB,
                 expectedAttempts: cycles,
                 expectedChaos: cycles * pricedB.totalChaos,
@@ -3845,7 +3858,7 @@ function evaluateTwoSideStagedCombinations({
                       kind: 'veiled-exalt',
                       lockKind: lock.kind,
                       lockMetaId: lock.lockMetaId,
-                      requiredMinLock: lock.requiredMinLock || 2,
+                      requiredMinLock: lock.requiredMinLock || 3,
                       specA,
                       specB,
                       blockCraft: canBlock ? unveilOpt.blockCraft : null,
@@ -3884,7 +3897,11 @@ function evaluateTwoSideStagedCombinations({
             const pricedB = priceCostList(optBlock.attemptCosts, priceMap)
             if (!pricedB.valid) continue
 
-            const useEldAnnulCandidate = sk.isEldritch && eldAnnulP.valid && !optBlock.blockCraft
+            const useEldAnnulCandidate = Boolean(
+              eldritchProt
+              && eldAnnulP.valid
+              && (sk.isEldritch || firstSideAllSpecs.length === base.maxAffixes[firstSide])
+            )
             let useEldAnnulRetry = false
             let stepAMult = 1 / optBlock.probability
             let stepBAttempts = 1 / optBlock.probability
@@ -3908,7 +3925,7 @@ function evaluateTwoSideStagedCombinations({
                   [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: altAnnuls }]
                 ])
                 stepBChaos = priceCostList(stepBTotalRes, priceMap).totalChaos
-                fallbackText = '若点出杂词，用【古灵无效石】赌 50% 剥掉杂词继续点古灵崇高；若误删步骤 A 词缀则重做步骤 A（第一侧全程无损）'
+                fallbackText = `若点出杂词，用【古灵无效石】定向只剥${secondLabel}（100% 保护${firstLabel}绝不误伤）：50% 剥掉杂词留在步骤 B 继续冲词，50% 误删步骤 A 词缀则重做步骤 A`
               }
             }
 
@@ -4024,27 +4041,66 @@ function evaluateTwoSideStagedCombinations({
               }
               const pRound = pBonusB + (1 - pBonusB) * probRes.probability
               const stepBCosts = [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }]
-              const stepAMult = 1 / pRound
-              const stepBAttempts = (1 - pBonusB) / pRound
-              const missedSlams = Math.max(0, ((1 - pBonusB) * (1 - probRes.probability)) / pRound)
+              let stepAMult = 1 / pRound
+              let stepBAttempts = (1 - pBonusB) / pRound
+              let missedSlams = Math.max(0, ((1 - pBonusB) * (1 - probRes.probability)) / pRound)
 
               // Rollback Unbrick Cost: when Unblocked-A leaves only 1 open slot and Slam misses, secondSide is FULL (3/3)!
-              // If Step 2a requires crafting a Lock (locked-harvest / locked-veiled-chaos), must unbrick 1 slot before re-locking!
+              // ALL lock-requiring Step 2a modes (locked-harvest, locked-veiled-chaos, locked-veiled-exalt, locked-harvest-aug)
+              // MUST unbrick 1 slot before re-locking!
               const step2aMode = bestUnbACombo.policy.stage2?.mode
-              const needsFullUnbrick = ['locked-harvest', 'locked-veiled-chaos'].includes(step2aMode)
+              const needsFullUnbrick = ['locked-harvest', 'locked-veiled-chaos', 'locked-veiled-exalt', 'locked-harvest-aug'].includes(step2aMode)
                 && bestUnbACombo.policy.stage2?.lockKind !== 'fractured-only'
                 && missedSlams > 0
+              const useEldUnb = Boolean(eldritchProt && eldAnnulP.valid)
+              let useEldAnnulRetry = false
               let unbrickRes = []
               let unbrickChaos = 0
               let s1MultFromUnbrick = 1
-              if (needsFullUnbrick) {
-                const useEldUnb = Boolean(eldritchProt && eldAnnulP.valid)
+              let pBrickS1Display = 0
+
+              // On Eldritch armour with exact 1 fractured mod on secondSide (so [frac, specA, failedSlam] has exact 2 non-frac mods),
+              // evaluate 50/50 Eldritch Annul keep-and-reslam directly (0% risk to firstSide, halves Step 2a restarts!).
+              const canExactEldAnnulRetry = Boolean(
+                useEldUnb
+                && step2aMode !== 'eldritch-mdp'
+                && secondSidePreSpecs.length === maxSecSlots - 2
+                && (sk.isEldritch || firstSideAllSpecs.length === base.maxAffixes[firstSide])
+              )
+              if (canExactEldAnnulRetry) {
+                const p = probRes.probability
+                const pWinSlamLoop = p / (p + 0.5 * (1 - p))
+                const pWinPer2a = pBonusB + (1 - pBonusB) * pWinSlamLoop
+                const altStepAMult = 1 / pWinPer2a
+                const altSlams = altStepAMult * (1 - pBonusB) / (p + 0.5 * (1 - p))
+                const altAnnuls = altSlams * (1 - p)
+                const baseUnbAUnitChaos = bestUnbA.expectedChaos + unbRA * s1Chaos
+                const baseTotalEst = stepAMult * baseUnbAUnitChaos + stepBAttempts * orbP.unitChaos + (needsFullUnbrick ? missedSlams * eldAnnulP.unitChaos : 0)
+                const altTotalEst = altStepAMult * baseUnbAUnitChaos + altSlams * orbP.unitChaos + altAnnuls * eldAnnulP.unitChaos + eldritchProt.domOrbChaos
+                if (altTotalEst < baseTotalEst) {
+                  useEldAnnulRetry = true
+                  stepAMult = altStepAMult
+                  stepBAttempts = altSlams
+                  missedSlams = altAnnuls
+                  unbrickRes = [
+                    { resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 },
+                    { resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: altAnnuls }
+                  ]
+                  unbrickChaos = eldritchProt.domOrbChaos + altAnnuls * eldAnnulP.unitChaos
+                }
+              }
+
+              if (!useEldAnnulRetry && needsFullUnbrick) {
                 if (useEldUnb) {
-                  unbrickRes = [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: missedSlams }]
-                  unbrickChaos = missedSlams * eldAnnulP.unitChaos
+                  unbrickRes = [
+                    { resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 },
+                    { resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: missedSlams }
+                  ]
+                  unbrickChaos = eldritchProt.domOrbChaos + missedSlams * eldAnnulP.unitChaos
                 } else if (annulP.valid) {
                   const nonFracSecFull = Math.max(1, maxSecSlots - secondSidePreSpecs.length)
                   const pBrickS1 = firstSideNonFracCount / Math.max(1, firstSideNonFracCount + nonFracSecFull)
+                  pBrickS1Display = pBrickS1
                   const annulsPerFullUnbrick = 1 + firstJunkCountFromS1 / (firstSideNonFracCount + nonFracSecFull + 1)
                   unbrickRes = [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: missedSlams * annulsPerFullUnbrick }]
                   unbrickChaos = missedSlams * annulsPerFullUnbrick * annulP.unitChaos
@@ -4058,10 +4114,12 @@ function evaluateTwoSideStagedCombinations({
                 }
               }
 
-              const retryUnbAChaos = Number.isFinite(bestUnbA.retryFromHitFullChaos)
+              const retryUnbAChaos = (!useEldAnnulRetry && Number.isFinite(bestUnbA.retryFromHitFullChaos))
                 ? bestUnbA.retryFromHitFullChaos
                 : bestUnbA.expectedChaos
-              const retryUnbARes = bestUnbA.retryFromHitFullRes || bestUnbA.totalResources
+              const retryUnbARes = (!useEldAnnulRetry && bestUnbA.retryFromHitFullRes)
+                ? bestUnbA.retryFromHitFullRes
+                : bestUnbA.totalResources
               const extraUnbARuns = Math.max(0, stepAMult - 1)
               const scaledAChaos = bestUnbA.expectedChaos + extraUnbARuns * retryUnbAChaos
               const scaledARes = sumCosts([bestUnbA.totalResources, scaleCosts(retryUnbARes, extraUnbARuns)])
@@ -4079,17 +4137,22 @@ function evaluateTwoSideStagedCombinations({
                 p90Chaos: bestUnbA.p90Chaos + extraUnbARuns * retryUnbAChaos * 1.8,
                 totalResources: scaledARes
               }
+              const unbFallbackText = useEldAnnulRetry
+                ? `若点出杂词，用【古灵无效石】定向只剥${secondLabel}（100% 保护已完成${firstLabel}绝不误伤）：50% 剥掉杂词留在步骤 B 继续点【${sk.name}】，50% 误删步骤 A 词缀则回退重刷步骤 A（期望回退 ${extraUnbARuns.toFixed(1)} 次，成本已折入步骤 A）`
+                : needsFullUnbrick
+                  ? (useEldUnb
+                      ? `未命中满词则用【古灵无效石】定向只剥${secondLabel}腾出空位（100% 保护已完成${firstLabel}绝不误伤），再回退重刷步骤 A（期望回退 ${extraUnbARuns.toFixed(1)} 次，成本已折入步骤 A）`
+                      : `未命中满词须用普通【剥离石】腾空位：有 ${(pBrickS1Display * 100).toFixed(1)}% 概率误剥已完成${firstLabel}核心词缀退回重做第一侧（期望触发 ${(s1MultFromUnbrick - 1).toFixed(2)} 次第一侧回退 + ${extraUnbARuns.toFixed(1)} 次步骤 A 重刷，全部级联重做成本已折入前序阶段与总期望成本）`)
+                  : `未命中则回退重刷第二侧步骤 A（期望回退 ${extraUnbARuns.toFixed(1)} 次，成本已折入步骤 A 与前序阶段）`
               const stageB = {
                 valid: true,
                 stageKind: 'second-side',
-                title: `第二侧步骤 B：直接点【${sk.name}】冲「${specB.name}」`,
-                methodLabel: `直点${sk.name}`,
-                actionSummary: `在仅剩 1 空位时直接点【${sk.name}】冲「${specB.tierName} ${specB.name}」（无工艺阻塞，单次命中率 ${(probRes.probability * 100).toFixed(2)}%）`,
+                title: `第二侧步骤 B：直接点【${sk.name}】${useEldAnnulRetry ? '+ 古灵无效石' : ''}冲「${specB.name}」`,
+                methodLabel: `直点${sk.name}${useEldAnnulRetry ? ' + 古灵无效石保词重冲' : ''}`,
+                actionSummary: `在仅剩 1 空位时直接点【${sk.name}】冲「${specB.tierName} ${specB.name}」（无工艺阻塞，单次命中率 ${(probRes.probability * 100).toFixed(2)}%；${useEldAnnulRetry ? `未命中用古灵无效石定向剥${secondLabel} 50% 保住步骤 A 留在本步重冲，使步骤 A 期望总重刷降至 ${stepAMult.toFixed(1)} 次` : `本步未命中引发的步骤 A 重刷（共 ${stepAMult.toFixed(1)} 轮）${s1MultFromUnbrick > 1.001 ? `及普通剥离误伤第一侧重启（+${(s1MultFromUnbrick - 1).toFixed(2)} 轮）` : ''}已全额计入前序阶段`}）`,
                 blockingTip: '',
                 successCondition: `成功补出「${specB.tierName} ${specB.name}」`,
-                failureFallback: needsFullUnbrick
-                  ? '未命中满词则先剥离腾出空位，再回退重刷步骤 A（已计入腾空位及剥毁回退成本）'
-                  : '未命中则回退重刷第二侧步骤 A（已精确计入可能触发的第一侧重启成本）',
+                failureFallback: unbFallbackText,
                 hitProbability: probRes.probability,
                 expectedAttempts: stepBAttempts,
                 expectedChaos: stepBChaos,
@@ -4116,7 +4179,7 @@ function evaluateTwoSideStagedCombinations({
                       slamKind: sk.slamKind,
                       blockCraft: null,
                       reqOpenAfter: reqOpenSecondAfter,
-                      useEldritchAnnulRetry: false
+                      useEldritchAnnulRetry: useEldAnnulRetry
                     }
                   }
                 }

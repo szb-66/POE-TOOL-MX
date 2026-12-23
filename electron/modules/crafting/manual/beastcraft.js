@@ -1,4 +1,4 @@
-import { BENCH_META_CRAFTS, bucketModifierFamilies, createDefaultActionRegistry, pickWeighted, rebuildMetaState, rolledAffix } from '../actionProviders.js'
+import { BENCH_META_CRAFTS, bucketModifierFamilies, craftedAffixes, createDefaultActionRegistry, pickWeighted, rebuildMetaState, rolledAffix } from '../actionProviders.js'
 import { effectiveLockedCount, eligibleModifierTiers, removeAffix, resolveProtectedAffixSet } from '../craftState.js'
 import { findBaseById } from '../datasetIndex.js'
 import { blockedByRollMeta } from '../harvestRules.js'
@@ -41,8 +41,7 @@ function removableOppositeAffixes(state, addType, rng = null) {
       .map((entry, index) => ({ entry, index, removeType, removeKey }))
       .filter(({ entry }) => !protectedSet.has(entry))
   }
-  const nonFrac = state[removeKey].filter((entry) => !entry.fractured)
-  if (nonFrac.length <= effectiveLockedCount(state, removeType)) return []
+  if (state[removeKey].length <= effectiveLockedCount(state, removeType)) return []
   return state[removeKey]
     .map((entry, index) => ({ entry, index, removeType, removeKey }))
     .filter(({ entry }) => !entry.fractured)
@@ -112,6 +111,13 @@ function beastRecipeReason(dataset, base, session, recipe, registry, beastLevel)
   }
   if (recipe.id === 'add-random-meta') {
     if (session.state.rarity === 'normal') return '添加随机工艺元词缀不能用于普通物品，仅可用于魔法或稀有物品'
+    const existingCrafts = craftedAffixes(session.state).length
+    if (!session.state.meta?.multimod && existingCrafts > 0) {
+      return '当前装备已有工艺词缀（野兽元工艺属于工艺台词缀，无多大师时不可并存，须先在工艺台花 1 重铸石移除工艺属性）'
+    }
+    if (session.state.meta?.multimod && existingCrafts >= 3) {
+      return '当前装备工艺词缀数量已达多大师上限（3 条），无法再添加野兽元工艺'
+    }
     return randomMetaCandidates(session, base, registry).length ? '' : '元工艺中没有可正常添加的候选'
   }
   if (recipe.category === 'aspect') {

@@ -26,8 +26,8 @@ function harvestReforgeState(session, rng = () => 0) {
 
 function sideCanMutate(state, affixType) {
   const key = affixType === 'prefix' ? 'prefixes' : 'suffixes'
-  const nonFrac = (state[key] ?? []).filter((entry) => !entry.fractured)
-  return nonFrac.length > effectiveLockedCount(state, affixType)
+  const list = state[key] ?? []
+  return list.some((entry) => !entry.fractured) && list.length > effectiveLockedCount(state, affixType)
 }
 
 function candidateFitsState(entry, state, base) {
@@ -50,8 +50,8 @@ function viableAugmentCandidates(dataset, base, session, tag) {
       if (!entry.modifier.tags.includes(tag) || !candidateFitsState(entry, state, base)) return false
       if (hasExistingRemovable) return true
       const addedSide = entry.modifier.affixType
-      const nonFracAfterAdd = state[addedSide === 'prefix' ? 'prefixes' : 'suffixes'].filter((affix) => !affix.fractured).length + 1
-      return nonFracAfterAdd > effectiveLockedCount(state, addedSide)
+      const sideCountAfterAdd = state[addedSide === 'prefix' ? 'prefixes' : 'suffixes'].length + 1
+      return sideCountAfterAdd > effectiveLockedCount(state, addedSide)
     })
 }
 

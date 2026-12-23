@@ -250,7 +250,7 @@ test('二轮独立盲测验收组固化回归（HO2-01..HO2-06）：6/6 自动�
             postFracturePolicy: {
               kind: 'two-side-staged', firstSide: 'prefix', firstSideSpecs: [sFire, sCold, sLight],
               stage1Policy: { kind: 'joint-roll', rollKind: 'essence', essence: deafHatred, targetSpecs: [sCold, sLight], reqOpenP: 0, reqOpenS: 1 },
-              stage2: { mode: 'locked-harvest', lockKind: 'bench-lock', lockMetaId: 'lock-2-prefixes', harvestTag: 'speed', harvestCost: speedCraft.cost, targetSpecs: [sIas], reqOpenAfter: 1 },
+              stage2: { mode: 'locked-harvest', lockKind: 'bench-lock', lockMetaId: 'lock-prefixes', harvestTag: 'speed', harvestCost: speedCraft.cost, targetSpecs: [sIas], reqOpenAfter: 1 },
               finish: { benchSpecs: [sCrit], aspectSpec: null, usesMultimod: false }
             }
           }
