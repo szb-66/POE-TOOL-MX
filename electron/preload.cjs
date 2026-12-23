@@ -726,6 +726,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('story-overlay-divider-ratio', listener)
     return () => ipcRenderer.removeListener('story-overlay-divider-ratio', listener)
   },
+  // 系统默认浏览器安全打开外部链接（主进程严格校验仅放行 http/https）
+  openExternal: (url) => ipcRenderer.invoke('system-open-external', url),
   // POE1 做装规划器
   getCraftingStatus: () => ipcRenderer.invoke('crafting-get-status'),
   listCraftingCategories: () => ipcRenderer.invoke('crafting-list-categories'),

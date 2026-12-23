@@ -408,11 +408,66 @@ export function computeMarketVsCraftVerdict({ marketQuote = null, topPlan = null
   }
 }
 
+export function formatMarketListingSummaryLine(rawLine) {
+  if (typeof rawLine === 'string') {
+    const trimmed = rawLine.trim()
+    return trimmed && trimmed !== '[object Object]' ? trimmed : ''
+  }
+  if (!rawLine || typeof rawLine !== 'object') return ''
+  for (const field of ['displayText', 'text', 'inlineText', 'description', 'rawText']) {
+    if (typeof rawLine[field] === 'string' && rawLine[field].trim()) {
+      const value = rawLine[field].trim()
+      if (value === '[object Object]') continue
+      const flags = rawLine.flags && typeof rawLine.flags === 'object' ? rawLine.flags : rawLine
+      const domain = String(rawLine.domain || rawLine.type || '').toLowerCase()
+      if ((flags.fractured === true || domain === 'fractured') && !value.startsWith('[破裂]')) {
+        return `[破裂] ${value}`
+      }
+      if ((flags.crafted === true || domain === 'crafted') && !value.startsWith('[工艺]')) {
+        return `[工艺] ${value}`
+      }
+      if ((flags.enchant === true || domain === 'enchant') && !value.startsWith('[附魔]')) {
+        return `[附魔] ${value}`
+      }
+      return value
+    }
+  }
+  return ''
+}
+
+export function normalizeMarketQuoteListings(rawListings = []) {
+  if (!Array.isArray(rawListings)) return []
+  return rawListings.slice(0, 5).filter(Boolean).map((entry) => ({
+    ...entry,
+    summaryLines: Array.isArray(entry.summaryLines)
+      ? entry.summaryLines.map(formatMarketListingSummaryLine).filter(Boolean)
+      : []
+  }))
+}
+
+export function assertSafeHttpUrl(rawUrl) {
+  const text = String(rawUrl || '').trim()
+  if (!text) return ''
+  let parsed
+  try {
+    parsed = new URL(text)
+  } catch {
+    throw new Error('官方市集链接格式无效')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`不允许打开不安全协议链接（${parsed.protocol}）`)
+  }
+  return parsed.toString()
+}
+
 export async function openOfficialTradeUrl(tradeUrl) {
-  const url = String(tradeUrl || '').trim()
+  const url = assertSafeHttpUrl(tradeUrl)
   if (!url) return false
   if (typeof electronApi.openExternal === 'function') {
-    await electronApi.openExternal(url)
+    const res = await electronApi.openExternal(url)
+    if (res && res.success === false) {
+      throw new Error(res?.error?.message || res?.error || '默认浏览器打开官方市集失败')
+    }
     return true
   }
   if (typeof electronApi.crafting?.openTradeUrl === 'function') {
@@ -420,12 +475,15 @@ export async function openOfficialTradeUrl(tradeUrl) {
     if (res && res.success !== false) return true
   }
   if (typeof electronApi.valuableBases?.openTradeUrl === 'function') {
-    try {
-      const res = await electronApi.valuableBases.openTradeUrl(url)
-      if (res && (res.opened || res.success === true)) return true
-    } catch {
-      // Fallback to browser window.open below
+    const res = await electronApi.valuableBases.openTradeUrl(url)
+    if (res && (res.opened || res.success === true)) return true
+    if (res && res.success === false) {
+      throw new Error(res?.error?.message || res?.error || '默认浏览器打开官方市集失败')
     }
+  }
+  const isElectronRuntime = typeof window !== 'undefined' && Boolean(window.electronAPI)
+  if (isElectronRuntime) {
+    throw new Error('当前版本缺少系统默认浏览器外链接口，请重启客户端后重试')
   }
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
     window.open(url, '_blank', 'noopener,noreferrer')
@@ -1145,7 +1203,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       const normalizedQuote = {
         ok: Boolean(res?.ok),
         quoteStatus: String(res?.quoteStatus || (res?.matchedTotal > 0 ? 'ok' : 'empty')),
-        statusMode: 'instant',
+        statusMode: String(res?.statusMode || 'instant'),
         exactBase: res?.exactBase !== undefined ? Boolean(res.exactBase) : marketExactBase.value,
         league: String(res?.league || priceSnapshot.value?.league || ''),
         matchedTotal: Number(res?.matchedTotal) || 0,
@@ -1153,7 +1211,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         referenceDivine: Number(res?.referenceDivine) > 0 ? Number(res.referenceDivine) : null,
         dcRate: Number(res?.dcRate) > 0 ? Number(res.dcRate) : dcRate.value,
         sampleCount: Number(res?.sampleCount) || (Array.isArray(res?.listings) ? res.listings.length : 0),
-        listings: Array.isArray(res?.listings) ? res.listings.slice(0, 5) : [],
+        listings: normalizeMarketQuoteListings(res?.listings),
         tradeUrl: String(res?.tradeUrl || ''),
         message: String(res?.message || '')
       }

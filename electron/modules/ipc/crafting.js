@@ -275,21 +275,35 @@ export function registerCraftingHandlers(service) {
     await service.initializePrices()
     const snapshot = service.prices.getSnapshot()
     const { priceMap, priceSources, dcRate } = buildPlanPricingContext(snapshot)
+    const dataset = service.repository.getDataset()
+    const locCtx = service._localizationContext?.() || null
+    let displayOverrides = null
+    if (request && typeof request === 'object' && request.baseId) {
+      const targetBase = (dataset?.bases || []).find((b) => b.id === request.baseId)
+      const translatedBase = targetBase && locCtx?.translateBaseName
+        ? locCtx.translateBaseName(targetBase.name)
+        : ''
+      if (translatedBase) {
+        displayOverrides = { baseName: translatedBase }
+      }
+    }
     const normalizedRequest = request && typeof request === 'object'
       ? {
           ...request,
-          ...(request.mode === 'finished-item' ? { mode: 'finished-item' } : {})
+          ...(request.mode === 'finished-item' ? { mode: 'finished-item' } : {}),
+          ...(displayOverrides ? { displayOverrides } : {})
         }
       : request
     const taskId = service.tasks.start({
       request: normalizedRequest,
-      dataset: service.repository.getDataset(),
+      dataset,
       priceMap,
       priceTime: snapshot.fetchedAt ? new Date(snapshot.fetchedAt).toISOString() : 'unknown',
       options: {
         ...safePlanOptions(options),
         dcRate,
-        priceSources
+        priceSources,
+        ...(displayOverrides ? { displayOverrides } : {})
       },
       onEvent: (message) => { if (senderAlive(event.sender)) event.sender.send('crafting-plan-event', message) }
     })

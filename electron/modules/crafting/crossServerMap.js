@@ -16,7 +16,7 @@ function cleanEffectPattern(text = '') {
     .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
     .replace(/\(?[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\)?/g, '#')
     .replace(/[+\-]?\d+(?:\.\d+)?/g, '#')
-    .replace(/\+#/g, '#')
+    .replace(/[+\-]#/g, '#')
     .replace(/#+/g, '#')
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
@@ -102,8 +102,20 @@ export function loadCraftingCrossServerMap() {
   } catch {
     // Fallback to empty map when asset is unavailable
   }
-  const cnToEn = new Map(Object.entries(raw.modifiers?.cnToEn || {}))
-  const enToCn = new Map(Object.entries(raw.modifiers?.enToCn || {}))
+  const cnToEn = new Map()
+  const enToCn = new Map()
+  for (const [k, v] of Object.entries(raw.modifiers?.cnToEn || {})) {
+    cnToEn.set(k, v)
+    const cleaned = cleanEffectPattern(k)
+    if (cleaned && !cnToEn.has(cleaned)) cnToEn.set(cleaned, v)
+  }
+  for (const [k, v] of Object.entries(raw.modifiers?.enToCn || {})) {
+    enToCn.set(k, v)
+    const cleaned = cleanEffectPattern(k)
+    if (cleaned && !enToCn.has(cleaned)) enToCn.set(cleaned, v)
+    const lower = cleaned.toLowerCase()
+    if (lower && !enToCn.has(lower)) enToCn.set(lower, v)
+  }
   const cnToEnCompact = new Map()
   const enToCnCompact = new Map()
 
@@ -113,6 +125,8 @@ export function loadCraftingCrossServerMap() {
     if (cnClean && enClean) {
       if (overwrite || !cnToEn.has(cnClean)) cnToEn.set(cnClean, enPattern)
       if (overwrite || !enToCn.has(enClean)) enToCn.set(enClean, cnPattern)
+      const enLower = enClean.toLowerCase()
+      if (enLower && (overwrite || !enToCn.has(enLower))) enToCn.set(enLower, cnPattern)
       const cnComp = compactEffectKey(cnClean)
       const enComp = compactEffectKey(enClean)
       if (cnComp && (overwrite || !cnToEnCompact.has(cnComp))) cnToEnCompact.set(cnComp, enPattern)
@@ -136,7 +150,6 @@ export function loadCraftingCrossServerMap() {
     if (enComp && !enToCnCompact.has(enComp)) enToCnCompact.set(enComp, cnPat)
     if (cnComp && !cnToEnCompact.has(cnComp)) cnToEnCompact.set(cnComp, enPat)
   }
-
   try {
     const catalog = JSON.parse(fs.readFileSync(PRICE_CHECK_CATALOG_URL, 'utf8'))
     for (const stat of catalog.stats || []) {
@@ -258,6 +271,8 @@ export function translateAffixPattern(pattern, targetLanguage = 'zh-CN') {
     if (map.cnToEn.has(pattern)) return pattern
     if (map.cnToEn.has(cleaned)) return cleaned
     if (map.enToCn.has(cleaned)) return map.enToCn.get(cleaned)
+    const lower = cleaned.toLowerCase()
+    if (map.enToCn.has(lower)) return map.enToCn.get(lower)
     if (map.enToCnCompact.has(comp)) return map.enToCnCompact.get(comp)
     return pattern
   }

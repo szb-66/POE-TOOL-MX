@@ -113,6 +113,7 @@
 import { computed, reactive, ref } from 'vue'
 import { Delete, Edit, Plus, Rank, Search, TopRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { electronApi } from '@/api/electron.js'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import {
@@ -215,9 +216,20 @@ async function confirmDelete(site) {
   ElMessage.success('站点已删除')
 }
 
-function openSite(site) {
+async function openSite(site) {
   recordFeatureUsage('community_tools')
-  window.open(site.url, '_blank', 'noopener,noreferrer')
+  const url = String(site?.url || '').trim()
+  if (!url) return
+  if (typeof electronApi.openExternal === 'function') {
+    try {
+      await electronApi.openExternal(url)
+      return
+    } catch (error) {
+      ElMessage.warning(error?.message || '无法通过默认浏览器打开该站点')
+      return
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 function currentImage(site) {

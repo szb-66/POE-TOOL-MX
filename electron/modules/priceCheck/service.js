@@ -26,7 +26,10 @@ import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import { computeUniqueDustForModel } from './disenchantDust.js'
 import { createListingLocalizer } from './listingLocalizer.js'
-import { buildListingItemPreview } from './listingPreview.js'
+import { buildListingItemPreview, cleanTradeDisplayText } from './listingPreview.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
+import { translateAffixFallback } from '../crafting/manualLocalization.js'
+import { validateSafeExternalUrl } from '../window/externalLinks.js'
 import {
   buildOfficialTradeQuery,
   createPriceCheckModel,
@@ -393,57 +396,159 @@ function convertQuoteCurrencyToChaos(amount, currency, dcRateValue) {
   return null
 }
 
-function computeBottomTrimmedMedian(sortedValues = []) {
+function computeNonInstantAnchorPrice(sortedValues = []) {
   const rawCount = sortedValues.length
   if (!rawCount) return { value: null, sampleCount: 0 }
-  const dropLowCount = rawCount >= 8
-    ? Math.min(2, Math.floor(rawCount * 0.2))
-    : (rawCount >= 5 ? 1 : 0)
-  const afterLowTrim = sortedValues.slice(dropLowCount)
-  const anchor = medianSorted(afterLowTrim)
-  const core = anchor > 0
-    ? afterLowTrim.filter((v) => v >= anchor * 0.5 && v <= anchor * 2.2)
-    : afterLowTrim
-  const finalPool = core.length >= 2 ? core : afterLowTrim
-  const med = medianSorted(finalPool)
+  if (rawCount === 1) return { value: sortedValues[0], sampleCount: 1 }
+
+  // 仅在最低挂单与次低单存在明显断崖式低价钓鱼（< 次低价 60%）时剔除孤立极低异常单，最多剔除 2 单
+  let startIdx = 0
+  const maxDrop = Math.min(2, rawCount - 2)
+  while (startIdx < maxDrop && sortedValues[startIdx] < sortedValues[startIdx + 1] * 0.6) {
+    startIdx += 1
+  }
+  const trimmed = sortedValues.slice(startIdx)
+  // 严禁被尾部高价/镜子离群单拉爆：仅以前排合理报价窗口（不超过首单 2 倍且最多取前 4 单）作为锚点池
+  const baseLow = trimmed[0]
+  const frontWindow = trimmed.filter((v) => v <= baseLow * 2.0).slice(0, 4)
+  const pool = frontWindow.length >= 2 ? frontWindow : trimmed.slice(0, Math.min(3, trimmed.length))
+  const med = medianSorted(pool)
   return {
-    value: med > 0 ? med : null,
-    sampleCount: finalPool.length
+    value: med > 0 ? med : baseLow,
+    sampleCount: pool.length
   }
 }
 
-function extractQuoteListingSummaryLines(entry, listingLocalizer = null) {
+function normalizeCnTradeTerm(text = '') {
+  const str = String(text || '').trim()
+  if (!str) return ''
+  const simplified = /[\u3400-\u9fff]/u.test(str)
+    ? toSimplifiedChinese(str, { from: 'tw', to: 'cn' })
+    : str
+  return simplified.replace(/召唤物/g, '召唤生物')
+}
+
+function extractRawQuoteModText(mod) {
+  if (typeof mod === 'string') return cleanTradeDisplayText(mod)
+  if (!mod || typeof mod !== 'object') return ''
+  for (const field of ['displayText', 'text', 'inlineText', 'description', 'rawText']) {
+    if (typeof mod[field] === 'string' && mod[field].trim()) {
+      return cleanTradeDisplayText(mod[field])
+    }
+  }
+  return ''
+}
+
+function resolveQuoteModCategory(mod, defaultType) {
+  if (!mod || typeof mod !== 'object') return defaultType
+  const flags = mod.flags && typeof mod.flags === 'object' ? mod.flags : mod
+  const domain = String(mod.domain || '').toLowerCase()
+  if (defaultType === 'explicit') {
+    if (flags.fractured === true || domain === 'fractured') return 'fractured'
+    if (flags.crafted === true || domain === 'crafted') return 'crafted'
+    if (flags.enchant === true || domain === 'enchant') return 'enchant'
+  }
+  return defaultType
+}
+
+export function extractQuoteListingSummaryLines(entry, localizerOrOptions = null) {
   const item = entry?.item
   if (!item || typeof item !== 'object') return []
-  const localizeLine = (line) => {
-    const raw = String(line || '').trim()
+
+  const isLocalizerDirect = Boolean(
+    localizerOrOptions
+    && (typeof localizerOrOptions.localizeMod === 'function' || typeof localizerOrOptions.translateLine === 'function')
+  )
+  const listingLocalizer = isLocalizerDirect ? localizerOrOptions : (localizerOrOptions?.listingLocalizer || null)
+  const localizationResolver = isLocalizerDirect ? null : (localizerOrOptions?.localizationResolver || null)
+  const catalog = isLocalizerDirect ? null : (localizerOrOptions?.catalog || null)
+  const shouldLocalize = isLocalizerDirect
+    ? true
+    : (localizerOrOptions?.shouldLocalize ?? Boolean(listingLocalizer || localizationResolver))
+
+  const localizeLine = (rawText) => {
+    const raw = cleanTradeDisplayText(rawText)
     if (!raw) return ''
-    if (listingLocalizer && typeof listingLocalizer.translateLine === 'function') {
+    if (/[\u3400-\u9fff]/u.test(raw)) {
+      return normalizeCnTradeTerm(raw)
+    }
+    if (!shouldLocalize) return raw
+
+    if (listingLocalizer) {
       try {
-        return listingLocalizer.translateLine(raw) || raw
+        if (typeof listingLocalizer.localizeMod === 'function') {
+          const hit = listingLocalizer.localizeMod(raw, { locale: 'cn' })
+          if (hit && hit !== raw && /[\u3400-\u9fff]/u.test(hit)) {
+            return normalizeCnTradeTerm(hit)
+          }
+        }
+        if (typeof listingLocalizer.translateLine === 'function') {
+          const hit = listingLocalizer.translateLine(raw)
+          if (hit && hit !== raw) {
+            return normalizeCnTradeTerm(hit)
+          }
+        }
       } catch {
-        return raw
+        // 回退下一级汉化管道
       }
     }
+
+    if (localizationResolver && typeof localizationResolver.localize === 'function') {
+      try {
+        const hit = localizationResolver.localize(raw, { locale: 'cn' })
+        if (hit && hit !== raw && /[\u3400-\u9fff]/u.test(hit)) {
+          return normalizeCnTradeTerm(hit)
+        }
+      } catch {
+        // 回退内置词缀表
+      }
+    }
+
+    try {
+      const fallback = translateAffixFallback(raw, { catalog })
+      if (fallback && fallback !== raw && /[\u3400-\u9fff]/u.test(fallback)) {
+        return normalizeCnTradeTerm(fallback)
+      }
+    } catch {
+      // 安全回退原文
+    }
+
     return raw
   }
+
+  const buckets = {
+    enchant: [],
+    fractured: [],
+    implicit: [],
+    explicit: [],
+    crafted: []
+  }
+
+  const collect = (list, defaultType) => {
+    for (const mod of Array.isArray(list) ? list : []) {
+      const raw = extractRawQuoteModText(mod)
+      if (!raw) continue
+      const category = resolveQuoteModCategory(mod, defaultType)
+      const localized = localizeLine(raw)
+      if (!localized) continue
+      const bucket = buckets[category] || buckets.explicit
+      bucket.push(localized)
+    }
+  }
+
+  collect(item.fracturedMods, 'fractured')
+  collect(item.enchantMods, 'enchant')
+  collect(item.implicitMods, 'implicit')
+  collect(item.explicitMods, 'explicit')
+  collect(item.craftedMods, 'crafted')
+
   const lines = []
-  for (const mod of item.fracturedMods || []) {
-    const t = localizeLine(mod)
-    if (t) lines.push(`[破裂] ${t}`)
-  }
-  for (const mod of item.implicitMods || []) {
-    const t = localizeLine(mod)
-    if (t) lines.push(t)
-  }
-  for (const mod of item.explicitMods || []) {
-    const t = localizeLine(mod)
-    if (t) lines.push(t)
-  }
-  for (const mod of item.craftedMods || []) {
-    const t = localizeLine(mod)
-    if (t) lines.push(`[工艺] ${t}`)
-  }
+  for (const t of buckets.fractured) lines.push(`[破裂] ${t}`)
+  for (const t of buckets.enchant) lines.push(`[附魔] ${t}`)
+  for (const t of buckets.implicit) lines.push(`[基底] ${t}`)
+  for (const t of buckets.explicit) lines.push(t)
+  for (const t of buckets.crafted) lines.push(`[工艺] ${t}`)
+
   return lines.slice(0, 8)
 }
 
@@ -451,9 +556,15 @@ export function computeInstantMarketQuoteSummary(entries = [], {
   accountName = '',
   dcRate = null,
   currencyLabels = {},
-  listingLocalizer = null
+  listingLocalizer = null,
+  localizationResolver = null,
+  catalog = null,
+  serverMode = null,
+  statusMode = 'instant'
 } = {}) {
   const dcRateValue = Number(dcRate) > 0 ? Number(dcRate) : 0
+  const isInstantMode = statusMode === 'instant' || statusMode === 'securable' || statusMode === 'instant_buyout'
+  const shouldLocalize = serverMode === 'international' || Boolean(listingLocalizer || localizationResolver)
   const seenSellers = new Set()
   const usableListings = []
 
@@ -489,8 +600,13 @@ export function computeInstantMarketQuoteSummary(entries = [], {
       indexedAt,
       indexed: indexedAt,
       itemLevel: Number(entry?.item?.ilvl) || null,
-      instantBuyout: true,
-      summaryLines: extractQuoteListingSummaryLines(entry, listingLocalizer)
+      instantBuyout: isInstantMode,
+      summaryLines: extractQuoteListingSummaryLines(entry, {
+        listingLocalizer,
+        localizationResolver,
+        catalog,
+        shouldLocalize
+      })
     })
   }
 
@@ -500,15 +616,18 @@ export function computeInstantMarketQuoteSummary(entries = [], {
     .sort((a, b) => a - b)
 
   if (sortedChaos.length > 0) {
-    const trimmed = computeBottomTrimmedMedian(sortedChaos)
-    const referenceChaos = trimmed.value !== null ? Number(trimmed.value.toFixed(1)) : null
+    // 异步金币立即一口价（securable）：每一单均可直接进藏身处秒买，不存在私聊摆拍钓鱼，直接取有效直购最低价
+    const anchor = isInstantMode
+      ? { value: sortedChaos[0], sampleCount: sortedChaos.length }
+      : computeNonInstantAnchorPrice(sortedChaos)
+    const referenceChaos = anchor.value !== null ? Number(anchor.value.toFixed(1)) : null
     const referenceDivine = referenceChaos !== null && dcRateValue > 0
       ? Number((referenceChaos / dcRateValue).toFixed(2))
       : null
     return {
       referenceChaos,
       referenceDivine,
-      sampleCount: trimmed.sampleCount,
+      sampleCount: anchor.sampleCount,
       listings: usableListings.slice(0, 5)
     }
   }
@@ -520,11 +639,13 @@ export function computeInstantMarketQuoteSummary(entries = [], {
     .sort((a, b) => a - b)
 
   if (sortedDivine.length > 0) {
-    const trimmedDiv = computeBottomTrimmedMedian(sortedDivine)
+    const anchorDiv = isInstantMode
+      ? { value: sortedDivine[0], sampleCount: sortedDivine.length }
+      : computeNonInstantAnchorPrice(sortedDivine)
     return {
       referenceChaos: null,
-      referenceDivine: trimmedDiv.value !== null ? Number(trimmedDiv.value.toFixed(2)) : null,
-      sampleCount: trimmedDiv.sampleCount,
+      referenceDivine: anchorDiv.value !== null ? Number(anchorDiv.value.toFixed(2)) : null,
+      sampleCount: anchorDiv.sampleCount,
       listings: usableListings.slice(0, 5)
     }
   }
@@ -3089,7 +3210,7 @@ export class PriceCheckService {
       throw error
     }
     const queryId = encodeTradeQueryId(this.latest.result?.queryId)
-    const url = `${this.client?.origin || POE_CN_TRADE_ORIGIN}/trade/search/${encodeURIComponent(this.latest.league)}/${queryId}`
+    const url = validateSafeExternalUrl(`${this.client?.origin || POE_CN_TRADE_ORIGIN}/trade/search/${encodeURIComponent(this.latest.league)}/${queryId}`)
     this.overlay?.preserveForExternalAction?.()
     try {
       if (this.openTradeWindow) {
@@ -3412,11 +3533,16 @@ export class PriceCheckService {
 
       const fetched = await this.client.fetch(search.id, ids, { signal, league: targetLeague })
       const rawEntries = Array.isArray(fetched?.result) ? fetched.result.filter(Boolean) : []
+      const isInternational = this.serverMode() === 'international'
       const summary = computeInstantMarketQuoteSummary(rawEntries, {
         accountName: String(authStatus.accountName || ''),
         dcRate: dcRateValue,
         currencyLabels: this.catalog?.currencyLabels || {},
-        listingLocalizer: this.serverMode() === 'international' ? this.getListingLocalizer() : null
+        listingLocalizer: isInternational ? this.getListingLocalizer() : null,
+        localizationResolver: isInternational ? this.localizationResolver : null,
+        catalog: this.catalog,
+        serverMode: this.serverMode(),
+        statusMode: 'instant'
       })
 
       const hasValidReference = summary.referenceChaos !== null || summary.referenceDivine !== null

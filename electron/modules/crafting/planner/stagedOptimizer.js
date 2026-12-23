@@ -35,6 +35,13 @@ import {
   solveEldritchSecondSideMDP,
   solveLockedRerollWithFullBrickMarkov
 } from './exactRollMath.js'
+import {
+  formatCleanTierTag,
+  normalizeSimplifiedCnText,
+  translateAffixTextToCn,
+  translateBaseNameToCn,
+  translateResourceNameToCn
+} from './displayLocalizer.js'
 
 const EXALT_NAMES = Object.freeze({
   crusader: '圣战者的崇高石',
@@ -245,6 +252,7 @@ function enumerateFinishPartitions(allSpecs, base, dataset = null, itemLevel = 8
         const coreP = remaining.filter((s) => s.affixType === 'prefix').length
         const coreS = remaining.filter((s) => s.affixType === 'suffix').length
         if (coreP + reqP <= base.maxAffixes.prefix && coreS + reqS <= base.maxAffixes.suffix) {
+          const dualTextCn = String(translateAffixTextToCn(bestDual.option.text || '') || bestDual.option.text || '').replace(/\r?\n/g, ' / ')
           const dualBenchSpec = {
             id: `dual-bench:${sA.goalId}+${sB.goalId}`,
             goalId: bestDual.modifier.goalId,
@@ -252,11 +260,14 @@ function enumerateFinishPartitions(allSpecs, base, dataset = null, itemLevel = 8
             minTierId: bestDual.option.id || bestDual.option.optionId,
             affixType: sA.affixType,
             groupId: bestDual.modifier.groupId,
-            name: bestDual.modifier.name || `${sA.name}+${sB.name}`,
-            text: bestDual.option.text,
+            name: dualTextCn || `${sA.name} + ${sB.name}`,
+            text: dualTextCn,
             requiredValues: structuredClone(bestDual.option.values ?? []),
             effectTemplate: '',
-            qualifyingBenchOption: bestDual,
+            qualifyingBenchOption: {
+              ...bestDual,
+              option: { ...bestDual.option, text: dualTextCn }
+            },
             isDualBenchOption: true,
             coveredSpecs: [sA, sB],
             modifier: bestDual.modifier
@@ -626,8 +637,9 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
     ? {
         ...targetSpec,
         minTierId: targetTierOverride.id,
-        tierName: targetTierOverride.name || `T${targetTierOverride.tier}`,
-        text: targetTierOverride.text,
+        tierName: formatCleanTierTag(targetTierOverride.name, targetTierOverride.tier),
+        text: translateAffixTextToCn(targetTierOverride.text || targetSpec.text || '') || targetSpec.text,
+        name: String(translateAffixTextToCn(targetTierOverride.text || targetSpec.text || '') || targetSpec.name || '').replace(/\r?\n/g, ' / '),
         requiredValues: structuredClone(targetTierOverride.values ?? []),
         requiredTier: targetTierOverride
       }
@@ -868,6 +880,7 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
     [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: domAttempts }]
   ])
 
+  const tier2Display = `${formatCleanTierTag(tier2.name, tier2.tier)} ${String(translateAffixTextToCn(tier2.text || targetSpec.text || '') || targetSpec.name || '').replace(/\r?\n/g, ' / ')}`
   return {
     valid: true,
     expectedChaos: totalChaos,
@@ -877,7 +890,7 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
     resources: totalResources,
     attemptCosts: sumCosts([prepTwoInfRes, [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: 1 }]]),
     methodLabel: `${prepT1.methodLabel} + 统御宝珠升尊崇 T0 (50%)`,
-    actionDesc: `先在${INFLUENCE_LABELS[influence]}底材上洗出「${tier2.name}」并带出第 2 条同势力词缀，再点【统御宝珠】（50% 概率移除副势力词缀并将「${targetSpec.name}」升阶为尊崇 T0；失败则在原底材重洗再点）`
+    actionDesc: `先在${INFLUENCE_LABELS[influence]}底材上洗出「${tier2Display}」并带出第 2 条同势力词缀，再点【统御宝珠】（50% 概率移除副势力词缀并将「${targetSpec.name}」升阶为尊崇 T0；失败则在原底材重洗再点）`
   }
 }
 
@@ -885,6 +898,7 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
  * Enumerates Stage 0 Starting Variants & Base Preparation Stages.
  */
 function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, priceMap) {
+  const baseDisplayName = translateBaseNameToCn(base, request?.displayOverrides)
   const variantMode = request.variantMode === 'locked' ? 'locked' : 'auto'
   const lockedVariant = normalizeVariant(request.variant || { kind: 'normal' })
   const overrides = request.baseCostOverrides || {}
@@ -920,13 +934,13 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       } else {
         const recBaseChaos = Math.max(0, Number(overrides.influencedBaseByInfluence?.[infA]) || cleanBaseChaos)
         const recPrep = recSpec.isElevated
-          ? evaluateDominanceElevation(dataset, base, itemLevel, infA, recSpec, priceMap, recBaseChaos, base.name)
+          ? evaluateDominanceElevation(dataset, base, itemLevel, infA, recSpec, priceMap, recBaseChaos, baseDisplayName)
           : (() => {
               const singleV = { kind: 'influenced', influences: [infA], fracturedTierId: null, implicits: [] }
               const p = evaluateSingleModPrep(dataset, base, itemLevel, singleV, recSpec, priceMap)
               if (!p.valid) return p
               const baseRes = recBaseChaos > 0
-                ? [{ resourceId: `base:${base.id}:${infA}`, resourceName: `${INFLUENCE_LABELS[infA]}${base.name}`, amount: 1, fixedUnitChaos: recBaseChaos, priceSource: 'override' }]
+                ? [{ resourceId: `base:${base.id}:${infA}`, resourceName: `${INFLUENCE_LABELS[infA]}${baseDisplayName}`, amount: 1, fixedUnitChaos: recBaseChaos, priceSource: 'override' }]
                 : []
               return {
                 valid: true,
@@ -937,7 +951,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
                 resources: sumCosts([baseRes, p.resources]),
                 attemptCosts: p.resources,
                 methodLabel: `受体${INFLUENCE_LABELS[infA]}底：${p.methodLabel}`,
-                actionDesc: `在受体【${INFLUENCE_LABELS[infA]}·${base.name}】上${p.actionDesc}`
+                actionDesc: `在受体【${INFLUENCE_LABELS[infA]}·${baseDisplayName}】上${p.actionDesc}`
               }
             })()
 
@@ -1044,7 +1058,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       const dualBaseRes = dualBaseChaos > 0
         ? [{
             resourceId: `base:${base.id}:dual`,
-            resourceName: `现成双势力${base.name}${(!isLockedDualBase && !hasExplicitDualPrice) ? '（按觉醒石底价下界估算）' : ''}`,
+            resourceName: `现成双势力${baseDisplayName}${(!isLockedDualBase && !hasExplicitDualPrice) ? '（按觉醒石底价下界估算）' : ''}`,
             amount: 1,
             fixedUnitChaos: dualBaseChaos,
             priceSource: (isLockedDualBase || hasExplicitDualPrice) ? 'override' : 'snapshot'
@@ -1062,8 +1076,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           valid: true,
           stageKind: 'base',
           title: '准备现成双势力底材',
-          methodLabel: `购入双势力${base.name}`,
-          actionSummary: `准备物品等级 ≥${itemLevel} 的（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）双势力【${base.name}】${(!isLockedDualBase && !hasExplicitDualPrice) ? '（PoE 1 双势力不可自然掉落，未手填底材价时按觉醒之石合成底价下界计费）' : ''}`,
+          methodLabel: `购入双势力${baseDisplayName}`,
+          actionSummary: `准备物品等级 ≥${itemLevel} 的（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）双势力【${baseDisplayName}】${(!isLockedDualBase && !hasExplicitDualPrice) ? '（PoE 1 双势力不可自然掉落，未手填底材价时按觉醒之石合成底价下界计费）' : ''}`,
           blockingTip: '',
           successCondition: '获得可用双势力稀有底材',
           failureFallback: '市集一口价直购',
@@ -1095,7 +1109,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
 
       const elevatedSpec = coreSpecs.find((s) => s.isElevated)
       if (elevatedSpec) {
-        const dom = evaluateDominanceElevation(dataset, base, itemLevel, inf, elevatedSpec, priceMap, buyInfChaos, base.name)
+        const dom = evaluateDominanceElevation(dataset, base, itemLevel, inf, elevatedSpec, priceMap, buyInfChaos, baseDisplayName)
         if (dom.valid) {
           routes.push({
             id: `var:single-elevated:${inf}`,
@@ -1131,7 +1145,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       }
 
       const infBaseRes = buyInfChaos > 0
-        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${base.name}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
         : []
       routes.push({
         id: `var:buy-inf:${inf}`,
@@ -1145,8 +1159,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           valid: true,
           stageKind: 'base',
           title: `购入现成${INFLUENCE_LABELS[inf]}底材`,
-          methodLabel: `直购${INFLUENCE_LABELS[inf]}${base.name}`,
-          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${base.name}】`,
+          methodLabel: `直购${INFLUENCE_LABELS[inf]}${baseDisplayName}`,
+          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${baseDisplayName}】`,
           blockingTip: '',
           successCondition: `获得${INFLUENCE_LABELS[inf]}底材`,
           failureFallback: '一口价直购',
@@ -1188,8 +1202,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
                 valid: true,
                 stageKind: 'base',
                 title: '准备无势力白底',
-                methodLabel: `购入白底${base.name}`,
-                actionSummary: `准备物品等级 ≥${itemLevel} 的普通无势力【${base.name}】（后续用${conqName}定向附加${INFLUENCE_LABELS[inf]}词缀）`,
+                methodLabel: `购入白底${baseDisplayName}`,
+                actionSummary: `准备物品等级 ≥${itemLevel} 的普通无势力【${baseDisplayName}】（后续用${conqName}定向附加${INFLUENCE_LABELS[inf]}词缀）`,
                 blockingTip: '',
                 successCondition: '获得干净白底',
                 failureFallback: '一口价直购',
@@ -1198,8 +1212,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
                 expectedChaos: cleanBaseChaos,
                 p50Chaos: cleanBaseChaos,
                 p90Chaos: cleanBaseChaos,
-                attemptCosts: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }],
-                totalResources: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+                attemptCosts: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }],
+                totalResources: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
               } : null,
               breakEvenDrafts
             })
@@ -1226,10 +1240,13 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       : null
     const matchedSpec = fracAffix ? coreSpecs.find((s) => affixSatisfiesTargetSpec(fracAffix, s, dataset)) : null
     const lockedFracCost = Math.max(0, Number(overrides.fracturedBaseByTierId?.[lockedVariant.fracturedTierId]) || cleanBaseChaos)
+    const lockedTierTag = formatCleanTierTag(located?.tier?.name, located?.tier?.tier)
+    const lockedFracTextCn = String(translateAffixTextToCn(located?.tier?.text || located?.modifier?.name || '') || located?.tier?.text || located?.modifier?.name || '锁定破裂').replace(/\r?\n/g, ' / ')
+    const lockedFracLabel = `${lockedTierTag} ${lockedFracTextCn}`.trim()
     const res = lockedFracCost > 0
       ? [{
           resourceId: `base:${base.id}:fractured:${lockedVariant.fracturedTierId}`,
-          resourceName: `现成破裂${base.name}（${located?.modifier?.name || '锁定破裂'}）`,
+          resourceName: `现成破裂${baseDisplayName}（${lockedFracTextCn}）`,
           amount: 1,
           fixedUnitChaos: lockedFracCost,
           priceSource: 'override'
@@ -1240,7 +1257,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       id: `var:locked-fractured:${lockedVariant.fracturedTierId}`,
       variant: lockedVariant,
       acquisitionMode: 'locked',
-      label: `锁定破裂底材（${located?.tier?.name || ''} ${located?.modifier?.name || ''}）`,
+      label: `锁定破裂底材（${lockedFracLabel}）`,
       baseCostChaos: lockedFracCost,
       preSatisfiedSpecs: matchedSpec ? [matchedSpec] : [],
       preSatisfiedAreFractured: true,
@@ -1248,8 +1265,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
         valid: true,
         stageKind: 'base',
         title: '准备锁定破裂底材',
-        methodLabel: `现成破裂底（${located?.modifier?.name || ''}）`,
-        actionSummary: `使用带有破裂「${located?.tier?.text || ''}」的【${base.name}】作为起手底材`,
+        methodLabel: `现成破裂底（${lockedFracTextCn}）`,
+        actionSummary: `使用带有破裂「${lockedFracTextCn}」的【${baseDisplayName}】作为起手底材`,
         blockingTip: '',
         successCondition: '就绪破裂底材',
         failureFallback: '市集一口价直购',
@@ -1270,7 +1287,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
     ? lockedVariant
     : { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
   const cleanBaseRes = cleanBaseChaos > 0
-    ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+    ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
     : []
 
   if (!coreSpecs.some((s) => s.isDropOnly)) {
@@ -1278,7 +1295,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       id: 'var:clean',
       variant: cleanVariant,
       acquisitionMode: 'clean',
-      label: cleanVariant.kind === 'synthesized' ? `追忆底材（${base.name}）` : `普通白底直做（${base.name}）`,
+      label: cleanVariant.kind === 'synthesized' ? `追忆底材（${baseDisplayName}）` : `普通白底直做（${baseDisplayName}）`,
       baseCostChaos: cleanBaseChaos,
       preSatisfiedSpecs: [],
       preSatisfiedAreFractured: false,
@@ -1286,8 +1303,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
         valid: true,
         stageKind: 'base',
         title: '准备起手干净底材',
-        methodLabel: `购入白底${base.name}`,
-        actionSummary: `准备物品等级 ≥${itemLevel} 的未腐化未分裂【${base.name}】`,
+        methodLabel: `购入白底${baseDisplayName}`,
+        actionSummary: `准备物品等级 ≥${itemLevel} 的未腐化未分裂【${baseDisplayName}】`,
         blockingTip: '',
         successCondition: '获得干净起手底材',
         failureFallback: '市集一口价直购',
@@ -1361,10 +1378,10 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           if (candPreps.length) {
             const chosen = candPreps[0]
             const baseInputs = cleanBaseChaos > 0
-              ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+              ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
               : []
             const perAttemptRes = sumCosts([
-              ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${base.name}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }] : []),
+              ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }] : []),
               chosen.prep.resources,
               [{ resourceId: 'currency:fracturing', resourceName: '破溃宝珠', amount: 1 }]
             ])
@@ -1386,13 +1403,17 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
         }
       }
 
+      const fracTierTag = formatCleanTierTag(fracTier.name, fracTier.tier)
+      const fracTierTextCn = String(translateAffixTextToCn(fracTier.text || spec.text || '') || spec.name || '').replace(/\r?\n/g, ' / ')
+      const fracDisplayLabel = `${fracTierTag} ${fracTierTextCn}`.trim()
+
       const routeNotes = [...breakEvenDrafts]
       if (selfFracInfo) {
         routeNotes.push({
           kind: 'fractured-buy-vs-self',
           fracturedTierId: fracTier.id,
-          targetName: `${fracTier.name || `T${fracTier.tier}`} ${spec.name}`,
-          label: `现成破裂【${fracTier.name || `T${fracTier.tier}`} ${spec.name}】自敲盈亏平衡价`,
+          targetName: fracDisplayLabel,
+          label: `现成破裂【${fracDisplayLabel}】自敲盈亏平衡价`,
           thresholdChaos: roundChaos(selfFracInfo.expectedChaos),
           explanation: `1/4 破溃宝珠自敲该破裂底期望成本约 ${selfFracInfo.expectedChaos.toFixed(0)} C（含期望 ${selfFracInfo.attempts.toFixed(1)} 件白底损耗 + 前置洗词 + 破溃宝珠）；市集现成同阶破裂底一口价低于此阈值时直购更省，高于此阈值时自敲更省`
         })
@@ -1401,7 +1422,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       if (hasBuyOverride) {
         const buyRes = [{
           resourceId: `base:${base.id}:fractured:${fracTier.id}`,
-          resourceName: `现成破裂${base.name}（${fracTier.name || ''} ${spec.name}）`,
+          resourceName: `现成破裂${baseDisplayName}（${fracDisplayLabel}）`,
           amount: 1,
           fixedUnitChaos: buyFracChaos,
           priceSource: 'override'
@@ -1412,7 +1433,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           acquisitionMode: 'buy-fractured',
           fracturedSpec: spec,
           fracturedTier: fracTier,
-          label: `直购现成破裂底（${fracTier.name || `T${fracTier.tier}`} ${spec.name}）`,
+          label: `直购现成破裂底（${fracDisplayLabel}）`,
           baseCostChaos: buyFracChaos,
           preSatisfiedSpecs: [spec],
           preSatisfiedAreFractured: true,
@@ -1420,10 +1441,10 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
             valid: true,
             stageKind: 'base',
             title: '购入现成核心词缀破裂底材',
-            methodLabel: `市集直购破裂【${fracTier.name || `T${fracTier.tier}`} ${spec.name}】`,
-            actionSummary: `市集一口价购入已破裂锁定「${fracTier.text}」的【${base.name}】（永久锁定该高难度词缀，后续重铸绝不丢失）`,
+            methodLabel: `市集直购破裂【${fracDisplayLabel}】`,
+            actionSummary: `市集一口价购入已破裂锁定「${fracTierTextCn}」的【${baseDisplayName}】（永久锁定该高难度词缀，后续重铸绝不丢失）`,
             blockingTip: '',
-            successCondition: `获得破裂「${fracTier.name || `T${fracTier.tier}`} ${spec.name}」底材`,
+            successCondition: `获得破裂「${fracDisplayLabel}」底材`,
             failureFallback: '市集一口价直购',
             hitProbability: 1,
             expectedAttempts: 1,
@@ -1453,7 +1474,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
             exactFourModRare: Boolean(selfFracInfo.prep.exactFourModRare),
             fracTierId: fracTier.id
           },
-          label: `1/4 破溃宝珠自敲破裂（${fracTier.name || `T${fracTier.tier}`} ${spec.name}）`,
+          label: `1/4 破溃宝珠自敲破裂（${fracDisplayLabel}）`,
           baseCostChaos: selfFracInfo.basePortionChaos,
           preSatisfiedSpecs: [spec],
           preSatisfiedAreFractured: true,
@@ -1462,9 +1483,9 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
             stageKind: 'base',
             title: '破溃宝珠自制核心词缀破裂底',
             methodLabel: `${selfFracInfo.prep.methodLabel} + 破溃宝珠 (${(selfFracInfo.pHit * 100).toFixed(0)}%)`,
-            actionSummary: `在白底【${base.name}】上${selfFracInfo.prep.actionDesc}，随后使用【破溃宝珠】赌 ${(selfFracInfo.pHit * 100).toFixed(1)}% 命中锁定「${fracTier.text}」（已计入失败损毁的 ${(selfFracInfo.attempts - 1).toFixed(1)} 件废底成本）`,
+            actionSummary: `在白底【${baseDisplayName}】上${selfFracInfo.prep.actionDesc}，随后使用【破溃宝珠】赌 ${(selfFracInfo.pHit * 100).toFixed(1)}% 命中锁定「${fracTierTextCn}」（已计入失败损毁的 ${(selfFracInfo.attempts - 1).toFixed(1)} 件废底成本）`,
             blockingTip: selfFracInfo.pHit === 0.25 ? '务必精确控制在 4 条显式词缀时点破溃宝珠，使破裂命中率严格保持最高 1/4 (25%)' : '',
-            successCondition: `破溃宝珠成功锁定「${fracTier.name || `T${fracTier.tier}`} ${spec.name}」`,
+            successCondition: `破溃宝珠成功锁定「${fracDisplayLabel}」`,
             failureFallback: '若锁歪其他杂词（3/4 概率），丢弃或低价回血该废底，换新白底重新洗词敲破溃',
             hitProbability: selfFracInfo.pHit,
             expectedAttempts: selfFracInfo.attempts,
@@ -1492,7 +1513,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
       const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
       const infBaseRes = buyInfChaos > 0
-        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${base.name}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
         : []
       routes.push({
         id: `var:opt-inf:${inf}`,
@@ -1506,8 +1527,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           valid: true,
           stageKind: 'base',
           title: `购入可选${INFLUENCE_LABELS[inf]}底材`,
-          methodLabel: `直购${INFLUENCE_LABELS[inf]}${base.name}`,
-          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${base.name}】（通过势力词池降低多词成型成本）`,
+          methodLabel: `直购${INFLUENCE_LABELS[inf]}${baseDisplayName}`,
+          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${baseDisplayName}】（通过势力词池降低多词成型成本）`,
           blockingTip: '',
           successCondition: `获得${INFLUENCE_LABELS[inf]}底材`,
           failureFallback: '一口价直购',
@@ -2669,7 +2690,7 @@ function evaluateTwoSideStagedCombinations({
         const extraBaseRes = extraBaseChaos > 0
           ? [{
               resourceId: `base:${base.id}:clean`,
-              resourceName: `白底${base.name}（含征服者崇高失败换新底）`,
+              resourceName: `白底${translateBaseNameToCn(base)}（含征服者崇高失败换新底）`,
               amount: extraBases,
               fixedUnitChaos: conqCleanBaseChaos,
               priceSource: 'override'
@@ -4094,7 +4115,7 @@ function aggregatePlanRiskAndShoppingList({
   const shoppingList = pricedShopping.details
     .map((d) => ({
       resourceId: d.resourceId,
-      resourceName: d.resourceName,
+      resourceName: translateResourceNameToCn(d.resourceName),
       category: d.category,
       expectedAmount: Number(d.expectedAmount.toFixed(3)),
       unitChaos: roundChaos(d.unitChaos),
@@ -4113,14 +4134,14 @@ function aggregatePlanRiskAndShoppingList({
     const pricedAttempt = priceCostList(st.attemptCosts ?? [], priceMap, priceSources)
     const costsPerAttempt = pricedAttempt.details.map((d) => ({
       resourceId: d.resourceId,
-      resourceName: d.resourceName,
+      resourceName: translateResourceNameToCn(d.resourceName),
       amount: Number(d.expectedAmount.toFixed(3)),
       unitChaos: roundChaos(d.unitChaos)
     }))
 
     const stageResources = pricedStageTotal.details.map((d) => ({
       resourceId: d.resourceId,
-      resourceName: d.resourceName,
+      resourceName: translateResourceNameToCn(d.resourceName),
       amount: Number(d.expectedAmount.toFixed(3)),
       unitChaos: roundChaos(d.unitChaos)
     }))
@@ -4130,12 +4151,12 @@ function aggregatePlanRiskAndShoppingList({
       stageIndex: idx + 1,
       stageKind: st.stageKind || 'craft',
       isAdaptivePolicy: Boolean(st.isAdaptivePolicy),
-      title: `阶段 ${idx + 1}：${st.title}`,
-      methodLabel: st.methodLabel,
-      actionSummary: st.actionSummary,
-      blockingTip: st.blockingTip || '',
-      successCondition: st.successCondition,
-      failureFallback: st.failureFallback,
+      title: normalizeSimplifiedCnText(`阶段 ${idx + 1}：${st.title}`),
+      methodLabel: normalizeSimplifiedCnText(st.methodLabel),
+      actionSummary: normalizeSimplifiedCnText(st.actionSummary),
+      blockingTip: normalizeSimplifiedCnText(st.blockingTip || ''),
+      successCondition: normalizeSimplifiedCnText(st.successCondition),
+      failureFallback: normalizeSimplifiedCnText(st.failureFallback),
       hitProbability: Number(Math.max(0, Math.min(1, st.hitProbability)).toFixed(6)),
       expectedAttempts: Number(Math.max(1, st.expectedAttempts).toFixed(2)),
       expectedChaos: roundChaos(stageExpectedChaos),
@@ -4197,10 +4218,10 @@ function aggregatePlanRiskAndShoppingList({
 
   const breakEvenNotes = (startRoute.breakEvenDrafts ?? []).map((note) => ({
     kind: note.kind,
-    label: note.label,
+    label: normalizeSimplifiedCnText(note.label),
     thresholdChaos: note.thresholdChaos,
     thresholdDivine: dcRate > 0 ? roundChaos(note.thresholdChaos / dcRate) : null,
-    explanation: note.explanation
+    explanation: normalizeSimplifiedCnText(note.explanation)
   }))
 
   return {
@@ -4208,12 +4229,12 @@ function aggregatePlanRiskAndShoppingList({
     candidateId,
     id: candidateId,
     phase,
-    name,
-    summaryTag,
+    name: normalizeSimplifiedCnText(name),
+    summaryTag: normalizeSimplifiedCnText(summaryTag),
     startingVariant: {
       ...structuredClone(startRoute.variant),
       acquisitionMode: startRoute.acquisitionMode,
-      label: startRoute.label
+      label: normalizeSimplifiedCnText(startRoute.label)
     },
     expectedChaos,
     expectedDivine: dcRate > 0 ? roundChaos(expectedChaos / dcRate) : null,
@@ -4404,7 +4425,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
       startRoute: {
         variant: { kind: 'eldritch', influences: [], fracturedTierId: null, implicits: [] },
         acquisitionMode: 'clean',
-        label: `防具底材（${base.name}）`,
+        label: `防具底材（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)}）`,
         breakEvenDrafts: []
       },
       stages: [],

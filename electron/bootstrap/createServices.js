@@ -897,7 +897,8 @@ export async function createServices({
     },
     overlay: priceCheckOverlay,
     shell,
-    openTradeWindow,
+    // 面向用户的「打开官方市集」统一走操作系统默认浏览器（shell.openExternal），不弹内置 Electron 子窗
+    openTradeWindow: null,
     warmClipboardCapture: () => {
       const pythonPath = pythonDetector.detectPythonPath()
       if (pythonPath) warmWindowsClipboardHelper(pythonPath)
@@ -1111,7 +1112,8 @@ export async function createServices({
     craftingService: container.craftingService,
     cnPriceDbProvider: sharedCnPriceDbProvider,
     shell,
-    openTradeWindow,
+    // 面向用户的「打开官方市集」统一走操作系统默认浏览器（shell.openExternal），不弹内置 Electron 子窗
+    openTradeWindow: null,
     fetchImpl: valuableBasesFetch
   })
   app.once('will-quit', () => {

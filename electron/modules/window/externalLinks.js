@@ -1,3 +1,20 @@
+export function validateSafeExternalUrl(rawUrl) {
+  const text = String(rawUrl || '').trim()
+  if (!text) {
+    throw new Error('缺少可打开的外部链接')
+  }
+  let parsed
+  try {
+    parsed = new URL(text)
+  } catch {
+    throw new Error('链接格式无效，仅允许打开 http/https 链接')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`不允许打开不安全协议链接（${parsed.protocol}），仅允许 http/https`)
+  }
+  return parsed.toString()
+}
+
 export function installExternalLinkPolicy(contents, openExternal) {
   const classify = (target) => {
     try {

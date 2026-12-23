@@ -6,6 +6,12 @@ import { DOMINANCE_ITEM_CLASSES } from '../influenceRules.js'
 import { normalizeVariant } from '../manual/sessionState.js'
 import { BENCH_SUPPORTED_ITEM_CLASSES, craftedOptionMatchesBase, modifierMatchesBase } from '../variantRules.js'
 import { areSplitMergedTemplatesEquivalent, valuesMeetThresholdEquivalent } from './stageEvaluators.js'
+import {
+  formatCleanTierTag,
+  normalizeSimplifiedCnText,
+  translateAffixTextToCn,
+  translateBaseNameToCn
+} from './displayLocalizer.js'
 
 const ASPECT_CN_MAP = Object.freeze({
   猫之势: 'cat',
@@ -85,18 +91,23 @@ function buildBeastAspectTarget(recipe, index = 0, { isFracturedOnSource = false
 
 function localizeTierText(text, localizationCtx) {
   if (!text) return ''
-  return localizationCtx?.translateAffix?.(text) || text
+  const raw = String(text)
+  const translated = localizationCtx?.translateAffix?.(raw) || raw
+  return normalizeSimplifiedCnText(translateAffixTextToCn(translated))
 }
 
 function localizeModifierName(name, localizationCtx) {
   if (!name) return ''
-  return localizationCtx?.translateModName?.(name) || name
+  const raw = String(name)
+  const translated = localizationCtx?.translateModName?.(raw) || raw
+  return normalizeSimplifiedCnText(translateAffixTextToCn(translated))
 }
 
-function localizeTierLabel(name, fallback, localizationCtx) {
+function localizeTierLabel(name, fallback, localizationCtx, tierNum = null, isElevated = false) {
   const raw = name || fallback || ''
   if (!raw) return ''
-  return localizationCtx?.translateTierName?.(raw) || raw
+  const localized = localizationCtx?.translateTierName?.(raw) || raw
+  return formatCleanTierTag(localized, tierNum, { isElevated })
 }
 
 export function isElevatedInfluenceTier(modifier, tier, base) {
@@ -240,7 +251,7 @@ export function buildAvailableTiersForModifier(dataset, base, itemLevel, modifie
     rows.push({
       tierId: tier.id,
       tier: tier.tier,
-      tierName: localizeTierLabel(tier.name, elevated ? 'T0 尊崇' : `T${tier.tier}`, localizationCtx),
+      tierName: localizeTierLabel(tier.name, elevated ? 'T0 尊崇' : `T${tier.tier}`, localizationCtx, tier.tier, elevated),
       text: localizeTierText(tier.text, localizationCtx),
       requiredLevel: preElevationLegal ? Math.min(Number(tier.requiredLevel || 1), Number(tier2.requiredLevel || 1)) : Number(tier.requiredLevel || 1),
       values: structuredClone(tier.values ?? []),
@@ -421,9 +432,9 @@ export function buildExplicitTargetEntry(
     modifierId: resolvedModifier.id,
     minTierId: resolvedTierId,
     tierNumber: Number(matchedTier.tier) || 1,
-    tierName: matchedAvail?.tierName || localizeTierLabel(matchedTier.name, `T${matchedTier.tier ?? 1}`, localizationCtx),
+    tierName: matchedAvail?.tierName || localizeTierLabel(matchedTier.name, `T${matchedTier.tier ?? 1}`, localizationCtx, matchedTier.tier),
     affixType: resolvedModifier.affixType,
-    name: localizeModifierName(resolvedModifier.name, localizationCtx),
+    name: localizeModifierName(resolvedModifier.effectKey || matchedTier.text || resolvedModifier.name, localizationCtx),
     text: localizeTierText(rolledText || matchedTier.text, localizationCtx),
     source: resolvedSource,
     isFracturedOnSource: Boolean(isFracturedOnSource),
@@ -584,7 +595,9 @@ export function parseFinishedItemTarget(dataset, rawText, localizationCtx = null
   return {
     baseId: base.id,
     baseName: base.name,
-    displayBaseName: localizationCtx?.translateBaseName?.(base.name) || base.displayName || base.name,
+    displayBaseName: normalizeSimplifiedCnText(
+      localizationCtx?.translateBaseName?.(base.name) || translateBaseNameToCn(base) || base.displayName || base.name
+    ),
     itemClass: base.itemClass,
     itemLevel: session.itemLevel,
     rarity: session.state.rarity,
@@ -640,7 +653,9 @@ export function buildTargetDraftFromBase(
   return {
     baseId: base.id,
     baseName: base.name,
-    displayBaseName: localizationCtx?.translateBaseName?.(base.name) || base.displayName || base.name,
+    displayBaseName: normalizeSimplifiedCnText(
+      localizationCtx?.translateBaseName?.(base.name) || translateBaseNameToCn(base) || base.displayName || base.name
+    ),
     itemClass: base.itemClass,
     itemLevel: resolvedItemLevel,
     rarity: 'rare',

@@ -173,6 +173,28 @@ const HARVEST_QUALITY_ENCHANT_LABELS = Object.freeze({
   'enchant a weapon. quality does not increase its physical damage, grants 1% increased elemental damage per 2% quality': '附魔一件武器。品质不会增加其物理伤害，品质每增加2%，元素伤害增加1%'
 })
 
+const BUILTIN_EXTRA_AFFIX_EN_TO_CN = Object.freeze({
+  'trigger a socketed spell on using a skill, with a # second cooldown': '使用技能时触发一个插入的法术，冷却时间 # 秒',
+  'spells triggered this way have #% more cost': '通过这种方式触发的法术消耗总增 #%',
+  'minions deal #% increased damage': '召唤生物的伤害提高 #%',
+  'minions deal # increased damage': '召唤生物的伤害提高 #%',
+  'minions have #% increased attack and cast speed': '召唤生物的攻击和施法速度加快 #%',
+  'minions have # increased attack and cast speed': '召唤生物的攻击和施法速度加快 #%',
+  'minions have #% increased attack speed': '召唤生物的攻击速度加快 #%',
+  'minions have # increased attack speed': '召唤生物的攻击速度加快 #%',
+  'minions have #% increased cast speed': '召唤生物的施法速度加快 #%',
+  'minions have # increased cast speed': '召唤生物的施法速度加快 #%',
+  '# to level of all spell skill gems': '所有法术主动技能石等级 +#',
+  '# to level of all minion skill gems': '所有召唤生物主动技能石等级 +#',
+  '# to level of all fire spell skill gems': '所有火焰法术技能石等级 +#',
+  '# to level of all cold spell skill gems': '所有冰霜法术技能石等级 +#',
+  '# to level of all lightning spell skill gems': '所有闪电法术技能石等级 +#',
+  '# to level of all chaos spell skill gems': '所有混沌法术技能石等级 +#',
+  '# to level of all physical spell skill gems': '所有物理法术技能石等级 +#',
+  '#% to global critical strike multiplier': '+#% 全域暴击伤害加成',
+  '# to global critical strike multiplier': '+#% 全域暴击伤害加成'
+})
+
 const tradeCatalogIndexCache = new WeakMap()
 
 function hasCjk(value) {
@@ -297,6 +319,12 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
       }
     }
 
+    const extraTpl = BUILTIN_EXTRA_AFFIX_EN_TO_CN[cleanPatternKey(trimmed)]
+    if (extraTpl) {
+      const rendered = translateTemplateWithValues(trimmed, extraTpl)
+      if (rendered) return rendered
+    }
+
     if (pcIndex) {
       const templates = pcIndex.get(cleanPatternKey(trimmed)) || []
       for (const template of templates) {
@@ -309,6 +337,7 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
     if (crossMapped && hasCjk(crossMapped)) {
       const rendered = translateTemplateWithValues(trimmed, crossMapped)
       if (rendered) return rendered
+      if (!/[0-9#]/.test(trimmed)) return crossMapped.replace(/[+-]?#%?/g, '').replace(/\s{2,}/g, ' ').trim()
     }
 
     if (!eldritch) {

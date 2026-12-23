@@ -21,6 +21,12 @@ import { BEAST_ASPECT_RECIPES } from '../beastcraftRules.js'
 import { DOMINANCE_ITEM_CLASSES } from '../influenceRules.js'
 import { isSyndicateMemberVeiledEntry } from '../veiledRules.js'
 import { craftedOptionMatchesBase, modifierCanSpawn, modifierMatchesBase } from '../variantRules.js'
+import {
+  formatCleanTierTag,
+  normalizeSimplifiedCnText,
+  translateAffixTextToCn,
+  translateResourceNameToCn
+} from './displayLocalizer.js'
 
 const WEAPON_ITEM_CLASSES = new Set([
   'Claw', 'Dagger', 'RuneDagger', 'Wand', 'OneHandSword', 'ThrustingOneHandSword',
@@ -300,7 +306,10 @@ export function priceCostList(costs, priceMap = {}, priceSources = null) {
 
     const resolved = resolveUnitChaos(entry.resourceId, entry.resourceName, priceMap, priceSources)
     if (!resolved.valid) {
-      missing.push({ resourceId: resolved.resolvedId, resourceName: entry.resourceName })
+      missing.push({
+        resourceId: resolved.resolvedId,
+        resourceName: translateResourceNameToCn(canonicalResourceName(resolved.resolvedId, entry.resourceName))
+      })
       continue
     }
     const subtotalChaos = entry.amount * resolved.unitChaos
@@ -641,10 +650,15 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       }
       if (!ok) continue
       seenBenchKey.add(key)
+      const localizedOptionText = translateAffixTextToCn(option.text || '') || option.text
       const priced = priceCostList(option.cost, priceMap)
       benchCandidates.push({
         modifier: mod,
-        option,
+        option: {
+          ...option,
+          rawText: option.text,
+          text: localizedOptionText
+        },
         cost: sumCosts([option.cost]),
         chaosCost: priced.valid ? priced.totalChaos : Infinity,
         pricedValid: priced.valid,
@@ -680,16 +694,23 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
         if (!tier.sourceItem) continue
         if (Number(tier.sourceItem.minimumItemLevel || 1) > itemLevel) continue
         if (!valuesMeetThresholdEquivalent(tier.values, requiredValues)) continue
-        const cost = [{ resourceId: `essence:${tier.sourceItem.id}`, resourceName: tier.sourceItem.name, amount: 1 }]
+        const cnEssenceName = translateResourceNameToCn(tier.sourceItem.name) || tier.sourceItem.name
+        const cnTierText = translateAffixTextToCn(tier.text || '') || tier.text
+        const cost = [{ resourceId: `essence:${tier.sourceItem.id}`, resourceName: cnEssenceName, amount: 1 }]
         const priced = priceCostList(cost, priceMap)
         matchingEssences.push({
           essenceId: tier.sourceItem.id,
-          essenceName: tier.sourceItem.name,
+          essenceName: cnEssenceName,
+          rawEssenceName: tier.sourceItem.name,
           essenceTier: tier.sourceItem.tier,
           canReforgeRare: Boolean(tier.sourceItem.canReforgeRare),
           randomModifierLevelCap: tier.sourceItem.randomModifierLevelCap ?? null,
           modifier: essMod,
-          tier,
+          tier: {
+            ...tier,
+            rawText: tier.text,
+            text: cnTierText
+          },
           cost,
           chaosCost: priced.valid ? priced.totalChaos : Infinity,
           pricedValid: priced.valid
@@ -827,6 +848,14 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
   if (alternativeInfluences.length && (!canSatisfyWithoutInfluence || isElevated)) providerChannels.push('势力')
 
   const isPureCraftedOnly = Boolean(qualifyingBenchOption) && !isElevated && !hasNaturalRoll && !hasVeiledUnveil && !matchingEssences.length
+  const localizedTierText = translateAffixTextToCn(requiredTier.text || effectiveModifier.effectKey || effectiveModifier.name || '')
+    || requiredTier.text
+    || effectiveModifier.name
+  const localizedDisplayName = String(localizedTierText || effectiveModifier.name || '')
+    .replace(/\r?\n/g, ' / ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  const cleanTierTag = formatCleanTierTag(requiredTier.name, requiredTier.tier, { isElevated })
 
   return {
     id: target.id || `${effectiveModifier.goalId}:${requiredTier.id}`,
@@ -839,10 +868,13 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     affixType: effectiveModifier.affixType,
     groupId: effectiveModifier.groupId,
     equivalentGroupIds,
-    name: effectiveModifier.name,
-    tierName: requiredTier.name || `T${requiredTier.tier}`,
+    name: localizedDisplayName,
+    rawName: effectiveModifier.name,
+    tierName: cleanTierTag,
+    rawTierName: requiredTier.name || `T${requiredTier.tier}`,
     tierNumber: Number(requiredTier.tier) || 1,
-    text: requiredTier.text,
+    text: localizedTierText,
+    rawText: requiredTier.text,
     requiredValues,
     effectTemplate,
     influences: resolvedInfluences,
@@ -1106,15 +1138,16 @@ export function findOptimalBenchBlockForSlam(
     const attemptChaos = slamChaos + cand.chaosCost + scourChaos
     const expectedChaos = attemptChaos / prob.probability
     if (expectedChaos < bestExpectedChaos) {
+      const blockTextCn = String(translateAffixTextToCn(cand.text || cand.name || '') || cand.text || cand.name || '').replace(/\r?\n/g, ' / ')
       bestExpectedChaos = expectedChaos
       best = {
-        blockCraft: cand,
+        blockCraft: { ...cand, text: blockTextCn, displayText: blockTextCn },
         probability: prob.probability,
         unblockedProbability: baseProb.probability,
         hitWeight: prob.hitWeight,
         totalWeight: prob.totalWeight,
         attemptCosts: sumCosts([cand.cost, slamCost, scourCost]),
-        blockingTip: `先在工艺台附魔【${cand.text || cand.name}】阻塞高权重词缀池，命中率从 ${(baseProb.probability * 100).toFixed(2)}% 提升至 ${(prob.probability * 100).toFixed(2)}%`
+        blockingTip: `先在工艺台附魔【${blockTextCn}】阻塞高权重词缀池，命中率从 ${(baseProb.probability * 100).toFixed(2)}% 提升至 ${(prob.probability * 100).toFixed(2)}%`
       }
     }
   }
@@ -1221,12 +1254,13 @@ export function findOptimalBenchBlockForUnveil(
     if (actionProviders.bucketModifierFamilies(filtered).length < 3) continue
     const prob = exactVeiledThreeChoiceProbability(filtered, targetSpec)
     if (prob > best.probability + 1e-6) {
+      const blockTextCn = String(translateAffixTextToCn(cand.text || cand.name || '') || cand.text || cand.name || '').replace(/\r?\n/g, ' / ')
       best = {
-        blockCraft: cand,
+        blockCraft: { ...cand, text: blockTextCn, displayText: blockTextCn },
         probability: prob,
         unblockedProbability: unblockedProb,
         blockCosts: sumCosts([cand.cost, [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }]]),
-        blockingTip: `打开揭露前先在工艺台附魔【${cand.text || cand.name}】阻塞高权重揭露组，三选一命中率从 ${(unblockedProb * 100).toFixed(1)}% 提升至 ${(prob * 100).toFixed(1)}%`
+        blockingTip: `打开揭露前先在工艺台附魔【${blockTextCn}】阻塞高权重揭露组，三选一命中率从 ${(unblockedProb * 100).toFixed(1)}% 提升至 ${(prob * 100).toFixed(1)}%`
       }
     }
   }
@@ -1926,6 +1960,9 @@ function solveSingleEldritchSideMarkov(dataset, base, itemLevel, source, familyI
     .reduce((s, r) => s + r.amount, 0)
 
   const tierObj = family.tiers.find((t) => t.tier === T)
+  const eldritchDisplay = normalizeSimplifiedCnText(
+    translateAffixTextToCn(tierObj?.text || family.name || '', { eldritch: { familyId, source } })
+  ).replace(/\r?\n/g, ' / ')
   const sourceLabel = ELDRITCH_SOURCE_LABELS[source]
   const tierLabel = ELDRITCH_TIER_LABELS[T]
   const startOrbName = targetDefs[startTargetTier]?.name || '古灵通货'
@@ -1936,8 +1973,8 @@ function solveSingleEldritchSideMarkov(dataset, base, itemLevel, source, familyI
     : `${startOrbName}直刷${tierLabel}(T${T})`
 
   const actionSummary = usesConflict
-    ? `先用【${startOrbName}】洗出目标${sourceLabel}隐式「${tierObj?.text || family.name}」，对侧上 1 颗【${dummyOrbName}】铺垫阶级，再用【冲突石】循环升阶至${tierLabel}（T${T}，期望消耗 ${conflictAmount.toFixed(1)} 颗冲突石）`
-    : `直接使用【${startOrbName}】反复点出${tierLabel}${sourceLabel}隐式「${tierObj?.text || family.name}」（期望 ${primaryOrbAmount.toFixed(1)} 颗）`
+    ? `先用【${startOrbName}】洗出目标${sourceLabel}隐式「${eldritchDisplay}」，对侧上 1 颗【${dummyOrbName}】铺垫阶级，再用【冲突石】循环升阶至${tierLabel}（T${T}，期望消耗 ${conflictAmount.toFixed(1)} 颗冲突石）`
+    : `直接使用【${startOrbName}】反复点出${tierLabel}${sourceLabel}隐式「${eldritchDisplay}」（期望 ${primaryOrbAmount.toFixed(1)} 颗）`
 
   const optimalPolicy = Array.from({ length: 7 }, (_, a) =>
     Array.from({ length: 7 }, (__, b) => {
@@ -1971,7 +2008,7 @@ function solveSingleEldritchSideMarkov(dataset, base, itemLevel, source, familyI
     resources: expectedResources,
     methodLabel,
     actionSummary,
-    successCondition: `获得 ≥${tierLabel}(T${T}) ${sourceLabel}隐式：${tierObj?.text || family.name}`,
+    successCondition: `获得 ≥${tierLabel}(T${T}) ${sourceLabel}隐式：${eldritchDisplay}`,
     failureFallback: usesConflict
       ? `若冲突石降阶跌破最优阈值则补点【${startOrbName}】，若对侧垫子归零则补 1 颗【${dummyOrbName}】继续冲突`
       : `未命中目标隐式则继续使用【${startOrbName}】`
@@ -2049,6 +2086,9 @@ export function solveEldritchImplicits(dataset, base, itemLevel, eldritchTargets
       if (!bestDirect || expC < bestDirect.expectedChaos) {
         const fam = findEldritchFamilyById(dataset, second.familyId)
         const tierObj = fam?.tiers.find((x) => x.tier === t)
+        const secondEldDisplay = normalizeSimplifiedCnText(
+          translateAffixTextToCn(tierObj?.text || fam?.name || '', { eldritch: { familyId: second.familyId, source: second.source } })
+        ).replace(/\r?\n/g, ' / ')
         const q50 = Math.max(1, Math.ceil(Math.log(0.5) / Math.log(Math.max(1e-9, 1 - roll.hitProbFirst)))) * p.unitChaos
         const q90 = Math.max(1, Math.ceil(Math.log(0.1) / Math.log(Math.max(1e-9, 1 - roll.hitProbFirst)))) * p.unitChaos
         bestDirect = {
@@ -2064,7 +2104,7 @@ export function solveEldritchImplicits(dataset, base, itemLevel, eldritchTargets
           hitProbability: roll.hitProbFirst,
           resources: [{ resourceId: def.resourceId, resourceName: def.name, amount: orbs }],
           methodLabel: `${def.name}直刷${ELDRITCH_TIER_LABELS[t]}(T${t})`,
-          actionSummary: `第一侧完成后，使用【${def.name}】单独洗出${ELDRITCH_SOURCE_LABELS[second.source]}隐式「${tierObj?.text || fam?.name || ''}」（不影响已完成侧，期望 ${orbs.toFixed(1)} 颗）`,
+          actionSummary: `第一侧完成后，使用【${def.name}】单独洗出${ELDRITCH_SOURCE_LABELS[second.source]}隐式「${secondEldDisplay}」（不影响已完成侧，期望 ${orbs.toFixed(1)} 颗）`,
           successCondition: `获得 ≥${ELDRITCH_TIER_LABELS[secondTier]}(T${secondTier}) ${ELDRITCH_SOURCE_LABELS[second.source]}隐式`,
           failureFallback: `未命中则继续点【${def.name}】`
         }

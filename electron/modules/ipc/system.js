@@ -1,4 +1,5 @@
-import { app, dialog, ipcMain, screen } from 'electron'
+import { app, dialog, ipcMain, screen, shell } from 'electron'
+import { validateSafeExternalUrl } from '../window/externalLinks.js'
 import { createCachedGameDpiDetector, detectGameDpi } from '../system/gameDpi.js'
 import {
   collectDeviceInfoAsync,
@@ -396,6 +397,11 @@ export function registerSystemHandlers(
   ipcMain.on('startup-report', (_event, candidate) => {
     const report = sanitizeStartupReport(candidate)
     if (report) startupDiagnostics?.record?.(report, _event.sender)
+  })
+  ipcMain.handle('system-open-external', async (_event, url) => {
+    const safeUrl = validateSafeExternalUrl(url)
+    await shell.openExternal(safeUrl)
+    return { opened: true, url: safeUrl, mode: 'external' }
   })
   ipcMain.handle('system-export-diagnostics', (_event, payload) => exportDiagnosticsFile({
     showSaveDialog: options => dialog.showSaveDialog(options),

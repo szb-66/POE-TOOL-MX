@@ -6,7 +6,8 @@ import path from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { getServer } from '../shared/serverMode.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
-import { PriceCheckService, computeInstantMarketQuoteSummary } from '../electron/modules/priceCheck/service.js'
+import { PriceCheckService, computeInstantMarketQuoteSummary, extractQuoteListingSummaryLines } from '../electron/modules/priceCheck/service.js'
+import { createListingLocalizer } from '../electron/modules/priceCheck/listingLocalizer.js'
 import { PoeNinjaPriceProvider, buildPriceCatalog } from '../electron/modules/stashValuation/priceProvider.js'
 import {
   CRAFTING_RESOURCE_CATALOG,
@@ -188,15 +189,16 @@ test('PriceCheckService.quoteInstantMarket: 强制 status=instant (securable)，
   assert.equal(capturedQueries[0].query.query.type, '巨人魔盾')
   assert.equal(capturedQueries[0].query.query.filters.type_filters.filters.category.option, 'armour.shield')
 
-  // 验证去重 + 底部异常单剔除中位数：[1C, 2000C(SellerA), 2200C(SellerB), 2400C(SellerC), 2600C(SellerD)] -> 5 单剔除最低 1C -> 中位 2300C (11.5D)
+  // 验证去重 + 异步金币直购模式（statusMode=instant/securable）：
+  // 每一单均可直接进藏身处立即买走，不跳单、不被后排高价拉高，直接取去重后最低直购价（1C）
   assert.equal(exactRes.ok, true)
   assert.equal(exactRes.quoteStatus, 'ok')
   assert.equal(exactRes.statusMode, 'instant')
   assert.equal(exactRes.exactBase, true)
   assert.equal(exactRes.dcRate, 200)
-  assert.equal(exactRes.referenceChaos, 2300)
-  assert.equal(exactRes.referenceDivine, 11.5)
-  assert.equal(exactRes.sampleCount, 4)
+  assert.equal(exactRes.referenceChaos, 1)
+  assert.equal(exactRes.referenceDivine, 0.01)
+  assert.equal(exactRes.sampleCount, 5)
   assert.equal(exactRes.listings.length, 5)
   assert.match(exactRes.tradeUrl, /^https:\/\/poe\.game\.qq\.com\/trade\/search\//)
 
@@ -770,5 +772,125 @@ test('createServices bootstrap 接线校验：container.craftingService 在 pric
   } finally {
     await rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('实机回归（Item 450）：异步金币直购一口价精确取最低直购价 211D（绝非虚高 295D），非直购模式也不被 1 Mirror 天价拉爆', () => {
+  const realEntries = [
+    makeTradeListing('m-1', 'ABBIDAGA#0902', 211, 'divine'),
+    makeTradeListing('m-2', 'JINBUHAN#6762', 220, 'divine'),
+    makeTradeListing('m-3', 'mamochka#7522', 247, 'divine'),
+    makeTradeListing('m-4', 'seller4#6998', 250, 'divine'),
+    makeTradeListing('m-5', 'shadystick#6551', 1, 'mirror'),
+    makeTradeListing('m-6', 'overpriced1#1001', 340, 'divine'),
+    makeTradeListing('m-7', 'overpriced2#1002', 400, 'divine')
+  ]
+
+  // 1. 异步金币立即一口价（instant / securable）模式：必须精确等于第 1 单真实直购价 211 D
+  const instantSummary = computeInstantMarketQuoteSummary(realEntries, {
+    dcRate: 229,
+    statusMode: 'instant'
+  })
+  assert.equal(instantSummary.referenceDivine, 211, '立即一口价必须精确取最低可直购价 211 D')
+  assert.equal(instantSummary.referenceChaos, 211 * 229)
+  assert.equal(instantSummary.listings.length, 5)
+  assert.equal(instantSummary.listings[0].priceAmount, 211)
+
+  // 2. 非直购（传统私聊 any）模式：严禁被尾部 340D/400D/1 Mirror 拉爆超过前排合理报价 [211, 250]
+  const nonInstantSummary = computeInstantMarketQuoteSummary(realEntries, {
+    dcRate: 229,
+    statusMode: 'any'
+  })
+  assert.ok(
+    nonInstantSummary.referenceDivine >= 211 && nonInstantSummary.referenceDivine <= 250,
+    `非直购模式基准价应落在前排合理报价 [211, 250] D 内，实际得到 ${nonInstantSummary.referenceDivine} D`
+  )
+
+  // 3. 非直购模式仍可剔除断崖式 1C 摆拍钓鱼单（[1C, 2000C, 2200C, 2400C, 2600C] -> 2300C）
+  const baitEntries = [
+    makeTradeListing('b-1', 'PriceFixer', 1, 'chaos'),
+    makeTradeListing('b-2', 'SellerA', 10, 'divine'),
+    makeTradeListing('b-3', 'SellerB', 11, 'divine'),
+    makeTradeListing('b-4', 'SellerC', 12, 'divine'),
+    makeTradeListing('b-5', 'SellerD', 13, 'divine')
+  ]
+  const baitRes = computeInstantMarketQuoteSummary(baitEntries, { dcRate: 200, statusMode: 'any' })
+  assert.equal(baitRes.referenceChaos, 2300)
+  assert.equal(baitRes.referenceDivine, 11.5)
+})
+
+test('实机回归（Item 448）：新版对象格式挂单词缀绝不输出 [object Object]，且国际服挂单词缀优先汉化为简体中文', () => {
+  const objectModEntry = {
+    id: 'intl-obj-1',
+    listing: {
+      indexed: '2026-12-23T06:00:00Z',
+      account: { name: 'ABBIDAGA#0902', lastCharacterName: 'NecroHero' },
+      price: { type: '~price', amount: 211, currency: 'divine' }
+    },
+    item: {
+      ilvl: 78,
+      typeLine: 'Convoking Wand',
+      implicitMods: [
+        { description: 'Minions deal 30% increased Damage', hash: 'implicit.stat_1' }
+      ],
+      explicitMods: [
+        { description: 'Minions deal 94% increased Damage', flags: { fractured: true }, domain: 'fractured' },
+        { description: '+1 to Level of all Spell Skill Gems' },
+        { description: '+1 to Level of all Minion Skill Gems' },
+        { description: 'Minions have 22% increased Attack and Cast Speed' },
+        { description: 'Trigger a Socketed Spell on Using a Skill, with a 8 second Cooldown', flags: { crafted: true }, domain: 'crafted' }
+      ]
+    }
+  }
+
+  // 场景 A：接入真实 createListingLocalizer（调用 localizeMod 而非不存在的 translateLine）
+  const localizer = createListingLocalizer([
+    {
+      kind: 'stat',
+      table: 'stat_descriptions',
+      id: 'minion_damage_pct',
+      en: 'Minions deal {0}% increased Damage',
+      cn: '召唤生物的伤害提高 {0}%',
+      tw: '增加 {0}% 召喚物所造成的傷害'
+    },
+    {
+      kind: 'stat',
+      table: 'stat_descriptions',
+      id: 'all_spell_gems',
+      en: '+{0} to Level of all Spell Skill Gems',
+      cn: '所有法术主动技能石等级 +{0}'
+    }
+  ])
+
+  const summaryWithLocalizer = computeInstantMarketQuoteSummary([objectModEntry], {
+    dcRate: 229,
+    listingLocalizer: localizer,
+    serverMode: 'international',
+    statusMode: 'instant'
+  })
+  const lines = summaryWithLocalizer.listings[0].summaryLines
+  assert.ok(lines.length >= 5, '应完整提取破裂/基底/显式/工艺词缀')
+  for (const line of lines) {
+    assert.equal(typeof line, 'string')
+    assert.doesNotMatch(line, /\[object Object\]/, '绝不允许渲染出 [object Object]')
+    assert.doesNotMatch(line, /召喚物|傷害/, '绝不允许残留台服繁体术语')
+  }
+  assert.ok(lines.some((l) => l.includes('[破裂]') && l.includes('召唤生物的伤害提高 94%')), `应正确标注破裂并汉化：${JSON.stringify(lines)}`)
+  assert.ok(lines.some((l) => l.includes('[基底]') && l.includes('召唤生物的伤害提高 30%')), `应正确标注基底并汉化：${JSON.stringify(lines)}`)
+  assert.ok(lines.some((l) => l.includes('所有法术主动技能石等级 +1')), `应正确汉化法术技能石：${JSON.stringify(lines)}`)
+  assert.ok(lines.some((l) => l.includes('所有召唤生物主动技能石等级 +1')), `应通过内置词典兜底汉化召唤技能石：${JSON.stringify(lines)}`)
+  assert.ok(lines.some((l) => l.includes('召唤生物的攻击和施法速度加快 22%')), `应通过内置词典兜底汉化攻施速：${JSON.stringify(lines)}`)
+  assert.ok(lines.some((l) => l.includes('[工艺]') && l.includes('使用技能时触发一个插入的法术')), `应正确标注工艺并汉化触发法术：${JSON.stringify(lines)}`)
+
+  // 场景 B：无 listingLocalizer 时走内置兜底汉化，且未知英文安全回退纯字符串
+  const fallbackLines = extractQuoteListingSummaryLines({
+    item: {
+      explicitMods: [
+        { description: 'Minions deal 90% increased Damage' },
+        { description: 'Some Rare Unmapped Custom Mod +5' }
+      ]
+    }
+  }, { shouldLocalize: true })
+  assert.equal(fallbackLines[0], '召唤生物的伤害提高 90%')
+  assert.equal(fallbackLines[1], 'Some Rare Unmapped Custom Mod +5')
 })
 

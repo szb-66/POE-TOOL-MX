@@ -63,7 +63,9 @@
               <strong class="price-primary">{{ formattedMarketPrimary }}</strong>
               <span class="price-secondary">{{ formattedMarketSecondary }}</span>
             </div>
-            <span class="anchor-hint">卖家去重 · 防钓鱼锚点价</span>
+            <span class="anchor-hint">
+              {{ quote?.statusMode === 'any' ? '卖家去重 · 低位稳健锚点' : '最低可直购价（异步金币秒买）' }}
+            </span>
           </div>
 
           <div class="market-stats-strip">
@@ -108,8 +110,13 @@
                 <span v-if="item.accountName" class="listing-seller">@{{ item.accountName }}</span>
                 <small v-if="item.indexedAt" class="listing-time">{{ formatIndexedTime(item.indexedAt) }}</small>
               </div>
-              <div v-if="item.summaryLines?.length" class="listing-mods">
-                <span v-for="(line, lIdx) in item.summaryLines.slice(0, 4)" :key="lIdx" class="listing-mod-chip">
+              <div v-if="listingSummaryLines(item).length" class="listing-mods">
+                <span
+                  v-for="(line, lIdx) in listingSummaryLines(item).slice(0, 6)"
+                  :key="lIdx"
+                  class="listing-mod-chip"
+                  :title="line"
+                >
                   {{ line }}
                 </span>
               </div>
@@ -280,7 +287,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { openOfficialTradeUrl, useCraftOptimizerStore } from '../craftOptimizerStore.js'
+import { formatMarketListingSummaryLine, openOfficialTradeUrl, useCraftOptimizerStore } from '../craftOptimizerStore.js'
 import {
   cleanCraftDisplayText,
   formatChaosAmount,
@@ -319,6 +326,11 @@ const isP90HighRisk = computed(() => (
   verdict.value?.kind === 'craft_risky'
   || (topPlan.value && Number(topPlan.value.p90Chaos) > Number(topPlan.value.expectedChaos) * 2.1)
 ))
+
+function listingSummaryLines(item) {
+  if (!Array.isArray(item?.summaryLines)) return []
+  return item.summaryLines.map(formatMarketListingSummaryLine).filter(Boolean)
+}
 
 function formatListingRawPrice(item) {
   if (!item) return '—'

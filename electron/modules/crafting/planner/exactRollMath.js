@@ -19,6 +19,7 @@ import {
 } from '../craftState.js'
 import { findTierById } from '../datasetIndex.js'
 import { ELDRITCH_ITEM_CLASSES } from '../eldritchRules.js'
+import { translateAffixTextToCn } from './displayLocalizer.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { BENCH_SUPPORTED_ITEM_CLASSES, craftedOptionMatchesBase } from '../variantRules.js'
@@ -1346,9 +1347,16 @@ export function solveEldritchSecondSideMDP({
       && totalUsed + 2 <= maxNonFrac
       && scourP.valid
     ) {
+      const blockLabelText = String(
+        translateAffixTextToCn(blockCraft.displayText || blockCraft.text || blockCraft.name || '')
+        || blockCraft.displayText
+        || blockCraft.text
+        || blockCraft.name
+        || ''
+      ).replace(/\r?\n/g, ' / ')
       acts.push({
         kind: 'apply-block',
-        label: `工艺台挡词【${blockCraft.text || blockCraft.name}】`,
+        label: `工艺台挡词【${blockLabelText}】`,
         cost: blockChaos,
         resources: blockCost,
         transitions: [{ next: idxOf(0, 0, st.junk, 1, st.bState), prob: 1 }]

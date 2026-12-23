@@ -890,3 +890,197 @@ test('全部新增 Vue 组件通过 Vite 编译转换，且打开手动模拟 Ta
   assert.match(expandedHtml, /1\/4 破溃宝珠自敲破裂底/)
   assert.doesNotMatch(expandedHtml, /备选二号路线箭头拼接名/, '展开后备选卡片同样按阶段分步展示而非拼接箭头名')
 })
+
+test('实机回归（Item 447/448/449/450）：默认浏览器安全外链校验、挂单明细防 [object Object]、国际服 79 级召集法杖零英文词缀/底材/繁体', async (t) => {
+  const fs = (await import('node:fs')).default
+  const { validateSafeExternalUrl } = await import('../electron/modules/window/externalLinks.js')
+  const { normalizeCraftingDataset } = await import('../electron/modules/crafting/model.js')
+  const { parseFinishedItemTarget } = await import('../electron/modules/crafting/planner/targetParser.js')
+  const { optimizeFinishedEquipment } = await import('../electron/modules/crafting/planner/stagedOptimizer.js')
+  const {
+    assertSafeHttpUrl,
+    formatMarketListingSummaryLine,
+    normalizeMarketQuoteListings
+  } = await import('../src/domains/crafting/craftOptimizerStore.js')
+
+  // 1. Item 447：主进程与前端安全外链校验（仅放行 http/https，严拒 file:/javascript:/data:）
+  assert.equal(
+    validateSafeExternalUrl('https://www.pathofexile.com/trade/search/Covens/abc123'),
+    'https://www.pathofexile.com/trade/search/Covens/abc123'
+  )
+  assert.equal(
+    assertSafeHttpUrl('https://poe.game.qq.com/trade/search/S31/xyz'),
+    'https://poe.game.qq.com/trade/search/S31/xyz'
+  )
+  for (const bad of ['file:///C:/Windows/win.ini', 'javascript:alert(1)', 'data:text/html,<h1>x</h1>', 'ftp://example.com', 'not-a-url']) {
+    assert.throws(() => validateSafeExternalUrl(bad), /不允许打开不安全协议|链接格式无效/)
+    assert.throws(() => assertSafeHttpUrl(bad), /不允许打开不安全协议|链接格式无效/)
+  }
+
+  // 验证 createServices.js 与 registerAllIpc.js 均不再向面向用户的市集外跳服务注入内置 openTradeWindow
+  const createServicesSrc = fs.readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  const registerIpcSrc = fs.readFileSync(new URL('../electron/bootstrap/registerAllIpc.js', import.meta.url), 'utf8')
+  const preloadSrc = fs.readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
+  const systemIpcSrc = fs.readFileSync(new URL('../electron/modules/ipc/system.js', import.meta.url), 'utf8')
+  assert.match(systemIpcSrc, /ipcMain\.handle\('system-open-external'/, '主进程必须注册 system-open-external 安全外链 IPC')
+  assert.match(systemIpcSrc, /shell\.openExternal\(safeUrl\)/, '主进程必须通过 shell.openExternal 调用系统默认浏览器')
+  assert.match(preloadSrc, /openExternal:\s*\(url\)\s*=>\s*ipcRenderer\.invoke\('system-open-external',\s*url\)/)
+  assert.match(registerIpcSrc, /openTradeWindow:\s*null/, 'PoB 市集外跳必须使用默认浏览器而非内置弹窗')
+  assert.equal((createServicesSrc.match(/openTradeWindow:\s*null/g) || []).length >= 2, true, '查价与高价底材市集外跳必须使用默认浏览器')
+
+  // 验证 openOfficialTradeUrl 拒绝危险协议且在 Electron 环境下不退化为 window.open
+  const prevOpenExternal = electronApi.openExternal
+  const prevWindow = globalThis.window
+  t.after(() => {
+    if (prevOpenExternal === undefined) delete electronApi.openExternal
+    else electronApi.openExternal = prevOpenExternal
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  })
+  await assert.rejects(() => openOfficialTradeUrl('javascript:alert(1)'), /不允许打开不安全协议/)
+  delete electronApi.openExternal
+  let windowOpenCalled = false
+  globalThis.window = {
+    electronAPI: {},
+    open: () => { windowOpenCalled = true }
+  }
+  await assert.rejects(() => openOfficialTradeUrl('https://www.pathofexile.com/trade/search/Covens/abc'), /默认浏览器外链接口|仅 Electron/)
+  assert.equal(windowOpenCalled, false, 'Electron 桌面环境下绝不可退化到 window.open 弹内置子窗')
+
+  // 2. Item 448 & 450：前端 Store 挂单明细对象归一化 + 最低可直购价文案核验
+  const normalizedListings = normalizeMarketQuoteListings([
+    {
+      id: 'l-obj',
+      priceAmount: 211,
+      priceCurrency: 'divine',
+      summaryLines: [
+        { description: '召唤生物的伤害提高 94%', flags: { fractured: true } },
+        { text: '所有法术主动技能石等级 +1' },
+        '[object Object]',
+        { unknownKey: 123 },
+        '召唤生物的攻击和施法速度加快 22%'
+      ]
+    }
+  ])
+  assert.deepEqual(normalizedListings[0].summaryLines, [
+    '[破裂] 召唤生物的伤害提高 94%',
+    '所有法术主动技能石等级 +1',
+    '召唤生物的攻击和施法速度加快 22%'
+  ])
+  assert.equal(formatMarketListingSummaryLine({ description: '触发插入法术', domain: 'crafted' }), '[工艺] 触发插入法术')
+  const marketCardSrc = fs.readFileSync(new URL('../src/domains/crafting/components/CraftMarketCompareCard.vue', import.meta.url), 'utf8')
+  assert.match(marketCardSrc, /最低可直购价/, '立即一口价卡片必须标注最低可直购价')
+  assert.doesNotMatch(marketCardSrc, /防钓鱼锚点价/, '不得残留误导性的防钓鱼锚点价文案')
+
+  // 3. Item 449：国际服 79 级召集法杖（Convoking Wand）全链路零英文词缀/修饰词/底材名/繁体字
+  const intlRaw = JSON.parse(fs.readFileSync(new URL('../electron/assets/crafting-data-international/dataset.json', import.meta.url), 'utf8'))
+  const intlDataset = normalizeCraftingDataset(intlRaw)
+  const rawConvokingWand = [
+    'Item Class: Wands',
+    'Rarity: Rare',
+    'Dragon Branch',
+    'Convoking Wand',
+    '--------',
+    'Item Level: 79',
+    '--------',
+    'Minions deal 30% increased Damage (implicit)',
+    '--------',
+    'Minions deal 93% increased Damage',
+    '+1 to Level of all Spell Skill Gems',
+    '+1 to Level of all Minion Skill Gems',
+    'Minions have 21% increased Attack and Cast Speed'
+  ].join('\n')
+
+  // 模拟国际服汉化词典返回台服繁体「增加 93% 召喚物所造成的傷害」的场景，验证左侧列表强制归一为简体中文
+  const fakeTwLocCtx = {
+    translateBaseName: () => '召集法杖',
+    translateAffix: (text) => (text.includes('93%') ? '增加 93% 召喚物所造成的傷害' : ''),
+    translateModName: (text) => text,
+    translateTierName: (text) => text
+  }
+  const parsed = parseFinishedItemTarget(intlDataset, rawConvokingWand, fakeTwLocCtx)
+  assert.equal(parsed.displayBaseName, '召集法杖')
+  assert.equal(parsed.explicitTargets.length, 4)
+  for (const tgt of parsed.explicitTargets) {
+    assert.doesNotMatch(tgt.text, /召喚物|傷害|Minions|Skill Gems/, `左侧词缀应为纯简体中文：${tgt.text}`)
+    assert.doesNotMatch(tgt.tierName, /Queen's|Magister's|Martinet's|of the/i, `阶级标签不得含英文修饰词：${tgt.tierName}`)
+    assert.doesNotMatch(tgt.name, /Minions deal|Skill Gems|Attack and Cast/i, `目标名不得残留英文：${tgt.name}`)
+  }
+  assert.equal(parsed.explicitTargets[0].text, '召唤生物的伤害提高 93%')
+
+  const priceMap = {
+    'currency:chaos': 1, 'currency:divine': 229, 'currency:exalted': 15,
+    'currency:alteration': 0.25, 'currency:augmentation': 0.1, 'currency:regal': 0.5,
+    'currency:alchemy': 0.2, 'currency:scouring': 0.5, 'currency:transmutation': 0.1,
+    'currency:annulment': 8, 'currency:fracturing': 1500, 'currency:sacred': 30, 'currency:blessed': 0.5,
+    'currency:foulborn-augmentation': 2, 'currency:foulborn-regal': 15, 'currency:foulborn-exalted': 40,
+    'currency:veiled-chaos-orb': 12, 'currency:veiled-exalted-orb': 600,
+    'resource:harvest:wild-crystallised-lifeforce': 0.025,
+    'resource:harvest:vivid-crystallised-lifeforce': 0.03,
+    'resource:harvest:primal-crystallised-lifeforce': 0.025,
+    'resource:harvest:sacred-crystallised-lifeforce': 200,
+    'fossil:corroded': 8, 'fossil:metallic': 3, 'fossil:shuddering': 10, 'fossil:bound': 3,
+    'fossil:jagged': 2, 'fossil:aberrant': 2, 'fossil:aetheric': 2, 'fossil:dense': 2,
+    'fossil:frigid': 2, 'fossil:lucent': 2, 'fossil:prismatic': 5, 'fossil:scorched': 2,
+    'fossil:serrated': 5, 'fossil:pristine': 2, 'fossil:deft': 3, 'fossil:fundamental': 3,
+    'fossil:faceted': 180, 'fossil:glyphic': 120, 'fossil:sanctified': 40, 'fossil:hollow': 20,
+    'resonator:primitive': 2, 'resonator:potent': 3, 'resonator:powerful': 6, 'resonator:prime': 45,
+    'beast:wild-bristle-matron': 120, 'beast:craicic-chimeral': 140
+  }
+  for (const m of intlDataset.modifiers) {
+    if (m.source === 'essence') {
+      for (const tier of m.tiers || []) {
+        if (tier.sourceItem?.id) priceMap[`essence:${tier.sourceItem.id}`] = 4
+      }
+    }
+  }
+
+  const planRes = await optimizeFinishedEquipment({
+    baseId: parsed.baseId,
+    itemLevel: 79,
+    variantMode: 'auto',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    explicitTargets: parsed.explicitTargets
+  }, intlDataset, priceMap, { dcRate: 229 })
+
+  assert.equal(planRes.valid, true)
+  assert.ok(planRes.plans.length > 0)
+  const serializedPlans = JSON.stringify(planRes.plans.map((p) => ({
+    name: p.name,
+    summaryTag: p.summaryTag,
+    startingVariant: p.startingVariant?.label,
+    stages: (p.stages || []).map((st) => ({
+      title: st.title,
+      methodLabel: st.methodLabel,
+      actionSummary: st.actionSummary,
+      blockingTip: st.blockingTip,
+      successCondition: st.successCondition,
+      failureFallback: st.failureFallback,
+      costsPerAttempt: (st.costsPerAttempt || []).map((c) => c.resourceName),
+      stageResources: (st.stageResources || []).map((c) => c.resourceName)
+    })),
+    breakEvenNotes: (p.breakEvenNotes || []).map((n) => ({ label: n.label, explanation: n.explanation })),
+    shoppingList: (p.shoppingList || []).map((s) => s.resourceName)
+  })))
+
+  const forbiddenEnPatterns = [
+    /Convoking Wand/i,
+    /Minions deal/i,
+    /Skill Gems/i,
+    /Queen's/i,
+    /Magister's/i,
+    /Martinet's/i,
+    /of the Order/i,
+    /increased Damage/i,
+    /Attack and Cast/i,
+    /Essence of /i,
+    /召喚物|傷害/
+  ]
+  for (const pat of forbiddenEnPatterns) {
+    assert.doesNotMatch(serializedPlans, pat, `步骤详单与起手胚子中不得残留英文或繁体匹配 ${pat}`)
+  }
+  assert.match(serializedPlans, /召集法杖/, '步骤详单中的底材名必须展示为简体中文「召集法杖」')
+  assert.match(serializedPlans, /召唤生物的伤害提高/, '步骤详单必须展示简体中文词缀效果描述')
+  assert.match(serializedPlans, /所有法术主动技能石等级 \+1/)
+  assert.match(serializedPlans, /所有召唤生物主动技能石等级 \+1/)
+})
