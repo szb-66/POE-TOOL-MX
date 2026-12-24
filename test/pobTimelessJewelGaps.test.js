@@ -1122,3 +1122,313 @@ dll.lua_close(L)
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 })
+
+// ===========================================================================
+// 8. Targeted LuaJIT Test:
+//    NewFileSearch("*.zip.part*") sorts descending by mtime (plain find fix),
+//    so when part3 is newer than part0 the first entry is part3 with latest mtime.
+// ===========================================================================
+test('Live PoB LuaJIT: NewFileSearch("*.zip.part*") returns newest part3 first with latest mtime', (t) => {
+  const pobDir = findInstalledPobDir()
+  const pythonExe = String(process.env.POE_TEST_PYTHON || '').trim()
+  if (!pobDir || !pythonExe || !fs.existsSync(pythonExe)) {
+    t.skip('本地未配置 PoB 目录或 POE_TEST_PYTHON，跳过 NewFileSearch .zip.part* 排序实测')
+    return
+  }
+
+  const bridgeLuaPath = fileURLToPath(new URL('../electron/modules/pobAdvisor/lua/advisor_bridge.lua', import.meta.url))
+  const bridgeSrc = fs.readFileSync(bridgeLuaPath, 'utf8')
+  const dofileIdx = bridgeSrc.indexOf('dofile("Launch.lua")')
+  assert.ok(dofileIdx > 0, 'Expected dofile("Launch.lua") marker in advisor_bridge.lua')
+  const preambleSrc = bridgeSrc.slice(0, dofileIdx)
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-part-sort-'))
+  const partsDir = path.join(tmpRoot, 'parts')
+  fs.mkdirSync(partsDir, { recursive: true })
+  try {
+    const baseSec = 1735689600 // 2025-01-01T00:00:00Z
+    const partSpecs = [
+      { name: 'TestJewel.zip.part0', mtimeSec: baseSec },
+      { name: 'TestJewel.zip.part1', mtimeSec: baseSec + 10 },
+      { name: 'TestJewel.zip.part2', mtimeSec: baseSec + 20 },
+      { name: 'TestJewel.zip.part3', mtimeSec: baseSec + 3600 }
+    ]
+    for (const spec of partSpecs) {
+      const fp = path.join(partsDir, spec.name)
+      fs.writeFileSync(fp, spec.name, 'utf8')
+      fs.utimesSync(fp, spec.mtimeSec, spec.mtimeSec)
+    }
+    // Also place non-part files to confirm normal wildcard search stays sorted alphabetically
+    fs.writeFileSync(path.join(partsDir, 'b_note.txt'), 'b', 'utf8')
+    fs.utimesSync(path.join(partsDir, 'b_note.txt'), baseSec + 5000, baseSec + 5000)
+    fs.writeFileSync(path.join(partsDir, 'a_note.txt'), 'a', 'utf8')
+    fs.utimesSync(path.join(partsDir, 'a_note.txt'), baseSec, baseSec)
+
+    const testLua = [
+      `package.path = (${JSON.stringify(pobDir.replace(/\\/g, '/'))}) .. "/?.lua;" .. (${JSON.stringify(pobDir.replace(/\\/g, '/'))}) .. "/lua/?.lua;" .. package.path`,
+      preambleSrc,
+      `
+local expectedLatestMtime = ${baseSec + 3600}
+local partsDir = ${JSON.stringify(partsDir.replace(/\\/g, '/'))}
+
+local function assertPartOrder(pattern)
+  local h = NewFileSearch(pattern)
+  assert(h ~= nil, "NewFileSearch must match files for pattern: " .. pattern)
+  assert(h:GetFileName() == "TestJewel.zip.part3", "First match must be part3, got: " .. tostring(h:GetFileName()))
+  assert(h:GetFileModifiedTime() == expectedLatestMtime, "First match must return part3 latest mtime, got: " .. tostring(h:GetFileModifiedTime()))
+  local ordered = { h:GetFileName() }
+  while h:NextFile() do
+    ordered[#ordered + 1] = h:GetFileName()
+  end
+  assert(#ordered == 4, "Expected 4 part files, got: " .. tostring(#ordered))
+  assert(ordered[1] == "TestJewel.zip.part3" and ordered[2] == "TestJewel.zip.part2" and ordered[3] == "TestJewel.zip.part1" and ordered[4] == "TestJewel.zip.part0",
+    "Expected descending mtime order part3..part0, got: " .. table.concat(ordered, ","))
+end
+
+-- Relative wildcard ("*.zip.part*"), case-insensitive ("*.ZIP.PART*"), and absolute path wildcard
+assertPartOrder("*.zip.part*")
+assertPartOrder("*.ZIP.PART*")
+assertPartOrder(partsDir .. "/TestJewel.zip.part*")
+
+-- Non-part wildcard keeps deterministic alphabetical order even when b_note.txt has newer mtime
+local hTxt = NewFileSearch("*.txt")
+assert(hTxt ~= nil and hTxt:GetFileName() == "a_note.txt", "Non-part search should stay alphabetically sorted")
+
+print("PART_SORT_OK")
+`
+    ].join('\n')
+
+    const pyScript = `
+import ctypes, os, sys
+pob_dir, work_dir = sys.argv[1], sys.argv[2]
+lua_code = sys.stdin.buffer.read()
+os.chdir(work_dir)
+if hasattr(os, "add_dll_directory"):
+    os.add_dll_directory(pob_dir)
+os.environ["PATH"] = pob_dir + os.pathsep + os.environ.get("PATH", "")
+dll = ctypes.CDLL(os.path.join(pob_dir, "lua51.dll"))
+dll.luaL_newstate.restype = ctypes.c_void_p
+dll.luaL_openlibs.argtypes = [ctypes.c_void_p]
+dll.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+dll.luaL_loadbuffer.restype = ctypes.c_int
+dll.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+dll.lua_pcall.restype = ctypes.c_int
+dll.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
+dll.lua_tolstring.restype = ctypes.c_void_p
+dll.lua_pushlstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+dll.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+dll.lua_close.argtypes = [ctypes.c_void_p]
+L = dll.luaL_newstate()
+dll.luaL_openlibs(L)
+b = pob_dir.encode("utf-8")
+dll.lua_pushlstring(L, b, len(b))
+dll.lua_setfield(L, -10002, b"__HOST_POB_DIR")
+rc = dll.luaL_loadbuffer(L, lua_code, len(lua_code), b"@part_sort_test")
+if rc == 0:
+    rc = dll.lua_pcall(L, 0, 0, 0)
+if rc != 0:
+    ln = ctypes.c_size_t(0)
+    p = dll.lua_tolstring(L, -1, ctypes.byref(ln))
+    sys.stderr.write(ctypes.string_at(p, ln.value).decode("utf-8", "replace") + "\\n")
+    dll.lua_close(L)
+    sys.exit(1)
+dll.lua_close(L)
+`
+    const run = spawnSync(pythonExe, ['-c', pyScript, pobDir, partsDir], {
+      input: Buffer.from(testLua, 'utf8'),
+      encoding: 'utf8'
+    })
+    assert.equal(run.status, 0, `LuaJIT part sort test failed: stdout=${run.stdout} stderr=${run.stderr}`)
+    assert.match(run.stdout, /PART_SORT_OK/)
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+// ===========================================================================
+// 9. Targeted LuaJIT Test:
+//    When pobDir/.bin exists (stat succeeds) but cannot be opened for reading,
+//    selectBestReadableLutBin skips it and falls back to POB_LUT_CACHE_DIR (or nil),
+//    and ensureDirRecursive fast-paths existing directories/files.
+// ===========================================================================
+test('Live PoB LuaJIT: unreadable pobDir/.bin falls back to POB_LUT_CACHE_DIR without stalling', (t) => {
+  const pobDir = findInstalledPobDir()
+  const pythonExe = String(process.env.POE_TEST_PYTHON || '').trim()
+  if (!pobDir || !pythonExe || !fs.existsSync(pythonExe)) {
+    t.skip('本地未配置 PoB 目录或 POE_TEST_PYTHON，跳过不可读 .bin 回退实测')
+    return
+  }
+
+  const bridgeLuaPath = fileURLToPath(new URL('../electron/modules/pobAdvisor/lua/advisor_bridge.lua', import.meta.url))
+  const bridgeSrc = fs.readFileSync(bridgeLuaPath, 'utf8')
+  const dofileIdx = bridgeSrc.indexOf('dofile("Launch.lua")')
+  assert.ok(dofileIdx > 0, 'Expected dofile("Launch.lua") marker in advisor_bridge.lua')
+  const preambleSrc = bridgeSrc.slice(0, dofileIdx)
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-unreadable-bin-'))
+  const fakePobDir = path.join(tmpRoot, 'fake-pob')
+  const timelessDir = path.join(fakePobDir, 'Data', 'TimelessJewelData')
+  const cacheDir = path.join(tmpRoot, '流放助手', 'lut-cache')
+  fs.mkdirSync(timelessDir, { recursive: true })
+  fs.mkdirSync(cacheDir, { recursive: true })
+
+  try {
+    const baseSec = 1735689600
+    // GloriousVanity: pobDir .bin is NEWER than .zip and cacheDir .bin, but locked/unreadable -> MUST fall back to cacheDir
+    const gvZipPath = path.join(timelessDir, 'GloriousVanity.zip')
+    const gvPobBinPath = path.join(timelessDir, 'GloriousVanity.bin')
+    const gvZipBytes = Buffer.from('0123456789abcdef', 'utf8') // 16 bytes
+    fs.writeFileSync(gvZipPath, gvZipBytes)
+    fs.utimesSync(gvZipPath, baseSec, baseSec)
+    fs.writeFileSync(gvPobBinPath, 'unreadable-pob-bin-payload-longer', 'utf8')
+    fs.utimesSync(gvPobBinPath, baseSec + 120, baseSec + 120)
+
+    const gvCacheBinPath = path.join(cacheDir, `GloriousVanity.${gvZipBytes.length}.bin`)
+    const expectedCachePayload = 'cached-fallback-lut'
+    fs.writeFileSync(gvCacheBinPath, expectedCachePayload, 'utf8')
+    fs.utimesSync(gvCacheBinPath, baseSec + 60, baseSec + 60)
+
+    // LethalPride: BOTH pobDir .bin and cacheDir .bin are unreadable -> MUST return nil (no stall)
+    const lpZipPath = path.join(timelessDir, 'LethalPride.zip')
+    const lpPobBinPath = path.join(timelessDir, 'LethalPride.bin')
+    const lpZipBytes = Buffer.from('abcdef012345', 'utf8') // 12 bytes
+    fs.writeFileSync(lpZipPath, lpZipBytes)
+    fs.utimesSync(lpZipPath, baseSec, baseSec)
+    fs.writeFileSync(lpPobBinPath, 'unreadable-lp-pob-bin', 'utf8')
+    fs.utimesSync(lpPobBinPath, baseSec + 120, baseSec + 120)
+
+    const lpCacheBinPath = path.join(cacheDir, `LethalPride.${lpZipBytes.length}.bin`)
+    fs.writeFileSync(lpCacheBinPath, 'unreadable-lp-cache-bin', 'utf8')
+    fs.utimesSync(lpCacheBinPath, baseSec + 60, baseSec + 60)
+
+    const regularFilePath = path.join(tmpRoot, 'regular-file.txt')
+    fs.writeFileSync(regularFilePath, 'file', 'utf8')
+
+    const testLua = [
+      `package.path = (${JSON.stringify(pobDir.replace(/\\/g, '/'))}) .. "/?.lua;" .. (${JSON.stringify(pobDir.replace(/\\/g, '/'))}) .. "/lua/?.lua;" .. package.path`,
+      preambleSrc,
+      `
+local gvPobBin = ${JSON.stringify(gvPobBinPath.replace(/\\/g, '/'))}
+local gvCacheBin = ${JSON.stringify(gvCacheBinPath.replace(/\\/g, '/'))}
+local lpPobBin = ${JSON.stringify(lpPobBinPath.replace(/\\/g, '/'))}
+local cacheDirPath = ${JSON.stringify(cacheDir.replace(/\\/g, '/'))}
+local regularFile = ${JSON.stringify(regularFilePath.replace(/\\/g, '/'))}
+
+-- Precondition: stat/glob sees the locked pobDir/.bin with non-zero size
+local rawStat = _timeless.fsListGlob(gvPobBin, false)
+assert(#rawStat == 1 and (rawStat[1].size or 0) > 0, "Locked pobDir/.bin must still be visible to fsListGlob")
+
+-- 1. selectBestReadableLutBin skips unreadable pobDir/.bin and falls back to POB_LUT_CACHE_DIR (Chinese path)
+local chosen = _timeless.selectBestReadableLutBin(gvPobBin, "GloriousVanity")
+assert(chosen ~= nil, "selectBestReadableLutBin must fall back to cacheDir instead of returning nil")
+assert(chosen.source == "cacheDir", "Expected fallback source=cacheDir, got: " .. tostring(chosen.source))
+assert(chosen.path:gsub("\\\\", "/") == gvCacheBin, "Expected cacheDir path, got: " .. tostring(chosen.path))
+
+-- 2. NewFileSearch and io.open transparently serve the readable cacheDir fallback
+local hs = NewFileSearch(gvPobBin)
+assert(hs ~= nil and hs:GetFileSize() == ${expectedCachePayload.length}, "NewFileSearch must return readable cacheDir candidate")
+
+local fh = io.open(gvPobBin, "rb")
+assert(fh ~= nil, "io.open must succeed via cacheDir fallback")
+local content = fh:read("*a")
+fh:close()
+assert(content == ${JSON.stringify(expectedCachePayload)}, "io.open must read cacheDir payload")
+assert(_timeless.lutCacheStats.pobDirHits == 0, "Unreadable pobDir must not count as pobDirHit")
+assert(_timeless.lutCacheStats.cacheDirHits == 1, "Fallback must increment cacheDirHits")
+
+-- 3. When both pobDir/.bin and cacheDir/.bin are unreadable, return nil cleanly without stalling
+assert(_timeless.selectBestReadableLutBin(lpPobBin, "LethalPride") == nil, "All unreadable candidates must yield nil")
+assert(NewFileSearch(lpPobBin) == nil, "NewFileSearch must return nil so PoB can re-inflate")
+
+-- 4. ensureDirRecursive fast-paths existing directory (true) and existing regular file (false)
+assert(_timeless.ensureDirRecursive(cacheDirPath) == true, "Existing directory should fast-return true")
+assert(_timeless.ensureDirRecursive(regularFile) == false, "Existing regular file should return false")
+
+print("UNREADABLE_FALLBACK_OK")
+`
+    ].join('\n')
+
+    const pyScript = `
+import ctypes, os, sys
+pob_dir, fake_pob_dir, cache_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+lock_paths = sys.argv[4:]
+lua_code = sys.stdin.buffer.read()
+
+handles = []
+chmod_restores = []
+try:
+    if sys.platform == "win32":
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        GENERIC_READ_WRITE = 0x80000000 | 0x40000000
+        OPEN_EXISTING = 3
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        for lp in lock_paths:
+            h = k32.CreateFileW(lp, GENERIC_READ_WRITE, 0, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+            if not h or h == INVALID_HANDLE_VALUE:
+                raise OSError(f"Failed to exclusively lock {lp}: winerr={ctypes.get_last_error()}")
+            handles.append((k32, h))
+    else:
+        for lp in lock_paths:
+            os.chmod(lp, 0)
+            chmod_restores.append(lp)
+
+    os.chdir(pob_dir)
+    if hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(pob_dir)
+    os.environ["PATH"] = pob_dir + os.pathsep + os.environ.get("PATH", "")
+    dll = ctypes.CDLL(os.path.join(pob_dir, "lua51.dll"))
+    dll.luaL_newstate.restype = ctypes.c_void_p
+    dll.luaL_openlibs.argtypes = [ctypes.c_void_p]
+    dll.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+    dll.luaL_loadbuffer.restype = ctypes.c_int
+    dll.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    dll.lua_pcall.restype = ctypes.c_int
+    dll.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
+    dll.lua_tolstring.restype = ctypes.c_void_p
+    dll.lua_pushlstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+    dll.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+    dll.lua_close.argtypes = [ctypes.c_void_p]
+    L = dll.luaL_newstate()
+    dll.luaL_openlibs(L)
+    for name, val in [(b"__HOST_POB_DIR", fake_pob_dir), (b"__HOST_POB_LUT_CACHE_DIR", cache_dir)]:
+        b = val.encode("utf-8")
+        dll.lua_pushlstring(L, b, len(b))
+        dll.lua_setfield(L, -10002, name)
+    rc = dll.luaL_loadbuffer(L, lua_code, len(lua_code), b"@unreadable_fallback_test")
+    if rc == 0:
+        rc = dll.lua_pcall(L, 0, 0, 0)
+    if rc != 0:
+        ln = ctypes.c_size_t(0)
+        p = dll.lua_tolstring(L, -1, ctypes.byref(ln))
+        sys.stderr.write(ctypes.string_at(p, ln.value).decode("utf-8", "replace") + "\\n")
+        dll.lua_close(L)
+        sys.exit(1)
+    dll.lua_close(L)
+finally:
+    for k32, h in handles:
+        k32.CloseHandle(h)
+    for lp in chmod_restores:
+        try:
+            os.chmod(lp, 0o644)
+        except OSError:
+            pass
+`
+    const run = spawnSync(
+      pythonExe,
+      ['-c', pyScript, pobDir, fakePobDir, cacheDir, gvPobBinPath, lpPobBinPath, lpCacheBinPath],
+      {
+        input: Buffer.from(testLua, 'utf8'),
+        encoding: 'utf8'
+      }
+    )
+    assert.equal(run.status, 0, `LuaJIT unreadable fallback test failed: stdout=${run.stdout} stderr=${run.stderr}`)
+    assert.match(run.stdout, /UNREADABLE_FALLBACK_OK/)
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})

@@ -383,6 +383,15 @@ do
 		if clean == "" then return false end
 		if isWindows then
 			local winClean = clean:gsub("/", "\\")
+			if winClean:match("^[A-Za-z]:$") then
+				return winGetShortPath(winClean .. "\\") ~= nil
+			end
+			if #fsListGlob(winClean, true) > 0 then
+				return true
+			end
+			if #fsListGlob(winClean, false) > 0 then
+				return false
+			end
 			local parts = {}
 			local prefix = ""
 			local rest = winClean
@@ -408,12 +417,13 @@ do
 					ffi.C.CreateDirectoryW(w, nil)
 				end
 			end
-			if winClean:match("^[A-Za-z]:$") then
-				return winGetShortPath(winClean .. "\\") ~= nil
-			end
 			local check = fsListGlob(winClean, true)
 			return #check > 0
 		elseif isSupportedLinux then
+			local existingMeta = posixStatMeta(clean)
+			if existingMeta then
+				return existingMeta.isDir == true
+			end
 			local cur = clean:sub(1, 1) == "/" and "" or "."
 			for seg in clean:gmatch("[^/]+") do
 				cur = (cur == "") and ("/" .. seg) or (cur .. "/" .. seg)
@@ -522,12 +532,22 @@ do
 		return lutCacheDir .. "/" .. fileName, fileName
 	end
 
+	local function isFileReadable(candidatePath)
+		if type(candidatePath) ~= "string" or candidatePath == "" then return false end
+		local fh = openFileCompat(candidatePath, "rb")
+		if fh then
+			pcall(fh.close, fh)
+			return true
+		end
+		return false
+	end
+
 	local function selectBestReadableLutBin(origPath, jewelTypeName)
 		local compMeta = getCompressedLutMeta(jewelTypeName)
 		local compMtime = compMeta.maxMtime or 0
 
 		local origEntries = fsListGlob(origPath, false)
-		local origEntry = (origEntries[1] and (origEntries[1].size or 0) > 0) and origEntries[1] or nil
+		local origEntry = (origEntries[1] and (origEntries[1].size or 0) > 0 and isFileReadable(origPath)) and origEntries[1] or nil
 
 		-- 1. Prefer valid up-to-date .bin already present in PoB install directory (read-only)
 		if origEntry and (origEntry.mtime or 0) > compMtime then
@@ -539,7 +559,7 @@ do
 		local cacheEntry = nil
 		if cachePath then
 			local cacheEntries = fsListGlob(cachePath, false)
-			if cacheEntries[1] and (cacheEntries[1].size or 0) > 0 then
+			if cacheEntries[1] and (cacheEntries[1].size or 0) > 0 and isFileReadable(cachePath) then
 				cacheEntry = cacheEntries[1]
 			end
 		end
@@ -668,6 +688,7 @@ do
 	end
 
 	_timeless.fsListGlob = fsListGlob
+	_timeless.ensureDirRecursive = ensureDirRecursive
 	_timeless.extractTimelessLutBinName = extractTimelessLutBinName
 	_timeless.selectBestReadableLutBin = selectBestReadableLutBin
 end
@@ -763,8 +784,12 @@ function NewFileSearch(pattern, dirsOnly)
 			entries = __host_list_glob(pattern, wantDirs)
 		else
 			entries = _timeless.fsListGlob(pattern, wantDirs)
-			if #entries > 1 and type(pattern) == "string" and pattern:find("%.zip%.part%*", 1, true) then
-				table.sort(entries, function(a, b) return (a.mtime or 0) > (b.mtime or 0) end)
+			if #entries > 1 and type(pattern) == "string" and pattern:lower():find(".zip.part*", 1, true) then
+				table.sort(entries, function(a, b)
+					local am, bm = a.mtime or 0, b.mtime or 0
+					if am ~= bm then return am > bm end
+					return tostring(a.name or "") < tostring(b.name or "")
+				end)
 			elseif #entries > 1 then
 				table.sort(entries, function(a, b) return tostring(a.name or "") < tostring(b.name or "") end)
 			end
