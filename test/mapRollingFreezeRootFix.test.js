@@ -45,9 +45,10 @@ function walkSourceFiles(dir, out = []) {
 
 function resolveRuntimePython() {
   const candidates = [
+    process.env.POE_TEST_PYTHON,
     path.join(repoRoot, '.runtime', 'python-runtime', 'python.exe'),
     'G:/gitub/code.git/流放助手/.runtime/python-runtime/python.exe'
-  ]
+  ].filter(Boolean)
   return candidates.find(candidate => fs.existsSync(candidate)) || ''
 }
 
@@ -789,4 +790,367 @@ test('红队回归：[P2-1] stdin EPIPE 防护、[P1-1] 未启动常驻探针时
     else process.env.NUMEXPR_NUM_THREADS = prevNumexpr
     await mgr.cleanup()
   }
+})
+
+test('红队回归：map_rolling_template 与 crafting_template 的 main() 正常/异常退出及未初始化监听器下 _stop_pynput_stop_hotkey() 零 NameError', (t) => {
+  const pythonExe = resolveRuntimePython()
+  if (!pythonExe) {
+    t.skip('未找到内置 python-runtime')
+    return
+  }
+  const scriptsDir = path.join(repoRoot, 'src/assets/scripts')
+  const pyCheck = `
+import json, os, sys, tempfile, types
+sys.path.insert(0, r"${scriptsDir}")
+
+class DummyWatchdog:
+    def __init__(self, *args, **kwargs):
+        self.stopped = 0
+    def start(self):
+        return self
+    def stop(self):
+        self.stopped += 1
+
+with tempfile.TemporaryDirectory() as tmpdir:
+    cfg_path = os.path.join(tmpdir, "config.json")
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        json.dump({}, fh)
+
+    for mod_name, run_fn_name in (
+        ("map_rolling_template", "_run_map_rolling"),
+        ("crafting_template", "_run_crafting"),
+    ):
+        mod = __import__(mod_name)
+
+        # 1. 未初始化 / 已被删除状态调用 _stop_pynput_stop_hotkey() 零 NameError 且幂等恢复为 None
+        mod._active_hotkey_listener = None
+        mod._stop_pynput_stop_hotkey()
+        assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+        mod.__dict__.pop("_active_hotkey_listener", None)
+        mod._stop_pynput_stop_hotkey()
+        assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+
+        orig_watchdog = mod.ParentWatchdog
+        orig_keyboard = mod.keyboard
+        orig_mouse = mod.mouse
+        orig_pyperclip = mod.pyperclip
+        orig_fg = mod.is_game_foreground
+        orig_release_all = mod.release_all_keys
+        orig_release_shift = mod.release_shift_if_held
+        orig_run = getattr(mod, run_fn_name)
+        orig_apply = mod.apply_runtime_config
+        try:
+            mod.ParentWatchdog = DummyWatchdog
+            mod.mouse = object()
+            mod.pyperclip = object()
+            mod.release_all_keys = lambda: None
+            mod.release_shift_if_held = lambda: None
+            mod.apply_runtime_config = lambda _cfg: None
+
+            # 2. 受管模式 main() 真实走完 start_*() + finally _stop_pynput_stop_hotkey()
+            calls = {"start": 0, "stop": 0}
+            class FakeHotKeys:
+                def __init__(self, mapping):
+                    self.mapping = mapping
+                def start(self):
+                    calls["start"] += 1
+                def stop(self):
+                    calls["stop"] += 1
+
+            mod.keyboard = types.SimpleNamespace(GlobalHotKeys=FakeHotKeys)
+            mod.is_game_foreground = lambda: False
+            os.environ["POE_PARSE_TRANSPORT"] = "pipe"
+            os.environ.pop("POE_ENABLE_PYNPUT_HOTKEY", None)
+            rc = mod.main(["--config", cfg_path])
+            assert rc == 2, f"{mod_name} managed exit rc={rc}"
+            assert calls == {"start": 0, "stop": 0}, f"{mod_name} managed hotkey calls={calls}"
+            assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+
+            # 3. 独立模式 main() 真实挂载 GlobalHotKeys 并退出（覆盖正常返回0、启动失败返回2、异常返回1、KeyboardInterrupt返回0）
+            os.environ.pop("POE_PARSE_TRANSPORT", None)
+            calls = {"start": 0, "stop": 0}
+            rc = mod.main(["--config", cfg_path])
+            assert rc == 2, f"{mod_name} standalone startup-fail rc={rc}"
+            assert calls == {"start": 1, "stop": 1}, f"{mod_name} standalone startup-fail calls={calls}"
+            assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+
+            # 3a. 正常退出 (rc == 0)
+            calls = {"start": 0, "stop": 0}
+            def fake_run_ok():
+                mod.fatal_error_reason = ""
+                listener = mod.keyboard.GlobalHotKeys({"<f4>": lambda: None})
+                mod._active_hotkey_listener = listener
+                listener.start()
+            setattr(mod, run_fn_name, fake_run_ok)
+            rc = mod.main(["--config", cfg_path])
+            assert rc == 0, f"{mod_name} normal exit rc={rc}"
+            assert calls == {"start": 1, "stop": 1}, f"{mod_name} normal exit calls={calls}"
+            assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+
+            # 3b. 异常退出 (rc == 1)
+            calls = {"start": 0, "stop": 0}
+            def fake_run_err():
+                listener = mod.keyboard.GlobalHotKeys({"<f4>": lambda: None})
+                mod._active_hotkey_listener = listener
+                listener.start()
+                raise RuntimeError("simulated crash")
+            setattr(mod, run_fn_name, fake_run_err)
+            rc = mod.main(["--config", cfg_path])
+            assert rc == 1, f"{mod_name} exception exit rc={rc}"
+            assert calls == {"start": 1, "stop": 1}, f"{mod_name} exception exit calls={calls}"
+            assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+
+            # 3c. KeyboardInterrupt 退出 (rc == 0)
+            calls = {"start": 0, "stop": 0}
+            def fake_run_kbd():
+                listener = mod.keyboard.GlobalHotKeys({"<f4>": lambda: None})
+                mod._active_hotkey_listener = listener
+                listener.start()
+                raise KeyboardInterrupt()
+            setattr(mod, run_fn_name, fake_run_kbd)
+            rc = mod.main(["--config", cfg_path])
+            assert rc == 0, f"{mod_name} KeyboardInterrupt exit rc={rc}"
+            assert calls == {"start": 1, "stop": 1}, f"{mod_name} KeyboardInterrupt calls={calls}"
+            assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+
+            # 3d. GlobalHotKeys.start() 抛异常时亦不残留悬空监听器或引发 NameError
+            setattr(mod, run_fn_name, orig_run)
+            calls = {"start": 0, "stop": 0}
+            class BrokenHotKeys:
+                def __init__(self, mapping):
+                    self.mapping = mapping
+                def start(self):
+                    calls["start"] += 1
+                    raise RuntimeError("hook failed")
+                def stop(self):
+                    calls["stop"] += 1
+            mod.keyboard = types.SimpleNamespace(GlobalHotKeys=BrokenHotKeys)
+            rc = mod.main(["--config", cfg_path])
+            assert rc == 2, f"{mod_name} broken hotkey rc={rc}"
+            assert calls["start"] == 1 and calls["stop"] == 1, f"{mod_name} broken hotkey calls={calls}"
+            assert "_active_hotkey_listener" in mod.__dict__ and mod._active_hotkey_listener is None
+        finally:
+            setattr(mod, run_fn_name, orig_run)
+            mod.ParentWatchdog = orig_watchdog
+            mod.keyboard = orig_keyboard
+            mod.mouse = orig_mouse
+            mod.pyperclip = orig_pyperclip
+            mod.is_game_foreground = orig_fg
+            mod.release_all_keys = orig_release_all
+            mod.release_shift_if_held = orig_release_shift
+            mod.apply_runtime_config = orig_apply
+
+print("MAIN_EXIT_NO_NAMEERROR_OK")
+`
+  const run = spawnSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
+  assert.equal(run.status, 0, `main() 退出链路实测失败:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`)
+  assert.match(run.stdout, /MAIN_EXIT_NO_NAMEERROR_OK/)
+})
+
+test('红队回归：src/assets/scripts 与 elevated-automation-host 全量 Python 脚本 AST 静态未定义符号与全局删除隐患自检', (t) => {
+  const pythonExe = resolveRuntimePython()
+  if (!pythonExe) {
+    t.skip('未找到内置 python-runtime')
+    return
+  }
+  const pyCheck = `
+import ast, builtins, glob, os
+
+BUILTIN_NAMES = set(dir(builtins)) | {
+    "__name__", "__file__", "__doc__", "__package__", "__loader__",
+    "__spec__", "__annotations__", "__builtins__", "__cached__", "__path__",
+    "__all__", "__dict__", "__class__",
+}
+
+root = r"${repoRoot}"
+files = sorted(
+    glob.glob(os.path.join(root, "src", "assets", "scripts", "*.py"))
+    + glob.glob(os.path.join(root, "src", "assets", "elevated-automation-host", "*.py"))
+)
+assert len(files) >= 30, f"expected >= 30 python scripts, got {len(files)}"
+
+def collect_assigned_targets(node, out):
+    if isinstance(node, ast.Name):
+        out.add(node.id)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        for elt in node.elts:
+            collect_assigned_targets(elt, out)
+    elif isinstance(node, ast.Starred):
+        collect_assigned_targets(node.value, out)
+
+def collect_walrus_in_expr(node, out):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        return
+    if isinstance(node, ast.NamedExpr):
+        collect_assigned_targets(node.target, out)
+    for child in ast.iter_child_nodes(node):
+        collect_walrus_in_expr(child, out)
+
+def collect_direct_bindings(stmts):
+    names, globals_decl, nonlocals_decl, dels = set(), set(), set(), []
+    def walk_stmt(s):
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(s.name)
+            return
+        if isinstance(s, ast.Global):
+            globals_decl.update(s.names)
+            return
+        if isinstance(s, ast.Nonlocal):
+            nonlocals_decl.update(s.names)
+            return
+        if isinstance(s, ast.Import):
+            for alias in s.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+            return
+        if isinstance(s, ast.ImportFrom):
+            for alias in s.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+            return
+        if isinstance(s, ast.Assign):
+            for target in s.targets:
+                collect_assigned_targets(target, names)
+        elif isinstance(s, ast.AnnAssign) and s.target is not None:
+            collect_assigned_targets(s.target, names)
+        elif isinstance(s, ast.AugAssign):
+            collect_assigned_targets(s.target, names)
+        elif isinstance(s, (ast.For, ast.AsyncFor)):
+            collect_assigned_targets(s.target, names)
+        elif isinstance(s, (ast.With, ast.AsyncWith)):
+            for item in s.items:
+                if item.optional_vars is not None:
+                    collect_assigned_targets(item.optional_vars, names)
+        elif isinstance(s, ast.ExceptHandler):
+            if s.name:
+                names.add(s.name)
+        elif isinstance(s, ast.Delete):
+            for target in s.targets:
+                if isinstance(target, ast.Name):
+                    dels.append((target.id, getattr(s, "lineno", 0)))
+        for child in ast.iter_child_nodes(s):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(child.name)
+                continue
+            if isinstance(child, ast.Lambda):
+                continue
+            if isinstance(child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                collect_walrus_in_expr(child, names)
+                continue
+            if isinstance(child, ast.NamedExpr):
+                collect_assigned_targets(child.target, names)
+            walk_stmt(child)
+    for st in stmts:
+        walk_stmt(st)
+    return names, globals_decl, nonlocals_decl, dels
+
+problems = []
+for path in files:
+    rel = os.path.relpath(path, root).replace("\\\\", "/")
+    with open(path, "r", encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=rel)
+    mod_names, _, _, mod_dels = collect_direct_bindings(tree.body)
+    for dname, dline in mod_dels:
+        problems.append(f"{rel}:{dline} module-level del {dname}")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if isinstance(node.func.value, ast.Call) and isinstance(node.func.value.func, ast.Name) and node.func.value.func.id == "globals":
+                if node.func.attr in ("pop", "clear", "popitem"):
+                    problems.append(f"{rel}:{node.lineno} destructive globals().{node.func.attr}()")
+        if isinstance(node, ast.Delete):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Call) and isinstance(target.value.func, ast.Name) and target.value.func.id == "globals":
+                    problems.append(f"{rel}:{node.lineno} destructive del globals()[...]")
+
+    def check_node(node, scopes, in_finally=False):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in node.decorator_list:
+                check_node(d, scopes, in_finally)
+            for d in node.args.defaults + [x for x in node.args.kw_defaults if x is not None]:
+                check_node(d, scopes, in_finally)
+            if node.returns:
+                check_node(node.returns, scopes, in_finally)
+            arg_names = set()
+            for a in (node.args.posonlyargs + node.args.args + node.args.kwonlyargs):
+                arg_names.add(a.arg)
+                if a.annotation:
+                    check_node(a.annotation, scopes, in_finally)
+            if node.args.vararg:
+                arg_names.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                arg_names.add(node.args.kwarg.arg)
+            local_names, g_decl, nl_decl, fn_dels = collect_direct_bindings(node.body)
+            for dname, dline in fn_dels:
+                if dname in g_decl:
+                    problems.append(f"{rel}:{dline} del global {dname} in {node.name}")
+            effective_locals = (arg_names | local_names) - g_decl - nl_decl
+            for st in node.body:
+                check_node(st, scopes + [effective_locals], in_finally)
+            return
+        if isinstance(node, ast.ClassDef):
+            for b in node.bases:
+                check_node(b, scopes, in_finally)
+            for kw in node.keywords:
+                check_node(kw.value, scopes, in_finally)
+            for d in node.decorator_list:
+                check_node(d, scopes, in_finally)
+            cls_names, _, _, _ = collect_direct_bindings(node.body)
+            for st in node.body:
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    check_node(st, scopes, in_finally)
+                else:
+                    check_node(st, scopes + [cls_names], in_finally)
+            return
+        if isinstance(node, ast.Lambda):
+            for d in node.args.defaults + [x for x in node.args.kw_defaults if x is not None]:
+                check_node(d, scopes, in_finally)
+            arg_names = {a.arg for a in (node.args.posonlyargs + node.args.args + node.args.kwonlyargs)}
+            if node.args.vararg:
+                arg_names.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                arg_names.add(node.args.kwarg.arg)
+            check_node(node.body, scopes + [arg_names], in_finally)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            comp_locals = set()
+            for gen in node.generators:
+                check_node(gen.iter, scopes + [comp_locals], in_finally)
+                collect_assigned_targets(gen.target, comp_locals)
+                for cond in gen.ifs:
+                    check_node(cond, scopes + [comp_locals], in_finally)
+            if isinstance(node, ast.DictComp):
+                check_node(node.key, scopes + [comp_locals], in_finally)
+                check_node(node.value, scopes + [comp_locals], in_finally)
+            else:
+                check_node(node.elt, scopes + [comp_locals], in_finally)
+            return
+        if isinstance(node, ast.Try):
+            for st in node.body:
+                check_node(st, scopes, in_finally)
+            for h in node.handlers:
+                if h.type:
+                    check_node(h.type, scopes, in_finally)
+                for st in h.body:
+                    check_node(st, scopes, in_finally)
+            for st in node.orelse:
+                check_node(st, scopes, in_finally)
+            for st in node.finalbody:
+                check_node(st, scopes, True)
+            return
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id not in BUILTIN_NAMES and not any(node.id in sc for sc in scopes):
+                suffix = " (in finally)" if in_finally else ""
+                problems.append(f"{rel}:{node.lineno} undefined name '{node.id}'{suffix}")
+            return
+        for child in ast.iter_child_nodes(node):
+            check_node(child, scopes, in_finally)
+
+    check_node(tree, [mod_names])
+
+assert not problems, "AST 静态符号自检发现隐患:\\n" + "\\n".join(problems)
+print(f"AST_AUDIT_OK:{len(files)}")
+`
+  const run = spawnSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
+  assert.equal(run.status, 0, `Python AST 静态未定义符号自检失败:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`)
+  assert.match(run.stdout, /AST_AUDIT_OK:\d+/)
 })

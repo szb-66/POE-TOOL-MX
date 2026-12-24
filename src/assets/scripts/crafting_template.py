@@ -781,7 +781,7 @@ def _should_enable_pynput_stop_hotkey():
 
 def _stop_pynput_stop_hotkey():
     global _active_hotkey_listener
-    listener = _active_hotkey_listener
+    listener = globals().get("_active_hotkey_listener")
     _active_hotkey_listener = None
     if listener is not None:
         stop_fn = getattr(listener, "stop", None)
@@ -796,14 +796,19 @@ def start_crafting():
     try:
         return _run_crafting()
     finally:
-        listener = globals().pop("_active_hotkey_listener", None)
-        if listener is not None:
-            stop_fn = getattr(listener, "stop", None)
-            if callable(stop_fn):
-                try:
-                    stop_fn()
-                except Exception:
-                    pass
+        stop_hotkey = globals().get("_stop_pynput_stop_hotkey")
+        if callable(stop_hotkey):
+            stop_hotkey()
+        else:
+            listener = globals().get("_active_hotkey_listener")
+            globals()["_active_hotkey_listener"] = None
+            if listener is not None:
+                stop_fn = getattr(listener, "stop", None)
+                if callable(stop_fn):
+                    try:
+                        stop_fn()
+                    except Exception:
+                        pass
 
 
 def _run_crafting():
@@ -822,11 +827,15 @@ def _run_crafting():
         currency_remaining_counts.clear()
     
     # 受管模式下由主进程与提权宿主原生 RegisterHotKey 接管急停，仅在独立命令行模式按需挂载并在 finally 中显式释放
-    import os as _os
-    _enable_pynput_hotkey = (
-        _os.environ.get("POE_ENABLE_PYNPUT_HOTKEY") == "1"
-        or _os.environ.get("POE_PARSE_TRANSPORT") != "pipe"
-    )
+    _should_enable_fn = globals().get("_should_enable_pynput_stop_hotkey")
+    if callable(_should_enable_fn):
+        _enable_pynput_hotkey = bool(_should_enable_fn())
+    else:
+        import os as _os
+        _enable_pynput_hotkey = (
+            _os.environ.get("POE_ENABLE_PYNPUT_HOTKEY") == "1"
+            or _os.environ.get("POE_PARSE_TRANSPORT") != "pipe"
+        )
     if _enable_pynput_hotkey:
         try:
             # 停止快捷键回调
@@ -843,7 +852,8 @@ def _run_crafting():
                 release_all_keys()
 
             # 启动监听 (后台线程)
-            prev_listener = globals().pop("_active_hotkey_listener", None)
+            prev_listener = globals().get("_active_hotkey_listener")
+            globals()["_active_hotkey_listener"] = None
             if prev_listener is not None:
                 prev_stop = getattr(prev_listener, "stop", None)
                 if callable(prev_stop):
@@ -858,6 +868,19 @@ def _run_crafting():
             hotkey_listener.start()
             print(f"[启动] 停止快捷键监听已启动: {stop_shortcut}")
         except Exception as e:
+            stop_hotkey = globals().get("_stop_pynput_stop_hotkey")
+            if callable(stop_hotkey):
+                stop_hotkey()
+            else:
+                failed_listener = globals().get("_active_hotkey_listener")
+                globals()["_active_hotkey_listener"] = None
+                if failed_listener is not None:
+                    stop_fn = getattr(failed_listener, "stop", None)
+                    if callable(stop_fn):
+                        try:
+                            stop_fn()
+                        except Exception:
+                            pass
             print(f"[警告] 无法注册停止快捷键监听: {e}")
 
     # 立即输出启动信息，验证输出管道

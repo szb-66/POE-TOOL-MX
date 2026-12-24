@@ -453,6 +453,9 @@ INTERNATIONAL_CURRENCY_FALLBACK_ALIASES = {
 }
 
 
+localization_snapshot = {}
+
+
 def apply_runtime_localization_snapshot(config):
     global localization_snapshot
     cfg = config if isinstance(config, dict) else {}
