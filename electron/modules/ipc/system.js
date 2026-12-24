@@ -28,6 +28,7 @@ import {
   formatPrimaryDisplayPhysicalResolution,
   mapGameDpiDisplayMode
 } from '../../../shared/onboardingTelemetryCatalog.js'
+import { detectGameClientKind } from '../localization/clientInstallation.js'
 
 const HEALTH_OPERATIONS = {
   platform: 'platform_check', userData: 'user_data_check', administrator: 'administrator_check',
@@ -74,6 +75,7 @@ export function registerSystemHandlers(
 ) {
   const {
     server = null,
+    isServerConfirmed = null,
     getMainWindow = null,
     diagnosticProviders = null,
     pythonLogBuffer = null,
@@ -84,6 +86,13 @@ export function registerSystemHandlers(
     affixPatch = null,
     localizationVersionMonitor = null
   } = options || {}
+
+  const serverConfirmed = () => {
+    if (typeof isServerConfirmed === 'function') {
+      try { return Boolean(isServerConfirmed()) } catch { return true }
+    }
+    return true
+  }
 
   const resolveUserDataPath = () => userDataPath || app.getPath('userData')
   const resolveServerInfo = () => {
@@ -114,7 +123,7 @@ export function registerSystemHandlers(
     ])
     if (signature === lastMismatchSignature) return
     lastMismatchSignature = signature
-    if (mismatch.mismatch) {
+    if (mismatch.mismatch && serverConfirmed()) {
       try { onboardingTelemetry?.recordError?.('SERVER_MISMATCH') } catch { /* ignore telemetry failure */ }
     }
     const mainWindow = getMainWindow?.()
@@ -137,9 +146,17 @@ export function registerSystemHandlers(
     }
     if (result?.found) {
       try {
+        const clientKind = detectGameClientKind({
+          serverId: effectiveServer?.id || effectiveServer?.mode || '',
+          executablePath: result.executablePath,
+          processName: result.processName
+        })
         onboardingTelemetry?.updateEnv?.(
-          { display_mode: mapGameDpiDisplayMode(result.displayMode) },
-          { preserveKnownDisplayMode: true }
+          {
+            display_mode: mapGameDpiDisplayMode(result.displayMode),
+            ...(clientKind && clientKind !== 'unknown' ? { client_kind: clientKind } : {})
+          },
+          { preserveKnownDisplayMode: true, preserveKnownClientKind: true }
         )
       } catch { /* ignore telemetry failure */ }
     }

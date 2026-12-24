@@ -109,6 +109,97 @@ function findKeyByAccelerator(accelerator, globalShortcuts = {}) {
   return ''
 }
 
+export const SAFE_ALTERNATIVE_SHORTCUT_POOLS = Object.freeze({
+  end: Object.freeze(['Alt+4', 'Alt+5', 'Alt+Shift+3', 'F9', 'F10', 'Ctrl+Alt+3', 'Alt+6', 'F11']),
+  priceCheck: Object.freeze(['Alt+D', 'Alt+G', 'Alt+Q', 'F6', 'F7', 'Alt+Shift+D', 'Ctrl+Alt+D']),
+  itemStart: Object.freeze(['Alt+1', 'Alt+2', 'F7', 'F8', 'Alt+Shift+1', 'Ctrl+Alt+1']),
+  mapStart: Object.freeze(['Alt+2', 'Alt+6', 'F8', 'F9', 'Alt+Shift+2', 'Ctrl+Alt+2']),
+  portal: Object.freeze(['Alt+X', 'Alt+Z', 'Alt+C', 'F5', 'F6', 'Alt+Shift+X']),
+  mechanicRollStart: Object.freeze(['Alt+R', 'Alt+T', 'F7', 'F8', 'Alt+Shift+R', 'Ctrl+Alt+R']),
+  storyPrevious: Object.freeze(['Alt+Left', 'Alt+PageUp', 'F6', 'Ctrl+Alt+Left']),
+  storyNext: Object.freeze(['Alt+Right', 'Alt+PageDown', 'F7', 'Ctrl+Alt+Right']),
+  storyTimerToggle: Object.freeze(['Alt+0', 'Alt+9', 'F8', 'Alt+Shift+0'])
+})
+
+const FALLBACK_SAFE_SHORTCUT_POOL = Object.freeze(['Alt+7', 'Alt+8', 'Alt+9', 'F9', 'F10', 'F11'])
+
+export function getSafeAlternativeShortcuts(featureKey, currentShortcuts = {}, failedAccelerators = []) {
+  const key = String(featureKey || '').trim()
+  const pool = SAFE_ALTERNATIVE_SHORTCUT_POOLS[key] || FALLBACK_SAFE_SHORTCUT_POOL
+  const blockedSignatures = new Set()
+
+  for (const [configuredKey, value] of Object.entries(currentShortcuts || {})) {
+    if (typeof value !== 'string' || !value.trim()) continue
+    const sig = canonicalAcceleratorSignature(value)
+    if (sig) blockedSignatures.add(sig)
+    if (configuredKey === key && sig) blockedSignatures.add(sig)
+  }
+
+  for (const failed of Array.isArray(failedAccelerators) ? failedAccelerators : []) {
+    if (typeof failed !== 'string' || !failed.trim()) continue
+    const sig = canonicalAcceleratorSignature(failed)
+    if (sig) blockedSignatures.add(sig)
+  }
+
+  const candidates = []
+  const seen = new Set()
+  for (const candidate of pool) {
+    if (key === 'priceCheck' && isReservedItemCopyAccelerator(candidate)) continue
+    const sig = canonicalAcceleratorSignature(candidate)
+    if (!sig || blockedSignatures.has(sig) || seen.has(sig)) continue
+    seen.add(sig)
+    candidates.push(candidate)
+  }
+  return candidates
+}
+
+export function pickSafeAlternativeShortcut(featureKey, currentShortcuts = {}, failedAccelerators = []) {
+  return getSafeAlternativeShortcuts(featureKey, currentShortcuts, failedAccelerators)[0] || ''
+}
+
+export async function replaceShortcutWithSafeAlternative(
+  featureKey,
+  {
+    currentShortcuts = {},
+    failedAccelerators = [],
+    serverLabel = '',
+    commit
+  } = {}
+) {
+  const key = String(featureKey || '').trim()
+  const label = resolveShortcutLabel(key, { serverLabel })
+  if (!key || typeof commit !== 'function') {
+    return { success: false, featureKey: key, label, exhausted: true, error: '未识别需要更换的快捷键功能' }
+  }
+  const knownFailed = new Set(
+    (Array.isArray(failedAccelerators) ? failedAccelerators : [])
+      .map(item => String(item || '').trim())
+      .filter(Boolean)
+  )
+  if (currentShortcuts?.[key]) knownFailed.add(currentShortcuts[key])
+  const candidates = getSafeAlternativeShortcuts(key, currentShortcuts, [...knownFailed])
+  for (const candidate of candidates) {
+    try {
+      await commit(key, candidate)
+      return {
+        success: true,
+        featureKey: key,
+        label,
+        accelerator: candidate
+      }
+    } catch {
+      knownFailed.add(candidate)
+    }
+  }
+  return {
+    success: false,
+    featureKey: key,
+    label,
+    exhausted: true,
+    error: '备选快捷键均被占用，请在快捷键设置中手动录入'
+  }
+}
+
 export function resolveShortcutConflicts(state = {}, globalShortcuts = {}, { serverLabel = '' } = {}) {
   const rawDetails = Array.isArray(state?.failedDetails) && state.failedDetails.length > 0
     ? state.failedDetails
@@ -133,7 +224,9 @@ export function resolveShortcutConflicts(state = {}, globalShortcuts = {}, { ser
     const allowClear = key !== 'end'
     const message = reason === 'invalid'
       ? (allowClear ? '快捷键格式无效，请重新录入或清空' : '快捷键格式无效，请重新录入')
-      : (allowClear ? '热键被占用，请改键或清空' : '热键被占用，请改键')
+      : reason === 'elevated_unavailable'
+        ? '高权限热键暂不可用，请改键或重试'
+        : (allowClear ? '热键被占用，请改键或清空' : '热键被占用，请改键')
     conflicts.push({
       key,
       label: resolveShortcutLabel(key, { serverLabel }),

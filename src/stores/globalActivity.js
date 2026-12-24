@@ -18,12 +18,15 @@ export function evaluateGameConnection(input = {}) {
     : '100%'
 
   if (mismatch) {
+    const targetLabel = String(input.detectedServerLabel || '').trim()
     return {
       tone: 'warning',
       label: '区服不匹配',
-      detail: String(input.mismatchMessage || '').trim() || `检测到${input.detectedServerLabel || '其他区服'}游戏窗口，建议切换助手区服`,
+      detail: String(input.mismatchMessage || '').trim() || `检测到${targetLabel || '其他区服'}游戏窗口`,
       action: 'switch-server',
-      actionLabel: '切换区服',
+      actionLabel: targetLabel ? `切换至${targetLabel}并重启` : '切换区服',
+      detectedServerId: input.detectedServerId || null,
+      detectedServerLabel: targetLabel,
       displayModeLabel,
       displayModeHint: displayModeInfo?.text || '',
       windowTitle
@@ -378,6 +381,7 @@ export const useGlobalActivityStore = defineStore('globalActivity', () => {
       mismatch: mismatchStore?.mismatch,
       mismatchMessage: mismatchStore?.message,
       mismatchWindowTitle: mismatchStore?.windowTitle,
+      detectedServerId: mismatchStore?.detectedServerId,
       detectedServerLabel: mismatchStore?.detectedServerLabel,
       dpiMode: settings?.dpiMode,
       dpiScale: settings?.dpiScale,

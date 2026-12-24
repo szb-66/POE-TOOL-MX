@@ -731,9 +731,15 @@ export class MapMechanicRollerManager {
       if (!this._isActiveWorker(child)) return
       if (!this.workerReady) {
         const err = new Error('玩法洗词引擎初始化超时（RapidOCR 启动超时）')
+        err.code = 'OCR_INIT_TIMEOUT'
         const rejectReady = this.rejectWorkerReady
         this._retireWorker(child)
         this._resetWorkerState()
+        this._emitStatus({
+          event: 'error',
+          errorCode: 'OCR_INIT_TIMEOUT',
+          error: err.message
+        })
         rejectReady?.(err)
         void this._killWorker(child)
       }

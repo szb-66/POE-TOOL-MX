@@ -48,6 +48,7 @@ import {
   warmWindowsClipboardHelper
 } from '../modules/priceCheck/clipboardCapture.js'
 import { LocalizationService } from '../modules/localization/service.js'
+import { detectGameClientKind } from '../modules/localization/clientInstallation.js'
 import { LocalizationRuntime } from '../modules/localization/runtime.js'
 import { LocalizationVersionMonitor } from '../modules/localization/versionMonitor.js'
 import { LocalizationVersionTelemetryReporter } from '../modules/localization/versionTelemetryReporter.js'
@@ -271,7 +272,9 @@ export async function createServices({
       }
     },
     onElevationBlocked: payload => {
-      try { container.onboardingTelemetryService?.recordError?.('ELEVATION_BLOCKED') } catch { /* ignore telemetry failure */ }
+      try {
+        container.onboardingTelemetryService?.recordElevationBlocked?.('broker', payload?.reason || 'av_blocked')
+      } catch { /* ignore telemetry failure */ }
       const mainWindow = getMainWindow()
       if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
       mainWindow.webContents.send('elevated-automation:blocked', {
@@ -291,6 +294,7 @@ export async function createServices({
     pythonPathProvider: () => pythonDetector.detectPythonPath(),
     currentServerIdProvider: () => serverMode.server.id,
     onGameNotFound: context => container.onboardingTelemetryService?.recordGameNotDetected(context),
+    onElevationBlocked: reason => container.onboardingTelemetryService?.recordElevationBlocked?.('windowActivation', reason),
     getFastForegroundContext: () => {
       const scope = shortcutManager.getScopeState?.() || {}
       const detectState = container.interfaceDetection?.getState?.() || {}
@@ -463,7 +467,8 @@ export async function createServices({
       appVersion: applicationVersion,
       runtimeMode: 'packaged',
       userDataPath: app.getPath('userData'),
-      getServerMode: () => serverMode.mode
+      getServerMode: () => serverMode.mode,
+      isServerConfirmed: () => serverMode.isServerConfirmed()
     })
     container.onboardingTelemetryService = new OnboardingTelemetryService({
       config: FEEDBACK_CONFIG,
@@ -471,15 +476,24 @@ export async function createServices({
       clientVersion: applicationVersion,
       runtimeMode: 'packaged',
       userDataPath: app.getPath('userData'),
-      envProvider: async () => ({
-        screen_resolution: formatPrimaryDisplayPhysicalResolution(screen, process.platform),
-        game_language: resolveEffectiveGameLanguage({
+      envProvider: async () => {
+        const localizationStatus = container.localization?.getStatus?.() || null
+        const clientKind = detectGameClientKind({
           serverId: serverMode.mode,
-          localizationStatus: container.localization?.getStatus?.() || null
-        }),
-        is_admin: await detectAdministrator().catch(() => null),
-        display_mode: 'unknown'
-      })
+          clientKind: localizationStatus?.clientKind || localizationStatus?.scan?.clientKind || '',
+          gameDirectory: localizationStatus?.gameDirectory || ''
+        })
+        return {
+          screen_resolution: formatPrimaryDisplayPhysicalResolution(screen, process.platform),
+          game_language: resolveEffectiveGameLanguage({
+            serverId: serverMode.mode,
+            localizationStatus
+          }),
+          is_admin: await detectAdministrator().catch(() => null),
+          display_mode: 'unknown',
+          client_kind: clientKind
+        }
+      }
     })
     container.featureUsageService = new FeatureUsageService({
       config: FEEDBACK_CONFIG,
@@ -616,7 +630,8 @@ export async function createServices({
     fileWatcher,
     logger: startupLog,
     titleRegistryPath: serverMode.dataPath('interface-titles.json'),
-    initialReconcileDelayMs: 40
+    initialReconcileDelayMs: 40,
+    onOcrFailed: reason => container.onboardingTelemetryService?.recordOcrFailure?.('interfaceDetection', reason)
   })
 
   const chaosAuth = new PoeCnAuthService({
@@ -793,7 +808,9 @@ export async function createServices({
     allowLoopbackHttp: process.env.LOCALIZATION_ALLOW_LOOPBACK_HTTP === '1',
     publicKeyFile: process.env.LOCALIZATION_PUBLIC_KEY_FILE || fileURLToPath(new URL('../assets/localization-public-key.pem', import.meta.url)),
     diagnosticEvents: container.diagnosticEvents,
-    logger: startupLog
+    logger: startupLog,
+    featureUsage: container.featureUsageService,
+    onClientKindDetected: kind => container.onboardingTelemetryService?.updateEnv?.({ client_kind: kind })
   })
   container.marketLocalization = new MarketLocalizationService({
     serverId: serverMode.mode,
@@ -801,7 +818,8 @@ export async function createServices({
     storageRoot: serverMode.dataPath('localization'),
     executable: helperExecutable,
     catalogPath: fileURLToPath(new URL('../assets/market-localization/catalog.json', import.meta.url)),
-    sourceProfilePath: app.isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', import.meta.url))
+    sourceProfilePath: app.isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', import.meta.url)),
+    featureUsage: container.featureUsageService
   })
   const priceCheckSelectionHabits = new PriceCheckSelectionHabitStore({
     filePath: path.join(app.getPath('userData'), 'price-check-selection-habits.json')
@@ -813,6 +831,9 @@ export async function createServices({
     observationReporter: sharedCnPriceObservationReporter,
     onTelemetryError: (code) => {
       container.onboardingTelemetryService?.recordError?.(code)
+    },
+    onPriceCheckFailure: (payload) => {
+      container.onboardingTelemetryService?.recordPriceCheckFailure?.(payload)
     },
     selectionHabits: priceCheckSelectionHabits,
     sampledDcRateFile: serverMode.dataPath('price-check-dc-samples.json'),
@@ -913,7 +934,8 @@ export async function createServices({
         // 合并 check+copy 两次跨进程往返为单次调用，失败时立即还原原剪贴板。
         sendCopy: (meta) => sendWindowsCopy(pythonDetector.detectPythonPath(), {
           holdMs: meta?.holdMs,
-          stage: meta?.stage || (meta?.retry ? 'copy_retry' : 'copy')
+          stage: meta?.stage || (meta?.retry ? 'copy_retry' : 'copy'),
+          onElevationBlocked: reason => container.onboardingTelemetryService?.recordElevationBlocked?.('clipboardCapture', reason)
         })
       })
     }
@@ -1053,7 +1075,7 @@ export async function createServices({
       }),
       withHidden: operation => container.sanctumControlOverlay.withHidden(() => container.sanctumOverlay.withHidden(operation)),
       detection: container.interfaceDetection,
-      onOcrFailed: () => container.onboardingTelemetryService?.recordError?.('OCR_FAILED')
+      onOcrFailed: reason => container.onboardingTelemetryService?.recordOcrFailure?.('sanctum', reason || 'ocr_failed')
     }), container.automationLock)
     container.sanctumService.calibrationEditor = new SanctumCalibrationEditor({
       service: container.sanctumService,

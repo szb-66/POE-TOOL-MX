@@ -45,6 +45,7 @@ export class DailyUsageDateStore {
     this.directory = path.join(userDataPath, 'feedback')
     const originHash = dailyUsageOriginHash(config)
     this.filePath = path.join(this.directory, `daily-usage-date-${FEEDBACK_SERVICE_ID}-${originHash}`)
+    this.serverFilePath = path.join(this.directory, `daily-usage-server-date-${FEEDBACK_SERVICE_ID}-${originHash}`)
     this.fs = fs
   }
 
@@ -64,6 +65,33 @@ export class DailyUsageDateStore {
     try {
       await this.fs.writeFile(temporaryPath, `${value}\n`, { encoding: 'utf8', mode: 0o600 })
       await this.fs.rename(temporaryPath, this.filePath)
+    } catch (error) {
+      await this.fs.rm?.(temporaryPath, { force: true }).catch(() => { /* 清理临时文件失败不影响写入错误传播 */ })
+      throw error
+    }
+  }
+
+  async readServerReport() {
+    try {
+      const raw = (await this.fs.readFile(this.serverFilePath, 'utf8')).trim()
+      const [datePart = '', modePart = ''] = raw.split('|')
+      if (!DATE_PATTERN.test(datePart)) return null
+      const serverMode = modePart === 'cn' || modePart === 'international' ? modePart : null
+      return { date: datePart, serverMode }
+    } catch {
+      return null
+    }
+  }
+
+  async writeServerReport(date, serverMode) {
+    if (!DATE_PATTERN.test(date)) throw new TypeError('Invalid daily usage server date')
+    const normalizedMode = serverMode === 'cn' || serverMode === 'international' ? serverMode : null
+    if (!normalizedMode) return
+    await this.fs.mkdir(this.directory, { recursive: true })
+    const temporaryPath = `${this.serverFilePath}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      await this.fs.writeFile(temporaryPath, `${date}|${normalizedMode}\n`, { encoding: 'utf8', mode: 0o600 })
+      await this.fs.rename(temporaryPath, this.serverFilePath)
     } catch (error) {
       await this.fs.rm?.(temporaryPath, { force: true }).catch(() => { /* 清理临时文件失败不影响写入错误传播 */ })
       throw error
@@ -100,6 +128,11 @@ export class DailyUsageError extends Error {
   }
 }
 
+function normalizeDailyUsageServerMode(value) {
+  const normalized = String(value || '').trim().toLowerCase()
+  return normalized === 'cn' || normalized === 'international' ? normalized : null
+}
+
 export class DailyUsageService {
   constructor({
     config,
@@ -111,6 +144,7 @@ export class DailyUsageService {
     platform = process.platform,
     arch = process.arch,
     getServerMode = null,
+    isServerConfirmed = null,
     fetchImpl = globalThis.fetch,
     now = () => Date.now(),
     scheduler = globalThis,
@@ -131,6 +165,7 @@ export class DailyUsageService {
       : DEFAULT_REQUEST_TIMEOUT_MS
     this.timers = timers
     this.getServerMode = typeof getServerMode === 'function' ? getServerMode : null
+    this.isServerConfirmed = typeof isServerConfirmed === 'function' ? isServerConfirmed : null
     this.payload = Object.freeze({
       app_version: String(appVersion || ''),
       platform: String(platform || ''),
@@ -139,6 +174,8 @@ export class DailyUsageService {
     })
     this.started = false
     this.successfulDate = null
+    this.reportedServerDate = null
+    this.reportedServerMode = null
     this.retryDate = null
     this.retryIndex = 0
     this.rolloverTimer = null
@@ -156,13 +193,26 @@ export class DailyUsageService {
   }
 
   async initialize() {
-    const storedDate = await this.dateStore.read()
+    const [storedDate, storedServer] = await Promise.all([
+      this.dateStore.read(),
+      typeof this.dateStore.readServerReport === 'function'
+        ? this.dateStore.readServerReport()
+        : Promise.resolve(null)
+    ])
     if (!this.started) return
     const today = beijingDate(this.now())
     if (storedDate && storedDate >= today) {
       this.successfulDate = storedDate
-      return
     }
+    if (storedServer?.date && storedServer.date >= today) {
+      this.reportedServerDate = storedServer.date
+      this.reportedServerMode = storedServer.serverMode
+    } else if (storedDate && storedDate >= today && typeof this.dateStore.readServerReport !== 'function') {
+      // 兼容仅实现 read/write 的自定义测试存储桩
+      this.reportedServerDate = storedDate
+      this.reportedServerMode = this.resolveConfirmedServerMode()
+    }
+    if (!this.needsReport(today)) return
     this.runScheduledReport()
   }
 
@@ -190,13 +240,40 @@ export class DailyUsageService {
     this.rolloverTimer?.unref?.()
   }
 
+  resolveConfirmedServerMode(explicitServerMode = null) {
+    const explicit = normalizeDailyUsageServerMode(explicitServerMode)
+    if (explicit) return explicit
+    if (typeof this.isServerConfirmed === 'function') {
+      try {
+        if (!this.isServerConfirmed()) return null
+      } catch {
+        return null
+      }
+    }
+    if (typeof this.getServerMode !== 'function') return null
+    try {
+      return normalizeDailyUsageServerMode(this.getServerMode())
+    } catch {
+      return null
+    }
+  }
+
+  needsReport(reportDate = beijingDate(this.now()), explicitServerMode = null) {
+    if (!this.successfulDate || this.successfulDate < reportDate) return true
+    const confirmedMode = this.resolveConfirmedServerMode(explicitServerMode)
+    if (!confirmedMode) return false
+    if (!this.reportedServerDate || this.reportedServerDate < reportDate) return true
+    if (this.reportedServerMode && this.reportedServerMode !== confirmedMode) return true
+    return false
+  }
+
   runScheduledReport() {
     if (!this.started) return
     const reportDate = beijingDate(this.now())
     void this.report().then(
       () => {
         // 客户端时钟快于服务端午夜时，服务端落盘日期为前一天；需要继续按重试策略补报当天。
-        if (this.started && (!this.successfulDate || this.successfulDate < reportDate)) {
+        if (this.started && this.needsReport(reportDate)) {
           this.scheduleRetry(reportDate)
         }
       },
@@ -205,7 +282,7 @@ export class DailyUsageService {
   }
 
   scheduleRetry(reportDate) {
-    if (!this.started || (this.successfulDate && this.successfulDate >= reportDate)) return
+    if (!this.started || !this.needsReport(reportDate)) return
     const currentDate = beijingDate(this.now())
     if (this.retryDate !== currentDate) {
       this.retryDate = currentDate
@@ -221,14 +298,21 @@ export class DailyUsageService {
     this.retryTimer?.unref?.()
   }
 
-  report() {
+  report({ forceServerMode = null } = {}) {
     if (this.runtimeMode !== 'packaged' || !isDailyUsageConfigured(this.config)) return Promise.resolve(false)
     const reportDate = beijingDate(this.now())
-    if (this.successfulDate && this.successfulDate >= reportDate) return Promise.resolve(false)
+    const explicitMode = normalizeDailyUsageServerMode(forceServerMode)
+    if (!this.needsReport(reportDate, explicitMode)) return Promise.resolve(false)
     if (this.inFlight) return this.inFlight
-    this.inFlight = this.performReport().then(async ({ serverDate }) => {
+    const effectiveServerMode = this.resolveConfirmedServerMode(explicitMode)
+    const payload = this.buildPayload(effectiveServerMode)
+    this.inFlight = this.performReport(payload).then(async ({ serverDate }) => {
       const authoritativeDate = serverDate || reportDate
       this.successfulDate = authoritativeDate
+      if (effectiveServerMode) {
+        this.reportedServerDate = authoritativeDate
+        this.reportedServerMode = effectiveServerMode
+      }
       if (authoritativeDate >= reportDate) {
         this.retryDate = authoritativeDate
         this.retryIndex = 0
@@ -236,6 +320,9 @@ export class DailyUsageService {
         this.retryTimer = null
       }
       try { await this.dateStore.write(authoritativeDate) } catch { /* remote success is authoritative */ }
+      if (effectiveServerMode && typeof this.dateStore.writeServerReport === 'function') {
+        try { await this.dateStore.writeServerReport(authoritativeDate, effectiveServerMode) } catch { /* remote success is authoritative */ }
+      }
       return true
     }).finally(() => {
       this.inFlight = null
@@ -243,7 +330,17 @@ export class DailyUsageService {
     return this.inFlight
   }
 
-  async performReport() {
+  async reportServerConfirmed(serverMode = null) {
+    if (this.runtimeMode !== 'packaged' || !isDailyUsageConfigured(this.config)) return false
+    const targetMode = normalizeDailyUsageServerMode(serverMode) || this.resolveConfirmedServerMode()
+    if (!targetMode) return false
+    if (this.inFlight) {
+      await this.inFlight.catch(() => false)
+    }
+    return this.report({ forceServerMode: targetMode })
+  }
+
+  async performReport(payload = this.buildPayload()) {
     const controller = new AbortController()
     let timeout = null
     const timeoutResult = new Promise((resolve, reject) => {
@@ -254,13 +351,13 @@ export class DailyUsageService {
       timeout?.unref?.()
     })
     try {
-      return await Promise.race([this.performReportAttempt(controller.signal), timeoutResult])
+      return await Promise.race([this.performReportAttempt(controller.signal, payload), timeoutResult])
     } finally {
       if (timeout !== null) this.timers.clearTimeout(timeout)
     }
   }
 
-  async performReportAttempt(signal) {
+  async performReportAttempt(signal, payload = this.buildPayload()) {
     let session
     try {
       session = await this.auth.getSession({ signal })
@@ -269,7 +366,7 @@ export class DailyUsageService {
       throw error
     }
     if (signal.aborted) throw new DailyUsageError('DAILY_USAGE_TIMEOUT')
-    let response = await this.send(session, signal)
+    let response = await this.send(session, signal, payload)
     if (response.status === 401) {
       this.auth.invalidate()
       try {
@@ -279,26 +376,23 @@ export class DailyUsageService {
         throw error
       }
       if (signal.aborted) throw new DailyUsageError('DAILY_USAGE_TIMEOUT')
-      response = await this.send(session, signal)
+      response = await this.send(session, signal, payload)
     }
     if (!response.ok) throw new DailyUsageError(await safeResponseCode(response), response.status)
     return { serverDate: await extractServerDate(response) }
   }
 
-  buildPayload() {
-    if (typeof this.getServerMode !== 'function') return this.payload
-    try {
-      const serverMode = String(this.getServerMode() || '').trim().toLowerCase()
-      if (serverMode === 'cn' || serverMode === 'international') {
-        return { ...this.payload, server_mode: serverMode }
-      }
-    } catch {
-      // 忽略区服读取异常，回退默认载荷
+  buildPayload(explicitServerMode = undefined) {
+    const serverMode = explicitServerMode !== undefined
+      ? normalizeDailyUsageServerMode(explicitServerMode)
+      : this.resolveConfirmedServerMode()
+    if (serverMode) {
+      return { ...this.payload, server_mode: serverMode }
     }
     return this.payload
   }
 
-  send(session, signal) {
+  send(session, signal, payload = this.buildPayload()) {
     return this.fetch(
       feedbackApiUrl(this.config, '/usage'),
       {
@@ -309,7 +403,7 @@ export class DailyUsageService {
           Authorization: `Bearer ${session.accessToken}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(this.buildPayload())
+        body: JSON.stringify(payload)
       }
     )
   }

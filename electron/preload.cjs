@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
   },
   serverContext: ipcRenderer.sendSync?.('server-mode:context'),
+  confirmServerMode: () => ipcRenderer.invoke('server-mode:confirm'),
   switchServerMode: id => ipcRenderer.invoke('server-mode:switch', id),
   getPobLauncherState: () => ipcRenderer.invoke('pob-launcher:state'),
   setPobLauncherDirectory: directory => ipcRenderer.invoke('pob-launcher:directory', directory),
@@ -596,6 +597,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closePriceCheckOverlay: () => ipcRenderer.invoke('price-check-overlay-close'),
   openPriceCheckOfficial: () => ipcRenderer.invoke('price-check-open-official'),
   travelPriceCheckToHideout: (payload) => ipcRenderer.invoke('price-check-travel-to-hideout', payload),
+  retryPriceCheckCapture: () => ipcRenderer.invoke('price-check-retry-capture'),
+  openPriceCheckMainRoute: (target) => ipcRenderer.invoke('price-check-open-main-route', String(target || '')),
+  onPriceCheckNavigateMain: (callback) => {
+    const listener = (_event, route) => callback(route)
+    ipcRenderer.on('price-check:navigate-main', listener)
+    return () => ipcRenderer.removeListener('price-check:navigate-main', listener)
+  },
   onPriceCheckOverlayState: (callback) => {
     const listener = (_event, data, presentation) => callback(data, presentation)
     ipcRenderer.on('price-check-overlay-state', listener)

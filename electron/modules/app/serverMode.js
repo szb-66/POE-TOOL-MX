@@ -5,9 +5,39 @@ import { runStrictCleanup, StrictCleanupTimeoutError } from '../lifecycle/strict
 
 const CLEANUP_TIMEOUT_MS = 15_000
 const TEARDOWN_FAILED_MESSAGE = '资源关闭失败，服务器模式未更改。请退出并重新打开助手后再切换'
+const LEGACY_PROFILE_MARKERS = Object.freeze([
+  'client-events-settings.json',
+  'game-window-titles.json',
+  'interface-titles.json',
+  'price-check-selection-habits.json',
+  'window-state.json',
+  'installed-update.json',
+  'servers',
+  'crafting',
+  'templates'
+])
+
+function detectLegacyUserProfile(userDataPath) {
+  if (!userDataPath || typeof userDataPath !== 'string') return false
+  try {
+    for (const marker of LEGACY_PROFILE_MARKERS) {
+      if (fs.existsSync(path.join(userDataPath, marker))) return true
+    }
+    const feedbackDir = path.join(userDataPath, 'feedback')
+    if (fs.existsSync(feedbackDir)) {
+      const entries = fs.readdirSync(feedbackDir)
+      if (entries.some(name => name.startsWith('daily-usage-date-') || name.startsWith('onboarding-telemetry-state-'))) {
+        return true
+      }
+    }
+  } catch {
+    /* 忽略文件系统读取异常，按未确认处理 */
+  }
+  return false
+}
 
 export class ServerModeController {
-  constructor({ userDataPath, cleanup, prepareCleanup, finalizeCleanup, restart, verificationFeatures = [] }) {
+  constructor({ userDataPath, cleanup, prepareCleanup, finalizeCleanup, restart, verificationFeatures = [], hasLegacyProfile = null }) {
     this.file = path.join(userDataPath, 'server-mode.json')
     this.root = userDataPath
     this.cleanup = cleanup
@@ -19,13 +49,32 @@ export class ServerModeController {
     this.teardownState = 'idle'
     this.verificationFeatures = verificationFeatures
     this.mode = 'cn'
-    try { this.mode = requireServerId(JSON.parse(fs.readFileSync(this.file, 'utf8')).server) } catch { /* 默认国服，绝不恢复其他来源 */ }
+    this.confirmed = false
+    try {
+      this.mode = requireServerId(JSON.parse(fs.readFileSync(this.file, 'utf8')).server)
+      this.confirmed = true
+    } catch {
+      /* 默认国服，绝不恢复其他来源；仅在检测到老用户历史配置痕迹时视为已确认，避免老用户升级误判 */
+      const legacy = typeof hasLegacyProfile === 'function'
+        ? Boolean(hasLegacyProfile(userDataPath))
+        : (typeof hasLegacyProfile === 'boolean' ? hasLegacyProfile : detectLegacyUserProfile(userDataPath))
+      this.confirmed = legacy
+    }
   }
   get server() { return getServer(this.mode) }
   get context() { return serverContext(this.mode, { verificationFeatures: this.verificationFeatures }) }
   get restartRequired() { return this.teardownState !== 'idle' }
   get switching() { return this.switchInProgress || this.stopPending || this.restartRequired }
+  isServerConfirmed() { return Boolean(this.confirmed) }
   dataPath(...parts) { return path.join(this.root, ...(this.mode === 'cn' ? [] : ['servers', this.mode]), ...parts) }
+
+  confirmCurrent() {
+    fs.mkdirSync(this.root, { recursive: true })
+    fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: this.mode }))
+    fs.renameSync(`${this.file}.next`, this.file)
+    this.confirmed = true
+    return { success: true, server: this.mode, confirmed: true }
+  }
 
   async stopTasks() {
     this.stopPending = true
@@ -67,6 +116,7 @@ export class ServerModeController {
       fs.mkdirSync(this.root, { recursive: true })
       fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: id }))
       fs.renameSync(`${this.file}.next`, this.file)
+      this.confirmed = true
       written = true
       await this.restart()
       this.teardownState = 'restarting'

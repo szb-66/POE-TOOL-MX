@@ -144,6 +144,14 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     visible.value = true
   }
 
+  function confirmServerModeInMain() {
+    try {
+      void globalThis.window?.electronAPI?.confirmServerMode?.()?.catch?.(() => {})
+    } catch {
+      /* 非桌面环境或测试环境忽略 */
+    }
+  }
+
   function skipOnboarding(storage = safeLocalStorage()) {
     visible.value = false
     if (!completed.value) {
@@ -153,6 +161,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
         skippedReason: 'user-skipped',
         selectedPackIds: []
       }, storage)
+      confirmServerModeInMain()
     }
   }
 
@@ -176,6 +185,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
       skippedReason: 'completed',
       selectedPackIds: []
     }, storage, { serverIds })
+    confirmServerModeInMain()
     recordOnboardingCompleted()
     visible.value = false
     manualOpen.value = false

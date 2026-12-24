@@ -8,6 +8,8 @@
  *  - 游戏离开前台、进入快捷键录制、修改配置或应用退出时自动取消待执行重试，防止陈旧回调污染状态
  */
 
+import { isDefaultShortcutAccelerator } from '../onboardingTelemetry/shortcutRegistration.js'
+
 function normalizeFailureDetails(result = {}) {
   if (Array.isArray(result?.failedDetails) && result.failedDetails.length > 0) {
     return result.failedDetails
@@ -79,6 +81,17 @@ export function createShortcutFailureTracker({
         recordedTelemetry = true
       } catch {
         /* ignore telemetry failure */
+      }
+      for (const item of newTelemetryDetails) {
+        try {
+          onboardingTelemetry?.recordShortcutRegistrationFailure?.({
+            featureKey: item.key,
+            reason: item.reason,
+            isDefaultKey: isDefaultShortcutAccelerator(item.key, item.accelerator)
+          })
+        } catch {
+          /* ignore telemetry failure */
+        }
       }
     }
 

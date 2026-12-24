@@ -32,12 +32,17 @@
             class="server-card"
             :disabled="switchingServer || submitting"
             :class="{ 'is-selected': selectedServerId === option.id }"
-            @click="selectedServerId = option.id"
+            @click="selectServerOption(option.id)"
           >
             <div class="server-card-head">
               <span class="server-name">{{ option.title }}</span>
-              <span v-if="currentServer.id === option.id" class="server-tag is-current">当前区服</span>
-              <span v-else-if="selectedServerId === option.id" class="server-tag is-switch">将切换</span>
+              <span class="server-tags">
+                <span v-if="detectedRunningServerId === option.id" class="server-tag is-running">
+                  <span class="server-tag-dot" aria-hidden="true" />检测到正在运行
+                </span>
+                <span v-if="currentServer.id === option.id" class="server-tag is-current">当前区服</span>
+                <span v-else-if="selectedServerId === option.id" class="server-tag is-switch">将切换</span>
+              </span>
             </div>
             <p class="server-desc">{{ option.description }}</p>
             <ul class="server-highlights">
@@ -86,6 +91,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { currentServer } from '@/utils/serverContext.js'
+import { useServerMismatchStore } from '@/stores/serverMismatch'
 import { useOnboardingStore } from './onboardingStore.js'
 
 const SERVER_OPTIONS = Object.freeze([
@@ -111,18 +117,49 @@ const SERVER_OPTIONS = Object.freeze([
 
 const router = useRouter()
 const onboardingStore = useOnboardingStore()
+const serverMismatchStore = useServerMismatchStore()
 
 const desktop = Boolean(window.electronAPI)
 const selectedServerId = ref(currentServer.id)
+const userPickedServer = ref(false)
 const switchingServer = ref(false)
 const submitting = ref(false)
+
+const detectedRunningServerId = computed(() => {
+  if (serverMismatchStore.mismatch && (serverMismatchStore.detectedServerId === 'international' || serverMismatchStore.detectedServerId === 'cn')) {
+    return serverMismatchStore.detectedServerId
+  }
+  return ''
+})
 
 const needsServerSwitch = computed(() => selectedServerId.value !== currentServer.id)
 const selectedServerLabel = computed(() => selectedServerId.value === 'international' ? '国际服' : '国服')
 
+function selectServerOption(id) {
+  userPickedServer.value = true
+  selectedServerId.value = id
+}
+
+function applyInitialServerSelection() {
+  if (detectedRunningServerId.value) {
+    selectedServerId.value = detectedRunningServerId.value
+    return
+  }
+  selectedServerId.value = currentServer.id
+}
+
 watch(() => onboardingStore.visible, (open) => {
   if (!open) return
-  selectedServerId.value = currentServer.id
+  userPickedServer.value = false
+  applyInitialServerSelection()
+  if (desktop && !detectedRunningServerId.value) {
+    void serverMismatchStore.refresh()
+  }
+})
+
+watch(detectedRunningServerId, (detectedId) => {
+  if (!onboardingStore.visible || userPickedServer.value || !detectedId) return
+  selectedServerId.value = detectedId
 })
 
 async function handleSwitchServer() {
@@ -266,12 +303,29 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 
+.server-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
 .server-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
   border: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
   color: var(--text-secondary);
+
+  &.is-running {
+    color: var(--text-primary);
+    border-color: var(--border-base);
+  }
 
   &.is-current {
     border-color: color-mix(in srgb, var(--brand-color) 45%, transparent);
@@ -280,10 +334,17 @@ onUnmounted(() => {
   }
 
   &.is-switch {
-    border-color: color-mix(in srgb, var(--warning-color) 55%, transparent);
+    border-color: var(--border-base);
     color: var(--warning-color);
-    background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   }
+}
+
+.server-tag-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-success);
+  flex-shrink: 0;
 }
 
 .server-desc {
@@ -304,11 +365,11 @@ onUnmounted(() => {
   margin-top: 12px;
   padding: 10px 12px;
   border-radius: var(--border-radius-sm);
-  border: 1px solid color-mix(in srgb, var(--warning-color) 45%, var(--border-base));
-  background: color-mix(in srgb, var(--warning-color) 10%, var(--surface-2, var(--bg-secondary)));
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--bg-secondary));
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-primary);
+  color: var(--text-regular);
 }
 
 .wizard-footer {

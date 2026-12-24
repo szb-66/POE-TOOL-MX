@@ -35,12 +35,24 @@ export function registerStashTabHandlers(python, window, fileWatcher, { onboardi
       if (!config.rootRegion) return { success: false, error: '请先框选根目录仓库列表区域' }
       const result = await runStashTabSelector({ python, fileWatcher, mode: 'preview', config })
       if (result?.success === false && shouldRecordStashTabOcrFailure(result)) {
-        try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+        try {
+          if (typeof onboardingTelemetry?.recordOcrFailure === 'function') {
+            onboardingTelemetry.recordOcrFailure('stashTabs', result?.code || 'ocr_failed')
+          } else {
+            onboardingTelemetry?.recordError?.('OCR_FAILED')
+          }
+        } catch { /* ignore telemetry failure */ }
       }
       return result
     } catch (error) {
       if (shouldRecordStashTabOcrFailure(error)) {
-        try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+        try {
+          if (typeof onboardingTelemetry?.recordOcrFailure === 'function') {
+            onboardingTelemetry.recordOcrFailure('stashTabs', error?.code || 'ocr_failed')
+          } else {
+            onboardingTelemetry?.recordError?.('OCR_FAILED')
+          }
+        } catch { /* ignore telemetry failure */ }
       }
       return { success: false, error: error.message || String(error) }
     }

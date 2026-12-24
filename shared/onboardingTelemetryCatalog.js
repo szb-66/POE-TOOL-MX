@@ -36,6 +36,15 @@ export const ONBOARDING_DISPLAY_MODES = Object.freeze([
 
 export const ALLOWED_ONBOARDING_DISPLAY_MODES = new Set(ONBOARDING_DISPLAY_MODES)
 
+export const ONBOARDING_CLIENT_KINDS = Object.freeze([
+  'wegame_cn',
+  'steam',
+  'standalone',
+  'unknown'
+])
+
+export const ALLOWED_ONBOARDING_CLIENT_KINDS = new Set(ONBOARDING_CLIENT_KINDS)
+
 export const MAX_DAILY_ONBOARDING_ERROR_COUNT = 100_000
 
 const RESOLUTION_PATTERN = /^\d{3,5}x\d{3,5}$/
@@ -69,6 +78,11 @@ export function normalizeOnboardingDisplayMode(mode) {
   if (ALLOWED_ONBOARDING_DISPLAY_MODES.has(normalized)) return normalized
   if (normalized === 'exclusive') return 'fullscreen'
   return 'unknown'
+}
+
+export function normalizeOnboardingClientKind(kind) {
+  const normalized = String(kind || '').trim().toLowerCase()
+  return ALLOWED_ONBOARDING_CLIENT_KINDS.has(normalized) ? normalized : 'unknown'
 }
 
 export function normalizeScreenResolution(value) {

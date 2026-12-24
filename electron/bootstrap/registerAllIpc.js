@@ -100,11 +100,13 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     broker: services.elevatedAutomation,
     shortcuts: shortcutManager,
     showToast: payload => services.mechanicFeedbackOverlay?.showGameNotice?.(payload),
+    onElevationBlocked: reason => services.onboardingTelemetryService?.recordElevationBlocked?.('elevatedHotkeyEnsurer', reason),
     isShuttingDown: () => Boolean(lifecycle?.isShuttingDown?.())
   })
 
   return registerIpcHandlers({
     server: serverMode.server,
+    isServerConfirmed: () => serverMode.isServerConfirmed(),
     templateDir: serverMode.dataPath('templates'),
     localizationRuntime: services.localizationRuntime,
     stashValuation: services.stashValuationService,

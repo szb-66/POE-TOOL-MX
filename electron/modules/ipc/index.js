@@ -132,6 +132,7 @@ export function registerIpcHandlers(dependencies) {
   registerClipboardHandlers()
   const system = registerSystemHandlers(python, gameWindowTitles, diagnostics, startupDiagnostics, failureEvidence, {
     server: dependencies.server,
+    isServerConfirmed: dependencies.isServerConfirmed,
     getMainWindow,
     diagnosticProviders: dependencies.diagnosticProviders,
     pythonLogBuffer: dependencies.pythonLogBuffer,
@@ -147,7 +148,13 @@ export function registerIpcHandlers(dependencies) {
   if (applicationUpdate) registerApplicationUpdateHandlers(applicationUpdate, getMainWindow)
   if (crafting) registerCraftingHandlers(crafting)
   if (chaosRecipe) registerChaosRecipeHandlers(chaosRecipe, window, { interfaceDetection, automationLock, featureUsage, onboardingTelemetry })
-  if (priceCheck) registerPriceCheckHandlers(priceCheck, { feedback, buildDiagnostics: system?.buildSnapshot, featureUsage })
+  if (priceCheck) registerPriceCheckHandlers(priceCheck, {
+    feedback,
+    buildDiagnostics: system?.buildSnapshot,
+    featureUsage,
+    windowActivation,
+    getMainWindow
+  })
   if (clientEvents) registerClientEventsHandlers(clientEvents)
   if (mapTracker) registerMapTrackerHandlers(mapTracker, { getMainWindow, overlay: mapTrackerOverlay, windowApi: window })
   if (poeCnAccount) registerPoeCnAccountHandlers(poeCnAccount, window)

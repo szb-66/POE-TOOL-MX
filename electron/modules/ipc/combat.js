@@ -563,7 +563,14 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         ...(elevatedAutomation ? { elevatedAutomation } : {}),
         onStatus: payload => {
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
-            try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+            try {
+              const reason = payload?.errorCode || payload?.stopCode || 'ocr_failed'
+              if (typeof onboardingTelemetry?.recordOcrFailure === 'function') {
+                onboardingTelemetry.recordOcrFailure('mechanicRoller', reason)
+              } else {
+                onboardingTelemetry?.recordError?.('OCR_FAILED')
+              }
+            } catch { /* ignore telemetry failure */ }
           }
           if (payload?.event === 'affix_patch_hint' && payload.affixPatchHint) {
             try { affixPatch?.reportRuntimeOcrGreenMask?.(payload.affixPatchHint) } catch { /* ignore affix patch attribution failure */ }

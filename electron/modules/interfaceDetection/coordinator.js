@@ -116,12 +116,14 @@ function stableConfig(config = {}) {
 }
 
 export class InterfaceDetectionCoordinator {
-  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null, initialReconcileDelayMs = 0 } = {}) {
+  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null, initialReconcileDelayMs = 0, onOcrFailed = null } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.logger = logger
     this.pythonLogBuffer = pythonLogBuffer
     this.initialReconcileDelayMs = Math.max(0, Number(initialReconcileDelayMs) || 0)
+    this.onOcrFailed = typeof onOcrFailed === 'function' ? onOcrFailed : null
+    this.consecutiveDetectionFailures = 0
     this.childDiagnostics = new WeakMap()
     this.child = null
     this.startingChild = null
@@ -500,6 +502,9 @@ export class InterfaceDetectionCoordinator {
       if (this.child !== child) return
       if (childFingerprint !== stableConfig(this.effectiveConfig())) return
       if (event.event === 'detection-state') {
+        if (event.ready || event.inventoryReady || event.stashReady || event.foreground) {
+          this.consecutiveDetectionFailures = 0
+        }
         this.publish({
           running: true,
           reloading: false,
@@ -535,9 +540,16 @@ export class InterfaceDetectionCoordinator {
           reasonCode: 'detection_error_reported',
           message: `failureCode=${event.failureCode || ''} ${terminalReason}`
         })
+        const failureCode = String(event.failureCode || '')
+        if (failureCode && !/ELEVATION|CANCEL/i.test(failureCode)) {
+          this.consecutiveDetectionFailures += 1
+          if (this.consecutiveDetectionFailures >= 2) {
+            try { this.onOcrFailed?.(failureCode) } catch { /* ignore telemetry failure */ }
+          }
+        }
         this.publish({
           reason: terminalReason,
-          failureCode: String(event.failureCode || ''),
+          failureCode,
           configurationIssueId: String(event.configurationIssueId || '')
         })
       }
@@ -566,6 +578,10 @@ export class InterfaceDetectionCoordinator {
       this.child = null
       const reason = code === 0 ? 'process-ended' : (terminalReason || describeDetectionExit({ code, stderr, spawnError }))
       if (code !== 0) {
+        this.consecutiveDetectionFailures += 1
+        if (this.consecutiveDetectionFailures >= 2) {
+          try { this.onOcrFailed?.(Number.isFinite(code) ? `exit_code_${code}` : 'detection_process_failed') } catch { /* ignore telemetry failure */ }
+        }
         try {
           ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.(
             'interface-detection',

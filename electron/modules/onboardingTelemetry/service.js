@@ -8,12 +8,14 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isValidFeatureId } from '../../../shared/featureUsageCatalog.js'
 import {
+  ALLOWED_ONBOARDING_CLIENT_KINDS,
   ALLOWED_ONBOARDING_DISPLAY_MODES,
   ALLOWED_ONBOARDING_ERROR_CODES,
   ALLOWED_ONBOARDING_MILESTONE_EVENTS,
   MAX_DAILY_ONBOARDING_ERROR_COUNT,
   isValidOnboardingErrorCode,
   isValidOnboardingMilestoneEvent,
+  normalizeOnboardingClientKind,
   normalizeOnboardingDisplayMode,
   normalizeOnboardingGameLanguage,
   normalizeScreenResolution
@@ -21,6 +23,8 @@ import {
 import { beijingDate } from '../dailyUsage/service.js'
 import { isShortcutTriggerReason, sanitizeShortcutTriggerEvent } from './shortcutTrigger.js'
 import { detectionFeature, probeGameDetection, sanitizeDetectionEvent } from './gameDetection.js'
+import { sanitizePriceCheckFailureEvent } from './priceCheckFailure.js'
+import { sanitizeShortcutRegistrationEvent } from './shortcutRegistration.js'
 import {
   FEEDBACK_CONFIG,
   FEEDBACK_SERVICE_ID,
@@ -44,6 +48,24 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 30 * 60_000
 const MAX_QUEUED_EVENTS = 1000
 const MAX_EVENT_BATCH = 50
 const MAX_BODY_BYTES = 32 * 1024
+const MAX_SAFE_BODY_BYTES = 30 * 1024
+const DEFAULT_PRICE_CHECK_FAILURE_THROTTLE_MS = 5_000
+const DEFAULT_OCR_COOLDOWN_MS = 60_000
+const DEFAULT_OCR_MAX_PER_MODULE_PER_SESSION = 10
+const CANCELLED_ELEVATION_REASONS = new Set([
+  'elevation_cancelled',
+  'user_cancelled',
+  'uac_cancelled',
+  'uac_cancelled_for_pid',
+  'cancelled',
+  'canceled'
+])
+const EVENT_RECEIPT_KEYS = Object.freeze({
+  game_detection_events: 'acceptedGameDetectionEventIds',
+  shortcut_trigger_events: 'acceptedShortcutTriggerEventIds',
+  price_check_failure_events: 'acceptedPriceCheckFailureEventIds',
+  shortcut_registration_events: 'acceptedShortcutRegistrationEventIds'
+})
 
 function eventQueue(items, sanitize = sanitizeDetectionEvent) {
   const queue = new Map()
@@ -141,12 +163,17 @@ function sanitizeStoredEnvSnapshot(raw) {
   const displayMode = rawDisplayMode !== undefined && rawDisplayMode !== null && String(rawDisplayMode).trim()
     ? normalizeOnboardingDisplayMode(rawDisplayMode)
     : null
-  if (!screenResolution && !gameLanguage && isAdmin === null && !displayMode) return null
+  const rawClientKind = raw.client_kind ?? raw.clientKind
+  const clientKind = rawClientKind !== undefined && rawClientKind !== null && String(rawClientKind).trim()
+    ? normalizeOnboardingClientKind(rawClientKind)
+    : null
+  if (!screenResolution && !gameLanguage && isAdmin === null && !displayMode && !clientKind) return null
   return {
     screen_resolution: screenResolution,
     game_language: gameLanguage,
     is_admin: isAdmin,
-    display_mode: displayMode
+    display_mode: displayMode,
+    client_kind: clientKind
   }
 }
 
@@ -156,7 +183,8 @@ function hasReportableEnvSnapshot(env) {
     normalizeScreenResolution(env.screen_resolution) ||
     normalizeOnboardingGameLanguage(env.game_language) ||
     typeof env.is_admin === 'boolean' ||
-    (ALLOWED_ONBOARDING_DISPLAY_MODES.has(env.display_mode) && env.display_mode !== 'unknown')
+    (ALLOWED_ONBOARDING_DISPLAY_MODES.has(env.display_mode) && env.display_mode !== 'unknown') ||
+    (ALLOWED_ONBOARDING_CLIENT_KINDS.has(env.client_kind) && env.client_kind !== 'unknown')
   )
 }
 
@@ -169,6 +197,9 @@ function buildEnvPayload(env) {
   const gameLanguage = normalizeOnboardingGameLanguage(env?.game_language)
   if (gameLanguage) payload.game_language = gameLanguage
   payload.is_admin = typeof env?.is_admin === 'boolean' ? env.is_admin : null
+  if (ALLOWED_ONBOARDING_CLIENT_KINDS.has(env?.client_kind) && env.client_kind !== 'unknown') {
+    payload.client_kind = env.client_kind
+  }
   return payload
 }
 
@@ -177,7 +208,9 @@ function computeEnvSignature(clientVersion, env) {
   const gameLanguage = normalizeOnboardingGameLanguage(env?.game_language)
   const adminPart = typeof env?.is_admin === 'boolean' ? String(env.is_admin) : 'unknown'
   const displayMode = ALLOWED_ONBOARDING_DISPLAY_MODES.has(env?.display_mode) ? env.display_mode : 'unknown'
-  return `${String(clientVersion || '')}|${screenResolution}|${gameLanguage}|${adminPart}|${displayMode}`
+  const base = `${String(clientVersion || '')}|${screenResolution}|${gameLanguage}|${adminPart}|${displayMode}`
+  const clientKind = ALLOWED_ONBOARDING_CLIENT_KINDS.has(env?.client_kind) ? env.client_kind : 'unknown'
+  return clientKind !== 'unknown' ? `${base}|${clientKind}` : base
 }
 
 export function onboardingRetentionCutoffDate(now = Date.now(), retentionDays = DEFAULT_RETENTION_DAYS) {
@@ -199,6 +232,8 @@ export class OnboardingTelemetryStateStore {
       errors: new Map(),
       gameDetectionEvents: new Map(),
       shortcutTriggerEvents: new Map(),
+      priceCheckFailureEvents: new Map(),
+      shortcutRegistrationEvents: new Map(),
       env: { current: null, lastReportedDate: null, lastReportedSignature: null }
     }
     try {
@@ -249,6 +284,8 @@ export class OnboardingTelemetryStateStore {
         errors,
         shortcutTriggerEvents: eventQueue(Array.isArray(parsed.shortcutTriggerEvents) ? parsed.shortcutTriggerEvents : [], sanitizeShortcutTriggerEvent),
         gameDetectionEvents: eventQueue(Array.isArray(parsed.gameDetectionEvents) ? parsed.gameDetectionEvents : []),
+        priceCheckFailureEvents: eventQueue(Array.isArray(parsed.priceCheckFailureEvents) ? parsed.priceCheckFailureEvents : [], sanitizePriceCheckFailureEvent),
+        shortcutRegistrationEvents: eventQueue(Array.isArray(parsed.shortcutRegistrationEvents) ? parsed.shortcutRegistrationEvents : [], sanitizeShortcutRegistrationEvent),
         env: {
           current: sanitizeStoredEnvSnapshot(rawEnv.current),
           lastReportedDate,
@@ -260,7 +297,15 @@ export class OnboardingTelemetryStateStore {
     }
   }
 
-  async write({ milestones, errors, env, gameDetectionEvents = new Map(), shortcutTriggerEvents = new Map() } = {}) {
+  async write({
+    milestones,
+    errors,
+    env,
+    gameDetectionEvents = new Map(),
+    shortcutTriggerEvents = new Map(),
+    priceCheckFailureEvents = new Map(),
+    shortcutRegistrationEvents = new Map()
+  } = {}) {
     const serializedMilestones = {}
     const milestoneIterable = milestones instanceof Map
       ? milestones.values()
@@ -297,6 +342,8 @@ export class OnboardingTelemetryStateStore {
         errors: serializedErrors,
         shortcutTriggerEvents: [...eventQueue(shortcutTriggerEvents.values(), sanitizeShortcutTriggerEvent).values()],
         gameDetectionEvents: [...eventQueue(gameDetectionEvents.values()).values()],
+        priceCheckFailureEvents: [...eventQueue(priceCheckFailureEvents.values(), sanitizePriceCheckFailureEvent).values()],
+        shortcutRegistrationEvents: [...eventQueue(shortcutRegistrationEvents.values(), sanitizeShortcutRegistrationEvent).values()],
         env: {
           current: sanitizedEnvCurrent,
           lastReportedDate,
@@ -336,7 +383,10 @@ export class OnboardingTelemetryService {
     maxErrorBatchSize = DEFAULT_MAX_ERROR_BATCH_SIZE,
     retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
     retryMaxDelayMs = DEFAULT_RETRY_MAX_DELAY_MS,
-    retentionDays = DEFAULT_RETENTION_DAYS
+    retentionDays = DEFAULT_RETENTION_DAYS,
+    priceCheckFailureThrottleMs = DEFAULT_PRICE_CHECK_FAILURE_THROTTLE_MS,
+    ocrCooldownMs = DEFAULT_OCR_COOLDOWN_MS,
+    ocrMaxPerModulePerSession = DEFAULT_OCR_MAX_PER_MODULE_PER_SESSION
   }) {
     this.config = config
     this.auth = auth
@@ -358,11 +408,20 @@ export class OnboardingTelemetryService {
     this.retryBaseDelayMs = positiveNumber(retryBaseDelayMs, DEFAULT_RETRY_BASE_DELAY_MS)
     this.retryMaxDelayMs = Math.max(this.retryBaseDelayMs, positiveNumber(retryMaxDelayMs, DEFAULT_RETRY_MAX_DELAY_MS))
     this.retentionDays = Math.max(1, Math.trunc(Number(retentionDays) || DEFAULT_RETENTION_DAYS))
+    this.priceCheckFailureThrottleMs = nonNegativeNumber(priceCheckFailureThrottleMs, DEFAULT_PRICE_CHECK_FAILURE_THROTTLE_MS)
+    this.ocrCooldownMs = nonNegativeNumber(ocrCooldownMs, DEFAULT_OCR_COOLDOWN_MS)
+    this.ocrMaxPerModulePerSession = Math.max(1, Math.trunc(Number(ocrMaxPerModulePerSession) || DEFAULT_OCR_MAX_PER_MODULE_PER_SESSION))
 
     this.milestones = new Map()
     this.errors = new Map()
     this.gameDetectionEvents = new Map()
     this.shortcutTriggerEvents = new Map()
+    this.priceCheckFailureEvents = new Map()
+    this.shortcutRegistrationEvents = new Map()
+    this.priceCheckFailureLastAt = new Map()
+    this.ocrModuleLastAt = new Map()
+    this.ocrModuleSessionCounts = new Map()
+    this.reportedElevationBlocked = new Set()
     this.detectionProbe = detectionProbe
     this.probing = new Set()
     this.probeQueue = []
@@ -371,13 +430,16 @@ export class OnboardingTelemetryService {
     this.extensionRetries = {
       game_detection_events: { timer: null, at: 0, failures: 0 },
       shortcut_trigger_events: { timer: null, at: 0, failures: 0 },
+      price_check_failure_events: { timer: null, at: 0, failures: 0 },
+      shortcut_registration_events: { timer: null, at: 0, failures: 0 },
       triggerCounts: { timer: null, at: 0, failures: 0 }
     }
     this.envCurrent = {
       screen_resolution: '',
       game_language: '',
       is_admin: null,
-      display_mode: 'unknown'
+      display_mode: 'unknown',
+      client_kind: 'unknown'
     }
     this.envLastReportedDate = null
     this.envLastReportedSignature = null
@@ -463,6 +525,18 @@ export class OnboardingTelemetryService {
             ])
           }
 
+          if (diskState?.priceCheckFailureEvents instanceof Map) {
+            this.priceCheckFailureEvents = eventQueue([
+              ...diskState.priceCheckFailureEvents.values(), ...this.priceCheckFailureEvents.values()
+            ], sanitizePriceCheckFailureEvent)
+          }
+
+          if (diskState?.shortcutRegistrationEvents instanceof Map) {
+            this.shortcutRegistrationEvents = eventQueue([
+              ...diskState.shortcutRegistrationEvents.values(), ...this.shortcutRegistrationEvents.values()
+            ], sanitizeShortcutRegistrationEvent)
+          }
+
           if (diskState?.env) {
             if (!this.envLastReportedDate && diskState.env.lastReportedDate) {
               this.envLastReportedDate = diskState.env.lastReportedDate
@@ -483,6 +557,9 @@ export class OnboardingTelemetryService {
               }
               if (this.envCurrent.display_mode === 'unknown' && diskCurrent.display_mode && diskCurrent.display_mode !== 'unknown') {
                 this.envCurrent.display_mode = diskCurrent.display_mode
+              }
+              if (this.envCurrent.client_kind === 'unknown' && diskCurrent.client_kind && diskCurrent.client_kind !== 'unknown') {
+                this.envCurrent.client_kind = diskCurrent.client_kind
               }
             }
           }
@@ -545,6 +622,78 @@ export class OnboardingTelemetryService {
     if (!event) return false
     this.shortcutTriggerEvents.set(event.event_id, event)
     return true
+  }
+
+  recordPriceCheckFailure({ serverMode = 'cn', stage = 'unknown', reason = 'unknown' } = {}) {
+    if (!this.isEnabled()) return false
+    if (this.priceCheckFailureEvents.size >= MAX_QUEUED_EVENTS) return false
+    const nowMs = this.now()
+    const event = sanitizePriceCheckFailureEvent({
+      event_id: randomUUID(),
+      occurred_at: new Date(nowMs).toISOString(),
+      client_version: this.clientVersion,
+      server_mode: serverMode,
+      stage,
+      reason
+    })
+    if (!event) return false
+    const throttleKey = `${event.stage}|${event.reason}`
+    const lastAt = this.priceCheckFailureLastAt.get(throttleKey)
+    if (lastAt !== undefined && nowMs - lastAt >= 0 && nowMs - lastAt < this.priceCheckFailureThrottleMs) {
+      return false
+    }
+    this.priceCheckFailureLastAt.set(throttleKey, nowMs)
+    this.priceCheckFailureEvents.set(event.event_id, event)
+    this.stateDirty = true
+    this.schedulePersist()
+    if (this.started) this.scheduleDebounceFlush()
+    return true
+  }
+
+  recordShortcutRegistrationFailure({ featureKey = 'unknown', reason = 'unknown', isDefaultKey = false } = {}) {
+    if (!this.isEnabled()) return false
+    if (this.shortcutRegistrationEvents.size >= MAX_QUEUED_EVENTS) return false
+    const event = sanitizeShortcutRegistrationEvent({
+      event_id: randomUUID(),
+      occurred_at: new Date(this.now()).toISOString(),
+      client_version: this.clientVersion,
+      feature_key: featureKey,
+      reason,
+      is_default_key: Boolean(isDefaultKey)
+    })
+    if (!event) return false
+    this.shortcutRegistrationEvents.set(event.event_id, event)
+    this.stateDirty = true
+    this.schedulePersist()
+    if (this.started) this.scheduleDebounceFlush()
+    return true
+  }
+
+  recordOcrFailure(moduleName = 'unknown', reason = 'ocr_failed') {
+    if (!this.isEnabled()) return false
+    const moduleKey = String(moduleName || 'unknown').trim().toLowerCase() || 'unknown'
+    void reason
+    const count = this.ocrModuleSessionCounts.get(moduleKey) || 0
+    if (count >= this.ocrMaxPerModulePerSession) return false
+    const nowMs = this.now()
+    const lastAt = this.ocrModuleLastAt.get(moduleKey)
+    if (lastAt !== undefined && nowMs - lastAt >= 0 && nowMs - lastAt < this.ocrCooldownMs) {
+      return false
+    }
+    this.ocrModuleLastAt.set(moduleKey, nowMs)
+    this.ocrModuleSessionCounts.set(moduleKey, count + 1)
+    return this.recordError('OCR_FAILED')
+  }
+
+  recordElevationBlocked(source = 'unknown', reason = 'unknown') {
+    if (!this.isEnabled()) return false
+    const normalizedReason = String(reason || 'unknown').trim().toLowerCase() || 'unknown'
+    if (CANCELLED_ELEVATION_REASONS.has(normalizedReason)) return false
+    const normalizedSource = String(source || 'unknown').trim().toLowerCase() || 'unknown'
+    const dedupKey = `${normalizedSource}::${normalizedReason}`
+    if (this.reportedElevationBlocked.has(dedupKey)) return false
+    this.reportedElevationBlocked.add(dedupKey)
+    return this.recordError('ELEVATION_BLOCKED')
   }
 
   recordGameNotDetected(context = {}) {
@@ -611,7 +760,7 @@ export class OnboardingTelemetryService {
     return true
   }
 
-  updateEnv(patch = {}, { preserveKnownDisplayMode = false } = {}) {
+  updateEnv(patch = {}, { preserveKnownDisplayMode = false, preserveKnownClientKind = true } = {}) {
     if (!this.isEnabled()) return false
     if (!patch || typeof patch !== 'object') return false
 
@@ -644,6 +793,16 @@ export class OnboardingTelemetryService {
       const skipUnknownClobber = preserveKnownDisplayMode && normalizedMode === 'unknown' && this.envCurrent.display_mode !== 'unknown'
       if (!skipUnknownClobber && normalizedMode !== this.envCurrent.display_mode) {
         this.envCurrent.display_mode = normalizedMode
+        changed = true
+      }
+    }
+
+    const rawClientKind = patch.client_kind !== undefined ? patch.client_kind : patch.clientKind
+    if (rawClientKind !== undefined && rawClientKind !== null && String(rawClientKind).trim()) {
+      const normalizedKind = normalizeOnboardingClientKind(rawClientKind)
+      const skipUnknownClobber = preserveKnownClientKind && normalizedKind === 'unknown' && this.envCurrent.client_kind !== 'unknown'
+      if (!skipUnknownClobber && normalizedKind !== this.envCurrent.client_kind) {
+        this.envCurrent.client_kind = normalizedKind
         changed = true
       }
     }
@@ -715,17 +874,25 @@ export class OnboardingTelemetryService {
     for (const event of queue.values()) {
       if (this.probing.has(event.event_id)) continue
       bytes += Buffer.byteLength(JSON.stringify(event)) + (batch.length ? 1 : 0)
-      if (bytes >= MAX_BODY_BYTES) break
+      if (bytes >= MAX_SAFE_BODY_BYTES) break
       batch.push(event)
       if (batch.length >= MAX_EVENT_BATCH) break
     }
     return batch
   }
 
+  diagnosticEventQueues() {
+    return [
+      { field: 'game_detection_events', queue: this.gameDetectionEvents },
+      { field: 'shortcut_trigger_events', queue: this.shortcutTriggerEvents },
+      { field: 'price_check_failure_events', queue: this.priceCheckFailureEvents },
+      { field: 'shortcut_registration_events', queue: this.shortcutRegistrationEvents }
+    ]
+  }
+
   hasPendingData(today = beijingDate(this.now())) {
     return (
-      this.pendingEvents('game_detection_events', this.gameDetectionEvents).length > 0 ||
-      this.pendingEvents('shortcut_trigger_events', this.shortcutTriggerEvents).length > 0 ||
+      this.diagnosticEventQueues().some(({ field, queue }) => this.pendingEvents(field, queue).length > 0) ||
       this.getDirtyMilestones().length > 0 ||
       this.getDirtyErrors().length > 0 ||
       this.shouldSendEnv(today)
@@ -817,6 +984,8 @@ export class OnboardingTelemetryService {
             errors: this.errors,
             gameDetectionEvents: this.gameDetectionEvents,
             shortcutTriggerEvents: this.shortcutTriggerEvents,
+            priceCheckFailureEvents: this.priceCheckFailureEvents,
+            shortcutRegistrationEvents: this.shortcutRegistrationEvents,
             env: {
               current: this.envCurrent,
               lastReportedDate: this.envLastReportedDate,
@@ -871,20 +1040,24 @@ export class OnboardingTelemetryService {
 
       if (dirtyMilestones.length === 0 && dirtyErrors.length === 0 && !includeEnv) {
         if (this.stateDirty) await this.persistNow()
-        // 旧接口可能拒绝新字段，单独提交以免阻塞原有里程碑、错误计数和环境数据。
-        let field = 'game_detection_events'
-        let queue = this.gameDetectionEvents
-        let events = this.pendingEvents(field, queue)
-        if (!events.length) {
-          field = 'shortcut_trigger_events'
-          queue = this.shortcutTriggerEvents
-          events = this.pendingEvents(field, queue)
+        // 旧接口可能拒绝新字段，按类别逐批提交（单批 <=50 且严格 <30 KiB），以免阻塞原有流量或超 32 KiB 上限。
+        let field = ''
+        let queue = null
+        let events = []
+        for (const candidate of this.diagnosticEventQueues()) {
+          const batch = this.pendingEvents(candidate.field, candidate.queue)
+          if (batch.length) {
+            field = candidate.field
+            queue = candidate.queue
+            events = batch
+            break
+          }
         }
-        const retry = this.extensionRetries[field]
         if (!events.length) {
           this.retryAttempt = 0
           return syncedAny
         }
+        const retry = this.extensionRetries[field]
         const result = await this.sendBatchWithTimeout({
           milestones: [], errors: [], field, events
         }, timeoutMs)
@@ -1041,8 +1214,8 @@ export class OnboardingTelemetryService {
     if (!batch.events || !response?.ok) return Boolean(response?.ok)
     try {
       const data = await response.json()
-      const ids = batch.field === 'shortcut_trigger_events'
-        ? data?.acceptedShortcutTriggerEventIds : data?.acceptedGameDetectionEventIds
+      const receiptKey = EVENT_RECEIPT_KEYS[batch.field]
+      const ids = receiptKey ? data?.[receiptKey] : null
       if (Array.isArray(ids)) {
         return { acceptedIds: ids.filter(id => typeof id === 'string') }
       }

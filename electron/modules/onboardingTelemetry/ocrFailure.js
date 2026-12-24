@@ -5,7 +5,12 @@
  * Outputs: 布尔值，仅在明确的 OCR 识别阶段失败或识别超时时返回 true。
  */
 
-const MECHANIC_OCR_FAILURE_CODES = new Set(['OCR_FAILED', 'OCR_TIMEOUT'])
+const MECHANIC_OCR_FAILURE_CODES = new Set([
+  'OCR_FAILED',
+  'OCR_TIMEOUT',
+  'OCR_INIT_TIMEOUT',
+  'RAPIDOCR_INIT_TIMEOUT'
+])
 const STASH_TAB_OCR_FAILURE_CODES = new Set(['ocr-failed', 'OCR_FAILED', 'OCR_TIMEOUT'])
 
 const NON_OCR_ELEVATION_CODES = new Set([
@@ -50,6 +55,8 @@ export function shouldRecordMechanicOcrFailure(payload) {
 
   if (MECHANIC_OCR_FAILURE_CODES.has(errorCode)) return true
   if (stopCode === 'ocr_failed') return true
+  const message = String(payload.error || payload.message || '')
+  if (/RapidOCR\s*启动超时|OCR\s*初始化超时/i.test(message)) return true
   return false
 }
 

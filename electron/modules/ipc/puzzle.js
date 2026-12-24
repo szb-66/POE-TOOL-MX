@@ -5,7 +5,13 @@ export function registerPuzzleHandlers(service, { featureUsage = null, onboardin
     if (result?.success === false) {
       const code = String(result?.error?.code || '')
       if (code === 'BORDER_PROBE_FAILED' || /OCR/i.test(code)) {
-        try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+        try {
+          if (typeof onboardingTelemetry?.recordOcrFailure === 'function') {
+            onboardingTelemetry.recordOcrFailure('puzzle', code || 'ocr_failed')
+          } else {
+            onboardingTelemetry?.recordError?.('OCR_FAILED')
+          }
+        } catch { /* ignore telemetry failure */ }
       }
       return result
     }

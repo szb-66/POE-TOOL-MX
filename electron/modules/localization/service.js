@@ -116,7 +116,7 @@ function mapLocalizationDiagnosticStage(phase) {
 }
 
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, now = () => new Date(), ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, now = () => new Date(), ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -130,6 +130,8 @@ export class LocalizationService extends EventEmitter {
     this.diagnosticEvents = diagnosticEvents
     this.onVersionEvent = typeof onVersionEvent === 'function' ? onVersionEvent : null
     this.logger = logger
+    this.featureUsage = featureUsage
+    this.onClientKindDetected = typeof onClientKindDetected === 'function' ? onClientKindDetected : null
     this.now = now
     const startupObjects = new Map()
     this.activeCandidate = serverId === 'international' ? this.downloader.load('active.json', startupObjects) : null
@@ -601,6 +603,9 @@ export class LocalizationService extends EventEmitter {
     })
     this.refreshActiveValidation()
     this.saveSettings()
+    if (clientKind) {
+      try { this.onClientKindDetected?.(clientKind) } catch { /* ignore telemetry failure */ }
+    }
     return this.publish()
   }
   selectedGame(input = {}) {
@@ -626,6 +631,9 @@ export class LocalizationService extends EventEmitter {
     this.state.gameDirectories = { ...this.gameDirectories }
     this.state.preferredMode = this.preferredModes[resolvedKind] ?? null
     this.saveSettings()
+    if (resolvedKind) {
+      try { this.onClientKindDetected?.(resolvedKind) } catch { /* ignore telemetry failure */ }
+    }
     return { ...game, clientKind: resolvedKind }
   }
   helperInput(game, bundle = this.ready || this.active) {
@@ -804,6 +812,7 @@ export class LocalizationService extends EventEmitter {
         update: this.state.update,
         detectionSource: 'apply_scan'
       })
+      try { this.featureUsage?.record?.({ featureId: 'game_localization' }) } catch { /* ignore telemetry failure */ }
       return this.publish({ scan })
     })
   }

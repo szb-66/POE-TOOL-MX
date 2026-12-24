@@ -229,8 +229,25 @@ export function createApplicationLifecycle({
   if (serverMode.mode === 'international') fileWatcher.configureDirectory(serverMode.dataPath('automation'))
   installServerIpcPolicy(ipcMain, serverMode)
   ipcMain.on('server-mode:context', event => { event.returnValue = serverMode.context })
+  ipcMain.handle('server-mode:confirm', (event) => {
+    if (event.sender !== getMainWindow()?.webContents) return { success: false, error: '只允许主窗口确认服务器模式' }
+    try {
+      const result = serverMode.confirmCurrent()
+      void getServices()?.dailyUsageService?.reportServerConfirmed?.(serverMode.mode)?.catch?.(() => {})
+      return result
+    } catch (error) {
+      return { success: false, error: error?.message || '保存区服确认状态失败' }
+    }
+  })
   ipcMain.handle('server-mode:switch', (event, id) => {
-    if (event.sender !== getMainWindow()?.webContents) return { success: false, error: '只允许主窗口切换服务器' }
+    const mainWindow = getMainWindow()
+    const priceCheckOverlayWindow = getServices()?.priceCheckService?.overlay?.window
+    const isMain = mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
+    const isPriceCheckOverlay = priceCheckOverlayWindow && !priceCheckOverlayWindow.isDestroyed() && event.sender === priceCheckOverlayWindow.webContents
+    if (!isMain && !isPriceCheckOverlay) return { success: false, error: '只允许主窗口切换服务器' }
+    if (isPriceCheckOverlay) {
+      try { getServices()?.priceCheckService?.closeOverlay?.('server-switch') } catch { /* ignore overlay close error */ }
+    }
     return serverMode.switchTo(id)
   })
   shortcutManager.setServerInputPolicy(key => serverShortcutAllowed(serverMode.context, key, serverMode.switching))

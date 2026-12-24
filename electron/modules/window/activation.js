@@ -459,7 +459,7 @@ export async function activateWindowsGameWindow({
         return { success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED, target }
       } catch (error) {
         if (error?.code === 'ELEVATION_CANCELLED') {
-          return { success: false, code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH }
+          return { success: false, code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH, uacCancelled: true }
         }
         if (error?.code === 'ELEVATION_BLOCKED_BY_AV') {
           return { success: false, code: WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED }
@@ -539,7 +539,8 @@ export class WindowActivationService {
     activateWindowsGame = activateWindowsGameWindow,
     restoreMainWindow = restoreWindowToForeground,
     restoreWindowsMain = restoreWindowsNativeWindowFocus,
-    onGameNotFound = null
+    onGameNotFound = null,
+    onElevationBlocked = null
   } = {}) {
     this.gameWindowRegistry = gameWindowRegistry
     this.getMainWindow = getMainWindow
@@ -552,6 +553,7 @@ export class WindowActivationService {
     this.restoreMainWindow = restoreMainWindow
     this.restoreWindowsMain = restoreWindowsMain
     this.onGameNotFound = typeof onGameNotFound === 'function' ? onGameNotFound : null
+    this.onElevationBlocked = typeof onElevationBlocked === 'function' ? onElevationBlocked : null
     this.lastFailure = null
   }
 
@@ -602,6 +604,15 @@ export class WindowActivationService {
       }
       if (response.code === WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND) {
         try { this.onGameNotFound?.({ source, pythonPath, processNames }) } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
+      } else if (
+        response.code === WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED
+        || (response.code === WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH && result?.uacCancelled !== true)
+      ) {
+        try {
+          this.onElevationBlocked?.(
+            response.code === WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED ? 'av_blocked' : 'uipi_denied'
+          )
+        } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
       }
     }
     const target = limitedTarget(result?.target)

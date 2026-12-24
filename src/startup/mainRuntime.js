@@ -102,6 +102,9 @@ async function startMainRuntime({ router }) {
   addDisposer(electronApi.system.onGameServerMismatchChanged?.((state) => {
     serverMismatchStore.applyStatus(state)
   }))
+  addDisposer(electronApi.priceCheck.onNavigateMain?.((route) => {
+    if (route && router) void router.push(route)
+  }))
 
   const syncGameWindowState = async ({ force = false, silent = false } = {}) => {
     try {

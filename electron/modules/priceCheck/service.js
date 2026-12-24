@@ -21,6 +21,7 @@ import { createMercenaryWarrantResolver } from './mercenary.js'
 import { createPriceCheckErrorLog } from './errorLog.js'
 import { isClipboardCaptureSentinel } from './clipboardCapture.js'
 import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedbackPolicy.js'
+import { classifyPriceCheckFailure } from '../../../shared/priceCheckFailure.js'
 import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
@@ -759,6 +760,7 @@ export class PriceCheckService {
     distributionWait = waitForDistributionBatch,
     slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
     onTelemetryError = null,
+    onPriceCheckFailure = null,
     isHeavyWarmUpDeferred = null,
     localizationWarmUpDelayMs = 1500,
     localizationWarmUpRetryMs = 500
@@ -769,6 +771,7 @@ export class PriceCheckService {
     this.observationReporter = observationReporter
     this.affixPatchService = affixPatchService
     this.onTelemetryError = typeof onTelemetryError === 'function' ? onTelemetryError : null
+    this.onPriceCheckFailure = typeof onPriceCheckFailure === 'function' ? onPriceCheckFailure : null
     this.baseCatalog = catalog
     this.catalog = this.buildEffectiveCatalog(catalog)
     this.catalogStatus = catalogStatus
@@ -1115,18 +1118,25 @@ export class PriceCheckService {
       }
     }
     if (entry?.id) this.lastRecordedErrorId = entry.id
+    const classified = classifyPriceCheckFailure(error, {
+      stage,
+      itemText: context.itemText ?? (context.model ? this.lastItemText : '')
+    })
+    this.lastFailureClassification = classified
     try {
       if (error && typeof error === 'object') {
         error.priceCheckErrorLogged = true
+        error.priceCheckFailureReason = classified.reason
+        error.priceCheckFailureStage = classified.stage
         if (entry?.id) error.priceCheckErrorEntryId = entry.id
       }
     } catch { /* 冻结的错误对象不影响记录 */ }
-    this.reportFailureTelemetry(stage, error)
+    this.reportFailureTelemetry(stage, error, classified)
     return entry
   }
 
-  reportFailureTelemetry(stage, error) {
-    if (!this.onTelemetryError || !error || error?.name === 'AbortError') return
+  reportFailureTelemetry(stage, error, classified = null) {
+    if ((!this.onTelemetryError && !this.onPriceCheckFailure) || !error || error?.name === 'AbortError') return
     if (stage === 'stat-match' || stage === 'localization-partial') return
     const code = String(error?.code || '')
     if (code === 'PRICE_CHECK_DISABLED' || code === 'CANCELED') return
@@ -1134,13 +1144,21 @@ export class PriceCheckService {
     if (code === 'game-not-found' || code === 'elevation-blocked' || code === 'ELEVATION_BLOCKED_BY_AV') return
     try {
       if (code === 'LOCALIZATION_UNAVAILABLE') {
-        this.onTelemetryError('LOCALIZATION_UNAVAILABLE')
+        this.onTelemetryError?.('LOCALIZATION_UNAVAILABLE')
       } else if (code === 'LOCALIZATION_UNRESOLVED' || code === 'LOCALIZATION_HEADER_UNRESOLVED') {
-        this.onTelemetryError('LOCALIZATION_UNRESOLVED')
+        this.onTelemetryError?.('LOCALIZATION_UNRESOLVED')
       } else if (code === CHAOS_ERROR_CODES.RATE_LIMITED) {
-        this.onTelemetryError('RATE_LIMITED')
+        this.onTelemetryError?.('RATE_LIMITED')
       } else {
-        this.onTelemetryError('PRICE_CHECK_FAILED')
+        this.onTelemetryError?.('PRICE_CHECK_FAILED')
+        if (this.onPriceCheckFailure) {
+          const resolved = classified || classifyPriceCheckFailure(error, { stage })
+          this.onPriceCheckFailure({
+            serverMode: this.client?.server?.id || 'cn',
+            stage: resolved.stage,
+            reason: resolved.reason
+          })
+        }
       }
     } catch { /* 匿名错误统计不影响查价主流程 */ }
   }
@@ -1274,11 +1292,20 @@ export class PriceCheckService {
       } else {
         errorMeta.consecutiveCaptureEmptyCount = 0
       }
+      const classified = rest.failureReason
+        ? { reason: rest.failureReason, stage: rest.failureStage || 'unknown' }
+        : (this.lastFailureClassification && rest.error?.priceCheckFailureReason
+            ? { reason: rest.error.priceCheckFailureReason, stage: rest.error.priceCheckFailureStage || 'unknown' }
+            : classifyPriceCheckFailure(rest.error, { stage: rest.failureStage }))
+      errorMeta.failureReason = classified.reason
+      errorMeta.failureStage = classified.stage
     } else if (rest.status !== undefined) {
       errorMeta.errorEntryId = ''
       errorMeta.reportedFeedbackId = ''
       errorMeta.errorFeedbackCount = 0
       errorMeta.consecutiveCaptureEmptyCount = 0
+      errorMeta.failureReason = ''
+      errorMeta.failureStage = ''
     }
     const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
       ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }

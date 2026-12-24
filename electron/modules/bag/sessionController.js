@@ -243,6 +243,7 @@ export class BagRuntimeController {
     this.loadingFeedback = null
     this.mapTracker = null
     this.featureUsage = null
+    this.onboardingTelemetry = null
     this.localizationRuntime = null
     this.activeTemplateDir = ''
     this.disposeDetectionState = null
@@ -263,6 +264,7 @@ export class BagRuntimeController {
     this.loadingFeedback = shared.loadingFeedback
     this.mapTracker = shared.mapTracker
     this.featureUsage = shared.featureUsage || null
+    this.onboardingTelemetry = shared.onboardingTelemetry || null
     this.localizationRuntime = shared.localizationRuntime || null
     this.elevatedAutomation = shared.elevatedAutomation || null
     this.activeTemplateDir = shared.templateDir || ''
@@ -907,6 +909,16 @@ export class BagRuntimeController {
         sendTerminal('bag-stash-completed', event)
       } else if (event.event === 'stash-aborted' || event.event === 'stash-error') {
         terminalEventSent = true
+        const code = String(event.errorCode || event.code || event.reason || '').trim()
+        if (/^(?:TEMPLATE_MATCH_FAILED|GRID_DETECTION_FAILED|INVENTORY_GRID_FAILED|OCR_FAILED|OCR_TIMEOUT)$/i.test(code)) {
+          try {
+            if (typeof this.onboardingTelemetry?.recordOcrFailure === 'function') {
+              this.onboardingTelemetry.recordOcrFailure('bag', code)
+            } else {
+              this.onboardingTelemetry?.recordError?.('OCR_FAILED')
+            }
+          } catch { /* ignore telemetry failure */ }
+        }
         sendTerminal('bag-stash-stopped', event)
       }
     }
@@ -971,6 +983,11 @@ export class BagRuntimeController {
         return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
       }
       if (['ELEVATION_CANCELLED', 'ELEVATION_BLOCKED_BY_AV', 'ELEVATED_BROKER_CLOSED'].includes(workerError?.code)) {
+        if (workerError.code !== 'ELEVATION_CANCELLED') {
+          try {
+            this.onboardingTelemetry?.recordElevationBlocked?.('bag', workerError.code)
+          } catch { /* ignore telemetry failure */ }
+        }
         return abortBeforeLaunch({
           success: false,
           error: workerError.message || '高权限入库启动失败',

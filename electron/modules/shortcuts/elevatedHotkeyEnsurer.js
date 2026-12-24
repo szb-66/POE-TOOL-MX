@@ -35,6 +35,7 @@ export function createElevatedHotkeyEnsurer({
   broker = null,
   shortcuts = null,
   showToast = null,
+  onElevationBlocked = null,
   isShuttingDown = () => false,
   getGamePid = null
 } = {}) {
@@ -170,7 +171,11 @@ export function createElevatedHotkeyEnsurer({
         if (error?.code === 'ELEVATION_BLOCKED_BY_AV') {
           suppressedPidKey = pidKey
           suppressedReason = 'elevation_blocked_for_pid'
+          try { onElevationBlocked?.('av_blocked') } catch { /* ignore telemetry failure */ }
           return { action: 'blocked', reason: 'elevation_blocked_by_av', gamePid: rawPid, source }
+        }
+        if (['ELEVATED_BROKER_CLOSED', 'ELEVATED_RUNTIME_UNAVAILABLE'].includes(error?.code)) {
+          try { onElevationBlocked?.(error.code) } catch { /* ignore telemetry failure */ }
         }
         return {
           action: 'failed',

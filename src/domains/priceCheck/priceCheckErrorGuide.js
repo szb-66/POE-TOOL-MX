@@ -1,0 +1,174 @@
+/**
+ * Purpose: 查价浮窗 14 项失败子码精准提示与一步动作映射（严守中性事实与简洁克制原则）。
+ */
+import { classifyPriceCheckFailure, isValidPriceCheckFailureReason } from '../../../shared/priceCheckFailure.js'
+
+function resolveTargetServer(error, currentServerId = 'cn') {
+  const detectedId = String(error?.details?.detectedServerId || '').trim().toLowerCase()
+  const targetId = (detectedId === 'cn' || detectedId === 'international')
+    ? detectedId
+    : (currentServerId === 'international' ? 'cn' : 'international')
+  const rawLabel = String(error?.details?.detectedServerLabel || '').trim()
+  const targetLabel = rawLabel || (targetId === 'international' ? '国际服' : '国服')
+  return { targetId, targetLabel }
+}
+
+/**
+ * 返回浮窗错误态结构化展示：
+ * - reason: 14 项标准子码之一
+ * - message: 简洁明确的一句话原因（affix_patch_suspected 严守纯中性客观事实表述）
+ * - primaryAction / secondaryAction: { type, label, ... } | null
+ * - preferReport: 是否鼓励展示一键上报按钮
+ */
+export function buildPriceCheckErrorGuide({
+  error = null,
+  failureReason = '',
+  failureStage = '',
+  currentServerId = 'cn',
+  hasModel = false,
+  enabledMercenaryGroupCount = 0
+} = {}) {
+  if (!error) {
+    return {
+      reason: 'unknown',
+      message: '',
+      primaryAction: null,
+      secondaryAction: null,
+      preferReport: false
+    }
+  }
+
+  const classified = isValidPriceCheckFailureReason(failureReason)
+    ? { stage: failureStage || 'unknown', reason: failureReason }
+    : classifyPriceCheckFailure(error, { stage: failureStage })
+  const reason = classified.reason
+  const rawMessage = String(error?.message || '').trim()
+
+  switch (reason) {
+    case 'clipboard_empty':
+      return {
+        reason,
+        message: '未读取到物品文本，请将鼠标停留在游戏内物品上重试',
+        primaryAction: { type: 'retry-capture', label: '重试' },
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'game_not_foreground':
+      return {
+        reason,
+        message: '游戏窗口当前不在前台，切回游戏后按查价热键即可',
+        primaryAction: null,
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'server_mismatch': {
+      const { targetId, targetLabel } = resolveTargetServer(error, currentServerId)
+      return {
+        reason,
+        message: `检测到正在运行${targetLabel}客户端`,
+        primaryAction: {
+          type: 'switch-server',
+          label: `切换至${targetLabel}并重启`,
+          targetServerId: targetId,
+          targetServerLabel: targetLabel
+        },
+        secondaryAction: null,
+        preferReport: false
+      }
+    }
+    case 'unauthenticated':
+      return {
+        reason,
+        message: '尚未登录当前区服账号',
+        primaryAction: { type: 'open-account', label: '前往账号设置' },
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'session_expired':
+      return {
+        reason,
+        message: '市集登录会话已过期',
+        primaryAction: { type: 'open-account', label: '前往账号设置' },
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'league_missing':
+      return {
+        reason,
+        message: '尚未选择目标赛季',
+        primaryAction: { type: 'open-league', label: '选择赛季' },
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'unsupported_item':
+      return {
+        reason,
+        message: rawMessage || '当前物品类型暂不支持自动查价',
+        primaryAction: null,
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'affix_patch_suspected':
+      // 严守中性客观事实提醒，不写“建议还原/停用/更换”等说教文案，不加还原指引按钮
+      return {
+        reason,
+        message: '检测到非原生词缀文本格式，当前查价词库可能无法完全匹配',
+        primaryAction: null,
+        secondaryAction: null,
+        preferReport: true
+      }
+    case 'parse_failed':
+      return {
+        reason,
+        message: rawMessage || '物品文本解析失败',
+        primaryAction: null,
+        secondaryAction: null,
+        preferReport: true
+      }
+    case 'query_too_complex':
+      return {
+        reason,
+        message: '筛选条件过多，超出市集单次查询限制',
+        primaryAction: enabledMercenaryGroupCount > 0
+          ? { type: 'clear-mercenary', label: `清空已选技能组（${enabledMercenaryGroupCount}）` }
+          : (hasModel ? { type: 'simplify-retry', label: '精简筛选重试' } : null),
+        secondaryAction: enabledMercenaryGroupCount > 0 && hasModel
+          ? { type: 'simplify-retry', label: '精简筛选重试' }
+          : null,
+        preferReport: false
+      }
+    case 'trade_api_timeout':
+      return {
+        reason,
+        message: '市集接口请求超时，请稍后重试',
+        primaryAction: { type: hasModel ? 'rerun' : 'retry-capture', label: '重试' },
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'trade_api_http_error':
+      return {
+        reason,
+        message: rawMessage || '官方市集接口返回异常',
+        primaryAction: { type: hasModel ? 'rerun' : 'retry-capture', label: '重试' },
+        secondaryAction: hasModel ? { type: 'open-official', label: '打开网页市集' } : null,
+        preferReport: true
+      }
+    case 'network_error':
+      return {
+        reason,
+        message: '无法连接到市集服务器，请检查网络或代理',
+        primaryAction: { type: hasModel ? 'rerun' : 'retry-capture', label: '重试' },
+        secondaryAction: null,
+        preferReport: false
+      }
+    case 'unknown':
+    default:
+      return {
+        reason: 'unknown',
+        message: rawMessage || '查价失败，请稍后重试',
+        primaryAction: null,
+        secondaryAction: null,
+        preferReport: true
+      }
+  }
+}

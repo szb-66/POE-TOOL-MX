@@ -54,10 +54,19 @@
           </dl>
           <p v-if="gameConnection.displayModeHint" class="popover-hint">{{ gameConnection.displayModeHint }}</p>
           <div class="popover-actions">
-            <el-button size="small" :icon="Refresh" :loading="refreshingGame" @click="refreshGameDetection">
+            <el-button size="small" :icon="Refresh" :loading="refreshingGame" :disabled="serverMismatchStore.switching" @click="refreshGameDetection">
               刷新检测
             </el-button>
-            <el-button size="small" type="primary" plain @click="gameConnection.action === 'switch-server' ? openServerSettings() : goToRoute(gameConnection.actionRoute)">
+            <el-button
+              v-if="gameConnection.action === 'switch-server' && serverMismatchStore.detectedServerId"
+              size="small"
+              type="primary"
+              :loading="serverMismatchStore.switching"
+              @click="handleSwitchToDetectedServer"
+            >
+              {{ gameConnection.actionLabel }}
+            </el-button>
+            <el-button v-else size="small" type="primary" plain @click="gameConnection.action === 'switch-server' ? openServerSettings() : goToRoute(gameConnection.actionRoute)">
               {{ gameConnection.actionLabel }}
             </el-button>
           </div>
@@ -124,6 +133,65 @@
           <div class="popover-footer">
             <span>游戏内随时按 <kbd class="inline-kbd">{{ emergencyStopShortcut }}</kbd> 停止</span>
             <el-button link type="primary" size="small" class="popover-link" @click="goToRoute(settingsRoute('general'))">修改急停键</el-button>
+          </div>
+        </div>
+      </el-popover>
+
+      <el-popover
+        v-if="shortcutConflicts.length > 0"
+        v-model:visible="shortcutConflictPopoverVisible"
+        trigger="click"
+        placement="bottom-start"
+        :width="320"
+        popper-class="titlebar-status-popover"
+      >
+        <template #reference>
+          <button
+            class="status-capsule shortcut-conflict-capsule"
+            type="button"
+            data-testid="titlebar-shortcut-conflict-capsule"
+            :title="`检测到 ${shortcutConflicts.length} 项热键冲突（点击处理）`"
+          >
+            <span class="capsule-dot is-danger" />
+            <span class="capsule-text">热键冲突 {{ shortcutConflicts.length }}</span>
+          </button>
+        </template>
+
+        <div class="popover-panel">
+          <div class="popover-head">
+            <strong>热键注册冲突</strong>
+            <span class="conflict-count-badge">{{ shortcutConflicts.length }} 项</span>
+          </div>
+
+          <div class="conflict-list">
+            <div
+              v-for="item in shortcutConflicts"
+              :key="`${item.key}-${item.accelerator}`"
+              class="conflict-row"
+            >
+              <div class="conflict-copy">
+                <div class="conflict-title-line">
+                  <strong>{{ item.label }}</strong>
+                  <kbd class="inline-kbd">{{ item.accelerator }}</kbd>
+                </div>
+                <small>{{ formatConflictReason(item.reason) }}</small>
+              </div>
+              <el-button
+                v-if="item.key"
+                size="small"
+                type="primary"
+                plain
+                class="conflict-replace-btn"
+                :loading="replacingShortcutKey === item.key"
+                :disabled="Boolean(replacingShortcutKey && replacingShortcutKey !== item.key)"
+                @click="handleQuickReplaceShortcut(item)"
+              >一键换键</el-button>
+            </div>
+          </div>
+
+          <div class="popover-footer">
+            <span>可自动换为低冲突备选键</span>
+            <el-button link type="primary" size="small" class="popover-link" @click="goToShortcutSettings">前往快捷键设置</el-button>
           </div>
         </div>
       </el-popover>
@@ -219,6 +287,7 @@ import { useFaustusStore } from '@/domains/faustus/faustusStore'
 import { useSanctumStore } from '@/domains/sanctum/sanctumStore'
 import { usePobAdvisorStore } from '@/domains/pobAdvisor/advisorStore'
 import { createApplicationUpdateEntryActionRunner } from '@/utils/applicationUpdateAction'
+import { replaceConflictingShortcutWithSafeAlternative } from '@/utils/scriptService'
 import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
 import appLogo from '@/assets/images/LOGO-dark.png'
 
@@ -228,6 +297,8 @@ const router = useRouter()
 const isAlwaysOnTop = ref(false)
 const gamePopoverVisible = ref(false)
 const activityPopoverVisible = ref(false)
+const shortcutConflictPopoverVisible = ref(false)
+const replacingShortcutKey = ref('')
 const refreshingGame = ref(false)
 
 const settingsStore = useSettingsStore()
@@ -259,9 +330,51 @@ const {
   emergencyStopping
 } = storeToRefs(globalActivity)
 
+const shortcutConflicts = computed(() => settingsStore.shortcutConflicts || [])
+
+function formatConflictReason(reason) {
+  if (reason === 'invalid') return '格式无效'
+  if (reason === 'elevated_unavailable') return '高权限热键不可用'
+  return '被其他程序占用'
+}
+
+function goToShortcutSettings() {
+  shortcutConflictPopoverVisible.value = false
+  void router.push({ ...settingsRoute('general'), query: { tab: 'general', section: 'shortcuts' } })
+}
+
+async function handleQuickReplaceShortcut(item) {
+  if (!item?.key || replacingShortcutKey.value) return
+  replacingShortcutKey.value = item.key
+  try {
+    const result = await replaceConflictingShortcutWithSafeAlternative(item.key, {
+      failedAccelerators: item.accelerator ? [item.accelerator] : []
+    })
+    if (result?.success) {
+      ElMessage.success(`${result.label}已换为 ${result.accelerator}`)
+      if (shortcutConflicts.value.length === 0) {
+        shortcutConflictPopoverVisible.value = false
+      }
+    } else {
+      ElMessage.warning(result?.error || '备选快捷键均被占用，请手动录入')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '一键换键失败')
+  } finally {
+    replacingShortcutKey.value = ''
+  }
+}
+
 function openServerSettings() {
   gamePopoverVisible.value = false
   window.dispatchEvent(new CustomEvent('exile-open-onboarding'))
+}
+
+async function handleSwitchToDetectedServer() {
+  const result = await serverMismatchStore.switchToDetectedServer()
+  if (result && !result.success) {
+    ElMessage.error(result.error || '切换服务器模式失败')
+  }
 }
 
 function openCommandPalette() {
@@ -271,6 +384,7 @@ function openCommandPalette() {
 function goToRoute(target) {
   gamePopoverVisible.value = false
   activityPopoverVisible.value = false
+  shortcutConflictPopoverVisible.value = false
   if (target) void router.push(target)
 }
 
@@ -545,6 +659,14 @@ onMounted(async () => {
       .capsule-dot {
         background: var(--el-color-success);
       }
+    }
+  }
+
+  .shortcut-conflict-capsule {
+    color: var(--text-primary);
+
+    .capsule-dot.is-danger {
+      background: var(--el-color-danger);
     }
   }
 
@@ -837,6 +959,62 @@ onMounted(async () => {
   font-family: var(--font-numeric, Consolas, monospace);
   font-size: 10px;
   color: var(--text-primary);
+}
+
+.conflict-count-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--el-color-danger);
+}
+
+.conflict-list {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.conflict-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-lighter, var(--border-base));
+  border-radius: 6px;
+  background: var(--surface-2, var(--el-fill-color-light));
+}
+
+.conflict-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+
+  small {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+}
+
+.conflict-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  strong {
+    font-size: 12px;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.conflict-replace-btn {
+  flex: 0 0 auto;
 }
 
 .popover-link {

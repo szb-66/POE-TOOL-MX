@@ -46,7 +46,7 @@
             </strong>
           </div>
           <div class="shortcut-conflict-banner__body">
-            冲突项：{{ conflictSummaryText }}。请在下方高亮项重新录入未被占用的快捷键，或点击「清空」停用不常用的功能热键。
+            冲突项：{{ conflictSummaryText }}。可点击下方「一键换安全键」自动替换，或手动录入新快捷键。
           </div>
         </div>
         <el-form :model="settingsStore.globalShortcuts" label-width="120px" label-position="left">
@@ -76,14 +76,26 @@
                     :data-shortcut-conflict-key="field.key"
                   >
                     <span class="shortcut-conflict-note__text">{{ conflictFor(field.key).message }}</span>
-                    <el-button
-                      v-if="field.key !== 'end'"
-                      link
-                      type="danger"
-                      size="small"
-                      class="shortcut-conflict-clear"
-                      @click="handleShortcutsChange(field.key, '')"
-                    >一键清空</el-button>
+                    <span class="shortcut-conflict-actions">
+                      <el-button
+                        link
+                        type="primary"
+                        size="small"
+                        class="shortcut-conflict-replace"
+                        :loading="replacingShortcutKey === field.key"
+                        :disabled="Boolean(replacingShortcutKey && replacingShortcutKey !== field.key)"
+                        @click="handleReplaceWithSafeShortcut(field.key)"
+                      >一键换安全键</el-button>
+                      <el-button
+                        v-if="field.key !== 'end'"
+                        link
+                        type="danger"
+                        size="small"
+                        class="shortcut-conflict-clear"
+                        :disabled="replacingShortcutKey === field.key"
+                        @click="handleShortcutsChange(field.key, '')"
+                      >一键清空</el-button>
+                    </span>
                   </div>
                 </div>
               </el-form-item>
@@ -96,16 +108,17 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import AccountLeagueConfigurationField from '@/components/configuration/AccountLeagueConfigurationField.vue'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { currentServer } from '../../../utils/serverContext.js'
 import { useTheme } from '../../../theme/useTheme'
 import { useSettingsStore } from '../settingsStore'
-import { commitGlobalShortcut } from '../../../utils/scriptService'
+import { commitGlobalShortcut, replaceConflictingShortcutWithSafeAlternative } from '../../../utils/scriptService'
 
 const { themePreference, setThemePreference } = useTheme()
 const settingsStore = useSettingsStore()
+const replacingShortcutKey = ref('')
 
 const shortcutFields = Object.freeze([
   { key: 'itemStart', label: '制作开始' },
@@ -139,6 +152,26 @@ async function handleShortcutsChange(key, value) {
   }
 }
 
+async function handleReplaceWithSafeShortcut(key) {
+  if (replacingShortcutKey.value) return
+  replacingShortcutKey.value = key
+  try {
+    const conflict = conflictFor(key)
+    const result = await replaceConflictingShortcutWithSafeAlternative(key, {
+      failedAccelerators: conflict?.accelerator ? [conflict.accelerator] : []
+    })
+    if (result?.success) {
+      ElMessage.success(`${result.label}已换为 ${result.accelerator}`)
+    } else {
+      ElMessage.warning(result?.error || '备选快捷键均被占用，请手动录入')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '更换安全快捷键失败')
+  } finally {
+    replacingShortcutKey.value = ''
+  }
+}
+
 async function handleShortcutScopeToggle(enabled) {
   const result = await settingsStore.setShortcutScopeEnabled(enabled)
   if (result?.success === false) {
@@ -157,10 +190,10 @@ async function handleShortcutScopeToggle(enabled) {
 
 .shortcut-conflict-banner {
   margin-bottom: 16px;
-  padding: 12px 14px;
+  padding: 10px 14px;
   border-radius: var(--el-border-radius-base);
-  border: 1px solid var(--el-color-danger-light-5);
-  background: var(--el-color-danger-light-9);
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--bg-secondary));
   color: var(--text-primary);
 }
 
@@ -172,15 +205,15 @@ async function handleShortcutScopeToggle(enabled) {
 }
 
 .shortcut-conflict-banner__dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--el-color-danger);
   flex: 0 0 auto;
 }
 
 .shortcut-conflict-banner__title {
-  color: var(--el-color-danger);
+  color: var(--text-primary);
   font-size: var(--font-size-base);
 }
 
@@ -201,7 +234,8 @@ async function handleShortcutScopeToggle(enabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   font-size: 12px;
   line-height: 1.35;
   color: var(--el-color-danger);
@@ -211,21 +245,50 @@ async function handleShortcutScopeToggle(enabled) {
   min-width: 0;
 }
 
+.shortcut-conflict-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.shortcut-conflict-replace {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--border-base);
+  border-radius: 4px;
+  background: var(--surface-2, transparent);
+  color: var(--brand-color);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.shortcut-conflict-replace:hover,
+.shortcut-conflict-replace:focus-visible {
+  border-color: var(--brand-color);
+  background: var(--brand-color);
+  color: #fff;
+  outline: none;
+}
+
 .shortcut-conflict-clear {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border: 1px solid var(--el-color-danger-light-5);
+  border: 1px solid var(--border-base);
   border-radius: 4px;
   background: transparent;
   color: var(--el-color-danger);
   font-size: 11px;
   line-height: 1.4;
   cursor: pointer;
-  transition: background-color .15s ease, color .15s ease;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
 }
 
 .shortcut-conflict-clear:hover,
 .shortcut-conflict-clear:focus-visible {
+  border-color: var(--el-color-danger);
   background: var(--el-color-danger);
   color: #fff;
   outline: none;

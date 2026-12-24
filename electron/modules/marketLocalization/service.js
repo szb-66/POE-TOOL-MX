@@ -181,11 +181,11 @@ export class MarketHostClient {
 export class MarketLocalizationService extends EventEmitter {
   constructor({ executable, catalogPath, sourceProfilePath = null, storageRoot, localization, serverId = 'cn', platform = process.platform,
     processProbe = probeGameProcesses, hostFactory = () => new MarketHostClient({ executable }),
-    statFn = fsp.stat, archiveStatFn = null, onVersionCheck = null,
+    statFn = fsp.stat, archiveStatFn = null, featureUsage = null, onVersionCheck = null,
     versionCheckCooldownMs = 60_000, now = () => Date.now(),
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, pollMs = 1000 } = {}) {
     super()
-    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, statFn, archiveStatFn, setTimeoutFn, clearTimeoutFn, pollMs })
+    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, statFn, archiveStatFn, featureUsage, setTimeoutFn, clearTimeoutFn, pollMs })
     this.onVersionCheck = typeof onVersionCheck === 'function' ? onVersionCheck : null
     this.versionCheckCooldownMs = Math.max(0, Number(versionCheckCooldownMs) || 0)
     this.now = typeof now === 'function' ? now : () => Date.now()
@@ -196,6 +196,7 @@ export class MarketLocalizationService extends EventEmitter {
     this.helperAvailable = null
     this.blockedPids = new Set()
     this.resumePids = new Set()
+    this.recordedActivePids = new Set()
     this.generation = 0
     this.host = null
     this.timer = null
@@ -367,6 +368,9 @@ export class MarketLocalizationService extends EventEmitter {
         await this.prepareConfiguration()
         if (generation !== this.generation) return this.getStatus()
         if (persist) await writeJsonAtomicAsync(this.settingsPath, { autoEnabled: true })
+        if (persist) {
+          try { this.featureUsage?.record?.({ featureId: 'market_localization' }) } catch { /* ignore telemetry failure */ }
+        }
         this.publish({ state: 'waiting', autoEnabled: true, enabled: true, busy: false, mode: this.managed.mode, pid: null,
           restartRequired: processes.length > 0, reason: processes.length ? '重启游戏后生效' : '' })
       } catch (error) {
@@ -445,6 +449,10 @@ export class MarketLocalizationService extends EventEmitter {
         await this.host.close(); this.host = null
         this.publish({ state: 'waiting', enabled: true, busy: false, pid: null, reason: '', restartRequired: false })
       } else if (snapshot.state === 'active' && snapshot.mode === this.managed.mode && Number.isInteger(snapshot.pid) && snapshot.pid > 0) {
+        if (!this.recordedActivePids.has(snapshot.pid)) {
+          this.recordedActivePids.add(snapshot.pid)
+          try { this.featureUsage?.record?.({ featureId: 'market_localization' }) } catch { /* ignore telemetry failure */ }
+        }
         this.publish({ state: 'active', busy: false, pid: snapshot.pid, reason: '', restartRequired: true })
         if (prevState !== 'active' && this.managed?.gameDirectory) {
           this.notifyVersionCheck({

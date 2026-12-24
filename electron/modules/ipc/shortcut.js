@@ -140,16 +140,27 @@ export function registerShortcutHandlers(
     const normalized = details.length > 0
       ? details
       : [{ key: '', accelerator: String(result?.accelerator || 'unknown') }]
-    let hasNew = false
+    const newItems = []
     for (const item of normalized) {
       const sig = `${String(item?.key || '')}::${String(item?.accelerator || '').toLowerCase()}`
       if (!localReportedFailures.has(sig)) {
         localReportedFailures.set(sig, true)
-        hasNew = true
+        newItems.push(item)
       }
     }
-    if (hasNew) {
+    if (newItems.length > 0) {
       try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      for (const item of newItems) {
+        const itemKey = String(item?.key || '').trim()
+        const normalizedAcc = String(item?.accelerator || '').trim().toLowerCase().replace(/\s+/g, '')
+        try {
+          onboardingTelemetry?.recordShortcutRegistrationFailure?.({
+            featureKey: itemKey,
+            reason: item?.reason || 'occupied',
+            isDefaultKey: itemKey === 'end' && normalizedAcc === 'alt+3'
+          })
+        } catch { /* ignore telemetry failure */ }
+      }
     }
   }
 
@@ -173,16 +184,34 @@ export function registerShortcutHandlers(
       recentTriggers.delete(id)
       try { onboardingTelemetry?.recordShortcutTriggerFailure?.(key, reason) } catch { /* 不影响原有分发 */ }
     }
+    const isCancellationError = (error) => (
+      error === 'cancel'
+      || error === 'close'
+      || error?.name === 'AbortError'
+      || error?.canceled === true
+      || error?.cancelled === true
+      || ['CANCELED', 'CANCELLED', 'EMERGENCY_STOPPED', 'ERR_CANCELED', 'ABORT_ERR'].includes(error?.code || error?.error?.code)
+    )
     let handledInMain = false
     try {
       const hook = onTriggered?.(key)
       if (hook && typeof hook === 'object' && hook.handled === true) {
         handledInMain = true
-        if (hook.promise?.then) Promise.resolve(hook.promise).catch(() => fail('dispatch_failed'))
+        if (hook.error && !isCancellationError(hook.error)) {
+          fail('dispatch_failed')
+        } else if (hook.promise?.then) {
+          Promise.resolve(hook.promise).catch((error) => {
+            if (!isCancellationError(error)) fail('dispatch_failed')
+          })
+        }
       } else if (hook?.then) {
-        Promise.resolve(hook).catch(() => fail('dispatch_failed'))
+        Promise.resolve(hook).catch((error) => {
+          if (!isCancellationError(error)) fail('dispatch_failed')
+        })
       }
-    } catch { fail('dispatch_failed') }
+    } catch (error) {
+      if (!isCancellationError(error)) fail('dispatch_failed')
+    }
     if (handledInMain) return
     try {
       const mainWindow = getMainWindow()

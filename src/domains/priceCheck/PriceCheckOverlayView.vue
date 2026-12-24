@@ -414,14 +414,26 @@
         <div class="loading-progress-primary">{{ loadingProgressText }}</div>
         <div v-if="loadingSlowHint" class="loading-slow-hint">{{ loadingSlowHint }}</div>
       </div>
-      <div v-else-if="state.status === 'error'" class="state-message error error-state-card" role="alert">
-        <div class="error-state-text">{{ stateErrorText }}</div>
-        <div v-if="state.error?.code === 'QUERY_TOO_COMPLEX' && enabledMercenaryGroupCount > 0" class="error-recovery-actions">
+      <div v-else-if="state.status === 'error'" class="state-message error error-state-card" :data-error-reason="errorGuide.reason" role="alert">
+        <div class="error-state-head">
+          <span class="error-state-dot" aria-hidden="true" />
+          <div class="error-state-text">{{ stateErrorText }}</div>
+        </div>
+        <div v-if="errorGuide.primaryAction || errorGuide.secondaryAction" class="error-recovery-actions">
           <button
+            v-if="errorGuide.primaryAction"
             type="button"
-            class="mini-action error-clear-mercenary-btn"
-            @click="clearAllMercenaryGroups"
-          >清空已选技能组（{{ enabledMercenaryGroupCount }}）</button>
+            class="error-primary-btn"
+            :disabled="busy || errorActionPending"
+            @click="runErrorGuideAction(errorGuide.primaryAction)"
+          >{{ errorActionPending ? '处理中…' : errorGuide.primaryAction.label }}</button>
+          <button
+            v-if="errorGuide.secondaryAction"
+            type="button"
+            class="mini-action error-secondary-btn"
+            :disabled="busy || errorActionPending"
+            @click="runErrorGuideAction(errorGuide.secondaryAction)"
+          >{{ errorGuide.secondaryAction.label }}</button>
         </div>
         <div v-if="canReportError" class="error-report-actions">
           <button
@@ -620,11 +632,13 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from 'vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
+import { currentServer } from '@/utils/serverContext.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
 import { shouldShowErrorFeedbackButton } from '../../../shared/errorFeedbackPolicy.js'
 import ListingItemPreviewCard from './ListingItemPreviewCard.vue'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
+import { buildPriceCheckErrorGuide } from './priceCheckErrorGuide.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController, shouldShowManualDistributionLoad } from './priceCheckDistributionUi.js'
 const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatRarityHabitLabel, formatRarityValueLabel, formatStateHabitLabel, formatStateValueLabel, formatStatTypeHabitLabel, makeRarityHabitKey, makeStateHabitKey, normalizeStatDisplayLabel, resolveHabitScope, resolveStatHabitKey, resolveStatTypeHabitKey, formatIdentityTooltip, formatPinButtonTitle, formatRarityFilterTooltip, formatStateFilterTooltip, nextPinMode } = priceCheckHabitUi
@@ -661,6 +675,7 @@ const priceCheckShortcutText = computed(() => (
     : state.value?.shortcut || '未设置'
 ))
 const busy = ref(false)
+const errorActionPending = ref(false)
 const openingOfficial = ref(false)
 const reportingError = ref(false)
 const reportErrorFailure = ref('')
@@ -979,9 +994,21 @@ const NON_REPORTABLE_ERROR_CODES = new Set([
   'RATE_LIMITED',
   'QUERY_TOO_COMPLEX',
   'UNAUTHENTICATED',
+  'SESSION_EXPIRED',
   'PRICE_CHECK_DISABLED',
   'UNSUPPORTED_POE2_ITEM',
-  'LOCALIZATION_UNAVAILABLE'
+  'LOCALIZATION_UNAVAILABLE',
+  'SERVER_MISMATCH',
+  'SERVER-MISMATCH',
+  'LEAGUE_MISSING'
+])
+const NON_REPORTABLE_FAILURE_REASONS = new Set([
+  'server_mismatch',
+  'unauthenticated',
+  'session_expired',
+  'league_missing',
+  'unsupported_item',
+  'query_too_complex'
 ])
 const enabledMercenaryGroupCount = computed(() => (
   (state.value?.model?.mercenarySkillGroups || []).filter((group) => group?.enabled).length
@@ -1009,13 +1036,28 @@ const loadingSlowHint = computed(() => {
   if (!progress || typeof progress !== 'object') return ''
   return typeof progress.slowHint === 'string' ? progress.slowHint.trim() : ''
 })
+const errorGuide = computed(() => {
+  if (state.value?.status !== 'error') {
+    return buildPriceCheckErrorGuide({ error: null })
+  }
+  return buildPriceCheckErrorGuide({
+    error: state.value?.error,
+    failureReason: state.value?.failureReason || '',
+    failureStage: state.value?.failureStage || '',
+    currentServerId: currentServer.id,
+    hasModel: Boolean(state.value?.model),
+    enabledMercenaryGroupCount: enabledMercenaryGroupCount.value
+  })
+})
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
-  : state.value?.error?.message || '')
+  : (errorGuide.value.message || state.value?.error?.message || ''))
 const canReportError = computed(() => {
   if (state.value?.status !== 'error') return false
   const code = String(state.value?.error?.code || '').trim().toUpperCase()
   if (NON_REPORTABLE_ERROR_CODES.has(code)) return false
+  if (NON_REPORTABLE_FAILURE_REASONS.has(errorGuide.value.reason)) return false
+  if (errorGuide.value.reason === 'affix_patch_suspected') return true
   const rawCount = state.value?.errorFeedbackCount
     ?? state.value?.error?.details?.feedbackOccurrenceCount
     ?? (code === 'CLIPBOARD_CAPTURE_EMPTY'
@@ -1042,6 +1084,74 @@ const overlayRulesText = computed(() => {
   return info ? formatAnalysisRulesTag(info) : ''
 })
 const rateLimitText = computed(() => formatRateLimit(state.value?.rateLimit))
+
+async function runErrorGuideAction(action) {
+  if (!action || errorActionPending.value) return
+  actionError.value = ''
+  if (action.type === 'clear-mercenary') {
+    clearAllMercenaryGroups()
+    return
+  }
+  if (action.type === 'simplify-retry') {
+    const stats = state.value?.model?.stats || []
+    let disabledCount = 0
+    for (let i = stats.length - 1; i >= 0 && disabledCount < 3; i -= 1) {
+      if (stats[i]?.enabled) {
+        stats[i].enabled = false
+        disabledCount += 1
+      }
+    }
+    if (disabledCount === 0 && state.value?.model?.properties?.length) {
+      for (const prop of state.value.model.properties) {
+        if (prop?.enabled) prop.enabled = false
+      }
+    }
+    if (!props.previewMode) await rerun()
+    return
+  }
+  if (action.type === 'rerun') {
+    await rerun()
+    return
+  }
+  if (action.type === 'open-official') {
+    await openOfficial()
+    return
+  }
+  if (props.previewMode) return
+  errorActionPending.value = true
+  try {
+    if (action.type === 'retry-capture') {
+      const response = await electronApi.priceCheck.retryCapture()
+      if (response?.success === false) {
+        actionError.value = response?.error?.message || '重试查价失败'
+      }
+      return
+    }
+    if (action.type === 'switch-server') {
+      const targetId = action.targetServerId
+      if (!targetId || !window.electronAPI?.switchServerMode) {
+        actionError.value = '当前环境不支持切服重启'
+        return
+      }
+      const result = await window.electronAPI.switchServerMode(targetId)
+      if (result && !result.success) {
+        actionError.value = result?.error?.message || result?.error || '切换区服失败'
+      }
+      return
+    }
+    if (action.type === 'open-account' || action.type === 'open-league') {
+      const target = action.type === 'open-account' ? 'account' : 'league'
+      const result = await electronApi.priceCheck.openMainRoute(target)
+      if (result && !result.success) {
+        actionError.value = result?.error?.message || '无法切回主窗口'
+      }
+    }
+  } catch (error) {
+    actionError.value = error?.message || '操作失败，请重试'
+  } finally {
+    errorActionPending.value = false
+  }
+}
 
 async function reportCurrentError() {
   if (props.previewMode || reportingError.value || reportedFeedbackId.value) return
@@ -2050,9 +2160,14 @@ button:disabled { opacity: .45; cursor: default; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .loading-progress-primary { line-height: 1.45; }
 .loading-slow-hint { margin-top: 5px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
-.error-state-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 14px 12px; border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-base)); border-radius: var(--overlay-radius-md); background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-1)); }
-.error-state-text { color: color-mix(in srgb, var(--warning-color) 82%, white); font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.error-state-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 14px 12px; border: 1px solid var(--border-base); border-radius: var(--overlay-radius-md); background: var(--surface-1); }
+.error-state-head { display: inline-flex; align-items: center; justify-content: center; gap: 7px; max-width: 100%; }
+.error-state-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning-color); flex-shrink: 0; }
+.error-state-text { color: var(--text-primary); font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; text-align: left; }
 .error-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.error-primary-btn { min-height: 28px; padding: 4px 14px; border-radius: var(--overlay-radius-sm); border: 1px solid var(--brand-color); background: var(--brand-color); color: var(--brand-on-color); font-size: 12px; font-weight: 600; }
+.error-primary-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--brand-color) 86%, white); border-color: color-mix(in srgb, var(--brand-color) 86%, white); color: var(--brand-on-color); }
+.error-secondary-btn { min-height: 28px; padding: 4px 12px; font-size: 12px; }
 .error-clear-mercenary-btn { min-height: 26px; padding: 3px 10px; font-size: 11px; }
 .error-report-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
 .report-error-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 16px; border-radius: var(--overlay-radius-sm); border: 1px solid var(--brand-color); background: var(--brand-color); color: var(--brand-on-color); font-size: 12px; font-weight: 700; box-shadow: 0 2px 10px color-mix(in srgb, var(--brand-color) 32%, transparent); transition: background-color .15s ease, border-color .15s ease, transform .1s ease; }

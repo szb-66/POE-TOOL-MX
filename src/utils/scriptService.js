@@ -23,6 +23,7 @@ import {
   dispatchShortcutAction,
   formatShortcutFailureSummary,
   normalizeGlobalShortcutSettings,
+  replaceShortcutWithSafeAlternative,
   resolveShortcutConflicts
 } from './shortcutConfig.js'
 import { isSuccessfulScriptStart } from './scriptStartResult.js'
@@ -1108,4 +1109,26 @@ export async function commitGlobalShortcut(key, value) {
   }
   recordOnboardingCompleted()
   return candidate[key]
+}
+
+export async function replaceConflictingShortcutWithSafeAlternative(
+  featureKey,
+  {
+    failedAccelerators = [],
+    commit = commitGlobalShortcut,
+    settingsStore = null
+  } = {}
+) {
+  const store = settingsStore || useSettingsStore()
+  const key = String(featureKey || '').trim()
+  const knownFailed = [
+    ...(Array.isArray(failedAccelerators) ? failedAccelerators : []),
+    store?.shortcutConflictMap?.[key]?.accelerator || ''
+  ].filter(Boolean)
+  return replaceShortcutWithSafeAlternative(key, {
+    currentShortcuts: store?.globalShortcuts || {},
+    failedAccelerators: knownFailed,
+    serverLabel: currentServer.label,
+    commit
+  })
 }

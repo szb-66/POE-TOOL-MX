@@ -293,3 +293,78 @@ export async function assertGameClientWritable(gameDirectory, {
   if (processes.length) throw new Error('请先完全退出流放之路（及 PackCheck）再应用或还原汉化')
   return game
 }
+
+/**
+ * 识别当前运行或已定位的游戏客户端形态：
+ * 返回严格枚举 'wegame_cn' | 'steam' | 'standalone' | 'unknown'。
+ */
+export function detectGameClientKind(
+  { serverId = '', executablePath = '', processName = '', gameDirectory = '', clientKind = '' } = {},
+  { exists = fs.existsSync } = {}
+) {
+  const explicit = String(clientKind || '').trim().toLowerCase()
+  if (explicit === 'wegame_cn' || explicit === 'steam' || explicit === 'standalone') {
+    return explicit
+  }
+
+  const normalizedServer = String(serverId || '').trim().toLowerCase()
+  const rawExe = String(executablePath || '').trim()
+  const rawProc = String(processName || '').trim()
+  const rawDir = String(gameDirectory || '').trim()
+  const exeLower = rawExe.toLowerCase().replace(/\//g, '\\')
+  const procLower = (rawProc || (rawExe ? path.win32.basename(rawExe) : '')).toLowerCase()
+  const dirLower = rawDir.toLowerCase().replace(/\//g, '\\')
+
+  if (
+    procLower.includes('tencent')
+    || exeLower.includes('pathofexiletencent')
+    || exeLower.includes('\\wegame')
+    || exeLower.includes('\\rail_apps\\')
+    || exeLower.includes('\\tgp\\')
+    || dirLower.includes('\\wegame')
+    || dirLower.includes('\\rail_apps\\')
+  ) {
+    return 'wegame_cn'
+  }
+
+  if (
+    procLower.includes('steam')
+    || exeLower.includes('pathofexilesteam')
+    || exeLower.includes('pathofexile_x64steam')
+    || exeLower.includes('\\steamapps\\common\\')
+    || dirLower.includes('\\steamapps\\common\\')
+  ) {
+    return 'steam'
+  }
+
+  const candidateDir = rawDir || (rawExe ? path.dirname(rawExe) : '')
+  if (candidateDir && path.isAbsolute(candidateDir)) {
+    try {
+      if (
+        exists(path.join(candidateDir, 'PathOfExileTencent.exe'))
+        || exists(path.join(candidateDir, 'PathOfExile_x64Tencent.exe'))
+      ) {
+        return 'wegame_cn'
+      }
+      if (isSteamDirectoryLayout(candidateDir, exists)) {
+        return 'steam'
+      }
+      if (exists(path.join(candidateDir, 'Content.ggpk'))) {
+        return 'standalone'
+      }
+    } catch {
+      /* 忽略目录探测异常，回退进程/区服推断 */
+    }
+  }
+
+  if (/^pathofexile(?:_x64)?\.exe$/i.test(procLower)) {
+    if (normalizedServer === 'international') return 'standalone'
+    if (normalizedServer === 'cn') return 'wegame_cn'
+  }
+
+  if (normalizedServer === 'cn' && (procLower.includes('pathofexile') || exeLower.includes('pathofexile'))) {
+    return 'wegame_cn'
+  }
+
+  return 'unknown'
+}

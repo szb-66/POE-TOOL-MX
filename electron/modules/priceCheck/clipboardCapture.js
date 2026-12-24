@@ -313,7 +313,7 @@ async function runViaElevatedPriceCopy(pythonPath, mode, { forceElevated = false
   })
 }
 
-async function requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { holdMs, stage } = {}) {
+async function requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { holdMs, stage, onElevationBlocked = null } = {}) {
   const helper = getSharedElevatedHelper(broker)
   const timeoutMs = broker.hasActiveConnection() ? 3000 : 65_000
   const effectiveStage = stage || defaultStageForAction(action)
@@ -321,16 +321,32 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
     await helper.request(pythonPath, action, { timeoutMs, holdMs, stage: effectiveStage, channel: 'elevated-resident' })
     return { channel: 'elevated-resident' }
   } catch (error) {
-    if (error instanceof ChaosRecipeError) throw error
+    if (error instanceof ChaosRecipeError) {
+      if (isElevationRequiredError(error)) {
+        try { onElevationBlocked?.('uipi_denied') } catch { /* ignore telemetry failure */ }
+      }
+      throw error
+    }
     if (['ELEVATION_CANCELLED', 'ELEVATION_BLOCKED_BY_AV', 'ELEVATED_BROKER_CLOSED', 'ELEVATED_RUNTIME_UNAVAILABLE'].includes(error?.code)) {
+      if (error.code !== 'ELEVATION_CANCELLED') {
+        try { onElevationBlocked?.(error.code) } catch { /* ignore telemetry failure */ }
+      }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message)
     }
     try {
       const handled = await runViaElevatedPriceCopy(pythonPath, action, { forceElevated: true, holdMs, stage: effectiveStage })
       if (handled) return { channel: 'elevated-oneshot' }
     } catch (fallbackError) {
-      if (fallbackError instanceof ChaosRecipeError) throw fallbackError
+      if (fallbackError instanceof ChaosRecipeError) {
+        if (isElevationRequiredError(fallbackError)) {
+          try { onElevationBlocked?.('uipi_denied') } catch { /* ignore telemetry failure */ }
+        }
+        throw fallbackError
+      }
       if (fallbackError?.code === 'ELEVATION_CANCELLED' || fallbackError?.code === 'ELEVATION_BLOCKED_BY_AV') {
+        if (fallbackError.code !== 'ELEVATION_CANCELLED') {
+          try { onElevationBlocked?.(fallbackError.code) } catch { /* ignore telemetry failure */ }
+        }
         throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, fallbackError.message)
       }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, fallbackError?.message || fallbackMessage)
@@ -344,9 +360,10 @@ async function requestWindowsClipboardAction(pythonPath, action, fallbackMessage
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
   const effectiveStage = options?.stage || defaultStageForAction(action)
+  const onElevationBlocked = typeof options?.onElevationBlocked === 'function' ? options.onElevationBlocked : null
   const broker = getElevatedAutomation()
   if (broker?.hasActiveConnection()) {
-    return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage })
+    return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage, onElevationBlocked })
   }
   try {
     await sharedWindowsHelper.request(pythonPath, action, {
@@ -356,16 +373,22 @@ async function requestWindowsClipboardAction(pythonPath, action, fallbackMessage
     })
     return { channel: 'local-resident' }
   } catch (error) {
-    if (broker && isElevationRequiredError(error)) {
-      return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage })
+    if (isElevationRequiredError(error)) {
+      if (broker) {
+        return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage, onElevationBlocked })
+      }
+      try { onElevationBlocked?.('uipi_denied') } catch { /* ignore telemetry failure */ }
     }
     if (error instanceof ChaosRecipeError) throw error
     try {
       await runWindowsInputScript(pythonPath, action, { holdMs: options?.holdMs, stage: effectiveStage })
       return { channel: 'local-oneshot' }
     } catch (fallbackError) {
-      if (broker && isElevationRequiredError(fallbackError)) {
-        return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage })
+      if (isElevationRequiredError(fallbackError)) {
+        if (broker) {
+          return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage, onElevationBlocked })
+        }
+        try { onElevationBlocked?.('uipi_denied') } catch { /* ignore telemetry failure */ }
       }
       throw fallbackError
     }

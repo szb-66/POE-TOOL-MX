@@ -5,7 +5,10 @@ import { reportPriceCheckError } from '../priceCheck/errorReport.js'
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerPriceCheckHandlers(service, { feedback = null, buildDiagnostics = null, featureUsage = null } = {}) {
+export function registerPriceCheckHandlers(
+  service,
+  { feedback = null, buildDiagnostics = null, featureUsage = null, windowActivation = null, getMainWindow = null } = {}
+) {
   const broadcastCatalog = (snapshot) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated', snapshot)
@@ -137,4 +140,32 @@ export function registerPriceCheckHandlers(service, { feedback = null, buildDiag
   ipcMain.handle('price-check-overlay-close', invoke(() => service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)))
   ipcMain.handle('price-check-open-official', invoke(() => service.openOfficial()))
   ipcMain.handle('price-check-travel-to-hideout', invoke((payload) => service.travelToHideout(payload || {})))
+  ipcMain.handle('price-check-retry-capture', invoke(async () => {
+    const request = {
+      league: service.runtime?.league || '',
+      queryImmediately: service.runtime?.queryImmediately === true,
+      options: service.runtime?.options || {}
+    }
+    const result = await service.captureAndCheck(request)
+    try { featureUsage?.record?.({ featureId: 'price_check' }) } catch { /* ignore telemetry failure */ }
+    return result
+  }))
+  ipcMain.handle('price-check-open-main-route', async (_event, target) => {
+    const ROUTE_MAP = {
+      account: { path: '/settings', query: { tab: 'general', section: 'account' } },
+      league: { path: '/price-check' }
+    }
+    const route = ROUTE_MAP[String(target || '').trim()]
+    if (!route) return { success: false, error: { code: 'INVALID_ROUTE', message: '目标页面无效' } }
+    try { service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS) } catch { /* ignore */ }
+    const mainWindow = getMainWindow?.()
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { success: false, error: { code: 'MAIN_UNAVAILABLE', message: '主窗口不可用' } }
+    }
+    await windowActivation?.activateMain?.({ source: 'price-check-error-action' })
+    if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('price-check:navigate-main', route)
+    }
+    return { success: true }
+  })
 }
