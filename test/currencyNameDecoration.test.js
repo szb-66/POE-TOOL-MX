@@ -479,7 +479,10 @@ test('价格比较符尾缀（如知识卷轴=<1C）在通货校验、纯价格�
     )
   }
 
-  // ReDoS 病态长空格输入防护（严格线性时间，含数值/法币区间与未闭合括号样本，单条 < 20ms）
+  // ReDoS 病态长空格输入防护（单条 < 200ms）：
+  // 50,000 空格的 O(N) 线性扫描在共享 CI Runner 上可能达 20-50ms，而真实 O(N^2) ReDoS 回溯超过 16,000ms，
+  // 200ms 阈值既保持强防回溯门禁又杜绝共享 Runner 抖动。
+  const REDOS_BUDGET_MS = 200
   const spaces = ' '.repeat(50000)
   const pathologicalInputs = [
     `知识卷轴=${spaces}X`,
@@ -497,7 +500,7 @@ test('价格比较符尾缀（如知识卷轴=<1C）在通货校验、纯价格�
     const jsStart = performance.now()
     assert.equal(stripItemNameDecorations(sample, { stripFullwidthBrackets: true }), sample)
     const jsElapsedMs = performance.now() - jsStart
-    assert.ok(jsElapsedMs < 20, `JS 清洗病态输入耗时超限（>=20ms）: ${sample.slice(0, 16)}... => ${jsElapsedMs.toFixed(2)}ms`)
+    assert.ok(jsElapsedMs < REDOS_BUDGET_MS, `JS 清洗病态输入耗时超限（>=${REDOS_BUDGET_MS}ms）: ${sample.slice(0, 16)}... => ${jsElapsedMs.toFixed(2)}ms`)
   }
 
   const pyOut = execFileSync(pythonExe, ['-c', `import importlib.util, json, sys, time
@@ -548,6 +551,6 @@ print(json.dumps({
   assert.deepEqual(pyResult.paren_cleaned, parenOnlyCases.map(([, expected]) => expected))
   assert.equal(pyResult.path_ok, true)
   pyResult.py_each_ms.forEach((ms, idx) => {
-    assert.ok(ms < 20, `Python 清洗病态输入耗时超限（>=20ms）: ${pathologicalInputs[idx].slice(0, 16)}... => ${ms.toFixed(2)}ms`)
+    assert.ok(ms < REDOS_BUDGET_MS, `Python 清洗病态输入耗时超限（>=${REDOS_BUDGET_MS}ms）: ${pathologicalInputs[idx].slice(0, 16)}... => ${ms.toFixed(2)}ms`)
   })
 })
