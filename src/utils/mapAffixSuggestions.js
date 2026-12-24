@@ -1,13 +1,69 @@
 import { FRAGMENT_CHART_MODS } from '../../shared/chartModsData.js'
+import crossServerMapAffixData from '../../shared/crossServerMapAffixData.js'
 import { ATLAS_MAP_AFFIX_SUGGESTIONS } from '../data/mapAffixSuggestionsData.js'
 import { HEIST_AFFIX_SUGGESTIONS } from '../data/heistAffixSuggestionsData.js'
 import internationalMapData from '../data/internationalMapData.js'
 import { getActiveServerContext } from './serverContext.js'
 
+const EN_UBER_EXAMPLE_BY_ID = new Map(
+  (crossServerMapAffixData.atlas || [])
+    .filter(row => row?.id && row?.enUberExample)
+    .map(row => [row.id, row.enUberExample])
+)
+
 const CHART_REWARD_LINE = /^\u76f8\u90bb\u533a\u57df(?:\u4e2d\u627e\u5230\u7684(?:\u7269\u54c1\u6570\u91cf|\u7269\u54c1\u7a00\u6709\u5ea6|\u4ea1\u8005\u786b\u78fa)|\u7684\u602a\u7269\u7fa4\u89c4\u6a21)\u63d0\u9ad8/
 const UNVEILED_TEXT = '\u822a\u884c\u8bcd\u7f00\u5c06\u5728\u5b8c\u6210\u6d4b\u7ed8\u540e\u63ed\u793a'
 const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:[\u2014-][+-]?\d+)?\)?%?/g
+const DISPLAY_VALUE_TOKEN = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?%?/g
 const EDGE_PUNCTUATION = /^[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+|[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+$/g
+
+export function extractMapAffixValueSummary(text) {
+  const matches = [...String(text || '').matchAll(DISPLAY_VALUE_TOKEN)].map(match => match[0])
+  return matches.join(' / ')
+}
+
+export function resolveMapAffixUberExample(entry, language = 'zh-CN') {
+  if (!entry) return ''
+  if (entry.uberExample) return entry.uberExample
+  if (language === 'en') {
+    return EN_UBER_EXAMPLE_BY_ID.get(entry.id || entry.canonicalId) || ''
+  }
+  return ''
+}
+
+export function formatMapAffixTierDisplay(entry, { referenceTier = 'top', language = 'zh-CN', localizedCatalog = null } = {}) {
+  const rawExample = String(entry?.example || '')
+  const rawUber = resolveMapAffixUberExample(entry, language)
+  const normalText = localizedCatalog?.get?.(rawExample)?.displayText || rawExample
+  const uberText = rawUber ? (localizedCatalog?.get?.(rawUber)?.displayText || rawUber) : ''
+
+  if (!uberText || uberText === normalText) {
+    return {
+      uberExample: '',
+      displayExample: normalText,
+      secondaryTierLabel: '',
+      exampleTooltip: normalText
+    }
+  }
+
+  const normalToken = extractMapAffixValueSummary(normalText)
+  const uberToken = extractMapAffixValueSummary(uberText)
+  if (referenceTier === 'uber') {
+    return {
+      uberExample: uberText,
+      displayExample: uberText,
+      secondaryTierLabel: normalToken ? `T1–16 ${normalToken}` : '',
+      exampleTooltip: `常规 T1–16：${normalText}\nT17 灾厄图：${uberText}`
+    }
+  }
+
+  return {
+    uberExample: uberText,
+    displayExample: normalText,
+    secondaryTierLabel: uberToken ? `T17 ${uberToken}` : '',
+    exampleTooltip: `常规 T1–16：${normalText}\nT17 灾厄图：${uberText}`
+  }
+}
 
 function shapeVariableNumbers(text) {
   return String(text || '').replace(VARIABLE_NUMBER, '#').replace(/\s+/g, ' ').trim()
@@ -108,17 +164,27 @@ export function affixSuggestionsForKind(targetKind, language = defaultMapAffixLa
   return []
 }
 
-export function searchMapAffixSuggestions(targetKind, query, limit = 50, language = defaultMapAffixLanguage(), localizedCatalog = new Map()) {
+export function searchMapAffixSuggestions(targetKind, query, limit = 50, language = defaultMapAffixLanguage(), localizedCatalog = new Map(), options = {}) {
   try {
     const keyword = String(query || '').trim().toLocaleLowerCase('zh-CN')
     if (!keyword) return []
     const safeLimit = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : 50
+    const referenceTier = options?.referenceTier === 'uber' ? 'uber' : 'top'
     // 国服（zh-CN）恒定使用简体中文词库，绝不被国际服受管汉化或回退词库覆盖。
     const effectiveCatalog = language === 'zh-CN' ? new Map() : (localizedCatalog || new Map())
     return affixSuggestionsForKind(targetKind, language)
       .map(entry => {
         const localized = effectiveCatalog.get(entry.value) || effectiveCatalog.get(entry.pattern)
         const displayText = localized?.displayText || entry.value
+        const rawUber = targetKind === 'atlas' ? resolveMapAffixUberExample(entry, language) : ''
+        const tierDisplay = targetKind === 'atlas'
+          ? formatMapAffixTierDisplay(entry, { referenceTier, language, localizedCatalog: effectiveCatalog })
+          : {
+              uberExample: '',
+              displayExample: effectiveCatalog.get(entry.example)?.displayText || entry.example,
+              secondaryTierLabel: '',
+              exampleTooltip: effectiveCatalog.get(entry.example)?.displayText || entry.example
+            }
         return {
           ...entry,
           canonicalValue: entry.value,
@@ -126,10 +192,18 @@ export function searchMapAffixSuggestions(targetKind, query, limit = 50, languag
           value: displayText,
           displayText,
           example: effectiveCatalog.get(entry.example)?.displayText || entry.example,
-          aliases: [...(localized?.aliases || []), ...(effectiveCatalog.get(entry.example)?.aliases || [])]
+          ...(tierDisplay.uberExample ? { uberExample: tierDisplay.uberExample } : {}),
+          displayExample: tierDisplay.displayExample,
+          secondaryTierLabel: tierDisplay.secondaryTierLabel,
+          exampleTooltip: tierDisplay.exampleTooltip,
+          aliases: [
+            ...(localized?.aliases || []),
+            ...(effectiveCatalog.get(entry.example)?.aliases || []),
+            ...(rawUber ? (effectiveCatalog.get(rawUber)?.aliases || []) : [])
+          ]
         }
       })
-      .filter(entry => `${entry.canonicalValue} ${entry.value} ${entry.example} ${(entry.variants || []).join(' ')} ${entry.displayText} ${entry.aliases.join(' ')} ${(entry.tags || []).join(' ')}`.toLocaleLowerCase('zh-CN').includes(keyword))
+      .filter(entry => `${entry.canonicalValue} ${entry.value} ${entry.example} ${entry.uberExample || ''} ${(entry.variants || []).join(' ')} ${entry.displayText} ${entry.aliases.join(' ')} ${(entry.tags || []).join(' ')}`.toLocaleLowerCase('zh-CN').includes(keyword))
       .slice(0, safeLimit)
   } catch {
     return []

@@ -192,7 +192,8 @@ export default {
     {
       "id": "atlas:d75b836fc4e4f480",
       "cn": "额外混沌伤害",
-      "cnExample": "怪物获得相当于其物理伤害 (80—100)% 的额外混沌伤害",
+      "cnExample": "怪物获得相当于其物理伤害 (31—35)% 的额外混沌伤害",
+      "cnUberExample": "怪物获得相当于其物理伤害 (80—100)% 的额外混沌伤害",
       "cnVariants": [
         "怪物获得相当于其物理伤害 (21—25)% 的额外混沌伤害",
         "怪物获得相当于其物理伤害 (31—35)% 的额外混沌伤害",
@@ -200,6 +201,7 @@ export default {
       ],
       "en": "Monsters gain #% of their Physical Damage as Extra Chaos Damage",
       "enPattern": "Monsters gain #% of their Physical Damage as Extra Chaos Damage",
+      "enUberExample": "Monsters gain (80—100)% of their Physical Damage as Extra Chaos Damage",
       "enVariants": [
         "Monsters gain (21—25)% of their Physical Damage as Extra Chaos Damage",
         "Monsters gain (31—35)% of their Physical Damage as Extra Chaos Damage",
@@ -390,7 +392,8 @@ export default {
     {
       "id": "atlas:f0dd115ead619ae3",
       "cn": "怪物暴击率提高",
-      "cnExample": "怪物暴击率提高 (650—700)%",
+      "cnExample": "怪物暴击率提高 (360—400)%",
+      "cnUberExample": "怪物暴击率提高 (650—700)%",
       "cnVariants": [
         "怪物暴击率提高 (160—200)%",
         "怪物暴击率提高 (260—300)%",
@@ -399,6 +402,7 @@ export default {
       ],
       "en": "Monsters have #% increased Critical Strike Chance",
       "enPattern": "Monsters have #% increased Critical Strike Chance",
+      "enUberExample": "Monsters have (650—700)% increased Critical Strike Chance",
       "enVariants": [
         "Monsters have (160—200)% increased Critical Strike Chance",
         "Monsters have (260—300)% increased Critical Strike Chance",
@@ -417,7 +421,8 @@ export default {
     {
       "id": "atlas:eea5edb73a2177eb",
       "cn": "怪物暴击伤害加成",
-      "cnExample": "+(70—75)% 怪物暴击伤害加成",
+      "cnExample": "+(41—45)% 怪物暴击伤害加成",
+      "cnUberExample": "+(70—75)% 怪物暴击伤害加成",
       "cnVariants": [
         "+(30—35)% 怪物暴击伤害加成",
         "+(36—40)% 怪物暴击伤害加成",
@@ -426,6 +431,7 @@ export default {
       ],
       "en": "+#% to Monster Critical Strike Multiplier",
       "enPattern": "+#% to Monster Critical Strike Multiplier",
+      "enUberExample": "+(70—75)% to Monster Critical Strike Multiplier",
       "enVariants": [
         "+(30—35)% to Monster Critical Strike Multiplier",
         "+(36—40)% to Monster Critical Strike Multiplier",
@@ -496,7 +502,8 @@ export default {
     {
       "id": "atlas:fea0a5ddc2f8a26d",
       "cn": "怪物的混沌抗性",
-      "cnExample": "+35% 怪物的混沌抗性",
+      "cnExample": "+25% 怪物的混沌抗性",
+      "cnUberExample": "+35% 怪物的混沌抗性",
       "cnVariants": [
         "+15% 怪物的混沌抗性",
         "+20% 怪物的混沌抗性",
@@ -505,6 +512,7 @@ export default {
       ],
       "en": "+#% Monster Chaos Resistance",
       "enPattern": "+#% Monster Chaos Resistance",
+      "enUberExample": "+35% Monster Chaos Resistance",
       "enVariants": [
         "+15% Monster Chaos Resistance",
         "+20% Monster Chaos Resistance",
@@ -597,7 +605,8 @@ export default {
     {
       "id": "atlas:8deb72b7888161a8",
       "cn": "怪物的物理减伤提高",
-      "cnExample": "怪物的物理减伤提高 50%",
+      "cnExample": "怪物的物理减伤提高 40%",
+      "cnUberExample": "怪物的物理减伤提高 50%",
       "cnVariants": [
         "怪物的物理减伤提高 20%",
         "怪物的物理减伤提高 30%",
@@ -606,6 +615,7 @@ export default {
       ],
       "en": "+#% Monster Physical Damage Reduction",
       "enPattern": "+#% Monster Physical Damage Reduction",
+      "enUberExample": "+50% Monster Physical Damage Reduction",
       "enVariants": [
         "+20% Monster Physical Damage Reduction",
         "+30% Monster Physical Damage Reduction",
@@ -642,7 +652,8 @@ export default {
     {
       "id": "atlas:8fc16b3b144aeef8",
       "cn": "怪物的元素抗性",
-      "cnExample": "+55% 怪物的元素抗性",
+      "cnExample": "+40% 怪物的元素抗性",
+      "cnUberExample": "+55% 怪物的元素抗性",
       "cnVariants": [
         "+20% 怪物的元素抗性",
         "+30% 怪物的元素抗性",
@@ -651,6 +662,7 @@ export default {
       ],
       "en": "+#% Monster Elemental Resistances",
       "enPattern": "+#% Monster Elemental Resistances",
+      "enUberExample": "+55% Monster Elemental Resistances",
       "enVariants": [
         "+20% Monster Elemental Resistances",
         "+30% Monster Elemental Resistances",
@@ -760,7 +772,8 @@ export default {
     {
       "id": "atlas:e204d91ed215542c",
       "cn": "怪物伤害提高",
-      "cnExample": "怪物伤害提高 (30—40)%",
+      "cnExample": "怪物伤害提高 (22—25)%",
+      "cnUberExample": "怪物伤害提高 (30—40)%",
       "cnVariants": [
         "怪物伤害提高 (14—17)%",
         "怪物伤害提高 (18—21)%",
@@ -769,6 +782,7 @@ export default {
       ],
       "en": "#% increased Monster Damage",
       "enPattern": "#% increased Monster Damage",
+      "enUberExample": "(30—40)% increased Monster Damage",
       "enVariants": [
         "(14—17)% increased Monster Damage",
         "(18—21)% increased Monster Damage",
@@ -787,7 +801,8 @@ export default {
     {
       "id": "atlas:876af556b663d3f6",
       "cn": "怪物生命总增",
-      "cnExample": "怪物生命总增 (90—100)%",
+      "cnExample": "怪物生命总增 (40—49)%",
+      "cnUberExample": "怪物生命总增 (90—100)%",
       "cnVariants": [
         "怪物生命总增 (15—19)%",
         "怪物生命总增 (20—24)%",
@@ -799,6 +814,7 @@ export default {
       ],
       "en": "#% more Monster Life",
       "enPattern": "#% more Monster Life",
+      "enUberExample": "(90—100)% more Monster Life",
       "enVariants": [
         "(15—19)% more Monster Life",
         "(20—29)% more Monster Life",
@@ -846,14 +862,16 @@ export default {
       "id": "atlas:08d4d2a36511ce5f",
       "cn": "怪物受到的暴击伤害降低",
       "cnExample": "怪物受到的暴击伤害降低 (36—40)%",
+      "cnUberExample": "怪物受到的暴击伤害降低 (35—45)%",
       "cnVariants": [
         "怪物受到的暴击伤害降低 (25—30)%",
         "怪物受到的暴击伤害降低 (31—35)%",
-        "怪物受到的暴击伤害降低 (35—45)%",
-        "怪物受到的暴击伤害降低 (36—40)%"
+        "怪物受到的暴击伤害降低 (36—40)%",
+        "怪物受到的暴击伤害降低 (35—45)%"
       ],
       "en": "Monsters take #% reduced Extra Damage from Critical Strikes",
       "enPattern": "Monsters take #% reduced Extra Damage from Critical Strikes",
+      "enUberExample": "Monsters take (35—45)% reduced Extra Damage from Critical Strikes",
       "enVariants": [
         "Monsters take (25—30)% reduced Extra Damage from Critical Strikes",
         "Monsters take (31—35)% reduced Extra Damage from Critical Strikes",
@@ -1000,13 +1018,15 @@ export default {
     {
       "id": "atlas:ed997f0f381e9682",
       "cn": "连锁弹射",
-      "cnExample": "怪物的技能附加 3 次连锁弹射",
+      "cnExample": "怪物的技能附加 2 次连锁弹射",
+      "cnUberExample": "怪物的技能附加 3 次连锁弹射",
       "cnVariants": [
         "怪物的技能附加 2 次连锁弹射",
         "怪物的技能附加 3 次连锁弹射"
       ],
       "en": "Monsters' skills Chain # additional times",
       "enPattern": "Monsters' skills Chain # additional times",
+      "enUberExample": "Monsters' skills Chain 3 additional times",
       "enVariants": [
         "Monsters' skills Chain 2 additional times",
         "Monsters' skills Chain 3 additional times"
@@ -1631,13 +1651,15 @@ export default {
       "id": "atlas:63e2abf18a0ad3ae",
       "cn": "玩家的所有抗性上限",
       "cnExample": "玩家的所有抗性上限为 (-12—-9)%",
+      "cnUberExample": "玩家的所有抗性上限为 -20%",
       "cnVariants": [
-        "玩家的所有抗性上限为 -20%",
         "玩家的所有抗性上限为 (-8—-5)%",
-        "玩家的所有抗性上限为 (-12—-9)%"
+        "玩家的所有抗性上限为 (-12—-9)%",
+        "玩家的所有抗性上限为 -20%"
       ],
       "en": "Players have -#% to all maximum Resistances",
       "enPattern": "Players have -#% to all maximum Resistances",
+      "enUberExample": "Players have -20% to all maximum Resistances",
       "enVariants": [
         "Players have (-8—-5)% to all maximum Resistances",
         "Players have (-12—-9)% to all maximum Resistances",
@@ -1682,14 +1704,16 @@ export default {
       "id": "atlas:ebf9820fc4817f53",
       "cn": "玩家技能的范围总降",
       "cnExample": "玩家技能的范围总降 25%",
+      "cnUberExample": "玩家技能的范围总降 (25—30)%",
       "cnVariants": [
-        "玩家技能的范围总降 (25—30)%",
         "玩家技能的范围总降 15%",
         "玩家技能的范围总降 20%",
-        "玩家技能的范围总降 25%"
+        "玩家技能的范围总降 25%",
+        "玩家技能的范围总降 (25—30)%"
       ],
       "en": "Players have #% less Area of Effect",
       "enPattern": "Players have #% less Area of Effect",
+      "enUberExample": "Players have (25—30)% less Area of Effect",
       "enVariants": [
         "Players have 15% less Area of Effect",
         "Players have 20% less Area of Effect",
@@ -1718,7 +1742,8 @@ export default {
     {
       "id": "atlas:c9f5c26b111085b4",
       "cn": "玩家身上的增益效果消减速度加快",
-      "cnExample": "玩家身上的增益效果消减速度加快 100%",
+      "cnExample": "玩家身上的增益效果消减速度加快 70%",
+      "cnUberExample": "玩家身上的增益效果消减速度加快 100%",
       "cnVariants": [
         "玩家身上的增益效果消减速度加快 30%",
         "玩家身上的增益效果消减速度加快 50%",
@@ -1727,6 +1752,7 @@ export default {
       ],
       "en": "Buffs on Players expire #% faster",
       "enPattern": "Buffs on Players expire #% faster",
+      "enUberExample": "Buffs on Players expire 100% faster",
       "enVariants": [
         "Buffs on Players expire 30% faster",
         "Buffs on Players expire 50% faster",
@@ -1845,7 +1871,8 @@ export default {
     {
       "id": "atlas:c738ce571ef54f5c",
       "cn": "稀有怪物带有物理荆棘",
-      "cnExample": "稀有怪物带有物理荆棘，反射 1500 点物理伤害",
+      "cnExample": "稀有怪物带有物理荆棘，反射 800 点物理伤害",
+      "cnUberExample": "稀有怪物带有物理荆棘，反射 1500 点物理伤害",
       "cnVariants": [
         "稀有怪物带有物理荆棘，反射 400 点物理伤害",
         "稀有怪物带有物理荆棘，反射 600 点物理伤害",
@@ -1854,6 +1881,7 @@ export default {
       ],
       "en": "Rare Monsters have Physical Thorns reflecting # Physical Damage",
       "enPattern": "Rare Monsters have Physical Thorns reflecting # Physical Damage",
+      "enUberExample": "Rare Monsters have Physical Thorns reflecting 1500 Physical Damage",
       "enVariants": [
         "Rare Monsters have Physical Thorns reflecting 400 Physical Damage",
         "Rare Monsters have Physical Thorns reflecting 600 Physical Damage",
@@ -1864,7 +1892,8 @@ export default {
     {
       "id": "atlas:567e3e684558b0d1",
       "cn": "稀有怪物带有元素荆棘",
-      "cnExample": "稀有怪物带有元素荆棘，反射 2500 点元素伤害",
+      "cnExample": "稀有怪物带有元素荆棘，反射 1500 点元素伤害",
+      "cnUberExample": "稀有怪物带有元素荆棘，反射 2500 点元素伤害",
       "cnVariants": [
         "稀有怪物带有元素荆棘，反射 900 点元素伤害",
         "稀有怪物带有元素荆棘，反射 1200 点元素伤害",
@@ -1873,6 +1902,7 @@ export default {
       ],
       "en": "Rare Monsters have Elemental Thorns reflecting # Elemental Damage",
       "enPattern": "Rare Monsters have Elemental Thorns reflecting # Elemental Damage",
+      "enUberExample": "Rare Monsters have Elemental Thorns reflecting 2500 Elemental Damage",
       "enVariants": [
         "Rare Monsters have Elemental Thorns reflecting 900 Elemental Damage",
         "Rare Monsters have Elemental Thorns reflecting 1200 Elemental Damage",
@@ -1883,13 +1913,15 @@ export default {
     {
       "id": "atlas:0b60ef30f601bff3",
       "cn": "稀有怪物的数量增加",
-      "cnExample": "稀有怪物的数量增加(35—45)%",
+      "cnExample": "稀有怪物的数量增加(20—30)%",
+      "cnUberExample": "稀有怪物的数量增加(35—45)%",
       "cnVariants": [
         "稀有怪物的数量增加(20—30)%",
         "稀有怪物的数量增加(35—45)%"
       ],
       "en": "#% increased number of Rare Monsters",
       "enPattern": "#% increased number of Rare Monsters",
+      "enUberExample": "(35—45)% increased number of Rare Monsters",
       "enVariants": [
         "(20—30)% increased number of Rare Monsters",
         "(35—45)% increased number of Rare Monsters",
@@ -1928,7 +1960,8 @@ export default {
     {
       "id": "atlas:f4dd067485105807",
       "cn": "压制法术伤害",
-      "cnExample": "怪物有 +100% 的几率压制法术伤害",
+      "cnExample": "怪物有 +60% 的几率压制法术伤害",
+      "cnUberExample": "怪物有 +100% 的几率压制法术伤害",
       "cnVariants": [
         "怪物有 +30% 的几率压制法术伤害",
         "怪物有 +45% 的几率压制法术伤害",
@@ -1937,6 +1970,7 @@ export default {
       ],
       "en": "Monsters have +#% chance to Suppress Spell Damage",
       "enPattern": "Monsters have +#% chance to Suppress Spell Damage",
+      "enUberExample": "Monsters have +100% chance to Suppress Spell Damage",
       "enVariants": [
         "Monsters have +30% chance to Suppress Spell Damage",
         "Monsters have +45% chance to Suppress Spell Damage",
@@ -1988,7 +2022,8 @@ export default {
     {
       "id": "atlas:c5613f3f4a271b79",
       "cn": "转化为额外能量护盾上限",
-      "cnExample": "怪物将生命上限的 (70—80)% 转化为额外能量护盾上限",
+      "cnExample": "怪物将生命上限的 (40—49)% 转化为额外能量护盾上限",
+      "cnUberExample": "怪物将生命上限的 (70—80)% 转化为额外能量护盾上限",
       "cnVariants": [
         "怪物将生命上限的 (20—29)% 转化为额外能量护盾上限",
         "怪物将生命上限的 (30—39)% 转化为额外能量护盾上限",
@@ -1997,6 +2032,7 @@ export default {
       ],
       "en": "Monsters gain #% of Maximum Life as Extra Maximum Energy Shield",
       "enPattern": "Monsters gain #% of Maximum Life as Extra Maximum Energy Shield",
+      "enUberExample": "Monsters gain (70—80)% of Maximum Life as Extra Maximum Energy Shield",
       "enVariants": [
         "Monsters gain (20—29)% of Maximum Life as Extra Maximum Energy Shield",
         "Monsters gain (30—39)% of Maximum Life as Extra Maximum Energy Shield",

@@ -37,6 +37,7 @@ import { createPinia as _m5_createPinia, setActivePinia as _m5_setActivePinia } 
 import { ATLAS_MAP_AFFIX_SUGGESTIONS as _m5_ATLAS_MAP_AFFIX_SUGGESTIONS } from '../src/data/mapAffixSuggestionsData.js'
 import _m5_internationalMapData from '../src/data/internationalMapData.js'
 import { cleanMapRegexConfig as _m5_cleanMapRegexConfig, createDefaultMapRegexConfig as _m5_createDefaultMapRegexConfig, filterMapRegexAffixes as _m5_filterMapRegexAffixes, generateMapRegex as _m5_generateMapRegex, mapRegexCatalog as _m5_mapRegexCatalog } from '../src/domains/regex/mapRegex.js'
+import { formatMapAffixTierDisplay as _m5_formatMapAffixTierDisplay } from '../src/utils/mapAffixSuggestions.js'
 import { useRegexPresetStore as _m5_useRegexPresetStore } from '../src/domains/regex/regexPresetStore.js'
 import { moduleHelpTopicsById as _m5_moduleHelpTopicsById } from '../src/domains/help/helpContent.js'
 import { MAP_FORMAT_EXAMPLES as _m5_MAP_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
@@ -659,6 +660,32 @@ test('帮助和真实页面呈现一个异界地图入口，国服旧格式样�
   assert.deepEqual(MAP_FORMAT_EXAMPLES.slice(0, 2).map(item => [item.id, item.label]), [
     ['map-normal', '国服三字段地图样例'], ['map-t17', '国服六字段地图样例']
   ])
+})
+
+test('地图正则双服目录为全部18条跨常规与T17词缀提供分档展示且正则生成零回归', () => {
+  for (const language of ['zh-CN', 'en']) {
+    const catalog = mapRegexCatalog(language)
+    const splitAffixes = catalog.affixes.filter(item => Boolean(item.uberExample))
+    assert.equal(splitAffixes.length, 18, `${language} 跨常规与 T17 词缀应为 18 条`)
+    const rare = catalog.affixes.find(item => item.id === 'atlas:0b60ef30f601bff3')
+    assert.ok(rare)
+    const display = _m5_formatMapAffixTierDisplay(rare, { language })
+    assert.equal(display.secondaryTierLabel, 'T17 (35—45)%')
+    if (language === 'zh-CN') {
+      assert.equal(display.displayExample, '稀有怪物的数量增加(20—30)%')
+      const reg = generateMapRegex({ ...createDefaultMapRegexConfig('zh-CN'), includeAffixIds: [rare.id] }, 'zh-CN')
+      const re = new RegExp(reg.regex.slice(1, -1), 'u')
+      assert.equal(re.test('稀有怪物的数量增加28%'), true)
+      assert.equal(re.test('稀有怪物的数量增加42%'), true)
+      assert.ok(filterMapRegexAffixes(createDefaultMapRegexConfig('zh-CN'), '35—45', 'zh-CN').some(a => a.id === rare.id))
+    } else {
+      assert.equal(display.displayExample, '(20—30)% increased number of Rare Monsters')
+      const reg = generateMapRegex({ ...createDefaultMapRegexConfig('en'), includeAffixIds: [rare.id] }, 'en')
+      const re = new RegExp(reg.regex.slice(1, -1), 'iu')
+      assert.equal(re.test('28% increased number of Rare Monsters'), true)
+      assert.equal(re.test('42% increased number of Rare Monsters'), true)
+    }
+  }
 })
 })()
 

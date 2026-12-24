@@ -3,10 +3,21 @@ import { readFile, writeFile, rename } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { load } from 'cheerio'
 
-const PAGES = [['atlas', 'Maps_low_tier', 5], ['atlas', 'Maps_mid_tier', 5], ['atlas', 'Maps_top_tier', 5], ['atlas', 'Maps_uber_tier', 5], ['heist', 'Contracts', 22], ['heist', 'Blueprints', 22]]
+const PAGES = [['atlas', 'Maps_low_tier', 5, 'low'], ['atlas', 'Maps_mid_tier', 5, 'mid'], ['atlas', 'Maps_top_tier', 5, 'top'], ['atlas', 'Maps_uber_tier', 5, 'uber'], ['heist', 'Contracts', 22, ''], ['heist', 'Blueprints', 22, '']]
 const hash = value => createHash('sha256').update(value).digest('hex')
 const shape = value => value.replace(/\(-([\d.]+)[—–-]-([\d.]+)\)/g, '-($1—$2)').replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
 const reward = /^(?:\+?\(?[\d. —–-]+\)?%\s+)?(?:increased (?:Atlas Drops in this Area|Rarity of Items found in this Area|Pack size)|more (?:Maps|Threads|Currency) found in Area)$/i
+
+function variantMagnitude(line) {
+  const nums = [...String(line || '').matchAll(/[+-]?\d+(?:\.\d+)?/g)].map(match => Math.abs(Number(match[0])))
+  return nums.length ? [Math.max(...nums), Math.min(...nums)] : [0, 0]
+}
+
+export function compareInternationalVariantMagnitude(left, right) {
+  const [leftMax, leftMin] = variantMagnitude(left)
+  const [rightMax, rightMin] = variantMagnitude(right)
+  return leftMax - rightMax || leftMin - rightMin || String(left || '').localeCompare(String(right || ''), 'en', { numeric: true })
+}
 
 export function englishDescriptionLines(html) {
   const q = load(html || '')
@@ -46,20 +57,43 @@ export function parseInternationalChart(html) {
 // by a number, so a single continuous text fragment can match the wrong modifier.
 export function buildInternationalSuggestions(records, kind) {
   const groups = new Map()
-  for (const { mods, region } of records) for (const mod of mods) for (const line of mod.lines) {
+  for (const { mods, region, tier } of records) for (const mod of mods) for (const line of mod.lines) {
     const template = shape(line)
-    const group = groups.get(template) || { types: new Set(), variants: new Set(), regions: new Set(), tags: new Set() }
+    const group = groups.get(template) || { types: new Set(), variants: new Set(), regions: new Set(), tags: new Set(), tiers: { low: new Set(), mid: new Set(), top: new Set(), uber: new Set() }, hasTier: false }
     group.types.add(mod.affixType)
     group.variants.add(line)
     if (region) group.regions.add(region)
+    if (tier && group.tiers[tier]) {
+      group.tiers[tier].add(line)
+      group.hasTier = true
+    }
     for (const tag of mod.tags) group.tags.add(tag)
     groups.set(template, group)
   }
   return [...groups].map(([template, group]) => {
-    const variants = [...group.variants]
+    const rawVariants = [...group.variants]
+    let example = rawVariants[0]
+    let uberExample = ''
+    if (kind === 'atlas' && group.hasTier) {
+      const low = [...group.tiers.low].sort(compareInternationalVariantMagnitude)
+      const mid = [...group.tiers.mid].sort(compareInternationalVariantMagnitude)
+      const top = [...group.tiers.top].sort(compareInternationalVariantMagnitude)
+      const uber = [...group.tiers.uber].sort(compareInternationalVariantMagnitude)
+      const normalSet = new Set([...low, ...mid, ...top])
+      if (normalSet.size > 0) {
+        const normalPool = top.length ? top : mid.length ? mid : low
+        example = normalPool[normalPool.length - 1]
+        const uberOnly = uber.filter(line => !normalSet.has(line))
+        const bestUber = uberOnly.length ? uberOnly[uberOnly.length - 1] : ''
+        if (bestUber && bestUber !== example) uberExample = bestUber
+      } else if (uber.length > 0) {
+        example = uber[uber.length - 1]
+      }
+    }
+    const variants = [...rawVariants]
     // Include range endpoints as copied-client examples, not just the PoEDB range notation.
     for (const variant of [...variants]) for (const endpoint of [1, 2]) variants.push(variant.replace(/\(([+\-]?\d+(?:\.\d+)?)[—–-]([+\-]?\d+(?:\.\d+)?)\)/g, (...match) => match[endpoint]))
-    return { id: `${kind}:${hash(template).slice(0, 16)}`, value: template, pattern: template, example: [...group.variants][0], variants: [...new Set(variants)], affixType: group.types.size === 1 ? [...group.types][0] : 'mixed', tags: [...group.tags], regions: [...group.regions] }
+    return { id: `${kind}:${hash(template).slice(0, 16)}`, value: template, pattern: template, example, ...(uberExample ? { uberExample } : {}), variants: [...new Set(variants)], affixType: group.types.size === 1 ? [...group.types][0] : 'mixed', tags: [...group.tags], regions: [...group.regions] }
   }).sort((a, b) => a.value.localeCompare(b.value, 'en'))
 }
 
@@ -89,12 +123,12 @@ export async function generateInternationalMapData({ gameVersion, catalog, fetch
   }
   const records = { atlas: [], chart: [], heist: [] }
   let currentMapSentinel = false
-  for (const [kind, page, domain] of PAGES) {
+  for (const [kind, page, domain, tier] of PAGES) {
     const html = await get(page)
     if (kind === 'atlas' && html.includes('Atlas Drops')) currentMapSentinel = true
     const mods = parseInternationalMods(html, domain)
     if (mods.length < 30) throw new Error(`${page}: 英文普通词缀覆盖不足`)
-    records[kind].push({ mods, region: kind === 'atlas' ? 'atlas' : 'normal' })
+    records[kind].push({ mods, region: kind === 'atlas' ? 'atlas' : 'normal', ...(tier ? { tier } : {}) })
   }
   if (!currentMapSentinel) throw new Error('英文地图来源缺少 3.30 Atlas Drops 哨兵')
   const chart = parseInternationalChart(await get('Sandy_Seabed_Chart'))

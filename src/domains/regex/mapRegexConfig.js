@@ -24,6 +24,7 @@ export const rawAffixes = ATLAS_MAP_AFFIX_SUGGESTIONS.map((entry) => ({
   canonicalIds: entry.canonicalIds || (entry.canonicalId ? [entry.canonicalId] : [entry.value]),
   value: entry.value,
   example: entry.example,
+  ...(entry.uberExample ? { uberExample: entry.uberExample } : {}),
   variants: entry.variants || [entry.example],
   affixType: entry.affixType,
   tags: entry.tags || [],

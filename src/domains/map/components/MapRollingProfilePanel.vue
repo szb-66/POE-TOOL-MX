@@ -104,12 +104,15 @@
               @update:model-value="updateModifier('blacklist', index, $event)"
             >
               <template #default="{ item: suggestion }">
-                <div class="affix-suggestion">
+                <div class="affix-suggestion" :title="suggestion.exampleTooltip || suggestion.displayExample || suggestion.example">
                   <div class="suggestion-heading">
                     <strong>{{ suggestion.displayText || suggestion.value }}</strong>
                     <el-tag size="small" type="info">{{ affixTypeLabel(suggestion.affixType) }}</el-tag>
                   </div>
-                  <span class="suggestion-example">{{ suggestion.example }}</span>
+                  <div class="suggestion-example-row">
+                    <span class="suggestion-example">{{ suggestion.displayExample || suggestion.example }}</span>
+                    <span v-if="suggestion.secondaryTierLabel" class="suggestion-tier-note">{{ suggestion.secondaryTierLabel }}</span>
+                  </div>
                 </div>
               </template>
             </el-autocomplete>
@@ -160,12 +163,15 @@
               @update:model-value="updateModifier('requiredMods', index, $event)"
             >
               <template #default="{ item: suggestion }">
-                <div class="affix-suggestion">
+                <div class="affix-suggestion" :title="suggestion.exampleTooltip || suggestion.displayExample || suggestion.example">
                   <div class="suggestion-heading">
                     <strong>{{ suggestion.displayText || suggestion.value }}</strong>
                     <el-tag size="small" type="info">{{ affixTypeLabel(suggestion.affixType) }}</el-tag>
                   </div>
-                  <span class="suggestion-example">{{ suggestion.example }}</span>
+                  <div class="suggestion-example-row">
+                    <span class="suggestion-example">{{ suggestion.displayExample || suggestion.example }}</span>
+                    <span v-if="suggestion.secondaryTierLabel" class="suggestion-tier-note">{{ suggestion.secondaryTierLabel }}</span>
+                  </div>
                 </div>
               </template>
             </el-autocomplete>
@@ -196,12 +202,15 @@
               @update:model-value="updateModifier('whitelist', index, $event)"
             >
               <template #default="{ item: suggestion }">
-                <div class="affix-suggestion">
+                <div class="affix-suggestion" :title="suggestion.exampleTooltip || suggestion.displayExample || suggestion.example">
                   <div class="suggestion-heading">
                     <strong>{{ suggestion.displayText || suggestion.value }}</strong>
                     <el-tag size="small" type="info">{{ affixTypeLabel(suggestion.affixType) }}</el-tag>
                   </div>
-                  <span class="suggestion-example">{{ suggestion.example }}</span>
+                  <div class="suggestion-example-row">
+                    <span class="suggestion-example">{{ suggestion.displayExample || suggestion.example }}</span>
+                    <span v-if="suggestion.secondaryTierLabel" class="suggestion-tier-note">{{ suggestion.secondaryTierLabel }}</span>
+                  </div>
                 </div>
               </template>
             </el-autocomplete>
@@ -524,7 +533,14 @@ onMounted(async () => {
 })
 
 function fetchSuggestions(query, callback) {
-  callback(searchMapAffixSuggestions(props.targetKind, query, 50, undefined, mergedSuggestionCatalog.value))
+  callback(searchMapAffixSuggestions(
+    props.targetKind,
+    query,
+    50,
+    undefined,
+    mergedSuggestionCatalog.value,
+    { referenceTier: props.targetKind === 'atlas' ? referenceTier.value : 'top' }
+  ))
 }
 
 function affixTypeLabel(type) {
@@ -568,8 +584,20 @@ defineExpose({ scrollToModifiers: () => modifiers.value?.scrollIntoView({ block:
 .modifier-item :deep(.el-autocomplete) { width: 100%; }
 .affix-suggestion { display: flex; min-width: 0; flex-direction: column; gap: 3px; padding: 4px 0; line-height: 1.35; }
 .suggestion-heading { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; }
+.suggestion-example-row { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .suggestion-heading strong, .suggestion-example { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.suggestion-example { color: var(--text-secondary); font-size: 12px; }
+.suggestion-example { flex: 0 1 auto; min-width: 0; color: var(--text-secondary); font-size: 12px; }
+.suggestion-tier-note {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--border-base);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
 .add-btn { justify-content: flex-start; margin-top: 8px; padding-left: 0; }
 @media (max-width: 1180px) { .modifiers-section { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) {

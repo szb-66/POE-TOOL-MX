@@ -28,7 +28,9 @@ import { readFileSync as _m5_readFileSync } from 'node:fs'
 import { ATLAS_MAP_AFFIX_CATALOG_META as _m5_ATLAS_MAP_AFFIX_CATALOG_META, ATLAS_MAP_AFFIX_SUGGESTIONS as _m5_ATLAS_MAP_AFFIX_SUGGESTIONS } from '../src/data/mapAffixSuggestionsData.js'
 import { FRAGMENT_CHART_MODS as _m5_FRAGMENT_CHART_MODS } from '../shared/chartModsData.js'
 import { matchMapRequirements as _m5_matchMapRequirements } from '../electron/modules/item/matcher.js'
-import { CHART_AFFIX_SUGGESTIONS as _m5_CHART_AFFIX_SUGGESTIONS, affixSuggestionsForKind as _m5_affixSuggestionsForKind, buildChartAffixSuggestions as _m5_buildChartAffixSuggestions, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
+import { CHART_AFFIX_SUGGESTIONS as _m5_CHART_AFFIX_SUGGESTIONS, affixSuggestionsForKind as _m5_affixSuggestionsForKind, buildChartAffixSuggestions as _m5_buildChartAffixSuggestions, formatMapAffixTierDisplay as _m5_formatMapAffixTierDisplay, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
+import { buildCnCatalog as _m5_buildCnCatalog, compareVariantMagnitude as _m5_compareVariantMagnitude } from '../scripts/generateCn330MapData.js'
+import { buildInternationalSuggestions as _m5_buildInternationalSuggestions } from '../scripts/generateInternationalMapData.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { createHash as _m6_createHash } from 'node:crypto'
@@ -1395,13 +1397,134 @@ test('地图黑白名单界面使用可自由编辑的分类自动完成', () =>
   assert.match(panel, /@update:model-value="updateModifier\('whitelist', index, \$event\)"/)
   assert.match(panel, /:fetch-suggestions="fetchSuggestions"/)
   assert.match(panel, /:trigger-on-focus="false"/)
-  assert.match(panel, /searchMapAffixSuggestions\(props\.targetKind, query, 50, undefined, mergedSuggestionCatalog\.value\)/)
+  assert.match(panel, /searchMapAffixSuggestions\(\s*props\.targetKind,\s*query,\s*50,\s*undefined,\s*mergedSuggestionCatalog\.value,\s*\{\s*referenceTier:/)
   assert.match(panel, /electronApi\.crafting\.searchAffixAliases/)
   assert.match(panel, /suggestion\.displayText \|\| suggestion\.value/)
   assert.match(panel, /map-affix-suggestion-popper/)
   assert.match(panel, /suggestion\.value/)
   assert.match(panel, /suggestion\.example/)
+  assert.match(panel, /suggestion\.secondaryTierLabel/)
   assert.match(view, /:target-kind="activeKind"/)
+})
+
+test('跨常规图(T1-T16)与T17灾厄图词缀默认展示常规高阶范围且保留T17分档信息', () => {
+  const feasCn = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url), 'utf8'))
+  const normalPoolLines = new Set()
+  const uberPoolLines = new Set()
+  for (const pool of feasCn.pools) {
+    if (pool.kind !== 'atlas') continue
+    const target = pool.id.includes('uber') ? uberPoolLines : normalPoolLines
+    for (const mod of pool.mods || []) {
+      for (const line of mod.lines || []) target.add(line)
+    }
+  }
+
+  // 1. 工单 FB-20261224-D99489CC 核心回归：稀有怪物的数量增加
+  const rare = ATLAS_MAP_AFFIX_SUGGESTIONS.find(entry => entry.value === '稀有怪物的数量增加')
+  assert.ok(rare)
+  assert.equal(rare.example, '稀有怪物的数量增加(20—30)%')
+  assert.equal(rare.uberExample, '稀有怪物的数量增加(35—45)%')
+  assert.deepEqual(rare.variants, ['稀有怪物的数量增加(20—30)%', '稀有怪物的数量增加(35—45)%'])
+
+  // 2. 全部 15 条曾被 T17 覆盖的跨阶词缀 + 3 条曾因字典序排序不稳定的词缀全量校验
+  const expectedSplitTierValues = [
+    '额外混沌伤害',
+    '怪物暴击率提高',
+    '怪物暴击伤害加成',
+    '怪物的混沌抗性',
+    '怪物的物理减伤提高',
+    '怪物的元素抗性',
+    '怪物伤害提高',
+    '怪物生命总增',
+    '怪物受到的暴击伤害降低',
+    '连锁弹射',
+    '玩家的所有抗性上限',
+    '玩家技能的范围总降',
+    '玩家身上的增益效果消减速度加快',
+    '稀有怪物带有物理荆棘',
+    '稀有怪物带有元素荆棘',
+    '稀有怪物的数量增加',
+    '压制法术伤害',
+    '转化为额外能量护盾上限'
+  ]
+  const splitEntries = ATLAS_MAP_AFFIX_SUGGESTIONS.filter(entry => Boolean(entry.uberExample))
+  assert.deepEqual(splitEntries.map(entry => entry.value), expectedSplitTierValues)
+  for (const entry of splitEntries) {
+    assert.ok(normalPoolLines.has(entry.example), `${entry.value} 默认 example 应属于常规图池: ${entry.example}`)
+    assert.ok(uberPoolLines.has(entry.uberExample) && !normalPoolLines.has(entry.uberExample), `${entry.value} uberExample 应属于仅 T17 池: ${entry.uberExample}`)
+    assert.ok(entry.uberExample.includes(entry.value), `${entry.value} uberExample 应包含稳定子串`)
+    assert.notEqual(entry.example, entry.uberExample)
+  }
+
+  // 3. 确认 3 条此前因字典序排序不稳定的词缀已按真实数值幅度升序归位
+  assert.deepEqual(
+    ATLAS_MAP_AFFIX_SUGGESTIONS.find(e => e.value === '怪物受到的暴击伤害降低')?.variants,
+    ['怪物受到的暴击伤害降低 (25—30)%', '怪物受到的暴击伤害降低 (31—35)%', '怪物受到的暴击伤害降低 (36—40)%', '怪物受到的暴击伤害降低 (35—45)%']
+  )
+  assert.deepEqual(
+    ATLAS_MAP_AFFIX_SUGGESTIONS.find(e => e.value === '玩家的所有抗性上限')?.variants,
+    ['玩家的所有抗性上限为 (-8—-5)%', '玩家的所有抗性上限为 (-12—-9)%', '玩家的所有抗性上限为 -20%']
+  )
+  assert.deepEqual(
+    ATLAS_MAP_AFFIX_SUGGESTIONS.find(e => e.value === '玩家技能的范围总降')?.variants,
+    ['玩家技能的范围总降 15%', '玩家技能的范围总降 20%', '玩家技能的范围总降 25%', '玩家技能的范围总降 (25—30)%']
+  )
+
+  // 4. 联想搜索跟随 referenceTier 切换主次分档展示，且填入 value 与自动洗图匹配零回归
+  const [topRare] = searchMapAffixSuggestions('atlas', '稀有怪物的数量增加', 10, 'zh-CN', new Map(), { referenceTier: 'top' })
+  assert.equal(topRare.value, '稀有怪物的数量增加')
+  assert.equal(topRare.example, '稀有怪物的数量增加(20—30)%')
+  assert.equal(topRare.displayExample, '稀有怪物的数量增加(20—30)%')
+  assert.equal(topRare.secondaryTierLabel, 'T17 (35—45)%')
+
+  const [uberRare] = searchMapAffixSuggestions('atlas', '稀有怪物的数量增加', 10, 'zh-CN', new Map(), { referenceTier: 'uber' })
+  assert.equal(uberRare.value, '稀有怪物的数量增加')
+  assert.equal(uberRare.displayExample, '稀有怪物的数量增加(35—45)%')
+  assert.equal(uberRare.secondaryTierLabel, 'T1–16 (20—30)%')
+
+  // 搜索 T17 数值 35 或常规数值 20 均应命中同一词缀
+  assert.ok(searchMapAffixSuggestions('atlas', '35—45', 50, 'zh-CN').some(e => e.value === '稀有怪物的数量增加'))
+  assert.ok(searchMapAffixSuggestions('atlas', '20—30', 50, 'zh-CN').some(e => e.value === '稀有怪物的数量增加'))
+
+  // 自动洗图对普通图(28%)与 T17(42%)均可正常命中
+  assert.equal(matchMapRequirements({ category: '异界地图', explicitMods: ['稀有怪物的数量增加28%'] }, { targetKind: 'atlas', match: { requiredMods: [topRare.value] } }).isMatch, true)
+  assert.equal(matchMapRequirements({ category: '异界地图', explicitMods: ['稀有怪物的数量增加42%'] }, { targetKind: 'atlas', match: { requiredMods: [uberRare.value] } }).isMatch, true)
+
+  // 单档词缀不显示冗余次级标签
+  const single = _m5_formatMapAffixTierDisplay(ATLAS_MAP_AFFIX_SUGGESTIONS.find(e => e.value === '魔法怪物数量提高'))
+  assert.equal(single.secondaryTierLabel, '')
+})
+
+test('国服与国际服词缀生成器按阶层与数值幅度选定代表项且不被T17覆盖', () => {
+  const cnCatalog = _m5_buildCnCatalog('atlas', [
+    { canonicalId: 'atlas:test-rare', affixType: 'prefix', tags: [], cnLine: '稀有怪物的数量增加(20—30)%', tier: 'top' },
+    { canonicalId: 'atlas:test-rare', affixType: 'prefix', tags: [], cnLine: '稀有怪物的数量增加(35—45)%', tier: 'uber' },
+    { canonicalId: 'atlas:test-maxres', affixType: 'suffix', tags: [], cnLine: '玩家的所有抗性上限为 (-8—-5)%', tier: 'mid' },
+    { canonicalId: 'atlas:test-maxres', affixType: 'suffix', tags: [], cnLine: '玩家的所有抗性上限为 (-12—-9)%', tier: 'top' },
+    { canonicalId: 'atlas:test-maxres', affixType: 'suffix', tags: [], cnLine: '玩家的所有抗性上限为 -20%', tier: 'uber' }
+  ], ATLAS_MAP_AFFIX_SUGGESTIONS)
+
+  const rareEntry = cnCatalog.find(e => e.value === '稀有怪物的数量增加')
+  assert.equal(rareEntry.example, '稀有怪物的数量增加(20—30)%')
+  assert.equal(rareEntry.uberExample, '稀有怪物的数量增加(35—45)%')
+
+  const maxResEntry = cnCatalog.find(e => e.value === '玩家的所有抗性上限')
+  assert.equal(maxResEntry.example, '玩家的所有抗性上限为 (-12—-9)%')
+  assert.equal(maxResEntry.uberExample, '玩家的所有抗性上限为 -20%')
+  assert.deepEqual(maxResEntry.variants, [
+    '玩家的所有抗性上限为 (-8—-5)%',
+    '玩家的所有抗性上限为 (-12—-9)%',
+    '玩家的所有抗性上限为 -20%'
+  ])
+
+  const enBuilt = _m5_buildInternationalSuggestions([
+    { region: 'atlas', tier: 'low', mods: [{ affixType: 'prefix', tags: [], lines: ['(14—17)% increased Monster Damage'] }] },
+    { region: 'atlas', tier: 'top', mods: [{ affixType: 'prefix', tags: [], lines: ['(22—25)% increased Monster Damage'] }] },
+    { region: 'atlas', tier: 'uber', mods: [{ affixType: 'prefix', tags: [], lines: ['(30—40)% increased Monster Damage'] }] }
+  ], 'atlas')
+  assert.equal(enBuilt[0].example, '(22—25)% increased Monster Damage')
+  assert.equal(enBuilt[0].uberExample, '(30—40)% increased Monster Damage')
+  assert.ok(_m5_compareVariantMagnitude('玩家技能的范围总降 25%', '玩家技能的范围总降 (25—30)%') < 0)
 })
 })()
 

@@ -1,4 +1,5 @@
 import internationalMapData from '../../data/internationalMapData.js'
+import { resolveMapAffixUberExample } from '../../utils/mapAffixSuggestions.js'
 import { currentServer } from '../../utils/serverContext.js'
 import { catalogSearchText } from '../../utils/localizedCatalog.js'
 import { compileCompactExpressions, escapeRegexText } from './compactExpression.js'
@@ -69,6 +70,7 @@ const CN_MAP_REGEX_AFFIXES = Object.freeze(rawAffixes.map(item => Object.freeze(
   id: item.id,
   value: item.value,
   example: item.example,
+  ...(item.uberExample ? { uberExample: item.uberExample } : {}),
   variants: Object.freeze([...item.variants]),
   compactExpression: compactExpressions.get(`affix:${item.id}`),
   affixType: item.affixType,
@@ -101,7 +103,15 @@ export function mapRegexCatalog(language = currentServer.language) {
     stats: stats.map(stat => ({ id: stat.id, label: stat.label, text: stat.text, expression: `${escapeRegexText(stat.text)}:[ \\t+]*`, compactExpression: expressions.get(`stat:${stat.id}`), suffix: '%' })),
     rarities: rarities.map(item => ({ ...item, expression: expressions.get(`rarity:${item.id}`) })),
     corrupted: expressions.get('state:corrupted'),
-    affixes: internationalMapData.atlas.map(item => ({ ...item, regions: ['atlas'], compactExpression: expressions.get(`affix:${item.id}`) }))
+    affixes: internationalMapData.atlas.map(item => {
+      const uberExample = resolveMapAffixUberExample(item, 'en')
+      return {
+        ...item,
+        ...(uberExample ? { uberExample } : {}),
+        regions: ['atlas'],
+        compactExpression: expressions.get(`affix:${item.id}`)
+      }
+    })
   }
   catalogs.set(language, catalog)
   return catalog
@@ -120,12 +130,12 @@ export function filterMapRegexAffixes(config, query = '', language = currentServ
   const types = config?.affixTypes || ['prefix', 'suffix']
   return mapRegexCatalog(language).affixes
     .filter(item => item.affixType === 'mixed' || types.includes(item.affixType))
-    .filter(item => !keyword || catalogSearchText([item.value, item.example, ...(item.variants || []), ...(item.tags || [])], aliases).includes(keyword))
+    .filter(item => !keyword || catalogSearchText([item.value, item.example, item.uberExample, ...(item.variants || []), ...(item.tags || [])].filter(Boolean), aliases).includes(keyword))
 }
 
 export function mapRegexLocalizationTexts() {
   const catalog = mapRegexCatalog('en')
-  return [...catalog.stats.map(stat => `${stat.text}:`), ...catalog.rarities.map(item => item.text), 'Corrupted', ...catalog.affixes.flatMap(item => [item.value, item.example, ...(item.variants || [])])]
+  return [...catalog.stats.map(stat => `${stat.text}:`), ...catalog.rarities.map(item => item.text), 'Corrupted', ...catalog.affixes.flatMap(item => [item.value, item.example, item.uberExample, ...(item.variants || [])].filter(Boolean))]
 }
 
 export function generateMapRegex(rawConfig, language = currentServer.language, aliases = null) {

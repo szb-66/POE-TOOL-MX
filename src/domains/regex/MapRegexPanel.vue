@@ -74,9 +74,12 @@
           </div>
           <div class="affix-list">
             <div v-for="affix in filteredAffixes" :key="affix.id" class="affix-row">
-              <div class="affix-copy">
+              <div class="affix-copy" :title="affixTierMeta(affix).exampleTooltip">
                 <strong>{{ displayAffix(affix.value) }}</strong>
-                <span>{{ displayAffix(affix.example) }}</span>
+                <div class="affix-example-row">
+                  <span class="affix-example">{{ affixTierMeta(affix).displayExample }}</span>
+                  <span v-if="affixTierMeta(affix).secondaryTierLabel" class="affix-tier-note">{{ affixTierMeta(affix).secondaryTierLabel }}</span>
+                </div>
               </div>
               <el-tag size="small" type="info">{{ affix.affixType === 'suffix' ? '后缀' : affix.affixType === 'prefix' ? '前缀' : '混合' }}</el-tag>
               <div class="affix-actions">
@@ -103,6 +106,7 @@ import RegexResultCard from './RegexResultCard.vue'
 import { useRegexPresetStore } from './regexPresetStore.js'
 import { createDefaultMapRegexConfig, filterMapRegexAffixes, generateMapRegex, mapRegexLocalizationTexts, MAP_PRICE_CURRENCIES, MAP_RARITY_OPTIONS, MAP_REGEX_AFFIXES, MAP_REGEX_STATS, validateMapPriceRange } from './mapRegex.js'
 import { catalogDisplayText, useLocalizedCatalog } from '../../utils/localizedCatalog.js'
+import { formatMapAffixTierDisplay } from '../../utils/mapAffixSuggestions.js'
 import { currentServer } from '../../utils/serverContext.js'
 import { recordFeatureUsage } from '../../utils/featureUsage.js'
 import { localizedResultState } from './localizedRegex.js'
@@ -121,6 +125,10 @@ const ModeButtons = defineComponent({
 const store = useRegexPresetStore()
 const localization = useLocalizedCatalog(mapRegexLocalizationTexts())
 const displayAffix = text => catalogDisplayText(text, localization.aliases.value)
+const affixTierMeta = affix => formatMapAffixTierDisplay(affix, {
+  language: currentServer.language,
+  localizedCatalog: currentServer.language === 'zh-CN' ? null : localization.aliases.value
+})
 const query = ref('')
 const config = computed(() => store.currentMapRegexPreset.mapRegex)
 const result = computed(() => localizedResultState(generateMapRegex(config.value, currentServer.language, localization.revision.value ? localization.aliases.value : null), localization))
@@ -207,7 +215,20 @@ async function reset() {
 .affix-list { display: grid; max-height: 560px; gap: 6px; overflow-y: auto; }
 .affix-row { padding: 10px 12px; border: 1px solid var(--border-base); border-radius: 6px; background: var(--surface-2); }
 .affix-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
-.affix-copy strong, .affix-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.affix-example-row { display: flex; min-width: 0; align-items: center; gap: 6px; }
+.affix-copy strong, .affix-example { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.affix-example { flex: 0 1 auto; min-width: 0; color: var(--text-secondary); }
+.affix-tier-note {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--border-base);
+  border-radius: 4px;
+  background: var(--surface-1, var(--bg-primary));
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
 .result-column { position: sticky; top: 0; }
 @media (max-width: 1100px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { grid-row: 1; z-index: 3; } }
 @media (max-width: 800px) { .top-grid { grid-template-columns: 1fr; } .price-filter, .price-range { align-items: stretch; flex-direction: column; } .price-range :deep(.el-input-number) { width: 100%; } .currency-options { align-items: flex-start; flex-direction: column; } .affix-row { align-items: flex-start; flex-wrap: wrap; } .affix-actions { width: 100%; } }

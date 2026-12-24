@@ -1,17 +1,32 @@
 import { readFile, writeFile, rename } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
 import { load } from 'cheerio'
 import internationalMapData from '../src/data/internationalMapData.js'
 import { ATLAS_MAP_AFFIX_SUGGESTIONS as LEGACY_ATLAS } from '../src/data/mapAffixSuggestionsData.js'
 import { HEIST_AFFIX_SUGGESTIONS as LEGACY_HEIST } from '../src/data/heistAffixSuggestionsData.js'
 
 const PAGES = [
-  ['atlas', 'Maps_low_tier', 5],
-  ['atlas', 'Maps_mid_tier', 5],
-  ['atlas', 'Maps_top_tier', 5],
-  ['atlas', 'Maps_uber_tier', 5],
-  ['heist', 'Contracts', 22],
-  ['heist', 'Blueprints', 22]
+  ['atlas', 'Maps_low_tier', 5, 'low'],
+  ['atlas', 'Maps_mid_tier', 5, 'mid'],
+  ['atlas', 'Maps_top_tier', 5, 'top'],
+  ['atlas', 'Maps_uber_tier', 5, 'uber'],
+  ['heist', 'Contracts', 22, ''],
+  ['heist', 'Blueprints', 22, '']
 ]
+
+export function variantMagnitude(line) {
+  const nums = [...String(line || '').matchAll(/[+-]?\d+(?:\.\d+)?/g)].map(match => Math.abs(Number(match[0])))
+  if (!nums.length) return [0, 0]
+  return [Math.max(...nums), Math.min(...nums)]
+}
+
+export function compareVariantMagnitude(left, right) {
+  const [leftMax, leftMin] = variantMagnitude(left)
+  const [rightMax, rightMin] = variantMagnitude(right)
+  return leftMax - rightMax
+    || leftMin - rightMin
+    || String(left || '').localeCompare(String(right || ''), 'zh-CN', { numeric: true })
+}
 
 const REWARD_EN = /^(?:\+?\(?[\d. —–-]+\)?%\s+)?(?:increased (?:Atlas Drops in this Area|Rarity of Items found in this Area|Pack size)|more (?:Maps|Threads|Currency) found in Area)$/i
 const REWARD_CN = /^(?:区域内的异界图鉴掉落提高|该区域物品掉落数量提高|该地图的物品稀有度提高|怪物群规模扩大|区域内找到的(?:地图|通货|丝线|圣甲虫)(?:数量)?总增)/
@@ -76,7 +91,7 @@ async function fetchHtml(url) {
   }
 }
 
-function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
+export function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
   const legacyByVariant = new Map()
   const legacyValues = legacyCatalog.map(entry => entry.value)
   for (const entry of legacyCatalog) {
@@ -91,11 +106,15 @@ function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
       canonicalId: record.canonicalId,
       types: new Set(),
       tags: new Set(),
-      variants: new Set()
+      variants: new Set(),
+      tiers: { low: new Set(), mid: new Set(), top: new Set(), uber: new Set() }
     }
     entry.types.add(record.affixType)
     for (const tag of record.tags) entry.tags.add(tag)
     entry.variants.add(record.cnLine)
+    if (record.tier && entry.tiers[record.tier]) {
+      entry.tiers[record.tier].add(record.cnLine)
+    }
     byCanonical.set(record.canonicalId, entry)
   }
 
@@ -103,9 +122,31 @@ function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
   const entries = []
   const usedValues = new Set()
 
+  const pickTierRepresentative = (group, variants) => {
+    if (kind !== 'atlas') {
+      return { example: variants[variants.length - 1], uberExample: '' }
+    }
+    const low = [...group.tiers.low].sort(compareVariantMagnitude)
+    const mid = [...group.tiers.mid].sort(compareVariantMagnitude)
+    const top = [...group.tiers.top].sort(compareVariantMagnitude)
+    const uber = [...group.tiers.uber].sort(compareVariantMagnitude)
+    const normalSet = new Set([...low, ...mid, ...top])
+    if (normalSet.size > 0) {
+      const normalPool = top.length ? top : mid.length ? mid : low
+      const example = normalPool[normalPool.length - 1]
+      const uberOnly = uber.filter(line => !normalSet.has(line))
+      const bestUber = uberOnly.length ? uberOnly[uberOnly.length - 1] : ''
+      return { example, uberExample: bestUber && bestUber !== example ? bestUber : '' }
+    }
+    if (uber.length > 0) {
+      return { example: uber[uber.length - 1], uberExample: '' }
+    }
+    return { example: variants[variants.length - 1], uberExample: '' }
+  }
+
   const rawEntries = [...byCanonical.values()].map(group => {
-    const variants = [...group.variants].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
-    const example = variants[variants.length - 1]
+    const variants = [...group.variants].sort(compareVariantMagnitude)
+    const { example, uberExample } = pickTierRepresentative(group, variants)
     const pattern = shapeCn(example)
     const affixType = group.types.size === 1 ? [...group.types][0] : 'mixed'
     const tags = [...group.tags].sort((a, b) => a.localeCompare(b, 'zh-CN'))
@@ -114,7 +155,7 @@ function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
       ? legacyExact
       : legacyValues.find(v => !/\d/.test(v) && variants.every(line => line.includes(v)) && variants.some(line => shapeCn(line).includes(v)))
     const candidateValue = legacyMatch || stableCnSegment(pattern)
-    return { canonicalId: group.canonicalId, pattern, value: candidateValue, example, affixType, tags, variants }
+    return { canonicalId: group.canonicalId, pattern, value: candidateValue, example, uberExample, affixType, tags, variants }
   })
 
   // Resolve any duplicate candidate values deterministically by picking a longer/unique stable segment
@@ -145,8 +186,11 @@ function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
       const existing = entries.find(e => e.value === value)
       if (existing) {
         existing.canonicalIds = [...new Set([...(existing.canonicalIds || [existing.canonicalId]), entry.canonicalId])]
-        existing.variants = [...new Set([...existing.variants, ...entry.variants])].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+        existing.variants = [...new Set([...existing.variants, ...entry.variants])].sort(compareVariantMagnitude)
         existing.tags = [...new Set([...existing.tags, ...entry.tags])].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+        if (!existing.uberExample && entry.uberExample && entry.uberExample !== existing.example) {
+          existing.uberExample = entry.uberExample
+        }
         if (existing.affixType !== entry.affixType) existing.affixType = 'mixed'
         continue
       }
@@ -156,6 +200,7 @@ function buildCnCatalog(kind, pairedRecords, legacyCatalog) {
       canonicalId: entry.canonicalId,
       value,
       example: entry.example,
+      ...(entry.uberExample ? { uberExample: entry.uberExample } : {}),
       affixType: entry.affixType,
       tags: entry.tags,
       variants: entry.variants
@@ -169,7 +214,7 @@ async function main() {
   const paired = { atlas: [], heist: [] }
   const sourceCounts = { atlas: [], heist: [] }
 
-  for (const [kind, page, domain] of PAGES) {
+  for (const [kind, page, domain, tier] of PAGES) {
     const [cnHtml, usHtml] = await Promise.all([
       fetchHtml(`https://poedb.tw/cn/${page}`),
       fetchHtml(`https://poedb.tw/us/${page}`)
@@ -202,7 +247,8 @@ async function main() {
             canonicalId,
             affixType: cnList[i].affixType,
             tags: cnList[i].tags,
-            cnLine: cnList[i].lines[j]
+            cnLine: cnList[i].lines[j],
+            tier
           })
         }
       }
@@ -244,18 +290,31 @@ export const ATLAS_MAP_AFFIX_CATALOG_META = Object.freeze({
   ])
 })
 
-const candidate = (value, example, affixType, tags, variants = [example], canonicalId = '', canonicalIds = null) => Object.freeze({
+const candidate = (value, example, affixType, tags, variants = [example], canonicalId = '', canonicalIds = null, uberExample = '') => Object.freeze({
   ...(canonicalId ? { canonicalId } : {}),
   ...(canonicalIds ? { canonicalIds: Object.freeze(canonicalIds) } : {}),
   value,
   example,
+  ...(uberExample ? { uberExample } : {}),
   affixType,
   tags: Object.freeze(tags),
   variants: Object.freeze(variants)
 })
 
 export const ATLAS_MAP_AFFIX_SUGGESTIONS = Object.freeze([
-${atlasEntries.map(e => `  candidate(${JSON.stringify(e.value)}, ${JSON.stringify(e.example)}, ${JSON.stringify(e.affixType)}, ${JSON.stringify(e.tags)}, ${JSON.stringify(e.variants)}, ${JSON.stringify(e.canonicalId)}${e.canonicalIds ? `, ${JSON.stringify(e.canonicalIds)}` : ''})`).join(',\n')}
+${atlasEntries.map(e => {
+  const args = [
+    JSON.stringify(e.value),
+    JSON.stringify(e.example),
+    JSON.stringify(e.affixType),
+    JSON.stringify(e.tags),
+    JSON.stringify(e.variants),
+    JSON.stringify(e.canonicalId)
+  ]
+  if (e.canonicalIds || e.uberExample) args.push(e.canonicalIds ? JSON.stringify(e.canonicalIds) : 'null')
+  if (e.uberExample) args.push(JSON.stringify(e.uberExample))
+  return `  candidate(${args.join(', ')})`
+}).join(',\n')}
 ])
 `
   const atlasTarget = new URL('../src/data/mapAffixSuggestionsData.js', import.meta.url)
@@ -296,9 +355,11 @@ export const HEIST_AFFIX_SUGGESTIONS = Object.freeze(${JSON.stringify(heistEntri
           id,
           cn: cn.value,
           cnExample: cn.example,
+          ...(cn.uberExample ? { cnUberExample: cn.uberExample } : {}),
           cnVariants: cn.variants || [cn.example],
           en: en.value,
           enPattern: en.pattern,
+          ...(en.uberExample ? { enUberExample: en.uberExample } : {}),
           enVariants: en.variants || [en.example]
         })
       }
@@ -346,7 +407,9 @@ export const BEAST_CROSS_SERVER_ENTRIES = Object.freeze(${JSON.stringify(canonic
   console.log(`Beasts generated: ${cnBeastNames.length} CN names, ${canonicalEntries.length} cross-server mappings`)
 }
 
-main().catch(error => {
-  console.error(error)
-  process.exitCode = 1
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error)
+    process.exitCode = 1
+  })
+}
