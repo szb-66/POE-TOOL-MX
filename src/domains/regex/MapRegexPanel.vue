@@ -73,12 +73,12 @@
             </el-tag>
           </div>
           <div class="affix-list">
-            <div v-for="affix in filteredAffixes" :key="affix.id" class="affix-row">
-              <div class="affix-copy" :title="affixTierMeta(affix).exampleTooltip">
-                <strong>{{ displayAffix(affix.value) }}</strong>
+            <div v-for="{ affix, displayValue, tierMeta } in filteredAffixRows" :key="affix.id" class="affix-row">
+              <div class="affix-copy" :title="tierMeta.exampleTooltip">
+                <strong>{{ displayValue }}</strong>
                 <div class="affix-example-row">
-                  <span class="affix-example">{{ affixTierMeta(affix).displayExample }}</span>
-                  <span v-if="affixTierMeta(affix).secondaryTierLabel" class="affix-tier-note">{{ affixTierMeta(affix).secondaryTierLabel }}</span>
+                  <span class="affix-example">{{ tierMeta.displayExample }}</span>
+                  <span v-if="tierMeta.secondaryTierLabel" class="affix-tier-note">{{ tierMeta.secondaryTierLabel }}</span>
                 </div>
               </div>
               <el-tag size="small" type="info">{{ affix.affixType === 'suffix' ? '后缀' : affix.affixType === 'prefix' ? '前缀' : '混合' }}</el-tag>
@@ -87,7 +87,7 @@
                 <el-button size="small" :type="config.excludeAffixIds.includes(affix.id) ? 'danger' : 'default'" :icon="CircleClose" @click="toggleAffix(affix.id, 'exclude')">排除</el-button>
               </div>
             </div>
-            <el-empty v-if="!filteredAffixes.length" description="没有符合条件的词缀" :image-size="64" />
+            <el-empty v-if="!filteredAffixRows.length" description="没有符合条件的词缀" :image-size="64" />
           </div>
         </el-card>
       </div>
@@ -125,15 +125,20 @@ const ModeButtons = defineComponent({
 const store = useRegexPresetStore()
 const localization = useLocalizedCatalog(mapRegexLocalizationTexts())
 const displayAffix = text => catalogDisplayText(text, localization.aliases.value)
-const affixTierMeta = affix => formatMapAffixTierDisplay(affix, {
-  language: currentServer.language,
-  localizedCatalog: currentServer.language === 'zh-CN' ? null : localization.aliases.value
-})
 const query = ref('')
 const config = computed(() => store.currentMapRegexPreset.mapRegex)
 const result = computed(() => localizedResultState(generateMapRegex(config.value, currentServer.language, localization.revision.value ? localization.aliases.value : null), localization))
 const priceStatus = computed(() => validateMapPriceRange(config.value.priceRange))
 const filteredAffixes = computed(() => filterMapRegexAffixes(config.value, query.value, currentServer.language, localization.aliases.value))
+const filteredAffixRows = computed(() => {
+  const language = currentServer.language
+  const localizedCatalog = language === 'zh-CN' ? null : localization.aliases.value
+  return filteredAffixes.value.map(affix => ({
+    affix,
+    displayValue: displayAffix(affix.value),
+    tierMeta: formatMapAffixTierDisplay(affix, { language, localizedCatalog })
+  }))
+})
 const selectedAffixes = computed(() => [
   ...config.value.includeAffixIds.map(id => ({ ...MAP_REGEX_AFFIXES.find(item => item.id === id), kind: 'include' })),
   ...config.value.excludeAffixIds.map(id => ({ ...MAP_REGEX_AFFIXES.find(item => item.id === id), kind: 'exclude' }))

@@ -663,6 +663,10 @@ test('帮助和真实页面呈现一个异界地图入口，国服旧格式样�
 })
 
 test('地图正则双服目录为全部18条跨常规与T17词缀提供分档展示且正则生成零回归', () => {
+  const panel = readFileSync(new URL('../src/domains/regex/MapRegexPanel.vue', import.meta.url), 'utf8')
+  assert.match(panel, /const filteredAffixRows = computed\(/)
+  assert.doesNotMatch(panel, /affixTierMeta\(/)
+
   for (const language of ['zh-CN', 'en']) {
     const catalog = mapRegexCatalog(language)
     const splitAffixes = catalog.affixes.filter(item => Boolean(item.uberExample))
@@ -680,6 +684,15 @@ test('地图正则双服目录为全部18条跨常规与T17词缀提供分档展
       assert.ok(filterMapRegexAffixes(createDefaultMapRegexConfig('zh-CN'), '35—45', 'zh-CN').some(a => a.id === rare.id))
     } else {
       assert.equal(display.displayExample, '(20—30)% increased number of Rare Monsters')
+      const crit = catalog.affixes.find(item => item.id === 'atlas:f0dd115ead619ae3')
+      const maxRes = catalog.affixes.find(item => item.id === 'atlas:63e2abf18a0ad3ae')
+      const aoe = catalog.affixes.find(item => item.id === 'atlas:ebf9820fc4817f53')
+      assert.equal(_m5_formatMapAffixTierDisplay(crit, { language }).displayExample, 'Monsters have (360—400)% increased Critical Strike Chance')
+      assert.equal(_m5_formatMapAffixTierDisplay(crit, { language }).secondaryTierLabel, 'T17 (650—700)%')
+      assert.equal(_m5_formatMapAffixTierDisplay(maxRes, { language }).displayExample, 'Players have (-12—-9)% to all maximum Resistances')
+      assert.equal(_m5_formatMapAffixTierDisplay(maxRes, { language }).secondaryTierLabel, 'T17 -20%')
+      assert.equal(_m5_formatMapAffixTierDisplay(aoe, { language }).displayExample, 'Players have 25% less Area of Effect')
+      assert.equal(_m5_formatMapAffixTierDisplay(aoe, { language }).secondaryTierLabel, 'T17 (25—30)%')
       const reg = generateMapRegex({ ...createDefaultMapRegexConfig('en'), includeAffixIds: [rare.id] }, 'en')
       const re = new RegExp(reg.regex.slice(1, -1), 'iu')
       assert.equal(re.test('28% increased number of Rare Monsters'), true)

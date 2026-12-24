@@ -14,7 +14,12 @@ const EN_UBER_EXAMPLE_BY_ID = new Map(
 const CHART_REWARD_LINE = /^\u76f8\u90bb\u533a\u57df(?:\u4e2d\u627e\u5230\u7684(?:\u7269\u54c1\u6570\u91cf|\u7269\u54c1\u7a00\u6709\u5ea6|\u4ea1\u8005\u786b\u78fa)|\u7684\u602a\u7269\u7fa4\u89c4\u6a21)\u63d0\u9ad8/
 const UNVEILED_TEXT = '\u822a\u884c\u8bcd\u7f00\u5c06\u5728\u5b8c\u6210\u6d4b\u7ed8\u540e\u63ed\u793a'
 const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:[\u2014-][+-]?\d+)?\)?%?/g
-const DISPLAY_VALUE_TOKEN = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?%?/g
+const DISPLAY_NUMBER = '[+-]?\\d+(?:\\.\\d+)?'
+const DISPLAY_NUMBER_OR_RANGE = `${DISPLAY_NUMBER}(?:\\s*[—–-]\\s*${DISPLAY_NUMBER})?`
+const DISPLAY_VALUE_TOKEN = new RegExp(
+  `[+-]?(?:\\(${DISPLAY_NUMBER_OR_RANGE}\\)|\\uff08${DISPLAY_NUMBER_OR_RANGE}\\uff09|${DISPLAY_NUMBER_OR_RANGE})%?`,
+  'g'
+)
 const EDGE_PUNCTUATION = /^[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+|[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+$/g
 
 export function extractMapAffixValueSummary(text) {

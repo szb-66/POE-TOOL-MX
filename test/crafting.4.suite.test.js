@@ -26,9 +26,11 @@ import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { readFileSync as _m5_readFileSync } from 'node:fs'
 import { ATLAS_MAP_AFFIX_CATALOG_META as _m5_ATLAS_MAP_AFFIX_CATALOG_META, ATLAS_MAP_AFFIX_SUGGESTIONS as _m5_ATLAS_MAP_AFFIX_SUGGESTIONS } from '../src/data/mapAffixSuggestionsData.js'
+import _m5_internationalMapData from '../src/data/internationalMapData.js'
+import _m5_crossServerMapAffixData from '../shared/crossServerMapAffixData.js'
 import { FRAGMENT_CHART_MODS as _m5_FRAGMENT_CHART_MODS } from '../shared/chartModsData.js'
 import { matchMapRequirements as _m5_matchMapRequirements } from '../electron/modules/item/matcher.js'
-import { CHART_AFFIX_SUGGESTIONS as _m5_CHART_AFFIX_SUGGESTIONS, affixSuggestionsForKind as _m5_affixSuggestionsForKind, buildChartAffixSuggestions as _m5_buildChartAffixSuggestions, formatMapAffixTierDisplay as _m5_formatMapAffixTierDisplay, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
+import { CHART_AFFIX_SUGGESTIONS as _m5_CHART_AFFIX_SUGGESTIONS, affixSuggestionsForKind as _m5_affixSuggestionsForKind, buildChartAffixSuggestions as _m5_buildChartAffixSuggestions, extractMapAffixValueSummary as _m5_extractMapAffixValueSummary, formatMapAffixTierDisplay as _m5_formatMapAffixTierDisplay, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
 import { buildCnCatalog as _m5_buildCnCatalog, compareVariantMagnitude as _m5_compareVariantMagnitude } from '../scripts/generateCn330MapData.js'
 import { buildInternationalSuggestions as _m5_buildInternationalSuggestions } from '../scripts/generateInternationalMapData.js'
 import _m6_test from 'node:test'
@@ -1525,6 +1527,88 @@ test('国服与国际服词缀生成器按阶层与数值幅度选定代表项�
   assert.equal(enBuilt[0].example, '(22—25)% increased Monster Damage')
   assert.equal(enBuilt[0].uberExample, '(30—40)% increased Monster Damage')
   assert.ok(_m5_compareVariantMagnitude('玩家技能的范围总降 25%', '玩家技能的范围总降 (25—30)%') < 0)
+})
+
+test('国际服离线快照与跨服映射100%对齐常规高阶与18条T17分档', () => {
+  const feasEn = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url), 'utf8'))
+  const topLines = new Set()
+  const normalLines = new Set()
+  const uberLines = new Set()
+  for (const pool of feasEn.pools) {
+    if (pool.kind !== 'atlas') continue
+    for (const mod of pool.mods || []) {
+      for (const line of mod.lines || []) {
+        if (pool.id === 'Maps_uber_tier') uberLines.add(line)
+        else {
+          normalLines.add(line)
+          if (pool.id === 'Maps_top_tier') topLines.add(line)
+        }
+      }
+    }
+  }
+
+  const enAtlas = _m5_internationalMapData.atlas
+  const enById = new Map(enAtlas.map(entry => [entry.id, entry]))
+  const enSplit = enAtlas.filter(entry => Boolean(entry.uberExample))
+  assert.equal(enSplit.length, 18)
+
+  // 验证此前低阶展示的代表跨阶词缀已全部对齐常规高阶 top
+  const expectedTopById = {
+    'atlas:f0dd115ead619ae3': ['Monsters have (360—400)% increased Critical Strike Chance', 'Monsters have (650—700)% increased Critical Strike Chance'],
+    'atlas:c5613f3f4a271b79': ['Monsters gain (40—49)% of Maximum Life as Extra Maximum Energy Shield', 'Monsters gain (70—80)% of Maximum Life as Extra Maximum Energy Shield'],
+    'atlas:63e2abf18a0ad3ae': ['Players have (-12—-9)% to all maximum Resistances', 'Players have -20% to all maximum Resistances'],
+    'atlas:ebf9820fc4817f53': ['Players have 25% less Area of Effect', 'Players have (25—30)% less Area of Effect'],
+    'atlas:d75b836fc4e4f480': ['Monsters gain (31—35)% of their Physical Damage as Extra Chaos Damage', 'Monsters gain (80—100)% of their Physical Damage as Extra Chaos Damage'],
+    'atlas:0b60ef30f601bff3': ['(20—30)% increased number of Rare Monsters', '(35—45)% increased number of Rare Monsters']
+  }
+  for (const [id, [expectedExample, expectedUber]] of Object.entries(expectedTopById)) {
+    const entry = enById.get(id)
+    assert.ok(entry, `缺少国际服词缀 ${id}`)
+    assert.equal(entry.example, expectedExample)
+    assert.equal(entry.uberExample, expectedUber)
+  }
+
+  // 所有含 top 变体的国际服词缀默认 example 均应属于 top 池，且 18 条 uberExample 属于仅 T17 池
+  for (const entry of enAtlas) {
+    if (entry.variants.some(v => topLines.has(v))) {
+      assert.ok(topLines.has(entry.example), `${entry.id} 常规高阶 example 未对齐 top: ${entry.example}`)
+    }
+    if (entry.uberExample) {
+      assert.ok(uberLines.has(entry.uberExample) && !normalLines.has(entry.uberExample), `${entry.id} uberExample 应仅属 T17: ${entry.uberExample}`)
+    }
+  }
+
+  // 验证 shared/crossServerMapAffixData.js 与 internationalMapData.js 的 enUberExample 100% 一致
+  for (const row of _m5_crossServerMapAffixData.atlas) {
+    const en = enById.get(row.id)
+    assert.ok(en)
+    assert.equal(row.enUberExample || '', en.uberExample || '', `${row.id} enUberExample 应与 internationalMapData.js 一致`)
+  }
+
+  // 国际服联想跟随 referenceTier 切换且填入英文模板可正常匹配
+  const [enCritTop] = searchMapAffixSuggestions('atlas', 'Critical Strike Chance', 10, 'en', new Map(), { referenceTier: 'top' })
+  assert.equal(enCritTop.displayExample, 'Monsters have (360—400)% increased Critical Strike Chance')
+  assert.equal(enCritTop.secondaryTierLabel, 'T17 (650—700)%')
+  const [enCritUber] = searchMapAffixSuggestions('atlas', 'Critical Strike Chance', 10, 'en', new Map(), { referenceTier: 'uber' })
+  assert.equal(enCritUber.displayExample, 'Monsters have (650—700)% increased Critical Strike Chance')
+  assert.equal(enCritUber.secondaryTierLabel, 'T1–16 (360—400)%')
+  assert.equal(
+    matchMapRequirements({ category: '异界地图', explicitMods: ['Monsters have 380% increased Critical Strike Chance'] }, { targetKind: 'atlas', match: { requiredMods: [enCritTop.value] } }).isMatch,
+    true
+  )
+})
+
+test('extractMapAffixValueSummary 兼容全角/半角成对括号且不截断未闭合括号', () => {
+  assert.equal(_m5_extractMapAffixValueSummary('稀有怪物的数量增加（35—45）%'), '（35—45）%')
+  assert.equal(_m5_extractMapAffixValueSummary('+（70—75）% 怪物暴击伤害加成'), '+（70—75）%')
+  assert.equal(_m5_extractMapAffixValueSummary('玩家的所有抗性上限为 （-12—-9）%'), '（-12—-9）%')
+  assert.equal(_m5_extractMapAffixValueSummary('怪物施加 (3 级诅咒)'), '3')
+  assert.equal(_m5_extractMapAffixValueSummary('怪物施加 3) 级诅咒'), '3')
+  assert.equal(_m5_extractMapAffixValueSummary('怪物施加 (-3 级诅咒)'), '-3')
+  assert.equal(_m5_extractMapAffixValueSummary('异常混用括号 （35-45)'), '35-45')
+  assert.equal(_m5_extractMapAffixValueSummary('稀有怪物的数量增加(35—45)%'), '(35—45)%')
+  assert.equal(_m5_extractMapAffixValueSummary('+(70—75)% 怪物暴击伤害加成'), '+(70—75)%')
+  assert.equal(_m5_extractMapAffixValueSummary('玩家的所有抗性上限为 -20%'), '-20%')
 })
 })()
 

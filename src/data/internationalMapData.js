@@ -85,7 +85,7 @@ export default {
       "id": "atlas:821f116aae17bb44",
       "value": "#% increased Monster Attack Speed",
       "pattern": "#% increased Monster Attack Speed",
-      "example": "(20—25)% increased Monster Attack Speed",
+      "example": "(35—45)% increased Monster Attack Speed",
       "variants": [
         "(20—25)% increased Monster Attack Speed",
         "(25—35)% increased Monster Attack Speed",
@@ -105,7 +105,7 @@ export default {
       "id": "atlas:53289184150a1264",
       "value": "#% increased Monster Cast Speed",
       "pattern": "#% increased Monster Cast Speed",
-      "example": "(20—25)% increased Monster Cast Speed",
+      "example": "(35—45)% increased Monster Cast Speed",
       "variants": [
         "(20—25)% increased Monster Cast Speed",
         "(25—35)% increased Monster Cast Speed",
@@ -125,7 +125,8 @@ export default {
       "id": "atlas:e204d91ed215542c",
       "value": "#% increased Monster Damage",
       "pattern": "#% increased Monster Damage",
-      "example": "(14—17)% increased Monster Damage",
+      "example": "(22—25)% increased Monster Damage",
+      "uberExample": "(30—40)% increased Monster Damage",
       "variants": [
         "(14—17)% increased Monster Damage",
         "(18—21)% increased Monster Damage",
@@ -150,7 +151,7 @@ export default {
       "id": "atlas:b617dcf0f08fae6f",
       "value": "#% increased Monster Movement Speed",
       "pattern": "#% increased Monster Movement Speed",
-      "example": "(15—20)% increased Monster Movement Speed",
+      "example": "(25—30)% increased Monster Movement Speed",
       "variants": [
         "(15—20)% increased Monster Movement Speed",
         "(20—25)% increased Monster Movement Speed",
@@ -171,6 +172,7 @@ export default {
       "value": "#% increased number of Rare Monsters",
       "pattern": "#% increased number of Rare Monsters",
       "example": "(20—30)% increased number of Rare Monsters",
+      "uberExample": "(35—45)% increased number of Rare Monsters",
       "variants": [
         "(20—30)% increased number of Rare Monsters",
         "(35—45)% increased number of Rare Monsters",
@@ -189,7 +191,7 @@ export default {
       "id": "atlas:e503053ae62d93ca",
       "value": "#% less effect of Curses on Monsters",
       "pattern": "#% less effect of Curses on Monsters",
-      "example": "25% less effect of Curses on Monsters",
+      "example": "60% less effect of Curses on Monsters",
       "variants": [
         "25% less effect of Curses on Monsters",
         "40% less effect of Curses on Monsters",
@@ -205,7 +207,8 @@ export default {
       "id": "atlas:876af556b663d3f6",
       "value": "#% more Monster Life",
       "pattern": "#% more Monster Life",
-      "example": "(15—19)% more Monster Life",
+      "example": "(40—49)% more Monster Life",
+      "uberExample": "(90—100)% more Monster Life",
       "variants": [
         "(15—19)% more Monster Life",
         "(20—29)% more Monster Life",
@@ -237,7 +240,8 @@ export default {
       "id": "atlas:fea0a5ddc2f8a26d",
       "value": "+#% Monster Chaos Resistance",
       "pattern": "+#% Monster Chaos Resistance",
-      "example": "+15% Monster Chaos Resistance",
+      "example": "+25% Monster Chaos Resistance",
+      "uberExample": "+35% Monster Chaos Resistance",
       "variants": [
         "+15% Monster Chaos Resistance",
         "+20% Monster Chaos Resistance",
@@ -254,7 +258,8 @@ export default {
       "id": "atlas:8fc16b3b144aeef8",
       "value": "+#% Monster Elemental Resistances",
       "pattern": "+#% Monster Elemental Resistances",
-      "example": "+20% Monster Elemental Resistances",
+      "example": "+40% Monster Elemental Resistances",
+      "uberExample": "+55% Monster Elemental Resistances",
       "variants": [
         "+20% Monster Elemental Resistances",
         "+30% Monster Elemental Resistances",
@@ -271,7 +276,8 @@ export default {
       "id": "atlas:8deb72b7888161a8",
       "value": "+#% Monster Physical Damage Reduction",
       "pattern": "+#% Monster Physical Damage Reduction",
-      "example": "+20% Monster Physical Damage Reduction",
+      "example": "+40% Monster Physical Damage Reduction",
+      "uberExample": "+50% Monster Physical Damage Reduction",
       "variants": [
         "+20% Monster Physical Damage Reduction",
         "+30% Monster Physical Damage Reduction",
@@ -288,7 +294,8 @@ export default {
       "id": "atlas:eea5edb73a2177eb",
       "value": "+#% to Monster Critical Strike Multiplier",
       "pattern": "+#% to Monster Critical Strike Multiplier",
-      "example": "+(30—35)% to Monster Critical Strike Multiplier",
+      "example": "+(41—45)% to Monster Critical Strike Multiplier",
+      "uberExample": "+(70—75)% to Monster Critical Strike Multiplier",
       "variants": [
         "+(30—35)% to Monster Critical Strike Multiplier",
         "+(36—40)% to Monster Critical Strike Multiplier",
@@ -649,7 +656,7 @@ export default {
       "id": "atlas:5af57f58580d0089",
       "value": "Area has patches of Shocked Ground which increase Damage taken by #%",
       "pattern": "Area has patches of Shocked Ground which increase Damage taken by #%",
-      "example": "Area has patches of Shocked Ground which increase Damage taken by 20%",
+      "example": "Area has patches of Shocked Ground which increase Damage taken by 50%",
       "variants": [
         "Area has patches of Shocked Ground which increase Damage taken by 20%",
         "Area has patches of Shocked Ground which increase Damage taken by 35%",
@@ -861,7 +868,8 @@ export default {
       "id": "atlas:c9f5c26b111085b4",
       "value": "Buffs on Players expire #% faster",
       "pattern": "Buffs on Players expire #% faster",
-      "example": "Buffs on Players expire 30% faster",
+      "example": "Buffs on Players expire 70% faster",
+      "uberExample": "Buffs on Players expire 100% faster",
       "variants": [
         "Buffs on Players expire 30% faster",
         "Buffs on Players expire 50% faster",
@@ -990,7 +998,7 @@ export default {
       "id": "atlas:7f9b2176e2fa11bd",
       "value": "Monsters deal #% extra Physical Damage as Cold",
       "pattern": "Monsters deal #% extra Physical Damage as Cold",
-      "example": "Monsters deal (50—69)% extra Physical Damage as Cold",
+      "example": "Monsters deal (90—110)% extra Physical Damage as Cold",
       "variants": [
         "Monsters deal (50—69)% extra Physical Damage as Cold",
         "Monsters deal (70—89)% extra Physical Damage as Cold",
@@ -1012,7 +1020,7 @@ export default {
       "id": "atlas:b27a4553f614d0f1",
       "value": "Monsters deal #% extra Physical Damage as Fire",
       "pattern": "Monsters deal #% extra Physical Damage as Fire",
-      "example": "Monsters deal (50—69)% extra Physical Damage as Fire",
+      "example": "Monsters deal (90—110)% extra Physical Damage as Fire",
       "variants": [
         "Monsters deal (50—69)% extra Physical Damage as Fire",
         "Monsters deal (70—89)% extra Physical Damage as Fire",
@@ -1034,7 +1042,7 @@ export default {
       "id": "atlas:43fe5bd091dcec89",
       "value": "Monsters deal #% extra Physical Damage as Lightning",
       "pattern": "Monsters deal #% extra Physical Damage as Lightning",
-      "example": "Monsters deal (50—69)% extra Physical Damage as Lightning",
+      "example": "Monsters deal (90—110)% extra Physical Damage as Lightning",
       "variants": [
         "Monsters deal (50—69)% extra Physical Damage as Lightning",
         "Monsters deal (70—89)% extra Physical Damage as Lightning",
@@ -1070,7 +1078,8 @@ export default {
       "id": "atlas:c5613f3f4a271b79",
       "value": "Monsters gain #% of Maximum Life as Extra Maximum Energy Shield",
       "pattern": "Monsters gain #% of Maximum Life as Extra Maximum Energy Shield",
-      "example": "Monsters gain (20—29)% of Maximum Life as Extra Maximum Energy Shield",
+      "example": "Monsters gain (40—49)% of Maximum Life as Extra Maximum Energy Shield",
+      "uberExample": "Monsters gain (70—80)% of Maximum Life as Extra Maximum Energy Shield",
       "variants": [
         "Monsters gain (20—29)% of Maximum Life as Extra Maximum Energy Shield",
         "Monsters gain (30—39)% of Maximum Life as Extra Maximum Energy Shield",
@@ -1095,7 +1104,8 @@ export default {
       "id": "atlas:d75b836fc4e4f480",
       "value": "Monsters gain #% of their Physical Damage as Extra Chaos Damage",
       "pattern": "Monsters gain #% of their Physical Damage as Extra Chaos Damage",
-      "example": "Monsters gain (21—25)% of their Physical Damage as Extra Chaos Damage",
+      "example": "Monsters gain (31—35)% of their Physical Damage as Extra Chaos Damage",
+      "uberExample": "Monsters gain (80—100)% of their Physical Damage as Extra Chaos Damage",
       "variants": [
         "Monsters gain (21—25)% of their Physical Damage as Extra Chaos Damage",
         "Monsters gain (31—35)% of their Physical Damage as Extra Chaos Damage",
@@ -1189,7 +1199,7 @@ export default {
       "id": "atlas:562e8ca289d188e9",
       "value": "Monsters have #% chance to Avoid Elemental Ailments",
       "pattern": "Monsters have #% chance to Avoid Elemental Ailments",
-      "example": "Monsters have 30% chance to Avoid Elemental Ailments",
+      "example": "Monsters have 70% chance to Avoid Elemental Ailments",
       "variants": [
         "Monsters have 30% chance to Avoid Elemental Ailments",
         "Monsters have 50% chance to Avoid Elemental Ailments",
@@ -1205,7 +1215,7 @@ export default {
       "id": "atlas:66551d205c3253e5",
       "value": "Monsters have #% increased Accuracy Rating",
       "pattern": "Monsters have #% increased Accuracy Rating",
-      "example": "Monsters have 30% increased Accuracy Rating",
+      "example": "Monsters have 50% increased Accuracy Rating",
       "variants": [
         "Monsters have 30% increased Accuracy Rating",
         "Monsters have 40% increased Accuracy Rating",
@@ -1221,7 +1231,7 @@ export default {
       "id": "atlas:a78fe0212660bedf",
       "value": "Monsters have #% increased Area of Effect",
       "pattern": "Monsters have #% increased Area of Effect",
-      "example": "Monsters have 45% increased Area of Effect",
+      "example": "Monsters have 100% increased Area of Effect",
       "variants": [
         "Monsters have 45% increased Area of Effect",
         "Monsters have 70% increased Area of Effect",
@@ -1237,7 +1247,8 @@ export default {
       "id": "atlas:f0dd115ead619ae3",
       "value": "Monsters have #% increased Critical Strike Chance",
       "pattern": "Monsters have #% increased Critical Strike Chance",
-      "example": "Monsters have (160—200)% increased Critical Strike Chance",
+      "example": "Monsters have (360—400)% increased Critical Strike Chance",
+      "uberExample": "Monsters have (650—700)% increased Critical Strike Chance",
       "variants": [
         "Monsters have (160—200)% increased Critical Strike Chance",
         "Monsters have (260—300)% increased Critical Strike Chance",
@@ -1332,7 +1343,8 @@ export default {
       "id": "atlas:f4dd067485105807",
       "value": "Monsters have +#% chance to Suppress Spell Damage",
       "pattern": "Monsters have +#% chance to Suppress Spell Damage",
-      "example": "Monsters have +30% chance to Suppress Spell Damage",
+      "example": "Monsters have +60% chance to Suppress Spell Damage",
+      "uberExample": "Monsters have +100% chance to Suppress Spell Damage",
       "variants": [
         "Monsters have +30% chance to Suppress Spell Damage",
         "Monsters have +45% chance to Suppress Spell Damage",
@@ -1349,7 +1361,7 @@ export default {
       "id": "atlas:a8ed4fe3694e398f",
       "value": "Monsters have a #% chance to avoid Poison, Impale, and Bleeding",
       "pattern": "Monsters have a #% chance to avoid Poison, Impale, and Bleeding",
-      "example": "Monsters have a 20% chance to avoid Poison, Impale, and Bleeding",
+      "example": "Monsters have a 50% chance to avoid Poison, Impale, and Bleeding",
       "variants": [
         "Monsters have a 20% chance to avoid Poison, Impale, and Bleeding",
         "Monsters have a 35% chance to avoid Poison, Impale, and Bleeding",
@@ -1365,7 +1377,7 @@ export default {
       "id": "atlas:7c7650cbc4136d5e",
       "value": "Monsters have a #% chance to Ignite, Freeze and Shock on Hit",
       "pattern": "Monsters have a #% chance to Ignite, Freeze and Shock on Hit",
-      "example": "Monsters have a 15% chance to Ignite, Freeze and Shock on Hit",
+      "example": "Monsters have a 20% chance to Ignite, Freeze and Shock on Hit",
       "variants": [
         "Monsters have a 15% chance to Ignite, Freeze and Shock on Hit",
         "Monsters have a 20% chance to Ignite, Freeze and Shock on Hit"
@@ -1478,7 +1490,8 @@ export default {
       "id": "atlas:08d4d2a36511ce5f",
       "value": "Monsters take #% reduced Extra Damage from Critical Strikes",
       "pattern": "Monsters take #% reduced Extra Damage from Critical Strikes",
-      "example": "Monsters take (25—30)% reduced Extra Damage from Critical Strikes",
+      "example": "Monsters take (36—40)% reduced Extra Damage from Critical Strikes",
+      "uberExample": "Monsters take (35—45)% reduced Extra Damage from Critical Strikes",
       "variants": [
         "Monsters take (25—30)% reduced Extra Damage from Critical Strikes",
         "Monsters take (31—35)% reduced Extra Damage from Critical Strikes",
@@ -1516,7 +1529,7 @@ export default {
       "id": "atlas:c12846cb7af5cef1",
       "value": "Monsters' Attacks have #% chance to Impale on Hit",
       "pattern": "Monsters' Attacks have #% chance to Impale on Hit",
-      "example": "Monsters' Attacks have 25% chance to Impale on Hit",
+      "example": "Monsters' Attacks have 60% chance to Impale on Hit",
       "variants": [
         "Monsters' Attacks have 25% chance to Impale on Hit",
         "Monsters' Attacks have 40% chance to Impale on Hit",
@@ -1561,6 +1574,7 @@ export default {
       "value": "Monsters' skills Chain # additional times",
       "pattern": "Monsters' skills Chain # additional times",
       "example": "Monsters' skills Chain 2 additional times",
+      "uberExample": "Monsters' skills Chain 3 additional times",
       "variants": [
         "Monsters' skills Chain 2 additional times",
         "Monsters' skills Chain 3 additional times"
@@ -1687,7 +1701,7 @@ export default {
       "id": "atlas:4e76203a0b8a30cc",
       "value": "Players gain #% reduced Flask Charges",
       "pattern": "Players gain #% reduced Flask Charges",
-      "example": "Players gain 30% reduced Flask Charges",
+      "example": "Players gain 50% reduced Flask Charges",
       "variants": [
         "Players gain 30% reduced Flask Charges",
         "Players gain 40% reduced Flask Charges",
@@ -1703,7 +1717,8 @@ export default {
       "id": "atlas:63e2abf18a0ad3ae",
       "value": "Players have -#% to all maximum Resistances",
       "pattern": "Players have -#% to all maximum Resistances",
-      "example": "Players have (-8—-5)% to all maximum Resistances",
+      "example": "Players have (-12—-9)% to all maximum Resistances",
+      "uberExample": "Players have -20% to all maximum Resistances",
       "variants": [
         "Players have (-8—-5)% to all maximum Resistances",
         "Players have (-12—-9)% to all maximum Resistances",
@@ -1723,7 +1738,7 @@ export default {
       "id": "atlas:1748751b210f9bbe",
       "value": "Players have -#% to amount of Suppressed Spell Damage Prevented",
       "pattern": "Players have -#% to amount of Suppressed Spell Damage Prevented",
-      "example": "Players have -10% to amount of Suppressed Spell Damage Prevented",
+      "example": "Players have -20% to amount of Suppressed Spell Damage Prevented",
       "variants": [
         "Players have -10% to amount of Suppressed Spell Damage Prevented",
         "Players have -15% to amount of Suppressed Spell Damage Prevented",
@@ -1739,7 +1754,7 @@ export default {
       "id": "atlas:a501786ed181f9b6",
       "value": "Players have #% less Accuracy Rating",
       "pattern": "Players have #% less Accuracy Rating",
-      "example": "Players have 15% less Accuracy Rating",
+      "example": "Players have 25% less Accuracy Rating",
       "variants": [
         "Players have 15% less Accuracy Rating",
         "Players have 20% less Accuracy Rating",
@@ -1755,7 +1770,8 @@ export default {
       "id": "atlas:ebf9820fc4817f53",
       "value": "Players have #% less Area of Effect",
       "pattern": "Players have #% less Area of Effect",
-      "example": "Players have 15% less Area of Effect",
+      "example": "Players have 25% less Area of Effect",
+      "uberExample": "Players have (25—30)% less Area of Effect",
       "variants": [
         "Players have 15% less Area of Effect",
         "Players have 20% less Area of Effect",
@@ -1773,7 +1789,7 @@ export default {
       "id": "atlas:75d12c6faec4518b",
       "value": "Players have #% less Armour",
       "pattern": "Players have #% less Armour",
-      "example": "Players have 20% less Armour",
+      "example": "Players have 30% less Armour",
       "variants": [
         "Players have 20% less Armour",
         "Players have 25% less Armour",
@@ -1789,7 +1805,7 @@ export default {
       "id": "atlas:e24490dd63228e6d",
       "value": "Players have #% less Cooldown Recovery Rate",
       "pattern": "Players have #% less Cooldown Recovery Rate",
-      "example": "Players have 20% less Cooldown Recovery Rate",
+      "example": "Players have 40% less Cooldown Recovery Rate",
       "variants": [
         "Players have 20% less Cooldown Recovery Rate",
         "Players have 30% less Cooldown Recovery Rate",
@@ -1835,7 +1851,7 @@ export default {
       "id": "atlas:77c0f85f3c11621c",
       "value": "Players have #% less Recovery Rate of Life and Energy Shield",
       "pattern": "Players have #% less Recovery Rate of Life and Energy Shield",
-      "example": "Players have 20% less Recovery Rate of Life and Energy Shield",
+      "example": "Players have 60% less Recovery Rate of Life and Energy Shield",
       "variants": [
         "Players have 20% less Recovery Rate of Life and Energy Shield",
         "Players have 40% less Recovery Rate of Life and Energy Shield",
@@ -1851,7 +1867,7 @@ export default {
       "id": "atlas:ef4fa245a78d1e2b",
       "value": "Players have #% reduced Chance to Block",
       "pattern": "Players have #% reduced Chance to Block",
-      "example": "Players have 20% reduced Chance to Block",
+      "example": "Players have 40% reduced Chance to Block",
       "variants": [
         "Players have 20% reduced Chance to Block",
         "Players have 30% reduced Chance to Block",
@@ -1867,7 +1883,7 @@ export default {
       "id": "atlas:19566ac943b23cb8",
       "value": "Players have #% reduced effect of Non-Curse Auras from Skills",
       "pattern": "Players have #% reduced effect of Non-Curse Auras from Skills",
-      "example": "Players have 25% reduced effect of Non-Curse Auras from Skills",
+      "example": "Players have 60% reduced effect of Non-Curse Auras from Skills",
       "variants": [
         "Players have 25% reduced effect of Non-Curse Auras from Skills",
         "Players have 40% reduced effect of Non-Curse Auras from Skills",
@@ -1913,7 +1929,8 @@ export default {
       "id": "atlas:567e3e684558b0d1",
       "value": "Rare Monsters have Elemental Thorns reflecting # Elemental Damage",
       "pattern": "Rare Monsters have Elemental Thorns reflecting # Elemental Damage",
-      "example": "Rare Monsters have Elemental Thorns reflecting 900 Elemental Damage",
+      "example": "Rare Monsters have Elemental Thorns reflecting 1500 Elemental Damage",
+      "uberExample": "Rare Monsters have Elemental Thorns reflecting 2500 Elemental Damage",
       "variants": [
         "Rare Monsters have Elemental Thorns reflecting 900 Elemental Damage",
         "Rare Monsters have Elemental Thorns reflecting 1200 Elemental Damage",
@@ -1930,7 +1947,8 @@ export default {
       "id": "atlas:c738ce571ef54f5c",
       "value": "Rare Monsters have Physical Thorns reflecting # Physical Damage",
       "pattern": "Rare Monsters have Physical Thorns reflecting # Physical Damage",
-      "example": "Rare Monsters have Physical Thorns reflecting 400 Physical Damage",
+      "example": "Rare Monsters have Physical Thorns reflecting 800 Physical Damage",
+      "uberExample": "Rare Monsters have Physical Thorns reflecting 1500 Physical Damage",
       "variants": [
         "Rare Monsters have Physical Thorns reflecting 400 Physical Damage",
         "Rare Monsters have Physical Thorns reflecting 600 Physical Damage",
@@ -2003,7 +2021,7 @@ export default {
       "id": "atlas:e27d81527ae877e9",
       "value": "Unique Boss deals #% increased Damage",
       "pattern": "Unique Boss deals #% increased Damage",
-      "example": "Unique Boss deals 15% increased Damage",
+      "example": "Unique Boss deals 25% increased Damage",
       "variants": [
         "Unique Boss deals 15% increased Damage",
         "Unique Boss deals 20% increased Damage",
@@ -2019,7 +2037,7 @@ export default {
       "id": "atlas:7f71f1fcb32118df",
       "value": "Unique Boss has #% increased Area of Effect",
       "pattern": "Unique Boss has #% increased Area of Effect",
-      "example": "Unique Boss has 45% increased Area of Effect",
+      "example": "Unique Boss has 70% increased Area of Effect",
       "variants": [
         "Unique Boss has 45% increased Area of Effect",
         "Unique Boss has 55% increased Area of Effect",
@@ -2035,7 +2053,7 @@ export default {
       "id": "atlas:43e3bcec2721b3c8",
       "value": "Unique Boss has #% increased Attack and Cast Speed",
       "pattern": "Unique Boss has #% increased Attack and Cast Speed",
-      "example": "Unique Boss has 20% increased Attack and Cast Speed",
+      "example": "Unique Boss has 30% increased Attack and Cast Speed",
       "variants": [
         "Unique Boss has 20% increased Attack and Cast Speed",
         "Unique Boss has 25% increased Attack and Cast Speed",
@@ -2051,7 +2069,7 @@ export default {
       "id": "atlas:84950c9f437c22e7",
       "value": "Unique Boss has #% increased Life",
       "pattern": "Unique Boss has #% increased Life",
-      "example": "Unique Boss has 25% increased Life",
+      "example": "Unique Boss has 35% increased Life",
       "variants": [
         "Unique Boss has 25% increased Life",
         "Unique Boss has 30% increased Life",

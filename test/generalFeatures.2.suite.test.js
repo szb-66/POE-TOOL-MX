@@ -46,6 +46,7 @@ import { ItemFootprintRegistry as _m8_ItemFootprintRegistry, configureItemFootpr
 import _m9_test from 'node:test'
 import _m9_assert from 'node:assert/strict'
 import { createHash as _m9_createHash } from 'node:crypto'
+import { readFileSync as _m9_readFileSync } from 'node:fs'
 import _m9_data from '../src/data/internationalMapData.js'
 import { mapRegexCatalog as _m9_mapRegexCatalog, createDefaultMapRegexConfig as _m9_createDefaultMapRegexConfig, cleanMapRegexConfig as _m9_cleanMapRegexConfig, generateMapRegex as _m9_generateMapRegex } from '../src/domains/regex/mapRegex.js'
 import { beastRegexOptions as _m9_beastRegexOptions, cleanBeastRegexConfig as _m9_cleanBeastRegexConfig, generateBeastRegex as _m9_generateBeastRegex } from '../src/domains/regex/beastRegex.js'
@@ -1286,15 +1287,39 @@ test('四类地图合并不丢失当前131条稳定身份、完整数值及四�
   const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
   assert.equal(data.atlas.length, 131)
   assert.equal(new Set(data.atlas.map(entry => entry.id)).size, 131)
-  assert.equal(digest(data.atlas.map(({ regions, ...entry }) => entry)), '476e1bfcfebe054324f9cec7c68f6df64a7f9357957c6564f2319044226d1297')
+  assert.equal(digest(data.atlas.map(({ regions, ...entry }) => entry)), '3d3a4963c110d1155ebee0336a6e441ea1e05640a8d9b2a94fd056a8f6271959')
   assert.deepEqual(data.manifest.sources.slice(0, 4), [
     ['Maps_low_tier', '4c6e802465c93eb0cadeffb89502d79c2c9eeb9741340697555da78b51409b04'],
     ['Maps_mid_tier', '80ce6b87f1286c425cc52137b14840b82092758e91b5bd0f430af5a12a9b47ee'],
     ['Maps_top_tier', 'f71a2da51cc0b00478e9fe7b7c0979cf1ac7a864abbff2572627dacf11b87e54'],
     ['Maps_uber_tier', '4e9c5926704e0bf174f554144305b392043ba25c181c1149efe1139f52feff67']
   ].map(([page, sha256]) => ({ url: `https://poedb.tw/us/${page}`, sha256 })))
-  const rebuilt = buildInternationalSuggestions([{ region: 'atlas', mods: data.atlas.map(entry => ({ affixType: entry.affixType, lines: entry.variants, tags: entry.tags })) }], 'atlas')
-  assert.deepEqual(rebuilt, data.atlas)
+  const feasEn = JSON.parse(_m9_readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url), 'utf8'))
+  const tierIdx = new Map()
+  for (const pool of feasEn.pools) {
+    if (pool.kind !== 'atlas') continue
+    const tier = pool.id.replace('Maps_', '').replace('_tier', '')
+    for (const mod of pool.mods || []) {
+      for (const line of mod.lines || []) {
+        if (!tierIdx.has(line)) tierIdx.set(line, new Set())
+        tierIdx.get(line).add(tier)
+      }
+    }
+  }
+  const byTier = { low: [], mid: [], top: [], uber: [] }
+  for (const entry of data.atlas) {
+    for (const variant of entry.variants) {
+      const tiers = tierIdx.get(variant)
+      if (!tiers) continue
+      for (const tier of tiers) byTier[tier].push({ affixType: entry.affixType, lines: [variant], tags: entry.tags })
+    }
+  }
+  const rebuilt = buildInternationalSuggestions(['low', 'mid', 'top', 'uber'].map(tier => ({ region: 'atlas', tier, mods: byTier[tier] })), 'atlas')
+  assert.deepEqual(
+    rebuilt.map(({ id, value, pattern, example, uberExample, affixType, tags, regions }) => ({ id, value, pattern, example, uberExample, affixType, tags, regions })),
+    data.atlas.map(({ id, value, pattern, example, uberExample, affixType, tags, regions }) => ({ id, value, pattern, example, uberExample, affixType, tags, regions }))
+  )
+  assert.deepEqual(rebuilt.map(e => [...e.variants].sort()), data.atlas.map(e => [...e.variants].sort()))
 })
 
 test('每个英文地图表达式只命中全目录自身全部档位和边界样本，大小写不影响', () => {
