@@ -275,16 +275,18 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
   ipcMain.handle('overlay-font-scale:get', () => overlayFontScaleState.getConfig())
 
   ipcMain.handle('overlay-font-scale:update', (_event, payload) => {
-    const { config } = overlayFontScaleState.update(payload)
+    const { config, changed } = overlayFontScaleState.update(payload)
     window.setStoryOverlayFontScale?.(resolveOverlayFontScaleFactor(config, 'story'))
     window.setCraftingOverlayFontScale?.(resolveOverlayFontScaleFactor(config, 'crafting'))
     mapTrackerOverlay?.setFontScale?.(resolveOverlayFontScaleFactor(config, 'mapTracker'))
-    for (const targetWindow of BrowserWindow.getAllWindows()) {
-      if (!targetWindow.isDestroyed()) {
-        targetWindow.webContents.send('overlay-font-scale:changed', config)
+    if (changed) {
+      for (const targetWindow of BrowserWindow.getAllWindows()) {
+        if (!targetWindow.isDestroyed()) {
+          targetWindow.webContents.send('overlay-font-scale:changed', config)
+        }
       }
     }
-    return { success: true, config }
+    return { success: true, config, changed }
   })
 
   ipcMain.handle('open-story-overlay', (event, snapshot, options) => {

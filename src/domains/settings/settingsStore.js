@@ -576,10 +576,6 @@ export const useSettingsStore = defineStore('settings', () => {
       // 使用 JSON.parse(JSON.stringify()) 去除 Proxy 包装，确保 IPC 通信正常
       electronApi.overlay.updateSettings(JSON.parse(JSON.stringify(overlaySettings.value)))
     }
-    electronApi.overlayFontScale?.update?.(normalizeOverlayFontScaleConfig({
-      global: overlayFontScale.value,
-      overrides: overlayFontScaleOverrides.value
-    }))?.catch(warnResetSync('悬浮窗字号'))
   }
 
   function updateEssenceItemPosition(position) {

@@ -745,6 +745,11 @@ const mockApi = {
     importBackground: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '背景导入仅支持 Electron 客户端' } }),
     getPathForFile: () => '',
   },
+  overlayFontScale: {
+    get: () => Promise.resolve(null),
+    update: (payload) => Promise.resolve({ success: true, config: payload }),
+    onChanged: () => () => {}
+  },
   bag: {
     startDetection: () => Promise.reject(new Error('非 Electron 环境')),
     stopDetection: () => Promise.resolve({ success: true }),

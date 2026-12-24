@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import path from 'node:path'
 import { createPinia, setActivePinia } from 'pinia'
 import { createServer } from 'vite'
 import {
@@ -28,8 +30,15 @@ import {
   resolveStoryTimerColumnWidth,
   resolveStoryTimerOnlyWidth
 } from '../shared/overlayFontScale.js'
-import { SHARED_SETTINGS_FIELDS } from '../shared/serverMode.js'
+import { SHARED_SETTINGS_FIELDS, serverContext } from '../shared/serverMode.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { createOverlayFontScaleState } from '../electron/modules/window/overlayFontScaleState.js'
+import { getFixedOverlayDragBounds } from '../electron/modules/window/overlayDrag.js'
+import {
+  WINDOW_TITLES,
+  createOverlayWindowOptions,
+  lockWindowTitle
+} from '../electron/modules/window/createAppWindow.js'
 import { getStoryOverlayRequestedWidth } from '../electron/modules/window/storyOverlayWidth.js'
 import { createStoryOverlayController } from '../electron/modules/window/storyOverlay.js'
 import {
@@ -375,5 +384,209 @@ test('架构红线审计：禁止 setZoomFactor、T3 像素叠层零缩放、令
   const priceCheckView = readSource('../src/domains/priceCheck/PriceCheckOverlayView.vue')
   assert.match(priceCheckView, /浮窗字号/)
   assert.match(priceCheckView, /handlePriceCheckFontScaleChange/)
+  assert.match(priceCheckView, /enabled:\s*!props\.previewMode/)
   assert.doesNotMatch(priceCheckView, /\.filter-row\s*\{[^}]*\bheight:\s*32px/)
+
+  const windowIpc = readSource('../electron/modules/ipc/window.js')
+  assert.match(windowIpc, /const \{ config, changed \} = overlayFontScaleState\.update\(payload\)/)
+  assert.match(windowIpc, /if \(changed\) \{[\s\S]*overlay-font-scale:changed/)
+
+  const mapTrackerOverlaySrc = readSource('../electron/modules/mapTracker/overlay.js')
+  assert.match(mapTrackerOverlaySrc, /export const MAP_TRACKER_OVERLAY_SIZE = BASE_MAP_TRACKER_OVERLAY_SIZE/)
+})
+
+test('红队回归 [P0-1]：国服与国际服 serverIpcPolicy 均放行 overlay-font-scale:get 与 update', () => {
+  for (const serverId of ['cn', 'international']) {
+    const ctx = serverContext(serverId)
+    assert.equal(serverChannelFailure(ctx, 'overlay-font-scale:get'), null, `${serverId} 必须放行 get`)
+    assert.equal(serverChannelFailure(ctx, 'overlay-font-scale:update'), null, `${serverId} 必须放行 update`)
+  }
+})
+
+test('红队回归 [P0-2 & P2-1]：Electron 环境下 updateOverlaySettings 不抛 ReferenceError 且 mockApi 具备 overlayFontScale 存根', async (t) => {
+  const map = new Map()
+  const prevStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: k => map.has(k) ? map.get(k) : null,
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k)
+  }
+  t.after(() => {
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+
+  const server = await createServer({
+    logLevel: 'error',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  t.after(() => server.close())
+
+  const [{ electronApi }, { useSettingsStore }] = await Promise.all([
+    server.ssrLoadModule('/src/api/electron.js'),
+    server.ssrLoadModule('/src/domains/settings/settingsStore.js')
+  ])
+
+  // P2-1: 非 Electron mockApi 必须完整提供 overlayFontScale 存根
+  assert.equal(typeof electronApi.overlayFontScale?.get, 'function')
+  assert.equal(typeof electronApi.overlayFontScale?.update, 'function')
+  assert.equal(typeof electronApi.overlayFontScale?.onChanged, 'function')
+  assert.equal(await electronApi.overlayFontScale.get(), null)
+
+  // P0-2: 模拟真实 Electron 环境（updateOverlaySettings 与 updateOverlayFontScale 均存在）调用 updateOverlaySettings 不崩溃
+  const overlayCalls = []
+  const fontScaleCalls = []
+  const origOverlayUpdate = electronApi.overlay.updateSettings
+  const origFontUpdate = electronApi.overlayFontScale.update
+  electronApi.overlay.updateSettings = (payload) => { overlayCalls.push(payload); return Promise.resolve({ success: true }) }
+  electronApi.overlayFontScale.update = (payload) => { fontScaleCalls.push(payload); return Promise.resolve({ success: true }) }
+  t.after(() => {
+    electronApi.overlay.updateSettings = origOverlayUpdate
+    electronApi.overlayFontScale.update = origFontUpdate
+  })
+
+  setActivePinia(createPinia())
+  const store = useSettingsStore()
+  assert.doesNotThrow(() => {
+    store.updateOverlaySettings({ blur: 7, maskOpacity: 0.7 })
+  })
+  assert.equal(store.overlaySettings.blur, 7)
+  assert.equal(store.overlaySettings.maskOpacity, 0.7)
+  assert.equal(overlayCalls.length, 1)
+  assert.equal(fontScaleCalls.length, 0)
+})
+
+test('红队回归 [P1-1]：剧情浮窗与刷图追踪浮窗关闭态调大字号后重开按新尺寸裁剪工作区边界不越界', () => {
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+  const screen = {
+    getAllDisplays: () => [display],
+    getPrimaryDisplay: () => display,
+    getDisplayMatching: () => display,
+    getDisplayNearestPoint: () => display,
+    getCursorScreenPoint: () => ({ x: 0, y: 0 })
+  }
+
+  // 1. 剧情浮窗靠右保存位置，关闭态调至 150% 带计时器后重开裁剪回 1920×1040 工作区内
+  {
+    const { FakeBrowserWindow, instances } = createFakeBrowserWindowClass()
+    const story = createStoryOverlayController({
+      BrowserWindow: FakeBrowserWindow,
+      screen,
+      loadWindowState: () => ({ storyOverlayBounds: { x: 1500, y: 920 } }),
+      saveWindowState: () => {},
+      installExternalLinkPolicy: () => {}
+    })
+    story.setStoryOverlayFontScale(1.5)
+    story.createStoryOverlayWindow(
+      { modules: { story: true, skills: true }, timer: { enabled: true } },
+      { width: 460, opacity: 100 }
+    )
+    const bounds = instances[0].getBounds()
+    const expectedWidth = 460 + resolveStoryTimerColumnWidth(1.5)
+    assert.equal(bounds.width, expectedWidth)
+    assert.ok(bounds.x + bounds.width <= display.workArea.width, `右侧不得越界: x=${bounds.x}, width=${bounds.width}`)
+    assert.ok(bounds.y + bounds.height <= display.workArea.height, `底部不得越界: y=${bounds.y}, height=${bounds.height}`)
+    story.closeStoryOverlayWindow()
+  }
+
+  // 2. 刷图追踪浮窗默认右上角 (x=1656, y=24) 保存后关闭，调至 150% (330x125) 再重开不得越界
+  {
+    const { FakeBrowserWindow, instances } = createFakeBrowserWindowClass()
+    const overlaySource = readSource('../electron/modules/mapTracker/overlay.js')
+      .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
+      .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
+      .replace(/export const /g, 'const ')
+      .replace('export class', 'class')
+
+    const Manager = vm.runInNewContext(`${overlaySource}\nMapTrackerOverlayManager`, {
+      BrowserWindow: FakeBrowserWindow,
+      screen,
+      path,
+      process: { ...process, env: {} },
+      structuredClone,
+      defaultMapTrackerOverlayBounds: (area, size) => ({ ...size, x: area.x + area.width - size.width - 24, y: area.y + 24 }),
+      shouldShowMapTrackerOverlay: (snapshot) => Boolean(snapshot?.show),
+      OverlayDragPassthroughController: class { start() {} stop() {} setDragging() {} sync() {} },
+      OverlayDragSession: class { constructor() { this.active = false } },
+      getFixedOverlayDragBounds,
+      BASE_MAP_TRACKER_OVERLAY_SIZE,
+      clampOverlayFontScaleFactor,
+      resolveMapTrackerOverlaySize,
+      isPointInCenteredOverlayDragHandle: () => false,
+      WINDOW_TITLES,
+      createOverlayWindowOptions,
+      lockWindowTitle
+    })
+
+    let listener = null
+    const manager = new Manager({
+      service: {
+        onSnapshot: (fn) => { listener = fn; return () => {} },
+        snapshot: () => ({ show: true, settings: { overlay: { x: 1656, y: 24 } } }),
+        updateSettings: async () => {}
+      }
+    })
+    manager.setFontScale(1.5)
+    listener({ show: true, settings: { overlay: { x: 1656, y: 24 } } })
+    const bounds = instances[0].getBounds()
+    const size150 = resolveMapTrackerOverlaySize(1.5)
+    assert.equal(bounds.width, size150.width)
+    assert.equal(bounds.height, size150.height)
+    assert.equal(bounds.x, display.workArea.width - size150.width)
+    assert.ok(bounds.x + bounds.width <= display.workArea.width, '重开后刷图追踪浮窗右侧不得越界')
+    manager.destroy()
+  }
+})
+
+test('红队回归 [P1-2]：useOverlayFontScale 拒绝错误包裹响应并保留本地有效倍率，不覆写回 100%', async (t) => {
+  const map = new Map([
+    ['settings', JSON.stringify({ overlayFontScale: 130, overlayFontScaleOverrides: { story: 150 } })]
+  ])
+  const prevStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: k => map.has(k) ? map.get(k) : null,
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k)
+  }
+  t.after(() => {
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+
+  const server = await createServer({
+    logLevel: 'error',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  t.after(() => server.close())
+
+  const [{ effectScope }, { isValidOverlayFontScalePayload, useOverlayFontScale }] = await Promise.all([
+    import('vue'),
+    server.ssrLoadModule('/src/composables/useOverlayFontScale.js')
+  ])
+
+  assert.equal(isValidOverlayFontScalePayload(null), false)
+  assert.equal(isValidOverlayFontScalePayload(undefined), false)
+  assert.equal(isValidOverlayFontScalePayload([]), false)
+  assert.equal(isValidOverlayFontScalePayload({}), false)
+  assert.equal(isValidOverlayFontScalePayload({ ok: false }), false)
+  assert.equal(isValidOverlayFontScalePayload({ success: false, error: { code: 'SERVER_FEATURE_UNAVAILABLE' } }), false)
+  assert.equal(isValidOverlayFontScalePayload({ success: false, global: 100 }), false)
+  assert.equal(isValidOverlayFontScalePayload({ ok: false, global: 100 }), false)
+  assert.equal(isValidOverlayFontScalePayload({ error: 'blocked', global: 100 }), false)
+  assert.equal(isValidOverlayFontScalePayload({ global: 130, overrides: { story: 150 } }), true)
+  assert.equal(isValidOverlayFontScalePayload({ overrides: { priceCheck: 115 } }), true)
+
+  setActivePinia(createPinia())
+  const scope = effectScope()
+  const state = scope.run(() => useOverlayFontScale('story', { applyToRoot: false, enabled: false }))
+  t.after(() => scope.stop())
+  assert.equal(state.scalePercent.value, 150)
+  assert.equal(state.applyConfig({ success: false, error: { code: 'SERVER_FEATURE_UNAVAILABLE' } }), false)
+  assert.equal(state.applyConfig({ ok: false }), false)
+  assert.equal(state.applyConfig({}), false)
+  assert.equal(state.scalePercent.value, 150, '错误响应绝不得覆盖本地有效字号倍率')
+  assert.equal(state.applyConfig({ global: 115, overrides: { story: null } }), true)
+  assert.equal(state.scalePercent.value, 115)
 })

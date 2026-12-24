@@ -669,7 +669,10 @@ const props = defineProps({
   previewOptions: { type: Object, default: null }
 })
 const appSettings = props.previewMode ? useSettingsStore() : null
-const overlayFontScale = useOverlayFontScale('priceCheck', { applyToRoot: !props.previewMode })
+const overlayFontScale = useOverlayFontScale('priceCheck', {
+  applyToRoot: !props.previewMode,
+  enabled: !props.previewMode
+})
 const previewFontScaleOverride = ref(undefined)
 const globalOverlayFontScale = computed(() => (
   props.previewMode

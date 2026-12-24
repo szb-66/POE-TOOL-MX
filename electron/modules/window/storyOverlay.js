@@ -54,16 +54,26 @@ export function createStoryOverlayController({
   function getStoryOverlayBounds(width, height) {
     const saved = loadWindowState().storyOverlayBounds
     const displays = screen.getAllDisplays()
-    if (saved && displays.some(display => {
+    const matchedDisplay = saved && displays.find(display => {
       const bounds = display.workArea
       return saved.x + 80 >= bounds.x && saved.x < bounds.x + bounds.width &&
         saved.y + 40 >= bounds.y && saved.y < bounds.y + bounds.height
-    })) {
-      return { x: Math.round(saved.x), y: Math.round(saved.y), width, height }
+    })
+    if (matchedDisplay) {
+      const area = matchedDisplay.workArea
+      const maxX = Math.max(area.x, area.x + area.width - width)
+      const maxY = Math.max(area.y, area.y + area.height - height)
+      return {
+        x: Math.max(area.x, Math.min(maxX, Math.round(saved.x))),
+        y: Math.max(area.y, Math.min(maxY, Math.round(saved.y))),
+        width,
+        height
+      }
     }
     const primary = screen.getPrimaryDisplay().workArea
+    const maxX = Math.max(primary.x, primary.x + primary.width - width)
     return {
-      x: Math.round(primary.x + (primary.width - width) / 2),
+      x: Math.max(primary.x, Math.min(maxX, Math.round(primary.x + (primary.width - width) / 2))),
       y: primary.y + 20,
       width,
       height

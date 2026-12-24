@@ -7,6 +7,13 @@ import {
   resolveOverlayFontScalePercent
 } from '../../shared/overlayFontScale.js'
 
+export function isValidOverlayFontScalePayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+  if (payload.success === false || payload.ok === false || payload.error) return false
+  return Object.prototype.hasOwnProperty.call(payload, 'global')
+    || Object.prototype.hasOwnProperty.call(payload, 'overrides')
+}
+
 export function applyOverlayFontScaleToRoot(factor = 1, root = typeof document !== 'undefined' ? document.documentElement : null) {
   if (!root?.style) return
   root.style.setProperty('--overlay-font-scale', String(factor))
@@ -21,7 +28,7 @@ export function clearOverlayFontScaleFromRoot(root = typeof document !== 'undefi
  * 为 T1 核心阅读型悬浮窗提供字号倍率热更新能力。
  * 严禁在 T3 像素对齐叠层中调用。
  */
-export function useOverlayFontScale(target, { applyToRoot = true, onChange = null } = {}) {
+export function useOverlayFontScale(target, { applyToRoot = true, enabled = true, onChange = null } = {}) {
   let settingsStore = null
   try {
     settingsStore = useSettingsStore()
@@ -48,9 +55,11 @@ export function useOverlayFontScale(target, { applyToRoot = true, onChange = nul
   }
 
   function applyConfig(nextConfig) {
+    if (!isValidOverlayFontScalePayload(nextConfig)) return false
     const normalized = normalizeOverlayFontScaleConfig(nextConfig)
     config.value = normalized
     syncRoot()
+    return true
   }
 
   let unsubscribe = null
@@ -58,6 +67,7 @@ export function useOverlayFontScale(target, { applyToRoot = true, onChange = nul
 
   onMounted(async () => {
     unmounted = false
+    if (!enabled) return
     syncRoot()
     if (electronApi.overlayFontScale?.onChanged) {
       unsubscribe = electronApi.overlayFontScale.onChanged((nextConfig) => {
@@ -67,7 +77,7 @@ export function useOverlayFontScale(target, { applyToRoot = true, onChange = nul
     }
     try {
       const remote = await electronApi.overlayFontScale?.get?.()
-      if (!unmounted && remote && typeof remote === 'object') {
+      if (!unmounted && isValidOverlayFontScalePayload(remote)) {
         applyConfig(remote)
       }
     } catch {

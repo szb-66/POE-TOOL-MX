@@ -4,11 +4,11 @@ import { fileURLToPath } from 'node:url'
 import { defaultMapTrackerOverlayBounds, shouldShowMapTrackerOverlay } from './overlayPolicy.js'
 import { OverlayDragPassthroughController, OverlayDragSession, getFixedOverlayDragBounds, isPointInCenteredOverlayDragHandle } from '../window/overlayDrag.js'
 import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
-import { clampOverlayFontScaleFactor, resolveMapTrackerOverlaySize } from '../../../shared/overlayFontScale.js'
+import { BASE_MAP_TRACKER_OVERLAY_SIZE, clampOverlayFontScaleFactor, resolveMapTrackerOverlaySize } from '../../../shared/overlayFontScale.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 // 固定尺寸常量：拖动钳制必须使用确定性目标尺寸而非 getBounds()，否则 Windows DPI 往返漂移会让窗口越拖越大
-export const MAP_TRACKER_OVERLAY_SIZE = Object.freeze({ width: 240, height: 88 })
+export const MAP_TRACKER_OVERLAY_SIZE = BASE_MAP_TRACKER_OVERLAY_SIZE
 
 export class MapTrackerOverlayManager {
   constructor({ service } = {}) { this.service = service; this.window = null; this.snapshot = null; this.loaded = false; this.fontScaleFactor = 1; this.dragSession = new OverlayDragSession(); this.unsubscribe = service.onSnapshot((value) => this.update(value)) }
@@ -30,8 +30,11 @@ export class MapTrackerOverlayManager {
   }
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
-    const position = this.snapshot?.settings?.overlay || {}; const defaults = this.defaultBounds()
-    this.window = new BrowserWindow(createOverlayWindowOptions({ ...defaults, ...(Number.isFinite(position.x) ? { x: position.x } : {}), ...(Number.isFinite(position.y) ? { y: position.y } : {}), frame: false, transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: true, show: false, focusable: false, webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, webSecurity: true } }, { title: WINDOW_TITLES.MAP_TRACKER_OVERLAY }))
+    const position = this.snapshot?.settings?.overlay || {}; const defaults = this.defaultBounds(); const size = this.getOverlaySize()
+    const rawPoint = { x: Number.isFinite(position.x) ? position.x : defaults.x, y: Number.isFinite(position.y) ? position.y : defaults.y }
+    const display = screen.getDisplayNearestPoint?.(rawPoint) || screen.getPrimaryDisplay()
+    const initialBounds = getFixedOverlayDragBounds(rawPoint, display.workArea, size)
+    this.window = new BrowserWindow(createOverlayWindowOptions({ ...initialBounds, frame: false, transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: true, show: false, focusable: false, webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, webSecurity: true } }, { title: WINDOW_TITLES.MAP_TRACKER_OVERLAY }))
     lockWindowTitle(this.window, WINDOW_TITLES.MAP_TRACKER_OVERLAY)
     this.window.setAlwaysOnTop(true, 'screen-saver'); this.window.setIgnoreMouseEvents(true, { forward: false })
     this.dragPassthrough = new OverlayDragPassthroughController({
