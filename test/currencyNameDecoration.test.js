@@ -479,21 +479,26 @@ test('价格比较符尾缀（如知识卷轴=<1C）在通货校验、纯价格�
     )
   }
 
-  // ReDoS 病态长空格输入防护（严格线性时间）
+  // ReDoS 病态长空格输入防护（严格线性时间，含数值/法币区间与未闭合括号样本，单条 < 20ms）
   const spaces = ' '.repeat(50000)
   const pathologicalInputs = [
     `知识卷轴=${spaces}X`,
     `知识卷轴=<${spaces}X`,
     `知识卷轴<${spaces}X`,
     `知识卷轴(${spaces}X)`,
-    `(${spaces}X)知识卷轴`
+    `(${spaces}X)知识卷轴`,
+    `知识卷轴=<1${spaces}X`,
+    `知识卷轴=<=1${spaces}X`,
+    `知识卷轴=<$1-${spaces}X`,
+    `知识卷轴(<1${spaces}X`,
+    `(<1${spaces}X`
   ]
-  const jsStart = performance.now()
   for (const sample of pathologicalInputs) {
+    const jsStart = performance.now()
     assert.equal(stripItemNameDecorations(sample, { stripFullwidthBrackets: true }), sample)
+    const jsElapsedMs = performance.now() - jsStart
+    assert.ok(jsElapsedMs < 20, `JS 清洗病态输入耗时超限（>=20ms）: ${sample.slice(0, 16)}... => ${jsElapsedMs.toFixed(2)}ms`)
   }
-  const jsElapsedMs = performance.now() - jsStart
-  assert.ok(jsElapsedMs < 200, `JS 清洗病态输入耗时过长（疑似回溯退化）: ${jsElapsedMs.toFixed(1)}ms`)
 
   const pyOut = execFileSync(pythonExe, ['-c', `import importlib.util, json, sys, time
 sys.dont_write_bytecode = True
@@ -511,19 +516,19 @@ paren_cleaned = [
     common.normalized_copied_item_name(text, strip_fullwidth_brackets=True, decoration_rules=paren_rules)
     for text in payload['parenInputs']
 ]
-t0 = time.perf_counter()
-path_out = [
-    common.normalized_copied_item_name(text, strip_fullwidth_brackets=True)
-    for text in payload['pathologicalInputs']
-]
-py_elapsed_ms = (time.perf_counter() - t0) * 1000.0
+path_out = []
+py_each_ms = []
+for text in payload['pathologicalInputs']:
+    t0 = time.perf_counter()
+    path_out.append(common.normalized_copied_item_name(text, strip_fullwidth_brackets=True))
+    py_each_ms.append((time.perf_counter() - t0) * 1000.0)
 print(json.dumps({
     'wisdom_local': wisdom_local,
     'shard_reject': shard_reject,
     'veiled_reject': veiled_reject,
     'paren_cleaned': paren_cleaned,
     'path_ok': path_out == payload['pathologicalInputs'],
-    'py_elapsed_ms': py_elapsed_ms,
+    'py_each_ms': py_each_ms,
 }, ensure_ascii=False))`], {
     encoding: 'utf8',
     env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
@@ -542,5 +547,7 @@ print(json.dumps({
   assert.equal(pyResult.veiled_reject, false)
   assert.deepEqual(pyResult.paren_cleaned, parenOnlyCases.map(([, expected]) => expected))
   assert.equal(pyResult.path_ok, true)
-  assert.ok(pyResult.py_elapsed_ms < 200, `Python 清洗病态输入耗时过长（疑似回溯退化）: ${pyResult.py_elapsed_ms.toFixed(1)}ms`)
+  pyResult.py_each_ms.forEach((ms, idx) => {
+    assert.ok(ms < 20, `Python 清洗病态输入耗时超限（>=20ms）: ${pathologicalInputs[idx].slice(0, 16)}... => ${ms.toFixed(2)}ms`)
+  })
 })

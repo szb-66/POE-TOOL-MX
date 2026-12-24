@@ -112,50 +112,50 @@ _PRICE_UNIT_PATTERN = (
     r"混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊)"
 )
 _PRICE_NUM_PATTERN = r"\d+(?:\.\d+)?[kKwW万萬]?"
-_PRICE_PER_UNIT_PATTERN = r"(?:\s*[/／]\s*(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?"
+_PRICE_PER_UNIT_PATTERN = r"(?:\s*(?!\s)[/／]\s*(?!\s)(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?"
 _PRICE_BODY_PATTERN = (
-    r"(?:[¥￥$]\s*\d+(?:\.\d+)?(?:\s*[-~～]\s*[¥￥$]?\s*\d+(?:\.\d+)?)?(?:\s*(?:元|块|塊|rmb|r))?|"
+    r"(?:[¥￥$]\s*(?!\s)\d+(?:\.\d+)?(?:\s*(?!\s)[-~～]\s*(?!\s)(?:[¥￥$]\s*(?!\s))?\d+(?:\.\d+)?)?(?:\s*(?!\s)(?:元|块|塊|rmb|r))?|"
     + _PRICE_NUM_PATTERN
-    + r"(?:\s*(?:"
+    + r"(?:(?:\s*(?!\s)(?:"
     + _PRICE_UNIT_PATTERN
-    + r")?\s*[-~～]\s*"
+    + r"))?\s*(?!\s)[-~～]\s*(?!\s)"
     + _PRICE_NUM_PATTERN
-    + r")?\s*"
+    + r")?\s*(?!\s)"
     + _PRICE_UNIT_PATTERN
     + r")"
     + _PRICE_PER_UNIT_PATTERN
 )
 _PRICE_COMPARE_PATTERN = r"(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])"
 _TRAILING_PRICE_PREFIX_PATTERN = (
-    r"(?:[=＝≈~～]\s*(?:(?:约|約)\s*(?:"
+    r"(?:[=＝≈~～]\s*(?!\s)(?:(?:约|約)\s*(?!\s)(?:"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*)?|"
+    + r"\s*(?!\s))?|"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*(?:(?:约|約)\s*)?)?|"
+    + r"\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)?|"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*(?:(?:约|約)\s*)?)"
+    + r"\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)"
 )
 _PAREN_PRICE_PREFIX_PATTERN = (
-    r"(?:[=＝≈~～]\s*(?:(?:约|約)\s*(?:"
+    r"(?:[=＝≈~～]\s*(?!\s)(?:(?:约|約)\s*(?!\s)(?:"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*)?|"
+    + r"\s*(?!\s))?|"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*(?:(?:约|約)\s*)?)?|"
+    + r"\s*(?!\s)(?:(?:约|約)\s*(?!\s))?)?|"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*(?:(?:约|約)\s*)?|(?:约|約)\s*(?:"
+    + r"\s*(?!\s)(?:(?:约|約)\s*(?!\s))?|(?:约|約)\s*(?!\s)(?:"
     + _PRICE_COMPARE_PATTERN
-    + r"\s*)?)?"
+    + r"\s*(?!\s))?)?"
 )
 _TRAILING_DELIMITED_PRICE_RE = re.compile(
     _TRAILING_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"$",
     re.IGNORECASE,
 )
 _LEADING_PRICE_PAREN_RE = re.compile(
-    r"^[（(]\s*" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*[）)]\s*",
+    r"^[（(]\s*(?!\s)" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*(?!\s)[）)]\s*",
     re.IGNORECASE,
 )
 _TRAILING_PRICE_PAREN_RE = re.compile(
-    r"[（(]\s*" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*[）)]$",
+    r"[（(]\s*(?!\s)" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*(?!\s)[）)]$",
     re.IGNORECASE,
 )
 _EXTRA_DECORATION_CHARS = frozenset("*※•·‧・")
