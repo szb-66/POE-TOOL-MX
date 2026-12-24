@@ -2936,7 +2936,7 @@ function referenceSubTypeLabel(card) {
   const st = card?.subType
   if (st === 'slot') return '装备借装'
   if (st === 'flask') return '药剂抄作业'
-  if (st === 'jewel') return card?.isCluster ? '星团珠宝' : '珠宝抄作业'
+  if (st === 'jewel') return card?.isCluster ? '星团珠宝' : (card?.isTimeless ? '永恒珠宝' : '珠宝抄作业')
   if (st === 'supportSet') return '主技能辅助组合'
   if (st === 'anoint') return '涂油抄作业'
   if (st === 'gem') return '宝石升级'

@@ -60,6 +60,12 @@ def main():
     dll.lua_pushlstring(L, pob_dir_bytes, len(pob_dir_bytes))
     dll.lua_setfield(L, LUA_GLOBALSINDEX, b"__HOST_POB_DIR")
 
+    lut_cache_dir = os.environ.get("POB_LUT_CACHE_DIR", "").strip()
+    if lut_cache_dir:
+        lut_cache_bytes = os.path.abspath(lut_cache_dir).encode("utf-8")
+        dll.lua_pushlstring(L, lut_cache_bytes, len(lut_cache_bytes))
+        dll.lua_setfield(L, LUA_GLOBALSINDEX, b"__HOST_POB_LUT_CACHE_DIR")
+
     with open(bridge_lua, "rb") as f:
         source_bytes = f.read()
 

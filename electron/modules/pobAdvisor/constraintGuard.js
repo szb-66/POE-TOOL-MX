@@ -113,7 +113,30 @@ export const DISRUPTIVE_ADD_KEYSTONES = Object.freeze({
   'Hex Master': { nameZh: '魔蛊大师', reason: '显著降低诅咒效果' },
   Runebinder: { nameZh: '符文绑定者', reason: '限制烙印与图腾协同机制' },
   'Mortal Conviction': { nameZh: '必死信念', reason: '限制仅能开启一个非旗帜光环' },
-  Conduit: { nameZh: '导雷', reason: '组队充能球共享基石，单人无收益' }
+  Conduit: { nameZh: '导雷', reason: '组队充能球共享基石，单人无收益' },
+  // Timeless Jewel converted keystones (Glorious Vanity / Lethal Pride / Brutal Restraint / Militant Faith / Elegant Hubris / Heroic Tragedy / Abyss)
+  'Divine Flesh': { nameZh: '神圣血肉', reason: '全部伤害穿透能量护盾且强制依赖高混沌抗性上限，破坏护盾体系' },
+  'Immortal Ambition': { nameZh: '不朽野望', reason: '能量护盾初始归零、禁止充能回复并持续衰减，破坏护盾防御模型' },
+  'Corrupted Soul': { nameZh: '腐化之魂', reason: '50% 非混沌伤害穿透能量护盾，纯盾/低血构筑点亮即暴毙' },
+  'Strength of Blood': { nameZh: '血之力量', reason: '禁用非瞬回生命偷取回复，直接破坏偷取续航模型' },
+  'Tempered by War': { nameZh: '百战炼躯', reason: '冰霜与闪电抗性减半，未专门围绕火转伤构筑时极易暴毙' },
+  Chainbreaker: { nameZh: '破链者', reason: '禁用魔力秒回并使技能额外消耗怒气，破坏常规施法/攻击循环' },
+  'The Traitor': { nameZh: '背叛者', reason: '仅对空置药剂槽生效，常规满药剂构筑无收益且易误导加点' },
+  'Dance with Death': { nameZh: '与死共舞', reason: '直接禁用头盔装备槽，破坏整套装备与技能孔位' },
+  'Second Sight': { nameZh: '先见之明', reason: '使角色常驻致盲，显著降低命中与闪避防御' },
+  Transcendence: { nameZh: '超然', reason: '全元素抗性上限 -15% 且护甲不再减免物理伤害，颠覆防御模型' },
+  'Inner Conviction': { nameZh: '内在信念', reason: '将狂怒球获取转为暴击球，破坏依赖绿球的攻速/增伤机制' },
+  'Power of Purpose': { nameZh: '意志之力', reason: '将 80% 最大魔力转为护甲，直接摧毁光环保留与魔力池' },
+  'Supreme Decadence': { nameZh: '至高堕落', reason: '生命药剂回复降低 30%，削弱生命急救能力' },
+  'Supreme Grandstanding': { nameZh: '至高夸耀', reason: '与附近敌人共享充能球并使敌人受击获球，显著提升猝死风险' },
+  'Supreme Ostentation': { nameZh: '至高炫耀', reason: '移除全部力量/敏捷/智慧的固有生命/命中/闪避/魔力/护盾加成' },
+  'Black Scythe Training': { nameZh: '黑镰训练', reason: '清空全部能量护盾并改用结界替代护甲与闪避，彻底颠覆防御体系' },
+  'Celestial Mathematics': { nameZh: '天体数学', reason: '主动使用非引导攻击即击碎结界，破坏结界防御循环' },
+  'The Unbreaking Circle': { nameZh: '不破之环', reason: '结界总量降低 40%，仅适用于特定不破结界构筑' },
+  'Overwhelming Hate': { nameZh: '压倒性仇恨', reason: '直接降低 20% 更多最大生命，极大增加暴毙风险' },
+  'Weighted Exchange': { nameZh: '权衡交换', reason: '承受非暴击伤害提高 15%，常规刷图承伤显著恶化' },
+  'Reconstructed Essence': { nameZh: '重构精华', reason: '回溯恢复速率减半，削弱回溯续航模型' },
+  'The Loyal Few': { nameZh: '忠诚之众', reason: '将灵体/魔侍/魔卫上限强行锁为 1，直接摧毁常规召唤流派' }
 })
 
 const HARD_KEYSTONE_LOOKUP = new Map(

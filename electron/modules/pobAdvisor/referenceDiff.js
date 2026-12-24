@@ -86,6 +86,37 @@ function buildJewelSignature(jewel) {
   return `${name}::${mods}`
 }
 
+const TIMELESS_JEWEL_NAMES_RE = /^(?:Glorious Vanity|Lethal Pride|Brutal Restraint|Militant Faith|Elegant Hubris|Heroic Tragedy|Festering Vengeance|Extinguishing Grasp|Baleful Dominion|Destructive Aspiration|Reclaimed Malevolence)$/i
+const TIMELESS_JEWEL_MOD_RE = /Passives (?:in radius|affected) are Conquered by|Limited to:\s*1 Historic|Bathed in the blood of \d+ sacrificed in the name of|Carved to glorify \d+ new faithful converted by High Templar|Commanded leadership over \d+ warriors under|Commissioned \d+ coins to commemorate|Denoted service of \d+ dekhara in the akhara of|Remembrancing \d+ songworthy deeds by the line of|Subjugating \d+ souls in the thrall of|Binding \d+ souls to phylacteries to sustain/i
+
+function parseJewelSocketNodeId(jewel) {
+  const direct = Number(jewel?.nodeId ?? jewel?.socketNodeId)
+  if (Number.isInteger(direct) && direct > 0) return direct
+  const m = String(jewel?.slotName || '').match(/^Jewel\s+(\d+)$/i)
+  if (m) {
+    const parsed = Number.parseInt(m[1], 10)
+    if (Number.isInteger(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+function isTimelessJewelEntry(jewel) {
+  if (!jewel || typeof jewel !== 'object') return false
+  if (jewel.isTimeless === true) return true
+  const baseName = String(jewel.baseName || '').trim()
+  const name = String(jewel.name || '').trim()
+  if (/^Timeless Jewel$/i.test(baseName) || TIMELESS_JEWEL_NAMES_RE.test(name)) {
+    return true
+  }
+  if (TIMELESS_JEWEL_MOD_RE.test(String(jewel.raw || ''))) {
+    return true
+  }
+  if (Array.isArray(jewel.mods) && jewel.mods.some(m => TIMELESS_JEWEL_MOD_RE.test(String(m || '')))) {
+    return true
+  }
+  return false
+}
+
 function buildReferenceBossOnlyOverrides(configOverrides) {
   if (!configOverrides || typeof configOverrides !== 'object') return {}
   // Only align Boss/Mapping enemy preset when loading Reference PoB so current build's
@@ -669,23 +700,56 @@ export async function runReferenceDiff(runtime, {
     slotMetaById.set(id, { kind: 'flask', refFlask, curFlask })
   }
 
-  // 2. Collect Jewel & Cluster Jewel diffs
+  // 2. Collect Jewel, Cluster Jewel & Timeless Jewel diffs
   const curJewels = Array.isArray(currentSnapshot.jewels) ? currentSnapshot.jewels : []
   const refJewels = Array.isArray(refSnapshot.jewels) ? refSnapshot.jewels : []
   const curJewelRawSet = new Set(curJewels.filter(j => j.raw).map(j => normalizeRawForCompare(j.raw)))
   const curJewelSigSet = new Set(curJewels.map(buildJewelSignature))
   const curJewelBySlot = new Map(curJewels.map(j => [j.slotName, j]))
+  const curJewelByNodeId = new Map()
+  const allocatedSocketNodeIds = new Set()
+  for (const cj of curJewels) {
+    const nid = parseJewelSocketNodeId(cj)
+    if (nid != null) {
+      allocatedSocketNodeIds.add(nid)
+      curJewelByNodeId.set(nid, cj)
+    }
+  }
+  for (const es of currentSnapshot?.jewelAudit?.emptySockets || []) {
+    if (es?.kind === 'abyssal') continue
+    const nid = parseJewelSocketNodeId(es)
+    if (nid != null) {
+      allocatedSocketNodeIds.add(nid)
+    }
+  }
 
   const jewelDiffs = []
   const jewelMetaById = new Map()
   const clusterJewelDiffCards = []
+  const timelessUnallocatedDiffCards = []
 
   for (let i = 0; i < refJewels.length; i++) {
     const rj = refJewels[i]
     if (!rj?.raw) continue
-    if (curJewelRawSet.has(normalizeRawForCompare(rj.raw)) || curJewelSigSet.has(buildJewelSignature(rj))) {
+    const isTimeless = isTimelessJewelEntry(rj)
+    const refNodeId = parseJewelSocketNodeId(rj)
+    const refSlotName = refNodeId != null ? `Jewel ${refNodeId}` : (rj.slotName || '')
+    const matchedCur = (refNodeId != null ? curJewelByNodeId.get(refNodeId) : null) || curJewelBySlot.get(refSlotName) || null
+    const refNormRaw = normalizeRawForCompare(rj.raw)
+    const refSig = buildJewelSignature(rj)
+
+    if (isTimeless) {
+      // Timeless Jewels depend strictly on socket position: only skip if already socketed in the same nodeId
+      if (
+        matchedCur &&
+        (normalizeRawForCompare(matchedCur.raw) === refNormRaw || buildJewelSignature(matchedCur) === refSig)
+      ) {
+        continue
+      }
+    } else if (curJewelRawSet.has(refNormRaw) || curJewelSigSet.has(refSig)) {
       continue
     }
+
     const refNameZh = pobLocalizer.itemName(rj.name || rj.baseName)
     const modsZh = (rj.mods || []).map(m => pobLocalizer.modLine(m))
     if (rj.isCluster) {
@@ -727,15 +791,81 @@ export async function runReferenceDiff(runtime, {
       })
       continue
     }
+
+    if (isTimeless) {
+      const hasExactAllocatedSocket = refNodeId != null && allocatedSocketNodeIds.has(refNodeId)
+      if (!hasExactAllocatedSocket) {
+        const tradeSearch = buildReferenceTradeSearchSpec({
+          isUnique: true,
+          isCluster: false,
+          subType: 'jewel',
+          slotName: refSlotName || 'Jewel 1',
+          itemType: rj.baseName || 'Timeless Jewel',
+          nameEn: rj.name || rj.baseName,
+          baseNameEn: rj.baseName || 'Timeless Jewel',
+          rawText: rj.raw,
+          modsEn: rj.mods || [],
+          server,
+          league,
+          statusOption,
+          intlCatalog: catalogs.intlCatalog,
+          cnCatalog: catalogs.cnCatalog
+        })
+        const socketHint = refNodeId != null ? `需先点出天赋珠宝孔 #${refNodeId}` : '需先点出参考构筑对应的天赋珠宝孔'
+        timelessUnallocatedDiffCards.push({
+          id: `ref:timeless:unallocated:${refSlotName || i}:${rj.name || rj.baseName}`,
+          category: 'reference',
+          subType: 'jewel',
+          isCluster: false,
+          isTimeless: true,
+          isUnique: true,
+          requiresSocketAllocation: true,
+          slotName: refSlotName,
+          socketNodeId: refNodeId,
+          title: `参考永恒珠宝差异：${refNameZh}`,
+          subtitle: modsZh.length ? `${socketHint} · ${modsZh.slice(0, 2).join('；')}` : `${socketHint}后再装备`,
+          mods: modsZh,
+          tradeSearch,
+          delta: { dpsPct: 0, ehpPct: 0 },
+          score: 0.45,
+          effectiveScore: 0.45,
+          passed: true,
+          violations: [],
+          warnings: [`永恒珠宝范围征服效果强依赖具体孔位，当前未点出对应天赋珠宝孔${refNodeId != null ? `（#${refNodeId}）` : ''}，无法跨孔试算，请先点出该孔位后再装备`],
+          patch: null
+        })
+        continue
+      }
+
+      const id = `ref-jewel-${i}`
+      jewelDiffs.push({
+        id,
+        slotName: refSlotName,
+        socketNodeId: refNodeId,
+        requireExactSocket: true,
+        rawText: rj.raw
+      })
+      jewelMetaById.set(id, {
+        refJewel: rj,
+        curJewel: matchedCur,
+        refNameZh,
+        modsZh,
+        isTimeless: true,
+        socketNodeId: refNodeId
+      })
+      continue
+    }
+
     const id = `ref-jewel-${i}`
-    const matchedCur = curJewelBySlot.get(rj.slotName)
+    const hasExactAllocatedSocket = refNodeId != null && allocatedSocketNodeIds.has(refNodeId)
+    const targetSlot = matchedCur ? (matchedCur.slotName || refSlotName) : (hasExactAllocatedSocket ? refSlotName : '')
     jewelDiffs.push({
       id,
-      slotName: matchedCur ? rj.slotName : '',
-      socketNodeId: matchedCur ? rj.nodeId : null,
+      slotName: targetSlot,
+      socketNodeId: targetSlot ? refNodeId : null,
       rawText: rj.raw
     })
-    jewelMetaById.set(id, { refJewel: rj, curJewel: matchedCur || null, refNameZh, modsZh })
+    jewelMetaById.set(id, { refJewel: rj, curJewel: matchedCur || null, refNameZh, modsZh, isTimeless: false, socketNodeId: refNodeId })
   }
 
   // 3. Collect Amulet Anoint diff
@@ -1004,11 +1134,11 @@ export async function runReferenceDiff(runtime, {
     }
   }
 
-  // 5b. Process jewel results + cluster jewel diffs
+  // 5b. Process jewel results + cluster jewel diffs + unallocated timeless jewel diffs
   for (const outcome of batchRes?.jewelResults || []) {
     const meta = jewelMetaById.get(outcome?.id)
     if (!meta) continue
-    const { refJewel, curJewel, refNameZh, modsZh } = meta
+    const { refJewel, curJewel, refNameZh, modsZh, isTimeless, socketNodeId } = meta
     const tradeSearch = buildReferenceTradeSearchSpec({
       isUnique: Boolean(refJewel.isUnique),
       isCluster: false,
@@ -1026,23 +1156,37 @@ export async function runReferenceDiff(runtime, {
       cnCatalog: catalogs.cnCatalog
     })
     if (!outcome?.ok) {
-      // Even if no socket was available for simulation, expose notable unique jewels for reference
-      if (refJewel.isUnique) {
+      // Even if no socket was available for simulation, expose notable unique / timeless jewels for reference
+      if (isTimeless || refJewel.isUnique) {
+        const socketHint = socketNodeId != null ? `需先点出天赋珠宝孔 #${socketNodeId}` : '当前无对应可用珠宝孔，需先分配珠宝孔后再装备'
         items.push({
-          id: `ref:jewel:info:${refJewel.slotName || outcome.id}`,
+          id: isTimeless
+            ? `ref:timeless:unallocated:${refJewel.slotName || outcome.id}:${refJewel.name || refJewel.baseName}`
+            : `ref:jewel:info:${refJewel.slotName || outcome.id}`,
           category: 'reference',
           subType: 'jewel',
           isUnique: true,
-          title: `参考暗金珠宝差异：${refNameZh}`,
-          subtitle: modsZh.slice(0, 3).join('；') || '参考构筑装备了该暗金珠宝',
+          isCluster: false,
+          isTimeless: Boolean(isTimeless),
+          requiresSocketAllocation: Boolean(isTimeless),
+          slotName: refJewel.slotName || '',
+          socketNodeId: socketNodeId ?? null,
+          title: isTimeless ? `参考永恒珠宝差异：${refNameZh}` : `参考暗金珠宝差异：${refNameZh}`,
+          subtitle: isTimeless
+            ? (modsZh.length ? `${socketHint} · ${modsZh.slice(0, 2).join('；')}` : `${socketHint}后再装备`)
+            : (modsZh.slice(0, 3).join('；') || '参考构筑装备了该暗金珠宝'),
           mods: modsZh,
           tradeSearch,
           delta: { dpsPct: 0, ehpPct: 0 },
-          score: 0.4,
-          effectiveScore: 0.4,
+          score: isTimeless ? 0.45 : 0.4,
+          effectiveScore: isTimeless ? 0.45 : 0.4,
           passed: true,
           violations: [],
-          warnings: ['当前无对应可用珠宝孔，需先分配珠宝孔后再装备'],
+          warnings: [
+            isTimeless
+              ? `永恒珠宝范围征服效果强依赖具体孔位，当前未点出对应天赋珠宝孔${socketNodeId != null ? `（#${socketNodeId}）` : ''}，无法跨孔试算，请先点出该孔位后再装备`
+              : '当前无对应可用珠宝孔，需先分配珠宝孔后再装备'
+          ],
           patch: null
         })
       }
@@ -1064,8 +1208,10 @@ export async function runReferenceDiff(runtime, {
       category: 'reference',
       subType: 'jewel',
       slotName: outcome.slotName,
+      socketNodeId: socketNodeId ?? null,
       isUnique: Boolean(refJewel.isUnique),
       isCluster: false,
+      isTimeless: Boolean(isTimeless),
       title: `抄作业珠宝：${refNameZh}`,
       subtitle: curNameZh
         ? `替换「${curNameZh}」· ${modsZh.slice(0, 2).join('；')}`
@@ -1082,7 +1228,7 @@ export async function runReferenceDiff(runtime, {
       patch: {
         type: 'equipJewel',
         slotName: outcome.slotName,
-        nodeId: refJewel.nodeId || null,
+        nodeId: socketNodeId || refJewel.nodeId || null,
         rawText: refJewel.raw
       }
     }, { snapshot: currentSnapshot, before: outcome.before, after: outcome.after, scenario: preferences?.scenario })
@@ -1099,7 +1245,7 @@ export async function runReferenceDiff(runtime, {
       subType: 'jewel'
     })
   }
-  items.push(...clusterJewelDiffCards)
+  items.push(...clusterJewelDiffCards, ...timelessUnallocatedDiffCards)
 
   // 5c. Process Main Skill Support Setup Swap
   const supOutcome = batchRes?.mainSupportSwapResult

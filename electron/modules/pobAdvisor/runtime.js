@@ -53,12 +53,14 @@ export class HeadlessPobRuntime {
   constructor({
     getPobLauncherState,
     resolvePython = null,
+    lutCacheDir = '',
     hostScriptPath = unpackAsarPath(path.join(moduleDir, 'host', 'pob_luajit_host.py')),
     bridgeLuaPath = unpackAsarPath(path.join(moduleDir, 'lua', 'advisor_bridge.lua')),
     idleTimeoutMs = IDLE_TIMEOUT_MS
   }) {
     this.getPobLauncherState = getPobLauncherState
     this.resolvePython = resolvePython
+    this.lutCacheDir = String(lutCacheDir || '').trim()
     this.hostScriptPath = hostScriptPath
     this.bridgeLuaPath = bridgeLuaPath
     this.idleTimeoutMs = idleTimeoutMs
@@ -150,8 +152,14 @@ export class HeadlessPobRuntime {
     this.stderrTail = []
     this.syncedRulePatchFingerprint = ''
 
+    const resolvedLutCacheDir = this.lutCacheDir || String(process.env.POB_LUT_CACHE_DIR || '').trim()
+    const childEnv = { ...process.env }
+    if (resolvedLutCacheDir) {
+      childEnv.POB_LUT_CACHE_DIR = resolvedLutCacheDir
+    }
     const child = spawn(pythonExe, ['-u', this.hostScriptPath, env.pobDir, this.bridgeLuaPath], {
       cwd: env.pobDir,
+      env: childEnv,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     })

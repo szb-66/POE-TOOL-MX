@@ -12,11 +12,42 @@ local dkjson = require("dkjson")
 local ffi = require("ffi")
 local pobDir = __HOST_POB_DIR or "."
 local logBuffer = {}
+local _timeless = {
+	lutCacheDir = "",
+	lutCacheStats = {
+		pobDirHits = 0,
+		cacheDirHits = 0,
+		cacheWrites = 0,
+		memoryOnlyMisses = 0,
+	},
+}
 
 ffi.cdef[[
 	unsigned long compressBound(unsigned long sourceLen);
 	int compress(unsigned char *dest, unsigned long *destLen, const unsigned char *source, unsigned long sourceLen);
 	int uncompress(unsigned char *dest, unsigned long *destLen, const unsigned char *source, unsigned long sourceLen);
+
+	typedef struct z_stream_s {
+		const unsigned char *next_in;
+		unsigned int         avail_in;
+		unsigned long        total_in;
+		unsigned char       *next_out;
+		unsigned int         avail_out;
+		unsigned long        total_out;
+		const char          *msg;
+		void                *state;
+		void                *zalloc;
+		void                *zfree;
+		void                *opaque;
+		int                  data_type;
+		unsigned long        adler;
+		unsigned long        reserved;
+	} z_stream;
+
+	const char *zlibVersion(void);
+	int inflateInit_(z_stream *strm, const char *version, int stream_size);
+	int inflate(z_stream *strm, int flush);
+	int inflateEnd(z_stream *strm);
 ]]
 
 local zlibOk, zlibLib = pcall(ffi.load, "zlib1")
@@ -38,22 +69,546 @@ function Deflate(data)
 	return ffi.string(dest, destLen[0])
 end
 
-function Inflate(data)
-	if not zlibOk or type(data) ~= "string" then return nil end
-	local cap = math.max(#data * 8, 65536)
-	for _ = 1, 6 do
-		local dest = ffi.new("unsigned char[?]", cap)
-		local destLen = ffi.new("unsigned long[1]", cap)
-		local rc = zlibLib.uncompress(dest, destLen, data, #data)
-		if rc == 0 then
-			return ffi.string(dest, destLen[0])
-		elseif rc == -5 then -- Z_BUF_ERROR
-			cap = cap * 4
+-- Scoped block to keep top-level LuaJIT local variable count well under 200.
+do
+	local bit = require("bit")
+	local origIoOpen = io.open
+	local rawLutCacheDir = (type(__HOST_POB_LUT_CACHE_DIR) == "string" and __HOST_POB_LUT_CACHE_DIR ~= "" and __HOST_POB_LUT_CACHE_DIR)
+		or (os.getenv("POB_LUT_CACHE_DIR") or "")
+	local lutCacheDir = tostring(rawLutCacheDir or ""):gsub("[/\\]+$", "")
+	_timeless.lutCacheDir = lutCacheDir
+	local lutCacheStats = _timeless.lutCacheStats
+
+	local zlibHasStreamInflate = false
+	if zlibOk then
+		local okSym = pcall(function()
+			return zlibLib.zlibVersion ~= nil and zlibLib.inflateInit_ ~= nil and zlibLib.inflate ~= nil and zlibLib.inflateEnd ~= nil
+		end)
+		zlibHasStreamInflate = okSym == true
+	end
+
+	-- Streaming zlib inflate with a fixed 256 KiB reusable output buffer to avoid
+	-- multi-hundred-megabyte upfront FFI allocations (e.g. Glorious Vanity 22.8 MB -> ~183 MB).
+	local INFLATE_CHUNK_SIZE = 262144
+	local Z_NO_FLUSH = 0
+	local Z_OK = 0
+	local Z_STREAM_END = 1
+	local Z_BUF_ERROR = -5
+
+	function Inflate(data)
+		if not zlibOk or type(data) ~= "string" then return nil end
+		if #data == 0 then return "" end
+
+		if zlibHasStreamInflate then
+			local strm = ffi.new("z_stream")
+			strm.next_in = ffi.cast("const unsigned char *", data)
+			strm.avail_in = #data
+			local initRc = zlibLib.inflateInit_(strm, zlibLib.zlibVersion(), ffi.sizeof(strm))
+			if initRc == Z_OK then
+				local outBuf = ffi.new("unsigned char[?]", INFLATE_CHUNK_SIZE)
+				local chunks = {}
+				local okStream = false
+				while true do
+					strm.next_out = outBuf
+					strm.avail_out = INFLATE_CHUNK_SIZE
+					local rc = zlibLib.inflate(strm, Z_NO_FLUSH)
+					local produced = INFLATE_CHUNK_SIZE - strm.avail_out
+					if produced > 0 then
+						chunks[#chunks + 1] = ffi.string(outBuf, produced)
+					end
+					if rc == Z_STREAM_END then
+						okStream = true
+						break
+					elseif rc == Z_OK then
+						if produced == 0 and strm.avail_in == 0 then
+							break
+						end
+					else
+						break
+					end
+				end
+				zlibLib.inflateEnd(strm)
+				if okStream then
+					return table.concat(chunks)
+				end
+				return nil
+			end
+		end
+
+		-- Fallback: controlled 2x growth uncompress if streaming symbols are unavailable
+		local cap = math.max(#data * 2, 65536)
+		for _ = 1, 10 do
+			local dest = ffi.new("unsigned char[?]", cap)
+			local destLen = ffi.new("unsigned long[1]", cap)
+			local rc = zlibLib.uncompress(dest, destLen, data, #data)
+			if rc == Z_OK then
+				return ffi.string(dest, destLen[0])
+			elseif rc == Z_BUF_ERROR then
+				cap = cap * 2
+			else
+				return nil
+			end
+		end
+		return nil
+	end
+
+	-- ---------------------------------------------------------------------------
+	-- Cross-platform Filesystem Primitives (FFI: Windows Wide API & POSIX)
+	-- ---------------------------------------------------------------------------
+	local isWindows = (ffi.os == "Windows")
+	local winUtf8ToWide, winWideToUtf8, winGetShortPath
+
+	if isWindows then
+		ffi.cdef[[
+			typedef struct {
+				uint32_t dwLowDateTime;
+				uint32_t dwHighDateTime;
+			} WIN32_FILETIME;
+			typedef struct {
+				uint32_t dwFileAttributes;
+				WIN32_FILETIME ftCreationTime;
+				WIN32_FILETIME ftLastAccessTime;
+				WIN32_FILETIME ftLastWriteTime;
+				uint32_t nFileSizeHigh;
+				uint32_t nFileSizeLow;
+				uint32_t dwReserved0;
+				uint32_t dwReserved1;
+				uint16_t cFileName[260];
+				uint16_t cAlternateFileName[14];
+			} WIN32_FIND_DATAW;
+			void *FindFirstFileW(const uint16_t *lpFileName, WIN32_FIND_DATAW *lpFindFileData);
+			int FindNextFileW(void *hFindFile, WIN32_FIND_DATAW *lpFindFileData);
+			int FindClose(void *hFindFile);
+			int CreateDirectoryW(const uint16_t *lpPathName, void *lpSecurityAttributes);
+			int MoveFileExW(const uint16_t *lpExistingFileName, const uint16_t *lpNewFileName, uint32_t dwFlags);
+			int DeleteFileW(const uint16_t *lpFileName);
+			uint32_t GetShortPathNameW(const uint16_t *lpszLongPath, uint16_t *lpszShortPath, uint32_t cchBuffer);
+			int MultiByteToWideChar(uint32_t CodePage, uint32_t dwFlags, const char *lpMultiByteStr, int cbMultiByte, uint16_t *lpWideCharStr, int cchWideChar);
+			int WideCharToMultiByte(uint32_t CodePage, uint32_t dwFlags, const uint16_t *lpWideCharStr, int cchWideChar, char *lpMultiByteStr, int cbMultiByte, const char *lpDefaultChar, int *lpUsedDefaultChar);
+		]]
+
+		local CP_UTF8 = 65001
+		local CP_ACP = 0
+		local MB_ERR_INVALID_CHARS = 8
+
+		winUtf8ToWide = function(str)
+			if type(str) ~= "string" then return nil end
+			local len = ffi.C.MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str, -1, nil, 0)
+			local cp = CP_UTF8
+			local flags = MB_ERR_INVALID_CHARS
+			if len <= 0 then
+				cp = CP_ACP
+				flags = 0
+				len = ffi.C.MultiByteToWideChar(cp, flags, str, -1, nil, 0)
+			end
+			if len <= 0 then return nil end
+			local buf = ffi.new("uint16_t[?]", len)
+			if ffi.C.MultiByteToWideChar(cp, flags, str, -1, buf, len) <= 0 then
+				return nil
+			end
+			return buf
+		end
+
+		winWideToUtf8 = function(wbuf)
+			if wbuf == nil then return "" end
+			local len = ffi.C.WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, nil, 0, nil, nil)
+			if len <= 1 then return "" end
+			local buf = ffi.new("char[?]", len)
+			if ffi.C.WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, len, nil, nil) <= 0 then
+				return ""
+			end
+			return ffi.string(buf, len - 1)
+		end
+
+		winGetShortPath = function(pathStr)
+			local w = winUtf8ToWide(pathStr)
+			if not w then return nil end
+			local needed = ffi.C.GetShortPathNameW(w, nil, 0)
+			if needed <= 0 then return nil end
+			local out = ffi.new("uint16_t[?]", needed + 1)
+			local got = ffi.C.GetShortPathNameW(w, out, needed + 1)
+			if got <= 0 then return nil end
+			return winWideToUtf8(out)
+		end
+	else
+		ffi.cdef[[
+			typedef struct __dirstream DIR;
+			struct posix_dirent {
+				uint64_t d_ino;
+				int64_t  d_off;
+				uint16_t d_reclen;
+				uint8_t  d_type;
+				char     d_name[256];
+			};
+			DIR *opendir(const char *name);
+			struct posix_dirent *readdir(DIR *dirp);
+			int closedir(DIR *dirp);
+			int mkdir(const char *pathname, uint32_t mode);
+			int stat(const char *pathname, void *statbuf);
+			int __xstat(int ver, const char *pathname, void *statbuf);
+		]]
+	end
+
+	local function globToLuaPattern(glob)
+		local escaped = tostring(glob or ""):gsub("([%^%$%(%)%%%.%[%]%+%-])", "%%%1")
+		escaped = escaped:gsub("%*", ".*"):gsub("%?", ".")
+		return "^" .. escaped .. "$"
+	end
+
+	local function splitDirAndBase(pathStr)
+		local clean = tostring(pathStr or ""):gsub("\\", "/")
+		local dir, base = clean:match("^(.*)/([^/]+)$")
+		if not dir then
+			return ".", clean
+		end
+		if dir == "" then
+			dir = "/"
+		end
+		return dir, base
+	end
+
+	local function posixStatMeta(fullPath)
+		local bufSize = (ffi.arch == "arm64") and 128 or 144
+		local buf = ffi.new("uint8_t[?]", bufSize)
+		local rc = -1
+		local okStat, statRc = pcall(function() return ffi.C.stat(fullPath, buf) end)
+		if okStat then
+			rc = statRc
 		else
-			return nil
+			local okX, xRc = pcall(function() return ffi.C.__xstat(1, fullPath, buf) end)
+			if okX then rc = xRc end
+		end
+		if rc ~= 0 then return nil end
+		local modeOff = (ffi.arch == "arm64") and 16 or 24
+		local mode = ffi.cast("uint32_t *", buf + modeOff)[0]
+		local size = tonumber(ffi.cast("int64_t *", buf + 48)[0]) or 0
+		local mtime = tonumber(ffi.cast("int64_t *", buf + 88)[0]) or 0
+		local isDir = (bit.band(mode, 0xF000) == 0x4000)
+		return { size = size, mtime = mtime, isDir = isDir }
+	end
+
+	local function fsListGlob(pattern, dirsOnly)
+		if type(pattern) ~= "string" or pattern == "" then return {} end
+		local entries = {}
+		if isWindows then
+			local winPattern = pattern:gsub("/", "\\")
+			local wPat = winUtf8ToWide(winPattern)
+			if not wPat then return {} end
+			local findData = ffi.new("WIN32_FIND_DATAW")
+			local handle = ffi.C.FindFirstFileW(wPat, findData)
+			local invalid = ffi.cast("void *", -1)
+			if handle == nil or handle == invalid then
+				return {}
+			end
+			local FILE_ATTRIBUTE_DIRECTORY = 0x10
+			repeat
+				local name = winWideToUtf8(findData.cFileName)
+				if name ~= "" and name ~= "." and name ~= ".." then
+					local isDir = bit.band(findData.dwFileAttributes, FILE_ATTRIBUTE_DIRECTORY) ~= 0
+					if (dirsOnly and isDir) or ((not dirsOnly) and (not isDir)) then
+						local size = tonumber(findData.nFileSizeHigh) * 4294967296 + tonumber(findData.nFileSizeLow)
+						local ticks = tonumber(findData.ftLastWriteTime.dwHighDateTime) * 4294967296 + tonumber(findData.ftLastWriteTime.dwLowDateTime)
+						local mtime = math.floor(ticks / 10000000 - 11644473600)
+						if mtime < 0 then mtime = 0 end
+						entries[#entries + 1] = {
+							name = name,
+							size = size,
+							mtime = mtime,
+							isDir = isDir,
+						}
+					end
+				end
+			until ffi.C.FindNextFileW(handle, findData) == 0
+			ffi.C.FindClose(handle)
+		else
+			local dir, basePat = splitDirAndBase(pattern)
+			local hasWild = basePat:find("[*?]") ~= nil
+			if not hasWild then
+				local meta = posixStatMeta(pattern)
+				if meta and ((dirsOnly and meta.isDir) or ((not dirsOnly) and (not meta.isDir))) then
+					entries[#entries + 1] = {
+						name = basePat,
+						size = meta.size,
+						mtime = meta.mtime,
+						isDir = meta.isDir,
+					}
+				end
+			else
+				local dirp = ffi.C.opendir(dir)
+				if dirp ~= nil then
+					local luaPat = globToLuaPattern(basePat)
+					while true do
+						local dent = ffi.C.readdir(dirp)
+						if dent == nil then break end
+						local name = ffi.string(dent.d_name)
+						if name ~= "." and name ~= ".." and name:match(luaPat) then
+							local fullPath = (dir == "/") and ("/" .. name) or (dir .. "/" .. name)
+							local meta = posixStatMeta(fullPath)
+							if meta and ((dirsOnly and meta.isDir) or ((not dirsOnly) and (not meta.isDir))) then
+								entries[#entries + 1] = {
+									name = name,
+									size = meta.size,
+									mtime = meta.mtime,
+									isDir = meta.isDir,
+								}
+							end
+						end
+					end
+					ffi.C.closedir(dirp)
+				end
+			end
+		end
+		return entries
+	end
+
+	local function ensureDirRecursive(dirPath)
+		if type(dirPath) ~= "string" or dirPath == "" then return false end
+		local clean = dirPath:gsub("[/\\]+$", "")
+		if clean == "" then return false end
+		if isWindows then
+			local winClean = clean:gsub("/", "\\")
+			local parts = {}
+			local prefix = ""
+			local rest = winClean
+			local drive = rest:match("^([A-Za-z]:)\\(.*)$")
+			if drive then
+				prefix = drive .. "\\"
+				rest = rest:sub(4)
+			elseif rest:match("^\\\\") then
+				local uncHead, uncRest = rest:match("^(\\\\[^\\]+\\[^\\]+)\\?(.*)$")
+				if uncHead then
+					prefix = uncHead .. "\\"
+					rest = uncRest
+				end
+			end
+			for seg in rest:gmatch("[^\\]+") do
+				parts[#parts + 1] = seg
+			end
+			local cur = prefix
+			for _, seg in ipairs(parts) do
+				cur = (cur == "" or cur:sub(-1) == "\\") and (cur .. seg) or (cur .. "\\" .. seg)
+				local w = winUtf8ToWide(cur)
+				if w then
+					ffi.C.CreateDirectoryW(w, nil)
+				end
+			end
+			if winClean:match("^[A-Za-z]:$") then
+				return winGetShortPath(winClean .. "\\") ~= nil
+			end
+			local check = fsListGlob(winClean, true)
+			return #check > 0
+		else
+			local cur = clean:sub(1, 1) == "/" and "" or "."
+			for seg in clean:gmatch("[^/]+") do
+				cur = (cur == "") and ("/" .. seg) or (cur .. "/" .. seg)
+				ffi.C.mkdir(cur, 493) -- 0755
+			end
+			local meta = posixStatMeta(clean)
+			return meta ~= nil and meta.isDir == true
 		end
 	end
-	return nil
+
+	local function atomicRenameFile(srcPath, dstPath)
+		if isWindows then
+			local wSrc = winUtf8ToWide(srcPath:gsub("/", "\\"))
+			local wDst = winUtf8ToWide(dstPath:gsub("/", "\\"))
+			if not wSrc or not wDst then return false end
+			return ffi.C.MoveFileExW(wSrc, wDst, 1) ~= 0 -- MOVEFILE_REPLACE_EXISTING
+		else
+			local ok = os.rename(srcPath, dstPath)
+			return ok == true
+		end
+	end
+
+	local function removeFileQuiet(filePath)
+		if isWindows then
+			local w = winUtf8ToWide(filePath:gsub("/", "\\"))
+			if w then ffi.C.DeleteFileW(w) end
+		else
+			pcall(os.remove, filePath)
+		end
+	end
+
+	local function openFileCompat(filePath, mode)
+		local f, err = origIoOpen(filePath, mode)
+		if f then return f end
+		if isWindows then
+			local dir, base = splitDirAndBase(filePath)
+			local shortDir = winGetShortPath(dir:gsub("/", "\\"))
+			if shortDir and shortDir ~= "" then
+				local sep = shortDir:sub(-1) == "\\" and "" or "\\"
+				return origIoOpen(shortDir .. sep .. base, mode)
+			end
+		end
+		return nil, err
+	end
+
+	-- ---------------------------------------------------------------------------
+	-- Timeless Jewel LUT .bin Cache Redirection (Never mutates PoB install dir)
+	-- ---------------------------------------------------------------------------
+	local compressedLutMetaCache = {}
+	local lutTmpSeq = 0
+
+	local function extractTimelessLutBinName(filePath)
+		if type(filePath) ~= "string" or filePath == "" then return nil end
+		local normalized = filePath:gsub("\\", "/")
+		local name = normalized:match("/Data/TimelessJewelData/([^/]+)%.bin$")
+			or normalized:match("^Data/TimelessJewelData/([^/]+)%.bin$")
+		if name and name ~= "" and not name:find("[*?]") then
+			return name
+		end
+		return nil
+	end
+
+	local function getCompressedLutMeta(jewelTypeName)
+		if compressedLutMetaCache[jewelTypeName] then
+			return compressedLutMetaCache[jewelTypeName]
+		end
+		local base = pobDir .. "/Data/TimelessJewelData/" .. jewelTypeName
+		local totalSize = 0
+		local maxMtime = 0
+		local zipEntries = fsListGlob(base .. ".zip", false)
+		if #zipEntries > 0 then
+			totalSize = zipEntries[1].size or 0
+			maxMtime = zipEntries[1].mtime or 0
+		else
+			local partEntries = fsListGlob(base .. ".zip.part*", false)
+			for _, e in ipairs(partEntries) do
+				totalSize = totalSize + (e.size or 0)
+				if (e.mtime or 0) > maxMtime then
+					maxMtime = e.mtime or 0
+				end
+			end
+		end
+		local meta = { totalSize = totalSize, maxMtime = maxMtime }
+		compressedLutMetaCache[jewelTypeName] = meta
+		return meta
+	end
+
+	local function resolveLutCacheBinPath(jewelTypeName)
+		if lutCacheDir == "" then return nil end
+		local meta = getCompressedLutMeta(jewelTypeName)
+		local fileName = (meta.totalSize and meta.totalSize > 0)
+			and (jewelTypeName .. "." .. tostring(meta.totalSize) .. ".bin")
+			or (jewelTypeName .. ".bin")
+		return lutCacheDir .. "/" .. fileName, fileName
+	end
+
+	local function selectBestReadableLutBin(origPath, jewelTypeName)
+		local compMeta = getCompressedLutMeta(jewelTypeName)
+		local compMtime = compMeta.maxMtime or 0
+
+		local origEntries = fsListGlob(origPath, false)
+		local origEntry = (origEntries[1] and (origEntries[1].size or 0) > 0) and origEntries[1] or nil
+
+		-- 1. Prefer valid up-to-date .bin already present in PoB install directory (read-only)
+		if origEntry and (origEntry.mtime or 0) > compMtime then
+			return { path = origPath, entry = origEntry, source = "pobDir" }
+		end
+
+		-- 2. Otherwise check controlled LUT cache directory
+		local cachePath = resolveLutCacheBinPath(jewelTypeName)
+		local cacheEntry = nil
+		if cachePath then
+			local cacheEntries = fsListGlob(cachePath, false)
+			if cacheEntries[1] and (cacheEntries[1].size or 0) > 0 then
+				cacheEntry = cacheEntries[1]
+			end
+		end
+		if cacheEntry and (cacheEntry.mtime or 0) > compMtime then
+			return { path = cachePath, entry = cacheEntry, source = "cacheDir" }
+		end
+
+		if origEntry then
+			return { path = origPath, entry = origEntry, source = "pobDir" }
+		end
+		if cacheEntry then
+			return { path = cachePath, entry = cacheEntry, source = "cacheDir" }
+		end
+		return nil
+	end
+
+	local function createAtomicLutWriter(cachePath)
+		if not ensureDirRecursive(lutCacheDir) then
+			lutCacheStats.memoryOnlyMisses = lutCacheStats.memoryOnlyMisses + 1
+			return nil
+		end
+		lutTmpSeq = lutTmpSeq + 1
+		local tmpPath = string.format("%s.tmp.%d.%d", cachePath, math.floor((os.time() or 0) % 1000000), lutTmpSeq)
+		local fh = openFileCompat(tmpPath, "wb")
+		if not fh then
+			lutCacheStats.memoryOnlyMisses = lutCacheStats.memoryOnlyMisses + 1
+			return nil
+		end
+		local writeFailed = false
+		local closed = false
+		local proxy = {}
+		function proxy:write(...)
+			if closed or writeFailed then return nil end
+			local ok, err = fh:write(...)
+			if not ok then
+				writeFailed = true
+				return nil, err
+			end
+			return self
+		end
+		function proxy:flush()
+			if closed then return nil end
+			return fh:flush()
+		end
+		function proxy:close()
+			if closed then return true end
+			closed = true
+			pcall(function() fh:flush() end)
+			pcall(function() fh:close() end)
+			if writeFailed then
+				removeFileQuiet(tmpPath)
+				return false
+			end
+			if atomicRenameFile(tmpPath, cachePath) then
+				lutCacheStats.cacheWrites = lutCacheStats.cacheWrites + 1
+				return true
+			end
+			removeFileQuiet(tmpPath)
+			return false
+		end
+		return proxy
+	end
+
+	io.open = function(filePath, mode)
+		local jewelTypeName = extractTimelessLutBinName(filePath)
+		if not jewelTypeName then
+			return origIoOpen(filePath, mode)
+		end
+		local m = tostring(mode or "r")
+		local isWrite = (m:find("[wa+]") ~= nil)
+		if isWrite then
+			-- Hard rule: NEVER write .bin files into the user's PoB installation directory.
+			local cachePath = resolveLutCacheBinPath(jewelTypeName)
+			if not cachePath then
+				lutCacheStats.memoryOnlyMisses = lutCacheStats.memoryOnlyMisses + 1
+				return nil
+			end
+			return createAtomicLutWriter(cachePath)
+		end
+		local chosen = selectBestReadableLutBin(filePath, jewelTypeName)
+		if not chosen then
+			return nil
+		end
+		local fh = openFileCompat(chosen.path, mode or "rb")
+		if fh then
+			if chosen.source == "pobDir" then
+				lutCacheStats.pobDirHits = lutCacheStats.pobDirHits + 1
+			elseif chosen.source == "cacheDir" then
+				lutCacheStats.cacheDirHits = lutCacheStats.cacheDirHits + 1
+			end
+		end
+		return fh
+	end
+
+	_timeless.fsListGlob = fsListGlob
+	_timeless.extractTimelessLutBinName = extractTimelessLutBinName
+	_timeless.selectBestReadableLutBin = selectBestReadableLutBin
 end
 
 -- ---------------------------------------------------------------------------
@@ -129,7 +684,31 @@ function NewImageHandle()
 end
 
 function NewFileSearch(pattern, dirsOnly)
-	local entries = __host_list_glob and __host_list_glob(pattern, dirsOnly == true) or {}
+	local wantDirs = (dirsOnly == true)
+	local entries = nil
+	if not wantDirs then
+		local jewelTypeName = _timeless.extractTimelessLutBinName(pattern)
+		if jewelTypeName then
+			local chosen = _timeless.selectBestReadableLutBin(pattern, jewelTypeName)
+			if chosen and chosen.entry then
+				entries = { chosen.entry }
+			else
+				return nil
+			end
+		end
+	end
+	if not entries then
+		if __host_list_glob then
+			entries = __host_list_glob(pattern, wantDirs)
+		else
+			entries = _timeless.fsListGlob(pattern, wantDirs)
+			if #entries > 1 and type(pattern) == "string" and pattern:find("%.zip%.part%*", 1, true) then
+				table.sort(entries, function(a, b) return (a.mtime or 0) > (b.mtime or 0) end)
+			elseif #entries > 1 then
+				table.sort(entries, function(a, b) return tostring(a.name or "") < tostring(b.name or "") end)
+			end
+		end
+	end
 	if not entries or #entries == 0 then
 		return nil
 	end
@@ -309,6 +888,7 @@ local function extractEldritchImplicits(item, slotName)
 end
 
 local function buildKeystoneState(buildObj, ctx)
+	local activeSpec = (ctx and (ctx.spec or (ctx.overrideForDefense and ctx.overrideForDefense.spec))) or (buildObj and buildObj.spec)
 	local ksSet = {}
 	local removedSet = {}
 	local addedSet = {}
@@ -323,13 +903,13 @@ local function buildKeystoneState(buildObj, ctx)
 	if ctx and type(ctx.addNodes) == "table" then
 		for k, v in pairs(ctx.addNodes) do
 			if v then
-				local node = type(k) == "table" and k or (buildObj and buildObj.spec and buildObj.spec.nodes and buildObj.spec.nodes[tonumber(k)])
+				local node = type(k) == "table" and k or (activeSpec and activeSpec.nodes and activeSpec.nodes[tonumber(k)])
 				if node and node.id then addedSet[node.id] = node end
 			end
 		end
 	end
-	if buildObj and buildObj.spec and buildObj.spec.allocNodes then
-		for nid, node in pairs(buildObj.spec.allocNodes) do
+	if activeSpec and activeSpec.allocNodes then
+		for nid, node in pairs(activeSpec.allocNodes) do
 			if not removedSet[nid] and node and node.type == "Keystone" and node.dn and node.dn ~= "" then
 				ksSet[node.dn] = true
 			end
@@ -507,8 +1087,171 @@ local function inspectPlayerItemsForMechanics(player)
 	return taintedPact, eternalDamnation
 end
 
+do
+	local function isTimelessJewelItem(item)
+		if type(item) ~= "table" then return false end
+		if item.jewelData and item.jewelData.conqueredBy then return true end
+		local baseLower = StripEscapes(item.baseName or ""):lower()
+		if baseLower == "timeless jewel" then return true end
+		return false
+	end
+
+	local function itemChangesPassiveTree(item)
+		if type(item) ~= "table" or item.type ~= "Jewel" then return false end
+		local jd = item.jewelData
+		if not jd then return false end
+		if jd.conqueredBy then return true end
+		if item.jewelRadiusIndex and (jd.intuitiveLeapLike or jd.impossibleEscapeKeystone or jd.impossibleEscapeKeystones) then
+			return true
+		end
+		return false
+	end
+
+	local function parseJewelSlotNodeId(slotName, slot)
+		if slot and slot.nodeId then
+			local n = tonumber(slot.nodeId)
+			if n and n > 0 then return n end
+		end
+		if type(slotName) == "string" then
+			local m = slotName:match("^Jewel (%d+)$")
+			if m then
+				local n = tonumber(m)
+				if n and n > 0 then return n end
+			end
+		end
+		return nil
+	end
+
+	-- Aligned with upstream PoB Classes/ItemsTab.lua (cloneSpecForJewelComparison / buildSpecForJewelComparison)
+	-- so jewel comparisons rebuild conquered/radius passive nodes on a cloned spec without mutating build.spec.
+	local SHARED_SPEC_KEYS_FOR_JEWEL_COMPARISON = {
+		build = true,
+		treeVersion = true,
+		tree = true,
+		title = true,
+		ignoreAllocatingSubgraph = true,
+		clusterHashFormatVersion = true,
+		curClassId = true,
+		curClass = true,
+		curClassName = true,
+		curAscendClassId = true,
+		curAscendClass = true,
+		curAscendClassName = true,
+		curAscendClassBaseName = true,
+		curSecondaryAscendClassId = true,
+		curSecondaryAscendClass = true,
+		curSecondaryAscendClassName = true,
+	}
+
+	local function cloneSpecForJewelComparison(spec)
+		local specCopy = setmetatable({}, getmetatable(spec))
+		for key in pairs(SHARED_SPEC_KEYS_FOR_JEWEL_COMPARISON) do
+			specCopy[key] = spec[key]
+		end
+
+		specCopy.nodes = {}
+		for id, node in pairs(spec.nodes or {}) do
+			local nodeCopy = setmetatable({}, getmetatable(node))
+			for key, value in pairs(node) do
+				if key ~= "linked" and key ~= "depends" and key ~= "intuitiveLeapLikesAffecting"
+					and key ~= "path" and key ~= "power" then
+					nodeCopy[key] = value
+				end
+			end
+			nodeCopy.alloc = false
+			nodeCopy.linked = {}
+			nodeCopy.depends = {}
+			nodeCopy.intuitiveLeapLikesAffecting = {}
+			nodeCopy.power = {}
+			specCopy.nodes[id] = nodeCopy
+		end
+		for id, nodeCopy in pairs(specCopy.nodes) do
+			local origNode = spec.nodes and spec.nodes[id]
+			for _, linkedNode in ipairs(origNode and origNode.linked or {}) do
+				local linkedCopy = linkedNode and specCopy.nodes[linkedNode.id]
+				if linkedCopy then
+					table.insert(nodeCopy.linked, linkedCopy)
+				end
+			end
+		end
+
+		specCopy.allocNodes = {}
+		for id in pairs(spec.allocNodes or {}) do
+			local nodeCopy = specCopy.nodes[id]
+			if nodeCopy then
+				nodeCopy.alloc = true
+				specCopy.allocNodes[id] = nodeCopy
+			end
+		end
+		specCopy.jewels = copyTable(spec.jewels or {}, true)
+		specCopy.masterySelections = copyTable(spec.masterySelections or {}, true)
+		specCopy.hashOverrides = copyTable(spec.hashOverrides or {}, true)
+		specCopy.ignoredNodes = copyTable(spec.ignoredNodes or {}, true)
+		specCopy.splitPersonalityPath = {}
+		specCopy.allocSubgraphNodes = {}
+		specCopy.allocExtendedNodes = {}
+		specCopy.subGraphs = {}
+
+		return specCopy
+	end
+
+	-- Build a cloned spec with one or more nodeId -> item (or false/nil for removal) jewel overrides.
+	-- Never mutates b.spec or leaves temporary entries behind in b.itemsTab.items.
+	local function buildSpecForJewelOverrides(b, nodeIdToReplacement)
+		if not b or not b.spec or not b.itemsTab or not b.itemsTab.items then
+			return nil
+		end
+		local itemsTab = b.itemsTab
+		local spec = cloneSpecForJewelComparison(b.spec)
+		local tempIds = {}
+		local nextTempId = -1
+		for nodeId, replacement in pairs(nodeIdToReplacement or {}) do
+			if type(replacement) == "number" then
+				spec.jewels[nodeId] = (replacement > 0) and replacement or nil
+			elseif type(replacement) == "table" then
+				if replacement.id and itemsTab.items[replacement.id] == replacement then
+					spec.jewels[nodeId] = replacement.id
+				else
+					while itemsTab.items[nextTempId] do
+						nextTempId = nextTempId - 1
+					end
+					itemsTab.items[nextTempId] = replacement
+					tempIds[#tempIds + 1] = nextTempId
+					spec.jewels[nodeId] = nextTempId
+					nextTempId = nextTempId - 1
+				end
+			else
+				spec.jewels[nodeId] = nil
+			end
+		end
+		local ok, err = xpcall(function()
+			spec:BuildAllDependsAndPaths()
+		end, debug.traceback)
+		for _, tid in ipairs(tempIds) do
+			itemsTab.items[tid] = nil
+		end
+		if not ok then
+			error(err, 0)
+		end
+		return spec
+	end
+
+	local function buildSpecForJewelComparison(b, slotName, slot, replacementItem)
+		local nodeId = parseJewelSlotNodeId(slotName, slot)
+		if not nodeId then return nil end
+		return buildSpecForJewelOverrides(b, { [nodeId] = replacementItem or false })
+	end
+
+	_timeless.isTimelessJewelItem = isTimelessJewelItem
+	_timeless.itemChangesPassiveTree = itemChangesPassiveTree
+	_timeless.parseJewelSlotNodeId = parseJewelSlotNodeId
+	_timeless.buildSpecForJewelOverrides = buildSpecForJewelOverrides
+	_timeless.buildSpecForJewelComparison = buildSpecForJewelComparison
+end
+
 local function itemMayAffectDefenseExemption(item)
 	if type(item) ~= "table" then return false end
+	if _timeless.isTimelessJewelItem(item) then return true end
 	local patterns = {
 		"taken as",
 		"resistance.-zero",
@@ -660,6 +1403,8 @@ local function extractDefenseMechanics(player, output, ksSet, chaosInoculation)
 		or (hitShift and hitShift.fire and hitShift.cold and hitShift.lightning
 			and num(hitShift.fire.chaos, 0) >= 49 and num(hitShift.cold.chaos, 0) >= 49 and num(hitShift.lightning.chaos, 0) >= 49)
 	local temperedByWar = (ksSet and ksSet["Tempered by War"] == true)
+		or (hitShift and hitShift.cold and hitShift.lightning
+			and num(hitShift.cold.fire, 0) >= 49 and num(hitShift.lightning.fire, 0) >= 49)
 	local transcendence = (ksSet and ksSet["Transcendence"] == true)
 		or (armourAppliesToFire > 0 and armourDoesNotApplyToPhys)
 
@@ -735,15 +1480,24 @@ local function evalDefenseMechanicsForOverride(buildObj, override, ksSet)
 	end
 	local p = env.player
 	local out = p.output or {}
+	local effectiveKsSet = ksSet
+	if not effectiveKsSet and override and override.spec and override.spec.allocNodes then
+		effectiveKsSet = {}
+		for _, node in pairs(override.spec.allocNodes) do
+			if node and node.type == "Keystone" and node.dn and node.dn ~= "" then
+				effectiveKsSet[node.dn] = true
+			end
+		end
+	end
 	local ci = false
 	if out.ChaosInoculation ~= nil then
 		ci = out.ChaosInoculation == true
 	elseif p.modDB then
-		ci = (p.modDB:Flag(nil, "ChaosInoculation") == true) or (ksSet and ksSet["Chaos Inoculation"] == true)
+		ci = (p.modDB:Flag(nil, "ChaosInoculation") == true) or (effectiveKsSet and effectiveKsSet["Chaos Inoculation"] == true)
 	else
-		ci = (ksSet and ksSet["Chaos Inoculation"] == true) or (num(out.Life, 0) == 1 and num(out.EnergyShield, 0) > 0)
+		ci = (effectiveKsSet and effectiveKsSet["Chaos Inoculation"] == true) or (num(out.Life, 0) == 1 and num(out.EnergyShield, 0) > 0)
 	end
-	return compactDefenseMechanics(extractDefenseMechanics(p, out, ksSet, ci))
+	return compactDefenseMechanics(extractDefenseMechanics(p, out, effectiveKsSet, ci))
 end
 
 local function exemptListEqual(a, b)
@@ -806,6 +1560,29 @@ local BASE_DISRUPTIVE_ADD_KEYSTONES = {
 	["runebinder"] = true,
 	["mortal conviction"] = true,
 	["conduit"] = true,
+	-- Timeless Jewel converted keystones (Glorious Vanity, Lethal Pride, Brutal Restraint, Militant Faith, Elegant Hubris, Heroic Tragedy, Abyss)
+	["divine flesh"] = true,
+	["immortal ambition"] = true,
+	["corrupted soul"] = true,
+	["strength of blood"] = true,
+	["tempered by war"] = true,
+	["chainbreaker"] = true,
+	["the traitor"] = true,
+	["dance with death"] = true,
+	["second sight"] = true,
+	["transcendence"] = true,
+	["inner conviction"] = true,
+	["power of purpose"] = true,
+	["supreme decadence"] = true,
+	["supreme grandstanding"] = true,
+	["supreme ostentation"] = true,
+	["black scythe training"] = true,
+	["celestial mathematics"] = true,
+	["the unbreaking circle"] = true,
+	["overwhelming hate"] = true,
+	["weighted exchange"] = true,
+	["reconstructed essence"] = true,
+	["the loyal few"] = true,
 }
 
 local DISRUPTIVE_ADD_KEYSTONES = {}
@@ -3406,6 +4183,7 @@ local function serializeJewels(b)
 						if t ~= "" then mods[#mods + 1] = t end
 					end
 					local isCluster = (item.clusterJewel ~= nil) or ((item.baseName or ""):match("Cluster Jewel") ~= nil)
+					local isTimeless = _timeless.isTimelessJewelItem(item)
 					jewels[#jewels + 1] = {
 						slotName = slotName,
 						nodeId = nodeId,
@@ -3414,6 +4192,7 @@ local function serializeJewels(b)
 						rarity = item.rarity or "",
 						isUnique = (item.rarity == "UNIQUE" or item.rarity == "RELIC"),
 						isCluster = isCluster,
+						isTimeless = isTimeless,
 						mods = mods,
 						raw = item.raw or "",
 					}
@@ -4516,6 +5295,7 @@ applyPatchToLoadedBuild = function(b, patch)
 		end
 		local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
 		if not slot then error("Unknown slot: " .. tostring(slotName)) end
+		local curItem = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
 		local newItem = new("Item"):Item(patch.rawText)
 		if not newItem or not newItem.base then
 			error("Invalid item raw text for slot " .. tostring(slotName))
@@ -4524,6 +5304,11 @@ applyPatchToLoadedBuild = function(b, patch)
 		b.itemsTab:AddItem(newItem, true)
 		slot:SetSelItemId(newItem.id)
 		b.itemsTab:PopulateSlots()
+		if _timeless.parseJewelSlotNodeId(slotName, slot) and (_timeless.itemChangesPassiveTree(curItem) or _timeless.itemChangesPassiveTree(newItem)) then
+			if b.spec and b.spec.BuildAllDependsAndPaths then
+				b.spec:BuildAllDependsAndPaths()
+			end
+		end
 	elseif pType == "setAnoint" then
 		local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots["Amulet"]
 		if not slot then error("Amulet slot not found") end
@@ -8251,8 +9036,13 @@ local function findDefaultJewelSlotName(b)
 				local item = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
 				if not item then
 					return sName
-				elseif not item.clusterJewel and not (item.baseName or ""):match("Cluster Jewel") and not fallbackOccupied then
-					fallbackOccupied = sName
+				else
+					local isUnique = (item.rarity == "UNIQUE" or item.rarity == "RELIC")
+					local isCluster = (item.clusterJewel ~= nil) or ((item.baseName or ""):match("Cluster Jewel") ~= nil)
+					local isTimeless = _timeless.isTimelessJewelItem(item)
+					if not isUnique and not isCluster and not isTimeless and not fallbackOccupied then
+						fallbackOccupied = sName
+					end
 				end
 			end
 		end
@@ -8323,54 +9113,97 @@ local function runEvaluateReferenceDiffBatch(b, params)
 		end
 	end
 
-	-- 2. Jewel / Cluster diffs
+	-- 2. Jewel / Cluster / Timeless diffs
 	local jewelResults = {}
 	local defaultJewelSlot = nil
 	for idx, jCand in ipairs(params.jewelDiffs or {}) do
+		local okItem, newItem = pcall(function()
+			local it = new("Item"):Item(jCand.rawText)
+			if not it or not it.base then error("Unrecognized jewel base") end
+			it:NormaliseQuality()
+			return it
+		end)
+		local isTimeless = okItem and newItem and _timeless.isTimelessJewelItem(newItem) or false
+		local requireExactSocket = (jCand.requireExactSocket == true) or isTimeless
+
 		local targetSlotName = jCand.slotName
 		if (not targetSlotName or targetSlotName == "") and jCand.socketNodeId then
 			targetSlotName = "Jewel " .. tostring(jCand.socketNodeId)
 		end
-		if not targetSlotName or targetSlotName == "" then
-			if defaultJewelSlot == nil then
-				defaultJewelSlot = findDefaultJewelSlotName(b) or false
-			end
-			targetSlotName = defaultJewelSlot or nil
-		end
-		local slot = targetSlotName and b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[targetSlotName]
-		if not slot then
-			jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName or "", ok = false, error = "No available jewel socket" }
-		else
-			local curJewel = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
-			local okItem, newItem = pcall(function()
-				local it = new("Item"):Item(jCand.rawText)
-				if not it or not it.base then error("Unrecognized jewel base") end
-				it:NormaliseQuality()
-				return it
-			end)
-			if okItem and newItem then
-				local override = { repSlotName = targetSlotName, repItem = newItem }
-				local okCalc, out = pcall(calcFunc, override, useFullDPS)
-				if okCalc and out then
-					local jCtx = ((hasBaseExempt and itemMayAffectDefenseExemption(curJewel)) or itemMayAffectDefenseExemption(newItem))
-						and { overrideForDefense = override }
-						or { defenseMechanics = baseLightDM }
-					local after = extractMetrics(out, b, jCtx)
-					local delta = computeDelta(baseMetrics, after)
-					jewelResults[#jewelResults + 1] = {
-						id = jCand.id or idx,
-						slotName = targetSlotName,
-						ok = true,
-						before = baseMetrics,
-						after = after,
-						delta = delta,
-						score = tonumber(string.format("%.2f", scoreMetricsDelta(delta, objective))),
-					}
-				else
-					jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName, ok = false, error = tostring(out) }
-				end
+		local requestedNodeId = tonumber(jCand.socketNodeId) or _timeless.parseJewelSlotNodeId(targetSlotName, nil)
+		local socketAllocated = (requestedNodeId ~= nil)
+			and (b.spec ~= nil and b.spec.allocNodes ~= nil and b.spec.allocNodes[requestedNodeId] ~= nil)
+
+		if requireExactSocket then
+			if not requestedNodeId or not socketAllocated then
+				jewelResults[#jewelResults + 1] = {
+					id = jCand.id or idx,
+					slotName = targetSlotName or "",
+					socketNodeId = requestedNodeId,
+					ok = false,
+					unallocatedSocket = true,
+					error = "Timeless jewel socket not allocated",
+				}
+				targetSlotName = nil
 			else
+				targetSlotName = "Jewel " .. tostring(requestedNodeId)
+			end
+		else
+			if requestedNodeId and not socketAllocated then
+				targetSlotName = nil
+			end
+			if not targetSlotName or targetSlotName == "" then
+				if defaultJewelSlot == nil then
+					defaultJewelSlot = findDefaultJewelSlotName(b) or false
+				end
+				targetSlotName = defaultJewelSlot or nil
+			end
+		end
+
+		if targetSlotName ~= nil or not requireExactSocket then
+			local slot = targetSlotName and b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[targetSlotName]
+			if not slot then
+				jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName or "", ok = false, error = "No available jewel socket" }
+			elseif not okItem or not newItem then
 				jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName, ok = false, error = tostring(newItem) }
+			else
+				local curJewel = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
+				local override = { repSlotName = targetSlotName, repItem = newItem }
+				local needsTreeRebuild = _timeless.parseJewelSlotNodeId(targetSlotName, slot) ~= nil
+					and (_timeless.itemChangesPassiveTree(curJewel) or _timeless.itemChangesPassiveTree(newItem))
+				local okSpec, specOrErr = true, nil
+				if needsTreeRebuild then
+					okSpec, specOrErr = pcall(_timeless.buildSpecForJewelComparison, b, targetSlotName, slot, newItem)
+					if okSpec and specOrErr then
+						override.spec = specOrErr
+					end
+				end
+				if not okSpec then
+					jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName, ok = false, error = tostring(specOrErr) }
+				else
+					local okCalc, out = pcall(calcFunc, override, useFullDPS)
+					if okCalc and out then
+						local needsDefEval = needsTreeRebuild
+							or (hasBaseExempt and itemMayAffectDefenseExemption(curJewel))
+							or itemMayAffectDefenseExemption(newItem)
+						local jCtx = needsDefEval
+							and { overrideForDefense = override }
+							or { defenseMechanics = baseLightDM }
+						local after = extractMetrics(out, b, jCtx)
+						local delta = computeDelta(baseMetrics, after)
+						jewelResults[#jewelResults + 1] = {
+							id = jCand.id or idx,
+							slotName = targetSlotName,
+							ok = true,
+							before = baseMetrics,
+							after = after,
+							delta = delta,
+							score = tonumber(string.format("%.2f", scoreMetricsDelta(delta, objective))),
+						}
+					else
+						jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName, ok = false, error = tostring(out) }
+					end
+				end
 			end
 		end
 	end
@@ -8603,6 +9436,8 @@ local function runEvaluateMultiPatchBundles(b, params)
 			local savedGroups = {}
 			local addedGroupCount = 0
 			local needsDefenseEval = false
+			local needsSpecRebuild = false
+			local bundleJewelNodeOverrides = {}
 
 			local function saveSlotOnce(slotName, slot)
 				if not savedSlots[slotName] then
@@ -8707,6 +9542,14 @@ local function runEvaluateMultiPatchBundles(b, params)
 						end
 						local tid = registerTempItem(newItem)
 						slot.selItemId = tid
+						local jewelNodeId = _timeless.parseJewelSlotNodeId(slotName, slot)
+						if jewelNodeId then
+							bundleJewelNodeOverrides[jewelNodeId] = tid
+							if _timeless.itemChangesPassiveTree(curItem) or _timeless.itemChangesPassiveTree(newItem) then
+								needsSpecRebuild = true
+								needsDefenseEval = true
+							end
+						end
 						if pType == "equipFlask" and patch.activate ~= false then
 							local isUtility = newItem.type == "Flask" and not (newItem.baseName or ""):match("Life Flask") and not (newItem.baseName or ""):match("Mana Flask")
 							if isUtility or patch.activate == true then
@@ -8822,24 +9665,36 @@ local function runEvaluateMultiPatchBundles(b, params)
 
 			local outcome = nil
 			if okApply then
-				local okCalc, out = pcall(calcFunc, {}, useFullDPS)
-				if okCalc and out then
-					local afterDM = baseLightDM
-					if needsDefenseEval then
-						afterDM = evalDefenseMechanicsForOverride(b, {}) or baseLightDM
+				local bundleOverride = {}
+				local okSpec, specOrErr = true, nil
+				if needsSpecRebuild then
+					okSpec, specOrErr = pcall(_timeless.buildSpecForJewelOverrides, b, bundleJewelNodeOverrides)
+					if okSpec and specOrErr then
+						bundleOverride.spec = specOrErr
 					end
-					local after = extractMetrics(out, b, { defenseMechanics = afterDM })
-					local delta = computeDelta(baseMetrics, after)
-					outcome = {
-						id = bundleId,
-						ok = true,
-						before = baseMetrics,
-						after = after,
-						delta = delta,
-						score = tonumber(string.format("%.2f", scoreMetricsDelta(delta, objective))),
-					}
+				end
+				if not okSpec then
+					outcome = { id = bundleId, ok = false, error = tostring(specOrErr) }
 				else
-					outcome = { id = bundleId, ok = false, error = tostring(out) }
+					local okCalc, out = pcall(calcFunc, bundleOverride, useFullDPS)
+					if okCalc and out then
+						local afterDM = baseLightDM
+						if needsDefenseEval then
+							afterDM = evalDefenseMechanicsForOverride(b, bundleOverride) or baseLightDM
+						end
+						local after = extractMetrics(out, b, { defenseMechanics = afterDM, spec = bundleOverride.spec })
+						local delta = computeDelta(baseMetrics, after)
+						outcome = {
+							id = bundleId,
+							ok = true,
+							before = baseMetrics,
+							after = after,
+							delta = delta,
+							score = tonumber(string.format("%.2f", scoreMetricsDelta(delta, objective))),
+						}
+					else
+						outcome = { id = bundleId, ok = false, error = tostring(out) }
+					end
 				end
 			else
 				outcome = { id = bundleId, ok = false, error = tostring(applyErr) }
@@ -8868,6 +9723,13 @@ function handlers.ping()
 		ok = true,
 		jit = jit and jit.version or _VERSION,
 		pobVersion = launch and launch.versionNumber or "unknown",
+		lutCacheConfigured = _timeless.lutCacheDir ~= "",
+		lutCacheStats = {
+			pobDirHits = _timeless.lutCacheStats.pobDirHits,
+			cacheDirHits = _timeless.lutCacheStats.cacheDirHits,
+			cacheWrites = _timeless.lutCacheStats.cacheWrites,
+			memoryOnlyMisses = _timeless.lutCacheStats.memoryOnlyMisses,
+		},
 	}
 end
 
@@ -8950,7 +9812,14 @@ function handlers.evaluateCandidateItems(params)
 			elseif currentItem and currentItem.baseName then
 				local probeEmpty = new("Item"):Item("Rarity: RARE\nAdvisor Probe\n" .. currentItem.baseName .. "\nItem Level: 84\nImplicits: 0\n")
 				if probeEmpty and probeEmpty.base then
-					local emptyDM = evalDefenseMechanicsForOverride(b, { repSlotName = targetSlot, repItem = probeEmpty })
+					local probeOverride = { repSlotName = targetSlot, repItem = probeEmpty }
+					if _timeless.parseJewelSlotNodeId(targetSlot, slotObj) and _timeless.itemChangesPassiveTree(currentItem) then
+						local okSpec, specCopy = pcall(_timeless.buildSpecForJewelComparison, b, targetSlot, slotObj, probeEmpty)
+						if okSpec and specCopy then
+							probeOverride.spec = specCopy
+						end
+					end
+					local emptyDM = evalDefenseMechanicsForOverride(b, probeOverride)
 					if emptyDM and not exemptListEqual(baseLightDM.exemptResists, emptyDM.exemptResists) then
 						changes = true
 					end
@@ -8973,29 +9842,45 @@ function handlers.evaluateCandidateItems(params)
 			return it
 		end)
 		if okItem and newItem and targetSlot and targetSlot ~= "" then
+			local slotObj = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[targetSlot] or nil
+			local curItem = slotObj and slotObj.selItemId and slotObj.selItemId > 0 and b.itemsTab.items[slotObj.selItemId] or nil
 			local override = { repSlotName = targetSlot, repItem = newItem }
-			if addNodeId and b.spec and b.spec.nodes and b.spec.nodes[addNodeId] then
-				local vNode = b.spec.nodes[addNodeId]
-				if not (b.spec.allocNodes and b.spec.allocNodes[addNodeId]) then
-					override.addNodes = { [vNode] = true }
+			local needsTreeRebuild = slotObj ~= nil and _timeless.parseJewelSlotNodeId(targetSlot, slotObj) ~= nil
+				and (_timeless.itemChangesPassiveTree(curItem) or _timeless.itemChangesPassiveTree(newItem))
+			local okSpec, specOrErr = true, nil
+			if needsTreeRebuild then
+				okSpec, specOrErr = pcall(_timeless.buildSpecForJewelComparison, b, targetSlot, slotObj, newItem)
+				if okSpec and specOrErr then
+					override.spec = specOrErr
 				end
 			end
-			local okCalc, out = pcall(calcFunc, override, useFullDPS)
-			if okCalc and out then
-				local candCtx = (checkSlotChangesExemption(targetSlot) or itemMayAffectDefenseExemption(newItem))
-					and { overrideForDefense = override }
-					or { defenseMechanics = baseLightDM }
-				local after = extractMetrics(out, b, candCtx)
-				results[#results + 1] = {
-					id = cand.id,
-					slotName = targetSlot,
-					ok = true,
-					before = baseMetrics,
-					after = after,
-					delta = computeDelta(baseMetrics, after),
-				}
+			if not okSpec then
+				results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(specOrErr) }
 			else
-				results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(out) }
+				local activeSpec = override.spec or b.spec
+				if addNodeId and activeSpec and activeSpec.nodes and activeSpec.nodes[addNodeId] then
+					local vNode = activeSpec.nodes[addNodeId]
+					if not (activeSpec.allocNodes and activeSpec.allocNodes[addNodeId]) then
+						override.addNodes = { [vNode] = true }
+					end
+				end
+				local okCalc, out = pcall(calcFunc, override, useFullDPS)
+				if okCalc and out then
+					local candCtx = (needsTreeRebuild or checkSlotChangesExemption(targetSlot) or itemMayAffectDefenseExemption(newItem))
+						and { overrideForDefense = override }
+						or { defenseMechanics = baseLightDM }
+					local after = extractMetrics(out, b, candCtx)
+					results[#results + 1] = {
+						id = cand.id,
+						slotName = targetSlot,
+						ok = true,
+						before = baseMetrics,
+						after = after,
+						delta = computeDelta(baseMetrics, after),
+					}
+				else
+					results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(out) }
+				end
 			end
 		else
 			results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(newItem or "Missing slotName") }

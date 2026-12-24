@@ -241,6 +241,8 @@ function formatTranslatedItemToPobRaw(json) {
     }
     lines.push(`Sockets: ${parts.join('')}`)
   }
+  if (propValue('Radius')) lines.push(`Radius: ${propValue('Radius')}`)
+  if (propValue('Limited to')) lines.push(`Limited to: ${propValue('Limited to')}`)
   const flatten = list => (Array.isArray(list) ? list.flatMap(entry => String(entry).split('\n')).filter(Boolean) : [])
   const enchants = flatten(json?.enchantMods)
   const implicits = flatten(json?.implicitMods)

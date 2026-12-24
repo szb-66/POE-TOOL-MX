@@ -20,6 +20,165 @@ const ABYSS_JEWEL_BASE_RE = /(?:Murderous|Searching|Hypnotic|Ghastly)\s+Eye\s+Je
 const CLUSTER_JEWEL_BASE_RE = /Cluster\s+Jewel/i
 const DISCRETE_PRESERVE_RE = /to Level of|additional Curse|additional Target|Abyssal Socket|maximum (?:Fire|Cold|Lightning|Chaos|all Elemental) Resistance|maximum number of|Endurance Charges|Frenzy Charges|Power Charges/i
 
+const TIMELESS_JEWEL_UNIQUE_NAMES = new Set([
+  'glorious vanity',
+  'lethal pride',
+  'brutal restraint',
+  'militant faith',
+  'elegant hubris',
+  'heroic tragedy',
+  'festering vengeance',
+  'extinguishing grasp',
+  'baleful dominion',
+  'destructive aspiration',
+  'reclaimed malevolence'
+])
+
+// Verified against PathOfBuildingCommunity-Portable (Modules/ModParser.lua + Data/TimelessJewelData/LegionTradeIds.lua)
+// and both CN (catalog.json) & International (catalog.international.json) official trade stat catalogs.
+const TIMELESS_CONQUEROR_TO_STAT_ID = Object.freeze({
+  // Glorious Vanity (Vaal) — Ahuana was renamed to Mazcotl in 3.30 while trade stat ID remains pseudo_timeless_jewel_ahuana
+  doryani: 'explicit.pseudo_timeless_jewel_doryani',
+  xibaqua: 'explicit.pseudo_timeless_jewel_xibaqua',
+  ahuana: 'explicit.pseudo_timeless_jewel_ahuana',
+  mazcotl: 'explicit.pseudo_timeless_jewel_ahuana',
+  zerphi: 'explicit.pseudo_timeless_jewel_zerphi',
+  // Lethal Pride (Karui)
+  kaom: 'explicit.pseudo_timeless_jewel_kaom',
+  rakiata: 'explicit.pseudo_timeless_jewel_rakiata',
+  akoya: 'explicit.pseudo_timeless_jewel_akoya',
+  kiloava: 'explicit.pseudo_timeless_jewel_kiloava',
+  // Brutal Restraint (Maraketh)
+  asenath: 'explicit.pseudo_timeless_jewel_asenath',
+  nasima: 'explicit.pseudo_timeless_jewel_nasima',
+  balbala: 'explicit.pseudo_timeless_jewel_balbala',
+  deshret: 'explicit.pseudo_timeless_jewel_deshret',
+  // Militant Faith (Templar)
+  avarius: 'explicit.pseudo_timeless_jewel_avarius',
+  dominus: 'explicit.pseudo_timeless_jewel_dominus',
+  maxarius: 'explicit.pseudo_timeless_jewel_maxarius',
+  venarius: 'explicit.pseudo_timeless_jewel_venarius',
+  // Elegant Hubris (Eternal Empire)
+  cadiro: 'explicit.pseudo_timeless_jewel_cadiro',
+  victario: 'explicit.pseudo_timeless_jewel_victario',
+  caspiro: 'explicit.pseudo_timeless_jewel_caspiro',
+  chitus: 'explicit.pseudo_timeless_jewel_chitus',
+  // Heroic Tragedy (Kalguur)
+  vorana: 'explicit.pseudo_timeless_jewel_vorana',
+  uhtred: 'explicit.pseudo_timeless_jewel_uhtred',
+  medved: 'explicit.pseudo_timeless_jewel_medved',
+  // Abyssal Timeless Jewels
+  tecrod: 'explicit.pseudo_timeless_jewel_tecrod',
+  ulaman: 'explicit.pseudo_timeless_jewel_ulaman',
+  kurgal: 'explicit.pseudo_timeless_jewel_kurgal',
+  amanamu: 'explicit.pseudo_timeless_jewel_amanamu',
+  zorath: 'explicit.pseudo_timeless_jewel_zorath'
+})
+
+const TIMELESS_CONQUEROR_MOD_PATTERNS = [
+  /Bathed in the blood of (\d+) sacrificed in the name of ([A-Za-z]+)/i,
+  /Carved to glorify (\d+) new faithful converted by High Templar ([A-Za-z]+)/i,
+  /Commanded leadership over (\d+) warriors under ([A-Za-z]+)/i,
+  /Commissioned (\d+) coins to commemorate ([A-Za-z]+)/i,
+  /Denoted service of (\d+) dekhara in the akhara of ([A-Za-z]+)/i,
+  /Remembrancing (\d+) songworthy deeds by the line of ([A-Za-z]+)/i,
+  /Subjugating (\d+) souls in the thrall of ([A-Za-z]+)/i,
+  /Binding (\d+) souls to phylacteries to sustain ([A-Za-z]+)/i
+]
+
+const catalogStatIdSetCache = new WeakMap()
+const catalogDevotionMatcherCache = new WeakMap()
+
+function getCatalogStatIdSet(catalog) {
+  if (!catalog || typeof catalog !== 'object') return null
+  let set = catalogStatIdSetCache.get(catalog)
+  if (set) return set
+  set = new Set()
+  for (const entry of catalog.stats || []) {
+    for (const rawIds of Object.values(entry?.ids || {})) {
+      const list = Array.isArray(rawIds) ? rawIds : [rawIds]
+      for (const id of list) {
+        if (id) set.add(String(id))
+      }
+    }
+  }
+  catalogStatIdSetCache.set(catalog, set)
+  return set
+}
+
+function normalizeDevotionTemplate(line = '') {
+  return String(line || '')
+    .replace(/^\{[^}]+\}/g, '')
+    .replace(/[+-]?(?:\d+(?:\.\d+)?|#)/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function getCatalogDevotionMatcherMap(intlCatalog) {
+  if (!intlCatalog || typeof intlCatalog !== 'object') return null
+  let map = catalogDevotionMatcherCache.get(intlCatalog)
+  if (map) return map
+  map = new Map()
+  for (const entry of intlCatalog.stats || []) {
+    const explicitId = Array.isArray(entry?.ids?.explicit) ? entry.ids.explicit[0] : entry?.ids?.explicit
+    if (!explicitId) continue
+    const candidates = [
+      ...(Array.isArray(entry.matchers) ? entry.matchers : []),
+      ...(Array.isArray(entry.refs) ? entry.refs : [])
+    ]
+    for (const raw of candidates) {
+      const text = typeof raw === 'string' ? raw : raw?.string
+      if (!text || !/per\s+#?\s*devotion|per\s+10\s+devotion/i.test(text)) continue
+      const key = normalizeDevotionTemplate(text)
+      if (key && !map.has(key)) map.set(key, String(explicitId))
+    }
+  }
+  catalogDevotionMatcherCache.set(intlCatalog, map)
+  return map
+}
+
+export function parseTimelessJewelConquerorSeed(modsEn = [], rawText = '') {
+  const lines = []
+  if (Array.isArray(modsEn)) {
+    for (const entry of modsEn) {
+      for (const part of String(entry || '').split(/\r?\n/)) {
+        if (part.trim()) lines.push(part.trim())
+      }
+    }
+  }
+  if (rawText) {
+    for (const part of String(rawText).split(/\r?\n/)) {
+      if (part.trim()) lines.push(part.trim())
+    }
+  }
+  for (const line of lines) {
+    const clean = line.replace(/^\{[^}]+\}/g, '').replace(/\s+/g, ' ').trim()
+    for (const re of TIMELESS_CONQUEROR_MOD_PATTERNS) {
+      const m = clean.match(re)
+      if (m) {
+        const seed = Number.parseInt(m[1], 10)
+        const conquerorRaw = String(m[2] || '').trim()
+        const conquerorKey = conquerorRaw.toLowerCase()
+        const statId = TIMELESS_CONQUEROR_TO_STAT_ID[conquerorKey] || ''
+        if (Number.isFinite(seed) && seed > 0 && conquerorRaw) {
+          return { seed, conqueror: conquerorRaw, conquerorKey, statId }
+        }
+      }
+    }
+  }
+  return null
+}
+
+function isTimelessUniqueJewel({ uniqueNameEn = '', baseNameEn = '', modsEn = [], rawText = '' }) {
+  const lowerName = String(uniqueNameEn || '').trim().toLowerCase()
+  const lowerBase = String(baseNameEn || '').trim().toLowerCase()
+  if (TIMELESS_JEWEL_UNIQUE_NAMES.has(lowerName) || lowerBase === 'timeless jewel') {
+    return true
+  }
+  return Boolean(parseTimelessJewelConquerorSeed(modsEn, rawText))
+}
+
 function cleanUniqueHeaderNames(nameEn = '', baseNameEn = '') {
   const rawName = String(nameEn || '').trim()
   const [firstPart, secondPart] = rawName.includes(',')
@@ -84,6 +243,7 @@ export function buildReferenceUniqueTradeQuery({
   slotName = '',
   itemType = '',
   subType = '',
+  rawText = '',
   modsEn = [],
   serverId = 'cn',
   language = '',
@@ -108,6 +268,14 @@ export function buildReferenceUniqueTradeQuery({
   }
 
   const statFilters = []
+  const targetCatalog = resolvedLang === 'zh-CN' ? cnCatalog : intlCatalog
+  const targetCatalogIds = getCatalogStatIdSet(targetCatalog)
+  const isStatAvailable = statId => {
+    if (!statId) return false
+    if (!targetCatalogIds || targetCatalogIds.size === 0) return true
+    return targetCatalogIds.has(statId)
+  }
+
   // For Watcher's Eye unique jewels, preserve the reference aura mods in the exact search
   if (/^Watcher'?s Eye$/i.test(uniqueNameEn) && Array.isArray(modsEn) && modsEn.length && (intlCatalog || cnCatalog)) {
     const seenIds = new Set()
@@ -120,6 +288,33 @@ export function buildReferenceUniqueTradeQuery({
       if (resolved.queryable && resolved.statId && !seenIds.has(resolved.statId)) {
         seenIds.add(resolved.statId)
         statFilters.push({ id: resolved.statId })
+      }
+    }
+  } else if (isTimelessUniqueJewel({ uniqueNameEn, baseNameEn: cleanBaseEn, modsEn, rawText })) {
+    const seenIds = new Set()
+    const timelessInfo = parseTimelessJewelConquerorSeed(modsEn, rawText)
+    if (timelessInfo?.statId && isStatAvailable(timelessInfo.statId)) {
+      seenIds.add(timelessInfo.statId)
+      statFilters.push({
+        id: timelessInfo.statId,
+        value: { min: timelessInfo.seed, max: timelessInfo.seed }
+      })
+    }
+    // Preserve Militant Faith Devotion modifiers when resolvable in both catalogs
+    if (/^Militant Faith$/i.test(uniqueNameEn) && intlCatalog) {
+      const devotionMap = getCatalogDevotionMatcherMap(intlCatalog)
+      const allLines = [
+        ...(Array.isArray(modsEn) ? modsEn : []),
+        ...(rawText ? String(rawText).split(/\r?\n/) : [])
+      ]
+      for (const line of allLines) {
+        if (!/per\s+10\s+devotion/i.test(String(line || ''))) continue
+        const key = normalizeDevotionTemplate(line)
+        const statId = devotionMap?.get(key)
+        if (statId && !seenIds.has(statId) && isStatAvailable(statId)) {
+          seenIds.add(statId)
+          statFilters.push({ id: statId })
+        }
       }
     }
   }
@@ -377,6 +572,7 @@ export function buildReferenceTradeSearchSpec({
       slotName,
       itemType,
       subType,
+      rawText,
       modsEn,
       serverId,
       language,
@@ -385,13 +581,19 @@ export function buildReferenceTradeSearchSpec({
       cnCatalog
     })
     if (!queryPayload) return null
+    const timelessInfo = parseTimelessJewelConquerorSeed(modsEn, rawText)
+    const serverLabel = serverId === 'cn' ? '国服' : '国际服'
+    const matchedModCount = queryPayload.query.stats?.[0]?.filters?.length || 0
+    const summaryZh = timelessInfo && matchedModCount > 0
+      ? `按${serverLabel}精确暗金名称 + 征服者 ${timelessInfo.conqueror}（种子 #${timelessInfo.seed}）直达在售搜索`
+      : `按${serverLabel}精确暗金名称直达在售搜索`
     return {
       kind: 'unique',
       buttonLabel: '搜市集同款',
       queryPayload,
       directUrl: buildReferenceDirectSearchUrl({ origin, league: targetLeague, queryPayload }),
-      matchedModCount: queryPayload.query.stats?.[0]?.filters?.length || 0,
-      summaryZh: `按${serverId === 'cn' ? '国服' : '国际服'}精确暗金名称直达在售搜索`,
+      matchedModCount,
+      summaryZh,
       queryable: true
     }
   }

@@ -99,7 +99,8 @@ export class PobAdvisorService extends EventEmitter {
     this.linkFetchImpl = linkFetchImpl
     this.analysisRules = analysisRules
     this.runtime = runtime || new HeadlessPobRuntime({
-      getPobLauncherState: () => this.resolveLauncherState()
+      getPobLauncherState: () => this.resolveLauncherState(),
+      lutCacheDir: userData ? path.join(userData, 'pob-lut-cache') : ''
     })
     this.localProvider = new LocalPobProvider({ runtime: this.runtime })
     const resolvedOnlineClient = onlineClient || (feedbackAuth
