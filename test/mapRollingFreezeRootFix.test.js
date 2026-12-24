@@ -21,10 +21,12 @@ import { createStoryOverlayController } from '../electron/modules/window/storyOv
 import { isPointInStoryDividerGrip } from '../electron/modules/window/storyGrip.js'
 import {
   createClientProcessProbeClient,
+  detectClientExecutablePath,
   detectClientProcessExists,
   detectClientProcessSessions,
   resolveClientProcessProbeScriptPath
 } from '../electron/modules/clientEvents/processDetection.js'
+import { detectRunningClientLogPath } from '../electron/modules/clientEvents/pathDetection.js'
 import { ClientEventsService, DEFAULT_PROCESS_POLL_INTERVAL_MS } from '../electron/modules/clientEvents/service.js'
 import { createPythonProcess, withDefaultNativeThreadEnv } from '../electron/modules/python/launcher.js'
 import { stopPythonProcess, setModifierReleaseHandler } from '../electron/modules/python/process.js'
@@ -1153,4 +1155,268 @@ print(f"AST_AUDIT_OK:{len(files)}")
   const run = spawnSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8', windowsHide: true, timeout: 20000 })
   assert.equal(run.status, 0, `Python AST 静态未定义符号自检失败:\nSTDOUT:\n${run.stdout}\nSTDERR:\n${run.stderr}`)
   assert.match(run.stdout, /AST_AUDIT_OK:\d+/)
+})
+
+test('五、pathDetection 彻底消除 powershell.exe/wmic 并复用常驻 client_process_probe 推导双服 Client.txt', async () => {
+  const pathSrc = fs.readFileSync(path.join(repoRoot, 'electron/modules/clientEvents/pathDetection.js'), 'utf8')
+  assert.doesNotMatch(pathSrc, /powershell\.exe|powershell|wmic|Get-CimInstance|Add-Type/i, 'pathDetection.js 不得残留 PowerShell/WMI 进程冷启动')
+
+  let spawnCalls = 0
+  let lastReceivedNames = null
+  const responses = [
+    'E:\\WeGameApps\\流放之路\\PathOfExile_x64Tencent.exe',
+    'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile\\PathOfExileSteam.exe',
+    null
+  ]
+  const client = createClientProcessProbeClient({
+    platform: 'win32',
+    pythonPath: 'fake-python.exe',
+    scriptPath: 'fake-probe.py',
+    spawnImpl: () => {
+      spawnCalls += 1
+      const child = new EventEmitter()
+      child.exitCode = null
+      child.signalCode = null
+      child.killed = false
+      child.stdout = new EventEmitter()
+      child.stdout.setEncoding = () => {}
+      child.stdin = {
+        destroy() {},
+        write(line, cb) {
+          const msg = JSON.parse(String(line).trim())
+          cb?.(null)
+          queueMicrotask(() => {
+            if (msg.cmd === 'sessions') {
+              child.stdout.emit('data', `${JSON.stringify({
+                id: msg.id,
+                ok: true,
+                data: [
+                  {
+                    id: 1001,
+                    startedAt: '2026-12-25T00:00:00Z',
+                    executablePath: 'E:\\WeGameApps\\流放之路\\PathOfExile_x64Tencent.exe'
+                  },
+                  {
+                    id: 1002,
+                    startedAt: null,
+                    executablePath: null
+                  }
+                ]
+              })}\n`)
+            } else if (msg.cmd === 'executable-path') {
+              lastReceivedNames = msg.processNames || null
+              const nextPath = responses.shift() ?? null
+              child.stdout.emit('data', `${JSON.stringify({ id: msg.id, ok: true, data: { executablePath: nextPath } })}\n`)
+            }
+          })
+        }
+      }
+      child.kill = () => { child.killed = true; child.exitCode = 0 }
+      return child
+    }
+  })
+
+  // 1. detectSessions 保留 executablePath（含可读路径与不可读进程 null 降级）
+  const sessions = await client.detectSessions()
+  assert.deepEqual(sessions, [
+    {
+      id: 1001,
+      startedAt: '2026-12-25T00:00:00Z',
+      executablePath: 'E:\\WeGameApps\\流放之路\\PathOfExile_x64Tencent.exe'
+    },
+    {
+      id: 1002,
+      startedAt: null,
+      executablePath: null
+    }
+  ])
+
+  // 2. 国服与国际服 Steam 路径通过同一常驻 worker 推导 logs/Client.txt，且过滤非法自定义进程名
+  const cnLogPath = await detectRunningClientLogPath({
+    platform: 'win32',
+    probeClient: client,
+    processNames: ['CustomPoeClient.exe', "bad';rm -rf /"]
+  })
+  assert.equal(cnLogPath, 'E:\\WeGameApps\\流放之路\\logs\\Client.txt')
+  assert.ok(Array.isArray(lastReceivedNames) && lastReceivedNames.includes('CustomPoeClient.exe'))
+  assert.ok(!lastReceivedNames.some(name => /rm -rf/.test(name)))
+
+  const intlLogPath = await detectRunningClientLogPath({
+    platform: 'win32',
+    probeClient: client
+  })
+  assert.equal(intlLogPath, 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile\\logs\\Client.txt')
+
+  // 3. 进程不可读（executablePath: null）安全降级为空字符串不抛异常
+  const unreadableLogPath = await detectRunningClientLogPath({
+    platform: 'win32',
+    probeClient: client
+  })
+  assert.equal(unreadableLogPath, '')
+
+  // 全程仅 spawn 一次常驻 worker
+  assert.equal(spawnCalls, 1, 'sessions 与多次 executable-path 探测应共享单一常驻 worker')
+  client.close()
+
+  // 4. 仅提供 detectSessions 的兼容 probeClient 与异常/非 Windows 安全降级
+  const sessionsOnlyClient = {
+    detectSessions: async () => [
+      { id: 2001, startedAt: null, executablePath: null },
+      { id: 2002, startedAt: '2026-12-25T00:00:00Z', executablePath: 'D:\\Games\\Path of Exile\\PathOfExile_x64.exe' }
+    ]
+  }
+  assert.equal(
+    await detectRunningClientLogPath({ platform: 'win32', probeClient: sessionsOnlyClient }),
+    'D:\\Games\\Path of Exile\\logs\\Client.txt'
+  )
+  assert.equal(
+    await detectRunningClientLogPath({
+      platform: 'win32',
+      probeClient: { detectExecutablePath: async () => { throw new Error('probe boom') } }
+    }),
+    ''
+  )
+  assert.equal(await detectRunningClientLogPath({ platform: 'linux', probeClient: sessionsOnlyClient }), '')
+})
+
+test('五、内置 Python 实测 client_process_probe.py 返回 executablePath 与不可读进程安全降级', async (t) => {
+  const pythonExe = resolveRuntimePython()
+  if (process.platform !== 'win32' || !pythonExe) {
+    t.skip('非 Windows 或未找到内置 python-runtime')
+    return
+  }
+  const scriptPath = resolveClientProcessProbeScriptPath()
+
+  // 1. 模拟 kernel32：验证国服/国际服 executablePath 提取、不可读进程安全降级为 null、PoE2 排除及跳过不可读回退下一可读进程
+  const pyMockCheck = `
+import ctypes, importlib.util, json
+
+spec = importlib.util.spec_from_file_location("client_process_probe", ${JSON.stringify(scriptPath)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeKernel32:
+    def __init__(self, procs, path_map, denied_pids=()):
+        self._procs = list(procs)
+        self._path_map = dict(path_map)
+        self._denied_pids = set(denied_pids)
+        self._idx = 0
+
+    def CreateToolhelp32Snapshot(self, _flags, _pid):
+        self._idx = 0
+        return 100
+
+    def Process32FirstW(self, _snap, entry_ptr):
+        if not self._procs:
+            return 0
+        pid, name = self._procs[0]
+        entry = ctypes.cast(entry_ptr, ctypes.POINTER(mod.PROCESSENTRY32W)).contents
+        entry.th32ProcessID = pid
+        entry.szExeFile = name
+        self._idx = 1
+        return 1
+
+    def Process32NextW(self, _snap, entry_ptr):
+        if self._idx >= len(self._procs):
+            return 0
+        pid, name = self._procs[self._idx]
+        entry = ctypes.cast(entry_ptr, ctypes.POINTER(mod.PROCESSENTRY32W)).contents
+        entry.th32ProcessID = pid
+        entry.szExeFile = name
+        self._idx += 1
+        return 1
+
+    def OpenProcess(self, _access, _inherit, pid):
+        if pid in self._denied_pids:
+            return 0
+        return pid + 10000
+
+    def QueryFullProcessImageNameW(self, handle, _flags, buf, size_ptr):
+        pid = handle - 10000
+        raw = self._path_map.get(pid)
+        if not raw:
+            return 0
+        buf.value = raw
+        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = len(raw)
+        return 1
+
+    def GetProcessTimes(self, _handle, c, _e, _k, _u):
+        ft = ctypes.cast(c, ctypes.POINTER(mod.FILETIME)).contents
+        ticks = mod.FILETIME_EPOCH_DIFF_100NS + 1700000000 * 10_000_000
+        ft.dwLowDateTime = ticks & 0xFFFFFFFF
+        ft.dwHighDateTime = (ticks >> 32) & 0xFFFFFFFF
+        return 1
+
+    def CloseHandle(self, _handle):
+        return 1
+
+k32 = FakeKernel32(
+    procs=[
+        (101, "PathOfExile2_x64.exe"),
+        (102, "PathOfExile_x64.exe"),
+        (103, "PathOfExile_x64Tencent.exe"),
+        (104, "PathOfExileSteam.exe"),
+    ],
+    path_map={
+        103: r"E:\\WeGameApps\\流放之路\\PathOfExile_x64Tencent.exe",
+        104: r"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile\\PathOfExileSteam.exe",
+    },
+    denied_pids={102},
+)
+
+sessions = mod.list_client_process_sessions(kernel32=k32)
+assert len(sessions) == 3, f"expected 3 PoE1 sessions, got {sessions}"
+assert sessions[0]["id"] == 102 and sessions[0]["executablePath"] is None and sessions[0]["startedAt"] is None
+assert sessions[1]["id"] == 103 and sessions[1]["executablePath"] == r"E:\\WeGameApps\\流放之路\\PathOfExile_x64Tencent.exe"
+assert sessions[2]["id"] == 104 and sessions[2]["executablePath"] == r"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile\\PathOfExileSteam.exe"
+
+# find_client_executable_path 应自动跳过不可读进程 102，返回首个可读的 103
+found_cn = mod.find_client_executable_path(
+    process_names=["PathOfExile_x64.exe", "PathOfExile_x64Tencent.exe"],
+    kernel32=k32,
+)
+assert found_cn == r"E:\\WeGameApps\\流放之路\\PathOfExile_x64Tencent.exe", found_cn
+
+found_intl = mod.find_client_executable_path(
+    process_names=["PathOfExileSteam.exe"],
+    kernel32=k32,
+)
+assert found_intl == r"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile\\PathOfExileSteam.exe", found_intl
+
+# 全部匹配进程均不可读时安全降级为 None
+found_none = mod.find_client_executable_path(
+    process_names=["PathOfExile_x64.exe"],
+    kernel32=k32,
+)
+assert found_none is None, found_none
+print("PROBE_EXEC_PATH_MOCK_OK")
+`
+  const mockRun = spawnSync(pythonExe, ['-c', pyMockCheck], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+  assert.equal(mockRun.status, 0, `client_process_probe.py mock 自检失败:\nSTDOUT:\n${mockRun.stdout}\nSTDERR:\n${mockRun.stderr}`)
+  assert.match(mockRun.stdout, /PROBE_EXEC_PATH_MOCK_OK/)
+
+  // 2. 真实 Win32 实测：通过常驻 worker 与单次 CLI 查询当前 node.exe 的真实完整路径
+  const selfExeName = path.basename(process.execPath)
+  const client = createClientProcessProbeClient({
+    platform: 'win32',
+    pythonPath: pythonExe,
+    scriptPath
+  })
+  t.after(() => client.close())
+
+  const workerExePath = await client.detectExecutablePath([selfExeName])
+  assert.ok(
+    workerExePath && workerExePath.toLowerCase().endsWith(selfExeName.toLowerCase()),
+    `常驻 worker 应检出当前进程完整路径，实得: ${workerExePath}`
+  )
+  const oneShotExePath = await detectClientExecutablePath({
+    platform: 'win32',
+    pythonPath: pythonExe,
+    scriptPath,
+    processNames: [selfExeName]
+  })
+  assert.ok(
+    oneShotExePath && oneShotExePath.toLowerCase().endsWith(selfExeName.toLowerCase()),
+    `单次 CLI 应检出当前进程完整路径，实得: ${oneShotExePath}`
+  )
 })

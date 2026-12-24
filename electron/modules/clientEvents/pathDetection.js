@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process'
 import { deriveClientLogPath } from './settingsRepository.js'
+import { detectClientExecutablePath } from './processDetection.js'
 
 const DEFAULT_PROCESS_NAMES = Object.freeze([
   'PathOfExile.exe',
@@ -22,7 +22,7 @@ const DEFAULT_PROCESS_NAMES = Object.freeze([
 const SAFE_PROCESS_NAME = /^[A-Za-z0-9._-]{1,120}$/
 const DETECT_TIMEOUT_MS = 8000
 
-function normalizeProcessNames(processNames) {
+export function normalizeProcessNames(processNames) {
   const source = Array.isArray(processNames) && processNames.length > 0
     ? [...DEFAULT_PROCESS_NAMES, ...processNames]
     : DEFAULT_PROCESS_NAMES
@@ -39,62 +39,30 @@ function normalizeProcessNames(processNames) {
   return list.length > 0 ? list : [...DEFAULT_PROCESS_NAMES]
 }
 
-function buildDetectCommand(processNames) {
-  const literals = normalizeProcessNames(processNames).map(name => `'${name}'`).join(',')
-  return String.raw`
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$names = @(${literals})
-$game = Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name } | Select-Object -First 1
-if (-not $game) { exit 0 }
-$executablePath = [string]$game.ExecutablePath
-if ([string]::IsNullOrWhiteSpace($executablePath)) {
-  $nativeSource = @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public static class PoeProcessPath {
-  [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
-  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-  private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool CloseHandle(IntPtr process);
-  public static string Read(int processId) {
-    IntPtr process = OpenProcess(0x1000, false, processId);
-    if (process == IntPtr.Zero) return "";
-    try {
-      StringBuilder path = new StringBuilder(32768);
-      uint size = (uint)path.Capacity;
-      return QueryFullProcessImageName(process, 0, path, ref size) ? path.ToString() : "";
-    } finally {
-      CloseHandle(process);
-    }
-  }
-}
-'@
-  try {
-    Add-Type -TypeDefinition $nativeSource -ErrorAction Stop
-    $executablePath = [PoeProcessPath]::Read([int]$game.ProcessId)
-  } catch {
-    $executablePath = ''
-  }
-}
-if (-not [string]::IsNullOrWhiteSpace($executablePath)) { [Console]::Out.Write($executablePath) }
-`
-}
-
-export function detectRunningClientLogPath({
+export async function detectRunningClientLogPath({
   platform = process.platform,
-  execFileImpl = execFile,
+  execFileImpl = null,
+  probeClient = null,
+  pythonPath = '',
+  scriptPath = '',
   processNames = null,
   timeoutMs = DETECT_TIMEOUT_MS
 } = {}) {
-  if (platform !== 'win32') return Promise.resolve('')
-  const command = buildDetectCommand(processNames)
+  if (platform !== 'win32') return ''
+  const safeNames = normalizeProcessNames(processNames)
   const timeout = Math.max(1000, Number(timeoutMs) || DETECT_TIMEOUT_MS)
-  return new Promise((resolve) => {
-    execFileImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout }, (error, stdout) => {
-      resolve(error ? '' : deriveClientLogPath(String(stdout || '').trim()))
+  try {
+    const executablePath = await detectClientExecutablePath({
+      platform,
+      execFileImpl,
+      probeClient,
+      pythonPath,
+      scriptPath,
+      processNames: safeNames,
+      timeoutMs: timeout
     })
-  })
+    return deriveClientLogPath(executablePath)
+  } catch {
+    return ''
+  }
 }

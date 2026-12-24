@@ -3,7 +3,8 @@
 """轻量 Win32 进程探测与修饰键释放辅助脚本（纯标准库，零 PowerShell/CLR 启动）。
 
 模式：
-- --mode sessions          : 列出所有 PathOfExile* 进程 PID 与创建时间（UTC ISO-8601），JSON 输出。
+- --mode sessions          : 列出所有 PathOfExile* 进程 PID、创建时间（UTC ISO-8601）与完整可执行路径，JSON 输出。
+- --mode executable-path   : 查询首个匹配目标进程名的完整可执行文件路径，JSON 输出 {"executablePath": str|null}。
 - --mode exists --pid <id> : 判断指定 PID 是否存活，JSON 输出 {"exists": true|false}。
 - --mode release-modifiers : 释放当前仍处于按下状态的 Ctrl/Shift/Alt 修饰键，JSON 输出 {"released": [...]}。
 - --mode worker            : 常驻 NDJSON 协议模式，复用单一轻量 Python 进程避免高频进程派生。
@@ -161,50 +162,107 @@ def _iter_snapshot_processes(kernel32=None):
         k32.CloseHandle(snapshot)
 
 
-def _query_process_start_time_and_name(pid: int, kernel32=None) -> tuple[str | None, str | None]:
+def _normalize_allowed_process_names(process_names) -> frozenset[str] | None:
+    if process_names is None:
+        return None
+    allowed = frozenset(
+        str(name).strip().casefold()
+        for name in process_names
+        if isinstance(name, str) and name.strip()
+    )
+    return allowed or None
+
+
+def _matches_process_name(exe_name: str, allowed_names: frozenset[str] | None) -> bool:
+    if allowed_names is not None:
+        return str(exe_name or "").strip().casefold() in allowed_names
+    return _is_target_poe_exe(exe_name)
+
+
+def _query_process_metadata(pid: int, kernel32=None) -> tuple[str | None, str | None, str | None]:
     k32 = kernel32 or _get_kernel32()
     # 仅申请最低权限 PROCESS_QUERY_LIMITED_INFORMATION (0x1000)，绝不碰 PROCESS_VM_READ
-    handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    try:
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    except Exception:
+        return None, None, None
     if not handle:
-        return None, None
+        return None, None, None
     try:
         image_name = None
-        buf_len = wintypes.DWORD(1024)
-        buf = ctypes.create_unicode_buffer(buf_len.value)
-        if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
-            raw_path = buf.value
-            if raw_path:
-                image_name = raw_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
-        creation = FILETIME()
-        exit_time = FILETIME()
-        kernel_time = FILETIME()
-        user_time = FILETIME()
+        executable_path = None
+        try:
+            buf_len = wintypes.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+                raw_path = str(buf.value or "").strip()
+                if raw_path:
+                    executable_path = raw_path
+                    image_name = raw_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+        except Exception:
+            image_name = None
+            executable_path = None
         started_at = None
-        if k32.GetProcessTimes(
-            handle,
-            ctypes.byref(creation),
-            ctypes.byref(exit_time),
-            ctypes.byref(kernel_time),
-            ctypes.byref(user_time),
-        ):
-            started_at = _filetime_to_iso_utc(creation)
-        return started_at, image_name
+        try:
+            creation = FILETIME()
+            exit_time = FILETIME()
+            kernel_time = FILETIME()
+            user_time = FILETIME()
+            if k32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_time),
+                ctypes.byref(kernel_time),
+                ctypes.byref(user_time),
+            ):
+                started_at = _filetime_to_iso_utc(creation)
+        except Exception:
+            started_at = None
+        return started_at, image_name, executable_path
     finally:
-        k32.CloseHandle(handle)
+        try:
+            k32.CloseHandle(handle)
+        except Exception:
+            pass
 
 
-def list_client_process_sessions(kernel32=None) -> list[dict[str, object]]:
+def _query_process_start_time_and_name(pid: int, kernel32=None) -> tuple[str | None, str | None]:
+    started_at, image_name, _executable_path = _query_process_metadata(pid, kernel32=kernel32)
+    return started_at, image_name
+
+
+def list_client_process_sessions(kernel32=None, process_names=None) -> list[dict[str, object]]:
     if os.name != "nt" and kernel32 is None:
         return []
+    allowed_names = _normalize_allowed_process_names(process_names)
     sessions: list[dict[str, object]] = []
     for pid, exe_name in _iter_snapshot_processes(kernel32=kernel32):
-        if pid <= 0 or not _is_target_poe_exe(exe_name):
+        if pid <= 0 or not _matches_process_name(exe_name, allowed_names):
             continue
-        started_at, queried_name = _query_process_start_time_and_name(pid, kernel32=kernel32)
-        if queried_name and not _is_target_poe_exe(queried_name):
+        started_at, queried_name, executable_path = _query_process_metadata(pid, kernel32=kernel32)
+        if queried_name and not _matches_process_name(queried_name, allowed_names):
             continue
-        sessions.append({"id": pid, "startedAt": started_at})
+        sessions.append({
+            "id": pid,
+            "startedAt": started_at,
+            "executablePath": executable_path,
+        })
     return sessions
+
+
+def find_client_executable_path(process_names=None, kernel32=None) -> str | None:
+    if os.name != "nt" and kernel32 is None:
+        return None
+    allowed_names = _normalize_allowed_process_names(process_names)
+    for pid, exe_name in _iter_snapshot_processes(kernel32=kernel32):
+        if pid <= 0 or not _matches_process_name(exe_name, allowed_names):
+            continue
+        _started_at, queried_name, executable_path = _query_process_metadata(pid, kernel32=kernel32)
+        if queried_name and not _matches_process_name(queried_name, allowed_names):
+            continue
+        if executable_path:
+            return executable_path
+    return None
 
 
 def check_process_exists(target_pid: int, kernel32=None) -> dict[str, bool]:
@@ -291,7 +349,17 @@ def _run_worker(parent_pid: int = 0) -> int:
                 stdout.flush()
                 return 0
             if cmd == "sessions":
-                data = list_client_process_sessions()
+                req_names = request.get("processNames")
+                data = list_client_process_sessions(
+                    process_names=req_names if isinstance(req_names, list) else None
+                )
+            elif cmd == "executable-path":
+                req_names = request.get("processNames")
+                data = {
+                    "executablePath": find_client_executable_path(
+                        process_names=req_names if isinstance(req_names, list) else None
+                    )
+                }
             elif cmd == "exists":
                 pid = int(request.get("pid", 0))
                 data = check_process_exists(pid)
@@ -299,7 +367,9 @@ def _run_worker(parent_pid: int = 0) -> int:
                 data = {"released": release_stuck_modifier_keys()}
             else:
                 raise ValueError(f"unknown command: {cmd}")
-            stdout.write(json.dumps({"id": req_id, "ok": True, "data": data}, separators=(",", ":")) + "\n")
+            stdout.write(
+                json.dumps({"id": req_id, "ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")) + "\n"
+            )
             stdout.flush()
         except Exception as error:
             stdout.write(
@@ -326,15 +396,36 @@ def main(argv=None) -> int:
             pass
 
     parser = argparse.ArgumentParser(description="流放助手轻量 Win32 进程探测辅助程序")
-    parser.add_argument("--mode", choices=("sessions", "exists", "release-modifiers", "worker"), required=True)
+    parser.add_argument(
+        "--mode",
+        choices=("sessions", "executable-path", "exists", "release-modifiers", "worker"),
+        required=True,
+    )
     parser.add_argument("--pid", type=int, default=0)
     parser.add_argument("--parent-pid", type=int, default=0)
+    parser.add_argument("--process-name", action="append", dest="process_names", default=None)
     args = parser.parse_args(argv)
 
     if args.mode == "worker":
         return _run_worker(parent_pid=args.parent_pid)
     if args.mode == "sessions":
-        sys.stdout.write(json.dumps(list_client_process_sessions(), separators=(",", ":")) + "\n")
+        sys.stdout.write(
+            json.dumps(
+                list_client_process_sessions(process_names=args.process_names),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ) + "\n"
+        )
+        sys.stdout.flush()
+        return 0
+    if args.mode == "executable-path":
+        sys.stdout.write(
+            json.dumps(
+                {"executablePath": find_client_executable_path(process_names=args.process_names)},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ) + "\n"
+        )
         sys.stdout.flush()
         return 0
     if args.mode == "exists":

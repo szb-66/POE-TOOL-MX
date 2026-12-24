@@ -266,12 +266,14 @@ test('ClientEventSettingsRepository 遇到瞬时文件锁重试成功且不残�
 })
 
 test('detectRunningClientLogPath 合并安全自定义进程名且过滤非法输入，国服与国际服均放行探测 IPC', async () => {
-  let capturedCommand = ''
+  let capturedFile = ''
+  let capturedArgs = []
   let capturedTimeout = 0
-  const execFileImpl = (_file, args, options, callback) => {
-    capturedCommand = args.at(-1)
+  const execFileImpl = (file, args, options, callback) => {
+    capturedFile = String(file)
+    capturedArgs = [...args]
     capturedTimeout = options.timeout
-    callback(null, 'D:\\Games\\POE\\CustomPoeClient.exe')
+    callback(null, JSON.stringify({ executablePath: 'D:\\Games\\POE\\CustomPoeClient.exe' }))
   }
   const detected = await detectRunningClientLogPath({
     platform: 'win32',
@@ -279,8 +281,10 @@ test('detectRunningClientLogPath 合并安全自定义进程名且过滤非法�
     processNames: ['CustomPoeClient.exe', "bad';rm -rf /"]
   })
   assert.equal(detected, 'D:\\Games\\POE\\logs\\Client.txt')
-  assert.match(capturedCommand, /'CustomPoeClient\.exe'/)
-  assert.doesNotMatch(capturedCommand, /rm -rf/)
+  assert.doesNotMatch(capturedFile, /powershell/i)
+  assert.ok(capturedArgs.includes('--mode') && capturedArgs.includes('executable-path'))
+  assert.ok(capturedArgs.includes('CustomPoeClient.exe'))
+  assert.ok(!capturedArgs.some(arg => /rm -rf/.test(arg)))
   assert.ok(capturedTimeout >= 8000)
 
   const cn = serverContext('cn')

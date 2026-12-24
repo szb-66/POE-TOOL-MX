@@ -976,6 +976,7 @@ export async function createServices({
     onStop: () => clientProcessProbe.stopWorker(),
     settings: new ClientEventSettingsRepository(serverMode.dataPath('client-events-settings.json')),
     detectPath: () => detectRunningClientLogPath({
+      probeClient: clientProcessProbe,
       processNames: container.gameWindowTitles?.getProcessNames?.()
     }),
     selectFile: async () => {

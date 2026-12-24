@@ -1464,10 +1464,11 @@ test('设置未显式关闭时默认开启自动探测，显式关闭持久化�
 })
 
 test('自动检测根据游戏进程路径推导 Client.txt', async () => {
-  const execFileImpl = (_file, args, options, callback) => {
+  const execFileImpl = (file, args, options, callback) => {
+    assert.doesNotMatch(String(file), /powershell/i)
     assert.equal(options.windowsHide, true)
-    assert.match(args.at(-1), /OutputEncoding.*UTF8Encoding/)
-    callback(null, 'E:\\WeGameApps\\流放之路\\PathOfExile_x64.exe')
+    assert.ok(args.includes('--mode') && args.includes('executable-path'))
+    callback(null, JSON.stringify({ executablePath: 'E:\\WeGameApps\\流放之路\\PathOfExile_x64.exe' }))
   }
   assert.equal(
     await detectRunningClientLogPath({ platform: 'win32', execFileImpl }),

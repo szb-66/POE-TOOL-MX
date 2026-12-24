@@ -67,10 +67,26 @@ export function resolveClientProcessProbeScriptPath(
 function parseSessionsPayload(value) {
   const entries = Array.isArray(value) ? value : [value]
   if (entries.some(item => !Number.isInteger(item?.id) || item.id <= 0)) throw new Error('invalid sessions')
-  return entries.map(item => ({
-    id: item.id,
-    startedAt: Number.isFinite(Date.parse(item.startedAt)) ? item.startedAt : null
-  }))
+  return entries.map(item => {
+    const session = {
+      id: item.id,
+      startedAt: Number.isFinite(Date.parse(item.startedAt)) ? item.startedAt : null
+    }
+    if (Object.prototype.hasOwnProperty.call(item, 'executablePath')) {
+      const rawPath = typeof item.executablePath === 'string' ? item.executablePath.trim() : ''
+      session.executablePath = rawPath || null
+    }
+    return session
+  })
+}
+
+function parseExecutablePathPayload(value) {
+  if (typeof value === 'string') return value.trim()
+  if (value && typeof value === 'object') {
+    if (value.executablePath === null || value.executablePath === undefined) return ''
+    if (typeof value.executablePath === 'string') return value.executablePath.trim()
+  }
+  throw new Error('invalid executablePath')
 }
 
 function parseExistsPayload(value) {
@@ -99,8 +115,9 @@ function resolveExecutable(pythonPath, hasCustomExecFile) {
   return hasCustomExecFile ? 'python' : ''
 }
 
-function queryJson(executable, args, execFileImpl, parse) {
+function queryJson(executable, args, execFileImpl, parse, { timeoutMs = PROCESS_PROBE_TIMEOUT_MS } = {}) {
   const started = performance.now()
+  const effectiveTimeout = Math.max(1000, Number(timeoutMs) || PROCESS_PROBE_TIMEOUT_MS)
   return new Promise((resolve, reject) => {
     const fail = (code, error) => reject(new ProcessProbeError(code, {
       elapsedMs: Math.round(performance.now() - started),
@@ -112,7 +129,7 @@ function queryJson(executable, args, execFileImpl, parse) {
       return
     }
     try {
-      execFileImpl(executable, args, { windowsHide: true, timeout: PROCESS_PROBE_TIMEOUT_MS, env: probeEnv() }, (error, output) => {
+      execFileImpl(executable, args, { windowsHide: true, timeout: effectiveTimeout, env: probeEnv() }, (error, output) => {
         if (error) {
           return fail(
             error.killed ? 'timeout' : typeof error.code === 'string' && error.syscall?.startsWith('spawn') ? 'spawn' : 'execution',
@@ -320,7 +337,20 @@ export function createClientProcessProbeClient({
   }
 
   return {
-    detectSessions: () => sendCommand({ cmd: 'sessions' }, parseSessionsPayload),
+    detectSessions: (processNames = null) => {
+      const names = Array.isArray(processNames) && processNames.length > 0 ? processNames : null
+      return sendCommand(
+        names ? { cmd: 'sessions', processNames: names } : { cmd: 'sessions' },
+        parseSessionsPayload
+      )
+    },
+    detectExecutablePath: (processNames = null) => {
+      const names = Array.isArray(processNames) && processNames.length > 0 ? processNames : null
+      return sendCommand(
+        names ? { cmd: 'executable-path', processNames: names } : { cmd: 'executable-path' },
+        parseExecutablePathPayload
+      )
+    },
     detectExists: (processId) => {
       if (platform !== 'win32' || !Number.isInteger(processId) || processId <= 0) return Promise.resolve(null)
       return sendCommand({ cmd: 'exists', pid: processId }, parseExistsPayload)
@@ -435,5 +465,58 @@ export function detectClientProcessExists(processId, {
     [resolvedScript, '--mode', 'exists', '--pid', String(processId)],
     execFileImpl || execFile,
     parseExistsPayload
+  )
+}
+
+// Lightweight executable path lookup reusing the persistent Win32 probe worker (zero PowerShell).
+export function detectClientExecutablePath({
+  platform = process.platform,
+  execFileImpl = null,
+  pythonPath = '',
+  scriptPath = '',
+  probeClient = null,
+  processNames = null,
+  timeoutMs = PROCESS_PROBE_TIMEOUT_MS
+} = {}) {
+  if (platform !== 'win32') return Promise.resolve('')
+  const normalizedNames = Array.isArray(processNames)
+    ? processNames.filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
+    : []
+  if (probeClient && !execFileImpl) {
+    if (typeof probeClient.detectExecutablePath === 'function') {
+      return probeClient.detectExecutablePath(normalizedNames.length > 0 ? normalizedNames : null)
+    }
+    if (typeof probeClient.detectSessions === 'function') {
+      return Promise.resolve(probeClient.detectSessions()).then(sessions => {
+        if (!Array.isArray(sessions)) return ''
+        const allowedSet = normalizedNames.length > 0
+          ? new Set(normalizedNames.map(name => name.toLowerCase()))
+          : null
+        for (const session of sessions) {
+          const exePath = typeof session?.executablePath === 'string' ? session.executablePath.trim() : ''
+          if (!exePath) continue
+          if (allowedSet) {
+            const base = exePath.split(/[\\/]/).pop()?.toLowerCase() || ''
+            if (base && !allowedSet.has(base)) continue
+          }
+          return exePath
+        }
+        return ''
+      })
+    }
+  }
+  const hasCustomExecFile = typeof execFileImpl === 'function'
+  const executable = resolveExecutable(pythonPath, hasCustomExecFile)
+  const resolvedScript = String(scriptPath || '').trim() || resolveClientProcessProbeScriptPath()
+  const args = [resolvedScript, '--mode', 'executable-path']
+  for (const name of normalizedNames) {
+    args.push('--process-name', name)
+  }
+  return queryJson(
+    executable,
+    args,
+    execFileImpl || execFile,
+    parseExecutablePathPayload,
+    { timeoutMs }
   )
 }
