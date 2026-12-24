@@ -139,12 +139,12 @@ export function statQueryMetadata(match, values = match.values) {
   }
 }
 
-const NEGATIVE_PENALTY_OVERRIDE_RE = /(?:increased\s+(?:mana|life|energy shield)?\s*cost|more\s+(?:mana|life|energy shield)?\s*cost|increased\s+(?:physical|elemental|fire|cold|lightning|chaos|extra)?\s*damage\s+taken|increased\s+(?:attribute|strength|dexterity|intelligence)\s+requirements?|increased\s+(?:hiring|travel)\s+(?:fee|cost)|increased\s+charges?\s+per\s+use|魔力消耗提高|生命消耗提高|增加\s*#?%?\s*技能魔力消耗|(?:受到|承受)的?.*伤害提高|属性需求提高|能力值需求提高|(?:招募|雇佣|雇用|旅行)费用提高|每次使用消耗的充能次数提高)/i
+const NEGATIVE_PENALTY_OVERRIDE_RE = /(?:increased\s+(?:mana|life|energy shield)?\s*cost|more\s+(?:mana|life|energy shield)?\s*cost|reduced\s+(?:mana|life|rage|energy shield)?\s*cost\s+efficiency|increased\s+(?:physical|elemental|fire|cold|lightning|chaos|attack|spell|extra)?\s*damage\s+taken|increased\s+(?:attribute|strength|dexterity|intelligence)\s+requirements?|increased\s+(?:hiring|travel)\s+(?:fee|cost)|increased\s+charges?\s+per\s+use|enemies?[^,.\n]*damage\s+taken|damage\s+taken\s+to\s+enemies|monsters?[^,.\n]*damage\s+taken|魔力消耗提高|生命消耗提高|增加\s*#?%?\s*技能魔力消耗|减少\s*#?%?\s*(?:法术的)?(?:魔力|生命|能量护盾)?消耗效[用能率]|(?:受到|承受)的?[^，,。\n]{0,16}伤害提高|(?<!来自(?:中毒|致盲|被诅咒|流血|点燃|冰缓|感电)?)(?:敌人|怪物|守卫|巡逻队|巡守群|奖励[室房]怪物)[^。\n]{0,32}(?:受到|承受|减少\s*#?%?\s*承受|减少承受)[^。\n]{0,20}伤害|它们[^。\n]{0,16}受到[^。\n]{0,16}伤害|(?:减少|降低)[^，,。\n]{0,12}(?:敌人|怪物|守卫|巡逻队|巡守群)[^，,。\n]{0,12}(?:受到|承受)[^，,。\n]{0,12}伤害|属性需求提高|能力值需求提高|(?:招募|雇佣|雇用|旅行)费用提高|每次使用消耗的充能次数提高)/i
 
 const NEGATIVE_BENEFICIAL_STAT_PATTERNS = [
-  /(?:to\s+total\s+(?:mana|life|energy shield)?\s*cost|总(?:魔力|生命|能量护盾)?消耗|技能的?(?:魔力|生命)消耗(?:降低|减少)|reduced\s+(?:mana|life|energy shield)?\s*cost)/i,
-  /(?:reduced\s+flask\s+charges?\s+used|药剂充能(?:使用|消耗)(?:降低|减少)|减少\s*#?%?\s*药剂充能(?:使用|消耗))/i,
-  /(?:^(?:[+\-#\d().—–\s]+)?(?:physical|elemental|fire|cold|lightning|chaos|attack|spell)?\s*damage\s+taken\s+from|(?:reduced|less)\s+(?:physical|elemental|fire|cold|lightning|chaos|extra)?\s*damage\s+taken|^(?:攻击|法术|被)?击中时?承受.*伤害|减少\s*#?%?\s*承受.*伤害|(?:受到|承受)的?.*(?:伤害|暴击伤害)(?:降低|减少))/i,
+  /(?:to\s+total\s+(?:mana|life|energy shield)?\s*cost|总(?:魔力|生命|能量护盾)?消耗|技能的?(?:魔力|生命)消耗(?:降低|减少)|(?:reduced|less)\s+(?:mana|life|energy shield)?\s*cost(?!\s*efficiency))/i,
+  /(?:reduced\s+(?:flask\s+)?charges?\s+(?:used|per\s+use)|每次使用减少\s*#?%?\s*充能|每次使用消耗的充能次数(?:降低|减少)|药剂充能(?:使用|消耗)(?:降低|减少)|减少\s*#?%?\s*药剂充能(?:使用|消耗))/i,
+  /(?:^(?:[+\-#\d().—–\s]+)?(?:physical|elemental|fire|cold|lightning|chaos|attack|spell)?\s*damage\s+taken\s+from|(?:reduced|less)\s+(?:physical|elemental|fire|cold|lightning|chaos|attack|spell|extra)?\s*damage\s+taken(?!\s+to\s+enemies)|^(?:攻击|法术|被)?击中时?承受[^，,。\n]{0,16}伤害|减少\s*#?%?\s*承受[^，,。\n]{0,16}伤害|(?:受到|承受)的?[^，,。造成\n]{0,16}(?:伤害|暴击伤害)(?:降低|减少))/i,
   /(?:enemies?.*(?:to\s+(?:fire|cold|lightning|chaos|elemental|all)\s+resistances?|all\s+resistances)|敌人的?(?:火焰|冰霜|闪电|混沌|元素|所有)?抗性|敌人.*所有抗性)/i,
   /(?:reduced\s+(?:attribute|strength|dexterity|intelligence)\s+requirements?|减少\s*#?%?\s*(?:能力值|属性|力量|敏捷|智慧)需求|(?:能力值|属性|力量|敏捷|智慧)需求(?:降低|减少))/i,
   /(?:reduced\s+(?:hiring|travel|building)\s+(?:fee|cost)|(?:招募|雇佣|雇用|旅行|旅)费用?(?:减少|降低)|减少\s*#?%?\s*(?:盗贼的?雇用费|旅费|招募费用))/i
@@ -154,14 +154,16 @@ const FLAT_DAMAGE_KEYWORD_RE = /(?:damage|伤害|傷害)/i
 const FLAT_DAMAGE_TEMPLATE_RANGE_RE = /#\s*(?:to|[-–—~至到])\s*#/i
 const FLAT_DAMAGE_TEXT_RANGE_RE = /(?:^|[^\d.])\d+(?:\.\d+)?\s*(?:to|[-–—~至到])\s*\d+(?:\.\d+)?(?=$|[^\d.])/i
 const NON_RANGE_DURATION_RE = /(?:for\s+(?:#|\d+(?:\.\d+)?)\s*seconds?|(?:#|\d+(?:\.\d+)?)\s*秒内?)/i
+const ALT_ROLL_BRACKET_RE = /\(\s*-?\d+(?:\.\d+)?\s*[-–—~]\s*-?\d+(?:\.\d+)?\s*\)/g
 
 function collectStatContextTexts(statContext) {
-  if (!statContext) return { primary: [], all: [] }
+  if (!statContext) return { primary: [], all: [], matcher: '' }
   if (typeof statContext === 'string') {
     const trimmed = statContext.trim()
-    return { primary: trimmed ? [trimmed] : [], all: trimmed ? [trimmed] : [] }
+    return { primary: trimmed ? [trimmed] : [], all: trimmed ? [trimmed] : [], matcher: '' }
   }
-  const primary = [statContext.matcher, statContext.text]
+  const matcher = String(statContext.matcher || '').trim()
+  const primary = [matcher, statContext.text]
     .map((entry) => String(entry || '').trim())
     .filter(Boolean)
   const fallback = [
@@ -170,7 +172,7 @@ function collectStatContextTexts(statContext) {
   ]
     .map((entry) => String(entry || '').trim())
     .filter(Boolean)
-  return { primary, all: [...primary, ...fallback] }
+  return { primary, all: [...primary, ...fallback], matcher }
 }
 
 export function isNegativeBeneficialStat(statContext) {
@@ -184,11 +186,22 @@ export function isNegativeBeneficialStat(statContext) {
 export function isTwoValueFlatDamageStat(values, statContext) {
   const finite = (values || []).filter(Number.isFinite)
   if (finite.length !== 2 || finite[0] < 0 || finite[1] < 0) return false
-  const { all } = collectStatContextTexts(statContext)
+  const { all, matcher } = collectStatContextTexts(statContext)
   if (!all.length) return false
+  if (matcher) {
+    const templateTexts = [
+      matcher,
+      ...(Array.isArray(statContext?.refs) ? statContext.refs : [])
+    ].map((entry) => String(entry || '').trim()).filter(Boolean)
+    return templateTexts.some((text) => FLAT_DAMAGE_KEYWORD_RE.test(text)) &&
+      templateTexts.some((text) => FLAT_DAMAGE_TEMPLATE_RANGE_RE.test(text))
+  }
   if (!all.some((text) => FLAT_DAMAGE_KEYWORD_RE.test(text))) return false
   if (all.some((text) => FLAT_DAMAGE_TEMPLATE_RANGE_RE.test(text))) return true
-  return all.some((text) => FLAT_DAMAGE_TEXT_RANGE_RE.test(text) && !NON_RANGE_DURATION_RE.test(text))
+  return all.some((text) => {
+    const cleaned = tradeStatText(text).replace(ALT_ROLL_BRACKET_RE, '')
+    return FLAT_DAMAGE_TEXT_RANGE_RE.test(cleaned) && !NON_RANGE_DURATION_RE.test(cleaned)
+  })
 }
 
 export function originalValueBounds(values, statContext = null) {

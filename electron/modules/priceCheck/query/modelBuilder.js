@@ -84,6 +84,7 @@ export function mergeStatIntoList(stats, stat) {
   if (nextMultiplier !== previousMultiplier && normalizeValueMultiplier(stat.valueMultiplier) === nextMultiplier) {
     existing.label = stat.label
     existing.text = stat.text
+    existing.matcher = stat.matcher
     existing.tier = stat.tier
     existing.tags = stat.tags
   }

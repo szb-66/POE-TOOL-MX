@@ -1518,7 +1518,7 @@ test('国际服多 stat 描述行内的降低充能次数词缀转为负向官�
   assert.equal(charges.text, '28% reduced Charges per use')
   assert.equal(charges.displayText, '每次使用消耗的充能次数降低 28(28-26)%')
   const filter = searches[0].query.stats.flatMap(group => group.filters).find(entry => entry.id === charges.id)
-  assert.deepEqual(JSON.parse(JSON.stringify(filter.value)), { min: -28 })
+  assert.deepEqual(JSON.parse(JSON.stringify(filter.value)), { max: -28 })
 })
 
 test('英文魔法底材只接受同类完整词，嵌套底材取最长，多底材仍阻断', () => {
