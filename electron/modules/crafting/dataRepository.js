@@ -1409,6 +1409,7 @@ export class CraftingDataRepository {
       const pair = findEldritchPair({ familyId: family.id, source: selectedSource, effectPattern: pattern })
       rows.push({
         searchable,
+        itemClasses,
         item: {
           familyId: family.id,
           ...(pair ? { canonicalKey: pair.canonicalKey } : {}),
@@ -1417,6 +1418,7 @@ export class CraftingDataRepository {
           effectPattern: pattern,
           exampleText: this.displayText(tierEntry.text, { allowFallback: true, eldritch: eldritchHint }),
           applicableLabel,
+          itemClasses,
           source: selectedSource,
           tier: selectedTier
         }
@@ -1427,7 +1429,7 @@ export class CraftingDataRepository {
     return rows
   }
 
-  async searchEldritchImplicitSuggestions({ query = '', source = 'exarch', tier = 1, limit = 50 } = {}) {
+  async searchEldritchImplicitSuggestions({ query = '', source = 'exarch', tier = 1, itemClass = '', limit = 50 } = {}) {
     this.refreshLocalization()
     const dataset = this.getDataset()
     const dictionary = this.getDictionary()
@@ -1472,8 +1474,12 @@ export class CraftingDataRepository {
       rows = await pending
     }
 
+    const classFilter = String(itemClass || '').trim()
+    const scopedRows = classFilter
+      ? rows.filter((entry) => Array.isArray(entry.itemClasses) && entry.itemClasses.includes(classFilter))
+      : rows
     const needle = String(query).trim().toLocaleLowerCase('zh-CN')
-    const matched = needle ? rows.filter((entry) => entry.searchable.includes(needle)) : rows
+    const matched = needle ? scopedRows.filter((entry) => entry.searchable.includes(needle)) : scopedRows
     const size = Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 50))
     return { items: matched.slice(0, size).map((entry) => entry.item), total: matched.length }
   }

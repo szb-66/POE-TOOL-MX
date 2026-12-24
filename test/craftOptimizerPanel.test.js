@@ -849,8 +849,14 @@ test('全部新增 Vue 组件通过 Vite 编译转换，且打开手动模拟 Ta
   assert.doesNotMatch(fullOptRendered, /\[object Object\]/, 'SSR 渲染结果严禁出现 [object Object]')
   assert.doesNotMatch(fullOptRendered, /效果区域扩大 # 范围伤害提高 #/, '裸 # 词缀模板占位符必须被清洗')
   assert.match(optHtml, /效果区域扩大 · 范围伤害提高/, '清洗后的分步说明清晰可读')
-  assert.match(fullOptRendered, /≥ T5 精美/, '古灵 T5 门槛文案须显示为「精美」')
+  assert.match(fullOptRendered, /T5 精美/, '古灵 T5 门槛文案须显示为「精美」')
   assert.doesNotMatch(fullOptRendered, /精良/, '严禁残留旧版「精良」T5 文案')
+  assert.match(optHtml, /data-affix-module="prefix"/, '前缀模块独立内聚渲染')
+  assert.match(optHtml, /data-affix-module="suffix"/, '后缀模块独立内聚渲染')
+  assert.match(optHtml, /data-eldritch-slot="exarch"/, '古灵隐式固定展示焚界者槽位')
+  assert.match(optHtml, /data-eldritch-slot="eater"/, '古灵隐式固定展示灭界者槽位')
+  assert.match(fullOptRendered, /\+2% 冰霜抗性上限/, '剪贴板粘贴/已有古灵隐式回填至固定槽位时须展示中文词缀文案')
+  assert.doesNotMatch(optHtml, /手动搜索添加显式目标词缀|添加防具古灵隐式目标|暂无前缀目标|暂无后缀目标/, '严禁残留底部外部添加区或啰嗦空态说明')
   assert.match(optHtml, /route-steps-list/, '最优 #1 卡片按有序步骤逐行渲染')
   assert.match(optHtml, /备选路线（共 2 条）/, '显示备选路线折叠汇总条')
   assert.match(optHtml, /aria-expanded="false"/, '备选路线默认处于收起状态')
@@ -1272,6 +1278,321 @@ test('CraftOptimalPathCards / useCraftOptimizerStore 严禁在 plans 为空或�
   const compareSrc = readFileSync(new URL('../src/domains/crafting/components/CraftMarketCompareCard.vue', import.meta.url), 'utf8')
   assert.match(compareSrc, /planStatus === 'unpriced'/, '成本分布面板必须区分缺价态与未试算态')
   assert.match(compareSrc, /planStatus === 'empty'/, '成本分布面板必须区分暂无可行路线态与未试算态')
+
+  store.dispose()
+})
+
+test('各词缀模块内聚管理：前缀/后缀严格按侧过滤与去重、古灵双槽独立交互回填、非古灵底材隐藏古灵模块', async (t) => {
+  const {
+    buildEldritchSlotOptions,
+    buildSideCatalogOptions
+  } = await import('../src/domains/crafting/optimizerAffixCatalog.js')
+
+  const mockCatalog = {
+    groups: [
+      {
+        id: 'base',
+        label: '基础',
+        prefix: [
+          {
+            id: 'fam-life:base',
+            familyId: 'fam-life',
+            groupId: 'IncreasedLife',
+            name: 'Maximum Life',
+            displayName: '最大生命',
+            affixType: 'prefix',
+            tiers: [
+              { id: 'tier:life-t1', modifierId: 'mod:life', goalId: 'goal:life', tier: 1, name: 'T1', displayText: '最大生命 +(80—89)', requiredLevel: 81, available: true },
+              { id: 'tier:life-t2', modifierId: 'mod:life', goalId: 'goal:life', tier: 2, name: 'T2', displayText: '最大生命 +(70—79)', requiredLevel: 64, available: true }
+            ]
+          },
+          {
+            id: 'fam-es:base',
+            familyId: 'fam-es',
+            groupId: 'LocalEnergyShield',
+            name: 'Energy Shield',
+            displayName: '能量护盾',
+            affixType: 'prefix',
+            tiers: [
+              { id: 'tier:es-t1', modifierId: 'mod:es', goalId: 'goal:es', tier: 1, name: 'T1', displayText: '能量护盾提高 (92—100)%', requiredLevel: 86, available: true },
+              { id: 'tier:es-unavailable', modifierId: 'mod:es', goalId: 'goal:es', tier: 0, name: 'T0', displayText: '不可用阶', requiredLevel: 100, available: false }
+            ]
+          }
+        ],
+        suffix: [
+          {
+            id: 'fam-cold-res:base',
+            familyId: 'fam-cold-res',
+            groupId: 'ColdResistance',
+            name: 'Cold Resistance',
+            displayName: '冰霜抗性',
+            affixType: 'suffix',
+            tiers: [
+              { id: 'tier:cres-t1', modifierId: 'mod:cres', goalId: 'goal:cres', tier: 1, name: 'T1', displayText: '冰霜抗性 +(46—48)%', requiredLevel: 84, available: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'essence',
+        label: '精华',
+        prefix: [],
+        suffix: [
+          {
+            id: 'fam-ess-as:essence',
+            familyId: 'fam-ess-as',
+            groupId: 'AttackSpeed',
+            name: 'Attack Speed',
+            displayName: '攻击速度',
+            affixType: 'suffix',
+            tiers: [
+              { id: 'tier:ess-as-t1', modifierId: 'mod:ess-as', goalId: 'goal:ess-as', tier: 1, name: '贪婪精华', displayText: '攻击速度加快 (18—20)%', requiredLevel: 1, available: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'veiled',
+        label: '隐匿',
+        prefix: [
+          {
+            id: 'fam-veiled-ms:veiled',
+            familyId: 'fam-veiled-ms',
+            groupId: 'MovementVelocity',
+            name: 'Movement Speed',
+            displayName: '移动速度',
+            affixType: 'prefix',
+            tiers: [
+              { id: 'tier:veiled-ms', modifierId: 'mod:veiled-ms', goalId: 'goal:veiled-ms', tier: 1, name: '隐匿', displayText: '移动速度提高 (25—30)%', requiredLevel: 60, available: true }
+            ]
+          }
+        ],
+        suffix: [
+          {
+            id: 'fam-veiled-chaos:veiled',
+            familyId: 'fam-veiled-chaos',
+            groupId: 'ChaosAndEleRes',
+            name: 'Chaos Res',
+            displayName: '火焰与混沌抗性',
+            affixType: 'suffix',
+            tiers: [
+              { id: 'tier:veiled-chaos', modifierId: 'mod:veiled-chaos', goalId: 'goal:veiled-chaos', tier: 1, name: '隐匿', displayText: '火焰与混沌抗性 +(16—20)%', requiredLevel: 60, available: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'delve',
+        label: '地心探险',
+        prefix: [],
+        suffix: [
+          {
+            id: 'fam-delve-res:delve',
+            familyId: 'fam-delve-res',
+            groupId: 'DelveMaxRes',
+            name: 'Delve Res',
+            displayName: '地心抗性',
+            affixType: 'suffix',
+            tiers: [
+              { id: 'tier:delve-1', modifierId: 'mod:delve-res', goalId: 'goal:delve-res', tier: 1, name: '地心', displayText: '承受物理伤害的 5% 转为火焰伤害', requiredLevel: 68, available: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'crafted',
+        label: '工艺台',
+        prefix: [],
+        suffix: [
+          {
+            id: 'fam-craft-attr:crafted',
+            familyId: 'fam-craft-attr',
+            groupId: 'CraftedAttributes',
+            name: 'Attributes',
+            displayName: '力量与智慧',
+            affixType: 'suffix',
+            tiers: [
+              { id: 'tier:craft-attr', modifierId: 'mod:craft-attr', goalId: 'goal:craft-attr', tier: 1, name: '工艺', displayText: '力量和智慧 +(16—20)', requiredLevel: 1, available: true }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+
+  // ① 前缀候选仅含前缀，显示最高可用阶数并过滤已有 groupId / modifierId
+  const prefixOptsAll = buildSideCatalogOptions({
+    catalogResult: mockCatalog,
+    side: 'prefix',
+    existingTargets: [],
+    itemClass: 'Gloves'
+  })
+  assert.equal(prefixOptsAll.every((opt) => opt.affixType === 'prefix'), true, '前缀选择器仅可列出前缀候选')
+  assert.deepEqual(
+    prefixOptsAll.map((opt) => opt.modifierId),
+    ['mod:life', 'mod:es', 'mod:veiled-ms'],
+    '每个前缀家族折叠为一条代表项并保留全部合法来源'
+  )
+  assert.equal(prefixOptsAll[0].minTierId, 'tier:life-t1', '默认选中最高可用阶 T1')
+  assert.equal(prefixOptsAll[0].availableTiers.length, 2, '同时携带全部可用 T 级供行内微调')
+
+  const prefixOptsDedup = buildSideCatalogOptions({
+    catalogResult: mockCatalog,
+    side: 'prefix',
+    existingTargets: [{ modifierId: 'mod:other', groupId: 'IncreasedLife', goalId: 'goal:other' }],
+    itemClass: 'Gloves'
+  })
+  assert.equal(prefixOptsDedup.some((opt) => opt.groupId === 'IncreasedLife'), false, '已添加同 groupId 前缀须自动过滤避免重复')
+
+  // ② 后缀候选仅含后缀，覆盖自然、精华、隐匿、地心、工艺台与野兽之势（且药剂/珠宝不附带野兽之势）
+  const suffixOptsGloves = buildSideCatalogOptions({
+    catalogResult: mockCatalog,
+    side: 'suffix',
+    existingTargets: [],
+    itemClass: 'Gloves'
+  })
+  assert.equal(suffixOptsGloves.every((opt) => opt.affixType === 'suffix'), true, '后缀选择器仅可列出后缀候选')
+  const suffixSources = new Set(suffixOptsGloves.map((opt) => opt.source))
+  for (const requiredSource of ['natural', 'essence', 'veiled', 'delve', 'crafted', 'beast']) {
+    assert.equal(suffixSources.has(requiredSource), true, `后缀候选池必须覆盖 ${requiredSource} 来源`)
+  }
+  const suffixOptsFlask = buildSideCatalogOptions({
+    catalogResult: mockCatalog,
+    side: 'suffix',
+    existingTargets: [],
+    itemClass: 'UtilityFlask'
+  })
+  assert.equal(suffixOptsFlask.some((opt) => opt.source === 'beast'), false, '药剂底材不应附带野兽之势后缀')
+
+  // 若已选一条野兽之势，其余同 groupId='beast-aspect' 的势技能应一并去重过滤
+  const suffixOptsAfterBeast = buildSideCatalogOptions({
+    catalogResult: mockCatalog,
+    side: 'suffix',
+    existingTargets: [{ modifierId: 'beast-aspect:cat:20', groupId: 'beast-aspect', goalId: 'beast-aspect:cat:20' }],
+    itemClass: 'Gloves'
+  })
+  assert.equal(suffixOptsAfterBeast.some((opt) => opt.groupId === 'beast-aspect'), false, '已有野兽之势时须过滤互斥势技能')
+
+  // ③ Store 与古灵隐式双槽逻辑：添加前缀/后缀、古灵选择/改阶/勾选/清空与剪贴板回填
+  withStorage(t)
+  setActivePinia(createPinia())
+  withCraftingApi(t, {
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: () => () => {}
+  })
+  const store = useCraftOptimizerStore()
+  store.setBaseSelection({ id: 'base:raw-hide-gloves', name: 'Raw Hide Gloves', displayName: '生皮手套', itemClass: 'Gloves', requiredLevel: 1 }, { itemLevel: 86 })
+
+  const lifeOpt = prefixOptsAll[0]
+  store.addManualExplicitTarget({ ...lifeOpt, tierNumber: lifeOpt.tier })
+  assert.equal(store.prefixTargets.length, 1)
+  assert.equal(store.prefixTargets[0].groupId, 'IncreasedLife')
+
+  const catOpt = suffixOptsGloves.find((o) => o.modifierId === 'beast-aspect:cat:20')
+  store.addManualExplicitTarget({ ...catOpt, tierNumber: catOpt.tier })
+  assert.equal(store.suffixTargets.length, 1)
+  assert.equal(store.suffixTargets[0].source, 'beast')
+
+  // 古灵隐式槽位：焚界者选定 -> 改阶 T6 -> 取消勾选 -> 清空
+  store.setEldritchTarget('exarch', { enabled: true, familyId: 'exarch:fire-exposure', tier: 4, text: '击中时施加火焰曝露' })
+  assert.equal(store.draft.eldritchTargets.exarch.tier, 4)
+  assert.equal(store.draft.eldritchTargets.exarch.enabled, true)
+  store.setEldritchTarget('exarch', { tier: 6 })
+  assert.equal(store.draft.eldritchTargets.exarch.tier, 6)
+  assert.equal(store.draft.eldritchTargets.exarch.tierLabel, '完美')
+  store.setEldritchTarget('exarch', { enabled: false })
+  assert.equal(store.activeEldritchTargets.exarch, null, '取消勾选后该阵营古灵不参与做装试算')
+  assert.equal(store.draft.eldritchTargets.exarch.familyId, 'exarch:fire-exposure', '取消勾选保留槽位回填内容便于随时重新勾选')
+  store.setEldritchTarget('exarch', null)
+  assert.equal(store.draft.eldritchTargets.exarch, null, '清空下拉框即移除该阵营古灵目标')
+
+  // 古灵选项构造：按底材部位过滤，且未加载建议列表时为已粘贴回填的词缀保留中文展示项
+  const backfilledOpts = buildEldritchSlotOptions({
+    suggestions: [
+      { familyId: 'eater:helm-only', displayName: '头盔专用', exampleText: '头盔专用', source: 'eater', itemClasses: ['Helmet'], applicableLabel: '头盔' },
+      { familyId: 'eater:gloves-supp', displayName: '法术伤害压制率 +10%', exampleText: '法术伤害压制率 +10%', source: 'eater', itemClasses: ['Gloves'], applicableLabel: '手套' }
+    ],
+    activeTarget: { familyId: 'eater:pasted-cold', tier: 5, enabled: false, text: '冰霜穿透 +8%' },
+    side: 'eater',
+    itemClass: 'Gloves'
+  })
+  assert.deepEqual(
+    backfilledOpts.map((o) => o.familyId),
+    ['eater:pasted-cold', 'eater:gloves-supp'],
+    '须保留粘贴回填项并仅展示当前底材合法的同阵营古灵候选'
+  )
+
+  // ④ SSR 校验：非古灵底材（法杖/戒指）不渲染古灵隐式模块；防具底材（手套）固定渲染焚界者与灭界者双槽
+  const server = await withViteServer(t)
+  const [
+    panelMod,
+    { useCraftOptimizerStore: useViteOptStore },
+    { createSSRApp, h },
+    { createPinia: createSsrPinia, setActivePinia: setSsrPinia },
+    { renderToString },
+    { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY }
+  ] = await Promise.all([
+    server.ssrLoadModule('/src/domains/crafting/components/CraftOptimizerPanel.vue'),
+    server.ssrLoadModule('/src/domains/crafting/craftOptimizerStore.js'),
+    import('vue'),
+    import('pinia'),
+    import('@vue/server-renderer'),
+    server.ssrLoadModule('element-plus')
+  ])
+
+  const renderPanelWithDraft = async (draftPatch) => {
+    const p = createSsrPinia()
+    setSsrPinia(p)
+    const app = createSSRApp({ render: () => h(panelMod.default) })
+    app.use(p)
+    app.provide(ID_INJECTION_KEY, { prefix: 4096, current: 0 })
+    app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+    const s = useViteOptStore()
+    Object.assign(s.draft, draftPatch)
+    const ctx = {}
+    const html = await renderToString(app, ctx)
+    return html + Object.values(ctx.teleports || {}).join('')
+  }
+
+  const glovesHtml = await renderPanelWithDraft({
+    baseId: 'base:raw-hide-gloves',
+    baseName: 'Raw Hide Gloves',
+    displayBaseName: '生皮手套',
+    itemClass: 'Gloves',
+    itemLevel: 86,
+    explicitTargets: [],
+    eldritchTargets: { exarch: null, eater: null }
+  })
+  assert.match(glovesHtml, /data-affix-module="prefix"/)
+  assert.match(glovesHtml, /data-affix-module="suffix"/)
+  assert.match(glovesHtml, /data-affix-module="eldritch"/)
+  assert.match(glovesHtml, /data-eldritch-slot="exarch"/)
+  assert.match(glovesHtml, /data-eldritch-slot="eater"/)
+  assert.match(glovesHtml, /焚界者/)
+  assert.match(glovesHtml, /灭界者/)
+  assert.match(glovesHtml, /搜索古灵隐式效果/)
+  assert.match(glovesHtml, /data-testid="prefix-add-trigger"/)
+  assert.match(glovesHtml, /data-testid="suffix-add-trigger"/)
+  assert.doesNotMatch(glovesHtml, /手动搜索添加显式目标词缀|添加防具古灵隐式目标|暂无前缀目标|暂无后缀目标/)
+
+  for (const nonEldritch of [
+    { baseId: 'base:profane-wand', displayBaseName: '亵渎法杖', itemClass: 'Wand' },
+    { baseId: 'base:amethyst-ring', displayBaseName: '紫晶戒指', itemClass: 'Ring' }
+  ]) {
+    const html = await renderPanelWithDraft({
+      ...nonEldritch,
+      itemLevel: 86,
+      explicitTargets: [],
+      eldritchTargets: { exarch: null, eater: null }
+    })
+    assert.doesNotMatch(html, /data-affix-module="eldritch"/, `${nonEldritch.itemClass} 不得展示古灵隐式模块`)
+    assert.doesNotMatch(html, /data-eldritch-slot="exarch"/)
+  }
+
+  // 源码级契约：彻底移除底部独立添加栏与空态废话
+  const panelSource = readFileSync(new URL('../src/domains/crafting/components/CraftOptimizerPanel.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(panelSource, /manual-add-box|manual-eldritch-adder|affix-empty-hint/)
+  assert.doesNotMatch(panelSource, /手动搜索添加显式目标词缀|添加防具古灵隐式目标/)
 
   store.dispose()
 })

@@ -93,6 +93,7 @@ export function normalizeExplicitTarget(entry, index = 0) {
     id,
     goalId: String(entry.goalId || resolvedMinTierId || entry.modifierId || id),
     modifierId: String(entry.modifierId || entry.goalId || resolvedMinTierId || id),
+    groupId: String(entry.groupId || ''),
     minTierId: resolvedMinTierId,
     tierNumber,
     minTier: tierNumber,
@@ -1155,7 +1156,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     if (!normalized) return null
 
     const existingIdx = draft.value.explicitTargets.findIndex((t) => (
-      t.modifierId && normalized.modifierId && t.modifierId === normalized.modifierId
+      (t.modifierId && normalized.modifierId && t.modifierId === normalized.modifierId)
+      || (t.groupId && normalized.groupId && t.groupId === normalized.groupId && t.affixType === normalized.affixType)
     ))
     if (existingIdx >= 0) {
       draft.value.explicitTargets.splice(existingIdx, 1, {

@@ -284,7 +284,7 @@
               />
 
               <!-- Prefixes Group -->
-              <div class="affix-group-box">
+              <div class="affix-group-box" data-affix-module="prefix">
                 <div class="affix-group-head">
                   <span class="group-tag is-prefix">前缀 (Prefixes)</span>
                   <small :class="{ 'is-over': optimizerStore.activePrefixCount > 3 }">
@@ -355,11 +355,69 @@
                     </el-button>
                   </div>
                 </div>
-                <div v-else class="affix-empty-hint">暂无前缀目标（并非必须，可在下方手动添加）</div>
+
+                <!-- Prefix-only inline adder -->
+                <div class="affix-inline-adder">
+                  <div v-if="activeAdderSide === 'prefix'" class="affix-inline-picker">
+                    <el-select
+                      ref="prefixAdderSelectRef"
+                      v-model="sideAdderSelection"
+                      filterable
+                      remote
+                      size="small"
+                      :loading="searchingCatalog"
+                      :remote-method="handleSideCatalogSearch"
+                      placeholder="搜索前缀词缀（如 生命、法术技能石、护盾、移动速度）"
+                      class="affix-picker-select"
+                      data-testid="prefix-affix-select"
+                      @visible-change="handleAdderVisibleChange"
+                      @keydown.esc.stop="closeSideAdder"
+                      @change="handleSelectSideAffix('prefix', $event)"
+                    >
+                      <el-option
+                        v-for="opt in prefixCatalogOptions"
+                        :key="opt.key"
+                        :label="`[${opt.sourceLabel}] ≥${opt.tierBadge} ${opt.text}`"
+                        :value="opt.key"
+                      >
+                        <div class="catalog-option-row">
+                          <span class="catalog-opt-source">{{ opt.sourceLabel }}</span>
+                          <b class="catalog-opt-tier">≥{{ opt.tierBadge }}</b>
+                          <span class="catalog-opt-text">{{ opt.text }}</span>
+                        </div>
+                      </el-option>
+                    </el-select>
+                    <el-button
+                      size="small"
+                      text
+                      class="affix-picker-cancel"
+                      title="收起"
+                      @click="closeSideAdder"
+                    >
+                      ×
+                    </el-button>
+                  </div>
+                  <div v-else class="affix-add-trigger-row">
+                    <button
+                      type="button"
+                      class="affix-add-trigger"
+                      data-testid="prefix-add-trigger"
+                      :disabled="!draft.baseId || optimizerStore.activePrefixCount >= 3"
+                      :title="!draft.baseId ? '请先选择装备底材' : (optimizerStore.activePrefixCount >= 3 ? '前缀最多勾选 3 条' : '添加前缀词缀')"
+                      @click="openSideAdder('prefix')"
+                    >
+                      <span class="affix-add-plus">+</span>
+                      <span>添加</span>
+                    </button>
+                    <small v-if="optimizerStore.activePrefixCount >= 3" class="affix-limit-note">
+                      前缀最多勾选 3 条
+                    </small>
+                  </div>
+                </div>
               </div>
 
               <!-- Suffixes Group -->
-              <div class="affix-group-box">
+              <div class="affix-group-box" data-affix-module="suffix">
                 <div class="affix-group-head">
                   <span class="group-tag is-suffix">后缀 (Suffixes)</span>
                   <small :class="{ 'is-over': optimizerStore.activeSuffixCount > 3 }">
@@ -430,114 +488,97 @@
                     </el-button>
                   </div>
                 </div>
-                <div v-else class="affix-empty-hint">暂无后缀目标（可在下方搜索添加）</div>
+
+                <!-- Suffix-only inline adder -->
+                <div class="affix-inline-adder">
+                  <div v-if="activeAdderSide === 'suffix'" class="affix-inline-picker">
+                    <el-select
+                      ref="suffixAdderSelectRef"
+                      v-model="sideAdderSelection"
+                      filterable
+                      remote
+                      size="small"
+                      :loading="searchingCatalog"
+                      :remote-method="handleSideCatalogSearch"
+                      placeholder="搜索后缀词缀（如 抗性、暴击、攻速、施法速度、猫之势）"
+                      class="affix-picker-select"
+                      data-testid="suffix-affix-select"
+                      @visible-change="handleAdderVisibleChange"
+                      @keydown.esc.stop="closeSideAdder"
+                      @change="handleSelectSideAffix('suffix', $event)"
+                    >
+                      <el-option
+                        v-for="opt in suffixCatalogOptions"
+                        :key="opt.key"
+                        :label="`[${opt.sourceLabel}] ≥${opt.tierBadge} ${opt.text}`"
+                        :value="opt.key"
+                      >
+                        <div class="catalog-option-row">
+                          <span class="catalog-opt-source">{{ opt.sourceLabel }}</span>
+                          <b class="catalog-opt-tier">≥{{ opt.tierBadge }}</b>
+                          <span class="catalog-opt-text">{{ opt.text }}</span>
+                        </div>
+                      </el-option>
+                    </el-select>
+                    <el-button
+                      size="small"
+                      text
+                      class="affix-picker-cancel"
+                      title="收起"
+                      @click="closeSideAdder"
+                    >
+                      ×
+                    </el-button>
+                  </div>
+                  <div v-else class="affix-add-trigger-row">
+                    <button
+                      type="button"
+                      class="affix-add-trigger"
+                      data-testid="suffix-add-trigger"
+                      :disabled="!draft.baseId || optimizerStore.activeSuffixCount >= 3"
+                      :title="!draft.baseId ? '请先选择装备底材' : (optimizerStore.activeSuffixCount >= 3 ? '后缀最多勾选 3 条' : '添加后缀词缀')"
+                      @click="openSideAdder('suffix')"
+                    >
+                      <span class="affix-add-plus">+</span>
+                      <span>添加</span>
+                    </button>
+                    <small v-if="optimizerStore.activeSuffixCount >= 3" class="affix-limit-note">
+                      后缀最多勾选 3 条
+                    </small>
+                  </div>
+                </div>
               </div>
 
-              <!-- Eldritch Implicits Group (4-slot non-influenced armour or parsed items) -->
-              <div v-if="showEldritchSection" class="affix-group-box">
+              <!-- Eldritch Implicits Group: fixed Exarch & Eater cohesive dual slots -->
+              <div v-if="showEldritchSection" class="affix-group-box" data-affix-module="eldritch">
                 <div class="affix-group-head">
                   <span class="group-tag is-eldritch">古灵隐式 (焚界者 / 灭界者 · 含 T5/T6 冲突石升阶)</span>
                 </div>
 
-                <div v-if="draft.eldritchTargets?.exarch || draft.eldritchTargets?.eater" class="affix-rows">
-                  <template v-for="side in ['exarch', 'eater']" :key="side">
-                    <div
-                      v-if="draft.eldritchTargets?.[side]"
-                      class="affix-row"
-                      :class="{ 'is-disabled': !draft.eldritchTargets[side].enabled }"
-                    >
-                      <el-checkbox
-                        :model-value="draft.eldritchTargets[side].enabled"
-                        @change="optimizerStore.setEldritchTarget(side, { enabled: $event })"
-                      />
-                      <div class="affix-main">
-                        <span class="affix-desc">{{ draft.eldritchTargets[side].text }}</span>
-                        <div class="affix-badges">
-                          <span class="src-badge">{{ eldritchSourceLabel(side) }}</span>
-                        </div>
-                      </div>
-
-                      <el-select
-                        :model-value="draft.eldritchTargets[side].tier"
-                        size="small"
-                        :disabled="!draft.eldritchTargets[side].enabled"
-                        class="tier-select eldritch-tier-select"
-                        @change="optimizerStore.setEldritchTarget(side, { tier: $event })"
-                      >
-                        <el-option
-                          v-for="t in 6"
-                          :key="t"
-                          :label="`≥ T${t} ${ELDRITCH_TIER_LABELS[t]}`"
-                          :value="t"
-                        />
-                      </el-select>
-
-                      <el-button
-                        size="small"
-                        text
-                        type="danger"
-                        class="remove-btn"
-                        @click="optimizerStore.setEldritchTarget(side, null)"
-                      >
-                        ×
-                      </el-button>
-                    </div>
-                  </template>
-                </div>
-                <div v-else class="affix-empty-hint">未设置古灵隐式目标（防具可选配 T1~T6 焚界/灭界隐式）</div>
-              </div>
-
-              <!-- Manual Add Explicit Affix Picker -->
-              <div v-if="draft.baseId" class="manual-add-box">
-                <label>+ 手动搜索添加显式目标词缀</label>
-                <div class="manual-add-row">
-                  <el-select
-                    v-model="selectedAddKey"
-                    filterable
-                    remote
-                    clearable
-                    size="small"
-                    :loading="searchingCatalog"
-                    :remote-method="searchCatalogAffixes"
-                    placeholder="输入词缀关键词（如 生命、法术技能石、暴击、速度）"
-                    class="grow-select"
-                    @focus="ensureCatalogLoaded"
+                <div class="eldritch-slots">
+                  <div
+                    v-for="side in ELDRITCH_SIDES"
+                    :key="side"
+                    class="eldritch-slot-row"
+                    :class="{ 'is-disabled': Boolean(draft.eldritchTargets?.[side]?.familyId && !draft.eldritchTargets[side].enabled) }"
+                    :data-eldritch-slot="side"
                   >
-                    <el-option
-                      v-for="opt in catalogOptions"
-                      :key="opt.key"
-                      :label="`[${opt.sourceLabel}·${opt.affixType === 'suffix' ? '后' : '前'}] ≥T${opt.tier} ${opt.text}`"
-                      :value="opt.key"
+                    <el-checkbox
+                      class="eldritch-slot-check"
+                      :model-value="Boolean(draft.eldritchTargets?.[side]?.enabled)"
+                      :disabled="!draft.eldritchTargets?.[side]?.familyId"
+                      :aria-label="`${eldritchSourceLabel(side)}启用开关`"
+                      @change="handleToggleEldritch(side, $event)"
                     />
-                  </el-select>
-                  <el-button
-                    size="small"
-                    type="primary"
-                    plain
-                    :disabled="!selectedAddKey"
-                    @click="confirmAddExplicitTarget"
-                  >
-                    添加
-                  </el-button>
-                </div>
-
-                <!-- Manual Add Eldritch Implicit Picker (for 4-slot armour) -->
-                <div v-if="supportsEldritch" class="manual-eldritch-adder">
-                  <label>+ 添加防具古灵隐式目标</label>
-                  <div class="manual-add-row">
+                    <span class="eldritch-side-badge" :class="`is-${side}`">
+                      {{ eldritchSourceLabel(side) }}
+                    </span>
                     <el-select
-                      v-model="eldritchDraft.source"
+                      :model-value="getEldritchSlotTier(side)"
                       size="small"
-                      class="eldritch-side-select"
-                      @change="loadEldritchOptions('')"
-                    >
-                      <el-option label="焚界者" value="exarch" />
-                      <el-option label="灭界者" value="eater" />
-                    </el-select>
-                    <el-select
-                      v-model="eldritchDraft.tier"
-                      size="small"
-                      class="eldritch-lvl-select"
+                      :disabled="Boolean(draft.eldritchTargets?.[side]?.familyId && !draft.eldritchTargets[side].enabled)"
+                      class="eldritch-tier-select"
+                      @change="handleEldritchTierChange(side, $event)"
                     >
                       <el-option
                         v-for="t in 6"
@@ -547,33 +588,26 @@
                       />
                     </el-select>
                     <el-select
-                      v-model="eldritchDraft.familyId"
+                      :model-value="draft.eldritchTargets?.[side]?.familyId || ''"
                       filterable
                       remote
                       clearable
                       size="small"
-                      :loading="searchingEldritch"
-                      :remote-method="searchEldritchByQuery"
+                      :loading="eldritchUi[side].loading"
+                      :remote-method="(q) => searchEldritchByQuery(side, q)"
+                      :title="draft.eldritchTargets?.[side]?.text || ''"
                       placeholder="搜索古灵隐式效果"
-                      class="grow-select"
-                      @focus="ensureEldritchLoaded"
+                      class="eldritch-effect-select"
+                      @focus="ensureEldritchLoaded(side)"
+                      @change="handleEldritchFamilyChange(side, $event)"
                     >
                       <el-option
-                        v-for="opt in eldritchSuggestions"
+                        v-for="opt in eldritchOptionsMap[side]"
                         :key="opt.familyId"
                         :label="opt.exampleText || opt.displayName"
                         :value="opt.familyId"
                       />
                     </el-select>
-                    <el-button
-                      size="small"
-                      type="primary"
-                      plain
-                      :disabled="!eldritchDraft.familyId"
-                      @click="confirmAddEldritchTarget"
-                    >
-                      设置
-                    </el-button>
                   </div>
                 </div>
               </div>
@@ -681,9 +715,10 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron.js'
 import { useCraftOptimizerStore } from '../craftOptimizerStore.js'
+import { buildEldritchSlotOptions, buildSideCatalogOptions } from '../optimizerAffixCatalog.js'
 import CraftMarketCompareCard from './CraftMarketCompareCard.vue'
 import CraftOptimalPathCards from './CraftOptimalPathCards.vue'
 import CraftPriceDrawer from './CraftPriceDrawer.vue'
@@ -691,12 +726,13 @@ import {
   ELDRITCH_ITEM_CLASSES,
   ELDRITCH_TIER_LABELS,
   INFLUENCE_OPTIONS,
-  catalogSourceLabel,
   eldritchSourceLabel,
   formatInfluences,
   itemClassLabel,
   sourceLabel
 } from './craftLabels.js'
+
+const ELDRITCH_SIDES = Object.freeze(['exarch', 'eater'])
 
 const optimizerStore = useCraftOptimizerStore()
 const draft = computed(() => optimizerStore.draft)
@@ -706,23 +742,28 @@ const pasteRawText = ref('')
 const priceDrawerVisible = ref(false)
 const showInlineBaseCosts = ref(false)
 
-const selectedAddKey = ref('')
+const activeAdderSide = ref('')
+const sideAdderSelection = ref('')
+const sideAdderQuery = ref('')
+const prefixAdderSelectRef = ref(null)
+const suffixAdderSelectRef = ref(null)
 const searchingCatalog = ref(false)
-const catalogOptions = ref([])
+const catalogResult = ref(null)
 
-const eldritchDraft = reactive({
-  source: 'exarch',
-  tier: 4,
-  familyId: ''
+const eldritchUi = reactive({
+  exarch: { preferredTier: 4, loading: false, suggestions: [] },
+  eater: { preferredTier: 4, loading: false, suggestions: [] }
 })
-const searchingEldritch = ref(false)
-const eldritchSuggestions = ref([])
 
 let baseSearchTimer = null
 let catalogSearchTimer = null
-let eldritchSearchTimer = null
+let adderCloseTimer = null
+let adderHasOpened = false
 let catalogReqSeq = 0
-let eldritchReqSeq = 0
+let cachedEmptyCatalogKey = ''
+let cachedEmptyCatalogResult = null
+const eldritchSearchTimers = { exarch: null, eater: null }
+const eldritchReqSeqs = { exarch: 0, eater: 0 }
 
 const isSpecialLockedOnly = computed(() => (
   draft.value.variant?.kind === 'influenced' || draft.value.variant?.kind === 'synthesized'
@@ -740,9 +781,61 @@ const showEldritchSection = computed(() => Boolean(
   || draft.value.eldritchTargets?.eater
 ))
 
+const prefixCatalogOptions = computed(() => buildSideCatalogOptions({
+  catalogResult: catalogResult.value,
+  side: 'prefix',
+  existingTargets: optimizerStore.prefixTargets,
+  itemClass: draft.value.itemClass,
+  activeInfluences: draft.value.variant?.influences || [],
+  query: sideAdderQuery.value
+}))
+
+const suffixCatalogOptions = computed(() => buildSideCatalogOptions({
+  catalogResult: catalogResult.value,
+  side: 'suffix',
+  existingTargets: optimizerStore.suffixTargets,
+  itemClass: draft.value.itemClass,
+  activeInfluences: draft.value.variant?.influences || [],
+  query: sideAdderQuery.value
+}))
+
+const eldritchOptionsMap = computed(() => ({
+  exarch: buildEldritchSlotOptions({
+    suggestions: eldritchUi.exarch.suggestions,
+    activeTarget: draft.value.eldritchTargets?.exarch,
+    side: 'exarch',
+    itemClass: draft.value.itemClass
+  }),
+  eater: buildEldritchSlotOptions({
+    suggestions: eldritchUi.eater.suggestions,
+    activeTarget: draft.value.eldritchTargets?.eater,
+    side: 'eater',
+    itemClass: draft.value.itemClass
+  })
+}))
+
 watch(() => [draft.value.baseId, draft.value.itemLevel], () => {
-  catalogOptions.value = []
-  selectedAddKey.value = ''
+  catalogResult.value = null
+  cachedEmptyCatalogKey = ''
+  cachedEmptyCatalogResult = null
+  closeSideAdder()
+})
+
+watch(() => draft.value.itemClass, () => {
+  eldritchUi.exarch.suggestions = []
+  eldritchUi.eater.suggestions = []
+})
+
+watch(() => optimizerStore.activePrefixCount, (count) => {
+  if (count >= 3 && activeAdderSide.value === 'prefix') {
+    closeSideAdder()
+  }
+})
+
+watch(() => optimizerStore.activeSuffixCount, (count) => {
+  if (count >= 3 && activeAdderSide.value === 'suffix') {
+    closeSideAdder()
+  }
 })
 
 onMounted(() => {
@@ -752,7 +845,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearTimeout(baseSearchTimer)
   clearTimeout(catalogSearchTimer)
-  clearTimeout(eldritchSearchTimer)
+  clearTimeout(adderCloseTimer)
+  clearTimeout(eldritchSearchTimers.exarch)
+  clearTimeout(eldritchSearchTimers.eater)
 })
 
 function openPasteDialog() {
@@ -794,8 +889,14 @@ async function submitPasteTarget() {
 
 function handleResetDraft() {
   optimizerStore.resetManualDraft()
-  catalogOptions.value = []
-  selectedAddKey.value = ''
+  catalogResult.value = null
+  cachedEmptyCatalogKey = ''
+  cachedEmptyCatalogResult = null
+  eldritchUi.exarch.preferredTier = 4
+  eldritchUi.exarch.suggestions = []
+  eldritchUi.eater.preferredTier = 4
+  eldritchUi.eater.suggestions = []
+  closeSideAdder()
 }
 
 function handleSearchBase(query = '') {
@@ -831,79 +932,85 @@ function toggleBaseCostUnit(kind) {
 
 async function loadCatalogAffixes(query = '') {
   if (!draft.value.baseId) return
+  const normalizedQuery = String(query || '').trim()
+  const baseKey = `${draft.value.baseId}|${draft.value.itemLevel}`
+  if (!normalizedQuery && cachedEmptyCatalogKey === baseKey && cachedEmptyCatalogResult) {
+    catalogResult.value = cachedEmptyCatalogResult
+    return
+  }
   const seq = ++catalogReqSeq
   searchingCatalog.value = true
   try {
     const result = await electronApi.crafting.searchModifierCatalog({
       baseId: draft.value.baseId,
       itemLevel: draft.value.itemLevel,
-      query: String(query || '')
+      query: normalizedQuery
     })
     if (seq !== catalogReqSeq) return
-    const opts = []
-    for (const group of (result?.groups || [])) {
-      for (const side of ['prefix', 'suffix']) {
-        for (const family of (group[side] || [])) {
-          const familyAvailableTiers = (family.tiers || [])
-            .filter((t) => t.available !== false)
-            .map((t) => ({
-              tierId: t.id,
-              tier: t.tier ?? 1,
-              tierName: t.displayName || t.name || `T${t.tier ?? 1}`,
-              text: t.displayText || t.text,
-              requiredLevel: t.requiredLevel || 1,
-              values: t.values || []
-            }))
-          for (const tier of (family.tiers || [])) {
-            if (tier.available === false) continue
-            opts.push({
-              key: `${group.id}|${tier.modifierId}|${tier.id}`,
-              goalId: tier.id,
-              modifierId: tier.modifierId,
-              minTierId: tier.id,
-              tier: tier.tier ?? 1,
-              tierName: tier.displayName || tier.name || `T${tier.tier ?? 1}`,
-              affixType: family.affixType || side,
-              name: family.displayName || family.name || tier.displayText || tier.text,
-              text: tier.displayText || tier.text,
-              source: group.id === 'base' ? 'natural' : group.id,
-              sourceLabel: catalogSourceLabel(group.id),
-              isCraftedOnSource: group.id === 'crafted',
-              availableTiers: familyAvailableTiers
-            })
-            if (opts.length >= 140) break
-          }
-          if (opts.length >= 140) break
-        }
-        if (opts.length >= 140) break
-      }
-      if (opts.length >= 140) break
+    catalogResult.value = result || { groups: [] }
+    if (!normalizedQuery) {
+      cachedEmptyCatalogKey = baseKey
+      cachedEmptyCatalogResult = catalogResult.value
     }
-    catalogOptions.value = opts
   } finally {
     if (seq === catalogReqSeq) searchingCatalog.value = false
   }
 }
 
-function ensureCatalogLoaded() {
-  if (!catalogOptions.value.length && draft.value.baseId) {
-    void loadCatalogAffixes('')
+async function openSideAdder(side) {
+  if (!draft.value.baseId) return
+  if (side === 'prefix' && optimizerStore.activePrefixCount >= 3) return
+  if (side === 'suffix' && optimizerStore.activeSuffixCount >= 3) return
+  clearTimeout(adderCloseTimer)
+  adderHasOpened = false
+  sideAdderSelection.value = ''
+  sideAdderQuery.value = ''
+  activeAdderSide.value = side
+  void loadCatalogAffixes('')
+  await nextTick()
+  const selectComp = side === 'prefix' ? prefixAdderSelectRef.value : suffixAdderSelectRef.value
+  selectComp?.focus?.()
+  selectComp?.toggleMenu?.()
+}
+
+function closeSideAdder() {
+  clearTimeout(adderCloseTimer)
+  adderHasOpened = false
+  activeAdderSide.value = ''
+  sideAdderSelection.value = ''
+  sideAdderQuery.value = ''
+}
+
+function handleAdderVisibleChange(visible) {
+  clearTimeout(adderCloseTimer)
+  if (visible) {
+    adderHasOpened = true
+    return
+  }
+  if (adderHasOpened && !sideAdderSelection.value) {
+    adderCloseTimer = setTimeout(() => {
+      if (!sideAdderSelection.value) closeSideAdder()
+    }, 120)
   }
 }
 
-function searchCatalogAffixes(query = '') {
+function handleSideCatalogSearch(query = '') {
+  sideAdderQuery.value = String(query || '')
   clearTimeout(catalogSearchTimer)
   catalogSearchTimer = setTimeout(() => {
-    void loadCatalogAffixes(query)
-  }, 200)
+    void loadCatalogAffixes(sideAdderQuery.value)
+  }, 180)
 }
 
-function confirmAddExplicitTarget() {
-  const chosen = catalogOptions.value.find((o) => o.key === selectedAddKey.value)
+function handleSelectSideAffix(side, selectedKey) {
+  if (!selectedKey) return
+  const pool = side === 'suffix' ? suffixCatalogOptions.value : prefixCatalogOptions.value
+  const chosen = pool.find((o) => o.key === selectedKey)
   if (!chosen) return
   optimizerStore.addManualExplicitTarget({
     goalId: chosen.goalId,
     modifierId: chosen.modifierId,
+    groupId: chosen.groupId,
     minTierId: chosen.minTierId,
     tierNumber: chosen.tier,
     tierName: chosen.tierName,
@@ -916,50 +1023,75 @@ function confirmAddExplicitTarget() {
     enabled: true,
     availableTiers: chosen.availableTiers
   })
-  selectedAddKey.value = ''
+  closeSideAdder()
 }
 
-async function loadEldritchOptions(query = '') {
-  const seq = ++eldritchReqSeq
-  searchingEldritch.value = true
+function getEldritchSlotTier(side) {
+  return draft.value.eldritchTargets?.[side]?.tier || eldritchUi[side].preferredTier || 4
+}
+
+async function loadEldritchOptions(side, query = '') {
+  const seq = ++eldritchReqSeqs[side]
+  eldritchUi[side].loading = true
   try {
-    const lookupTier = Math.max(1, Math.min(4, eldritchDraft.tier || 4))
+    const lookupTier = Math.max(1, Math.min(4, getEldritchSlotTier(side)))
     const res = await electronApi.crafting.searchEldritchImplicitSuggestions({
       query: String(query || ''),
-      source: eldritchDraft.source,
+      source: side,
       tier: lookupTier,
-      limit: 60
+      itemClass: draft.value.itemClass || '',
+      limit: 100
     })
-    if (seq !== eldritchReqSeq) return
-    eldritchSuggestions.value = Array.isArray(res?.items) ? res.items : []
+    if (seq !== eldritchReqSeqs[side]) return
+    eldritchUi[side].suggestions = Array.isArray(res?.items) ? res.items : []
   } finally {
-    if (seq === eldritchReqSeq) searchingEldritch.value = false
+    if (seq === eldritchReqSeqs[side]) eldritchUi[side].loading = false
   }
 }
 
-function ensureEldritchLoaded() {
-  if (!eldritchSuggestions.value.length) {
-    void loadEldritchOptions('')
+function ensureEldritchLoaded(side) {
+  if (!eldritchUi[side].suggestions.length) {
+    void loadEldritchOptions(side, '')
   }
 }
 
-function searchEldritchByQuery(query = '') {
-  clearTimeout(eldritchSearchTimer)
-  eldritchSearchTimer = setTimeout(() => {
-    void loadEldritchOptions(query)
-  }, 200)
+function searchEldritchByQuery(side, query = '') {
+  clearTimeout(eldritchSearchTimers[side])
+  eldritchSearchTimers[side] = setTimeout(() => {
+    void loadEldritchOptions(side, query)
+  }, 180)
 }
 
-function confirmAddEldritchTarget() {
-  const opt = eldritchSuggestions.value.find((item) => item.familyId === eldritchDraft.familyId)
-  if (!opt) return
-  optimizerStore.setEldritchTarget(eldritchDraft.source, {
+function handleEldritchTierChange(side, nextTier) {
+  const tierNum = Math.max(1, Math.min(6, Math.trunc(Number(nextTier) || 4)))
+  eldritchUi[side].preferredTier = tierNum
+  if (draft.value.eldritchTargets?.[side]?.familyId) {
+    optimizerStore.setEldritchTarget(side, { tier: tierNum })
+  }
+  if (eldritchUi[side].suggestions.length) {
+    void loadEldritchOptions(side, '')
+  }
+}
+
+function handleEldritchFamilyChange(side, familyId) {
+  if (!familyId) {
+    optimizerStore.setEldritchTarget(side, null)
+    return
+  }
+  const opt = eldritchOptionsMap.value[side].find((item) => item.familyId === familyId)
+  const tier = getEldritchSlotTier(side)
+  eldritchUi[side].preferredTier = tier
+  optimizerStore.setEldritchTarget(side, {
     enabled: true,
-    familyId: opt.familyId,
-    tier: eldritchDraft.tier,
-    text: opt.displayName || opt.exampleText || opt.familyId
+    familyId: String(familyId),
+    tier,
+    text: opt?.exampleText || opt?.displayName || String(familyId)
   })
-  eldritchDraft.familyId = ''
+}
+
+function handleToggleEldritch(side, enabled) {
+  if (!draft.value.eldritchTargets?.[side]?.familyId) return
+  optimizerStore.setEldritchTarget(side, { enabled: Boolean(enabled) })
 }
 
 defineExpose({ openPasteDialog, openPriceDrawer })
@@ -1268,13 +1400,13 @@ defineExpose({ openPasteDialog, openPriceDrawer })
   }
 }
 
-.tier-select {
-  width: 92px;
-  &.eldritch-tier-select { width: 106px; }
+.affixes-section {
+  padding-bottom: 2px;
+  border-bottom: none;
 }
 
-.affix-row:has(.eldritch-tier-select) {
-  grid-template-columns: auto minmax(0, 1fr) 106px 24px;
+.tier-select {
+  width: 92px;
 }
 
 .tier-option-row {
@@ -1301,46 +1433,176 @@ defineExpose({ openPasteDialog, openPriceDrawer })
   font-size: 15px;
 }
 
-.affix-empty-hint {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  padding: 2px 0;
+.affix-inline-adder {
+  min-width: 0;
 }
 
-.manual-add-box {
-  display: grid;
-  gap: 6px;
-  padding-top: 4px;
-  label {
-    font-size: 11.5px;
-    color: var(--text-secondary);
+.affix-add-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.affix-add-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px dashed var(--border-base);
+  background: transparent;
+  color: var(--text-regular);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+
+  &:hover:not(:disabled) {
+    color: var(--brand-color);
+    border-color: var(--brand-color);
+    background: var(--surface-1);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--brand-color);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
   }
 }
 
-.manual-eldritch-adder {
-  display: grid;
-  gap: 4px;
-  padding-top: 4px;
+.affix-add-plus {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
 }
 
-.manual-add-row {
+.affix-limit-note {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.affix-inline-picker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+.affix-picker-select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.affix-picker-cancel {
+  flex-shrink: 0;
+  padding: 0 4px;
+  min-height: 24px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.catalog-option-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  max-width: 440px;
+  min-width: 0;
 }
 
-.grow-select {
+.catalog-opt-source {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  line-height: 18px;
+  background: var(--el-fill-color-light);
+  color: var(--text-secondary);
+}
+
+.catalog-opt-tier {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-family: var(--font-numeric);
+  color: var(--brand-color);
+}
+
+.catalog-opt-text {
   flex: 1;
-  min-width: 150px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
 }
 
-.eldritch-side-select {
-  width: 84px;
+.eldritch-slots {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
 }
 
-.eldritch-lvl-select {
-  width: 88px;
+.eldritch-slot-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  transition: opacity 0.12s ease;
+
+  &.is-disabled {
+    opacity: 0.56;
+  }
+}
+
+.eldritch-slot-check {
+  flex-shrink: 0;
+  height: 24px;
+  margin-right: 0;
+}
+
+.eldritch-side-badge {
+  flex-shrink: 0;
+  width: 48px;
+  height: 24px;
+  line-height: 22px;
+  text-align: center;
+  border-radius: 4px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &.is-exarch {
+    color: var(--el-color-danger);
+    border-color: var(--el-color-danger-light-5);
+    background: var(--el-color-danger-light-9);
+  }
+
+  &.is-eater {
+    color: var(--el-color-info);
+    border-color: var(--el-color-info-light-5);
+    background: var(--el-color-info-light-9);
+  }
+}
+
+.eldritch-tier-select {
+  flex-shrink: 0;
+  width: 86px;
+}
+
+.eldritch-effect-select {
+  flex: 1;
+  min-width: 0;
+  width: 0;
 }
 
 .run-footer {
