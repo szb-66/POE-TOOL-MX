@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import { findEldritchPair, translateAffixPattern } from './crossServerMap.js'
 
 const CN_PRICE_CHECK_CATALOG_URL = new URL('../priceCheck/catalog.json', import.meta.url)
+const POB_COMPAT_URL = new URL('../../assets/pob-export/compatibility.json', import.meta.url)
 let cachedDefaultCnCatalog = null
+let cachedAnointedEnToCn = null
 
 function getDefaultCnTradeCatalog() {
   if (cachedDefaultCnCatalog !== null) return cachedDefaultCnCatalog
@@ -12,6 +14,27 @@ function getDefaultCnTradeCatalog() {
     cachedDefaultCnCatalog = undefined
   }
   return cachedDefaultCnCatalog || null
+}
+
+function getAnointedNotableEnToCn() {
+  if (cachedAnointedEnToCn !== null) return cachedAnointedEnToCn
+  const map = new Map()
+  try {
+    const compat = JSON.parse(fs.readFileSync(POB_COMPAT_URL, 'utf8'))
+    for (const list of [compat?.data?.anointed, compat?.data?.keystones]) {
+      for (const entry of Array.isArray(list) ? list : []) {
+        const en = String(entry?.en || '').trim()
+        const zh = String(entry?.zh || '').trim()
+        if (en && zh && !map.has(en.toLowerCase())) {
+          map.set(en.toLowerCase(), zh)
+        }
+      }
+    }
+  } catch {
+    // Fallback gracefully when compatibility dictionary is unavailable
+  }
+  cachedAnointedEnToCn = map
+  return map
 }
 
 const CJK_RE = /[\u3400-\u9fff]/u
@@ -220,6 +243,8 @@ const BUILTIN_EXTRA_AFFIX_EN_TO_CN = Object.freeze({
   '#% increased mana cost of skills': '技能魔力消耗提高 #%',
   '#% reduced damage taken': '承受伤害降低 #%',
   '#% increased damage taken': '承受伤害提高 #%',
+  '#% increased mana burn rate': '魔力燃烧速度加快 #%',
+  '#% reduced mana burn rate': '魔力燃烧速度减慢 #%',
   // 3.30 哀恸精华新词缀离线简中兜底
   '#% increased attack and cast speed for each enemy within # metres, up to a maximum of #%': '{1} 米范围内每有一个敌人，攻击和施法速度提高 {0}%，最多提高上限为 {2}%',
   '#% increased movement speed for each enemy within # metres, up to a maximum of #%': '{1} 米范围内每有一个敌人，移动速度提高 {0}%，最多提高上限为 {2}%',
@@ -347,17 +372,27 @@ function detectEnPolarity(text = '') {
 
 function detectCnPolarity(text = '') {
   const s = String(text || '')
-  const hasPos = /加快|提高|增加|延长|总增|额外/.test(s)
-  const hasNeg = /减慢|降低|减少|缩短|总降|减缓/.test(s)
+  const hasPos = /加快|提高|增加|延长|总增|额外|更快/.test(s)
+  const hasNeg = /减慢|降低|减少|缩短|总降|减缓|更慢/.test(s)
   if (hasPos && !hasNeg) return 1
   if (hasNeg && !hasPos) return -1
   return 0
 }
 
-function sortCnCandidatesForEn(candidates = [], enText = '') {
-  if (candidates.length <= 1) return candidates
+function isOppositePolarity(enText = '', cnText = '') {
   const enPol = detectEnPolarity(enText)
-  return [...candidates].sort((a, b) => {
+  const cnPol = detectCnPolarity(cnText)
+  return enPol !== 0 && cnPol !== 0 && enPol === -cnPol
+}
+
+function filterAndSortCnCandidatesForEn(candidates = [], enText = '') {
+  const enPol = detectEnPolarity(enText)
+  // RT-P1-1: Hard-reject opposite-polarity CN templates instead of letting them leak via soft penalty
+  const compatible = enPol !== 0
+    ? candidates.filter((cn) => !isOppositePolarity(enText, cn))
+    : candidates
+  if (compatible.length <= 1) return compatible
+  return [...compatible].sort((a, b) => {
     const scoreOf = (cn) => {
       let score = 0
       const cnPol = detectCnPolarity(cn)
@@ -381,7 +416,8 @@ function getTradeCatalogEnToCn(catalog) {
   const pushMapping = (enText, zhList) => {
     const key = cleanPatternKey(enText)
     if (!key || !zhList.length) return
-    const ordered = sortCnCandidatesForEn(zhList, enText)
+    const ordered = filterAndSortCnCandidatesForEn(zhList, enText)
+    if (!ordered.length) return
     let bucket = index.get(key)
     if (!bucket) {
       bucket = []
@@ -450,13 +486,20 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
   if (!source.trim() || hasCjk(source)) return source
 
   const pcIndex = getTradeCatalogEnToCn(catalog)
-  // When running on international server with EN-only catalog, fall back to built-in CN trade catalog
-  const cnCatalog = (!pcIndex || pcIndex.size === 0) ? getDefaultCnTradeCatalog() : null
+  // RT-P1-1: Always keep default CN trade catalog as fallback when pcIndex misses or lacks same-polarity CN,
+  // even when intlCatalog itself contains partial CJK entries (pcIndex.size > 0)!
+  const cnCatalog = getDefaultCnTradeCatalog()
   const cnIndex = cnCatalog && cnCatalog !== catalog ? getTradeCatalogEnToCn(cnCatalog) : null
 
   const translateSingle = (unit) => {
     const trimmed = String(unit || '').trim()
     if (!trimmed || hasCjk(trimmed)) return unit
+
+    const acceptCandidate = (rendered) => {
+      if (!rendered || !hasCjk(rendered)) return null
+      if (isOppositePolarity(trimmed, rendered)) return null
+      return rendered
+    }
 
     if (eldritch) {
       const pair = findEldritchPair({
@@ -465,14 +508,14 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
         effectPattern: trimmed
       })
       if (pair?.cnPattern) {
-        const rendered = translateTemplateWithValues(trimmed, pair.cnPattern)
+        const rendered = acceptCandidate(translateTemplateWithValues(trimmed, pair.cnPattern))
         if (rendered) return rendered
       }
     }
 
     const extraTpl = BUILTIN_EXTRA_AFFIX_EN_TO_CN[cleanPatternKey(trimmed)]
     if (extraTpl) {
-      const rendered = translateTemplateWithValues(trimmed, extraTpl)
+      const rendered = acceptCandidate(translateTemplateWithValues(trimmed, extraTpl))
       if (rendered) return rendered
     }
 
@@ -480,7 +523,7 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
       if (!idx) return null
       const templates = idx.get(cleanPatternKey(trimmed)) || []
       for (const template of templates) {
-        const rendered = translateTemplateWithValues(trimmed, template)
+        const rendered = acceptCandidate(translateTemplateWithValues(trimmed, template))
         if (rendered) return rendered
       }
       return null
@@ -494,26 +537,32 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
 
     const crossMapped = translateAffixPattern(trimmed, 'zh-CN')
     if (crossMapped && hasCjk(crossMapped)) {
-      const rendered = translateTemplateWithValues(trimmed, crossMapped)
+      const rendered = acceptCandidate(translateTemplateWithValues(trimmed, crossMapped))
       if (rendered) return rendered
-      if (!/[0-9#]/.test(trimmed)) return crossMapped.replace(/[+-]?#%?/g, '').replace(/\s{2,}/g, ' ').trim()
+      if (!/[0-9#]/.test(trimmed)) {
+        const plain = acceptCandidate(crossMapped.replace(/[+-]?#%?/g, '').replace(/\s{2,}/g, ' ').trim())
+        if (plain) return plain
+      }
     }
 
     if (!eldritch) {
       const pair = findEldritchPair({ effectPattern: trimmed })
       if (pair?.cnPattern) {
-        const rendered = translateTemplateWithValues(trimmed, pair.cnPattern)
+        const rendered = acceptCandidate(translateTemplateWithValues(trimmed, pair.cnPattern))
         if (rendered) return rendered
       }
     }
 
-    // Anointed notable fallback: `Allocates <Notable>` -> look up CN catalog or translate prefix `配置 ...`
+    // RT-P2-2: Anointed notable fallback: check CN catalog -> compatibility.json anointed/keystone table -> prefix fallback
     const allocMatch = trimmed.match(/^Allocates\s+(.+)$/i)
     if (allocMatch) {
       const fallbackCnIdx = cnIndex || getTradeCatalogEnToCn(getDefaultCnTradeCatalog())
       const allocHit = lookupInIndex(fallbackCnIdx)
       if (allocHit) return allocHit
-      return `配置 ${allocMatch[1].trim()}`
+      const notableEn = allocMatch[1].trim()
+      const notableCn = getAnointedNotableEnToCn().get(notableEn.toLowerCase())
+      if (notableCn) return `配置 ${notableCn}`
+      return `配置 ${notableEn}`
     }
 
     return null

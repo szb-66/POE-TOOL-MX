@@ -177,11 +177,18 @@ export function describeSpecialFunctionalBase(baseOrName) {
         isSpecial: true,
         baseLabelCn: entry.baseLabelCn,
         featureLabel: entry.featureLabel,
-        notice: entry.notice
+        notice: entry.notice,
+        keys: [...entry.keys]
       }
     }
   }
   return null
+}
+
+function listingMatchesTargetBase(listing, targetBaseKeys = []) {
+  const rawType = String(listing?.baseType || listing?.item?.baseType || listing?.item?.typeLine || '').trim().toLowerCase()
+  if (!rawType) return null
+  return targetBaseKeys.some((key) => rawType === key || rawType.endsWith(` ${key}`))
 }
 
 const RANGE_TOKEN_RE = /\(\s*([+-]?\d+(?:\.\d+)?)\s*[—–-]\s*([+-]?\d+(?:\.\d+)?)\s*\)/g
@@ -640,8 +647,19 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
       if (optionalMinCount <= 0 || !bucket.optionalTargets.length) continue
 
       const entries = []
+      let omittedInBucket = 0
       for (const target of bucket.optionalTargets) {
         const resolved = resolveExplicitTargetLine(modifiers, target, isEn)
+        const isBenchCraftedTarget = Boolean(
+          resolved?.crafted
+          || target.isCraftedOnSource
+          || String(target.source || '').toLowerCase() === 'crafted'
+        )
+        if (ignoreCraftedTargets && isBenchCraftedTarget) {
+          omittedCraftedLabels.push(String(target.name || resolved?.text || target.text || '').trim())
+          omittedInBucket += 1
+          continue
+        }
         const text = resolved?.text || String(target.text || '').trim()
         entries.push({
           id: target.id || target.modifierId || target.goalId || '',
@@ -652,12 +670,13 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
           affixType: bucket.side
         })
       }
-      if (entries.length > 0) {
+      const adjustedMinCount = Math.max(0, Math.min(entries.length, optionalMinCount - omittedInBucket))
+      if (entries.length > 0 && adjustedMinCount > 0) {
         statCountGroups.push({
           poolId: bucket.id,
           side: bucket.side,
           label: bucket.label,
-          minCount: optionalMinCount,
+          minCount: adjustedMinCount,
           entries
         })
       }
@@ -665,6 +684,13 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   }
 
   const specialBaseInfo = !exactBase ? describeSpecialFunctionalBase(base) : null
+  const targetBaseMatchKeys = [...new Set([
+    base.name,
+    base.displayName,
+    base.sourceId,
+    specialBaseInfo?.baseLabelCn,
+    ...(specialBaseInfo?.keys || [])
+  ].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean))]
   const practicalRelaxation = (ignoreCraftedTargets || ignoreEldritchTargets)
     ? {
         active: omittedCraftedLabels.length > 0 || omittedEldritchLabels.length > 0,
@@ -687,6 +713,7 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     rarityFilter: request.rarityFilter || 'nonunique',
     stateFilters: request.stateFilters || null,
     statThresholds: request.statThresholds || null,
+    targetBaseMatchKeys,
     ...(practicalRelaxation ? { practicalRelaxation } : {}),
     ...(specialBaseInfo ? { specialBaseNotice: specialBaseInfo } : {}),
     ...(statCountGroups.length ? { statCountGroups } : {})
@@ -870,10 +897,23 @@ export class CraftingMarketQuoteService {
         dcRateOverride: fallbackDcRate,
         signal
       })
+      // RT-P2-1: Only emit specialBaseNotice when relaxed query actually returned non-target base listings
+      // (if all returned listings with known baseType are already the target special base, do NOT false-alarm!)
+      let effectiveSpecialBaseNotice = null
+      if (synthesized.specialBaseNotice && quoted?.quoteStatus === 'ok') {
+        const listings = Array.isArray(quoted.listings) ? quoted.listings : []
+        const targetKeys = synthesized.targetBaseMatchKeys || synthesized.specialBaseNotice.keys || []
+        const typedChecks = listings
+          .map((item) => listingMatchesTargetBase(item, targetKeys))
+          .filter((res) => res !== null)
+        if (typedChecks.length === 0 || typedChecks.some((matched) => matched === false)) {
+          effectiveSpecialBaseNotice = synthesized.specialBaseNotice
+        }
+      }
       const result = {
         ...quoted,
         ...(synthesized.practicalRelaxation ? { practicalRelaxation: synthesized.practicalRelaxation } : {}),
-        ...(synthesized.specialBaseNotice ? { specialBaseNotice: synthesized.specialBaseNotice } : {}),
+        ...(effectiveSpecialBaseNotice ? { specialBaseNotice: effectiveSpecialBaseNotice } : {}),
         fromCache: false
       }
       this._writeCache(cacheKey, result)

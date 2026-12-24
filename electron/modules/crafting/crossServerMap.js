@@ -7,6 +7,30 @@ const CLUSTER_NOTABLE_CN_PATTERN = /^其中\s*1\s*个增加的天赋为/
 const CLUSTER_NOTABLE_EN_PATTERN = /^1 Added Passive Skill is /
 const CJK_RE = /[\u3400-\u9fff]/u
 
+function detectEnPolarity(text = '') {
+  const lower = String(text || '').toLowerCase()
+  const hasPos = /\b(?:increased|more|faster|additional)\b/.test(lower)
+  const hasNeg = /\b(?:reduced|less|slower|decreased)\b/.test(lower)
+  if (hasPos && !hasNeg) return 1
+  if (hasNeg && !hasPos) return -1
+  return 0
+}
+
+function detectCnPolarity(text = '') {
+  const s = String(text || '')
+  const hasPos = /加快|提高|增加|延长|总增|额外|更快/.test(s)
+  const hasNeg = /减慢|降低|减少|缩短|总降|减缓|更慢/.test(s)
+  if (hasPos && !hasNeg) return 1
+  if (hasNeg && !hasPos) return -1
+  return 0
+}
+
+function isOppositePolarity(enText = '', cnText = '') {
+  const ep = detectEnPolarity(enText)
+  const cp = detectCnPolarity(cnText)
+  return ep !== 0 && cp !== 0 && ep === -cp
+}
+
 let cachedIndex = null
 
 function cleanEffectPattern(text = '') {
@@ -120,6 +144,7 @@ export function loadCraftingCrossServerMap() {
   const enToCnCompact = new Map()
 
   const registerPair = (cnPattern, enPattern, overwrite = false) => {
+    if (isOppositePolarity(enPattern, cnPattern)) return
     const cnClean = cleanEffectPattern(cnPattern)
     const enClean = cleanEffectPattern(enPattern)
     if (cnClean && enClean) {
@@ -190,15 +215,22 @@ export function loadCraftingCrossServerMap() {
       const negCnList = matchers.filter((m) => typeof m === 'string' && m.trim() && CJK_RE.test(m) && negatedSet.has(m.trim()))
       const negEnList = [...refs, ...matchers].filter((m) => typeof m === 'string' && m.trim() && !CJK_RE.test(m) && negatedSet.has(m.trim()))
 
-      const primaryPosCn = preferSimplifiedCn(posCnList)
-      const primaryPosEn = stripLocal(posEnList[0] || '')
-      if (primaryPosCn && primaryPosEn) {
-        registerPair(primaryPosCn, primaryPosEn, false)
+      const pickMatchingCn = (enText, cnList) => {
+        const compatible = cnList.filter((cn) => !isOppositePolarity(enText, cn))
+        return preferSimplifiedCn(compatible)
       }
-      const primaryNegCn = preferSimplifiedCn(negCnList)
-      const primaryNegEn = stripLocal(negEnList[0] || '')
-      if (primaryNegCn && primaryNegEn) {
-        registerPair(primaryNegCn, primaryNegEn, false)
+
+      for (const rawEn of posEnList) {
+        const cleanEn = stripLocal(rawEn)
+        if (!cleanEn) continue
+        const matchedCn = pickMatchingCn(cleanEn, posCnList)
+        if (matchedCn) registerPair(matchedCn, cleanEn, false)
+      }
+      for (const rawEn of negEnList) {
+        const cleanEn = stripLocal(rawEn)
+        if (!cleanEn) continue
+        const matchedCn = pickMatchingCn(cleanEn, negCnList)
+        if (matchedCn) registerPair(matchedCn, cleanEn, false)
       }
     }
   } catch {

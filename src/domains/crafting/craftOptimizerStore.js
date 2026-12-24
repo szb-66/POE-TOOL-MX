@@ -633,7 +633,8 @@ export function resolveSpecialBaseNotice(baseInfo = null) {
         isSpecial: true,
         baseLabelCn: item.baseLabelCn,
         featureLabel: item.featureLabel,
-        notice: item.notice
+        notice: item.notice,
+        keys: [...item.keys]
       }
     }
   }
@@ -679,6 +680,7 @@ export function normalizeMarketQuoteListings(rawListings = []) {
   if (!Array.isArray(rawListings)) return []
   return rawListings.slice(0, 5).filter(Boolean).map((entry) => ({
     ...entry,
+    ...(entry.baseType ? { baseType: String(entry.baseType).trim() } : {}),
     summaryLines: Array.isArray(entry.summaryLines)
       ? entry.summaryLines.map(formatMarketListingSummaryLine).filter(Boolean)
       : []
@@ -1052,11 +1054,12 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     return 'idle'
   })
 
+  // RT-P1-2: Frontend crafted-target detection strictly matches backend synthesizeMarketQuoteRequest contract
+  // (only targets that are actually crafted affixes, never natural targets incidentally finished on bench)
   const hasPracticalCraftedTargets = computed(() => (
     activeExplicitTargets.value.some((t) =>
       Boolean(t?.isCraftedOnSource) || String(t?.source || '').toLowerCase() === 'crafted'
     )
-    || Boolean(topPlan.value?.stages?.some((st) => st.stageKind === 'finish' && /工艺/.test(String(st.methodLabel || st.title || ''))))
   ))
   const hasPracticalEldritchTargets = computed(() => Boolean(
     activeEldritchTargets.value.exarch || activeEldritchTargets.value.eater
@@ -1064,18 +1067,30 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const canUsePracticalMarketCompare = computed(() => (
     hasPracticalCraftedTargets.value || hasPracticalEldritchTargets.value
   ))
-  const isPracticalMarketActive = computed(() => Boolean(
-    marketPracticalMode.value.ignoreCrafted || marketPracticalMode.value.ignoreEldritch
-  ))
+  const isPracticalMarketActive = computed(() => {
+    const requested = Boolean(marketPracticalMode.value.ignoreCrafted || marketPracticalMode.value.ignoreEldritch)
+    if (!requested) return false
+    const rel = marketQuote.value?.practicalRelaxation
+    if (rel && typeof rel === 'object') {
+      return Boolean(rel.active)
+    }
+    if (marketQuote.value && !marketLoading.value) {
+      return false
+    }
+    return true
+  })
   const practicalSelfAddChaos = computed(() => {
     if (!isPracticalMarketActive.value || !topPlan.value?.stages?.length) return 0
+    const rel = marketQuote.value?.practicalRelaxation
+    const omittedEldritch = rel ? (Number(rel.omittedEldritchCount) || 0) > 0 : marketPracticalMode.value.ignoreEldritch
+    const omittedCrafted = rel ? (Number(rel.omittedCraftedCount) || 0) > 0 : marketPracticalMode.value.ignoreCrafted
     let sum = 0
-    if (marketPracticalMode.value.ignoreEldritch) {
+    if (omittedEldritch) {
       for (const st of topPlan.value.stages) {
         if (st.stageKind === 'eldritch') sum += Math.max(0, Number(st.expectedChaos) || 0)
       }
     }
-    if (marketPracticalMode.value.ignoreCrafted) {
+    if (omittedCrafted) {
       for (const st of topPlan.value.stages) {
         if (st.stageKind === 'finish') sum += Math.max(0, Number(st.expectedChaos) || 0)
       }
@@ -1083,13 +1098,34 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     return Number(sum.toFixed(1))
   })
   const specialBaseRelaxedNotice = computed(() => {
-    if (marketExactBase.value && marketQuote.value?.exactBase !== false) return null
-    if (marketQuote.value?.specialBaseNotice?.notice) return marketQuote.value.specialBaseNotice
+    const q = marketQuote.value
+    if (marketExactBase.value && q?.exactBase !== false) return null
+    if (q && q.quoteStatus !== 'ok') return null
     const matchedBase = bases.value.find((b) => b.id === draft.value.baseId) || null
-    return resolveSpecialBaseNotice(matchedBase || {
+    const baseSpec = resolveSpecialBaseNotice(matchedBase || {
       baseName: draft.value.baseName,
       displayBaseName: draft.value.displayBaseName
     })
+    const listings = Array.isArray(q?.listings) ? q.listings : []
+    const targetKeys = [...new Set([
+      draft.value.baseName,
+      draft.value.displayBaseName,
+      matchedBase?.name,
+      matchedBase?.displayName,
+      matchedBase?.sourceId,
+      baseSpec?.baseLabelCn,
+      ...(baseSpec?.keys || []),
+      ...(q?.specialBaseNotice?.keys || [])
+    ].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean))]
+    const typedListings = listings
+      .map((item) => String(item?.baseType || '').trim().toLowerCase())
+      .filter(Boolean)
+    if (typedListings.length > 0) {
+      const hasDifferentBase = typedListings.some((bt) => !targetKeys.some((k) => bt === k || bt.endsWith(` ${k}`)))
+      if (!hasDifferentBase) return null
+    }
+    if (q?.specialBaseNotice?.notice) return q.specialBaseNotice
+    return baseSpec
   })
 
   const marketVerdict = computed(() => computeMarketVsCraftVerdict({
@@ -2041,6 +2077,17 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         practicalRelaxation: res?.practicalRelaxation || null,
         specialBaseNotice: res?.specialBaseNotice || null,
         message: String(res?.message || '')
+      }
+      if (normalizedQuote.practicalRelaxation) {
+        const rel = normalizedQuote.practicalRelaxation
+        if (!rel.active) {
+          marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
+        } else {
+          marketPracticalMode.value = {
+            ignoreCrafted: (Number(rel.omittedCraftedCount) || 0) > 0,
+            ignoreEldritch: (Number(rel.omittedEldritchCount) || 0) > 0
+          }
+        }
       }
       marketQuote.value = normalizedQuote
       return normalizedQuote

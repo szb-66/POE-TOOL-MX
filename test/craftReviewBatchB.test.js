@@ -565,7 +565,12 @@ test('[P1-4] 智能实用比价（忽略工艺/古灵重查）与特殊功能底
       referenceDivine: payload.ignoreCraftedTargets ? 35 : null,
       referenceChaos: payload.ignoreCraftedTargets ? 8011.5 : null,
       dcRate: DC_RATE,
-      listings: [],
+      practicalRelaxation: payload.ignoreCraftedTargets
+        ? { active: true, ignoreCraftedTargets: true, ignoreEldritchTargets: false, omittedCraftedCount: 1, omittedEldritchCount: 0 }
+        : { active: false, ignoreCraftedTargets: false, ignoreEldritchTargets: false, omittedCraftedCount: 0, omittedEldritchCount: 0 },
+      listings: [
+        { baseType: 'Leather Belt', chaosValue: 8011.5, priceAmount: 35, priceCurrency: 'divine', currencyLabel: '神圣石', summaryLines: [] }
+      ],
       tradeUrl: ''
     }
   }
@@ -607,4 +612,336 @@ test('[P2-3] 超高操作耗时/低流动性提示：R1 攻城斧（2,817 颗精
   assert.ok(top.operationalFriction, 'R1 需约 2,817 颗精华点击，应透传 operationalFriction')
   assert.ok(top.operationalFriction.summary.includes('高操作量提示'))
   assert.ok(top.operationalFriction.maxClickVolume > 1000)
+})
+
+test('[RT-P1-1] 全目录含 negatedMatchers 词缀极性反译 0 例门禁（cnCatalog + intlCatalog）', () => {
+  const detectEnPol = (text) => {
+    const t = String(text || '').toLowerCase()
+    const pos = /\b(increased|more|faster|additional)\b/.test(t)
+    const neg = /\b(reduced|less|slower)\b/.test(t)
+    if (pos && !neg) return 'pos'
+    if (neg && !pos) return 'neg'
+    return null
+  }
+  const detectCnPol = (text) => {
+    const t = String(text || '')
+    const pos = /(提高|增加|加快|更快|额外|总增)/.test(t)
+    const neg = /(降低|减少|减慢|更慢|总降)/.test(t)
+    if (pos && !neg) return 'pos'
+    if (neg && !pos) return 'neg'
+    return null
+  }
+
+  const seenPatterns = new Set()
+  const cnFlipped = []
+  const intlFlipped = []
+
+  for (const stat of Object.values(cnCatalog.stats || {})) {
+    if (!stat?.negatedMatchers?.length) continue
+    const allMatchers = [...(stat.matchers || []), ...(stat.negatedMatchers || [])]
+    for (const m of allMatchers) {
+      const en = String(typeof m === 'string' ? m : (m?.string || '')).trim()
+      if (!en || /[\u3400-\u9fff]/u.test(en)) continue
+      const enPol = detectEnPol(en)
+      if (!enPol || seenPatterns.has(en)) continue
+      seenPatterns.add(en)
+      const sample = en.replace(/#/g, '10')
+      const outCn = translateAffixFallback(sample, { catalog: cnCatalog })
+      const outIntl = translateAffixFallback(sample, { catalog: intlCatalog })
+      const cnPol = detectCnPol(outCn)
+      const intlPol = detectCnPol(outIntl)
+      if (cnPol && cnPol !== enPol) cnFlipped.push({ sample, outCn })
+      if (intlPol && intlPol !== enPol) intlFlipped.push({ sample, outIntl })
+    }
+  }
+
+  assert.ok(seenPatterns.size > 3000, `应覆盖全量极性词缀（当前 ${seenPatterns.size} 条）`)
+  assert.equal(cnFlipped.length, 0, `cnCatalog 不应存在极性反译：${JSON.stringify(cnFlipped.slice(0, 5))}`)
+  assert.equal(intlFlipped.length, 0, `intlCatalog 不应存在极性反译：${JSON.stringify(intlFlipped.slice(0, 5))}`)
+
+  // 逐条核验红队点名的 8 条高频正反词缀
+  const exactChecks = [
+    ['15% increased Flask Charges used', /(提高|增加)/, /(降低|减少)/],
+    ['10% increased Elemental Resistances', /(提高|增加)/, /(降低|减少)/],
+    ['Socketed Gems have 10% reduced Reservation Efficiency', /(降低|减少)/, /(提高|增加)/],
+    ['10% reduced Totem Placement speed', /(降低|减少|减慢)/, /(提高|增加|加快)/],
+    ['Players have 10% more Area of Effect', /(总增|提高|增加|更多)/, /(总降|降低|减少|更少)/],
+    ['10% reduced Mana Burn rate', /(降低|减少|减慢)/, /(提高|增加|加快)/],
+    ['5% increased Action Speed', /(加快|提高|增加)/, /(减慢|降低|减少)/],
+    ['5% reduced Action Speed', /(减慢|降低|减少)/, /(加快|提高|增加)/]
+  ]
+  for (const [line, mustMatch, mustNotMatch] of exactChecks) {
+    for (const [label, cat] of [['cnCatalog', cnCatalog], ['intlCatalog', intlCatalog]]) {
+      const out = translateAffixFallback(line, { catalog: cat })
+      assert.match(out, mustMatch, `${label} 译文应保持正确极性: ${line} -> ${out}`)
+      assert.doesNotMatch(out, mustNotMatch, `${label} 译文不得出现相反极性: ${line} -> ${out}`)
+    }
+  }
+})
+
+test('[RT-P1-2] 前后端实用比价契约非 Mock 联调：纯自然目标（即使推荐路线含工艺收尾）绝不虚报已忽略工艺词缀', async (t) => {
+  const stygian = findBaseByName('Stygian Vise')
+  const quoteSvc = new CraftingMarketQuoteService({
+    getDataset: () => intlDataset,
+    getPriceCheckService: () => ({
+      quoteInstantMarket: async ({ exactBase }) => ({
+        ok: true,
+        quoteStatus: 'ok',
+        statusMode: 'instant',
+        exactBase,
+        league: 'Covens',
+        matchedTotal: 2,
+        referenceChaos: 457.8,
+        referenceDivine: 2,
+        dcRate: DC_RATE,
+        sampleCount: 2,
+        listings: [
+          { baseType: 'Stygian Vise', chaosValue: 457.8, priceAmount: 2, priceCurrency: 'divine', currencyLabel: '神圣石', summaryLines: [] }
+        ],
+        tradeUrl: 'https://www.pathofexile.com/trade/search/Covens/mock-rt-p1-2'
+      })
+    }),
+    getLeague: () => 'Covens',
+    getServer: () => ({ id: 'international' }),
+    minIntervalMs: 0
+  })
+
+  setActivePinia(createPinia())
+  const store = useCraftOptimizerStore()
+  const prevQuoteFn = electronApi.crafting.quoteOptimizerMarket
+  electronApi.crafting.quoteOptimizerMarket = (payload) => quoteSvc.quote(payload)
+  t.after(() => {
+    electronApi.crafting.quoteOptimizerMarket = prevQuoteFn
+  })
+
+  store.setBaseSelection({ id: stygian.id, name: 'Stygian Vise', displayName: '冥河腰带', itemClass: 'Belt' })
+  // 纯自然目标（无 crafted 目标），但模拟方案结果包含 bench finish 阶段
+  store.draft.explicitTargets = [
+    { id: 'n1', modifierId: 'goal:af136a5fe7568590', goalId: 'goal:af136a5fe7568590', minTierId: 'tier:ab1fbb7e3485b7b5', affixType: 'prefix', enabled: true, pinned: true },
+    { id: 'n2', modifierId: 'goal:2a1e8de1ef1756af', goalId: 'goal:2a1e8de1ef1756af', minTierId: 'tier:4dd1662dcbf3d220', affixType: 'suffix', enabled: true, pinned: true }
+  ]
+  store.result = {
+    valid: true,
+    plans: [{
+      id: 'plan-with-bench',
+      stages: [{ kind: 'finish', id: 'bench-finish', resources: [{ resourceId: 'currency:chaos', amount: 4 }] }]
+    }]
+  }
+
+  assert.equal(store.hasPracticalCraftedTargets, false, '纯自然目标不得因 topPlan 含工艺收尾而误判为可忽略工艺词缀')
+  assert.equal(store.canUsePracticalMarketCompare, false)
+
+  // 即便强制调用 quotePracticalMarket({ ignoreCrafted: true })，后端返回 omittedCraftedCount === 0 & active === false，前端不得虚报
+  await store.quotePracticalMarket({ ignoreCrafted: true, ignoreEldritch: false, exactBase: true })
+  assert.equal(store.marketQuote?.practicalRelaxation?.active, false)
+  assert.equal(store.marketQuote?.practicalRelaxation?.omittedCraftedCount, 0)
+  assert.equal(store.isPracticalMarketActive, false, '后端未实际忽略任何词缀时前端不得显示实用比价生效')
+  assert.equal(store.practicalSelfAddChaos, 0, '未实际忽略任何词缀时自补成本应为 0')
+
+  // 换成真实工艺目标后，前后端一致生效
+  store.draft.explicitTargets = [
+    ...store.draft.explicitTargets,
+    { id: 'c1', modifierId: 'goal:ed7fc33aab40f333', goalId: 'goal:ed7fc33aab40f333', minTierId: 'goal-tier:tier:4525bf03474cea76', affixType: 'suffix', isCraftedOnSource: true, enabled: true, pinned: true }
+  ]
+  assert.equal(store.hasPracticalCraftedTargets, true)
+  await store.quotePracticalMarket({ ignoreCrafted: true, ignoreEldritch: false, exactBase: true })
+  assert.equal(store.marketQuote?.practicalRelaxation?.active, true)
+  assert.equal(store.marketQuote?.practicalRelaxation?.omittedCraftedCount, 1)
+  assert.equal(store.isPracticalMarketActive, true)
+})
+
+test('[RT-P1-3] 匹配池模式同步支持 ignoreCraftedTargets: true：过滤可选工艺词并安全下调 optionalMinCount', () => {
+  const stygian = findBaseByName('Stygian Vise')
+  // 场景 A：后缀池 3 选 2（2 自然 + 1 工艺），忽略工艺后保留 2 个自然词且 minCount 从 2 降为 1
+  const synthA = synthesizeMarketQuoteRequest(intlDataset, {
+    baseId: stygian.id,
+    itemLevel: 86,
+    exactBase: true,
+    ignoreCraftedTargets: true,
+    explicitTargets: [
+      { modifierId: 'goal:af136a5fe7568590', goalId: 'goal:af136a5fe7568590', minTierId: 'tier:ab1fbb7e3485b7b5', affixType: 'prefix', pinned: true },
+      { modifierId: 'goal:2a1e8de1ef1756af', goalId: 'goal:2a1e8de1ef1756af', minTierId: 'tier:4dd1662dcbf3d220', affixType: 'suffix', poolId: 'pool-s', pinned: false },
+      { modifierId: 'goal:f60d9009d8df56ee', goalId: 'goal:f60d9009d8df56ee', minTierId: 'tier:74c2f92af60b835c', affixType: 'suffix', poolId: 'pool-s', pinned: false },
+      { modifierId: 'goal:ed7fc33aab40f333', goalId: 'goal:ed7fc33aab40f333', minTierId: 'goal-tier:tier:4525bf03474cea76', affixType: 'suffix', poolId: 'pool-s', pinned: false }
+    ],
+    targetPools: [
+      { id: 'pool-s', side: 'suffix', targetCount: 2 }
+    ]
+  })
+  assert.equal(synthA.ok, true)
+  assert.equal(synthA.practicalRelaxation?.active, true)
+  assert.equal(synthA.practicalRelaxation?.omittedCraftedCount, 1)
+  assert.equal(synthA.statCountGroups.length, 1, '剩余 2 个自然词应保留有效的 COUNT 查询组')
+  assert.equal(synthA.statCountGroups[0].side, 'suffix')
+  assert.equal(synthA.statCountGroups[0].entries.length, 2)
+  assert.equal(synthA.statCountGroups[0].minCount, 1, '剔除 1 条可选工艺词后 optionalMinCount 应从 2 下调为 1')
+  assert.ok(!synthA.itemText.includes('(crafted)'), '工艺词不应残留到 itemText 中')
+
+  // 场景 B：后缀池 2 选 1（1 自然 + 1 工艺），忽略工艺后 minCount 归零，不发送无效的 minCount=0 查询组
+  const synthB = synthesizeMarketQuoteRequest(intlDataset, {
+    baseId: stygian.id,
+    itemLevel: 86,
+    exactBase: true,
+    ignoreCraftedTargets: true,
+    explicitTargets: [
+      { modifierId: 'goal:af136a5fe7568590', goalId: 'goal:af136a5fe7568590', minTierId: 'tier:ab1fbb7e3485b7b5', affixType: 'prefix', pinned: true },
+      { modifierId: 'goal:2a1e8de1ef1756af', goalId: 'goal:2a1e8de1ef1756af', minTierId: 'tier:4dd1662dcbf3d220', affixType: 'suffix', poolId: 'pool-s', pinned: false },
+      { modifierId: 'goal:ed7fc33aab40f333', goalId: 'goal:ed7fc33aab40f333', minTierId: 'goal-tier:tier:4525bf03474cea76', affixType: 'suffix', poolId: 'pool-s', pinned: false }
+    ],
+    targetPools: [
+      { id: 'pool-s', side: 'suffix', targetCount: 1 }
+    ]
+  })
+  assert.equal(synthB.ok, true)
+  assert.equal(synthB.practicalRelaxation?.omittedCraftedCount, 1)
+  assert.equal((synthB.statCountGroups || []).length, 0, '下调归零后不得发送无效 COUNT 组')
+})
+
+test('[RT-P2-1] 特殊功能底材异底提示按真实返回挂单 baseType 判定：同底不误报、异底准确提示', async (t) => {
+  const stygian = findBaseByName('Stygian Vise')
+  const summary = computeInstantMarketQuoteSummary([
+    {
+      id: 'l-same',
+      listing: { price: { amount: 2, currency: 'divine' }, account: { name: 'seller-a' } },
+      item: { ilvl: 86, baseType: 'Stygian Vise', explicitMods: ['+110 to maximum Life'] }
+    },
+    {
+      id: 'l-other',
+      listing: { price: { amount: 1, currency: 'divine' }, account: { name: 'seller-b' } },
+      item: { ilvl: 86, baseType: 'Leather Belt', explicitMods: ['+110 to maximum Life'] }
+    }
+  ], { dcRate: DC_RATE, serverMode: 'international', catalog: intlCatalog })
+  assert.equal(summary.listings[0].baseType, 'Leather Belt')
+  assert.equal(summary.listings[1].baseType, 'Stygian Vise')
+
+  const makeSvc = (listings) => new CraftingMarketQuoteService({
+    getDataset: () => intlDataset,
+    getPriceCheckService: () => ({
+      quoteInstantMarket: async ({ exactBase }) => ({
+        ok: true,
+        quoteStatus: 'ok',
+        statusMode: 'instant',
+        exactBase,
+        league: 'Covens',
+        matchedTotal: listings.length,
+        referenceChaos: listings[0]?.chaosValue ?? null,
+        referenceDivine: listings[0] ? Number((listings[0].chaosValue / DC_RATE).toFixed(2)) : null,
+        dcRate: DC_RATE,
+        sampleCount: listings.length,
+        listings,
+        tradeUrl: 'https://www.pathofexile.com/trade/search/Covens/mock-base'
+      })
+    }),
+    getLeague: () => 'Covens',
+    getServer: () => ({ id: 'international' }),
+    minIntervalMs: 0
+  })
+
+  const targets = [
+    { modifierId: 'goal:af136a5fe7568590', goalId: 'goal:af136a5fe7568590', minTierId: 'tier:ab1fbb7e3485b7b5' }
+  ]
+
+  // 全部返回 Stygian Vise（即使 exactBase: false）：不误报异底提示
+  const sameBaseRes = await makeSvc([
+    { id: '1', baseType: 'Stygian Vise', chaosValue: 457.8, priceAmount: 2, priceCurrency: 'divine', currencyLabel: '神圣石', summaryLines: [] }
+  ]).quote({ baseId: stygian.id, itemLevel: 86, exactBase: false, explicitTargets: targets })
+  assert.equal(sameBaseRes.specialBaseNotice ?? null, null, '放宽搜索全部命中 Stygian Vise 时不得误报不含深渊插槽')
+
+  // 返回结果含 Leather Belt：正确提示异底材
+  const diffBaseRes = await makeSvc([
+    { id: '2', baseType: 'Leather Belt', chaosValue: 180, priceAmount: 0.79, priceCurrency: 'divine', currencyLabel: '神圣石', summaryLines: [] }
+  ]).quote({ baseId: stygian.id, itemLevel: 86, exactBase: false, explicitTargets: targets })
+  assert.ok(diffBaseRes.specialBaseNotice?.notice?.includes('深渊插槽'))
+
+  // Store 侧同步校验
+  setActivePinia(createPinia())
+  const store = useCraftOptimizerStore()
+  const prevQuoteFn = electronApi.crafting.quoteOptimizerMarket
+  t.after(() => {
+    electronApi.crafting.quoteOptimizerMarket = prevQuoteFn
+  })
+  store.setBaseSelection({ id: stygian.id, name: 'Stygian Vise', displayName: '冥河腰带', itemClass: 'Belt' })
+  store.draft.explicitTargets = [
+    { id: 't1', modifierId: 'goal:af136a5fe7568590', goalId: 'goal:af136a5fe7568590', minTierId: 'tier:ab1fbb7e3485b7b5', affixType: 'prefix', enabled: true, pinned: true }
+  ]
+
+  electronApi.crafting.quoteOptimizerMarket = async () => sameBaseRes
+  await store.quoteFinishedMarket({ exactBase: false })
+  assert.equal(store.specialBaseRelaxedNotice, null, 'Store 在全同底挂单下不得误报异底提示')
+
+  electronApi.crafting.quoteOptimizerMarket = async () => diffBaseRes
+  await store.quoteFinishedMarket({ exactBase: false })
+  assert.ok(store.specialBaseRelaxedNotice?.notice?.includes('深渊插槽'))
+})
+
+test('[RT-P2-2] 补齐涂油中文兜底（Allocates Beef）与通货缩写别名（exalt / div / c）', () => {
+  const beefCn = translateAffixFallback('Allocates Beef', { catalog: intlCatalog })
+  assert.ok(beefCn.startsWith('配置 '), `Allocates Beef 应译为 配置 <中文名>，实际: ${beefCn}`)
+  assert.ok(!/Beef/i.test(beefCn), `Allocates Beef 不得残留英文，实际: ${beefCn}`)
+  assert.match(beefCn, /[\u3400-\u9fff]{2,}/u)
+
+  const summary = computeInstantMarketQuoteSummary([
+    {
+      id: 'ex-1',
+      listing: { price: { amount: 5, currency: 'exalt' }, account: { name: 'seller-ex' } },
+      item: { ilvl: 84, baseType: 'Onyx Amulet', enchantMods: ['Allocates Beef'] }
+    },
+    {
+      id: 'div-1',
+      listing: { price: { amount: 2, currency: 'div' }, account: { name: 'seller-div' } },
+      item: { ilvl: 84, baseType: 'Onyx Amulet', explicitMods: ['+70 to maximum Life'] }
+    },
+    {
+      id: 'c-1',
+      listing: { price: { amount: 45, currency: 'c' }, account: { name: 'seller-c' } },
+      item: { ilvl: 84, baseType: 'Onyx Amulet', explicitMods: ['+70 to maximum Life'] }
+    }
+  ], {
+    dcRate: DC_RATE,
+    serverMode: 'international',
+    catalog: intlCatalog,
+    currencyLabels: { exalt: 'Exalted Orb', div: 'Divine Orb', c: 'Chaos Orb' }
+  })
+
+  const byId = new Map(summary.listings.map((item) => [item.id, item]))
+  assert.equal(byId.get('ex-1')?.currencyLabel, '崇高石', 'exalt 别名应汉化为 崇高石')
+  assert.equal(byId.get('div-1')?.currencyLabel, '神圣石', 'div 别名应汉化为 神圣石')
+  assert.equal(byId.get('c-1')?.currencyLabel, '混沌石', 'c 别名应汉化为 混沌石')
+  const enchantLine = byId.get('ex-1')?.summaryLines?.find((l) => l.startsWith('[附魔]')) || ''
+  assert.ok(enchantLine.includes('配置 ') && !/Beef/i.test(enchantLine), `附魔行应完全中文化: ${enchantLine}`)
+})
+
+test('[RT-P2-3] 重铸供体 joint-roll 透传 expectedAttempts（供 MC 自适应放宽迭代上限）', async () => {
+  const base = findBaseByName('Archon Kite Shield')
+  const variant = { kind: 'influenced', influences: ['shaper'], fracturedTierId: null, implicits: [] }
+  const targets = [
+    { modifierId: 'goal:113d632768d5d73f', goalId: 'goal:113d632768d5d73f', minTierId: 'tier:d91b5ea73f4699c6' },
+    { modifierId: 'goal:e18682ccad1f4d7c', goalId: 'goal:e18682ccad1f4d7c', minTierId: 'tier:2db52b70957a1b7b' },
+    { modifierId: 'goal:173a76f2964693e8', goalId: 'goal:173a76f2964693e8', minTierId: 'tier:fc4c7f0df2dec6fe' },
+    { modifierId: 'goal:824333fe445143a2', goalId: 'goal:824333fe445143a2', minTierId: 'tier:b085e608c94743e2' }
+  ]
+  const res = await optimizeFinishedEquipment(
+    { baseId: base.id, itemLevel: 86, variant, explicitTargets: targets },
+    intlDataset,
+    PRICE_MAP,
+    { dcRate: DC_RATE, includePolicy: true, maxPlans: 5 }
+  )
+  assert.equal(res.valid, true)
+  const recombPlans = res.plans.filter((p) => ['recombine-predictable', 'recombine-unpredictable'].includes(p.policy?.kind))
+  assert.ok(recombPlans.length >= 1, '应生成跨侧 2P+2S 重铸台路线')
+  const collectJointRollDonors = (pol, acc = []) => {
+    if (!pol || typeof pol !== 'object') return acc
+    if (pol.kind === 'joint-roll') acc.push(pol)
+    if (pol.prepA) collectJointRollDonors(pol.prepA, acc)
+    if (pol.prepB) collectJointRollDonors(pol.prepB, acc)
+    return acc
+  }
+  const jointRollDonors = recombPlans.flatMap((p) => collectJointRollDonors(p.policy))
+  assert.ok(jointRollDonors.length >= 1, '重铸台路线中应包含稀有 joint-roll 供体策略')
+  for (const pol of jointRollDonors) {
+    assert.ok(
+      Number.isFinite(pol.expectedAttempts) && pol.expectedAttempts > 0,
+      `重铸供体 joint-roll 必须透传 expectedAttempts > 0，实际: ${pol.expectedAttempts}`
+    )
+  }
 })

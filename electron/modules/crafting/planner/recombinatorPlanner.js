@@ -413,6 +413,7 @@ function evaluateDonorPrepOptions({
       policy: {
         kind: 'joint-roll',
         rollKind,
+        expectedAttempts: attempts,
         targetSpecs: specs,
         reqOpenP: 0,
         reqOpenS: 0,
@@ -539,6 +540,7 @@ function evaluateDonorPrepOptions({
         policy: {
           kind: 'joint-roll',
           rollKind: 'fossil',
+          expectedAttempts: attempts,
           fossilCombo: combo,
           targetSpecs: specs,
           reqOpenP: 0,
@@ -1831,6 +1833,7 @@ function evaluatePoolDonorPrepOptions({
       policy: {
         kind: 'joint-roll',
         rollKind,
+        expectedAttempts: attempts,
         targetSpecs: allSpecs,
         goalSpec: donorGoalSpec,
         reqOpenP: 0,

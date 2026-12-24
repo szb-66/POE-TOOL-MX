@@ -389,12 +389,14 @@ function convertQuoteCurrencyToChaos(amount, currency, dcRateValue) {
   const num = Number(amount)
   if (!(Number.isFinite(num) && num > 0)) return null
   const key = String(currency || '').trim().toLowerCase()
-  if (key === 'chaos') return num
-  if (key === 'divine') return dcRateValue > 0 ? num * dcRateValue : null
+  if (key === 'chaos' || key === 'c') return num
+  if (key === 'divine' || key === 'div') return dcRateValue > 0 ? num * dcRateValue : null
   if (key === 'alch' || key === 'alchemy') return num * 0.15
   if (key === 'alt' || key === 'alteration') return num * 0.1
   if (key === 'regal' || key === 'scour' || key === 'scouring' || key === 'blessed') return num * 0.5
-  if (key === 'exalted') return dcRateValue > 0 ? num * Math.min(25, Math.max(5, dcRateValue * 0.08)) : null
+  if (key === 'exalted' || key === 'exalt' || key === 'ex') {
+    return dcRateValue > 0 ? num * Math.min(25, Math.max(5, dcRateValue * 0.08)) : null
+  }
   return null
 }
 
@@ -623,15 +625,24 @@ export function extractQuoteListingSummaryLines(entry, localizerOrOptions = null
 
 const CN_QUOTE_CURRENCY_LABELS = Object.freeze({
   divine: '神圣石',
+  div: '神圣石',
   chaos: '混沌石',
+  c: '混沌石',
+  exalt: '崇高石',
   exalted: '崇高石',
+  ex: '崇高石',
   mirror: '卡兰德的魔镜',
+  mir: '卡兰德的魔镜',
   alch: '点金石',
   alchemy: '点金石',
   alt: '改造石',
   alteration: '改造石',
   annul: '剥离石',
+  aug: '增幅石',
+  augment: '增幅石',
+  transmute: '蜕变石',
   regal: '富豪石',
+  regret: '后悔石',
   scour: '重铸石',
   scouring: '重铸石',
   vaal: '瓦尔宝珠',
@@ -645,6 +656,14 @@ const CN_QUOTE_CURRENCY_LABELS = Object.freeze({
   chance: '机会石',
   ancient: '远古石',
   sacred: '崇神石',
+  horizon: '地平石',
+  harbinger: '先驱石',
+  binding: '束缚石',
+  instilling: '灌注石',
+  enkindling: '启明石',
+  bauble: '玻璃弹珠',
+  scrap: '护甲片',
+  whetstone: '磨刀石',
   'fracturing-orb': '破溃宝珠',
   'veiled-chaos-orb': '加密混沌石',
   'veiled-exalted-orb': '加密崇高石',
@@ -705,6 +724,7 @@ export function computeInstantMarketQuoteSummary(entries = [], {
 
     const indexedAt = String(entry?.listing?.indexed || '')
     const currencyLabel = resolveLocalizedQuoteCurrencyLabel(currency, currencyLabels, shouldLocalize)
+    const baseType = String(entry?.item?.baseType || entry?.item?.typeLine || '').trim()
 
     usableListings.push({
       id: String(entry?.id || ''),
@@ -714,6 +734,7 @@ export function computeInstantMarketQuoteSummary(entries = [], {
       amount,
       currency,
       currencyLabel,
+      baseType,
       accountName: sellerAccount,
       characterName: String(account.lastCharacterName || ''),
       seller: sellerKey,

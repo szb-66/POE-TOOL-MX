@@ -409,17 +409,22 @@ const practicalActionLabel = computed(() => {
 })
 
 const practicalActiveBadgeText = computed(() => {
-  const mode = optimizerStore.marketPracticalMode
-  if (mode.ignoreCrafted && mode.ignoreEldritch) return '实用比价 · 已忽略工艺与古灵'
-  if (mode.ignoreEldritch) return '实用比价 · 已忽略古灵隐式'
+  const rel = quote.value?.practicalRelaxation
+  const hasCraft = rel ? (Number(rel.omittedCraftedCount) || 0) > 0 : optimizerStore.marketPracticalMode.ignoreCrafted
+  const hasEld = rel ? (Number(rel.omittedEldritchCount) || 0) > 0 : optimizerStore.marketPracticalMode.ignoreEldritch
+  if (hasCraft && hasEld) return '实用比价 · 已忽略工艺与古灵'
+  if (hasEld) return '实用比价 · 已忽略古灵隐式'
   return '实用比价 · 已忽略工艺词缀'
 })
 
 const practicalSelfAddNote = computed(() => {
   if (!optimizerStore.isPracticalMarketActive) return ''
+  const rel = quote.value?.practicalRelaxation
+  const hasCraft = rel ? (Number(rel.omittedCraftedCount) || 0) > 0 : optimizerStore.marketPracticalMode.ignoreCrafted
+  const hasEld = rel ? (Number(rel.omittedEldritchCount) || 0) > 0 : optimizerStore.marketPracticalMode.ignoreEldritch
   const parts = []
-  if (optimizerStore.marketPracticalMode.ignoreCrafted) parts.push('工艺台词缀')
-  if (optimizerStore.marketPracticalMode.ignoreEldritch) parts.push('防具古灵隐式')
+  if (hasCraft) parts.push('工艺台词缀')
+  if (hasEld) parts.push('防具古灵隐式')
   if (!parts.length) return ''
   const addChaos = Number(optimizerStore.practicalSelfAddChaos) || 0
   const costText = addChaos > 0
