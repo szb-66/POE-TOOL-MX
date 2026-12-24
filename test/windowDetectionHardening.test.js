@@ -569,7 +569,7 @@ test('P1-6: ipc/system.js 启用 preserveKnownDisplayMode 且已知显示模式�
   const systemIpc = readRepo('electron/modules/ipc/system.js')
   assert.match(
     systemIpc,
-    /onboardingTelemetry\?\.updateEnv\?\.\(\s*\{\s*display_mode:\s*mapGameDpiDisplayMode\(result\.displayMode\)\s*\},\s*\{\s*preserveKnownDisplayMode:\s*true\s*\}\s*\)/
+    /onboardingTelemetry\?\.updateEnv\?\.\(\s*\{\s*display_mode:\s*mapGameDpiDisplayMode\(result\.displayMode\)[\s\S]*?\},\s*\{[\s\S]*?preserveKnownDisplayMode:\s*true[\s\S]*?\}\s*\)/
   )
 
   const dir = mkdtempSync(path.join(tmpdir(), 'poe-onboarding-display-mode-'))

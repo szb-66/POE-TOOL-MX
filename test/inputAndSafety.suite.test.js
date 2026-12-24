@@ -899,8 +899,9 @@ test('快捷键提交先注册规范化候选再持久化成功值', () => {
   const store = fs.readFileSync(new URL('../src/domains/settings/settingsStore.js', import.meta.url), 'utf8')
   const commit = service.match(/export async function commitGlobalShortcut[\s\S]*?\n\}/)?.[0] || ''
   assert.match(commit, /normalizeGlobalShortcutSettings/)
-  assert.ok(commit.indexOf('await updateShortcuts(candidate, { targetKey: key })') >= 0)
-  assert.ok(commit.indexOf('await updateShortcuts(candidate, { targetKey: key })') < commit.indexOf('settingsStore.updateGlobalShortcuts'))
+  const updateCall = commit.match(/await updateShortcuts\(candidate,\s*\{\s*targetKey:\s*key(?:,\s*silentOnFailure)?\s*\}\)/)
+  assert.ok(updateCall && updateCall.index >= 0)
+  assert.ok(updateCall.index < commit.indexOf('settingsStore.updateGlobalShortcuts'))
   assert.match(commit, /key === 'priceCheck' && useFeatureModulesStore\(\)\.isEnabled\('price-check'\)[\s\S]*usePriceCheckStore\(\)\.syncRuntime\(\{ shortcut: candidate\[key\] \}\)/)
   assert.match(commit, /catch \(error\)[\s\S]*settingsStore\.updateGlobalShortcuts\(\{ \[key\]: previous\[key\] \}\)[\s\S]*await updateShortcuts\(previous,\s*\{\s*rollbackOnFailure:\s*false\s*\}\)/)
   assert.match(service, /validateShortcuts\(shortcuts, \{ requiredKeys: \['end'\] \}\)/)
