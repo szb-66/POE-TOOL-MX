@@ -975,3 +975,169 @@ print(json.dumps({
   assert.deepEqual(result.zeroRun.keyDowns, [])
   assert.equal(result.zeroRun.progress, 100)
 })
+
+test('顶/底行（row=0/row=4）纵向格线自对齐与格芯内缩：4K/1080p 真实空背包抗偏移与外框侵入 0 误报，真实全品类物品 0 漏存且子网格复扫一致', () => {
+  const examplePath = fileURLToPath(new URL('../src/assets/images/title-calibration/inventory-grid-example.webp', import.meta.url))
+  const normalStashPath = fileURLToPath(new URL('./fixtures/stashPickup/normal-unsearched.jpg', import.meta.url))
+  const quadStashPath = fileURLToPath(new URL('./fixtures/stashPickup/quad-highlight.jpg', import.meta.url))
+
+  const result = runPython(`
+import importlib.util, json, sys, cv2
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+module.ensure_scan_vision_dependencies()
+np = module.np
+from slot_highlight_classifier import classify_empty_slots, load_classifier
+
+clf = load_classifier(${JSON.stringify(weightsPath)})
+
+class FrameShot:
+    def __init__(self, bgr):
+        h, w, _ = bgr.shape
+        self.width = w
+        self.height = h
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[:, :, :3] = bgr
+        bgra[:, :, 3] = 255
+        self.bgra = bgra.tobytes()
+
+def make_screen_from_image(full_bgr):
+    H, W = full_bgr.shape[:2]
+    class ImgScreen:
+        monitors = [{"left": 0, "top": 0, "width": W, "height": H}] * 2
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def grab(self, box):
+            l, t = int(box["left"]), int(box["top"])
+            w, h = int(box["width"]), int(box["height"])
+            crop = full_bgr[t:t + h, l:l + w]
+            return FrameShot(crop)
+    return ImgScreen()
+
+# 1. 真实 PoE 1 空背包实图（inventory-grid-example.webp），分别缩放到 4K (cell=99.4px) 与 1080p (cell=52.5px)
+ex = cv2.imdecode(np.fromfile(${JSON.stringify(examplePath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+scale4k = 99.4 / 36.5
+ex4k = cv2.resize(ex, (int(round(ex.shape[1] * scale4k)), int(round(ex.shape[0] * scale4k))), interpolation=cv2.INTER_CUBIC)
+L0, T0, R0, B0 = int(round(11 * scale4k)), int(round(194.5 * scale4k)), int(round(449 * scale4k)), int(round(377 * scale4k))
+
+scale1080 = 52.5 / 36.5
+ex1080 = cv2.resize(ex, (int(round(ex.shape[1] * scale1080)), int(round(ex.shape[0] * scale1080))), interpolation=cv2.INTER_AREA)
+L1, T1, R1, B1 = int(round(11 * scale1080)), int(round(194.5 * scale1080)), int(round(449 * scale1080)), int(round(377 * scale1080))
+
+def eval_empty_scenario(full_bgr, region_tuple):
+    l, t, r, b = region_tuple
+    module.mss_capture_context = lambda: make_screen_from_image(full_bgr)
+    empties, summary = module.classify_inventory_empty_slots({
+        "visual_occupancy_enabled": True,
+        "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98},
+        "inventory": {"region": {"left": l, "top": t, "right": r, "bottom": b}},
+    })
+    fp_by_row = [sum(1 for c in range(12) if (c, row) not in empties) for row in range(5)]
+    return {"fpByRow": fp_by_row, "totalEmpty": len(empties), "alignedBounds": summary.get("alignedBounds")}
+
+empty_cases = {
+    "4kExact": eval_empty_scenario(ex4k, (L0, T0, R0, B0)),
+    "4kDyPlus6": eval_empty_scenario(ex4k, (L0, T0 + 6, R0, B0 + 6)),
+    "4kDyMinus6": eval_empty_scenario(ex4k, (L0, T0 - 6, R0, B0 - 6)),
+    "4kDyPlus33": eval_empty_scenario(ex4k, (L0, T0 + 33, R0, B0 + 33)),
+    "4kDyMinus25": eval_empty_scenario(ex4k, (L0, T0 - 25, R0, B0 - 25)),
+    "4kOuterPad18": eval_empty_scenario(ex4k, (L0 - 12, T0 - 18, R0 + 12, B0 + 18)),
+    "4kStepHPlus6": eval_empty_scenario(ex4k, (L0, T0 - 15, R0, B0 + 15)),
+    "1080pDyPlus16": eval_empty_scenario(ex1080, (L1, T1 + 16, R1, B1 + 16)),
+    "1080pOuterPad10": eval_empty_scenario(ex1080, (L1, T1 - 10, R1, B1 + 10)),
+}
+
+# 2. 真实全品类物品零漏存压测（normal-unsearched 71件 + quad-highlight 547件）+ 将真实物品贴入空背包 row=0/row=4 验证偏移下仍零漏存且子网格一致
+stash_un = cv2.imdecode(np.fromfile(${JSON.stringify(normalStashPath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+stash_q = cv2.imdecode(np.fromfile(${JSON.stringify(quadStashPath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+p_un_base, _ = classify_empty_slots(stash_un, 12, 12, clf, empty_threshold=0.98, order="row-major", margin_ratio=0.08)
+occ_un = p_un_base[:, 2] < 0.5
+p_un_new, _ = classify_empty_slots(stash_un, 12, 12, clf, empty_threshold=0.98, order="row-major", margin_ratio=module.INVENTORY_EMPTY_MARGIN_RATIO)
+un_missed = int((p_un_new[occ_un, 2] >= 0.98).sum())
+
+p_q_base, _ = classify_empty_slots(stash_q, 24, 24, clf, empty_threshold=0.98, order="row-major", margin_ratio=0.08)
+occ_q = p_q_base[:, 2] < 0.5
+p_q_new, _ = classify_empty_slots(stash_q, 24, 24, clf, empty_threshold=0.98, order="row-major", margin_ratio=module.INVENTORY_EMPTY_MARGIN_RATIO)
+q_missed = int((p_q_new[occ_q, 2] >= 0.98).sum())
+
+# 在 4K 空背包的 row=0 (2,0)、row=1 (2,1) 与 row=4 (9,4) 放入真实仓库里的 1×1 物品，施加 +33px 偏移测试整盘与子网格一致性
+mixed = ex4k.copy()
+H_s, W_s = stash_un.shape[:2]
+real_item_patches = []
+for idx in range(144):
+    if occ_un[idx]:
+        r_s, c_s = divmod(idx, 12)
+        sx0, sy0, sx1, sy1 = int(round(c_s * W_s / 12)), int(round(r_s * H_s / 12)), int(round((c_s + 1) * W_s / 12)), int(round((r_s + 1) * H_s / 12))
+        real_item_patches.append(stash_un[sy0 + 4:sy1 - 4, sx0 + 4:sx1 - 4])
+        if len(real_item_patches) >= 4:
+            break
+
+placed_items = [(2, 0), (2, 1), (9, 4), (5, 2)]
+for (col, row), patch in zip(placed_items, real_item_patches):
+    cx0 = L0 + int(round(col * (R0 - L0) / 12.0)) + 5
+    cx1 = L0 + int(round((col + 1) * (R0 - L0) / 12.0)) - 5
+    cy0 = T0 + int(round(row * (B0 - T0) / 5.0)) + 5
+    cy1 = T0 + int(round((row + 1) * (B0 - T0) / 5.0)) - 5
+    mixed[cy0:cy1, cx0:cx1] = cv2.resize(patch, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
+
+module.mss_capture_context = lambda: make_screen_from_image(mixed)
+mixed_cfg = {
+    "visual_occupancy_enabled": True,
+    "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98},
+    "inventory": {"region": {"left": L0, "top": T0 + 33, "right": R0, "bottom": B0 + 33}},
+}
+mixed_empty, mixed_summary = module.classify_inventory_empty_slots(mixed_cfg)
+all60 = {(c, r) for c in range(12) for r in range(5)}
+mixed_detected_items = sorted([list(s) for s in (all60 - mixed_empty)])
+
+# 使用 alignedBounds 复扫局部子网格 [(2,0), (2,1), (3,0), (3,1)]：验证 (2,0)(2,1) 仍判非空，(3,0)(3,1) 判空
+sub_inv = dict(mixed_cfg["inventory"])
+sub_inv["_alignedBounds"] = mixed_summary.get("alignedBounds")
+sub_empty, sub_summary = module.classify_inventory_subgrid_empty_slots(
+    {**mixed_cfg, "inventory": sub_inv},
+    [(2, 0), (2, 1), (3, 0), (3, 1)],
+    threshold_override=0.98,
+)
+
+# 3. 合成平色帧与噪声帧必须返回 None（严禁误触发自对齐）
+flat_frame = np.full((260, 624, 3), 10, dtype=np.uint8)
+flat_frame[6:46, 110:150] = (70, 200, 240)
+rng = np.random.default_rng(7)
+noise_frame = rng.integers(0, 255, size=(500, 1200, 3), dtype=np.uint8)
+flat_aln = module._detect_inventory_vertical_alignment(flat_frame, 52.0)
+noise_aln = module._detect_inventory_vertical_alignment(noise_frame, 100.0)
+
+print(json.dumps({
+    "emptyCases": empty_cases,
+    "unOccupiedCount": int(occ_un.sum()),
+    "unMissed": un_missed,
+    "quadOccupiedCount": int(occ_q.sum()),
+    "quadMissed": q_missed,
+    "mixedDetectedItems": mixed_detected_items,
+    "mixedHasAlignedBounds": bool(mixed_summary.get("alignedBounds")),
+    "subEmpty": sorted([list(s) for s in sub_empty]),
+    "subMode": sub_summary.get("mode"),
+    "flatAln": flat_aln,
+    "noiseAln": noise_aln,
+}))
+`)
+
+  for (const [name, c] of Object.entries(result.emptyCases)) {
+    assert.deepEqual(c.fpByRow, [0, 0, 0, 0, 0], `${name} 各行（尤其 row=0 与 row=4）必须 0 误报`)
+    assert.equal(c.totalEmpty, 60, `${name} 应准确识别全部 60 个空格`)
+  }
+  assert.ok(result.emptyCases['4kDyPlus33'].alignedBounds, '偏移 +33px 应触发纵向格线自对齐')
+  assert.ok(result.emptyCases['4kOuterPad18'].alignedBounds, '外框多框 ±18px 应触发纵向格线自对齐')
+  assert.equal(result.unMissed, 0, `normal-unsearched ${result.unOccupiedCount} 件真实物品必须 0 漏存`)
+  assert.equal(result.quadMissed, 0, `quad-highlight ${result.quadOccupiedCount} 件真实物品必须 0 漏存`)
+  assert.equal(result.mixedHasAlignedBounds, true)
+  assert.deepEqual(result.mixedDetectedItems, [[2, 0], [2, 1], [5, 2], [9, 4]], '偏移 +33px 下 row=0 与 row=4 真实物品必须 100% 检出且其余 56 个空格 0 误报')
+  assert.equal(result.subMode, 'model')
+  assert.deepEqual(result.subEmpty, [[3, 0], [3, 1]], '子网格复扫必须与整盘预扫复用同一 alignedBounds 与内缩比例')
+  assert.equal(result.flatAln, null, '平色合成帧严禁误触发自对齐')
+  assert.equal(result.noiseAln, null, '随机噪声帧严禁误触发自对齐')
+})

@@ -706,8 +706,16 @@ def classify_grid(image, columns, rows, classifier, highlight_threshold=DEFAULT_
     return cells, candidates, uncertain
 
 
-def classify_empty_slots(image, columns, rows, classifier, empty_threshold=0.98, order="column-major"):
-    tiles = extract_grid_tiles(image, columns, rows, margin_ratio=0.08, order=order)
+def classify_empty_slots(
+    image,
+    columns,
+    rows,
+    classifier,
+    empty_threshold=0.98,
+    order="column-major",
+    margin_ratio=0.08,
+):
+    tiles = extract_grid_tiles(image, columns, rows, margin_ratio=margin_ratio, order=order)
     probabilities = classifier.predict_proba([tile["image"] for tile in tiles])
     if probabilities.shape != (columns * rows, len(LABELS)):
         raise RuntimeError("model-output-invalid")

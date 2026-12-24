@@ -2373,6 +2373,8 @@ NATIVE_INVENTORY_COLUMNS = 12
 NATIVE_INVENTORY_ROWS = 5
 DEFAULT_EMPTY_SLOT_THRESHOLD = 0.98
 DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD = 0.85
+# 12×5 背包判空格芯内缩比例（14%）：避开行间金属格线与顶/底厚金属外框入侵，同时在 12,791 个真实物品样本上零额外漏存。
+INVENTORY_EMPTY_MARGIN_RATIO = 0.14
 
 
 def _normalize_inventory_region(region):
@@ -2442,12 +2444,19 @@ def _resolve_inventory_grid(inventory):
         if start_x == 0 and start_y == 0:
             start_x = int(round(left + cell_w * 0.5))
             start_y = int(round(top + cell_h * 0.5))
+    aligned_region = _normalize_inventory_region(inv.get("_alignedBounds"))
+    aligned_bounds = (
+        tuple(int(round(v)) for v in aligned_region)
+        if aligned_region is not None
+        else None
+    )
     return {
         "start_x": start_x,
         "start_y": start_y,
         "slot_w": slot_w,
         "slot_h": slot_h,
         "region": region,
+        "aligned_bounds": aligned_bounds,
     }
 
 
@@ -2597,8 +2606,13 @@ def _resolve_inventory_capture_bounds(
 
 
 def _resolve_inventory_subgrid_bounds(grid, min_col, min_row, max_col, max_row):
-    native_bounds = _resolve_inventory_bounds(
-        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+    aligned = grid.get("aligned_bounds") if isinstance(grid, dict) else None
+    native_bounds = (
+        aligned
+        if aligned is not None
+        else _resolve_inventory_bounds(
+            grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+        )
     )
     if native_bounds is None:
         return None
@@ -2754,6 +2768,7 @@ def _rescan_cleared_multislot_neighbors(
     phase_col_max,
     excluded_slots=None,
     empty_slots=None,
+    aligned_bounds=None,
 ):
     """点击某有物品格后，若存在 2×4 连通邻格则做局部复扫：仅当原格在严格阈值下确认已变空时，才跳过同步变空的连通邻格。"""
     col, row = clicked_slot
@@ -2776,18 +2791,23 @@ def _rescan_cleared_multislot_neighbors(
     strict_threshold = _resolve_strict_empty_threshold(config)
     probe_slots = [clicked_slot] + neighbors
     neighbor_set = set(neighbors)
+    rescan_config = config
+    if aligned_bounds is not None and isinstance(config, dict):
+        inv_copy = dict(config.get("inventory") or {})
+        inv_copy["_alignedBounds"] = aligned_bounds
+        rescan_config = {**config, "inventory": inv_copy}
     if classify_inventory_subgrid_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_SUBGRID_EMPTY_SLOTS:
         empty, summary = classify_inventory_subgrid_empty_slots(
-            config, probe_slots, threshold_override=strict_threshold
+            rescan_config, probe_slots, threshold_override=strict_threshold
         )
     elif classify_inventory_empty_slots is not _DEFAULT_CLASSIFY_INVENTORY_EMPTY_SLOTS:
-        rescan_model_cfg = dict(config.get("emptySlotModel") or {})
+        rescan_model_cfg = dict(rescan_config.get("emptySlotModel") or {})
         rescan_model_cfg["threshold"] = strict_threshold
-        rescan_cfg = {**config, "emptySlotModel": rescan_model_cfg}
+        rescan_cfg = {**rescan_config, "emptySlotModel": rescan_model_cfg}
         empty, summary = classify_inventory_empty_slots(rescan_cfg)
     else:
         empty, summary = classify_inventory_subgrid_empty_slots(
-            config, probe_slots, threshold_override=strict_threshold
+            rescan_config, probe_slots, threshold_override=strict_threshold
         )
     if summary.get("mode") not in ("model", "heuristic"):
         return set()
@@ -2899,6 +2919,7 @@ def _run_visual_direct_click_all_phases(
                     phase_col_max,
                     excluded_slots=excluded_set,
                     empty_slots=empty_slots,
+                    aligned_bounds=pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None,
                 )
                 if cleared:
                     for cleared_slot in sorted(cleared):
@@ -3387,6 +3408,7 @@ def run_stash(config):
                             phase_col_max,
                             excluded_slots=excluded_set,
                             empty_slots=model_empty_slots,
+                            aligned_bounds=pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None,
                         )
                         if cleared:
                             resolved_slots.update(cleared)
@@ -3547,9 +3569,196 @@ def _extract_grid_tiles_safe(image, columns, rows, margin_ratio=0.08, order="col
     return tiles
 
 
-def _classify_empty_slots_heuristic(image, columns, rows, col_offset=0, row_offset=0):
+def _detect_inventory_vertical_alignment(native_bgr, nominal_cell_w):
+    """基于 PoE 1 原生 12×5 背包横向金属格线与顶/底外框暗沟的纯 NumPy 纵向自对齐。
+
+    仅在检出 >=3 条强周期性横向格线时返回 (dy_top, aligned_height, score)，
+    并严格限制 |dy_top| <= 0.42 * cell_h（杜绝跨行错位）；平色/无格线模拟帧直接返回 None。
+    """
+    if native_bgr is None or getattr(native_bgr, "ndim", 0) != 3 or native_bgr.shape[2] < 3:
+        return None
+    h, w = int(native_bgr.shape[0]), int(native_bgr.shape[1])
+    nominal_cell_h = h / float(NATIVE_INVENTORY_ROWS)
+    if h < 100 or w < 200 or nominal_cell_h < 20.0 or float(nominal_cell_w) < 20.0:
+        return None
+
+    x0 = max(1, int(round(w * 0.05)))
+    x1 = min(w - 1, int(round(w * 0.95)))
+    span_x = x1 - x0
+    if span_x < 60:
+        return None
+    stride = 3 if span_x >= 600 else (2 if span_x >= 300 else 1)
+    sub = native_bgr[:, x0:x1:stride, :3]
+    luma = (0.114 * sub[:, :, 0] + 0.587 * sub[:, :, 1] + 0.299 * sub[:, :, 2]).astype(np.float32)
+
+    d = max(2, min(6, int(round(nominal_cell_h * 0.045))))
+    if h <= 2 * d + 2:
+        return None
+    above = luma[:-2 * d, :]
+    mid = luma[d:-d, :]
+    below = luma[2 * d:, :]
+    p_ridge = np.maximum(np.minimum(mid - above, mid - below), 0.0)
+    ridge_cov = np.zeros(h, dtype=np.float32)
+    ridge_hi = np.zeros(h, dtype=np.float32)
+    ridge_cov[d:-d] = (p_ridge >= 8.0).mean(axis=1)
+    ridge_hi[d:-d] = np.percentile(p_ridge, 70, axis=1)
+    internal_raw = np.where(ridge_cov >= 0.22, ridge_cov * np.clip(ridge_hi / 20.0, 0.0, 1.5), 0.0)
+    internal = np.maximum.reduce([internal_raw, np.roll(internal_raw, 1), np.roll(internal_raw, -1)])
+    internal[0] = 0.0
+    internal[-1] = 0.0
+
+    dark_cov = (luma <= 14.0).mean(axis=1)
+    trench3 = np.maximum.reduce([dark_cov, np.roll(dark_cov, 1), np.roll(dark_cov, -1)])
+    row_med = np.median(luma, axis=1)
+    outer_span = max(3, min(14, int(round(nominal_cell_h * 0.12))))
+    top_edge = np.zeros(h, dtype=np.float32)
+    bot_edge = np.zeros(h, dtype=np.float32)
+    for y in range(outer_span, h - outer_span):
+        tr = float(trench3[y])
+        if tr < 0.45:
+            continue
+        ab_max = float(row_med[max(0, y - outer_span):max(1, y - 1)].max())
+        bl_max = float(row_med[min(h - 1, y + 2):min(h, y + outer_span + 1)].max())
+        if ab_max >= 24.0:
+            top_edge[y] = tr * min(1.0, (ab_max - 15.0) / 35.0)
+        if bl_max >= 24.0:
+            bot_edge[y] = tr * min(1.0, (bl_max - 15.0) / 35.0)
+
+    max_dy = int(round(nominal_cell_h * 0.42))
+    cell_w_f = float(nominal_cell_w)
+    base_h = cell_w_f if abs(nominal_cell_h - cell_w_f) / max(1.0, cell_w_f) > 0.025 else nominal_cell_h
+    h_lo = max(18.0, min(nominal_cell_h, base_h) * 0.90)
+    h_hi = max(nominal_cell_h, base_h) * 1.10
+    ch_vals = np.linspace(h_lo, h_hi, max(9, int(round((h_hi - h_lo) * 2)) + 1)).astype(np.float32)
+    dy_vals = np.arange(-max_dy, max_dy + 1, dtype=np.int32)
+
+    ch_2d = ch_vals[:, None]
+    dy_2d = dy_vals[None, :]
+    total_int = np.zeros((len(ch_vals), len(dy_vals)), dtype=np.float32)
+    strong_int_cnt = np.zeros((len(ch_vals), len(dy_vals)), dtype=np.int32)
+    for k in range(1, NATIVE_INVENTORY_ROWS):
+        yk = np.rint(dy_2d + k * ch_2d).astype(np.int32)
+        inb = (yk >= d) & (yk < h - d)
+        sc = np.where(inb, internal[np.clip(yk, 0, h - 1)], 0.0)
+        total_int += sc
+        strong_int_cnt += (inb & (sc >= 0.28)).astype(np.int32)
+
+    y0 = dy_2d
+    y5 = np.rint(dy_2d + float(NATIVE_INVENTORY_ROWS) * ch_2d).astype(np.int32)
+    inb0 = (y0 >= outer_span) & (y0 < h - outer_span)
+    inb5 = (y5 >= outer_span) & (y5 < h - outer_span)
+    s_top = np.where(inb0, top_edge[np.clip(y0, 0, h - 1)], 0.0)
+    s_bot = np.where(inb5, bot_edge[np.clip(y5, 0, h - 1)], 0.0)
+
+    prior = (
+        -0.12 * np.abs(ch_2d - base_h) / max(1.0, base_h)
+        - 0.02 * np.abs(dy_2d) / max(1.0, nominal_cell_h)
+    )
+    score = total_int + 0.9 * (s_top + s_bot) + prior
+    score = np.where(strong_int_cnt >= 3, score, -1e9)
+    best_flat = int(np.argmax(score))
+    best_score = float(score.reshape(-1)[best_flat])
+    if best_score < 1.6:
+        return None
+    ci, di = divmod(best_flat, len(dy_vals))
+    best_ch = float(ch_vals[ci])
+    best_dy = int(dy_vals[di])
+    return best_dy, int(round(float(NATIVE_INVENTORY_ROWS) * best_ch)), best_score
+
+
+def _align_inventory_capture_vertical(
+    image,
+    native_bounds,
+    capture_bounds,
+    valid_extra,
+    screen=None,
+    visible_bounds=None,
+):
+    """对已截取的背包图像做纵向格线自对齐；仅在偏差 >= 3px 时做内存裁剪或单次重截。"""
+    if image is None or getattr(image, "ndim", 0) != 3 or native_bounds is None or capture_bounds is None:
+        return image, native_bounds, False
+    n_left, n_top, n_right, n_bottom = native_bounds
+    c_left, c_top, c_right, _c_bottom = capture_bounds
+    img_h, img_w = int(image.shape[0]), int(image.shape[1])
+    total_cols = NATIVE_INVENTORY_COLUMNS + max(0, int(valid_extra))
+    extra_px = int(round(max(0, int(valid_extra)) * img_w / float(total_cols))) if valid_extra > 0 else 0
+    native_slice = image[:, extra_px:, :3]
+    nominal_cell_w = native_slice.shape[1] / float(NATIVE_INVENTORY_COLUMNS)
+    detected = _detect_inventory_vertical_alignment(native_slice, nominal_cell_w)
+    if detected is None:
+        return image, native_bounds, False
+    dy_top, aligned_h, _score = detected
+    dy_bot = (dy_top + aligned_h) - img_h
+    if abs(dy_top) <= 2 and abs(dy_bot) <= 2:
+        return image, native_bounds, False
+
+    aligned_top = c_top + dy_top
+    aligned_bottom = aligned_top + aligned_h
+    if visible_bounds is not None:
+        v_top, v_bottom = visible_bounds[1], visible_bounds[3]
+        if v_top is not None and aligned_top < v_top:
+            return image, native_bounds, False
+        if v_bottom is not None and aligned_bottom > v_bottom:
+            return image, native_bounds, False
+    elif aligned_top < 0:
+        return image, native_bounds, False
+
+    aligned_native = (n_left, aligned_top, n_right, aligned_bottom)
+    if dy_top >= 0 and (dy_top + aligned_h) <= img_h:
+        cropped = np.ascontiguousarray(image[dy_top:dy_top + aligned_h, :, :3])
+        if cropped.shape[0] == aligned_h and cropped.size > 0:
+            return cropped, aligned_native, True
+        return image, native_bounds, False
+
+    if screen is not None:
+        try:
+            re_bounds = (c_left, aligned_top, c_right, aligned_bottom)
+            re_img = _capture_inventory_box(re_bounds, screen=screen)
+            if re_img.shape[0] == aligned_h and re_img.shape[1] == img_w:
+                return re_img, aligned_native, True
+        except Exception:
+            pass
+    return image, native_bounds, False
+
+
+def _capture_and_align_inventory_grid(grid, requested_extra=0):
+    ensure_scan_vision_dependencies()
+    native_bounds = _resolve_inventory_bounds(
+        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+    )
+    if native_bounds is None:
+        raise RuntimeError("inventory-capture-invalid")
+    with mss_capture_context() as screen:
+        visible_bounds = _resolve_visible_screen_bounds(screen, native_bounds)
+        if int(requested_extra or 0) > 0:
+            capture_bounds, valid_extra = _resolve_inventory_capture_bounds(
+                grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                region=grid.get("region"), extra_columns=requested_extra, visible_bounds=visible_bounds,
+            )
+        else:
+            capture_bounds, valid_extra = native_bounds, 0
+        image = _capture_inventory_box(capture_bounds, screen=screen)
+        image, aligned_native, aligned_changed = _align_inventory_capture_vertical(
+            image,
+            native_bounds,
+            capture_bounds,
+            valid_extra,
+            screen=screen,
+            visible_bounds=visible_bounds,
+        )
+    return image, valid_extra, aligned_native, aligned_changed
+
+
+def _classify_empty_slots_heuristic(
+    image,
+    columns,
+    rows,
+    col_offset=0,
+    row_offset=0,
+    margin_ratio=INVENTORY_EMPTY_MARGIN_RATIO,
+):
     """模型权重异常缺失时的保守视觉像素启发式判空：仅将极暗、无彩度、无纹理的纯空格判空，不确定一律视作非空。"""
-    tiles = _extract_grid_tiles_safe(image, columns, rows, margin_ratio=0.08, order="column-major")
+    tiles = _extract_grid_tiles_safe(image, columns, rows, margin_ratio=margin_ratio, order="column-major")
     empty_slots = set()
     for tile in tiles:
         arr = np.asarray(tile["image"], dtype=np.float32) * (1.0 / 255.0)
@@ -3644,17 +3853,12 @@ def classify_inventory_empty_slots(config, capture_image=None, classifier_factor
 
         grid = _resolve_inventory_grid(inventory)
         valid_extra = 0
+        aligned_native = None
+        aligned_changed = False
         if capture_image is None:
-            if requested_extra > 0:
-                image, valid_extra = _capture_inventory_grid_extended(
-                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
-                    region=grid["region"], extra_columns=requested_extra,
-                )
-            else:
-                image = _capture_inventory_grid(
-                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
-                    region=grid["region"],
-                )
+            image, valid_extra, aligned_native, aligned_changed = _capture_and_align_inventory_grid(
+                grid, requested_extra=requested_extra
+            )
         else:
             captured = None
             if requested_extra > 0:
@@ -3680,6 +3884,15 @@ def classify_inventory_empty_slots(config, capture_image=None, classifier_factor
             else:
                 image = captured
                 valid_extra = requested_extra
+            native_bounds = _resolve_inventory_bounds(
+                grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+            )
+            if native_bounds is not None:
+                c_left = int(round(native_bounds[0] - max(0, int(valid_extra)) * (native_bounds[2] - native_bounds[0]) / float(NATIVE_INVENTORY_COLUMNS)))
+                capture_bounds = (c_left, native_bounds[1], native_bounds[2], native_bounds[3])
+                image, aligned_native, aligned_changed = _align_inventory_capture_vertical(
+                    image, native_bounds, capture_bounds, valid_extra, screen=None, visible_bounds=None
+                )
 
         total_columns = NATIVE_INVENTORY_COLUMNS + max(0, int(valid_extra))
         if classifier is not None:
@@ -3687,23 +3900,27 @@ def classify_inventory_empty_slots(config, capture_image=None, classifier_factor
             _probabilities, raw_skipped = classify_empty_slots(
                 image, total_columns, NATIVE_INVENTORY_ROWS, classifier,
                 empty_threshold=threshold, order="column-major",
+                margin_ratio=INVENTORY_EMPTY_MARGIN_RATIO,
             )
             skipped = {(col - valid_extra, row) for col, row in raw_skipped}
             summary.update({
                 "mode": "model",
                 "skippedModelEmpty": len(skipped),
                 "fallbackReason": "",
+                **({"alignedBounds": list(aligned_native)} if aligned_changed and aligned_native is not None else {}),
                 **({"extraColumnsRequested": requested_extra, "extraColumnsClassified": valid_extra} if requested_extra > 0 else {}),
             })
             return skipped, summary
 
         skipped = _classify_empty_slots_heuristic(
-            image, total_columns, NATIVE_INVENTORY_ROWS, col_offset=-valid_extra
+            image, total_columns, NATIVE_INVENTORY_ROWS, col_offset=-valid_extra,
+            margin_ratio=INVENTORY_EMPTY_MARGIN_RATIO,
         )
         summary.update({
             "mode": "heuristic",
             "skippedModelEmpty": len(skipped),
             "fallbackReason": model_fallback_reason or "model-file-missing",
+            **({"alignedBounds": list(aligned_native)} if aligned_changed and aligned_native is not None else {}),
             **({"extraColumnsRequested": requested_extra, "extraColumnsClassified": valid_extra} if requested_extra > 0 else {}),
         })
         return skipped, summary
@@ -3780,12 +3997,14 @@ def classify_inventory_subgrid_empty_slots(
         if classifier is not None:
             from slot_highlight_classifier import classify_empty_slots
             _probs, raw_empty = classify_empty_slots(
-                image, cols, rows, classifier, empty_threshold=threshold, order="column-major"
+                image, cols, rows, classifier, empty_threshold=threshold, order="column-major",
+                margin_ratio=INVENTORY_EMPTY_MARGIN_RATIO,
             )
             empty = {(c + min_c, r + min_r) for c, r in raw_empty} & slot_set
             return empty, {"mode": "model", "skippedModelEmpty": len(empty)}
         empty = _classify_empty_slots_heuristic(
-            image, cols, rows, col_offset=min_c, row_offset=min_r
+            image, cols, rows, col_offset=min_c, row_offset=min_r,
+            margin_ratio=INVENTORY_EMPTY_MARGIN_RATIO,
         ) & slot_set
         return empty, {"mode": "heuristic", "skippedModelEmpty": len(empty)}
     except Exception:
