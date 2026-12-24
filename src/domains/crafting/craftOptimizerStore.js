@@ -138,6 +138,29 @@ function formatPlanErrors(errors) {
     .join('；')
 }
 
+export function extractMissingPriceLabels(unpriced = []) {
+  if (!Array.isArray(unpriced) || !unpriced.length) return []
+  const seen = new Set()
+  const out = []
+  for (const entry of unpriced) {
+    if (typeof entry === 'string') {
+      const label = entry.trim()
+      if (label && !seen.has(label)) { seen.add(label); out.push(label) }
+      continue
+    }
+    if (Array.isArray(entry?.missingPrices) && entry.missingPrices.length) {
+      for (const m of entry.missingPrices) {
+        const label = String(m?.resourceName || m?.resourceId || '').trim()
+        if (label && !seen.has(label)) { seen.add(label); out.push(label) }
+      }
+      continue
+    }
+    const fallback = String(entry?.resourceName || entry?.name || entry?.candidateId || '').trim()
+    if (fallback && !seen.has(fallback)) { seen.add(fallback); out.push(fallback) }
+  }
+  return out
+}
+
 export function normalizeParsedTargetDraft(rawDraft = {}, sourceRawText = '') {
   const unwrapped = unwrapPayload(rawDraft) || {}
   const rawVariant = unwrapped.variant && typeof unwrapped.variant === 'object' ? unwrapped.variant : {}
@@ -268,12 +291,61 @@ export function buildBaseCostOverridesChaos({
   }
 }
 
-export function computeMarketVsCraftVerdict({ marketQuote = null, topPlan = null, dcRate = DEFAULT_DC_RATE } = {}) {
+export function computeMarketVsCraftVerdict({
+  marketQuote = null,
+  topPlan = null,
+  dcRate = DEFAULT_DC_RATE,
+  planStatus = 'idle',
+  planError = '',
+  missingPriceLabels = []
+} = {}) {
   const effectiveRate = Number(marketQuote?.dcRate) > 0
     ? Number(marketQuote.dcRate)
     : (Number(dcRate) > 0 ? Number(dcRate) : DEFAULT_DC_RATE)
 
   if (!topPlan || !Number.isFinite(Number(topPlan.expectedChaos))) {
+    if (planStatus === 'error') {
+      return {
+        kind: 'plan_error',
+        tone: 'danger',
+        badge: '试算受阻',
+        title: planError || '当前配置无法完成最优路径试算',
+        summary: '请检查底材物品等级、目标词缀 T 级门槛或起手变体约束后重新试算。',
+        deltaChaos: null,
+        deltaPercent: null,
+        p90ToMarketRatio: null,
+        showBreakEvenFallback: false
+      }
+    }
+    if (planStatus === 'unpriced') {
+      const preview = Array.isArray(missingPriceLabels) && missingPriceLabels.length
+        ? missingPriceLabels.slice(0, 5).join('、')
+        : '关键做装耗材'
+      return {
+        kind: 'plan_unpriced',
+        tone: 'warning',
+        badge: '耗材缺价',
+        title: `缺少关键耗材行情（${preview}），暂无法计算自制成本`,
+        summary: '请在「行情与覆盖」中刷新最新耗材行情或手动补充缺失单价后，系统将自动重新试算最优做装路径。',
+        deltaChaos: null,
+        deltaPercent: null,
+        p90ToMarketRatio: null,
+        showBreakEvenFallback: false
+      }
+    }
+    if (planStatus === 'empty') {
+      return {
+        kind: 'plan_empty',
+        tone: 'warning',
+        badge: '暂无可行路线',
+        title: '当前目标词缀与约束下未找到可行做装路线',
+        summary: '可尝试切换「自动寻优最佳破裂/起手变体」、适度放宽部分词缀最低 T 级门槛或取消勾选非核心词缀后重新试算。',
+        deltaChaos: null,
+        deltaPercent: null,
+        p90ToMarketRatio: null,
+        showBreakEvenFallback: false
+      }
+    }
     return {
       kind: 'pending',
       tone: 'info',
@@ -667,11 +739,26 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const selectedPlan = computed(() => (
     plans.value.find((p) => p.candidateId === selectedCandidateId.value) || topPlan.value
   ))
+  const planMissingPriceLabels = computed(() => extractMissingPriceLabels(planResult.value?.unpriced))
+  const planStatus = computed(() => {
+    if (planRunning.value) return 'running'
+    if (planError.value) return 'error'
+    if (plans.value.length > 0) return 'ready'
+    if (planResult.value) {
+      if (planResult.value.valid === false) return 'error'
+      if (planMissingPriceLabels.value.length > 0) return 'unpriced'
+      return 'empty'
+    }
+    return 'idle'
+  })
 
   const marketVerdict = computed(() => computeMarketVsCraftVerdict({
     marketQuote: marketQuote.value,
     topPlan: topPlan.value,
-    dcRate: dcRate.value
+    dcRate: dcRate.value,
+    planStatus: planStatus.value,
+    planError: planError.value,
+    missingPriceLabels: planMissingPriceLabels.value
   }))
 
   const overrideCount = computed(() => Object.keys(priceSnapshot.value?.overrides || {}).length)
@@ -694,8 +781,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       if (message.result) {
         planResult.value = message.result
         planPhase.value = message.result.phase || 'quick'
-        if (message.result.valid === false && Array.isArray(message.result.errors) && message.result.errors.length) {
-          planError.value = formatPlanErrors(message.result.errors)
+        if (message.result.valid === false) {
+          planError.value = formatPlanErrors(message.result.errors) || '当前目标配置未通过校验，无法生成做装路径'
         }
         syncSelectedCandidate(message.result.plans)
       }
@@ -708,8 +795,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       if (message.result) {
         planResult.value = message.result
         planPhase.value = message.result.phase || 'refined'
-        if (message.result.valid === false && Array.isArray(message.result.errors) && message.result.errors.length) {
-          planError.value = formatPlanErrors(message.result.errors)
+        if (message.result.valid === false) {
+          planError.value = formatPlanErrors(message.result.errors) || '当前目标配置未通过校验，无法生成做装路径'
         }
         syncSelectedCandidate(message.result.plans)
       }
@@ -919,6 +1006,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       marketQuote.value = null
       marketError.value = ''
       planResult.value = null
+      planPhase.value = ''
       planError.value = ''
       selectedCandidateId.value = ''
       isDirty.value = true
@@ -958,6 +1046,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     customInfluencedByInfluence.value = {}
     customDonorByTierId.value = {}
     planResult.value = null
+    planPhase.value = ''
     planError.value = ''
     selectedCandidateId.value = ''
     marketExactBase.value = true
@@ -1350,6 +1439,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     plans,
     topPlan,
     selectedPlan,
+    planMissingPriceLabels,
+    planStatus,
     marketVerdict,
     overrideCount,
     initializeOptimizer,

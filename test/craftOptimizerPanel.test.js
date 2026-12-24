@@ -1172,3 +1172,106 @@ test('实机回归（Item 447/448/449/450）：默认浏览器安全外链校验
     '6 米范围内每有一个敌人，移动速度提高 5%，最多提高上限为 50%'
   )
 })
+
+test('CraftOptimalPathCards / useCraftOptimizerStore 严禁在 plans 为空或报错时显示绿色「精算已收敛」与初始引导空态', async (t) => {
+  withStorage(t)
+  setActivePinia(createPinia())
+
+  let planListener = null
+  withCraftingApi(t, {
+    parseOptimizerTarget: async () => sampleParsedDraft(),
+    startPlan: async () => ({ taskId: 'diag-task-1' }),
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: (cb) => { planListener = cb; return () => { planListener = null } },
+    quoteOptimizerMarket: async () => ({ ok: true, quoteStatus: 'empty', exactBase: true, matchedTotal: 0, listings: [] })
+  })
+
+  const store = useCraftOptimizerStore()
+  assert.equal(store.planStatus, 'idle')
+
+  await store.parseTargetFromText('稀 有 度: 稀有\n亵渎法杖', { autoRun: true })
+  assert.equal(store.planStatus, 'running')
+
+  // 场景 1：全部候选因耗材缺价进入 unpriced，plans 为空
+  planListener?.({
+    type: 'complete',
+    taskId: 'diag-task-1',
+    result: {
+      valid: true,
+      phase: 'refined',
+      candidatesEvaluated: 0,
+      plans: [],
+      unpriced: [
+        { candidateId: 'c1', name: '锁前加密混沌', missingPrices: [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石' }] }
+      ]
+    }
+  })
+  assert.equal(store.planStatus, 'unpriced')
+  assert.deepEqual(store.planMissingPriceLabels, ['加密混沌石'])
+  assert.equal(store.marketVerdict.kind, 'plan_unpriced')
+  assert.equal(store.marketVerdict.badge, '耗材缺价')
+
+  // 场景 2：无报错且无缺价但 0 路线（empty）
+  await store.startPlanCalculation()
+  planListener?.({
+    type: 'complete',
+    taskId: 'diag-task-1',
+    result: {
+      valid: true,
+      phase: 'refined',
+      candidatesEvaluated: 0,
+      plans: [],
+      unpriced: []
+    }
+  })
+  assert.equal(store.planStatus, 'empty')
+  assert.equal(store.marketVerdict.kind, 'plan_empty')
+  assert.equal(store.marketVerdict.badge, '暂无可行路线')
+
+  // 场景 3：校验失败（如物等不足）
+  await store.startPlanCalculation()
+  planListener?.({
+    type: 'complete',
+    taskId: 'diag-task-1',
+    result: {
+      valid: false,
+      phase: 'validation',
+      errors: [{ code: 'tier_unavailable', message: '目标词缀至少需要物品等级 86' }],
+      plans: [],
+      unpriced: []
+    }
+  })
+  assert.equal(store.planStatus, 'error')
+  assert.match(store.planError, /物品等级 86/)
+  assert.equal(store.marketVerdict.kind, 'plan_error')
+  assert.equal(store.marketVerdict.badge, '试算受阻')
+
+  // 场景 4：正常产出路线 -> ready
+  await store.startPlanCalculation()
+  planListener?.({
+    type: 'complete',
+    taskId: 'diag-task-1',
+    result: {
+      valid: true,
+      phase: 'refined',
+      candidatesEvaluated: 51,
+      plans: [{ candidateId: 'ok-1', rank: 1, expectedChaos: 17657, p50Chaos: 15500, p90Chaos: 29000, stages: [], shoppingList: [] }],
+      unpriced: []
+    }
+  })
+  assert.equal(store.planStatus, 'ready')
+
+  // 源码级守护：CraftOptimalPathCards.vue 的状态徽章必须基于 statusBadge/planStatus，且区分 error/unpriced/empty 空态
+  const cardsSrc = readFileSync(new URL('../src/domains/crafting/components/CraftOptimalPathCards.vue', import.meta.url), 'utf8')
+  assert.match(cardsSrc, /v-if="statusBadge"/, '顶部状态徽章必须通过 statusBadge 精准控制')
+  assert.match(cardsSrc, /planStatus === 'unpriced'/, '必须渲染缺价专属提示卡片与补价入口')
+  assert.match(cardsSrc, /planStatus === 'empty'/, '必须渲染无可行路线提示卡片，严禁落回初始点击引导文案')
+  assert.match(cardsSrc, /planStatus === 'error'/, '必须渲染试算受阻提示卡片')
+  assert.match(cardsSrc, /open-price-drawer/, '缺价态应支持一键打开行情与覆盖抽屉')
+
+  const compareSrc = readFileSync(new URL('../src/domains/crafting/components/CraftMarketCompareCard.vue', import.meta.url), 'utf8')
+  assert.match(compareSrc, /planStatus === 'unpriced'/, '成本分布面板必须区分缺价态与未试算态')
+  assert.match(compareSrc, /planStatus === 'empty'/, '成本分布面板必须区分暂无可行路线态与未试算态')
+
+  store.dispose()
+})

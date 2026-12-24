@@ -1019,6 +1019,10 @@ function applyFinishStep(runner, state, finish) {
 
 function resetStateForPolicy(runner, state, nextPolicy) {
   if (!nextPolicy) return
+  if (nextPolicy.kind === 'same-side-veiled') {
+    resetStateForPolicy(runner, state, nextPolicy.prepPolicy)
+    return
+  }
   if (nextPolicy.kind === 'recombine-unpredictable' || nextPolicy.kind === 'recombine-predictable') {
     state.rarity = 'normal'
     state.prefixes = []
@@ -2179,8 +2183,174 @@ function executeRecombinePredictablePolicy(runner, state, policy, maxIter = 5000
   throw new IllegalCraftActionError('重铸台可预测合成循环超时')
 }
 
+function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
+  const {
+    targetSide,
+    natTargets = [],
+    veiledTarget,
+    prepPolicy = null,
+    lockKind = 'none',
+    lockMetaId = null,
+    blockCraft = null,
+    reqOpenTargetAfter = 0,
+    reqOpenOppAfter = 0,
+    useEldritchOppUnbrick = false,
+    useEldritchTargetRescue = false,
+    finish = null
+  } = policy
+  const oppSide = targetSide === 'prefix' ? 'suffix' : 'prefix'
+  const targetKey = targetSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const oppKey = oppSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const maxTarget = runner.base.maxAffixes[targetSide]
+  const maxOpp = runner.base.maxAffixes[oppSide]
+  const kNat = natTargets.length
+  const kNatNonFrac = natTargets.filter((sp) => !state[targetKey].some((a) => a.fractured && affixSatisfiesTargetSpec(a, sp, runner.dataset))).length
+
+  const runPrep = (isRestart) => {
+    if (prepPolicy) {
+      if (isRestart) resetStateForPolicy(runner, state, prepPolicy)
+      executePolicyNode(runner, state, prepPolicy, false)
+    } else if (state.rarity === 'normal') {
+      runner.applyAlchemy(state)
+    }
+    if (state.rarity === 'magic') {
+      runner.applyRegal(state)
+    }
+  }
+
+  let needPrep = true
+  let isRestart = false
+  for (let round = 0; round < maxIter; round += 1) {
+    if (needPrep) {
+      runPrep(isRestart)
+      needPrep = false
+      isRestart = true
+    }
+
+    // Ensure clean crafted state before applying lock
+    if (craftedAffixes(state).some((a) => !a.fractured)) {
+      runner.applyBenchRemoveCrafted(state)
+    }
+
+    // Apply protection lock on oppSide if needed
+    if (lockKind === 'bench-lock' && lockMetaId) {
+      if (state[oppKey].length >= maxOpp) {
+        if (useEldritchOppUnbrick && runner.supportsEldritch) {
+          runner.applyEldritchDominance(state, oppSide)
+          runner.applyEldritchAnnul(state)
+        } else {
+          runner.applyAnnulment(state)
+          if (!stateMatchesAllSpecs(state, natTargets, runner.dataset).matched || state[targetKey].length > kNat) {
+            needPrep = true
+            continue
+          }
+        }
+      }
+      if (state[oppKey].length >= maxOpp) {
+        needPrep = true
+        continue
+      }
+      runner.applyBenchMeta(state, lockMetaId)
+    }
+
+    const vRes = runner.applyVeiledChaosAndUnveil(state, targetSide, veiledTarget, blockCraft)
+    if (vRes.blocked && craftedAffixes(state).some((a) => !a.fractured)) {
+      runner.applyBenchRemoveCrafted(state)
+    }
+
+    // Check natural target preservation
+    const natOk = stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
+    if (!natOk) {
+      needPrep = true
+      continue
+    }
+
+    const openT = maxTarget - state[targetKey].length
+    const openO = maxOpp - state[oppKey].length
+    if (vRes.hit && openT >= reqOpenTargetAfter) {
+      if (openO >= reqOpenOppAfter && stateReadyForFinish(state, finish, runner.dataset)) {
+        return state
+      }
+      if (state[oppKey].length >= maxOpp && reqOpenOppAfter === 1) {
+        if (useEldritchOppUnbrick && runner.supportsEldritch) {
+          runner.applyEldritchDominance(state, oppSide)
+          runner.applyEldritchAnnul(state)
+          if (
+            stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
+            && stateMatchesSpec(state, veiledTarget, runner.dataset).matched
+            && (maxOpp - state[oppKey].length) >= reqOpenOppAfter
+            && stateReadyForFinish(state, finish, runner.dataset)
+          ) {
+            return state
+          }
+        } else {
+          runner.applyAnnulment(state)
+          if (
+            stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
+            && stateMatchesSpec(state, veiledTarget, runner.dataset).matched
+            && (maxOpp - state[oppKey].length) >= reqOpenOppAfter
+            && stateReadyForFinish(state, finish, runner.dataset)
+          ) {
+            return state
+          }
+        }
+      }
+      if (kNatNonFrac > 0) needPrep = true
+      continue
+    }
+
+    // Miss or landed on oppSide
+    if (kNatNonFrac === 0) {
+      // No mutable natural targets to protect -> directly continue Veiled Chaos!
+      continue
+    }
+
+    if (state[targetKey].length === kNat) {
+      // TargetSide stayed 100% clean -> continue directly (oppSide full will be cleared at top of next loop!)
+      if (state[oppKey].length >= maxOpp) {
+        if (useEldritchOppUnbrick && runner.supportsEldritch) {
+          runner.applyEldritchDominance(state, oppSide)
+          runner.applyEldritchAnnul(state)
+        } else {
+          runner.applyAnnulment(state)
+          if (!stateMatchesAllSpecs(state, natTargets, runner.dataset).matched || state[targetKey].length > kNat) {
+            needPrep = true
+          }
+        }
+      }
+      continue
+    }
+
+    // TargetSide got polluted or failed unveil added 1 unwanted mod
+    if (useEldritchTargetRescue && runner.supportsEldritch && state[targetKey].length === kNat + 1) {
+      runner.applyEldritchDominance(state, targetSide)
+      runner.applyEldritchAnnul(state)
+      if (stateMatchesAllSpecs(state, natTargets, runner.dataset).matched && state[targetKey].length === kNat) {
+        if (state[oppKey].length >= maxOpp) {
+          if (useEldritchOppUnbrick && runner.supportsEldritch) {
+            runner.applyEldritchDominance(state, oppSide)
+            runner.applyEldritchAnnul(state)
+            continue
+          }
+          needPrep = true
+          continue
+        }
+        continue
+      }
+    }
+
+    needPrep = true
+  }
+  throw new IllegalCraftActionError('同侧隐匿揭露策略超过最大尝试次数')
+}
+
 function executePolicyNode(runner, state, policy, runFinish = true) {
   if (!policy) return state
+  if (policy.kind === 'same-side-veiled') {
+    executeSameSideVeiledPolicy(runner, state, policy)
+    if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
+    return state
+  }
   if (policy.kind === 'finish-only') {
     if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
     return state
@@ -2312,6 +2482,14 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       }
       walk(node.prepA, { preFractureClean: true })
       walk(node.prepB, { preFractureClean: true })
+    } else if (node.kind === 'same-side-veiled') {
+      if (node.lockKind === 'bench-lock' && !supportsBench) {
+        violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
+      }
+      if ((node.useEldritchOppUnbrick || node.useEldritchTargetRescue) && !supportsEld) {
+        violations.push(`${base.name} (${variant?.kind}) 不支持古灵无效石`)
+      }
+      walk(node.prepPolicy, { preFractureClean })
     } else if (node.kind === 'finish-only') {
       checkFinish(node.finish)
     }
@@ -2358,10 +2536,14 @@ export function simulatePolicyMonteCarlo(policy, {
   const aggResources = new Map()
   const runner = new GroundTruthCraftRunner({ dataset, base, itemLevel, variant, priceMap, rng, baseCostOverrides })
 
+  const isRecombKind = (k) => k === 'recombine-unpredictable' || k === 'recombine-predictable'
   const selfManagedBaseCost = policy?.kind === 'self-fracture'
-    || policy?.kind === 'recombine-unpredictable'
-    || policy?.kind === 'recombine-predictable'
-    || (policy?.kind === 'two-side-staged' && ['recombine-unpredictable', 'recombine-predictable'].includes(policy?.stage1Policy?.kind))
+    || isRecombKind(policy?.kind)
+    || (policy?.kind === 'same-side-veiled' && isRecombKind(policy?.prepPolicy?.kind))
+    || (policy?.kind === 'two-side-staged' && (
+      isRecombKind(policy?.stage1Policy?.kind)
+      || (policy?.stage1Policy?.kind === 'same-side-veiled' && isRecombKind(policy?.stage1Policy?.prepPolicy?.kind))
+    ))
 
   let sumGold = 0
   let sumDust = 0

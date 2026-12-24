@@ -617,7 +617,7 @@
       <!-- Right Column: Instant-Buyout Market Comparison + Pure Read-Only Optimal Path Cards -->
       <el-col :xs="24" :lg="15" :xl="15" class="results-column">
         <CraftMarketCompareCard />
-        <CraftOptimalPathCards />
+        <CraftOptimalPathCards @open-price-drawer="openPriceDrawer" />
       </el-col>
     </el-row>
 

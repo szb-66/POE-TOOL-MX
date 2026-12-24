@@ -252,6 +252,18 @@
           <el-skeleton :rows="3" animated />
         </div>
 
+        <div v-else-if="optimizerStore.planStatus === 'error'" class="idle-market-box is-diagnostic">
+          <span>{{ optimizerStore.planError || '当前目标配置未通过试算校验，请先调整左侧目标条件后重新试算。' }}</span>
+        </div>
+
+        <div v-else-if="optimizerStore.planStatus === 'unpriced'" class="idle-market-box is-diagnostic">
+          <span>缺少关键耗材行情（{{ optimizerStore.planMissingPriceLabels.slice(0, 4).join('、') || '部分通货/耗材' }}），请先在「行情与覆盖」补全或刷新单价。</span>
+        </div>
+
+        <div v-else-if="optimizerStore.planStatus === 'empty'" class="idle-market-box is-diagnostic">
+          <span>当前词缀与约束下未找到可行自制路径，可放宽部分词缀 T 级门槛或切回「自动寻优起手变体」后重算。</span>
+        </div>
+
         <div v-else class="idle-market-box">
           <span>启动试算后将在此并排展示最优路径的期望成本、P50 中位花费与 P90 黑脸保底预算。</span>
         </div>
@@ -733,6 +745,11 @@ async function handleOpenTrade(url) {
     border-color: var(--el-color-warning-light-5);
     background: var(--el-color-warning-light-9);
     .verdict-badge { background: var(--el-color-warning); color: #fff; }
+  }
+  &.tone-danger {
+    border-color: var(--el-color-danger-light-5);
+    background: var(--el-color-danger-light-9);
+    .verdict-badge { background: var(--el-color-danger); color: #fff; }
   }
   &.tone-primary {
     border-color: var(--el-color-info-light-5);

@@ -32,6 +32,7 @@ import {
   computeExactMagicAltAug,
   computeExactRareRollDistribution,
   computeExactVeiledChaosMetrics,
+  rareAffixCountDistribution,
   solveEldritchSecondSideMDP,
   solveLockedRerollWithFullBrickMarkov
 } from './exactRollMath.js'
@@ -2493,6 +2494,540 @@ function evaluateDeterministicAddRoutes({
 }
 
 /**
+ * Same-Side Natural + Single Veiled Unveil Chain Builder (`same-side-veiled`).
+ * Solves 1..3 target affixes on the SAME side when exactly 1 of them is a Veiled unveil mod
+ * (e.g. 2 natural prefixes + 1 veiled prefix = 3 full prefixes, or 1 fractured + 1 natural + 1 veiled,
+ * or 1 standalone veiled mod).
+ * Uses exact 4/5/6 rare affix count forward DP + exact absorbing Markov equation for:
+ *   Step 1: Roll natural targets on `targetSide` with exact open slot(s) (0 junk on `targetSide`) + >=1 open `oppSide` for lock
+ *   Step 2: Protect `targetSide` (0-cost fractured / 1D 1-lock / 2D 2-lock) -> Veiled Chaos Orb -> Optimal Bench Block -> 3-Choice Unveil,
+ *           with optimal Eldritch Annul rescue vs Step 1 restart comparison.
+ */
+function evaluateSameSideVeiledChains({
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  targetSide,
+  samePreSpecs = [],
+  oppPreSpecs = [],
+  sideRem = [],
+  reqOpenTargetAfter = 0,
+  reqOpenOppAfter = 0,
+  priceMap,
+  baseCostOverrides = {},
+  displayOverrides = null,
+  signal,
+  stageCache,
+  stageKind = 'first-side',
+  topN = 3
+}) {
+  const veiledSpecs = sideRem.filter((s) => s.hasVeiledUnveil)
+  if (veiledSpecs.length !== 1) return { chains: [], unpriced: [] }
+  const veiledSpec = veiledSpecs[0]
+  const natRem = sideRem.filter((s) => s !== veiledSpec)
+  if (natRem.some((s) => s.isVeiledOnly || s.isDropOnly || s.isAspect)) return { chains: [], unpriced: [] }
+
+  const oppSide = targetSide === 'prefix' ? 'suffix' : 'prefix'
+  const targetLabel = targetSide === 'prefix' ? '前缀' : '后缀'
+  const oppLabel = oppSide === 'prefix' ? '前缀' : '后缀'
+  const maxTarget = base.maxAffixes[targetSide]
+  const maxOpp = base.maxAffixes[oppSide]
+  const natAll = [...samePreSpecs, ...natRem]
+  const kNat = natAll.length
+  const kNatNonFrac = natRem.length
+  const oppFracCount = oppPreSpecs.length
+  if (kNat + 1 + reqOpenTargetAfter > maxTarget) return { chains: [], unpriced: [] }
+  if (oppFracCount + reqOpenOppAfter > maxOpp) return { chains: [], unpriced: [] }
+  if (kNatNonFrac > 0 && oppFracCount >= maxOpp) return { chains: [], unpriced: [] }
+
+  const vcPrice = resolveUnitChaos('currency:veiled-chaos-orb', '加密混沌石', priceMap)
+  if (!vcPrice.valid) {
+    return {
+      chains: [],
+      unpriced: [{
+        candidateId: `same-side-veiled:${targetSide}`,
+        name: `同侧隐匿揭露（${veiledSpec.name}）`,
+        missingPrices: [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石' }]
+      }]
+    }
+  }
+
+  // Determine exact protection lock for `kNat` target-side natural affixes (INCLUDING fractured!).
+  let lockMetaId = null
+  let lockKind = 'none'
+  let lockLabel = '无需锁词'
+  let lockCosts = []
+  let lockChaos = 0
+  if (kNat > 0) {
+    if (kNatNonFrac === 0) {
+      lockKind = 'fractured-only'
+      lockLabel = '破裂词缀自带免疫保护（0 锁费）'
+    } else {
+      if (!baseSupportsBenchCrafts(base)) return { chains: [], unpriced: [] }
+      lockKind = 'bench-lock'
+      if (kNat <= 1) {
+        lockMetaId = targetSide === 'prefix' ? 'lock-1-prefix' : 'lock-1-suffix'
+        lockLabel = targetSide === 'prefix' ? '1 个前缀不能改变 (1D)' : '1 个后缀不能改变 (1D)'
+      } else if (kNat === 2) {
+        lockMetaId = targetSide === 'prefix' ? 'lock-2-prefixes' : 'lock-2-suffixes'
+        lockLabel = targetSide === 'prefix' ? '2 个前缀不能改变 (2D)' : '2 个后缀不能改变 (2D)'
+      } else {
+        return { chains: [], unpriced: [] }
+      }
+      lockCosts = resolve330MetaCraftCost(lockMetaId, base)
+      const pricedLock = priceCostList(lockCosts, priceMap)
+      if (!pricedLock.valid) {
+        return {
+          chains: [],
+          unpriced: [{
+            candidateId: `same-side-veiled:${targetSide}:${lockMetaId}`,
+            name: `${lockLabel} + 加密混沌石`,
+            missingPrices: pricedLock.missing
+          }]
+        }
+      }
+      lockChaos = pricedLock.totalChaos
+    }
+  }
+
+  // Compute exact 3-choice unveil probability with vs without bench block
+  const stateWithVeil = createBaseState(variant, dataset)
+  stateWithVeil.rarity = 'rare'
+  for (const sp of natAll) {
+    const list = targetSide === 'prefix' ? stateWithVeil.prefixes : stateWithVeil.suffixes
+    if (!list.some((a) => a.goalId === sp.goalId)) {
+      list.push(makeSyntheticAffixFromSpec(sp))
+    }
+  }
+  stateWithVeil[targetSide === 'prefix' ? 'prefixes' : 'suffixes'].push({
+    goalId: `veiled-pending:${targetSide}`,
+    modifierId: `veiled-pending:${targetSide}`,
+    tierId: `veiled-pending:${targetSide}`,
+    groupId: `veiled-pending:${targetSide}`,
+    affixType: targetSide,
+    source: 'veiled-pending',
+    veiled: true
+  })
+  const unveilOpt = findOptimalBenchBlockForUnveil(
+    dataset,
+    base,
+    itemLevel,
+    variant,
+    stateWithVeil,
+    targetSide,
+    veiledSpec,
+    priceMap
+  )
+  if (!(unveilOpt.unblockedProbability > 0) && !(unveilOpt.probability > 0)) {
+    return { chains: [], unpriced: [] }
+  }
+
+  // Exact forward DP for extra natural affixes drawn by Veiled Chaos Orb under 4/5/6 total affix count distribution
+  const sources = ['natural', ...(variant?.influences ?? [])]
+  const emptyPool = eligibleModifierTiers(dataset, base, itemLevel, variant, { prefixes: [], suffixes: [] }, { sources })
+  const targetPoolW = emptyPool.filter((e) => e.modifier.affixType === targetSide).reduce((s, e) => s + e.weight, 0)
+  const oppPoolW = emptyPool.filter((e) => e.modifier.affixType === oppSide).reduce((s, e) => s + e.weight, 0)
+  const pExtraTarget = (targetPoolW + oppPoolW) > 0 ? targetPoolW / (targetPoolW + oppPoolW) : 0.5
+  const countDist = rareAffixCountDistribution(base.maxAffixes.prefix + base.maxAffixes.suffix)
+
+  const expandExtraAffixDist = (initT, initO) => {
+    const out = new Map()
+    for (const { count: targetTotal, prob: cProb } of countDist) {
+      let dp = new Map([[`${initT}:${initO}`, 1]])
+      const startTotal = initT + initO
+      for (let step = startTotal; step < targetTotal; step += 1) {
+        const next = new Map()
+        for (const [key, p] of dp) {
+          const [cT, cO] = key.split(':').map(Number)
+          const canT = cT < maxTarget
+          const canO = cO < maxOpp
+          if (!canT && !canO) {
+            next.set(key, (next.get(key) || 0) + p)
+          } else if (canT && !canO) {
+            next.set(`${cT + 1}:${cO}`, (next.get(`${cT + 1}:${cO}`) || 0) + p)
+          } else if (!canT && canO) {
+            next.set(`${cT}:${cO + 1}`, (next.get(`${cT}:${cO + 1}`) || 0) + p)
+          } else {
+            next.set(`${cT + 1}:${cO}`, (next.get(`${cT + 1}:${cO}`) || 0) + p * pExtraTarget)
+            next.set(`${cT}:${cO + 1}`, (next.get(`${cT}:${cO + 1}`) || 0) + p * (1 - pExtraTarget))
+          }
+        }
+        dp = next
+      }
+      for (const [key, p] of dp) {
+        out.set(key, (out.get(key) || 0) + cProb * p)
+      }
+    }
+    return out
+  }
+
+  const distOnTarget = expandExtraAffixDist(kNat + 1, oppFracCount)
+  const distOnOpp = oppFracCount < maxOpp ? expandExtraAffixDist(kNat, oppFracCount + 1) : new Map()
+  const pLandTarget = oppFracCount < maxOpp ? 0.5 : 1
+  const pLandOpp = 1 - pLandTarget
+
+  const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
+  const alchP = resolveUnitChaos('currency:alchemy', '点金石', priceMap)
+  const annulP = resolveUnitChaos('currency:annulment', '剥离石', priceMap)
+  const supportsEld = baseSupportsEldritch(base, variant)
+  const eldAnnulP = supportsEld ? resolveUnitChaos('currency:eldritch-annulment', '古灵无效石', priceMap) : { valid: false }
+  const targetDomOrb = targetSide === 'prefix'
+    ? { id: 'currency:lesser-eldritch-ember', name: '次级古灵余烬' }
+    : { id: 'currency:lesser-eldritch-ichor', name: '次级古灵溶液' }
+  const oppDomOrb = oppSide === 'prefix'
+    ? { id: 'currency:lesser-eldritch-ember', name: '次级古灵余烬' }
+    : { id: 'currency:lesser-eldritch-ichor', name: '次级古灵溶液' }
+  const targetDomP = supportsEld ? resolveUnitChaos(targetDomOrb.id, targetDomOrb.name, priceMap) : { valid: false }
+  const oppDomP = supportsEld ? resolveUnitChaos(oppDomOrb.id, oppDomOrb.name, priceMap) : { valid: false }
+  const canUseEldOppUnbrick = Boolean(supportsEld && eldAnnulP.valid && oppDomP.valid)
+  const canUseEldTargetRescue = Boolean(supportsEld && eldAnnulP.valid && targetDomP.valid)
+
+  // Step 1 candidate generator for `natRem` (exact clean targetSide = kNat, >=1 open oppSide if bench lock needed)
+  const prepCandidates = []
+  if (natRem.length === 0) {
+    prepCandidates.push({
+      prepStage: null,
+      recombinatorMode: null
+    })
+  } else {
+    const prepReqOpenT = maxTarget - kNat
+    const prepReqOpenO = kNatNonFrac > 0 ? 1 : 0
+    const prepEval = generateExactRollStageCandidates({
+      dataset,
+      base,
+      itemLevel,
+      variant,
+      preSatisfiedSpecs: [...samePreSpecs, ...oppPreSpecs],
+      targetSpecs: natRem,
+      reqOpenP: targetSide === 'prefix' ? prepReqOpenT : prepReqOpenO,
+      reqOpenS: targetSide === 'suffix' ? prepReqOpenT : prepReqOpenO,
+      priceMap,
+      signal,
+      stageCache,
+      stageTitle: `第一侧（${targetLabel}）自然词缀前置成型`,
+      stageKind,
+      topN: 3
+    })
+    for (const st of prepEval.validStages) {
+      if (st) prepCandidates.push({ prepStage: st, recombinatorMode: null })
+    }
+
+    if (
+      samePreSpecs.length === 0
+      && natRem.length >= 2
+      && (variant.kind === 'normal' || (variant.kind === 'influenced' && (variant.influences?.length || 0) === 1))
+    ) {
+      const recombPrep = generateRecombinatorStageCandidates({
+        dataset,
+        base,
+        itemLevel,
+        variant,
+        targetSpecs: natRem,
+        reqOpenP: targetSide === 'prefix' ? prepReqOpenT : prepReqOpenO,
+        reqOpenS: targetSide === 'suffix' ? prepReqOpenT : prepReqOpenO,
+        priceMap,
+        baseCostOverrides,
+        displayOverrides,
+        stageTitle: `第一侧（${targetLabel}）重铸台合出自然词缀`,
+        stageKind,
+        stageCache,
+        topN: 2
+      })
+      for (const st of recombPrep) {
+        if (st) prepCandidates.push({ prepStage: st, recombinatorMode: st.recombinatorMode || null })
+      }
+    }
+  }
+
+  const chains = []
+  for (const { prepStage, recombinatorMode } of prepCandidates) {
+    const step1Chaos = prepStage ? prepStage.expectedChaos : 0
+    const step1Res = prepStage ? prepStage.totalResources : []
+    const needsAltResetScour = Boolean(
+      prepStage?.policy?.kind === 'alt-aug-regal'
+      || (prepStage?.policy?.kind === 'joint-roll' && prepStage.policy.rollKind === 'alchemy-scour')
+    )
+    const step1ResetChaos = needsAltResetScour && scourP.valid ? scourP.unitChaos : 0
+    const initAlchNeeded = !prepStage && variant.kind !== 'fractured'
+    const initAlchRes = initAlchNeeded && alchP.valid
+      ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }]
+      : []
+
+    // Decide whether Eldritch Annul rescue on targetSide (when targetSide has exactly 1 extra junk/failed-veiled mod)
+    // strictly saves expected chaos vs directly restarting Step 1!
+    const pTargetRescue = kNatNonFrac > 0 ? (1 / (kNatNonFrac + 1)) : 0
+    const useEldTargetRescue = Boolean(
+      kNatNonFrac > 0
+      && canUseEldTargetRescue
+      && (eldAnnulP.unitChaos + targetDomP.unitChaos) < pTargetRescue * (step1Chaos + step1ResetChaos)
+    )
+
+    let pSuccess = 0
+    let pContinueClean = 0
+    let pRestart = 0
+    let pBlockApplied = 0
+    let expOppEldAnnul = 0
+    let expTargetEldAnnul = 0
+    let expRegAnnul = 0
+    let expOppDomOrbs = 0
+    let expTargetDomOrbs = 0
+    const successSlotWeights = new Map()
+
+    const addSuccessSlot = (cT, cO, prob) => {
+      if (!(prob > 0)) return
+      const key = `${cT}:${cO}`
+      successSlotWeights.set(key, (successSlotWeights.get(key) || 0) + prob)
+    }
+
+    // Branch 1: Veiled mod lands on targetSide!
+    for (const [key, rawProb] of distOnTarget.entries()) {
+      const [cT, cO] = key.split(':').map(Number)
+      const pBranch = pLandTarget * rawProb
+      const canBlock = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
+      const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
+      if (canBlock) pBlockApplied += pBranch
+
+      const pHit = pBranch * pUnveil
+      const pMiss = pBranch * (1 - pUnveil)
+
+      // 1a. Unveil HIT
+      const openT = maxTarget - cT
+      const openO = maxOpp - cO
+      const oppMutableCount = Math.max(0, cO - oppFracCount)
+      if (openT >= reqOpenTargetAfter && openO >= reqOpenOppAfter) {
+        pSuccess += pHit
+        addSuccessSlot(cT, cO, pHit)
+      } else if (openT >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && oppMutableCount > 0) {
+        if (canUseEldOppUnbrick) {
+          pSuccess += pHit
+          expOppEldAnnul += pHit
+          expOppDomOrbs += pHit
+          addSuccessSlot(cT, cO - 1, pHit)
+        } else if (annulP.valid) {
+          const totalMutable = oppMutableCount + kNatNonFrac + 1
+          const rOk = oppMutableCount / totalMutable
+          pSuccess += pHit * rOk
+          expRegAnnul += pHit
+          addSuccessSlot(cT, cO - 1, pHit * rOk)
+          if (kNatNonFrac > 0) pRestart += pHit * (1 - rOk)
+          else pContinueClean += pHit * (1 - rOk)
+        } else {
+          if (kNatNonFrac > 0) pRestart += pHit
+          else pContinueClean += pHit
+        }
+      } else {
+        if (kNatNonFrac > 0) pRestart += pHit
+        else pContinueClean += pHit
+      }
+
+      // 1b. Unveil MISS
+      if (kNatNonFrac === 0) {
+        // No mutable natural targets to protect -> directly reroll Veiled Chaos Orb!
+        pContinueClean += pMiss
+      } else if (useEldTargetRescue && cT === kNat + 1) {
+        expTargetEldAnnul += pMiss
+        expTargetDomOrbs += pMiss
+        const pKeep = pMiss * pTargetRescue
+        const pLost = pMiss * (1 - pTargetRescue)
+        if (cO >= maxOpp) {
+          if (canUseEldOppUnbrick && oppMutableCount > 0) {
+            expOppEldAnnul += pKeep
+            expOppDomOrbs += pKeep
+            pContinueClean += pKeep
+          } else {
+            pRestart += pKeep
+          }
+        } else {
+          pContinueClean += pKeep
+        }
+        pRestart += pLost
+      } else {
+        pRestart += pMiss
+      }
+    }
+
+    // Branch 2: Veiled mod lands on oppSide!
+    for (const [key, rawProb] of distOnOpp.entries()) {
+      const [cT, cO] = key.split(':').map(Number)
+      const pBranch = pLandOpp * rawProb
+      const oppMutableCount = Math.max(0, cO - oppFracCount)
+
+      if (kNatNonFrac === 0) {
+        pContinueClean += pBranch
+        continue
+      }
+
+      if (cT === kNat) {
+        // TargetSide remained 100% clean (0 junk added!)
+        if (cO < maxOpp) {
+          pContinueClean += pBranch
+        } else if (canUseEldOppUnbrick && oppMutableCount > 0) {
+          expOppEldAnnul += pBranch
+          expOppDomOrbs += pBranch
+          pContinueClean += pBranch
+        } else if (annulP.valid && oppMutableCount > 0) {
+          const totalMutable = oppMutableCount + kNatNonFrac
+          const qOk = oppMutableCount / totalMutable
+          expRegAnnul += pBranch
+          pContinueClean += pBranch * qOk
+          pRestart += pBranch * (1 - qOk)
+        } else {
+          pRestart += pBranch
+        }
+      } else if (useEldTargetRescue && cT === kNat + 1) {
+        expTargetEldAnnul += pBranch
+        expTargetDomOrbs += pBranch
+        const pKeep = pBranch * pTargetRescue
+        const pLost = pBranch * (1 - pTargetRescue)
+        if (cO >= maxOpp) {
+          if (canUseEldOppUnbrick && oppMutableCount > 0) {
+            expOppEldAnnul += pKeep
+            expOppDomOrbs += pKeep
+            pContinueClean += pKeep
+          } else {
+            pRestart += pKeep
+          }
+        } else {
+          pContinueClean += pKeep
+        }
+        pRestart += pLost
+      } else {
+        pRestart += pBranch
+      }
+    }
+
+    if (!(pSuccess > 1e-6)) continue
+
+    const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
+    const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+    const perRoundBaseRes = sumCosts([
+      lockCosts,
+      [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
+      pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
+      pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : []
+    ])
+    const perRoundExtraRes = sumCosts([
+      (expOppEldAnnul + expTargetEldAnnul) > 0
+        ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul + expTargetEldAnnul }]
+        : [],
+      expRegAnnul > 0
+        ? [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: expRegAnnul }]
+        : [],
+      expOppDomOrbs > 0
+        ? [{ resourceId: oppDomOrb.id, resourceName: oppDomOrb.name, amount: expOppDomOrbs }]
+        : [],
+      expTargetDomOrbs > 0
+        ? [{ resourceId: targetDomOrb.id, resourceName: targetDomOrb.name, amount: expTargetDomOrbs }]
+        : []
+    ])
+    const perRoundTotalRes = sumCosts([perRoundBaseRes, perRoundExtraRes])
+    const pricedRound = priceCostList(perRoundTotalRes, priceMap)
+    if (!pricedRound.valid) continue
+
+    const expectedRounds = 1 / pSuccess
+    const expectedRestarts = pRestart / pSuccess
+    const multStep1 = 1 + expectedRestarts
+    const resetScourRes = (needsAltResetScour && expectedRestarts > 0 && scourP.valid)
+      ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedRestarts }]
+      : []
+
+    const veiledStageRes = sumCosts([
+      initAlchRes,
+      scaleCosts(perRoundTotalRes, expectedRounds),
+      resetScourRes
+    ])
+    const pricedVeiledStage = priceCostList(veiledStageRes, priceMap)
+    if (!pricedVeiledStage.valid) continue
+
+    const scaledPrepStage = prepStage
+      ? {
+          ...prepStage,
+          expectedAttempts: prepStage.expectedAttempts * multStep1,
+          expectedChaos: step1Chaos * multStep1,
+          p50Chaos: prepStage.p50Chaos,
+          p90Chaos: prepStage.p90Chaos * Math.max(1, multStep1),
+          totalResources: scaleCosts(step1Res, multStep1)
+        }
+      : null
+
+    const veiledStage = {
+      valid: true,
+      stageKind,
+      title: kNat > 0
+        ? `第一侧（${targetLabel}）${lockKind === 'bench-lock' ? '锁侧 + ' : ''}加密混沌石揭露「${veiledSpec.name}」`
+        : `第一侧（${targetLabel}）加密混沌石揭露「${veiledSpec.name}」`,
+      methodLabel: kNat > 0
+        ? `${lockKind === 'bench-lock' ? `${lockLabel} → ` : ''}加密混沌石${pBlockApplied > 0 ? ' → 工艺阻塞揭露' : '三选一揭露'}${useEldTargetRescue ? ' + 古灵无效石救回' : ''}`
+        : `加密混沌石${pBlockApplied > 0 ? ' → 工艺阻塞揭露' : '三选一揭露'}`,
+      actionSummary: kNat > 0
+        ? `保持${targetLabel}恰好为已做好的 ${kNat} 条自然词缀（无同侧杂词），${lockKind === 'bench-lock' ? `附魔【${lockLabel}】保护${targetLabel}，` : ''}点【加密混沌石】（50% 隐匿词缀落${targetLabel}），${pBlockApplied > 0 && unveilOpt.blockCraft ? `有空位时先工艺【${unveilOpt.blockCraft.text}】挡词后` : ''}三选一揭露「${veiledSpec.name}」（单轮综合命中率 ${(pSuccess * 100).toFixed(1)}%）`
+        : `点【加密混沌石】（50% 隐匿词缀落${targetLabel}），${pBlockApplied > 0 && unveilOpt.blockCraft ? `有空位时先工艺【${unveilOpt.blockCraft.text}】挡词后` : ''}三选一揭露「${veiledSpec.name}」（单轮综合命中率 ${(pSuccess * 100).toFixed(1)}%）`,
+      blockingTip: pBlockApplied > 0 && unveilOpt.blockingTip
+        ? unveilOpt.blockingTip
+        : (useEldTargetRescue
+            ? `若落${targetLabel}揭露未中或被塞入 1 条杂词，用【古灵无效石】定向剥${targetLabel}以 ${(pTargetRescue * 100).toFixed(0)}% 概率保住前置自然词缀`
+            : `若落${oppLabel}且未污染${targetLabel}可直接续锁重敲（0 损毁）；若污染${targetLabel}或揭露未中则回退重做前置自然词缀（已精确计入 ×${multStep1.toFixed(2)} 重启期望）`),
+      successCondition: `在${targetLabel}集齐自然词缀与隐匿「${veiledSpec.name}」`,
+      failureFallback: kNatNonFrac === 0
+        ? '未命中继续使用【加密混沌石】直至揭露命中'
+        : (useEldTargetRescue
+            ? `落${oppLabel}未污染${targetLabel}时直接继续锁侧加密（满${oppLabel}用古灵无效石无损清位）；落${targetLabel}揭露歪或塞杂词时用古灵无效石尝试救回，剥歪则重做前置步骤`
+            : `落${oppLabel}未污染${targetLabel}时直接继续锁侧加密（满${oppLabel}用${canUseEldOppUnbrick ? '古灵无效石无损清位' : '剥离石腾位'}）；若污染${targetLabel}或揭露歪则重做前置步骤（比花古灵剥离更省）`),
+      hitProbability: pSuccess,
+      expectedAttempts: expectedRounds,
+      expectedChaos: pricedVeiledStage.totalChaos,
+      p50Chaos: geometricQuantileAttempts(pSuccess, 0.5) * pricedRound.totalChaos,
+      p90Chaos: geometricQuantileAttempts(pSuccess, 0.9) * pricedRound.totalChaos,
+      attemptCosts: perRoundBaseRes,
+      totalResources: veiledStageRes
+    }
+
+    const totalSlotW = [...successSlotWeights.values()].reduce((s, v) => s + v, 0) || 1
+    const hitSlotDist = [...successSlotWeights.entries()].map(([key, w]) => {
+      const [cT, cO] = key.split(':').map(Number)
+      return {
+        p: targetSide === 'prefix' ? cT : cO,
+        s: targetSide === 'suffix' ? cT : cO,
+        prob: w,
+        condProb: w / totalSlotW
+      }
+    })
+
+    const stages = scaledPrepStage ? [scaledPrepStage, veiledStage] : [veiledStage]
+    const expectedChaos = stages.reduce((s, st) => s + st.expectedChaos, 0)
+    const totalResources = sumCosts(stages.map((st) => st.totalResources ?? []))
+
+    chains.push({
+      id: `same-side-veiled:${targetSide}:${prepStage?.id || 'direct'}`,
+      stages,
+      expectedChaos,
+      totalResources,
+      hitSlotDist,
+      isExactCleanSide: kNat + 1 === maxTarget,
+      recombinatorMode,
+      policy: {
+        kind: 'same-side-veiled',
+        targetSide,
+        natTargets: natAll,
+        veiledTarget: veiledSpec,
+        prepPolicy: prepStage?.policy || null,
+        lockKind,
+        lockMetaId,
+        blockCraft: (pBlockApplied > 0 && unveilOpt.blockCraft) ? unveilOpt.blockCraft : null,
+        reqOpenTargetAfter,
+        reqOpenOppAfter,
+        useEldritchOppUnbrick: canUseEldOppUnbrick,
+        useEldritchTargetRescue: useEldTargetRescue
+      }
+    })
+  }
+
+  chains.sort((a, b) => a.expectedChaos - b.expectedChaos)
+  return { chains: chains.slice(0, topN), unpriced: [] }
+}
+
+/**
  * Resolves valid 3.30.0 cross-side 100%-lossless protection options for `firstSide`.
  * Strictly enforces baseSupportsBenchCrafts (Jewels get NO bench locks!).
  * PoE 1 3.30.0 rule: Partial locks (1/2 Prefixes/Suffixes Cannot Be Changed) draw uniformly
@@ -3728,6 +4263,10 @@ function evaluateTwoSideStagedCombinations({
     ]
     const maxSecSlots = base.maxAffixes[secondSide]
     const canHaveCleanA = (maxSecSlots - secondSidePreSpecs.length) >= 3 && reqOpenSecondAfter <= (maxSecSlots - secondSidePreSpecs.length - 2)
+    // For Step 2b-1 (Protected Veiled Exalt), 0-junk A only needs 1 open slot on secondSide for Lock -> Veiled Exalt
+    // (supports fractured-1 + natural-1 + veiled-1 = 3 full slots on secondSide!).
+    const canHaveZeroJunkAForVeiled = (maxSecSlots - secondSidePreSpecs.length) >= 2 && reqOpenSecondAfter <= (maxSecSlots - secondSidePreSpecs.length - 2)
+    const reqOpenZeroJunkA = Math.max(1, maxSecSlots - secondSidePreSpecs.length - 1)
 
     const extractStep2a = (combo) => {
       if (!combo) return { stage: null, rA: 0 }
@@ -3775,15 +4314,43 @@ function evaluateTwoSideStagedCombinations({
       const bestCleanACombo = cleanAEval.combinations.find((c) => c.policy?.stage2)
       const { stage: bestCleanA, rA: cleanRA } = extractStep2a(bestCleanACombo)
 
+      let veiledACombo = bestCleanACombo
+      let veiledAStage = bestCleanA
+      let veiledRA = cleanRA
+      if (!veiledAStage && canHaveZeroJunkAForVeiled && specB.hasVeiledUnveil && reqOpenZeroJunkA === 1) {
+        const zeroJunkAEval = evaluateTwoSideStagedCombinations({
+          dataset,
+          base,
+          itemLevel,
+          variant,
+          firstSide,
+          firstSideAllSpecs,
+          firstSideNonFracCount,
+          secondSidePreSpecs,
+          secondSideRem: [specA],
+          reqOpenSecondAfter: 1,
+          reqOpenFirstAfter,
+          benchSpecs: [],
+          s1Stage,
+          priceMap,
+          signal,
+          stageCache
+        })
+        veiledACombo = zeroJunkAEval.combinations.find((c) => c.policy?.stage2) || null
+        const extracted = extractStep2a(veiledACombo)
+        veiledAStage = extracted.stage
+        veiledRA = extracted.rA
+      }
+
       const stateAfterCleanA = structuredClone(baseSt)
       stateAfterCleanA[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(specA))
 
-      // Step 2b-1: Protected Veiled Exalted Orb (REQUIRES Clean-A so only [Lock, specA] are removable!)
-      if (bestCleanA && specB.hasVeiledUnveil && cheapestLock && cheapestLock.occupiesSecondSideSlot && firstSideAllSpecs.length === base.maxAffixes[firstSide]) {
+      // Step 2b-1: Protected Veiled Exalted Orb (REQUIRES 0-junk A so only [Lock, specA] are removable!)
+      if (veiledAStage && veiledACombo && specB.hasVeiledUnveil && cheapestLock && cheapestLock.occupiesSecondSideSlot && firstSideAllSpecs.length === base.maxAffixes[firstSide]) {
         const vePrice = resolveUnitChaos('currency:veiled-exalted-orb', '加密崇高石', priceMap)
         if (vePrice.valid) {
           const lock = cheapestLock
-          const pSurviveA = 0.5 // removable on secondSide = [lock, specA] (guaranteed clean by reqOpenA = 2!)
+          const pSurviveA = 0.5 // removable on secondSide = [lock, specA] (guaranteed 0 junk by reqOpenZeroJunkA!)
           const stateWithVeil = structuredClone(stateAfterCleanA)
           stateWithVeil[secondSide === 'prefix' ? 'prefixes' : 'suffixes'].push({
             goalId: `veiled-pending:${secondSide}`,
@@ -3815,16 +4382,16 @@ function evaluateTwoSideStagedCombinations({
             const pricedB = priceCostList(stepBCosts, priceMap)
             if (pricedB.valid) {
               const cycles = 1 / pHitB
-              const totalS1Mult = 1 + cycles * cleanRA
+              const totalS1Mult = 1 + cycles * veiledRA
               const scaledS1Ve = buildScaledS1(totalS1Mult)
               const scaledA = {
-                ...bestCleanA,
-                title: `第二侧步骤 A：纯净做出首条${secondLabel}（${specA.name}，留 ≥2 空位）`,
-                expectedAttempts: bestCleanA.expectedAttempts * cycles,
-                expectedChaos: bestCleanA.expectedChaos * cycles,
-                p50Chaos: bestCleanA.p50Chaos * geometricQuantileAttempts(pHitB, 0.5),
-                p90Chaos: bestCleanA.p90Chaos * geometricQuantileAttempts(pHitB, 0.9),
-                totalResources: scaleCosts(bestCleanA.totalResources, cycles)
+                ...veiledAStage,
+                title: `第二侧步骤 A：纯净做出首条${secondLabel}（${specA.name}，留 ≥${reqOpenZeroJunkA} 空位）`,
+                expectedAttempts: veiledAStage.expectedAttempts * cycles,
+                expectedChaos: veiledAStage.expectedChaos * cycles,
+                p50Chaos: veiledAStage.p50Chaos * geometricQuantileAttempts(pHitB, 0.5),
+                p90Chaos: veiledAStage.p90Chaos * geometricQuantileAttempts(pHitB, 0.9),
+                totalResources: scaleCosts(veiledAStage.totalResources, cycles)
               }
               const stageB = {
                 valid: true,
@@ -3853,7 +4420,7 @@ function evaluateTwoSideStagedCombinations({
                   stage1Policy: s1Stage?.policy || null,
                   stage2: {
                     mode: 'two-step-second-side',
-                    step2a: bestCleanACombo.policy.stage2,
+                    step2a: veiledACombo.policy.stage2,
                     step2b: {
                       kind: 'veiled-exalt',
                       lockKind: lock.kind,
@@ -5175,6 +5742,55 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             sideTag: '元工艺定向'
           })
         }
+
+        // CHANNEL B-VEILED: Single-side targets containing 1 veiled unveil mod (0..2 natural + 1 veiled on same side!)
+        const remSides = [...new Set(remainingCore.map((s) => s.affixType))]
+        if (remSides.length === 1 && remainingCore.some((s) => s.hasVeiledUnveil)) {
+          const vSide = remSides[0]
+          const samePre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === vSide)
+          const oppPre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType !== vSide)
+          if (oppPre.length === 0) {
+            const svEval = evaluateSameSideVeiledChains({
+              dataset,
+              base,
+              itemLevel,
+              variant: startRoute.variant,
+              targetSide: vSide,
+              samePreSpecs: samePre,
+              sideRem: remainingCore,
+              reqOpenTargetAfter: vSide === 'prefix' ? finishPart.requiredOpenPrefix : finishPart.requiredOpenSuffix,
+              reqOpenOppAfter: vSide === 'prefix' ? finishPart.requiredOpenSuffix : finishPart.requiredOpenPrefix,
+              priceMap,
+              baseCostOverrides: requestInput.baseCostOverrides || {},
+              displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+              signal,
+              stageCache,
+              stageKind: 'first-side',
+              topN: 3
+            })
+            allUnpriced.push(...svEval.unpriced)
+            for (const ch of svEval.chains) {
+              const effRoute = ch.recombinatorMode
+                ? {
+                    ...startRoute,
+                    id: `var:recomb:${ch.recombinatorMode}:${startRoute.id}`,
+                    acquisitionMode: ch.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+                    label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+                    baseCostChaos: 0,
+                    stage0: null
+                  }
+                : startRoute
+              pushCandidatePlan({
+                candidateId: `${finishPart.id}::${effRoute.id}::${ch.id}`,
+                startRoute: effRoute,
+                finishPart,
+                stages: [...ch.stages, ...(finishStage ? [finishStage] : [])],
+                policy: ch.policy,
+                sideTag: '同侧隐匿成型'
+              })
+            }
+          }
+        }
       }
 
       // ================================================================
@@ -5329,6 +5945,34 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
               policy: st.policy,
               recombinatorMode: st.recombinatorMode
             })
+          }
+        }
+
+        // Also include Same-Side Natural + Veiled Unveil Stage 1 chains!
+        // (e.g. 2 natural prefixes + 1 veiled prefix = 3 full prefixes -> THEN Stage 2 Suffixes!)
+        if (firstSideRem.some((s) => s.hasVeiledUnveil)) {
+            const svS1 = evaluateSameSideVeiledChains({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            targetSide: firstSide,
+            samePreSpecs: firstSidePre,
+            oppPreSpecs: startRoute.preSatisfiedAreFractured ? secondSidePre : [],
+            sideRem: firstSideRem,
+            reqOpenTargetAfter: finishOpenFirst,
+            reqOpenOppAfter: s1ReqOpenSecond,
+            priceMap,
+            baseCostOverrides: requestInput.baseCostOverrides || {},
+            displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+            signal,
+            stageCache,
+            stageKind: 'first-side',
+            topN: 3
+          })
+          allUnpriced.push(...svS1.unpriced)
+          for (const ch of svS1.chains) {
+            s1Chains.push(ch)
           }
         }
 

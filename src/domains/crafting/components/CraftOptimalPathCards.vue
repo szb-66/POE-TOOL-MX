@@ -6,11 +6,11 @@
           <b class="paths-title">3.30.0 推荐做装路线与步骤详单</b>
           <el-tag size="small" type="info">纯只读步骤树 · 耗材采购清单</el-tag>
           <el-tag
-            v-if="optimizerStore.planPhase"
+            v-if="statusBadge"
             size="small"
-            :type="optimizerStore.planRunning ? 'warning' : 'success'"
+            :type="statusBadge.type"
           >
-            {{ optimizerStore.planRunning ? '精算收敛中' : (optimizerStore.planPhase === 'refined' ? '精算已收敛' : '快速估算') }}
+            {{ statusBadge.label }}
           </el-tag>
         </div>
         <small v-if="planResult?.candidatesEvaluated" class="evaluated-count">
@@ -433,6 +433,49 @@
       <el-skeleton :rows="6" animated />
     </div>
 
+    <div v-else-if="optimizerStore.planStatus === 'error'" class="paths-diagnostic-empty is-error">
+      <strong class="diagnostic-title">无法生成可行做装路径</strong>
+      <p class="diagnostic-desc">
+        请按上方报错提示调整物品等级、目标词缀 T 级门槛或起手变体锁定设置后，点击左侧重新试算。
+      </p>
+    </div>
+
+    <div v-else-if="optimizerStore.planStatus === 'unpriced'" class="paths-diagnostic-empty is-warning">
+      <strong class="diagnostic-title">缺少关键耗材行情，暂无法排序最优路线</strong>
+      <p class="diagnostic-desc">
+        当前所有候选做装路径均因以下耗材缺少有效单价而无法计费，请先刷新耗材行情或手动补充单价覆盖后重算：
+      </p>
+      <div class="missing-price-chips">
+        <span
+          v-for="label in unpricedLabels.slice(0, 12)"
+          :key="label"
+          class="missing-price-chip"
+        >
+          {{ label }}
+        </span>
+      </div>
+      <div class="diagnostic-actions">
+        <el-button size="small" type="primary" plain @click="emit('open-price-drawer')">
+          打开行情与覆盖手填单价
+        </el-button>
+        <el-button
+          size="small"
+          plain
+          :loading="optimizerStore.pricesLoading"
+          @click="handleRefreshPricesAndRerun"
+        >
+          刷新耗材行情并重算
+        </el-button>
+      </div>
+    </div>
+
+    <div v-else-if="optimizerStore.planStatus === 'empty'" class="paths-diagnostic-empty is-warning">
+      <strong class="diagnostic-title">当前目标词缀组合暂无可行做装路线</strong>
+      <p class="diagnostic-desc">
+        系统已完成本轮求解（已评估 {{ planResult?.candidatesEvaluated ?? 0 }} 条候选策略），但当前词缀门槛、物品等级或起手变体约束下未产出达标路径。建议切换为「自动寻优最佳破裂/起手变体」、适度放宽部分词缀最低 T 级或取消勾选非核心词缀后重试。
+      </p>
+    </div>
+
     <el-empty
       v-else
       description="在左侧粘贴成品装备文本或手动配置目标词缀，点击「开始试算最优路径」生成 3.30.0 分阶段最优方案"
@@ -463,11 +506,47 @@ const props = defineProps({
   defaultAlternativesExpanded: { type: Boolean, default: false }
 })
 
+const emit = defineEmits(['open-price-drawer'])
+
 const optimizerStore = useCraftOptimizerStore()
 const alternativesExpanded = ref(Boolean(props.defaultAlternativesExpanded))
 
 function toggleAlternatives() {
   alternativesExpanded.value = !alternativesExpanded.value
+}
+
+const statusBadge = computed(() => {
+  const status = optimizerStore.planStatus
+  if (status === 'running') {
+    return { type: 'warning', label: '精算收敛中' }
+  }
+  if (status === 'ready') {
+    return {
+      type: 'success',
+      label: optimizerStore.planPhase === 'refined' ? '精算已收敛' : '快速估算'
+    }
+  }
+  if (status === 'error') {
+    return { type: 'danger', label: '试算受阻' }
+  }
+  if (status === 'unpriced') {
+    return { type: 'warning', label: '耗材行情缺失' }
+  }
+  if (status === 'empty') {
+    return { type: 'warning', label: '暂无可行路线' }
+  }
+  return null
+})
+
+async function handleRefreshPricesAndRerun() {
+  try {
+    await optimizerStore.refreshPrices(true)
+    if (optimizerStore.canStartOptimization) {
+      await optimizerStore.startPlanCalculation()
+    }
+  } catch {
+    // Error captured in optimizerStore.priceError
+  }
 }
 
 const planResult = computed(() => optimizerStore.planResult)
@@ -500,29 +579,7 @@ const alternativesDeltaRangeText = computed(() => {
   return firstDelta === lastDelta ? firstDelta : `${firstDelta} ~ ${lastDelta}`
 })
 
-const unpricedLabels = computed(() => {
-  const raw = planResult.value?.unpriced
-  if (!Array.isArray(raw) || !raw.length) return []
-  const seen = new Set()
-  const out = []
-  for (const entry of raw) {
-    if (typeof entry === 'string') {
-      const label = entry.trim()
-      if (label && !seen.has(label)) { seen.add(label); out.push(label) }
-      continue
-    }
-    if (Array.isArray(entry?.missingPrices) && entry.missingPrices.length) {
-      for (const m of entry.missingPrices) {
-        const label = String(m?.resourceName || m?.resourceId || '').trim()
-        if (label && !seen.has(label)) { seen.add(label); out.push(label) }
-      }
-      continue
-    }
-    const fallback = String(entry?.resourceName || entry?.name || entry?.candidateId || '').trim()
-    if (fallback && !seen.has(fallback)) { seen.add(fallback); out.push(fallback) }
-  }
-  return out
-})
+const unpricedLabels = computed(() => optimizerStore.planMissingPriceLabels)
 
 const isExactAnalytical = computed(() => {
   const ci = selectedPlan.value?.expectedChaosConfidence95
@@ -1318,6 +1375,59 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
 
 .paths-skeleton {
   padding: 12px 0;
+}
+
+.paths-diagnostic-empty {
+  display: grid;
+  gap: 8px;
+  padding: 16px 18px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+
+  &.is-warning {
+    border-color: var(--el-color-warning-light-5);
+    background: var(--el-color-warning-light-9);
+  }
+  &.is-error {
+    border-color: var(--el-color-danger-light-5);
+    background: var(--el-color-danger-light-9);
+  }
+}
+
+.diagnostic-title {
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.diagnostic-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-regular);
+}
+
+.missing-price-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.missing-price-chip {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid var(--el-color-warning-light-5);
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+
+.diagnostic-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
 }
 
 @media (max-width: 720px) {
