@@ -7,10 +7,8 @@ const CLEANUP_TIMEOUT_MS = 15_000
 const TEARDOWN_FAILED_MESSAGE = '资源关闭失败，服务器模式未更改。请退出并重新打开助手后再切换'
 const LEGACY_PROFILE_MARKERS = Object.freeze([
   'client-events-settings.json',
-  'game-window-titles.json',
   'interface-titles.json',
   'price-check-selection-habits.json',
-  'window-state.json',
   'installed-update.json',
   'servers',
   'crafting',
@@ -26,7 +24,7 @@ function detectLegacyUserProfile(userDataPath) {
     const feedbackDir = path.join(userDataPath, 'feedback')
     if (fs.existsSync(feedbackDir)) {
       const entries = fs.readdirSync(feedbackDir)
-      if (entries.some(name => name.startsWith('daily-usage-date-') || name.startsWith('onboarding-telemetry-state-'))) {
+      if (entries.some(name => name.startsWith('daily-usage-server-date-'))) {
         return true
       }
     }
@@ -51,10 +49,11 @@ export class ServerModeController {
     this.mode = 'cn'
     this.confirmed = false
     try {
-      this.mode = requireServerId(JSON.parse(fs.readFileSync(this.file, 'utf8')).server)
-      this.confirmed = true
+      const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'))
+      this.mode = requireServerId(parsed.server)
+      this.confirmed = parsed.confirmed !== false
     } catch {
-      /* 默认国服，绝不恢复其他来源；仅在检测到老用户历史配置痕迹时视为已确认，避免老用户升级误判 */
+      /* 默认国服，绝不恢复其他来源；仅在检测到老用户历史业务配置痕迹时视为已确认，避免老用户升级误判 */
       const legacy = typeof hasLegacyProfile === 'function'
         ? Boolean(hasLegacyProfile(userDataPath))
         : (typeof hasLegacyProfile === 'boolean' ? hasLegacyProfile : detectLegacyUserProfile(userDataPath))
@@ -68,9 +67,21 @@ export class ServerModeController {
   isServerConfirmed() { return Boolean(this.confirmed) }
   dataPath(...parts) { return path.join(this.root, ...(this.mode === 'cn' ? [] : ['servers', this.mode]), ...parts) }
 
+  persistUnconfirmedState() {
+    if (this.confirmed || fs.existsSync(this.file)) return false
+    try {
+      fs.mkdirSync(this.root, { recursive: true })
+      fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: this.mode, confirmed: false }))
+      fs.renameSync(`${this.file}.next`, this.file)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   confirmCurrent() {
     fs.mkdirSync(this.root, { recursive: true })
-    fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: this.mode }))
+    fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: this.mode, confirmed: true }))
     fs.renameSync(`${this.file}.next`, this.file)
     this.confirmed = true
     return { success: true, server: this.mode, confirmed: true }
@@ -107,6 +118,7 @@ export class ServerModeController {
     if (this.teardownState === 'failed') return { success: false, error: TEARDOWN_FAILED_MESSAGE }
     if (id === this.mode && !this.restartRequired) return { success: true, unchanged: true }
     this.switchInProgress = true
+    const previousConfirmed = this.confirmed
     let written = false
     try {
       if (!this.restartRequired) {
@@ -114,7 +126,7 @@ export class ServerModeController {
         await this.teardown()
       }
       fs.mkdirSync(this.root, { recursive: true })
-      fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: id }))
+      fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: id, confirmed: true }))
       fs.renameSync(`${this.file}.next`, this.file)
       this.confirmed = true
       written = true
@@ -123,7 +135,8 @@ export class ServerModeController {
       return { success: true, restarting: true }
     } catch (error) {
       if (written) {
-        fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: this.mode }))
+        this.confirmed = previousConfirmed
+        fs.writeFileSync(`${this.file}.next`, JSON.stringify({ server: this.mode, confirmed: previousConfirmed }))
         fs.renameSync(`${this.file}.next`, this.file)
       }
       if (error instanceof StrictCleanupTimeoutError) {

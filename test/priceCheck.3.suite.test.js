@@ -298,6 +298,7 @@ test('查价浮窗表单控件复用全局主题并保留数值空值语义', as
 
 test('佣兵凭证浮窗按组显示技能并支持严格的父子选择交互', async () => {
   const view = await source('src/domains/priceCheck/PriceCheckOverlayView.vue')
+  const errorGuide = await source('src/domains/priceCheck/priceCheckErrorGuide.js')
   assert.match(view, /v-if="state\.model\.mercenarySkillGroups\?\.length"/)
   assert.match(view, /v-for="group in state\.model\.mercenarySkillGroups"/)
   assert.match(view, /\{\{ gameText\(group\.skill\.text\) \}\}/)
@@ -314,7 +315,9 @@ test('佣兵凭证浮窗按组显示技能并支持严格的父子选择交互',
   assert.match(view, /已选 \{\{ enabledMercenaryGroupCount \}\} 组/)
   assert.match(view, /@click="clearAllMercenaryGroups"/)
   assert.match(view, /v-if="enabledSupportedMercenaryGroupCount >= 2"/)
-  assert.match(view, /state\.error\?\.code === 'QUERY_TOO_COMPLEX' && enabledMercenaryGroupCount > 0/)
+  assert.match(view, /enabledMercenaryGroupCount:\s*enabledMercenaryGroupCount\.value/)
+  assert.match(view, /action\.type === 'clear-mercenary'[\s\S]*clearAllMercenaryGroups\(\)/)
+  assert.match(errorGuide, /case 'query_too_complex':[\s\S]*enabledMercenaryGroupCount > 0[\s\S]*clear-mercenary/)
 })
 
 test('地图和海图浮窗展示区域身份、形状选项与仅供参考字段', async () => {
@@ -396,7 +399,7 @@ test('查价加载、错误和限流反馈位于搜索按钮下方的结果区�
   assert.doesNotMatch(view.slice(0, actionIndex), /state\.status === 'loading'|state\.status === 'error'|rateLimitText/)
   assert.match(view, /class="state-message" aria-live="polite">[\s\S]*?\{\{ loadingProgressText \}\}/)
   assert.match(view, /class="loading-slow-hint">\{\{ loadingSlowHint \}\}/)
-  assert.match(view, /class="state-message error error-state-card" role="alert">[\s\S]*?\{\{ stateErrorText \}\}/)
+  assert.match(view, /class="state-message error error-state-card" :data-error-reason="errorGuide\.reason" role="alert">[\s\S]*?\{\{ stateErrorText \}\}/)
   assert.match(view, /class="warning rate-limit-warning" role="alert">\{\{ rateLimitText \}\}/)
   assert.match(view, /stateErrorText[\s\S]*RATE_LIMITED/)
   assert.match(view, /rateLimitText = computed\(\(\) => formatRateLimit/)

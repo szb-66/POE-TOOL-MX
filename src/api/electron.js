@@ -667,6 +667,7 @@ const mockApi = {
       failed: [],
       partialFailure: false
     }),
+    probeAvailability: (accelerator) => Promise.resolve({ available: true, reason: '', accelerator: String(accelerator || '') }),
     onTriggered: () => () => { },
     onInit: () => () => { },
     onScopeChanged: () => () => { },
@@ -1163,6 +1164,7 @@ export const electronApi = isElectron ? {
     endCapture: () => window.electronAPI.endShortcutCapture?.(),
     setScopeEnabled: (enabled) => window.electronAPI.setShortcutScopeEnabled?.(Boolean(enabled)),
     getScopeState: () => window.electronAPI.getShortcutScopeState?.(),
+    probeAvailability: (accelerator) => window.electronAPI.probeShortcutAvailability?.(accelerator) ?? Promise.resolve({ available: true, reason: '', accelerator: String(accelerator || '') }),
     onTriggered: (callback) => window.electronAPI.onShortcutTriggered?.(callback) || (() => {}),
     onInit: (callback) => window.electronAPI.onInitShortcuts?.(callback) || (() => {}),
     onScopeChanged: (callback) => window.electronAPI.onShortcutScopeChanged?.(callback) || (() => {}),

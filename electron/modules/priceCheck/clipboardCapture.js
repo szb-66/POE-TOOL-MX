@@ -331,7 +331,10 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
       if (error.code !== 'ELEVATION_CANCELLED') {
         try { onElevationBlocked?.(error.code) } catch { /* ignore telemetry failure */ }
       }
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message)
+      const preservedCode = error.code === 'ELEVATION_BLOCKED_BY_AV'
+        ? 'ELEVATION_BLOCKED_BY_AV'
+        : CHAOS_ERROR_CODES.INVALID_REQUEST
+      throw new ChaosRecipeError(preservedCode, error.message, { originalCode: error.code })
     }
     try {
       const handled = await runViaElevatedPriceCopy(pythonPath, action, { forceElevated: true, holdMs, stage: effectiveStage })
@@ -347,7 +350,10 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
         if (fallbackError.code !== 'ELEVATION_CANCELLED') {
           try { onElevationBlocked?.(fallbackError.code) } catch { /* ignore telemetry failure */ }
         }
-        throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, fallbackError.message)
+        const preservedCode = fallbackError.code === 'ELEVATION_BLOCKED_BY_AV'
+          ? 'ELEVATION_BLOCKED_BY_AV'
+          : CHAOS_ERROR_CODES.INVALID_REQUEST
+        throw new ChaosRecipeError(preservedCode, fallbackError.message, { originalCode: fallbackError.code })
       }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, fallbackError?.message || fallbackMessage)
     }

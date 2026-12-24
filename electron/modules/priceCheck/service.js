@@ -761,6 +761,7 @@ export class PriceCheckService {
     slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
     onTelemetryError = null,
     onPriceCheckFailure = null,
+    detectServerMismatch = null,
     isHeavyWarmUpDeferred = null,
     localizationWarmUpDelayMs = 1500,
     localizationWarmUpRetryMs = 500
@@ -772,6 +773,7 @@ export class PriceCheckService {
     this.affixPatchService = affixPatchService
     this.onTelemetryError = typeof onTelemetryError === 'function' ? onTelemetryError : null
     this.onPriceCheckFailure = typeof onPriceCheckFailure === 'function' ? onPriceCheckFailure : null
+    this.detectServerMismatch = typeof detectServerMismatch === 'function' ? detectServerMismatch : null
     this.baseCatalog = catalog
     this.catalog = this.buildEffectiveCatalog(catalog)
     this.catalogStatus = catalogStatus
@@ -1299,6 +1301,7 @@ export class PriceCheckService {
             : classifyPriceCheckFailure(rest.error, { stage: rest.failureStage }))
       errorMeta.failureReason = classified.reason
       errorMeta.failureStage = classified.stage
+      errorMeta.hasLastItemText = Boolean(String(this.lastItemText || '').trim())
     } else if (rest.status !== undefined) {
       errorMeta.errorEntryId = ''
       errorMeta.reportedFeedbackId = ''
@@ -1306,6 +1309,7 @@ export class PriceCheckService {
       errorMeta.consecutiveCaptureEmptyCount = 0
       errorMeta.failureReason = ''
       errorMeta.failureStage = ''
+      errorMeta.hasLastItemText = false
     }
     const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
       ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }
@@ -1618,6 +1622,35 @@ export class PriceCheckService {
         source: 'capture'
       })
     } catch (error) {
+      if (
+        captureSequence === this.captureSequence
+        && error?.name !== 'AbortError'
+        && (error?.code === CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND || Number(error?.details?.exitCode) === 23)
+        && this.detectServerMismatch
+      ) {
+        try {
+          const mismatch = await this.detectServerMismatch()
+          if (mismatch?.mismatch && mismatch?.detectedServerId) {
+            const detectedServerId = String(mismatch.detectedServerId).trim().toLowerCase()
+            const detectedServerLabel = String(
+              mismatch.detectedServerLabel || (detectedServerId === 'international' ? '国际服' : '国服')
+            ).trim()
+            const { exitCode: _ignoredExitCode, ...restDetails } = (error.details && typeof error.details === 'object') ? error.details : {}
+            error = new ChaosRecipeError(
+              'server-mismatch',
+              mismatch.message || `检测到正在运行${detectedServerLabel}客户端`,
+              {
+                ...restDetails,
+                currentServerId: mismatch.currentServerId || this.serverMode(),
+                detectedServerId,
+                detectedServerLabel,
+                ...(mismatch.windowTitle ? { windowTitle: mismatch.windowTitle } : {}),
+                ...(mismatch.processName ? { processName: mismatch.processName } : {})
+              }
+            )
+          }
+        } catch { /* 区服探测失败不影响原 GAME_NOT_FOREGROUND 错误处理 */ }
+      }
       let consecutiveCaptureEmptyCount = 0
       let errorFeedbackCount = 0
       if (captureSequence === this.captureSequence && error?.name !== 'AbortError') {
@@ -1649,6 +1682,8 @@ export class PriceCheckService {
           loadingProgress: null,
           error: errorSnapshot(error, CHAOS_ERROR_CODES.INVALID_REQUEST),
           errorEntryId: error?.priceCheckErrorEntryId || '',
+          failureReason: error?.priceCheckFailureReason || '',
+          failureStage: error?.priceCheckFailureStage || '',
           errorFeedbackCount,
           consecutiveCaptureEmptyCount,
           catalog: this.catalogStatus,
@@ -2497,7 +2532,16 @@ export class PriceCheckService {
     if (!this.auth.getStatus().authenticated) {
       const error = new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${this.client.server?.label || '国服'}账号`)
       this.recordFailure('precondition', error, { league, options, itemText, model, source })
-      this.createOverlay({ status: 'error', error: error.toJSON(), catalog: this.catalogStatus, auth: this.auth.getStatus(), league }, { reposition })
+      this.createOverlay({
+        status: 'error',
+        error: error.toJSON(),
+        errorEntryId: error?.priceCheckErrorEntryId || '',
+        failureReason: error?.priceCheckFailureReason || '',
+        failureStage: error?.priceCheckFailureStage || '',
+        catalog: this.catalogStatus,
+        auth: this.auth.getStatus(),
+        league
+      }, { reposition })
       try { error.priceCheckOverlayShown = true } catch { /* 冻结错误对象不影响抛出 */ }
       throw error
     }
@@ -2525,6 +2569,8 @@ export class PriceCheckService {
         status: 'error',
         error: { code: error.code || CHAOS_ERROR_CODES.INVALID_REQUEST, message: error.message },
         errorEntryId: error?.priceCheckErrorEntryId || '',
+        failureReason: error?.priceCheckFailureReason || '',
+        failureStage: error?.priceCheckFailureStage || '',
         ...(parseAffixPatchHint ? { affixPatchHint: parseAffixPatchHint } : {}),
         catalog: this.catalogStatus,
         auth: this.auth.getStatus(),
@@ -2572,10 +2618,12 @@ export class PriceCheckService {
         updatedAt: new Date().toISOString()
       }
       const status = currentModel.identityResolution.candidates?.length ? 'identity-required' : 'error'
+      let identityError = null
       if (status === 'error') {
+        identityError = new ChaosRecipeError('IDENTITY_UNRESOLVED', currentModel.identityResolution.message || '无法确定物品身份')
         this.recordFailure(
           'identity',
-          new ChaosRecipeError('IDENTITY_UNRESOLVED', currentModel.identityResolution.message || '无法确定物品身份'),
+          identityError,
           { league, options, itemText, model: currentModel, source }
         )
       }
@@ -2588,7 +2636,14 @@ export class PriceCheckService {
         auth: this.auth.getStatus(),
         error: status === 'error'
           ? { code: 'IDENTITY_UNRESOLVED', message: currentModel.identityResolution.message }
-          : undefined
+          : undefined,
+        ...(status === 'error'
+          ? {
+              errorEntryId: identityError?.priceCheckErrorEntryId || '',
+              failureReason: identityError?.priceCheckFailureReason || '',
+              failureStage: identityError?.priceCheckFailureStage || ''
+            }
+          : {})
       }
       this.createOverlay(state, { reposition })
       void this.refreshDcRate(league, { allowTradeSampleFallback: false })
@@ -2805,6 +2860,8 @@ export class PriceCheckService {
         loadingProgress: null,
         error: errorSnapshot(error),
         errorEntryId: error?.priceCheckErrorEntryId || '',
+        failureReason: error?.priceCheckFailureReason || '',
+        failureStage: error?.priceCheckFailureStage || '',
         ...(searchAffixPatchHint ? { affixPatchHint: searchAffixPatchHint } : {}),
         auth: this.auth.getStatus()
       })
@@ -2987,6 +3044,29 @@ export class PriceCheckService {
       reposition: false,
       source: 'rerun'
     })
+  }
+
+  async retryLastCapture(request = {}) {
+    this.assertEnabled()
+    const source = this.latest || this.overlay?.getState?.()
+    if (source?.model) {
+      return this.rerun(request)
+    }
+    const lastText = String(this.lastItemText || '').trim()
+    if (lastText) {
+      return this.check({
+        league: String(request.league || source?.league || this.runtime.league || ''),
+        text: lastText,
+        model: undefined,
+        options: request.options || source?.options || this.runtime.options || {},
+        execute: true,
+        queryImmediately: this.runtime.queryImmediately === true,
+        reposition: false,
+        source: 'rerun'
+      })
+    }
+    this.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+    return { closed: true, returnedToGame: true }
   }
 
   async resolveIdentity(candidateKey) {

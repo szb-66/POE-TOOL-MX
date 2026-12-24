@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { toElectronAccelerator } from '../shared/electronAccelerator.js'
+import { isDefaultShortcutAccelerator } from '../electron/modules/onboardingTelemetry/shortcutRegistration.js'
 import {
   createShortcutFailureTracker,
   createShortcutRetryController
@@ -101,6 +102,7 @@ function loadShortcutIpcHandlers({ mechanicFeedbackOverlay, scopeState = { gameF
   const sandbox = {
     console,
     ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) },
+    isDefaultShortcutAccelerator,
     Map, Set, Object, Boolean, String, Array, JSON, Error, Number, Promise
   }
   vm.createContext(sandbox)

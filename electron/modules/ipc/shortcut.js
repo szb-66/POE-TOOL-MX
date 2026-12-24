@@ -8,6 +8,7 @@
  */
 
 import { ipcMain } from 'electron'
+import { isDefaultShortcutAccelerator } from '../onboardingTelemetry/shortcutRegistration.js'
 
 export function registerShortcutHandlers(
   shortcut,
@@ -28,7 +29,8 @@ export function registerShortcutHandlers(
     setCaptureSuspended,
     getScopeState,
     registerGlobalShortcut,
-    unregisterGlobalShortcut
+    unregisterGlobalShortcut,
+    probeShortcutAvailability
   } = shortcut
   const { getMainWindow } = window
   let suspendedShortcuts = null
@@ -152,12 +154,11 @@ export function registerShortcutHandlers(
       try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
       for (const item of newItems) {
         const itemKey = String(item?.key || '').trim()
-        const normalizedAcc = String(item?.accelerator || '').trim().toLowerCase().replace(/\s+/g, '')
         try {
           onboardingTelemetry?.recordShortcutRegistrationFailure?.({
             featureKey: itemKey,
             reason: item?.reason || 'occupied',
-            isDefaultKey: itemKey === 'end' && normalizedAcc === 'alt+3'
+            isDefaultKey: isDefaultShortcutAccelerator(itemKey, item?.accelerator)
           })
         } catch { /* ignore telemetry failure */ }
       }
@@ -272,12 +273,13 @@ export function registerShortcutHandlers(
       .filter(([, accelerator]) => Boolean(accelerator))
       .map(([key, accelerator]) => ({ key, accelerator, callback: () => sendTriggered(key) }))
     const rollbackOnFailure = options?.rollbackOnFailure !== false
+    const silent = options?.silent === true
     const targetKey = typeof options?.targetKey === 'string' ? options.targetKey.trim() : ''
     const rawResult = targetKey
       ? setConfiguredShortcuts(entries, { rollbackOnFailure, targetKey })
       : setConfiguredShortcuts(entries, { rollbackOnFailure })
     const result = rawResult?.pendingSync ? await rawResult.pendingSync : rawResult
-    if (!result.success) {
+    if (!result.success && !silent) {
       recordShortcutFailure(result)
     }
     if (entries.length > 0) maybeEnsureElevatedHotkeys('init-shortcuts')
@@ -289,6 +291,14 @@ export function registerShortcutHandlers(
       deferred: result.deferred,
       rolledBack: result.rolledBack
     }
+  })
+
+  // IPC: 静默探测备选快捷键在当前 OS 的可用性（不记 SHORTCUT_FAILED 遥测，不改写冲突态）
+  ipcMain.handle('shortcut-probe-availability', (_event, accelerator) => {
+    if (typeof probeShortcutAvailability === 'function') {
+      return probeShortcutAvailability(accelerator)
+    }
+    return { available: true, reason: '', accelerator: String(accelerator || '').trim() }
   })
 
   // IPC: 切换“仅在游戏窗口前台生效”开关

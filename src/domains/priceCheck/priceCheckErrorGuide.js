@@ -26,6 +26,7 @@ export function buildPriceCheckErrorGuide({
   failureStage = '',
   currentServerId = 'cn',
   hasModel = false,
+  hasLastItemText = false,
   enabledMercenaryGroupCount = 0
 } = {}) {
   if (!error) {
@@ -49,7 +50,7 @@ export function buildPriceCheckErrorGuide({
       return {
         reason,
         message: '未读取到物品文本，请将鼠标停留在游戏内物品上重试',
-        primaryAction: { type: 'retry-capture', label: '重试' },
+        primaryAction: { type: 'close-return-game', label: '关闭并返回游戏' },
         secondaryAction: null,
         preferReport: false
       }
@@ -141,7 +142,11 @@ export function buildPriceCheckErrorGuide({
       return {
         reason,
         message: '市集接口请求超时，请稍后重试',
-        primaryAction: { type: hasModel ? 'rerun' : 'retry-capture', label: '重试' },
+        primaryAction: hasModel
+          ? { type: 'rerun', label: '重试' }
+          : (hasLastItemText
+              ? { type: 'retry-capture', label: '重试' }
+              : { type: 'close-return-game', label: '关闭并返回游戏' }),
         secondaryAction: null,
         preferReport: false
       }
@@ -149,7 +154,11 @@ export function buildPriceCheckErrorGuide({
       return {
         reason,
         message: rawMessage || '官方市集接口返回异常',
-        primaryAction: { type: hasModel ? 'rerun' : 'retry-capture', label: '重试' },
+        primaryAction: hasModel
+          ? { type: 'rerun', label: '重试' }
+          : (hasLastItemText
+              ? { type: 'retry-capture', label: '重试' }
+              : { type: 'close-return-game', label: '关闭并返回游戏' }),
         secondaryAction: hasModel ? { type: 'open-official', label: '打开网页市集' } : null,
         preferReport: true
       }
@@ -157,7 +166,11 @@ export function buildPriceCheckErrorGuide({
       return {
         reason,
         message: '无法连接到市集服务器，请检查网络或代理',
-        primaryAction: { type: hasModel ? 'rerun' : 'retry-capture', label: '重试' },
+        primaryAction: hasModel
+          ? { type: 'rerun', label: '重试' }
+          : (hasLastItemText
+              ? { type: 'retry-capture', label: '重试' }
+              : { type: 'close-return-game', label: '关闭并返回游戏' }),
         secondaryAction: null,
         preferReport: false
       }

@@ -368,9 +368,6 @@ export class MarketLocalizationService extends EventEmitter {
         await this.prepareConfiguration()
         if (generation !== this.generation) return this.getStatus()
         if (persist) await writeJsonAtomicAsync(this.settingsPath, { autoEnabled: true })
-        if (persist) {
-          try { this.featureUsage?.record?.({ featureId: 'market_localization' }) } catch { /* ignore telemetry failure */ }
-        }
         this.publish({ state: 'waiting', autoEnabled: true, enabled: true, busy: false, mode: this.managed.mode, pid: null,
           restartRequired: processes.length > 0, reason: processes.length ? '重启游戏后生效' : '' })
       } catch (error) {

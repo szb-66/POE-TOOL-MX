@@ -1046,6 +1046,7 @@ const errorGuide = computed(() => {
     failureStage: state.value?.failureStage || '',
     currentServerId: currentServer.id,
     hasModel: Boolean(state.value?.model),
+    hasLastItemText: Boolean(state.value?.hasLastItemText),
     enabledMercenaryGroupCount: enabledMercenaryGroupCount.value
   })
 })
@@ -1115,6 +1116,10 @@ async function runErrorGuideAction(action) {
   }
   if (action.type === 'open-official') {
     await openOfficial()
+    return
+  }
+  if (action.type === 'close-return-game') {
+    if (!props.previewMode) await close()
     return
   }
   if (props.previewMode) return

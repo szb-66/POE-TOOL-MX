@@ -146,8 +146,12 @@ export function registerPriceCheckHandlers(
       queryImmediately: service.runtime?.queryImmediately === true,
       options: service.runtime?.options || {}
     }
-    const result = await service.captureAndCheck(request)
-    try { featureUsage?.record?.({ featureId: 'price_check' }) } catch { /* ignore telemetry failure */ }
+    const result = typeof service.retryLastCapture === 'function'
+      ? await service.retryLastCapture(request)
+      : await service.captureAndCheck(request)
+    if (!result?.closed) {
+      try { featureUsage?.record?.({ featureId: 'price_check' }) } catch { /* ignore telemetry failure */ }
+    }
     return result
   }))
   ipcMain.handle('price-check-open-main-route', async (_event, target) => {

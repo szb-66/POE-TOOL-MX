@@ -163,6 +163,8 @@ export async function replaceShortcutWithSafeAlternative(
     currentShortcuts = {},
     failedAccelerators = [],
     serverLabel = '',
+    probe = null,
+    onExhausted = null,
     commit
   } = {}
 ) {
@@ -179,8 +181,20 @@ export async function replaceShortcutWithSafeAlternative(
   if (currentShortcuts?.[key]) knownFailed.add(currentShortcuts[key])
   const candidates = getSafeAlternativeShortcuts(key, currentShortcuts, [...knownFailed])
   for (const candidate of candidates) {
+    if (typeof probe === 'function') {
+      try {
+        const probeResult = await probe(candidate)
+        if (!probeResult?.available) {
+          knownFailed.add(candidate)
+          continue
+        }
+      } catch {
+        knownFailed.add(candidate)
+        continue
+      }
+    }
     try {
-      await commit(key, candidate)
+      await commit(key, candidate, { silentOnFailure: true })
       return {
         success: true,
         featureKey: key,
@@ -190,6 +204,9 @@ export async function replaceShortcutWithSafeAlternative(
     } catch {
       knownFailed.add(candidate)
     }
+  }
+  if (typeof onExhausted === 'function') {
+    try { await onExhausted() } catch { /* ignore state refresh error */ }
   }
   return {
     success: false,

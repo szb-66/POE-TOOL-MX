@@ -4,9 +4,14 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 
+import { toElectronAccelerator } from '../shared/electronAccelerator.js'
 import { ServerModeController } from '../electron/modules/app/serverMode.js'
 import { DailyUsageDateStore, DailyUsageService } from '../electron/modules/dailyUsage/service.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
+import { MarketLocalizationService } from '../electron/modules/marketLocalization/service.js'
 import {
   ALLOWED_PRICE_CHECK_FAILURE_REASONS,
   PRICE_CHECK_FAILURE_REASONS,
@@ -75,15 +80,61 @@ test('ServerModeController.isServerConfirmed 准确区分纯新装、老用户�
   })
   assert.equal(reloadedCtrl.isServerConfirmed(), true)
 
-  // 老用户升级（无 server-mode.json 但存在历史配置文件）视为已确认，不打扰老用户
+  // 首启即自动生成的文件（window-state / game-window-titles / daily-usage-date / onboarding-telemetry-state）绝不误判为老用户
+  const freshWithStartupFiles = await makeTempDir(t, 'poe-sm-fresh-startup-')
+  fs.writeFileSync(path.join(freshWithStartupFiles, 'window-state.json'), '{}')
+  fs.writeFileSync(path.join(freshWithStartupFiles, 'game-window-titles.json'), '{}')
+  fs.mkdirSync(path.join(freshWithStartupFiles, 'feedback'), { recursive: true })
+  fs.writeFileSync(path.join(freshWithStartupFiles, 'feedback', 'daily-usage-date-abc'), '2026-12-24')
+  fs.writeFileSync(path.join(freshWithStartupFiles, 'feedback', 'onboarding-telemetry-state-abc.json'), '{}')
+  const stillFreshCtrl = new ServerModeController({
+    userDataPath: freshWithStartupFiles,
+    cleanup: async () => {},
+    restart: () => {}
+  })
+  assert.equal(stillFreshCtrl.isServerConfirmed(), false)
+
+  // persistUnconfirmedState 显式落盘 { server: 'cn', confirmed: false }，重启后依然未确认
+  assert.equal(stillFreshCtrl.persistUnconfirmedState(), true)
+  const reloadedUnconfirmed = new ServerModeController({
+    userDataPath: freshWithStartupFiles,
+    cleanup: async () => {},
+    restart: () => {}
+  })
+  assert.equal(reloadedUnconfirmed.isServerConfirmed(), false)
+
+  // switchTo 重启失败回滚时恢复内存与磁盘上的 confirmed=false
+  const rollbackCtrl = new ServerModeController({
+    userDataPath: freshWithStartupFiles,
+    cleanup: async () => {},
+    restart: () => { throw new Error('restart failed') }
+  })
+  const switchRes = await rollbackCtrl.switchTo('international')
+  assert.equal(switchRes.success, false)
+  assert.equal(rollbackCtrl.isServerConfirmed(), false)
+  const rolledDisk = JSON.parse(fs.readFileSync(path.join(freshWithStartupFiles, 'server-mode.json'), 'utf8'))
+  assert.equal(rolledDisk.server, 'cn')
+  assert.equal(rolledDisk.confirmed, false)
+
+  // 老用户升级（无 server-mode.json 但存在真实历史业务文件或分服统计标记）视为已确认，不打扰老用户
   const legacyDir = await makeTempDir(t, 'poe-sm-legacy-')
-  fs.writeFileSync(path.join(legacyDir, 'window-state.json'), '{}')
+  fs.writeFileSync(path.join(legacyDir, 'installed-update.json'), '{}')
   const legacyCtrl = new ServerModeController({
     userDataPath: legacyDir,
     cleanup: async () => {},
     restart: () => {}
   })
   assert.equal(legacyCtrl.isServerConfirmed(), true)
+
+  const legacyUsageDir = await makeTempDir(t, 'poe-sm-legacy-usage-')
+  fs.mkdirSync(path.join(legacyUsageDir, 'feedback'), { recursive: true })
+  fs.writeFileSync(path.join(legacyUsageDir, 'feedback', 'daily-usage-server-date-abc'), '{}')
+  const legacyUsageCtrl = new ServerModeController({
+    userDataPath: legacyUsageDir,
+    cleanup: async () => {},
+    restart: () => {}
+  })
+  assert.equal(legacyUsageCtrl.isServerConfirmed(), true)
 })
 
 test('DailyUsageService 首启未确认区服时省略 server_mode，确认或切服重启后立即补报带 server_mode', async (t) => {
@@ -239,8 +290,11 @@ test('hasSuspectedAffixPatchText 对原生 PoE 1 简繁英文本零误报，对�
   ].join('\n')
   assert.equal(hasSuspectedAffixPatchText(nativeCnDetailed), false)
   assert.equal(hasSuspectedAffixPatchText(nativeEnDetailed), false)
+  // PoE 原生内建尖括号标签（如地图词缀中的 <magic>{{...}}）绝不误报
+  assert.equal(hasSuspectedAffixPatchText('稀有度: 稀有\n<magic>{{冰冷抗性}}\n<default>{普通}\n<unique>{传奇}\n<corrupted>{已腐化}'), false)
   assert.equal(hasSuspectedAffixPatchText('▲【T1】+75 最大生命'), true)
   assert.equal(hasSuspectedAffixPatchText('<color=#ffd700>+75 最大生命</color>'), true)
+  assert.equal(hasSuspectedAffixPatchText('<size=16>+75 最大生命</size>'), true)
 })
 
 test('buildPriceCheckErrorGuide 对 affix_patch_suspected 严格中性客观无说教文案，其余动作精准匹配', () => {
@@ -266,7 +320,23 @@ test('buildPriceCheckErrorGuide 对 affix_patch_suspected 严格中性客观无�
   const emptyGuide = buildPriceCheckErrorGuide({
     error: { code: 'CLIPBOARD_CAPTURE_EMPTY', message: '没有从游戏捕获到物品' }
   })
-  assert.equal(emptyGuide.primaryAction?.type, 'retry-capture')
+  assert.equal(emptyGuide.primaryAction?.type, 'close-return-game')
+  assert.equal(emptyGuide.primaryAction?.label, '关闭并返回游戏')
+
+  const timeoutWithLastText = buildPriceCheckErrorGuide({
+    error: { code: 'NETWORK_ERROR', message: '请求超时', details: { timeout: true } },
+    hasModel: false,
+    hasLastItemText: true
+  })
+  assert.equal(timeoutWithLastText.primaryAction?.type, 'retry-capture')
+  assert.equal(timeoutWithLastText.primaryAction?.label, '重试')
+
+  const timeoutWithoutText = buildPriceCheckErrorGuide({
+    error: { code: 'NETWORK_ERROR', message: '请求超时', details: { timeout: true } },
+    hasModel: false,
+    hasLastItemText: false
+  })
+  assert.equal(timeoutWithoutText.primaryAction?.type, 'close-return-game')
 
   const authGuide = buildPriceCheckErrorGuide({
     error: { code: 'SESSION_EXPIRED', message: '登录会话已失效' }
@@ -572,4 +642,419 @@ test('OnboardingTelemetryService 32 KiB (<30 KiB) 装包、env.client_kind 保�
     stage: 'capture',
     reason: 'not_a_real_reason'
   }), null)
+})
+
+// =====================================================================
+// 盲审 P0/P1/P2 定向回归测试（集成链路闭环）
+// =====================================================================
+
+function createStubOverlay() {
+  let current = null
+  const closeReasons = []
+  return {
+    closeReasons,
+    create(snapshot) { current = structuredClone(snapshot) },
+    update(patch) { current = { ...(current || {}), ...structuredClone(patch) } },
+    getState() { return current },
+    close(reason) { closeReasons.push(reason) },
+    prepare() {},
+    destroy() {}
+  }
+}
+
+test('[P0-2] PriceCheckService 解析含非原生补丁文本失败后显式透传 failureReason === affix_patch_suspected 到浮窗', async () => {
+  const overlay = createStubOverlay()
+  const telemetryEvents = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'cn', label: '国服' }, search: async () => ({ id: 'q1', total: 0, result: [] }) },
+    catalog: { stats: [], items: [], currencyLabels: {} },
+    catalogStatus: { ready: true },
+    overlay,
+    onPriceCheckFailure: (ev) => telemetryEvents.push(ev)
+  })
+  service.runtime.enabled = true
+  service.runtime.league = 'S29'
+
+  const patchedBrokenItem = [
+    '物品类别: 戒指',
+    '<color=#ffd700>【T1】+80 最大生命</color>',
+    '非标准乱码无法解析结构'
+  ].join('\n')
+
+  await assert.rejects(() => service.check({ league: 'S29', text: patchedBrokenItem, source: 'capture' }))
+  const state = overlay.getState()
+  assert.equal(state?.status, 'error')
+  assert.equal(state?.failureReason, 'affix_patch_suspected')
+  assert.equal(state?.failureStage, 'parse')
+  assert.equal(state?.hasLastItemText, true)
+  assert.equal(telemetryEvents.at(-1)?.reason, 'affix_patch_suspected')
+})
+
+test('[P0-3] PriceCheckService.retryLastCapture 复用上次捕获文本免前台复制；无文本时关闭浮窗归还焦点', async () => {
+  const overlay = createStubOverlay()
+  let captureCalls = 0
+  let checkAttempts = 0
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      search: async () => {
+        checkAttempts += 1
+        if (checkAttempts === 1) {
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, '连接交易接口超时', { timeout: true })
+        }
+        return { id: 'q2', total: 0, result: [] }
+      },
+      fetch: async () => ({ result: [] })
+    },
+    catalog: { stats: [], items: [], currencyLabels: {} },
+    catalogStatus: { ready: true },
+    overlay,
+    captureClipboard: async () => {
+      captureCalls += 1
+      return '物品类别: 通货\n稀 有 度: 通货\n混沌石'
+    }
+  })
+  service.runtime.enabled = true
+  service.runtime.league = 'S29'
+  service.runtime.queryImmediately = true
+
+  // 1) 首次查询失败后清空 model 模拟尚无 model 的网络/超时失败场景，retryLastCapture 必须直接按 lastItemText 重试且不触发二次 captureClipboard
+  service.lastItemText = '物品类别: 通货\n稀 有 度: 通货\n混沌石'
+  service.parse = () => ({
+    item: { name: '混沌石', baseType: '混沌石', rarity: '通货', category: 'currency' },
+    identity: { type: '混沌石', category: 'currency' },
+    facts: {},
+    stats: [],
+    properties: [],
+    unknownStats: []
+  })
+  service.callRule = (name, ...args) => {
+    if (name === 'sanitizePriceCheckOptions') return args[0] || {}
+    if (name === 'buildOfficialTradeQuery') return { query: { type: '混沌石' } }
+    if (name === 'sanitizePriceCheckModel') return args[0]
+    return {}
+  }
+
+  await assert.rejects(() => service.check({ league: 'S29', text: service.lastItemText, execute: true, queryImmediately: true }))
+  assert.equal(overlay.getState()?.failureReason, 'trade_api_timeout')
+  assert.equal(overlay.getState()?.hasLastItemText, true)
+
+  // 模拟无 model 状态下的重试（不应调用 captureClipboard）
+  service.latest = null
+  overlay.update({ model: null })
+  const retried = await service.retryLastCapture()
+  assert.equal(captureCalls, 0)
+  assert.equal(retried.result.queryId, 'q2')
+
+  // 2) 无 lastItemText（如 clipboard_empty）时关闭浮窗归还游戏焦点，绝不调用 captureClipboard
+  service.latest = null
+  service.lastItemText = ''
+  overlay.create({ status: 'error', error: { code: 'CLIPBOARD_CAPTURE_EMPTY', message: '未读取到物品文本' } })
+  const closedRes = await service.retryLastCapture()
+  assert.equal(captureCalls, 0)
+  assert.equal(closedRes.closed, true)
+  assert.equal(overlay.closeReasons.length, 1)
+})
+
+test('[P1-4] PriceCheckService 捕获 GAME_NOT_FOREGROUND 时探测到另一区服客户端则转换为 server-mismatch', async () => {
+  const overlay = createStubOverlay()
+  const telemetryEvents = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'cn', label: '国服' } },
+    catalog: { stats: [], items: [], currencyLabels: {} },
+    catalogStatus: { ready: true },
+    overlay,
+    captureClipboard: async () => {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND, '游戏窗口当前不在前台', { exitCode: 23 })
+    },
+    detectServerMismatch: async () => ({
+      mismatch: true,
+      currentServerId: 'cn',
+      detectedServerId: 'international',
+      detectedServerLabel: '国际服',
+      windowTitle: 'Path of Exile',
+      processName: 'PathOfExileSteam.exe'
+    }),
+    onPriceCheckFailure: (ev) => telemetryEvents.push(ev)
+  })
+  service.runtime.enabled = true
+  service.runtime.league = 'S29'
+
+  await assert.rejects(
+    () => service.captureAndCheck({ league: 'S29', queryImmediately: true }),
+    error => error.code === 'server-mismatch' && error.details?.detectedServerId === 'international'
+  )
+  const state = overlay.getState()
+  assert.equal(state?.status, 'error')
+  assert.equal(state?.error?.code, 'server-mismatch')
+  assert.equal(state?.error?.details?.detectedServerId, 'international')
+  assert.equal(state?.failureReason, 'server_mismatch')
+  assert.equal(telemetryEvents.at(-1)?.reason, 'server_mismatch')
+
+  const guide = buildPriceCheckErrorGuide({
+    error: state.error,
+    failureReason: state.failureReason,
+    currentServerId: 'cn'
+  })
+  assert.equal(guide.primaryAction?.type, 'switch-server')
+  assert.equal(guide.primaryAction?.targetServerId, 'international')
+})
+
+test('[P1-1] 向导未确认期间抑制 SERVER_MISMATCH 遥测，确认后同会话可正常补记且不重复广播', async () => {
+  const systemSrc = fs.readFileSync(new URL('../electron/modules/ipc/system.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(systemSrc, /let lastRecordedMismatchSignature = ''/)
+  assert.match(systemSrc, /const onServerConfirmed = \(\) =>/)
+
+  const sentToRenderer = []
+  const recordedErrors = []
+  let confirmed = false
+  const handlers = new Map()
+  const mismatchObj = {
+    mismatch: true,
+    currentServerId: 'cn',
+    detectedServerId: 'international',
+    windowTitle: 'Path of Exile',
+    processName: 'PathOfExileSteam.exe'
+  }
+  const transformed = systemSrc
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+    .replace('export function registerSystemHandlers', 'function registerSystemHandlers')
+  const sandbox = {
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on: () => {} },
+    app: { getPath: () => os.tmpdir(), getVersion: () => '2.7.0' },
+    dialog: {},
+    screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({ scaleFactor: 1 }), on: () => {} },
+    process,
+    Buffer,
+    JSON,
+    Boolean,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    Promise,
+    createCachedGameDpiDetector: (fn) => Object.assign(fn, { invalidate: () => {} }),
+    detectGameDpi: async () => ({ found: false, serverMismatch: mismatchObj }),
+    detectGameClientKind: () => 'unknown',
+    mapGameDpiDisplayMode: () => 'unknown',
+    formatPrimaryDisplayPhysicalResolution: () => '',
+    detectAdministrator: async () => false,
+    createStartupHealth: async () => ({ items: [] }),
+    normalizeDiagnosticTier: t => t,
+    extractDiagnosticsSummary: () => ({}),
+    exportDiagnosticsFile: async () => ({}),
+    sanitizeStartupReport: () => null,
+    collectSystemDiagnostics: async () => ({}),
+    HEALTH_OPERATIONS: {},
+    healthReasonCode: () => ''
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(`${transformed}\nglobalThis.__reg = registerSystemHandlers`, sandbox)
+  const api = sandbox.__reg(
+    { detectPythonPath: () => '' },
+    { getTitles: () => [], getProcessNames: () => [] },
+    null,
+    null,
+    null,
+    {
+      server: { id: 'cn' },
+      isServerConfirmed: () => confirmed,
+      getMainWindow: () => ({
+        isDestroyed: () => false,
+        webContents: {
+          isDestroyed: () => false,
+          send: (ch, payload) => sentToRenderer.push({ ch, payload })
+        }
+      }),
+      onboardingTelemetry: {
+        recordError: code => recordedErrors.push(code),
+        recordMilestone: () => {},
+        updateEnv: () => {}
+      }
+    }
+  )
+
+  // 1) 向导开启（confirmed=false）：推送给前端，但绝不记 SERVER_MISMATCH 遥测
+  await api.refreshGameDpi({ force: true })
+  assert.equal(sentToRenderer.length, 1)
+  assert.deepEqual(recordedErrors, [])
+
+  // 2) 关闭向导确认区服后（confirmed=true）：即使游戏标题未变，onServerConfirmed 与后续 detectDpi 都能补记且仅记 1 次
+  confirmed = true
+  assert.equal(api.onServerConfirmed(), true)
+  assert.deepEqual(recordedErrors, ['SERVER_MISMATCH'])
+  await api.refreshGameDpi({ force: true })
+  assert.deepEqual(recordedErrors, ['SERVER_MISMATCH'])
+  assert.equal(sentToRenderer.length, 1) // 前端去重未重复推送
+})
+
+test('[P1-3] probeShortcutAvailability 在前台门禁关闭注册态下仍实时探测 OS 占用且零污染冲突/遥测', async () => {
+  const registered = new Map()
+  const calls = []
+  const occupiedInOs = new Set(['Alt+4'])
+  const gs = {
+    register(acc, cb) {
+      calls.push(['register', acc])
+      if (occupiedInOs.has(acc)) return false
+      registered.set(acc, cb)
+      return true
+    },
+    unregister(acc) {
+      calls.push(['unregister', acc])
+      registered.delete(acc)
+    }
+  }
+  const mgrSrc = fs.readFileSync(new URL('../electron/modules/shortcuts/manager.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+    .replaceAll('export function ', 'function ')
+    .replaceAll('export const ', 'const ')
+  const mgrSandbox = {
+    console,
+    globalShortcut: gs,
+    toElectronAccelerator,
+    Map, Set, Object, Boolean, String, Array, JSON, Error, Number, RegExp, Promise
+  }
+  vm.createContext(mgrSandbox)
+  vm.runInContext(`${mgrSrc}\nglobalThis.__mgr = { setScopeEnabled, setScopeActive, setConfiguredShortcuts, getScopeState, probeShortcutAvailability }`, mgrSandbox)
+  const mgr = mgrSandbox.__mgr
+
+  // 门禁开启且游戏未在前台（典型在主窗口点击一键换键场景）
+  mgr.setScopeEnabled(true)
+  mgr.setScopeActive(false)
+  const before = mgr.getScopeState()
+
+  // 被 OS 占用的候选键返回 available: false
+  const occupiedProbe = mgr.probeShortcutAvailability('Alt+4')
+  assert.equal(occupiedProbe.available, false)
+  assert.equal(occupiedProbe.reason, 'occupied')
+
+  // OS 可用的候选键执行瞬时 register -> 立即 unregister，返回 available: true 且不留驻注册
+  const freeProbe = mgr.probeShortcutAvailability('Alt+5')
+  assert.equal(freeProbe.available, true)
+  assert.equal(registered.has('Alt+5'), false)
+  assert.deepEqual(calls.slice(-2), [['register', 'Alt+5'], ['unregister', 'Alt+5']])
+
+  // 探测绝不改变状态版本或失败列表
+  const after = mgr.getScopeState()
+  assert.equal(after.revision, before.revision)
+  assert.deepEqual(after.failedDetails, before.failedDetails)
+
+  // silent 模式 init-shortcuts-from-settings 绝不写入 SHORTCUT_FAILED 遥测
+  const ipcHandlers = new Map()
+  const telemetryErrors = []
+  const regEvents = []
+  const ipcSrc = fs.readFileSync(new URL('../electron/modules/ipc/shortcut.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+    .replace('export function registerShortcutHandlers', 'function registerShortcutHandlers')
+  const ipcSandbox = {
+    ipcMain: { handle: (ch, fn) => ipcHandlers.set(ch, fn) },
+    isDefaultShortcutAccelerator,
+    Map, Set, Object, Boolean, String, Array, Number, Promise
+  }
+  vm.createContext(ipcSandbox)
+  vm.runInContext(`${ipcSrc}\nglobalThis.__reg = registerShortcutHandlers`, ipcSandbox)
+  ipcSandbox.__reg(
+    {
+      ...mgr,
+      registerConfiguredShortcut: () => ({ success: false, failed: ['Alt+4'] }),
+      unregisterConfiguredShortcut: () => ({ success: true }),
+      setCaptureSuspended: () => ({ success: true }),
+      registerGlobalShortcut: () => false,
+      unregisterGlobalShortcut: () => true
+    },
+    { getMainWindow: () => null },
+    {
+      onboardingTelemetry: {
+        recordError: c => telemetryErrors.push(c),
+        recordShortcutRegistrationFailure: e => regEvents.push(e)
+      }
+    }
+  )
+
+  mgr.setScopeEnabled(false)
+  const silentRes = await ipcHandlers.get('init-shortcuts-from-settings')({}, { end: 'Alt+4' }, { targetKey: 'end', silent: true })
+  assert.equal(silentRes.success, false)
+  assert.deepEqual(telemetryErrors, [])
+  assert.deepEqual(regEvents, [])
+
+  // replaceShortcutWithSafeAlternative 配合 probe 跳过占用键，全部耗尽时触发 onExhausted 且不调用 commit
+  let exhaustedCalled = 0
+  let commitCalls = 0
+  const exhausted = await replaceShortcutWithSafeAlternative('end', {
+    currentShortcuts: { end: 'Alt+3' },
+    failedAccelerators: ['Alt+3'],
+    probe: async () => ({ available: false, reason: 'occupied' }),
+    onExhausted: () => { exhaustedCalled += 1 },
+    commit: async () => { commitCalls += 1 }
+  })
+  assert.equal(exhausted.success, false)
+  assert.equal(exhausted.exhausted, true)
+  assert.equal(commitCalls, 0)
+  assert.equal(exhaustedCalled, 1)
+})
+
+test('[P1-5] MarketLocalizationService 仅在 active 状态上报 1 次 market_localization，waiting 不提前计数', async (t) => {
+  const dir = await makeTempDir(t, 'poe-mkt-loc-')
+  const recorded = []
+  let processes = []
+  let hostState = 'active'
+  const service = new MarketLocalizationService({
+    serverId: 'international',
+    localization: { getStatus: () => ({ client: { gameDirectory: dir, kind: 'steam' }, installed: { active: true } }) },
+    storageRoot: dir,
+    executable: 'helper.exe',
+    catalogPath: path.join(dir, 'catalog.json'),
+    featureUsage: { record: payload => recorded.push(payload) },
+    processProbe: async () => processes,
+    hostFactory: () => ({
+      request: async () => ({ state: hostState, mode: 'steam', pid: 4242 }),
+      close: async () => {}
+    }),
+    setTimeoutFn: () => ({ unref() {} }),
+    clearTimeoutFn: () => {}
+  })
+  service.prepareConfiguration = async () => {
+    service.managed = { gameDirectory: dir, mode: 'steam' }
+    service.rules = {}
+  }
+
+  // 1) enable 进入 waiting：不提前记账
+  await service.enable({ persist: true })
+  assert.equal(service.getStatus().state, 'waiting')
+  assert.equal(recorded.length, 0)
+
+  // 2) 游戏启动后 tick 进入 active：记账 1 次
+  processes = [4242]
+  await service.tick(service.generation)
+  assert.equal(service.getStatus().state, 'active')
+  assert.deepEqual(recorded, [{ featureId: 'market_localization' }])
+
+  // 3) 后续 status 轮询同 PID 仍为 active：去重不双计
+  await service.tick(service.generation)
+  assert.equal(recorded.length, 1)
+})
+
+test('[P2-2] ELEVATION_BLOCKED_BY_AV 不重复计入 PRICE_CHECK_FAILED', () => {
+  const telemetryErrors = []
+  const pcEvents = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
+    client: { server: { id: 'cn', label: '国服' } },
+    catalog: { stats: [], items: [], currencyLabels: {} },
+    catalogStatus: { ready: true },
+    onTelemetryError: code => telemetryErrors.push(code),
+    onPriceCheckFailure: ev => pcEvents.push(ev)
+  })
+  const avError = new ChaosRecipeError('ELEVATION_BLOCKED_BY_AV', '杀软拦截提权请求', { originalCode: 'ELEVATION_BLOCKED_BY_AV' })
+  service.reportFailureTelemetry('capture', avError)
+  assert.deepEqual(telemetryErrors, [])
+  assert.deepEqual(pcEvents, [])
+
+  const captureSrc = fs.readFileSync(new URL('../electron/modules/priceCheck/clipboardCapture.js', import.meta.url), 'utf8')
+  assert.match(captureSrc, /const preservedCode = error\.code === 'ELEVATION_BLOCKED_BY_AV'/)
 })

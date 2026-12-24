@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { toElectronAccelerator } from '../shared/electronAccelerator.js'
+import { isDefaultShortcutAccelerator } from '../electron/modules/onboardingTelemetry/shortcutRegistration.js'
 import { OnboardingTelemetryService, OnboardingTelemetryStateStore } from '../electron/modules/onboardingTelemetry/service.js'
 import { DEFAULT_GLOBAL_SHORTCUTS, dispatchShortcutAction } from '../src/utils/shortcutConfig.js'
 
@@ -51,6 +52,7 @@ function wire(service) {
     },
     toElectronAccelerator,
     ipcMain: { handle: (name, cb) => handlers.set(name, cb) },
+    isDefaultShortcutAccelerator,
     require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (_, api) => { state.api = api } } })
   }
   const manager = vm.runInNewContext(moduleSource('electron/modules/shortcuts/manager.js') +

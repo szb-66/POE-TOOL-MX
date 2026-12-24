@@ -1,13 +1,13 @@
 const COMMON = /^(?:server-mode:|window-|app-|application-update|update-|analysis-rules:|feedback:|config-transfer:|configuration-guide:|loading-feedback:|startup-|diagnostic|system[:\-]|get-system|detect-python|game-window|game-dpi|pob-launcher:|pob-advisor:|clipboard-write-text|automation-timing-update|interface-detection-(?:state|update-config)$)/
 const ACCOUNT = /^(?:poe-account-|poe-cn-account-)/
-const SHORTCUT_SETTINGS = /^(?:register-global-shortcut|unregister-global-shortcut|init-shortcuts-from-settings|shortcut-set-scope-enabled|shortcut-get-scope-state|shortcut-show-game-feedback|begin-shortcut-capture|end-shortcut-capture)$/
+const SHORTCUT_SETTINGS = /^(?:register-global-shortcut|unregister-global-shortcut|init-shortcuts-from-settings|shortcut-set-scope-enabled|shortcut-get-scope-state|shortcut-probe-availability|shortcut-show-game-feedback|begin-shortcut-capture|end-shortcut-capture)$/
 const STOP = /(?:^emergency-stop-all$|^stop-|-(?:stop|close|cancel)(?:-|$)|^close-)/
 const READ_ONLY_CHANNELS = new Set([
   'pob-export-list-characters', 'pob-export-build',
   'chaos-recipe-list-tabs', 'chaos-recipe-refresh', 'chaos-recipe-get-snapshot', 'chaos-recipe-automation-status',
   'price-check-status', 'price-check-catalog-retry', 'price-check-settings-update',
   'price-check-rerun', 'price-check-load-more', 'price-check-load-distribution', 'price-check-resolve-identity',
-  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-travel-to-hideout', 'price-check-overlay-state', 'price-check-report-error', 'price-check-open-main-route',
+  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-travel-to-hideout', 'price-check-overlay-state', 'price-check-report-error', 'price-check-open-main-route', 'price-check-retry-capture',
   'crafting-get-status', 'crafting-list-categories', 'crafting-search-bases', 'crafting-search-modifiers',
   'crafting-search-modifier-catalog', 'crafting-search-affix-suggestions', 'crafting-search-affix-aliases',
   'crafting-search-eldritch-implicit-suggestions', 'crafting-resolve-cross-server-conditions',

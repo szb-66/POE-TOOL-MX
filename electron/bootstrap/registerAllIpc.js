@@ -104,7 +104,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     isShuttingDown: () => Boolean(lifecycle?.isShuttingDown?.())
   })
 
-  return registerIpcHandlers({
+  const handles = registerIpcHandlers({
     server: serverMode.server,
     isServerConfirmed: () => serverMode.isServerConfirmed(),
     templateDir: serverMode.dataPath('templates'),
@@ -181,6 +181,8 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     mechanicFeedbackOverlay: services.mechanicFeedbackOverlay,
     getMainWindow
   })
+  services.onServerModeConfirmed = () => handles?.system?.onServerConfirmed?.()
+  return handles
 }
 
 export function installSystemRecoveryHooks({

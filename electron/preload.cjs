@@ -202,6 +202,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getShortcutScopeState: () => {
     return ipcRenderer.invoke('shortcut-get-scope-state')
   },
+  probeShortcutAvailability: (accelerator) => {
+    return ipcRenderer.invoke('shortcut-probe-availability', accelerator)
+  },
   onShortcutScopeChanged: (callback) => {
     const listener = (_event, state) => callback(state)
     ipcRenderer.on('shortcut-scope-changed', listener)

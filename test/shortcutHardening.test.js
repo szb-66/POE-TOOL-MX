@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 import { toElectronAccelerator } from '../shared/electronAccelerator.js'
+import { isDefaultShortcutAccelerator } from '../electron/modules/onboardingTelemetry/shortcutRegistration.js'
 import { AutomationLock } from '../electron/modules/automation/lock.js'
 import { EmergencyStopCoordinator } from '../electron/modules/automation/emergencyStop.js'
 import {
@@ -83,7 +84,8 @@ globalThis.__mgr = {
   unregisterAll,
   getRegisteredShortcuts,
   getIntendedShortcuts,
-  getConfiguredShortcutForKey
+  getConfiguredShortcutForKey,
+  probeShortcutAvailability
 }`,
     sandbox
   )
@@ -104,10 +106,11 @@ function loadTriggerEmergencyStopFromShortcut() {
 
 function loadRegisterShortcutHandlers(ipcMainMock) {
   const transformed = readRepoFile('electron/modules/ipc/shortcut.js')
-    .replace("import { ipcMain } from 'electron'\n", '')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
     .replace('export function registerShortcutHandlers', 'function registerShortcutHandlers')
   const sandbox = {
     ipcMain: ipcMainMock,
+    isDefaultShortcutAccelerator,
     Map, Set, Object, Boolean, String, Array, Number, Promise
   }
   vm.createContext(sandbox)
@@ -683,7 +686,7 @@ test('加固 4：批量同步与异常恢复透传 rollbackOnFailure: false，�
   const installRuntimeSrc = readRepoFile('src/features/installFeatureRuntime.js')
   const scriptServiceSrc = readRepoFile('src/utils/scriptService.js')
   assert.match(installRuntimeSrc, /setFeatureShortcutSynchronizer\(\(\) => updateShortcuts\(null,\s*\{\s*rollbackOnFailure:\s*false\s*\}\)\)/)
-  assert.match(scriptServiceSrc, /export async function updateShortcuts\(candidateShortcuts = null,\s*\{\s*targetKey = '',\s*rollbackOnFailure = true\s*\} = \{\}\)/)
+  assert.match(scriptServiceSrc, /export async function updateShortcuts\(candidateShortcuts = null,\s*\{\s*targetKey = '',\s*rollbackOnFailure = true(?:,\s*silentOnFailure = false)?\s*\} = \{\}\)/)
   assert.match(scriptServiceSrc, /if \(rollbackOnFailure === false\) initOptions\.rollbackOnFailure = false/)
   assert.match(scriptServiceSrc, /await updateShortcuts\(previous,\s*\{\s*rollbackOnFailure:\s*false\s*\}\)/)
 })

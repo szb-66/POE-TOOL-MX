@@ -99,6 +99,7 @@ import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
 import { RecognitionFeedbackOverlayManager } from '../modules/puzzle/recognitionFeedbackOverlay.js'
 import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
 import { GameWindowTitleRegistry } from '../modules/system/gameWindowTitles.js'
+import { detectGameDpi } from '../modules/system/gameDpi.js'
 import { WindowActivationService } from '../modules/window/activation.js'
 import { DiagnosticEventStore } from '../modules/system/diagnosticEventStore.js'
 import { createPythonLogBuffer, setSharedPythonLogBuffer } from '../modules/system/diagnosticCollectors.js'
@@ -834,6 +835,15 @@ export async function createServices({
     },
     onPriceCheckFailure: (payload) => {
       container.onboardingTelemetryService?.recordPriceCheckFailure?.(payload)
+    },
+    detectServerMismatch: async () => {
+      const result = await detectGameDpi({
+        pythonPath: pythonDetector.detectPythonPath?.(),
+        gameWindowTitles: container.gameWindowTitles?.getTitles?.(),
+        gameWindowProcessNames: container.gameWindowTitles?.getProcessNames?.(),
+        currentServerId: serverMode.server.id
+      })
+      return result?.serverMismatch?.mismatch ? result.serverMismatch : null
     },
     selectionHabits: priceCheckSelectionHabits,
     sampledDcRateFile: serverMode.dataPath('price-check-dc-samples.json'),

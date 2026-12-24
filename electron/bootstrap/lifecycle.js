@@ -221,6 +221,7 @@ export function createApplicationLifecycle({
       }
     }
   })
+  serverMode.persistUnconfirmedState()
 
   configureItemFootprintRegistry({
     serverId: serverMode.mode,
@@ -233,22 +234,25 @@ export function createApplicationLifecycle({
     if (event.sender !== getMainWindow()?.webContents) return { success: false, error: '只允许主窗口确认服务器模式' }
     try {
       const result = serverMode.confirmCurrent()
-      void getServices()?.dailyUsageService?.reportServerConfirmed?.(serverMode.mode)?.catch?.(() => {})
+      const services = getServices()
+      void services?.dailyUsageService?.reportServerConfirmed?.(serverMode.mode)?.catch?.(() => {})
+      try { services?.onServerModeConfirmed?.() } catch { /* ignore */ }
       return result
     } catch (error) {
       return { success: false, error: error?.message || '保存区服确认状态失败' }
     }
   })
-  ipcMain.handle('server-mode:switch', (event, id) => {
+  ipcMain.handle('server-mode:switch', async (event, id) => {
     const mainWindow = getMainWindow()
     const priceCheckOverlayWindow = getServices()?.priceCheckService?.overlay?.window
     const isMain = mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
     const isPriceCheckOverlay = priceCheckOverlayWindow && !priceCheckOverlayWindow.isDestroyed() && event.sender === priceCheckOverlayWindow.webContents
     if (!isMain && !isPriceCheckOverlay) return { success: false, error: '只允许主窗口切换服务器' }
-    if (isPriceCheckOverlay) {
+    const result = await serverMode.switchTo(id)
+    if (isPriceCheckOverlay && result?.success) {
       try { getServices()?.priceCheckService?.closeOverlay?.('server-switch') } catch { /* ignore overlay close error */ }
     }
-    return serverMode.switchTo(id)
+    return result
   })
   shortcutManager.setServerInputPolicy(key => serverShortcutAllowed(serverMode.context, key, serverMode.switching))
 

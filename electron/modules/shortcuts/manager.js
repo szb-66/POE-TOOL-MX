@@ -944,6 +944,38 @@ export function registerGlobalShortcut(accelerator, callback) {
   return tryRegister(normalized, callback)
 }
 
+/**
+ * 瞬时探测指定快捷键在当前操作系统中的真实可用性：
+ * - 即使前台作用域门禁开启且游戏未在前台，也会执行瞬时 register -> 立即 unregister 验证 OS 占用；
+ * - 绝不修改 intendedShortcuts / registeredShortcuts / lastScopeFailures / stateRevision。
+ */
+export function probeShortcutAvailability(accelerator) {
+  const normalized = normalizeAccelerator(accelerator)
+  if (!normalized) {
+    return { available: false, reason: 'invalid', accelerator: String(accelerator || '').trim() }
+  }
+  if (
+    registeredShortcuts.has(normalized)
+    || localRegisteredKeys.has(normalized)
+    || elevatedRegisteredKeys.has(normalized)
+  ) {
+    return { available: false, reason: 'occupied', accelerator: normalized }
+  }
+  let registered = false
+  try {
+    registered = Boolean(globalShortcut.register(normalized, () => {}))
+    return registered
+      ? { available: true, reason: '', accelerator: normalized }
+      : { available: false, reason: 'occupied', accelerator: normalized }
+  } catch {
+    return { available: false, reason: 'occupied', accelerator: normalized }
+  } finally {
+    if (registered) {
+      safeUnregister(normalized)
+    }
+  }
+}
+
 export function unregisterGlobalShortcut(accelerator) {
   const normalized = normalizeAccelerator(accelerator)
   if (!normalized) return true

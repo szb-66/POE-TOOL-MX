@@ -34,7 +34,7 @@ export const PRICE_CHECK_FAILURE_REASONS = Object.freeze([
 
 export const ALLOWED_PRICE_CHECK_FAILURE_REASONS = new Set(PRICE_CHECK_FAILURE_REASONS)
 
-const RICH_TEXT_TAG_PATTERN = /<\/?(?:color|size|b|i|default|enchanted|augmented|unique|rare|magic|normal|gem|currency|prophecy|quest|corrupted|craft|white|red|green|blue)(?:=[^>\r\n]{1,32})?>/i
+const RICH_TEXT_TAG_PATTERN = /<\/?(?:color|size|b|i|u|font|span)(?:=[^>\r\n]{1,32})?>/i
 const PATCH_HEADER_DECORATION_PATTERN = /[▲▽★☆◆◇■□●○]|【(?:T\d+|前|后|前缀|后缀|前\d+|后\d+|复合|大师|工艺|基底)[^】]{0,12}】|\[(?:T\d+|前T?\d*|后T?\d*|前缀|后缀)\]|《(?:前|后|前缀|后缀)》/u
 
 export function normalizePriceCheckFailureStage(stage) {
@@ -88,14 +88,14 @@ export function classifyPriceCheckFailure(error, context = {}) {
   )
 
   // 1. 捕获与前台/区服前置异常
+  if (lowerCode === 'server-mismatch' || upperCode === 'SERVER_MISMATCH') {
+    return { stage: stage === 'unknown' ? 'precondition' : stage, reason: 'server_mismatch' }
+  }
   if (upperCode === 'CLIPBOARD_CAPTURE_EMPTY' || /没有从游戏捕获到物品|未读取到物品文本|剪贴板为空/.test(message)) {
     return { stage: stage === 'unknown' ? 'capture' : stage, reason: 'clipboard_empty' }
   }
   if (upperCode === 'GAME_NOT_FOREGROUND' || Number(details.exitCode) === 23) {
     return { stage: stage === 'unknown' ? 'capture' : stage, reason: 'game_not_foreground' }
-  }
-  if (lowerCode === 'server-mismatch' || upperCode === 'SERVER_MISMATCH') {
-    return { stage: stage === 'unknown' ? 'precondition' : stage, reason: 'server_mismatch' }
   }
 
   // 2. 登录态与赛季前置异常

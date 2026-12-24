@@ -1051,7 +1051,7 @@ export async function stopCrafting() {
 /**
  * 更新快捷键注册
  */
-export async function updateShortcuts(candidateShortcuts = null, { targetKey = '', rollbackOnFailure = true } = {}) {
+export async function updateShortcuts(candidateShortcuts = null, { targetKey = '', rollbackOnFailure = true, silentOnFailure = false } = {}) {
   const settingsStore = useSettingsStore()
   const shortcuts = normalizeGlobalShortcutSettings(candidateShortcuts || settingsStore.globalShortcuts)
 
@@ -1068,6 +1068,7 @@ export async function updateShortcuts(candidateShortcuts = null, { targetKey = '
   const initOptions = {}
   if (targetKey) initOptions.targetKey = targetKey
   if (rollbackOnFailure === false) initOptions.rollbackOnFailure = false
+  if (silentOnFailure) initOptions.silent = true
   const hasInitOptions = Object.keys(initOptions).length > 0
   const result = hasInitOptions
     ? await electronApi.shortcut.initFromSettings(registeredShortcuts, initOptions)
@@ -1078,18 +1079,20 @@ export async function updateShortcuts(candidateShortcuts = null, { targetKey = '
       settingsStore.applyShortcutScopeState(result)
       return result
     }
-    settingsStore.updateShortcutHealth({ ...result, error: `注册失败：${names}` })
+    if (!silentOnFailure) {
+      settingsStore.updateShortcutHealth({ ...result, error: `注册失败：${names}` })
+    }
     throw new Error(`全局快捷键注册失败（可能被其他程序占用）：${names}`)
   }
   settingsStore.applyShortcutScopeState(result)
   return result
 }
 
-export async function commitGlobalShortcut(key, value) {
+export async function commitGlobalShortcut(key, value, { silentOnFailure = false } = {}) {
   const settingsStore = useSettingsStore()
   const previous = normalizeGlobalShortcutSettings(settingsStore.globalShortcuts)
   const candidate = normalizeGlobalShortcutSettings({ ...settingsStore.globalShortcuts, [key]: value })
-  await updateShortcuts(candidate, { targetKey: key })
+  await updateShortcuts(candidate, { targetKey: key, silentOnFailure })
   settingsStore.updateGlobalShortcuts({ [key]: candidate[key] })
   try {
     if (key === 'priceCheck' && useFeatureModulesStore().isEnabled('price-check')) {
@@ -1115,6 +1118,7 @@ export async function replaceConflictingShortcutWithSafeAlternative(
   featureKey,
   {
     failedAccelerators = [],
+    probe = null,
     commit = commitGlobalShortcut,
     settingsStore = null
   } = {}
@@ -1125,10 +1129,24 @@ export async function replaceConflictingShortcutWithSafeAlternative(
     ...(Array.isArray(failedAccelerators) ? failedAccelerators : []),
     store?.shortcutConflictMap?.[key]?.accelerator || ''
   ].filter(Boolean)
+  const useDefaultCommit = commit === commitGlobalShortcut
+  const effectiveProbe = typeof probe === 'function'
+    ? probe
+    : (useDefaultCommit && typeof electronApi.shortcut?.probeAvailability === 'function'
+        ? (acc) => electronApi.shortcut.probeAvailability(acc)
+        : null)
   return replaceShortcutWithSafeAlternative(key, {
     currentShortcuts: store?.globalShortcuts || {},
     failedAccelerators: knownFailed,
     serverLabel: currentServer.label,
-    commit
+    probe: effectiveProbe,
+    onExhausted: async () => {
+      if (!useDefaultCommit || typeof electronApi.shortcut?.getScopeState !== 'function') return
+      const scopeState = await electronApi.shortcut.getScopeState()
+      if (scopeState) store?.applyShortcutScopeState?.(scopeState)
+    },
+    commit: useDefaultCommit
+      ? (targetKey, accelerator) => commitGlobalShortcut(targetKey, accelerator, { silentOnFailure: true })
+      : commit
   })
 }

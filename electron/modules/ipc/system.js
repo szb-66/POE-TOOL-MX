@@ -112,8 +112,21 @@ export function registerSystemHandlers(
     rotation: display.rotation
   }))
   let lastMismatchSignature = ''
+  let lastRecordedMismatchSignature = ''
+  let lastServerMismatch = null
+  const maybeRecordMismatchTelemetry = (mismatch, signature) => {
+    if (!mismatch || !mismatch.mismatch) {
+      lastRecordedMismatchSignature = ''
+      return false
+    }
+    if (!serverConfirmed() || signature === lastRecordedMismatchSignature) return false
+    lastRecordedMismatchSignature = signature
+    try { onboardingTelemetry?.recordError?.('SERVER_MISMATCH') } catch { /* ignore telemetry failure */ }
+    return true
+  }
   const emitServerMismatch = (mismatch) => {
     if (!mismatch || typeof mismatch !== 'object') return
+    lastServerMismatch = mismatch
     const signature = JSON.stringify([
       Boolean(mismatch.mismatch),
       mismatch.currentServerId || '',
@@ -121,15 +134,24 @@ export function registerSystemHandlers(
       mismatch.windowTitle || '',
       mismatch.processName || ''
     ])
+    maybeRecordMismatchTelemetry(mismatch, signature)
     if (signature === lastMismatchSignature) return
     lastMismatchSignature = signature
-    if (mismatch.mismatch && serverConfirmed()) {
-      try { onboardingTelemetry?.recordError?.('SERVER_MISMATCH') } catch { /* ignore telemetry failure */ }
-    }
     const mainWindow = getMainWindow?.()
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('game-server-mismatch-changed', mismatch)
     }
+  }
+  const onServerConfirmed = () => {
+    if (!lastServerMismatch?.mismatch) return false
+    const signature = JSON.stringify([
+      Boolean(lastServerMismatch.mismatch),
+      lastServerMismatch.currentServerId || '',
+      lastServerMismatch.detectedServerId || '',
+      lastServerMismatch.windowTitle || '',
+      lastServerMismatch.processName || ''
+    ])
+    return maybeRecordMismatchTelemetry(lastServerMismatch, signature)
   }
   const detectDpi = createCachedGameDpiDetector(async () => {
     const primaryScaleFactor = Number(screen.getPrimaryDisplay()?.scaleFactor) || 1
@@ -428,5 +450,5 @@ export function registerSystemHandlers(
         : { tier: 'detailed', ...(payload || {}) }
     )
   }))
-  return { buildSnapshot: snapshot, refreshGameDpi }
+  return { buildSnapshot: snapshot, refreshGameDpi, onServerConfirmed }
 }

@@ -124,6 +124,7 @@ export class InterfaceDetectionCoordinator {
     this.initialReconcileDelayMs = Math.max(0, Number(initialReconcileDelayMs) || 0)
     this.onOcrFailed = typeof onOcrFailed === 'function' ? onOcrFailed : null
     this.consecutiveDetectionFailures = 0
+    this.stopping = false
     this.childDiagnostics = new WeakMap()
     this.child = null
     this.startingChild = null
@@ -461,6 +462,7 @@ export class InterfaceDetectionCoordinator {
 
   async start() {
     if (this.child || this.consumers.size === 0) return this.getState()
+    this.stopping = false
     const diagnostic = createDetectionProcessDiagnostics({ logger: this.logger, getConsumers: () => [...this.consumers] })
     diagnostic.record({ phase: 'interface-detection-start', outcome: 'started', reasonCode: 'spawn_requested' })
     let child
@@ -541,7 +543,7 @@ export class InterfaceDetectionCoordinator {
           message: `failureCode=${event.failureCode || ''} ${terminalReason}`
         })
         const failureCode = String(event.failureCode || '')
-        if (failureCode && !/ELEVATION|CANCEL/i.test(failureCode)) {
+        if (failureCode && !/ELEVATION|CANCEL|PERMISSION|PRIVILEGE|WINDOW_NOT_FOUND|GAME_NOT_FOUND|CONFIG/i.test(failureCode)) {
           this.consecutiveDetectionFailures += 1
           if (this.consecutiveDetectionFailures >= 2) {
             try { this.onOcrFailed?.(failureCode) } catch { /* ignore telemetry failure */ }
@@ -578,9 +580,18 @@ export class InterfaceDetectionCoordinator {
       this.child = null
       const reason = code === 0 ? 'process-ended' : (terminalReason || describeDetectionExit({ code, stderr, spawnError }))
       if (code !== 0) {
-        this.consecutiveDetectionFailures += 1
-        if (this.consecutiveDetectionFailures >= 2) {
-          try { this.onOcrFailed?.(Number.isFinite(code) ? `exit_code_${code}` : 'detection_process_failed') } catch { /* ignore telemetry failure */ }
+        const isVisualExitFailure = (
+          !this.stopping
+          && !signal
+          && !/ELEVATION|CANCEL|PERMISSION|PRIVILEGE|CONFIG|NO_PYTHON|PYTHON_NOT_FOUND|WINDOW_NOT_FOUND|GAME_NOT_FOUND/i.test(
+            `${terminalReason} ${spawnError}`
+          )
+        )
+        if (isVisualExitFailure) {
+          this.consecutiveDetectionFailures += 1
+          if (this.consecutiveDetectionFailures >= 2) {
+            try { this.onOcrFailed?.(Number.isFinite(code) ? `exit_code_${code}` : 'detection_process_failed') } catch { /* ignore telemetry failure */ }
+          }
         }
         try {
           ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.(
@@ -645,6 +656,7 @@ export class InterfaceDetectionCoordinator {
   }
 
   stop(reason = 'explicit_stop') {
+    this.stopping = true
     if (this.consumers.size === 0 && this.pendingReconcileTimer) {
       this._clearPendingReconcileTimer()
       const resolvePending = this.pendingReconcileResolve
