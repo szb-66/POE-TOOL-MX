@@ -90,7 +90,7 @@ export function mergeStatIntoList(stats, stat) {
   existing.valueMultiplier = nextMultiplier
   if (stat.sourceSubtype === 'foulborn') existing.sourceSubtype = 'foulborn'
   else if (!existing.sourceSubtype && VALID_SOURCE_SUBTYPES.has(stat.sourceSubtype)) existing.sourceSubtype = stat.sourceSubtype
-  Object.assign(existing, originalValueBounds(existing.values))
+  Object.assign(existing, originalValueBounds(existing.values, existing))
   existing.enabled ||= stat.enabled
   return existing
 }
@@ -314,7 +314,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
             values: candidate.values,
             valueMultiplier: candidate.valueMultiplier,
             merge: candidate.merge,
-            ...originalValueBounds(candidate.values)
+            ...originalValueBounds(candidate.values, candidate)
           }))
         })
         continue
@@ -324,6 +324,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
         id: match.id,
         label: modifier.name || match.label || effect.text,
         text: effect.text,
+        matcher: match.matcher,
         type,
         refs: [...(match.refs || [])],
         ...(VALID_SOURCE_SUBTYPES.has(modifier.sourceSubtype) ? { sourceSubtype: modifier.sourceSubtype } : {}),
@@ -356,7 +357,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
             Number(modifier.tier) <= 2
           ))))
         ),
-        ...originalValueBounds(match.values)
+        ...originalValueBounds(match.values, { ...match, text: effect.text })
       })
     }
   }

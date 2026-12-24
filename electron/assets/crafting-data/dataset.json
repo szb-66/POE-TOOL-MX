@@ -84394,7 +84394,7 @@
         "prefix": 2,
         "suffix": 2
       },
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Crimson_Jewel",
       "name": "赤红珠宝",
       "qualityType": "none",
       "requiredLevel": 1,
@@ -84408,7 +84408,8 @@
       "sourceId": "Crimson_Jewel",
       "tags": [
         "default",
-        "jewel"
+        "jewel",
+        "strjewel"
       ]
     },
     {
@@ -84432,7 +84433,7 @@
         "prefix": 2,
         "suffix": 2
       },
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Viridian_Jewel",
       "name": "翠绿珠宝",
       "qualityType": "none",
       "requiredLevel": 1,
@@ -84446,7 +84447,8 @@
       "sourceId": "Viridian_Jewel",
       "tags": [
         "default",
-        "jewel"
+        "jewel",
+        "dexjewel"
       ]
     },
     {
@@ -84470,7 +84472,7 @@
         "prefix": 2,
         "suffix": 2
       },
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Cobalt_Jewel",
       "name": "钴蓝珠宝",
       "qualityType": "none",
       "requiredLevel": 1,
@@ -84484,7 +84486,8 @@
       "sourceId": "Cobalt_Jewel",
       "tags": [
         "default",
-        "jewel"
+        "jewel",
+        "intjewel"
       ]
     },
     {
@@ -84508,7 +84511,7 @@
         "prefix": 2,
         "suffix": 2
       },
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Prismatic_Jewel",
       "name": "三相珠宝",
       "qualityType": "none",
       "requiredLevel": 1,
@@ -221819,7 +221822,7 @@
     "placeholder": "images/placeholder.svg"
   },
   "manifest": {
-    "checksum": "75e9eca40606f7b99a79e4f5255a15740d01cdae7568c50533bc1bf7493ab250",
+    "checksum": "e6ec6bf4f6882271a71708d0cac456383483898b60752cbb7504336ab33911b5",
     "game": "poe1",
     "generatedAt": "2026-11-24T19:15:30.883Z",
     "league": "Covens of Umbra",
@@ -934134,34 +934137,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:8709e8478507957c",
+              "craftId": "craft:4d5e1ff20b6046ad",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "tier:84affde7c36f1d14",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
+              "id": "tier:fe28dc4d7ecda71a",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T3 升级的",
-              "optionId": "tier:84affde7c36f1d14",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
-              "tier": 3,
+              "name": "T1 升级的",
+              "optionId": "tier:fe28dc4d7ecda71a",
+              "requiredLevel": 81,
+              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -4,
-                  "min": -4
+                  "max": -6,
+                  "min": -7
                 }
               ],
               "weight": 0
@@ -934204,34 +934207,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:4d5e1ff20b6046ad",
+              "craftId": "craft:8709e8478507957c",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
-              "id": "tier:fe28dc4d7ecda71a",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "tier:84affde7c36f1d14",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T1 升级的",
-              "optionId": "tier:fe28dc4d7ecda71a",
-              "requiredLevel": 81,
-              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
-              "tier": 1,
+              "name": "T3 升级的",
+              "optionId": "tier:84affde7c36f1d14",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
+              "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -6,
-                  "min": -7
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -934270,34 +934273,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:8709e8478507957c",
+              "craftId": "craft:4d5e1ff20b6046ad",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "goal-tier:tier:84affde7c36f1d14",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
+              "id": "goal-tier:tier:fe28dc4d7ecda71a",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T1",
-              "optionId": "tier:84affde7c36f1d14",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
+              "optionId": "tier:fe28dc4d7ecda71a",
+              "requiredLevel": 81,
+              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
               "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -4,
-                  "min": -4
+                  "max": -6,
+                  "min": -7
                 }
               ],
               "weight": 0
@@ -934340,34 +934343,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:4d5e1ff20b6046ad",
+              "craftId": "craft:8709e8478507957c",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
-              "id": "goal-tier:tier:fe28dc4d7ecda71a",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "goal-tier:tier:84affde7c36f1d14",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T3",
-              "optionId": "tier:fe28dc4d7ecda71a",
-              "requiredLevel": 81,
-              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
+              "optionId": "tier:84affde7c36f1d14",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
               "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -6,
-                  "min": -7
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -934380,34 +934383,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "tier:be9fff59d7d83a37",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "tier:4607fa2ab268591b",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T3 升级的",
-              "optionId": "tier:be9fff59d7d83a37",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
-              "tier": 3,
+              "name": "T1 升级的",
+              "optionId": "tier:4607fa2ab268591b",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -934450,34 +934453,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "tier:4607fa2ab268591b",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "tier:be9fff59d7d83a37",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T1 升级的",
-              "optionId": "tier:4607fa2ab268591b",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
-              "tier": 1,
+              "name": "T3 升级的",
+              "optionId": "tier:be9fff59d7d83a37",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
+              "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -934516,34 +934519,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "goal-tier:tier:be9fff59d7d83a37",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "goal-tier:tier:4607fa2ab268591b",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T1",
-              "optionId": "tier:be9fff59d7d83a37",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
+              "optionId": "tier:4607fa2ab268591b",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
               "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -934586,34 +934589,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "goal-tier:tier:4607fa2ab268591b",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "goal-tier:tier:be9fff59d7d83a37",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T3",
-              "optionId": "tier:4607fa2ab268591b",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
+              "optionId": "tier:be9fff59d7d83a37",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
               "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -971682,34 +971685,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:8709e8478507957c",
+              "craftId": "craft:4d5e1ff20b6046ad",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "tier:6d1f3f9a904130f5",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
+              "id": "tier:a8779375276be23a",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T3 升级的",
-              "optionId": "tier:6d1f3f9a904130f5",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
-              "tier": 3,
+              "name": "T1 升级的",
+              "optionId": "tier:a8779375276be23a",
+              "requiredLevel": 81,
+              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -4,
-                  "min": -4
+                  "max": -6,
+                  "min": -7
                 }
               ],
               "weight": 0
@@ -971752,34 +971755,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:4d5e1ff20b6046ad",
+              "craftId": "craft:8709e8478507957c",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
-              "id": "tier:a8779375276be23a",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "tier:6d1f3f9a904130f5",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T1 升级的",
-              "optionId": "tier:a8779375276be23a",
-              "requiredLevel": 81,
-              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
-              "tier": 1,
+              "name": "T3 升级的",
+              "optionId": "tier:6d1f3f9a904130f5",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
+              "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -6,
-                  "min": -7
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -971818,34 +971821,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:8709e8478507957c",
+              "craftId": "craft:4d5e1ff20b6046ad",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "goal-tier:tier:6d1f3f9a904130f5",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
+              "id": "goal-tier:tier:a8779375276be23a",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T1",
-              "optionId": "tier:6d1f3f9a904130f5",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
+              "optionId": "tier:a8779375276be23a",
+              "requiredLevel": 81,
+              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
               "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -4,
-                  "min": -4
+                  "max": -6,
+                  "min": -7
                 }
               ],
               "weight": 0
@@ -971888,34 +971891,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:4d5e1ff20b6046ad",
+              "craftId": "craft:8709e8478507957c",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling3",
-              "id": "goal-tier:tier:a8779375276be23a",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "goal-tier:tier:6d1f3f9a904130f5",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T3",
-              "optionId": "tier:a8779375276be23a",
-              "requiredLevel": 81,
-              "text": "非吟唱技能的总魔力消耗 (-7—-6)",
+              "optionId": "tier:6d1f3f9a904130f5",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
               "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -6,
-                  "min": -7
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -971928,34 +971931,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "tier:2d392311ab5aade5",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "tier:69bdc08199c42446",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T3 升级的",
-              "optionId": "tier:2d392311ab5aade5",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
-              "tier": 3,
+              "name": "T1 升级的",
+              "optionId": "tier:69bdc08199c42446",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -971998,34 +972001,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "tier:69bdc08199c42446",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "tier:2d392311ab5aade5",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T1 升级的",
-              "optionId": "tier:69bdc08199c42446",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
-              "tier": 1,
+              "name": "T3 升级的",
+              "optionId": "tier:2d392311ab5aade5",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
+              "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -972064,34 +972067,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "goal-tier:tier:2d392311ab5aade5",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "goal-tier:tier:69bdc08199c42446",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T1",
-              "optionId": "tier:2d392311ab5aade5",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
+              "optionId": "tier:69bdc08199c42446",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
               "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -972134,34 +972137,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "goal-tier:tier:69bdc08199c42446",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "goal-tier:tier:2d392311ab5aade5",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T3",
-              "optionId": "tier:69bdc08199c42446",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
+              "optionId": "tier:2d392311ab5aade5",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
               "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -1479779,19 +1479782,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:795ccd3fce5312d7",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:f8ffce7aa3d3ab04",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1479800,19 +1479803,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:f8ffce7aa3d3ab04",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:795ccd3fce5312d7",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -1513666,19 +1513669,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:728c9b3d16c661ee",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:d8d5e1c6bd43ebe7",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1513687,19 +1513690,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:d8d5e1c6bd43ebe7",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:728c9b3d16c661ee",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -1547898,19 +1547901,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:ebde8382e016001b",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:7f1b925a5f0fd6ad",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1547919,19 +1547922,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:7f1b925a5f0fd6ad",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:ebde8382e016001b",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -1582294,19 +1582297,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:08d609a2d4b6770f",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:5ef9eac196997808",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1582315,19 +1582318,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:5ef9eac196997808",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:08d609a2d4b6770f",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -1617044,19 +1617047,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:3a2f388ab6983d6e",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:9dc0a65a43163fe1",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1617065,19 +1617068,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:9dc0a65a43163fe1",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:3a2f388ab6983d6e",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -1651574,19 +1651577,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:af7f32affa5efabd",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:d0a7077927e9b0aa",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1651595,19 +1651598,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:d0a7077927e9b0aa",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:af7f32affa5efabd",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -1687725,19 +1687728,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
-              "id": "tier:795a15c1c5857d83",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
+              "id": "tier:28aac65ec66ede1d",
               "name": "T3 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-34—-20) 物理伤害",
+              "text": "被击中时承受 (-75—-50) 物理伤害",
               "tier": 3,
               "values": [
                 {
-                  "max": -20,
-                  "min": -34
+                  "max": -50,
+                  "min": -75
                 }
               ],
-              "weight": 2000
+              "weight": 0
             },
             {
               "displayTags": [
@@ -1687746,19 +1687749,19 @@
                   "label": "物理"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTaken1",
-              "id": "tier:28aac65ec66ede1d",
+              "hover": "?s=Data%5CMods%2FDelveArmourPhysDamageTakenv2_1",
+              "id": "tier:795a15c1c5857d83",
               "name": "T4 地下之",
               "requiredLevel": 1,
-              "text": "被击中时承受 (-75—-50) 物理伤害",
+              "text": "被击中时承受 (-34—-20) 物理伤害",
               "tier": 4,
               "values": [
                 {
-                  "max": -50,
-                  "min": -75
+                  "max": -20,
+                  "min": -34
                 }
               ],
-              "weight": 0
+              "weight": 2000
             }
           ]
         }
@@ -2260785,41 +2260788,6 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
-                }
-              ],
-              "craftId": "craft:8709e8478507957c",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "魔力"
-                }
-              ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "tier:fc4c28df93d0242f",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "name": "T3 升级的",
-              "optionId": "tier:fc4c28df93d0242f",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
-              "tier": 3,
-              "unlock": "起源之池",
-              "values": [
-                {
-                  "max": -4,
-                  "min": -4
-                }
-              ],
-              "weight": 0
-            },
-            {
-              "cost": [
-                {
                   "amount": 4,
                   "resourceId": "resource:5ddaf6a3dcaa559d",
                   "resourceName": "混沌石"
@@ -2260848,6 +2260816,41 @@
                 {
                   "max": -6,
                   "min": -7
+                }
+              ],
+              "weight": 0
+            },
+            {
+              "cost": [
+                {
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
+                }
+              ],
+              "craftId": "craft:8709e8478507957c",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "魔力"
+                }
+              ],
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "tier:fc4c28df93d0242f",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "name": "T3 升级的",
+              "optionId": "tier:fc4c28df93d0242f",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
+              "tier": 2,
+              "unlock": "起源之池",
+              "values": [
+                {
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -2260886,41 +2260889,6 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
-                }
-              ],
-              "craftId": "craft:8709e8478507957c",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "魔力"
-                }
-              ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "goal-tier:tier:fc4c28df93d0242f",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "name": "T1",
-              "optionId": "tier:fc4c28df93d0242f",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
-              "tier": 1,
-              "unlock": "起源之池",
-              "values": [
-                {
-                  "max": -4,
-                  "min": -4
-                }
-              ],
-              "weight": 0
-            },
-            {
-              "cost": [
-                {
                   "amount": 4,
                   "resourceId": "resource:5ddaf6a3dcaa559d",
                   "resourceName": "混沌石"
@@ -2260939,16 +2260907,51 @@
                 "戒指",
                 "项链"
               ],
-              "name": "T2",
+              "name": "T1",
               "optionId": "tier:e2db20c1a0d2bb6c",
               "requiredLevel": 81,
               "text": "非吟唱技能的总魔力消耗 (-7—-6)",
-              "tier": 2,
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
                   "max": -6,
                   "min": -7
+                }
+              ],
+              "weight": 0
+            },
+            {
+              "cost": [
+                {
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
+                }
+              ],
+              "craftId": "craft:8709e8478507957c",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "魔力"
+                }
+              ],
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "goal-tier:tier:fc4c28df93d0242f",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "name": "T2",
+              "optionId": "tier:fc4c28df93d0242f",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
+              "tier": 2,
+              "unlock": "起源之池",
+              "values": [
+                {
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -2260961,34 +2260964,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "tier:6bf2ac2db231bb21",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "tier:11456a20130513c8",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T3 升级的",
-              "optionId": "tier:6bf2ac2db231bb21",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
-              "tier": 3,
+              "name": "T1 升级的",
+              "optionId": "tier:11456a20130513c8",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -2261031,34 +2261034,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "tier:11456a20130513c8",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "tier:6bf2ac2db231bb21",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T1 升级的",
-              "optionId": "tier:11456a20130513c8",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
-              "tier": 1,
+              "name": "T3 升级的",
+              "optionId": "tier:6bf2ac2db231bb21",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
+              "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -2261097,34 +2261100,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "goal-tier:tier:6bf2ac2db231bb21",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "goal-tier:tier:11456a20130513c8",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T1",
-              "optionId": "tier:6bf2ac2db231bb21",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
+              "optionId": "tier:11456a20130513c8",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
               "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -2261167,34 +2261170,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "goal-tier:tier:11456a20130513c8",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "goal-tier:tier:6bf2ac2db231bb21",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T3",
-              "optionId": "tier:11456a20130513c8",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
+              "optionId": "tier:6bf2ac2db231bb21",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
               "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -2296108,41 +2296111,6 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
-                }
-              ],
-              "craftId": "craft:8709e8478507957c",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "魔力"
-                }
-              ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "tier:55a5d4b2dbe958b3",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "name": "T3 升级的",
-              "optionId": "tier:55a5d4b2dbe958b3",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
-              "tier": 3,
-              "unlock": "起源之池",
-              "values": [
-                {
-                  "max": -4,
-                  "min": -4
-                }
-              ],
-              "weight": 0
-            },
-            {
-              "cost": [
-                {
                   "amount": 4,
                   "resourceId": "resource:5ddaf6a3dcaa559d",
                   "resourceName": "混沌石"
@@ -2296171,6 +2296139,41 @@
                 {
                   "max": -6,
                   "min": -7
+                }
+              ],
+              "weight": 0
+            },
+            {
+              "cost": [
+                {
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
+                }
+              ],
+              "craftId": "craft:8709e8478507957c",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "魔力"
+                }
+              ],
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "tier:55a5d4b2dbe958b3",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "name": "T3 升级的",
+              "optionId": "tier:55a5d4b2dbe958b3",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
+              "tier": 2,
+              "unlock": "起源之池",
+              "values": [
+                {
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -2296209,41 +2296212,6 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
-                }
-              ],
-              "craftId": "craft:8709e8478507957c",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "魔力"
-                }
-              ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
-              "id": "goal-tier:tier:55a5d4b2dbe958b3",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "name": "T1",
-              "optionId": "tier:55a5d4b2dbe958b3",
-              "requiredLevel": 60,
-              "text": "非吟唱技能的总魔力消耗 -4",
-              "tier": 1,
-              "unlock": "起源之池",
-              "values": [
-                {
-                  "max": -4,
-                  "min": -4
-                }
-              ],
-              "weight": 0
-            },
-            {
-              "cost": [
-                {
                   "amount": 4,
                   "resourceId": "resource:5ddaf6a3dcaa559d",
                   "resourceName": "混沌石"
@@ -2296262,16 +2296230,51 @@
                 "戒指",
                 "项链"
               ],
-              "name": "T2",
+              "name": "T1",
               "optionId": "tier:1a9a58032b33740e",
               "requiredLevel": 81,
               "text": "非吟唱技能的总魔力消耗 (-7—-6)",
-              "tier": 2,
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
                   "max": -6,
                   "min": -7
+                }
+              ],
+              "weight": 0
+            },
+            {
+              "cost": [
+                {
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
+                }
+              ],
+              "craftId": "craft:8709e8478507957c",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "魔力"
+                }
+              ],
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostNonChannelling1",
+              "id": "goal-tier:tier:55a5d4b2dbe958b3",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "name": "T2",
+              "optionId": "tier:55a5d4b2dbe958b3",
+              "requiredLevel": 60,
+              "text": "非吟唱技能的总魔力消耗 -4",
+              "tier": 2,
+              "unlock": "起源之池",
+              "values": [
+                {
+                  "max": -4,
+                  "min": -4
                 }
               ],
               "weight": 0
@@ -2296284,34 +2296287,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "tier:1ccb838a3acabec8",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "tier:9e52dc2d17f78cb7",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T3 升级的",
-              "optionId": "tier:1ccb838a3acabec8",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
-              "tier": 3,
+              "name": "T1 升级的",
+              "optionId": "tier:9e52dc2d17f78cb7",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
+              "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -2296354,34 +2296357,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "tier:9e52dc2d17f78cb7",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "tier:1ccb838a3acabec8",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
-              "name": "T1 升级的",
-              "optionId": "tier:9e52dc2d17f78cb7",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
-              "tier": 1,
+              "name": "T3 升级的",
+              "optionId": "tier:1ccb838a3acabec8",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
+              "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0
@@ -2296420,34 +2296423,34 @@
             {
               "cost": [
                 {
-                  "amount": 2,
-                  "resourceId": "resource:8e9f01e437cb1ad7",
-                  "resourceName": "点金石"
+                  "amount": 4,
+                  "resourceId": "resource:5ddaf6a3dcaa559d",
+                  "resourceName": "混沌石"
                 }
               ],
-              "craftId": "craft:e8d84b2aa9acada6",
+              "craftId": "craft:023a410fa705d4ca",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
-              "id": "goal-tier:tier:1ccb838a3acabec8",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
+              "id": "goal-tier:tier:9e52dc2d17f78cb7",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T1",
-              "optionId": "tier:1ccb838a3acabec8",
-              "requiredLevel": 60,
-              "text": "吟唱技能的总魔力消耗 -1",
+              "optionId": "tier:9e52dc2d17f78cb7",
+              "requiredLevel": 81,
+              "text": "吟唱技能的总魔力消耗 -3",
               "tier": 1,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -1,
-                  "min": -1
+                  "max": -3,
+                  "min": -3
                 }
               ],
               "weight": 0
@@ -2296490,34 +2296493,34 @@
             {
               "cost": [
                 {
-                  "amount": 4,
-                  "resourceId": "resource:5ddaf6a3dcaa559d",
-                  "resourceName": "混沌石"
+                  "amount": 2,
+                  "resourceId": "resource:8e9f01e437cb1ad7",
+                  "resourceName": "点金石"
                 }
               ],
-              "craftId": "craft:023a410fa705d4ca",
+              "craftId": "craft:e8d84b2aa9acada6",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "魔力"
                 }
               ],
-              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling3",
-              "id": "goal-tier:tier:9e52dc2d17f78cb7",
+              "hover": "?s=Data%5CMods%2FJunMaster2ReduceGlobalFlatManaCostChannelling1",
+              "id": "goal-tier:tier:1ccb838a3acabec8",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "name": "T3",
-              "optionId": "tier:9e52dc2d17f78cb7",
-              "requiredLevel": 81,
-              "text": "吟唱技能的总魔力消耗 -3",
+              "optionId": "tier:1ccb838a3acabec8",
+              "requiredLevel": 60,
+              "text": "吟唱技能的总魔力消耗 -1",
               "tier": 3,
               "unlock": "起源之池",
               "values": [
                 {
-                  "max": -3,
-                  "min": -3
+                  "max": -1,
+                  "min": -1
                 }
               ],
               "weight": 0

@@ -566,7 +566,9 @@ const BEAST_ENTRIES = [
     nameCn: '深海奇美拉',
     nameEn: 'Craicic Chimeral',
     category: 'beast',
-    aliasesCn: ['深海裂齿兽']
+    aliasesCn: ['深海鸣蛙'],
+    aliasesEn: ['Craicic Croaker'],
+    legacyIds: ['beast:craicic-croaker']
   },
   {
     resourceId: 'beast:farric-wolf-alpha',
@@ -596,7 +598,7 @@ const BEAST_ENTRIES = [
     nameCn: '深海巨口',
     nameEn: 'Craicic Maw',
     category: 'beast',
-    aliasesCn: ['深海鸣蛙']
+    aliasesCn: ['深海裂齿兽']
   },
   {
     resourceId: 'beast:fenumal-devourer',
@@ -616,7 +618,7 @@ const BEAST_ENTRIES = [
     nameCn: '大地巨兽',
     nameEn: 'Farric Goliath',
     category: 'beast',
-    aliasesCn: ['大地野兽']
+    aliasesCn: ['大地野兽', '大地针背兽']
   },
   {
     resourceId: 'beast:fenumal-queen',
@@ -636,7 +638,7 @@ const BEAST_ENTRIES = [
     nameCn: '暗夜掘地虫',
     nameEn: 'Fenumal Scrabbler',
     category: 'beast',
-    aliasesCn: ['暗夜毒蝎']
+    aliasesCn: ['暗夜毒蝎', '暗夜收割者']
   },
   {
     resourceId: 'beast:farrul-first-of-the-plains',

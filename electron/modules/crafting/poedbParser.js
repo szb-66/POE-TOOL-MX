@@ -87,6 +87,8 @@ function inferTags(itemClass, category, details = '') {
   clusterSizes.forEach(([size, needle]) => { if (lowerDetails.includes(needle)) tags.add(`expansion_jewel_${size}`) })
   const abyssKinds = [['melee', 'murderous_eye'], ['ranged', 'searching_eye'], ['caster', 'hypnotic_eye'], ['summoner', 'ghastly_eye']]
   abyssKinds.forEach(([kind, needle]) => { if (lowerDetails.includes(needle)) tags.add(`abyss_jewel_${kind}`) })
+  const basicJewelKinds = [['strjewel', 'crimson_jewel'], ['dexjewel', 'viridian_jewel'], ['intjewel', 'cobalt_jewel']]
+  basicJewelKinds.forEach(([tag, needle]) => { if (lowerDetails.includes(needle)) tags.add(tag) })
   const armourParts = []
   if (/护甲|Armour:/.test(details)) armourParts.push('str')
   if (/闪避值|Evasion Rating:/.test(details)) armourParts.push('dex')
@@ -286,13 +288,16 @@ export function finalizePoedbBases(entries, specialProfiles = []) {
   for (const base of filtered) {
     const special = specialBySource.get(base.sourceId)
     if (base.itemClass === 'Sceptre' && !base.tags.includes('sceptre')) base.tags.push('sceptre')
+    const basicJewelTag = { Crimson_Jewel: 'strjewel', Viridian_Jewel: 'dexjewel', Cobalt_Jewel: 'intjewel' }[base.sourceId]
+    if (basicJewelTag && !base.tags.includes(basicJewelTag)) base.tags.push(basicJewelTag)
     const armourStem = { Gloves: 'Gloves', Boots: 'Boots', BodyArmour: 'Body_Armours', Helmet: 'Helmets', Shield: 'Shields' }[base.itemClass]
     const armourTag = base.tags.find((tag) => /^(?:str|dex|int)(?:_(?:str|dex|int))*_(?:armour|shield)$/.test(tag))
     const armourVariant = armourTag?.replace(/_(?:armour|shield)$/, '')
     const jewelProfile = [
       ['expansion_jewel_large', 'Large_Cluster_Jewel'], ['expansion_jewel_medium', 'Medium_Cluster_Jewel'], ['expansion_jewel_small', 'Small_Cluster_Jewel'],
-      ['abyss_jewel_melee', 'Murderous_Eye_Jewel'], ['abyss_jewel_ranged', 'Searching_Eye_Jewel'], ['abyss_jewel_caster', 'Hypnotic_Eye_Jewel'], ['abyss_jewel_summoner', 'Ghastly_Eye_Jewel']
-    ].find(([tag]) => base.tags.includes(tag))?.[1]
+      ['abyss_jewel_melee', 'Murderous_Eye_Jewel'], ['abyss_jewel_ranged', 'Searching_Eye_Jewel'], ['abyss_jewel_caster', 'Hypnotic_Eye_Jewel'], ['abyss_jewel_summoner', 'Ghastly_Eye_Jewel'],
+      ['strjewel', 'Crimson_Jewel'], ['dexjewel', 'Viridian_Jewel'], ['intjewel', 'Cobalt_Jewel']
+    ].find(([tag]) => base.tags.includes(tag))?.[1] || (base.sourceId === 'Prismatic_Jewel' ? 'Prismatic_Jewel' : null)
     base.modifierProfileId = special?.page || jewelProfile || (armourStem && armourVariant ? `${armourStem}_${armourVariant}` : PROFILE_BY_ITEM_CLASS[base.itemClass] || base.itemClass)
     const armourVariantLabels = {
       str: '力量', dex: '敏捷', int: '智慧', str_dex: '力量敏捷', str_int: '力量智慧',
@@ -642,13 +647,29 @@ export function mergeModifierGoals(modifiers, crafts = []) {
     }
     grouped.set(key, current)
   }
+  const isNegativeBenefitTier = (tier) => {
+    const first = tier?.values?.[0]
+    return Number.isFinite(Number(first?.min)) && Number.isFinite(Number(first?.max)) && Number(first.min) < 0 && Number(first.max) <= 0
+  }
+  const comparePrimaryValueStrength = (a, b) => {
+    const aMin = Number(a?.values?.[0]?.min ?? 0)
+    const bMin = Number(b?.values?.[0]?.min ?? 0)
+    if (isNegativeBenefitTier(a) && isNegativeBenefitTier(b)) {
+      return aMin - bMin
+    }
+    return bMin - aMin
+  }
   return [...grouped.values()].map((goal) => {
-    goal.tiers.sort((a, b) => b.requiredLevel - a.requiredLevel || b.values[0]?.min - a.values[0]?.min)
+    goal.tiers.sort((a, b) => (b.requiredLevel - a.requiredLevel) || comparePrimaryValueStrength(a, b))
     goal.tiers = goal.tiers.map((tier, index) => {
       const displayTier = tier.sourceItem?.tier ?? index + 1
       return { ...tier, tier: displayTier, name: `T${displayTier} ${String(tier.name).replace(/^T\d+\s*/, '')}`.trim() }
     })
-    goal.craftedOptions.sort((a, b) => (b.values[0]?.min ?? 0) - (a.values[0]?.min ?? 0))
+    goal.craftedOptions.sort((a, b) => comparePrimaryValueStrength(a, b) || (b.requiredLevel - a.requiredLevel))
+    goal.craftedOptions = goal.craftedOptions.map((option, index) => ({
+      ...option,
+      tier: index + 1
+    }))
     if (!goal.tiers.length && goal.craftedOptions.length) {
       goal.source = 'crafted'
       goal.tiers = goal.craftedOptions.map((option, index) => ({ ...option, id: `goal-tier:${option.id}`, tier: index + 1, name: `T${index + 1}` }))

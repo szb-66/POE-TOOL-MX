@@ -7,7 +7,7 @@
     "patch": "3.30.0",
     "league": "Covens of Umbra",
     "generatedAt": "2026-11-23T12:59:05.678Z",
-    "checksum": "99e3a7bde8771f68c6ff1e9ac2f7241c24389182e228d7d84eccddc7bf7594e4",
+    "checksum": "8e044c6cf3884bf5b9f2bc421fa6c2e5e85c3c8e3250c513b4e144a0b5a179a7",
     "sources": [
       {
         "id": "source:1041557c3e926c7a",
@@ -81700,7 +81700,8 @@
       "implicitModifiers": [],
       "tags": [
         "default",
-        "jewel"
+        "jewel",
+        "strjewel"
       ],
       "maxAffixes": {
         "prefix": 2,
@@ -81711,7 +81712,7 @@
         "fractured",
         "synthesized"
       ],
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Crimson_Jewel",
       "categoryPath": [
         "珠宝",
         "珠宝"
@@ -81738,7 +81739,8 @@
       "implicitModifiers": [],
       "tags": [
         "default",
-        "jewel"
+        "jewel",
+        "dexjewel"
       ],
       "maxAffixes": {
         "prefix": 2,
@@ -81749,7 +81751,7 @@
         "fractured",
         "synthesized"
       ],
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Viridian_Jewel",
       "categoryPath": [
         "珠宝",
         "珠宝"
@@ -81776,7 +81778,8 @@
       "implicitModifiers": [],
       "tags": [
         "default",
-        "jewel"
+        "jewel",
+        "intjewel"
       ],
       "maxAffixes": {
         "prefix": 2,
@@ -81787,7 +81790,7 @@
         "fractured",
         "synthesized"
       ],
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Cobalt_Jewel",
       "categoryPath": [
         "珠宝",
         "珠宝"
@@ -81825,7 +81828,7 @@
         "fractured",
         "synthesized"
       ],
-      "modifierProfileId": "Jewel",
+      "modifierProfileId": "Prismatic_Jewel",
       "categoryPath": [
         "珠宝",
         "珠宝"
@@ -798176,36 +798179,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:0c35fd5811864463",
+              "id": "goal-tier:tier:91e91e62155cdd71",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Channelling Skills have -1 to Total Mana Cost",
+              "text": "Channelling Skills have -3 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
               "values": [
                 {
-                  "min": -1,
-                  "max": -1
+                  "min": -3,
+                  "max": -3
                 }
               ],
-              "optionId": "tier:0c35fd5811864463",
-              "craftId": "craft:325c88898e7da519",
+              "optionId": "tier:91e91e62155cdd71",
+              "craftId": "craft:211c74aa6efc262c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -798246,46 +798249,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:91e91e62155cdd71",
+              "id": "goal-tier:tier:0c35fd5811864463",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
-              "values": [
-                {
-                  "min": -3,
-                  "max": -3
-                }
-              ],
-              "optionId": "tier:91e91e62155cdd71",
-              "craftId": "craft:211c74aa6efc262c",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:0c35fd5811864463",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Channelling Skills have -1 to Total Mana Cost",
@@ -798313,6 +798279,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:91e91e62155cdd71",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "values": [
+                {
+                  "min": -3,
+                  "max": -3
+                }
+              ],
+              "optionId": "tier:91e91e62155cdd71",
+              "craftId": "craft:211c74aa6efc262c",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -798353,36 +798356,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:91e91e62155cdd71",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:0c35fd5811864463",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "text": "Channelling Skills have -1 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
               "values": [
                 {
-                  "min": -3,
-                  "max": -3
+                  "min": -1,
+                  "max": -1
                 }
               ],
-              "optionId": "tier:91e91e62155cdd71",
-              "craftId": "craft:211c74aa6efc262c",
+              "optionId": "tier:0c35fd5811864463",
+              "craftId": "craft:325c88898e7da519",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -798422,36 +798425,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:3c213a67e631b652",
+              "id": "goal-tier:tier:dafb69ba5f88b633",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
               "values": [
                 {
-                  "min": -4,
-                  "max": -4
+                  "min": -7,
+                  "max": -6
                 }
               ],
-              "optionId": "tier:3c213a67e631b652",
-              "craftId": "craft:1526c3eae886f33c",
+              "optionId": "tier:dafb69ba5f88b633",
+              "craftId": "craft:3413e3df9d945266",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -798492,46 +798495,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:dafb69ba5f88b633",
+              "id": "goal-tier:tier:3c213a67e631b652",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
-              "values": [
-                {
-                  "min": -7,
-                  "max": -6
-                }
-              ],
-              "optionId": "tier:dafb69ba5f88b633",
-              "craftId": "craft:3413e3df9d945266",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:3c213a67e631b652",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Non-Channelling Skills have -4 to Total Mana Cost",
@@ -798559,6 +798525,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:dafb69ba5f88b633",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "values": [
+                {
+                  "min": -7,
+                  "max": -6
+                }
+              ],
+              "optionId": "tier:dafb69ba5f88b633",
+              "craftId": "craft:3413e3df9d945266",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -798599,36 +798602,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:dafb69ba5f88b633",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:3c213a67e631b652",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
               "values": [
                 {
-                  "min": -7,
-                  "max": -6
+                  "min": -4,
+                  "max": -4
                 }
               ],
-              "optionId": "tier:dafb69ba5f88b633",
-              "craftId": "craft:3413e3df9d945266",
+              "optionId": "tier:3c213a67e631b652",
+              "craftId": "craft:1526c3eae886f33c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -835480,36 +835483,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:d6d3830985ebae41",
+              "id": "goal-tier:tier:feef75eab7950dd5",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Channelling Skills have -1 to Total Mana Cost",
+              "text": "Channelling Skills have -3 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
               "values": [
                 {
-                  "min": -1,
-                  "max": -1
+                  "min": -3,
+                  "max": -3
                 }
               ],
-              "optionId": "tier:d6d3830985ebae41",
-              "craftId": "craft:325c88898e7da519",
+              "optionId": "tier:feef75eab7950dd5",
+              "craftId": "craft:211c74aa6efc262c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -835550,46 +835553,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:feef75eab7950dd5",
+              "id": "goal-tier:tier:d6d3830985ebae41",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
-              "values": [
-                {
-                  "min": -3,
-                  "max": -3
-                }
-              ],
-              "optionId": "tier:feef75eab7950dd5",
-              "craftId": "craft:211c74aa6efc262c",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:d6d3830985ebae41",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Channelling Skills have -1 to Total Mana Cost",
@@ -835617,6 +835583,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:feef75eab7950dd5",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "values": [
+                {
+                  "min": -3,
+                  "max": -3
+                }
+              ],
+              "optionId": "tier:feef75eab7950dd5",
+              "craftId": "craft:211c74aa6efc262c",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -835657,36 +835660,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:feef75eab7950dd5",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:d6d3830985ebae41",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "text": "Channelling Skills have -1 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
               "values": [
                 {
-                  "min": -3,
-                  "max": -3
+                  "min": -1,
+                  "max": -1
                 }
               ],
-              "optionId": "tier:feef75eab7950dd5",
-              "craftId": "craft:211c74aa6efc262c",
+              "optionId": "tier:d6d3830985ebae41",
+              "craftId": "craft:325c88898e7da519",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -835726,36 +835729,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:de20d1d757f12d5b",
+              "id": "goal-tier:tier:674605fd2631640a",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
               "values": [
                 {
-                  "min": -4,
-                  "max": -4
+                  "min": -7,
+                  "max": -6
                 }
               ],
-              "optionId": "tier:de20d1d757f12d5b",
-              "craftId": "craft:1526c3eae886f33c",
+              "optionId": "tier:674605fd2631640a",
+              "craftId": "craft:3413e3df9d945266",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -835796,46 +835799,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:674605fd2631640a",
+              "id": "goal-tier:tier:de20d1d757f12d5b",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
-              "values": [
-                {
-                  "min": -7,
-                  "max": -6
-                }
-              ],
-              "optionId": "tier:674605fd2631640a",
-              "craftId": "craft:3413e3df9d945266",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:de20d1d757f12d5b",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Non-Channelling Skills have -4 to Total Mana Cost",
@@ -835863,6 +835829,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:674605fd2631640a",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "values": [
+                {
+                  "min": -7,
+                  "max": -6
+                }
+              ],
+              "optionId": "tier:674605fd2631640a",
+              "craftId": "craft:3413e3df9d945266",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -835903,36 +835906,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:674605fd2631640a",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:de20d1d757f12d5b",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
               "values": [
                 {
-                  "min": -7,
-                  "max": -6
+                  "min": -4,
+                  "max": -4
                 }
               ],
-              "optionId": "tier:674605fd2631640a",
-              "craftId": "craft:3413e3df9d945266",
+              "optionId": "tier:de20d1d757f12d5b",
+              "craftId": "craft:1526c3eae886f33c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -1342506,30 +1342509,9 @@
               ]
             },
             {
-              "id": "tier:a289bb2b79e0b046",
+              "id": "tier:0d128bc7954872c9",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:0d128bc7954872c9",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1342544,6 +1342526,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:a289bb2b79e0b046",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -1376372,30 +1376375,9 @@
               ]
             },
             {
-              "id": "tier:246e792d816962f4",
+              "id": "tier:a9a6610221702d7d",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:a9a6610221702d7d",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1376410,6 +1376392,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:246e792d816962f4",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -1410583,30 +1410586,9 @@
               ]
             },
             {
-              "id": "tier:989bed92ce482a1f",
+              "id": "tier:78c1c42273ac2c41",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:78c1c42273ac2c41",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1410621,6 +1410603,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:989bed92ce482a1f",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -1444958,30 +1444961,9 @@
               ]
             },
             {
-              "id": "tier:430cb0037db5b657",
+              "id": "tier:76c35ecdf2ee0f21",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:76c35ecdf2ee0f21",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1444996,6 +1444978,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:430cb0037db5b657",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -1479687,30 +1479690,9 @@
               ]
             },
             {
-              "id": "tier:cf8c890f554cbc27",
+              "id": "tier:bba420dbbfb1779a",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:bba420dbbfb1779a",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1479725,6 +1479707,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:cf8c890f554cbc27",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -1514405,30 +1514408,9 @@
               ]
             },
             {
-              "id": "tier:c5201771c640aad1",
+              "id": "tier:4d673917aad32e56",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:4d673917aad32e56",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1514443,6 +1514425,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:c5201771c640aad1",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -1550744,30 +1550747,9 @@
               ]
             },
             {
-              "id": "tier:4570a300c06438f5",
+              "id": "tier:a4f9df1532175c46",
               "tier": 3,
               "name": "T3 of the Underground",
-              "requiredLevel": 1,
-              "weight": 2000,
-              "text": "(-34—-20) Physical Damage taken from Hits",
-              "displayTags": [
-                {
-                  "id": "physical",
-                  "label": "Physical"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
-              "values": [
-                {
-                  "min": -34,
-                  "max": -20
-                }
-              ]
-            },
-            {
-              "id": "tier:a4f9df1532175c46",
-              "tier": 4,
-              "name": "T4 of the Underground",
               "requiredLevel": 1,
               "weight": 0,
               "text": "(-75—-50) Physical Damage taken from Hits",
@@ -1550782,6 +1550764,27 @@
                 {
                   "min": -75,
                   "max": -50
+                }
+              ]
+            },
+            {
+              "id": "tier:4570a300c06438f5",
+              "tier": 4,
+              "name": "T4 of the Underground",
+              "requiredLevel": 1,
+              "weight": 2000,
+              "text": "(-34—-20) Physical Damage taken from Hits",
+              "displayTags": [
+                {
+                  "id": "physical",
+                  "label": "Physical"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/00084a59cc2a6e0318869be5e28f6e78dfd1aa88ad74ba32a2f589a641dc2a50",
+              "values": [
+                {
+                  "min": -34,
+                  "max": -20
                 }
               ]
             }
@@ -2114899,36 +2114902,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:a4ac0f64c8d69a08",
+              "id": "goal-tier:tier:d2eaf4a5cce3e169",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Channelling Skills have -1 to Total Mana Cost",
+              "text": "Channelling Skills have -3 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
               "values": [
                 {
-                  "min": -1,
-                  "max": -1
+                  "min": -3,
+                  "max": -3
                 }
               ],
-              "optionId": "tier:a4ac0f64c8d69a08",
-              "craftId": "craft:325c88898e7da519",
+              "optionId": "tier:d2eaf4a5cce3e169",
+              "craftId": "craft:211c74aa6efc262c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2114969,46 +2114972,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:d2eaf4a5cce3e169",
+              "id": "goal-tier:tier:a4ac0f64c8d69a08",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
-              "values": [
-                {
-                  "min": -3,
-                  "max": -3
-                }
-              ],
-              "optionId": "tier:d2eaf4a5cce3e169",
-              "craftId": "craft:211c74aa6efc262c",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:a4ac0f64c8d69a08",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Channelling Skills have -1 to Total Mana Cost",
@@ -2115036,6 +2115002,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:d2eaf4a5cce3e169",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "values": [
+                {
+                  "min": -3,
+                  "max": -3
+                }
+              ],
+              "optionId": "tier:d2eaf4a5cce3e169",
+              "craftId": "craft:211c74aa6efc262c",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2115076,36 +2115079,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:d2eaf4a5cce3e169",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:a4ac0f64c8d69a08",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "text": "Channelling Skills have -1 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
               "values": [
                 {
-                  "min": -3,
-                  "max": -3
+                  "min": -1,
+                  "max": -1
                 }
               ],
-              "optionId": "tier:d2eaf4a5cce3e169",
-              "craftId": "craft:211c74aa6efc262c",
+              "optionId": "tier:a4ac0f64c8d69a08",
+              "craftId": "craft:325c88898e7da519",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2115145,36 +2115148,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:f6f72f9aaba88dd7",
+              "id": "goal-tier:tier:c9424db0ce9f5ee5",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
               "values": [
                 {
-                  "min": -4,
-                  "max": -4
+                  "min": -7,
+                  "max": -6
                 }
               ],
-              "optionId": "tier:f6f72f9aaba88dd7",
-              "craftId": "craft:1526c3eae886f33c",
+              "optionId": "tier:c9424db0ce9f5ee5",
+              "craftId": "craft:3413e3df9d945266",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2115215,46 +2115218,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:c9424db0ce9f5ee5",
+              "id": "goal-tier:tier:f6f72f9aaba88dd7",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
-              "values": [
-                {
-                  "min": -7,
-                  "max": -6
-                }
-              ],
-              "optionId": "tier:c9424db0ce9f5ee5",
-              "craftId": "craft:3413e3df9d945266",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:f6f72f9aaba88dd7",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Non-Channelling Skills have -4 to Total Mana Cost",
@@ -2115282,6 +2115248,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:c9424db0ce9f5ee5",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "values": [
+                {
+                  "min": -7,
+                  "max": -6
+                }
+              ],
+              "optionId": "tier:c9424db0ce9f5ee5",
+              "craftId": "craft:3413e3df9d945266",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2115322,36 +2115325,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:c9424db0ce9f5ee5",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:f6f72f9aaba88dd7",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
               "values": [
                 {
-                  "min": -7,
-                  "max": -6
+                  "min": -4,
+                  "max": -4
                 }
               ],
-              "optionId": "tier:c9424db0ce9f5ee5",
-              "craftId": "craft:3413e3df9d945266",
+              "optionId": "tier:f6f72f9aaba88dd7",
+              "craftId": "craft:1526c3eae886f33c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2150181,36 +2150184,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:43e3afdfae86c0e4",
+              "id": "goal-tier:tier:07cd122b4a6a0ec6",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Channelling Skills have -1 to Total Mana Cost",
+              "text": "Channelling Skills have -3 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
               "values": [
                 {
-                  "min": -1,
-                  "max": -1
+                  "min": -3,
+                  "max": -3
                 }
               ],
-              "optionId": "tier:43e3afdfae86c0e4",
-              "craftId": "craft:325c88898e7da519",
+              "optionId": "tier:07cd122b4a6a0ec6",
+              "craftId": "craft:211c74aa6efc262c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2150251,46 +2150254,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:07cd122b4a6a0ec6",
+              "id": "goal-tier:tier:43e3afdfae86c0e4",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
-              "values": [
-                {
-                  "min": -3,
-                  "max": -3
-                }
-              ],
-              "optionId": "tier:07cd122b4a6a0ec6",
-              "craftId": "craft:211c74aa6efc262c",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:43e3afdfae86c0e4",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Channelling Skills have -1 to Total Mana Cost",
@@ -2150318,6 +2150284,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:07cd122b4a6a0ec6",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "values": [
+                {
+                  "min": -3,
+                  "max": -3
+                }
+              ],
+              "optionId": "tier:07cd122b4a6a0ec6",
+              "craftId": "craft:211c74aa6efc262c",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2150358,36 +2150361,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:07cd122b4a6a0ec6",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:43e3afdfae86c0e4",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Channelling Skills have -3 to Total Mana Cost",
+              "text": "Channelling Skills have -1 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/9070f87c725f9a63bc8bfad2b99c7952e386de18e2eef32ff6e62bbd5a9f8c82",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/10adf52af70f43fbd14ce815dd51079bc613fb65fe6b79ef68292cfeba989123",
               "values": [
                 {
-                  "min": -3,
-                  "max": -3
+                  "min": -1,
+                  "max": -1
                 }
               ],
-              "optionId": "tier:07cd122b4a6a0ec6",
-              "craftId": "craft:211c74aa6efc262c",
+              "optionId": "tier:43e3afdfae86c0e4",
+              "craftId": "craft:325c88898e7da519",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2150427,36 +2150430,36 @@
           "influences": [],
           "tiers": [
             {
-              "id": "goal-tier:tier:c73b1b732a8a86c0",
+              "id": "goal-tier:tier:f2e11c4b7477bff4",
               "tier": 1,
               "name": "T1",
-              "requiredLevel": 60,
+              "requiredLevel": 81,
               "weight": 0,
-              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
               "values": [
                 {
-                  "min": -4,
-                  "max": -4
+                  "min": -7,
+                  "max": -6
                 }
               ],
-              "optionId": "tier:c73b1b732a8a86c0",
-              "craftId": "craft:1526c3eae886f33c",
+              "optionId": "tier:f2e11c4b7477bff4",
+              "craftId": "craft:3413e3df9d945266",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:32dfa4dc848b5811",
-                  "resourceName": "Orb of Alchemy",
-                  "amount": 2
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2150497,46 +2150500,9 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "goal-tier:tier:f2e11c4b7477bff4",
+              "id": "goal-tier:tier:c73b1b732a8a86c0",
               "tier": 3,
               "name": "T3",
-              "requiredLevel": 81,
-              "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
-              "displayTags": [
-                {
-                  "id": "mana",
-                  "label": "Mana"
-                }
-              ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
-              "values": [
-                {
-                  "min": -7,
-                  "max": -6
-                }
-              ],
-              "optionId": "tier:f2e11c4b7477bff4",
-              "craftId": "craft:3413e3df9d945266",
-              "itemClasses": [
-                "戒指",
-                "项链"
-              ],
-              "cost": [
-                {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
-                }
-              ],
-              "unlock": "Primordial Pool"
-            }
-          ],
-          "craftedOptions": [
-            {
-              "id": "tier:c73b1b732a8a86c0",
-              "tier": 3,
-              "name": "T3 Upgraded",
               "requiredLevel": 60,
               "weight": 0,
               "text": "Non-Channelling Skills have -4 to Total Mana Cost",
@@ -2150564,6 +2150530,43 @@
                   "resourceId": "resource:32dfa4dc848b5811",
                   "resourceName": "Orb of Alchemy",
                   "amount": 2
+                }
+              ],
+              "unlock": "Primordial Pool"
+            }
+          ],
+          "craftedOptions": [
+            {
+              "id": "tier:f2e11c4b7477bff4",
+              "tier": 1,
+              "name": "T1 Upgraded",
+              "requiredLevel": 81,
+              "weight": 0,
+              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "displayTags": [
+                {
+                  "id": "mana",
+                  "label": "Mana"
+                }
+              ],
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "values": [
+                {
+                  "min": -7,
+                  "max": -6
+                }
+              ],
+              "optionId": "tier:f2e11c4b7477bff4",
+              "craftId": "craft:3413e3df9d945266",
+              "itemClasses": [
+                "戒指",
+                "项链"
+              ],
+              "cost": [
+                {
+                  "resourceId": "resource:4fed9a606e2b5eb2",
+                  "resourceName": "Chaos Orb",
+                  "amount": 4
                 }
               ],
               "unlock": "Primordial Pool"
@@ -2150604,36 +2150607,36 @@
               "unlock": "Primordial Pool"
             },
             {
-              "id": "tier:f2e11c4b7477bff4",
-              "tier": 1,
-              "name": "T1 Upgraded",
-              "requiredLevel": 81,
+              "id": "tier:c73b1b732a8a86c0",
+              "tier": 3,
+              "name": "T3 Upgraded",
+              "requiredLevel": 60,
               "weight": 0,
-              "text": "Non-Channelling Skills have (-7—-6) to Total Mana Cost",
+              "text": "Non-Channelling Skills have -4 to Total Mana Cost",
               "displayTags": [
                 {
                   "id": "mana",
                   "label": "Mana"
                 }
               ],
-              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/e40b87c8295eeb473500558a65cf3c62c1ee81cea4514f86e6bd69be0c76fce1",
+              "hover": "https://cdn.poedb.tw/cache1/us/Poe_Data_Mods_hover/5c9c159208528753f56774930bd86b67393c72fe778bbd5d1aa5ef879e81c634",
               "values": [
                 {
-                  "min": -7,
-                  "max": -6
+                  "min": -4,
+                  "max": -4
                 }
               ],
-              "optionId": "tier:f2e11c4b7477bff4",
-              "craftId": "craft:3413e3df9d945266",
+              "optionId": "tier:c73b1b732a8a86c0",
+              "craftId": "craft:1526c3eae886f33c",
               "itemClasses": [
                 "戒指",
                 "项链"
               ],
               "cost": [
                 {
-                  "resourceId": "resource:4fed9a606e2b5eb2",
-                  "resourceName": "Chaos Orb",
-                  "amount": 4
+                  "resourceId": "resource:32dfa4dc848b5811",
+                  "resourceName": "Orb of Alchemy",
+                  "amount": 2
                 }
               ],
               "unlock": "Primordial Pool"

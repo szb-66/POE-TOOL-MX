@@ -93,7 +93,8 @@ export function normalizeBaseItem(input, index = 0) {
   const inferredTags = [
     ['large_cluster_jewel', 'expansion_jewel_large'], ['medium_cluster_jewel', 'expansion_jewel_medium'], ['small_cluster_jewel', 'expansion_jewel_small'],
     ['murderous_eye_jewel', 'abyss_jewel_melee'], ['searching_eye_jewel', 'abyss_jewel_ranged'],
-    ['hypnotic_eye_jewel', 'abyss_jewel_caster'], ['ghastly_eye_jewel', 'abyss_jewel_summoner']
+    ['hypnotic_eye_jewel', 'abyss_jewel_caster'], ['ghastly_eye_jewel', 'abyss_jewel_summoner'],
+    ['crimson_jewel', 'strjewel'], ['viridian_jewel', 'dexjewel'], ['cobalt_jewel', 'intjewel']
   ]
   inferredTags.forEach(([needle, tag]) => { if (sourceKey.includes(needle) && !tags.includes(tag)) tags.push(tag) })
   const requirements = object(value.requirements, `bases[${index}].requirements`)
@@ -605,6 +606,21 @@ export function normalizeCraftingDataset(input) {
   }
   const bases = (Array.isArray(value.bases) ? value.bases : fail('dataset.bases', '必须是数组')).map(normalizeBaseItem)
   const modifierFamilies = (Array.isArray(value.modifierFamilies) ? value.modifierFamilies : fail('dataset.modifierFamilies', '必须是数组')).map(normalizeModifierFamilyGroup)
+  const availableModifierProfiles = new Set(modifierFamilies.map((family) => family.modifierProfileId))
+  const basicJewelColorTags = {
+    Crimson_Jewel: 'strjewel',
+    Viridian_Jewel: 'dexjewel',
+    Cobalt_Jewel: 'intjewel'
+  }
+  for (const base of bases) {
+    if (base.itemClass === 'Jewel' && base.modifierProfileId === 'Jewel' && availableModifierProfiles.has(base.sourceId)) {
+      base.modifierProfileId = base.sourceId
+    }
+    const colorTag = basicJewelColorTags[base.sourceId]
+    if (colorTag && !base.tags.includes(colorTag)) {
+      base.tags.push(colorTag)
+    }
+  }
   const modifiers = modifierFamilies.flatMap((family) => family.entries.map((entry) => ({ ...entry, familyId: family.id })))
   const crafts = (Array.isArray(value.crafts) ? value.crafts : fail('dataset.crafts', '必须是数组')).map(normalizeCraftDefinition)
   const eldritchImplicitFamilies = (Array.isArray(value.eldritchImplicitFamilies) ? value.eldritchImplicitFamilies : []).map(normalizeEldritchImplicitFamily)

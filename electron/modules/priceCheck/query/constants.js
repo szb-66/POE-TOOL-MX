@@ -139,13 +139,72 @@ export function statQueryMetadata(match, values = match.values) {
   }
 }
 
-export function originalValueBounds(values) {
+const NEGATIVE_PENALTY_OVERRIDE_RE = /(?:increased\s+(?:mana|life|energy shield)?\s*cost|more\s+(?:mana|life|energy shield)?\s*cost|increased\s+(?:physical|elemental|fire|cold|lightning|chaos|extra)?\s*damage\s+taken|increased\s+(?:attribute|strength|dexterity|intelligence)\s+requirements?|increased\s+(?:hiring|travel)\s+(?:fee|cost)|increased\s+charges?\s+per\s+use|魔力消耗提高|生命消耗提高|增加\s*#?%?\s*技能魔力消耗|(?:受到|承受)的?.*伤害提高|属性需求提高|能力值需求提高|(?:招募|雇佣|雇用|旅行)费用提高|每次使用消耗的充能次数提高)/i
+
+const NEGATIVE_BENEFICIAL_STAT_PATTERNS = [
+  /(?:to\s+total\s+(?:mana|life|energy shield)?\s*cost|总(?:魔力|生命|能量护盾)?消耗|技能的?(?:魔力|生命)消耗(?:降低|减少)|reduced\s+(?:mana|life|energy shield)?\s*cost)/i,
+  /(?:reduced\s+flask\s+charges?\s+used|药剂充能(?:使用|消耗)(?:降低|减少)|减少\s*#?%?\s*药剂充能(?:使用|消耗))/i,
+  /(?:^(?:[+\-#\d().—–\s]+)?(?:physical|elemental|fire|cold|lightning|chaos|attack|spell)?\s*damage\s+taken\s+from|(?:reduced|less)\s+(?:physical|elemental|fire|cold|lightning|chaos|extra)?\s*damage\s+taken|^(?:攻击|法术|被)?击中时?承受.*伤害|减少\s*#?%?\s*承受.*伤害|(?:受到|承受)的?.*(?:伤害|暴击伤害)(?:降低|减少))/i,
+  /(?:enemies?.*(?:to\s+(?:fire|cold|lightning|chaos|elemental|all)\s+resistances?|all\s+resistances)|敌人的?(?:火焰|冰霜|闪电|混沌|元素|所有)?抗性|敌人.*所有抗性)/i,
+  /(?:reduced\s+(?:attribute|strength|dexterity|intelligence)\s+requirements?|减少\s*#?%?\s*(?:能力值|属性|力量|敏捷|智慧)需求|(?:能力值|属性|力量|敏捷|智慧)需求(?:降低|减少))/i,
+  /(?:reduced\s+(?:hiring|travel|building)\s+(?:fee|cost)|(?:招募|雇佣|雇用|旅行|旅)费用?(?:减少|降低)|减少\s*#?%?\s*(?:盗贼的?雇用费|旅费|招募费用))/i
+]
+
+const FLAT_DAMAGE_KEYWORD_RE = /(?:damage|伤害|傷害)/i
+const FLAT_DAMAGE_TEMPLATE_RANGE_RE = /#\s*(?:to|[-–—~至到])\s*#/i
+const FLAT_DAMAGE_TEXT_RANGE_RE = /(?:^|[^\d.])\d+(?:\.\d+)?\s*(?:to|[-–—~至到])\s*\d+(?:\.\d+)?(?=$|[^\d.])/i
+const NON_RANGE_DURATION_RE = /(?:for\s+(?:#|\d+(?:\.\d+)?)\s*seconds?|(?:#|\d+(?:\.\d+)?)\s*秒内?)/i
+
+function collectStatContextTexts(statContext) {
+  if (!statContext) return { primary: [], all: [] }
+  if (typeof statContext === 'string') {
+    const trimmed = statContext.trim()
+    return { primary: trimmed ? [trimmed] : [], all: trimmed ? [trimmed] : [] }
+  }
+  const primary = [statContext.matcher, statContext.text]
+    .map((entry) => String(entry || '').trim())
+    .filter(Boolean)
+  const fallback = [
+    ...(Array.isArray(statContext.refs) ? statContext.refs : []),
+    statContext.label
+  ]
+    .map((entry) => String(entry || '').trim())
+    .filter(Boolean)
+  return { primary, all: [...primary, ...fallback] }
+}
+
+export function isNegativeBeneficialStat(statContext) {
+  const { primary, all } = collectStatContextTexts(statContext)
+  if (!all.length) return false
+  if (primary.some((text) => NEGATIVE_PENALTY_OVERRIDE_RE.test(text))) return false
+  const candidates = primary.length ? primary : all
+  return candidates.some((text) => NEGATIVE_BENEFICIAL_STAT_PATTERNS.some((pattern) => pattern.test(text)))
+}
+
+export function isTwoValueFlatDamageStat(values, statContext) {
+  const finite = (values || []).filter(Number.isFinite)
+  if (finite.length !== 2 || finite[0] < 0 || finite[1] < 0) return false
+  const { all } = collectStatContextTexts(statContext)
+  if (!all.length) return false
+  if (!all.some((text) => FLAT_DAMAGE_KEYWORD_RE.test(text))) return false
+  if (all.some((text) => FLAT_DAMAGE_TEMPLATE_RANGE_RE.test(text))) return true
+  return all.some((text) => FLAT_DAMAGE_TEXT_RANGE_RE.test(text) && !NON_RANGE_DURATION_RE.test(text))
+}
+
+export function originalValueBounds(values, statContext = null) {
   const finite = (values || []).filter(Number.isFinite)
   if (!finite.length) return { min: undefined, max: undefined }
+  if (isTwoValueFlatDamageStat(finite, statContext)) {
+    const mean = Number(((Math.abs(finite[0]) + Math.abs(finite[1])) / 2).toFixed(4))
+    return { min: mean, max: undefined }
+  }
   const boundary = Math.min(...finite.map(Math.abs))
-  return multiplierForMergedValues(finite) === -1
-    ? { min: undefined, max: boundary }
-    : { min: boundary, max: undefined }
+  if (multiplierForMergedValues(finite) === -1) {
+    return isNegativeBeneficialStat(statContext)
+      ? { min: boundary, max: undefined }
+      : { min: undefined, max: boundary }
+  }
+  return { min: boundary, max: undefined }
 }
 
 export function tradeStatType(type) {
