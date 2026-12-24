@@ -587,3 +587,94 @@ test('collectSubsystemStatuses 与 createDiagnosticsSnapshot 导出汉化脱敏�
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test('createDiagnosticsSnapshot findings 正确处理失败恢复、恢复后复发及乱序事件时间线', () => {
+  const base = {
+    sessionId: '33333333-3333-4333-8333-333333333333',
+    appVersion: '2.7.0',
+    area: 'priceCheck',
+    operation: 'query'
+  }
+  const failAt = (timestamp, repeatCount = 1) => ({
+    ...base,
+    timestamp,
+    outcome: 'failed',
+    reasonCode: 'clipboard_capture_empty',
+    stageCode: 'capture',
+    repeatCount
+  })
+  const recoverAt = (timestamp) => ({
+    ...base,
+    timestamp,
+    outcome: 'recovered',
+    reasonCode: 'recovered',
+    stageCode: 'capture'
+  })
+
+  // 1. 失败 -> 恢复：应为 recovered
+  const recoveredSnap = createDiagnosticsSnapshot({
+    tier: 'basic',
+    recentEvents: [
+      failAt('2026-12-24T04:42:57.000Z', 2),
+      recoverAt('2026-12-24T04:43:13.000Z')
+    ]
+  })
+  assert.equal(recoveredSnap.findings.length, 1)
+  assert.equal(recoveredSnap.findings[0].status, 'recovered')
+  assert.equal(recoveredSnap.findings[0].occurrenceCount, 2)
+
+  // 2. 失败 -> 恢复 -> 复发失败：应重置回 active，并正确保留首尾时间与累计次数
+  const relapsedSnap = createDiagnosticsSnapshot({
+    tier: 'basic',
+    recentEvents: [
+      failAt('2026-12-24T04:42:57.000Z', 2),
+      recoverAt('2026-12-24T04:43:13.000Z'),
+      failAt('2026-12-24T11:02:04.000Z', 4)
+    ]
+  })
+  assert.equal(relapsedSnap.findings.length, 1)
+  assert.equal(relapsedSnap.findings[0].status, 'active')
+  assert.equal(relapsedSnap.findings[0].occurrenceCount, 6)
+  assert.equal(relapsedSnap.findings[0].firstSeen, '2026-12-24T04:42:57.000Z')
+  assert.equal(relapsedSnap.findings[0].lastSeen, '2026-12-24T11:02:04.000Z')
+  assert.deepEqual(relapsedSnap.findings[0].evidence, ['recentEvents[0]', 'recentEvents[2]'])
+
+  // 3. 复发后再恢复：应再次转为 recovered
+  const reRecoveredSnap = createDiagnosticsSnapshot({
+    tier: 'basic',
+    recentEvents: [
+      failAt('2026-12-24T04:42:57.000Z', 2),
+      recoverAt('2026-12-24T04:43:13.000Z'),
+      failAt('2026-12-24T11:02:04.000Z', 4),
+      recoverAt('2026-12-24T11:05:00.000Z')
+    ]
+  })
+  assert.equal(reRecoveredSnap.findings[0].status, 'recovered')
+  assert.equal(reRecoveredSnap.findings[0].occurrenceCount, 6)
+
+  // 4. 乱序/最新优先输入：不得让更早的旧失败覆盖更新的恢复事件
+  const reversedRecoveredSnap = createDiagnosticsSnapshot({
+    tier: 'basic',
+    recentEvents: [
+      recoverAt('2026-12-24T04:43:13.000Z'),
+      failAt('2026-12-24T04:42:57.000Z', 2)
+    ]
+  })
+  assert.equal(reversedRecoveredSnap.findings.length, 1)
+  assert.equal(reversedRecoveredSnap.findings[0].status, 'recovered')
+  assert.deepEqual(reversedRecoveredSnap.findings[0].evidence, ['recentEvents[1]'])
+
+  const reversedRelapsedSnap = createDiagnosticsSnapshot({
+    tier: 'basic',
+    recentEvents: [
+      failAt('2026-12-24T11:02:04.000Z', 4),
+      recoverAt('2026-12-24T04:43:13.000Z'),
+      failAt('2026-12-24T04:42:57.000Z', 2)
+    ]
+  })
+  assert.equal(reversedRelapsedSnap.findings.length, 1)
+  assert.equal(reversedRelapsedSnap.findings[0].status, 'active')
+  assert.equal(reversedRelapsedSnap.findings[0].firstSeen, '2026-12-24T04:42:57.000Z')
+  assert.equal(reversedRelapsedSnap.findings[0].lastSeen, '2026-12-24T11:02:04.000Z')
+  assert.deepEqual(reversedRelapsedSnap.findings[0].evidence, ['recentEvents[2]', 'recentEvents[0]'])
+})

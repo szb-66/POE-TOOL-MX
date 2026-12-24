@@ -243,11 +243,18 @@ def _scan_code(user32, vk):
         return 0
 
 
+_KEYEVENTF_EXTENDEDKEY = 0x0001
+_KEYEVENTF_KEYUP = 0x0002
+_EXTENDED_MODIFIER_VKS = frozenset({0xA3, 0xA5, 0x5B, 0x5C})
+_CONFLICTING_MODIFIER_VKS = (0xA3, 0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C, 0x43)
+
+
 def release_conflicting_modifiers(user32):
     released = False
-    for vk in (0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C, 0x43):
+    for vk in _CONFLICTING_MODIFIER_VKS:
         if user32.GetAsyncKeyState(vk) & 0x8000:
-            user32.keybd_event(vk, _scan_code(user32, vk), 2, 0)
+            flags = _KEYEVENTF_KEYUP | (_KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_MODIFIER_VKS else 0)
+            user32.keybd_event(vk, _scan_code(user32, vk), flags, 0)
             released = True
     return released
 

@@ -27,6 +27,14 @@ export const SECOND_TRIGGER_FEEDBACK_ERROR_CODES = Object.freeze(new Set([
   'ELEVATION_BLOCKED_BY_AV'
 ]))
 
+/**
+ * 易在正常游戏操作中偶发触发的错误码：
+ * 传入 consecutiveCount 时按连续触发次数收敛，避免整日零星偶发累计触发上报噪音。
+ */
+export const CONSECUTIVE_TRIGGER_FEEDBACK_ERROR_CODES = Object.freeze(new Set([
+  'CLIPBOARD_CAPTURE_EMPTY'
+]))
+
 function normalizeKeyPart(value) {
   return String(value || '').trim()
 }
@@ -50,13 +58,17 @@ export function getErrorFeedbackPolicy(errorCode) {
 export function evaluateErrorFeedbackVisibility({
   feature = 'default',
   errorCode = '',
-  occurrenceCount = 1
+  occurrenceCount = 1,
+  consecutiveCount = undefined
 } = {}) {
   const normalizedFeature = normalizeFeedbackFeature(feature)
   const code = normalizeFeedbackErrorCode(errorCode)
   const policy = getErrorFeedbackPolicy(code)
   const numericCount = Number(occurrenceCount)
   const count = Number.isFinite(numericCount) && numericCount > 0 ? Math.floor(numericCount) : 0
+  const hasConsecutiveCount = consecutiveCount !== undefined && consecutiveCount !== null && Number.isFinite(Number(consecutiveCount))
+  const normalizedConsecutive = hasConsecutiveCount ? Math.max(0, Math.floor(Number(consecutiveCount))) : null
+  const usesConsecutiveGate = CONSECUTIVE_TRIGGER_FEEDBACK_ERROR_CODES.has(code) && normalizedConsecutive !== null
 
   if (policy === 'forbidden') {
     return {
@@ -69,13 +81,15 @@ export function evaluateErrorFeedbackVisibility({
     }
   }
   if (policy === 'second-trigger') {
+    const effectiveCount = usesConsecutiveGate ? normalizedConsecutive : count
     return {
       feature: normalizedFeature,
       errorCode: code,
       policy,
       threshold: ERROR_FEEDBACK_MIN_OCCURRENCES,
       occurrenceCount: count,
-      visible: count >= ERROR_FEEDBACK_MIN_OCCURRENCES
+      ...(usesConsecutiveGate ? { consecutiveCount: normalizedConsecutive } : {}),
+      visible: effectiveCount >= ERROR_FEEDBACK_MIN_OCCURRENCES
     }
   }
   return {

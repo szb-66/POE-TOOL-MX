@@ -21,10 +21,12 @@ import { reportPriceCheckError } from '../electron/modules/priceCheck/errorRepor
 import { createDiagnosticsSnapshot, sanitizeDiagnosticEvent } from '../electron/modules/system/diagnostics.js'
 import { collectRecentPriceCheckErrors, collectSubsystemStatuses } from '../electron/modules/system/diagnosticCollectors.js'
 import {
+  CONSECUTIVE_TRIGGER_FEEDBACK_ERROR_CODES,
   ERROR_FEEDBACK_MIN_OCCURRENCES,
   NON_REPORTABLE_ERROR_CODES,
   SECOND_TRIGGER_FEEDBACK_ERROR_CODES,
   createRuntimeErrorFeedbackCounter,
+  evaluateErrorFeedbackVisibility,
   shouldShowErrorFeedbackButton
 } from '../shared/errorFeedbackPolicy.js'
 
@@ -495,6 +497,8 @@ test('错误反馈共享策略保持禁止反馈集合，并对明确原因错�
     errorFeedbackCount: 2
   })
   assert.equal(fgSecond('.report-error-btn').length, 1, 'GAME_NOT_FOREGROUND 第二次独立触发应显示反馈按钮')
+  assert.equal(fgSecond('.report-error-btn.report-error-btn--subtle').length, 1, 'preferReport=false 时反馈按钮应降级为次级样式')
+  assert.equal(fgSecond('.report-error-btn').attr('data-report-priority'), 'subtle')
 
   const unknownFirst = await renderErrorOverlay({
     status: 'error',
@@ -502,6 +506,8 @@ test('错误反馈共享策略保持禁止反馈集合，并对明确原因错�
     errorFeedbackCount: 1
   })
   assert.equal(unknownFirst('.report-error-btn').length, 1, '原因不明错误首次应沿用原策略显示反馈按钮')
+  assert.equal(unknownFirst('.report-error-btn.report-error-btn--subtle').length, 0, 'preferReport=true 时应保持主按钮样式')
+  assert.equal(unknownFirst('.report-error-btn').attr('data-report-priority'), 'primary')
 
   const forbiddenSecond = await renderErrorOverlay({
     status: 'error',
@@ -509,6 +515,68 @@ test('错误反馈共享策略保持禁止反馈集合，并对明确原因错�
     errorFeedbackCount: 3
   })
   assert.equal(forbiddenSecond('.report-error-btn').length, 0, '原本禁止反馈的错误即使多次触发也保持隐藏')
+
+  // CLIPBOARD_CAPTURE_EMPTY 按连续触发次数门禁，且降级为次级样式避免与「关闭并返回游戏」主按钮视觉竞争
+  assert.equal(CONSECUTIVE_TRIGGER_FEEDBACK_ERROR_CODES.has('CLIPBOARD_CAPTURE_EMPTY'), true)
+  const sporadicPolicy = evaluateErrorFeedbackVisibility({
+    feature: 'priceCheck',
+    errorCode: 'CLIPBOARD_CAPTURE_EMPTY',
+    occurrenceCount: 6,
+    consecutiveCount: 1
+  })
+  assert.equal(sporadicPolicy.visible, false, 'CLIPBOARD_CAPTURE_EMPTY 整日累计多次但非连续时应隐藏上报按钮')
+  assert.equal(sporadicPolicy.consecutiveCount, 1)
+  assert.equal(shouldShowErrorFeedbackButton({
+    feature: 'priceCheck',
+    errorCode: 'CLIPBOARD_CAPTURE_EMPTY',
+    occurrenceCount: 6,
+    consecutiveCount: 2
+  }), true, 'CLIPBOARD_CAPTURE_EMPTY 连续 2 次时应允许展示上报按钮')
+  assert.equal(shouldShowErrorFeedbackButton({
+    feature: 'priceCheck',
+    errorCode: 'GAME_NOT_FOREGROUND',
+    occurrenceCount: 2,
+    consecutiveCount: 1
+  }), true, '非连续门禁错误码仍按累计触发次数判断不受影响')
+
+  const emptySporadic = await renderErrorOverlay({
+    status: 'error',
+    error: {
+      code: 'CLIPBOARD_CAPTURE_EMPTY',
+      message: '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+      details: { feedbackOccurrenceCount: 6, consecutiveCount: 1 }
+    },
+    errorFeedbackCount: 6,
+    consecutiveCaptureEmptyCount: 1
+  })
+  assert.equal(emptySporadic('.error-primary-btn').text().trim(), '关闭并返回游戏')
+  assert.equal(emptySporadic('.report-error-btn').length, 0, 'CLIPBOARD_CAPTURE_EMPTY 仅偶发 1 次（非连续）时即使累计多次也应隐藏上报按钮')
+
+  const emptyConsecutive = await renderErrorOverlay({
+    status: 'error',
+    error: {
+      code: 'CLIPBOARD_CAPTURE_EMPTY',
+      message: '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+      details: { feedbackOccurrenceCount: 6, consecutiveCount: 2 }
+    },
+    errorFeedbackCount: 6,
+    consecutiveCaptureEmptyCount: 2
+  })
+  assert.equal(emptyConsecutive('.error-primary-btn').text().trim(), '关闭并返回游戏')
+  assert.equal(emptyConsecutive('.report-error-btn').length, 1, 'CLIPBOARD_CAPTURE_EMPTY 连续 2 次时应展示上报入口')
+  assert.equal(emptyConsecutive('.report-error-btn.report-error-btn--subtle').length, 1, 'CLIPBOARD_CAPTURE_EMPTY 上报按钮应为弱化次级样式')
+  assert.equal(emptyConsecutive('.report-error-btn').attr('data-report-priority'), 'subtle')
+
+  const emptyDetailsOnlyConsecutive = await renderErrorOverlay({
+    status: 'error',
+    error: {
+      code: 'CLIPBOARD_CAPTURE_EMPTY',
+      message: '没有从游戏捕获到物品，请确认鼠标正悬停在物品上',
+      details: { consecutiveCount: 2 }
+    },
+    errorFeedbackCount: 2
+  })
+  assert.equal(emptyDetailsOnlyConsecutive('.report-error-btn.report-error-btn--subtle').length, 1, '仅 details.consecutiveCount=2 时也应按连续次数展示弱化上报按钮')
 })
 
 test('前台校验失败最小脱敏诊断贯通 recentEvents、basic/detailed 诊断快照与错误草稿且首次即记录', async () => {

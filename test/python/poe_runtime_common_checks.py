@@ -442,6 +442,38 @@ def test_price_copy_helper_hold_ms_and_scan_codes():
     assert sleeps == [0.002, 0.016]
 
 
+def test_price_copy_helper_extended_modifier_release_flags():
+    events = []
+
+    class FakeExtendedUser32:
+        def MapVirtualKeyW(self, vk, mode):
+            return {
+                0xA3: 0x1D,  # VK_RCONTROL
+                0xA4: 0x38,  # VK_LMENU
+                0xA5: 0x38,  # VK_RMENU
+                0x5B: 0x5B,  # VK_LWIN
+                0x5C: 0x5C,  # VK_RWIN
+                0xA0: 0x2A,  # VK_LSHIFT
+                0x43: 0x2E,  # VK_C
+            }.get(vk, 0)
+
+        def GetAsyncKeyState(self, vk):
+            return 0x8000 if vk in (0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0xA0, 0x43) else 0
+
+        def keybd_event(self, vk, scan, flags, extra):
+            events.append((vk, scan, flags))
+
+    released = price_copy_helper.release_conflicting_modifiers(FakeExtendedUser32())
+    assert released is True
+    flags_by_vk = {vk: flags for vk, _scan, flags in events}
+    # 扩展键（右 Ctrl、右 Alt、左/右 Win）必须同时携带 KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP (0x0003)
+    for ext_vk in (0xA3, 0xA5, 0x5B, 0x5C):
+        assert flags_by_vk.get(ext_vk) == 0x0003, f"expected extended keyup 0x0003 for vk=0x{ext_vk:02X}, got {flags_by_vk.get(ext_vk)}"
+    # 非扩展键（左 Shift、左 Alt、C）仅携带 KEYEVENTF_KEYUP (0x0002)
+    for normal_vk in (0xA0, 0xA4, 0x43):
+        assert flags_by_vk.get(normal_vk) == 0x0002, f"expected standard keyup 0x0002 for vk=0x{normal_vk:02X}, got {flags_by_vk.get(normal_vk)}"
+
+
 def test_price_copy_helper_foreground_diagnostics_sanitized():
     # 1. 无前台窗口
     code, diag = price_copy_helper.inspect_foreground_status(
@@ -568,6 +600,7 @@ def main():
     test_win32_ctypes_signatures()
     test_price_copy_helper_access_denied_returns_24()
     test_price_copy_helper_hold_ms_and_scan_codes()
+    test_price_copy_helper_extended_modifier_release_flags()
     test_price_copy_helper_foreground_diagnostics_sanitized()
     test_combat_vk_key_scan_rejects_unmappable()
     test_foreground_watcher_reads_title_once_per_poll()

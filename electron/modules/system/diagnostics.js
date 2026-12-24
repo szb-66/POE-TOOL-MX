@@ -476,7 +476,15 @@ export async function collectDeviceInfoAsync({
 function createFindings({ context, health, modules, events }) {
   const selectedArea = context.mode === 'capture' ? context.area : null
   const groups = new Map()
-  events.forEach((event, index) => {
+  const orderedEvents = events
+    .map((event, orderIndex) => ({ event, orderIndex, ts: Date.parse(event?.timestamp) }))
+    .sort((left, right) => {
+      const leftValid = Number.isFinite(left.ts)
+      const rightValid = Number.isFinite(right.ts)
+      if (leftValid && rightValid && left.ts !== right.ts) return left.ts - right.ts
+      return left.orderIndex - right.orderIndex
+    })
+  orderedEvents.forEach(({ event, orderIndex }) => {
     const key = `${event.area}:${event.operation}`
     if (event.outcome === 'recovered') {
       for (const group of groups.values()) {
@@ -490,13 +498,16 @@ function createFindings({ context, health, modules, events }) {
     const existing = groups.get(fullKey)
     const occurrenceCount = Math.max(1, event.repeatCount || 1)
     groups.set(fullKey, existing ? {
-      ...existing, lastSeen: event.timestamp, occurrenceCount: existing.occurrenceCount + occurrenceCount,
-      evidence: [...existing.evidence, `recentEvents[${event.evidenceIndex ?? index}]`]
+      ...existing,
+      status: 'active',
+      lastSeen: event.timestamp,
+      occurrenceCount: existing.occurrenceCount + occurrenceCount,
+      evidence: [...existing.evidence, `recentEvents[${event.evidenceIndex ?? orderIndex}]`]
     } : {
       area: event.area, operation: event.operation, reasonCode: event.reasonCode,
       stageCode: event.stageCode || 'unknown', status: 'active', confidence: 'direct',
       firstSeen: event.timestamp, lastSeen: event.timestamp, occurrenceCount,
-      evidence: [`recentEvents[${event.evidenceIndex ?? index}]`]
+      evidence: [`recentEvents[${event.evidenceIndex ?? orderIndex}]`]
     })
   })
   const stateFindings = [

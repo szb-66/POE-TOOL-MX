@@ -439,7 +439,12 @@
           <button
             type="button"
             class="report-error-btn"
-            :class="{ reported: Boolean(reportedFeedbackId), reporting: reportingError }"
+            :class="{
+              'report-error-btn--subtle': isSubtleReportButton,
+              reported: Boolean(reportedFeedbackId),
+              reporting: reportingError
+            }"
+            :data-report-priority="isSubtleReportButton ? 'subtle' : 'primary'"
             :disabled="props.previewMode || reportingError || Boolean(reportedFeedbackId)"
             :title="props.previewMode ? '预览模式不会发起真实上报' : (reportedFeedbackId ? '本次错误已上报' : '自动附带物品原文与错误详情一键上报')"
             @click="reportCurrentError"
@@ -1053,6 +1058,9 @@ const errorGuide = computed(() => {
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : (errorGuide.value.message || state.value?.error?.message || ''))
+const isSubtleReportButton = computed(() => (
+  state.value?.status === 'error' && errorGuide.value.preferReport === false
+))
 const canReportError = computed(() => {
   if (state.value?.status !== 'error') return false
   const code = String(state.value?.error?.code || '').trim().toUpperCase()
@@ -1061,10 +1069,21 @@ const canReportError = computed(() => {
   if (errorGuide.value.reason === 'affix_patch_suspected') return true
   const rawCount = state.value?.errorFeedbackCount
     ?? state.value?.error?.details?.feedbackOccurrenceCount
-    ?? (code === 'CLIPBOARD_CAPTURE_EMPTY'
-      ? (state.value?.consecutiveCaptureEmptyCount ?? state.value?.error?.details?.consecutiveCount)
-      : undefined)
   const occurrenceCount = Number(rawCount)
+  if (code === 'CLIPBOARD_CAPTURE_EMPTY') {
+    const rawConsecutive = state.value?.consecutiveCaptureEmptyCount
+      ?? state.value?.error?.details?.consecutiveCount
+    const parsedConsecutive = Number(rawConsecutive)
+    const consecutiveCount = Number.isFinite(parsedConsecutive) && parsedConsecutive > 0
+      ? Math.floor(parsedConsecutive)
+      : 0
+    return shouldShowErrorFeedbackButton({
+      feature: 'priceCheck',
+      errorCode: code,
+      occurrenceCount: Number.isFinite(occurrenceCount) && occurrenceCount > 0 ? Math.floor(occurrenceCount) : consecutiveCount,
+      consecutiveCount
+    })
+  }
   return shouldShowErrorFeedbackButton({
     feature: 'priceCheck',
     errorCode: code,
@@ -2175,9 +2194,11 @@ button:disabled { opacity: .45; cursor: default; }
 .error-secondary-btn { min-height: 28px; padding: 4px 12px; font-size: 12px; }
 .error-clear-mercenary-btn { min-height: 26px; padding: 3px 10px; font-size: 11px; }
 .error-report-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
-.report-error-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 16px; border-radius: var(--overlay-radius-sm); border: 1px solid var(--brand-color); background: var(--brand-color); color: var(--brand-on-color); font-size: 12px; font-weight: 700; box-shadow: 0 2px 10px color-mix(in srgb, var(--brand-color) 32%, transparent); transition: background-color .15s ease, border-color .15s ease, transform .1s ease; }
+.report-error-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 16px; border-radius: var(--overlay-radius-sm); border: 1px solid var(--brand-color); background: var(--brand-color); color: var(--brand-on-color); font-size: 12px; font-weight: 700; box-shadow: 0 2px 10px color-mix(in srgb, var(--brand-color) 32%, transparent); transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .1s ease; }
 .report-error-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--brand-color) 86%, white); border-color: color-mix(in srgb, var(--brand-color) 86%, white); color: var(--brand-on-color); }
 .report-error-btn:active:not(:disabled) { transform: translateY(1px); }
+.report-error-btn--subtle { min-height: 26px; padding: 3px 12px; border-color: var(--border-base); background: var(--surface-2); color: var(--text-secondary); font-size: 11px; font-weight: 500; box-shadow: none; }
+.report-error-btn--subtle:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-hover-border); color: var(--text-primary); }
 .report-error-btn.reported,
 .report-error-btn.reported:disabled { opacity: 1; background: color-mix(in srgb, var(--success-color) 18%, var(--surface-1)); border-color: color-mix(in srgb, var(--success-color) 72%, var(--border-base)); color: var(--success-color); box-shadow: none; cursor: default; }
 .report-error-icon { width: 14px; height: 14px; flex: 0 0 auto; }
