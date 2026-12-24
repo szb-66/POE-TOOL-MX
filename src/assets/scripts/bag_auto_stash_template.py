@@ -2450,6 +2450,12 @@ def _resolve_inventory_grid(inventory):
         if aligned_region is not None
         else None
     )
+    prescan_region = _normalize_inventory_region(inv.get("_prescanAlignedBounds"))
+    prescan_aligned_bounds = (
+        tuple(int(round(v)) for v in prescan_region)
+        if prescan_region is not None
+        else None
+    )
     return {
         "start_x": start_x,
         "start_y": start_y,
@@ -2457,6 +2463,7 @@ def _resolve_inventory_grid(inventory):
         "slot_h": slot_h,
         "region": region,
         "aligned_bounds": aligned_bounds,
+        "prescan_aligned_bounds": prescan_aligned_bounds,
     }
 
 
@@ -2950,7 +2957,13 @@ def _run_visual_direct_click_all_phases(
         tail_threshold = _resolve_tail_empty_threshold(config)
         tail_model_config = dict(config.get("emptySlotModel") or {})
         tail_model_config["threshold"] = tail_threshold
-        tail_config = {**config, "emptySlotModel": tail_model_config}
+        prescan_aligned = pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None
+        if prescan_aligned is not None:
+            tail_inventory = dict(config.get("inventory") or {})
+            tail_inventory["_prescanAlignedBounds"] = prescan_aligned
+            tail_config = {**config, "emptySlotModel": tail_model_config, "inventory": tail_inventory}
+        else:
+            tail_config = {**config, "emptySlotModel": tail_model_config}
         tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
         if tail_summary.get("mode") in ("model", "heuristic"):
             residual = [slot for slot in tail_check_slots if slot not in tail_empty]
@@ -2994,6 +3007,7 @@ def _run_direct_click_native_phase(
     stats,
     adaptive,
     region=None,
+    pre_screen_summary=None,
 ):
     grid = {
         "start_x": start_x,
@@ -3064,7 +3078,13 @@ def _run_direct_click_native_phase(
         tail_threshold = _resolve_tail_empty_threshold(config)
         tail_model_config = dict(config.get("emptySlotModel") or {})
         tail_model_config["threshold"] = tail_threshold
-        tail_config = {**config, "emptySlotModel": tail_model_config}
+        prescan_aligned = pre_screen_summary.get("alignedBounds") if isinstance(pre_screen_summary, dict) else None
+        if prescan_aligned is not None:
+            tail_inventory = dict(config.get("inventory") or {})
+            tail_inventory["_prescanAlignedBounds"] = prescan_aligned
+            tail_config = {**config, "emptySlotModel": tail_model_config, "inventory": tail_inventory}
+        else:
+            tail_config = {**config, "emptySlotModel": tail_model_config}
         tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
         if tail_summary.get("mode") == "model":
             residual = [slot for slot in clicked_slots if slot not in tail_empty]
@@ -3209,6 +3229,7 @@ def run_stash(config):
                     config, controller, phase, start_x, start_y, width, height,
                     model_empty_slots, empty_slot_threshold, total_slots, stats, adaptive,
                     region=grid["region"],
+                    pre_screen_summary=pre_screen_summary,
                 )
                 if not ok:
                     return abort(reason, stats)
@@ -3570,16 +3591,20 @@ def _extract_grid_tiles_safe(image, columns, rows, margin_ratio=0.08, order="col
 
 
 def _detect_inventory_vertical_alignment(native_bgr, nominal_cell_w):
-    """基于 PoE 1 原生 12×5 背包横向金属格线与顶/底外框暗沟的纯 NumPy 纵向自对齐。
+    """基于 PoE 1 原生 12×5 背包低彩度暗金属横/纵格线与连续顶/底外框的纯 NumPy 纵向自对齐。
 
-    仅在检出 >=3 条强周期性横向格线时返回 (dy_top, aligned_height, score)，
-    并严格限制 |dy_top| <= 0.42 * cell_h（杜绝跨行错位）；平色/无格线模拟帧直接返回 None。
+    安全门控：
+    1) 正方形格高硬锚：以 nominal_cell_w 为基准锁紧 cell_h ∈ [0.970, 1.015] * nominal_cell_w，杜绝高度畸变；
+    2) 低彩度中低亮度暗底金属细脊签名（luma 16..100, chroma <= 28, 上下暗邻域 <= 42），屏蔽高光/彩色装备插画与非背包纹理；
+    3) 顶/底外框连续性硬校验（移入画面内的外框必须存在无断口金属边）与相对 dy=0 的显著边际增益门控，满包大件遮挡时保守不误漂移；
+    4) 纵向列分隔线复核 + 暗底占比门控，拦截非背包画面（如圣所祭坛/周期地砖）与平色/噪声帧。
     """
     if native_bgr is None or getattr(native_bgr, "ndim", 0) != 3 or native_bgr.shape[2] < 3:
         return None
     h, w = int(native_bgr.shape[0]), int(native_bgr.shape[1])
     nominal_cell_h = h / float(NATIVE_INVENTORY_ROWS)
-    if h < 100 or w < 200 or nominal_cell_h < 20.0 or float(nominal_cell_w) < 20.0:
+    cell_w_f = float(nominal_cell_w)
+    if h < 100 or w < 200 or nominal_cell_h < 20.0 or cell_w_f < 20.0:
         return None
 
     x0 = max(1, int(round(w * 0.05)))
@@ -3588,48 +3613,84 @@ def _detect_inventory_vertical_alignment(native_bgr, nominal_cell_w):
     if span_x < 60:
         return None
     stride = 3 if span_x >= 600 else (2 if span_x >= 300 else 1)
-    sub = native_bgr[:, x0:x1:stride, :3]
-    luma = (0.114 * sub[:, :, 0] + 0.587 * sub[:, :, 1] + 0.299 * sub[:, :, 2]).astype(np.float32)
+    sub = native_bgr[:, x0:x1:stride, :3].astype(np.float32)
+    b, g, r = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+    luma = 0.114 * b + 0.587 * g + 0.299 * r
+    chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
 
-    d = max(2, min(6, int(round(nominal_cell_h * 0.045))))
+    # 非背包高亮/亮色地砖防护：PoE 1 背包即便满格也有 >=20% 暗黑格底/格边像素
+    if float((luma <= 45.0).mean()) < 0.20:
+        return None
+
+    d = max(2, min(6, int(round(cell_w_f * 0.045))))
     if h <= 2 * d + 2:
         return None
     above = luma[:-2 * d, :]
     mid = luma[d:-d, :]
     below = luma[2 * d:, :]
-    p_ridge = np.maximum(np.minimum(mid - above, mid - below), 0.0)
+    mid_chroma = chroma[d:-d, :]
+    p_ridge = np.minimum(mid - above, mid - below)
+    is_grid_px = (
+        (mid >= 16.0)
+        & (mid <= 100.0)
+        & (mid_chroma <= 28.0)
+        & (above <= 42.0)
+        & (below <= 42.0)
+        & (np.minimum(above, below) <= 30.0)
+        & (p_ridge >= 8.0)
+    )
+    px_score = np.where(is_grid_px, np.clip((p_ridge - 6.0) / 22.0, 0.0, 1.0), 0.0)
     ridge_cov = np.zeros(h, dtype=np.float32)
-    ridge_hi = np.zeros(h, dtype=np.float32)
-    ridge_cov[d:-d] = (p_ridge >= 8.0).mean(axis=1)
-    ridge_hi[d:-d] = np.percentile(p_ridge, 70, axis=1)
-    internal_raw = np.where(ridge_cov >= 0.22, ridge_cov * np.clip(ridge_hi / 20.0, 0.0, 1.5), 0.0)
+    internal_raw = np.zeros(h, dtype=np.float32)
+    ridge_cov[d:-d] = is_grid_px.mean(axis=1)
+    internal_raw[d:-d] = np.where(ridge_cov[d:-d] >= 0.14, px_score.mean(axis=1), 0.0)
     internal = np.maximum.reduce([internal_raw, np.roll(internal_raw, 1), np.roll(internal_raw, -1)])
     internal[0] = 0.0
     internal[-1] = 0.0
 
-    dark_cov = (luma <= 14.0).mean(axis=1)
+    # 顶/底外框暗沟 + 连续低彩度金属外框条校验
+    dark_cov = (luma <= 16.0).mean(axis=1)
     trench3 = np.maximum.reduce([dark_cov, np.roll(dark_cov, 1), np.roll(dark_cov, -1)])
-    row_med = np.median(luma, axis=1)
-    outer_span = max(3, min(14, int(round(nominal_cell_h * 0.12))))
+    low_chroma_luma = np.where(chroma <= 32.0, luma, 0.0)
+    row_metal_med = np.median(low_chroma_luma, axis=1)
+    row_metal_p05 = np.percentile(low_chroma_luma, 5, axis=1)
+    row_metal_p35 = np.percentile(low_chroma_luma, 35, axis=1)
+    row_chroma_med = np.median(chroma, axis=1)
+    metal_bright_cov = ((luma >= 20.0) & (luma <= 115.0) & (chroma <= 32.0)).mean(axis=1)
+
+    outer_span = max(3, min(14, int(round(cell_w_f * 0.12))))
     top_edge = np.zeros(h, dtype=np.float32)
     bot_edge = np.zeros(h, dtype=np.float32)
     for y in range(outer_span, h - outer_span):
         tr = float(trench3[y])
-        if tr < 0.45:
+        if tr < 0.55:
             continue
-        ab_max = float(row_med[max(0, y - outer_span):max(1, y - 1)].max())
-        bl_max = float(row_med[min(h - 1, y + 2):min(h, y + outer_span + 1)].max())
-        if ab_max >= 24.0:
+        ab_lo, ab_hi = max(0, y - outer_span), max(1, y - 1)
+        bl_lo, bl_hi = min(h - 1, y + 2), min(h, y + outer_span + 1)
+        ab_y = ab_lo + int(np.argmax(row_metal_med[ab_lo:ab_hi]))
+        bl_y = bl_lo + int(np.argmax(row_metal_med[bl_lo:bl_hi]))
+        ab_max = float(row_metal_med[ab_y])
+        bl_max = float(row_metal_med[bl_y])
+        if (
+            24.0 <= ab_max <= 115.0
+            and float(row_chroma_med[ab_y]) <= 28.0
+            and float(row_metal_p35[ab_y]) >= 20.0
+            and float(metal_bright_cov[ab_y]) >= 0.70
+        ):
             top_edge[y] = tr * min(1.0, (ab_max - 15.0) / 35.0)
-        if bl_max >= 24.0:
+        if (
+            24.0 <= bl_max <= 115.0
+            and float(row_chroma_med[bl_y]) <= 28.0
+            and float(row_metal_p05[bl_y]) >= 18.0
+            and float(metal_bright_cov[bl_y]) >= 0.92
+        ):
             bot_edge[y] = tr * min(1.0, (bl_max - 15.0) / 35.0)
 
-    max_dy = int(round(nominal_cell_h * 0.42))
-    cell_w_f = float(nominal_cell_w)
-    base_h = cell_w_f if abs(nominal_cell_h - cell_w_f) / max(1.0, cell_w_f) > 0.025 else nominal_cell_h
-    h_lo = max(18.0, min(nominal_cell_h, base_h) * 0.90)
-    h_hi = max(nominal_cell_h, base_h) * 1.10
-    ch_vals = np.linspace(h_lo, h_hi, max(9, int(round((h_hi - h_lo) * 2)) + 1)).astype(np.float32)
+    # 严格正方形格高窄区间搜索（锚定 nominal_cell_w）与 |dy_top| <= 0.42 * cell_w 防跨行约束
+    max_dy = int(round(cell_w_f * 0.42))
+    h_lo = max(18.0, cell_w_f * 0.970)
+    h_hi = cell_w_f * 1.015
+    ch_vals = np.linspace(h_lo, h_hi, max(7, int(round((h_hi - h_lo) * 2)) + 1)).astype(np.float32)
     dy_vals = np.arange(-max_dy, max_dy + 1, dtype=np.int32)
 
     ch_2d = ch_vals[:, None]
@@ -3641,7 +3702,7 @@ def _detect_inventory_vertical_alignment(native_bgr, nominal_cell_w):
         inb = (yk >= d) & (yk < h - d)
         sc = np.where(inb, internal[np.clip(yk, 0, h - 1)], 0.0)
         total_int += sc
-        strong_int_cnt += (inb & (sc >= 0.28)).astype(np.int32)
+        strong_int_cnt += (inb & (sc >= 0.12)).astype(np.int32)
 
     y0 = dy_2d
     y5 = np.rint(dy_2d + float(NATIVE_INVENTORY_ROWS) * ch_2d).astype(np.int32)
@@ -3650,20 +3711,80 @@ def _detect_inventory_vertical_alignment(native_bgr, nominal_cell_w):
     s_top = np.where(inb0, top_edge[np.clip(y0, 0, h - 1)], 0.0)
     s_bot = np.where(inb5, bot_edge[np.clip(y5, 0, h - 1)], 0.0)
 
+    # 移入画面内的顶/底外缘必须真实命中连续金属外框，防止内部装备横纹伪造大偏移
+    need_top_edge = y0 >= (outer_span + 3)
+    need_bot_edge = y5 <= (h - outer_span - 3)
+    outer_ok = (~need_top_edge | (s_top >= 0.40)) & (~need_bot_edge | (s_bot >= 0.40))
+
     prior = (
-        -0.12 * np.abs(ch_2d - base_h) / max(1.0, base_h)
-        - 0.02 * np.abs(dy_2d) / max(1.0, nominal_cell_h)
+        -0.35 * np.abs(ch_2d - cell_w_f) / max(1.0, cell_w_f)
+        - 0.03 * np.abs(dy_2d) / max(1.0, cell_w_f)
     )
-    score = total_int + 0.9 * (s_top + s_bot) + prior
-    score = np.where(strong_int_cnt >= 3, score, -1e9)
-    best_flat = int(np.argmax(score))
-    best_score = float(score.reshape(-1)[best_flat])
-    if best_score < 1.6:
+    score = total_int + 0.85 * (s_top + s_bot) + prior
+
+    # 相对零偏移基线的显著边际增益门控：信噪比不足时保守保持 dy=0
+    zero_mask = (np.abs(dy_2d) <= 2) & (np.abs(y5 - h) <= 3)
+    zero_scores = np.where(zero_mask, total_int + 0.85 * (s_top + s_bot), -1e9)
+    best_zero_raw = float(np.max(zero_scores)) if np.any(zero_mask) else 0.0
+
+    valid = (
+        ((strong_int_cnt >= 3) | ((strong_int_cnt >= 2) & ((s_top >= 0.55) | (s_bot >= 0.55))))
+        & outer_ok
+    )
+    masked_score = np.where(valid, score, -1e9)
+    best_flat = int(np.argmax(masked_score))
+    best_score = float(masked_score.reshape(-1)[best_flat])
+    if best_score < 1.05:
         return None
     ci, di = divmod(best_flat, len(dy_vals))
     best_ch = float(ch_vals[ci])
     best_dy = int(dy_vals[di])
-    return best_dy, int(round(float(NATIVE_INVENTORY_ROWS) * best_ch)), best_score
+    aligned_h = int(round(float(NATIVE_INVENTORY_ROWS) * best_ch))
+
+    is_shifted = abs(best_dy) > 2 or abs((best_dy + aligned_h) - h) > 2
+    if is_shifted and best_zero_raw > 0.0:
+        best_raw = float(total_int[ci, di] + 0.85 * (s_top[0, di] + s_bot[ci, di]))
+        if (best_raw - best_zero_raw) < max(0.35, best_zero_raw * 0.25):
+            return None
+
+    # 纵向 12 列分隔线复核：确保画面确实是 12 列背包网格而非单向横纹/地砖
+    sub_full = native_bgr[max(0, best_dy):min(h, best_dy + aligned_h), :, :3].astype(np.float32)
+    sh_f, sw_f = sub_full.shape[:2]
+    if sh_f >= 40 and sw_f >= 200:
+        y_st = 3 if sh_f >= 300 else 2
+        sf = sub_full[::y_st, :, :]
+        vluma = 0.114 * sf[:, :, 0] + 0.587 * sf[:, :, 1] + 0.299 * sf[:, :, 2]
+        vchr = np.maximum(np.maximum(sf[:, :, 2], sf[:, :, 1]), sf[:, :, 0]) - np.minimum(
+            np.minimum(sf[:, :, 2], sf[:, :, 1]), sf[:, :, 0]
+        )
+        vd = max(2, min(5, int(round(cell_w_f * 0.04))))
+        if sw_f > 2 * vd + 2:
+            v_l = vluma[:, :-2 * vd]
+            v_m = vluma[:, vd:-vd]
+            v_r = vluma[:, 2 * vd:]
+            v_mc = vchr[:, vd:-vd]
+            v_pr = np.minimum(v_m - v_l, v_m - v_r)
+            v_px = (
+                (v_m >= 14.0)
+                & (v_m <= 105.0)
+                & (v_mc <= 30.0)
+                & (v_l <= 45.0)
+                & (v_r <= 45.0)
+                & (v_pr >= 6.0)
+            )
+            v_col_cov = np.zeros(sw_f, dtype=np.float32)
+            v_col_cov[vd:-vd] = v_px.mean(axis=0)
+            v_rad = max(3, int(round(cell_w_f * 0.10)))
+            v_hits = 0
+            for c_idx in range(1, NATIVE_INVENTORY_COLUMNS):
+                xc = int(round(c_idx * sw_f / float(NATIVE_INVENTORY_COLUMNS)))
+                seg = v_col_cov[max(0, xc - v_rad):min(sw_f, xc + v_rad + 1)]
+                if seg.size and float(seg.max()) >= 0.15:
+                    v_hits += 1
+            if v_hits < 4:
+                return None
+
+    return best_dy, aligned_h, best_score
 
 
 def _align_inventory_capture_vertical(
@@ -3723,8 +3844,13 @@ def _align_inventory_capture_vertical(
 
 def _capture_and_align_inventory_grid(grid, requested_extra=0):
     ensure_scan_vision_dependencies()
-    native_bounds = _resolve_inventory_bounds(
-        grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+    prescan_aligned = grid.get("prescan_aligned_bounds") if isinstance(grid, dict) else None
+    native_bounds = (
+        prescan_aligned
+        if prescan_aligned is not None
+        else _resolve_inventory_bounds(
+            grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"], region=grid.get("region")
+        )
     )
     if native_bounds is None:
         raise RuntimeError("inventory-capture-invalid")
@@ -3733,11 +3859,14 @@ def _capture_and_align_inventory_grid(grid, requested_extra=0):
         if int(requested_extra or 0) > 0:
             capture_bounds, valid_extra = _resolve_inventory_capture_bounds(
                 grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
-                region=grid.get("region"), extra_columns=requested_extra, visible_bounds=visible_bounds,
+                region=native_bounds, extra_columns=requested_extra, visible_bounds=visible_bounds,
             )
         else:
             capture_bounds, valid_extra = native_bounds, 0
         image = _capture_inventory_box(capture_bounds, screen=screen)
+        if prescan_aligned is not None:
+            # 预筛已锁定高置信对齐框时，尾帧复核直接稳定复用该基准锚点，避免满仓二次漂移或与预筛分叉。
+            return image, valid_extra, prescan_aligned, True
         image, aligned_native, aligned_changed = _align_inventory_capture_vertical(
             image,
             native_bounds,

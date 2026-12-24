@@ -1141,3 +1141,233 @@ print(json.dumps({
   assert.equal(result.flatAln, null, '平色合成帧严禁误触发自对齐')
   assert.equal(result.noiseAln, null, '随机噪声帧严禁误触发自对齐')
 })
+
+test('红队回归[P0/P1/P2]：满包 2×3/2×2 与对抗横纹零误漂移（205 真实图标零漏存）、尾帧 alignedBounds 协同与非背包画面防护', () => {
+  const examplePath = fileURLToPath(new URL('../src/assets/images/title-calibration/inventory-grid-example.webp', import.meta.url))
+  const relicAltarPath = fileURLToPath(new URL('./fixtures/sanctum/relic-altar.png', import.meta.url))
+  const materialsDir = fileURLToPath(new URL('../src/assets/images/crafting-materials', import.meta.url))
+  const currencyDir = fileURLToPath(new URL('../src/assets/images/crafting-currency', import.meta.url))
+  const sanctumCurrencyDir = fileURLToPath(new URL('../electron/assets/sanctum/currency', import.meta.url))
+  const mapCurrencyDir = fileURLToPath(new URL('../electron/assets/map-mechanic-currency', import.meta.url))
+
+  const result = runPython(`
+import glob, importlib.util, json, os, sys, types, cv2
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+module.ensure_scan_vision_dependencies()
+np = module.np
+from slot_highlight_classifier import classify_empty_slots, load_classifier
+
+clf = load_classifier(${JSON.stringify(weightsPath)})
+
+class FrameShot:
+    def __init__(self, bgr):
+        h, w, _ = bgr.shape
+        self.width = w
+        self.height = h
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[:, :, :3] = bgr
+        bgra[:, :, 3] = 255
+        self.bgra = bgra.tobytes()
+
+def make_screen(full_bgr):
+    H, W = full_bgr.shape[:2]
+    class ImgScreen:
+        monitors = [{"left": 0, "top": 0, "width": W, "height": H}] * 2
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def grab(self, box):
+            l, t = int(box["left"]), int(box["top"])
+            w, h = int(box["width"]), int(box["height"])
+            return FrameShot(full_bgr[t:t + h, l:l + w])
+    return ImgScreen()
+
+ex = cv2.imdecode(np.fromfile(${JSON.stringify(examplePath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+sc4 = 99.4 / 36.5
+ex4k = cv2.resize(ex, (int(round(ex.shape[1] * sc4)), int(round(ex.shape[0] * sc4))), interpolation=cv2.INTER_CUBIC)
+L0, T0, R0, B0 = int(round(11 * sc4)), int(round(194.5 * sc4)), int(round(449 * sc4)), int(round(377 * sc4))
+
+sc1 = 52.5 / 36.5
+ex1080 = cv2.resize(ex, (int(round(ex.shape[1] * sc1)), int(round(ex.shape[0] * sc1))), interpolation=cv2.INTER_AREA)
+L1, T1, R1, B1 = int(round(11 * sc1)), int(round(194.5 * sc1)), int(round(449 * sc1)), int(round(377 * sc1))
+
+def paint_item(img, L, T, R, B, col0, row0, wc, hc, shift_frac=0.0, bright=True):
+    cw = (R - L) / 12.0
+    ch = (B - T) / 5.0
+    x0 = L + int(round(col0 * cw)) + 2
+    x1 = L + int(round((col0 + wc) * cw)) - 2
+    y0 = T + int(round(row0 * ch)) + 2
+    y1 = T + int(round((row0 + hc) * ch)) - 2
+    img[y0:y1, x0:x1] = (55, 28, 22)
+    img[y0 + 6:y1 - 6, x0 + 8:x1 - 8] = (75, 82, 95)
+    for k in range(1, hc + 1):
+        ys = T + int(round((row0 + k + shift_frac) * ch))
+        if y0 + 5 <= ys < y1 - 5:
+            img[max(y0, ys - 5):min(y1, ys + 6), x0 + 4:x1 - 4] = (14, 14, 16)
+            img[ys - 1:ys + 2, x0 + 4:x1 - 4] = (180, 175, 165) if bright else (52, 50, 48)
+
+def build_adv_scene(base, L, T, R, B, mode, bright=True):
+    im = base.copy()
+    if mode == "full_2x3_2x2":
+        for c in range(0, 12, 2):
+            paint_item(im, L, T, R, B, c, 0, 2, 3, 0.0, bright)
+            paint_item(im, L, T, R, B, c, 3, 2, 2, 0.0, bright)
+    elif mode == "8cols_2x3_2x2":
+        for c in range(0, 8, 2):
+            paint_item(im, L, T, R, B, c, 0, 2, 3, 0.0, bright)
+            paint_item(im, L, T, R, B, c, 3, 2, 2, 0.0, bright)
+    elif mode == "top3_2x3":
+        for c in range(0, 12, 2):
+            paint_item(im, L, T, R, B, c, 0, 2, 3, 0.0, bright)
+    elif mode == "adv_10cols_shift38":
+        for c in range(0, 10, 2):
+            paint_item(im, L, T, R, B, c, 0, 2, 3, -0.38, bright)
+            paint_item(im, L, T, R, B, c, 3, 2, 2, -0.38, bright)
+    return im
+
+# ---------- 1. [P0-1] 4 类对抗场景（4K & 1080p，亮纹 & 暗灰金属纹）：|dy| <= 2px 且无高度畸变 ----------
+p0_failures = []
+for res_lbl, base, L, T, R, B in (("4K", ex4k, L0, T0, R0, B0), ("1080p", ex1080, L1, T1, R1, B1)):
+    cw = (R - L) / 12.0
+    for mode in ("full_2x3_2x2", "8cols_2x3_2x2", "top3_2x3", "adv_10cols_shift38"):
+        for bright in (True, False):
+            sc_img = build_adv_scene(base, L, T, R, B, mode, bright=bright)
+            det = module._detect_inventory_vertical_alignment(sc_img[T:B, L:R], cw)
+            if det is not None:
+                dy, ah, _sc = det
+                if abs(dy) > 2 or abs((dy + ah) - (B - T)) > 4:
+                    p0_failures.append({"res": res_lbl, "mode": mode, "bright": bright, "det": [dy, ah]})
+
+# 8cols_2x3_2x2 右侧 4 列（20 空格）零误报校验
+sc_8cols = build_adv_scene(ex4k, L0, T0, R0, B0, "8cols_2x3_2x2", bright=True)
+module.mss_capture_context = lambda: make_screen(sc_8cols)
+emp_8cols, _ = module.classify_inventory_empty_slots({
+    "visual_occupancy_enabled": True,
+    "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98},
+    "inventory": {"region": {"left": L0, "top": T0, "right": R0, "bottom": B0}},
+})
+right_empty_expected = {(c, r) for c in range(8, 12) for r in range(5)}
+fp_8cols = sorted([list(s) for s in (right_empty_expected - emp_8cols)])
+
+# 205 真实 PoE 图标逐一置于 adv_10cols_shift38 的 (10,4)（最严苛无底色暗背景）：零漏存 + 右侧 9 空格零误报
+icons = sorted(set(
+    glob.glob(os.path.join(${JSON.stringify(materialsDir)}, "*.png"))
+    + glob.glob(os.path.join(${JSON.stringify(currencyDir)}, "*.png"))
+    + glob.glob(os.path.join(${JSON.stringify(sanctumCurrencyDir)}, "*.png"))
+    + glob.glob(os.path.join(${JSON.stringify(mapCurrencyDir)}, "*.png"))
+))[:205]
+adv_base = build_adv_scene(ex4k, L0, T0, R0, B0, "adv_10cols_shift38", bright=False)
+cw4 = (R0 - L0) / 12.0
+ch4 = (B0 - T0) / 5.0
+missed_icons = []
+max_adv_fp = 0
+empty_9 = {(10, 0), (10, 1), (10, 2), (10, 3), (11, 0), (11, 1), (11, 2), (11, 3), (11, 4)}
+for icon_path in icons:
+    ic = cv2.imdecode(np.fromfile(icon_path, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if ic is None:
+        continue
+    frame = adv_base.copy()
+    cx0 = L0 + int(round(10 * cw4)) + 8
+    cx1 = L0 + int(round(11 * cw4)) - 8
+    cy0 = T0 + int(round(4 * ch4)) + 8
+    cy1 = T0 + int(round(5 * ch4)) - 8
+    ic_r = cv2.resize(ic, (cx1 - cx0, cy1 - cy0), interpolation=cv2.INTER_AREA)
+    if ic_r.ndim == 3 and ic_r.shape[2] == 4:
+        alpha = ic_r[:, :, 3:4].astype(np.float32) / 255.0
+        frame[cy0:cy1, cx0:cx1] = np.clip(
+            ic_r[:, :, :3] * alpha + frame[cy0:cy1, cx0:cx1].astype(np.float32) * (1.0 - alpha), 0, 255
+        ).astype(np.uint8)
+    else:
+        frame[cy0:cy1, cx0:cx1] = ic_r[:, :, :3]
+    module.mss_capture_context = lambda f=frame: make_screen(f)
+    emp_set, _ = module.classify_inventory_empty_slots({
+        "visual_occupancy_enabled": True,
+        "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98},
+        "inventory": {"region": {"left": L0, "top": T0, "right": R0, "bottom": B0}},
+    })
+    if (10, 4) in emp_set:
+        missed_icons.append(os.path.basename(icon_path))
+    max_adv_fp = max(max_adv_fp, len(empty_9 - emp_set))
+
+# ---------- 2. [P1-1] 尾帧复核与预筛 alignedBounds 协同 ----------
+# 2a) 预筛在 dy=+33px 锁定 alignedBounds，尾帧即使背包满仓未清空仍稳定复用同一 alignedBounds
+module.mss_capture_context = lambda: make_screen(ex4k)
+pre_emp, pre_sum = module.classify_inventory_empty_slots({
+    "visual_occupancy_enabled": True,
+    "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98},
+    "inventory": {"region": {"left": L0, "top": T0 + 33, "right": R0, "bottom": B0 + 33}},
+})
+prescan_aligned = pre_sum.get("alignedBounds")
+full_shifted = build_adv_scene(ex4k, L0, T0, R0, B0, "full_2x3_2x2", bright=True)
+module.mss_capture_context = lambda: make_screen(full_shifted)
+_, tail_reused_sum = module.classify_inventory_empty_slots({
+    "visual_occupancy_enabled": True,
+    "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.85},
+    "inventory": {
+        "region": {"left": L0, "top": T0 + 33, "right": R0, "bottom": B0 + 33},
+        "_prescanAlignedBounds": prescan_aligned,
+    },
+})
+
+# 2b) 预筛满包遮挡未能检出格线（prescan_aligned=None），尾帧清空后露出真实 +33px 偏移格线可自动对齐
+module.mss_capture_context = lambda: make_screen(full_shifted)
+_, occluded_pre_sum = module.classify_inventory_empty_slots({
+    "visual_occupancy_enabled": True,
+    "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.98},
+    "inventory": {"region": {"left": L0, "top": T0 + 33, "right": R0, "bottom": B0 + 33}},
+})
+module.mss_capture_context = lambda: make_screen(ex4k)
+tail_recovered_emp, tail_recovered_sum = module.classify_inventory_empty_slots({
+    "visual_occupancy_enabled": True,
+    "emptySlotModel": {"weightsPath": ${JSON.stringify(weightsPath)}, "threshold": 0.85},
+    "inventory": {"region": {"left": L0, "top": T0 + 33, "right": R0, "bottom": B0 + 33}},
+})
+
+# ---------- 3. [P2-1] 非背包画面（relic-altar.png 与周期地砖）严格返回 None ----------
+ra = cv2.imdecode(np.fromfile(${JSON.stringify(relicAltarPath)}, dtype=np.uint8), cv2.IMREAD_COLOR)
+ra_4k = cv2.resize(ra, (1193, 497), interpolation=cv2.INTER_AREA)
+ra_det = module._detect_inventory_vertical_alignment(ra_4k, 99.4)
+tiles_bright = np.full((497, 1193, 3), 85, dtype=np.uint8)
+tiles_dark = np.full((497, 1193, 3), 20, dtype=np.uint8)
+for y in range(23, 497, 96):
+    tiles_bright[max(0, y - 4):min(497, y + 5), :] = (18, 22, 26)
+    tiles_bright[max(0, y - 1):min(497, y + 2), :] = (55, 62, 68)
+    tiles_dark[max(0, y - 4):min(497, y + 5), :] = (8, 8, 9)
+    tiles_dark[max(0, y - 1):min(497, y + 2), :] = (48, 50, 52)
+tiles_bright_det = module._detect_inventory_vertical_alignment(tiles_bright, 99.4)
+tiles_dark_det = module._detect_inventory_vertical_alignment(tiles_dark, 99.4)
+
+print(json.dumps({
+    "p0Failures": p0_failures,
+    "fp8cols": fp_8cols,
+    "iconCount": len(icons),
+    "missedIcons": missed_icons,
+    "maxAdvFp": max_adv_fp,
+    "prescanAligned": prescan_aligned,
+    "tailReusedAligned": tail_reused_sum.get("alignedBounds"),
+    "occludedPreAligned": occluded_pre_sum.get("alignedBounds"),
+    "tailRecoveredAligned": tail_recovered_sum.get("alignedBounds"),
+    "tailRecoveredEmptyCount": len(tail_recovered_emp),
+    "raDet": ra_det,
+    "tilesBrightDet": tiles_bright_det,
+    "tilesDarkDet": tiles_dark_det,
+}))
+`)
+
+  assert.deepEqual(result.p0Failures, [], '所有 4K/1080p 多占格与对抗横纹场景不得发生 |dy|>2px 误漂移或高度畸变')
+  assert.deepEqual(result.fp8cols, [], '8/12 列放 2×3+2×2 装备时，右侧 4 列 20 个空格必须 0 误报')
+  assert.equal(result.iconCount, 205, '应压测完整 205 个真实 PoE 图标')
+  assert.deepEqual(result.missedIcons, [], '对抗横纹下 205 个真实 PoE 图标置入 row=4 必须 0 漏存')
+  assert.equal(result.maxAdvFp, 0, '对抗横纹场景右侧其余 9 个空格必须 0 误报')
+  assert.ok(Array.isArray(result.prescanAligned), '预筛偏移 +33px 应锁定 alignedBounds')
+  assert.deepEqual(result.tailReusedAligned, result.prescanAligned, '尾帧复核应稳定复用预筛 alignedBounds，绝不因满仓发生分叉或二次漂移')
+  assert.equal(result.occludedPreAligned, null, '预筛满包遮挡大件时应保守不误漂移')
+  assert.ok(Array.isArray(result.tailRecoveredAligned), '尾帧清空露出真格线后应自动锁定 alignedBounds')
+  assert.equal(result.tailRecoveredEmptyCount, 60, '尾帧清空后 60/60 空格必须全部识别为空')
+  assert.equal(result.raDet, null, 'relic-altar.png 非背包画面严禁误触发自对齐')
+  assert.equal(result.tilesBrightDet, null, '亮色周期地砖严禁误触发自对齐')
+  assert.equal(result.tilesDarkDet, null, '暗色单向周期地砖严禁误触发自对齐')
+})
