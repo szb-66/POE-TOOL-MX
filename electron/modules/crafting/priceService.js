@@ -443,12 +443,15 @@ function usableRemoteCount(records, now) {
  * 为浮士德盘口常年不挂牌的基础低阶/NPC 通货补充保守参考回退价（priceSource: 'vendor-fallback'）。
  * 仅在存在有效实时行情或非空盘口时兜底；任何盘口实价或用户覆写存在时 100% 优先盘口/覆写，绝不盖过实价。
  */
-export function appendVendorFallbackRecords(convertedRecords = [], overrides = {}) {
+export function appendVendorFallbackRecords(convertedRecords = [], overrides = {}, { serverId = 'cn' } = {}) {
   const list = Array.isArray(convertedRecords) ? convertedRecords.slice() : []
-  const hasUsableMarket = list.some((r) => r?.valid && r.source !== 'vendor-fallback')
+  const hasUsableMarket = list.some((r) => r?.valid && r.source !== 'vendor-fallback' && r.source !== 'fixed-chaos')
   if (!hasUsableMarket) return list
 
   const normalizedOverrides = normalizePriceOverrides(overrides)
+  const warningText = serverId === 'international'
+    ? '国际服市场未挂牌，按基础低阶通货参考回退价计入（可手动覆盖）'
+    : '浮士德盘口未挂牌，按基础低阶通货参考回退价计入（可手动覆盖）'
   const indexById = new Map()
   list.forEach((rec, idx) => {
     if (!rec?.resourceId) return
@@ -483,7 +486,7 @@ export function appendVendorFallbackRecords(convertedRecords = [], overrides = {
       errorInfo: '',
       valid: true,
       reason: '',
-      warning: '浮士德盘口未挂牌，按基础低阶通货参考回退价计入（可手动覆盖）',
+      warning: warningText,
       source: 'vendor-fallback',
       priceSource: 'vendor-fallback'
     }
@@ -539,7 +542,7 @@ export function buildPlanPricingContext(snapshot = {}) {
     if (src) {
       rawPriceSources[record.resourceId] = src
     }
-    if (src !== 'vendor-fallback') {
+    if (src !== 'vendor-fallback' && src !== 'fixed-chaos' && !(record.resourceId === 'currency:chaos' && !src)) {
       hasUsableMarket = true
     }
   }
@@ -889,7 +892,7 @@ export class CraftingPriceService {
     const relevant = this.relevantRecords()
     const nowTs = this.now()
     const baseConvertedRecords = convertPricesToChaos(relevant, normalizedOverrides, nowTs)
-    const convertedRecords = appendVendorFallbackRecords(baseConvertedRecords, normalizedOverrides)
+    const convertedRecords = appendVendorFallbackRecords(baseConvertedRecords, normalizedOverrides, { serverId })
     const overrideAnomalies = detectPriceOverrideAnomalies(relevant, normalizedOverrides, { now: nowTs })
     return {
       fetchedAt: this.fetchedAt,

@@ -7063,6 +7063,276 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
   return { routes, unpricedCandidates }
 }
 
+function buildLockedFracturedSwitchHint({ lockedBestChaos, bestCleanEstChaos, dcRate }) {
+  const minSavingsChaos = Math.max(100, (dcRate || 200))
+  if (
+    !Number.isFinite(bestCleanEstChaos)
+    || !(bestCleanEstChaos > 0)
+    || !(bestCleanEstChaos < lockedBestChaos * 0.75)
+    || (lockedBestChaos - bestCleanEstChaos) < minSavingsChaos
+  ) {
+    return null
+  }
+  const savingsChaos = lockedBestChaos - bestCleanEstChaos
+  const fmtVal = (c) => (dcRate > 0 && c >= dcRate * 0.5)
+    ? `${(c / dcRate).toFixed(1).replace(/\.0$/, '')} D`
+    : `${Math.round(c)} C`
+  return {
+    kind: 'locked-fractured-vs-auto',
+    recommendedMode: 'auto',
+    lockedExpectedChaos: roundChaos(lockedBestChaos),
+    autoEstimatedChaos: roundChaos(bestCleanEstChaos),
+    savingsChaos: roundChaos(savingsChaos),
+    summary: `当前锁定破裂底期望约 ${fmtVal(lockedBestChaos)}；改用普通白底自动寻优（如重铸台）预计约 ${fmtVal(bestCleanEstChaos)}，可省约 ${fmtVal(savingsChaos)}`
+  }
+}
+
+function computeLockedFracturedVariantSwitchHintForPool({
+  requestInput,
+  dataset,
+  base,
+  itemLevel,
+  goalSpec,
+  rankedPlans,
+  priceMap,
+  options,
+  eldritchSolved,
+  dcRate,
+  stageCache,
+  signal
+}) {
+  const isLockedFractured = requestInput.variantMode === 'locked'
+    && normalizeVariant(requestInput.variant || { kind: 'normal' }).kind === 'fractured'
+  if (!isLockedFractured || !rankedPlans.length) return null
+
+  const cleanVariantQuick = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const cleanProj = projectGoalSpecForVariant(goalSpec, cleanVariantQuick, dataset)
+  if (!cleanProj?.feasible || !cleanProj.goalSpec) return null
+  const projGoal = cleanProj.goalSpec
+
+  const aspectSpec = (projGoal.requiredSpecs || []).find((s) => s.isAspect) || null
+  const baseReqOpenS = aspectSpec ? 1 : 0
+  const nonAspectGoal = aspectSpec
+    ? {
+        ...projGoal,
+        requiredSpecs: projGoal.requiredSpecs.filter((s) => s !== aspectSpec),
+        allSpecs: getGoalSpecAllSpecs({ requiredSpecs: projGoal.requiredSpecs.filter((s) => s !== aspectSpec), pools: projGoal.pools }),
+        sideRequiredSlots: computeGoalSpecSideRequiredSlots(projGoal.requiredSpecs.filter((s) => s !== aspectSpec), projGoal.pools)
+      }
+    : projGoal
+
+  const aspectFinish = aspectSpec
+    ? buildFinishStage({ benchSpecs: [], aspectSpec, usesMultimod: false }, base, priceMap)
+    : null
+  if (aspectFinish && !aspectFinish.valid) return null
+  const aspectChaos = Number(aspectFinish?.expectedChaos) || 0
+  const eldEstChaos = (eldritchSolved?.active && eldritchSolved.valid) ? (eldritchSolved.totalExpectedChaos || 0) : 0
+
+  const quickModes = [
+    {
+      rollGoal: nonAspectGoal,
+      benchSpecs: [],
+      reqOpenP: 0,
+      reqOpenS: baseReqOpenS,
+      finishChaos: aspectChaos
+    }
+  ]
+
+  if (baseSupportsBenchCrafts(base)) {
+    const benchCands = getGoalSpecAllSpecs(nonAspectGoal)
+      .filter((s) => Boolean(s.qualifyingBenchOption?.pricedValid))
+      .sort((a, b) => (a.qualifyingBenchOption.chaosCost ?? Infinity) - (b.qualifyingBenchOption.chaosCost ?? Infinity))
+    if (benchCands[0]) {
+      const bSpec = benchCands[0]
+      const redBench = reduceGoalSpecByAffixes(nonAspectGoal, [bSpec], dataset)
+      if (redBench?.feasible && redBench.remainingGoalSpec) {
+        const fStage = buildFinishStage({
+          benchSpecs: [bSpec],
+          opportunisticBenchSpecs: [],
+          aspectSpec,
+          usesMultimod: false
+        }, base, priceMap)
+        if (fStage?.valid) {
+          quickModes.push({
+            rollGoal: redBench.remainingGoalSpec,
+            benchSpecs: [bSpec],
+            reqOpenP: bSpec.affixType === 'prefix' ? 1 : 0,
+            reqOpenS: (bSpec.affixType === 'suffix' ? 1 : 0) + baseReqOpenS,
+            finishChaos: Number(fStage.expectedChaos) || 0
+          })
+        }
+      }
+    }
+  }
+
+  const isRollableForRecomb = (s) => (
+    s && !s.isAspect && !s.isVeiledOnly && !s.isDropOnly && !s.isElevated
+    && (s.hasNaturalRoll || (s.matchingEssences?.length > 0))
+  )
+
+  const pickRepresentativeSpecs = (rollGoal) => {
+    const reqSpecs = rollGoal.requiredSpecs || []
+    if (reqSpecs.some((s) => !isRollableForRecomb(s))) return null
+    const picked = [...reqSpecs]
+    const usedGroupIds = new Set(picked.map((s) => s.groupId))
+    for (const pool of rollGoal.pools || []) {
+      const optK = Math.max(0, Number(pool?.optionalMinCount) || 0)
+      if (optK <= 0) continue
+      const bestByGroup = new Map()
+      for (const sp of pool.specs || []) {
+        if (!isRollableForRecomb(sp) || usedGroupIds.has(sp.groupId)) continue
+        const w = Number(sp.naturalWeight) || 1
+        const prev = bestByGroup.get(sp.groupId)
+        if (!prev || w > (Number(prev.naturalWeight) || 1)) {
+          bestByGroup.set(sp.groupId, sp)
+        }
+      }
+      const sorted = [...bestByGroup.values()].sort((a, b) => (Number(b.naturalWeight) || 1) - (Number(a.naturalWeight) || 1))
+      if (sorted.length < optK) return null
+      for (const sp of sorted.slice(0, optK)) {
+        picked.push(sp)
+        usedGroupIds.add(sp.groupId)
+      }
+    }
+    return picked
+  }
+
+  const lockedBestChaos = rankedPlans[0].expectedChaos
+  let bestCleanEstChaos = Infinity
+  const considerEst = (est) => {
+    if (Number.isFinite(est) && est > 0 && est < bestCleanEstChaos) {
+      bestCleanEstChaos = est
+    }
+  }
+
+  for (const qm of quickModes) {
+    checkAborted(signal)
+    const rollGoal = qm.rollGoal
+    const needP = rollGoal.sideRequiredSlots?.prefix || 0
+    const needS = rollGoal.sideRequiredSlots?.suffix || 0
+    const totalNeed = needP + needS
+    const extraChaos = qm.finishChaos + eldEstChaos
+
+    if (totalNeed >= 2 && totalNeed <= 3) {
+      const directPoolRecomb = generateRecombinatorStageCandidates({
+        dataset,
+        base,
+        itemLevel,
+        variant: cleanVariantQuick,
+        targetSpecs: getGoalSpecAllSpecs(rollGoal),
+        goalSpec: rollGoal,
+        reqOpenP: qm.reqOpenP,
+        reqOpenS: qm.reqOpenS,
+        priceMap,
+        baseCostOverrides: requestInput.baseCostOverrides || {},
+        displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+        stageTitle: '普通白底重铸台快速评估',
+        stageKind: 'joint',
+        stageCache,
+        topN: 1
+      })
+      for (const st of directPoolRecomb) {
+        considerEst((Number(st?.expectedChaos) || 0) + extraChaos)
+      }
+    }
+
+    const repSpecs = pickRepresentativeSpecs(rollGoal)
+    if (
+      repSpecs
+      && repSpecs.length >= 2
+      && repSpecs.length <= 5
+      && (repSpecs.length <= 3 || (repSpecs.some((s) => s.affixType === 'prefix') && repSpecs.some((s) => s.affixType === 'suffix')))
+    ) {
+      const repRecomb = generateRecombinatorStageCandidates({
+        dataset,
+        base,
+        itemLevel,
+        variant: cleanVariantQuick,
+        targetSpecs: repSpecs,
+        reqOpenP: qm.reqOpenP,
+        reqOpenS: qm.reqOpenS,
+        priceMap,
+        baseCostOverrides: requestInput.baseCostOverrides || {},
+        displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+        stageTitle: '普通白底重铸台快速评估',
+        stageKind: 'joint',
+        stageCache,
+        topN: 1
+      })
+      for (const st of repRecomb) {
+        considerEst((Number(st?.expectedChaos) || 0) + extraChaos)
+      }
+    }
+
+    if (!(bestCleanEstChaos < lockedBestChaos * 0.75) && needP > 0 && needS > 0) {
+      for (const firstSide of ['prefix', 'suffix']) {
+        const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
+        const firstGoal = sliceGoalSpecBySide(rollGoal, firstSide)
+        const secondGoal = sliceGoalSpecBySide(rollGoal, secondSide)
+        const firstNeed = firstGoal.sideRequiredSlots?.[firstSide] || 0
+        const secondNeed = secondGoal.sideRequiredSlots?.[secondSide] || 0
+        if (firstNeed < 2 || firstNeed > 3 || secondNeed < 1) continue
+
+        const finishOpenFirst = firstSide === 'prefix' ? qm.reqOpenP : qm.reqOpenS
+        const finishOpenSecond = secondSide === 'prefix' ? qm.reqOpenP : qm.reqOpenS
+        const s1ReqOpenSecond = !baseSupportsEldritch(base, cleanVariantQuick) ? 1 : 0
+        const recombS1 = generateRecombinatorStageCandidates({
+          dataset,
+          base,
+          itemLevel,
+          variant: cleanVariantQuick,
+          targetSpecs: getGoalSpecAllSpecs(firstGoal),
+          goalSpec: hasActiveOptionalPools(firstGoal) ? firstGoal : null,
+          reqOpenP: firstSide === 'prefix' ? finishOpenFirst : s1ReqOpenSecond,
+          reqOpenS: firstSide === 'suffix' ? finishOpenFirst : s1ReqOpenSecond,
+          priceMap,
+          baseCostOverrides: requestInput.baseCostOverrides || {},
+          displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+          stageTitle: '普通白底重铸台第一侧快速评估',
+          stageKind: 'first-side',
+          stageCache,
+          topN: 1
+        })
+        if (!recombS1[0]) continue
+
+        const s2Combos = evaluateTwoSideStagedCombinations({
+          dataset,
+          base,
+          itemLevel,
+          variant: cleanVariantQuick,
+          firstSide,
+          firstSideAllSpecs: getGoalSpecAllSpecs(firstGoal),
+          firstSideGoalSpec: hasActiveOptionalPools(firstGoal) ? firstGoal : null,
+          firstSideNonFracCount: firstNeed,
+          secondSidePreSpecs: [],
+          secondSideNonFracPreSpecs: [],
+          secondSideRem: getGoalSpecAllSpecs(secondGoal),
+          secondSideGoalSpec: hasActiveOptionalPools(secondGoal) ? secondGoal : null,
+          reqOpenSecondAfter: finishOpenSecond,
+          reqOpenFirstAfter: finishOpenFirst,
+          benchSpecs: qm.benchSpecs,
+          opportunisticBenchSpecs: [],
+          s1Stage: recombS1[0],
+          awakenerStartRoute: null,
+          priceMap,
+          signal,
+          stageCache
+        })
+        for (const combo of s2Combos.combinations || []) {
+          const comboChaos = (combo.stages || []).reduce((acc, st) => acc + (Number(st?.expectedChaos) || 0), 0)
+          considerEst(comboChaos + extraChaos)
+        }
+      }
+    }
+  }
+
+  return buildLockedFracturedSwitchHint({
+    lockedBestChaos,
+    bestCleanEstChaos,
+    dcRate
+  })
+}
+
 /**
  * Full Match-Pool Multi-Channel Optimal Path Orchestrator:
  * Evaluates head-to-head starting variants (white base vs influenced vs fractured),
@@ -7518,7 +7788,7 @@ async function optimizeFinishedEquipmentMatchPool({
           const secondGoalNeed = secondGoal.sideRequiredSlots?.[secondSide] || 0
           if (secondGoalNeed === 0) continue
           if (firstGoalNeed === 0 && firstPre.length === 0) continue
-          if (secondPre.length > 0 && !startRoute.preSatisfiedAreFractured && firstGoalNeed > 0) continue
+          if (!startRoute.preSatisfiedAreFractured && (firstPre.length > 0 || secondPre.length > 0) && firstGoalNeed > 0) continue
           const firstGoalAll = sliceGoalSpecBySide(goalWithoutFixedBench, firstSide)
           const firstSlotCount = firstGoalNeed + firstPre.length
           const firstNonFracCount = firstGoalNeed + (startRoute.preSatisfiedAreFractured ? 0 : firstPre.length)
@@ -7620,7 +7890,7 @@ async function optimizeFinishedEquipmentMatchPool({
           // Supports BOTH pinned veiled required mods (e.g. 1 pinned veiled + 3选2 natural)
           // AND unpinned veiled mods inside an optional pool (e.g. 4选3 pool with 1 veiled + 3 natural)
           // head-to-head against pure-natural routes!
-          if (fm.mode !== 'opportunistic') {
+          if (fm.mode !== 'opportunistic' && firstGoalNeed > 0) {
             const s1VeiledSplits = extractSideVeiledPoolSplits(firstGoal, firstSide)
             for (const split of s1VeiledSplits) {
               const svPoolS1 = evaluateSameSideVeiledPoolChains({
@@ -7803,6 +8073,21 @@ async function optimizeFinishedEquipmentMatchPool({
   const uniqUnpriced = [...new Map(allUnpriced.map((u) => [u.candidateId, u])).values()]
   const uniqUnreliable = [...new Map(allUnreliable.map((u) => [u.candidateId, u])).values()]
 
+  const variantSwitchHint = computeLockedFracturedVariantSwitchHintForPool({
+    requestInput,
+    dataset,
+    base,
+    itemLevel,
+    goalSpec,
+    rankedPlans,
+    priceMap,
+    options,
+    eldritchSolved,
+    dcRate,
+    stageCache,
+    signal
+  })
+
   const quickPayload = {
     valid: true,
     phase: 'quick',
@@ -7815,7 +8100,8 @@ async function optimizeFinishedEquipmentMatchPool({
     candidatesEvaluated,
     plans: rankedPlans.map((p) => ({ ...p, phase: 'quick' })),
     unpriced: uniqUnpriced,
-    unreliable: uniqUnreliable
+    unreliable: uniqUnreliable,
+    ...(variantSwitchHint ? { variantSwitchHint } : {})
   }
   options.onResult?.(quickPayload)
 
@@ -7831,7 +8117,8 @@ async function optimizeFinishedEquipmentMatchPool({
     candidatesEvaluated,
     plans: rankedPlans,
     unpriced: uniqUnpriced,
-    unreliable: uniqUnreliable
+    unreliable: uniqUnreliable,
+    ...(variantSwitchHint ? { variantSwitchHint } : {})
   }
   options.onResult?.(finalPayload)
   return finalPayload
@@ -9101,6 +9388,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
           opportunisticBenchSpecs: remOppBench,
           topN: 5
         })
+        allUnpriced.push(...(oppEval.unpriced || []))
+        allUnreliable.push(...(oppEval.unreliable || []))
 
         for (const st of oppEval.validStages) {
           if (!st) continue
@@ -9229,6 +9518,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
 
             const firstSidePre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === firstSide)
             const secondSidePre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === secondSide)
+            if (!startRoute.preSatisfiedAreFractured && (firstSidePre.length > 0 || secondSidePre.length > 0) && firstSideRem.length > 0) continue
             const firstSideAllSpecs = [...firstSidePre, ...firstSideRem]
             const firstSideNonFracCount = firstSideRem.length + (startRoute.preSatisfiedAreFractured ? 0 : firstSidePre.length)
             const s1ReqOpenSecond = (firstSideNonFracCount > 0 && !baseSupportsEldritch(base, startRoute.variant)) ? 1 : 0
@@ -9251,6 +9541,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
               stageKind: 'first-side',
               topN: 2
             })
+            allUnpriced.push(...(s1Eval.unpriced || []))
+            allUnreliable.push(...(s1Eval.unreliable || []))
 
             for (const s1Stage of s1Eval.validStages.slice(0, 2)) {
               const s2Combos = evaluateTwoSideStagedCombinations({
@@ -9274,6 +9566,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
                 signal,
                 stageCache
               })
+              allUnpriced.push(...(s2Combos.unpriced || []))
+              allUnreliable.push(...(s2Combos.unreliable || []))
               for (let cIdx = 0; cIdx < s2Combos.combinations.length; cIdx += 1) {
                 const combo = s2Combos.combinations[cIdx]
                 const s2Raw = combo.stages[combo.stages.length - 1]
@@ -9525,12 +9819,12 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
         const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
         const firstSidePre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === firstSide)
         const secondSidePre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === secondSide)
+        const firstSideRem = remainingCore.filter((s) => s.affixType === firstSide)
 
-        if (secondSidePre.length > 0 && !startRoute.preSatisfiedAreFractured && remainingCore.filter((s) => s.affixType === firstSide).length > 0) {
+        if (!startRoute.preSatisfiedAreFractured && (firstSidePre.length > 0 || secondSidePre.length > 0) && firstSideRem.length > 0) {
           continue
         }
 
-        const firstSideRem = remainingCore.filter((s) => s.affixType === firstSide)
         const secondSideRem = [
           ...remainingCore.filter((s) => s.affixType === secondSide),
           ...(deferredSpec && deferredSpec.affixType === secondSide ? [deferredSpec] : [])
@@ -9962,26 +10256,11 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
         if (est > 0 && est < bestCleanEstChaos) bestCleanEstChaos = est
       }
     }
-    const minSavingsChaos = Math.max(100, (dcRate || 200))
-    if (
-      Number.isFinite(bestCleanEstChaos)
-      && bestCleanEstChaos > 0
-      && bestCleanEstChaos < lockedBestChaos * 0.75
-      && (lockedBestChaos - bestCleanEstChaos) >= minSavingsChaos
-    ) {
-      const savingsChaos = lockedBestChaos - bestCleanEstChaos
-      const fmtVal = (c) => (dcRate > 0 && c >= dcRate * 0.5)
-        ? `${(c / dcRate).toFixed(1).replace(/\.0$/, '')} D`
-        : `${Math.round(c)} C`
-      variantSwitchHint = {
-        kind: 'locked-fractured-vs-auto',
-        recommendedMode: 'auto',
-        lockedExpectedChaos: roundChaos(lockedBestChaos),
-        autoEstimatedChaos: roundChaos(bestCleanEstChaos),
-        savingsChaos: roundChaos(savingsChaos),
-        summary: `当前锁定破裂底期望约 ${fmtVal(lockedBestChaos)}；改用普通白底自动寻优（如重铸台）预计约 ${fmtVal(bestCleanEstChaos)}，可省约 ${fmtVal(savingsChaos)}`
-      }
-    }
+    variantSwitchHint = buildLockedFracturedSwitchHint({
+      lockedBestChaos,
+      bestCleanEstChaos,
+      dcRate
+    })
   }
 
   const quickPayload = {

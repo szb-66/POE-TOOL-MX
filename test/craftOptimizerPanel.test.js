@@ -2373,3 +2373,48 @@ test('红队复审 E2E 回归（P0-2 / P1-1 / P1-2 / P2-1 / P2-2 / P2-3）：真
   const skipMatches = htmlSkip.match(/本方案跳过池内【/g) || []
   assert.equal(skipMatches.length, 1, `P2-1: 化石跳过提示应仅渲染 1 次，实际出现 ${skipMatches.length} 次`)
 })
+
+test('红队 P1-1：loadPrices(refreshIfEmpty) 排除 vendor-fallback 防止屏蔽首次行情刷新', async (t) => {
+  withStorage(t)
+  setActivePinia(createPinia())
+  let refreshCalled = 0
+  withCraftingApi(t, {
+    getPrices: async () => ({
+      fetchedAt: 0,
+      serverId: 'cn',
+      isolated: false,
+      league: 'S31',
+      dcRate: null,
+      records: [
+        { resourceId: 'currency:chaos', chaosValue: 1, valid: true, source: 'fixed-chaos' },
+        { resourceId: 'currency:blessed', chaosValue: 0.3, valid: true, source: 'vendor-fallback', priceSource: 'vendor-fallback' }
+      ],
+      overrides: {},
+      overrideAnomalies: [],
+      warning: ''
+    }),
+    refreshPrices: async () => {
+      refreshCalled += 1
+      return {
+        fetchedAt: Date.now(),
+        serverId: 'cn',
+        isolated: false,
+        league: 'S31',
+        dcRate: 350,
+        records: [
+          { resourceId: 'currency:chaos', chaosValue: 1, valid: true, source: 'fixed-chaos' },
+          { resourceId: 'currency:divine', chaosValue: 350, valid: true, source: 'remote' }
+        ],
+        overrides: {},
+        overrideAnomalies: [],
+        warning: ''
+      }
+    }
+  })
+
+  const store = useCraftOptimizerStore()
+  const snap = await store.loadPrices({ refreshIfEmpty: true })
+  assert.equal(refreshCalled, 1, '仅含 fixed-chaos 与 vendor-fallback 时必须仍触发首次行情刷新')
+  assert.equal(snap.dcRate, 350)
+  store.dispose()
+})

@@ -3516,6 +3516,40 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
         violations.push('破裂物品不能通过改造石洗词')
       }
     } else if (node.kind === 'awakener-merge') {
+      const checkNoDestructiveAfterAwakener = (pol) => {
+        if (!pol) return
+        if (pol.kind === 'joint-roll' || pol.kind === 'alt-aug-regal') {
+          violations.push('觉醒合装产出的非破裂双势力词缀严禁送入破坏性全装重铸（点金/重铸/精华/改造）')
+          return
+        }
+        if (pol.kind === 'recombine-unpredictable' || pol.kind === 'recombine-predictable' || pol.kind === 'recombine-hybrid-fractured') {
+          violations.push('觉醒合装后严禁再送入重铸台破坏双势力词缀')
+          return
+        }
+        if (pol.kind === 'same-side-veiled') {
+          if (pol.lockKind !== 'bench-lock' || !pol.lockMetaId) {
+            violations.push('觉醒合装后严禁使用无锁同侧加密混沌洗毁非破裂双势力词缀')
+          }
+          if (pol.prepPolicy) checkNoDestructiveAfterAwakener(pol.prepPolicy)
+          return
+        }
+        if (pol.kind === 'two-side-staged') {
+          if (pol.stage1Policy) checkNoDestructiveAfterAwakener(pol.stage1Policy)
+          if (
+            node.recSpec?.affixType
+            && node.donSpec?.affixType
+            && node.recSpec.affixType !== node.donSpec.affixType
+            && ['locked-veiled-chaos', 'locked-reroll', 'eldritch-chaos', 'eldritch-mdp'].includes(pol.stage2?.mode)
+          ) {
+            violations.push('跨侧双势力觉醒合装后严禁对对侧执行会清空非破裂势力词缀的重铸或加密混沌')
+          }
+          return
+        }
+        if (pol.kind === 'deterministic-add' && pol.prepPolicy) {
+          checkNoDestructiveAfterAwakener(pol.prepPolicy)
+        }
+      }
+      checkNoDestructiveAfterAwakener(node.postMergePolicy)
       walk(node.postMergePolicy, { preFractureClean, overrideVariant })
     } else if (node.kind === 'self-fracture') {
       if (curVariant?.influences?.length || curVariant?.kind === 'synthesized') {

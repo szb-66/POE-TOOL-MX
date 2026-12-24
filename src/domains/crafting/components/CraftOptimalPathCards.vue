@@ -237,6 +237,16 @@
                 <template v-if="altPlan.recombinatorFee.baseHint">
                   <span class="recomb-base-sep">·</span>
                   <span class="recomb-base-hint">{{ altPlan.recombinatorFee.baseHint }}</span>
+                  <el-button
+                    v-if="altPlan.recombinatorFee.isBaseFallback"
+                    size="small"
+                    link
+                    type="primary"
+                    class="recomb-base-price-btn"
+                    @click.stop="emit('open-price-drawer')"
+                  >
+                    设置实价
+                  </el-button>
                 </template>
               </div>
 
@@ -629,7 +639,9 @@ const statusBadge = computed(() => {
 function handleSwitchToAutoVariant() {
   optimizerStore.setVariantMode('auto')
   if (optimizerStore.canStartOptimization) {
-    optimizerStore.startPlanCalculation()
+    Promise.resolve(optimizerStore.startPlanCalculation()).catch(() => {
+      // Error captured in optimizerStore.planError
+    })
   }
 }
 

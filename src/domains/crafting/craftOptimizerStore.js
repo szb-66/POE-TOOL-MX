@@ -1331,7 +1331,12 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       if (
         refreshIfEmpty
         && !priceSnapshot.value.isolated
-        && !priceSnapshot.value.records.some((r) => r.valid && r.resourceId !== 'currency:chaos')
+        && !priceSnapshot.value.records.some((r) => (
+          r.valid
+          && r.resourceId !== 'currency:chaos'
+          && r.source !== 'vendor-fallback'
+          && r.priceSource !== 'vendor-fallback'
+        ))
         && typeof electronApi.crafting.refreshPrices === 'function'
       ) {
         try {

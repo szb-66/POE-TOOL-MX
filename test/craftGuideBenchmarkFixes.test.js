@@ -632,3 +632,183 @@ test('P2-1: 重铸台底材胚子消耗与估价提示 + 锁定同侧破裂底�
   assert.equal(resLockedFrac.variantSwitchHint.recommendedMode, 'auto')
   assert.ok(resLockedFrac.variantSwitchHint.savingsChaos > DC_RATE * 100, 'G4 锁定破裂火点伤改用自动寻优应提示省超百 D')
 })
+
+test('红队 P0-1：双势力觉醒合装同侧（尾流+猛攻）+ 同侧第 3 词在常规与 Match-Pool 下绝不洗毁双势力，且 validatePolicyLegality 严拒破坏性重铸', async () => {
+  const tailwind = findBestNaturalEntry(dragonBoots, 86, 'suffix', /提速尾流/, ['hunter'])
+  const onslaught = findBestNaturalEntry(dragonBoots, 86, 'suffix', /击败.*猛攻/, ['redeemer'])
+  const fireRes = findBestNaturalEntry(dragonBoots, 86, 'suffix', /火焰抗性/)
+  const coldRes = findBestNaturalEntry(dragonBoots, 86, 'suffix', /冰霜抗性/)
+  const dexMod = findBestNaturalEntry(dragonBoots, 86, 'suffix', /敏捷/)
+  const veiledMsChill = findBestNaturalEntry(dragonBoots, 86, 'prefix', /移动速度[\s\S]*冰缓/)
+  const lifeCraft = findBenchCraft(dragonBoots, 'prefix', /41.*45.*最大生命/)
+  const regDualVariant = { kind: 'influenced', influences: ['hunter', 'redeemer'], fracturedTierId: null, implicits: [] }
+
+  // 1) 常规路径：同侧尾流 + 猛攻 + 敏捷 + 隐匿移速 + 工艺生命
+  const regularTargets = [
+    { goalId: tailwind.modifier.goalId, modifierId: tailwind.modifier.id, minTierId: tailwind.tier.id, affixType: 'suffix' },
+    { goalId: onslaught.modifier.goalId, modifierId: onslaught.modifier.id, minTierId: onslaught.tier.id, affixType: 'suffix' },
+    { goalId: dexMod.modifier.goalId, modifierId: dexMod.modifier.id, minTierId: dexMod.tier.id, affixType: 'suffix' },
+    { goalId: veiledMsChill.modifier.goalId, modifierId: veiledMsChill.modifier.id, minTierId: veiledMsChill.tier.id, affixType: 'prefix' },
+    { goalId: lifeCraft.modifier.goalId, modifierId: lifeCraft.modifier.id, minTierId: lifeCraft.option.id, affixType: 'prefix', source: 'crafted' }
+  ]
+  const regRes = await optimizeFinishedEquipment(
+    { baseId: dragonBoots.id, itemLevel: 86, variantMode: 'auto', explicitTargets: regularTargets },
+    dataset,
+    AUG_PRICE_MAP,
+    { dcRate: DC_RATE, includePolicy: true }
+  )
+  for (const plan of regRes.plans) {
+    const leg = validatePolicyLegality(plan.policy, dataset, dragonBoots, 86, plan.startingVariant)
+    assert.equal(leg.legal, true, `常规同侧双势力方案不得违规: ${leg.violations.join('; ')}`)
+    if (plan.policy?.kind === 'awakener-merge') {
+      const s1Kind = plan.policy.postMergePolicy?.stage1Policy?.kind
+      assert.notEqual(s1Kind, 'joint-roll', '严禁觉醒合装后对同侧执行 joint-roll 洗毁双势力词缀')
+      assert.notEqual(s1Kind, 'alt-aug-regal', '严禁觉醒合装后对同侧执行 alt-aug-regal 洗毁双势力词缀')
+      assert.notEqual(s1Kind, 'same-side-veiled', '严禁觉醒合装后对同侧执行无锁 same-side-veiled 洗毁双势力词缀')
+    }
+  }
+
+  // 2) Match-Pool 路径：同侧尾流必选 + 猛攻必选 + [火抗/冰抗 2选1] + 隐匿移速
+  const poolTargets = [
+    { goalId: tailwind.modifier.goalId, modifierId: tailwind.modifier.id, minTierId: tailwind.tier.id, affixType: 'suffix', pinned: true },
+    { goalId: onslaught.modifier.goalId, modifierId: onslaught.modifier.id, minTierId: onslaught.tier.id, affixType: 'suffix', pinned: true },
+    { goalId: fireRes.modifier.goalId, modifierId: fireRes.modifier.id, minTierId: fireRes.tier.id, affixType: 'suffix', poolId: 'res-pool', pinned: false },
+    { goalId: coldRes.modifier.goalId, modifierId: coldRes.modifier.id, minTierId: coldRes.tier.id, affixType: 'suffix', poolId: 'res-pool', pinned: false },
+    { goalId: veiledMsChill.modifier.goalId, modifierId: veiledMsChill.modifier.id, minTierId: veiledMsChill.tier.id, affixType: 'prefix', pinned: true }
+  ]
+  const poolRes = await optimizeFinishedEquipment(
+    {
+      baseId: dragonBoots.id,
+      itemLevel: 86,
+      variantMode: 'auto',
+      explicitTargets: poolTargets,
+      targetPools: [{ id: 'res-pool', side: 'suffix', label: '火冰抗2选1', targetCount: 3 }]
+    },
+    dataset,
+    AUG_PRICE_MAP,
+    { dcRate: DC_RATE, includePolicy: true }
+  )
+  assert.equal(poolRes.isPoolMode, true)
+  for (const plan of poolRes.plans) {
+    const leg = validatePolicyLegality(plan.policy, dataset, dragonBoots, 86, plan.startingVariant)
+    assert.equal(leg.legal, true, `Match-Pool 同侧双势力方案不得违规: ${leg.violations.join('; ')}`)
+    if (plan.policy?.kind === 'awakener-merge') {
+      const s1Kind = plan.policy.postMergePolicy?.stage1Policy?.kind
+      assert.notEqual(s1Kind, 'joint-roll', 'Match-Pool 觉醒合装后严禁接 joint-roll')
+      assert.notEqual(s1Kind, 'alt-aug-regal', 'Match-Pool 觉醒合装后严禁接 alt-aug-regal')
+      assert.notEqual(s1Kind, 'same-side-veiled', 'Match-Pool 觉醒合装后严禁接无锁 same-side-veiled')
+    }
+  }
+
+  // 3) validatePolicyLegality 负例拦截：觉醒合装后接 joint-roll / alt-aug-regal / 无锁 same-side-veiled 必须全部判非法
+  const recSpec = resolveExplicitTargetSpec(dataset, dragonBoots, 86, regularTargets[0], AUG_PRICE_MAP)
+  const donSpec = resolveExplicitTargetSpec(dataset, dragonBoots, 86, regularTargets[1], AUG_PRICE_MAP)
+
+  const illegalJointAfterAwakener = {
+    kind: 'awakener-merge',
+    recSpec,
+    donSpec,
+    stage0Costs: [],
+    postMergePolicy: {
+      kind: 'two-side-staged',
+      stage1Policy: { kind: 'joint-roll', method: 'alch-scour', targetSpecs: [recSpec] },
+      stage2: { mode: 'locked-veiled-chaos', lockKind: 'bench-lock', firstSide: 'suffix', secondSide: 'prefix' }
+    }
+  }
+  const legJoint = validatePolicyLegality(illegalJointAfterAwakener, dataset, dragonBoots, 86, regDualVariant)
+  assert.equal(legJoint.legal, false, 'awakener-merge 后接 joint-roll 必须被静态校验拦截')
+  assert.ok(legJoint.violations.length > 0)
+
+  const illegalUnlockedVeiledAfterAwakener = {
+    kind: 'awakener-merge',
+    recSpec,
+    donSpec,
+    stage0Costs: [],
+    postMergePolicy: {
+      kind: 'two-side-staged',
+      stage1Policy: { kind: 'same-side-veiled', targetSide: 'suffix', lockKind: 'none', lockMetaId: null },
+      stage2: { mode: 'locked-veiled-chaos', lockKind: 'bench-lock', firstSide: 'suffix', secondSide: 'prefix' }
+    }
+  }
+  const legVeiled = validatePolicyLegality(illegalUnlockedVeiledAfterAwakener, dataset, dragonBoots, 86, regDualVariant)
+  assert.equal(legVeiled.legal, false, 'awakener-merge 后接无锁 same-side-veiled 必须被静态校验拦截')
+  assert.ok(legVeiled.violations.length > 0)
+
+  const illegalAltAugAfterAwakener = {
+    kind: 'awakener-merge',
+    recSpec,
+    donSpec,
+    stage0Costs: [],
+    postMergePolicy: { kind: 'alt-aug-regal', targetSpecs: [recSpec] }
+  }
+  const legAlt = validatePolicyLegality(illegalAltAugAfterAwakener, dataset, dragonBoots, 86, regDualVariant)
+  assert.equal(legAlt.legal, false, 'awakener-merge 后直接接 alt-aug-regal 必须被静态校验拦截')
+  assert.ok(legAlt.violations.length > 0)
+})
+
+test('红队 P1-1 & P2-1：仅含 fixed-chaos 降级快照不误注 vendor-fallback，且国际服提示文案按 serverId 区分', () => {
+  const degradedOnlyFixedChaos = [
+    { resourceId: 'currency:chaos', itemName: '混沌石', chaosValue: 1, valid: true, source: 'fixed-chaos' }
+  ]
+  const appended = appendVendorFallbackRecords(degradedOnlyFixedChaos, {})
+  assert.equal(appended.length, 1, '仅含 fixed-chaos 混沌石基准时不得误注入 13 条 vendor-fallback')
+  assert.equal(appended[0].resourceId, 'currency:chaos')
+
+  const ctx = buildPlanPricingContext({ records: degradedOnlyFixedChaos, overrides: {}, isolated: false })
+  assert.equal(ctx.priceMap['currency:blessed'], undefined, '仅含 fixed-chaos 时 buildPlanPricingContext 不得误注 currency:blessed')
+  assert.equal(ctx.priceMap['currency:alchemy'], undefined)
+
+  // 有真实盘口时，按 serverId 区分提示文案
+  const marketRecords = [
+    { resourceId: 'currency:chaos', itemName: '混沌石', chaosValue: 1, valid: true, source: 'fixed-chaos' },
+    { resourceId: 'currency:divine', itemName: '神圣石', chaosValue: 350, valid: true, source: 'remote' }
+  ]
+  const cnRecs = appendVendorFallbackRecords(marketRecords, {}, { serverId: 'cn' })
+  const cnBlessed = cnRecs.find((r) => r.resourceId === 'currency:blessed')
+  assert.equal(cnBlessed?.source, 'vendor-fallback')
+  assert.match(cnBlessed?.warning || '', /浮士德盘口/)
+
+  const intlRecs = appendVendorFallbackRecords(marketRecords, {}, { serverId: 'international' })
+  const intlBlessed = intlRecs.find((r) => r.resourceId === 'currency:blessed')
+  assert.equal(intlBlessed?.source, 'vendor-fallback')
+  assert.doesNotMatch(intlBlessed?.warning || '', /浮士德盘口/, '国际服 vendor-fallback 不得出现「浮士德盘口」')
+  assert.match(intlBlessed?.warning || '', /国际服市场/)
+})
+
+test('红队 P1-2：Match-Pool 路径下锁定高价破裂底材同样输出 variantSwitchHint 跨变体省钱提示', async () => {
+  const fireBow = findBestNaturalEntry(spineBow, 86, 'prefix', /该装备附加.*火焰伤害/)
+  const coldBow = findBestNaturalEntry(spineBow, 86, 'prefix', /该装备附加.*冰霜伤害/)
+  const lightBow = findBestNaturalEntry(spineBow, 86, 'prefix', /该装备附加.*闪电伤害/)
+  const iasBow = findBestNaturalEntry(spineBow, 86, 'suffix', /攻击速度加快/)
+  const critBow = findBestNaturalEntry(spineBow, 86, 'suffix', /攻击基础暴击率|暴击率提高/)
+  const critMultiBow = findBestNaturalEntry(spineBow, 86, 'suffix', /暴击伤害加成/)
+
+  const poolTargets = [
+    { goalId: fireBow.modifier.goalId, modifierId: fireBow.modifier.id, minTierId: fireBow.tier.id, affixType: 'prefix', pinned: true },
+    { goalId: coldBow.modifier.goalId, modifierId: coldBow.modifier.id, minTierId: coldBow.tier.id, affixType: 'prefix', pinned: true },
+    { goalId: lightBow.modifier.goalId, modifierId: lightBow.modifier.id, minTierId: lightBow.tier.id, affixType: 'prefix', pinned: true },
+    { goalId: iasBow.modifier.goalId, modifierId: iasBow.modifier.id, minTierId: iasBow.tier.id, affixType: 'suffix', poolId: 'bow-suf-pool', pinned: false },
+    { goalId: critBow.modifier.goalId, modifierId: critBow.modifier.id, minTierId: critBow.tier.id, affixType: 'suffix', poolId: 'bow-suf-pool', pinned: false },
+    { goalId: critMultiBow.modifier.goalId, modifierId: critMultiBow.modifier.id, minTierId: critMultiBow.tier.id, affixType: 'suffix', poolId: 'bow-suf-pool', pinned: false }
+  ]
+
+  const resPoolLocked = await optimizeFinishedEquipment(
+    {
+      baseId: spineBow.id,
+      itemLevel: 86,
+      variantMode: 'locked',
+      variant: { kind: 'fractured', influences: [], fracturedTierId: fireBow.tier.id, implicits: [] },
+      explicitTargets: poolTargets,
+      targetPools: [{ id: 'bow-suf-pool', side: 'suffix', label: '后缀3选2', targetCount: 2 }]
+    },
+    dataset,
+    PURE_PRICE_MAP,
+    { dcRate: DC_RATE }
+  )
+  assert.equal(resPoolLocked.isPoolMode, true)
+  assert.ok(resPoolLocked.plans.length > 0)
+  assert.ok(resPoolLocked.variantSwitchHint, 'Match-Pool 模式下锁定破裂火点伤底材同样必须输出 variantSwitchHint')
+  assert.equal(resPoolLocked.variantSwitchHint.kind, 'locked-fractured-vs-auto')
+  assert.equal(resPoolLocked.variantSwitchHint.recommendedMode, 'auto')
+  assert.ok(resPoolLocked.variantSwitchHint.savingsChaos > DC_RATE * 50, `应提示显著省钱，实际 savings=${resPoolLocked.variantSwitchHint.savingsChaos}`)
+})
