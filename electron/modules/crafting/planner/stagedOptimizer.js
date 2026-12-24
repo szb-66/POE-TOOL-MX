@@ -7165,38 +7165,6 @@ function computeLockedFracturedVariantSwitchHintForPool({
     }
   }
 
-  const isRollableForRecomb = (s) => (
-    s && !s.isAspect && !s.isVeiledOnly && !s.isDropOnly && !s.isElevated
-    && (s.hasNaturalRoll || (s.matchingEssences?.length > 0))
-  )
-
-  const pickRepresentativeSpecs = (rollGoal) => {
-    const reqSpecs = rollGoal.requiredSpecs || []
-    if (reqSpecs.some((s) => !isRollableForRecomb(s))) return null
-    const picked = [...reqSpecs]
-    const usedGroupIds = new Set(picked.map((s) => s.groupId))
-    for (const pool of rollGoal.pools || []) {
-      const optK = Math.max(0, Number(pool?.optionalMinCount) || 0)
-      if (optK <= 0) continue
-      const bestByGroup = new Map()
-      for (const sp of pool.specs || []) {
-        if (!isRollableForRecomb(sp) || usedGroupIds.has(sp.groupId)) continue
-        const w = Number(sp.naturalWeight) || 1
-        const prev = bestByGroup.get(sp.groupId)
-        if (!prev || w > (Number(prev.naturalWeight) || 1)) {
-          bestByGroup.set(sp.groupId, sp)
-        }
-      }
-      const sorted = [...bestByGroup.values()].sort((a, b) => (Number(b.naturalWeight) || 1) - (Number(a.naturalWeight) || 1))
-      if (sorted.length < optK) return null
-      for (const sp of sorted.slice(0, optK)) {
-        picked.push(sp)
-        usedGroupIds.add(sp.groupId)
-      }
-    }
-    return picked
-  }
-
   const lockedBestChaos = rankedPlans[0].expectedChaos
   let bestCleanEstChaos = Infinity
   const considerEst = (est) => {
@@ -7205,6 +7173,9 @@ function computeLockedFracturedVariantSwitchHintForPool({
     }
   }
 
+  // Strictly mirror the real channels that optimizeFinishedEquipmentMatchPool executes in `auto` mode
+  // (Channel A-RECOMB for 2..3 slots + Channel C Stage 1 Recombinator -> Stage 2) so autoEstimatedChaos
+  // never advertises an unreachable cost that diverges from switching to `auto`.
   for (const qm of quickModes) {
     checkAborted(signal)
     const rollGoal = qm.rollGoal
@@ -7236,35 +7207,7 @@ function computeLockedFracturedVariantSwitchHintForPool({
       }
     }
 
-    const repSpecs = pickRepresentativeSpecs(rollGoal)
-    if (
-      repSpecs
-      && repSpecs.length >= 2
-      && repSpecs.length <= 5
-      && (repSpecs.length <= 3 || (repSpecs.some((s) => s.affixType === 'prefix') && repSpecs.some((s) => s.affixType === 'suffix')))
-    ) {
-      const repRecomb = generateRecombinatorStageCandidates({
-        dataset,
-        base,
-        itemLevel,
-        variant: cleanVariantQuick,
-        targetSpecs: repSpecs,
-        reqOpenP: qm.reqOpenP,
-        reqOpenS: qm.reqOpenS,
-        priceMap,
-        baseCostOverrides: requestInput.baseCostOverrides || {},
-        displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
-        stageTitle: '普通白底重铸台快速评估',
-        stageKind: 'joint',
-        stageCache,
-        topN: 1
-      })
-      for (const st of repRecomb) {
-        considerEst((Number(st?.expectedChaos) || 0) + extraChaos)
-      }
-    }
-
-    if (!(bestCleanEstChaos < lockedBestChaos * 0.75) && needP > 0 && needS > 0) {
+    if (needP > 0 && needS > 0) {
       for (const firstSide of ['prefix', 'suffix']) {
         const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
         const firstGoal = sliceGoalSpecBySide(rollGoal, firstSide)

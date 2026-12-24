@@ -3539,9 +3539,10 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
             node.recSpec?.affixType
             && node.donSpec?.affixType
             && node.recSpec.affixType !== node.donSpec.affixType
-            && ['locked-veiled-chaos', 'locked-reroll', 'eldritch-chaos', 'eldritch-mdp'].includes(pol.stage2?.mode)
+            && pol.stage2?.mode
+            && pol.stage2.mode !== 'locked-veiled-exalt-recover'
           ) {
-            violations.push('跨侧双势力觉醒合装后严禁对对侧执行会清空非破裂势力词缀的重铸或加密混沌')
+            violations.push(`跨侧双势力觉醒合装后严禁对对侧执行会清空或破坏非破裂势力词缀的阶段模式 (${pol.stage2.mode})`)
           }
           return
         }

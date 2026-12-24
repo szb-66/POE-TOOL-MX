@@ -744,6 +744,65 @@ test('红队 P0-1：双势力觉醒合装同侧（尾流+猛攻）+ 同侧第 3 
   const legAlt = validatePolicyLegality(illegalAltAugAfterAwakener, dataset, dragonBoots, 86, regDualVariant)
   assert.equal(legAlt.legal, false, 'awakener-merge 后直接接 alt-aug-regal 必须被静态校验拦截')
   assert.ok(legAlt.violations.length > 0)
+
+  // 4) 二轮红队 P1：跨侧双势力觉醒合装（后缀尾流 + 前缀灵巧）严禁放行任何会清空/破坏对侧的 stage2.mode，仅白名单放行 locked-veiled-exalt-recover
+  const elusive = findBestNaturalEntry(dragonBoots, 86, 'prefix', /灵巧/, ['redeemer'])
+  const crossDonSpec = resolveExplicitTargetSpec(
+    dataset,
+    dragonBoots,
+    86,
+    { goalId: elusive.modifier.goalId, modifierId: elusive.modifier.id, minTierId: elusive.tier.id, affixType: 'prefix' },
+    AUG_PRICE_MAP
+  )
+  const destructiveCrossSideModes = [
+    'locked-veiled-chaos',
+    'locked-harvest',
+    'locked-veiled-exalt',
+    'locked-harvest-aug',
+    'two-step-second-side',
+    'eldritch-chaos',
+    'eldritch-mdp'
+  ]
+  for (const badMode of destructiveCrossSideModes) {
+    const illegalCrossPolicy = {
+      kind: 'awakener-merge',
+      recSpec,
+      donSpec: crossDonSpec,
+      stage0Costs: [],
+      postMergePolicy: {
+        kind: 'two-side-staged',
+        stage1Policy: null,
+        stage2: {
+          mode: badMode,
+          lockKind: 'bench-lock',
+          firstSide: 'suffix',
+          secondSide: 'prefix'
+        }
+      }
+    }
+    const legCross = validatePolicyLegality(illegalCrossPolicy, dataset, dragonBoots, 86, regDualVariant)
+    assert.equal(legCross.legal, false, `跨侧觉醒合装后使用 ${badMode} 必须被静态校验严拒`)
+    assert.ok(legCross.violations.length > 0, `${badMode} 必须输出明确违规原因`)
+  }
+
+  const safeCrossPolicy = {
+    kind: 'awakener-merge',
+    recSpec,
+    donSpec: crossDonSpec,
+    stage0Costs: [],
+    postMergePolicy: {
+      kind: 'two-side-staged',
+      stage1Policy: null,
+      stage2: {
+        mode: 'locked-veiled-exalt-recover',
+        lockKind: 'bench-lock',
+        firstSide: 'suffix',
+        secondSide: 'prefix'
+      }
+    }
+  }
+  const legSafeCross = validatePolicyLegality(safeCrossPolicy, dataset, dragonBoots, 86, regDualVariant)
+  assert.equal(legSafeCross.legal, true, `跨侧觉醒合装使用保词恢复通道 locked-veiled-exalt-recover 必须放行: ${legSafeCross.violations.join('; ')}`)
 })
 
 test('红队 P1-1 & P2-1：仅含 fixed-chaos 降级快照不误注 vendor-fallback，且国际服提示文案按 serverId 区分', () => {
@@ -805,10 +864,53 @@ test('红队 P1-2：Match-Pool 路径下锁定高价破裂底材同样输出 var
     PURE_PRICE_MAP,
     { dcRate: DC_RATE }
   )
+  const resPoolAuto = await optimizeFinishedEquipment(
+    {
+      baseId: spineBow.id,
+      itemLevel: 86,
+      variantMode: 'auto',
+      explicitTargets: poolTargets,
+      targetPools: [{ id: 'bow-suf-pool', side: 'suffix', label: '后缀3选2', targetCount: 2 }]
+    },
+    dataset,
+    PURE_PRICE_MAP,
+    { dcRate: DC_RATE }
+  )
   assert.equal(resPoolLocked.isPoolMode, true)
   assert.ok(resPoolLocked.plans.length > 0)
+  assert.ok(resPoolAuto.plans.length > 0)
   assert.ok(resPoolLocked.variantSwitchHint, 'Match-Pool 模式下锁定破裂火点伤底材同样必须输出 variantSwitchHint')
   assert.equal(resPoolLocked.variantSwitchHint.kind, 'locked-fractured-vs-auto')
   assert.equal(resPoolLocked.variantSwitchHint.recommendedMode, 'auto')
   assert.ok(resPoolLocked.variantSwitchHint.savingsChaos > DC_RATE * 50, `应提示显著省钱，实际 savings=${resPoolLocked.variantSwitchHint.savingsChaos}`)
+
+  // 二轮红队 P2：autoEstimatedChaos 必须严格对齐真实 auto Top-1 口径，绝不出现 10 倍虚假低估误导用户
+  const realAutoChaos = resPoolAuto.plans[0].expectedChaos
+  const estRatio = resPoolLocked.variantSwitchHint.autoEstimatedChaos / realAutoChaos
+  assert.ok(
+    estRatio >= 0.85 && estRatio <= 1.25,
+    `Match-Pool 跨变体提示预估价 (${(resPoolLocked.variantSwitchHint.autoEstimatedChaos / DC_RATE).toFixed(1)}D) 必须紧贴真实 auto Top-1 (${(realAutoChaos / DC_RATE).toFixed(1)}D)，实测比值=${estRatio.toFixed(3)}`
+  )
+
+  // 反向边界：当锁定廉价单侧破裂底本身已经很便宜（自动寻优无法显著省钱）时，绝不误弹 variantSwitchHint
+  const cheapPoolTargets = [
+    { goalId: fireBow.modifier.goalId, modifierId: fireBow.modifier.id, minTierId: fireBow.tier.id, affixType: 'prefix', pinned: true },
+    { goalId: iasBow.modifier.goalId, modifierId: iasBow.modifier.id, minTierId: iasBow.tier.id, affixType: 'suffix', poolId: 'cheap-suf', pinned: false },
+    { goalId: critBow.modifier.goalId, modifierId: critBow.modifier.id, minTierId: critBow.tier.id, affixType: 'suffix', poolId: 'cheap-suf', pinned: false }
+  ]
+  const resCheapLocked = await optimizeFinishedEquipment(
+    {
+      baseId: spineBow.id,
+      itemLevel: 86,
+      variantMode: 'locked',
+      variant: { kind: 'fractured', influences: [], fracturedTierId: fireBow.tier.id, implicits: [] },
+      explicitTargets: cheapPoolTargets,
+      targetPools: [{ id: 'cheap-suf', side: 'suffix', label: '后缀2选1', targetCount: 1 }]
+    },
+    dataset,
+    PURE_PRICE_MAP,
+    { dcRate: DC_RATE }
+  )
+  assert.equal(resCheapLocked.isPoolMode, true)
+  assert.equal(resCheapLocked.variantSwitchHint, undefined, '锁定破裂底本身已显著优于/接近白底重铸时不得误弹 variantSwitchHint')
 })
