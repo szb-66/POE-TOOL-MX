@@ -397,6 +397,9 @@ export function computeExactRareRollDistribution({
       opportunisticBenchSpecs
     })
   }
+  if (!targetSpecs?.length && goalSpec?.requiredSpecs?.length) {
+    targetSpecs = goalSpec.requiredSpecs
+  }
   const initP = basePrefixes.length + (guaranteedAffix?.affixType === 'prefix' ? 1 : 0)
   const initS = baseSuffixes.length + (guaranteedAffix?.affixType === 'suffix' ? 1 : 0)
   if (initP > maxP || initS > maxS) {
@@ -2333,9 +2336,10 @@ export function computeExactMagicAltAug({
     }
     if ((needP === 1 && !prefixCands.length) || (needS === 1 && !suffixCands.length)) return { valid: false }
   } else {
-    if (!targetSpecs?.length || targetSpecs.length > 2) return { valid: false }
-    prefixCands = targetSpecs.filter((s) => s.affixType === 'prefix')
-    suffixCands = targetSpecs.filter((s) => s.affixType === 'suffix')
+    const resolvedTargets = targetSpecs?.length ? targetSpecs : (goalSpec?.requiredSpecs || [])
+    if (!resolvedTargets.length || resolvedTargets.length > 2) return { valid: false }
+    prefixCands = resolvedTargets.filter((s) => s.affixType === 'prefix')
+    suffixCands = resolvedTargets.filter((s) => s.affixType === 'suffix')
     if (prefixCands.length > 1 || suffixCands.length > 1) return { valid: false }
   }
 

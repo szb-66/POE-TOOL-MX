@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
-import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
+import { buildExplicitTargetEntry, parseFinishedItemTarget } from '../electron/modules/crafting/planner/targetParser.js'
+import { normalizeParsedTargetDraft } from '../src/domains/crafting/craftOptimizerStore.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import {
   CraftingMarketQuoteService,
@@ -361,4 +362,99 @@ test('P1-3 回归: 复合词缀与纯词缀顺序无关性（pure-first 与 hybr
     false,
     'hybrid-first 不应误触发 pool_min_clamped 告警'
   )
+})
+
+test('回归 1 市集联动: 国服 iLvl 85 神圣锁甲未钉 3/3 前缀 + 2/2 后缀自动折叠走纯净 AND 查询，消除复合词 COUNT 误告', async () => {
+  const rawText = [
+    '物品类别: 胸甲',
+    '稀 有 度: 稀有',
+    '神圣 披风',
+    '神圣锁甲',
+    '--------',
+    '护甲: 1000',
+    '能量护盾: 200',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '9% 攻击伤害格挡率',
+    '+375 护甲',
+    '+78 最大能量护盾',
+    '+173 最大生命',
+    '+34% 混沌抗性',
+    '+47% 冰霜抗性',
+    '5% 额外物理伤害减免'
+  ].join('\n')
+
+  const parsed = parseFinishedItemTarget(dataset, rawText)
+  const draft = normalizeParsedTargetDraft(parsed, rawText)
+  for (const t of draft.explicitTargets) {
+    t.pinned = false
+    if (t.text.includes('物理伤害减免')) t.enabled = false
+  }
+  const activeExplicit = draft.explicitTargets.filter((t) => t.enabled !== false)
+  const req = {
+    kind: 'finished',
+    baseId: draft.baseId,
+    itemLevel: 85,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: activeExplicit,
+    targetPools: [
+      { id: 'prefix-pool-1', side: 'prefix', label: '匹配池 1', targetCount: 3 },
+      { id: 'suffix-pool-1', side: 'suffix', label: '匹配池 1', targetCount: 2 }
+    ]
+  }
+
+  const synth = synthesizeMarketQuoteRequest(CN_CRAFTING_DATASET_RAW, req)
+  assert.equal(synth.ok, true)
+  assert.equal(synth.statCountGroups, undefined, '满额 3/3 + 2/2 折叠后不应生成任何 COUNT 池组')
+  assert.match(synth.itemText, /攻击伤害格挡率/, 'AND 文本应包含 9% 攻击伤害格挡率')
+  assert.match(synth.itemText, /护甲/, 'AND 文本应包含护甲复合词')
+  assert.match(synth.itemText, /最大能量护盾/, 'AND 文本应包含能量护盾复合词')
+  assert.match(synth.itemText, /最大生命/, 'AND 文本应包含最大生命')
+  assert.match(synth.itemText, /混沌抗性/, 'AND 文本应包含混沌抗性')
+  assert.match(synth.itemText, /冰霜抗性/, 'AND 文本应包含冰霜抗性')
+
+  const { pc, capturedQueries } = createMockPriceCheck()
+  const mqSvc = new CraftingMarketQuoteService({
+    getDataset: () => CN_CRAFTING_DATASET_RAW,
+    getPriceCheckService: () => pc,
+    getLeague: () => 'S31赛季',
+    getServer: () => ({ id: 'cn' }),
+    minIntervalMs: 0
+  })
+
+  const quote = await mqSvc.quote(req)
+  assert.equal(quote.ok, true)
+  assert.equal(capturedQueries.length, 1)
+  const stats = capturedQueries[0].query.query.stats
+  assert.equal(stats.length, 1, '满额折叠后市集查询应只有 1 个 AND 筛选组')
+  assert.equal(stats[0].type, 'and')
+  assert.equal(stats.some((g) => g.type === 'count'), false, '绝不应触发 COUNT 匹配池查询')
+  assert.equal(
+    (quote.poolFilterWarnings || []).length,
+    0,
+    `满额 3/3 装备不应误报复合词 COUNT 去重告警，实际: ${JSON.stringify(quote.poolFilterWarnings)}`
+  )
+})
+
+test('回归 4 市集同 groupId 多选一保护: 同 groupId 2 条词缀配 targetCount=1 保留 COUNT 组绝不误折叠进 AND', () => {
+  const strBody = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && /Body_Armours_str$/.test(b.modifierProfileId))
+  const lifeMod = dataset.modifiers.find((m) => m.modifierProfileId === strBody.modifierProfileId && m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+  const req = {
+    kind: 'finished',
+    baseId: strBody.id,
+    itemLevel: 86,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [
+      makeTarget(strBody, 86, lifeMod, { tierIdx: 0, poolId: 'same-grp-mq', pinned: false, index: 0 }),
+      makeTarget(strBody, 86, lifeMod, { tierIdx: 2, poolId: 'same-grp-mq', pinned: false, index: 1 })
+    ],
+    targetPools: [{ id: 'same-grp-mq', side: 'prefix', label: '同组生命池', targetCount: 1 }]
+  }
+  const synth = synthesizeMarketQuoteRequest(CN_CRAFTING_DATASET_RAW, req)
+  assert.equal(synth.ok, true)
+  assert.equal(synth.statCountGroups?.length, 1, '同 groupId 二选一绝不可被折叠，应保留 1 个 COUNT(min:1) 组')
+  assert.equal(synth.statCountGroups[0].minCount, 1)
+  assert.equal(synth.statCountGroups[0].entries.length, 2)
+  assert.doesNotMatch(synth.itemText, /最大生命/, '未折叠的同组候选词不得混入 AND itemText')
 })

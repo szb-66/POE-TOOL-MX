@@ -373,6 +373,54 @@ export function normalizeGoalSpec(requestInput, dataset, optionsOrPriceMap = {})
     }
   }
 
+  // Collapse full single-candidate-per-group optional pools (e.g. 3/3, 2/2, 1/1 where every unique groupId has exactly 1 candidate)
+  // directly into `requiredSpecs` — mathematically 100% equivalent to required targets!
+  // Guard: NEVER collapse when multiple candidates share a groupId (specs.length > uniqueGroupIds.length),
+  // e.g. 2 variants of the same groupId with targetCount=1 MUST remain an optional pool!
+  if (errors.length === 0) {
+    let collapsedAny = true
+    while (collapsedAny) {
+      collapsedAny = false
+      for (const pool of compiledPools) {
+        if (pool.optionalMinCount <= 0) continue
+        if (pool.uniqueGroupIds.length !== pool.optionalMinCount) continue
+        if (pool.specs.length !== pool.optionalMinCount) continue
+        if (pool.specs.some((sp) => requiredGroupIds.has(sp.groupId))) continue
+
+        const promoted = pool.specs.map((sp) => ({
+          ...sp,
+          pinned: true,
+          promotedFromFullPool: true
+        }))
+        for (const sp of promoted) {
+          requiredSpecs.push(sp)
+          requiredGroupIds.add(sp.groupId)
+        }
+        pool.pinnedSpecs = [...pool.pinnedSpecs, ...promoted]
+        pool.pinnedCount = pool.pinnedSpecs.length
+        pool.optionalMinCount = 0
+        pool.specs = []
+        pool.uniqueGroupIds = []
+        collapsedAny = true
+      }
+      if (collapsedAny) {
+        for (const other of compiledPools) {
+          if (other.optionalMinCount <= 0) continue
+          const kept = []
+          for (const sp of other.specs) {
+            if (requiredGroupIds.has(sp.groupId)) {
+              other.conflictDroppedSpecs.push(sp)
+            } else {
+              kept.push(sp)
+            }
+          }
+          other.specs = kept
+          other.uniqueGroupIds = [...new Set(kept.map((s) => s.groupId))]
+        }
+      }
+    }
+  }
+
   // Side capacity checks (including jewels 2/2)
   const sideRequiredSlots = computeGoalSpecSideRequiredSlots(requiredSpecs, compiledPools)
   if (sideRequiredSlots.prefix > maxP) {

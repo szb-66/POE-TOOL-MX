@@ -286,6 +286,17 @@ function findTierByIdAcrossDataset(modifiers, tierId) {
   return null
 }
 
+function resolveTargetGroupId(modifiers, target) {
+  if (!target) return ''
+  const explicitGid = String(target.groupId || '').trim()
+  if (explicitGid) return explicitGid
+  const modifier = modifiers.find((m) =>
+    (target.modifierId && m.id === target.modifierId) ||
+    (target.goalId && (m.goalId === target.goalId || m.id === target.goalId))
+  ) || null
+  return String(modifier?.groupId || '').trim()
+}
+
 function resolveExplicitTargetLine(modifiers, target, isEn = false) {
   if (!target || target.enabled === false || target.unmapped) return null
 
@@ -508,13 +519,102 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   const rawPools = Array.isArray(request.targetPools) ? request.targetPools : []
   const hasPoolPayload = rawPools.length > 0
 
-  const pinnedTargets = hasPoolPayload
+  const effectivePinnedTargets = hasPoolPayload
     ? rawTargets.filter((t) => Boolean(t.pinned))
-    : rawTargets
+    : [...rawTargets]
+  const orderedPools = []
+  if (hasPoolPayload) {
+    const pinnedGroupIds = new Set(
+      effectivePinnedTargets.map((t) => resolveTargetGroupId(modifiers, t)).filter(Boolean)
+    )
+    const poolBuckets = new Map()
+    for (let i = 0; i < rawPools.length; i += 1) {
+      const rp = rawPools[i]
+      if (!rp || typeof rp !== 'object') continue
+      const side = rp.side === 'suffix' ? 'suffix' : 'prefix'
+      const id = String(rp.id || `${side}-pool-${i + 1}`)
+      if (poolBuckets.has(id)) continue
+      const bucket = {
+        id,
+        side,
+        label: String(rp.label || (side === 'suffix' ? '后缀匹配池' : '前缀匹配池')),
+        targetCount: rp.targetCount != null && Number.isFinite(Number(rp.targetCount))
+          ? Math.trunc(Number(rp.targetCount))
+          : null,
+        pinnedCount: 0,
+        optionalTargets: []
+      }
+      poolBuckets.set(id, bucket)
+      orderedPools.push(bucket)
+    }
+
+    for (const target of rawTargets) {
+      const side = target.affixType === 'suffix' ? 'suffix' : 'prefix'
+      let bucket = target.poolId ? poolBuckets.get(String(target.poolId)) : null
+      if (bucket && bucket.side !== side) bucket = null
+      if (target.pinned) {
+        // 仅当必选词明确归属某个池（poolId 命中该池）时才计入该池的 pinnedCount，
+        // 未指定 poolId 的全局必选词已在 AND 组生效，绝不误扣同侧显式匹配池的 targetCount！
+        if (bucket) bucket.pinnedCount += 1
+        continue
+      }
+      if (!bucket) {
+        bucket = orderedPools.find((p) => p.side === side) || null
+      }
+      if (!bucket) continue
+      const gid = resolveTargetGroupId(modifiers, target)
+      if (gid && pinnedGroupIds.has(gid)) continue
+      bucket.optionalTargets.push(target)
+    }
+
+    // 满额单选池规范化折叠（与 goalSpec.js 保持 100% 同构）：
+    // 若池内唯一 groupId 数 === optionalMinCount 且每组严格仅 1 条候选词（如 3/3、2/2、1/1），
+    // 则自动提升进 AND 查询，杜绝常规固定装备误走 COUNT 池并触发复合词去重告警！
+    // 严格保护：同 groupId 多选一（optionalTargets.length > optionalMinCount）绝不可误折叠。
+    let collapsedAny = true
+    while (collapsedAny) {
+      collapsedAny = false
+      for (const bucket of orderedPools) {
+        if (!bucket.optionalTargets.length) continue
+        const effectiveTargetCount = bucket.targetCount !== null
+          ? bucket.targetCount
+          : (bucket.pinnedCount + bucket.optionalTargets.length)
+        const optionalMinCount = Math.max(0, effectiveTargetCount - bucket.pinnedCount)
+        if (optionalMinCount <= 0) continue
+
+        let fallbackIdx = 0
+        const uniqueGroupKeys = new Set(
+          bucket.optionalTargets.map((t) => resolveTargetGroupId(modifiers, t) || `__uniq_${bucket.id}_${++fallbackIdx}`)
+        )
+        if (
+          uniqueGroupKeys.size === optionalMinCount
+          && bucket.optionalTargets.length === optionalMinCount
+        ) {
+          for (const promoted of bucket.optionalTargets) {
+            effectivePinnedTargets.push(promoted)
+            const gid = resolveTargetGroupId(modifiers, promoted)
+            if (gid) pinnedGroupIds.add(gid)
+          }
+          bucket.pinnedCount += bucket.optionalTargets.length
+          bucket.optionalTargets = []
+          collapsedAny = true
+        }
+      }
+      if (collapsedAny) {
+        for (const other of orderedPools) {
+          if (!other.optionalTargets.length) continue
+          other.optionalTargets = other.optionalTargets.filter((t) => {
+            const gid = resolveTargetGroupId(modifiers, t)
+            return !gid || !pinnedGroupIds.has(gid)
+          })
+        }
+      }
+    }
+  }
 
   const explicitLines = []
   const omittedCraftedLabels = []
-  for (const target of pinnedTargets) {
+  for (const target of effectivePinnedTargets) {
     const resolved = resolveExplicitTargetLine(modifiers, target, isEn)
     if (!resolved) continue
     const isBenchCraftedTarget = Boolean(
@@ -595,50 +695,9 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   if (variant.kind === 'synthesized') footer.push(isEn ? 'Synthesised Item' : '忆境物品')
   if (footer.length) sections.push(footer)
 
-  // 为每个 optionalMinCount > 0 的匹配池逐条构造独立解析请求 `statCountGroups`（杜绝合并进 itemText 引发 mergeStatIntoList 叠加污染！）
+  // 为每个仍具可选分支（optionalMinCount > 0 且未被满额折叠）的匹配池逐条构造独立解析请求 `statCountGroups`
   const statCountGroups = []
   if (hasPoolPayload) {
-    const pinnedGroupIds = new Set(pinnedTargets.map((t) => t.groupId).filter(Boolean))
-    const poolBuckets = new Map()
-    const orderedPools = []
-    for (let i = 0; i < rawPools.length; i += 1) {
-      const rp = rawPools[i]
-      if (!rp || typeof rp !== 'object') continue
-      const side = rp.side === 'suffix' ? 'suffix' : 'prefix'
-      const id = String(rp.id || `${side}-pool-${i + 1}`)
-      if (poolBuckets.has(id)) continue
-      const bucket = {
-        id,
-        side,
-        label: String(rp.label || (side === 'suffix' ? '后缀匹配池' : '前缀匹配池')),
-        targetCount: rp.targetCount != null && Number.isFinite(Number(rp.targetCount))
-          ? Math.trunc(Number(rp.targetCount))
-          : null,
-        pinnedCount: 0,
-        optionalTargets: []
-      }
-      poolBuckets.set(id, bucket)
-      orderedPools.push(bucket)
-    }
-
-    for (const target of rawTargets) {
-      const side = target.affixType === 'suffix' ? 'suffix' : 'prefix'
-      let bucket = target.poolId ? poolBuckets.get(String(target.poolId)) : null
-      if (bucket && bucket.side !== side) bucket = null
-      if (target.pinned) {
-        // 仅当必选词明确归属某个池（poolId 命中该池）时才计入该池的 pinnedCount，
-        // 未指定 poolId 的全局必选词已在 AND 组生效，绝不误扣同侧显式匹配池的 targetCount！
-        if (bucket) bucket.pinnedCount += 1
-        continue
-      }
-      if (!bucket) {
-        bucket = orderedPools.find((p) => p.side === side) || null
-      }
-      if (!bucket) continue
-      if (target.groupId && pinnedGroupIds.has(target.groupId)) continue
-      bucket.optionalTargets.push(target)
-    }
-
     for (const bucket of orderedPools) {
       const effectiveTargetCount = bucket.targetCount !== null
         ? bucket.targetCount
@@ -666,7 +725,7 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
           label: target.name || text,
           text,
           crafted: Boolean(resolved?.crafted),
-          groupId: target.groupId || '',
+          groupId: resolveTargetGroupId(modifiers, target),
           affixType: bucket.side
         })
       }

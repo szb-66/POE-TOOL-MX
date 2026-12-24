@@ -970,7 +970,8 @@ function stateMatchesSpecsOrGoal(state, specs, goalSpec, dataset, resSwapPlan = 
     const res = evaluateGoalSpec(state, goalSpec, dataset, { resSwapPlan })
     return { matched: res.matched, swapSibling: res.swapSibling, swapAffix: res.swapAffix }
   }
-  return stateMatchesAllSpecs(state, specs || [], dataset, resSwapPlan)
+  const effectiveSpecs = specs?.length ? specs : (goalSpec?.requiredSpecs || [])
+  return stateMatchesAllSpecs(state, effectiveSpecs, dataset, resSwapPlan)
 }
 
 function stateReadyForFinish(state, finish, dataset) {
@@ -2880,7 +2881,7 @@ export function simulatePolicyMonteCarlo(policy, {
       // with physical slot deduplication & per-pool groupId deduplication — NEVER trust policy's internal subset!
       let allSatisfied = false
       let failDetail = ''
-      if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+      if (goalSpec) {
         const evalRes = evaluateGoalSpec(state, goalSpec, dataset, { allowOpportunisticBench: false })
         allSatisfied = evalRes.matched
         if (!allSatisfied) {
@@ -2888,7 +2889,7 @@ export function simulatePolicyMonteCarlo(policy, {
             ...evalRes.missingRequired.map((s) => `必选:${s.tierName} ${s.name}`),
             ...evalRes.poolResults.filter((pr) => pr.deficit > 0).map((pr) => `池(${pr.poolId})命中${pr.matchedCount}/${pr.optionalMinCount}`)
           ]
-          failDetail = `匹配池成品未达标(缺失: ${missParts.join(', ')})`
+          failDetail = `目标未达标(缺失: ${missParts.join(', ')})`
         }
       } else {
         allSatisfied = targetSpecs.every((spec) => stateMatchesSpec(state, spec, dataset).matched)

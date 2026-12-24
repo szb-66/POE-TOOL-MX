@@ -6150,61 +6150,51 @@ async function optimizeFinishedEquipmentMatchPool({
       // ================================================================
       if (fm.mode !== 'opportunistic' && ((rollNeedP > 0 && rollNeedS === 0) || (rollNeedS > 0 && rollNeedP === 0))) {
         const vSide = rollNeedP > 0 ? 'prefix' : 'suffix'
-        const sidePoolWithVeil = (rollGoal.pools || []).find(
-          (p) => p.side === vSide && p.optionalMinCount >= 1 && (p.specs || []).some((s) => s.hasVeiledUnveil)
-        )
-        const reqVeiled = (rollGoal.requiredSpecs || []).find((s) => s.affixType === vSide && s.hasVeiledUnveil)
-        const veiledPoolSpecs = reqVeiled
-          ? [reqVeiled]
-          : (sidePoolWithVeil ? sidePoolWithVeil.specs.filter((s) => s.hasVeiledUnveil) : [])
-        if (veiledPoolSpecs.length > 0 && (startRoute.preSatisfiedSpecs || []).every((s) => s.affixType === vSide)) {
-          // Build natural prep goal by reducing 1 veiled slot from rollGoal
-          const natReq = reqVeiled
-            ? rollGoal.requiredSpecs.filter((s) => s !== reqVeiled)
-            : [...(rollGoal.requiredSpecs || [])]
-          const natPools = (rollGoal.pools || []).map((p) => {
-            if (!reqVeiled && p === sidePoolWithVeil) {
-              const nextK = Math.max(0, p.optionalMinCount - 1)
-              const veiledGids = new Set(veiledPoolSpecs.map((s) => s.groupId))
-              const natSpecsOnly = (p.specs || []).filter((s) => !veiledGids.has(s.groupId) && !s.isVeiledOnly)
-              return { ...p, optionalMinCount: nextK, specs: nextK > 0 ? natSpecsOnly : [] }
-            }
-            return p
+        const sideRollGoal = sliceGoalSpecBySide(rollGoal, vSide)
+        const splits = extractSideVeiledPoolSplits(sideRollGoal, vSide)
+        for (const split of splits) {
+          const svPoolEval = evaluateSameSideVeiledPoolChains({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            targetSide: vSide,
+            samePreSpecs: startRoute.preSatisfiedSpecs.filter((s) => s.affixType === vSide),
+            oppPreSpecs: startRoute.preSatisfiedAreFractured
+              ? startRoute.preSatisfiedSpecs.filter((s) => s.affixType !== vSide)
+              : [],
+            natGoalSpec: split.natGoalSpec,
+            veiledTargets: split.veiledTargets,
+            reqOpenTargetAfter: vSide === 'prefix' ? fm.reqOpenP : fm.reqOpenS,
+            reqOpenOppAfter: vSide === 'prefix' ? fm.reqOpenS : fm.reqOpenP,
+            priceMap,
+            baseCostOverrides: requestInput.baseCostOverrides || {},
+            displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+            signal,
+            stageCache,
+            stageKind: 'first-side',
+            topN: 3
           })
-          const natGoal = {
-            requiredSpecs: natReq,
-            pools: natPools,
-            allSpecs: getGoalSpecAllSpecs({ requiredSpecs: natReq, pools: natPools }),
-            sideRequiredSlots: computeGoalSpecSideRequiredSlots(natReq, natPools),
-            isPoolMode: natPools.some((p) => p.optionalMinCount > 0 && p.specs.length > p.optionalMinCount)
-          }
-          const natFeasible = natPools.every((p) => p.optionalMinCount <= new Set((p.specs || []).map((s) => s.groupId)).size)
-          if (natFeasible) {
-            const svPoolChains = evaluateSameSideVeiledPoolChains({
-              dataset,
-              base,
-              itemLevel,
-              variant: startRoute.variant,
-              targetSide: vSide,
-              samePreSpecs: startRoute.preSatisfiedSpecs.filter((s) => s.affixType === vSide),
-              natGoalSpec: natGoal,
-              veiledTargets: veiledPoolSpecs,
-              reqOpenTargetAfter: vSide === 'prefix' ? fm.reqOpenP : fm.reqOpenS,
-              reqOpenOppAfter: vSide === 'prefix' ? fm.reqOpenS : fm.reqOpenP,
-              priceMap,
-              signal,
-              stageCache
+          allUnpriced.push(...svPoolEval.unpriced)
+          for (const ch of svPoolEval.chains) {
+            const effRoute = ch.recombinatorMode
+              ? {
+                  ...startRoute,
+                  id: `var:recomb:${ch.recombinatorMode}:${startRoute.id}`,
+                  acquisitionMode: ch.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+                  label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+                  baseCostChaos: 0,
+                  stage0: null
+                }
+              : startRoute
+            pushPlan({
+              candidateId: `pool::${fm.id}::${effRoute.id}::${ch.id}`,
+              startRoute: effRoute,
+              finishPart,
+              stages: [...ch.stages, ...(fm.finishStage ? [fm.finishStage] : [])],
+              policy: ch.policy,
+              sideTag: '同侧匹配池隐匿'
             })
-            for (const ch of svPoolChains) {
-              pushPlan({
-                candidateId: `pool::${fm.id}::${startRoute.id}::${ch.id}`,
-                startRoute,
-                finishPart,
-                stages: [...ch.stages, ...(fm.finishStage ? [fm.finishStage] : [])],
-                policy: ch.policy,
-                sideTag: '同侧匹配池隐匿'
-              })
-            }
           }
         }
       }
@@ -6214,13 +6204,16 @@ async function optimizeFinishedEquipmentMatchPool({
       // Because prefix and suffix pools are strictly per-side, Stage 1 & Stage 2 are 100% decoupled!
       // ================================================================
       if (rollNeedP > 0 && rollNeedS > 0) {
+        const goalWithoutFixedBench = fm.benchSpecs.length
+          ? (reduceGoalSpecByAffixes(nonAspectGoal, fm.benchSpecs, dataset).remainingGoalSpec || nonAspectGoal)
+          : nonAspectGoal
         for (const firstSide of ['prefix', 'suffix']) {
           const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
           const firstGoal = sliceGoalSpecBySide(rollGoal, firstSide)
           const secondGoal = sliceGoalSpecBySide(rollGoal, secondSide)
           const firstPre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === firstSide)
           const secondPre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === secondSide)
-          const firstGoalAll = sliceGoalSpecBySide(nonAspectGoal, firstSide)
+          const firstGoalAll = sliceGoalSpecBySide(goalWithoutFixedBench, firstSide)
           const firstSlotCount = (firstGoal.sideRequiredSlots?.[firstSide] || 0) + firstPre.length
           const firstNonFracCount = (firstGoal.sideRequiredSlots?.[firstSide] || 0) + (startRoute.preSatisfiedAreFractured ? 0 : firstPre.length)
 
@@ -6302,8 +6295,54 @@ async function optimizeFinishedEquipmentMatchPool({
             }
           }
 
+          // Also allow Same-Side Natural Pool + Veiled Unveil as Stage 1 in Match-Pool Channel C!
+          // Supports BOTH pinned veiled required mods (e.g. 1 pinned veiled + 3选2 natural)
+          // AND unpinned veiled mods inside an optional pool (e.g. 4选3 pool with 1 veiled + 3 natural)
+          // head-to-head against pure-natural routes!
+          if (fm.mode !== 'opportunistic') {
+            const s1VeiledSplits = extractSideVeiledPoolSplits(firstGoal, firstSide)
+            for (const split of s1VeiledSplits) {
+              const svPoolS1 = evaluateSameSideVeiledPoolChains({
+                dataset,
+                base,
+                itemLevel,
+                variant: startRoute.variant,
+                targetSide: firstSide,
+                samePreSpecs: firstPre,
+                oppPreSpecs: startRoute.preSatisfiedAreFractured ? secondPre : [],
+                natGoalSpec: split.natGoalSpec,
+                veiledTargets: split.veiledTargets,
+                reqOpenTargetAfter: finishOpenFirst,
+                reqOpenOppAfter: s1ReqOpenSecond,
+                priceMap,
+                baseCostOverrides: requestInput.baseCostOverrides || {},
+                displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+                signal,
+                stageCache,
+                stageKind: 'first-side',
+                topN: 3
+              })
+              allUnpriced.push(...svPoolS1.unpriced)
+              for (const ch of svPoolS1.chains) {
+                s1Chains.push(ch)
+              }
+            }
+          }
+
           s1Chains.sort((a, b) => a.expectedChaos - b.expectedChaos)
-          for (const s1Chain of s1Chains.slice(0, 3)) {
+          const selectedS1Chains = []
+          const seenS1Ids = new Set()
+          for (const ch of s1Chains) {
+            if (selectedS1Chains.length >= 5) break
+            if (seenS1Ids.has(ch.id)) continue
+            seenS1Ids.add(ch.id)
+            selectedS1Chains.push(ch)
+          }
+          // Ensure cheapest veiled Stage 1 chain is also evaluated head-to-head if not already in top 5
+          const bestVeiledS1 = s1Chains.find((ch) => ch.policy?.kind === 'same-side-veiled' && !seenS1Ids.has(ch.id))
+          if (bestVeiledS1) selectedS1Chains.push(bestVeiledS1)
+
+          for (const s1Chain of selectedS1Chains) {
             const syntheticS1 = {
               ...s1Chain.stages[0],
               id: s1Chain.id,
@@ -6339,23 +6378,38 @@ async function optimizeFinishedEquipmentMatchPool({
 
             for (let cIdx = 0; cIdx < s2Combos.combinations.length; cIdx += 1) {
               const combo = s2Combos.combinations[cIdx]
+              // Preserve multi-step Stage 1 stages (e.g. natural prep + same-side veiled unveil) scaled by Stage 1 restart multiplier!
+              let finalStages = combo.stages
+              if (s1Chain.stages.length > 1 && combo.stages.length >= 2) {
+                const s1ScaledFactor = s1Chain.expectedChaos > 0
+                  ? (combo.stages[0].expectedChaos / s1Chain.expectedChaos)
+                  : 1
+                const scaledS1List = s1Chain.stages.map((st) => ({
+                  ...st,
+                  expectedAttempts: st.expectedAttempts * s1ScaledFactor,
+                  expectedChaos: st.expectedChaos * s1ScaledFactor,
+                  totalResources: scaleCosts(st.totalResources, s1ScaledFactor)
+                }))
+                finalStages = [...scaledS1List, ...combo.stages.slice(1)]
+              }
+
               const effRoute = s1Chain.recombinatorMode
                 ? {
                     ...startRoute,
                     id: `var:recomb:${s1Chain.recombinatorMode}:${startRoute.id}`,
                     acquisitionMode: s1Chain.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
-                    label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+                    label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
                     baseCostChaos: 0,
                     stage0: null
                   }
                 : startRoute
               let stagesOut
               if (fm.mode === 'opportunistic') {
-                const s2Raw = combo.stages[combo.stages.length - 1]
+                const s2Raw = finalStages[finalStages.length - 1]
                 const wrappedS2 = wrapOppBenchStage(s2Raw, secOppBench)
-                stagesOut = [...combo.stages.slice(0, -1), ...wrappedS2]
+                stagesOut = [...finalStages.slice(0, -1), ...wrappedS2]
               } else {
-                stagesOut = [...combo.stages, ...(fm.finishStage ? [fm.finishStage] : [])]
+                stagesOut = [...finalStages, ...(fm.finishStage ? [fm.finishStage] : [])]
               }
               pushPlan({
                 candidateId: `pool::${fm.id}::${effRoute.id}::${firstSide}::${s1Chain.id}::c${cIdx}`,
@@ -6363,7 +6417,7 @@ async function optimizeFinishedEquipmentMatchPool({
                 finishPart: { ...finishPart, opportunisticBenchSpecs: secOppBench },
                 stages: stagesOut,
                 policy: combo.policy,
-                sideTag: `${firstSide === 'prefix' ? '先做前缀' : '先做后缀'}${fm.mode === 'opportunistic' ? ' · 动态工艺' : ''}`
+                sideTag: `${firstSide === 'prefix' ? '先做前缀' : '先做后缀'}${s1Chain.policy?.kind === 'same-side-veiled' ? ' · 同侧隐匿' : ''}${fm.mode === 'opportunistic' ? ' · 动态工艺' : ''}`
               })
             }
           }
@@ -6446,7 +6500,116 @@ async function optimizeFinishedEquipmentMatchPool({
 }
 
 /**
- * Same-side natural pool + multi-target veiled pool unveil chain (e.g. prep 1-2 natural pool mods -> lock -> Veiled Chaos + optimal bench block -> 3-choice unveil matching ANY veiled pool mod!).
+ * Extracts valid `(natGoalSpec, veiledTargets)` splits for a single-side `goalSpec` containing veiled mods
+ * (either 1 pinned veiled mod in `requiredSpecs` OR >= 1 unpinned veiled mod inside an active pool).
+ */
+function extractSideVeiledPoolSplits(sideGoalSpec, targetSide) {
+  if (!sideGoalSpec) return []
+  const reqOnSide = (sideGoalSpec.requiredSpecs || []).filter((s) => s.affixType === targetSide)
+  const poolsOnSide = (sideGoalSpec.pools || []).filter((p) => p.side === targetSide)
+  const reqVeiledList = reqOnSide.filter((s) => s.hasVeiledUnveil)
+  if (reqVeiledList.length > 1) return []
+
+  const buildCollapsedNatGoal = (baseReq, rawPools) => {
+    const natReq = [...baseReq]
+    const reqGids = new Set(natReq.map((s) => s.groupId))
+    const natPools = rawPools.map((p) => {
+      const kept = (p.specs || []).filter((s) => !reqGids.has(s.groupId))
+      const uniq = [...new Set(kept.map((s) => s.groupId))]
+      return {
+        ...p,
+        specs: p.optionalMinCount > 0 ? kept : [],
+        uniqueGroupIds: p.optionalMinCount > 0 ? uniq : []
+      }
+    })
+    for (const p of natPools) {
+      if (p.optionalMinCount > p.uniqueGroupIds.length) return null
+    }
+    // Collapse any resulting full single-candidate-per-group natural pool into `natReq`
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const p of natPools) {
+        if (p.optionalMinCount <= 0) continue
+        if (p.uniqueGroupIds.length !== p.optionalMinCount || p.specs.length !== p.optionalMinCount) continue
+        if (p.specs.some((s) => reqGids.has(s.groupId))) continue
+        for (const sp of p.specs) {
+          natReq.push(sp)
+          reqGids.add(sp.groupId)
+        }
+        p.optionalMinCount = 0
+        p.specs = []
+        p.uniqueGroupIds = []
+        changed = true
+      }
+      if (changed) {
+        for (const other of natPools) {
+          if (other.optionalMinCount <= 0) continue
+          other.specs = other.specs.filter((s) => !reqGids.has(s.groupId))
+          other.uniqueGroupIds = [...new Set(other.specs.map((s) => s.groupId))]
+          if (other.optionalMinCount > other.uniqueGroupIds.length) return null
+        }
+      }
+    }
+    return {
+      requiredSpecs: natReq,
+      pools: natPools,
+      allSpecs: getGoalSpecAllSpecs({ requiredSpecs: natReq, pools: natPools }),
+      sideRequiredSlots: computeGoalSpecSideRequiredSlots(natReq, natPools),
+      isPoolMode: natPools.some((p) => p.optionalMinCount > 0 && p.specs.length > p.optionalMinCount)
+    }
+  }
+
+  const splits = []
+  if (reqVeiledList.length === 1) {
+    const reqVeiled = reqVeiledList[0]
+    const baseNatReq = reqOnSide.filter((s) => s !== reqVeiled)
+    if (baseNatReq.some((s) => s.isVeiledOnly || s.isDropOnly || s.isAspect)) return []
+    const veiledGids = new Set([reqVeiled.groupId])
+    const cleanedPools = poolsOnSide.map((p) => {
+      const natSpecs = (p.specs || []).filter((s) => !veiledGids.has(s.groupId) && !s.isVeiledOnly && !s.isDropOnly && !s.isAspect)
+      return {
+        ...p,
+        specs: p.optionalMinCount > 0 ? natSpecs : [],
+        uniqueGroupIds: p.optionalMinCount > 0 ? [...new Set(natSpecs.map((s) => s.groupId))] : []
+      }
+    })
+    const natGoalSpec = buildCollapsedNatGoal(baseNatReq, cleanedPools)
+    if (natGoalSpec) {
+      splits.push({ natGoalSpec, veiledTargets: [reqVeiled] })
+    }
+    return splits
+  }
+
+  // No pinned veiled mod -> check optional pools containing veiled mods
+  if (reqOnSide.some((s) => s.isVeiledOnly || s.isDropOnly || s.isAspect)) return []
+  for (const targetPool of poolsOnSide) {
+    if (targetPool.optionalMinCount < 1) continue
+    const veiledTargets = (targetPool.specs || []).filter((s) => s.hasVeiledUnveil)
+    if (!veiledTargets.length) continue
+    const veiledGids = new Set(veiledTargets.map((s) => s.groupId))
+    const cleanedPools = poolsOnSide.map((p) => {
+      const nextK = p === targetPool ? Math.max(0, p.optionalMinCount - 1) : p.optionalMinCount
+      const natSpecs = (p.specs || []).filter((s) => !veiledGids.has(s.groupId) && !s.isVeiledOnly && !s.isDropOnly && !s.isAspect)
+      return {
+        ...p,
+        optionalMinCount: nextK,
+        specs: nextK > 0 ? natSpecs : [],
+        uniqueGroupIds: nextK > 0 ? [...new Set(natSpecs.map((s) => s.groupId))] : []
+      }
+    })
+    const natGoalSpec = buildCollapsedNatGoal(reqOnSide, cleanedPools)
+    if (natGoalSpec) {
+      splits.push({ natGoalSpec, veiledTargets })
+    }
+  }
+  return splits
+}
+
+/**
+ * Same-side natural pool + multi-target veiled pool unveil chain (`same-side-veiled` for Match-Pool mode).
+ * Full parity with classic `evaluateSameSideVeiledChains`: supports `oppPreSpecs`, Recombinator natural prep,
+ * Eldritch target rescue, regular annulment unbrick, exact `hitSlotDist`, and seamless Channel C Stage 2 chaining!
  */
 function evaluateSameSideVeiledPoolChains({
   dataset,
@@ -6455,36 +6618,55 @@ function evaluateSameSideVeiledPoolChains({
   variant,
   targetSide,
   samePreSpecs = [],
+  oppPreSpecs = [],
   natGoalSpec,
   veiledTargets = [],
   reqOpenTargetAfter = 0,
   reqOpenOppAfter = 0,
   priceMap,
+  baseCostOverrides = {},
+  displayOverrides = null,
   signal,
-  stageCache
+  stageCache,
+  stageKind = 'first-side',
+  topN = 3
 }) {
-  if (!veiledTargets.length) return []
+  if (!veiledTargets.length) return { chains: [], unpriced: [] }
   const oppSide = targetSide === 'prefix' ? 'suffix' : 'prefix'
   const targetLabel = targetSide === 'prefix' ? '前缀' : '后缀'
+  const oppLabel = oppSide === 'prefix' ? '前缀' : '后缀'
   const maxTarget = base.maxAffixes[targetSide]
   const maxOpp = base.maxAffixes[oppSide]
   const kNatRem = natGoalSpec?.sideRequiredSlots?.[targetSide] || 0
   const kNat = samePreSpecs.length + kNatRem
-  if (kNat + 1 + reqOpenTargetAfter > maxTarget) return []
+  const kNatNonFrac = kNatRem
+  const oppFracCount = oppPreSpecs.length
+  if (kNat + 1 + reqOpenTargetAfter > maxTarget) return { chains: [], unpriced: [] }
+  if (oppFracCount + reqOpenOppAfter > maxOpp) return { chains: [], unpriced: [] }
+  if (kNatNonFrac > 0 && oppFracCount >= maxOpp) return { chains: [], unpriced: [] }
 
   const vcPrice = resolveUnitChaos('currency:veiled-chaos-orb', '加密混沌石', priceMap)
-  if (!vcPrice.valid) return []
+  if (!vcPrice.valid) {
+    return {
+      chains: [],
+      unpriced: [{
+        candidateId: `same-side-veiled-pool:${targetSide}`,
+        name: `同侧匹配池隐匿揭露（${veiledTargets.map((s) => s.name).join(' / ')}）`,
+        missingPrices: [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石' }]
+      }]
+    }
+  }
 
   let lockMetaId = null
   let lockKind = 'none'
   let lockLabel = '无需锁词'
   let lockCosts = []
   if (kNat > 0) {
-    if (kNatRem === 0) {
+    if (kNatNonFrac === 0) {
       lockKind = 'fractured-only'
       lockLabel = '破裂词缀自带免疫保护（0 锁费）'
     } else {
-      if (!baseSupportsBenchCrafts(base)) return []
+      if (!baseSupportsBenchCrafts(base)) return { chains: [], unpriced: [] }
       lockKind = 'bench-lock'
       if (kNat <= 1) {
         lockMetaId = targetSide === 'prefix' ? 'lock-1-prefix' : 'lock-1-suffix'
@@ -6493,19 +6675,41 @@ function evaluateSameSideVeiledPoolChains({
         lockMetaId = targetSide === 'prefix' ? 'lock-2-prefixes' : 'lock-2-suffixes'
         lockLabel = targetSide === 'prefix' ? '2 个前缀不能改变 (2D)' : '2 个后缀不能改变 (2D)'
       } else {
-        return []
+        return { chains: [], unpriced: [] }
       }
       lockCosts = resolve330MetaCraftCost(lockMetaId, base)
-      if (!priceCostList(lockCosts, priceMap).valid) return []
+      const pricedLock = priceCostList(lockCosts, priceMap)
+      if (!pricedLock.valid) {
+        return {
+          chains: [],
+          unpriced: [{
+            candidateId: `same-side-veiled-pool:${targetSide}:${lockMetaId}`,
+            name: `${lockLabel} + 加密混沌石`,
+            missingPrices: pricedLock.missing
+          }]
+        }
+      }
     }
   }
 
   const stateWithVeil = createBaseState(variant, dataset)
   stateWithVeil.rarity = 'rare'
-  for (const sp of samePreSpecs) {
-    stateWithVeil[targetSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(sp, { fractured: true }))
+  const sideKey = targetSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const addUniqueToSide = (sp, fractured = false) => {
+    if (!stateWithVeil[sideKey].some((a) => a.groupId === sp.groupId)) {
+      stateWithVeil[sideKey].push(makeSyntheticAffixFromSpec(sp, { fractured }))
+    }
   }
-  stateWithVeil[targetSide === 'prefix' ? 'prefixes' : 'suffixes'].push({
+  for (const sp of samePreSpecs) addUniqueToSide(sp, true)
+  for (const sp of natGoalSpec?.requiredSpecs || []) {
+    if (stateWithVeil[sideKey].length < kNat) addUniqueToSide(sp, false)
+  }
+  for (const pool of natGoalSpec?.pools || []) {
+    for (const sp of pool.specs || []) {
+      if (stateWithVeil[sideKey].length < kNat) addUniqueToSide(sp, false)
+    }
+  }
+  stateWithVeil[sideKey].push({
     goalId: `veiled-pending:${targetSide}`,
     modifierId: `veiled-pending:${targetSide}`,
     tierId: `veiled-pending:${targetSide}`,
@@ -6514,6 +6718,10 @@ function evaluateSameSideVeiledPoolChains({
     source: 'veiled-pending',
     veiled: true
   })
+  const natPoolAllGroups = new Set([
+    ...samePreSpecs.map((s) => s.groupId),
+    ...getGoalSpecAllSpecs(natGoalSpec).map((s) => s.groupId)
+  ])
   const unveilOpt = findOptimalBenchBlockForUnveil(
     dataset,
     base,
@@ -6522,9 +6730,10 @@ function evaluateSameSideVeiledPoolChains({
     stateWithVeil,
     targetSide,
     veiledTargets,
-    priceMap
+    priceMap,
+    natPoolAllGroups
   )
-  if (!(unveilOpt.unblockedProbability > 0) && !(unveilOpt.probability > 0)) return []
+  if (!(unveilOpt.unblockedProbability > 0) && !(unveilOpt.probability > 0)) return { chains: [], unpriced: [] }
 
   const sources = ['natural', ...(variant?.influences ?? [])]
   const emptyPool = eligibleModifierTiers(dataset, base, itemLevel, variant, { prefixes: [], suffixes: [] }, { sources })
@@ -6558,111 +6767,270 @@ function evaluateSameSideVeiledPoolChains({
     return out
   }
 
-  const distOnTarget = expandDist(kNat + 1, 0)
-  const distOnOpp = expandDist(kNat, 1)
+  const distOnTarget = expandDist(kNat + 1, oppFracCount)
+  const distOnOpp = oppFracCount < maxOpp ? expandDist(kNat, oppFracCount + 1) : new Map()
+  const pLandTarget = oppFracCount < maxOpp ? 0.5 : 1
+  const pLandOpp = 1 - pLandTarget
+
   const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
   const alchP = resolveUnitChaos('currency:alchemy', '点金石', priceMap)
+  const annulP = resolveUnitChaos('currency:annulment', '剥离石', priceMap)
   const supportsEld = baseSupportsEldritch(base, variant)
   const eldAnnulP = supportsEld ? resolveUnitChaos('currency:eldritch-annulment', '古灵无效石', priceMap) : { valid: false }
+  const targetDomOrb = targetSide === 'prefix'
+    ? { id: 'currency:lesser-eldritch-ember', name: '次级古灵余烬' }
+    : { id: 'currency:lesser-eldritch-ichor', name: '次级古灵溶液' }
   const oppDomOrb = oppSide === 'prefix'
     ? { id: 'currency:lesser-eldritch-ember', name: '次级古灵余烬' }
     : { id: 'currency:lesser-eldritch-ichor', name: '次级古灵溶液' }
+  const targetDomP = supportsEld ? resolveUnitChaos(targetDomOrb.id, targetDomOrb.name, priceMap) : { valid: false }
   const oppDomP = supportsEld ? resolveUnitChaos(oppDomOrb.id, oppDomOrb.name, priceMap) : { valid: false }
   const canUseEldOppUnbrick = Boolean(supportsEld && eldAnnulP.valid && oppDomP.valid)
+  const canUseEldTargetRescue = Boolean(supportsEld && eldAnnulP.valid && targetDomP.valid)
 
-  const prepStages = []
+  const natHasPools = hasActiveOptionalPools(natGoalSpec)
+  const prepCandidates = []
   if (kNatRem === 0) {
-    prepStages.push(null)
+    prepCandidates.push({ prepStage: null, recombinatorMode: null })
   } else {
     const prepReqOpenT = maxTarget - kNat
-    const prepReqOpenO = kNatRem > 0 ? 1 : 0
+    const prepReqOpenO = kNatNonFrac > 0 ? 1 : 0
     const prepEval = generateExactRollStageCandidates({
       dataset,
       base,
       itemLevel,
       variant,
-      preSatisfiedSpecs: samePreSpecs,
+      preSatisfiedSpecs: [...samePreSpecs, ...oppPreSpecs],
       targetSpecs: getGoalSpecAllSpecs(natGoalSpec),
-      goalSpec: hasActiveOptionalPools(natGoalSpec) ? natGoalSpec : null,
+      goalSpec: natHasPools ? natGoalSpec : null,
       reqOpenP: targetSide === 'prefix' ? prepReqOpenT : prepReqOpenO,
       reqOpenS: targetSide === 'suffix' ? prepReqOpenT : prepReqOpenO,
       priceMap,
       signal,
       stageCache,
       stageTitle: `第一侧（${targetLabel}）自然池前置成型`,
-      stageKind: 'first-side',
-      topN: 2
+      stageKind,
+      topN: 3
     })
-    for (const st of prepEval.validStages) if (st) prepStages.push(st)
+    for (const st of prepEval.validStages) {
+      if (st) prepCandidates.push({ prepStage: st, recombinatorMode: null })
+    }
+
+    if (
+      samePreSpecs.length === 0
+      && oppPreSpecs.length === 0
+      && kNatRem >= 2
+      && (variant.kind === 'normal' || (variant.kind === 'influenced' && (variant.influences?.length || 0) === 1))
+    ) {
+      const recombPrep = generateRecombinatorStageCandidates({
+        dataset,
+        base,
+        itemLevel,
+        variant,
+        targetSpecs: getGoalSpecAllSpecs(natGoalSpec),
+        goalSpec: natHasPools ? natGoalSpec : null,
+        reqOpenP: targetSide === 'prefix' ? prepReqOpenT : prepReqOpenO,
+        reqOpenS: targetSide === 'suffix' ? prepReqOpenT : prepReqOpenO,
+        priceMap,
+        baseCostOverrides,
+        displayOverrides,
+        stageTitle: `第一侧（${targetLabel}）重铸台合出自然池词缀`,
+        stageKind,
+        stageCache,
+        topN: 2
+      })
+      for (const st of recombPrep) {
+        if (st) prepCandidates.push({ prepStage: st, recombinatorMode: st.recombinatorMode || null })
+      }
+    }
   }
 
+  // Full natural goal for MC execution (includes `samePreSpecs` so `kNat` & `kNatNonFrac` are 100% exact!)
+  const natReqWithPre = [...samePreSpecs, ...(natGoalSpec?.requiredSpecs || [])]
+  const natGoalForPolicy = natHasPools
+    ? {
+        requiredSpecs: natReqWithPre,
+        pools: natGoalSpec.pools,
+        allSpecs: getGoalSpecAllSpecs({ requiredSpecs: natReqWithPre, pools: natGoalSpec.pools }),
+        sideRequiredSlots: computeGoalSpecSideRequiredSlots(natReqWithPre, natGoalSpec.pools),
+        isPoolMode: true
+      }
+    : null
+
   const veiledNames = veiledTargets.map((s) => s.name).join(' / ')
+  const isMultiVeiled = veiledTargets.length > 1
   const chains = []
-  for (const prepStage of prepStages) {
+  for (const { prepStage, recombinatorMode } of prepCandidates) {
     const step1Chaos = prepStage ? prepStage.expectedChaos : 0
     const step1Res = prepStage ? prepStage.totalResources : []
+    const needsAltResetScour = Boolean(
+      prepStage?.policy?.kind === 'alt-aug-regal'
+      || (prepStage?.policy?.kind === 'joint-roll' && prepStage.policy.rollKind === 'alchemy-scour')
+    )
+    const step1ResetChaos = needsAltResetScour && scourP.valid ? scourP.unitChaos : 0
+    const initAlchRes = (!prepStage && variant.kind !== 'fractured' && alchP.valid)
+      ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }]
+      : []
+
+    const pTargetRescue = kNatNonFrac > 0 ? (1 / (kNatNonFrac + 1)) : 0
+    const useEldTargetRescue = Boolean(
+      kNatNonFrac > 0
+      && canUseEldTargetRescue
+      && (eldAnnulP.unitChaos + targetDomP.unitChaos) < pTargetRescue * (step1Chaos + step1ResetChaos)
+    )
+
     let pSuccess = 0
     let pRestart = 0
     let pBlockApplied = 0
     let expOppEldAnnul = 0
+    let expTargetEldAnnul = 0
+    let expRegAnnul = 0
     let expOppDomOrbs = 0
+    let expTargetDomOrbs = 0
+    const successSlotWeights = new Map()
 
+    const addSuccessSlot = (cT, cO, prob) => {
+      if (!(prob > 0)) return
+      const key = `${cT}:${cO}`
+      successSlotWeights.set(key, (successSlotWeights.get(key) || 0) + prob)
+    }
+
+    // Branch 1: Veiled mod lands on targetSide!
     for (const [key, rawProb] of distOnTarget.entries()) {
       const [cT, cO] = key.split(':').map(Number)
-      const pBranch = 0.5 * rawProb
+      const pBranch = pLandTarget * rawProb
       const canBlock = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
       const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
       if (canBlock) pBlockApplied += pBranch
       const pHit = pBranch * pUnveil
       const pMiss = pBranch * (1 - pUnveil)
-      if ((maxTarget - cT) >= reqOpenTargetAfter && (maxOpp - cO) >= reqOpenOppAfter) {
+
+      const openT = maxTarget - cT
+      const openO = maxOpp - cO
+      const oppMutableCount = Math.max(0, cO - oppFracCount)
+      if (openT >= reqOpenTargetAfter && openO >= reqOpenOppAfter) {
         pSuccess += pHit
-      } else if ((maxTarget - cT) >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && canUseEldOppUnbrick) {
-        pSuccess += pHit
-        expOppEldAnnul += pHit
-        expOppDomOrbs += pHit
-      } else if (kNatRem > 0) {
+        addSuccessSlot(cT, cO, pHit)
+      } else if (openT >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && oppMutableCount > 0) {
+        if (canUseEldOppUnbrick) {
+          pSuccess += pHit
+          expOppEldAnnul += pHit
+          expOppDomOrbs += pHit
+          addSuccessSlot(cT, cO - 1, pHit)
+        } else if (annulP.valid) {
+          const totalMutable = oppMutableCount + kNatNonFrac + 1
+          const rOk = oppMutableCount / totalMutable
+          pSuccess += pHit * rOk
+          expRegAnnul += pHit
+          addSuccessSlot(cT, cO - 1, pHit * rOk)
+          if (kNatNonFrac > 0) pRestart += pHit * (1 - rOk)
+        } else if (kNatNonFrac > 0) {
+          pRestart += pHit
+        }
+      } else if (kNatNonFrac > 0) {
         pRestart += pHit
       }
-      if (kNatRem > 0) pRestart += pMiss
+
+      if (kNatNonFrac === 0) {
+        // directly continue
+      } else if (useEldTargetRescue && cT === kNat + 1) {
+        expTargetEldAnnul += pMiss
+        expTargetDomOrbs += pMiss
+        const pKeep = pMiss * pTargetRescue
+        const pLost = pMiss * (1 - pTargetRescue)
+        if (cO >= maxOpp) {
+          if (canUseEldOppUnbrick && oppMutableCount > 0) {
+            expOppEldAnnul += pKeep
+            expOppDomOrbs += pKeep
+          } else {
+            pRestart += pKeep
+          }
+        }
+        pRestart += pLost
+      } else {
+        pRestart += pMiss
+      }
     }
 
+    // Branch 2: Veiled mod lands on oppSide!
     for (const [key, rawProb] of distOnOpp.entries()) {
       const [cT, cO] = key.split(':').map(Number)
-      const pBranch = 0.5 * rawProb
-      if (kNatRem === 0) continue
-      if (cT > kNat) {
-        pRestart += pBranch
-      } else if (cO >= maxOpp) {
-        if (canUseEldOppUnbrick) {
+      const pBranch = pLandOpp * rawProb
+      const oppMutableCount = Math.max(0, cO - oppFracCount)
+      if (kNatNonFrac === 0) continue
+
+      if (cT === kNat) {
+        if (cO < maxOpp) {
+          // directly continue
+        } else if (canUseEldOppUnbrick && oppMutableCount > 0) {
           expOppEldAnnul += pBranch
           expOppDomOrbs += pBranch
+        } else if (annulP.valid && oppMutableCount > 0) {
+          const totalMutable = oppMutableCount + kNatNonFrac
+          const qOk = oppMutableCount / totalMutable
+          expRegAnnul += pBranch
+          pRestart += pBranch * (1 - qOk)
         } else {
           pRestart += pBranch
         }
+      } else if (useEldTargetRescue && cT === kNat + 1) {
+        expTargetEldAnnul += pBranch
+        expTargetDomOrbs += pBranch
+        const pKeep = pBranch * pTargetRescue
+        const pLost = pBranch * (1 - pTargetRescue)
+        if (cO >= maxOpp) {
+          if (canUseEldOppUnbrick && oppMutableCount > 0) {
+            expOppEldAnnul += pKeep
+            expOppDomOrbs += pKeep
+          } else {
+            pRestart += pKeep
+          }
+        }
+        pRestart += pLost
+      } else {
+        pRestart += pBranch
       }
     }
 
     if (!(pSuccess > 1e-6)) continue
     const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
     const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
-    const perRoundRes = sumCosts([
+    const perRoundBaseRes = sumCosts([
       lockCosts,
       [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
       pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
-      pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : [],
-      expOppEldAnnul > 0 ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul }] : [],
-      expOppDomOrbs > 0 ? [{ resourceId: oppDomOrb.id, resourceName: oppDomOrb.name, amount: expOppDomOrbs }] : []
+      pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : []
     ])
-    const pricedRound = priceCostList(perRoundRes, priceMap)
+    const perRoundExtraRes = sumCosts([
+      (expOppEldAnnul + expTargetEldAnnul) > 0
+        ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul + expTargetEldAnnul }]
+        : [],
+      expRegAnnul > 0
+        ? [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: expRegAnnul }]
+        : [],
+      expOppDomOrbs > 0
+        ? [{ resourceId: oppDomOrb.id, resourceName: oppDomOrb.name, amount: expOppDomOrbs }]
+        : [],
+      expTargetDomOrbs > 0
+        ? [{ resourceId: targetDomOrb.id, resourceName: targetDomOrb.name, amount: expTargetDomOrbs }]
+        : []
+    ])
+    const perRoundTotalRes = sumCosts([perRoundBaseRes, perRoundExtraRes])
+    const pricedRound = priceCostList(perRoundTotalRes, priceMap)
     if (!pricedRound.valid) continue
 
     const expectedRounds = 1 / pSuccess
-    const multStep1 = 1 + (pRestart / pSuccess)
-    const initAlchRes = (!prepStage && variant.kind !== 'fractured' && alchP.valid)
-      ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }]
+    const expectedRestarts = pRestart / pSuccess
+    const multStep1 = 1 + expectedRestarts
+    const resetScourRes = (needsAltResetScour && expectedRestarts > 0 && scourP.valid)
+      ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedRestarts }]
       : []
-    const veiledStageRes = sumCosts([initAlchRes, scaleCosts(perRoundRes, expectedRounds)])
+
+    const veiledStageRes = sumCosts([
+      initAlchRes,
+      scaleCosts(perRoundTotalRes, expectedRounds),
+      resetScourRes
+    ])
     const pricedVeiled = priceCostList(veiledStageRes, priceMap)
     if (!pricedVeiled.valid) continue
 
@@ -6671,35 +7039,70 @@ function evaluateSameSideVeiledPoolChains({
           ...prepStage,
           expectedAttempts: prepStage.expectedAttempts * multStep1,
           expectedChaos: step1Chaos * multStep1,
+          p50Chaos: prepStage.p50Chaos,
+          p90Chaos: prepStage.p90Chaos * Math.max(1, multStep1),
           totalResources: scaleCosts(step1Res, multStep1)
         }
       : null
     const veiledStage = {
       valid: true,
-      stageKind: 'first-side',
-      title: `同侧（${targetLabel}）匹配池多目标隐匿揭露`,
-      methodLabel: `${kNat > 0 && lockKind === 'bench-lock' ? `${lockLabel} → ` : ''}加密混沌石${pBlockApplied > 0 ? ' → 工艺阻塞揭露' : '多目标三选一揭露'}`,
-      actionSummary: `${kNat > 0 && lockKind === 'bench-lock' ? `附魔【${lockLabel}】保护前置自然词缀后` : ''}点【加密混沌石】${pBlockApplied > 0 && unveilOpt.blockCraft ? `，有空位时工艺【${unveilOpt.blockCraft.text}】挡词后` : ''}三选一揭露，任中【${veiledNames}】其一即停（综合单轮命中率 ${(pSuccess * 100).toFixed(1)}%）`,
-      blockingTip: unveilOpt.blockingTip || '挡词工艺已自动避开匹配池内全部隐匿候选词缀组',
-      successCondition: `三选一揭露任中【${veiledNames}】其一即停`,
-      failureFallback: kNatRem === 0 ? '未命中继续点加密混沌石' : '未污染自然词时续锁重敲，污染则回退重做前置',
+      stageKind,
+      title: kNat > 0
+        ? `第一侧（${targetLabel}）${lockKind === 'bench-lock' ? '锁侧 + ' : ''}加密混沌石揭露「${veiledNames}」`
+        : `第一侧（${targetLabel}）加密混沌石揭露「${veiledNames}」`,
+      methodLabel: `${kNat > 0 && lockKind === 'bench-lock' ? `${lockLabel} → ` : ''}加密混沌石${pBlockApplied > 0 ? ' → 工艺阻塞揭露' : '三选一揭露'}${useEldTargetRescue ? ' + 古灵无效石救回' : ''}`,
+      actionSummary: `${kNat > 0 ? `保持${targetLabel}恰好为已做好的 ${kNat} 条自然词缀（无同侧杂词），${lockKind === 'bench-lock' ? `附魔【${lockLabel}】保护${targetLabel}，` : ''}` : ''}点【加密混沌石】（50% 隐匿词缀落${targetLabel}）${pBlockApplied > 0 && unveilOpt.blockCraft ? `，有空位时先工艺【${unveilOpt.blockCraft.text}】挡词后` : ''}三选一揭露${isMultiVeiled ? `，任中【${veiledNames}】其一即停` : `「${veiledNames}」`}（单轮综合命中率 ${(pSuccess * 100).toFixed(1)}%）`,
+      blockingTip: pBlockApplied > 0 && unveilOpt.blockingTip
+        ? unveilOpt.blockingTip
+        : (useEldTargetRescue
+            ? `若落${targetLabel}揭露未中或被塞入 1 条杂词，用【古灵无效石】定向剥${targetLabel}以 ${(pTargetRescue * 100).toFixed(0)}% 概率保住前置自然词缀`
+            : `若落${oppLabel}且未污染${targetLabel}可直接续锁重敲（0 损毁）；若污染${targetLabel}或揭露未中则回退重做前置自然词缀（已精确计入 ×${multStep1.toFixed(2)} 重启期望）`),
+      successCondition: isMultiVeiled
+        ? `在${targetLabel}集齐自然池词缀并三选一揭露任中【${veiledNames}】其一即停`
+        : `在${targetLabel}集齐自然池词缀与隐匿「${veiledNames}」`,
+      failureFallback: kNatNonFrac === 0
+        ? '未命中继续使用【加密混沌石】直至揭露命中'
+        : (useEldTargetRescue
+            ? `落${oppLabel}未污染${targetLabel}时直接继续锁侧加密（满${oppLabel}用古灵无效石无损清位）；落${targetLabel}揭露歪或塞杂词时用古灵无效石尝试救回，剥歪则重做前置步骤`
+            : `落${oppLabel}未污染${targetLabel}时直接继续锁侧加密（满${oppLabel}用${canUseEldOppUnbrick ? '古灵无效石无损清位' : '剥离石腾位'}）；若污染${targetLabel}或揭露歪则重做前置步骤`),
       hitProbability: pSuccess,
       expectedAttempts: expectedRounds,
       expectedChaos: pricedVeiled.totalChaos,
       p50Chaos: geometricQuantileAttempts(pSuccess, 0.5) * pricedRound.totalChaos,
       p90Chaos: geometricQuantileAttempts(pSuccess, 0.9) * pricedRound.totalChaos,
-      attemptCosts: perRoundRes,
+      attemptCosts: perRoundBaseRes,
       totalResources: veiledStageRes
     }
+
+    const totalSlotW = [...successSlotWeights.values()].reduce((s, v) => s + v, 0) || 1
+    const hitSlotDist = [...successSlotWeights.entries()].map(([key, w]) => {
+      const [cT, cO] = key.split(':').map(Number)
+      return {
+        p: targetSide === 'prefix' ? cT : cO,
+        s: targetSide === 'suffix' ? cT : cO,
+        prob: w,
+        condProb: w / totalSlotW
+      }
+    })
+
+    const stages = scaledPrep ? [scaledPrep, veiledStage] : [veiledStage]
+    const expectedChaos = stages.reduce((s, st) => s + st.expectedChaos, 0)
+    const totalResources = sumCosts(stages.map((st) => st.totalResources ?? []))
+
     chains.push({
       id: `sv-pool:${targetSide}:${prepStage?.id || 'direct'}`,
-      totalChaos: step1Chaos * multStep1 + pricedVeiled.totalChaos,
-      stages: scaledPrep ? [scaledPrep, veiledStage] : [veiledStage],
+      totalChaos: expectedChaos,
+      expectedChaos,
+      totalResources,
+      hitSlotDist,
+      isExactCleanSide: kNat + 1 === maxTarget,
+      recombinatorMode,
+      stages,
       policy: {
         kind: 'same-side-veiled',
         targetSide,
-        natTargets: [...samePreSpecs, ...(natGoalSpec?.requiredSpecs || [])],
-        ...(hasActiveOptionalPools(natGoalSpec) ? { natGoalSpec } : {}),
+        natTargets: natReqWithPre,
+        ...(natGoalForPolicy ? { natGoalSpec: natGoalForPolicy } : {}),
         veiledTarget: veiledTargets.length === 1 ? veiledTargets[0] : veiledTargets,
         prepPolicy: prepStage?.policy || null,
         lockKind,
@@ -6708,12 +7111,12 @@ function evaluateSameSideVeiledPoolChains({
         reqOpenTargetAfter,
         reqOpenOppAfter,
         useEldritchOppUnbrick: canUseEldOppUnbrick,
-        useEldritchTargetRescue: false
+        useEldritchTargetRescue: useEldTargetRescue
       }
     })
   }
-  chains.sort((a, b) => a.totalChaos - b.totalChaos)
-  return chains.slice(0, 2)
+  chains.sort((a, b) => a.expectedChaos - b.expectedChaos)
+  return { chains: chains.slice(0, topN), unpriced: [] }
 }
 
 /**
@@ -6743,6 +7146,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
 
   // Match-Pool Mode Detection & Unified `normalizeGoalSpec` Entry!
   const hasTargetPoolsPayload = Array.isArray(requestInput.targetPools) && requestInput.targetPools.length > 0
+  let collapsedRequiredSpecs = null
   if (hasTargetPoolsPayload) {
     const normalized = normalizeGoalSpec(requestInput, dataset, { base, itemLevel, priceMap, hasActiveEldritch })
     const allErrors = [...errors, ...(normalized.errors || [])]
@@ -6813,6 +7217,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
         dcRate
       })
     }
+    // All full single-candidate pools collapsed to pure `requiredSpecs` -> seamlessly run full classic solver!
+    collapsedRequiredSpecs = normalized.goalSpec.requiredSpecs
   }
 
   const rawTargets = Array.isArray(requestInput.explicitTargets)
@@ -6820,7 +7226,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     : (Array.isArray(requestInput.targets) ? requestInput.targets : [])
   const activeRawTargets = rawTargets.filter((t) => t && t.enabled !== false)
 
-  if (!activeRawTargets.length && !hasActiveEldritch) {
+  if ((!collapsedRequiredSpecs ? !activeRawTargets.length : !collapsedRequiredSpecs.length) && !hasActiveEldritch) {
     errors.push({ code: 'targets_empty', message: '请至少勾选一条显式目标词缀或古灵基底隐式' })
   }
 
@@ -6829,50 +7235,58 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
   let prefixCount = 0
   let suffixCount = 0
 
-  activeRawTargets.forEach((rawTarget, index) => {
-    const spec = resolveExplicitTargetSpec(dataset, base, itemLevel, rawTarget, priceMap)
-    if (!spec) {
-      errors.push({ code: 'modifier_missing', targetIndex: index, message: `目标词缀 ${rawTarget.name || rawTarget.goalId || index + 1} 在数据集中不存在` })
-      return
+  if (collapsedRequiredSpecs) {
+    for (const spec of collapsedRequiredSpecs) {
+      if (spec.affixType === 'prefix') prefixCount += 1
+      else suffixCount += 1
+      explicitSpecs.push(spec)
     }
-    if (groupSeen.has(spec.groupId) && groupSeen.get(spec.groupId) !== spec.goalId) {
-      errors.push({ code: 'mod_group_conflict', targetIndex: index, message: `「${spec.name}」与另一条已选目标词缀属于互斥词缀组 ${spec.groupId}` })
-    }
-    groupSeen.set(spec.groupId, spec.goalId)
-    if (spec.affixType === 'prefix') prefixCount += 1
-    else suffixCount += 1
-
-    // P1-1 FIX: Check whether target tier is legally obtainable at `itemLevel`
-    // (Natural/influence/veiled/delve tier <= itemLevel, OR matching low-ilvl essence, OR qualifying bench craft, OR locked fractured, OR aspect!)
-    if (!spec.isAspect) {
-      const lockedFracTier = (requestInput.variantMode === 'locked'
-        && requestInput.variant?.kind === 'fractured'
-        && requestInput.variant?.fracturedTierId)
-        ? findTierById(dataset, requestInput.variant.fracturedTierId)
-        : null
-      const isLockedFracturedMatch = Boolean(
-        lockedFracTier && entrySatisfiesTargetSpec(lockedFracTier.modifier, lockedFracTier.tier, spec)
-      )
-      const reqLvl = Number(spec.requiredTier?.requiredLevel || 1)
-      let levelReachable = isLockedFracturedMatch || reqLvl <= itemLevel || spec.hasNaturalRoll || spec.hasVeiledUnveil
-      if (!levelReachable && spec.isElevated && spec.modifier) {
-        const tier2 = (spec.modifier.tiers ?? []).find((t) => t.tier === 2)
-        if (tier2 && Number(tier2.requiredLevel || 1) <= itemLevel) levelReachable = true
+  } else {
+    activeRawTargets.forEach((rawTarget, index) => {
+      const spec = resolveExplicitTargetSpec(dataset, base, itemLevel, rawTarget, priceMap)
+      if (!spec) {
+        errors.push({ code: 'modifier_missing', targetIndex: index, message: `目标词缀 ${rawTarget.name || rawTarget.goalId || index + 1} 在数据集中不存在` })
+        return
       }
-      if (!levelReachable && spec.matchingEssences?.length > 0) levelReachable = true
-      if (!levelReachable && spec.qualifyingBenchOption && baseSupportsBenchCrafts(base)) levelReachable = true
-      if (!levelReachable) {
-        errors.push({
-          code: 'tier_unavailable',
-          targetIndex: index,
-          requiredLevel: reqLvl,
-          message: `目标词缀「${spec.tierName} ${spec.name}」至少需要物品等级 ${reqLvl}（当前底材仅 iLvl ${itemLevel}，且无低物等精华/工艺台替代）`
-        })
+      if (groupSeen.has(spec.groupId) && groupSeen.get(spec.groupId) !== spec.goalId) {
+        errors.push({ code: 'mod_group_conflict', targetIndex: index, message: `「${spec.name}」与另一条已选目标词缀属于互斥词缀组 ${spec.groupId}` })
       }
-    }
+      groupSeen.set(spec.groupId, spec.goalId)
+      if (spec.affixType === 'prefix') prefixCount += 1
+      else suffixCount += 1
 
-    explicitSpecs.push(spec)
-  })
+      // P1-1 FIX: Check whether target tier is legally obtainable at `itemLevel`
+      // (Natural/influence/veiled/delve tier <= itemLevel, OR matching low-ilvl essence, OR qualifying bench craft, OR locked fractured, OR aspect!)
+      if (!spec.isAspect) {
+        const lockedFracTier = (requestInput.variantMode === 'locked'
+          && requestInput.variant?.kind === 'fractured'
+          && requestInput.variant?.fracturedTierId)
+          ? findTierById(dataset, requestInput.variant.fracturedTierId)
+          : null
+        const isLockedFracturedMatch = Boolean(
+          lockedFracTier && entrySatisfiesTargetSpec(lockedFracTier.modifier, lockedFracTier.tier, spec)
+        )
+        const reqLvl = Number(spec.requiredTier?.requiredLevel || 1)
+        let levelReachable = isLockedFracturedMatch || reqLvl <= itemLevel || spec.hasNaturalRoll || spec.hasVeiledUnveil
+        if (!levelReachable && spec.isElevated && spec.modifier) {
+          const tier2 = (spec.modifier.tiers ?? []).find((t) => t.tier === 2)
+          if (tier2 && Number(tier2.requiredLevel || 1) <= itemLevel) levelReachable = true
+        }
+        if (!levelReachable && spec.matchingEssences?.length > 0) levelReachable = true
+        if (!levelReachable && spec.qualifyingBenchOption && baseSupportsBenchCrafts(base)) levelReachable = true
+        if (!levelReachable) {
+          errors.push({
+            code: 'tier_unavailable',
+            targetIndex: index,
+            requiredLevel: reqLvl,
+            message: `目标词缀「${spec.tierName} ${spec.name}」至少需要物品等级 ${reqLvl}（当前底材仅 iLvl ${itemLevel}，且无低物等精华/工艺台替代）`
+          })
+        }
+      }
+
+      explicitSpecs.push(spec)
+    })
+  }
 
   if (prefixCount > base.maxAffixes.prefix) {
     errors.push({ code: 'prefix_capacity', message: `已勾选 ${prefixCount} 条前缀目标，超过底材上限 ${base.maxAffixes.prefix} 条` })
@@ -7935,6 +8349,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     valid: true,
     phase: 'quick',
     mode: 'finished-item',
+    isPoolMode: false,
     datasetVersion,
     priceTime,
     dcRate,
@@ -7949,6 +8364,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     valid: true,
     phase: 'refined',
     mode: 'finished-item',
+    isPoolMode: false,
     datasetVersion,
     priceTime,
     dcRate,

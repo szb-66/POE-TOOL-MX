@@ -5,11 +5,13 @@ import path from 'node:path'
 
 import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
 import { eligibleModifierTiers } from '../electron/modules/crafting/craftState.js'
-import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
+import { buildExplicitTargetEntry, parseFinishedItemTarget } from '../electron/modules/crafting/planner/targetParser.js'
 import {
   evaluateGoalSpec,
+  hasActiveOptionalPools,
   normalizeGoalSpec
 } from '../electron/modules/crafting/planner/goalSpec.js'
+import { normalizeParsedTargetDraft } from '../src/domains/crafting/craftOptimizerStore.js'
 import { resolveExplicitTargetSpec } from '../electron/modules/crafting/planner/stageEvaluators.js'
 import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/stagedOptimizer.js'
 import { generateRecombinatorStageCandidates } from '../electron/modules/crafting/planner/recombinatorPlanner.js'
@@ -659,4 +661,202 @@ test('OOS-MP-3 (P1-4 回归): 花园物理标签重铸 + Path B Wallenius 分桶
     seed: 31301,
     maxRelErr: 0.12
   })
+})
+
+const CN_SACRED_CHAINMAIL_ILVL85_TEXT = [
+  '物品类别: 胸甲',
+  '稀 有 度: 稀有',
+  '神圣 披风',
+  '神圣锁甲',
+  '--------',
+  '护甲: 1000',
+  '能量护盾: 200',
+  '--------',
+  '物品等级: 85',
+  '--------',
+  '法术伤害的暴击伤害加成 +23% (implicit)',
+  '7% 攻击伤害格挡率 (implicit)',
+  '--------',
+  '9% 攻击伤害格挡率',
+  '+375 护甲',
+  '+78 最大能量护盾',
+  '+173 最大生命',
+  '+34% 混沌抗性',
+  '+47% 冰霜抗性',
+  '5% 额外物理伤害减免',
+  '--------',
+  '焚界者物品',
+  '灭界者物品'
+].join('\n')
+
+test('回归 1（截图原样复现）: 国服 iLvl 85 神圣锁甲未钉 3/3 前缀(含隐匿格挡) + 2/2 后缀自动满额折叠，告别 0 候选并过 1,500 次 MC', async () => {
+  const parsed = parseFinishedItemTarget(dataset, CN_SACRED_CHAINMAIL_ILVL85_TEXT)
+  const draft = normalizeParsedTargetDraft(parsed, CN_SACRED_CHAINMAIL_ILVL85_TEXT)
+  const base = dataset.bases.find((b) => b.id === draft.baseId)
+  assert.ok(base)
+
+  for (const t of draft.explicitTargets) {
+    t.pinned = false
+    if (t.text.includes('物理伤害减免')) t.enabled = false
+  }
+  const activeExplicit = draft.explicitTargets.filter((t) => t.enabled !== false)
+  assert.equal(activeExplicit.length, 5)
+
+  const request = {
+    mode: 'finished-item',
+    baseId: draft.baseId,
+    itemLevel: 85,
+    variantMode: 'auto',
+    variant: draft.variant,
+    explicitTargets: activeExplicit,
+    targetPools: [
+      { id: 'prefix-pool-1', side: 'prefix', label: '匹配池 1', targetCount: 3 },
+      { id: 'suffix-pool-1', side: 'suffix', label: '匹配池 1', targetCount: 2 }
+    ],
+    eldritchTargets: { exarch: null, eater: null },
+    baseCostOverrides: {}
+  }
+
+  const norm = normalizeGoalSpec(request, dataset, { base, itemLevel: 85, priceMap: prices })
+  assert.equal(norm.valid, true, `满额池归一化失败: ${JSON.stringify(norm.errors)}`)
+  assert.equal(norm.goalSpec.isPoolMode, false, '3/3 与 2/2 满额单选池折叠后 isPoolMode 必须为 false')
+  assert.equal(hasActiveOptionalPools(norm.goalSpec), false, '满额单选池折叠后不应残留未折叠可选池')
+  assert.equal(norm.goalSpec.requiredSpecs.length, 5, '全部 5 条词缀应提升至 requiredSpecs')
+
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true, seed: 202641 })
+  assert.equal(res.valid, true)
+  assert.equal(res.isPoolMode, false, '折叠后应无缝走经典求解器并返回 isPoolMode === false')
+  assert.ok(res.candidatesEvaluated > 0, `candidatesEvaluated 必须 > 0，实际 ${res.candidatesEvaluated}`)
+  assert.ok(res.plans.length >= 1, '必须产出可行做装路线')
+
+  verifyPlanWithIndependentMC('REG-1-SacredChainmail-3of3-2of2', res.plans[0], request, base, 85, {
+    trials: 1500,
+    seed: 32001,
+    maxRelErr: 0.12
+  })
+})
+
+test('回归 2（真匹配池 + 未钉隐匿词）: 神圣锁甲 4 选 3 前缀(含未钉隐匿格挡) + 3 选 2 后缀，同台比价并过 1,500 次 MC', async () => {
+  const parsed = parseFinishedItemTarget(dataset, CN_SACRED_CHAINMAIL_ILVL85_TEXT)
+  const draft = normalizeParsedTargetDraft(parsed, CN_SACRED_CHAINMAIL_ILVL85_TEXT)
+  const base = dataset.bases.find((b) => b.id === draft.baseId)
+  assert.ok(base)
+
+  const pctDefMod = findMod(base, (m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercent' && m.source === 'natural')
+  const t2Idx = pctDefMod.tiers.findIndex((t) => t.requiredLevel <= 85)
+  assert.ok(t2Idx >= 0, '神圣锁甲 iLvl 85 应存在可用的百分比护甲能量护盾前缀阶级')
+  const pctDefTarget = makeTarget(base, 85, pctDefMod, { tierIdx: t2Idx, poolId: 'prefix-pool-1', pinned: false, index: 6 })
+
+  const explicitTargets = draft.explicitTargets.map((t) => ({ ...t, enabled: true, pinned: false }))
+  explicitTargets.push(pctDefTarget)
+
+  const request = {
+    mode: 'finished-item',
+    baseId: base.id,
+    itemLevel: 85,
+    variantMode: 'auto',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    explicitTargets,
+    targetPools: [
+      { id: 'prefix-pool-1', side: 'prefix', label: '前缀 4 选 3 含隐匿池', targetCount: 3 },
+      { id: 'suffix-pool-1', side: 'suffix', label: '后缀 3 选 2 抗性池', targetCount: 2 }
+    ],
+    eldritchTargets: { exarch: null, eater: null },
+    baseCostOverrides: {}
+  }
+
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true, seed: 202642 })
+  assert.equal(res.valid, true, `回归 2 求解失败: ${JSON.stringify(res.errors)}`)
+  assert.equal(res.isPoolMode, true)
+  assert.ok(res.candidatesEvaluated > 0)
+  assert.ok(res.plans.length >= 1, '4 选 3 含未钉隐匿池必须产出可行最优路径')
+
+  // 验证 Top-1 以及白底同侧隐匿方案（若出现在 Top 5 中）均通过 1,500 次独立 MC 验收
+  verifyPlanWithIndependentMC('REG-2-Pool4of3-UnpinnedVeiled-Top1', res.plans[0], request, base, 85, {
+    trials: 1500,
+    seed: 32002,
+    maxRelErr: 0.14
+  })
+  const cleanVeiledPlan = res.plans.find((p) => p !== res.plans[0] && p.policy?.stage1Policy?.kind === 'same-side-veiled')
+  if (cleanVeiledPlan) {
+    verifyPlanWithIndependentMC('REG-2-Pool4of3-CleanSameSideVeiled', cleanVeiledPlan, request, base, 85, {
+      trials: 1500,
+      seed: 32003,
+      maxRelErr: 0.14
+    })
+  }
+})
+
+test('回归 3（真匹配池 + 必选钉选隐匿词）: 1 必选隐匿格挡 + 3 选 2 自然前缀 + 3 选 2 后缀，1,500 次独立 MC 零非法 100% 达标', async () => {
+  const parsed = parseFinishedItemTarget(dataset, CN_SACRED_CHAINMAIL_ILVL85_TEXT)
+  const draft = normalizeParsedTargetDraft(parsed, CN_SACRED_CHAINMAIL_ILVL85_TEXT)
+  const base = dataset.bases.find((b) => b.id === draft.baseId)
+  assert.ok(base)
+
+  const pctDefMod = findMod(base, (m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercent' && m.source === 'natural')
+  const t2Idx = pctDefMod.tiers.findIndex((t) => t.requiredLevel <= 85)
+  const pctDefTarget = makeTarget(base, 85, pctDefMod, { tierIdx: t2Idx, poolId: 'prefix-pool-1', pinned: false, index: 6 })
+
+  const explicitTargets = draft.explicitTargets.map((t) => ({
+    ...t,
+    enabled: true,
+    pinned: t.text.includes('格挡率')
+  }))
+  explicitTargets.push(pctDefTarget)
+
+  const request = {
+    mode: 'finished-item',
+    baseId: base.id,
+    itemLevel: 85,
+    variantMode: 'auto',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    explicitTargets,
+    targetPools: [
+      { id: 'prefix-pool-1', side: 'prefix', label: '1 必选隐匿 + 3 选 2 自然前缀', targetCount: 3 },
+      { id: 'suffix-pool-1', side: 'suffix', label: '后缀 3 选 2 抗性池', targetCount: 2 }
+    ],
+    eldritchTargets: { exarch: null, eater: null },
+    baseCostOverrides: {}
+  }
+
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true, seed: 202643 })
+  assert.equal(res.valid, true, `回归 3 求解失败: ${JSON.stringify(res.errors)}`)
+  assert.equal(res.isPoolMode, true)
+  assert.ok(res.candidatesEvaluated > 0, '1 必选隐匿 + 3 选 2 自然前缀必须能求解出同侧隐匿路径')
+  assert.ok(res.plans.length >= 1)
+
+  verifyPlanWithIndependentMC('REG-3-Pool-PinnedVeiled-Top1', res.plans[0], request, base, 85, {
+    trials: 1500,
+    seed: 32004,
+    maxRelErr: 0.14
+  })
+})
+
+test('回归 4（同 groupId 多选一保护）: 2 条共享同一 groupId 词缀配 targetCount=1 绝不可被误折叠为必选词', () => {
+  const strBody = findBaseByProfile('BodyArmour', /Body_Armours_str$/)
+  const itemLevel = 86
+  const lifeMod = findMod(strBody, (m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+
+  const norm = normalizeGoalSpec(
+    {
+      baseId: strBody.id,
+      itemLevel,
+      explicitTargets: [
+        makeTarget(strBody, itemLevel, lifeMod, { tierIdx: 0, poolId: 'same-grp-1', pinned: false, index: 0 }),
+        makeTarget(strBody, itemLevel, lifeMod, { tierIdx: 2, poolId: 'same-grp-1', pinned: false, index: 1 })
+      ],
+      targetPools: [{ id: 'same-grp-1', side: 'prefix', label: '同组二选一生命池', targetCount: 1 }]
+    },
+    dataset,
+    { base: strBody, itemLevel, priceMap: prices }
+  )
+
+  assert.equal(norm.valid, true, `同组二选一应合法: ${JSON.stringify(norm.errors)}`)
+  assert.equal(norm.goalSpec.requiredSpecs.length, 0, '同 groupId 2 条候选配 targetCount=1 绝不可折叠进 requiredSpecs')
+  assert.equal(norm.goalSpec.pools.length, 1)
+  assert.equal(norm.goalSpec.pools[0].optionalMinCount, 1)
+  assert.equal(norm.goalSpec.pools[0].specs.length, 2)
+  assert.equal(norm.goalSpec.pools[0].uniqueGroupIds.length, 1)
+  assert.equal(norm.goalSpec.isPoolMode, true)
+  assert.equal(hasActiveOptionalPools(norm.goalSpec), true)
 })

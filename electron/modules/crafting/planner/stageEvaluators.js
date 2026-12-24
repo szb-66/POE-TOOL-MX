@@ -1232,7 +1232,8 @@ export function findOptimalBenchBlockForUnveil(
   stateWithPendingVeil,
   affixType,
   targetSpec,
-  priceMap = {}
+  priceMap = {},
+  extraOccupiedGroups = null
 ) {
   const baseEntries = eligibleModifierTiers(dataset, base, itemLevel, variant, stateWithPendingVeil, {
     sources: ['veiled'],
@@ -1258,6 +1259,11 @@ export function findOptimalBenchBlockForUnveil(
 
   const targetList = Array.isArray(targetSpec) ? targetSpec.filter(Boolean) : (targetSpec ? [targetSpec] : [])
   const occupiedGroups = new Set([...stateWithPendingVeil.prefixes, ...stateWithPendingVeil.suffixes].map((a) => a.groupId))
+  if (extraOccupiedGroups) {
+    for (const g of extraOccupiedGroups) {
+      if (g) occupiedGroups.add(g)
+    }
+  }
   for (const sp of targetList) {
     if (sp.groupId) occupiedGroups.add(sp.groupId)
     for (const eg of sp.equivalentGroupIds || []) occupiedGroups.add(eg)
