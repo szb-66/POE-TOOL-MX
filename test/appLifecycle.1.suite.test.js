@@ -227,6 +227,219 @@ test('主进程接入统一退出控制且不会扫描终止系统中的其他 P
   assert.doesNotMatch(pythonProcess, /tasklist .*python\.exe/)
   assert.match(pythonProcess, /if \(!stopped\) throw new Error/)
 })
+
+test('cleanupApplicationResources 统一且幂等清理 affixPatchService、localizationVersionMonitor 与 feedbackEventStream', async (t) => {
+  const [
+    { EventEmitter },
+    fs,
+    { mkdtemp, rm },
+    os,
+    path,
+    vm,
+    { fileURLToPath },
+    { AffixPatchDetectionService },
+    { LocalizationVersionMonitor },
+    { FeedbackEventStreamClient }
+  ] = await Promise.all([
+    import('node:events'),
+    import('node:fs'),
+    import('node:fs/promises'),
+    import('node:os'),
+    import('node:path'),
+    import('node:vm'),
+    import('node:url'),
+    import('../electron/modules/affixPatch/service.js'),
+    import('../electron/modules/localization/versionMonitor.js'),
+    import('../electron/modules/feedback/eventStream.js')
+  ])
+
+  const lifecycleUrl = new URL('../electron/bootstrap/lifecycle.js', import.meta.url)
+  const lifecycleSrc = readFileSync(lifecycleUrl, 'utf8')
+  const cleanupBody = lifecycleSrc.slice(
+    lifecycleSrc.indexOf('async function cleanupApplicationResources()'),
+    lifecycleSrc.indexOf('function cleanupApplicationResourcesOnce()')
+  )
+  assert.match(cleanupBody, /services\?\.affixPatchService\?\.dispose\?\.\(\)/)
+  assert.match(cleanupBody, /services\?\.localizationVersionMonitor\?\.dispose\?\.\(\)/)
+  assert.match(cleanupBody, /services\?\.feedbackEventStream\?\.stop\?\.\(\)/)
+
+  const executableSrc = lifecycleSrc
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/import\.meta\.url/g, JSON.stringify(lifecycleUrl.href))
+    .replace(/\bexport function /g, 'function ')
+
+  const createApplicationLifecycle = vm.runInNewContext(`${executableSrc}\ncreateApplicationLifecycle`, {
+    fs,
+    os,
+    path,
+    process,
+    console,
+    setTimeout,
+    clearTimeout,
+    setImmediate,
+    Promise,
+    AggregateError,
+    fileURLToPath,
+    createMainWindow: () => null,
+    getMainWindow: () => null,
+    toggleDevTools: () => {},
+    windowManager: {
+      cancelCoordinatePicker: () => {},
+      closeOverlayWindow: () => {},
+      closeStoryOverlayWindow: () => {},
+      closeBagStashOverlayWindow: () => {},
+      closeDebugWindow: () => {}
+    },
+    installExternalLinkPolicy: () => {},
+    pythonManager: { cleanup: async () => {} },
+    fileWatcher: { configureDirectory: () => {}, stopFileWatcher: () => {} },
+    shortcutManager: {
+      setServerInputPolicy: () => {},
+      setElevatedHotkeyBridge: () => {},
+      unregisterAll: () => {}
+    },
+    cleanupCombatProcesses: async () => {},
+    cleanupBagProcesses: async () => {},
+    resolveUserDataPath: (appData) => path.join(appData, 'userData'),
+    ServerModeController: class {
+      constructor() {
+        this.mode = 'cn'
+        this.context = { mode: 'cn' }
+        this.switching = false
+        this.restartRequired = false
+      }
+      persistUnconfirmedState() {}
+      confirmCurrent() { return { success: true } }
+      switchTo() { return Promise.resolve({ success: true }) }
+      dataPath(...parts) { return path.join(tempRoot, ...parts) }
+    },
+    installServerIpcPolicy: () => {},
+    serverShortcutAllowed: () => true,
+    createEmergencyStopCoordinator: () => ({ stopAll: async () => ({ success: true }) }),
+    configureItemFootprintRegistry: () => {},
+    createShutdownController,
+    createApplicationRestartController: () => ({ requestRestart: async () => ({ success: true }) }),
+    DEVELOPMENT_RESTART_EXIT_CODE: 75,
+    disposeWindowsClipboardHelper: () => {},
+    createStartupLogger: () => ({ filePath: 'startup.log', record: () => true }),
+    createExitDiagnostics: () => ({
+      cleanup: (fn) => Promise.resolve().then(fn),
+      request: () => {},
+      record: () => {},
+      windowCloseSource: () => 'window_close'
+    }),
+    createCrashGuard: () => ({
+      install: () => {},
+      dispose: () => {},
+      observeWindow: () => {},
+      markStartupComplete: () => {}
+    }),
+    internationalVerificationFeatures: () => ({}),
+    CRAFTING_SEASON_BASELINE: { patch: '3.30.0' },
+    createDevelopmentStartupTrace: () => ({ record: () => {}, measure: (_name, fn) => fn() })
+  })
+
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'poe-lifecycle-cleanup-'))
+  t.after(() => rm(tempRoot, { recursive: true, force: true }))
+
+  const analysisRules = new EventEmitter()
+  let affixTelemetryStops = 0
+  let locTelemetryStops = 0
+  let clearedTimers = 0
+  const affixPatchService = new AffixPatchDetectionService({
+    userDataPath: tempRoot,
+    analysisRules,
+    telemetryReporter: { stop: () => { affixTelemetryStops += 1 } }
+  })
+  const localizationVersionMonitor = new LocalizationVersionMonitor({
+    storageRoot: tempRoot,
+    telemetryReporter: { stop: () => { locTelemetryStops += 1 } }
+  })
+  const feedbackEventStream = new FeedbackEventStreamClient({
+    config: { baseUrl: 'https://example.invalid' },
+    auth: { getSession: async () => ({ accessToken: 't' }) },
+    scheduler: {
+      setTimeout: () => 42,
+      clearTimeout: () => { clearedTimers += 1 }
+    }
+  })
+  feedbackEventStream.active = true
+  feedbackEventStream.reconnectTimer = 42
+
+  const calls = []
+  const origAffixDispose = affixPatchService.dispose.bind(affixPatchService)
+  affixPatchService.dispose = (...args) => {
+    calls.push(['affixPatchService.dispose', args.length])
+    return origAffixDispose(...args)
+  }
+  const origLocDispose = localizationVersionMonitor.dispose.bind(localizationVersionMonitor)
+  localizationVersionMonitor.dispose = (...args) => {
+    calls.push(['localizationVersionMonitor.dispose', args.length])
+    return origLocDispose(...args)
+  }
+  const origStreamStop = feedbackEventStream.stop.bind(feedbackEventStream)
+  feedbackEventStream.stop = (...args) => {
+    calls.push(['feedbackEventStream.stop', args.length])
+    return origStreamStop(...args)
+  }
+
+  const paths = new Map([
+    ['appData', tempRoot],
+    ['userData', path.join(tempRoot, 'userData')]
+  ])
+  const fakeApp = Object.assign(new EventEmitter(), {
+    isPackaged: false,
+    getPath: (name) => paths.get(name) || tempRoot,
+    setPath: (name, value) => paths.set(name, value),
+    getAppPath: () => tempRoot,
+    getVersion: () => '0.0.0-test',
+    disableHardwareAcceleration() {},
+    quit() {},
+    exit() {},
+    relaunch() {}
+  })
+  const fakeIpcMain = Object.assign(new EventEmitter(), {
+    handle() {},
+    removeHandler() {}
+  })
+
+  const lifecycle = createApplicationLifecycle({
+    app: fakeApp,
+    BrowserWindow: { getAllWindows: () => [] },
+    crashReporter: { start() {} },
+    dialog: { showErrorBox() {} },
+    globalShortcut: { register() {}, unregisterAll() {} },
+    ipcMain: fakeIpcMain,
+    shell: { openExternal() {} },
+    getServices: () => ({
+      affixPatchService,
+      localizationVersionMonitor,
+      feedbackEventStream
+    })
+  })
+
+  assert.equal(analysisRules.listenerCount('updated'), 1)
+  await lifecycle.cleanupApplicationResourcesOnce()
+
+  assert.deepEqual(calls, [
+    ['feedbackEventStream.stop', 0],
+    ['affixPatchService.dispose', 0],
+    ['localizationVersionMonitor.dispose', 0]
+  ])
+  assert.equal(analysisRules.listenerCount('updated'), 0)
+  assert.equal(affixTelemetryStops, 1)
+  assert.equal(localizationVersionMonitor.disposed, true)
+  assert.equal(locTelemetryStops, 1)
+  assert.equal(feedbackEventStream.disposed, true)
+  assert.equal(feedbackEventStream.active, false)
+  assert.equal(clearedTimers, 1)
+
+  // 重复调用（含二次 cleanupApplicationResourcesOnce 与直接复调各清理方法模拟 before-quit/will-quit）均幂等不抛异常
+  await assert.doesNotReject(() => lifecycle.cleanupApplicationResourcesOnce())
+  assert.doesNotThrow(() => affixPatchService.dispose())
+  assert.doesNotThrow(() => localizationVersionMonitor.dispose())
+  assert.doesNotThrow(() => feedbackEventStream.stop())
+})
 })()
 
 // === Merged from applicationRestart.test.js ===

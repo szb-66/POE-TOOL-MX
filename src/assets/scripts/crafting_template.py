@@ -139,7 +139,7 @@ BUTTON_HOLD_SECONDS = 0.015
 RELEASE_SETTLE_SECONDS = 0.01
 CLIPBOARD_RESPONSE_MIN_SECONDS = 0.12
 QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS = 0.38
-QUICK_PROBE_CLIPBOARD_POLL_INTERVAL_SECONDS = 0.03
+QUICK_PROBE_POLL_STEP_SECONDS = 0.03
 STASH_TAB_SETTLE_SECONDS = 0.15
 STASH_SETTLE_SECONDS = 0.08
 
@@ -2167,7 +2167,7 @@ def _quick_probe_currency_at_position(currency):
             remaining = poll_deadline - time.monotonic()
             if remaining <= 0:
                 break
-            time.sleep(min(QUICK_PROBE_CLIPBOARD_POLL_INTERVAL_SECONDS, remaining))
+            time.sleep(min(QUICK_PROBE_POLL_STEP_SECONDS, remaining))
             if not is_running or not require_game_foreground():
                 break
             polled = clipboard_changed(sequence_before, before_text, allow_unchanged_text=True)

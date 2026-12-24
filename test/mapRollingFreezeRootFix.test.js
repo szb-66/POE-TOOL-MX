@@ -1420,3 +1420,148 @@ print("PROBE_EXEC_PATH_MOCK_OK")
     `单次 CLI 应检出当前进程完整路径，实得: ${oneShotExePath}`
   )
 })
+
+test('六、useOverlayInteractiveSync 抽离后保持热区测量、forward:false、隐藏停同步与监听清理等价', async () => {
+  const { createRenderer, defineComponent, h, nextTick, reactive, ref } = await import('vue')
+  const {
+    measurePlaceholderCloseRect,
+    useOverlayInteractiveSync
+  } = await import('../src/domains/overlay/composables/useOverlayInteractiveSync.js')
+
+  assert.equal(measurePlaceholderCloseRect(null), null)
+  assert.equal(measurePlaceholderCloseRect({ getBoundingClientRect: () => ({ left: 10, top: 20, width: 0, height: 24 }) }), null)
+  assert.deepEqual(
+    measurePlaceholderCloseRect({ getBoundingClientRect: () => ({ left: 2.4, top: 10.6, width: 28.2, height: 28.1 }) }),
+    { x: 0, y: 6, width: 37, height: 37 }
+  )
+
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const fakeDoc = {
+    hidden: false,
+    addEventListener(type, fn) { docListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type) }
+  }
+  const fakeWin = {
+    addEventListener(type, fn) { winListeners.set(type, fn) },
+    removeEventListener(type, fn) { if (winListeners.get(type) === fn) winListeners.delete(type) }
+  }
+
+  const syncCalls = []
+  const ignoreCalls = []
+  const fakeApi = {
+    window: {
+      syncOverlayInteractiveState: (payload) => syncCalls.push(payload)
+    },
+    setIgnoreMouseEvents: (ignore, options) => ignoreCalls.push([ignore, options])
+  }
+
+  const props = reactive({
+    operationLogExpanded: false,
+    isCompleted: false,
+    isStopped: false,
+    stopReason: '',
+    itemInfo: null,
+    mapStats: null
+  })
+  const hasContent = ref(false)
+  const backgroundMedia = ref('video')
+
+  let videoPaused = 0
+  let videoPlayed = 0
+  let exposed = null
+
+  const { createApp } = createRenderer({
+    patchProp() {},
+    insert() {},
+    remove() {},
+    createElement: (tag) => ({ tag }),
+    createText: (text) => ({ text }),
+    createComment: (text) => ({ text }),
+    setText() {},
+    setElementText() {},
+    parentNode: () => null,
+    nextSibling: () => null
+  })
+
+  const Host = defineComponent({
+    setup() {
+      exposed = useOverlayInteractiveSync({
+        props,
+        hasContent,
+        backgroundMedia,
+        api: fakeApi,
+        doc: fakeDoc,
+        win: fakeWin
+      })
+      exposed.bgVideoRef.value = {
+        pause() { videoPaused += 1 },
+        play() { videoPlayed += 1; return Promise.resolve() }
+      }
+      exposed.placeholderCloseRef.value = {
+        getBoundingClientRect: () => ({ left: 136, top: 200, width: 28, height: 28 })
+      }
+      return () => h('div')
+    }
+  })
+
+  const app = createApp(Host)
+  app.mount({ tag: 'root' })
+  await nextTick()
+
+  assert.equal(docListeners.has('visibilitychange'), true, '挂载后应注册 visibilitychange 监听')
+  assert.equal(winListeners.has('pagehide'), true, '挂载后应注册 pagehide 监听')
+  assert.deepEqual(syncCalls.at(-1), {
+    operationLogExpanded: false,
+    placeholderCloseRect: { x: 132, y: 196, width: 36, height: 36 }
+  })
+
+  // 展开操作日志触发同步
+  props.operationLogExpanded = true
+  await nextTick()
+  await nextTick()
+  assert.deepEqual(syncCalls.at(-1), {
+    operationLogExpanded: true,
+    placeholderCloseRect: { x: 132, y: 196, width: 36, height: 36 }
+  })
+
+  // 完成态与恢复运行态均强制 forward: false
+  props.isCompleted = true
+  await nextTick()
+  assert.deepEqual(ignoreCalls.at(-1), [false, { forward: false }])
+  props.isCompleted = false
+  await nextTick()
+  assert.deepEqual(ignoreCalls.at(-1), [true, { forward: false }])
+
+  // 窗口隐藏时暂停背景视频且停止热区同步
+  const countBeforeHide = syncCalls.length
+  fakeDoc.hidden = true
+  docListeners.get('visibilitychange')?.()
+  assert.equal(videoPaused, 1)
+  props.operationLogExpanded = false
+  await nextTick()
+  await nextTick()
+  assert.equal(syncCalls.length, countBeforeHide, '窗口隐藏期间不得继续下发交互热区同步')
+
+  // 恢复可见时恢复视频播放并补发最新热区状态
+  fakeDoc.hidden = false
+  docListeners.get('visibilitychange')?.()
+  await nextTick()
+  assert.equal(videoPlayed, 1)
+  assert.equal(syncCalls.length, countBeforeHide + 1)
+  assert.equal(syncCalls.at(-1).operationLogExpanded, false)
+
+  // pagehide 暂停背景视频
+  winListeners.get('pagehide')?.()
+  assert.equal(videoPaused, 2)
+
+  // 卸载清理所有监听并暂停背景视频，卸载后不再发送同步
+  const countBeforeUnmount = syncCalls.length
+  app.unmount()
+  assert.equal(docListeners.size, 0, '卸载后应清理 visibilitychange 监听')
+  assert.equal(winListeners.size, 0, '卸载后应清理 pagehide 监听')
+  assert.equal(videoPaused, 3)
+  exposed.scheduleInteractiveHitSync()
+  await nextTick()
+  assert.equal(syncCalls.length, countBeforeUnmount, '卸载后不得再发送热区同步')
+})
