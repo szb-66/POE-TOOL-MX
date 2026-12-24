@@ -1517,11 +1517,34 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     if (mode === 'clear') {
       draft.value.explicitTargets = draft.value.explicitTargets.filter((t) => t.poolId !== pool.id)
     } else {
+      const targetModKey = (t) => String(t?.modifierId || t?.goalId || '').trim()
+      const existingByKey = new Map()
       for (const t of draft.value.explicitTargets) {
-        if (t.poolId === pool.id) {
-          t.poolId = targetPool.id
+        if (t.poolId === targetPool.id) {
+          const key = targetModKey(t)
+          if (key && !existingByKey.has(key)) existingByKey.set(key, t)
         }
       }
+      const nextTargets = []
+      for (const t of draft.value.explicitTargets) {
+        if (t.poolId !== pool.id) {
+          nextTargets.push(t)
+          continue
+        }
+        const key = targetModKey(t)
+        const existing = key ? existingByKey.get(key) : null
+        if (existing) {
+          existing.pinned = Boolean(existing.pinned || t.pinned)
+          if (existing.enabled === false && t.enabled !== false) {
+            existing.enabled = true
+          }
+          continue
+        }
+        t.poolId = targetPool.id
+        if (key) existingByKey.set(key, t)
+        nextTargets.push(t)
+      }
+      draft.value.explicitTargets = nextTargets
     }
     pools.splice(idx, 1)
     // Re-number default labels "匹配池 N" cleanly for remaining pools on this side

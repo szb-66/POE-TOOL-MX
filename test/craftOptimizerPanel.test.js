@@ -2159,3 +2159,217 @@ test('目标词缀匹配池前端与 IPC 全链路：默认单池 3/3→3/4、�
 
   store.dispose()
 })
+
+test('红队复审 E2E 回归（P0-2 / P1-1 / P1-2 / P2-1 / P2-2 / P2-3）：真实后端输出直连前端 SSR + IPC 恶意清洗 + 合并去重', async (t) => {
+  // 1) P1-2: 直接执行真实 sanitizeExplicitTargetsPoolFields / sanitizeTargetPoolsPayload，严防恶意 poolId 逃逸
+  const { sanitizeExplicitTargetsPoolFields, sanitizeTargetPoolsPayload } = await import('../electron/modules/ipc/craftingSanitizers.js')
+  const sanitizedTargets = sanitizeExplicitTargetsPoolFields([
+    { modifierId: 'm1', poolId: '<script>alert(1)</script>', pinned: 'yes' },
+    { modifierId: 'm2', poolId: '../../../etc/passwd', pinned: 0 },
+    { modifierId: 'm3', poolId: 'prefix-pool-1', pinned: true }
+  ])
+  assert.equal(sanitizedTargets.length, 3)
+  assert.equal('poolId' in sanitizedTargets[0], false, 'XSS 恶意 poolId 必须被彻底剥离，不得经 ...t 逃逸')
+  assert.equal(sanitizedTargets[0].pinned, true)
+  assert.equal('poolId' in sanitizedTargets[1], false, '路径穿越恶意 poolId 必须被彻底剥离')
+  assert.equal(sanitizedTargets[1].pinned, false)
+  assert.equal(sanitizedTargets[2].poolId, 'prefix-pool-1')
+  assert.equal(sanitizedTargets[2].pinned, true)
+
+  const sanitizedPools = sanitizeTargetPoolsPayload([
+    { id: '<img onerror=1>', side: 'prefix', label: '池1', targetCount: 2 }
+  ])
+  assert.equal(sanitizedPools.length, 1)
+  assert.equal(sanitizedPools[0].id, 'prefix-pool-1', '非法 pool.id 应回退安全默认 ID')
+
+  // 2) P2-2: removeSidePool 合并模式必须按 modifierId 去重并保留 pinned=true，同时正确同步分母
+  setActivePinia(createPinia())
+  const store = useCraftOptimizerStore()
+  store.setBaseSelection({
+    id: 'base:royal-plate',
+    name: 'Royal Plate',
+    displayName: '皇家板甲',
+    itemClass: 'BodyArmour',
+    maxAffixes: { prefix: 3, suffix: 3 },
+    requiredLevel: 84
+  })
+  const s1Id = store.suffixPools[0].id
+  const s2Created = store.createSidePool('suffix')
+  assert.equal(s2Created.ok, true)
+  const s2Id = s2Created.pool.id
+  store.addManualExplicitTarget({
+    id: 'dup-1', goalId: 'g:fire', modifierId: 'm:fire-res', groupId: 'FireResistance',
+    minTierId: 't:fire1', tierNumber: 1, affixType: 'suffix', name: '火焰抗性', text: '+46% 火焰抗性',
+    pinned: false, source: 'natural', availableTiers: [{ tierId: 't:fire1', tier: 1, text: '+46% 火焰抗性' }]
+  }, { autoSync: false, poolId: s1Id })
+  store.addManualExplicitTarget({
+    id: 'dup-2', goalId: 'g:fire', modifierId: 'm:fire-res', groupId: 'FireResistance',
+    minTierId: 't:fire1', tierNumber: 1, affixType: 'suffix', name: '火焰抗性', text: '+46% 火焰抗性',
+    pinned: true, source: 'natural', availableTiers: [{ tierId: 't:fire1', tier: 1, text: '+46% 火焰抗性' }]
+  }, { autoSync: false, poolId: s2Id })
+  store.addManualExplicitTarget({
+    id: 'cold-1', goalId: 'g:cold', modifierId: 'm:cold-res', groupId: 'ColdResistance',
+    minTierId: 't:cold1', tierNumber: 1, affixType: 'suffix', name: '冰霜抗性', text: '+46% 冰霜抗性',
+    pinned: false, source: 'natural', availableTiers: [{ tierId: 't:cold1', tier: 1, text: '+46% 冰霜抗性' }]
+  }, { autoSync: false, poolId: s2Id })
+  assert.equal(store.removeSidePool(s2Id, { autoSync: false }).ok, true)
+  const mergedFireRows = store.draft.explicitTargets.filter((x) => x.modifierId === 'm:fire-res')
+  assert.equal(mergedFireRows.length, 1, '合并分组时相同 modifierId 必须去重')
+  assert.equal(mergedFireRows[0].pinned, true, '去重后应保留任一侧的 pinned=true')
+  assert.equal(store.suffixPools[0].enabledCount, 2, '去重后分母应精确为 2 而非 3')
+  store.dispose()
+
+  // 3) P0-2 / P1-1 / P2-1 / P2-3: 直接调用真实 optimizeFinishedEquipment（零手工改写字段）直连 Vue SSR 渲染！
+  const [
+    { normalizeCraftingDataset },
+    { buildExplicitTargetEntry },
+    { optimizeFinishedEquipment },
+    { eligibleModifierTiers }
+  ] = await Promise.all([
+    import('../electron/modules/crafting/model.js'),
+    import('../electron/modules/crafting/planner/targetParser.js'),
+    import('../electron/modules/crafting/planner/stagedOptimizer.js'),
+    import('../electron/modules/crafting/craftState.js')
+  ])
+  const dataset = normalizeCraftingDataset(
+    JSON.parse(readFileSync(new URL('../electron/assets/crafting-data/dataset.json', import.meta.url), 'utf8'))
+  )
+  const priceMap = {
+    'currency:chaos': 1, 'currency:divine': 180, 'currency:exalted': 14, 'currency:annulment': 8,
+    'currency:alteration': 0.15, 'currency:augmentation': 0.05, 'currency:transmutation': 0.02,
+    'currency:regal': 0.6, 'currency:alchemy': 0.15, 'currency:scouring': 0.45, 'currency:fracturing': 650,
+    'currency:veiled-chaos-orb': 45, 'currency:eldritch-chaos': 32, 'currency:eldritch-exalted': 18,
+    'currency:eldritch-annulment': 22, 'currency:lesser-eldritch-ember': 0.6, 'currency:lesser-eldritch-ichor': 0.6,
+    'resource:harvest:wild-crystallised-lifeforce': 0.015, 'resource:harvest:vivid-crystallised-lifeforce': 0.018,
+    'resource:harvest:primal-crystallised-lifeforce': 0.015, 'resonator:primitive': 1.5,
+    'resonator:potent': 3, 'resonator:powerful': 8, 'fossil:dense': 3, 'fossil:pristine': 3
+  }
+  for (const m of dataset.modifiers) {
+    if (m.source === 'essence') {
+      for (const tier of m.tiers) {
+        if (tier.sourceItem?.id) priceMap[`essence:${tier.sourceItem.id}`] = tier.sourceItem.tier >= 7 ? 4 : 2
+      }
+    }
+  }
+  const chest = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.tags?.includes('str_armour'))
+  const natEntries = eligibleModifierTiers(
+    dataset, chest, 86,
+    { kind: 'normal', influences: [] },
+    { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} },
+    { sources: ['natural'], affixType: 'prefix' }
+  )
+  const byM = new Map()
+  for (const e of natEntries) {
+    if (!byM.has(e.modifier.id)) byM.set(e.modifier.id, { modifier: e.modifier, tiers: [] })
+    byM.get(e.modifier.id).tiers.push(e.tier)
+  }
+  for (const v of byM.values()) v.tiers.sort((a, b) => a.tier - b.tier)
+  const mods = [...byM.values()]
+  const lifeMod = mods.find((x) => /最大生命/.test(x.tiers[0].text) && !/护甲|闪避|能量护盾|魔力/.test(x.tiers[0].text))
+  const armPct = mods.find((x) => /护甲提高/.test(x.tiers[0].text) && !/晕眩|生命|闪避|护盾/.test(x.tiers[0].text))
+  const flatArm = mods.find((x) => /\+\(\d+/.test(x.tiers[0].text) && /护甲/.test(x.tiers[0].text) && !/生命|闪避|护盾|%/.test(x.tiers[0].text))
+  const hybArm = mods.find((x) => /护甲/.test(x.tiers[0].text) && /晕眩/.test(x.tiers[0].text))
+  assert.ok(lifeMod && armPct && flatArm && hybArm)
+
+  // 3a) T4 4选3 防御前缀：自然触发动态 OR poolSummary + 动态工艺补位（dynamicBenchCandidates）
+  const mkReal = (entry, idx, tierIdx) => {
+    const tier = entry.tiers[Math.min(tierIdx, entry.tiers.length - 1)]
+    return {
+      ...buildExplicitTargetEntry(dataset, chest, 86, {
+        index: idx, modifier: entry.modifier, modifierId: entry.modifier.id, goalId: entry.modifier.goalId,
+        minTierId: tier.id, rolledText: tier.text, source: 'natural', enabled: true
+      }),
+      poolId: 'prefix-pool-1',
+      pinned: false
+    }
+  }
+  const realPlanResult = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: chest.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [mkReal(lifeMod, 0, 3), mkReal(armPct, 1, 3), mkReal(flatArm, 2, 3), mkReal(hybArm, 3, 3)],
+    targetPools: [{ id: 'prefix-pool-1', side: 'prefix', label: '防御前缀池', targetCount: 3 }]
+  }, dataset, priceMap)
+  assert.equal(realPlanResult.valid, true)
+  assert.ok(realPlanResult.poolSummary?.pools?.length === 1)
+
+  const planWithDynBench = realPlanResult.plans.find((p) => (p.stages || []).some((st) => Array.isArray(st.dynamicBenchCandidates) && st.dynamicBenchCandidates.length > 0))
+  assert.ok(planWithDynBench, '真实后端必须产出带 dynamicBenchCandidates 的动态工艺补位方案（P1-1）')
+
+  // 3b) T1 4选3 防御前缀：自然触发致密化石跳过生命（poolSkipNotice）且绝不重复塞入 blockingTip（P2-1）
+  const realFossilResult = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: chest.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [mkReal(lifeMod, 0, 0), mkReal(armPct, 1, 0), mkReal(flatArm, 2, 0), mkReal(hybArm, 3, 0)],
+    targetPools: [{ id: 'prefix-pool-1', side: 'prefix', label: '防御前缀池', targetCount: 3 }]
+  }, dataset, priceMap)
+  assert.equal(realFossilResult.valid, true)
+  const planWithFossilSkip = realFossilResult.plans.find((p) => (p.stages || []).some((st) => Boolean(st.poolSkipNotice)))
+  assert.ok(planWithFossilSkip, '真实后端必须产出带 poolSkipNotice 的致密化石弃车保帅方案')
+  const fossilSkipStage = planWithFossilSkip.stages.find((st) => Boolean(st.poolSkipNotice))
+  assert.notEqual(fossilSkipStage.blockingTip, fossilSkipStage.poolSkipNotice, 'P2-1: 化石跳过提示不得同时重复塞入 blockingTip')
+
+  const server = await withViteServer(t)
+  const [
+    panelMod,
+    { useCraftOptimizerStore: useViteOptStore },
+    { createSSRApp, h },
+    { createPinia: createSsrPinia, setActivePinia: setSsrPinia },
+    { renderToString },
+    { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY }
+  ] = await Promise.all([
+    server.ssrLoadModule('/src/domains/crafting/components/CraftOptimizerPanel.vue'),
+    server.ssrLoadModule('/src/domains/crafting/craftOptimizerStore.js'),
+    import('vue'),
+    import('pinia'),
+    import('@vue/server-renderer'),
+    server.ssrLoadModule('element-plus')
+  ])
+
+  const renderRealPlan = async (fullRes, targetPlan, { stripPlanPoolSummary = false } = {}) => {
+    const ssrPinia = createSsrPinia()
+    setSsrPinia(ssrPinia)
+    const app = createSSRApp({ render: () => h(panelMod.default) })
+    app.use(ssrPinia)
+    app.provide(ID_INJECTION_KEY, { prefix: 9100, current: 0 })
+    app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+    const s = useViteOptStore()
+    s.setBaseSelection(chest)
+    const payload = stripPlanPoolSummary
+      ? { ...fullRes, plans: fullRes.plans.map(({ poolSummary: _drop, ...rest }) => rest) }
+      : fullRes
+    s.planResult = payload
+    s.selectedCandidateId = targetPlan.candidateId
+    s.marketQuote = {
+      ok: true, quoteStatus: 'ok', statusMode: 'instant', exactBase: true, league: 'S31赛季',
+      matchedTotal: 4, referenceChaos: 1200, referenceDivine: 6.7, dcRate: 180, sampleCount: 4,
+      listings: [], tradeUrl: 'https://poe.game.qq.com/trade/search/S31/real-e2e',
+      poolFilterWarnings: [
+        { code: 'composite_mod_approximated', message: '复合词缀「护甲提高 / 晕眩回复」已去重仅保留主词条参与 COUNT 筛选' },
+        { code: 'unmapped_pool_mod', message: '匹配池内 1 条特殊词缀无法映射至官方市集，已自动忽略' }
+      ]
+    }
+    const html = await renderToString(app)
+    s.dispose()
+    return html
+  }
+
+  // 验证 P0-2（含仅顶层 planResult.poolSummary 回退）+ P1-1 动态工艺补位真实渲染
+  const htmlDyn = await renderRealPlan(realPlanResult, planWithDynBench, { stripPlanPoolSummary: true })
+  assert.match(htmlDyn, /data-testid="plan-pool-summary"/, 'P0-2: 真实后端 poolSummary（requiredLabels/candidateLabels）在顶层回退时须真实渲染')
+  assert.match(htmlDyn, /4 选 3 任中即停/, 'P0-2: 动态 OR 摘要文案须包含真实后端的「4 选 3 任中即停」')
+  assert.match(htmlDyn, /data-testid="stage-dynamic-bench-notice"/, 'P1-1: 真实后端动态工艺补位阶段须真实渲染补位提示条')
+  assert.match(htmlDyn, /data-testid="market-pool-warnings"/, 'P2-3: 市集多条告警须真实渲染')
+  assert.match(htmlDyn, /共 2 项/, 'P2-3: 多条市集告警须标明共 2 项并支持悬浮查看全部')
+
+  // 验证 P2-1：化石跳过提示仅出现 1 次，且不误标为「前置阻塞技巧」
+  const htmlSkip = await renderRealPlan(realFossilResult, planWithFossilSkip)
+  assert.match(htmlSkip, /data-testid="stage-pool-skip-notice"/, '真实化石弃车保帅方案须渲染化石取舍提示')
+  const skipMatches = htmlSkip.match(/本方案跳过池内【/g) || []
+  assert.equal(skipMatches.length, 1, `P2-1: 化石跳过提示应仅渲染 1 次，实际出现 ${skipMatches.length} 次`)
+})

@@ -633,7 +633,7 @@ function evaluateExactRollMethod({
     } : {}),
     methodLabel: `${methodLabel}${usedResSwap ? ' + 花园转抗增权' : ''}${mode.rescueKind === 'eldritch-annul' ? ' + 古灵剥离清位' : mode.rescueKind === 'regular-annul' ? ' + 剥离救援' : ''}`,
     actionSummary: `${actionDesc}${swapNote}${oppNote}`,
-    blockingTip: fossilSkipInfo.note || '',
+    blockingTip: '',
     failureFallback: rescueFallback,
     hitProbability: mode.effectiveProb,
     expectedAttempts: mode.expectedRolls,
@@ -663,7 +663,7 @@ function evaluateExactRollMethod({
 /**
  * Evaluates cheapest single-modifier prep (used by Self-Fracture, Dominance T0, and Awakener Donor prep).
  */
-function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, priceMap, { requireFourMods = false, targetTierOverride = null } = {}) {
+function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, priceMap, { requireFourMods = false, requireRare = false, targetTierOverride = null } = {}) {
   const effectiveSpec = targetTierOverride
     ? {
         ...targetSpec,
@@ -778,7 +778,7 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
           })
         }
       }
-    } else {
+    } else if (!requireRare) {
       options.push({
         methodLabel: '改造增幅洗单目标词缀',
         actionDesc: `使用改造石+增幅石洗出「${effectiveSpec.tierName} ${effectiveSpec.name}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次改造）`,
@@ -1393,13 +1393,25 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
             missingPrices: [{ resourceId: 'currency:fracturing', resourceName: '破溃宝珠' }]
           })
         } else {
+          const canUseSixModRareFracture = (base.maxAffixes.prefix + base.maxAffixes.suffix) >= 6
           const prep4 = evaluateSingleModPrep(dataset, base, itemLevel, cleanVariant, spec, priceMap, { requireFourMods: true })
-          const prepRare = evaluateSingleModPrep(dataset, base, itemLevel, cleanVariant, spec, priceMap, { requireFourMods: false })
+          const prepRare = canUseSixModRareFracture
+            ? evaluateSingleModPrep(dataset, base, itemLevel, cleanVariant, spec, priceMap, { requireFourMods: false, requireRare: true })
+            : { valid: false }
+          const isLegalUnpaddedRarePrep = (prep) => (
+            prep?.valid
+            && !prep.exactFourModRare
+            && prep.prepPolicy
+            && (
+              prep.prepPolicy.kind === 'joint-roll'
+              || (prep.prepPolicy.kind === 'alt-aug-regal' && prep.prepPolicy.requireRegal !== false && prep.prepPolicy.allowMagicStop !== true)
+            )
+          )
           const candPreps = []
           if (prep4.valid && prep4.exactFourModRare) {
             candPreps.push({ prep: prep4, pHit: 0.25, attempts: 4, totalC: 4 * (cleanBaseChaos + prep4.expectedChaos + fracOrbP.unitChaos) })
           }
-          if (prepRare.valid && !prepRare.exactFourModRare) {
+          if (canUseSixModRareFracture && isLegalUnpaddedRarePrep(prepRare)) {
             const pHit = 277 / 1200
             const attempts = 1 / pHit
             candPreps.push({ prep: prepRare, pHit, attempts, totalC: attempts * (cleanBaseChaos + prepRare.expectedChaos + fracOrbP.unitChaos) })
@@ -5105,6 +5117,7 @@ function aggregatePlanRiskAndShoppingList({
       ...(scaledRecombFee ? { recombinatorFee: scaledRecombFee } : {}),
       ...(st.skippedPoolModLabels?.length ? { skippedPoolModLabels: st.skippedPoolModLabels } : {}),
       ...(st.poolSkipNotice ? { poolSkipNotice: normalizeSimplifiedCnText(st.poolSkipNotice) } : {}),
+      ...(st.dynamicBenchCandidates?.length ? { dynamicBenchCandidates: st.dynamicBenchCandidates.map((lbl) => normalizeSimplifiedCnText(lbl)) } : {}),
       ...(st.poolSummary ? { poolSummary: st.poolSummary } : {})
     }
   })
@@ -5453,13 +5466,25 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
           }
 
           if (!spec.isDropOnly && fracOrbP.valid) {
+            const canUseSixModRareFracture = (base.maxAffixes.prefix + base.maxAffixes.suffix) >= 6
             const prep4 = evaluateSingleModPrep(dataset, base, itemLevel, normalVariant, spec, priceMap, { requireFourMods: true })
-            const prepRare = evaluateSingleModPrep(dataset, base, itemLevel, normalVariant, spec, priceMap, { requireFourMods: false })
+            const prepRare = canUseSixModRareFracture
+              ? evaluateSingleModPrep(dataset, base, itemLevel, normalVariant, spec, priceMap, { requireFourMods: false, requireRare: true })
+              : { valid: false }
+            const isLegalUnpaddedRarePrep = (prep) => (
+              prep?.valid
+              && !prep.exactFourModRare
+              && prep.prepPolicy
+              && (
+                prep.prepPolicy.kind === 'joint-roll'
+                || (prep.prepPolicy.kind === 'alt-aug-regal' && prep.prepPolicy.requireRegal !== false && prep.prepPolicy.allowMagicStop !== true)
+              )
+            )
             const candPreps = []
             if (prep4.valid && prep4.exactFourModRare) {
               candPreps.push({ prep: prep4, pHit: 0.25, attempts: 4, totalC: 4 * (cleanBaseChaos + prep4.expectedChaos + fracOrbP.unitChaos) })
             }
-            if (prepRare.valid && !prepRare.exactFourModRare) {
+            if (canUseSixModRareFracture && isLegalUnpaddedRarePrep(prepRare)) {
               const pHit = 277 / 1200
               const attempts = 1 / pHit
               candPreps.push({ prep: prepRare, pHit, attempts, totalC: attempts * (cleanBaseChaos + prepRare.expectedChaos + fracOrbP.unitChaos) })
@@ -5880,6 +5905,7 @@ async function optimizeFinishedEquipmentMatchPool({
             : `工艺补位【${dynInfo.preferredLabel}】（自然出则省去）`,
           actionSummary: dynInfo.note,
           blockingTip: '自然摇出满额池词时直接完工 0 工艺费，绝不锁死槽位',
+          dynamicBenchCandidates: dynInfo.benchCandidateLabels,
           successCondition: '所有必选词与匹配池全部达标（自然直出或工艺补齐）',
           failureFallback: '确定性工艺台收尾，100% 一次成功',
           hitProbability: 1,
@@ -6241,14 +6267,15 @@ async function optimizeFinishedEquipmentMatchPool({
   }
   selected.sort((a, b) => a.expectedChaos - b.expectedChaos)
 
+  const goalSummary = formatPoolTargetSummaryCn(goalSpec)
   const rankedPlans = selected.map((plan, index) => ({
     ...plan,
-    rank: index + 1
+    rank: index + 1,
+    poolSummary: plan.poolSummary || goalSummary.poolSummary
   }))
 
   const uniqUnpriced = [...new Map(allUnpriced.map((u) => [u.candidateId, u])).values()]
   const uniqUnreliable = [...new Map(allUnreliable.map((u) => [u.candidateId, u])).values()]
-  const goalSummary = formatPoolTargetSummaryCn(goalSpec)
 
   const quickPayload = {
     valid: true,

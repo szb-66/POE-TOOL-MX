@@ -289,3 +289,76 @@ test('不可映射词非阻断告警、总 filter 上限 <= 30 保护与缓存�
   const totalFilters = capturedQueries[1].query.query.stats.reduce((s, g) => s + (g.filters?.length || 0), 0)
   assert.ok(totalFilters <= 30, `全部 stat filter 总数必须 <= 30，实际 ${totalFilters}`)
 })
+
+test('P1-3 回归: 复合词缀与纯词缀顺序无关性（pure-first 与 hybrid-first 产出完全一致的 COUNT 与 min=2）', async () => {
+  const { pc, capturedQueries } = createMockPriceCheck()
+  const chestHeader = [
+    '物品类别: 胸甲',
+    '稀 有 度: 稀有',
+    '测试胸甲',
+    '星芒战铠',
+    '--------',
+    '物品等级: 86'
+  ].join('\n')
+
+  const pureArmourEntry = {
+    label: '该装备的护甲提高 92%',
+    text: '该装备的护甲提高 92%',
+    crafted: false
+  }
+  const hybridArmourEntry = {
+    label: '该装备的护甲提高 33% / 晕眩和格挡回复提高 14%',
+    text: '该装备的护甲提高 33%\n晕眩和格挡回复提高 14%',
+    crafted: false
+  }
+
+  const resPureFirst = await pc.quoteInstantMarket({
+    itemText: chestHeader,
+    poolBaseItemText: chestHeader,
+    league: 'S31赛季',
+    exactBase: true,
+    statCountGroups: [{
+      poolId: 'order-pool',
+      label: '护甲池',
+      side: 'prefix',
+      minCount: 2,
+      entries: [pureArmourEntry, hybridArmourEntry]
+    }]
+  })
+  const resHybridFirst = await pc.quoteInstantMarket({
+    itemText: chestHeader,
+    poolBaseItemText: chestHeader,
+    league: 'S31赛季',
+    exactBase: true,
+    statCountGroups: [{
+      poolId: 'order-pool',
+      label: '护甲池',
+      side: 'prefix',
+      minCount: 2,
+      entries: [hybridArmourEntry, pureArmourEntry]
+    }]
+  })
+
+  assert.equal(resPureFirst.ok, true)
+  assert.equal(resHybridFirst.ok, true)
+
+  const cntPureFirst = capturedQueries[0].query.query.stats.find((g) => g.type === 'count')
+  const cntHybridFirst = capturedQueries[1].query.query.stats.find((g) => g.type === 'count')
+  assert.ok(cntPureFirst && cntHybridFirst, '两种顺序都应生成 COUNT 组')
+  assert.equal(cntPureFirst.value.min, 2, 'pure-first 应保持 min=2')
+  assert.equal(cntHybridFirst.value.min, 2, 'hybrid-first 必须保持 min=2，不得因顺序塌缩降级为 1')
+  assert.equal(cntPureFirst.filters.length, 2)
+  assert.equal(cntHybridFirst.filters.length, 2)
+
+  const sortFilters = (arr) => [...arr].sort((a, b) => a.id.localeCompare(b.id))
+  assert.deepEqual(
+    sortFilters(cntHybridFirst.filters),
+    sortFilters(cntPureFirst.filters),
+    'hybrid-first 与 pure-first 的 COUNT 筛选器 ID 与下限必须完全一致'
+  )
+  assert.equal(
+    resHybridFirst.poolFilterWarnings.some((w) => w.code === 'pool_min_clamped'),
+    false,
+    'hybrid-first 不应误触发 pool_min_clamped 告警'
+  )
+})

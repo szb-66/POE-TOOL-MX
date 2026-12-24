@@ -2722,6 +2722,17 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (variant?.influences?.length || variant?.kind === 'synthesized') {
         violations.push('势力或追忆物品不能使用破溃宝珠')
       }
+      if (!node.prepPolicy) {
+        violations.push('破溃宝珠自敲路线缺少前置稀有制备步骤')
+      } else if (
+        node.prepPolicy.kind === 'alt-aug-regal'
+        && (!node.prepPolicy.requireRegal || node.prepPolicy.allowMagicStop)
+      ) {
+        violations.push('破溃宝珠仅能用于稀有物品，禁止将魔法物品制备策略送入自敲破裂')
+      }
+      if (!node.exactFourModRare && (base.maxAffixes.prefix + base.maxAffixes.suffix) < 6) {
+        violations.push(`${base.name} 最大词缀槽位不足 6 词，非精确 4 词稀有无法安全使用破溃宝珠`)
+      }
       walk(node.prepPolicy, { preFractureClean: true })
       walk(node.postFracturePolicy, { preFractureClean: false })
     } else if (node.kind === 'recombine-unpredictable' || node.kind === 'recombine-predictable') {

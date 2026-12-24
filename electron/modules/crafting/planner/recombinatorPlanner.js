@@ -751,7 +751,7 @@ function evaluateUnpredictableRecombinePlan({
   // 若 A (或 B) 供体承担了一个 optionalMinCount >= 2 的匹配池（N > K），则重铸失败并触发 reuseB (或 reuseA) 时，
   // 产物极高概率顺带继承 1 条来自对侧的合格池词缀；下一轮与新制池供体合成时，该粘性池词以 (N - K) / N 概率互不冲突、
   // K / N 概率同组双份，大幅抬升复合成成功率！
-  const buildStickyPoolMeta = (donorGoal, donorRepSpecs) => {
+  const buildStickyPoolMeta = (donorGoal, donorRepSpecs, donorEssGroup = null) => {
     if (!donorGoal || !hasActiveOptionalPools(donorGoal)) return null
     const pool = (donorGoal.pools || []).find((p) => Number(p?.optionalMinCount) >= 2 && (p.specs?.length || 0) > p.optionalMinCount)
     if (!pool) return null
@@ -768,14 +768,25 @@ function evaluateUnpredictableRecombinePlan({
     const kNeed = Math.min(nGroups, Number(pool.optionalMinCount) || 2)
     if (!(nGroups > kNeed)) return null
     const disjointSpec = uniqSpecs.find((sp) => !repGroups.has(sp.groupId)) || null
-    const overlapSpec = (donorRepSpecs || []).find((sp) => sp.affixType === pool.side && seenG.has(sp.groupId)) || uniqSpecs[0] || null
+    const overlapSpec = (donorEssGroup && seenG.has(donorEssGroup)
+      ? uniqSpecs.find((sp) => sp.groupId === donorEssGroup)
+      : null)
+      || (donorRepSpecs || []).find((sp) => sp.affixType === pool.side && seenG.has(sp.groupId))
+      || uniqSpecs[0]
+      || null
     if (!disjointSpec || !overlapSpec) return null
-    const pDisjoint = Math.max(0, Math.min(1, (nGroups - kNeed) / nGroups))
+    // When donor uses an essence guaranteeing one pool group, any inherited sticky mod that equals
+    // the essence group is guaranteed to overlap with a fresh donor; only non-essence sticky mods
+    // (share (kNeed - 1) / kNeed) can be disjoint from the remaining (kNeed - 1) random groups out of (nGroups - 1).
+    const rawDisjoint = (donorEssGroup && seenG.has(donorEssGroup) && nGroups > 1)
+      ? ((kNeed - 1) / kNeed) * ((nGroups - kNeed) / (nGroups - 1))
+      : ((nGroups - kNeed) / nGroups)
+    const pDisjoint = Math.max(0, Math.min(1, rawDisjoint))
     return { pool, disjointSpec, overlapSpec, pDisjoint }
   }
 
-  const stickyFromA = reuseEnabled ? buildStickyPoolMeta(goalSpecA, specsA) : null
-  const stickyFromB = reuseEnabled ? buildStickyPoolMeta(goalSpecB, specsB) : null
+  const stickyFromA = reuseEnabled ? buildStickyPoolMeta(goalSpecA, specsA, essGroupA) : null
+  const stickyFromB = reuseEnabled ? buildStickyPoolMeta(goalSpecB, specsB, essGroupB) : null
   const hasStickyPoolAffix = (pAffixes, sAffixes, stickyMeta) => {
     if (!stickyMeta) return false
     const list = stickyMeta.pool.side === 'prefix' ? pAffixes : sAffixes
@@ -1478,7 +1489,7 @@ function buildMiniGoalSpec(requiredSpecs = [], pools = []) {
 /**
  * 为匹配池动态 OR 供体构造条件期望权重代表词缀（E[W | hit in pool]），供不可预测重铸台解析模型精准对齐 MC 留存率！
  */
-function buildConditionalRepSpecsForDonorGoal(donorGoalSpec, mainPool, excludeGroupIds = new Set()) {
+function buildConditionalRepSpecsForDonorGoal(donorGoalSpec, mainPool, excludeGroupIds = new Set(), guaranteedGroupId = null) {
   const repSpecs = []
   const usedGroups = new Set(excludeGroupIds)
 
@@ -1508,8 +1519,14 @@ function buildConditionalRepSpecsForDonorGoal(donorGoalSpec, mainPool, excludeGr
       }
     }
     const ranked = [...byGroup.values()]
-      .filter((g) => g.hitW > 0)
-      .sort((a, b) => b.hitW - a.hitW)
+      .filter((g) => g.hitW > 0 || (guaranteedGroupId && g.groupId === guaranteedGroupId))
+      .sort((a, b) => {
+        if (guaranteedGroupId) {
+          if (a.groupId === guaranteedGroupId && b.groupId !== guaranteedGroupId) return -1
+          if (b.groupId === guaranteedGroupId && a.groupId !== guaranteedGroupId) return 1
+        }
+        return b.hitW - a.hitW
+      })
     const totalHitW = ranked.reduce((s, g) => s + g.hitW, 0)
     let condAvgWeight = 1000
     if (totalHitW > 0) {
@@ -2000,12 +2017,19 @@ export function generateRecombinatorStageCandidates({
       const prepsB = evaluatePoolDonorPrepOptions({
         dataset, base, itemLevel, variant, donorGoalSpec: goalSpecB, priceMap, allowMagic: false, allowExclusiveEssence: true, mainPool
       })
-      const repA = buildConditionalRepSpecsForDonorGoal(goalSpecA, mainPool)
-      const repB = buildConditionalRepSpecsForDonorGoal(goalSpecB, mainPool, new Set(repA.filter((s) => !goalSpecB.requiredSpecs?.includes(s)).map((s) => s.groupId)))
-      if (!repA.length || !repB.length) continue
-
       for (const pA of prepsA.slice(0, 2)) {
+        const essGrpA = pA.policy?.essence?.modifier?.groupId || null
+        const repA = buildConditionalRepSpecsForDonorGoal(goalSpecA, mainPool, new Set(), essGrpA)
+        if (!repA.length) continue
         for (const pB of prepsB.slice(0, 2)) {
+          const essGrpB = pB.policy?.essence?.modifier?.groupId || null
+          const repB = buildConditionalRepSpecsForDonorGoal(
+            goalSpecB,
+            mainPool,
+            new Set(repA.filter((s) => !goalSpecB.requiredSpecs?.includes(s)).map((s) => s.groupId)),
+            essGrpB
+          )
+          if (!repB.length) continue
           const stage = evaluateUnpredictableRecombinePlan({
             dataset,
             base,

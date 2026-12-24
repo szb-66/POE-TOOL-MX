@@ -3574,8 +3574,10 @@ export class PriceCheckService {
         const poolLabel = String(group.label || (group.side === 'suffix' ? '后缀匹配池' : '前缀匹配池'))
         const requestedMin = Math.max(1, Math.trunc(Number(group.minCount) || 1))
         const filterById = new Map()
+        const parsedEntries = []
 
-        for (const entry of group.entries) {
+        for (let entryIdx = 0; entryIdx < group.entries.length; entryIdx += 1) {
+          const entry = group.entries[entryIdx]
           const rawLineText = String(entry?.text || '').trim()
           const entryLabel = String(entry?.label || rawLineText || '未知词缀').replace(/\r?\n/g, ' / ')
           if (!rawLineText) {
@@ -3617,6 +3619,15 @@ export class PriceCheckService {
             continue
           }
 
+          parsedEntries.push({ entry, entryLabel, chosenList, entryIdx })
+        }
+
+        // Order-invariant deduplication: process single-line pure mods BEFORE multi-line
+        // composite mods so pure mods claim their exact statId first and composite mods
+        // pick an unclaimed differentiating line regardless of user insertion order!
+        parsedEntries.sort((a, b) => (a.chosenList.length - b.chosenList.length) || (a.entryIdx - b.entryIdx))
+
+        for (const { entry, entryLabel, chosenList } of parsedEntries) {
           // 单条防重复计数去重：
           // 1) 若双行复合词缀拆出 >= 2 条独立 statId，仅取 1 条最具辨识度主行并记录非阻断近似提示，绝不占 2 分！
           let primaryStat = chosenList[0]

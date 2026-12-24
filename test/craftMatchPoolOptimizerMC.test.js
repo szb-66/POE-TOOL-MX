@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
+import { eligibleModifierTiers } from '../electron/modules/crafting/craftState.js'
 import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
 import {
   evaluateGoalSpec,
@@ -505,4 +506,157 @@ test('MP-05: 重铸台不可预测与可预测动态 OR，1,500 次独立 MC 验
       maxRelErr: 0.16
     })
   }
+})
+
+test('OOS-MP-1 (P0-1 回归): 2/2 深渊珠宝 P5选2 + S4选2 — 严禁魔法物品进自敲破裂，全方案 1,500 次 MC 零非法', async () => {
+  const jewel = dataset.bases.find((b) => (
+    b.itemClass === 'AbyssJewel'
+    && b.maxAffixes?.prefix === 2
+    && b.maxAffixes?.suffix === 2
+    && /凶残之凝|Murderous/i.test(`${b.name} ${b.displayName || ''}`)
+  )) || dataset.bases.find((b) => b.itemClass === 'AbyssJewel' && b.maxAffixes?.prefix === 2 && b.maxAffixes?.suffix === 2)
+  assert.ok(jewel, '应能找到 2/2 深渊珠宝底材')
+  const itemLevel = 84
+
+  // 1) 静态验证：validatePolicyLegality 必须拦截魔法 prepPolicy 送入 self-fracture
+  const emptyState = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+  const natPAll = eligibleModifierTiers(dataset, jewel, itemLevel, { kind: 'normal', influences: [] }, emptyState, { sources: ['natural'], affixType: 'prefix' })
+  const natSAll = eligibleModifierTiers(dataset, jewel, itemLevel, { kind: 'normal', influences: [] }, emptyState, { sources: ['natural'], affixType: 'suffix' })
+  const uniqByGroup = (entries) => {
+    const seenG = new Set()
+    const out = []
+    for (const e of entries) {
+      if (seenG.has(e.modifier.groupId)) continue
+      seenG.add(e.modifier.groupId)
+      out.push(e.modifier)
+    }
+    return out
+  }
+  const pMods = uniqByGroup(natPAll).slice(0, 5)
+  const sMods = uniqByGroup(natSAll).slice(0, 4)
+  assert.ok(pMods.length >= 5 && sMods.length >= 4, '深渊珠宝应具备 >=5 前缀与 >=4 后缀自然词缀')
+
+  const badLegality = validatePolicyLegality({
+    kind: 'self-fracture',
+    exactFourModRare: false,
+    prepPolicy: {
+      kind: 'alt-aug-regal',
+      targetSpecs: [],
+      requireRegal: false,
+      allowMagicStop: true
+    },
+    postFracturePolicy: { kind: 'finish-only' }
+  }, dataset, jewel, itemLevel, { kind: 'normal', influences: [] })
+  assert.equal(badLegality.legal, false, 'validatePolicyLegality 必须拦截魔法制备策略进入 self-fracture')
+  assert.ok(badLegality.violations.some((v) => /破溃宝珠|稀有/.test(v)))
+
+  // 2) 全链路优化 + 全方案合法性与 1,500 次独立 MC 验收
+  const request = {
+    mode: 'finished-item',
+    baseId: jewel.id,
+    itemLevel,
+    variantMode: 'auto',
+    explicitTargets: [
+      ...pMods.map((m, idx) => makeTarget(jewel, itemLevel, m, { tierIdx: 2, poolId: 'j-p', pinned: false, index: idx })),
+      ...sMods.map((m, idx) => makeTarget(jewel, itemLevel, m, { tierIdx: 2, poolId: 'j-s', pinned: false, index: 5 + idx }))
+    ],
+    targetPools: [
+      { id: 'j-p', side: 'prefix', label: '珠宝前缀5选2', targetCount: 2 },
+      { id: 'j-s', side: 'suffix', label: '珠宝后缀4选2', targetCount: 2 }
+    ]
+  }
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true })
+  assert.equal(res.valid, true, `OOS-MP-1 优化失败: ${JSON.stringify(res.errors)}`)
+  assert.ok(res.plans.length >= 1)
+
+  for (let i = 0; i < res.plans.length; i += 1) {
+    const plan = res.plans[i]
+    const norm = normalizeGoalSpec(request, dataset, { base: jewel, itemLevel, priceMap: prices })
+    const leg = validatePolicyLegality(plan.policy, dataset, jewel, itemLevel, plan.startingVariant, norm.goalSpec)
+    assert.equal(leg.legal, true, `OOS-MP-1 Plan #${i + 1} (${plan.name}) 非法: ${JSON.stringify(leg.violations)}`)
+  }
+
+  for (let i = 0; i < Math.min(2, res.plans.length); i += 1) {
+    verifyPlanWithIndependentMC(`OOS-MP-1-#${i + 1}`, res.plans[i], request, jewel, itemLevel, {
+      trials: 1500,
+      seed: 31100 + i,
+      maxRelErr: 0.14
+    })
+  }
+})
+
+test('OOS-MP-3 (P1-4 回归): 花园物理标签重铸 + Path B Wallenius 分桶防混桶 — 1,500 次 MC 误差收敛', async () => {
+  const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && /紫晶|Amethyst|双玉|Two-Stone|潜能|Vermilion/i.test(`${b.name} ${b.displayName || ''}`))
+    || findBaseByProfile('Ring', /Rings/)
+  const itemLevel = 86
+  const emptyState = { rarity: 'rare', prefixes: [], suffixes: [], influences: [], meta: {} }
+  const natP = eligibleModifierTiers(dataset, ring, itemLevel, { kind: 'normal', influences: [] }, emptyState, { sources: ['natural'], affixType: 'prefix' })
+  const essP = eligibleModifierTiers(dataset, ring, itemLevel, { kind: 'normal', influences: [] }, emptyState, { sources: ['essence'], affixType: 'prefix' })
+  const natS = eligibleModifierTiers(dataset, ring, itemLevel, { kind: 'normal', influences: [] }, emptyState, { sources: ['natural'], affixType: 'suffix' })
+
+  const byMod = (entries) => {
+    const m = new Map()
+    for (const e of entries) {
+      if (!m.has(e.modifier.id)) m.set(e.modifier.id, { modifier: e.modifier, tiers: [] })
+      m.get(e.modifier.id).tiers.push(e.tier)
+    }
+    for (const v of m.values()) v.tiers.sort((a, b) => a.tier - b.tier)
+    return [...m.values()]
+  }
+  const natPList = byMod(natP)
+  const essPList = byMod(essP)
+  const natSList = byMod(natS)
+
+  const byG = new Map()
+  for (const x of [...natPList, ...essPList]) {
+    if (!byG.has(x.modifier.groupId)) byG.set(x.modifier.groupId, [])
+    byG.get(x.modifier.groupId).push(x)
+  }
+  const physGroup = byG.get('PhysicalDamage') || [...byG.values()].find((arr) => arr.length >= 2)
+  assert.ok(physGroup && physGroup.length >= 2)
+  const sameGrpA = physGroup[0]
+  const sameGrpB = physGroup[1]
+  const manaP = natPList.find((x) => x.modifier.groupId === 'IncreasedMana')
+    || natPList.find((x) => x.modifier.groupId !== sameGrpA.modifier.groupId && !(x.modifier.tags || []).includes('physical'))
+  const fireRes = natSList.find((x) => x.modifier.groupId === 'FireResistance')
+  const coldRes = natSList.find((x) => x.modifier.groupId === 'ColdResistance')
+  const lightRes = natSList.find((x) => x.modifier.groupId === 'LightningResistance')
+  const allAttr = natSList.find((x) => /全属性/.test(x.tiers[0]?.text || ''))
+  const atkSpd = natSList.find((x) => /攻击速度/.test(x.tiers[0]?.text || '') && !/施法/.test(x.tiers[0]?.text || ''))
+  const castSpd = natSList.find((x) => /施法速度/.test(x.tiers[0]?.text || '') && !/攻击/.test(x.tiers[0]?.text || ''))
+  assert.ok(manaP && fireRes && coldRes && lightRes && allAttr && atkSpd && castSpd)
+
+  const request = {
+    mode: 'finished-item',
+    baseId: ring.id,
+    itemLevel,
+    variantMode: 'auto',
+    explicitTargets: [
+      makeTarget(ring, itemLevel, sameGrpA.modifier, { tierIdx: 1, poolId: 'p-samegrp', pinned: false, index: 0 }),
+      makeTarget(ring, itemLevel, sameGrpB.modifier, { tierIdx: 1, poolId: 'p-samegrp', pinned: false, index: 1 }),
+      makeTarget(ring, itemLevel, manaP.modifier, { tierIdx: 1, poolId: 'p-samegrp', pinned: false, index: 2 }),
+      makeTarget(ring, itemLevel, fireRes.modifier, { tierIdx: 1, poolId: 's-res', pinned: false, index: 3 }),
+      makeTarget(ring, itemLevel, coldRes.modifier, { tierIdx: 1, poolId: 's-res', pinned: false, index: 4 }),
+      makeTarget(ring, itemLevel, lightRes.modifier, { tierIdx: 1, poolId: 's-res', pinned: false, index: 5 }),
+      makeTarget(ring, itemLevel, allAttr.modifier, { tierIdx: 1, poolId: 's-util', pinned: false, index: 6 }),
+      makeTarget(ring, itemLevel, atkSpd.modifier, { tierIdx: 1, poolId: 's-util', pinned: false, index: 7 }),
+      makeTarget(ring, itemLevel, castSpd.modifier, { tierIdx: 1, poolId: 's-util', pinned: false, index: 8 })
+    ],
+    targetPools: [
+      { id: 'p-samegrp', side: 'prefix', label: '含同组互斥前缀池', targetCount: 2 },
+      { id: 's-res', side: 'suffix', label: '抗性池', targetCount: 1 },
+      { id: 's-util', side: 'suffix', label: '攻速属性池', targetCount: 1 }
+    ]
+  }
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true })
+  assert.equal(res.valid, true, `OOS-MP-3 优化失败: ${JSON.stringify(res.errors)}`)
+
+  const harvestPlan = res.plans.find((p) => p.policy?.kind === 'joint-roll' && p.policy?.rollKind === 'harvest-reforge') || res.plans[0]
+  assert.ok(harvestPlan, 'OOS-MP-3 应生成花园标签重铸方案')
+  // P1-4 修复前此处相对误差高达 -28.95%，修复后应严格收敛至 < 12%
+  verifyPlanWithIndependentMC('OOS-MP-3-HarvestPathB', harvestPlan, request, ring, itemLevel, {
+    trials: 1500,
+    seed: 31301,
+    maxRelErr: 0.12
+  })
 })

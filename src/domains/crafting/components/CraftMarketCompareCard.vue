@@ -201,15 +201,27 @@
         </div>
 
         <!-- On-demand lightweight pool filter degradation notice (renders only when warnings exist) -->
-        <div
+        <el-tooltip
           v-if="poolFilterWarningSummary"
-          class="pool-warnings-strip"
-          :title="poolFilterWarningTooltip"
-          data-testid="market-pool-warnings"
+          placement="top"
+          :show-after="120"
+          :disabled="!poolFilterWarningLines.length"
         >
-          <span class="pool-warn-dot" aria-hidden="true">!</span>
-          <span class="pool-warn-text">{{ poolFilterWarningSummary }}</span>
-        </div>
+          <template #content>
+            <div class="pool-warnings-tooltip-list">
+              <div v-for="(line, wIdx) in poolFilterWarningLines" :key="wIdx" class="pool-warnings-tooltip-item">
+                {{ poolFilterWarningLines.length > 1 ? `${wIdx + 1}. ${line}` : line }}
+              </div>
+            </div>
+          </template>
+          <div
+            class="pool-warnings-strip"
+            data-testid="market-pool-warnings"
+          >
+            <span class="pool-warn-dot" aria-hidden="true">!</span>
+            <span class="pool-warn-text">{{ poolFilterWarningSummary }}</span>
+          </div>
+        </el-tooltip>
       </section>
 
       <!-- Right: Top-1 Optimal Self-Craft Cost & Risk Metrics -->
@@ -336,22 +348,20 @@ const poolFilterWarnings = computed(() => (
     : []
 ))
 
-const poolFilterWarningSummary = computed(() => {
-  const list = poolFilterWarnings.value
-  if (!list.length) return ''
-  const firstMsg = typeof list[0] === 'string' ? list[0] : String(list[0]?.message || '')
-  if (!firstMsg) return ''
-  return list.length > 1
-    ? `市集池筛选近似提示（共 ${list.length} 项）：${firstMsg}`
-    : `市集池筛选近似提示：${firstMsg}`
-})
-
-const poolFilterWarningTooltip = computed(() => (
+const poolFilterWarningLines = computed(() => (
   poolFilterWarnings.value
     .map((w) => (typeof w === 'string' ? w : String(w?.message || '')))
     .filter(Boolean)
-    .join('\n')
 ))
+
+const poolFilterWarningSummary = computed(() => {
+  const list = poolFilterWarningLines.value
+  if (!list.length) return ''
+  const firstMsg = list[0]
+  return list.length > 1
+    ? `市集池筛选近似提示（共 ${list.length} 项，悬浮查看全部）：${firstMsg}`
+    : `市集池筛选近似提示：${firstMsg}`
+})
 
 const formattedMarketPrimary = computed(() => {
   const q = quote.value
@@ -853,15 +863,16 @@ async function handleOpenTrade(url) {
 
 .pool-warnings-strip {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  padding: 5px 8px;
-  border-radius: 4px;
+  padding: 6px 9px;
+  border-radius: 5px;
   border: 1px solid var(--el-color-warning-light-5);
   background: var(--el-color-warning-light-9);
-  color: var(--text-regular);
+  color: var(--text-primary);
   font-size: 11.5px;
-  line-height: 1.4;
+  line-height: 1.45;
+  cursor: help;
 }
 
 .pool-warn-dot {
@@ -871,6 +882,7 @@ async function handleOpenTrade(url) {
   justify-content: center;
   width: 15px;
   height: 15px;
+  margin-top: 1px;
   border-radius: 50%;
   background: var(--el-color-warning);
   color: #fff;
@@ -880,9 +892,21 @@ async function handleOpenTrade(url) {
 
 .pool-warn-text {
   min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.pool-warnings-tooltip-list {
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.45;
+  font-size: 12px;
 }
 
 @media (max-width: 980px) {

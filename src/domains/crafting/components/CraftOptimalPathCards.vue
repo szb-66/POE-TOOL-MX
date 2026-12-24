@@ -322,9 +322,9 @@
                 </div>
 
                 <!-- Blocking tip callout -->
-                <div v-if="stage.blockingTip" class="callout-box is-blocking">
+                <div v-if="formatStageBlockingTip(stage)" class="callout-box is-blocking">
                   <span class="callout-tag">前置阻塞技巧</span>
-                  <span>{{ cleanCraftDisplayText(stage.blockingTip) }}</span>
+                  <span>{{ formatStageBlockingTip(stage) }}</span>
                 </div>
 
                 <!-- Match-Pool Fossil Skip Neutral Callout -->
@@ -618,19 +618,33 @@ const unpricedLabels = computed(() => optimizerStore.planMissingPriceLabels)
 function formatPoolSummaryObject(poolSummary) {
   if (!poolSummary || typeof poolSummary !== 'object') return ''
   const parts = []
-  const req = Array.isArray(poolSummary.required) ? poolSummary.required.filter(Boolean) : []
+  const reqRaw = Array.isArray(poolSummary.requiredLabels)
+    ? poolSummary.requiredLabels
+    : (Array.isArray(poolSummary.required) ? poolSummary.required : [])
+  const req = reqRaw.filter(Boolean)
   if (req.length) {
     parts.push(`必选【${req.map((s) => cleanCraftDisplayText(s)).join(' + ')}】`)
   }
   const pools = Array.isArray(poolSummary.pools) ? poolSummary.pools : []
   for (const p of pools) {
-    const items = Array.isArray(p?.items) ? p.items.filter(Boolean) : []
+    const itemsRaw = Array.isArray(p?.candidateLabels)
+      ? p.candidateLabels
+      : (Array.isArray(p?.items) ? p.items : [])
+    const items = itemsRaw.filter(Boolean)
     const minK = Number(p?.optionalMinCount ?? p?.minCount) || 0
     if (!items.length || !(minK > 0)) continue
     const label = cleanCraftDisplayText(p.label || (p.side === 'suffix' ? '后缀池' : '前缀池'))
     parts.push(`${label}【${items.length} 选 ${minK} 任中即停：${items.map((x) => cleanCraftDisplayText(x)).join(' / ')}】`)
   }
   return parts.join(' + ')
+}
+
+function formatStageBlockingTip(stage) {
+  const tip = cleanCraftDisplayText(stage?.blockingTip || '')
+  if (!tip) return ''
+  const skipNotice = formatStagePoolSkipNotice(stage)
+  if (skipNotice && tip === skipNotice) return ''
+  return tip
 }
 
 function formatStagePoolSkipNotice(stage) {
@@ -658,7 +672,7 @@ function formatStageDynamicBenchText(stage) {
 }
 
 const planPoolSummaryText = computed(() => {
-  const ps = selectedPlan.value?.poolSummary
+  const ps = selectedPlan.value?.poolSummary || planResult.value?.poolSummary
   if (!ps || !Array.isArray(ps.pools) || !ps.pools.length) return ''
   return formatPoolSummaryObject(ps)
 })

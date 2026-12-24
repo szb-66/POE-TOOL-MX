@@ -1053,8 +1053,11 @@ function partitionPoolIntoWalleniusBuckets(slotList, maxBuckets = 3) {
   const n = rollable.length
   if (n === 0) return unrollable.length ? [unrollable] : []
 
-  const B = Math.min(maxBuckets, n <= 3 ? 1 : (n <= 6 ? 2 : 3))
-  if (B === 1) {
+  // Allow up to `maxBuckets` (default 3) whenever n >= 2 so small/medium pools with
+  // sharp fossil/tier weight heterogeneity (e.g. 10x Lucent Mana vs 1x Life) never get
+  // forced into a single mixed bucket!
+  const B = Math.min(maxBuckets, n)
+  if (B <= 1) {
     return unrollable.length ? [rollable, unrollable] : [rollable]
   }
 
@@ -1852,16 +1855,41 @@ export function computeExactPoolRareRollDistribution({
   // =========================================================================
   // PATH B: 2~3 Bucket Wallenius Size-Biased Exact Compression (N = 9..12)
   // =========================================================================
-  const buildBucketModels = (poolStats) => activePools.map((pool, pi) => {
-    const slotObjs = poolSlotIdxs[pi].map((si) => ({
+  // When tagStats is present (e.g. Harvest Reforge Tag), strictly split each pool's
+  // slots into mutually exclusive `tagged` (tagStats.totalW > 0) vs `untagged` (=== 0)
+  // subsets BEFORE Wallenius clustering so the guaranteed first tag draw never pollutes
+  // mainPool's remaining-weight lookup table!
+  const poolBucketPartitions = activePools.map((_pool, pi) => {
+    const slotObjsMain = poolSlotIdxs[pi].map((si) => ({
       si,
-      totalW: poolStats.slotMeta[si].totalW,
-      hitW: poolStats.slotMeta[si].hitW,
+      totalW: mainStats.slotMeta[si].totalW,
+      hitW: mainStats.slotMeta[si].hitW,
       benchSpec: slots[si].benchSpecs[0] || null
     }))
-    const groups = partitionPoolIntoWalleniusBuckets(slotObjs, 3)
+    if (!tagStats) {
+      return partitionPoolIntoWalleniusBuckets(slotObjsMain, 3)
+    }
+    const tagged = slotObjsMain.filter((s) => tagStats.slotMeta[s.si].totalW > 0)
+    const untagged = slotObjsMain.filter((s) => !(tagStats.slotMeta[s.si].totalW > 0))
+    if (!tagged.length || !untagged.length) {
+      return partitionPoolIntoWalleniusBuckets(slotObjsMain, 3)
+    }
+    const maxTaggedB = tagged.length <= 2 ? 1 : 2
+    const maxUntaggedB = untagged.length <= 2 ? 1 : 2
+    return [
+      ...partitionPoolIntoWalleniusBuckets(tagged, maxTaggedB),
+      ...partitionPoolIntoWalleniusBuckets(untagged, maxUntaggedB)
+    ]
+  })
+
+  const buildBucketModelsFromPartitions = (poolStats) => activePools.map((pool, pi) => {
+    const groups = poolBucketPartitions[pi]
     const buckets = groups.map((grp) => {
-      const tbl = computeWalleniusBucketTables(grp, Math.min(grp.length, 4))
+      const statsItems = grp.map((x) => ({
+        totalW: poolStats.slotMeta[x.si].totalW,
+        hitW: poolStats.slotMeta[x.si].hitW
+      }))
+      const tbl = computeWalleniusBucketTables(statsItems, Math.min(grp.length, 4))
       const benchCands = grp.map((x) => x.benchSpec).filter(Boolean)
         .sort((a, b) => (a.qualifyingBenchOption?.chaosCost ?? Infinity) - (b.qualifyingBenchOption?.chaosCost ?? Infinity))
       return {
@@ -1880,33 +1908,8 @@ export function computeExactPoolRareRollDistribution({
     }
   })
 
-  const mainBucketModels = buildBucketModels(mainStats)
-  const tagBucketModels = tagStats
-    ? mainBucketModels.map((mb, pi) => {
-        // Align tag weights to the exact same bucket partition as mainBucketModels!
-        const slotObjsMain = poolSlotIdxs[pi].map((si) => ({
-          si,
-          totalW: mainStats.slotMeta[si].totalW,
-          hitW: mainStats.slotMeta[si].hitW
-        }))
-        const groupsMain = partitionPoolIntoWalleniusBuckets(slotObjsMain, 3)
-        return {
-          ...mb,
-          buckets: groupsMain.map((grp, bi) => {
-            const tagItems = grp.map((x) => ({
-              totalW: tagStats.slotMeta[x.si].totalW,
-              hitW: tagStats.slotMeta[x.si].hitW
-            }))
-            const tbl = computeWalleniusBucketTables(tagItems, Math.min(grp.length, 4))
-            return {
-              ...mb.buckets[bi],
-              remTotalW: tbl.remTotalW,
-              remHitW: tbl.remHitW
-            }
-          })
-        }
-      })
-    : null
+  const mainBucketModels = buildBucketModelsFromPartitions(mainStats)
+  const tagBucketModels = tagStats ? buildBucketModelsFromPartitions(tagStats) : null
 
   const encodeBucketState = (p, s, reqArr, poolArr) =>
     `${p}:${s}|${reqArr.join('')}|${poolArr.map((x) => x.join(',')).join(';')}`
