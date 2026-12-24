@@ -2415,7 +2415,14 @@ export function computeExactMagicAltAug({
   const annulP = resolveUnitChaos('currency:annulment', '剥离石', priceMap)
   const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
 
-  if (!altP.valid || !augP.valid) return { valid: false }
+  if (!altP.valid || !augP.valid || !transP.valid) {
+    const missingPrices = [
+      ...(!transP.valid ? [{ resourceId: 'currency:transmutation', resourceName: '蜕变石' }] : []),
+      ...(!altP.valid ? [{ resourceId: 'currency:alteration', resourceName: '改造石' }] : []),
+      ...(!augP.valid ? [{ resourceId: 'currency:augmentation', resourceName: '增幅石' }] : [])
+    ]
+    return { valid: false, missingPrices }
+  }
   if (useFoulbornAug && !foulAugP.valid) return { valid: false }
   if (requireRegal && !(useFoulbornRegal ? foulRegalP.valid : regalP.valid)) return { valid: false }
 
@@ -2493,8 +2500,8 @@ export function computeExactMagicAltAug({
   const magicPriced = priceCostList(magicHitCosts, priceMap)
   if (!magicPriced.valid) return { valid: false }
 
-  const transCost = transP.valid ? [{ resourceId: 'currency:transmutation', resourceName: '蜕变石', amount: 1 }] : []
-  const transChaos = transP.valid ? transP.unitChaos : 0
+  const transCost = [{ resourceId: 'currency:transmutation', resourceName: '蜕变石', amount: 1 }]
+  const transChaos = transP.unitChaos
 
   if (!requireRegal) {
     const totalRes = sumCosts([transCost, magicHitCosts])
@@ -3803,8 +3810,43 @@ export function computeExactVeiledChaosMetrics({
   let pMissFull = 0
   let pMissFullFirst = 0
   let pMissBothFull = 0
+  let pMissFirstGrewClean = 0
+  let pMissFirstGrewFull = 0
+  let pMissFirstStayedFull = 0
+  let pPolluteFullSecond = 0
   let pBlockApplied = 0
   let pBlockRemovedAfterHit = 0
+
+  if (pFirstSidePollute > 0) {
+    // When veiled mod lands on firstSide (filling c1 -> firstSideCount + 1), compute exact prob that secondSide ends up full!
+    for (const { count: targetTotal, prob: cProb } of countDist) {
+      let distPol = new Map()
+      distPol.set(`${Math.min(maxFirst, firstSideCount + 1)}:${secondSideFracCount}`, 1)
+      const startTotal = Math.min(maxFirst, firstSideCount + 1) + secondSideFracCount
+      for (let step = startTotal; step < targetTotal; step += 1) {
+        const next = new Map()
+        for (const [k, p] of distPol) {
+          const [c1, c2] = k.split(':').map(Number)
+          const can1 = c1 < maxFirst
+          const can2 = c2 < maxSecond
+          if (!can1 && !can2) next.set(k, (next.get(k) || 0) + p)
+          else if (can1 && !can2) next.set(`${c1 + 1}:${c2}`, (next.get(`${c1 + 1}:${c2}`) || 0) + p)
+          else if (!can1 && can2) next.set(`${c1}:${c2 + 1}`, (next.get(`${c1}:${c2 + 1}`) || 0) + p)
+          else {
+            next.set(`${c1 + 1}:${c2}`, (next.get(`${c1 + 1}:${c2}`) || 0) + p * (1 - pExtraOnSecond))
+            next.set(`${c1}:${c2 + 1}`, (next.get(`${c1}:${c2 + 1}`) || 0) + p * pExtraOnSecond)
+          }
+        }
+        distPol = next
+      }
+      for (const [k, p] of distPol) {
+        const c2 = Number(k.split(':')[1])
+        if (c2 >= maxSecond) {
+          pPolluteFullSecond += pFirstSidePollute * cProb * p
+        }
+      }
+    }
+  }
 
   for (const [k, prob] of jointCountProb.entries()) {
     const [c1, c2] = k.split(':').map(Number)
@@ -3832,6 +3874,7 @@ export function computeExactVeiledChaosMetrics({
     }
 
     // Miss on a full secondSide or filled firstSide -> must unbrick before next lock!
+    const missProb = pState * (1 - pUnveil * pNoFinishConflict)
     const missSecondFull = c2 >= maxSecond
     const missFirstFull = reqOpenFirstAfter > 0 && openFirstAfter < reqOpenFirstAfter
     if (missSecondFull) {
@@ -3843,12 +3886,19 @@ export function computeExactVeiledChaosMetrics({
     if (missSecondFull && missFirstFull) {
       pMissBothFull += pState * (1 - pUnveil)
     }
+    if (c1 >= maxFirst && c1 > firstSideCount) {
+      if (missSecondFull) pMissFirstGrewFull += missProb
+      else pMissFirstGrewClean += missProb
+    } else if (missSecondFull) {
+      pMissFirstStayedFull += missProb
+    }
   }
 
   return {
     valid: pHitClean + pHitFullBlocked + pHitFirstBlocked > 0,
     sidePlacementProb,
     pFirstSidePollute,
+    pPolluteFullSecond,
     unveilOpt,
     secondCountProb,
     pHitClean,
@@ -3857,6 +3907,9 @@ export function computeExactVeiledChaosMetrics({
     pMissFull,
     pMissFullFirst,
     pMissBothFull,
+    pMissFirstGrewClean,
+    pMissFirstGrewFull,
+    pMissFirstStayedFull,
     pBlockApplied,
     pBlockRemovedAfterHit,
     effectiveUnveilProb: pHitClean + pHitFullBlocked + pHitFirstBlocked

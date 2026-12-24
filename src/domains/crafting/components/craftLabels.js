@@ -432,6 +432,7 @@ export function priceSourceLabel(source = '') {
   if (key.includes('ninja')) return 'poe.ninja'
   if (key.includes('cn-price-db') || key.includes('faustus')) return '浮士德行情'
   if (key.includes('market') || key.includes('instant')) return '市集一口价'
+  if (key === 'vendor-fallback') return '参考回退价'
   if (key.includes('fallback') || key.includes('default')) return '估算兜底'
   if (key.includes('remote')) return '实时行情'
   return source || '行情'

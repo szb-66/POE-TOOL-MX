@@ -254,7 +254,7 @@
         </div>
 
         <el-table :data="filteredRows" size="small" border max-height="460" class="price-table">
-          <el-table-column label="耗材名称" min-width="200">
+          <el-table-column label="耗材名称" min-width="175">
             <template #default="{ row }">
               <div class="res-cell">
                 <img :src="resolveIcon(row.resourceId)" alt="" class="res-icon" />
@@ -266,7 +266,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="当前生效单价 (混沌石)" width="175" align="right">
+          <el-table-column label="当前生效单价 (混沌石)" width="158" align="right">
             <template #default="{ row }">
               <div class="price-cell-stack">
                 <span v-if="row.chaosValue > 0" class="price-num">
@@ -280,15 +280,25 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="状态" width="96" align="center">
+          <el-table-column label="状态" width="98" align="center">
             <template #default="{ row }">
               <el-tag v-if="row.isOverridden" size="small" type="warning">已覆盖</el-tag>
+              <el-tag
+                v-else-if="row.isVendorFallback"
+                size="small"
+                type="info"
+                effect="plain"
+                class="vendor-fallback-tag"
+                data-testid="vendor-fallback-tag"
+              >
+                参考回退价
+              </el-tag>
               <el-tag v-else-if="row.valid" size="small" type="success">实时</el-tag>
               <el-tag v-else size="small" type="info">未定价</el-tag>
             </template>
           </el-table-column>
 
-          <el-table-column label="手动覆盖 (C)" width="225" align="right">
+          <el-table-column label="手动覆盖 (C)" width="215" align="right">
             <template #default="{ row }">
               <div v-if="row.resourceId === 'currency:chaos'" class="fixed-chaos-note">固定基准 1 C</div>
               <div v-else class="override-edit-row">
@@ -376,13 +386,16 @@ const mergedRows = computed(() => {
 
   for (const rec of (snapshot.value?.records || [])) {
     if (!rec?.resourceId) continue
+    const isOverridden = Number(overrides[rec.resourceId]) > 0
+    const rawSource = String(rec.priceSource || rec.source || '')
     byId.set(rec.resourceId, {
       resourceId: rec.resourceId,
       itemName: rec.itemName || rec.resourceName || rec.resourceId,
-      chaosValue: Number(overrides[rec.resourceId]) > 0 ? Number(overrides[rec.resourceId]) : (Number(rec.chaosValue) || 0),
+      chaosValue: isOverridden ? Number(overrides[rec.resourceId]) : (Number(rec.chaosValue) || 0),
       marketChaosValue: Number(rec.marketChaosValue) > 0 ? Number(rec.marketChaosValue) : null,
-      valid: Boolean(rec.valid || Number(overrides[rec.resourceId]) > 0),
-      isOverridden: Number(overrides[rec.resourceId]) > 0,
+      valid: Boolean(rec.valid || isOverridden),
+      isOverridden,
+      isVendorFallback: !isOverridden && rawSource === 'vendor-fallback',
       anomaly: anomalyById.value.get(rec.resourceId) || null,
       category: resourceCategoryKey(rec.resourceId)
     })
@@ -398,6 +411,7 @@ const mergedRows = computed(() => {
       marketChaosValue: null,
       valid: ov > 0 || Number(item.unitChaos) > 0,
       isOverridden: ov > 0,
+      isVendorFallback: !(ov > 0) && String(item.priceSource || '') === 'vendor-fallback',
       anomaly: anomalyById.value.get(item.resourceId) || null,
       category: resourceCategoryKey(item.resourceId)
     })
@@ -412,6 +426,7 @@ const mergedRows = computed(() => {
         marketChaosValue: anomalyById.value.get(resourceId)?.marketChaosValue || null,
         valid: Number(value) > 0,
         isOverridden: true,
+        isVendorFallback: false,
         anomaly: anomalyById.value.get(resourceId) || null,
         category: resourceCategoryKey(resourceId)
       })
@@ -504,6 +519,12 @@ async function clearAllAnomalousOverrides() {
   display: grid;
   gap: 14px;
   color: var(--text-primary);
+}
+
+.vendor-fallback-tag {
+  --el-tag-text-color: var(--text-secondary);
+  --el-tag-border-color: var(--border-base);
+  --el-tag-bg-color: var(--el-fill-color-extra-light);
 }
 
 .snapshot-bar {

@@ -29,6 +29,24 @@
     />
 
     <template v-if="plans.length">
+      <!-- P2-1: Lightweight cross-variant savings hint when locked fractured base is far more expensive than auto clean base -->
+      <div
+        v-if="planResult?.variantSwitchHint"
+        class="variant-switch-hint"
+        data-testid="variant-switch-hint"
+      >
+        <span class="variant-switch-tag">跨变体参考</span>
+        <span class="variant-switch-text">{{ planResult.variantSwitchHint.summary }}</span>
+        <el-button
+          size="small"
+          plain
+          class="variant-switch-btn"
+          @click="handleSwitchToAutoVariant"
+        >
+          切回自动寻优
+        </el-button>
+      </div>
+
       <!-- Top-1 Recommended Route Card (Full-width, step-by-step rows) -->
       <div class="routes-stack">
         <section
@@ -97,9 +115,23 @@
             </li>
           </ol>
 
-          <div v-if="primaryPlan.recombinatorFee" class="recomb-fee-strip">
+          <div v-if="primaryPlan.recombinatorFee" class="recomb-fee-strip" data-testid="recomb-fee-strip">
             <span class="recomb-fee-tag">君锋镇重铸台 · {{ primaryPlan.recombinatorFee.modelLabel || '3.30 社区实测模型' }}</span>
             <span>{{ primaryPlan.recombinatorFee.note }}</span>
+            <template v-if="primaryPlan.recombinatorFee.baseHint">
+              <span class="recomb-base-sep">·</span>
+              <span class="recomb-base-hint" data-testid="recomb-base-hint">{{ primaryPlan.recombinatorFee.baseHint }}</span>
+              <el-button
+                v-if="primaryPlan.recombinatorFee.isBaseFallback"
+                size="small"
+                link
+                type="primary"
+                class="recomb-base-price-btn"
+                @click.stop="emit('open-price-drawer')"
+              >
+                设置实价
+              </el-button>
+            </template>
           </div>
 
           <div
@@ -202,6 +234,10 @@
               <div v-if="altPlan.recombinatorFee" class="recomb-fee-strip">
                 <span class="recomb-fee-tag">君锋镇重铸台</span>
                 <span>{{ altPlan.recombinatorFee.note }}</span>
+                <template v-if="altPlan.recombinatorFee.baseHint">
+                  <span class="recomb-base-sep">·</span>
+                  <span class="recomb-base-hint">{{ altPlan.recombinatorFee.baseHint }}</span>
+                </template>
               </div>
 
               <div
@@ -589,6 +625,13 @@ const statusBadge = computed(() => {
   }
   return null
 })
+
+function handleSwitchToAutoVariant() {
+  optimizerStore.setVariantMode('auto')
+  if (optimizerStore.canStartOptimization) {
+    optimizerStore.startPlanCalculation()
+  }
+}
 
 async function handleRefreshPricesAndRerun() {
   try {
@@ -993,6 +1036,55 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   background: var(--el-color-warning-light-9);
   color: var(--el-color-warning);
   border: 1px solid var(--el-color-warning-light-7);
+}
+
+.recomb-base-sep {
+  color: var(--text-secondary);
+}
+
+.recomb-base-hint {
+  color: var(--text-secondary);
+}
+
+.recomb-base-price-btn {
+  padding: 0 2px;
+  height: auto;
+  font-size: 11.5px;
+}
+
+.variant-switch-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-regular);
+}
+
+.variant-switch-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--border-base);
+  flex-shrink: 0;
+}
+
+.variant-switch-text {
+  flex: 1;
+  min-width: 180px;
+  line-height: 1.45;
+}
+
+.variant-switch-btn {
+  flex-shrink: 0;
 }
 
 .friction-hint-strip {

@@ -2073,6 +2073,99 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
     return { done: false, brickedStage1: false }
   }
 
+  if (stage2.mode === 'locked-veiled-exalt-recover') {
+    const {
+      preSpec,
+      veiledTarget,
+      blockCraft = null,
+      recoverHarvestTag,
+      recoverHarvestCost,
+      lock1MetaId = null,
+      lock2MetaId = null,
+      fullLockKind = 'bench-lock',
+      fullLockMetaId = null,
+      fullRequiredMinLock = 3,
+      reqOpenAfter = 0,
+      reqOpenFirstAfter = 0
+    } = stage2
+
+    const applyDynamicFirstLock = () => {
+      if (craftedAffixes(state).some((a) => !a.fractured)) {
+        runner.applyBenchRemoveCrafted(state)
+      }
+      const curFirst = state[firstKey].length
+      if (curFirst <= 1 && lock1MetaId) {
+        runner.applyBenchMeta(state, lock1MetaId)
+      } else if (curFirst <= 2 && lock2MetaId) {
+        runner.applyBenchMeta(state, lock2MetaId)
+      } else if (fullLockKind === 'matron-lock' && firstSide === 'suffix' && curFirst >= maxFirst) {
+        runner.applyWildBristleMatronLockSuffix(state, fullRequiredMinLock)
+      } else if (fullLockMetaId) {
+        runner.applyBenchMeta(state, fullLockMetaId)
+      }
+    }
+
+    let guard = 0
+    while (guard++ < 50000) {
+      if (craftedAffixes(state).some((a) => !a.fractured)) {
+        runner.applyBenchRemoveCrafted(state)
+      }
+      if (!firstOk()) {
+        return { done: false, brickedStage1: true }
+      }
+
+      // If secondSide is full (3/3), must annul 1 mod to open a slot for locking firstSide
+      if (state[secondKey].length >= maxSecond) {
+        let unbrickGuard = 0
+        while (state[secondKey].length >= maxSecond && unbrickGuard++ < 10) {
+          runner.applyAnnulment(state)
+          if (!firstOk()) {
+            return { done: false, brickedStage1: true }
+          }
+        }
+        if (state[secondKey].length >= maxSecond) {
+          return { done: false, brickedStage1: true }
+        }
+      }
+
+      const hasPreSpec = stateMatchesSpec(state, preSpec, runner.dataset).matched
+      const secondCleanPre = hasPreSpec && state[secondKey].length === 1
+      const firstReadyForVeil = reqOpenFirstAfter > 0
+        ? true
+        : (state[firstKey].length >= maxFirst)
+
+      if (secondCleanPre && firstReadyForVeil) {
+        applyDynamicFirstLock()
+        const res = runner.applyVeiledExaltedAndUnveil(state, secondSide, veiledTarget, blockCraft)
+        if (craftedAffixes(state).some((a) => !a.fractured)) {
+          runner.applyBenchRemoveCrafted(state)
+        }
+        if (!firstOk()) {
+          return { done: false, brickedStage1: true }
+        }
+        const stillHasPre = stateMatchesSpec(state, preSpec, runner.dataset).matched
+        if (
+          res.hit
+          && stillHasPre
+          && (maxSecond - state[secondKey].length) >= reqOpenAfter
+          && (maxFirst - state[firstKey].length) >= reqOpenFirstAfter
+          && stateReadyForFinish(state, finish, runner.dataset)
+        ) {
+          return { done: true, brickedStage1: false }
+        }
+        continue
+      }
+
+      // Otherwise recover preSpec (and fill firstSide to full when reqOpenFirstAfter === 0) via locked Harvest Reforge
+      applyDynamicFirstLock()
+      runner.applyHarvestReforgeTag(state, recoverHarvestTag, recoverHarvestCost)
+      if (!firstOk()) {
+        return { done: false, brickedStage1: true }
+      }
+    }
+    return { done: false, brickedStage1: false }
+  }
+
   if (stage2.mode === 'locked-harvest-aug') {
     const {
       lockKind = 'bench-lock',
@@ -2082,14 +2175,75 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
       harvestCost,
       targetSpec,
       reqOpenAfter = 0,
-      useEldritchUnbrick = false
+      reqOpenFirstAfter = 0,
+      useEldritchUnbrick = false,
+      keepBlockerGroups = false,
+      blockerGroupIds = null
     } = stage2
+    const blockerSet = Array.isArray(blockerGroupIds) && blockerGroupIds.length ? new Set(blockerGroupIds) : null
     let guard = 0
     while (guard++ < 50000) {
+      if (keepBlockerGroups && blockerSet) {
+        // Stateful blocker-group preservation & surviving lock reuse (P1-3)
+        const secList = state[secondKey]
+        const nonCraftSec = secList.filter((a) => a.source !== 'crafted' && !a.fractured)
+        const craftSec = secList.filter((a) => a.source === 'crafted' && !a.fractured)
+        const hasLockAlready = craftSec.some((a) => a.metaCraft && a.optionId === `bench:${lockMetaId}`)
+        const validBlockerOnly = nonCraftSec.length === 1 && blockerSet.has(nonCraftSec[0].groupId)
+        const emptySecond = nonCraftSec.length === 0
+
+        if (!emptySecond && !validBlockerOnly) {
+          // Need to clear secondSide back to clean state
+          if (hasLockAlready) {
+            // Existing lock craft already protects firstSide -> direct Scouring clears secondSide + lock!
+            runner.applyScouring(state)
+            if (!firstOk()) return { done: false, brickedStage1: true }
+            continue
+          }
+          const cleaned = clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick })
+          if (cleaned.brickedStage1) return { done: false, brickedStage1: true }
+          if (!cleaned.ok) continue
+        }
+
+        const curCraftSec = state[secondKey].filter((a) => a.source === 'crafted' && !a.fractured)
+        const alreadyLocked = curCraftSec.some((a) => a.metaCraft && a.optionId === `bench:${lockMetaId}`)
+        if (!alreadyLocked) {
+          if (craftedAffixes(state).some((a) => !a.fractured)) {
+            runner.applyBenchRemoveCrafted(state)
+          }
+          if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
+          else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
+        }
+
+        runner.applyHarvestRemoveAddTag(state, harvestTag, harvestCost)
+        if (!firstOk()) {
+          return { done: false, brickedStage1: true }
+        }
+        if (
+          stateMatchesSpec(state, targetSpec, runner.dataset).matched
+          && (maxSecond - state[secondKey].filter((a) => a.source !== 'crafted').length) >= reqOpenAfter
+          && (maxFirst - state[firstKey].length) >= reqOpenFirstAfter
+        ) {
+          if (craftedAffixes(state).some((a) => !a.fractured)) {
+            runner.applyBenchRemoveCrafted(state)
+          }
+          if (
+            (maxSecond - state[secondKey].length) >= reqOpenAfter
+            && stateReadyForFinish(state, finish, runner.dataset)
+          ) {
+            return { done: true, brickedStage1: false }
+          }
+        }
+        continue
+      }
+
       const cleaned = clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick })
       if (cleaned.brickedStage1) return { done: false, brickedStage1: true }
       if (!cleaned.ok) continue
 
+      if (craftedAffixes(state).some((a) => !a.fractured)) {
+        runner.applyBenchRemoveCrafted(state)
+      }
       if (lockKind === 'matron-lock') runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
       else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
 
@@ -2103,6 +2257,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
       if (
         stateMatchesSpec(state, targetSpec, runner.dataset).matched
         && (maxSecond - state[secondKey].length) >= reqOpenAfter
+        && (maxFirst - state[firstKey].length) >= reqOpenFirstAfter
         && stateReadyForFinish(state, finish, runner.dataset)
       ) {
         return { done: true, brickedStage1: false }
@@ -2216,6 +2371,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
       lockKind = 'bench-lock', // 'fractured-only' | 'bench-lock' | 'matron-lock'
       lockMetaId = null,
       requiredMinLock = 3,
+      dynamicLockByFirstCount = null,
       harvestTag = null,
       harvestCost = null,
       targetSpecs = [],
@@ -2232,8 +2388,35 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
     const useGoalSpec = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
     const veiledList = Array.isArray(veiledTarget) ? veiledTarget.filter(Boolean) : (veiledTarget ? [veiledTarget] : [])
 
+    const resolveActiveLock = () => {
+      if (!dynamicLockByFirstCount) {
+        return { lockKind, lockMetaId, requiredMinLock }
+      }
+      const curFirst = state[firstKey].length
+      if (curFirst < maxFirst) {
+        // 严守 3.30 铁律：未满 3 词态绝不调用荒野鬃毛母兽，仅使用局部锁（2D/1D）
+        if (curFirst <= 1 && dynamicLockByFirstCount.lock1MetaId) {
+          return { lockKind: 'bench-lock', lockMetaId: dynamicLockByFirstCount.lock1MetaId, requiredMinLock: 1 }
+        }
+        return {
+          lockKind: 'bench-lock',
+          lockMetaId: dynamicLockByFirstCount.lowLockMetaId || lockMetaId,
+          requiredMinLock: Math.min(2, curFirst)
+        }
+      }
+      // 满 3 词态切换至全量锁或荒野鬃毛母兽
+      return {
+        lockKind: dynamicLockByFirstCount.fullLockKind || lockKind,
+        lockMetaId: dynamicLockByFirstCount.fullLockMetaId || lockMetaId,
+        requiredMinLock: dynamicLockByFirstCount.fullRequiredMinLock || 3
+      }
+    }
+
     let guard = 0
     while (guard++ < 100000) {
+      if (lockKind !== 'fractured-only' && craftedAffixes(state).some((a) => !a.fractured)) {
+        runner.applyBenchRemoveCrafted(state)
+      }
       // P0-1: If Stage 2 requires an open slot on firstSide (e.g. R7 Stygian Vise 2S + bench 3rd S),
       // unbrick any random junk that landed on firstSide BEFORE paying another 2D lock!
       if (lockKind !== 'fractured-only' && reqOpenFirstAfter > 0 && state[firstKey].length > maxFirst - reqOpenFirstAfter) {
@@ -2283,11 +2466,12 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
         }
       }
 
-      // Apply lock
-      if (lockKind === 'matron-lock') {
-        runner.applyWildBristleMatronLockSuffix(state, requiredMinLock)
-      } else if (lockKind === 'bench-lock' && lockMetaId) {
-        runner.applyBenchMeta(state, lockMetaId)
+      // Apply lock (supports dynamic 2D -> 4D / Matron switching!)
+      const activeLock = resolveActiveLock()
+      if (activeLock.lockKind === 'matron-lock') {
+        runner.applyWildBristleMatronLockSuffix(state, activeLock.requiredMinLock)
+      } else if (activeLock.lockKind === 'bench-lock' && activeLock.lockMetaId) {
+        runner.applyBenchMeta(state, activeLock.lockMetaId)
       }
 
       const firstSlotsOk = () => (maxFirst - state[firstKey].length) >= reqOpenFirstAfter
@@ -2375,14 +2559,19 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
       } else {
         // locked-veiled-chaos
         const res = runner.applyVeiledChaosAndUnveil(state, secondSide, veiledTarget, blockCraft)
-        if (!firstOk()) {
-          return { done: false, brickedStage1: true }
-        }
         if (res.blocked && craftedAffixes(state).some((a) => !a.fractured) && (res.hit || lockKind !== 'fractured-only')) {
           runner.applyBenchRemoveCrafted(state)
         }
+        if (!firstOk()) {
+          return { done: false, brickedStage1: true }
+        }
         if (!res.hit) {
-          if (lockKind !== 'fractured-only' && res.chosenSide === firstSide && state[firstKey].length > expectedFirstCount) {
+          if (
+            lockKind !== 'fractured-only'
+            && !dynamicLockByFirstCount
+            && res.chosenSide === firstSide
+            && state[firstKey].length > expectedFirstCount
+          ) {
             return { done: false, brickedStage1: true }
           }
           continue
@@ -2406,7 +2595,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
   throw new IllegalCraftActionError(`未知第二侧策略模式: ${stage2.mode}`)
 }
 
-function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000) {
+function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000, { bubbleBrickWithoutStage1 = false } = {}) {
   const {
     firstSide,
     firstSideSpecs = [],
@@ -2428,37 +2617,51 @@ function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000) {
       applyFinishStep(runner, state, finish)
       return state
     }
+    if (res.brickedStage1 && !stage1Policy && bubbleBrickWithoutStage1) {
+      return { __brickedOuter: true }
+    }
   }
   throw new IllegalCraftActionError('两阶段策略超过最大外层重试次数')
 }
 
-function executeAwakenerMergePolicy(runner, state, policy) {
+function executeAwakenerMergePolicy(runner, state, policy, maxIter = 50000) {
   const { recSpec, donSpec, stage0Costs = [], postMergePolicy = null, finish = null } = policy
-  // Execute Awakener's Orb merge: consumes prep + Awakener's Orb, guarantees recSpec + donSpec + 2..4 random affixes!
-  runner.chargeCostList(stage0Costs)
-  state.rarity = 'rare'
-  state.prefixes = []
-  state.suffixes = []
-  state.influences = [...new Set([...(recSpec.influences ?? []), ...(donSpec.influences ?? [])])].slice(0, 2)
-  const addFixed = (spec) => {
-    const af = makeLightSimAffix(spec.modifier, spec.requiredTier || spec.modifier.tiers[0], {
-      source: spec.influences?.[0] || 'natural'
-    })
-    state[spec.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(af)
+  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+    // Execute Awakener's Orb merge: consumes prep + Awakener's Orb, guarantees recSpec + donSpec + 2..4 random affixes!
+    runner.chargeCostList(stage0Costs)
+    state.rarity = 'rare'
+    state.prefixes = []
+    state.suffixes = []
+    state.eldritchDominance = null
+    state.influences = [...new Set([...(recSpec.influences ?? []), ...(donSpec.influences ?? [])])].slice(0, 2)
+    const addFixed = (spec) => {
+      const af = makeLightSimAffix(spec.modifier, spec.requiredTier || spec.modifier.tiers[0], {
+        source: spec.influences?.[0] || 'natural'
+      })
+      state[spec.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(af)
+    }
+    addFixed(recSpec)
+    addFixed(donSpec)
+    const targetTotal = rollAffixCount('rare', runner.rng, runner.maxTotal)
+    const pool = runner.mainPool(['natural', ...state.influences], runner.itemLevel, false)
+    while (state.prefixes.length + state.suffixes.length < targetTotal) {
+      if (!runner.addOneFromCompiled(pool, state)) break
+    }
+    rebuildMetaState(state)
+    if (postMergePolicy) {
+      if (postMergePolicy.kind === 'two-side-staged' && !postMergePolicy.stage1Policy) {
+        const res = executeTwoSideStagedPolicy(runner, state, postMergePolicy, 100000, { bubbleBrickWithoutStage1: true })
+        if (res && res.__brickedOuter) {
+          continue // Bricked inherited Awakener mod -> genuinely re-run Awakener's Orb merge!
+        }
+        return state
+      }
+      return executePolicyNode(runner, state, postMergePolicy, true)
+    }
+    if (finish) applyFinishStep(runner, state, finish)
+    return state
   }
-  addFixed(recSpec)
-  addFixed(donSpec)
-  const targetTotal = rollAffixCount('rare', runner.rng, runner.maxTotal)
-  const pool = runner.mainPool(['natural', ...state.influences], runner.itemLevel, false)
-  while (state.prefixes.length + state.suffixes.length < targetTotal) {
-    if (!runner.addOneFromCompiled(pool, state)) break
-  }
-  rebuildMetaState(state)
-  if (postMergePolicy) {
-    return executePolicyNode(runner, state, postMergePolicy, true)
-  }
-  if (finish) applyFinishStep(runner, state, finish)
-  return state
+  throw new IllegalCraftActionError('觉醒者之石合装外层重试超时')
 }
 
 function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
@@ -3251,21 +3454,25 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
     }
   }
 
-  const checkStage2 = (s2) => {
+  const checkStage2 = (s2, nodeVariant = variant) => {
     if (!s2) return
+    const nodeSupportsEld = baseSupportsEldritch(base, nodeVariant)
     if (s2.mode === 'eldritch-mdp' || s2.mode === 'eldritch-chaos') {
-      if (!supportsEld) violations.push(`${base.name} (${variant?.kind}) 不支持古灵通货`)
+      if (!nodeSupportsEld) violations.push(`${base.name} (${nodeVariant?.kind}) 不支持古灵通货`)
     }
     if (['bench-lock', 'matron-lock'].includes(s2.lockKind) && !supportsBench) {
       violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
     }
-    if (s2.mode === 'locked-harvest-aug' && variant?.influences?.length) {
+    if (s2.mode === 'locked-veiled-exalt-recover' && !supportsBench) {
+      violations.push(`${base.name} (${base.itemClass}) 不支持锁侧加密崇高与花园恢复闭环`)
+    }
+    if (s2.mode === 'locked-harvest-aug' && nodeVariant?.influences?.length) {
       violations.push('势力物品不能使用花园先加后删工艺')
     }
     if (s2.mode === 'two-step-second-side') {
-      checkStage2(s2.step2a)
-      if (s2.step2b?.kind === 'slam' && s2.step2b.slamKind === 'eldritch-exalted' && !supportsEld) {
-        violations.push(`${base.name} (${variant?.kind}) 不支持古灵崇高石`)
+      checkStage2(s2.step2a, nodeVariant)
+      if (s2.step2b?.kind === 'slam' && s2.step2b.slamKind === 'eldritch-exalted' && !nodeSupportsEld) {
+        violations.push(`${base.name} (${nodeVariant?.kind}) 不支持古灵崇高石`)
       }
       if (s2.step2b?.blockCraft && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持工艺台阻塞`)
@@ -3285,7 +3492,7 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
     }
     if (node.kind === 'two-side-staged') {
       walk(node.stage1Policy, { preFractureClean, overrideVariant })
-      checkStage2(node.stage2)
+      checkStage2(node.stage2, curVariant)
       if (node.stage2?.goalSpec && node.stage2.mode !== 'conqueror-exalt') {
         checkGoalSpecOnVariant(node.stage2.goalSpec, curVariant)
       }
@@ -3326,7 +3533,13 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
         violations.push(`${base.name} 最大词缀槽位不足 6 词，非精确 4 词稀有无法安全使用破溃宝珠`)
       }
       walk(node.prepPolicy, { preFractureClean: true, overrideVariant })
-      walk(node.postFracturePolicy, { preFractureClean: false, overrideVariant })
+      const postFractureVariant = {
+        kind: 'fractured',
+        influences: [],
+        fracturedTierId: node.targetSpec?.minTierId || node.fracturedTierId || null,
+        implicits: []
+      }
+      walk(node.postFracturePolicy, { preFractureClean: false, overrideVariant: postFractureVariant })
     } else if (node.kind === 'recombine-hybrid-fractured') {
       if (curVariant?.kind !== 'fractured' || !curVariant?.fracturedTierId) {
         violations.push('混合破裂重铸策略仅适用于单破裂底材变体')

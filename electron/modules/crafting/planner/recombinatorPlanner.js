@@ -1280,6 +1280,8 @@ function evaluateUnpredictableRecombinePlan({
     dustChaos: roundChaos(totalFeeInfo.dustChaos),
     dustPer10kChaos: feePricing.dustPer10kChaos,
     goldPer10kChaos: feePricing.goldPer10kChaos,
+    baseUnitChaos: roundChaos(basePricing.unitChaos),
+    isBaseFallback: Boolean(basePricing.isFallback),
     note: formatRecombinatorFeeNote({
       expectedGold,
       expectedDust,
@@ -1578,6 +1580,8 @@ function evaluatePredictableRecombinePlan({
     dustChaos: roundChaos(totalFeeInfo.dustChaos),
     dustPer10kChaos: feePricing.dustPer10kChaos,
     goldPer10kChaos: feePricing.goldPer10kChaos,
+    baseUnitChaos: roundChaos(basePricing.unitChaos),
+    isBaseFallback: Boolean(basePricing.isFallback),
     note: formatRecombinatorFeeNote({
       expectedGold,
       expectedDust,
@@ -2983,6 +2987,8 @@ export function generateHybridFracturedRecombCandidates({
     dustChaos: roundChaos(totalFeeInfo.dustChaos),
     dustPer10kChaos: feePricing.dustPer10kChaos,
     goldPer10kChaos: feePricing.goldPer10kChaos,
+    baseUnitChaos: roundChaos(clean3Stage.recombinatorFee?.baseUnitChaos || 0),
+    isBaseFallback: Boolean(clean3Stage.recombinatorFee?.isBaseFallback),
     note: formatRecombinatorFeeNote({
       expectedGold,
       expectedDust,

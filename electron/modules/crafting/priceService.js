@@ -17,6 +17,27 @@ import {
 const CACHE_TTL_MS = 60 * 60 * 1000
 const STALE_MS = 24 * 60 * 60 * 1000
 const YESTERDAY_STALE_MS = 48 * 60 * 60 * 1000
+
+/**
+ * 基础低阶/NPC 恒定通货安全回退锚点（仅针对浮士德盘口常年不挂牌的低阶通货，单位：混沌石 C）。
+ * 严禁在此为高价波动通货或魔物（beast:*）编造固定价格。
+ * 优先级严格遵守：用户手动覆写 (override) > 有效盘口实价 > 参考回退价 (vendor-fallback)。
+ */
+export const VENDOR_FALLBACK_PRICES_CHAOS = Object.freeze({
+  'currency:transmutation': 0.05,
+  'currency:alchemy': 0.1,
+  'currency:blessed': 0.3,
+  'currency:augmentation': 0.03,
+  'currency:alteration': 0.1,
+  'currency:scouring': 0.5,
+  'currency:chance': 0.1,
+  'currency:armourers-scrap': 0.05,
+  'currency:blacksmiths-whetstone': 0.05,
+  'currency:jewellers': 0.1,
+  'currency:chromatic': 0.1,
+  'currency:fusing': 0.25,
+  'currency:glassblowers-bauble': 0.2
+})
 const POE_NINJA_CRAFTING_CATEGORIES = new Set([
   'currency',
   'eldritch',
@@ -415,7 +436,65 @@ export function convertPricesToChaos(records, overrides = {}, now = Date.now()) 
 }
 
 function usableRemoteCount(records, now) {
-  return convertPricesToChaos(records, {}, now).filter((record) => record.valid && record.source !== 'fixed-chaos').length
+  return convertPricesToChaos(records, {}, now).filter((record) => record.valid && record.source !== 'fixed-chaos' && record.source !== 'vendor-fallback').length
+}
+
+/**
+ * 为浮士德盘口常年不挂牌的基础低阶/NPC 通货补充保守参考回退价（priceSource: 'vendor-fallback'）。
+ * 仅在存在有效实时行情或非空盘口时兜底；任何盘口实价或用户覆写存在时 100% 优先盘口/覆写，绝不盖过实价。
+ */
+export function appendVendorFallbackRecords(convertedRecords = [], overrides = {}) {
+  const list = Array.isArray(convertedRecords) ? convertedRecords.slice() : []
+  const hasUsableMarket = list.some((r) => r?.valid && r.source !== 'vendor-fallback')
+  if (!hasUsableMarket) return list
+
+  const normalizedOverrides = normalizePriceOverrides(overrides)
+  const indexById = new Map()
+  list.forEach((rec, idx) => {
+    if (!rec?.resourceId) return
+    indexById.set(rec.resourceId, idx)
+    const entry = getCraftingResourceById(rec.resourceId)
+    if (entry && !indexById.has(entry.resourceId)) {
+      indexById.set(entry.resourceId, idx)
+    }
+  })
+
+  for (const [resourceId, fallbackChaos] of Object.entries(VENDOR_FALLBACK_PRICES_CHAOS)) {
+    const overrideVal = resolveOverrideValue(normalizedOverrides, resourceId)
+    if (overrideVal > 0) continue
+
+    const existingIdx = indexById.get(resourceId)
+    if (existingIdx !== undefined) {
+      const existing = list[existingIdx]
+      if (existing?.valid && Number(existing.chaosValue) > 0) continue
+    }
+
+    const entry = getCraftingResourceById(resourceId)
+    const fallbackRecord = {
+      resourceId,
+      itemName: entry?.nameCn || resourceId,
+      sellAverage: fallbackChaos,
+      chaosValue: fallbackChaos,
+      marketChaosValue: null,
+      priceField: 'vendor_fallback',
+      currencyUnit: 'c',
+      observedAt: '',
+      error: false,
+      errorInfo: '',
+      valid: true,
+      reason: '',
+      warning: '浮士德盘口未挂牌，按基础低阶通货参考回退价计入（可手动覆盖）',
+      source: 'vendor-fallback',
+      priceSource: 'vendor-fallback'
+    }
+    if (existingIdx !== undefined) {
+      list[existingIdx] = fallbackRecord
+    } else {
+      indexById.set(resourceId, list.length)
+      list.push(fallbackRecord)
+    }
+  }
+  return list
 }
 
 export function estimateResources(resources, prices, overrides = {}) {
@@ -447,11 +526,21 @@ export function estimateResources(resources, prices, overrides = {}) {
 export function buildPlanPricingContext(snapshot = {}) {
   const rawPriceMap = {}
   const rawPriceSources = {}
+  let hasUsableMarket = false
   for (const record of Array.isArray(snapshot?.records) ? snapshot.records : []) {
-    if (!record?.valid || !record?.resourceId) continue
-    rawPriceMap[record.resourceId] = record.chaosValue
-    if (record.source) {
-      rawPriceSources[record.resourceId] = String(record.source)
+    if (!record?.resourceId) continue
+    const isExplicitValid = typeof record.valid === 'boolean'
+      ? record.valid
+      : (!record.validationError && Number(record.chaosValue ?? record.sellAverage) > 0)
+    const chaosVal = Number(record.chaosValue ?? record.sellAverage)
+    if (!isExplicitValid || !(Number.isFinite(chaosVal) && chaosVal > 0)) continue
+    rawPriceMap[record.resourceId] = chaosVal
+    const src = String(record.priceSource || record.source || '').trim()
+    if (src) {
+      rawPriceSources[record.resourceId] = src
+    }
+    if (src !== 'vendor-fallback') {
+      hasUsableMarket = true
     }
   }
   const normalizedOverrides = normalizePriceOverrides(snapshot?.overrides || {})
@@ -460,6 +549,14 @@ export function buildPlanPricingContext(snapshot = {}) {
     if (!(Number.isFinite(num) && num > 0)) continue
     rawPriceMap[id] = num
     rawPriceSources[id] = 'override'
+  }
+  if (!snapshot?.isolated && hasUsableMarket) {
+    const preExpanded = expandPriceMapAliases(rawPriceMap)
+    for (const [resourceId, fallbackChaos] of Object.entries(VENDOR_FALLBACK_PRICES_CHAOS)) {
+      if (Number(preExpanded[resourceId]) > 0) continue
+      rawPriceMap[resourceId] = fallbackChaos
+      rawPriceSources[resourceId] = 'vendor-fallback'
+    }
   }
   const priceMap = expandPriceMapAliases(rawPriceMap)
   const priceSources = expandPriceSourceAliases(rawPriceSources)
@@ -791,7 +888,8 @@ export class CraftingPriceService {
     }
     const relevant = this.relevantRecords()
     const nowTs = this.now()
-    const convertedRecords = convertPricesToChaos(relevant, normalizedOverrides, nowTs)
+    const baseConvertedRecords = convertPricesToChaos(relevant, normalizedOverrides, nowTs)
+    const convertedRecords = appendVendorFallbackRecords(baseConvertedRecords, normalizedOverrides)
     const overrideAnomalies = detectPriceOverrideAnomalies(relevant, normalizedOverrides, { now: nowTs })
     return {
       fetchedAt: this.fetchedAt,
