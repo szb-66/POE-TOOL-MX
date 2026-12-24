@@ -566,12 +566,21 @@ export function parseFinishedItemTarget(dataset, rawText, localizationCtx = null
   for (const source of ['exarch', 'eater']) {
     const imp = session.state.eldritchImplicits?.[source]
     if (!imp) continue
+    const family = (dataset.eldritchImplicitFamilies ?? []).find((f) => f.id === imp.familyId)
+    const tiers = Array.isArray(family?.tiers)
+      ? family.tiers.map((t) => ({
+          tier: Number(t.tier) || 1,
+          tierId: String(t.id || `${source}:${imp.familyId}:t${t.tier}`),
+          text: localizeTierText(t.text, localizationCtx)
+        }))
+      : undefined
     eldritchTargets[source] = {
       enabled: true,
       familyId: imp.familyId,
       tier: Number(imp.tier) || 1,
       tierId: imp.tierId,
-      text: localizeTierText(imp.rolledText || imp.text, localizationCtx)
+      text: localizeTierText(imp.rolledText || imp.text, localizationCtx),
+      ...(tiers?.length ? { tiers } : {})
     }
   }
 

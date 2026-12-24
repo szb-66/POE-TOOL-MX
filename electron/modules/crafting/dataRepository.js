@@ -1380,6 +1380,11 @@ export class CraftingDataRepository {
         if (entry.tierEntry.text && entry.tierEntry.text !== entry.pattern) {
           displayInputs.push(entry.tierEntry.text)
         }
+        for (const t of (entry.family.tiers || [])) {
+          if (t?.text && t.text !== entry.pattern && t.text !== entry.tierEntry.text) {
+            displayInputs.push(t.text)
+          }
+        }
         aliasLookupAll.add(entry.pattern)
         if (entry.tierEntry.text) aliasLookupAll.add(entry.tierEntry.text)
       }
@@ -1407,6 +1412,11 @@ export class CraftingDataRepository {
         { skipRangeFragments: true }
       )
       const pair = findEldritchPair({ familyId: family.id, source: selectedSource, effectPattern: pattern })
+      const tiers = (family.tiers || []).map((t) => ({
+        tier: Number(t.tier) || 1,
+        tierId: String(t.id || `${selectedSource}:${family.id}:t${t.tier}`),
+        text: this.displayText(t.text, { allowFallback: true, eldritch: eldritchHint }) || t.text
+      }))
       rows.push({
         searchable,
         itemClasses,
@@ -1416,11 +1426,13 @@ export class CraftingDataRepository {
           displayName,
           displayPattern,
           effectPattern: pattern,
+          tierId: String(tierEntry.id || `${selectedSource}:${family.id}:t${selectedTier}`),
           exampleText: this.displayText(tierEntry.text, { allowFallback: true, eldritch: eldritchHint }),
           applicableLabel,
           itemClasses,
           source: selectedSource,
-          tier: selectedTier
+          tier: selectedTier,
+          tiers
         }
       })
       if (index > 0 && index % AFFIX_BUILD_YIELD_EVERY === 0) await yieldToEventLoop()
@@ -1436,7 +1448,7 @@ export class CraftingDataRepository {
     const locale = this.localizationLocale || null
     const localizationEnabled = Boolean(this.localizationEnabled)
     const selectedSource = source === 'eater' ? 'eater' : 'exarch'
-    const selectedTier = Math.max(1, Math.min(4, Math.trunc(Number(tier)) || 1))
+    const selectedTier = Math.max(1, Math.min(6, Math.trunc(Number(tier)) || 1))
     const bucketKey = `${selectedSource}:${selectedTier}`
 
     if (
@@ -1583,36 +1595,40 @@ export class CraftingDataRepository {
           byDomain.set(domain, entries)
         }
         if (modifier.craftedOptions?.length) {
-          const tiers = modifier.craftedOptions.map((tier) => {
-            const available = tier.requiredLevel <= itemLevel && craftedOptionMatchesBase(tier, base)
-            const localizedText = this.displayText(tier.text, { allowFallback: true }) || tier.text
-            const localizedName = this.displayTierName(tier.name) || tier.name
-            const localizedModName = this.displayModifierName(modifier) || modifier.name
-            return {
-              ...tier,
-              displayTags: localizedActive ? translateDisplayTags(tier.displayTags) : tier.displayTags,
-              displayText: localizedText,
-              displayName: localizedName,
-              modifierId: modifier.id,
-              goalId: modifier.goalId,
-              modifierName: modifier.name,
-              modifierDisplayName: localizedModName,
-              affixType: modifier.affixType,
+          const matchingOptions = modifier.craftedOptions.filter((tier) => craftedOptionMatchesBase(tier, base))
+          if (matchingOptions.length) {
+            const tiers = matchingOptions.map((tier) => {
+              const available = tier.requiredLevel <= itemLevel
+              const localizedText = this.displayText(tier.text, { allowFallback: true }) || tier.text
+              const localizedName = this.displayTierName(tier.name) || tier.name
+              const localizedModName = this.displayModifierName(modifier) || modifier.name
+              return {
+                ...tier,
+                displayTags: localizedActive ? translateDisplayTags(tier.displayTags) : tier.displayTags,
+                displayText: localizedText,
+                displayName: localizedName,
+                modifierId: modifier.id,
+                modifierProfileId: modifier.modifierProfileId || '',
+                goalId: modifier.goalId,
+                modifierName: modifier.name,
+                modifierDisplayName: localizedModName,
+                affixType: modifier.affixType,
+                sourceDomain: 'crafted',
+                available,
+                unavailableReason: available ? '' : `需要物品等级 ${tier.requiredLevel}`
+              }
+            })
+            const entries = byDomain.get('crafted') ?? []
+            entries.push({
+              ...modifier,
+              displayTags: localizedActive ? translateDisplayTags(modifier.displayTags) : modifier.displayTags,
+              displayName: this.displayModifierName(modifier) || modifier.name,
+              source: 'crafted',
               sourceDomain: 'crafted',
-              available,
-              unavailableReason: available ? '' : tier.requiredLevel > itemLevel ? `需要物品等级 ${tier.requiredLevel}` : '该底材不能使用此工艺'
-            }
-          })
-          const entries = byDomain.get('crafted') ?? []
-          entries.push({
-            ...modifier,
-            displayTags: localizedActive ? translateDisplayTags(modifier.displayTags) : modifier.displayTags,
-            displayName: this.displayModifierName(modifier) || modifier.name,
-            source: 'crafted',
-            sourceDomain: 'crafted',
-            tiers
-          })
-          byDomain.set('crafted', entries)
+              tiers
+            })
+            byDomain.set('crafted', entries)
+          }
         }
       })
       byDomain.forEach((entries, domain) => {
@@ -1666,7 +1682,34 @@ export class CraftingDataRepository {
         tiers: entry.tiers.map((tier) => tierById.get(tier.id) ?? tier)
       }))
     }
-    const visibleFamilyRows = familyRows.filter((family) => !needle || family.searchable.includes(needle))
+    // Deduplicate cross-profile crafted families (e.g. Gloves matching 37 identical profile copies),
+    // preferring modifiers whose modifierProfileId matches the selected base.
+    const craftedBestBySig = new Map()
+    const profileRank = (fam) => {
+      const profiles = new Set((fam.entries || []).map((e) => e.modifierProfileId || ''))
+      if (base.modifierProfileId && profiles.has(base.modifierProfileId)) return 0
+      if (profiles.has('default')) return 1
+      return 2
+    }
+    const dedupedFamilyRows = []
+    for (const family of familyRows) {
+      if (family.sourceDomain !== 'crafted') {
+        dedupedFamilyRows.push(family)
+        continue
+      }
+      const effectSig = [...new Set(family.tiers.map((t) => effectPattern(t.text || t.displayText || '')))].sort().join('|')
+      const sig = `${family.affixType}|${family.groupId || ''}|${effectSig}`
+      const rank = profileRank(family)
+      const prev = craftedBestBySig.get(sig)
+      if (!prev || rank < prev.rank || (rank === prev.rank && family.availableCount > prev.family.availableCount)) {
+        craftedBestBySig.set(sig, { rank, family })
+      }
+    }
+    for (const { family } of craftedBestBySig.values()) {
+      dedupedFamilyRows.push(family)
+    }
+
+    const visibleFamilyRows = dedupedFamilyRows.filter((family) => !needle || family.searchable.includes(needle))
       .map(({ searchable, ...family }) => family)
     const groups = MANUAL_SOURCE_GROUPS.map((source) => {
       const families = visibleFamilyRows.filter((family) => family.sourceDomain === source.id)
@@ -1678,7 +1721,12 @@ export class CraftingDataRepository {
         suffix: families.filter((family) => family.affixType === 'suffix')
       }
     })
-    return { groups, sourceCoverage: Object.fromEntries(groups.map((group) => [group.id, group.covered])), totalFamilies: visibleFamilyRows.length }
+    return {
+      baseProfileId: base.modifierProfileId || '',
+      groups,
+      sourceCoverage: Object.fromEntries(groups.map((group) => [group.id, group.covered])),
+      totalFamilies: visibleFamilyRows.length
+    }
   }
 
   resolveImage(imageId) {

@@ -6,6 +6,7 @@ import {
   formatChaosAmount,
   formatDivineAmount
 } from './components/craftLabels.js'
+import { compareTiersStrongestFirst } from './optimizerAffixCatalog.js'
 
 const DEFAULT_DC_RATE = 180
 const AUTO_SYNC_DEBOUNCE_MS = 380
@@ -74,7 +75,8 @@ export function normalizeAvailableTiers(rawTiers = [], fallback = {}) {
     })
   }
 
-  list.sort((a, b) => (a.tier - b.tier) || (b.requiredLevel - a.requiredLevel))
+  const source = String(fallback.source || (fallback.isCraftedOnSource ? 'crafted' : 'natural'))
+  list.sort((a, b) => compareTiersStrongestFirst(a, b, source))
   return list
 }
 
@@ -119,6 +121,14 @@ export function normalizeExplicitTarget(entry, index = 0) {
 export function normalizeEldritchSlot(slot, source) {
   if (!slot || typeof slot !== 'object' || !slot.familyId) return null
   const tier = Math.max(1, Math.min(6, Math.trunc(Number(slot.tier ?? slot.minTier) || 1)))
+  const tiers = Array.isArray(slot.tiers) ? slot.tiers.filter(Boolean).map((entry) => ({
+    tier: Math.max(1, Math.min(6, Math.trunc(Number(entry.tier) || 1))),
+    tierId: String(entry.tierId || entry.id || ''),
+    text: String(entry.text || entry.displayText || '')
+  })) : null
+  const matchedTier = tiers?.find((entry) => entry.tier === tier) || null
+  const resolvedTierId = String(slot.tierId || matchedTier?.tierId || `${source}:${slot.familyId}:t${tier}`)
+  const resolvedText = String(slot.displayText || slot.text || matchedTier?.text || slot.exampleText || slot.displayName || slot.familyId)
   return {
     source,
     enabled: slot.enabled !== false,
@@ -126,8 +136,9 @@ export function normalizeEldritchSlot(slot, source) {
     tier,
     minTier: tier,
     tierLabel: ELDRITCH_TIER_LABELS[tier] || `T${tier}`,
-    tierId: String(slot.tierId || `${source}:${slot.familyId}:t${tier}`),
-    text: String(slot.displayText || slot.text || slot.exampleText || slot.displayName || slot.familyId)
+    tierId: resolvedTierId,
+    text: resolvedText,
+    ...(tiers?.length ? { tiers } : {})
   }
 }
 
@@ -701,6 +712,10 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const activeSuffixCount = computed(() => activeExplicitTargets.value.filter((t) => t.affixType === 'suffix').length)
 
   const activeEldritchTargets = computed(() => {
+    const kind = draft.value.variant?.kind
+    if (kind === 'influenced' || kind === 'synthesized') {
+      return { exarch: null, eater: null }
+    }
     const exarch = draft.value.eldritchTargets?.exarch
     const eater = draft.value.eldritchTargets?.eater
     return {
@@ -1115,6 +1130,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
     if (nextKind === 'influenced' || nextKind === 'synthesized') {
       draft.value.variantMode = 'locked'
+      draft.value.eldritchTargets = { exarch: null, eater: null }
     }
     markInputsEdited({ autoSync })
   }
@@ -1157,7 +1173,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
 
     const existingIdx = draft.value.explicitTargets.findIndex((t) => (
       (t.modifierId && normalized.modifierId && t.modifierId === normalized.modifierId)
-      || (t.groupId && normalized.groupId && t.groupId === normalized.groupId && t.affixType === normalized.affixType)
+      || (t.enabled !== false && t.groupId && normalized.groupId && t.groupId === normalized.groupId && t.affixType === normalized.affixType)
     ))
     if (existingIdx >= 0) {
       draft.value.explicitTargets.splice(existingIdx, 1, {
@@ -1184,7 +1200,22 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       draft.value.eldritchTargets[side] = null
     } else {
       const current = draft.value.eldritchTargets[side] || {}
-      draft.value.eldritchTargets[side] = normalizeEldritchSlot({ ...current, ...slotPatch }, side)
+      const nextTier = slotPatch.tier ?? slotPatch.minTier
+      const tierChanged = nextTier != null && current.tier != null && Number(nextTier) !== Number(current.tier)
+      const familyChanged = slotPatch.familyId && current.familyId && String(slotPatch.familyId) !== String(current.familyId)
+      const merged = { ...current, ...slotPatch }
+      if (tierChanged || familyChanged) {
+        const candidateTiers = Array.isArray(merged.tiers) ? merged.tiers : []
+        const targetTierNum = Math.max(1, Math.min(6, Math.trunc(Number(nextTier ?? merged.tier) || 1)))
+        const matchedTier = candidateTiers.find((entry) => Number(entry.tier) === targetTierNum) || null
+        if (!slotPatch.tierId) {
+          merged.tierId = matchedTier?.tierId || `${side}:${merged.familyId}:t${targetTierNum}`
+        }
+        if (!slotPatch.text && !slotPatch.displayText && matchedTier?.text) {
+          merged.text = matchedTier.text
+        }
+      }
+      draft.value.eldritchTargets[side] = normalizeEldritchSlot(merged, side)
     }
     markInputsEdited({ autoSync })
   }

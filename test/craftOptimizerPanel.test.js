@@ -1596,3 +1596,242 @@ test('各词缀模块内聚管理：前缀/后缀严格按侧过滤与去重、�
 
   store.dispose()
 })
+
+test('盲审闭环回归（P0-1/P0-2/P1-1/P1-2/P2-1~P2-4）：跨模块古灵可选 itemClass、双服 5 底材全词缀保真、工艺去重、精华倒序修正与边界状态机', async (t) => {
+  const { CraftingDataRepository, DEFAULT_INTERNATIONAL_BUILTIN_ROOT } = await import('../electron/modules/crafting/dataRepository.js')
+  const {
+    buildSideCatalogOptions,
+    formatEssenceTierLabel,
+    formatTargetTierSelectLabel
+  } = await import('../src/domains/crafting/optimizerAffixCatalog.js')
+
+  // P0-1：ipc/crafting.js 对可选 itemClass 使用 safeOptionalId，未传/空串调用均正常返回
+  const craftingIpcSrc = readFileSync(new URL('../electron/modules/ipc/crafting.js', import.meta.url), 'utf8')
+  assert.match(
+    craftingIpcSrc,
+    /crafting-search-eldritch-implicit-suggestions[\s\S]*?itemClass:\s*safeOptionalId\(input\.itemClass\)/,
+    'crafting-search-eldritch-implicit-suggestions 必须使用 safeOptionalId 处理可选 itemClass'
+  )
+
+  const repoCn = new CraftingDataRepository()
+  await repoCn.initialize()
+  const repoIntl = new CraftingDataRepository({
+    builtinRoot: DEFAULT_INTERNATIONAL_BUILTIN_ROOT,
+    server: { id: 'international', language: 'en' }
+  })
+  await repoIntl.initialize()
+
+  // 模拟 ModuleEldritch / CraftItemEditorPanel 不传 itemClass 或传空串调用
+  const eldNoClass = await repoCn.searchEldritchImplicitSuggestions({ source: 'exarch', tier: 4, query: '', limit: 50 })
+  const eldEmptyClass = await repoCn.searchEldritchImplicitSuggestions({ source: 'eater', tier: 6, itemClass: '', query: '', limit: 50 })
+  assert.ok(eldNoClass.items.length > 0, '不传 itemClass 时须正常返回全防具古灵建议')
+  assert.ok(eldEmptyClass.items.length > 0, 'itemClass 为空串且 tier=6 时须正常返回古灵建议')
+  assert.ok(Array.isArray(eldNoClass.items[0].tiers) && eldNoClass.items[0].tiers.length >= 4, '古灵建议须附带各阶 tierId 与文案以便切阶同步')
+
+  // P0-2 / P1-1 / P1-2：双服 5 底材真实数据探针
+  for (const [tag, repo, basesCfg] of [
+    ['CN', repoCn, {
+      wand: '召集法杖',
+      gloves: '生皮手套',
+      ring: '紫晶戒指',
+      chest: '神圣锁甲',
+      jewel: '苍白之凝珠宝',
+      qSpell: '法术伤害',
+      qFireGem: '火焰法术',
+      qManaCost: '非吟唱',
+      qColdRes: '冰霜抗性'
+    }],
+    ['INTL', repoIntl, {
+      wand: 'Convoking Wand',
+      gloves: 'Rawhide Gloves',
+      ring: 'Amethyst Ring',
+      chest: 'Sacred Chainmail',
+      jewel: 'Ghastly Eye Jewel',
+      qSpell: 'Spell Damage',
+      qFireGem: 'Fire Spell',
+      qManaCost: 'Non-Channelling',
+      qColdRes: 'Cold Resistance'
+    }]
+  ]) {
+    // 1) 召集法杖：保留 5 条法伤/召唤/元素伤、6 条元素/召唤 +1 技能石、4 条持续伤害加成，且关键词精准过滤无“搜 A 给 B”
+    const wand = repo.searchBases({ query: basesCfg.wand }).items[0]
+    assert.ok(wand, `${tag} 应找到 ${basesCfg.wand}`)
+    const wandCat = repo.searchModifierCatalog({ baseId: wand.id, itemLevel: 86, query: '' })
+    const wandPre = buildSideCatalogOptions({ catalogResult: wandCat, side: 'prefix', itemClass: wand.itemClass })
+    const wandSuf = buildSideCatalogOptions({ catalogResult: wandCat, side: 'suffix', itemClass: wand.itemClass })
+    const casterMods = wandPre.filter((o) => o.groupId === 'WeaponCasterDamagePrefix' && o.source === 'natural')
+    const gemMods = wandPre.filter((o) => o.groupId === 'IncreaseSpecificSocketedGemLevel' && o.source === 'natural')
+    const dotMods = wandSuf.filter((o) => o.groupId === 'DamageOverTimeMultiplier' && o.source === 'natural')
+    assert.equal(casterMods.length, 5, `${tag} 召集法杖须保留全部 5 条法伤/召唤/元素伤害前缀`)
+    assert.equal(gemMods.length, 6, `${tag} 召集法杖须保留全部 6 条 +1 法术/召唤技能石前缀`)
+    assert.equal(dotMods.length, 4, `${tag} 召集法杖须保留全部 4 条持续伤害加成后缀`)
+
+    const wandSpellSearch = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: wand.id, itemLevel: 86, query: basesCfg.qSpell }),
+      side: 'prefix',
+      itemClass: wand.itemClass,
+      query: basesCfg.qSpell
+    })
+    assert.ok(wandSpellSearch.length > 0 && wandSpellSearch[0].text.toLowerCase().includes(basesCfg.qSpell.toLowerCase()), `${tag} 搜「${basesCfg.qSpell}」首位须命中法术伤害而非冰伤`)
+
+    const wandFireGemSearch = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: wand.id, itemLevel: 86, query: basesCfg.qFireGem }),
+      side: 'prefix',
+      itemClass: wand.itemClass,
+      query: basesCfg.qFireGem
+    })
+    assert.equal(wandFireGemSearch.length, 1, `${tag} 搜「${basesCfg.qFireGem}」须精准命中火焰法术技能石，不得混入召唤生物`)
+    assert.match(wandFireGemSearch[0].text, /火焰|Fire/i)
+
+    // 2) 紫晶戒指：保留非引导 -7..-6 魔力消耗且默认最高强度档，且过滤全部元工艺
+    const ring = repo.searchBases({ query: basesCfg.ring }).items[0]
+    const ringManaSearch = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: ring.id, itemLevel: 86, query: basesCfg.qManaCost }),
+      side: 'prefix',
+      itemClass: ring.itemClass,
+      query: basesCfg.qManaCost
+    })
+    assert.equal(ringManaSearch.length, 1, `${tag} 紫晶戒指须保留非引导减魔力消耗工艺词缀`)
+    assert.match(ringManaSearch[0].text, /-7/, `${tag} 非引导减魔力消耗默认须选中最高档 (-7—-6) 而非 -4`)
+
+    const ringAllSuf = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: ring.id, itemLevel: 86, query: '' }),
+      side: 'suffix',
+      itemClass: ring.itemClass
+    })
+    assert.equal(
+      ringAllSuf.some((o) => /cannot be changed|cannot roll|up to 3 crafted|不能改变|无法骰出|最多 3 个工艺/i.test(o.text)),
+      false,
+      `${tag} 紫晶戒指后缀工艺池不得混入元工艺`
+    )
+
+    // 3) 生皮手套：无 37 份重复工艺、空查询可见 6 大势力 + 野兽之势、低级单阶点伤仍折叠、精华默认 T7 破空
+    const gloves = repo.searchBases({ query: basesCfg.gloves }).items[0]
+    const glovesCat = repo.searchModifierCatalog({ baseId: gloves.id, itemLevel: 86, query: '' })
+    const glovesPre = buildSideCatalogOptions({ catalogResult: glovesCat, side: 'prefix', itemClass: gloves.itemClass })
+    const glovesSuf = buildSideCatalogOptions({ catalogResult: glovesCat, side: 'suffix', itemClass: gloves.itemClass })
+    const glovesSufSources = new Set(glovesSuf.map((o) => o.source))
+    for (const reqSource of ['natural', 'essence', 'veiled', 'delve', 'beast', 'shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord', 'crafted']) {
+      assert.equal(glovesSufSources.has(reqSource), true, `${tag} 生皮手套空查询后缀必须包含 ${reqSource}，不可被重复工艺截断`)
+    }
+    const glovesPhys = glovesPre.filter((o) => o.groupId === 'PhysicalDamage' && o.source === 'natural')
+    assert.equal(glovesPhys.length, 1, `${tag} 同效果低级点伤变体须合并为一条主词缀`)
+    assert.doesNotMatch(glovesPhys[0].text, /\b1\s*-\s*2\b/, `${tag} 合并后须保留高等级主词缀而非 1-2 低级变体`)
+
+    const glovesColdCrafted = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: gloves.id, itemLevel: 86, query: basesCfg.qColdRes }),
+      side: 'suffix',
+      itemClass: gloves.itemClass,
+      query: basesCfg.qColdRes
+    }).filter((o) => o.source === 'crafted')
+    assert.ok(glovesColdCrafted.length >= 1 && glovesColdCrafted.length <= 4, `${tag} 生皮手套搜冰霜抗性工艺词应去重至 1~4 条，实际 ${glovesColdCrafted.length}`)
+
+    const essLife = glovesPre.find((o) => o.source === 'essence' && o.groupId === 'IncreasedLife')
+    assert.ok(essLife, `${tag} 生皮手套前缀应包含精华生命词缀`)
+    assert.equal(essLife.tier, 7, `${tag} 精华词缀默认必须选中最强 T7 破空精华`)
+    assert.equal(essLife.tierBadge, 'T7 破空')
+    assert.equal(essLife.availableTiers[0].tier, 7, `${tag} 精华 availableTiers 首位必须为 T7 破空`)
+    assert.equal(essLife.availableTiers[essLife.availableTiers.length - 1].tier, 1, `${tag} 精华 availableTiers 末位应为 T1 低语`)
+    assert.equal(formatEssenceTierLabel(essLife.availableTiers[0]), 'T7 破空')
+    assert.equal(formatTargetTierSelectLabel(essLife, essLife.availableTiers[0]), '≥ T7 破空')
+
+    // 4) 神圣锁甲与苍白之凝珠宝：独立多词家族完整保留
+    const chest = repo.searchBases({ query: basesCfg.chest }).items[0]
+    const chestPre = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: chest.id, itemLevel: 86, query: '' }),
+      side: 'prefix',
+      itemClass: chest.itemClass
+    })
+    assert.ok(chestPre.filter((o) => o.groupId === 'BaseLocalDefencesAndLife' && o.source === 'natural').length >= 2, `${tag} 神圣锁甲混合防御生命词缀不可被误折叠`)
+
+    const jewel = repo.searchBases({ query: basesCfg.jewel }).items[0]
+    const jewelSuf = buildSideCatalogOptions({
+      catalogResult: repo.searchModifierCatalog({ baseId: jewel.id, itemLevel: 86, query: '' }),
+      side: 'suffix',
+      itemClass: jewel.itemClass
+    })
+    assert.ok(jewelSuf.filter((o) => o.groupId === 'AbyssMinionAilmentOnHitChance' && o.source === 'natural').length >= 3, `${tag} 苍白之凝珠宝召唤异常词缀须全部保留`)
+  }
+
+  // P1-2 (Store 归一化)、P2-2、P2-3、P2-4 状态机回归
+  withStorage(t)
+  setActivePinia(createPinia())
+  withCraftingApi(t, {
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: () => () => {}
+  })
+  const store = useCraftOptimizerStore()
+  const glovesCn = repoCn.searchBases({ query: '生皮手套' }).items[0]
+  store.setBaseSelection(glovesCn, { itemLevel: 86 })
+
+  // P1-2：addManualExplicitTarget 经 normalizeAvailableTiers 后精华仍保持 T7 破空首位
+  const glovesCatCn = repoCn.searchModifierCatalog({ baseId: glovesCn.id, itemLevel: 86, query: '' })
+  const essLifeCn = buildSideCatalogOptions({ catalogResult: glovesCatCn, side: 'prefix', itemClass: glovesCn.itemClass })
+    .find((o) => o.source === 'essence' && o.groupId === 'IncreasedLife')
+  const addedEss = store.addManualExplicitTarget({ ...essLifeCn, tierNumber: essLifeCn.tier })
+  assert.equal(addedEss.tierNumber, 7)
+  assert.equal(addedEss.availableTiers[0].tier, 7, 'normalizeAvailableTiers 不可将精华倒排回 T1 低语')
+
+  // P2-3：取消勾选（enabled: false）的词缀不得屏蔽同 groupId 新词缀候选，且可直接添加同组替代词
+  store.toggleExplicitTarget(addedEss.id, false, { autoSync: false })
+  const preAfterDisable = buildSideCatalogOptions({
+    catalogResult: glovesCatCn,
+    side: 'prefix',
+    existingTargets: store.prefixTargets,
+    itemClass: glovesCn.itemClass
+  })
+  assert.equal(
+    preAfterDisable.some((o) => o.groupId === 'IncreasedLife' && o.source === 'natural'),
+    true,
+    '取消勾选后的同 groupId 词缀须允许在下拉中重新搜到替代词'
+  )
+  const natLife = preAfterDisable.find((o) => o.groupId === 'IncreasedLife' && o.source === 'natural')
+  store.addManualExplicitTarget({ ...natLife, tierNumber: natLife.tier })
+  assert.equal(store.prefixTargets.filter((x) => x.enabled).length, 1)
+  assert.equal(store.prefixTargets.find((x) => x.enabled).source, 'natural')
+
+  // P2-4：切换古灵等阶 T2 -> T6 同步更新 tierId 与对应阶文案，不残留旧 T2 tierId
+  const exarchSample = eldNoClass.items.find((it) => it.tiers?.some((x) => x.tier === 2) && it.tiers?.some((x) => x.tier === 6))
+  const t2 = exarchSample.tiers.find((x) => x.tier === 2)
+  const t6 = exarchSample.tiers.find((x) => x.tier === 6)
+  store.setEldritchTarget('exarch', {
+    enabled: true,
+    familyId: exarchSample.familyId,
+    tier: 2,
+    tierId: t2.tierId,
+    text: t2.text,
+    tiers: exarchSample.tiers
+  })
+  assert.equal(store.draft.eldritchTargets.exarch.tierId, t2.tierId)
+  store.setEldritchTarget('exarch', { tier: 6 })
+  assert.equal(store.draft.eldritchTargets.exarch.tier, 6)
+  assert.equal(store.draft.eldritchTargets.exarch.tierId, t6.tierId, '切阶至 T6 必须同步更新为 T6 tierId')
+  assert.equal(store.draft.eldritchTargets.exarch.text, t6.text, '切阶至 T6 必须同步更新为 T6 文案')
+
+  // 无 tiers 元数据时切阶也必须清理旧 tierId
+  store.setEldritchTarget('eater', { enabled: true, familyId: 'eater:custom', tier: 2, tierId: 'old-t2-id', text: '旧文案' })
+  store.setEldritchTarget('eater', { tier: 5 })
+  assert.notEqual(store.draft.eldritchTargets.eater.tierId, 'old-t2-id', '无 tiers 缓存时切阶也不得残留旧阶 tierId')
+  assert.match(store.draft.eldritchTargets.eater.tierId, /:t5$/)
+
+  // P2-2：锁定起手变体切至势力底或追忆底时清空古灵隐式目标，绝不同时发送冲突的 variant 与 eldritchTargets
+  store.setVariantConfig({ kind: 'influenced', influences: ['shaper'] })
+  assert.equal(store.draft.eldritchTargets.exarch, null, '切换为势力底必须清空焚界者古灵目标')
+  assert.equal(store.draft.eldritchTargets.eater, null, '切换为势力底必须清空灭界者古灵目标')
+  assert.deepEqual(store.buildPlanRequestPayload().eldritchTargets, { exarch: null, eater: null })
+  assert.deepEqual(store.buildMarketQuoteRequestPayload().eldritchTargets, { exarch: null, eater: null })
+
+  // 即使外部直接写入，activeEldritchTargets 对追忆/势力底也有兜底拦截
+  store.setVariantConfig({ kind: 'synthesized', implicits: ['imp:1'] })
+  store.draft.eldritchTargets.exarch = { source: 'exarch', enabled: true, familyId: 'exarch:leak', tier: 4, text: 'leak' }
+  assert.deepEqual(store.activeEldritchTargets, { exarch: null, eater: null })
+  assert.deepEqual(store.buildPlanRequestPayload().eldritchTargets, { exarch: null, eater: null })
+
+  // P2-1：CraftOptimizerPanel.vue 具备 lastQuery 恢复完整古灵列表与切换/重置清理定时器并递增请求序号
+  const panelSrc = readFileSync(new URL('../src/domains/crafting/components/CraftOptimizerPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSrc, /eldritchUi\[side\]\.lastQuery !== ''/, '古灵聚焦时若上次带关键词过滤必须恢复完整列表')
+  assert.match(panelSrc, /function resetEldritchRequests[\s\S]*clearTimeout\(eldritchSearchTimers\[side\]\)[\s\S]*eldritchReqSeqs\[side\] \+= 1/)
+  assert.match(panelSrc, /function resetCatalogRequests[\s\S]*clearTimeout\(catalogSearchTimer\)[\s\S]*catalogReqSeq \+= 1/)
+
+  store.dispose()
+})

@@ -135,8 +135,8 @@ export function registerCraftingHandlers(service) {
     return await service.searchEldritchImplicitSuggestions({
       query: safeQuery(input.query),
       source: input.source === 'eater' ? 'eater' : 'exarch',
-      tier: Math.max(1, Math.min(4, Math.trunc(Number(input.tier)) || 1)),
-      itemClass: safeId(input.itemClass),
+      tier: Math.max(1, Math.min(6, Math.trunc(Number(input.tier)) || 1)),
+      itemClass: safeOptionalId(input.itemClass),
       limit: Math.min(100, Number(input.limit) || 50)
     })
   })

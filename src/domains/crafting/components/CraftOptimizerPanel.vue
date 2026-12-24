@@ -333,11 +333,11 @@
                       <el-option
                         v-for="tierOpt in target.availableTiers"
                         :key="tierOpt.tierId"
-                        :label="tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}`"
+                        :label="formatTargetTierSelectLabel(target, tierOpt)"
                         :value="tierOpt.tierId"
                       >
                         <div class="tier-option-row">
-                          <b>{{ tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}` }}</b>
+                          <b>{{ formatTargetTierSelectLabel(target, tierOpt) }}</b>
                           <span>{{ tierOpt.text }}</span>
                         </div>
                       </el-option>
@@ -466,11 +466,11 @@
                       <el-option
                         v-for="tierOpt in target.availableTiers"
                         :key="tierOpt.tierId"
-                        :label="tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}`"
+                        :label="formatTargetTierSelectLabel(target, tierOpt)"
                         :value="tierOpt.tierId"
                       >
                         <div class="tier-option-row">
-                          <b>{{ tierOpt.tier > 0 ? `≥ T${tierOpt.tier}` : `≥ ${tierOpt.tierName || 'T0'}` }}</b>
+                          <b>{{ formatTargetTierSelectLabel(target, tierOpt) }}</b>
                           <span>{{ tierOpt.text }}</span>
                         </div>
                       </el-option>
@@ -718,7 +718,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron.js'
 import { useCraftOptimizerStore } from '../craftOptimizerStore.js'
-import { buildEldritchSlotOptions, buildSideCatalogOptions } from '../optimizerAffixCatalog.js'
+import {
+  buildEldritchSlotOptions,
+  buildSideCatalogOptions,
+  formatTargetTierSelectLabel
+} from '../optimizerAffixCatalog.js'
 import CraftMarketCompareCard from './CraftMarketCompareCard.vue'
 import CraftOptimalPathCards from './CraftOptimalPathCards.vue'
 import CraftPriceDrawer from './CraftPriceDrawer.vue'
@@ -751,8 +755,8 @@ const searchingCatalog = ref(false)
 const catalogResult = ref(null)
 
 const eldritchUi = reactive({
-  exarch: { preferredTier: 4, loading: false, suggestions: [] },
-  eater: { preferredTier: 4, loading: false, suggestions: [] }
+  exarch: { preferredTier: 4, loading: false, suggestions: [], lastQuery: '' },
+  eater: { preferredTier: 4, loading: false, suggestions: [], lastQuery: '' }
 })
 
 let baseSearchTimer = null
@@ -784,8 +788,9 @@ const showEldritchSection = computed(() => Boolean(
 const prefixCatalogOptions = computed(() => buildSideCatalogOptions({
   catalogResult: catalogResult.value,
   side: 'prefix',
-  existingTargets: optimizerStore.prefixTargets,
+  existingTargets: optimizerStore.prefixTargets.filter((t) => t.enabled !== false),
   itemClass: draft.value.itemClass,
+  baseProfileId: catalogResult.value?.baseProfileId || '',
   activeInfluences: draft.value.variant?.influences || [],
   query: sideAdderQuery.value
 }))
@@ -793,8 +798,9 @@ const prefixCatalogOptions = computed(() => buildSideCatalogOptions({
 const suffixCatalogOptions = computed(() => buildSideCatalogOptions({
   catalogResult: catalogResult.value,
   side: 'suffix',
-  existingTargets: optimizerStore.suffixTargets,
+  existingTargets: optimizerStore.suffixTargets.filter((t) => t.enabled !== false),
   itemClass: draft.value.itemClass,
+  baseProfileId: catalogResult.value?.baseProfileId || '',
   activeInfluences: draft.value.variant?.influences || [],
   query: sideAdderQuery.value
 }))
@@ -814,16 +820,33 @@ const eldritchOptionsMap = computed(() => ({
   })
 }))
 
-watch(() => [draft.value.baseId, draft.value.itemLevel], () => {
+function resetCatalogRequests() {
+  clearTimeout(catalogSearchTimer)
+  catalogReqSeq += 1
+  searchingCatalog.value = false
   catalogResult.value = null
   cachedEmptyCatalogKey = ''
   cachedEmptyCatalogResult = null
+}
+
+function resetEldritchRequests({ resetTier = false } = {}) {
+  for (const side of ELDRITCH_SIDES) {
+    clearTimeout(eldritchSearchTimers[side])
+    eldritchReqSeqs[side] += 1
+    eldritchUi[side].loading = false
+    eldritchUi[side].suggestions = []
+    eldritchUi[side].lastQuery = ''
+    if (resetTier) eldritchUi[side].preferredTier = 4
+  }
+}
+
+watch(() => [draft.value.baseId, draft.value.itemLevel], () => {
+  resetCatalogRequests()
   closeSideAdder()
 })
 
 watch(() => draft.value.itemClass, () => {
-  eldritchUi.exarch.suggestions = []
-  eldritchUi.eater.suggestions = []
+  resetEldritchRequests()
 })
 
 watch(() => optimizerStore.activePrefixCount, (count) => {
@@ -889,13 +912,8 @@ async function submitPasteTarget() {
 
 function handleResetDraft() {
   optimizerStore.resetManualDraft()
-  catalogResult.value = null
-  cachedEmptyCatalogKey = ''
-  cachedEmptyCatalogResult = null
-  eldritchUi.exarch.preferredTier = 4
-  eldritchUi.exarch.suggestions = []
-  eldritchUi.eater.preferredTier = 4
-  eldritchUi.eater.suggestions = []
+  resetCatalogRequests()
+  resetEldritchRequests({ resetTier: true })
   closeSideAdder()
 }
 
@@ -1031,12 +1049,14 @@ function getEldritchSlotTier(side) {
 }
 
 async function loadEldritchOptions(side, query = '') {
+  const normalizedQuery = String(query || '').trim()
   const seq = ++eldritchReqSeqs[side]
   eldritchUi[side].loading = true
+  eldritchUi[side].lastQuery = normalizedQuery
   try {
-    const lookupTier = Math.max(1, Math.min(4, getEldritchSlotTier(side)))
+    const lookupTier = Math.max(1, Math.min(6, getEldritchSlotTier(side)))
     const res = await electronApi.crafting.searchEldritchImplicitSuggestions({
-      query: String(query || ''),
+      query: normalizedQuery,
       source: side,
       tier: lookupTier,
       itemClass: draft.value.itemClass || '',
@@ -1044,13 +1064,14 @@ async function loadEldritchOptions(side, query = '') {
     })
     if (seq !== eldritchReqSeqs[side]) return
     eldritchUi[side].suggestions = Array.isArray(res?.items) ? res.items : []
+    return eldritchUi[side].suggestions
   } finally {
     if (seq === eldritchReqSeqs[side]) eldritchUi[side].loading = false
   }
 }
 
 function ensureEldritchLoaded(side) {
-  if (!eldritchUi[side].suggestions.length) {
+  if (!eldritchUi[side].suggestions.length || eldritchUi[side].lastQuery !== '') {
     void loadEldritchOptions(side, '')
   }
 }
@@ -1062,11 +1083,38 @@ function searchEldritchByQuery(side, query = '') {
   }, 180)
 }
 
-function handleEldritchTierChange(side, nextTier) {
+async function handleEldritchTierChange(side, nextTier) {
   const tierNum = Math.max(1, Math.min(6, Math.trunc(Number(nextTier) || 4)))
   eldritchUi[side].preferredTier = tierNum
-  if (draft.value.eldritchTargets?.[side]?.familyId) {
-    optimizerStore.setEldritchTarget(side, { tier: tierNum })
+  const active = draft.value.eldritchTargets?.[side]
+  if (active?.familyId) {
+    const opt = eldritchOptionsMap.value[side].find((item) => item.familyId === active.familyId)
+    const tiers = Array.isArray(opt?.tiers) && opt.tiers.length
+      ? opt.tiers
+      : (Array.isArray(active.tiers) ? active.tiers : null)
+    const matchedTier = tiers?.find((entry) => Number(entry.tier) === tierNum) || null
+    optimizerStore.setEldritchTarget(side, {
+      tier: tierNum,
+      ...(matchedTier ? { tierId: matchedTier.tierId, text: matchedTier.text } : {}),
+      ...(tiers ? { tiers } : {})
+    })
+    if (!matchedTier) {
+      const items = await loadEldritchOptions(side, '')
+      const latestActive = draft.value.eldritchTargets?.[side]
+      if (latestActive?.familyId === active.familyId && Number(latestActive.tier) === tierNum && Array.isArray(items)) {
+        const refreshed = items.find((item) => item.familyId === active.familyId)
+        const refreshedTier = refreshed?.tiers?.find((entry) => Number(entry.tier) === tierNum)
+        if (refreshed || refreshedTier) {
+          optimizerStore.setEldritchTarget(side, {
+            tier: tierNum,
+            tierId: refreshedTier?.tierId || refreshed?.tierId,
+            text: refreshedTier?.text || refreshed?.exampleText || refreshed?.displayName,
+            ...(Array.isArray(refreshed?.tiers) ? { tiers: refreshed.tiers } : {})
+          }, { autoSync: false })
+        }
+      }
+      return
+    }
   }
   if (eldritchUi[side].suggestions.length) {
     void loadEldritchOptions(side, '')
@@ -1076,17 +1124,28 @@ function handleEldritchTierChange(side, nextTier) {
 function handleEldritchFamilyChange(side, familyId) {
   if (!familyId) {
     optimizerStore.setEldritchTarget(side, null)
+    if (eldritchUi[side].lastQuery !== '') {
+      eldritchUi[side].suggestions = []
+      eldritchUi[side].lastQuery = ''
+    }
     return
   }
   const opt = eldritchOptionsMap.value[side].find((item) => item.familyId === familyId)
   const tier = getEldritchSlotTier(side)
+  const matchedTier = Array.isArray(opt?.tiers) ? opt.tiers.find((entry) => Number(entry.tier) === tier) : null
   eldritchUi[side].preferredTier = tier
   optimizerStore.setEldritchTarget(side, {
     enabled: true,
     familyId: String(familyId),
     tier,
-    text: opt?.exampleText || opt?.displayName || String(familyId)
+    tierId: matchedTier?.tierId || opt?.tierId,
+    text: matchedTier?.text || opt?.exampleText || opt?.displayName || String(familyId),
+    ...(Array.isArray(opt?.tiers) ? { tiers: opt.tiers } : {})
   })
+  if (eldritchUi[side].lastQuery !== '') {
+    eldritchUi[side].lastQuery = ''
+    eldritchUi[side].suggestions = []
+  }
 }
 
 function handleToggleEldritch(side, enabled) {
