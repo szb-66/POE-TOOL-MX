@@ -17,6 +17,13 @@ public sealed partial class GameTransaction {
         bool Applied, string? ReleaseId, bool RecoveryNeeded, string? Mode = null, string ClientKind = "steam",
         bool ExternalRevertDetected = false, string? ExternalRevertCode = null, string? ExternalRevertMessage = null);
     public sealed record ReconcileOutcome(bool Adopted, bool AlreadyActive, string Reason, Snapshot Snapshot, object? Counts = null);
+    public sealed record ResetOutcome(
+        bool RestoredManagedPatch,
+        string PreviousConfigLanguage,
+        string ConfigLanguage,
+        bool CollapsedDuplicateLanguageKeys,
+        bool SharedConfigAffected,
+        bool ArchivedLocalState);
     private sealed record Baseline(int Version, string BuildId, string GameVersion, string IndexHash, string IndexFile,
         DateTime VerificationCompleted, string VerificationLogHash, string? OriginalLanguage, string? PendingIndexHash = null,
         string ClientKind = "steam", long? OrigGgpkLength = null, long? OrigBundles2Offset = null, long? RootBundles2EntryOffset = null,
@@ -51,9 +58,11 @@ public sealed partial class GameTransaction {
 
     internal static string ValidateMode(string? mode) => mode is "simplified" or "traditional" ? mode : throw new UserError("汉化模式无效，请选择简体或繁体");
 
+    internal static string DefaultConfigPath() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "Path of Exile", "production_Config.ini");
+
     public GameTransaction(string gameDirectory, string storageRoot, string? configPath = null, string? legacyGameDirectory = null)
-        : this(gameDirectory, storageRoot, configPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "My Games", "Path of Exile", "production_Config.ini"), () => AreGameProcessesStopped(gameDirectory), legacyGameDirectory) { }
+        : this(gameDirectory, storageRoot, configPath ?? DefaultConfigPath(), () => AreGameProcessesStopped(gameDirectory), legacyGameDirectory) { }
 
     private GameTransaction(string gameDirectory, string storageRoot, string configPath, Func<bool> stopped, string? legacyDirectory = null) {
         game = FullDirectory(gameDirectory);
@@ -482,22 +491,85 @@ public sealed partial class GameTransaction {
         }
         return true;
     }
+    internal bool HasOtherActiveManagedInstallations() => OtherManagedLanguageBaselines().Any();
+
+    private static string DecodeConfigBytes(byte[] bytes) {
+        if (bytes.Length == 0) return "";
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static string NormalizeConfigLanguageValue(string raw) {
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0) return "missing";
+        if (string.Equals(trimmed, "en", StringComparison.OrdinalIgnoreCase)) return "en";
+        if (string.Equals(trimmed, "fr", StringComparison.OrdinalIgnoreCase)) return "fr";
+        if (string.Equals(trimmed, "zh-tw", StringComparison.OrdinalIgnoreCase)) return "zh-TW";
+        if (string.Equals(trimmed, "zh-cn", StringComparison.OrdinalIgnoreCase)) return "zh-CN";
+        return trimmed;
+    }
+
+    internal static string InspectConfigLanguage(string? configPath) {
+        if (string.IsNullOrWhiteSpace(configPath)) return "missing";
+        try {
+            string full = Path.GetFullPath(configPath);
+            if (!File.Exists(full)) return "missing";
+            RequireOrdinaryPath(full);
+            byte[] bytes = ReadBytesShared(full, 256 * 1024);
+            string text = DecodeConfigBytes(bytes);
+            var matches = Regex.Matches(text, @"^[ \t]*language[ \t]*=[ \t]*([^\r\n]*)", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            if (matches.Count > 1) return "duplicate";
+            if (matches.Count == 0) return "missing";
+            return NormalizeConfigLanguageValue(matches[0].Groups[1].Value);
+        } catch {
+            return "missing";
+        }
+    }
+
+    internal string ReadConfigLanguage() => InspectConfigLanguage(config);
+
     private string? Language() {
         if (!File.Exists(config)) return null;
         var matches = Regex.Matches(File.ReadAllText(config), @"^[ \t]*language[ \t]*=[ \t]*([^\r\n]*)", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         if (matches.Count > 1) throw new UserError("游戏配置存在重复语言项，请修复后重试");
-        return matches.Count == 1 ? matches[0].Groups[1].Value : null;
+        return matches.Count == 1 ? matches[0].Groups[1].Value.Trim() : null;
     }
     private void SetLanguage(string? language) {
         RequireOrdinaryPath(config);
-        var text = File.Exists(config) ? File.ReadAllText(config) : "";
+        var text = File.Exists(config) ? DecodeConfigBytes(ReadBytesShared(config, 256 * 1024)) : "";
         var regex = new Regex(@"^[ \t]*language[ \t]*=[^\r\n]*(?:\r?\n)?", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         if (regex.Matches(text).Count > 1) throw new UserError("游戏配置存在重复语言项，请修复后重试");
         if (regex.IsMatch(text)) text = regex.Replace(text, language == null ? "" : "language=" + language + "\r\n", 1);
         else if (language != null) {
-            var section = Regex.Match(text, @"^\[LANGUAGE\][^\r\n]*(?:\r?\n|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+            var section = Regex.Match(text, @"^\[LANGUAGE\][^\r\n]*(?:\r?\n|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             text = section.Success ? text.Insert(section.Index + section.Length, (section.Value.EndsWith('\n') ? "" : "\r\n") + "language=" + language + "\r\n")
-                : text.TrimEnd('\r', '\n') + "\r\n[LANGUAGE]\r\nlanguage=" + language + "\r\n";
+                : text.TrimEnd('\r', '\n') + (text.Length > 0 ? "\r\n" : "") + "[LANGUAGE]\r\nlanguage=" + language + "\r\n";
+        }
+        DurableWrite(config, new UTF8Encoding(false).GetBytes(text));
+    }
+
+    private void SetLanguageNormalized(string language, out bool collapsedDuplicates) {
+        RequireOrdinaryPath(config);
+        var text = File.Exists(config) ? DecodeConfigBytes(ReadBytesShared(config, 256 * 1024)) : "";
+        var regex = new Regex(@"^[ \t]*language[ \t]*=[^\r\n]*(?:\r?\n)?", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        var matches = regex.Matches(text);
+        collapsedDuplicates = matches.Count > 1;
+        if (matches.Count >= 1) {
+            bool replacedFirst = false;
+            text = regex.Replace(text, _ => {
+                if (!replacedFirst) {
+                    replacedFirst = true;
+                    return "language=" + language + "\r\n";
+                }
+                return "";
+            });
+        } else {
+            var section = Regex.Match(text, @"^\[LANGUAGE\][^\r\n]*(?:\r?\n|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            text = section.Success
+                ? text.Insert(section.Index + section.Length, (section.Value.EndsWith('\n') ? "" : "\r\n") + "language=" + language + "\r\n")
+                : (text.Length > 0 ? text.TrimEnd('\r', '\n') + "\r\n" : "") + "[LANGUAGE]\r\nlanguage=" + language + "\r\n";
         }
         DurableWrite(config, new UTF8Encoding(false).GetBytes(text));
     }
@@ -566,9 +638,13 @@ public sealed partial class GameTransaction {
             throw new UserError("建立备份时游戏版本或索引发生变化，未建立备份");
         }
         var originalLanguage = Language();
-        if (originalLanguage == "fr") {
-            if (previousActive != null && previousBaseline != null) originalLanguage = previousBaseline.OriginalLanguage;
-            else if (OtherManagedLanguageBaselines().FirstOrDefault() is { } other) originalLanguage = other.OriginalLanguage;
+        if (string.Equals(originalLanguage, "fr", StringComparison.OrdinalIgnoreCase)) {
+            if (previousActive != null && previousBaseline != null && !string.Equals(previousBaseline.OriginalLanguage, "fr", StringComparison.OrdinalIgnoreCase))
+                originalLanguage = previousBaseline.OriginalLanguage;
+            else if (OtherManagedLanguageBaselines().FirstOrDefault(other => !string.Equals(other.OriginalLanguage, "fr", StringComparison.OrdinalIgnoreCase)) is { } other)
+                originalLanguage = other.OriginalLanguage;
+            else
+                originalLanguage = "en";
         }
         bool isPristineNow = baselineHash == snapshot.IndexHash;
         // Keep legacy metadata fields readable; automatic checks do not claim a Steam log verification.
@@ -815,6 +891,144 @@ public sealed partial class GameTransaction {
         }
     }
 
+    public void RequireResetWritable() {
+        bool stopped;
+        try { stopped = gameStopped(); }
+        catch { throw new UserError("无法确认游戏进程状态，未修改任何配置或游戏文件", "process_probe_failed"); }
+        if (!stopped) throw new UserError("请先完全关闭游戏（及官网更新器/PackCheck），否则游戏退出时会把旧语言写回配置文件", "game_running");
+        if (IsStandalone) {
+            ValidateStandalone();
+            GgpkArchive.ProbeExclusiveAccess(ggpkPath);
+        } else {
+            var text = Manifest();
+            if (Value(text, "StateFlags") != "4" || (Value(text, "UpdateResult") is var result && result.Length > 0 && result != "0"))
+                throw new UserError("Steam 正在运行游戏、更新或校验，请等待完成后再重置", "steam_busy");
+            foreach (var stage in new[] { "downloading", "temp" }) if (Directory.Exists(Path.Combine(steamapps!, stage, "238960")))
+                throw new UserError("检测到 Steam 更新暂存目录，请等待更新完成后再重置", "steam_busy");
+            foreach (var pair in new[] { ("BytesToDownload", "BytesDownloaded"), ("BytesToStage", "BytesStaged") }) {
+                var needed = Value(text, pair.Item1); var finished = Value(text, pair.Item2);
+                if (needed.Length > 0 && finished.Length > 0 && needed != finished)
+                    throw new UserError("Steam 更新尚未完成，请等待完成后再重置", "steam_busy");
+            }
+        }
+        RequireOrdinaryPath(cacheRoot); RequireOrdinaryPath(storage); RequireOrdinaryPath(config);
+    }
+
+    private void RestoreManagedIndexForReset(Snapshot snapshot, Baseline baseline, string previousConfigLanguage) {
+        if (IsStandalone) {
+            var active = Read<Active>(activeFile);
+            byte[] beforeIndexBytes = GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false);
+            if (Program.Hash(beforeIndexBytes) != snapshot.IndexHash) throw new UserError("恢复前 Content.ggpk 索引发生变化，未执行恢复");
+            byte[] baselineBytes = File.ReadAllBytes(Stored(baseline.IndexFile));
+            if (Program.Hash(baselineBytes) != baseline.IndexHash) throw new UserError("原版备份校验失败，未执行恢复");
+            var before = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
+            DurableWrite(Stored(before), beforeIndexBytes);
+            Save(journalFile, new Journal(
+                1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, before, previousConfigLanguage, active?.Generation, active, null,
+                "standalone", WriterEngine: "libggpk3"));
+            try {
+                RequireResetWritable();
+                var generationsToRemove = CollectUnreferencedGenerationsToRemove(beforeIndexBytes, baselineBytes, active?.Generation);
+                GgpkArchive.RestoreIndex(ggpkPath, snapshot.IndexHash, baselineBytes, generationsToRemove);
+                GgpkArchive.VerifyBundledReadback(ggpkPath, baseline.IndexHash);
+                if (File.Exists(activeFile)) File.Delete(activeFile);
+                File.Delete(journalFile);
+            } catch {
+                try { RecoverInternal(); } catch { /* Keep journal on disk and rethrow the primary error. */ }
+                throw;
+            }
+            return;
+        }
+        var beforeSteam = Path.Combine("transactions", Guid.NewGuid().ToString("N") + ".index.bin");
+        DurableWrite(Stored(beforeSteam), File.ReadAllBytes(index));
+        Save(journalFile, new Journal(1, "restore", snapshot.BuildId, snapshot.IndexHash, baseline.IndexHash, beforeSteam, previousConfigLanguage, null, Read<Active>(activeFile), null, "steam"));
+        try {
+            RequireResetWritable();
+            if (Value(Manifest(), "buildid") != snapshot.BuildId) throw new UserError("Steam 版本已变化，未恢复旧版索引");
+            AtomicIndex(Stored(baseline.IndexFile), index, snapshot.IndexHash);
+            if (File.Exists(activeFile)) File.Delete(activeFile);
+            File.Delete(journalFile);
+        } catch { RecoverInternal(); throw; }
+    }
+
+    private bool ArchiveLocalStateFiles() {
+        string[] candidates = [activeFile, baselineFile, CoveragePath, journalFile];
+        var existing = candidates.Where(File.Exists).ToArray();
+        if (existing.Length == 0) return false;
+        string archiveDir = Path.Combine(storage, "reset-archive", DateTime.UtcNow.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(archiveDir);
+        RequireOrdinaryPath(archiveDir);
+        foreach (string file in existing) {
+            RequireOrdinaryPath(file);
+            string target = Path.Combine(archiveDir, Path.GetFileName(file));
+            File.Move(file, target, overwrite: true);
+        }
+        return true;
+    }
+
+    public ResetOutcome ResetToEnglish() {
+        using var guard = Lock();
+        RequireResetWritable();
+        PrepareStorage();
+
+        string previousConfigLanguage = ReadConfigLanguage();
+        bool sharedConfigAffected = OtherManagedLanguageBaselines().Any();
+        bool restoredManagedPatch = false;
+
+        if (File.Exists(journalFile)) {
+            bool hasPoEHelperInCurrent = false;
+            try {
+                byte[] idxBytes = IsStandalone
+                    ? GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false)
+                    : NativeBundleValidation.ReadIndex(index);
+                hasPoEHelperInCurrent = ManagedPatchIndex.HasPoEHelperReferences(idxBytes);
+            } catch { /* 损坏容器不强行回放旧事务 */ }
+            if (hasPoEHelperInCurrent) {
+                RecoverInternal();
+                restoredManagedPatch = true;
+            } else {
+                try { RecoverInternal(); }
+                catch (UserError) { /* 第三方修改或外部变更时绝不覆写游戏文件，稍后归档旧事务记录 */ }
+            }
+        }
+
+        Snapshot? snapshot = null;
+        Baseline? baseline = null;
+        try {
+            snapshot = Inspect();
+            baseline = Read<Baseline>(baselineFile);
+        } catch (UserError) {
+            // 本地事务记录损坏时不修改游戏资源，仍允许重置语言配置并归档损坏记录。
+        }
+
+        if (snapshot != null && baseline != null && ValidBaseline(baseline, snapshot.BuildId) &&
+            snapshot.Baseline.Ready && (snapshot.Applied || snapshot.IndexHash != baseline.IndexHash)) {
+            bool hasThirdParty = false;
+            try {
+                byte[] currentIndexBytes = IsStandalone
+                    ? GgpkArchive.ReadIndexBytes(ggpkPath, validateBundleIndex: false)
+                    : NativeBundleValidation.ReadIndex(index);
+                hasThirdParty = ManagedPatchIndex.HasThirdPartyPatchReferences(currentIndexBytes);
+            } catch {
+                hasThirdParty = true;
+            }
+            if (!hasThirdParty) {
+                RestoreManagedIndexForReset(snapshot, baseline, previousConfigLanguage);
+                restoredManagedPatch = true;
+            }
+        }
+
+        SetLanguageNormalized("en", out bool collapsedDuplicates);
+        bool archivedLocalState = ArchiveLocalStateFiles();
+        return new ResetOutcome(
+            restoredManagedPatch,
+            previousConfigLanguage,
+            ReadConfigLanguage(),
+            collapsedDuplicates,
+            sharedConfigAffected,
+            archivedLocalState);
+    }
+
     public Snapshot Recover() { using var guard = Lock(); RequireWritable(); PrepareStorage(); RecoverInternal(); return Inspect(); }
     private void RecoverInternal() {
         var journal = Read<Journal>(journalFile); if (journal == null) return;
@@ -1037,8 +1251,9 @@ public sealed partial class GameTransaction {
         int installationCases = InstallationSelfTest(Path.Combine(root, "installations"));
         int recoveryCases = RecoverySelfTest(Path.Combine(root, "recovery"));
         int standaloneCases = StandaloneGgpkSelfTest(Path.Combine(root, "standalone"));
-        return new { passed = true, cases = 18 + WorkflowSelfTest(Path.Combine(root, "workflow")) + installationCases + recoveryCases + standaloneCases,
-            installationCases, recoveryCases, standaloneCases };
+        int resetCases = ResetToEnglishSelfTest(Path.Combine(root, "reset-to-english"));
+        return new { passed = true, cases = 18 + WorkflowSelfTest(Path.Combine(root, "workflow")) + installationCases + recoveryCases + standaloneCases + resetCases,
+            installationCases, recoveryCases, standaloneCases, resetCases };
         } finally {
             if (Directory.Exists(root) && Within(Path.GetFullPath(directory), root) && Path.GetFileName(root).StartsWith("transaction-fixture-", StringComparison.Ordinal)) {
                 if (OperatingSystem.IsWindows()) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(root, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
@@ -1678,6 +1893,135 @@ public sealed partial class GameTransaction {
             throw new InvalidDataException("Restoring final standalone client did not restore original language=en");
 
         return 14;
+    }
+
+    private static int ResetToEnglishSelfTest(string root) {
+        var store = Path.Combine(root, "cache");
+        var ini = Path.Combine(root, "Documents", "My Games", "Path of Exile", "production_Config.ini");
+
+        // 1. OriginalLanguage pollution guard: initial baseline created when config has language=fr and no managed history must fall back to "en".
+        var frTx = FixtureInstallation(Path.Combine(root, "fr-baseline"), Path.Combine(root, "fr-cache"), ini);
+        File.WriteAllText(ini, "[DISPLAY]\r\nfullscreen=false\r\n[LANGUAGE]\r\nlanguage=fr\r\n");
+        frTx.ApplyFixture("fr-guard");
+        frTx.Restore();
+        if (frTx.ReadConfigLanguage() != "en")
+            throw new InvalidDataException("OriginalLanguage=fr pollution was not mitigated to en");
+
+        // 2. Duplicate language= keys collapse atomically to en while preserving [DISPLAY]/[SOUND]/chat_language.
+        var dupTx = FixtureInstallation(Path.Combine(root, "dup-game"), store, ini);
+        File.WriteAllText(ini, "[DISPLAY]\r\nresolution_width=2560\r\n[LANGUAGE]\r\nlanguage=zh-TW\r\nchat_language=en\r\nlanguage=fr\r\n[SOUND]\r\nmaster_volume2=80\r\n");
+        if (dupTx.ReadConfigLanguage() != "duplicate")
+            throw new InvalidDataException("Duplicate language keys not diagnosed as duplicate");
+        var dupOutcome = dupTx.ResetToEnglish();
+        string afterDup = File.ReadAllText(ini);
+        if (!dupOutcome.CollapsedDuplicateLanguageKeys || dupOutcome.PreviousConfigLanguage != "duplicate" || dupOutcome.ConfigLanguage != "en" ||
+            Regex.Matches(afterDup, @"^[ \t]*language[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase).Count != 1 ||
+            !afterDup.Contains("resolution_width=2560") || !afterDup.Contains("chat_language=en") || !afterDup.Contains("master_volume2=80"))
+            throw new InvalidDataException("Duplicate language collapse broke other config sections");
+
+        // 3. Running game must reject ResetToEnglish without modifying production_Config.ini.
+        File.WriteAllText(ini, "[LANGUAGE]\r\nlanguage=zh-TW\r\n");
+        var runningTx = new GameTransaction(dupTx.game, store, ini, () => false);
+        bool runningBlocked = false;
+        string? runningReason = null;
+        try { runningTx.ResetToEnglish(); }
+        catch (UserError error) { runningBlocked = true; runningReason = error.ReasonCode; }
+        if (!runningBlocked || runningReason != "game_running" || runningTx.ReadConfigLanguage() != "zh-TW")
+            throw new InvalidDataException("Running game was not blocked during ResetToEnglish");
+
+        // 4. Helper-managed patch is restored cleanly and config is reset to en with local state archived.
+        var managedTx = FixtureInstallation(Path.Combine(root, "managed-game"), Path.Combine(root, "managed-cache"), ini);
+        byte[] pristineIndex = File.ReadAllBytes(managedTx.index);
+        File.WriteAllText(ini, "[LANGUAGE]\r\nlanguage=zh-TW\r\n");
+        managedTx.ApplyFixture("managed-g1");
+        if (!managedTx.Inspect().Applied || managedTx.ReadConfigLanguage() != "fr")
+            throw new InvalidDataException("Managed fixture did not apply before ResetToEnglish");
+        var managedOutcome = managedTx.ResetToEnglish();
+        if (!managedOutcome.RestoredManagedPatch || managedOutcome.ConfigLanguage != "en" || !managedOutcome.ArchivedLocalState ||
+            !File.ReadAllBytes(managedTx.index).AsSpan().SequenceEqual(pristineIndex) ||
+            File.Exists(managedTx.activeFile) || File.Exists(managedTx.baselineFile))
+            throw new InvalidDataException("ResetToEnglish did not restore managed patch and archive local state");
+
+        // 5. Third-party LibGGPK3/ patch + modified languages.dat + tampered ClientStrings:
+        //    ResetToEnglish MUST NOT touch _.index.bin bytes, MUST set language=en, and Program.ResetToEnglish MUST report remainingThirdPartySignals.
+        var tpGameRoot = Path.Combine(root, "third-party-lib", "steamapps", "common", "Path of Exile");
+        var tpStore = Path.Combine(root, "third-party-cache");
+        Directory.CreateDirectory(Path.Combine(tpGameRoot, "Bundles2"));
+        File.WriteAllBytes(Path.Combine(tpGameRoot, "PathOfExileSteam.exe"), []);
+        File.WriteAllText(Path.Combine(root, "third-party-lib", "steamapps", "appmanifest_238960.acf"),
+            "\"AppState\" { \"appid\" \"238960\" \"installdir\" \"Path of Exile\" \"buildid\" \"789\" \"StateFlags\" \"4\" }");
+        using var modifiedLang = new MemoryStream();
+        using (var writer = new BinaryWriter(modifiedLang, Encoding.Unicode, true)) {
+            writer.Write(3);
+            int id = 0;
+            foreach (var (name, tag) in new[] { ("English", "en"), ("Traditional Chinese", "fr"), ("French", "zh-TW") }) {
+                writer.Write(id++);
+                foreach (string text in new[] { name, name, tag, tag }) { writer.Write(Encoding.Unicode.GetBytes(text)); writer.Write((ushort)0); }
+                writer.Write(new byte[12]);
+            }
+        }
+        var tpResources = new[] {
+            (Path: "data/languages.dat", Bytes: modifiedLang.ToArray()),
+            (Path: "data/clientstrings.datc64", Bytes: FixtureClientStringsWithId("GameName", "流亡黯道第三方补丁"))
+        };
+        byte[] tpBundlePayload = tpResources.SelectMany(r => r.Bytes).ToArray();
+        Directory.CreateDirectory(Path.Combine(tpGameRoot, "Bundles2", "LibGGPK3"));
+        File.WriteAllBytes(Path.Combine(tpGameRoot, "Bundles2", "LibGGPK3", "0.bundle.bin"), FixtureEnvelope(tpBundlePayload));
+        using var tpPaths = new MemoryStream();
+        using (var writer = new BinaryWriter(tpPaths, Encoding.UTF8, true)) foreach (var r in tpResources) { writer.Write(1); writer.Write(Encoding.UTF8.GetBytes(r.Path)); writer.Write((byte)0); }
+        using var tpBody = new MemoryStream();
+        using (var writer = new BinaryWriter(tpBody, Encoding.UTF8, true)) {
+            string bundleName = "LibGGPK3/0";
+            writer.Write(1); writer.Write(bundleName.Length); writer.Write(Encoding.UTF8.GetBytes(bundleName)); writer.Write(tpBundlePayload.Length);
+            writer.Write(tpResources.Length); int offset = 0;
+            foreach (var r in tpResources) {
+                ulong hash = 0xCBF29CE484222325ul;
+                foreach (byte b in Encoding.UTF8.GetBytes(r.Path)) hash = unchecked((hash ^ b) * 0x100000001B3ul);
+                hash = unchecked((((hash ^ '+') * 0x100000001B3ul) ^ '+') * 0x100000001B3ul);
+                writer.Write(hash); writer.Write(0); writer.Write(offset); writer.Write(r.Bytes.Length); offset += r.Bytes.Length;
+            }
+            writer.Write(1); writer.Write(0x07E47507B4A92E53ul); writer.Write(0); writer.Write((int)tpPaths.Length); writer.Write((int)tpPaths.Length);
+            writer.Write(FixtureEnvelope(tpPaths.ToArray()));
+        }
+        string tpIndexPath = Path.Combine(tpGameRoot, "Bundles2", "_.index.bin");
+        byte[] tpIndexBytes = FixtureEnvelope(tpBody.ToArray());
+        File.WriteAllBytes(tpIndexPath, tpIndexBytes);
+        File.WriteAllText(ini, "[LANGUAGE]\r\nlanguage=zh-TW\r\n");
+        var tpTx = new GameTransaction(tpGameRoot, tpStore, ini, () => true);
+        var tpRequest = new JsonObject { ["gameDirectory"] = tpGameRoot, ["storageRoot"] = tpStore, ["configPath"] = ini };
+        var tpResult = JsonSerializer.SerializeToNode(Program.ResetToEnglish(tpRequest, tpTx), Json)!.AsObject();
+        var remainingSignals = tpResult["remainingThirdPartySignals"]!.AsArray().Select(n => n!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        if (tpResult["reset"]?.GetValue<bool>() != true ||
+            tpResult["restoredManagedPatch"]?.GetValue<bool>() != false ||
+            tpResult["configLanguage"]?.GetValue<string>() != "en" ||
+            !File.ReadAllBytes(tpIndexPath).AsSpan().SequenceEqual(tpIndexBytes) ||
+            !remainingSignals.Contains("libggpk3_reference") ||
+            !remainingSignals.Contains("dat_probe_mismatch") ||
+            !remainingSignals.Contains("languages_dat_modified"))
+            throw new InvalidDataException("Third-party patch reset either modified game files or missed remainingThirdPartySignals");
+
+        // 6. Dual-install shared config detection: when sibling installation is active, sharedConfigAffected must be true.
+        var dualStore = Path.Combine(root, "dual-reset-cache");
+        var siblingA = FixtureInstallation(Path.Combine(root, "dual-a"), dualStore, ini);
+        var siblingB = FixtureInstallation(Path.Combine(root, "dual-b"), dualStore, ini);
+        File.WriteAllText(ini, "[LANGUAGE]\r\nlanguage=en\r\n");
+        siblingA.ApplyFixture("dual-a-g1");
+        var dualOutcome = siblingB.ResetToEnglish();
+        if (!dualOutcome.SharedConfigAffected || dualOutcome.ConfigLanguage != "en")
+            throw new InvalidDataException("Dual-install sharedConfigAffected flag was not reported");
+
+        return 6;
+    }
+
+    private static byte[] FixtureClientStringsWithId(string id, string text) {
+        using var stream = new MemoryStream(); stream.Write(new byte[64]);
+        BinaryPrimitives.WriteUInt32LittleEndian(stream.GetBuffer(), 1); stream.GetBuffer().AsSpan(56, 8).Fill(0xbb);
+        BinaryPrimitives.WriteUInt32LittleEndian(stream.GetBuffer().AsSpan(36, 4), 0x12345678);
+        foreach (var item in new[] { (Offset: 4, Text: id), (Offset: 12, Text: text) }) {
+            ulong pointer = (ulong)(stream.Length - 56); stream.Position = stream.Length; stream.Write(Encoding.Unicode.GetBytes(item.Text + "\0"));
+            BinaryPrimitives.WriteUInt64LittleEndian(stream.GetBuffer().AsSpan(item.Offset, 8), pointer);
+        }
+        return stream.ToArray();
     }
 
     private static byte[] FixtureClientStrings(string text) {

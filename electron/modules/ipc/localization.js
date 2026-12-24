@@ -1,7 +1,14 @@
-import { ipcMain, dialog } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import { ipcMain, dialog, shell } from 'electron'
 import { localizedSearchExpression } from '../localization/searchExpression.js'
 
-export function registerLocalizationHandlers(service, getMainWindow, runtime = null, onboardingTelemetry = null, versionMonitor = null) {
+const STEAM_VALIDATE_POE1_URL = 'steam://validate/238960'
+
+export function registerLocalizationHandlers(service, getMainWindow, runtime = null, onboardingTelemetry = null, versionMonitor = null, deps = {}) {
+  const electronShell = deps?.shell || (typeof shell !== 'undefined' ? shell : null)
+  const fsApi = deps?.fs || (typeof fs !== 'undefined' ? fs : null)
+  const pathApi = deps?.path || (typeof path !== 'undefined' ? path : null)
   const operations = {
     status: () => service.getStatus(),
     'select-client': value => service.selectClient(value),
@@ -10,6 +17,35 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
     download: () => service.download(),
     apply: value => service.apply(value),
     restore: value => service.restore(value),
+    'reset-to-english': value => service.resetToEnglish(value),
+    'open-game-directory': async value => {
+      if (!electronShell || (!electronShell.openPath && !electronShell.showItemInFolder)) {
+        throw new Error('当前环境不支持打开本地目录')
+      }
+      const game = service.resolveDirectoryForOpen(value)
+      const directory = game.gameDirectory
+      if (pathApi && fsApi) {
+        const packCheck = pathApi.join(directory, 'PackCheck.exe')
+        try {
+          if (fsApi.existsSync(packCheck) && !fsApi.lstatSync(packCheck).isSymbolicLink() && fsApi.statSync(packCheck).isFile()) {
+            if (typeof electronShell.showItemInFolder === 'function') {
+              electronShell.showItemInFolder(packCheck)
+              return { opened: true, highlightedPackCheck: true }
+            }
+          }
+        } catch { /* 回退到直接打开游戏目录 */ }
+      }
+      const openError = await electronShell.openPath(directory)
+      if (openError) throw new Error(`无法打开游戏目录：${openError}`)
+      return { opened: true, highlightedPackCheck: false }
+    },
+    'open-steam-validate': async () => {
+      if (!electronShell || typeof electronShell.openExternal !== 'function') {
+        throw new Error('当前环境不支持唤起 Steam 验证')
+      }
+      await electronShell.openExternal(STEAM_VALIDATE_POE1_URL)
+      return { opened: true, url: STEAM_VALIDATE_POE1_URL }
+    },
     catalog: input => {
       if (!Array.isArray(input?.texts) || input.texts.length > 2000 || input.texts.some(text => typeof text !== 'string' || text.length > 8192)) throw new Error('词库查询格式无效')
       const revision = runtime?.current().revision || ''

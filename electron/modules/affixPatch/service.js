@@ -376,6 +376,40 @@ export class AffixPatchDetectionService extends EventEmitter {
     }
   }
 
+  async clearCacheForServer(targetServerId = this.serverId) {
+    const serverKey = targetServerId === 'international' ? 'international' : 'cn'
+    await this._loadCache()
+    const nextDoc = { ...(this.cacheDoc || {}) }
+    if (nextDoc.entries && typeof nextDoc.entries === 'object') {
+      const nextEntries = { ...nextDoc.entries }
+      delete nextEntries[serverKey]
+      nextDoc.entries = nextEntries
+    }
+    if (nextDoc.dismissedByServer && typeof nextDoc.dismissedByServer === 'object') {
+      const nextDismissed = { ...nextDoc.dismissedByServer }
+      delete nextDismissed[serverKey]
+      nextDoc.dismissedByServer = nextDismissed
+    }
+    await this._saveCache(nextDoc)
+    if (serverKey === this.serverId) {
+      this.runtimeSignal = null
+      this._updateState({
+        status: 'ready',
+        compatibility: 'pending',
+        source: 'none',
+        dismissed: false,
+        patchSignatureHash: '',
+        issueFlags: [],
+        issueLabels: [],
+        affectedModules: [],
+        text: '汉化状态已重置，待重新检测词缀与画面修改',
+        checkedAt: null,
+        fromCache: false,
+        runtimeHint: null
+      })
+    }
+  }
+
   /**
    * 后台异步检测入口：并发去重，绝不阻塞首页首屏渲染。
    */

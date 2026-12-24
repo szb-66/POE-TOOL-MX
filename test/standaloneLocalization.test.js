@@ -67,7 +67,7 @@ function mountSettings(localization, marketLocalization) {
   })
   const root = node('root')
   const app = renderer.createApp(component)
-  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-segmented', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch']) {
+  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-segmented', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch', 'el-dialog']) {
     const tag = name === 'el-button'
       ? 'button'
       : name === 'el-switch'

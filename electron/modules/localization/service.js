@@ -5,6 +5,7 @@ import { LocalizationDownloader, writeJsonAtomic } from './downloader.js'
 import { LocalizationHelperClient } from './helperClient.js'
 import { assertGameClientWritable, discoverGameClients, inspectGameClient } from './clientInstallation.js'
 import { createInstalledLocalizationVerifier, resolveInstalledLocalizationRoot } from './installedState.js'
+import { readConfigLanguage } from './configLanguage.js'
 
 const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
 const VALID_CLIENT_KINDS = ['standalone', 'steam']
@@ -111,12 +112,12 @@ function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
 function mapLocalizationDiagnosticStage(phase) {
   if (phase === 'check' || phase === 'download') return 'network'
   if (phase === 'scan') return 'parsing'
-  if (phase === 'apply' || phase === 'restore') return 'persistence'
+  if (phase === 'apply' || phase === 'restore' || phase === 'reset') return 'persistence'
   return 'unknown'
 }
 
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, now = () => new Date(), ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverGameClients, inspect = inspectGameClient, assertWritable = assertGameClientWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, onVersionEvent = null, logger = null, featureUsage = null, onClientKindDetected = null, affixPatchService = null, now = () => new Date(), ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -132,6 +133,7 @@ export class LocalizationService extends EventEmitter {
     this.logger = logger
     this.featureUsage = featureUsage
     this.onClientKindDetected = typeof onClientKindDetected === 'function' ? onClientKindDetected : null
+    this.affixPatchService = affixPatchService
     this.now = now
     const startupObjects = new Map()
     this.activeCandidate = serverId === 'international' ? this.downloader.load('active.json', startupObjects) : null
@@ -170,7 +172,8 @@ export class LocalizationService extends EventEmitter {
       lastErrorAt: null,
       resourceWarning: '',
       mappingState: 'none',
-      mappingWarning: ''
+      mappingWarning: '',
+      lastResetResult: null
     }
     let settings = {}
     try { settings = JSON.parse(fs.readFileSync(path.join(storageRoot, 'settings.json'), 'utf8')) } catch { /* 首次使用不扫描、不联网 */ }
@@ -427,8 +430,37 @@ export class LocalizationService extends EventEmitter {
     this.refreshActiveValidation()
     return this.priceCheckFallbackBundle()?.manifest.releaseId || ''
   }
+  getOtherActiveClientInfo() {
+    const currentKind = normalizeClientKind(this.state.clientKind)
+    const otherKind = otherClientKind(currentKind)
+    const otherDir = otherKind ? this.gameDirectories[otherKind] : ''
+    if (otherDir) {
+      const otherCandidate = this.resolveVerificationCandidate(otherDir)
+      try {
+        const verified = this.verifyInstalled({
+          storageRoot: this.storageRoot,
+          gameDirectory: otherDir,
+          releaseId: otherCandidate?.manifest?.releaseId,
+          allowTraditional: true
+        })
+        if (verified?.ready) {
+          return { active: true, clientKind: otherKind }
+        }
+      } catch { /* ignore sibling verify failure */ }
+    }
+    if (this.state.scan?.otherClientActive === true) {
+      return { active: true, clientKind: otherKind }
+    }
+    return { active: false, clientKind: null }
+  }
   getStatus() {
     this.refreshActiveValidation()
+    const liveConfigLanguage = readConfigLanguage(this.configPath)
+    const configLanguage = liveConfigLanguage ?? (typeof this.state.scan?.configLanguage === 'string' ? this.state.scan.configLanguage : null)
+    const thirdPartyPatchSignals = Array.isArray(this.state.scan?.thirdPartyPatchSignals)
+      ? this.state.scan.thirdPartyPatchSignals.filter(item => typeof item === 'string' && item.trim())
+      : []
+    const otherActive = this.getOtherActiveClientInfo()
     return structuredClone({
       ...this.state,
       gameDirectories: { ...this.gameDirectories },
@@ -437,7 +469,11 @@ export class LocalizationService extends EventEmitter {
       resourceVersion: this.getActiveRevision(),
       readyVersion: this.ready?.manifest.releaseId || '',
       sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '',
-      entryCount: this.active?.entries.length || 0
+      entryCount: this.active?.entries.length || 0,
+      configLanguage,
+      thirdPartyPatchSignals,
+      otherClientActive: otherActive.active,
+      otherActiveClientKind: otherActive.clientKind
     })
   }
   publish(patch = {}) { Object.assign(this.state, patch); const state = this.getStatus(); this.emit('state', state); return state }
@@ -597,6 +633,7 @@ export class LocalizationService extends EventEmitter {
       scan: cachedScan,
       error: '',
       resourceWarning: '',
+      lastResetResult: null,
       mode: null,
       mappingState: 'none',
       mappingWarning: ''
@@ -701,10 +738,23 @@ export class LocalizationService extends EventEmitter {
     }
     let game = this.selectedGame({ ...input, clientKind: requestedKind, gameDirectory: directory })
     if (writable) game = await this.assertWritable(game.gameDirectory)
-    const scan = await this.helper.run('scan', this.helperInput(game, null), this.progress)
+    const scanPayload = {
+      ...this.helperInput(game, null),
+      ...(!writable && input?.diagnosticOnly === true ? { diagnosticOnly: true } : {})
+    }
+    const scan = await this.helper.run('scan', scanPayload, this.progress)
     this.rememberScan(game.gameDirectory, scan)
     this.reconcileApplied(scan)
-    this.publish({ scan })
+    const patch = { scan }
+    if (this.state.lastResetResult && !writable) {
+      const latestSignals = Array.isArray(scan?.thirdPartyPatchSignals) ? scan.thirdPartyPatchSignals : []
+      patch.lastResetResult = {
+        ...this.state.lastResetResult,
+        configLanguage: typeof scan?.configLanguage === 'string' ? scan.configLanguage : this.state.lastResetResult.configLanguage,
+        remainingThirdPartySignals: latestSignals
+      }
+    }
+    this.publish(patch)
     this.notifyVersionEvent({
       gameDirectory: game.gameDirectory,
       clientKind: game.clientKind,
@@ -829,8 +879,142 @@ export class LocalizationService extends EventEmitter {
       if (resolvedKind) this.preferredModes[resolvedKind] = null
       this.state.preferredMode = null
       this.saveSettings()
-      Object.assign(this.state, { mappingState: 'none', mappingWarning: '', resourceWarning: '' })
+      Object.assign(this.state, { mappingState: 'none', mappingWarning: '', resourceWarning: '', lastResetResult: null })
       return this.publish({ scan })
+    })
+  }
+  archiveSharedActiveFile() {
+    const file = path.join(this.storageRoot, 'active.json')
+    if (!fs.existsSync(file)) return false
+    try {
+      const archiveDir = path.join(this.storageRoot, 'reset-archive')
+      fs.mkdirSync(archiveDir, { recursive: true })
+      const stamp = this.now().toISOString().replace(/[:.]/g, '-')
+      fs.copyFileSync(file, path.join(archiveDir, `${stamp}-active.json`))
+    } catch { /* 归档失败不阻断清理 */ }
+    fs.unlinkSync(file)
+    return true
+  }
+  resolveDirectoryForOpen(input = {}) {
+    const requestedKind = normalizeClientKind(input?.clientKind) || this.state.clientKind
+    const hasExplicitDirectory = typeof input?.gameDirectory === 'string' && normalizeDirectory(input.gameDirectory).length > 0
+    const directory = hasExplicitDirectory
+      ? normalizeDirectory(input.gameDirectory)
+      : (requestedKind ? this.gameDirectories[requestedKind] : this.state.gameDirectory)
+    if (!directory) {
+      throw clientKindRequiredError(requestedKind)
+    }
+    const resolved = path.resolve(directory)
+    for (let current = resolved; ; current = path.dirname(current)) {
+      if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+        throw new Error('游戏目录路径包含符号链接，已拒绝打开')
+      }
+      if (path.dirname(current) === current) break
+    }
+    const game = this.inspect(resolved)
+    const actualKind = normalizeClientKind(game.clientKind)
+      || (game.ggpkPath ? 'standalone' : (game.manifestPath || game.indexPath ? 'steam' : null))
+    if (requestedKind && actualKind && actualKind !== requestedKind) {
+      throw clientKindMismatchError(requestedKind, actualKind)
+    }
+    return { ...game, clientKind: actualKind || requestedKind || 'steam' }
+  }
+  async resetToEnglish(input = {}) {
+    return this.perform('reset', async () => {
+      const requestedKind = normalizeClientKind(input?.clientKind) || this.state.clientKind
+      const hasExplicitDirectory = typeof input?.gameDirectory === 'string' && normalizeDirectory(input.gameDirectory).length > 0
+      let directory = hasExplicitDirectory
+        ? normalizeDirectory(input.gameDirectory)
+        : (requestedKind ? this.gameDirectories[requestedKind] : this.state.gameDirectory)
+      if (!directory) {
+        this.state.games = await this.discover()
+        this.discoveredOnce = true
+        const candidates = requestedKind
+          ? this.matchingGamesForKind(requestedKind, { allowUntaggedSteamFallback: true })
+          : this.state.games
+        if (candidates.length !== 1) {
+          throw candidates.length
+            ? clientKindAmbiguousError(requestedKind)
+            : clientKindMissingError(requestedKind)
+        }
+        directory = candidates[0].gameDirectory
+      }
+      const selected = this.selectedGame({ ...input, clientKind: requestedKind, gameDirectory: directory })
+      let game
+      try {
+        game = await this.assertWritable(selected.gameDirectory)
+      } catch (error) {
+        const message = String(error?.message || '')
+        if (/退出流放之路|运行中|PackCheck/.test(message)) {
+          throw Object.assign(
+            new Error('请先完全关闭游戏（及官网更新器/PackCheck），否则游戏退出时会把旧语言写回配置文件'),
+            { code: 'LOCALIZATION_FAILED', reasonCode: 'game_running', phase: 'reset', cause: error }
+          )
+        }
+        throw error
+      }
+      const otherActiveBefore = this.getOtherActiveClientInfo()
+      const verifyBundle = game.clientKind === 'standalone' ? this.standaloneVerificationCandidate() : null
+      const result = await this.helper.run('reset-to-english', this.helperInput(game, verifyBundle), this.progress)
+      if (result?.reset !== true) {
+        throw new Error('汉化组件未确认重置完成，请重试以确认状态')
+      }
+      this.scanByDirectory.delete(directoryCacheKey(game.gameDirectory))
+      this.reconcileAttempted.clear()
+      this.active = null
+      this.state.mode = null
+      if (!this.hasOtherActiveSimplified()) {
+        this.activeCandidate = null
+        this.archiveSharedActiveFile()
+      }
+      const resolvedKind = normalizeClientKind(selected.clientKind) || this.state.clientKind
+      if (resolvedKind) this.preferredModes[resolvedKind] = null
+      this.state.preferredMode = null
+      this.saveSettings()
+      if (this.affixPatchService?.clearCacheForServer) {
+        try {
+          await this.affixPatchService.clearCacheForServer(this.serverId)
+        } catch { /* 清理词缀补丁缓存失败不阻断汉化重置 */ }
+      }
+      const nextScan = result.scan && typeof result.scan === 'object'
+        ? {
+            ...result.scan,
+            clientKind: result.scan.clientKind || resolvedKind || game.clientKind,
+            configLanguage: typeof result.scan.configLanguage === 'string' ? result.scan.configLanguage : (result.configLanguage || 'en'),
+            thirdPartyPatchSignals: Array.isArray(result.remainingThirdPartySignals)
+              ? result.remainingThirdPartySignals
+              : (Array.isArray(result.scan.thirdPartyPatchSignals) ? result.scan.thirdPartyPatchSignals : [])
+          }
+        : {
+            clientKind: resolvedKind || game.clientKind,
+            applied: false,
+            configLanguage: result.configLanguage || 'en',
+            thirdPartyPatchSignals: Array.isArray(result.remainingThirdPartySignals) ? result.remainingThirdPartySignals : []
+          }
+      this.rememberScan(game.gameDirectory, nextScan)
+      const remainingThirdPartySignals = Array.isArray(result.remainingThirdPartySignals)
+        ? result.remainingThirdPartySignals.filter(item => typeof item === 'string' && item.trim())
+        : (Array.isArray(nextScan.thirdPartyPatchSignals) ? nextScan.thirdPartyPatchSignals : [])
+      const lastResetResult = {
+        reset: true,
+        clientKind: resolvedKind || game.clientKind || 'steam',
+        restoredManagedPatch: Boolean(result.restoredManagedPatch),
+        previousConfigLanguage: typeof result.previousConfigLanguage === 'string' ? result.previousConfigLanguage : '',
+        configLanguage: typeof result.configLanguage === 'string' ? result.configLanguage : 'en',
+        collapsedDuplicateLanguageKeys: Boolean(result.collapsedDuplicateLanguageKeys),
+        sharedConfigAffected: Boolean(result.sharedConfigAffected || otherActiveBefore.active),
+        otherActiveClientKind: otherActiveBefore.clientKind,
+        archivedLocalState: Boolean(result.archivedLocalState),
+        remainingThirdPartySignals,
+        completedAt: this.now().toISOString()
+      }
+      Object.assign(this.state, {
+        mappingState: 'none',
+        mappingWarning: '',
+        resourceWarning: '',
+        lastResetResult
+      })
+      return this.publish({ scan: nextScan, lastResetResult })
     })
   }
 }

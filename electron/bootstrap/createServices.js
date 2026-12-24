@@ -1205,6 +1205,9 @@ export async function createServices({
   if (container.priceCheckService) {
     container.priceCheckService.affixPatchService = container.affixPatchService
   }
+  if (container.localization) {
+    container.localization.affixPatchService = container.affixPatchService
+  }
   app.once('before-quit', () => container.affixPatchService?.dispose())
   app.once('will-quit', () => container.affixPatchService?.dispose())
 

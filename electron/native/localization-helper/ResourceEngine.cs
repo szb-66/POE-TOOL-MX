@@ -300,6 +300,49 @@ internal sealed class ResourceEngine {
         outputs["data/languages.dat"]=EnableTraditional(language.Read().ToArray());
         counts=new { simplified,traditional,english,skipped }; return outputs;
     }
+    internal enum LanguagesDatState {
+        Pristine,
+        HelperSwapped,
+        Modified
+    }
+
+    internal static LanguagesDatState InspectLanguagesDat(byte[] bytes) {
+        try {
+            using var input = new MemoryStream(bytes);
+            using var reader = new BinaryReader(input, Encoding.Unicode);
+            if (bytes.Length < 4) return LanguagesDatState.Modified;
+            int count = reader.ReadInt32();
+            if (count < 2 || count > 64) return LanguagesDatState.Modified;
+            var rows = new List<(int index, string[] names, byte[] flags)>(count);
+            string ReadString() {
+                var text = new StringBuilder();
+                for (int i = 0; i < 4096; i++) {
+                    if (input.Position + 2 > input.Length) throw new InvalidDataException("Truncated language string");
+                    ushort c = reader.ReadUInt16();
+                    if (c == 0) return text.ToString();
+                    text.Append((char)c);
+                }
+                throw new InvalidDataException("Language string exceeds limit");
+            }
+            for (int i = 0; i < count; i++) {
+                if (input.Position + 4 > input.Length) return LanguagesDatState.Modified;
+                int idx = reader.ReadInt32();
+                var names = Enumerable.Range(0, 4).Select(_ => ReadString()).ToArray();
+                if (input.Position + 12 > input.Length) return LanguagesDatState.Modified;
+                rows.Add((idx, names, reader.ReadBytes(12)));
+            }
+            if (input.Position != bytes.Length || rows.Any(r => r.flags.Length != 12)) return LanguagesDatState.Modified;
+            int fr = rows.FindIndex(r => r.names[0] == "French");
+            int tw = rows.FindIndex(r => r.names[0] == "Traditional Chinese");
+            if (fr < 0 || tw < 0) return LanguagesDatState.Modified;
+            if (rows[fr].names[2] == "fr" && rows[tw].names[2] == "zh-TW") return LanguagesDatState.Pristine;
+            if (rows[fr].names[2] == "zh-TW" && rows[tw].names[2] == "fr") return LanguagesDatState.HelperSwapped;
+            return LanguagesDatState.Modified;
+        } catch {
+            return LanguagesDatState.Modified;
+        }
+    }
+
     internal static byte[] EnableTraditional(byte[] bytes) {
         using var input=new MemoryStream(bytes); using var reader=new BinaryReader(input,Encoding.Unicode);
         int count=reader.ReadInt32(); if(count<2 || count>64) throw new InvalidDataException("Unsupported Languages.dat");

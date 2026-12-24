@@ -12,6 +12,8 @@ internal static class ManagedPatchIndex {
     private readonly record struct FileInfo(ulong Hash, int Bundle, int Offset, int Size, int Position);
     private sealed record IndexData(byte[] Envelope, byte[] Body, BundleInfo[] Bundles, int FilesStart, int FileCount);
     private static bool Managed(string path) => path.StartsWith("PoEHelper/", StringComparison.OrdinalIgnoreCase) || path.StartsWith("LibGGPK3/", StringComparison.OrdinalIgnoreCase);
+    private static bool IsThirdPartyManagedPath(string path) => path.StartsWith("LibGGPK3/", StringComparison.OrdinalIgnoreCase);
+    private static bool IsPoEHelperPath(string path) => path.StartsWith("PoEHelper/", StringComparison.OrdinalIgnoreCase);
 
     internal static bool HasManagedReferences(BundleIndex index) {
         foreach (var bundle in index.Bundles.Span) if (Managed(bundle.Path) && bundle.Files.Count > 0) return true;
@@ -23,6 +25,18 @@ internal static class ManagedPatchIndex {
     internal static bool HasManagedReferences(byte[] indexBytes) {
         var data = ReadBytes(indexBytes);
         foreach (var file in Files(data)) if (Managed(data.Bundles[file.Bundle].Path)) return true;
+        return false;
+    }
+
+    internal static bool HasThirdPartyPatchReferences(byte[] indexBytes) {
+        var data = ReadBytes(indexBytes);
+        foreach (var file in Files(data)) if (IsThirdPartyManagedPath(data.Bundles[file.Bundle].Path)) return true;
+        return false;
+    }
+
+    internal static bool HasPoEHelperReferences(byte[] indexBytes) {
+        var data = ReadBytes(indexBytes);
+        foreach (var file in Files(data)) if (IsPoEHelperPath(data.Bundles[file.Bundle].Path)) return true;
         return false;
     }
 

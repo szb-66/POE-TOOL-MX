@@ -29,6 +29,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     download: () => ipcRenderer.invoke('localization:download'),
     apply: input => ipcRenderer.invoke('localization:apply', input),
     restore: input => ipcRenderer.invoke('localization:restore', input),
+    resetToEnglish: input => ipcRenderer.invoke('localization:reset-to-english', input),
+    openGameDirectory: input => ipcRenderer.invoke('localization:open-game-directory', input),
+    openSteamValidate: () => ipcRenderer.invoke('localization:open-steam-validate'),
     pickDirectory: input => ipcRenderer.invoke('localization:pick-directory', input),
     onState: callback => {
       const listener = (_event, state) => callback(state)

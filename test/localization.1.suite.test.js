@@ -126,8 +126,18 @@ function mountSettings(localization, marketLocalization) {
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'); const app = renderer.createApp(component)
-  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-segmented', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch']) {
-    app.component(name, { setup: (_, { attrs, slots }) => () => Vue.h(name === 'el-button' ? 'button' : 'div', attrs, name === 'el-alert' ? attrs.title : slots.default?.()) })
+  for (const name of ['el-card', 'el-form', 'el-form-item', 'el-segmented', 'el-input', 'el-select', 'el-option', 'el-button', 'el-alert', 'el-switch', 'el-dialog']) {
+    app.component(name, {
+      setup: (_, { attrs, slots }) => () => Vue.h(
+        name === 'el-button' ? 'button' : 'div',
+        attrs,
+        name === 'el-alert'
+          ? attrs.title
+          : name === 'el-dialog'
+            ? [slots.default?.(), slots.footer?.()]
+            : slots.default?.()
+      )
+    })
   }
   app.mount(root)
   const flatten = target => [target, ...target.children.flatMap(flatten)]
@@ -151,7 +161,7 @@ test('切简体允许自动检测目录，单次提交完整任务并展示进�
   })
   t.after(() => view.app.unmount())
   await flush()
-  assert.deepEqual(view.buttons(), ['选择目录', '切简体', '切繁体', '恢复原版'])
+  assert.deepEqual(view.buttons(), ['选择目录', '切简体', '切繁体', '恢复原版', '重置为英文原版'])
   assert.equal(view.button('切简体').props.disabled, false)
   assert.match(view.text(view.root), /支持 Steam 与官网独立客户端本体简繁汉化；市集翻译目前仅支持 Steam 版/)
   assert.match(view.text(view.root), /等待检测/)
@@ -273,7 +283,7 @@ test('市集翻译位于语言按钮下方，开关保持后台偏好且不展�
   await flush()
   const toggle = () => view.find(node => node.props['aria-label'] === '市集翻译')
   assert.deepEqual(calls, ['status'])
-  assert.deepEqual(view.buttons(), ['选择目录', '切简体', '切繁体', '恢复原版'])
+  assert.deepEqual(view.buttons(), ['选择目录', '切简体', '切繁体', '恢复原版', '重置为英文原版'])
   assert.equal(toggle().props['model-value'], true)
   assert.equal(toggle().props.disabled, false)
   const row = toggle().parent

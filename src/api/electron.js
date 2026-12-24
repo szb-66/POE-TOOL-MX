@@ -499,6 +499,9 @@ const mockApi = {
     download: () => Promise.reject(new Error('请在桌面版中下载翻译资源')),
     apply: () => Promise.reject(new Error('请在桌面版中应用游戏汉化')),
     restore: () => Promise.reject(new Error('请在桌面版中恢复游戏原版')),
+    resetToEnglish: () => Promise.reject(new Error('请在桌面版中重置游戏汉化为英文原版')),
+    openGameDirectory: () => Promise.reject(new Error('请在桌面版中打开游戏目录')),
+    openSteamValidate: () => Promise.reject(new Error('请在桌面版中唤起 Steam 验证')),
     pickDirectory: () => Promise.reject(new Error('请在桌面版中选择游戏目录')),
     onState: () => () => {}
   },
@@ -1041,6 +1044,9 @@ export const electronApi = isElectron ? {
     download: () => window.electronAPI.localization.download(),
     apply: input => window.electronAPI.localization.apply(craftingIpcPayload(input)),
     restore: input => window.electronAPI.localization.restore(craftingIpcPayload(input)),
+    resetToEnglish: input => window.electronAPI.localization.resetToEnglish(craftingIpcPayload(input)),
+    openGameDirectory: input => window.electronAPI.localization.openGameDirectory(craftingIpcPayload(input)),
+    openSteamValidate: () => window.electronAPI.localization.openSteamValidate(),
     pickDirectory: input => window.electronAPI.localization.pickDirectory(input ? craftingIpcPayload(input) : undefined),
     onState: callback => window.electronAPI.localization.onState(callback)
   },

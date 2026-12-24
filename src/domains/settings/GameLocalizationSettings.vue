@@ -40,6 +40,29 @@
         <el-button type="primary" :loading="busy && targetMode === 'simplified'" :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="run('apply', input('simplified'))">切简体</el-button>
         <el-button :loading="busy && targetMode === 'traditional'" :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="run('apply', input('traditional'))">切繁体</el-button>
         <el-button :loading="busy && !targetMode && (state.phase === 'restore' || pendingOperation === 'restore')" :disabled="busy || switchingClient || !desktop || !state.helperAvailable || !gameDirectory.trim()" @click="run('restore', input())">恢复原版</el-button>
+        <el-button plain :loading="busy && !targetMode && (state.phase === 'reset' || pendingOperation === 'resetToEnglish')" :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="openResetConfirm">重置为英文原版</el-button>
+      </div>
+      <div v-if="showLanguageResidualBanner" class="config-language-banner" role="status" aria-live="polite">
+        <div class="banner-copy">
+          <strong>{{ languageResidualBannerTitle }}</strong>
+          <span>未启用助手汉化时，游戏仍处于非英文配置会导致国际服无法解析中文物品。请关闭游戏后一键切回英文。</span>
+        </div>
+        <el-button size="small" type="warning" plain :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="openResetConfirm">一键重置为英文原版</el-button>
+      </div>
+      <div v-if="showThirdPartyResidualGuide" class="third-party-residual-card" role="status" aria-live="polite">
+        <div class="residual-header">
+          <strong>{{ thirdPartyResidualTitle }}</strong>
+          <p class="residual-desc">流放助手不会强改或覆写第三方补丁改动过的游戏本体文件，请先通过官方方式修复后再重新检测：</p>
+        </div>
+        <ul class="residual-signal-list">
+          <li v-for="signal in thirdPartySignalLabels" :key="signal.code">{{ signal.label }}</li>
+        </ul>
+        <div class="residual-actions">
+          <el-button v-if="isStandalone" type="primary" size="small" :disabled="busy || switchingClient || !desktop || !gameDirectory.trim()" @click="openGameDirectory">打开游戏目录（运行 PackCheck.exe）</el-button>
+          <el-button v-else type="primary" size="small" :disabled="busy || switchingClient || !desktop" @click="openSteamValidate">Steam 验证游戏完整性</el-button>
+          <el-button size="small" :loading="busy && pendingOperation === 'scan'" :disabled="busy || switchingClient || !desktop || !state.helperAvailable" @click="recheckDiagnostic">重新检测</el-button>
+        </div>
+        <p v-if="guideActionNotice" class="guide-action-notice">{{ guideActionNotice }}</p>
       </div>
       <div class="market-translation-row">
         <span>市集翻译</span>
@@ -48,11 +71,20 @@
       </div>
       <p v-if="marketNotice" class="market-notice" role="status" aria-live="polite">{{ marketNotice }}</p>
       <p v-if="busy" role="status" aria-live="polite">{{ phaseLabel }}<span v-if="state.progress?.total">：{{ state.progress.completed }} / {{ state.progress.total }}</span></p>
+      <el-alert v-else-if="showResetSuccessAlert" :title="resetSuccessAlertTitle" type="success" :closable="false" />
       <el-alert v-else-if="applied && activeState.mappingState !== 'unavailable' && !activeState.error && !error" :title="appliedAlertTitle" type="success" :closable="false" />
       <dl>
         <dt>游戏版本</dt><dd>{{ activeState.scan?.gameVersion || '点击切换按钮后自动检测' }}</dd>
         <template v-if="clientKindLabel"><dt>客户端类型</dt><dd>{{ clientKindLabel }}</dd></template>
         <dt>汉化状态</dt><dd>{{ localizationStatus }}</dd>
+        <template v-if="configLanguageDisplay">
+          <dt>游戏配置语言</dt>
+          <dd :class="{ 'config-lang-warn': isConfigLanguageWarning }">{{ configLanguageDisplay }}</dd>
+        </template>
+        <template v-if="thirdPartySignalLabels.length > 0">
+          <dt>第三方补丁检测</dt>
+          <dd class="config-lang-warn">检测到残留（{{ thirdPartySignalLabels.length }} 项）</dd>
+        </template>
         <template v-if="activeState.preferredMode"><dt>语言选择</dt><dd>{{ activeState.preferredMode === 'traditional' ? '繁体' : '简体' }}（跨版本保留）</dd></template>
         <template v-if="activeState.sourceGameVersion && ((applied && appliedMode === 'simplified') || activeState.resourceWarning)"><dt>词库来源版本</dt><dd>{{ activeState.sourceGameVersion }}</dd></template>
         <template v-if="applied && appliedMode === 'simplified' && counts.simplified != null">
@@ -61,6 +93,35 @@
       </dl>
       <p>应用前自动备份并保留语言选择。游戏更新后，重新点击语言按钮即可复用兼容词库。简体未匹配内容保留繁体或英文。官网版若因异常中断或官方修复需还原，可运行游戏目录内的 PackCheck.exe 并重启一次官网启动器后重试。</p>
     </el-card>
+    <el-dialog
+      v-if="resetConfirmVisible"
+      :model-value="true"
+      title="确认重置为英文原版"
+      width="480px"
+      :close-on-click-modal="!busy"
+      @update:model-value="val => { if (!val) resetConfirmVisible = false }"
+    >
+      <div class="reset-confirm-body">
+        <p class="reset-confirm-lead">执行重置将按以下安全边界处理，请确认后再继续：</p>
+        <ol class="reset-confirm-list">
+          <li><strong>请先完全关闭游戏</strong>（及官网更新器 / PackCheck），否则游戏退出时会把旧语言写回配置文件。</li>
+          <li>若存在助手自身汉化，将先安全还原受管补丁；随后把 <code>production_Config.ini</code> 语言切回英文（<code>en</code>）并归档清理本地异常状态缓存。</li>
+          <li><strong>绝不修改或覆写第三方补丁（如 A 大补丁）改动过的游戏本体文件</strong>；重置后若仍检出残留，将引导您使用官方修复工具。</li>
+        </ol>
+        <el-alert
+          v-if="activeState.otherClientActive"
+          :title="dualClientResetWarning"
+          type="warning"
+          :closable="false"
+        />
+      </div>
+      <template #footer>
+        <div class="reset-dialog-footer">
+          <el-button :disabled="busy" @click="resetConfirmVisible = false">取消</el-button>
+          <el-button type="primary" :loading="busy && pendingOperation === 'resetToEnglish'" :disabled="busy" @click="confirmResetToEnglish">确认重置为英文原版</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
@@ -72,6 +133,15 @@ const clientKindOptions = [
   { label: '官网版', value: 'standalone' },
   { label: 'Steam 版', value: 'steam' }
 ]
+const THIRD_PARTY_SIGNAL_LABELS = {
+  libggpk3_reference: '游戏资源索引仍包含 LibGGPK3/ 第三方补丁引用',
+  dat_probe_mismatch: '游戏英文文本校验未通过（ClientStrings 可能已被第三方汉化改写）',
+  languages_dat_modified: '游戏语言入口表（data/languages.dat）被第三方修改',
+  ggpk_format_invalid: '官网版 Content.ggpk 资源容器校验异常',
+  bundle_format_invalid: '游戏资源索引或资源包格式校验异常',
+  dat_schema_mismatch: '游戏文本表结构异常或版本不匹配',
+  data_invalid: '游戏资源读取校验异常'
+}
 const desktop = Boolean(window.electronAPI)
 const state = ref({ supported: false, busy: false, helperAvailable: false })
 const error = ref('')
@@ -86,6 +156,8 @@ const directoryDirty = ref(false)
 const marketState = ref({ state: 'disabled', autoEnabled: false, enabled: false, busy: false, helperAvailable: false })
 const marketWaiting = ref(false)
 const marketError = ref('')
+const resetConfirmVisible = ref(false)
+const guideActionNotice = ref('')
 let hasUserSelectedKind = false
 let lastSelectedKind = 'steam'
 let selectionRequestId = 0
@@ -127,6 +199,8 @@ const activeState = computed(() => (stateMatchesSelection.value
       resourceVersion: '',
       sourceGameVersion: '',
       scan: null,
+      lastResetResult: null,
+      thirdPartyPatchSignals: [],
       mappingState: 'none',
       mappingWarning: '',
       resourceWarning: '',
@@ -143,8 +217,74 @@ const applied = computed(() => Boolean((activeState.value.mode || activeState.va
 const appliedMode = computed(() => activeState.value.mode || activeState.value.scan?.mode || 'simplified')
 const appliedAlertTitle = computed(() => (appliedMode.value === 'traditional' ? '已切换繁体，可以启动游戏。' : '已切换简体，可以启动游戏。'))
 const counts = computed(() => activeState.value.scan?.counts || {})
+const configLanguage = computed(() => {
+  const raw = activeState.value.configLanguage ?? activeState.value.scan?.configLanguage ?? null
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+})
+const isConfigLanguageWarning = computed(() => {
+  if (!configLanguage.value || configLanguage.value === 'en' || configLanguage.value === 'missing') return false
+  if (configLanguage.value === 'fr' && applied.value) return false
+  return true
+})
+const configLanguageDisplay = computed(() => {
+  const lang = configLanguage.value
+  if (!lang) return ''
+  if (lang === 'en') return '英文 (en)'
+  if (lang === 'missing') return '未配置（默认英文）'
+  if (lang === 'duplicate') return '存在重复语言项 (duplicate)'
+  if (lang === 'zh-TW') return applied.value ? '繁体中文 (zh-TW)' : '繁体中文 (zh-TW) · 未切回英文'
+  if (lang === 'zh-CN') return applied.value ? '简体中文 (zh-CN)' : '简体中文 (zh-CN) · 未切回英文'
+  if (lang === 'fr') return applied.value ? '汉化槽位 (fr)' : '法语槽位残留 (fr)'
+  return applied.value ? lang : `${lang} · 未切回英文`
+})
+const thirdPartyPatchSignals = computed(() => {
+  const fromReset = Array.isArray(activeState.value.lastResetResult?.remainingThirdPartySignals)
+    ? activeState.value.lastResetResult.remainingThirdPartySignals
+    : []
+  const fromStatus = Array.isArray(activeState.value.thirdPartyPatchSignals)
+    ? activeState.value.thirdPartyPatchSignals
+    : []
+  const fromScan = Array.isArray(activeState.value.scan?.thirdPartyPatchSignals)
+    ? activeState.value.scan.thirdPartyPatchSignals
+    : []
+  const merged = fromStatus.length ? fromStatus : (fromScan.length ? fromScan : fromReset)
+  return [...new Set(merged.filter(item => typeof item === 'string' && item.trim()))]
+})
+const thirdPartySignalLabels = computed(() => thirdPartyPatchSignals.value.map(code => ({
+  code,
+  label: THIRD_PARTY_SIGNAL_LABELS[code] || `检测到异常补丁信号（${code}）`
+})))
+const showThirdPartyResidualGuide = computed(() => !busy.value && thirdPartyPatchSignals.value.length > 0)
+const thirdPartyResidualTitle = computed(() => activeState.value.lastResetResult?.reset
+  ? '游戏语言与助手状态已重置为英文，但仍检测到第三方补丁文件残留'
+  : '检测到游戏资源包含第三方补丁残留')
+const showLanguageResidualBanner = computed(() => !busy.value && !applied.value && isConfigLanguageWarning.value && !showThirdPartyResidualGuide.value)
+const languageResidualBannerTitle = computed(() => {
+  const lang = configLanguage.value
+  if (lang === 'fr') return '检测到游戏配置语言仍停留在法语汉化槽位 (fr)'
+  if (lang === 'duplicate') return '检测到 production_Config.ini 存在重复语言项'
+  return `检测到游戏配置语言为 ${configLanguageDisplay.value}`
+})
+const showResetSuccessAlert = computed(() => Boolean(
+  activeState.value.lastResetResult?.reset
+  && !applied.value
+  && thirdPartyPatchSignals.value.length === 0
+  && !activeState.value.error
+  && !error.value
+))
+const resetSuccessAlertTitle = computed(() => {
+  const result = activeState.value.lastResetResult
+  const suffix = result?.sharedConfigAffected ? '（另一客户端的共享配置语言已同步切回英文）' : ''
+  return `已重置为英文原版（游戏配置语言已设为 en，未检测到第三方补丁残留）${suffix}，现在可直接启动游戏或点击「切简体」。`
+})
+const otherActiveClientLabel = computed(() => activeState.value.otherActiveClientKind === 'standalone'
+  ? '官网独立客户端'
+  : activeState.value.otherActiveClientKind === 'steam'
+    ? 'Steam 国际服'
+    : '另一国际服客户端')
+const dualClientResetWarning = computed(() => `检测到${otherActiveClientLabel.value}当前正启用助手汉化；两客户端共享同一份 production_Config.ini，继续重置会同步将其语言切回英文。`)
 const localizationStatus = computed(() => activeState.value.scan?.externalRevertDetected ? '已被官方修复还原（未生效）' : activeState.value.mappingState === 'unavailable' ? '需要重新切换语言' : applied.value ? appliedMode.value === 'traditional' ? '已切换繁体' : '已切换简体' : activeState.value.preferredMode ? '已保留语言选择，等待重新应用' : activeState.value.scan ? '尚未切换' : '等待检测')
-const phaseLabel = computed(() => ({ scan: '正在检测游戏版本', check: '正在检查汉化资源更新', download: '正在下载汉化资源', apply: targetMode.value === 'traditional' ? '正在切换繁体' : '正在切换简体', restore: '正在恢复原版' })[state.value.phase] || (state.value.closing ? '正在退出或重启' : '正在准备'))
+const phaseLabel = computed(() => ({ scan: '正在检测游戏版本', check: '正在检查汉化资源更新', download: '正在下载汉化资源', apply: targetMode.value === 'traditional' ? '正在切换繁体' : '正在切换简体', restore: '正在恢复原版', reset: '正在重置为英文原版' })[state.value.phase] || (state.value.closing ? '正在退出或重启' : '正在准备'))
 let unsubscribe = null
 let unsubscribeMarket = null
 let disposed = false
@@ -182,7 +322,7 @@ function receive(next, { preserveError = false } = {}) {
   const prevKind = inferKindFromState(prevState)
   const directoryChanged = prevState.gameDirectory !== next.gameDirectory
   const kindChanged = prevKind !== nextKind
-  if (!preserveError && !preserveSwitchError && !next.error && !next.busy && (next.mode || next.scan?.applied)) {
+  if (!preserveError && !preserveSwitchError && !next.error && !next.busy && (next.mode || next.scan?.applied || next.lastResetResult?.reset)) {
     error.value = ''
   }
   state.value = next
@@ -281,6 +421,7 @@ async function handleClientKindChange(nextKind) {
   gameDirectory.value = String(rememberedDirectories.value[nextKind] || '')
   directoryDirty.value = false
   error.value = ''
+  guideActionNotice.value = ''
   preserveSwitchError = false
   if (!desktop || typeof electronApi.localization.selectClient !== 'function') return
   const requestId = ++selectionRequestId
@@ -324,7 +465,7 @@ async function handleClientKindChange(nextKind) {
 async function run(operation, payload) {
   if (busy.value || switchingClient.value) return
   selectionRequestId++
-  waiting.value = true; error.value = ''; pendingMode.value = payload?.mode || null; pendingOperation.value = operation
+  waiting.value = true; error.value = ''; guideActionNotice.value = ''; pendingMode.value = payload?.mode || null; pendingOperation.value = operation
   try {
     const response = await electronApi.localization[operation](payload)
     if (!response?.success) throw new Error(response?.error?.message || '汉化操作失败')
@@ -332,6 +473,47 @@ async function run(operation, payload) {
     receive(response.data)
   } catch (reason) { if (!disposed) error.value = reason.message }
   finally { if (!disposed) { waiting.value = false; pendingMode.value = null; pendingOperation.value = '' } }
+}
+
+function openResetConfirm() {
+  if (busy.value || switchingClient.value || !desktop || !state.value.helperAvailable) return
+  guideActionNotice.value = ''
+  resetConfirmVisible.value = true
+}
+
+async function confirmResetToEnglish() {
+  resetConfirmVisible.value = false
+  await run('resetToEnglish', input())
+}
+
+async function recheckDiagnostic() {
+  await run('scan', { ...input(), diagnosticOnly: true })
+}
+
+async function openSteamValidate() {
+  if (!desktop || typeof electronApi.localization.openSteamValidate !== 'function') return
+  guideActionNotice.value = ''
+  try {
+    const response = await electronApi.localization.openSteamValidate()
+    if (!response?.success) throw new Error(response?.error?.message || '无法唤起 Steam 客户端')
+    guideActionNotice.value = '已向 Steam 发起验证请求，等待校验完成后点击「重新检测」。'
+  } catch (reason) {
+    guideActionNotice.value = reason?.message || '无法唤起 Steam 客户端，请手动在 Steam 库中右键流放之路 → 属性 → 已安装文件 → 验证游戏文件的完整性。'
+  }
+}
+
+async function openGameDirectory() {
+  if (!desktop || typeof electronApi.localization.openGameDirectory !== 'function') return
+  guideActionNotice.value = ''
+  try {
+    const response = await electronApi.localization.openGameDirectory(input())
+    if (!response?.success) throw new Error(response?.error?.message || '无法打开游戏目录')
+    guideActionNotice.value = response.data?.highlightedPackCheck
+      ? '已定位目录中的 PackCheck.exe，请退出游戏后运行它修复，完成后点击「重新检测」。'
+      : '已打开游戏安装目录，请运行目录内的 PackCheck.exe 修复，完成后点击「重新检测」。'
+  } catch (reason) {
+    guideActionNotice.value = reason?.message || '无法打开游戏目录，请手动前往安装目录运行 PackCheck.exe。'
+  }
 }
 
 async function pickDirectory() {
@@ -406,10 +588,102 @@ p { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.6; 
 .directory-row { display: flex; width: 100%; gap: 12px; }
 .actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
 .actions .el-button { margin-left: 0; }
+.config-language-banner {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.banner-copy strong {
+  color: var(--el-color-warning-dark-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.banner-copy span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.third-party-residual-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.residual-header strong {
+  display: block;
+  color: var(--el-color-warning-dark-2);
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 2px;
+}
+.residual-desc {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.residual-signal-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.residual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.residual-actions .el-button { margin-left: 0; }
+.guide-action-notice {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .market-translation-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-base); }
 .market-standalone-hint { color: var(--text-secondary); font-size: 12px; }
 .market-notice { color: var(--el-color-warning-dark-2); margin: 4px 0 0; font-size: 13px; }
 dl { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 8px 16px; margin: 12px 0; padding: 12px; background: var(--el-fill-color-light); border-radius: 8px; font-size: 13px; }
 dt { color: var(--text-secondary); }
 dd { margin: 0; overflow-wrap: anywhere; }
+.config-lang-warn { color: var(--el-color-warning-dark-2); font-weight: 500; }
+.reset-confirm-body { display: flex; flex-direction: column; gap: 10px; }
+.reset-confirm-lead { color: var(--text-primary); font-size: 13px; }
+.reset-confirm-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reset-confirm-list strong { color: var(--text-primary); }
+.reset-confirm-list code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--el-fill-color);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.reset-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

@@ -31,6 +31,7 @@ public static class Program {
                 "export" => Export(request),
                 "apply" => Apply(request),
                 "restore" => Restore(request),
+                "reset-to-english" => ResetToEnglish(request),
                 _ => throw new InvalidDataException("Unsupported operation")
             };
             Console.WriteLine(JsonSerializer.Serialize(new { protocolVersion = 1, type = "result", success = true, data }, Json)); return 0;
@@ -151,9 +152,87 @@ public static class Program {
         byte[] steamRaw = indexBytes ?? NativeBundleValidation.ReadIndex(indexPath ?? Path.Combine(bundles, "_.index.bin"));
         return new BundleIndex(new MemoryStream(steamRaw), false, paths, new ReadOnlyFactory(bundles));
     }
+    internal static string[] InspectThirdPartyPatchSignals(
+        byte[] rawIndex,
+        BundleIndex index,
+        bool isHelperApplied,
+        bool throwOnDatProbeMismatch,
+        out int parsedRows,
+        out List<object> encodingChecks) {
+        var signals = new List<string>();
+        try {
+            if (ManagedPatchIndex.HasThirdPartyPatchReferences(rawIndex)) {
+                signals.Add("libggpk3_reference");
+            }
+        } catch {
+            signals.Add("bundle_format_invalid");
+        }
+
+        parsedRows = 0;
+        encodingChecks = new List<object>();
+        var schema = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "schema.json")))!["tables"]!.AsArray()
+            .First(s => s?["name"]?.GetValue<string>() == "ClientStrings")!.AsObject();
+        bool datProbeMismatch = false;
+        foreach (var ext in new[] { "datc64", "datcl64" }) {
+            if (!index.TryGetFile("data/clientstrings." + ext, out var file)) continue;
+            try {
+                var data = file.Read().ToArray();
+                int unit = ext == "datcl64" ? 4 : 2;
+                var table = new DatTable(data, schema, unit);
+                if (!table.ToArray().AsSpan().SequenceEqual(data) || table.IdField != "Id" || table.ReadText("GameName", "Text") != "Path of Exile") {
+                    if (throwOnDatProbeMismatch) throw new InvalidDataException("DAT full-string probe mismatch");
+                    datProbeMismatch = true;
+                    continue;
+                }
+                table.SetText("GameName", "Text", "Path of Exile [memory-only check]");
+                var changed = table.ToArray();
+                var reread = new DatTable(changed, schema, unit);
+                if (reread.ReadText("GameName", "Text") != "Path of Exile [memory-only check]") {
+                    if (throwOnDatProbeMismatch) throw new InvalidDataException("DAT replacement readback mismatch");
+                    datProbeMismatch = true;
+                    continue;
+                }
+                parsedRows += table.RowCount;
+                encodingChecks.Add(new { resource = file.Path, codeUnitSize = unit, stableIdField = table.IdField, originalTitle = "Path of Exile", readbackVerified = true });
+            } catch (InvalidDataException) when (!throwOnDatProbeMismatch) {
+                datProbeMismatch = true;
+            } catch (Exception) when (!throwOnDatProbeMismatch) {
+                datProbeMismatch = true;
+            }
+        }
+        if (datProbeMismatch) signals.Add("dat_probe_mismatch");
+
+        if (index.TryGetFile("data/languages.dat", out var langFile)) {
+            try {
+                var langState = ResourceEngine.InspectLanguagesDat(langFile.Read().ToArray());
+                bool acceptable = langState == ResourceEngine.LanguagesDatState.Pristine
+                    || (isHelperApplied && langState == ResourceEngine.LanguagesDatState.HelperSwapped);
+                if (!acceptable) signals.Add("languages_dat_modified");
+            } catch {
+                signals.Add("languages_dat_modified");
+            }
+        }
+
+        return signals.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
     internal static object Scan(JsonObject request) {
         var game = Path.GetFullPath(request["gameDirectory"]!.GetValue<string>());
         string clientKind = DetectClientKind(game);
+        bool diagnosticOnly = request["diagnosticOnly"] is JsonValue diagValue && diagValue.TryGetValue<bool>(out var diagFlag) && diagFlag;
+        string configPath = request["configPath"]?.GetValue<string>() ?? GameTransaction.DefaultConfigPath();
+        string configLanguage = GameTransaction.InspectConfigLanguage(configPath);
+
+        GameTransaction? transaction = null;
+        GameTransaction.Snapshot? snapshot = null;
+        bool otherClientActive = false;
+        if (request["storageRoot"] is JsonValue) {
+            transaction = Transaction(request);
+            snapshot = transaction.Inspect();
+            try { otherClientActive = transaction.HasOtherActiveManagedInstallations(); } catch { otherClientActive = false; }
+        }
+        bool isHelperApplied = snapshot?.Applied == true;
+
         byte[] rawIndex = clientKind == "standalone"
             ? GgpkArchive.ReadIndexBytes(Path.Combine(game, "Content.ggpk"))
             : NativeBundleValidation.ReadIndex(Path.Combine(game, "Bundles2", "_.index.bin"));
@@ -168,24 +247,37 @@ public static class Program {
             index.TryGetFile(path, out var record); var bytes = record!.Read().ToArray();
             samples.Add(new { resource = path, bytes = bytes.Length, sha256 = Hash(bytes), header = Convert.ToHexString(bytes.AsSpan(0, Math.Min(32, bytes.Length))) });
         }
-        int parsed=0; var schema=JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"schema.json")))!["tables"]!.AsArray().First(s=>s?["name"]?.GetValue<string>()=="ClientStrings")!.AsObject();
-        var encodingChecks=new List<object>();
-        foreach(var ext in new[]{"datc64","datcl64"}) if(index.TryGetFile("data/clientstrings."+ext,out var file)) {
-            var data=file.Read().ToArray();int unit=ext=="datcl64" ? 4:2;var table=new DatTable(data,schema,unit);
-            if(!table.ToArray().AsSpan().SequenceEqual(data) || table.IdField!="Id" || table.ReadText("GameName","Text")!="Path of Exile")throw new InvalidDataException("DAT full-string probe mismatch");
-            table.SetText("GameName","Text","Path of Exile [memory-only check]");var changed=table.ToArray();var reread=new DatTable(changed,schema,unit);
-            if(reread.ReadText("GameName","Text")!="Path of Exile [memory-only check]")throw new InvalidDataException("DAT replacement readback mismatch");
-            parsed+=table.RowCount;encodingChecks.Add(new {resource=file.Path,codeUnitSize=unit,stableIdField=table.IdField,originalTitle="Path of Exile",readbackVerified=true});
-        }
-        JsonObject result=JsonSerializer.SerializeToNode(new { clientKind, gameVersion = GameVersion(game), indexHash, resourceCount = names.Length, traditionalTables = tw.Length, simplifiedTables = cn, samples, codec = "ooz-0503806-raw-frame", parsedRows=parsed,encodingChecks, counts = new { simplified = 0, traditional = 0, english = 0, skipped = 0 } },Json)!.AsObject();
-        if(request["storageRoot"] is JsonValue) {
-            var transaction=Transaction(request);
-            var snapshot=transaction.Inspect();
-            foreach(var pair in JsonSerializer.SerializeToNode(snapshot,Json)!.AsObject()) result[pair.Key]=pair.Value?.DeepClone();
-            result["resourceVersion"]=snapshot.ReleaseId;
-            var coverage=transaction.CoveragePath;
-            if(snapshot.Applied && File.Exists(coverage)) { var summary=JsonNode.Parse(File.ReadAllText(coverage));if(summary?["indexHash"]?.GetValue<string>()==snapshot.IndexHash)result["counts"]=summary["counts"]?.DeepClone(); }
-        } else result["baseline"]=new JsonObject{["ready"]=false,["reason"]="应用汉化时将自动检查并备份游戏资源"};
+
+        var thirdPartyPatchSignals = InspectThirdPartyPatchSignals(
+            rawIndex,
+            index,
+            isHelperApplied,
+            throwOnDatProbeMismatch: !diagnosticOnly,
+            out int parsed,
+            out var encodingChecks);
+
+        JsonObject result = JsonSerializer.SerializeToNode(new {
+            clientKind,
+            gameVersion = GameVersion(game),
+            indexHash,
+            configLanguage,
+            thirdPartyPatchSignals,
+            otherClientActive,
+            resourceCount = names.Length,
+            traditionalTables = tw.Length,
+            simplifiedTables = cn,
+            samples,
+            codec = "ooz-0503806-raw-frame",
+            parsedRows = parsed,
+            encodingChecks,
+            counts = new { simplified = 0, traditional = 0, english = 0, skipped = 0 }
+        }, Json)!.AsObject();
+        if (transaction != null && snapshot != null) {
+            foreach (var pair in JsonSerializer.SerializeToNode(snapshot, Json)!.AsObject()) result[pair.Key] = pair.Value?.DeepClone();
+            result["resourceVersion"] = snapshot.ReleaseId;
+            var coverage = transaction.CoveragePath;
+            if (snapshot.Applied && File.Exists(coverage)) { var summary = JsonNode.Parse(File.ReadAllText(coverage)); if (summary?["indexHash"]?.GetValue<string>() == snapshot.IndexHash) result["counts"] = summary["counts"]?.DeepClone(); }
+        } else result["baseline"] = new JsonObject { ["ready"] = false, ["reason"] = "应用汉化时将自动检查并备份游戏资源" };
         return result;
     }
     internal static object SelfTest() {
@@ -406,7 +498,62 @@ public static class Program {
         var result=JsonSerializer.SerializeToNode(snapshot,Json)!.AsObject();
         result["restored"]=true;
         result["resourceVersion"]=snapshot.ReleaseId;
+        result["configLanguage"]=transaction.ReadConfigLanguage();
+        result["otherClientActive"]=transaction.HasOtherActiveManagedInstallations();
         return result;
+    }
+
+    internal static object ResetToEnglish(JsonObject request, GameTransaction? transaction = null) {
+        transaction ??= Transaction(request);
+        if (transaction.ClientKind == "standalone") {
+            try {
+                transaction.TryReconcileStandalonePrototype(request["entries"] as JsonArray, request["manifest"]?["releaseId"]?.GetValue<string>(), persist: true);
+            } catch { /* 若第三方补丁或损坏容器导致核验失败，仍继续安全重置配置与本地状态，绝不覆盖游戏文件 */ }
+        }
+        var outcome = transaction.ResetToEnglish();
+        var rescanRequest = new JsonObject {
+            ["gameDirectory"] = request["gameDirectory"]!.GetValue<string>(),
+            ["storageRoot"] = request["storageRoot"]!.GetValue<string>(),
+            ["diagnosticOnly"] = true
+        };
+        if (request["configPath"] is JsonValue cfgVal) rescanRequest["configPath"] = cfgVal.DeepClone();
+        if (request["legacyGameDirectory"] is JsonValue legacyVal) rescanRequest["legacyGameDirectory"] = legacyVal.DeepClone();
+
+        JsonObject scanNode;
+        string[] remainingSignals;
+        try {
+            scanNode = JsonSerializer.SerializeToNode(Scan(rescanRequest), Json)!.AsObject();
+            remainingSignals = scanNode["thirdPartyPatchSignals"] is JsonArray arr
+                ? arr.Select(node => node?.GetValue<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Cast<string>().Distinct(StringComparer.Ordinal).ToArray()
+                : Array.Empty<string>();
+        } catch (Exception error) {
+            var classified = ClassifyError(error, "scan");
+            string signal = classified.ReasonCode is "ggpk_format_invalid" or "bundle_format_invalid" or "dat_probe_mismatch" or "dat_schema_mismatch"
+                ? classified.ReasonCode
+                : "data_invalid";
+            remainingSignals = [signal];
+            scanNode = new JsonObject {
+                ["clientKind"] = transaction.ClientKind,
+                ["gameVersion"] = GameVersion(request["gameDirectory"]!.GetValue<string>()),
+                ["configLanguage"] = outcome.ConfigLanguage,
+                ["thirdPartyPatchSignals"] = JsonSerializer.SerializeToNode(remainingSignals, Json),
+                ["applied"] = false,
+                ["otherClientActive"] = outcome.SharedConfigAffected,
+                ["baseline"] = new JsonObject { ["ready"] = false, ["reason"] = "应用汉化时将自动检查并备份游戏资源" }
+            };
+        }
+
+        return new {
+            reset = true,
+            restoredManagedPatch = outcome.RestoredManagedPatch,
+            previousConfigLanguage = outcome.PreviousConfigLanguage,
+            configLanguage = outcome.ConfigLanguage,
+            collapsedDuplicateLanguageKeys = outcome.CollapsedDuplicateLanguageKeys,
+            sharedConfigAffected = outcome.SharedConfigAffected,
+            archivedLocalState = outcome.ArchivedLocalState,
+            remainingThirdPartySignals = remainingSignals,
+            scan = scanNode
+        };
     }
 }
 public sealed class UserError(string message, string reasonCode = "localization_user_error") : Exception(message) {
