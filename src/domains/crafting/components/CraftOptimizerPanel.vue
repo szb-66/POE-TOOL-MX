@@ -272,7 +272,7 @@
             <div class="form-section affixes-section">
               <div class="section-label-row">
                 <label>目标词缀与最低可接受 T 级</label>
-                <small class="sync-hint">取消勾选可剔除凑数词缀 · 同步过滤市集查价</small>
+                <small class="sync-hint">悬浮词条可点图钉设必选 · 步进器调节需达标数</small>
               </div>
 
               <el-alert
@@ -283,270 +283,424 @@
                 :closable="false"
               />
 
-              <!-- Prefixes Group -->
-              <div class="affix-group-box" data-affix-module="prefix">
+              <!-- Prefixes & Suffixes Cohesive Match-Pool Modules -->
+              <div
+                v-for="sideCfg in AFFIX_SIDE_MODULES"
+                :key="sideCfg.side"
+                class="affix-group-box"
+                :data-affix-module="sideCfg.side"
+              >
                 <div class="affix-group-head">
-                  <span class="group-tag is-prefix">前缀 (Prefixes)</span>
-                  <small :class="{ 'is-over': optimizerStore.activePrefixCount > 3 }">
-                    已勾选 {{ optimizerStore.activePrefixCount }} / 3
-                  </small>
+                  <span class="group-tag" :class="sideCfg.tagClass">{{ sideCfg.title }}</span>
+
+                  <!-- Single-pool mode: inline stepper directly in header (no nested box) -->
+                  <div v-if="getSidePools(sideCfg.side).length === 1" class="pool-head-controls">
+                    <div
+                      class="pool-stepper"
+                      :class="{ 'is-over': getSideRequiredSlots(sideCfg.side) > getSideMaxCap(sideCfg.side) }"
+                      :data-testid="`${sideCfg.side}-pool-stepper`"
+                    >
+                      <span class="stepper-prefix">达标</span>
+                      <button
+                        type="button"
+                        class="stepper-btn"
+                        :data-testid="`${sideCfg.side}-stepper-dec`"
+                        :disabled="getSidePools(sideCfg.side)[0].targetCount <= getSidePools(sideCfg.side)[0].pinnedCount"
+                        title="减少需达标条数"
+                        @click="handleStepPoolCount(getSidePools(sideCfg.side)[0], -1)"
+                      >−</button>
+                      <span class="stepper-val">{{ getSidePools(sideCfg.side)[0].targetCount }}</span>
+                      <button
+                        type="button"
+                        class="stepper-btn"
+                        :data-testid="`${sideCfg.side}-stepper-inc`"
+                        :disabled="getSidePools(sideCfg.side)[0].targetCount >= getSidePools(sideCfg.side)[0].maxSelectableCount"
+                        title="增加需达标条数"
+                        @click="handleStepPoolCount(getSidePools(sideCfg.side)[0], 1)"
+                      >+</button>
+                      <span class="stepper-total">/ {{ getSidePools(sideCfg.side)[0].enabledCount }}</span>
+                    </div>
+                    <el-tooltip
+                      v-if="getSideActiveCount(sideCfg.side) >= 9"
+                      content="单侧启用 9~12 条候选时将自动启用分桶大小偏置近似，并由蒙特卡洛真值校验兜底"
+                      placement="top"
+                    >
+                      <span class="pool-approx-tip" tabindex="0" aria-label="分桶近似说明">?</span>
+                    </el-tooltip>
+                  </div>
+
+                  <!-- Multi-pool mode: side total slot usage summary -->
+                  <div v-else class="pool-head-controls">
+                    <small :class="{ 'is-over': getSideRequiredSlots(sideCfg.side) > getSideMaxCap(sideCfg.side) }">
+                      共需 {{ getSideRequiredSlots(sideCfg.side) }} / {{ getSideMaxCap(sideCfg.side) }}
+                    </small>
+                    <el-tooltip
+                      v-if="getSideActiveCount(sideCfg.side) >= 9"
+                      content="单侧启用 9~12 条候选时将自动启用分桶大小偏置近似，并由蒙特卡洛真值校验兜底"
+                      placement="top"
+                    >
+                      <span class="pool-approx-tip" tabindex="0" aria-label="分桶近似说明">?</span>
+                    </el-tooltip>
+                  </div>
                 </div>
 
-                <div v-if="optimizerStore.prefixTargets.length" class="affix-rows">
-                  <div
-                    v-for="target in optimizerStore.prefixTargets"
-                    :key="target.id"
-                    class="affix-row"
-                    :class="{ 'is-disabled': !target.enabled }"
-                  >
-                    <el-checkbox
-                      :model-value="target.enabled"
-                      @change="optimizerStore.toggleExplicitTarget(target.id, $event)"
-                    />
-                    <div class="affix-main">
-                      <div class="affix-text-line">
-                        <span class="affix-desc">{{ target.text }}</span>
+                <!-- Single-pool flat layout (zero redundant nested sub-box) -->
+                <template v-if="getSidePools(sideCfg.side).length === 1">
+                  <div v-if="getSidePools(sideCfg.side)[0].targets.length" class="affix-rows">
+                    <div
+                      v-for="target in getSidePools(sideCfg.side)[0].targets"
+                      :key="target.id"
+                      class="affix-row"
+                      :class="{ 'is-disabled': !target.enabled, 'is-pinned': target.enabled && target.pinned }"
+                      :data-target-id="target.id"
+                    >
+                      <el-checkbox
+                        :model-value="target.enabled"
+                        @change="optimizerStore.toggleExplicitTarget(target.id, $event)"
+                      />
+                      <button
+                        type="button"
+                        class="pin-btn"
+                        :class="{ 'is-pinned': target.enabled && target.pinned }"
+                        :disabled="!target.enabled"
+                        :aria-pressed="String(Boolean(target.enabled && target.pinned))"
+                        :title="target.pinned ? '已设为必选，点击取消' : '设为必选词条'"
+                        :data-testid="`pin-btn-${target.id}`"
+                        @click="handleToggleTargetPin(target.id)"
+                      >
+                        <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+                          <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a5.927 5.927 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707-.195-.195.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a5.922 5.922 0 0 1 1.013.16l3.134-3.133a2.772 2.772 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146z"/>
+                        </svg>
+                      </button>
+                      <div class="affix-main">
+                        <div class="affix-text-line">
+                          <span class="affix-desc">{{ target.text }}</span>
+                        </div>
+                        <div class="affix-badges">
+                          <span
+                            v-for="ch in (target.providerChannels?.length ? target.providerChannels.filter((c) => c !== '工艺') : [sourceLabel({ source: target.source })])"
+                            :key="ch"
+                            class="src-badge"
+                          >{{ ch }}</span>
+                          <span
+                            v-if="optimizerStore.draft.variantMode === 'locked' && optimizerStore.draft.variant?.kind === 'fractured' && optimizerStore.draft.variant?.fracturedTierId === target.minTierId"
+                            class="src-badge is-fractured"
+                          >已锁定破裂胚子</span>
+                          <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">工艺专属</span>
+                          <span v-else-if="target.canBenchCraft" class="src-badge is-benchable">可工艺收尾</span>
+                          <span v-if="!target.enabled" class="src-badge is-ignored">已作为凑数剔除</span>
+                        </div>
                       </div>
-                      <div class="affix-badges">
-                        <span
-                          v-for="ch in (target.providerChannels?.length ? target.providerChannels.filter((c) => c !== '工艺') : [sourceLabel({ source: target.source })])"
-                          :key="ch"
-                          class="src-badge"
-                        >{{ ch }}</span>
-                        <span
-                          v-if="optimizerStore.draft.variantMode === 'locked' && optimizerStore.draft.variant?.kind === 'fractured' && optimizerStore.draft.variant?.fracturedTierId === target.minTierId"
-                          class="src-badge is-fractured"
-                        >已锁定破裂胚子</span>
-                        <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">工艺专属</span>
-                        <span v-else-if="target.canBenchCraft" class="src-badge is-benchable">可工艺收尾</span>
-                        <span v-if="!target.enabled" class="src-badge is-ignored">已作为凑数剔除</span>
+
+                      <el-select
+                        :model-value="target.minTierId"
+                        size="small"
+                        :disabled="!target.enabled || (target.availableTiers?.length || 0) <= 1"
+                        class="tier-select"
+                        @change="optimizerStore.setExplicitTargetMinTier(target.id, $event)"
+                      >
+                        <el-option
+                          v-for="tierOpt in target.availableTiers"
+                          :key="tierOpt.tierId"
+                          :label="formatTargetTierSelectLabel(target, tierOpt)"
+                          :value="tierOpt.tierId"
+                        >
+                          <div class="tier-option-row">
+                            <b>{{ formatTargetTierSelectLabel(target, tierOpt) }}</b>
+                            <span>{{ tierOpt.text }}</span>
+                          </div>
+                        </el-option>
+                      </el-select>
+
+                      <el-button
+                        size="small"
+                        text
+                        type="danger"
+                        class="remove-btn"
+                        title="移除此词缀"
+                        @click="optimizerStore.removeExplicitTarget(target.id)"
+                      >
+                        ×
+                      </el-button>
+                    </div>
+                  </div>
+
+                  <!-- Single-pool inline adder + create-pool button -->
+                  <div class="affix-inline-adder">
+                    <div
+                      v-if="isAdderActive(sideCfg.side, getSidePools(sideCfg.side)[0].id)"
+                      class="affix-inline-picker"
+                    >
+                      <el-select
+                        :ref="(el) => setAdderSelectRef(sideCfg.side, getSidePools(sideCfg.side)[0].id, el)"
+                        v-model="sideAdderSelection"
+                        filterable
+                        remote
+                        size="small"
+                        :loading="searchingCatalog"
+                        :remote-method="handleSideCatalogSearch"
+                        :placeholder="sideCfg.placeholder"
+                        class="affix-picker-select"
+                        :data-testid="`${sideCfg.side}-affix-select`"
+                        @visible-change="handleAdderVisibleChange"
+                        @keydown.esc.stop="closeSideAdder"
+                        @change="handleSelectSideAffix(sideCfg.side, getSidePools(sideCfg.side)[0].id, $event)"
+                      >
+                        <el-option
+                          v-for="opt in activeAdderCatalogOptions"
+                          :key="opt.key"
+                          :label="`[${opt.sourceLabel}] ≥${opt.tierBadge} ${opt.text}`"
+                          :value="opt.key"
+                        >
+                          <div class="catalog-option-row">
+                            <span class="catalog-opt-source">{{ opt.sourceLabel }}</span>
+                            <b class="catalog-opt-tier">≥{{ opt.tierBadge }}</b>
+                            <span class="catalog-opt-text">{{ opt.text }}</span>
+                          </div>
+                        </el-option>
+                      </el-select>
+                      <el-button
+                        size="small"
+                        text
+                        class="affix-picker-cancel"
+                        title="收起"
+                        @click="closeSideAdder"
+                      >
+                        ×
+                      </el-button>
+                    </div>
+                    <div v-else class="affix-add-trigger-row">
+                      <button
+                        type="button"
+                        class="affix-add-trigger"
+                        :data-testid="`${sideCfg.side}-add-trigger`"
+                        :disabled="!draft.baseId || getSideActiveCount(sideCfg.side) >= MAX_SIDE_POOL_CANDIDATES"
+                        :title="!draft.baseId ? '请先选择装备底材' : (getSideActiveCount(sideCfg.side) >= MAX_SIDE_POOL_CANDIDATES ? `${sideCfg.shortLabel}候选最多 ${MAX_SIDE_POOL_CANDIDATES} 条` : `添加${sideCfg.shortLabel}词缀`)"
+                        @click="openSideAdder(sideCfg.side, getSidePools(sideCfg.side)[0].id)"
+                      >
+                        <span class="affix-add-plus">+</span>
+                        <span>添加</span>
+                      </button>
+                      <button
+                        v-if="getSidePools(sideCfg.side).length < getSideMaxCap(sideCfg.side)"
+                        type="button"
+                        class="affix-add-trigger is-subtle"
+                        :data-testid="`${sideCfg.side}-add-pool-trigger`"
+                        :disabled="!draft.baseId"
+                        :title="!draft.baseId ? '请先选择装备底材' : `在同一侧新增独立匹配分组（如抗性池 + 攻速池）`"
+                        @click="handleCreateSidePool(sideCfg.side)"
+                      >
+                        <span class="affix-add-plus">+</span>
+                        <span>新增分组</span>
+                      </button>
+                      <small v-if="getSideActiveCount(sideCfg.side) >= MAX_SIDE_POOL_CANDIDATES" class="affix-limit-note">
+                        {{ sideCfg.shortLabel }}候选上限 {{ MAX_SIDE_POOL_CANDIDATES }} 条
+                      </small>
+                    </div>
+                  </div>
+                </template>
+
+                <!-- Multi-pool grouped layout (shown only after user adds a 2nd pool on this side) -->
+                <template v-else>
+                  <div class="pool-sub-list">
+                    <div
+                      v-for="pool in getSidePools(sideCfg.side)"
+                      :key="pool.id"
+                      class="pool-sub-box"
+                      :data-pool-id="pool.id"
+                    >
+                      <div class="pool-sub-head">
+                        <span class="pool-sub-title">{{ pool.label }}</span>
+                        <div class="pool-sub-head-right">
+                          <div
+                            class="pool-stepper is-compact"
+                            :data-testid="`pool-stepper-${pool.id}`"
+                          >
+                            <span class="stepper-prefix">达标</span>
+                            <button
+                              type="button"
+                              class="stepper-btn"
+                              :disabled="pool.targetCount <= pool.pinnedCount"
+                              title="减少本组需达标数"
+                              @click="handleStepPoolCount(pool, -1)"
+                            >−</button>
+                            <span class="stepper-val">{{ pool.targetCount }}</span>
+                            <button
+                              type="button"
+                              class="stepper-btn"
+                              :disabled="pool.targetCount >= pool.maxSelectableCount"
+                              title="增加本组需达标数"
+                              @click="handleStepPoolCount(pool, 1)"
+                            >+</button>
+                            <span class="stepper-total">/ {{ pool.enabledCount }}</span>
+                          </div>
+                          <button
+                            v-if="pool.canRemove"
+                            type="button"
+                            class="pool-remove-btn"
+                            :data-testid="`remove-pool-${pool.id}`"
+                            title="删除此分组（组内词条并回主池）"
+                            @click="handleRemoveSidePool(pool.id)"
+                          >×</button>
+                        </div>
+                      </div>
+
+                      <div v-if="pool.targets.length" class="affix-rows">
+                        <div
+                          v-for="target in pool.targets"
+                          :key="target.id"
+                          class="affix-row"
+                          :class="{ 'is-disabled': !target.enabled, 'is-pinned': target.enabled && target.pinned }"
+                          :data-target-id="target.id"
+                        >
+                          <el-checkbox
+                            :model-value="target.enabled"
+                            @change="optimizerStore.toggleExplicitTarget(target.id, $event)"
+                          />
+                          <button
+                            type="button"
+                            class="pin-btn"
+                            :class="{ 'is-pinned': target.enabled && target.pinned }"
+                            :disabled="!target.enabled"
+                            :aria-pressed="String(Boolean(target.enabled && target.pinned))"
+                            :title="target.pinned ? '已设为必选，点击取消' : '设为必选词条'"
+                            :data-testid="`pin-btn-${target.id}`"
+                            @click="handleToggleTargetPin(target.id)"
+                          >
+                            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+                              <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a5.927 5.927 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707-.195-.195.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a5.922 5.922 0 0 1 1.013.16l3.134-3.133a2.772 2.772 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146z"/>
+                            </svg>
+                          </button>
+                          <div class="affix-main">
+                            <div class="affix-text-line">
+                              <span class="affix-desc">{{ target.text }}</span>
+                            </div>
+                            <div class="affix-badges">
+                              <span
+                                v-for="ch in (target.providerChannels?.length ? target.providerChannels.filter((c) => c !== '工艺') : [sourceLabel({ source: target.source })])"
+                                :key="ch"
+                                class="src-badge"
+                              >{{ ch }}</span>
+                              <span
+                                v-if="optimizerStore.draft.variantMode === 'locked' && optimizerStore.draft.variant?.kind === 'fractured' && optimizerStore.draft.variant?.fracturedTierId === target.minTierId"
+                                class="src-badge is-fractured"
+                              >已锁定破裂胚子</span>
+                              <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">工艺专属</span>
+                              <span v-else-if="target.canBenchCraft" class="src-badge is-benchable">可工艺收尾</span>
+                              <span v-if="!target.enabled" class="src-badge is-ignored">已作为凑数剔除</span>
+                            </div>
+                          </div>
+
+                          <el-select
+                            :model-value="target.minTierId"
+                            size="small"
+                            :disabled="!target.enabled || (target.availableTiers?.length || 0) <= 1"
+                            class="tier-select"
+                            @change="optimizerStore.setExplicitTargetMinTier(target.id, $event)"
+                          >
+                            <el-option
+                              v-for="tierOpt in target.availableTiers"
+                              :key="tierOpt.tierId"
+                              :label="formatTargetTierSelectLabel(target, tierOpt)"
+                              :value="tierOpt.tierId"
+                            >
+                              <div class="tier-option-row">
+                                <b>{{ formatTargetTierSelectLabel(target, tierOpt) }}</b>
+                                <span>{{ tierOpt.text }}</span>
+                              </div>
+                            </el-option>
+                          </el-select>
+
+                          <el-button
+                            size="small"
+                            text
+                            type="danger"
+                            class="remove-btn"
+                            title="移除此词缀"
+                            @click="optimizerStore.removeExplicitTarget(target.id)"
+                          >
+                            ×
+                          </el-button>
+                        </div>
+                      </div>
+
+                      <!-- Per-pool inline adder -->
+                      <div class="affix-inline-adder">
+                        <div
+                          v-if="isAdderActive(sideCfg.side, pool.id)"
+                          class="affix-inline-picker"
+                        >
+                          <el-select
+                            :ref="(el) => setAdderSelectRef(sideCfg.side, pool.id, el)"
+                            v-model="sideAdderSelection"
+                            filterable
+                            remote
+                            size="small"
+                            :loading="searchingCatalog"
+                            :remote-method="handleSideCatalogSearch"
+                            :placeholder="sideCfg.placeholder"
+                            class="affix-picker-select"
+                            :data-testid="`pool-affix-select-${pool.id}`"
+                            @visible-change="handleAdderVisibleChange"
+                            @keydown.esc.stop="closeSideAdder"
+                            @change="handleSelectSideAffix(sideCfg.side, pool.id, $event)"
+                          >
+                            <el-option
+                              v-for="opt in activeAdderCatalogOptions"
+                              :key="opt.key"
+                              :label="`[${opt.sourceLabel}] ≥${opt.tierBadge} ${opt.text}`"
+                              :value="opt.key"
+                            >
+                              <div class="catalog-option-row">
+                                <span class="catalog-opt-source">{{ opt.sourceLabel }}</span>
+                                <b class="catalog-opt-tier">≥{{ opt.tierBadge }}</b>
+                                <span class="catalog-opt-text">{{ opt.text }}</span>
+                              </div>
+                            </el-option>
+                          </el-select>
+                          <el-button
+                            size="small"
+                            text
+                            class="affix-picker-cancel"
+                            title="收起"
+                            @click="closeSideAdder"
+                          >
+                            ×
+                          </el-button>
+                        </div>
+                        <div v-else class="affix-add-trigger-row">
+                          <button
+                            type="button"
+                            class="affix-add-trigger"
+                            :data-testid="pool.index === 0 ? `${sideCfg.side}-add-trigger` : `pool-add-trigger-${pool.id}`"
+                            :disabled="!draft.baseId || getSideActiveCount(sideCfg.side) >= MAX_SIDE_POOL_CANDIDATES"
+                            :title="!draft.baseId ? '请先选择装备底材' : `向${pool.label}添加${sideCfg.shortLabel}词缀`"
+                            @click="openSideAdder(sideCfg.side, pool.id)"
+                          >
+                            <span class="affix-add-plus">+</span>
+                            <span>添加</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-
-                    <el-select
-                      :model-value="target.minTierId"
-                      size="small"
-                      :disabled="!target.enabled || (target.availableTiers?.length || 0) <= 1"
-                      class="tier-select"
-                      @change="optimizerStore.setExplicitTargetMinTier(target.id, $event)"
-                    >
-                      <el-option
-                        v-for="tierOpt in target.availableTiers"
-                        :key="tierOpt.tierId"
-                        :label="formatTargetTierSelectLabel(target, tierOpt)"
-                        :value="tierOpt.tierId"
-                      >
-                        <div class="tier-option-row">
-                          <b>{{ formatTargetTierSelectLabel(target, tierOpt) }}</b>
-                          <span>{{ tierOpt.text }}</span>
-                        </div>
-                      </el-option>
-                    </el-select>
-
-                    <el-button
-                      size="small"
-                      text
-                      type="danger"
-                      class="remove-btn"
-                      title="移除此词缀"
-                      @click="optimizerStore.removeExplicitTarget(target.id)"
-                    >
-                      ×
-                    </el-button>
                   </div>
-                </div>
 
-                <!-- Prefix-only inline adder -->
-                <div class="affix-inline-adder">
-                  <div v-if="activeAdderSide === 'prefix'" class="affix-inline-picker">
-                    <el-select
-                      ref="prefixAdderSelectRef"
-                      v-model="sideAdderSelection"
-                      filterable
-                      remote
-                      size="small"
-                      :loading="searchingCatalog"
-                      :remote-method="handleSideCatalogSearch"
-                      placeholder="搜索前缀词缀（如 生命、法术技能石、护盾、移动速度）"
-                      class="affix-picker-select"
-                      data-testid="prefix-affix-select"
-                      @visible-change="handleAdderVisibleChange"
-                      @keydown.esc.stop="closeSideAdder"
-                      @change="handleSelectSideAffix('prefix', $event)"
-                    >
-                      <el-option
-                        v-for="opt in prefixCatalogOptions"
-                        :key="opt.key"
-                        :label="`[${opt.sourceLabel}] ≥${opt.tierBadge} ${opt.text}`"
-                        :value="opt.key"
-                      >
-                        <div class="catalog-option-row">
-                          <span class="catalog-opt-source">{{ opt.sourceLabel }}</span>
-                          <b class="catalog-opt-tier">≥{{ opt.tierBadge }}</b>
-                          <span class="catalog-opt-text">{{ opt.text }}</span>
-                        </div>
-                      </el-option>
-                    </el-select>
-                    <el-button
-                      size="small"
-                      text
-                      class="affix-picker-cancel"
-                      title="收起"
-                      @click="closeSideAdder"
-                    >
-                      ×
-                    </el-button>
-                  </div>
-                  <div v-else class="affix-add-trigger-row">
-                    <button
-                      type="button"
-                      class="affix-add-trigger"
-                      data-testid="prefix-add-trigger"
-                      :disabled="!draft.baseId || optimizerStore.activePrefixCount >= 3"
-                      :title="!draft.baseId ? '请先选择装备底材' : (optimizerStore.activePrefixCount >= 3 ? '前缀最多勾选 3 条' : '添加前缀词缀')"
-                      @click="openSideAdder('prefix')"
-                    >
-                      <span class="affix-add-plus">+</span>
-                      <span>添加</span>
-                    </button>
-                    <small v-if="optimizerStore.activePrefixCount >= 3" class="affix-limit-note">
-                      前缀最多勾选 3 条
-                    </small>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Suffixes Group -->
-              <div class="affix-group-box" data-affix-module="suffix">
-                <div class="affix-group-head">
-                  <span class="group-tag is-suffix">后缀 (Suffixes)</span>
-                  <small :class="{ 'is-over': optimizerStore.activeSuffixCount > 3 }">
-                    已勾选 {{ optimizerStore.activeSuffixCount }} / 3
-                  </small>
-                </div>
-
-                <div v-if="optimizerStore.suffixTargets.length" class="affix-rows">
                   <div
-                    v-for="target in optimizerStore.suffixTargets"
-                    :key="target.id"
-                    class="affix-row"
-                    :class="{ 'is-disabled': !target.enabled }"
+                    v-if="getSidePools(sideCfg.side).length < getSideMaxCap(sideCfg.side)"
+                    class="affix-add-trigger-row pool-side-footer"
                   >
-                    <el-checkbox
-                      :model-value="target.enabled"
-                      @change="optimizerStore.toggleExplicitTarget(target.id, $event)"
-                    />
-                    <div class="affix-main">
-                      <div class="affix-text-line">
-                        <span class="affix-desc">{{ target.text }}</span>
-                      </div>
-                      <div class="affix-badges">
-                        <span
-                          v-for="ch in (target.providerChannels?.length ? target.providerChannels.filter((c) => c !== '工艺') : [sourceLabel({ source: target.source })])"
-                          :key="ch"
-                          class="src-badge"
-                        >{{ ch }}</span>
-                        <span
-                          v-if="optimizerStore.draft.variantMode === 'locked' && optimizerStore.draft.variant?.kind === 'fractured' && optimizerStore.draft.variant?.fracturedTierId === target.minTierId"
-                          class="src-badge is-fractured"
-                        >已锁定破裂胚子</span>
-                        <span v-if="target.isCraftedOnSource" class="src-badge is-crafted">工艺专属</span>
-                        <span v-else-if="target.canBenchCraft" class="src-badge is-benchable">可工艺收尾</span>
-                        <span v-if="!target.enabled" class="src-badge is-ignored">已作为凑数剔除</span>
-                      </div>
-                    </div>
-
-                    <el-select
-                      :model-value="target.minTierId"
-                      size="small"
-                      :disabled="!target.enabled || (target.availableTiers?.length || 0) <= 1"
-                      class="tier-select"
-                      @change="optimizerStore.setExplicitTargetMinTier(target.id, $event)"
-                    >
-                      <el-option
-                        v-for="tierOpt in target.availableTiers"
-                        :key="tierOpt.tierId"
-                        :label="formatTargetTierSelectLabel(target, tierOpt)"
-                        :value="tierOpt.tierId"
-                      >
-                        <div class="tier-option-row">
-                          <b>{{ formatTargetTierSelectLabel(target, tierOpt) }}</b>
-                          <span>{{ tierOpt.text }}</span>
-                        </div>
-                      </el-option>
-                    </el-select>
-
-                    <el-button
-                      size="small"
-                      text
-                      type="danger"
-                      class="remove-btn"
-                      title="移除此词缀"
-                      @click="optimizerStore.removeExplicitTarget(target.id)"
-                    >
-                      ×
-                    </el-button>
-                  </div>
-                </div>
-
-                <!-- Suffix-only inline adder -->
-                <div class="affix-inline-adder">
-                  <div v-if="activeAdderSide === 'suffix'" class="affix-inline-picker">
-                    <el-select
-                      ref="suffixAdderSelectRef"
-                      v-model="sideAdderSelection"
-                      filterable
-                      remote
-                      size="small"
-                      :loading="searchingCatalog"
-                      :remote-method="handleSideCatalogSearch"
-                      placeholder="搜索后缀词缀（如 抗性、暴击、攻速、施法速度、猫之势）"
-                      class="affix-picker-select"
-                      data-testid="suffix-affix-select"
-                      @visible-change="handleAdderVisibleChange"
-                      @keydown.esc.stop="closeSideAdder"
-                      @change="handleSelectSideAffix('suffix', $event)"
-                    >
-                      <el-option
-                        v-for="opt in suffixCatalogOptions"
-                        :key="opt.key"
-                        :label="`[${opt.sourceLabel}] ≥${opt.tierBadge} ${opt.text}`"
-                        :value="opt.key"
-                      >
-                        <div class="catalog-option-row">
-                          <span class="catalog-opt-source">{{ opt.sourceLabel }}</span>
-                          <b class="catalog-opt-tier">≥{{ opt.tierBadge }}</b>
-                          <span class="catalog-opt-text">{{ opt.text }}</span>
-                        </div>
-                      </el-option>
-                    </el-select>
-                    <el-button
-                      size="small"
-                      text
-                      class="affix-picker-cancel"
-                      title="收起"
-                      @click="closeSideAdder"
-                    >
-                      ×
-                    </el-button>
-                  </div>
-                  <div v-else class="affix-add-trigger-row">
                     <button
                       type="button"
-                      class="affix-add-trigger"
-                      data-testid="suffix-add-trigger"
-                      :disabled="!draft.baseId || optimizerStore.activeSuffixCount >= 3"
-                      :title="!draft.baseId ? '请先选择装备底材' : (optimizerStore.activeSuffixCount >= 3 ? '后缀最多勾选 3 条' : '添加后缀词缀')"
-                      @click="openSideAdder('suffix')"
+                      class="affix-add-trigger is-subtle"
+                      :data-testid="`${sideCfg.side}-add-pool-trigger`"
+                      :disabled="!draft.baseId"
+                      @click="handleCreateSidePool(sideCfg.side)"
                     >
                       <span class="affix-add-plus">+</span>
-                      <span>添加</span>
+                      <span>新增分组</span>
                     </button>
-                    <small v-if="optimizerStore.activeSuffixCount >= 3" class="affix-limit-note">
-                      后缀最多勾选 3 条
-                    </small>
                   </div>
-                </div>
+                </template>
               </div>
 
               <!-- Eldritch Implicits Group: fixed Exarch & Eater cohesive dual slots -->
@@ -717,7 +871,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron.js'
-import { useCraftOptimizerStore } from '../craftOptimizerStore.js'
+import { MAX_SIDE_POOL_CANDIDATES, useCraftOptimizerStore } from '../craftOptimizerStore.js'
 import {
   buildEldritchSlotOptions,
   buildSideCatalogOptions,
@@ -737,6 +891,22 @@ import {
 } from './craftLabels.js'
 
 const ELDRITCH_SIDES = Object.freeze(['exarch', 'eater'])
+const AFFIX_SIDE_MODULES = Object.freeze([
+  {
+    side: 'prefix',
+    title: '前缀 (Prefixes)',
+    shortLabel: '前缀',
+    tagClass: 'is-prefix',
+    placeholder: '搜索前缀词缀（如 生命、法术技能石、护盾、移动速度）'
+  },
+  {
+    side: 'suffix',
+    title: '后缀 (Suffixes)',
+    shortLabel: '后缀',
+    tagClass: 'is-suffix',
+    placeholder: '搜索后缀词缀（如 抗性、暴击、攻速、施法速度、猫之势）'
+  }
+])
 
 const optimizerStore = useCraftOptimizerStore()
 const draft = computed(() => optimizerStore.draft)
@@ -747,10 +917,10 @@ const priceDrawerVisible = ref(false)
 const showInlineBaseCosts = ref(false)
 
 const activeAdderSide = ref('')
+const activeAdderPoolId = ref('')
 const sideAdderSelection = ref('')
 const sideAdderQuery = ref('')
-const prefixAdderSelectRef = ref(null)
-const suffixAdderSelectRef = ref(null)
+const adderSelectRefs = new Map()
 const searchingCatalog = ref(false)
 const catalogResult = ref(null)
 
@@ -785,25 +955,80 @@ const showEldritchSection = computed(() => Boolean(
   || draft.value.eldritchTargets?.eater
 ))
 
-const prefixCatalogOptions = computed(() => buildSideCatalogOptions({
-  catalogResult: catalogResult.value,
-  side: 'prefix',
-  existingTargets: optimizerStore.prefixTargets.filter((t) => t.enabled !== false),
-  itemClass: draft.value.itemClass,
-  baseProfileId: catalogResult.value?.baseProfileId || '',
-  activeInfluences: draft.value.variant?.influences || [],
-  query: sideAdderQuery.value
-}))
+const activeAdderCatalogOptions = computed(() => {
+  const side = activeAdderSide.value === 'suffix' ? 'suffix' : 'prefix'
+  const existingOnSide = side === 'suffix' ? optimizerStore.suffixTargets : optimizerStore.prefixTargets
+  return buildSideCatalogOptions({
+    catalogResult: catalogResult.value,
+    side,
+    existingTargets: existingOnSide.filter((t) => t.enabled !== false),
+    targetPoolId: activeAdderPoolId.value,
+    allowSameGroupInPool: true,
+    itemClass: draft.value.itemClass,
+    baseProfileId: catalogResult.value?.baseProfileId || '',
+    activeInfluences: draft.value.variant?.influences || [],
+    query: sideAdderQuery.value
+  })
+})
 
-const suffixCatalogOptions = computed(() => buildSideCatalogOptions({
-  catalogResult: catalogResult.value,
-  side: 'suffix',
-  existingTargets: optimizerStore.suffixTargets.filter((t) => t.enabled !== false),
-  itemClass: draft.value.itemClass,
-  baseProfileId: catalogResult.value?.baseProfileId || '',
-  activeInfluences: draft.value.variant?.influences || [],
-  query: sideAdderQuery.value
-}))
+function getSidePools(side) {
+  return side === 'suffix' ? optimizerStore.suffixPools : optimizerStore.prefixPools
+}
+
+function getSideRequiredSlots(side) {
+  return side === 'suffix' ? optimizerStore.suffixRequiredSlots : optimizerStore.prefixRequiredSlots
+}
+
+function getSideMaxCap(side) {
+  return optimizerStore.sideMaxAffixes?.[side] ?? 3
+}
+
+function getSideActiveCount(side) {
+  return side === 'suffix' ? optimizerStore.activeSuffixCount : optimizerStore.activePrefixCount
+}
+
+function setAdderSelectRef(side, poolId, el) {
+  const key = `${side}:${poolId}`
+  if (el) adderSelectRefs.set(key, el)
+  else adderSelectRefs.delete(key)
+}
+
+function isAdderActive(side, poolId) {
+  return activeAdderSide.value === side && activeAdderPoolId.value === poolId
+}
+
+function handleStepPoolCount(pool, delta) {
+  if (!pool) return
+  const nextVal = Math.max(0, (Number(pool.targetCount) || 0) + delta)
+  const res = optimizerStore.setPoolTargetCount(pool.id, nextVal)
+  if (res && res.ok === false && res.reason) {
+    ElMessage.warning(res.reason)
+  }
+}
+
+function handleToggleTargetPin(targetId) {
+  const res = optimizerStore.toggleTargetPinned(targetId)
+  if (res && res.ok === false && res.reason) {
+    ElMessage.warning(res.reason)
+  }
+}
+
+function handleCreateSidePool(side) {
+  const res = optimizerStore.createSidePool(side)
+  if (res && res.ok === false && res.reason) {
+    ElMessage.warning(res.reason)
+  }
+}
+
+function handleRemoveSidePool(poolId) {
+  if (activeAdderPoolId.value === poolId) {
+    closeSideAdder()
+  }
+  const res = optimizerStore.removeSidePool(poolId)
+  if (res && res.ok === false && res.reason) {
+    ElMessage.warning(res.reason)
+  }
+}
 
 const eldritchOptionsMap = computed(() => ({
   exarch: buildEldritchSlotOptions({
@@ -850,13 +1075,13 @@ watch(() => draft.value.itemClass, () => {
 })
 
 watch(() => optimizerStore.activePrefixCount, (count) => {
-  if (count >= 3 && activeAdderSide.value === 'prefix') {
+  if (count >= MAX_SIDE_POOL_CANDIDATES && activeAdderSide.value === 'prefix') {
     closeSideAdder()
   }
 })
 
 watch(() => optimizerStore.activeSuffixCount, (count) => {
-  if (count >= 3 && activeAdderSide.value === 'suffix') {
+  if (count >= MAX_SIDE_POOL_CANDIDATES && activeAdderSide.value === 'suffix') {
     closeSideAdder()
   }
 })
@@ -975,18 +1200,20 @@ async function loadCatalogAffixes(query = '') {
   }
 }
 
-async function openSideAdder(side) {
+async function openSideAdder(side, poolId = '') {
   if (!draft.value.baseId) return
-  if (side === 'prefix' && optimizerStore.activePrefixCount >= 3) return
-  if (side === 'suffix' && optimizerStore.activeSuffixCount >= 3) return
+  if (side === 'prefix' && optimizerStore.activePrefixCount >= MAX_SIDE_POOL_CANDIDATES) return
+  if (side === 'suffix' && optimizerStore.activeSuffixCount >= MAX_SIDE_POOL_CANDIDATES) return
+  const resolvedPoolId = poolId || getSidePools(side)[0]?.id || ''
   clearTimeout(adderCloseTimer)
   adderHasOpened = false
   sideAdderSelection.value = ''
   sideAdderQuery.value = ''
   activeAdderSide.value = side
+  activeAdderPoolId.value = resolvedPoolId
   void loadCatalogAffixes('')
   await nextTick()
-  const selectComp = side === 'prefix' ? prefixAdderSelectRef.value : suffixAdderSelectRef.value
+  const selectComp = adderSelectRefs.get(`${side}:${resolvedPoolId}`)
   selectComp?.focus?.()
   selectComp?.toggleMenu?.()
 }
@@ -995,6 +1222,7 @@ function closeSideAdder() {
   clearTimeout(adderCloseTimer)
   adderHasOpened = false
   activeAdderSide.value = ''
+  activeAdderPoolId.value = ''
   sideAdderSelection.value = ''
   sideAdderQuery.value = ''
 }
@@ -1020,10 +1248,9 @@ function handleSideCatalogSearch(query = '') {
   }, 180)
 }
 
-function handleSelectSideAffix(side, selectedKey) {
+function handleSelectSideAffix(side, poolId, selectedKey) {
   if (!selectedKey) return
-  const pool = side === 'suffix' ? suffixCatalogOptions.value : prefixCatalogOptions.value
-  const chosen = pool.find((o) => o.key === selectedKey)
+  const chosen = activeAdderCatalogOptions.value.find((o) => o.key === selectedKey)
   if (!chosen) return
   optimizerStore.addManualExplicitTarget({
     goalId: chosen.goalId,
@@ -1033,6 +1260,8 @@ function handleSelectSideAffix(side, selectedKey) {
     tierNumber: chosen.tier,
     tierName: chosen.tierName,
     affixType: chosen.affixType,
+    poolId: poolId || activeAdderPoolId.value,
+    pinned: false,
     name: chosen.name,
     text: chosen.text,
     source: chosen.source,
@@ -1040,7 +1269,7 @@ function handleSelectSideAffix(side, selectedKey) {
     isCraftedOnSource: chosen.isCraftedOnSource,
     enabled: true,
     availableTiers: chosen.availableTiers
-  })
+  }, { poolId: poolId || activeAdderPoolId.value })
   closeSideAdder()
 }
 
@@ -1399,19 +1628,210 @@ defineExpose({ openPasteDialog, openPriceDrawer })
 
 .affix-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 92px 24px;
+  grid-template-columns: auto 20px minmax(0, 1fr) 92px 24px;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 6px 8px;
   border-radius: 5px;
   border: 1px solid var(--border-lighter);
   background: var(--surface-1);
-  transition: opacity 0.12s ease;
+  transition: opacity 0.12s ease, border-color 0.14s ease;
+
+  &:hover .pin-btn:not(:disabled) {
+    opacity: 0.85;
+  }
+
+  &.is-pinned {
+    border-color: var(--el-color-primary-light-5);
+  }
 
   &.is-disabled {
     opacity: 0.56;
     .affix-desc { text-decoration: line-through; }
   }
+}
+
+.pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.16;
+  cursor: pointer;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+
+  &:hover:not(:disabled),
+  &:focus-visible {
+    opacity: 1;
+    color: var(--brand-color);
+    background: var(--el-color-primary-light-9);
+    outline: none;
+  }
+
+  &.is-pinned {
+    opacity: 1;
+    color: var(--brand-color);
+    background: var(--el-color-primary-light-9);
+  }
+
+  &:disabled {
+    opacity: 0.1;
+    cursor: not-allowed;
+  }
+}
+
+.pool-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pool-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-1);
+  font-size: 11px;
+  font-family: var(--font-numeric);
+  color: var(--text-secondary);
+
+  &.is-over {
+    border-color: var(--el-color-danger);
+    color: var(--el-color-danger);
+    .stepper-val { color: var(--el-color-danger); }
+  }
+}
+
+.stepper-prefix {
+  font-family: inherit;
+  margin-right: 1px;
+  color: var(--text-secondary);
+}
+
+.stepper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border-lighter);
+  border-radius: 3px;
+  background: var(--surface-2);
+  color: var(--text-regular);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease;
+
+  &:hover:not(:disabled) {
+    color: var(--brand-color);
+    border-color: var(--brand-color);
+  }
+
+  &:disabled {
+    opacity: 0.36;
+    cursor: not-allowed;
+  }
+}
+
+.stepper-val {
+  min-width: 12px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.stepper-total {
+  color: var(--text-secondary);
+}
+
+.pool-approx-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: help;
+}
+
+.pool-sub-list {
+  display: grid;
+  gap: 8px;
+}
+
+.pool-sub-box {
+  display: grid;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-1);
+}
+
+.pool-sub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pool-sub-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-regular);
+}
+
+.pool-sub-head-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pool-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--el-color-danger);
+    background: var(--el-color-danger-light-9);
+  }
+}
+
+.pool-side-footer {
+  padding-top: 2px;
+}
+
+.affix-add-trigger.is-subtle {
+  border-style: dotted;
+  color: var(--text-secondary);
 }
 
 .affix-main {
@@ -1737,7 +2157,7 @@ defineExpose({ openPasteDialog, openPriceDrawer })
     grid-template-columns: 1fr;
   }
   .affix-row {
-    grid-template-columns: auto minmax(0, 1fr) 82px 22px;
+    grid-template-columns: auto 18px minmax(0, 1fr) 82px 22px;
   }
 }
 </style>

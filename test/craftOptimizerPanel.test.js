@@ -1835,3 +1835,327 @@ test('盲审闭环回归（P0-1/P0-2/P1-1/P1-2/P2-1~P2-4）：跨模块古灵可
 
   store.dispose()
 })
+
+test('目标词缀匹配池前端与 IPC 全链路：默认单池 3/3→3/4、悬浮钉子不减K、多分组增删、同池互斥放宽、珠宝 2/2、官中元工艺拦截与 SSR 卡片渲染', async (t) => {
+  const {
+    buildSideCatalogOptions,
+    isMetaCraftOption
+  } = await import('../src/domains/crafting/optimizerAffixCatalog.js')
+  const craftingIpcSrc = readFileSync(new URL('../electron/modules/ipc/crafting.js', import.meta.url), 'utf8')
+  assert.match(craftingIpcSrc, /function sanitizeTargetPoolsPayload/)
+  assert.match(craftingIpcSrc, /function sanitizeExplicitTargetsPoolFields/)
+  assert.match(craftingIpcSrc, /crafting-quote-optimizer-market[\s\S]*?targetPools:\s*sanitizedPools/)
+  assert.match(craftingIpcSrc, /crafting-start-plan[\s\S]*?targetPools:\s*sanitizedPools/)
+
+  // 1) Item 456 P2 收口：通过 groupId 正则彻底拦截 5 类元工艺（即便国服官中文案与正则不同）
+  for (const metaGroup of [
+    'ItemGenerationCanHaveMultipleCraftedMods',
+    'ItemGenerationCannotChangePrefixes',
+    'ItemGenerationCannotChangeSuffixes',
+    'ItemGenerationCannotRollAttackAffixes',
+    'ItemGenerationCannotRollCasterAffixes'
+  ]) {
+    assert.equal(
+      isMetaCraftOption({ groupId: metaGroup, tier: { text: '官中特殊表述占位文本' } }),
+      true,
+      `元工艺 groupId=${metaGroup} 必须被 isMetaCraftOption 精准拦截`
+    )
+  }
+  assert.equal(
+    isMetaCraftOption({ groupId: 'IncreasedLife', tier: { text: '+55 最大生命' } }),
+    false,
+    '普通工艺词缀不得被误杀'
+  )
+
+  // 2) 同池放宽 groupId：允许同池添加共享 groupId 的不同 modifierId，仅拦截同池重复 modifierId 与已钉必选词 groupId 冲突
+  const sameGroupCatalog = {
+    groups: [{
+      id: 'base',
+      label: '基础',
+      prefix: [{
+        id: 'fam-gem:base',
+        familyId: 'fam-gem',
+        groupId: 'IncreaseSpecificSocketedGemLevel',
+        name: '+1 Gem',
+        displayName: '+1 技能石',
+        affixType: 'prefix',
+        tiers: [
+          { id: 't:fire-gem', modifierId: 'mod:fire-gem', goalId: 'g:fire-gem', tier: 1, name: 'T1', displayText: '+1 所有火焰法术技能石等级', requiredLevel: 2, available: true },
+          { id: 't:cold-gem', modifierId: 'mod:cold-gem', goalId: 'g:cold-gem', tier: 1, name: 'T1', displayText: '+1 所有冰霜法术技能石等级', requiredLevel: 2, available: true },
+          { id: 't:light-gem', modifierId: 'mod:light-gem', goalId: 'g:light-gem', tier: 1, name: 'T1', displayText: '+1 所有闪电法术技能石等级', requiredLevel: 2, available: true }
+        ]
+      }],
+      suffix: []
+    }]
+  }
+  const poolOptsUnpinned = buildSideCatalogOptions({
+    catalogResult: sameGroupCatalog,
+    side: 'prefix',
+    targetPoolId: 'prefix-pool-1',
+    allowSameGroupInPool: true,
+    existingTargets: [{
+      modifierId: 'mod:fire-gem',
+      goalId: 'g:fire-gem',
+      groupId: 'IncreaseSpecificSocketedGemLevel',
+      poolId: 'prefix-pool-1',
+      pinned: false,
+      enabled: true
+    }]
+  })
+  assert.deepEqual(
+    poolOptsUnpinned.map((o) => o.modifierId),
+    ['mod:cold-gem', 'mod:light-gem'],
+    '同池未钉状态下允许继续选择共享同一 groupId 的其他互斥词缀，仅拦截重复 modifierId'
+  )
+
+  const poolOptsPinned = buildSideCatalogOptions({
+    catalogResult: sameGroupCatalog,
+    side: 'prefix',
+    targetPoolId: 'prefix-pool-1',
+    allowSameGroupInPool: true,
+    existingTargets: [{
+      modifierId: 'mod:fire-gem',
+      goalId: 'g:fire-gem',
+      groupId: 'IncreaseSpecificSocketedGemLevel',
+      poolId: 'prefix-pool-1',
+      pinned: true,
+      enabled: true
+    }]
+  })
+  assert.equal(poolOptsPinned.length, 0, '一旦同 groupId 词缀被钉为必选，其余同组互斥词须立即拦截')
+
+  // 3) Store 默认单池 3/3 → 加第 4 词自动 3/4 → 悬浮钉子切换必选不减 K → 必选冲突拦截
+  withStorage(t)
+  setActivePinia(createPinia())
+  withCraftingApi(t, {
+    parseOptimizerTarget: async () => ({
+      baseId: 'base:royal-plate',
+      baseName: 'Royal Plate',
+      displayBaseName: '皇家板甲',
+      itemClass: 'BodyArmour',
+      itemLevel: 86,
+      rarity: 'rare',
+      variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+      explicitTargets: [
+        { id: 'p-life', goalId: 'g:life', modifierId: 'm:life', groupId: 'IncreasedLife', minTierId: 't:life1', tierNumber: 1, affixType: 'prefix', name: '最大生命', text: '+120 最大生命', source: 'natural', enabled: true, availableTiers: [{ tierId: 't:life1', tier: 1, text: '+120 最大生命' }] },
+        { id: 'p-arm-pct', goalId: 'g:armpct', modifierId: 'm:armpct', groupId: 'DefencesPercent', minTierId: 't:ap1', tierNumber: 1, affixType: 'prefix', name: '护甲提高', text: '护甲提高 100%', source: 'natural', enabled: true, availableTiers: [{ tierId: 't:ap1', tier: 1, text: '护甲提高 100%' }] },
+        { id: 'p-arm-flat', goalId: 'g:armflat', modifierId: 'm:armflat', groupId: 'BaseLocalDefences', minTierId: 't:af1', tierNumber: 1, affixType: 'prefix', name: '点护甲', text: '+400 护甲', source: 'natural', enabled: true, availableTiers: [{ tierId: 't:af1', tier: 1, text: '+400 护甲' }] }
+      ],
+      eldritchTargets: { exarch: null, eater: null },
+      unmappedLines: []
+    }),
+    cancelPlan: async () => ({ success: true }),
+    onPlanEvent: () => () => {}
+  })
+
+  const store = useCraftOptimizerStore()
+  await store.parseTargetFromText('稀 有 度: 稀有\n皇家板甲', { autoRun: false })
+  assert.equal(store.prefixPools.length, 1, '默认单侧仅初始化 1 个池')
+  assert.equal(store.prefixPools[0].targetCount, 3, '粘贴 3 条前缀默认自动 3/3')
+  assert.equal(store.prefixPools[0].enabledCount, 3)
+  assert.equal(store.prefixTargets.every((x) => x.pinned === false), true, '所有词条默认 pinned: false 归属默认池')
+
+  // 加第 4 条前缀 -> 自动保持 3/4（受单侧上限 3 约束）
+  store.addManualExplicitTarget({
+    id: 'p-hybrid',
+    goalId: 'g:hyb',
+    modifierId: 'm:hyb',
+    groupId: 'DefencesPercentAndStunRecovery',
+    minTierId: 't:hyb1',
+    tierNumber: 1,
+    affixType: 'prefix',
+    name: '复合护甲',
+    text: '护甲提高 40% / 眩晕回复提高 15%',
+    source: 'natural',
+    availableTiers: [{ tierId: 't:hyb1', tier: 1, text: '护甲提高 40% / 眩晕回复提高 15%' }]
+  }, { autoSync: false })
+  assert.equal(store.prefixPools[0].targetCount, 3, '加第 4 词自动维持 3/4')
+  assert.equal(store.prefixPools[0].enabledCount, 4)
+
+  // 钉住 1 条必选 -> targetCount 保持 3 不减 K，自动转为 1 必选 + 3 选 2
+  const pinRes = store.toggleTargetPinned('p-life', true, { autoSync: false })
+  assert.equal(pinRes.ok, true)
+  assert.equal(store.prefixPools[0].targetCount, 3, '钉住 1 条必选后无需手动减 K')
+  assert.equal(store.prefixPools[0].pinnedCount, 1)
+  assert.equal(store.prefixPools[0].optionalMinCount, 2)
+
+  // 添加一条与未钉词共享 groupId 的互斥词入同池 -> 合法；但若尝试把两条同 groupId 都钉为必选则拦截
+  store.addManualExplicitTarget({
+    id: 'p-arm-pct-alt',
+    goalId: 'g:armpct2',
+    modifierId: 'm:armpct2',
+    groupId: 'DefencesPercent',
+    minTierId: 't:ap2',
+    tierNumber: 1,
+    affixType: 'prefix',
+    name: '护甲变体',
+    text: '护甲提高 95%',
+    source: 'delve',
+    availableTiers: [{ tierId: 't:ap2', tier: 1, text: '护甲提高 95%' }]
+  }, { autoSync: false })
+  assert.equal(store.prefixTargets.length, 5, '同池应允许加入同 groupId 的不同 modifierId')
+  assert.equal(store.toggleTargetPinned('p-arm-pct', true, { autoSync: false }).ok, true)
+  const conflictPin = store.toggleTargetPinned('p-arm-pct-alt', true, { autoSync: false })
+  assert.equal(conflictPin.ok, false, '同 groupId 第二条词缀设为必选必须被拦截')
+  assert.match(conflictPin.reason, /互斥词缀组/)
+
+  // 4) 多分组创建与删除（后缀拆 2 组：三抗选 1 + 攻速/暴伤选 1）
+  const createRes = store.createSidePool('suffix')
+  assert.equal(createRes.ok, true)
+  assert.equal(store.suffixPools.length, 2)
+  const sPool1Id = store.suffixPools[0].id
+  const sPool2Id = store.suffixPools[1].id
+
+  for (const [id, gid, name] of [['s-fire', 'FireResistance', '火焰抗性'], ['s-cold', 'ColdResistance', '冰霜抗性'], ['s-light', 'LightningResistance', '闪电抗性']]) {
+    store.addManualExplicitTarget({
+      id, goalId: `g:${id}`, modifierId: `m:${id}`, groupId: gid, minTierId: `t:${id}`,
+      tierNumber: 1, affixType: 'suffix', name, text: `+46% ${name}`, source: 'natural',
+      availableTiers: [{ tierId: `t:${id}`, tier: 1, text: `+46% ${name}` }]
+    }, { autoSync: false, poolId: sPool1Id })
+  }
+  assert.equal(store.setPoolTargetCount(sPool1Id, 1, { autoSync: false }).ok, true)
+
+  for (const [id, gid, name] of [['s-ias', 'AttackSpeed', '攻击速度'], ['s-crit', 'CritMulti', '暴击伤害加成']]) {
+    store.addManualExplicitTarget({
+      id, goalId: `g:${id}`, modifierId: `m:${id}`, groupId: gid, minTierId: `t:${id}`,
+      tierNumber: 1, affixType: 'suffix', name, text: `${name} +15%`, source: 'natural',
+      availableTiers: [{ tierId: `t:${id}`, tier: 1, text: `${name} +15%` }]
+    }, { autoSync: false, poolId: sPool2Id })
+  }
+  assert.equal(store.setPoolTargetCount(sPool2Id, 1, { autoSync: false }).ok, true)
+  assert.equal(store.suffixRequiredSlots, 2)
+  assert.equal(store.targetValidationWarning, '')
+
+  // 验证 Payload 完整保留 targetPools 与 explicitTargets[].poolId / pinned
+  const planPayload = store.buildPlanRequestPayload()
+  const quotePayload = store.buildMarketQuoteRequestPayload()
+  assert.equal(planPayload.targetPools.length, 3, '应透传 1 个前缀池 + 2 个后缀池')
+  assert.equal(quotePayload.targetPools.length, 3)
+  assert.deepEqual(planPayload.targetPools.map((p) => p.targetCount), [3, 1, 1])
+  assert.equal(planPayload.explicitTargets.find((x) => x.id === 'p-life').pinned, true)
+  assert.equal(planPayload.explicitTargets.find((x) => x.id === 's-ias').poolId, sPool2Id)
+  assert.equal(quotePayload.explicitTargets.find((x) => x.id === 'p-life').pinned, true)
+  assert.equal(quotePayload.explicitTargets.find((x) => x.id === 's-ias').poolId, sPool2Id)
+
+  // 删除后缀第 2 分组 -> 词条合并回主池且自动合法
+  assert.equal(store.removeSidePool(sPool2Id, { autoSync: false }).ok, true)
+  assert.equal(store.suffixPools.length, 1)
+  assert.equal(store.suffixPools[0].enabledCount, 5)
+
+  // 5) 珠宝 2/2 容量上限校验
+  store.setBaseSelection({
+    id: 'base:crimson-jewel',
+    name: 'Crimson Jewel',
+    displayName: '赤红珠宝',
+    itemClass: 'Jewel',
+    maxAffixes: { prefix: 2, suffix: 2 },
+    requiredLevel: 1
+  })
+  assert.deepEqual(store.sideMaxAffixes, { prefix: 2, suffix: 2 })
+  for (let i = 1; i <= 3; i += 1) {
+    store.addManualExplicitTarget({
+      id: `jp-${i}`, goalId: `g:jp-${i}`, modifierId: `m:jp-${i}`, groupId: `JG_${i}`,
+      minTierId: `t:jp-${i}`, tierNumber: 1, affixType: 'prefix', name: `珠宝词${i}`, text: `最大生命提高 ${5 + i}%`,
+      source: 'natural', availableTiers: [{ tierId: `t:jp-${i}`, tier: 1, text: `最大生命提高 ${5 + i}%` }]
+    }, { autoSync: false })
+  }
+  assert.equal(store.prefixPools[0].targetCount, 2, '珠宝加第 3 词应自动钳在 2/3')
+  assert.equal(store.setPoolTargetCount(store.prefixPools[0].id, 3, { autoSync: false }).ok, false, '珠宝单池不可设为 3')
+  // 若外部强行写入 targetCount=3，targetValidationWarning 必须拦截
+  store.draft.targetPools[0].targetCount = 3
+  assert.match(store.targetValidationWarning, /超过当前底材上限 2 条/)
+  assert.equal(store.canStartOptimization, false)
+
+  // 6) SSR 渲染验收：单池/多池/钉子/右侧动态 OR + 化石跳过 + 市集 poolFilterWarnings
+  const server = await withViteServer(t)
+  const [
+    panelMod,
+    { useCraftOptimizerStore: useViteOptStore },
+    { createSSRApp, h },
+    { createPinia: createSsrPinia, setActivePinia: setSsrPinia },
+    { renderToString },
+    { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY }
+  ] = await Promise.all([
+    server.ssrLoadModule('/src/domains/crafting/components/CraftOptimizerPanel.vue'),
+    server.ssrLoadModule('/src/domains/crafting/craftOptimizerStore.js'),
+    import('vue'),
+    import('pinia'),
+    import('@vue/server-renderer'),
+    server.ssrLoadModule('element-plus')
+  ])
+
+  const ssrPinia = createSsrPinia()
+  setSsrPinia(ssrPinia)
+  const app = createSSRApp({ render: () => h(panelMod.default) })
+  app.use(ssrPinia)
+  app.provide(ID_INJECTION_KEY, { prefix: 8192, current: 0 })
+  app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+  const s = useViteOptStore()
+  s.setBaseSelection({ id: 'base:royal-plate', name: 'Royal Plate', displayName: '皇家板甲', itemClass: 'BodyArmour', maxAffixes: { prefix: 3, suffix: 3 }, requiredLevel: 84 })
+  s.addManualExplicitTarget({ id: 'p1', goalId: 'g:p1', modifierId: 'm:p1', groupId: 'IncreasedLife', minTierId: 't:p1', tierNumber: 1, affixType: 'prefix', name: '最大生命', text: '+120 最大生命', pinned: true, source: 'natural', availableTiers: [{ tierId: 't:p1', tier: 1, text: '+120 最大生命' }] }, { autoSync: false })
+  s.addManualExplicitTarget({ id: 'p2', goalId: 'g:p2', modifierId: 'm:p2', groupId: 'DefencesPercent', minTierId: 't:p2', tierNumber: 1, affixType: 'prefix', name: '护甲提高', text: '护甲提高 100%', pinned: false, source: 'natural', availableTiers: [{ tierId: 't:p2', tier: 1, text: '护甲提高 100%' }] }, { autoSync: false })
+  s.createSidePool('suffix')
+  s.marketQuote = {
+    ok: true,
+    quoteStatus: 'ok',
+    statusMode: 'instant',
+    exactBase: true,
+    league: 'S31赛季',
+    matchedTotal: 5,
+    referenceChaos: 1800,
+    referenceDivine: 10,
+    dcRate: 180,
+    sampleCount: 3,
+    listings: [],
+    tradeUrl: 'https://poe.game.qq.com/trade/search/S31/pool-ok',
+    poolFilterWarnings: [{ code: 'composite_mod_approximated', message: '复合词缀已去重仅保留主词条参与 COUNT 筛选' }]
+  }
+  s.planResult = {
+    valid: true,
+    phase: 'refined',
+    dcRate: 180,
+    candidatesEvaluated: 12,
+    plans: [{
+      candidateId: 'mp-plan-1',
+      rank: 1,
+      name: '致密化石洗前缀',
+      summaryTag: '匹配池 · 化石弃车保帅',
+      startingVariant: { kind: 'normal', label: '普通白底' },
+      expectedChaos: 900,
+      p50Chaos: 720,
+      p90Chaos: 1620,
+      poolSummary: {
+        required: ['≥T1 最大生命'],
+        pools: [{ label: '前缀池', side: 'prefix', optionalMinCount: 2, items: ['≥T1 护甲提高', '≥T1 点护甲', '≥T1 复合护甲'] }]
+      },
+      stages: [{
+        stageId: 'st-1',
+        stageIndex: 1,
+        title: '阶段 1：前缀成型',
+        methodLabel: '致密化石重铸',
+        actionSummary: '使用致密化石循环重铸前缀',
+        poolSkipNotice: '本方案跳过池内【最大生命】，专攻其余 2 条高协同护甲池词',
+        dynamicBenchCandidates: ['+(121—150) 护甲', '护甲提高 (75—85)%'],
+        successCondition: '必选 + 前缀池 3 选 2 任中即停',
+        hitProbability: 0.12,
+        expectedAttempts: 8.3,
+        expectedChaos: 900
+      }],
+      shoppingList: [],
+      breakEvenNotes: []
+    }]
+  }
+  s.selectedCandidateId = 'mp-plan-1'
+
+  const html = await renderToString(app)
+  assert.match(html, /data-testid="prefix-pool-stepper"/, '单池前缀须渲染头部步进器')
+  assert.match(html, /data-testid="pin-btn-p1"[\s\S]*?aria-pressed="true"/, '激活态钉子按钮须带 aria-pressed=true')
+  assert.match(html, /data-pool-id="suffix-pool-1"/, '后缀多分组态须渲染匹配池 1 子块')
+  assert.match(html, /data-testid="plan-pool-summary"/, '右侧详单须展示动态 OR 达标摘要')
+  assert.match(html, /data-testid="stage-pool-skip-notice"/, '右侧步骤卡须展示化石跳过池词提示')
+  assert.match(html, /本方案跳过池内【最大生命】/)
+  assert.match(html, /data-testid="stage-dynamic-bench-notice"/, '右侧步骤卡须展示动态工艺补位清单')
+  assert.match(html, /data-testid="market-pool-warnings"/, '市集卡片有告警时须按需展示轻量降级提示')
+
+  store.dispose()
+})

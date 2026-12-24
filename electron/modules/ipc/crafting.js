@@ -104,6 +104,56 @@ function safePlanOptions(input = {}) {
   }
 }
 
+export function sanitizeTargetPoolsPayload(rawPools) {
+  if (!Array.isArray(rawPools)) return undefined
+  const out = []
+  const seen = new Set()
+  for (let i = 0; i < Math.min(rawPools.length, 16); i += 1) {
+    const entry = rawPools[i]
+    if (!entry || typeof entry !== 'object') continue
+    const side = entry.side === 'suffix' ? 'suffix' : 'prefix'
+    const fallbackId = `${side}-pool-${i + 1}`
+    let id = fallbackId
+    if (entry.id !== undefined && entry.id !== null && String(entry.id).trim()) {
+      try {
+        id = safeId(String(entry.id).trim())
+      } catch {
+        id = fallbackId
+      }
+    }
+    if (seen.has(id)) continue
+    seen.add(id)
+    const rawCount = entry.targetCount != null ? Math.trunc(Number(entry.targetCount)) : null
+    const targetCount = Number.isFinite(rawCount) ? Math.max(0, Math.min(6, rawCount)) : null
+    out.push({
+      id,
+      side,
+      label: safeQuery(entry.label || (side === 'suffix' ? '后缀匹配池' : '前缀匹配池'), 60),
+      ...(targetCount !== null ? { targetCount } : {})
+    })
+  }
+  return out
+}
+
+export function sanitizeExplicitTargetsPoolFields(rawTargets) {
+  if (!Array.isArray(rawTargets)) return undefined
+  return rawTargets.slice(0, 48).filter((t) => t && typeof t === 'object').map((t) => {
+    let poolId = ''
+    if (t.poolId !== undefined && t.poolId !== null && String(t.poolId).trim()) {
+      try {
+        poolId = safeId(String(t.poolId).trim())
+      } catch {
+        poolId = ''
+      }
+    }
+    return {
+      ...t,
+      ...(poolId ? { poolId } : {}),
+      ...(t.pinned !== undefined ? { pinned: Boolean(t.pinned) } : {})
+    }
+  })
+}
+
 export function registerCraftingHandlers(service) {
   ipcMain.handle('crafting-get-status', async () => { await service.initialize(); return service.repository.getStatus() })
   ipcMain.handle('crafting-list-categories', async () => { await service.initialize(); return service.repository.listCategories() })
@@ -298,12 +348,16 @@ export function registerCraftingHandlers(service) {
   ipcMain.handle('crafting-quote-optimizer-market', async (_event, request = {}) => {
     await service.initialize()
     const payload = request && typeof request === 'object' ? request : {}
+    const sanitizedPools = sanitizeTargetPoolsPayload(payload.targetPools)
+    const sanitizedTargets = sanitizeExplicitTargetsPoolFields(payload.explicitTargets)
     return service.quoteOptimizerMarket({
       ...payload,
       kind: payload.kind === 'base' ? 'base' : 'finished',
       ...(payload.baseId ? { baseId: safeId(payload.baseId) } : {}),
       ...(payload.league ? { league: safeQuery(payload.league, 80) } : {}),
-      ...(typeof payload.itemText === 'string' ? { itemText: payload.itemText.slice(0, 64_000) } : {})
+      ...(typeof payload.itemText === 'string' ? { itemText: payload.itemText.slice(0, 64_000) } : {}),
+      ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
+      ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {})
     })
   })
   ipcMain.handle('crafting-start-plan', async (event, request, options = {}) => {
@@ -322,10 +376,18 @@ export function registerCraftingHandlers(service) {
         displayOverrides = { baseName: translatedBase }
       }
     }
+    const sanitizedPools = request && typeof request === 'object'
+      ? sanitizeTargetPoolsPayload(request.targetPools)
+      : undefined
+    const sanitizedTargets = request && typeof request === 'object'
+      ? sanitizeExplicitTargetsPoolFields(request.explicitTargets)
+      : undefined
     const normalizedRequest = request && typeof request === 'object'
       ? {
           ...request,
           ...(request.mode === 'finished-item' ? { mode: 'finished-item' } : {}),
+          ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
+          ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {}),
           ...(displayOverrides ? { displayOverrides } : {})
         }
       : request

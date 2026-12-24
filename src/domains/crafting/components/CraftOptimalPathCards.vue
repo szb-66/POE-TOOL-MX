@@ -240,6 +240,20 @@
           :closable="false"
         />
 
+        <!-- Plan-level Match Pool Dynamic-OR Summary / Fossil Skip Notice (shown only when present) -->
+        <div v-if="planPoolSummaryText" class="callout-box is-pool-target" data-testid="plan-pool-summary">
+          <span class="callout-tag is-neutral">动态 OR 达标</span>
+          <span>{{ planPoolSummaryText }}</span>
+        </div>
+        <div
+          v-if="planOnlySkipNotice"
+          class="callout-box is-pool-skip"
+          data-testid="plan-pool-skip-notice"
+        >
+          <span class="callout-tag is-neutral">化石取舍</span>
+          <span>{{ planOnlySkipNotice }}</span>
+        </div>
+
         <!-- Multi-Stage Detailed Step Tree -->
         <section class="stages-section">
           <div class="section-subhead">
@@ -311,6 +325,26 @@
                 <div v-if="stage.blockingTip" class="callout-box is-blocking">
                   <span class="callout-tag">前置阻塞技巧</span>
                   <span>{{ cleanCraftDisplayText(stage.blockingTip) }}</span>
+                </div>
+
+                <!-- Match-Pool Fossil Skip Neutral Callout -->
+                <div
+                  v-if="formatStagePoolSkipNotice(stage)"
+                  class="callout-box is-pool-skip"
+                  data-testid="stage-pool-skip-notice"
+                >
+                  <span class="callout-tag is-neutral">化石取舍</span>
+                  <span>{{ formatStagePoolSkipNotice(stage) }}</span>
+                </div>
+
+                <!-- Match-Pool Dynamic Bench Candidate List -->
+                <div
+                  v-if="formatStageDynamicBenchText(stage)"
+                  class="callout-box is-dynamic-bench"
+                  data-testid="stage-dynamic-bench-notice"
+                >
+                  <span class="callout-tag is-neutral">动态工艺补位</span>
+                  <span>{{ formatStageDynamicBenchText(stage) }}</span>
                 </div>
 
                 <!-- Stage Metrics Bar -->
@@ -580,6 +614,62 @@ const alternativesDeltaRangeText = computed(() => {
 })
 
 const unpricedLabels = computed(() => optimizerStore.planMissingPriceLabels)
+
+function formatPoolSummaryObject(poolSummary) {
+  if (!poolSummary || typeof poolSummary !== 'object') return ''
+  const parts = []
+  const req = Array.isArray(poolSummary.required) ? poolSummary.required.filter(Boolean) : []
+  if (req.length) {
+    parts.push(`必选【${req.map((s) => cleanCraftDisplayText(s)).join(' + ')}】`)
+  }
+  const pools = Array.isArray(poolSummary.pools) ? poolSummary.pools : []
+  for (const p of pools) {
+    const items = Array.isArray(p?.items) ? p.items.filter(Boolean) : []
+    const minK = Number(p?.optionalMinCount ?? p?.minCount) || 0
+    if (!items.length || !(minK > 0)) continue
+    const label = cleanCraftDisplayText(p.label || (p.side === 'suffix' ? '后缀池' : '前缀池'))
+    parts.push(`${label}【${items.length} 选 ${minK} 任中即停：${items.map((x) => cleanCraftDisplayText(x)).join(' / ')}】`)
+  }
+  return parts.join(' + ')
+}
+
+function formatStagePoolSkipNotice(stage) {
+  if (!stage) return ''
+  if (stage.poolSkipNotice) return cleanCraftDisplayText(stage.poolSkipNotice)
+  if (Array.isArray(stage.skippedPoolModLabels) && stage.skippedPoolModLabels.length) {
+    const labels = stage.skippedPoolModLabels.map((s) => cleanCraftDisplayText(s)).filter(Boolean)
+    if (labels.length) {
+      return `本方案跳过池内【${labels.join('、')}】，专攻其余高协同池词`
+    }
+  }
+  return ''
+}
+
+function formatStageDynamicBenchText(stage) {
+  const cands = Array.isArray(stage?.dynamicBenchCandidates) ? stage.dynamicBenchCandidates.filter(Boolean) : []
+  if (!cands.length) return ''
+  const labels = cands.map((c) => (
+    typeof c === 'string'
+      ? cleanCraftDisplayText(c)
+      : cleanCraftDisplayText(c.label || c.text || c.name || '')
+  )).filter(Boolean)
+  if (!labels.length) return ''
+  return `缺 1 池词时自动按最低成本补齐：${labels.join(' / ')}`
+}
+
+const planPoolSummaryText = computed(() => {
+  const ps = selectedPlan.value?.poolSummary
+  if (!ps || !Array.isArray(ps.pools) || !ps.pools.length) return ''
+  return formatPoolSummaryObject(ps)
+})
+
+const planOnlySkipNotice = computed(() => {
+  const plan = selectedPlan.value
+  if (!plan) return ''
+  const anyStageHasSkip = (plan.stages || []).some((st) => Boolean(formatStagePoolSkipNotice(st)))
+  if (anyStageHasSkip) return ''
+  return formatStagePoolSkipNotice(plan)
+})
 
 const isExactAnalytical = computed(() => {
   const ci = selectedPlan.value?.expectedChaosConfidence95
@@ -1194,6 +1284,13 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
     border: 1px solid var(--pob-craft-border, var(--el-color-info-light-5));
     color: var(--text-primary);
   }
+  &.is-pool-target,
+  &.is-pool-skip,
+  &.is-dynamic-bench {
+    background: var(--surface-1);
+    border: 1px solid var(--border-base);
+    color: var(--text-regular);
+  }
 }
 
 .callout-tag {
@@ -1204,6 +1301,10 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   font-weight: 700;
   background: var(--pob-craft-accent, var(--el-color-info));
   color: #fff;
+  &.is-neutral {
+    background: var(--el-fill-color-darker, var(--el-fill-color));
+    color: var(--text-primary);
+  }
 }
 
 .stage-metrics-bar {

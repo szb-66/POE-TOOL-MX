@@ -10,6 +10,44 @@ import { compareTiersStrongestFirst } from './optimizerAffixCatalog.js'
 
 const DEFAULT_DC_RATE = 180
 const AUTO_SYNC_DEBOUNCE_MS = 380
+export const MAX_SIDE_POOL_CANDIDATES = 12
+
+export function defaultPoolIdForSide(side) {
+  return side === 'suffix' ? 'suffix-pool-1' : 'prefix-pool-1'
+}
+
+export function resolveBaseMaxAffixes(itemClass = '', baseEntry = null) {
+  const rawMax = baseEntry?.maxAffixes
+  if (rawMax && Number(rawMax.prefix) > 0 && Number(rawMax.suffix) > 0) {
+    return {
+      prefix: Math.trunc(Number(rawMax.prefix)),
+      suffix: Math.trunc(Number(rawMax.suffix))
+    }
+  }
+  const cls = String(itemClass || baseEntry?.itemClass || '').trim()
+  if (/Jewel/i.test(cls)) return { prefix: 2, suffix: 2 }
+  if (/Flask/i.test(cls)) return { prefix: 1, suffix: 1 }
+  return { prefix: 3, suffix: 3 }
+}
+
+export function createDefaultTargetPools() {
+  return [
+    { id: 'prefix-pool-1', side: 'prefix', label: '匹配池 1', targetCount: 0, userEditedCount: false },
+    { id: 'suffix-pool-1', side: 'suffix', label: '匹配池 1', targetCount: 0, userEditedCount: false }
+  ]
+}
+
+function countUniqueGroupIds(targets = [], excludedGroupIds = null) {
+  const seen = new Set()
+  let fallbackIdx = 0
+  for (const t of targets) {
+    if (!t || t.enabled === false) continue
+    const gid = String(t.groupId || '').trim()
+    if (gid && excludedGroupIds?.has(gid)) continue
+    seen.add(gid || `__unique_${t.modifierId || t.id || (++fallbackIdx)}`)
+  }
+  return seen.size
+}
 
 function unwrapPayload(response) {
   if (response && typeof response === 'object' && 'data' in response && ('success' in response || 'ok' in response)) {
@@ -90,6 +128,7 @@ export function normalizeExplicitTarget(entry, index = 0) {
   const affixType = entry.affixType === 'suffix' ? 'suffix' : 'prefix'
   const source = String(entry.source || (entry.isCraftedOnSource ? 'crafted' : 'natural'))
   const id = String(entry.id || `${affixType}:${entry.modifierId || resolvedMinTierId || index}:${index}`)
+  const poolId = String(entry.poolId || defaultPoolIdForSide(affixType))
 
   return {
     id,
@@ -101,6 +140,8 @@ export function normalizeExplicitTarget(entry, index = 0) {
     minTier: tierNumber,
     tierName: String(matchedTier?.tierName || entry.tierName || `T${tierNumber}`),
     affixType,
+    poolId,
+    pinned: Boolean(entry.pinned),
     name: String(entry.displayName || entry.name || matchedTier?.text || entry.text || '目标词缀'),
     text: String(entry.displayText || entry.text || matchedTier?.text || entry.name || '目标词缀'),
     source,
@@ -190,6 +231,60 @@ export function normalizeParsedTargetDraft(rawDraft = {}, sourceRawText = '') {
     .map((entry, idx) => normalizeExplicitTarget(entry, idx))
     .filter(Boolean)
 
+  const itemClass = String(unwrapped.itemClass || '')
+  const maxAffixes = resolveBaseMaxAffixes(itemClass, unwrapped)
+
+  const rawPools = Array.isArray(unwrapped.targetPools) && unwrapped.targetPools.length
+    ? unwrapped.targetPools
+    : null
+
+  let targetPools
+  if (rawPools) {
+    const seenIds = new Set()
+    targetPools = []
+    for (let i = 0; i < rawPools.length; i += 1) {
+      const rp = rawPools[i]
+      if (!rp || typeof rp !== 'object') continue
+      const side = rp.side === 'suffix' ? 'suffix' : 'prefix'
+      const id = String(rp.id || `${side}-pool-${i + 1}`)
+      if (seenIds.has(id)) continue
+      seenIds.add(id)
+      const count = rp.targetCount != null && Number.isFinite(Number(rp.targetCount))
+        ? Math.max(0, Math.trunc(Number(rp.targetCount)))
+        : 0
+      targetPools.push({
+        id,
+        side,
+        label: String(rp.label || `匹配池 ${targetPools.filter((p) => p.side === side).length + 1}`),
+        targetCount: count,
+        userEditedCount: Boolean(rp.userEditedCount)
+      })
+    }
+    if (!targetPools.some((p) => p.side === 'prefix')) {
+      targetPools.unshift({ id: 'prefix-pool-1', side: 'prefix', label: '匹配池 1', targetCount: 0, userEditedCount: false })
+    }
+    if (!targetPools.some((p) => p.side === 'suffix')) {
+      targetPools.push({ id: 'suffix-pool-1', side: 'suffix', label: '匹配池 1', targetCount: 0, userEditedCount: false })
+    }
+  } else {
+    targetPools = createDefaultTargetPools()
+    for (const pool of targetPools) {
+      const sideTargets = explicitTargets.filter((t) => t.affixType === pool.side && t.enabled !== false)
+      const uniqueCount = countUniqueGroupIds(sideTargets)
+      pool.targetCount = Math.min(uniqueCount, maxAffixes[pool.side] ?? 3)
+      pool.userEditedCount = false
+    }
+  }
+
+  // Ensure every explicitTarget references a valid pool on its side
+  for (const t of explicitTargets) {
+    const hasPool = targetPools.some((p) => p.id === t.poolId && p.side === t.affixType)
+    if (!hasPool) {
+      const fallbackPool = targetPools.find((p) => p.side === t.affixType)
+      t.poolId = fallbackPool ? fallbackPool.id : defaultPoolIdForSide(t.affixType)
+    }
+  }
+
   const eldritchRaw = unwrapped.eldritchTargets && typeof unwrapped.eldritchTargets === 'object'
     ? unwrapped.eldritchTargets
     : {}
@@ -200,7 +295,8 @@ export function normalizeParsedTargetDraft(rawDraft = {}, sourceRawText = '') {
     baseId: String(unwrapped.baseId || ''),
     baseName: String(unwrapped.baseName || ''),
     displayBaseName: String(unwrapped.displayBaseName || unwrapped.baseName || ''),
-    itemClass: String(unwrapped.itemClass || ''),
+    itemClass,
+    maxAffixes,
     itemLevel: Math.max(1, Math.min(100, Math.trunc(Number(unwrapped.itemLevel) || 86))),
     rarity: String(unwrapped.rarity || 'rare'),
     variantMode: hasSpecialLockedVariant ? 'locked' : 'auto',
@@ -211,6 +307,7 @@ export function normalizeParsedTargetDraft(rawDraft = {}, sourceRawText = '') {
       implicits
     },
     explicitTargets,
+    targetPools,
     eldritchTargets: {
       exarch: normalizeEldritchSlot(eldritchRaw.exarch, 'exarch'),
       eater: normalizeEldritchSlot(eldritchRaw.eater, 'eater')
@@ -607,6 +704,7 @@ function emptyDraft() {
     baseName: '',
     displayBaseName: '',
     itemClass: '',
+    maxAffixes: { prefix: 3, suffix: 3 },
     itemLevel: 86,
     rarity: 'rare',
     variantMode: 'auto',
@@ -617,6 +715,7 @@ function emptyDraft() {
       implicits: []
     },
     explicitTargets: [],
+    targetPools: createDefaultTargetPools(),
     eldritchTargets: {
       exarch: null,
       eater: null
@@ -704,12 +803,106 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     return DEFAULT_DC_RATE
   })
 
+  const sideMaxAffixes = computed(() => {
+    const matchedBase = bases.value.find((b) => b.id === draft.value.baseId) || null
+    const rawDraftMax = draft.value.maxAffixes
+    const cls = String(draft.value.itemClass || matchedBase?.itemClass || '')
+    if (matchedBase?.maxAffixes) return resolveBaseMaxAffixes(cls, matchedBase)
+    if (cls && (/Jewel|Flask/i.test(cls))) return resolveBaseMaxAffixes(cls, null)
+    if (rawDraftMax && Number(rawDraftMax.prefix) > 0 && Number(rawDraftMax.suffix) > 0) {
+      return { prefix: Math.trunc(Number(rawDraftMax.prefix)), suffix: Math.trunc(Number(rawDraftMax.suffix)) }
+    }
+    return resolveBaseMaxAffixes(cls, null)
+  })
+
+  function ensureDraftTargetPools() {
+    if (!Array.isArray(draft.value.targetPools) || !draft.value.targetPools.length) {
+      draft.value.targetPools = createDefaultTargetPools()
+    }
+    if (!draft.value.targetPools.some((p) => p && p.side === 'prefix')) {
+      draft.value.targetPools.unshift({ id: 'prefix-pool-1', side: 'prefix', label: '匹配池 1', targetCount: 0, userEditedCount: false })
+    }
+    if (!draft.value.targetPools.some((p) => p && p.side === 'suffix')) {
+      draft.value.targetPools.push({ id: 'suffix-pool-1', side: 'suffix', label: '匹配池 1', targetCount: 0, userEditedCount: false })
+    }
+    return draft.value.targetPools
+  }
+
+  function getSidePoolsRaw(side) {
+    const pools = Array.isArray(draft.value.targetPools) && draft.value.targetPools.length
+      ? draft.value.targetPools.filter((p) => p && p.side === side)
+      : []
+    if (pools.length) return pools
+    return [{ id: defaultPoolIdForSide(side), side, label: '匹配池 1', targetCount: 0, userEditedCount: false }]
+  }
+
   const prefixTargets = computed(() => (draft.value.explicitTargets || []).filter((t) => t.affixType !== 'suffix'))
   const suffixTargets = computed(() => (draft.value.explicitTargets || []).filter((t) => t.affixType === 'suffix'))
 
   const activeExplicitTargets = computed(() => (draft.value.explicitTargets || []).filter((t) => t.enabled !== false))
   const activePrefixCount = computed(() => activeExplicitTargets.value.filter((t) => t.affixType !== 'suffix').length)
   const activeSuffixCount = computed(() => activeExplicitTargets.value.filter((t) => t.affixType === 'suffix').length)
+
+  function buildPoolViewsForSide(side) {
+    const rawPools = getSidePoolsRaw(side)
+    const sideAllTargets = side === 'suffix' ? suffixTargets.value : prefixTargets.value
+    const sideCap = sideMaxAffixes.value[side] ?? 3
+    const firstPoolId = rawPools[0]?.id || defaultPoolIdForSide(side)
+    const validPoolIds = new Set(rawPools.map((p) => p.id))
+
+    const pinnedGroupIdsOnSide = new Set(
+      sideAllTargets
+        .filter((t) => t.enabled !== false && t.pinned === true && t.groupId)
+        .map((t) => String(t.groupId))
+    )
+
+    const sumAllTargetCounts = rawPools.reduce((sum, p) => sum + Math.max(0, Math.trunc(Number(p.targetCount) || 0)), 0)
+
+    return rawPools.map((pool, idx) => {
+      const targets = sideAllTargets.filter((t) => {
+        const pid = t.poolId && validPoolIds.has(t.poolId) ? t.poolId : firstPoolId
+        return pid === pool.id
+      })
+      const enabledTargets = targets.filter((t) => t.enabled !== false)
+      const pinnedTargets = enabledTargets.filter((t) => t.pinned === true)
+      const optionalTargets = enabledTargets.filter((t) => t.pinned !== true)
+      const pinnedCount = pinnedTargets.length
+      const optionalUniqueGroupCount = countUniqueGroupIds(optionalTargets, pinnedGroupIdsOnSide)
+      const maxReachableCount = pinnedCount + optionalUniqueGroupCount
+      const currentTargetCount = Math.max(0, Math.trunc(Number(pool.targetCount) || 0))
+      const otherPoolsTargetCount = sumAllTargetCounts - currentTargetCount
+      const remainingSideCap = Math.max(0, sideCap - otherPoolsTargetCount)
+      const maxSelectableCount = Math.min(maxReachableCount, remainingSideCap)
+      const optionalMinCount = Math.max(0, currentTargetCount - pinnedCount)
+
+      return {
+        ...pool,
+        index: idx,
+        label: pool.label || `匹配池 ${idx + 1}`,
+        targets,
+        enabledTargets,
+        enabledCount: enabledTargets.length,
+        pinnedTargets,
+        optionalTargets,
+        pinnedCount,
+        optionalUniqueGroupCount,
+        maxReachableCount,
+        targetCount: currentTargetCount,
+        optionalMinCount,
+        remainingSideCap,
+        maxSelectableCount,
+        canRemove: rawPools.length > 1
+      }
+    })
+  }
+
+  const prefixPools = computed(() => buildPoolViewsForSide('prefix'))
+  const suffixPools = computed(() => buildPoolViewsForSide('suffix'))
+  const prefixRequiredSlots = computed(() => prefixPools.value.reduce((s, p) => s + p.targetCount, 0))
+  const suffixRequiredSlots = computed(() => suffixPools.value.reduce((s, p) => s + p.targetCount, 0))
+  const hasAnyActiveMatchPool = computed(() => (
+    [...prefixPools.value, ...suffixPools.value].some((p) => p.optionalMinCount > 0 && p.optionalTargets.length > p.optionalMinCount)
+  ))
 
   const activeEldritchTargets = computed(() => {
     const kind = draft.value.variant?.kind
@@ -733,8 +926,60 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   ))
 
   const targetValidationWarning = computed(() => {
-    if (activePrefixCount.value > 3) return `已勾选 ${activePrefixCount.value} 条前缀（装备最多 3 条前缀），请取消勾选多余凑数词缀`
-    if (activeSuffixCount.value > 3) return `已勾选 ${activeSuffixCount.value} 条后缀（装备最多 3 条后缀），请取消勾选多余凑数词缀`
+    const maxP = sideMaxAffixes.value.prefix
+    const maxS = sideMaxAffixes.value.suffix
+
+    if (activePrefixCount.value > MAX_SIDE_POOL_CANDIDATES) {
+      return `前缀已启用 ${activePrefixCount.value} 条候选词缀（单侧最多 ${MAX_SIDE_POOL_CANDIDATES} 条），请取消勾选多余候选`
+    }
+    if (activeSuffixCount.value > MAX_SIDE_POOL_CANDIDATES) {
+      return `后缀已启用 ${activeSuffixCount.value} 条候选词缀（单侧最多 ${MAX_SIDE_POOL_CANDIDATES} 条），请取消勾选多余候选`
+    }
+
+    if (prefixRequiredSlots.value > maxP) {
+      return `前缀各池合计需达标 ${prefixRequiredSlots.value} 条，超过当前底材上限 ${maxP} 条，请调低达标数或取消多余词缀`
+    }
+    if (suffixRequiredSlots.value > maxS) {
+      return `后缀各池合计需达标 ${suffixRequiredSlots.value} 条，超过当前底材上限 ${maxS} 条，请调低达标数或取消多余词缀`
+    }
+
+    // Check pinned required set internal groupId conflict per side
+    for (const [sideLabel, sideTargets] of [['前缀', prefixTargets.value], ['后缀', suffixTargets.value]]) {
+      const seenPinnedGroups = new Map()
+      for (const t of sideTargets) {
+        if (t.enabled === false || t.pinned !== true) continue
+        const gid = String(t.groupId || '').trim()
+        if (!gid) continue
+        if (seenPinnedGroups.has(gid)) {
+          return `${sideLabel}已钉必选词「${t.name || t.text}」与另一条必选词属于互斥词缀组，请取消其中一条的必选标记`
+        }
+        seenPinnedGroups.set(gid, t)
+      }
+    }
+
+    // Check per-pool feasibility (targetCount >= pinnedCount and optionalUniqueGroupCount >= optionalMinCount)
+    for (const [sideLabel, pools] of [['前缀', prefixPools.value], ['后缀', suffixPools.value]]) {
+      const isMulti = pools.length > 1
+      for (const pool of pools) {
+        const poolName = isMulti ? `${sideLabel}${pool.label}` : `${sideLabel}匹配池`
+        if (pool.targetCount < pool.pinnedCount) {
+          return `${poolName}需达标数 (${pool.targetCount}) 小于已钉必选数 (${pool.pinnedCount})`
+        }
+        if (pool.optionalUniqueGroupCount < pool.optionalMinCount) {
+          return `${poolName}剩余未钉非冲突词缀组仅 ${pool.optionalUniqueGroupCount} 组，不足以满足可选达标 ${pool.optionalMinCount} 条`
+        }
+      }
+    }
+
+    if (
+      activeExplicitTargets.value.length > 0
+      && prefixRequiredSlots.value + suffixRequiredSlots.value === 0
+      && !activeEldritchTargets.value.exarch
+      && !activeEldritchTargets.value.eater
+    ) {
+      return '请至少将一个词缀池的需达标数量设为 ≥ 1'
+    }
+
     return ''
   })
 
@@ -1077,18 +1322,22 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     const prevBaseId = draft.value.baseId
     const nextBaseId = String(baseEntry.id || baseEntry.baseId || '')
     const baseChanged = Boolean(prevBaseId && prevBaseId !== nextBaseId)
+    const nextItemClass = String(baseEntry.itemClass || '')
+    const nextMaxAffixes = resolveBaseMaxAffixes(nextItemClass, baseEntry)
 
     draft.value = {
       ...draft.value,
       baseId: nextBaseId,
       baseName: String(baseEntry.name || baseEntry.baseName || ''),
       displayBaseName: String(baseEntry.displayName || baseEntry.displayBaseName || baseEntry.name || ''),
-      itemClass: String(baseEntry.itemClass || ''),
+      itemClass: nextItemClass,
+      maxAffixes: nextMaxAffixes,
       itemLevel: itemLevel != null
         ? Math.max(1, Math.min(100, Math.trunc(Number(itemLevel) || 86)))
         : Math.max(Number(baseEntry.requiredLevel) || 1, draft.value.itemLevel || 86),
       ...(baseChanged ? {
         explicitTargets: [],
+        targetPools: createDefaultTargetPools(),
         eldritchTargets: { exarch: null, eater: null },
         unmappedLines: [],
         variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
@@ -1097,6 +1346,9 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     if (baseChanged) {
       planResult.value = null
       marketQuote.value = null
+    } else {
+      ensureDraftTargetPools()
+      clampAllPoolsToSideCapacity()
     }
     markInputsEdited({ autoSync, resetMarketExactBase: true })
   }
@@ -1135,12 +1387,252 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     markInputsEdited({ autoSync })
   }
 
+  let poolCounter = 1
+
+  function computePoolReachableStats(pool) {
+    const side = pool.side === 'suffix' ? 'suffix' : 'prefix'
+    const allPoolsOnSide = ensureDraftTargetPools().filter((p) => p.side === side)
+    const validIds = new Set(allPoolsOnSide.map((p) => p.id))
+    const firstId = allPoolsOnSide[0]?.id || defaultPoolIdForSide(side)
+    const sideTargets = (draft.value.explicitTargets || []).filter((t) => t.affixType === side && t.enabled !== false)
+    const pinnedGroupIdsOnSide = new Set(
+      sideTargets.filter((t) => t.pinned === true && t.groupId).map((t) => String(t.groupId))
+    )
+    const inPool = sideTargets.filter((t) => {
+      const pid = t.poolId && validIds.has(t.poolId) ? t.poolId : firstId
+      return pid === pool.id
+    })
+    const pinnedCount = inPool.filter((t) => t.pinned === true).length
+    const optionalTargets = inPool.filter((t) => t.pinned !== true)
+    const optionalUniqueGroups = countUniqueGroupIds(optionalTargets, pinnedGroupIdsOnSide)
+    const maxReachable = pinnedCount + optionalUniqueGroups
+    const sideCap = sideMaxAffixes.value[side] ?? 3
+    const otherPoolsTargetSum = allPoolsOnSide
+      .filter((p) => p.id !== pool.id)
+      .reduce((s, p) => s + Math.max(0, Math.trunc(Number(p.targetCount) || 0)), 0)
+    const remainingSideCap = Math.max(0, sideCap - otherPoolsTargetSum)
+    return {
+      enabledCount: inPool.length,
+      pinnedCount,
+      optionalUniqueGroups,
+      maxReachable,
+      sideCap,
+      otherPoolsTargetSum,
+      remainingSideCap
+    }
+  }
+
+  function syncPoolTargetCount(poolId, { onAdd = false, prevEnabledCount = null } = {}) {
+    const pools = ensureDraftTargetPools()
+    const pool = pools.find((p) => p.id === poolId)
+    if (!pool) return
+    const stats = computePoolReachableStats(pool)
+    const cur = Math.max(0, Math.trunc(Number(pool.targetCount) || 0))
+    const maxAllowed = Math.min(stats.maxReachable, stats.remainingSideCap)
+
+    if (onAdd) {
+      const shouldAutoRaise = !pool.userEditedCount
+        || (prevEnabledCount != null && cur === prevEnabledCount)
+        || (cur === 0 && stats.maxReachable > 0)
+      if (shouldAutoRaise) {
+        pool.targetCount = maxAllowed
+      } else if (cur < stats.pinnedCount) {
+        pool.targetCount = Math.min(stats.pinnedCount, stats.remainingSideCap)
+      }
+      return
+    }
+
+    if (cur > stats.maxReachable) {
+      pool.targetCount = stats.maxReachable
+    } else if (!pool.userEditedCount && prevEnabledCount != null && cur === prevEnabledCount) {
+      pool.targetCount = maxAllowed
+    }
+    if (pool.targetCount < stats.pinnedCount) {
+      pool.targetCount = Math.min(stats.pinnedCount, stats.remainingSideCap)
+    }
+    if (stats.enabledCount === 0) {
+      pool.targetCount = 0
+      pool.userEditedCount = false
+    }
+  }
+
+  function clampAllPoolsToSideCapacity() {
+    const pools = ensureDraftTargetPools()
+    for (const side of ['prefix', 'suffix']) {
+      const sidePools = pools.filter((p) => p.side === side)
+      let remaining = sideMaxAffixes.value[side] ?? 3
+      for (const pool of sidePools) {
+        const stats = computePoolReachableStats(pool)
+        const nextCount = Math.min(Math.max(0, Math.trunc(Number(pool.targetCount) || 0)), stats.maxReachable, remaining)
+        pool.targetCount = nextCount
+        remaining = Math.max(0, remaining - nextCount)
+      }
+    }
+  }
+
+  function createSidePool(side, { label = '', autoSync = false } = {}) {
+    const targetSide = side === 'suffix' ? 'suffix' : 'prefix'
+    const pools = ensureDraftTargetPools()
+    const existingOnSide = pools.filter((p) => p.side === targetSide)
+    const sideCap = sideMaxAffixes.value[targetSide] ?? 3
+    if (existingOnSide.length >= sideCap) {
+      return { ok: false, reason: `${targetSide === 'suffix' ? '后缀' : '前缀'}最多可拆分 ${sideCap} 个独立匹配池` }
+    }
+    let nextNum = existingOnSide.length + 1
+    let newId = `${targetSide}-pool-${++poolCounter}`
+    while (pools.some((p) => p.id === newId)) {
+      newId = `${targetSide}-pool-${++poolCounter}`
+    }
+    const created = {
+      id: newId,
+      side: targetSide,
+      label: label || `匹配池 ${nextNum}`,
+      targetCount: 0,
+      userEditedCount: false
+    }
+    // Insert right after last pool of the same side
+    let insertIdx = pools.length
+    for (let i = pools.length - 1; i >= 0; i -= 1) {
+      if (pools[i].side === targetSide) {
+        insertIdx = i + 1
+        break
+      }
+    }
+    pools.splice(insertIdx, 0, created)
+    if (autoSync) markInputsEdited({ autoSync: true })
+    return { ok: true, pool: created }
+  }
+
+  function removeSidePool(poolId, { autoSync = true, mode = 'merge' } = {}) {
+    const pools = ensureDraftTargetPools()
+    const idx = pools.findIndex((p) => p.id === poolId)
+    if (idx < 0) return { ok: false, reason: '未找到对应匹配池' }
+    const pool = pools[idx]
+    const siblings = pools.filter((p) => p.side === pool.side && p.id !== pool.id)
+    if (!siblings.length) {
+      return { ok: false, reason: '每侧至少需保留 1 个匹配池' }
+    }
+    const targetPool = siblings[0]
+    const prevTargetEnabled = computePoolReachableStats(targetPool).enabledCount
+    if (mode === 'clear') {
+      draft.value.explicitTargets = draft.value.explicitTargets.filter((t) => t.poolId !== pool.id)
+    } else {
+      for (const t of draft.value.explicitTargets) {
+        if (t.poolId === pool.id) {
+          t.poolId = targetPool.id
+        }
+      }
+    }
+    pools.splice(idx, 1)
+    // Re-number default labels "匹配池 N" cleanly for remaining pools on this side
+    const remainingOnSide = pools.filter((p) => p.side === pool.side)
+    remainingOnSide.forEach((p, i) => {
+      if (/^匹配池\s*\d+$/.test(String(p.label || '').trim())) {
+        p.label = `匹配池 ${i + 1}`
+      }
+    })
+    syncPoolTargetCount(targetPool.id, { onAdd: mode !== 'clear', prevEnabledCount: prevTargetEnabled })
+    markInputsEdited({ autoSync })
+    return { ok: true }
+  }
+
+  function setPoolTargetCount(poolId, nextCount, { autoSync = true } = {}) {
+    const pools = ensureDraftTargetPools()
+    const pool = pools.find((p) => p.id === poolId)
+    if (!pool) return { ok: false, reason: '未找到对应匹配池' }
+    const parsed = Math.trunc(Number(nextCount))
+    if (!Number.isFinite(parsed) || parsed < 0) return { ok: false, reason: '达标数量无效' }
+    const stats = computePoolReachableStats(pool)
+    if (parsed < stats.pinnedCount) {
+      return { ok: false, reason: `本池已钉住 ${stats.pinnedCount} 条必选词，需达标数不能低于 ${stats.pinnedCount}` }
+    }
+    if (parsed > stats.maxReachable) {
+      return { ok: false, reason: `本池可用非冲突词缀组仅 ${stats.maxReachable} 组，无法设为 ${parsed}` }
+    }
+    if (parsed > stats.remainingSideCap) {
+      return { ok: false, reason: `同侧各池合计达标数不能超过底材上限 ${stats.sideCap} 条` }
+    }
+    if (pool.targetCount === parsed) return { ok: true }
+    pool.targetCount = parsed
+    pool.userEditedCount = true
+    markInputsEdited({ autoSync })
+    return { ok: true }
+  }
+
+  function toggleTargetPinned(targetId, forcedPinned, { autoSync = true } = {}) {
+    const item = draft.value.explicitTargets.find((t) => t.id === targetId)
+    if (!item) return { ok: false, reason: '未找到目标词缀' }
+    const nextPinned = forcedPinned !== undefined ? Boolean(forcedPinned) : !item.pinned
+    if (item.pinned === nextPinned) return { ok: true, pinned: nextPinned }
+
+    const pools = ensureDraftTargetPools()
+    const sidePools = pools.filter((p) => p.side === item.affixType)
+    const pool = sidePools.find((p) => p.id === item.poolId) || sidePools[0]
+    if (!pool) return { ok: false, reason: '未找到所属匹配池' }
+    item.poolId = pool.id
+
+    if (nextPinned && item.enabled !== false) {
+      // Check groupId conflict against already pinned required targets on the same side
+      const gid = String(item.groupId || '').trim()
+      if (gid) {
+        const conflict = draft.value.explicitTargets.find(
+          (other) => other.id !== item.id
+            && other.affixType === item.affixType
+            && other.enabled !== false
+            && other.pinned === true
+            && String(other.groupId || '').trim() === gid
+        )
+        if (conflict) {
+          return {
+            ok: false,
+            reason: `「${item.name || item.text}」与已钉必选词「${conflict.name || conflict.text}」属于互斥词缀组，不能同时设为必选`
+          }
+        }
+      }
+
+      const statsBefore = computePoolReachableStats(pool)
+      const newPinnedCount = statsBefore.pinnedCount + 1
+      if (newPinnedCount > pool.targetCount) {
+        if (newPinnedCount > statsBefore.remainingSideCap) {
+          return {
+            ok: false,
+            reason: `钉住此词后本侧必选需求将超过底材上限 ${statsBefore.sideCap} 条，请先调低同侧其他池的达标数或取消其他必选词`
+          }
+        }
+        pool.targetCount = newPinnedCount
+      }
+      // If pool.targetCount >= newPinnedCount: keep targetCount unchanged (auto shifts to pinned + (K - pinned) optional)!
+      item.pinned = true
+      // If pinning this groupId caused another unpinned same-groupId item in this pool to become unavailable, clamp targetCount if needed
+      const statsAfter = computePoolReachableStats(pool)
+      if (pool.targetCount > statsAfter.maxReachable) {
+        pool.targetCount = Math.max(statsAfter.pinnedCount, statsAfter.maxReachable)
+      }
+    } else {
+      item.pinned = nextPinned
+      // When unpinning, keep pool.targetCount unchanged (already <= maxReachable)
+    }
+
+    markInputsEdited({ autoSync })
+    return { ok: true, pinned: item.pinned, targetCount: pool.targetCount }
+  }
+
   function toggleExplicitTarget(targetId, enabled, { autoSync = true } = {}) {
     const item = draft.value.explicitTargets.find((t) => t.id === targetId)
     if (!item) return
     const nextEnabled = enabled !== undefined ? Boolean(enabled) : !item.enabled
     if (item.enabled === nextEnabled) return
+    const pools = ensureDraftTargetPools()
+    const pool = pools.find((p) => p.id === item.poolId && p.side === item.affixType)
+      || pools.find((p) => p.side === item.affixType)
+    const prevEnabledCount = pool ? computePoolReachableStats(pool).enabledCount : null
     item.enabled = nextEnabled
+    if (!nextEnabled) {
+      item.pinned = false
+    }
+    if (pool) {
+      syncPoolTargetCount(pool.id, { onAdd: nextEnabled, prevEnabledCount })
+    }
     markInputsEdited({ autoSync })
   }
 
@@ -1164,24 +1656,43 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     markInputsEdited({ autoSync })
   }
 
-  function addManualExplicitTarget(rawTarget, { autoSync = true } = {}) {
+  function addManualExplicitTarget(rawTarget, { autoSync = true, poolId = '' } = {}) {
+    const pools = ensureDraftTargetPools()
+    const side = rawTarget?.affixType === 'suffix' ? 'suffix' : 'prefix'
+    const sidePools = pools.filter((p) => p.side === side)
+    const requestedPoolId = String(poolId || rawTarget?.poolId || '')
+    const targetPool = sidePools.find((p) => p.id === requestedPoolId) || sidePools[0]
+    const resolvedPoolId = targetPool ? targetPool.id : defaultPoolIdForSide(side)
+    const prevEnabledCount = targetPool ? computePoolReachableStats(targetPool).enabledCount : 0
+
     const normalized = normalizeExplicitTarget({
       ...rawTarget,
+      poolId: resolvedPoolId,
+      pinned: Boolean(rawTarget?.pinned),
       id: rawTarget?.id || `manual:${++manualTargetCounter}:${rawTarget?.modifierId || rawTarget?.minTierId || ''}`
     }, draft.value.explicitTargets.length)
     if (!normalized) return null
 
+    // In match-pool mode: allow same `groupId` with distinct `modifierId` inside the same pool!
+    // Only replace in-place when the exact same `modifierId` already exists in the same pool.
     const existingIdx = draft.value.explicitTargets.findIndex((t) => (
-      (t.modifierId && normalized.modifierId && t.modifierId === normalized.modifierId)
-      || (t.enabled !== false && t.groupId && normalized.groupId && t.groupId === normalized.groupId && t.affixType === normalized.affixType)
+      t.affixType === normalized.affixType
+      && (t.poolId || defaultPoolIdForSide(t.affixType)) === resolvedPoolId
+      && t.modifierId
+      && normalized.modifierId
+      && t.modifierId === normalized.modifierId
     ))
     if (existingIdx >= 0) {
       draft.value.explicitTargets.splice(existingIdx, 1, {
         ...normalized,
-        id: draft.value.explicitTargets[existingIdx].id
+        id: draft.value.explicitTargets[existingIdx].id,
+        pinned: Boolean(draft.value.explicitTargets[existingIdx].pinned || normalized.pinned)
       })
     } else {
       draft.value.explicitTargets.push(normalized)
+    }
+    if (targetPool) {
+      syncPoolTargetCount(targetPool.id, { onAdd: true, prevEnabledCount })
     }
     markInputsEdited({ autoSync })
     return normalized
@@ -1190,7 +1701,15 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   function removeExplicitTarget(targetId, { autoSync = true } = {}) {
     const idx = draft.value.explicitTargets.findIndex((t) => t.id === targetId)
     if (idx < 0) return
+    const removed = draft.value.explicitTargets[idx]
+    const pools = ensureDraftTargetPools()
+    const pool = pools.find((p) => p.id === removed.poolId && p.side === removed.affixType)
+      || pools.find((p) => p.side === removed.affixType)
+    const prevEnabledCount = pool ? computePoolReachableStats(pool).enabledCount : null
     draft.value.explicitTargets.splice(idx, 1)
+    if (pool) {
+      syncPoolTargetCount(pool.id, { onAdd: false, prevEnabledCount })
+    }
     markInputsEdited({ autoSync })
   }
 
@@ -1229,7 +1748,41 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     markInputsEdited({ autoSync, quoteMarket: false })
   }
 
+  function serializeTargetPoolsPayload() {
+    const allViews = [...prefixPools.value, ...suffixPools.value]
+    return allViews
+      .filter((p) => p.enabledCount > 0 || p.targetCount > 0)
+      .map((p) => ({
+        id: p.id,
+        side: p.side,
+        label: p.label,
+        targetCount: p.targetCount
+      }))
+  }
+
+  function serializeActiveExplicitTargets() {
+    const validIds = {
+      prefix: new Set(prefixPools.value.map((p) => p.id)),
+      suffix: new Set(suffixPools.value.map((p) => p.id))
+    }
+    const fallbackIds = {
+      prefix: prefixPools.value[0]?.id || 'prefix-pool-1',
+      suffix: suffixPools.value[0]?.id || 'suffix-pool-1'
+    }
+    return activeExplicitTargets.value.map((t) => {
+      const side = t.affixType === 'suffix' ? 'suffix' : 'prefix'
+      const pid = t.poolId && validIds[side].has(t.poolId) ? t.poolId : fallbackIds[side]
+      return {
+        ...t,
+        poolId: pid,
+        pinned: Boolean(t.pinned),
+        availableTiers: [...(t.availableTiers || [])]
+      }
+    })
+  }
+
   function buildPlanRequestPayload() {
+    const targetPools = serializeTargetPoolsPayload()
     return {
       mode: 'finished-item',
       baseId: draft.value.baseId,
@@ -1241,7 +1794,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         fracturedTierId: draft.value.variant?.fracturedTierId || null,
         implicits: [...(draft.value.variant?.implicits || [])]
       },
-      explicitTargets: activeExplicitTargets.value.map((t) => ({ ...t, availableTiers: [...(t.availableTiers || [])] })),
+      explicitTargets: serializeActiveExplicitTargets(),
+      targetPools,
       eldritchTargets: {
         exarch: activeEldritchTargets.value.exarch ? { ...activeEldritchTargets.value.exarch } : null,
         eater: activeEldritchTargets.value.eater ? { ...activeEldritchTargets.value.eater } : null
@@ -1251,6 +1805,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   }
 
   function buildMarketQuoteRequestPayload(exactBase = marketExactBase.value) {
+    const targetPools = serializeTargetPoolsPayload()
     return {
       kind: 'finished',
       baseId: draft.value.baseId,
@@ -1262,7 +1817,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         fracturedTierId: draft.value.variant?.fracturedTierId || null,
         implicits: [...(draft.value.variant?.implicits || [])]
       },
-      explicitTargets: activeExplicitTargets.value.map((t) => ({ ...t, availableTiers: [...(t.availableTiers || [])] })),
+      explicitTargets: serializeActiveExplicitTargets(),
+      targetPools,
       eldritchTargets: {
         exarch: activeEldritchTargets.value.exarch ? { ...activeEldritchTargets.value.exarch } : null,
         eater: activeEldritchTargets.value.eater ? { ...activeEldritchTargets.value.eater } : null
@@ -1362,6 +1918,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         sampleCount: Number(res?.sampleCount) || (Array.isArray(res?.listings) ? res.listings.length : 0),
         listings: normalizeMarketQuoteListings(res?.listings),
         tradeUrl: String(res?.tradeUrl || ''),
+        poolFilterWarnings: Array.isArray(res?.poolFilterWarnings) ? res.poolFilterWarnings : [],
         message: String(res?.message || '')
       }
       marketQuote.value = normalizedQuote
@@ -1459,8 +2016,14 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     isDirty,
     hasEvaluatedOnce,
     dcRate,
+    sideMaxAffixes,
     prefixTargets,
     suffixTargets,
+    prefixPools,
+    suffixPools,
+    prefixRequiredSlots,
+    suffixRequiredSlots,
+    hasAnyActiveMatchPool,
     activeExplicitTargets,
     activePrefixCount,
     activeSuffixCount,
@@ -1488,6 +2051,10 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     setItemLevel,
     setVariantMode,
     setVariantConfig,
+    createSidePool,
+    removeSidePool,
+    setPoolTargetCount,
+    toggleTargetPinned,
     toggleExplicitTarget,
     setExplicitTargetMinTier,
     addManualExplicitTarget,

@@ -34,6 +34,7 @@ const ESSENCE_RANK_LABELS_CN = Object.freeze({
 })
 
 const META_CRAFT_TEXT_RE = /(?:cannot be changed|cannot roll (?:attack|caster) modifiers|can have up to 3 crafted modifiers|不能改变|无法骰出(?:攻击|法术)词缀|可以拥有最多\s*3\s*个工艺词缀)/i
+const META_CRAFT_GROUP_RE = /^ItemGenerationCan(?:HaveMultipleCraftedMods|not(?:Change(?:Prefixes|Suffixes)|Roll(?:Attack|Caster)Affixes))$/
 
 export function normalizeEffectTemplate(text = '') {
   return String(text || '')
@@ -47,7 +48,8 @@ export function normalizeEffectTemplate(text = '') {
 
 export function isMetaCraftOption({ groupId = '', tier = null, text = '' } = {}) {
   if (tier?.metaCraft === true) return true
-  if (String(groupId || '').startsWith('bench-meta:')) return true
+  const gid = String(groupId || tier?.groupId || '').trim()
+  if (gid.startsWith('bench-meta:') || META_CRAFT_GROUP_RE.test(gid)) return true
   const raw = `${tier?.text || ''} ${tier?.displayText || ''} ${text || ''}`
   return META_CRAFT_TEXT_RE.test(raw)
 }
@@ -196,6 +198,8 @@ export function buildSideCatalogOptions({
   catalogResult = null,
   side = 'prefix',
   existingTargets = [],
+  targetPoolId = '',
+  allowSameGroupInPool = false,
   itemClass = '',
   baseProfileId = '',
   activeInfluences = [],
@@ -204,23 +208,48 @@ export function buildSideCatalogOptions({
 } = {}) {
   const targetSide = side === 'suffix' ? 'suffix' : 'prefix'
   const resolvedBaseProfileId = String(baseProfileId || catalogResult?.baseProfileId || '')
+  const resolvedPoolId = String(targetPoolId || '')
   const existingModifierIds = new Set()
   const existingGroupIds = new Set()
   const existingGoalIds = new Set()
+  const pinnedGroupIds = new Set()
 
-  // Only active (enabled !== false) targets block duplicate groupId/modifierId selection.
+  // Only active (enabled !== false) targets block duplicate selection.
+  // In match-pool mode (`allowSameGroupInPool: true`):
+  // - Same pool allows mutually-exclusive mods sharing `groupId` (only blocks duplicate `modifierId`/`goalId` in the same pool)
+  // - Still blocks any `groupId` already claimed by a pinned (required) target on the same side.
   for (const target of (Array.isArray(existingTargets) ? existingTargets : [])) {
     if (!target || target.enabled === false) continue
-    if (target.modifierId) existingModifierIds.add(String(target.modifierId))
-    if (target.groupId) existingGroupIds.add(String(target.groupId))
-    if (target.goalId) existingGoalIds.add(String(target.goalId))
+    if (allowSameGroupInPool) {
+      if (target.pinned === true && target.groupId) {
+        pinnedGroupIds.add(String(target.groupId))
+      }
+      const inSamePool = !resolvedPoolId || !target.poolId || String(target.poolId) === resolvedPoolId
+      if (inSamePool) {
+        if (target.modifierId) existingModifierIds.add(String(target.modifierId))
+        if (target.goalId) existingGoalIds.add(String(target.goalId))
+      }
+    } else {
+      if (target.modifierId) existingModifierIds.add(String(target.modifierId))
+      if (target.groupId) existingGroupIds.add(String(target.groupId))
+      if (target.goalId) existingGoalIds.add(String(target.goalId))
+    }
   }
 
-  const isDuplicateTarget = (cand) => Boolean(
-    (cand.modifierId && existingModifierIds.has(String(cand.modifierId)))
-    || (cand.groupId && existingGroupIds.has(String(cand.groupId)))
-    || (cand.goalId && existingGoalIds.has(String(cand.goalId)))
-  )
+  const isDuplicateTarget = (cand) => {
+    if (allowSameGroupInPool) {
+      return Boolean(
+        (cand.modifierId && existingModifierIds.has(String(cand.modifierId)))
+        || (cand.goalId && existingGoalIds.has(String(cand.goalId)))
+        || (cand.groupId && pinnedGroupIds.has(String(cand.groupId)))
+      )
+    }
+    return Boolean(
+      (cand.modifierId && existingModifierIds.has(String(cand.modifierId)))
+      || (cand.groupId && existingGroupIds.has(String(cand.groupId)))
+      || (cand.goalId && existingGoalIds.has(String(cand.goalId)))
+    )
+  }
 
   const needle = String(query || '').trim().toLocaleLowerCase('zh-CN')
   const needleTokens = needle ? needle.split(/\s+/).filter(Boolean) : []

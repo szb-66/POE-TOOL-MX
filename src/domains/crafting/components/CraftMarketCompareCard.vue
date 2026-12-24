@@ -199,6 +199,17 @@
         <div v-else class="idle-market-box">
           <span>粘贴成品装备或选定目标词缀后，将在此自动查询官方市集「仅可立即购买」同款参考价。</span>
         </div>
+
+        <!-- On-demand lightweight pool filter degradation notice (renders only when warnings exist) -->
+        <div
+          v-if="poolFilterWarningSummary"
+          class="pool-warnings-strip"
+          :title="poolFilterWarningTooltip"
+          data-testid="market-pool-warnings"
+        >
+          <span class="pool-warn-dot" aria-hidden="true">!</span>
+          <span class="pool-warn-text">{{ poolFilterWarningSummary }}</span>
+        </div>
       </section>
 
       <!-- Right: Top-1 Optimal Self-Craft Cost & Risk Metrics -->
@@ -318,6 +329,29 @@ const topPlan = computed(() => optimizerStore.topPlan)
 const dcRate = computed(() => optimizerStore.dcRate)
 const verdict = computed(() => optimizerStore.marketVerdict)
 const currentClassLabel = computed(() => itemClassLabel(optimizerStore.draft.itemClass))
+
+const poolFilterWarnings = computed(() => (
+  Array.isArray(quote.value?.poolFilterWarnings)
+    ? quote.value.poolFilterWarnings.filter(Boolean)
+    : []
+))
+
+const poolFilterWarningSummary = computed(() => {
+  const list = poolFilterWarnings.value
+  if (!list.length) return ''
+  const firstMsg = typeof list[0] === 'string' ? list[0] : String(list[0]?.message || '')
+  if (!firstMsg) return ''
+  return list.length > 1
+    ? `市集池筛选近似提示（共 ${list.length} 项）：${firstMsg}`
+    : `市集池筛选近似提示：${firstMsg}`
+})
+
+const poolFilterWarningTooltip = computed(() => (
+  poolFilterWarnings.value
+    .map((w) => (typeof w === 'string' ? w : String(w?.message || '')))
+    .filter(Boolean)
+    .join('\n')
+))
 
 const formattedMarketPrimary = computed(() => {
   const q = quote.value
@@ -815,6 +849,40 @@ async function handleOpenTrade(url) {
     color: var(--brand-color);
     font-family: var(--font-numeric);
   }
+}
+
+.pool-warnings-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+  color: var(--text-regular);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.pool-warn-dot {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--el-color-warning);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pool-warn-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 980px) {
