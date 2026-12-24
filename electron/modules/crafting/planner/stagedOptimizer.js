@@ -31,6 +31,7 @@ import {
   baseSupportsEldritch,
   computeExactMagicAltAug,
   computeExactRareRollDistribution,
+  computeExactSameSidePoolAltRegal,
   computeExactVeiledChaosMetrics,
   rareAffixCountDistribution,
   solveEldritchSecondSideMDP,
@@ -38,6 +39,9 @@ import {
 } from './exactRollMath.js'
 import {
   formatCleanTierTag,
+  formatDynamicBenchPoolNoteCn,
+  formatFossilSkippedPoolNoteCn,
+  formatPoolTargetSummaryCn,
   normalizeSimplifiedCnText,
   translateAffixTextToCn,
   translateBaseNameToCn,
@@ -47,6 +51,15 @@ import {
   formatRecombinatorFeeNote,
   generateRecombinatorStageCandidates
 } from './recombinatorPlanner.js'
+import {
+  computeGoalSpecSideRequiredSlots,
+  getGoalSpecAllSpecs,
+  hasActiveOptionalPools,
+  normalizeGoalSpec,
+  projectGoalSpecForVariant,
+  reduceGoalSpecByAffixes,
+  sliceGoalSpecBySide
+} from './goalSpec.js'
 
 const EXALT_NAMES = Object.freeze({
   crusader: '圣战者的崇高石',
@@ -399,6 +412,9 @@ function evaluateExactRollMethod({
   harvestTag = null,
   harvestCost = null,
   targetSpecs,
+  goalSpec = null,
+  blockedPoolSpecs = [],
+  survivingPoolSpecCount = 0,
   reqOpenP = 0,
   reqOpenS = 0,
   priceMap,
@@ -434,6 +450,7 @@ function evaluateExactRollMethod({
       maxS,
       mainPool,
       targetSpecs,
+      goalSpec,
       guaranteedAffix,
       tagPool,
       reqOpenP,
@@ -582,11 +599,15 @@ function evaluateExactRollMethod({
   const p50Chaos = pricedSetup.totalChaos + geometricQuantileAttempts(mode.effectiveProb, 0.5) * unitAttemptChaos + avgOppBenchChaos
   const p90Chaos = pricedSetup.totalChaos + geometricQuantileAttempts(mode.effectiveProb, 0.9) * unitAttemptChaos + avgOppBenchChaos
 
+  const isPoolGoal = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
+  const fossilSkipInfo = formatFossilSkippedPoolNoteCn(blockedPoolSpecs, survivingPoolSpecCount)
   const swapNote = usedResSwap
     ? `（合并火/冰/电同阶元素抗性命中池 + 花园抗性转换，有效命中率 ${(mode.effectiveProb * 100).toFixed(2)}%）`
     : ''
   const oppNote = opportunisticBenchSpecs?.length
-    ? `（支持「缺什么补什么」动态工艺收尾：自然全出直接完工，缺任意 1 条可工艺词缀且有空位即上工艺台补齐，有效命中率 ${(mode.effectiveProb * 100).toFixed(2)}%）`
+    ? (isPoolGoal
+        ? `（${formatDynamicBenchPoolNoteCn(opportunisticBenchSpecs).note}，有效命中率 ${(mode.effectiveProb * 100).toFixed(2)}%）`
+        : `（支持「缺什么补什么」动态工艺收尾：自然全出直接完工，缺任意 1 条可工艺词缀且有空位即上工艺台补齐，有效命中率 ${(mode.effectiveProb * 100).toFixed(2)}%）`)
     : ''
   const rescueFallback = mode.rescueKind === 'eldritch-annul'
     ? `若命中目标但${mode.lackingSide === 'prefix' ? '前缀' : '后缀'}满位，建立古灵支配后用【古灵无效石】精准清杂词空位；未命中或剥歪则继续重刷`
@@ -606,9 +627,13 @@ function evaluateExactRollMethod({
     benchFinishShares: dist.benchFinishShares,
     avgOppBenchChaos,
     avgOppBenchCosts,
+    ...(fossilSkipInfo.skippedPoolModLabels.length ? {
+      skippedPoolModLabels: fossilSkipInfo.skippedPoolModLabels,
+      poolSkipNotice: fossilSkipInfo.note
+    } : {}),
     methodLabel: `${methodLabel}${usedResSwap ? ' + 花园转抗增权' : ''}${mode.rescueKind === 'eldritch-annul' ? ' + 古灵剥离清位' : mode.rescueKind === 'regular-annul' ? ' + 剥离救援' : ''}`,
     actionSummary: `${actionDesc}${swapNote}${oppNote}`,
-    blockingTip: '',
+    blockingTip: fossilSkipInfo.note || '',
     failureFallback: rescueFallback,
     hitProbability: mode.effectiveProb,
     expectedAttempts: mode.expectedRolls,
@@ -625,6 +650,7 @@ function evaluateExactRollMethod({
       harvestTag,
       harvestCost,
       targetSpecs,
+      ...(isPoolGoal ? { goalSpec } : {}),
       opportunisticBenchSpecs,
       reqOpenP,
       reqOpenS,
@@ -1570,6 +1596,7 @@ function generateExactRollStageCandidates({
   variant,
   preSatisfiedSpecs,
   targetSpecs,
+  goalSpec = null,
   reqOpenP,
   reqOpenS,
   priceMap,
@@ -1583,17 +1610,32 @@ function generateExactRollStageCandidates({
   opportunisticBenchSpecs = [],
   topN = 6
 }) {
-  if (!targetSpecs.length) {
+  const isPoolGoal = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
+  const effectiveTargetSpecs = isPoolGoal ? getGoalSpecAllSpecs(goalSpec) : (targetSpecs || [])
+  const totalSlotsNeeded = isPoolGoal
+    ? ((goalSpec.sideRequiredSlots?.prefix || 0) + (goalSpec.sideRequiredSlots?.suffix || 0))
+    : effectiveTargetSpecs.length
+
+  if (!effectiveTargetSpecs.length || totalSlotsNeeded === 0) {
     return { validStages: [null], unpriced: [], unreliable: [] }
   }
   const oppSet = new Set(opportunisticBenchSpecs || [])
-  if (targetSpecs.some((s) => (s.isVeiledOnly || s.isDropOnly) && !oppSet.has(s))) {
+  if (!isPoolGoal && effectiveTargetSpecs.some((s) => (s.isVeiledOnly || s.isDropOnly) && !oppSet.has(s))) {
+    return { validStages: [], unpriced: [], unreliable: [] }
+  }
+  if (isPoolGoal && (goalSpec.requiredSpecs || []).some((s) => (s.isVeiledOnly || s.isDropOnly) && !oppSet.has(s))) {
     return { validStages: [], unpriced: [], unreliable: [] }
   }
 
   const cacheKey = JSON.stringify({
     v: variant,
-    t: targetSpecs.map((s) => `${s.goalId}:${s.minTierId}`).sort(),
+    t: effectiveTargetSpecs.map((s) => `${s.goalId}:${s.minTierId}`).sort(),
+    g: isPoolGoal
+      ? {
+          r: (goalSpec.requiredSpecs || []).map((s) => `${s.goalId}:${s.minTierId}`).sort(),
+          p: (goalSpec.pools || []).filter((p) => p.optionalMinCount > 0).map((p) => `${p.id}:${p.optionalMinCount}:${p.specs.map((s) => `${s.goalId}:${s.minTierId}`).sort().join(',')}`)
+        }
+      : null,
     b: (benchSpecs || []).map((s) => `${s.groupId}:${s.minTierId}`).sort(),
     o: (opportunisticBenchSpecs || []).map((s) => `${s.groupId}:${s.minTierId}`).sort(),
     reqOpenP,
@@ -1609,17 +1651,19 @@ function generateExactRollStageCandidates({
   const allowEldritchRescue = baseSupportsEldritch(base, variant)
   const occupiedGroups = new Set([
     ...preSatisfiedSpecs.map((s) => s.groupId),
-    ...targetSpecs.map((s) => s.groupId)
+    ...effectiveTargetSpecs.map((s) => s.groupId)
   ])
 
   let resSwapOption = null
-  for (const candSpec of targetSpecs) {
-    if (!candSpec.tags?.includes('resistance')) continue
-    const otherGroups = new Set([...occupiedGroups].filter((g) => g !== candSpec.groupId))
-    const opt = evaluateResistanceSwapOption(dataset, base, itemLevel, variant, candSpec, otherGroups, priceMap)
-    if (opt.applicable) {
-      resSwapOption = { ...opt, targetSpec: candSpec }
-      break
+  if (!isPoolGoal) {
+    for (const candSpec of effectiveTargetSpecs) {
+      if (!candSpec.tags?.includes('resistance')) continue
+      const otherGroups = new Set([...occupiedGroups].filter((g) => g !== candSpec.groupId))
+      const opt = evaluateResistanceSwapOption(dataset, base, itemLevel, variant, candSpec, otherGroups, priceMap)
+      if (opt.applicable) {
+        resSwapOption = { ...opt, targetSpec: candSpec }
+        break
+      }
     }
   }
 
@@ -1637,8 +1681,11 @@ function generateExactRollStageCandidates({
   const unpriced = []
   const unreliable = []
 
+  const poolDisplay = isPoolGoal ? formatPoolTargetSummaryCn(goalSpec) : null
   const successCondText = [
-    `达成：${targetSpecs.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}`,
+    isPoolGoal
+      ? `达成：${poolDisplay.text}`
+      : `达成：${effectiveTargetSpecs.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}`,
     ...(reqOpenP > 0 ? [`保留 ≥${reqOpenP} 空前缀`] : []),
     ...(reqOpenS > 0 ? [`保留 ≥${reqOpenS} 空后缀`] : [])
   ].join('，')
@@ -1650,7 +1697,8 @@ function generateExactRollStageCandidates({
         ...res,
         stageKind,
         title: stageTitle,
-        successCondition: successCondText
+        successCondition: successCondText,
+        ...(poolDisplay ? { poolSummary: poolDisplay.poolSummary } : {})
       })
     } else if (res.unpriced) {
       unpriced.push({ candidateId: res.id, name: res.methodLabel, missingPrices: res.missingPrices })
@@ -1664,10 +1712,10 @@ function generateExactRollStageCandidates({
   const needInitAlch = variant.kind !== 'fractured' && alchP.valid
   const initAlchCost = needInitAlch ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }] : []
 
-  // 1. ESSENCE SPAM (Evaluate top 2 rare-reforging essences per target!)
+  // 1. ESSENCE SPAM (Evaluate top 2 rare-reforging essences per target — including ALL pool candidates!)
   if (!isolateCleanRare) {
     const seenEssIds = new Set()
-    for (const essTarget of targetSpecs) {
+    for (const essTarget of effectiveTargetSpecs) {
       const topEssences = (essTarget.matchingEssences ?? []).filter((e) => e.canReforgeRare).slice(0, 2)
       for (const ess of topEssences) {
         if (seenEssIds.has(ess.essenceId)) continue
@@ -1691,7 +1739,9 @@ function generateExactRollStageCandidates({
           id: `roll:essence:${ess.essenceId}`,
           rollKind: 'essence',
           methodLabel: `【${ess.essenceName}】重铸`,
-          actionDesc: `反复使用【${ess.essenceName}】固定必出「${ess.tier.text}」${targetSpecs.length > 1 ? `，同时摇出其余 ${targetSpecs.length - 1} 条目标词缀` : ''}`,
+          actionDesc: isPoolGoal
+            ? `反复使用【${ess.essenceName}】保底锁定「${ess.tier.text}」（匹配池剩余需求自动减 1），同时摇出其余达标词缀`
+            : `反复使用【${ess.essenceName}】固定必出「${ess.tier.text}」${effectiveTargetSpecs.length > 1 ? `，同时摇出其余 ${effectiveTargetSpecs.length - 1} 条目标词缀` : ''}`,
           attemptCosts: ess.cost,
           basePrefixes,
           baseSuffixes,
@@ -1700,7 +1750,8 @@ function generateExactRollStageCandidates({
           mainPool: essPool,
           guaranteedAffix: guarAffix,
           essence: ess,
-          targetSpecs,
+          targetSpecs: effectiveTargetSpecs,
+          goalSpec: isPoolGoal ? goalSpec : null,
           reqOpenP,
           reqOpenS,
           priceMap,
@@ -1714,9 +1765,18 @@ function generateExactRollStageCandidates({
     }
   }
 
-  // 2. 1-4 SOCKET FOSSIL + CHAOTIC RESONATOR COMBOS (P0-2: expand top candidates to 12 for blocking 3/4-socket exact DP!)
+  // 2. 1-4 SOCKET FOSSIL + CHAOTIC RESONATOR COMBOS (Supports "drop weak pool mod" / 弃车保帅 in pool mode!)
   if (!isolateCleanRare) {
-    const topFossils = rankTopFossilCombos(dataset, base, itemLevel, variant, targetSpecs, priceMap, 12)
+    const topFossils = rankTopFossilCombos(
+      dataset,
+      base,
+      itemLevel,
+      variant,
+      effectiveTargetSpecs,
+      priceMap,
+      12,
+      isPoolGoal ? goalSpec : null
+    )
     for (const combo of topFossils) {
       checkAborted(signal)
       const fossilKey = combo.fossils.map((f) => f.id).join('+')
@@ -1739,7 +1799,10 @@ function generateExactRollStageCandidates({
         maxS,
         mainPool: fossilPool,
         fossilCombo: combo,
-        targetSpecs,
+        targetSpecs: effectiveTargetSpecs,
+        goalSpec: isPoolGoal ? goalSpec : null,
+        blockedPoolSpecs: combo.blockedPoolSpecs || [],
+        survivingPoolSpecCount: combo.survivingPoolSpecCount || 0,
         reqOpenP,
         reqOpenS,
         priceMap,
@@ -1752,13 +1815,24 @@ function generateExactRollStageCandidates({
     }
   }
 
-  // 3. HARVEST REFORGE TAG (Strict PoE 1 rules: NO cheated reforge_more_likely!)
-  if (!isolateCleanRare && !targetSpecs.some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')) {
-    const candidateTags = new Set(targetSpecs.flatMap((s) => s.tags ?? []))
-    if (resSwapOption?.applicable) {
-      resSwapOption.siblings.forEach((sib) => candidateTags.add(sib.element))
+  // 3. HARVEST REFORGE TAG (Strict PoE 1 rules; ranks shared tags by frequency across pool!)
+  const hasBlockedHarvestReq = isPoolGoal
+    ? (goalSpec.requiredSpecs || []).some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')
+    : effectiveTargetSpecs.some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')
+  if (!isolateCleanRare && !hasBlockedHarvestReq) {
+    const tagFreq = new Map()
+    for (const sp of effectiveTargetSpecs) {
+      for (const tag of sp.tags ?? []) {
+        tagFreq.set(tag, (tagFreq.get(tag) || 0) + (sp.pinned ? 2 : 1))
+      }
     }
-    for (const tag of [...candidateTags].slice(0, 6)) {
+    if (resSwapOption?.applicable) {
+      resSwapOption.siblings.forEach((sib) => tagFreq.set(sib.element, (tagFreq.get(sib.element) || 0) + 1))
+    }
+    const candidateTags = isPoolGoal
+      ? [...tagFreq.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t)
+      : [...tagFreq.keys()]
+    for (const tag of candidateTags.slice(0, 6)) {
       checkAborted(signal)
       const craft = findHarvestCraft(dataset, 'reforge_tag', tag)
       if (!craft) continue
@@ -1780,7 +1854,8 @@ function generateExactRollStageCandidates({
         tagPool,
         harvestTag: tag,
         harvestCost: craft.cost,
-        targetSpecs,
+        targetSpecs: effectiveTargetSpecs,
+        goalSpec: isPoolGoal ? goalSpec : null,
         reqOpenP,
         reqOpenS,
         priceMap,
@@ -1794,12 +1869,12 @@ function generateExactRollStageCandidates({
   }
 
   // 4. ALTERATION + AUGMENTATION (+ REGAL + OPTIONAL ANNUL ISOLATION / IMPRINT)
-  if (!opportunisticBenchSpecs?.length && variant.kind !== 'fractured' && targetSpecs.length <= 2 && !targetSpecs.some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')) {
-    const pTargets = targetSpecs.filter((s) => s.affixType === 'prefix')
-    const sTargets = targetSpecs.filter((s) => s.affixType === 'suffix')
+  if (!opportunisticBenchSpecs?.length && variant.kind !== 'fractured' && totalSlotsNeeded <= 2 && !hasBlockedHarvestReq) {
+    const needPCount = isPoolGoal ? (goalSpec.sideRequiredSlots?.prefix || 0) : effectiveTargetSpecs.filter((s) => s.affixType === 'prefix').length
+    const needSCount = isPoolGoal ? (goalSpec.sideRequiredSlots?.suffix || 0) : effectiveTargetSpecs.filter((s) => s.affixType === 'suffix').length
 
-    // 4a. 1-mod OR Cross-side 2-mod (1 Prefix + 1 Suffix!)
-    if (pTargets.length <= 1 && sTargets.length <= 1) {
+    // 4a. 1-mod OR Cross-side 2-mod (1 Prefix + 1 Suffix, including N选1 pool!)
+    if (needPCount <= 1 && needSCount <= 1) {
       const regalModes = allowMagicStop && !isolateCleanRare && reqOpenP === 0 && reqOpenS === 0
         ? [false, true]
         : [true]
@@ -1811,7 +1886,8 @@ function generateExactRollStageCandidates({
             base,
             itemLevel,
             variant,
-            targetSpecs,
+            targetSpecs: effectiveTargetSpecs,
+            goalSpec: isPoolGoal ? goalSpec : null,
             priceMap,
             useFoulbornAug: useFoulAug,
             requireRegal,
@@ -1827,18 +1903,21 @@ function generateExactRollStageCandidates({
             : altRes.usesAnnulCleanup
               ? `改造${augLabel} + 富豪 + 剥离清干净`
               : `改造${augLabel} + 富豪石`
+          const targetDesc = isPoolGoal
+            ? poolDisplay.text
+            : effectiveTargetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')
           const actionSummary = !requireRegal
-            ? `在魔法底材上循环使用【改造石】${altRes.usedAug ? `与【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出「${targetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次改造）`
+            ? `在魔法底材上循环使用【改造石】${altRes.usedAug ? `与【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出「${targetDesc}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次改造）`
             : altRes.usesAnnulCleanup
               ? `用【改造石】${altRes.usedAug ? `+【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出目标词缀后点【富豪石】，若带出多余杂词则用【剥离石】清理至满足空位/纯净要求（剥离留存率 ${(altRes.annulWinProb * 100).toFixed(1)}%，剥歪则重铸回魔法重洗）`
-              : `在魔法底材上循环使用【改造石】${altRes.usedAug ? `+【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出「${targetSpecs.map((t) => `${t.tierName} ${t.name}`).join(' + ')}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次），命中后点 1 颗【富豪石】升为稀有`
+              : `在魔法底材上循环使用【改造石】${altRes.usedAug ? `+【${useFoulAug ? '秽生增幅石' : '增幅石'}】` : ''}洗出「${targetDesc}」（期望 ${altRes.expectedAttempts.toFixed(1)} 次），命中后点 1 颗【富豪石】升为稀有`
 
           record({
             valid: true,
-            id: `roll:alt:${targetSpecs.length}:${requireRegal ? 'regal' : 'magic'}:${useFoulAug ? 'foul' : 'std'}:${isolateCleanRare ? 'iso' : 'raw'}`,
+            id: `roll:alt:${totalSlotsNeeded}:${requireRegal ? 'regal' : 'magic'}:${useFoulAug ? 'foul' : 'std'}:${isolateCleanRare ? 'iso' : 'raw'}`,
             rollKind: 'alt-aug-regal',
             isExactCleanSide: Boolean(isolateCleanRare),
-            hitSlotDist: altRes.postRegalSlotDist || [{ p: pTargets.length, s: sTargets.length, prob: 1, condProb: 1 }],
+            hitSlotDist: altRes.postRegalSlotDist || [{ p: needPCount, s: needSCount, prob: 1, condProb: 1 }],
             methodLabel,
             actionSummary,
             blockingTip: '',
@@ -1854,7 +1933,8 @@ function generateExactRollStageCandidates({
             totalResources: altRes.totalResources,
             policy: {
               kind: 'alt-aug-regal',
-              targetSpecs,
+              targetSpecs: effectiveTargetSpecs,
+              ...(isPoolGoal ? { goalSpec } : {}),
               useFoulbornAug: Boolean(useFoulAug && altRes.usedAug),
               useAug: Boolean(altRes.usedAug),
               requireRegal,
@@ -1868,8 +1948,70 @@ function generateExactRollStageCandidates({
       }
     }
 
-    // 4b. Same-side 2-mod (Alt rarer mod -> optional Imprint -> Regal / Foulborn Regal for 2nd mod!)
-    if (!isolateCleanRare && (pTargets.length === 2 || sTargets.length === 2)) {
+    // 4b-pool. Same-side 2-mod Match-Pool (O(N) conditional expectation for N选2 / 1 req + N选1!)
+    if (isPoolGoal && !isolateCleanRare && ((needPCount === 2 && needSCount === 0) || (needSCount === 2 && needPCount === 0))) {
+      const side = needPCount === 2 ? 'prefix' : 'suffix'
+      for (const useImprint of [false, true]) {
+        for (const useFoulRegal of [false, true]) {
+          const rName = useFoulRegal ? '秽生富豪石' : '富豪石'
+          const resPoolAlt = computeExactSameSidePoolAltRegal({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            side,
+            goalSpec,
+            priceMap,
+            useFoulbornAug: false,
+            useFoulbornRegal: useFoulRegal,
+            useImprint,
+            reqOpenP,
+            reqOpenS
+          })
+          if (!resPoolAlt.valid) continue
+          const methodLabel = useImprint
+            ? `改造池首词 + 奇美拉拓印 + ${rName}`
+            : `改造池首词 + ${rName}直冲`
+          record({
+            valid: true,
+            id: `roll:pool-alt-regal2:${useImprint ? 'imp' : 'raw'}:${useFoulRegal ? 'foul' : 'std'}`,
+            rollKind: 'alt-aug-regal',
+            isExactCleanSide: true,
+            hitSlotDist: resPoolAlt.postRegalSlotDist,
+            methodLabel,
+            actionSummary: useImprint
+              ? `改造洗出匹配池任意首词后用【深海奇美拉】创建魔法拓印，再用【${rName}】冲第 2 条不冲突池词（条件富豪命中率 ${(resPoolAlt.pRegalCondTotal * 100).toFixed(2)}%）`
+              : `改造洗出匹配池任意首词后直接点【${rName}】冲第 2 条不冲突池词（条件富豪命中率 ${(resPoolAlt.pRegalCondTotal * 100).toFixed(2)}%，未中则重铸回魔法重洗）`,
+            blockingTip: useFoulRegal ? '搭配 3.30 秽生富豪石提升高阶命中率' : '',
+            failureFallback: useImprint ? `未中则恢复奇美拉拓印后重新拓印再点【${rName}】` : '未中则重铸石 + 蜕变石回到魔法状态重洗',
+            hitProbability: resPoolAlt.hitProbability,
+            expectedAttempts: resPoolAlt.expectedAttempts,
+            expectedChaos: resPoolAlt.expectedChaos,
+            p50Chaos: resPoolAlt.expectedChaos * 0.7,
+            p90Chaos: resPoolAlt.expectedChaos * 2.2,
+            attemptCosts: [{ resourceId: 'currency:alteration', resourceName: '改造石', amount: 1 }],
+            totalResources: resPoolAlt.totalResources,
+            policy: {
+              kind: 'alt-aug-regal',
+              targetSpecs: effectiveTargetSpecs,
+              goalSpec,
+              altTargetSpecs: resPoolAlt.altTargetSpecs,
+              useAug: Boolean(resPoolAlt.usedAug),
+              requireRegal: true,
+              useFoulbornRegal: useFoulRegal,
+              useImprint,
+              reqOpenP,
+              reqOpenS
+            }
+          })
+        }
+      }
+    }
+
+    // 4b. Same-side 2-mod (fixed non-pool: Alt rarer mod -> optional Imprint -> Regal / Foulborn Regal for 2nd mod!)
+    const pTargets = effectiveTargetSpecs.filter((s) => s.affixType === 'prefix')
+    const sTargets = effectiveTargetSpecs.filter((s) => s.affixType === 'suffix')
+    if (!isPoolGoal && !isolateCleanRare && (pTargets.length === 2 || sTargets.length === 2)) {
       const sortedPair = [...targetSpecs].sort((a, b) => (a.naturalWeight || 0) - (b.naturalWeight || 0))
       const rareT = sortedPair[0]
       const secondT = sortedPair[1]
@@ -1997,12 +2139,12 @@ function generateExactRollStageCandidates({
   }
 
   // 5. CHAOS SPAM & ALCHEMY+SCOURING BASELINES
-  if (!isolateCleanRare && !targetSpecs.some((s) => s.modifier?.source === 'delve' || s.modifier?.source === 'essence')) {
+  if (!isolateCleanRare && !hasBlockedHarvestReq) {
     const chaosRes = evaluateExactRollMethod({
       id: 'roll:chaos:spam',
       rollKind: 'chaos',
       methodLabel: '混沌石重铸循环',
-      actionDesc: '直接使用【混沌石】重铸稀有装备直至所有目标词缀达标',
+      actionDesc: isPoolGoal ? '直接使用【混沌石】重铸稀有装备直至匹配池达标' : '直接使用【混沌石】重铸稀有装备直至所有目标词缀达标',
       attemptCosts: [{ resourceId: 'currency:chaos', resourceName: '混沌石', amount: 1 }],
       initialSetupCosts: initAlchCost,
       basePrefixes,
@@ -2010,7 +2152,8 @@ function generateExactRollStageCandidates({
       maxP,
       maxS,
       mainPool: baseMainPool,
-      targetSpecs,
+      targetSpecs: effectiveTargetSpecs,
+      goalSpec: isPoolGoal ? goalSpec : null,
       reqOpenP,
       reqOpenS,
       priceMap,
@@ -2036,7 +2179,8 @@ function generateExactRollStageCandidates({
         maxP,
         maxS,
         mainPool: baseMainPool,
-        targetSpecs,
+        targetSpecs: effectiveTargetSpecs,
+        goalSpec: isPoolGoal ? goalSpec : null,
         reqOpenP,
         reqOpenS,
         priceMap,
@@ -3170,9 +3314,11 @@ function evaluateTwoSideStagedCombinations({
   variant,
   firstSide,
   firstSideAllSpecs,
+  firstSideGoalSpec = null,
   firstSideNonFracCount,
   secondSidePreSpecs,
   secondSideRem,
+  secondSideGoalSpec = null,
   deferredConquerorSpec = null,
   reqOpenSecondAfter,
   reqOpenFirstAfter = 0,
@@ -3188,8 +3334,17 @@ function evaluateTwoSideStagedCombinations({
   const firstLabel = firstSide === 'prefix' ? '前缀' : '后缀'
   const s1Chaos = s1Stage ? s1Stage.expectedChaos : 0
   const s1Res = s1Stage ? s1Stage.totalResources : []
+  const isFirstPool = Boolean(firstSideGoalSpec && hasActiveOptionalPools(firstSideGoalSpec))
+  const isSecondPool = Boolean(secondSideGoalSpec && hasActiveOptionalPools(secondSideGoalSpec))
+  const firstSideTargetSlots = isFirstPool
+    ? (firstSideGoalSpec.sideRequiredSlots?.[firstSide] || 0)
+    : firstSideAllSpecs.length
+  const secondSideTargetSlots = isSecondPool
+    ? (secondSideGoalSpec.sideRequiredSlots?.[secondSide] || 0)
+    : secondSideRem.length
+  const effectiveSecondSpecs = isSecondPool ? getGoalSpecAllSpecs(secondSideGoalSpec) : secondSideRem
 
-  if (secondSideRem.length === 0 && !deferredConquerorSpec) {
+  if (secondSideTargetSlots === 0 && !deferredConquerorSpec) {
     return { combinations: [{ totalChaos: s1Chaos, stages: s1Stage ? [s1Stage] : [], policy: s1Stage?.policy || null }], unpriced: [], unreliable: [] }
   }
 
@@ -3287,7 +3442,7 @@ function evaluateTwoSideStagedCombinations({
     return { combinations: [], unpriced: [], unreliable: [] }
   }
 
-  if (secondSideRem.some((s) => s.isDropOnly)) {
+  if (!isSecondPool && secondSideRem.some((s) => s.isDropOnly)) {
     return { combinations: [], unpriced: [], unreliable: [] }
   }
 
@@ -3306,8 +3461,8 @@ function evaluateTwoSideStagedCombinations({
       || sp.goalId === fracLocInVariant.modifier.goalId
     )
   )
-  let maxFirstTotalFromS1 = firstSideAllSpecs.length
-  let avgFirstTotalFromS1 = firstSideAllSpecs.length
+  let maxFirstTotalFromS1 = firstSideTargetSlots
+  let avgFirstTotalFromS1 = firstSideTargetSlots
   if (s1Stage?.hitSlotDist?.length) {
     maxFirstTotalFromS1 = 0
     avgFirstTotalFromS1 = 0
@@ -3316,22 +3471,22 @@ function evaluateTwoSideStagedCombinations({
       if (c1 > maxFirstTotalFromS1) maxFirstTotalFromS1 = c1
       avgFirstTotalFromS1 += c1 * sl.condProb
     }
-  } else if (s1Stage && !s1Stage.isExactCleanSide && firstSideAllSpecs.length < base.maxAffixes[firstSide]) {
+  } else if (s1Stage && !s1Stage.isExactCleanSide && firstSideTargetSlots < base.maxAffixes[firstSide]) {
     maxFirstTotalFromS1 = base.maxAffixes[firstSide]
   }
-  maxFirstTotalFromS1 = Math.max(firstSideAllSpecs.length, maxFirstTotalFromS1)
+  maxFirstTotalFromS1 = Math.max(firstSideTargetSlots, maxFirstTotalFromS1)
 
   const protections = resolveStage2Protections(
     base,
     variant,
     firstSide,
     maxFirstTotalFromS1,
-    firstSideAllSpecs.length,
+    firstSideTargetSlots,
     firstSideNonFracCount,
     priceMap
   )
   const benchLocks = protections.options.filter((p) => !p.isEldritch)
-  const firstSideCanGrowOnReroll = firstSideNonFracCount > 0 && firstSideAllSpecs.length < base.maxAffixes[firstSide]
+  const firstSideCanGrowOnReroll = firstSideNonFracCount > 0 && firstSideTargetSlots < base.maxAffixes[firstSide]
   // PoE 1 3.30.0: Partial locks draw uniformly from ALL affixes on firstSide (INCLUDING fractured!),
   // so if a reroll can fill open firstSide slots up to maxAffixes[firstSide], 100% lossless protection
   // across reroll iterations requires lockCapacity >= base.maxAffixes[firstSide].
@@ -3354,10 +3509,17 @@ function evaluateTwoSideStagedCombinations({
   const buildStage2BaseState = () => {
     const st = createBaseState(variant, dataset)
     st.rarity = 'rare'
-    for (const sp of firstSideAllSpecs) {
-      const list = firstSide === 'prefix' ? st.prefixes : st.suffixes
-      if (!list.some((a) => a.goalId === sp.goalId)) {
-        list.push(makeSyntheticAffixFromSpec(sp, { fractured: isSpecFracturedInVariant(sp) }))
+    const firstList = firstSide === 'prefix' ? st.prefixes : st.suffixes
+    const firstCandidates = isFirstPool
+      ? [
+          ...(firstSideGoalSpec.requiredSpecs || []),
+          ...(firstSideGoalSpec.pools || []).flatMap((p) => p.specs || [])
+        ]
+      : firstSideAllSpecs
+    for (const sp of firstCandidates) {
+      if (firstList.length >= firstSideTargetSlots) break
+      if (!firstList.some((a) => a.groupId === sp.groupId)) {
+        firstList.push(makeSyntheticAffixFromSpec(sp, { fractured: isSpecFracturedInVariant(sp) }))
       }
     }
     for (const sp of secondSidePreSpecs) {
@@ -3373,32 +3535,39 @@ function evaluateTwoSideStagedCombinations({
   const occupiedGroups = new Set([
     ...firstSideAllSpecs.map((s) => s.groupId),
     ...secondSidePreSpecs.map((s) => s.groupId),
-    ...secondSideRem.map((s) => s.groupId)
+    ...effectiveSecondSpecs.map((s) => s.groupId)
   ])
   let resSwapOpt = null
-  for (const candSpec of secondSideRem) {
-    if (!candSpec.tags?.includes('resistance')) continue
-    const otherG = new Set([...occupiedGroups].filter((g) => g !== candSpec.groupId))
-    const opt = evaluateResistanceSwapOption(dataset, base, itemLevel, variant, candSpec, otherG, priceMap)
-    if (opt.applicable) {
-      resSwapOpt = { ...opt, targetSpec: candSpec }
-      break
+  if (!isSecondPool) {
+    for (const candSpec of secondSideRem) {
+      if (!candSpec.tags?.includes('resistance')) continue
+      const otherG = new Set([...occupiedGroups].filter((g) => g !== candSpec.groupId))
+      const opt = evaluateResistanceSwapOption(dataset, base, itemLevel, variant, candSpec, otherG, priceMap)
+      if (opt.applicable) {
+        resSwapOpt = { ...opt, targetSpec: candSpec }
+        break
+      }
     }
   }
 
   // ------------------------------------------------------------------
-  // Option 1: Eldritch Dominance Exact MDP (1 natural mod on secondSide!)
+  // Option 1: Eldritch Dominance Exact MDP (1 natural mod OR N选1 natural pool on secondSide!)
   // ------------------------------------------------------------------
+  const eldMdpSpecs = isSecondPool
+    ? (secondSideTargetSlots === 1
+        ? effectiveSecondSpecs.filter((s) => s.hasNaturalRoll && !s.isVeiledOnly && s.modifier?.source === 'natural')
+        : [])
+    : ((secondSideRem.length === 1 && secondSideRem[0].hasNaturalRoll && !secondSideRem[0].isVeiledOnly && secondSideRem[0].modifier?.source === 'natural')
+        ? [secondSideRem[0]]
+        : [])
   if (
     !opportunisticBenchSpecs.length
     && eldritchProt
-    && secondSideRem.length === 1
-    && secondSideRem[0].hasNaturalRoll
-    && !secondSideRem[0].isVeiledOnly
-    && secondSideRem[0].modifier?.source === 'natural'
+    && secondSideTargetSlots === 1
+    && eldMdpSpecs.length >= 1
   ) {
-    const tSpec = secondSideRem[0]
-    const oppFixed = Math.min(base.maxAffixes[firstSide], Math.max(firstSideAllSpecs.length, Math.round(avgFirstTotalFromS1)))
+    const tSpec = eldMdpSpecs[0]
+    const oppFixed = Math.min(base.maxAffixes[firstSide], Math.max(firstSideTargetSlots, Math.round(avgFirstTotalFromS1)))
     const mdp = solveEldritchSecondSideMDP({
       dataset,
       base,
@@ -3406,7 +3575,8 @@ function evaluateTwoSideStagedCombinations({
       variant,
       secondSide,
       oppFixedCount: oppFixed,
-      targetSpec: tSpec,
+      targetSpec: eldMdpSpecs.length === 1 ? tSpec : null,
+      targetSpecs: eldMdpSpecs.length > 1 ? eldMdpSpecs : null,
       reqOpenAfter: reqOpenSecondAfter,
       priceMap,
       hasFracturedOnSecondSide: secondSidePreSpecs.length > 0,
@@ -3513,10 +3683,12 @@ function evaluateTwoSideStagedCombinations({
             kind: 'two-side-staged',
             firstSide,
             firstSideSpecs: firstSideAllSpecs,
+            ...(isFirstPool ? { firstSideGoalSpec } : {}),
             stage1Policy: s1Stage?.policy || null,
             stage2: {
               mode: 'eldritch-mdp',
               targetSpec: tSpec,
+              ...(eldMdpSpecs.length > 1 ? { targetSpecs: eldMdpSpecs } : {}),
               reqOpenAfter: reqOpenSecondAfter,
               blockCraft: mdp.blockCraft,
               policyTable: mdp.policyTable,
@@ -3529,12 +3701,15 @@ function evaluateTwoSideStagedCombinations({
   }
 
   // ------------------------------------------------------------------
-  // Option 2: Eldritch Chaos Spam (for 1..3 natural mods on secondSide!)
+  // Option 2: Eldritch Chaos Spam (for 1..3 natural mods OR match-pool on secondSide!)
   // ------------------------------------------------------------------
+  const hasBlockedSecondSpecial = isSecondPool
+    ? (secondSideGoalSpec.requiredSpecs || []).some((s) => s.isVeiledOnly || s.modifier?.source === 'delve' || s.modifier?.source === 'essence')
+    : secondSideRem.some((s) => s.isVeiledOnly || s.modifier?.source === 'delve' || s.modifier?.source === 'essence')
   if (
     eldritchProt
     && secondSidePreSpecs.length === 0
-    && !secondSideRem.some((s) => s.isVeiledOnly || s.modifier?.source === 'delve' || s.modifier?.source === 'essence')
+    && !hasBlockedSecondSpecial
   ) {
     const ecP = resolveUnitChaos('currency:eldritch-chaos', '古灵混沌石', priceMap)
     if (ecP.valid) {
@@ -3586,7 +3761,8 @@ function evaluateTwoSideStagedCombinations({
           maxP: base.maxAffixes.prefix,
           maxS: base.maxAffixes.suffix,
           mainPool: eldPool,
-          targetSpecs: secondSideRem,
+          targetSpecs: effectiveSecondSpecs,
+          goalSpec: isSecondPool ? secondSideGoalSpec : null,
           reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : 0,
           reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : 0,
           priceMap,
@@ -3629,7 +3805,16 @@ function evaluateTwoSideStagedCombinations({
             usedResSwap: weightedResults.some((x) => x.res.usedResSwap)
           }
         }
-        const s2Stage = { ...res, stageKind: 'second-side', title: `第二侧（${secondLabel}）古灵混沌无锁重铸`, successCondition: `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}` }
+        const secondPoolDisp = isSecondPool ? formatPoolTargetSummaryCn(secondSideGoalSpec) : null
+        const s2Stage = {
+          ...res,
+          stageKind: 'second-side',
+          title: `第二侧（${secondLabel}）古灵混沌无锁重铸`,
+          successCondition: secondPoolDisp
+            ? `达成：${secondPoolDisp.text}`
+            : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}`,
+          ...(secondPoolDisp ? { poolSummary: secondPoolDisp.poolSummary } : {})
+        }
         combinations.push({
           totalChaos: s1Chaos + s2Stage.expectedChaos,
           stages: s1Stage ? [s1Stage, s2Stage] : [s2Stage],
@@ -3637,10 +3822,12 @@ function evaluateTwoSideStagedCombinations({
             kind: 'two-side-staged',
             firstSide,
             firstSideSpecs: firstSideAllSpecs,
+            ...(isFirstPool ? { firstSideGoalSpec } : {}),
             stage1Policy: s1Stage?.policy || null,
             stage2: {
               mode: 'eldritch-chaos',
-              targetSpecs: secondSideRem,
+              targetSpecs: effectiveSecondSpecs,
+              ...(isSecondPool ? { goalSpec: secondSideGoalSpec } : {}),
               opportunisticBenchSpecs,
               reqOpenAfter: reqOpenSecondAfter,
               resSwapPlan: res.usedResSwap ? resSwapOpt : null,
@@ -3655,18 +3842,24 @@ function evaluateTwoSideStagedCombinations({
   // ------------------------------------------------------------------
   // Option 3: Protected Harvest Reforge Tag (with EXACT full-slot brick & Stage 1 restart Markov!)
   // ------------------------------------------------------------------
-  const firstJunkCountFromS1 = Math.max(0, avgFirstTotalFromS1 - firstSideAllSpecs.length)
+  const firstJunkCountFromS1 = Math.max(0, avgFirstTotalFromS1 - firstSideTargetSlots)
   if (
     cheapestLock
-    && !secondSideRem.some((s) => s.isVeiledOnly || s.modifier?.source === 'delve' || s.modifier?.source === 'essence')
+    && !hasBlockedSecondSpecial
   ) {
-    const tags = new Set(secondSideRem.flatMap((s) => s.tags ?? []))
-    if (resSwapOpt?.applicable) resSwapOpt.siblings.forEach((sib) => tags.add(sib.element))
+    const tagFreqS2 = new Map()
+    for (const s of effectiveSecondSpecs) {
+      for (const tg of s.tags ?? []) tagFreqS2.set(tg, (tagFreqS2.get(tg) || 0) + (s.pinned ? 2 : 1))
+    }
+    if (resSwapOpt?.applicable) resSwapOpt.siblings.forEach((sib) => tagFreqS2.set(sib.element, (tagFreqS2.get(sib.element) || 0) + 1))
+    const tags = isSecondPool
+      ? [...tagFreqS2.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t)
+      : [...tagFreqS2.keys()]
     const mainPool = resolver({ prefixes: [], suffixes: [] }, { sources })
 
     for (const lock of rerollBenchLocks.slice(0, 2)) {
       const effectiveReqOpenFirst = lock.kind === 'fractured-only' ? reqOpenFirstAfter : 0
-      for (const tag of [...tags].slice(0, 4)) {
+      for (const tag of tags.slice(0, 4)) {
         checkAborted(signal)
         const craft = findHarvestCraft(dataset, 'reforge_tag', tag)
         if (!craft) continue
@@ -3691,7 +3884,8 @@ function evaluateTwoSideStagedCombinations({
             maxS: base.maxAffixes.suffix,
             mainPool,
             tagPool,
-            targetSpecs: secondSideRem,
+            targetSpecs: effectiveSecondSpecs,
+            goalSpec: isSecondPool ? secondSideGoalSpec : null,
             reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
             reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
             resSwapPlan: activeSwap,
@@ -3818,6 +4012,7 @@ function evaluateTwoSideStagedCombinations({
             }
           : null
 
+        const secondHarvestDisp = isSecondPool ? formatPoolTargetSummaryCn(secondSideGoalSpec) : null
         const s2Stage = {
           valid: true,
           stageKind: 'second-side',
@@ -3825,7 +4020,10 @@ function evaluateTwoSideStagedCombinations({
           methodLabel: `${lock.label} + 花园【${tagLabel}】重铸${usedSwap ? ' + 花园转抗增权' : ''}`,
           actionSummary: `附魔【${lock.label}】保护已完成${firstLabel}，使用庄园【${tagLabel}标签重铸】洗出目标${secondLabel}（单次成功率 ${(mk.pSuccess * 100).toFixed(2)}%${mk.stage1Multiplier > 1.001 ? `，已精确计入满词剥离回退风险 ×${mk.stage1Multiplier.toFixed(2)}` : ''}）`,
           blockingTip: lock.matronNote || (useEldUnbrick && pMissFull > 0 ? '若重铸填满 3 词，用古灵无效石 100% 无损腾出空位继续锁侧' : ''),
-          successCondition: `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
+          successCondition: secondHarvestDisp
+            ? `达成：${secondHarvestDisp.text}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`
+            : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
+          ...(secondHarvestDisp ? { poolSummary: secondHarvestDisp.poolSummary } : {}),
           failureFallback: useEldUnbrick
             ? `未命中继续上【${lock.label}】重铸；若填满 3 词则用【古灵无效石】安全清 1 词（第一侧零风险）`
             : `未命中继续上【${lock.label}】重铸；若填满 3 词则点【剥离石】腾空位（若剥毁第一侧则回退重做第一侧，成本已精确计入）`,
@@ -3847,6 +4045,7 @@ function evaluateTwoSideStagedCombinations({
             kind: 'two-side-staged',
             firstSide,
             firstSideSpecs: firstSideAllSpecs,
+            ...(isFirstPool ? { firstSideGoalSpec } : {}),
             stage1Policy: s1Stage?.policy || null,
             stage2: {
               mode: 'locked-harvest',
@@ -3855,7 +4054,8 @@ function evaluateTwoSideStagedCombinations({
               requiredMinLock: lock.requiredMinLock || 3,
               harvestTag: tag,
               harvestCost: craft.cost,
-              targetSpecs: secondSideRem,
+              targetSpecs: effectiveSecondSpecs,
+              ...(isSecondPool ? { goalSpec: secondSideGoalSpec } : {}),
               opportunisticBenchSpecs,
               reqOpenAfter: reqOpenSecondAfter,
               reqOpenFirstAfter: effectiveReqOpenFirst,
@@ -3869,15 +4069,23 @@ function evaluateTwoSideStagedCombinations({
   }
 
   // ------------------------------------------------------------------
-  // Option 4: Protected Veiled Chaos + EXACT 4/5/6 distribution + Optimal Bench Block + 3-Choice Unveil!
+  // Option 4: Protected Veiled Chaos + EXACT 4/5/6 distribution + Optimal Bench Block + Multi-Target 3-Choice Unveil!
   // ------------------------------------------------------------------
-  const veiledTarget = !opportunisticBenchSpecs.length && secondSideRem.length === 1 && secondSideRem[0].hasVeiledUnveil ? secondSideRem[0] : null
+  const veiledPoolList = !opportunisticBenchSpecs.length && secondSideTargetSlots === 1
+    ? effectiveSecondSpecs.filter((s) => s.hasVeiledUnveil)
+    : []
+  const veiledTarget = veiledPoolList.length === 1
+    ? veiledPoolList[0]
+    : (veiledPoolList.length > 1 ? veiledPoolList : null)
+  const veiledTargetLabel = veiledPoolList.length > 1
+    ? `匹配池隐匿（任中其一即停：${veiledPoolList.map((s) => s.name).join(' / ')}）`
+    : (veiledPoolList[0]?.name || '')
   if (veiledTarget && cheapestLock) {
     const vcPrice = resolveUnitChaos('currency:veiled-chaos-orb', '加密混沌石', priceMap)
     if (!vcPrice.valid) {
       unpriced.push({ candidateId: 's2:veiled-chaos', name: '锁侧 + 加密混沌石', missingPrices: [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石' }] })
     } else {
-      const firstCountEffective = Math.min(base.maxAffixes[firstSide], Math.max(firstSideAllSpecs.length, Math.round(avgFirstTotalFromS1)))
+      const firstCountEffective = Math.min(base.maxAffixes[firstSide], Math.max(firstSideTargetSlots, Math.round(avgFirstTotalFromS1)))
       const vcMetricsCache = new Map()
       const getVcMetrics = (effReqOpenFirst) => {
         const key = String(effReqOpenFirst)
@@ -4005,9 +4213,9 @@ function evaluateTwoSideStagedCombinations({
           stageKind: 'second-side',
           title: `第二侧（${secondLabel}）跨侧保护隐匿揭露`,
           methodLabel: `${lock.label} → 加密混沌石${vcMetrics.unveilOpt.blockCraft ? ' →（重铸消耗锁工艺后）工艺阻塞揭露' : '三选一揭露'}`,
-          actionSummary: `先上【${lock.label}】保护已完成${firstLabel}，再使用【加密混沌石】重铸${secondLabel}（重铸会先消耗洗掉锁侧工艺，装备此时无工艺词）生成加密词缀；${vcMetrics.unveilOpt.blockCraft ? `随后若有空位再附魔【${vcMetrics.unveilOpt.blockCraft.text}】阻塞高权重废词后` : ''}三选一揭露「${veiledTarget.name}」${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '（无论命中或未命中均需花 1 重铸石移除阻塞工艺后再推进或重锁，无多大师绝不与锁工艺并存）' : ''}（精确综合单轮命中率 ${(mk.pSuccess * 100).toFixed(1)}%）`,
+          actionSummary: `先上【${lock.label}】保护已完成${firstLabel}，再使用【加密混沌石】重铸${secondLabel}（重铸会先消耗洗掉锁侧工艺，装备此时无工艺词）生成加密词缀；${vcMetrics.unveilOpt.blockCraft ? `随后若有空位再附魔【${vcMetrics.unveilOpt.blockCraft.text}】阻塞高权重废词后` : ''}三选一揭露「${veiledTargetLabel}」${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '（无论命中或未命中均需花 1 重铸石移除阻塞工艺后再推进或重锁，无多大师绝不与锁工艺并存）' : ''}（精确综合单轮命中率 ${(mk.pSuccess * 100).toFixed(1)}%）`,
           blockingTip: [lock.matronNote, vcMetrics.unveilOpt.blockingTip].filter(Boolean).join('；'),
-          successCondition: `成功揭露「${veiledTarget.name}」${reqOpenSecondAfter > 0 ? `并保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
+          successCondition: `成功揭露「${veiledTargetLabel}」${reqOpenSecondAfter > 0 ? `并保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
           failureFallback: useEldUnbrick
             ? `若未揭露命中，${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '先花 1 重铸石移除阻塞工艺再' : ''}重新上【${lock.label}】继续加密混沌；若填满 3 词则用【古灵无效石】定向只剥${secondLabel}无损腾空位（100% 保护${firstLabel}）`
             : `若未揭露命中，${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '先花 1 重铸石移除阻塞工艺再' : ''}重新上【${lock.label}】继续加密混沌；若填满 3 词则点【剥离石】腾空位（已精确计入剥毁回退风险）`,
@@ -4027,6 +4235,7 @@ function evaluateTwoSideStagedCombinations({
             kind: 'two-side-staged',
             firstSide,
             firstSideSpecs: firstSideAllSpecs,
+            ...(isFirstPool ? { firstSideGoalSpec } : {}),
             stage1Policy: s1Stage?.policy || null,
             stage2: {
               mode: 'locked-veiled-chaos',
@@ -4043,6 +4252,11 @@ function evaluateTwoSideStagedCombinations({
         })
       }
     }
+  }
+
+  if (isSecondPool) {
+    combinations.sort((a, b) => a.totalChaos - b.totalChaos)
+    return { combinations: combinations.slice(0, 6), unpriced, unreliable }
   }
 
   // Helper: Exact expected cost to clear any non-fractured junk on secondSide before Option 5/6
@@ -4888,7 +5102,10 @@ function aggregatePlanRiskAndShoppingList({
       costsPerAttempt,
       stageResources,
       ...(st.recombinatorMode ? { recombinatorMode: st.recombinatorMode } : {}),
-      ...(scaledRecombFee ? { recombinatorFee: scaledRecombFee } : {})
+      ...(scaledRecombFee ? { recombinatorFee: scaledRecombFee } : {}),
+      ...(st.skippedPoolModLabels?.length ? { skippedPoolModLabels: st.skippedPoolModLabels } : {}),
+      ...(st.poolSkipNotice ? { poolSkipNotice: normalizeSimplifiedCnText(st.poolSkipNotice) } : {}),
+      ...(st.poolSummary ? { poolSummary: st.poolSummary } : {})
     }
   })
 
@@ -5004,6 +5221,1341 @@ function aggregatePlanRiskAndShoppingList({
 }
 
 /**
+ * Enumerates Starting Routes for Match-Pool Mode (`goalSpec`), featuring:
+ * 1. Head-to-head comparison: Normal White Base (skipping pool influence mods & keeping Eldritch eligibility!)
+ *    vs Single-Influence Base (unlocking each influence present in pools) vs Dual-Influence Base.
+ * 2. Fractured Base routes (buy fractured + 1/4 self-fracture) for required specs + Top 5 natural pool specs
+ *    (selecting a pool spec to fracture shrinks its pool from N选K to N-1选K-1!).
+ */
+function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, goalSpec, priceMap, hasActiveEldritch = false) {
+  const baseDisplayName = translateBaseNameToCn(base, request?.displayOverrides)
+  const variantMode = request.variantMode === 'locked' ? 'locked' : 'auto'
+  const lockedVariant = normalizeVariant(request.variant || { kind: 'normal' })
+  const overrides = request.baseCostOverrides || {}
+  const cleanBaseChaos = Math.max(0, Number(overrides.cleanBaseChaos) || 0)
+
+  const routes = []
+  const unpricedCandidates = []
+
+  const pushProjectedRoute = (routeObj) => {
+    const proj = projectGoalSpecForVariant(goalSpec, routeObj.variant, dataset)
+    if (!proj.feasible || !proj.goalSpec) return
+    routes.push({
+      ...routeObj,
+      projectedGoalSpec: proj.goalSpec,
+      droppedPoolSpecs: proj.droppedPoolSpecs
+    })
+  }
+
+  // Locked variant mode: strictly project onto lockedVariant only!
+  if (variantMode === 'locked') {
+    const proj = projectGoalSpecForVariant(goalSpec, lockedVariant, dataset)
+    if (!proj.feasible || !proj.goalSpec) return { routes: [], unpricedCandidates }
+    let preSpecs = []
+    let preFrac = false
+    let baseCost = cleanBaseChaos
+    let label = lockedVariant.kind === 'synthesized'
+      ? `锁定追忆底材（${baseDisplayName}）`
+      : lockedVariant.influences?.length
+        ? `锁定势力底材（${lockedVariant.influences.map((inf) => INFLUENCE_LABELS[inf] || inf).join('+')}·${baseDisplayName}）`
+        : `锁定白底（${baseDisplayName}）`
+    if (lockedVariant.kind === 'fractured' && lockedVariant.fracturedTierId) {
+      const located = findTierById(dataset, lockedVariant.fracturedTierId)
+      if (located) {
+        const fracAffix = {
+          _modifier: located.modifier,
+          _tier: located.tier,
+          goalId: located.modifier.goalId,
+          modifierId: located.modifier.id,
+          tierId: located.tier.id,
+          groupId: located.modifier.groupId,
+          affixType: located.modifier.affixType,
+          valueRanges: located.tier.values
+        }
+        const allSp = getGoalSpecAllSpecs(proj.goalSpec)
+        const hit = allSp.find((s) => affixSatisfiesTargetSpec(fracAffix, s, dataset))
+        if (hit) {
+          preSpecs = [hit]
+          preFrac = true
+        }
+        baseCost = Math.max(0, Number(overrides.fracturedBaseByTierId?.[lockedVariant.fracturedTierId]) || cleanBaseChaos)
+        label = `锁定破裂底材（${formatCleanTierTag(located.tier?.name, located.tier?.tier)} ${translateAffixTextToCn(located.tier?.text || '') || located.modifier.name}）`
+      }
+    } else if (lockedVariant.influences?.length === 1) {
+      const ov = Number(overrides.influencedBaseByInfluence?.[lockedVariant.influences[0]])
+      if (Number.isFinite(ov) && ov >= 0) baseCost = ov
+    }
+    const baseRes = baseCost > 0
+      ? [{ resourceId: `base:${base.id}:locked`, resourceName: `${label}`, amount: 1, fixedUnitChaos: baseCost, priceSource: 'override' }]
+      : []
+    routes.push({
+      id: `var:locked:${lockedVariant.kind}:${(lockedVariant.influences || []).join('+')}:${lockedVariant.fracturedTierId || ''}`,
+      variant: lockedVariant,
+      acquisitionMode: 'locked',
+      label,
+      baseCostChaos: baseCost,
+      preSatisfiedSpecs: preSpecs,
+      preSatisfiedAreFractured: preFrac,
+      projectedGoalSpec: proj.goalSpec,
+      droppedPoolSpecs: proj.droppedPoolSpecs,
+      stage0: baseCost > 0 ? {
+        valid: true,
+        stageKind: 'base',
+        title: '准备锁定起手底材',
+        methodLabel: label,
+        actionSummary: `使用已锁定的【${label}】作为起手底材`,
+        blockingTip: '',
+        successCondition: '底材就绪',
+        failureFallback: '一口价直购',
+        hitProbability: 1,
+        expectedAttempts: 1,
+        expectedChaos: baseCost,
+        p50Chaos: baseCost,
+        p90Chaos: baseCost,
+        attemptCosts: baseRes,
+        totalResources: baseRes
+      } : null,
+      breakEvenDrafts: []
+    })
+    return { routes, unpricedCandidates }
+  }
+
+  // Auto mode: analyze hard (required) influences vs optional (pool) influences
+  const requiredInfs = [...new Set((goalSpec.requiredSpecs || []).flatMap((s) => s.influences ?? []))]
+  const poolInfs = [...new Set(
+    (goalSpec.pools || [])
+      .filter((p) => Number(p?.optionalMinCount) > 0)
+      .flatMap((p) => (p.specs || []).flatMap((s) => [...(s.influences ?? []), ...(s.optionalInfluences ?? [])]))
+  )].filter((inf) => !requiredInfs.includes(inf))
+
+  // 1) Normal White Base (when requiredInfs === 0): skips pool influence mods & keeps Eldritch eligibility!
+  if (requiredInfs.length === 0) {
+    const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const projNormal = projectGoalSpecForVariant(goalSpec, normalVariant, dataset)
+    if (projNormal.feasible) {
+      const cleanBaseRes = cleanBaseChaos > 0
+        ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+        : []
+      const droppedNames = projNormal.droppedPoolSpecs.map((d) => d.spec.name).filter(Boolean)
+      const dropTip = droppedNames.length > 0
+        ? `普通白底自动放弃池内势力词【${droppedNames.join(' / ')}】，保留古灵隐式资格并免除势力底价`
+        : ''
+      routes.push({
+        id: 'var:clean',
+        variant: normalVariant,
+        acquisitionMode: 'clean',
+        label: droppedNames.length > 0
+          ? `普通白底直做（放弃池内势力词·保留古灵资格）`
+          : `普通白底直做（${baseDisplayName}）`,
+        baseCostChaos: cleanBaseChaos,
+        preSatisfiedSpecs: [],
+        preSatisfiedAreFractured: false,
+        projectedGoalSpec: projNormal.goalSpec,
+        droppedPoolSpecs: projNormal.droppedPoolSpecs,
+        stage0: cleanBaseChaos > 0 ? {
+          valid: true,
+          stageKind: 'base',
+          title: '准备起手普通白底',
+          methodLabel: `购入白底${baseDisplayName}`,
+          actionSummary: `准备物品等级 ≥${itemLevel} 的普通无势力【${baseDisplayName}】${dropTip ? `（${dropTip}）` : ''}`,
+          blockingTip: dropTip,
+          successCondition: '获得干净无势力白底',
+          failureFallback: '一口价直购',
+          hitProbability: 1,
+          expectedAttempts: 1,
+          expectedChaos: cleanBaseChaos,
+          p50Chaos: cleanBaseChaos,
+          p90Chaos: cleanBaseChaos,
+          attemptCosts: cleanBaseRes,
+          totalResources: cleanBaseRes
+        } : null,
+        breakEvenDrafts: []
+      })
+
+      // 1b) Fractured Base Candidates: ALL fracturable requiredSpecs + Top 5 natural pool specs (by lowest naturalShare)!
+      if (base.allowedVariants?.includes('fractured')) {
+        const reqFracCands = (projNormal.goalSpec.requiredSpecs || [])
+          .filter((s) => !s.isAspect && (s.canonicalNaturalModifier || (s.modifier && s.modifier.source !== 'crafted')))
+        const poolFracCands = (projNormal.goalSpec.pools || [])
+          .filter((p) => Number(p?.optionalMinCount) > 0)
+          .flatMap((p) => p.specs || [])
+          .filter((s) => !s.isAspect && (s.canonicalNaturalModifier || (s.modifier && s.modifier.source !== 'crafted')))
+          .sort((a, b) => (a.naturalShare || 0) - (b.naturalShare || 0))
+          .slice(0, 5)
+
+        const seenFracGid = new Set()
+        const combinedFracSpecs = []
+        for (const sp of [...reqFracCands, ...poolFracCands]) {
+          if (seenFracGid.has(sp.groupId)) continue
+          seenFracGid.add(sp.groupId)
+          combinedFracSpecs.push(sp)
+        }
+
+        const fracOrbP = resolveUnitChaos('currency:fracturing', '破溃宝珠', priceMap)
+        for (const spec of combinedFracSpecs.slice(0, 6)) {
+          const fracMod = spec.canonicalNaturalModifier || spec.modifier
+          if (!fracMod?.tiers?.length) continue
+          const fracTier = fracMod.tiers.find((t) => t.id === spec.minTierId)
+            ?? [...fracMod.tiers]
+              .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
+              .sort((a, b) => b.tier - a.tier)
+              .find((t) => entrySatisfiesTargetSpec(fracMod, t, spec))
+          if (!fracTier) continue
+          const fracVariant = { kind: 'fractured', influences: [], fracturedTierId: fracTier.id, implicits: [] }
+          if (!validateBaseVariant(base, fracVariant).valid) continue
+
+          const fracTierTag = formatCleanTierTag(fracTier.name, fracTier.tier)
+          const fracTierTextCn = String(translateAffixTextToCn(fracTier.text || spec.text || '') || spec.name || '').replace(/\r?\n/g, ' / ')
+          const fracDisplayLabel = `${fracTierTag} ${fracTierTextCn}`.trim()
+
+          const buyOverrideRaw = overrides.fracturedBaseByTierId?.[fracTier.id]
+            ?? overrides.fracturedBaseByTierId?.[spec.minTierId]
+            ?? overrides.fracturedBaseByTierId?.[spec.goalId]
+          const hasBuyOverride = buyOverrideRaw != null && Number.isFinite(Number(buyOverrideRaw)) && Number(buyOverrideRaw) > 0
+          if (hasBuyOverride) {
+            const buyFracChaos = Number(buyOverrideRaw)
+            const buyRes = [{
+              resourceId: `base:${base.id}:fractured:${fracTier.id}`,
+              resourceName: `现成破裂${baseDisplayName}（${fracDisplayLabel}）`,
+              amount: 1,
+              fixedUnitChaos: buyFracChaos,
+              priceSource: 'override'
+            }]
+            pushProjectedRoute({
+              id: `var:buy-frac:${fracTier.id}`,
+              variant: fracVariant,
+              acquisitionMode: 'buy-fractured',
+              fracturedSpec: spec,
+              fracturedTier: fracTier,
+              label: `直购现成破裂底（${fracDisplayLabel}）`,
+              baseCostChaos: buyFracChaos,
+              preSatisfiedSpecs: [spec],
+              preSatisfiedAreFractured: true,
+              stage0: {
+                valid: true,
+                stageKind: 'base',
+                title: '购入现成核心/池词破裂底材',
+                methodLabel: `市集直购破裂【${fracDisplayLabel}】`,
+                actionSummary: `市集一口价购入已破裂锁定「${fracTierTextCn}」的【${baseDisplayName}】（后续对应匹配池自动降为 N-1 选 K-1）`,
+                blockingTip: '',
+                successCondition: `获得破裂「${fracDisplayLabel}」底材`,
+                failureFallback: '一口价直购',
+                hitProbability: 1,
+                expectedAttempts: 1,
+                expectedChaos: buyFracChaos,
+                p50Chaos: buyFracChaos,
+                p90Chaos: buyFracChaos,
+                attemptCosts: buyRes,
+                totalResources: buyRes
+              },
+              breakEvenDrafts: []
+            })
+          }
+
+          if (!spec.isDropOnly && fracOrbP.valid) {
+            const prep4 = evaluateSingleModPrep(dataset, base, itemLevel, normalVariant, spec, priceMap, { requireFourMods: true })
+            const prepRare = evaluateSingleModPrep(dataset, base, itemLevel, normalVariant, spec, priceMap, { requireFourMods: false })
+            const candPreps = []
+            if (prep4.valid && prep4.exactFourModRare) {
+              candPreps.push({ prep: prep4, pHit: 0.25, attempts: 4, totalC: 4 * (cleanBaseChaos + prep4.expectedChaos + fracOrbP.unitChaos) })
+            }
+            if (prepRare.valid && !prepRare.exactFourModRare) {
+              const pHit = 277 / 1200
+              const attempts = 1 / pHit
+              candPreps.push({ prep: prepRare, pHit, attempts, totalC: attempts * (cleanBaseChaos + prepRare.expectedChaos + fracOrbP.unitChaos) })
+            }
+            candPreps.sort((a, b) => a.totalC - b.totalC)
+            if (candPreps.length) {
+              const chosen = candPreps[0]
+              const baseInputs = cleanBaseChaos > 0
+                ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+                : []
+              const perAttemptRes = sumCosts([
+                ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }] : []),
+                chosen.prep.resources,
+                [{ resourceId: 'currency:fracturing', resourceName: '破溃宝珠', amount: 1 }]
+              ])
+              const totalRes = sumCosts([
+                baseInputs,
+                scaleCosts(chosen.prep.resources, chosen.attempts),
+                [{ resourceId: 'currency:fracturing', resourceName: '破溃宝珠', amount: chosen.attempts }]
+              ])
+              const q50 = geometricQuantileAttempts(chosen.pHit, 0.5) * (chosen.totalC / chosen.attempts)
+              const q90 = geometricQuantileAttempts(chosen.pHit, 0.9) * (chosen.totalC / chosen.attempts)
+              pushProjectedRoute({
+                id: `var:self-frac:${fracTier.id}`,
+                variant: fracVariant,
+                acquisitionMode: 'self-fracture',
+                fracturedSpec: spec,
+                fracturedTier: fracTier,
+                selfFractureMeta: {
+                  cleanBaseChaos,
+                  prepPolicy: chosen.prep.prepPolicy || null,
+                  targetSpec: spec,
+                  exactFourModRare: Boolean(chosen.prep.exactFourModRare),
+                  fracTierId: fracTier.id
+                },
+                label: `1/4 破溃宝珠自敲破裂（${fracDisplayLabel}）`,
+                baseCostChaos: chosen.attempts * cleanBaseChaos,
+                preSatisfiedSpecs: [spec],
+                preSatisfiedAreFractured: true,
+                stage0: {
+                  valid: true,
+                  stageKind: 'base',
+                  title: '破溃宝珠自制破裂底',
+                  methodLabel: `${chosen.prep.methodLabel} + 破溃宝珠 (${(chosen.pHit * 100).toFixed(0)}%)`,
+                  actionSummary: `在白底【${baseDisplayName}】上${chosen.prep.actionDesc}，使用【破溃宝珠】赌 ${(chosen.pHit * 100).toFixed(1)}% 锁定「${fracTierTextCn}」（后续对应匹配池自动降为 N-1 选 K-1）`,
+                  blockingTip: chosen.pHit === 0.25 ? '精确控制在 4 条显式词缀时点破溃宝珠，保持最高 1/4 命中率' : '',
+                  successCondition: `破溃宝珠成功锁定「${fracDisplayLabel}」`,
+                  failureFallback: '锁歪则换新白底重洗敲破溃',
+                  hitProbability: chosen.pHit,
+                  expectedAttempts: chosen.attempts,
+                  expectedChaos: chosen.totalC,
+                  p50Chaos: q50,
+                  p90Chaos: q90,
+                  attemptCosts: perAttemptRes,
+                  totalResources: totalRes
+                },
+                breakEvenDrafts: []
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2) Single-Influence Base Routes (when !hasActiveEldritch and base allows influenced):
+  //    Head-to-head comparison against Normal White Base!
+  if (!hasActiveEldritch && base.allowedVariants?.includes('influenced')) {
+    const singleInfCandidates = requiredInfs.length === 1
+      ? [requiredInfs[0]]
+      : (requiredInfs.length === 0 ? poolInfs.slice(0, 4) : [])
+    for (const inf of singleInfCandidates) {
+      const singleVariant = { kind: 'influenced', influences: [inf], fracturedTierId: null, implicits: [] }
+      if (!validateBaseVariant(base, singleVariant).valid) continue
+      const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
+      const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
+      const infBaseRes = buyInfChaos > 0
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        : []
+      pushProjectedRoute({
+        id: `var:pool-inf:${inf}`,
+        variant: singleVariant,
+        acquisitionMode: 'buy-influenced',
+        label: `势力底材（${INFLUENCE_LABELS[inf]} · 解锁池内势力词）`,
+        baseCostChaos: buyInfChaos,
+        preSatisfiedSpecs: [],
+        preSatisfiedAreFractured: false,
+        stage0: buyInfChaos > 0 ? {
+          valid: true,
+          stageKind: 'base',
+          title: `购入${INFLUENCE_LABELS[inf]}底材`,
+          methodLabel: `直购${INFLUENCE_LABELS[inf]}${baseDisplayName}`,
+          actionSummary: `市集购入物品等级 ≥${itemLevel} 的${INFLUENCE_LABELS[inf]}【${baseDisplayName}】（解锁匹配池中的${INFLUENCE_LABELS[inf]}词缀扩大命中池）`,
+          blockingTip: '注意：势力底材不可同时拥有防具古灵隐式，系统已与普通白底同台比价',
+          successCondition: `获得${INFLUENCE_LABELS[inf]}底材`,
+          failureFallback: '一口价直购',
+          hitProbability: 1,
+          expectedAttempts: 1,
+          expectedChaos: buyInfChaos,
+          p50Chaos: buyInfChaos,
+          p90Chaos: buyInfChaos,
+          attemptCosts: infBaseRes,
+          totalResources: infBaseRes
+        } : null,
+        breakEvenDrafts: []
+      })
+    }
+
+    // 3) Dual-Influence Base Routes (when requiredInfs === 2, or requiredInfs + poolInfs >= 2)
+    const dualPairs = []
+    if (requiredInfs.length === 2) {
+      dualPairs.push([requiredInfs[0], requiredInfs[1]])
+    } else if (requiredInfs.length === 1 && poolInfs.length >= 1) {
+      for (const infB of poolInfs.slice(0, 2)) dualPairs.push([requiredInfs[0], infB])
+    } else if (requiredInfs.length === 0 && poolInfs.length >= 2) {
+      dualPairs.push([poolInfs[0], poolInfs[1]])
+    }
+    const awkFloorP = resolveUnitChaos('currency:awakeners-orb', '觉醒者之石', priceMap)
+    for (const [infA, infB] of dualPairs.slice(0, 2)) {
+      const dualVariant = { kind: 'influenced', influences: [infA, infB], fracturedTierId: null, implicits: [] }
+      if (!validateBaseVariant(base, dualVariant).valid) continue
+      const infAFloor = Math.max(0, Number(overrides.influencedBaseByInfluence?.[infA]) || 0)
+      const infBFloor = Math.max(0, Number(overrides.influencedBaseByInfluence?.[infB]) || 0)
+      const dualBaseChaos = cleanBaseChaos + infAFloor + infBFloor + (awkFloorP.valid ? awkFloorP.unitChaos : 0)
+      const dualBaseRes = dualBaseChaos > 0
+        ? [{ resourceId: `base:${base.id}:dual:${infA}+${infB}`, resourceName: `双势力${baseDisplayName}（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）`, amount: 1, fixedUnitChaos: dualBaseChaos, priceSource: 'snapshot' }]
+        : []
+      pushProjectedRoute({
+        id: `var:pool-dual:${infA}+${infB}`,
+        variant: dualVariant,
+        acquisitionMode: 'buy-influenced',
+        label: `双势力底材（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）`,
+        baseCostChaos: dualBaseChaos,
+        preSatisfiedSpecs: [],
+        preSatisfiedAreFractured: false,
+        stage0: dualBaseChaos > 0 ? {
+          valid: true,
+          stageKind: 'base',
+          title: '准备双势力底材',
+          methodLabel: `双势力${baseDisplayName}（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）`,
+          actionSummary: `准备双势力（${INFLUENCE_LABELS[infA]}+${INFLUENCE_LABELS[infB]}）【${baseDisplayName}】（已计入觉醒者之石合成底价下界）`,
+          blockingTip: '',
+          successCondition: '获得双势力底材',
+          failureFallback: '觉醒者之石合装或一口价直购',
+          hitProbability: 1,
+          expectedAttempts: 1,
+          expectedChaos: dualBaseChaos,
+          p50Chaos: dualBaseChaos,
+          p90Chaos: dualBaseChaos,
+          attemptCosts: dualBaseRes,
+          totalResources: dualBaseRes
+        } : null,
+        breakEvenDrafts: []
+      })
+    }
+  }
+
+  return { routes, unpricedCandidates }
+}
+
+/**
+ * Full Match-Pool Multi-Channel Optimal Path Orchestrator:
+ * Evaluates head-to-head starting variants (white base vs influenced vs fractured),
+ * dynamic bench completion, fixed bench partition, Channel A joint roll, Channel A-RECOMB,
+ * Channel B-VEILED (multi-target veiled pool), and Channel C two-side staged progression!
+ */
+async function optimizeFinishedEquipmentMatchPool({
+  requestInput,
+  dataset,
+  base,
+  itemLevel,
+  goalSpec,
+  priceMap,
+  options,
+  eldritchSolved,
+  hasActiveEldritch,
+  datasetVersion,
+  priceTime,
+  dcRate
+}) {
+  const seed = Number(options.seed) || 2026330
+  const signal = options.signal || null
+  const priceSources = options.priceSources || null
+  const includePolicy = Boolean(options.includePolicy)
+  const stageCache = new Map()
+  const rawPlans = []
+  const allUnpriced = []
+  const allUnreliable = []
+  let candidatesEvaluated = 0
+
+  const attachFinishToPoolPolicy = (pol, finishPart, startRoute = null) => {
+    let wrapped = pol
+    const hasFinish = Boolean(finishPart.benchSpecs?.length || finishPart.opportunisticBenchSpecs?.length || finishPart.aspectSpec)
+    const finishObj = hasFinish
+      ? {
+          benchSpecs: finishPart.benchSpecs || [],
+          opportunisticBenchSpecs: finishPart.opportunisticBenchSpecs || [],
+          aspectSpec: finishPart.aspectSpec || null,
+          usesMultimod: Boolean(finishPart.usesMultimod),
+          goalSpec: finishPart.goalSpec || null
+        }
+      : null
+    if (wrapped && finishObj) {
+      wrapped = { ...wrapped, finish: finishObj }
+    } else if (!wrapped && finishObj) {
+      wrapped = { kind: 'finish-only', finish: finishObj }
+    }
+    if (startRoute?.selfFractureMeta) {
+      return {
+        kind: 'self-fracture',
+        cleanBaseChaos: startRoute.selfFractureMeta.cleanBaseChaos,
+        prepPolicy: startRoute.selfFractureMeta.prepPolicy,
+        targetSpec: startRoute.selfFractureMeta.targetSpec,
+        exactFourModRare: startRoute.selfFractureMeta.exactFourModRare,
+        postFracturePolicy: wrapped
+      }
+    }
+    return wrapped
+  }
+
+  const pushPlan = ({ candidateId, startRoute, finishPart, stages, policy, sideTag }) => {
+    candidatesEvaluated += 1
+    const stageList = [
+      ...(startRoute.stage0 ? [startRoute.stage0] : []),
+      ...stages.filter(Boolean)
+    ]
+    const methodNames = stageList.map((st) => st.methodLabel).filter(Boolean)
+    const routeName = methodNames.length ? methodNames.join(' → ') : `${startRoute.label}直出`
+    const summaryTag = [
+      startRoute.acquisitionMode === 'buy-fractured' ? '直购破裂底'
+        : startRoute.acquisitionMode === 'self-fracture' ? '1/4 破溃自敲'
+          : startRoute.acquisitionMode === 'buy-influenced' ? '势力底解锁池词'
+            : startRoute.acquisitionMode === 'recombine-unpredictable' ? (sideTag ? '君锋镇重铸台' : '重铸台随机合装')
+              : startRoute.acquisitionMode === 'recombine-predictable' ? (sideTag ? '君锋镇重铸台' : '重铸台可预测定向')
+                : '白底起手',
+      sideTag || '',
+      finishPart.opportunisticBenchSpecs?.length
+        ? '动态工艺收尾'
+        : finishPart.benchSpecs?.length
+          ? '工艺台收尾'
+          : ''
+    ].filter(Boolean).join(' · ')
+
+    const finalPolicy = attachFinishToPoolPolicy(policy, finishPart, startRoute)
+    const assembled = aggregatePlanRiskAndShoppingList({
+      candidateId,
+      name: routeName,
+      summaryTag,
+      startRoute,
+      stages: stageList,
+      policy: finalPolicy,
+      includePolicy,
+      eldritchSolved,
+      priceMap,
+      priceSources,
+      dcRate,
+      datasetVersion,
+      priceTime,
+      phase: 'refined',
+      seed: seed + candidatesEvaluated * 131
+    })
+    if (assembled.valid) rawPlans.push(assembled)
+    else if (assembled.unpriced) allUnpriced.push(assembled)
+  }
+
+  const { routes: startRoutes, unpricedCandidates } = enumerateStartingRoutesForGoalSpec(
+    dataset,
+    base,
+    itemLevel,
+    requestInput,
+    goalSpec,
+    priceMap,
+    hasActiveEldritch
+  )
+  allUnpriced.push(...unpricedCandidates)
+
+  const supportsBench = baseSupportsBenchCrafts(base)
+
+  for (const startRoute of startRoutes) {
+    checkAborted(signal)
+    const projGoal = startRoute.projectedGoalSpec
+    if (!projGoal) continue
+
+    // Separate required Aspect if present
+    const aspectSpec = (projGoal.requiredSpecs || []).find((s) => s.isAspect) || null
+    const baseReqOpenS = aspectSpec ? 1 : 0
+    const nonAspectGoal = aspectSpec
+      ? {
+          ...projGoal,
+          requiredSpecs: projGoal.requiredSpecs.filter((s) => s !== aspectSpec),
+          allSpecs: getGoalSpecAllSpecs({ requiredSpecs: projGoal.requiredSpecs.filter((s) => s !== aspectSpec), pools: projGoal.pools }),
+          sideRequiredSlots: computeGoalSpecSideRequiredSlots(projGoal.requiredSpecs.filter((s) => s !== aspectSpec), projGoal.pools)
+        }
+      : projGoal
+
+    const aspectFinish = aspectSpec
+      ? buildFinishStage({ benchSpecs: [], aspectSpec, usesMultimod: false }, base, priceMap)
+      : null
+    if (aspectFinish && !aspectFinish.valid) continue
+
+    // Reduce by fractured / pre-satisfied affixes (if pool spec was fractured -> pool shrinks from N选K to N-1选K-1!)
+    const preReduced = reduceGoalSpecByAffixes(nonAspectGoal, startRoute.preSatisfiedSpecs || [], dataset)
+    if (!preReduced.feasible || !preReduced.remainingGoalSpec) continue
+    const remGoalFull = preReduced.remainingGoalSpec
+    const remAllSpecs = getGoalSpecAllSpecs(remGoalFull)
+    const remNeedP = remGoalFull.sideRequiredSlots?.prefix || 0
+    const remNeedS = remGoalFull.sideRequiredSlots?.suffix || 0
+
+    // Collect bench-craftable candidates for dynamic bench ("缺什么补什么") & fixed 1-bench partition
+    const oppBenchAll = supportsBench
+      ? remAllSpecs.filter((s) => Boolean(s.qualifyingBenchOption?.pricedValid))
+      : []
+
+    // Build finish modes for this startRoute:
+    // Mode 0: Pure roll (no bench)
+    // Mode 1: Dynamic opportunistic bench (roll full remGoalFull, bench-craft cheapest missing if shortfall === 1!)
+    // Mode 2: Fixed 1-bench partition (pre-assign cheapest bench-craftable spec from a required or pool -> shrinks pool K-1!)
+    const finishModes = [
+      {
+        id: 'finish:none',
+        mode: 'none',
+        rollGoal: remGoalFull,
+        benchSpecs: [],
+        opportunisticBenchSpecs: [],
+        aspectSpec,
+        usesMultimod: false,
+        reqOpenP: 0,
+        reqOpenS: baseReqOpenS,
+        finishStage: aspectFinish
+      }
+    ]
+
+    if (supportsBench && oppBenchAll.length > 0 && (remNeedP + remNeedS >= 2)) {
+      finishModes.push({
+        id: 'finish:opp-pool',
+        mode: 'opportunistic',
+        rollGoal: remGoalFull,
+        benchSpecs: [],
+        opportunisticBenchSpecs: oppBenchAll,
+        aspectSpec,
+        usesMultimod: false,
+        reqOpenP: 0,
+        reqOpenS: baseReqOpenS,
+        finishStage: null
+      })
+    }
+
+    if (supportsBench && oppBenchAll.length > 0) {
+      // Pick up to 2 best fixed-bench candidates (cheapest per side from required or pool!)
+      const fixedBenchPicks = []
+      for (const side of ['prefix', 'suffix']) {
+        const sideCands = oppBenchAll
+          .filter((s) => s.affixType === side)
+          .sort((a, b) => (a.qualifyingBenchOption.chaosCost ?? Infinity) - (b.qualifyingBenchOption.chaosCost ?? Infinity))
+        if (sideCands[0]) fixedBenchPicks.push(sideCands[0])
+      }
+      for (const bSpec of fixedBenchPicks) {
+        const redBench = reduceGoalSpecByAffixes(remGoalFull, [bSpec], dataset)
+        if (!redBench.feasible || !redBench.remainingGoalSpec) continue
+        const fReqP = bSpec.affixType === 'prefix' ? 1 : 0
+        const fReqS = (bSpec.affixType === 'suffix' ? 1 : 0) + baseReqOpenS
+        const fPart = {
+          id: `finish:bench1:${bSpec.goalId}`,
+          benchSpecs: [bSpec],
+          opportunisticBenchSpecs: [],
+          aspectSpec,
+          usesMultimod: false,
+          goalSpec: nonAspectGoal
+        }
+        const fStage = buildFinishStage(fPart, base, priceMap)
+        if (!fStage || !fStage.valid) continue
+        finishModes.push({
+          id: fPart.id,
+          mode: 'fixed-bench',
+          rollGoal: redBench.remainingGoalSpec,
+          benchSpecs: [bSpec],
+          opportunisticBenchSpecs: [],
+          aspectSpec,
+          usesMultimod: false,
+          reqOpenP: fReqP,
+          reqOpenS: fReqS,
+          finishStage: fStage
+        })
+      }
+    }
+
+    for (const fm of finishModes) {
+      checkAborted(signal)
+      const rollGoal = fm.rollGoal
+      const rollAllSpecs = getGoalSpecAllSpecs(rollGoal)
+      const rollNeedP = rollGoal.sideRequiredSlots?.prefix || 0
+      const rollNeedS = rollGoal.sideRequiredSlots?.suffix || 0
+      const rollTotalNeed = rollNeedP + rollNeedS
+      const finishPart = {
+        id: fm.id,
+        benchSpecs: fm.benchSpecs,
+        opportunisticBenchSpecs: fm.opportunisticBenchSpecs,
+        aspectSpec: fm.aspectSpec,
+        usesMultimod: fm.usesMultimod,
+        goalSpec: nonAspectGoal
+      }
+
+      const wrapOppBenchStage = (st, oppSpecs) => {
+        const dynInfo = formatDynamicBenchPoolNoteCn(oppSpecs)
+        const rollOnlyChaos = Math.max(0, st.expectedChaos - (st.avgOppBenchChaos || 0))
+        const benchOnlyRes = st.avgOppBenchCosts || []
+        const rollOnlyRes = sumCosts([
+          st.totalResources,
+          benchOnlyRes.map((r) => ({ ...r, amount: -r.amount }))
+        ]).filter((r) => r.amount > 1e-9)
+        const rollStage = { ...st, expectedChaos: rollOnlyChaos, totalResources: rollOnlyRes }
+        const dynFinishStage = {
+          valid: true,
+          stageKind: 'finish',
+          title: '动态工艺台收尾（匹配池缺 1 补位）',
+          methodLabel: dynInfo.benchCandidateLabels.length > 1
+            ? `动态工艺补位（优先【${dynInfo.preferredLabel}】）`
+            : `工艺补位【${dynInfo.preferredLabel}】（自然出则省去）`,
+          actionSummary: dynInfo.note,
+          blockingTip: '自然摇出满额池词时直接完工 0 工艺费，绝不锁死槽位',
+          successCondition: '所有必选词与匹配池全部达标（自然直出或工艺补齐）',
+          failureFallback: '确定性工艺台收尾，100% 一次成功',
+          hitProbability: 1,
+          expectedAttempts: 1,
+          expectedChaos: st.avgOppBenchChaos || 0,
+          p50Chaos: st.avgOppBenchChaos || 0,
+          p90Chaos: st.avgOppBenchChaos || 0,
+          attemptCosts: benchOnlyRes,
+          totalResources: benchOnlyRes
+        }
+        return [rollStage, dynFinishStage, ...(aspectFinish ? [aspectFinish] : [])]
+      }
+
+      // ================================================================
+      // CHANNEL A: Joint Full-Item Roll (Exact DP / Wallenius Buckets!)
+      // ================================================================
+      const allowMagicStop = fm.mode === 'none' && !fm.finishStage && rollTotalNeed <= 2 && startRoute.variant.kind !== 'fractured'
+      const jointEval = generateExactRollStageCandidates({
+        dataset,
+        base,
+        itemLevel,
+        variant: startRoute.variant,
+        preSatisfiedSpecs: startRoute.preSatisfiedSpecs,
+        targetSpecs: rollAllSpecs,
+        goalSpec: rollGoal,
+        reqOpenP: fm.reqOpenP,
+        reqOpenS: fm.reqOpenS,
+        priceMap,
+        signal,
+        stageCache,
+        stageTitle: fm.mode === 'opportunistic' ? '全物品匹配池联合洗词（动态工艺收尾）' : '全物品匹配池联合洗词',
+        stageKind: 'first-side',
+        allowMagicStop,
+        benchSpecs: fm.benchSpecs,
+        opportunisticBenchSpecs: fm.opportunisticBenchSpecs,
+        topN: 6
+      })
+      allUnpriced.push(...jointEval.unpriced)
+      allUnreliable.push(...jointEval.unreliable)
+
+      for (const st of jointEval.validStages) {
+        if (!st && rollTotalNeed > 0) continue
+        const stages = fm.mode === 'opportunistic' && st
+          ? wrapOppBenchStage(st, fm.opportunisticBenchSpecs)
+          : [...(st ? [st] : []), ...(fm.finishStage ? [fm.finishStage] : [])]
+        pushPlan({
+          candidateId: `pool::${fm.id}::${startRoute.id}::joint::${st?.id || 'none'}`,
+          startRoute,
+          finishPart,
+          stages,
+          policy: st?.policy || null,
+          sideTag: fm.mode === 'opportunistic' ? '动态OR·缺什么补什么' : '动态OR直洗'
+        })
+      }
+
+      // ================================================================
+      // CHANNEL A-RECOMB: Recombinator (Unpredictable Dynamic OR + Predictable Top-K!)
+      // ================================================================
+      if (
+        startRoute.preSatisfiedSpecs.length === 0
+        && rollTotalNeed >= 2
+        && rollTotalNeed <= 3
+        && (startRoute.variant.kind === 'normal' || (startRoute.variant.kind === 'influenced' && (startRoute.variant.influences?.length || 0) === 1))
+      ) {
+        const recombStages = generateRecombinatorStageCandidates({
+          dataset,
+          base,
+          itemLevel,
+          variant: startRoute.variant,
+          targetSpecs: rollAllSpecs,
+          goalSpec: rollGoal,
+          reqOpenP: fm.reqOpenP,
+          reqOpenS: fm.reqOpenS,
+          opportunisticBenchSpecs: fm.opportunisticBenchSpecs,
+          priceMap,
+          baseCostOverrides: requestInput.baseCostOverrides || {},
+          displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+          stageTitle: '君锋镇重铸台匹配池合装',
+          stageKind: 'first-side',
+          stageCache,
+          topN: 3
+        })
+        for (const st of recombStages) {
+          const recombStartRoute = {
+            ...startRoute,
+            id: `var:recomb:${st.recombinatorMode}:${startRoute.id}`,
+            acquisitionMode: st.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+            label: `君锋镇重铸台（${startRoute.variant?.kind === 'influenced' && startRoute.variant.influences?.length === 1 ? `${INFLUENCE_LABELS[startRoute.variant.influences[0]] || ''}` : ''}${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+            baseCostChaos: 0,
+            stage0: null
+          }
+          const stages = fm.mode === 'opportunistic'
+            ? wrapOppBenchStage(st, fm.opportunisticBenchSpecs)
+            : [st, ...(fm.finishStage ? [fm.finishStage] : [])]
+          pushPlan({
+            candidateId: `pool::${fm.id}::${recombStartRoute.id}::${st.id}`,
+            startRoute: recombStartRoute,
+            finishPart,
+            stages,
+            policy: st.policy,
+            sideTag: st.recombinatorMode === 'predictable' ? '匹配池可预测优选' : '匹配池随机大池'
+          })
+        }
+      }
+
+      // ================================================================
+      // CHANNEL B-VEILED: Single-side Natural + Veiled Pool Unveil!
+      // ================================================================
+      if (fm.mode !== 'opportunistic' && ((rollNeedP > 0 && rollNeedS === 0) || (rollNeedS > 0 && rollNeedP === 0))) {
+        const vSide = rollNeedP > 0 ? 'prefix' : 'suffix'
+        const sidePoolWithVeil = (rollGoal.pools || []).find(
+          (p) => p.side === vSide && p.optionalMinCount >= 1 && (p.specs || []).some((s) => s.hasVeiledUnveil)
+        )
+        const reqVeiled = (rollGoal.requiredSpecs || []).find((s) => s.affixType === vSide && s.hasVeiledUnveil)
+        const veiledPoolSpecs = reqVeiled
+          ? [reqVeiled]
+          : (sidePoolWithVeil ? sidePoolWithVeil.specs.filter((s) => s.hasVeiledUnveil) : [])
+        if (veiledPoolSpecs.length > 0 && (startRoute.preSatisfiedSpecs || []).every((s) => s.affixType === vSide)) {
+          // Build natural prep goal by reducing 1 veiled slot from rollGoal
+          const natReq = reqVeiled
+            ? rollGoal.requiredSpecs.filter((s) => s !== reqVeiled)
+            : [...(rollGoal.requiredSpecs || [])]
+          const natPools = (rollGoal.pools || []).map((p) => {
+            if (!reqVeiled && p === sidePoolWithVeil) {
+              const nextK = Math.max(0, p.optionalMinCount - 1)
+              const veiledGids = new Set(veiledPoolSpecs.map((s) => s.groupId))
+              const natSpecsOnly = (p.specs || []).filter((s) => !veiledGids.has(s.groupId) && !s.isVeiledOnly)
+              return { ...p, optionalMinCount: nextK, specs: nextK > 0 ? natSpecsOnly : [] }
+            }
+            return p
+          })
+          const natGoal = {
+            requiredSpecs: natReq,
+            pools: natPools,
+            allSpecs: getGoalSpecAllSpecs({ requiredSpecs: natReq, pools: natPools }),
+            sideRequiredSlots: computeGoalSpecSideRequiredSlots(natReq, natPools),
+            isPoolMode: natPools.some((p) => p.optionalMinCount > 0 && p.specs.length > p.optionalMinCount)
+          }
+          const natFeasible = natPools.every((p) => p.optionalMinCount <= new Set((p.specs || []).map((s) => s.groupId)).size)
+          if (natFeasible) {
+            const svPoolChains = evaluateSameSideVeiledPoolChains({
+              dataset,
+              base,
+              itemLevel,
+              variant: startRoute.variant,
+              targetSide: vSide,
+              samePreSpecs: startRoute.preSatisfiedSpecs.filter((s) => s.affixType === vSide),
+              natGoalSpec: natGoal,
+              veiledTargets: veiledPoolSpecs,
+              reqOpenTargetAfter: vSide === 'prefix' ? fm.reqOpenP : fm.reqOpenS,
+              reqOpenOppAfter: vSide === 'prefix' ? fm.reqOpenS : fm.reqOpenP,
+              priceMap,
+              signal,
+              stageCache
+            })
+            for (const ch of svPoolChains) {
+              pushPlan({
+                candidateId: `pool::${fm.id}::${startRoute.id}::${ch.id}`,
+                startRoute,
+                finishPart,
+                stages: [...ch.stages, ...(fm.finishStage ? [fm.finishStage] : [])],
+                policy: ch.policy,
+                sideTag: '同侧匹配池隐匿'
+              })
+            }
+          }
+        }
+      }
+
+      // ================================================================
+      // CHANNEL C: Two-Side Staged Progression (Prefix-First vs Suffix-First!)
+      // Because prefix and suffix pools are strictly per-side, Stage 1 & Stage 2 are 100% decoupled!
+      // ================================================================
+      if (rollNeedP > 0 && rollNeedS > 0) {
+        for (const firstSide of ['prefix', 'suffix']) {
+          const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
+          const firstGoal = sliceGoalSpecBySide(rollGoal, firstSide)
+          const secondGoal = sliceGoalSpecBySide(rollGoal, secondSide)
+          const firstPre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === firstSide)
+          const secondPre = startRoute.preSatisfiedSpecs.filter((s) => s.affixType === secondSide)
+          const firstGoalAll = sliceGoalSpecBySide(nonAspectGoal, firstSide)
+          const firstSlotCount = (firstGoal.sideRequiredSlots?.[firstSide] || 0) + firstPre.length
+          const firstNonFracCount = (firstGoal.sideRequiredSlots?.[firstSide] || 0) + (startRoute.preSatisfiedAreFractured ? 0 : firstPre.length)
+
+          const secOppBench = fm.mode === 'opportunistic'
+            ? fm.opportunisticBenchSpecs.filter((s) => s.affixType === secondSide)
+            : []
+          if (fm.mode === 'opportunistic' && !secOppBench.length) continue
+
+          const finishOpenFirst = firstSide === 'prefix' ? fm.reqOpenP : fm.reqOpenS
+          const finishOpenSecond = secondSide === 'prefix' ? fm.reqOpenP : fm.reqOpenS
+          const needLockSlotOnSecond = !baseSupportsEldritch(base, startRoute.variant) && firstNonFracCount > 0
+          const s1ReqOpenSecond = needLockSlotOnSecond ? 1 : 0
+
+          const s1Eval = generateExactRollStageCandidates({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            preSatisfiedSpecs: startRoute.preSatisfiedSpecs,
+            targetSpecs: getGoalSpecAllSpecs(firstGoal),
+            goalSpec: firstGoal,
+            reqOpenP: firstSide === 'prefix' ? finishOpenFirst : s1ReqOpenSecond,
+            reqOpenS: firstSide === 'suffix' ? finishOpenFirst : s1ReqOpenSecond,
+            priceMap,
+            signal,
+            stageCache,
+            stageTitle: `第一侧（${firstSide === 'prefix' ? '前缀' : '后缀'}）匹配池成型`,
+            stageKind: 'first-side',
+            topN: 3
+          })
+
+          const s1Chains = s1Eval.validStages.filter(Boolean).map((st) => ({
+            id: st.id,
+            stages: [st],
+            expectedChaos: st.expectedChaos,
+            totalResources: st.totalResources,
+            hitSlotDist: st.hitSlotDist,
+            isExactCleanSide: Boolean(st.isExactCleanSide),
+            policy: st.policy,
+            recombinatorMode: null
+          }))
+
+          // Also allow Recombinator for Stage 1 when firstSide needs 2 or 3 slots!
+          const firstNeedOnly = firstGoal.sideRequiredSlots?.[firstSide] || 0
+          if (
+            startRoute.preSatisfiedSpecs.length === 0
+            && firstNeedOnly >= 2
+            && firstNeedOnly <= 3
+            && (startRoute.variant.kind === 'normal' || (startRoute.variant.kind === 'influenced' && (startRoute.variant.influences?.length || 0) === 1))
+          ) {
+            const recombS1 = generateRecombinatorStageCandidates({
+              dataset,
+              base,
+              itemLevel,
+              variant: startRoute.variant,
+              targetSpecs: getGoalSpecAllSpecs(firstGoal),
+              goalSpec: firstGoal,
+              reqOpenP: firstSide === 'prefix' ? finishOpenFirst : s1ReqOpenSecond,
+              reqOpenS: firstSide === 'suffix' ? finishOpenFirst : s1ReqOpenSecond,
+              priceMap,
+              baseCostOverrides: requestInput.baseCostOverrides || {},
+              displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+              stageTitle: `第一侧（${firstSide === 'prefix' ? '前缀' : '后缀'}）重铸台匹配池成型`,
+              stageKind: 'first-side',
+              stageCache,
+              topN: 2
+            })
+            for (const st of recombS1) {
+              s1Chains.push({
+                id: st.id,
+                stages: [st],
+                expectedChaos: st.expectedChaos,
+                totalResources: st.totalResources,
+                hitSlotDist: st.hitSlotDist,
+                isExactCleanSide: Boolean(st.isExactCleanSide),
+                policy: st.policy,
+                recombinatorMode: st.recombinatorMode
+              })
+            }
+          }
+
+          s1Chains.sort((a, b) => a.expectedChaos - b.expectedChaos)
+          for (const s1Chain of s1Chains.slice(0, 3)) {
+            const syntheticS1 = {
+              ...s1Chain.stages[0],
+              id: s1Chain.id,
+              expectedChaos: s1Chain.expectedChaos,
+              totalResources: s1Chain.totalResources,
+              hitSlotDist: s1Chain.hitSlotDist,
+              isExactCleanSide: s1Chain.isExactCleanSide,
+              policy: s1Chain.policy
+            }
+            const s2Combos = evaluateTwoSideStagedCombinations({
+              dataset,
+              base,
+              itemLevel,
+              variant: startRoute.variant,
+              firstSide,
+              firstSideAllSpecs: [...firstPre, ...getGoalSpecAllSpecs(firstGoal)],
+              firstSideGoalSpec: hasActiveOptionalPools(firstGoalAll) ? firstGoalAll : null,
+              firstSideNonFracCount: firstNonFracCount,
+              secondSidePreSpecs: startRoute.preSatisfiedAreFractured ? secondPre : [],
+              secondSideRem: getGoalSpecAllSpecs(secondGoal),
+              secondSideGoalSpec: hasActiveOptionalPools(secondGoal) ? secondGoal : null,
+              reqOpenSecondAfter: finishOpenSecond,
+              reqOpenFirstAfter: finishOpenFirst,
+              benchSpecs: fm.benchSpecs,
+              opportunisticBenchSpecs: secOppBench,
+              s1Stage: syntheticS1,
+              priceMap,
+              signal,
+              stageCache
+            })
+            allUnpriced.push(...s2Combos.unpriced)
+            allUnreliable.push(...s2Combos.unreliable)
+
+            for (let cIdx = 0; cIdx < s2Combos.combinations.length; cIdx += 1) {
+              const combo = s2Combos.combinations[cIdx]
+              const effRoute = s1Chain.recombinatorMode
+                ? {
+                    ...startRoute,
+                    id: `var:recomb:${s1Chain.recombinatorMode}:${startRoute.id}`,
+                    acquisitionMode: s1Chain.recombinatorMode === 'predictable' ? 'recombine-predictable' : 'recombine-unpredictable',
+                    label: `君锋镇重铸台（${translateBaseNameToCn(base, requestInput?.displayOverrides || options?.displayOverrides)} 多胚子合装）`,
+                    baseCostChaos: 0,
+                    stage0: null
+                  }
+                : startRoute
+              let stagesOut
+              if (fm.mode === 'opportunistic') {
+                const s2Raw = combo.stages[combo.stages.length - 1]
+                const wrappedS2 = wrapOppBenchStage(s2Raw, secOppBench)
+                stagesOut = [...combo.stages.slice(0, -1), ...wrappedS2]
+              } else {
+                stagesOut = [...combo.stages, ...(fm.finishStage ? [fm.finishStage] : [])]
+              }
+              pushPlan({
+                candidateId: `pool::${fm.id}::${effRoute.id}::${firstSide}::${s1Chain.id}::c${cIdx}`,
+                startRoute: effRoute,
+                finishPart: { ...finishPart, opportunisticBenchSpecs: secOppBench },
+                stages: stagesOut,
+                policy: combo.policy,
+                sideTag: `${firstSide === 'prefix' ? '先做前缀' : '先做后缀'}${fm.mode === 'opportunistic' ? ' · 动态工艺' : ''}`
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  rawPlans.sort((a, b) => a.expectedChaos - b.expectedChaos)
+  const deduped = []
+  const seenIds = new Set()
+  const seenSigs = new Set()
+  for (const p of rawPlans) {
+    if (seenIds.has(p.candidateId)) continue
+    seenIds.add(p.candidateId)
+    const sig = `${p.startingVariant?.acquisitionMode}:${(p.startingVariant?.influences || []).join('+')}:${p.name}:${Math.round(p.expectedChaos)}`
+    if (seenSigs.has(sig)) continue
+    seenSigs.add(sig)
+    deduped.push(p)
+  }
+
+  const selected = []
+  const usedFamilies = new Set()
+  for (const p of deduped) {
+    if (selected.length >= 5) break
+    const famKey = `${p.startingVariant?.acquisitionMode}:${(p.startingVariant?.influences || []).join('+')}:${p.stages[0]?.methodLabel?.slice(0, 12)}`
+    if (!usedFamilies.has(famKey)) {
+      usedFamilies.add(famKey)
+      selected.push(p)
+    }
+  }
+  for (const p of deduped) {
+    if (selected.length >= 5) break
+    if (!selected.includes(p)) selected.push(p)
+  }
+  selected.sort((a, b) => a.expectedChaos - b.expectedChaos)
+
+  const rankedPlans = selected.map((plan, index) => ({
+    ...plan,
+    rank: index + 1
+  }))
+
+  const uniqUnpriced = [...new Map(allUnpriced.map((u) => [u.candidateId, u])).values()]
+  const uniqUnreliable = [...new Map(allUnreliable.map((u) => [u.candidateId, u])).values()]
+  const goalSummary = formatPoolTargetSummaryCn(goalSpec)
+
+  const quickPayload = {
+    valid: true,
+    phase: 'quick',
+    mode: 'finished-item',
+    isPoolMode: true,
+    poolSummary: goalSummary.poolSummary,
+    datasetVersion,
+    priceTime,
+    dcRate,
+    candidatesEvaluated,
+    plans: rankedPlans.map((p) => ({ ...p, phase: 'quick' })),
+    unpriced: uniqUnpriced,
+    unreliable: uniqUnreliable
+  }
+  options.onResult?.(quickPayload)
+
+  const finalPayload = {
+    valid: true,
+    phase: 'refined',
+    mode: 'finished-item',
+    isPoolMode: true,
+    poolSummary: goalSummary.poolSummary,
+    datasetVersion,
+    priceTime,
+    dcRate,
+    candidatesEvaluated,
+    plans: rankedPlans,
+    unpriced: uniqUnpriced,
+    unreliable: uniqUnreliable
+  }
+  options.onResult?.(finalPayload)
+  return finalPayload
+}
+
+/**
+ * Same-side natural pool + multi-target veiled pool unveil chain (e.g. prep 1-2 natural pool mods -> lock -> Veiled Chaos + optimal bench block -> 3-choice unveil matching ANY veiled pool mod!).
+ */
+function evaluateSameSideVeiledPoolChains({
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  targetSide,
+  samePreSpecs = [],
+  natGoalSpec,
+  veiledTargets = [],
+  reqOpenTargetAfter = 0,
+  reqOpenOppAfter = 0,
+  priceMap,
+  signal,
+  stageCache
+}) {
+  if (!veiledTargets.length) return []
+  const oppSide = targetSide === 'prefix' ? 'suffix' : 'prefix'
+  const targetLabel = targetSide === 'prefix' ? '前缀' : '后缀'
+  const maxTarget = base.maxAffixes[targetSide]
+  const maxOpp = base.maxAffixes[oppSide]
+  const kNatRem = natGoalSpec?.sideRequiredSlots?.[targetSide] || 0
+  const kNat = samePreSpecs.length + kNatRem
+  if (kNat + 1 + reqOpenTargetAfter > maxTarget) return []
+
+  const vcPrice = resolveUnitChaos('currency:veiled-chaos-orb', '加密混沌石', priceMap)
+  if (!vcPrice.valid) return []
+
+  let lockMetaId = null
+  let lockKind = 'none'
+  let lockLabel = '无需锁词'
+  let lockCosts = []
+  if (kNat > 0) {
+    if (kNatRem === 0) {
+      lockKind = 'fractured-only'
+      lockLabel = '破裂词缀自带免疫保护（0 锁费）'
+    } else {
+      if (!baseSupportsBenchCrafts(base)) return []
+      lockKind = 'bench-lock'
+      if (kNat <= 1) {
+        lockMetaId = targetSide === 'prefix' ? 'lock-1-prefix' : 'lock-1-suffix'
+        lockLabel = targetSide === 'prefix' ? '1 个前缀不能改变 (1D)' : '1 个后缀不能改变 (1D)'
+      } else if (kNat === 2) {
+        lockMetaId = targetSide === 'prefix' ? 'lock-2-prefixes' : 'lock-2-suffixes'
+        lockLabel = targetSide === 'prefix' ? '2 个前缀不能改变 (2D)' : '2 个后缀不能改变 (2D)'
+      } else {
+        return []
+      }
+      lockCosts = resolve330MetaCraftCost(lockMetaId, base)
+      if (!priceCostList(lockCosts, priceMap).valid) return []
+    }
+  }
+
+  const stateWithVeil = createBaseState(variant, dataset)
+  stateWithVeil.rarity = 'rare'
+  for (const sp of samePreSpecs) {
+    stateWithVeil[targetSide === 'prefix' ? 'prefixes' : 'suffixes'].push(makeSyntheticAffixFromSpec(sp, { fractured: true }))
+  }
+  stateWithVeil[targetSide === 'prefix' ? 'prefixes' : 'suffixes'].push({
+    goalId: `veiled-pending:${targetSide}`,
+    modifierId: `veiled-pending:${targetSide}`,
+    tierId: `veiled-pending:${targetSide}`,
+    groupId: `veiled-pending:${targetSide}`,
+    affixType: targetSide,
+    source: 'veiled-pending',
+    veiled: true
+  })
+  const unveilOpt = findOptimalBenchBlockForUnveil(
+    dataset,
+    base,
+    itemLevel,
+    variant,
+    stateWithVeil,
+    targetSide,
+    veiledTargets,
+    priceMap
+  )
+  if (!(unveilOpt.unblockedProbability > 0) && !(unveilOpt.probability > 0)) return []
+
+  const sources = ['natural', ...(variant?.influences ?? [])]
+  const emptyPool = eligibleModifierTiers(dataset, base, itemLevel, variant, { prefixes: [], suffixes: [] }, { sources })
+  const targetPoolW = emptyPool.filter((e) => e.modifier.affixType === targetSide).reduce((s, e) => s + e.weight, 0)
+  const oppPoolW = emptyPool.filter((e) => e.modifier.affixType === oppSide).reduce((s, e) => s + e.weight, 0)
+  const pExtraTarget = (targetPoolW + oppPoolW) > 0 ? targetPoolW / (targetPoolW + oppPoolW) : 0.5
+  const countDist = rareAffixCountDistribution(base.maxAffixes.prefix + base.maxAffixes.suffix)
+
+  const expandDist = (initT, initO) => {
+    const out = new Map()
+    for (const { count: targetTotal, prob: cProb } of countDist) {
+      let dp = new Map([[`${initT}:${initO}`, 1]])
+      for (let step = initT + initO; step < targetTotal; step += 1) {
+        const next = new Map()
+        for (const [key, p] of dp) {
+          const [cT, cO] = key.split(':').map(Number)
+          const canT = cT < maxTarget
+          const canO = cO < maxOpp
+          if (!canT && !canO) next.set(key, (next.get(key) || 0) + p)
+          else if (canT && !canO) next.set(`${cT + 1}:${cO}`, (next.get(`${cT + 1}:${cO}`) || 0) + p)
+          else if (!canT && canO) next.set(`${cT}:${cO + 1}`, (next.get(`${cT}:${cO + 1}`) || 0) + p)
+          else {
+            next.set(`${cT + 1}:${cO}`, (next.get(`${cT + 1}:${cO}`) || 0) + p * pExtraTarget)
+            next.set(`${cT}:${cO + 1}`, (next.get(`${cT}:${cO + 1}`) || 0) + p * (1 - pExtraTarget))
+          }
+        }
+        dp = next
+      }
+      for (const [key, p] of dp) out.set(key, (out.get(key) || 0) + cProb * p)
+    }
+    return out
+  }
+
+  const distOnTarget = expandDist(kNat + 1, 0)
+  const distOnOpp = expandDist(kNat, 1)
+  const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
+  const alchP = resolveUnitChaos('currency:alchemy', '点金石', priceMap)
+  const supportsEld = baseSupportsEldritch(base, variant)
+  const eldAnnulP = supportsEld ? resolveUnitChaos('currency:eldritch-annulment', '古灵无效石', priceMap) : { valid: false }
+  const oppDomOrb = oppSide === 'prefix'
+    ? { id: 'currency:lesser-eldritch-ember', name: '次级古灵余烬' }
+    : { id: 'currency:lesser-eldritch-ichor', name: '次级古灵溶液' }
+  const oppDomP = supportsEld ? resolveUnitChaos(oppDomOrb.id, oppDomOrb.name, priceMap) : { valid: false }
+  const canUseEldOppUnbrick = Boolean(supportsEld && eldAnnulP.valid && oppDomP.valid)
+
+  const prepStages = []
+  if (kNatRem === 0) {
+    prepStages.push(null)
+  } else {
+    const prepReqOpenT = maxTarget - kNat
+    const prepReqOpenO = kNatRem > 0 ? 1 : 0
+    const prepEval = generateExactRollStageCandidates({
+      dataset,
+      base,
+      itemLevel,
+      variant,
+      preSatisfiedSpecs: samePreSpecs,
+      targetSpecs: getGoalSpecAllSpecs(natGoalSpec),
+      goalSpec: hasActiveOptionalPools(natGoalSpec) ? natGoalSpec : null,
+      reqOpenP: targetSide === 'prefix' ? prepReqOpenT : prepReqOpenO,
+      reqOpenS: targetSide === 'suffix' ? prepReqOpenT : prepReqOpenO,
+      priceMap,
+      signal,
+      stageCache,
+      stageTitle: `第一侧（${targetLabel}）自然池前置成型`,
+      stageKind: 'first-side',
+      topN: 2
+    })
+    for (const st of prepEval.validStages) if (st) prepStages.push(st)
+  }
+
+  const veiledNames = veiledTargets.map((s) => s.name).join(' / ')
+  const chains = []
+  for (const prepStage of prepStages) {
+    const step1Chaos = prepStage ? prepStage.expectedChaos : 0
+    const step1Res = prepStage ? prepStage.totalResources : []
+    let pSuccess = 0
+    let pRestart = 0
+    let pBlockApplied = 0
+    let expOppEldAnnul = 0
+    let expOppDomOrbs = 0
+
+    for (const [key, rawProb] of distOnTarget.entries()) {
+      const [cT, cO] = key.split(':').map(Number)
+      const pBranch = 0.5 * rawProb
+      const canBlock = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
+      const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
+      if (canBlock) pBlockApplied += pBranch
+      const pHit = pBranch * pUnveil
+      const pMiss = pBranch * (1 - pUnveil)
+      if ((maxTarget - cT) >= reqOpenTargetAfter && (maxOpp - cO) >= reqOpenOppAfter) {
+        pSuccess += pHit
+      } else if ((maxTarget - cT) >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && canUseEldOppUnbrick) {
+        pSuccess += pHit
+        expOppEldAnnul += pHit
+        expOppDomOrbs += pHit
+      } else if (kNatRem > 0) {
+        pRestart += pHit
+      }
+      if (kNatRem > 0) pRestart += pMiss
+    }
+
+    for (const [key, rawProb] of distOnOpp.entries()) {
+      const [cT, cO] = key.split(':').map(Number)
+      const pBranch = 0.5 * rawProb
+      if (kNatRem === 0) continue
+      if (cT > kNat) {
+        pRestart += pBranch
+      } else if (cO >= maxOpp) {
+        if (canUseEldOppUnbrick) {
+          expOppEldAnnul += pBranch
+          expOppDomOrbs += pBranch
+        } else {
+          pRestart += pBranch
+        }
+      }
+    }
+
+    if (!(pSuccess > 1e-6)) continue
+    const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
+    const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+    const perRoundRes = sumCosts([
+      lockCosts,
+      [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
+      pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
+      pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : [],
+      expOppEldAnnul > 0 ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul }] : [],
+      expOppDomOrbs > 0 ? [{ resourceId: oppDomOrb.id, resourceName: oppDomOrb.name, amount: expOppDomOrbs }] : []
+    ])
+    const pricedRound = priceCostList(perRoundRes, priceMap)
+    if (!pricedRound.valid) continue
+
+    const expectedRounds = 1 / pSuccess
+    const multStep1 = 1 + (pRestart / pSuccess)
+    const initAlchRes = (!prepStage && variant.kind !== 'fractured' && alchP.valid)
+      ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }]
+      : []
+    const veiledStageRes = sumCosts([initAlchRes, scaleCosts(perRoundRes, expectedRounds)])
+    const pricedVeiled = priceCostList(veiledStageRes, priceMap)
+    if (!pricedVeiled.valid) continue
+
+    const scaledPrep = prepStage
+      ? {
+          ...prepStage,
+          expectedAttempts: prepStage.expectedAttempts * multStep1,
+          expectedChaos: step1Chaos * multStep1,
+          totalResources: scaleCosts(step1Res, multStep1)
+        }
+      : null
+    const veiledStage = {
+      valid: true,
+      stageKind: 'first-side',
+      title: `同侧（${targetLabel}）匹配池多目标隐匿揭露`,
+      methodLabel: `${kNat > 0 && lockKind === 'bench-lock' ? `${lockLabel} → ` : ''}加密混沌石${pBlockApplied > 0 ? ' → 工艺阻塞揭露' : '多目标三选一揭露'}`,
+      actionSummary: `${kNat > 0 && lockKind === 'bench-lock' ? `附魔【${lockLabel}】保护前置自然词缀后` : ''}点【加密混沌石】${pBlockApplied > 0 && unveilOpt.blockCraft ? `，有空位时工艺【${unveilOpt.blockCraft.text}】挡词后` : ''}三选一揭露，任中【${veiledNames}】其一即停（综合单轮命中率 ${(pSuccess * 100).toFixed(1)}%）`,
+      blockingTip: unveilOpt.blockingTip || '挡词工艺已自动避开匹配池内全部隐匿候选词缀组',
+      successCondition: `三选一揭露任中【${veiledNames}】其一即停`,
+      failureFallback: kNatRem === 0 ? '未命中继续点加密混沌石' : '未污染自然词时续锁重敲，污染则回退重做前置',
+      hitProbability: pSuccess,
+      expectedAttempts: expectedRounds,
+      expectedChaos: pricedVeiled.totalChaos,
+      p50Chaos: geometricQuantileAttempts(pSuccess, 0.5) * pricedRound.totalChaos,
+      p90Chaos: geometricQuantileAttempts(pSuccess, 0.9) * pricedRound.totalChaos,
+      attemptCosts: perRoundRes,
+      totalResources: veiledStageRes
+    }
+    chains.push({
+      id: `sv-pool:${targetSide}:${prepStage?.id || 'direct'}`,
+      totalChaos: step1Chaos * multStep1 + pricedVeiled.totalChaos,
+      stages: scaledPrep ? [scaledPrep, veiledStage] : [veiledStage],
+      policy: {
+        kind: 'same-side-veiled',
+        targetSide,
+        natTargets: [...samePreSpecs, ...(natGoalSpec?.requiredSpecs || [])],
+        ...(hasActiveOptionalPools(natGoalSpec) ? { natGoalSpec } : {}),
+        veiledTarget: veiledTargets.length === 1 ? veiledTargets[0] : veiledTargets,
+        prepPolicy: prepStage?.policy || null,
+        lockKind,
+        lockMetaId,
+        blockCraft: unveilOpt.blockCraft,
+        reqOpenTargetAfter,
+        reqOpenOppAfter,
+        useEldritchOppUnbrick: canUseEldOppUnbrick,
+        useEldritchTargetRescue: false
+      }
+    })
+  }
+  chains.sort((a, b) => a.totalChaos - b.totalChaos)
+  return chains.slice(0, 2)
+}
+
+/**
  * Main Entry Point: Exact Multi-Channel Finished-Item Optimal Path Solver.
  */
 export async function optimizeFinishedEquipment(requestInput, dataset, priceMap = {}, options = {}) {
@@ -5022,16 +6574,90 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     errors.push({ code: 'item_level_below_base', message: `物品等级需在 ${base.requiredLevel}~100 之间` })
   }
 
-  const rawTargets = Array.isArray(requestInput.explicitTargets)
-    ? requestInput.explicitTargets
-    : (Array.isArray(requestInput.targets) ? requestInput.targets : [])
-  const activeRawTargets = rawTargets.filter((t) => t && t.enabled !== false)
-
   const eldritchTargets = requestInput.eldritchTargets || null
   const hasActiveEldritch = Boolean(
     (eldritchTargets?.exarch && eldritchTargets.exarch.enabled !== false && eldritchTargets.exarch.familyId)
     || (eldritchTargets?.eater && eldritchTargets.eater.enabled !== false && eldritchTargets.eater.familyId)
   )
+
+  // Match-Pool Mode Detection & Unified `normalizeGoalSpec` Entry!
+  const hasTargetPoolsPayload = Array.isArray(requestInput.targetPools) && requestInput.targetPools.length > 0
+  if (hasTargetPoolsPayload) {
+    const normalized = normalizeGoalSpec(requestInput, dataset, { base, itemLevel, priceMap, hasActiveEldritch })
+    const allErrors = [...errors, ...(normalized.errors || [])]
+    const datasetVersion = dataset?.manifest?.patch || '3.30.0'
+    const priceTime = options.priceTime || 'unknown'
+    const dcRate = Number(options.dcRate) > 0
+      ? Number(options.dcRate)
+      : (resolveUnitChaos('currency:divine', '神圣石', priceMap).unitChaos || null)
+    if (allErrors.length) {
+      return {
+        valid: false,
+        errors: allErrors,
+        phase: 'validation',
+        mode: 'finished-item',
+        datasetVersion,
+        priceTime,
+        dcRate,
+        candidatesEvaluated: 0,
+        plans: [],
+        unpriced: [],
+        unreliable: []
+      }
+    }
+    if (hasActiveOptionalPools(normalized.goalSpec)) {
+      const seed = Number(options.seed) || 2026330
+      const eldritchSolved = solveEldritchImplicits(dataset, base, itemLevel, eldritchTargets, priceMap, seed + 77)
+      if (eldritchSolved.active && !eldritchSolved.valid) {
+        if (eldritchSolved.unpriced) {
+          return {
+            valid: true,
+            phase: 'refined',
+            mode: 'finished-item',
+            datasetVersion,
+            priceTime,
+            dcRate,
+            candidatesEvaluated: 1,
+            plans: [],
+            unpriced: [{ candidateId: 'eldritch-only', name: '防具古灵隐式求解', missingPrices: eldritchSolved.missingPrices || [] }],
+            unreliable: []
+          }
+        }
+        return {
+          valid: false,
+          errors: [{ code: 'eldritch_invalid', message: eldritchSolved.error || '古灵隐式目标不合法' }],
+          phase: 'validation',
+          mode: 'finished-item',
+          datasetVersion,
+          priceTime,
+          dcRate,
+          candidatesEvaluated: 0,
+          plans: [],
+          unpriced: [],
+          unreliable: []
+        }
+      }
+      return optimizeFinishedEquipmentMatchPool({
+        requestInput,
+        dataset,
+        base,
+        itemLevel,
+        goalSpec: normalized.goalSpec,
+        priceMap,
+        options,
+        eldritchSolved,
+        hasActiveEldritch,
+        datasetVersion,
+        priceTime,
+        dcRate
+      })
+    }
+  }
+
+  const rawTargets = Array.isArray(requestInput.explicitTargets)
+    ? requestInput.explicitTargets
+    : (Array.isArray(requestInput.targets) ? requestInput.targets : [])
+  const activeRawTargets = rawTargets.filter((t) => t && t.enabled !== false)
 
   if (!activeRawTargets.length && !hasActiveEldritch) {
     errors.push({ code: 'targets_empty', message: '请至少勾选一条显式目标词缀或古灵基底隐式' })

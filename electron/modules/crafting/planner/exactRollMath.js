@@ -39,6 +39,17 @@ import {
   solveOptimalAnnulmentRescue,
   sumCosts
 } from './stageEvaluators.js'
+import {
+  EXACT_DP_CROSS_SIDE_LIMIT,
+  EXACT_DP_SINGLE_SIDE_LIMIT,
+  hasActiveOptionalPools,
+  reduceGoalSpecByAffixes
+} from './goalSpec.js'
+
+const encodeStateKey = (mask, s, p) => mask * 64 + s * 8 + p
+const decodeP = (key) => key % 8
+const decodeS = (key) => Math.floor(key / 8) % 8
+const decodeMask = (key) => Math.floor(key / 64)
 
 /**
  * Checks whether a base item supports Crafting Bench explicit/meta modifiers.
@@ -360,6 +371,7 @@ export function computeExactRareRollDistribution({
   maxS = 3,
   mainPool = [],
   targetSpecs = [],
+  goalSpec = null,
   guaranteedAffix = null,
   tagPool = null,
   reqOpenP = 0,
@@ -368,6 +380,23 @@ export function computeExactRareRollDistribution({
   benchSpecs = [],
   opportunisticBenchSpecs = []
 }) {
+  if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+    return computeExactPoolRareRollDistribution({
+      basePrefixes,
+      baseSuffixes,
+      maxP,
+      maxS,
+      mainPool,
+      goalSpec,
+      guaranteedAffix,
+      tagPool,
+      reqOpenP,
+      reqOpenS,
+      resSwapPlan,
+      benchSpecs,
+      opportunisticBenchSpecs
+    })
+  }
   const initP = basePrefixes.length + (guaranteedAffix?.affixType === 'prefix' ? 1 : 0)
   const initS = baseSuffixes.length + (guaranteedAffix?.affixType === 'suffix' ? 1 : 0)
   if (initP > maxP || initS > maxS) {
@@ -521,9 +550,9 @@ export function computeExactRareRollDistribution({
     }
 
     for (const [key, prob] of distMap) {
-      const p = key & 7
-      const s = (key >> 3) & 7
-      const mask = key >> 6
+      const p = decodeP(key)
+      const s = decodeS(key)
+      const mask = decodeMask(key)
       const canP = p < maxP
       const canS = s < maxS
       if (!canP && !canS) {
@@ -584,10 +613,10 @@ export function computeExactRareRollDistribution({
 
       // 1) Pure non-target junk transitions
       if (canP && remJunkP > 0) {
-        addProb(((mask << 6) | (s << 3) | (p + 1)), prob * (remJunkP / totalRemW))
+        addProb(encodeStateKey(mask, s, p + 1), prob * (remJunkP / totalRemW))
       }
       if (canS && remJunkS > 0) {
-        addProb(((mask << 6) | ((s + 1) << 3) | p), prob * (remJunkS / totalRemW))
+        addProb(encodeStateKey(mask, s + 1, p), prob * (remJunkS / totalRemW))
       }
 
       // 2) Target-group transitions
@@ -605,11 +634,11 @@ export function computeExactRareRollDistribution({
           const missW = Math.max(0, tm.totalGroupW - hitW)
           if (hitW > 0) {
             const nextMask = setDigit(mask, i, 1)
-            addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (hitW / totalRemW))
+            addProb(encodeStateKey(nextMask, nextS, nextP), prob * (hitW / totalRemW))
           }
           if (missW > 0) {
             const nextMask = setDigit(mask, i, 2)
-            addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (missW / totalRemW))
+            addProb(encodeStateKey(nextMask, nextS, nextP), prob * (missW / totalRemW))
           }
           continue
         }
@@ -625,12 +654,12 @@ export function computeExactRareRollDistribution({
           const ownMissW = Math.max(0, tm.ownGroupW - ownHitW)
           if (ownHitW > 0) {
             const nextMask = setDigit(mask, i, 1 * 5 + sibCode)
-            addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (ownHitW / totalRemW))
+            addProb(encodeStateKey(nextMask, nextS, nextP), prob * (ownHitW / totalRemW))
           }
           if (ownMissW > 0) {
             // Low-tier own resistance permanently occupies target's ModGroup -> blocks ALL sibling conversions!
             const nextMask = setDigit(mask, i, 2 * 5 + sibCode)
-            addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (ownMissW / totalRemW))
+            addProb(encodeStateKey(nextMask, nextS, nextP), prob * (ownMissW / totalRemW))
           }
         }
 
@@ -645,17 +674,17 @@ export function computeExactRareRollDistribution({
               const curSibMissW = Math.max(0, curSibW - curSibHitW)
               if (curSibHitW > 0) {
                 const nextMask = setDigit(mask, i, 0 * 5 + SIB_ADD_HIT[sibCode])
-                addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (curSibHitW / totalRemW))
+                addProb(encodeStateKey(nextMask, nextS, nextP), prob * (curSibHitW / totalRemW))
               }
               if (curSibMissW > 0) {
                 const nextMask = setDigit(mask, i, 0 * 5 + SIB_ADD_MISS[sibCode])
-                addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (curSibMissW / totalRemW))
+                addProb(encodeStateKey(nextMask, nextS, nextP), prob * (curSibMissW / totalRemW))
               }
             } else {
               // Own already hit/burned, or already have a qualifying sibling: drawing another sibling only consumes a sibling slot
               const nextSibCode = SIB_ADD_MISS[sibCode]
               const nextMask = setDigit(mask, i, ownState * 5 + nextSibCode)
-              addProb(((nextMask << 6) | (nextS << 3) | nextP), prob * (curSibW / totalRemW))
+              addProb(encodeStateKey(nextMask, nextS, nextP), prob * (curSibW / totalRemW))
             }
           }
         }
@@ -666,7 +695,7 @@ export function computeExactRareRollDistribution({
 
   // Initial state before random draws
   let currentDist = new Map()
-  currentDist.set(((0 << 6) | (initS << 3) | initP), 1)
+  currentDist.set(encodeStateKey(0, initS, initP), 1)
 
   // If Harvest guaranteed tagPool exists, perform 1 guaranteed tag draw first
   let tagSwapHitDist = null
@@ -676,7 +705,7 @@ export function computeExactRareRollDistribution({
       tagSwapHitDist = new Map()
       const remDist = new Map()
       for (const [key, prob] of currentDist) {
-        const d = getDigit(key >> 6, pooledTargetIdx)
+        const d = getDigit(decodeMask(key), pooledTargetIdx)
         if (Math.floor(d / 5) === 0 && SIB_HIT[d % 5] === 1) tagSwapHitDist.set(key, prob)
         else remDist.set(key, prob)
       }
@@ -786,9 +815,9 @@ export function computeExactRareRollDistribution({
   const benchFinishWeightByIdx = new Map()
 
   for (const [key, prob] of finalDist) {
-    const p = key & 7
-    const s = (key >> 3) & 7
-    const mask = key >> 6
+    const p = decodeP(key)
+    const s = decodeS(key)
+    const mask = decodeMask(key)
 
     const goal = evalMaskGoal(mask)
     if (!goal.ok) {
@@ -867,7 +896,7 @@ export function computeExactRareRollDistribution({
     let pHitSwapAll = 0
     let pHitSwapFromTag = 0
     for (const [key, prob] of finalDist) {
-      const mask = key >> 6
+      const mask = decodeMask(key)
       if (!isAllHit(mask)) continue
       pHitAllRaw += prob
       const d = getDigit(mask, pooledTargetIdx)
@@ -877,7 +906,7 @@ export function computeExactRareRollDistribution({
     }
     if (finalTagSwapHitDist) {
       for (const [key, prob] of finalTagSwapHitDist) {
-        const mask = key >> 6
+        const mask = decodeMask(key)
         if (!isAllHit(mask)) continue
         const d = getDigit(mask, pooledTargetIdx)
         if (Math.floor(d / 5) === 0 && SIB_HIT[d % 5] === 1) {
@@ -930,14 +959,1285 @@ export function computeExactRareRollDistribution({
 }
 
 /**
- * Exact analytical evaluation for Alteration + Augmentation (1-mod or cross-side 2-mod magic roll).
+ * Computes exact (u=0,1,2) and Wallenius exponential-tilted (u>=3) remaining total & hit weights
+ * for a bucket of ModGroups drawn without replacement with size-biased probabilities P(i) = W_i / sum(W).
+ */
+function computeWalleniusBucketTables(items = [], maxDraws = 6) {
+  const valid = items.filter((x) => Number(x.totalW) > 0)
+  const m = valid.length
+  if (m === 0) return { remTotalW: [0], remHitW: [0], size: 0 }
+
+  const maxU = Math.min(m, Math.max(1, maxDraws))
+  const weights = valid.map((x) => Number(x.totalW))
+  const hits = valid.map((x) => Math.min(Number(x.totalW), Math.max(0, Number(x.hitW) || 0)))
+  const remTotalW = computeExactRemainingJunkWeights(weights, maxU)
+  const remHitW = new Array(maxU + 1).fill(0)
+
+  let sumW = 0
+  let sumH = 0
+  for (let i = 0; i < m; i += 1) {
+    sumW += weights[i]
+    sumH += hits[i]
+  }
+  remHitW[0] = sumH
+
+  if (maxU >= 1) {
+    if (m <= 1) {
+      remHitW[1] = 0
+    } else {
+      let e1 = 0
+      for (let i = 0; i < m; i += 1) {
+        e1 += (weights[i] / sumW) * (sumH - hits[i])
+      }
+      remHitW[1] = Math.max(0, Math.min(remTotalW[1], e1))
+    }
+  }
+
+  if (maxU >= 2) {
+    if (m <= 2) {
+      remHitW[2] = 0
+    } else {
+      let e2 = 0
+      for (let i = 0; i < m; i += 1) {
+        const wi = weights[i]
+        const s1 = sumW - wi
+        if (!(s1 > 0)) continue
+        const pi = wi / sumW
+        const hAfter1 = sumH - hits[i]
+        for (let j = 0; j < m; j += 1) {
+          if (j === i) continue
+          e2 += pi * (weights[j] / s1) * (hAfter1 - hits[j])
+        }
+      }
+      remHitW[2] = Math.max(0, Math.min(remTotalW[2], e2))
+    }
+  }
+
+  for (let u = 3; u <= maxU; u += 1) {
+    if (u >= m) {
+      remHitW[u] = 0
+      continue
+    }
+    const minW = Math.min(...weights)
+    let lo = 0
+    let hi = 1 / Math.max(1e-12, minW)
+    while (hi < 1e12) {
+      let drawn = 0
+      for (let i = 0; i < m; i += 1) drawn += 1 - Math.exp(-hi * weights[i])
+      if (drawn >= u) break
+      hi *= 2
+    }
+    for (let iter = 0; iter < 40; iter += 1) {
+      const mid = 0.5 * (lo + hi)
+      let drawn = 0
+      for (let i = 0; i < m; i += 1) drawn += 1 - Math.exp(-mid * weights[i])
+      if (drawn < u) lo = mid
+      else hi = mid
+    }
+    const t = 0.5 * (lo + hi)
+    let eH = 0
+    for (let i = 0; i < m; i += 1) eH += hits[i] * Math.exp(-t * weights[i])
+    remHitW[u] = Math.max(0, Math.min(remTotalW[u], eH))
+  }
+
+  return { remTotalW, remHitW, size: m }
+}
+
+/**
+ * Partitions a large pool (N = 9..12) into 2~3 homogeneous buckets by (hitRatio, log(groupW)),
+ * eliminating heterogeneous-weight single-state compression bias!
+ */
+function partitionPoolIntoWalleniusBuckets(slotList, maxBuckets = 3) {
+  const rollable = slotList.filter((s) => s.totalW > 0)
+  const unrollable = slotList.filter((s) => !(s.totalW > 0))
+  const n = rollable.length
+  if (n === 0) return unrollable.length ? [unrollable] : []
+
+  const B = Math.min(maxBuckets, n <= 3 ? 1 : (n <= 6 ? 2 : 3))
+  if (B === 1) {
+    return unrollable.length ? [rollable, unrollable] : [rollable]
+  }
+
+  // Sort by hitRatio ascending, tie-break by log(totalW) descending
+  const sorted = [...rollable].sort((a, b) => {
+    const qa = a.totalW > 0 ? a.hitW / a.totalW : 0
+    const qb = b.totalW > 0 ? b.hitW / b.totalW : 0
+    if (Math.abs(qa - qb) > 1e-6) return qa - qb
+    return b.totalW - a.totalW
+  })
+
+  // Feature vector per slot: weighted (hitRatio, scaled log10 weight)
+  const logWs = sorted.map((s) => Math.log10(Math.max(1, s.totalW)))
+  const minLogW = Math.min(...logWs)
+  const maxLogW = Math.max(...logWs)
+  const logSpan = Math.max(1e-6, maxLogW - minLogW)
+  const feats = sorted.map((s, idx) => ({
+    q: s.totalW > 0 ? s.hitW / s.totalW : 0,
+    lw: (logWs[idx] - minLogW) / logSpan
+  }))
+
+  const sse = (start, end) => {
+    const len = end - start
+    if (len <= 1) return 0
+    let mq = 0
+    let mlw = 0
+    for (let i = start; i < end; i += 1) {
+      mq += feats[i].q
+      mlw += feats[i].lw
+    }
+    mq /= len
+    mlw /= len
+    let err = 0
+    for (let i = start; i < end; i += 1) {
+      const dq = feats[i].q - mq
+      const dlw = feats[i].lw - mlw
+      err += dq * dq + 0.35 * dlw * dlw
+    }
+    return err
+  }
+
+  let bestBuckets = null
+  let bestCost = Infinity
+
+  if (B === 2) {
+    for (let s1 = 1; s1 < n; s1 += 1) {
+      const cost = sse(0, s1) + sse(s1, n)
+      if (cost < bestCost) {
+        bestCost = cost
+        bestBuckets = [sorted.slice(0, s1), sorted.slice(s1)]
+      }
+    }
+  } else {
+    for (let s1 = 1; s1 < n - 1; s1 += 1) {
+      const c1 = sse(0, s1)
+      for (let s2 = s1 + 1; s2 < n; s2 += 1) {
+        const cost = c1 + sse(s1, s2) + sse(s2, n)
+        if (cost < bestCost) {
+          bestCost = cost
+          bestBuckets = [sorted.slice(0, s1), sorted.slice(s1, s2), sorted.slice(s2)]
+        }
+      }
+    }
+  }
+
+  const out = bestBuckets || [sorted]
+  if (unrollable.length) out.push(unrollable)
+  return out
+}
+
+/**
+ * Exact / High-Precision Wallenius-Bucketed Rare Roll Distribution for Match-Pool `goalSpec`.
+ * - Merges same-groupId specs inside a pool into a single ModGroup slot (union `hitW`, zero double counting).
+ * - Uses 100% exact without-replacement sparse DP + pool absorption folding when remaining `r + N <= 8` (single-side) or `<= 7` (cross-side).
+ * - Uses 2~3 bucket Wallenius size-biased exact compression for larger pools (`9..12`).
+ * - Supports multi-pool, dynamic bench completion ("缺什么补什么" with exact `benchFinishShares`), and annul/eldritch rescue!
+ */
+export function computeExactPoolRareRollDistribution({
+  basePrefixes = [],
+  baseSuffixes = [],
+  maxP = 3,
+  maxS = 3,
+  mainPool = [],
+  goalSpec,
+  guaranteedAffix = null,
+  tagPool = null,
+  reqOpenP = 0,
+  reqOpenS = 0,
+  resSwapPlan = null,
+  benchSpecs = [],
+  opportunisticBenchSpecs = []
+}) {
+  const emptyResult = () => ({
+    pHitClean: 0,
+    pHitTotal: 0,
+    blockedOutcomes: [],
+    hitSlotDist: [],
+    missFullPProb: 0,
+    missFullSProb: 0,
+    swapSharesByElement: new Map(),
+    benchFinishShares: new Map(),
+    usedWalleniusBuckets: false
+  })
+
+  const initP = basePrefixes.length + (guaranteedAffix?.affixType === 'prefix' ? 1 : 0)
+  const initS = baseSuffixes.length + (guaranteedAffix?.affixType === 'suffix' ? 1 : 0)
+  if (initP > maxP || initS > maxS) return emptyResult()
+
+  const occupied = new Set()
+  for (const a of basePrefixes) occupied.add(a.groupId)
+  for (const a of baseSuffixes) occupied.add(a.groupId)
+  if (guaranteedAffix) {
+    if (occupied.has(guaranteedAffix.groupId)) return emptyResult()
+    occupied.add(guaranteedAffix.groupId)
+  }
+
+  const existingAll = [
+    ...basePrefixes.map((a) => ({ ...a, _isFrac: Boolean(a.fractured) })),
+    ...baseSuffixes.map((a) => ({ ...a, _isFrac: Boolean(a.fractured) })),
+    ...(guaranteedAffix ? [{ ...guaranteedAffix, _isFrac: false }] : [])
+  ]
+
+  const reduced = reduceGoalSpecByAffixes(goalSpec, existingAll)
+  if (!reduced.feasible || !reduced.remainingGoalSpec) return emptyResult()
+
+  const remGoal = reduced.remainingGoalSpec
+  const remRequired = remGoal.requiredSpecs || []
+  const activePools = (remGoal.pools || []).filter((p) => Number(p?.optionalMinCount) > 0)
+
+  // If pre-satisfied affixes already fulfilled all optional pools, delegate to exact non-pool DP!
+  if (activePools.length === 0) {
+    return computeExactRareRollDistribution({
+      basePrefixes,
+      baseSuffixes,
+      maxP,
+      maxS,
+      mainPool,
+      targetSpecs: remRequired,
+      guaranteedAffix,
+      tagPool,
+      reqOpenP,
+      reqOpenS,
+      resSwapPlan,
+      benchSpecs,
+      opportunisticBenchSpecs
+    })
+  }
+
+  const oppBenchSet = new Set(opportunisticBenchSpecs || [])
+
+  // Build unique ModGroup slots: first `r` required slots, then deduplicated optional pool group slots
+  const slots = []
+  const r = remRequired.length
+  for (let i = 0; i < r; i += 1) {
+    const sp = remRequired[i]
+    slots.push({
+      kind: 'req',
+      side: sp.affixType === 'prefix' ? 0 : 1,
+      groupId: sp.groupId,
+      specs: [sp],
+      poolIndices: [],
+      benchSpecs: oppBenchSet.has(sp) && sp.qualifyingBenchOption ? [sp] : []
+    })
+  }
+
+  const poolSlotKeyToIdx = new Map()
+  const poolSlotIdxs = activePools.map(() => [])
+  let hasCrossPoolOverlap = false
+
+  for (let pi = 0; pi < activePools.length; pi += 1) {
+    const pool = activePools[pi]
+    const sideNum = pool.side === 'prefix' ? 0 : 1
+    for (const sp of pool.specs || []) {
+      const slotKey = `${sideNum}:${sp.groupId}`
+      let si = poolSlotKeyToIdx.get(slotKey)
+      if (si === undefined) {
+        si = slots.length
+        poolSlotKeyToIdx.set(slotKey, si)
+        slots.push({
+          kind: 'pool',
+          side: sideNum,
+          groupId: sp.groupId,
+          specs: [sp],
+          poolIndices: [pi],
+          benchSpecs: oppBenchSet.has(sp) && sp.qualifyingBenchOption ? [sp] : []
+        })
+        poolSlotIdxs[pi].push(si)
+      } else {
+        const existingSlot = slots[si]
+        if (!existingSlot.specs.includes(sp)) existingSlot.specs.push(sp)
+        if (!existingSlot.poolIndices.includes(pi)) {
+          existingSlot.poolIndices.push(pi)
+          poolSlotIdxs[pi].push(si)
+          hasCrossPoolOverlap = true
+        }
+        if (oppBenchSet.has(sp) && sp.qualifyingBenchOption && !existingSlot.benchSpecs.includes(sp)) {
+          existingSlot.benchSpecs.push(sp)
+          existingSlot.benchSpecs.sort(
+            (a, b) => (a.qualifyingBenchOption?.chaosCost ?? Infinity) - (b.qualifyingBenchOption?.chaosCost ?? Infinity)
+          )
+        }
+      }
+    }
+  }
+
+  const numSlots = slots.length
+  const slotByKey = new Map()
+  for (let si = 0; si < numSlots; si += 1) {
+    slotByKey.set(`${slots[si].side}:${slots[si].groupId}`, si)
+  }
+
+  const analyzePoolForSlots = (rawPool) => {
+    const groupInfo = new Map()
+    for (const entry of rawPool) {
+      const w = Math.max(0, Number(entry.weight) || 0)
+      if (!(w > 0)) continue
+      const gid = entry.modifier.groupId
+      if (occupied.has(gid)) continue
+      const side = entry.modifier.affixType === 'prefix' ? 0 : 1
+      const gKey = `${side}:${gid}`
+      let info = groupInfo.get(gKey)
+      if (!info) {
+        const si = slotByKey.has(gKey) ? slotByKey.get(gKey) : -1
+        info = { groupId: gid, side, totalW: 0, slotIdx: si, hitW: 0 }
+        groupInfo.set(gKey, info)
+      }
+      info.totalW += w
+      if (info.slotIdx >= 0) {
+        const slot = slots[info.slotIdx]
+        if (slot.specs.some((sp) => entrySatisfiesTargetSpec(entry.modifier, entry.tier, sp))) {
+          info.hitW += w
+        }
+      }
+    }
+
+    const nonTargetWeights = [[], []]
+    const slotMeta = slots.map((s) => ({ side: s.side, totalW: 0, hitW: 0 }))
+    for (const info of groupInfo.values()) {
+      if (info.slotIdx >= 0) {
+        slotMeta[info.slotIdx].totalW += info.totalW
+        slotMeta[info.slotIdx].hitW += info.hitW
+      } else {
+        nonTargetWeights[info.side].push(info.totalW)
+      }
+    }
+
+    const nonTargetW = [
+      nonTargetWeights[0].reduce((a, b) => a + b, 0),
+      nonTargetWeights[1].reduce((a, b) => a + b, 0)
+    ]
+    const remJunkW = [
+      computeExactRemainingJunkWeights(nonTargetWeights[0]),
+      computeExactRemainingJunkWeights(nonTargetWeights[1])
+    ]
+    return { slotMeta, nonTargetW, remJunkW }
+  }
+
+  const mainStats = analyzePoolForSlots(mainPool)
+  const tagStats = tagPool ? analyzePoolForSlots(tagPool) : null
+
+  // Feasibility check (allowing at most 1 unrollable opportunistic bench shortfall total)
+  let unrollableDeficit = 0
+  for (let i = 0; i < r; i += 1) {
+    const canRoll = mainStats.slotMeta[i].hitW > 0 || (tagStats ? tagStats.slotMeta[i].hitW > 0 : false)
+    if (!canRoll) {
+      if (slots[i].benchSpecs.length > 0 && unrollableDeficit === 0) {
+        unrollableDeficit += 1
+      } else {
+        return emptyResult()
+      }
+    }
+  }
+  for (let pi = 0; pi < activePools.length; pi += 1) {
+    const pool = activePools[pi]
+    let rollableCnt = 0
+    let benchOnlyCnt = 0
+    for (const si of poolSlotIdxs[pi]) {
+      const canRoll = mainStats.slotMeta[si].hitW > 0 || (tagStats ? tagStats.slotMeta[si].hitW > 0 : false)
+      if (canRoll) rollableCnt += 1
+      else if (slots[si].benchSpecs.length > 0) benchOnlyCnt += 1
+    }
+    if (rollableCnt < pool.optionalMinCount) {
+      const needBench = pool.optionalMinCount - rollableCnt
+      if (needBench === 1 && benchOnlyCnt >= 1 && unrollableDeficit === 0) {
+        unrollableDeficit += 1
+      } else {
+        return emptyResult()
+      }
+    }
+  }
+
+  // Precompute bench conflict probability for fixed `benchSpecs`
+  const benchConflictInfos = []
+  if (benchSpecs?.length) {
+    const trackedGroupSet = new Set(slots.map((s) => s.groupId))
+    for (const bs of benchSpecs) {
+      if (!bs?.groupId || occupied.has(bs.groupId) || trackedGroupSet.has(bs.groupId)) continue
+      const side = bs.affixType === 'prefix' ? 0 : 1
+      let grpW = 0
+      let lowW = 0
+      for (const entry of mainPool) {
+        if (entry.modifier.groupId !== bs.groupId) continue
+        if ((entry.modifier.affixType === 'prefix' ? 0 : 1) !== side) continue
+        const w = Math.max(0, Number(entry.weight) || 0)
+        if (!(w > 0)) continue
+        grpW += w
+        if (!entrySatisfiesTargetSpec(entry.modifier, entry.tier, bs)) lowW += w
+      }
+      if (grpW > 0 && lowW > 0) {
+        benchConflictInfos.push({ side, grpW, lowRatio: lowW / grpW })
+      }
+    }
+  }
+  const probNoBenchConflict = (junkP, junkS) => {
+    if (!benchConflictInfos.length) return 1
+    let ok = 1
+    for (const info of benchConflictInfos) {
+      const m = info.side === 0 ? junkP : junkS
+      if (m <= 0 || !(mainStats.nonTargetW[info.side] > 0)) continue
+      let pNotDrawn = 1
+      for (let j = 0; j < m; j += 1) {
+        const remW = remainingJunkWeight(mainStats, info.side, j)
+        if (!(remW > 0)) break
+        const denom = Math.max(info.grpW, remW)
+        pNotDrawn *= Math.max(0, 1 - info.grpW / denom)
+      }
+      ok *= Math.max(0, 1 - (1 - pNotDrawn) * info.lowRatio)
+    }
+    return ok
+  }
+
+  const fracPCount = basePrefixes.filter((a) => a.fractured).length
+  const fracSCount = baseSuffixes.filter((a) => a.fractured).length
+  const preSatP = existingAll.filter((a) => a.affixType === 'prefix' && (goalSpec.requiredSpecs || []).concat(goalSpec.pools.flatMap((p) => p.specs)).some((sp) => (a._modifier && a._tier ? entrySatisfiesTargetSpec(a._modifier, a._tier, sp) : a.goalId === sp.goalId)))
+  const preSatS = existingAll.filter((a) => a.affixType === 'suffix' && (goalSpec.requiredSpecs || []).concat(goalSpec.pools.flatMap((p) => p.specs)).some((sp) => (a._modifier && a._tier ? entrySatisfiesTargetSpec(a._modifier, a._tier, sp) : a.goalId === sp.goalId)))
+  const fracTargetPCount = preSatP.filter((a) => a._isFrac).length
+  const fracTargetSCount = preSatS.filter((a) => a._isFrac).length
+  const targetSideSlotsP = goalSpec.sideRequiredSlots?.prefix ?? 0
+  const targetSideSlotsS = goalSpec.sideRequiredSlots?.suffix ?? 0
+
+  const countDist = rareAffixCountDistribution(maxP + maxS)
+  const maxTargetCount = Math.max(...countDist.map((c) => c.count))
+  const startTotal = initP + initS + (tagStats ? 1 : 0)
+
+  const distinctSides = new Set(slots.map((s) => s.side))
+  const isSingleSide = distinctSides.size <= 1
+  const useExactSparseDP = (isSingleSide && numSlots <= EXACT_DP_SINGLE_SIDE_LIMIT)
+    || (!isSingleSide && numSlots <= EXACT_DP_CROSS_SIDE_LIMIT)
+
+  // =========================================================================
+  // PATH A: 100% Exact Without-Replacement Sparse DP + Pool Absorption Folding
+  // =========================================================================
+  if (useExactSparseDP) {
+    const strides = [1]
+    for (let i = 0; i < numSlots; i += 1) strides.push(strides[i] * 3)
+    const getDigit = (mask, i) => Math.floor(mask / strides[i]) % 3
+    const setDigit = (mask, i, val) => mask + (val - getDigit(mask, i)) * strides[i]
+
+    // Precompute Wallenius remaining group weights for each pool (used ONLY after pool is absorbed!)
+    const canFoldPool = !hasCrossPoolOverlap
+    const poolRemGroupWMain = activePools.map((_, pi) => {
+      const ws = poolSlotIdxs[pi].map((si) => mainStats.slotMeta[si].totalW).filter((w) => w > 0)
+      return computeExactRemainingJunkWeights(ws, ws.length)
+    })
+    const poolRemGroupWTag = tagStats
+      ? activePools.map((_, pi) => {
+          const ws = poolSlotIdxs[pi].map((si) => tagStats.slotMeta[si].totalW).filter((w) => w > 0)
+          return computeExactRemainingJunkWeights(ws, ws.length)
+        })
+      : null
+
+    // Fold any satisfied pool (hits >= K) into canonical [1..1 (K), 2..2 (used-K), 0..0] to collapse permutations!
+    const canonicalizeMask = (mask) => {
+      if (!canFoldPool) return mask
+      let m = mask
+      for (let pi = 0; pi < activePools.length; pi += 1) {
+        const idxs = poolSlotIdxs[pi]
+        const needK = activePools[pi].optionalMinCount
+        let hits = 0
+        let used = 0
+        for (let k = 0; k < idxs.length; k += 1) {
+          const d = getDigit(m, idxs[k])
+          if (d === 1) {
+            hits += 1
+            used += 1
+          } else if (d === 2) {
+            used += 1
+          }
+        }
+        if (hits >= needK) {
+          const canonicalOnes = needK
+          const canonicalTwos = Math.max(0, used - needK)
+          for (let k = 0; k < idxs.length; k += 1) {
+            const targetDigit = k < canonicalOnes ? 1 : (k < canonicalOnes + canonicalTwos ? 2 : 0)
+            m = setDigit(m, idxs[k], targetDigit)
+          }
+        }
+      }
+      return m
+    }
+
+    // Evaluate multi-pool goal & dynamic bench completion on `mask`
+    const evalMaskGoal = (mask) => {
+      let missingReqIdx = -1
+      for (let i = 0; i < r; i += 1) {
+        const d = getDigit(mask, i)
+        if (d !== 1) {
+          if (missingReqIdx >= 0) return { ok: false, benchSpec: null }
+          if (d !== 0 || !slots[i].benchSpecs.length) return { ok: false, benchSpec: null }
+          missingReqIdx = i
+        }
+      }
+
+      if (!hasCrossPoolOverlap) {
+        let lackingPoolIdx = -1
+        for (let pi = 0; pi < activePools.length; pi += 1) {
+          const idxs = poolSlotIdxs[pi]
+          let hits = 0
+          for (let k = 0; k < idxs.length; k += 1) {
+            if (getDigit(mask, idxs[k]) === 1) hits += 1
+          }
+          const def = Math.max(0, activePools[pi].optionalMinCount - hits)
+          if (def === 0) continue
+          if (def > 1 || missingReqIdx >= 0 || lackingPoolIdx >= 0) {
+            return { ok: false, benchSpec: null }
+          }
+          lackingPoolIdx = pi
+        }
+
+        if (missingReqIdx < 0 && lackingPoolIdx < 0) {
+          return { ok: true, benchSpec: null }
+        }
+        if (missingReqIdx >= 0) {
+          return { ok: true, benchSpec: slots[missingReqIdx].benchSpecs[0] || null }
+        }
+        // Pick cheapest open (digit === 0) bench-craftable spec in lackingPoolIdx
+        let bestBench = null
+        for (const si of poolSlotIdxs[lackingPoolIdx]) {
+          if (getDigit(mask, si) !== 0) continue
+          const cand = slots[si].benchSpecs[0]
+          if (!cand) continue
+          if (!bestBench || (cand.qualifyingBenchOption?.chaosCost ?? Infinity) < (bestBench.qualifyingBenchOption?.chaosCost ?? Infinity)) {
+            bestBench = cand
+          }
+        }
+        return bestBench ? { ok: true, benchSpec: bestBench } : { ok: false, benchSpec: null }
+      }
+
+      // Cross-pool overlap case: exact tiny bipartite matching over hit pool slots (<= 3 per side)
+      const hitPoolSlots = []
+      for (let si = r; si < numSlots; si += 1) {
+        if (getDigit(mask, si) === 1) hitPoolSlots.push(si)
+      }
+      const reqK = activePools.map((p) => p.optionalMinCount)
+      const counts = new Array(activePools.length).fill(0)
+      let bestDef = Infinity
+      let bestLackingPi = -1
+      const dfsAssign = (pos) => {
+        if (pos === hitPoolSlots.length) {
+          let def = 0
+          let lackPi = -1
+          for (let pi = 0; pi < activePools.length; pi += 1) {
+            const d = Math.max(0, reqK[pi] - counts[pi])
+            def += d
+            if (d > 0) lackPi = pi
+          }
+          if (def < bestDef) {
+            bestDef = def
+            bestLackingPi = lackPi
+          }
+          return
+        }
+        const si = hitPoolSlots[pos]
+        for (const pi of slots[si].poolIndices) {
+          if (counts[pi] >= reqK[pi]) continue
+          counts[pi] += 1
+          dfsAssign(pos + 1)
+          counts[pi] -= 1
+        }
+        dfsAssign(pos + 1)
+      }
+      dfsAssign(0)
+      const totalDef = (missingReqIdx >= 0 ? 1 : 0) + bestDef
+      if (totalDef === 0) return { ok: true, benchSpec: null }
+      if (totalDef > 1) return { ok: false, benchSpec: null }
+      if (missingReqIdx >= 0) return { ok: true, benchSpec: slots[missingReqIdx].benchSpecs[0] || null }
+      let bestBench = null
+      for (const si of poolSlotIdxs[bestLackingPi]) {
+        if (getDigit(mask, si) !== 0) continue
+        const cand = slots[si].benchSpecs[0]
+        if (!cand) continue
+        if (!bestBench || (cand.qualifyingBenchOption?.chaosCost ?? Infinity) < (bestBench.qualifyingBenchOption?.chaosCost ?? Infinity)) {
+          bestBench = cand
+        }
+      }
+      return bestBench ? { ok: true, benchSpec: bestBench } : { ok: false, benchSpec: null }
+    }
+
+    const stepDraw = (distMap, poolStats, poolRemWTable) => {
+      const next = new Map()
+      const addProb = (key, p) => {
+        if (!(p > 1e-18)) return
+        next.set(key, (next.get(key) || 0) + p)
+      }
+
+      for (const [key, prob] of distMap) {
+        const p = decodeP(key)
+        const s = decodeS(key)
+        const mask = decodeMask(key)
+        const canP = p < maxP
+        const canS = s < maxS
+        if (!canP && !canS) {
+          addProb(key, prob)
+          continue
+        }
+
+        let targetDrawnP = 0
+        let targetDrawnS = 0
+        for (let si = 0; si < numSlots; si += 1) {
+          if (getDigit(mask, si) === 0) continue
+          if (slots[si].side === 0) targetDrawnP += 1
+          else targetDrawnS += 1
+        }
+
+        const junkP = Math.max(0, (p - initP) - targetDrawnP)
+        const junkS = Math.max(0, (s - initS) - targetDrawnS)
+        const remJunkP = canP ? remainingJunkWeight(poolStats, 0, junkP) : 0
+        const remJunkS = canS ? remainingJunkWeight(poolStats, 1, junkS) : 0
+
+        // Check per-pool absorbed status
+        const poolAbsorbed = new Array(activePools.length).fill(false)
+        const poolUsedCnt = new Array(activePools.length).fill(0)
+        if (canFoldPool) {
+          for (let pi = 0; pi < activePools.length; pi += 1) {
+            const idxs = poolSlotIdxs[pi]
+            let hits = 0
+            let used = 0
+            for (let k = 0; k < idxs.length; k += 1) {
+              const d = getDigit(mask, idxs[k])
+              if (d === 1) { hits += 1; used += 1 }
+              else if (d === 2) { used += 1 }
+            }
+            poolUsedCnt[pi] = used
+            if (hits >= activePools[pi].optionalMinCount) poolAbsorbed[pi] = true
+          }
+        }
+
+        let remTargetP = 0
+        let remTargetS = 0
+        // Required slots
+        for (let i = 0; i < r; i += 1) {
+          if (getDigit(mask, i) !== 0) continue
+          const sm = poolStats.slotMeta[i]
+          if (sm.side === 0 && !canP) continue
+          if (sm.side === 1 && !canS) continue
+          if (sm.side === 0) remTargetP += sm.totalW
+          else remTargetS += sm.totalW
+        }
+        // Pool slots
+        if (canFoldPool) {
+          for (let pi = 0; pi < activePools.length; pi += 1) {
+            const sideNum = activePools[pi].side === 'prefix' ? 0 : 1
+            if ((sideNum === 0 && !canP) || (sideNum === 1 && !canS)) continue
+            if (poolAbsorbed[pi]) {
+              const tbl = poolRemWTable[pi]
+              const used = poolUsedCnt[pi]
+              const rw = (tbl && used < tbl.length) ? tbl[used] : 0
+              if (sideNum === 0) remTargetP += rw
+              else remTargetS += rw
+            } else {
+              for (const si of poolSlotIdxs[pi]) {
+                if (getDigit(mask, si) !== 0) continue
+                const w = poolStats.slotMeta[si].totalW
+                if (sideNum === 0) remTargetP += w
+                else remTargetS += w
+              }
+            }
+          }
+        } else {
+          for (let si = r; si < numSlots; si += 1) {
+            if (getDigit(mask, si) !== 0) continue
+            const sm = poolStats.slotMeta[si]
+            if (sm.side === 0 && !canP) continue
+            if (sm.side === 1 && !canS) continue
+            if (sm.side === 0) remTargetP += sm.totalW
+            else remTargetS += sm.totalW
+          }
+        }
+
+        const totalRemW = remJunkP + remJunkS + remTargetP + remTargetS
+        if (!(totalRemW > 0)) {
+          addProb(key, prob)
+          continue
+        }
+
+        // 1) Junk transitions
+        if (canP && remJunkP > 0) {
+          addProb(encodeStateKey(mask, s, p + 1), prob * (remJunkP / totalRemW))
+        }
+        if (canS && remJunkS > 0) {
+          addProb(encodeStateKey(mask, s + 1, p), prob * (remJunkS / totalRemW))
+        }
+
+        // 2) Required slot transitions
+        for (let i = 0; i < r; i += 1) {
+          if (getDigit(mask, i) !== 0) continue
+          const sm = poolStats.slotMeta[i]
+          if ((sm.side === 0 && !canP) || (sm.side === 1 && !canS) || !(sm.totalW > 0)) continue
+          const nextP = sm.side === 0 ? p + 1 : p
+          const nextS = sm.side === 1 ? s + 1 : s
+          const hitW = sm.hitW
+          const missW = Math.max(0, sm.totalW - hitW)
+          if (hitW > 0) addProb(encodeStateKey(setDigit(mask, i, 1), nextS, nextP), prob * (hitW / totalRemW))
+          if (missW > 0) addProb(encodeStateKey(setDigit(mask, i, 2), nextS, nextP), prob * (missW / totalRemW))
+        }
+
+        // 3) Pool slot transitions (with absorption folding once hits >= K)
+        if (canFoldPool) {
+          for (let pi = 0; pi < activePools.length; pi += 1) {
+            const sideNum = activePools[pi].side === 'prefix' ? 0 : 1
+            if ((sideNum === 0 && !canP) || (sideNum === 1 && !canS)) continue
+            const nextP = sideNum === 0 ? p + 1 : p
+            const nextS = sideNum === 1 ? s + 1 : s
+            if (poolAbsorbed[pi]) {
+              const tbl = poolRemWTable[pi]
+              const used = poolUsedCnt[pi]
+              const rw = (tbl && used < tbl.length) ? tbl[used] : 0
+              if (rw > 0) {
+                // Consume 1 unseen slot in canonicalized absorbed pool (set next 0 digit to 2)
+                const idxs = poolSlotIdxs[pi]
+                let nextMask = mask
+                for (let k = 0; k < idxs.length; k += 1) {
+                  if (getDigit(mask, idxs[k]) === 0) {
+                    nextMask = setDigit(mask, idxs[k], 2)
+                    break
+                  }
+                }
+                addProb(encodeStateKey(nextMask, nextS, nextP), prob * (rw / totalRemW))
+              }
+            } else {
+              for (const si of poolSlotIdxs[pi]) {
+                if (getDigit(mask, si) !== 0) continue
+                const sm = poolStats.slotMeta[si]
+                if (!(sm.totalW > 0)) continue
+                const hitW = sm.hitW
+                const missW = Math.max(0, sm.totalW - hitW)
+                if (hitW > 0) {
+                  const nextMask = canonicalizeMask(setDigit(mask, si, 1))
+                  addProb(encodeStateKey(nextMask, nextS, nextP), prob * (hitW / totalRemW))
+                }
+                if (missW > 0) {
+                  const nextMask = setDigit(mask, si, 2)
+                  addProb(encodeStateKey(nextMask, nextS, nextP), prob * (missW / totalRemW))
+                }
+              }
+            }
+          }
+        } else {
+          for (let si = r; si < numSlots; si += 1) {
+            if (getDigit(mask, si) !== 0) continue
+            const sm = poolStats.slotMeta[si]
+            if ((sm.side === 0 && !canP) || (sm.side === 1 && !canS) || !(sm.totalW > 0)) continue
+            const nextP = sm.side === 0 ? p + 1 : p
+            const nextS = sm.side === 1 ? s + 1 : s
+            const hitW = sm.hitW
+            const missW = Math.max(0, sm.totalW - hitW)
+            if (hitW > 0) addProb(encodeStateKey(setDigit(mask, si, 1), nextS, nextP), prob * (hitW / totalRemW))
+            if (missW > 0) addProb(encodeStateKey(setDigit(mask, si, 2), nextS, nextP), prob * (missW / totalRemW))
+          }
+        }
+      }
+      return next
+    }
+
+    let currentDist = new Map()
+    currentDist.set(encodeStateKey(0, initS, initP), 1)
+    if (tagStats) {
+      currentDist = stepDraw(currentDist, tagStats, poolRemGroupWTag)
+    }
+
+    const finalDist = new Map()
+    const addToFinal = (dist, weight) => {
+      for (const [key, prob] of dist) {
+        const wProb = prob * weight
+        if (wProb > 1e-18) finalDist.set(key, (finalDist.get(key) || 0) + wProb)
+      }
+    }
+    for (const entry of countDist) {
+      if (entry.count <= startTotal) addToFinal(currentDist, entry.prob)
+    }
+    for (let total = startTotal + 1; total <= maxTargetCount; total += 1) {
+      currentDist = stepDraw(currentDist, mainStats, poolRemGroupWMain)
+      const matched = countDist.find((c) => c.count === total)
+      if (matched) addToFinal(currentDist, matched.prob)
+    }
+
+    let pHitClean = 0
+    let pHitTotal = 0
+    let missFullPProb = 0
+    let missFullSProb = 0
+    const blockedMap = new Map()
+    const hitSlotMap = new Map()
+    const benchFinishWeightBySpec = new Map()
+
+    for (const [key, prob] of finalDist) {
+      const p = decodeP(key)
+      const s = decodeS(key)
+      const mask = decodeMask(key)
+      const goal = evalMaskGoal(mask)
+      if (!goal.ok) {
+        if (p >= maxP) missFullPProb += prob
+        if (s >= maxS) missFullSProb += prob
+        continue
+      }
+
+      const benchSpec = goal.benchSpec
+      const natHitTargetP = Math.max(0, targetSideSlotsP - (benchSpec?.affixType === 'prefix' ? 1 : 0))
+      const natHitTargetS = Math.max(0, targetSideSlotsS - (benchSpec?.affixType === 'suffix' ? 1 : 0))
+      const junkPForConflict = Math.max(0, p - natHitTargetP - Math.max(0, fracPCount - fracTargetPCount))
+      const junkSForConflict = Math.max(0, s - natHitTargetS - Math.max(0, fracSCount - fracTargetSCount))
+      const effProb = prob * probNoBenchConflict(junkPForConflict, junkSForConflict)
+      if (!(effProb > 1e-18)) continue
+
+      pHitTotal += effProb
+      if (benchSpec) {
+        benchFinishWeightBySpec.set(benchSpec, (benchFinishWeightBySpec.get(benchSpec) || 0) + effProb)
+      }
+      const slotKey = `${p}:${s}`
+      hitSlotMap.set(slotKey, (hitSlotMap.get(slotKey) || 0) + effProb)
+
+      const effReqOpenP = reqOpenP + (benchSpec?.affixType === 'prefix' ? 1 : 0)
+      const effReqOpenS = reqOpenS + (benchSpec?.affixType === 'suffix' ? 1 : 0)
+      const openP = maxP - p
+      const openS = maxS - s
+      if (openP >= effReqOpenP && openS >= effReqOpenS) {
+        pHitClean += effProb
+        continue
+      }
+
+      const needP = openP < effReqOpenP
+      const needS = openS < effReqOpenS
+      if (needP && needS) continue
+
+      const lackingSide = needP ? 'prefix' : 'suffix'
+      const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount)
+      const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount)
+      const nonFracP = Math.max(0, p - fracPCount)
+      const nonFracS = Math.max(0, s - fracSCount)
+      const junkOnP = Math.max(0, nonFracP - vulnOnP)
+      const junkOnS = Math.max(0, nonFracS - vulnOnS)
+      const helpfulJunk = lackingSide === 'prefix' ? junkOnP : junkOnS
+      const neutralJunk = lackingSide === 'prefix' ? junkOnS : junkOnP
+      const vulnLacking = lackingSide === 'prefix' ? vulnOnP : vulnOnS
+      const vulnOther = lackingSide === 'prefix' ? vulnOnS : vulnOnP
+      if (helpfulJunk <= 0) continue
+
+      const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}`
+      const prev = blockedMap.get(bKey)
+      if (prev) prev.prob += effProb
+      else {
+        blockedMap.set(bKey, {
+          prob: effProb,
+          lackingSide,
+          helpfulJunk,
+          neutralJunk,
+          vulnerableLacking: vulnLacking,
+          vulnerableTargets: vulnLacking + vulnOther
+        })
+      }
+    }
+
+    const hitSlotDist = [...hitSlotMap.entries()].map(([slotKey, prob]) => {
+      const [p, s] = slotKey.split(':').map(Number)
+      return { p, s, prob, condProb: pHitTotal > 0 ? prob / pHitTotal : 0 }
+    })
+    const benchFinishShares = new Map()
+    if (pHitTotal > 0) {
+      for (const [sp, w] of benchFinishWeightBySpec.entries()) {
+        benchFinishShares.set(sp, w / pHitTotal)
+      }
+    }
+    return {
+      pHitClean,
+      pHitTotal,
+      blockedOutcomes: [...blockedMap.values()],
+      hitSlotDist,
+      missFullPProb,
+      missFullSProb,
+      swapSharesByElement: new Map(),
+      benchFinishShares,
+      usedWalleniusBuckets: false
+    }
+  }
+
+  // =========================================================================
+  // PATH B: 2~3 Bucket Wallenius Size-Biased Exact Compression (N = 9..12)
+  // =========================================================================
+  const buildBucketModels = (poolStats) => activePools.map((pool, pi) => {
+    const slotObjs = poolSlotIdxs[pi].map((si) => ({
+      si,
+      totalW: poolStats.slotMeta[si].totalW,
+      hitW: poolStats.slotMeta[si].hitW,
+      benchSpec: slots[si].benchSpecs[0] || null
+    }))
+    const groups = partitionPoolIntoWalleniusBuckets(slotObjs, 3)
+    const buckets = groups.map((grp) => {
+      const tbl = computeWalleniusBucketTables(grp, Math.min(grp.length, 4))
+      const benchCands = grp.map((x) => x.benchSpec).filter(Boolean)
+        .sort((a, b) => (a.qualifyingBenchOption?.chaosCost ?? Infinity) - (b.qualifyingBenchOption?.chaosCost ?? Infinity))
+      return {
+        size: grp.length,
+        remTotalW: tbl.remTotalW,
+        remHitW: tbl.remHitW,
+        benchCount: benchCands.length,
+        bestBenchSpec: benchCands[0] || null
+      }
+    })
+    return {
+      poolIdx: pi,
+      side: pool.side === 'prefix' ? 0 : 1,
+      minK: pool.optionalMinCount,
+      buckets
+    }
+  })
+
+  const mainBucketModels = buildBucketModels(mainStats)
+  const tagBucketModels = tagStats
+    ? mainBucketModels.map((mb, pi) => {
+        // Align tag weights to the exact same bucket partition as mainBucketModels!
+        const slotObjsMain = poolSlotIdxs[pi].map((si) => ({
+          si,
+          totalW: mainStats.slotMeta[si].totalW,
+          hitW: mainStats.slotMeta[si].hitW
+        }))
+        const groupsMain = partitionPoolIntoWalleniusBuckets(slotObjsMain, 3)
+        return {
+          ...mb,
+          buckets: groupsMain.map((grp, bi) => {
+            const tagItems = grp.map((x) => ({
+              totalW: tagStats.slotMeta[x.si].totalW,
+              hitW: tagStats.slotMeta[x.si].hitW
+            }))
+            const tbl = computeWalleniusBucketTables(tagItems, Math.min(grp.length, 4))
+            return {
+              ...mb.buckets[bi],
+              remTotalW: tbl.remTotalW,
+              remHitW: tbl.remHitW
+            }
+          })
+        }
+      })
+    : null
+
+  const encodeBucketState = (p, s, reqArr, poolArr) =>
+    `${p}:${s}|${reqArr.join('')}|${poolArr.map((x) => x.join(',')).join(';')}`
+  const decodeBucketState = (key) => {
+    const [ps, reqStr, poolStr] = key.split('|')
+    const [p, s] = ps.split(':').map(Number)
+    const reqArr = reqStr ? reqStr.split('').map(Number) : []
+    const poolArr = poolStr ? poolStr.split(';').map((seg) => seg.split(',').map(Number)) : []
+    return { p, s, reqArr, poolArr }
+  }
+
+  const stepBucketDraw = (distMap, poolStats, bucketModels) => {
+    const next = new Map()
+    const addProb = (key, pr) => {
+      if (!(pr > 1e-18)) return
+      next.set(key, (next.get(key) || 0) + pr)
+    }
+
+    for (const [key, prob] of distMap) {
+      const { p, s, reqArr, poolArr } = decodeBucketState(key)
+      const canP = p < maxP
+      const canS = s < maxS
+      if (!canP && !canS) {
+        addProb(key, prob)
+        continue
+      }
+
+      let targetDrawnP = 0
+      let targetDrawnS = 0
+      for (let i = 0; i < r; i += 1) {
+        if (reqArr[i] !== 0) {
+          if (slots[i].side === 0) targetDrawnP += 1
+          else targetDrawnS += 1
+        }
+      }
+      for (let pi = 0; pi < bucketModels.length; pi += 1) {
+        const bm = bucketModels[pi]
+        const st = poolArr[pi]
+        let usedInPool = 0
+        for (let bi = 0; bi < bm.buckets.length; bi += 1) usedInPool += st[1 + bi]
+        if (bm.side === 0) targetDrawnP += usedInPool
+        else targetDrawnS += usedInPool
+      }
+
+      const junkP = Math.max(0, (p - initP) - targetDrawnP)
+      const junkS = Math.max(0, (s - initS) - targetDrawnS)
+      const remJunkP = canP ? remainingJunkWeight(poolStats, 0, junkP) : 0
+      const remJunkS = canS ? remainingJunkWeight(poolStats, 1, junkS) : 0
+
+      let remTargetP = 0
+      let remTargetS = 0
+      for (let i = 0; i < r; i += 1) {
+        if (reqArr[i] !== 0) continue
+        const sm = poolStats.slotMeta[i]
+        if (sm.side === 0 && canP) remTargetP += sm.totalW
+        if (sm.side === 1 && canS) remTargetS += sm.totalW
+      }
+      for (let pi = 0; pi < bucketModels.length; pi += 1) {
+        const bm = bucketModels[pi]
+        if ((bm.side === 0 && !canP) || (bm.side === 1 && !canS)) continue
+        const st = poolArr[pi]
+        for (let bi = 0; bi < bm.buckets.length; bi += 1) {
+          const bk = bm.buckets[bi]
+          const u = st[1 + bi]
+          const rw = (u < bk.remTotalW.length) ? bk.remTotalW[u] : 0
+          if (bm.side === 0) remTargetP += rw
+          else remTargetS += rw
+        }
+      }
+
+      const totalRemW = remJunkP + remJunkS + remTargetP + remTargetS
+      if (!(totalRemW > 0)) {
+        addProb(key, prob)
+        continue
+      }
+
+      if (canP && remJunkP > 0) {
+        addProb(encodeBucketState(p + 1, s, reqArr, poolArr), prob * (remJunkP / totalRemW))
+      }
+      if (canS && remJunkS > 0) {
+        addProb(encodeBucketState(p, s + 1, reqArr, poolArr), prob * (remJunkS / totalRemW))
+      }
+
+      for (let i = 0; i < r; i += 1) {
+        if (reqArr[i] !== 0) continue
+        const sm = poolStats.slotMeta[i]
+        if ((sm.side === 0 && !canP) || (sm.side === 1 && !canS) || !(sm.totalW > 0)) continue
+        const nextP = sm.side === 0 ? p + 1 : p
+        const nextS = sm.side === 1 ? s + 1 : s
+        const hitW = sm.hitW
+        const missW = Math.max(0, sm.totalW - hitW)
+        if (hitW > 0) {
+          const nr = reqArr.slice()
+          nr[i] = 1
+          addProb(encodeBucketState(nextP, nextS, nr, poolArr), prob * (hitW / totalRemW))
+        }
+        if (missW > 0) {
+          const nr = reqArr.slice()
+          nr[i] = 2
+          addProb(encodeBucketState(nextP, nextS, nr, poolArr), prob * (missW / totalRemW))
+        }
+      }
+
+      for (let pi = 0; pi < bucketModels.length; pi += 1) {
+        const bm = bucketModels[pi]
+        if ((bm.side === 0 && !canP) || (bm.side === 1 && !canS)) continue
+        const nextP = bm.side === 0 ? p + 1 : p
+        const nextS = bm.side === 1 ? s + 1 : s
+        const st = poolArr[pi]
+        const curHits = st[0]
+        const alreadySat = curHits >= bm.minK
+
+        for (let bi = 0; bi < bm.buckets.length; bi += 1) {
+          const bk = bm.buckets[bi]
+          const u = st[1 + bi]
+          if (u >= bk.size) continue
+          const rw = (u < bk.remTotalW.length) ? bk.remTotalW[u] : 0
+          if (!(rw > 0)) continue
+          if (alreadySat) {
+            const np = poolArr.map((arr, idx) => {
+              if (idx !== pi) return arr
+              const copy = arr.slice()
+              copy[1 + bi] += 1
+              return copy
+            })
+            addProb(encodeBucketState(nextP, nextS, reqArr, np), prob * (rw / totalRemW))
+          } else {
+            const rh = Math.min(rw, (u < bk.remHitW.length) ? bk.remHitW[u] : 0)
+            const rm = Math.max(0, rw - rh)
+            if (rh > 0) {
+              const np = poolArr.map((arr, idx) => {
+                if (idx !== pi) return arr
+                const copy = arr.slice()
+                copy[0] = Math.min(bm.minK, copy[0] + 1)
+                copy[1 + bi] += 1
+                return copy
+              })
+              addProb(encodeBucketState(nextP, nextS, reqArr, np), prob * (rh / totalRemW))
+            }
+            if (rm > 0) {
+              const np = poolArr.map((arr, idx) => {
+                if (idx !== pi) return arr
+                const copy = arr.slice()
+                copy[1 + bi] += 1
+                return copy
+              })
+              addProb(encodeBucketState(nextP, nextS, reqArr, np), prob * (rm / totalRemW))
+            }
+          }
+        }
+      }
+    }
+    return next
+  }
+
+  let curB = new Map()
+  const initReqArr = new Array(r).fill(0)
+  const initPoolArr = mainBucketModels.map((bm) => [0, ...bm.buckets.map(() => 0)])
+  curB.set(encodeBucketState(initP, initS, initReqArr, initPoolArr), 1)
+  if (tagStats && tagBucketModels) {
+    curB = stepBucketDraw(curB, tagStats, tagBucketModels)
+  }
+
+  const finalB = new Map()
+  const addBFinal = (dist, weight) => {
+    for (const [key, pr] of dist) {
+      const wp = pr * weight
+      if (wp > 1e-18) finalB.set(key, (finalB.get(key) || 0) + wp)
+    }
+  }
+  for (const entry of countDist) {
+    if (entry.count <= startTotal) addBFinal(curB, entry.prob)
+  }
+  for (let total = startTotal + 1; total <= maxTargetCount; total += 1) {
+    curB = stepBucketDraw(curB, mainStats, mainBucketModels)
+    const matched = countDist.find((c) => c.count === total)
+    if (matched) addBFinal(curB, matched.prob)
+  }
+
+  let pHitClean = 0
+  let pHitTotal = 0
+  let missFullPProb = 0
+  let missFullSProb = 0
+  const blockedMap = new Map()
+  const hitSlotMap = new Map()
+  const benchFinishWeightBySpec = new Map()
+
+  for (const [key, prob] of finalB) {
+    const { p, s, reqArr, poolArr } = decodeBucketState(key)
+    let missingReqIdx = -1
+    let bad = false
+    for (let i = 0; i < r; i += 1) {
+      if (reqArr[i] !== 1) {
+        if (missingReqIdx >= 0 || reqArr[i] !== 0 || !slots[i].benchSpecs.length) {
+          bad = true
+          break
+        }
+        missingReqIdx = i
+      }
+    }
+    let lackingPi = -1
+    if (!bad) {
+      for (let pi = 0; pi < mainBucketModels.length; pi += 1) {
+        const def = Math.max(0, mainBucketModels[pi].minK - poolArr[pi][0])
+        if (def === 0) continue
+        if (def > 1 || missingReqIdx >= 0 || lackingPi >= 0) {
+          bad = true
+          break
+        }
+        lackingPi = pi
+      }
+    }
+
+    let benchSpec = null
+    let benchOpenProb = 1
+    if (!bad && missingReqIdx >= 0) {
+      benchSpec = slots[missingReqIdx].benchSpecs[0]
+    } else if (!bad && lackingPi >= 0) {
+      const bm = mainBucketModels[lackingPi]
+      const st = poolArr[lackingPi]
+      let bestCand = null
+      for (let bi = 0; bi < bm.buckets.length; bi += 1) {
+        const bk = bm.buckets[bi]
+        const u = st[1 + bi]
+        if (bk.bestBenchSpec && u < bk.size) {
+          if (!bestCand || (bk.bestBenchSpec.qualifyingBenchOption?.chaosCost ?? Infinity) < (bestCand.spec.qualifyingBenchOption?.chaosCost ?? Infinity)) {
+            // Prob at least 1 bench slot in this bucket is still unseen
+            const pOpen = u < bk.benchCount ? 1 : Math.max(0, 1 - (u / bk.size))
+            if (pOpen > 0) bestCand = { spec: bk.bestBenchSpec, pOpen }
+          }
+        }
+      }
+      if (!bestCand) bad = true
+      else {
+        benchSpec = bestCand.spec
+        benchOpenProb = bestCand.pOpen
+      }
+    }
+
+    if (bad) {
+      if (p >= maxP) missFullPProb += prob
+      if (s >= maxS) missFullSProb += prob
+      continue
+    }
+
+    const natHitTargetP = Math.max(0, targetSideSlotsP - (benchSpec?.affixType === 'prefix' ? 1 : 0))
+    const natHitTargetS = Math.max(0, targetSideSlotsS - (benchSpec?.affixType === 'suffix' ? 1 : 0))
+    const junkPForConflict = Math.max(0, p - natHitTargetP - Math.max(0, fracPCount - fracTargetPCount))
+    const junkSForConflict = Math.max(0, s - natHitTargetS - Math.max(0, fracSCount - fracTargetSCount))
+    const effProb = prob * benchOpenProb * probNoBenchConflict(junkPForConflict, junkSForConflict)
+    if (!(effProb > 1e-18)) continue
+
+    pHitTotal += effProb
+    if (benchSpec) {
+      benchFinishWeightBySpec.set(benchSpec, (benchFinishWeightBySpec.get(benchSpec) || 0) + effProb)
+    }
+    const slotKey = `${p}:${s}`
+    hitSlotMap.set(slotKey, (hitSlotMap.get(slotKey) || 0) + effProb)
+
+    const effReqOpenP = reqOpenP + (benchSpec?.affixType === 'prefix' ? 1 : 0)
+    const effReqOpenS = reqOpenS + (benchSpec?.affixType === 'suffix' ? 1 : 0)
+    const openP = maxP - p
+    const openS = maxS - s
+    if (openP >= effReqOpenP && openS >= effReqOpenS) {
+      pHitClean += effProb
+      continue
+    }
+    const needP = openP < effReqOpenP
+    const needS = openS < effReqOpenS
+    if (needP && needS) continue
+
+    const lackingSide = needP ? 'prefix' : 'suffix'
+    const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount)
+    const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount)
+    const nonFracP = Math.max(0, p - fracPCount)
+    const nonFracS = Math.max(0, s - fracSCount)
+    const helpfulJunk = lackingSide === 'prefix' ? Math.max(0, nonFracP - vulnOnP) : Math.max(0, nonFracS - vulnOnS)
+    const neutralJunk = lackingSide === 'prefix' ? Math.max(0, nonFracS - vulnOnS) : Math.max(0, nonFracP - vulnOnP)
+    const vulnLacking = lackingSide === 'prefix' ? vulnOnP : vulnOnS
+    const vulnOther = lackingSide === 'prefix' ? vulnOnS : vulnOnP
+    if (helpfulJunk <= 0) continue
+
+    const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}`
+    const prev = blockedMap.get(bKey)
+    if (prev) prev.prob += effProb
+    else {
+      blockedMap.set(bKey, {
+        prob: effProb,
+        lackingSide,
+        helpfulJunk,
+        neutralJunk,
+        vulnerableLacking: vulnLacking,
+        vulnerableTargets: vulnLacking + vulnOther
+      })
+    }
+  }
+
+  const hitSlotDist = [...hitSlotMap.entries()].map(([slotKey, prob]) => {
+    const [p, s] = slotKey.split(':').map(Number)
+    return { p, s, prob, condProb: pHitTotal > 0 ? prob / pHitTotal : 0 }
+  })
+  const benchFinishShares = new Map()
+  if (pHitTotal > 0) {
+    for (const [sp, w] of benchFinishWeightBySpec.entries()) {
+      benchFinishShares.set(sp, w / pHitTotal)
+    }
+  }
+  return {
+    pHitClean,
+    pHitTotal,
+    blockedOutcomes: [...blockedMap.values()],
+    hitSlotDist,
+    missFullPProb,
+    missFullSProb,
+    swapSharesByElement: new Map(),
+    benchFinishShares,
+    usedWalleniusBuckets: true
+  }
+}
+
+/**
+ * Exact analytical evaluation for Alteration + Augmentation (1-mod or cross-side 2-mod magic roll),
+ * supporting both fixed targets and match-pool `N选1` linear superposition!
  */
 export function computeExactMagicAltAug({
   dataset,
   base,
   itemLevel,
   variant,
-  targetSpecs,
+  targetSpecs = [],
+  goalSpec = null,
   priceMap,
   useFoulbornAug = false,
   requireRegal = false,
@@ -947,11 +2247,37 @@ export function computeExactMagicAltAug({
   isolateCleanRare = false
 }) {
   if (variant?.kind === 'fractured') return { valid: false }
-  if (!targetSpecs?.length || targetSpecs.length > 2) return { valid: false }
 
-  const prefixes = targetSpecs.filter((s) => s.affixType === 'prefix')
-  const suffixes = targetSpecs.filter((s) => s.affixType === 'suffix')
-  if (prefixes.length > 1 || suffixes.length > 1) return { valid: false }
+  const isPoolGoal = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
+  let prefixCands = []
+  let suffixCands = []
+  if (isPoolGoal) {
+    const needP = goalSpec.sideRequiredSlots?.prefix || 0
+    const needS = goalSpec.sideRequiredSlots?.suffix || 0
+    if (needP > 1 || needS > 1 || (needP + needS < 1)) return { valid: false }
+    if (needP === 1) {
+      prefixCands = [
+        ...(goalSpec.requiredSpecs || []).filter((s) => s.affixType === 'prefix'),
+        ...(goalSpec.pools || []).filter((p) => p.side === 'prefix' && p.optionalMinCount > 0).flatMap((p) => p.specs || [])
+      ]
+    }
+    if (needS === 1) {
+      suffixCands = [
+        ...(goalSpec.requiredSpecs || []).filter((s) => s.affixType === 'suffix'),
+        ...(goalSpec.pools || []).filter((p) => p.side === 'suffix' && p.optionalMinCount > 0).flatMap((p) => p.specs || [])
+      ]
+    }
+    if ((needP === 1 && !prefixCands.length) || (needS === 1 && !suffixCands.length)) return { valid: false }
+  } else {
+    if (!targetSpecs?.length || targetSpecs.length > 2) return { valid: false }
+    prefixCands = targetSpecs.filter((s) => s.affixType === 'prefix')
+    suffixCands = targetSpecs.filter((s) => s.affixType === 'suffix')
+    if (prefixCands.length > 1 || suffixCands.length > 1) return { valid: false }
+  }
+
+  const needPrefix = prefixCands.length > 0
+  const needSuffix = suffixCands.length > 0
+  const totalSlotsNeeded = (needPrefix ? 1 : 0) + (needSuffix ? 1 : 0)
 
   const sources = ['natural', ...(variant?.influences ?? [])]
   const emptyState = { rarity: 'magic', prefixes: [], suffixes: [], influences: variant?.influences ?? [], meta: {} }
@@ -983,32 +2309,33 @@ export function computeExactMagicAltAug({
   const augResId = useFoulbornAug ? 'currency:foulborn-augmentation' : 'currency:augmentation'
   const augResName = useFoulbornAug ? '秽生增幅石' : '增幅石'
 
+  const matchSum = (entries, cands) => entries
+    .filter((e) => cands.some((sp) => entrySatisfiesTargetSpec(e.modifier, e.tier, sp)))
+    .reduce((s, e) => s + e.weight, 0)
+
   let pCycleHit = 0
   let augRatePerAlt = 0
-  let condTwoModMagicProb = 0 // conditioned on magic hit, prob it has 2 mods (1P+1S) vs 1 mod
+  let condTwoModMagicProb = 0
 
-  if (targetSpecs.length === 1) {
-    const t = targetSpecs[0]
-    const isP = t.affixType === 'prefix'
+  if (totalSlotsNeeded === 1) {
+    const isP = needPrefix
+    const cands = isP ? prefixCands : suffixCands
     const sidePool = isP ? pPool : sPool
     const sideW = isP ? pW : sW
     const oppW = isP ? sW : pW
-    const hitW = sidePool.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, t)).reduce((s, e) => s + e.weight, 0)
+    const hitW = matchSum(sidePool, cands)
     if (!(hitW > 0) || !(sideW > 0)) return { valid: false }
 
     const augSidePool = isP ? augPoolP : augPoolS
     const augSideW = isP ? augPW : augSW
-    const augHitW = augSidePool.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, t)).reduce((s, e) => s + e.weight, 0)
+    const augHitW = matchSum(augSidePool, cands)
     const augShare = augSideW > 0 ? augHitW / augSideW : 0
 
-    // 1-mod magic: 0.5 * hitW/totalW (target alone -> 1-mod hit), 0.5 * oppW/totalW (opposite alone -> click Aug!)
     const p1Hit = 0.5 * (hitW / totalW)
     const p1Opp = 0.5 * (oppW / totalW)
     const pAugHit = p1Opp * augShare
-    // 2-mod magic: 1st mod on target side & hits OR 1st mod on opp side & 2nd mod hits
     const p2Hit = 0.5 * ((hitW / totalW) + (oppW / totalW) * (hitW / sideW))
 
-    // Optimization: only click Aug on 1-mod-opp if cheaper per hit than clicking Alt!
     const useAug = augShare > 0 && ((useFoulbornAug ? foulAugP.unitChaos : augP.unitChaos) / augShare) < (altP.unitChaos / Math.max(1e-12, p1Hit + p2Hit))
     if (useAug) {
       pCycleHit = p1Hit + p2Hit + pAugHit
@@ -1020,22 +2347,17 @@ export function computeExactMagicAltAug({
       condTwoModMagicProb = p2Hit / pCycleHit
     }
   } else {
-    // Cross-side 2-mod target: 1 Prefix (tP) + 1 Suffix (tS) simultaneously on Magic item!
-    const tP = prefixes[0]
-    const tS = suffixes[0]
-    const hitPW = pPool.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, tP)).reduce((s, e) => s + e.weight, 0)
-    const hitSW = sPool.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, tS)).reduce((s, e) => s + e.weight, 0)
+    const hitPW = matchSum(pPool, prefixCands)
+    const hitSW = matchSum(sPool, suffixCands)
     if (!(hitPW > 0) || !(hitSW > 0) || !(pW > 0) || !(sW > 0)) return { valid: false }
 
-    const augHitPW = augPoolP.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, tP)).reduce((s, e) => s + e.weight, 0)
-    const augHitSW = augPoolS.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, tS)).reduce((s, e) => s + e.weight, 0)
+    const augHitPW = matchSum(augPoolP, prefixCands)
+    const augHitSW = matchSum(augPoolS, suffixCands)
     const augShareP = augPW > 0 ? augHitPW / augPW : 0
     const augShareS = augSW > 0 ? augHitSW / augSW : 0
 
-    // 1-mod magic hits tP -> Aug for tS; 1-mod magic hits tS -> Aug for tP
     const p1P = 0.5 * (hitPW / totalW)
     const p1S = 0.5 * (hitSW / totalW)
-    // 2-mod magic hits both (tP first then tS, OR tS first then tP)
     const p2Both = 0.5 * ((hitPW / totalW) * (hitSW / sW) + (hitSW / totalW) * (hitPW / pW))
 
     pCycleHit = p2Both + p1P * augShareS + p1S * augShareP
@@ -1094,12 +2416,12 @@ export function computeExactMagicAltAug({
     else slotDist.push({ p, s, prob })
   }
 
-  if (targetSpecs.length === 2) {
+  if (totalSlotsNeeded === 2) {
     // Always starts (1, 1) -> Regal produces (2, 1) or (1, 2)
     pushSlot(2, 1, pRegalPrefix)
     pushSlot(1, 2, pRegalSuffix)
   } else {
-    const isP = targetSpecs[0].affixType === 'prefix'
+    const isP = needPrefix
     const p1 = 1 - condTwoModMagicProb
     const p2 = condTwoModMagicProb
     if (isP) {
@@ -1119,8 +2441,8 @@ export function computeExactMagicAltAug({
   const maxS = base.maxAffixes.suffix
 
   // Check if every post-Regal state already meets (reqOpenP, reqOpenS) AND isolateCleanRare
-  const targetPCount = prefixes.length
-  const targetSCount = suffixes.length
+  const targetPCount = needPrefix ? 1 : 0
+  const targetSCount = needSuffix ? 1 : 0
 
   const needsCleanup = (st) => {
     if ((maxP - st.p) < reqOpenP || (maxS - st.s) < reqOpenS) return true
@@ -1220,6 +2542,255 @@ export function computeExactMagicAltAug({
 }
 
 /**
+ * Exact O(N) conditional-expectation solver for same-side 2-mod Alt -> (Imprint) -> Regal in Match-Pool mode:
+ * Supports:
+ * - `0 required + pool N选2` (Alt hits ANY pool group G_i -> Regal hits ANY OTHER pool group G_j != G_i)
+ * - `1 required R + pool N选1` (Alt hits R -> Regal hits ANY in pool; or Alt hits ANY in pool -> Regal hits R)
+ * - `pool1 (N1选1) + pool2 (N2选1)` on the same side
+ */
+export function computeExactSameSidePoolAltRegal({
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  side,
+  goalSpec,
+  priceMap,
+  useFoulbornAug = false,
+  useFoulbornRegal = false,
+  useImprint = false,
+  reqOpenP = 0,
+  reqOpenS = 0
+}) {
+  if (variant?.kind === 'fractured' || !goalSpec) return { valid: false }
+  const sideNeed = goalSpec.sideRequiredSlots?.[side] || 0
+  const otherSide = side === 'prefix' ? 'suffix' : 'prefix'
+  if (sideNeed !== 2 || (goalSpec.sideRequiredSlots?.[otherSide] || 0) !== 0) return { valid: false }
+  const maxP = base.maxAffixes.prefix
+  const maxS = base.maxAffixes.suffix
+  if ((side === 'prefix' ? (maxP - 2 < reqOpenP) : (maxS - 2 < reqOpenS))) return { valid: false }
+
+  const altP = resolveUnitChaos('currency:alteration', '改造石', priceMap)
+  const augP = resolveUnitChaos('currency:augmentation', '增幅石', priceMap)
+  const foulAugP = resolveUnitChaos('currency:foulborn-augmentation', '秽生增幅石', priceMap)
+  const transP = resolveUnitChaos('currency:transmutation', '蜕变石', priceMap)
+  const regalP = resolveUnitChaos('currency:regal', '富豪石', priceMap)
+  const foulRegalP = resolveUnitChaos('currency:foulborn-regal', '秽生富豪石', priceMap)
+  const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
+  const chimeralP = resolveUnitChaos('beast:craicic-chimeral', '深海奇美拉', priceMap)
+  if (!altP.valid || !augP.valid || !scourP.valid) return { valid: false }
+  if (useFoulbornAug && !foulAugP.valid) return { valid: false }
+  const activeRegalP = useFoulbornRegal ? foulRegalP : regalP
+  if (!activeRegalP.valid) return { valid: false }
+  if (useImprint && !chimeralP.valid) return { valid: false }
+
+  const sources = ['natural', ...(variant?.influences ?? [])]
+  const emptyState = { rarity: 'magic', prefixes: [], suffixes: [], influences: variant?.influences ?? [], meta: {} }
+  const pool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources })
+  const sidePool = pool.filter((e) => e.modifier.affixType === side)
+  const oppPool = pool.filter((e) => e.modifier.affixType === otherSide)
+  const totalW = pool.reduce((s, e) => s + e.weight, 0)
+  const sideW = sidePool.reduce((s, e) => s + e.weight, 0)
+  const oppW = oppPool.reduce((s, e) => s + e.weight, 0)
+  if (!(totalW > 0) || !(sideW > 0)) return { valid: false }
+
+  const augSidePool = useFoulbornAug ? foulbornTierFilter(sidePool) : sidePool
+  const augSideW = augSidePool.reduce((s, e) => s + e.weight, 0)
+  const regalPool = useFoulbornRegal ? foulbornTierFilter(pool) : pool
+  const regalTotalW = regalPool.reduce((s, e) => s + e.weight, 0)
+  if (!(regalTotalW > 0)) return { valid: false }
+
+  // Group weights & hit weights on `side` for every unique groupId in goalSpec
+  const reqOnSide = (goalSpec.requiredSpecs || []).filter((s) => s.affixType === side)
+  const poolsOnSide = (goalSpec.pools || []).filter((p) => p.side === side && p.optionalMinCount > 0)
+
+  const buildGroupInfo = (specList) => {
+    const byG = new Map()
+    for (const sp of specList) {
+      if (!byG.has(sp.groupId)) byG.set(sp.groupId, { groupId: sp.groupId, specs: [] })
+      byG.get(sp.groupId).specs.push(sp)
+    }
+    const out = []
+    for (const { groupId, specs } of byG.values()) {
+      let sideHitW = 0
+      let augHitW = 0
+      let regGroupW = 0
+      let regHitW = 0
+      for (const e of sidePool) {
+        if (e.modifier.groupId === groupId && specs.some((sp) => entrySatisfiesTargetSpec(e.modifier, e.tier, sp))) {
+          sideHitW += e.weight
+        }
+      }
+      for (const e of augSidePool) {
+        if (e.modifier.groupId === groupId && specs.some((sp) => entrySatisfiesTargetSpec(e.modifier, e.tier, sp))) {
+          augHitW += e.weight
+        }
+      }
+      for (const e of regalPool) {
+        if (e.modifier.affixType !== side) continue
+        if (e.modifier.groupId === groupId) {
+          regGroupW += e.weight
+          if (specs.some((sp) => entrySatisfiesTargetSpec(e.modifier, e.tier, sp))) {
+            regHitW += e.weight
+          }
+        }
+      }
+      if (sideHitW > 0 || regHitW > 0) {
+        out.push({ groupId, specs, sideHitW, augHitW, regGroupW, regHitW })
+      }
+    }
+    return out
+  }
+
+  // Determine Alt-stage stopping group set A and conditional Regal-stage complementary set B(i) for each i in A
+  const evaluateBranch = (altGroups, getRegalGroupsForAltIdx) => {
+    const rollableAlt = altGroups.filter((g) => g.sideHitW > 0)
+    if (!rollableAlt.length) return null
+
+    const sumHitW = rollableAlt.reduce((s, g) => s + g.sideHitW, 0)
+    const sumAugHitW = rollableAlt.reduce((s, g) => s + g.augHitW, 0)
+    const augShare = augSideW > 0 ? sumAugHitW / augSideW : 0
+    const p1Hit = 0.5 * (sumHitW / totalW)
+    const p1Opp = 0.5 * (oppW / totalW)
+    const pAugHit = p1Opp * augShare
+    const p2Hit = 0.5 * ((sumHitW / totalW) + (oppW / totalW) * (sumHitW / sideW))
+    const augUnit = useFoulbornAug ? foulAugP.unitChaos : augP.unitChaos
+    const useAug = augShare > 0 && (augUnit / augShare) < (altP.unitChaos / Math.max(1e-12, p1Hit + p2Hit))
+    const pAltCycle = useAug ? (p1Hit + p2Hit + pAugHit) : (p1Hit + p2Hit)
+    if (!(pAltCycle > 0)) return null
+
+    const condTwoMod = useAug ? ((p2Hit + pAugHit) / pAltCycle) : (p2Hit / pAltCycle)
+    const altsPerHit = 1 / pAltCycle
+    const augsPerHit = useAug ? (altsPerHit * p1Opp) : 0
+    const augId = useFoulbornAug ? 'currency:foulborn-augmentation' : 'currency:augmentation'
+    const augName = useFoulbornAug ? '秽生增幅石' : '增幅石'
+    const regalId = useFoulbornRegal ? 'currency:foulborn-regal' : 'currency:regal'
+    const regalName = useFoulbornRegal ? '秽生富豪石' : '富豪石'
+
+    // Expected opp group weight removed on 2-mod magic item
+    const oppGrpMap = new Map()
+    for (const e of regalPool) {
+      if (e.modifier.affixType !== otherSide) continue
+      oppGrpMap.set(e.modifier.groupId, (oppGrpMap.get(e.modifier.groupId) || 0) + e.weight)
+    }
+    let oW = 0
+    let oW2 = 0
+    for (const w of oppGrpMap.values()) { oW += w; oW2 += w * w }
+    const avgOppRegalW = oW > 0 ? oW2 / oW : 0
+
+    // O(N) exact conditional expectation over which group `g` in `rollableAlt` was hit by Alt+Aug!
+    let pRegalCondTotal = 0
+    let expImprintRegals = 0
+    let validImprint = true
+
+    for (let idx = 0; idx < rollableAlt.length; idx += 1) {
+      const g = rollableAlt[idx]
+      const p1i = 0.5 * (g.sideHitW / totalW)
+      const p2i = 0.5 * ((g.sideHitW / totalW) + (oppW / totalW) * (g.sideHitW / sideW))
+      const pAugi = useAug ? (p1Opp * (augSideW > 0 ? g.augHitW / augSideW : 0)) : 0
+      const qi = (p1i + p2i + pAugi) / pAltCycle
+
+      const compGroups = getRegalGroupsForAltIdx(g)
+      const compHitW = compGroups.reduce((s, cg) => s + cg.regHitW, 0)
+      const denom1Mod = Math.max(compHitW, regalTotalW - g.regGroupW)
+      const denom2Mod = Math.max(compHitW, regalTotalW - g.regGroupW - avgOppRegalW)
+      const pReg1 = denom1Mod > 0 ? compHitW / denom1Mod : 0
+      const pReg2 = denom2Mod > 0 ? compHitW / denom2Mod : 0
+      const pRegGivenI = (1 - condTwoMod) * pReg1 + condTwoMod * pReg2
+
+      pRegalCondTotal += qi * pRegGivenI
+      if (useImprint) {
+        if (!(pRegGivenI > 1e-9)) {
+          validImprint = false
+        } else {
+          expImprintRegals += qi * (1 / pRegGivenI)
+        }
+      }
+    }
+
+    if (!(pRegalCondTotal > 1e-9)) return null
+
+    const transCost = transP.valid ? [{ resourceId: 'currency:transmutation', resourceName: '蜕变石', amount: 1 }] : []
+    const altOnceRes = sumCosts([
+      transCost,
+      [{ resourceId: 'currency:alteration', resourceName: '改造石', amount: altsPerHit }],
+      augsPerHit > 0 ? [{ resourceId: augId, resourceName: augName, amount: augsPerHit }] : []
+    ])
+
+    let totalResources
+    let expectedAttempts
+    let hitProbability
+    if (useImprint) {
+      if (!validImprint) return null
+      totalResources = sumCosts([
+        altOnceRes,
+        [{ resourceId: 'beast:craicic-chimeral', resourceName: '深海奇美拉', amount: expImprintRegals }],
+        [{ resourceId: regalId, resourceName: regalName, amount: expImprintRegals }]
+      ])
+      expectedAttempts = expImprintRegals
+      hitProbability = 1 / expImprintRegals
+    } else {
+      const cycles = 1 / pRegalCondTotal
+      const failScours = Math.max(0, cycles - 1)
+      totalResources = sumCosts([
+        scaleCosts(altOnceRes, cycles),
+        [{ resourceId: regalId, resourceName: regalName, amount: cycles }],
+        failScours > 0 ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: failScours }] : []
+      ])
+      expectedAttempts = altsPerHit * cycles
+      hitProbability = pAltCycle * pRegalCondTotal
+    }
+
+    const priced = priceCostList(totalResources, priceMap)
+    if (!priced.valid) return null
+
+    const oppCount1 = 0
+    const oppCount2 = 1
+    const slotDist = [
+      { p: side === 'prefix' ? 2 : oppCount1, s: side === 'suffix' ? 2 : oppCount1, prob: 1 - condTwoMod, condProb: 1 - condTwoMod },
+      { p: side === 'prefix' ? 2 : oppCount2, s: side === 'suffix' ? 2 : oppCount2, prob: condTwoMod, condProb: condTwoMod }
+    ].filter((x) => x.prob > 1e-6)
+
+    return {
+      valid: true,
+      hitProbability,
+      pRegalCondTotal,
+      expectedAttempts,
+      expectedChaos: priced.totalChaos,
+      totalResources,
+      usedAug: useAug,
+      useImprint,
+      altTargetSpecs: rollableAlt.flatMap((g) => g.specs),
+      postRegalSlotDist: slotDist
+    }
+  }
+
+  let best = null
+  const consider = (res) => {
+    if (res && (!best || res.expectedChaos < best.expectedChaos)) best = res
+  }
+
+  if (reqOnSide.length === 1 && poolsOnSide.length === 1 && poolsOnSide[0].optionalMinCount === 1) {
+    const reqG = buildGroupInfo([reqOnSide[0]])
+    const poolG = buildGroupInfo(poolsOnSide[0].specs)
+    consider(evaluateBranch(reqG, () => poolG))
+    consider(evaluateBranch(poolG, () => reqG))
+  } else if (reqOnSide.length === 0 && poolsOnSide.length === 1 && poolsOnSide[0].optionalMinCount === 2) {
+    const poolG = buildGroupInfo(poolsOnSide[0].specs)
+    if (poolG.length >= 2) {
+      consider(evaluateBranch(poolG, (g) => poolG.filter((x) => x.groupId !== g.groupId)))
+    }
+  } else if (reqOnSide.length === 0 && poolsOnSide.length === 2 && poolsOnSide[0].optionalMinCount === 1 && poolsOnSide[1].optionalMinCount === 1) {
+    const g1 = buildGroupInfo(poolsOnSide[0].specs)
+    const g2 = buildGroupInfo(poolsOnSide[1].specs)
+    consider(evaluateBranch(g1, (g) => g2.filter((x) => x.groupId !== g.groupId)))
+    consider(evaluateBranch(g2, (g) => g1.filter((x) => x.groupId !== g.groupId)))
+  }
+
+  return best || { valid: false }
+}
+
+/**
  * Exact absorbing-Markov MDP solver for Eldritch-dominated second side on 4-slot uninfluenced armour!
  * Optimally combines:
  *   - Eldritch Chaos Orb (rerolls dominated side completely, respecting fractured mods)
@@ -1237,7 +2808,8 @@ export function solveEldritchSecondSideMDP({
   variant,
   secondSide,
   oppFixedCount,
-  targetSpec,
+  targetSpec = null,
+  targetSpecs = null,
   reqOpenAfter = 0,
   priceMap,
   hasFracturedOnSecondSide = false,
@@ -1247,6 +2819,11 @@ export function solveEldritchSecondSideMDP({
   const maxSide = base.maxAffixes[secondSide]
   const fracCount = hasFracturedOnSecondSide ? 1 : 0
   if (fracCount + 1 + reqOpenAfter > maxSide) return { valid: false }
+
+  const activeTargetList = Array.isArray(targetSpecs) && targetSpecs.length > 0
+    ? targetSpecs.filter(Boolean)
+    : (targetSpec ? [targetSpec] : [])
+  if (!activeTargetList.length) return { valid: false }
 
   const domOrb = secondSide === 'prefix'
     ? { id: 'currency:lesser-eldritch-ember', name: '次级古灵余烬' }
@@ -1285,18 +2862,108 @@ export function solveEldritchSecondSideMDP({
     affixType: secondSide
   })
   const totalW = sidePool.reduce((s, e) => s + e.weight, 0)
-  const hitW = sidePool
-    .filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, targetSpec))
-    .reduce((s, e) => s + e.weight, 0)
-  if (!(totalW > 0) || !(hitW > 0)) return { valid: false }
 
-  // Find best bench block on secondSide for slamming targetSpec
-  const slamBlockOpt = findOptimalBenchBlockForSlam(dataset, base, itemLevel, variant, emptyState, targetSpec, priceMap, {
-    slamCost: eeP.valid ? [{ resourceId: 'currency:eldritch-exalted', resourceName: '古灵崇高石', amount: 1 }] : [],
-    forcedType: secondSide,
-    sources: ['natural'],
-    removeBlockAfter: false
-  })
+  // Group target specs by unique groupId (supports both single target M=1 and N选1 pool M>=2!)
+  const targetGroupMap = new Map()
+  for (const sp of activeTargetList) {
+    if (!targetGroupMap.has(sp.groupId)) targetGroupMap.set(sp.groupId, { groupId: sp.groupId, specs: [], totalW: 0, hitW: 0, missW: 0 })
+    targetGroupMap.get(sp.groupId).specs.push(sp)
+  }
+  const targetGroupIds = new Set(targetGroupMap.keys())
+  for (const e of sidePool) {
+    const g = targetGroupMap.get(e.modifier.groupId)
+    if (!g) continue
+    g.totalW += e.weight
+    if (g.specs.some((sp) => entrySatisfiesTargetSpec(e.modifier, e.tier, sp))) {
+      g.hitW += e.weight
+    }
+  }
+  const poolGroups = [...targetGroupMap.values()].filter((g) => g.totalW > 0).map((g) => ({
+    ...g,
+    missW: Math.max(0, g.totalW - g.hitW)
+  }))
+  const hitW = poolGroups.reduce((s, g) => s + g.hitW, 0)
+  const targetModGroupW = poolGroups.reduce((s, g) => s + g.totalW, 0)
+  const targetMissGroupW = Math.max(0, targetModGroupW - hitW)
+  const poolGroupCount = poolGroups.length
+  if (!(totalW > 0) || !(hitW > 0) || poolGroupCount === 0) return { valid: false }
+
+  // Precompute exact Wallenius remaining (hitW, missW, totalW) after `b` distinct target groups are burned!
+  // For M=1: b=0 -> (hitW, missW, targetModGroupW), b=1 -> (0, 0, 0) (100% identical to legacy!)
+  // For M>=2: burning 1 pool group ONLY subtracts that burned group's weight instead of blocking the entire pool!
+  const maxNonFrac = maxSide - fracCount
+  const maxBurned = Math.min(poolGroupCount, maxNonFrac)
+  const remPoolHitByBurn = new Array(maxBurned + 1).fill(0)
+  const remPoolMissByBurn = new Array(maxBurned + 1).fill(0)
+  const remPoolGroupWByBurn = new Array(maxBurned + 1).fill(0)
+  remPoolHitByBurn[0] = hitW
+  remPoolMissByBurn[0] = targetMissGroupW
+  remPoolGroupWByBurn[0] = targetModGroupW
+
+  if (poolGroupCount >= 2 && targetMissGroupW > 0) {
+    const burnable = poolGroups.filter((g) => g.missW > 0)
+    const bm = burnable.length
+    const sumMiss = burnable.reduce((s, g) => s + g.missW, 0)
+    if (maxBurned >= 1 && bm >= 1 && sumMiss > 0) {
+      let eHit1 = 0
+      let eMiss1 = 0
+      let eTot1 = 0
+      for (const g of burnable) {
+        const p = g.missW / sumMiss
+        eHit1 += p * (hitW - g.hitW)
+        eMiss1 += p * (targetMissGroupW - g.missW)
+        eTot1 += p * (targetModGroupW - g.totalW)
+      }
+      remPoolHitByBurn[1] = Math.max(0, eHit1)
+      remPoolMissByBurn[1] = Math.max(0, eMiss1)
+      remPoolGroupWByBurn[1] = Math.max(0, eTot1)
+    }
+    if (maxBurned >= 2 && bm >= 2 && sumMiss > 0) {
+      let eHit2 = 0
+      let eMiss2 = 0
+      let eTot2 = 0
+      for (let i = 0; i < bm; i += 1) {
+        const gi = burnable[i]
+        const s1 = sumMiss - gi.missW
+        if (!(s1 > 0)) continue
+        const pi = gi.missW / sumMiss
+        for (let j = 0; j < bm; j += 1) {
+          if (j === i) continue
+          const gj = burnable[j]
+          const pij = pi * (gj.missW / s1)
+          eHit2 += pij * (hitW - gi.hitW - gj.hitW)
+          eMiss2 += pij * (targetMissGroupW - gi.missW - gj.missW)
+          eTot2 += pij * (targetModGroupW - gi.totalW - gj.totalW)
+        }
+      }
+      remPoolHitByBurn[2] = Math.max(0, eHit2)
+      remPoolMissByBurn[2] = Math.max(0, eMiss2)
+      remPoolGroupWByBurn[2] = Math.max(0, eTot2)
+    }
+    if (maxBurned >= 3) {
+      const ratio = poolGroupCount > 3 ? (poolGroupCount - 3) / poolGroupCount : 0
+      remPoolHitByBurn[3] = hitW * ratio
+      remPoolMissByBurn[3] = targetMissGroupW * ratio
+      remPoolGroupWByBurn[3] = targetModGroupW * ratio
+    }
+  }
+
+  // Find best bench block on secondSide for slamming targetSpec(s) (avoids ALL pool groupIds!)
+  const slamBlockOpt = findOptimalBenchBlockForSlam(
+    dataset,
+    base,
+    itemLevel,
+    variant,
+    emptyState,
+    activeTargetList.length === 1 ? activeTargetList[0] : activeTargetList,
+    priceMap,
+    {
+      slamCost: eeP.valid ? [{ resourceId: 'currency:eldritch-exalted', resourceName: '古灵崇高石', amount: 1 }] : [],
+      forcedType: secondSide,
+      sources: ['natural'],
+      removeBlockAfter: false
+    }
+  )
   const blockCraft = slamBlockOpt.blockCraft
   const blockW = blockCraft
     ? sidePool.filter((e) => e.modifier.groupId === blockCraft.groupId).reduce((s, e) => s + e.weight, 0)
@@ -1307,7 +2974,7 @@ export function solveEldritchSecondSideMDP({
   // Average non-target group weight on secondSide for accurate 2nd-slam without-replacement probability
   const grpWeights = new Map()
   for (const e of sidePool) {
-    if (e.modifier.groupId === targetSpec.groupId || (blockCraft && e.modifier.groupId === blockCraft.groupId)) continue
+    if (targetGroupIds.has(e.modifier.groupId) || (blockCraft && e.modifier.groupId === blockCraft.groupId)) continue
     grpWeights.set(e.modifier.groupId, (grpWeights.get(e.modifier.groupId) || 0) + e.weight)
   }
   let sumW = 0
@@ -1318,14 +2985,9 @@ export function solveEldritchSecondSideMDP({
   }
   const avgJunkW = sumW > 0 ? sumW2 / sumW : 0
 
-  const targetModGroupW = sidePool
-    .filter((e) => e.modifier.groupId === targetSpec.groupId)
-    .reduce((s, e) => s + e.weight, 0)
-  const targetMissGroupW = Math.max(0, targetModGroupW - hitW)
-
   // P0-2 & Opportunistic Finish: Track same-side finish bench target in {0:unseen, 1:low-tier conflict, 2:natural-hit >= required!}
   const sameSideBenchSpecs = (benchSpecs || []).filter(
-    (bs) => bs && bs.affixType === secondSide && bs.groupId && bs.groupId !== targetSpec.groupId
+    (bs) => bs && bs.affixType === secondSide && bs.groupId && !targetGroupIds.has(bs.groupId)
   )
   const finishGroupSet = new Set(sameSideBenchSpecs.map((bs) => bs.groupId))
   let finishConflictW = 0
@@ -1345,15 +3007,19 @@ export function solveEldritchSecondSideMDP({
   const maxBState = hasSingleNaturalFinishBench ? 2 : (finishConflictW > 0 ? 1 : 0)
   const blockMatchesFinish = Boolean(blockCraft && finishGroupSet.has(blockCraft.groupId))
 
-  const slamProbs = (junkCount, blocked, burned, bState = 0) => {
+  const slamProbs = (junkCount, blocked, burnedCount, bState = 0) => {
+    const bIdx = Math.min(maxBurned, Math.max(0, Number(burnedCount) || 0))
+    const curHitW = remPoolHitByBurn[bIdx] || 0
+    const curMissW = remPoolMissByBurn[bIdx] || 0
+    const removedBurnedW = Math.max(0, targetModGroupW - (remPoolGroupWByBurn[bIdx] || 0))
     const removedBlockW = blocked ? blockW : 0
     const removedFinishW = (bState > 0 && !blockMatchesFinish) ? finishTotalGroupW : 0
     const denom = Math.max(
-      burned ? 1 : targetModGroupW,
-      totalW - removedBlockW - removedFinishW - junkCount * avgJunkW
+      curHitW + curMissW > 0 ? (curHitW + curMissW) : 1,
+      totalW - removedBurnedW - removedBlockW - removedFinishW - junkCount * avgJunkW
     )
-    const pHit = burned ? 0 : Math.min(1, hitW / denom)
-    const pBurn = burned ? 0 : Math.min(1 - pHit, targetMissGroupW / denom)
+    const pHit = curHitW > 0 ? Math.min(1, curHitW / denom) : 0
+    const pBurn = curMissW > 0 ? Math.min(1 - pHit, curMissW / denom) : 0
     const canRollFinish = hasFinishModel && bState === 0 && !(blocked && blockMatchesFinish)
     const pFConf = canRollFinish ? Math.min(1 - pHit - pBurn, finishConflictW / denom) : 0
     const pFNatHit = (canRollFinish && hasSingleNaturalFinishBench)
@@ -1374,53 +3040,53 @@ export function solveEldritchSecondSideMDP({
   const chaosTransitions = []
   for (const [sideCount, cProb] of chaosCountDist.entries()) {
     const draws = Math.max(0, sideCount - fracCount)
-    // Exact forward DP over (tState in {0:unseen, 1:hit, 2:burned}, bState in {0:unseen, 1:conflict, 2:natHit})
+    // Exact forward DP over (hit in {0,1}, burned in 0..maxBurned, bState in 0..maxBState)
     let dist = new Map()
-    dist.set('0:0', 1)
+    dist.set('0:0:0', 1)
     for (let d = 0; d < draws; d += 1) {
       const next = new Map()
       const addP = (k, v) => { if (v > 1e-18) next.set(k, (next.get(k) || 0) + v) }
       for (const [k, prob] of dist) {
-        const [tSt, bSt] = k.split(':').map(Number)
-        const drawnSpecial = (tSt > 0 ? 1 : 0) + (bSt > 0 ? 1 : 0)
+        const [hSt, burnSt, bSt] = k.split(':').map(Number)
+        const drawnSpecial = hSt + burnSt + (bSt > 0 ? 1 : 0)
         const junkDrawn = Math.max(0, d - drawnSpecial)
-        const remTargetW = tSt === 0 ? targetModGroupW : 0
+        const curRemTargetW = hSt === 0 ? (remPoolGroupWByBurn[Math.min(maxBurned, burnSt)] || 0) : 0
+        const curHitW = hSt === 0 ? (remPoolHitByBurn[Math.min(maxBurned, burnSt)] || 0) : 0
+        const curMissW = hSt === 0 ? (remPoolMissByBurn[Math.min(maxBurned, burnSt)] || 0) : 0
         const remFinishW = (hasFinishModel && bSt === 0) ? finishTotalGroupW : 0
         const remJunkW = Math.max(0, totalW - targetModGroupW - (hasFinishModel ? finishTotalGroupW : 0) - junkDrawn * avgJunkW)
-        const denom0 = remTargetW + remFinishW + remJunkW
+        const denom0 = curRemTargetW + remFinishW + remJunkW
         if (!(denom0 > 0)) {
           addP(k, prob)
           continue
         }
-        if (tSt === 0) {
-          if (hitW > 0) addP(`1:${bSt}`, prob * (hitW / denom0))
-          if (targetMissGroupW > 0) addP(`2:${bSt}`, prob * (targetMissGroupW / denom0))
+        if (hSt === 0) {
+          if (curHitW > 0) addP(`1:${burnSt}:${bSt}`, prob * (curHitW / denom0))
+          if (curMissW > 0 && burnSt < maxBurned) addP(`0:${burnSt + 1}:${bSt}`, prob * (curMissW / denom0))
         }
         if (hasFinishModel && bSt === 0) {
-          if (finishConflictW > 0) addP(`${tSt}:1`, prob * (finishConflictW / denom0))
-          if (finishQualW > 0) addP(`${tSt}:${hasSingleNaturalFinishBench ? 2 : 0}`, prob * (finishQualW / denom0))
+          if (finishConflictW > 0) addP(`${hSt}:${burnSt}:1`, prob * (finishConflictW / denom0))
+          if (finishQualW > 0) addP(`${hSt}:${burnSt}:${hasSingleNaturalFinishBench ? 2 : 0}`, prob * (finishQualW / denom0))
         }
-        if (remJunkW > 0) addP(`${tSt}:${bSt}`, prob * (remJunkW / denom0))
+        if (remJunkW > 0) addP(`${hSt}:${burnSt}:${bSt}`, prob * (remJunkW / denom0))
       }
       dist = next
     }
     for (const [k, prob] of dist) {
-      const [tSt, bSt] = k.split(':').map(Number)
-      const hit = tSt === 1 ? 1 : 0
-      const burned = tSt === 2 ? 1 : 0
+      const [hit, burned, bSt] = k.split(':').map(Number)
       const bSlot = bSt > 0 ? 1 : 0
       const junk = Math.max(0, draws - hit - burned - bSlot)
       chaosTransitions.push({ hit, burned, bState: bSt, junk, blocked: 0, prob: cProb * prob })
     }
   }
 
-  // State space: (hit in {0, 1}, burned in {0, 1}, bState in 0..maxBState, junk in 0..maxNonFrac, blocked in {0, 1})
-  const maxNonFrac = maxSide - fracCount
+  // State space: (hit in {0, 1}, burned in 0..maxBurned, bState in 0..maxBState, junk in 0..maxNonFrac, blocked in {0, 1})
   const states = []
   const stateMap = new Map()
   for (let hit = 0; hit <= 1; hit += 1) {
-    for (let burned = 0; burned <= 1; burned += 1) {
-      if (hit && burned) continue
+    for (let burned = 0; burned <= maxBurned; burned += 1) {
+      if (hit && burned && poolGroupCount === 1) continue
+      if (hit + burned > maxNonFrac) continue
       for (let bState = 0; bState <= maxBState; bState += 1) {
         const bSlot = bState > 0 ? 1 : 0
         for (let junk = 0; junk <= maxNonFrac; junk += 1) {
@@ -1438,7 +3104,7 @@ export function solveEldritchSecondSideMDP({
   const isGoal = (st) => {
     if (st.hit !== 1 || st.blocked === 1 || st.bState === 1) return false
     const bSlot = st.bState > 0 ? 1 : 0
-    const open = maxNonFrac - st.hit - bSlot - st.junk
+    const open = maxNonFrac - st.hit - st.burned - bSlot - st.junk
     const effReqOpen = st.bState === 2 ? Math.max(0, reqOpenAfter - 1) : reqOpenAfter
     return open >= effReqOpen
   }
@@ -1452,6 +3118,7 @@ export function solveEldritchSecondSideMDP({
     const acts = []
     const bSlot = st.bState > 0 ? 1 : 0
     const totalUsed = st.hit + st.burned + bSlot + st.junk + st.blocked
+    const canStillHitPool = st.hit === 0 && (remPoolHitByBurn[Math.min(maxBurned, st.burned)] || 0) > 0
 
     // 1. Remove Crafted Mod (if blocked === 1) -> costs 1 Scouring!
     if (st.blocked === 1 && scourP.valid) {
@@ -1464,10 +3131,9 @@ export function solveEldritchSecondSideMDP({
       })
     }
 
-    // 2. Apply Bench Block (if hit === 0 && burned === 0 && blocked === 0 && room for block + slam!)
+    // 2. Apply Bench Block (if canStillHitPool && blocked === 0 && room for block + slam!)
     if (
-      st.hit === 0
-      && st.burned === 0
+      canStillHitPool
       && st.blocked === 0
       && blockCraft
       && !(bSlot > 0 && blockMatchesFinish)
@@ -1486,19 +3152,19 @@ export function solveEldritchSecondSideMDP({
         label: `工艺台挡词【${blockLabelText}】`,
         cost: blockChaos,
         resources: blockCost,
-        transitions: [{ next: idxOf(0, 0, st.junk, 1, st.bState), prob: 1 }]
+        transitions: [{ next: idxOf(0, st.burned, st.junk, 1, st.bState), prob: 1 }]
       })
     }
 
-    // 3. Eldritch Exalted Orb (only makes sense if hit === 0 && burned === 0 && open slot!)
-    if (st.hit === 0 && st.burned === 0 && eeP.valid && totalUsed < maxNonFrac) {
-      const { pHit, pBurn, pFConf, pFNatHit, pJunk } = slamProbs(st.junk, st.blocked === 1, false, st.bState)
+    // 3. Eldritch Exalted Orb (whenever pool still has positive remaining hitW & open slot!)
+    if (canStillHitPool && eeP.valid && totalUsed < maxNonFrac) {
+      const { pHit, pBurn, pFConf, pFNatHit, pJunk } = slamProbs(st.junk, st.blocked === 1, st.burned, st.bState)
       const transitions = []
-      if (pHit > 0) transitions.push({ next: idxOf(1, 0, st.junk, st.blocked, st.bState), prob: pHit })
-      if (pBurn > 0) transitions.push({ next: idxOf(0, 1, st.junk, st.blocked, st.bState), prob: pBurn })
-      if (pFConf > 0) transitions.push({ next: idxOf(0, 0, st.junk, st.blocked, 1), prob: pFConf })
-      if (pFNatHit > 0) transitions.push({ next: idxOf(0, 0, st.junk, st.blocked, 2), prob: pFNatHit })
-      if (pJunk > 0) transitions.push({ next: idxOf(0, 0, st.junk + 1, st.blocked, st.bState), prob: pJunk })
+      if (pHit > 0) transitions.push({ next: idxOf(1, st.burned, st.junk, st.blocked, st.bState), prob: pHit })
+      if (pBurn > 0 && st.burned < maxBurned) transitions.push({ next: idxOf(0, st.burned + 1, st.junk, st.blocked, st.bState), prob: pBurn })
+      if (pFConf > 0) transitions.push({ next: idxOf(0, st.burned, st.junk, st.blocked, 1), prob: pFConf })
+      if (pFNatHit > 0) transitions.push({ next: idxOf(0, st.burned, st.junk, st.blocked, 2), prob: pFNatHit })
+      if (pJunk > 0) transitions.push({ next: idxOf(0, st.burned, st.junk + 1, st.blocked, st.bState), prob: pJunk })
       acts.push({
         kind: 'eldritch-exalt',
         label: st.blocked ? '挡词后古灵崇高石' : '古灵崇高石',
@@ -1511,8 +3177,8 @@ export function solveEldritchSecondSideMDP({
     // 4. Eldritch Orb of Annulment (if any non-fractured mod exists on secondSide!)
     if (eaP.valid && totalUsed > 0) {
       const transitions = []
-      if (st.hit > 0) transitions.push({ next: idxOf(0, 0, st.junk, st.blocked, st.bState), prob: st.hit / totalUsed })
-      if (st.burned > 0) transitions.push({ next: idxOf(0, 0, st.junk, st.blocked, st.bState), prob: st.burned / totalUsed })
+      if (st.hit > 0) transitions.push({ next: idxOf(0, st.burned, st.junk, st.blocked, st.bState), prob: st.hit / totalUsed })
+      if (st.burned > 0) transitions.push({ next: idxOf(st.hit, st.burned - 1, st.junk, st.blocked, st.bState), prob: st.burned / totalUsed })
       if (bSlot > 0) transitions.push({ next: idxOf(st.hit, st.burned, st.junk, st.blocked, 0), prob: 1 / totalUsed })
       if (st.junk > 0) transitions.push({ next: idxOf(st.hit, st.burned, st.junk - 1, st.blocked, st.bState), prob: st.junk / totalUsed })
       if (st.blocked > 0) transitions.push({ next: idxOf(st.hit, st.burned, st.junk, 0, st.bState), prob: st.blocked / totalUsed })

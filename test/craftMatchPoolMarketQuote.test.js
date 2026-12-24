@@ -1,0 +1,291 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
+import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import {
+  CraftingMarketQuoteService,
+  synthesizeMarketQuoteRequest
+} from '../electron/modules/crafting/marketQuoteService.js'
+
+const CN_TRADE_CATALOG = JSON.parse(
+  fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8')
+)
+const CN_CRAFTING_DATASET_RAW = JSON.parse(
+  fs.readFileSync(new URL('../electron/assets/crafting-data/dataset.json', import.meta.url), 'utf8')
+)
+const dataset = normalizeCraftingDataset(CN_CRAFTING_DATASET_RAW)
+
+function makeListing(id, seller, amount, currency = 'divine', mods = ['+105 最大生命', '+46% 火焰抗性']) {
+  return {
+    id,
+    listing: {
+      method: 'securable',
+      hideout_token: `tok-${id}`,
+      indexed: '2026-12-24T06:00:00Z',
+      price: { type: '~b/o', amount, currency },
+      account: { name: seller, lastCharacterName: `${seller}_C`, online: { league: 'S31赛季' } }
+    },
+    item: { ilvl: 86, explicitMods: mods }
+  }
+}
+
+function createMockPriceCheck() {
+  const capturedQueries = []
+  const pc = new PriceCheckService({
+    auth: {
+      getStatus: () => ({ authenticated: true, accountName: 'TesterSelf', league: 'S31赛季' }),
+      registerCacheClearer() {}
+    },
+    client: {
+      origin: 'https://poe.game.qq.com',
+      server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+      clearCache() {},
+      search: async (league, query) => {
+        capturedQueries.push({ league, query: structuredClone(query) })
+        return {
+          id: `q-pool-${capturedQueries.length}`,
+          total: 2,
+          result: ['l-1', 'l-2']
+        }
+      },
+      fetch: async () => ({
+        result: [
+          makeListing('l-1', 'SellerA', 5, 'divine'),
+          makeListing('l-2', 'SellerB', 6, 'divine')
+        ]
+      })
+    },
+    catalog: CN_TRADE_CATALOG,
+    catalogStatus: { provider: 'bundled', loading: false },
+    cachedDcRateReader: () => ({ valid: true, chaosValue: 200, source: 'cn-price-db' })
+  })
+  return { pc, capturedQueries }
+}
+
+function makeTarget(base, itemLevel, mod, { tierIdx = 0, poolId = null, pinned = true, index = 0 } = {}) {
+  const tier = mod.tiers[Math.min(tierIdx, mod.tiers.length - 1)]
+  const entry = buildExplicitTargetEntry(dataset, base, itemLevel, {
+    index,
+    modifier: mod,
+    modifierId: mod.id,
+    goalId: mod.goalId,
+    minTierId: tier.id,
+    rolledText: tier.text,
+    source: mod.source,
+    enabled: true
+  })
+  assert.ok(entry)
+  if (poolId != null) entry.poolId = poolId
+  entry.pinned = pinned
+  return entry
+}
+
+test('官方市集 AND + 双侧独立 COUNT(min: K) 联动: itemText 仅含必选词，双侧 COUNT 并行透传且保留 tradeUrl', async () => {
+  const strBody = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && /Body_Armours_str$/.test(b.modifierProfileId))
+  const itemLevel = 86
+  const findMod = (pred) => dataset.modifiers.find((m) => m.modifierProfileId === strBody.modifierProfileId && pred(m))
+
+  const lifeMod = findMod((m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+  const pctArmour = findMod((m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercent' && m.source === 'natural')
+  const flatArmour = findMod((m) => m.affixType === 'prefix' && m.groupId === 'BaseLocalDefences' && m.source === 'natural')
+
+  const fireRes = findMod((m) => m.affixType === 'suffix' && m.groupId === 'FireResistance' && m.source === 'natural')
+  const coldRes = findMod((m) => m.affixType === 'suffix' && m.groupId === 'ColdResistance' && m.source === 'natural')
+  const lightRes = findMod((m) => m.affixType === 'suffix' && m.groupId === 'LightningResistance' && m.source === 'natural')
+
+  const targetReq = {
+    kind: 'finished',
+    baseId: strBody.id,
+    itemLevel,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [
+      makeTarget(strBody, itemLevel, lifeMod, { tierIdx: 0, pinned: true, index: 0 }),
+      makeTarget(strBody, itemLevel, pctArmour, { tierIdx: 0, poolId: 'p-pref', pinned: false, index: 1 }),
+      makeTarget(strBody, itemLevel, flatArmour, { tierIdx: 0, poolId: 'p-pref', pinned: false, index: 2 }),
+      makeTarget(strBody, itemLevel, fireRes, { tierIdx: 0, poolId: 'p-suff', pinned: false, index: 3 }),
+      makeTarget(strBody, itemLevel, coldRes, { tierIdx: 0, poolId: 'p-suff', pinned: false, index: 4 }),
+      makeTarget(strBody, itemLevel, lightRes, { tierIdx: 0, poolId: 'p-suff', pinned: false, index: 5 })
+    ],
+    targetPools: [
+      { id: 'p-pref', side: 'prefix', label: '前缀护甲池', targetCount: 1 },
+      { id: 'p-suff', side: 'suffix', label: '后缀三抗池', targetCount: 2 }
+    ]
+  }
+
+  // 1. synthesizeMarketQuoteRequest: itemText 仅包含必选「最大生命」，绝对不含池内抗性/护甲词
+  const synth = synthesizeMarketQuoteRequest(CN_CRAFTING_DATASET_RAW, targetReq)
+  assert.equal(synth.ok, true)
+  assert.match(synth.itemText, /最大生命/, 'itemText 应包含必选词最大生命')
+  assert.doesNotMatch(synth.itemText, /火焰抗性|冰霜抗性|闪电抗性/, 'itemText 严禁拼入可选池词缀，避免 AND 误锁与 mergeStatIntoList 污染')
+  assert.equal(synth.statCountGroups.length, 2, '应生成 2 个独立 statCountGroups（前缀池 + 后缀池）')
+  assert.equal(synth.statCountGroups[0].minCount, 1)
+  assert.equal(synth.statCountGroups[0].entries.length, 2)
+  assert.equal(synth.statCountGroups[1].minCount, 2)
+  assert.equal(synth.statCountGroups[1].entries.length, 3)
+
+  // 2. 通过 CraftingMarketQuoteService 端到端发往 PriceCheckService.quoteInstantMarket
+  const { pc, capturedQueries } = createMockPriceCheck()
+  const mqSvc = new CraftingMarketQuoteService({
+    getDataset: () => CN_CRAFTING_DATASET_RAW,
+    getPriceCheckService: () => pc,
+    getLeague: () => 'S31赛季',
+    getServer: () => ({ id: 'cn' }),
+    minIntervalMs: 0
+  })
+
+  const quote = await mqSvc.quote(targetReq)
+  assert.equal(quote.ok, true)
+  assert.equal(quote.quoteStatus, 'ok')
+  assert.equal(capturedQueries.length, 1)
+
+  const stats = capturedQueries[0].query.query.stats
+  assert.ok(Array.isArray(stats) && stats.length === 3, `query.stats 应为 1 个 AND + 2 个 COUNT 组，实际 ${stats?.length}`)
+  assert.equal(stats[0].type, 'and')
+  assert.equal(stats[0].filters.length, 1, 'AND 组仅应含 1 条必选生命词缀')
+
+  const countGroups = stats.filter((g) => g.type === 'count')
+  assert.equal(countGroups.length, 2)
+  assert.equal(countGroups[0].value.min, 1)
+  assert.equal(countGroups[0].filters.length, 2)
+  assert.equal(countGroups[1].value.min, 2)
+  assert.equal(countGroups[1].filters.length, 3)
+
+  assert.match(quote.tradeUrl, /^https:\/\/poe\.game\.qq\.com\/trade\/search\/.*\/q-pool-1$/, 'tradeUrl 必须保留包含 AND+COUNT 的官方 queryId')
+})
+
+test('防数值相加污染 & 防重复计数: 纯生命 + 复合护甲生命各自独立解析，双行复合词与 explicit/crafted 变体不重复占分并给非阻断告警', async () => {
+  const strBody = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && /Body_Armours_str$/.test(b.modifierProfileId))
+  const itemLevel = 86
+  const findMod = (pred) => dataset.modifiers.find((m) => m.modifierProfileId === strBody.modifierProfileId && pred(m))
+
+  const lifeMod = findMod((m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+  const hybridLifeArmour = findMod((m) => m.affixType === 'prefix' && m.groupId === 'BaseLocalDefencesAndLife' && m.source === 'natural')
+  const pctArmour = findMod((m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercent' && m.source === 'natural')
+
+  const { pc, capturedQueries } = createMockPriceCheck()
+  const mqSvc = new CraftingMarketQuoteService({
+    getDataset: () => CN_CRAFTING_DATASET_RAW,
+    getPriceCheckService: () => pc,
+    getLeague: () => 'S31赛季',
+    getServer: () => ({ id: 'cn' }),
+    minIntervalMs: 0
+  })
+
+  // 同池同时放纯最大生命(T1) + 复合护甲最大生命(T1) + %护甲(T1)，选 2
+  const req = {
+    kind: 'finished',
+    baseId: strBody.id,
+    itemLevel,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [
+      makeTarget(strBody, itemLevel, lifeMod, { tierIdx: 0, poolId: 'mix-p', pinned: false, index: 0 }),
+      makeTarget(strBody, itemLevel, hybridLifeArmour, { tierIdx: 0, poolId: 'mix-p', pinned: false, index: 1 }),
+      makeTarget(strBody, itemLevel, pctArmour, { tierIdx: 0, poolId: 'mix-p', pinned: false, index: 2 })
+    ],
+    targetPools: [{ id: 'mix-p', side: 'prefix', label: '混合生命防御池', targetCount: 2 }]
+  }
+
+  const quote = await mqSvc.quote(req)
+  assert.equal(quote.ok, true)
+  assert.equal(capturedQueries.length, 1)
+
+  const stats = capturedQueries[0].query.query.stats
+  const countGroup = stats.find((g) => g.type === 'count')
+  assert.ok(countGroup, '全池无必选词时也必须正确生成 COUNT 组')
+
+  // 验证 1：双行复合词（# 护甲 / # 最大生命）绝不把两行同时塞进 COUNT 占 2 分！
+  // 且纯生命的阈值绝不被复合生命的值求和污染（T1 纯生命下限约为 130~150，绝不会变成 170+）
+  const lifeT1Min = Number(lifeMod.tiers[0]?.values?.[0]?.min) || 175
+  const hybridLifeVals = hybridLifeArmour.tiers[0]?.values || []
+  const hybridLifeMin = Number(hybridLifeVals[hybridLifeVals.length - 1]?.min) || 30
+  assert.ok(
+    countGroup.filters.length <= 3,
+    `3 条池词（含 1 条双行复合词）在 COUNT 组中总 filter 数必须 <= 3，实际 ${countGroup.filters.length}`
+  )
+  const lifeFilters = countGroup.filters.filter((f) => /stat_3299347043/.test(f.id))
+  for (const lf of lifeFilters) {
+    assert.ok(
+      (lf.value?.min ?? 0) <= lifeT1Min,
+      `生命阈值绝不可被 mergeStatIntoList 求和污染为 ${lifeT1Min + hybridLifeMin}，实际 min=${lf.value?.min}`
+    )
+  }
+
+  // 验证 2：双行复合词近似拆行记录了非阻断 poolFilterWarnings
+  assert.ok(Array.isArray(quote.poolFilterWarnings), '应返回 poolFilterWarnings 数组')
+  assert.ok(
+    quote.poolFilterWarnings.some((w) => w.code === 'composite_mod_approximated'),
+    `双行复合词应记录非阻断告警 composite_mod_approximated，实际: ${JSON.stringify(quote.poolFilterWarnings)}`
+  )
+
+  // 验证 3：缓存键能区分不同 targetCount 配置，不会误命中旧缓存
+  const reqK1 = {
+    ...req,
+    targetPools: [{ id: 'mix-p', side: 'prefix', label: '混合生命防御池', targetCount: 1 }]
+  }
+  const quoteK1 = await mqSvc.quote(reqK1)
+  assert.equal(quoteK1.ok, true)
+  assert.equal(quoteK1.fromCache, false, 'targetCount 从 2 改为 1 必须穿透缓存重新发起 COUNT(min:1) 查询')
+  assert.equal(capturedQueries.length, 2)
+  assert.equal(capturedQueries[1].query.query.stats.find((g) => g.type === 'count').value.min, 1)
+})
+
+test('不可映射词非阻断告警、总 filter 上限 <= 30 保护与缓存键区分不同池配置', async () => {
+  const { pc, capturedQueries } = createMockPriceCheck()
+  const baseText = [
+    '物品类别: 胸甲',
+    '稀 有 度: 稀有',
+    '试算目标',
+    '铜锻板甲',
+    '--------',
+    '物品等级: 86'
+  ].join('\n')
+
+  // 1. 池内混入无法映射的词条，且要求 minCount=2，实际仅 1 条可映射 -> 不阻断报价，收缩 min 并输出告警
+  const resWarn = await pc.quoteInstantMarket({
+    itemText: baseText,
+    poolBaseItemText: baseText,
+    league: 'S31赛季',
+    exactBase: true,
+    statCountGroups: [
+      {
+        poolId: 'warn-pool',
+        label: '含未知词池',
+        side: 'suffix',
+        minCount: 2,
+        entries: [
+          { label: '火焰抗性', text: '+46% 火焰抗性' },
+          { label: '神秘未知词缀', text: '+999% 绝不存在的测试属性' }
+        ]
+      }
+    ]
+  })
+  assert.equal(resWarn.ok, true, '不可映射池词不得阻断市集询价')
+  assert.ok(resWarn.poolFilterWarnings.some((w) => w.code === 'unmapped_pool_mod'), `应记录 unmapped_pool_mod 告警: ${JSON.stringify(resWarn.poolFilterWarnings)}`)
+  const countGroup = capturedQueries[0].query.query.stats.find((g) => g.type === 'count')
+  assert.equal(countGroup.value.min, 1, '有效筛选器仅 1 条时 min 应安全收缩至 1')
+
+  // 2. 总 stat filter 上限 <= 30 保护
+  const manyEntries = [
+    '+46% 火焰抗性', '+46% 冰霜抗性', '+46% 闪电抗性', '+35% 混沌抗性',
+    '+55 力量', '+55 敏捷', '+55 智慧', '+100 最大生命', '+80 最大魔力',
+    '攻击速度加快 15%', '施法速度加快 15%', '+400 命中值', '+300 护甲', '+300 闪避值',
+    '+100 最大能量护盾', '生命每秒再生 50', '物品稀有度提高 20%'
+  ]
+  const resCap = await pc.quoteInstantMarket({
+    itemText: baseText,
+    poolBaseItemText: baseText,
+    league: 'S31赛季',
+    exactBase: true,
+    statCountGroups: [
+      { poolId: 'cap-1', label: '大池1', side: 'prefix', minCount: 1, entries: manyEntries.map((l, i) => ({ label: `c1-${i}`, text: l })) },
+      { poolId: 'cap-2', label: '大池2', side: 'suffix', minCount: 1, entries: manyEntries.map((l, i) => ({ label: `c2-${i}`, text: l })) }
+    ]
+  })
+  assert.equal(resCap.ok, true)
+  const totalFilters = capturedQueries[1].query.query.stats.reduce((s, g) => s + (g.filters?.length || 0), 0)
+  assert.ok(totalFilters <= 30, `全部 stat filter 总数必须 <= 30，实际 ${totalFilters}`)
+})

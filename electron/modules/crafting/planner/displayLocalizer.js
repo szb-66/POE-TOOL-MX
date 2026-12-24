@@ -265,3 +265,99 @@ export function createPlannerDisplayLocalizer({ base = null, displayOverrides = 
     specWithTier: (spec, prefix = '') => formatSpecWithTierCn(spec, { prefix, overrides, catalog: effectiveCatalog })
   }
 }
+
+/**
+ * 为匹配池目标（必选 + 多选 K 达标）生成全简体中文动态 OR 停手说明与结构化摘要。
+ */
+export function formatPoolTargetSummaryCn(goalSpec, { overrides = null, catalog = null } = {}) {
+  if (!goalSpec) {
+    return { text: '', poolSummary: { requiredLabels: [], pools: [] } }
+  }
+  const formatOne = (spec) => formatSpecWithTierCn(spec, { prefix: '≥', overrides, catalog })
+  const requiredLabels = (goalSpec.requiredSpecs || []).map(formatOne).filter(Boolean)
+  const activePools = (goalSpec.pools || []).filter((p) => Number(p?.optionalMinCount) > 0 && (p.specs?.length || 0) > 0)
+
+  const parts = []
+  if (requiredLabels.length > 0) {
+    parts.push(`必选【${requiredLabels.join(' + ')}】`)
+  }
+
+  const poolDetails = []
+  const sideCounts = { prefix: 0, suffix: 0 }
+  for (const p of activePools) {
+    sideCounts[p.side] = (sideCounts[p.side] || 0) + 1
+  }
+  const sideIdx = { prefix: 0, suffix: 0 }
+
+  for (const pool of activePools) {
+    sideIdx[pool.side] = (sideIdx[pool.side] || 0) + 1
+    const sideLabel = pool.side === 'prefix' ? '前缀' : '后缀'
+    const poolTitle = sideCounts[pool.side] > 1
+      ? `${sideLabel}匹配池 ${sideIdx[pool.side]}`
+      : `${sideLabel}匹配池`
+    const candidateLabels = (pool.specs || []).map((sp) => formatSpecWithTierCn(sp, { overrides, catalog })).filter(Boolean)
+    const n = candidateLabels.length
+    const k = Math.max(1, Number(pool.optionalMinCount) || 1)
+    const clause = `${poolTitle}【${n} 选 ${k} 任中即停：${candidateLabels.join(' / ')}】`
+    parts.push(clause)
+    poolDetails.push({
+      id: pool.id,
+      side: pool.side,
+      label: pool.label || poolTitle,
+      optionalMinCount: k,
+      candidateCount: n,
+      candidateLabels
+    })
+  }
+
+  return {
+    text: parts.join(' + '),
+    poolSummary: {
+      requiredLabels,
+      pools: poolDetails
+    }
+  }
+}
+
+/**
+ * 当化石组合主动屏蔽池内低协同词缀（「弃车保帅」）时，生成透明的简体中文跳过提示与结构化词缀名清单。
+ */
+export function formatFossilSkippedPoolNoteCn(blockedPoolSpecs = [], survivingCount = 0, { overrides = null, catalog = null } = {}) {
+  const skipped = Array.isArray(blockedPoolSpecs) ? blockedPoolSpecs.filter(Boolean) : []
+  if (!skipped.length) {
+    return { skippedPoolModLabels: [], note: '' }
+  }
+  const skippedPoolModLabels = [...new Set(
+    skipped.map((sp) => formatSpecEffectCn(sp, { overrides, catalog }) || String(sp.name || '')).filter(Boolean)
+  )]
+  if (!skippedPoolModLabels.length) {
+    return { skippedPoolModLabels: [], note: '' }
+  }
+  const remainText = survivingCount > 0 ? `其余 ${survivingCount} 条高协同池词` : '其余高协同池词'
+  return {
+    skippedPoolModLabels,
+    note: `本方案跳过池内【${skippedPoolModLabels.join(' / ')}】，专攻${remainText}`
+  }
+}
+
+/**
+ * 为动态工艺补位（池内缺 1 词自动挑最便宜可工艺词缀补齐）生成全简体中文说明。
+ */
+export function formatDynamicBenchPoolNoteCn(benchSpecs = [], { overrides = null, catalog = null } = {}) {
+  const sorted = [...(benchSpecs || [])]
+    .filter((sp) => sp?.qualifyingBenchOption)
+    .sort((a, b) => (a.qualifyingBenchOption?.chaosCost ?? Infinity) - (b.qualifyingBenchOption?.chaosCost ?? Infinity))
+  if (!sorted.length) {
+    return { benchCandidateLabels: [], preferredLabel: '', note: '' }
+  }
+  const benchCandidateLabels = sorted.map((sp) => formatSpecEffectCn(sp, { overrides, catalog }) || String(sp.name || '')).filter(Boolean)
+  const preferredLabel = benchCandidateLabels[0] || ''
+  const note = benchCandidateLabels.length > 1
+    ? `自然达标直接完工；若恰缺 1 条匹配池词缀且未占坑、有空位，自动在工艺台补齐候选池内非冲突可工艺词缀（优先最便宜项【${preferredLabel}】，备选：${benchCandidateLabels.slice(1).join(' / ')}）`
+    : `自然达标直接完工；若恰缺 1 条且未占坑、有空位，直接在工艺台补齐【${preferredLabel}】`
+  return {
+    benchCandidateLabels,
+    preferredLabel,
+    note
+  }
+}

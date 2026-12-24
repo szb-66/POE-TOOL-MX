@@ -380,8 +380,16 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   }
 
   // kind === 'finished'
+  const rawTargets = (request.explicitTargets || []).filter((t) => t && t.enabled !== false && !t.unmapped)
+  const rawPools = Array.isArray(request.targetPools) ? request.targetPools : []
+  const hasPoolPayload = rawPools.length > 0
+
+  const pinnedTargets = hasPoolPayload
+    ? rawTargets.filter((t) => Boolean(t.pinned))
+    : rawTargets
+
   const explicitLines = []
-  for (const target of request.explicitTargets || []) {
+  for (const target of pinnedTargets) {
     const resolved = resolveExplicitTargetLine(modifiers, target, isEn)
     if (!resolved) continue
     for (const line of resolved.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
@@ -392,24 +400,26 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   const exarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch)
   const eaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater)
 
-  const sections = []
+  const headerSections = []
   if (isEn) {
-    sections.push([
+    headerSections.push([
       `Item Class: ${EN_ITEM_CLASS_HEADERS[base.itemClass] || base.itemClass}`,
       'Rarity: Rare',
       'Optimizer Target',
       baseName
     ])
-    sections.push([`Item Level: ${itemLevel}`])
+    headerSections.push([`Item Level: ${itemLevel}`])
   } else {
-    sections.push([
+    headerSections.push([
       `物品类别: ${CN_ITEM_CLASS_HEADERS[base.itemClass] || '胸甲'}`,
       '稀 有 度: 稀有',
       '试算目标',
       baseName
     ])
-    sections.push([`物品等级: ${itemLevel}`])
+    headerSections.push([`物品等级: ${itemLevel}`])
   }
+  const baseItemText = headerSections.map((lines) => lines.join('\n')).join('\n--------\n')
+  const sections = headerSections.map((lines) => [...lines])
 
   const implicitLines = []
   if (exarchLine) {
@@ -442,15 +452,93 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   if (variant.kind === 'synthesized') footer.push(isEn ? 'Synthesised Item' : '忆境物品')
   if (footer.length) sections.push(footer)
 
+  // 为每个 optionalMinCount > 0 的匹配池逐条构造独立解析请求 `statCountGroups`（杜绝合并进 itemText 引发 mergeStatIntoList 叠加污染！）
+  const statCountGroups = []
+  if (hasPoolPayload) {
+    const pinnedGroupIds = new Set(pinnedTargets.map((t) => t.groupId).filter(Boolean))
+    const poolBuckets = new Map()
+    const orderedPools = []
+    for (let i = 0; i < rawPools.length; i += 1) {
+      const rp = rawPools[i]
+      if (!rp || typeof rp !== 'object') continue
+      const side = rp.side === 'suffix' ? 'suffix' : 'prefix'
+      const id = String(rp.id || `${side}-pool-${i + 1}`)
+      if (poolBuckets.has(id)) continue
+      const bucket = {
+        id,
+        side,
+        label: String(rp.label || (side === 'suffix' ? '后缀匹配池' : '前缀匹配池')),
+        targetCount: rp.targetCount != null && Number.isFinite(Number(rp.targetCount))
+          ? Math.trunc(Number(rp.targetCount))
+          : null,
+        pinnedCount: 0,
+        optionalTargets: []
+      }
+      poolBuckets.set(id, bucket)
+      orderedPools.push(bucket)
+    }
+
+    for (const target of rawTargets) {
+      const side = target.affixType === 'suffix' ? 'suffix' : 'prefix'
+      let bucket = target.poolId ? poolBuckets.get(String(target.poolId)) : null
+      if (bucket && bucket.side !== side) bucket = null
+      if (target.pinned) {
+        // 仅当必选词明确归属某个池（poolId 命中该池）时才计入该池的 pinnedCount，
+        // 未指定 poolId 的全局必选词已在 AND 组生效，绝不误扣同侧显式匹配池的 targetCount！
+        if (bucket) bucket.pinnedCount += 1
+        continue
+      }
+      if (!bucket) {
+        bucket = orderedPools.find((p) => p.side === side) || null
+      }
+      if (!bucket) continue
+      if (target.groupId && pinnedGroupIds.has(target.groupId)) continue
+      bucket.optionalTargets.push(target)
+    }
+
+    for (const bucket of orderedPools) {
+      const effectiveTargetCount = bucket.targetCount !== null
+        ? bucket.targetCount
+        : (bucket.pinnedCount + bucket.optionalTargets.length)
+      const optionalMinCount = Math.max(0, effectiveTargetCount - bucket.pinnedCount)
+      if (optionalMinCount <= 0 || !bucket.optionalTargets.length) continue
+
+      const entries = []
+      for (const target of bucket.optionalTargets) {
+        const resolved = resolveExplicitTargetLine(modifiers, target, isEn)
+        const text = resolved?.text || String(target.text || '').trim()
+        entries.push({
+          id: target.id || target.modifierId || target.goalId || '',
+          label: target.name || text,
+          text,
+          crafted: Boolean(resolved?.crafted),
+          groupId: target.groupId || '',
+          affixType: bucket.side
+        })
+      }
+      if (entries.length > 0) {
+        statCountGroups.push({
+          poolId: bucket.id,
+          side: bucket.side,
+          label: bucket.label,
+          minCount: optionalMinCount,
+          entries
+        })
+      }
+    }
+  }
+
   return {
     ok: true,
     kind: 'finished',
     exactBase,
     itemText: sections.map((lines) => lines.join('\n')).join('\n--------\n'),
+    baseItemText,
     minItemLevel: null,
     rarityFilter: request.rarityFilter || 'nonunique',
     stateFilters: request.stateFilters || null,
-    statThresholds: request.statThresholds || null
+    statThresholds: request.statThresholds || null,
+    ...(statCountGroups.length ? { statCountGroups } : {})
   }
 }
 
@@ -497,6 +585,7 @@ export class CraftingMarketQuoteService {
       rarityFilter: synthesized.rarityFilter,
       stateFilters: synthesized.stateFilters,
       statThresholds: synthesized.statThresholds,
+      statCountGroups: synthesized.statCountGroups || null,
       itemText: synthesized.itemText
     })
   }
@@ -621,6 +710,8 @@ export class CraftingMarketQuoteService {
         league: targetLeague,
         exactBase: synthesized.exactBase,
         statThresholds: synthesized.statThresholds,
+        statCountGroups: synthesized.statCountGroups || null,
+        poolBaseItemText: synthesized.baseItemText || null,
         minItemLevel: synthesized.minItemLevel,
         rarityFilter: synthesized.rarityFilter,
         stateFilters: synthesized.stateFilters,

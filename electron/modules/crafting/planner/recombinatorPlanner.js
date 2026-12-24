@@ -26,12 +26,18 @@ import {
   sumCosts
 } from './stageEvaluators.js'
 import {
+  formatPoolTargetSummaryCn,
   formatSpecEffectCn,
   formatSpecWithTierCn,
   normalizeSimplifiedCnText,
   translateBaseNameToCn,
   translateResourceNameToCn
 } from './displayLocalizer.js'
+import {
+  computeGoalSpecSideRequiredSlots,
+  evaluateGoalSpec,
+  hasActiveOptionalPools
+} from './goalSpec.js'
 
 const EXCLUSIVE_SPEC_SOURCES = new Set(['essence', 'delve', 'incursion', 'veiled', 'crafted', 'beast'])
 const INFLUENCE_LABELS_CN = Object.freeze({
@@ -589,10 +595,11 @@ function matchesAllSpecs(affixes, specs, dataset) {
 }
 
 /**
- * 判断一次重铸产物是否达标（支持常规空位要求与动态「缺什么补什么」工艺补位）。
+ * 判断一次重铸产物是否达标（支持固定目标、匹配池动态 OR 语义与动态「缺什么补什么」工艺补位）。
  */
 function outcomeSatisfiesGoal(prefixes, suffixes, {
   targetSpecs,
+  goalSpec = null,
   reqOpenP,
   reqOpenS,
   maxP,
@@ -600,6 +607,20 @@ function outcomeSatisfiesGoal(prefixes, suffixes, {
   opportunisticBenchSpecs = [],
   dataset
 }) {
+  if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+    const ev = evaluateGoalSpec({ prefixes, suffixes }, goalSpec, dataset, {
+      allowOpportunisticBench: opportunisticBenchSpecs.length > 0,
+      opportunisticBenchSpecs,
+      reqOpenP,
+      reqOpenS,
+      maxP,
+      maxS
+    })
+    return {
+      matched: Boolean(ev.matched && ev.ready),
+      benchSpecUsed: ev.benchSpecToCraft || null
+    }
+  }
   const all = [...prefixes, ...suffixes]
   const missing = targetSpecs.filter((spec) => !all.some((af) => affixSatisfiesTargetSpec(af, spec, dataset)))
   if (missing.length === 0) {
@@ -624,12 +645,46 @@ function outcomeSatisfiesGoal(prefixes, suffixes, {
 /**
  * 评估一次不可预测（随机）重铸方案（精准整合 slotDist 槽位加权 + analyzeUnpredictableRecombine 精确枚举 + 吸收态马尔可夫闭式解）。
  */
+function solveSmallLinearSystem(matrix, rhs) {
+  const n = matrix.length
+  const A = matrix.map((row, i) => [...row, rhs[i]])
+  for (let col = 0; col < n; col += 1) {
+    let pivotRow = col
+    let bestAbs = Math.abs(A[col][col])
+    for (let r = col + 1; r < n; r += 1) {
+      const v = Math.abs(A[r][col])
+      if (v > bestAbs) {
+        bestAbs = v
+        pivotRow = r
+      }
+    }
+    if (!(bestAbs > 1e-12)) return null
+    if (pivotRow !== col) {
+      const tmp = A[col]
+      A[col] = A[pivotRow]
+      A[pivotRow] = tmp
+    }
+    const pivot = A[col][col]
+    for (let j = col; j <= n; j += 1) A[col][j] /= pivot
+    for (let r = 0; r < n; r += 1) {
+      if (r === col) continue
+      const factor = A[r][col]
+      if (Math.abs(factor) < 1e-15) continue
+      for (let j = col; j <= n; j += 1) A[r][j] -= factor * A[col][j]
+    }
+  }
+  return A.map((row) => row[n])
+}
+
 function evaluateUnpredictableRecombinePlan({
   dataset,
   base,
   itemLevel,
   variant,
   targetSpecs,
+  goalSpec = null,
+  goalSpecA = null,
+  goalSpecB = null,
   specsA,
   specsB,
   prepA,
@@ -692,32 +747,75 @@ function evaluateUnpredictableRecombinePlan({
   const singleSideCache = new Map()
   const fullPairCache = new Map()
 
-  const evalDistributionPair = (dA, dB) => {
+  // 匹配池动态 OR 下的「粘性池词」复用建模：
+  // 若 A (或 B) 供体承担了一个 optionalMinCount >= 2 的匹配池（N > K），则重铸失败并触发 reuseB (或 reuseA) 时，
+  // 产物极高概率顺带继承 1 条来自对侧的合格池词缀；下一轮与新制池供体合成时，该粘性池词以 (N - K) / N 概率互不冲突、
+  // K / N 概率同组双份，大幅抬升复合成成功率！
+  const buildStickyPoolMeta = (donorGoal, donorRepSpecs) => {
+    if (!donorGoal || !hasActiveOptionalPools(donorGoal)) return null
+    const pool = (donorGoal.pools || []).find((p) => Number(p?.optionalMinCount) >= 2 && (p.specs?.length || 0) > p.optionalMinCount)
+    if (!pool) return null
+    const repGroups = new Set((donorRepSpecs || []).map((s) => s.groupId))
+    const uniqSpecs = []
+    const seenG = new Set()
+    for (const sp of pool.specs || []) {
+      if (!seenG.has(sp.groupId)) {
+        seenG.add(sp.groupId)
+        uniqSpecs.push(sp)
+      }
+    }
+    const nGroups = uniqSpecs.length
+    const kNeed = Math.min(nGroups, Number(pool.optionalMinCount) || 2)
+    if (!(nGroups > kNeed)) return null
+    const disjointSpec = uniqSpecs.find((sp) => !repGroups.has(sp.groupId)) || null
+    const overlapSpec = (donorRepSpecs || []).find((sp) => sp.affixType === pool.side && seenG.has(sp.groupId)) || uniqSpecs[0] || null
+    if (!disjointSpec || !overlapSpec) return null
+    const pDisjoint = Math.max(0, Math.min(1, (nGroups - kNeed) / nGroups))
+    return { pool, disjointSpec, overlapSpec, pDisjoint }
+  }
+
+  const stickyFromA = reuseEnabled ? buildStickyPoolMeta(goalSpecA, specsA) : null
+  const stickyFromB = reuseEnabled ? buildStickyPoolMeta(goalSpecB, specsB) : null
+  const hasStickyPoolAffix = (pAffixes, sAffixes, stickyMeta) => {
+    if (!stickyMeta) return false
+    const list = stickyMeta.pool.side === 'prefix' ? pAffixes : sAffixes
+    return list.some((af) => (stickyMeta.pool.specs || []).some((sp) => affixSatisfiesTargetSpec(af, sp, dataset)))
+  }
+
+  const evalDistributionPair = (dA, dB, { curSpecsA = specsA, curSpecsB = specsB, tag = 'base' } = {}) => {
     const nrmA = dA.reduce((s, x) => s + x.prob, 0) || 1
     const nrmB = dB.reduce((s, x) => s + x.prob, 0) || 1
+    const curPCountA = curSpecsA.filter((s) => s.affixType === 'prefix').length
+    const curSCountA = curSpecsA.filter((s) => s.affixType === 'suffix').length
+    const curPCountB = curSpecsB.filter((s) => s.affixType === 'prefix').length
+    const curSCountB = curSpecsB.filter((s) => s.affixType === 'suffix').length
     let pHit = 0
     let pReuseA = 0
     let pReuseB = 0
+    let pReuseA1 = 0
+    let pReuseB1 = 0
     let avgGold = 0
     let avgDust = 0
     const hitSlotAcc = new Map()
     const oppBenchUsage = new Map()
     const reuseASlotAcc = new Map()
     const reuseBSlotAcc = new Map()
+    const reuseA1SlotAcc = new Map()
+    const reuseB1SlotAcc = new Map()
 
     for (const sa of dA) {
       const wA = sa.prob / nrmA
-      const extraPA = Math.max(0, Math.min(maxP, sa.p) - pCountA)
-      const extraSA = Math.max(0, Math.min(maxS, sa.s) - sCountA)
-      const isRareA = prepA.isRare || (sa.p > 1 || sa.s > 1)
+      const extraPA = Math.max(0, Math.min(maxP, sa.p) - curPCountA)
+      const extraSA = Math.max(0, Math.min(maxS, sa.s) - curSCountA)
+      const isRareA = prepA.isRare || (sa.p > 1 || sa.s > 1) || curSpecsA.length > 1
 
       for (const sb of dB) {
         const wB = sb.prob / nrmB
         const pairW = wA * wB
         if (!(pairW > 1e-6)) continue
-        const extraPB = Math.max(0, Math.min(maxP, sb.p) - pCountB)
-        const extraSB = Math.max(0, Math.min(maxS, sb.s) - sCountB)
-        const isRareB = prepB.isRare || (sb.p > 1 || sb.s > 1)
+        const extraPB = Math.max(0, Math.min(maxP, sb.p) - curPCountB)
+        const extraSB = Math.max(0, Math.min(maxS, sb.s) - curSCountB)
+        const isRareB = prepB.isRare || (sb.p > 1 || sb.s > 1) || curSpecsB.length > 1
 
         if (allSingleSide) {
           const isPref = primarySide === 'prefix'
@@ -728,23 +826,24 @@ function evaluateUnpredictableRecombinePlan({
           const otherReqOpen = isPref ? reqOpenS : reqOpenP
           const otherDist = getUnpredictableCountDistribution(otherPoolSize, otherMax)
 
-          const fullItemA = buildRepresentativeItem(base, itemLevel, variant, specsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA)
-          const fullItemB = buildRepresentativeItem(base, itemLevel, variant, specsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB)
+          const fullItemA = buildRepresentativeItem(base, itemLevel, variant, curSpecsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA)
+          const fullItemB = buildRepresentativeItem(base, itemLevel, variant, curSpecsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB)
           const feePair = estimateRecombinatorFee(dataset, fullItemA, fullItemB, { mode: 'unpredictable' })
           avgGold += pairW * (feePair.gold || 0)
           avgDust += pairW * (feePair.dust || 0)
 
-          const sideKey = `${mainExtraA}:${mainExtraB}`
+          const sideKey = `${tag}:${mainExtraA}:${mainExtraB}`
           let sideAna = singleSideCache.get(sideKey)
           if (!sideAna) {
-            const itemA1 = buildRepresentativeItem(base, itemLevel, variant, specsA, isPref ? mainExtraA : 0, isPref ? 0 : mainExtraA, avgFillerP, avgFillerS, 'A', true, essGroupA)
-            const itemB1 = buildRepresentativeItem(base, itemLevel, variant, specsB, isPref ? mainExtraB : 0, isPref ? 0 : mainExtraB, avgFillerP, avgFillerS, 'B', true, essGroupB)
+            const itemA1 = buildRepresentativeItem(base, itemLevel, variant, curSpecsA, isPref ? mainExtraA : 0, isPref ? 0 : mainExtraA, avgFillerP, avgFillerS, 'A', true, essGroupA)
+            const itemB1 = buildRepresentativeItem(base, itemLevel, variant, curSpecsB, isPref ? mainExtraB : 0, isPref ? 0 : mainExtraB, avgFillerP, avgFillerS, 'B', true, essGroupB)
             sideAna = analyzeUnpredictableRecombine(dataset, itemA1, itemB1, {
               outcomeClassifier: ({ prefixes, suffixes }) => {
                 const pAffixes = prefixes.map((e) => e.affix)
                 const sAffixes = suffixes.map((e) => e.affix)
                 const res = outcomeSatisfiesGoal(pAffixes, sAffixes, {
                   targetSpecs,
+                  goalSpec,
                   reqOpenP: isPref ? reqOpenP : 0,
                   reqOpenS: isPref ? 0 : reqOpenS,
                   maxP,
@@ -760,8 +859,22 @@ function evaluateUnpredictableRecombinePlan({
                 if (reuseEnabled) {
                   const all = [...pAffixes, ...sAffixes]
                   const sideLen = isPref ? pAffixes.length : sAffixes.length
-                  if (matchesAllSpecs(all, specsA, dataset) && sideLen >= minSideForReuseA) return `reuseA:${sideLen}`
-                  if (matchesAllSpecs(all, specsB, dataset) && sideLen >= minSideForReuseB) return `reuseB:${sideLen}`
+                  const keepA = goalSpecA
+                    ? evaluateGoalSpec({ prefixes: pAffixes, suffixes: sAffixes }, goalSpecA, dataset).matched
+                    : matchesAllSpecs(all, specsA, dataset)
+                  const keepB = goalSpecB
+                    ? evaluateGoalSpec({ prefixes: pAffixes, suffixes: sAffixes }, goalSpecB, dataset).matched
+                    : matchesAllSpecs(all, specsB, dataset)
+                  if (keepA && sideLen >= minSideForReuseA) {
+                    return (stickyFromB && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromB))
+                      ? `reuseA1:${sideLen}`
+                      : `reuseA:${sideLen}`
+                  }
+                  if (keepB && sideLen >= minSideForReuseB) {
+                    return (stickyFromA && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromA))
+                      ? `reuseB1:${sideLen}`
+                      : `reuseB:${sideLen}`
+                  }
                 }
                 return 'scrap'
               }
@@ -788,11 +901,21 @@ function evaluateUnpredictableRecombinePlan({
                   pReuseA += contrib
                   reuseASlotAcc.set(sk, (reuseASlotAcc.get(sk) || 0) + contrib)
                 }
+              } else if (label.startsWith('reuseA1:')) {
+                const mainCnt = Number(label.split(':')[1])
+                const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
+                pReuseA1 += contrib
+                reuseA1SlotAcc.set(sk, (reuseA1SlotAcc.get(sk) || 0) + contrib)
               } else if (label.startsWith('reuseA:')) {
                 const mainCnt = Number(label.split(':')[1])
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
                 pReuseA += contrib
                 reuseASlotAcc.set(sk, (reuseASlotAcc.get(sk) || 0) + contrib)
+              } else if (label.startsWith('reuseB1:')) {
+                const mainCnt = Number(label.split(':')[1])
+                const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
+                pReuseB1 += contrib
+                reuseB1SlotAcc.set(sk, (reuseB1SlotAcc.get(sk) || 0) + contrib)
               } else if (label.startsWith('reuseB:')) {
                 const mainCnt = Number(label.split(':')[1])
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
@@ -804,17 +927,18 @@ function evaluateUnpredictableRecombinePlan({
           continue
         }
 
-        const pairKey = `${extraPA}:${extraSA}:${extraPB}:${extraSB}:${isRareA ? 1 : 0}:${isRareB ? 1 : 0}`
+        const pairKey = `${tag}:${extraPA}:${extraSA}:${extraPB}:${extraSB}:${isRareA ? 1 : 0}:${isRareB ? 1 : 0}`
         let analysis = fullPairCache.get(pairKey)
         if (!analysis) {
-          const itemA = buildRepresentativeItem(base, itemLevel, variant, specsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA)
-          const itemB = buildRepresentativeItem(base, itemLevel, variant, specsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB)
+          const itemA = buildRepresentativeItem(base, itemLevel, variant, curSpecsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA)
+          const itemB = buildRepresentativeItem(base, itemLevel, variant, curSpecsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB)
           analysis = analyzeUnpredictableRecombine(dataset, itemA, itemB, {
             outcomeClassifier: ({ prefixes, suffixes }) => {
               const pAffixes = prefixes.map((e) => e.affix)
               const sAffixes = suffixes.map((e) => e.affix)
               const res = outcomeSatisfiesGoal(pAffixes, sAffixes, {
                 targetSpecs,
+                goalSpec,
                 reqOpenP,
                 reqOpenS,
                 maxP,
@@ -829,11 +953,21 @@ function evaluateUnpredictableRecombinePlan({
               if (reuseEnabled) {
                 const all = [...pAffixes, ...sAffixes]
                 const sideLen = primarySide === 'prefix' ? pAffixes.length : (primarySide === 'suffix' ? sAffixes.length : all.length)
-                if (matchesAllSpecs(all, specsA, dataset) && sideLen >= minSideForReuseA) {
-                  return `reuseA:${pAffixes.length}:${sAffixes.length}`
+                const keepA = goalSpecA
+                  ? evaluateGoalSpec({ prefixes: pAffixes, suffixes: sAffixes }, goalSpecA, dataset).matched
+                  : matchesAllSpecs(all, specsA, dataset)
+                const keepB = goalSpecB
+                  ? evaluateGoalSpec({ prefixes: pAffixes, suffixes: sAffixes }, goalSpecB, dataset).matched
+                  : matchesAllSpecs(all, specsB, dataset)
+                if (keepA && sideLen >= minSideForReuseA) {
+                  return (stickyFromB && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromB))
+                    ? `reuseA1:${pAffixes.length}:${sAffixes.length}`
+                    : `reuseA:${pAffixes.length}:${sAffixes.length}`
                 }
-                if (matchesAllSpecs(all, specsB, dataset) && sideLen >= minSideForReuseB) {
-                  return `reuseB:${pAffixes.length}:${sAffixes.length}`
+                if (keepB && sideLen >= minSideForReuseB) {
+                  return (stickyFromA && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromA))
+                    ? `reuseB1:${pAffixes.length}:${sAffixes.length}`
+                    : `reuseB:${pAffixes.length}:${sAffixes.length}`
                 }
               }
               return 'scrap'
@@ -856,11 +990,21 @@ function evaluateUnpredictableRecombinePlan({
             if (bTag && bTag !== 'none') {
               oppBenchUsage.set(bTag, (oppBenchUsage.get(bTag) || 0) + contrib)
             }
+          } else if (label.startsWith('reuseA1:')) {
+            const [, pStr, sStr] = label.split(':')
+            pReuseA1 += contrib
+            const sk = `${pStr}:${sStr}`
+            reuseA1SlotAcc.set(sk, (reuseA1SlotAcc.get(sk) || 0) + contrib)
           } else if (label.startsWith('reuseA:')) {
             const [, pStr, sStr] = label.split(':')
             pReuseA += contrib
             const sk = `${pStr}:${sStr}`
             reuseASlotAcc.set(sk, (reuseASlotAcc.get(sk) || 0) + contrib)
+          } else if (label.startsWith('reuseB1:')) {
+            const [, pStr, sStr] = label.split(':')
+            pReuseB1 += contrib
+            const sk = `${pStr}:${sStr}`
+            reuseB1SlotAcc.set(sk, (reuseB1SlotAcc.get(sk) || 0) + contrib)
           } else if (label.startsWith('reuseB:')) {
             const [, pStr, sStr] = label.split(':')
             pReuseB += contrib
@@ -871,8 +1015,37 @@ function evaluateUnpredictableRecombinePlan({
       }
     }
 
-    const pScrap = Math.max(0, 1 - pHit - pReuseA - pReuseB)
-    return { pHit, pReuseA, pReuseB, pScrap, avgGold, avgDust, hitSlotAcc, oppBenchUsage, reuseASlotAcc, reuseBSlotAcc }
+    const pScrap = Math.max(0, 1 - pHit - pReuseA - pReuseB - pReuseA1 - pReuseB1)
+    return {
+      pHit, pReuseA, pReuseB, pReuseA1, pReuseB1, pScrap,
+      avgGold, avgDust, hitSlotAcc, oppBenchUsage,
+      reuseASlotAcc, reuseBSlotAcc, reuseA1SlotAcc, reuseB1SlotAcc
+    }
+  }
+
+  const blendTwoStates = (st1, w1, st2, w2) => {
+    const mergeMap = (m1, m2) => {
+      const out = new Map()
+      for (const [k, v] of m1.entries()) out.set(k, (out.get(k) || 0) + w1 * v)
+      for (const [k, v] of m2.entries()) out.set(k, (out.get(k) || 0) + w2 * v)
+      return out
+    }
+    return {
+      pHit: w1 * st1.pHit + w2 * st2.pHit,
+      pReuseA: w1 * st1.pReuseA + w2 * st2.pReuseA,
+      pReuseB: w1 * st1.pReuseB + w2 * st2.pReuseB,
+      pReuseA1: w1 * st1.pReuseA1 + w2 * st2.pReuseA1,
+      pReuseB1: w1 * st1.pReuseB1 + w2 * st2.pReuseB1,
+      pScrap: w1 * st1.pScrap + w2 * st2.pScrap,
+      avgGold: w1 * st1.avgGold + w2 * st2.avgGold,
+      avgDust: w1 * st1.avgDust + w2 * st2.avgDust,
+      hitSlotAcc: mergeMap(st1.hitSlotAcc, st2.hitSlotAcc),
+      oppBenchUsage: mergeMap(st1.oppBenchUsage, st2.oppBenchUsage),
+      reuseASlotAcc: mergeMap(st1.reuseASlotAcc, st2.reuseASlotAcc),
+      reuseBSlotAcc: mergeMap(st1.reuseBSlotAcc, st2.reuseBSlotAcc),
+      reuseA1SlotAcc: mergeMap(st1.reuseA1SlotAcc, st2.reuseA1SlotAcc),
+      reuseB1SlotAcc: mergeMap(st1.reuseB1SlotAcc, st2.reuseB1SlotAcc)
+    }
   }
 
   const accToDist = (acc, fallback) => {
@@ -885,48 +1058,55 @@ function evaluateUnpredictableRecombinePlan({
     return arr.length ? arr : fallback
   }
 
-  // 精确 3 状态吸收态马尔可夫链（State 0: 新制 A+B; State 1: 持有复用 A + 新制 B; State 2: 新制 A + 持有复用 B）
+  // 精确 5 状态吸收态马尔可夫链：
+  // [0: 新制 A+B, 1: 复用 A + 新制 B, 2: 新制 A + 复用 B, 3: 复用 A(带B粘性池词) + 新制 B, 4: 新制 A + 复用 B(带A粘性池词)]
   const s0 = evalDistributionPair(distA, distB)
   if (!(s0.pHit > 1e-4)) return null
 
-  let v = [1 / s0.pHit, 0, 0]
-  let states = [s0, s0, s0]
-  if (reuseEnabled && (s0.pReuseA > 1e-5 || s0.pReuseB > 1e-5)) {
+  let v = [1 / s0.pHit, 0, 0, 0, 0]
+  let states = [s0, s0, s0, s0, s0]
+  const anyReuse = s0.pReuseA > 1e-5 || s0.pReuseB > 1e-5 || s0.pReuseA1 > 1e-5 || s0.pReuseB1 > 1e-5
+  if (reuseEnabled && anyReuse) {
     const reuseDistA = accToDist(s0.reuseASlotAcc, distA)
     const reuseDistB = accToDist(s0.reuseBSlotAcc, distB)
+    const reuseDistA1 = accToDist(s0.reuseA1SlotAcc, reuseDistA)
+    const reuseDistB1 = accToDist(s0.reuseB1SlotAcc, reuseDistB)
+
     const s1 = s0.pReuseA > 1e-5 ? evalDistributionPair(reuseDistA, distB) : s0
     const s2 = s0.pReuseB > 1e-5 ? evalDistributionPair(distA, reuseDistB) : s0
-    states = [s0, s1, s2]
 
-    // 求解 (I - Q^T) v = [1, 0, 0]^T
-    const M = [
-      [1 - s0.pScrap, -s1.pScrap, -s2.pScrap],
-      [-s0.pReuseA, 1 - s1.pReuseA, -s2.pReuseA],
-      [-s0.pReuseB, -s1.pReuseB, 1 - s2.pReuseB]
-    ]
-    const det3 = (A) => (
-      A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1])
-      - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
-      + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0])
+    let s3 = s1
+    if (stickyFromB && s0.pReuseA1 > 1e-5) {
+      const stDisj = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.disjointSpec], curSpecsB: specsB, tag: 's3d' })
+      const stOver = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.overlapSpec], curSpecsB: specsB, tag: 's3o' })
+      s3 = blendTwoStates(stDisj, stickyFromB.pDisjoint, stOver, 1 - stickyFromB.pDisjoint)
+    }
+
+    let s4 = s2
+    if (stickyFromA && s0.pReuseB1 > 1e-5) {
+      const stDisj = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.disjointSpec], tag: 's4d' })
+      const stOver = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.overlapSpec], tag: 's4o' })
+      s4 = blendTwoStates(stDisj, stickyFromA.pDisjoint, stOver, 1 - stickyFromA.pDisjoint)
+    }
+
+    states = [s0, s1, s2, s3, s4]
+    const transKeys = ['pScrap', 'pReuseA', 'pReuseB', 'pReuseA1', 'pReuseB1']
+    const M = Array.from({ length: 5 }, (_, row) =>
+      Array.from({ length: 5 }, (_, col) => (row === col ? 1 : 0) - (states[col][transKeys[row]] || 0))
     )
-    const d = det3(M)
-    if (Math.abs(d) > 1e-12) {
-      const c0 = det3([[1, M[0][1], M[0][2]], [0, M[1][1], M[1][2]], [0, M[2][1], M[2][2]]]) / d
-      const c1 = det3([[M[0][0], 1, M[0][2]], [M[1][0], 0, M[1][2]], [M[2][0], 0, M[2][2]]]) / d
-      const c2 = det3([[M[0][0], M[0][1], 1], [M[1][0], M[1][1], 0], [M[2][0], M[2][1], 0]]) / d
-      if (c0 > 0 && c1 >= -1e-9 && c2 >= -1e-9) {
-        v = [c0, Math.max(0, c1), Math.max(0, c2)]
-      }
+    const sol = solveSmallLinearSystem(M, [1, 0, 0, 0, 0])
+    if (sol && sol[0] > 0 && sol.every((x) => Number.isFinite(x) && x >= -1e-7)) {
+      v = sol.map((x) => Math.max(0, x))
     }
   }
 
-  const nRec = v[0] + v[1] + v[2]
+  const nRec = v[0] + v[1] + v[2] + v[3] + v[4]
   const pHit = 1 / nRec
-  const nA = Math.max(1, v[0] + v[2])
-  const nB = Math.max(1, v[0] + v[1])
+  const nA = Math.max(1, v[0] + v[2] + v[4])
+  const nB = Math.max(1, v[0] + v[1] + v[3])
   const expectedBases = nA + nB
-  const expectedGold = v[0] * states[0].avgGold + v[1] * states[1].avgGold + v[2] * states[2].avgGold
-  const expectedDust = v[0] * states[0].avgDust + v[1] * states[1].avgDust + v[2] * states[2].avgDust
+  const expectedGold = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgGold, 0)
+  const expectedDust = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgDust, 0)
   const totalFeeInfo = computeRecombinatorFeeChaos(expectedGold, expectedDust, feePricing)
 
   const baseDisplayName = translateBaseNameToCn(base, displayOverrides)
@@ -935,7 +1115,7 @@ function evaluateUnpredictableRecombinePlan({
 
   const hitSlotAcc = new Map()
   const oppBenchUsage = new Map()
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     if (!(v[i] > 0)) continue
     for (const [sk, prob] of states[i].hitSlotAcc.entries()) {
       hitSlotAcc.set(sk, (hitSlotAcc.get(sk) || 0) + v[i] * prob)
@@ -1024,7 +1204,8 @@ function evaluateUnpredictableRecombinePlan({
 
   const labelA = specsA.map((s) => formatSpecWithTierCn(s)).join(' + ')
   const labelB = specsB.map((s) => formatSpecWithTierCn(s)).join(' + ')
-  const targetLabel = targetSpecs.map((s) => formatSpecWithTierCn(s)).join(' + ')
+  const poolDisplay = goalSpec && hasActiveOptionalPools(goalSpec) ? formatPoolTargetSummaryCn(goalSpec) : null
+  const targetLabel = poolDisplay?.text || targetSpecs.map((s) => formatSpecWithTierCn(s)).join(' + ')
   const reuseTip = reuseEnabled
     ? `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品并仅重做另一件胚子`
     : `若合成失败未出齐目标词缀，换新${donorBasePrefix}底材重新制备双胚子`
@@ -1040,6 +1221,7 @@ function evaluateUnpredictableRecombinePlan({
     ),
     blockingTip: `3.30.0 规则提示：1~3 词小池已大幅削弱，优先利用自然伴生词凑足 4~6 词池提升 3 词留存率；无物等平摊，两件胚子均需达到目标物等 iLvl ${itemLevel}。`,
     successCondition: normalizeSimplifiedCnText(`成品同时保留「${targetLabel}」${reqOpenP > 0 ? `并留 ≥${reqOpenP} 空前缀` : ''}${reqOpenS > 0 ? `并留 ≥${reqOpenS} 空后缀` : ''}`),
+    ...(poolDisplay ? { poolSummary: poolDisplay.poolSummary } : {}),
     failureFallback: normalizeSimplifiedCnText(reuseTip),
     hitProbability: pHit,
     expectedAttempts: nRec,
@@ -1074,6 +1256,9 @@ function evaluateUnpredictableRecombinePlan({
       specsA,
       specsB,
       targetSpecs,
+      ...(goalSpec ? { goalSpec } : {}),
+      ...(goalSpecA ? { goalSpecA } : {}),
+      ...(goalSpecB ? { goalSpecB } : {}),
       reqOpenP,
       reqOpenS,
       opportunisticBenchSpecs,
@@ -1274,8 +1459,363 @@ function evaluatePredictableRecombinePlan({
   }
 }
 
+function buildMiniGoalSpec(requiredSpecs = [], pools = []) {
+  const cleanPools = (pools || []).filter((p) => Number(p?.optionalMinCount) > 0 && (p.specs?.length || 0) > 0)
+  const req = (requiredSpecs || []).filter(Boolean)
+  const all = [...req]
+  for (const p of cleanPools) {
+    for (const sp of p.specs) if (!all.includes(sp)) all.push(sp)
+  }
+  return {
+    requiredSpecs: req,
+    pools: cleanPools,
+    allSpecs: all,
+    sideRequiredSlots: computeGoalSpecSideRequiredSlots(req, cleanPools),
+    isPoolMode: cleanPools.some((p) => p.optionalMinCount > 0 && p.specs.length > p.optionalMinCount)
+  }
+}
+
 /**
- * 为给定的目标词缀集合生成 PoE 1 3.30.0 重铸台候选阶段（同时包含「不可预测随机模式」与「可预测指定模式」）。
+ * 为匹配池动态 OR 供体构造条件期望权重代表词缀（E[W | hit in pool]），供不可预测重铸台解析模型精准对齐 MC 留存率！
+ */
+function buildConditionalRepSpecsForDonorGoal(donorGoalSpec, mainPool, excludeGroupIds = new Set()) {
+  const repSpecs = []
+  const usedGroups = new Set(excludeGroupIds)
+
+  for (const req of donorGoalSpec.requiredSpecs || []) {
+    repSpecs.push(req)
+    usedGroups.add(req.groupId)
+  }
+
+  for (const pool of donorGoalSpec.pools || []) {
+    const k = Math.max(0, Number(pool.optionalMinCount) || 0)
+    if (k <= 0) continue
+    const byGroup = new Map()
+    for (const sp of pool.specs || []) {
+      if (usedGroups.has(sp.groupId)) continue
+      if (!byGroup.has(sp.groupId)) byGroup.set(sp.groupId, { groupId: sp.groupId, specs: [], hitW: 0, tierWSum: 0, tierW2Sum: 0 })
+      byGroup.get(sp.groupId).specs.push(sp)
+    }
+    for (const entry of mainPool) {
+      if (entry.modifier.affixType !== pool.side) continue
+      const g = byGroup.get(entry.modifier.groupId)
+      if (!g) continue
+      if (g.specs.some((sp) => entrySatisfiesTargetSpec(entry.modifier, entry.tier, sp))) {
+        const w = Math.max(0, Number(entry.weight) || 0)
+        g.hitW += w
+        g.tierWSum += w
+        g.tierW2Sum += w * w
+      }
+    }
+    const ranked = [...byGroup.values()]
+      .filter((g) => g.hitW > 0)
+      .sort((a, b) => b.hitW - a.hitW)
+    const totalHitW = ranked.reduce((s, g) => s + g.hitW, 0)
+    let condAvgWeight = 1000
+    if (totalHitW > 0) {
+      condAvgWeight = ranked.reduce((s, g) => {
+        const gAvgTierW = g.tierWSum > 0 ? g.tierW2Sum / g.tierWSum : 1000
+        return s + (g.hitW / totalHitW) * gAvgTierW
+      }, 0)
+    }
+
+    for (let i = 0; i < Math.min(k, ranked.length); i += 1) {
+      const baseSpec = ranked[i].specs[0]
+      usedGroups.add(baseSpec.groupId)
+      const scaledTier = baseSpec.requiredTier
+        ? { ...baseSpec.requiredTier, weight: Math.max(1, condAvgWeight) }
+        : null
+      const scaledMod = baseSpec.modifier
+        ? {
+            ...baseSpec.modifier,
+            tiers: (baseSpec.modifier.tiers || []).map((t) => ({ ...t, weight: Math.max(1, condAvgWeight) }))
+          }
+        : baseSpec.modifier
+      repSpecs.push({
+        ...baseSpec,
+        modifier: scaledMod,
+        canonicalNaturalModifier: scaledMod,
+        requiredTier: scaledTier
+      })
+    }
+  }
+  return repSpecs
+}
+
+/**
+ * 为匹配池动态 OR 供体（如「必选 + 池内任 1」或「池内任 1~2」）生成廉价且合法的制备方案。
+ */
+function evaluatePoolDonorPrepOptions({
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  donorGoalSpec,
+  priceMap,
+  allowMagic = true,
+  allowExclusiveEssence = true,
+  mainPool = null
+}) {
+  if (!hasActiveOptionalPools(donorGoalSpec)) {
+    return evaluateDonorPrepOptions({
+      dataset,
+      base,
+      itemLevel,
+      variant,
+      specs: donorGoalSpec.requiredSpecs || [],
+      priceMap,
+      allowMagic,
+      allowExclusiveEssence,
+      mainPool
+    })
+  }
+
+  const options = []
+  const sources = ['natural', ...(variant?.influences ?? [])]
+  const emptyState = {
+    rarity: 'rare',
+    prefixes: [],
+    suffixes: [],
+    influences: [...(variant?.influences ?? [])],
+    implicits: [],
+    meta: {}
+  }
+  const pool = mainPool || eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources })
+  const maxP = base.maxAffixes.prefix
+  const maxS = base.maxAffixes.suffix
+
+  const alchP = resolveUnitChaos('currency:alchemy', '点金石', priceMap)
+  const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
+  const chaosP = resolveUnitChaos('currency:chaos', '混沌石', priceMap)
+
+  const summary = formatPoolTargetSummaryCn(donorGoalSpec).text || '匹配池目标'
+  const pNeed = donorGoalSpec.sideRequiredSlots?.prefix || 0
+  const sNeed = donorGoalSpec.sideRequiredSlots?.suffix || 0
+  const allSpecs = donorGoalSpec.allSpecs || []
+  const allNaturalRollable = allSpecs.some((s) => s.hasNaturalRoll)
+  const goalKey = allSpecs.map((s) => s.goalId).sort().join('+')
+
+  // 1) Alt + Aug (+ optional Regal) when pNeed <= 1 && sNeed <= 1
+  if (allNaturalRollable && pNeed <= 1 && sNeed <= 1 && (pNeed + sNeed >= 1) && variant.kind !== 'fractured') {
+    if (allowMagic) {
+      const altMagic = computeExactMagicAltAug({
+        dataset,
+        base,
+        itemLevel,
+        variant,
+        goalSpec: donorGoalSpec,
+        priceMap,
+        requireRegal: false
+      })
+      if (altMagic.valid) {
+        const twoModP = Math.max(0, Math.min(1, Number(altMagic.condTwoModMagicProb) || 0))
+        const slotDist = (pNeed + sNeed) === 2
+          ? [{ p: 1, s: 1, prob: 1 }]
+          : [
+              { p: pNeed, s: sNeed, prob: 1 - twoModP },
+              { p: 1, s: 1, prob: twoModP }
+            ].filter((x) => x.prob > 1e-6)
+        options.push({
+          id: `prep:pool-alt-magic:${goalKey.slice(0, 48)}`,
+          isRare: false,
+          usesExclusiveEssence: false,
+          methodLabel: '改造+增幅洗蓝装动态池胚子',
+          actionDesc: `使用改造石+增幅石洗出【${summary}】（期望 ${altMagic.expectedAttempts.toFixed(1)} 次改造）`,
+          expectedChaos: altMagic.expectedChaos,
+          resources: altMagic.totalResources,
+          slotDist,
+          policy: {
+            kind: 'alt-aug-regal',
+            targetSpecs: allSpecs,
+            goalSpec: donorGoalSpec,
+            useAug: Boolean(altMagic.usedAug),
+            requireRegal: false,
+            allowMagicStop: true,
+            reqOpenP: 0,
+            reqOpenS: 0
+          }
+        })
+      }
+    }
+
+    const altRegal = computeExactMagicAltAug({
+      dataset,
+      base,
+      itemLevel,
+      variant,
+      goalSpec: donorGoalSpec,
+      priceMap,
+      requireRegal: true
+    })
+    if (altRegal.valid) {
+      options.push({
+        id: `prep:pool-alt-regal:${goalKey.slice(0, 48)}`,
+        isRare: true,
+        usesExclusiveEssence: false,
+        methodLabel: '改造+增幅+富豪洗动态池稀有胚子',
+        actionDesc: `改造+增幅洗出【${summary}】后点富豪石升稀有`,
+        expectedChaos: altRegal.expectedChaos,
+        resources: altRegal.totalResources,
+        slotDist: altRegal.postRegalSlotDist?.length
+          ? altRegal.postRegalSlotDist.map((x) => ({ p: x.p, s: x.s, prob: x.condProb ?? x.prob }))
+          : [{ p: Math.min(maxP, pNeed + 1), s: Math.min(maxS, sNeed + 1), prob: 1 }],
+        policy: {
+          kind: 'alt-aug-regal',
+          targetSpecs: allSpecs,
+          goalSpec: donorGoalSpec,
+          useAug: Boolean(altRegal.usedAug),
+          requireRegal: true,
+          allowMagicStop: false,
+          reqOpenP: 0,
+          reqOpenS: 0
+        }
+      })
+    }
+  }
+
+  const pushPoolRareRoll = ({ id, rollKind, methodLabel, actionDesc, attemptCosts, setupCosts = [], firstAttemptCosts = null, tagPool = null, guaranteedAffix = null, essence = null, fossilCombo = null, harvestTag = null, harvestCost = null, usesExclusiveEssence = false }) => {
+    const pAttempt = priceCostList(attemptCosts, priceMap)
+    if (!pAttempt.valid) return
+    const pSetup = setupCosts.length ? priceCostList(setupCosts, priceMap) : { valid: true, totalChaos: 0 }
+    if (!pSetup.valid) return
+    const pFirst = firstAttemptCosts?.length ? priceCostList(firstAttemptCosts, priceMap) : null
+    if (pFirst && !pFirst.valid) return
+    const dist = computeExactRareRollDistribution({
+      maxP,
+      maxS,
+      mainPool: pool,
+      tagPool,
+      goalSpec: donorGoalSpec,
+      guaranteedAffix
+    })
+    if (!(dist.pHitClean > 1e-6)) return
+    const attempts = 1 / dist.pHitClean
+    const totalRes = firstAttemptCosts?.length
+      ? sumCosts([setupCosts, firstAttemptCosts, scaleCosts(attemptCosts, Math.max(0, attempts - 1))])
+      : sumCosts([setupCosts, scaleCosts(attemptCosts, attempts)])
+    const expectedChaos = pFirst
+      ? (pSetup.totalChaos + pFirst.totalChaos + Math.max(0, attempts - 1) * pAttempt.totalChaos)
+      : (pSetup.totalChaos + attempts * pAttempt.totalChaos)
+    const slotDist = (dist.hitSlotDist || [])
+      .map((x) => ({ p: x.p, s: x.s, prob: x.condProb ?? (x.prob / dist.pHitClean) }))
+      .filter((x) => x.prob > 1e-5)
+    options.push({
+      id,
+      isRare: true,
+      usesExclusiveEssence,
+      methodLabel,
+      actionDesc: `${actionDesc}（期望 ${attempts.toFixed(1)} 次）`,
+      expectedChaos,
+      resources: totalRes,
+      slotDist: slotDist.length ? slotDist : [{ p: Math.min(maxP, Math.max(pNeed, 2)), s: Math.min(maxS, Math.max(sNeed, 2)), prob: 1 }],
+      policy: {
+        kind: 'joint-roll',
+        rollKind,
+        targetSpecs: allSpecs,
+        goalSpec: donorGoalSpec,
+        reqOpenP: 0,
+        reqOpenS: 0,
+        ...(essence ? { essence } : {}),
+        ...(fossilCombo ? { fossilCombo } : {}),
+        ...(harvestTag ? { harvestTag, harvestCost } : {})
+      }
+    })
+  }
+
+  // 2) Essence on required or pool specs
+  if (allowExclusiveEssence) {
+    const seenEss = new Set()
+    for (const spec of allSpecs) {
+      const essList = (spec.matchingEssences || []).filter((e) => e.canReforgeRare && e.pricedValid).sort((a, b) => a.chaosCost - b.chaosCost)
+      if (!essList.length) continue
+      const ess = essList[0]
+      if (seenEss.has(ess.essenceId)) continue
+      seenEss.add(ess.essenceId)
+      const gAffix = {
+        _modifier: ess.modifier,
+        _tier: ess.tier,
+        goalId: ess.modifier.goalId,
+        modifierId: ess.modifier.id,
+        tierId: ess.tier.id,
+        groupId: ess.modifier.groupId,
+        affixType: ess.modifier.affixType
+      }
+      pushPoolRareRoll({
+        id: `prep:pool-ess:${ess.essenceId}`,
+        rollKind: 'essence',
+        methodLabel: `${ess.essenceName}洗动态池胚子`,
+        actionDesc: `使用【${ess.essenceName}】保底洗出【${summary}】`,
+        attemptCosts: ess.cost,
+        guaranteedAffix: gAffix,
+        essence: ess,
+        usesExclusiveEssence: true
+      })
+    }
+  }
+
+  // 3) Harvest Reforge Tag (ranked by shared tag frequency across pool!)
+  if (allNaturalRollable && alchP.valid) {
+    const tagFreq = new Map()
+    for (const spec of allSpecs) {
+      for (const tag of spec.tags || []) tagFreq.set(tag, (tagFreq.get(tag) || 0) + 1)
+    }
+    const topTags = [...tagFreq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t]) => t)
+    for (const tag of topTags) {
+      const craft = findHarvestCraft(dataset, 'reforge_tag', tag)
+      if (!craft) continue
+      const tPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources, tag })
+      if (!tPool.length) continue
+      pushPoolRareRoll({
+        id: `prep:pool-harvest:${tag}`,
+        rollKind: 'harvest-reforge',
+        methodLabel: `花园【${HARVEST_TAG_LABELS[tag] || tag}】洗动态池胚子`,
+        actionDesc: `点金后使用花园【${HARVEST_TAG_LABELS[tag] || tag}】重铸洗出【${summary}】`,
+        setupCosts: [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }],
+        attemptCosts: craft.cost,
+        tagPool: tPool,
+        harvestTag: tag,
+        harvestCost: craft.cost
+      })
+    }
+  }
+
+  // 4) Chaos & Alch+Scour
+  if (allNaturalRollable) {
+    if (alchP.valid && chaosP.valid) {
+      pushPoolRareRoll({
+        id: `prep:pool-chaos:${goalKey.slice(0, 32)}`,
+        rollKind: 'chaos',
+        methodLabel: '混沌石洗动态池稀有胚子',
+        actionDesc: `点金后用混沌石洗出【${summary}】`,
+        setupCosts: [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }],
+        attemptCosts: [{ resourceId: 'currency:chaos', resourceName: '混沌石', amount: 1 }]
+      })
+    }
+    if (alchP.valid && scourP.valid) {
+      pushPoolRareRoll({
+        id: `prep:pool-alch-scour:${goalKey.slice(0, 32)}`,
+        rollKind: 'alch-scour',
+        methodLabel: '点金+重铸洗动态池胚子',
+        actionDesc: `使用点金石+重铸石洗出【${summary}】`,
+        firstAttemptCosts: [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }],
+        attemptCosts: [
+          { resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 },
+          { resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }
+        ]
+      })
+    }
+  }
+
+  options.sort((a, b) => a.expectedChaos - b.expectedChaos)
+  const picked = []
+  if (options[0]) picked.push(options[0])
+  const bestRareNat = options.find((o) => o.isRare && !o.usesExclusiveEssence && !picked.includes(o))
+  if (bestRareNat) picked.push(bestRareNat)
+  return picked
+}
+
+/**
+ * 为给定的目标词缀集合（或匹配池 `goalSpec`）生成 PoE 1 3.30.0 重铸台候选阶段（同时包含「不可预测随机模式」与「可预测指定模式」）。
  * 无开关门控，自动参与最优路径比价！
  */
 export function generateRecombinatorStageCandidates({
@@ -1284,6 +1824,7 @@ export function generateRecombinatorStageCandidates({
   itemLevel,
   variant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
   targetSpecs = [],
+  goalSpec = null,
   reqOpenP = 0,
   reqOpenS = 0,
   opportunisticBenchSpecs = [],
@@ -1295,10 +1836,324 @@ export function generateRecombinatorStageCandidates({
   stageCache = null,
   topN = 3
 }) {
-  // 仅支持普通白底或单势力白底起手（不可用于破裂底、追忆底或双势力）
-  if (!targetSpecs || targetSpecs.length < 2 || targetSpecs.length > 3) return []
   if (variant.kind === 'fractured' || variant.kind === 'synthesized') return []
   if ((variant.influences?.length || 0) > 1) return []
+
+  // =========================================================================
+  // MATCH-POOL MODE: Dynamic-OR Unpredictable + Top-K Heuristic Predictable!
+  // =========================================================================
+  if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+    const needP = goalSpec.sideRequiredSlots?.prefix || 0
+    const needS = goalSpec.sideRequiredSlots?.suffix || 0
+    const totalNeed = needP + needS
+    if (totalNeed < 2 || totalNeed > 3) return []
+
+    const isRollableForRecomb = (s) =>
+      s && !s.isAspect && !s.isVeiledOnly && !s.isDropOnly && !s.isElevated
+      && (s.hasNaturalRoll || (s.matchingEssences?.length > 0))
+
+    const reqSpecs = goalSpec.requiredSpecs || []
+    if (reqSpecs.some((s) => !isRollableForRecomb(s))) return []
+
+    const activePools = []
+    for (const p of goalSpec.pools || []) {
+      const optK = Math.max(0, Number(p?.optionalMinCount) || 0)
+      if (optK <= 0) continue
+      const rollableSpecs = (p.specs || []).filter(isRollableForRecomb)
+      const uniqG = new Set(rollableSpecs.map((s) => s.groupId))
+      if (uniqG.size < optK) return []
+      activePools.push({ ...p, optionalMinCount: optK, specs: rollableSpecs })
+    }
+    if (!activePools.length) return []
+
+    const effectiveGoalSpec = buildMiniGoalSpec(reqSpecs, activePools)
+    const allGoalSpecs = effectiveGoalSpec.allSpecs
+
+    const sources = ['natural', ...(variant?.influences ?? [])]
+    const emptyState = {
+      rarity: 'rare',
+      prefixes: [],
+      suffixes: [],
+      influences: [...(variant?.influences ?? [])],
+      implicits: [],
+      meta: {}
+    }
+    const mainPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources })
+    if (!mainPool.length) return []
+
+    const targetGroupSet = new Set(allGoalSpecs.map((s) => s.groupId))
+    const avgFillerP = computeExpectedFillerWeight(mainPool, 'prefix', targetGroupSet)
+    const avgFillerS = computeExpectedFillerWeight(mainPool, 'suffix', targetGroupSet)
+
+    // Helper: split a pool's unique groupIds into 2 disjoint halves balanced by naturalWeight
+    const splitPoolDisjoint = (pool, minGroupsA = 1, minGroupsB = 1) => {
+      const byG = new Map()
+      for (const sp of pool.specs) {
+        if (!byG.has(sp.groupId)) byG.set(sp.groupId, { groupId: sp.groupId, specs: [], maxW: 0 })
+        const g = byG.get(sp.groupId)
+        g.specs.push(sp)
+        g.maxW = Math.max(g.maxW, Number(sp.naturalWeight) || 1)
+      }
+      const groups = [...byG.values()].sort((a, b) => b.maxW - a.maxW)
+      if (groups.length < minGroupsA + minGroupsB) return null
+      const specsA = []
+      const specsB = []
+      let cntA = 0
+      let cntB = 0
+      for (let i = 0; i < groups.length; i += 1) {
+        const assignA = cntA < minGroupsA || (cntB >= minGroupsB && i % 2 === 0)
+        if (assignA && (groups.length - i > minGroupsB - cntB)) {
+          specsA.push(...groups[i].specs)
+          cntA += 1
+        } else {
+          specsB.push(...groups[i].specs)
+          cntB += 1
+        }
+      }
+      return {
+        poolA: { ...pool, id: `${pool.id}:A`, specs: specsA },
+        poolB: { ...pool, id: `${pool.id}:B`, specs: specsB }
+      }
+    }
+
+    // 1) Construct Dynamic-OR Unpredictable Donor Splits (goalSpecA, goalSpecB)
+    const dynamicSplits = []
+    const pushSplit = (gA, gB) => {
+      if (!gA || !gB) return
+      const nA = (gA.sideRequiredSlots.prefix || 0) + (gA.sideRequiredSlots.suffix || 0)
+      const nB = (gB.sideRequiredSlots.prefix || 0) + (gB.sideRequiredSlots.suffix || 0)
+      if (nA >= 1 && nB >= 1 && nA <= 2 && nB <= 2) {
+        dynamicSplits.push({ goalSpecA: gA, goalSpecB: gB })
+      }
+    }
+
+    if (totalNeed === 2) {
+      if (reqSpecs.length === 1 && activePools.length === 1 && activePools[0].optionalMinCount === 1) {
+        pushSplit(buildMiniGoalSpec([reqSpecs[0]], []), buildMiniGoalSpec([], [{ ...activePools[0], optionalMinCount: 1 }]))
+      } else if (reqSpecs.length === 0 && activePools.length === 2) {
+        pushSplit(buildMiniGoalSpec([], [{ ...activePools[0], optionalMinCount: 1 }]), buildMiniGoalSpec([], [{ ...activePools[1], optionalMinCount: 1 }]))
+      } else if (reqSpecs.length === 0 && activePools.length === 1 && activePools[0].optionalMinCount === 2) {
+        const sp = splitPoolDisjoint(activePools[0], 1, 1)
+        if (sp) {
+          pushSplit(
+            buildMiniGoalSpec([], [{ ...sp.poolA, optionalMinCount: 1 }]),
+            buildMiniGoalSpec([], [{ ...sp.poolB, optionalMinCount: 1 }])
+          )
+        }
+      }
+    } else if (totalNeed === 3) {
+      if (reqSpecs.length === 2 && activePools.length === 1 && activePools[0].optionalMinCount === 1) {
+        pushSplit(buildMiniGoalSpec([reqSpecs[0], reqSpecs[1]], []), buildMiniGoalSpec([], [{ ...activePools[0], optionalMinCount: 1 }]))
+        pushSplit(buildMiniGoalSpec([reqSpecs[0]], [{ ...activePools[0], optionalMinCount: 1 }]), buildMiniGoalSpec([reqSpecs[1]], []))
+        pushSplit(buildMiniGoalSpec([reqSpecs[1]], [{ ...activePools[0], optionalMinCount: 1 }]), buildMiniGoalSpec([reqSpecs[0]], []))
+      } else if (reqSpecs.length === 1 && activePools.length === 1 && activePools[0].optionalMinCount === 2) {
+        // Split 1: Donor A = full pool(N选2), Donor B = [R]
+        pushSplit(buildMiniGoalSpec([], [{ ...activePools[0], optionalMinCount: 2 }]), buildMiniGoalSpec([reqSpecs[0]], []))
+        // Split 2 & 3: Disjoint split of pool -> A = R + P_A(选1), B = P_B(选1) (and 2+2 overlap A = R + P_A(选1), B = R + P_B(选1)!)
+        const sp = splitPoolDisjoint(activePools[0], 1, 1)
+        if (sp) {
+          pushSplit(
+            buildMiniGoalSpec([reqSpecs[0]], [{ ...sp.poolA, optionalMinCount: 1 }]),
+            buildMiniGoalSpec([], [{ ...sp.poolB, optionalMinCount: 1 }])
+          )
+          if (reqSpecs[0].affixType === activePools[0].side) {
+            pushSplit(
+              buildMiniGoalSpec([reqSpecs[0]], [{ ...sp.poolA, optionalMinCount: 1 }]),
+              buildMiniGoalSpec([reqSpecs[0]], [{ ...sp.poolB, optionalMinCount: 1 }])
+            )
+          }
+        }
+      } else if (reqSpecs.length === 1 && activePools.length === 2) {
+        pushSplit(
+          buildMiniGoalSpec([reqSpecs[0]], [{ ...activePools[0], optionalMinCount: 1 }]),
+          buildMiniGoalSpec([], [{ ...activePools[1], optionalMinCount: 1 }])
+        )
+        pushSplit(
+          buildMiniGoalSpec([], [{ ...activePools[0], optionalMinCount: 1 }, { ...activePools[1], optionalMinCount: 1 }]),
+          buildMiniGoalSpec([reqSpecs[0]], [])
+        )
+      } else if (reqSpecs.length === 0 && activePools.length === 1 && activePools[0].optionalMinCount === 3) {
+        const sp = splitPoolDisjoint(activePools[0], 2, 1)
+        if (sp) {
+          pushSplit(
+            buildMiniGoalSpec([], [{ ...sp.poolA, optionalMinCount: 2 }]),
+            buildMiniGoalSpec([], [{ ...sp.poolB, optionalMinCount: 1 }])
+          )
+        }
+      } else if (reqSpecs.length === 0 && activePools.length === 2) {
+        const pBig = activePools[0].optionalMinCount === 2 ? activePools[0] : activePools[1]
+        const pSmall = pBig === activePools[0] ? activePools[1] : activePools[0]
+        pushSplit(buildMiniGoalSpec([], [{ ...pBig, optionalMinCount: 2 }]), buildMiniGoalSpec([], [{ ...pSmall, optionalMinCount: 1 }]))
+      } else if (reqSpecs.length === 0 && activePools.length === 3) {
+        pushSplit(
+          buildMiniGoalSpec([], [{ ...activePools[0], optionalMinCount: 1 }, { ...activePools[1], optionalMinCount: 1 }]),
+          buildMiniGoalSpec([], [{ ...activePools[2], optionalMinCount: 1 }])
+        )
+      }
+    }
+
+    const unpredictableCandidates = []
+    for (const { goalSpecA, goalSpecB } of dynamicSplits) {
+      const prepsA = evaluatePoolDonorPrepOptions({
+        dataset, base, itemLevel, variant, donorGoalSpec: goalSpecA, priceMap, allowMagic: false, allowExclusiveEssence: true, mainPool
+      })
+      const prepsB = evaluatePoolDonorPrepOptions({
+        dataset, base, itemLevel, variant, donorGoalSpec: goalSpecB, priceMap, allowMagic: false, allowExclusiveEssence: true, mainPool
+      })
+      const repA = buildConditionalRepSpecsForDonorGoal(goalSpecA, mainPool)
+      const repB = buildConditionalRepSpecsForDonorGoal(goalSpecB, mainPool, new Set(repA.filter((s) => !goalSpecB.requiredSpecs?.includes(s)).map((s) => s.groupId)))
+      if (!repA.length || !repB.length) continue
+
+      for (const pA of prepsA.slice(0, 2)) {
+        for (const pB of prepsB.slice(0, 2)) {
+          const stage = evaluateUnpredictableRecombinePlan({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            targetSpecs: allGoalSpecs,
+            goalSpec: effectiveGoalSpec,
+            goalSpecA,
+            goalSpecB,
+            specsA: repA,
+            specsB: repB,
+            prepA: pA,
+            prepB: pB,
+            reqOpenP,
+            reqOpenS,
+            opportunisticBenchSpecs,
+            priceMap,
+            baseCostOverrides,
+            displayOverrides,
+            stageTitle: stageTitle ? `${stageTitle}（重铸台匹配池随机大池）` : '君锋镇重铸台 · 匹配池随机大池合装',
+            stageKind,
+            avgFillerP,
+            avgFillerS
+          })
+          if (stage && Number.isFinite(stage.expectedChaos)) {
+            unpredictableCandidates.push(stage)
+          }
+        }
+      }
+    }
+
+    // 2) Predictable Mode: Heuristic Top 4 highest-weight / lowest-cost valid combinations (exclusive <= 1)!
+    const predictableCandidates = []
+    if (opportunisticBenchSpecs.length === 0) {
+      const validCombos = []
+      const poolGroupOptions = activePools.map((pool) => {
+        const byG = new Map()
+        for (const sp of pool.specs) {
+          const prev = byG.get(sp.groupId)
+          if (!prev || (sp.naturalWeight || 0) > (prev.naturalWeight || 0)) byG.set(sp.groupId, sp)
+        }
+        return {
+          minK: pool.optionalMinCount,
+          cands: [...byG.values()].sort((a, b) => (b.naturalWeight || 0) - (a.naturalWeight || 0)).slice(0, 8)
+        }
+      })
+
+      const chooseK = (arr, k, start, picked, out) => {
+        if (picked.length === k) {
+          out.push(picked.slice())
+          return
+        }
+        for (let i = start; i <= arr.length - (k - picked.length); i += 1) {
+          picked.push(arr[i])
+          chooseK(arr, k, i + 1, picked, out)
+          picked.pop()
+          if (out.length >= 40) return
+        }
+      }
+
+      const poolChoices = poolGroupOptions.map(({ cands, minK }) => {
+        const out = []
+        chooseK(cands, minK, 0, [], out)
+        return out
+      })
+
+      const collectCombos = (pi, acc) => {
+        if (validCombos.length >= 60) return
+        if (pi === poolChoices.length) {
+          const full = [...reqSpecs, ...acc]
+          const gSet = new Set(full.map((s) => s.groupId))
+          if (gSet.size !== full.length) return
+          const exclCnt = full.filter((s) => isSpecExclusiveForRecomb(s, dataset)).length
+          if (exclCnt > 1) return
+          // Heuristic score: lower is better ~ (sum of 1/weight) / product(sqrt(weight))
+          const score = full.reduce((s, sp) => s + (1 / Math.max(10, Number(sp.naturalWeight) || 100)), 0)
+            / Math.max(1e-6, full.reduce((prod, sp) => prod * Math.sqrt(Math.max(10, Number(sp.naturalWeight) || 100)), 1))
+          validCombos.push({ specs: full, score })
+          return
+        }
+        for (const ch of poolChoices[pi]) {
+          collectCombos(pi + 1, [...acc, ...ch])
+        }
+      }
+      collectCombos(0, [])
+      validCombos.sort((a, b) => a.score - b.score)
+
+      const prepCachePred = new Map()
+      const getFixedPrep = (specs) => {
+        const key = `m:${specs.map((s) => s.goalId).sort().join('+')}`
+        if (!prepCachePred.has(key)) {
+          prepCachePred.set(key, evaluateDonorPrepOptions({
+            dataset, base, itemLevel, variant, specs, priceMap, allowMagic: true, allowExclusiveEssence: true, mainPool
+          }))
+        }
+        return prepCachePred.get(key)
+      }
+
+      for (const { specs: comboSpecs } of validCombos.slice(0, 4)) {
+        const fixedSplits = comboSpecs.length === 2
+          ? [{ specsA: [comboSpecs[0]], specsB: [comboSpecs[1]] }]
+          : [
+              { specsA: [comboSpecs[0], comboSpecs[1]], specsB: [comboSpecs[2]] },
+              { specsA: [comboSpecs[0], comboSpecs[2]], specsB: [comboSpecs[1]] },
+              { specsA: [comboSpecs[1], comboSpecs[2]], specsB: [comboSpecs[0]] }
+            ]
+        for (const fs of fixedSplits) {
+          const bestA = getFixedPrep(fs.specsA)[0]
+          const bestB = getFixedPrep(fs.specsB)[0]
+          if (!bestA || !bestB) continue
+          const stage = evaluatePredictableRecombinePlan({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            targetSpecs: comboSpecs,
+            specsA: fs.specsA,
+            specsB: fs.specsB,
+            prepA: bestA,
+            prepB: bestB,
+            reqOpenP,
+            reqOpenS,
+            priceMap,
+            baseCostOverrides,
+            displayOverrides,
+            stageTitle: stageTitle ? `${stageTitle}（重铸台匹配池可预测优选）` : '君锋镇重铸台 · 匹配池可预测优选定向',
+            stageKind,
+            avgFillerP,
+            avgFillerS
+          })
+          if (stage && Number.isFinite(stage.expectedChaos)) {
+            predictableCandidates.push(stage)
+          }
+        }
+      }
+    }
+
+    unpredictableCandidates.sort((a, b) => a.expectedChaos - b.expectedChaos)
+    predictableCandidates.sort((a, b) => a.expectedChaos - b.expectedChaos)
+    const merged = [
+      ...unpredictableCandidates.slice(0, Math.max(1, Math.ceil(topN / 2))),
+      ...predictableCandidates.slice(0, Math.max(1, Math.floor(topN / 2)))
+    ].sort((a, b) => a.expectedChaos - b.expectedChaos)
+    return merged.slice(0, topN)
+  }
+
+  // 仅支持普通白底或单势力白底起手（不可用于破裂底、追忆底或双势力）
+  if (!targetSpecs || targetSpecs.length < 2 || targetSpecs.length > 3) return []
   // 不可包含纯隐匿/野兽之势/纯掉落词缀作为需从白底重洗的目标
   if (targetSpecs.some((s) => s.isAspect || s.isVeiledOnly || s.isDropOnly || s.isElevated)) return []
   // 全部目标词缀必须能被自然或精华洗出

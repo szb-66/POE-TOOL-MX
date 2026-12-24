@@ -43,6 +43,14 @@ import {
 } from './stageEvaluators.js'
 import { baseSupportsBenchCrafts, baseSupportsEldritch } from './exactRollMath.js'
 import { resolveRecombinatorBaseUnitChaos } from './recombinatorPlanner.js'
+import {
+  evaluateGoalSpec,
+  hasActiveOptionalPools,
+  isSpecAvailableOnVariant,
+  projectGoalSpecForVariant
+} from './goalSpec.js'
+
+export { evaluateGoalSpec }
 
 export class IllegalCraftActionError extends Error {
   constructor(message) {
@@ -693,7 +701,8 @@ class GroundTruthCraftRunner {
       })
     }
     if (options.length < 3) throw new IllegalCraftActionError('揭露候选不足 3 个')
-    const hit = options.find((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, targetSpec))
+    const specList = Array.isArray(targetSpec) ? targetSpec.filter(Boolean) : (targetSpec ? [targetSpec] : [])
+    const hit = options.find((e) => specList.some((sp) => entrySatisfiesTargetSpec(e.modifier, e.tier, sp)))
     return hit || options[0]
   }
 
@@ -749,7 +758,8 @@ class GroundTruthCraftRunner {
     state[key].splice(pIdx, 1, revealed)
     rebuildMetaState(state)
 
-    const hit = chosenSide === targetSide && entrySatisfiesTargetSpec(picked.modifier, picked.tier, targetSpec)
+    const specList = Array.isArray(targetSpec) ? targetSpec.filter(Boolean) : (targetSpec ? [targetSpec] : [])
+    const hit = chosenSide === targetSide && specList.some((sp) => entrySatisfiesTargetSpec(picked.modifier, picked.tier, sp))
     return { hit, chosenSide, blocked, revealed }
   }
 
@@ -804,7 +814,8 @@ class GroundTruthCraftRunner {
     state[key].splice(pIdx, 1, revealed)
     rebuildMetaState(state)
 
-    const hit = chosenSide === targetSide && entrySatisfiesTargetSpec(picked.modifier, picked.tier, targetSpec)
+    const specList = Array.isArray(targetSpec) ? targetSpec.filter(Boolean) : (targetSpec ? [targetSpec] : [])
+    const hit = chosenSide === targetSide && specList.some((sp) => entrySatisfiesTargetSpec(picked.modifier, picked.tier, sp))
     return { hit, removed, chosenSide, blocked, revealed }
   }
 
@@ -941,8 +952,34 @@ function evalOpportunisticTargets(state, allSpecs, opportunisticBenchSpecs, extr
   }
 }
 
+function stateMatchesSpecsOrGoal(state, specs, goalSpec, dataset, resSwapPlan = null) {
+  if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+    const res = evaluateGoalSpec(state, goalSpec, dataset, { resSwapPlan })
+    return { matched: res.matched, swapSibling: res.swapSibling, swapAffix: res.swapAffix }
+  }
+  return stateMatchesAllSpecs(state, specs || [], dataset, resSwapPlan)
+}
+
 function stateReadyForFinish(state, finish, dataset) {
   if (!finish) return true
+  if (finish.goalSpec && hasActiveOptionalPools(finish.goalSpec)) {
+    const fixedBench = finish.benchSpecs ?? []
+    const allAffixes = [...state.prefixes, ...state.suffixes]
+    for (const spec of fixedBench) {
+      if (stateMatchesSpec(state, spec, dataset).matched) continue
+      const benchGid = spec.qualifyingBenchOption?.modifier?.groupId || spec.groupId
+      if (allAffixes.some((a) => a.groupId === spec.groupId || a.groupId === benchGid)) return false
+    }
+    if (finish.opportunisticBenchSpecs?.length) {
+      const ev = evaluateGoalSpec(state, finish.goalSpec, dataset, {
+        allowOpportunisticBench: true,
+        opportunisticBenchSpecs: finish.opportunisticBenchSpecs
+      })
+      if (!ev.matched) return false
+      if (ev.benchSpecToCraft && fixedBench.length > 0 && !finish.usesMultimod) return false
+    }
+    return true
+  }
   const specs = [...(finish.benchSpecs ?? []), ...(finish.opportunisticBenchSpecs ?? [])]
   if (!specs.length) return true
   const allAffixes = [...state.prefixes, ...state.suffixes]
@@ -966,7 +1003,59 @@ function stateReadyForFinish(state, finish, dataset) {
 
 function applyFinishStep(runner, state, finish) {
   if (!finish) return state
-  const { benchSpecs = [], opportunisticBenchSpecs = [], aspectSpec = null, usesMultimod = false } = finish
+  const { benchSpecs = [], opportunisticBenchSpecs = [], aspectSpec = null, usesMultimod = false, goalSpec = null } = finish
+
+  if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+    const neededBench = []
+    const seenGroup = new Set()
+    for (const spec of benchSpecs) {
+      if (seenGroup.has(spec.groupId)) continue
+      seenGroup.add(spec.groupId)
+      if (!stateMatchesSpec(state, spec, runner.dataset).matched) {
+        neededBench.push(spec)
+      }
+    }
+    if (opportunisticBenchSpecs.length > 0) {
+      const ev = evaluateGoalSpec(state, goalSpec, runner.dataset, {
+        allowOpportunisticBench: true,
+        opportunisticBenchSpecs
+      })
+      if (ev.benchSpecToCraft && !seenGroup.has(ev.benchSpecToCraft.groupId)) {
+        seenGroup.add(ev.benchSpecToCraft.groupId)
+        neededBench.push(ev.benchSpecToCraft)
+      }
+    }
+    const needAspect = aspectSpec && !stateMatchesSpec(state, aspectSpec, runner.dataset).matched
+    if (!neededBench.length && !needAspect) return state
+    if (craftedAffixes(state).length > 0) {
+      runner.applyBenchRemoveCrafted(state)
+    }
+    if (usesMultimod && neededBench.length > 1) {
+      runner.applyBenchMeta(state, 'multimod')
+    }
+    for (const spec of neededBench) {
+      const opt = spec.qualifyingBenchOption
+      runner.applyBenchCraftOption(state, opt.modifier, opt.option, opt.cost)
+    }
+    if (needAspect) {
+      const rec = aspectSpec.aspectRecipe
+      if (state.suffixes.length >= runner.maxS) throw new IllegalCraftActionError('野兽势技能无可用后缀位')
+      runner.chargeCostList(rec.cost ?? [])
+      state.suffixes.push({
+        goalId: aspectSpec.goalId,
+        modifierId: aspectSpec.modifierId,
+        tierId: aspectSpec.minTierId,
+        groupId: 'beast-aspect',
+        affixType: 'suffix',
+        source: 'beast',
+        fractured: false,
+        metaCraft: false,
+        valueRanges: [{ min: rec.level, max: rec.level }]
+      })
+    }
+    return state
+  }
+
   const allBenchCandidates = [...benchSpecs, ...opportunisticBenchSpecs]
   if (!allBenchCandidates.length && !aspectSpec) return state
 
@@ -1059,6 +1148,7 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
     harvestTag = null,
     harvestCost = null,
     targetSpecs = [],
+    goalSpec = null,
     opportunisticBenchSpecs = [],
     reqOpenP = 0,
     reqOpenS = 0,
@@ -1066,6 +1156,7 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
     rescueKind = 'none'
   } = policy
   const hasOppBench = opportunisticBenchSpecs.length > 0
+  const useGoalSpec = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
 
   // Ensure valid starting rarity
   if (state.rarity === 'normal' && ['chaos', 'harvest-reforge'].includes(rollKind)) {
@@ -1096,6 +1187,28 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
     }
 
     const evalState = () => {
+      if (useGoalSpec) {
+        const ev = evaluateGoalSpec(state, goalSpec, runner.dataset, {
+          resSwapPlan,
+          allowOpportunisticBench: hasOppBench,
+          opportunisticBenchSpecs,
+          reqOpenP,
+          reqOpenS,
+          maxP: runner.maxP,
+          maxS: runner.maxS
+        })
+        if (!ev.matched) return { ok: false, ready: false }
+        return {
+          ok: true,
+          ready: ev.ready,
+          missingSpec: ev.benchSpecToCraft,
+          swapSibling: ev.swapSibling,
+          swapAffix: ev.swapAffix,
+          effReqOpenP: ev.effReqOpenP,
+          effReqOpenS: ev.effReqOpenS,
+          usedAffixCount: ev.usedAffixCount
+        }
+      }
       if (hasOppBench) {
         return evalOpportunisticTargets(state, targetSpecs, opportunisticBenchSpecs, reqOpenP, reqOpenS, runner, resSwapPlan)
       }
@@ -1144,7 +1257,9 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
           break
         }
         const key = lackingSide === 'prefix' ? 'prefixes' : 'suffixes'
-        const natTargetOnSide = targetSpecs.filter((s) => s.affixType === lackingSide && s !== rec.missingSpec).length
+        const natTargetOnSide = useGoalSpec
+          ? (rec.usedAffixCount?.[lackingSide] ?? 0)
+          : targetSpecs.filter((s) => s.affixType === lackingSide && s !== rec.missingSpec).length
         const nonFracOnSide = state[key].filter((a) => !a.fractured).length
         if (nonFracOnSide <= natTargetOnSide) break
       }
@@ -1157,6 +1272,8 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
 function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
   const {
     targetSpecs = [],
+    goalSpec = null,
+    altTargetSpecs = null,
     useFoulbornAug = false,
     useAug = true,
     requireRegal = false,
@@ -1168,20 +1285,33 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
     padToFourModsForFracture = false
   } = policy
 
-  const targetPCount = targetSpecs.filter((s) => s.affixType === 'prefix').length
-  const targetSCount = targetSpecs.filter((s) => s.affixType === 'suffix').length
-  const sameSideTwo = targetSpecs.length === 2 && (targetPCount === 2 || targetSCount === 2)
+  const useGoalSpec = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
+  const targetPCount = useGoalSpec
+    ? (goalSpec.sideRequiredSlots?.prefix || 0)
+    : targetSpecs.filter((s) => s.affixType === 'prefix').length
+  const targetSCount = useGoalSpec
+    ? (goalSpec.sideRequiredSlots?.suffix || 0)
+    : targetSpecs.filter((s) => s.affixType === 'suffix').length
+  const totalSlotsNeeded = targetPCount + targetSCount
+  const sameSideTwo = totalSlotsNeeded === 2 && (targetPCount === 2 || targetSCount === 2)
 
-  // Mode 1: 2 targets on SAME side (Alt for rareT -> optional Imprint -> Regal for secondT)
+  const checkFinalGoal = () => (
+    useGoalSpec
+      ? evaluateGoalSpec(state, goalSpec, runner.dataset).matched
+      : stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched
+  )
+
+  // Mode 1: 2 targets on SAME side (Alt for rareT / altTargetSpecs -> optional Imprint -> Regal for 2nd mod)
   if (sameSideTwo) {
-    const rareT = policy.rareTarget || targetSpecs[0]
-    const secondT = targetSpecs.find((s) => s !== rareT)
-    const side = rareT.affixType
+    const firstStageTargets = Array.isArray(altTargetSpecs) && altTargetSpecs.length > 0
+      ? altTargetSpecs
+      : [policy.rareTarget || targetSpecs[0]]
+    const side = firstStageTargets[0].affixType
+    const hitFirstStage = () => firstStageTargets.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
 
     let imprintState = null
     for (let cycle = 0; cycle < maxIter; cycle += 1) {
       if (imprintState) {
-        // Restore imprint!
         state.rarity = imprintState.rarity
         state.prefixes = imprintState.prefixes.slice()
         state.suffixes = imprintState.suffixes.slice()
@@ -1190,12 +1320,12 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
       } else {
         if (state.rarity !== 'normal') runner.applyScouring(state)
         runner.applyTransmute(state)
-        while (!stateMatchesSpec(state, rareT, runner.dataset).matched) {
+        while (!hitFirstStage()) {
           const oppLen = side === 'prefix' ? state.suffixes.length : state.prefixes.length
           const sameLen = side === 'prefix' ? state.prefixes.length : state.suffixes.length
           if (useAug && sameLen === 0 && oppLen === 1) {
             runner.applyAugmentation(state, useFoulbornAug)
-            if (stateMatchesSpec(state, rareT, runner.dataset).matched) break
+            if (hitFirstStage()) break
           }
           runner.applyAlteration(state)
         }
@@ -1206,7 +1336,7 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
       }
 
       runner.applyRegal(state, useFoulbornRegal)
-      if (stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched) {
+      if (checkFinalGoal()) {
         const openP = runner.maxP - state.prefixes.length
         const openS = runner.maxS - state.suffixes.length
         if (openP >= reqOpenP && openS >= reqOpenS) return state
@@ -1215,26 +1345,33 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
     throw new IllegalCraftActionError('同侧双词改造富豪超时')
   }
 
-  // Mode 2: 1 target OR cross-side 2 targets (1P + 1S)
+  // Mode 2: 1 target OR cross-side 2 targets (1P + 1S), supporting match-pool N选1!
+  const sideAllTargets = useGoalSpec
+    ? [
+        ...(goalSpec.requiredSpecs || []),
+        ...(goalSpec.pools || []).filter((p) => p.optionalMinCount > 0).flatMap((p) => p.specs || [])
+      ]
+    : targetSpecs
+
   for (let cycle = 0; cycle < maxIter; cycle += 1) {
     if (state.rarity === 'rare') runner.applyScouring(state)
     if (state.rarity === 'normal') runner.applyTransmute(state)
 
-    while (!stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched) {
+    while (!checkFinalGoal()) {
       if (useAug && state.prefixes.length + state.suffixes.length === 1) {
-        if (targetSpecs.length === 1) {
-          const isP = targetSpecs[0].affixType === 'prefix'
+        if (totalSlotsNeeded === 1) {
+          const isP = targetPCount === 1
           const hasOppOnly = isP ? (state.prefixes.length === 0 && state.suffixes.length === 1) : (state.suffixes.length === 0 && state.prefixes.length === 1)
           if (hasOppOnly) {
             runner.applyAugmentation(state, useFoulbornAug)
-            if (stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched) break
+            if (checkFinalGoal()) break
           }
         } else {
-          // Cross-side 2 targets: only Aug if the single existing mod matches one of our 2 targets!
-          const hitOne = targetSpecs.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
+          // Cross-side 2 targets: only Aug if the single existing mod matches one of our target sides!
+          const hitOne = sideAllTargets.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
           if (hitOne) {
             runner.applyAugmentation(state, useFoulbornAug)
-            if (stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched) break
+            if (checkFinalGoal()) break
           }
         }
       }
@@ -1243,7 +1380,6 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
 
     if (!requireRegal) return state
 
-    // P1-3b: When preparing a 4-mod rare for Fracturing Orb, legally Augment a 1-mod magic item to 2-mod magic BEFORE Regal!
     if (padToFourModsForFracture && state.rarity === 'magic' && state.prefixes.length + state.suffixes.length === 1) {
       runner.applyAugmentation(state, false)
     }
@@ -1258,12 +1394,11 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
 
     if (!needsCleanup()) return state
 
-    // Annulment cleanup loop until clean or target bricked
     while (needsCleanup()) {
       runner.applyAnnulment(state)
-      if (!stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched) break
+      if (!checkFinalGoal()) break
     }
-    if (stateMatchesAllSpecs(state, targetSpecs, runner.dataset).matched && !needsCleanup()) {
+    if (checkFinalGoal() && !needsCleanup()) {
       return state
     }
   }
@@ -1372,10 +1507,11 @@ function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
   throw new IllegalCraftActionError('确定性元工艺添加策略超时')
 }
 
-function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick }) {
+function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, firstSideGoalSpec = null, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick }) {
   const secondKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
   const maxSecond = runner.base.maxAffixes[secondSide]
   const hasMutableSecond = () => state[secondKey].some((a) => !a.fractured)
+  const firstOk = () => stateMatchesSpecsOrGoal(state, firstSideSpecs, firstSideGoalSpec, runner.dataset).matched
   if (!hasMutableSecond()) return { ok: true, brickedStage1: false }
 
   if (useEldritchUnbrick && runner.supportsEldritch) {
@@ -1393,7 +1529,7 @@ function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, second
   }
   if (state[secondKey].length >= maxSecond) {
     runner.applyAnnulment(state)
-    if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+    if (!firstOk()) {
       return { ok: false, brickedStage1: true }
     }
     if (!hasMutableSecond()) return { ok: true, brickedStage1: false }
@@ -1406,31 +1542,48 @@ function clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, second
   }
   runner.applyScouring(state)
   if (state.rarity === 'magic') runner.applyRegal(state)
-  if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+  if (!firstOk()) {
     return { ok: false, brickedStage1: true }
   }
   return { ok: true, brickedStage1: false }
 }
 
-function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, finish }) {
+function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSideGoalSpec = null, stage2, finish }) {
   const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
   const secondKey = secondSide === 'prefix' ? 'prefixes' : 'suffixes'
   const firstKey = firstSide === 'prefix' ? 'prefixes' : 'suffixes'
   const maxFirst = runner.base.maxAffixes[firstSide]
   const maxSecond = runner.base.maxAffixes[secondSide]
+  const firstOk = () => stateMatchesSpecsOrGoal(state, firstSideSpecs, firstSideGoalSpec, runner.dataset).matched
+  const expectedFirstCount = firstSideGoalSpec
+    ? (firstSideGoalSpec.sideRequiredSlots?.[firstSide] || firstSideSpecs.length)
+    : firstSideSpecs.length
 
   if (stage2.mode === 'eldritch-mdp') {
-    const { targetSpec, reqOpenAfter = 0, blockCraft = null, policyTable, benchSpecs = [] } = stage2
+    const { targetSpec = null, targetSpecs = null, reqOpenAfter = 0, blockCraft = null, policyTable, benchSpecs = [] } = stage2
+    const activeTargetList = Array.isArray(targetSpecs) && targetSpecs.length > 0
+      ? targetSpecs.filter(Boolean)
+      : (targetSpec ? [targetSpec] : [])
+    const targetGroupIds = new Set(activeTargetList.map((sp) => sp.groupId))
     const sameSideBench = (benchSpecs || []).filter(
-      (bs) => bs && bs.affixType === secondSide && bs.groupId && bs.groupId !== targetSpec.groupId
+      (bs) => bs && bs.affixType === secondSide && bs.groupId && !targetGroupIds.has(bs.groupId)
     )
-    const finishGroupSet = new Set(sameSideBench.map((bs) => bs.groupId))
     const hasSingleNaturalFinish = sameSideBench.length === 1
     runner.applyEldritchDominance(state, secondSide)
     let guard = 0
     while (guard++ < 50000) {
-      const hasHit = stateMatchesSpec(state, targetSpec, runner.dataset).matched ? 1 : 0
-      const hasBurned = (!hasHit && state[secondKey].some((a) => !a.fractured && a.source !== 'crafted' && a.groupId === targetSpec.groupId)) ? 1 : 0
+      const hitAffix = state[secondKey].find((a) => activeTargetList.some((sp) => affixSatisfiesTargetSpec(a, sp, runner.dataset)))
+      const hasHit = hitAffix ? 1 : 0
+      const burnedGroupIds = new Set()
+      for (const a of state[secondKey]) {
+        if (a === hitAffix || a.fractured || a.source === 'crafted') continue
+        if (targetGroupIds.has(a.groupId) && !activeTargetList.some((sp) => affixSatisfiesTargetSpec(a, sp, runner.dataset))) {
+          burnedGroupIds.add(a.groupId)
+        }
+      }
+      const burnedCount = activeTargetList.length === 1
+        ? (hasHit ? 0 : (burnedGroupIds.size > 0 ? 1 : 0))
+        : burnedGroupIds.size
       const hasBlock = state[secondKey].some((a) => a.source === 'crafted') ? 1 : 0
       let bState = 0
       if (sameSideBench.length > 0) {
@@ -1446,9 +1599,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       }
       const bSlot = bState > 0 ? 1 : 0
       const nonFracCount = state[secondKey].filter((a) => !a.fractured).length
-      const junk = Math.max(0, nonFracCount - hasHit - hasBurned - bSlot - hasBlock)
-      const key5 = `${hasHit}:${hasBurned}:${bState}:${junk}:${hasBlock}`
-      const key4 = `${hasHit}:${hasBurned}:${junk}:${hasBlock}`
+      const junk = Math.max(0, nonFracCount - hasHit - burnedCount - bSlot - hasBlock)
+      const key5 = `${hasHit}:${burnedCount}:${bState}:${junk}:${hasBlock}`
+      const key4 = `${hasHit}:${burnedCount}:${junk}:${hasBlock}`
       const act = policyTable[key5] ?? (bState === 0 ? policyTable[key4] : null) ?? 'goal'
       if (act === 'goal') break
       if (act === 'remove-block') {
@@ -1471,8 +1624,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
     }
     const satisfiedNaturalFinish = hasSingleNaturalFinish && stateMatchesSpec(state, sameSideBench[0], runner.dataset).matched
     const effReqOpen = satisfiedNaturalFinish ? Math.max(0, reqOpenAfter - 1) : reqOpenAfter
+    const finalHit = activeTargetList.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
     if (
-      stateMatchesSpec(state, targetSpec, runner.dataset).matched
+      finalHit
       && (maxSecond - state[secondKey].length) >= effReqOpen
       && stateReadyForFinish(state, finish, runner.dataset)
     ) {
@@ -1482,13 +1636,35 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
   }
 
   if (stage2.mode === 'eldritch-chaos') {
-    const { targetSpecs = [], opportunisticBenchSpecs = [], reqOpenAfter = 0, resSwapPlan = null, useEldritchRescue = true } = stage2
+    const { targetSpecs = [], goalSpec = null, opportunisticBenchSpecs = [], reqOpenAfter = 0, resSwapPlan = null, useEldritchRescue = true } = stage2
     const hasOppBench = opportunisticBenchSpecs.length > 0
+    const useGoalSpec = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
     runner.applyEldritchDominance(state, secondSide)
     let guard = 0
     while (guard++ < 100000) {
       runner.applyEldritchChaos(state)
       const checkNow = () => {
+        if (useGoalSpec) {
+          const ev = evaluateGoalSpec(state, goalSpec, runner.dataset, {
+            resSwapPlan,
+            allowOpportunisticBench: hasOppBench,
+            opportunisticBenchSpecs,
+            reqOpenP: secondSide === 'prefix' ? reqOpenAfter : 0,
+            reqOpenS: secondSide === 'suffix' ? reqOpenAfter : 0,
+            maxP: runner.maxP,
+            maxS: runner.maxS
+          })
+          if (!ev.matched) return { ok: false, ready: false }
+          if (!hasOppBench && !stateReadyForFinish(state, finish, runner.dataset)) return { ok: false, ready: false }
+          return {
+            ok: true,
+            ready: ev.ready,
+            missingSpec: ev.benchSpecToCraft,
+            swapSibling: ev.swapSibling,
+            swapAffix: ev.swapAffix,
+            usedAffixCount: ev.usedAffixCount
+          }
+        }
         if (hasOppBench) {
           return evalOpportunisticTargets(
             state,
@@ -1529,7 +1705,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
             ok = true
             break
           }
-          const natTargetOnSide = targetSpecs.filter((s) => s !== rec.missingSpec).length
+          const natTargetOnSide = useGoalSpec
+            ? (rec.usedAffixCount?.[secondSide] ?? 0)
+            : targetSpecs.filter((s) => s !== rec.missingSpec).length
           const nonFracOnSide = state[secondKey].filter((a) => !a.fractured).length
           if (nonFracOnSide <= natTargetOnSide) break
         }
@@ -1585,7 +1763,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
     } = stage2
     let guard = 0
     while (guard++ < 50000) {
-      const cleaned = clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick })
+      const cleaned = clearSecondSideClean(runner, state, { firstSide, firstSideSpecs, firstSideGoalSpec, secondSide, lockKind, lockMetaId, requiredMinLock, useEldritchUnbrick })
       if (cleaned.brickedStage1) return { done: false, brickedStage1: true }
       if (!cleaned.ok) continue
 
@@ -1593,7 +1771,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       else if (lockMetaId) runner.applyBenchMeta(state, lockMetaId)
 
       const res = runner.applyVeiledExaltedAndUnveil(state, secondSide, veiledTarget, blockCraft)
-      if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+      if (!firstOk()) {
         return { done: false, brickedStage1: true }
       }
       if (craftedAffixes(state).some((a) => !a.fractured)) {
@@ -1602,7 +1780,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       if (res.hit && (maxSecond - state[secondKey].length) >= reqOpenAfter && stateReadyForFinish(state, finish, runner.dataset)) {
         return { done: true, brickedStage1: false }
       }
-      if (res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
+      if (res.chosenSide === firstSide && state[firstKey].length > expectedFirstCount) {
         return { done: false, brickedStage1: true }
       }
     }
@@ -1755,6 +1933,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       harvestTag = null,
       harvestCost = null,
       targetSpecs = [],
+      goalSpec = null,
       opportunisticBenchSpecs = [],
       veiledTarget = null,
       blockCraft = null,
@@ -1764,6 +1943,8 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       useEldritchUnbrick = false
     } = stage2
     const hasOppBench = opportunisticBenchSpecs.length > 0
+    const useGoalSpec = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
+    const veiledList = Array.isArray(veiledTarget) ? veiledTarget.filter(Boolean) : (veiledTarget ? [veiledTarget] : [])
 
     let guard = 0
     while (guard++ < 100000) {
@@ -1780,7 +1961,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
             runner.applyEldritchAnnul(state)
           } else {
             runner.applyAnnulment(state)
-            if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+            if (!firstOk()) {
               return { done: false, brickedStage1: true }
             }
           }
@@ -1810,7 +1991,7 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
           return { bricked: false, acted: true }
         }
         runner.applyAnnulment(state)
-        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+        if (!firstOk()) {
           return { bricked: true, acted: true }
         }
         return { bricked: false, acted: true }
@@ -1818,10 +1999,29 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
 
       if (stage2.mode === 'locked-harvest') {
         runner.applyHarvestReforgeTag(state, harvestTag, harvestCost)
-        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+        if (!firstOk()) {
           return { done: false, brickedStage1: true }
         }
         const checkHarvest = () => {
+          if (useGoalSpec) {
+            const ev = evaluateGoalSpec(state, goalSpec, runner.dataset, {
+              resSwapPlan,
+              allowOpportunisticBench: hasOppBench,
+              opportunisticBenchSpecs,
+              reqOpenP: secondSide === 'prefix' ? reqOpenAfter : reqOpenFirstAfter,
+              reqOpenS: secondSide === 'suffix' ? reqOpenAfter : reqOpenFirstAfter,
+              maxP: runner.maxP,
+              maxS: runner.maxS
+            })
+            if (!ev.matched) return { ok: false, ready: false }
+            if (!hasOppBench && !stateReadyForFinish(state, finish, runner.dataset)) return { ok: false, ready: false }
+            return {
+              ok: true,
+              ready: ev.ready,
+              swapSibling: ev.swapSibling,
+              swapAffix: ev.swapAffix
+            }
+          }
           if (hasOppBench) {
             return evalOpportunisticTargets(
               state,
@@ -1860,16 +2060,14 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
       } else {
         // locked-veiled-chaos
         const res = runner.applyVeiledChaosAndUnveil(state, secondSide, veiledTarget, blockCraft)
-        if (!stateMatchesAllSpecs(state, firstSideSpecs, runner.dataset).matched) {
+        if (!firstOk()) {
           return { done: false, brickedStage1: true }
         }
-        // Single-craft mutex: on HIT always remove blocking bench craft; on MISS with bench/matron lock,
-        // MUST explicitly remove blocking bench craft (1 Scouring) before next lock/matron attempt!
         if (res.blocked && craftedAffixes(state).some((a) => !a.fractured) && (res.hit || lockKind !== 'fractured-only')) {
           runner.applyBenchRemoveCrafted(state)
         }
         if (!res.hit) {
-          if (lockKind !== 'fractured-only' && res.chosenSide === firstSide && state[firstKey].length > firstSideSpecs.length) {
+          if (lockKind !== 'fractured-only' && res.chosenSide === firstSide && state[firstKey].length > expectedFirstCount) {
             return { done: false, brickedStage1: true }
           }
           continue
@@ -1880,7 +2078,8 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, 
         const rescue = tryRescueOpenSlots()
         if (rescue.bricked) return { done: false, brickedStage1: true }
         if (rescue.acted) {
-          if (stateMatchesSpec(state, veiledTarget, runner.dataset).matched && secondSlotsOk() && firstSlotsOk() && stateReadyForFinish(state, finish, runner.dataset)) {
+          const veiledStillHit = veiledList.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
+          if (veiledStillHit && secondSlotsOk() && firstSlotsOk() && stateReadyForFinish(state, finish, runner.dataset)) {
             return { done: true, brickedStage1: false }
           }
         }
@@ -1896,6 +2095,7 @@ function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000) {
   const {
     firstSide,
     firstSideSpecs = [],
+    firstSideGoalSpec = null,
     stage1Policy,
     stage2,
     finish = null
@@ -1908,7 +2108,7 @@ function executeTwoSideStagedPolicy(runner, state, policy, maxIter = 100000) {
     if (stage1Policy) {
       executePolicyNode(runner, state, stage1Policy, false)
     }
-    const res = executeStage2Inner(runner, state, { firstSide, firstSideSpecs, stage2, finish })
+    const res = executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSideGoalSpec, stage2, finish })
     if (res.done) {
       applyFinishStep(runner, state, finish)
       return state
@@ -2042,7 +2242,18 @@ function buildRecombinatorDonor(runner, prepPolicy, policyBaseChaos) {
 }
 
 function recombineOutputSatisfies(state, policy, dataset, maxP, maxS) {
-  const { targetSpecs = [], reqOpenP = 0, reqOpenS = 0, opportunisticBenchSpecs = [] } = policy
+  const { targetSpecs = [], goalSpec = null, reqOpenP = 0, reqOpenS = 0, opportunisticBenchSpecs = [] } = policy
+  if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+    const ev = evaluateGoalSpec(state, goalSpec, dataset, {
+      allowOpportunisticBench: opportunisticBenchSpecs.length > 0,
+      opportunisticBenchSpecs,
+      reqOpenP,
+      reqOpenS,
+      maxP,
+      maxS
+    })
+    return ev.matched && ev.ready
+  }
   const all = [...state.prefixes, ...state.suffixes]
   const missing = targetSpecs.filter((spec) => !all.some((af) => affixSatisfiesTargetSpec(af, spec, dataset)))
   if (missing.length === 0) {
@@ -2068,6 +2279,8 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = 50
     prepB,
     specsA = [],
     specsB = [],
+    goalSpecA = null,
+    goalSpecB = null,
     reuseEnabled = false,
     primarySide = null,
     minSideForReuseA = 0,
@@ -2106,8 +2319,12 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = 50
       const sideLen = primarySide === 'prefix'
         ? outState.prefixes.length
         : (primarySide === 'suffix' ? outState.suffixes.length : all.length)
-      const keepA = specsA.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
-      const keepB = specsB.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
+      const keepA = goalSpecA
+        ? evaluateGoalSpec(outState, goalSpecA, runner.dataset).matched
+        : specsA.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
+      const keepB = goalSpecB
+        ? evaluateGoalSpec(outState, goalSpecB, runner.dataset).matched
+        : specsB.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
       if (keepA && sideLen >= minSideForReuseA) {
         cachedA = {
           baseId: res.baseId,
@@ -2187,6 +2404,7 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
   const {
     targetSide,
     natTargets = [],
+    natGoalSpec = null,
     veiledTarget,
     prepPolicy = null,
     lockKind = 'none',
@@ -2203,8 +2421,19 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
   const oppKey = oppSide === 'prefix' ? 'prefixes' : 'suffixes'
   const maxTarget = runner.base.maxAffixes[targetSide]
   const maxOpp = runner.base.maxAffixes[oppSide]
-  const kNat = natTargets.length
-  const kNatNonFrac = natTargets.filter((sp) => !state[targetKey].some((a) => a.fractured && affixSatisfiesTargetSpec(a, sp, runner.dataset))).length
+  const useNatGoal = Boolean(natGoalSpec && hasActiveOptionalPools(natGoalSpec))
+  const veiledList = Array.isArray(veiledTarget) ? veiledTarget.filter(Boolean) : (veiledTarget ? [veiledTarget] : [])
+  const kNat = useNatGoal ? (natGoalSpec.sideRequiredSlots?.[targetSide] || 0) : natTargets.length
+  const kNatNonFrac = useNatGoal
+    ? Math.max(0, kNat - state[targetKey].filter((a) => a.fractured).length)
+    : natTargets.filter((sp) => !state[targetKey].some((a) => a.fractured && affixSatisfiesTargetSpec(a, sp, runner.dataset))).length
+
+  const checkNatOk = () => (
+    useNatGoal
+      ? evaluateGoalSpec(state, natGoalSpec, runner.dataset).matched
+      : stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
+  )
+  const checkVeiledOk = () => veiledList.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
 
   const runPrep = (isRestart) => {
     if (prepPolicy) {
@@ -2227,12 +2456,10 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
       isRestart = true
     }
 
-    // Ensure clean crafted state before applying lock
     if (craftedAffixes(state).some((a) => !a.fractured)) {
       runner.applyBenchRemoveCrafted(state)
     }
 
-    // Apply protection lock on oppSide if needed
     if (lockKind === 'bench-lock' && lockMetaId) {
       if (state[oppKey].length >= maxOpp) {
         if (useEldritchOppUnbrick && runner.supportsEldritch) {
@@ -2240,7 +2467,7 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
           runner.applyEldritchAnnul(state)
         } else {
           runner.applyAnnulment(state)
-          if (!stateMatchesAllSpecs(state, natTargets, runner.dataset).matched || state[targetKey].length > kNat) {
+          if (!checkNatOk() || state[targetKey].length > kNat) {
             needPrep = true
             continue
           }
@@ -2258,9 +2485,7 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
       runner.applyBenchRemoveCrafted(state)
     }
 
-    // Check natural target preservation
-    const natOk = stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
-    if (!natOk) {
+    if (!checkNatOk()) {
       needPrep = true
       continue
     }
@@ -2276,8 +2501,8 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
           runner.applyEldritchDominance(state, oppSide)
           runner.applyEldritchAnnul(state)
           if (
-            stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
-            && stateMatchesSpec(state, veiledTarget, runner.dataset).matched
+            checkNatOk()
+            && checkVeiledOk()
             && (maxOpp - state[oppKey].length) >= reqOpenOppAfter
             && stateReadyForFinish(state, finish, runner.dataset)
           ) {
@@ -2286,8 +2511,8 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
         } else {
           runner.applyAnnulment(state)
           if (
-            stateMatchesAllSpecs(state, natTargets, runner.dataset).matched
-            && stateMatchesSpec(state, veiledTarget, runner.dataset).matched
+            checkNatOk()
+            && checkVeiledOk()
             && (maxOpp - state[oppKey].length) >= reqOpenOppAfter
             && stateReadyForFinish(state, finish, runner.dataset)
           ) {
@@ -2299,21 +2524,18 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
       continue
     }
 
-    // Miss or landed on oppSide
     if (kNatNonFrac === 0) {
-      // No mutable natural targets to protect -> directly continue Veiled Chaos!
       continue
     }
 
     if (state[targetKey].length === kNat) {
-      // TargetSide stayed 100% clean -> continue directly (oppSide full will be cleared at top of next loop!)
       if (state[oppKey].length >= maxOpp) {
         if (useEldritchOppUnbrick && runner.supportsEldritch) {
           runner.applyEldritchDominance(state, oppSide)
           runner.applyEldritchAnnul(state)
         } else {
           runner.applyAnnulment(state)
-          if (!stateMatchesAllSpecs(state, natTargets, runner.dataset).matched || state[targetKey].length > kNat) {
+          if (!checkNatOk() || state[targetKey].length > kNat) {
             needPrep = true
           }
         }
@@ -2321,11 +2543,10 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
       continue
     }
 
-    // TargetSide got polluted or failed unveil added 1 unwanted mod
     if (useEldritchTargetRescue && runner.supportsEldritch && state[targetKey].length === kNat + 1) {
       runner.applyEldritchDominance(state, targetSide)
       runner.applyEldritchAnnul(state)
-      if (stateMatchesAllSpecs(state, natTargets, runner.dataset).matched && state[targetKey].length === kNat) {
+      if (checkNatOk() && state[targetKey].length === kNat) {
         if (state[oppKey].length >= maxOpp) {
           if (useEldritchOppUnbrick && runner.supportsEldritch) {
             runner.applyEldritchDominance(state, oppSide)
@@ -2393,10 +2614,34 @@ function executePolicyNode(runner, state, policy, runFinish = true) {
 /**
  * Static + structural legality validation of an executable PolicySpec under PoE 1 3.30.0 rules.
  */
-export function validatePolicyLegality(policy, dataset, base, itemLevel, variant) {
+export function validatePolicyLegality(policy, dataset, base, itemLevel, variant, goalSpec = null) {
   const violations = []
   const supportsBench = baseSupportsBenchCrafts(base)
   const supportsEld = baseSupportsEldritch(base, variant)
+
+  const checkInfluenceUsageOnVariant = (specs, nodeVariant = variant) => {
+    if (!Array.isArray(specs) || !specs.length) return
+    for (const sp of specs) {
+      if (!sp) continue
+      if (!isSpecAvailableOnVariant(sp, nodeVariant, dataset)) {
+        violations.push(`当前底材变体不支持势力词缀「${sp.name || sp.goalId}」（严禁在白底或异势力底材上偷用势力词缀）`)
+      }
+    }
+  }
+
+  const checkGoalSpecOnVariant = (gs, nodeVariant = variant) => {
+    if (!gs) return
+    const proj = projectGoalSpecForVariant(gs, nodeVariant, dataset)
+    if (!proj.feasible) {
+      violations.push('策略目标池在当前底材变体下不可满足（可能违规引用了底材不支持的势力池词）')
+    }
+    checkInfluenceUsageOnVariant(gs.requiredSpecs || [], nodeVariant)
+    for (const pool of gs.pools || []) {
+      if (Number(pool?.optionalMinCount) > 0) {
+        checkInfluenceUsageOnVariant(pool.specs || [], nodeVariant)
+      }
+    }
+  }
 
   const checkFinish = (finish) => {
     if (!finish) return
@@ -2406,6 +2651,12 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
     }
     if (finish.usesMultimod && (finish.benchSpecs?.length || 0) > 2) {
       violations.push('多大师最多允许 2 条额外工艺词缀（自身占 1 条，共 3 条）')
+    }
+    if (!finish.usesMultimod && (finish.benchSpecs?.length || 0) > 1) {
+      violations.push('未附魔多大师时违反单工艺上限互斥（同时要求多条工艺台词缀）')
+    }
+    if (!finish.usesMultimod && (finish.benchSpecs?.length || 0) >= 1 && (finish.opportunisticBenchSpecs?.length || 0) > 0) {
+      violations.push('未附魔多大师时不能同时要求固定工艺与额外动态工艺补位')
     }
   }
 
@@ -2437,9 +2688,15 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
   const walk = (node, { preFractureClean = false } = {}) => {
     if (!node) return
     checkFinish(node.finish)
+    if (node.goalSpec && node.kind !== 'awakener-merge' && node.kind !== 'self-fracture') {
+      checkGoalSpecOnVariant(node.goalSpec, preFractureClean ? { kind: 'normal', influences: [] } : variant)
+    }
     if (node.kind === 'two-side-staged') {
       walk(node.stage1Policy, { preFractureClean })
       checkStage2(node.stage2)
+      if (node.stage2?.goalSpec && node.stage2.mode !== 'conqueror-exalt') {
+        checkGoalSpecOnVariant(node.stage2.goalSpec, variant)
+      }
     } else if (node.kind === 'deterministic-add') {
       walk(node.prepPolicy, { preFractureClean })
       if ((node.metaBlockId || node.useMultimodProtection || node.lockPrefixMetaId) && !supportsBench) {
@@ -2510,13 +2767,14 @@ export function simulatePolicyMonteCarlo(policy, {
   itemLevel,
   variant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
   targetSpecs = [],
+  goalSpec = null,
   priceMap,
   baseCostChaos = 0,
   baseCostOverrides = null,
   trials = 1000,
   seed = 20260330
 }) {
-  const legality = validatePolicyLegality(policy, dataset, base, itemLevel, variant)
+  const legality = validatePolicyLegality(policy, dataset, base, itemLevel, variant, goalSpec)
   if (!legality.legal) {
     return {
       valid: false,
@@ -2559,8 +2817,27 @@ export function simulatePolicyMonteCarlo(policy, {
     const state = createInitialSimState(dataset, policy?.kind === 'self-fracture' ? { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] } : variant)
     try {
       executePolicyNode(runner, state, policy)
-      // Strictly verify EVERY target explicit modifier is present at >= required Tier!
-      const allSatisfied = targetSpecs.every((spec) => stateMatchesSpec(state, spec, dataset).matched)
+      // ANTI-COLLUSION INVARIANT 3: Always verify against the user's ORIGINAL full `goalSpec` (when provided)
+      // with physical slot deduplication & per-pool groupId deduplication — NEVER trust policy's internal subset!
+      let allSatisfied = false
+      let failDetail = ''
+      if (goalSpec && hasActiveOptionalPools(goalSpec)) {
+        const evalRes = evaluateGoalSpec(state, goalSpec, dataset, { allowOpportunisticBench: false })
+        allSatisfied = evalRes.matched
+        if (!allSatisfied) {
+          const missParts = [
+            ...evalRes.missingRequired.map((s) => `必选:${s.tierName} ${s.name}`),
+            ...evalRes.poolResults.filter((pr) => pr.deficit > 0).map((pr) => `池(${pr.poolId})命中${pr.matchedCount}/${pr.optionalMinCount}`)
+          ]
+          failDetail = `匹配池成品未达标(缺失: ${missParts.join(', ')})`
+        }
+      } else {
+        allSatisfied = targetSpecs.every((spec) => stateMatchesSpec(state, spec, dataset).matched)
+        if (!allSatisfied) {
+          const missing = targetSpecs.filter((spec) => !stateMatchesSpec(state, spec, dataset).matched).map((s) => `${s.tierName} ${s.name}`)
+          failDetail = `成品未达标(缺失: ${missing.join(', ')})`
+        }
+      }
       if (allSatisfied) {
         successCount += 1
         costs.push(runner.totalChaos)
@@ -2573,8 +2850,7 @@ export function simulatePolicyMonteCarlo(policy, {
       } else {
         illegalCount += 1
         if (sampleErrors.length < 5) {
-          const missing = targetSpecs.filter((spec) => !stateMatchesSpec(state, spec, dataset).matched).map((s) => `${s.tierName} ${s.name}`)
-          sampleErrors.push(`成品未达标(缺失: ${missing.join(', ')})`)
+          sampleErrors.push(failDetail)
         }
       }
     } catch (err) {

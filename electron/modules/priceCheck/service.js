@@ -38,6 +38,7 @@ import {
   sanitizePriceCheckModel,
   sanitizePriceCheckOptions
 } from './query.js'
+import { appendStatCountGroupsToTradeQuery, statToQuery } from './awakenedTrade.js'
 
 const DISTRIBUTION_REQUEST_INTERVAL_MS = 1000
 const HOTKEY_CAPTURE_TTL_MS = 3000
@@ -3381,6 +3382,8 @@ export class PriceCheckService {
     league = '',
     exactBase = true,
     statThresholds = null,
+    statCountGroups = null,
+    poolBaseItemText = null,
     minItemLevel = null,
     rarityFilter = null,
     stateFilters = null,
@@ -3556,6 +3559,137 @@ export class PriceCheckService {
       delete effectiveQuery.query.name
     }
 
+    // 匹配池 COUNT(min: K) 联动：逐条独立解析池内词缀并严格执行单条防重复计数去重，杜绝 mergeStatIntoList 数值叠加污染！
+    const poolFilterWarnings = []
+    if (Array.isArray(statCountGroups) && statCountGroups.length > 0) {
+      const baseHeader = String(poolBaseItemText || '').trim() || (() => {
+        const secs = String(itemText || '').split(/\r?\n--------\r?\n/)
+        return secs.slice(0, Math.min(2, secs.length)).join('\n--------\n')
+      })()
+      const resolvedCountGroups = []
+
+      for (const group of statCountGroups) {
+        if (!group || !Array.isArray(group.entries) || !group.entries.length) continue
+        const poolId = String(group.poolId || '')
+        const poolLabel = String(group.label || (group.side === 'suffix' ? '后缀匹配池' : '前缀匹配池'))
+        const requestedMin = Math.max(1, Math.trunc(Number(group.minCount) || 1))
+        const filterById = new Map()
+
+        for (const entry of group.entries) {
+          const rawLineText = String(entry?.text || '').trim()
+          const entryLabel = String(entry?.label || rawLineText || '未知词缀').replace(/\r?\n/g, ' / ')
+          if (!rawLineText) {
+            poolFilterWarnings.push({
+              code: 'unmapped_pool_mod',
+              poolId,
+              entryLabel,
+              message: `匹配池「${poolLabel}」词缀「${entryLabel}」缺少可解析文本，已自动忽略`
+            })
+            continue
+          }
+          const modLines = rawLineText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => (entry.crafted && !/\(crafted\)$/i.test(l) ? `${l} (crafted)` : l))
+          const isolatedItemText = `${baseHeader}\n--------\n${modLines.join('\n')}`
+
+          let entryModel = null
+          try {
+            entryModel = this._parseHeadless(isolatedItemText, options)
+          } catch {
+            entryModel = null
+          }
+
+          const rawStats = Array.isArray(entryModel?.stats) ? entryModel.stats.filter((s) => s && s.id) : []
+          const nonPseudo = rawStats.filter((s) => s.type !== 'pseudo' && !classicInfluenceIds.has(s.id))
+          const chosenList = nonPseudo.length > 0
+            ? nonPseudo
+            : rawStats.filter((s) => !classicInfluenceIds.has(s.id))
+
+          if (!chosenList.length) {
+            poolFilterWarnings.push({
+              code: 'unmapped_pool_mod',
+              poolId,
+              entryLabel,
+              message: `匹配池「${poolLabel}」词缀「${entryLabel}」无法映射至官方市集词条，已自动忽略`
+            })
+            continue
+          }
+
+          // 单条防重复计数去重：
+          // 1) 若双行复合词缀拆出 >= 2 条独立 statId，仅取 1 条最具辨识度主行并记录非阻断近似提示，绝不占 2 分！
+          let primaryStat = chosenList[0]
+          if (chosenList.length > 1) {
+            const unseen = chosenList.find((s) => !filterById.has(s.id))
+            primaryStat = unseen || chosenList[0]
+            poolFilterWarnings.push({
+              code: 'composite_mod_approximated',
+              poolId,
+              entryLabel,
+              keptStatId: primaryStat.id,
+              droppedCount: chosenList.length - 1,
+              message: `匹配池「${poolLabel}」复合词缀「${entryLabel}」已去重仅保留主词条参与 COUNT 筛选，避免单条词缀重复计数`
+            })
+          }
+
+          // 2) 若单条词缀展开出 explicit + crafted 多个 queryVariants，仅保留单个代表 stat.id（避免单词占 2 分！）
+          let effectiveStat = primaryStat
+          const variants = Array.isArray(primaryStat.queryVariants) ? primaryStat.queryVariants : []
+          if (variants.length > 1) {
+            const preferredPrefix = entry.crafted ? 'crafted.' : 'explicit.'
+            const pickedVar = variants.find((v) => String(v?.id || '').startsWith(preferredPrefix))
+              || variants.find((v) => String(v?.id || '').startsWith('explicit.'))
+              || variants[0]
+            if (pickedVar?.id) {
+              effectiveStat = {
+                ...primaryStat,
+                id: pickedVar.id,
+                valueMultiplier: pickedVar.valueMultiplier
+              }
+            }
+          }
+
+          const queryFilter = statToQuery(effectiveStat)
+          const existing = filterById.get(queryFilter.id)
+          if (existing) {
+            // 同 statId 合并去重时取更宽松（更低）的下限，避免误排除满足低门槛候选的挂单
+            if (typeof queryFilter.value?.min === 'number') {
+              existing.value.min = typeof existing.value?.min === 'number'
+                ? Math.min(existing.value.min, queryFilter.value.min)
+                : queryFilter.value.min
+            }
+          } else {
+            filterById.set(queryFilter.id, queryFilter)
+          }
+        }
+
+        const poolFilters = [...filterById.values()]
+        if (!poolFilters.length) {
+          poolFilterWarnings.push({
+            code: 'pool_group_unmapped',
+            poolId,
+            message: `匹配池「${poolLabel}」内无有效可映射词缀，已跳过该 COUNT 过滤组`
+          })
+          continue
+        }
+
+        resolvedCountGroups.push({
+          poolId,
+          label: poolLabel,
+          minCount: requestedMin,
+          filters: poolFilters
+        })
+      }
+
+      if (resolvedCountGroups.length > 0) {
+        const appended = appendStatCountGroupsToTradeQuery(effectiveQuery, resolvedCountGroups, { maxTotalFilters: 30 })
+        if (appended.warnings.length) {
+          poolFilterWarnings.push(...appended.warnings)
+        }
+      }
+    }
+
     try {
       let search
       try {
@@ -3595,6 +3729,7 @@ export class PriceCheckService {
           sampleCount: 0,
           listings: [],
           tradeUrl,
+          ...(poolFilterWarnings.length ? { poolFilterWarnings } : {}),
           message: useExactBase
             ? '严格同底材暂无可立即购买一口价挂单，可放宽至同装备类别重查'
             : '同装备类别下暂无符合条件的可立即购买一口价挂单'
@@ -3629,6 +3764,7 @@ export class PriceCheckService {
         sampleCount: summary.sampleCount,
         listings: summary.listings,
         tradeUrl,
+        ...(poolFilterWarnings.length ? { poolFilterWarnings } : {}),
         message: hasValidReference ? '' : '匹配挂单均缺少可折算的一口价标价'
       }
     } catch (error) {

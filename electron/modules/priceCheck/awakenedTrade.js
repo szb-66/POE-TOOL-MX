@@ -22,7 +22,7 @@ function setProperty(object, path, value) {
   target[parts.at(-1)] = value
 }
 
-function statToQuery(stat) {
+export function statToQuery(stat) {
   const displayMin = typeof stat.min === 'number' ? stat.min : undefined
   const displayMax = typeof stat.max === 'number' ? stat.max : undefined
   const negative = stat.valueMultiplier === -1
@@ -37,7 +37,60 @@ function statToQuery(stat) {
   }
 }
 
-export function createAwakenedTradeRequest(filters, stats, mercenarySkillGroups = []) {
+export function appendStatCountGroupsToTradeQuery(body, countGroups = [], { maxTotalFilters = 30 } = {}) {
+  const warnings = []
+  if (!body?.query || !Array.isArray(countGroups) || !countGroups.length) {
+    return { appendedCount: 0, warnings }
+  }
+  body.query.stats = Array.isArray(body.query.stats) ? body.query.stats : [{ type: 'and', filters: [] }]
+  let totalFilters = body.query.stats.reduce(
+    (sum, group) => sum + (Array.isArray(group?.filters) ? group.filters.length : 0),
+    0
+  )
+  let appendedCount = 0
+
+  for (const group of countGroups) {
+    if (!group || !Array.isArray(group.filters) || !group.filters.length) continue
+    const remainingBudget = Math.max(0, maxTotalFilters - totalFilters)
+    if (remainingBudget <= 0) {
+      warnings.push({
+        code: 'pool_filter_budget_trimmed',
+        poolId: group.poolId || '',
+        message: `官方市集单次查询词缀上限为 ${maxTotalFilters} 条，已跳过超出上限的匹配池「${group.label || group.poolId || '匹配池'}」`
+      })
+      continue
+    }
+    let filters = group.filters
+    if (filters.length > remainingBudget) {
+      filters = filters.slice(0, remainingBudget)
+      warnings.push({
+        code: 'pool_filter_budget_trimmed',
+        poolId: group.poolId || '',
+        message: `匹配池「${group.label || group.poolId || '匹配池'}」候选词缀超出官方市集 ${maxTotalFilters} 条总上限，已截取前 ${filters.length} 条参与查询`
+      })
+    }
+    const requestedMin = Math.max(1, Math.trunc(Number(group.minCount) || 1))
+    const effectiveMin = Math.min(requestedMin, filters.length)
+    if (effectiveMin < requestedMin) {
+      warnings.push({
+        code: 'pool_min_clamped',
+        poolId: group.poolId || '',
+        message: `匹配池「${group.label || group.poolId || '匹配池'}」有效可映射词缀仅 ${filters.length} 条，市集最低匹配数已由 ${requestedMin} 自动下调为 ${effectiveMin}`
+      })
+    }
+    body.query.stats.push({
+      type: 'count',
+      value: { min: effectiveMin },
+      filters
+    })
+    totalFilters += filters.length
+    appendedCount += 1
+  }
+
+  return { appendedCount, warnings }
+}
+
+export function createAwakenedTradeRequest(filters, stats, mercenarySkillGroups = [], statCountGroups = []) {
   const body = {
     query: {
       status: {
@@ -145,6 +198,9 @@ export function createAwakenedTradeRequest(filters, stats, mercenarySkillGroups 
       filters: ids.map((id) => ({ id }))
     })
     hasMercenaryGroup = true
+  }
+  if (Array.isArray(statCountGroups) && statCountGroups.length > 0) {
+    appendStatCountGroupsToTradeQuery(body, statCountGroups)
   }
   if (hasMercenaryGroup && query.stats[0].filters.length === 0) {
     query.stats.shift()
