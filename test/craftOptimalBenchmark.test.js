@@ -1415,13 +1415,38 @@ test('主人顶层原则专项验证（工艺转普通+缺什么补什么+破裂
       explicitTargets: targets
     }, dataset, prices, { includePolicy: true })
     assert.equal(res.valid, true)
-    const top = res.plans[0]
-    assert.equal(top.startingVariant.acquisitionMode, 'self-fracture', `[E3b] 高难3前缀物理斧应自动发现 1/4 破溃自敲路线，实得: ${top.startingVariant.acquisitionMode} (${top.name})`)
-    assert.equal(top.policy?.kind, 'self-fracture', '[E3b] 自制破溃方案必须带有完整 self-fracture 可执行 policy')
     const specs = buildSpecs(axe, 86, targets)
+    // 低白底价 (20C) 下：拓扑 1 的 3P 2+2 递归重铸台合法击败 1/4 自敲破溃，同时验证 600 次独立 MC 0 非法且成本收敛，原 self-fracture 仍位于候选前列且严格优于白底直做
+    const lowBaseTop = res.plans[0]
+    assert.equal(lowBaseTop.startingVariant.acquisitionMode, 'recombine-unpredictable', `[E3b-低白底价] 20C 白底时 3P 递归重铸应自动夺冠，实得: ${lowBaseTop.startingVariant.acquisitionMode} (${lowBaseTop.name})`)
+    const lowBaseLeg = validatePolicyLegality(lowBaseTop.policy, dataset, axe, 86, lowBaseTop.startingVariant)
+    assert.equal(lowBaseLeg.legal, true, `[E3b-低白底价] 递归重铸 Top-1 合法性失败: ${lowBaseLeg.violations.join('; ')}`)
+    const lowBaseMc = simulatePolicyMonteCarlo(lowBaseTop.policy, {
+      dataset, base: axe, itemLevel: 86, variant: lowBaseTop.startingVariant, targetSpecs: specs, priceMap: prices, baseCostChaos: lowBaseTop.baseCostChaos, trials: 600, seed: 202631
+    })
+    assert.equal(lowBaseMc.illegalCount, 0)
+    assert.equal(lowBaseMc.successRate, 1)
+    assert.ok(
+      Math.abs(lowBaseTop.expectedChaos - lowBaseMc.meanChaos) <= Math.max(3.5 * lowBaseMc.stdErrChaos, lowBaseMc.meanChaos * 0.1, 2),
+      `[E3b-低白底价] 递归重铸解析 (${lowBaseTop.expectedChaos.toFixed(1)}c) 与 MC (${lowBaseMc.meanChaos.toFixed(1)}±${(1.96 * lowBaseMc.stdErrChaos).toFixed(1)}c) 必须一致`
+    )
+    const lowBaseSf = res.plans.find((p) => p.startingVariant?.acquisitionMode === 'self-fracture')
+    assert.ok(lowBaseSf, '[E3b-低白底价] 原 1/4 破溃自敲路线仍应保留在候选前列')
+    assert.ok(lowBaseTop.expectedChaos < lowBaseSf.expectedChaos, '[E3b-低白底价] 递归重铸 Top-1 必须严格便宜于 1/4 自敲破溃')
+
+    // 高白底价 (150C) 下：重铸台多底材损耗放大，求解器必须严格自动选择 1/4 破溃自敲路线夺冠
+    const highBaseRes = await optimizeFinishedEquipment({
+      mode: 'finished-item', baseId: axe.id, itemLevel: 86, variantMode: 'auto',
+      baseCostOverrides: { cleanBaseChaos: 150 },
+      explicitTargets: targets
+    }, dataset, prices, { includePolicy: true })
+    assert.equal(highBaseRes.valid, true)
+    const top = highBaseRes.plans[0]
+    assert.equal(top.startingVariant.acquisitionMode, 'self-fracture', `[E3b-高白底价] 高白底价 3 前缀物理斧应自动发现 1/4 破溃自敲路线，实得: ${top.startingVariant.acquisitionMode} (${top.name})`)
+    assert.equal(top.policy?.kind, 'self-fracture', '[E3b] 自制破溃方案必须带有完整 self-fracture 可执行 policy')
     const leg = validatePolicyLegality(top.policy, dataset, axe, 86, top.startingVariant)
     assert.equal(leg.legal, true, `[E3b] self-fracture 合法性失败: ${leg.violations.join('; ')}`)
-    const cleanBest = res.plans.find((p) => p.startingVariant?.acquisitionMode === 'clean')
+    const cleanBest = highBaseRes.plans.find((p) => p.startingVariant?.acquisitionMode === 'clean')
     assert.ok(!cleanBest || top.expectedChaos < cleanBest.expectedChaos, '[E3b] 自敲破溃总成本必须严格低于白底直做')
     // Verify self-fracture Stage 0 + post-fracture full closed-loop MC on a fast 2-mod self-fracture scenario (so 400 trials run in <2s!)
     const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('fractured'))

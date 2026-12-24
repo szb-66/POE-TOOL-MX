@@ -18,8 +18,12 @@
                 </el-button>
                 <el-button size="small" plain @click="priceDrawerVisible = true">
                   行情与覆盖
-                  <span v-if="optimizerStore.overrideCount > 0" class="override-dot">
-                    {{ optimizerStore.overrideCount }}
+                  <span
+                    v-if="optimizerStore.overrideCount > 0"
+                    class="override-dot"
+                    :title="optimizerStore.overrideAnomalyCount > 0 ? `有 ${optimizerStore.overrideAnomalyCount} 项覆盖价偏离实时行情超过 5 倍` : ''"
+                  >
+                    {{ optimizerStore.overrideCount }}{{ optimizerStore.overrideAnomalyCount > 0 ? '!' : '' }}
                   </span>
                 </el-button>
               </div>

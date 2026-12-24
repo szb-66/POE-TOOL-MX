@@ -797,6 +797,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     dcRate: null,
     records: [],
     overrides: {},
+    overrideAnomalies: [],
     warning: ''
   })
   const pricesLoading = ref(false)
@@ -1138,6 +1139,40 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   }))
 
   const overrideCount = computed(() => Object.keys(priceSnapshot.value?.overrides || {}).length)
+  const overrideAnomalies = computed(() => {
+    const explicit = priceSnapshot.value?.overrideAnomalies
+    if (Array.isArray(explicit) && explicit.length > 0) return explicit
+    const overrides = priceSnapshot.value?.overrides || {}
+    const records = priceSnapshot.value?.records || []
+    const out = []
+    for (const rec of records) {
+      if (!rec?.resourceId || rec.resourceId === 'currency:chaos') continue
+      const ov = Number(overrides[rec.resourceId])
+      const mkt = Number(rec.marketChaosValue)
+      if (!(ov > 0) || !(mkt > 0)) continue
+      const ratio = ov / mkt
+      if (ratio > 5 || ratio < 0.2) {
+        const direction = ratio > 1 ? 'higher' : 'lower'
+        const factor = Number((ratio > 1 ? ratio : 1 / ratio).toFixed(1))
+        const isLifeforce = String(rec.resourceId).startsWith('resource:harvest:') || String(rec.resourceId).startsWith('lifeforce:')
+        out.push({
+          resourceId: rec.resourceId,
+          itemName: rec.itemName || rec.resourceName || rec.resourceId,
+          overrideChaos: ov,
+          marketChaosValue: mkt,
+          ratio: Number(ratio.toFixed(3)),
+          direction,
+          factor,
+          isLifeforce,
+          reason: isLifeforce && direction === 'higher'
+            ? `当前覆盖价 ${ov} C/个，为实时行情 ${Number(mkt.toFixed(4))} C/个的 ${factor} 倍（命能按“单个”计价，请确认是否误按整组填写）`
+            : `当前覆盖价与实时行情偏离 ${factor} 倍`
+        })
+      }
+    }
+    return out.sort((a, b) => b.factor - a.factor)
+  })
+  const overrideAnomalyCount = computed(() => overrideAnomalies.value.length)
 
   function ensurePlanEventSubscription() {
     if (stopPlanEvents) return
@@ -1289,6 +1324,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
           dcRate: Number(snap.dcRate) > 0 ? Number(snap.dcRate) : null,
           records: Array.isArray(snap.records) ? snap.records : [],
           overrides: snap.overrides && typeof snap.overrides === 'object' ? { ...snap.overrides } : {},
+          overrideAnomalies: Array.isArray(snap.overrideAnomalies) ? snap.overrideAnomalies : [],
           warning: String(snap.warning || '')
         }
       }
@@ -1327,6 +1363,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
           dcRate: Number(snap.dcRate) > 0 ? Number(snap.dcRate) : null,
           records: Array.isArray(snap.records) ? snap.records : [],
           overrides: snap.overrides && typeof snap.overrides === 'object' ? { ...snap.overrides } : {},
+          overrideAnomalies: Array.isArray(snap.overrideAnomalies) ? snap.overrideAnomalies : [],
           warning: String(snap.warning || '')
         }
       }
@@ -1345,7 +1382,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       priceSnapshot.value = {
         ...priceSnapshot.value,
         ...snap,
-        overrides: snap.overrides ? { ...snap.overrides } : {}
+        overrides: snap.overrides ? { ...snap.overrides } : {},
+        overrideAnomalies: Array.isArray(snap.overrideAnomalies) ? snap.overrideAnomalies : []
       }
     } else {
       await loadPrices()
@@ -1359,7 +1397,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       priceSnapshot.value = {
         ...priceSnapshot.value,
         ...snap,
-        overrides: snap.overrides ? { ...snap.overrides } : {}
+        overrides: snap.overrides ? { ...snap.overrides } : {},
+        overrideAnomalies: Array.isArray(snap.overrideAnomalies) ? snap.overrideAnomalies : []
       }
     } else {
       await loadPrices()
@@ -2234,6 +2273,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     planStatus,
     marketVerdict,
     overrideCount,
+    overrideAnomalies,
+    overrideAnomalyCount,
     initializeOptimizer,
     searchBases,
     loadPrices,

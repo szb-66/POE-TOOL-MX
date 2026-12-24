@@ -3451,6 +3451,30 @@ export function solveEldritchSecondSideMDP({
     return total
   }
 
+  const solveTerminalJunkProbFrom = (initDist) => {
+    const M = Array.from({ length: n }, (_, r) => {
+      const row = new Array(n).fill(0)
+      row[r] = 1
+      return row
+    })
+    const rhs = new Array(n).fill(0)
+    for (let i = 0; i < n; i += 1) {
+      if (isGoal(states[i])) {
+        rhs[i] = states[i].junk > 0 ? 1 : 0
+        continue
+      }
+      if (V[i] >= 1e11) continue
+      const act = actionsByState[i][policy[i]]
+      if (!act) continue
+      for (const tr of act.transitions) M[i][tr.next] -= tr.prob
+    }
+    const sol = solveLinearSystem(M, rhs)
+    if (!sol) return null
+    let total = 0
+    for (const { idx, prob } of initDist) total += prob * (sol[idx] || 0)
+    return Math.max(0, Math.min(1, total))
+  }
+
   // Export clean action policy map keyed by "hit:burned:bState:junk:blocked" (plus 4-tuple alias when bState === 0)
   const policyTable = {}
   let usesExalt = false
@@ -3484,6 +3508,7 @@ export function solveEldritchSecondSideMDP({
     usesBlock,
     expectedCostFromDist,
     solveExpectedResourcesFrom,
+    solveTerminalJunkProbFrom,
     slamHitProbUnblocked: slamProbs(0, false, false, 0).pHit,
     slamHitProbBlocked: slamProbs(0, true, false, 0).pHit,
     pBurnPerJunkDraw: totalW > 0 ? targetMissGroupW / totalW : 0,

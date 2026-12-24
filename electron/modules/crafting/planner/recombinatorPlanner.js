@@ -501,8 +501,12 @@ function evaluateDonorPrepOptions({
       })
     }
 
-    // 5) Top 1 Fossil combo (only for 2-mod donors or hard 1-mod donors)
-    const fossilCombos = rankTopFossilCombos(dataset, base, itemLevel, variant, specs, priceMap, 1)
+    // 5) Top 1 Fossil combo (only for 2-mod donors or hard 1-mod donors where Alt is expensive; skip for 1-mod magic donors!)
+    const bestAltChaos = options.reduce((min, o) => (o.id?.startsWith('prep:alt-') ? Math.min(min, o.expectedChaos) : min), Infinity)
+    const needFossilSearch = specs.length >= 2 || (!allowMagic && !(bestAltChaos < 250))
+    const fossilCombos = needFossilSearch
+      ? rankTopFossilCombos(dataset, base, itemLevel, variant, specs, priceMap, 1)
+      : []
     for (const combo of fossilCombos) {
       if (!combo?.fossils?.length || !combo?.costs?.length) continue
       const fossilKey = combo.fossils.map((f) => f.id).join('+')
@@ -741,6 +745,38 @@ function evaluateUnpredictableRecombinePlan({
   const essGroupA = prepA.usesExclusiveEssence ? (prepA.policy?.essence?.modifier?.groupId || null) : null
   const essGroupB = prepB.usesExclusiveEssence ? (prepB.policy?.essence?.modifier?.groupId || null) : null
 
+  // 识别重叠大池的第三种同阶复用态 C（如 3P 重叠 (P2,P3)+(P1,P3) 产出 (P1,P2)，
+  // 或 5 词跨侧 2P2S+2P2S 重叠 (P2,P3,S1,S3)+(P1,P3,S1,S3) 产出 (P1,P2,S1,S3)）：
+  // 复用 C 并与更便宜的供体（A 或 B）再次配对，仍保持 4 词大池与相同高胜率！
+  let specsC = null
+  let pairCWith = null
+  const minSideForReuseC = Math.max(minSideForReuseA, minSideForReuseB)
+  if (!goalSpec && reuseEnabled && !essGroupA && !essGroupB) {
+    const tPrefixes = targetSpecs.filter((s) => s.affixType === 'prefix')
+    const tSuffixes = targetSpecs.filter((s) => s.affixType === 'suffix')
+    const tryDetectOverlapSide = (threeSideSpecs, otherSideSpecs) => {
+      if (threeSideSpecs.length !== 3) return null
+      const aIds = new Set(specsA.map((s) => s.goalId))
+      const bIds = new Set(specsB.map((s) => s.goalId))
+      if (!otherSideSpecs.every((s) => aIds.has(s.goalId) && bIds.has(s.goalId))) return null
+      const aSide = threeSideSpecs.filter((s) => aIds.has(s.goalId))
+      const bSide = threeSideSpecs.filter((s) => bIds.has(s.goalId))
+      if (aSide.length !== 2 || bSide.length !== 2) return null
+      const shared = aSide.filter((s) => bIds.has(s.goalId))
+      if (shared.length !== 1) return null
+      const uniqueA = aSide.find((s) => !bIds.has(s.goalId))
+      const uniqueB = bSide.find((s) => !aIds.has(s.goalId))
+      if (!uniqueA || !uniqueB) return null
+      return [uniqueA, uniqueB, ...otherSideSpecs]
+    }
+    specsC = tryDetectOverlapSide(tPrefixes, tSuffixes) || tryDetectOverlapSide(tSuffixes, tPrefixes)
+    if (specsC) {
+      const estCostA = (prepA.includesBaseCost ? 0 : basePricing.unitChaos) + prepA.expectedChaos
+      const estCostB = (prepB.includesBaseCost ? 0 : basePricing.unitChaos) + prepB.expectedChaos
+      pairCWith = estCostB <= estCostA ? 'B' : 'A'
+    }
+  }
+
   // 当所有目标词与动态补位都在同一侧时，另一侧只需要精确槽位数分布（无需枚举 6 词全排列，数学 100% 精确无损且提速 ~30x！）
   const allSingleSide = Boolean(
     primarySide
@@ -807,6 +843,7 @@ function evaluateUnpredictableRecombinePlan({
     let pReuseB = 0
     let pReuseA1 = 0
     let pReuseB1 = 0
+    let pReuseC = 0
     let avgGold = 0
     let avgDust = 0
     const hitSlotAcc = new Map()
@@ -815,6 +852,7 @@ function evaluateUnpredictableRecombinePlan({
     const reuseBSlotAcc = new Map()
     const reuseA1SlotAcc = new Map()
     const reuseB1SlotAcc = new Map()
+    const reuseCSlotAcc = new Map()
 
     for (const sa of dA) {
       const wA = sa.prob / nrmA
@@ -888,6 +926,9 @@ function evaluateUnpredictableRecombinePlan({
                       ? `reuseB1:${sideLen}`
                       : `reuseB:${sideLen}`
                   }
+                  if (specsC && matchesAllSpecs(all, specsC, dataset) && sideLen >= minSideForReuseC) {
+                    return `reuseC:${sideLen}`
+                  }
                 }
                 return 'scrap'
               }
@@ -934,6 +975,11 @@ function evaluateUnpredictableRecombinePlan({
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
                 pReuseB += contrib
                 reuseBSlotAcc.set(sk, (reuseBSlotAcc.get(sk) || 0) + contrib)
+              } else if (label.startsWith('reuseC:')) {
+                const mainCnt = Number(label.split(':')[1])
+                const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
+                pReuseC += contrib
+                reuseCSlotAcc.set(sk, (reuseCSlotAcc.get(sk) || 0) + contrib)
               }
             }
           }
@@ -982,6 +1028,9 @@ function evaluateUnpredictableRecombinePlan({
                     ? `reuseB1:${pAffixes.length}:${sAffixes.length}`
                     : `reuseB:${pAffixes.length}:${sAffixes.length}`
                 }
+                if (specsC && matchesAllSpecs(all, specsC, dataset) && sideLen >= minSideForReuseC) {
+                  return `reuseC:${pAffixes.length}:${sAffixes.length}`
+                }
               }
               return 'scrap'
             }
@@ -1023,16 +1072,21 @@ function evaluateUnpredictableRecombinePlan({
             pReuseB += contrib
             const sk = `${pStr}:${sStr}`
             reuseBSlotAcc.set(sk, (reuseBSlotAcc.get(sk) || 0) + contrib)
+          } else if (label.startsWith('reuseC:')) {
+            const [, pStr, sStr] = label.split(':')
+            pReuseC += contrib
+            const sk = `${pStr}:${sStr}`
+            reuseCSlotAcc.set(sk, (reuseCSlotAcc.get(sk) || 0) + contrib)
           }
         }
       }
     }
 
-    const pScrap = Math.max(0, 1 - pHit - pReuseA - pReuseB - pReuseA1 - pReuseB1)
+    const pScrap = Math.max(0, 1 - pHit - pReuseA - pReuseB - pReuseA1 - pReuseB1 - pReuseC)
     return {
-      pHit, pReuseA, pReuseB, pReuseA1, pReuseB1, pScrap,
+      pHit, pReuseA, pReuseB, pReuseA1, pReuseB1, pReuseC, pScrap,
       avgGold, avgDust, hitSlotAcc, oppBenchUsage,
-      reuseASlotAcc, reuseBSlotAcc, reuseA1SlotAcc, reuseB1SlotAcc
+      reuseASlotAcc, reuseBSlotAcc, reuseA1SlotAcc, reuseB1SlotAcc, reuseCSlotAcc
     }
   }
 
@@ -1049,6 +1103,7 @@ function evaluateUnpredictableRecombinePlan({
       pReuseB: w1 * st1.pReuseB + w2 * st2.pReuseB,
       pReuseA1: w1 * st1.pReuseA1 + w2 * st2.pReuseA1,
       pReuseB1: w1 * st1.pReuseB1 + w2 * st2.pReuseB1,
+      pReuseC: w1 * (st1.pReuseC || 0) + w2 * (st2.pReuseC || 0),
       pScrap: w1 * st1.pScrap + w2 * st2.pScrap,
       avgGold: w1 * st1.avgGold + w2 * st2.avgGold,
       avgDust: w1 * st1.avgDust + w2 * st2.avgDust,
@@ -1057,7 +1112,8 @@ function evaluateUnpredictableRecombinePlan({
       reuseASlotAcc: mergeMap(st1.reuseASlotAcc, st2.reuseASlotAcc),
       reuseBSlotAcc: mergeMap(st1.reuseBSlotAcc, st2.reuseBSlotAcc),
       reuseA1SlotAcc: mergeMap(st1.reuseA1SlotAcc, st2.reuseA1SlotAcc),
-      reuseB1SlotAcc: mergeMap(st1.reuseB1SlotAcc, st2.reuseB1SlotAcc)
+      reuseB1SlotAcc: mergeMap(st1.reuseB1SlotAcc, st2.reuseB1SlotAcc),
+      reuseCSlotAcc: mergeMap(st1.reuseCSlotAcc || new Map(), st2.reuseCSlotAcc || new Map())
     }
   }
 
@@ -1071,19 +1127,20 @@ function evaluateUnpredictableRecombinePlan({
     return arr.length ? arr : fallback
   }
 
-  // 精确 5 状态吸收态马尔可夫链：
-  // [0: 新制 A+B, 1: 复用 A + 新制 B, 2: 新制 A + 复用 B, 3: 复用 A(带B粘性池词) + 新制 B, 4: 新制 A + 复用 B(带A粘性池词)]
+  // 精确 6 状态吸收态马尔可夫链：
+  // [0: 新制 A+B, 1: 复用 A + 新制 B, 2: 新制 A + 复用 B, 3: 复用 A(带B粘性池词) + 新制 B, 4: 新制 A + 复用 B(带A粘性池词), 5: 复用同阶交叉态 C + 新制更便宜供体]
   const s0 = evalDistributionPair(distA, distB)
   if (!(s0.pHit > 1e-4)) return null
 
-  let v = [1 / s0.pHit, 0, 0, 0, 0]
-  let states = [s0, s0, s0, s0, s0]
-  const anyReuse = s0.pReuseA > 1e-5 || s0.pReuseB > 1e-5 || s0.pReuseA1 > 1e-5 || s0.pReuseB1 > 1e-5
+  let v = [1 / s0.pHit, 0, 0, 0, 0, 0]
+  let states = [s0, s0, s0, s0, s0, s0]
+  const anyReuse = s0.pReuseA > 1e-5 || s0.pReuseB > 1e-5 || s0.pReuseA1 > 1e-5 || s0.pReuseB1 > 1e-5 || s0.pReuseC > 1e-5
   if (reuseEnabled && anyReuse) {
     const reuseDistA = accToDist(s0.reuseASlotAcc, distA)
     const reuseDistB = accToDist(s0.reuseBSlotAcc, distB)
     const reuseDistA1 = accToDist(s0.reuseA1SlotAcc, reuseDistA)
     const reuseDistB1 = accToDist(s0.reuseB1SlotAcc, reuseDistB)
+    const reuseDistC = accToDist(s0.reuseCSlotAcc, pairCWith === 'B' ? distA : distB)
 
     const s1 = s0.pReuseA > 1e-5 ? evalDistributionPair(reuseDistA, distB) : s0
     const s2 = s0.pReuseB > 1e-5 ? evalDistributionPair(distA, reuseDistB) : s0
@@ -1102,21 +1159,28 @@ function evaluateUnpredictableRecombinePlan({
       s4 = blendTwoStates(stDisj, stickyFromA.pDisjoint, stOver, 1 - stickyFromA.pDisjoint)
     }
 
-    states = [s0, s1, s2, s3, s4]
-    const transKeys = ['pScrap', 'pReuseA', 'pReuseB', 'pReuseA1', 'pReuseB1']
-    const M = Array.from({ length: 5 }, (_, row) =>
-      Array.from({ length: 5 }, (_, col) => (row === col ? 1 : 0) - (states[col][transKeys[row]] || 0))
+    let s5 = s0
+    if (specsC && s0.pReuseC > 1e-5) {
+      s5 = pairCWith === 'B'
+        ? evalDistributionPair(reuseDistC, distB, { curSpecsA: specsC, curSpecsB: specsB, tag: 's5b' })
+        : evalDistributionPair(distA, reuseDistC, { curSpecsA: specsA, curSpecsB: specsC, tag: 's5a' })
+    }
+
+    states = [s0, s1, s2, s3, s4, s5]
+    const transKeys = ['pScrap', 'pReuseA', 'pReuseB', 'pReuseA1', 'pReuseB1', 'pReuseC']
+    const M = Array.from({ length: 6 }, (_, row) =>
+      Array.from({ length: 6 }, (_, col) => (row === col ? 1 : 0) - (states[col][transKeys[row]] || 0))
     )
-    const sol = solveSmallLinearSystem(M, [1, 0, 0, 0, 0])
+    const sol = solveSmallLinearSystem(M, [1, 0, 0, 0, 0, 0])
     if (sol && sol[0] > 0 && sol.every((x) => Number.isFinite(x) && x >= -1e-7)) {
       v = sol.map((x) => Math.max(0, x))
     }
   }
 
-  const nRec = v[0] + v[1] + v[2] + v[3] + v[4]
+  const nRec = v[0] + v[1] + v[2] + v[3] + v[4] + v[5]
   const pHit = 1 / nRec
-  const nA = Math.max(1, v[0] + v[2] + v[4])
-  const nB = Math.max(1, v[0] + v[1] + v[3])
+  const nA = Math.max(1, v[0] + v[2] + v[4] + (pairCWith === 'A' ? v[5] : 0))
+  const nB = Math.max(1, v[0] + v[1] + v[3] + (pairCWith === 'B' ? v[5] : 0))
   const outerBases = (prepA.includesBaseCost ? 0 : nA) + (prepB.includesBaseCost ? 0 : nB)
   const outerExpectedGold = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgGold, 0)
   const outerExpectedDust = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgDust, 0)
@@ -1135,7 +1199,7 @@ function evaluateUnpredictableRecombinePlan({
 
   const hitSlotAcc = new Map()
   const oppBenchUsage = new Map()
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 6; i += 1) {
     if (!(v[i] > 0)) continue
     for (const [sk, prob] of states[i].hitSlotAcc.entries()) {
       hitSlotAcc.set(sk, (hitSlotAcc.get(sk) || 0) + v[i] * prob)
@@ -1224,12 +1288,14 @@ function evaluateUnpredictableRecombinePlan({
     })
   }
 
-  const labelA = specsA.map((s) => formatSpecWithTierCn(s)).join(' + ')
-  const labelB = specsB.map((s) => formatSpecWithTierCn(s)).join(' + ')
-  const poolDisplay = goalSpec && hasActiveOptionalPools(goalSpec) ? formatPoolTargetSummaryCn(goalSpec) : null
-  const targetLabel = poolDisplay?.text || targetSpecs.map((s) => formatSpecWithTierCn(s)).join(' + ')
+  const labelA = specsA.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
+  const labelB = specsB.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
+  const poolDisplay = goalSpec && hasActiveOptionalPools(goalSpec) ? formatPoolTargetSummaryCn(goalSpec, { overrides: displayOverrides }) : null
+  const targetLabel = poolDisplay?.text || targetSpecs.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
   const reuseTip = reuseEnabled
-    ? `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品并仅重做另一件胚子`
+    ? (specsC
+        ? `若合成失败但保留了整组胚子 A、胚子 B 或交叉同阶半成品（${specsC.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')}），均直接复用该半成品并仅重做另一件较便宜胚子`
+        : `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品并仅重做另一件胚子`)
     : `若合成失败未出齐目标词缀，换新${donorBasePrefix}底材重新制备双胚子`
 
   return {
@@ -1290,7 +1356,8 @@ function evaluateUnpredictableRecombinePlan({
       reuseEnabled,
       primarySide,
       minSideForReuseA,
-      minSideForReuseB
+      minSideForReuseB,
+      ...(specsC ? { specsC, pairCWith, minSideForReuseC } : {})
     }
   }
 }
@@ -1519,7 +1586,7 @@ function evaluatePredictableRecombinePlan({
     })
   }
 
-  const targetLabel = targetSpecs.map((s) => formatSpecWithTierCn(s)).join(' + ')
+  const targetLabel = targetSpecs.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
 
   return {
     valid: true,
@@ -1958,6 +2025,9 @@ export function generateRecombinatorStageCandidates({
   stageKind = 'first-side',
   stageCache = null,
   allowRecursiveRecomb = true,
+  maxRecursiveDepth = null,
+  modeFilter = 'both',
+  isSubDonorCall = false,
   topN = 3
 }) {
   if (variant.kind === 'fractured' || variant.kind === 'synthesized') return []
@@ -2304,8 +2374,16 @@ export function generateRecombinatorStageCandidates({
     }
   }
 
+  const recDepth = allowRecursiveRecomb
+    ? (maxRecursiveDepth != null
+        ? Math.max(0, Math.trunc(Number(maxRecursiveDepth) || 0))
+        : (targetSpecs.length >= 5 ? 3 : targetSpecs.length >= 4 ? 2 : 1))
+    : 0
+  const allowUnpredMode = modeFilter !== 'predictable'
+  const allowPredMode = modeFilter !== 'unpredictable'
+
   const cacheKey = stageCache
-    ? `recomb:${variant.kind}:${(variant.influences || []).join(',')}:${targetSpecs.map((s) => `${s.goalId}@${s.minTierId}`).sort().join('|')}:op${reqOpenP}:os${reqOpenS}:opp:${opportunisticBenchSpecs.map((s) => s.goalId).sort().join(',')}:rec${allowRecursiveRecomb ? 1 : 0}:${topN}`
+    ? `recomb:${variant.kind}:${(variant.influences || []).join(',')}:${targetSpecs.map((s) => `${s.goalId}@${s.minTierId}`).sort().join('|')}:op${reqOpenP}:os${reqOpenS}:opp:${opportunisticBenchSpecs.map((s) => s.goalId).sort().join(',')}:rec${recDepth}:mf${modeFilter}:sub${isSubDonorCall ? 1 : 0}:${topN}`
     : ''
   if (cacheKey && stageCache.has(cacheKey)) {
     return stageCache.get(cacheKey)
@@ -2331,7 +2409,8 @@ export function generateRecombinatorStageCandidates({
   // 生成互补拆分集合：
   // 2 词: [0] + [1]
   // 3 词: 2+1 全部 3 种拆分，以及同侧 2+2 重叠大池拆分
-  // 4~5 词: 跨侧「全前缀胚子 A + 全后缀胚子 B」（如 2P+2S、3P+1S、1P+3S、3P+2S、2P+3S）
+  // 4 词: 跨侧全前+全后 + 2x(1P1S) + 非对称 1 稀有+3 廉价（可预测模式）
+  // 5 词: 跨侧全前+全后 + 3 种重叠大池 2P2S+2P2S（不可预测模式，poolP=4/poolS=4 综合 27% 胜率）
   const splits = []
   if (targetSpecs.length === 2) {
     splits.push({ specsA: [targetSpecs[0]], specsB: [targetSpecs[1]], forUnpred: true, forPred: true })
@@ -2342,33 +2421,109 @@ export function generateRecombinatorStageCandidates({
     // 3.30 大池 2+2 重叠强合（如 A 带 m1+m2，B 带 m2+m3，单侧池天然 ≥4 词，大幅提升 3 词保留率！）
     const allSameSide = targetSpecs.every((s) => s.affixType === targetSpecs[0].affixType)
     if (allSameSide) {
-      splits.push({ specsA: [targetSpecs[0], targetSpecs[1]], specsB: [targetSpecs[1], targetSpecs[2]], forUnpred: true, forPred: false })
-      splits.push({ specsA: [targetSpecs[0], targetSpecs[1]], specsB: [targetSpecs[0], targetSpecs[2]], forUnpred: true, forPred: false })
-      splits.push({ specsA: [targetSpecs[0], targetSpecs[2]], specsB: [targetSpecs[1], targetSpecs[2]], forUnpred: true, forPred: false })
+      splits.push({ specsA: [targetSpecs[0], targetSpecs[1]], specsB: [targetSpecs[1], targetSpecs[2]], forUnpred: true, forPred: false, isSameSideOverlap: true })
+      splits.push({ specsA: [targetSpecs[0], targetSpecs[1]], specsB: [targetSpecs[0], targetSpecs[2]], forUnpred: true, forPred: false, isSameSideOverlap: true })
+      splits.push({ specsA: [targetSpecs[0], targetSpecs[2]], specsB: [targetSpecs[1], targetSpecs[2]], forUnpred: true, forPred: false, isSameSideOverlap: true })
     }
-  } else if (targetSpecs.length >= 4 && targetSpecs.length <= 5) {
+  } else if (targetSpecs.length === 4) {
     splits.push({ specsA: pSpecsAll, specsB: sSpecsAll, forUnpred: true, forPred: true, isCrossSideFull: true })
+    if (pSpecsAll.length === 2 && sSpecsAll.length === 2) {
+      // 2x(1P1S) 互补拆法（两件 1P1S 均可用改造或 2 词可预测低成本制备）
+      splits.push({
+        specsA: [pSpecsAll[0], sSpecsAll[0]],
+        specsB: [pSpecsAll[1], sSpecsAll[1]],
+        forUnpred: false,
+        forPred: true,
+        isAsymPredSplit: true
+      })
+      splits.push({
+        specsA: [pSpecsAll[0], sSpecsAll[1]],
+        specsB: [pSpecsAll[1], sSpecsAll[0]],
+        forUnpred: false,
+        forPred: true,
+        isAsymPredSplit: true
+      })
+    }
+    // 非对称 1 稀有 + 3 廉价（1+3）可预测拆法：避免把稀有词放进 2 词/3 词昂贵胚子中重复损耗
+    const sortedByRarity = [...targetSpecs].sort((a, b) => (Number(a.naturalWeight) || 1000) - (Number(b.naturalWeight) || 1000))
+    const asymLimit = (pSpecsAll.length === 2 && sSpecsAll.length === 2) ? 2 : 1
+    for (const rareSpec of sortedByRarity.slice(0, asymLimit)) {
+      const rest3 = targetSpecs.filter((s) => s !== rareSpec)
+      // 跳过与已有全前+全后完全相同的拆法（如 3P+1S 且最稀有词恰好是唯一后缀）
+      if (
+        (rest3.every((s) => s.affixType === 'prefix') && rareSpec.affixType === 'suffix')
+        || (rest3.every((s) => s.affixType === 'suffix') && rareSpec.affixType === 'prefix')
+      ) {
+        continue
+      }
+      splits.push({
+        specsA: [rareSpec],
+        specsB: rest3,
+        forUnpred: false,
+        forPred: true,
+        isAsymPredSplit: true
+      })
+    }
+  } else if (targetSpecs.length === 5) {
+    splits.push({ specsA: pSpecsAll, specsB: sSpecsAll, forUnpred: true, forPred: true, isCrossSideFull: true })
+    // 3.30.0 核心 5 词重叠大池拓扑：2P2S + 2P2S -> 3P2S（或对称 2P3S）
+    // 3 词侧池规模=4 (30% 必出全 3 词)，2 词侧池规模=4 (90% 必出全 2 词且恰留 1 空槽)，单次综合胜率 27% + 54% 三态同阶复用！
+    if (pSpecsAll.length === 3 && sSpecsAll.length === 2) {
+      splits.push({ specsA: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[0], sSpecsAll[1]], specsB: [pSpecsAll[1], pSpecsAll[2], sSpecsAll[0], sSpecsAll[1]], forUnpred: true, forPred: false, isCrossSideOverlap: true })
+      splits.push({ specsA: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[0], sSpecsAll[1]], specsB: [pSpecsAll[0], pSpecsAll[2], sSpecsAll[0], sSpecsAll[1]], forUnpred: true, forPred: false, isCrossSideOverlap: true })
+      splits.push({ specsA: [pSpecsAll[0], pSpecsAll[2], sSpecsAll[0], sSpecsAll[1]], specsB: [pSpecsAll[1], pSpecsAll[2], sSpecsAll[0], sSpecsAll[1]], forUnpred: true, forPred: false, isCrossSideOverlap: true })
+    } else if (pSpecsAll.length === 2 && sSpecsAll.length === 3) {
+      splits.push({ specsA: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[0], sSpecsAll[1]], specsB: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[1], sSpecsAll[2]], forUnpred: true, forPred: false, isCrossSideOverlap: true })
+      splits.push({ specsA: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[0], sSpecsAll[1]], specsB: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[0], sSpecsAll[2]], forUnpred: true, forPred: false, isCrossSideOverlap: true })
+      splits.push({ specsA: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[0], sSpecsAll[2]], specsB: [pSpecsAll[0], pSpecsAll[1], sSpecsAll[1], sSpecsAll[2]], forUnpred: true, forPred: false, isCrossSideOverlap: true })
+    }
   }
 
+  const allTargetsSameSide = targetSpecs.every((s) => s.affixType === targetSpecs[0].affixType)
   const prepCache = new Map()
   const getPreps = (specs, allowMagic) => {
-    const key = `${allowMagic ? 'm' : 'r'}:${specs.map((s) => s.goalId).sort().join('+')}`
-    if (!prepCache.has(key)) {
-      const direct = evaluateDonorPrepOptions({
-        dataset,
-        base,
-        itemLevel,
-        variant,
-        specs,
-        priceMap,
-        allowMagic,
-        allowExclusiveEssence: true,
-        mainPool
-      })
+    const localKey = `${allowMagic ? 'm' : 'r'}:${specs.map((s) => s.goalId).sort().join('+')}`
+    if (!prepCache.has(localKey)) {
+      const directCacheKey = stageCache
+        ? `recombDirectPrep:${variant.kind}:${(variant.influences || []).join(',')}:${allowMagic ? 'm' : 'r'}:${specs.map((s) => `${s.goalId}@${s.minTierId}`).sort().join('+')}`
+        : ''
+      // 4 词供体（如 2P2S）跳过极高损耗的直接 4 词硬洗，仅经由递归重铸台精准制备纯净无杂词胚子
+      let direct = []
+      if (specs.length <= 3) {
+        if (directCacheKey && stageCache.has(directCacheKey)) {
+          direct = stageCache.get(directCacheKey)
+        } else {
+          direct = evaluateDonorPrepOptions({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            specs,
+            priceMap,
+            allowMagic,
+            allowExclusiveEssence: true,
+            mainPool
+          })
+          if (directCacheKey && stageCache) stageCache.set(directCacheKey, direct)
+        }
+      }
       const combined = [...direct]
-      // P0-5: For 2..3-mod donors inside a cross-side 4..5-mod recombine (e.g. 2P+2S Shaper Shield),
-      // also allow 1-level recursive Recombinator donor prep (e.g. 1P+1P -> 2P donor)!
-      if (allowRecursiveRecomb && targetSpecs.length >= 4 && specs.length >= 2 && specs.length <= 3) {
+      // 拓扑 1 & 2：解锁 3 词同侧与 4~5 词跨侧重铸的受控递归供体制备（严格要求 specs.length < targetSpecs.length 且 recDepth 递减，杜绝无限递归！）
+      // - 3 词同侧 (3 -> 2): recDepth=1 -> 子调用 allowRecursiveRecomb: false，发现 Unpred(Pred(P2+P3) + Pred(P1+P3))
+      // - 4 词跨侧 (4 -> 3/2): 支持 1+3 与 2x(1P1S) 递归可预测供体（3 词子供体作为 isSubDonorCall 放行至 2 词）
+      // - 5 词跨侧 (5 -> 4 -> 3 -> 2): 支持 2P2S + 2P2S 重叠大池（4 词供体严格仅取可预测纯净胚子）
+      const allow3ModRec = targetSpecs.length >= 4 || (targetSpecs.length === 3 && (allTargetsSameSide || isSubDonorCall))
+      if (recDepth > 0 && allow3ModRec && specs.length >= 2 && specs.length < targetSpecs.length && specs.length <= 4) {
+        const subIsCrossSide = specs.some((s) => s.affixType === 'prefix') && specs.some((s) => s.affixType === 'suffix')
+        const subModeFilter = specs.length === 4
+          ? 'predictable'
+          : (allowMagic && specs.length === 3 && subIsCrossSide)
+            ? 'predictable'
+            : (allowMagic && specs.length === 2)
+              ? 'predictable'
+              : 'both'
+        const subTopN = subModeFilter === 'predictable' ? 1 : 2
+        const nextDepth = recDepth - 1
         const subStages = generateRecombinatorStageCandidates({
           dataset,
           base,
@@ -2383,13 +2538,19 @@ export function generateRecombinatorStageCandidates({
           stageTitle: '',
           stageKind: 'first-side',
           stageCache,
-          allowRecursiveRecomb: false,
-          topN: 2
+          allowRecursiveRecomb: nextDepth > 0,
+          maxRecursiveDepth: nextDepth,
+          modeFilter: subModeFilter,
+          isSubDonorCall: true,
+          topN: subTopN
         })
-        const targetNames = specs.map((s) => formatSpecWithTierCn(s)).join(' + ')
+        const targetNames = specs.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
         for (const st of subStages) {
           if (!st?.valid || !Number.isFinite(st.expectedChaos)) continue
           const isPredSub = st.recombinatorMode === 'predictable'
+          const splitHint = st.recombinatorSplitHint
+            ? `（${st.recombinatorSplitHint}，期望 ${st.expectedAttempts.toFixed(1)} 轮）`
+            : `（期望 ${st.expectedAttempts.toFixed(1)} 轮）`
           combined.push({
             id: `prep:recomb:${st.id}`,
             isRare: true,
@@ -2397,8 +2558,8 @@ export function generateRecombinatorStageCandidates({
             usesExclusiveEssence: false,
             methodLabel: isPredSub ? '重铸台可预测合胚' : '重铸台随机大池合胚',
             actionDesc: isPredSub
-              ? `先用重铸台可预测模式合出纯净「${targetNames}」胚子（期望 ${st.expectedAttempts.toFixed(1)} 轮）`
-              : `先用重铸台随机大池合出「${targetNames}」胚子（期望 ${st.expectedAttempts.toFixed(1)} 轮）`,
+              ? `先用重铸台可预测模式合出纯净「${targetNames}」胚子${splitHint}`
+              : `先用重铸台随机大池合出「${targetNames}」胚子${splitHint}`,
             expectedChaos: st.expectedChaos,
             resources: st.totalResources,
             recombinatorFee: st.recombinatorFee,
@@ -2413,29 +2574,30 @@ export function generateRecombinatorStageCandidates({
       if (combined[0]) picked.push(combined[0])
       const bestNonExcl = combined.find((o) => !o.usesExclusiveEssence && !picked.includes(o))
       if (bestNonExcl) picked.push(bestNonExcl)
+      const bestRecomb = combined.find((o) => o.includesBaseCost && !picked.includes(o))
+      if (bestRecomb) picked.push(bestRecomb)
       const bestBigPoolRare = combined.find((o) =>
         o.isRare
         && !o.usesExclusiveEssence
         && !picked.includes(o)
         && (o.slotDist || []).some((sl) => (sl.p + sl.s) >= specs.length + 1)
       )
-      if (bestBigPoolRare) picked.push(bestBigPoolRare)
-      const bestRecomb = combined.find((o) => o.includesBaseCost && !picked.includes(o))
-      if (bestRecomb && picked.length < 3) picked.push(bestRecomb)
-      prepCache.set(key, picked)
+      if (bestBigPoolRare && picked.length < 3) picked.push(bestBigPoolRare)
+      prepCache.set(localKey, picked)
     }
-    return prepCache.get(key)
+    return prepCache.get(localKey)
   }
 
   const unpredictableCandidates = []
   const predictableCandidates = []
 
   for (const split of splits) {
-    if (split.forUnpred) {
+    if (allowUnpredMode && split.forUnpred) {
       const prepsA = getPreps(split.specsA, false)
       const prepsB = getPreps(split.specsB, false)
-      for (const pA of prepsA.slice(0, 3)) {
-        for (const pB of prepsB.slice(0, 3)) {
+      const unpredLimit = split.isCrossSideOverlap ? 1 : 3
+      for (const pA of prepsA.slice(0, unpredLimit)) {
+        for (const pB of prepsB.slice(0, unpredLimit)) {
           const stage = evaluateUnpredictableRecombinePlan({
             dataset,
             base,
@@ -2452,9 +2614,11 @@ export function generateRecombinatorStageCandidates({
             priceMap,
             baseCostOverrides,
             displayOverrides,
-            stageTitle: split.isCrossSideFull
-              ? '君锋镇重铸台 · 跨侧前胚+后胚随机合装'
-              : (stageTitle ? `${stageTitle}（重铸台随机大池）` : '君锋镇重铸台 · 随机模式大池合装'),
+            stageTitle: split.isCrossSideOverlap
+              ? '君锋镇重铸台 · 5 词跨侧重叠大池合装（2前2后 + 2前2后）'
+              : split.isCrossSideFull
+                ? '君锋镇重铸台 · 跨侧前胚+后胚随机合装'
+                : (stageTitle ? `${stageTitle}（重铸台随机大池）` : '君锋镇重铸台 · 随机模式大池合装'),
             stageKind,
             avgFillerP,
             avgFillerS
@@ -2466,12 +2630,12 @@ export function generateRecombinatorStageCandidates({
       }
     }
 
-    if (split.forPred && opportunisticBenchSpecs.length === 0) {
+    if (allowPredMode && split.forPred && opportunisticBenchSpecs.length === 0) {
       const prepsA = getPreps(split.specsA, true)
       const prepsB = getPreps(split.specsB, true)
-      // 可预测模式对比最便宜组合（含跨侧前胚+后胚）
-      for (const pA of prepsA.slice(0, split.isCrossSideFull ? 2 : 1)) {
-        for (const pB of prepsB.slice(0, split.isCrossSideFull ? 2 : 1)) {
+      const predLimit = split.isCrossSideFull ? 2 : 1
+      for (const pA of prepsA.slice(0, predLimit)) {
+        for (const pB of prepsB.slice(0, predLimit)) {
           const stage = evaluatePredictableRecombinePlan({
             dataset,
             base,
@@ -2495,6 +2659,16 @@ export function generateRecombinatorStageCandidates({
             avgFillerS
           })
           if (stage && Number.isFinite(stage.expectedChaos)) {
+            if (split.specsA.length === 1 && split.specsB.length === 3) {
+              stage.recombinatorSplitHint = '1 稀有 + 3 廉价非对称拆分'
+            } else if (
+              split.specsA.length === 2
+              && split.specsB.length === 2
+              && split.specsA.some((s) => s.affixType === 'prefix')
+              && split.specsA.some((s) => s.affixType === 'suffix')
+            ) {
+              stage.recombinatorSplitHint = '2×(1前1后) 互补拆分'
+            }
             predictableCandidates.push(stage)
           }
         }
@@ -2506,12 +2680,378 @@ export function generateRecombinatorStageCandidates({
   predictableCandidates.sort((a, b) => a.expectedChaos - b.expectedChaos)
 
   // 返回各自最优，保证双模式均有机会参与全局 PK（按期望 C 诚实竞争）
-  const merged = [
-    ...unpredictableCandidates.slice(0, Math.max(1, Math.ceil(topN / 2))),
-    ...predictableCandidates.slice(0, Math.max(1, Math.floor(topN / 2)))
-  ].sort((a, b) => a.expectedChaos - b.expectedChaos)
+  let merged
+  if (modeFilter === 'predictable') {
+    merged = predictableCandidates
+  } else if (modeFilter === 'unpredictable') {
+    merged = unpredictableCandidates
+  } else {
+    merged = [
+      ...unpredictableCandidates.slice(0, Math.max(1, Math.ceil(topN / 2))),
+      ...predictableCandidates.slice(0, Math.max(1, Math.floor(topN / 2)))
+    ].sort((a, b) => a.expectedChaos - b.expectedChaos)
+  }
 
   const result = merged.slice(0, topN)
   if (cacheKey && stageCache) stageCache.set(cacheKey, result)
   return result
+}
+
+/**
+ * 精确计算在「单侧破裂稀有底材」上洗出对侧 1 条自然目标词缀的成本（重铸石降蓝装 -> 增幅/改造+增幅）。
+ * 物理规则：单破裂稀有物品使用 1 颗重铸石后变为仅带 1 条破裂词缀的魔法物品，后续增幅与改造仅会抽出对侧单条词缀。
+ */
+function computeFracturedSingleModAltAug({
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  targetSpec,
+  fracturedGroupId = null,
+  priceMap
+}) {
+  if (!targetSpec?.hasNaturalRoll) return { valid: false }
+  const altP = resolveUnitChaos('currency:alteration', '改造石', priceMap)
+  const augP = resolveUnitChaos('currency:augmentation', '增幅石', priceMap)
+  const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
+  if (!altP.valid || !scourP.valid) return { valid: false }
+
+  const emptyState = {
+    rarity: 'magic',
+    prefixes: [],
+    suffixes: [],
+    influences: [],
+    implicits: [],
+    meta: {}
+  }
+  const pool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources: ['natural'] })
+  let sideTotalW = 0
+  let hitW = 0
+  for (const e of pool) {
+    if (e.modifier.affixType !== targetSpec.affixType) continue
+    if (fracturedGroupId && e.modifier.groupId === fracturedGroupId) continue
+    const w = Math.max(0, Number(e.weight) || 0)
+    if (!(w > 0)) continue
+    sideTotalW += w
+    if (entrySatisfiesTargetSpec(e.modifier, e.tier, targetSpec)) {
+      hitW += w
+    }
+  }
+  if (!(hitW > 0) || !(sideTotalW > 0)) return { valid: false }
+
+  const pHit = hitW / sideTotalW
+  const useAug = augP.valid && augP.unitChaos <= 2 * altP.unitChaos
+  const expectedScours = 1
+  const expectedAlts = useAug ? Math.max(0, (1 / pHit) - 1) : (2 / pHit)
+  const expectedAugs = useAug ? (0.5 + 0.5 / pHit) : 0
+  const resources = sumCosts([
+    [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedScours }],
+    expectedAlts > 0 ? [{ resourceId: 'currency:alteration', resourceName: '改造石', amount: expectedAlts }] : [],
+    expectedAugs > 0 ? [{ resourceId: 'currency:augmentation', resourceName: '增幅石', amount: expectedAugs }] : []
+  ])
+  const expectedChaos = expectedScours * scourP.unitChaos
+    + expectedAlts * altP.unitChaos
+    + expectedAugs * (augP.valid ? augP.unitChaos : 0)
+
+  return {
+    valid: true,
+    pHit,
+    useAug,
+    expectedAlts,
+    expectedAugs,
+    expectedChaos,
+    resources
+  }
+}
+
+/**
+ * 拓扑 3：生成「纯净 3 词白底胚子 + 单侧破裂底材」混合不可预测重铸候选阶段。
+ *
+ * 严格遵循 PoE 1 3.30.0 物理规则与防作弊计费：
+ * - 50/50 选底：仅选中破裂底（50%）且目标侧 4 词池抽中 3 词（30%）时胜出（综合 15%）；
+ * - 选中白底（50%）时破裂底永久毁灭，严格按真实直购价或 1/4 破溃自敲全量耗材重制补货（每轮 Stage 1 期望净补货 10/3 件破裂底，加上 stage0 初始 1 件共 13/3 件）；
+ * - 选中白底且恰好保全完整纯净 3 词（15%）时可复用白底 3 词胚子（仅需 17/3 件纯净 3 词）；
+ * - 选中破裂底但未齐 3 词（35%）时破裂底 100% 留存，仅需重铸石降蓝后重洗 1 条共享词缀。
+ */
+export function generateHybridFracturedRecombCandidates({
+  dataset,
+  base,
+  itemLevel,
+  variant,
+  startRoute,
+  firstSide = 'prefix',
+  targetSpecs = [],
+  fracturedSpec = null,
+  reqOpenFirst = 0,
+  reqOpenSecond = 0,
+  priceMap = {},
+  baseCostOverrides = {},
+  displayOverrides = null,
+  stageTitle = '',
+  stageKind = 'first-side',
+  stageCache = null,
+  topN = 1
+}) {
+  if (variant?.kind !== 'fractured' || !variant.fracturedTierId) return []
+  if (!startRoute || !fracturedSpec) return []
+  if (!Array.isArray(targetSpecs) || targetSpecs.length !== 3) return []
+  if (!targetSpecs.every((s) => s.affixType === firstSide)) return []
+  const secondSide = firstSide === 'prefix' ? 'suffix' : 'prefix'
+  if (fracturedSpec.affixType !== secondSide) return []
+  if (targetSpecs.some((s) => s.isAspect || s.isVeiledOnly || s.isDropOnly || s.isElevated || isSpecExclusiveForRecomb(s, dataset))) {
+    return []
+  }
+  if (targetSpecs.some((s) => !s.hasNaturalRoll && !(s.matchingEssences?.length > 0))) return []
+
+  const maxFirst = base.maxAffixes?.[firstSide] ?? 3
+  const maxSecond = base.maxAffixes?.[secondSide] ?? 3
+  if (3 + reqOpenFirst > maxFirst || 1 + reqOpenSecond > maxSecond) return []
+
+  // 防作弊校验：必须存在真实的破裂底毁损替换成本（自敲 1/4 破溃 或 显式 >0 破裂底买价）
+  const isSelfFracture = startRoute.acquisitionMode === 'self-fracture'
+    && Boolean(startRoute.selfFractureMeta)
+    && Boolean(startRoute.stage0?.valid)
+  const isPaidBuyFractured = (startRoute.acquisitionMode === 'buy-fractured' || startRoute.acquisitionMode === 'locked')
+    && Number(startRoute.baseCostChaos) > 0
+  if (!isSelfFracture && !isPaidBuyFractured) return []
+
+  const baseDisplayName = translateBaseNameToCn(base, displayOverrides)
+  const fracUnitChaos = isSelfFracture
+    ? Number(startRoute.stage0.expectedChaos)
+    : Number(startRoute.baseCostChaos)
+  if (!(Number.isFinite(fracUnitChaos) && fracUnitChaos > 0)) return []
+
+  const fracLabelCn = formatSpecWithTierCn(fracturedSpec, { overrides: displayOverrides })
+  const fracBaseResources = isSelfFracture
+    ? (startRoute.stage0.totalResources || [])
+    : (startRoute.stage0?.totalResources?.length
+        ? startRoute.stage0.totalResources
+        : [{
+            resourceId: `base:${base.id}:fractured:${variant.fracturedTierId}`,
+            resourceName: `现成破裂${baseDisplayName}（${fracLabelCn}）`,
+            amount: 1,
+            fixedUnitChaos: fracUnitChaos,
+            priceSource: 'override'
+          }])
+
+  // 1) 在纯净普通白底上求最优无杂词 3P（或 3S）递归重铸方案
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const clean3Candidates = generateRecombinatorStageCandidates({
+    dataset,
+    base,
+    itemLevel,
+    variant: normalVariant,
+    targetSpecs,
+    reqOpenP: 0,
+    reqOpenS: 0,
+    priceMap,
+    baseCostOverrides,
+    displayOverrides,
+    stageTitle: '',
+    stageKind: 'first-side',
+    stageCache,
+    allowRecursiveRecomb: true,
+    maxRecursiveDepth: 1,
+    modeFilter: 'both',
+    topN: 3
+  })
+  const firstKey = firstSide === 'prefix' ? 'p' : 's'
+  const secondKey = secondSide === 'prefix' ? 'p' : 's'
+  const clean3Stage = clean3Candidates.find((st) =>
+    st?.valid
+    && Number.isFinite(st.expectedChaos)
+    && Array.isArray(st.hitSlotDist)
+    && st.hitSlotDist.length > 0
+    && st.hitSlotDist.every((sl) => sl[firstKey] === 3 && sl[secondKey] === 0)
+  )
+  if (!clean3Stage) return []
+
+  // 2) 在破裂底材上挑选洗出成本最低的自然共享词缀（因 pool=4 留 3 概率恒为 30%，最便宜者严格最优）
+  let bestShared = null
+  for (const sp of targetSpecs) {
+    if (!sp.hasNaturalRoll) continue
+    const rollInfo = computeFracturedSingleModAltAug({
+      dataset,
+      base,
+      itemLevel,
+      variant,
+      targetSpec: sp,
+      fracturedGroupId: fracturedSpec.groupId,
+      priceMap
+    })
+    if (!rollInfo.valid) continue
+    if (!bestShared || rollInfo.expectedChaos < bestShared.rollInfo.expectedChaos) {
+      bestShared = { spec: sp, rollInfo }
+    }
+  }
+  if (!bestShared) return []
+
+  const { spec: sharedSpec, rollInfo: rollB } = bestShared
+
+  // 3) 计算单次外层混合重铸台金币/奇术之尘（3P 白底 + 1共享词破裂底）
+  const repCleanA = buildRepresentativeItem(base, itemLevel, normalVariant, targetSpecs, 0, 0, 900, 900, 'A', true, null)
+  const repFracAffix = {
+    ...makeRepresentativeAffixFromSpec(fracturedSpec),
+    tierId: variant.fracturedTierId,
+    fractured: true
+  }
+  const repSharedAffix = makeRepresentativeAffixFromSpec(sharedSpec)
+  const repFracB = {
+    baseId: base.id,
+    base,
+    itemLevel,
+    variant,
+    state: {
+      rarity: 'magic',
+      corrupted: false,
+      mirrored: false,
+      split: false,
+      influences: [],
+      prefixes: firstSide === 'prefix' ? [repSharedAffix] : [repFracAffix],
+      suffixes: firstSide === 'suffix' ? [repSharedAffix] : [repFracAffix],
+      meta: {}
+    }
+  }
+  const singleOuterFee = estimateRecombinatorFee(dataset, repCleanA, repFracB, { mode: 'unpredictable' })
+  const feePricing = resolveRecombinatorFeePricing(baseCostOverrides)
+  const cleanBasePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides, normalVariant)
+
+  // 4) 精确闭式马尔可夫账本（起手已持有 1 件由 stage0 提供的破裂底，或在 Stage 2 炸前重启时持有原破裂底）：
+  //    pWin = 0.50 * 0.30 = 0.15 => E[N_rec] = 20/3
+  //    E[N_clean3] = 0.85 / 0.15 = 17/3（选白底且保留完整 3 词时 15% 复用）
+  //    E[N_replaceFrac] = (0.65 / 0.15) - 1 = 10/3（每次选白底 50% 均永久毁灭破裂底，严格计入真实重买/自敲补货成本！）
+  //    E[N_rollB] = 20/3（选中破裂底未齐 3 词时 35% 留存原破裂底，仅需重铸石+改造重洗共享词）
+  const pWin = 0.15
+  const expectedAttempts = 1 / pWin
+  const nClean3 = 17 / 3
+  const nReplaceFrac = 10 / 3
+  const nRollB = expectedAttempts
+
+  const outerExpectedGold = nRollB * (singleOuterFee.gold || 0)
+  const outerExpectedDust = nRollB * (singleOuterFee.dust || 0)
+  const innerGoldA = (Number(clean3Stage.recombinatorFee?.expectedGold) || 0) * nClean3
+  const innerDustA = (Number(clean3Stage.recombinatorFee?.expectedDust) || 0) * nClean3
+  const expectedGold = outerExpectedGold + innerGoldA
+  const expectedDust = outerExpectedDust + innerDustA
+  const outerFeeInfo = computeRecombinatorFeeChaos(outerExpectedGold, outerExpectedDust, feePricing)
+  const totalFeeInfo = computeRecombinatorFeeChaos(expectedGold, expectedDust, feePricing)
+
+  const outerFeeEntries = [
+    ...(feePricing.goldPer10kChaos > 0 && outerExpectedGold > 0 ? [{
+      resourceId: RECOMBINATOR_RESOURCE_IDS.gold,
+      resourceName: `${RECOMBINATOR_RESOURCE_NAMES.gold}（自定义折算）`,
+      amount: outerExpectedGold,
+      fixedUnitChaos: feePricing.goldPer10kChaos / 10000,
+      priceSource: 'override'
+    }] : []),
+    ...(feePricing.dustPer10kChaos > 0 && outerExpectedDust > 0 ? [{
+      resourceId: RECOMBINATOR_RESOURCE_IDS.dust,
+      resourceName: `${RECOMBINATOR_RESOURCE_NAMES.dust}（自定义折算）`,
+      amount: outerExpectedDust,
+      fixedUnitChaos: feePricing.dustPer10kChaos / 10000,
+      priceSource: 'override'
+    }] : [])
+  ]
+
+  const totalResources = sumCosts([
+    scaleCosts(clean3Stage.totalResources, nClean3),
+    scaleCosts(fracBaseResources, nReplaceFrac),
+    scaleCosts(rollB.resources, nRollB),
+    outerFeeEntries
+  ])
+  const expectedChaos = nClean3 * clean3Stage.expectedChaos
+    + nReplaceFrac * fracUnitChaos
+    + nRollB * rollB.expectedChaos
+    + outerFeeInfo.totalFeeChaos
+
+  const perCycleCost = expectedChaos / expectedAttempts
+  const p50Chaos = geometricQuantileAttempts(pWin, 0.5) * perCycleCost
+  const p90Chaos = geometricQuantileAttempts(pWin, 0.9) * perCycleCost
+
+  const sideCn = firstSide === 'prefix' ? '前缀' : '后缀'
+  const oppSideCn = firstSide === 'prefix' ? '后缀' : '前缀'
+  const targetLabel = targetSpecs.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
+  const sharedLabel = formatSpecWithTierCn(sharedSpec, { overrides: displayOverrides })
+
+  const recombinatorFee = {
+    mode: 'unpredictable',
+    modelLabel: RECOMBINATOR_MODEL_LABEL,
+    baseExpectedAttempts: expectedAttempts,
+    expectedGold: Math.round(expectedGold),
+    expectedDust: Math.round(expectedDust),
+    goldChaos: roundChaos(totalFeeInfo.goldChaos),
+    dustChaos: roundChaos(totalFeeInfo.dustChaos),
+    dustPer10kChaos: feePricing.dustPer10kChaos,
+    goldPer10kChaos: feePricing.goldPer10kChaos,
+    note: formatRecombinatorFeeNote({
+      expectedGold,
+      expectedDust,
+      goldChaos: totalFeeInfo.goldChaos,
+      dustChaos: totalFeeInfo.dustChaos
+    })
+  }
+
+  const stage = {
+    valid: true,
+    id: `recomb:hybrid-frac:${firstSide}:${sharedSpec.goalId}:${variant.fracturedTierId}`,
+    stageKind: stageKind || 'first-side',
+    title: stageTitle || `第一侧（${sideCn}）纯净 3 词 + 破裂底混合重铸`,
+    methodLabel: `混合重铸台（白底纯净 3 ${sideCn} + 破裂底洗【${sharedLabel}】）`,
+    actionSummary: normalizeSimplifiedCnText(
+      `① 胚子 A：在普通白底【${baseDisplayName}】上通过递归重铸合出纯净 3 ${sideCn}「${targetLabel}」（0 ${oppSideCn}，单件期望约 ${clean3Stage.expectedChaos.toFixed(0)} C）；② 胚子 B：在破裂「${fracLabelCn}」底材上用重铸石降蓝后，使用改造石${rollB.useAug ? '+增幅石' : ''}洗出共享${sideCn}「${sharedLabel}」（期望 ${rollB.expectedAlts.toFixed(0)} 次改造）；③ 放入君锋镇重铸台执行「随机合成（不可预测）」（50% 选破裂底 × 30% 保全 3 ${sideCn} = 15% 胜率，已全额计入 50% 选白底毁损破裂底后的 ${nReplaceFrac.toFixed(2)} 件 ${isSelfFracture ? '1/4 破溃自敲' : '现成直购'}补货成本，${recombinatorFee.note}）`
+    ),
+    blockingTip: normalizeSimplifiedCnText(
+      `3.30.0 混合破裂重铸要点：破裂底材仅留 1 条破裂${oppSideCn} + 1 条共享${sideCn}，严禁点富豪或上工艺填充词；胜出后成品为纯净 3 ${sideCn} + 1 破裂${oppSideCn}（恰留 2 个空${oppSideCn}），可直接无缝锁${sideCn}收尾。`
+    ),
+    successCondition: normalizeSimplifiedCnText(`重铸台选中破裂底材并完整保留 3 ${sideCn}「${targetLabel}」+ 破裂「${fracLabelCn}」（0 额外杂${oppSideCn}）`),
+    failureFallback: normalizeSimplifiedCnText(
+      `① 选中破裂底但未齐 3 ${sideCn}（35%）：破裂底 100% 留存，仅用重铸石降蓝重洗「${sharedLabel}」并换新白底 3 ${sideCn}；② 选中白底但完整保住纯净 3 ${sideCn}（15%）：破裂底损毁需${isSelfFracture ? '重新自敲 1/4 破裂底' : '重新购入破裂底'}，同时直接复用该纯净 3 ${sideCn}；③ 选中白底且未齐 3 ${sideCn}（35%）：双底材损毁重新制备。`
+    ),
+    hitProbability: pWin,
+    expectedAttempts,
+    expectedChaos,
+    p50Chaos,
+    p90Chaos,
+    avgOppBenchChaos: 0,
+    avgOppBenchCosts: [],
+    attemptCosts: sumCosts([
+      clean3Stage.totalResources,
+      rollB.resources
+    ]),
+    totalResources,
+    hitSlotDist: [{
+      p: firstSide === 'prefix' ? 3 : 1,
+      s: firstSide === 'suffix' ? 3 : 1,
+      prob: 1,
+      condProb: 1
+    }],
+    isExactCleanSide: true,
+    recombinatorMode: 'unpredictable',
+    recombinatorFee,
+    policy: {
+      kind: 'recombine-hybrid-fractured',
+      expectedAttempts,
+      firstSide,
+      targetSpecs,
+      sharedSpec,
+      fracturedSpec,
+      useAug: Boolean(rollB.useAug),
+      cleanDonorPolicy: clean3Stage.policy,
+      cleanBaseChaosPerDonor: cleanBasePricing.unitChaos,
+      dustPer10kChaos: feePricing.dustPer10kChaos,
+      goldPer10kChaos: feePricing.goldPer10kChaos,
+      fracturedReplacement: isSelfFracture
+        ? {
+            mode: 'self-fracture',
+            selfFractureMeta: startRoute.selfFractureMeta
+          }
+        : {
+            mode: 'buy',
+            unitChaos: fracUnitChaos,
+            fracturedTierId: variant.fracturedTierId
+          }
+    }
+  }
+
+  return [stage].slice(0, topN)
 }

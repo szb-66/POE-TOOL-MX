@@ -368,7 +368,7 @@ test('[P1-3 & P2-2] R3 皇家板甲双古灵：消灭「0.0 颗冲突石」矛�
     { baseId: base.id, itemLevel: 86, explicitTargets: targets, eldritchTargets },
     intlDataset,
     PRICE_MAP,
-    { dcRate: DC_RATE, includePolicy: true, maxPlans: 2 }
+    { dcRate: DC_RATE, includePolicy: true, maxPlans: 5 }
   )
   assert.equal(res.valid, true)
   const top = res.plans[0]
@@ -411,8 +411,14 @@ test('[P1-3 & P2-2] R3 皇家板甲双古灵：消灭「0.0 颗冲突石」矛�
   const relErr = Math.abs(explicitAnalytical - mc.meanChaos) / mc.meanChaos
   assert.ok(relErr < 0.08, `R3 显式解析 (${explicitAnalytical.toFixed(1)}C) vs MC (${mc.meanChaos.toFixed(1)}C) 相对误差 ${(relErr * 100).toFixed(2)}% 应 < 8%`)
 
-  // P2-3: 常规操作量的 R3 不应误触发高操作量警告
-  assert.equal(top.operationalFriction, undefined)
+  // P2-3: 常规操作量的非重铸/精华路线仍严格满足无高操作量误报；新 Top-1 递归重铸路线真实耗约 33 件白底与 ~1971 次改造，须诚实触发高操作量提示
+  assert.equal(top.startingVariant.acquisitionMode, 'recombine-unpredictable')
+  assert.ok(top.operationalFriction && top.operationalFriction.level === 'high', '递归重铸路线消耗大量白底与改造石，应诚实触发 operationalFriction')
+  assert.ok(top.operationalFriction.maxBaseCount >= 20, `重铸路线白底数应 >= 20，实得 ${top.operationalFriction.maxBaseCount}`)
+  assert.ok(top.operationalFriction.maxClickVolume >= 1000, `重铸路线点击量应 >= 1000，实得 ${top.operationalFriction.maxClickVolume}`)
+  const nonRecombPlan = res.plans.find((p) => p.startingVariant?.acquisitionMode === 'clean')
+  assert.ok(nonRecombPlan, '候选列表中应包含常规非重铸/精华路线')
+  assert.equal(nonRecombPlan.operationalFriction, undefined, '常规操作量的非重铸/精华路线绝不可误触发高操作量警告')
 })
 
 test('[P2-1a] 负数值文案双符号拼接修复：+(-7—-6) -> (-7—-6) 且 R6 朱砂戒全程无 +(- 泄露', async () => {

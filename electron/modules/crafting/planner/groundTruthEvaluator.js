@@ -150,22 +150,241 @@ function cloneSimState(st) {
 
 function compileWeightedEntries(entries) {
   const out = []
+  const prefixEntries = []
+  const suffixEntries = []
   let totalW = 0
+  let prefixTotalW = 0
+  let suffixTotalW = 0
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i]
     const w = Math.max(0, Number(e.weight) || 0)
     if (!(w > 0)) continue
-    totalW += w
-    out.push({
+    const tags = e.modifier.tags || []
+    const item = {
       modifier: e.modifier,
       tier: e.tier,
       affixType: e.modifier.affixType,
       groupId: e.modifier.groupId,
-      tags: e.modifier.tags || [],
+      tags,
+      hasAttackTag: tags.includes('attack') || tags.includes('攻击'),
+      hasCasterTag: tags.includes('caster') || tags.includes('法术') || tags.includes('施法'),
       weight: w
-    })
+    }
+    totalW += w
+    out.push(item)
+    if (item.affixType === 'prefix') {
+      prefixTotalW += w
+      prefixEntries.push(item)
+    } else {
+      suffixTotalW += w
+      suffixEntries.push(item)
+    }
   }
-  return { entries: out, totalW }
+  const buildCum = (arr) => {
+    const cum = new Float64Array(arr.length)
+    let acc = 0
+    for (let i = 0; i < arr.length; i += 1) {
+      acc += arr[i].weight
+      cum[i] = acc
+    }
+    return cum
+  }
+  return {
+    entries: out,
+    totalW,
+    allCumW: buildCum(out),
+    prefixEntries,
+    prefixTotalW,
+    prefixCumW: buildCum(prefixEntries),
+    suffixEntries,
+    suffixTotalW,
+    suffixCumW: buildCum(suffixEntries)
+  }
+}
+
+function binarySearchCumW(cumW, target) {
+  let lo = 0
+  let hi = cumW.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (cumW[mid] < target) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+function sampleGeometricFailures(p, rng) {
+  if (!(p > 0)) return Infinity
+  if (p >= 1) return 0
+  const u = Math.max(1e-15, 1 - rng())
+  return Math.floor(Math.log(u) / Math.log(1 - p))
+}
+
+function sampleBinomialCount(n, p, rng) {
+  const trials = Math.max(0, Math.trunc(n))
+  if (trials === 0 || !(p > 0)) return 0
+  if (p >= 1) return trials
+  if (trials <= 64) {
+    let cnt = 0
+    for (let i = 0; i < trials; i += 1) {
+      if (rng() < p) cnt += 1
+    }
+    return cnt
+  }
+  const u1 = Math.max(1e-12, rng())
+  const u2 = rng()
+  const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2)
+  const mean = trials * p
+  const sd = Math.sqrt(mean * (1 - p))
+  return Math.max(0, Math.min(trials, Math.round(mean + sd * z)))
+}
+
+function getCachedSpecHitBucket(runner, sideEntries, spec, cacheTag) {
+  const key = `${cacheTag}:${spec.goalId}:${spec.minTierId}:${spec.affixType}`
+  let bucket = runner._specHitCache.get(key)
+  if (bucket) return bucket
+  const hitEntries = []
+  let hitW = 0
+  for (let i = 0; i < sideEntries.length; i += 1) {
+    const e = sideEntries[i]
+    if (entrySatisfiesTargetSpec(e.modifier, e.tier, spec)) {
+      hitEntries.push(e)
+      hitW += e.weight
+    }
+  }
+  const hitCumW = new Float64Array(hitEntries.length)
+  let acc = 0
+  for (let i = 0; i < hitEntries.length; i += 1) {
+    acc += hitEntries[i].weight
+    hitCumW[i] = acc
+  }
+  bucket = { hitEntries, hitW, hitCumW }
+  runner._specHitCache.set(key, bucket)
+  return bucket
+}
+
+function pickFromHitBucket(bucket, rng) {
+  if (!bucket || !(bucket.hitW > 0) || !bucket.hitEntries.length) return null
+  return bucket.hitEntries[binarySearchCumW(bucket.hitCumW, rng() * bucket.hitW)]
+}
+
+function pickSingleModMagicFast(runner, state, spec, { useAug = true, useFoulbornAug = false } = {}) {
+  if (runner.variant?.kind === 'fractured') return false
+  const pool = runner.mainPool()
+  const augPool = useFoulbornAug ? runner.mainPool(runner.sources, runner.itemLevel, true) : pool
+  const isP = spec.affixType === 'prefix'
+  const sideEntries = isP ? pool.prefixEntries : pool.suffixEntries
+  const oppEntries = isP ? pool.suffixEntries : pool.prefixEntries
+  const oppCumW = isP ? pool.suffixCumW : pool.prefixCumW
+  const oppTotalW = isP ? pool.suffixTotalW : pool.prefixTotalW
+  const sideTotalW = isP ? pool.prefixTotalW : pool.suffixTotalW
+  const allW = pool.totalW
+  if (!(sideTotalW > 0) || !(allW > 0)) return false
+
+  const mainBucket = getCachedSpecHitBucket(runner, sideEntries, spec, 'main')
+  const hitW = mainBucket.hitW
+  if (!(hitW > 0)) return false
+
+  const augSideEntries = isP ? augPool.prefixEntries : augPool.suffixEntries
+  const augSideTotalW = isP ? augPool.prefixTotalW : augPool.suffixTotalW
+  const augBucket = useAug
+    ? (augPool === pool ? mainBucket : getCachedSpecHitBucket(runner, augSideEntries, spec, 'foulAug'))
+    : null
+  const augHitW = augBucket ? augBucket.hitW : 0
+
+  const pT = sideTotalW / allW
+  const pO = oppTotalW / allW
+  const qAlt = hitW / sideTotalW
+  const qAug = (useAug && augSideTotalW > 0) ? (augHitW / augSideTotalW) : 0
+
+  const pHit1Mod = 0.5 * pT * qAlt
+  const pHit2NoAug = 0.5 * qAlt
+  const pHit2Aug = useAug ? (0.5 * pO * qAug) : 0
+  const pHit = pHit1Mod + pHit2NoAug + pHit2Aug
+  if (!(pHit > 0)) return false
+
+  const pMiss = 1 - pHit
+  const pMissAug = useAug ? (0.5 * pO * (1 - qAug)) : 0
+  const pAugGivenMiss = pMiss > 1e-12 ? Math.min(1, Math.max(0, pMissAug / pMiss)) : 0
+
+  // Ensure starting from normal (Scour if rare; if already magic, start directly with Alt loop)
+  if (state.rarity === 'rare') {
+    runner.applyScouring(state)
+  }
+  let altsUsed = 0
+  let augsUsed = 0
+  const augResId = useFoulbornAug ? 'currency:foulborn-augmentation' : 'currency:augmentation'
+  const augResName = useFoulbornAug ? '秽生增幅石' : '增幅石'
+
+  if (state.rarity === 'normal') {
+    runner.actionsTaken += 1
+    runner.charge('currency:transmutation', '蜕变石', 1)
+    if (runner.rng() >= pHit) {
+      // Initial Transmute missed
+      if (pAugGivenMiss > 0 && runner.rng() < pAugGivenMiss) {
+        augsUsed += 1
+      }
+      const failAlts = sampleGeometricFailures(pHit, runner.rng)
+      altsUsed = failAlts + 1
+      if (pAugGivenMiss > 0 && failAlts > 0) {
+        augsUsed += sampleBinomialCount(failAlts, pAugGivenMiss, runner.rng)
+      }
+    }
+  } else {
+    // Already magic without target
+    if (useAug && (state.prefixes.length + state.suffixes.length) === 1) {
+      const hasOppOnly = isP ? (state.prefixes.length === 0 && state.suffixes.length === 1) : (state.suffixes.length === 0 && state.prefixes.length === 1)
+      if (hasOppOnly) {
+        runner.applyAugmentation(state, useFoulbornAug)
+        if (stateMatchesSpec(state, spec, runner.dataset).matched) return true
+      }
+    }
+    const failAlts = sampleGeometricFailures(pHit, runner.rng)
+    altsUsed = failAlts + 1
+    if (pAugGivenMiss > 0 && failAlts > 0) {
+      augsUsed += sampleBinomialCount(failAlts, pAugGivenMiss, runner.rng)
+    }
+  }
+
+  // Determine exact winning outcome mode (1-mod, 2-mod via Alt/Transmute, or 2-mod via Aug)
+  const uMode = runner.rng() * pHit
+  let wonViaAug = false
+  let hasOppMod = false
+  if (uMode < pHit1Mod) {
+    hasOppMod = false
+  } else if (uMode < pHit1Mod + pHit2NoAug) {
+    hasOppMod = true
+  } else {
+    wonViaAug = true
+    hasOppMod = true
+    augsUsed += 1
+  }
+
+  if (altsUsed > 0) {
+    runner.actionsTaken += altsUsed
+    runner.charge('currency:alteration', '改造石', altsUsed)
+  }
+  if (augsUsed > 0) {
+    runner.actionsTaken += augsUsed
+    runner.charge(augResId, augResName, augsUsed)
+  }
+
+  // Materialize actual winning affix (with exact tier weights) + optional opposite-side affix
+  const winEntry = pickFromHitBucket(wonViaAug ? augBucket : mainBucket, runner.rng)
+  if (!winEntry) return false
+  const winAffix = makeLightSimAffix(winEntry.modifier, winEntry.tier)
+  state.rarity = 'magic'
+  state.prefixes = isP ? [winAffix] : []
+  state.suffixes = isP ? [] : [winAffix]
+  if (hasOppMod && oppTotalW > 0 && oppEntries.length > 0) {
+    const oppEntry = oppEntries[binarySearchCumW(oppCumW, runner.rng() * oppTotalW)]
+    if (oppEntry && oppEntry.groupId !== winAffix.groupId) {
+      const oppAffix = makeLightSimAffix(oppEntry.modifier, oppEntry.tier)
+      state[isP ? 'suffixes' : 'prefixes'].push(oppAffix)
+    }
+  }
+  rebuildMetaState(state)
+  return true
 }
 
 /**
@@ -195,6 +414,9 @@ class GroundTruthCraftRunner {
     this.totalDust = 0
     this.actionsTaken = 0
     this.resourceTotals = new Map()
+    this._unitChaosCache = new Map()
+    this._mainPoolDefault = null
+    this._specHitCache = new Map()
   }
 
   chargeRecombinatorFee(fee, { dustPer10kChaos = 0, goldPer10kChaos = 0 } = {}) {
@@ -228,13 +450,18 @@ class GroundTruthCraftRunner {
 
   charge(resourceId, resourceName, amount = 1) {
     if (!(amount > 0)) return
-    const id = canonicalResourceId(resourceId, resourceName)
-    const unit = resolveUnitChaos(id, resourceName, this.priceMap)
-    if (!unit.valid) {
-      throw new IllegalCraftActionError(`缺少通货价格: ${resourceName || id}`)
+    let cached = this._unitChaosCache.get(resourceId)
+    if (!cached) {
+      const id = canonicalResourceId(resourceId, resourceName)
+      const unit = resolveUnitChaos(id, resourceName, this.priceMap)
+      if (!unit.valid) {
+        throw new IllegalCraftActionError(`缺少通货价格: ${resourceName || id}`)
+      }
+      cached = { id, unitChaos: unit.unitChaos }
+      this._unitChaosCache.set(resourceId, cached)
     }
-    this.totalChaos += unit.unitChaos * amount
-    this.resourceTotals.set(id, (this.resourceTotals.get(id) || 0) + amount)
+    this.totalChaos += cached.unitChaos * amount
+    this.resourceTotals.set(cached.id, (this.resourceTotals.get(cached.id) || 0) + amount)
   }
 
   chargeCostList(costs) {
@@ -250,32 +477,53 @@ class GroundTruthCraftRunner {
     const canS = (!forcedType || forcedType === 'suffix') && state.suffixes.length < limitS
     if (!canP && !canS) return null
 
-    const occupied = new Set()
-    for (let i = 0; i < state.prefixes.length; i += 1) occupied.add(state.prefixes[i].groupId)
-    for (let i = 0; i < state.suffixes.length; i += 1) occupied.add(state.suffixes[i].groupId)
-
     const noAtk = respectRollMeta && Boolean(state.meta.cannotRollAttack)
     const noCast = respectRollMeta && Boolean(state.meta.cannotRollCaster)
+    const pLen = state.prefixes.length
+    const sLen = state.suffixes.length
 
-    const entries = compiled.entries
+    const arr = (canP && canS)
+      ? compiled.entries
+      : canP
+        ? compiled.prefixEntries
+        : compiled.suffixEntries
+    const cumW = (canP && canS)
+      ? compiled.allCumW
+      : canP
+        ? compiled.prefixCumW
+        : compiled.suffixCumW
+    const bucketW = (canP && canS)
+      ? compiled.totalW
+      : canP
+        ? compiled.prefixTotalW
+        : compiled.suffixTotalW
+
+    if (!(bucketW > 0) || !arr.length) return null
+
+    if (pLen === 0 && sLen === 0 && !noAtk && !noCast) {
+      return arr[binarySearchCumW(cumW, this.rng() * bucketW)]
+    }
+
+    const occupied = new Set()
+    for (let i = 0; i < pLen; i += 1) occupied.add(state.prefixes[i].groupId)
+    for (let i = 0; i < sLen; i += 1) occupied.add(state.suffixes[i].groupId)
+
     let totalW = 0
-    for (let i = 0; i < entries.length; i += 1) {
-      const e = entries[i]
-      if (e.affixType === 'prefix' ? !canP : !canS) continue
+    for (let i = 0; i < arr.length; i += 1) {
+      const e = arr[i]
       if (occupied.has(e.groupId)) continue
-      if (noAtk && (e.tags.includes('attack') || e.tags.includes('攻击'))) continue
-      if (noCast && (e.tags.includes('caster') || e.tags.includes('法术') || e.tags.includes('施法'))) continue
+      if (noAtk && e.hasAttackTag) continue
+      if (noCast && e.hasCasterTag) continue
       totalW += e.weight
     }
     if (!(totalW > 0)) return null
 
     let r = this.rng() * totalW
-    for (let i = 0; i < entries.length; i += 1) {
-      const e = entries[i]
-      if (e.affixType === 'prefix' ? !canP : !canS) continue
+    for (let i = 0; i < arr.length; i += 1) {
+      const e = arr[i]
       if (occupied.has(e.groupId)) continue
-      if (noAtk && (e.tags.includes('attack') || e.tags.includes('攻击'))) continue
-      if (noCast && (e.tags.includes('caster') || e.tags.includes('法术') || e.tags.includes('施法'))) continue
+      if (noAtk && e.hasAttackTag) continue
+      if (noCast && e.hasCasterTag) continue
       r -= e.weight
       if (r <= 0) return e
     }
@@ -291,6 +539,14 @@ class GroundTruthCraftRunner {
   }
 
   mainPool(sources = this.sources, poolIlvl = this.itemLevel, foulborn = false) {
+    if (sources === this.sources && poolIlvl === this.itemLevel && !foulborn) {
+      if (!this._mainPoolDefault) {
+        this._mainPoolDefault = this.getCompiledPool(`main:${sources.join(',')}:${poolIlvl}:0`, () =>
+          this.resolver({ prefixes: [], suffixes: [] }, { sources })
+        )
+      }
+      return this._mainPoolDefault
+    }
     const key = `main:${sources.join(',')}:${poolIlvl}:${foulborn ? 1 : 0}`
     return this.getCompiledPool(key, () => {
       const raw = poolIlvl === this.itemLevel
@@ -1126,6 +1382,10 @@ function resetStateForPolicy(runner, state, nextPolicy) {
     resetStateForPolicy(runner, state, nextPolicy.prepPolicy)
     return
   }
+  if (nextPolicy.kind === 'recombine-hybrid-fractured') {
+    // 混合破裂重铸重启时，原破裂底材依然完好留在手上（不可清空为白底！），交由混合重铸执行器直接重铸石降蓝重洗共享词缀
+    return
+  }
   if (nextPolicy.kind === 'recombine-unpredictable' || nextPolicy.kind === 'recombine-predictable') {
     state.rarity = 'normal'
     state.prefixes = []
@@ -1370,28 +1630,38 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = null) {
     : targetSpecs
 
   for (let cycle = 0; cycle < effectiveMaxIter; cycle += 1) {
-    if (state.rarity === 'rare') runner.applyScouring(state)
-    if (state.rarity === 'normal') runner.applyTransmute(state)
+    if (
+      totalSlotsNeeded === 1
+      && !useGoalSpec
+      && targetSpecs.length === 1
+      && runner.variant?.kind !== 'fractured'
+      && pickSingleModMagicFast(runner, state, targetSpecs[0], { useAug, useFoulbornAug })
+    ) {
+      // Exact O(1) geometric-jump hit on 1-mod magic!
+    } else {
+      if (state.rarity === 'rare') runner.applyScouring(state)
+      if (state.rarity === 'normal') runner.applyTransmute(state)
 
-    while (!checkFinalGoal()) {
-      if (useAug && state.prefixes.length + state.suffixes.length === 1) {
-        if (totalSlotsNeeded === 1) {
-          const isP = targetPCount === 1
-          const hasOppOnly = isP ? (state.prefixes.length === 0 && state.suffixes.length === 1) : (state.suffixes.length === 0 && state.prefixes.length === 1)
-          if (hasOppOnly) {
-            runner.applyAugmentation(state, useFoulbornAug)
-            if (checkFinalGoal()) break
-          }
-        } else {
-          // Cross-side 2 targets: only Aug if the single existing mod matches one of our target sides!
-          const hitOne = sideAllTargets.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
-          if (hitOne) {
-            runner.applyAugmentation(state, useFoulbornAug)
-            if (checkFinalGoal()) break
+      while (!checkFinalGoal()) {
+        if (useAug && state.prefixes.length + state.suffixes.length === 1) {
+          if (totalSlotsNeeded === 1) {
+            const isP = targetPCount === 1
+            const hasOppOnly = isP ? (state.prefixes.length === 0 && state.suffixes.length === 1) : (state.suffixes.length === 0 && state.prefixes.length === 1)
+            if (hasOppOnly) {
+              runner.applyAugmentation(state, useFoulbornAug)
+              if (checkFinalGoal()) break
+            }
+          } else {
+            // Cross-side 2 targets: only Aug if the single existing mod matches one of our target sides!
+            const hitOne = sideAllTargets.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
+            if (hitOne) {
+              runner.applyAugmentation(state, useFoulbornAug)
+              if (checkFinalGoal()) break
+            }
           }
         }
+        runner.applyAlteration(state)
       }
-      runner.applyAlteration(state)
     }
 
     if (!requireRegal) return state
@@ -2331,17 +2601,32 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
     reuseEnabled = false,
     primarySide = null,
     minSideForReuseA = 0,
-    minSideForReuseB = 0
+    minSideForReuseB = 0,
+    specsC = null,
+    pairCWith = null,
+    minSideForReuseC = 0
   } = policy
 
   let cachedA = null
   let cachedB = null
+  let cachedC = null
 
   for (let attempt = 0; attempt < effectiveMaxIter; attempt += 1) {
-    const itemA = cachedA || buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
-    const itemB = cachedB || buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
+    let itemA
+    let itemB
+    if (cachedC && pairCWith === 'B') {
+      itemA = cachedC
+      itemB = buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
+    } else if (cachedC && pairCWith === 'A') {
+      itemA = buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
+      itemB = cachedC
+    } else {
+      itemA = cachedA || buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
+      itemB = cachedB || buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
+    }
     cachedA = null
     cachedB = null
+    cachedC = null
 
     runner.actionsTaken += 1
     const res = executeUnpredictableRecombine(runner.dataset, itemA, itemB, runner.rng)
@@ -2372,6 +2657,9 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
       const keepB = goalSpecB
         ? evaluateGoalSpec(outState, goalSpecB, runner.dataset).matched
         : specsB.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
+      const keepC = Array.isArray(specsC) && specsC.length > 0
+        ? specsC.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
+        : false
       if (keepA && sideLen >= minSideForReuseA) {
         cachedA = {
           baseId: res.baseId,
@@ -2388,10 +2676,260 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
           variant: res.variant,
           state: outState
         }
+      } else if (keepC && sideLen >= minSideForReuseC) {
+        cachedC = {
+          baseId: res.baseId,
+          base: runner.base,
+          itemLevel: res.itemLevel,
+          variant: res.variant,
+          state: outState
+        }
       }
     }
   }
   throw new SimulationTruncatedError(`重铸台随机合成循环超时 (${effectiveMaxIter})`)
+}
+
+function executeRecombineHybridFracturedPolicy(runner, state, policy, maxIter = null) {
+  const effectiveMaxIter = resolveAdaptiveMaxIter(maxIter, policy?.expectedAttempts, 50000, 1000000)
+  const {
+    firstSide = 'prefix',
+    targetSpecs = [],
+    sharedSpec = null,
+    useAug = true,
+    cleanDonorPolicy = null,
+    dustPer10kChaos = 0,
+    goldPer10kChaos = 0,
+    fracturedReplacement = null
+  } = policy
+
+  if (!cleanDonorPolicy || !sharedSpec || !fracturedReplacement) {
+    throw new IllegalCraftActionError('混合破裂重铸策略缺少必要参数')
+  }
+  const hasInitialFractured = [...(state.prefixes || []), ...(state.suffixes || [])].some((a) => a.fractured)
+  if (!hasInitialFractured) {
+    throw new IllegalCraftActionError('混合破裂重铸起手状态缺少破裂词缀')
+  }
+
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const firstKey = firstSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const secondKey = firstSide === 'prefix' ? 'suffixes' : 'prefixes'
+  // 复用干净白底子 runner（共享预编译词池与价格缓存，避免每次重铸重复编译词池）
+  if (!runner._cachedCleanRunner) {
+    runner._cachedCleanRunner = new GroundTruthCraftRunner({
+      dataset: runner.dataset,
+      base: runner.base,
+      itemLevel: runner.itemLevel,
+      variant: normalVariant,
+      priceMap: runner.priceMap,
+      rng: runner.rng,
+      baseCostOverrides: runner.baseCostOverrides
+    })
+  }
+  const cleanRunner = runner._cachedCleanRunner
+  const mergeSubRunner = (sub) => {
+    runner.totalChaos += sub.totalChaos
+    runner.totalGold += sub.totalGold
+    runner.totalDust += sub.totalDust
+    runner.actionsTaken += sub.actionsTaken
+    for (const [k, v] of sub.resourceTotals.entries()) {
+      runner.resourceTotals.set(k, (runner.resourceTotals.get(k) || 0) + v)
+    }
+    sub.totalChaos = 0
+    sub.totalGold = 0
+    sub.totalDust = 0
+    sub.actionsTaken = 0
+    sub.resourceTotals.clear()
+  }
+  const makeCleanRunner = () => {
+    cleanRunner.totalChaos = 0
+    cleanRunner.totalGold = 0
+    cleanRunner.totalDust = 0
+    cleanRunner.actionsTaken = 0
+    cleanRunner.resourceTotals.clear()
+    return cleanRunner
+  }
+
+  const acquireReplacementFracturedBase = () => {
+    if (fracturedReplacement.mode === 'self-fracture') {
+      const sub = makeCleanRunner()
+      const freshState = createInitialSimState(runner.dataset, normalVariant)
+      executeSelfFracturePolicy(sub, freshState, {
+        ...fracturedReplacement.selfFractureMeta,
+        postFracturePolicy: null
+      })
+      mergeSubRunner(sub)
+      return freshState
+    }
+    if (fracturedReplacement.mode === 'buy') {
+      const tierId = fracturedReplacement.fracturedTierId || runner.variant?.fracturedTierId
+      const overrideVal = Number(runner.baseCostOverrides?.fracturedBaseByTierId?.[tierId])
+      const policyVal = Number(fracturedReplacement.unitChaos)
+      const effectiveCost = Number.isFinite(overrideVal) && overrideVal > 0 ? overrideVal : policyVal
+      if (!(effectiveCost > 0)) {
+        throw new IllegalCraftActionError('混合破裂重铸直购补货破裂底单价必须大于 0')
+      }
+      runner.totalChaos += effectiveCost
+      const baseResId = `base:${runner.base.id}:fractured:${tierId}`
+      runner.resourceTotals.set(baseResId, (runner.resourceTotals.get(baseResId) || 0) + 1)
+      return createInitialSimState(runner.dataset, runner.variant)
+    }
+    throw new IllegalCraftActionError(`未知的破裂底补货模式: ${fracturedReplacement.mode}`)
+  }
+
+  const rollSharedModOnFractured = (fracState) => {
+    if (fracState.rarity === 'rare') {
+      runner.applyScouring(fracState)
+    }
+    if (fracState.rarity !== 'magic') {
+      throw new IllegalCraftActionError(`单破裂底材重铸后应为魔法品质，当前为 ${fracState.rarity}`)
+    }
+    // Exact O(1) geometric-jump sampling on 1-fractured magic item (mathematically 100% identical to Scour -> Aug / Alt+Aug)
+    const pool = runner.mainPool()
+    const fracAffix = [...fracState.prefixes, ...fracState.suffixes].find((a) => a.fractured)
+    const sideEntries = firstSide === 'prefix' ? pool.prefixEntries : pool.suffixEntries
+    const fracKey = fracAffix?.groupId || 'none'
+    const fracCacheKey = `fracSide:${firstSide}:${fracKey}:${sharedSpec.goalId}:${sharedSpec.minTierId}`
+    let fracCached = runner._specHitCache.get(fracCacheKey)
+    if (!fracCached) {
+      let sideTotalW = 0
+      const hitEntries = []
+      let hitW = 0
+      for (let i = 0; i < sideEntries.length; i += 1) {
+        const e = sideEntries[i]
+        if (fracAffix && e.groupId === fracAffix.groupId) continue
+        sideTotalW += e.weight
+        if (entrySatisfiesTargetSpec(e.modifier, e.tier, sharedSpec)) {
+          hitEntries.push(e)
+          hitW += e.weight
+        }
+      }
+      const hitCumW = new Float64Array(hitEntries.length)
+      let acc = 0
+      for (let i = 0; i < hitEntries.length; i += 1) {
+        acc += hitEntries[i].weight
+        hitCumW[i] = acc
+      }
+      fracCached = { sideTotalW, hitEntries, hitW, hitCumW }
+      runner._specHitCache.set(fracCacheKey, fracCached)
+    }
+    const { sideTotalW, hitW } = fracCached
+    if (!(hitW > 0) || !(sideTotalW > 0)) {
+      throw new IllegalCraftActionError(`破裂底材词池中无法洗出共享词缀 ${sharedSpec.name || sharedSpec.goalId}`)
+    }
+    const pHit = hitW / sideTotalW
+    let altsUsed = 0
+    let augsUsed = 0
+    if (useAug) {
+      augsUsed += 1
+      if (runner.rng() >= pHit) {
+        const failAlts = sampleGeometricFailures(pHit, runner.rng)
+        altsUsed = failAlts + 1
+        augsUsed += sampleBinomialCount(altsUsed, 0.5, runner.rng)
+      }
+    } else {
+      altsUsed = sampleGeometricFailures(0.5 * pHit, runner.rng) + 1
+    }
+    if (altsUsed > 0) {
+      runner.actionsTaken += altsUsed
+      runner.charge('currency:alteration', '改造石', altsUsed)
+    }
+    if (augsUsed > 0) {
+      runner.actionsTaken += augsUsed
+      runner.charge('currency:augmentation', '增幅石', augsUsed)
+    }
+    const winEntry = pickFromHitBucket(fracCached, runner.rng)
+    if (!winEntry) {
+      throw new IllegalCraftActionError('无法从破裂底词池抽取共享目标词缀')
+    }
+    fracState[firstKey] = [makeLightSimAffix(winEntry.modifier, winEntry.tier)]
+    rebuildMetaState(fracState)
+    return fracState
+  }
+
+  let cachedFracState = state
+  let cachedCleanA = null
+
+  for (let attempt = 0; attempt < effectiveMaxIter; attempt += 1) {
+    // 1) 制备胚子 B：破裂底材 + 1 条共享自然词缀（若上一轮选中白底导致破裂底毁灭，则真实重买/自敲补货！）
+    const fracState = cachedFracState || acquireReplacementFracturedBase()
+    cachedFracState = null
+    rollSharedModOnFractured(fracState)
+    const itemB = {
+      baseId: runner.base.id,
+      base: runner.base,
+      itemLevel: runner.itemLevel,
+      variant: runner.variant,
+      state: fracState
+    }
+
+    // 2) 制备胚子 A：普通白底纯净 3 词胚子（若上一轮选白底恰好保全完整纯净 3 词则直接复用）
+    let itemA
+    if (cachedCleanA) {
+      itemA = cachedCleanA
+      cachedCleanA = null
+    } else {
+      const sub = makeCleanRunner()
+      const cleanState = createInitialSimState(runner.dataset, normalVariant)
+      executePolicyNode(sub, cleanState, cleanDonorPolicy, false)
+      mergeSubRunner(sub)
+      if (cleanState.rarity === 'normal') {
+        throw new IllegalCraftActionError('混合破裂重铸的白底供体异常产出白装')
+      }
+      itemA = {
+        baseId: runner.base.id,
+        base: runner.base,
+        itemLevel: runner.itemLevel,
+        variant: normalVariant,
+        state: cleanState
+      }
+    }
+
+    // 3) 真实执行 PoE 1 3.30.0 不可预测重铸（50/50 选底 + 词池抽词）
+    runner.actionsTaken += 1
+    const res = executeUnpredictableRecombine(runner.dataset, itemA, itemB, runner.rng)
+    if (!res.ok) {
+      throw new IllegalCraftActionError(`混合破裂重铸执行失败: ${res.error}`)
+    }
+    runner.chargeRecombinatorFee(res.fee, { dustPer10kChaos, goldPer10kChaos })
+
+    const outState = res.state
+    const outHasFrac = [...outState.prefixes, ...outState.suffixes].some((a) => a.fractured)
+    const outHasAllTargets = targetSpecs.every((sp) => stateMatchesSpec(outState, sp, runner.dataset).matched)
+
+    if (res.chosenSide === 'B' && outHasFrac && outHasAllTargets) {
+      // 胜出：选中破裂底（50%）且完整保留 3 条目标词缀（30%）-> 15%
+      state.rarity = outState.rarity
+      state.prefixes = outState.prefixes
+      state.suffixes = outState.suffixes
+      state.influences = [...(outState.influences ?? [])]
+      state.eldritchDominance = null
+      rebuildMetaState(state)
+      return state
+    }
+
+    if (res.chosenSide === 'B' && outHasFrac) {
+      // 选中破裂底但未齐 3 词（35%）：破裂底 100% 留存，下一轮仅需降蓝重洗共享词缀
+      cachedFracState = outState
+    } else if (
+      res.chosenSide === 'A'
+      && !outHasFrac
+      && outHasAllTargets
+      && outState[firstKey].length === 3
+      && outState[secondKey].length === 0
+    ) {
+      // 选中白底（50%）破裂底彻底毁灭！但白底恰好完整保全纯净 3 词（15%），可复用白底 3 词并真实补货新破裂底
+      cachedCleanA = {
+        baseId: res.baseId,
+        base: runner.base,
+        itemLevel: res.itemLevel,
+        variant: normalVariant,
+        state: outState
+      }
+    }
+    // 否则（35% 选白底且未齐 3 词）：双底材皆毁，下一轮重制纯净 3 词 + 真实补货新破裂底
+  }
+  throw new SimulationTruncatedError(`混合破裂重铸循环超时 (${effectiveMaxIter})`)
 }
 
 function executeRecombinePredictablePolicy(runner, state, policy, maxIter = null) {
@@ -2627,6 +3165,11 @@ function executePolicyNode(runner, state, policy, runFinish = true) {
   if (policy.kind === 'self-fracture') {
     return executeSelfFracturePolicy(runner, state, policy)
   }
+  if (policy.kind === 'recombine-hybrid-fractured') {
+    executeRecombineHybridFracturedPolicy(runner, state, policy)
+    if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
+    return state
+  }
   if (policy.kind === 'recombine-unpredictable') {
     executeRecombineUnpredictablePolicy(runner, state, policy)
     if (runFinish && policy.finish) applyFinishStep(runner, state, policy.finish)
@@ -2733,24 +3276,25 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
     }
   }
 
-  const walk = (node, { preFractureClean = false } = {}) => {
+  const walk = (node, { preFractureClean = false, overrideVariant = null } = {}) => {
     if (!node) return
+    const curVariant = overrideVariant || variant
     checkFinish(node.finish)
     if (node.goalSpec && node.kind !== 'awakener-merge' && node.kind !== 'self-fracture') {
-      checkGoalSpecOnVariant(node.goalSpec, preFractureClean ? { kind: 'normal', influences: [] } : variant)
+      checkGoalSpecOnVariant(node.goalSpec, preFractureClean ? { kind: 'normal', influences: [] } : curVariant)
     }
     if (node.kind === 'two-side-staged') {
-      walk(node.stage1Policy, { preFractureClean })
+      walk(node.stage1Policy, { preFractureClean, overrideVariant })
       checkStage2(node.stage2)
       if (node.stage2?.goalSpec && node.stage2.mode !== 'conqueror-exalt') {
-        checkGoalSpecOnVariant(node.stage2.goalSpec, variant)
+        checkGoalSpecOnVariant(node.stage2.goalSpec, curVariant)
       }
     } else if (node.kind === 'deterministic-add') {
-      walk(node.prepPolicy, { preFractureClean })
+      walk(node.prepPolicy, { preFractureClean, overrideVariant })
       if ((node.metaBlockId || node.useMultimodProtection || node.lockPrefixMetaId) && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持元工艺屏蔽`)
       }
-      if (node.addActionKind === 'harvest-remove-add-tag' && variant?.influences?.length) {
+      if (node.addActionKind === 'harvest-remove-add-tag' && curVariant?.influences?.length) {
         violations.push('势力物品不能使用花园先加后删工艺')
       }
     } else if (node.kind === 'joint-roll') {
@@ -2761,13 +3305,13 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
         violations.push(`${base.name} (${base.itemClass}) 不支持动态工艺收尾`)
       }
     } else if (node.kind === 'alt-aug-regal') {
-      if (variant?.kind === 'fractured' && !preFractureClean) {
+      if (curVariant?.kind === 'fractured' && !preFractureClean) {
         violations.push('破裂物品不能通过改造石洗词')
       }
     } else if (node.kind === 'awakener-merge') {
-      walk(node.postMergePolicy, { preFractureClean })
+      walk(node.postMergePolicy, { preFractureClean, overrideVariant })
     } else if (node.kind === 'self-fracture') {
-      if (variant?.influences?.length || variant?.kind === 'synthesized') {
+      if (curVariant?.influences?.length || curVariant?.kind === 'synthesized') {
         violations.push('势力或追忆物品不能使用破溃宝珠')
       }
       if (!node.prepPolicy) {
@@ -2781,13 +3325,35 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (!node.exactFourModRare && (base.maxAffixes.prefix + base.maxAffixes.suffix) < 6) {
         violations.push(`${base.name} 最大词缀槽位不足 6 词，非精确 4 词稀有无法安全使用破溃宝珠`)
       }
-      walk(node.prepPolicy, { preFractureClean: true })
-      walk(node.postFracturePolicy, { preFractureClean: false })
+      walk(node.prepPolicy, { preFractureClean: true, overrideVariant })
+      walk(node.postFracturePolicy, { preFractureClean: false, overrideVariant })
+    } else if (node.kind === 'recombine-hybrid-fractured') {
+      if (curVariant?.kind !== 'fractured' || !curVariant?.fracturedTierId) {
+        violations.push('混合破裂重铸策略仅适用于单破裂底材变体')
+      }
+      if (!node.cleanDonorPolicy || !node.sharedSpec) {
+        violations.push('混合破裂重铸策略缺少白底纯净供体策略或共享词缀')
+      }
+      if (!node.fracturedReplacement || !['buy', 'self-fracture'].includes(node.fracturedReplacement.mode)) {
+        violations.push('混合破裂重铸策略缺少合法的破裂底毁损补货策略')
+      }
+      if (node.fracturedReplacement?.mode === 'buy' && !(Number(node.fracturedReplacement.unitChaos) > 0)) {
+        violations.push('混合破裂重铸策略直购补货模式必须配置大于 0 的真实破裂底单价（严禁免费白嫖破裂底）')
+      }
+      const cleanVar = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+      if (node.fracturedReplacement?.mode === 'self-fracture' && node.fracturedReplacement.selfFractureMeta) {
+        walk({
+          kind: 'self-fracture',
+          ...node.fracturedReplacement.selfFractureMeta,
+          postFracturePolicy: null
+        }, { preFractureClean: true, overrideVariant: cleanVar })
+      }
+      walk(node.cleanDonorPolicy, { preFractureClean: true, overrideVariant: cleanVar })
     } else if (node.kind === 'recombine-unpredictable' || node.kind === 'recombine-predictable') {
-      if (variant?.kind === 'fractured' || variant?.kind === 'synthesized') {
+      if (curVariant?.kind === 'fractured' || curVariant?.kind === 'synthesized') {
         violations.push('重铸台多胚子白底路线不支持破裂或追忆起手变体')
       }
-      if ((variant?.influences?.length || 0) > 1) {
+      if ((curVariant?.influences?.length || 0) > 1) {
         violations.push('3.30.0 重铸台不支持双势力合装')
       }
       if (!node.prepA || !node.prepB) {
@@ -2796,16 +3362,16 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (node.opportunisticBenchSpecs?.length && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持动态工艺收尾`)
       }
-      walk(node.prepA, { preFractureClean })
-      walk(node.prepB, { preFractureClean })
+      walk(node.prepA, { preFractureClean, overrideVariant })
+      walk(node.prepB, { preFractureClean, overrideVariant })
     } else if (node.kind === 'same-side-veiled') {
       if (node.lockKind === 'bench-lock' && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
       }
       if ((node.useEldritchOppUnbrick || node.useEldritchTargetRescue) && !supportsEld) {
-        violations.push(`${base.name} (${variant?.kind}) 不支持古灵无效石`)
+        violations.push(`${base.name} (${curVariant?.kind}) 不支持古灵无效石`)
       }
-      walk(node.prepPolicy, { preFractureClean })
+      walk(node.prepPolicy, { preFractureClean, overrideVariant })
     } else if (node.kind === 'finish-only') {
       checkFinish(node.finish)
     }

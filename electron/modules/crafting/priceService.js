@@ -264,6 +264,100 @@ function findBenchmark(records, resourceId, names, now) {
   )?.sellAverage
 }
 
+export const OVERRIDE_ANOMALY_RATIO_THRESHOLD = 5
+
+/**
+ * 将本地 price-overrides.json 中的历史旧哈希 / 别名 ID 规范化映射为标准 canonical resourceId。
+ * 若同一资源同时存在标准 ID 与旧哈希 ID，标准 ID 优先。
+ */
+export function normalizePriceOverrides(rawOverrides = {}) {
+  const normalized = {}
+  if (!rawOverrides || typeof rawOverrides !== 'object') return normalized
+  const canonicalKeys = new Set()
+  for (const [rawId, rawVal] of Object.entries(rawOverrides)) {
+    const num = Number(rawVal)
+    if (!rawId || !(Number.isFinite(num) && num > 0)) continue
+    const entry = getCraftingResourceById(rawId)
+    const canonicalId = entry ? entry.resourceId : rawId
+    const isDirectCanonical = !entry || rawId === entry.resourceId
+    if (isDirectCanonical) {
+      normalized[canonicalId] = num
+      canonicalKeys.add(canonicalId)
+    } else if (!canonicalKeys.has(canonicalId)) {
+      normalized[canonicalId] = num
+    }
+  }
+  return normalized
+}
+
+function formatCompactPriceC(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '0'
+  if (n >= 10) return n.toFixed(1).replace(/\.0$/, '')
+  if (n >= 1) return n.toFixed(2).replace(/\.?0+$/, '')
+  return n.toFixed(4).replace(/\.?0+$/, '')
+}
+
+/**
+ * 检测用户手动价格覆盖与当前最新行情快照偏离超过阈值（默认 >5x 或 <0.2x）的异常条目，
+ * 重点防范历史遗留旧哈希覆盖或命能按“整组”误填为单价（1 C/个）导致的报价失真。
+ */
+export function detectPriceOverrideAnomalies(records = [], overrides = {}, {
+  ratioThreshold = OVERRIDE_ANOMALY_RATIO_THRESHOLD,
+  now = Date.now()
+} = {}) {
+  const normalizedOverrides = normalizePriceOverrides(overrides)
+  const overrideEntries = Object.entries(normalizedOverrides)
+  if (!overrideEntries.length) return []
+
+  const threshold = Math.max(1.01, Number(ratioThreshold) || OVERRIDE_ANOMALY_RATIO_THRESHOLD)
+  const marketRecords = convertPricesToChaos(Array.isArray(records) ? records : [], {}, now)
+  const marketById = new Map()
+  for (const rec of marketRecords) {
+    if (!rec?.resourceId || !rec.valid || !(Number(rec.chaosValue) > 0)) continue
+    marketById.set(rec.resourceId, rec)
+    const catalogEntry = getCraftingResourceById(rec.resourceId)
+    if (catalogEntry && !marketById.has(catalogEntry.resourceId)) {
+      marketById.set(catalogEntry.resourceId, rec)
+    }
+  }
+
+  const anomalies = []
+  for (const [resourceId, overrideChaos] of overrideEntries) {
+    if (resourceId === 'currency:chaos') continue
+    const marketRec = marketById.get(resourceId)
+    const marketChaosValue = Number(marketRec?.chaosValue)
+    if (!(Number.isFinite(marketChaosValue) && marketChaosValue > 0)) continue
+    const ratio = overrideChaos / marketChaosValue
+    if (ratio > threshold || ratio < (1 / threshold)) {
+      const entry = getCraftingResourceById(resourceId)
+      const direction = ratio > 1 ? 'higher' : 'lower'
+      const factor = Number((ratio > 1 ? ratio : 1 / ratio).toFixed(1))
+      const isLifeforce = entry?.category === 'lifeforce'
+      const itemName = entry?.nameCn || marketRec?.itemName || resourceId
+      const reason = isLifeforce && direction === 'higher'
+        ? `当前覆盖价 ${formatCompactPriceC(overrideChaos)} C/个，为实时行情 ${formatCompactPriceC(marketChaosValue)} C/个的 ${factor} 倍（命能按“单个”计价，请确认是否误按整组填写）`
+        : (direction === 'higher'
+            ? `当前覆盖价 ${formatCompactPriceC(overrideChaos)} C，高于实时行情 ${formatCompactPriceC(marketChaosValue)} C（偏离 ${factor} 倍）`
+            : `当前覆盖价 ${formatCompactPriceC(overrideChaos)} C，低于实时行情 ${formatCompactPriceC(marketChaosValue)} C（偏离 ${factor} 倍）`)
+      anomalies.push({
+        resourceId,
+        itemName,
+        category: entry?.category || '',
+        overrideChaos,
+        marketChaosValue: Number(marketChaosValue.toFixed(6)),
+        ratio: Number(ratio.toFixed(3)),
+        direction,
+        factor,
+        isLifeforce,
+        reason
+      })
+    }
+  }
+
+  return anomalies.sort((a, b) => b.factor - a.factor)
+}
+
 function resolveOverrideValue(overrides, resourceId) {
   if (!overrides || typeof overrides !== 'object') return 0
   const direct = Number(overrides[resourceId])
@@ -280,13 +374,32 @@ function resolveOverrideValue(overrides, resourceId) {
 }
 
 export function convertPricesToChaos(records, overrides = {}, now = Date.now()) {
-  const divineInChaos = resolveOverrideValue(overrides, 'currency:divine') || findBenchmark(records, 'currency:divine', ['神圣石', 'Divine Orb'], now)
-  const exaltedInChaos = resolveOverrideValue(overrides, 'currency:exalted') || findBenchmark(records, 'currency:exalted', ['崇高石', 'Exalted Orb'], now)
+  const normalizedOverrides = normalizePriceOverrides(overrides)
+  const marketDivine = findBenchmark(records, 'currency:divine', ['神圣石', 'Divine Orb'], now)
+  const marketExalted = findBenchmark(records, 'currency:exalted', ['崇高石', 'Exalted Orb'], now)
+  const divineInChaos = resolveOverrideValue(normalizedOverrides, 'currency:divine') || marketDivine
+  const exaltedInChaos = resolveOverrideValue(normalizedOverrides, 'currency:exalted') || marketExalted
   return records.map((record) => {
-    const override = resolveOverrideValue(overrides, record.resourceId)
-    if (override > 0) return { ...record, chaosValue: override, valid: true, reason: '', source: 'override' }
-    if (record.resourceId === 'currency:chaos') return { ...record, sellAverage: 1, chaosValue: 1, valid: true, reason: '', source: 'fixed-chaos' }
     const health = priceHealth(record, now)
+    let marketMultiplier = 1
+    if (record.currencyUnit === 'd') marketMultiplier = marketDivine
+    if (record.currencyUnit === 'e') marketMultiplier = marketExalted
+    const marketChaosValue = record.resourceId === 'currency:chaos'
+      ? 1
+      : (health.valid && marketMultiplier > 0 ? record.sellAverage * marketMultiplier : null)
+
+    const override = resolveOverrideValue(normalizedOverrides, record.resourceId)
+    if (override > 0) {
+      return {
+        ...record,
+        chaosValue: override,
+        ...(marketChaosValue > 0 ? { marketChaosValue } : {}),
+        valid: true,
+        reason: '',
+        source: 'override'
+      }
+    }
+    if (record.resourceId === 'currency:chaos') return { ...record, sellAverage: 1, chaosValue: 1, marketChaosValue: 1, valid: true, reason: '', source: 'fixed-chaos' }
     let multiplier = 1
     if (record.currencyUnit === 'd') multiplier = divineInChaos
     if (record.currencyUnit === 'e') multiplier = exaltedInChaos
@@ -297,7 +410,7 @@ export function convertPricesToChaos(records, overrides = {}, now = Date.now()) 
       return { ...record, chaosValue: displayValue, valid: false, reason: health.reason, source: record.source || 'remote' }
     }
     if (!(multiplier > 0)) return { ...record, chaosValue: null, valid: false, reason: `缺少 ${record.currencyUnit} 基准通货混沌价`, source: 'remote' }
-    return { ...record, chaosValue: record.sellAverage * multiplier, valid: true, reason: '', warning: health.warning || '', source: record.source || (record.priceField === 'buy_avg' ? 'remote-buy-fallback' : 'remote') }
+    return { ...record, chaosValue: record.sellAverage * multiplier, ...(marketChaosValue > 0 ? { marketChaosValue } : {}), valid: true, reason: '', warning: health.warning || '', source: record.source || (record.priceField === 'buy_avg' ? 'remote-buy-fallback' : 'remote') }
   })
 }
 
@@ -341,7 +454,8 @@ export function buildPlanPricingContext(snapshot = {}) {
       rawPriceSources[record.resourceId] = String(record.source)
     }
   }
-  for (const [id, value] of Object.entries(snapshot?.overrides || {})) {
+  const normalizedOverrides = normalizePriceOverrides(snapshot?.overrides || {})
+  for (const [id, value] of Object.entries(normalizedOverrides)) {
     const num = Number(value)
     if (!(Number.isFinite(num) && num > 0)) continue
     rawPriceMap[id] = num
@@ -471,7 +585,8 @@ export class CraftingPriceService {
       }
     }
     try {
-      this.overrides = JSON.parse(await readFile(this.overrideFile, 'utf8'))
+      const rawOverrides = JSON.parse(await readFile(this.overrideFile, 'utf8'))
+      this.overrides = normalizePriceOverrides(rawOverrides)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.logger?.warn?.('[crafting/priceService] 读取本地价格覆盖配置失败，已回退为空覆盖:', error?.message || error)
@@ -605,13 +720,29 @@ export class CraftingPriceService {
     if (!/^[a-zA-Z0-9:_-]+$/.test(resourceId)) throw new Error('资源 ID 无效')
     const value = Number(chaosValue)
     if (!(value > 0)) throw new Error('覆盖价格必须大于 0')
-    this.overrides[resourceId] = value
+    const entry = getCraftingResourceById(resourceId)
+    const canonicalId = entry ? entry.resourceId : resourceId
+    if (entry) {
+      for (const legacyId of entry.legacyIds) {
+        delete this.overrides[legacyId]
+      }
+    }
+    this.overrides[canonicalId] = value
+    this.overrides = normalizePriceOverrides(this.overrides)
     await writeFile(this.overrideFile, JSON.stringify(this.overrides, null, 2))
     return this.getSnapshot()
   }
 
   async removeOverride(resourceId) {
     delete this.overrides[resourceId]
+    const entry = getCraftingResourceById(resourceId)
+    if (entry) {
+      delete this.overrides[entry.resourceId]
+      for (const legacyId of entry.legacyIds) {
+        delete this.overrides[legacyId]
+      }
+    }
+    this.overrides = normalizePriceOverrides(this.overrides)
     await writeFile(this.overrideFile, JSON.stringify(this.overrides, null, 2))
     return this.getSnapshot()
   }
@@ -630,8 +761,9 @@ export class CraftingPriceService {
     const serverId = this.serverMode()
     const targetLeague = this.resolveLeague(league) || (serverId === 'international' ? this.lastLeague : '')
     const isolated = forceIsolated || this.isIsolatedLeague(targetLeague)
+    const normalizedOverrides = normalizePriceOverrides(this.overrides)
     if (isolated) {
-      const overrideRecords = Object.entries(this.overrides)
+      const overrideRecords = Object.entries(normalizedOverrides)
         .filter(([, value]) => Number(value) > 0)
         .map(([resourceId, value]) => {
           const entry = getCraftingResourceById(resourceId)
@@ -652,11 +784,15 @@ export class CraftingPriceService {
         league: targetLeague,
         dcRate: this._resolveEffectiveDcRate([], true),
         records: overrideRecords,
-        overrides: { ...this.overrides },
+        overrides: { ...normalizedOverrides },
+        overrideAnomalies: [],
         warning: `当前赛季「${targetLeague || '非标准挑战区'}」不套用挑战赛季浮士德通货行情，仅使用本地手动覆盖价格。`
       }
     }
-    const convertedRecords = convertPricesToChaos(this.relevantRecords(), this.overrides, this.now())
+    const relevant = this.relevantRecords()
+    const nowTs = this.now()
+    const convertedRecords = convertPricesToChaos(relevant, normalizedOverrides, nowTs)
+    const overrideAnomalies = detectPriceOverrideAnomalies(relevant, normalizedOverrides, { now: nowTs })
     return {
       fetchedAt: this.fetchedAt,
       serverId,
@@ -664,7 +800,8 @@ export class CraftingPriceService {
       league: targetLeague,
       dcRate: this._resolveEffectiveDcRate(convertedRecords, false),
       records: convertedRecords,
-      overrides: { ...this.overrides },
+      overrides: { ...normalizedOverrides },
+      overrideAnomalies,
       warning: serverId === 'international'
         ? '国际服耗材价格来自 poe.ninja 当前赛季快照，仅供参考；底材成本单独计算。'
         : '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。'

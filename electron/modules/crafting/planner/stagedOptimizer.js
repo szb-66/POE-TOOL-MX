@@ -50,6 +50,7 @@ import {
 } from './displayLocalizer.js'
 import {
   formatRecombinatorFeeNote,
+  generateHybridFracturedRecombCandidates,
   generateRecombinatorStageCandidates
 } from './recombinatorPlanner.js'
 import {
@@ -3667,6 +3668,9 @@ function evaluateTwoSideStagedCombinations({
         const methodLabel = `古灵支配最优混合（${methodParts.join(' + ') || '古灵通货'}）`
         const pEff = Math.max(1e-4, Math.min(1, mdp.usesBlock ? mdp.slamHitProbBlocked : mdp.slamHitProbUnblocked))
 
+        const exactJunkProbOnGoal = (reqOpenSecondAfter === 1 && maxNonFracSec >= 2 && typeof mdp.solveTerminalJunkProbFrom === 'function')
+          ? mdp.solveTerminalJunkProbFrom(initDist)
+          : null
         const s2Stage = {
           valid: true,
           stageKind: 'second-side',
@@ -3675,7 +3679,9 @@ function evaluateTwoSideStagedCombinations({
           retryFromHitFullRes,
           retryFromHitOneJunkChaos,
           retryFromHitOneJunkRes,
-          avgExtraNaturalOnA: reqOpenSecondAfter === 1 && maxNonFracSec >= 2 ? (mdp.usesChaos ? 0.65 : 0.35) : 0,
+          avgExtraNaturalOnA: exactJunkProbOnGoal != null
+            ? exactJunkProbOnGoal
+            : (reqOpenSecondAfter === 1 && maxNonFracSec >= 2 ? (mdp.usesChaos ? 0.65 : 0.35) : 0),
           title: `第二侧（${secondLabel}）古灵支配马尔可夫最优推进`,
           methodLabel,
           actionSummary: `打 1 颗【${eldritchProt.domOrb.name}】建立${secondSide === 'prefix' ? '焚界者' : '灭界者'}支配（第一侧 100% 无损），按最优决策树执行：${mdp.usesBlock && mdp.blockCraft ? `空位先附魔【${mdp.blockCraft.text || mdp.blockCraft.name}】阻塞高权重杂词池再点【古灵崇高石】（单次命中率 ${(mdp.slamHitProbBlocked * 100).toFixed(2)}%）；` : ''}${mdp.usesChaos ? '出低阶同名词缀或满位则用【古灵混沌石】重置；' : ''}命中但缺收尾空位或有低阶冲突时用【古灵无效石】精准清理`,
@@ -5072,11 +5078,33 @@ function evaluateTwoSideStagedCombinations({
                   pBurnB = Math.min(0.35, effectiveExtraNat * (lowBurnW / natB.totalWeight))
                 }
               }
-              const pRound = pBonusB + Math.max(0, 1 - pBonusB - pBurnB) * probRes.probability
+              const pSlam = probRes.probability
+              const isTwoShotZeroJunk = bestUnbACombo.policy.stage2?.mode === 'eldritch-mdp'
+                && reqOpenSecondAfter === 0
+                && (maxSecSlots - secondSidePreSpecs.length) >= 3
+              let pRound
+              let slamsPer2a
+              if (isTwoShotZeroJunk) {
+                const pJunk = Math.max(0, Math.min(1, Number(bestUnbA.avgExtraNaturalOnA) || 0))
+                const pZero = 1 - pJunk
+                const pBonusGivenJunk = pJunk > 1e-6 ? Math.min(0.4, pBonusB / pJunk) : 0
+                const pBurnGivenJunk = pJunk > 1e-6 ? Math.min(0.35, pBurnB / pJunk) : 0
+                const pWinJunk = pBonusGivenJunk + Math.max(0, 1 - pBonusGivenJunk - pBurnGivenJunk) * pSlam
+                const slamsJunk = Math.max(0, 1 - pBonusGivenJunk - pBurnGivenJunk)
+                const pBurnOnSlam1 = pBurnGivenJunk
+                const pCanSecondSlam = Math.max(0, 1 - pSlam - pBurnOnSlam1)
+                const pWinZero = pSlam + pCanSecondSlam * pSlam
+                const slamsZero = 1 + pCanSecondSlam
+                pRound = pJunk * pWinJunk + pZero * pWinZero
+                slamsPer2a = pJunk * slamsJunk + pZero * slamsZero
+              } else {
+                pRound = pBonusB + Math.max(0, 1 - pBonusB - pBurnB) * pSlam
+                slamsPer2a = Math.max(0, 1 - pBonusB - pBurnB)
+              }
               const stepBCosts = [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }]
               let stepAMult = 1 / pRound
-              let stepBAttempts = Math.max(0, 1 - pBonusB - pBurnB) / pRound
-              let missedSlams = Math.max(0, (Math.max(0, 1 - pBonusB - pBurnB) * (1 - probRes.probability) + pBurnB) / pRound)
+              let stepBAttempts = slamsPer2a / pRound
+              let missedSlams = Math.max(0, (slamsPer2a - pRound + pBonusB) / pRound)
 
               // Rollback Unbrick Cost: when Unblocked-A leaves only 1 open slot and Slam misses, secondSide is FULL (3/3)!
               // ALL lock-requiring Step 2a modes (locked-harvest, locked-veiled-chaos, locked-veiled-exalt, locked-harvest-aug)
@@ -8512,6 +8540,52 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
           }
         }
 
+        // Topology 3: Pure 3-mod clean donor + Single-side Fractured base Hybrid Recombinator Stage 1!
+        if (
+          startRoute.variant.kind === 'fractured'
+          && startRoute.variant.fracturedTierId
+          && startRoute.preSatisfiedAreFractured
+          && firstSidePre.length === 0
+          && secondSidePre.length === 1
+          && firstSideRem.length === 3
+          && (
+            startRoute.acquisitionMode === 'self-fracture'
+            || ((startRoute.acquisitionMode === 'buy-fractured' || startRoute.acquisitionMode === 'locked') && Number(startRoute.baseCostChaos) > 0)
+          )
+        ) {
+          const hybridS1 = generateHybridFracturedRecombCandidates({
+            dataset,
+            base,
+            itemLevel,
+            variant: startRoute.variant,
+            startRoute,
+            firstSide,
+            targetSpecs: firstSideRem,
+            fracturedSpec: secondSidePre[0],
+            reqOpenFirst: finishOpenFirst,
+            reqOpenSecond: s1ReqOpenSecond,
+            priceMap,
+            baseCostOverrides: requestInput.baseCostOverrides || {},
+            displayOverrides: requestInput.displayOverrides || options.displayOverrides || null,
+            stageTitle: `第一侧（${firstSide === 'prefix' ? '前缀' : '后缀'}）纯净 3 词 + 破裂底混合重铸`,
+            stageKind: 'first-side',
+            stageCache,
+            topN: 1
+          })
+          for (const st of hybridS1) {
+            s1Chains.push({
+              id: st.id,
+              stages: [st],
+              expectedChaos: st.expectedChaos,
+              totalResources: st.totalResources,
+              hitSlotDist: st.hitSlotDist,
+              isExactCleanSide: Boolean(st.isExactCleanSide),
+              policy: st.policy,
+              recombinatorMode: null
+            })
+          }
+        }
+
         // Also include Same-Side Natural + Veiled Unveil Stage 1 chains!
         // (e.g. 2 natural prefixes + 1 veiled prefix = 3 full prefixes -> THEN Stage 2 Suffixes!)
         if (firstSideRem.some((s) => s.hasVeiledUnveil)) {
@@ -8683,9 +8757,11 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
 
   const selected = []
   const usedFamilies = new Set()
+  const normStageFamily = (st) => String(st?.methodLabel || '').replace(/[（(][^）)]*[）)]/g, '').trim().slice(0, 12)
   for (const p of deduped) {
     if (selected.length >= 5) break
-    const famKey = `${p.startingVariant?.acquisitionMode}:${p.stages[0]?.methodLabel?.slice(0, 12)}:${p.stages[1]?.methodLabel?.slice(0, 12)}`
+    const coreStages = (p.stages || []).filter((st) => st.stageKind !== 'finish' && st.stageKind !== 'eldritch')
+    const famKey = `${p.startingVariant?.acquisitionMode}:${normStageFamily(coreStages[0])}:${normStageFamily(coreStages[1])}:${normStageFamily(coreStages[2])}`
     if (!usedFamilies.has(famKey)) {
       usedFamilies.add(famKey)
       selected.push(p)

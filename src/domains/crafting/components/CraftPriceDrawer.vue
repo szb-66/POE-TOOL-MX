@@ -47,6 +47,51 @@
         :closable="false"
       />
 
+      <!-- Override Deviation Anomaly Guardrail (>5x or <0.2x vs live snapshot; hidden when clean) -->
+      <section v-if="overrideAnomalies.length > 0" class="anomaly-guardrail">
+        <div class="anomaly-header">
+          <div class="anomaly-title-wrap">
+            <span class="anomaly-badge">价格偏离提示</span>
+            <span class="anomaly-summary">
+              检测到 {{ overrideAnomalies.length }} 项手动覆盖价与最新行情偏离超过 5 倍，可能影响做装方案排序
+            </span>
+          </div>
+          <el-button
+            size="small"
+            type="warning"
+            plain
+            :loading="clearingAllAnomalies"
+            @click="clearAllAnomalousOverrides"
+          >
+            {{ overrideAnomalies.length > 1 ? '一键恢复全部行情价' : '一键恢复行情价' }}
+          </el-button>
+        </div>
+        <div class="anomaly-list">
+          <div
+            v-for="item in overrideAnomalies"
+            :key="item.resourceId"
+            class="anomaly-row"
+          >
+            <div class="anomaly-row-main">
+              <strong class="anomaly-item-name">{{ item.itemName }}</strong>
+              <span class="anomaly-ratio-pill">偏离 {{ item.factor }}×</span>
+              <span class="anomaly-detail">
+                覆盖 <b>{{ formatChaosDetail(item.overrideChaos) }}</b> vs 行情 <b>{{ formatChaosDetail(item.marketChaosValue) }}</b>
+                <template v-if="item.isLifeforce && item.direction === 'higher'">（命能按“单个”计价）</template>
+              </span>
+            </div>
+            <el-button
+              size="small"
+              text
+              type="warning"
+              @click="clearOverride(item.resourceId)"
+            >
+              恢复行情价
+            </el-button>
+          </div>
+        </div>
+      </section>
+
       <!-- Base Cost Overrides Section -->
       <section class="base-override-section">
         <div class="section-head">
@@ -221,12 +266,17 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="当前生效单价 (混沌石)" width="155" align="right">
+          <el-table-column label="当前生效单价 (混沌石)" width="175" align="right">
             <template #default="{ row }">
-              <span v-if="row.chaosValue > 0" class="price-num">
-                {{ formatChaosAmount(row.chaosValue) }}
-              </span>
-              <span v-else class="price-missing">缺失</span>
+              <div class="price-cell-stack">
+                <span v-if="row.chaosValue > 0" class="price-num">
+                  {{ formatChaosAmount(row.chaosValue) }}
+                </span>
+                <span v-else class="price-missing">缺失</span>
+                <small v-if="row.anomaly" class="anomaly-inline-hint">
+                  偏离 {{ row.anomaly.factor }}× · 行情 {{ formatChaosDetail(row.anomaly.marketChaosValue) }}
+                </small>
+              </div>
             </template>
           </el-table-column>
 
@@ -300,8 +350,25 @@ const isInternational = currentServer.id === 'international'
 const categoryFilter = ref('all')
 const searchKeyword = ref('')
 const draftInputs = reactive({})
+const clearingAllAnomalies = ref(false)
 
 const snapshot = computed(() => optimizerStore.priceSnapshot)
+const overrideAnomalies = computed(() => optimizerStore.overrideAnomalies || [])
+const anomalyById = computed(() => {
+  const map = new Map()
+  for (const item of overrideAnomalies.value) {
+    if (item?.resourceId) map.set(item.resourceId, item)
+  }
+  return map
+})
+
+function formatChaosDetail(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return '—'
+  if (n >= 10) return `${n.toFixed(1).replace(/\.0$/, '')} C`
+  if (n >= 1) return `${n.toFixed(2).replace(/\.?0+$/, '')} C`
+  return `${n.toFixed(4).replace(/\.?0+$/, '')} C`
+}
 
 const mergedRows = computed(() => {
   const byId = new Map()
@@ -313,8 +380,10 @@ const mergedRows = computed(() => {
       resourceId: rec.resourceId,
       itemName: rec.itemName || rec.resourceName || rec.resourceId,
       chaosValue: Number(overrides[rec.resourceId]) > 0 ? Number(overrides[rec.resourceId]) : (Number(rec.chaosValue) || 0),
+      marketChaosValue: Number(rec.marketChaosValue) > 0 ? Number(rec.marketChaosValue) : null,
       valid: Boolean(rec.valid || Number(overrides[rec.resourceId]) > 0),
       isOverridden: Number(overrides[rec.resourceId]) > 0,
+      anomaly: anomalyById.value.get(rec.resourceId) || null,
       category: resourceCategoryKey(rec.resourceId)
     })
   }
@@ -326,8 +395,10 @@ const mergedRows = computed(() => {
       resourceId: item.resourceId,
       itemName: item.resourceName || item.resourceId,
       chaosValue: ov > 0 ? ov : (Number(item.unitChaos) || 0),
+      marketChaosValue: null,
       valid: ov > 0 || Number(item.unitChaos) > 0,
       isOverridden: ov > 0,
+      anomaly: anomalyById.value.get(item.resourceId) || null,
       category: resourceCategoryKey(item.resourceId)
     })
   }
@@ -336,16 +407,19 @@ const mergedRows = computed(() => {
     if (!byId.has(resourceId)) {
       byId.set(resourceId, {
         resourceId,
-        itemName: resourceId,
+        itemName: anomalyById.value.get(resourceId)?.itemName || resourceId,
         chaosValue: Number(value) || 0,
+        marketChaosValue: anomalyById.value.get(resourceId)?.marketChaosValue || null,
         valid: Number(value) > 0,
         isOverridden: true,
+        anomaly: anomalyById.value.get(resourceId) || null,
         category: resourceCategoryKey(resourceId)
       })
     }
   }
 
   return [...byId.values()].sort((a, b) => {
+    if (Boolean(a.anomaly) !== Boolean(b.anomaly)) return a.anomaly ? -1 : 1
     if (a.isOverridden !== b.isOverridden) return a.isOverridden ? -1 : 1
     return a.itemName.localeCompare(b.itemName, 'zh-CN')
   })
@@ -404,6 +478,23 @@ async function clearOverride(resourceId) {
     ElMessage.success('已恢复默认实时行情')
   } catch (error) {
     ElMessage.error(error?.message || '移除覆盖失败')
+  }
+}
+
+async function clearAllAnomalousOverrides() {
+  const targets = overrideAnomalies.value.map((item) => item.resourceId).filter(Boolean)
+  if (!targets.length) return
+  clearingAllAnomalies.value = true
+  try {
+    for (const resourceId of targets) {
+      await optimizerStore.removeConsumablePriceOverride(resourceId)
+      delete draftInputs[resourceId]
+    }
+    ElMessage.success(`已将 ${targets.length} 项异常覆盖恢复为实时行情`)
+  } catch (error) {
+    ElMessage.error(error?.message || '批量恢复行情失败')
+  } finally {
+    clearingAllAnomalies.value = false
   }
 }
 </script>
@@ -513,6 +604,108 @@ async function clearOverride(resourceId) {
   display: grid;
   strong { font-size: 12.5px; color: var(--text-primary); }
   small { font-size: 10.5px; color: var(--text-secondary); font-family: var(--font-numeric); }
+}
+
+.price-cell-stack {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.anomaly-guardrail {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning, #e6a23c) 45%, var(--border-base));
+  background: color-mix(in srgb, var(--el-color-warning, #e6a23c) 8%, var(--surface-2));
+}
+
+.anomaly-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.anomaly-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.anomaly-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--el-color-warning-dark-2, #b88230);
+  background: color-mix(in srgb, var(--el-color-warning, #e6a23c) 18%, transparent);
+}
+
+.anomaly-summary {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.anomaly-list {
+  display: grid;
+  gap: 6px;
+}
+
+.anomaly-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-base);
+}
+
+.anomaly-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.anomaly-item-name {
+  color: var(--text-primary);
+}
+
+.anomaly-ratio-pill {
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-family: var(--font-numeric);
+  font-weight: 600;
+  color: var(--el-color-warning-dark-2, #b88230);
+  background: color-mix(in srgb, var(--el-color-warning, #e6a23c) 16%, transparent);
+}
+
+.anomaly-detail {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  b {
+    color: var(--text-primary);
+    font-family: var(--font-numeric);
+    font-weight: 600;
+  }
+}
+
+.anomaly-inline-hint {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--el-color-warning-dark-2, #b88230);
+  font-family: var(--font-numeric);
 }
 
 .price-num {

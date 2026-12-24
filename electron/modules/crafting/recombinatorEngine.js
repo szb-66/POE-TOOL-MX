@@ -531,6 +531,15 @@ function drawSlotCount(poolSize, maxSlots, rng) {
   return dist[dist.length - 1]?.[0] ?? 0
 }
 
+function cloneAffixShallow(af) {
+  if (!af || typeof af !== 'object') return af
+  return {
+    ...af,
+    ...(Array.isArray(af.valueRanges) ? { valueRanges: af.valueRanges.slice() } : {}),
+    ...(Array.isArray(af.rolledValues) ? { rolledValues: af.rolledValues.slice() } : {})
+  }
+}
+
 function cloneChosenItemShell(chosenItem, chosenVariant, prefixes, suffixes, itemA, itemB) {
   const bothMagic = itemA?.state?.rarity === 'magic' && itemB?.state?.rarity === 'magic'
   const hasFractured = [...prefixes, ...suffixes].some((a) => a.fractured)
@@ -540,14 +549,17 @@ function cloneChosenItemShell(chosenItem, chosenVariant, prefixes, suffixes, ite
 
   const baseState = chosenItem.state
   const nextState = {
-    ...structuredClone(baseState),
+    ...baseState,
+    ...(Array.isArray(baseState.implicits) ? { implicits: baseState.implicits.slice() } : {}),
+    ...(baseState.eldritchImplicits ? { eldritchImplicits: { ...baseState.eldritchImplicits } } : {}),
+    meta: { ...(baseState.meta || {}) },
     rarity,
     corrupted: false,
     mirrored: false,
     split: Boolean(baseState.split),
     influences: [...(chosenVariant.influences ?? [])],
-    prefixes: prefixes.map((af) => structuredClone(af)),
-    suffixes: suffixes.map((af) => structuredClone(af))
+    prefixes: prefixes.map(cloneAffixShallow),
+    suffixes: suffixes.map(cloneAffixShallow)
   }
   rebuildMetaState(nextState)
   return nextState
@@ -961,11 +973,21 @@ export function validatePredictableSelection(dataset, itemA, itemB, selectedKeys
   }
 }
 
+const REF_WEIGHT_CACHE = new WeakMap()
+
 /**
  * 计算底材该侧的平均词缀参考权重（用于可预测模式 sqrt(weight) 相对稀有度缩放）。
  */
 function referenceWeightForSide(dataset, base, itemLevel, variant, affixType) {
   if (!dataset || !base) return 800
+  let dsCache = REF_WEIGHT_CACHE.get(dataset)
+  if (!dsCache) {
+    dsCache = new Map()
+    REF_WEIGHT_CACHE.set(dataset, dsCache)
+  }
+  const cacheKey = `${base.id}:${itemLevel}:${variant?.kind || 'normal'}:${(variant?.influences || []).join(',')}:${affixType}`
+  if (dsCache.has(cacheKey)) return dsCache.get(cacheKey)
+
   const { modifiersByProfileId } = getDatasetIndex(dataset)
   const scoped = base.modifierProfileId ? (modifiersByProfileId.get(base.modifierProfileId) || []) : []
   const pool = scoped.length ? scoped : (dataset.modifiers || [])
@@ -982,9 +1004,9 @@ function referenceWeightForSide(dataset, base, itemLevel, variant, affixType) {
       }
     }
   }
-  if (!(count > 0)) return 800
-  const avg = sumW / count
-  return clamp(avg, 450, 1400)
+  const res = !(count > 0) ? 800 : clamp(sumW / count, 450, 1400)
+  dsCache.set(cacheKey, res)
+  return res
 }
 
 /**

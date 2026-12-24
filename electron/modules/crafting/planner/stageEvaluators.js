@@ -416,8 +416,13 @@ function scopedModifiersForBase(dataset, base) {
 
 const benchBlockRawCache = new WeakMap()
 
+const statEffectKeyCache = new Map()
+
 export function normalizeStatEffectKey(text) {
-  return String(text || '')
+  const raw = String(text || '')
+  const cached = statEffectKeyCache.get(raw)
+  if (cached !== undefined) return cached
+  const normalized = raw
     .replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1')
     .replace(/\r\n/g, '\n')
     .replace(/\([+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)/g, '#')
@@ -430,6 +435,8 @@ export function normalizeStatEffectKey(text) {
     .filter(Boolean)
     .join('\n')
     .toLowerCase()
+  if (statEffectKeyCache.size < 8192) statEffectKeyCache.set(raw, normalized)
+  return normalized
 }
 
 const DUAL_STAT_TEMPLATE_EXPANSIONS = Object.freeze({
