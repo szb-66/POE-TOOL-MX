@@ -103,9 +103,9 @@ _STACK_SIZE_RE = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
 _SQUARE_TAG_RE = re.compile(r"\[[^\[\]]*\]")
 _LEADING_PAREN_RE = re.compile(r"^[（(]([^（）()]*)[）)]\s*")
-_TRAILING_PAREN_RE = re.compile(r"\s*[（(]([^（）()]*)[）)]$")
+_TRAILING_PAREN_RE = re.compile(r"[（(]([^（）()]*)[）)]$")
 _LEADING_FULLWIDTH_TAG_RE = re.compile(r"^【[^【】]*】\s*")
-_TRAILING_FULLWIDTH_TAG_RE = re.compile(r"\s*【[^【】]*】$")
+_TRAILING_FULLWIDTH_TAG_RE = re.compile(r"【[^【】]*】$")
 _PRICE_UNIT_PATTERN = (
     r"(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|"
     r"alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|"
@@ -125,16 +125,37 @@ _PRICE_BODY_PATTERN = (
     + r")"
     + _PRICE_PER_UNIT_PATTERN
 )
+_PRICE_COMPARE_PATTERN = r"(?:<=|>=|＜＝|＞＝|[<>＜＞≤≥])"
+_TRAILING_PRICE_PREFIX_PATTERN = (
+    r"(?:[=＝≈~～]\s*(?:(?:约|約)\s*(?:"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*)?|"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*(?:(?:约|約)\s*)?)?|"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*(?:(?:约|約)\s*)?)"
+)
+_PAREN_PRICE_PREFIX_PATTERN = (
+    r"(?:[=＝≈~～]\s*(?:(?:约|約)\s*(?:"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*)?|"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*(?:(?:约|約)\s*)?)?|"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*(?:(?:约|約)\s*)?|(?:约|約)\s*(?:"
+    + _PRICE_COMPARE_PATTERN
+    + r"\s*)?)?"
+)
 _TRAILING_DELIMITED_PRICE_RE = re.compile(
-    r"\s*[=＝≈~～]\s*(?:约|約)?\s*" + _PRICE_BODY_PATTERN + r"$",
+    _TRAILING_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"$",
     re.IGNORECASE,
 )
 _LEADING_PRICE_PAREN_RE = re.compile(
-    r"^[（(]\s*(?:[=＝≈~～]|约|約)?\s*" + _PRICE_BODY_PATTERN + r"\s*[）)]\s*",
+    r"^[（(]\s*" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*[）)]\s*",
     re.IGNORECASE,
 )
 _TRAILING_PRICE_PAREN_RE = re.compile(
-    r"\s*[（(]\s*(?:[=＝≈~～]|约|約)?\s*" + _PRICE_BODY_PATTERN + r"\s*[）)]$",
+    r"[（(]\s*" + _PAREN_PRICE_PREFIX_PATTERN + _PRICE_BODY_PATTERN + r"\s*[）)]$",
     re.IGNORECASE,
 )
 _EXTRA_DECORATION_CHARS = frozenset("*※•·‧・")
@@ -1402,21 +1423,21 @@ def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decorati
     allow_fullwidth = bool(strip_fullwidth_brackets) and strip_fw_currency
     current = original
     for _ in range(8):
-        next_val = _SQUARE_TAG_RE.sub("", current) if strip_square else current
+        next_val = _SQUARE_TAG_RE.sub("", current).strip() if strip_square else current
         if strip_parens:
             lead_paren = _LEADING_PAREN_RE.match(next_val)
             if lead_paren and any(_is_decoration_symbol(ch, extra_chars, strip_pua) for ch in lead_paren.group(1)):
                 next_val = next_val[lead_paren.end():]
             trail_paren = _TRAILING_PAREN_RE.search(next_val)
             if trail_paren and any(_is_decoration_symbol(ch, extra_chars, strip_pua) for ch in trail_paren.group(1)):
-                next_val = next_val[:trail_paren.start()]
+                next_val = next_val[:trail_paren.start()].rstrip()
         if allow_fullwidth:
             next_val = _LEADING_FULLWIDTH_TAG_RE.sub("", next_val)
-            next_val = _TRAILING_FULLWIDTH_TAG_RE.sub("", next_val)
+            next_val = _TRAILING_FULLWIDTH_TAG_RE.sub("", next_val).rstrip()
         if strip_price:
             next_val = _LEADING_PRICE_PAREN_RE.sub("", next_val)
-            next_val = _TRAILING_PRICE_PAREN_RE.sub("", next_val)
-            next_val = _TRAILING_DELIMITED_PRICE_RE.sub("", next_val)
+            next_val = _TRAILING_PRICE_PAREN_RE.sub("", next_val).rstrip()
+            next_val = _TRAILING_DELIMITED_PRICE_RE.sub("", next_val).rstrip()
         for literal in leading_literals:
             if next_val.startswith(literal):
                 next_val = next_val[len(literal):].lstrip()

@@ -242,7 +242,35 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     ['重铸石=0.06C[T3]', true, '重铸石'],
     ['Divine Orb=150c', true, 'Divine Orb'],
     ['Orb of Scouring (0.06C)', true, 'Orb of Scouring'],
-    ['猎首【仿品】=20D', false, '猎首【仿品】']
+    ['猎首【仿品】=20D', false, '猎首【仿品】'],
+    // 价格比较符尾缀与括号变体（含工单 FB-20261222-84F7E96F 实测样本：知识卷轴=<1C）
+    ['知识卷轴=<1C', true, '知识卷轴'],
+    ['知识卷轴=<=1C', true, '知识卷轴'],
+    ['知识卷轴=≤1C', true, '知识卷轴'],
+    ['知识卷轴=＜1C', true, '知识卷轴'],
+    ['知识卷轴<1C', true, '知识卷轴'],
+    ['知识卷轴<=1C', true, '知识卷轴'],
+    ['知识卷轴≤1C', true, '知识卷轴'],
+    ['神圣石=>10D', true, '神圣石'],
+    ['神圣石=>=10D', true, '神圣石'],
+    ['神圣石=≥10D', true, '神圣石'],
+    ['神圣石>10D', true, '神圣石'],
+    ['神圣石>=10D', true, '神圣石'],
+    ['知识卷轴(<1C)', true, '知识卷轴'],
+    ['知识卷轴（≤1C）', true, '知识卷轴'],
+    ['(<1C)知识卷轴', true, '知识卷轴'],
+    ['知识卷轴(=<1C)', true, '知识卷轴'],
+    ['知识卷轴(<=1C)', true, '知识卷轴'],
+    ['知识卷轴=约<1C', true, '知识卷轴'],
+    ['知识卷轴=<约1C', true, '知识卷轴'],
+    ['知识卷轴≈<1C', true, '知识卷轴'],
+    ['知识卷轴~<1C', true, '知识卷轴'],
+    ['知识卷轴 = < 1C', true, '知识卷轴'],
+    ['知识卷轴=<0.5C/个', true, '知识卷轴'],
+    ['★知识卷轴=<1C★', true, '知识卷轴'],
+    ['【T4】知识卷轴=<1C', true, '知识卷轴'],
+    ['Scroll of Wisdom=<1c', true, 'Scroll of Wisdom'],
+    ['猎首【仿品】=<20D', false, '猎首【仿品】']
   ]
 
   const preserveCases = [
@@ -251,12 +279,20 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     ['地图(16阶)', false, '地图(16阶)'],
     ['地图（16阶）', false, '地图（16阶）'],
     ['Map (Tier 16)', false, 'Map (Tier 16)'],
+    ['地图<16阶', false, '地图<16阶'],
+    ['地图=16阶', false, '地图=16阶'],
     ['猎首【仿品】', false, '猎首【仿品】'],
     ['【双眼】异味格林', false, '【双眼】异味格林'],
     ['点金石碎片=0.01C', true, '点金石碎片'],
+    ['点金石碎片=<1C', true, '点金石碎片'],
     ['加密混沌石=5C', true, '加密混沌石'],
+    ['加密混沌石=<5C', true, '加密混沌石'],
     ['混沌石碎片(0.05C)', true, '混沌石碎片'],
-    ['=0.06C', true, '=0.06C']
+    ['混沌石碎片(<1C)', true, '混沌石碎片'],
+    ['=0.06C', true, '=0.06C'],
+    ['=<1C', true, '=<1C'],
+    ['<1C', true, '<1C'],
+    ['(<1C)', true, '(<1C)']
   ]
 
   const allCases = [...positiveCases, ...preserveCases]
@@ -380,4 +416,131 @@ print(json.dumps({
   assert.deepEqual(pyResult.faustus_dropdown, ['chaos', 'divine'])
   assert.equal(pyResult.bag_scour_name, '重铸石')
   assert.equal(pyResult.bag_replica_name, '猎首【仿品】')
+})
+
+test('价格比较符尾缀（如知识卷轴=<1C）在通货校验、纯价格括号模式与防 ReDoS 边界上双端一致', () => {
+  const wisdomClipboard = `物品类别: 可堆叠通货
+稀 有 度: 通货
+知识卷轴=<1C
+--------
+堆叠数量: 40 / 40`
+
+  const wisdomIdentity = evaluateCurrencyIdentity(wisdomClipboard, {
+    currency: 'wisdom',
+    expectedNames: ['知识卷轴', 'Scroll of Wisdom']
+  })
+  assert.equal(wisdomIdentity.matched, true)
+  assert.equal(wisdomIdentity.rawName, '知识卷轴=<1C')
+  assert.equal(wisdomIdentity.normalizedName, '知识卷轴')
+  assert.equal(wisdomIdentity.stackSize, 40)
+
+  // 防误匹配红线：碎片与加密通货即便带 =< 价格后缀也绝不能误判为主通货
+  assert.equal(
+    evaluateCurrencyIdentity(wisdomClipboard.replace('知识卷轴=<1C', '点金石碎片=<1C'), {
+      currency: 'alchemy',
+      expectedNames: ['点金石', 'Orb of Alchemy']
+    }).matched,
+    false
+  )
+  assert.equal(
+    evaluateCurrencyIdentity(wisdomClipboard.replace('知识卷轴=<1C', '加密混沌石=<5C'), {
+      currency: 'chaos',
+      expectedNames: ['混沌石', 'Chaos Orb']
+    }).matched,
+    false
+  )
+
+  const parsedWisdom = parseItemInfo(wisdomClipboard)
+  assert.equal(parsedWisdom.name, '知识卷轴')
+  assert.equal(createPriceCheckModel(parsedWisdom, cnCatalog).identity.type, '知识卷轴')
+
+  const dictionary = createLocalizationDictionary([
+    makeBaseEntry('Scroll of Wisdom', '知识卷轴')
+  ])
+  const restoredWisdom = dictionary.resolve(wisdomClipboard, { catalog: intlCatalog })
+  assert.equal(parseItemInfo(restoredWisdom.text).name, 'Scroll of Wisdom')
+
+  // 关闭 stripDecoratedParens，独立验证价格括号正则对比较符前缀的清洗能力
+  const parenOnlyCases = [
+    ['知识卷轴(<1C)', '知识卷轴'],
+    ['知识卷轴（≤1C）', '知识卷轴'],
+    ['(<1C)知识卷轴', '知识卷轴'],
+    ['知识卷轴(=<1C)', '知识卷轴'],
+    ['知识卷轴(<=1C)', '知识卷轴'],
+    ['知识卷轴(约<1C)', '知识卷轴'],
+    ['知识卷轴(≈<1C)', '知识卷轴']
+  ]
+  const parenOnlyRules = { stripDecoratedParens: false, stripPriceAnnotations: true }
+  for (const [input, expected] of parenOnlyCases) {
+    assert.equal(
+      stripItemNameDecorations(input, { stripFullwidthBrackets: true, rules: parenOnlyRules }),
+      expected,
+      `JS 纯价格括号正则清洗失败: ${input}`
+    )
+  }
+
+  // ReDoS 病态长空格输入防护（严格线性时间）
+  const spaces = ' '.repeat(50000)
+  const pathologicalInputs = [
+    `知识卷轴=${spaces}X`,
+    `知识卷轴=<${spaces}X`,
+    `知识卷轴<${spaces}X`,
+    `知识卷轴(${spaces}X)`,
+    `(${spaces}X)知识卷轴`
+  ]
+  const jsStart = performance.now()
+  for (const sample of pathologicalInputs) {
+    assert.equal(stripItemNameDecorations(sample, { stripFullwidthBrackets: true }), sample)
+  }
+  const jsElapsedMs = performance.now() - jsStart
+  assert.ok(jsElapsedMs < 200, `JS 清洗病态输入耗时过长（疑似回溯退化）: ${jsElapsedMs.toFixed(1)}ms`)
+
+  const pyOut = execFileSync(pythonExe, ['-c', `import importlib.util, json, sys, time
+sys.dont_write_bytecode = True
+payload = json.load(sys.stdin)
+spec = importlib.util.spec_from_file_location('poe_runtime_common', payload['commonPyPath'])
+common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(common)
+
+expected = {'wisdom': ['Scroll of Wisdom', '知识卷轴'], 'alchemy': ['Orb of Alchemy', '点金石'], 'chaos': ['Chaos Orb', '混沌石']}
+wisdom_local = common.evaluate_currency_identity_local(payload['wisdomClipboard'], 'wisdom', currency_expected_names=expected)
+shard_reject = common.currency_identity_matches('alchemy', '点金石碎片=<1C', expected)
+veiled_reject = common.currency_identity_matches('chaos', '加密混沌石=<5C', expected)
+paren_rules = {'stripDecoratedParens': False, 'stripPriceAnnotations': True}
+paren_cleaned = [
+    common.normalized_copied_item_name(text, strip_fullwidth_brackets=True, decoration_rules=paren_rules)
+    for text in payload['parenInputs']
+]
+t0 = time.perf_counter()
+path_out = [
+    common.normalized_copied_item_name(text, strip_fullwidth_brackets=True)
+    for text in payload['pathologicalInputs']
+]
+py_elapsed_ms = (time.perf_counter() - t0) * 1000.0
+print(json.dumps({
+    'wisdom_local': wisdom_local,
+    'shard_reject': shard_reject,
+    'veiled_reject': veiled_reject,
+    'paren_cleaned': paren_cleaned,
+    'path_ok': path_out == payload['pathologicalInputs'],
+    'py_elapsed_ms': py_elapsed_ms,
+}, ensure_ascii=False))`], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    input: JSON.stringify({
+      commonPyPath,
+      wisdomClipboard,
+      parenInputs: parenOnlyCases.map(([text]) => text),
+      pathologicalInputs
+    })
+  })
+  const pyResult = JSON.parse(pyOut.trim())
+  assert.equal(pyResult.wisdom_local.matched, true)
+  assert.equal(pyResult.wisdom_local.normalizedName, '知识卷轴')
+  assert.equal(pyResult.wisdom_local.stackSize, 40)
+  assert.equal(pyResult.shard_reject, false)
+  assert.equal(pyResult.veiled_reject, false)
+  assert.deepEqual(pyResult.paren_cleaned, parenOnlyCases.map(([, expected]) => expected))
+  assert.equal(pyResult.path_ok, true)
+  assert.ok(pyResult.py_elapsed_ms < 200, `Python 清洗病态输入耗时过长（疑似回溯退化）: ${pyResult.py_elapsed_ms.toFixed(1)}ms`)
 })
