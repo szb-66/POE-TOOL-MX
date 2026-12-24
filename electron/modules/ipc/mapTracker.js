@@ -93,6 +93,7 @@ export function registerMapTrackerHandlers(service, { getMainWindow = () => null
     const requested = session.move(event.sender.id, point)
     if (!requested) return
     const workArea = screen.getDisplayNearestPoint(requested).workArea
-    win.setBounds(getFixedOverlayDragBounds(requested, workArea, MAP_TRACKER_OVERLAY_SIZE), false)
+    const overlaySize = overlay.getOverlaySize?.() || MAP_TRACKER_OVERLAY_SIZE
+    win.setBounds(getFixedOverlayDragBounds(requested, workArea, overlaySize), false)
   })
 }

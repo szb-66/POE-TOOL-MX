@@ -521,7 +521,7 @@ export const useStoryStore = defineStore('story', () => {
     }
     const result = await electronApi.storyOverlay.open(
       JSON.parse(JSON.stringify(snapshot.value)),
-      { width, opacity }
+      { width, opacity, fontScale: settings.getOverlayFontScaleFactor('story') }
     )
     overlayVisible.value = result?.success !== false
     if (overlayVisible.value) recordFeatureUsage('story_guide', { throttleMs: 30_000 })

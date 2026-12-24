@@ -54,7 +54,8 @@ export function registerIpcHandlers(dependencies) {
     exitDiagnostics,
     python,
     gameWindowTitles,
-    server: dependencies.server
+    server: dependencies.server,
+    mapTrackerOverlay
   })
   if (loadingFeedback) registerLoadingFeedbackHandlers(loadingFeedback, getMainWindow)
   registerPythonHandlers(python, window, fileWatcher, {

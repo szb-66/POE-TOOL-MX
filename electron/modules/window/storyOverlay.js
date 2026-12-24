@@ -19,6 +19,7 @@ import {
   storyOverlayBoundsEqual
 } from './storyGrip.js'
 import { STORY_TIMER_ONLY_WIDTH, getStoryOverlayRequestedWidth } from './storyOverlayWidth.js'
+import { clampOverlayFontScaleFactor, resolveStoryTimerOnlyWidth } from '../../../shared/overlayFontScale.js'
 import {
   OverlayDragPassthroughController,
   STORY_OVERLAY_DRAG_HIT_TOP,
@@ -40,6 +41,7 @@ export function createStoryOverlayController({
   let storyOverlayLayout = null
   let storyOverlayDividerRatio = DEFAULT_STORY_DIVIDER_RATIO
   let storyOverlayOpacity = 100
+  let storyOverlayFontScale = 1
 
   const storyOverlayDragPassthrough = new OverlayDragPassthroughController({
     getWindow: () => storyOverlayWindow,
@@ -111,9 +113,10 @@ export function createStoryOverlayController({
     if (requestedWidth != null) {
       storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(requestedWidth) || 460)))
     }
-    const maxWidth = Math.max(STORY_TIMER_ONLY_WIDTH, display.workArea.width)
-    const desiredWidth = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth)
-    const nextWidth = Math.max(STORY_TIMER_ONLY_WIDTH, Math.min(maxWidth, desiredWidth))
+    const minTimerOnlyWidth = resolveStoryTimerOnlyWidth(storyOverlayFontScale)
+    const maxWidth = Math.max(minTimerOnlyWidth, display.workArea.width)
+    const desiredWidth = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth, storyOverlayFontScale)
+    const nextWidth = Math.max(minTimerOnlyWidth, Math.min(maxWidth, desiredWidth))
     storyOverlaySize = { width: nextWidth, height: nextHeight }
     const maxX = display.workArea.x + display.workArea.width - nextWidth
     const nextX = Math.max(display.workArea.x, Math.min(maxX, bounds.x))
@@ -124,9 +127,22 @@ export function createStoryOverlayController({
     return true
   }
 
+  function setStoryOverlayFontScale(factor) {
+    const next = clampOverlayFontScaleFactor(factor)
+    if (next === storyOverlayFontScale) return true
+    storyOverlayFontScale = next
+    if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
+      resizeStoryOverlay({})
+    }
+    return true
+  }
+
   function createStoryOverlayWindow(initialSnapshot = null, options = {}) {
     const configuredWidth = typeof options === 'object' ? options?.width : options
     const requestedOpacity = typeof options === 'object' ? options?.opacity : storyOverlayOpacity
+    if (typeof options === 'object' && options?.fontScale != null) {
+      storyOverlayFontScale = clampOverlayFontScaleFactor(options.fontScale)
+    }
     if (requestedOpacity != null) {
       const number = Number(requestedOpacity)
       storyOverlayOpacity = Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 100
@@ -150,7 +166,7 @@ export function createStoryOverlayController({
       return storyOverlayWindow
     }
 
-    const width = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth)
+    const width = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth, storyOverlayFontScale)
     const height = 220
     storyOverlaySize = { width, height }
     storyOverlayWindow = new BrowserWindow(createOverlayWindowOptions({
@@ -295,6 +311,7 @@ export function createStoryOverlayController({
     moveStoryOverlayDividerTo,
     moveStoryOverlayTo,
     setStoryOverlayOpacity,
+    setStoryOverlayFontScale,
     updateStoryOverlayLayout,
     updateStoryOverlay,
     getStoryOverlaySnapshot,

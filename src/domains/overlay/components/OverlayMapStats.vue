@@ -70,9 +70,11 @@ defineEmits(['confirm', 'close'])
 <style lang="less" scoped>
 .overlay-content {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
-  gap: var(--overlay-space-3);
-  padding-bottom: 38px;
+  gap: var(--overlay-space-2);
+  padding-bottom: calc(var(--overlay-log-collapsed-height, 30px) + 8px);
 }
 
 .item-header {
@@ -87,21 +89,26 @@ defineEmits(['confirm', 'close'])
 
 .map-stats-container {
   display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 0;
+  gap: 6px;
+  padding: 6px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .stat-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   padding: 4px 0;
   border-bottom: 1px solid var(--border-lighter);
 
   .stat-label {
     color: var(--text-primary);
-    font-size: 13px;
+    font-size: var(--overlay-font-size-md);
   }
 
   .stat-value {
@@ -109,7 +116,7 @@ defineEmits(['confirm', 'close'])
     font-family: var(--font-numeric);
     font-variant-numeric: tabular-nums;
     font-weight: 700;
-    font-size: 14px;
+    font-size: var(--overlay-font-size-lg);
   }
 }
 
@@ -121,7 +128,7 @@ defineEmits(['confirm', 'close'])
   .stat-section-title {
     color: var(--text-primary);
     font-weight: 700;
-    font-size: 13px;
+    font-size: var(--overlay-font-size-md);
     margin-bottom: 6px;
   }
 
@@ -130,7 +137,7 @@ defineEmits(['confirm', 'close'])
     justify-content: space-between;
     align-items: center;
     padding: 3px 0;
-    font-size: 12px;
+    font-size: var(--overlay-font-size);
 
     .affix-name {
       color: var(--text-regular);
@@ -189,7 +196,7 @@ defineEmits(['confirm', 'close'])
   background: var(--overlay-kbd-bg);
   color: var(--text-primary);
   font-family: var(--font-numeric);
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   font-weight: 700;
   line-height: 1.45;
 }

@@ -71,6 +71,12 @@ html:is(.app-dark-theme, .app-light-theme) {
     --el-radio-button-checked-text-color: var(--brand-on-color);
     --el-radio-button-checked-bg-color: var(--brand-color);
     --el-radio-button-checked-border-color: var(--brand-color);
+
+    &.is-active .el-radio-button__inner {
+      color: var(--brand-on-color);
+      background-color: var(--brand-color);
+      border-color: var(--brand-color);
+    }
   }
   .el-segmented {
     --el-segmented-color: var(--text-regular);

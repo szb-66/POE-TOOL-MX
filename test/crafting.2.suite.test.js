@@ -478,8 +478,8 @@ test('操作日志默认收起且按需展开，新会话和重置会恢复收�
   assert.match(content, /:expanded="operationLogExpanded"/)
   assert.match(content, /v-if="expanded"[\s\S]*class="operation-log-list"/)
   assert.match(content, /expanded \? '收起' : '展开'/)
-  assert.match(content, /\.overlay-content \{[\s\S]*padding-bottom: 38px/)
-  assert.match(content, /\.operation-log-expanded \.overlay-content \{[\s\S]*padding-bottom: 170px/)
+  assert.match(content, /\.overlay-content \{[\s\S]*padding-bottom: calc\(var\(--overlay-log-collapsed-height, 30px\) \+ 8px\)/)
+  assert.match(content, /\.operation-log-expanded \.overlay-content \{[\s\S]*padding-bottom: calc\(var\(--overlay-log-expanded-height, 156px\) \+ 14px\)/)
 })
 
 test('装备与地图脚本会产生同一会话下的操作日志事件', async () => {
@@ -548,6 +548,8 @@ async function harness(t) {
   const state = scope.run(() => vm.runInNewContext(`${body}\n;({isCompleted,isStopped,batchProgress,canRetry,canRescan,canRelocate,canResumeBatch,handleBatchResume})`, {
     computed, ref, watch, onMounted: callback => { mounted = callback }, onBeforeUnmount: () => {},
     electronApi: api, useSettingsStore: () => ({ overlaySettings: {} }), usePresetStore: () => ({}),
+    useOverlayFontScale: () => ({ scaleFactor: ref(1), scalePercent: ref(100) }),
+    resolveCraftingOverlayLogHeights: () => ({ collapsed: 30, expanded: 156 }),
     normalizeCurrencyUsage: value => value, isCorrectableConfigurationFailure: (detail) => Boolean(detail?.configurationIssueId),
     ...operationLog,
     ..._m4_overlayRetryState,
@@ -907,7 +909,7 @@ test('制作悬浮窗缺少显示器信息时使用安全默认工作区', () =>
 
 test('制作悬浮窗创建时恢复位置、移动后防抖保存并在关闭前刷新', () => {
   const manager = source('../electron/modules/window/craftingOverlay.js')
-  assert.match(manager, /getCraftingOverlayBounds\(\s*loadWindowState\(\)\.craftingOverlayBounds,\s*displays,\s*CRAFTING_OVERLAY_SIZE\s*\)/)
+  assert.match(manager, /getCraftingOverlayBounds\(\s*loadWindowState\(\)\.craftingOverlayBounds,\s*displays,\s*getCurrentCraftingOverlaySize\(\)\s*\)/)
   assert.match(manager, /craftingWindow\.on\('move',[\s\S]*setTimeout\(savePosition, 250\)/)
   assert.match(manager, /craftingWindow\.on\('close', savePosition\)/)
   assert.match(manager, /saveWindowState\(\{ craftingOverlayBounds: \{ x, y \} \}\)/)

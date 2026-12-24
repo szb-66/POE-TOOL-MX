@@ -252,6 +252,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('update-overlay-settings', listener)
     return () => ipcRenderer.removeListener('update-overlay-settings', listener)
   },
+  getOverlayFontScale: () => ipcRenderer.invoke('overlay-font-scale:get'),
+  updateOverlayFontScale: (payload) => ipcRenderer.invoke('overlay-font-scale:update', payload),
+  onOverlayFontScaleChanged: (callback) => {
+    const listener = (_event, config) => callback(config)
+    ipcRenderer.on('overlay-font-scale:changed', listener)
+    return () => ipcRenderer.removeListener('overlay-font-scale:changed', listener)
+  },
   onScriptStopped: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('script-stopped', listener)

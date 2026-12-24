@@ -6,6 +6,41 @@
         <h3 class="section-title">覆盖层设置</h3>
       </div>
       <el-card class="section-card">
+        <div class="font-scale-block">
+          <div class="font-scale-row">
+            <span class="font-scale-label">悬浮窗字号</span>
+            <el-radio-group
+              size="small"
+              :model-value="settingsStore.overlayFontScale"
+              @change="settingsStore.updateOverlayFontScale"
+            >
+              <el-radio-button
+                v-for="preset in OVERLAY_FONT_SCALE_PRESETS"
+                :key="preset.value"
+                :value="preset.value"
+              >{{ preset.label }} {{ preset.shortLabel }}</el-radio-button>
+            </el-radio-group>
+          </div>
+          <div class="font-scale-overrides">
+            <label v-for="target in OVERLAY_FONT_SCALE_TARGET_META" :key="target.key" class="font-scale-override-item">
+              <span>{{ target.label }}</span>
+              <el-select
+                size="small"
+                :model-value="overrideSelectValue(target.key)"
+                @change="handleOverrideChange(target.key, $event)"
+              >
+                <el-option :label="`跟随全局 (${settingsStore.overlayFontScale}%)`" value="global" />
+                <el-option
+                  v-for="preset in OVERLAY_FONT_SCALE_PRESETS"
+                  :key="preset.value"
+                  :label="`${preset.label} (${preset.shortLabel})`"
+                  :value="preset.value"
+                />
+              </el-select>
+            </label>
+          </div>
+        </div>
+
         <el-row class="app-grid" :gutter="16">
           <el-col :span="12">
             <el-form :model="effectiveOverlaySettings" label-width="120px" label-position="left">
@@ -100,10 +135,10 @@
             <!-- 预览区域 -->
             <div class="preview-container">
               <div class="preview-label">
-                效果预览
+                效果预览（{{ craftingFontScalePercent }}%）
                 <el-button link type="primary" size="small" @click="refreshPreview">刷新物品</el-button>
               </div>
-              <div class="preview-box business-overlay-theme">
+              <div class="preview-box business-overlay-theme" :style="craftingPreviewStyle">
                 <OverlayContent
                   :item-info="previewItem"
                   :settings="effectiveOverlaySettings"
@@ -120,13 +155,13 @@
       <template #header>
         <div class="price-check-preview-header">
           <div>
-            <strong>查价弹窗预览</strong>
-            <small>用于排查布局、主题和筛选交互；不展示真实挂单结果，修改不会保存或影响真实查价器。</small>
+            <strong>查价弹窗预览（{{ priceCheckFontScalePercent }}%）</strong>
+            <small>用于排查布局、主题、字号和筛选交互；修改不会保存或影响真实查价器。</small>
           </div>
           <el-button size="small" @click="resetPriceCheckPreview">重置预览</el-button>
         </div>
       </template>
-      <div class="price-check-preview-shell business-overlay-theme">
+      <div class="price-check-preview-shell business-overlay-theme" :style="priceCheckPreviewStyle">
         <PriceCheckOverlayView
           :key="priceCheckPreviewKey"
           preview-mode
@@ -148,6 +183,12 @@ import { generateRandomItem } from '@/utils/mockItem'
 import { useSettingsStore } from '../settingsStore'
 import { electronApi } from '@/api/electron'
 import { OVERLAY_BACKGROUND_MODES, resolveOverlayBackgroundDrop } from '../../../../shared/overlayBackground.js'
+import {
+  OVERLAY_FONT_SCALE_PRESETS,
+  OVERLAY_FONT_SCALE_TARGET_META,
+  resolveCraftingOverlayLogHeights,
+  resolveCraftingOverlaySize
+} from '../../../../shared/overlayFontScale.js'
 
 const settingsStore = useSettingsStore()
 const pendingCustomMode = ref(false)
@@ -165,6 +206,37 @@ const effectiveOverlaySettings = computed(() => ({
   ...settingsStore.overlaySettings,
   backgroundMode: effectiveBackgroundMode.value
 }))
+
+const craftingFontScalePercent = computed(() => settingsStore.getOverlayFontScale('crafting'))
+const craftingFontScaleFactor = computed(() => settingsStore.getOverlayFontScaleFactor('crafting'))
+const priceCheckFontScalePercent = computed(() => settingsStore.getOverlayFontScale('priceCheck'))
+const priceCheckFontScaleFactor = computed(() => settingsStore.getOverlayFontScaleFactor('priceCheck'))
+
+const craftingPreviewStyle = computed(() => {
+  const factor = craftingFontScaleFactor.value
+  const size = resolveCraftingOverlaySize(factor)
+  const logHeights = resolveCraftingOverlayLogHeights(factor)
+  return {
+    '--overlay-font-scale': String(factor),
+    '--overlay-log-collapsed-height': `${logHeights.collapsed}px`,
+    '--overlay-log-expanded-height': `${logHeights.expanded}px`,
+    width: `min(100%, ${size.width}px)`,
+    height: `${size.height}px`
+  }
+})
+
+const priceCheckPreviewStyle = computed(() => ({
+  '--overlay-font-scale': String(priceCheckFontScaleFactor.value)
+}))
+
+function overrideSelectValue(target) {
+  const value = settingsStore.overlayFontScaleOverrides?.[target]
+  return value == null ? 'global' : value
+}
+
+function handleOverrideChange(target, value) {
+  settingsStore.updateOverlayFontScaleOverride(target, value === 'global' ? null : value)
+}
 
 function preventBackgroundFileNavigation(event) {
   if (Array.from(event.dataTransfer?.types || []).includes('Files')) event.preventDefault()
@@ -321,6 +393,54 @@ defineExpose({ resetPendingState })
 </script>
 
 <style scoped lang="less">
+.font-scale-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-base);
+}
+
+.font-scale-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.font-scale-label {
+  width: 108px;
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--text-regular);
+}
+
+.font-scale-overrides {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.font-scale-override-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+
+  :deep(.el-select) {
+    width: 100%;
+  }
+}
+
+@media (max-width: 960px) {
+  .font-scale-overrides {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .background-drop-zone {
   width: 100%;
   min-height: 116px;

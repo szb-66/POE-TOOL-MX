@@ -110,6 +110,7 @@ export function useOverlayInteractiveSync({
   onMounted(() => {
     doc?.addEventListener?.('visibilitychange', syncBackgroundVideoPlayback)
     win?.addEventListener?.('pagehide', handlePageHide)
+    win?.addEventListener?.('resize', scheduleInteractiveHitSync)
     scheduleInteractiveHitSync()
   })
 
@@ -118,6 +119,7 @@ export function useOverlayInteractiveSync({
     pendingSyncToken += 1
     doc?.removeEventListener?.('visibilitychange', syncBackgroundVideoPlayback)
     win?.removeEventListener?.('pagehide', handlePageHide)
+    win?.removeEventListener?.('resize', scheduleInteractiveHitSync)
     pauseBackgroundVideo()
   })
 

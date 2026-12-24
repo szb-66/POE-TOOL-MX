@@ -580,6 +580,9 @@ test('MapTrackerOverlayManager.update() 仅在窗口未显示时调用 showInact
     OverlayDragSession: class {
       constructor() { this.active = false }
     },
+    getFixedOverlayDragBounds: (point, _area, size) => ({ x: point.x, y: point.y, ...size }),
+    clampOverlayFontScaleFactor: (factor) => Number.isFinite(Number(factor)) ? Math.max(0.9, Math.min(1.5, Number(factor))) : 1,
+    resolveMapTrackerOverlaySize: () => ({ width: 240, height: 88 }),
     isPointInCenteredOverlayDragHandle: () => false,
     WINDOW_TITLES,
     createOverlayWindowOptions,

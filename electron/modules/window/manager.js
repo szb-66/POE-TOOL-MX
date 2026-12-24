@@ -132,6 +132,7 @@ export const {
   disarmOverlayOutsideClickClose,
   getOverlayWindow,
   setCraftingOverlayDragging,
+  setCraftingOverlayFontScale,
   moveCraftingOverlayTo
 } = craftingOverlay
 
@@ -151,6 +152,7 @@ export const {
   moveStoryOverlayDividerTo,
   moveStoryOverlayTo,
   setStoryOverlayOpacity,
+  setStoryOverlayFontScale,
   updateStoryOverlayLayout,
   updateStoryOverlay,
   getStoryOverlaySnapshot,

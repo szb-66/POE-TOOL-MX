@@ -2,19 +2,32 @@ import { BrowserWindow, screen } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultMapTrackerOverlayBounds, shouldShowMapTrackerOverlay } from './overlayPolicy.js'
-import { OverlayDragPassthroughController, OverlayDragSession, isPointInCenteredOverlayDragHandle } from '../window/overlayDrag.js'
+import { OverlayDragPassthroughController, OverlayDragSession, getFixedOverlayDragBounds, isPointInCenteredOverlayDragHandle } from '../window/overlayDrag.js'
 import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
+import { clampOverlayFontScaleFactor, resolveMapTrackerOverlaySize } from '../../../shared/overlayFontScale.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-// 固定尺寸常量：拖动钳制必须用它而非 getBounds()，否则 Windows DPI 往返漂移会让窗口越拖越大
+// 固定尺寸常量：拖动钳制必须使用确定性目标尺寸而非 getBounds()，否则 Windows DPI 往返漂移会让窗口越拖越大
 export const MAP_TRACKER_OVERLAY_SIZE = Object.freeze({ width: 240, height: 88 })
-const SIZE = MAP_TRACKER_OVERLAY_SIZE
 
 export class MapTrackerOverlayManager {
-  constructor({ service } = {}) { this.service = service; this.window = null; this.snapshot = null; this.loaded = false; this.dragSession = new OverlayDragSession(); this.unsubscribe = service.onSnapshot((value) => this.update(value)) }
-  defaultBounds() { return defaultMapTrackerOverlayBounds(screen.getPrimaryDisplay().workArea, SIZE) }
+  constructor({ service } = {}) { this.service = service; this.window = null; this.snapshot = null; this.loaded = false; this.fontScaleFactor = 1; this.dragSession = new OverlayDragSession(); this.unsubscribe = service.onSnapshot((value) => this.update(value)) }
+  getOverlaySize() { return resolveMapTrackerOverlaySize(this.fontScaleFactor) }
+  defaultBounds() { return defaultMapTrackerOverlayBounds(screen.getPrimaryDisplay().workArea, this.getOverlaySize()) }
   getWindow() { return this.window && !this.window.isDestroyed() ? this.window : null }
   setDragging(dragging) { this.dragPassthrough?.setDragging(dragging) }
+  setFontScale(factor) {
+    const next = clampOverlayFontScaleFactor(factor)
+    if (next === this.fontScaleFactor) return true
+    this.fontScaleFactor = next
+    if (this.window && !this.window.isDestroyed()) {
+      const bounds = this.window.getBounds()
+      const display = screen.getDisplayNearestPoint?.(bounds) || screen.getPrimaryDisplay()
+      this.window.setBounds(getFixedOverlayDragBounds(bounds, display.workArea, this.getOverlaySize()), false)
+      this.dragPassthrough?.sync?.()
+    }
+    return true
+  }
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
     const position = this.snapshot?.settings?.overlay || {}; const defaults = this.defaultBounds()

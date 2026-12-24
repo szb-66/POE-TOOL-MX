@@ -184,6 +184,9 @@ async function startMainRuntime({ router }) {
   addDisposer(electronApi.window.onDevToolsVisibilityChanged?.((visible) => {
     settingsStore.updateDebugMode(visible)
   }))
+  addDisposer(electronApi.overlayFontScale?.onChanged?.((config) => {
+    settingsStore.applyOverlayFontScaleConfig(config, { persist: true })
+  }))
 
   const applicationUpdateStore = useApplicationUpdateStore()
   const updateReady = (async () => {
@@ -289,6 +292,7 @@ async function startMainRuntime({ router }) {
       await settleSubsystem('shortcuts', () => initShortcuts(), warnings)
     })(),
     settleSubsystem('devtools', () => electronApi.window.setDevToolsVisible(settingsStore.debugMode), warnings),
+    settleSubsystem('overlay-font-scale', () => settingsStore.syncOverlayFontScale(), warnings),
     settleSubsystem('window-close', () => electronApi.window.setCloseBehavior({
       behavior: settingsStore.windowCloseBehavior,
       promptSuppressed: settingsStore.windowClosePromptSuppressed

@@ -278,6 +278,8 @@ test('OverlayView 端到端行为：通货 A 失败后点击重试并触发通�
       electronApi: api,
       useSettingsStore: () => ({ overlaySettings: {}, loadSettings: () => {} }),
       usePresetStore: () => ({ loadPresets: () => {} }),
+      useOverlayFontScale: () => ({ scaleFactor: ref(1), scalePercent: ref(100) }),
+      resolveCraftingOverlayLogHeights: () => ({ collapsed: 30, expanded: 156 }),
       normalizeCurrencyUsage: (v) => v,
       isCorrectableConfigurationFailure: (detail) => Boolean(detail?.configurationIssueId),
       ...operationLog,

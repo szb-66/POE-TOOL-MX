@@ -219,7 +219,7 @@ function formatNumber(value) {
   border: 1px solid var(--border-base);
   border-top-width: 2px;
   border-radius: var(--overlay-radius-md);
-  font-size: 11px;
+  font-size: var(--overlay-font-size-xs);
   line-height: 1.42;
 }
 
@@ -255,7 +255,7 @@ function formatNumber(value) {
 }
 
 .lpc-name {
-  font-size: 12px;
+  font-size: var(--overlay-font-size);
   font-weight: 700;
   line-height: 1.25;
 }
@@ -267,12 +267,12 @@ function formatNumber(value) {
 
 .lpc-base {
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
 }
 
 .lpc-base.as-primary {
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: var(--overlay-font-size);
   font-weight: 700;
 }
 
@@ -291,7 +291,7 @@ function formatNumber(value) {
   background: var(--surface-2);
   color: var(--text-regular);
   font-family: var(--font-numeric);
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   white-space: nowrap;
 }
 
@@ -336,12 +336,12 @@ function formatNumber(value) {
 
 .lpc-stat-item small {
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
 }
 
 .lpc-stat-item b {
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: var(--overlay-font-size-xs);
 }
 
 .lpc-flags {
@@ -353,7 +353,7 @@ function formatNumber(value) {
 .lpc-flag {
   padding: 1px 5px;
   border-radius: 3px;
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   font-weight: 600;
   border: 1px solid var(--border-base);
 }
@@ -423,10 +423,10 @@ function formatNumber(value) {
   flex: 0 0 auto;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--overlay-font-scale));
   font-weight: 700;
   border: 1px solid currentColor;
-  line-height: 15px;
+  line-height: 1.45;
   white-space: nowrap;
 }
 
@@ -439,9 +439,9 @@ function formatNumber(value) {
   border-radius: 3px;
   border: 1px solid var(--border-base);
   font-family: var(--font-numeric);
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--overlay-font-scale));
   font-weight: 700;
-  line-height: 15px;
+  line-height: 1.45;
   white-space: nowrap;
   letter-spacing: 0.01em;
 }
@@ -499,7 +499,7 @@ function formatNumber(value) {
 
 .lpc-empty-mods {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--overlay-font-size-xs);
   text-align: center;
   padding: 4px 0;
 }
@@ -522,14 +522,14 @@ function formatNumber(value) {
 
 .lpc-dust-label {
   color: #c8b2ff;
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   font-weight: 700;
 }
 
 .lpc-dust-value {
   color: #e6d6ff;
   font-family: var(--font-numeric);
-  font-size: 12px;
+  font-size: var(--overlay-font-size);
 }
 
 .lpc-dust-ratio {
@@ -539,13 +539,13 @@ function formatNumber(value) {
   border: 1px solid color-mix(in srgb, var(--success-color) 52%, var(--border-base));
   color: #8be8b3;
   font-family: var(--font-numeric);
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   font-weight: 700;
 }
 
 .lpc-dust-q20 {
   color: var(--text-secondary);
   font-family: var(--font-numeric);
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
 }
 </style>

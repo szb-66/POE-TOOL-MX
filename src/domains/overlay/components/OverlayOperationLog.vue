@@ -68,7 +68,7 @@ watch(() => props.logs.length, async () => {
   bottom: 0;
   left: 0;
   width: 100%;
-  height: 30px;
+  height: var(--overlay-log-collapsed-height, 30px);
   padding: 4px 8px;
   box-sizing: border-box;
   display: flex;
@@ -79,7 +79,7 @@ watch(() => props.logs.length, async () => {
   z-index: 90;
 
   &.expanded {
-    height: 156px;
+    height: var(--overlay-log-expanded-height, 156px);
     padding-top: 6px;
   }
 }
@@ -90,9 +90,10 @@ watch(() => props.logs.length, async () => {
   border: 0;
   padding: 0 0 4px;
   justify-content: space-between;
+  align-items: center;
   background: transparent;
   color: #e7cf8e;
-  font-size: 11px;
+  font-size: var(--overlay-font-size-xs);
   font-weight: 700;
   cursor: pointer;
   pointer-events: auto;
@@ -112,13 +113,13 @@ watch(() => props.logs.length, async () => {
 
 .operation-log-line {
   display: grid;
-  grid-template-columns: 54px 34px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(4.8em, auto) minmax(2.8em, auto) minmax(0, 1fr) auto;
   gap: 4px;
   align-items: baseline;
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   color: #aaaaaa;
   text-shadow: 1px 1px 1px #000;
-  line-height: 1.45;
+  line-height: var(--overlay-line-height-relaxed);
 }
 
 .operation-log-time,
@@ -145,7 +146,7 @@ watch(() => props.logs.length, async () => {
 
 .operation-log-empty {
   color: #777;
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   padding-top: 6px;
 }
 </style>

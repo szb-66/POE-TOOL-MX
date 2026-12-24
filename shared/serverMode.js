@@ -62,7 +62,7 @@ export function serverContext(id = 'cn', options = {}) {
 export const SHARED_SETTINGS_FIELDS = Object.freeze([
   'globalShortcuts', 'shortcutScopeEnabled', 'operationDelayMs', 'operationTimingVersion', 'fixedTiming',
   'debugMode', 'updateMode', 'updateSource', 'windowCloseBehavior', 'windowClosePromptSuppressed',
-  'overlaySettings', 'backgroundHistory', 'storyOverlayWidth', 'storyOverlayLayoutVersion', 'storyOverlayOpacity',
+  'overlaySettings', 'overlayFontScale', 'overlayFontScaleOverrides', 'backgroundHistory', 'storyOverlayWidth', 'storyOverlayLayoutVersion', 'storyOverlayOpacity',
   'combatAssist'
 ])
 

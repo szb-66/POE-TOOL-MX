@@ -1234,7 +1234,7 @@ test('制作进度浮窗通过独立会话移动且不再依赖悬停启停拖�
   assert.match(ipc, /const craftingOverlayDrag = new OverlayDragSession\(\)/)
   assert.match(ipc, /ipcMain\.on\('crafting-overlay-move'/)
   assert.match(manager, /function moveCraftingOverlayTo/)
-  assert.match(manager, /getFixedOverlayDragBounds\(point, display\.workArea, CRAFTING_OVERLAY_SIZE\)/)
+  assert.match(manager, /getFixedOverlayDragBounds\(point, display\.workArea, getCurrentCraftingOverlaySize\(\)\)/)
 })
 
 test('制作进度浮窗为顶部抓手预留内容空间', () => {

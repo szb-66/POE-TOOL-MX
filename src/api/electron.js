@@ -1255,6 +1255,12 @@ export const electronApi = isElectron ? {
     getPathForFile: (file) => window.electronAPI.getPathForFile(file),
   },
 
+  overlayFontScale: {
+    get: () => window.electronAPI?.getOverlayFontScale?.(),
+    update: (payload) => window.electronAPI?.updateOverlayFontScale?.(craftingIpcPayload(payload)),
+    onChanged: (callback) => window.electronAPI?.onOverlayFontScaleChanged?.(callback) || (() => {})
+  },
+
   bag: {
     startDetection: (config) => window.electronAPI.startBagDetection?.(craftingIpcPayload(config)),
     stopDetection: () => window.electronAPI.stopBagDetection?.(),

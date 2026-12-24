@@ -3,13 +3,29 @@
     <template #toolbar>
       <div class="overlay-toggle">
         <div class="overlay-toggle__controls">
-          <el-popover placement="bottom" :width="260" trigger="click">
+          <el-popover placement="bottom" :width="284" trigger="click">
             <template #reference><el-button size="small">快捷键与外观</el-button></template>
             <div class="overlay-options">
               <label>上一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyPrevious" @change="saveShortcut('storyPrevious', $event)" /></label>
               <label>下一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyNext" @change="saveShortcut('storyNext', $event)" /></label>
               <label>浮窗宽度 <el-input-number size="small" :model-value="settings.storyOverlayWidth" :min="320" :max="1200" :step="20" controls-position="right" @change="settings.updateStoryOverlayWidth" /></label>
               <label>透明度 <el-input-number size="small" :model-value="settings.storyOverlayOpacity" :min="0" :max="100" :step="5" controls-position="right" @change="settings.updateStoryOverlayOpacity" />%</label>
+              <label class="overlay-font-scale-option">
+                浮窗字号
+                <el-select
+                  size="small"
+                  :model-value="storyFontScaleValue"
+                  @change="handleStoryFontScaleChange"
+                >
+                  <el-option :label="`跟随全局 (${settings.overlayFontScale}%)`" value="global" />
+                  <el-option
+                    v-for="preset in OVERLAY_FONT_SCALE_PRESETS"
+                    :key="preset.value"
+                    :label="`${preset.label} (${preset.shortLabel})`"
+                    :value="preset.value"
+                  />
+                </el-select>
+              </label>
             </div>
           </el-popover>
         </div>
@@ -317,6 +333,7 @@ import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import { formatCompactSplitDuration, formatStoryTimerDuration } from '@/utils/storyTimer'
 import { currentServer, canUseGameInput } from '@/utils/serverContext.js'
+import { OVERLAY_FONT_SCALE_PRESETS } from '../../../shared/overlayFontScale.js'
 import { catalogDisplayText, useLocalizedCatalog } from '@/utils/localizedCatalog.js'
 import {
   formatStoryActLabel,
@@ -359,6 +376,13 @@ onMounted(async () => {
 })
 const timer = useStoryTimerStore()
 const settings = useSettingsStore()
+const storyFontScaleValue = computed(() => {
+  const override = settings.overlayFontScaleOverrides?.story
+  return override == null ? 'global' : override
+})
+function handleStoryFontScaleChange(value) {
+  settings.updateOverlayFontScaleOverride('story', value === 'global' ? null : value)
+}
 let saveTimer = null
 const dragPreview = ref(null)
 const routePanel = ref(null)
@@ -750,7 +774,9 @@ async function confirmDeleteGroup(group) {
 .overlay-toggle label, .overlay-toggle__switch-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-regular); white-space: nowrap; }
 .overlay-options { display: grid; gap: 12px; }
 .overlay-options label { display: grid; grid-template-columns: 62px auto 14px; align-items: center; gap: 5px; }
+.overlay-options label.overlay-font-scale-option { grid-template-columns: 62px 1fr; }
 .overlay-options :deep(.el-input-number) { width: 108px; }
+.overlay-options .overlay-font-scale-option :deep(.el-select) { width: 100%; }
 .story-jumps { display: none; }
 .story-timer-panel :deep(.el-card__header), .skills-panel :deep(.el-card__header) { padding: 10px 12px; }
 .story-timer-panel :deep(.el-card__body) { padding: 12px; }

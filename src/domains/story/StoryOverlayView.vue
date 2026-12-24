@@ -1,5 +1,5 @@
 <template>
-  <div ref="content" class="story-overlay">
+  <div ref="content" class="story-overlay" :style="overlayRootStyle">
     <div class="overlay-heading">
       <span>{{ hasContent ? (state.chapter?.name || '剧情攻略') : '剧情计时' }}</span>
       <div class="story-position-grip" title="拖动剧情浮窗"
@@ -79,13 +79,21 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { electronApi } from '@/api/electron'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
+import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
 import { createStoryOverlayGeometryReporter } from './storyOverlayGeometry.js'
 import { formatCompactSplitDuration, formatStoryTimerDuration } from '@/utils/storyTimer'
 import { STORY_STEP_TOKEN_TYPES, tokenizeStoryStep } from '@/utils/storyStepTokens'
+import { resolveStoryTimerColumnWidth } from '../../../shared/overlayFontScale.js'
 
 const content = ref(null)
 const body = ref(null)
 const dividerRatio = ref(0.64)
+const { scaleFactor: fontScaleFactor } = useOverlayFontScale('story', {
+  onChange: () => { nextTick(scheduleGeometryReport) }
+})
+const overlayRootStyle = computed(() => ({
+  '--story-timer-col-width': `${resolveStoryTimerColumnWidth(fontScaleFactor.value)}px`
+}))
 const state = reactive({
   previous: null,
   current: null,
@@ -238,21 +246,21 @@ onBeforeUnmount(() => {
 .story-position-grip span { z-index: 1; width: 4px; height: 4px; border-radius: 50%; background: var(--brand-color); box-shadow: 0 0 4px color-mix(in srgb, var(--brand-color) 70%, transparent); }
 .overlay-heading { display: flex; min-height: 24px; align-items: center; padding: 0 var(--overlay-space-1) var(--overlay-space-1); font-size: var(--overlay-font-size); font-weight: 700; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .overlay-modules { min-width: 0; }
-.overlay-modules.has-timer.has-content { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: stretch; }
+.overlay-modules.has-timer.has-content { display: grid; grid-template-columns: var(--story-timer-col-width, 120px) minmax(0, 1fr); align-items: stretch; }
 .timer-section { display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: var(--overlay-space-2); box-sizing: border-box; text-align: center; }
 .overlay-modules.has-content .timer-section { border-right: 1px solid rgba(255, 255, 255, .12); }
-.timer-section strong { font-family: Consolas, monospace; font-size: 22px; line-height: 1.15; color: color-mix(in srgb, var(--brand-color) 82%, white); }
-.timer-act { font-family: Consolas, monospace; font-size: 10px; line-height: 1.2; color: #c4cfe0; white-space: nowrap; }
-.timer-state { font-size: 10px; color: #a7afbf; }
+.timer-section strong { font-family: var(--font-numeric); font-size: calc(20px * var(--overlay-font-scale)); line-height: 1.15; color: color-mix(in srgb, var(--brand-color) 82%, white); white-space: nowrap; }
+.timer-act { font-family: var(--font-numeric); font-size: var(--overlay-font-size-2xs); line-height: 1.25; color: #c4cfe0; white-space: nowrap; }
+.timer-state { font-size: var(--overlay-font-size-2xs); color: #a7afbf; }
 .overlay-body { position: relative; display: grid; gap: 0; align-items: start; }
 .story-divider-grip { position: absolute; top: 0; bottom: 0; z-index: 3; width: 14px; transform: translateX(-50%); cursor: ew-resize; touch-action: none; user-select: none; -webkit-app-region: no-drag; }
 .steps { display: flex; min-width: 0; flex-direction: column; gap: 4px; padding-right: var(--overlay-space-2); }
-.step { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 5px; align-items: start; border-radius: 6px; padding: 5px 7px; line-height: 1.4; }
-.step.neighbor { font-size: 11px; color: #a7afbf; background: rgba(255, 255, 255, .035); opacity: .72; }
-.step.current { padding: var(--overlay-space-2) var(--overlay-space-3); font-size: var(--overlay-font-size); font-weight: 700; line-height: 1.45; background: color-mix(in srgb, var(--brand-color) 16%, var(--surface-2)); border: 1px solid var(--overlay-border); text-shadow: 0 1px 2px #000; }
+.step { display: grid; grid-template-columns: minmax(4.2em, auto) minmax(0, 1fr); gap: 5px; align-items: start; border-radius: 6px; padding: 5px 7px; line-height: var(--overlay-line-height); }
+.step.neighbor { font-size: var(--overlay-font-size-xs); color: #a7afbf; background: rgba(255, 255, 255, .035); opacity: .72; }
+.step.current { padding: var(--overlay-space-2) var(--overlay-space-3); font-size: var(--overlay-font-size); font-weight: 700; line-height: var(--overlay-line-height-relaxed); background: color-mix(in srgb, var(--brand-color) 16%, var(--surface-2)); border: 1px solid var(--overlay-border); text-shadow: 0 1px 2px #000; }
 .direction { white-space: nowrap; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .step-text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
-.step-text em { display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-style: normal; font-size: 9px; background: color-mix(in srgb, var(--brand-color) 16%, var(--surface-2)); color: color-mix(in srgb, var(--brand-color) 72%, white); }
+.step-text em { display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-style: normal; font-size: calc(9.5px * var(--overlay-font-scale)); background: color-mix(in srgb, var(--brand-color) 16%, var(--surface-2)); color: color-mix(in srgb, var(--brand-color) 72%, white); }
 .step-token-pill { display: inline-block; margin: 0 2px; padding: 0 5px; border: 1px solid transparent; border-radius: 4px; font-size: 0.9em; font-weight: 700; line-height: 1.3; vertical-align: baseline; text-shadow: none; }
 .step-token-passive { color: #ffe58f; background: rgba(212, 160, 23, .26); border-color: rgba(250, 204, 21, .58); }
 .step-token-trial { color: #7ee8fa; background: rgba(14, 165, 233, .22); border-color: rgba(56, 189, 248, .54); }
@@ -262,18 +270,18 @@ onBeforeUnmount(() => {
 .step-token-hint { color: #9aa5b6; font-style: italic; font-weight: 400; text-shadow: none; }
 .step.neighbor .step-token-pill { padding: 0 4px; font-weight: 600; }
 .boundary { color: #727b8d; }
-.empty-state { padding: 24px 8px; text-align: center; font-size: 11px; color: #8790a0; }
+.empty-state { padding: 24px 8px; text-align: center; font-size: var(--overlay-font-size-xs); color: #8790a0; }
 .skills-section { min-width: 0; padding: 5px var(--overlay-space-2) 1px; border-left: 1px solid rgba(255, 255, 255, .12); container-type: inline-size; }
 .overlay-body.single .skills-section { border-left: 0; }
-.skill-group { display: grid; grid-template-columns: minmax(48px, 70px) minmax(0, 1fr); gap: 5px; margin-bottom: 5px; align-items: start; }
-.group-name { min-width: 0; padding-top: 2px; overflow: hidden; color: #c6cedb; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.skill-group { display: grid; grid-template-columns: minmax(4.2em, 6em) minmax(0, 1fr); gap: 5px; margin-bottom: 5px; align-items: start; }
+.group-name { min-width: 0; padding-top: 2px; overflow: hidden; color: #c6cedb; font-size: var(--overlay-font-size-2xs); text-overflow: ellipsis; white-space: nowrap; }
 .skill-tags { display: flex; min-width: 0; flex-wrap: wrap; gap: 3px; overflow-x: visible; }
-.skill-tag { flex: 0 1 auto; max-width: 100%; padding: 2px 5px; border: 1px solid; border-radius: 7px; font-size: 10px; line-height: 1.25; overflow-wrap: anywhere; }
+.skill-tag { flex: 0 1 auto; max-width: 100%; padding: 2px 5px; border: 1px solid; border-radius: 7px; font-size: var(--overlay-font-size-2xs); line-height: var(--overlay-line-height-tight); overflow-wrap: anywhere; }
 .skill-tag.red { color: #ffb1b1; background: rgba(204, 50, 50, .22); border-color: rgba(255, 91, 91, .42); }
 .skill-tag.green { color: #aef0b5; background: rgba(35, 151, 67, .22); border-color: rgba(72, 206, 100, .42); }
 .skill-tag.blue { color: #acd4ff; background: rgba(45, 112, 201, .24); border-color: rgba(78, 149, 239, .46); }
 .skill-tag.white { color: #fff; background: rgba(230, 234, 242, .16); border-color: rgba(245, 247, 250, .62); }
-@container (max-width: 140px) {
+@container (max-width: 240px) {
   .skill-group { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .group-name { white-space: normal; }
 }

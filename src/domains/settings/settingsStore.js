@@ -30,6 +30,17 @@ import {
 import { createDefaultStashTabSelection, normalizeStashTabSelection } from '../../../shared/stashTabSelection.js'
 import { addOverlayBackgroundHistory, normalizeOverlaySettings } from '../../../shared/overlayBackground.js'
 import {
+  OVERLAY_FONT_SCALE_DEFAULT,
+  createDefaultOverlayFontScaleOverrides,
+  isOverlayFontScaleTarget,
+  normalizeOverlayFontScale,
+  normalizeOverlayFontScaleConfig,
+  normalizeOverlayFontScaleOverride,
+  normalizeOverlayFontScaleOverrides,
+  resolveOverlayFontScaleFactor,
+  resolveOverlayFontScalePercent
+} from '../../../shared/overlayFontScale.js'
+import {
   DEFAULT_STORY_OVERLAY_WIDTH,
   DEFAULT_STORY_OVERLAY_OPACITY,
   DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL,
@@ -146,6 +157,12 @@ export const useSettingsStore = defineStore('settings', () => {
 
   // 覆盖层设置
   const overlaySettings = ref(normalizeOverlaySettings())
+  const overlayFontScale = ref(OVERLAY_FONT_SCALE_DEFAULT)
+  const overlayFontScaleOverrides = ref(createDefaultOverlayFontScaleOverrides())
+  const overlayFontScaleConfig = computed(() => ({
+    global: overlayFontScale.value,
+    overrides: { ...overlayFontScaleOverrides.value }
+  }))
   const gameWindowTitles = ref([...currentServer.windowTitles])
   const gameWindowProcessNames = ref([...DEFAULT_GAME_WINDOW_PROCESS_NAMES])
   const storyOverlayWidth = ref(DEFAULT_STORY_OVERLAY_WIDTH)
@@ -488,6 +505,57 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
+  function syncOverlayFontScale() {
+    const payload = normalizeOverlayFontScaleConfig({
+      global: overlayFontScale.value,
+      overrides: overlayFontScaleOverrides.value
+    })
+    return electronApi.overlayFontScale?.update?.(payload)?.catch((error) => {
+      console.warn('[settingsStore] 同步悬浮窗字号失败:', error)
+    })
+  }
+
+  function getOverlayFontScale(target = null) {
+    return resolveOverlayFontScalePercent(overlayFontScaleConfig.value, target)
+  }
+
+  function getOverlayFontScaleFactor(target = null) {
+    return resolveOverlayFontScaleFactor(overlayFontScaleConfig.value, target)
+  }
+
+  function updateOverlayFontScale(value) {
+    const next = normalizeOverlayFontScale(value, overlayFontScale.value)
+    if (next === overlayFontScale.value) return next
+    overlayFontScale.value = next
+    saveSettings()
+    void syncOverlayFontScale()
+    return next
+  }
+
+  function updateOverlayFontScaleOverride(target, value) {
+    if (!isOverlayFontScaleTarget(target)) return null
+    const next = normalizeOverlayFontScaleOverride(value)
+    if (overlayFontScaleOverrides.value[target] === next) return next
+    overlayFontScaleOverrides.value = {
+      ...overlayFontScaleOverrides.value,
+      [target]: next
+    }
+    saveSettings()
+    void syncOverlayFontScale()
+    return next
+  }
+
+  function applyOverlayFontScaleConfig(nextConfig, { persist = false } = {}) {
+    const normalized = normalizeOverlayFontScaleConfig(nextConfig)
+    const changed = normalized.global !== overlayFontScale.value
+      || Object.keys(normalized.overrides).some(key => normalized.overrides[key] !== overlayFontScaleOverrides.value[key])
+    if (!changed) return false
+    overlayFontScale.value = normalized.global
+    overlayFontScaleOverrides.value = normalized.overrides
+    if (persist) saveSettings()
+    return true
+  }
+
   function updateOverlaySettings(settings) {
     // 早期版本可能只有当前文件，没有历史记录。改用纯色时仍可在历史中找回。
     if (settings?.backgroundMode === 'none' && overlaySettings.value.backgroundPath) {
@@ -508,6 +576,10 @@ export const useSettingsStore = defineStore('settings', () => {
       // 使用 JSON.parse(JSON.stringify()) 去除 Proxy 包装，确保 IPC 通信正常
       electronApi.overlay.updateSettings(JSON.parse(JSON.stringify(overlaySettings.value)))
     }
+    electronApi.overlayFontScale?.update?.(normalizeOverlayFontScaleConfig({
+      global: overlayFontScale.value,
+      overrides: overlayFontScaleOverrides.value
+    }))?.catch(warnResetSync('悬浮窗字号'))
   }
 
   function updateEssenceItemPosition(position) {
@@ -568,6 +640,8 @@ export const useSettingsStore = defineStore('settings', () => {
         windowCloseBehavior: windowCloseBehavior.value,
         windowClosePromptSuppressed: windowClosePromptSuppressed.value,
         overlaySettings: overlaySettings.value,
+        overlayFontScale: overlayFontScale.value,
+        overlayFontScaleOverrides: overlayFontScaleOverrides.value,
         storyOverlayWidth: storyOverlayWidth.value,
         storyOverlayLayoutVersion: storyOverlayLayoutVersion.value,
         storyOverlayOpacity: storyOverlayOpacity.value,
@@ -665,6 +739,8 @@ export const useSettingsStore = defineStore('settings', () => {
         if (data.overlaySettings) {
           overlaySettings.value = normalizeOverlaySettings(data.overlaySettings)
         }
+        overlayFontScale.value = normalizeOverlayFontScale(data.overlayFontScale, OVERLAY_FONT_SCALE_DEFAULT)
+        overlayFontScaleOverrides.value = normalizeOverlayFontScaleOverrides(data.overlayFontScaleOverrides)
         if (data.backgroundHistory) {
           backgroundHistory.value = data.backgroundHistory
         }
@@ -794,6 +870,8 @@ export const useSettingsStore = defineStore('settings', () => {
     windowCloseBehavior.value = WINDOW_CLOSE_BEHAVIOR_EXIT
     windowClosePromptSuppressed.value = false
     overlaySettings.value = { ...defaultOverlaySettings }
+    overlayFontScale.value = OVERLAY_FONT_SCALE_DEFAULT
+    overlayFontScaleOverrides.value = createDefaultOverlayFontScaleOverrides()
     storyOverlayWidth.value = DEFAULT_STORY_OVERLAY_WIDTH
     storyOverlayLayoutVersion.value = STORY_OVERLAY_LAYOUT_VERSION
     storyOverlayOpacity.value = DEFAULT_STORY_OVERLAY_OPACITY
@@ -832,6 +910,10 @@ export const useSettingsStore = defineStore('settings', () => {
       // 使用 JSON.parse(JSON.stringify()) 去除 Proxy 包装，确保 IPC 通信正常
       electronApi.overlay.updateSettings(JSON.parse(JSON.stringify(overlaySettings.value)))
     }
+    electronApi.overlayFontScale?.update?.(normalizeOverlayFontScaleConfig({
+      global: overlayFontScale.value,
+      overrides: overlayFontScaleOverrides.value
+    }))?.catch(warnResetSync('悬浮窗字号'))
     electronApi.window.setDevToolsVisible(false)
     electronApi.update.configure({ mode: updateMode.value, source: updateSource.value }).catch(warnResetSync('更新配置'))
     electronApi.window.setCloseBehavior({
@@ -955,6 +1037,9 @@ export const useSettingsStore = defineStore('settings', () => {
     windowCloseBehavior,
     windowClosePromptSuppressed,
     overlaySettings,
+    overlayFontScale,
+    overlayFontScaleOverrides,
+    overlayFontScaleConfig,
     storyOverlayWidth,
     storyOverlayOpacity,
     storyShowSkillRequiredLevel,
@@ -995,6 +1080,12 @@ export const useSettingsStore = defineStore('settings', () => {
     updateWindowCloseBehavior,
     rememberWindowCloseChoice,
     updateOverlaySettings,
+    getOverlayFontScale,
+    getOverlayFontScaleFactor,
+    updateOverlayFontScale,
+    updateOverlayFontScaleOverride,
+    applyOverlayFontScaleConfig,
+    syncOverlayFontScale,
     updateStoryOverlayWidth,
     updateStoryOverlayOpacity,
     updateStoryShowSkillRequiredLevel,

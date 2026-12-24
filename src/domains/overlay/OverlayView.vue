@@ -47,9 +47,19 @@ import {
   visibleCraftingOperations
 } from './craftingOperationLog.js'
 import { extractFailureDetail, resolveRetryFailureState } from './overlayRetryState.js'
+import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
+import { resolveCraftingOverlayLogHeights } from '../../../shared/overlayFontScale.js'
 
 const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
+useOverlayFontScale('crafting', {
+  onChange: (factor) => {
+    if (typeof document === 'undefined') return
+    const heights = resolveCraftingOverlayLogHeights(factor)
+    document.documentElement.style.setProperty('--overlay-log-collapsed-height', `${heights.collapsed}px`)
+    document.documentElement.style.setProperty('--overlay-log-expanded-height', `${heights.expanded}px`)
+  }
+})
 // 使用本地 ref 存储设置，以便响应 IPC 更新
 const settings = ref({ ...settingsStore.overlaySettings })
 const emergencyStopShortcut = computed(() => settingsStore.globalShortcuts?.end || 'Alt+3')

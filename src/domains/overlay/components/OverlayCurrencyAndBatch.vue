@@ -70,7 +70,7 @@ defineProps({
 
 .currency-usage-title {
   color: #e7cf8e;
-  font-size: 11px;
+  font-size: var(--overlay-font-size-xs);
   font-weight: 700;
 }
 
@@ -97,13 +97,13 @@ defineProps({
 }
 
 .currency-usage-count {
-  font-size: 12px;
+  font-size: var(--overlay-font-size);
   text-shadow: 0 1px 2px #000;
 }
 
 .currency-usage-empty {
   color: #b8b8b8;
-  font-size: 11px;
+  font-size: var(--overlay-font-size-xs);
 }
 
 .batch-progress {
@@ -112,8 +112,8 @@ defineProps({
   border: 1px solid color-mix(in srgb, var(--brand-color) 60%, transparent);
   border-radius: var(--overlay-radius-md);
   background: color-mix(in srgb, var(--brand-color) 12%, var(--overlay-surface));
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--overlay-font-size);
+  line-height: var(--overlay-line-height-relaxed);
 }
 
 .batch-progress-title {
@@ -131,7 +131,7 @@ defineProps({
 }
 
 .batch-skipped-item {
-  font-size: 10px;
+  font-size: var(--overlay-font-size-2xs);
   color: #ffd27a;
   line-height: 1.35;
   word-break: break-all;

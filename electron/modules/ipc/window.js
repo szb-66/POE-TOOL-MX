@@ -13,8 +13,10 @@ import { importOverlayBackgroundAsync } from '../window/backgroundImport.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { batchRecoveryStore } from '../crafting/batchRecovery.js'
 import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
+import { overlayFontScaleState } from '../window/overlayFontScaleState.js'
+import { resolveOverlayFontScaleFactor } from '../../../shared/overlayFontScale.js'
 
-export function registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics, python, gameWindowTitles, server } = {}) {
+export function registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics, python, gameWindowTitles, server, mapTrackerOverlay } = {}) {
   const { getMainWindow, getOverlayWindow, closeOverlayWindow, armOverlayOutsideClickClose, disarmOverlayOutsideClickClose } = window
   const craftingOverlayDrag = new OverlayDragSession()
   const storyOverlayDrag = new OverlayDragSession()
@@ -268,6 +270,21 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
       overlayWindow.webContents.send('update-overlay-settings', settings)
     }
     return { success: true }
+  })
+
+  ipcMain.handle('overlay-font-scale:get', () => overlayFontScaleState.getConfig())
+
+  ipcMain.handle('overlay-font-scale:update', (_event, payload) => {
+    const { config } = overlayFontScaleState.update(payload)
+    window.setStoryOverlayFontScale?.(resolveOverlayFontScaleFactor(config, 'story'))
+    window.setCraftingOverlayFontScale?.(resolveOverlayFontScaleFactor(config, 'crafting'))
+    mapTrackerOverlay?.setFontScale?.(resolveOverlayFontScaleFactor(config, 'mapTracker'))
+    for (const targetWindow of BrowserWindow.getAllWindows()) {
+      if (!targetWindow.isDestroyed()) {
+        targetWindow.webContents.send('overlay-font-scale:changed', config)
+      }
+    }
+    return { success: true, config }
   })
 
   ipcMain.handle('open-story-overlay', (event, snapshot, options) => {

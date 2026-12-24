@@ -25,7 +25,10 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { mapLabel } from '../../../shared/mapTrackerLabels.js'
 import { electronApi } from '@/api/electron.js'
 import { createOverlayDrag } from '@/utils/useOverlayDrag.js'
+import { useOverlayFontScale } from '@/composables/useOverlayFontScale.js'
 import { formatDuration } from './formatters.js'
+
+useOverlayFontScale('mapTracker')
 
 const snapshot = ref({ settings: { overlay: {}, paused: false }, activeRun: null })
 let dispose
@@ -50,17 +53,18 @@ onUnmounted(() => dispose?.())
   box-sizing: border-box;
   width: 100vw;
   height: 100vh;
-  padding: 20px 14px 10px;
+  padding: 22px 14px 10px;
   border: 1px solid rgba(176, 139, 76, 0.72);
   border-radius: 8px;
   background: rgba(15, 18, 22, 0.94);
   color: #efe8da;
-  font: 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font: var(--overlay-font-size)/1.3 var(--font-ui);
   user-select: none;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 4px;
 }
 
 .map-tracker-overlay.is-paused {
@@ -69,8 +73,8 @@ onUnmounted(() => dispose?.())
 
 .timer {
   display: block;
-  font-size: 29px;
-  line-height: 32px;
+  font-size: calc(29px * var(--overlay-font-scale));
+  line-height: 1.1;
   font-weight: 700;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
@@ -86,7 +90,8 @@ onUnmounted(() => dispose?.())
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  line-height: 20px;
+  font-size: var(--overlay-font-size);
+  line-height: 1.3;
 }
 
 .map-name {

@@ -19,10 +19,17 @@ import {
   getFixedOverlayDragBounds,
   isPointInCenteredOverlayDragHandle
 } from './overlayDrag.js'
+import {
+  BASE_CRAFTING_LOG_HEIGHTS,
+  BASE_CRAFTING_OVERLAY_SIZE,
+  clampOverlayFontScaleFactor,
+  resolveCraftingOverlayLogHeights,
+  resolveCraftingOverlaySize
+} from '../../../shared/overlayFontScale.js'
 
-export const CRAFTING_OVERLAY_SIZE = Object.freeze({ width: 300, height: 400 })
-export const CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT = 30
-export const CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT = 156
+export const CRAFTING_OVERLAY_SIZE = BASE_CRAFTING_OVERLAY_SIZE
+export const CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT = BASE_CRAFTING_LOG_HEIGHTS.collapsed
+export const CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT = BASE_CRAFTING_LOG_HEIGHTS.expanded
 
 function normalizeInteractiveRect(rect) {
   if (!rect || typeof rect !== 'object') return null
@@ -37,14 +44,15 @@ function normalizeInteractiveRect(rect) {
   return { x, y, width, height }
 }
 
-export function isPointInCraftingOverlayInteractiveArea(point, bounds, interactiveState = {}) {
+export function isPointInCraftingOverlayInteractiveArea(point, bounds, interactiveState = {}, fontScaleFactor = 1) {
   if (!point || !bounds) return false
   if (isPointInCenteredOverlayDragHandle(point, bounds)) return true
 
-  // 底部操作日志栏（收起 30px / 展开 156px）始终允许鼠标移入点击与滚动
+  // 底部操作日志栏（随字号倍率温和联动，与前端 CSS 变量保持单一真相源）始终允许鼠标移入点击与滚动
+  const logHeights = resolveCraftingOverlayLogHeights(fontScaleFactor)
   const logHeight = interactiveState?.operationLogExpanded
-    ? CRAFTING_OVERLAY_LOG_EXPANDED_HEIGHT
-    : CRAFTING_OVERLAY_LOG_COLLAPSED_HEIGHT
+    ? logHeights.expanded
+    : logHeights.collapsed
   const logTop = bounds.y + Math.max(0, bounds.height - logHeight)
   if (
     point.x >= bounds.x && point.x < bounds.x + bounds.width &&
@@ -78,12 +86,15 @@ export function createCraftingOverlayController({
 }) {
   let overlayWindow = null
   let interactiveState = { operationLogExpanded: false, placeholderCloseRect: null }
+  let craftingOverlayFontScale = 1
+
+  const getCurrentCraftingOverlaySize = () => resolveCraftingOverlaySize(craftingOverlayFontScale)
 
   const craftingOverlayDragPassthrough = new OverlayDragPassthroughController({
     getWindow: () => overlayWindow,
     getCursorPoint: () => screen.getCursorScreenPoint(),
     isPointInHandle: (point, bounds, win) => Boolean(win?.isVisible?.() !== false) &&
-      isPointInCraftingOverlayInteractiveArea(point, bounds, interactiveState)
+      isPointInCraftingOverlayInteractiveArea(point, bounds, interactiveState, craftingOverlayFontScale)
   })
 
   const overlayOutsideClickCloser = createOverlayOutsideClickCloser({
@@ -106,7 +117,7 @@ export function createCraftingOverlayController({
     const bounds = getCraftingOverlayBounds(
       loadWindowState().craftingOverlayBounds,
       displays,
-      CRAFTING_OVERLAY_SIZE
+      getCurrentCraftingOverlaySize()
     )
     const icon = resolveAppIcon(nativeImage)
 
@@ -211,10 +222,26 @@ export function createCraftingOverlayController({
     craftingOverlayDragPassthrough.setDragging(dragging)
   }
 
+  function setCraftingOverlayFontScale(factor) {
+    const next = clampOverlayFontScaleFactor(factor)
+    if (next === craftingOverlayFontScale) return true
+    craftingOverlayFontScale = next
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      const bounds = overlayWindow.getBounds()
+      const display = screen.getDisplayNearestPoint?.(bounds) || screen.getPrimaryDisplay()
+      overlayWindow.setBounds(
+        getFixedOverlayDragBounds(bounds, display.workArea, getCurrentCraftingOverlaySize()),
+        false
+      )
+      craftingOverlayDragPassthrough.sync()
+    }
+    return true
+  }
+
   function moveCraftingOverlayTo(point) {
     if (!overlayWindow || overlayWindow.isDestroyed()) return false
     const display = screen.getDisplayNearestPoint(point)
-    overlayWindow.setBounds(getFixedOverlayDragBounds(point, display.workArea, CRAFTING_OVERLAY_SIZE), false)
+    overlayWindow.setBounds(getFixedOverlayDragBounds(point, display.workArea, getCurrentCraftingOverlaySize()), false)
     return true
   }
 
@@ -226,6 +253,7 @@ export function createCraftingOverlayController({
     disarmOverlayOutsideClickClose,
     getOverlayWindow,
     setCraftingOverlayDragging,
+    setCraftingOverlayFontScale,
     moveCraftingOverlayTo
   }
 }

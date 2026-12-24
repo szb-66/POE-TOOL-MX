@@ -31,6 +31,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   moveCraftingOverlay: (drag) => ipcRenderer.send('crafting-overlay-move', drag),
   onUpdateOverlay: (callback) => subscribe('update-overlay', (_event, data) => callback(data)),
   onUpdateOverlaySettings: (callback) => subscribe('update-overlay-settings', (_event, settings) => callback(settings)),
+  getOverlayFontScale: () => ipcRenderer.invoke('overlay-font-scale:get'),
+  updateOverlayFontScale: (payload) => ipcRenderer.invoke('overlay-font-scale:update', payload),
+  onOverlayFontScaleChanged: (callback) => subscribe('overlay-font-scale:changed', (_event, config) => callback(config)),
   onScriptStopped: (callback) => subscribe('script-stopped', (_event, data) => callback(data)),
   onPythonScriptOutput: (callback) => subscribe('python-script-output', (_event, data) => callback(data)),
 

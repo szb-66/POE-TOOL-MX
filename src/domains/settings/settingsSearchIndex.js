@@ -101,11 +101,11 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: 'overlay.overlay-appearance',
-    title: '覆盖层外观与查价预览',
-    description: '选择纯色或上传自定义图片、视频、模糊度、遮罩透明度并预览效果',
+    title: '覆盖层外观、字号与查价预览',
+    description: '设置悬浮窗字号倍率、背景模式、模糊度、遮罩透明度并预览效果',
     tab: 'overlay',
     sectionId: 'overlay-appearance',
-    keywords: ['覆盖层', '浮窗', '悬浮窗', '背景', '背景模糊', '透明度', '查价预览', 'overlay', 'fuchuang', 'fugai', 'beijing']
+    keywords: ['覆盖层', '浮窗', '悬浮窗', '字号', '字体', '字体大小', '放大', '背景', '背景模糊', '透明度', '查价预览', 'overlay', 'font', 'scale', 'zihao', 'ziti', 'fuchuang', 'fugai', 'beijing']
   },
   {
     id: 'system.updates',
