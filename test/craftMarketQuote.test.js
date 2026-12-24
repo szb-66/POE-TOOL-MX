@@ -428,7 +428,8 @@ test('CraftingMarketQuoteService: 成品与破裂/势力起手底材合成、1.1
 
 test('CraftingPriceService: 双服（国服 cnPriceDb 合并野兽/共振器 + 国际服 poe.ninja 全品类）映射与手动覆盖优先级', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'craft-dual-prices-'))
-  const nowTs = Date.parse('2026-12-23T06:00:00.000Z')
+  const nowTs = Date.now()
+  const recentCleanedAt = new Date(nowTs - 5 * 60 * 1000).toISOString()
   try {
     const required = listRequiredCraftingResources({ locale: 'zh-CN' })
 
@@ -457,7 +458,7 @@ test('CraftingPriceService: 双服（国服 cnPriceDb 合并野兽/共振器 + �
           isolated: false,
           league: 'S31赛季',
           divineChaosRate: 240,
-          cleanedAt: '2026-12-23T05:55:00.000Z',
+          cleanedAt: recentCleanedAt,
           isStale: false,
           items: [
             { name: '神圣石', engname: 'Divine Orb', chaos: 240 },

@@ -165,14 +165,40 @@ export function loadCraftingCrossServerMap() {
         continue
       }
 
-      // Supplement missing CN <-> EN modifier mappings (e.g. +1 all Fire/Cold/Lightning/Chaos/Physical Spell Skill Gems)
-      // strictly using primary official CN matcher[0] and English ref[0] without overriding exact PoEDB pairs.
-      const primaryCn = String(matchers[0] || '').replace(/\s*(?:\((?:Local|区域)\)|（区域）)\s*$/i, '').trim()
-      const primaryEn = String(refs[0] || matchers.find((m) => typeof m === 'string' && m.trim() && !CJK_RE.test(m)) || '')
-        .replace(/\s*\(Local\)\s*$/i, '')
-        .trim()
-      if (primaryCn && CJK_RE.test(primaryCn) && primaryEn && !CJK_RE.test(primaryEn)) {
-        registerPair(primaryCn, primaryEn, false)
+      // Supplement missing CN <-> EN modifier mappings strictly respecting `negatedMatchers` polarity
+      // so opposite-polarity matchers (e.g. `#% increased Action Speed` vs `行动速度减慢 #%`) are NEVER cross-paired.
+      const negatedSet = new Set(
+        Array.isArray(stat.negatedMatchers)
+          ? stat.negatedMatchers.map((m) => String(m || '').trim()).filter(Boolean)
+          : []
+      )
+      const stripLocal = (raw) => String(raw || '').replace(/\s*(?:\((?:Local|区域)\)|（区域）)\s*$/i, '').trim()
+      const preferSimplifiedCn = (list) => {
+        if (!list.length) return ''
+        const scored = list.map((raw, idx) => {
+          const text = stripLocal(raw)
+          let score = 0
+          if (/加快|提高|降低|减慢|延长|缩短/.test(text)) score += 3
+          if (/^(?:增加|减少)\s*#/.test(text)) score -= 2
+          return { text, score, idx }
+        })
+        scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+        return scored[0]?.text || ''
+      }
+      const posCnList = matchers.filter((m) => typeof m === 'string' && m.trim() && CJK_RE.test(m) && !negatedSet.has(m.trim()))
+      const posEnList = [...refs, ...matchers].filter((m) => typeof m === 'string' && m.trim() && !CJK_RE.test(m) && !negatedSet.has(m.trim()))
+      const negCnList = matchers.filter((m) => typeof m === 'string' && m.trim() && CJK_RE.test(m) && negatedSet.has(m.trim()))
+      const negEnList = [...refs, ...matchers].filter((m) => typeof m === 'string' && m.trim() && !CJK_RE.test(m) && negatedSet.has(m.trim()))
+
+      const primaryPosCn = preferSimplifiedCn(posCnList)
+      const primaryPosEn = stripLocal(posEnList[0] || '')
+      if (primaryPosCn && primaryPosEn) {
+        registerPair(primaryPosCn, primaryPosEn, false)
+      }
+      const primaryNegCn = preferSimplifiedCn(negCnList)
+      const primaryNegEn = stripLocal(negEnList[0] || '')
+      if (primaryNegCn && primaryNegEn) {
+        registerPair(primaryNegCn, primaryNegEn, false)
       }
     }
   } catch {

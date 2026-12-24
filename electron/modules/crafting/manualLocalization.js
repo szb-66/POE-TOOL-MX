@@ -1,4 +1,18 @@
+import fs from 'node:fs'
 import { findEldritchPair, translateAffixPattern } from './crossServerMap.js'
+
+const CN_PRICE_CHECK_CATALOG_URL = new URL('../priceCheck/catalog.json', import.meta.url)
+let cachedDefaultCnCatalog = null
+
+function getDefaultCnTradeCatalog() {
+  if (cachedDefaultCnCatalog !== null) return cachedDefaultCnCatalog
+  try {
+    cachedDefaultCnCatalog = JSON.parse(fs.readFileSync(CN_PRICE_CHECK_CATALOG_URL, 'utf8'))
+  } catch {
+    cachedDefaultCnCatalog = undefined
+  }
+  return cachedDefaultCnCatalog || null
+}
 
 const CJK_RE = /[\u3400-\u9fff]/u
 const RANGE_OR_VALUE_RE = /([+-]?)\((\s*[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\s*)\)|([+-]?\d+(?:\.\d+)?)|([+-]?)#/g
@@ -195,6 +209,17 @@ const BUILTIN_EXTRA_AFFIX_EN_TO_CN = Object.freeze({
   '# to level of all physical spell skill gems': '所有物理法术技能石等级 +#',
   '#% to global critical strike multiplier': '+#% 全域暴击伤害加成',
   '# to global critical strike multiplier': '+#% 全域暴击伤害加成',
+  // 正负共用同一 stat ID 的常见词缀明确极性兜底（杜绝加速译减速/减伤译增伤）
+  '#% increased action speed': '行动速度加快 #%',
+  '#% reduced action speed': '行动速度减慢 #%',
+  '#% increased movement speed': '移动速度加快 #%',
+  '#% reduced movement speed': '移动速度减慢 #%',
+  '#% increased cooldown recovery rate': '冷却回复速度加快 #%',
+  '#% reduced cooldown recovery rate': '冷却回复速度减慢 #%',
+  '#% reduced mana cost of skills': '技能魔力消耗降低 #%',
+  '#% increased mana cost of skills': '技能魔力消耗提高 #%',
+  '#% reduced damage taken': '承受伤害降低 #%',
+  '#% increased damage taken': '承受伤害提高 #%',
   // 3.30 哀恸精华新词缀离线简中兜底
   '#% increased attack and cast speed for each enemy within # metres, up to a maximum of #%': '{1} 米范围内每有一个敌人，攻击和施法速度提高 {0}%，最多提高上限为 {2}%',
   '#% increased movement speed for each enemy within # metres, up to a maximum of #%': '{1} 米范围内每有一个敌人，移动速度提高 {0}%，最多提高上限为 {2}%',
@@ -280,7 +305,9 @@ export function translateTemplateWithValues(sourceText, cnTemplate) {
         outOfBounds = true
         return full
       }
+      const isNegativeRange = /^\(\s*-/.test(token.raw)
       if (templateSign === '+') {
+        if (isNegativeRange) return token.raw
         return token.sign === '-' ? `-${token.raw}` : `+${token.raw}`
       }
       if (templateSign === '-') {
@@ -297,7 +324,9 @@ export function translateTemplateWithValues(sourceText, cnTemplate) {
   return cnTemplate.replace(/([+-]?)#/g, (_full, templateSign) => {
     const token = tokens[index++]
     if (!token) return '#'
+    const isNegativeRange = /^\(\s*-/.test(token.raw)
     if (templateSign === '+') {
+      if (isNegativeRange) return token.raw
       return token.sign === '-' ? `-${token.raw}` : `+${token.raw}`
     }
     if (templateSign === '-') {
@@ -307,41 +336,108 @@ export function translateTemplateWithValues(sourceText, cnTemplate) {
   })
 }
 
+function detectEnPolarity(text = '') {
+  const lower = String(text || '').toLowerCase()
+  const hasPos = /\b(?:increased|more|faster|additional)\b/.test(lower)
+  const hasNeg = /\b(?:reduced|less|slower|decreased)\b/.test(lower)
+  if (hasPos && !hasNeg) return 1
+  if (hasNeg && !hasPos) return -1
+  return 0
+}
+
+function detectCnPolarity(text = '') {
+  const s = String(text || '')
+  const hasPos = /加快|提高|增加|延长|总增|额外/.test(s)
+  const hasNeg = /减慢|降低|减少|缩短|总降|减缓/.test(s)
+  if (hasPos && !hasNeg) return 1
+  if (hasNeg && !hasPos) return -1
+  return 0
+}
+
+function sortCnCandidatesForEn(candidates = [], enText = '') {
+  if (candidates.length <= 1) return candidates
+  const enPol = detectEnPolarity(enText)
+  return [...candidates].sort((a, b) => {
+    const scoreOf = (cn) => {
+      let score = 0
+      const cnPol = detectCnPolarity(cn)
+      if (enPol !== 0 && cnPol !== 0) {
+        score += (enPol === cnPol ? 10 : -10)
+      }
+      if (/加快|提高|降低|减慢|延长|缩短/.test(cn)) score += 3
+      if (/^(?:增加|减少)\s*#/.test(cn)) score -= 2
+      if (/位移|印记|诅咒|连结|罪魂/.test(cn) && !/(?:travel|mark|curse|link|tormented)/i.test(enText)) score -= 6
+      return score
+    }
+    return scoreOf(b) - scoreOf(a)
+  })
+}
+
 function getTradeCatalogEnToCn(catalog) {
   if (!catalog || typeof catalog !== 'object') return null
   const cached = tradeCatalogIndexCache.get(catalog)
   if (cached) return cached
   const index = new Map()
+  const pushMapping = (enText, zhList) => {
+    const key = cleanPatternKey(enText)
+    if (!key || !zhList.length) return
+    const ordered = sortCnCandidatesForEn(zhList, enText)
+    let bucket = index.get(key)
+    if (!bucket) {
+      bucket = []
+      index.set(key, bucket)
+    }
+    for (const zh of ordered) {
+      if (!bucket.includes(zh)) bucket.push(zh)
+    }
+  }
   for (const stat of catalog.stats || []) {
     const label = typeof stat?.label === 'string' ? stat.label.trim() : ''
     const matchers = Array.isArray(stat?.matchers) ? stat.matchers : []
     const negatedSet = new Set(Array.isArray(stat?.negatedMatchers) ? stat.negatedMatchers.map((m) => String(m || '').trim()) : [])
     const refs = Array.isArray(stat?.refs) ? stat.refs : []
-    const zhCandidates = []
-    const pushZh = (raw) => {
+    const cleanZh = (raw) => String(raw || '').trim().replace(/\s*(?:\((?:Local|区域)\)|（区域）)\s*$/i, '').trim()
+
+    const normalZhCandidates = []
+    const negatedZhCandidates = []
+    const pushNormalZh = (raw) => {
       if (typeof raw !== 'string') return
-      const cleaned = raw.trim().replace(/\s*(?:\((?:Local|区域)\)|（区域）)\s*$/i, '').trim()
-      if (!cleaned || !hasCjk(cleaned) || negatedSet.has(raw.trim())) return
-      if (!zhCandidates.includes(cleaned)) zhCandidates.push(cleaned)
+      const trimmed = raw.trim()
+      const cleaned = cleanZh(trimmed)
+      if (!cleaned || !hasCjk(cleaned) || negatedSet.has(trimmed)) return
+      if (!normalZhCandidates.includes(cleaned)) normalZhCandidates.push(cleaned)
     }
-    // Prefer official primary CN matcher[0] over label/legacy aliases
-    if (matchers.length) pushZh(matchers[0])
-    pushZh(label)
-    for (const value of matchers.slice(1)) pushZh(value)
-    if (!zhCandidates.length) continue
-    for (const value of [label, ...matchers, ...refs]) {
-      if (typeof value !== 'string') continue
-      const trimmed = value.trim()
-      if (!trimmed || hasCjk(trimmed) || negatedSet.has(trimmed)) continue
-      const key = cleanPatternKey(trimmed)
-      if (!key) continue
-      let bucket = index.get(key)
-      if (!bucket) {
-        bucket = []
-        index.set(key, bucket)
+    const pushNegatedZh = (raw) => {
+      if (typeof raw !== 'string') return
+      const trimmed = raw.trim()
+      const cleaned = cleanZh(trimmed)
+      if (!cleaned || !hasCjk(cleaned) || !negatedSet.has(trimmed)) return
+      if (!negatedZhCandidates.includes(cleaned)) negatedZhCandidates.push(cleaned)
+    }
+
+    // Prefer official primary CN matcher[0] over label/legacy aliases for normal polarity
+    if (matchers.length) pushNormalZh(matchers[0])
+    pushNormalZh(label)
+    for (const value of matchers.slice(1)) pushNormalZh(value)
+    // Collect negated CN matchers (same polarity as negated EN matchers!)
+    for (const value of matchers) pushNegatedZh(value)
+    for (const value of negatedSet) pushNegatedZh(value)
+
+    if (normalZhCandidates.length) {
+      for (const value of [label, ...matchers, ...refs]) {
+        if (typeof value !== 'string') continue
+        const trimmed = value.trim()
+        if (!trimmed || hasCjk(trimmed) || negatedSet.has(trimmed)) continue
+        pushMapping(trimmed, normalZhCandidates)
       }
-      for (const zh of zhCandidates) {
-        if (!bucket.includes(zh)) bucket.push(zh)
+    }
+
+    if (negatedZhCandidates.length) {
+      for (const value of [...negatedSet, ...matchers, ...refs]) {
+        if (typeof value !== 'string') continue
+        const trimmed = value.trim()
+        if (!trimmed || hasCjk(trimmed) || !negatedSet.has(trimmed)) continue
+        pushMapping(trimmed, negatedZhCandidates)
       }
     }
   }
@@ -354,6 +450,10 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
   if (!source.trim() || hasCjk(source)) return source
 
   const pcIndex = getTradeCatalogEnToCn(catalog)
+  // When running on international server with EN-only catalog, fall back to built-in CN trade catalog
+  const cnCatalog = (!pcIndex || pcIndex.size === 0) ? getDefaultCnTradeCatalog() : null
+  const cnIndex = cnCatalog && cnCatalog !== catalog ? getTradeCatalogEnToCn(cnCatalog) : null
+
   const translateSingle = (unit) => {
     const trimmed = String(unit || '').trim()
     if (!trimmed || hasCjk(trimmed)) return unit
@@ -376,13 +476,21 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
       if (rendered) return rendered
     }
 
-    if (pcIndex) {
-      const templates = pcIndex.get(cleanPatternKey(trimmed)) || []
+    const lookupInIndex = (idx) => {
+      if (!idx) return null
+      const templates = idx.get(cleanPatternKey(trimmed)) || []
       for (const template of templates) {
         const rendered = translateTemplateWithValues(trimmed, template)
         if (rendered) return rendered
       }
+      return null
     }
+
+    const hitCatalog = lookupInIndex(pcIndex)
+    if (hitCatalog) return hitCatalog
+
+    const hitCnCatalog = lookupInIndex(cnIndex)
+    if (hitCnCatalog) return hitCnCatalog
 
     const crossMapped = translateAffixPattern(trimmed, 'zh-CN')
     if (crossMapped && hasCjk(crossMapped)) {
@@ -397,6 +505,15 @@ export function translateAffixFallback(text, { eldritch = null, catalog = null, 
         const rendered = translateTemplateWithValues(trimmed, pair.cnPattern)
         if (rendered) return rendered
       }
+    }
+
+    // Anointed notable fallback: `Allocates <Notable>` -> look up CN catalog or translate prefix `配置 ...`
+    const allocMatch = trimmed.match(/^Allocates\s+(.+)$/i)
+    if (allocMatch) {
+      const fallbackCnIdx = cnIndex || getTradeCatalogEnToCn(getDefaultCnTradeCatalog())
+      const allocHit = lookupInIndex(fallbackCnIdx)
+      if (allocHit) return allocHit
+      return `配置 ${allocMatch[1].trim()}`
     }
 
     return null

@@ -101,6 +101,15 @@
             <span class="recomb-fee-tag">君锋镇重铸台 · {{ primaryPlan.recombinatorFee.modelLabel || '3.30 社区实测模型' }}</span>
             <span>{{ primaryPlan.recombinatorFee.note }}</span>
           </div>
+
+          <div
+            v-if="primaryPlan.operationalFriction?.summary"
+            class="friction-hint-strip"
+            data-testid="plan-friction-hint"
+          >
+            <span class="friction-hint-tag">操作量提示</span>
+            <span class="friction-hint-text">{{ primaryPlan.operationalFriction.summary }}</span>
+          </div>
         </section>
 
         <!-- Default-Collapsed Alternative Routes (#2..#N) -->
@@ -193,6 +202,15 @@
               <div v-if="altPlan.recombinatorFee" class="recomb-fee-strip">
                 <span class="recomb-fee-tag">君锋镇重铸台</span>
                 <span>{{ altPlan.recombinatorFee.note }}</span>
+              </div>
+
+              <div
+                v-if="altPlan.operationalFriction?.summary"
+                class="friction-hint-strip"
+                data-testid="alt-plan-friction-hint"
+              >
+                <span class="friction-hint-tag">操作量提示</span>
+                <span class="friction-hint-text">{{ altPlan.operationalFriction.summary }}</span>
               </div>
             </section>
           </div>
@@ -975,6 +993,35 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   background: var(--el-color-warning-light-9);
   color: var(--el-color-warning);
   border: 1px solid var(--el-color-warning-light-7);
+}
+
+.friction-hint-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-lighter);
+  background: var(--el-fill-color-extra-light);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.friction-hint-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--el-fill-color-light);
+  color: var(--text-regular);
+  border: 1px solid var(--border-base);
+  flex-shrink: 0;
+}
+
+.friction-hint-text {
+  line-height: 1.45;
+  word-break: break-word;
 }
 
 .callout-box.is-recomb-fee {

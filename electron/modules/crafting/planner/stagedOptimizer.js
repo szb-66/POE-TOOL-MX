@@ -645,6 +645,7 @@ function evaluateExactRollMethod({
     policy: {
       kind: 'joint-roll',
       rollKind,
+      expectedAttempts: mode.expectedRolls,
       essence,
       fossilCombo,
       harvestTag,
@@ -3870,7 +3871,10 @@ function evaluateTwoSideStagedCombinations({
     const mainPool = resolver({ prefixes: [], suffixes: [] }, { sources })
 
     for (const lock of rerollBenchLocks.slice(0, 2)) {
-      const effectiveReqOpenFirst = lock.kind === 'fractured-only' ? reqOpenFirstAfter : 0
+      // P0-1: Protected lock does NOT prevent random affixes from filling open slots on firstSide!
+      // Whenever reqOpenFirstAfter > 0 (e.g. 2 suffixes + lock suffixes + harvest prefix, leaving 3rd suffix for bench finish),
+      // enforce effectiveReqOpenFirst across ALL lock kinds (fractured-only, bench-lock, matron-lock).
+      const effectiveReqOpenFirst = reqOpenFirstAfter
       for (const tag of tags.slice(0, 4)) {
         checkAborted(signal)
         const craft = findHarvestCraft(dataset, 'reforge_tag', tag)
@@ -3909,10 +3913,16 @@ function evaluateTwoSideStagedCombinations({
           const pMissFull = lock.kind === 'fractured-only'
             ? 0
             : (secondSide === 'prefix' ? dist.missFullPProb : dist.missFullSProb)
+          const pMissFullFirst = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0))
+            ? 0
+            : (firstSide === 'prefix' ? (dist.missNeedOpenPProb || 0) : (dist.missNeedOpenSProb || 0))
+          const pMissBothFull = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0))
+            ? 0
+            : (secondSide === 'prefix' ? (dist.missFullPAndNeedOpenSProb || 0) : (dist.missFullSAndNeedOpenPProb || 0))
           const useEldUnbrick = Boolean(eldritchProt && eldAnnulP.valid)
           const eldUnbrickCost = useEldUnbrick ? eldAnnulP.unitChaos : null
 
-          // Also evaluate hit-but-full rescue
+          // Also evaluate hit-but-full rescue (exactRollMath already accounts for lockedBaseNonFrac in vulnerableTargets)
           let pHitRescued = 0
           let annulsPerHitRescue = 0
           let pHitRescueBrick = 0
@@ -3922,10 +3932,13 @@ function evaluateTwoSideStagedCombinations({
                 const tot = b.helpfulJunk + b.vulnerableLacking
                 if (tot > 0) {
                   pHitRescued += b.prob * (b.helpfulJunk / tot)
+                  if (b.lackingSide === firstSide && firstSideNonFracCount > 0) {
+                    pHitRescueBrick += b.prob * (firstSideNonFracCount / tot)
+                  }
                   annulsPerHitRescue += b.prob
                 }
               } else if (annulP.valid) {
-                const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + firstSideNonFracCount + firstJunkCountFromS1
+                const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + firstJunkCountFromS1
                 if (tot > 0) {
                   pHitRescued += b.prob * (b.helpfulJunk / tot)
                   pHitRescueBrick += b.prob * (firstSideNonFracCount / tot)
@@ -3936,6 +3949,7 @@ function evaluateTwoSideStagedCombinations({
           }
 
           const s1NeedsResetScour = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
+          const firstFullJunkCount = Math.max(1, (base.maxAffixes[firstSide] - effectiveReqOpenFirst + 1) - firstSideTargetSlots)
           const mk = solveLockedRerollWithFullBrickMarkov({
             stage1Chaos: s1Chaos,
             stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
@@ -3945,6 +3959,9 @@ function evaluateTwoSideStagedCombinations({
             annulsPerHitRescueAttempt: annulsPerHitRescue,
             pHitRescueBrickStage1: pHitRescueBrick,
             pMissFull,
+            pMissFullFirst,
+            pMissBothFull,
+            firstFullJunkCount,
             annulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
             eldritchSafeAnnulCostChaos: eldUnbrickCost,
             nonFracFirstCount: firstSideNonFracCount,
@@ -4033,8 +4050,8 @@ function evaluateTwoSideStagedCombinations({
           actionSummary: `附魔【${lock.label}】保护已完成${firstLabel}，使用庄园【${tagLabel}标签重铸】洗出目标${secondLabel}（单次成功率 ${(mk.pSuccess * 100).toFixed(2)}%${mk.stage1Multiplier > 1.001 ? `，已精确计入满词剥离回退风险 ×${mk.stage1Multiplier.toFixed(2)}` : ''}）`,
           blockingTip: lock.matronNote || (useEldUnbrick && pMissFull > 0 ? '若重铸填满 3 词，用古灵无效石 100% 无损腾出空位继续锁侧' : ''),
           successCondition: secondHarvestDisp
-            ? `达成：${secondHarvestDisp.text}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`
-            : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
+            ? `达成：${secondHarvestDisp.text}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`
+            : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`,
           ...(secondHarvestDisp ? { poolSummary: secondHarvestDisp.poolSummary } : {}),
           failureFallback: useEldUnbrick
             ? `未命中继续上【${lock.label}】重铸；若填满 3 词则用【古灵无效石】安全清 1 词（第一侧零风险）`
@@ -4124,7 +4141,8 @@ function evaluateTwoSideStagedCombinations({
       const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
 
       for (const lock of rerollBenchLocks.slice(0, 2)) {
-        const effectiveReqOpenFirst = lock.kind === 'fractured-only' ? reqOpenFirstAfter : 0
+        // P0-1: Always enforce reqOpenFirstAfter on Veiled Chaos even under bench/matron locks!
+        const effectiveReqOpenFirst = reqOpenFirstAfter
         const vcMetrics = getVcMetrics(effectiveReqOpenFirst)
         if (!vcMetrics.valid) continue
         const blockCostOnly = vcMetrics.unveilOpt.blockCraft ? vcMetrics.unveilOpt.blockCraft.cost : []
@@ -4143,7 +4161,7 @@ function evaluateTwoSideStagedCombinations({
         const pricedAtt = priceCostList(attemptCosts, priceMap)
         if (!pricedAtt.valid) continue
 
-        // Exact rescue if veiled hit AND filled 3 slots AND reqOpenSecondAfter > 0
+        // Exact rescue if veiled hit AND filled 3 slots on secondSide OR filled required open slot on firstSide
         let pHitRescued = 0
         let annulsPerHitRescue = 0
         let pHitRescueBrick = 0
@@ -4152,20 +4170,39 @@ function evaluateTwoSideStagedCombinations({
           const helpfulJunk = Math.max(0, nonFracSecondFull - 1) // 1 is the veiled mod itself
           if (helpfulJunk > 0) {
             if (useEldUnbrick) {
-              pHitRescued = vcMetrics.pHitFullBlocked * (helpfulJunk / nonFracSecondFull)
-              annulsPerHitRescue = vcMetrics.pHitFullBlocked
+              pHitRescued += vcMetrics.pHitFullBlocked * (helpfulJunk / nonFracSecondFull)
+              annulsPerHitRescue += vcMetrics.pHitFullBlocked
             } else {
               const tot = nonFracSecondFull + firstSideNonFracCount + firstJunkCountFromS1
-              pHitRescued = vcMetrics.pHitFullBlocked * (helpfulJunk / tot)
-              pHitRescueBrick = vcMetrics.pHitFullBlocked * (firstSideNonFracCount / tot)
-              annulsPerHitRescue = vcMetrics.pHitFullBlocked
+              pHitRescued += vcMetrics.pHitFullBlocked * (helpfulJunk / tot)
+              pHitRescueBrick += vcMetrics.pHitFullBlocked * (firstSideNonFracCount / tot)
+              annulsPerHitRescue += vcMetrics.pHitFullBlocked
             }
+          }
+        }
+        if ((vcMetrics.pHitFirstBlocked || 0) > 0 && (useEldUnbrick || annulP.valid)) {
+          const firstJunk = Math.max(1, (base.maxAffixes[firstSide] - effectiveReqOpenFirst + 1) - firstSideTargetSlots)
+          if (useEldUnbrick) {
+            const tot = firstSideNonFracCount + firstJunk
+            if (tot > 0) {
+              pHitRescued += vcMetrics.pHitFirstBlocked * (firstJunk / tot)
+              pHitRescueBrick += vcMetrics.pHitFirstBlocked * (firstSideNonFracCount / tot)
+              annulsPerHitRescue += vcMetrics.pHitFirstBlocked
+            }
+          } else {
+            const tot = firstSideNonFracCount + firstJunk + 1 // 1 veiled mod on secondSide
+            pHitRescued += vcMetrics.pHitFirstBlocked * (firstJunk / tot)
+            pHitRescueBrick += vcMetrics.pHitFirstBlocked * (firstSideNonFracCount / tot)
+            annulsPerHitRescue += vcMetrics.pHitFirstBlocked
           }
         }
 
         const pMissFull = lock.kind === 'fractured-only' ? 0 : vcMetrics.pMissFull
+        const pMissFullFirst = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0)) ? 0 : (vcMetrics.pMissFullFirst || 0)
+        const pMissBothFull = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0)) ? 0 : (vcMetrics.pMissBothFull || 0)
         const pDirectBrick = lock.kind === 'fractured-only' ? 0 : (vcMetrics.pFirstSidePollute || 0)
         const s1NeedsResetScour = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
+        const firstFullJunkCount = Math.max(1, (base.maxAffixes[firstSide] - effectiveReqOpenFirst + 1) - firstSideTargetSlots)
         const mk = solveLockedRerollWithFullBrickMarkov({
           stage1Chaos: s1Chaos,
           stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
@@ -4176,6 +4213,9 @@ function evaluateTwoSideStagedCombinations({
           pHitRescueBrickStage1: pHitRescueBrick,
           pDirectBrickStage1: pDirectBrick,
           pMissFull,
+          pMissFullFirst,
+          pMissBothFull,
+          firstFullJunkCount,
           annulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
           eldritchSafeAnnulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : null,
           nonFracFirstCount: firstSideNonFracCount,
@@ -4227,7 +4267,7 @@ function evaluateTwoSideStagedCombinations({
           methodLabel: `${lock.label} → 加密混沌石${vcMetrics.unveilOpt.blockCraft ? ' →（重铸消耗锁工艺后）工艺阻塞揭露' : '三选一揭露'}`,
           actionSummary: `先上【${lock.label}】保护已完成${firstLabel}，再使用【加密混沌石】重铸${secondLabel}（重铸会先消耗洗掉锁侧工艺，装备此时无工艺词）生成加密词缀；${vcMetrics.unveilOpt.blockCraft ? `随后若有空位再附魔【${vcMetrics.unveilOpt.blockCraft.text}】阻塞高权重废词后` : ''}三选一揭露「${veiledTargetLabel}」${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '（无论命中或未命中均需花 1 重铸石移除阻塞工艺后再推进或重锁，无多大师绝不与锁工艺并存）' : ''}（精确综合单轮命中率 ${(mk.pSuccess * 100).toFixed(1)}%）`,
           blockingTip: [lock.matronNote, vcMetrics.unveilOpt.blockingTip].filter(Boolean).join('；'),
-          successCondition: `成功揭露「${veiledTargetLabel}」${reqOpenSecondAfter > 0 ? `并保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}`,
+          successCondition: `成功揭露「${veiledTargetLabel}」${reqOpenSecondAfter > 0 ? `并保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `并保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`,
           failureFallback: useEldUnbrick
             ? `若未揭露命中，${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '先花 1 重铸石移除阻塞工艺再' : ''}重新上【${lock.label}】继续加密混沌；若填满 3 词则用【古灵无效石】定向只剥${secondLabel}无损腾空位（100% 保护${firstLabel}）`
             : `若未揭露命中，${vcMetrics.unveilOpt.blockCraft && lock.kind !== 'fractured-only' ? '先花 1 重铸石移除阻塞工艺再' : ''}重新上【${lock.label}】继续加密混沌；若填满 3 词则点【剥离石】腾空位（已精确计入剥毁回退风险）`,
@@ -4820,23 +4860,40 @@ function evaluateTwoSideStagedCombinations({
                 resolver
               })
               if (!(probRes.probability > 0)) continue
-              // Also account for Step 2a naturally rolling specB alongside specA when Step 2a leaves a random extra slot!
+              // Also account for Step 2a naturally rolling specB alongside specA when Step 2a leaves a random extra slot,
+              // respecting blockCraft ModGroup exclusion (e.g. blocking Life during Eldritch Exalt!) and low-tier group burn!
               const avgExtraNat = Number(bestUnbA.avgExtraNaturalOnA) || 0
+              const step2aBlockGroupId = bestUnbACombo.policy?.stage2?.blockCraft?.groupId || null
+              const effectiveExtraNat = (step2aBlockGroupId && step2aBlockGroupId === specB.groupId)
+                ? avgExtraNat * 0.25
+                : avgExtraNat
               let pBonusB = 0
-              if (avgExtraNat > 0) {
+              let pBurnB = 0
+              if (effectiveExtraNat > 0) {
                 const natB = computeCombinedPoolAddProbability(dataset, base, itemLevel, variant, stateAfterCleanA, specB, {
                   forcedType: secondSide,
                   sources: ['natural', ...(variant.influences ?? [])],
                   foulborn: false,
                   resolver
                 })
-                pBonusB = Math.min(0.4, avgExtraNat * Math.max(0, natB.probability))
+                pBonusB = Math.min(0.4, effectiveExtraNat * Math.max(0, natB.probability))
+                if (natB.totalWeight > 0) {
+                  const poolAfterA = resolver(stateAfterCleanA, {
+                    sources: ['natural', ...(variant.influences ?? [])],
+                    affixType: secondSide
+                  })
+                  const groupTotalW = poolAfterA
+                    .filter((e) => e.modifier.groupId === specB.groupId)
+                    .reduce((s, e) => s + Math.max(0, Number(e.weight) || 0), 0)
+                  const lowBurnW = Math.max(0, groupTotalW - (Number(natB.matchingWeight) || 0))
+                  pBurnB = Math.min(0.35, effectiveExtraNat * (lowBurnW / natB.totalWeight))
+                }
               }
-              const pRound = pBonusB + (1 - pBonusB) * probRes.probability
+              const pRound = pBonusB + Math.max(0, 1 - pBonusB - pBurnB) * probRes.probability
               const stepBCosts = [{ resourceId: sk.id, resourceName: sk.name, amount: 1 }]
               let stepAMult = 1 / pRound
-              let stepBAttempts = (1 - pBonusB) / pRound
-              let missedSlams = Math.max(0, ((1 - pBonusB) * (1 - probRes.probability)) / pRound)
+              let stepBAttempts = Math.max(0, 1 - pBonusB - pBurnB) / pRound
+              let missedSlams = Math.max(0, (Math.max(0, 1 - pBonusB - pBurnB) * (1 - probRes.probability) + pBurnB) / pRound)
 
               // Rollback Unbrick Cost: when Unblocked-A leaves only 1 open slot and Slam misses, secondSide is FULL (3/3)!
               // ALL lock-requiring Step 2a modes (locked-harvest, locked-veiled-chaos, locked-veiled-exalt, locked-harvest-aug)
@@ -5150,42 +5207,118 @@ function aggregatePlanRiskAndShoppingList({
   )
   const craftCostChaos = roundChaos(Math.max(0, expectedChaos - baseCostChaos))
 
-  const stochasticStages = formattedStages.filter((st) => st.hitProbability > 0 && st.hitProbability < 0.9999)
+  // P2-2: Mean-preserving multi-stage quantile convolution (fixed-seed 2,000 samples, <1ms, deterministic!)
+  const sampleRightSkewedStageCost = (mean, stageP50, stageP90, rng) => {
+    if (!(mean > 0)) return 0
+    if (!(stageP90 > stageP50 + 1e-6) || !(stageP50 > 0)) return mean
+    const ratio = Math.max(1.02, stageP90 / stageP50)
+    const sigma = Math.min(1.35, Math.max(0.05, Math.log(ratio) / 1.28155))
+    const mu = Math.log(mean) - 0.5 * sigma * sigma
+    const u1 = Math.max(1e-12, rng())
+    const u2 = rng()
+    const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2)
+    return Math.exp(mu + sigma * z)
+  }
+
+  const isStageStochastic = (st) => (
+    (st.hitProbability > 0 && st.hitProbability < 0.9999)
+    || (st.stageKind === 'eldritch' && st.p90Chaos > st.p50Chaos + 1e-3)
+    || (st.isAdaptivePolicy && st.p90Chaos > st.p50Chaos + 1e-3)
+  )
+  const variableStages = formattedStages.filter(isStageStochastic)
   let p50Chaos = expectedChaos
   let p90Chaos = expectedChaos
 
-  if (stochasticStages.length === 1) {
+  if (variableStages.length === 1) {
+    const only = variableStages[0]
     const fixedOther = formattedStages
-      .filter((st) => !(st.hitProbability > 0 && st.hitProbability < 0.9999))
+      .filter((st) => st !== only)
       .reduce((s, st) => s + st.expectedChaos, 0)
-    p50Chaos = roundChaos(fixedOther + stochasticStages[0].p50Chaos)
-    p90Chaos = roundChaos(fixedOther + stochasticStages[0].p90Chaos)
-  } else if (stochasticStages.length > 1) {
+    p50Chaos = roundChaos(fixedOther + Math.min(only.expectedChaos, only.p50Chaos))
+    p90Chaos = roundChaos(fixedOther + Math.max(only.p50Chaos, only.p90Chaos))
+  } else if (variableStages.length > 1) {
     const rng = createFastRng(seed)
-    const draws = []
-    for (let t = 0; t < 1500; t += 1) {
+    const numDraws = 2000
+    const draws = new Array(numDraws)
+    for (let t = 0; t < numDraws; t += 1) {
       let sum = 0
       for (const st of formattedStages) {
-        if (st.stageKind === 'eldritch' || st.hitProbability >= 0.9999 || !(st.hitProbability > 0)) {
-          if (st.stageKind === 'eldritch' && st.p90Chaos > st.p50Chaos) {
-            const u = rng()
-            sum += u < 0.5
-              ? st.p50Chaos * (0.4 + 1.2 * u)
-              : st.p50Chaos + (st.p90Chaos - st.p50Chaos) * Math.min(2.2, -Math.log(Math.max(1e-4, 1 - u)) / 1.6)
-          } else {
-            sum += st.expectedChaos
-          }
+        if (!isStageStochastic(st)) {
+          sum += st.expectedChaos
+        } else if (st.stageKind === 'eldritch' || st.isAdaptivePolicy) {
+          sum += sampleRightSkewedStageCost(st.expectedChaos, st.p50Chaos, st.p90Chaos, rng)
         } else {
           const unitCost = st.expectedChaos * st.hitProbability
           sum += sampleGeometricAttempts(st.hitProbability, rng) * unitCost
         }
       }
-      draws.push(sum)
+      draws[t] = sum
     }
     draws.sort((a, b) => a - b)
-    p50Chaos = roundChaos(draws[Math.floor(draws.length * 0.5)])
-    p90Chaos = roundChaos(draws[Math.floor(draws.length * 0.9)])
+    p50Chaos = roundChaos(Math.min(expectedChaos, draws[Math.floor(numDraws * 0.5)]))
+    p90Chaos = roundChaos(Math.max(p50Chaos, draws[Math.floor(numDraws * 0.9)]))
   }
+
+  // P2-3: Operational friction / low-liquidity structured metadata
+  // Triggers when a single consumable expects >1,000 clicks (Harvest lifeforce >50,000 ≈ 1,000 crafts) or >30 base items
+  const frictionReasons = []
+  let maxClickVolume = 0
+  let maxBaseCount = 0
+  for (const row of shoppingList) {
+    const resId = String(row.resourceId || '')
+    const amt = Number(row.expectedAmount) || 0
+    if (resId === 'resource:recombinator:gold' || resId === 'resource:recombinator:dust') continue
+    if (row.category === 'base') {
+      if (amt > 30) {
+        const rounded = Math.round(amt)
+        maxBaseCount = Math.max(maxBaseCount, rounded)
+        frictionReasons.push({
+          kind: 'high_base_count',
+          resourceId: resId,
+          resourceName: row.resourceName,
+          expectedAmount: rounded,
+          label: `需采购约 ${rounded.toLocaleString('en-US')} 件${row.resourceName}`
+        })
+      }
+      continue
+    }
+    if (resId.startsWith('resource:harvest:')) {
+      const approxCrafts = Math.round(amt / 50)
+      if (amt > 50000 && approxCrafts > 1000) {
+        maxClickVolume = Math.max(maxClickVolume, approxCrafts)
+        frictionReasons.push({
+          kind: 'high_click_volume',
+          resourceId: resId,
+          resourceName: row.resourceName,
+          expectedAmount: Math.round(amt),
+          approxClicks: approxCrafts,
+          label: `需约 ${approxCrafts.toLocaleString('en-US')} 次庄园工艺点击`
+        })
+      }
+      continue
+    }
+    if (amt > 1000) {
+      const rounded = Math.round(amt)
+      maxClickVolume = Math.max(maxClickVolume, rounded)
+      frictionReasons.push({
+        kind: 'high_click_volume',
+        resourceId: resId,
+        resourceName: row.resourceName,
+        expectedAmount: rounded,
+        approxClicks: rounded,
+        label: `需约 ${rounded.toLocaleString('en-US')} 次${row.resourceName}点击`
+      })
+    }
+  }
+  const operationalFriction = frictionReasons.length > 0
+    ? {
+        level: (maxClickVolume >= 10000 || maxBaseCount >= 80) ? 'extreme' : 'high',
+        maxClickVolume,
+        maxBaseCount,
+        reasons: frictionReasons.slice(0, 3),
+        summary: `高操作量提示：${frictionReasons.slice(0, 2).map((r) => r.label).join(' · ')}`
+      }
+    : null
 
   // Analytical exact solver has near-zero sampling error; expose tight CI bounds around expectedChaos
   const ci = {
@@ -5229,6 +5362,7 @@ function aggregatePlanRiskAndShoppingList({
     priceTime,
     scopeNotice: '基于 POE1 3.30.0 精确解析概率池、全流程吸收态马尔可夫方程与古灵/剥离决策树求解',
     ...(planRecombinatorFee ? { recombinatorFee: planRecombinatorFee } : {}),
+    ...(operationalFriction ? { operationalFriction } : {}),
     ...(includePolicy && policy ? { policy } : {})
   }
 }
@@ -7323,12 +7457,15 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
         }
 
         // ================================================================
-        // CHANNEL A-RECOMB: 3.30.0 Kingsmarch Recombinator (Unpredictable + Predictable, NO toggle gate!)
+        // CHANNEL A-RECOMB: 3.30.0 Kingsmarch Recombinator (2..3-mod + 4..5-mod Cross-Side P+S, NO toggle gate!)
         // ================================================================
+        const canCrossSideRecomb = remainingCore.length >= 2 && remainingCore.length <= 5 && (
+          remainingCore.length <= 3
+          || (remainingCore.some((s) => s.affixType === 'prefix') && remainingCore.some((s) => s.affixType === 'suffix'))
+        )
         if (
           startRoute.preSatisfiedSpecs.length === 0
-          && remainingCore.length >= 2
-          && remainingCore.length <= 3
+          && canCrossSideRecomb
           && (startRoute.variant.kind === 'normal' || (startRoute.variant.kind === 'influenced' && (startRoute.variant.influences?.length || 0) === 1))
         ) {
           const recombJointStages = generateRecombinatorStageCandidates({

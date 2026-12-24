@@ -10,9 +10,27 @@
           <span class="scope-badge" :class="{ 'is-relaxed': !optimizerStore.marketExactBase }">
             {{ optimizerStore.marketExactBase ? '严格同底材' : `同装备类别 · ${currentClassLabel}` }}
           </span>
+          <span
+            v-if="optimizerStore.isPracticalMarketActive"
+            class="practical-badge"
+            data-testid="market-practical-badge"
+          >
+            {{ practicalActiveBadgeText }}
+          </span>
         </div>
 
         <div class="compare-header-actions">
+          <el-button
+            v-if="optimizerStore.isPracticalMarketActive && optimizerStore.hasActiveTargets"
+            size="small"
+            text
+            type="primary"
+            :disabled="optimizerStore.marketLoading"
+            data-testid="market-restore-full-btn"
+            @click="optimizerStore.restoreFullMarketQuery()"
+          >
+            恢复完整条件
+          </el-button>
           <el-button
             v-if="!optimizerStore.marketExactBase && optimizerStore.hasActiveTargets"
             size="small"
@@ -71,6 +89,24 @@
           <div class="market-stats-strip">
             <span>匹配一口价挂单：<b>{{ quote.matchedTotal }}</b> 单</span>
             <span>参考独立样本：<b>{{ quote.sampleCount || quote.listings?.length || 0 }}</b> 单</span>
+          </div>
+
+          <div
+            v-if="practicalSelfAddNote"
+            class="market-neutral-notice"
+            data-testid="market-practical-note"
+          >
+            <span class="notice-tag">实用比价</span>
+            <span class="notice-text">{{ practicalSelfAddNote }}</span>
+          </div>
+
+          <div
+            v-if="specialBaseNoticeText"
+            class="market-neutral-notice is-special-base"
+            data-testid="market-special-base-notice"
+          >
+            <span class="notice-tag">异底材提示</span>
+            <span class="notice-text">{{ specialBaseNoticeText }}</span>
           </div>
 
           <div class="market-actions-row">
@@ -143,6 +179,17 @@
                 放宽至同装备类别重查
               </el-button>
               <el-button
+                v-if="optimizerStore.canUsePracticalMarketCompare && !optimizerStore.isPracticalMarketActive"
+                size="small"
+                type="primary"
+                plain
+                :loading="optimizerStore.marketLoading"
+                data-testid="market-practical-compare-btn"
+                @click="optimizerStore.quotePracticalMarket()"
+              >
+                {{ practicalActionLabel }}
+              </el-button>
+              <el-button
                 v-if="quote.tradeUrl"
                 size="small"
                 plain
@@ -160,6 +207,17 @@
               当前赛季暂无满足全部勾选词缀与 T 级门槛的可立即购买成品，建议参考右侧最优自制方案与底材盈亏平衡阈值。
             </p>
             <div class="empty-market-actions">
+              <el-button
+                v-if="optimizerStore.canUsePracticalMarketCompare && !optimizerStore.isPracticalMarketActive"
+                size="small"
+                type="primary"
+                plain
+                :loading="optimizerStore.marketLoading"
+                data-testid="market-practical-compare-btn"
+                @click="optimizerStore.quotePracticalMarket()"
+              >
+                {{ practicalActionLabel }}
+              </el-button>
               <el-button size="small" plain @click="optimizerStore.restoreExactBaseMarket()">
                 切回严格同底材
               </el-button>
@@ -342,6 +400,38 @@ const dcRate = computed(() => optimizerStore.dcRate)
 const verdict = computed(() => optimizerStore.marketVerdict)
 const currentClassLabel = computed(() => itemClassLabel(optimizerStore.draft.itemClass))
 
+const practicalActionLabel = computed(() => {
+  const hasCraft = optimizerStore.hasPracticalCraftedTargets
+  const hasEld = optimizerStore.hasPracticalEldritchTargets
+  if (hasCraft && hasEld) return '忽略工艺/古灵重查实用价'
+  if (hasEld) return '忽略古灵隐式重查实用价'
+  return '忽略工艺词缀重查实用价'
+})
+
+const practicalActiveBadgeText = computed(() => {
+  const mode = optimizerStore.marketPracticalMode
+  if (mode.ignoreCrafted && mode.ignoreEldritch) return '实用比价 · 已忽略工艺与古灵'
+  if (mode.ignoreEldritch) return '实用比价 · 已忽略古灵隐式'
+  return '实用比价 · 已忽略工艺词缀'
+})
+
+const practicalSelfAddNote = computed(() => {
+  if (!optimizerStore.isPracticalMarketActive) return ''
+  const parts = []
+  if (optimizerStore.marketPracticalMode.ignoreCrafted) parts.push('工艺台词缀')
+  if (optimizerStore.marketPracticalMode.ignoreEldritch) parts.push('防具古灵隐式')
+  if (!parts.length) return ''
+  const addChaos = Number(optimizerStore.practicalSelfAddChaos) || 0
+  const costText = addChaos > 0
+    ? `，购入后预计另需自补约 ${formatPrimaryPrice(addChaos, dcRate.value)}`
+    : '，购入后需自行补齐对应工艺/古灵基底'
+  return `已忽略可自补的${parts.join('与')}${costText}`
+})
+
+const specialBaseNoticeText = computed(() => (
+  optimizerStore.specialBaseRelaxedNotice?.notice || ''
+))
+
 const poolFilterWarnings = computed(() => (
   Array.isArray(quote.value?.poolFilterWarnings)
     ? quote.value.poolFilterWarnings.filter(Boolean)
@@ -493,6 +583,58 @@ async function handleOpenTrade(url) {
     background: var(--el-color-warning-light-9);
     border-color: var(--el-color-warning-light-5);
   }
+}
+
+.practical-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--brand-color);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-7);
+}
+
+.market-neutral-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border-base);
+  background: var(--el-fill-color-extra-light);
+  color: var(--text-regular);
+  font-size: 11.5px;
+  line-height: 1.45;
+  &.is-special-base {
+    border-color: var(--el-color-warning-light-5);
+    background: var(--el-color-warning-light-9);
+    color: var(--text-primary);
+    .notice-tag {
+      color: var(--el-color-warning);
+      background: var(--surface-1);
+      border-color: var(--el-color-warning-light-5);
+    }
+  }
+}
+
+.notice-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--text-regular);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--border-base);
+}
+
+.notice-text {
+  min-width: 0;
+  word-break: break-word;
 }
 
 .compare-header-actions {

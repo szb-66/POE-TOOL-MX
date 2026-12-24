@@ -602,6 +602,44 @@ export function computeMarketVsCraftVerdict({
   }
 }
 
+const SPECIAL_FUNCTIONAL_BASE_MAP = Object.freeze([
+  { keys: ['stygian vise', 'stygian_vise', '冥河腰带', '深渊腰带'], baseLabelCn: '冥河腰带', featureLabel: '深渊插槽', notice: '异底材参考，不含深渊插槽（原目标为冥河腰带专属基底），挂单非等价成品' },
+  { keys: ['vermillion ring', 'vermillion_ring', '朱砂之戒'], baseLabelCn: '朱砂之戒', featureLabel: '最大生命提高基底', notice: '异底材参考，不含朱砂之戒最大生命提高专属基底，挂单非等价成品' },
+  { keys: ['bone ring', 'bone_ring', '髓骨戒指'], baseLabelCn: '髓骨戒指', featureLabel: '召唤生物元素抗性基底', notice: '异底材参考，不含髓骨戒指召唤生物抗性专属基底，挂单非等价成品' },
+  { keys: ['opal ring', 'opal_ring', '蛋白石戒指'], baseLabelCn: '蛋白石戒指', featureLabel: '元素伤害提高基底', notice: '异底材参考，不含蛋白石戒指元素伤害专属基底，挂单非等价成品' },
+  { keys: ['steel ring', 'steel_ring', '合金戒指'], baseLabelCn: '合金戒指', featureLabel: '攻击物理点伤基底', notice: '异底材参考，不含合金戒指物理点伤专属基底，挂单非等价成品' },
+  { keys: ['crystal belt', 'crystal_belt', '水晶腰带'], baseLabelCn: '水晶腰带', featureLabel: '最大能量护盾基底', notice: '异底材参考，不含水晶腰带能量护盾专属基底，挂单非等价成品' },
+  { keys: ['blue pearl amulet', 'blue_pearl_amulet', '蓝玉护身符'], baseLabelCn: '蓝玉护身符', featureLabel: '魔力回复速度基底', notice: '异底材参考，不含蓝玉护身符魔力回复专属基底，挂单非等价成品' },
+  { keys: ['two-toned boots', 'two_toned_boots', '异色鞋'], baseLabelCn: '异色鞋', featureLabel: '双抗性专属基底', notice: '异底材参考，不含异色鞋双抗性专属基底，挂单非等价成品' },
+  { keys: ['convoking wand', 'convoking_wand', '召集法杖'], baseLabelCn: '召集法杖', featureLabel: '召唤生物专属基底', notice: '异底材参考，不含召集法杖召唤生物专属基底，挂单非等价成品' },
+  { keys: ['cogwork ring', 'cogwork_ring', '齿轮戒指'], baseLabelCn: '齿轮戒指', featureLabel: '词缀槽位改造基底', notice: '异底材参考，不含齿轮戒指特殊词缀槽位机制，挂单非等价成品' },
+  { keys: ['helical ring', 'helical_ring', '螺旋戒指'], baseLabelCn: '螺旋戒指', featureLabel: '词缀槽位强化基底', notice: '异底材参考，不含螺旋戒指特殊词缀槽位机制，挂单非等价成品' },
+  { keys: ['simplex amulet', 'simplex_amulet', '单向护身符'], baseLabelCn: '单向护身符', featureLabel: '词缀效果放大基底', notice: '异底材参考，不含单向护身符专属机制，挂单非等价成品' },
+  { keys: ['focused amulet', 'focused_amulet', '聚焦护身符'], baseLabelCn: '聚焦护身符', featureLabel: '词缀效果放大基底', notice: '异底材参考，不含聚焦护身符专属机制，挂单非等价成品' }
+])
+
+export function resolveSpecialBaseNotice(baseInfo = null) {
+  if (!baseInfo) return null
+  const cands = (typeof baseInfo === 'string'
+    ? [baseInfo]
+    : [baseInfo.sourceId, baseInfo.name, baseInfo.displayName, baseInfo.baseName, baseInfo.displayBaseName]
+  )
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean)
+  if (!cands.length) return null
+  for (const item of SPECIAL_FUNCTIONAL_BASE_MAP) {
+    if (cands.some((c) => item.keys.includes(c))) {
+      return {
+        isSpecial: true,
+        baseLabelCn: item.baseLabelCn,
+        featureLabel: item.featureLabel,
+        notice: item.notice
+      }
+    }
+  }
+  return null
+}
+
 function sanitizeSummaryLineText(value) {
   return String(value || '')
     .split(/\r?\n/)
@@ -774,6 +812,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const selectedCandidateId = ref('')
 
   const marketExactBase = ref(true)
+  const marketPracticalMode = ref({ ignoreCrafted: false, ignoreEldritch: false })
   const marketLoading = ref(false)
   const marketQuote = ref(null)
   const marketError = ref('')
@@ -1013,6 +1052,46 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     return 'idle'
   })
 
+  const hasPracticalCraftedTargets = computed(() => (
+    activeExplicitTargets.value.some((t) =>
+      Boolean(t?.isCraftedOnSource) || String(t?.source || '').toLowerCase() === 'crafted'
+    )
+    || Boolean(topPlan.value?.stages?.some((st) => st.stageKind === 'finish' && /工艺/.test(String(st.methodLabel || st.title || ''))))
+  ))
+  const hasPracticalEldritchTargets = computed(() => Boolean(
+    activeEldritchTargets.value.exarch || activeEldritchTargets.value.eater
+  ))
+  const canUsePracticalMarketCompare = computed(() => (
+    hasPracticalCraftedTargets.value || hasPracticalEldritchTargets.value
+  ))
+  const isPracticalMarketActive = computed(() => Boolean(
+    marketPracticalMode.value.ignoreCrafted || marketPracticalMode.value.ignoreEldritch
+  ))
+  const practicalSelfAddChaos = computed(() => {
+    if (!isPracticalMarketActive.value || !topPlan.value?.stages?.length) return 0
+    let sum = 0
+    if (marketPracticalMode.value.ignoreEldritch) {
+      for (const st of topPlan.value.stages) {
+        if (st.stageKind === 'eldritch') sum += Math.max(0, Number(st.expectedChaos) || 0)
+      }
+    }
+    if (marketPracticalMode.value.ignoreCrafted) {
+      for (const st of topPlan.value.stages) {
+        if (st.stageKind === 'finish') sum += Math.max(0, Number(st.expectedChaos) || 0)
+      }
+    }
+    return Number(sum.toFixed(1))
+  })
+  const specialBaseRelaxedNotice = computed(() => {
+    if (marketExactBase.value && marketQuote.value?.exactBase !== false) return null
+    if (marketQuote.value?.specialBaseNotice?.notice) return marketQuote.value.specialBaseNotice
+    const matchedBase = bases.value.find((b) => b.id === draft.value.baseId) || null
+    return resolveSpecialBaseNotice(matchedBase || {
+      baseName: draft.value.baseName,
+      displayBaseName: draft.value.displayBaseName
+    })
+  })
+
   const marketVerdict = computed(() => computeMarketVsCraftVerdict({
     marketQuote: marketQuote.value,
     topPlan: topPlan.value,
@@ -1114,7 +1193,10 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     void cancelActivePlan()
     marketGeneration += 1
     marketLoading.value = false
-    if (resetMarketExactBase) marketExactBase.value = true
+    if (resetMarketExactBase) {
+      marketExactBase.value = true
+      marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
+    }
     isDirty.value = true
 
     if (autoSync && autoSyncEnabled.value && hasEvaluatedOnce.value && canStartOptimization.value) {
@@ -1264,6 +1346,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       const normalized = normalizeParsedTargetDraft(response, trimmed)
       draft.value = normalized
       marketExactBase.value = true
+      marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
       marketQuote.value = null
       marketError.value = ''
       planResult.value = null
@@ -1311,6 +1394,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     planError.value = ''
     selectedCandidateId.value = ''
     marketExactBase.value = true
+    marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
     marketQuote.value = null
     marketError.value = ''
     hasEvaluatedOnce.value = false
@@ -1827,13 +1911,17 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
   }
 
-  function buildMarketQuoteRequestPayload(exactBase = marketExactBase.value) {
+  function buildMarketQuoteRequestPayload(exactBase = marketExactBase.value, practical = marketPracticalMode.value) {
     const targetPools = serializeTargetPoolsPayload()
+    const ignoreCraftedTargets = Boolean(practical?.ignoreCrafted)
+    const ignoreEldritchTargets = Boolean(practical?.ignoreEldritch)
     return {
       kind: 'finished',
       baseId: draft.value.baseId,
       itemLevel: draft.value.itemLevel,
       exactBase: Boolean(exactBase),
+      ...(ignoreCraftedTargets ? { ignoreCraftedTargets: true } : {}),
+      ...(ignoreEldritchTargets ? { ignoreEldritchTargets: true } : {}),
       variant: {
         kind: draft.value.variant?.kind || 'normal',
         influences: [...(draft.value.variant?.influences || [])],
@@ -1897,9 +1985,17 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
   }
 
-  async function quoteFinishedMarket({ exactBase = marketExactBase.value } = {}) {
+  async function quoteFinishedMarket({
+    exactBase = marketExactBase.value,
+    ignoreCrafted = marketPracticalMode.value.ignoreCrafted,
+    ignoreEldritch = marketPracticalMode.value.ignoreEldritch
+  } = {}) {
     if (!hasActiveTargets.value) return null
     marketExactBase.value = Boolean(exactBase)
+    marketPracticalMode.value = {
+      ignoreCrafted: Boolean(ignoreCrafted),
+      ignoreEldritch: Boolean(ignoreEldritch)
+    }
     const reqGen = ++marketGeneration
     marketLoading.value = true
     marketError.value = ''
@@ -1925,7 +2021,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
 
     try {
-      const payload = buildMarketQuoteRequestPayload(marketExactBase.value)
+      const payload = buildMarketQuoteRequestPayload(marketExactBase.value, marketPracticalMode.value)
       const res = unwrapPayload(await electronApi.crafting.quoteOptimizerMarket(payload))
       if (reqGen !== marketGeneration) return null
       const normalizedQuote = {
@@ -1942,6 +2038,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         listings: normalizeMarketQuoteListings(res?.listings),
         tradeUrl: String(res?.tradeUrl || ''),
         poolFilterWarnings: Array.isArray(res?.poolFilterWarnings) ? res.poolFilterWarnings : [],
+        practicalRelaxation: res?.practicalRelaxation || null,
+        specialBaseNotice: res?.specialBaseNotice || null,
         message: String(res?.message || '')
       }
       marketQuote.value = normalizedQuote
@@ -1979,6 +2077,26 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
 
   async function restoreExactBaseMarket() {
     return await quoteFinishedMarket({ exactBase: true })
+  }
+
+  async function quotePracticalMarket({
+    exactBase = marketExactBase.value,
+    ignoreCrafted = hasPracticalCraftedTargets.value,
+    ignoreEldritch = hasPracticalEldritchTargets.value
+  } = {}) {
+    return await quoteFinishedMarket({
+      exactBase,
+      ignoreCrafted: Boolean(ignoreCrafted),
+      ignoreEldritch: Boolean(ignoreEldritch)
+    })
+  }
+
+  async function restoreFullMarketQuery() {
+    return await quoteFinishedMarket({
+      exactBase: marketExactBase.value,
+      ignoreCrafted: false,
+      ignoreEldritch: false
+    })
   }
 
   async function runOptimizationAndMarketQuote({ quoteMarket = true, exactBase = marketExactBase.value, planOptions = {} } = {}) {
@@ -2032,9 +2150,16 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     planError,
     selectedCandidateId,
     marketExactBase,
+    marketPracticalMode,
     marketLoading,
     marketQuote,
     marketError,
+    hasPracticalCraftedTargets,
+    hasPracticalEldritchTargets,
+    canUsePracticalMarketCompare,
+    isPracticalMarketActive,
+    practicalSelfAddChaos,
+    specialBaseRelaxedNotice,
     autoSyncEnabled,
     isDirty,
     hasEvaluatedOnce,
@@ -2090,6 +2215,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     quoteFinishedMarket,
     relaxMarketToClass,
     restoreExactBaseMarket,
+    quotePracticalMarket,
+    restoreFullMarketQuery,
     runOptimizationAndMarketQuote,
     cancelActivePlan,
     selectCandidate,

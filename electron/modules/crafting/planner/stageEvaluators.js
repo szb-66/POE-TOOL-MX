@@ -1856,26 +1856,38 @@ function solveSingleEldritchSideMarkov(dataset, base, itemLevel, source, familyI
     }
   }
 
-  // Extract human-readable policy summary & simulate 4,000 trials for exact P50/P90 quantiles
+  // Extract human-readable policy summary using ONLY states reachable from (0, 0) along the optimal policy
   const firstAction = actionsByState[0][policy[0]]
   let startTargetTier = firstAction?.kind === 'roll-target' ? firstAction.tier : Math.min(4, T)
   let dummyTierUsed = 1
-  let usesConflict = false
+  const reachable = new Set([0])
+  const queue = [0]
+  let reachableConflict = false
+  let foundDummyTier = null
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    const a = Math.floor(cur / 7)
+    if (isGoal(a) || V[cur] >= 1e11) continue
+    const act = actionsByState[cur]?.[policy[cur]]
+    if (!act) continue
+    if (act.kind === 'conflict') reachableConflict = true
+    if (act.kind === 'set-dummy' && foundDummyTier === null) foundDummyTier = act.tier
+    for (const tr of act.transitions ?? []) {
+      if (tr.prob > 1e-12 && !reachable.has(tr.next)) {
+        reachable.add(tr.next)
+        queue.push(tr.next)
+      }
+    }
+  }
   if (firstAction?.kind === 'set-dummy') {
     dummyTierUsed = firstAction.tier
     const nextAct = actionsByState[stateIdx(0, dummyTierUsed)]?.[policy[stateIdx(0, dummyTierUsed)]]
     if (nextAct?.kind === 'roll-target') startTargetTier = nextAct.tier
-  } else {
-    const afterRollAct = actionsByState[stateIdx(startTargetTier, 0)]?.[policy[stateIdx(startTargetTier, 0)]]
-    if (afterRollAct?.kind === 'set-dummy') dummyTierUsed = afterRollAct.tier
+  } else if (foundDummyTier !== null) {
+    dummyTierUsed = foundDummyTier
   }
-  for (let a = 1; a < T; a += 1) {
-    for (let b = 1; b <= 6; b += 1) {
-      if (actionsByState[stateIdx(a, b)]?.[policy[stateIdx(a, b)]]?.kind === 'conflict') {
-        usesConflict = true
-      }
-    }
-  }
+  const conflictExpectedAmount = expectedResources.find((r) => r.resourceId === 'currency:orb-of-conflict')?.amount || 0
+  const usesConflict = conflictExpectedAmount > 1e-6 && reachableConflict
 
   const rng = createFastRng(seed)
   const trialCosts = []

@@ -57,6 +57,7 @@ export function normalizeSimplifiedCnText(rawText = '') {
     .replace(/全域暴击加成/g, '全域暴击伤害加成')
     .replace(/装备的/g, '装备的')
     .replace(/技能宝石等级/g, '技能石等级')
+    .replace(/\+\(\s*-/g, '(-')
     .replace(/\s{2,}/g, ' ')
     .trim()
   return text

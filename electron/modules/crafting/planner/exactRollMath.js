@@ -759,6 +759,11 @@ export function computeExactRareRollDistribution({
   const fracSCount = baseSuffixes.filter((a) => a.fractured).length
   const fracTargetPCount = preHitFixedP.filter((a) => a._isFrac).length
   const fracTargetSCount = preHitFixedS.filter((a) => a._isFrac).length
+  const preHitFixedPGroupSet = new Set(preHitFixedP.map((a) => a.groupId))
+  const preHitFixedSGroupSet = new Set(preHitFixedS.map((a) => a.groupId))
+  // Locked Stage-1 non-fractured targets passed via basePrefixes/baseSuffixes (NOT removable junk!)
+  const lockedBaseNonFracP = basePrefixes.filter((a) => !a.fractured && !preHitFixedPGroupSet.has(a.groupId)).length
+  const lockedBaseNonFracS = baseSuffixes.filter((a) => !a.fractured && !preHitFixedSGroupSet.has(a.groupId)).length
 
   // Precompute natural low-tier ModGroup conflict statistics for finish bench crafts
   // (Rolling a lower-tier natural mod in a bench craft's ModGroup blocks finishing on the bench!)
@@ -810,6 +815,10 @@ export function computeExactRareRollDistribution({
   let pHitTotal = 0
   let missFullPProb = 0
   let missFullSProb = 0
+  let missNeedOpenPProb = 0
+  let missNeedOpenSProb = 0
+  let missFullPAndNeedOpenSProb = 0
+  let missFullSAndNeedOpenPProb = 0
   const blockedMap = new Map()
   const hitSlotMap = new Map()
   const benchFinishWeightByIdx = new Map()
@@ -821,8 +830,16 @@ export function computeExactRareRollDistribution({
 
     const goal = evalMaskGoal(mask)
     if (!goal.ok) {
-      if (p >= maxP) missFullPProb += prob
-      if (s >= maxS) missFullSProb += prob
+      const fullP = p >= maxP
+      const fullS = s >= maxS
+      const lackOpenP = reqOpenP > 0 && (maxP - p) < reqOpenP
+      const lackOpenS = reqOpenS > 0 && (maxS - s) < reqOpenS
+      if (fullP) missFullPProb += prob
+      if (fullS) missFullSProb += prob
+      if (lackOpenP) missNeedOpenPProb += prob
+      if (lackOpenS) missNeedOpenSProb += prob
+      if (fullP && lackOpenS) missFullPAndNeedOpenSProb += prob
+      if (fullS && lackOpenP) missFullSAndNeedOpenPProb += prob
       continue
     }
 
@@ -830,8 +847,8 @@ export function computeExactRareRollDistribution({
     const natHitTargetP = targetPCount - (benchSpec?.affixType === 'prefix' ? 1 : 0)
     const natHitTargetS = targetSCount - (benchSpec?.affixType === 'suffix' ? 1 : 0)
 
-    const junkPForConflict = Math.max(0, p - natHitTargetP - Math.max(0, fracPCount - fracTargetPCount))
-    const junkSForConflict = Math.max(0, s - natHitTargetS - Math.max(0, fracSCount - fracTargetSCount))
+    const junkPForConflict = Math.max(0, p - natHitTargetP - lockedBaseNonFracP - Math.max(0, fracPCount - fracTargetPCount))
+    const junkSForConflict = Math.max(0, s - natHitTargetS - lockedBaseNonFracS - Math.max(0, fracSCount - fracTargetSCount))
     const effProb = prob * probNoBenchConflict(junkPForConflict, junkSForConflict)
     if (!(effProb > 1e-18)) continue
 
@@ -857,8 +874,8 @@ export function computeExactRareRollDistribution({
     if (needP && needS) continue
 
     const lackingSide = needP ? 'prefix' : 'suffix'
-    const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount)
-    const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount)
+    const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount) + lockedBaseNonFracP
+    const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount) + lockedBaseNonFracS
     const nonFracP = Math.max(0, p - fracPCount)
     const nonFracS = Math.max(0, s - fracSCount)
     const junkOnP = Math.max(0, nonFracP - vulnOnP)
@@ -953,6 +970,10 @@ export function computeExactRareRollDistribution({
     hitSlotDist,
     missFullPProb,
     missFullSProb,
+    missNeedOpenPProb,
+    missNeedOpenSProb,
+    missFullPAndNeedOpenSProb,
+    missFullSAndNeedOpenPProb,
     swapSharesByElement,
     benchFinishShares
   }
@@ -1157,6 +1178,10 @@ export function computeExactPoolRareRollDistribution({
     hitSlotDist: [],
     missFullPProb: 0,
     missFullSProb: 0,
+    missNeedOpenPProb: 0,
+    missNeedOpenSProb: 0,
+    missFullPAndNeedOpenSProb: 0,
+    missFullSAndNeedOpenPProb: 0,
     swapSharesByElement: new Map(),
     benchFinishShares: new Map(),
     usedWalleniusBuckets: false
@@ -1395,6 +1420,10 @@ export function computeExactPoolRareRollDistribution({
   const preSatS = existingAll.filter((a) => a.affixType === 'suffix' && (goalSpec.requiredSpecs || []).concat(goalSpec.pools.flatMap((p) => p.specs)).some((sp) => (a._modifier && a._tier ? entrySatisfiesTargetSpec(a._modifier, a._tier, sp) : a.goalId === sp.goalId)))
   const fracTargetPCount = preSatP.filter((a) => a._isFrac).length
   const fracTargetSCount = preSatS.filter((a) => a._isFrac).length
+  const preSatPGroupSet = new Set(preSatP.map((a) => a.groupId))
+  const preSatSGroupSet = new Set(preSatS.map((a) => a.groupId))
+  const lockedBaseNonFracP = basePrefixes.filter((a) => !a.fractured && !preSatPGroupSet.has(a.groupId)).length
+  const lockedBaseNonFracS = baseSuffixes.filter((a) => !a.fractured && !preSatSGroupSet.has(a.groupId)).length
   const targetSideSlotsP = goalSpec.sideRequiredSlots?.prefix ?? 0
   const targetSideSlotsS = goalSpec.sideRequiredSlots?.suffix ?? 0
 
@@ -1758,6 +1787,10 @@ export function computeExactPoolRareRollDistribution({
     let pHitTotal = 0
     let missFullPProb = 0
     let missFullSProb = 0
+    let missNeedOpenPProb = 0
+    let missNeedOpenSProb = 0
+    let missFullPAndNeedOpenSProb = 0
+    let missFullSAndNeedOpenPProb = 0
     const blockedMap = new Map()
     const hitSlotMap = new Map()
     const benchFinishWeightBySpec = new Map()
@@ -1768,16 +1801,24 @@ export function computeExactPoolRareRollDistribution({
       const mask = decodeMask(key)
       const goal = evalMaskGoal(mask)
       if (!goal.ok) {
-        if (p >= maxP) missFullPProb += prob
-        if (s >= maxS) missFullSProb += prob
+        const fullP = p >= maxP
+        const fullS = s >= maxS
+        const lackOpenP = reqOpenP > 0 && (maxP - p) < reqOpenP
+        const lackOpenS = reqOpenS > 0 && (maxS - s) < reqOpenS
+        if (fullP) missFullPProb += prob
+        if (fullS) missFullSProb += prob
+        if (lackOpenP) missNeedOpenPProb += prob
+        if (lackOpenS) missNeedOpenSProb += prob
+        if (fullP && lackOpenS) missFullPAndNeedOpenSProb += prob
+        if (fullS && lackOpenP) missFullSAndNeedOpenPProb += prob
         continue
       }
 
       const benchSpec = goal.benchSpec
       const natHitTargetP = Math.max(0, targetSideSlotsP - (benchSpec?.affixType === 'prefix' ? 1 : 0))
       const natHitTargetS = Math.max(0, targetSideSlotsS - (benchSpec?.affixType === 'suffix' ? 1 : 0))
-      const junkPForConflict = Math.max(0, p - natHitTargetP - Math.max(0, fracPCount - fracTargetPCount))
-      const junkSForConflict = Math.max(0, s - natHitTargetS - Math.max(0, fracSCount - fracTargetSCount))
+      const junkPForConflict = Math.max(0, p - natHitTargetP - lockedBaseNonFracP - Math.max(0, fracPCount - fracTargetPCount))
+      const junkSForConflict = Math.max(0, s - natHitTargetS - lockedBaseNonFracS - Math.max(0, fracSCount - fracTargetSCount))
       const effProb = prob * probNoBenchConflict(junkPForConflict, junkSForConflict)
       if (!(effProb > 1e-18)) continue
 
@@ -1802,8 +1843,8 @@ export function computeExactPoolRareRollDistribution({
       if (needP && needS) continue
 
       const lackingSide = needP ? 'prefix' : 'suffix'
-      const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount)
-      const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount)
+      const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount) + lockedBaseNonFracP
+      const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount) + lockedBaseNonFracS
       const nonFracP = Math.max(0, p - fracPCount)
       const nonFracS = Math.max(0, s - fracSCount)
       const junkOnP = Math.max(0, nonFracP - vulnOnP)
@@ -1846,6 +1887,10 @@ export function computeExactPoolRareRollDistribution({
       hitSlotDist,
       missFullPProb,
       missFullSProb,
+      missNeedOpenPProb,
+      missNeedOpenSProb,
+      missFullPAndNeedOpenSProb,
+      missFullSAndNeedOpenPProb,
       swapSharesByElement: new Map(),
       benchFinishShares,
       usedWalleniusBuckets: false
@@ -2093,6 +2138,10 @@ export function computeExactPoolRareRollDistribution({
   let pHitTotal = 0
   let missFullPProb = 0
   let missFullSProb = 0
+  let missNeedOpenPProb = 0
+  let missNeedOpenSProb = 0
+  let missFullPAndNeedOpenSProb = 0
+  let missFullSAndNeedOpenPProb = 0
   const blockedMap = new Map()
   const hitSlotMap = new Map()
   const benchFinishWeightBySpec = new Map()
@@ -2150,15 +2199,23 @@ export function computeExactPoolRareRollDistribution({
     }
 
     if (bad) {
-      if (p >= maxP) missFullPProb += prob
-      if (s >= maxS) missFullSProb += prob
+      const fullP = p >= maxP
+      const fullS = s >= maxS
+      const lackOpenP = reqOpenP > 0 && (maxP - p) < reqOpenP
+      const lackOpenS = reqOpenS > 0 && (maxS - s) < reqOpenS
+      if (fullP) missFullPProb += prob
+      if (fullS) missFullSProb += prob
+      if (lackOpenP) missNeedOpenPProb += prob
+      if (lackOpenS) missNeedOpenSProb += prob
+      if (fullP && lackOpenS) missFullPAndNeedOpenSProb += prob
+      if (fullS && lackOpenP) missFullSAndNeedOpenPProb += prob
       continue
     }
 
     const natHitTargetP = Math.max(0, targetSideSlotsP - (benchSpec?.affixType === 'prefix' ? 1 : 0))
     const natHitTargetS = Math.max(0, targetSideSlotsS - (benchSpec?.affixType === 'suffix' ? 1 : 0))
-    const junkPForConflict = Math.max(0, p - natHitTargetP - Math.max(0, fracPCount - fracTargetPCount))
-    const junkSForConflict = Math.max(0, s - natHitTargetS - Math.max(0, fracSCount - fracTargetSCount))
+    const junkPForConflict = Math.max(0, p - natHitTargetP - lockedBaseNonFracP - Math.max(0, fracPCount - fracTargetPCount))
+    const junkSForConflict = Math.max(0, s - natHitTargetS - lockedBaseNonFracS - Math.max(0, fracSCount - fracTargetSCount))
     const effProb = prob * benchOpenProb * probNoBenchConflict(junkPForConflict, junkSForConflict)
     if (!(effProb > 1e-18)) continue
 
@@ -2182,8 +2239,8 @@ export function computeExactPoolRareRollDistribution({
     if (needP && needS) continue
 
     const lackingSide = needP ? 'prefix' : 'suffix'
-    const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount)
-    const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount)
+    const vulnOnP = Math.max(0, natHitTargetP - fracTargetPCount) + lockedBaseNonFracP
+    const vulnOnS = Math.max(0, natHitTargetS - fracTargetSCount) + lockedBaseNonFracS
     const nonFracP = Math.max(0, p - fracPCount)
     const nonFracS = Math.max(0, s - fracSCount)
     const helpfulJunk = lackingSide === 'prefix' ? Math.max(0, nonFracP - vulnOnP) : Math.max(0, nonFracS - vulnOnS)
@@ -2224,6 +2281,10 @@ export function computeExactPoolRareRollDistribution({
     hitSlotDist,
     missFullPProb,
     missFullSProb,
+    missNeedOpenPProb,
+    missNeedOpenSProb,
+    missFullPAndNeedOpenSProb,
+    missFullSAndNeedOpenPProb,
     swapSharesByElement: new Map(),
     benchFinishShares,
     usedWalleniusBuckets: true
@@ -3410,6 +3471,9 @@ export function solveLockedRerollWithFullBrickMarkov({
   pHitRescueBrickStage1 = 0,
   pDirectBrickStage1 = 0,
   pMissFull,
+  pMissFullFirst = 0,
+  pMissBothFull = 0,
+  firstFullJunkCount = 1,
   annulCostChaos,
   eldritchSafeAnnulCostChaos = null,
   nonFracFirstCount = 3,
@@ -3422,28 +3486,74 @@ export function solveLockedRerollWithFullBrickMarkov({
   const useEldritchUnbrick = Number.isFinite(eldritchSafeAnnulCostChaos) && eldritchSafeAnnulCostChaos >= 0
   let unbrickAnnulCostPerTry = 0
   let pUnbrickBrickStage1 = 0
-  let unbrickAnnulsPerFullMiss = 1
+  let unbrickAnnulsPerTry = 0
 
-  if (pMissFull > 0) {
+  const pBoth = Math.max(0, Math.min(pMissFull || 0, pMissFullFirst || 0, pMissBothFull || 0))
+  const pSecondOnly = Math.max(0, (pMissFull || 0) - pBoth)
+  const pFirstOnly = Math.max(0, (pMissFullFirst || 0) - pBoth)
+
+  const T = Math.max(0, nonFracFirstCount)
+  const J = Math.max(0, nonFracFirstJunkCount)
+  const J1 = Math.max(1, firstFullJunkCount)
+  const S = Math.max(0, nonFracSecondFullCount)
+  const SAvg = Math.max(1, Math.min(S, 1.5))
+
+  if (pSecondOnly > 0) {
     if (useEldritchUnbrick) {
-      unbrickAnnulCostPerTry = pMissFull * eldritchSafeAnnulCostChaos
-      pUnbrickBrickStage1 = 0
-      unbrickAnnulsPerFullMiss = 1
+      unbrickAnnulCostPerTry += pSecondOnly * eldritchSafeAnnulCostChaos
+      unbrickAnnulsPerTry += pSecondOnly
     } else if (Number.isFinite(annulCostChaos) && annulCostChaos >= 0) {
       // P1-1 EXACT ABSORBING MARKOV FOR MULTI-STEP FULL-SLOT ANNULMENT WITH FIRST-SIDE JUNK:
       // T = vulnerable non-fractured first-side TARGETS, J = non-fractured first-side JUNK, S = non-fractured second-side mods.
-      // Annulling repeats while secondSide is full (3/3): hitting J just reduces J by 1 without bricking Stage 1!
       // By symmetry: pBrick = T / (T + S), and E[annuls] = 1 + J / (T + S + 1)!
-      const T = Math.max(0, nonFracFirstCount)
-      const J = Math.max(0, nonFracFirstJunkCount)
-      const S = Math.max(0, nonFracSecondFullCount)
       const pBrickGivenFull = (T + S) > 0 ? T / (T + S) : 1
-      unbrickAnnulsPerFullMiss = (T + S + 1) > 0 ? 1 + (J / (T + S + 1)) : 1
-      unbrickAnnulCostPerTry = pMissFull * unbrickAnnulsPerFullMiss * annulCostChaos
-      pUnbrickBrickStage1 = pMissFull * pBrickGivenFull
+      const annulsPerFull = (T + S + 1) > 0 ? 1 + (J / (T + S + 1)) : 1
+      unbrickAnnulCostPerTry += pSecondOnly * annulsPerFull * annulCostChaos
+      unbrickAnnulsPerTry += pSecondOnly * annulsPerFull
+      pUnbrickBrickStage1 += pSecondOnly * pBrickGivenFull
     } else {
-      // Cannot unbrick without annulment -> treat full miss as restart
-      pUnbrickBrickStage1 = pMissFull
+      pUnbrickBrickStage1 += pSecondOnly
+    }
+  }
+
+  // P0-1: Unbricking protected firstSide when reqOpenFirstAfter > 0 was filled by a junk mod on miss
+  if (pFirstOnly > 0) {
+    if (useEldritchUnbrick) {
+      const pBrickFirst = (T + J1) > 0 ? T / (T + J1) : 1
+      unbrickAnnulCostPerTry += pFirstOnly * eldritchSafeAnnulCostChaos
+      unbrickAnnulsPerTry += pFirstOnly
+      pUnbrickBrickStage1 += pFirstOnly * pBrickFirst
+    } else if (Number.isFinite(annulCostChaos) && annulCostChaos >= 0) {
+      const pBrickFirst = (T + J1) > 0 ? T / (T + J1) : 1
+      const annulsPerFirst = (T + J1 + 1) > 0 ? 1 + (SAvg / (T + J1 + 1)) : 1
+      unbrickAnnulCostPerTry += pFirstOnly * annulsPerFirst * annulCostChaos
+      unbrickAnnulsPerTry += pFirstOnly * annulsPerFirst
+      pUnbrickBrickStage1 += pFirstOnly * pBrickFirst
+    } else {
+      pUnbrickBrickStage1 += pFirstOnly
+    }
+  }
+
+  // P0-1: Both firstSide (need open slot) and secondSide (full) blocked on miss
+  if (pBoth > 0) {
+    if (useEldritchUnbrick) {
+      const pBrickFirst = (T + J1) > 0 ? T / (T + J1) : 1
+      const annulsBoth = 1 + (1 - pBrickFirst)
+      unbrickAnnulCostPerTry += pBoth * annulsBoth * eldritchSafeAnnulCostChaos
+      unbrickAnnulsPerTry += pBoth * annulsBoth
+      pUnbrickBrickStage1 += pBoth * pBrickFirst
+    } else if (Number.isFinite(annulCostChaos) && annulCostChaos >= 0) {
+      const tot = T + J1 + S
+      const pSurviveBoth = tot > 0
+        ? ((J1 / tot) * ((T + S) > 0 ? S / (T + S) : 0)) + ((S / tot) * ((T + J1) > 0 ? J1 / (T + J1) : 0))
+        : 0
+      const pBrickBoth = Math.max(0, 1 - pSurviveBoth)
+      const annulsBoth = tot > 0 ? 1 + (J1 + S) / tot : 1
+      unbrickAnnulCostPerTry += pBoth * annulsBoth * annulCostChaos
+      unbrickAnnulsPerTry += pBoth * annulsBoth
+      pUnbrickBrickStage1 += pBoth * pBrickBoth
+    } else {
+      pUnbrickBrickStage1 += pBoth
     }
   }
 
@@ -3454,7 +3564,7 @@ export function solveLockedRerollWithFullBrickMarkov({
   const expectedAttempts = 1 / pSuccess
   const expectedStage1Restarts = pBrickTotal / pSuccess
   const stage1Multiplier = 1 + expectedStage1Restarts
-  const expectedUnbrickAnnuls = pMissFull * unbrickAnnulsPerFullMiss * expectedAttempts
+  const expectedUnbrickAnnuls = unbrickAnnulsPerTry * expectedAttempts
   const expectedRescueAnnuls = annulsPerHitRescueAttempt * expectedAttempts
   const rescueAnnulCost = Number.isFinite(annulCostChaos) ? annulsPerHitRescueAttempt * annulCostChaos : 0
   const restartResetChaos = expectedStage1Restarts * Math.max(0, Number(stage1RestartResetChaos) || 0)
@@ -3469,7 +3579,7 @@ export function solveLockedRerollWithFullBrickMarkov({
     stage1Multiplier,
     expectedUnbrickAnnuls,
     expectedRescueAnnuls,
-    usedEldritchUnbrick: useEldritchUnbrick && pMissFull > 0,
+    usedEldritchUnbrick: useEldritchUnbrick && ((pMissFull || 0) > 0 || (pMissFullFirst || 0) > 0),
     restartResetChaos,
     stage2DirectChaos,
     totalChaos
@@ -3611,7 +3721,10 @@ export function computeExactVeiledChaosMetrics({
   // Now evaluate exact probabilities over joint (c1, c2) outcomes:
   let pHitClean = 0
   let pHitFullBlocked = 0
+  let pHitFirstBlocked = 0
   let pMissFull = 0
+  let pMissFullFirst = 0
+  let pMissBothFull = 0
   let pBlockApplied = 0
   let pBlockRemovedAfterHit = 0
 
@@ -3636,25 +3749,38 @@ export function computeExactVeiledChaosMetrics({
       if (canBlock) pBlockRemovedAfterHit += pState * pUnveil
     } else if (openFirstAfter >= reqOpenFirstAfter && c2 >= maxSecond) {
       pHitFullBlocked += pState * pUnveil * pNoFinishConflict
+    } else if (openFirstAfter < reqOpenFirstAfter && openSecondAfter >= reqOpenSecondAfter && extraFirstRandom > 0) {
+      pHitFirstBlocked += pState * pUnveil * pNoFinishConflict
     }
 
-    // Miss on a full secondSide (c2 === maxSecond) -> cannot craft Lock next turn without unbricking!
-    if (c2 >= maxSecond) {
+    // Miss on a full secondSide or filled firstSide -> must unbrick before next lock!
+    const missSecondFull = c2 >= maxSecond
+    const missFirstFull = reqOpenFirstAfter > 0 && openFirstAfter < reqOpenFirstAfter
+    if (missSecondFull) {
       pMissFull += pState * (1 - pUnveil)
+    }
+    if (missFirstFull) {
+      pMissFullFirst += pState * (1 - pUnveil)
+    }
+    if (missSecondFull && missFirstFull) {
+      pMissBothFull += pState * (1 - pUnveil)
     }
   }
 
   return {
-    valid: pHitClean + pHitFullBlocked > 0,
+    valid: pHitClean + pHitFullBlocked + pHitFirstBlocked > 0,
     sidePlacementProb,
     pFirstSidePollute,
     unveilOpt,
     secondCountProb,
     pHitClean,
     pHitFullBlocked,
+    pHitFirstBlocked,
     pMissFull,
+    pMissFullFirst,
+    pMissBothFull,
     pBlockApplied,
     pBlockRemovedAfterHit,
-    effectiveUnveilProb: pHitClean + pHitFullBlocked
+    effectiveUnveilProb: pHitClean + pHitFullBlocked + pHitFirstBlocked
   }
 }

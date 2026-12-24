@@ -309,6 +309,8 @@ export function registerCraftingHandlers(service) {
       kind: payload.kind === 'base' ? 'base' : 'finished',
       ...(payload.baseId ? { baseId: safeId(payload.baseId) } : {}),
       ...(payload.league ? { league: safeQuery(payload.league, 80) } : {}),
+      ...(payload.ignoreCraftedTargets !== undefined ? { ignoreCraftedTargets: Boolean(payload.ignoreCraftedTargets) } : {}),
+      ...(payload.ignoreEldritchTargets !== undefined ? { ignoreEldritchTargets: Boolean(payload.ignoreEldritchTargets) } : {}),
       ...(typeof payload.itemText === 'string' ? { itemText: payload.itemText.slice(0, 64_000) } : {}),
       ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
       ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {})

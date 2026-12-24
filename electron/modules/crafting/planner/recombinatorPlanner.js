@@ -179,7 +179,7 @@ function makeRepresentativeAffixFromSpec(spec, { source = null } = {}) {
   // 选择满足目标的最低阶（最高权重）自然阶级作为代表性抽样权重
   const matchingTiers = (mod?.tiers ?? [])
     .filter((t) => entrySatisfiesTargetSpec(mod, t, spec) && (t.weight > 0 || mod.source !== 'natural'))
-    .sort((a, b) => (b.weight || 0) - (a.weight || 0))
+    .sort((a, b) => ((b.weight || 0) - (a.weight || 0)) || ((b.tier || 0) - (a.tier || 0)))
   const tier = matchingTiers[0] || spec.requiredTier || mod?.tiers?.[0] || null
   const avgWeight = matchingTiers.length > 0
     ? matchingTiers.reduce((s, t) => s + (t.weight || 0) * (t.weight || 0), 0)
@@ -1115,14 +1115,21 @@ function evaluateUnpredictableRecombinePlan({
   const pHit = 1 / nRec
   const nA = Math.max(1, v[0] + v[2] + v[4])
   const nB = Math.max(1, v[0] + v[1] + v[3])
-  const expectedBases = nA + nB
-  const expectedGold = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgGold, 0)
-  const expectedDust = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgDust, 0)
+  const outerBases = (prepA.includesBaseCost ? 0 : nA) + (prepB.includesBaseCost ? 0 : nB)
+  const outerExpectedGold = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgGold, 0)
+  const outerExpectedDust = v.reduce((sum, vi, idx) => sum + vi * states[idx].avgDust, 0)
+  const innerGoldA = (Number(prepA.recombinatorFee?.expectedGold) || 0) * nA
+  const innerDustA = (Number(prepA.recombinatorFee?.expectedDust) || 0) * nA
+  const innerGoldB = (Number(prepB.recombinatorFee?.expectedGold) || 0) * nB
+  const innerDustB = (Number(prepB.recombinatorFee?.expectedDust) || 0) * nB
+  const expectedGold = outerExpectedGold + innerGoldA + innerGoldB
+  const expectedDust = outerExpectedDust + innerDustA + innerDustB
+  const outerFeeInfo = computeRecombinatorFeeChaos(outerExpectedGold, outerExpectedDust, feePricing)
   const totalFeeInfo = computeRecombinatorFeeChaos(expectedGold, expectedDust, feePricing)
 
   const baseDisplayName = translateBaseNameToCn(base, displayOverrides)
-  const costA = basePricing.unitChaos + prepA.expectedChaos
-  const costB = basePricing.unitChaos + prepB.expectedChaos
+  const costA = (prepA.includesBaseCost ? 0 : basePricing.unitChaos) + prepA.expectedChaos
+  const costB = (prepB.includesBaseCost ? 0 : basePricing.unitChaos) + prepB.expectedChaos
 
   const hitSlotAcc = new Map()
   const oppBenchUsage = new Map()
@@ -1151,27 +1158,29 @@ function evaluateUnpredictableRecombinePlan({
   const donorBaseResourceId = basePricing.influence
     ? `base:${base.id}:${basePricing.influence}:recomb-donor`
     : `base:${base.id}:recomb-donor`
-  const baseResourceEntry = [{
-    resourceId: donorBaseResourceId,
-    resourceName: basePricing.isFallback
-      ? `${donorBasePrefix}${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
-      : `${donorBasePrefix}${baseDisplayName}（重铸胚子）`,
-    amount: expectedBases,
-    fixedUnitChaos: basePricing.unitChaos,
-    priceSource: basePricing.priceSource
-  }]
+  const baseResourceEntry = outerBases > 1e-9
+    ? [{
+        resourceId: donorBaseResourceId,
+        resourceName: basePricing.isFallback
+          ? `${donorBasePrefix}${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
+          : `${donorBasePrefix}${baseDisplayName}（重铸胚子）`,
+        amount: outerBases,
+        fixedUnitChaos: basePricing.unitChaos,
+        priceSource: basePricing.priceSource
+      }]
+    : []
   const feeResourceEntries = [
-    ...(feePricing.goldPer10kChaos > 0 ? [{
+    ...(feePricing.goldPer10kChaos > 0 && outerExpectedGold > 0 ? [{
       resourceId: RECOMBINATOR_RESOURCE_IDS.gold,
       resourceName: `${RECOMBINATOR_RESOURCE_NAMES.gold}（自定义折算）`,
-      amount: expectedGold,
+      amount: outerExpectedGold,
       fixedUnitChaos: feePricing.goldPer10kChaos / 10000,
       priceSource: 'override'
     }] : []),
-    ...(feePricing.dustPer10kChaos > 0 ? [{
+    ...(feePricing.dustPer10kChaos > 0 && outerExpectedDust > 0 ? [{
       resourceId: RECOMBINATOR_RESOURCE_IDS.dust,
       resourceName: `${RECOMBINATOR_RESOURCE_NAMES.dust}（自定义折算）`,
-      amount: expectedDust,
+      amount: outerExpectedDust,
       fixedUnitChaos: feePricing.dustPer10kChaos / 10000,
       priceSource: 'override'
     }] : [])
@@ -1184,7 +1193,7 @@ function evaluateUnpredictableRecombinePlan({
     feeResourceEntries,
     avgOppBenchCosts
   ])
-  const expectedChaos = nA * costA + nB * costB + totalFeeInfo.totalFeeChaos + avgOppBenchChaos
+  const expectedChaos = nA * costA + nB * costB + outerFeeInfo.totalFeeChaos + avgOppBenchChaos
   const perCycleCost = expectedChaos / nRec
   const p50Chaos = geometricQuantileAttempts(pHit, 0.5) * perCycleCost
   const p90Chaos = geometricQuantileAttempts(pHit, 0.9) * perCycleCost
@@ -1242,13 +1251,15 @@ function evaluateUnpredictableRecombinePlan({
     avgOppBenchChaos,
     avgOppBenchCosts,
     attemptCosts: sumCosts([
-      [{
-        resourceId: donorBaseResourceId,
-        resourceName: `${donorBasePrefix}${baseDisplayName}`,
-        amount: 2,
-        fixedUnitChaos: basePricing.unitChaos,
-        priceSource: basePricing.priceSource
-      }],
+      ...(((prepA.includesBaseCost ? 0 : 1) + (prepB.includesBaseCost ? 0 : 1)) > 0
+        ? [[{
+            resourceId: donorBaseResourceId,
+            resourceName: `${donorBasePrefix}${baseDisplayName}`,
+            amount: (prepA.includesBaseCost ? 0 : 1) + (prepB.includesBaseCost ? 0 : 1),
+            fixedUnitChaos: basePricing.unitChaos,
+            priceSource: basePricing.priceSource
+          }]]
+        : []),
       prepA.resources,
       prepB.resources
     ]),
@@ -1259,6 +1270,7 @@ function evaluateUnpredictableRecombinePlan({
     recombinatorFee,
     policy: {
       kind: 'recombine-unpredictable',
+      expectedAttempts: nRec,
       baseChaosPerDonor: basePricing.unitChaos,
       dustPer10kChaos: feePricing.dustPer10kChaos,
       goldPer10kChaos: feePricing.goldPer10kChaos,
@@ -1334,6 +1346,85 @@ function evaluatePredictableRecombinePlan({
   const model = computePredictableSuccessModel(dataset, itemA, itemB, selectedKeys)
   if (!model.valid || !(model.successProbability > 1e-4)) return null
 
+  // Exact tier-distribution expectation for predictable success probability:
+  // When a target allows multiple tiers (e.g. T2+ Chaos Res hits T1 50% and T2 50%, where T1 has a 0.88 predictable penalty),
+  // average computePredictableSuccessModel over the exact rolled tier probability distribution (<= 16 combos, <0.2ms).
+  const getTierDistForSpec = (spec, essGroup) => {
+    const isEss = Boolean(essGroup && spec.groupId === essGroup)
+    if (isEss) return null
+    const mod = spec.canonicalNaturalModifier || spec.modifier
+    const tiers = (mod?.tiers ?? []).filter((t) => entrySatisfiesTargetSpec(mod, t, spec) && (Number(t.weight) || 0) > 0)
+    if (tiers.length <= 1) return null
+    // Bucket by (rounded weight, tier === 1) so identical predictable factors collapse into 1 entry
+    const buckets = new Map()
+    let totalW = 0
+    for (const t of tiers) {
+      const w = Number(t.weight) || 0
+      totalW += w
+      const bkKey = `${Math.round(w)}:${Number(t.tier) === 1 ? 1 : 2}`
+      const prev = buckets.get(bkKey)
+      if (prev) prev.prob += w
+      else buckets.set(bkKey, { tier: t, prob: w })
+    }
+    if (buckets.size <= 1 || !(totalW > 0)) return null
+    const arr = [...buckets.values()].map((b) => ({ tier: b.tier, prob: b.prob / totalW }))
+    arr.sort((a, b) => b.prob - a.prob)
+    const top = arr.slice(0, 2)
+    const s = top.reduce((acc, x) => acc + x.prob, 0) || 1
+    return top.map((x) => ({ tier: x.tier, prob: x.prob / s }))
+  }
+
+  let expectedPSuccess = model.successProbability
+  const allSpecSlots = [
+    ...specsA.map((spec, idx) => ({ side: 'A', spec, idx, dist: getTierDistForSpec(spec, essGroupA) })),
+    ...specsB.map((spec, idx) => ({ side: 'B', spec, idx, dist: getTierDistForSpec(spec, essGroupB) }))
+  ]
+  const multiTierSlots = allSpecSlots.filter((x) => x.dist && x.dist.length > 1)
+  if (multiTierSlots.length > 0 && multiTierSlots.length <= 4) {
+    let weightedProbSum = 0
+    let weightSum = 0
+    const recurse = (pos, curProb, chosenMap) => {
+      if (pos >= multiTierSlots.length) {
+        const makeModdedItem = (sideTag, specs, isRare, essGroup) => {
+          const item = buildRepresentativeItem(base, itemLevel, variant, specs, 0, 0, avgFillerP, avgFillerS, sideTag, isRare, essGroup)
+          for (const af of [...item.state.prefixes, ...item.state.suffixes]) {
+            const overrideTier = chosenMap.get(`${sideTag}:${af.goalId}`)
+            if (overrideTier) {
+              af._tier = overrideTier
+              af.tierId = overrideTier.id
+              af.weight = Number(overrideTier.weight) || af.weight
+            }
+          }
+          return item
+        }
+        const mA = makeModdedItem('A', specsA, prepA.isRare, essGroupA)
+        const mB = makeModdedItem('B', specsB, prepB.isRare, essGroupB)
+        const keys = [
+          ...mA.state.prefixes.map((af, idx) => buildAffixKey('A', 'prefix', idx, af)),
+          ...mA.state.suffixes.map((af, idx) => buildAffixKey('A', 'suffix', idx, af)),
+          ...mB.state.prefixes.map((af, idx) => buildAffixKey('B', 'prefix', idx, af)),
+          ...mB.state.suffixes.map((af, idx) => buildAffixKey('B', 'suffix', idx, af))
+        ]
+        const m = computePredictableSuccessModel(dataset, mA, mB, keys)
+        if (m.valid && m.successProbability > 0) {
+          weightedProbSum += curProb * m.successProbability
+          weightSum += curProb
+        }
+        return
+      }
+      const slot = multiTierSlots[pos]
+      for (const opt of slot.dist) {
+        chosenMap.set(`${slot.side}:${slot.spec.goalId}`, opt.tier)
+        recurse(pos + 1, curProb * opt.prob, chosenMap)
+      }
+      chosenMap.delete(`${slot.side}:${slot.spec.goalId}`)
+    }
+    recurse(0, 1, new Map())
+    if (weightSum > 0.5 && weightedProbSum > 1e-4) {
+      expectedPSuccess = weightedProbSum / weightSum
+    }
+  }
+
   // 用代表性实际杂词数量估算平均金币/奇术之尘（可预测模式总词数含杂词）
   const avgExtraPA = (prepA.slotDist || []).reduce((s, x) => s + x.prob * Math.max(0, x.p - specsA.filter((t) => t.affixType === 'prefix').length), 0)
   const avgExtraSA = (prepA.slotDist || []).reduce((s, x) => s + x.prob * Math.max(0, x.s - specsA.filter((t) => t.affixType === 'suffix').length), 0)
@@ -1346,16 +1437,23 @@ function evaluatePredictableRecombinePlan({
     selectedAffixes: model.selectedEntries
   })
 
-  const pSuccess = model.successProbability
+  const pSuccess = expectedPSuccess
   const expectedAttempts = 1 / pSuccess
-  const costA = basePricing.unitChaos + prepA.expectedChaos
-  const costB = basePricing.unitChaos + prepB.expectedChaos
+  const costA = (prepA.includesBaseCost ? 0 : basePricing.unitChaos) + prepA.expectedChaos
+  const costB = (prepB.includesBaseCost ? 0 : basePricing.unitChaos) + prepB.expectedChaos
   const singleFeeChaos = computeRecombinatorFeeChaos(singleFee.gold, singleFee.dust, feePricing)
   const perAttemptTotalChaos = costA + costB + singleFeeChaos.totalFeeChaos
   const expectedChaos = expectedAttempts * perAttemptTotalChaos
-  const expectedBases = expectedAttempts * 2
-  const expectedGold = expectedAttempts * singleFee.gold
-  const expectedDust = expectedAttempts * singleFee.dust
+  const outerBasesPerAttempt = (prepA.includesBaseCost ? 0 : 1) + (prepB.includesBaseCost ? 0 : 1)
+  const outerBases = expectedAttempts * outerBasesPerAttempt
+  const outerExpectedGold = expectedAttempts * singleFee.gold
+  const outerExpectedDust = expectedAttempts * singleFee.dust
+  const innerGoldA = (Number(prepA.recombinatorFee?.expectedGold) || 0) * expectedAttempts
+  const innerDustA = (Number(prepA.recombinatorFee?.expectedDust) || 0) * expectedAttempts
+  const innerGoldB = (Number(prepB.recombinatorFee?.expectedGold) || 0) * expectedAttempts
+  const innerDustB = (Number(prepB.recombinatorFee?.expectedDust) || 0) * expectedAttempts
+  const expectedGold = outerExpectedGold + innerGoldA + innerGoldB
+  const expectedDust = outerExpectedDust + innerDustA + innerDustB
   const totalFeeInfo = computeRecombinatorFeeChaos(expectedGold, expectedDust, feePricing)
 
   const p50Chaos = geometricQuantileAttempts(pSuccess, 0.5) * perAttemptTotalChaos
@@ -1366,27 +1464,29 @@ function evaluatePredictableRecombinePlan({
   const donorBaseResourceId = basePricing.influence
     ? `base:${base.id}:${basePricing.influence}:recomb-donor`
     : `base:${base.id}:recomb-donor`
-  const baseResourceEntry = [{
-    resourceId: donorBaseResourceId,
-    resourceName: basePricing.isFallback
-      ? `${donorBasePrefix}${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
-      : `${donorBasePrefix}${baseDisplayName}（重铸胚子）`,
-    amount: expectedBases,
-    fixedUnitChaos: basePricing.unitChaos,
-    priceSource: basePricing.priceSource
-  }]
+  const baseResourceEntry = outerBases > 1e-9
+    ? [{
+        resourceId: donorBaseResourceId,
+        resourceName: basePricing.isFallback
+          ? `${donorBasePrefix}${baseDisplayName}（重铸胚子保底估价，可手填覆盖）`
+          : `${donorBasePrefix}${baseDisplayName}（重铸胚子）`,
+        amount: outerBases,
+        fixedUnitChaos: basePricing.unitChaos,
+        priceSource: basePricing.priceSource
+      }]
+    : []
   const feeResourceEntries = [
-    ...(feePricing.goldPer10kChaos > 0 ? [{
+    ...(feePricing.goldPer10kChaos > 0 && outerExpectedGold > 0 ? [{
       resourceId: RECOMBINATOR_RESOURCE_IDS.gold,
       resourceName: `${RECOMBINATOR_RESOURCE_NAMES.gold}（自定义折算）`,
-      amount: expectedGold,
+      amount: outerExpectedGold,
       fixedUnitChaos: feePricing.goldPer10kChaos / 10000,
       priceSource: 'override'
     }] : []),
-    ...(feePricing.dustPer10kChaos > 0 ? [{
+    ...(feePricing.dustPer10kChaos > 0 && outerExpectedDust > 0 ? [{
       resourceId: RECOMBINATOR_RESOURCE_IDS.dust,
       resourceName: `${RECOMBINATOR_RESOURCE_NAMES.dust}（自定义折算）`,
-      amount: expectedDust,
+      amount: outerExpectedDust,
       fixedUnitChaos: feePricing.dustPer10kChaos / 10000,
       priceSource: 'override'
     }] : [])
@@ -1439,13 +1539,15 @@ function evaluatePredictableRecombinePlan({
     avgOppBenchChaos: 0,
     avgOppBenchCosts: [],
     attemptCosts: sumCosts([
-      [{
-        resourceId: donorBaseResourceId,
-        resourceName: `${donorBasePrefix}${baseDisplayName}`,
-        amount: 2,
-        fixedUnitChaos: basePricing.unitChaos,
-        priceSource: basePricing.priceSource
-      }],
+      ...(outerBasesPerAttempt > 0
+        ? [[{
+            resourceId: donorBaseResourceId,
+            resourceName: `${donorBasePrefix}${baseDisplayName}`,
+            amount: outerBasesPerAttempt,
+            fixedUnitChaos: basePricing.unitChaos,
+            priceSource: basePricing.priceSource
+          }]]
+        : []),
       prepA.resources,
       prepB.resources
     ]),
@@ -1456,6 +1558,7 @@ function evaluatePredictableRecombinePlan({
     recombinatorFee,
     policy: {
       kind: 'recombine-predictable',
+      expectedAttempts,
       baseChaosPerDonor: basePricing.unitChaos,
       dustPer10kChaos: feePricing.dustPer10kChaos,
       goldPer10kChaos: feePricing.goldPer10kChaos,
@@ -1851,6 +1954,7 @@ export function generateRecombinatorStageCandidates({
   stageTitle = '',
   stageKind = 'first-side',
   stageCache = null,
+  allowRecursiveRecomb = true,
   topN = 3
 }) {
   if (variant.kind === 'fractured' || variant.kind === 'synthesized') return []
@@ -2177,14 +2281,28 @@ export function generateRecombinatorStageCandidates({
   }
 
   // 仅支持普通白底或单势力白底起手（不可用于破裂底、追忆底或双势力）
-  if (!targetSpecs || targetSpecs.length < 2 || targetSpecs.length > 3) return []
+  // 支持 2~3 词同侧/跨侧合装，以及 4~5 词跨侧「前胚 + 后胚」重铸合装（如 2P+2S / 3P+2S / 2P+3S / 3P+1S）！
+  if (!targetSpecs || targetSpecs.length < 2 || targetSpecs.length > 5) return []
   // 不可包含纯隐匿/野兽之势/纯掉落词缀作为需从白底重洗的目标
   if (targetSpecs.some((s) => s.isAspect || s.isVeiledOnly || s.isDropOnly || s.isElevated)) return []
   // 全部目标词缀必须能被自然或精华洗出
   if (targetSpecs.some((s) => !s.hasNaturalRoll && !(s.matchingEssences?.length > 0))) return []
 
+  const pSpecsAll = targetSpecs.filter((s) => s.affixType === 'prefix')
+  const sSpecsAll = targetSpecs.filter((s) => s.affixType === 'suffix')
+  if (targetSpecs.length >= 4) {
+    if (
+      pSpecsAll.length < 1
+      || sSpecsAll.length < 1
+      || pSpecsAll.length > base.maxAffixes.prefix
+      || sSpecsAll.length > base.maxAffixes.suffix
+    ) {
+      return []
+    }
+  }
+
   const cacheKey = stageCache
-    ? `recomb:${variant.kind}:${(variant.influences || []).join(',')}:${targetSpecs.map((s) => `${s.goalId}@${s.minTierId}`).sort().join('|')}:op${reqOpenP}:os${reqOpenS}:opp:${opportunisticBenchSpecs.map((s) => s.goalId).sort().join(',')}:${topN}`
+    ? `recomb:${variant.kind}:${(variant.influences || []).join(',')}:${targetSpecs.map((s) => `${s.goalId}@${s.minTierId}`).sort().join('|')}:op${reqOpenP}:os${reqOpenS}:opp:${opportunisticBenchSpecs.map((s) => s.goalId).sort().join(',')}:rec${allowRecursiveRecomb ? 1 : 0}:${topN}`
     : ''
   if (cacheKey && stageCache.has(cacheKey)) {
     return stageCache.get(cacheKey)
@@ -2205,10 +2323,12 @@ export function generateRecombinatorStageCandidates({
   const targetGroupSet = new Set(targetSpecs.map((s) => s.groupId))
   const avgFillerP = computeExpectedFillerWeight(mainPool, 'prefix', targetGroupSet)
   const avgFillerS = computeExpectedFillerWeight(mainPool, 'suffix', targetGroupSet)
+  const donorBasePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides, variant)
 
   // 生成互补拆分集合：
   // 2 词: [0] + [1]
-  // 3 词: 2+1 全部 3 种拆分，以及 2+2 重叠大池拆分（[0,1] + [1,2]、[0,1] + [0,2]、[0,2] + [1,2]）
+  // 3 词: 2+1 全部 3 种拆分，以及同侧 2+2 重叠大池拆分
+  // 4~5 词: 跨侧「全前缀胚子 A + 全后缀胚子 B」（如 2P+2S、3P+1S、1P+3S、3P+2S、2P+3S）
   const splits = []
   if (targetSpecs.length === 2) {
     splits.push({ specsA: [targetSpecs[0]], specsB: [targetSpecs[1]], forUnpred: true, forPred: true })
@@ -2223,13 +2343,15 @@ export function generateRecombinatorStageCandidates({
       splits.push({ specsA: [targetSpecs[0], targetSpecs[1]], specsB: [targetSpecs[0], targetSpecs[2]], forUnpred: true, forPred: false })
       splits.push({ specsA: [targetSpecs[0], targetSpecs[2]], specsB: [targetSpecs[1], targetSpecs[2]], forUnpred: true, forPred: false })
     }
+  } else if (targetSpecs.length >= 4 && targetSpecs.length <= 5) {
+    splits.push({ specsA: pSpecsAll, specsB: sSpecsAll, forUnpred: true, forPred: true, isCrossSideFull: true })
   }
 
   const prepCache = new Map()
   const getPreps = (specs, allowMagic) => {
     const key = `${allowMagic ? 'm' : 'r'}:${specs.map((s) => s.goalId).sort().join('+')}`
     if (!prepCache.has(key)) {
-      prepCache.set(key, evaluateDonorPrepOptions({
+      const direct = evaluateDonorPrepOptions({
         dataset,
         base,
         itemLevel,
@@ -2239,7 +2361,65 @@ export function generateRecombinatorStageCandidates({
         allowMagic,
         allowExclusiveEssence: true,
         mainPool
-      }))
+      })
+      const combined = [...direct]
+      // P0-5: For 2..3-mod donors inside a cross-side 4..5-mod recombine (e.g. 2P+2S Shaper Shield),
+      // also allow 1-level recursive Recombinator donor prep (e.g. 1P+1P -> 2P donor)!
+      if (allowRecursiveRecomb && targetSpecs.length >= 4 && specs.length >= 2 && specs.length <= 3) {
+        const subStages = generateRecombinatorStageCandidates({
+          dataset,
+          base,
+          itemLevel,
+          variant,
+          targetSpecs: specs,
+          reqOpenP: 0,
+          reqOpenS: 0,
+          priceMap,
+          baseCostOverrides,
+          displayOverrides,
+          stageTitle: '',
+          stageKind: 'first-side',
+          stageCache,
+          allowRecursiveRecomb: false,
+          topN: 2
+        })
+        const targetNames = specs.map((s) => formatSpecWithTierCn(s)).join(' + ')
+        for (const st of subStages) {
+          if (!st?.valid || !Number.isFinite(st.expectedChaos)) continue
+          const isPredSub = st.recombinatorMode === 'predictable'
+          combined.push({
+            id: `prep:recomb:${st.id}`,
+            isRare: true,
+            includesBaseCost: true,
+            usesExclusiveEssence: false,
+            methodLabel: isPredSub ? '重铸台可预测合胚' : '重铸台随机大池合胚',
+            actionDesc: isPredSub
+              ? `先用重铸台可预测模式合出纯净「${targetNames}」胚子（期望 ${st.expectedAttempts.toFixed(1)} 轮）`
+              : `先用重铸台随机大池合出「${targetNames}」胚子（期望 ${st.expectedAttempts.toFixed(1)} 轮）`,
+            expectedChaos: st.expectedChaos,
+            resources: st.totalResources,
+            recombinatorFee: st.recombinatorFee,
+            slotDist: (st.hitSlotDist || []).map((x) => ({ p: x.p, s: x.s, prob: x.condProb ?? x.prob })),
+            policy: st.policy
+          })
+        }
+      }
+      const effCost = (o) => (o.includesBaseCost ? 0 : donorBasePricing.unitChaos) + o.expectedChaos
+      combined.sort((a, b) => effCost(a) - effCost(b))
+      const picked = []
+      if (combined[0]) picked.push(combined[0])
+      const bestNonExcl = combined.find((o) => !o.usesExclusiveEssence && !picked.includes(o))
+      if (bestNonExcl) picked.push(bestNonExcl)
+      const bestBigPoolRare = combined.find((o) =>
+        o.isRare
+        && !o.usesExclusiveEssence
+        && !picked.includes(o)
+        && (o.slotDist || []).some((sl) => (sl.p + sl.s) >= specs.length + 1)
+      )
+      if (bestBigPoolRare) picked.push(bestBigPoolRare)
+      const bestRecomb = combined.find((o) => o.includesBaseCost && !picked.includes(o))
+      if (bestRecomb && picked.length < 3) picked.push(bestRecomb)
+      prepCache.set(key, picked)
     }
     return prepCache.get(key)
   }
@@ -2251,8 +2431,8 @@ export function generateRecombinatorStageCandidates({
     if (split.forUnpred) {
       const prepsA = getPreps(split.specsA, false)
       const prepsB = getPreps(split.specsB, false)
-      for (const pA of prepsA.slice(0, 2)) {
-        for (const pB of prepsB.slice(0, 2)) {
+      for (const pA of prepsA.slice(0, 3)) {
+        for (const pB of prepsB.slice(0, 3)) {
           const stage = evaluateUnpredictableRecombinePlan({
             dataset,
             base,
@@ -2269,7 +2449,9 @@ export function generateRecombinatorStageCandidates({
             priceMap,
             baseCostOverrides,
             displayOverrides,
-            stageTitle: stageTitle ? `${stageTitle}（重铸台随机大池）` : '君锋镇重铸台 · 随机模式大池合装',
+            stageTitle: split.isCrossSideFull
+              ? '君锋镇重铸台 · 跨侧前胚+后胚随机合装'
+              : (stageTitle ? `${stageTitle}（重铸台随机大池）` : '君锋镇重铸台 · 随机模式大池合装'),
             stageKind,
             avgFillerP,
             avgFillerS
@@ -2284,32 +2466,34 @@ export function generateRecombinatorStageCandidates({
     if (split.forPred && opportunisticBenchSpecs.length === 0) {
       const prepsA = getPreps(split.specsA, true)
       const prepsB = getPreps(split.specsB, true)
-      // 可预测模式只需要最便宜的 A 与 B 制备方式（蓝装最省！）
-      const bestA = prepsA[0]
-      const bestB = prepsB[0]
-      if (bestA && bestB) {
-        const stage = evaluatePredictableRecombinePlan({
-          dataset,
-          base,
-          itemLevel,
-          variant,
-          targetSpecs,
-          specsA: split.specsA,
-          specsB: split.specsB,
-          prepA: bestA,
-          prepB: bestB,
-          reqOpenP,
-          reqOpenS,
-          priceMap,
-          baseCostOverrides,
-          displayOverrides,
-          stageTitle: stageTitle ? `${stageTitle}（重铸台可预测定向）` : '君锋镇重铸台 · 可预测模式定向合装',
-          stageKind,
-          avgFillerP,
-          avgFillerS
-        })
-        if (stage && Number.isFinite(stage.expectedChaos)) {
-          predictableCandidates.push(stage)
+      // 可预测模式对比最便宜组合（含跨侧前胚+后胚）
+      for (const pA of prepsA.slice(0, split.isCrossSideFull ? 2 : 1)) {
+        for (const pB of prepsB.slice(0, split.isCrossSideFull ? 2 : 1)) {
+          const stage = evaluatePredictableRecombinePlan({
+            dataset,
+            base,
+            itemLevel,
+            variant,
+            targetSpecs,
+            specsA: split.specsA,
+            specsB: split.specsB,
+            prepA: pA,
+            prepB: pB,
+            reqOpenP,
+            reqOpenS,
+            priceMap,
+            baseCostOverrides,
+            displayOverrides,
+            stageTitle: split.isCrossSideFull
+              ? '君锋镇重铸台 · 跨侧前胚+后胚可预测合装'
+              : (stageTitle ? `${stageTitle}（重铸台可预测定向）` : '君锋镇重铸台 · 可预测模式定向合装'),
+            stageKind,
+            avgFillerP,
+            avgFillerS
+          })
+          if (stage && Number.isFinite(stage.expectedChaos)) {
+            predictableCandidates.push(stage)
+          }
         }
       }
     }

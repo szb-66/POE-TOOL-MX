@@ -81,6 +81,109 @@ const ASPECT_TRADE_NAMES = Object.freeze({
   spider: { cn: '蛛之势', en: 'Aspect of the Spider' }
 })
 
+const SPECIAL_FUNCTIONAL_BASES = Object.freeze([
+  {
+    keys: ['stygian vise', 'stygian_vise', '冥河腰带', '深渊腰带'],
+    baseLabelCn: '冥河腰带',
+    featureLabel: '深渊插槽',
+    notice: '异底材参考，不含深渊插槽（原目标为冥河腰带专属基底），挂单非等价成品'
+  },
+  {
+    keys: ['vermillion ring', 'vermillion_ring', '朱砂之戒'],
+    baseLabelCn: '朱砂之戒',
+    featureLabel: '最大生命提高基底',
+    notice: '异底材参考，不含朱砂之戒最大生命提高专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['bone ring', 'bone_ring', '髓骨戒指'],
+    baseLabelCn: '髓骨戒指',
+    featureLabel: '召唤生物元素抗性基底',
+    notice: '异底材参考，不含髓骨戒指召唤生物抗性专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['opal ring', 'opal_ring', '蛋白石戒指'],
+    baseLabelCn: '蛋白石戒指',
+    featureLabel: '元素伤害提高基底',
+    notice: '异底材参考，不含蛋白石戒指元素伤害专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['steel ring', 'steel_ring', '合金戒指'],
+    baseLabelCn: '合金戒指',
+    featureLabel: '攻击物理点伤基底',
+    notice: '异底材参考，不含合金戒指物理点伤专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['crystal belt', 'crystal_belt', '水晶腰带'],
+    baseLabelCn: '水晶腰带',
+    featureLabel: '最大能量护盾基底',
+    notice: '异底材参考，不含水晶腰带能量护盾专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['blue pearl amulet', 'blue_pearl_amulet', '蓝玉护身符'],
+    baseLabelCn: '蓝玉护身符',
+    featureLabel: '魔力回复速度基底',
+    notice: '异底材参考，不含蓝玉护身符魔力回复专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['two-toned boots', 'two_toned_boots', '异色鞋'],
+    baseLabelCn: '异色鞋',
+    featureLabel: '双抗性专属基底',
+    notice: '异底材参考，不含异色鞋双抗性专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['convoking wand', 'convoking_wand', '召集法杖'],
+    baseLabelCn: '召集法杖',
+    featureLabel: '召唤生物专属基底',
+    notice: '异底材参考，不含召集法杖召唤生物专属基底，挂单非等价成品'
+  },
+  {
+    keys: ['cogwork ring', 'cogwork_ring', '齿轮戒指'],
+    baseLabelCn: '齿轮戒指',
+    featureLabel: '词缀槽位改造基底',
+    notice: '异底材参考，不含齿轮戒指特殊词缀槽位机制，挂单非等价成品'
+  },
+  {
+    keys: ['helical ring', 'helical_ring', '螺旋戒指'],
+    baseLabelCn: '螺旋戒指',
+    featureLabel: '词缀槽位强化基底',
+    notice: '异底材参考，不含螺旋戒指特殊词缀槽位机制，挂单非等价成品'
+  },
+  {
+    keys: ['simplex amulet', 'simplex_amulet', '单向护身符'],
+    baseLabelCn: '单向护身符',
+    featureLabel: '词缀效果放大基底',
+    notice: '异底材参考，不含单向护身符专属机制，挂单非等价成品'
+  },
+  {
+    keys: ['focused amulet', 'focused_amulet', '聚焦护身符'],
+    baseLabelCn: '聚焦护身符',
+    featureLabel: '词缀效果放大基底',
+    notice: '异底材参考，不含聚焦护身符专属机制，挂单非等价成品'
+  }
+])
+
+export function describeSpecialFunctionalBase(baseOrName) {
+  if (!baseOrName) return null
+  const candidates = (typeof baseOrName === 'string'
+    ? [baseOrName]
+    : [baseOrName.sourceId, baseOrName.name, baseOrName.displayName, baseOrName.baseName, baseOrName.displayBaseName]
+  )
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean)
+  if (!candidates.length) return null
+  for (const entry of SPECIAL_FUNCTIONAL_BASES) {
+    if (candidates.some((c) => entry.keys.includes(c))) {
+      return {
+        isSpecial: true,
+        baseLabelCn: entry.baseLabelCn,
+        featureLabel: entry.featureLabel,
+        notice: entry.notice
+      }
+    }
+  }
+  return null
+}
+
 const RANGE_TOKEN_RE = /\(\s*([+-]?\d+(?:\.\d+)?)\s*[—–-]\s*([+-]?\d+(?:\.\d+)?)\s*\)/g
 
 function defaultWaitWithAbort(ms, signal) {
@@ -198,29 +301,39 @@ function resolveExplicitTargetLine(modifiers, target, isEn = false) {
   ) || null
 
   let tierObj = null
-  let isCraftedOnly = target.source === 'crafted'
+  const modifierIsCraftedOnly = Boolean(
+    modifier && (
+      String(modifier.source || '').toLowerCase() === 'crafted'
+      || (
+        Array.isArray(modifier.craftedOptions)
+        && modifier.craftedOptions.length > 0
+        && !(modifier.tiers || []).some((t) => Number(t?.weight) > 0)
+      )
+    )
+  )
+  let isCraftedOnly = String(target.source || '').toLowerCase() === 'crafted' || Boolean(target.isCraftedOnSource) || modifierIsCraftedOnly
 
   if (modifier) {
     if (target.minTierId) {
       tierObj = (modifier.tiers || []).find((t) => t.id === target.minTierId) || null
-      if (tierObj) isCraftedOnly = false
+      if (tierObj) isCraftedOnly = modifierIsCraftedOnly || Boolean(target.isCraftedOnSource)
       if (!tierObj) {
         const craftedOpt = (modifier.craftedOptions || []).find((o) =>
           o.id === target.minTierId || o.optionId === target.minTierId || o.craftId === target.minTierId
         )
         if (craftedOpt) {
           tierObj = craftedOpt
-          isCraftedOnly = !(modifier.tiers && modifier.tiers.length > 0) || Boolean(target.isCraftedOnSource)
+          isCraftedOnly = modifierIsCraftedOnly || !(modifier.tiers && modifier.tiers.length > 0) || Boolean(target.isCraftedOnSource)
         }
       }
     }
     if (!tierObj && Number(target.tierNumber) > 0) {
       tierObj = (modifier.tiers || []).find((t) => Number(t.tier) === Number(target.tierNumber)) || null
-      if (tierObj) isCraftedOnly = false
+      if (tierObj) isCraftedOnly = modifierIsCraftedOnly || Boolean(target.isCraftedOnSource)
     }
     if (!tierObj && Array.isArray(modifier.tiers) && modifier.tiers.length > 0) {
       tierObj = modifier.tiers[0]
-      isCraftedOnly = false
+      isCraftedOnly = modifierIsCraftedOnly || Boolean(target.isCraftedOnSource)
     }
     if (!tierObj && Array.isArray(modifier.craftedOptions) && modifier.craftedOptions.length > 0) {
       tierObj = modifier.craftedOptions[0]
@@ -230,7 +343,9 @@ function resolveExplicitTargetLine(modifiers, target, isEn = false) {
     const found = findTierByIdAcrossDataset(modifiers, target.minTierId)
     if (found) {
       tierObj = found.tier
-      isCraftedOnly = found.kind === 'crafted' && !(found.modifier?.tiers?.length > 0)
+      isCraftedOnly = found.kind === 'crafted'
+        || String(found.modifier?.source || '').toLowerCase() === 'crafted'
+        || Boolean(target.isCraftedOnSource)
     }
   }
 
@@ -380,6 +495,8 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   }
 
   // kind === 'finished'
+  const ignoreCraftedTargets = Boolean(request?.ignoreCraftedTargets)
+  const ignoreEldritchTargets = Boolean(request?.ignoreEldritchTargets)
   const rawTargets = (request.explicitTargets || []).filter((t) => t && t.enabled !== false && !t.unmapped)
   const rawPools = Array.isArray(request.targetPools) ? request.targetPools : []
   const hasPoolPayload = rawPools.length > 0
@@ -389,16 +506,35 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     : rawTargets
 
   const explicitLines = []
+  const omittedCraftedLabels = []
   for (const target of pinnedTargets) {
     const resolved = resolveExplicitTargetLine(modifiers, target, isEn)
     if (!resolved) continue
+    const isBenchCraftedTarget = Boolean(
+      resolved.crafted
+      || target.isCraftedOnSource
+      || String(target.source || '').toLowerCase() === 'crafted'
+    )
+    if (ignoreCraftedTargets && isBenchCraftedTarget) {
+      omittedCraftedLabels.push(String(target.name || resolved.text || '').trim())
+      continue
+    }
     for (const line of resolved.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
       explicitLines.push(resolved.crafted ? `${line} (crafted)` : line)
     }
   }
 
-  const exarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch)
-  const eaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater)
+  const rawExarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch)
+  const rawEaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater)
+  const omittedEldritchLabels = []
+  const exarchLine = ignoreEldritchTargets ? null : rawExarchLine
+  const eaterLine = ignoreEldritchTargets ? null : rawEaterLine
+  if (ignoreEldritchTargets && rawExarchLine) {
+    omittedEldritchLabels.push(String(request.eldritchTargets?.exarch?.text || rawExarchLine).trim())
+  }
+  if (ignoreEldritchTargets && rawEaterLine) {
+    omittedEldritchLabels.push(String(request.eldritchTargets?.eater?.text || rawEaterLine).trim())
+  }
 
   const headerSections = []
   if (isEn) {
@@ -528,6 +664,19 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     }
   }
 
+  const specialBaseInfo = !exactBase ? describeSpecialFunctionalBase(base) : null
+  const practicalRelaxation = (ignoreCraftedTargets || ignoreEldritchTargets)
+    ? {
+        active: omittedCraftedLabels.length > 0 || omittedEldritchLabels.length > 0,
+        ignoreCraftedTargets,
+        ignoreEldritchTargets,
+        omittedCraftedCount: omittedCraftedLabels.length,
+        omittedEldritchCount: omittedEldritchLabels.length,
+        omittedCraftedLabels,
+        omittedEldritchLabels
+      }
+    : null
+
   return {
     ok: true,
     kind: 'finished',
@@ -538,6 +687,8 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     rarityFilter: request.rarityFilter || 'nonunique',
     stateFilters: request.stateFilters || null,
     statThresholds: request.statThresholds || null,
+    ...(practicalRelaxation ? { practicalRelaxation } : {}),
+    ...(specialBaseInfo ? { specialBaseNotice: specialBaseInfo } : {}),
     ...(statCountGroups.length ? { statCountGroups } : {})
   }
 }
@@ -586,6 +737,7 @@ export class CraftingMarketQuoteService {
       stateFilters: synthesized.stateFilters,
       statThresholds: synthesized.statThresholds,
       statCountGroups: synthesized.statCountGroups || null,
+      practicalRelaxation: synthesized.practicalRelaxation || null,
       itemText: synthesized.itemText
     })
   }
@@ -720,6 +872,8 @@ export class CraftingMarketQuoteService {
       })
       const result = {
         ...quoted,
+        ...(synthesized.practicalRelaxation ? { practicalRelaxation: synthesized.practicalRelaxation } : {}),
+        ...(synthesized.specialBaseNotice ? { specialBaseNotice: synthesized.specialBaseNotice } : {}),
         fromCache: false
       }
       this._writeCache(cacheKey, result)

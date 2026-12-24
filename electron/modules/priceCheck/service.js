@@ -29,7 +29,7 @@ import { computeUniqueDustForModel } from './disenchantDust.js'
 import { createListingLocalizer } from './listingLocalizer.js'
 import { buildListingItemPreview, cleanTradeDisplayText } from './listingPreview.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
-import { translateAffixFallback } from '../crafting/manualLocalization.js'
+import { translateAffixFallback, translateResourceName } from '../crafting/manualLocalization.js'
 import { validateSafeExternalUrl } from '../window/externalLinks.js'
 import {
   buildOfficialTradeQuery,
@@ -621,6 +621,54 @@ export function extractQuoteListingSummaryLines(entry, localizerOrOptions = null
   return lines.slice(0, 8)
 }
 
+const CN_QUOTE_CURRENCY_LABELS = Object.freeze({
+  divine: '神圣石',
+  chaos: '混沌石',
+  exalted: '崇高石',
+  mirror: '卡兰德的魔镜',
+  alch: '点金石',
+  alchemy: '点金石',
+  alt: '改造石',
+  alteration: '改造石',
+  annul: '剥离石',
+  regal: '富豪石',
+  scour: '重铸石',
+  scouring: '重铸石',
+  vaal: '瓦尔宝珠',
+  fuse: '链接石',
+  fusing: '链接石',
+  jewellers: '工匠石',
+  chrome: '幻色石',
+  gcp: '宝石匠的棱镜',
+  chisel: '制图钉',
+  blessed: '祝福石',
+  chance: '机会石',
+  ancient: '远古石',
+  sacred: '崇神石',
+  'fracturing-orb': '破溃宝珠',
+  'veiled-chaos-orb': '加密混沌石',
+  'veiled-exalted-orb': '加密崇高石',
+  'hinekoras-lock': '希内科拉之锁'
+})
+
+function resolveLocalizedQuoteCurrencyLabel(currency, currencyLabels = {}, shouldLocalize = false) {
+  const key = String(currency || '').trim().toLowerCase()
+  const rawLabel = String(currencyLabels?.[key] || '').trim()
+  if (rawLabel && /[\u3400-\u9fff]/u.test(rawLabel)) {
+    return normalizeCnTradeTerm(rawLabel)
+  }
+  if (CN_QUOTE_CURRENCY_LABELS[key]) {
+    return CN_QUOTE_CURRENCY_LABELS[key]
+  }
+  if (rawLabel && shouldLocalize) {
+    const translated = translateResourceName(rawLabel)
+    if (translated && /[\u3400-\u9fff]/u.test(translated)) {
+      return normalizeCnTradeTerm(translated)
+    }
+  }
+  return rawLabel || key
+}
+
 export function computeInstantMarketQuoteSummary(entries = [], {
   accountName = '',
   dcRate = null,
@@ -656,7 +704,7 @@ export function computeInstantMarketQuoteSummary(entries = [], {
     if (sellerKey) seenSellers.add(sellerKey)
 
     const indexedAt = String(entry?.listing?.indexed || '')
-    const currencyLabel = String(currencyLabels?.[currency] || currency)
+    const currencyLabel = resolveLocalizedQuoteCurrencyLabel(currency, currencyLabels, shouldLocalize)
 
     usableListings.push({
       id: String(entry?.id || ''),

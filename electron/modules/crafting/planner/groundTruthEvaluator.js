@@ -59,6 +59,19 @@ export class IllegalCraftActionError extends Error {
   }
 }
 
+export class SimulationTruncatedError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'SimulationTruncatedError'
+  }
+}
+
+function resolveAdaptiveMaxIter(explicitMaxIter, expectedAttempts, floor = 200000, ceiling = 5000000) {
+  if (Number.isFinite(explicitMaxIter) && explicitMaxIter > 0) return explicitMaxIter
+  const exp = Number(expectedAttempts) || 0
+  return Math.max(floor, Math.min(ceiling, Math.ceil(exp * 15)))
+}
+
 function makeLightSimAffix(modifier, tier, extra = {}) {
   return {
     _modifier: modifier,
@@ -1140,7 +1153,8 @@ function resetStateForPolicy(runner, state, nextPolicy) {
  * until `targetSpecs` (with optional `opportunisticBenchSpecs`) and `(reqOpenP, reqOpenS)` are satisfied,
  * using real annul/eldritch-annul rescue if enabled.
  */
-function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
+function executeJointRollPolicy(runner, state, policy, maxIter = null) {
+  const effectiveMaxIter = resolveAdaptiveMaxIter(maxIter, policy?.expectedAttempts, 200000, 5000000)
   const {
     rollKind,
     essence = null,
@@ -1163,7 +1177,7 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
     runner.applyAlchemy(state)
   }
 
-  for (let iter = 0; iter < maxIter; iter += 1) {
+  for (let iter = 0; iter < effectiveMaxIter; iter += 1) {
     if (rollKind === 'essence') {
       if (state.rarity === 'magic') runner.applyRegal(state)
       runner.applyEssence(state, essence)
@@ -1266,10 +1280,11 @@ function executeJointRollPolicy(runner, state, policy, maxIter = 200000) {
       if (rescued) return state
     }
   }
-  throw new IllegalCraftActionError('重铸循环超过最大迭代次数')
+  throw new SimulationTruncatedError(`重铸循环超过最大迭代次数 (${effectiveMaxIter})`)
 }
 
-function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
+function executeAltAugRegalPolicy(runner, state, policy, maxIter = null) {
+  const effectiveMaxIter = resolveAdaptiveMaxIter(maxIter, policy?.expectedAttempts, 500000, 5000000)
   const {
     targetSpecs = [],
     goalSpec = null,
@@ -1310,7 +1325,7 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
     const hitFirstStage = () => firstStageTargets.some((sp) => stateMatchesSpec(state, sp, runner.dataset).matched)
 
     let imprintState = null
-    for (let cycle = 0; cycle < maxIter; cycle += 1) {
+    for (let cycle = 0; cycle < effectiveMaxIter; cycle += 1) {
       if (imprintState) {
         state.rarity = imprintState.rarity
         state.prefixes = imprintState.prefixes.slice()
@@ -1342,7 +1357,7 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
         if (openP >= reqOpenP && openS >= reqOpenS) return state
       }
     }
-    throw new IllegalCraftActionError('同侧双词改造富豪超时')
+    throw new SimulationTruncatedError(`同侧双词改造富豪超时 (${effectiveMaxIter})`)
   }
 
   // Mode 2: 1 target OR cross-side 2 targets (1P + 1S), supporting match-pool N选1!
@@ -1353,7 +1368,7 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
       ]
     : targetSpecs
 
-  for (let cycle = 0; cycle < maxIter; cycle += 1) {
+  for (let cycle = 0; cycle < effectiveMaxIter; cycle += 1) {
     if (state.rarity === 'rare') runner.applyScouring(state)
     if (state.rarity === 'normal') runner.applyTransmute(state)
 
@@ -1402,7 +1417,7 @@ function executeAltAugRegalPolicy(runner, state, policy, maxIter = 500000) {
       return state
     }
   }
-  throw new IllegalCraftActionError('改造增幅富豪循环超时')
+  throw new SimulationTruncatedError(`改造增幅富豪循环超时 (${effectiveMaxIter})`)
 }
 
 function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
@@ -1948,6 +1963,32 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
 
     let guard = 0
     while (guard++ < 100000) {
+      // P0-1: If Stage 2 requires an open slot on firstSide (e.g. R7 Stygian Vise 2S + bench 3rd S),
+      // unbrick any random junk that landed on firstSide BEFORE paying another 2D lock!
+      if (lockKind !== 'fractured-only' && reqOpenFirstAfter > 0 && state[firstKey].length > maxFirst - reqOpenFirstAfter) {
+        if (craftedAffixes(state).some((a) => a.affixType === firstSide)) {
+          runner.applyBenchRemoveCrafted(state)
+        }
+        let unbrickFirstGuard = 0
+        while (state[firstKey].length > maxFirst - reqOpenFirstAfter && unbrickFirstGuard++ < 10) {
+          if (useEldritchUnbrick && runner.supportsEldritch) {
+            runner.applyEldritchDominance(state, firstSide)
+            runner.applyEldritchAnnul(state)
+            if (!firstOk()) {
+              return { done: false, brickedStage1: true }
+            }
+          } else {
+            runner.applyAnnulment(state)
+            if (!firstOk()) {
+              return { done: false, brickedStage1: true }
+            }
+          }
+        }
+        if (state[firstKey].length > maxFirst - reqOpenFirstAfter) {
+          return { done: false, brickedStage1: true }
+        }
+      }
+
       // Ensure open slot on secondSide to apply lock (if lock needed!)
       if (lockKind !== 'fractured-only' && state[secondKey].length >= maxSecond) {
         if (craftedAffixes(state).some((a) => a.affixType === secondSide)) {
@@ -1988,6 +2029,9 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
           const lackSide = lackSecond ? secondSide : firstSide
           runner.applyEldritchDominance(state, lackSide)
           runner.applyEldritchAnnul(state)
+          if (!firstOk()) {
+            return { bricked: true, acted: true }
+          }
           return { bricked: false, acted: true }
         }
         runner.applyAnnulment(state)
@@ -2223,7 +2267,8 @@ function buildRecombinatorDonor(runner, prepPolicy, policyBaseChaos) {
   const effectiveBaseChaos = runner.baseCostOverrides
     ? independent.unitChaos
     : Math.max(Number(policyBaseChaos) || 0, independent.unitChaos)
-  if (effectiveBaseChaos > 0) {
+  const prepSelfManagesBase = prepPolicy?.kind === 'recombine-unpredictable' || prepPolicy?.kind === 'recombine-predictable'
+  if (!prepSelfManagesBase && effectiveBaseChaos > 0) {
     runner.totalChaos += effectiveBaseChaos
   }
   const donorState = createInitialSimState(runner.dataset, runner.variant)
@@ -2270,7 +2315,8 @@ function recombineOutputSatisfies(state, policy, dataset, maxP, maxS) {
   return false
 }
 
-function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = 50000) {
+function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = null) {
+  const effectiveMaxIter = resolveAdaptiveMaxIter(maxIter, policy?.expectedAttempts, 50000, 2000000)
   const {
     baseChaosPerDonor = 0,
     dustPer10kChaos = 0,
@@ -2290,7 +2336,7 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = 50
   let cachedA = null
   let cachedB = null
 
-  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+  for (let attempt = 0; attempt < effectiveMaxIter; attempt += 1) {
     const itemA = cachedA || buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
     const itemB = cachedB || buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
     cachedA = null
@@ -2344,10 +2390,11 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = 50
       }
     }
   }
-  throw new IllegalCraftActionError('重铸台随机合成循环超时')
+  throw new SimulationTruncatedError(`重铸台随机合成循环超时 (${effectiveMaxIter})`)
 }
 
-function executeRecombinePredictablePolicy(runner, state, policy, maxIter = 50000) {
+function executeRecombinePredictablePolicy(runner, state, policy, maxIter = null) {
+  const effectiveMaxIter = resolveAdaptiveMaxIter(maxIter, policy?.expectedAttempts, 50000, 2000000)
   const {
     baseChaosPerDonor = 0,
     dustPer10kChaos = 0,
@@ -2358,7 +2405,7 @@ function executeRecombinePredictablePolicy(runner, state, policy, maxIter = 5000
     specsB = []
   } = policy
 
-  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+  for (let attempt = 0; attempt < effectiveMaxIter; attempt += 1) {
     const itemA = buildRecombinatorDonor(runner, prepA, baseChaosPerDonor)
     const itemB = buildRecombinatorDonor(runner, prepB, baseChaosPerDonor)
 
@@ -2397,7 +2444,7 @@ function executeRecombinePredictablePolicy(runner, state, policy, maxIter = 5000
     }
     // 失败双毁：两件输入胚子同时销毁，继续下一轮从白底重新制备
   }
-  throw new IllegalCraftActionError('重铸台可预测合成循环超时')
+  throw new SimulationTruncatedError(`重铸台可预测合成循环超时 (${effectiveMaxIter})`)
 }
 
 function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
@@ -2748,8 +2795,8 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (node.opportunisticBenchSpecs?.length && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持动态工艺收尾`)
       }
-      walk(node.prepA, { preFractureClean: true })
-      walk(node.prepB, { preFractureClean: true })
+      walk(node.prepA, { preFractureClean })
+      walk(node.prepB, { preFractureClean })
     } else if (node.kind === 'same-side-veiled') {
       if (node.lockKind === 'bench-lock' && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持锁前/锁后元工艺`)
@@ -2799,6 +2846,7 @@ export function simulatePolicyMonteCarlo(policy, {
   const rng = createFastRng(seed)
   const costs = []
   let illegalCount = 0
+  let truncatedCount = 0
   let successCount = 0
   let totalActions = 0
   const sampleErrors = []
@@ -2865,6 +2913,11 @@ export function simulatePolicyMonteCarlo(policy, {
         }
       }
     } catch (err) {
+      if (err instanceof SimulationTruncatedError) {
+        truncatedCount += 1
+        if (sampleErrors.length < 5) sampleErrors.push(err.message)
+        continue
+      }
       illegalCount += 1
       if (sampleErrors.length < 5) sampleErrors.push(err.message)
       if (t === 0) {
@@ -2874,6 +2927,7 @@ export function simulatePolicyMonteCarlo(policy, {
           error: err.message,
           sampleErrors,
           illegalCount: 1,
+          truncatedCount,
           successRate: 0
         }
       }
@@ -2881,7 +2935,7 @@ export function simulatePolicyMonteCarlo(policy, {
   }
 
   if (!costs.length) {
-    return { valid: false, legal: illegalCount === 0, illegalCount, successRate: 0, sampleErrors }
+    return { valid: false, legal: illegalCount === 0, illegalCount, truncatedCount, successRate: 0, sampleErrors }
   }
 
   const n = costs.length
@@ -2900,6 +2954,7 @@ export function simulatePolicyMonteCarlo(policy, {
     legal: illegalCount === 0,
     trials: n,
     illegalCount,
+    truncatedCount,
     sampleErrors,
     successRate: successCount / trials,
     meanChaos,
