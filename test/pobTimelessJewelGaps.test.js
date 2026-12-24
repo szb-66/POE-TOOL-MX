@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   DISRUPTIVE_ADD_KEYSTONES,
   getActiveDisruptiveAddKeystones
@@ -414,7 +416,8 @@ test('Disruptive Add Keystones blacklist covers all 27 Timeless Jewel keystones 
   ]
 
   const jsMap = getActiveDisruptiveAddKeystones()
-  const luaSrc = fs.readFileSync(path.resolve('electron/modules/pobAdvisor/lua/advisor_bridge.lua'), 'utf8')
+  const bridgeLuaPath = fileURLToPath(new URL('../electron/modules/pobAdvisor/lua/advisor_bridge.lua', import.meta.url))
+  const luaSrc = fs.readFileSync(bridgeLuaPath, 'utf8')
   const baseBlockMatch = luaSrc.match(/local BASE_DISRUPTIVE_ADD_KEYSTONES = \{([\s\S]*?)\n\}/)
   assert.ok(baseBlockMatch, 'BASE_DISRUPTIVE_ADD_KEYSTONES block must exist in advisor_bridge.lua')
   const baseBlock = baseBlockMatch[1]
@@ -941,10 +944,181 @@ test('Live Headless PoB 3.30 E2E: LUT .bin cache hit (PoB dir + POB_LUT_CACHE_DI
       rtMemOnly.dispose()
       if (savedEnv !== undefined) process.env.POB_LUT_CACHE_DIR = savedEnv
     }
+
+    // --- Scenario D: Chinese path lutCacheDir (simulating AppData/Roaming/流放助手/pob-lut-cache) cold write + warm hit ---
+    const zhCacheDir = path.join(tmpRoot, 'AppData', 'Roaming', '流放助手', 'pob-lut-cache')
+    const rtZhCold = new HeadlessPobRuntime({
+      getPobLauncherState: async () => ({ success: true, state: { directory: mirrorDir } }),
+      lutCacheDir: zhCacheDir
+    })
+    try {
+      const zhColdSnap = await rtZhCold.call('loadBuildXml', { xml: xmlWithGvAndLp })
+      const pingZhCold = await rtZhCold.call('ping')
+      assert.equal(zhColdSnap.metrics.chaosResMax, 80)
+      assert.ok(pingZhCold.lutCacheStats.cacheWrites >= 2, `Chinese path cacheDir cold writes >= 2, got ${JSON.stringify(pingZhCold.lutCacheStats)}`)
+      const zhFiles = fs.readdirSync(zhCacheDir)
+      assert.ok(zhFiles.some(f => /^GloriousVanity\.\d+\.bin$/.test(f)))
+      assert.equal(zhFiles.some(f => f.includes('.tmp.')), false, 'Chinese path cacheDir must have zero leftover .tmp files')
+    } finally {
+      rtZhCold.dispose()
+    }
+
+    const rtZhWarm = new HeadlessPobRuntime({
+      getPobLauncherState: async () => ({ success: true, state: { directory: mirrorDir } }),
+      lutCacheDir: zhCacheDir
+    })
+    try {
+      const zhWarmSnap = await rtZhWarm.call('loadBuildXml', { xml: xmlWithGvAndLp })
+      const pingZhWarm = await rtZhWarm.call('ping')
+      assert.equal(zhWarmSnap.metrics.chaosResMax, 80)
+      assert.ok(pingZhWarm.lutCacheStats.cacheDirHits >= 2, `Chinese path cacheDir warm hits >= 2, got ${JSON.stringify(pingZhWarm.lutCacheStats)}`)
+      assert.equal(pingZhWarm.lutCacheStats.cacheWrites, 0)
+    } finally {
+      rtZhWarm.dispose()
+    }
+
+    // --- Scenario E: Unwritable / invalid POB_LUT_CACHE_DIR (existing regular file path) -> graceful in-memory fallback ---
+    const blockingFilePath = path.join(tmpRoot, 'not-a-directory.lock')
+    fs.writeFileSync(blockingFilePath, 'locked', 'utf8')
+    const rtInvalidCache = new HeadlessPobRuntime({
+      getPobLauncherState: async () => ({ success: true, state: { directory: mirrorDir } }),
+      lutCacheDir: blockingFilePath
+    })
+    try {
+      const invalidSnap = await rtInvalidCache.call('loadBuildXml', { xml: xmlWithGvAndLp })
+      const pingInvalid = await rtInvalidCache.call('ping')
+      assert.equal(invalidSnap.metrics.chaosResMax, 80)
+      assert.equal(pingInvalid.lutCacheStats.cacheWrites, 0, 'Unwritable cacheDir must not write .bin')
+      assert.ok(pingInvalid.lutCacheStats.memoryOnlyMisses >= 2, `Unwritable cacheDir should degrade to memory-only, got ${JSON.stringify(pingInvalid.lutCacheStats)}`)
+      assert.deepEqual(snapshotDirState(mirrorTimelessDir), beforeMirrorDir, 'Unwritable cacheDir fallback MUST never write to PoB dir')
+    } finally {
+      rtInvalidCache.dispose()
+    }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 
   // Final hard invariant: real user PoB installation directory has ZERO changes!
   assert.deepEqual(snapshotDirState(realTimelessDir), beforeRealDir, 'Real user PoB installation directory MUST have zero file mutations')
+})
+
+// ===========================================================================
+// 7. Edge-Case Live LuaJIT Test:
+//    Corrupted compressed stream -> Inflate returns nil; createAtomicLutWriter
+//    handles write(nil) / empty close without uncaught error, leftover .tmp, or .bin;
+//    case-insensitive path interception & filename whitelist enforcement.
+// ===========================================================================
+test('Live PoB LuaJIT edge cases: corrupted Inflate, atomic writer nil/empty cleanup, case-insensitive path & whitelist', (t) => {
+  const pobDir = findInstalledPobDir()
+  const pythonExe = String(process.env.POE_TEST_PYTHON || '').trim()
+  if (!pobDir || !pythonExe || !fs.existsSync(pythonExe)) {
+    t.skip('本地未配置 PoB 目录或 POE_TEST_PYTHON，跳过 LuaJIT 边界实测')
+    return
+  }
+
+  const bridgeLuaPath = fileURLToPath(new URL('../electron/modules/pobAdvisor/lua/advisor_bridge.lua', import.meta.url))
+  const bridgeSrc = fs.readFileSync(bridgeLuaPath, 'utf8')
+  const dofileIdx = bridgeSrc.indexOf('dofile("Launch.lua")')
+  assert.ok(dofileIdx > 0, 'Expected dofile("Launch.lua") marker in advisor_bridge.lua')
+  // Extract the exact top-level bootstrap (Inflate, NewFileSearch, io.open LUT cache) without booting full PoB GUI loop
+  const preambleSrc = bridgeSrc.slice(0, dofileIdx)
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-lut-edge-'))
+  const cacheDir = path.join(tmpRoot, '流放助手', 'cache')
+  try {
+    const testLua = [
+      preambleSrc,
+      `
+-- 1. Corrupted / truncated zlib streams must safely return nil without crashing or infinite loop
+local bad1 = Inflate("not-a-zlib-stream-at-all")
+assert(bad1 == nil, "garbage stream must return nil")
+local truncated = string.char(0x78, 0x9c, 0x03, 0x00)
+local bad2 = Inflate(truncated)
+assert(bad2 == nil, "truncated zlib stream must return nil")
+assert(Inflate("") == "", "empty string returns empty string")
+assert(Inflate(nil) == nil, "nil input returns nil")
+
+-- 2. Simulate DataJewelFileLoader.lua:86-90 writing nil after Inflate failure -> must NOT throw, must clean .tmp and leave no .bin
+local w1 = io.open(pobDir .. "/Data/TimelessJewelData/GloriousVanity.bin", "wb+")
+assert(w1 ~= nil, "writer should open into controlled cacheDir")
+local wRes, wErr = w1:write(bad1)
+assert(wRes == nil, "write(nil) must return nil instead of throwing")
+assert(w1:close() == false, "close after failed write must return false and not rename")
+
+-- 3. Empty write (0 bytes) must refuse atomic rename and clean .tmp
+local w2 = io.open(pobDir .. "/data/timelessjeweldata/LethalPride.BIN", "wb+")
+assert(w2 ~= nil, "case-insensitive path must be intercepted by atomic writer")
+assert(w2:write("") ~= nil, "0-byte string write succeeds")
+assert(w2:close() == false, "0-byte close must refuse rename and clean .tmp")
+
+-- 4. Path traversal / invalid filename must NOT match whitelist
+assert(_timeless.extractTimelessLutBinName(pobDir .. "/Data/TimelessJewelData/../escape.bin") == nil, "traversal must be rejected")
+assert(_timeless.extractTimelessLutBinName(pobDir .. "/Data/TimelessJewelData/bad name.bin") == nil, "space in name must be rejected")
+assert(_timeless.extractTimelessLutBinName(pobDir .. "/data/timelessjeweldata/BrutalRestraint.BIN") == "BrutalRestraint", "case-insensitive path preserves jewel name")
+
+-- 5. Valid write via case-insensitive path succeeds and atomically renames to .bin
+local w3 = io.open(pobDir .. "/data/timelessjeweldata/BrutalRestraint.BIN", "wb+")
+assert(w3 ~= nil)
+assert(w3:write("hello-lut-payload") ~= nil)
+assert(w3:close() == true, "valid write+close must succeed")
+
+print("EDGE_CASES_OK")
+`
+    ].join('\n')
+
+    const pyScript = `
+import ctypes, os, sys
+pob_dir = sys.argv[1]
+cache_dir = sys.argv[2]
+lua_code = sys.stdin.buffer.read()
+os.chdir(pob_dir)
+if hasattr(os, "add_dll_directory"):
+    os.add_dll_directory(pob_dir)
+dll = ctypes.CDLL(os.path.join(pob_dir, "lua51.dll"))
+dll.luaL_newstate.restype = ctypes.c_void_p
+dll.luaL_openlibs.argtypes = [ctypes.c_void_p]
+dll.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+dll.luaL_loadbuffer.restype = ctypes.c_int
+dll.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+dll.lua_pcall.restype = ctypes.c_int
+dll.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
+dll.lua_tolstring.restype = ctypes.c_void_p
+dll.lua_pushlstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+dll.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+dll.lua_close.argtypes = [ctypes.c_void_p]
+L = dll.luaL_newstate()
+dll.luaL_openlibs(L)
+for name, val in [(b"__HOST_POB_DIR", pob_dir), (b"__HOST_POB_LUT_CACHE_DIR", cache_dir)]:
+    b = val.encode("utf-8")
+    dll.lua_pushlstring(L, b, len(b))
+    dll.lua_setfield(L, -10002, name)
+rc = dll.luaL_loadbuffer(L, lua_code, len(lua_code), b"@edge_test")
+if rc == 0:
+    rc = dll.lua_pcall(L, 0, 0, 0)
+if rc != 0:
+    ln = ctypes.c_size_t(0)
+    p = dll.lua_tolstring(L, -1, ctypes.byref(ln))
+    sys.stderr.write(ctypes.string_at(p, ln.value).decode("utf-8", "replace") + "\\n")
+    dll.lua_close(L)
+    sys.exit(1)
+dll.lua_close(L)
+`
+    const run = spawnSync(pythonExe, ['-c', pyScript, pobDir, cacheDir], {
+      input: Buffer.from(testLua, 'utf8'),
+      encoding: 'utf8'
+    })
+    assert.equal(run.status, 0, `LuaJIT edge test failed: stdout=${run.stdout} stderr=${run.stderr}`)
+    assert.match(run.stdout, /EDGE_CASES_OK/)
+
+    // Verify cacheDir contains ONLY the valid BrutalRestraint.*.bin and ZERO .tmp or failed .bin files!
+    const files = fs.readdirSync(cacheDir).sort()
+    assert.equal(files.some(f => f.includes('.tmp.')), false, `Leftover .tmp files found: ${files.join(', ')}`)
+    assert.equal(files.some(f => f.startsWith('GloriousVanity')), false, 'Failed write(nil) must never create GloriousVanity .bin')
+    assert.equal(files.some(f => f.startsWith('LethalPride')), false, '0-byte write must never create LethalPride .bin')
+    assert.equal(files.length, 1, `Expected exactly 1 valid .bin file, got: ${files.join(', ')}`)
+    assert.match(files[0], /^BrutalRestraint\.\d+\.bin$/)
+    assert.equal(fs.readFileSync(path.join(cacheDir, files[0]), 'utf8'), 'hello-lut-payload')
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
 })

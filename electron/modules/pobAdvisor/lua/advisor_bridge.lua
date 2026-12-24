@@ -105,30 +105,35 @@ do
 			strm.avail_in = #data
 			local initRc = zlibLib.inflateInit_(strm, zlibLib.zlibVersion(), ffi.sizeof(strm))
 			if initRc == Z_OK then
-				local outBuf = ffi.new("unsigned char[?]", INFLATE_CHUNK_SIZE)
 				local chunks = {}
 				local okStream = false
-				while true do
-					strm.next_out = outBuf
-					strm.avail_out = INFLATE_CHUNK_SIZE
-					local rc = zlibLib.inflate(strm, Z_NO_FLUSH)
-					local produced = INFLATE_CHUNK_SIZE - strm.avail_out
-					if produced > 0 then
-						chunks[#chunks + 1] = ffi.string(outBuf, produced)
-					end
-					if rc == Z_STREAM_END then
-						okStream = true
-						break
-					elseif rc == Z_OK then
-						if produced == 0 and strm.avail_in == 0 then
+				local runOk = pcall(function()
+					local outBuf = ffi.new("unsigned char[?]", INFLATE_CHUNK_SIZE)
+					while true do
+						local prevAvailIn = strm.avail_in
+						strm.next_out = outBuf
+						strm.avail_out = INFLATE_CHUNK_SIZE
+						local rc = zlibLib.inflate(strm, Z_NO_FLUSH)
+						local produced = INFLATE_CHUNK_SIZE - strm.avail_out
+						if produced > 0 then
+							chunks[#chunks + 1] = ffi.string(outBuf, produced)
+						end
+						if rc == Z_STREAM_END then
+							okStream = true
+							break
+						elseif rc == Z_OK then
+							if produced == 0 and (strm.avail_in == 0 or strm.avail_in == prevAvailIn) then
+								break
+							end
+						else
 							break
 						end
-					else
-						break
 					end
-				end
+				end)
 				zlibLib.inflateEnd(strm)
-				if okStream then
+				-- Anchor input string lifetime past inflateEnd so LuaJIT GC cannot collect `data` early.
+				if #data < 0 then return nil end
+				if runOk and okStream then
 					return table.concat(chunks)
 				end
 				return nil
@@ -153,10 +158,12 @@ do
 	end
 
 	-- ---------------------------------------------------------------------------
-	-- Cross-platform Filesystem Primitives (FFI: Windows Wide API & POSIX)
+	-- Cross-platform Filesystem Primitives (FFI: Windows Wide API & Linux POSIX)
 	-- ---------------------------------------------------------------------------
 	local isWindows = (ffi.os == "Windows")
+	local isSupportedLinux = (ffi.os == "Linux") and (ffi.arch == "x64" or ffi.arch == "arm64")
 	local winUtf8ToWide, winWideToUtf8, winGetShortPath
+	local currentPid = 0
 
 	if isWindows then
 		ffi.cdef[[
@@ -182,10 +189,13 @@ do
 			int CreateDirectoryW(const uint16_t *lpPathName, void *lpSecurityAttributes);
 			int MoveFileExW(const uint16_t *lpExistingFileName, const uint16_t *lpNewFileName, uint32_t dwFlags);
 			int DeleteFileW(const uint16_t *lpFileName);
+			uint32_t GetCurrentProcessId(void);
 			uint32_t GetShortPathNameW(const uint16_t *lpszLongPath, uint16_t *lpszShortPath, uint32_t cchBuffer);
 			int MultiByteToWideChar(uint32_t CodePage, uint32_t dwFlags, const char *lpMultiByteStr, int cbMultiByte, uint16_t *lpWideCharStr, int cchWideChar);
 			int WideCharToMultiByte(uint32_t CodePage, uint32_t dwFlags, const uint16_t *lpWideCharStr, int cchWideChar, char *lpMultiByteStr, int cbMultiByte, const char *lpDefaultChar, int *lpUsedDefaultChar);
 		]]
+		local okPid, pidVal = pcall(function() return tonumber(ffi.C.GetCurrentProcessId()) end)
+		if okPid and pidVal then currentPid = math.floor(pidVal) end
 
 		local CP_UTF8 = 65001
 		local CP_ACP = 0
@@ -230,7 +240,7 @@ do
 			if got <= 0 then return nil end
 			return winWideToUtf8(out)
 		end
-	else
+	elseif isSupportedLinux then
 		ffi.cdef[[
 			typedef struct __dirstream DIR;
 			struct posix_dirent {
@@ -246,7 +256,10 @@ do
 			int mkdir(const char *pathname, uint32_t mode);
 			int stat(const char *pathname, void *statbuf);
 			int __xstat(int ver, const char *pathname, void *statbuf);
+			int getpid(void);
 		]]
+		local okPid, pidVal = pcall(function() return tonumber(ffi.C.getpid()) end)
+		if okPid and pidVal then currentPid = math.floor(pidVal) end
 	end
 
 	local function globToLuaPattern(glob)
@@ -268,14 +281,17 @@ do
 	end
 
 	local function posixStatMeta(fullPath)
-		local bufSize = (ffi.arch == "arm64") and 128 or 144
-		local buf = ffi.new("uint8_t[?]", bufSize)
+		if not isSupportedLinux then return nil end
+		-- 8-byte aligned 144-byte buffer covers both Linux x86_64 (144B) and aarch64 (128B) struct stat.
+		local alignedBuf = ffi.new("uint64_t[18]")
+		local buf = ffi.cast("uint8_t *", alignedBuf)
+		local statVer = (ffi.arch == "arm64") and 0 or 1
 		local rc = -1
 		local okStat, statRc = pcall(function() return ffi.C.stat(fullPath, buf) end)
 		if okStat then
 			rc = statRc
 		else
-			local okX, xRc = pcall(function() return ffi.C.__xstat(1, fullPath, buf) end)
+			local okX, xRc = pcall(function() return ffi.C.__xstat(statVer, fullPath, buf) end)
 			if okX then rc = xRc end
 		end
 		if rc ~= 0 then return nil end
@@ -320,7 +336,7 @@ do
 				end
 			until ffi.C.FindNextFileW(handle, findData) == 0
 			ffi.C.FindClose(handle)
-		else
+		elseif isSupportedLinux then
 			local dir, basePat = splitDirAndBase(pattern)
 			local hasWild = basePat:find("[*?]") ~= nil
 			if not hasWild then
@@ -397,7 +413,7 @@ do
 			end
 			local check = fsListGlob(winClean, true)
 			return #check > 0
-		else
+		elseif isSupportedLinux then
 			local cur = clean:sub(1, 1) == "/" and "" or "."
 			for seg in clean:gmatch("[^/]+") do
 				cur = (cur == "") and ("/" .. seg) or (cur .. "/" .. seg)
@@ -406,6 +422,7 @@ do
 			local meta = posixStatMeta(clean)
 			return meta ~= nil and meta.isDir == true
 		end
+		return false
 	end
 
 	local function atomicRenameFile(srcPath, dstPath)
@@ -452,9 +469,20 @@ do
 	local function extractTimelessLutBinName(filePath)
 		if type(filePath) ~= "string" or filePath == "" then return nil end
 		local normalized = filePath:gsub("\\", "/")
-		local name = normalized:match("/Data/TimelessJewelData/([^/]+)%.bin$")
-			or normalized:match("^Data/TimelessJewelData/([^/]+)%.bin$")
-		if name and name ~= "" and not name:find("[*?]") then
+		local lower = normalized:lower()
+		local s, e = lower:find("/data/timelessjeweldata/[^/]+%.bin$")
+		local nameStart = nil
+		if s and e then
+			nameStart = s + #"/data/timelessjeweldata/"
+		else
+			s, e = lower:find("^data/timelessjeweldata/[^/]+%.bin$")
+			if s and e then
+				nameStart = s + #"data/timelessjeweldata/"
+			end
+		end
+		if not nameStart then return nil end
+		local name = normalized:sub(nameStart, e - 4)
+		if name ~= "" and name:match("^[%w_%-]+$") then
 			return name
 		end
 		return nil
@@ -534,7 +562,7 @@ do
 			return nil
 		end
 		lutTmpSeq = lutTmpSeq + 1
-		local tmpPath = string.format("%s.tmp.%d.%d", cachePath, math.floor((os.time() or 0) % 1000000), lutTmpSeq)
+		local tmpPath = string.format("%s.tmp.%d.%d.%d", cachePath, currentPid, math.floor((os.time() or 0) % 1000000), lutTmpSeq)
 		local fh = openFileCompat(tmpPath, "wb")
 		if not fh then
 			lutCacheStats.memoryOnlyMisses = lutCacheStats.memoryOnlyMisses + 1
@@ -542,26 +570,59 @@ do
 		end
 		local writeFailed = false
 		local closed = false
+		local bytesWritten = 0
+		local function abortTmp()
+			writeFailed = true
+			if not closed then
+				closed = true
+				pcall(fh.close, fh)
+			end
+			removeFileQuiet(tmpPath)
+		end
 		local proxy = {}
 		function proxy:write(...)
 			if closed or writeFailed then return nil end
-			local ok, err = fh:write(...)
-			if not ok then
-				writeFailed = true
-				return nil, err
+			local nArgs = select("#", ...)
+			if nArgs == 0 then
+				abortTmp()
+				return nil, "empty write"
 			end
+			local chunkBytes = 0
+			for i = 1, nArgs do
+				local argVal = select(i, ...)
+				local t = type(argVal)
+				if t ~= "string" and t ~= "number" then
+					abortTmp()
+					return nil, "invalid write argument: " .. t
+				end
+				chunkBytes = chunkBytes + #tostring(argVal)
+			end
+			local callOk, writeOk, writeErr = pcall(fh.write, fh, ...)
+			if not callOk or not writeOk then
+				abortTmp()
+				return nil, tostring(writeErr or writeOk or "write failed")
+			end
+			bytesWritten = bytesWritten + chunkBytes
 			return self
 		end
 		function proxy:flush()
-			if closed then return nil end
-			return fh:flush()
+			if closed or writeFailed then return nil end
+			local callOk, flushOk, flushErr = pcall(fh.flush, fh)
+			if not callOk or not flushOk then
+				abortTmp()
+				return nil, tostring(flushErr or flushOk or "flush failed")
+			end
+			return flushOk
 		end
 		function proxy:close()
-			if closed then return true end
+			if closed then
+				return not writeFailed
+			end
 			closed = true
-			pcall(function() fh:flush() end)
-			pcall(function() fh:close() end)
-			if writeFailed then
+			local flushCallOk, flushOk = pcall(fh.flush, fh)
+			local closeCallOk, closeOk = pcall(fh.close, fh)
+			if writeFailed or bytesWritten <= 0 or not flushCallOk or not flushOk or not closeCallOk or not closeOk then
+				writeFailed = true
 				removeFileQuiet(tmpPath)
 				return false
 			end
