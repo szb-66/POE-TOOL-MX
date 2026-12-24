@@ -1399,22 +1399,26 @@ export function solveOptimalAnnulmentRescue({
   // Fixed-point policy iteration on continuation cost V
   let V = Number.isFinite(noRescueChaos) ? noRescueChaos : (rollCostChaos + annulCostChaos * 3) / Math.max(1e-6, pBlockedTotal * 0.25)
 
-  const evaluateSubchain = (uH, uN, kV, currentV, memo) => {
-    if (uH <= 0) return { cost: currentV, winProb: 0, annuls: 0, act: false }
-    const key = `${uH}:${uN}:${kV}`
+  const evaluateSubchain = (uH, uN, kV, needed, currentV, memo) => {
+    if (needed <= 0) return { cost: 0, winProb: 1, annuls: 0, act: true }
+    if (uH < needed) return { cost: currentV, winProb: 0, annuls: 0, act: false }
+    const key = `${uH}:${uN}:${kV}:${needed}`
     if (memo.has(key)) return memo.get(key)
     const total = uH + uN + kV
+    const helpRes = needed > 1
+      ? evaluateSubchain(uH - 1, uN, kV, needed - 1, currentV, memo)
+      : { cost: 0, winProb: 1, annuls: 0 }
     let neutralRes = { cost: currentV, winProb: 0, annuls: 0 }
     if (uN > 0) {
-      neutralRes = evaluateSubchain(uH, uN - 1, kV, currentV, memo)
+      neutralRes = evaluateSubchain(uH, uN - 1, kV, needed, currentV, memo)
     }
-    const annulCost = annulCostChaos + (uN / total) * neutralRes.cost + (kV / total) * currentV
+    const annulCost = annulCostChaos + (uH / total) * helpRes.cost + (uN / total) * neutralRes.cost + (kV / total) * currentV
     let res
     if (annulCost < currentV - 1e-9) {
       res = {
         cost: annulCost,
-        winProb: (uH / total) + (uN / total) * neutralRes.winProb,
-        annuls: 1 + (uN / total) * neutralRes.annuls,
+        winProb: (uH / total) * helpRes.winProb + (uN / total) * neutralRes.winProb,
+        annuls: 1 + (uH / total) * helpRes.annuls + (uN / total) * neutralRes.annuls,
         act: true
       }
     } else {
@@ -1434,7 +1438,8 @@ export function solveOptimalAnnulmentRescue({
     expectedAnnulsPerRoll = 0
     anyAct = false
     for (const outcome of validBlocked) {
-      const sub = evaluateSubchain(outcome.helpfulJunk, outcome.neutralJunk || 0, outcome.vulnerableTargets || 0, V, memo)
+      const needed = Math.max(1, Number(outcome.neededRemovals) || 1)
+      const sub = evaluateSubchain(outcome.helpfulJunk, outcome.neutralJunk || 0, outcome.vulnerableTargets || 0, needed, V, memo)
       if (sub.act) {
         anyAct = true
         rescuedProb += outcome.prob * sub.winProb

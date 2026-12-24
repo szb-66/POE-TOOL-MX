@@ -860,3 +860,134 @@ test('回归 4（同 groupId 多选一保护）: 2 条共享同一 groupId 词�
   assert.equal(norm.goalSpec.isPoolMode, true)
   assert.equal(hasActiveOptionalPools(norm.goalSpec), true)
 })
+
+test('红队回归 [P1-1] Probe P4b: 满额池级联折叠抽空兄弟池必须立即报 pool_insufficient_groups（严禁静默 valid:true + 0 方案）', async () => {
+  const strBody = findBaseByProfile('BodyArmour', /Body_Armours_str$/)
+  const itemLevel = 86
+  const lifeMod = findMod(strBody, (m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+  const flatArmour = findMod(strBody, (m) => m.affixType === 'prefix' && m.groupId === 'BaseLocalDefences' && m.source === 'natural')
+  const pctArmour = findMod(strBody, (m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercent' && m.source === 'natural')
+  const hybridArmour = findMod(strBody, (m) => m.affixType === 'prefix' && m.groupId === 'DefencesPercentAndStunRecovery' && m.source === 'natural')
+
+  const req = {
+    mode: 'finished-item',
+    baseId: strBody.id,
+    itemLevel,
+    explicitTargets: [
+      makeTarget(strBody, itemLevel, lifeMod, { tierIdx: 0, poolId: 'pool-1', pinned: false, index: 0 }),
+      makeTarget(strBody, itemLevel, lifeMod, { tierIdx: 0, poolId: 'pool-2', pinned: false, index: 1 }),
+      makeTarget(strBody, itemLevel, flatArmour, { tierIdx: 0, poolId: 'pool-3', pinned: false, index: 2 }),
+      makeTarget(strBody, itemLevel, pctArmour, { tierIdx: 0, poolId: 'pool-3', pinned: false, index: 3 }),
+      makeTarget(strBody, itemLevel, hybridArmour, { tierIdx: 0, poolId: 'pool-3', pinned: false, index: 4 })
+    ],
+    targetPools: [
+      { id: 'pool-1', side: 'prefix', label: '池1', targetCount: 1 },
+      { id: 'pool-2', side: 'prefix', label: '池2', targetCount: 1 },
+      { id: 'pool-3', side: 'prefix', label: '池3', targetCount: 1 }
+    ]
+  }
+
+  const norm = normalizeGoalSpec(req, dataset, { base: strBody, itemLevel, priceMap: prices })
+  assert.equal(norm.valid, false, '级联折叠抽空兄弟池必须判为非法')
+  assert.ok(
+    norm.errors.some((e) => e.code === 'pool_insufficient_groups'),
+    `必须返回 pool_insufficient_groups 错误，实际: ${JSON.stringify(norm.errors)}`
+  )
+
+  const res = await optimizeFinishedEquipment(req, dataset, prices)
+  assert.equal(res.valid, false, '求解器不得静默返回 valid: true 与 0 方案')
+  assert.ok(
+    (res.errors || []).some((e) => e.code === 'pool_insufficient_groups'),
+    `求解器必须透出 pool_insufficient_groups，实际: ${JSON.stringify(res.errors)}`
+  )
+})
+
+test('红队回归 [P1-2 & P1-3] Probe P7e: 非古灵戒指对侧破裂 + 精华必出 ES + 生命挡词揭露隐匿魔力吸纳，1,500 次 MC 误差 < 10%', async () => {
+  const ring = findBaseByProfile('Ring', /Rings/)
+  const itemLevel = 86
+  const lifeMod = findMod(ring, (m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+  const esMod = findMod(ring, (m) => m.affixType === 'prefix' && m.groupId === 'IncreasedEnergyShield' && m.source === 'natural')
+  const veiledMana = findMod(ring, (m) => m.affixType === 'prefix' && m.source === 'veiled' && /魔力|Mana/i.test(m.name + (m.tiers[0]?.text || '')))
+  const fireRes = findMod(ring, (m) => m.affixType === 'suffix' && m.groupId === 'FireResistance' && m.source === 'natural')
+  const coldRes = findMod(ring, (m) => m.affixType === 'suffix' && m.groupId === 'ColdResistance' && m.source === 'natural')
+  const lightRes = findMod(ring, (m) => m.affixType === 'suffix' && m.groupId === 'LightningResistance' && m.source === 'natural')
+
+  const fracVariant = { kind: 'fractured', influences: [], fracturedTierId: fireRes.tiers[0].id, implicits: [] }
+  const request = {
+    mode: 'finished-item',
+    baseId: ring.id,
+    itemLevel,
+    variantMode: 'locked',
+    variant: fracVariant,
+    explicitTargets: [
+      makeTarget(ring, itemLevel, veiledMana, { tierIdx: 0, poolId: 'p7e-p', pinned: true, index: 0 }),
+      makeTarget(ring, itemLevel, lifeMod, { tierIdx: 0, poolId: 'p7e-p', pinned: false, index: 1 }),
+      makeTarget(ring, itemLevel, esMod, { tierIdx: 0, poolId: 'p7e-p', pinned: false, index: 2 }),
+      makeTarget(ring, itemLevel, fireRes, { tierIdx: 0, poolId: 'p7e-s', pinned: false, index: 3 }),
+      makeTarget(ring, itemLevel, coldRes, { tierIdx: 0, poolId: 'p7e-s', pinned: false, index: 4 }),
+      makeTarget(ring, itemLevel, lightRes, { tierIdx: 0, poolId: 'p7e-s', pinned: false, index: 5 })
+    ],
+    targetPools: [
+      { id: 'p7e-p', side: 'prefix', label: '戒指前缀隐匿池', targetCount: 2 },
+      { id: 'p7e-s', side: 'suffix', label: '戒指三抗池', targetCount: 2 }
+    ]
+  }
+
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true, seed: 202675 })
+  assert.equal(res.valid, true, `P7e 求解失败: ${JSON.stringify(res.errors)}`)
+  assert.ok(res.plans.length >= 1)
+  const top1 = res.plans[0]
+  assert.equal(top1.policy?.stage1Policy?.kind, 'same-side-veiled')
+  assert.equal(
+    top1.policy?.stage1Policy?.blockCraft?.groupId,
+    'IncreasedLife',
+    `悲痛精华必出 ES 时，应利用高权重 IncreasedLife 做揭露挡词，实际: ${top1.policy?.stage1Policy?.blockCraft?.groupId}`
+  )
+
+  verifyPlanWithIndependentMC('RT-P7e-Ring-OppFrac-EssenceVeiled', top1, request, ring, itemLevel, {
+    trials: 1500,
+    seed: 70701,
+    maxRelErr: 0.10
+  })
+})
+
+test('红队回归 [P2-1] Probe P7d: 非古灵朽木塔盾 2 词同侧隐匿衔接 Stage 2 锁前花园重铸两状态漂移收敛', async () => {
+  const shield = findBaseByProfile('Shield', /Shields_str$/)
+  const itemLevel = 86
+  const lifeMod = findMod(shield, (m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife' && m.source === 'natural')
+  const armMod = findMod(shield, (m) => m.affixType === 'prefix' && m.groupId === 'BaseLocalDefences' && m.source === 'natural')
+  const veiledPref = findMod(shield, (m) => m.affixType === 'prefix' && m.source === 'veiled')
+  const fireRes = findMod(shield, (m) => m.affixType === 'suffix' && m.groupId === 'FireResistance' && m.source === 'natural')
+  const coldRes = findMod(shield, (m) => m.affixType === 'suffix' && m.groupId === 'ColdResistance' && m.source === 'natural')
+  const lightRes = findMod(shield, (m) => m.affixType === 'suffix' && m.groupId === 'LightningResistance' && m.source === 'natural')
+
+  const request = {
+    mode: 'finished-item',
+    baseId: shield.id,
+    itemLevel,
+    variantMode: 'locked',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    explicitTargets: [
+      makeTarget(shield, itemLevel, veiledPref, { tierIdx: 0, poolId: 'p7d-p', pinned: true, index: 0 }),
+      makeTarget(shield, itemLevel, lifeMod, { tierIdx: 0, poolId: 'p7d-p', pinned: false, index: 1 }),
+      makeTarget(shield, itemLevel, armMod, { tierIdx: 0, poolId: 'p7d-p', pinned: false, index: 2 }),
+      makeTarget(shield, itemLevel, fireRes, { tierIdx: 0, poolId: 'p7d-s', pinned: false, index: 3 }),
+      makeTarget(shield, itemLevel, coldRes, { tierIdx: 0, poolId: 'p7d-s', pinned: false, index: 4 }),
+      makeTarget(shield, itemLevel, lightRes, { tierIdx: 0, poolId: 'p7d-s', pinned: false, index: 5 })
+    ],
+    targetPools: [
+      { id: 'p7d-p', side: 'prefix', label: '盾牌前缀隐匿池', targetCount: 2 },
+      { id: 'p7d-s', side: 'suffix', label: '盾牌后缀抗性池', targetCount: 2 }
+    ]
+  }
+
+  const res = await optimizeFinishedEquipment(request, dataset, prices, { includePolicy: true, seed: 202674 })
+  assert.equal(res.valid, true, `P7d 求解失败: ${JSON.stringify(res.errors)}`)
+  assert.ok(res.plans.length >= 1)
+
+  verifyPlanWithIndependentMC('RT-P7d-TowerShield-TwoStateDrift', res.plans[0], request, shield, itemLevel, {
+    trials: 500,
+    seed: 70704,
+    maxRelErr: 0.14
+  })
+})

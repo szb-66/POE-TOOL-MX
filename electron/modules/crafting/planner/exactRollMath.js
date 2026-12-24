@@ -410,6 +410,7 @@ export function computeExactRareRollDistribution({
       hitSlotDist: [],
       missFullPProb: 0,
       missFullSProb: 0,
+      missBothFullProb: 0,
       swapSharesByElement: new Map()
     }
   }
@@ -818,6 +819,7 @@ export function computeExactRareRollDistribution({
   let pHitTotal = 0
   let missFullPProb = 0
   let missFullSProb = 0
+  let missBothFullProb = 0
   let missNeedOpenPProb = 0
   let missNeedOpenSProb = 0
   let missFullPAndNeedOpenSProb = 0
@@ -839,6 +841,7 @@ export function computeExactRareRollDistribution({
       const lackOpenS = reqOpenS > 0 && (maxS - s) < reqOpenS
       if (fullP) missFullPProb += prob
       if (fullS) missFullSProb += prob
+      if (fullP && fullS) missBothFullProb += prob
       if (lackOpenP) missNeedOpenPProb += prob
       if (lackOpenS) missNeedOpenSProb += prob
       if (fullP && lackOpenS) missFullPAndNeedOpenSProb += prob
@@ -888,9 +891,10 @@ export function computeExactRareRollDistribution({
     const neutralJunk = lackingSide === 'prefix' ? junkOnS : junkOnP
     const vulnLacking = lackingSide === 'prefix' ? vulnOnP : vulnOnS
     const vulnOther = lackingSide === 'prefix' ? vulnOnS : vulnOnP
-    if (helpfulJunk <= 0) continue
+    const neededRemovals = lackingSide === 'prefix' ? (effReqOpenP - openP) : (effReqOpenS - openS)
+    if (helpfulJunk < neededRemovals || neededRemovals <= 0) continue
 
-    const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}`
+    const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}:${neededRemovals}`
     const prev = blockedMap.get(bKey)
     if (prev) {
       prev.prob += effProb
@@ -901,7 +905,8 @@ export function computeExactRareRollDistribution({
         helpfulJunk,
         neutralJunk,
         vulnerableLacking: vulnLacking,
-        vulnerableTargets: vulnLacking + vulnOther
+        vulnerableTargets: vulnLacking + vulnOther,
+        neededRemovals
       })
     }
   }
@@ -973,6 +978,7 @@ export function computeExactRareRollDistribution({
     hitSlotDist,
     missFullPProb,
     missFullSProb,
+    missBothFullProb,
     missNeedOpenPProb,
     missNeedOpenSProb,
     missFullPAndNeedOpenSProb,
@@ -1181,6 +1187,7 @@ export function computeExactPoolRareRollDistribution({
     hitSlotDist: [],
     missFullPProb: 0,
     missFullSProb: 0,
+    missBothFullProb: 0,
     missNeedOpenPProb: 0,
     missNeedOpenSProb: 0,
     missFullPAndNeedOpenSProb: 0,
@@ -1216,14 +1223,46 @@ export function computeExactPoolRareRollDistribution({
   const activePools = (remGoal.pools || []).filter((p) => Number(p?.optionalMinCount) > 0)
 
   // If pre-satisfied affixes already fulfilled all optional pools, delegate to exact non-pool DP!
+  // IMPORTANT: Include every target spec already satisfied by `existingAll` (especially non-fractured `guaranteedAffix`
+  // like Essence!) so `computeExactRareRollDistribution` accurately counts them in `vulnerableTargets` during Annul rescue!
   if (activePools.length === 0) {
+    const satisfiedPreSpecs = []
+    const usedForPreMatch = new Set()
+    const matchesExisting = (a, sp) => (
+      a._modifier && a._tier
+        ? entrySatisfiesTargetSpec(a._modifier, a._tier, sp)
+        : (a.goalId === sp.goalId && a.affixType === sp.affixType)
+    )
+    for (const req of goalSpec.requiredSpecs || []) {
+      const hit = existingAll.find((a) => !usedForPreMatch.has(a) && matchesExisting(a, req))
+      if (hit) {
+        usedForPreMatch.add(hit)
+        satisfiedPreSpecs.push(req)
+      }
+    }
+    for (const pool of goalSpec.pools || []) {
+      let need = Math.max(0, Number(pool.optionalMinCount) || 0)
+      const matchedGids = new Set()
+      for (const a of existingAll) {
+        if (need <= 0 || usedForPreMatch.has(a)) continue
+        if (a.affixType && a.affixType !== pool.side) continue
+        if (matchedGids.has(a.groupId)) continue
+        const sp = (pool.specs || []).find((s) => matchesExisting(a, s))
+        if (sp) {
+          usedForPreMatch.add(a)
+          matchedGids.add(a.groupId)
+          satisfiedPreSpecs.push(sp)
+          need -= 1
+        }
+      }
+    }
     return computeExactRareRollDistribution({
       basePrefixes,
       baseSuffixes,
       maxP,
       maxS,
       mainPool,
-      targetSpecs: remRequired,
+      targetSpecs: [...remRequired, ...satisfiedPreSpecs],
       guaranteedAffix,
       tagPool,
       reqOpenP,
@@ -1790,6 +1829,7 @@ export function computeExactPoolRareRollDistribution({
     let pHitTotal = 0
     let missFullPProb = 0
     let missFullSProb = 0
+    let missBothFullProb = 0
     let missNeedOpenPProb = 0
     let missNeedOpenSProb = 0
     let missFullPAndNeedOpenSProb = 0
@@ -1810,6 +1850,7 @@ export function computeExactPoolRareRollDistribution({
         const lackOpenS = reqOpenS > 0 && (maxS - s) < reqOpenS
         if (fullP) missFullPProb += prob
         if (fullS) missFullSProb += prob
+        if (fullP && fullS) missBothFullProb += prob
         if (lackOpenP) missNeedOpenPProb += prob
         if (lackOpenS) missNeedOpenSProb += prob
         if (fullP && lackOpenS) missFullPAndNeedOpenSProb += prob
@@ -1856,9 +1897,10 @@ export function computeExactPoolRareRollDistribution({
       const neutralJunk = lackingSide === 'prefix' ? junkOnS : junkOnP
       const vulnLacking = lackingSide === 'prefix' ? vulnOnP : vulnOnS
       const vulnOther = lackingSide === 'prefix' ? vulnOnS : vulnOnP
-      if (helpfulJunk <= 0) continue
+      const neededRemovals = lackingSide === 'prefix' ? (effReqOpenP - openP) : (effReqOpenS - openS)
+      if (helpfulJunk < neededRemovals || neededRemovals <= 0) continue
 
-      const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}`
+      const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}:${neededRemovals}`
       const prev = blockedMap.get(bKey)
       if (prev) prev.prob += effProb
       else {
@@ -1868,7 +1910,8 @@ export function computeExactPoolRareRollDistribution({
           helpfulJunk,
           neutralJunk,
           vulnerableLacking: vulnLacking,
-          vulnerableTargets: vulnLacking + vulnOther
+          vulnerableTargets: vulnLacking + vulnOther,
+          neededRemovals
         })
       }
     }
@@ -1890,6 +1933,7 @@ export function computeExactPoolRareRollDistribution({
       hitSlotDist,
       missFullPProb,
       missFullSProb,
+      missBothFullProb,
       missNeedOpenPProb,
       missNeedOpenSProb,
       missFullPAndNeedOpenSProb,
@@ -2141,6 +2185,7 @@ export function computeExactPoolRareRollDistribution({
   let pHitTotal = 0
   let missFullPProb = 0
   let missFullSProb = 0
+  let missBothFullProb = 0
   let missNeedOpenPProb = 0
   let missNeedOpenSProb = 0
   let missFullPAndNeedOpenSProb = 0
@@ -2208,6 +2253,7 @@ export function computeExactPoolRareRollDistribution({
       const lackOpenS = reqOpenS > 0 && (maxS - s) < reqOpenS
       if (fullP) missFullPProb += prob
       if (fullS) missFullSProb += prob
+      if (fullP && fullS) missBothFullProb += prob
       if (lackOpenP) missNeedOpenPProb += prob
       if (lackOpenS) missNeedOpenSProb += prob
       if (fullP && lackOpenS) missFullPAndNeedOpenSProb += prob
@@ -2250,9 +2296,10 @@ export function computeExactPoolRareRollDistribution({
     const neutralJunk = lackingSide === 'prefix' ? Math.max(0, nonFracS - vulnOnS) : Math.max(0, nonFracP - vulnOnP)
     const vulnLacking = lackingSide === 'prefix' ? vulnOnP : vulnOnS
     const vulnOther = lackingSide === 'prefix' ? vulnOnS : vulnOnP
-    if (helpfulJunk <= 0) continue
+    const neededRemovals = lackingSide === 'prefix' ? (effReqOpenP - openP) : (effReqOpenS - openS)
+    if (helpfulJunk < neededRemovals || neededRemovals <= 0) continue
 
-    const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}`
+    const bKey = `${lackingSide}:${helpfulJunk}:${neutralJunk}:${vulnLacking}:${vulnOther}:${neededRemovals}`
     const prev = blockedMap.get(bKey)
     if (prev) prev.prob += effProb
     else {
@@ -2262,7 +2309,8 @@ export function computeExactPoolRareRollDistribution({
         helpfulJunk,
         neutralJunk,
         vulnerableLacking: vulnLacking,
-        vulnerableTargets: vulnLacking + vulnOther
+        vulnerableTargets: vulnLacking + vulnOther,
+        neededRemovals
       })
     }
   }
@@ -2284,6 +2332,7 @@ export function computeExactPoolRareRollDistribution({
     hitSlotDist,
     missFullPProb,
     missFullSProb,
+    missBothFullProb,
     missNeedOpenPProb,
     missNeedOpenSProb,
     missFullPAndNeedOpenSProb,

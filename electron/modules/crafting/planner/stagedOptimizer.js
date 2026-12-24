@@ -12,6 +12,7 @@ import {
   createFastRng,
   entrySatisfiesTargetSpec,
   evaluateResistanceSwapOption,
+  exactVeiledThreeChoiceProbability,
   findDualStatBenchCraftsForPair,
   findOptimalBenchBlockForSlam,
   findOptimalBenchBlockForUnveil,
@@ -484,7 +485,8 @@ function evaluateExactRollMethod({
             prob: b.prob,
             helpfulJunk: b.helpfulJunk,
             neutralJunk: b.neutralJunk,
-            vulnerableTargets: b.vulnerableTargets
+            vulnerableTargets: b.vulnerableTargets,
+            neededRemovals: b.neededRemovals || 1
           })),
           annulCostChaos: regAnnulP.unitChaos
         })
@@ -521,7 +523,8 @@ function evaluateExactRollMethod({
             prob: b.prob,
             helpfulJunk: b.helpfulJunk,
             neutralJunk: 0,
-            vulnerableTargets: b.vulnerableLacking
+            vulnerableTargets: b.vulnerableLacking,
+            neededRemovals: b.neededRemovals || 1
           })),
           annulCostChaos: eldAnnulP.unitChaos
         })
@@ -2962,7 +2965,8 @@ function evaluateSameSideVeiledChains({
           expOppDomOrbs += pHit
           addSuccessSlot(cT, cO - 1, pHit)
         } else if (annulP.valid) {
-          const totalMutable = oppMutableCount + kNatNonFrac + 1
+          const targetMutableCount = Math.max(0, cT - samePreSpecs.length)
+          const totalMutable = oppMutableCount + targetMutableCount
           const rOk = oppMutableCount / totalMutable
           pSuccess += pHit * rOk
           expRegAnnul += pHit
@@ -3950,32 +3954,211 @@ function evaluateTwoSideStagedCombinations({
 
           const s1NeedsResetScour = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
           const firstFullJunkCount = Math.max(1, (base.maxAffixes[firstSide] - effectiveReqOpenFirst + 1) - firstSideTargetSlots)
-          const mk = solveLockedRerollWithFullBrickMarkov({
-            stage1Chaos: s1Chaos,
-            stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
-            attemptChaos: pricedAtt.totalChaos,
-            pHitClean: dist.pHitClean,
-            pHitRescued,
-            annulsPerHitRescueAttempt: annulsPerHitRescue,
-            pHitRescueBrickStage1: pHitRescueBrick,
-            pMissFull,
-            pMissFullFirst,
-            pMissBothFull,
-            firstFullJunkCount,
-            annulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
-            eldritchSafeAnnulCostChaos: eldUnbrickCost,
-            nonFracFirstCount: firstSideNonFracCount,
-            nonFracFirstJunkCount: firstJunkCountFromS1,
-            nonFracSecondFullCount: Math.max(1, base.maxAffixes[secondSide] - secondSidePreSpecs.length)
-          })
+          const baseFirstLen = firstSide === 'prefix' ? baseSt.prefixes.length : baseSt.suffixes.length
+          const maxFirstSlots = base.maxAffixes[firstSide]
+          const nonFracSecondFullCount = Math.max(1, base.maxAffixes[secondSide] - secondSidePreSpecs.length)
+          const useTwoStateFirstDrift = Boolean(
+            lock.kind !== 'fractured-only'
+            && effectiveReqOpenFirst === 0
+            && baseFirstLen === maxFirstSlots - 1
+          )
+
+          let mk = null
+          let swapSharesEff = dist.swapSharesByElement
+          let benchSharesEff = dist.benchFinishShares
+
+          if (useTwoStateFirstDrift) {
+            const fillerAffix = {
+              groupId: '__s2_first_filler_0',
+              affixType: firstSide,
+              fractured: false,
+              source: 'natural'
+            }
+            const distFull = computeExactRareRollDistribution({
+              basePrefixes: firstSide === 'prefix' ? [...baseSt.prefixes, fillerAffix] : baseSt.prefixes,
+              baseSuffixes: firstSide === 'suffix' ? [...baseSt.suffixes, fillerAffix] : baseSt.suffixes,
+              maxP: base.maxAffixes.prefix,
+              maxS: base.maxAffixes.suffix,
+              mainPool,
+              tagPool,
+              targetSpecs: effectiveSecondSpecs,
+              goalSpec: isSecondPool ? secondSideGoalSpec : null,
+              reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              resSwapPlan: activeSwap,
+              benchSpecs,
+              opportunisticBenchSpecs
+            })
+
+            const evalFullSecondUnbrick = (fTargets, fJunk, secMut) => {
+              if (useEldUnbrick) return { pKeepSame: 1, pDropFirstJunk: 0, pBrick: 0, annuls: 1 }
+              if (!annulP.valid) return { pKeepSame: 0, pDropFirstJunk: 0, pBrick: 1, annuls: 0 }
+              if (fJunk <= 0) {
+                const tot = secMut + fTargets
+                return tot > 0
+                  ? { pKeepSame: secMut / tot, pDropFirstJunk: 0, pBrick: fTargets / tot, annuls: 1 }
+                  : { pKeepSame: 0, pDropFirstJunk: 0, pBrick: 1, annuls: 0 }
+              }
+              const sub = evalFullSecondUnbrick(fTargets, fJunk - 1, secMut)
+              const tot = secMut + fTargets + fJunk
+              const pSec = secMut / tot
+              const pFJ = fJunk / tot
+              const pTgt = fTargets / tot
+              return {
+                pKeepSame: pSec,
+                pDropFirstJunk: pFJ * (sub.pKeepSame + sub.pDropFirstJunk),
+                pBrick: pTgt + pFJ * sub.pBrick,
+                annuls: 1 + pFJ * sub.annuls
+              }
+            }
+
+            const evalHitRescueForDist = (d, extraFJ) => {
+              let pResc = 0
+              let annResc = 0
+              let pBrk = 0
+              if (d.blockedOutcomes.length > 0 && (useEldUnbrick || annulP.valid)) {
+                for (const b of d.blockedOutcomes) {
+                  if (useEldUnbrick && b.lackingSide !== 'both') {
+                    const tot = b.helpfulJunk + b.vulnerableLacking
+                    if (tot > 0) {
+                      pResc += b.prob * (b.helpfulJunk / tot)
+                      if (b.lackingSide === firstSide && firstSideNonFracCount > 0) {
+                        pBrk += b.prob * (firstSideNonFracCount / tot)
+                      }
+                      annResc += b.prob
+                    }
+                  } else if (annulP.valid) {
+                    const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + firstJunkCountFromS1 + extraFJ
+                    if (tot > 0) {
+                      pResc += b.prob * (b.helpfulJunk / tot)
+                      pBrk += b.prob * (firstSideNonFracCount / tot)
+                      annResc += b.prob
+                    }
+                  }
+                }
+              }
+              return { pResc, annResc, pBrk }
+            }
+
+            const baseFirstJunk = Math.round(firstJunkCountFromS1)
+            const ubLow = evalFullSecondUnbrick(firstSideNonFracCount, baseFirstJunk, nonFracSecondFullCount)
+            const ubFull = evalFullSecondUnbrick(firstSideNonFracCount, baseFirstJunk + 1, nonFracSecondFullCount)
+
+            const rLow = evalHitRescueForDist(dist, 0)
+            const pWin2 = dist.pHitClean + rLow.pResc
+            const pMissFill2 = firstSide === 'prefix' ? (dist.missFullPProb || 0) : (dist.missFullSProb || 0)
+            const pMissSec2 = secondSide === 'prefix' ? (dist.missFullPProb || 0) : (dist.missFullSProb || 0)
+            const pMissBoth2 = Math.min(pMissFill2, pMissSec2, dist.missBothFullProb || 0)
+            const pMissFillClean2 = Math.max(0, pMissFill2 - pMissBoth2)
+            const pMissLowSec2 = Math.max(0, pMissSec2 - pMissBoth2)
+            const pBrick2 = rLow.pBrk + pMissLowSec2 * ubLow.pBrick + pMissBoth2 * ubFull.pBrick
+            const p2to3 = pMissFillClean2 + pMissBoth2 * ubFull.pKeepSame
+            const pStay2 = Math.max(0, 1 - pWin2 - pBrick2 - p2to3)
+            const unbrickAnn2 = pMissLowSec2 * ubLow.annuls + pMissBoth2 * ubFull.annuls
+            const rescueAnn2 = rLow.annResc
+
+            const rFull = evalHitRescueForDist(distFull, 1)
+            const pWin3 = distFull.pHitClean + rFull.pResc
+            const pMissSec3 = secondSide === 'prefix' ? (distFull.missFullPProb || 0) : (distFull.missFullSProb || 0)
+            const pBrick3 = rFull.pBrk + pMissSec3 * ubFull.pBrick
+            const p3to2 = pMissSec3 * ubFull.pDropFirstJunk
+            const pStay3 = Math.max(0, 1 - pWin3 - pBrick3 - p3to2)
+            const unbrickAnn3 = pMissSec3 * ubFull.annuls
+            const rescueAnn3 = rFull.annResc
+
+            let wFull = 0
+            if (s1Stage?.hitSlotDist?.length) {
+              let wSum = 0
+              for (const sl of s1Stage.hitSlotDist) {
+                const w = Number(sl.condProb ?? sl.prob ?? 0)
+                if (!(w > 0)) continue
+                wSum += w
+                const c1 = firstSide === 'prefix' ? sl.p : sl.s
+                if (c1 >= maxFirstSlots) wFull += w
+              }
+              if (wSum > 0) wFull = Math.min(1, Math.max(0, wFull / wSum))
+            }
+            const wLow = 1 - wFull
+
+            const a11 = 1 - pStay2 - pBrick2 * wLow
+            const a12 = -(p2to3 + pBrick2 * wFull)
+            const a21 = -(p3to2 + pBrick3 * wLow)
+            const a22 = 1 - pStay3 - pBrick3 * wFull
+            const det = a11 * a22 - a12 * a21
+            if (det > 1e-12 && (pWin2 > 0 || pWin3 > 0)) {
+              const N2 = Math.max(0, (a22 * wLow - a21 * wFull) / det)
+              const N3 = Math.max(0, (-a12 * wLow + a11 * wFull) / det)
+              const expectedAttempts = N2 + N3
+              const expectedStage1Restarts = N2 * pBrick2 + N3 * pBrick3
+              const expectedUnbrickAnnuls = N2 * unbrickAnn2 + N3 * unbrickAnn3
+              const expectedRescueAnnuls = N2 * rescueAnn2 + N3 * rescueAnn3
+              const annulUnit = useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : 0)
+              const resetC = s1NeedsResetScour ? scourP.unitChaos : 0
+              const stage2DirectChaos = expectedAttempts * pricedAtt.totalChaos
+                + (expectedUnbrickAnnuls + expectedRescueAnnuls) * annulUnit
+                + expectedStage1Restarts * resetC
+              if (Number.isFinite(expectedAttempts) && expectedAttempts > 0 && Number.isFinite(stage2DirectChaos)) {
+                mk = {
+                  valid: true,
+                  pSuccess: 1 / expectedAttempts,
+                  expectedAttempts,
+                  expectedStage1Restarts,
+                  stage1Multiplier: 1 + expectedStage1Restarts,
+                  expectedUnbrickAnnuls,
+                  expectedRescueAnnuls,
+                  stage2DirectChaos
+                }
+                const hitW2 = N2 * pWin2
+                const hitW3 = N3 * pWin3
+                const hitWNorm = (hitW2 + hitW3) || 1
+                const mergedSwaps = new Map()
+                for (const [el, sh] of (dist.swapSharesByElement || new Map()).entries()) {
+                  mergedSwaps.set(el, (mergedSwaps.get(el) || 0) + (hitW2 / hitWNorm) * sh)
+                }
+                for (const [el, sh] of (distFull.swapSharesByElement || new Map()).entries()) {
+                  mergedSwaps.set(el, (mergedSwaps.get(el) || 0) + (hitW3 / hitWNorm) * sh)
+                }
+                swapSharesEff = mergedSwaps
+                const mergedBench = new Map()
+                for (const [sp, sh] of (dist.benchFinishShares || new Map()).entries()) {
+                  mergedBench.set(sp, (mergedBench.get(sp) || 0) + (hitW2 / hitWNorm) * sh)
+                }
+                for (const [sp, sh] of (distFull.benchFinishShares || new Map()).entries()) {
+                  mergedBench.set(sp, (mergedBench.get(sp) || 0) + (hitW3 / hitWNorm) * sh)
+                }
+                benchSharesEff = mergedBench
+              }
+            }
+          }
+
+          if (!mk) {
+            mk = solveLockedRerollWithFullBrickMarkov({
+              stage1Chaos: s1Chaos,
+              stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
+              attemptChaos: pricedAtt.totalChaos,
+              pHitClean: dist.pHitClean,
+              pHitRescued,
+              annulsPerHitRescueAttempt: annulsPerHitRescue,
+              pHitRescueBrickStage1: pHitRescueBrick,
+              pMissFull,
+              pMissFullFirst,
+              pMissBothFull,
+              firstFullJunkCount,
+              annulCostChaos: useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
+              eldritchSafeAnnulCostChaos: eldUnbrickCost,
+              nonFracFirstCount: firstSideNonFracCount,
+              nonFracFirstJunkCount: firstJunkCountFromS1,
+              nonFracSecondFullCount
+            })
+          }
           if (!mk.valid) continue
 
-          const usedSwap = Boolean(activeSwap && dist.swapSharesByElement.size > 0)
+          const usedSwap = Boolean(activeSwap && swapSharesEff.size > 0)
           const swapCosts = []
           let swapChaos = 0
           if (usedSwap) {
             for (const sib of activeSwap.siblings) {
-              const sh = dist.swapSharesByElement.get(sib.element) || 0
+              const sh = swapSharesEff.get(sib.element) || 0
               if (sh > 0) {
                 swapChaos += sh * sib.convertCostChaos
                 swapCosts.push(...scaleCosts(sib.convertCost, sh))
@@ -3985,8 +4168,8 @@ function evaluateTwoSideStagedCombinations({
 
           let avgOppBenchChaos = 0
           const avgOppBenchCosts = []
-          if (opportunisticBenchSpecs.length && dist.benchFinishShares?.size > 0) {
-            for (const [bSpec, share] of dist.benchFinishShares.entries()) {
+          if (opportunisticBenchSpecs.length && benchSharesEff?.size > 0) {
+            for (const [bSpec, share] of benchSharesEff.entries()) {
               const opt = bSpec?.qualifyingBenchOption
               if (opt && share > 0) {
                 avgOppBenchChaos += share * opt.chaosCost
@@ -6692,55 +6875,228 @@ function evaluateSameSideVeiledPoolChains({
     }
   }
 
-  const stateWithVeil = createBaseState(variant, dataset)
-  stateWithVeil.rarity = 'rare'
   const sideKey = targetSide === 'prefix' ? 'prefixes' : 'suffixes'
-  const addUniqueToSide = (sp, fractured = false) => {
-    if (!stateWithVeil[sideKey].some((a) => a.groupId === sp.groupId)) {
-      stateWithVeil[sideKey].push(makeSyntheticAffixFromSpec(sp, { fractured }))
-    }
-  }
-  for (const sp of samePreSpecs) addUniqueToSide(sp, true)
-  for (const sp of natGoalSpec?.requiredSpecs || []) {
-    if (stateWithVeil[sideKey].length < kNat) addUniqueToSide(sp, false)
-  }
-  for (const pool of natGoalSpec?.pools || []) {
-    for (const sp of pool.specs || []) {
-      if (stateWithVeil[sideKey].length < kNat) addUniqueToSide(sp, false)
-    }
-  }
-  stateWithVeil[sideKey].push({
-    goalId: `veiled-pending:${targetSide}`,
-    modifierId: `veiled-pending:${targetSide}`,
-    tierId: `veiled-pending:${targetSide}`,
-    groupId: `veiled-pending:${targetSide}`,
-    affixType: targetSide,
-    source: 'veiled-pending',
-    veiled: true
-  })
-  const natPoolAllGroups = new Set([
-    ...samePreSpecs.map((s) => s.groupId),
-    ...getGoalSpecAllSpecs(natGoalSpec).map((s) => s.groupId)
-  ])
-  const unveilOpt = findOptimalBenchBlockForUnveil(
-    dataset,
-    base,
-    itemLevel,
-    variant,
-    stateWithVeil,
-    targetSide,
-    veiledTargets,
-    priceMap,
-    natPoolAllGroups
-  )
-  if (!(unveilOpt.unblockedProbability > 0) && !(unveilOpt.probability > 0)) return { chains: [], unpriced: [] }
-
   const sources = ['natural', ...(variant?.influences ?? [])]
   const emptyPool = eligibleModifierTiers(dataset, base, itemLevel, variant, { prefixes: [], suffixes: [] }, { sources })
   const targetPoolW = emptyPool.filter((e) => e.modifier.affixType === targetSide).reduce((s, e) => s + e.weight, 0)
   const oppPoolW = emptyPool.filter((e) => e.modifier.affixType === oppSide).reduce((s, e) => s + e.weight, 0)
   const pExtraTarget = (targetPoolW + oppPoolW) > 0 ? targetPoolW / (targetPoolW + oppPoolW) : 0.5
   const countDist = rareAffixCountDistribution(base.maxAffixes.prefix + base.maxAffixes.suffix)
+
+  const natHasPools = hasActiveOptionalPools(natGoalSpec)
+  const natPoolAllGroups = new Set([
+    ...samePreSpecs.map((s) => s.groupId),
+    ...getGoalSpecAllSpecs(natGoalSpec).map((s) => s.groupId)
+  ])
+
+  const buildStateWithVeilForSpecs = (natSpecsList) => {
+    const st = createBaseState(variant, dataset)
+    st.rarity = 'rare'
+    const preGids = new Set(samePreSpecs.map((s) => s.groupId))
+    for (const sp of natSpecsList) {
+      if (!st[sideKey].some((a) => a.groupId === sp.groupId)) {
+        st[sideKey].push(makeSyntheticAffixFromSpec(sp, { fractured: preGids.has(sp.groupId) }))
+      }
+    }
+    st[sideKey].push({
+      goalId: `veiled-pending:${targetSide}`,
+      modifierId: `veiled-pending:${targetSide}`,
+      tierId: `veiled-pending:${targetSide}`,
+      groupId: `veiled-pending:${targetSide}`,
+      affixType: targetSide,
+      source: 'veiled-pending',
+      veiled: true
+    })
+    return st
+  }
+
+  const specNaturalWeight = (sp) => {
+    let w = 0
+    for (const e of emptyPool) {
+      if (e.modifier.affixType !== targetSide) continue
+      if (entrySatisfiesTargetSpec(e.modifier, e.tier, sp)) w += Math.max(0, Number(e.weight) || 0)
+    }
+    return w > 0 ? w : 1
+  }
+
+  // Per-prepCandidate exact unveil evaluation (P1-2 fix):
+  // Never hardcode `pool.specs[0]` outside the loop; use the prep's guaranteed affix (e.g. Essence groupId)
+  // or the exact weighted distribution over possible natural pool outcomes!
+  const unveilEvalCache = new Map()
+  const resolveUnveilForPrep = (prepStage) => {
+    const fixedSpecs = []
+    const fixedGids = new Set()
+    const pushFixed = (sp) => {
+      if (!sp || fixedGids.has(sp.groupId)) return
+      fixedGids.add(sp.groupId)
+      fixedSpecs.push(sp)
+    }
+    for (const sp of samePreSpecs) pushFixed(sp)
+    for (const sp of natGoalSpec?.requiredSpecs || []) pushFixed(sp)
+
+    // Detect deterministic guaranteed affix from prepStage (e.g. Essence on targetSide)
+    let essGid = ''
+    if (prepStage?.policy?.kind === 'joint-roll' && prepStage.policy.rollKind === 'essence') {
+      const essMod = prepStage.policy.essence?.modifier
+      const essTier = prepStage.policy.essence?.tier
+      if (essMod && essMod.affixType === targetSide) {
+        essGid = essMod.groupId || ''
+        const poolMatched = getGoalSpecAllSpecs(natGoalSpec).find((sp) => (
+          (essTier && entrySatisfiesTargetSpec(essMod, essTier, sp)) || sp.groupId === essMod.groupId
+        ))
+        if (poolMatched) {
+          pushFixed(poolMatched)
+        } else if (essTier) {
+          pushFixed({
+            goalId: essMod.goalId,
+            modifierId: essMod.id,
+            minTierId: essTier.id,
+            groupId: essMod.groupId,
+            affixType: essMod.affixType,
+            name: essMod.name,
+            text: essTier.text,
+            modifier: essMod,
+            requiredTier: essTier,
+            requiredValues: essTier.values ?? []
+          })
+        }
+      }
+    }
+
+    const cacheKey = `${essGid}|${[...fixedGids].sort().join(',')}|${natHasPools ? 'pool' : 'req'}`
+    if (unveilEvalCache.has(cacheKey)) return unveilEvalCache.get(cacheKey)
+
+    const remPick = Math.max(0, kNat - fixedSpecs.length)
+    let result
+    if (remPick === 0 || !natHasPools) {
+      const st = buildStateWithVeilForSpecs(fixedSpecs)
+      const opt = findOptimalBenchBlockForUnveil(
+        dataset,
+        base,
+        itemLevel,
+        variant,
+        st,
+        targetSide,
+        veiledTargets,
+        priceMap
+      )
+      result = {
+        ...opt,
+        blockApplyFactor: opt.blockCraft ? 1 : 0
+      }
+    } else {
+      // Enumerate weighted natural pool combinations for remaining `remPick` slots
+      const poolUniq = []
+      const seenPoolG = new Set(fixedGids)
+      for (const pool of natGoalSpec?.pools || []) {
+        if (pool.optionalMinCount <= 0) continue
+        for (const sp of pool.specs || []) {
+          if (seenPoolG.has(sp.groupId)) continue
+          seenPoolG.add(sp.groupId)
+          poolUniq.push({ spec: sp, w: specNaturalWeight(sp) })
+        }
+      }
+      const combos = []
+      if (remPick === 1) {
+        for (const item of poolUniq) combos.push({ specs: [...fixedSpecs, item.spec], weight: item.w })
+      } else {
+        for (let i = 0; i < poolUniq.length; i += 1) {
+          for (let j = i + 1; j < poolUniq.length; j += 1) {
+            combos.push({
+              specs: [...fixedSpecs, poolUniq[i].spec, poolUniq[j].spec],
+              weight: poolUniq[i].w * poolUniq[j].w
+            })
+          }
+        }
+      }
+      combos.sort((a, b) => b.weight - a.weight)
+      const topCombos = combos.slice(0, 6)
+      if (!topCombos.length) {
+        topCombos.push({ specs: fixedSpecs, weight: 1 })
+      }
+      const wSum = topCombos.reduce((s, c) => s + c.weight, 0) || 1
+      for (const c of topCombos) c.prob = c.weight / wSum
+
+      // Precompute veiled entries & unblocked probability per natural outcome
+      const comboData = topCombos.map((c) => {
+        const st = buildStateWithVeilForSpecs(c.specs)
+        const baseEntries = eligibleModifierTiers(dataset, base, itemLevel, variant, st, {
+          sources: ['veiled'],
+          affixType: targetSide
+        }).filter(({ modifier, tier }) => {
+          const idText = `${modifier?.id || ''} ${tier?.id || ''} ${modifier?.name || ''}`
+          return !/Aisling|Cameria|Catarina|Elreon|Gravicius|Guff|Haku|Hillock|ItThatFled|Janus|Jorgin|Korell|Leo|Riker|Rin|Tora|Vagan|Vorici|Syndicate/i.test(idText)
+        })
+        const pUnb = exactVeiledThreeChoiceProbability(baseEntries, veiledTargets)
+        const optLocal = findOptimalBenchBlockForUnveil(dataset, base, itemLevel, variant, st, targetSide, veiledTargets, priceMap)
+        return {
+          prob: c.prob,
+          gids: new Set(c.specs.map((s) => s.groupId)),
+          baseEntries,
+          pUnb,
+          optLocal
+        }
+      })
+
+      const unblockedProb = comboData.reduce((s, d) => s + d.prob * d.pUnb, 0)
+
+      // Candidate block crafts: safe block avoiding all pool groups + per-combo optimal blocks
+      const candBlockMap = new Map()
+      const safeOpt = findOptimalBenchBlockForUnveil(
+        dataset,
+        base,
+        itemLevel,
+        variant,
+        buildStateWithVeilForSpecs(topCombos[0].specs),
+        targetSide,
+        veiledTargets,
+        priceMap,
+        natPoolAllGroups
+      )
+      if (safeOpt.blockCraft) candBlockMap.set(safeOpt.blockCraft.groupId, safeOpt.blockCraft)
+      for (const d of comboData) {
+        if (d.optLocal.blockCraft && !candBlockMap.has(d.optLocal.blockCraft.groupId)) {
+          candBlockMap.set(d.optLocal.blockCraft.groupId, d.optLocal.blockCraft)
+        }
+      }
+
+      let bestBlock = null
+      let bestProb = unblockedProb
+      let bestApplyFactor = 0
+      for (const cand of candBlockMap.values()) {
+        let wProb = 0
+        let wApply = 0
+        for (const d of comboData) {
+          if (d.gids.has(cand.groupId)) {
+            wProb += d.prob * d.pUnb
+          } else {
+            const filtered = d.baseEntries.filter(({ modifier }) => modifier.groupId !== cand.groupId)
+            const pBlk = exactVeiledThreeChoiceProbability(filtered, veiledTargets)
+            wProb += d.prob * pBlk
+            wApply += d.prob
+          }
+        }
+        if (wProb > bestProb + 1e-6) {
+          bestProb = wProb
+          bestBlock = cand
+          bestApplyFactor = wApply
+        }
+      }
+
+      result = {
+        blockCraft: bestBlock,
+        probability: bestProb,
+        unblockedProbability: unblockedProb,
+        blockApplyFactor: bestBlock ? bestApplyFactor : 0,
+        blockingTip: bestBlock
+          ? `打开揭露前先在工艺台附魔【${bestBlock.text || bestBlock.name}】阻塞高权重揭露组，加权三选一命中率从 ${(unblockedProb * 100).toFixed(1)}% 提升至 ${(bestProb * 100).toFixed(1)}%`
+          : ''
+      }
+    }
+
+    unveilEvalCache.set(cacheKey, result)
+    return result
+  }
 
   const expandDist = (initT, initO) => {
     const out = new Map()
@@ -6788,7 +7144,6 @@ function evaluateSameSideVeiledPoolChains({
   const canUseEldOppUnbrick = Boolean(supportsEld && eldAnnulP.valid && oppDomP.valid)
   const canUseEldTargetRescue = Boolean(supportsEld && eldAnnulP.valid && targetDomP.valid)
 
-  const natHasPools = hasActiveOptionalPools(natGoalSpec)
   const prepCandidates = []
   if (kNatRem === 0) {
     prepCandidates.push({ prepStage: null, recombinatorMode: null })
@@ -6861,6 +7216,10 @@ function evaluateSameSideVeiledPoolChains({
   const isMultiVeiled = veiledTargets.length > 1
   const chains = []
   for (const { prepStage, recombinatorMode } of prepCandidates) {
+    const unveilOpt = resolveUnveilForPrep(prepStage)
+    if (!(unveilOpt.unblockedProbability > 0) && !(unveilOpt.probability > 0)) continue
+    const blockApplyFactor = unveilOpt.blockApplyFactor ?? (unveilOpt.blockCraft ? 1 : 0)
+
     const step1Chaos = prepStage ? prepStage.expectedChaos : 0
     const step1Res = prepStage ? prepStage.totalResources : []
     const needsAltResetScour = Boolean(
@@ -6901,7 +7260,7 @@ function evaluateSameSideVeiledPoolChains({
       const pBranch = pLandTarget * rawProb
       const canBlock = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
       const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
-      if (canBlock) pBlockApplied += pBranch
+      if (canBlock) pBlockApplied += pBranch * blockApplyFactor
       const pHit = pBranch * pUnveil
       const pMiss = pBranch * (1 - pUnveil)
 
@@ -6918,7 +7277,8 @@ function evaluateSameSideVeiledPoolChains({
           expOppDomOrbs += pHit
           addSuccessSlot(cT, cO - 1, pHit)
         } else if (annulP.valid) {
-          const totalMutable = oppMutableCount + kNatNonFrac + 1
+          const targetMutableCount = Math.max(0, cT - samePreSpecs.length)
+          const totalMutable = oppMutableCount + targetMutableCount
           const rOk = oppMutableCount / totalMutable
           pSuccess += pHit * rOk
           expRegAnnul += pHit

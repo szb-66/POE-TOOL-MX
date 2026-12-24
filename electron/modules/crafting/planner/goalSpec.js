@@ -378,6 +378,7 @@ export function normalizeGoalSpec(requestInput, dataset, optionsOrPriceMap = {})
   // Guard: NEVER collapse when multiple candidates share a groupId (specs.length > uniqueGroupIds.length),
   // e.g. 2 variants of the same groupId with targetCount=1 MUST remain an optional pool!
   if (errors.length === 0) {
+    const reportedInsufficientPoolIds = new Set()
     let collapsedAny = true
     while (collapsedAny) {
       collapsedAny = false
@@ -416,7 +417,31 @@ export function normalizeGoalSpec(requestInput, dataset, optionsOrPriceMap = {})
           }
           other.specs = kept
           other.uniqueGroupIds = [...new Set(kept.map((s) => s.groupId))]
+          if (other.optionalMinCount > other.uniqueGroupIds.length && !reportedInsufficientPoolIds.has(other.id)) {
+            reportedInsufficientPoolIds.add(other.id)
+            errors.push({
+              code: 'pool_insufficient_groups',
+              poolId: other.id,
+              message: `匹配池「${other.label}」去除与必选/满额池冲突词后的唯一词缀组仅 ${other.uniqueGroupIds.length} 组，无法满足 ${other.optionalMinCount} 条可选达标需求`
+            })
+          }
         }
+        if (errors.length > 0) break
+        for (const side of ['prefix', 'suffix']) {
+          const sidePools = compiledPools.filter((p) => p.side === side && p.optionalMinCount > 0)
+          if (sidePools.length > 1) {
+            const sumOpt = sidePools.reduce((acc, p) => acc + p.optionalMinCount, 0)
+            const unionGroups = new Set(sidePools.flatMap((p) => p.uniqueGroupIds))
+            if (unionGroups.size < sumOpt) {
+              errors.push({
+                code: 'pool_insufficient_groups',
+                side,
+                message: `${side === 'prefix' ? '前缀' : '后缀'}多个匹配池合计需要 ${sumOpt} 条可选词缀，但去除与必选/满额池冲突词后仅有 ${unionGroups.size} 个互不冲突词缀组`
+              })
+            }
+          }
+        }
+        if (errors.length > 0) break
       }
     }
   }
