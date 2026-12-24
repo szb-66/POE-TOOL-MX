@@ -1566,6 +1566,51 @@ class FaustusAutomationTests(unittest.TestCase):
         unknown_gear = self.mod.parse_item_header("Item Class: Body Armours\nRarity: Rare\nX\nUnknown Plate\n--------", aliases)
         self.assertIsNone(self.mod.resolve_item_footprint(unknown_gear, intl_catalog))
 
+    def test_viscera_header_and_footprint_resolve_for_cn_and_international_without_rarity(self):
+        cn_catalog = {
+            "schemaVersion": 1,
+            "items": {"*\x1f斗士头盔": {"width": 2, "height": 2}},
+            "categories": {"内脏": {"width": 2, "height": 2}, "viscera": {"width": 2, "height": 2}},
+        }
+        intl_catalog = {
+            "schemaVersion": 1,
+            "strictKnownItems": True,
+            "items": {
+                "*\x1fpit fighter's helm": {"width": 2, "height": 2},
+                "*\x1fprimate foot": {"width": 2, "height": 2},
+            },
+            "categories": {},
+        }
+        real_cn = (
+            "物品类别: 内脏\n斗士头盔\n--------\n头部\n--------\n物品等级: 83\n--------\n"
+            "{ 基底属性 }\n格挡时 19(10-20)% 的几率获得耐力球\n--------\n"
+            "将此物带到城镇或藏身处的柳条人处进行附着。\n--------\n出售获得通货:非绑定"
+        )
+        parsed_cn = self.mod.parse_item_header(real_cn)
+        self.assertEqual(parsed_cn, {"category": "内脏", "name": "斗士头盔", "baseName": "斗士头盔"})
+        self.assertEqual(self.mod.resolve_item_footprint(parsed_cn, cn_catalog), {"width": 2, "height": 2})
+
+        for text in (
+            "物品类别: 内脏\n高级 斗士头盔\n--------\n头部\n--------\n物品等级: 83",
+            "物品类别: 内脏\n未知新内脏\n--------\n躯干\n--------\n物品等级: 83",
+        ):
+            parsed = self.mod.parse_item_header(text)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(self.mod.resolve_item_footprint(parsed, cn_catalog), {"width": 2, "height": 2})
+
+        for text in (
+            "Item Class: Viscera\nPit Fighter's Helm\n--------\nHead\n--------\nItem Level: 83",
+            "Item Class: Viscera\nGreater Pit Fighter's Helm\n--------\nHead\n--------\nItem Level: 83",
+            "Item Class: Viscera\nLesser Primate Foot\n--------\nLower Limb\n--------\nItem Level: 83",
+        ):
+            parsed = self.mod.parse_item_header(text)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(self.mod.resolve_item_footprint(parsed, intl_catalog), {"width": 2, "height": 2})
+
+        # 缺少合法部位段的无稀有度文本必须安全拒绝
+        self.assertIsNone(self.mod.parse_item_header("物品类别: 内脏\n斗士头盔\n--------\n未知部位\n--------\n物品等级: 83"))
+        self.assertIsNone(self.mod.parse_item_header("物品类别: 戒指\n未知物品\n--------\n头部\n--------\n物品等级: 83"))
+
     def test_ctrl_left_click_uses_ctrl_l_safe_timing_and_copy_does_not_double_release(self):
         adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
         adapter.grid = {"left": 0, "top": 0, "width": 1200, "height": 1200}

@@ -4,33 +4,33 @@
   "server": "international",
   "locale": "en",
   "gameVersion": "3.30.0",
-  "dimensionSourceVersion": "3.29.3.6",
+  "dimensionSourceVersion": "3.30.0.9.2",
   "compatibilityMode": "known-items-only",
-  "generatedAt": "2026-11-13T21:05:40.514Z",
+  "generatedAt": "2026-12-24T14:53:31.940Z",
   "sources": [
     {
       "id": "repoe-version-index",
       "url": "https://repoe-fork.github.io/Traditional%20Chinese/",
-      "version": "3.29.3.6",
-      "sha256": "02a37a1f1d4af45bb49f7c634aba8712e7bd11513421ec22376b269e839f02a1"
+      "version": "3.30.0.9.2",
+      "sha256": "5bc363bd78cfd96de4ba62bd1af34a377a290e13821b91d707a6cbadfad7d62c"
     },
     {
       "id": "repoe-known-base-dimensions",
       "url": "https://repoe-fork.github.io/base_items.min.json",
-      "version": "3.29.3.6",
-      "sha256": "8cac14018abe33299eb65b5fa089008123c63b192946685d4bdccffc97068cec"
+      "version": "3.30.0.9.2",
+      "sha256": "7b3ce845052942470013b8816097f61c1ea44a569d899eb01394fc061ecbda96"
     },
     {
       "id": "international-official-identities",
       "file": "electron/modules/priceCheck/catalog.international.json",
       "version": "live",
-      "sha256": "6b0f8f59c03adefbf4ac9885087e3865dde086e22b1f6350066c9b94a28cb9bb"
+      "sha256": "dfe38607d38a498e80e8bee78ed5347e88934ed5b00f8b18372361051fbdaaac"
     }
   ],
   "audit": {
-    "itemRecords": 3358,
+    "itemRecords": 3555,
     "ambiguousNames": 8,
-    "unknownNames": 602,
+    "unknownNames": 597,
     "categoryAliases": 0
   },
   "categories": [],
@@ -156,6 +156,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Abyss Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Abyssal Axe",
       "width": 2,
       "height": 4,
@@ -234,6 +240,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Adherent's Crown",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Admiral Proclar's Pipe",
       "width": 2,
       "height": 2,
@@ -264,6 +276,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Afarud Enshrouding Crystal",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Agate Amulet",
       "width": 1,
       "height": 1,
@@ -285,6 +303,12 @@
       "name": "Al-Hezmin's Crest",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Al-Hezmin's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -354,6 +378,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Allflame Ember of the Cloister",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Allflame Ember of the Divine",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Allflame Ember of the Ethereal",
       "width": 1,
       "height": 1,
@@ -361,6 +397,12 @@
     },
     {
       "name": "Allflame Ember of the Gilded",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Allflame Ember of the Multitude",
       "width": 1,
       "height": 1,
       "source": "known-repoe-official-intersection"
@@ -549,6 +591,12 @@
       "name": "Anarchy's Price",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Ancestor's Club",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -750,6 +798,24 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Arachnid Egg Sac",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Arachnid Fangs",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Arachnid Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Arc",
       "width": 1,
       "height": 1,
@@ -757,6 +823,12 @@
     },
     {
       "name": "Arcane Cloak",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Arcane Link",
       "width": 1,
       "height": 1,
       "source": "known-repoe-official-intersection"
@@ -828,6 +900,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Aristocrat's Torso",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Armageddon Brand",
       "width": 1,
       "height": 1,
@@ -837,6 +915,12 @@
       "name": "Arming Axe",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Armoured Leg",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -867,6 +951,12 @@
       "name": "Arrow Nova Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Artificial Appendage",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -1344,6 +1434,24 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Bandit Rogue's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Bandit Warrior's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Bandit Witch's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Bane",
       "width": 1,
       "height": 1,
@@ -1359,6 +1467,12 @@
       "name": "Baran's Crest",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Baran's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -1428,6 +1542,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Bat's Wings",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Battered Foil",
       "width": 1,
       "height": 4,
@@ -1485,6 +1605,12 @@
       "name": "Battlemage's Cry",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Bear Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -1548,6 +1674,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Bestiary Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Betrayal Scarab",
       "width": 1,
       "height": 1,
@@ -1567,6 +1699,12 @@
     },
     {
       "name": "Betrayal Scarab of Unbreaking",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Betrayal Thread",
       "width": 1,
       "height": 1,
       "source": "known-repoe-official-intersection"
@@ -1647,6 +1785,18 @@
       "name": "Black Widow Talisman",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Blackened Lungs",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Blackguard's Leg",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -1752,6 +1902,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Blazing Skull",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Blessed Call Support",
       "width": 1,
       "height": 1,
@@ -1831,6 +1987,12 @@
     },
     {
       "name": "Blight Scarab of the Blightheart",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Blight Thread",
       "width": 1,
       "height": 1,
       "source": "known-repoe-official-intersection"
@@ -1944,6 +2106,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Bloodied Arm",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Bloodlines Leaguestone",
       "width": 1,
       "height": 1,
@@ -2046,6 +2214,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Boar Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Boarding Axe",
       "width": 2,
       "height": 3,
@@ -2121,6 +2295,12 @@
       "name": "Bonespire Talisman",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Bonestalker's Ribcage",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -2262,6 +2442,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Breach Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Breakrib Talisman",
       "width": 1,
       "height": 1,
@@ -2295,6 +2481,12 @@
       "name": "Broadhead Arrow Quiver",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Broken Bust",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -2379,6 +2571,12 @@
       "name": "Brutality Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Brute's Arm",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -2478,6 +2676,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Calcified Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Call to the First Ones",
       "width": 1,
       "height": 1,
@@ -2517,6 +2721,12 @@
       "name": "Capricious Spiritblade",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Captain's Leg",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -2607,6 +2817,12 @@
       "name": "Cartography Scarab of the Multitude",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Carved Haunches",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -2814,6 +3030,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Champion's Banner",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Chance to Bleed Support",
       "width": 1,
       "height": 1,
@@ -2829,6 +3051,12 @@
       "name": "Chance to Poison Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Chaos Golem's Core",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -2886,6 +3114,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Charred Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Chasing Risk",
       "width": 1,
       "height": 1,
@@ -2928,6 +3162,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Chimera's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Chimeral Eye",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Chimeral Talisman",
       "width": 1,
       "height": 1,
@@ -2947,6 +3193,12 @@
     },
     {
       "name": "Chiming Spirit Shield",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Chitinous Leg",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -3066,6 +3318,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Coagulated Essence",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Cobalt Jewel",
       "width": 1,
       "height": 1,
@@ -3075,6 +3333,12 @@
       "name": "Cobra Lash",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Cobra Tail",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -3282,6 +3546,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Conjoined Hound Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Conjurer Boots",
       "width": 2,
       "height": 2,
@@ -3339,6 +3609,18 @@
       "name": "Consecrated Path",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Constrictor's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Construct's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -3534,6 +3816,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Corrupted Carapace",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Corrupting Cry Support",
       "width": 1,
       "height": 1,
@@ -3594,6 +3882,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Coven Queen's Crown",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Coveted Possession",
       "width": 1,
       "height": 1,
@@ -3633,6 +3927,12 @@
       "name": "Cremation",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Crescent Blade",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -3780,6 +4080,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Crustacean's Claw",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Cryonic Ring",
       "width": 1,
       "height": 1,
@@ -3789,6 +4095,12 @@
       "name": "Crypt Armour",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Cryptic Astrolabe",
+      "width": 1,
+      "height": 1,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -3846,6 +4158,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Cursed Poppet",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Cursed Words",
       "width": 1,
       "height": 1,
@@ -3867,6 +4185,12 @@
       "name": "Cutthroat's Garb",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Cutthroat's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -4194,6 +4518,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Defaced Bust",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Defiance Banner",
       "width": 1,
       "height": 1,
@@ -4320,6 +4650,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Desert Queen's Crown",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Desert Sword",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Despair",
       "width": 1,
       "height": 1,
@@ -4335,6 +4677,18 @@
       "name": "Despot Axe",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Despot's Fist",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Dessicated Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -4389,6 +4743,12 @@
       "name": "Devourer Talisman",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Devourer's Antenna",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -4461,6 +4821,18 @@
       "name": "Disdain",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Diseased Wing",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Distended Stomach",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -4734,6 +5106,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Drox's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Druidic Alchemist",
       "width": 3,
       "height": 2,
@@ -4809,6 +5187,12 @@
       "name": "Earthshatter",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Eater of Worlds' Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -4902,6 +5286,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Elder's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Eldritch Blasphemy Support",
       "width": 1,
       "height": 1,
@@ -4983,6 +5373,12 @@
       "name": "Elemental Damage with Attacks Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Elemental Essence",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -5124,6 +5520,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Engorged Eye",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Engraved Greatsword",
       "width": 2,
       "height": 4,
@@ -5208,7 +5610,19 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Enshrouded Quiver",
+      "width": 2,
+      "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Enshrouded Shield",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Enslaver's Head",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -5223,6 +5637,12 @@
       "name": "Enthalpic Ring",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Eradicator's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -5293,6 +5713,12 @@
     },
     {
       "name": "Essence of Insanity",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Essence of Trickery",
       "width": 1,
       "height": 1,
       "source": "known-repoe-official-intersection"
@@ -5550,6 +5976,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Expedition Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Expert Retaliation Support",
       "width": 1,
       "height": 1,
@@ -5772,6 +6204,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Feral Astrolabe",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Feral Incubator",
       "width": 1,
       "height": 1,
@@ -5976,6 +6414,24 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Flaming Furnace",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Flaming Goat Hoof",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Flaming Ribbon",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Flammability",
       "width": 1,
       "height": 1,
@@ -6018,6 +6474,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Flayed Arm",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Flayed Visage",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Flaying Knife",
       "width": 1,
       "height": 3,
@@ -6039,6 +6507,12 @@
       "name": "Flesh Offering",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Flesh-fused Lantern",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -6390,6 +6864,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Frayed Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Freezing Pulse",
       "width": 1,
       "height": 1,
@@ -6630,6 +7110,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Galvanic Tentacle",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Gargantuan Claws",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Gargantuan Talisman",
       "width": 1,
       "height": 1,
@@ -6639,6 +7131,12 @@
       "name": "Gavel",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Gelid Fangs",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -6672,6 +7170,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Gemling Torso",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Gemstone Sword",
       "width": 1,
       "height": 3,
@@ -6687,6 +7191,12 @@
       "name": "General's Cry",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "General's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -6723,6 +7233,12 @@
       "name": "Ghostflame Blade",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Ghostly Claw",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -6918,6 +7434,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Gladiator's Heart",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Gladius",
       "width": 2,
       "height": 3,
@@ -7008,6 +7530,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Goatman's Horn",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Gold",
       "width": 1,
       "height": 1,
@@ -7029,6 +7557,12 @@
       "name": "Gold Ring",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Golden Ankh",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -7171,6 +7705,12 @@
     },
     {
       "name": "Golden Xoplotli Idol",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Golemic Stone",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -7530,6 +8070,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Hag's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Hag's Stomach",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Half-remembered Goliath",
       "width": 3,
       "height": 2,
@@ -7539,6 +8091,12 @@
       "name": "Hallow Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Hallowed Descry",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -7806,6 +8364,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Heretical Tome",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Heterochromia",
       "width": 1,
       "height": 1,
@@ -7899,6 +8463,12 @@
       "name": "Hollow Fossil",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Hollowed Skull",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -8220,6 +8790,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Hydra's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Hydrascale Boots",
       "width": 2,
       "height": 2,
@@ -8317,6 +8893,12 @@
     },
     {
       "name": "Immolate Support",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Immortal Astrolabe",
       "width": 1,
       "height": 1,
       "source": "known-repoe-official-intersection"
@@ -8652,6 +9234,24 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Incarnation of Dread's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Incarnation of Fear's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Incarnation of Neglect's Cube",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Incense of Keth",
       "width": 2,
       "height": 2,
@@ -8706,6 +9306,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Incursion Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Indigo Oil",
       "width": 1,
       "height": 1,
@@ -8715,6 +9321,12 @@
       "name": "Infantry Brigandine",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Infected Leg",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -8751,6 +9363,12 @@
       "name": "Infernal Sword",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Infested Torso",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -8817,6 +9435,18 @@
       "name": "Innervate Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Inquisitor's Claw",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Inquisitor's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -9156,6 +9786,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Justicar's Helm",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Justified Ambition",
       "width": 1,
       "height": 1,
@@ -9279,6 +9915,12 @@
       "name": "Kinetic Wand",
       "width": 1,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "King Crab's Claw",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -9534,6 +10176,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Legion Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Less Duration Support",
       "width": 1,
       "height": 1,
@@ -9726,9 +10374,21 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Lion's Claws",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Lithe Blade",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Lithic Haunches",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -9915,6 +10575,12 @@
       "name": "Luminous Trove",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Lunar Bow",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -10110,6 +10776,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Mariner's Tricorne",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Mark On Hit Support",
       "width": 1,
       "height": 1,
@@ -10176,9 +10848,21 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Maven's Chisel of Threads",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Maven's Invitation: The Atlas",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Maven's Orrery",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -10374,6 +11058,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Minotaur's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Mirage Archer Support",
       "width": 1,
       "height": 1,
@@ -10431,6 +11121,12 @@
       "name": "Mitts",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Molten Core",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -10632,6 +11328,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Mycelium Core",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Mysterious Incubator",
       "width": 1,
       "height": 1,
@@ -10683,6 +11385,12 @@
       "name": "Necromancer Silks",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Necromancer's Mask",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -10740,6 +11448,36 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Nightmarish Book of Depravity",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Nightmarish Core of the Unbreakable",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Nightmarish Head of Uhtred",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Nightmarish Wings of Catarina",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Nightmarish Wings of Lycia",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Nightweave Robe",
       "width": 2,
       "height": 3,
@@ -10777,6 +11515,12 @@
     },
     {
       "name": "Noble Tricorne",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Noble's Head",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -11160,6 +11904,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Originator's Exalted Orb",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Ornate Incubator",
       "width": 1,
       "height": 1,
@@ -11196,9 +11946,27 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Ornate Torso",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Oscillating Sceptre",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Osseous Scythe",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Osseous Talon",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -11247,6 +12015,12 @@
       "name": "Overloaded Intensity Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Overseer's Whip",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -11682,6 +12456,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Phoenix's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Physical to Lightning Support",
       "width": 1,
       "height": 1,
@@ -11721,6 +12501,12 @@
       "name": "Pinpoint Support",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Pit Fighter's Helm",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -11796,9 +12582,27 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Poacher's Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Poacher's Mark",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Pocked Arm",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Pocked Leg",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -12138,6 +12942,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Primate Foot",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Prime Alchemical Resonator",
       "width": 2,
       "height": 2,
@@ -12177,6 +12987,12 @@
       "name": "Primitive Staff",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Primordial Exalted Orb",
+      "width": 1,
+      "height": 1,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -12288,6 +13104,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Prosthetic Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Protective Link",
       "width": 1,
       "height": 1,
@@ -12321,6 +13143,12 @@
       "name": "Punishment",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Purifier's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -12481,6 +13309,12 @@
     },
     {
       "name": "Raven Mask",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Ravenous Skull",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -12708,6 +13542,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Resplendent Sceptre",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Retch Talisman",
       "width": 1,
       "height": 1,
@@ -12810,6 +13650,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Ritual Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Ritual Vessel",
       "width": 1,
       "height": 1,
@@ -12882,6 +13728,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Royal Astrolabe",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Royal Axe",
       "width": 2,
       "height": 3,
@@ -12921,6 +13773,12 @@
       "name": "Royal Staff",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Royal Visage",
+      "width": 1,
+      "height": 1,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -13740,6 +14598,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Scarecrow's Pitchfork",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Scarlet Raiment",
       "width": 2,
       "height": 3,
@@ -13764,9 +14628,27 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Scholar's Arm",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Scholar's Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Scholar's Robe",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Scorched Arm",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -13788,6 +14670,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Scorpion Stinger",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Scorpion Talisman",
       "width": 1,
       "height": 1,
@@ -13797,6 +14685,12 @@
       "name": "Scourge Arrow",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Scout's Bow",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -13956,6 +14850,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Sea Witch's Tentacle",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Seaglass Amulet",
       "width": 1,
       "height": 1,
@@ -13983,6 +14883,12 @@
       "name": "Searing Bond",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Searing Exarch's Descry",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -14076,6 +14982,24 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Severed Rhoa Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Severed Scythe-hand",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Severed Stinger",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Shabby Jerkin",
       "width": 2,
       "height": 3,
@@ -14145,6 +15069,12 @@
       "name": "Shaper's Exalted Orb",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Shaper's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -14568,13 +15498,55 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Siren's Tentacle",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Sirus' Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Skean",
       "width": 1,
       "height": 3,
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Skeletal Archer's Arm",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Skeletal Beast Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Skeletal Tail",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Skeletal Warrior's Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Skeleton Keyring",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Skeleton Wheel",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -14676,6 +15648,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Smouldering Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Smuggler's Hand",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Snipe",
       "width": 1,
       "height": 1,
@@ -14703,6 +15687,12 @@
       "name": "Solar Maul",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Solar Shield",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -14742,6 +15732,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Soldier's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Somatic Shell",
       "width": 1,
       "height": 1,
@@ -14775,6 +15771,30 @@
       "name": "Sorrow Mask",
       "width": 2,
       "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Soul Core of Finesse",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Soul Core of Instability",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Soul Core of Intellect",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Soul Core of Might",
+      "width": 1,
+      "height": 1,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -14823,6 +15843,12 @@
       "name": "Spectral Helix",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Spectral Hood",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -14892,6 +15918,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Spider Queen's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Spidersilk Robe",
       "width": 2,
       "height": 3,
@@ -14905,6 +15937,12 @@
     },
     {
       "name": "Spiked Bundle",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Spiked Carapace",
       "width": 2,
       "height": 2,
       "source": "known-repoe-official-intersection"
@@ -14937,6 +15975,12 @@
       "name": "Spine Bow",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Spined Claws",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -15084,6 +16128,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Stag Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Stag Sceptre",
       "width": 2,
       "height": 3,
@@ -15105,6 +16155,12 @@
       "name": "Static Strike",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Statue Leg",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -15474,6 +16530,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Sun-bleached Breastplate",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Sunder",
       "width": 1,
       "height": 1,
@@ -15525,6 +16587,12 @@
       "name": "Sword of the Inverse Relic",
       "width": 2,
       "height": 4,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Swordmaster's Blade",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -16092,9 +17160,21 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Templar Banner",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Templar Enshrouding Crystal",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Templar Skull",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -16128,6 +17208,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Terrifying Maw",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Terror Claw",
       "width": 2,
       "height": 2,
@@ -16143,6 +17229,12 @@
       "name": "Thaumaturge's Delirium Orb",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Thaumaturge's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -17790,6 +18882,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Threaded Delirium Orb",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Three Faces in the Dark",
       "width": 1,
       "height": 1,
@@ -18138,6 +19236,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Totemic Visage",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Toxic Rain",
       "width": 1,
       "height": 1,
@@ -18450,6 +19554,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Ultimatum Thread",
+      "width": 1,
+      "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Unbound Ailments Support",
       "width": 1,
       "height": 1,
@@ -18594,6 +19704,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Ursine Flesh",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Ursine Pelt",
       "width": 2,
       "height": 2,
@@ -18627,6 +19743,12 @@
       "name": "Vaal Animate Weapon",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Vaal Appendage",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -19134,6 +20256,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Venarius' Scripture",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Vendigo Claws",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Vengeful Contract",
       "width": 1,
       "height": 1,
@@ -19161,6 +20295,12 @@
       "name": "Veritania's Crest",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Veritania's Head",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -19368,6 +20508,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Voidbearer's Leg",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Voidborn Reliquary Key",
       "width": 1,
       "height": 1,
@@ -19422,6 +20568,18 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Voltaic Apparatus",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Voltaic Skull",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Voltaxic Burst",
       "width": 1,
       "height": 1,
@@ -19449,6 +20607,12 @@
       "name": "Vulture Talisman",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Vulture's Gut",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -19599,6 +20763,12 @@
       "name": "Warbands Leaguestone",
       "width": 1,
       "height": 1,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Warden's Arm",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {
@@ -19962,6 +21132,12 @@
       "source": "known-repoe-official-intersection"
     },
     {
+      "name": "Witch's Head",
+      "width": 2,
+      "height": 2,
+      "source": "known-repoe-official-intersection"
+    },
+    {
       "name": "Wither",
       "width": 1,
       "height": 1,
@@ -20019,6 +21195,12 @@
       "name": "Wraith Axe",
       "width": 2,
       "height": 3,
+      "source": "known-repoe-official-intersection"
+    },
+    {
+      "name": "Wraith Claws",
+      "width": 2,
+      "height": 2,
       "source": "known-repoe-official-intersection"
     },
     {

@@ -56,6 +56,7 @@ import _m10_assert from 'node:assert/strict'
 import { readFileSync as _m10_readFileSync } from 'node:fs'
 import _m10_test from 'node:test'
 import { ITEM_FOOTPRINT_SCHEMA_VERSION as _m10_ITEM_FOOTPRINT_SCHEMA_VERSION, ItemFootprintRegistry as _m10_ItemFootprintRegistry, createFootprintKey as _m10_createFootprintKey, loadBundledFootprintCatalog as _m10_loadBundledFootprintCatalog, normalizeFootprintText as _m10_normalizeFootprintText } from '../electron/modules/items/footprintRegistry.js'
+import { parseItemInfo as _m10_parseItemInfo } from '../electron/modules/item/parser.js'
 import { normalizeStashItem as _m10_normalizeStashItem } from '../electron/modules/chaosRecipe/normalizer.js'
 import _m12_test from 'node:test'
 import _m12_assert from 'node:assert/strict'
@@ -898,6 +899,57 @@ test('生成器优先关联做装 ID，补充官方交集并剔除歧义尺寸',
   assert.equal(aliases.includes('长杖'), true)
 })
 
+test('生成器为统一 2x2 的内脏类补充国服别名与官方目录条目，存在混杂尺寸时不盲填', () => {
+  const baseFixture = fixture({
+    gameVersion: '3.30.0',
+    repoeVersion: '3.30.0.9.2',
+    craftingDataset: {
+      manifest: { patch: '3.30.0' },
+      bases: [
+        { sourceId: 'Crude_Bow', itemClass: 'Bow', name: '粗制弓' },
+        { sourceId: 'Long_Bow', itemClass: 'Bow', name: '长弓' },
+        { sourceId: 'Maelstr%C3%B6m_Staff', itemClass: 'Staff', name: '朽木之干' }
+      ]
+    },
+    repoeBaseItems: {
+      ...fixture().repoeBaseItems,
+      'Metadata/Items/Viscera/VisceraBringerofBlood': base("Pit Fighter's Helm", 'Viscera', 2, 2),
+      'Metadata/Items/Viscera/VisceraAidan': base('Primate Foot', 'Viscera', 2, 2)
+    },
+    localizedBaseItems: {
+      ...fixture().localizedBaseItems,
+      'Metadata/Items/Viscera/VisceraBringerofBlood': base('角鬥士之盔', 'Viscera', 2, 2),
+      'Metadata/Items/Viscera/VisceraAidan': base('靈長類足部', 'Viscera', 2, 2)
+    },
+    localizedItemClasses: {
+      ...fixture().localizedItemClasses,
+      Viscera: { name: '臟器', category: '臟器', category_id: 'Viscera' }
+    },
+    officialItemsPayload: {
+      result: [
+        ...fixture().officialItemsPayload.result,
+        { id: 'viscera', label: '脏器', entries: [{ type: '斗士头盔' }, { type: '猿猴之足' }] }
+      ]
+    },
+    toSimplified: (value) => fixture().toSimplified(value).replaceAll('臟', '脏')
+  })
+  const catalog = buildItemFootprintCatalog(baseFixture)
+  assert.ok(catalog.items.some((entry) => entry.name === '斗士头盔' && entry.width === 2 && entry.height === 2))
+  assert.ok(catalog.items.some((entry) => entry.name === '猿猴之足' && entry.width === 2 && entry.height === 2))
+  const visceraCat = catalog.categories.find((entry) => entry.aliases.includes('内脏'))
+  assert.deepEqual(visceraCat, { aliases: ['内脏', '脏器', '臟器', 'Viscera'], width: 2, height: 2 })
+
+  const mixed = buildItemFootprintCatalog({
+    ...baseFixture,
+    repoeBaseItems: {
+      ...baseFixture.repoeBaseItems,
+      'Metadata/Items/Viscera/VisceraAidan': base('Primate Foot', 'Viscera', 1, 2)
+    }
+  })
+  assert.equal(mixed.categories.some((entry) => entry.aliases.includes('内脏')), false)
+  assert.equal(mixed.items.some((entry) => entry.name === '斗士头盔'), false)
+})
+
 test('生成器拒绝版本错配、做装缺项和最终目录重复身份', () => {
   assert.throws(() => buildItemFootprintCatalog(fixture({ repoeVersion: '3.28.0.16' })), /RePoE 与目标游戏版本不一致/)
   assert.throws(() => buildItemFootprintCatalog(fixture({ expectedCraftingBases: 4 })), /做装基底数量异常/)
@@ -1221,14 +1273,20 @@ test('本服 API 实际尺寸优先于兼容旧尺寸，两次API冲突仍安全
 })
 
 test('按服初始化替换共享目录且错误版本不回退国服', t => {
-  t.after(() => configureItemFootprintRegistry({ serverId: 'cn', gameVersion: '3.29' }))
+  t.after(() => configureItemFootprintRegistry({ serverId: 'cn', gameVersion: '3.30.0' }))
   const international = loadServerFootprintCatalog({ serverId: 'international', gameVersion: '3.30.0' })
   assert.equal(international.gameVersion, '3.30.0')
-  assert.equal(international.dimensionSourceVersion, '3.29.3.6')
-  assert.ok(international.items.length > 3000)
+  assert.equal(international.dimensionSourceVersion, '3.30.0.9.2')
+  assert.ok(international.items.length > 3500)
   configureItemFootprintRegistry({ serverId: 'international', gameVersion: '3.30.0' })
   assert.equal(_m8_itemFootprintRegistry.snapshot().strictKnownItems, true)
   assert.deepEqual(_m8_itemFootprintRegistry.resolve('', 'Astral Plate'), { width: 2, height: 3, source: 'bundled' })
+  assert.deepEqual(_m8_itemFootprintRegistry.resolve('Viscera', "Pit Fighter's Helm"), { width: 2, height: 2, source: 'bundled' })
+  assert.deepEqual(_m8_itemFootprintRegistry.resolve('内脏', "Greater Pit Fighter's Helm"), { width: 2, height: 2, source: 'bundled' })
+  assert.deepEqual(_m8_itemFootprintRegistry.resolve('Viscera', 'Molten Core'), { width: 2, height: 2, source: 'bundled' })
+  assert.deepEqual(_m8_itemFootprintRegistry.resolve('Viscera', 'Scorched Arm'), { width: 2, height: 2, source: 'bundled' })
+  assert.deepEqual(_m8_itemFootprintRegistry.resolve('Viscera', 'Lesser Primate Foot'), { width: 2, height: 2, source: 'bundled' })
+  assert.equal(_m8_itemFootprintRegistry.resolve('Viscera', 'Unknown Viscera Base'), null)
   assert.equal(_m8_itemFootprintRegistry.resolve('', '星芒战铠'), null)
   configureItemFootprintRegistry({ serverId: 'international', gameVersion: '3.31.0' })
   assert.equal(_m8_itemFootprintRegistry.resolve('', 'Astral Plate'), null)
@@ -1472,7 +1530,7 @@ test('无类别身份冲突不会清空无关类别兜底', () => {
 test('内置目录有效且缺失或版本错误时安全回退为空目录', () => {
   const bundled = loadBundledFootprintCatalog()
   assert.equal(bundled.schemaVersion, ITEM_FOOTPRINT_SCHEMA_VERSION)
-  assert.equal(bundled.gameVersion, '3.29')
+  assert.equal(bundled.gameVersion, '3.30.0')
   assert.ok(bundled.audit.craftingResolved > 0)
   assert.ok(bundled.categories.length > 0)
   assert.ok(bundled.items.length > 0)
@@ -1512,6 +1570,50 @@ test('内置目录精确区分混合尺寸基底且只保留安全类别兜底',
   assert.deepEqual(snapshot.categories[normalizeFootprintText('技能宝石')], {
     key: normalizeFootprintText('技能宝石'), width: 1, height: 1, source: 'bundled'
   })
+  for (const alias of ['内脏', '脏器', '臟器', 'Viscera']) {
+    assert.deepEqual(snapshot.categories[normalizeFootprintText(alias)], {
+      key: normalizeFootprintText(alias), width: 2, height: 2, source: 'bundled'
+    })
+  }
+  assertItem('斗士头盔', 2, 2)
+  assertItem('恐喙鸟头颅', 2, 2)
+  assertItem('猿猴之足', 2, 2)
+  assertItem('染血之臂', 2, 2)
+})
+
+test('国服与国际服真实内脏剪贴板样本均解析为 2x2 占位并覆盖全部四个部位及等阶前缀', () => {
+  const cnRegistry = new ItemFootprintRegistry(loadBundledFootprintCatalog())
+  const intlRegistry = new ItemFootprintRegistry(_m8_loadServerFootprintCatalog({ serverId: 'international', gameVersion: '3.30.0' }))
+  const realCnHelm = [
+    '物品类别: 内脏',
+    '斗士头盔',
+    '--------',
+    '头部',
+    '--------',
+    '物品等级: 83',
+    '--------',
+    '{ 基底属性 }',
+    '格挡时 19(10-20)% 的几率获得耐力球',
+    '--------',
+    '将此物带到城镇或藏身处的柳条人处进行附着。',
+    '--------',
+    '出售获得通货:非绑定'
+  ].join('\n')
+  const parsedCn = _m10_parseItemInfo(realCnHelm)
+  assert.equal(parsedCn.category, '内脏')
+  assert.equal(parsedCn.name, '斗士头盔')
+  assert.deepEqual(cnRegistry.resolve(parsedCn.category, parsedCn.baseName || parsedCn.name), { width: 2, height: 2, source: 'bundled' })
+
+  for (const [name, slot] of [['斗士头盔', '头部'], ['熔岩之核', '躯干'], ['染血之臂', '上肢'], ['猿猴之足', '下肢'], ['高级 斗士头盔', '头部'], ['次级 猿猴之足', '下肢'], ['未来新增内脏', '躯干']]) {
+    const parsed = _m10_parseItemInfo(`物品类别: 内脏\n${name}\n--------\n${slot}\n--------\n物品等级: 83\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。`)
+    assert.deepEqual(cnRegistry.resolve(parsed.category, parsed.baseName || parsed.name), { width: 2, height: 2, source: 'bundled' }, name)
+  }
+
+  for (const [name, slot] of [["Pit Fighter's Helm", 'Head'], ['Molten Core', 'Torso'], ['Scorched Arm', 'Upper Limb'], ['Primate Foot', 'Lower Limb'], ["Greater Pit Fighter's Helm", 'Head'], ['Lesser Primate Foot', 'Lower Limb']]) {
+    const parsed = _m10_parseItemInfo(`Item Class: Viscera\n${name}\n--------\n${slot}\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.`)
+    assert.equal(parsed.category, '内脏')
+    assert.deepEqual(intlRegistry.resolve(parsed.category, parsed.baseName || parsed.name), { width: 2, height: 2, source: 'bundled' }, name)
+  }
 })
 
 test('仓库归一化登记真实宽高且保留原有字段', () => {

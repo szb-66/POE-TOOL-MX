@@ -1,11 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
+import { DEFAULT_VISCERA_NAME_TEMPLATES, splitVisceraName } from '../localization/viscera.js'
 
 export const ITEM_FOOTPRINT_SCHEMA_VERSION = 1
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const bundledCatalogPath = path.resolve(moduleDir, '../../assets/item-footprints.json')
+const VISCERA_CATEGORY_KEYS = new Set(['viscera', '内脏', '脏器', '臟器'])
+const FOOTPRINT_VISCERA_TEMPLATES = Object.freeze(DEFAULT_VISCERA_NAME_TEMPLATES.map((template) => ({
+  ...template,
+  tw: template.grade === 'greater' ? '高階 {0}' : '低階 {0}'
+})))
 
 export function normalizeFootprintText(value) {
   return String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('zh-CN')
@@ -25,7 +31,7 @@ function validFootprint(width, height) {
     : null
 }
 
-export function loadBundledFootprintCatalog(catalogPath = bundledCatalogPath, gameVersion = SEASON_BASELINE.patch) {
+export function loadBundledFootprintCatalog(catalogPath = bundledCatalogPath, gameVersion = CRAFTING_SEASON_BASELINE.patch) {
   try {
     const parsed = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
     if (parsed?.schemaVersion !== ITEM_FOOTPRINT_SCHEMA_VERSION ||
@@ -139,14 +145,29 @@ export class ItemFootprintRegistry {
     const normalizedName = normalizeFootprintText(name)
     if (!normalizedName) return null
     const normalizedCategory = normalizeFootprintText(category)
-    const keys = [
-      createFootprintKey(normalizedCategory, normalizedName),
-      createFootprintKey('', normalizedName)
-    ].filter(Boolean)
-    for (const key of keys) {
-      if (this.conflicts.has(key)) return null
-      const item = this.items.get(key)
-      if (item) return { width: item.width, height: item.height, source: item.source }
+    const lookupItem = (candidateName) => {
+      const keys = [
+        createFootprintKey(normalizedCategory, candidateName),
+        createFootprintKey('', candidateName)
+      ].filter(Boolean)
+      for (const key of keys) {
+        if (this.conflicts.has(key)) return { conflict: true }
+        const item = this.items.get(key)
+        if (item) return { footprint: { width: item.width, height: item.height, source: item.source } }
+      }
+      return null
+    }
+    const direct = lookupItem(normalizedName)
+    if (direct?.conflict) return null
+    if (direct?.footprint) return direct.footprint
+    if (!normalizedCategory || VISCERA_CATEGORY_KEYS.has(normalizedCategory)) {
+      const graded = splitVisceraName(name, FOOTPRINT_VISCERA_TEMPLATES, ['en', 'cn', 'tw'])
+      const gradedBase = normalizeFootprintText(graded?.baseName)
+      if (gradedBase && gradedBase !== normalizedName) {
+        const gradedMatch = lookupItem(gradedBase)
+        if (gradedMatch?.conflict) return null
+        if (gradedMatch?.footprint) return gradedMatch.footprint
+      }
     }
     const categoryEntry = this.categories.get(normalizedCategory)
     return categoryEntry
@@ -164,7 +185,7 @@ export class ItemFootprintRegistry {
   }
 }
 
-export function loadServerFootprintCatalog({ serverId = 'cn', gameVersion = serverId === 'international' ? '3.30.0' : SEASON_BASELINE.patch } = {}) {
+export function loadServerFootprintCatalog({ serverId = 'cn', gameVersion = CRAFTING_SEASON_BASELINE.patch } = {}) {
   if (!['cn', 'international'].includes(serverId)) throw new Error('无效的占位目录服务器')
   if (serverId === 'cn') return loadBundledFootprintCatalog(bundledCatalogPath, gameVersion)
   const file = path.resolve(moduleDir, '../../assets/item-footprints.international.json')

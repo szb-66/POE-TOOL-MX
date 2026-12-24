@@ -738,6 +738,23 @@ def valid_footprint(value):
     return {"width": width, "height": height} if 1 <= width <= 12 and 1 <= height <= 12 else None
 
 
+VISCERA_FOOTPRINT_CATEGORIES = frozenset({"viscera", "内脏", "脏器", "臟器"})
+VISCERA_GRADE_PREFIXES = ("Greater ", "Lesser ", "高级 ", "次级 ", "高階 ", "低階 ")
+
+
+def strip_viscera_grade_prefix(value):
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        return ""
+    lowered = text.casefold()
+    for prefix in VISCERA_GRADE_PREFIXES:
+        if lowered.startswith(prefix.casefold()):
+            stripped = text[len(prefix):].strip()
+            if stripped:
+                return stripped
+    return ""
+
+
 def resolve_item_footprint(item, catalog):
     if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
         return None
@@ -746,13 +763,19 @@ def resolve_item_footprint(item, catalog):
     if not isinstance(items, dict) or not isinstance(categories, dict):
         return None
     category = item.get("category", "")
+    normalized_category = normalize_footprint_text(category)
     names = [item.get("baseName", ""), item.get("name", ""), resolve_catalog_base_type(item, catalog)]
+    if not normalized_category or normalized_category in VISCERA_FOOTPRINT_CATEGORIES:
+        for raw_name in (item.get("baseName", ""), item.get("name", "")):
+            stripped = strip_viscera_grade_prefix(raw_name)
+            if stripped:
+                names.append(stripped)
     for name in names:
         for key in (footprint_key(category, name), footprint_key("", name)):
             footprint = valid_footprint(items.get(key))
             if footprint:
                 return footprint
-    return valid_footprint(categories.get(normalize_footprint_text(category)))
+    return valid_footprint(categories.get(normalized_category))
 
 
 def resolve_catalog_base_type(item, catalog):

@@ -3,13 +3,19 @@ import { readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import OpenCC from 'opencc-js'
-import { SEASON_BASELINE } from '../shared/seasonBaseline.js'
+import { CRAFTING_SEASON_BASELINE } from '../shared/seasonBaseline.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(dirname, '..')
 const outputFile = path.join(projectRoot, 'electron', 'assets', 'item-footprints.json')
 const craftingFile = path.join(projectRoot, 'electron', 'assets', 'crafting-data', 'dataset.json')
-const EXPECTED_CRAFTING_BASES = 995
+const EXPECTED_CRAFTING_BASES = 996
+const EXTRA_SAFE_CLASS_ALIASES = Object.freeze({
+  Viscera: Object.freeze(['内脏', '臟器'])
+})
+const UNIFORM_OFFICIAL_GROUP_CLASSES = Object.freeze({
+  viscera: 'Viscera'
+})
 const REPOE_ROOT = 'https://repoe-fork.github.io'
 const SOURCES = Object.freeze({
   repoeIndex: `${REPOE_ROOT}/Traditional%20Chinese/`,
@@ -74,7 +80,7 @@ export function parseRepoeVersion(html) {
 }
 
 export function validateItemFootprintCatalog(catalog, expectedCraftingBases = EXPECTED_CRAFTING_BASES) {
-  if (catalog?.schemaVersion !== 1 || catalog?.game !== 'poe1' || !/^\d+\.\d+$/.test(catalog?.gameVersion || '')) {
+  if (catalog?.schemaVersion !== 1 || catalog?.game !== 'poe1' || !/^\d+\.\d+(?:\.\d+)?$/.test(catalog?.gameVersion || '')) {
     throw new Error('物品占位目录版本元数据无效')
   }
   if (!Number.isFinite(Date.parse(catalog.generatedAt)) || !Array.isArray(catalog.sources) || !catalog.sources.length) {
@@ -149,12 +155,34 @@ export function buildItemFootprintCatalog({
   }
 
   const names = officialNames(officialItemsPayload)
+  const classDimensions = new Map()
+  for (const record of Object.values(repoeBaseItems)) {
+    if (record?.release_state === 'unreleased') continue
+    const footprint = validDimension(record)
+    const itemClass = compact(record?.item_class)
+    if (!footprint || !itemClass) continue
+    const values = classDimensions.get(itemClass) || new Map()
+    values.set(dimensionKey(footprint), footprint)
+    classDimensions.set(itemClass, values)
+  }
+
   const localizedByName = new Map()
   for (const [sourceId, record] of Object.entries(localizedBaseItems)) {
     const footprint = validDimension(record)
     const name = compact(toSimplified(record?.name || ''))
     if (!footprint || !name || !names.has(name)) continue
     addCandidate(localizedByName, name, { sourceId, ...footprint, source: 'repoe-cn-official' })
+  }
+  for (const group of officialItemsPayload?.result || []) {
+    const mappedClass = UNIFORM_OFFICIAL_GROUP_CLASSES[compact(group?.id).toLowerCase()]
+    const dimensions = mappedClass ? classDimensions.get(mappedClass) : null
+    if (!dimensions || dimensions.size !== 1) continue
+    const uniformFootprint = dimensions.values().next().value
+    for (const entry of group?.entries || []) {
+      const name = compact(entry?.type || entry?.name)
+      if (!name) continue
+      addCandidate(localizedByName, name, { sourceId: `official:${group.id}`, ...uniformFootprint, source: 'repoe-cn-official' })
+    }
   }
 
   let officialMatched = 0
@@ -181,22 +209,16 @@ export function buildItemFootprintCatalog({
   }
   items.sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
 
-  const classDimensions = new Map()
-  for (const record of Object.values(repoeBaseItems)) {
-    if (record?.release_state === 'unreleased') continue
-    const footprint = validDimension(record)
-    const itemClass = compact(record?.item_class)
-    if (!footprint || !itemClass) continue
-    const values = classDimensions.get(itemClass) || new Map()
-    values.set(dimensionKey(footprint), footprint)
-    classDimensions.set(itemClass, values)
+  const rawAliasesForClass = (itemClass) => {
+    const localized = localizedItemClasses[itemClass] || {}
+    const simplifiedAliases = [itemClass, humanizeItemClass(itemClass), localized.name, localized.category, localized.category_id]
+      .map((value) => compact(toSimplified(value || '')))
+    const exactExtras = (EXTRA_SAFE_CLASS_ALIASES[itemClass] || []).map(compact)
+    return [...new Set([...simplifiedAliases, ...exactExtras].filter(Boolean))]
   }
   const aliasDimensions = new Map()
   for (const [itemClass, dimensions] of classDimensions) {
-    const localized = localizedItemClasses[itemClass] || {}
-    const aliases = [itemClass, humanizeItemClass(itemClass), localized.name, localized.category, localized.category_id]
-      .map((value) => compact(toSimplified(value || ''))).filter(Boolean)
-    for (const alias of aliases) {
+    for (const alias of rawAliasesForClass(itemClass)) {
       const values = aliasDimensions.get(alias) || new Map()
       for (const [key, footprint] of dimensions) values.set(key, footprint)
       aliasDimensions.set(alias, values)
@@ -205,9 +227,7 @@ export function buildItemFootprintCatalog({
   const safeClasses = []
   for (const [itemClass, dimensions] of classDimensions) {
     if (dimensions.size !== 1) continue
-    const localized = localizedItemClasses[itemClass] || {}
-    const aliases = [itemClass, humanizeItemClass(itemClass), localized.name, localized.category, localized.category_id]
-      .map((value) => compact(toSimplified(value || '')))
+    const aliases = rawAliasesForClass(itemClass)
       .filter((alias) => alias && aliasDimensions.get(alias)?.size === 1)
     if (aliases.length) safeClasses.push({ aliases: [...new Set(aliases)], ...dimensions.values().next().value })
   }
@@ -277,8 +297,8 @@ function sourceRecord(id, url, buffer, version = '') {
 export async function generateItemFootprints(args = process.argv.slice(2)) {
   const versionIndex = args.indexOf('--game-version')
   const gameVersion = versionIndex >= 0 ? args[versionIndex + 1] : ''
-  if (!/^\d+\.\d+$/.test(gameVersion || '')) throw new Error('必须使用 --game-version <主版本.次版本>，例如 3.29')
-  if (gameVersion !== SEASON_BASELINE.patch) throw new Error(`当前项目基线为 ${SEASON_BASELINE.patch}，拒绝生成 ${gameVersion} 目录`)
+  if (!/^\d+\.\d+(?:\.\d+)?$/.test(gameVersion || '')) throw new Error('必须使用 --game-version <主版本.次版本[.修订]>，例如 3.30.0')
+  if (gameVersion !== CRAFTING_SEASON_BASELINE.patch) throw new Error(`当前项目基线为 ${CRAFTING_SEASON_BASELINE.patch}，拒绝生成 ${gameVersion} 目录`)
 
   const craftingBuffer = await readFile(craftingFile)
   const [indexBuffer, repoBuffer, localizedBuffer, classesBuffer, officialBuffer] = await Promise.all([

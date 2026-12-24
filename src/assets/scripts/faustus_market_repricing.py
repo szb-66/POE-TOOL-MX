@@ -325,6 +325,24 @@ def identify_copied_item(copied_text):
     return {"itemName": best_effort_item_name(normalized)}
 
 
+VISCERA_CATEGORY_KEYS = frozenset({"viscera", "内脏", "脏器", "臟器"})
+VISCERA_SLOT_LINES = frozenset({"Head", "Torso", "Upper Limb", "Lower Limb", "头部", "頭", "躯干", "軀幹", "上肢", "下肢"})
+VISCERA_GRADE_PREFIXES = ("Greater ", "Lesser ", "高级 ", "次级 ", "高階 ", "低階 ")
+
+
+def strip_viscera_grade_prefix(name):
+    text = " ".join(str(name or "").split()).strip()
+    if not text:
+        return ""
+    lowered = text.casefold()
+    for prefix in VISCERA_GRADE_PREFIXES:
+        if lowered.startswith(prefix.casefold()):
+            stripped = text[len(prefix):].strip()
+            if stripped:
+                return stripped
+    return ""
+
+
 def parse_item_header(copied_text, aliases=None, decoration_rules=None):
     lines = [line.strip() for line in str(copied_text or "").splitlines() if line.strip()]
     lines = [unicodedata.normalize("NFKC", line) for line in lines]
@@ -332,16 +350,35 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
                            if re.match(r"^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*:", line)), -1)
     rarity_index = next((index for index, line in enumerate(lines)
                          if re.match(r"^(?:稀\s*有\s*度|Rarity)\s*:", line)), -1)
-    if category_index < 0 or rarity_index < 0:
+    if category_index < 0:
         return None
     category = lines[category_index].split(":", 1)[1].strip()
-    rarity_value = lines[rarity_index].split(":", 1)[1].strip()
-    is_currency_item = (
-        rarity_value.casefold() in ("通货", "通貨", "currency")
-        or category.casefold() in ("可堆叠通货", "可堆疊通貨", "stackable currency")
-    )
+    is_viscera_item = rarity_index < 0 and normalize_footprint_text(category) in VISCERA_CATEGORY_KEYS
+    if rarity_index < 0 and not is_viscera_item:
+        return None
+    if is_viscera_item:
+        separator_index = next(
+            (index for index in range(category_index + 1, len(lines)) if re.fullmatch(r"-{3,}", lines[index])),
+            -1,
+        )
+        if (
+            separator_index < category_index + 2
+            or separator_index + 2 >= len(lines)
+            or lines[separator_index + 1] not in VISCERA_SLOT_LINES
+            or not re.fullmatch(r"-{3,}", lines[separator_index + 2])
+        ):
+            return None
+        header_start = category_index + 1
+        is_currency_item = False
+    else:
+        rarity_value = lines[rarity_index].split(":", 1)[1].strip()
+        is_currency_item = (
+            rarity_value.casefold() in ("通货", "通貨", "currency")
+            or category.casefold() in ("可堆叠通货", "可堆疊通貨", "stackable currency")
+        )
+        header_start = rarity_index + 1
     header = []
-    for line in lines[rarity_index + 1:]:
+    for line in lines[header_start:]:
         if re.fullmatch(r"-{3,}", line):
             break
         if ":" not in line:
@@ -354,6 +391,8 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
     if not category or not header:
         return None
     base_name = header[1] if len(header) > 1 else header[0]
+    if is_viscera_item:
+        base_name = strip_viscera_grade_prefix(base_name) or base_name
     if aliases:
         normalize_base = lambda value: " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
         normalized_aliases = {}
@@ -546,12 +585,18 @@ def resolve_item_footprint(item, catalog):
     if not isinstance(items, dict) or not isinstance(categories, dict):
         return None
     category = item.get("category", "")
-    for name in (item.get("baseName", ""), item.get("name", "")):
+    normalized_category = normalize_footprint_text(category)
+    candidate_names = [item.get("baseName", ""), item.get("name", "")]
+    if not normalized_category or normalized_category in VISCERA_CATEGORY_KEYS:
+        for raw_name in list(candidate_names):
+            stripped = strip_viscera_grade_prefix(raw_name)
+            if stripped:
+                candidate_names.append(stripped)
+    for name in candidate_names:
         for key in (footprint_key(category, name), footprint_key("", name)):
             footprint = valid_footprint(items.get(key))
             if footprint:
                 return footprint
-    normalized_category = normalize_footprint_text(category)
     category_footprint = valid_footprint(categories.get(normalized_category))
     if category_footprint:
         return category_footprint

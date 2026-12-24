@@ -27,6 +27,7 @@ import {
 } from '../electron/modules/bag/orchestrator.js'
 import { detectPythonPathWithModules } from '../electron/modules/python/detector.js'
 import { isLegacySharedTemplatePath } from '../electron/modules/bag/templateCapture.js'
+import { ItemFootprintRegistry, loadServerFootprintCatalog } from '../electron/modules/items/footprintRegistry.js'
 import { pythonPath as runtimePython, runPython } from './helpers/python.js'
 
 const scriptUrl = new URL('../src/assets/scripts/bag_auto_stash_template.py', import.meta.url)
@@ -2192,4 +2193,59 @@ print(json.dumps({
   assert.equal(result.flaskTwStays.clicks, 2)
   assert.equal(result.flaskTwStays.copies, 4)
   assert.equal(result.flaskTwStays.shiftDowns, 1)
+})
+
+test('一键入库 Python 端对国服与国际服全部四部位及带等阶内脏准确解析 2x2 并跳过其余 3 格', () => {
+  const cnCatalog = new ItemFootprintRegistry(loadServerFootprintCatalog({ serverId: 'cn', gameVersion: '3.30.0' })).snapshot()
+  const intlCatalog = new ItemFootprintRegistry(loadServerFootprintCatalog({ serverId: 'international', gameVersion: '3.30.0' })).snapshot()
+  const payload = {
+    cnCatalog,
+    intlCatalog,
+    cnSamples: [
+      '物品类别: 内脏\n斗士头盔\n--------\n头部\n--------\n物品等级: 83\n--------\n{ 基底属性 }\n格挡时 19(10-20)% 的几率获得耐力球\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。\n--------\n出售获得通货:非绑定',
+      '物品类别: 内脏\n熔岩之核\n--------\n躯干\n--------\n物品等级: 83\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。',
+      '物品类别: 内脏\n染血之臂\n--------\n上肢\n--------\n物品等级: 83\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。',
+      '物品类别: 内脏\n猿猴之足\n--------\n下肢\n--------\n物品等级: 83\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。',
+      '物品类别: 内脏\n高级 斗士头盔\n--------\n头部\n--------\n物品等级: 83\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。',
+      '物品类别: 内脏\n次级 猿猴之足\n--------\n下肢\n--------\n物品等级: 83\n--------\n将此物带到城镇或藏身处的柳条人处进行附着。'
+    ],
+    intlSamples: [
+      "Item Class: Viscera\nPit Fighter's Helm\n--------\nHead\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.",
+      'Item Class: Viscera\nMolten Core\n--------\nTorso\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.',
+      'Item Class: Viscera\nScorched Arm\n--------\nUpper Limb\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.',
+      'Item Class: Viscera\nPrimate Foot\n--------\nLower Limb\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.',
+      "Item Class: Viscera\nGreater Pit Fighter's Helm\n--------\nHead\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.",
+      'Item Class: Viscera\nLesser Primate Foot\n--------\nLower Limb\n--------\nItem Level: 83\n--------\nTake this to the Wickerman in a town or hideout to attach it.'
+    ]
+  }
+  const code = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+data = json.load(sys.stdin)
+phase = [{"column": c, "row": r, "excluded": False} for c in range(12) for r in range(5)]
+target = {"column": 0, "row": 0, "excluded": False}
+
+def check_all(samples, catalog, server_id):
+    module.apply_runtime_localization_snapshot({"localizationSnapshot": {"serverId": server_id}})
+    out = []
+    for text in samples:
+        parsed = module.parse_item_header(text)
+        fp = module.resolve_item_footprint(parsed, catalog)
+        slots = sorted(module.resolved_footprint_slots(target, fp, phase, set()))
+        out.append({"category": parsed["category"], "name": parsed["name"], "fp": fp, "slots": slots})
+    return out
+
+print(json.dumps({
+    "cn": check_all(data["cnSamples"], data["cnCatalog"], "cn"),
+    "intl": check_all(data["intlSamples"], data["intlCatalog"], "international")
+}, ensure_ascii=False))
+`
+  const result = runPython(code, { input: JSON.stringify(payload) })
+  for (const entry of [...result.cn, ...result.intl]) {
+    assert.deepEqual(entry.fp, { width: 2, height: 2 }, entry.name)
+    assert.deepEqual(entry.slots, [[0, 0], [0, 1], [1, 0], [1, 1]], entry.name)
+  }
 })
