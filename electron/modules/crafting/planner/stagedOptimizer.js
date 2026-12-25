@@ -1,8 +1,14 @@
 import { createEligibleModifierTierResolver, eligibleModifierTiers } from '../craftState.js'
 import { findBaseById, findTierById } from '../datasetIndex.js'
+import { conflictUpgradeChance } from '../eldritchRules.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
 import { HARVEST_TAG_LABELS } from '../harvestRules.js'
-import { CONQUEROR_INFLUENCES, DOMINANCE_ITEM_CLASSES, INFLUENCE_LABELS } from '../influenceRules.js'
+import {
+  CONQUEROR_INFLUENCES,
+  DOMINANCE_ITEM_CLASSES,
+  INFLUENCE_LABELS,
+  resolveDominancePreElevation
+} from '../influenceRules.js'
 import { normalizeVariant } from '../manual/sessionState.js'
 import { validateBaseVariant } from '../variantRules.js'
 import {
@@ -861,11 +867,150 @@ function evaluateSingleModPrep(dataset, base, itemLevel, variant, targetSpec, pr
   return { valid: true, ...options[0] }
 }
 
+function computeExactHarvestTwoInfluenceDist({
+  maxP,
+  maxS,
+  mainSide,
+  allInfPool,
+  tagPool,
+  tier2Spec,
+  influence
+}) {
+  const rareCountDist = rareAffixCountDistribution(maxP + maxS)
+  const summarizePool = (entries) => {
+    let targetW = 0
+    let sameGroupOtherW = 0
+    let otherInfPW = 0
+    let otherInfSW = 0
+    let otherNatPW = 0
+    let otherNatSW = 0
+    const infGroupsP = new Set()
+    const infGroupsS = new Set()
+    const natGroupsP = new Set()
+    const natGroupsS = new Set()
+    for (const e of entries) {
+      const w = Math.max(0, Number(e.weight) || 0)
+      if (!(w > 0)) continue
+      const isP = e.modifier.affixType === 'prefix'
+      if (e.modifier.groupId === tier2Spec.groupId) {
+        if (entrySatisfiesTargetSpec(e.modifier, e.tier, tier2Spec)) targetW += w
+        else sameGroupOtherW += w
+      } else if (e.modifier.influences?.includes(influence)) {
+        if (isP) { otherInfPW += w; infGroupsP.add(e.modifier.groupId) }
+        else { otherInfSW += w; infGroupsS.add(e.modifier.groupId) }
+      } else {
+        if (isP) { otherNatPW += w; natGroupsP.add(e.modifier.groupId) }
+        else { otherNatSW += w; natGroupsS.add(e.modifier.groupId) }
+      }
+    }
+    return {
+      targetW,
+      sameGroupOtherW,
+      otherInfPW,
+      otherInfSW,
+      otherNatPW,
+      otherNatSW,
+      avgInfGroupPW: infGroupsP.size > 0 ? otherInfPW / infGroupsP.size : 0,
+      avgInfGroupSW: infGroupsS.size > 0 ? otherInfSW / infGroupsS.size : 0,
+      avgNatGroupPW: natGroupsP.size > 0 ? otherNatPW / natGroupsP.size : 0,
+      avgNatGroupSW: natGroupsS.size > 0 ? otherNatSW / natGroupsS.size : 0
+    }
+  }
+
+  const tagS = summarizePool(tagPool)
+  const mainS = summarizePool(allInfPool)
+  const isTargetP = mainSide === 'prefix'
+
+  const encode = (p, s, tSt, kInf) => (((p * (maxS + 1) + s) * 3 + tSt) * 6 + Math.min(5, kInf))
+  const totalStates = (maxP + 1) * (maxS + 1) * 3 * 6
+
+  let pHitAndGe1Inf = 0
+  let pDomWinPerRoll = 0
+
+  for (const { count: targetTotal, prob: cProb } of rareCountDist) {
+    if (!(cProb > 0)) continue
+    let dp = new Float64Array(totalStates)
+    // Step 0: Guaranteed tagged draw from tagPool
+    const tagTotal = tagS.targetW + tagS.sameGroupOtherW + tagS.otherInfPW + tagS.otherInfSW + tagS.otherNatPW + tagS.otherNatSW
+    if (!(tagTotal > 0)) continue
+    if (tagS.targetW > 0) dp[encode(isTargetP ? 1 : 0, isTargetP ? 0 : 1, 1, 0)] += tagS.targetW / tagTotal
+    if (tagS.sameGroupOtherW > 0) dp[encode(isTargetP ? 1 : 0, isTargetP ? 0 : 1, 2, 0)] += tagS.sameGroupOtherW / tagTotal
+    if (tagS.otherInfPW > 0) dp[encode(1, 0, 0, 1)] += tagS.otherInfPW / tagTotal
+    if (tagS.otherInfSW > 0) dp[encode(0, 1, 0, 1)] += tagS.otherInfSW / tagTotal
+    if (tagS.otherNatPW > 0) dp[encode(1, 0, 0, 0)] += tagS.otherNatPW / tagTotal
+    if (tagS.otherNatSW > 0) dp[encode(0, 1, 0, 0)] += tagS.otherNatSW / tagTotal
+
+    // Steps 1..targetTotal-1: Random draws from mainPool (without-replacement group depletion + side caps)
+    for (let step = 1; step < targetTotal; step += 1) {
+      const next = new Float64Array(totalStates)
+      for (let p = 0; p <= maxP; p += 1) {
+        for (let s = 0; s <= maxS; s += 1) {
+          for (let tSt = 0; tSt < 3; tSt += 1) {
+            for (let kInf = 0; kInf < 6; kInf += 1) {
+              const prob = dp[encode(p, s, tSt, kInf)]
+              if (!(prob > 1e-15)) continue
+              const canP = p < maxP
+              const canS = s < maxS
+              if (!canP && !canS) {
+                next[encode(p, s, tSt, kInf)] += prob
+                continue
+              }
+              const usedTargetSlot = tSt !== 0 ? 1 : 0
+              const usedNonTarget = Math.max(0, p + s - usedTargetSlot)
+              const usedNat = Math.max(0, usedNonTarget - kInf)
+              const pShareInf = (mainS.otherInfPW + mainS.otherInfSW) > 0
+                ? mainS.otherInfPW / (mainS.otherInfPW + mainS.otherInfSW)
+                : 0.5
+              const pShareNat = (mainS.otherNatPW + mainS.otherNatSW) > 0
+                ? mainS.otherNatPW / (mainS.otherNatPW + mainS.otherNatSW)
+                : 0.5
+              const wTgt = (tSt === 0 && ((isTargetP && canP) || (!isTargetP && canS))) ? mainS.targetW : 0
+              const wSameLow = (tSt === 0 && ((isTargetP && canP) || (!isTargetP && canS))) ? mainS.sameGroupOtherW : 0
+              const wInfP = canP ? Math.max(0, mainS.otherInfPW - kInf * pShareInf * mainS.avgInfGroupPW) : 0
+              const wInfS = canS ? Math.max(0, mainS.otherInfSW - kInf * (1 - pShareInf) * mainS.avgInfGroupSW) : 0
+              const wNatP = canP ? Math.max(0, mainS.otherNatPW - usedNat * pShareNat * mainS.avgNatGroupPW) : 0
+              const wNatS = canS ? Math.max(0, mainS.otherNatSW - usedNat * (1 - pShareNat) * mainS.avgNatGroupSW) : 0
+              const totW = wTgt + wSameLow + wInfP + wInfS + wNatP + wNatS
+              if (!(totW > 0)) {
+                next[encode(p, s, tSt, kInf)] += prob
+                continue
+              }
+              if (wTgt > 0) next[encode(p + (isTargetP ? 1 : 0), s + (isTargetP ? 0 : 1), 1, kInf)] += prob * (wTgt / totW)
+              if (wSameLow > 0) next[encode(p + (isTargetP ? 1 : 0), s + (isTargetP ? 0 : 1), 2, kInf)] += prob * (wSameLow / totW)
+              if (wInfP > 0) next[encode(p + 1, s, tSt, Math.min(5, kInf + 1))] += prob * (wInfP / totW)
+              if (wInfS > 0) next[encode(p, s + 1, tSt, Math.min(5, kInf + 1))] += prob * (wInfS / totW)
+              if (wNatP > 0) next[encode(p + 1, s, tSt, kInf)] += prob * (wNatP / totW)
+              if (wNatS > 0) next[encode(p, s + 1, tSt, kInf)] += prob * (wNatS / totW)
+            }
+          }
+        }
+      }
+      dp = next
+    }
+
+    for (let p = 0; p <= maxP; p += 1) {
+      for (let s = 0; s <= maxS; s += 1) {
+        for (let kInf = 1; kInf < 6; kInf += 1) {
+          const prob = dp[encode(p, s, 1, kInf)]
+          if (!(prob > 0)) continue
+          pHitAndGe1Inf += cProb * prob
+          pDomWinPerRoll += cProb * prob * (1 / (kInf + 1))
+        }
+      }
+    }
+  }
+
+  return { pHitAndGe1Inf, pDomWinPerRoll }
+}
+
 function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetSpec, priceMap, baseCostChaos = 0, baseLabel = '势力底材') {
-  const tier2 = targetSpec.modifier?.tiers?.find((t) => t.tier === 2)
-  if (!tier2 || !DOMINANCE_ITEM_CLASSES.includes(base.itemClass)) {
+  const variant = { kind: 'influenced', influences: [influence], fracturedTierId: null, implicits: [] }
+  const preElev = resolveDominancePreElevation(dataset, base, variant, targetSpec.modifier)
+  if (!preElev || !DOMINANCE_ITEM_CLASSES.includes(base.itemClass)) {
     return { valid: false, error: `${targetSpec.name} 无法在当前底材上通过统御宝珠升阶为尊崇 T0` }
   }
+  const tier2Mod = preElev.modifier
+  const tier2 = preElev.tier
 
   const domPrice = resolveUnitChaos('currency:orb-of-dominance', '统御宝珠', priceMap)
   if (!domPrice.valid) {
@@ -876,9 +1021,13 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
     }
   }
 
-  const variant = { kind: 'influenced', influences: [influence], fracturedTierId: null, implicits: [] }
   const tier2Spec = {
     ...targetSpec,
+    goalId: tier2Mod.goalId || tier2Mod.id,
+    modifierId: tier2Mod.id,
+    groupId: tier2Mod.groupId,
+    modifier: tier2Mod,
+    tags: [...(tier2Mod.tags ?? targetSpec.tags ?? [])],
     minTierId: tier2.id,
     tierName: formatCleanTierTag(tier2.name, tier2.tier),
     requiredTier: tier2,
@@ -893,7 +1042,7 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
   const oppInfW = oppEntries.filter((e) => e.modifier.influences?.includes(influence)).reduce((s, e) => s + e.weight, 0)
   const pOppInf = oppTotalW > 0 ? oppInfW / oppTotalW : 0
 
-  const mainEntries = allInfPool.filter((e) => e.modifier.affixType === mainSide && e.modifier.groupId !== targetSpec.groupId)
+  const mainEntries = allInfPool.filter((e) => e.modifier.affixType === mainSide && e.modifier.groupId !== tier2Spec.groupId)
   const mainOtherTotalW = mainEntries.reduce((s, e) => s + e.weight, 0)
   const mainOtherInfW = mainEntries.filter((e) => e.modifier.influences?.includes(influence)).reduce((s, e) => s + e.weight, 0)
   const allOtherTotalW = mainOtherTotalW + oppTotalW
@@ -907,7 +1056,7 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
   const alchP = resolveUnitChaos('currency:alchemy', '点金石', priceMap)
   const candidates = []
 
-  // Route A: Alt+Aug for tier2 -> (if 1-mod magic, Aug to 2-mod) -> Regal (exact 1+1 draws, NO fake ^3.4 or factor<=20 cap!)
+  // Route A: Alt+Aug for tier2 -> (if 1-mod magic, Aug to 2-mod) -> Regal (exact 1+1 draws + exact 2-vs-3 inf Dominance win rate!)
   const altRes = computeExactMagicAltAug({
     dataset,
     base,
@@ -919,9 +1068,12 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
   })
   if (altRes.valid && regalP.valid && augP.valid && scourP.valid) {
     const extraAug = 1 - altRes.condTwoModMagicProb
-    // 2-mod magic has 1 oppSide mod (prob pOppInf of being influence); Regal adds 1 more mod (prob pOneOtherInf)
-    const pSecondAltRegal = pOppInf + (1 - pOppInf) * pOneOtherInf
+    const pTwoOtherInfA = pOppInf * pOneOtherInf
+    const pOneOtherInfOnlyA = pOppInf * (1 - pOneOtherInf) + (1 - pOppInf) * pOneOtherInf
+    const pSecondAltRegal = pOneOtherInfOnlyA + pTwoOtherInfA
     if (pSecondAltRegal > 1e-6) {
+      const pDomWinA = (pOneOtherInfOnlyA * 0.5 + pTwoOtherInfA * (1 / 3)) / pSecondAltRegal
+      const domAttemptsA = 1 / Math.max(1e-6, pDomWinA)
       const tries = 1 / pSecondAltRegal
       const oneTryRes = sumCosts([
         altRes.totalResources,
@@ -932,13 +1084,21 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
         scaleCosts(oneTryRes, tries),
         tries > 1 ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: tries - 1 }] : []
       ])
-      const pricedA = priceCostList(prepTwoInfRes, priceMap)
+      const totalCraftResA = sumCosts([
+        scaleCosts(prepTwoInfRes, domAttemptsA),
+        domAttemptsA > 1 ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: domAttemptsA - 1 }] : [],
+        [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: domAttemptsA }]
+      ])
+      const pricedA = priceCostList(totalCraftResA, priceMap)
       if (pricedA.valid) {
         candidates.push({
           prepMode: 'alt-regal',
-          prepTwoInfChaos: pricedA.totalChaos,
-          prepTwoInfRes,
-          methodLabel: '改造增幅富豪凑双势力词缀 + 统御宝珠升尊崇 T0 (50%)',
+          domAttempts: domAttemptsA,
+          hitProbability: pDomWinA,
+          craftChaos: pricedA.totalChaos,
+          totalCraftRes: totalCraftResA,
+          attemptCosts: sumCosts([prepTwoInfRes, [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: 1 }]]),
+          methodLabel: '改造增幅富豪凑双势力词缀 + 统御宝珠升尊崇 T0',
           actionDetail: `改造+增幅洗出主词缀后点富豪石自然凑出第 2 条同势力词缀（单轮凑齐率 ${(pSecondAltRegal * 100).toFixed(1)}%，期望 ${tries.toFixed(1)} 轮）`,
           prepPolicy: {
             kind: 'alt-aug-regal',
@@ -977,20 +1137,29 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
           const tagPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources: ['natural', influence], tag })
           const tagOppAllW = tagPool.filter((e) => e.modifier.affixType === oppSide).reduce((s, e) => s + e.weight, 0)
           const tagOppInfW = tagPool.filter((e) => e.modifier.affixType === oppSide && e.modifier.influences?.includes(influence)).reduce((s, e) => s + e.weight, 0)
-          const tagMainOtherW = tagPool.filter((e) => e.modifier.affixType === mainSide && e.modifier.groupId !== targetSpec.groupId).reduce((s, e) => s + e.weight, 0)
+          const tagMainOtherW = tagPool.filter((e) => e.modifier.affixType === mainSide && e.modifier.groupId !== tier2Spec.groupId).reduce((s, e) => s + e.weight, 0)
           const tagEffTotalW = tagOppAllW + tagMainOtherW
           if (!(tagOppInfW > 0) || !(tagEffTotalW > 0)) continue
 
           const pTagHitInf = tagOppInfW / tagEffTotalW
-          // Average extra random draws after mainSide locked + 1 guaranteed tag mod
           const avgExtraDraws = rareCountDist.reduce((s, { count, prob }) => s + prob * Math.max(0, count - (pMainIs1 ? 2 : 3)), 0)
-          const pHarvestHasInf = 1 - (1 - pTagHitInf) * Math.pow(Math.max(0, 1 - pOneOtherInf), avgExtraDraws)
-          // Overall success per prep: either Regal already rolled 2nd inf mod (pOppInf + (1-pOppInf)*pOneOtherInf),
-          // or Lock + Harvest Reforge hits 2nd inf mod (assuming oppSide wasn't filled by Regal, prob 1 when starting from 1-2 mod magic -> max 2 opp mods!)
-          const pPreHit = pOppInf * altRes.condTwoModMagicProb + (1 - pOppInf * altRes.condTwoModMagicProb) * pOneOtherInf
+          const pExtraNone = Math.pow(Math.max(0, 1 - pOneOtherInf), avgExtraDraws)
+          const pExtraOne = avgExtraDraws * pOneOtherInf * Math.pow(Math.max(0, 1 - pOneOtherInf), Math.max(0, avgExtraDraws - 1))
+          const pExtraGe2 = Math.max(0, 1 - pExtraNone - pExtraOne)
+          const pHarvestInf1 = pTagHitInf * pExtraNone + (1 - pTagHitInf) * pExtraOne
+          const pHarvestInfGe2 = pTagHitInf * (1 - pExtraNone) + (1 - pTagHitInf) * pExtraGe2
+          const pHarvestHasInf = pHarvestInf1 + pHarvestInfGe2
+          const pPreHit1 = pOppInf * altRes.condTwoModMagicProb * (1 - pOneOtherInf) + (1 - pOppInf * altRes.condTwoModMagicProb) * pOneOtherInf
+          const pPreHit2 = pOppInf * altRes.condTwoModMagicProb * pOneOtherInf
+          const pPreHit = pPreHit1 + pPreHit2
           const pTotalHit = pPreHit + (1 - pPreHit) * pHarvestHasInf
           if (!(pTotalHit >= 0.25)) continue
 
+          const pDomWinC = (
+            pPreHit1 * 0.5 + pPreHit2 * (1 / 3)
+            + (1 - pPreHit) * (pHarvestInf1 * 0.5 + pHarvestInfGe2 * (1 / 3))
+          ) / pTotalHit
+          const domAttemptsC = 1 / Math.max(1e-6, pDomWinC)
           const tries = 1 / pTotalHit
           const oneTryRes = sumCosts([
             altRes.totalResources,
@@ -1001,16 +1170,24 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
             scaleCosts(oneTryRes, tries),
             tries > 1 ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: tries - 1 }] : []
           ])
-          const pricedC = priceCostList(prepTwoInfRes, priceMap)
+          const totalCraftResC = sumCosts([
+            scaleCosts(prepTwoInfRes, domAttemptsC),
+            domAttemptsC > 1 ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: domAttemptsC - 1 }] : [],
+            [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: domAttemptsC }]
+          ])
+          const pricedC = priceCostList(totalCraftResC, priceMap)
           if (pricedC.valid) {
             const tagLabel = HARVEST_TAG_LABELS[tag] || tag
             candidates.push({
               prepMode: 'lock-harvest-second',
               secondHarvestTag: tag,
               secondHarvestCost: craft.cost,
-              prepTwoInfChaos: pricedC.totalChaos,
-              prepTwoInfRes,
-              methodLabel: `改造洗主词缀 → 锁侧花园【${tagLabel}】补第 2 势力词 + 统御升尊崇 T0 (50%)`,
+              domAttempts: domAttemptsC,
+              hitProbability: pDomWinC,
+              craftChaos: pricedC.totalChaos,
+              totalCraftRes: totalCraftResC,
+              attemptCosts: sumCosts([prepTwoInfRes, [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: 1 }]]),
+              methodLabel: `改造洗主词缀 → 锁侧花园【${tagLabel}】补第 2 势力词 + 统御升尊崇 T0`,
               actionDetail: `改造+增幅洗出主词缀并富豪升级，锁主侧（1 词 1D / 2 词 2D）后庄园【${tagLabel}】重铸补出第 2 条同势力词缀（单轮补齐率 ${(pTotalHit * 100).toFixed(1)}%）`,
               prepPolicy: {
                 kind: 'alt-aug-regal',
@@ -1028,84 +1205,83 @@ function evaluateDominanceElevation(dataset, base, itemLevel, influence, targetS
     }
   }
 
-  // Route B: Harvest Reforge Tag on rare base directly rolling tier2 + >=1 other influence mod
-  const rareCountDistB = rareAffixCountDistribution(base.maxAffixes.prefix + base.maxAffixes.suffix)
-  const avgRareExtraDraws = rareCountDistB.reduce((s, { count, prob }) => s + prob * Math.max(0, count - 1), 0)
-  const pRareHasSecondInf = 1 - Math.pow(Math.max(0, 1 - pOneOtherInf), avgRareExtraDraws)
-  if (pRareHasSecondInf > 1e-6) {
-    for (const tag of (tier2Spec.tags ?? []).slice(0, 4)) {
-      const craft = findHarvestCraft(dataset, 'reforge_tag', tag)
-      if (!craft) continue
-      const pricedCraft = priceCostList(craft.cost, priceMap)
-      if (!pricedCraft.valid) continue
-      const tagPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources: ['natural', influence], tag })
-      if (!tagPool.length) continue
-      const exact = computeExactRareRollDistribution({
-        maxP: base.maxAffixes.prefix,
-        maxS: base.maxAffixes.suffix,
-        mainPool: allInfPool,
-        tagPool,
-        targetSpecs: [tier2Spec]
+  // Route B: Harvest Reforge Tag directly on rare base (1 Alchemy ONCE, 0 Scouring, exact conditional DP for tagPool + 2/3+ inf mods!)
+  for (const tag of (tier2Spec.tags ?? []).slice(0, 4)) {
+    const craft = findHarvestCraft(dataset, 'reforge_tag', tag)
+    if (!craft) continue
+    const pricedCraft = priceCostList(craft.cost, priceMap)
+    if (!pricedCraft.valid) continue
+    const tagPool = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { sources: ['natural', influence], tag })
+    if (!tagPool.length) continue
+    const { pHitAndGe1Inf, pDomWinPerRoll } = computeExactHarvestTwoInfluenceDist({
+      maxP: base.maxAffixes.prefix,
+      maxS: base.maxAffixes.suffix,
+      mainSide,
+      allInfPool,
+      tagPool,
+      tier2Spec,
+      influence
+    })
+    if (!(pHitAndGe1Inf > 1e-9) || !(pDomWinPerRoll > 1e-9)) continue
+    const domAttemptsB = pHitAndGe1Inf / pDomWinPerRoll
+    const pDomWinB = pDomWinPerRoll / pHitAndGe1Inf
+    const totalHarvestRolls = 1 / pDomWinPerRoll
+    const rollsPerDom = 1 / pHitAndGe1Inf
+    const totalCraftResB = sumCosts([
+      alchP.valid ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }] : [],
+      scaleCosts(craft.cost, totalHarvestRolls),
+      [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: domAttemptsB }]
+    ])
+    const pricedB = priceCostList(totalCraftResB, priceMap)
+    if (pricedB.valid) {
+      const tagLabel = HARVEST_TAG_LABELS[tag] || tag
+      candidates.push({
+        prepMode: 'rare-harvest',
+        domAttempts: domAttemptsB,
+        hitProbability: pDomWinB,
+        craftChaos: pricedB.totalChaos,
+        totalCraftRes: totalCraftResB,
+        attemptCosts: sumCosts([scaleCosts(craft.cost, rollsPerDom), [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: 1 }]]),
+        methodLabel: `花园【${tagLabel}】直洗双势力词 + 统御宝珠升尊崇 T0`,
+        actionDetail: `点金为稀有底材后直接循环花园【${tagLabel}】重铸同时洗出主词缀与第 2 条同势力词缀（每轮统御前置期望 ${rollsPerDom.toFixed(1)} 次，无需重铸石）`,
+        prepPolicy: {
+          kind: 'joint-roll',
+          rollKind: 'harvest-reforge',
+          harvestTag: tag,
+          harvestCost: craft.cost,
+          targetSpecs: [tier2Spec],
+          reqOpenP: 0,
+          reqOpenS: 0
+        }
       })
-      const pBoth = exact.pHitClean * pRareHasSecondInf
-      if (!(pBoth > 1e-9)) continue
-      const attempts = 1 / pBoth
-      const prepTwoInfRes = sumCosts([
-        alchP.valid ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }] : [],
-        scaleCosts(craft.cost, attempts)
-      ])
-      const pricedB = priceCostList(prepTwoInfRes, priceMap)
-      if (pricedB.valid) {
-        const tagLabel = HARVEST_TAG_LABELS[tag] || tag
-        candidates.push({
-          prepMode: 'rare-harvest',
-          prepTwoInfChaos: pricedB.totalChaos,
-          prepTwoInfRes,
-          methodLabel: `花园【${tagLabel}】直洗双势力词 + 统御宝珠升尊崇 T0 (50%)`,
-          actionDetail: `直接用花园【${tagLabel}】重铸同时洗出主词缀与第 2 条同势力词缀（期望 ${attempts.toFixed(1)} 次）`,
-          prepPolicy: {
-            kind: 'joint-roll',
-            rollKind: 'harvest-reforge',
-            harvestTag: tag,
-            harvestCost: craft.cost,
-            targetSpecs: [tier2Spec],
-            reqOpenP: 0,
-            reqOpenS: 0
-          }
-        })
-      }
     }
   }
 
-  candidates.sort((a, b) => a.prepTwoInfChaos - b.prepTwoInfChaos)
+  candidates.sort((a, b) => a.craftChaos - b.craftChaos)
   const best = candidates[0]
   if (!best) {
     return { valid: false, unpriced: true, missingPrices: [], error: `缺少 ${targetSpec.name} 统御升尊崇 T0 所需通货价格` }
   }
 
-  const domAttempts = 2
-  const craftChaos = domAttempts * (best.prepTwoInfChaos + domPrice.unitChaos)
+  const domAttempts = best.domAttempts
+  const craftChaos = best.craftChaos
   const totalChaos = baseCostChaos + craftChaos
   const baseEntry = baseCostChaos > 0
     ? [{ resourceId: `base:${base.id}:${influence}`, resourceName: `${INFLUENCE_LABELS[influence]}${baseLabel}`, amount: 1, fixedUnitChaos: baseCostChaos, priceSource: 'override' }]
     : []
-  const totalResources = sumCosts([
-    baseEntry,
-    scaleCosts(best.prepTwoInfRes, domAttempts),
-    [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: domAttempts }]
-  ])
+  const totalResources = sumCosts([baseEntry, best.totalCraftRes])
 
-  const tier2Display = `${formatCleanTierTag(tier2.name, tier2.tier)} ${String(translateAffixTextToCn(tier2.text || targetSpec.text || '') || targetSpec.name || '').replace(/\r?\n/g, ' / ')}`
+  const tier2Display = `${formatCleanTierTag(tier2.name, tier2.tier)} ${String(translateAffixTextToCn(tier2.text || tier2Mod.name || targetSpec.text || '') || targetSpec.name || '').replace(/\r?\n/g, ' / ')}`
   return {
     valid: true,
     expectedChaos: totalChaos,
     craftOnlyChaos: craftChaos,
-    hitProbability: 0.5,
+    hitProbability: best.hitProbability,
     expectedAttempts: domAttempts,
     resources: totalResources,
-    attemptCosts: sumCosts([best.prepTwoInfRes, [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: 1 }]]),
+    attemptCosts: best.attemptCosts,
     methodLabel: best.methodLabel,
-    actionDesc: `先在${INFLUENCE_LABELS[influence]}底材上准备「${tier2Display}」与第 2 条同势力词缀（${best.actionDetail}），再点【统御宝珠】（50% 概率移除副势力词缀并将「${targetSpec.name}」升阶为尊崇 T0；失败则在原底材重洗再点）`,
+    actionDesc: `先在${INFLUENCE_LABELS[influence]}底材上准备「${tier2Display}」与第 2 条同势力词缀（${best.actionDetail}），再点【统御宝珠】（约 ${(best.hitProbability * 100).toFixed(0)}% 概率移除副势力词缀并将「${targetSpec.name}」升阶为尊崇 T0；失败则在原底材重洗再点）`,
     dominanceMeta: {
       influence,
       targetSpec,
@@ -1355,6 +1531,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
               hitProbability: dom.hitProbability,
               expectedAttempts: dom.expectedAttempts,
               expectedChaos: dom.expectedChaos,
+              craftOnlyChaos: dom.craftOnlyChaos,
               p50Chaos: dom.expectedChaos * 0.65,
               p90Chaos: dom.expectedChaos * 2.1,
               attemptCosts: dom.attemptCosts,
@@ -2871,6 +3048,269 @@ function evaluateDeterministicAddRoutes({
  *   Step 2: Protect `targetSide` (0-cost fractured / 1D 1-lock / 2D 2-lock) -> Veiled Chaos Orb -> Optimal Bench Block -> 3-Choice Unveil,
  *           with optimal Eldritch Annul rescue vs Step 1 restart comparison.
  */
+let cachedSameSideEldritchDomOps = null
+
+function getSameSideEldritchDomOps() {
+  if (cachedSameSideEldritchDomOps) return cachedSameSideEldritchDomOps
+  const enc = (t, o) => t * 7 + o
+
+  const buildOp = (side) => {
+    const isTarget = side === 'target'
+    const encMO = (m, o) => (isTarget ? enc(m, o) : enc(o, m))
+    const kT1 = isTarget ? 't1' : 'o1'
+    const kT2 = isTarget ? 't2' : 'o2'
+    const kT3 = isTarget ? 't3' : 'o3'
+    const kT4 = isTarget ? 't4' : 'o4'
+    const tierKey = (tier) => (tier === 1 ? kT1 : tier === 2 ? kT2 : tier === 3 ? kT3 : kT4)
+
+    // Pre-solve exact absorbing Markov chain for all 18 non-terminal states where opp >= 4 && my <= opp
+    const nonTerm = []
+    const ntIdx = new Map()
+    for (let o = 4; o <= 6; o += 1) {
+      for (let m = 0; m <= o; m += 1) {
+        const key = m * 7 + o
+        ntIdx.set(key, nonTerm.length)
+        nonTerm.push({ m, o })
+      }
+    }
+    const nNT = nonTerm.length
+    const A = Array.from({ length: nNT }, (_, i) => Array.from({ length: nNT }, (_, j) => (i === j ? 1 : 0)))
+    const termStates = new Map()
+    const termList = []
+    const getTermCol = (sIdx) => {
+      if (!termStates.has(sIdx)) {
+        termStates.set(sIdx, termList.length)
+        termList.push(sIdx)
+      }
+      return termStates.get(sIdx)
+    }
+    const directCostT1 = new Array(nNT).fill(0)
+    const directCostT4 = new Array(nNT).fill(0)
+    const directCostConflict = new Array(nNT).fill(0)
+    const directExitProbs = Array.from({ length: nNT }, () => new Map())
+
+    for (let i = 0; i < nNT; i += 1) {
+      const { m, o } = nonTerm[i]
+      if (m === 0) {
+        directCostT1[i] = 1
+        const j = ntIdx.get(1 * 7 + o)
+        A[i][j] -= 1
+      } else {
+        directCostConflict[i] = 1
+        const pUp = conflictUpgradeChance(m, o)
+        const mUp = Math.min(6, m + 1)
+        const oDn = Math.max(0, o - 1)
+        if (mUp > oDn) {
+          const sTerm = encMO(mUp, oDn)
+          getTermCol(sTerm)
+          directExitProbs[i].set(sTerm, (directExitProbs[i].get(sTerm) || 0) + pUp)
+        } else if (oDn < 4) {
+          // opp dropped to 3 with my <= 3 -> apply direct T4 orb to reach (4, 3)
+          directCostT4[i] += pUp
+          const sTerm = encMO(4, oDn)
+          getTermCol(sTerm)
+          directExitProbs[i].set(sTerm, (directExitProbs[i].get(sTerm) || 0) + pUp)
+        } else {
+          const j = ntIdx.get(mUp * 7 + oDn)
+          A[i][j] -= pUp
+        }
+        const mDn = Math.max(0, m - 1)
+        const oUp = Math.min(6, o + 1)
+        const jDn = ntIdx.get(mDn * 7 + oUp)
+        A[i][jDn] -= (1 - pUp)
+      }
+    }
+
+    const expT1 = solveLinearSystem(A, directCostT1) || new Array(nNT).fill(0)
+    const expT4 = solveLinearSystem(A, directCostT4) || new Array(nNT).fill(0)
+    const expConf = solveLinearSystem(A, directCostConflict) || new Array(nNT).fill(0)
+    const exitCols = new Map()
+    for (const sTerm of termList) {
+      const rhs = directExitProbs.map((mp) => mp.get(sTerm) || 0)
+      exitCols.set(sTerm, solveLinearSystem(A, rhs) || new Array(nNT).fill(0))
+    }
+
+    const op = new Array(49)
+    for (let t = 0; t <= 6; t += 1) {
+      for (let o = 0; o <= 6; o += 1) {
+        const s = enc(t, o)
+        const my = isTarget ? t : o
+        const opp = isTarget ? o : t
+        if (my > opp) {
+          op[s] = { next: [[s, 1]], costs: {} }
+        } else if (opp < 4) {
+          const newMy = opp + 1
+          op[s] = { next: [[encMO(newMy, opp), 1]], costs: { [tierKey(newMy)]: 1 } }
+        } else {
+          const i = ntIdx.get(my * 7 + opp)
+          const next = []
+          for (const sTerm of termList) {
+            const prob = exitCols.get(sTerm)[i] || 0
+            if (prob > 1e-12) next.push([sTerm, prob])
+          }
+          const costs = {}
+          if (expT1[i] > 1e-12) costs[kT1] = expT1[i]
+          if (expT4[i] > 1e-12) costs[kT4] = expT4[i]
+          if (expConf[i] > 1e-12) costs.conflict = expConf[i]
+          op[s] = { next, costs }
+        }
+      }
+    }
+    return op
+  }
+
+  const opT = buildOp('target')
+  const opO = buildOp('opp')
+  const opTO = new Array(49)
+  for (let s = 0; s < 49; s += 1) {
+    const first = opT[s]
+    const nextMap = new Map()
+    const costs = { ...first.costs }
+    for (const [s1, p1] of first.next) {
+      const second = opO[s1]
+      for (const [s2, p2] of second.next) {
+        nextMap.set(s2, (nextMap.get(s2) || 0) + p1 * p2)
+      }
+      for (const [ck, cv] of Object.entries(second.costs)) {
+        costs[ck] = (costs[ck] || 0) + p1 * cv
+      }
+    }
+    opTO[s] = { next: [...nextMap.entries()], costs }
+  }
+  const opNone = Array.from({ length: 49 }, (_, s) => ({ next: [[s, 1]], costs: {} }))
+  cachedSameSideEldritchDomOps = { opT, opO, opTO, opNone }
+  return cachedSameSideEldritchDomOps
+}
+
+function solveSameSideEldritchDominanceMarkov({
+  pWinWithO = 0,
+  pStayNone = 0,
+  pStayO = 0,
+  pStayT = 0,
+  pStayTO = 0,
+  pRestartNone = 0,
+  pRestartO = 0,
+  pRestartT = 0,
+  pRestartTO = 0,
+  resetsOnRestart = false,
+  prepUsesTargetEldProb = 0,
+  targetOrbs,
+  oppOrbs,
+  conflictOrb
+}) {
+  const anyDomCall = (pWinWithO + pStayO + pStayT + pStayTO + pRestartO + pRestartT + pRestartTO) > 1e-12
+  if (!anyDomCall) return []
+  const { opT, opO, opTO, opNone } = getSameSideEldritchDomOps()
+  const P = Array.from({ length: 49 }, () => new Map())
+  const roundCosts = Array.from({ length: 49 }, () => ({}))
+
+  const addCost = (s, opCosts, prob) => {
+    if (!(prob > 0)) return
+    const dst = roundCosts[s]
+    for (const [k, v] of Object.entries(opCosts)) {
+      if (v > 0) dst[k] = (dst[k] || 0) + prob * v
+    }
+  }
+  const addTrans = (s, op, prob, resetAfter, applyPrepTAfter = 0) => {
+    if (!(prob > 0)) return
+    addCost(s, op[s].costs, prob)
+    if (resetAfter) {
+      P[s].set(0, (P[s].get(0) || 0) + prob)
+    } else if (applyPrepTAfter > 0) {
+      const pNoPrepT = Math.max(0, 1 - applyPrepTAfter)
+      for (const [sNext, q] of op[s].next) {
+        if (!(q > 0)) continue
+        if (pNoPrepT > 0) P[s].set(sNext, (P[s].get(sNext) || 0) + prob * q * pNoPrepT)
+        addCost(s, opT[sNext].costs, prob * q * applyPrepTAfter)
+        for (const [sAfterT, q2] of opT[sNext].next) {
+          if (q2 > 0) P[s].set(sAfterT, (P[s].get(sAfterT) || 0) + prob * q * applyPrepTAfter * q2)
+        }
+      }
+    } else {
+      for (const [sNext, q] of op[s].next) {
+        if (q > 0) P[s].set(sNext, (P[s].get(sNext) || 0) + prob * q)
+      }
+    }
+  }
+
+  for (let s = 0; s < 49; s += 1) {
+    if (pWinWithO > 0) addCost(s, opO[s].costs, pWinWithO)
+    addTrans(s, opNone, pStayNone, false, 0)
+    addTrans(s, opO, pStayO, false, 0)
+    addTrans(s, opT, pStayT, false, 0)
+    addTrans(s, opTO, pStayTO, false, 0)
+    addTrans(s, opNone, pRestartNone, resetsOnRestart, resetsOnRestart ? 0 : prepUsesTargetEldProb)
+    addTrans(s, opO, pRestartO, resetsOnRestart, resetsOnRestart ? 0 : prepUsesTargetEldProb)
+    addTrans(s, opT, pRestartT, resetsOnRestart, resetsOnRestart ? 0 : prepUsesTargetEldProb)
+    addTrans(s, opTO, pRestartTO, resetsOnRestart, resetsOnRestart ? 0 : prepUsesTargetEldProb)
+  }
+
+  // Initial state distribution: if Stage 1 itself used Eldritch Annul on targetSide, Stage 2 enters at (1, 0) with prob prepUsesTargetEldProb
+  const initS = (prepUsesTargetEldProb > 0 && !resetsOnRestart)
+    ? [[0, Math.max(0, 1 - prepUsesTargetEldProb)], [7, prepUsesTargetEldProb]] // 7 = enc(1, 0)
+    : [[0, 1]]
+
+  const reachable = []
+  const reachIdx = new Map()
+  for (const [s0, w0] of initS) {
+    if (w0 > 1e-12 && !reachIdx.has(s0)) {
+      reachIdx.set(s0, reachable.length)
+      reachable.push(s0)
+    }
+  }
+  for (let head = 0; head < reachable.length; head += 1) {
+    const s = reachable[head]
+    for (const [sNext, prob] of P[s].entries()) {
+      if (prob > 1e-12 && !reachIdx.has(sNext)) {
+        reachIdx.set(sNext, reachable.length)
+        reachable.push(sNext)
+      }
+    }
+  }
+
+  const nR = reachable.length
+  const A = Array.from({ length: nR }, (_, i) => Array.from({ length: nR }, (_, j) => (i === j ? 1 : 0)))
+  for (let i = 0; i < nR; i += 1) {
+    const sFrom = reachable[i]
+    for (const [sTo, prob] of P[sFrom].entries()) {
+      const j = reachIdx.get(sTo)
+      if (j !== undefined) A[j][i] -= prob
+    }
+  }
+  const b = new Array(nR).fill(0)
+  for (const [s0, w0] of initS) {
+    const idx = reachIdx.get(s0)
+    if (idx !== undefined) b[idx] += w0
+  }
+  const visits = solveLinearSystem(A, b)
+  if (!visits || visits.some((v) => !Number.isFinite(v) || v < -1e-6)) {
+    return null
+  }
+
+  const totals = {}
+  for (let i = 0; i < nR; i += 1) {
+    const v = Math.max(0, visits[i])
+    if (!(v > 0)) continue
+    for (const [k, c] of Object.entries(roundCosts[reachable[i]])) {
+      totals[k] = (totals[k] || 0) + v * c
+    }
+  }
+
+  const orbMap = {
+    t1: targetOrbs[1], t2: targetOrbs[2], t3: targetOrbs[3], t4: targetOrbs[4],
+    o1: oppOrbs[1], o2: oppOrbs[2], o3: oppOrbs[3], o4: oppOrbs[4],
+    conflict: conflictOrb
+  }
+  const resources = []
+  for (const [k, amt] of Object.entries(totals)) {
+    if (!(amt > 1e-9)) continue
+    const orb = orbMap[k]
+    if (!orb?.valid) return null
+    resources.push({ resourceId: orb.id, resourceName: orb.name, amount: amt })
+  }
+  return resources
+}
+
 function evaluateSameSideVeiledChains({
   dataset,
   base,
@@ -2992,11 +3432,24 @@ function evaluateSameSideVeiledChains({
   }
 
   // Exact forward DP for extra natural affixes drawn by Veiled Chaos Orb under 4/5/6 total affix count distribution
+  // Exclude already-locked natAll groups & fractured oppSide groups so pExtraTarget & veil-group conflict match MC exactly!
   const sources = ['natural', ...(variant?.influences ?? [])]
+  const natGroupSet = new Set(natAll.map((s) => s.groupId).filter(Boolean))
+  const oppFracGroupSet = new Set(oppPreSpecs.map((s) => s.groupId).filter(Boolean))
   const emptyPool = eligibleModifierTiers(dataset, base, itemLevel, variant, { prefixes: [], suffixes: [] }, { sources })
-  const targetPoolW = emptyPool.filter((e) => e.modifier.affixType === targetSide).reduce((s, e) => s + e.weight, 0)
-  const oppPoolW = emptyPool.filter((e) => e.modifier.affixType === oppSide).reduce((s, e) => s + e.weight, 0)
+  const targetAvailEntries = emptyPool.filter((e) => e.modifier.affixType === targetSide && !natGroupSet.has(e.modifier.groupId))
+  const oppAvailEntries = emptyPool.filter((e) => e.modifier.affixType === oppSide && !oppFracGroupSet.has(e.modifier.groupId))
+  const targetPoolW = targetAvailEntries.reduce((s, e) => s + e.weight, 0)
+  const oppPoolW = oppAvailEntries.reduce((s, e) => s + e.weight, 0)
   const pExtraTarget = (targetPoolW + oppPoolW) > 0 ? targetPoolW / (targetPoolW + oppPoolW) : 0.5
+  const veilConflictW = targetAvailEntries
+    .filter((e) => e.modifier.groupId === veiledSpec.groupId)
+    .reduce((s, e) => s + e.weight, 0)
+  const pOneExtraConflictsVeil = targetPoolW > 0 ? Math.min(1, veilConflictW / targetPoolW) : 0
+  const blockConflictW = unveilOpt.blockCraft
+    ? targetAvailEntries.filter((e) => e.modifier.groupId === unveilOpt.blockCraft.groupId).reduce((s, e) => s + e.weight, 0)
+    : 0
+  const pOneExtraConflictsBlock = targetPoolW > 0 ? Math.min(1, blockConflictW / targetPoolW) : 0
   const countDist = rareAffixCountDistribution(base.maxAffixes.prefix + base.maxAffixes.suffix)
 
   const expandExtraAffixDist = (initT, initO) => {
@@ -3065,20 +3518,19 @@ function evaluateSameSideVeiledChains({
   const oppDomT3 = supportsEld ? resolveSideEldTier(oppSide, 3) : { valid: false }
   const targetDomT4 = supportsEld ? resolveSideEldTier(targetSide, 4) : { valid: false }
   const oppDomT4 = supportsEld ? resolveSideEldTier(oppSide, 4) : { valid: false }
-  const conflictOrbP = supportsEld ? resolveUnitChaos('currency:orb-of-conflict', '冲突石', priceMap) : { valid: false }
+  const conflictOrbP = supportsEld ? { id: 'currency:orb-of-conflict', name: '冲突石', ...resolveUnitChaos('currency:orb-of-conflict', '冲突石', priceMap) } : { valid: false }
+  const targetDomOrbs = [null, targetDomOrb, targetDomT2, targetDomT3, targetDomT4]
+  const oppDomOrbs = [null, oppDomOrb, oppDomT2, oppDomT3, oppDomT4]
   const targetDomP = supportsEld ? targetDomOrb : { valid: false }
   const oppDomP = supportsEld ? oppDomOrb : { valid: false }
   const canUseEldOppUnbrick = Boolean(supportsEld && eldAnnulP.valid && oppDomP.valid)
   // PoE 1 真实古灵支配规则：双侧交替切换支配会产生平阶无支配，必须依次升至 T2/T3/T4 甚至冲突石。
-  // 只有全部升阶通货与冲突石均有有效价格时，才允许双侧来回切换；并按真实阶梯切侧成本做经济性比较！
+  // 只有全部升阶通货与冲突石均有有效价格时，才允许评估双侧来回切换，并用精确 49 态马尔可夫比较真成本！
   const canFlipDualEldritch = Boolean(
     supportsEld && eldAnnulP.valid && targetDomP.valid && oppDomP.valid
     && targetDomT2.valid && oppDomT2.valid && targetDomT3.valid && oppDomT3.valid
     && targetDomT4.valid && oppDomT4.valid && conflictOrbP.valid
   )
-  const avgDualSwitchChaos = canFlipDualEldritch
-    ? (targetDomT2.unitChaos + oppDomT2.unitChaos + targetDomT3.unitChaos + oppDomT3.unitChaos) * 0.25
-    : Infinity
   const canUseEldTargetRescue = Boolean(
     supportsEld && eldAnnulP.valid && targetDomP.valid
     && (!canUseEldOppUnbrick || canFlipDualEldritch)
@@ -3155,241 +3607,284 @@ function evaluateSameSideVeiledChains({
       ? [{ resourceId: 'currency:alchemy', resourceName: '点金石', amount: 1 }]
       : []
 
-    // Decide whether Eldritch Annul rescue on targetSide (when targetSide has exactly 1 extra junk/failed-veiled mod)
-    // strictly saves expected chaos vs directly restarting Step 1!
     const pTargetRescue = kNatNonFrac > 0 ? (1 / (kNatNonFrac + 1)) : 0
-    const targetRescueDomCost = canUseEldOppUnbrick ? avgDualSwitchChaos : targetDomP.unitChaos
-    const useEldTargetRescue = Boolean(
-      kNatNonFrac > 0
-      && canUseEldTargetRescue
-      && (eldAnnulP.unitChaos + targetRescueDomCost) < pTargetRescue * (step1Chaos + step1ResetChaos)
-    )
-    const avgRegRescueAnnuls = 1 + (1.5 / (kNatNonFrac + 2))
-    const useRegTargetRescue = Boolean(
-      !supportsEld
-      && kNatNonFrac > 0
-      && annulP.valid
-      && (avgRegRescueAnnuls * annulP.unitChaos) < pTargetRescue * (step1Chaos + step1ResetChaos)
-    )
-
-    let pSuccess = 0
-    let pContinueClean = 0
-    let pRestart = 0
-    let pBlockApplied = 0
-    let expOppEldAnnul = 0
-    let expTargetEldAnnul = 0
-    let expRegAnnul = 0
-    let expOppDomOrbs = 0
-    let expTargetDomOrbs = 0
-    const successSlotWeights = new Map()
-
-    const addSuccessSlot = (cT, cO, prob) => {
-      if (!(prob > 0)) return
-      const key = `${cT}:${cO}`
-      successSlotWeights.set(key, (successSlotWeights.get(key) || 0) + prob)
+    const rescueModes = [{ useEldTargetRescue: false, useRegTargetRescue: false }]
+    if (kNatNonFrac > 0 && canUseEldTargetRescue) {
+      rescueModes.push({ useEldTargetRescue: true, useRegTargetRescue: false })
+    } else if (kNatNonFrac > 0 && !supportsEld && annulP.valid) {
+      rescueModes.push({ useEldTargetRescue: false, useRegTargetRescue: true })
     }
 
-    // Branch 1: Veiled mod lands on targetSide!
-    for (const [key, rawProb] of distOnTarget.entries()) {
-      const [cT, cO] = key.split(':').map(Number)
-      const pBranch = pLandTarget * rawProb
-      const canBlock = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
-      const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
-      if (canBlock) pBlockApplied += pBranch
+    let bestModeEval = null
+    for (const { useEldTargetRescue, useRegTargetRescue } of rescueModes) {
+      let pSuccess = 0
+      let pWinWithO = 0
+      let pStayNone = 0
+      let pStayO = 0
+      let pStayT = 0
+      let pStayTO = 0
+      let pRestartNone = 0
+      let pRestartT = 0
+      let pRestart = 0
+      let pBlockApplied = 0
+      let expOppEldAnnul = 0
+      let expTargetEldAnnul = 0
+      let expRegAnnul = 0
+      const successSlotWeights = new Map()
 
-      const pHit = pBranch * pUnveil
-      const pMiss = pBranch * (1 - pUnveil)
-
-      // 1a. Unveil HIT
-      const openT = maxTarget - cT
-      const openO = maxOpp - cO
-      const oppMutableCount = Math.max(0, cO - oppFracCount)
-      if (openT >= reqOpenTargetAfter && openO >= reqOpenOppAfter) {
-        pSuccess += pHit
-        addSuccessSlot(cT, cO, pHit)
-      } else if (openT >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && oppMutableCount > 0) {
-        if (canUseEldOppUnbrick) {
-          pSuccess += pHit
-          expOppEldAnnul += pHit
-          expOppDomOrbs += pHit
-          addSuccessSlot(cT, cO - 1, pHit)
-        } else if (annulP.valid) {
-          const targetMutableCount = Math.max(0, cT - samePreSpecs.length)
-          const totalMutable = oppMutableCount + targetMutableCount
-          const rOk = oppMutableCount / totalMutable
-          pSuccess += pHit * rOk
-          expRegAnnul += pHit
-          addSuccessSlot(cT, cO - 1, pHit * rOk)
-          if (kNatNonFrac > 0) pRestart += pHit * (1 - rOk)
-          else pContinueClean += pHit * (1 - rOk)
-        } else {
-          if (kNatNonFrac > 0) pRestart += pHit
-          else pContinueClean += pHit
-        }
-      } else {
-        if (kNatNonFrac > 0) pRestart += pHit
-        else pContinueClean += pHit
+      const addSuccessSlot = (cT, cO, prob) => {
+        if (!(prob > 0)) return
+        const key = `${cT}:${cO}`
+        successSlotWeights.set(key, (successSlotWeights.get(key) || 0) + prob)
       }
 
-      // 1b. Unveil MISS
-      if (kNatNonFrac === 0) {
-        // No mutable natural targets to protect -> directly reroll Veiled Chaos Orb!
-        pContinueClean += pMiss
-      } else if (useEldTargetRescue && cT === kNat + 1) {
-        expTargetEldAnnul += pMiss
-        expTargetDomOrbs += pMiss
-        const pKeep = pMiss * pTargetRescue
-        const pLost = pMiss * (1 - pTargetRescue)
-        if (cO >= maxOpp) {
-          if (canUseEldOppUnbrick && oppMutableCount > 0) {
-            expOppEldAnnul += pKeep
-            expOppDomOrbs += pKeep
-            pContinueClean += pKeep
+      // Branch 1: Veiled mod lands on targetSide!
+      for (const [key, rawProb] of distOnTarget.entries()) {
+        const [cT, cO] = key.split(':').map(Number)
+        const pBranch = pLandTarget * rawProb
+        const extraT = Math.max(0, cT - (kNat + 1))
+        const pNoVeilConflict = extraT === 0
+          ? 1
+          : Math.pow(Math.max(0, 1 - pOneExtraConflictsVeil), extraT)
+        const canBlockSlot = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
+        const pBlockEffective = canBlockSlot
+          ? (extraT === 0 ? 1 : Math.pow(Math.max(0, 1 - pOneExtraConflictsBlock), extraT))
+          : 0
+        if (pBlockEffective > 0) pBlockApplied += pBranch * pBlockEffective
+        const pUnveilEff = pBlockEffective * unveilOpt.probability + (1 - pBlockEffective) * unveilOpt.unblockedProbability
+
+        const pHit = pBranch * pNoVeilConflict * pUnveilEff
+        const pMiss = Math.max(0, pBranch - pHit)
+
+        // 1a. Unveil HIT
+        const openT = maxTarget - cT
+        const openO = maxOpp - cO
+        const oppMutableCount = Math.max(0, cO - oppFracCount)
+        if (openT >= reqOpenTargetAfter && openO >= reqOpenOppAfter) {
+          pSuccess += pHit
+          addSuccessSlot(cT, cO, pHit)
+        } else if (openT >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && oppMutableCount > 0) {
+          if (canUseEldOppUnbrick) {
+            pSuccess += pHit
+            pWinWithO += pHit
+            expOppEldAnnul += pHit
+            addSuccessSlot(cT, cO - 1, pHit)
+          } else if (annulP.valid) {
+            const targetMutableCount = Math.max(0, cT - samePreSpecs.length)
+            const totalMutable = oppMutableCount + targetMutableCount
+            const rOk = oppMutableCount / totalMutable
+            pSuccess += pHit * rOk
+            expRegAnnul += pHit
+            addSuccessSlot(cT, cO - 1, pHit * rOk)
+            if (kNatNonFrac > 0) { pRestart += pHit * (1 - rOk); pRestartNone += pHit * (1 - rOk) }
+            else pStayNone += pHit * (1 - rOk)
           } else {
-            pRestart += pKeep
+            if (kNatNonFrac > 0) { pRestart += pHit; pRestartNone += pHit }
+            else pStayNone += pHit
           }
         } else {
-          pContinueClean += pKeep
+          if (kNatNonFrac > 0) { pRestart += pHit; pRestartNone += pHit }
+          else pStayNone += pHit
         }
-        pRestart += pLost
-      } else if (useRegTargetRescue && cT === kNat + 1) {
-        // 非古灵底材普通剥离救援：持续剥离直至命中 targetSide（保留前置概率 = 1/(kNatNonFrac+1)，期望剥离数 = 1 + oppMut/(kNatNonFrac+2)）
-        const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
-        expRegAnnul += pMiss * expAnn1
-        let pKeep = pMiss * pTargetRescue
-        if (cO >= maxOpp && oppMutableCount > 0) {
-          const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
-          expRegAnnul += pKeep * pOppStillFull
-          const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
-          pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
-        } else if (cO >= maxOpp) {
-          pKeep = 0
+
+        // 1b. Unveil MISS
+        if (kNatNonFrac === 0) {
+          pStayNone += pMiss
+        } else if (useEldTargetRescue && cT === kNat + 1) {
+          expTargetEldAnnul += pMiss
+          const pKeep = pMiss * pTargetRescue
+          const pLost = pMiss * (1 - pTargetRescue)
+          if (cO >= maxOpp) {
+            if (canUseEldOppUnbrick && oppMutableCount > 0) {
+              expOppEldAnnul += pKeep
+              pStayTO += pKeep
+            } else {
+              pRestart += pKeep
+              pRestartT += pKeep
+            }
+          } else {
+            pStayT += pKeep
+          }
+          pRestart += pLost
+          pRestartT += pLost
+        } else if (useRegTargetRescue && cT === kNat + 1) {
+          const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
+          expRegAnnul += pMiss * expAnn1
+          let pKeep = pMiss * pTargetRescue
+          if (cO >= maxOpp && oppMutableCount > 0) {
+            const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
+            expRegAnnul += pKeep * pOppStillFull
+            const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
+            pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
+          } else if (cO >= maxOpp) {
+            pKeep = 0
+          }
+          pStayNone += pKeep
+          const pR = Math.max(0, pMiss - pKeep)
+          pRestart += pR
+          pRestartNone += pR
+        } else {
+          pRestart += pMiss
+          pRestartNone += pMiss
         }
-        pContinueClean += pKeep
-        pRestart += Math.max(0, pMiss - pKeep)
-      } else {
-        pRestart += pMiss
-      }
-    }
-
-    // Branch 2: Veiled mod lands on oppSide!
-    for (const [key, rawProb] of distOnOpp.entries()) {
-      const [cT, cO] = key.split(':').map(Number)
-      const pBranch = pLandOpp * rawProb
-      const oppMutableCount = Math.max(0, cO - oppFracCount)
-
-      if (kNatNonFrac === 0) {
-        pContinueClean += pBranch
-        continue
       }
 
-      if (cT === kNat) {
-        // TargetSide remained 100% clean (0 junk added!)
-        if (cO < maxOpp) {
-          pContinueClean += pBranch
-        } else if (canUseEldOppUnbrick && oppMutableCount > 0) {
-          expOppEldAnnul += pBranch
-          expOppDomOrbs += pBranch
-          pContinueClean += pBranch
-        } else if (annulP.valid && oppMutableCount > 0) {
-          const totalMutable = oppMutableCount + kNatNonFrac
-          const qOk = oppMutableCount / totalMutable
-          expRegAnnul += pBranch
-          pContinueClean += pBranch * qOk
-          pRestart += pBranch * (1 - qOk)
+      // Branch 2: Veiled mod lands on oppSide!
+      for (const [key, rawProb] of distOnOpp.entries()) {
+        const [cT, cO] = key.split(':').map(Number)
+        const pBranch = pLandOpp * rawProb
+        const oppMutableCount = Math.max(0, cO - oppFracCount)
+
+        if (kNatNonFrac === 0) {
+          pStayNone += pBranch
+          continue
+        }
+
+        if (cT === kNat) {
+          if (cO < maxOpp) {
+            pStayNone += pBranch
+          } else if (canUseEldOppUnbrick && oppMutableCount > 0) {
+            expOppEldAnnul += pBranch
+            pStayO += pBranch
+          } else if (annulP.valid && oppMutableCount > 0) {
+            const totalMutable = oppMutableCount + kNatNonFrac
+            const qOk = oppMutableCount / totalMutable
+            expRegAnnul += pBranch
+            pStayNone += pBranch * qOk
+            pRestart += pBranch * (1 - qOk)
+            pRestartNone += pBranch * (1 - qOk)
+          } else {
+            pRestart += pBranch
+            pRestartNone += pBranch
+          }
+        } else if (useEldTargetRescue && cT === kNat + 1) {
+          expTargetEldAnnul += pBranch
+          const pKeep = pBranch * pTargetRescue
+          const pLost = pBranch * (1 - pTargetRescue)
+          if (cO >= maxOpp) {
+            if (canUseEldOppUnbrick && oppMutableCount > 0) {
+              expOppEldAnnul += pKeep
+              pStayTO += pKeep
+            } else {
+              pRestart += pKeep
+              pRestartT += pKeep
+            }
+          } else {
+            pStayT += pKeep
+          }
+          pRestart += pLost
+          pRestartT += pLost
+        } else if (useRegTargetRescue && cT === kNat + 1) {
+          const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
+          expRegAnnul += pBranch * expAnn1
+          let pKeep = pBranch * pTargetRescue
+          if (cO >= maxOpp && oppMutableCount > 0) {
+            const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
+            expRegAnnul += pKeep * pOppStillFull
+            const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
+            pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
+          } else if (cO >= maxOpp) {
+            pKeep = 0
+          }
+          pStayNone += pKeep
+          const pR = Math.max(0, pBranch - pKeep)
+          pRestart += pR
+          pRestartNone += pR
         } else {
           pRestart += pBranch
+          pRestartNone += pBranch
         }
-      } else if (useEldTargetRescue && cT === kNat + 1) {
-        expTargetEldAnnul += pBranch
-        expTargetDomOrbs += pBranch
-        const pKeep = pBranch * pTargetRescue
-        const pLost = pBranch * (1 - pTargetRescue)
-        if (cO >= maxOpp) {
-          if (canUseEldOppUnbrick && oppMutableCount > 0) {
-            expOppEldAnnul += pKeep
-            expOppDomOrbs += pKeep
-            pContinueClean += pKeep
-          } else {
-            pRestart += pKeep
-          }
-        } else {
-          pContinueClean += pKeep
+      }
+
+      if (!(pSuccess > 1e-6)) continue
+
+      const eldritchDomTotalRes = solveSameSideEldritchDominanceMarkov({
+        pWinWithO,
+        pStayNone,
+        pStayO,
+        pStayT,
+        pStayTO,
+        pRestartNone,
+        pRestartO: 0,
+        pRestartT,
+        pRestartTO: 0,
+        resetsOnRestart: Boolean(recombinatorMode),
+        prepUsesTargetEldProb: prepStage?.policy?.rescueKind === 'eldritch-annul' ? 0.65 : 0,
+        targetOrbs: targetDomOrbs,
+        oppOrbs: oppDomOrbs,
+        conflictOrb: conflictOrbP
+      })
+      if (!eldritchDomTotalRes) continue
+
+      const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
+      const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+      const perRoundBaseRes = sumCosts([
+        lockCosts,
+        [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
+        pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
+        pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : []
+      ])
+      const perRoundExtraRes = sumCosts([
+        (expOppEldAnnul + expTargetEldAnnul) > 0
+          ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul + expTargetEldAnnul }]
+          : [],
+        expRegAnnul > 0
+          ? [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: expRegAnnul }]
+          : []
+      ])
+      const perRoundTotalRes = sumCosts([perRoundBaseRes, perRoundExtraRes])
+      const pricedRound = priceCostList(perRoundTotalRes, priceMap)
+      if (!pricedRound.valid) continue
+
+      const expectedRounds = 1 / pSuccess
+      const expectedRestarts = pRestart / pSuccess
+      const multStep1 = 1 + expectedRestarts
+      const resetScourRes = (needsAltResetScour && expectedRestarts > 0 && scourP.valid)
+        ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedRestarts }]
+        : []
+
+      const veiledStageRes = sumCosts([
+        initAlchRes,
+        eldritchDomTotalRes,
+        scaleCosts(perRoundTotalRes, expectedRounds),
+        resetScourRes
+      ])
+      const pricedVeiledStage = priceCostList(veiledStageRes, priceMap)
+      if (!pricedVeiledStage.valid) continue
+
+      const totalEvalChaos = step1Chaos * multStep1 + pricedVeiledStage.totalChaos
+      if (!bestModeEval || totalEvalChaos < bestModeEval.totalEvalChaos) {
+        bestModeEval = {
+          totalEvalChaos,
+          useEldTargetRescue,
+          useRegTargetRescue,
+          pSuccess,
+          pBlockApplied,
+          expectedRounds,
+          multStep1,
+          perRoundBaseRes,
+          pricedRound,
+          veiledStageRes,
+          pricedVeiledStage,
+          successSlotWeights
         }
-        pRestart += pLost
-      } else if (useRegTargetRescue && cT === kNat + 1) {
-        const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
-        expRegAnnul += pBranch * expAnn1
-        let pKeep = pBranch * pTargetRescue
-        if (cO >= maxOpp && oppMutableCount > 0) {
-          const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
-          expRegAnnul += pKeep * pOppStillFull
-          const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
-          pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
-        } else if (cO >= maxOpp) {
-          pKeep = 0
-        }
-        pContinueClean += pKeep
-        pRestart += Math.max(0, pBranch - pKeep)
-      } else {
-        pRestart += pBranch
       }
     }
 
-    if (!(pSuccess > 1e-6)) continue
-
-    const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
-    const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
-    const perRoundBaseRes = sumCosts([
-      lockCosts,
-      [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
-      pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
-      pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : []
-    ])
-    const perRoundExtraRes = sumCosts([
-      (expOppEldAnnul + expTargetEldAnnul) > 0
-        ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul + expTargetEldAnnul }]
-        : [],
-      expRegAnnul > 0
-        ? [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: expRegAnnul }]
-        : [],
-      (useEldTargetRescue && expOppDomOrbs > 0 && oppDomT2.valid && oppDomT3.valid)
-        ? [
-            { resourceId: oppDomT2.id, resourceName: oppDomT2.name, amount: expOppDomOrbs * 0.5 },
-            { resourceId: oppDomT3.id, resourceName: oppDomT3.name, amount: expOppDomOrbs * 0.5 }
-          ]
-        : [],
-      (useEldTargetRescue && expTargetDomOrbs > 0 && targetDomT2.valid && targetDomT3.valid)
-        ? [
-            { resourceId: targetDomT2.id, resourceName: targetDomT2.name, amount: expTargetDomOrbs * 0.5 },
-            { resourceId: targetDomT3.id, resourceName: targetDomT3.name, amount: expTargetDomOrbs * 0.5 }
-          ]
-        : []
-    ])
-    const perRoundTotalRes = sumCosts([perRoundBaseRes, perRoundExtraRes])
-    const pricedRound = priceCostList(perRoundTotalRes, priceMap)
-    if (!pricedRound.valid) continue
-
-    const expectedRounds = 1 / pSuccess
-    const expectedRestarts = pRestart / pSuccess
-    const multStep1 = 1 + expectedRestarts
-    const resetScourRes = (needsAltResetScour && expectedRestarts > 0 && scourP.valid)
-      ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedRestarts }]
-      : []
-    const initSingleDomRes = (!useEldTargetRescue && expOppDomOrbs > 0)
-      ? [{ resourceId: oppDomOrb.id, resourceName: oppDomOrb.name, amount: Math.min(1, expectedRounds * expOppDomOrbs) }]
-      : (useEldTargetRescue && (expOppDomOrbs > 0 || expTargetDomOrbs > 0))
-          ? [{ resourceId: targetDomOrb.id, resourceName: targetDomOrb.name, amount: 1 }]
-          : []
-
-    const veiledStageRes = sumCosts([
-      initAlchRes,
-      initSingleDomRes,
-      scaleCosts(perRoundTotalRes, expectedRounds),
-      resetScourRes
-    ])
-    const pricedVeiledStage = priceCostList(veiledStageRes, priceMap)
-    if (!pricedVeiledStage.valid) continue
+    if (!bestModeEval) continue
+    const {
+      useEldTargetRescue,
+      useRegTargetRescue,
+      pSuccess,
+      pBlockApplied,
+      expectedRounds,
+      multStep1,
+      perRoundBaseRes,
+      pricedRound,
+      veiledStageRes,
+      pricedVeiledStage,
+      successSlotWeights
+    } = bestModeEval
 
     const scaledPrepStage = prepStage
       ? {
@@ -3702,6 +4197,39 @@ function computeAwakenerMergeSlotDist(dataset, base, itemLevel, variant, recSpec
  * Channel C: Exact Two-Side Staged Progression with real Stage 1 -> Stage 2 slot transfer
  * AND absorbing-Markov full-slot brick / restart accounting!
  */
+function scaleStartRouteStage0(startRoute, m0) {
+  if (!startRoute?.stage0 || !(m0 > 1 + 1e-6)) return startRoute
+  const st0 = startRoute.stage0
+  if (startRoute.dominanceMeta) {
+    // 统御升尊崇回退是在同一势力底材上重洗：底材只买 1 次，仅制作耗材按 m0 倍放大
+    const baseC = Math.max(0, Number(startRoute.baseCostChaos) || 0)
+    const craftC = Number.isFinite(st0.craftOnlyChaos) ? st0.craftOnlyChaos : Math.max(0, (st0.expectedChaos || 0) - baseC)
+    const baseEntries = (st0.totalResources ?? []).filter((r) => String(r?.resourceId || '').startsWith('base:'))
+    const craftEntries = (st0.totalResources ?? []).filter((r) => !String(r?.resourceId || '').startsWith('base:'))
+    return {
+      ...startRoute,
+      stage0: {
+        ...st0,
+        expectedAttempts: (st0.expectedAttempts || 1) * m0,
+        expectedChaos: baseC + craftC * m0,
+        craftOnlyChaos: craftC * m0,
+        p90Chaos: baseC + Math.max(craftC, (st0.p90Chaos || st0.expectedChaos || 0) - baseC) * m0,
+        totalResources: sumCosts([baseEntries, scaleCosts(craftEntries, m0)])
+      }
+    }
+  }
+  return {
+    ...startRoute,
+    stage0: {
+      ...st0,
+      expectedAttempts: (st0.expectedAttempts || 1) * m0,
+      expectedChaos: (st0.expectedChaos || 0) * m0,
+      p90Chaos: (st0.p90Chaos || st0.expectedChaos || 0) * m0,
+      totalResources: scaleCosts(st0.totalResources ?? [], m0)
+    }
+  }
+}
+
 function evaluateTwoSideStagedCombinations({
   dataset,
   base,
@@ -4867,10 +5395,237 @@ function evaluateTwoSideStagedCombinations({
             && effectiveReqOpenFirst === 0
             && baseFirstLen === maxFirstSlots - 1
           )
+          const useThreeStateFirstDrift = Boolean(
+            lock.kind !== 'fractured-only'
+            && effectiveReqOpenFirst === 0
+            && baseFirstLen === 1
+            && maxFirstSlots === 3
+          )
 
           let mk = null
           let swapSharesEff = dist.swapSharesByElement
           let benchSharesEff = dist.benchFinishShares
+
+          if (useThreeStateFirstDrift) {
+            const filler1 = { groupId: '__s2_first_filler_0', affixType: firstSide, fractured: false, source: 'natural' }
+            const filler2 = { groupId: '__s2_first_filler_1', affixType: firstSide, fractured: false, source: 'natural' }
+            const dist2 = computeExactRareRollDistribution({
+              basePrefixes: firstSide === 'prefix' ? [...baseSt.prefixes, filler1] : baseSt.prefixes,
+              baseSuffixes: firstSide === 'suffix' ? [...baseSt.suffixes, filler1] : baseSt.suffixes,
+              maxP: base.maxAffixes.prefix,
+              maxS: base.maxAffixes.suffix,
+              mainPool,
+              tagPool,
+              targetSpecs: effectiveSecondSpecs,
+              goalSpec: isSecondPool ? secondSideGoalSpec : null,
+              reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              resSwapPlan: activeSwap,
+              benchSpecs,
+              opportunisticBenchSpecs
+            })
+            const dist3 = computeExactRareRollDistribution({
+              basePrefixes: firstSide === 'prefix' ? [...baseSt.prefixes, filler1, filler2] : baseSt.prefixes,
+              baseSuffixes: firstSide === 'suffix' ? [...baseSt.suffixes, filler1, filler2] : baseSt.suffixes,
+              maxP: base.maxAffixes.prefix,
+              maxS: base.maxAffixes.suffix,
+              mainPool,
+              tagPool,
+              targetSpecs: effectiveSecondSpecs,
+              goalSpec: isSecondPool ? secondSideGoalSpec : null,
+              reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              resSwapPlan: activeSwap,
+              benchSpecs,
+              opportunisticBenchSpecs
+            })
+
+            // Exact unbrick distribution from c1 in {1, 2, 3} with full secondSide (secMut mods)
+            const evalUnbrickDist3 = (fTargets, fJunk, secMut) => {
+              const out = { toC1: [0, 0, 0], pBrick: 0, annuls: 0 } // index 0->c1=1, 1->c1=2, 2->c1=3
+              const c1Idx = Math.max(0, Math.min(2, fTargets + fJunk - 1))
+              if (useEldUnbrick) {
+                out.toC1[c1Idx] = 1
+                out.annuls = 1
+                return out
+              }
+              if (!annulP.valid) {
+                out.pBrick = 1
+                return out
+              }
+              const tot = secMut + fTargets + fJunk
+              if (!(tot > 0)) {
+                out.pBrick = 1
+                return out
+              }
+              out.annuls = 1
+              out.toC1[c1Idx] += secMut / tot
+              out.pBrick += fTargets / tot
+              if (fJunk > 0) {
+                const sub = evalUnbrickDist3(fTargets, fJunk - 1, secMut)
+                const pFJ = fJunk / tot
+                out.annuls += pFJ * sub.annuls
+                out.pBrick += pFJ * sub.pBrick
+                for (let k = 0; k < 3; k += 1) out.toC1[k] += pFJ * sub.toC1[k]
+              }
+              return out
+            }
+
+            const evalHitRescue3 = (d, extraFJ) => {
+              let pResc = 0
+              let annResc = 0
+              let pBrk = 0
+              if (d.blockedOutcomes.length > 0 && (useEldUnbrick || annulP.valid)) {
+                for (const b of d.blockedOutcomes) {
+                  if (useEldUnbrick && b.lackingSide !== 'both') {
+                    const tot = b.helpfulJunk + b.vulnerableLacking
+                    if (tot > 0) {
+                      pResc += b.prob * (b.helpfulJunk / tot)
+                      if (b.lackingSide === firstSide && firstSideNonFracCount > 0) pBrk += b.prob * (firstSideNonFracCount / tot)
+                      annResc += b.prob
+                    }
+                  } else if (annulP.valid) {
+                    const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + extraFJ
+                    if (tot > 0) {
+                      pResc += b.prob * (b.helpfulJunk / tot)
+                      pBrk += b.prob * (firstSideNonFracCount / tot)
+                      annResc += b.prob
+                    }
+                  }
+                }
+              }
+              return { pResc, annResc, pBrk }
+            }
+
+            const ub1 = evalUnbrickDist3(firstSideNonFracCount, Math.max(0, 1 - firstSideNonFracCount), nonFracSecondFullCount)
+            const ub2 = evalUnbrickDist3(firstSideNonFracCount, Math.max(0, 2 - firstSideNonFracCount), nonFracSecondFullCount)
+            const ub3 = evalUnbrickDist3(firstSideNonFracCount, Math.max(0, 3 - firstSideNonFracCount), nonFracSecondFullCount)
+
+            const r1 = evalHitRescue3(dist, 0)
+            const r2 = evalHitRescue3(dist2, 1)
+            const r3 = evalHitRescue3(dist3, 2)
+            const pWin1 = dist.pHitClean + r1.pResc
+            const pWin2 = dist2.pHitClean + r2.pResc
+            const pWin3 = dist3.pHitClean + r3.pResc
+
+            // State 0 (c1=1) transitions
+            const pFullF1 = firstSide === 'prefix' ? (dist.missFullPProb || 0) : (dist.missFullSProb || 0)
+            const pFullS1 = secondSide === 'prefix' ? (dist.missFullPProb || 0) : (dist.missFullSProb || 0)
+            const pBoth1 = Math.min(pFullF1, pFullS1, dist.missBothFullProb || 0)
+            const p1to3Clean = Math.max(0, pFullF1 - pBoth1)
+            const p1LowSec = Math.max(0, pFullS1 - pBoth1)
+            const p1to2Clean = Math.max(0, 1 - pWin1 - pFullF1 - pFullS1 + pBoth1)
+            const p1StayFull = p1LowSec * 0.55
+            const p1Grow2Full = p1LowSec * 0.45
+            const pBrick1 = r1.pBrk + p1StayFull * ub1.pBrick + p1Grow2Full * ub2.pBrick + pBoth1 * ub3.pBrick
+            const row1 = [
+              p1StayFull * ub1.toC1[0] + p1Grow2Full * ub2.toC1[0] + pBoth1 * ub3.toC1[0],
+              p1to2Clean + p1StayFull * ub1.toC1[1] + p1Grow2Full * ub2.toC1[1] + pBoth1 * ub3.toC1[1],
+              p1to3Clean + p1StayFull * ub1.toC1[2] + p1Grow2Full * ub2.toC1[2] + pBoth1 * ub3.toC1[2]
+            ]
+            const unbAnn1 = p1StayFull * ub1.annuls + p1Grow2Full * ub2.annuls + pBoth1 * ub3.annuls
+
+            // State 1 (c1=2) transitions
+            const pFullF2 = firstSide === 'prefix' ? (dist2.missFullPProb || 0) : (dist2.missFullSProb || 0)
+            const pFullS2 = secondSide === 'prefix' ? (dist2.missFullPProb || 0) : (dist2.missFullSProb || 0)
+            const pBoth2 = Math.min(pFullF2, pFullS2, dist2.missBothFullProb || 0)
+            const p2to3Clean = Math.max(0, pFullF2 - pBoth2)
+            const p2LowSec = Math.max(0, pFullS2 - pBoth2)
+            const p2StayClean = Math.max(0, 1 - pWin2 - pFullF2 - pFullS2 + pBoth2)
+            const pBrick2 = r2.pBrk + p2LowSec * ub2.pBrick + pBoth2 * ub3.pBrick
+            const row2 = [
+              p2LowSec * ub2.toC1[0] + pBoth2 * ub3.toC1[0],
+              p2StayClean + p2LowSec * ub2.toC1[1] + pBoth2 * ub3.toC1[1],
+              p2to3Clean + p2LowSec * ub2.toC1[2] + pBoth2 * ub3.toC1[2]
+            ]
+            const unbAnn2 = p2LowSec * ub2.annuls + pBoth2 * ub3.annuls
+
+            // State 2 (c1=3) transitions
+            const pFullS3 = secondSide === 'prefix' ? (dist3.missFullPProb || 0) : (dist3.missFullSProb || 0)
+            const p3StayClean = Math.max(0, 1 - pWin3 - pFullS3)
+            const pBrick3 = r3.pBrk + pFullS3 * ub3.pBrick
+            const row3 = [
+              pFullS3 * ub3.toC1[0],
+              pFullS3 * ub3.toC1[1],
+              p3StayClean + pFullS3 * ub3.toC1[2]
+            ]
+            const unbAnn3 = pFullS3 * ub3.annuls
+
+            const wInit = [1, 0, 0]
+            if (effectiveHitSlotDist?.length) {
+              const rawW = [0, 0, 0]
+              let sumW = 0
+              for (const sl of effectiveHitSlotDist) {
+                const w = Number(sl.condProb ?? sl.prob ?? 0)
+                if (!(w > 0)) continue
+                const c1 = Math.max(1, Math.min(3, Number(firstSide === 'prefix' ? sl.p : sl.s) || 1))
+                rawW[c1 - 1] += w
+                sumW += w
+              }
+              if (sumW > 0) {
+                wInit[0] = rawW[0] / sumW
+                wInit[1] = rawW[1] / sumW
+                wInit[2] = rawW[2] / sumW
+              }
+            }
+
+            const rows = [row1, row2, row3]
+            const bricks = [pBrick1, pBrick2, pBrick3]
+            const A3 = Array.from({ length: 3 }, (_, j) =>
+              Array.from({ length: 3 }, (_, i) => (i === j ? 1 : 0) - (rows[i][j] + bricks[i] * wInit[j]))
+            )
+            const visits3 = solveLinearSystem(A3, wInit)
+            if (visits3 && visits3.every((v) => Number.isFinite(v) && v >= -1e-6) && (pWin1 > 0 || pWin2 > 0 || pWin3 > 0)) {
+              const N1 = Math.max(0, visits3[0])
+              const N2 = Math.max(0, visits3[1])
+              const N3 = Math.max(0, visits3[2])
+              const expectedAttempts = N1 + N2 + N3
+              const expectedStage1Restarts = N1 * pBrick1 + N2 * pBrick2 + N3 * pBrick3
+              const expectedUnbrickAnnuls = N1 * unbAnn1 + N2 * unbAnn2 + N3 * unbAnn3
+              const expectedRescueAnnuls = N1 * r1.annResc + N2 * r2.annResc + N3 * r3.annResc
+              const annulUnit = useEldUnbrick ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : 0)
+              const outerNeedsReset3 = Boolean(
+                !s1Stage
+                && awakenerStartRoute?.dominanceMeta
+                && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
+                && scourP.valid
+              )
+              const resetC = (s1NeedsResetScour || outerNeedsReset3) ? scourP.unitChaos : 0
+              const stage2DirectChaos = expectedAttempts * pricedAtt.totalChaos
+                + (expectedUnbrickAnnuls + expectedRescueAnnuls) * annulUnit
+                + expectedStage1Restarts * resetC
+              if (Number.isFinite(expectedAttempts) && expectedAttempts > 0 && Number.isFinite(stage2DirectChaos)) {
+                mk = {
+                  valid: true,
+                  pSuccess: 1 / expectedAttempts,
+                  expectedAttempts,
+                  expectedStage1Restarts,
+                  stage1Multiplier: 1 + expectedStage1Restarts,
+                  expectedUnbrickAnnuls,
+                  expectedRescueAnnuls,
+                  stage2DirectChaos
+                }
+                const hitW1 = N1 * pWin1
+                const hitW2 = N2 * pWin2
+                const hitW3 = N3 * pWin3
+                const hitWNorm = (hitW1 + hitW2 + hitW3) || 1
+                const mergedSwaps = new Map()
+                for (const [dObj, hw] of [[dist, hitW1], [dist2, hitW2], [dist3, hitW3]]) {
+                  for (const [el, sh] of (dObj.swapSharesByElement || new Map()).entries()) {
+                    mergedSwaps.set(el, (mergedSwaps.get(el) || 0) + (hw / hitWNorm) * sh)
+                  }
+                }
+                swapSharesEff = mergedSwaps
+                const mergedBench = new Map()
+                for (const [dObj, hw] of [[dist, hitW1], [dist2, hitW2], [dist3, hitW3]]) {
+                  for (const [sp, sh] of (dObj.benchFinishShares || new Map()).entries()) {
+                    mergedBench.set(sp, (mergedBench.get(sp) || 0) + (hw / hitWNorm) * sh)
+                  }
+                }
+                benchSharesEff = mergedBench
+              }
+            }
+          }
 
           if (useTwoStateFirstDrift) {
             const fillerAffix = {
@@ -5053,9 +5808,18 @@ function evaluateTwoSideStagedCombinations({
           }
 
           if (!mk) {
+            const outerRestartBasePre = (!s1Stage && awakenerStartRoute?.stage0)
+              ? (awakenerStartRoute.stage0.craftOnlyChaos ?? awakenerStartRoute.stage0.expectedChaos ?? 0)
+              : 0
+            const outerNeedsResetScourPre = Boolean(
+              !s1Stage
+              && awakenerStartRoute?.dominanceMeta
+              && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
+              && scourP.valid
+            )
             mk = solveLockedRerollWithFullBrickMarkov({
-              stage1Chaos: s1Chaos,
-              stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
+              stage1Chaos: s1Chaos + outerRestartBasePre,
+              stage1RestartResetChaos: (s1NeedsResetScour || outerNeedsResetScourPre) ? scourP.unitChaos : 0,
               attemptChaos: pricedAtt.totalChaos,
               pHitClean: dist.pHitClean,
               pHitRescued,
@@ -5111,7 +5875,13 @@ function evaluateTwoSideStagedCombinations({
                 amount: totalAnnuls
               }]
             : []
-          const resetScourRes = (s1NeedsResetScour && mk.expectedStage1Restarts > 0)
+          const outerNeedsResetScour = Boolean(
+            !s1Stage
+            && awakenerStartRoute?.dominanceMeta
+            && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
+            && scourP.valid
+          )
+          const resetScourRes = ((s1NeedsResetScour || outerNeedsResetScour) && mk.expectedStage1Restarts > 0)
             ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: mk.expectedStage1Restarts }]
             : []
 
@@ -5127,7 +5897,9 @@ function evaluateTwoSideStagedCombinations({
             avgOppBenchCosts
           ])
           const s2Priced = priceCostList(s2TotalRes, priceMap)
-          const outerRestartBase = (!s1Stage && awakenerStartRoute?.stage0?.expectedChaos) ? awakenerStartRoute.stage0.expectedChaos : 0
+          const outerRestartBase = (!s1Stage && awakenerStartRoute?.stage0)
+            ? (awakenerStartRoute.stage0.craftOnlyChaos ?? awakenerStartRoute.stage0.expectedChaos ?? 0)
+            : 0
           const totalC = mk.stage1Multiplier * (s1Chaos + outerRestartBase) + (s2Priced.valid ? s2Priced.totalChaos : (mk.stage2DirectChaos + domOnceChaos + swapChaos + avgOppBenchChaos)) - outerRestartBase
 
           if (!bestHarvest || totalC < bestHarvest.totalC) {
@@ -5433,7 +6205,13 @@ function evaluateTwoSideStagedCombinations({
                     amount: totalAnnuls
                   }]
                 : []
-              const resetScourRes = (s1NeedsResetScour && expRestarts > 0)
+              const outerNeedsResetScourDyn = Boolean(
+                !s1Stage
+                && awakenerStartRoute?.dominanceMeta
+                && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
+                && scourP.valid
+              )
+              const resetScourRes = ((s1NeedsResetScour || outerNeedsResetScourDyn) && expRestarts > 0)
                 ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expRestarts }]
                 : []
               const s2DynRes = sumCosts([
@@ -5446,7 +6224,9 @@ function evaluateTwoSideStagedCombinations({
               const s2DynPriced = priceCostList(s2DynRes, priceMap)
               if (s2DynPriced.valid && Number.isFinite(expAtt) && expAtt > 0) {
                 const dynS1Mult = totalStarts
-                const outerBase = (!s1Stage && awakenerStartRoute?.stage0?.expectedChaos) ? awakenerStartRoute.stage0.expectedChaos : 0
+                const outerBase = (!s1Stage && awakenerStartRoute?.stage0)
+                  ? (awakenerStartRoute.stage0.craftOnlyChaos ?? awakenerStartRoute.stage0.expectedChaos ?? 0)
+                  : 0
                 const dynTotalC = dynS1Mult * (s1Chaos + outerBase) + s2DynPriced.totalChaos - outerBase
                 const dynScaledS1 = s1Stage
                   ? {
@@ -5576,10 +6356,19 @@ function evaluateTwoSideStagedCombinations({
         const pMissBothFull = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0)) ? 0 : (vcMetrics.pMissBothFull || 0)
         const pDirectBrick = lock.kind === 'fractured-only' ? 0 : (vcMetrics.pFirstSidePollute || 0)
         const s1NeedsResetScour = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
+        const outerRestartBaseVc = (!s1Stage && awakenerStartRoute?.stage0)
+          ? (awakenerStartRoute.stage0.craftOnlyChaos ?? awakenerStartRoute.stage0.expectedChaos ?? 0)
+          : 0
+        const outerNeedsResetScourVc = Boolean(
+          !s1Stage
+          && awakenerStartRoute?.dominanceMeta
+          && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
+          && scourP.valid
+        )
         const firstFullJunkCount = Math.max(1, (base.maxAffixes[firstSide] - effectiveReqOpenFirst + 1) - firstSideTargetSlots)
         const mk = solveLockedRerollWithFullBrickMarkov({
-          stage1Chaos: s1Chaos,
-          stage1RestartResetChaos: s1NeedsResetScour ? scourP.unitChaos : 0,
+          stage1Chaos: s1Chaos + outerRestartBaseVc,
+          stage1RestartResetChaos: (s1NeedsResetScour || outerNeedsResetScourVc) ? scourP.unitChaos : 0,
           attemptChaos: pricedAtt.totalChaos,
           pHitClean: vcMetrics.pHitClean,
           pHitRescued,
@@ -5609,7 +6398,7 @@ function evaluateTwoSideStagedCombinations({
               amount: totalAnnuls
             }]
           : []
-        const resetScourRes = (s1NeedsResetScour && mk.expectedStage1Restarts > 0)
+        const resetScourRes = ((s1NeedsResetScour || outerNeedsResetScourVc) && mk.expectedStage1Restarts > 0)
           ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: mk.expectedStage1Restarts }]
           : []
 
@@ -5621,7 +6410,7 @@ function evaluateTwoSideStagedCombinations({
         ])
         const s2Priced = priceCostList(s2TotalRes, priceMap)
         const s2Chaos = s2Priced.valid ? s2Priced.totalChaos : mk.stage2DirectChaos
-        const totalC = mk.stage1Multiplier * s1Chaos + s2Chaos
+        const totalC = mk.stage1Multiplier * (s1Chaos + outerRestartBaseVc) + s2Chaos - outerRestartBaseVc
 
         const scaledS1 = s1Stage
           ? {
@@ -5656,6 +6445,7 @@ function evaluateTwoSideStagedCombinations({
 
         combinations.push({
           totalChaos: totalC,
+          ...(awakenerStartRoute && !s1Stage && mk.stage1Multiplier > 1 + 1e-6 ? { stage0Multiplier: mk.stage1Multiplier } : {}),
           stages: scaledS1 ? [scaledS1, s2Stage] : [s2Stage],
           policy: {
             kind: 'two-side-staged',
@@ -8252,7 +9042,7 @@ async function optimizeFinishedEquipmentMatchPool({
               benchSpecs: fm.benchSpecs,
               opportunisticBenchSpecs: secOppBench,
               s1Stage: syntheticS1,
-              awakenerStartRoute: startRoute.awakenerMeta ? startRoute : null,
+              awakenerStartRoute: (startRoute.awakenerMeta || startRoute.dominanceMeta) ? startRoute : null,
               priceMap,
               signal,
               stageCache
@@ -8288,17 +9078,7 @@ async function optimizeFinishedEquipmentMatchPool({
                   }
                 : startRoute
               if (combo.stage0Multiplier > 1 + 1e-6 && effRoute?.stage0) {
-                const m0 = combo.stage0Multiplier
-                effRoute = {
-                  ...effRoute,
-                  stage0: {
-                    ...effRoute.stage0,
-                    expectedAttempts: (effRoute.stage0.expectedAttempts || 1) * m0,
-                    expectedChaos: (effRoute.stage0.expectedChaos || 0) * m0,
-                    p90Chaos: (effRoute.stage0.p90Chaos || effRoute.stage0.expectedChaos || 0) * m0,
-                    totalResources: scaleCosts(effRoute.stage0.totalResources ?? [], m0)
-                  }
-                }
+                effRoute = scaleStartRouteStage0(effRoute, combo.stage0Multiplier)
               }
               let stagesOut
               if (fm.mode === 'opportunistic') {
@@ -8608,10 +9388,24 @@ function evaluateSameSideVeiledPoolChains({
 
   const sideKey = targetSide === 'prefix' ? 'prefixes' : 'suffixes'
   const sources = ['natural', ...(variant?.influences ?? [])]
+  const fixedNatGroupSet = new Set([
+    ...samePreSpecs.map((s) => s.groupId),
+    ...((natGoalSpec?.requiredSpecs || []).map((s) => s.groupId))
+  ].filter(Boolean))
+  const oppFracGroupSet = new Set(oppPreSpecs.map((s) => s.groupId).filter(Boolean))
   const emptyPool = eligibleModifierTiers(dataset, base, itemLevel, variant, { prefixes: [], suffixes: [] }, { sources })
-  const targetPoolW = emptyPool.filter((e) => e.modifier.affixType === targetSide).reduce((s, e) => s + e.weight, 0)
-  const oppPoolW = emptyPool.filter((e) => e.modifier.affixType === oppSide).reduce((s, e) => s + e.weight, 0)
+  const targetAvailEntries = emptyPool.filter((e) => e.modifier.affixType === targetSide && !fixedNatGroupSet.has(e.modifier.groupId))
+  const oppAvailEntries = emptyPool.filter((e) => e.modifier.affixType === oppSide && !oppFracGroupSet.has(e.modifier.groupId))
+  const targetPoolW = targetAvailEntries.reduce((s, e) => s + e.weight, 0)
+  const oppPoolW = oppAvailEntries.reduce((s, e) => s + e.weight, 0)
   const pExtraTarget = (targetPoolW + oppPoolW) > 0 ? targetPoolW / (targetPoolW + oppPoolW) : 0.5
+  const veiledGroupSet = new Set(veiledTargets.map((s) => s.groupId).filter(Boolean))
+  const avgVeilConflictW = veiledGroupSet.size > 0
+    ? [...veiledGroupSet].reduce((sum, gid) => (
+        sum + targetAvailEntries.filter((e) => e.modifier.groupId === gid).reduce((s, e) => s + e.weight, 0)
+      ), 0) / veiledGroupSet.size
+    : 0
+  const pOneExtraConflictsVeil = targetPoolW > 0 ? Math.min(1, avgVeilConflictW / targetPoolW) : 0
   const countDist = rareAffixCountDistribution(base.maxAffixes.prefix + base.maxAffixes.suffix)
 
   const natHasPools = hasActiveOptionalPools(natGoalSpec)
@@ -8889,20 +9683,19 @@ function evaluateSameSideVeiledPoolChains({
   const oppDomT3 = supportsEld ? resolveSideEldTier(oppSide, 3) : { valid: false }
   const targetDomT4 = supportsEld ? resolveSideEldTier(targetSide, 4) : { valid: false }
   const oppDomT4 = supportsEld ? resolveSideEldTier(oppSide, 4) : { valid: false }
-  const conflictOrbP = supportsEld ? resolveUnitChaos('currency:orb-of-conflict', '冲突石', priceMap) : { valid: false }
+  const conflictOrbP = supportsEld ? { id: 'currency:orb-of-conflict', name: '冲突石', ...resolveUnitChaos('currency:orb-of-conflict', '冲突石', priceMap) } : { valid: false }
+  const targetDomOrbs = [null, targetDomOrb, targetDomT2, targetDomT3, targetDomT4]
+  const oppDomOrbs = [null, oppDomOrb, oppDomT2, oppDomT3, oppDomT4]
   const targetDomP = supportsEld ? targetDomOrb : { valid: false }
   const oppDomP = supportsEld ? oppDomOrb : { valid: false }
   const canUseEldOppUnbrick = Boolean(supportsEld && eldAnnulP.valid && oppDomP.valid)
   // PoE 1 真实古灵支配规则：双侧交替切换支配会产生平阶无支配，必须依次升至 T2/T3/T4 甚至冲突石。
-  // 只有全部升阶通货与冲突石均有有效价格时，才允许双侧来回切换；并按真实阶梯切侧成本做经济性比较！
+  // 只有全部升阶通货与冲突石均有有效价格时，才允许评估双侧来回切换，并用精确 49 态马尔可夫比较真成本！
   const canFlipDualEldritch = Boolean(
     supportsEld && eldAnnulP.valid && targetDomP.valid && oppDomP.valid
     && targetDomT2.valid && oppDomT2.valid && targetDomT3.valid && oppDomT3.valid
     && targetDomT4.valid && oppDomT4.valid && conflictOrbP.valid
   )
-  const avgDualSwitchChaos = canFlipDualEldritch
-    ? (targetDomT2.unitChaos + oppDomT2.unitChaos + targetDomT3.unitChaos + oppDomT3.unitChaos) * 0.25
-    : Infinity
   const canUseEldTargetRescue = Boolean(
     supportsEld && eldAnnulP.valid && targetDomP.valid
     && (!canUseEldOppUnbrick || canFlipDualEldritch)
@@ -8996,213 +9789,288 @@ function evaluateSameSideVeiledPoolChains({
       : []
 
     const pTargetRescue = kNatNonFrac > 0 ? (1 / (kNatNonFrac + 1)) : 0
-    const targetRescueDomCost = canUseEldOppUnbrick ? avgDualSwitchChaos : targetDomP.unitChaos
-    const useEldTargetRescue = Boolean(
-      kNatNonFrac > 0
-      && canUseEldTargetRescue
-      && (eldAnnulP.unitChaos + targetRescueDomCost) < pTargetRescue * (step1Chaos + step1ResetChaos)
-    )
-    const avgRegRescueAnnuls = 1 + (1.5 / (kNatNonFrac + 2))
-    const useRegTargetRescue = Boolean(
-      !supportsEld
-      && kNatNonFrac > 0
-      && annulP.valid
-      && (avgRegRescueAnnuls * annulP.unitChaos) < pTargetRescue * (step1Chaos + step1ResetChaos)
-    )
-
-    let pSuccess = 0
-    let pRestart = 0
-    let pBlockApplied = 0
-    let expOppEldAnnul = 0
-    let expTargetEldAnnul = 0
-    let expRegAnnul = 0
-    let expOppDomOrbs = 0
-    let expTargetDomOrbs = 0
-    const successSlotWeights = new Map()
-
-    const addSuccessSlot = (cT, cO, prob) => {
-      if (!(prob > 0)) return
-      const key = `${cT}:${cO}`
-      successSlotWeights.set(key, (successSlotWeights.get(key) || 0) + prob)
+    const rescueModes = [{ useEldTargetRescue: false, useRegTargetRescue: false }]
+    if (kNatNonFrac > 0 && canUseEldTargetRescue) {
+      rescueModes.push({ useEldTargetRescue: true, useRegTargetRescue: false })
+    } else if (kNatNonFrac > 0 && !supportsEld && annulP.valid) {
+      rescueModes.push({ useEldTargetRescue: false, useRegTargetRescue: true })
     }
 
-    // Branch 1: Veiled mod lands on targetSide!
-    for (const [key, rawProb] of distOnTarget.entries()) {
-      const [cT, cO] = key.split(':').map(Number)
-      const pBranch = pLandTarget * rawProb
-      const canBlock = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
-      const pUnveil = canBlock ? unveilOpt.probability : unveilOpt.unblockedProbability
-      if (canBlock) pBlockApplied += pBranch * blockApplyFactor
-      const pHit = pBranch * pUnveil
-      const pMiss = pBranch * (1 - pUnveil)
+    const blockConflictW = unveilOpt.blockCraft
+      ? targetAvailEntries.filter((e) => e.modifier.groupId === unveilOpt.blockCraft.groupId).reduce((s, e) => s + e.weight, 0)
+      : 0
+    const pOneExtraConflictsBlock = targetPoolW > 0 ? Math.min(1, blockConflictW / targetPoolW) : 0
 
-      const openT = maxTarget - cT
-      const openO = maxOpp - cO
-      const oppMutableCount = Math.max(0, cO - oppFracCount)
-      if (openT >= reqOpenTargetAfter && openO >= reqOpenOppAfter) {
-        pSuccess += pHit
-        addSuccessSlot(cT, cO, pHit)
-      } else if (openT >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && oppMutableCount > 0) {
-        if (canUseEldOppUnbrick) {
+    let bestModeEval = null
+    for (const { useEldTargetRescue, useRegTargetRescue } of rescueModes) {
+      let pSuccess = 0
+      let pWinWithO = 0
+      let pStayNone = 0
+      let pStayO = 0
+      let pStayT = 0
+      let pStayTO = 0
+      let pRestartNone = 0
+      let pRestartT = 0
+      let pRestart = 0
+      let pBlockApplied = 0
+      let expOppEldAnnul = 0
+      let expTargetEldAnnul = 0
+      let expRegAnnul = 0
+      const successSlotWeights = new Map()
+
+      const addSuccessSlot = (cT, cO, prob) => {
+        if (!(prob > 0)) return
+        const key = `${cT}:${cO}`
+        successSlotWeights.set(key, (successSlotWeights.get(key) || 0) + prob)
+      }
+
+      // Branch 1: Veiled mod lands on targetSide!
+      for (const [key, rawProb] of distOnTarget.entries()) {
+        const [cT, cO] = key.split(':').map(Number)
+        const pBranch = pLandTarget * rawProb
+        const extraT = Math.max(0, cT - (kNat + 1))
+        const pNoVeilConflict = extraT === 0
+          ? 1
+          : Math.pow(Math.max(0, 1 - pOneExtraConflictsVeil), extraT)
+        const canBlockSlot = cT < maxTarget && Boolean(unveilOpt.blockCraft) && baseSupportsBenchCrafts(base)
+        const pBlockEffective = canBlockSlot
+          ? (extraT === 0 ? 1 : Math.pow(Math.max(0, 1 - pOneExtraConflictsBlock), extraT))
+          : 0
+        if (pBlockEffective > 0) pBlockApplied += pBranch * pBlockEffective * blockApplyFactor
+        const pUnveilEff = pBlockEffective * unveilOpt.probability + (1 - pBlockEffective) * unveilOpt.unblockedProbability
+        const pHit = pBranch * pNoVeilConflict * pUnveilEff
+        const pMiss = Math.max(0, pBranch - pHit)
+
+        const openT = maxTarget - cT
+        const openO = maxOpp - cO
+        const oppMutableCount = Math.max(0, cO - oppFracCount)
+        if (openT >= reqOpenTargetAfter && openO >= reqOpenOppAfter) {
           pSuccess += pHit
-          expOppEldAnnul += pHit
-          expOppDomOrbs += pHit
-          addSuccessSlot(cT, cO - 1, pHit)
-        } else if (annulP.valid) {
-          const targetMutableCount = Math.max(0, cT - samePreSpecs.length)
-          const totalMutable = oppMutableCount + targetMutableCount
-          const rOk = oppMutableCount / totalMutable
-          pSuccess += pHit * rOk
-          expRegAnnul += pHit
-          addSuccessSlot(cT, cO - 1, pHit * rOk)
-          if (kNatNonFrac > 0) pRestart += pHit * (1 - rOk)
+          addSuccessSlot(cT, cO, pHit)
+        } else if (openT >= reqOpenTargetAfter && cO >= maxOpp && reqOpenOppAfter === 1 && oppMutableCount > 0) {
+          if (canUseEldOppUnbrick) {
+            pSuccess += pHit
+            pWinWithO += pHit
+            expOppEldAnnul += pHit
+            addSuccessSlot(cT, cO - 1, pHit)
+          } else if (annulP.valid) {
+            const targetMutableCount = Math.max(0, cT - samePreSpecs.length)
+            const totalMutable = oppMutableCount + targetMutableCount
+            const rOk = oppMutableCount / totalMutable
+            pSuccess += pHit * rOk
+            expRegAnnul += pHit
+            addSuccessSlot(cT, cO - 1, pHit * rOk)
+            if (kNatNonFrac > 0) { pRestart += pHit * (1 - rOk); pRestartNone += pHit * (1 - rOk) }
+            else pStayNone += pHit * (1 - rOk)
+          } else if (kNatNonFrac > 0) {
+            pRestart += pHit
+            pRestartNone += pHit
+          } else {
+            pStayNone += pHit
+          }
         } else if (kNatNonFrac > 0) {
           pRestart += pHit
+          pRestartNone += pHit
+        } else {
+          pStayNone += pHit
         }
-      } else if (kNatNonFrac > 0) {
-        pRestart += pHit
-      }
 
-      if (kNatNonFrac === 0) {
-        // directly continue
-      } else if (useEldTargetRescue && cT === kNat + 1) {
-        expTargetEldAnnul += pMiss
-        expTargetDomOrbs += pMiss
-        const pKeep = pMiss * pTargetRescue
-        const pLost = pMiss * (1 - pTargetRescue)
-        if (cO >= maxOpp) {
-          if (canUseEldOppUnbrick && oppMutableCount > 0) {
-            expOppEldAnnul += pKeep
-            expOppDomOrbs += pKeep
+        if (kNatNonFrac === 0) {
+          pStayNone += pMiss
+        } else if (useEldTargetRescue && cT === kNat + 1) {
+          expTargetEldAnnul += pMiss
+          const pKeep = pMiss * pTargetRescue
+          const pLost = pMiss * (1 - pTargetRescue)
+          if (cO >= maxOpp) {
+            if (canUseEldOppUnbrick && oppMutableCount > 0) {
+              expOppEldAnnul += pKeep
+              pStayTO += pKeep
+            } else {
+              pRestart += pKeep
+              pRestartT += pKeep
+            }
           } else {
-            pRestart += pKeep
+            pStayT += pKeep
           }
+          pRestart += pLost
+          pRestartT += pLost
+        } else if (useRegTargetRescue && cT === kNat + 1) {
+          const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
+          expRegAnnul += pMiss * expAnn1
+          let pKeep = pMiss * pTargetRescue
+          if (cO >= maxOpp && oppMutableCount > 0) {
+            const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
+            expRegAnnul += pKeep * pOppStillFull
+            const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
+            pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
+          } else if (cO >= maxOpp) {
+            pKeep = 0
+          }
+          pStayNone += pKeep
+          const pR = Math.max(0, pMiss - pKeep)
+          pRestart += pR
+          pRestartNone += pR
+        } else {
+          pRestart += pMiss
+          pRestartNone += pMiss
         }
-        pRestart += pLost
-      } else if (useRegTargetRescue && cT === kNat + 1) {
-        const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
-        expRegAnnul += pMiss * expAnn1
-        let pKeep = pMiss * pTargetRescue
-        if (cO >= maxOpp && oppMutableCount > 0) {
-          const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
-          expRegAnnul += pKeep * pOppStillFull
-          const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
-          pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
-        } else if (cO >= maxOpp) {
-          pKeep = 0
-        }
-        pRestart += Math.max(0, pMiss - pKeep)
-      } else {
-        pRestart += pMiss
       }
-    }
 
-    // Branch 2: Veiled mod lands on oppSide!
-    for (const [key, rawProb] of distOnOpp.entries()) {
-      const [cT, cO] = key.split(':').map(Number)
-      const pBranch = pLandOpp * rawProb
-      const oppMutableCount = Math.max(0, cO - oppFracCount)
-      if (kNatNonFrac === 0) continue
+      // Branch 2: Veiled mod lands on oppSide!
+      for (const [key, rawProb] of distOnOpp.entries()) {
+        const [cT, cO] = key.split(':').map(Number)
+        const pBranch = pLandOpp * rawProb
+        const oppMutableCount = Math.max(0, cO - oppFracCount)
+        if (kNatNonFrac === 0) {
+          pStayNone += pBranch
+          continue
+        }
 
-      if (cT === kNat) {
-        if (cO < maxOpp) {
-          // directly continue
-        } else if (canUseEldOppUnbrick && oppMutableCount > 0) {
-          expOppEldAnnul += pBranch
-          expOppDomOrbs += pBranch
-        } else if (annulP.valid && oppMutableCount > 0) {
-          const totalMutable = oppMutableCount + kNatNonFrac
-          const qOk = oppMutableCount / totalMutable
-          expRegAnnul += pBranch
-          pRestart += pBranch * (1 - qOk)
+        if (cT === kNat) {
+          if (cO < maxOpp) {
+            pStayNone += pBranch
+          } else if (canUseEldOppUnbrick && oppMutableCount > 0) {
+            expOppEldAnnul += pBranch
+            pStayO += pBranch
+          } else if (annulP.valid && oppMutableCount > 0) {
+            const totalMutable = oppMutableCount + kNatNonFrac
+            const qOk = oppMutableCount / totalMutable
+            expRegAnnul += pBranch
+            pStayNone += pBranch * qOk
+            pRestart += pBranch * (1 - qOk)
+            pRestartNone += pBranch * (1 - qOk)
+          } else {
+            pRestart += pBranch
+            pRestartNone += pBranch
+          }
+        } else if (useEldTargetRescue && cT === kNat + 1) {
+          expTargetEldAnnul += pBranch
+          const pKeep = pBranch * pTargetRescue
+          const pLost = pBranch * (1 - pTargetRescue)
+          if (cO >= maxOpp) {
+            if (canUseEldOppUnbrick && oppMutableCount > 0) {
+              expOppEldAnnul += pKeep
+              pStayTO += pKeep
+            } else {
+              pRestart += pKeep
+              pRestartT += pKeep
+            }
+          } else {
+            pStayT += pKeep
+          }
+          pRestart += pLost
+          pRestartT += pLost
+        } else if (useRegTargetRescue && cT === kNat + 1) {
+          const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
+          expRegAnnul += pBranch * expAnn1
+          let pKeep = pBranch * pTargetRescue
+          if (cO >= maxOpp && oppMutableCount > 0) {
+            const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
+            expRegAnnul += pKeep * pOppStillFull
+            const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
+            pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
+          } else if (cO >= maxOpp) {
+            pKeep = 0
+          }
+          pStayNone += pKeep
+          const pR = Math.max(0, pBranch - pKeep)
+          pRestart += pR
+          pRestartNone += pR
         } else {
           pRestart += pBranch
+          pRestartNone += pBranch
         }
-      } else if (useEldTargetRescue && cT === kNat + 1) {
-        expTargetEldAnnul += pBranch
-        expTargetDomOrbs += pBranch
-        const pKeep = pBranch * pTargetRescue
-        const pLost = pBranch * (1 - pTargetRescue)
-        if (cO >= maxOpp) {
-          if (canUseEldOppUnbrick && oppMutableCount > 0) {
-            expOppEldAnnul += pKeep
-            expOppDomOrbs += pKeep
-          } else {
-            pRestart += pKeep
-          }
+      }
+
+      if (!(pSuccess > 1e-6)) continue
+
+      const eldritchDomTotalRes = solveSameSideEldritchDominanceMarkov({
+        pWinWithO,
+        pStayNone,
+        pStayO,
+        pStayT,
+        pStayTO,
+        pRestartNone,
+        pRestartO: 0,
+        pRestartT,
+        pRestartTO: 0,
+        resetsOnRestart: Boolean(recombinatorMode),
+        prepUsesTargetEldProb: prepStage?.policy?.rescueKind === 'eldritch-annul' ? 0.65 : 0,
+        targetOrbs: targetDomOrbs,
+        oppOrbs: oppDomOrbs,
+        conflictOrb: conflictOrbP
+      })
+      if (!eldritchDomTotalRes) continue
+
+      const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
+      const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
+      const perRoundBaseRes = sumCosts([
+        lockCosts,
+        [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
+        pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
+        pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : []
+      ])
+      const perRoundExtraRes = sumCosts([
+        (expOppEldAnnul + expTargetEldAnnul) > 0
+          ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul + expTargetEldAnnul }]
+          : [],
+        expRegAnnul > 0
+          ? [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: expRegAnnul }]
+          : []
+      ])
+      const perRoundTotalRes = sumCosts([perRoundBaseRes, perRoundExtraRes])
+      const pricedRound = priceCostList(perRoundTotalRes, priceMap)
+      if (!pricedRound.valid) continue
+
+      const expectedRounds = 1 / pSuccess
+      const expectedRestarts = pRestart / pSuccess
+      const multStep1 = 1 + expectedRestarts
+      const resetScourRes = (needsAltResetScour && expectedRestarts > 0 && scourP.valid)
+        ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedRestarts }]
+        : []
+
+      const veiledStageRes = sumCosts([
+        initAlchRes,
+        eldritchDomTotalRes,
+        scaleCosts(perRoundTotalRes, expectedRounds),
+        resetScourRes
+      ])
+      const pricedVeiled = priceCostList(veiledStageRes, priceMap)
+      if (!pricedVeiled.valid) continue
+
+      const totalEvalChaos = step1Chaos * multStep1 + pricedVeiled.totalChaos
+      if (!bestModeEval || totalEvalChaos < bestModeEval.totalEvalChaos) {
+        bestModeEval = {
+          totalEvalChaos,
+          useEldTargetRescue,
+          useRegTargetRescue,
+          pSuccess,
+          pBlockApplied,
+          expectedRounds,
+          multStep1,
+          perRoundBaseRes,
+          pricedRound,
+          veiledStageRes,
+          pricedVeiled,
+          successSlotWeights
         }
-        pRestart += pLost
-      } else if (useRegTargetRescue && cT === kNat + 1) {
-        const expAnn1 = 1 + (oppMutableCount / (kNatNonFrac + 2))
-        expRegAnnul += pBranch * expAnn1
-        let pKeep = pBranch * pTargetRescue
-        if (cO >= maxOpp && oppMutableCount > 0) {
-          const pOppStillFull = (kNatNonFrac + 1) / (oppMutableCount + kNatNonFrac + 1)
-          expRegAnnul += pKeep * pOppStillFull
-          const qOppClear = oppMutableCount / (oppMutableCount + kNatNonFrac)
-          pKeep = pKeep * ((1 - pOppStillFull) + pOppStillFull * qOppClear)
-        } else if (cO >= maxOpp) {
-          pKeep = 0
-        }
-        pRestart += Math.max(0, pBranch - pKeep)
-      } else {
-        pRestart += pBranch
       }
     }
 
-    if (!(pSuccess > 1e-6)) continue
-    const blockCostOnly = unveilOpt.blockCraft ? unveilOpt.blockCraft.cost : []
-    const removeBlockScour = scourP.valid ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }] : []
-    const perRoundBaseRes = sumCosts([
-      lockCosts,
-      [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }],
-      pBlockApplied > 0 ? scaleCosts(blockCostOnly, pBlockApplied) : [],
-      pBlockApplied > 0 ? scaleCosts(removeBlockScour, pBlockApplied) : []
-    ])
-    const perRoundExtraRes = sumCosts([
-      (expOppEldAnnul + expTargetEldAnnul) > 0
-        ? [{ resourceId: 'currency:eldritch-annulment', resourceName: '古灵无效石', amount: expOppEldAnnul + expTargetEldAnnul }]
-        : [],
-      expRegAnnul > 0
-        ? [{ resourceId: 'currency:annulment', resourceName: '剥离石', amount: expRegAnnul }]
-        : [],
-      (useEldTargetRescue && expOppDomOrbs > 0 && oppDomT2.valid && oppDomT3.valid)
-        ? [
-            { resourceId: oppDomT2.id, resourceName: oppDomT2.name, amount: expOppDomOrbs * 0.5 },
-            { resourceId: oppDomT3.id, resourceName: oppDomT3.name, amount: expOppDomOrbs * 0.5 }
-          ]
-        : [],
-      (useEldTargetRescue && expTargetDomOrbs > 0 && targetDomT2.valid && targetDomT3.valid)
-        ? [
-            { resourceId: targetDomT2.id, resourceName: targetDomT2.name, amount: expTargetDomOrbs * 0.5 },
-            { resourceId: targetDomT3.id, resourceName: targetDomT3.name, amount: expTargetDomOrbs * 0.5 }
-          ]
-        : []
-    ])
-    const perRoundTotalRes = sumCosts([perRoundBaseRes, perRoundExtraRes])
-    const pricedRound = priceCostList(perRoundTotalRes, priceMap)
-    if (!pricedRound.valid) continue
-
-    const expectedRounds = 1 / pSuccess
-    const expectedRestarts = pRestart / pSuccess
-    const multStep1 = 1 + expectedRestarts
-    const resetScourRes = (needsAltResetScour && expectedRestarts > 0 && scourP.valid)
-      ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: expectedRestarts }]
-      : []
-    const initSingleDomRes = (!useEldTargetRescue && expOppDomOrbs > 0)
-      ? [{ resourceId: oppDomOrb.id, resourceName: oppDomOrb.name, amount: Math.min(1, expectedRounds * expOppDomOrbs) }]
-      : (useEldTargetRescue && (expOppDomOrbs > 0 || expTargetDomOrbs > 0))
-          ? [{ resourceId: targetDomOrb.id, resourceName: targetDomOrb.name, amount: 1 }]
-          : []
-
-    const veiledStageRes = sumCosts([
-      initAlchRes,
-      initSingleDomRes,
-      scaleCosts(perRoundTotalRes, expectedRounds),
-      resetScourRes
-    ])
-    const pricedVeiled = priceCostList(veiledStageRes, priceMap)
-    if (!pricedVeiled.valid) continue
+    if (!bestModeEval) continue
+    const {
+      useEldTargetRescue,
+      useRegTargetRescue,
+      pSuccess,
+      pBlockApplied,
+      expectedRounds,
+      multStep1,
+      perRoundBaseRes,
+      pricedRound,
+      veiledStageRes,
+      pricedVeiled,
+      successSlotWeights
+    } = bestModeEval
 
     const scaledPrep = prepStage
       ? {
@@ -9616,7 +10484,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
         ...wrapped,
         finish: finishObj
       }
-    } else if (!wrapped && finishObj && !startRoute?.awakenerMeta) {
+    } else if (!wrapped && finishObj && !startRoute?.awakenerMeta && !startRoute?.dominanceMeta) {
       wrapped = {
         kind: 'finish-only',
         finish: finishObj
@@ -9938,7 +10806,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
                 benchSpecs: [],
                 opportunisticBenchSpecs: secOppBench,
                 s1Stage,
-                awakenerStartRoute: startRoute.awakenerMeta ? startRoute : null,
+                awakenerStartRoute: (startRoute.awakenerMeta || startRoute.dominanceMeta) ? startRoute : null,
                 priceMap,
                 signal,
                 stageCache
@@ -9979,9 +10847,12 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
                   totalResources: avgBenchRes
                 }
                 const stagePrefix = combo.stages.slice(0, -1)
+                const effOppStartRoute = (combo.stage0Multiplier > 1 + 1e-6 && startRoute?.stage0)
+                  ? scaleStartRouteStage0(startRoute, combo.stage0Multiplier)
+                  : startRoute
                 pushCandidatePlan({
-                  candidateId: `finish:opp::${startRoute.id}::${firstSide}::${s1Stage?.id || 'pre'}::c${cIdx}`,
-                  startRoute,
+                  candidateId: `finish:opp::${effOppStartRoute.id}::${firstSide}::${s1Stage?.id || 'pre'}::c${cIdx}`,
+                  startRoute: effOppStartRoute,
                   finishPart: { ...oppFinishPart, opportunisticBenchSpecs: secOppBench },
                   stages: [...stagePrefix, s2Clean, dynFinishStage, ...(aspectFinish ? [aspectFinish] : [])],
                   policy: combo.policy,
@@ -10461,7 +11332,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
             reqOpenFirstAfter: finishOpenFirst,
             benchSpecs: finishPart.benchSpecs,
             s1Stage: syntheticS1,
-            awakenerStartRoute: startRoute.awakenerMeta ? startRoute : null,
+            awakenerStartRoute: (startRoute.awakenerMeta || startRoute.dominanceMeta) ? startRoute : null,
             priceMap,
             signal,
             stageCache
@@ -10498,17 +11369,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
               : startRoute
 
             if (combo.stage0Multiplier > 1 + 1e-6 && effectiveStartRoute?.stage0) {
-              const m0 = combo.stage0Multiplier
-              effectiveStartRoute = {
-                ...effectiveStartRoute,
-                stage0: {
-                  ...effectiveStartRoute.stage0,
-                  expectedAttempts: (effectiveStartRoute.stage0.expectedAttempts || 1) * m0,
-                  expectedChaos: (effectiveStartRoute.stage0.expectedChaos || 0) * m0,
-                  p90Chaos: (effectiveStartRoute.stage0.p90Chaos || effectiveStartRoute.stage0.expectedChaos || 0) * m0,
-                  totalResources: scaleCosts(effectiveStartRoute.stage0.totalResources ?? [], m0)
-                }
-              }
+              effectiveStartRoute = scaleStartRouteStage0(effectiveStartRoute, combo.stage0Multiplier)
             }
 
             pushCandidatePlan({

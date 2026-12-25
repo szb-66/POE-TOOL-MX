@@ -7,7 +7,12 @@ import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
 import { createSeededRandom } from '../electron/modules/crafting/optimizer.js'
 import { rolledAffix } from '../electron/modules/crafting/actionProviders.js'
 import { qualifyingCraftedOptions } from '../electron/modules/crafting/craftState.js'
-import { craftedOptionMatchesBase } from '../electron/modules/crafting/variantRules.js'
+import { craftedOptionMatchesBase, modifierMatchesBase } from '../electron/modules/crafting/variantRules.js'
+import {
+  resolveDominancePreElevation,
+  resolveDominanceUpgradeTarget
+} from '../electron/modules/crafting/influenceRules.js'
+import { isSyndicateMemberVeiledEntry } from '../electron/modules/crafting/veiledRules.js'
 import { createManualSession } from '../electron/modules/crafting/manual/sessionState.js'
 import { executeManualBeastcraft, listManualBeastcrafts } from '../electron/modules/crafting/manual/beastcraft.js'
 import { executeManualInfluenceCraft } from '../electron/modules/crafting/manual/influence.js'
@@ -570,4 +575,267 @@ test('P1-8: 非古灵装备同侧隐匿支持普通剥离石救援并经 MC 验�
   })
   assert.equal(mc.illegalCount, 0)
   assert.equal(mc.successRate, 1)
+})
+
+test('盲审 P0-1 & P1-1: 多目标尊崇 T0 + 第二侧目标剥砖正确冒泡重启、拒绝破坏性后置且解析/MC 对齐', async () => {
+  const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.allowedVariants.includes('influenced'))
+  const vElder = { kind: 'influenced', influences: ['elder'], fracturedTierId: null, implicits: [] }
+  const stunMod = dataset.modifiers.find(
+    (m) => m.affixType === 'suffix'
+      && m.influences?.includes('elder')
+      && modifierMatchesBase(m, boots, vElder)
+      && /晕眩/.test(m.tiers?.[0]?.text || '')
+      && m.tiers.some((t) => t.tier === 1 && Number(t.weight) === 0)
+      && m.tiers.some((t) => t.tier === 2 && Number(t.weight) > 0)
+  )
+  const lifeMod = dataset.modifiers.find(
+    (m) => m.source === 'natural' && m.groupId === 'IncreasedLife' && m.affixType === 'prefix' && modifierMatchesBase(m, boots, vElder)
+  )
+  assert.ok(boots && stunMod && lifeMod)
+  const t0 = stunMod.tiers.find((t) => t.tier === 1 && Number(t.weight) === 0)
+  const lifeT1 = lifeMod.tiers.find((t) => t.tier === 1)
+  const targets = [
+    { goalId: stunMod.goalId, modifierId: stunMod.id, groupId: stunMod.groupId, minTierId: t0.id, affixType: 'suffix', source: 'elder' },
+    { goalId: lifeMod.goalId, modifierId: lifeMod.id, groupId: lifeMod.groupId, minTierId: lifeT1.id, affixType: 'prefix', source: 'natural' }
+  ]
+  const res = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: boots.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: vElder,
+    explicitTargets: targets
+  }, dataset, prices, { includePolicy: true })
+
+  assert.equal(res.valid, true)
+  const plan = res.plans.find((p) => p.policy?.kind === 'dominance-elevation')
+  assert.ok(plan, '多目标尊崇 T0 + 第二侧词缀应产出 dominance-elevation 方案')
+  assert.ok(plan.stages[0].expectedAttempts > 2.05, `Stage 0 应乘以剥砖回退倍率 (>2.05)，实得 ${plan.stages[0].expectedAttempts}`)
+
+  const leg = validatePolicyLegality(plan.policy, dataset, boots, 86, vElder)
+  assert.equal(leg.legal, true, `合法性校验不得报错: ${leg.violations.join('; ')}`)
+
+  // 校验非法破坏性 postElevationPolicy 必须被 validatePolicyLegality 拦截
+  const illegalLeg = validatePolicyLegality(
+    { ...plan.policy, postElevationPolicy: { kind: 'joint-roll', rollKind: 'alch-scour', targetSpecs: [] } },
+    dataset, boots, 86, vElder
+  )
+  assert.equal(illegalLeg.legal, false, 'dominance-elevation 后接破坏性全装重铸必须被合法性守卫拦截')
+  assert.ok(illegalLeg.violations.length > 0, 'dominance-elevation 后接破坏性全装重铸必须输出违规说明')
+
+  const mc = simulatePolicyMonteCarlo(plan.policy, {
+    dataset,
+    base: boots,
+    itemLevel: 86,
+    variant: vElder,
+    targetSpecs: res.resolvedTargetSpecs,
+    priceMap: prices,
+    trials: 250,
+    seed: 20263401
+  })
+  assert.equal(mc.illegalCount, 0, `多目标尊崇 T0 MC 不得死循环或非法: ${JSON.stringify(mc.sampleErrors)}`)
+  assert.equal(mc.successRate, 1)
+  const relErr = Math.abs(mc.meanChaos - plan.expectedChaos) / plan.expectedChaos
+  assert.ok(relErr <= 0.12, `多目标尊崇 T0 解析(${plan.expectedChaos.toFixed(1)}C) vs MC(${mc.meanChaos.toFixed(1)}C) 误差 ${(relErr * 100).toFixed(1)}% 超过 12%`)
+})
+
+test('盲审 P0-2: 统御宝珠允许单阶势力词缀参与升阶，MC 统御消耗收敛至 ~2.0 颗（真实 50/50 胜率）', async () => {
+  const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.allowedVariants.includes('influenced'))
+  const vElder = { kind: 'influenced', influences: ['elder'], fracturedTierId: null, implicits: [] }
+  const durMod = dataset.modifiers.find(
+    (m) => m.affixType === 'suffix'
+      && m.influences?.includes('elder')
+      && modifierMatchesBase(m, boots, vElder)
+      && /持续时间/.test(m.tiers?.[0]?.text || '')
+      && m.tiers.some((t) => t.tier === 1 && Number(t.weight) === 0)
+      && m.tiers.some((t) => t.tier === 2 && Number(t.weight) > 0)
+  )
+  assert.ok(boots && durMod)
+  const t0 = durMod.tiers.find((t) => t.tier === 1 && Number(t.weight) === 0)
+  const res = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: boots.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: vElder,
+    explicitTargets: [{ goalId: durMod.goalId, modifierId: durMod.id, groupId: durMod.groupId, minTierId: t0.id, affixType: 'suffix', source: 'elder' }]
+  }, dataset, prices, { includePolicy: true })
+
+  assert.equal(res.valid, true)
+  const plan = res.plans[0]
+  const mc = simulatePolicyMonteCarlo(plan.policy, {
+    dataset,
+    base: boots,
+    itemLevel: 86,
+    variant: vElder,
+    targetSpecs: res.resolvedTargetSpecs,
+    priceMap: prices,
+    trials: 400,
+    seed: 20263402
+  })
+  assert.equal(mc.illegalCount, 0)
+  assert.equal(mc.successRate, 1)
+  const domOrbs = mc.avgResources['currency:orb-of-dominance'] || 0
+  assert.ok(domOrbs >= 1.75 && domOrbs <= 2.35, `统御宝珠均值应落在 [1.75, 2.35]（真实 50/50 胜率），实得 ${domOrbs.toFixed(2)}`)
+  const relErr = Math.abs(mc.meanChaos - plan.expectedChaos) / plan.expectedChaos
+  assert.ok(relErr <= 0.12, `单目标尊崇 T0 解析(${plan.expectedChaos.toFixed(1)}C) vs MC(${mc.meanChaos.toFixed(1)}C) 误差 ${(relErr * 100).toFixed(1)}% 超过 12%`)
+})
+
+test('盲审 P1-2a & P1-2b: 同侧隐匿双侧古灵精确马尔可夫（含 T4/冲突石）与非古灵戒指同侧隐匿解析/MC 对齐', async () => {
+  const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.allowedVariants.includes('normal'))
+  const vNorm = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  const lifeBoots = dataset.modifiers.find((m) => m.source === 'natural' && m.groupId === 'IncreasedLife' && m.affixType === 'prefix' && modifierMatchesBase(m, boots, vNorm))
+  const veilMs = dataset.modifiers.find((m) => m.source === 'veiled' && m.affixType === 'prefix' && modifierMatchesBase(m, boots, vNorm) && /移动速度/.test(m.tiers?.[0]?.text || '') && m.tiers.some((t) => t.weight > 0 && !isSyndicateMemberVeiledEntry(m, t)))
+  assert.ok(boots && lifeBoots && veilMs)
+  const veilMsT = veilMs.tiers.find((t) => t.weight > 0 && !isSyndicateMemberVeiledEntry(veilMs, t))
+
+  // 场景 A：鞋子 T1 生命 + 隐匿移速（高价改造促使进入古灵双侧切换 + 冲突石路径，校验解析与 MC 一致）
+  const eldPrices = { ...prices, 'currency:alteration': 5.0, 'currency:eldritch-annulment': 15, 'currency:orb-of-conflict': 40 }
+  const bootsRes = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: boots.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: vNorm,
+    explicitTargets: [
+      { goalId: lifeBoots.goalId, modifierId: lifeBoots.id, groupId: lifeBoots.groupId, minTierId: lifeBoots.tiers.find((t) => t.tier === 1).id, affixType: 'prefix', source: 'natural' },
+      { goalId: veilMs.goalId, modifierId: veilMs.id, groupId: veilMs.groupId, minTierId: veilMsT.id, affixType: 'prefix', source: 'veiled' }
+    ]
+  }, dataset, eldPrices, { includePolicy: true })
+  assert.equal(bootsRes.valid, true)
+  const eldRescuePlan = bootsRes.plans.find((p) => p.policy?.kind === 'same-side-veiled' && p.policy?.useEldritchTargetRescue)
+    || bootsRes.plans.find((p) => p.policy?.kind === 'same-side-veiled')
+  assert.ok(eldRescuePlan, '鞋子应产出同侧隐匿方案')
+  const mcBoots = simulatePolicyMonteCarlo(eldRescuePlan.policy, {
+    dataset, base: boots, itemLevel: 86, variant: vNorm, targetSpecs: bootsRes.resolvedTargetSpecs, priceMap: eldPrices, trials: 400, seed: 20263403
+  })
+  assert.equal(mcBoots.illegalCount, 0)
+  assert.equal(mcBoots.successRate, 1)
+  const bootsErr = Math.abs(mcBoots.meanChaos - eldRescuePlan.expectedChaos) / eldRescuePlan.expectedChaos
+  assert.ok(bootsErr <= 0.12, `鞋子同侧隐匿古灵切侧解析(${eldRescuePlan.expectedChaos.toFixed(1)}C) vs MC(${mcBoots.meanChaos.toFixed(1)}C) 误差 ${(bootsErr * 100).toFixed(1)}% 超过 12%`)
+
+  // 场景 B：非古灵戒指 T1 生命 + 同组高权重隐匿前缀（验证自然池排重与隐匿组冲突 + 普通剥离救援精确对齐）
+  const ring = dataset.bases.find((b) => b.itemClass === 'Ring' && b.allowedVariants.includes('normal'))
+  const lifeRing = dataset.modifiers.find((m) => m.source === 'natural' && m.groupId === 'IncreasedLife' && m.affixType === 'prefix' && modifierMatchesBase(m, ring, vNorm))
+  const veilRing = dataset.modifiers.find((m) => m.source === 'veiled' && m.affixType === 'prefix' && modifierMatchesBase(m, ring, vNorm) && m.groupId !== lifeRing.groupId && m.tiers.some((t) => t.weight > 0 && !isSyndicateMemberVeiledEntry(m, t)))
+  assert.ok(ring && lifeRing && veilRing)
+  const veilRingT = veilRing.tiers.find((t) => t.weight > 0 && !isSyndicateMemberVeiledEntry(veilRing, t))
+  const ringRes = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: ring.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: vNorm,
+    explicitTargets: [
+      { goalId: lifeRing.goalId, modifierId: lifeRing.id, groupId: lifeRing.groupId, minTierId: lifeRing.tiers.find((t) => t.tier === 1).id, affixType: 'prefix', source: 'natural' },
+      { goalId: veilRing.goalId, modifierId: veilRing.id, groupId: veilRing.groupId, minTierId: veilRingT.id, affixType: 'prefix', source: 'veiled' }
+    ]
+  }, dataset, prices, { includePolicy: true })
+  assert.equal(ringRes.valid, true)
+  const ringPlans = ringRes.plans.filter((p) => p.policy?.kind === 'same-side-veiled').slice(0, 2)
+  assert.ok(ringPlans.length >= 1)
+  for (const rp of ringPlans) {
+    const mcRing = simulatePolicyMonteCarlo(rp.policy, {
+      dataset, base: ring, itemLevel: 86, variant: vNorm, targetSpecs: ringRes.resolvedTargetSpecs, priceMap: prices, trials: 400, seed: 20263404
+    })
+    assert.equal(mcRing.illegalCount, 0)
+    assert.equal(mcRing.successRate, 1)
+    const ringErr = Math.abs(mcRing.meanChaos - rp.expectedChaos) / rp.expectedChaos
+    assert.ok(ringErr <= 0.12, `戒指同侧隐匿(${rp.name})解析(${rp.expectedChaos.toFixed(1)}C) vs MC(${mcRing.meanChaos.toFixed(1)}C) 误差 ${(ringErr * 100).toFixed(1)}% 超过 12%`)
+  }
+})
+
+test('盲审 P1-2c: 尊崇 rare-harvest 路线点金仅计 1 次、重铸石为 0 且条件概率/MC 对齐', async () => {
+  const body = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && b.allowedVariants.includes('influenced'))
+  const vHunter = { kind: 'influenced', influences: ['hunter'], fracturedTierId: null, implicits: [] }
+  const pctLife = dataset.modifiers.find(
+    (m) => m.influences?.includes('hunter')
+      && modifierMatchesBase(m, body, vHunter)
+      && /最大生命提高|生命上限提高/.test(m.tiers?.[0]?.text || '')
+      && m.tiers.some((t) => t.tier === 1 && Number(t.weight) === 0)
+  )
+  assert.ok(body && pctLife)
+  const t0 = pctLife.tiers.find((t) => t.tier === 1 && Number(t.weight) === 0)
+  const rareHPrices = { ...prices, 'currency:alteration': 5.0, 'currency:augmentation': 0.5 }
+  const res = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: body.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: vHunter,
+    explicitTargets: [{ goalId: pctLife.goalId, modifierId: pctLife.id, groupId: pctLife.groupId, minTierId: t0.id, affixType: pctLife.affixType, source: 'hunter' }]
+  }, dataset, rareHPrices, { includePolicy: true })
+
+  assert.equal(res.valid, true)
+  const plan = res.plans[0]
+  assert.equal(plan.policy?.kind, 'dominance-elevation')
+  assert.equal(plan.policy?.prepMode, 'rare-harvest')
+
+  const mc = simulatePolicyMonteCarlo(plan.policy, {
+    dataset, base: body, itemLevel: 86, variant: vHunter, targetSpecs: res.resolvedTargetSpecs, priceMap: rareHPrices, trials: 400, seed: 20263405
+  })
+  assert.equal(mc.illegalCount, 0)
+  assert.equal(mc.successRate, 1)
+  assert.equal(mc.avgResources['currency:alchemy'], 1, 'rare-harvest 仅应消耗 1 颗点金石')
+  assert.equal(mc.avgResources['currency:scouring'] || 0, 0, 'rare-harvest 重试无需重铸石')
+  assert.ok((mc.avgResources['currency:orb-of-dominance'] || 0) >= 1.75, '统御宝珠期望不得因单阶词误判虚低')
+  const relErr = Math.abs(mc.meanChaos - plan.expectedChaos) / plan.expectedChaos
+  assert.ok(relErr <= 0.12, `rare-harvest 解析(${plan.expectedChaos.toFixed(1)}C) vs MC(${mc.meanChaos.toFixed(1)}C) 误差 ${(relErr * 100).toFixed(1)}% 超过 12%`)
+})
+
+test('盲审 P1-3: 全防具 108 条单阶独立尊崇词往返映射无漏，且狩猎者鞋子「尊崇提速尾流 + T1 生命」求解 + MC 验真', async () => {
+  // 1) 验证 4 大防具类别所有单阶独立尊崇词缀均能精确往返映射
+  let totalStandalone = 0
+  for (const cls of ['Boots', 'Helmet', 'Gloves', 'BodyArmour']) {
+    const b = dataset.bases.find((entry) => entry.itemClass === cls && entry.allowedVariants.includes('influenced'))
+    for (const inf of ['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord']) {
+      const v = { kind: 'influenced', influences: [inf], fracturedTierId: null, implicits: [] }
+      const mods = dataset.modifiers.filter((m) => m.influences?.includes(inf) && modifierMatchesBase(m, b, v))
+      for (const m of mods) {
+        if (m.tiers.length === 1 && m.tiers[0].tier === 1 && Number(m.tiers[0].weight) === 0) {
+          totalStandalone += 1
+          const pre = resolveDominancePreElevation(dataset, b, v, m)
+          assert.ok(pre, `缺少前置普通词映射: ${cls}/${inf}/${m.tiers[0].text}`)
+          const upg = resolveDominanceUpgradeTarget(dataset, b, v, pre.modifier, pre.tier)
+          assert.equal(upg?.modifier?.id, m.id, `往返升阶未回到原尊崇词: ${cls}/${inf}/${m.tiers[0].text}`)
+        }
+      }
+    }
+  }
+  assert.ok(totalStandalone >= 100, `应覆盖 100+ 条防具单阶独立尊崇词，实得 ${totalStandalone}`)
+
+  // 2) 狩猎者鞋子「尊崇提速尾流 + T1 最大生命」端到端寻优 + 独立 MC 验真
+  const boots = dataset.bases.find((b) => b.itemClass === 'Boots' && b.allowedVariants.includes('influenced'))
+  const vHunter = { kind: 'influenced', influences: ['hunter'], fracturedTierId: null, implicits: [] }
+  const elevTw = dataset.modifiers.find(
+    (m) => m.influences?.includes('hunter') && modifierMatchesBase(m, boots, vHunter) && /提速尾流效果提高/.test(m.tiers?.[0]?.text || '')
+  )
+  const lifeBoots = dataset.modifiers.find(
+    (m) => m.source === 'natural' && m.groupId === 'IncreasedLife' && m.affixType === 'prefix' && modifierMatchesBase(m, boots, vHunter)
+  )
+  assert.ok(boots && elevTw && lifeBoots)
+  const res = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    baseId: boots.id,
+    itemLevel: 86,
+    variantMode: 'locked',
+    variant: vHunter,
+    explicitTargets: [
+      { goalId: elevTw.goalId, modifierId: elevTw.id, groupId: elevTw.groupId, minTierId: elevTw.tiers[0].id, affixType: 'suffix', source: 'hunter' },
+      { goalId: lifeBoots.goalId, modifierId: lifeBoots.id, groupId: lifeBoots.groupId, minTierId: lifeBoots.tiers.find((t) => t.tier === 1).id, affixType: 'prefix', source: 'natural' }
+    ]
+  }, dataset, prices, { includePolicy: true })
+  assert.equal(res.valid, true)
+  const plan = res.plans.find((p) => p.policy?.kind === 'dominance-elevation')
+  assert.ok(plan, '尊崇提速尾流 + T1 生命必须产出 dominance-elevation 方案')
+  const leg = validatePolicyLegality(plan.policy, dataset, boots, 86, vHunter)
+  assert.equal(leg.legal, true, `合法性校验失败: ${leg.violations.join('; ')}`)
+
+  const mc = simulatePolicyMonteCarlo(plan.policy, {
+    dataset, base: boots, itemLevel: 86, variant: vHunter, targetSpecs: res.resolvedTargetSpecs, priceMap: prices, trials: 250, seed: 20263406
+  })
+  assert.equal(mc.illegalCount, 0, `尊崇提速尾流 + 生命 MC 出现非法: ${JSON.stringify(mc.sampleErrors)}`)
+  assert.equal(mc.successRate, 1)
+  const relErr = Math.abs(mc.meanChaos - plan.expectedChaos) / plan.expectedChaos
+  assert.ok(relErr <= 0.12, `尊崇提速尾流 + 生命解析(${plan.expectedChaos.toFixed(1)}C) vs MC(${mc.meanChaos.toFixed(1)}C) 误差 ${(relErr * 100).toFixed(1)}% 超过 12%`)
 })

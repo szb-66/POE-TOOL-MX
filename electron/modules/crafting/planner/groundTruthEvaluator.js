@@ -19,6 +19,7 @@ import {
 } from '../craftState.js'
 import { findTierById } from '../datasetIndex.js'
 import { ELDRITCH_CURRENCY_DEFINITIONS, ELDRITCH_ITEM_CLASSES, conflictUpgradeChance } from '../eldritchRules.js'
+import { DOMINANCE_ITEM_CLASSES, resolveDominanceUpgradeTarget } from '../influenceRules.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { isSyndicateMemberVeiledEntry } from '../veiledRules.js'
@@ -1170,18 +1171,16 @@ class GroundTruthCraftRunner {
   applyOrbOfDominance(state) {
     if (!['magic', 'rare'].includes(state.rarity)) throw new IllegalCraftActionError('统御宝珠仅能用于魔法或稀有物品')
     if (!state.influences.length) throw new IllegalCraftActionError('统御宝珠仅能用于势力物品')
+    if (!DOMINANCE_ITEM_CLASSES.includes(this.base.itemClass)) {
+      throw new IllegalCraftActionError('统御宝珠只能用于头盔、胸甲、手套或鞋子')
+    }
     const allInf = [...state.prefixes, ...state.suffixes].filter(
       (a) => !a.fractured && (a._modifier?.influences?.some((inf) => state.influences.includes(inf)) || state.influences.includes(a.source))
     )
     const protectedSet = resolveProtectedAffixSet(state, this.rng)
     const removables = allInf.filter((a) => !protectedSet.has(a))
-    const upgradables = allInf.filter((a) => {
-      const mod = a._modifier
-      const curTier = a._tier
-      if (!mod || !curTier) return false
-      if (curTier.tier === 1 && Number(curTier.weight) === 0) return true
-      return Boolean(mod.tiers?.some((t) => t.tier === curTier.tier - 1))
-    })
+    // PoE 1 规则：防具上所有非破裂势力词缀（含单阶拆分词缀与已尊崇词缀）均可被统御宝珠选中升阶/重骰，确保未锁 2 词严格 50/50
+    const upgradables = allInf.filter((a) => Boolean(a._modifier && a._tier))
     const pairs = []
     for (const rem of removables) {
       for (const upg of upgradables) {
@@ -1197,12 +1196,10 @@ class GroundTruthCraftRunner {
     const chosenUpg = upgChoices[Math.min(upgChoices.length - 1, Math.floor(this.rng() * upgChoices.length))]
     removeAffix(state, { type: chosenRem.affixType, entry: chosenRem })
     removeAffix(state, { type: chosenUpg.affixType, entry: chosenUpg })
-    const mod = chosenUpg._modifier
-    const curTier = chosenUpg._tier
-    const nextTier = (curTier.tier === 1 && Number(curTier.weight) === 0)
-      ? curTier
-      : (mod.tiers.find((t) => t.tier === curTier.tier - 1) || curTier)
-    const upgraded = makeLightSimAffix(mod, nextTier, { source: chosenUpg.source })
+    const resolved = resolveDominanceUpgradeTarget(this.dataset, this.base, this.variant, chosenUpg._modifier, chosenUpg._tier)
+    const nextMod = resolved?.modifier || chosenUpg._modifier
+    const nextTier = resolved?.tier || chosenUpg._tier
+    const upgraded = makeLightSimAffix(nextMod, nextTier, { source: chosenUpg.source })
     state[upgraded.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(upgraded)
     rebuildMetaState(state)
     return { removed: chosenRem, upgraded }
@@ -3518,11 +3515,12 @@ function executeDominanceElevationPolicy(runner, state, policy, maxIter = 50000)
   const countOtherInfMods = () => [...state.prefixes, ...state.suffixes].filter(
     (a) => !a.fractured
       && a.groupId !== targetSpec.groupId
+      && a.groupId !== tier2Spec.groupId
       && (a._modifier?.influences?.includes(influence) || a.source === influence)
   ).length
 
   for (let attempt = 0; attempt < maxIter; attempt += 1) {
-    if (attempt > 0 && state.rarity !== 'normal') {
+    if (attempt > 0 && prepMode !== 'rare-harvest' && state.rarity !== 'normal') {
       runner.applyScouring(state)
     }
     state.influences = [influence]
@@ -3570,6 +3568,13 @@ function executeDominanceElevationPolicy(runner, state, policy, maxIter = 50000)
     runner.applyOrbOfDominance(state)
     if (stateMatchesSpec(state, targetSpec, runner.dataset).matched) {
       if (postElevationPolicy) {
+        if (postElevationPolicy.kind === 'two-side-staged' && !postElevationPolicy.stage1Policy) {
+          const res = executeTwoSideStagedPolicy(runner, state, postElevationPolicy, 100000, { bubbleBrickWithoutStage1: true })
+          if (res && res.__brickedOuter) {
+            continue // 阶段 2 满词剥离意外剥毁尊崇 T0 -> 真实回退重做阶段 0 统御升尊崇！
+          }
+          return state
+        }
         return executePolicyNode(runner, state, postElevationPolicy, true)
       }
       if (finish) applyFinishStep(runner, state, finish)
@@ -3747,7 +3752,29 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (!curVariant?.influences?.length) {
         violations.push('统御宝珠升尊崇路线需要势力底材')
       }
+      const checkNoDestructiveAfterElevation = (pol) => {
+        if (!pol) return
+        if (pol.kind === 'joint-roll' || pol.kind === 'alt-aug-regal') {
+          violations.push('统御升尊崇产出的非破裂 T0 词缀严禁送入破坏性全装重铸（点金/重铸/精华/改造）')
+          return
+        }
+        if (pol.kind === 'recombine-unpredictable' || pol.kind === 'recombine-predictable' || pol.kind === 'recombine-hybrid-fractured') {
+          violations.push('统御升尊崇后严禁再送入重铸台破坏非破裂尊崇词缀')
+          return
+        }
+        if (pol.kind === 'same-side-veiled') {
+          if (pol.lockKind !== 'bench-lock' || !pol.lockMetaId) {
+            violations.push('统御升尊崇后严禁使用无锁同侧加密混沌洗毁非破裂尊崇词缀')
+          }
+          if (pol.prepPolicy) checkNoDestructiveAfterElevation(pol.prepPolicy)
+          return
+        }
+        if (pol.kind === 'two-side-staged' && pol.stage1Policy) {
+          checkNoDestructiveAfterElevation(pol.stage1Policy)
+        }
+      }
       walk(node.prepPolicy, { preFractureClean, overrideVariant })
+      checkNoDestructiveAfterElevation(node.postElevationPolicy)
       walk(node.postElevationPolicy, { preFractureClean, overrideVariant })
     } else if (node.kind === 'awakener-merge') {
       const checkNoDestructiveAfterAwakener = (pol) => {

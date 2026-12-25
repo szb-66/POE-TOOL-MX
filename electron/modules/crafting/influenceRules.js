@@ -91,12 +91,185 @@ export function influenceExaltedUnavailableReason(dataset, session, influence) {
   return ''
 }
 
-function dominanceUpgrade(dataset, affix, modifier) {
+const DOMINANCE_DOMAIN_EQUIV = Object.freeze([
+  ['点燃', '燃烧', 'ignite', 'burning'],
+  ['中毒', '腐化', 'poison', 'caustic', 'desecrated'],
+  ['冰缓', 'chill'],
+  ['感电', 'shock'],
+  ['流血', 'bleed'],
+  ['冰霜', 'cold'],
+  ['火焰', 'fire'],
+  ['闪电', 'lightning'],
+  ['混沌', 'chaos'],
+  ['物理', 'physical'],
+  ['提速尾流', 'tailwind'],
+  ['冰缓汇流', 'chilling conflux'],
+  ['火焰汇流', 'igniting conflux'],
+  ['感电汇流', 'shocking conflux'],
+  ['魔力再生速度', 'mana regeneration rate'],
+  ['每秒再生', 'regenerate # mana per second'],
+  ['攻击与施法速度', 'attack and cast speed']
+])
+
+function normalizeModTextForMatch(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\(\s*-?\d+(?:\.\d+)?\s*[—–-]\s*-?\d+(?:\.\d+)?\s*\)/g, '#')
+    .replace(/-?\d+(?:\.\d+)?/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function dominancePairSimilarity(textA, textB) {
+  const normA = normalizeModTextForMatch(textA)
+  const normB = normalizeModTextForMatch(textB)
+  if (!normA || !normB) return 0
+  let score = 0
+  const linesA = String(textA || '').split(/\r?\n/).map(normalizeModTextForMatch).filter(Boolean)
+  const linesB = String(textB || '').split(/\r?\n/).map(normalizeModTextForMatch).filter(Boolean)
+  const setB = new Set(linesB)
+  for (const line of linesA) {
+    if (setB.has(line)) score += 100
+  }
+  for (const group of DOMINANCE_DOMAIN_EQUIV) {
+    const inA = group.some((tok) => normA.includes(tok))
+    const inB = group.some((tok) => normB.includes(tok))
+    if (inA && inB) score += 45
+  }
+  const bigrams = (s) => {
+    const clean = s.replace(/[\s#%+().,:/—–-]/g, '')
+    const out = new Set()
+    for (let i = 0; i + 1 < clean.length; i += 1) out.add(clean.slice(i, i + 2))
+    return out
+  }
+  const bgA = bigrams(normA)
+  const bgB = bigrams(normB)
+  if (bgA.size && bgB.size) {
+    let inter = 0
+    for (const bg of bgA) if (bgB.has(bg)) inter += 1
+    score += 30 * (inter / (bgA.size + bgB.size - inter))
+  }
+  return score
+}
+
+function isStandaloneElevatedModifier(modifier) {
+  return Boolean(
+    modifier?.tiers?.length === 1
+    && modifier.tiers[0].tier === 1
+    && Number(modifier.tiers[0].weight) === 0
+  )
+}
+
+function topRollableTier(modifier) {
+  const rollable = (modifier?.tiers ?? [])
+    .filter((t) => Number(t.weight) > 0)
+    .sort((a, b) => a.tier - b.tier)
+  return rollable[0] || null
+}
+
+/**
+ * 解析尊崇 T0 词缀在统御宝珠升阶前的「前置最高普通阶词缀」。
+ * 支持：
+ * 1) 常规同 modifier 多阶词缀（直接取 tier === 2）；
+ * 2) 数据集中拆分为独立单阶 modifier 的尊崇词缀（如尊崇提速尾流、尊崇免疫异常等），
+ *    在同 groupId / 同前后缀 / 同势力 / 匹配底材中定位对应的前置普通词缀（其最高可骰阶 T1）。
+ */
+export function resolveDominancePreElevation(dataset, base, variant, targetModifier) {
+  if (!targetModifier?.tiers?.length) return null
+  if (base && !DOMINANCE_ITEM_CLASSES.includes(base.itemClass)) return null
+  const tier2 = targetModifier.tiers.find((t) => t.tier === 2 && Number(t.weight) > 0)
+    || targetModifier.tiers.find((t) => t.tier === 2)
+  if (tier2) {
+    return { modifier: targetModifier, tier: tier2, isStandaloneSplit: false }
+  }
+  if (!isStandaloneElevatedModifier(targetModifier) || !dataset?.modifiers?.length) return null
+  const targetInfs = targetModifier.influences ?? []
+  const effVariant = variant || { kind: 'influenced', influences: targetInfs.slice(0, 2), fracturedTierId: null, implicits: [] }
+  const candidates = dataset.modifiers.filter((cand) => {
+    if (!cand || cand.id === targetModifier.id) return false
+    if (cand.groupId !== targetModifier.groupId) return false
+    if (cand.affixType !== targetModifier.affixType) return false
+    if (!cand.influences?.some((inf) => targetInfs.includes(inf))) return false
+    if (base && !modifierMatchesBase(cand, base, effVariant)) return false
+    if (!cand.tiers?.some((t) => Number(t.weight) > 0)) return false
+    // 排除自身已内嵌 T1(weight=0) 尊崇阶的同组词缀
+    if (cand.tiers.some((t) => t.tier === 1 && Number(t.weight) === 0)) return false
+    return true
+  })
+  if (!candidates.length) return null
+  let best = candidates[0]
+  if (candidates.length > 1) {
+    const targetText = targetModifier.tiers[0]?.text || targetModifier.name || ''
+    let bestScore = -1
+    for (const cand of candidates) {
+      const topT = topRollableTier(cand)
+      const sc = dominancePairSimilarity(targetText, topT?.text || cand.name || '')
+      if (sc > bestScore) {
+        bestScore = sc
+        best = cand
+      }
+    }
+  }
+  const bestTier = topRollableTier(best)
+  if (!bestTier) return null
+  return { modifier: best, tier: bestTier, isStandaloneSplit: true }
+}
+
+/**
+ * 解析一条防具势力词缀被统御宝珠选中升阶后的目标 (modifier, tier)。
+ * 按 PoE 1 规则：防具（头/胸/手/鞋）上所有非破裂势力词缀均可被统御宝珠选中升阶（保证 2 条未锁势力词严格 50/50）：
+ * - 已是尊崇 T0（tier=1, weight=0）→ 原阶重骰数值；
+ * - 同 modifier 存在 tier-1 → 升至 tier-1；
+ * - 数据集单阶/顶阶拆分词缀（如普通提速尾流、不受感电地面影响等）→ 查找对应独立尊崇 modifier 升级；
+ *   若数据快照未拆出独立尊崇项，仍允许作为合法可升阶项（原阶重骰），避免误判为不可升级导致 MC 胜率虚高。
+ */
+export function resolveDominanceUpgradeTarget(dataset, base, variant, curModifier, curTier) {
+  if (!curModifier || !curTier) return null
+  if (base && !DOMINANCE_ITEM_CLASSES.includes(base.itemClass)) return null
+  if (curTier.tier === 1 && Number(curTier.weight) === 0) {
+    return { modifier: curModifier, tier: curTier, rerollOnly: true }
+  }
+  const sameModNext = curModifier.tiers?.find((entry) => entry.tier === curTier.tier - 1)
+  if (sameModNext) {
+    return { modifier: curModifier, tier: sameModNext, rerollOnly: false }
+  }
+  // 顶阶可骰势力词缀（如单阶词缀 T1 w>0）尝试匹配同组独立尊崇 modifier
+  if (curTier.tier === 1 && dataset?.modifiers?.length) {
+    const curInfs = curModifier.influences ?? []
+    const effVariant = variant || { kind: 'influenced', influences: curInfs.slice(0, 2), fracturedTierId: null, implicits: [] }
+    const elevCands = dataset.modifiers.filter((cand) => {
+      if (!cand || cand.id === curModifier.id) return false
+      if (!isStandaloneElevatedModifier(cand)) return false
+      if (cand.groupId !== curModifier.groupId) return false
+      if (cand.affixType !== curModifier.affixType) return false
+      if (!cand.influences?.some((inf) => curInfs.includes(inf))) return false
+      if (base && !modifierMatchesBase(cand, base, effVariant)) return false
+      return true
+    })
+    if (elevCands.length) {
+      let best = elevCands[0]
+      if (elevCands.length > 1) {
+        const curText = curTier.text || curModifier.name || ''
+        let bestScore = -1
+        for (const cand of elevCands) {
+          const sc = dominancePairSimilarity(curText, cand.tiers[0]?.text || cand.name || '')
+          if (sc > bestScore) {
+            bestScore = sc
+            best = cand
+          }
+        }
+      }
+      return { modifier: best, tier: best.tiers[0], rerollOnly: false }
+    }
+  }
+  // 防具上任何常规势力词缀均允许被统御宝珠选中（未录入独立尊崇形态时按重骰兜底，保持 50/50 规则）
+  return { modifier: curModifier, tier: curTier, rerollOnly: true }
+}
+
+function dominanceUpgrade(dataset, affix, modifier, base = null, variant = null) {
   const current = modifier.tiers.find((tier) => tier.id === affix.tierId)
   if (!current) return null
-  if (current.tier === 1 && current.weight === 0) return { modifier, tier: current, rerollOnly: true }
-  const tier = modifier.tiers.find((entry) => entry.tier === current.tier - 1)
-  return tier ? { modifier, tier, rerollOnly: false } : null
+  return resolveDominanceUpgradeTarget(dataset, base, variant, modifier, current)
 }
 
 export function dominanceRemovableCandidates(dataset, session, rng = null) {
@@ -113,9 +286,10 @@ export function dominanceRemovableCandidates(dataset, session, rng = null) {
 }
 
 export function dominanceUpgradableCandidates(dataset, session) {
+  const base = findBaseById(dataset, session.baseId)
   return influenceAffixes(dataset, session).flatMap(({ affix, modifier, influence }) => {
     if (affix.fractured) return []
-    const upgrade = dominanceUpgrade(dataset, affix, modifier)
+    const upgrade = dominanceUpgrade(dataset, affix, modifier, base, session.variant)
     return upgrade ? [{ affix, modifier, influence, upgrade }] : []
   })
 }
