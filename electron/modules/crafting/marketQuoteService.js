@@ -398,6 +398,13 @@ function resolveEldritchTargetLine(dataset, source, spec) {
 export function synthesizeMarketQuoteRequest(dataset, request = {}) {
   const kind = request?.kind === 'base' ? 'base' : 'finished'
   const exactBase = request?.exactBase !== false
+  const ignoreTierMin = Boolean(request?.valueMode || request?.ignoreTierMin)
+  const explicitMinIlvl = request?.minItemLevel !== null && request?.minItemLevel !== undefined && Number.isFinite(Number(request.minItemLevel)) && Number(request.minItemLevel) > 0
+    ? Math.trunc(Number(request.minItemLevel))
+    : null
+  const explicitMaxIlvl = request?.maxItemLevel !== null && request?.maxItemLevel !== undefined && Number.isFinite(Number(request.maxItemLevel)) && Number(request.maxItemLevel) > 0
+    ? Math.trunc(Number(request.maxItemLevel))
+    : null
 
   if (typeof request?.itemText === 'string' && request.itemText.trim()) {
     return {
@@ -405,7 +412,9 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
       kind,
       exactBase,
       itemText: request.itemText.trim(),
-      minItemLevel: kind === 'base' && Number(request.itemLevel) > 0 ? Math.trunc(Number(request.itemLevel)) : null,
+      minItemLevel: explicitMinIlvl ?? (kind === 'base' && Number(request.itemLevel) > 0 ? Math.trunc(Number(request.itemLevel)) : null),
+      maxItemLevel: explicitMaxIlvl,
+      ignoreStatValueThresholds: ignoreTierMin,
       rarityFilter: request.rarityFilter || 'nonunique',
       stateFilters: request.stateFilters || null,
       statThresholds: request.statThresholds || null
@@ -505,7 +514,9 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
       kind: 'base',
       exactBase,
       itemText: sections.map((lines) => lines.join('\n')).join('\n--------\n'),
-      minItemLevel: itemLevel,
+      minItemLevel: explicitMinIlvl ?? itemLevel,
+      maxItemLevel: explicitMaxIlvl,
+      ignoreStatValueThresholds: ignoreTierMin && isFracturedBase,
       rarityFilter: 'nonunique',
       stateFilters,
       statThresholds: request.statThresholds || null
@@ -762,17 +773,29 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
       }
     : null
 
+  const effectiveFinishedMinIlvl = explicitMinIlvl ?? (ignoreTierMin ? itemLevel : null)
+  const valueModeQuery = ignoreTierMin
+    ? {
+        active: true,
+        ignoreTierMin: true,
+        itemLevel: effectiveFinishedMinIlvl ?? itemLevel
+      }
+    : null
+
   return {
     ok: true,
     kind: 'finished',
     exactBase,
     itemText: sections.map((lines) => lines.join('\n')).join('\n--------\n'),
     baseItemText,
-    minItemLevel: null,
+    minItemLevel: effectiveFinishedMinIlvl,
+    maxItemLevel: explicitMaxIlvl,
+    ignoreStatValueThresholds: ignoreTierMin,
     rarityFilter: request.rarityFilter || 'nonunique',
     stateFilters: request.stateFilters || null,
     statThresholds: request.statThresholds || null,
     targetBaseMatchKeys,
+    ...(valueModeQuery ? { valueModeQuery } : {}),
     ...(practicalRelaxation ? { practicalRelaxation } : {}),
     ...(specialBaseInfo ? { specialBaseNotice: specialBaseInfo } : {}),
     ...(statCountGroups.length ? { statCountGroups } : {})
@@ -819,6 +842,8 @@ export class CraftingMarketQuoteService {
       kind: synthesized.kind,
       exactBase: synthesized.exactBase,
       minItemLevel: synthesized.minItemLevel,
+      maxItemLevel: synthesized.maxItemLevel ?? null,
+      ignoreStatValueThresholds: Boolean(synthesized.ignoreStatValueThresholds),
       rarityFilter: synthesized.rarityFilter,
       stateFilters: synthesized.stateFilters,
       statThresholds: synthesized.statThresholds,
@@ -951,6 +976,8 @@ export class CraftingMarketQuoteService {
         statCountGroups: synthesized.statCountGroups || null,
         poolBaseItemText: synthesized.baseItemText || null,
         minItemLevel: synthesized.minItemLevel,
+        maxItemLevel: synthesized.maxItemLevel ?? null,
+        ignoreStatValueThresholds: Boolean(synthesized.ignoreStatValueThresholds),
         rarityFilter: synthesized.rarityFilter,
         stateFilters: synthesized.stateFilters,
         dcRateOverride: fallbackDcRate,
@@ -971,6 +998,7 @@ export class CraftingMarketQuoteService {
       }
       const result = {
         ...quoted,
+        ...(synthesized.valueModeQuery ? { valueModeQuery: synthesized.valueModeQuery } : {}),
         ...(synthesized.practicalRelaxation ? { practicalRelaxation: synthesized.practicalRelaxation } : {}),
         ...(effectiveSpecialBaseNotice ? { specialBaseNotice: effectiveSpecialBaseNotice } : {}),
         fromCache: false

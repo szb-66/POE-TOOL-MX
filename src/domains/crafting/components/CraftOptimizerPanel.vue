@@ -275,8 +275,23 @@
             <!-- Step 3: Target Affixes List (Prefix / Suffix / Eldritch Implicit) -->
             <div class="form-section affixes-section">
               <div class="section-label-row">
-                <label>目标词缀与最低可接受 T 级</label>
-                <small class="sync-hint">悬浮词条可点图钉设必选 · 步进器调节需达标数</small>
+                <label>{{ optimizerStore.valueMode ? '目标词缀（性价比模式 · 任意 T 级）' : '目标词缀与最低可接受 T 级' }}</label>
+                <div class="value-mode-toggle" data-testid="value-mode-toggle">
+                  <el-switch
+                    v-model="valueModeModel"
+                    size="small"
+                    aria-label="性价比模式"
+                    data-testid="value-mode-switch"
+                  />
+                  <span class="value-mode-label">性价比模式</span>
+                  <el-tooltip
+                    content="开启后忽略各目标词最低 T 级（任意 T 级即达标），自动对比各档低物品等级底材过滤高 T 杂词的收益与市集实价择优推荐，市集查价同步不限 T 级下限"
+                    placement="top"
+                    :show-after="120"
+                  >
+                    <span class="pool-approx-tip" tabindex="0" aria-label="性价比模式说明">?</span>
+                  </el-tooltip>
+                </div>
               </div>
 
               <el-alert
@@ -396,7 +411,16 @@
                         </div>
                       </div>
 
+                      <el-tooltip
+                        v-if="optimizerStore.valueMode"
+                        content="性价比模式下忽略最低 T 级限制（任意 T 级即达标），关闭后恢复原设定"
+                        placement="top"
+                        :show-after="120"
+                      >
+                        <span class="tier-any-pill" data-testid="tier-any-pill">任意 T</span>
+                      </el-tooltip>
                       <el-select
+                        v-else
                         :model-value="target.minTierId"
                         size="small"
                         :disabled="!target.enabled || (target.availableTiers?.length || 0) <= 1"
@@ -595,7 +619,16 @@
                             </div>
                           </div>
 
+                          <el-tooltip
+                            v-if="optimizerStore.valueMode"
+                            content="性价比模式下忽略最低 T 级限制（任意 T 级即达标），关闭后恢复原设定"
+                            placement="top"
+                            :show-after="120"
+                          >
+                            <span class="tier-any-pill" data-testid="tier-any-pill">任意 T</span>
+                          </el-tooltip>
                           <el-select
+                            v-else
                             :model-value="target.minTierId"
                             size="small"
                             :disabled="!target.enabled || (target.availableTiers?.length || 0) <= 1"
@@ -731,7 +764,16 @@
                     <span class="eldritch-side-badge" :class="`is-${side}`">
                       {{ eldritchSourceLabel(side) }}
                     </span>
+                    <el-tooltip
+                      v-if="optimizerStore.valueMode"
+                      content="性价比模式下古灵隐式按最低档 T1 次级达标，关闭后恢复原设定"
+                      placement="top"
+                      :show-after="120"
+                    >
+                      <span class="tier-any-pill is-eldritch-any">任意档</span>
+                    </el-tooltip>
                     <el-select
+                      v-else
                       :model-value="getEldritchSlotTier(side)"
                       size="small"
                       :disabled="Boolean(draft.eldritchTargets?.[side]?.familyId && !draft.eldritchTargets[side].enabled)"
@@ -914,6 +956,10 @@ const AFFIX_SIDE_MODULES = Object.freeze([
 
 const optimizerStore = useCraftOptimizerStore()
 const draft = computed(() => optimizerStore.draft)
+const valueModeModel = computed({
+  get: () => optimizerStore.valueMode,
+  set: (next) => optimizerStore.setValueMode(next)
+})
 
 const pasteDialogVisible = ref(false)
 const pasteRawText = ref('')
@@ -2154,6 +2200,37 @@ defineExpose({ openPasteDialog, openPriceDrawer })
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.value-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.value-mode-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.tier-any-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--border-lighter);
+  white-space: nowrap;
+  &.is-eldritch-any {
+    min-width: 78px;
+  }
 }
 
 @media (max-width: 650px) {

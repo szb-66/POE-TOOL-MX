@@ -304,11 +304,24 @@ export function registerCraftingHandlers(service) {
     const payload = request && typeof request === 'object' ? request : {}
     const sanitizedPools = sanitizeTargetPoolsPayload(payload.targetPools)
     const sanitizedTargets = sanitizeExplicitTargetsPoolFields(payload.explicitTargets)
+    const valueMode = Boolean(payload.valueMode)
+    const ignoreTierMin = Boolean(payload.ignoreTierMin || valueMode)
+    const safeOptIlvl = (val) => {
+      if (val === undefined || val === null || val === '') return undefined
+      const n = Math.trunc(Number(val))
+      return Number.isFinite(n) && n >= 1 && n <= 100 ? n : undefined
+    }
+    const minItemLevel = safeOptIlvl(payload.minItemLevel)
+    const maxItemLevel = safeOptIlvl(payload.maxItemLevel)
     return service.quoteOptimizerMarket({
       ...payload,
       kind: payload.kind === 'base' ? 'base' : 'finished',
       ...(payload.baseId ? { baseId: safeId(payload.baseId) } : {}),
       ...(payload.league ? { league: safeQuery(payload.league, 80) } : {}),
+      ...(valueMode ? { valueMode: true } : {}),
+      ...(ignoreTierMin ? { ignoreTierMin: true } : {}),
+      ...(minItemLevel !== undefined ? { minItemLevel } : {}),
+      ...(maxItemLevel !== undefined ? { maxItemLevel } : {}),
       ...(payload.ignoreCraftedTargets !== undefined ? { ignoreCraftedTargets: Boolean(payload.ignoreCraftedTargets) } : {}),
       ...(payload.ignoreEldritchTargets !== undefined ? { ignoreEldritchTargets: Boolean(payload.ignoreEldritchTargets) } : {}),
       ...(typeof payload.itemText === 'string' ? { itemText: payload.itemText.slice(0, 64_000) } : {}),
@@ -342,11 +355,24 @@ export function registerCraftingHandlers(service) {
       ? {
           ...request,
           ...(request.mode === 'finished-item' ? { mode: 'finished-item' } : {}),
+          ...(request.valueMode !== undefined ? { valueMode: Boolean(request.valueMode) } : {}),
           ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
           ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {}),
           ...(displayOverrides ? { displayOverrides } : {})
         }
       : request
+    if (
+      normalizedRequest
+      && typeof normalizedRequest === 'object'
+      && normalizedRequest.valueMode === true
+      && !normalizedRequest.valueModeBaseQuotes
+      && typeof service.prepareValueModeBaseQuotes === 'function'
+    ) {
+      const valueModeBaseQuotes = await service.prepareValueModeBaseQuotes(normalizedRequest, priceMap).catch(() => ({}))
+      if (valueModeBaseQuotes && Object.keys(valueModeBaseQuotes).length > 0) {
+        normalizedRequest.valueModeBaseQuotes = valueModeBaseQuotes
+      }
+    }
     const taskId = service.tasks.start({
       request: normalizedRequest,
       dataset,

@@ -275,6 +275,63 @@ export class CraftingService {
     return this.marketQuotes.quote(request)
   }
 
+  async prepareValueModeBaseQuotes(request = {}, priceMap = {}, { maxQuotes = 4, signal } = {}) {
+    if (!request?.valueMode || !request?.baseId) return {}
+    if (!this.priceCheckService || typeof this.priceCheckService.quoteInstantMarket !== 'function') {
+      return {}
+    }
+    const authStatus = this.priceCheckService?.auth?.getStatus?.()
+    if (authStatus && authStatus.authenticated === false) {
+      return {}
+    }
+
+    await this.initialize()
+    const dataset = this.repository.getDataset()
+    const base = (dataset?.bases || []).find((b) => b.id === request.baseId)
+    if (!base) return {}
+
+    const { deriveItemLevelBreakpoints } = await import('./planner/valueModeHelper.js')
+    const breakpoints = deriveItemLevelBreakpoints(
+      dataset,
+      base,
+      request.itemLevel,
+      request,
+      priceMap,
+      { maxBreakpoints: Math.max(1, Math.min(5, maxQuotes)) }
+    )
+    if (!breakpoints.length) return {}
+
+    const quotesByIlvl = {}
+    const league = String(request.league || this.getLeague?.() || '').trim()
+    for (const bp of breakpoints.slice(0, maxQuotes)) {
+      if (signal?.aborted) break
+      const quote = await this.marketQuotes.quote({
+        kind: 'base',
+        baseId: request.baseId,
+        itemLevel: bp.itemLevel,
+        minItemLevel: bp.marketMinIlvl,
+        maxItemLevel: bp.marketMaxIlvl,
+        variant: bp.variantForMarketQuote || { kind: 'normal', influences: [] },
+        league,
+        valueMode: true
+      }, { signal }).catch(() => null)
+      if (!quote) continue
+      quotesByIlvl[String(bp.itemLevel)] = {
+        quoteStatus: quote.quoteStatus,
+        referenceChaos: quote.referenceChaos,
+        referenceDivine: quote.referenceDivine,
+        matchedTotal: quote.matchedTotal,
+        tradeUrl: quote.tradeUrl || '',
+        minItemLevel: bp.marketMinIlvl,
+        maxItemLevel: bp.marketMaxIlvl
+      }
+      if (quote.quoteStatus === 'auth_required' || quote.quoteStatus === 'rate_limited') {
+        break
+      }
+    }
+    return quotesByIlvl
+  }
+
   requiredPriceResources() {
     const dataset = this.repository.getDataset()
     const resources = new Map()

@@ -820,6 +820,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const marketQuote = ref(null)
   const marketError = ref('')
 
+  const valueMode = ref(false)
   const autoSyncEnabled = ref(true)
   const isDirty = ref(false)
   const hasEvaluatedOnce = ref(false)
@@ -830,6 +831,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   let marketGeneration = 0
   let autoSyncTimer = null
   let manualTargetCounter = 0
+  let pendingValueModeMarketSync = null
 
   const dcRate = computed(() => {
     const overrideDivine = Number(priceSnapshot.value?.overrides?.['currency:divine'])
@@ -1211,18 +1213,30 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         }
         syncSelectedCandidate(message.result.plans)
       }
+      if (pendingValueModeMarketSync) {
+        const syncReq = pendingValueModeMarketSync
+        pendingValueModeMarketSync = null
+        if (message.result?.valid !== false) {
+          const recIlvl = Number(topPlan.value?.recommendedItemLevel) > 0
+            ? Math.trunc(Number(topPlan.value.recommendedItemLevel))
+            : draft.value.itemLevel
+          void quoteFinishedMarket({ exactBase: syncReq.exactBase, itemLevel: recIlvl })
+        }
+      }
       return
     }
     if (message.type === 'cancelled') {
       planRunning.value = false
       activeTaskId.value = ''
       planProgress.value = null
+      pendingValueModeMarketSync = null
       return
     }
     if (message.type === 'error') {
       planRunning.value = false
       activeTaskId.value = ''
       planProgress.value = null
+      pendingValueModeMarketSync = null
       planError.value = message.error || '路径求解失败'
     }
   }
@@ -1246,6 +1260,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
 
   async function cancelActivePlan() {
     clearAutoSyncTimer()
+    pendingValueModeMarketSync = null
     planGeneration += 1
     const taskId = activeTaskId.value
     activeTaskId.value = ''
@@ -1477,6 +1492,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
     marketQuote.value = null
     marketError.value = ''
+    valueMode.value = false
     hasEvaluatedOnce.value = false
     isDirty.value = false
   }
@@ -1522,6 +1538,13 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     if (draft.value.itemLevel === normalized) return
     draft.value.itemLevel = normalized
     markInputsEdited({ autoSync })
+  }
+
+  function setValueMode(nextEnabled, { autoSync = true } = {}) {
+    const normalized = Boolean(nextEnabled)
+    if (valueMode.value === normalized) return
+    valueMode.value = normalized
+    markInputsEdited({ autoSync, quoteMarket: true })
   }
 
   function setVariantMode(mode, { autoSync = true } = {}) {
@@ -1972,6 +1995,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     const targetPools = serializeTargetPoolsPayload()
     return {
       mode: 'finished-item',
+      valueMode: Boolean(valueMode.value),
       baseId: draft.value.baseId,
       itemLevel: draft.value.itemLevel,
       variantMode: draft.value.variantMode === 'locked' ? 'locked' : 'auto',
@@ -1991,15 +2015,26 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
   }
 
-  function buildMarketQuoteRequestPayload(exactBase = marketExactBase.value, practical = marketPracticalMode.value) {
+  function buildMarketQuoteRequestPayload(
+    exactBase = marketExactBase.value,
+    practical = marketPracticalMode.value,
+    { itemLevelOverride = null } = {}
+  ) {
     const targetPools = serializeTargetPoolsPayload()
     const ignoreCraftedTargets = Boolean(practical?.ignoreCrafted)
     const ignoreEldritchTargets = Boolean(practical?.ignoreEldritch)
+    const isValueMode = Boolean(valueMode.value)
+    const resolvedItemLevel = (itemLevelOverride !== null && itemLevelOverride !== undefined && Number(itemLevelOverride) > 0)
+      ? Math.trunc(Number(itemLevelOverride))
+      : (isValueMode && Number(topPlan.value?.recommendedItemLevel) > 0
+          ? Math.trunc(Number(topPlan.value.recommendedItemLevel))
+          : draft.value.itemLevel)
     return {
       kind: 'finished',
       baseId: draft.value.baseId,
-      itemLevel: draft.value.itemLevel,
+      itemLevel: resolvedItemLevel,
       exactBase: Boolean(exactBase),
+      ...(isValueMode ? { valueMode: true, ignoreTierMin: true, minItemLevel: resolvedItemLevel } : {}),
       ...(ignoreCraftedTargets ? { ignoreCraftedTargets: true } : {}),
       ...(ignoreEldritchTargets ? { ignoreEldritchTargets: true } : {}),
       variant: {
@@ -2018,13 +2053,14 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
   }
 
-  async function startPlanCalculation(options = {}) {
+  async function startPlanCalculation(options = {}, { syncMarketOnComplete = null } = {}) {
     ensurePlanEventSubscription()
     if (!canStartOptimization.value) {
       planError.value = targetValidationWarning.value || '请先选择底材并至少勾选一条目标词缀'
       return null
     }
     await cancelActivePlan()
+    pendingValueModeMarketSync = syncMarketOnComplete || null
     const myGeneration = ++planGeneration
     planRunning.value = true
     planPhase.value = 'quick'
@@ -2068,7 +2104,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   async function quoteFinishedMarket({
     exactBase = marketExactBase.value,
     ignoreCrafted = marketPracticalMode.value.ignoreCrafted,
-    ignoreEldritch = marketPracticalMode.value.ignoreEldritch
+    ignoreEldritch = marketPracticalMode.value.ignoreEldritch,
+    itemLevel = null
   } = {}) {
     if (!hasActiveTargets.value) return null
     marketExactBase.value = Boolean(exactBase)
@@ -2101,7 +2138,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
 
     try {
-      const payload = buildMarketQuoteRequestPayload(marketExactBase.value, marketPracticalMode.value)
+      const payload = buildMarketQuoteRequestPayload(marketExactBase.value, marketPracticalMode.value, { itemLevelOverride: itemLevel })
       const res = unwrapPayload(await electronApi.crafting.quoteOptimizerMarket(payload))
       if (reqGen !== marketGeneration) return null
       const normalizedQuote = {
@@ -2119,6 +2156,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         tradeUrl: String(res?.tradeUrl || ''),
         poolFilterWarnings: Array.isArray(res?.poolFilterWarnings) ? res.poolFilterWarnings : [],
         practicalRelaxation: res?.practicalRelaxation || null,
+        valueModeQuery: res?.valueModeQuery || null,
         specialBaseNotice: res?.specialBaseNotice || null,
         message: String(res?.message || '')
       }
@@ -2196,6 +2234,23 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       planError.value = targetValidationWarning.value || '请先选择底材并至少勾选一条目标词缀'
       return { plan: null, market: null }
     }
+    if (valueMode.value && quoteMarket) {
+      const plan = await startPlanCalculation(planOptions, {
+        syncMarketOnComplete: { exactBase }
+      }).catch(() => null)
+      if (!planRunning.value && pendingValueModeMarketSync) {
+        const syncReq = pendingValueModeMarketSync
+        pendingValueModeMarketSync = null
+        if (planResult.value?.valid !== false) {
+          const recIlvl = Number(topPlan.value?.recommendedItemLevel) > 0
+            ? Math.trunc(Number(topPlan.value.recommendedItemLevel))
+            : draft.value.itemLevel
+          const market = await quoteFinishedMarket({ exactBase: syncReq.exactBase, itemLevel: recIlvl }).catch(() => null)
+          return { plan, market }
+        }
+      }
+      return { plan, market: marketQuote.value }
+    }
     const tasks = [
       startPlanCalculation(planOptions).catch(() => null),
       quoteMarket ? quoteFinishedMarket({ exactBase }).catch(() => null) : Promise.resolve(marketQuote.value)
@@ -2251,6 +2306,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     isPracticalMarketActive,
     practicalSelfAddChaos,
     specialBaseRelaxedNotice,
+    valueMode,
     autoSyncEnabled,
     isDirty,
     hasEvaluatedOnce,
@@ -2290,6 +2346,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     resetManualDraft,
     setBaseSelection,
     setItemLevel,
+    setValueMode,
     setVariantMode,
     setVariantConfig,
     createSidePool,

@@ -67,6 +67,16 @@
                 {{ cleanCraftDisplayText(primaryPlan.summaryTag) }}
               </span>
               <span class="delta-pill is-best">最低期望路线</span>
+              <el-tooltip
+                v-if="primaryPlan.valueMode && primaryPlan.itemLevelBracket"
+                :content="formatValueModePlanTooltip(primaryPlan)"
+                placement="top"
+                :show-after="120"
+              >
+                <span class="summary-tag" data-testid="plan-ilvl-badge">
+                  {{ formatValueModeBracketLabel(primaryPlan.itemLevelBracket, primaryPlan.recommendedItemLevel) }}
+                </span>
+              </el-tooltip>
               <span class="variant-chip">
                 起手：{{ formatStartingVariantLabel(primaryPlan.startingVariant) }}
               </span>
@@ -188,6 +198,16 @@
                     {{ cleanCraftDisplayText(altPlan.summaryTag) }}
                   </span>
                   <span class="delta-pill">{{ formatDeltaVsTop1(altPlan) }}</span>
+                  <el-tooltip
+                    v-if="altPlan.valueMode && altPlan.itemLevelBracket"
+                    :content="formatValueModePlanTooltip(altPlan)"
+                    placement="top"
+                    :show-after="120"
+                  >
+                    <span class="summary-tag">
+                      {{ formatValueModeBracketLabel(altPlan.itemLevelBracket, altPlan.recommendedItemLevel) }}
+                    </span>
+                  </el-tooltip>
                   <span class="variant-chip">
                     起手：{{ formatStartingVariantLabel(altPlan.startingVariant) }}
                   </span>
@@ -303,6 +323,62 @@
           show-icon
           :closable="false"
         />
+
+        <!-- Value Mode: Recommended Item Level & Per-Target Possible Tier Ranges -->
+        <section
+          v-if="selectedPlan.valueMode && selectedPlan.targetTierRanges?.length"
+          class="value-mode-ranges-box"
+          data-testid="value-mode-tier-ranges"
+        >
+          <div class="value-mode-ranges-head">
+            <div class="value-mode-head-left">
+              <strong class="value-mode-box-title">性价比模式 · 目标词缀可出 T 级区间</strong>
+              <span class="summary-tag">
+                底材 {{ formatValueModeBracketLabel(selectedPlan.itemLevelBracket, selectedPlan.recommendedItemLevel) }}
+              </span>
+              <span v-if="valueModeSavingsText" class="value-mode-savings-pill">
+                {{ valueModeSavingsText }}
+              </span>
+            </div>
+            <el-tooltip
+              v-if="breakpointComparisonLines.length"
+              placement="top-end"
+              :show-after="120"
+            >
+              <template #content>
+                <div class="value-mode-tooltip-list">
+                  <div class="value-mode-tooltip-title">各物等断点同台比价</div>
+                  <div
+                    v-for="(line, bIdx) in breakpointComparisonLines"
+                    :key="bIdx"
+                    class="value-mode-tooltip-item"
+                  >
+                    {{ line }}
+                  </div>
+                </div>
+              </template>
+              <span class="value-mode-compare-trigger" tabindex="0">断点比价 ?</span>
+            </el-tooltip>
+          </div>
+
+          <div class="tier-range-grid">
+            <el-tooltip
+              v-for="(item, tIdx) in selectedPlan.targetTierRanges"
+              :key="item.id || tIdx"
+              :content="item.detailNote || item.tierRangeLabel"
+              placement="top"
+              :show-after="140"
+              :disabled="!item.detailNote"
+            >
+              <div class="tier-range-item" data-testid="target-tier-range-item">
+                <span class="tier-range-side">{{ item.sideLabel }}</span>
+                <span class="tier-range-name">{{ cleanCraftDisplayText(item.name) }}</span>
+                <span v-if="item.poolLabel" class="tier-range-pool">{{ item.poolLabel }}</span>
+                <strong class="tier-range-val">{{ item.tierRangeLabel }}</strong>
+              </div>
+            </el-tooltip>
+          </div>
+        </section>
 
         <!-- Plan-level Match Pool Dynamic-OR Summary / Fossil Skip Notice (shown only when present) -->
         <div v-if="planPoolSummaryText" class="callout-box is-pool-target" data-testid="plan-pool-summary">
@@ -597,6 +673,7 @@ import {
   formatPrimaryPrice,
   formatStageHitRate,
   formatStartingVariantLabel,
+  formatValueModeBracketLabel,
   priceSourceLabel
 } from './craftLabels.js'
 
@@ -749,6 +826,53 @@ const planPoolSummaryText = computed(() => {
   if (!ps || !Array.isArray(ps.pools) || !ps.pools.length) return ''
   return formatPoolSummaryObject(ps)
 })
+
+const valueModeSummary = computed(() => planResult.value?.valueModeSummary || null)
+
+const valueModeSavingsText = computed(() => {
+  const plan = selectedPlan.value
+  const summary = valueModeSummary.value
+  if (!plan?.valueMode || !summary) return ''
+  if (plan.itemLevelBracket?.isOriginal) {
+    return summary.isLoweredItemLevel ? '原物等对照方案' : '原物等即最优'
+  }
+  const origChaos = Number(summary.originalBestChaos)
+  const curChaos = Number(plan.expectedChaos)
+  if (origChaos > 0 && curChaos > 0 && origChaos > curChaos) {
+    const saved = origChaos - curChaos
+    const pct = ((saved / origChaos) * 100).toFixed(1).replace(/\.0$/, '')
+    return `较原 iLvl ${summary.originalItemLevel} 省 ${formatPrimaryPrice(saved, dcRate.value)}（${pct}%）`
+  }
+  return ''
+})
+
+const breakpointComparisonLines = computed(() => {
+  const list = Array.isArray(valueModeSummary.value?.breakpointComparisons)
+    ? valueModeSummary.value.breakpointComparisons
+    : []
+  return list
+    .filter((bp) => bp && Number.isFinite(Number(bp.bestExpectedChaos)))
+    .map((bp) => {
+      const baseSrc = priceSourceLabel(bp.basePriceSource)
+      const basePart = Number(bp.baseMarketChaos) > 0
+        ? `底材 ${formatPrimaryPrice(bp.baseMarketChaos, dcRate.value)}（${baseSrc}）`
+        : `底材 ${formatPrimaryPrice(bp.bestBaseCostChaos || 0, dcRate.value)}（${baseSrc}）`
+      const gainPart = !bp.isOriginal && Number(bp.blockedJunkPercent) > 0.5
+        ? `，过滤杂词权重 ${Number(bp.blockedJunkPercent).toFixed(1).replace(/\.0$/, '')}%`
+        : ''
+      return `${bp.bracketLabel}：总期望 ${formatPrimaryPrice(bp.bestExpectedChaos, dcRate.value)}（${basePart}${gainPart}）`
+    })
+})
+
+function formatValueModePlanTooltip(plan) {
+  if (!plan) return ''
+  const bracket = formatValueModeBracketLabel(plan.itemLevelBracket, plan.recommendedItemLevel)
+  const baseSrc = priceSourceLabel(plan.baseMarketQuote?.priceSource || 'fallback')
+  const gainText = !plan.itemLevelBracket?.isOriginal && Number(plan.blockedJunkPercent) > 0.5
+    ? `，已过滤高物等杂词权重 ${Number(plan.blockedJunkPercent).toFixed(1).replace(/\.0$/, '')}%`
+    : ''
+  return `推荐起手底材 ${bracket}（底材计价来源：${baseSrc}${gainText}）`
+}
 
 const planOnlySkipNotice = computed(() => {
   const plan = selectedPlan.value
@@ -1694,6 +1818,123 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   gap: 8px;
   flex-wrap: wrap;
   padding-top: 4px;
+}
+
+.value-mode-ranges-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2);
+}
+
+.value-mode-ranges-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.value-mode-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.value-mode-box-title {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.value-mode-savings-pill {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-7);
+}
+
+.value-mode-compare-trigger {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: help;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-1);
+}
+
+.value-mode-tooltip-list {
+  display: grid;
+  gap: 4px;
+  max-width: 420px;
+}
+
+.value-mode-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.value-mode-tooltip-item {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.tier-range-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px;
+}
+
+.tier-range-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-lighter);
+  background: var(--surface-1);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.tier-range-side {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--el-fill-color-light);
+}
+
+.tier-range-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.tier-range-pool {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.tier-range-val {
+  flex-shrink: 0;
+  font-family: var(--font-numeric);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--el-fill-color-light);
 }
 
 @media (max-width: 720px) {

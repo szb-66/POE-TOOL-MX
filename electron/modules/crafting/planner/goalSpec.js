@@ -126,12 +126,14 @@ export function normalizeGoalSpec(requestInput, dataset, optionsOrPriceMap = {})
     || 'itemLevel' in optionsOrPriceMap
     || 'priceMap' in optionsOrPriceMap
     || 'hasActiveEldritch' in optionsOrPriceMap
+    || 'anyTier' in optionsOrPriceMap
   )
   const opts = isOptionsObj ? optionsOrPriceMap : { priceMap: optionsOrPriceMap || {} }
   const base = opts.base || (requestInput?.baseId && dataset ? findBaseById(dataset, requestInput.baseId) : null)
   const itemLevel = Number(opts.itemLevel ?? requestInput?.itemLevel ?? 86) || 86
   const priceMap = opts.priceMap || {}
   const hasActiveEldritch = Boolean(opts.hasActiveEldritch)
+  const anyTier = Boolean(opts.anyTier ?? requestInput?.valueMode)
   const errors = []
   const rawTargets = Array.isArray(requestInput?.explicitTargets)
     ? requestInput.explicitTargets
@@ -153,7 +155,7 @@ export function normalizeGoalSpec(requestInput, dataset, optionsOrPriceMap = {})
   let enabledSuffixCandidates = 0
 
   activeRawTargets.forEach((rawTarget, index) => {
-    const spec = resolveExplicitTargetSpec(dataset, base, itemLevel, rawTarget, priceMap)
+    const spec = resolveExplicitTargetSpec(dataset, base, itemLevel, rawTarget, priceMap, { anyTier })
     if (!spec) {
       errors.push({
         code: 'modifier_missing',

@@ -24,6 +24,7 @@ import { craftedOptionMatchesBase, modifierCanSpawn, modifierMatchesBase } from 
 import {
   formatCleanTierTag,
   normalizeSimplifiedCnText,
+  stripSingleTierNumericRange,
   translateAffixTextToCn,
   translateResourceNameToCn
 } from './displayLocalizer.js'
@@ -524,8 +525,8 @@ export function findDualStatBenchCraftsForPair(dataset, base, itemLevel, specA, 
       if (!craftedOptionMatchesBase(option, base)) continue
       const comps = expandDualStatEffects(option.text, option.values)
       if (!comps.length) continue
-      const satA = comps.some((c) => c.effectTemplate === specA.effectTemplate && valuesMeetThreshold(c.values, specA.requiredValues))
-      const satB = comps.some((c) => c.effectTemplate === specB.effectTemplate && valuesMeetThreshold(c.values, specB.requiredValues))
+      const satA = comps.some((c) => c.effectTemplate === specA.effectTemplate && (specA.anyTier || valuesMeetThreshold(c.values, specA.requiredValues)))
+      const satB = comps.some((c) => c.effectTemplate === specB.effectTemplate && (specB.anyTier || valuesMeetThreshold(c.values, specB.requiredValues)))
       if (!satA || !satB) continue
       const cost = sumCosts([option.cost])
       const priced = priceCostList(cost, priceMap)
@@ -542,12 +543,14 @@ export function findDualStatBenchCraftsForPair(dataset, base, itemLevel, specA, 
   return matches
 }
 
-export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, priceMap = {}) {
+export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, priceMap = {}, options = {}) {
+  const anyTier = Boolean(options?.anyTier || target?.anyTier)
   const aspectId = String(target?.goalId || target?.modifierId || target?.minTierId || '')
   if (aspectId.startsWith('beast-aspect:')) {
     const parts = aspectId.split(':')
     const aspect = parts[1]
-    const level = Number(String(target?.minTierId || aspectId).split(':')[2]) || Number(parts[2]) || 20
+    const requestedLevel = Number(String(target?.minTierId || aspectId).split(':')[2]) || Number(parts[2]) || 20
+    const level = anyTier ? 20 : requestedLevel
     const recipe = BEAST_ASPECT_RECIPES.find((entry) => entry.aspect === aspect && entry.level === level)
       || BEAST_ASPECT_RECIPES.find((entry) => entry.aspect === aspect)
     if (!recipe) return null
@@ -556,13 +559,15 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       goalId: `beast-aspect:${recipe.aspect}:${recipe.level}`,
       modifierId: `beast-aspect:${recipe.aspect}:${recipe.level}`,
       minTierId: `beast-aspect:${recipe.aspect}:${recipe.level}`,
+      anyTier,
+      resolvedItemLevel: itemLevel,
       isAspect: true,
       aspectRecipe: recipe,
       affixType: 'suffix',
       groupId: 'beast-aspect',
       equivalentGroupIds: ['beast-aspect'],
       name: recipe.label,
-      tierName: `等级 ${recipe.level}`,
+      tierName: anyTier ? '任意等级' : `等级 ${recipe.level}`,
       text: recipe.effect,
       requiredValues: [{ min: recipe.level, max: recipe.level }],
       effectTemplate: normalizeStatEffectKey(recipe.effect),
@@ -612,11 +617,30 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
   if (!requiredTier) requiredTier = rawModifier.tiers[0] ?? rawModifier.craftedOptions?.[0] ?? null
   if (!requiredTier) return null
 
+  const tierOwnerMod = (target?.minTierId && findTierById(dataset, target.minTierId)?.modifier) || rawModifier
+  const anyTierCandidates = anyTier
+    ? (rawModifier.tiers ?? []).filter((t) => Number(t.weight || 0) > 0)
+    : []
+  if (anyTier && anyTierCandidates.length > 0) {
+    const spawnableAtIlvl = anyTierCandidates
+      .filter((t) => Number(t.requiredLevel || 1) <= itemLevel)
+      .sort((a, b) => (Number(a.requiredLevel || 1) - Number(b.requiredLevel || 1)) || ((Number(b.tier) || 0) - (Number(a.tier) || 0)))
+    const lowestReqTier = [...anyTierCandidates]
+      .sort((a, b) => (Number(a.requiredLevel || 1) - Number(b.requiredLevel || 1)) || ((Number(b.tier) || 0) - (Number(a.tier) || 0)))[0]
+    requiredTier = spawnableAtIlvl[0] || lowestReqTier || requiredTier
+  } else if (anyTier && rawModifier.craftedOptions?.length) {
+    const cheapestCrafted = [...rawModifier.craftedOptions]
+      .filter((opt) => !base || craftedOptionMatchesBase(opt, base))
+      .sort((a, b) => (Number(a.requiredLevel || 1) - Number(b.requiredLevel || 1)) || ((Number(b.tier) || 0) - (Number(a.tier) || 0)))[0]
+    if (cheapestCrafted) requiredTier = cheapestCrafted
+  }
+
   const requiredValues = structuredClone(requiredTier.values ?? [])
   const effectTemplate = normalizeStatEffectKey(rawModifier.effectKey || requiredTier.text) || rawTpl
-  const tierOwnerMod = (target?.minTierId && findTierById(dataset, target.minTierId)?.modifier) || rawModifier
+  const hasAnyNonElevatedTier = (tierOwnerMod.tiers ?? []).some((t) => Number(t.weight || 0) > 0)
   const isElevated = Boolean(
-    tierOwnerMod.influences?.length
+    (!anyTier || !hasAnyNonElevatedTier)
+    && tierOwnerMod.influences?.length
     && requiredTier.tier === 1
     && Number(requiredTier.weight) === 0
     && DOMINANCE_ITEM_CLASSES.includes(base?.itemClass)
@@ -648,10 +672,10 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       if (seenBenchKey.has(key)) continue
       let ok = false
       if (!isDualMatch) {
-        ok = valuesMeetThresholdEquivalent(option.values, requiredValues)
+        ok = anyTier ? true : valuesMeetThresholdEquivalent(option.values, requiredValues)
       } else {
         const comps = expandDualStatEffects(option.text, option.values)
-        ok = comps.some((c) => c.effectTemplate === effectTemplate && valuesMeetThreshold(c.values, requiredValues))
+        ok = comps.some((c) => c.effectTemplate === effectTemplate && (anyTier || valuesMeetThreshold(c.values, requiredValues)))
       }
       if (!ok) continue
       seenBenchKey.add(key)
@@ -698,7 +722,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       for (const tier of essMod.tiers ?? []) {
         if (!tier.sourceItem) continue
         if (Number(tier.sourceItem.minimumItemLevel || 1) > itemLevel) continue
-        if (!valuesMeetThresholdEquivalent(tier.values, requiredValues)) continue
+        if (!anyTier && !valuesMeetThresholdEquivalent(tier.values, requiredValues)) continue
         const cnEssenceName = translateResourceNameToCn(tier.sourceItem.name) || tier.sourceItem.name
         const cnTierText = translateAffixTextToCn(tier.text || '') || tier.text
         const cost = [{ resourceId: `essence:${tier.sourceItem.id}`, resourceName: cnEssenceName, amount: 1 }]
@@ -751,7 +775,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
         for (const tier of cand.tiers ?? []) {
           if (tier.requiredLevel <= itemLevel && tier.weight > 0) {
             totalNormalSideWeight += tier.weight
-            if (sameStat && valuesMeetThresholdEquivalent(tier.values, requiredValues)) {
+            if (sameStat && (anyTier || valuesMeetThresholdEquivalent(tier.values, requiredValues))) {
               hasNonInfluencedNatural = true
               nonInfluencedWeight += tier.weight
               if (cand.source === 'natural' && !canonicalNaturalModifier) {
@@ -768,7 +792,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
             const elevOk = isElevated && tier.tier === 1 && Number(tier.weight) === 0
               && (cand.tiers ?? []).some((t2) => t2.tier === 2 && t2.requiredLevel <= itemLevel)
             if ((tier.requiredLevel <= itemLevel && tier.weight > 0) || elevOk) {
-              if (valuesMeetThresholdEquivalent(tier.values, requiredValues)) {
+              if (anyTier || valuesMeetThresholdEquivalent(tier.values, requiredValues)) {
                 qualifyingInfluenceSet.add(inf)
                 influencedWeightByInf.set(inf, (influencedWeightByInf.get(inf) || 0) + Math.max(0, Number(tier.weight) || 0))
               }
@@ -790,7 +814,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
       const sameStat = isEquivalentCandMod(cand, candTpl)
       if (!sameStat) continue
       const tiers = (cand.tiers ?? []).filter(
-        (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && !isSyndicateMemberVeiledEntry(cand, tier) && valuesMeetThresholdEquivalent(tier.values, requiredValues)
+        (tier) => tier.requiredLevel <= itemLevel && tier.weight > 0 && !isSyndicateMemberVeiledEntry(cand, tier) && (anyTier || valuesMeetThresholdEquivalent(tier.values, requiredValues))
       )
       if (tiers.length) {
         hasVeiledUnveil = true
@@ -856,11 +880,14 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
   const localizedTierText = translateAffixTextToCn(requiredTier.text || effectiveModifier.effectKey || effectiveModifier.name || '')
     || requiredTier.text
     || effectiveModifier.name
-  const localizedDisplayName = String(localizedTierText || effectiveModifier.name || '')
+  const rawLocalizedDisplayName = String(localizedTierText || effectiveModifier.name || '')
     .replace(/\r?\n/g, ' / ')
     .replace(/\s{2,}/g, ' ')
     .trim()
-  const cleanTierTag = formatCleanTierTag(requiredTier.name, requiredTier.tier, { isElevated })
+  const localizedDisplayName = anyTier
+    ? (stripSingleTierNumericRange(rawLocalizedDisplayName) || rawLocalizedDisplayName)
+    : rawLocalizedDisplayName
+  const cleanTierTag = anyTier ? '任意 T 级' : formatCleanTierTag(requiredTier.name, requiredTier.tier, { isElevated })
 
   return {
     id: target.id || `${effectiveModifier.goalId}:${requiredTier.id}`,
@@ -868,6 +895,8 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     modifierId: effectiveModifier.id,
     sourceModifierId: rawModifier.id,
     minTierId: requiredTier.id,
+    anyTier,
+    resolvedItemLevel: itemLevel,
     isAspect: false,
     aspectRecipe: null,
     affixType: effectiveModifier.affixType,
@@ -923,12 +952,13 @@ export function entrySatisfiesTargetSpec(modifier, tier, spec) {
   )
   const sameEffect = sameGoal || candTpl === spec.effectTemplate || sameSplitMerged
   if (sameEffect) {
+    if (spec.anyTier) return true
     return valuesMeetThresholdEquivalent(tier.values ?? [], spec.requiredValues)
   }
   // Dual-stat / hybrid crafted or unveiled affixes (e.g. "+(13-15)% 火焰与混沌抗性", "+(17-20)% 火焰与冰霜抗性")
   if (modifier.source === 'crafted' || modifier.source === 'veiled') {
     const comps = expandDualStatEffects(tier.text || modifier.effectKey, tier.values ?? [])
-    return comps.some((c) => c.effectTemplate === spec.effectTemplate && valuesMeetThreshold(c.values, spec.requiredValues))
+    return comps.some((c) => c.effectTemplate === spec.effectTemplate && (spec.anyTier || valuesMeetThreshold(c.values, spec.requiredValues)))
   }
   return false
 }
@@ -942,6 +972,7 @@ export function affixSatisfiesTargetSpec(affix, spec, dataset) {
     if (affix.groupId !== 'beast-aspect') return false
     const parts = String(affix.modifierId || affix.goalId || '').split(':')
     if (parts[1] !== spec.aspectRecipe.aspect) return false
+    if (spec.anyTier) return true
     const level = Number(parts[2]) || 0
     return level >= spec.aspectRecipe.level
   }
@@ -964,10 +995,10 @@ export function affixSatisfiesTargetSpec(affix, spec, dataset) {
       && areSplitMergedTemplatesEquivalent(affixTpl, spec.effectTemplate)
     )
     const sameText = sameId || affixTpl === spec.effectTemplate || sameSplitMerged
-    if (sameText && valuesMeetThresholdEquivalent(affix.valueRanges, spec.requiredValues)) return true
+    if (sameText && (spec.anyTier || valuesMeetThresholdEquivalent(affix.valueRanges, spec.requiredValues))) return true
     if (affix.source === 'crafted' || affix.source === 'veiled') {
       const comps = expandDualStatEffects(affix.text || affix.rolledText, affix.valueRanges)
-      if (comps.some((c) => c.effectTemplate === spec.effectTemplate && valuesMeetThreshold(c.values, spec.requiredValues))) {
+      if (comps.some((c) => c.effectTemplate === spec.effectTemplate && (spec.anyTier || valuesMeetThreshold(c.values, spec.requiredValues)))) {
         return true
       }
     }
@@ -1318,7 +1349,7 @@ export function evaluateResistanceSwapOption(dataset, base, itemLevel, variant, 
   }
   const targetElement = matchedElements[0]
   const targetNormEffect = normalizeResistanceSwapEffect(mod.effectKey || targetSpec.text)
-  const maxTierNum = Number(targetSpec.requiredTier?.tier) || 1
+  const maxTierNum = targetSpec.anyTier ? Infinity : (Number(targetSpec.requiredTier?.tier) || 1)
   const siblings = []
 
   for (const sibElement of elements) {

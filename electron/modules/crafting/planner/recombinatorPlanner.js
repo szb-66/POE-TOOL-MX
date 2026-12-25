@@ -92,7 +92,7 @@ export function resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverri
       return {
         unitChaos: explicitInf,
         isFallback: false,
-        priceSource: 'override',
+        priceSource: baseCostOverrides?.influencedBasePriceSourceByInfluence?.[singleInf] || baseCostOverrides?.influencedBasePriceSource || 'override',
         influence: singleInf,
         influenceLabel: INFLUENCE_LABELS_CN[singleInf] || singleInf
       }
@@ -112,7 +112,7 @@ export function resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverri
     return {
       unitChaos: explicitClean,
       isFallback: false,
-      priceSource: 'override',
+      priceSource: baseCostOverrides?.cleanBasePriceSource || 'override',
       influence: null,
       influenceLabel: ''
     }
@@ -177,8 +177,9 @@ function isSpecExclusiveForRecomb(spec, dataset) {
 function makeRepresentativeAffixFromSpec(spec, { source = null } = {}) {
   const mod = spec.canonicalNaturalModifier || spec.modifier
   // 选择满足目标的最低阶（最高权重）自然阶级作为代表性抽样权重
+  const resolvedIlvl = Number(spec.resolvedItemLevel) > 0 ? Number(spec.resolvedItemLevel) : 100
   const matchingTiers = (mod?.tiers ?? [])
-    .filter((t) => entrySatisfiesTargetSpec(mod, t, spec) && (t.weight > 0 || mod.source !== 'natural'))
+    .filter((t) => entrySatisfiesTargetSpec(mod, t, spec) && (Number(t.requiredLevel || 1) <= resolvedIlvl) && (t.weight > 0 || mod.source !== 'natural'))
     .sort((a, b) => ((b.weight || 0) - (a.weight || 0)) || ((b.tier || 0) - (a.tier || 0)))
   const tier = matchingTiers[0] || spec.requiredTier || mod?.tiers?.[0] || null
   const avgWeight = matchingTiers.length > 0

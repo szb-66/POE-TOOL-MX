@@ -10,6 +10,16 @@
           <span class="scope-badge" :class="{ 'is-relaxed': !optimizerStore.marketExactBase }">
             {{ optimizerStore.marketExactBase ? '严格同底材' : `同装备类别 · ${currentClassLabel}` }}
           </span>
+          <el-tooltip
+            v-if="optimizerStore.valueMode"
+            content="性价比模式已开启：市集查价已同步放宽为不限词缀 T 级下限，并按推荐底材物品等级检索"
+            placement="top"
+            :show-after="120"
+          >
+            <span class="scope-badge" data-testid="market-value-mode-badge">
+              性价比 · 不限 T 级{{ valueModeMarketIlvlSuffix }}
+            </span>
+          </el-tooltip>
           <span
             v-if="optimizerStore.isPracticalMarketActive"
             class="practical-badge"
@@ -399,6 +409,12 @@ const topPlan = computed(() => optimizerStore.topPlan)
 const dcRate = computed(() => optimizerStore.dcRate)
 const verdict = computed(() => optimizerStore.marketVerdict)
 const currentClassLabel = computed(() => itemClassLabel(optimizerStore.draft.itemClass))
+const valueModeMarketIlvlSuffix = computed(() => {
+  const qIlvl = Number(quote.value?.valueModeQuery?.itemLevel)
+  const pIlvl = Number(topPlan.value?.recommendedItemLevel)
+  const ilvl = qIlvl > 0 ? qIlvl : (pIlvl > 0 ? pIlvl : Number(optimizerStore.draft.itemLevel))
+  return ilvl > 0 ? ` · iLvl ≥ ${Math.trunc(ilvl)}` : ''
+})
 
 const practicalActionLabel = computed(() => {
   const hasCraft = optimizerStore.hasPracticalCraftedTargets

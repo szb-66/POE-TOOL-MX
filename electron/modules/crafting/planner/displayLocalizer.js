@@ -72,6 +72,7 @@ export function formatCleanTierTag(rawTierName = '', fallbackTierNum = null, { i
   const raw = String(rawTierName || '').trim()
   if (raw) {
     if (/尊崇|T0\b/i.test(raw)) return 'T0 尊崇'
+    if (/^任意/u.test(raw)) return raw
     if (/^等级\s*\d+$/u.test(raw)) return raw
     if (/^精华档$/u.test(raw)) return raw
     const tMatch = raw.match(/\b(T\d+)\b/i)
@@ -177,11 +178,32 @@ export function translateResourceNameToCn(rawName, overrides = null) {
   return normalizeSimplifiedCnText(mapped)
 }
 
+export function stripSingleTierNumericRange(rawText = '') {
+  const input = String(rawText ?? '').trim()
+  if (!input) return ''
+  return input
+    // Strip explicit single-tier roll intervals like +(3—9), +(6—11)%, (-7—-6), (10—20) to (30—40)
+    .replace(/[+-]?\(\s*[+-]?\d+(?:\.\d+)?\s*[—–~-]\s*[+-]?\d+(?:\.\d+)?\s*\)%?/g, '')
+    .replace(/^\s*(?:增加|提高)?\s*[+-]?\d+(?:\.\d+)?%?\s+(?=[\u4e00-\u9fff])/u, '')
+    .replace(/([【（[(])\s+/g, '$1')
+    .replace(/\s+([】）\])])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 /**
  * 为一条目标词缀（spec）生成全简体中文可读效果描述（绝不含英文词缀名/修饰词）。
  */
 export function formatSpecEffectCn(spec, { overrides = null, catalog = null } = {}) {
   if (!spec) return ''
+  const finalize = (text) => {
+    const cleaned = cleanPlaceholderHashes(cleanSingleLineEffect(text))
+    if (spec.anyTier) {
+      const stripped = stripSingleTierNumericRange(cleaned)
+      if (stripped) return stripped
+    }
+    return cleaned
+  }
   const candidates = [
     spec.displayText,
     spec.text,
@@ -194,30 +216,31 @@ export function formatSpecEffectCn(spec, { overrides = null, catalog = null } = 
 
   const overrideByTier = spec.minTierId ? overrides?.affixByTierId?.[spec.minTierId] : ''
   if (overrideByTier && CJK_RE.test(overrideByTier)) {
-    return cleanPlaceholderHashes(cleanSingleLineEffect(normalizeSimplifiedCnText(overrideByTier)))
+    return finalize(normalizeSimplifiedCnText(overrideByTier))
   }
   const overrideByGoal = spec.goalId ? overrides?.affixByGoalId?.[spec.goalId] : ''
   if (overrideByGoal && CJK_RE.test(overrideByGoal) && !spec.text?.includes('(')) {
-    return cleanPlaceholderHashes(cleanSingleLineEffect(normalizeSimplifiedCnText(overrideByGoal)))
+    return finalize(normalizeSimplifiedCnText(overrideByGoal))
   }
 
   for (const cand of candidates) {
     const translated = translateAffixTextToCn(cand, { overrides, catalog })
     if (translated && CJK_RE.test(translated) && !HAS_LATIN_RE.test(translated)) {
-      return cleanPlaceholderHashes(cleanSingleLineEffect(translated))
+      return finalize(translated)
     }
   }
 
   if (overrideByGoal && CJK_RE.test(overrideByGoal)) {
-    return cleanPlaceholderHashes(cleanSingleLineEffect(normalizeSimplifiedCnText(overrideByGoal)))
+    return finalize(normalizeSimplifiedCnText(overrideByGoal))
   }
 
   const fallback = candidates[0] || ''
-  return cleanPlaceholderHashes(cleanSingleLineEffect(translateAffixTextToCn(fallback, { overrides, catalog })))
+  return finalize(translateAffixTextToCn(fallback, { overrides, catalog }))
 }
 
 export function formatSpecTierLabel(spec) {
   if (!spec) return 'T1'
+  if (spec.anyTier) return spec.isAspect ? '任意等级' : '任意 T 级'
   return formatCleanTierTag(spec.displayTierTag || spec.tierName, spec.tierNumber ?? spec.requiredTier?.tier, {
     isElevated: Boolean(spec.isElevated)
   })
@@ -226,9 +249,10 @@ export function formatSpecTierLabel(spec) {
 export function formatSpecWithTierCn(spec, { prefix = '', overrides = null, catalog = null } = {}) {
   if (!spec) return ''
   const tier = formatSpecTierLabel(spec)
+  const effectivePrefix = spec.anyTier && prefix === '≥' ? '' : prefix
   const effect = formatSpecEffectCn(spec, { overrides, catalog })
-  if (!effect) return `${prefix}${tier}`.trim()
-  return `${prefix}${tier} ${effect}`.trim()
+  if (!effect) return `${effectivePrefix}${tier}`.trim()
+  return `${effectivePrefix}${tier} ${effect}`.trim()
 }
 
 export function createPlannerDisplayLocalizer({ base = null, displayOverrides = null, catalog = null } = {}) {

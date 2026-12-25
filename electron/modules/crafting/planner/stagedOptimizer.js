@@ -68,6 +68,13 @@ import {
   reduceGoalSpecByAffixes,
   sliceGoalSpecBySide
 } from './goalSpec.js'
+import {
+  annotatePlanWithValueMode,
+  buildValueModeBaseCostOverrides,
+  deriveItemLevelBreakpoints,
+  relaxEldritchTargetsForValueMode,
+  selectValueModePlans
+} from './valueModeHelper.js'
 
 const EXALT_NAMES = Object.freeze({
   crusader: '圣战者的崇高石',
@@ -1302,6 +1309,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
   const lockedVariant = normalizeVariant(request.variant || { kind: 'normal' })
   const overrides = request.baseCostOverrides || {}
   const cleanBaseChaos = Math.max(0, Number(overrides.cleanBaseChaos) || 0)
+  const cleanBasePriceSource = overrides.cleanBasePriceSource || 'override'
+  const infPriceSourceFor = (inf) => overrides.influencedBasePriceSourceByInfluence?.[inf] || overrides.influencedBasePriceSource || 'override'
 
   const requiredInfluences = [...new Set([
     ...(variantMode === 'locked' ? lockedVariant.influences : []),
@@ -1546,7 +1555,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       }
 
       const infBaseRes = buyInfChaos > 0
-        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: infPriceSourceFor(inf) }]
         : []
       routes.push({
         id: `var:buy-inf:${inf}`,
@@ -1613,8 +1622,8 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
                 expectedChaos: cleanBaseChaos,
                 p50Chaos: cleanBaseChaos,
                 p90Chaos: cleanBaseChaos,
-                attemptCosts: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }],
-                totalResources: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+                attemptCosts: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }],
+                totalResources: [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }]
               } : null,
               breakEvenDrafts
             })
@@ -1688,7 +1697,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
     ? lockedVariant
     : { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
   const cleanBaseRes = cleanBaseChaos > 0
-    ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+    ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }]
     : []
 
   if (!coreSpecs.some((s) => s.isDropOnly)) {
@@ -1727,7 +1736,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       .filter((s) => !s.isAspect && (s.canonicalNaturalModifier || (s.modifier && s.modifier.source !== 'crafted')))
       .map((s) => {
         const fracMod = s.canonicalNaturalModifier || s.modifier
-        const directTier = fracMod.tiers.find((t) => t.id === s.minTierId)
+        const directTier = fracMod.tiers.find((t) => t.id === s.minTierId && Number(t.requiredLevel || 1) <= itemLevel)
           ?? [...fracMod.tiers]
             .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
             .sort((a, b) => b.tier - a.tier)
@@ -1791,10 +1800,10 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
           if (candPreps.length) {
             const chosen = candPreps[0]
             const baseInputs = cleanBaseChaos > 0
-              ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+              ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }]
               : []
             const perAttemptRes = sumCosts([
-              ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }] : []),
+              ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }] : []),
               chosen.prep.resources,
               [{ resourceId: 'currency:fracturing', resourceName: '破溃宝珠', amount: 1 }]
             ])
@@ -1926,7 +1935,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
       const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
       const infBaseRes = buyInfChaos > 0
-        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: infPriceSourceFor(inf) }]
         : []
       routes.push({
         id: `var:opt-inf:${inf}`,
@@ -7723,6 +7732,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
   const lockedVariant = normalizeVariant(request.variant || { kind: 'normal' })
   const overrides = request.baseCostOverrides || {}
   const cleanBaseChaos = Math.max(0, Number(overrides.cleanBaseChaos) || 0)
+  const cleanBasePriceSource = overrides.cleanBasePriceSource || 'override'
 
   const routes = []
   const unpricedCandidates = []
@@ -7824,7 +7834,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
     const projNormal = projectGoalSpecForVariant(goalSpec, normalVariant, dataset)
     if (projNormal.feasible) {
       const cleanBaseRes = cleanBaseChaos > 0
-        ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+        ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }]
         : []
       const droppedNames = projNormal.droppedPoolSpecs.map((d) => d.spec.name).filter(Boolean)
       const dropTip = droppedNames.length > 0
@@ -7885,7 +7895,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
         for (const spec of combinedFracSpecs.slice(0, 6)) {
           const fracMod = spec.canonicalNaturalModifier || spec.modifier
           if (!fracMod?.tiers?.length) continue
-          const fracTier = fracMod.tiers.find((t) => t.id === spec.minTierId)
+          const fracTier = fracMod.tiers.find((t) => t.id === spec.minTierId && Number(t.requiredLevel || 1) <= itemLevel)
             ?? [...fracMod.tiers]
               .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
               .sort((a, b) => b.tier - a.tier)
@@ -8039,7 +8049,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
       const infOverride = Number(overrides.influencedBaseByInfluence?.[inf])
       const buyInfChaos = Number.isFinite(infOverride) && infOverride >= 0 ? infOverride : cleanBaseChaos
       const infBaseRes = buyInfChaos > 0
-        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: 'override' }]
+        ? [{ resourceId: `base:${base.id}:${inf}`, resourceName: `${INFLUENCE_LABELS[inf]}${baseDisplayName}`, amount: 1, fixedUnitChaos: buyInfChaos, priceSource: infPriceSourceFor(inf) }]
         : []
       pushProjectedRoute({
         id: `var:pool-inf:${inf}`,
@@ -9187,7 +9197,15 @@ async function optimizeFinishedEquipmentMatchPool({
     plans: rankedPlans,
     unpriced: uniqUnpriced,
     unreliable: uniqUnreliable,
-    ...(variantSwitchHint ? { variantSwitchHint } : {})
+    ...(variantSwitchHint ? { variantSwitchHint } : {}),
+    ...(options?._returnResolvedSpecs
+      ? {
+          _resolvedSpecs: getGoalSpecAllSpecs(goalSpec),
+          _eldritchTargets: requestInput?.valueMode
+            ? relaxEldritchTargetsForValueMode(requestInput.eldritchTargets || null)
+            : (requestInput.eldritchTargets || null)
+        }
+      : {})
   }
   options.onResult?.(finalPayload)
   return finalPayload
@@ -10161,7 +10179,7 @@ function evaluateSameSideVeiledPoolChains({
 /**
  * Main Entry Point: Exact Multi-Channel Finished-Item Optimal Path Solver.
  */
-export async function optimizeFinishedEquipment(requestInput, dataset, priceMap = {}, options = {}) {
+async function optimizeFinishedEquipmentSingleLevel(requestInput, dataset, priceMap = {}, options = {}) {
   const errors = []
   if (!requestInput || typeof requestInput !== 'object') {
     return { valid: false, errors: [{ code: 'schema', message: '请求参数无效' }], phase: 'validation', mode: 'finished-item', plans: [], unpriced: [], unreliable: [] }
@@ -10172,12 +10190,15 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     return { valid: false, errors: [{ code: 'base_missing', message: '所选底材不存在' }], phase: 'validation', mode: 'finished-item', plans: [], unpriced: [], unreliable: [] }
   }
 
+  const anyTier = Boolean(requestInput.valueMode)
   const itemLevel = Math.trunc(Number(requestInput.itemLevel) || 86)
   if (itemLevel < base.requiredLevel || itemLevel > 100) {
     errors.push({ code: 'item_level_below_base', message: `物品等级需在 ${base.requiredLevel}~100 之间` })
   }
 
-  const eldritchTargets = requestInput.eldritchTargets || null
+  const eldritchTargets = anyTier
+    ? relaxEldritchTargetsForValueMode(requestInput.eldritchTargets || null)
+    : (requestInput.eldritchTargets || null)
   const hasActiveEldritch = Boolean(
     (eldritchTargets?.exarch && eldritchTargets.exarch.enabled !== false && eldritchTargets.exarch.familyId)
     || (eldritchTargets?.eater && eldritchTargets.eater.enabled !== false && eldritchTargets.eater.familyId)
@@ -10187,7 +10208,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
   const hasTargetPoolsPayload = Array.isArray(requestInput.targetPools) && requestInput.targetPools.length > 0
   let collapsedRequiredSpecs = null
   if (hasTargetPoolsPayload) {
-    const normalized = normalizeGoalSpec(requestInput, dataset, { base, itemLevel, priceMap, hasActiveEldritch })
+    const normalized = normalizeGoalSpec(requestInput, dataset, { base, itemLevel, priceMap, hasActiveEldritch, anyTier })
     const allErrors = [...errors, ...(normalized.errors || [])]
     const datasetVersion = dataset?.manifest?.patch || '3.30.0'
     const priceTime = options.priceTime || 'unknown'
@@ -10282,7 +10303,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     }
   } else {
     activeRawTargets.forEach((rawTarget, index) => {
-      const spec = resolveExplicitTargetSpec(dataset, base, itemLevel, rawTarget, priceMap)
+      const spec = resolveExplicitTargetSpec(dataset, base, itemLevel, rawTarget, priceMap, { anyTier })
       if (!spec) {
         errors.push({ code: 'modifier_missing', targetIndex: index, message: `目标词缀 ${rawTarget.name || rawTarget.goalId || index + 1} 在数据集中不存在` })
         return
@@ -10437,7 +10458,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
       candidatesEvaluated: 1,
       plans,
       unpriced: purePlan.unpriced ? [purePlan] : [],
-      unreliable: []
+      unreliable: [],
+      ...(options?._returnResolvedSpecs ? { _resolvedSpecs: [], _eldritchTargets: eldritchTargets } : {})
     }
     options.onResult?.({ ...payload, phase: 'quick' })
     options.onResult?.(payload)
@@ -11542,6 +11564,178 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     priceTime,
     dcRate,
     candidatesEvaluated,
+    plans: rankedPlans,
+    unpriced: uniqUnpriced,
+    unreliable: uniqUnreliable,
+    ...(variantSwitchHint ? { variantSwitchHint } : {}),
+    ...(options?._returnResolvedSpecs ? { _resolvedSpecs: explicitSpecs, _eldritchTargets: eldritchTargets } : {})
+  }
+  options.onResult?.(finalPayload)
+  return finalPayload
+}
+
+export async function optimizeFinishedEquipment(requestInput, dataset, priceMap = {}, options = {}) {
+  if (!requestInput?.valueMode) {
+    return optimizeFinishedEquipmentSingleLevel(requestInput, dataset, priceMap, options)
+  }
+
+  if (!requestInput || typeof requestInput !== 'object') {
+    return { valid: false, errors: [{ code: 'schema', message: '请求参数无效' }], phase: 'validation', mode: 'finished-item', valueMode: true, plans: [], unpriced: [], unreliable: [] }
+  }
+  const base = findBaseById(dataset, requestInput.baseId)
+  if (!base) {
+    return { valid: false, errors: [{ code: 'base_missing', message: '所选底材不存在' }], phase: 'validation', mode: 'finished-item', valueMode: true, plans: [], unpriced: [], unreliable: [] }
+  }
+  const origIlvl = Math.trunc(Number(requestInput.itemLevel) || 86)
+  if (origIlvl < base.requiredLevel || origIlvl > 100) {
+    return {
+      valid: false,
+      errors: [{ code: 'item_level_below_base', message: `物品等级需在 ${base.requiredLevel}~100 之间` }],
+      phase: 'validation',
+      mode: 'finished-item',
+      valueMode: true,
+      plans: [],
+      unpriced: [],
+      unreliable: []
+    }
+  }
+
+  const signal = options.signal || null
+  const datasetVersion = dataset?.manifest?.patch || '3.30.0'
+  const priceTime = options.priceTime || 'unknown'
+  const dcRate = Number(options.dcRate) > 0
+    ? Number(options.dcRate)
+    : (resolveUnitChaos('currency:divine', '神圣石', priceMap).unitChaos || null)
+  const displayOverrides = requestInput.displayOverrides || options.displayOverrides || null
+
+  const breakpoints = deriveItemLevelBreakpoints(
+    dataset,
+    base,
+    origIlvl,
+    requestInput,
+    priceMap,
+    { maxBreakpoints: options.maxValueModeBreakpoints || 4 }
+  )
+  const baseQuotesByIlvl = requestInput.valueModeBaseQuotes || options.valueModeBaseQuotes || {}
+  const originalBaseQuote = baseQuotesByIlvl[String(origIlvl)] || null
+
+  const breakpointResults = []
+  const allUnpriced = []
+  const allUnreliable = []
+  let totalCandidatesEvaluated = 0
+  let isPoolMode = false
+  let poolSummary = null
+  let variantSwitchHint = null
+
+  for (let i = 0; i < breakpoints.length; i += 1) {
+    checkAborted(signal)
+    const bp = breakpoints[i]
+    const bpQuote = baseQuotesByIlvl[String(bp.itemLevel)] || null
+    const { overrides: bpOverrides, basePriceSource } = buildValueModeBaseCostOverrides(
+      requestInput.baseCostOverrides,
+      bp,
+      bpQuote,
+      { originalBaseQuote }
+    )
+    const bpRequest = {
+      ...requestInput,
+      itemLevel: bp.itemLevel,
+      valueMode: true,
+      baseCostOverrides: bpOverrides
+    }
+    const singleRes = await optimizeFinishedEquipmentSingleLevel(bpRequest, dataset, priceMap, {
+      ...options,
+      onResult: null,
+      onProgress: null,
+      _returnResolvedSpecs: true
+    })
+
+    if (!singleRes.valid) {
+      if (bp.isOriginal) {
+        return { ...singleRes, valueMode: true }
+      }
+      continue
+    }
+
+    totalCandidatesEvaluated += Number(singleRes.candidatesEvaluated) || 0
+    if (singleRes.isPoolMode) isPoolMode = true
+    if (singleRes.poolSummary && !poolSummary) poolSummary = singleRes.poolSummary
+    if (bp.isOriginal && singleRes.variantSwitchHint) variantSwitchHint = singleRes.variantSwitchHint
+    allUnpriced.push(...(singleRes.unpriced || []))
+    allUnreliable.push(...(singleRes.unreliable || []))
+
+    const resolvedSpecs = singleRes._resolvedSpecs || []
+    const relaxedEldritch = singleRes._eldritchTargets || relaxEldritchTargetsForValueMode(requestInput.eldritchTargets || null)
+    const annotatedPlans = (singleRes.plans || []).map((plan) => annotatePlanWithValueMode(plan, {
+      dataset,
+      base,
+      itemLevel: bp.itemLevel,
+      breakpoint: bp,
+      originalItemLevel: origIlvl,
+      specs: resolvedSpecs,
+      eldritchTargets: relaxedEldritch,
+      baseQuote: bpQuote,
+      basePriceSource,
+      requestInput: bpRequest,
+      displayOverrides
+    }))
+
+    breakpointResults.push({
+      breakpoint: bp,
+      baseQuote: bpQuote,
+      basePriceSource,
+      plans: annotatedPlans
+    })
+
+    options.onProgress?.({
+      phase: 'refined',
+      completed: i + 1,
+      total: breakpoints.length
+    })
+    if (i + 1 < breakpoints.length) await yieldTick()
+  }
+
+  const { rankedPlans, valueModeSummary } = selectValueModePlans(breakpointResults, {
+    originalItemLevel: origIlvl,
+    dcRate
+  })
+
+  const uniqUnpriced = [...new Map(allUnpriced.map((u) => [u.candidateId, u])).values()]
+  const uniqUnreliable = [...new Map(allUnreliable.map((u) => [u.candidateId, u])).values()]
+
+  const quickPayload = {
+    valid: true,
+    phase: 'quick',
+    mode: 'finished-item',
+    valueMode: true,
+    isPoolMode,
+    ...(poolSummary ? { poolSummary } : {}),
+    valueModeSummary,
+    recommendedItemLevel: valueModeSummary.recommendedItemLevel,
+    datasetVersion,
+    priceTime,
+    dcRate,
+    candidatesEvaluated: totalCandidatesEvaluated,
+    plans: rankedPlans.map((p) => ({ ...p, phase: 'quick' })),
+    unpriced: uniqUnpriced,
+    unreliable: uniqUnreliable,
+    ...(variantSwitchHint ? { variantSwitchHint } : {})
+  }
+  options.onResult?.(quickPayload)
+
+  const finalPayload = {
+    valid: true,
+    phase: 'refined',
+    mode: 'finished-item',
+    valueMode: true,
+    isPoolMode,
+    ...(poolSummary ? { poolSummary } : {}),
+    valueModeSummary,
+    recommendedItemLevel: valueModeSummary.recommendedItemLevel,
+    datasetVersion,
+    priceTime,
+    dcRate,
+    candidatesEvaluated: totalCandidatesEvaluated,
     plans: rankedPlans,
     unpriced: uniqUnpriced,
     unreliable: uniqUnreliable,

@@ -3561,6 +3561,8 @@ export class PriceCheckService {
     statCountGroups = null,
     poolBaseItemText = null,
     minItemLevel = null,
+    maxItemLevel = null,
+    ignoreStatValueThresholds = false,
     rarityFilter = null,
     stateFilters = null,
     dcRateOverride = null,
@@ -3643,6 +3645,14 @@ export class PriceCheckService {
       }
     }
 
+    if (ignoreStatValueThresholds) {
+      for (const stat of model.stats || []) {
+        if (!stat || classicInfluenceIds.has(stat.id)) continue
+        stat.min = undefined
+        stat.max = undefined
+      }
+    }
+
     if (Array.isArray(statThresholds)) {
       for (const threshold of statThresholds) {
         if (!threshold || typeof threshold !== 'object') continue
@@ -3674,22 +3684,25 @@ export class PriceCheckService {
       }
     }
 
-    if (Number.isFinite(Number(minItemLevel)) && Number(minItemLevel) > 0) {
-      const targetIlvl = Math.trunc(Number(minItemLevel))
+    const hasMinIlvl = minItemLevel !== null && minItemLevel !== undefined && Number.isFinite(Number(minItemLevel)) && Number(minItemLevel) > 0
+    const hasMaxIlvl = maxItemLevel !== null && maxItemLevel !== undefined && Number.isFinite(Number(maxItemLevel)) && Number(maxItemLevel) > 0
+    if (hasMinIlvl || hasMaxIlvl) {
+      const targetMin = hasMinIlvl ? Math.trunc(Number(minItemLevel)) : undefined
+      const targetMax = hasMaxIlvl ? Math.trunc(Number(maxItemLevel)) : undefined
       model.properties = Array.isArray(model.properties) ? model.properties : []
       const ilvlProp = model.properties.find((prop) => prop.id === 'misc.itemLevel')
       if (ilvlProp) {
         ilvlProp.enabled = true
-        ilvlProp.min = targetIlvl
-        ilvlProp.max = undefined
+        ilvlProp.min = targetMin
+        ilvlProp.max = targetMax
       } else {
         model.properties.push({
           id: 'misc.itemLevel',
           label: '物品等级',
-          value: targetIlvl,
+          value: targetMin ?? targetMax,
           enabled: true,
-          min: targetIlvl,
-          max: undefined
+          min: targetMin,
+          max: targetMax
         })
       }
     }
@@ -3838,6 +3851,10 @@ export class PriceCheckService {
           }
 
           const queryFilter = statToQuery(effectiveStat)
+          if (ignoreStatValueThresholds && queryFilter?.value && typeof queryFilter.value === 'object') {
+            delete queryFilter.value.min
+            delete queryFilter.value.max
+          }
           const existing = filterById.get(queryFilter.id)
           if (existing) {
             // 同 statId 合并去重时取更宽松（更低）的下限，避免误排除满足低门槛候选的挂单
