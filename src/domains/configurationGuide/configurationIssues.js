@@ -297,6 +297,47 @@ export function collectMapConfigurationIssues(context = {}) {
     issues.push(issue(moduleId, actionId, 'preset.map', 'preset', '地图或海图预设', '请选择有效的洗图方式（点金石或混沌石）', 'preset.map', 'invalid'))
     return createConfigurationCheck(issues, context)
   }
+  const targetKind = mapConfig.targetKind === 'heist' ? 'heist' : mapConfig.targetKind === 'chart' ? 'chart' : 'atlas'
+  const validKeys = targetKind === 'heist'
+    ? ['rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements']
+    : targetKind === 'chart'
+      ? ['quantity', 'rarity', 'packSize', 'deadmanSulphur']
+      : ['atlasDrops', 'rarity', 'packSize', 'moreMaps', 'moreThreads', 'moreCurrency', 'quantity', 'moreScarabs']
+  const match = mapConfig.match || {}
+  const mandatoryStats = match.mandatoryStats || {}
+  const optionalStats = match.optionalStats || {}
+  const effectiveOptionalKeys = validKeys.filter(key => Boolean(optionalStats[key]?.enabled) && !mandatoryStats[key]?.enabled)
+  const selectedCount = Number(match.selectedCount ?? 1)
+  if (effectiveOptionalKeys.length > 0 && (!Number.isFinite(selectedCount) || selectedCount > effectiveOptionalKeys.length)) {
+    issues.push(issue(
+      moduleId,
+      actionId,
+      'preset.map.selected-count',
+      'preset',
+      '挑选基底包含数',
+      `挑选基底包含数（${selectedCount}）大于当前可用挑选属性数（${effectiveOptionalKeys.length}），无法达标，请调低包含数或勾选更多属性`,
+      'preset.map',
+      'invalid'
+    ))
+  }
+  const hasAnyActiveCondition = (
+    validKeys.some(key => Boolean(mandatoryStats[key]?.enabled) || Boolean(optionalStats[key]?.enabled))
+    || (Array.isArray(match.blacklist) && match.blacklist.some(t => typeof t === 'string' && t.trim()))
+    || (Array.isArray(match.requiredMods) && match.requiredMods.some(t => typeof t === 'string' && t.trim()))
+    || (Array.isArray(match.whitelist) && match.whitelist.some(t => typeof t === 'string' && t.trim()))
+  )
+  if (mapConfig.legacyQuantityCleared && !hasAnyActiveCondition) {
+    issues.push(issue(
+      moduleId,
+      actionId,
+      'preset.map.legacy-quantity',
+      'preset',
+      '契约蓝图筛选条件',
+      '当前预设原仅配置了 3.30 已移除的「物品数量」，请先重新配置物品稀有度等筛选条件后再启动',
+      'preset.map',
+      'invalid'
+    ))
+  }
   if (!isConfiguredGrid(context.inventory)) {
     issues.push(inventoryGridIssue(moduleId, actionId, context.inventory))
   }

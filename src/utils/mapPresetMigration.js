@@ -191,19 +191,50 @@ export function createDefaultHeistConfig() {
   return { ...createRollingProfile(Object.values(HEIST_BASE_STATS)), grid: { ...DEFAULT_GRID } }
 }
 
+function hasAnyMapRollingCondition(match = {}, validKeys = []) {
+  const hasMandatory = validKeys.some(key => Boolean(match.mandatoryStats?.[key]?.enabled))
+  const hasOptional = validKeys.some(key => Boolean(match.optionalStats?.[key]?.enabled))
+  const hasTerms = list => Array.isArray(list) && list.some(item => typeof item === 'string' && item.trim().length > 0)
+  return hasMandatory || hasOptional || hasTerms(match.blacklist) || hasTerms(match.requiredMods) || hasTerms(match.whitelist)
+}
+
+function convergeSelectedCountForRemovedStats(profile, rawMatch, validKeys, removedKeys) {
+  const hadRemovedOptional = removedKeys.some(key => Boolean(rawMatch?.optionalStats?.[key]?.enabled))
+  const hadRemovedMandatory = removedKeys.some(key => Boolean(rawMatch?.mandatoryStats?.[key]?.enabled))
+  const enabledOptionalKeys = validKeys.filter(key => Boolean(profile.match.optionalStats?.[key]?.enabled))
+  const effectiveOptionalKeys = enabledOptionalKeys.filter(key => !profile.match.mandatoryStats?.[key]?.enabled)
+  let selectedCount = Math.min(profile.match.selectedCount, validKeys.length)
+  if (hadRemovedOptional) {
+    const cap = effectiveOptionalKeys.length || enabledOptionalKeys.length
+    selectedCount = cap > 0 ? Math.max(1, Math.min(selectedCount, cap)) : 1
+  }
+  const hasConditions = hasAnyMapRollingCondition(profile.match, validKeys)
+  const legacyQuantityCleared = Boolean((hadRemovedOptional || hadRemovedMandatory || profile.legacyQuantityCleared) && !hasConditions)
+  return { selectedCount, legacyQuantityCleared }
+}
+
 export function cleanMigratedHeistConfig(raw = {}) {
   const heistKeys = Object.values(HEIST_BASE_STATS)
   const profile = migrateRollingProfile(raw, heistKeys, { migrateLegacyHeistWhitelist: true })
-  return {
+  const { selectedCount, legacyQuantityCleared } = convergeSelectedCountForRemovedStats(
+    profile,
+    raw?.match,
+    heistKeys,
+    ['quantity']
+  )
+  const migrated = {
     ...profile,
     match: {
       ...profile.match,
-      selectedCount: Math.min(profile.match.selectedCount, heistKeys.length)
+      selectedCount
     },
     exalted: { enabled: false, timing: 'afterMatch' },
     vaal: { enabled: false, checkAfter: false },
     grid: { ...DEFAULT_GRID, ...(raw.grid || {}) }
   }
+  if (legacyQuantityCleared) migrated.legacyQuantityCleared = true
+  else delete migrated.legacyQuantityCleared
+  return migrated
 }
 
 export function createDefaultChartConfig() {
@@ -225,10 +256,20 @@ export function migrateMapConfig(rawMap = {}) {
   // 国服与国际服统一采用 3.30 异界地图基底口径，老预设中的物品数量/更多圣甲虫字段自动清理。
   const statKeys = ALL_MAP_STAT_KEYS
   const atlas = migrateRollingProfile(rawMap, statKeys)
+  const { selectedCount } = convergeSelectedCountForRemovedStats(
+    atlas,
+    rawMap?.match,
+    statKeys,
+    ['quantity', 'quantityNormal', 'quantityT17', 'moreScarabs']
+  )
 
   const migrated = {
     ...defaults,
     ...atlas,
+    match: {
+      ...atlas.match,
+      selectedCount
+    },
     grid: { ...defaults.grid, ...(rawMap.grid || {}) },
     strategy: undefined,
     tiers: undefined

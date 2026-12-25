@@ -1433,6 +1433,20 @@ def _run_map_rolling():
                             pass
             print(f"[警告] 快捷键注册失败: {e}")
 
+    config_validator = globals().get("validate_map_base_selection_config")
+    config_error = config_validator() if callable(config_validator) else None
+    if config_error:
+        fatal_error_reason = config_error
+        is_running = False
+        release_all_keys()
+        print("EVENT " + json.dumps({
+            "event": "crafting-startup-failed", "mode": "map",
+            "termination": "abnormal", "reason": fatal_error_reason,
+            "recovery": current_recovery_checkpoint
+        }, ensure_ascii=False), flush=True)
+        print(f"[停止] {fatal_error_reason}")
+        return False
+
     if not is_game_foreground():
         fatal_error_reason = "无法激活游戏窗口，请确认《流放之路》已启动且窗口可见"
         is_running = False
@@ -1710,7 +1724,11 @@ def process_single_map(initial_result, slot_x, slot_y):
     Preconditions: 鼠标可定位到 slot 坐标；通货坐标正确；map_config 配置完备。
     Edge cases: 传奇地图直接跳过；最大迭代 max_iterations 防止死循环。
     """
-    
+    config_validator = globals().get("validate_map_base_selection_config")
+    config_error = config_validator() if callable(config_validator) else None
+    if config_error:
+        return failed_map_result(config_error, "MAP_SELECTION_COUNT_INVALID")
+
     current_result = initial_result
     def invalid_affix_count(candidate):
         # 3.30 九词仅限瓦尔后的地图；普通洗练和崇高补满仍为六词。
@@ -2114,6 +2132,51 @@ def check_map_base(item_data):
             return False
             
     return True
+
+def validate_map_base_selection_config():
+    """Purpose: 运行前与单图洗练前的配置自检，防止挑选基底包含数超过可用属性数或旧 quantity 清空后误洗空烧通货。
+    Outputs: str | None -> 存在不可达/异常配置时返回中文错误说明，合法时返回 None。
+    """
+    match_config = (map_config or {}).get('match') or {}
+    target_kind = (map_config or {}).get('targetKind')
+    valid_keys = (
+        heist_valid_stat_keys()
+        if target_kind == 'heist' else
+        ('quantity', 'rarity', 'packSize', 'deadmanSulphur')
+        if target_kind == 'chart'
+        else ('quantity', 'rarity', 'packSize', 'atlasDrops', 'moreMaps', 'moreScarabs', 'moreThreads', 'moreCurrency')
+    )
+    mandatory = {
+        key: dict(value) for key, value in (match_config.get('mandatoryStats') or {}).items()
+        if key in valid_keys and isinstance(value, dict)
+    }
+    optional = {
+        key: dict(value) for key, value in (match_config.get('optionalStats') or {}).items()
+        if key in valid_keys and isinstance(value, dict)
+    }
+    for key in set(mandatory.keys()) & set(optional.keys()):
+        if mandatory[key].get('enabled') and optional[key].get('enabled'):
+            optional[key]['enabled'] = False
+    active_options = [k for k, v in optional.items() if v.get('enabled')]
+    try:
+        selected_count = int(match_config.get('selectedCount', 1) or 1)
+    except Exception:
+        selected_count = 1
+    if active_options and selected_count > len(active_options):
+        return (
+            f"挑选基底包含数（{selected_count}）大于当前可用挑选属性数（{len(active_options)}），"
+            "无法达标，已安全停止避免浪费通货"
+        )
+    if (map_config or {}).get('legacyQuantityCleared'):
+        has_mandatory = any(v.get('enabled') for v in mandatory.values())
+        has_terms = any(
+            isinstance(term, str) and term.strip()
+            for field in ('blacklist', 'requiredMods', 'whitelist')
+            for term in (match_config.get(field) or [])
+        )
+        if not has_mandatory and not active_options and not has_terms:
+            return "当前契约蓝图预设原仅配置了 3.30 已移除的物品数量，请重新配置筛选条件后再启动"
+    return None
 
 def map_term_matches(mod, term, aliases=None, _regex_cache={}):
     if aliases:

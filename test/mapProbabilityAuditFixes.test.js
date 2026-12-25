@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { analyzeMapStatDistributions, analyzeMapFeasibility, selectReferencePool } from '../src/domains/map/mapFeasibility.js'
 import { ATLAS_MAP_AFFIX_SUGGESTIONS } from '../src/data/mapAffixSuggestionsData.js'
 import { HEIST_AFFIX_SUGGESTIONS } from '../src/data/heistAffixSuggestionsData.js'
 import internationalMapData from '../src/data/internationalMapData.js'
 import { expandMapAffixTermForMatching } from '../shared/crossServerMapAffix.js'
+import { cleanMigratedHeistConfig, cleanMigratedMapConfig, getActiveMapRollingConfig } from '../src/utils/mapPresetMigration.js'
+import { collectMapConfigurationIssues } from '../src/domains/configurationGuide/configurationIssues.js'
+import { matchMapRequirements } from '../electron/modules/item/matcher.js'
 
 const cnCatalog = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url), 'utf8'))
 const intlCatalog = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url), 'utf8'))
@@ -457,4 +461,233 @@ test('P1-3: T16.5 原始者地图参考复用 T17 词缀池、按 4/5/6 词抽�
   })
   assert.equal(full.distributions.referenceTier, 'originator')
   assert.ok(full.distributions.overall.passProbability >= 0.025 && full.distributions.overall.passProbability <= 0.04)
+})
+
+const mapRollingTemplate = readFileSync(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url), 'utf8')
+const pyBlock = (start, end) => mapRollingTemplate.slice(mapRollingTemplate.indexOf(start), mapRollingTemplate.indexOf(end))
+const pyProcessSource = [
+  pyBlock('def rolling_target_label():', 'def fail_map_runtime('),
+  pyBlock('def fill_rare_map_affixes(', 'def read_and_parse('),
+  pyBlock('def check_map_base(', 'if __name__ == "__main__":')
+].join('\n')
+
+function resolvePythonForTest() {
+  return process.env.POE_TEST_PYTHON || 'python'
+}
+
+function runPythonProcessSingle(config, item) {
+  const script = `import json
+${pyProcessSource}
+map_config = json.loads(${JSON.stringify(JSON.stringify(config))})
+items = json.loads(${JSON.stringify(JSON.stringify([item]))})
+is_running = True
+fatal_error_reason = ''
+events = []
+def apply_currency_and_read(currency, x, y):
+    events.append(currency)
+    return {"error": "不应消耗通货"}
+def stash_item(x, y):
+    events.append('stash')
+    return True
+outcome = process_single_map(items.pop(0), 10, 20)
+eval_res = evaluate_map_requirements(json.loads(${JSON.stringify(JSON.stringify(item))}))
+print(json.dumps({"outcome": outcome, "events": events, "eval": eval_res}, ensure_ascii=False))
+`
+  const result = spawnSync(resolvePythonForTest(), ['-'], {
+    input: script,
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
+}
+
+test('盲审 P1-1: 老契约蓝图含 quantity 预设迁移收敛 selectedCount，JS 与 Python 均能一致达标且异常包含数直接停机不烧通货', () => {
+  const fullContract = {
+    category: '契约',
+    rarity: '稀有',
+    isQuestItem: false,
+    isLegendary: false,
+    isUnidentified: false,
+    isUnmodifiable: false,
+    explicitMods: [],
+    heistStats: { quantity: null, rarity: 90, alertLevelReduction: 35, timeBeforeLockdown: 40, maximumAliveReinforcements: 30 }
+  }
+
+  // 1. 2 选 2 / 3 选 3 / 4 选 4 / 3 选 2 含 quantity 老预设迁移收敛校验
+  const migrationCases = [
+    {
+      name: '2选2(quantity+rarity)',
+      raw: { match: { optionalStats: { quantity: { enabled: true, value: 40 }, rarity: { enabled: true, value: 30 } }, selectedCount: 2 } },
+      expectedSelected: 1
+    },
+    {
+      name: '3选3(quantity+rarity+alert)',
+      raw: { match: { optionalStats: { quantity: { enabled: true, value: 40 }, rarity: { enabled: true, value: 30 }, alertLevelReduction: { enabled: true, value: 20 } }, selectedCount: 3 } },
+      expectedSelected: 2
+    },
+    {
+      name: '4选4(quantity+rarity+alert+lockdown)',
+      raw: { match: { optionalStats: { quantity: { enabled: true, value: 40 }, rarity: { enabled: true, value: 30 }, alertLevelReduction: { enabled: true, value: 20 }, timeBeforeLockdown: { enabled: true, value: 20 } }, selectedCount: 4 } },
+      expectedSelected: 3
+    },
+    {
+      name: '3选2(quantity+rarity+alert)',
+      raw: { match: { optionalStats: { quantity: { enabled: true, value: 40 }, rarity: { enabled: true, value: 30 }, alertLevelReduction: { enabled: true, value: 20 } }, selectedCount: 2 } },
+      expectedSelected: 2
+    }
+  ]
+
+  for (const tc of migrationCases) {
+    const migrated = cleanMigratedHeistConfig(tc.raw)
+    assert.equal(migrated.match.selectedCount, tc.expectedSelected, tc.name)
+    assert.equal(migrated.legacyQuantityCleared, undefined, tc.name)
+    const runtimeConfig = { ...getActiveMapRollingConfig(migrated, null, 'heist', 'cn'), method: 'chaos', autoStash: false }
+
+    // 启动检查不误报
+    const check = collectMapConfigurationIssues({
+      mapConfig: runtimeConfig,
+      inventory: { startX: 1, startY: 1, offsetX: 10, offsetY: 10, rows: 5, cols: 12 },
+      currencyPositions: { chaos: { x: 1, y: 1 }, alchemy: { x: 2, y: 2 }, scouring: { x: 3, y: 3 }, wisdom: { x: 4, y: 4 } }
+    })
+    assert.equal(check.issues.some(i => i.id === 'preset.map.selected-count' || i.id === 'preset.map.legacy-quantity'), false, tc.name)
+
+    // JS 与 Python 均一致达标，0 次通货消耗
+    const jsMatch = matchMapRequirements(fullContract, runtimeConfig)
+    assert.equal(jsMatch.isMatch, true, tc.name)
+    const pyRes = runPythonProcessSingle(runtimeConfig, fullContract)
+    assert.equal(pyRes.eval.passed, true, tc.name)
+    assert.equal(pyRes.outcome.qualified, true, tc.name)
+    assert.deepEqual(pyRes.events, [], tc.name)
+  }
+
+  // 2. 仅含 quantity 的老预设（剩余 0 项有效条件）：归 1 + 标记 legacyQuantityCleared，启动校验与 Python 均拦停不空烧
+  const onlyQuantityLegacy = cleanMigratedHeistConfig({
+    match: {
+      optionalStats: { quantity: { enabled: true, value: 40 } },
+      selectedCount: 1
+    }
+  })
+  assert.equal(onlyQuantityLegacy.match.selectedCount, 1)
+  assert.equal(onlyQuantityLegacy.legacyQuantityCleared, true)
+  const clearedRuntime = { ...getActiveMapRollingConfig(onlyQuantityLegacy, null, 'heist', 'cn'), method: 'chaos', autoStash: false }
+  const clearedCheck = collectMapConfigurationIssues({ mapConfig: clearedRuntime })
+  assert.equal(clearedCheck.issues.some(i => i.id === 'preset.map.legacy-quantity'), true)
+  const pyCleared = runPythonProcessSingle(clearedRuntime, fullContract)
+  assert.equal(pyCleared.outcome.status, 'failed')
+  assert.equal(pyCleared.outcome.code, 'MAP_SELECTION_COUNT_INVALID')
+  assert.deepEqual(pyCleared.events, [])
+
+  // 重新配置有效条件后再迁移自动解除 legacyQuantityCleared
+  const recovered = cleanMigratedHeistConfig({
+    ...onlyQuantityLegacy,
+    match: { ...onlyQuantityLegacy.match, optionalStats: { ...onlyQuantityLegacy.match.optionalStats, rarity: { enabled: true, value: 30 } } }
+  })
+  assert.equal(recovered.legacyQuantityCleared, undefined)
+
+  // 3. 未启用 quantity 但包含数大于可用挑选数的预设：迁移不误改，启动检查与 Python 侧直接报错停止、0 次消耗通货
+  const badSelection = cleanMigratedHeistConfig({
+    match: {
+      optionalStats: { rarity: { enabled: true, value: 30 } },
+      selectedCount: 2
+    }
+  })
+  assert.equal(badSelection.match.selectedCount, 2)
+  const badRuntime = { ...getActiveMapRollingConfig(badSelection, null, 'heist', 'cn'), method: 'chaos', autoStash: false }
+  const badCheck = collectMapConfigurationIssues({ mapConfig: badRuntime })
+  assert.equal(badCheck.issues.some(i => i.id === 'preset.map.selected-count'), true)
+  const pyBad = runPythonProcessSingle(badRuntime, fullContract)
+  assert.equal(pyBad.outcome.status, 'failed')
+  assert.equal(pyBad.outcome.code, 'MAP_SELECTION_COUNT_INVALID')
+  assert.deepEqual(pyBad.events, [])
+
+  // 4. 异界地图 3.29 老预设含 optionalStats.quantity 迁移后同样收敛 selectedCount
+  const legacyAtlas = cleanMigratedMapConfig({
+    match: {
+      optionalStats: { quantity: { enabled: true, value: 80 }, rarity: { enabled: true, value: 40 } },
+      selectedCount: 2
+    }
+  })
+  assert.equal(legacyAtlas.match.selectedCount, 1)
+})
+
+test('盲审 P2-1~P2-4: JS/Python 契约匹配一致、超上限展示与极低徽章一致、跨侧互斥组精确校验与暗色对比度修复', () => {
+  // P2-1: 未清理的国服含 quantity 契约配置，JS 与 Python 均忽略废弃的 quantity 并返回一致结果
+  const contract330 = {
+    category: '契约',
+    rarity: '稀有',
+    isQuestItem: false,
+    explicitMods: [],
+    heistStats: { quantity: null, rarity: 50, alertLevelReduction: 20, timeBeforeLockdown: 20, maximumAliveReinforcements: 15 }
+  }
+  const uncleanedCnHeist = {
+    targetKind: 'heist',
+    serverId: 'cn',
+    method: 'chaos',
+    autoStash: false,
+    exalted: { enabled: false, timing: 'afterMatch' },
+    vaal: { enabled: false, checkAfter: false },
+    match: {
+      mandatoryStats: { quantity: { enabled: true, value: 50 }, rarity: { enabled: true, value: 40 } },
+      optionalStats: {},
+      selectedCount: 1,
+      blacklist: [],
+      requiredMods: [],
+      whitelist: []
+    }
+  }
+  const jsRes = matchMapRequirements(contract330, uncleanedCnHeist)
+  const pyRes = runPythonProcessSingle(uncleanedCnHeist, contract330)
+  assert.equal(jsRes.isMatch, true)
+  assert.equal(pyRes.eval.passed, true)
+
+  // P2-2 & P2-4: 超上限优先渲染「超出上限」、极低概率统一 is-danger、暗色下提亮 is-good 对比度
+  const panelSource = readFileSync(new URL('../src/domains/map/components/MapStatProbabilityPanel.vue', import.meta.url), 'utf8')
+  assert.match(panelSource, /v-if="stat\.currentValue !== null && stat\.exceedsMax"/)
+  assert.match(panelSource, /if \(p === null\) return \{ tone: 'is-danger'/)
+  assert.match(panelSource, /html\.app-dark-theme \.stat-probability-panel[\s\S]*?--badge-good-color:\s*#4ade80/)
+
+  // P2-3: computeExactStatMax 跨侧互斥组不重复累加
+  const mkMod = (id, side, groups, rarity = 0) => ({
+    id,
+    side,
+    groups,
+    level: 1,
+    lines: [id],
+    stats: rarity ? [{ id: 'map_item_drop_rarity_+%', min: rarity, max: rarity }] : [],
+    spawnWeights: [{ tag: 'top_tier_map', weight: 100 }, { tag: 'default', weight: 100 }],
+    generationWeights: [],
+    addsTags: []
+  })
+  const crossPool = {
+    id: 'Maps_top_tier',
+    kind: 'atlas',
+    maxLevel: 100,
+    prefixLimit: 3,
+    suffixLimit: 3,
+    counts: [4, 5, 6],
+    complete: true,
+    mods: [
+      mkMod('P_SHARED', 'prefix', ['SHARED'], 70),
+      mkMod('P2', 'prefix', ['P2'], 0),
+      mkMod('P3', 'prefix', ['P3'], 0),
+      mkMod('P4', 'prefix', ['P4'], 0),
+      mkMod('S_SHARED', 'suffix', ['SHARED'], 70),
+      mkMod('S2', 'suffix', ['S2'], 0),
+      mkMod('S3', 'suffix', ['S3'], 0),
+      mkMod('S4', 'suffix', ['S4'], 0)
+    ]
+  }
+  const crossDist = analyzeMapStatDistributions({
+    kind: 'atlas',
+    serverId: 'international',
+    catalog: { gameVersion: '3.30', pools: [crossPool], coverage: { atlas: { complete: true } } },
+    referenceTier: 'top',
+    samples: 1000,
+    profile: { match: { mandatoryStats: { rarity: { enabled: true, value: 100 } } } }
+  })
+  const crossRarity = crossDist.stats.find(s => s.key === 'rarity')
+  assert.equal(crossRarity.max, 70)
+  assert.equal(crossRarity.exceedsMax, true)
+  assert.equal(crossDist.possibleInReferenceTier, false)
 })

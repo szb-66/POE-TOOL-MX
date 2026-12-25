@@ -281,9 +281,10 @@ test('任务契约、未鉴定、不可改变及异常数值', () => {
   assert.equal(parseItemInfo(clipboard('蓝图', '', false)).heistStats.quantity, null)
 })
 
-test('五项固定大于等于，相等通过，未知指标拒绝', () => {
+test('四项有效属性固定大于等于，相等通过，未知指标拒绝', () => {
   const item = parseItemInfo(clipboard())
-  for (const [key, value] of Object.entries(item.heistStats)) {
+  for (const key of Object.values(HEIST_BASE_STATS)) {
+    const value = item.heistStats[key]
     const c = enable(config(), key, value)
     assert.equal(matchMapRequirements(item, c).isMatch, true, key)
     c.match.mandatoryStats[key].value += 1
@@ -296,7 +297,7 @@ test('五项固定大于等于，相等通过，未知指标拒绝', () => {
 
 test('契约蓝图与异界地图统一必出词缀和黑白名单优先级语义', () => {
   const item = parseItemInfo(clipboard())
-  const c = enable(enable(config(), 'quantity', 40), 'rarity', 20, 'optionalStats')
+  const c = enable(enable(config(), 'alertLevelReduction', 12), 'rarity', 20, 'optionalStats')
   assert.equal(matchMapRequirements(item, c).isMatch, true)
   c.match.selectedCount = 2
   assert.equal(matchMapRequirements(item, c).isMatch, false)

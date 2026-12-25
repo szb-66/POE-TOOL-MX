@@ -528,10 +528,9 @@ export function matchMapRequirements(itemInfo, mapConfig) {
     if (blacklistMatched) return { isMatch: false, reason: 'blacklist' }
   }
 
+  // PoE 3.30 双服契约蓝图均已移除物品数量属性，与 Python heist_valid_stat_keys() 保持一致。
   const validKeys = targetKind === 'heist'
-    ? (mapConfig.serverId === 'international'
-      ? ['rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements']
-      : ['quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements'])
+    ? ['rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements']
     : targetKind === 'chart'
     ? ['quantity', 'rarity', 'packSize', 'deadmanSulphur']
     : ['quantity', 'rarity', 'packSize', 'atlasDrops', 'moreMaps', 'moreScarabs', 'moreThreads', 'moreCurrency']

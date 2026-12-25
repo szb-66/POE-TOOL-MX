@@ -59,21 +59,23 @@
       <div v-for="stat in distributions.stats" :key="stat.key" class="stat-row">
         <div class="stat-meta">
           <span class="stat-name">{{ stat.label }}</span>
+          <span v-if="stat.currentValue !== null && stat.exceedsMax" class="stat-target is-exceeded">
+            要求 ≥ {{ stat.currentValue }}% · 超出上限
+          </span>
           <el-tooltip
-            v-if="stat.currentValue !== null && stat.available && stat.currentProbability !== null && distributions.hasAffixFilter"
+            v-else-if="stat.currentValue !== null && stat.available && stat.currentProbability !== null && distributions.hasAffixFilter"
             :content="statProbabilityBreakdown(stat)"
             placement="top"
           >
-            <span class="stat-target stat-target--with-tip" :class="{ 'is-exceeded': stat.exceedsMax }">
+            <span class="stat-target stat-target--with-tip">
               要求 ≥ {{ stat.currentValue }}% · {{ formatProbability(stat.currentProbability) }}
             </span>
           </el-tooltip>
-          <span v-else-if="stat.currentValue !== null" class="stat-target" :class="{ 'is-exceeded': stat.exceedsMax }">
+          <span v-else-if="stat.currentValue !== null" class="stat-target">
             要求 ≥ {{ stat.currentValue }}%
             <template v-if="stat.available && stat.currentProbability !== null">
               · {{ formatProbability(stat.currentProbability) }}
             </template>
-            <template v-else-if="stat.exceedsMax"> · 超出上限</template>
           </span>
         </div>
 
@@ -166,7 +168,7 @@ const overallSummary = computed(() => {
   const hasUnmatched = (dist.unmatchedRequiredMods || []).length > 0
   const prefix = hasUnmatched ? '已匹配条件单次 ' : '综合单次 '
   const p = dist.overall.passProbability
-  if (p === null) return { tone: 'is-warn', text: `${prefix}<0.01%（极低）` }
+  if (p === null) return { tone: 'is-danger', text: `${prefix}<0.01%（极低）` }
   const pct = formatProbability(p)
   const rolls = dist.overall.expectedRolls
   if (p >= 0.25) return { tone: 'is-good', text: `${prefix}${pct}${rolls ? `（约 ${rolls} 次）` : ''}` }
@@ -211,6 +213,12 @@ function formatProbability(probability) {
 
 <style scoped lang="less">
 .stat-probability-panel {
+  --badge-good-color: #15803d;
+  --badge-good-bg: rgba(34, 197, 94, 0.14);
+  --badge-warn-color: #b45309;
+  --badge-warn-bg: rgba(234, 179, 8, 0.16);
+  --badge-danger-color: #dc2626;
+  --badge-danger-bg: rgba(239, 68, 68, 0.14);
   margin-top: 16px;
   padding: 14px 16px;
   border-top: 1px solid var(--border-base);
@@ -288,18 +296,18 @@ function formatProbability(probability) {
 }
 
 .overall-badge.is-good {
-  color: #15803d;
-  background: rgba(34, 197, 94, 0.14);
+  color: var(--badge-good-color);
+  background: var(--badge-good-bg);
 }
 
 .overall-badge.is-warn {
-  color: #b45309;
-  background: rgba(234, 179, 8, 0.16);
+  color: var(--badge-warn-color);
+  background: var(--badge-warn-bg);
 }
 
 .overall-badge.is-danger {
-  color: #dc2626;
-  background: rgba(239, 68, 68, 0.14);
+  color: var(--badge-danger-color);
+  background: var(--badge-danger-bg);
 }
 
 .tier-hint {
@@ -444,5 +452,16 @@ function formatProbability(probability) {
   .stat-rows {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+</style>
+
+<style lang="less">
+html.app-dark-theme .stat-probability-panel {
+  --badge-good-color: #4ade80;
+  --badge-good-bg: rgba(34, 197, 94, 0.18);
+  --badge-warn-color: #facc15;
+  --badge-warn-bg: rgba(234, 179, 8, 0.18);
+  --badge-danger-color: #f87171;
+  --badge-danger-bg: rgba(239, 68, 68, 0.18);
 }
 </style>

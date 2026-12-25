@@ -524,7 +524,11 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
   const byValPrefix = byVal.filter(c => c.side === 'prefix')
   const byValSuffix = byVal.filter(c => c.side === 'suffix')
 
-  // 给定已选中的必出词缀占位，在剩余前缀/后缀槽位里快速精确求出能补出的最大单属性值（考虑互斥组、合法总词缀数与 T17 首词约束）。
+  // 检测前后缀之间是否存在共享互斥组（例如 T17 跨侧互斥组 MapMonsterAreaOfEffect / MapMonstersCantBeSlowedOrTaunted）
+  const prefixGroupSet = new Set(byValPrefix.flatMap(c => c.groups))
+  const hasCrossSideSharedGroup = byValSuffix.some(c => c.groups.some(g => prefixGroupSet.has(g)))
+
+  // 给定已选中的必出词缀占位，在剩余前缀/后缀槽位里快速精确求出能补出的最大单属性值（考虑同侧及跨侧互斥组、合法总词缀数与 T17 首词约束）。
   function fillBestRemaining(baseGroups, pUsed, sUsed, startVal, hasBaseP, hasBaseS) {
     const pickBestForTarget = (list, need, usedGroups, startIdx, acc, state, needBase) => {
       if (need === 0) {
@@ -553,6 +557,45 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
       }
     }
 
+    const pickJointCrossSide = (addP, addS, needBaseP, needBaseS, suffixUpper) => {
+      const jointState = { best: -1, nodes: 4000 }
+      const usedGroups = new Set(baseGroups)
+      const dfsPrefix = (need, startIdx, acc, needBase) => {
+        if (need === 0) {
+          if (needBase) return
+          if (acc + suffixUpper <= jointState.best) return
+          const sState = { best: Math.max(-1, jointState.best - acc), nodes: 2000 }
+          pickBestForTarget(byValSuffix, addS, usedGroups, 0, 0, sState, needBaseS)
+          if (sState.best >= 0 && acc + sState.best > jointState.best) {
+            jointState.best = acc + sState.best
+          }
+          return
+        }
+        let optimistic = acc + suffixUpper
+        let rem = need
+        for (let i = startIdx; i < byValPrefix.length && rem > 0; i++) {
+          optimistic += byValPrefix[i].val
+          rem -= 1
+        }
+        if (rem > 0 || optimistic <= jointState.best) return
+        for (let i = startIdx; i < byValPrefix.length; i++) {
+          const m = byValPrefix[i]
+          if (need === 1 && needBase && m.conditional) continue
+          let conflict = false
+          for (let g = 0; g < m.groups.length; g++) {
+            if (usedGroups.has(m.groups[g])) { conflict = true; break }
+          }
+          if (conflict) continue
+          for (let g = 0; g < m.groups.length; g++) usedGroups.add(m.groups[g])
+          dfsPrefix(need - 1, i + 1, acc + m.val, needBase && m.conditional)
+          for (let g = 0; g < m.groups.length; g++) usedGroups.delete(m.groups[g])
+          if (--jointState.nodes < 0) return
+        }
+      }
+      dfsPrefix(addP, 0, 0, needBaseP)
+      return jointState.best
+    }
+
     let bestTotal = -1
     const maxP = limits.prefix - pUsed
     const maxS = limits.suffix - sUsed
@@ -564,15 +607,24 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
         const needBaseP = requireBasePerSide && !hasBaseP
         const needBaseS = requireBasePerSide && !hasBaseS
         if ((needBaseP && addP === 0) || (needBaseS && addS === 0)) continue
-        const pState = { best: -1, nodes: 2000 }
-        pickBestForTarget(byValPrefix, addP, new Set(baseGroups), 0, 0, pState, needBaseP)
-        if (pState.best < 0) continue
-        // 绝大多数前后缀互斥组不相交，再补后缀（如果恰好跨前后缀互斥，下方组合检查会在同组时跳过）
-        const sState = { best: -1, nodes: 2000 }
-        pickBestForTarget(byValSuffix, addS, new Set(baseGroups), 0, 0, sState, needBaseS)
-        if (sState.best < 0) continue
-        const candidateSum = startVal + pState.best + sState.best
-        if (candidateSum > bestTotal) bestTotal = candidateSum
+        if (hasCrossSideSharedGroup && addP > 0 && addS > 0) {
+          const sUpperState = { best: -1, nodes: 2000 }
+          pickBestForTarget(byValSuffix, addS, new Set(baseGroups), 0, 0, sUpperState, needBaseS)
+          if (sUpperState.best < 0) continue
+          const jointBest = pickJointCrossSide(addP, addS, needBaseP, needBaseS, sUpperState.best)
+          if (jointBest < 0) continue
+          const candidateSum = startVal + jointBest
+          if (candidateSum > bestTotal) bestTotal = candidateSum
+        } else {
+          const pState = { best: -1, nodes: 2000 }
+          pickBestForTarget(byValPrefix, addP, new Set(baseGroups), 0, 0, pState, needBaseP)
+          if (pState.best < 0) continue
+          const sState = { best: -1, nodes: 2000 }
+          pickBestForTarget(byValSuffix, addS, new Set(baseGroups), 0, 0, sState, needBaseS)
+          if (sState.best < 0) continue
+          const candidateSum = startVal + pState.best + sState.best
+          if (candidateSum > bestTotal) bestTotal = candidateSum
+        }
       }
     }
     return bestTotal
