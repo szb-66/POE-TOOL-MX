@@ -1289,6 +1289,8 @@ export const electronApi = isElectron ? {
     getOverlayState: () => window.electronAPI.getBagStashOverlayState?.(),
     onOverlayState: (callback) => window.electronAPI.onBagStashOverlayState?.(callback) || (() => {}),
     moveOverlay: (drag) => window.electronAPI.moveBagStashOverlay?.(craftingIpcPayload(drag)),
+    resizeOverlay: (size) => window.electronAPI.resizeBagStashOverlay?.(craftingIpcPayload(size)),
+    syncOverlayInteractiveRects: (rects) => window.electronAPI.syncBagStashOverlayInteractiveRects?.(craftingIpcPayload(rects)),
     updateInterfaceConfig: (config) => window.electronAPI.updateBagInterfaceConfig?.(craftingIpcPayload(config)),
   },
   automationTiming: {
@@ -1363,6 +1365,7 @@ export const electronApi = isElectron ? {
     controlAction: () => window.electronAPI.runChaosRecipeControlAction?.(),
     moveControl: (drag) => window.electronAPI.moveChaosRecipeControl?.(craftingIpcPayload(drag)),
     resizeControl: (size) => window.electronAPI.resizeChaosRecipeControl?.(craftingIpcPayload(size)),
+    syncControlInteractiveRects: (rects) => window.electronAPI.syncChaosRecipeControlInteractiveRects?.(craftingIpcPayload(rects)),
     getDetectionState: () => window.electronAPI.getInterfaceDetectionState?.(),
     updateDetectionConfig: (runtime) => window.electronAPI.updateInterfaceDetectionConfig?.(craftingIpcPayload(runtime)),
     onAutomationEvent: (callback) => window.electronAPI.onChaosRecipeAutomationEvent?.(callback) || (() => {}),

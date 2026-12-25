@@ -1361,18 +1361,34 @@ export class BagRuntimeController {
     const overlay = this.bagWindowApi?.getBagStashOverlayWindow?.()
     if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
     if (point.phase === 'start') {
-      this.bagOverlayDrag.begin(event.sender.id, point, overlay.getBounds())
+      if (this.bagOverlayDrag.begin(event.sender.id, point, overlay.getBounds())) {
+        this.bagWindowApi?.setBagStashOverlayDragging?.(true)
+      }
       return
     }
     if (point.phase === 'end') {
       this.bagOverlayDrag.end(event.sender.id)
+      this.bagWindowApi?.setBagStashOverlayDragging?.(false)
       return
     }
     if (point.phase !== 'move') return
     const requested = this.bagOverlayDrag.move(event.sender.id, point)
     if (!requested) return
     const workArea = this.screen.getDisplayNearestPoint(requested).workArea
-    overlay.setBounds(getBagOverlayDragBounds(requested, workArea), false)
+    const size = this.bagWindowApi?.getBagStashOverlaySize?.()
+    overlay.setBounds(getBagOverlayDragBounds(requested, workArea, size), false)
+  }
+
+  handleOverlayResize(event, size = {}) {
+    const overlay = this.bagWindowApi?.getBagStashOverlayWindow?.()
+    if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
+    this.bagWindowApi?.resizeBagStashOverlay?.(size)
+  }
+
+  handleOverlayInteractiveRects(event, rects = []) {
+    const overlay = this.bagWindowApi?.getBagStashOverlayWindow?.()
+    if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
+    this.bagWindowApi?.setBagStashOverlayInteractiveRects?.(rects)
   }
 
   getSpeedProfile() {

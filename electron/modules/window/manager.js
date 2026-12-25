@@ -139,6 +139,10 @@ export const {
 export const {
   createBagStashOverlayWindow,
   updateBagStashOverlay,
+  resizeBagStashOverlay,
+  getBagStashOverlaySize,
+  setBagStashOverlayDragging,
+  setBagStashOverlayInteractiveRects,
   getBagStashOverlayWindow,
   closeBagStashOverlayWindow
 } = bagOverlay

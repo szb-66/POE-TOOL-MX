@@ -138,6 +138,10 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
     if (!control?.window || control.window.isDestroyed() || control.window.webContents !== event.sender) return
     control.resizeToContent(size)
   })
+  ipcMain.on('chaos-recipe-control-interactive-rects', (event, rects = []) => {
+    if (!control?.window || control.window.isDestroyed() || control.window.webContents !== event.sender) return
+    control.setInteractiveRects(event.sender.id, rects)
+  })
   ipcMain.handle('chaos-recipe-control-refresh', invoke(async () => {
     const runtime = control?.runtime || {}
     const snapshot = await service.refresh({

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   CHAOS_CONTROL_DIP_SIZE,
+  CHAOS_CONTROL_MAX_DIP_SIZE,
   normalizeControlDipSize,
   normalizeControlOffset,
   placeControlInDip
@@ -17,7 +18,13 @@ import {
   VENDOR_RECIPE_IDS
 } from './engine.js'
 import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'
-import { OverlayDragSession } from '../window/overlayDrag.js'
+import {
+  OverlayDragPassthroughController,
+  OverlayDragSession,
+  interactiveRectsEqual,
+  isPointInInteractiveRects,
+  normalizeInteractiveRects
+} from '../window/overlayDrag.js'
 import { installExternalLinkPolicy } from '../window/externalLinks.js'
 import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 import { normalizeAutomationTiming } from '../../../shared/operationDelay.js'
@@ -54,6 +61,14 @@ export class ChaosRecipeControlOverlay {
     this.dragMoved = false
     this.statePublisher = createLoadAwarePublisher()
     this.contentSize = { ...CHAOS_CONTROL_DIP_SIZE }
+    this.interactiveRects = []
+    this.passthrough = typeof OverlayDragPassthroughController === 'function'
+      ? new OverlayDragPassthroughController({
+          getWindow: () => this.window,
+          getCursorPoint: () => screen.getCursorScreenPoint(),
+          isPointInHandle: (point, bounds) => isPointInInteractiveRects(point, bounds, this.interactiveRects)
+        })
+      : null
     this.enabled = false
     this.runtime = {
       league: '',
@@ -75,6 +90,26 @@ export class ChaosRecipeControlOverlay {
       this.sync()
     })
     this.disposeAutomationLock = automationLock?.subscribe(() => this.sync())
+  }
+
+  canUsePassthrough(window = this.window) {
+    return Boolean(
+      this.passthrough &&
+      window &&
+      !window.isDestroyed() &&
+      typeof window.setIgnoreMouseEvents === 'function' &&
+      typeof screen?.getCursorScreenPoint === 'function'
+    )
+  }
+
+  setInteractiveRects(senderId, rects) {
+    if (!this.window || this.window.isDestroyed() || this.window.webContents.id !== senderId) return false
+    const next = typeof normalizeInteractiveRects === 'function' ? normalizeInteractiveRects(rects) : []
+    const unchanged = typeof interactiveRectsEqual === 'function' && interactiveRectsEqual(this.interactiveRects, next)
+    if (unchanged) return false
+    this.interactiveRects = next
+    if (this.canUsePassthrough() && this.window.isVisible()) this.passthrough.sync()
+    return true
   }
 
   attachService(service) {
@@ -307,12 +342,20 @@ export class ChaosRecipeControlOverlay {
     installExternalLinkPolicy(createdWindow.webContents, () => {})
     this.windowLoaded = false
     createdWindow.setAlwaysOnTop(true, 'screen-saver')
-    createdWindow.on('close', () => this.finishDrag())
-    createdWindow.on('closed', () => {
+    createdWindow.on('close', () => {
+      this.passthrough?.stop()
       this.finishDrag()
+    })
+    createdWindow.on('closed', () => {
+      this.passthrough?.stop()
+      this.finishDrag()
+      this.interactiveRects = []
       if (this.window === createdWindow) { this.window = null; this.windowLoaded = false }
     })
-    createdWindow.webContents.on('render-process-gone', () => this.finishDrag())
+    createdWindow.webContents.on('render-process-gone', () => {
+      this.passthrough?.stop()
+      this.finishDrag()
+    })
     createdWindow.webContents.once('did-finish-load', () => {
       if (this.window === createdWindow && !createdWindow.isDestroyed()) {
         this.windowLoaded = true
@@ -361,7 +404,12 @@ export class ChaosRecipeControlOverlay {
         window.setAlwaysOnTop?.(true, 'screen-saver')
         window.showInactive()
       }
-    } else { this.finishDrag(); if (window.isVisible()) window.hide() }
+      if (!loading && this.canUsePassthrough(window)) this.passthrough.start()
+    } else {
+      this.passthrough?.stop()
+      this.finishDrag()
+      if (window.isVisible()) window.hide()
+    }
     if (!app.isPackaged && (state.rewardDetected !== this.lastPerformanceRewardDetected || performance.now() - started >= 16)) {
       console.debug('[君锋镇性能]', { phase: 'overlay-sync', rewardDetected: state.rewardDetected,
         durationMs: performance.now() - started })
@@ -416,7 +464,8 @@ export class ChaosRecipeControlOverlay {
   }
 
   resizeToContent(size) {
-    const next = normalizeControlDipSize(size)
+    const maxSize = typeof CHAOS_CONTROL_MAX_DIP_SIZE === 'object' ? CHAOS_CONTROL_MAX_DIP_SIZE : CHAOS_CONTROL_DIP_SIZE
+    const next = normalizeControlDipSize(size, maxSize)
     if (next.width === this.contentSize.width && next.height === this.contentSize.height) return next
     this.contentSize = next
     this.sync()
@@ -446,7 +495,9 @@ export class ChaosRecipeControlOverlay {
     if (point.phase === 'start') {
       if (!this.dragSession.active) {
         this.dragMoved = false
-        this.dragSession.begin(senderId, point, this.window.getBounds())
+        if (this.dragSession.begin(senderId, point, this.window.getBounds()) && this.canUsePassthrough()) {
+          this.passthrough.setDragging(true)
+        }
       }
       return
     }
@@ -463,6 +514,7 @@ export class ChaosRecipeControlOverlay {
     const session = this.dragSession.active
     if (!session) return
     this.dragSession.end(session.senderId)
+    if (this.canUsePassthrough()) this.passthrough.setDragging(false)
     const moved = this.dragMoved
     this.dragMoved = false
     if (!moved) return
@@ -474,11 +526,13 @@ export class ChaosRecipeControlOverlay {
   }
 
   close() {
+    this.passthrough?.stop()
     this.finishDrag()
     this.statePublisher.dispose()
     if (this.window && !this.window.isDestroyed()) this.window.close()
     this.window = null
     this.windowLoaded = false
+    this.interactiveRects = []
     this.contentSize = { ...CHAOS_CONTROL_DIP_SIZE }
   }
 

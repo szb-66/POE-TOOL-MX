@@ -407,6 +407,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('bag-stash-overlay-state', listener)
   },
   moveBagStashOverlay: (drag) => ipcRenderer.send('bag-stash-overlay-move', drag),
+  resizeBagStashOverlay: (size) => ipcRenderer.send('bag-stash-overlay-resize', size),
+  syncBagStashOverlayInteractiveRects: (rects) => ipcRenderer.send('bag-stash-overlay-interactive-rects', rects),
   updateBagInterfaceConfig: (config) => ipcRenderer.invoke('update-bag-interface-config', config),
   // 国服账号与全局赛季
   getPoeCnAccountStatus: () => ipcRenderer.invoke('poe-account-status'),
@@ -482,6 +484,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   runChaosRecipeControlAction: () => ipcRenderer.invoke('chaos-recipe-control-action'),
   moveChaosRecipeControl: (drag) => ipcRenderer.send('chaos-recipe-control-move', drag),
   resizeChaosRecipeControl: (size) => ipcRenderer.send('chaos-recipe-control-resize', size),
+  syncChaosRecipeControlInteractiveRects: (rects) => ipcRenderer.send('chaos-recipe-control-interactive-rects', rects),
   getInterfaceDetectionState: () => ipcRenderer.invoke('interface-detection-state'),
   updateInterfaceDetectionConfig: (runtime) => ipcRenderer.invoke('interface-detection-update-config', runtime),
   onChaosRecipeAutomationEvent: (callback) => {
@@ -643,7 +646,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getMapTrackerStatus: (options) => ipcRenderer.invoke('map-tracker:status', options),
   sanctum: Object.fromEntries(['getEffectCorrectionRules', 'updateEffectCorrectionRule', 'deleteEffectCorrectionRule', 'getEffectReview', 'correctEffectTarget', 'rescanEffects', 'correctRunResources', 'readRunPanel', 'getState', 'getRoomEvidence', 'getEffectEvidence', 'setEnabled', 'setModuleEnabled', 'samples', 'stop', 'rescan', 'resetRun', 'correctRoom',
     'getCalibrationCollection', 'captureCalibrationCollection', 'confirmCalibrationCollection', 'saveCalibrationCollection', 'discardCalibrationCollection', 'cancelCalibrationCollection',
-    'setMarks', 'rescanRoom', 'setCurrentRoom', 'saveStrategy', 'calibrate', 'clearCalibration', 'captureCalibration', 'clearLiveCalibration', 'selectPathColor', 'startLive', 'getControlState', 'moveControlOverlay']
+    'setMarks', 'rescanRoom', 'setCurrentRoom', 'saveStrategy', 'calibrate', 'clearCalibration', 'captureCalibration', 'clearLiveCalibration', 'selectPathColor', 'startLive', 'getControlState', 'moveControlOverlay', 'resizeControlOverlay', 'syncControlInteractiveRects']
     .map(name => [name, (...args) => ipcRenderer.invoke(`sanctum:${name}`, ...args)])),
   onSanctumState: callback => {
     const listener = (_event, state) => callback(state)

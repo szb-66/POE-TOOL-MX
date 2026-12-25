@@ -40,6 +40,8 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
 
   ipcMain.handle('get-bag-stash-overlay-state', async () => controller.currentOverlaySnapshot())
   ipcMain.on('bag-stash-overlay-move', (event, point = {}) => controller.handleOverlayMove(event, point))
+  ipcMain.on('bag-stash-overlay-resize', (event, size = {}) => controller.handleOverlayResize(event, size))
+  ipcMain.on('bag-stash-overlay-interactive-rects', (event, rects = []) => controller.handleOverlayInteractiveRects(event, rects))
 
   ipcMain.handle('stop-bag-stash', async () => controller.stopBagStashAutomation())
   ipcMain.handle('bag-speed-profile-get', async () => controller.getSpeedProfile())

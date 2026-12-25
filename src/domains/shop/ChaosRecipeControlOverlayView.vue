@@ -68,7 +68,7 @@
               aria-label="取件配方"
               @pointerdown.stop.prevent="toggleRecipeMenu"
             >{{ activeRecipeOption?.label || '选择配方' }} ▾</button>
-            <div v-if="recipeMenuOpen" class="recipe-menu">
+            <div v-if="recipeMenuOpen" ref="recipeMenu" class="recipe-menu">
               <button
                 v-for="option in state.recipeOptions"
                 :key="option.value"
@@ -89,8 +89,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
+import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
+import { collectVisibleInteractiveRects, serializeInteractiveRects } from '@/utils/overlayInteractiveRects'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
 
 const state = reactive({
@@ -130,12 +132,20 @@ const junfengButtonText = computed(() => busy.value === 'junfeng'
   : state.junfengButtonLabel
 )
 const controlShell = ref(null)
+const recipeMenu = ref(null)
 let disposeState
 let resizeObserver
+let lastRectsKey = ''
 let pendingActionFailure = ''
 let pendingJunfengFailure = ''
 let pendingSelectionFailure = ''
 const drag = createOverlayDrag((message) => electronApi.chaosRecipe.moveControl(message), { finalCoordinates: true })
+
+useOverlayFontScale(null, {
+  onChange: () => {
+    void nextTick(reportContentSize)
+  }
+})
 
 function applyState(response) {
   const snapshot = response?.success ? response.data : response
@@ -156,14 +166,35 @@ function applyState(response) {
   void nextTick(reportContentSize)
 }
 
+function syncInteractiveRects() {
+  const root = controlShell.value
+  if (!root) return
+  const rects = collectVisibleInteractiveRects(root, '.drag-handle, button', 2)
+  const key = serializeInteractiveRects(rects)
+  if (key === lastRectsKey) return
+  lastRectsKey = key
+  electronApi.chaosRecipe.syncControlInteractiveRects?.(rects)
+}
+
 function reportContentSize() {
   const bounds = controlShell.value?.getBoundingClientRect()
   if (!bounds?.width || !bounds?.height) return
-  electronApi.chaosRecipe.resizeControl({
-    width: Math.ceil(bounds.width),
-    height: Math.ceil(bounds.height)
-  })
+  const menuBounds = recipeMenuOpen.value ? recipeMenu.value?.getBoundingClientRect?.() : null
+  const width = Math.ceil(Math.max(bounds.width, bounds.right, menuBounds ? menuBounds.right + 4 : 0))
+  const height = Math.ceil(Math.max(bounds.height, bounds.bottom, menuBounds ? menuBounds.bottom + 4 : 0))
+  electronApi.chaosRecipe.resizeControl({ width, height })
+  syncInteractiveRects()
 }
+
+watch(recipeMenu, (el, prev) => {
+  if (prev) resizeObserver?.unobserve(prev)
+  if (el) resizeObserver?.observe(el)
+  void nextTick(reportContentSize)
+})
+
+watch(recipeMenuOpen, () => {
+  void nextTick(reportContentSize)
+})
 
 async function run(kind) {
   if (busy.value || (kind === 'junfeng' && state.junfengRunning)) return
@@ -221,6 +252,7 @@ async function selectControlRecipe(recipeId, event) {
 onMounted(async () => {
   resizeObserver = new ResizeObserver(reportContentSize)
   if (controlShell.value) resizeObserver.observe(controlShell.value)
+  if (recipeMenu.value) resizeObserver.observe(recipeMenu.value)
   disposeState = electronApi.chaosRecipe.onControlState(applyState)
   applyState(await electronApi.chaosRecipe.getControlState())
 })
@@ -232,7 +264,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-:global(html), :global(body), :global(#app) {
+:global(html), :global(body), :global(#app), :global(.app-root) {
   width: max-content;
   height: max-content;
   margin: 0;
@@ -241,6 +273,7 @@ onUnmounted(() => {
 }
 .control-shell {
   box-sizing: border-box;
+  flex: none;
   display: grid;
   grid-template-columns: 22px max-content;
   grid-template-rows: auto;
@@ -334,12 +367,11 @@ onUnmounted(() => {
   position: fixed;
   z-index: 10;
   top: calc(var(--overlay-space-1) + max(36px, calc(var(--overlay-font-size, 12px) * 2.85)) + var(--overlay-space-1));
-  left: 30px;
-  min-width: 350px;
-  max-width: calc(100vw - 34px);
+  left: calc(var(--overlay-space-1) + 22px + var(--overlay-space-1));
+  width: max-content;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 3px;
+  grid-template-columns: repeat(7, max-content);
+  gap: 4px;
   padding: 0;
   background: transparent;
 }
@@ -347,27 +379,27 @@ onUnmounted(() => {
   --poe-btn-font-size: var(--overlay-font-size-small, 11px);
   --poe-btn-height: max(24px, calc(var(--overlay-font-size-small, 11px) * 2.2));
   --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
-  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 2px);
-  min-width: 0;
+  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.52em);
+  min-width: max-content;
   height: var(--poe-btn-height);
   padding: 0 var(--poe-btn-padding-x);
   font-size: var(--poe-btn-font-size);
 }
-button.primary {
+button.primary:not(:disabled):not(.danger):not(:hover):not(:active) {
   color: #f3cc90;
 }
 button:not(:disabled):hover {
-  color: #fff1cc;
+  cursor: pointer;
 }
 button:not(:disabled):active {
-  color: #d2a162;
+  cursor: pointer;
 }
 button:disabled {
   cursor: not-allowed;
 }
 .status-message {
   min-width: 0;
-  max-width: 220px;
+  max-width: calc(220px * var(--overlay-font-scale, 1));
   overflow: hidden;
   padding: 2px 8px;
   border: 1px solid rgba(197, 164, 109, .26);
@@ -384,7 +416,7 @@ button:disabled {
   justify-content: center;
 }
 .control-stack.is-stash-only .status-message {
-  max-width: 240px;
+  max-width: calc(240px * var(--overlay-font-scale, 1));
 }
 .status-message.ready { color: #a7dca6; }
 </style>

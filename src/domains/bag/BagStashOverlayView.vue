@@ -1,5 +1,5 @@
 <template>
-  <div class="bag-overlay" :title="overlayTitle">
+  <div ref="overlayShell" class="bag-overlay" :title="overlayTitle">
     <div
       class="drag-handle"
       title="拖动浮层"
@@ -38,9 +38,11 @@
 </template>
 
 <script setup>
-import { computed, getCurrentInstance, onMounted, onUnmounted, ref } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
+import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
+import { collectVisibleInteractiveRects, serializeInteractiveRects } from '@/utils/overlayInteractiveRects'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
 
 const DEFAULT_DISABLED_REASON = '请同时打开仓库与背包'
@@ -67,8 +69,17 @@ const state = ref({
   label: '自动入库'
 })
 const starting = ref(false)
+const overlayShell = ref(null)
 let disposeState
+let resizeObserver
+let lastRectsKey = ''
 const drag = createOverlayDrag((message) => electronApi.bag.moveOverlay(message))
+
+useOverlayFontScale(null, {
+  onChange: () => {
+    void nextTick(syncGeometry)
+  }
+})
 
 const emergencyStopShortcut = computed(() => (
   state.value?.emergencyStopShortcut || settingsStore?.globalShortcuts?.end || 'Alt+3'
@@ -90,10 +101,39 @@ const buttonAriaLabel = computed(() => {
   return state.value.disabled ? displayDisabledReason.value : state.value.label
 })
 
+function reportContentSize() {
+  const bounds = overlayShell.value?.getBoundingClientRect()
+  if (!bounds?.width || !bounds?.height) return
+  electronApi.bag.resizeOverlay?.({
+    width: Math.ceil(bounds.width),
+    height: Math.ceil(bounds.height)
+  })
+}
+
+function syncInteractiveRects() {
+  const root = overlayShell.value
+  if (!root) return
+  const rects = collectVisibleInteractiveRects(root, '.drag-handle, button', 2)
+  const key = serializeInteractiveRects(rects)
+  if (key === lastRectsKey) return
+  lastRectsKey = key
+  electronApi.bag.syncOverlayInteractiveRects?.(rects)
+}
+
+function syncGeometry() {
+  reportContentSize()
+  syncInteractiveRects()
+}
+
 function applyState(snapshot) {
   if (snapshot) state.value = { ...state.value, ...snapshot }
   if (snapshot?.stashing) starting.value = false
+  void nextTick(syncGeometry)
 }
+
+watch([starting, emergencyStopShortcut], () => {
+  void nextTick(syncGeometry)
+})
 
 async function startStash() {
   if (state.value.disabled || starting.value) return
@@ -116,29 +156,39 @@ function startStashFromPointer(event) {
 }
 
 onMounted(async () => {
+  resizeObserver = new ResizeObserver(syncGeometry)
+  if (overlayShell.value) resizeObserver.observe(overlayShell.value)
   disposeState = electronApi.bag.onOverlayState(applyState)
   applyState(await electronApi.bag.getOverlayState())
 })
 
-onUnmounted(() => disposeState?.())
+onUnmounted(() => {
+  drag.dispose()
+  resizeObserver?.disconnect()
+  disposeState?.()
+})
 </script>
 
 <style scoped>
-:global(html), :global(body), :global(#app) {
-  width: 100%;
-  height: 100%;
+:global(html), :global(body), :global(#app), :global(.app-root) {
+  width: max-content;
+  height: max-content;
   margin: 0;
   overflow: hidden;
   background: transparent !important;
 }
 .bag-overlay {
   position: relative;
+  flex: none;
   display: grid;
   grid-template-columns: 28px 1fr;
+  align-items: center;
   gap: var(--overlay-space-1);
   box-sizing: border-box;
-  width: 100%;
-  height: 100%;
+  width: max-content;
+  min-width: 188px;
+  height: max-content;
+  min-height: 64px;
   padding: var(--overlay-space-2);
   font-family: var(--font-ui);
   user-select: none;
@@ -163,14 +213,14 @@ onUnmounted(() => disposeState?.())
 }
 button.poe-overlay-btn--bag {
   --poe-btn-font-size: var(--overlay-font-size, 12px);
-  --poe-btn-height: 52px;
+  --poe-btn-height: max(52px, calc(var(--overlay-font-size, 12px) * 3.8));
   --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
-  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.55em);
+  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.58em);
   -webkit-app-region: no-drag;
   display: flex;
   width: 100%;
-  height: 100%;
-  min-height: calc(var(--overlay-font-size, 12px) * 2.5);
+  height: var(--poe-btn-height);
+  min-height: var(--poe-btn-height);
   gap: var(--overlay-space-2);
   font: 600 var(--overlay-font-size)/1.2 var(--font-ui);
 }
@@ -190,8 +240,8 @@ button.is-stashing:disabled {
 }
 .ready-icon,
 .waiting-icon {
-  width: 15px;
-  height: 15px;
+  width: calc(var(--overlay-font-size, 12px) * 1.25);
+  height: calc(var(--overlay-font-size, 12px) * 1.25);
 }
 .starting-dot {
   font-size: 15px;
@@ -220,7 +270,7 @@ button.is-stashing:disabled {
   background: var(--overlay-kbd-bg);
   color: var(--brand-color);
   font-family: var(--font-numeric);
-  font-size: 10px;
+  font-size: max(10px, calc(var(--overlay-font-size-small, 11px) * 0.9));
   font-weight: 700;
   line-height: 1.4;
 }

@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBagStashOverlayState: () => ipcRenderer.invoke('get-bag-stash-overlay-state'),
   onBagStashOverlayState: (callback) => subscribe('bag-stash-overlay-state', (_event, data) => callback(data)),
   moveBagStashOverlay: (drag) => ipcRenderer.send('bag-stash-overlay-move', drag),
+  resizeBagStashOverlay: (size) => ipcRenderer.send('bag-stash-overlay-resize', size),
+  syncBagStashOverlayInteractiveRects: (rects) => ipcRenderer.send('bag-stash-overlay-interactive-rects', rects),
 
   // 剧情覆盖层
   getStoryOverlayState: () => ipcRenderer.invoke('get-story-overlay-state'),
@@ -70,6 +72,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   runChaosRecipeControlAction: () => ipcRenderer.invoke('chaos-recipe-control-action'),
   moveChaosRecipeControl: (drag) => ipcRenderer.send('chaos-recipe-control-move', drag),
   resizeChaosRecipeControl: (size) => ipcRenderer.send('chaos-recipe-control-resize', size),
+  syncChaosRecipeControlInteractiveRects: (rects) => ipcRenderer.send('chaos-recipe-control-interactive-rects', rects),
   startStashPickup: () => ipcRenderer.invoke('stash-pickup-start'),
   stopStashPickup: () => ipcRenderer.invoke('stash-pickup-stop'),
   startJunfeng: () => ipcRenderer.invoke('junfeng-start'),

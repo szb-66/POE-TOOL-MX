@@ -1,4 +1,4 @@
-/* 游戏内浮窗原生风格按钮（PoE 系统菜单长按钮三段式九宫格 + 琥珀金方形图标按钮） */
+/* 游戏内独立悬浮按钮原生风格（PoE 系统菜单长按钮三段式九宫格） */
 
 .poe-overlay-btn-base() {
   --poe-btn-font-size: var(--overlay-font-size, 12px);
@@ -154,89 +154,5 @@
       color: #9f9587;
       filter: saturate(0.2) brightness(0.62) contrast(0.92);
     }
-  }
-}
-
-/* 方形纯图标按钮（常态素材 + CSS 滤镜派生悬浮/点击/禁用态） */
-.poe-overlay-icon-btn {
-  --poe-icon-btn-size: calc(var(--overlay-font-size, 12px) * 2.35);
-
-  box-sizing: border-box;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: var(--poe-icon-btn-size);
-  height: var(--poe-icon-btn-size);
-  min-width: var(--poe-icon-btn-size);
-  min-height: var(--poe-icon-btn-size);
-  padding: 0;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background-color: transparent;
-  background-image: url('../assets/images/overlay-buttons/poe-btn-icon-normal.png');
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 100% 100%;
-  box-shadow: none;
-  color: #17120c;
-  font-family: var(--font-ui, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif);
-  font-size: calc(var(--poe-icon-btn-size) * 0.56);
-  font-weight: 700;
-  line-height: 1;
-  user-select: none;
-  cursor: pointer;
-  opacity: 1;
-  filter: none;
-  transition: filter 0.12s ease, transform 0.08s ease;
-
-  > svg,
-  > .el-icon,
-  > .poe-icon-glyph {
-    color: #17120c;
-    filter: drop-shadow(0 0 2px rgba(255, 206, 112, 0.78)) drop-shadow(0 1px 0 rgba(255, 232, 168, 0.45));
-  }
-
-  &:hover:not(:disabled):not(.is-disabled) {
-    background-color: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    color: #120d08;
-    filter: brightness(1.22) saturate(1.16) contrast(1.04);
-  }
-
-  &:active:not(:disabled):not(.is-disabled) {
-    background-color: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    color: #120d08;
-    filter: brightness(0.76) contrast(1.08);
-    transform: translateY(1px);
-  }
-
-  &.is-active,
-  &.active {
-    background-color: transparent;
-    border-color: transparent;
-    color: #120d08;
-    filter: brightness(1.18) saturate(1.2) drop-shadow(0 0 4px rgba(240, 178, 72, 0.5));
-  }
-
-  &:focus-visible {
-    outline: 2px solid #e6b873;
-    outline-offset: 1px;
-  }
-
-  &:disabled,
-  &.is-disabled {
-    background-color: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    color: #3a342c;
-    filter: saturate(0.2) brightness(0.6) contrast(0.92);
-    opacity: 1;
-    transform: none;
-    cursor: not-allowed;
   }
 }

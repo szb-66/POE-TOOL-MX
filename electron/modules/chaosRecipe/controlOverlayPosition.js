@@ -1,5 +1,6 @@
 export const CHAOS_CONTROL_PHYSICAL_SIZE = Object.freeze({ width: 560, height: 76 })
 export const CHAOS_CONTROL_DIP_SIZE = Object.freeze({ width: 560, height: 88 })
+export const CHAOS_CONTROL_MAX_DIP_SIZE = Object.freeze({ width: 1040, height: 160 })
 export const CHAOS_CONTROL_MARGIN = 50
 
 function finite(value, fallback) {

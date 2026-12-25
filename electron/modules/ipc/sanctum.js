@@ -36,6 +36,8 @@ export function registerSanctumHandlers(service, { getMainWindow, emergencyStop,
     readRunPanel: kind => service.readRunPanel(kind),
     getControlState: () => service.controlOverlay?.getState(),
     moveControlOverlay: () => {},
+    resizeControlOverlay: () => {},
+    syncControlInteractiveRects: () => {},
     captureCalibration: key => service.calibrationEditor.capture(key),
     getCalibrationCollection: () => service.calibrationEditor.collection.view(),
     captureCalibrationCollection: () => service.calibrationEditor.collection.capture(),
@@ -61,11 +63,17 @@ export function registerSanctumHandlers(service, { getMainWindow, emergencyStop,
   }
   for (const [name, handler] of Object.entries(actions)) ipcMain.handle(`sanctum:${name}`, async (event, ...args) => {
     const window = getMainWindow()
-    const control = service.controlOverlay?.owns(event.sender) && ['startLive', 'stop', 'getControlState', 'moveControlOverlay'].includes(name)
+    const control = service.controlOverlay?.owns(event.sender) && ['startLive', 'stop', 'getControlState', 'moveControlOverlay', 'resizeControlOverlay', 'syncControlInteractiveRects'].includes(name)
     if (!control && (!window || window.isDestroyed() || event.sender !== window.webContents)) return { success: false, error: '圣所操作只允许主窗口调用' }
     try {
-      if (!['getState', 'getCalibrationCollection', 'cancelCalibrationCollection', 'getEffectEvidence', 'getRoomEvidence', 'getControlState', 'setEnabled', 'setModuleEnabled', 'samples', 'stop'].includes(name)) service.assertEnabled()
-      const data = name === 'moveControlOverlay' ? service.controlOverlay?.move(event.sender, args[0]) : await handler(...args)
+      if (!['getState', 'getCalibrationCollection', 'cancelCalibrationCollection', 'getEffectEvidence', 'getRoomEvidence', 'getControlState', 'resizeControlOverlay', 'syncControlInteractiveRects', 'setEnabled', 'setModuleEnabled', 'samples', 'stop'].includes(name)) service.assertEnabled()
+      const data = name === 'moveControlOverlay'
+        ? service.controlOverlay?.move(event.sender, args[0])
+        : name === 'resizeControlOverlay'
+          ? service.controlOverlay?.resize(event.sender, args[0])
+          : name === 'syncControlInteractiveRects'
+            ? service.controlOverlay?.setInteractiveRects(event.sender, args[0])
+            : await handler(...args)
       if (SANCTUM_USAGE_ACTIONS.has(name)) {
         try { featureUsage?.record?.({ featureId: 'sanctum_helper' }) } catch { /* ignore telemetry failure */ }
       }
