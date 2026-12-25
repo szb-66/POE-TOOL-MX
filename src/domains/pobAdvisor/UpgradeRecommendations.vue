@@ -1128,7 +1128,7 @@
               </el-tooltip>
               <el-tooltip
                 v-if="watchersEye.currentWatchersEye?.modsZh?.length"
-                :content="`当前已装备守望之眼（${watchersEye.currentWatchersEye.slotLabel}）：${watchersEye.currentWatchersEye.modsZh.join('；')}`"
+                :content="formatWatchersEyeBaselineTooltip(watchersEye.currentWatchersEye)"
                 placement="top"
               >
                 <el-tag size="small" type="info" effect="plain" class="cursor-help">
@@ -1191,14 +1191,41 @@
                         DPS {{ fmtPct(combo.delta?.dpsPct) }}
                       </span>
                       <span
-                        v-if="Math.abs(Number(combo.delta?.ehpPct) || 0) >= 0.05"
+                        v-if="combo.delta?.ehpAsymptotic && Math.abs(Number(combo.delta?.physMaxHitPct) || 0) >= 0.05"
+                        class="delta-pill"
+                        :class="deltaClass(combo.delta?.physMaxHitPct)"
+                      >
+                        物理一击 {{ fmtPct(combo.delta?.physMaxHitPct) }}
+                      </span>
+                      <span
+                        v-if="combo.delta?.ehpAsymptotic && Math.abs(Number(combo.delta?.eleMaxHitPct) || 0) >= 0.05"
+                        class="delta-pill"
+                        :class="deltaClass(combo.delta?.eleMaxHitPct)"
+                      >
+                        元素一击 {{ fmtPct(combo.delta?.eleMaxHitPct) }}
+                      </span>
+                      <el-tooltip
+                        v-if="combo.delta?.ehpAsymptotic && Math.abs(resolveDisplayEhpPct(combo.delta)) >= 0.05"
+                        :content="formatAsymptoticEhpTooltip(combo.delta)"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill cursor-help"
+                          :class="deltaClass(resolveDisplayEhpPct(combo.delta))"
+                        >
+                          EHP {{ fmtPct(resolveDisplayEhpPct(combo.delta)) }}
+                        </span>
+                      </el-tooltip>
+                      <span
+                        v-else-if="!combo.delta?.ehpAsymptotic && Math.abs(Number(combo.delta?.ehpPct) || 0) >= 0.05"
                         class="delta-pill"
                         :class="deltaClass(combo.delta?.ehpPct)"
                       >
                         EHP {{ fmtPct(combo.delta?.ehpPct) }}
                       </span>
                       <span
-                        v-if="Math.abs(Number(combo.delta?.dpsPct) || 0) < 0.05 && Math.abs(Number(combo.delta?.ehpPct) || 0) < 0.05"
+                        v-if="!hasSignificantWatchersEyeDelta(combo.delta)"
                         class="delta-pill neu"
                       >
                         功能/机制词缀
@@ -1310,7 +1337,34 @@
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
-                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.physMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.physMaxHitPct)"
+                          >
+                            物理一击 {{ fmtPct(card.delta?.physMaxHitPct) }}
+                          </span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.eleMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.eleMaxHitPct)"
+                          >
+                            元素一击 {{ fmtPct(card.delta?.eleMaxHitPct) }}
+                          </span>
+                          <el-tooltip
+                            v-if="card.delta?.ehpAsymptotic"
+                            :content="formatAsymptoticEhpTooltip(card.delta)"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill cursor-help"
+                              :class="deltaClass(resolveDisplayEhpPct(card.delta))"
+                            >
+                              EHP {{ fmtPct(resolveDisplayEhpPct(card.delta)) }}
+                            </span>
+                          </el-tooltip>
+                          <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
@@ -1550,7 +1604,34 @@
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
-                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.physMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.physMaxHitPct)"
+                          >
+                            物理一击 {{ fmtPct(card.delta?.physMaxHitPct) }}
+                          </span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.eleMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.eleMaxHitPct)"
+                          >
+                            元素一击 {{ fmtPct(card.delta?.eleMaxHitPct) }}
+                          </span>
+                          <el-tooltip
+                            v-if="card.delta?.ehpAsymptotic"
+                            :content="formatAsymptoticEhpTooltip(card.delta)"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill cursor-help"
+                              :class="deltaClass(resolveDisplayEhpPct(card.delta))"
+                            >
+                              EHP {{ fmtPct(resolveDisplayEhpPct(card.delta)) }}
+                            </span>
+                          </el-tooltip>
+                          <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
@@ -2007,7 +2088,34 @@
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
-                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.physMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.physMaxHitPct)"
+                          >
+                            物理一击 {{ fmtPct(card.delta?.physMaxHitPct) }}
+                          </span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.eleMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.eleMaxHitPct)"
+                          >
+                            元素一击 {{ fmtPct(card.delta?.eleMaxHitPct) }}
+                          </span>
+                          <el-tooltip
+                            v-if="card.delta?.ehpAsymptotic"
+                            :content="formatAsymptoticEhpTooltip(card.delta)"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill cursor-help"
+                              :class="deltaClass(resolveDisplayEhpPct(card.delta))"
+                            >
+                              EHP {{ fmtPct(resolveDisplayEhpPct(card.delta)) }}
+                            </span>
+                          </el-tooltip>
+                          <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
@@ -2081,7 +2189,34 @@
                       <div class="compact-card-right">
                         <div class="delta-group">
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
-                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.physMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.physMaxHitPct)"
+                          >
+                            物理一击 {{ fmtPct(card.delta?.physMaxHitPct) }}
+                          </span>
+                          <span
+                            v-if="card.delta?.ehpAsymptotic && Math.abs(Number(card.delta?.eleMaxHitPct) || 0) >= 0.05"
+                            class="delta-pill"
+                            :class="deltaClass(card.delta?.eleMaxHitPct)"
+                          >
+                            元素一击 {{ fmtPct(card.delta?.eleMaxHitPct) }}
+                          </span>
+                          <el-tooltip
+                            v-if="card.delta?.ehpAsymptotic"
+                            :content="formatAsymptoticEhpTooltip(card.delta)"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill cursor-help"
+                              :class="deltaClass(resolveDisplayEhpPct(card.delta))"
+                            >
+                              EHP {{ fmtPct(resolveDisplayEhpPct(card.delta)) }}
+                            </span>
+                          </el-tooltip>
+                          <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
@@ -3019,6 +3154,43 @@ function isRetainedDirty(slot) {
 function fmtPct(val) {
   const n = Number(val) || 0
   return `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`
+}
+
+function resolveDisplayEhpPct(delta) {
+  if (!delta) return 0
+  if (delta.ehpAsymptotic && Number.isFinite(Number(delta.effectiveEhpPct))) {
+    return Number(delta.effectiveEhpPct)
+  }
+  return Number(delta.ehpPct) || 0
+}
+
+function hasSignificantWatchersEyeDelta(delta) {
+  if (!delta) return false
+  if (Math.abs(Number(delta.dpsPct) || 0) >= 0.05) return true
+  if (Math.abs(resolveDisplayEhpPct(delta)) >= 0.05) return true
+  if (delta.ehpAsymptotic) {
+    if (Math.abs(Number(delta.physMaxHitPct) || 0) >= 0.05) return true
+    if (Math.abs(Number(delta.eleMaxHitPct) || 0) >= 0.05) return true
+  }
+  return false
+}
+
+function formatAsymptoticEhpTooltip(delta) {
+  if (!delta) return ''
+  return `当前构筑含高格挡/受击回复，PoB 原始 EHP（${fmtPct(delta.ehpPct)}）处于近无穷奇点放大区间；已按一击线锚定评估（物理一击 ${fmtPct(delta.physMaxHitPct)} / 元素一击 ${fmtPct(delta.eleMaxHitPct)}）`
+}
+
+function formatWatchersEyeBaselineTooltip(cur) {
+  if (!cur) return ''
+  const parts = [`当前已装备守望之眼（${cur.slotLabel || '三相孔'}）：${(cur.modsZh || []).join('；')}`]
+  if (cur.fixedModsZh?.length) {
+    parts.push(`固定词缀：${cur.fixedModsZh.join('、')}`)
+  }
+  if (cur.implicitsZh?.length) {
+    parts.push(`基底词缀（本地对照已沿用）：${cur.implicitsZh.join('；')}`)
+  }
+  parts.push('本地排行按中位值（5% 生命/护盾/魔力 + 光环词缀中位 Roll）对照；若已装备高 Roll 同词缀可能略呈负值，可点击「试算在售」按市集真实 Roll 实算')
+  return parts.join(' ｜ ')
 }
 
 function deltaClass(val) {

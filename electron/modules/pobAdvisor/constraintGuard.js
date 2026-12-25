@@ -253,8 +253,27 @@ function safeFiniteNumber(value, fallback = 0) {
 
 export function computeEffectiveEhpPct(delta) {
   const rawEhpPct = safeFiniteNumber(delta?.ehpPct, 0)
-  if (rawEhpPct <= 0) return rawEhpPct
   const hasMaxHit = delta?.physMaxHitPct != null || delta?.eleMaxHitPct != null
+  if (delta?.ehpAsymptotic === true && hasMaxHit) {
+    const physPct = safeFiniteNumber(delta?.physMaxHitPct, 0)
+    const elePct = safeFiniteNumber(delta?.eleMaxHitPct, 0)
+    const avoidanceDelta =
+      safeFiniteNumber(delta?.suppressionDiff, 0) * 0.3 +
+      safeFiniteNumber(delta?.attackBlockDiff, 0) * 0.8 +
+      safeFiniteNumber(delta?.spellBlockDiff, 0) * 0.8
+    if (rawEhpPct < 0) {
+      const worstMaxHitLoss = Math.min(physPct, elePct, 0)
+      const anchor = Math.max(-80, Math.min(0, worstMaxHitLoss * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+      return Math.max(rawEhpPct, anchor)
+    }
+    if (rawEhpPct > 0) {
+      const maxHitGain = Math.max(physPct, elePct, 0)
+      const anchor = Math.min(80, Math.max(0, maxHitGain * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+      return Math.min(rawEhpPct, anchor)
+    }
+    return 0
+  }
+  if (rawEhpPct <= 0) return rawEhpPct
   if (hasMaxHit) {
     const maxHitGain = Math.max(
       safeFiniteNumber(delta?.physMaxHitPct, 0),
@@ -268,6 +287,46 @@ export function computeEffectiveEhpPct(delta) {
     return Math.min(rawEhpPct, maxHitAnchoredCap)
   }
   return Math.min(rawEhpPct, 80)
+}
+
+export function annotateAsymptoticEhpDelta(delta, before = null, after = null) {
+  if (!delta || typeof delta !== 'object') return delta
+  const out = { ...delta }
+  if (out.attackBlockDiff == null && before && after) {
+    out.attackBlockDiff = safeFiniteNumber(after.attackBlockChance, 0) - safeFiniteNumber(before.attackBlockChance, 0)
+  }
+  if (out.spellBlockDiff == null && before && after) {
+    out.spellBlockDiff = safeFiniteNumber(after.spellBlockChance, 0) - safeFiniteNumber(before.spellBlockChance, 0)
+  }
+  if (out.ehpAsymptotic == null && before && after) {
+    const bEle = (
+      safeFiniteNumber(before.fireMaxHit, 0) +
+      safeFiniteNumber(before.coldMaxHit, 0) +
+      safeFiniteNumber(before.lightningMaxHit, 0)
+    ) / 3
+    const aEle = (
+      safeFiniteNumber(after.fireMaxHit, 0) +
+      safeFiniteNumber(after.coldMaxHit, 0) +
+      safeFiniteNumber(after.lightningMaxHit, 0)
+    ) / 3
+    const bRef = Math.max(
+      safeFiniteNumber(before.physMaxHit, 0),
+      bEle,
+      safeFiniteNumber(before.life, 0) + safeFiniteNumber(before.energyShield, 0)
+    )
+    const aRef = Math.max(
+      safeFiniteNumber(after.physMaxHit, 0),
+      aEle,
+      safeFiniteNumber(after.life, 0) + safeFiniteNumber(after.energyShield, 0)
+    )
+    const bInf = bRef > 0 ? safeFiniteNumber(before.ehp, 0) / bRef : 0
+    const aInf = aRef > 0 ? safeFiniteNumber(after.ehp, 0) / aRef : 0
+    const ratio = Math.max(bInf, aInf)
+    out.ehpInflationRatio = Number(ratio.toFixed(2))
+    out.ehpAsymptotic = ratio >= 15
+  }
+  out.effectiveEhpPct = Number(computeEffectiveEhpPct(out).toFixed(2))
+  return out
 }
 
 export function scoreDelta(delta, objective = 'balanced') {
@@ -712,8 +771,12 @@ export function evaluateConstraints({
   }
 
   const objective = normalizeObjective(preferences.objective)
-  const dpsPct = Number(delta?.dpsPct) || 0
-  const ehpPct = Number(delta?.ehpPct) || 0
+  const annotatedDelta = annotateAsymptoticEhpDelta(delta, before, after)
+  const dpsPct = Number(annotatedDelta?.dpsPct) || 0
+  const rawEhpPct = Number(annotatedDelta?.ehpPct) || 0
+  const ehpPct = annotatedDelta?.ehpAsymptotic === true
+    ? computeEffectiveEhpPct(annotatedDelta)
+    : rawEhpPct
 
   // 9. Trade upgrade anti-regression guard: prevent recommending gear that sacrifices core DPS/EHP
   if (isTradeUpgrade) {
@@ -760,7 +823,7 @@ export function evaluateConstraints({
     }
   }
 
-  const score = scoreDelta(delta, objective)
+  const score = scoreDelta(annotatedDelta, objective)
 
   // 10. Layer 2 Soft Synergy Mechanic Guard (Divine Shield, MoM, Ghost Dance, etc.)
   const explicitRemoved = [

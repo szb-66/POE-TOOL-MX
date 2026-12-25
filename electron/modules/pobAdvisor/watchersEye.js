@@ -1,7 +1,7 @@
 import { normalizeBudget, slotLabel } from '../../../shared/pobAdvisor.js'
 import { resolveCatalogStat } from '../priceCheck/catalog.js'
 import { isCatalogEntryAvailableForProvider, isCatalogStatQueryable } from '../priceCheck/catalogCore.js'
-import { evaluateConstraints } from './constraintGuard.js'
+import { annotateAsymptoticEhpDelta, evaluateConstraints } from './constraintGuard.js'
 import { pobLocalizer } from './localizer.js'
 import { loadCnTradeCatalog, loadEnglishTradeCatalog } from './slotMods.js'
 
@@ -200,18 +200,40 @@ function buildTargetMeta(raw) {
 
   if (mode === 'replace_existing_we') {
     const cur = raw?.currentWatchersEye
+    const rawImplicits = Array.isArray(raw?.preservedImplicits) && raw.preservedImplicits.length
+      ? raw.preservedImplicits
+      : (Array.isArray(cur?.implicits) ? cur.implicits : [])
+    const implicitSet = new Set(rawImplicits)
+    const fixedModsZh = (cur?.mods || [])
+      .map(line => {
+        const m = String(line || '').match(/^(\d+)% increased maximum (Life|Energy Shield|Mana)$/i)
+        if (!m) return ''
+        const kind = m[2].toLowerCase()
+        if (kind === 'life') return `生命上限提高 ${m[1]}%`
+        if (kind === 'energy shield') return `能量护盾上限提高 ${m[1]}%`
+        return `魔力上限提高 ${m[1]}%`
+      })
+      .filter(Boolean)
     const modsZh = (cur?.mods || [])
-      .filter(line => !/^\d+% increased maximum (?:Life|Energy Shield|Mana)$/i.test(line))
+      .filter(line => !implicitSet.has(line) && !/^\d+% increased maximum (?:Life|Energy Shield|Mana)$/i.test(line))
       .map(line => pobLocalizer.modLine(line))
+    const implicitsZh = rawImplicits.map(line => pobLocalizer.modLine(line))
+    const preservedImplicits = implicitsZh.length > 0
     return {
       targetMode: mode,
       targetModeLabel: '替换当前守望之眼',
-      targetHint: `受「全角色限 1 颗」规则约束，已锁定替换当前 ${slotZh || '三相孔'} 并计算净提升`,
+      targetHint: preservedImplicits
+        ? `受「全角色限 1 颗」规则约束，已锁定替换当前 ${slotZh || '三相孔'}；本地排行按三相中位值（5% 生命/护盾/魔力 + 词缀中位 Roll）并沿用原三相腐化基底做纯词缀对照，点击「试算在售」按市集真实 Roll 与基底实算`
+        : `受「全角色限 1 颗」规则约束，已锁定替换当前 ${slotZh || '三相孔'}；本地排行按三相中位值（5% 生命/护盾/魔力 + 词缀中位 Roll）对比，点击「试算在售」按市集真实 Roll 实算`,
       currentWatchersEye: cur
         ? {
             ...cur,
             slotLabel: slotZh,
             nameZh: pobLocalizer.itemName(cur.name) || '守望之眼',
+            fixedModsZh,
+            implicits: rawImplicits,
+            implicitsZh,
+            preservedImplicits,
             modsZh
           }
         : null,
@@ -308,10 +330,11 @@ export async function enrichWatchersEyeReport(raw, {
       cnCatalog: resolvedCn,
       serverId
     })
+    const annotatedDelta = annotateAsymptoticEhpDelta(item.delta, item.before, item.after)
     const check = evaluateConstraints({
       before: item.before,
       after: item.after,
-      delta: item.delta,
+      delta: annotatedDelta,
       options: guardOptions,
       preferences
     })
@@ -341,7 +364,7 @@ export async function enrichWatchersEyeReport(raw, {
       matchedBy: catInfo.matchedBy,
       tradeQuery,
       tradeSearchUrl,
-      delta: item.delta,
+      delta: annotatedDelta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
       marginalScore: Number(item.marginalScore) || 0,
@@ -380,10 +403,11 @@ export async function enrichWatchersEyeReport(raw, {
         matchedBy: catInfo.matchedBy
       }
     })
+    const annotatedDelta = annotateAsymptoticEhpDelta(pair.delta, pair.before, pair.after)
     const check = evaluateConstraints({
       before: pair.before,
       after: pair.after,
-      delta: pair.delta,
+      delta: annotatedDelta,
       options: guardOptions,
       preferences
     })
@@ -417,7 +441,7 @@ export async function enrichWatchersEyeReport(raw, {
       tradeQueryable: statIds.length >= 2,
       tradeQuery,
       tradeSearchUrl,
-      delta: pair.delta,
+      delta: annotatedDelta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
       passed: check.passed,

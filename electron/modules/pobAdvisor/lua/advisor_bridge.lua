@@ -897,10 +897,28 @@ end
 
 local function computeEffectiveEhpPct(delta)
 	local rawEhpPct = num(delta and delta.ehpPct, 0)
+	local hasMaxHit = delta and (delta.physMaxHitPct ~= nil or delta.eleMaxHitPct ~= nil)
+	if delta and delta.ehpAsymptotic == true and hasMaxHit then
+		local physPct = num(delta.physMaxHitPct, 0)
+		local elePct = num(delta.eleMaxHitPct, 0)
+		local avoidanceDelta = num(delta.suppressionDiff, 0) * 0.3
+			+ num(delta.attackBlockDiff, 0) * 0.8
+			+ num(delta.spellBlockDiff, 0) * 0.8
+		if rawEhpPct < 0 then
+			local worstMaxHitLoss = math.min(physPct, elePct, 0)
+			local anchor = math.max(-80, math.min(0, worstMaxHitLoss * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+			return math.max(rawEhpPct, anchor)
+		elseif rawEhpPct > 0 then
+			local maxHitGain = math.max(physPct, elePct, 0)
+			local anchor = math.min(80, math.max(0, maxHitGain * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+			return math.min(rawEhpPct, anchor)
+		end
+		return 0
+	end
 	if rawEhpPct <= 0 then
 		return rawEhpPct
 	end
-	if delta and (delta.physMaxHitPct ~= nil or delta.eleMaxHitPct ~= nil) then
+	if hasMaxHit then
 		local maxHitGain = math.max(num(delta.physMaxHitPct, 0), num(delta.eleMaxHitPct, 0), 0)
 		local maxHitAnchoredCap = math.min(80, 15 + maxHitGain * 1.5)
 		return math.min(rawEhpPct, maxHitAnchoredCap)
@@ -3396,11 +3414,22 @@ local function computeDelta(before, after)
 	local bEleMaxHit = (num(before.fireMaxHit, 0) + num(before.coldMaxHit, 0) + num(before.lightningMaxHit, 0)) / 3
 	local aEleMaxHit = (num(after.fireMaxHit, 0) + num(after.coldMaxHit, 0) + num(after.lightningMaxHit, 0)) / 3
 	local eleMaxHitPct = bEleMaxHit > 0 and ((aEleMaxHit - bEleMaxHit) / bEleMaxHit * 100) or 0
-	return {
+	local attackBlockDiff = num(after.attackBlockChance, 0) - num(before.attackBlockChance, 0)
+	local spellBlockDiff = num(after.spellBlockChance, 0) - num(before.spellBlockChance, 0)
+	local suppressionDiff = num(after.spellSuppressionChance, 0) - num(before.spellSuppressionChance, 0)
+	local bRefMaxHit = math.max(num(before.physMaxHit, 0), bEleMaxHit, num(before.life, 0) + num(before.energyShield, 0))
+	local aRefMaxHit = math.max(num(after.physMaxHit, 0), aEleMaxHit, num(after.life, 0) + num(after.energyShield, 0))
+	local bInflation = bRefMaxHit > 0 and (num(before.ehp, 0) / bRefMaxHit) or 0
+	local aInflation = aRefMaxHit > 0 and (num(after.ehp, 0) / aRefMaxHit) or 0
+	local ehpInflationRatio = math.max(bInflation, aInflation)
+	local ehpAsymptotic = ehpInflationRatio >= 15
+	local out = {
 		dpsDiff = dpsDiff,
 		dpsPct = dpsPct,
 		ehpDiff = ehpDiff,
 		ehpPct = ehpPct,
+		ehpAsymptotic = ehpAsymptotic,
+		ehpInflationRatio = tonumber(string.format("%.2f", ehpInflationRatio)),
 		lifeDiff = after.life - before.life,
 		esDiff = after.energyShield - before.energyShield,
 		physMaxHitDiff = physMaxHitDiff,
@@ -3410,7 +3439,9 @@ local function computeDelta(before, after)
 		fireResDiff = after.fireRes - before.fireRes,
 		coldResDiff = after.coldRes - before.coldRes,
 		lightningResDiff = after.lightningRes - before.lightningRes,
-		suppressionDiff = after.spellSuppressionChance - before.spellSuppressionChance,
+		suppressionDiff = suppressionDiff,
+		attackBlockDiff = attackBlockDiff,
+		spellBlockDiff = spellBlockDiff,
 		hitChanceDiff = after.hitChance - before.hitChance,
 		triggerRateDiff = after.triggerRate - before.triggerRate,
 		netLifeRegenDiff = num(after.netLifeRegen, 0) - num(before.netLifeRegen, 0),
@@ -3421,6 +3452,8 @@ local function computeDelta(before, after)
 		manaLeechRateDiff = num(after.manaLeechRate, 0) - num(before.manaLeechRate, 0),
 		netManaRegenDiff = num(after.netManaRegen, 0) - num(before.netManaRegen, 0),
 	}
+	out.effectiveEhpPct = tonumber(string.format("%.2f", computeEffectiveEhpPct(out)))
+	return out
 end
 
 local currentBuildXml = nil
@@ -7898,13 +7931,35 @@ end
 local function isWatchersEyeItem(item)
 	if not item then return false end
 	local titleLower = StripEscapes(item.title or item.name or ""):lower()
-	if titleLower:find("watcher's eye", 1, true) then
+	if titleLower:find("watcher's eye", 1, true) or titleLower:find("守望之眼", 1, true) then
 		return true
 	end
-	if (item.rarity == "UNIQUE" or item.rarity == "RELIC") and StripEscapes(item.baseName or ""):lower() == "prismatic jewel" then
-		return true
+	if titleLower:find("sublime vision", 1, true) or titleLower:find("bound by destiny", 1, true) then
+		return false
+	end
+	if (item.rarity == "UNIQUE" or item.rarity == "RELIC")
+		and StripEscapes(item.baseName or ""):lower() == "prismatic jewel"
+		and (titleLower == "" or titleLower == "?" or titleLower == "prismatic jewel") then
+		for _, line in ipairs(item.explicitModLines or {}) do
+			local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or "")):lower()
+			if text:find("while affected by ", 1, true) or text:find("while using ", 1, true) then
+				return true
+			end
+		end
 	end
 	return false
+end
+
+local function collectImplicitLinesFromItem(item)
+	local lines = {}
+	if not item then return lines end
+	if type(item.implicitModLines) == "table" then
+		for _, line in ipairs(item.implicitModLines) do
+			local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
+			if text ~= "" then lines[#lines + 1] = text end
+		end
+	end
+	return lines
 end
 
 local function collectModLinesFromItem(item)
@@ -8725,18 +8780,29 @@ local function collectWatchersEyeModPool(b, activeAuraSet)
 	return pool
 end
 
-local function buildVirtualWatchersEyeRaw(modLines)
+local function buildVirtualWatchersEyeRaw(modLines, opts)
+	local implicitLines = {}
+	if type(opts) == "table" and type(opts.implicitLines) == "table" then
+		for _, il in ipairs(opts.implicitLines) do
+			if type(il) == "string" and il ~= "" then
+				implicitLines[#implicitLines + 1] = il
+			end
+		end
+	end
 	local lines = {
 		"Rarity: UNIQUE",
 		"Watcher's Eye",
 		"Prismatic Jewel",
 		"Item Level: 86",
 		"Limited to: 1",
-		"Implicits: 0",
-		"5% increased maximum Energy Shield",
-		"5% increased maximum Life",
-		"5% increased maximum Mana",
+		"Implicits: " .. tostring(#implicitLines),
 	}
+	for _, il in ipairs(implicitLines) do
+		lines[#lines + 1] = il
+	end
+	lines[#lines + 1] = "5% increased maximum Energy Shield"
+	lines[#lines + 1] = "5% increased maximum Life"
+	lines[#lines + 1] = "5% increased maximum Mana"
 	for _, ml in ipairs(modLines or {}) do
 		if type(ml) == "string" and ml ~= "" then
 			lines[#lines + 1] = ml
@@ -8776,6 +8842,7 @@ local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDP
 							nodeId = nodeId,
 							name = StripEscapes(item.title or item.name or "Watcher's Eye"),
 							baseName = StripEscapes(item.baseName or "Prismatic Jewel"),
+							implicits = collectImplicitLinesFromItem(item),
 							mods = collectModLinesFromItem(item),
 						}
 					elseif not isClusterJewelItem(item) and not (item.rarity == "UNIQUE" or item.rarity == "RELIC") then
@@ -8942,8 +9009,16 @@ local function runOptimizeWatchersEye(b, params)
 		and b.itemsTab.items[existingSlotObj.selItemId] or nil
 	local currentMayAffectDM = hasBaseExempt and itemMayAffectDefenseExemption(currentSlotItem)
 
+	local preservedImplicits = (target.targetMode == "replace_existing_we"
+		and target.currentWatchersEye
+		and type(target.currentWatchersEye.implicits) == "table"
+		and #target.currentWatchersEye.implicits > 0)
+		and target.currentWatchersEye.implicits
+		or nil
+	local virtualOpts = preservedImplicits and { implicitLines = preservedImplicits } or nil
+
 	local function evalVirtualWe(modLines)
-		local rawText = buildVirtualWatchersEyeRaw(modLines)
+		local rawText = buildVirtualWatchersEyeRaw(modLines, virtualOpts)
 		local okItem, newItem = pcall(function()
 			local it = new("Item"):Item(rawText)
 			if not it or not it.base then error("Failed to parse Watcher's Eye") end
@@ -9028,7 +9103,7 @@ local function runOptimizeWatchersEye(b, params)
 	local seenPairGroups = {}
 	for _, s in ipairs(sortedForPairs) do
 		if #pairCandidates >= doublePoolSize then break end
-		if not seenPairGroups[s.group] and (s.marginalScore > 0.05 or #pairCandidates < 4) then
+		if not seenPairGroups[s.group] and s.marginalScore > 0.05 then
 			seenPairGroups[s.group] = true
 			pairCandidates[#pairCandidates + 1] = s
 		end
@@ -9097,6 +9172,7 @@ local function runOptimizeWatchersEye(b, params)
 		targetSlotName = target.targetSlotName,
 		targetNodeId = target.targetNodeId,
 		currentWatchersEye = target.currentWatchersEye,
+		preservedImplicits = preservedImplicits or {},
 		replacedJewel = target.replacedJewel,
 		constraintSkippedRareCount = target.constraintSkippedRareCount or 0,
 		singleMods = singleTop,

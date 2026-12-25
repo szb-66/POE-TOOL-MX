@@ -647,3 +647,175 @@ test('Phase3-3: Headless PoB 3.30 Regular & Darkness Enthroned Abyssal jewel wei
     runtime.dispose()
   }
 })
+
+// ===========================================================================
+// 4. Item 501 Regression:
+//    - Equipped WE (5% Life / 4% ES / 5% Mana + 8% Determ PDR + 753 Determ Armour + PoI Frostbite)
+//      vs midpoint candidate (7% PDR + 800 Armour): preserves 3 fixed mods, anchors asymptotic EHP,
+//      and excludes 0-marginal dead mods (capped block) from doubleMods.
+//    - Corrupted implicit preservation in replace_existing_we mode.
+//    - Sublime Vision / Bound by Destiny (Prismatic Jewel) MUST NOT be misclassified as Watcher's Eye.
+// ===========================================================================
+test('Phase3-4: Item 501 Watcher\'s Eye fixed mods, corrupted implicit preservation, dead-mod filtering & Prismatic Jewel guard', async (t) => {
+  const pobDir = findInstalledPobDir()
+  if (!pobDir) {
+    t.skip('本地未安装 PathOfBuildingCommunity-Portable，跳过 Headless PoB 实算')
+    return
+  }
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ success: true, state: { directory: pobDir } })
+  })
+
+  // Witch tree without The Agnostic (19732) so Energy Shield is active
+  const witchNodesWithEs = CONNECTED_WITCH_NODES.split(',').filter(id => id !== '19732').join(',')
+
+  try {
+    // --- Case 1: User's exact Watcher's Eye + Aegis Aurora high-block asymptotic EHP build ---
+    const userWeXml = [
+      '<Item id="10">Rarity: UNIQUE',
+      "Watcher's Eye",
+      'Prismatic Jewel',
+      'Item Level: 87',
+      'Limited to: 1',
+      'Implicits: 0',
+      '4% increased maximum Energy Shield',
+      '5% increased maximum Life',
+      '5% increased maximum Mana',
+      '8% additional Physical Damage Reduction while affected by Determination',
+      '+753 to Armour while affected by Determination',
+      'Unaffected by Frostbite while affected by Purity of Ice',
+      '</Item>'
+    ].join('\n')
+
+    const aegisGearXml = [
+      '<Item id="1">Rarity: RARE\nSaintly Guard\nSaintly Chainmail\nQuality: 20\nItem Level: 86\nImplicits: 0\n+2200 to Armour\n+600 to maximum Energy Shield\n+1500 to maximum Life\n+150% to Fire Resistance\n+150% to Cold Resistance\n+150% to Lightning Resistance\n+140% to Chaos Resistance\n+5% to all maximum Elemental Resistances\n+10% additional Physical Damage Reduction\n+75% Chance to Block Attack Damage\n+75% Chance to Block Spell Damage\n180% increased Global Armour\n</Item>',
+      '<Item id="2">Rarity: UNIQUE\nAegis Aurora\nChampion Kite Shield\nQuality: 20\nItem Level: 84\nImplicits: 0\n+6% Chance to Block\n100% increased Armour and Energy Shield\n+10% to all Elemental Resistances\n+5% to maximum Cold Resistance\nReplenishes Energy Shield by 2% of Armour when you Block\n</Item>',
+      userWeXml
+    ].join('')
+    const aegisSlotsXml = '<Slot name="Body Armour" itemId="1"/><Slot name="Weapon 2" itemId="2"/><Slot name="Jewel 6230" itemId="10"/>'
+    const auraSkillsXml = [
+      '<Skill enabled="true" mainActiveSkill="1"><Gem nameSpec="Determination" level="21" quality="20" enabled="true"/></Skill>',
+      '<Skill enabled="true"><Gem nameSpec="Vitality" level="20" quality="0" enabled="true"/></Skill>',
+      '<Skill enabled="true"><Gem nameSpec="Haste" level="20" quality="0" enabled="true"/></Skill>'
+    ].join('')
+
+    const xmlUserCase = buildTestXml({
+      ascendClassName: 'Necromancer',
+      ascendClassId: 3,
+      level: 98,
+      nodes: witchNodesWithEs,
+      socketsXml: '<Socket nodeId="6230" itemId="10"/>',
+      itemsXml: aegisGearXml,
+      slotsXml: aegisSlotsXml,
+      skillsXml: auraSkillsXml,
+      configXml: '<Input name="enemyIsBoss" string="Pinnacle"/>'
+    })
+
+    await runtime.call('loadBuildXml', { xml: xmlUserCase, mainSocketGroup: 1 })
+    const weUser = await runtime.call('optimizeWatchersEye', { objective: 'balanced' })
+    assert.equal(weUser.targetMode, 'replace_existing_we')
+    assert.equal(weUser.targetSlotName, 'Jewel 6230')
+
+    // Verify candidate with Determination PDR + Determination Armour includes all 3 fixed mods & matches Life/ES/Armour
+    const samePair = weUser.doubleMods.find(p =>
+      p.mods.some(m => /additional Physical Damage Reduction while affected by Determination/i.test(m.rolledLine)) &&
+      p.mods.some(m => /\+800 to Armour while affected by Determination/i.test(m.rolledLine))
+    )
+    assert.ok(samePair, '应包含「坚定 7% 物减 + 坚定 +800 护甲」双词缀组合')
+    assert.match(samePair.rawText, /5% increased maximum Energy Shield/)
+    assert.match(samePair.rawText, /5% increased maximum Life/)
+    assert.match(samePair.rawText, /5% increased maximum Mana/)
+    assert.equal(samePair.delta.lifeDiff, 0, '5% 生命固定词缀生效，相对原 5% 生命应无损失')
+    assert.ok(samePair.delta.esDiff > 0, `5% ES 固定词缀生效，相对原 4% ES 应为正增量，实际 ${samePair.delta.esDiff}`)
+    assert.ok(samePair.after.armour > samePair.before.armour, '800 护甲应高于原 753 护甲')
+    assert.equal(samePair.delta.ehpAsymptotic, true, 'Aegis 高格挡回盾近无穷 EHP 构筑应识别为 ehpAsymptotic=true')
+    assert.ok(Math.abs(samePair.delta.effectiveEhpPct) < 5, `同词缀组合锚定后 EHP 应在 ±5% 内，实际 ${samePair.delta.effectiveEhpPct}%`)
+
+    // Zero-marginal capped Attack Block mod MUST NOT be forced into doubleMods
+    const cappedBlockSingle = weUser.singleMods.find(s => /Chance to Block Attack Damage while affected by Determination/i.test(s.rolledLine))
+    if (cappedBlockSingle && cappedBlockSingle.marginalScore <= 0.05) {
+      const hasDeadBlockPair = weUser.doubleMods.some(p =>
+        p.mods.some(m => /Chance to Block Attack Damage while affected by Determination/i.test(m.rolledLine))
+      )
+      assert.equal(hasDeadBlockPair, false, '零边际收益（格挡已满上限）词缀不得被硬凑入双词缀组合')
+    }
+
+    // Verify enriched fixedModsZh avoids Golem mistranslation
+    const enrichedUser = await enrichWatchersEyeReport(weUser, {
+      server: { id: 'international', language: 'en', origin: 'https://www.pathofexile.com' },
+      league: 'Mirage',
+      preferences: { objective: 'balanced' }
+    })
+    assert.deepEqual(
+      enrichedUser.currentWatchersEye.fixedModsZh,
+      ['能量护盾上限提高 4%', '生命上限提高 5%', '魔力上限提高 5%'],
+      '三相固定词缀中文展示应准确，不得出现「魔像」误译'
+    )
+
+    // --- Case 2: Corrupted implicit preservation when replacing existing Watcher's Eye ---
+    const corruptedWeXml = [
+      '<Item id="10">Rarity: UNIQUE',
+      "Watcher's Eye",
+      'Prismatic Jewel',
+      'Item Level: 87',
+      'Limited to: 1',
+      'Implicits: 1',
+      'Corrupted Blood cannot be inflicted on you',
+      '5% increased maximum Energy Shield',
+      '5% increased maximum Life',
+      '5% increased maximum Mana',
+      '+600 to Armour while affected by Determination',
+      'Corrupted',
+      '</Item>'
+    ].join('\n')
+    const gearCorrupted = createCoreSpellGearXml({
+      extraItemsXml: corruptedWeXml,
+      extraSlotsXml: '<Slot name="Jewel 6230" itemId="10"/>'
+    })
+    const xmlCorrupted = buildTestXml({
+      nodes: CONNECTED_WITCH_NODES,
+      socketsXml: '<Socket nodeId="6230" itemId="10"/>',
+      itemsXml: gearCorrupted.itemsXml,
+      slotsXml: gearCorrupted.slotsXml,
+      skillsXml: createSpellSkillsXml()
+    })
+    await runtime.call('loadBuildXml', { xml: xmlCorrupted, mainSocketGroup: 1 })
+    const weCorrupted = await runtime.call('optimizeWatchersEye', { objective: 'balanced' })
+    assert.equal(weCorrupted.targetMode, 'replace_existing_we')
+    assert.deepEqual(weCorrupted.preservedImplicits, ['Corrupted Blood cannot be inflicted on you'])
+    assert.match(weCorrupted.doubleMods[0].rawText, /Implicits: 1\nCorrupted Blood cannot be inflicted on you\n/)
+    assert.equal(weCorrupted.doubleMods[0].after.corruptedBloodImmune, true, '本地词缀对照沿用腐化之血基底后不应误丢免疫')
+
+    // --- Case 3: Sublime Vision (Prismatic Jewel) MUST NOT be misclassified as Watcher's Eye ---
+    const sublimeVisionXml = [
+      '<Item id="15">Rarity: UNIQUE',
+      'Sublime Vision',
+      'Prismatic Jewel',
+      'Item Level: 86',
+      'Limited to: 1',
+      'Implicits: 0',
+      'Aura Skills other than Determination are Disabled',
+      '+25% to Chaos Resistance while affected by Determination',
+      '</Item>'
+    ].join('\n')
+    const gearSublime = createCoreSpellGearXml({
+      extraItemsXml: sublimeVisionXml,
+      extraSlotsXml: '<Slot name="Jewel 6230" itemId="15"/>'
+    })
+    const xmlSublime = buildTestXml({
+      nodes: CONNECTED_WITCH_TWO_SOCKETS,
+      socketsXml: '<Socket nodeId="6230" itemId="15"/>',
+      itemsXml: gearSublime.itemsXml,
+      slotsXml: gearSublime.slotsXml,
+      skillsXml: createSpellSkillsXml()
+    })
+    await runtime.call('loadBuildXml', { xml: xmlSublime, mainSocketGroup: 1 })
+    const weSublime = await runtime.call('optimizeWatchersEye', { objective: 'balanced' })
+    assert.equal(weSublime.targetMode, 'empty_socket', '佩戴崇高愿景（Prismatic Jewel）但未佩戴守望之眼时，绝不可误判为替换守望之眼')
+    assert.equal(weSublime.targetSlotName, 'Jewel 7960', '应选用空置普通珠宝孔 7960，保护崇高愿景所在槽位 6230')
+    assert.equal(weSublime.currentWatchersEye ?? null, null)
+  } finally {
+    runtime.dispose()
+  }
+})

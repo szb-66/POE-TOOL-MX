@@ -1,6 +1,6 @@
 import { ADVISOR_ERROR_CODES, TRADE_SORT_MODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel, toLuaMercenaryConfig } from '../../../shared/pobAdvisor.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
-import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
+import { annotateAsymptoticEhpDelta, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, extractDcRateValue } from './costEstimator.js'
 import { generateCraftedVariants } from './craftSimulator.js'
 import { attachReadOnlySwapHealthImpact } from './healthModel.js'
@@ -1911,10 +1911,11 @@ export class TradeAdvisor {
           continue
         }
         const { entry, translated } = ctx
+        const annotatedDelta = annotateAsymptoticEhpDelta(outcome.delta, outcome.before, outcome.after)
         const check = evaluateConstraints({
           before: outcome.before,
           after: outcome.after,
-          delta: outcome.delta,
+          delta: annotatedDelta,
           isTradeUpgrade: true,
           allowUniqueReplacement: true,
           options: {
@@ -1967,7 +1968,7 @@ export class TradeAdvisor {
           ilvl: Number(entry?.item?.ilvl) || null,
           mods: buildDisplayMods(entry, translated),
           completeTranslation: translated.complete,
-          delta: outcome.delta,
+          delta: annotatedDelta,
           score: check.score,
           effectiveScore: check.effectiveScore ?? check.score,
           mechanicPenalty: check.mechanicPenalty || 0,
@@ -1985,7 +1986,7 @@ export class TradeAdvisor {
         }, priceDivine, {
           craftCostDivine: 0,
           totalCostDivine: totalCost.totalCostDivine
-        }), session.snapshot, outcome.before, outcome.after, outcome.delta, {
+        }), session.snapshot, outcome.before, outcome.after, annotatedDelta, {
           scenario: session.preferences?.scenario || 'pinnacle',
           mercenaryConfig: session.mercenaryConfig || null
         })

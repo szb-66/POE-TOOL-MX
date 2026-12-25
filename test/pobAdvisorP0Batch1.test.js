@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  annotateAsymptoticEhpDelta,
   computeEffectiveEhpPct,
   evaluateConstraints,
   scoreDelta
@@ -463,6 +464,11 @@ test('computeEffectiveEhpPct: monotonic without 30%/8% cliff inversion, handles 
       { label: 'single_phys', lua: '{ ehpPct = 25, physMaxHitPct = 4 }', js: { ehpPct: 25, physMaxHitPct: 4 } },
       { label: 'single_ele', lua: '{ ehpPct = 25, eleMaxHitPct = 4 }', js: { ehpPct: 25, eleMaxHitPct: 4 } },
       { label: 'aegis_538', lua: '{ ehpPct = 538.16, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: 538.16, physMaxHitPct: 0, eleMaxHitPct: 0 } },
+      { label: 'asym_neg_we_cand1', lua: '{ ehpPct = -22.91, physMaxHitPct = -1.03, eleMaxHitPct = 0.29, ehpAsymptotic = true }', js: { ehpPct: -22.91, physMaxHitPct: -1.03, eleMaxHitPct: 0.29, ehpAsymptotic: true } },
+      { label: 'asym_neg_we_cand2', lua: '{ ehpPct = -60.09, physMaxHitPct = -7.27, eleMaxHitPct = -3.51, suppressionDiff = 7, ehpAsymptotic = true }', js: { ehpPct: -60.09, physMaxHitPct: -7.27, eleMaxHitPct: -3.51, suppressionDiff: 7, ehpAsymptotic: true } },
+      { label: 'asym_neg_block_loss', lua: '{ ehpPct = -45, physMaxHitPct = 0, eleMaxHitPct = 0, attackBlockDiff = -15, spellBlockDiff = -10, ehpAsymptotic = true }', js: { ehpPct: -45, physMaxHitPct: 0, eleMaxHitPct: 0, attackBlockDiff: -15, spellBlockDiff: -10, ehpAsymptotic: true } },
+      { label: 'asym_pos_we_maxroll', lua: '{ ehpPct = 65.27, physMaxHitPct = 2.31, eleMaxHitPct = 1.62, ehpAsymptotic = true }', js: { ehpPct: 65.27, physMaxHitPct: 2.31, eleMaxHitPct: 1.62, ehpAsymptotic: true } },
+      { label: 'asym_zero', lua: '{ ehpPct = 0, physMaxHitPct = 0, eleMaxHitPct = 0, ehpAsymptotic = true }', js: { ehpPct: 0, physMaxHitPct: 0, eleMaxHitPct: 0, ehpAsymptotic: true } },
       { label: 'non_finite_ehp', lua: '{ ehpPct = math.huge, physMaxHitPct = 0 }', js: { ehpPct: Number.POSITIVE_INFINITY, physMaxHitPct: 0 } },
       { label: 'nan_maxhit', lua: '{ ehpPct = 25, physMaxHitPct = 0/0, eleMaxHitPct = math.huge }', js: { ehpPct: 25, physMaxHitPct: Number.NaN, eleMaxHitPct: Number.POSITIVE_INFINITY } }
     ]
@@ -498,6 +504,82 @@ test('computeEffectiveEhpPct: monotonic without 30%/8% cliff inversion, handles 
       fs.rmSync(tmpLua, { force: true })
     }
   }
+})
+
+test('Item 501: asymptotic EHP anchoring prevents false -22.9% EHP_REGRESSION on high-block builds while keeping real regressions blocked', () => {
+  const highBlockBefore = {
+    life: 4778,
+    energyShield: 921,
+    ehp: 6842840,
+    physMaxHit: 18887,
+    fireMaxHit: 54313,
+    coldMaxHit: 51952,
+    lightningMaxHit: 54313,
+    attackBlockChance: 78,
+    spellBlockChance: 80,
+    spellSuppressionChance: 27
+  }
+  const cand1After = {
+    ...highBlockBefore,
+    energyShield: 926,
+    ehp: 5275100,
+    physMaxHit: 18692,
+    fireMaxHit: 54471,
+    coldMaxHit: 52103,
+    lightningMaxHit: 54471
+  }
+  const cand1Delta = annotateAsymptoticEhpDelta({
+    dpsPct: 0,
+    ehpPct: -22.91,
+    physMaxHitPct: -1.03,
+    eleMaxHitPct: 0.29,
+    suppressionDiff: 0
+  }, highBlockBefore, cand1After)
+
+  assert.equal(cand1Delta.ehpAsymptotic, true, 'EHP/MaxHit >= 15 应标记为近无穷 EHP 奇点构筑')
+  assert.ok(cand1Delta.ehpInflationRatio > 100, `膨胀比应 > 100，实际 ${cand1Delta.ehpInflationRatio}`)
+  assert.ok(cand1Delta.effectiveEhpPct > -5 && cand1Delta.effectiveEhpPct < 0, `1% 物减中位差应被锚定在 (-5%, 0%) 区间，实际 ${cand1Delta.effectiveEhpPct}%`)
+
+  const cand1Check = evaluateConstraints({
+    before: highBlockBefore,
+    after: cand1After,
+    delta: cand1Delta,
+    isTradeUpgrade: true,
+    allowUniqueReplacement: true,
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(
+    cand1Check.violations.some(v => v.code === 'EHP_REGRESSION'),
+    false,
+    '近无穷 EHP 奇点下物理一击仅降 1% 的同词缀三相不应触发 EHP_REGRESSION 误拦'
+  )
+
+  const severeDowngradeCheck = evaluateConstraints({
+    before: highBlockBefore,
+    after: { ...highBlockBefore, ehp: 2730697, physMaxHit: 17513 },
+    delta: { dpsPct: 0, ehpPct: -60.09, physMaxHitPct: -7.27, eleMaxHitPct: -3.51, suppressionDiff: 7 },
+    isTradeUpgrade: true,
+    allowUniqueReplacement: true,
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(
+    severeDowngradeCheck.violations.some(v => v.code === 'EHP_REGRESSION'),
+    true,
+    '物理一击实降 -7.27% 的组合仍必须触发 EHP_REGRESSION 拦截'
+  )
+
+  const normalBuildCheck = evaluateConstraints({
+    before: { life: 4500, energyShield: 500, ehp: 60000, physMaxHit: 15000, fireMaxHit: 35000, coldMaxHit: 35000, lightningMaxHit: 35000 },
+    after: { life: 4500, energyShield: 500, ehp: 52800, physMaxHit: 15000, fireMaxHit: 35000, coldMaxHit: 35000, lightningMaxHit: 35000 },
+    delta: { dpsPct: 2, ehpPct: -12, physMaxHitPct: 0, eleMaxHitPct: 0 },
+    isTradeUpgrade: true,
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(
+    normalBuildCheck.violations.some(v => v.code === 'EHP_REGRESSION'),
+    true,
+    '非奇点常规构筑真实掉 12% EHP 必须继续拦截'
+  )
 })
 
 // ===========================================================================
