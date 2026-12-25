@@ -12,6 +12,7 @@
     </div>
     <button
       type="button"
+      class="poe-overlay-btn poe-overlay-btn--bag"
       :class="{
         'is-stashing': state.stashing,
         'is-ready': !state.disabled && !state.stashing && !starting,
@@ -157,45 +158,28 @@ onUnmounted(() => disposeState?.())
   width: 3px;
   height: 3px;
   border-radius: 50%;
-  background: var(--brand-color);
+  background: #e2b872;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .95), 0 0 0 1px rgba(0, 0, 0, .65);
 }
-button {
+button.poe-overlay-btn--bag {
+  --poe-btn-font-size: var(--overlay-font-size, 12px);
+  --poe-btn-height: 52px;
+  --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
+  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.55em);
   -webkit-app-region: no-drag;
-  box-sizing: border-box;
   display: flex;
   width: 100%;
   height: 100%;
-  align-items: center;
-  justify-content: center;
+  min-height: calc(var(--overlay-font-size, 12px) * 2.5);
   gap: var(--overlay-space-2);
-  padding: var(--overlay-space-1) var(--overlay-space-2);
-  border: 1px solid var(--overlay-border);
-  border-radius: var(--overlay-radius-md);
-  color: var(--brand-on-color);
-  background: var(--brand-color);
-  box-shadow: var(--overlay-shadow), inset 0 1px rgba(255, 255, 255, .14);
-  font: 700 var(--overlay-font-size)/1.2 var(--font-ui);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
-}
-button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--brand-color) 84%, white);
-  background: color-mix(in srgb, var(--brand-color) 84%, white);
-}
-button:active:not(:disabled) { transform: translateY(1px); }
-button:disabled {
-  border-color: var(--border-base);
-  color: var(--text-secondary);
-  background: var(--overlay-surface);
-  cursor: not-allowed;
+  font: 600 var(--overlay-font-size)/1.2 var(--font-ui);
 }
 button.is-stashing,
 button.is-stashing:disabled {
-  border-color: var(--brand-color);
-  color: var(--text-primary);
-  background: var(--overlay-surface-raised);
-  box-shadow: var(--overlay-shadow), 0 0 0 1px color-mix(in srgb, var(--brand-color) 28%, transparent);
+  border-image-source: url('../../assets/images/overlay-buttons/poe-btn-wide-hover.png');
+  color: #fff1cc;
+  filter: drop-shadow(0 0 4px rgba(236, 174, 78, 0.45));
+  cursor: default;
   animation: bag-stashing-breathe 1.8s ease-in-out infinite;
 }
 .status-icon {
@@ -245,7 +229,7 @@ button.is-stashing:disabled {
   50% { opacity: .4; transform: scale(.8); }
 }
 @keyframes bag-stashing-breathe {
-  0%, 100% { border-color: var(--brand-color); }
-  50% { border-color: color-mix(in srgb, var(--brand-color) 42%, var(--border-base)); }
+  0%, 100% { filter: drop-shadow(0 0 5px rgba(236, 174, 78, 0.55)); }
+  50% { filter: drop-shadow(0 0 2px rgba(236, 174, 78, 0.2)); }
 }
 </style>

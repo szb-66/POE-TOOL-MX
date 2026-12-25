@@ -1,0 +1,242 @@
+/* 游戏内浮窗原生风格按钮（PoE 系统菜单长按钮三段式九宫格 + 琥珀金方形图标按钮） */
+
+.poe-overlay-btn-base() {
+  --poe-btn-font-size: var(--overlay-font-size, 12px);
+  --poe-btn-height: calc(var(--poe-btn-font-size) * 2.5);
+  --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
+  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.7em);
+
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4em;
+  min-height: var(--poe-btn-height);
+  height: var(--poe-btn-height);
+  padding: 0 var(--poe-btn-padding-x);
+  margin: 0;
+  border-style: solid;
+  border-width: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  border-image-source: url('../assets/images/overlay-buttons/poe-btn-wide-normal.png');
+  border-image-slice: 0 28 0 28 fill;
+  border-image-width: 0 var(--poe-btn-cap-width);
+  border-image-outset: 0;
+  border-image-repeat: stretch;
+  color: #eac288;
+  font-family: var(--font-ui, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif);
+  font-size: var(--poe-btn-font-size);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.94), 0 0 1px rgba(0, 0, 0, 0.96);
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  opacity: 1;
+  filter: none;
+  -webkit-font-smoothing: antialiased;
+  transition: color 0.12s ease, filter 0.12s ease, text-shadow 0.12s ease;
+}
+
+.poe-overlay-btn {
+  .poe-overlay-btn-base();
+
+  &:hover:not(:disabled):not(.is-disabled) {
+    background: transparent;
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    border-image-source: url('../assets/images/overlay-buttons/poe-btn-wide-hover.png');
+    color: #fff1cc;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92), 0 0 8px rgba(255, 198, 108, 0.36);
+  }
+
+  &:active:not(:disabled):not(.is-disabled) {
+    background: transparent;
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    transform: none;
+    padding-top: 1px;
+    border-image-source: url('../assets/images/overlay-buttons/poe-btn-wide-pressed.png');
+    color: #d2a162;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.95);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #e6b873;
+    outline-offset: 1px;
+  }
+
+  &:disabled,
+  &.is-disabled {
+    background: transparent;
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    border-image-source: url('../assets/images/overlay-buttons/poe-btn-wide-normal.png');
+    color: #9f9587;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
+    filter: saturate(0.2) brightness(0.62) contrast(0.92);
+    opacity: 1;
+    transform: none;
+    cursor: not-allowed;
+  }
+
+  &.is-active,
+  &.active {
+    border-image-source: url('../assets/images/overlay-buttons/poe-btn-wide-hover.png');
+    color: #fff1cc;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92), 0 0 8px rgba(255, 198, 108, 0.36);
+
+    &:active:not(:disabled):not(.is-disabled) {
+      border-image-source: url('../assets/images/overlay-buttons/poe-btn-wide-pressed.png');
+      color: #d2a162;
+    }
+  }
+
+  &.poe-overlay-btn--danger,
+  &.danger {
+    color: #ffd6c4;
+    filter: hue-rotate(-14deg) saturate(1.36) brightness(0.96);
+
+    &:hover:not(:disabled):not(.is-disabled) {
+      color: #ffe8de;
+      filter: hue-rotate(-14deg) saturate(1.42) brightness(1.04);
+    }
+
+    &:active:not(:disabled):not(.is-disabled) {
+      color: #e2ad98;
+      filter: hue-rotate(-14deg) saturate(1.26) brightness(0.92);
+    }
+
+    &:disabled,
+    &.is-disabled {
+      color: #9f9587;
+      filter: saturate(0.2) brightness(0.62) contrast(0.92);
+    }
+  }
+
+  &.poe-overlay-btn--compact {
+    --poe-btn-font-size: var(--overlay-font-size-small, 11px);
+    --poe-btn-height: calc(var(--poe-btn-font-size) * 2.25);
+    --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
+    --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.52em);
+  }
+
+  &.poe-overlay-btn--subtle {
+    color: #d6b68a;
+    filter: brightness(0.92) saturate(0.9);
+
+    &.is-active,
+    &.active {
+      color: #fff1cc;
+      filter: none;
+    }
+
+    &:hover:not(:disabled):not(.is-disabled) {
+      color: #fff1cc;
+      filter: none;
+    }
+
+    &:active:not(:disabled):not(.is-disabled) {
+      color: #cfa062;
+      filter: none;
+    }
+
+    &:disabled,
+    &.is-disabled {
+      color: #9f9587;
+      filter: saturate(0.2) brightness(0.62) contrast(0.92);
+    }
+  }
+}
+
+/* 方形纯图标按钮（常态素材 + CSS 滤镜派生悬浮/点击/禁用态） */
+.poe-overlay-icon-btn {
+  --poe-icon-btn-size: calc(var(--overlay-font-size, 12px) * 2.35);
+
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: var(--poe-icon-btn-size);
+  height: var(--poe-icon-btn-size);
+  min-width: var(--poe-icon-btn-size);
+  min-height: var(--poe-icon-btn-size);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  background-image: url('../assets/images/overlay-buttons/poe-btn-icon-normal.png');
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  box-shadow: none;
+  color: #17120c;
+  font-family: var(--font-ui, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif);
+  font-size: calc(var(--poe-icon-btn-size) * 0.56);
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+  cursor: pointer;
+  opacity: 1;
+  filter: none;
+  transition: filter 0.12s ease, transform 0.08s ease;
+
+  > svg,
+  > .el-icon,
+  > .poe-icon-glyph {
+    color: #17120c;
+    filter: drop-shadow(0 0 2px rgba(255, 206, 112, 0.78)) drop-shadow(0 1px 0 rgba(255, 232, 168, 0.45));
+  }
+
+  &:hover:not(:disabled):not(.is-disabled) {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    color: #120d08;
+    filter: brightness(1.22) saturate(1.16) contrast(1.04);
+  }
+
+  &:active:not(:disabled):not(.is-disabled) {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    color: #120d08;
+    filter: brightness(0.76) contrast(1.08);
+    transform: translateY(1px);
+  }
+
+  &.is-active,
+  &.active {
+    background-color: transparent;
+    border-color: transparent;
+    color: #120d08;
+    filter: brightness(1.18) saturate(1.2) drop-shadow(0 0 4px rgba(240, 178, 72, 0.5));
+  }
+
+  &:focus-visible {
+    outline: 2px solid #e6b873;
+    outline-offset: 1px;
+  }
+
+  &:disabled,
+  &.is-disabled {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    color: #3a342c;
+    filter: saturate(0.2) brightness(0.6) contrast(0.92);
+    opacity: 1;
+    transform: none;
+    cursor: not-allowed;
+  }
+}

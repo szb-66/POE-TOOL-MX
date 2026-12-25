@@ -1,13 +1,13 @@
 <template>
   <div class="bag-overlay">
     <div class="drag-handle" title="拖动圣所采集按钮" @pointerdown="drag.pointerDown" @pointermove="drag.pointerMove" @pointerup="drag.pointerUp" @pointercancel="drag.pointerUp"><span></span><span></span><span></span></div>
-    <button :disabled="state.disabled || starting" :aria-label="buttonLabel" @pointerdown.stop.prevent="start" @click="keyboardStart"><span v-if="state.running || starting" class="busy-spinner" aria-hidden="true"></span><span role="status" aria-live="polite">{{ buttonLabel }}</span></button>
+    <button class="poe-overlay-btn poe-overlay-btn--sanctum" :disabled="state.disabled || starting" :aria-label="buttonLabel" @pointerdown.stop.prevent="start" @click="keyboardStart"><span v-if="state.running || starting" class="busy-spinner" aria-hidden="true"></span><span role="status" aria-live="polite">{{ buttonLabel }}</span></button>
   </div>
 </template>
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
-const api = window.electronAPI
+const api = globalThis.window?.electronAPI
 const state = ref({ disabled: true, label: '开始采集', reason: '' })
 const starting = ref(false), error = ref('')
 const buttonLabel = computed(() => state.value.disabled ? state.value.label : starting.value ? '正在启动' : error.value ? '分析失败·重试' : state.value.label)
@@ -43,9 +43,9 @@ onUnmounted(() => { unsubscribe?.(); drag.dispose() })
 .bag-overlay {
   position: relative;
   display: grid;
-  grid-template-columns: 22px 1fr;
+  grid-template-columns: 24px 1fr;
   grid-template-rows: 1fr;
-  gap: 0;
+  gap: 4px;
   box-sizing: border-box;
   width: 100%;
   height: 100%;
@@ -62,45 +62,26 @@ onUnmounted(() => { unsubscribe?.(); drag.dispose() })
   justify-content: center;
   cursor: grab;
   touch-action: none;
-  background: var(--brand-color);
-  border-radius: var(--overlay-radius-md) 0 0 var(--overlay-radius-md);
 }
 .drag-handle:active { cursor: grabbing; }
 .drag-handle span {
   width: 3px;
   height: 3px;
   border-radius: 50%;
-  background: var(--brand-on-color);
+  background: #e2b872;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .95), 0 0 0 1px rgba(0, 0, 0, .65);
 }
-button {
+button.poe-overlay-btn--sanctum {
+  --poe-btn-font-size: calc(var(--overlay-font-size, 12px) * 1.15);
+  --poe-btn-height: 48px;
+  --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
+  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.6em);
   -webkit-app-region: no-drag;
-  box-sizing: border-box;
   display: flex;
   width: 100%;
   height: 100%;
-  align-items: center;
-  justify-content: center;
+  min-height: calc(var(--overlay-font-size, 12px) * 2.5);
   gap: var(--overlay-space-2);
-  padding: var(--overlay-space-2) var(--overlay-space-3);
-  border: 1px solid var(--overlay-border);
-  border-radius: 0 var(--overlay-radius-md) var(--overlay-radius-md) 0;
-  color: var(--brand-on-color);
-  background: var(--brand-color);
-  box-shadow: var(--overlay-shadow), inset 0 1px rgba(255, 255, 255, .14);
-  font: 700 14px/1 var(--font-ui);
-  white-space: nowrap;
-  cursor: pointer;
-}
-button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--brand-color) 84%, white);
-  background: color-mix(in srgb, var(--brand-color) 84%, white);
-}
-button:active:not(:disabled) { transform: translateY(1px); }
-button:disabled {
-  border-color: var(--border-base);
-  color: var(--text-secondary);
-  background: var(--surface-2);
-  cursor: not-allowed;
 }
 .busy-spinner { width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: sanctum-spin .8s linear infinite; }
 @keyframes sanctum-spin { to { transform: rotate(360deg); } }
