@@ -205,6 +205,19 @@ html.business-overlay-theme,
   --overlay-kbd-border: rgba(197, 164, 109, .45);
 }
 
+// 局部覆写 --overlay-font-scale（如查价预览弹窗内切换字号）时按当前倍率重新求值派生令牌，
+// 避免仅继承祖先 .business-overlay-theme 已固化的计算值。
+.overlay-font-scale-scope {
+  --overlay-font-size-2xs: calc(10px * var(--overlay-font-scale, 1));
+  --overlay-font-size-xs: calc(11px * var(--overlay-font-scale, 1));
+  --overlay-font-size: calc(12px * var(--overlay-font-scale, 1));
+  --overlay-font-size-small: var(--overlay-font-size-xs);
+  --overlay-font-size-md: calc(13.5px * var(--overlay-font-scale, 1));
+  --overlay-font-size-lg: calc(15px * var(--overlay-font-scale, 1));
+  --overlay-control-height: calc(26px + (var(--overlay-font-scale, 1) - 1) * 10px);
+  --overlay-control-height-large: calc(30px + (var(--overlay-font-scale, 1) - 1) * 10px);
+}
+
 
 html.app-light-theme {
   --app-bg: #F5F4F1;

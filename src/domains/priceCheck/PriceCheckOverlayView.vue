@@ -1,5 +1,5 @@
 <template>
-  <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" :style="previewFontScaleStyle" @pointerdown="handleGlobalPointerDown">
+  <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'overlay-font-scale-scope': Boolean(previewFontScaleStyle), 'game-text-english': state?.model?.presentation?.language === 'en' }" :style="previewFontScaleStyle" @pointerdown="handleGlobalPointerDown">
     <header class="topbar">
       <button
         type="button"

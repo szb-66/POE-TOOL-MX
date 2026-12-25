@@ -385,7 +385,24 @@ test('架构红线审计：禁止 setZoomFactor、T3 像素叠层零缩放、令
   assert.match(priceCheckView, /浮窗字号/)
   assert.match(priceCheckView, /handlePriceCheckFontScaleChange/)
   assert.match(priceCheckView, /enabled:\s*!props\.previewMode/)
+  assert.match(priceCheckView, /'overlay-font-scale-scope':\s*Boolean\(previewFontScaleStyle\)/)
   assert.doesNotMatch(priceCheckView, /\.filter-row\s*\{[^}]*\bheight:\s*32px/)
+
+  const scopeBlock = variables.match(/\.overlay-font-scale-scope\s*\{[\s\S]*?\}/)?.[0] || ''
+  assert.ok(scopeBlock, 'variables.less 必须提供 .overlay-font-scale-scope 以在局部字号覆写时重算派生令牌')
+  assert.doesNotMatch(scopeBlock, /--overlay-font-scale:/, '.overlay-font-scale-scope 不得重置 --overlay-font-scale')
+  for (const token of [
+    '--overlay-font-size-2xs',
+    '--overlay-font-size-xs',
+    '--overlay-font-size',
+    '--overlay-font-size-small',
+    '--overlay-font-size-md',
+    '--overlay-font-size-lg',
+    '--overlay-control-height',
+    '--overlay-control-height-large'
+  ]) {
+    assert.match(scopeBlock, new RegExp(`${token}:`), `.overlay-font-scale-scope 缺少派生令牌 ${token}`)
+  }
 
   const windowIpc = readSource('../electron/modules/ipc/window.js')
   assert.match(windowIpc, /const \{ config, changed \} = overlayFontScaleState\.update\(payload\)/)

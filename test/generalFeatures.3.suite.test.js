@@ -1248,7 +1248,14 @@ test('编译后的双主题令牌完整，预览独立保留深色', () => {
     assert.equal(preview[key], dark[key], `预览深色令牌 ${key}`)
   }
   assert.notEqual(light['app-bg'], dark['app-bg'])
-  assert.equal(preview['overlay-control-height'], '26px')
+  assert.equal(preview['overlay-font-scale'], '1')
+  assert.equal(preview['overlay-font-size'], 'calc(12px * var(--overlay-font-scale))')
+  assert.equal(preview['overlay-control-height'], 'calc(26px + (var(--overlay-font-scale) - 1) * 10px)')
+  assert.equal(preview['overlay-control-height-large'], 'calc(30px + (var(--overlay-font-scale) - 1) * 10px)')
+  const fontScaleScope = tokens('.overlay-font-scale-scope')
+  assert.equal(fontScaleScope['overlay-font-scale'], undefined, '局部字号作用域不得重置 --overlay-font-scale')
+  assert.equal(fontScaleScope['overlay-font-size'], 'calc(12px * var(--overlay-font-scale, 1))')
+  assert.equal(fontScaleScope['overlay-control-height'], 'calc(26px + (var(--overlay-font-scale, 1) - 1) * 10px)')
 })
 function luminance(hex) {
   const [r,g,b]=hex.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)

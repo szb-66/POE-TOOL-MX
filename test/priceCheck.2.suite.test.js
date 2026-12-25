@@ -18,6 +18,7 @@ import { createPriceCheckPreview as _m1_createPriceCheckPreview } from '../src/d
 import { clearSelectionForStats as _m1_clearSelectionForStats, formatPropertyTooltip as _m1_formatPropertyTooltip, formatStatTooltip as _m1_formatStatTooltip, priceCheckHabitUi as _m1_priceCheckHabitUi, restoreAutoSelectionForStats as _m1_restoreAutoSelectionForStats } from '../src/domains/priceCheck/priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController as _m1_createDistributionLoadController, shouldShowManualDistributionLoad as _m1_shouldShowManualDistributionLoad } from '../src/domains/priceCheck/priceCheckDistributionUi.js'
 import { PRICE_CHECK_RARITY_OPTIONS as _m1_PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS as _m1_PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES as _m1_PRICE_CHECK_STAT_TYPES } from '../shared/priceCheckMetadata.js'
+import { OVERLAY_FONT_SCALE_PRESETS as _m1_OVERLAY_FONT_SCALE_PRESETS, normalizeOverlayFontScaleConfig as _m1_normalizeOverlayFontScaleConfig, resolveOverlayFontScaleFactor as _m1_resolveOverlayFontScaleFactor, resolveOverlayFontScalePercent as _m1_resolveOverlayFontScalePercent } from '../shared/overlayFontScale.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
 import { readFile as _m2_readFile } from 'node:fs/promises'
@@ -643,6 +644,10 @@ await (async () => {
   const PRICE_CHECK_RARITY_OPTIONS = _m1_PRICE_CHECK_RARITY_OPTIONS
   const PRICE_CHECK_STATE_FILTERS = _m1_PRICE_CHECK_STATE_FILTERS
   const PRICE_CHECK_STAT_TYPES = _m1_PRICE_CHECK_STAT_TYPES
+  const OVERLAY_FONT_SCALE_PRESETS = _m1_OVERLAY_FONT_SCALE_PRESETS
+  const normalizeOverlayFontScaleConfig = _m1_normalizeOverlayFontScaleConfig
+  const resolveOverlayFontScaleFactor = _m1_resolveOverlayFontScaleFactor
+  const resolveOverlayFontScalePercent = _m1_resolveOverlayFontScalePercent
 async function mountOverlay(openOfficial, initialSnapshot = null) {
   const source = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(source)
@@ -651,18 +656,40 @@ async function mountOverlay(openOfficial, initialSnapshot = null) {
     .replace(/^import .*$/gm, '')
   let update
   const snapshot = { status: 'ready', league: 'S30', model: createPriceCheckPreview().state.model, result: { queryId: 'q-1', total: 1, listings: [{ id: 'abc', amount: 1, currency: 'chaos' }] } }
-  const api = { priceCheck: {
-    openOfficial, loadDistribution: async () => ({ success: true }), rendered: () => {},
-    onOverlayState: callback => { update = callback; return () => {} },
-    onSettingsChanged: () => () => {}, getOverlayState: async () => ({ success: true, data: initialSnapshot || snapshot })
-  } }
+  const api = {
+    priceCheck: {
+      openOfficial, loadDistribution: async () => ({ success: true }), rendered: () => {},
+      onOverlayState: callback => { update = callback; return () => {} },
+      onSettingsChanged: () => () => {}, getOverlayState: async () => ({ success: true, data: initialSnapshot || snapshot })
+    },
+    overlayFontScale: {
+      get: async () => null,
+      update: async (payload) => ({ success: true, config: payload }),
+      onChanged: () => () => {}
+    }
+  }
+  const useOverlayFontScale = (target) => {
+    const config = Vue.ref(normalizeOverlayFontScaleConfig())
+    return {
+      config,
+      scalePercent: Vue.computed(() => resolveOverlayFontScalePercent(config.value, target)),
+      scaleFactor: Vue.computed(() => resolveOverlayFontScaleFactor(config.value, target)),
+      applyConfig: (next) => {
+        if (!next || typeof next !== 'object') return false
+        config.value = normalizeOverlayFontScaleConfig(next)
+        return true
+      }
+    }
+  }
   const component = new Function(
-    'Vue', 'useSettingsStore', 'electronApi', 'ArrowDown', 'PRICE_CHECK_RARITY_OPTIONS', 'PRICE_CHECK_STATE_FILTERS', 'PRICE_CHECK_STAT_TYPES',
+    'Vue', 'useSettingsStore', 'useOverlayFontScale', 'OVERLAY_FONT_SCALE_PRESETS', 'resolveOverlayFontScaleFactor',
+    'electronApi', 'ArrowDown', 'PRICE_CHECK_RARITY_OPTIONS', 'PRICE_CHECK_STATE_FILTERS', 'PRICE_CHECK_STAT_TYPES',
     'clearSelectionForStats', 'formatPropertyTooltip', 'formatStatTooltip', 'priceCheckHabitUi', 'restoreAutoSelectionForStats',
     'createDistributionLoadController', 'shouldShowManualDistributionLoad',
     `${compiled}; return component`
   )(
-    Vue, () => ({ globalShortcuts: {} }), api, { render: () => null }, PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES,
+    Vue, () => ({ globalShortcuts: {} }), useOverlayFontScale, OVERLAY_FONT_SCALE_PRESETS, resolveOverlayFontScaleFactor,
+    api, { render: () => null }, PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES,
     clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats,
     createDistributionLoadController, shouldShowManualDistributionLoad
   )
