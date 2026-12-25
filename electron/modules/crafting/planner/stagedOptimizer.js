@@ -413,15 +413,51 @@ function buildFinishStage(finishPartition, base, priceMap) {
 }
 
 /**
+ * 按精确 `(fromElement -> toElement)` 配对占比（若可用）或源元素占比归集花园元素抗性转换的期望成本与耗材明细。
+ * 解决多目标池内含 2 种元素抗性且命能价格不同、低价目标被占用时按最便宜目标低估成本的问题。
+ */
+function computeResSwapExpectedCost(activeSwap, swapSharesByElement, swapSharesByPair = null) {
+  let swapChaos = 0
+  const swapCosts = []
+  if (!activeSwap) return { swapChaos: 0, swapCosts: [], usedSwap: false }
+  if (swapSharesByPair && swapSharesByPair.size > 0) {
+    for (const [pairKey, share] of swapSharesByPair.entries()) {
+      if (!(share > 0)) continue
+      const [fromEl, toEl] = String(pairKey).split('->')
+      const sib = (activeSwap.siblings || []).find((s) => s.element === fromEl)
+      if (!sib) continue
+      const targetEntry = Array.isArray(sib.targets)
+        ? (sib.targets.find((t) => t.targetElement === toEl) || sib.targets[0])
+        : null
+      const costChaos = Number(targetEntry?.convertCostChaos ?? sib.convertCostChaos) || 0
+      const costList = targetEntry?.convertCost || sib.convertCost || []
+      swapChaos += share * costChaos
+      swapCosts.push(...scaleCosts(costList, share))
+    }
+    return { swapChaos, swapCosts, usedSwap: swapChaos > 0 || swapCosts.length > 0 }
+  }
+  if (swapSharesByElement && swapSharesByElement.size > 0) {
+    for (const sib of activeSwap.siblings || []) {
+      const share = swapSharesByElement.get(sib.element) || 0
+      if (share > 0) {
+        swapChaos += share * sib.convertCostChaos
+        swapCosts.push(...scaleCosts(sib.convertCost, share))
+      }
+    }
+    return { swapChaos, swapCosts, usedSwap: swapChaos > 0 || swapCosts.length > 0 }
+  }
+  return { swapChaos: 0, swapCosts: [], usedSwap: false }
+}
+
+/**
  * 为花园「更可能/更不可能保留相同词缀」（reforge_more_likely / reforge_less_likely）构建非作弊的稳态有效权重池。
  *
- * 数学原理（确定性马尔可夫链矩匹配，消除单池平均的 Jensen 偏差）：
+ * 数学原理（确定性马尔可夫链目标组 k 阶矩 + 跨侧联合相关性匹配）：
  * - 重复执行花园同类倾向重铸时，上一轮随机洗出的可变杂词标签会带入下一轮，形成带标签共现相关性与自强化效应的马尔可夫链。
- * - 若直接用平均权重 E[W(T)] 构造静态池，会因 Jensen 不等式 E[1/W^k] > 1/E[W]^k 而系统性低估命中率；
- *   若忽略杂词自强化，则会系统性高估命中率。
- * - 本函数使用固定确定性 PRNG 在真实词缀池上推进短程马尔可夫链（burn-in + 稳态采样，耗时 < 1ms），
- *   精确统计每轮真实标签集 T_m 下的前后缀有效池总权 W_P(T_m), W_S(T_m) 以及每条词缀的稳态平均权重，
- *   再按目标需求阶数 k 的幂平均 (E[(hitW_m / W_m)^k])^(1/k) 校准等效稳态池权重，使解析期望与独立 MC 误差收敛。
+ * - 无论是 reforge_more_likely（目标通常共享永久标签）还是 reforge_less_likely（目标通常属于非永久标签，且可能被伴生杂词压低），
+ *   本函数在真实词缀池上推进短程确定性马尔可夫链（burn-in + 稳态采样，耗时 ~1ms），
+ *   直接统计目标词缀组在每轮真实标签集 T_m 下的瞬时占比 r_m = w_tgt(T_m) / W(T_m) 及其 k 阶矩与跨侧联合矩，
+ *   再精确缩放非目标词缀总权重使静态池的目标占比严格等于真实稳态等效占比，彻底消除 Jensen 偏差与 less_likely 缩放失真。
  */
 function buildHarvestTendencyEffectivePool({
   basePool,
@@ -434,26 +470,35 @@ function buildHarvestTendencyEffectivePool({
   maxP = 3,
   maxS = 3,
   targetDemandP = 0,
-  targetDemandS = 0
+  targetDemandS = 0,
+  targetGroupIds = [],
+  occupiedGroupIds = [],
+  randomLockedExtraSide = null
 }) {
+  void expectedMutableSlots
   const permSet = new Set(permanentTags.filter(Boolean))
   if (!permSet.size || !Array.isArray(basePool) || !basePool.length) return null
   const mult = direction === 'more' ? HARVEST_MORE_MULTIPLIER : HARVEST_LESS_MULTIPLIER
   const cleanPool = createSameTypePoolTransform([...permSet], direction)(basePool)
+  const tgtGroupSet = new Set((targetGroupIds || []).filter(Boolean))
+  const occGroupSet = new Set((occupiedGroupIds || []).filter(Boolean))
 
-  // 将 basePool 聚合到 modifier 级，便于超高速确定性马尔可夫链采样
+  // 将 basePool 聚合到条目级（严格排除已被破裂/锁定词缀占用的 groupId），便于超高速确定性马尔可夫链采样
   const sideEntries = { prefix: [], suffix: [] }
   for (const e of basePool) {
     const w = Math.max(0, Number(e.weight) || 0)
     if (!(w > 0)) continue
+    const gid = e.modifier?.groupId || ''
+    if (gid && occGroupSet.has(gid)) continue
     const side = e.modifier?.affixType === 'prefix' ? 'prefix' : 'suffix'
     const tags = Array.isArray(e.modifier?.tags) ? e.modifier.tags : []
     sideEntries[side].push({
       entry: e,
-      groupId: e.modifier?.groupId || '',
+      groupId: gid,
       baseWeight: w,
       tags,
-      hasPermTag: tags.some((t) => permSet.has(t))
+      hasPermTag: tags.some((t) => permSet.has(t)),
+      isTargetGroup: tgtGroupSet.size > 0 ? tgtGroupSet.has(gid) : tags.some((t) => permSet.has(t))
     })
   }
 
@@ -495,49 +540,83 @@ function buildHarvestTendencyEffectivePool({
     return null
   }
 
-  const BURN_IN = 12
-  const SAMPLES = 96
-  const kP = Math.max(1, Math.min(3, Math.round(targetDemandP || 1)))
-  const kS = Math.max(1, Math.min(3, Math.round(targetDemandS || 1)))
+  const BURN_IN = 16
+  const SAMPLES = 160
+  const demP = Math.max(0, Math.min(3, Math.round(targetDemandP || 0)))
+  const demS = Math.max(0, Math.min(3, Math.round(targetDemandS || 0)))
+  const kP = Math.max(1, demP)
+  const kS = Math.max(1, demS)
 
-  let activeTags = new Set(permSet)
-  let sumInvW_P = 0
-  let sumInvW_S = 0
+  const extraSideList = (randomLockedExtraSide === 'prefix' || randomLockedExtraSide === 'suffix')
+    ? sideEntries[randomLockedExtraSide]
+    : null
+  const pickRandomLockedExtra = () => {
+    if (!extraSideList?.length) return null
+    return pickOneFromSide(extraSideList, permSet, new Set())
+  }
+
+  let curEpisodePermSet = new Set(permSet)
+  let activeTags = new Set(curEpisodePermSet)
+  let sumRatioP_k = 0
+  let sumRatioS_k = 0
+  let sumJointRatio = 0
   const sumEffW = new Float64Array(basePool.length)
   const baseIdxMap = new Map()
   for (let i = 0; i < basePool.length; i += 1) baseIdxMap.set(basePool[i], i)
 
+  const EPISODE_LEN = 10
   for (let step = 0; step < BURN_IN + SAMPLES; step += 1) {
-    // 1. 统计当前标签集 activeTags 下的前后缀有效池总权重
+    if (extraSideList?.length && (step === 0 || (step >= BURN_IN && (step - BURN_IN) % EPISODE_LEN === 0))) {
+      const extraAffix = pickRandomLockedExtra()
+      curEpisodePermSet = new Set(permSet)
+      if (extraAffix?.tags?.length) {
+        for (const t of extraAffix.tags) if (t) curEpisodePermSet.add(t)
+      }
+      activeTags = new Set(curEpisodePermSet)
+    }
     if (step >= BURN_IN) {
       let totP = 0
       let totS = 0
+      let tgtP = 0
+      let tgtS = 0
       for (const side of ['prefix', 'suffix']) {
         const list = sideEntries[side]
         let tot = 0
+        let tgt = 0
         for (let i = 0; i < list.length; i += 1) {
           const it = list[i]
           const matched = it.hasPermTag || it.tags.some((t) => activeTags.has(t))
           const w = matched ? it.baseWeight * mult : it.baseWeight
           tot += w
+          if (it.isTargetGroup) tgt += w
           const idx = baseIdxMap.get(it.entry)
           if (idx !== undefined) sumEffW[idx] += w
         }
-        if (side === 'prefix') totP = tot
-        else totS = tot
+        if (side === 'prefix') {
+          totP = tot
+          tgtP = tgt
+        } else {
+          totS = tot
+          tgtS = tgt
+        }
       }
-      if (totP > 0) sumInvW_P += Math.pow(1 / totP, kP)
-      if (totS > 0) sumInvW_S += Math.pow(1 / totS, kS)
+      const rP = (totP > 0 && tgtP > 0) ? (tgtP / totP) : 0
+      const rS = (totS > 0 && tgtS > 0) ? (tgtS / totS) : 0
+      if (rP > 0) sumRatioP_k += Math.pow(rP, kP)
+      if (rS > 0) sumRatioS_k += Math.pow(rS, kS)
+      if (demP > 0 && demS > 0 && rP > 0 && rS > 0) {
+        sumJointRatio += Math.pow(rP, kP) * Math.pow(rS, kS)
+      }
     }
 
-    // 2. 按真实稀有词缀数量与前后缀抽取规则推进 1 步马尔可夫链，生成下一轮 activeTags
+    // 按真实稀有词缀数量与前后缀抽取规则推进 1 步马尔可夫链，生成下一轮 activeTags
     const targetTotal = rollTotalRare()
     const needAdd = Math.max(0, Math.min(capP + capS, targetTotal - lockedPrefixCount - lockedSuffixCount))
     let pAdded = 0
     let sAdded = 0
     const occP = new Set()
     const occS = new Set()
-    const nextTags = new Set(permSet)
+    const nextTags = new Set(curEpisodePermSet)
     for (let draw = 0; draw < needAdd; draw += 1) {
       const canP = pAdded < capP && sideEntries.prefix.length > 0
       const canS = sAdded < capS && sideEntries.suffix.length > 0
@@ -561,37 +640,51 @@ function buildHarvestTendencyEffectivePool({
     activeTags = nextTags
   }
 
-  // 计算每侧的幂平均等效总权重 W_eff = (mean(W^(-k)))^(-1/k)，并据此校准非永久词缀的等效稀释缩放因子，
-  // 保持永久标签词缀权重严格为 baseWeight * mult，使解析单次命中率精确匹配 E[(w_perm / W(T))^k]！
-  const effTotalP = sumInvW_P > 0 ? Math.pow(sumInvW_P / SAMPLES, -1 / kP) : 0
-  const effTotalS = sumInvW_S > 0 ? Math.pow(sumInvW_S / SAMPLES, -1 / kS) : 0
+  let effRatioP = sumRatioP_k > 0 ? Math.pow(sumRatioP_k / SAMPLES, 1 / kP) : 0
+  let effRatioS = sumRatioS_k > 0 ? Math.pow(sumRatioS_k / SAMPLES, 1 / kS) : 0
+  if (demP > 0 && demS > 0 && effRatioP > 0 && effRatioS > 0 && sumJointRatio > 0) {
+    const margProd = Math.pow(effRatioP, kP) * Math.pow(effRatioS, kS)
+    const jointMean = sumJointRatio / SAMPLES
+    if (margProd > 0 && jointMean > 0) {
+      const jointCorr = Math.pow(jointMean / margProd, 1 / (kP + kS))
+      effRatioP = Math.max(1e-6, Math.min(0.995, effRatioP * jointCorr))
+      effRatioS = Math.max(1e-6, Math.min(0.995, effRatioS * jointCorr))
+    }
+  }
 
-  const permTotal = { prefix: 0, suffix: 0 }
-  const nonPermMeanTotal = { prefix: 0, suffix: 0 }
+  const meanTgtTotal = { prefix: 0, suffix: 0 }
+  const meanNonTgtTotal = { prefix: 0, suffix: 0 }
+  const isTargetFlags = new Uint8Array(basePool.length)
   for (let i = 0; i < basePool.length; i += 1) {
     const e = basePool[i]
     const side = e.modifier?.affixType === 'prefix' ? 'prefix' : 'suffix'
-    const isPerm = (e.modifier?.tags || []).some((t) => permSet.has(t))
-    if (isPerm) permTotal[side] += e.weight * mult
-    else nonPermMeanTotal[side] += sumEffW[i] / SAMPLES
+    const gid = e.modifier?.groupId || ''
+    if (gid && occGroupSet.has(gid)) continue
+    const isTgt = tgtGroupSet.size > 0
+      ? tgtGroupSet.has(gid)
+      : (e.modifier?.tags || []).some((t) => permSet.has(t))
+    isTargetFlags[i] = isTgt ? 1 : 0
+    const mw = sumEffW[i] / SAMPLES
+    if (isTgt) meanTgtTotal[side] += mw
+    else meanNonTgtTotal[side] += mw
   }
 
-  const nonPermScale = { prefix: 1, suffix: 1 }
-  for (const [side, effTotal] of [['prefix', effTotalP], ['suffix', effTotalS]]) {
-    if (effTotal > permTotal[side] && nonPermMeanTotal[side] > 0) {
-      nonPermScale[side] = (effTotal - permTotal[side]) / nonPermMeanTotal[side]
+  const nonTgtScale = { prefix: 1, suffix: 1 }
+  for (const [side, effRatio] of [['prefix', effRatioP], ['suffix', effRatioS]]) {
+    if (effRatio > 0 && effRatio < 0.999 && meanTgtTotal[side] > 0 && meanNonTgtTotal[side] > 0) {
+      const desiredNonTgtTotal = meanTgtTotal[side] * ((1 - effRatio) / effRatio)
+      nonTgtScale[side] = desiredNonTgtTotal / meanNonTgtTotal[side]
     }
   }
 
   const steadyPool = basePool
     .map((entry, idx) => {
       const side = entry.modifier?.affixType === 'prefix' ? 'prefix' : 'suffix'
-      const isPerm = (entry.modifier?.tags || []).some((t) => permSet.has(t))
-      if (isPerm) {
-        return { ...entry, weight: entry.weight * mult }
-      }
       const meanW = sumEffW[idx] / SAMPLES
-      const calibratedW = Math.max(0, meanW * nonPermScale[side])
+      if (isTargetFlags[idx]) {
+        return { ...entry, weight: meanW }
+      }
+      const calibratedW = Math.max(0, meanW * nonTgtScale[side])
       return { ...entry, weight: calibratedW }
     })
     .filter((entry) => entry.weight > 0)
@@ -673,17 +766,11 @@ function evaluateExactRollMethod({
     if (!(dist.pHitTotal > 0)) continue
 
     // Compute exact average resistance conversion surcharge per successful hit when activeSwap is used
-    let avgSwapChaos = 0
-    const avgSwapCosts = []
-    if (activeSwap && dist.swapSharesByElement.size > 0) {
-      for (const sib of activeSwap.siblings) {
-        const share = dist.swapSharesByElement.get(sib.element) || 0
-        if (share > 0) {
-          avgSwapChaos += share * sib.convertCostChaos
-          avgSwapCosts.push(...scaleCosts(sib.convertCost, share))
-        }
-      }
-    }
+    const { swapChaos: avgSwapChaos, swapCosts: avgSwapCosts } = computeResSwapExpectedCost(
+      activeSwap,
+      dist.swapSharesByElement,
+      dist.swapSharesByPair
+    )
 
     // Evaluate No-Rescue vs Regular Annul vs Eldritch Annul
     const regRescue = regAnnulP.valid && dist.blockedOutcomes.length > 0
@@ -2490,7 +2577,9 @@ function generateExactRollStageCandidates({
             maxP,
             maxS,
             targetDemandP: demP,
-            targetDemandS: demS
+            targetDemandS: demS,
+            targetGroupIds: effectiveTargetSpecs.map((s) => s.groupId),
+            occupiedGroupIds: [...basePrefixes, ...baseSuffixes].map((a) => a.groupId)
           })
           if (!built?.steadyPool?.length) continue
           const uncertainty = getHarvestTendencyUncertainty(effectKind)
@@ -5688,6 +5777,7 @@ function evaluateTwoSideStagedCombinations({
 
           let mk = null
           let swapSharesEff = dist.swapSharesByElement
+          let swapPairSharesEff = dist.swapSharesByPair || null
           let benchSharesEff = dist.benchFinishShares
 
           if (useThreeStateFirstDrift) {
@@ -5894,12 +5984,17 @@ function evaluateTwoSideStagedCombinations({
                 const hitW3 = N3 * pWin3
                 const hitWNorm = (hitW1 + hitW2 + hitW3) || 1
                 const mergedSwaps = new Map()
+                const mergedSwapPairs = new Map()
                 for (const [dObj, hw] of [[dist, hitW1], [dist2, hitW2], [dist3, hitW3]]) {
                   for (const [el, sh] of (dObj.swapSharesByElement || new Map()).entries()) {
                     mergedSwaps.set(el, (mergedSwaps.get(el) || 0) + (hw / hitWNorm) * sh)
                   }
+                  for (const [pk, sh] of (dObj.swapSharesByPair || new Map()).entries()) {
+                    mergedSwapPairs.set(pk, (mergedSwapPairs.get(pk) || 0) + (hw / hitWNorm) * sh)
+                  }
                 }
                 swapSharesEff = mergedSwaps
+                swapPairSharesEff = mergedSwapPairs.size > 0 ? mergedSwapPairs : null
                 const mergedBench = new Map()
                 for (const [dObj, hw] of [[dist, hitW1], [dist2, hitW2], [dist3, hitW3]]) {
                   for (const [sp, sh] of (dObj.benchFinishShares || new Map()).entries()) {
@@ -6072,13 +6167,21 @@ function evaluateTwoSideStagedCombinations({
                 const hitW3 = N3 * pWin3
                 const hitWNorm = (hitW2 + hitW3) || 1
                 const mergedSwaps = new Map()
+                const mergedSwapPairs = new Map()
                 for (const [el, sh] of (dist.swapSharesByElement || new Map()).entries()) {
                   mergedSwaps.set(el, (mergedSwaps.get(el) || 0) + (hitW2 / hitWNorm) * sh)
                 }
                 for (const [el, sh] of (distFull.swapSharesByElement || new Map()).entries()) {
                   mergedSwaps.set(el, (mergedSwaps.get(el) || 0) + (hitW3 / hitWNorm) * sh)
                 }
+                for (const [pk, sh] of (dist.swapSharesByPair || new Map()).entries()) {
+                  mergedSwapPairs.set(pk, (mergedSwapPairs.get(pk) || 0) + (hitW2 / hitWNorm) * sh)
+                }
+                for (const [pk, sh] of (distFull.swapSharesByPair || new Map()).entries()) {
+                  mergedSwapPairs.set(pk, (mergedSwapPairs.get(pk) || 0) + (hitW3 / hitWNorm) * sh)
+                }
                 swapSharesEff = mergedSwaps
+                swapPairSharesEff = mergedSwapPairs.size > 0 ? mergedSwapPairs : null
                 const mergedBench = new Map()
                 for (const [sp, sh] of (dist.benchFinishShares || new Map()).entries()) {
                   mergedBench.set(sp, (mergedBench.get(sp) || 0) + (hitW2 / hitWNorm) * sh)
@@ -6122,18 +6225,11 @@ function evaluateTwoSideStagedCombinations({
           }
           if (!mk.valid) continue
 
-          const usedSwap = Boolean(activeSwap && swapSharesEff.size > 0)
-          const swapCosts = []
-          let swapChaos = 0
-          if (usedSwap) {
-            for (const sib of activeSwap.siblings) {
-              const sh = swapSharesEff.get(sib.element) || 0
-              if (sh > 0) {
-                swapChaos += sh * sib.convertCostChaos
-                swapCosts.push(...scaleCosts(sib.convertCost, sh))
-              }
-            }
-          }
+          const { swapChaos, swapCosts, usedSwap } = computeResSwapExpectedCost(
+            activeSwap,
+            swapSharesEff,
+            swapPairSharesEff
+          )
 
           let avgOppBenchChaos = 0
           const avgOppBenchCosts = []
@@ -6297,6 +6393,7 @@ function evaluateTwoSideStagedCombinations({
         const secDem = isSecondPool
           ? Math.max(1, secondSideGoalSpec?.sideRequiredSlots?.[secondSide] || 1)
           : Math.max(1, effectiveSecondSpecs.filter((s) => s.affixType === secondSide).length)
+        const lockedOccGroupIds = lockedAffixes.map((a) => a.groupId).filter(Boolean)
         const builtTend = buildHarvestTendencyEffectivePool({
           basePool: mainPool,
           permanentTags: lockedTags,
@@ -6308,9 +6405,30 @@ function evaluateTwoSideStagedCombinations({
           maxP: base.maxAffixes.prefix,
           maxS: base.maxAffixes.suffix,
           targetDemandP: secondSide === 'prefix' ? secDem : 0,
-          targetDemandS: secondSide === 'suffix' ? secDem : 0
+          targetDemandS: secondSide === 'suffix' ? secDem : 0,
+          targetGroupIds: effectiveSecondSpecs.map((s) => s.groupId),
+          occupiedGroupIds: lockedOccGroupIds
         })
         if (!builtTend?.steadyPool?.length) continue
+        const canDriftFirstFullTend = baseFirstLenTend === (base.maxAffixes[firstSide] - 1)
+        const builtTendFull = canDriftFirstFullTend
+          ? buildHarvestTendencyEffectivePool({
+              basePool: mainPool,
+              permanentTags: lockedTags,
+              direction,
+              expectedMutableSlots: Math.max(1.0, expectedSecSlots - 0.5),
+              mutableSide: secondSide,
+              lockedPrefixCount: baseSt.prefixes.length + (firstSide === 'prefix' ? 1 : 0),
+              lockedSuffixCount: baseSt.suffixes.length + (firstSide === 'suffix' ? 1 : 0),
+              maxP: base.maxAffixes.prefix,
+              maxS: base.maxAffixes.suffix,
+              targetDemandP: secondSide === 'prefix' ? secDem : 0,
+              targetDemandS: secondSide === 'suffix' ? secDem : 0,
+              targetGroupIds: effectiveSecondSpecs.map((s) => s.groupId),
+              occupiedGroupIds: lockedOccGroupIds,
+              randomLockedExtraSide: firstSide
+            })
+          : null
         const uncertainty = getHarvestTendencyUncertainty(effectKind)
         const tendStageMode = direction === 'more' ? 'locked-harvest-more-likely' : 'locked-harvest-less-likely'
 
@@ -6388,42 +6506,205 @@ function evaluateTwoSideStagedCombinations({
               && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
               && scourP.valid
             )
-            const mk = solveLockedRerollWithFullBrickMarkov({
-              stage1Chaos: s1Chaos + outerRestartBaseTend,
-              stage1RestartResetChaos: (s1NeedsResetScourTend || outerNeedsResetScourTend) ? scourP.unitChaos : 0,
-              attemptChaos: pricedAtt.totalChaos,
-              pHitClean: dist.pHitClean,
-              pHitRescued,
-              annulsPerHitRescueAttempt: annulsPerHitRescue,
-              pHitRescueBrickStage1: pHitRescueBrick,
-              pMissFull,
-              pMissFullFirst,
-              pMissBothFull,
-              firstFullJunkCount,
-              annulCostChaos: useEldUnbrickTend ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
-              eldritchSafeAnnulCostChaos: eldUnbrickCostTend,
-              nonFracFirstCount: firstSideNonFracCount,
-              nonFracFirstJunkCount: firstJunkCountFromS1,
-              nonFracSecondFullCount: nonFracSecondFullTend
-            })
-            if (!mk.valid) continue
 
-            let avgSwapChaos = 0
-            const avgSwapCosts = []
-            if (activeSwap && dist.swapSharesByElement?.size > 0) {
-              for (const sib of activeSwap.siblings) {
-                const share = dist.swapSharesByElement.get(sib.element) || 0
-                if (share > 0) {
-                  avgSwapChaos += share * sib.convertCostChaos
-                  avgSwapCosts.push(...scaleCosts(sib.convertCost, share))
+            // 当第一侧未满（如 2 词）且无强制保留空位要求时，同类倾向重铸没有保底加第二侧，
+            // 首 1~2 次大概率填满第一侧到 3 词并进入满第一侧吸收态（已有 4 词时 target=4 不加第二侧），必须使用两态漂移马尔可夫链！
+            const useTwoStateFirstDriftTend = (
+              lock.kind !== 'fractured-only'
+              && effectiveReqOpenFirst === 0
+              && canDriftFirstFullTend
+              && builtTendFull?.steadyPool?.length > 0
+            )
+            let mk = null
+            let swapSharesEffTend = dist.swapSharesByElement
+            let swapPairSharesEffTend = dist.swapSharesByPair
+            let benchSharesEffTend = dist.benchFinishShares
+            if (useTwoStateFirstDriftTend) {
+              const fillerAffix = {
+                groupId: '__s2_tend_first_filler_0',
+                affixType: firstSide,
+                fractured: false,
+                source: 'natural'
+              }
+              const distFull = computeExactRareRollDistribution({
+                basePrefixes: firstSide === 'prefix' ? [...baseSt.prefixes, fillerAffix] : baseSt.prefixes,
+                baseSuffixes: firstSide === 'suffix' ? [...baseSt.suffixes, fillerAffix] : baseSt.suffixes,
+                maxP: base.maxAffixes.prefix,
+                maxS: base.maxAffixes.suffix,
+                mainPool: builtTendFull.steadyPool,
+                tagPool: null,
+                targetSpecs: effectiveSecondSpecs,
+                goalSpec: isSecondPool ? secondSideGoalSpec : null,
+                reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+                reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+                resSwapPlan: activeSwap,
+                benchSpecs,
+                opportunisticBenchSpecs
+              })
+              const evalFullSecondUnbrickT = (fTargets, fJunk, secMut) => {
+                if (useEldUnbrickTend) return { pKeepSame: 1, pDropFirstJunk: 0, pBrick: 0, annuls: 1 }
+                if (!annulP.valid) return { pKeepSame: 0, pDropFirstJunk: 0, pBrick: 1, annuls: 0 }
+                if (fJunk <= 0) {
+                  const tot = secMut + fTargets
+                  return tot > 0
+                    ? { pKeepSame: secMut / tot, pDropFirstJunk: 0, pBrick: fTargets / tot, annuls: 1 }
+                    : { pKeepSame: 0, pDropFirstJunk: 0, pBrick: 1, annuls: 0 }
+                }
+                const sub = evalFullSecondUnbrickT(fTargets, fJunk - 1, secMut)
+                const tot = secMut + fTargets + fJunk
+                return {
+                  pKeepSame: secMut / tot,
+                  pDropFirstJunk: (fJunk / tot) * (sub.pKeepSame + sub.pDropFirstJunk),
+                  pBrick: (fTargets / tot) + (fJunk / tot) * sub.pBrick,
+                  annuls: 1 + (fJunk / tot) * sub.annuls
+                }
+              }
+              const evalHitRescueT = (d, extraFJ) => {
+                let pResc = 0
+                let annResc = 0
+                let pBrk = 0
+                if (d.blockedOutcomes.length > 0 && (useEldUnbrickTend || annulP.valid)) {
+                  for (const b of d.blockedOutcomes) {
+                    if (useEldUnbrickTend && b.lackingSide !== 'both') {
+                      const tot = b.helpfulJunk + b.vulnerableLacking
+                      if (tot > 0) {
+                        pResc += b.prob * (b.helpfulJunk / tot)
+                        if (b.lackingSide === firstSide && firstSideNonFracCount > 0) {
+                          pBrk += b.prob * (firstSideNonFracCount / tot)
+                        }
+                        annResc += b.prob
+                      }
+                    } else if (annulP.valid) {
+                      const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + firstJunkCountFromS1 + extraFJ
+                      if (tot > 0) {
+                        pResc += b.prob * (b.helpfulJunk / tot)
+                        pBrk += b.prob * (firstSideNonFracCount / tot)
+                        annResc += b.prob
+                      }
+                    }
+                  }
+                }
+                return { pResc, annResc, pBrk }
+              }
+              const baseFirstJunk = Math.round(firstJunkCountFromS1)
+              const ubLow = evalFullSecondUnbrickT(firstSideNonFracCount, baseFirstJunk, nonFracSecondFullTend)
+              const ubFull = evalFullSecondUnbrickT(firstSideNonFracCount, baseFirstJunk + 1, nonFracSecondFullTend)
+
+              const rLow = evalHitRescueT(dist, 0)
+              const pWin2 = dist.pHitClean + rLow.pResc
+              const pMissFill2 = firstSide === 'prefix' ? (dist.missFullPProb || 0) : (dist.missFullSProb || 0)
+              const pMissSec2 = secondSide === 'prefix' ? (dist.missFullPProb || 0) : (dist.missFullSProb || 0)
+              const pMissBoth2 = Math.min(pMissFill2, pMissSec2, dist.missBothFullProb || 0)
+              const pMissFillClean2 = Math.max(0, pMissFill2 - pMissBoth2)
+              const pMissLowSec2 = Math.max(0, pMissSec2 - pMissBoth2)
+              const pBrick2 = rLow.pBrk + pMissLowSec2 * ubLow.pBrick + pMissBoth2 * ubFull.pBrick
+              const p2to3 = pMissFillClean2 + pMissBoth2 * ubFull.pKeepSame
+              const pStay2 = Math.max(0, 1 - pWin2 - pBrick2 - p2to3)
+              const unbrickAnn2 = pMissLowSec2 * ubLow.annuls + pMissBoth2 * ubFull.annuls
+              const rescueAnn2 = rLow.annResc
+
+              const rFull = evalHitRescueT(distFull, 1)
+              const pWin3 = distFull.pHitClean + rFull.pResc
+              const pMissSec3 = secondSide === 'prefix' ? (distFull.missFullPProb || 0) : (distFull.missFullSProb || 0)
+              const pBrick3 = rFull.pBrk + pMissSec3 * ubFull.pBrick
+              const p3to2 = pMissSec3 * ubFull.pDropFirstJunk
+              const pStay3 = Math.max(0, 1 - pWin3 - pBrick3 - p3to2)
+              const unbrickAnn3 = pMissSec3 * ubFull.annuls
+              const rescueAnn3 = rFull.annResc
+
+              let wFull = 0
+              if (effectiveHitSlotDist?.length) {
+                let wSum = 0
+                for (const sl of effectiveHitSlotDist) {
+                  const w = Number(sl.condProb ?? sl.prob ?? 0)
+                  if (!(w > 0)) continue
+                  wSum += w
+                  const c1 = firstSide === 'prefix' ? sl.p : sl.s
+                  if (c1 >= base.maxAffixes[firstSide]) wFull += w
+                }
+                if (wSum > 0) wFull = Math.min(1, Math.max(0, wFull / wSum))
+              }
+              const wLow = 1 - wFull
+
+              const a11 = 1 - pStay2 - pBrick2 * wLow
+              const a12 = -(p2to3 + pBrick2 * wFull)
+              const a21 = -(p3to2 + pBrick3 * wLow)
+              const a22 = 1 - pStay3 - pBrick3 * wFull
+              const det = a11 * a22 - a12 * a21
+              if (det > 1e-12 && (pWin2 > 0 || pWin3 > 0)) {
+                const N2 = Math.max(0, (a22 * wLow - a21 * wFull) / det)
+                const N3 = Math.max(0, (-a12 * wLow + a11 * wFull) / det)
+                const expectedAttempts = N2 + N3
+                const expectedStage1Restarts = N2 * pBrick2 + N3 * pBrick3
+                const expectedUnbrickAnnuls = N2 * unbrickAnn2 + N3 * unbrickAnn3
+                const expectedRescueAnnuls = N2 * rescueAnn2 + N3 * rescueAnn3
+                const annulUnit = useEldUnbrickTend ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : 0)
+                const resetC = (s1NeedsResetScourTend || outerNeedsResetScourTend) ? scourP.unitChaos : 0
+                const stage2DirectChaos = expectedAttempts * pricedAtt.totalChaos
+                  + (expectedUnbrickAnnuls + expectedRescueAnnuls) * annulUnit
+                  + expectedStage1Restarts * resetC
+                if (Number.isFinite(expectedAttempts) && expectedAttempts > 0 && Number.isFinite(stage2DirectChaos)) {
+                  mk = {
+                    valid: true,
+                    pSuccess: 1 / expectedAttempts,
+                    expectedAttempts,
+                    expectedStage1Restarts,
+                    stage1Multiplier: 1 + expectedStage1Restarts,
+                    expectedUnbrickAnnuls,
+                    expectedRescueAnnuls,
+                    stage2DirectChaos
+                  }
+                  const hitW2 = N2 * pWin2
+                  const hitW3 = N3 * pWin3
+                  const hitWNorm = (hitW2 + hitW3) || 1
+                  const mSwaps = new Map()
+                  const mSwapPairs = new Map()
+                  for (const [el, sh] of (dist.swapSharesByElement || new Map()).entries()) mSwaps.set(el, (mSwaps.get(el) || 0) + (hitW2 / hitWNorm) * sh)
+                  for (const [el, sh] of (distFull.swapSharesByElement || new Map()).entries()) mSwaps.set(el, (mSwaps.get(el) || 0) + (hitW3 / hitWNorm) * sh)
+                  for (const [pk, sh] of (dist.swapSharesByPair || new Map()).entries()) mSwapPairs.set(pk, (mSwapPairs.get(pk) || 0) + (hitW2 / hitWNorm) * sh)
+                  for (const [pk, sh] of (distFull.swapSharesByPair || new Map()).entries()) mSwapPairs.set(pk, (mSwapPairs.get(pk) || 0) + (hitW3 / hitWNorm) * sh)
+                  swapSharesEffTend = mSwaps
+                  swapPairSharesEffTend = mSwapPairs.size > 0 ? mSwapPairs : null
+                  const mBench = new Map()
+                  for (const [sp, sh] of (dist.benchFinishShares || new Map()).entries()) mBench.set(sp, (mBench.get(sp) || 0) + (hitW2 / hitWNorm) * sh)
+                  for (const [sp, sh] of (distFull.benchFinishShares || new Map()).entries()) mBench.set(sp, (mBench.get(sp) || 0) + (hitW3 / hitWNorm) * sh)
+                  benchSharesEffTend = mBench
                 }
               }
             }
 
+            if (!mk) {
+              mk = solveLockedRerollWithFullBrickMarkov({
+                stage1Chaos: s1Chaos + outerRestartBaseTend,
+                stage1RestartResetChaos: (s1NeedsResetScourTend || outerNeedsResetScourTend) ? scourP.unitChaos : 0,
+                attemptChaos: pricedAtt.totalChaos,
+                pHitClean: dist.pHitClean,
+                pHitRescued,
+                annulsPerHitRescueAttempt: annulsPerHitRescue,
+                pHitRescueBrickStage1: pHitRescueBrick,
+                pMissFull,
+                pMissFullFirst,
+                pMissBothFull,
+                firstFullJunkCount,
+                annulCostChaos: useEldUnbrickTend ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
+                eldritchSafeAnnulCostChaos: eldUnbrickCostTend,
+                nonFracFirstCount: firstSideNonFracCount,
+                nonFracFirstJunkCount: firstJunkCountFromS1,
+                nonFracSecondFullCount: nonFracSecondFullTend
+              })
+            }
+            if (!mk.valid) continue
+
+            const { swapChaos: avgSwapChaos, swapCosts: avgSwapCosts } = computeResSwapExpectedCost(
+              activeSwap,
+              swapSharesEffTend,
+              swapPairSharesEffTend
+            )
+
             let avgOppBenchChaos = 0
             const avgOppBenchCosts = []
-            if (opportunisticBenchSpecs.length > 0 && dist.benchFinishShares?.size > 0) {
-              for (const [bSpec, share] of dist.benchFinishShares.entries()) {
+            if (opportunisticBenchSpecs.length > 0 && benchSharesEffTend?.size > 0) {
+              for (const [bSpec, share] of benchSharesEffTend.entries()) {
                 if (share > 0 && bSpec?.qualifyingBenchOption?.pricedValid) {
                   avgOppBenchChaos += share * bSpec.qualifyingBenchOption.chaosCost
                   avgOppBenchCosts.push(...scaleCosts(bSpec.qualifyingBenchOption.cost, share))

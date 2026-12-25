@@ -27,6 +27,7 @@ import {
   RECOMBINATOR_RESOURCE_IDS,
   RECOMBINATOR_RESOURCE_NAMES,
   buildAffixKey,
+  classifyExclusiveModifier,
   executePredictableRecombine,
   executeUnpredictableRecombine,
   isExclusiveAffix
@@ -3981,6 +3982,33 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       }
       if (node.opportunisticBenchSpecs?.length && !supportsBench) {
         violations.push(`${base.name} (${base.itemClass}) 不支持动态工艺收尾`)
+      }
+      if (node.exclusivePadding) {
+        if (!supportsBench) {
+          violations.push(`${base.name} (${base.itemClass}) 不支持重铸台工艺独占垫词`)
+        }
+        if (
+          node.exclusivePadding.mode === 'multimod-double'
+          || node.exclusivePadding.donorA?.useMultimod
+          || node.exclusivePadding.donorB?.useMultimod
+        ) {
+          violations.push('3.26~3.30 重铸台已废除多大师叠加多独占词缀膨胀词池机制，禁止使用 multimod 独占垫词')
+        }
+        for (const [dName, dPlan] of [['donorA', node.exclusivePadding.donorA], ['donorB', node.exclusivePadding.donorB]]) {
+          for (const pad of dPlan?.pads || []) {
+            const excl = classifyExclusiveModifier({
+              source: 'crafted',
+              modifierId: pad.modifier?.id,
+              tierId: pad.option?.id,
+              optionId: pad.option?.optionId || pad.option?.id,
+              groupId: pad.groupId,
+              hover: pad.option?.hover || ''
+            }, dataset)
+            if (!excl.isExclusive || !excl.usableForPadding || excl.poolCategory !== 'crafted-veiled') {
+              violations.push(`3.30 重铸台独占垫词非法（${dName}）：【${pad.text || pad.groupId}】非已确认独占辛迪加工艺，可能作为普通工艺词污染成品`)
+            }
+          }
+        }
       }
       walk(node.prepA, { preFractureClean, overrideVariant })
       walk(node.prepB, { preFractureClean, overrideVariant })

@@ -363,6 +363,21 @@ export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } =
           ...(displayOverrides ? { displayOverrides } : {})
         }
       : request
+    const onDemandBeastIds = typeof service.resolveOnDemandBeastResourceIds === 'function'
+      ? service.resolveOnDemandBeastResourceIds(normalizedRequest).filter((id) => !(Number(priceMap?.[id]) > 0))
+      : []
+    if (onDemandBeastIds.length > 0 && typeof service.refreshMissingBeasts === 'function') {
+      const updatedSnap = await service.refreshMissingBeasts(onDemandBeastIds, { league: snapshot.league }).catch(() => null)
+      if (updatedSnap?.records) {
+        const refreshedPricing = buildPlanPricingContext({
+          records: updatedSnap.records,
+          overrides: updatedSnap.overrides,
+          dcRate: updatedSnap.dcRate
+        })
+        Object.assign(priceMap, refreshedPricing.priceMap)
+        Object.assign(priceSources, refreshedPricing.priceSources)
+      }
+    }
     const shouldPrefetchValueModeBases = Boolean(
       normalizedRequest
       && typeof normalizedRequest === 'object'

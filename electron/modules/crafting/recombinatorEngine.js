@@ -4,7 +4,7 @@ import { craftedOptionMatchesBase, modifierMatchesBase } from './variantRules.js
 
 export const RECOMBINATOR_MODEL_VERSION = 'poe1-3.30.0-community'
 export const RECOMBINATOR_MODEL_LABEL = '3.30 社区实测模型'
-export const RECOMBINATOR_EXCLUSIVE_MODEL_NOTE = '3.30 重铸台采用跨来源全局独占池（整装最多保留 1 条独占词）；3.26~3.30 官方未公开服务端精确合成算法，多大师/工艺独占垫词在部分实机场景存在社区差异，期望成本仅供参考。'
+export const RECOMBINATOR_EXCLUSIVE_MODEL_NOTE = '3.26~3.30 重铸台实机规则：掷槽位数之前每侧（前缀/后缀）最多仅允许 1 条独占词入池，且整装全局最多保留 1 条独占词（3.25 多大师叠加多独占膨胀词池已废除）；普通工艺（属性/抗性/低阶生命/1~2局部锁词等）在 3.30 均非独占，仅辛迪加/琼大师工艺与全量元工艺等明确独占词归入独占池。官方未公开服务端精确代码，期望成本仅供参考。'
 
 export const RECOMBINATOR_RESOURCE_IDS = Object.freeze({
   gold: 'resource:recombinator:gold',
@@ -17,98 +17,100 @@ export const RECOMBINATOR_RESOURCE_NAMES = Object.freeze({
 })
 
 /**
- * PoE 1 3.30.0 跨词缀来源重铸台专属/独占池分类表（整装全局最多保留 1 条）。
- * 数据来源：PoE 1 3.25.0e~3.30.0 poewiki / Prohibited Library 社区实测规则；
- * 注：GGG 未公开服务端精确合成代码，3.26+ 社区反馈工艺台垫词入池收益存在变动风险，需在 UI 中明确提示。
+ * PoE 1 3.26~3.30.0 跨词缀来源重铸台专属/独占池分类表。
+ * 数据来源：poewiki.net/wiki/Recombinator (3.26~3.30 实机规则)：
+ * - 3.26.0 起每侧（前缀/后缀）在掷槽位数之前最多仅允许 1 条独占词缀进入词池，整装全局最多保留 1 条独占词；
+ * - 3.30.0 已知非独占工艺（全部属性、全部抗性、无法增助战吼、最低阶生命 +15~25、1/2 局部锁词）以及未证实独占的普通工艺均不归入独占垫词池。
  */
 export const EXCLUSIVE_POOL_CATEGORIES = Object.freeze({
   'crafted-meta': Object.freeze({
     id: 'crafted-meta',
     kind: 'crafted',
-    label: '元工艺独占（多大师/锁词/无法骰出）',
-    poolScope: 'global-max-1',
-    usableForPadding: true,
-    sourceNote: '3.25.0e~3.30.0 规则：元工艺始终属于全局独占池，可用于高价值胚子多大师垫词'
+    label: '全量元工艺独占（多大师/全量锁词/无法骰出）',
+    poolScope: 'per-side-1-global-1',
+    usableForPadding: false,
+    sourceNote: '3.26~3.30 规则：多大师、全量前缀/后缀不能改变、无法骰出攻击/法术属于独占池（1/2 局部锁词在 3.30 非独占）；因 3.26 起每侧最多 1 条独占入池，多大师叠加垫词已废除'
   }),
   'crafted-veiled': Object.freeze({
     id: 'crafted-veiled',
     kind: 'crafted',
     label: '辛迪加解锁工艺独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: true,
-    sourceNote: '琼大师/辛迪加解锁工艺词缀，低阶仅需点金/混沌石，属于全局独占池'
+    sourceNote: '琼大师/辛迪加解锁工艺词缀（JunMaster / Veiled），在 3.30 实机属于独占池，每侧最多 1 条入池'
   }),
   'crafted-bench': Object.freeze({
     id: 'crafted-bench',
     kind: 'crafted',
-    label: '普通工艺台独占（3.25.0e+）',
-    poolScope: 'global-max-1',
-    usableForPadding: true,
-    sourceNote: '3.25.0e 起所有工艺台词缀均归入独占池；3.26+ 实机垫池收益存在社区不确定性'
+    label: '普通工艺台词缀（3.30 非独占/未证实）',
+    poolScope: 'non-exclusive',
+    usableForPadding: false,
+    isExclusive: false,
+    sourceNote: '3.30 实机普通工艺（属性/抗性/低阶生命/无法增助战吼等）均非独占且官方未公开完整清单，严禁作为独占垫词'
   }),
   essence: Object.freeze({
     id: 'essence',
     kind: 'essence',
     label: '精华专属独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '非自然词池的精华专属词缀归入全局独占池'
+    sourceNote: '非自然词池的精华专属词缀归入独占池'
   }),
   delve: Object.freeze({
     id: 'delve',
     kind: 'delve',
     label: '地心化石独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '地下/化石专属词缀（underground）归入全局独占池'
+    sourceNote: '地下/化石专属词缀（underground）归入独占池'
   }),
   incursion: Object.freeze({
     id: 'incursion',
     kind: 'incursion',
     label: '穿越神庙独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '阿兹瓦特神庙专属词缀归入全局独占池'
+    sourceNote: '阿兹瓦特神庙专属词缀归入独占池'
   }),
   veiled: Object.freeze({
     id: 'veiled',
     kind: 'veiled',
     label: '隐匿/解密独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '辛迪加隐匿及解密词缀归入全局独占池'
+    sourceNote: '辛迪加隐匿及解密词缀归入独占池'
   }),
   'veiled-pending': Object.freeze({
     id: 'veiled-pending',
     kind: 'veiled-pending',
     label: '未揭露加密独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '未揭露加密前/后缀归入全局独占池'
+    sourceNote: '未揭露加密前/后缀归入独占池'
   }),
   beast: Object.freeze({
     id: 'beast',
     kind: 'beast',
     label: '野兽之势独占',
-    poolScope: 'global-max-1',
-    usableForPadding: true,
-    sourceNote: '猫/鸟/蟹/蛛之势属于全局独占池'
+    poolScope: 'per-side-1-global-1',
+    usableForPadding: false,
+    sourceNote: '猫/鸟/蟹/蛛之势属于独占池'
   }),
   elevated: Object.freeze({
     id: 'elevated',
     kind: 'elevated',
     label: '尊崇势力独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '统御宝珠升阶的尊崇 T0 势力词缀归入全局独占池'
+    sourceNote: '统御宝珠升阶的尊崇 T0 势力词缀归入独占池'
   }),
   'drop-only': Object.freeze({
     id: 'drop-only',
     kind: 'drop-only',
     label: '掉落专属独占',
-    poolScope: 'global-max-1',
+    poolScope: 'per-side-1-global-1',
     usableForPadding: false,
-    sourceNote: '非自然权重 0 掉落专属词缀（如裂隙/特殊机制限定词）归入全局独占池'
+    sourceNote: '非自然权重 0 掉落专属词缀（如裂隙/特殊机制限定词）归入独占池'
   })
 })
 
@@ -205,29 +207,50 @@ export function resolveAffixModifierAndTier(affix, dataset) {
 
 function buildExclusiveResult(poolCategory, sourceType = '') {
   const meta = EXCLUSIVE_POOL_CATEGORIES[poolCategory] || null
+  const isExcl = Boolean(poolCategory) && meta?.isExclusive !== false
   const kind = meta?.kind || poolCategory || ''
   return {
-    isExclusive: Boolean(poolCategory),
+    isExclusive: isExcl,
     poolCategory: poolCategory || '',
     poolLabel: meta?.label || '',
     kind,
-    reason: EXCLUSIVE_REASON_LABELS[poolCategory] || EXCLUSIVE_REASON_LABELS[kind] || (poolCategory ? '独占词缀' : ''),
-    usableForPadding: Boolean(meta?.usableForPadding),
+    reason: isExcl ? (EXCLUSIVE_REASON_LABELS[poolCategory] || EXCLUSIVE_REASON_LABELS[kind] || '独占词缀') : '',
+    usableForPadding: isExcl && Boolean(meta?.usableForPadding),
     sourceType: sourceType || kind || ''
   }
 }
 
+const PARTIAL_META_LOCK_RE = /lock-[12]-(prefix|prefixes|suffix|suffixes)|[12]\s*个(前缀|后缀)不能改变|[12]\s*(prefix|suffix)\s*modifier(s)?\s*cannot\s*be\s*changed/i
+
+function isPartialMetaLockAffix(affix, tier) {
+  const fields = [
+    affix?.goalId,
+    affix?.modifierId,
+    affix?.tierId,
+    affix?.optionId,
+    affix?.name,
+    affix?.text,
+    affix?.rolledText,
+    tier?.text,
+    tier?.hover,
+    affix?.hover
+  ]
+  return fields.some((v) => v && PARTIAL_META_LOCK_RE.test(String(v)))
+}
+
 function classifyCraftedExclusiveCategory(affix, tier) {
+  if (isPartialMetaLockAffix(affix, tier)) return 'crafted-bench'
   if (affix?.metaCraft) return 'crafted-meta'
   const hover = String(tier?.hover || affix?.hover || '')
   if (/MultipleCraftedMods|CannotRoll|CannotBeChanged/i.test(hover)) return 'crafted-meta'
   if (/JunMaster|Veiled/i.test(hover)) return 'crafted-veiled'
+  // 3.30 实机普通工艺台词缀（含属性/抗性/低阶生命/战吼无法增助等）不归入独占垫词池
   return 'crafted-bench'
 }
 
 /**
  * 跨词缀来源的 3.30 重铸台专属/独占词缀分类器。
- * 区分元工艺、辛迪加解锁工艺、普通工艺、精华专属、地心化石、穿越神庙、隐匿、野兽之势、尊崇势力与掉落专属。
+ * 区分全量元工艺、辛迪加解锁工艺、非独占普通工艺、精华专属、地心化石、穿越神庙、隐匿、野兽之势、尊崇势力与掉落专属。
  */
 export function classifyExclusiveModifier(affix, dataset = null) {
   if (!affix || typeof affix !== 'object') {
@@ -235,7 +258,7 @@ export function classifyExclusiveModifier(affix, dataset = null) {
   }
   const { modifier, tier } = resolveAffixModifierAndTier(affix, dataset)
   if (affix.metaCraft) {
-    return buildExclusiveResult('crafted-meta', 'crafted')
+    return buildExclusiveResult(isPartialMetaLockAffix(affix, tier) ? 'crafted-bench' : 'crafted-meta', 'crafted')
   }
   if (affix.veiled) {
     return buildExclusiveResult('veiled', 'veiled')
@@ -636,6 +659,23 @@ function buildBranchPoolsForChosenBase(dataset, itemA, itemB, chosenSide, baseA,
     }
   }
 
+  // 防权重作弊放大：工艺台/元工艺词缀本身无自然掉落权重，若硬编码 1000 会在面对权重 50~250 的稀缺自然词时
+  // 造成 4x~20x 虚假优先抽中偏差；将其校准为同侧非独占自然词的平均权重，与实机公平抽池对齐且零影响纯自然合成。
+  for (const side of ['prefix', 'suffix']) {
+    const sidePool = poolBySide[side]
+    const natWeights = sidePool
+      .filter((e) => !e.isExclusive && String(e.affix?.source || '').toLowerCase() !== 'crafted' && !e.affix?.metaCraft)
+      .map((e) => Math.max(1, Number(e.poolWeight) || 1))
+    if (natWeights.length > 0) {
+      const avgNatW = natWeights.reduce((s, w) => s + w, 0) / natWeights.length
+      for (const e of sidePool) {
+        if (String(e.affix?.source || '').toLowerCase() === 'crafted' || e.affix?.metaCraft) {
+          e.poolWeight = avgNatW
+        }
+      }
+    }
+  }
+
   return {
     chosenSide,
     chosenItem,
@@ -749,6 +789,23 @@ export function executeUnpredictableRecombine(dataset, itemA, itemB, rng = Math.
     const fixedGroups = new Set(fixedEntries.map((e) => e.groupId))
     // 剔除与已保留破裂词同 groupId 的非破裂词
     let candidates = branch.poolBySide[side].filter((e) => !fixedGroups.has(e.groupId))
+
+    // PoE 1 3.26~3.30.0 实机核心规则：
+    // 在计算 poolSize 与掷槽位数之前，每侧（prefix / suffix）最多仅允许 1 条独占词缀进入词池；
+    // 若本侧已有破裂独占词，或同侧输入多条独占词，多余独占词在掷槽前即被裁除，严禁计入 poolSize 膨胀槽位！
+    const fixedHasExcl = fixedEntries.some((e) => e.isExclusive)
+    const exclCands = candidates.filter((e) => e.isExclusive)
+    if (fixedHasExcl && exclCands.length > 0) {
+      for (const ex of exclCands) droppedExclusive.push(ex)
+      candidates = candidates.filter((e) => !e.isExclusive)
+    } else if (exclCands.length > 1) {
+      const admitted = pickOneWeighted(exclCands, rng)
+      for (const ex of exclCands) {
+        if (ex !== admitted) droppedExclusive.push(ex)
+      }
+      candidates = candidates.filter((e) => !e.isExclusive || e === admitted)
+    }
+
     const poolSize = fixedEntries.length + candidates.length
     const targetCount = drawSlotCount(poolSize, maxSlots[side], rng)
     const needDraw = Math.max(0, targetCount - fixedEntries.length)
@@ -804,14 +861,31 @@ export function executeUnpredictableRecombine(dataset, itemA, itemB, rng = Math.
 }
 
 /**
- * 精确枚举单侧无放回加权抽词分布（池规模 <= 6，状态数极小，零抽样误差）。
+ * 精确枚举单侧无放回加权抽词分布（严格遵守 PoE 1 3.26~3.30 实机规则：掷槽位数之前每侧最多 1 条独占词入池）。
  * 返回 Array<{ pickedEntries: Entry[], prob: number, hasExclusive: boolean }>
  */
 function enumerateSingleSideDraws(fixedEntries, rawPool, maxSlots, initialExclusivePicked) {
   const fixedGroups = new Set(fixedEntries.map((e) => e.groupId))
-  const initialPool = rawPool.filter((e) => !fixedGroups.has(e.groupId))
-  const poolSize = fixedEntries.length + initialPool.length
-  const countDist = getUnpredictableCountDistribution(poolSize, maxSlots)
+  const rawCands = rawPool.filter((e) => !fixedGroups.has(e.groupId))
+
+  // 3.26~3.30 掷槽前每侧独占准入分支（与 executeUnpredictableRecombine 100% 同构）
+  const fixedHasExcl = fixedEntries.some((e) => e.isExclusive)
+  const nonExclCands = rawCands.filter((e) => !e.isExclusive)
+  const exclCands = rawCands.filter((e) => e.isExclusive)
+
+  const admissionBranches = []
+  if (fixedHasExcl || exclCands.length === 0) {
+    admissionBranches.push({ pool: nonExclCands, prob: 1 })
+  } else if (exclCands.length === 1) {
+    admissionBranches.push({ pool: rawCands, prob: 1 })
+  } else {
+    let totalExclW = 0
+    for (const ex of exclCands) totalExclW += Math.max(1, Number(ex.poolWeight) || 1)
+    for (const ex of exclCands) {
+      const pAdmit = Math.max(1, Number(ex.poolWeight) || 1) / totalExclW
+      admissionBranches.push({ pool: [...nonExclCands, ex], prob: pAdmit })
+    }
+  }
 
   // Map by sorted picked key signature + exclusive flag
   const outcomeMap = new Map()
@@ -845,9 +919,13 @@ function enumerateSingleSideDraws(fixedEntries, rawPool, maxSlots, initialExclus
     }
   }
 
-  for (const [targetCount, countProb] of countDist) {
-    const needDraw = Math.max(0, targetCount - fixedEntries.length)
-    recurse([...fixedEntries], initialPool, needDraw, countProb, initialExclusivePicked)
+  for (const branch of admissionBranches) {
+    const poolSize = fixedEntries.length + branch.pool.length
+    const countDist = getUnpredictableCountDistribution(poolSize, maxSlots)
+    for (const [targetCount, countProb] of countDist) {
+      const needDraw = Math.max(0, targetCount - fixedEntries.length)
+      recurse([...fixedEntries], branch.pool, needDraw, branch.prob * countProb, initialExclusivePicked)
+    }
   }
 
   return [...outcomeMap.values()]

@@ -707,7 +707,9 @@ function buildRepresentativeItem(base, itemLevel, variant, specs, extraP, extraS
 }
 
 /**
- * 为重铸台独占词缀垫词筛选当前底材可用、与目标词缀组无冲突、按单价排序的工艺台独占词缀池。
+ * 为重铸台独占词缀垫词筛选当前底材可用、与目标词缀组无冲突、按单价排序的 3.30 确认独占工艺池。
+ * 严格遵循 PoE 1 3.26~3.30 实机规则：仅限辛迪加/琼大师解锁独占工艺（crafted-veiled），
+ * 严禁纳入 3.30 非独占的普通工艺台词缀（属性、抗性、低阶生命、战吼无法增助、1/2 局部锁词等）。
  */
 export function selectExclusiveBenchPadsForBase(dataset, base, itemLevel, excludedGroupIds = new Set(), priceMap = {}) {
   void itemLevel
@@ -736,7 +738,7 @@ export function selectExclusiveBenchPadsForBase(dataset, base, itemLevel, exclud
         groupId: modifier.groupId,
         hover
       }, dataset)
-      if (!excl.isExclusive || !excl.usableForPadding) continue
+      if (!excl.isExclusive || !excl.usableForPadding || excl.poolCategory !== 'crafted-veiled') continue
       const key = `${modifier.affixType}:${modifier.groupId}`
       const cand = {
         modifier,
@@ -744,17 +746,13 @@ export function selectExclusiveBenchPadsForBase(dataset, base, itemLevel, exclud
         groupId: modifier.groupId,
         affixType: modifier.affixType,
         poolCategory: excl.poolCategory,
-        isVeiledBench: excl.poolCategory === 'crafted-veiled',
+        isVeiledBench: true,
         cost: sumCosts([option.cost]),
         chaosCost: priced.totalChaos,
         text: option.text || modifier.name || ''
       }
       const prev = bestByGroup.get(key)
-      if (
-        !prev
-        || cand.chaosCost < prev.chaosCost - 1e-6
-        || (Math.abs(cand.chaosCost - prev.chaosCost) <= 1e-6 && cand.isVeiledBench && !prev.isVeiledBench)
-      ) {
+      if (!prev || cand.chaosCost < prev.chaosCost - 1e-6) {
         bestByGroup.set(key, cand)
       }
     }
@@ -762,21 +760,15 @@ export function selectExclusiveBenchPadsForBase(dataset, base, itemLevel, exclud
 
   const sortPads = (list) => list.sort((a, b) =>
     (a.chaosCost - b.chaosCost)
-    || (Number(b.isVeiledBench) - Number(a.isVeiledBench))
     || a.groupId.localeCompare(b.groupId)
   )
   const prefixPads = sortPads([...bestByGroup.values()].filter((p) => p.affixType === 'prefix'))
   const suffixPads = sortPads([...bestByGroup.values()].filter((p) => p.affixType === 'suffix'))
   if (!prefixPads.length && !suffixPads.length) return null
 
-  const multimodCost = resolve330MetaCraftCost('multimod', base)
-  const multimodPriced = priceCostList(multimodCost, priceMap)
   return {
     prefixPads,
     suffixPads,
-    multimodCost,
-    multimodChaos: multimodPriced.valid ? multimodPriced.totalChaos : Infinity,
-    multimodValid: multimodPriced.valid,
     scouringCost: [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }],
     scouringChaos: scourP.unitChaos
   }
@@ -1654,10 +1646,17 @@ function evaluateUnpredictableRecombinePlan({
         : `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品${exclusivePadding ? '（先移除残留工艺词缀并重新补垫独占工艺）' : ''}并仅重做另一件胚子`)
     : `若合成失败未出齐目标词缀，换新${donorBasePrefix}底材重新制备双胚子`
 
+  const formatPadNameCn = (pad) => {
+    const raw = String(pad?.text || pad?.modifier?.name || '').replace(/\r?\n/g, ' / ').trim()
+    return raw ? `【${raw}】` : ''
+  }
+  const padSampleA = padPlanA?.pads?.[0] ? formatPadNameCn(padPlanA.pads[0]) : ''
+  const padSampleB = padPlanB?.pads?.[0] ? formatPadNameCn(padPlanB.pads[0]) : ''
+  const padDetailHint = (padSampleA || padSampleB)
+    ? `（示例辛迪加工艺：胚子 A ${padSampleA || '空位可略'}，胚子 B ${padSampleB || '空位可略'}）`
+    : ''
   const padStepDesc = exclusivePadding
-    ? (exclusivePadding.mode === 'multimod-double'
-        ? `在空位胚子上附魔「多大师 + 不同词缀组的独占工艺词缀」扩充词池（全局最多保留 1 条独占词），合成达标后若留有工艺词缀则用 1 颗重铸石移除工艺属性（多轮垫词期望耗材约 ${totalPadChaos.toFixed(1)} C）`
-        : `在两件胚子的空位上分别附魔 1 条不同词缀组的廉价独占工艺词缀扩充词池（全局最多保留 1 条独占词），合成达标后若留有工艺词缀则用 1 颗重铸石移除工艺属性（多轮垫词期望耗材约 ${totalPadChaos.toFixed(1)} C）`)
+    ? `在两件胚子的空位上分别附魔 1 条不同词缀组的辛迪加独占工艺词缀${padDetailHint}（3.26~3.30 实机每侧最多 1 条独占入池、整装全局最多保留 1 条），合成达标后若留有工艺词缀则用 1 颗重铸石移除工艺属性（多轮垫词期望耗材约 ${totalPadChaos.toFixed(1)} C）`
     : ''
 
   const policyExclusivePadding = exclusivePadding
@@ -3093,7 +3092,8 @@ export function generateRecombinatorStageCandidates({
             unpredictableCandidates.push(stage)
           }
 
-          // 3.30 独占词缀垫词路线（廉价单工艺独占垫词 & 多大师双独占工艺垫词），仅对有空槽的干净/低词数胚子评估，纳入多轮垫词与清理成本，与其他路线同台比价
+          // 3.26~3.30 独占词缀垫词路线（仅限已确认独占的辛迪加/琼大师单工艺词缀，严禁使用已于 3.26 废除的多大师叠加多独占膨胀机制）：
+          // 严格按实机「掷槽前每侧上限 1 条独占入池」评估，且仅当真实 3.30 规则下比同拆分不垫词方案严格更省钱时才纳入竞争。
           const cleanEnoughForPad = !split.isCrossSideOverlap && slA.avgTotal <= 4.3 && slB.avgTotal <= 4.3
           const openTargetA = sameTargetSide === 'prefix'
             ? (base.maxAffixes.prefix - slA.avgP)
@@ -3112,7 +3112,7 @@ export function generateRecombinatorStageCandidates({
           ) {
             const singlePadConfig = {
               mode: 'single-craft',
-              label: '廉价单工艺独占垫词',
+              label: '辛迪加单工艺独占垫词',
               donorA: { useMultimod: false, allowSingleWithMultimod: false, pads: singleSidePads.padsA, multimodValid: false, multimodChaos: Infinity, multimodCost: [] },
               donorB: { useMultimod: false, allowSingleWithMultimod: false, pads: singleSidePads.padsB, multimodValid: false, multimodChaos: Infinity, multimodCost: [] },
               scouringCost: padCatalog.scouringCost,
@@ -3135,72 +3135,17 @@ export function generateRecombinatorStageCandidates({
               priceMap,
               baseCostOverrides,
               displayOverrides,
-              stageTitle: stageTitle || '君锋镇重铸台 · 独占垫词合装',
+              stageTitle: stageTitle || '君锋镇重铸台 · 辛迪加独占垫词合装',
               stageKind,
               avgFillerP,
               avgFillerS
             })
-            if (paddedSingle && Number.isFinite(paddedSingle.expectedChaos)) {
-              unpredictableCandidates.push(paddedSingle)
-            }
-
             if (
-              padCatalog.multimodValid
-              && fullPads
-              && slA.avgTotal <= 3.5
-              && slB.avgTotal <= 3.5
-              && (
-                (pA.expectedChaos + pB.expectedChaos) >= padCatalog.multimodChaos * 0.25
-                || targetSpecs.length >= 3
-              )
+              paddedSingle
+              && Number.isFinite(paddedSingle.expectedChaos)
+              && (!stage || paddedSingle.expectedChaos < stage.expectedChaos - 1e-6)
             ) {
-              const multimodPadConfig = {
-                mode: 'multimod-double',
-                label: '多大师+双独占工艺垫词',
-                donorA: {
-                  useMultimod: true,
-                  allowSingleWithMultimod: allTargetsSameSide && pSpecsAll.length > 0,
-                  pads: fullPads.padsA,
-                  multimodValid: padCatalog.multimodValid,
-                  multimodChaos: padCatalog.multimodChaos,
-                  multimodCost: padCatalog.multimodCost
-                },
-                donorB: {
-                  useMultimod: true,
-                  allowSingleWithMultimod: allTargetsSameSide && pSpecsAll.length > 0,
-                  pads: fullPads.padsB,
-                  multimodValid: padCatalog.multimodValid,
-                  multimodChaos: padCatalog.multimodChaos,
-                  multimodCost: padCatalog.multimodCost
-                },
-                scouringCost: padCatalog.scouringCost,
-                scouringChaos: padCatalog.scouringChaos
-              }
-              const paddedMultimod = evaluateUnpredictableRecombinePlan({
-                dataset,
-                base,
-                itemLevel,
-                variant,
-                targetSpecs,
-                specsA: split.specsA,
-                specsB: split.specsB,
-                prepA: pA,
-                prepB: pB,
-                reqOpenP,
-                reqOpenS,
-                opportunisticBenchSpecs,
-                exclusivePadding: multimodPadConfig,
-                priceMap,
-                baseCostOverrides,
-                displayOverrides,
-                stageTitle: stageTitle || '君锋镇重铸台 · 多大师独占垫词合装',
-                stageKind,
-                avgFillerP,
-                avgFillerS
-              })
-              if (paddedMultimod && Number.isFinite(paddedMultimod.expectedChaos)) {
-                unpredictableCandidates.push(paddedMultimod)
-              }
+              unpredictableCandidates.push(paddedSingle)
             }
           }
         }

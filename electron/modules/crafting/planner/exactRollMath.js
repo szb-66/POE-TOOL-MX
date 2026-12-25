@@ -1193,6 +1193,7 @@ export function computeExactPoolRareRollDistribution({
     missFullPAndNeedOpenSProb: 0,
     missFullSAndNeedOpenPProb: 0,
     swapSharesByElement: new Map(),
+    swapSharesByPair: new Map(),
     benchFinishShares: new Map(),
     usedWalleniusBuckets: false
   })
@@ -1363,14 +1364,37 @@ export function computeExactPoolRareRollDistribution({
           return {
             targetSlotIdx: slotIdx,
             targetSpec: spec,
-            eligibleTierIds: tInfo.eligibleTierIds || sib.eligibleTierIds,
+            targetElement: tInfo.targetElement || resSwapPlan.targetElement || '',
+            eligibleTierIds: new Set(tInfo.eligibleTierIds || sib.eligibleTierIds || []),
             convertCostChaos: Number(tInfo.convertCostChaos ?? sib.convertCostChaos) || 0
           }
         })
         .filter(Boolean)
         .sort((a, b) => a.convertCostChaos - b.convertCostChaos)
       if (targetsForSib.length > 0) {
-        validSiblings.push({ sib, sideNum, targetsForSib })
+        // 混合阶级门槛检测（如 T1 火抗 + T4 冰抗）：严禁用并集将 T4 兄弟越权转入 T1 目标！
+        // 计算所有关联目标的阶级交集（strictTierIds：可转任意目标）与仅满足低阶目标的差集（looseOnlyTierIds）。
+        const unionTierIds = new Set()
+        for (const t of targetsForSib) {
+          for (const tid of t.eligibleTierIds) unionTierIds.add(tid)
+        }
+        let strictTierIds = new Set(targetsForSib[0].eligibleTierIds)
+        for (let ti = 1; ti < targetsForSib.length; ti += 1) {
+          const nextSet = new Set()
+          for (const tid of strictTierIds) {
+            if (targetsForSib[ti].eligibleTierIds.has(tid)) nextSet.add(tid)
+          }
+          strictTierIds = nextSet
+        }
+        const looseOnlyTierIds = new Set()
+        for (const tid of unionTierIds) {
+          if (!strictTierIds.has(tid)) looseOnlyTierIds.add(tid)
+        }
+        const hasSplitTiers = targetsForSib.length > 1 && looseOnlyTierIds.size > 0
+        for (const t of targetsForSib) {
+          t.requiresStrictTier = hasSplitTiers && ![...looseOnlyTierIds].some((tid) => t.eligibleTierIds.has(tid))
+        }
+        validSiblings.push({ sib, sideNum, targetsForSib, unionTierIds, strictTierIds, looseOnlyTierIds, hasSplitTiers })
       }
     }
     if (!validSiblings.length) return null
@@ -1388,9 +1412,13 @@ export function computeExactPoolRareRollDistribution({
         poolIndices: [],
         benchSpecs: [],
         sibling: vs.sib,
-        swapTargets: vs.targetsForSib
+        swapTargets: vs.targetsForSib,
+        unionTierIds: vs.unionTierIds,
+        strictTierIds: vs.strictTierIds,
+        looseOnlyTierIds: vs.looseOnlyTierIds,
+        hasSplitTiers: vs.hasSplitTiers
       })
-      sibSlotEntries.push({ slotIdx: si, element: vs.sib.element, targets: vs.targetsForSib })
+      sibSlotEntries.push({ slotIdx: si, element: vs.sib.element, targets: vs.targetsForSib, hasSplitTiers: vs.hasSplitTiers })
     }
     return { sibSlotEntries, targetSlotEntries }
   })()
@@ -1413,14 +1441,17 @@ export function computeExactPoolRareRollDistribution({
       let info = groupInfo.get(gKey)
       if (!info) {
         const si = slotByKey.has(gKey) ? slotByKey.get(gKey) : -1
-        info = { groupId: gid, side, totalW: 0, slotIdx: si, hitW: 0 }
+        info = { groupId: gid, side, totalW: 0, slotIdx: si, hitW: 0, lowHitW: 0 }
         groupInfo.set(gKey, info)
       }
       info.totalW += w
       if (info.slotIdx >= 0) {
         const slot = slots[info.slotIdx]
         if (slot.kind === 'res-swap-sib') {
-          if (slot.sibling?.eligibleTierIds?.has(entry.tier.id)) {
+          if (slot.hasSplitTiers) {
+            if (slot.strictTierIds?.has(entry.tier.id)) info.hitW += w
+            else if (slot.looseOnlyTierIds?.has(entry.tier.id)) info.lowHitW += w
+          } else if (slot.unionTierIds?.has(entry.tier.id)) {
             info.hitW += w
           }
         } else if (slot.specs.some((sp) => entrySatisfiesTargetSpec(entry.modifier, entry.tier, sp))) {
@@ -1430,11 +1461,12 @@ export function computeExactPoolRareRollDistribution({
     }
 
     const nonTargetWeights = [[], []]
-    const slotMeta = slots.map((s) => ({ side: s.side, totalW: 0, hitW: 0 }))
+    const slotMeta = slots.map((s) => ({ side: s.side, totalW: 0, hitW: 0, lowHitW: 0 }))
     for (const info of groupInfo.values()) {
       if (info.slotIdx >= 0) {
         slotMeta[info.slotIdx].totalW += info.totalW
         slotMeta[info.slotIdx].hitW += info.hitW
+        slotMeta[info.slotIdx].lowHitW += info.lowHitW
       } else {
         nonTargetWeights[info.side].push(info.totalW)
       }
@@ -1457,10 +1489,18 @@ export function computeExactPoolRareRollDistribution({
   // Feasibility check (allowing at most 1 unrollable opportunistic bench shortfall total)
   const slotCanHitViaSwap = (slotIdx) => {
     if (!activePoolResSwap) return false
-    return activePoolResSwap.sibSlotEntries.some((se) =>
-      (mainStats.slotMeta[se.slotIdx].hitW > 0 || (tagStats ? tagStats.slotMeta[se.slotIdx].hitW > 0 : false))
-      && se.targets.some((t) => t.targetSlotIdx === slotIdx)
-    )
+    return activePoolResSwap.sibSlotEntries.some((se) => {
+      const target = se.targets.find((t) => t.targetSlotIdx === slotIdx)
+      if (!target) return false
+      const mainMeta = mainStats.slotMeta[se.slotIdx]
+      const tagMeta = tagStats ? tagStats.slotMeta[se.slotIdx] : null
+      const strictHit = (mainMeta.hitW > 0) || Boolean(tagMeta && tagMeta.hitW > 0)
+      if (strictHit) return true
+      if (!target.requiresStrictTier) {
+        return (mainMeta.lowHitW > 0) || Boolean(tagMeta && tagMeta.lowHitW > 0)
+      }
+      return false
+    })
   }
   let unrollableDeficit = 0
   for (let i = 0; i < r; i += 1) {
@@ -1558,9 +1598,10 @@ export function computeExactPoolRareRollDistribution({
   // PATH A: 100% Exact Without-Replacement Sparse DP + Pool Absorption Folding
   // =========================================================================
   if (useExactSparseDP) {
+    const slotRadices = slots.map((s) => (s.hasSplitTiers ? 4 : 3))
     const strides = [1]
-    for (let i = 0; i < numSlots; i += 1) strides.push(strides[i] * 3)
-    const getDigit = (mask, i) => Math.floor(mask / strides[i]) % 3
+    for (let i = 0; i < numSlots; i += 1) strides.push(strides[i] * slotRadices[i])
+    const getDigit = (mask, i) => Math.floor(mask / strides[i]) % slotRadices[i]
     const setDigit = (mask, i, val) => mask + (val - getDigit(mask, i)) * strides[i]
 
     // Precompute Wallenius remaining group weights for each pool (used ONLY after pool is absorbed!)
@@ -1713,29 +1754,33 @@ export function computeExactPoolRareRollDistribution({
         return { ...direct, swapElement: null }
       }
       // 优先评估无工艺补位但只需 1 次花园转抗即可达标的组合（与 evaluateGoalSpec 语义严格对齐）
+      // 当存在混合阶级门槛（hasSplitTiers）时：digit=1 可转任意目标，digit=3 严禁越权转入高阶目标！
       let bestSwapNoBench = null
       let bestSwapWithBench = null
       for (const se of activePoolResSwap.sibSlotEntries) {
-        if (getDigit(mask, se.slotIdx) !== 1) continue
+        const dSib = getDigit(mask, se.slotIdx)
+        if (dSib !== 1 && dSib !== 3) continue
         for (const t of se.targets) {
+          if (dSib === 3 && t.requiresStrictTier) continue
           // 严格 PoE 1 规则：目标抗性词缀组必须为 0(未出现)，若为 2(低阶同组占位) 严禁转抗！
           if (getDigit(mask, t.targetSlotIdx) !== 0) continue
           const swappedMask = setDigit(mask, t.targetSlotIdx, 1)
           const res = evalDirectMaskGoal(swappedMask)
           if (!res.ok) continue
+          const swapPair = t.targetElement ? `${se.element}->${t.targetElement}` : ''
           if (!res.benchSpec) {
             if (!bestSwapNoBench || t.convertCostChaos < bestSwapNoBench.cost) {
-              bestSwapNoBench = { ok: true, benchSpec: null, swapElement: se.element, cost: t.convertCostChaos }
+              bestSwapNoBench = { ok: true, benchSpec: null, swapElement: se.element, swapPair, cost: t.convertCostChaos }
             }
           } else if (!bestSwapWithBench || t.convertCostChaos < bestSwapWithBench.cost) {
-            bestSwapWithBench = { ok: true, benchSpec: res.benchSpec, swapElement: se.element, cost: t.convertCostChaos }
+            bestSwapWithBench = { ok: true, benchSpec: res.benchSpec, swapElement: se.element, swapPair, cost: t.convertCostChaos }
           }
         }
       }
-      if (bestSwapNoBench) return { ok: true, benchSpec: null, swapElement: bestSwapNoBench.swapElement }
-      if (direct.ok) return { ...direct, swapElement: null }
-      if (bestSwapWithBench) return { ok: true, benchSpec: bestSwapWithBench.benchSpec, swapElement: bestSwapWithBench.swapElement }
-      return { ok: false, benchSpec: null, swapElement: null }
+      if (bestSwapNoBench) return { ok: true, benchSpec: null, swapElement: bestSwapNoBench.swapElement, swapPair: bestSwapNoBench.swapPair }
+      if (direct.ok) return { ...direct, swapElement: null, swapPair: null }
+      if (bestSwapWithBench) return { ok: true, benchSpec: bestSwapWithBench.benchSpec, swapElement: bestSwapWithBench.swapElement, swapPair: bestSwapWithBench.swapPair }
+      return { ok: false, benchSpec: null, swapElement: null, swapPair: null }
     }
 
     const stepDraw = (distMap, poolStats, poolRemWTable) => {
@@ -1905,8 +1950,10 @@ export function computeExactPoolRareRollDistribution({
             const nextP = sm.side === 0 ? p + 1 : p
             const nextS = sm.side === 1 ? s + 1 : s
             const hitW = sm.hitW
-            const missW = Math.max(0, sm.totalW - hitW)
+            const lowHitW = sm.lowHitW || 0
+            const missW = Math.max(0, sm.totalW - hitW - lowHitW)
             if (hitW > 0) addProb(encodeStateKey(setDigit(mask, si, 1), nextS, nextP), prob * (hitW / totalRemW))
+            if (lowHitW > 0) addProb(encodeStateKey(setDigit(mask, si, 3), nextS, nextP), prob * (lowHitW / totalRemW))
             if (missW > 0) addProb(encodeStateKey(setDigit(mask, si, 2), nextS, nextP), prob * (missW / totalRemW))
           }
         }
@@ -1949,6 +1996,7 @@ export function computeExactPoolRareRollDistribution({
     const hitSlotMap = new Map()
     const benchFinishWeightBySpec = new Map()
     const swapWeightByElement = new Map()
+    const swapWeightByPair = new Map()
 
     for (const [key, prob] of finalDist) {
       const p = decodeP(key)
@@ -1981,6 +2029,9 @@ export function computeExactPoolRareRollDistribution({
       pHitTotal += effProb
       if (goal.swapElement) {
         swapWeightByElement.set(goal.swapElement, (swapWeightByElement.get(goal.swapElement) || 0) + effProb)
+      }
+      if (goal.swapPair) {
+        swapWeightByPair.set(goal.swapPair, (swapWeightByPair.get(goal.swapPair) || 0) + effProb)
       }
       if (benchSpec) {
         benchFinishWeightBySpec.set(benchSpec, (benchFinishWeightBySpec.get(benchSpec) || 0) + effProb)
@@ -2042,9 +2093,13 @@ export function computeExactPoolRareRollDistribution({
       }
     }
     const swapSharesByElement = new Map()
+    const swapSharesByPair = new Map()
     if (pHitTotal > 0) {
       for (const [el, w] of swapWeightByElement.entries()) {
         swapSharesByElement.set(el, w / pHitTotal)
+      }
+      for (const [pairKey, w] of swapWeightByPair.entries()) {
+        swapSharesByPair.set(pairKey, w / pHitTotal)
       }
     }
     return {
@@ -2060,6 +2115,7 @@ export function computeExactPoolRareRollDistribution({
       missFullPAndNeedOpenSProb,
       missFullSAndNeedOpenPProb,
       swapSharesByElement,
+      swapSharesByPair,
       benchFinishShares,
       usedWalleniusBuckets: false
     }

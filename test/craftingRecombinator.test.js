@@ -237,31 +237,54 @@ test('3.30.0 核心铁律：彻底移除物等平摊、独占词整装唯一、N
   }
   assert.ok(c86 > 150 && c68 > 150, `应近似 50/50 选底 (86:${c86}, 68:${c68})`)
 
-  // 2) 独占词整装唯一（含 3.30.0e 工艺台独占修正）
-  const craftAffix = {
-    goalId: 'crafted:life',
-    modifierId: 'crafted:life',
-    tierId: 'crafted:life:t1',
-    groupId: 'CraftedLifeTest',
+  // 2) 独占词整装唯一（3.30 现行规则：精华/辛迪加解锁工艺属独占，普通工艺单抗/基础生命非独占）
+  const ordinaryCraftAffix = {
+    goalId: 'crafted:res',
+    modifierId: 'crafted:res',
+    tierId: 'crafted:res:t1',
+    groupId: 'FireResistance',
     affixType: 'suffix',
     source: 'crafted',
-    name: '工艺生命',
+    name: '普通工艺火抗',
     tierName: 'T1',
-    text: '+55 最大生命',
-    rolledText: '+55 最大生命',
+    text: '+20% 火焰抗性',
+    rolledText: '+20% 火焰抗性',
+    weight: 1000
+  }
+  const veiledCraftAffix = {
+    goalId: 'crafted:jun-test-a',
+    modifierId: 'crafted:jun-test-a',
+    tierId: 'crafted:jun-test-a:t1',
+    groupId: 'CraftedJunTestA',
+    affixType: 'suffix',
+    source: 'crafted',
+    hover: '?s=Data%5CMods%2FJunMaster2ModChaosResistanceAndFireResistance',
+    name: '辛迪加双抗工艺',
+    tierName: 'T1',
+    text: '+(11-12)% 火焰与混沌抗性',
+    rolledText: '+(11-12)% 火焰与混沌抗性',
     weight: 1000
   }
   const essAffix = makeAffix(essMod, 0, { source: 'essence' })
   assert.equal(isExclusiveAffix(essAffix, dataset), true)
-  assert.equal(isExclusiveAffix(craftAffix, dataset), true)
+  assert.equal(isExclusiveAffix(veiledCraftAffix, dataset), true)
+  assert.equal(isExclusiveAffix(ordinaryCraftAffix, dataset), false)
 
   const itemExA = makeItem(ring, {
     prefixes: [essAffix, makeAffix(natPrefixes[0]), makeAffix(natPrefixes[1])],
-    suffixes: [craftAffix]
+    suffixes: [veiledCraftAffix]
   })
   const itemExB = makeItem(ring, {
     prefixes: [makeAffix(natPrefixes[2]), makeAffix(natPrefixes[3])],
-    suffixes: [{ ...craftAffix, groupId: 'CraftedResTest', tierId: 'crafted:res:t1', text: '+20% 火焰抗性' }]
+    suffixes: [{
+      ...veiledCraftAffix,
+      goalId: 'crafted:jun-test-b',
+      modifierId: 'crafted:jun-test-b',
+      groupId: 'CraftedJunTestB',
+      tierId: 'crafted:jun-test-b:t1',
+      hover: '?s=Data%5CMods%2FJunMaster2ModColdAndChaosResistance',
+      text: '+(11-12)% 冰霜与混沌抗性'
+    }]
   })
   for (let i = 0; i < 600; i += 1) {
     const out = executeUnpredictableRecombine(dataset, itemExA, itemExB, rng)

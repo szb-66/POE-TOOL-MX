@@ -1462,11 +1462,12 @@ export function evaluatePoolResistanceSwapOption(dataset, base, itemLevel, varia
       if (!opt.applicable) continue
       for (const sib of opt.siblings) {
         if (presentGroupSet.has(sib.modifier.groupId)) continue
+        const clonedTierIds = new Set(sib.eligibleTierIds)
         const targetEntry = {
           targetSpec: gEntry.spec,
           targetElement: gEntry.element,
-          eligibleTiers: sib.eligibleTiers,
-          eligibleTierIds: sib.eligibleTierIds,
+          eligibleTiers: Array.isArray(sib.eligibleTiers) ? [...sib.eligibleTiers] : [],
+          eligibleTierIds: clonedTierIds,
           convertCraft: sib.convertCraft,
           convertCost: sib.convertCost,
           convertCostChaos: sib.convertCostChaos
@@ -1475,14 +1476,15 @@ export function evaluatePoolResistanceSwapOption(dataset, base, itemLevel, varia
         if (!prev) {
           sibByElement.set(sib.element, {
             ...sib,
+            eligibleTierIds: new Set(clonedTierIds),
             targetSpec: gEntry.spec,
             targetElement: gEntry.element,
             targets: [targetEntry]
           })
         } else {
           prev.targets.push(targetEntry)
-          // 合并可转换的最高允许阶级并集，并按最便宜转换作为主成本展示
-          for (const tid of sib.eligibleTierIds) prev.eligibleTierIds.add(tid)
+          // 合并可转换的最高允许阶级并集到聚合对象独立 Set 中（严禁污染任意 targetEntry.eligibleTierIds）
+          for (const tid of clonedTierIds) prev.eligibleTierIds.add(tid)
           prev.targets.sort((a, b) => a.convertCostChaos - b.convertCostChaos)
           const cheapest = prev.targets[0]
           prev.targetSpec = cheapest.targetSpec

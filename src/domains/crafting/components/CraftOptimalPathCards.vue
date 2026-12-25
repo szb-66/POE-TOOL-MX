@@ -240,6 +240,17 @@
                     <span class="delta-pill is-warn">底材估价</span>
                   </el-tooltip>
                   <el-tooltip
+                    v-for="(unc, uIdx) in (altPlan.modelUncertainties || [])"
+                    :key="`alt-unc-${aIdx}-${uIdx}`"
+                    placement="top"
+                    :content="`${unc.sourceLabel ? `来源：${unc.sourceLabel}。` : ''}${unc.note}`"
+                    effect="dark"
+                  >
+                    <span class="uncertainty-pill" data-testid="alt-uncertainty-pill">
+                      {{ unc.badgeLabel || '社区实测近似' }} ⓘ
+                    </span>
+                  </el-tooltip>
+                  <el-tooltip
                     v-if="altPlan.valueMode && altPlan.itemLevelBracket"
                     :content="formatValueModePlanTooltip(altPlan)"
                     placement="top"
@@ -2022,10 +2033,17 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--el-color-warning-dark-2, #b88230);
-  background: var(--el-color-warning-light-9, rgba(230, 162, 60, 0.12));
-  border: 1px solid var(--el-color-warning-light-5, rgba(230, 162, 60, 0.35));
+  color: #9a5b13;
+  background: rgba(230, 162, 60, 0.14);
+  border: 1px solid rgba(217, 138, 30, 0.42);
   cursor: help;
+}
+
+:global(html.dark) .uncertainty-pill,
+:global([data-theme='dark']) .uncertainty-pill {
+  color: #f6c970;
+  background: rgba(245, 196, 105, 0.16);
+  border-color: rgba(245, 196, 105, 0.48);
 }
 
 .diagnostic-actions {

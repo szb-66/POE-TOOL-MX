@@ -959,6 +959,12 @@ export class CraftingPriceService {
 
     const observedAt = new Date(nowTs).toISOString()
     const fetched = []
+    const shouldBreakOnError = (errLike) => {
+      const msg = String(errLike?.message || errLike?.code || errLike || '').toLowerCase()
+      const status = Number(errLike?.status || errLike?.statusCode || errLike?.response?.status || 0)
+      if (status === 429 || status === 401 || status === 403) return true
+      return /\b(429|401|403)\b|rate[_\s-]?limit|too\s+many\s+requests|auth[_\s-]?required|unauthorized|forbidden|未登录|登录已失效/.test(msg)
+    }
     for (let i = 0; i < targets.length; i += 1) {
       const spec = targets[i]
       if (i > 0 && this.beastTradeMinIntervalMs > 0) {
@@ -971,6 +977,14 @@ export class CraftingPriceService {
           exactBase: true,
           dcRateOverride: Number(dcRate) > 0 ? Number(dcRate) : null
         })
+        if (
+          quoted?.quoteStatus === 'rate_limited'
+          || quoted?.quoteStatus === 'auth_required'
+          || shouldBreakOnError(quoted?.error || quoted?.message)
+        ) {
+          this.logger?.warn?.(`[crafting/priceService] 官方市集查询野兽触发限流/认证异常（${quoted?.quoteStatus || quoted?.message || 'unknown'}），立即早停本轮剩余补查`)
+          break
+        }
         const chaosValue = Number(quoted?.referenceChaos)
         if (quoted?.quoteStatus !== 'ok' || !(Number.isFinite(chaosValue) && chaosValue > 0)) {
           continue
@@ -995,9 +1009,50 @@ export class CraftingPriceService {
         })
       } catch (error) {
         this.logger?.warn?.(`[crafting/priceService] 官方市集查询野兽 ${spec.resourceId} 失败，已跳过:`, error?.message || error)
+        if (shouldBreakOnError(error)) {
+          this.logger?.warn?.('[crafting/priceService] 检测到官方市集 429/401/403 异常，立即早停本轮剩余野兽补查')
+          break
+        }
       }
     }
     return fetched
+  }
+
+  /**
+   * 按需向官方市集补查指定野兽资源 ID（含 5 只默认非自动刷新野兽：黑羽之莫丽根与四大初子），
+   * 仅在已登录、非孤立赛季且目标尚缺有效价格（亦无手动覆盖）时触发；无挂单/失败严禁编造价格。
+   */
+  async refreshMissingBeasts(resourceIds = [], { league = '' } = {}) {
+    const requested = [...new Set((resourceIds || []).map((id) => String(id || '').trim()).filter((id) => id.startsWith('beast:')))]
+    if (!requested.length) return this.getSnapshot({ league })
+    const effectiveLeague = String(league || this.resolveLeague('') || this.lastLeague || '').trim()
+    if (!effectiveLeague || this.isIsolatedLeague(effectiveLeague)) {
+      return this.getSnapshot({ league: effectiveLeague })
+    }
+    const existing = this.relevantRecords()
+    const dcRate = this.lastDcRate || findBenchmark(existing, 'currency:divine', ['神圣石', 'Divine Orb'], this.now()) || 0
+    const beastTradeRecords = await this._fetchMissingBeastsFromOfficialTrade({
+      existingRecords: existing,
+      league: effectiveLeague,
+      dcRate,
+      resourceIds: requested
+    })
+    if (beastTradeRecords.length > 0) {
+      this.records = filterCraftingPrices(
+        deduplicateRecordsByResourceId([...this.records, ...beastTradeRecords]),
+        this.getRequiredResources()
+      )
+      if (this.cacheFile) {
+        await writeFile(this.cacheFile, JSON.stringify({
+          serverId: this.serverMode(),
+          league: this.lastLeague || effectiveLeague,
+          dcRate: this.lastDcRate || null,
+          fetchedAt: this.fetchedAt || this.now(),
+          records: this.records
+        }, null, 2)).catch(() => null)
+      }
+    }
+    return this.getSnapshot({ league: effectiveLeague })
   }
 
   async _fetchInternationalPrices({ targetLeague, force }) {

@@ -277,6 +277,29 @@ export class CraftingService {
     return this.marketQuotes.quote(request)
   }
 
+  async refreshMissingBeasts(resourceIds = [], options = {}) {
+    await this.initializePrices().catch(() => null)
+    return this.prices.refreshMissingBeasts(resourceIds, options)
+  }
+
+  resolveOnDemandBeastResourceIds(request = {}) {
+    const ids = new Set()
+    const targets = Array.isArray(request?.explicitTargets) ? request.explicitTargets : []
+    for (const t of targets) {
+      if (!t || t.enabled === false) continue
+      const text = `${t.goalId || ''} ${t.modifierId || ''} ${t.name || ''} ${t.text || ''}`
+      if (/猫之势|aspect\s+of\s+the\s+cat|farrul/i.test(text)) ids.add('beast:farrul-first-of-the-plains')
+      if (/蛛之势|蜘蛛之势|aspect\s+of\s+the\s+spider|fenumus/i.test(text)) ids.add('beast:fenumus-first-of-the-night')
+      if (/鸟之势|鸟类之势|aspect\s+of\s+the\s+avian|saqawal/i.test(text)) ids.add('beast:saqawal-first-of-the-sky')
+      if (/蟹之势|螃蟹之势|aspect\s+of\s+the\s+crab|craiceann/i.test(text)) ids.add('beast:craiceann-first-of-the-deep')
+    }
+    const extraIds = Array.isArray(request?.onDemandBeastIds) ? request.onDemandBeastIds : []
+    for (const id of extraIds) {
+      if (typeof id === 'string' && id.startsWith('beast:')) ids.add(id)
+    }
+    return [...ids]
+  }
+
   async prepareValueModeBaseQuotes(request = {}, priceMap = {}, { maxQuotes = 4, signal, onProgress } = {}) {
     if (!request?.valueMode || !request?.baseId) return {}
     if (signal?.aborted) return {}
