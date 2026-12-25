@@ -2,6 +2,7 @@ import { parseItemInfo } from './parser.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { buildCraftingAffixPayload } from './craftingAffixPayload.js'
 import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSockets, matchMapRequirements } from './matcher.js'
+import { evaluateSmartExaltedPlan } from '../crafting/exaltedAdvisor.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
@@ -77,6 +78,7 @@ export function evaluateClipboardItem({
       groupResults: []
     }
     let alterationPlan = null
+    let exaltedPlan = null
     if (config && config.moduleTwo && config.moduleTwo.enabled) {
       affixMatchResult = Array.isArray(config.moduleTwo.affixGroups)
         ? runMatchAffixes(itemInfo, config.moduleTwo.affixGroups)
@@ -86,8 +88,9 @@ export function evaluateClipboardItem({
             config.moduleTwo.selectedAffixes || [],
             config.moduleTwo.selectedCount || 1
           )
-      if ((config.moduleTwo.mode || 'alteration') === 'alteration') {
-        const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
+      const affixMode = config.moduleTwo.mode || 'alteration'
+      const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
+      if (affixMode === 'alteration') {
         alterationPlan = Array.isArray(config.moduleTwo.affixGroups)
           ? runEvaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
               enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
@@ -103,6 +106,30 @@ export function evaluateClipboardItem({
               resolveAffixType,
               matchResult: affixMatchResult
             })
+      }
+      const smartExaltedEnabled = (affixMode === 'alteration' && Boolean(config.moduleTwo.enableAlterationExalted))
+        || (affixMode === 'alchemy' && Boolean(config.moduleTwo.enableAlchemyExalted))
+      if (smartExaltedEnabled) {
+        const smartContext = crafting?.getSmartExaltedContext?.() || {}
+        const evalOptions = {
+          mode: affixMode,
+          enableExalted: true,
+          enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
+          enableRegal: Boolean(config.moduleTwo.enableRegal),
+          resolveAffixType,
+          matchResult: affixMatchResult,
+          dataset: smartContext.dataset ?? null,
+          ...(!Array.isArray(config.moduleTwo.affixGroups) ? {
+            selectedAffixes: config.moduleTwo.selectedAffixes || [],
+            selectedCount: config.moduleTwo.selectedCount || 1
+          } : {})
+        }
+        const targets = Array.isArray(config.moduleTwo.affixGroups)
+          ? config.moduleTwo.affixGroups
+          : (config.moduleTwo.requiredAffixes || [])
+        exaltedPlan = typeof crafting?.evaluateSmartExaltedPlan === 'function'
+          ? crafting.evaluateSmartExaltedPlan(itemInfo, targets, evalOptions)
+          : evaluateSmartExaltedPlan(itemInfo, targets, evalOptions)
       }
     }
 
@@ -171,6 +198,7 @@ export function evaluateClipboardItem({
       matchedGroupName: affixMatchResult.matchedGroupName,
       affixGroupResults: affixMatchResult.groupResults,
       ...(alterationPlan ? { alterationPlan } : {}),
+      ...(exaltedPlan ? { exaltedPlan } : {}),
       eldritchImplicitMatch: eldritchMatchResult.isMatch,
       matchedEldritchTargetName: eldritchMatchResult.matchedTargetName,
       matchedEldritchText: eldritchMatchResult.matchedText,

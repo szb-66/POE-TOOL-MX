@@ -16,6 +16,7 @@ import {
 } from './manualLocalization.js'
 import { getServer } from '../../../shared/serverMode.js'
 import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEdit, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, openManualVeiledUnveil, previewManualAction, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, switchManualMirrorSource, undoManualAction } from './manualCrafting.js'
+import { evaluateSmartExaltedPlan } from './exaltedAdvisor.js'
 
 export class CraftingService {
   constructor({
@@ -99,6 +100,25 @@ export class CraftingService {
 
   resolveCatalogAffixType(condition) {
     return this.repository.resolveCatalogAffixType(condition)
+  }
+
+  getSmartExaltedContext() {
+    let dataset = null
+    try {
+      dataset = this.repository.getDataset()
+    } catch {
+      dataset = null
+    }
+    return { dataset }
+  }
+
+  evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, options = {}) {
+    const context = this.getSmartExaltedContext()
+    return evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, {
+      ...context,
+      resolveAffixType: (condition) => this.resolveCatalogAffixType(condition),
+      ...options
+    })
   }
 
   naturalBaseImplicitTexts(baseName) {

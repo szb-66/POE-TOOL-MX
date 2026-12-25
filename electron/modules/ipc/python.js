@@ -383,6 +383,18 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         continueCurrencyUsage: config?.continueCurrencyUsage
       })
 
+      // 启用智能崇高时预热本地离线词缀数据集（不访问网络与价格服务）
+      const m2 = trusted.preset?.moduleTwo
+      const smartExaltedRequested = Boolean(
+        m2 && m2.enabled !== false && (
+          ((m2.mode || 'alteration') === 'alteration' && m2.enableAlterationExalted)
+          || (m2.mode === 'alchemy' && m2.enableAlchemyExalted)
+        )
+      )
+      if (mode === 'items' && craftingKind === 'general' && smartExaltedRequested && typeof crafting?.initialize === 'function') {
+        await crafting.initialize().catch(() => null)
+      }
+
       // 保持文件监听配置上下文（同时兼容非管道回退与停止时的地图统计读取）
       fileWatcher.startFileWatcher(trusted.preset)
 

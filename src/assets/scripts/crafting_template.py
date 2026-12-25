@@ -172,6 +172,7 @@ python_rules = {}
 currency_expected_names = {}
 verified_currency_types = set()
 currency_remaining_counts = {}
+smart_exalted_unavailable_reason = ""
 last_currency_error = None
 _last_accepted_item_text = None
 _consecutive_identical_item_reads = 0
@@ -196,7 +197,15 @@ action_position = {"x": 0, "y": 0}
 crafting_kind = "general"
 crafting_options = {
     "checkInitialItem": True,
-    "affix": {"enabled": False, "mode": "alteration", "enableAugmentation": False, "enableRegal": False, "enableExalted": False},
+    "affix": {
+        "enabled": False,
+        "mode": "alteration",
+        "enableAugmentation": False,
+        "enableRegal": False,
+        "enableExalted": False,
+        "enableAlterationExalted": False,
+        "enableAlchemyExalted": False,
+    },
     "socket": {"enabled": False, "socket": {"enabled": False, "count": 0}, "link": {"enabled": False, "count": 0}, "color": {"enabled": False, "red": 0, "green": 0, "blue": 0}},
     "eldritch": {"enabled": False, "currency": ""},
 }
@@ -214,7 +223,7 @@ def apply_runtime_config(config):
     global stop_shortcut, pynput_stop_shortcut
     global currency_positions, required_currency_types, localization_snapshot, python_rules, currency_expected_names
     global stash_tab_selection, batch_config, affix_item_level_requirements, batch_completed_ids, batch_skipped_ids
-    global item_position, action_position, crafting_kind, crafting_options
+    global item_position, action_position, crafting_kind, crafting_options, smart_exalted_unavailable_reason
 
     cfg = config if isinstance(config, dict) else {}
     server_id = str(cfg.get("serverId") or "cn")
@@ -276,6 +285,7 @@ def apply_runtime_config(config):
     raw_affix = raw_crafting.get("affix") or {}
     raw_socket = raw_crafting.get("socket") or {}
     raw_eldritch = raw_crafting.get("eldritch") or {}
+    smart_exalted_unavailable_reason = ""
     crafting_options = {
         "checkInitialItem": raw_crafting.get("checkInitialItem", True) is not False,
         "affix": {
@@ -284,6 +294,8 @@ def apply_runtime_config(config):
             "enableAugmentation": bool(raw_affix.get("enableAugmentation", False)),
             "enableRegal": bool(raw_affix.get("enableRegal", False)),
             "enableExalted": bool(raw_affix.get("enableExalted", False)),
+            "enableAlterationExalted": bool(raw_affix.get("enableAlterationExalted", False)),
+            "enableAlchemyExalted": bool(raw_affix.get("enableAlchemyExalted", False)),
         },
         "socket": {
             "enabled": bool(raw_socket.get("enabled", False)),
@@ -319,6 +331,33 @@ def _socket_enabled():
 
 def _eldritch_enabled():
     return bool(crafting_options.get("eldritch", {}).get("enabled", False))
+
+
+def _smart_exalted_enabled():
+    affix_cfg = crafting_options.get("affix", {})
+    if not affix_cfg.get("enabled", False):
+        return False
+    mode = str(affix_cfg.get("mode") or "alteration")
+    if mode == "alteration":
+        return bool(affix_cfg.get("enableAlterationExalted", False))
+    if mode == "alchemy":
+        return bool(affix_cfg.get("enableAlchemyExalted", False))
+    return False
+
+
+def _is_optional_smart_exalted_currency(currency):
+    return currency == "exalted" and _smart_exalted_enabled()
+
+
+def _disable_smart_exalted(reason, code="EXALTED_UNAVAILABLE_FALLBACK", phase="input"):
+    global smart_exalted_unavailable_reason
+    if smart_exalted_unavailable_reason:
+        return
+    smart_exalted_unavailable_reason = str(reason or "崇高石不可用")
+    print(f"[提示] {smart_exalted_unavailable_reason}，本次制作将跳过智能补崇高并继续原流程")
+    emit_fn = globals().get("emit_crafting_operation")
+    if callable(emit_fn):
+        emit_fn(phase, "exalted", "skipped", code, f"{smart_exalted_unavailable_reason}，已跳过智能补崇高")
 
 
 def require_game_foreground():
@@ -838,10 +877,11 @@ def start_crafting():
 
 def _run_crafting():
     # 开始制作
-    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name
+    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name, smart_exalted_unavailable_reason
     is_running = True
     _post_currency_settle_seconds = None
     last_currency_error = None
+    smart_exalted_unavailable_reason = ""
     _last_accepted_item_text = None
     _consecutive_identical_item_reads = 0
     specialized_essence_remaining = None
@@ -1173,13 +1213,26 @@ def regal_magic_item_if_needed(result):
     if result.get("affixMatch", False):
         return True, result
     alteration_plan = result.get("alterationPlan")
-    if not isinstance(alteration_plan, dict) or not alteration_plan.get("shouldRegal"):
+    exalted_plan = result.get("exaltedPlan")
+    should_regal = isinstance(alteration_plan, dict) and bool(alteration_plan.get("shouldRegal"))
+    should_regal_bridge = (
+        not should_regal
+        and bool(affix_cfg.get("enableAlterationExalted", False))
+        and not globals().get("smart_exalted_unavailable_reason")
+        and isinstance(exalted_plan, dict)
+        and bool(exalted_plan.get("shouldRegalBridge"))
+    )
+    if not should_regal and not should_regal_bridge:
         skip_reason = alteration_plan.get("skipRegalReason") if isinstance(alteration_plan, dict) else ""
         if skip_reason:
             print(f"[跳过富豪] {skip_reason}")
         return True, result
 
-    print("[提示] 当前魔法物品距离达标仅差 1 条词缀，使用富豪石尝试达标...")
+    if should_regal_bridge:
+        bridge_reason = exalted_plan.get("actionReason") or "当前魔法底材已达魔法上限进度，先使用富豪石升级为稀有以便后续补崇高"
+        print(f"[提示] {bridge_reason}")
+    else:
+        print("[提示] 当前魔法物品距离达标仅差 1 条词缀，使用富豪石尝试达标...")
     if not apply_currency("regal"):
         print("[错误] 使用富豪石失败")
         return False, result
@@ -1199,6 +1252,87 @@ def regal_magic_item_if_needed(result):
     return True, refreshed_result
 
 
+MAX_EXALTED_SLAMS_PER_RARE = 3
+
+
+def _check_smart_exalted_stock_before_apply():
+    """检查智能补崇高可用库存：缺货时优雅降级跳过而不中断改造/点金主流程。"""
+    if globals().get("smart_exalted_unavailable_reason"):
+        return False
+    counts = globals().get("currency_remaining_counts")
+    if isinstance(counts, dict) and "exalted" in counts:
+        remaining = counts.get("exalted")
+        if remaining is not None and remaining <= 0:
+            verifier = globals().get("verify_currency_available")
+            if callable(verifier):
+                status = verifier("exalted")
+                if isinstance(status, dict) and status.get("depleted"):
+                    _disable_smart_exalted("崇高石已用完", "EXALTED_DEPLETED_FALLBACK", phase="input")
+                    return False
+    return True
+
+
+def exalted_rare_item_if_needed(result):
+    if not _smart_exalted_enabled():
+        return True, result
+    if not isinstance(result, dict):
+        return True, result
+    if result.get("affixMatch", False):
+        return True, result
+    if result.get("rarity", "").replace(" ", "") != "稀有":
+        return True, result
+
+    for _ in range(MAX_EXALTED_SLAMS_PER_RARE):
+        if not is_running:
+            return False, result
+        if result.get("affixMatch", False):
+            return True, result
+        if result.get("rarity", "").replace(" ", "") != "稀有":
+            break
+        if globals().get("smart_exalted_unavailable_reason"):
+            break
+
+        exalted_plan = result.get("exaltedPlan")
+        if not isinstance(exalted_plan, dict) or not exalted_plan.get("shouldExalted"):
+            if isinstance(exalted_plan, dict):
+                skip_reason = exalted_plan.get("skipExaltedReason") or ""
+                reason_code = str(exalted_plan.get("reason") or "")
+                if skip_reason and reason_code not in ("disabled", "not_rare", "already_matched"):
+                    print(f"[跳过崇高] {skip_reason}")
+            break
+
+        if not _check_smart_exalted_stock_before_apply():
+            break
+
+        action_reason = exalted_plan.get("actionReason") or "已命中部分目标且仅差 1 词达标，使用崇高石尝试补齐"
+        print(f"[操作] 智能补崇高：{action_reason}")
+        if not apply_currency("exalted"):
+            if not is_running or globals().get("last_currency_error"):
+                return False, result
+            print("[错误] 使用崇高石失败")
+            return False, result
+
+        refreshed_result = read_current_item()
+        if not isinstance(refreshed_result, dict) or refreshed_result.get("error"):
+            error_msg = refreshed_result.get("error") if isinstance(refreshed_result, dict) else "无效结果"
+            error_code = refreshed_result.get("errorCode") if isinstance(refreshed_result, dict) else None
+            fail_item_runtime(f"崇高后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+            return False, result
+        if refreshed_result.get("unchanged"):
+            verifier = globals().get("verify_currency_available")
+            status = verifier("exalted") if callable(verifier) else None
+            if isinstance(status, dict) and status.get("depleted"):
+                _disable_smart_exalted("崇高石已用完", "EXALTED_DEPLETED_FALLBACK", phase="input")
+            else:
+                print("[提示] 崇高后物品文本未变化，结束本轮补崇高并继续原流程")
+            break
+        result = refreshed_result
+        if result.get("affixMatch", False):
+            return True, result
+
+    return True, result
+
+
 def advance_magic_affix_state(result):
     if not isinstance(result, dict):
         return False, result
@@ -1211,6 +1345,11 @@ def advance_magic_affix_state(result):
         return True, result
     regal_success, result = regal_magic_item_if_needed(result)
     if not regal_success:
+        return False, result
+    if result.get("affixMatch", False):
+        return True, result
+    exalted_success, result = exalted_rare_item_if_needed(result)
+    if not exalted_success:
         return False, result
     return True, result
 
@@ -2442,6 +2581,9 @@ def preflight_required_currencies():
             allow_unchanged_text=True
         )
         if not clipboard_text:
+            if _is_optional_smart_exalted_currency(currency):
+                _disable_smart_exalted("仓库中暂无崇高石", "EXALTED_MISSING_FALLBACK", phase="preflight")
+                continue
             return fail_currency_preflight(currency, f"无法复制{expected}位置的物品信息", failure_code="CURRENCY_NOT_FOUND")
         try:
             sequence_after = GetClipboardSequenceNumber()
@@ -2452,6 +2594,9 @@ def preflight_required_currencies():
                 failure_code="CLIPBOARD_UNAVAILABLE"
             )
         if sequence_after == sequence_before:
+            if _is_optional_smart_exalted_currency(currency):
+                _disable_smart_exalted("仓库中暂无崇高石", "EXALTED_MISSING_FALLBACK", phase="preflight")
+                continue
             return fail_currency_preflight(
                 currency,
                 f"{expected}坐标下没有可复制物品，请确认已切换到正确仓库页",
@@ -2471,7 +2616,11 @@ def preflight_required_currencies():
         verified_currency_types.add(currency)
         recorder = globals().get("record_currency_stack_size")
         if callable(recorder):
-            recorder(currency, clipboard_text)
+            stack_count = recorder(currency, clipboard_text)
+            if _is_optional_smart_exalted_currency(currency) and stack_count is not None and stack_count <= 0:
+                verified_currency_types.discard(currency)
+                _disable_smart_exalted("仓库中暂无崇高石", "EXALTED_MISSING_FALLBACK", phase="preflight")
+                continue
         print(f"[预检] {expected}验证通过")
 
     print("EVENT " + json.dumps({

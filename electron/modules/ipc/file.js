@@ -13,6 +13,7 @@ import { parseItemInfo } from '../item/parser.js'
 import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { buildCraftingAffixPayload } from '../item/craftingAffixPayload.js'
 import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSockets, matchMapRequirements } from '../item/matcher.js'
+import { evaluateSmartExaltedPlan } from '../crafting/exaltedAdvisor.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
@@ -101,6 +102,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         groupResults: []
       }
       let alterationPlan = null
+      let exaltedPlan = null
       if (config && config.moduleTwo && config.moduleTwo.enabled) {
         const runMatchAffixes = runRule('matchAffixes', matchAffixes)
         const runEvaluateAlterationPlan = runRule('evaluateAlterationPlan', evaluateAlterationPlan)
@@ -112,8 +114,9 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
               config.moduleTwo.selectedAffixes || [],
               config.moduleTwo.selectedCount || 1
             )
-        if ((config.moduleTwo.mode || 'alteration') === 'alteration') {
-          const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
+        const affixMode = config.moduleTwo.mode || 'alteration'
+        const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
+        if (affixMode === 'alteration') {
           alterationPlan = Array.isArray(config.moduleTwo.affixGroups)
             ? runEvaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
                 enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
@@ -129,6 +132,32 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
                 resolveAffixType,
                 matchResult: affixMatchResult
               })
+        }
+        const smartExaltedEnabled = (affixMode === 'alteration' && Boolean(config.moduleTwo.enableAlterationExalted))
+          || (affixMode === 'alchemy' && Boolean(config.moduleTwo.enableAlchemyExalted))
+        if (smartExaltedEnabled) {
+          const smartContext = crafting?.getSmartExaltedContext?.() || {}
+          const evalOptions = {
+            mode: affixMode,
+            enableExalted: true,
+            enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
+            enableRegal: Boolean(config.moduleTwo.enableRegal),
+            resolveAffixType,
+            matchResult: affixMatchResult,
+            dataset: smartContext.dataset ?? null,
+            ...(!Array.isArray(config.moduleTwo.affixGroups) ? {
+              selectedAffixes: config.moduleTwo.selectedAffixes || [],
+              selectedCount: config.moduleTwo.selectedCount || 1
+            } : {})
+          }
+          const targets = Array.isArray(config.moduleTwo.affixGroups)
+            ? config.moduleTwo.affixGroups
+            : (config.moduleTwo.requiredAffixes || [])
+          if (typeof crafting?.evaluateSmartExaltedPlan === 'function') {
+            exaltedPlan = crafting.evaluateSmartExaltedPlan(itemInfo, targets, evalOptions)
+          } else if (typeof evaluateSmartExaltedPlan === 'function') {
+            exaltedPlan = evaluateSmartExaltedPlan(itemInfo, targets, evalOptions)
+          }
         }
       }
 
@@ -228,6 +257,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         matchedGroupName: affixMatchResult.matchedGroupName,
         affixGroupResults: affixMatchResult.groupResults,
         ...(alterationPlan ? { alterationPlan } : {}),
+        ...(exaltedPlan ? { exaltedPlan } : {}),
         eldritchImplicitMatch: eldritchMatchResult.isMatch,
         matchedEldritchTargetName: eldritchMatchResult.matchedTargetName,
         matchedEldritchText: eldritchMatchResult.matchedText,

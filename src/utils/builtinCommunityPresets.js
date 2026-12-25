@@ -135,6 +135,8 @@ export function createBuiltinItemPresets(language = defaultBuiltinLanguage()) {
       enableAugmentation: true,
       enableRegal: false,
       enableExalted: false,
+      enableAlterationExalted: false,
+      enableAlchemyExalted: false,
       affixGroups: [
         {
           id: 'builtin_group_flask_charge',
@@ -186,6 +188,8 @@ export function createBuiltinItemPresets(language = defaultBuiltinLanguage()) {
       enableAugmentation: true,
       enableRegal: false,
       enableExalted: false,
+      enableAlterationExalted: false,
+      enableAlchemyExalted: false,
       affixGroups: [
         {
           id: 'builtin_group_armour_life_res',

@@ -43,7 +43,9 @@ export function specializedPresetToExecutionPreset(preset, checkInitialItem) {
       affixGroups: normalizeSpecializedAffixGroups(preset.affixGroups),
       enableAugmentation: false,
       enableRegal: false,
-      enableExalted: false
+      enableExalted: false,
+      enableAlterationExalted: false,
+      enableAlchemyExalted: false
     },
     moduleThree: { enabled: false },
     moduleEldritch: { enabled: false },

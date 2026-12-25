@@ -194,8 +194,18 @@ export function normalizeModuleTwo(input = {}) {
     affixGroups: affixGroups.length ? affixGroups : [createDefaultAffixGroup(0)],
     enableAugmentation: Boolean(input.enableAugmentation),
     enableRegal: Boolean(input.enableRegal),
-    enableExalted: Boolean(input.enableExalted)
+    enableExalted: Boolean(input.enableExalted),
+    enableAlterationExalted: Boolean(input.enableAlterationExalted),
+    enableAlchemyExalted: Boolean(input.enableAlchemyExalted)
   }
+}
+
+export function isSmartExaltedEnabled(moduleTwo = {}) {
+  if (!moduleTwo || moduleTwo.enabled === false) return false
+  const mode = MODES.has(moduleTwo.mode) ? moduleTwo.mode : 'alteration'
+  if (mode === 'alteration') return Boolean(moduleTwo.enableAlterationExalted)
+  if (mode === 'alchemy') return Boolean(moduleTwo.enableAlchemyExalted)
+  return false
 }
 
 export function createDefaultModuleTwo() {

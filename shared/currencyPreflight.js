@@ -39,11 +39,13 @@ export function buildCraftingCurrencyPreflight(preset = {}) {
       currencies.push('transmutation', 'scouring', 'alteration')
       if (affix.enableAugmentation) currencies.push('augmentation')
       if (affix.enableRegal) currencies.push('regal')
+      if (affix.enableAlterationExalted) currencies.push('exalted')
     } else if (mode === 'chaos') {
       currencies.push('alchemy', 'scouring', 'chaos')
       if (affix.enableExalted) currencies.push('exalted')
     } else if (mode === 'alchemy') {
       currencies.push('scouring', 'alchemy')
+      if (affix.enableAlchemyExalted) currencies.push('exalted')
     }
   }
 

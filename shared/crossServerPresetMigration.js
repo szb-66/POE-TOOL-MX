@@ -64,7 +64,7 @@ function isPresetBlank(key, preset) {
     if (preset.moduleThree?.enabled || preset.moduleThree?.socket?.enabled || preset.moduleThree?.link?.enabled || preset.moduleThree?.color?.enabled) return false
     const m2 = preset.moduleTwo || {}
     if (m2.mode && m2.mode !== 'alteration') return false
-    if (m2.enableAugmentation || m2.enableRegal || m2.enableExalted) return false
+    if (m2.enableAugmentation || m2.enableRegal || m2.enableExalted || m2.enableAlterationExalted || m2.enableAlchemyExalted) return false
     return !hasAnyAffixCondition(m2.affixGroups)
   }
   if (key === 'essencePresets') {
