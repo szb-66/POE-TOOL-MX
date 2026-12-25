@@ -291,12 +291,14 @@ function normalizeSingleCraftingTradeLine(rawLine, { isEn = false } = {}) {
   }
 
   if (isEn) {
-    // Translate POEDB English internal Shaper/Elder support & skill grant placeholders
+    // Translate POEDB English internal Shaper/Elder support & skill grant placeholders.
+    // MUST include the "Support" suffix so official trade resolves to explicit.effect_*
+    // (Shaper/Elder fixed support mod) and NEVER to explicit.indexable_support_* (Forbidden Shako).
     const supportMatch = line.match(/^local display socketed gems (?:get|supported by (?:level )?x)\s+(.+?)(?:\s+level)?\s*\[0\]$/i)
     if (supportMatch) {
       const key = supportMatch[1].trim().toLowerCase()
       const officialName = POEDB_LOCAL_SUPPORT_NAMES[key]
-      if (officialName) return `Socketed Gems are Supported by Level 1 ${officialName}`
+      if (officialName) return `Socketed Gems are Supported by Level 1 ${officialName} Support`
     }
     const grantMatch = line.match(/^local display grants (?:level x |skil(?:l)?\s+)?(.+?)(?:\s+level)?\s*\[0\]$/i)
     if (grantMatch) {
@@ -318,11 +320,12 @@ function normalizeSingleCraftingTradeLine(rawLine, { isEn = false } = {}) {
     return line
   }
 
-  // Align POEDB CN wording differences with official CN Trade catalog matchers
+  // Align POEDB CN wording differences with official CN Trade catalog matchers.
+  // NOTE: Do NOT rewrite 「镶嵌的宝石被 # 级 X（辅） 辅助」 to 「插入的技能石被 # 级的X辅助」:
+  // the former maps to Shaper/Elder explicit.effect_* while the latter maps to Forbidden Shako explicit.indexable_support_*.
   line = line
     .replace(/^生命每秒再生\s*([+-]?\d+(?:\.\d+)?)$/, '每秒再生 $1 生命')
     .replace(/^[減减]少\s*(\d+(?:\.\d+)?)%\s*你身上的冻结效果$/, '减少 $1% 你身上的冰冻效果')
-    .replace(/^镶嵌的宝石被\s*(\d+)\s*级\s*(.+?)（辅）\s*辅助$/, '插入的技能石被 $1 级的$2辅助')
     .replace(/^暴击时获得\s*1\s*充能$/, '暴击时获得 1 点充能')
   return line
 }

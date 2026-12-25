@@ -669,3 +669,295 @@ test('回归：国际服召集法杖多行工艺触发法术及全类别（多�
     `确实无市集 stat 对应的 3.30 部分锁词缀应保留非阻断告警: ${JSON.stringify(cnQuote.poolFilterWarnings)}`
   )
 })
+
+test('盲审回归（P0-1/P0-2/P1-2/P2-3）：双服势力辅助严禁误映 indexable_support_*、极性取反方向正确、多词缀含尾注终结恢复及 100%-chance 保留 min:100', async () => {
+  const intlCatalog = JSON.parse(
+    fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8')
+  )
+  const intlDatasetRaw = JSON.parse(
+    fs.readFileSync(new URL('../electron/assets/crafting-data-international/dataset.json', import.meta.url), 'utf8')
+  )
+  const intlDataset = normalizeCraftingDataset(intlDatasetRaw)
+
+  const makeHarness = (server, rawDs, catalog) => {
+    let lastQuery = null
+    const pc = new PriceCheckService({
+      auth: {
+        getStatus: () => ({ authenticated: true, accountName: 'Audit', league: 'AuditLeague' }),
+        registerCacheClearer() {}
+      },
+      client: {
+        origin: server === 'international' ? 'https://www.pathofexile.com' : 'https://poe.game.qq.com',
+        server: { id: server, label: server === 'international' ? '国际服' : '国服' },
+        clearCache() {},
+        search: async (_league, query) => {
+          lastQuery = structuredClone(query)
+          return { id: 'q-audit', total: 2, result: ['a-1'] }
+        },
+        fetch: async () => ({ result: [makeListing('a-1', 'S1', 2, 'divine')] })
+      },
+      catalog,
+      catalogStatus: { provider: 'bundled', loading: false },
+      cachedDcRateReader: () => ({ valid: true, chaosValue: 180, source: 'audit' })
+    })
+    const mq = new CraftingMarketQuoteService({
+      getDataset: () => rawDs,
+      getPriceCheckService: () => pc,
+      getLeague: () => 'AuditLeague',
+      getServer: () => ({ id: server }),
+      minIntervalMs: 0
+    })
+    return { pc, mq, getLastQuery: () => lastQuery, clearLastQuery: () => { lastQuery = null } }
+  }
+
+  const intlH = makeHarness('international', intlDatasetRaw, intlCatalog)
+  const cnH = makeHarness('cn', CN_CRAFTING_DATASET_RAW, CN_TRADE_CATALOG)
+
+  // P0-1a (国际服): 全量验证所有 local display socketed gems 辅助词缀均映射至 explicit.effect_*，严禁映射至禁断军帽 explicit.indexable_support_*
+  const intlBaseByProfile = new Map()
+  for (const b of intlDataset.bases) {
+    if (!intlBaseByProfile.has(b.modifierProfileId)) intlBaseByProfile.set(b.modifierProfileId, b)
+  }
+  const intlSupportSeen = new Set()
+  let intlSupportChecked = 0
+  for (const mod of intlDataset.modifiers) {
+    const t0 = mod.tiers?.[0]
+    if (!t0 || !/local display socketed gems/i.test(t0.text)) continue
+    if (intlSupportSeen.has(t0.text)) continue
+    intlSupportSeen.add(t0.text)
+    const base = intlBaseByProfile.get(mod.modifierProfileId)
+    if (!base) continue
+    await intlH.mq.quote({
+      kind: 'finished',
+      baseId: base.id,
+      itemLevel: 86,
+      variant: { kind: 'normal', influences: [] },
+      explicitTargets: [{
+        id: `isup-${intlSupportChecked}`,
+        modifierId: mod.id,
+        goalId: mod.goalId,
+        minTierId: t0.id,
+        affixType: mod.affixType,
+        pinned: true,
+        name: t0.text,
+        text: t0.text,
+        source: mod.source,
+        enabled: true
+      }]
+    })
+    const filters = (intlH.getLastQuery()?.query?.stats || []).flatMap((g) => g.filters || [])
+    assert.ok(
+      !filters.some((f) => String(f.id).includes('indexable_support')),
+      `国际服势力辅助词缀严禁误映射到禁断军帽 indexable_support: ${t0.text} -> ${JSON.stringify(filters)}`
+    )
+    assert.ok(
+      filters.some((f) => String(f.id).startsWith('explicit.effect_')),
+      `国际服势力辅助词缀应精确映射 explicit.effect_*: ${t0.text} -> ${JSON.stringify(filters)}`
+    )
+    intlSupportChecked += 1
+  }
+  assert.ok(intlSupportChecked >= 50, `应覆盖国际服全量势力辅助词缀，实际检查 ${intlSupportChecked} 条`)
+
+  // P0-1b (国服): 保留全部 73 组原有 explicit.effect_* 映射，严禁误映 indexable_support_*；缺失 catalog 条目的 4 种辅助词缀诚实保留 unmapped_pool_mod 告警
+  const cnBaseByProfile = new Map()
+  for (const b of dataset.bases) {
+    if (!cnBaseByProfile.has(b.modifierProfileId)) cnBaseByProfile.set(b.modifierProfileId, b)
+  }
+  const cnSupportSeen = new Set()
+  let cnEffectCount = 0
+  for (const mod of dataset.modifiers) {
+    const t0 = mod.tiers?.[0]
+    if (!t0 || !/镶嵌的宝石被.*（辅）\s*辅助/.test(t0.text)) continue
+    if (cnSupportSeen.has(t0.text)) continue
+    cnSupportSeen.add(t0.text)
+    const base = cnBaseByProfile.get(mod.modifierProfileId)
+    if (!base) continue
+    await cnH.mq.quote({
+      kind: 'finished',
+      baseId: base.id,
+      itemLevel: 86,
+      variant: { kind: 'normal', influences: [] },
+      explicitTargets: [{
+        id: `csup-${cnEffectCount}`,
+        modifierId: mod.id,
+        goalId: mod.goalId,
+        minTierId: t0.id,
+        affixType: mod.affixType,
+        pinned: true,
+        name: t0.text,
+        text: t0.text,
+        source: mod.source,
+        enabled: true
+      }]
+    })
+    const filters = (cnH.getLastQuery()?.query?.stats || []).flatMap((g) => g.filters || [])
+    assert.ok(
+      !filters.some((f) => String(f.id).includes('indexable_support')),
+      `国服势力辅助词缀严禁误映射到禁断军帽 indexable_support: ${t0.text} -> ${JSON.stringify(filters)}`
+    )
+    if (filters.some((f) => String(f.id).startsWith('explicit.effect_'))) {
+      cnEffectCount += 1
+    }
+  }
+  assert.ok(cnEffectCount >= 70, `国服原有 explicit.effect_* 势力辅助词缀不得退化，实际成功 ${cnEffectCount} 组`)
+
+  // 确认国服确实无 explicit.effect_* 对应的「近战击败时施放（辅）」走匹配池时诚实告警而非误映射
+  const cnComkMod = dataset.modifiers.find((m) => m.tiers?.some((t) => /镶嵌的宝石被.*近战击败时施放（辅）\s*辅助/.test(t.text)))
+  assert.ok(cnComkMod)
+  const cnComkBase = cnBaseByProfile.get(cnComkMod.modifierProfileId)
+  const cnComkSibling = dataset.modifiers.find((m) => (
+    m.modifierProfileId === cnComkBase.modifierProfileId
+    && m.affixType === cnComkMod.affixType
+    && m.id !== cnComkMod.id
+    && m.source === 'natural'
+    && m.tiers?.length
+  ))
+  assert.ok(cnComkSibling)
+  cnH.clearLastQuery()
+  const comkQuote = await cnH.mq.quote({
+    kind: 'finished',
+    baseId: cnComkBase.id,
+    itemLevel: 86,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [
+      {
+        id: 't-comk',
+        modifierId: cnComkMod.id,
+        goalId: cnComkMod.goalId,
+        minTierId: cnComkMod.tiers[0].id,
+        affixType: cnComkMod.affixType,
+        poolId: 'p-comk',
+        pinned: false,
+        name: cnComkMod.tiers[0].text,
+        text: cnComkMod.tiers[0].text,
+        source: cnComkMod.source,
+        enabled: true
+      },
+      {
+        id: 't-comk-sib',
+        modifierId: cnComkSibling.id,
+        goalId: cnComkSibling.goalId,
+        minTierId: cnComkSibling.tiers[0].id,
+        affixType: cnComkSibling.affixType,
+        poolId: 'p-comk',
+        pinned: false,
+        name: cnComkSibling.tiers[0].text,
+        text: cnComkSibling.tiers[0].text,
+        source: cnComkSibling.source,
+        enabled: true
+      }
+    ],
+    targetPools: [{ id: 'p-comk', side: cnComkMod.affixType, label: '池1', targetCount: 1 }]
+  })
+  const comkFilters = (cnH.getLastQuery()?.query?.stats || []).flatMap((g) => g.filters || [])
+  assert.equal(comkFilters.some((f) => String(f.id).includes('indexable_support')), false)
+  assert.equal(comkFilters.some((f) => String(f.id).startsWith('explicit.effect_')), false)
+  assert.ok(
+    (comkQuote.poolFilterWarnings || []).some((w) => w.code === 'unmapped_pool_mod' && w.entryLabel.includes('近战击败时施放')),
+    `缺失 catalog 条目的近战击败时施放应诚实返回 unmapped_pool_mod 告警: ${JSON.stringify(comkQuote.poolFilterWarnings)}`
+  )
+  assert.ok(comkQuote.ok)
+
+  // P0-2 (极性取反方向断言): 国服中毒/流血持续时间缩短 + 国际服古灵枯萎衰减减慢，AND 与 COUNT 双路径均必须产出 { max: -N } 且 min 为 undefined
+  await cnH.pc.quoteInstantMarket({
+    itemText: [
+      '物品类别: 胸甲',
+      '稀 有 度: 稀有',
+      '测试战铠',
+      '星芒战铠',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '你受到的中毒持续时间缩短 30%',
+      '你受到的流血持续时间缩短 30%'
+    ].join('\n'),
+    league: 'AuditLeague',
+    exactBase: true,
+    statCountGroups: [{
+      poolId: 'p-neg',
+      side: 'suffix',
+      label: '抗异常池',
+      minCount: 1,
+      entries: [
+        { text: '你受到的中毒持续时间缩短 30%', label: '中毒持续时间缩短' },
+        { text: '你受到的流血持续时间缩短 30%', label: '流血持续时间缩短' }
+      ]
+    }]
+  })
+  const cnNegAnd = (cnH.getLastQuery()?.query?.stats || []).find((g) => g.type === 'and')?.filters || []
+  const cnNegCount = (cnH.getLastQuery()?.query?.stats || []).find((g) => g.type === 'count')?.filters || []
+  for (const [label, list] of [['AND', cnNegAnd], ['COUNT', cnNegCount]]) {
+    const poisonF = list.find((f) => f.id === 'explicit.stat_3301100256')
+    const bleedF = list.find((f) => f.id === 'explicit.stat_1692879867')
+    assert.ok(poisonF && bleedF, `${label} 应包含中毒与流血持续时间 stat: ${JSON.stringify(list)}`)
+    assert.equal(poisonF.value?.max, -30, `${label} 中毒持续时间缩短 30% 必须是 max: -30，实际: ${JSON.stringify(poisonF)}`)
+    assert.equal(poisonF.value?.min, undefined, `${label} 中毒持续时间缩短不得双负翻转为 min: +30`)
+    assert.equal(bleedF.value?.max, -30, `${label} 流血持续时间缩短 30% 必须是 max: -30，实际: ${JSON.stringify(bleedF)}`)
+    assert.equal(bleedF.value?.min, undefined, `${label} 流血持续时间缩短不得双负翻转为 min: +30`)
+  }
+
+  await intlH.pc.quoteInstantMarket({
+    itemText: [
+      'Item Class: Body Armour',
+      'Rarity: Rare',
+      'Test Armour',
+      'Astral Plate',
+      '--------',
+      'Item Level: 86',
+      '--------',
+      'While a Unique Enemy is in your Presence, Withered you Inflict expires 19% slower (implicit)',
+      '--------',
+      '+100 to maximum Life'
+    ].join('\n'),
+    league: 'AuditLeague',
+    exactBase: true
+  })
+  const intlWitherAnd = (intlH.getLastQuery()?.query?.stats || []).find((g) => g.type === 'and')?.filters || []
+  const witherF = intlWitherAnd.find((f) => f.id === 'implicit.stat_3262721796')
+  assert.ok(witherF, `国际服古灵枯萎减慢应映射 implicit.stat_3262721796: ${JSON.stringify(intlWitherAnd)}`)
+  assert.equal(witherF.value?.max, -19, `古灵枯萎减慢 19% 必须是 max: -19，实际: ${JSON.stringify(witherF)}`)
+  assert.equal(witherF.value?.min, undefined, '古灵枯萎减慢不得双负翻转为 min: +19')
+
+  // P1-2 (国服多词缀 + 势力/腐化尾注场景下的短词缀「终结」恢复)
+  await cnH.pc.quoteInstantMarket({
+    itemText: [
+      '物品类别: 弓',
+      '稀 有 度: 稀有',
+      '终结长弓',
+      '脊弓',
+      '--------',
+      '物品等级: 86',
+      '--------',
+      '+100 最大生命',
+      '终结',
+      '--------',
+      '裂界者物品',
+      '已腐化'
+    ].join('\n'),
+    league: 'AuditLeague',
+    exactBase: true
+  })
+  const cnCullAnd = (cnH.getLastQuery()?.query?.stats || []).find((g) => g.type === 'and')?.filters || []
+  assert.ok(cnCullAnd.some((f) => f.id === 'explicit.stat_3299347043' && f.value?.min === 100), `应保留 +100 最大生命: ${JSON.stringify(cnCullAnd)}`)
+  assert.ok(cnCullAnd.some((f) => f.id === 'explicit.stat_2524254339'), `多词缀+尾注场景下「终结」必须恢复 explicit.stat_2524254339: ${JSON.stringify(cnCullAnd)}`)
+
+  // P2-3 (100%-chance 概率类词缀必须保留 min: 100，严禁 valueless 混入 10% 低阶挂单)
+  await intlH.pc.quoteInstantMarket({
+    itemText: [
+      'Item Class: Gloves',
+      'Rarity: Rare',
+      'Test Gloves',
+      'Sorcerer Gloves',
+      '--------',
+      'Item Level: 86',
+      '--------',
+      'Unnerve Enemies for 4 seconds on Hit'
+    ].join('\n'),
+    league: 'AuditLeague',
+    exactBase: true
+  })
+  const unnerveAnd = (intlH.getLastQuery()?.query?.stats || []).find((g) => g.type === 'and')?.filters || []
+  const unnerveF = unnerveAnd.find((f) => f.id === 'explicit.stat_763611529')
+  assert.ok(unnerveF, `Unnerve 应映射 explicit.stat_763611529: ${JSON.stringify(unnerveAnd)}`)
+  assert.equal(unnerveF.value?.min, 100, `100%-chance Unnerve 必须保留 min: 100，实际: ${JSON.stringify(unnerveF)}`)
+})

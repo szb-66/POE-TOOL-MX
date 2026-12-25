@@ -1290,10 +1290,11 @@ async function handleApplyPreset(presetId) {
     costs.clean?.amount != null
     || costs.fractured?.amount != null
     || costs.influenced?.amount != null
+    || costs.donor?.amount != null
     || Number(costs.dustPer10k?.amount) > 0
     || Number(costs.goldPer10k?.amount) > 0
   )
-  if (hasSavedBaseCost) showInlineBaseCosts.value = true
+  showInlineBaseCosts.value = hasSavedBaseCost
   ElMessage.success(`已加载预设「${res.preset.name}」`)
 }
 

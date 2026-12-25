@@ -845,19 +845,23 @@ export function buildOptimizerPresetSnapshot({
   baseCostInputs: rawBaseCosts = {},
   customFracturedByTierId = {},
   customInfluencedByInfluence = {},
-  customDonorByTierId = {}
+  customDonorByTierId = {},
+  valueMode = false
 } = {}) {
   const normalizedDraft = normalizeParsedTargetDraft(cloneJsonSafe(rawDraft, emptyDraft()), rawDraft?.sourceRawText || '')
   const savedVariantMode = rawDraft?.variantMode === 'locked' || rawDraft?.variantMode === 'auto'
     ? rawDraft.variantMode
     : normalizedDraft.variantMode
-  normalizedDraft.variantMode = normalizedDraft.variant?.kind === 'synthesized' ? 'locked' : savedVariantMode
+  const isSpecialLockedVariant = normalizedDraft.variant?.kind === 'synthesized'
+    || normalizedDraft.variant?.kind === 'influenced'
+  normalizedDraft.variantMode = isSpecialLockedVariant ? 'locked' : savedVariantMode
   return {
     draft: normalizedDraft,
     baseCostInputs: normalizeBaseCostInputsSnapshot(rawBaseCosts),
     customFracturedByTierId: normalizeNumericRecord(customFracturedByTierId),
     customInfluencedByInfluence: normalizeNumericRecord(customInfluencedByInfluence),
-    customDonorByTierId: normalizeNumericRecord(customDonorByTierId)
+    customDonorByTierId: normalizeNumericRecord(customDonorByTierId),
+    valueMode: Boolean(valueMode)
   }
 }
 
@@ -2406,10 +2410,10 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   function loadPresets(storage = serverStorage) {
     const loaded = readStoredOptimizerPresets(storage)
     presets.value = loaded
-    const storedActive = readStoredActivePresetId(storage)
-    if (storedActive && loaded.some((p) => p.id === storedActive)) {
-      activePresetId.value = storedActive
-    } else if (!loaded.some((p) => p.id === activePresetId.value)) {
+    // Keep activePresetId strictly consistent with live draft: never restore a ghost
+    // selection from storage when draft is empty (e.g. cold restart), so a single saved
+    // preset can always be clicked to load and cannot be overwritten with a blank draft.
+    if (!draft.value.baseId || !loaded.some((p) => p.id === activePresetId.value)) {
       activePresetId.value = ''
     }
     return loaded
@@ -2431,10 +2435,13 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       baseCostInputs: baseCostInputs.value,
       customFracturedByTierId: customFracturedByTierId.value,
       customInfluencedByInfluence: customInfluencedByInfluence.value,
-      customDonorByTierId: customDonorByTierId.value
+      customDonorByTierId: customDonorByTierId.value,
+      valueMode: valueMode.value
     })
     const now = Date.now()
     const targetId = String(overwriteId || '').trim()
+    const prevPresets = presets.value
+    const prevActiveId = activePresetId.value
     if (targetId) {
       const idx = presets.value.findIndex((p) => p.id === targetId)
       if (idx < 0) return { ok: false, reason: '未找到要覆盖的预设' }
@@ -2446,9 +2453,14 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         updatedAt: now,
         snapshot
       }
-      presets.value = presets.value.map((p, i) => (i === idx ? updated : p))
+      const nextPresets = presets.value.map((p, i) => (i === idx ? updated : p))
+      if (!writeStoredOptimizerPresets(nextPresets, storage)) {
+        presets.value = prevPresets
+        activePresetId.value = prevActiveId
+        return { ok: false, reason: '本地存储写入失败（空间不足或存储受限），预设未更新' }
+      }
+      presets.value = nextPresets
       activePresetId.value = updated.id
-      writeStoredOptimizerPresets(presets.value, storage)
       writeStoredActivePresetId(updated.id, storage)
       return { ok: true, preset: updated }
     }
@@ -2464,9 +2476,14 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       updatedAt: now,
       snapshot
     }
-    presets.value = [...presets.value, created]
+    const nextPresets = [...presets.value, created]
+    if (!writeStoredOptimizerPresets(nextPresets, storage)) {
+      presets.value = prevPresets
+      activePresetId.value = prevActiveId
+      return { ok: false, reason: '本地存储写入失败（空间不足或存储受限），预设未保存' }
+    }
+    presets.value = nextPresets
     activePresetId.value = created.id
-    writeStoredOptimizerPresets(presets.value, storage)
     writeStoredActivePresetId(created.id, storage)
     return { ok: true, preset: created }
   }
@@ -2485,6 +2502,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     customFracturedByTierId.value = restored.customFracturedByTierId
     customInfluencedByInfluence.value = restored.customInfluencedByInfluence
     customDonorByTierId.value = restored.customDonorByTierId
+    valueMode.value = Boolean(restored.valueMode)
 
     if (restored.draft.baseId && !bases.value.some((b) => b.id === restored.draft.baseId)) {
       bases.value = [
@@ -2527,13 +2545,18 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     if (!trimmed) return { ok: false, reason: '预设名称不能为空' }
     const idx = presets.value.findIndex((p) => p.id === id)
     if (idx < 0) return { ok: false, reason: '未找到对应预设' }
+    const prevPresets = presets.value
     const updated = {
       ...presets.value[idx],
       name: trimmed,
       updatedAt: Date.now()
     }
-    presets.value = presets.value.map((p, i) => (i === idx ? updated : p))
-    writeStoredOptimizerPresets(presets.value, storage)
+    const nextPresets = presets.value.map((p, i) => (i === idx ? updated : p))
+    if (!writeStoredOptimizerPresets(nextPresets, storage)) {
+      presets.value = prevPresets
+      return { ok: false, reason: '本地存储写入失败（空间不足或存储受限），预设未重命名' }
+    }
+    presets.value = nextPresets
     return { ok: true, preset: updated }
   }
 
@@ -2541,12 +2564,19 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     const id = String(presetId || '').trim()
     const exists = presets.value.some((p) => p.id === id)
     if (!exists) return { ok: false, reason: '未找到对应预设' }
-    presets.value = presets.value.filter((p) => p.id !== id)
+    const prevPresets = presets.value
+    const prevActiveId = activePresetId.value
+    const nextPresets = presets.value.filter((p) => p.id !== id)
+    if (!writeStoredOptimizerPresets(nextPresets, storage)) {
+      presets.value = prevPresets
+      activePresetId.value = prevActiveId
+      return { ok: false, reason: '本地存储写入失败（空间不足或存储受限），预设未删除' }
+    }
+    presets.value = nextPresets
     if (activePresetId.value === id) {
       activePresetId.value = ''
       writeStoredActivePresetId('', storage)
     }
-    writeStoredOptimizerPresets(presets.value, storage)
     return { ok: true }
   }
 

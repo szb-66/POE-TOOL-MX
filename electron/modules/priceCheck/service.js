@@ -892,16 +892,28 @@ function pickCanonicalInstantCandidate(candidates, rawText, catalogIndex) {
   return null
 }
 
+const INSTANT_FOOTER_OR_STATE_LINE_RE = /^(?:塑界者物品|裂界者物品|圣战者物品|救赎者物品|狩猎者物品|督军物品|焚界者物品|灭界者物品|忆境物品|分裂之物|已腐化|已复制|未鉴定|已分裂|Shaper Item|Elder Item|Crusader Item|Redeemer Item|Hunter Item|Warlord Item|Searing Exarch Item|Eater of Worlds Item|Synthesised Item|Fractured Item|Corrupted|Mirrored|Unidentified|Split)$/i
+const INSTANT_HEADER_SECTION_RE = /^(?:物品类别|稀\s*有\s*度|物品等级|需求|插槽|品质|护甲|闪避值|能量护盾|物理伤害|元素伤害|攻击暴击率|每秒攻击次数|Item Class|Rarity|Item Level|Requirements|Sockets|Quality|Armour|Evasion Rating|Energy Shield|Physical Damage|Elemental Damage|Critical Strike Chance|Attacks per Second)\s*[:：]/i
+
 function buildInstantModelStat(match, text, type, { negate = false, valueless = false } = {}) {
   const baseValues = valueless
     ? []
     : (Array.isArray(match.values) ? match.values.map(Number).filter(Number.isFinite) : [])
+  // Follow query/sanitizer.js + awakenedTrade.js statToQuery contract:
+  // - `values` MUST carry signed numbers (e.g. [-30] when negate: true) so
+  //   multiplierForMergedValues(values, -1) preserves valueMultiplier === -1 in sanitizePriceCheckModel.
+  // - `min` carries the positive display boundary (e.g. 30) and `max` stays undefined so
+  //   statToQuery converts it once into { max: -30 } in BOTH AND (sanitized) and COUNT paths.
   const values = negate ? baseValues.map((v) => -Math.abs(v)) : baseValues
   const valueMultiplier = negate ? -1 : (Number(match.valueMultiplier) || 1)
   const numericValue = values.length
     ? (values.length === 1 ? values[0] : values.reduce((a, b) => a + b, 0) / values.length)
     : undefined
-  const isNegated = numericValue !== undefined && numericValue < 0
+  const thresholdPatch = numericValue === undefined
+    ? {}
+    : (valueMultiplier === -1
+        ? { min: Math.abs(numericValue) }
+        : (numericValue < 0 ? { max: numericValue } : { min: numericValue }))
   return {
     key: `${match.id}:fallback:${text}`,
     id: match.id,
@@ -928,7 +940,7 @@ function buildInstantModelStat(match, text, type, { negate = false, valueless = 
       ref: match.ref || null
     }],
     enabled: true,
-    ...(numericValue !== undefined ? (isNegated ? { max: numericValue } : { min: numericValue }) : {})
+    ...thresholdPatch
   }
 }
 
@@ -996,7 +1008,8 @@ function resolveInstantFallbackForText(catalog, resolveStatFn, rawText, type, co
     if (hit) return hit
   }
 
-  // 4) 100%-chance English form -> "#% chance to ..." (valueless filter to avoid over-filtering on Trade)
+  // 4) 100%-chance English form -> "#% chance to ..." with min: 100 so probability-tiered stats
+  // (e.g. Unnerve / Intimidate / Alchemist's Genius) never mix 10% low-tier listings into 100% targets.
   if (!/^\d+(?:\.\d+)?%\s+chance\b/i.test(text) && /^(?:Trigger|Gain|Unnerve|Intimidate|Cast)\b/i.test(text)) {
     const lowerLead = text.charAt(0).toLowerCase() + text.slice(1)
     for (const candidate of [
@@ -1004,7 +1017,7 @@ function resolveInstantFallbackForText(catalog, resolveStatFn, rawText, type, co
       `100% chance to ${lowerLead}`,
       `100% chance to ${text.replace(/when you Use a Skill/i, 'on Using a Skill')}`
     ]) {
-      const hit = tryResolveDirect(candidate, { valueless: true })
+      const hit = tryResolveDirect(candidate)
       if (hit) return hit
     }
   }
@@ -1023,7 +1036,29 @@ function resolveInstantFallbackForText(catalog, resolveStatFn, rawText, type, co
   return null
 }
 
-function applyInstantMarketFallbackStats(model, catalog, resolveStatFn, { fallbackRawText = '', fallbackType = 'explicit' } = {}) {
+function collectAccountedStatLines(model) {
+  const seen = new Set()
+  const addText = (val) => {
+    for (const part of String(val || '').split(/\r?\n/)) {
+      const clean = compactStatText(part.replace(/\s*\((?:crafted|implicit|fractured|enchant)\)\s*$/i, ''))
+      if (clean) seen.add(clean.toLowerCase())
+    }
+  }
+  for (const stat of model?.stats || []) {
+    addText(stat?.text)
+    for (const src of stat?.sources || []) addText(src?.text)
+  }
+  for (const unk of model?.unknownStats || []) {
+    addText(unk?.text)
+  }
+  addText(model?.identity?.name)
+  addText(model?.identity?.type)
+  addText(model?.item?.name)
+  addText(model?.item?.baseName)
+  return seen
+}
+
+function applyInstantMarketFallbackStats(model, catalog, resolveStatFn, { rawItemText = '', fallbackType = 'explicit' } = {}) {
   if (!model || !catalog) return
   model.stats = Array.isArray(model.stats) ? model.stats : []
   model.unknownStats = Array.isArray(model.unknownStats) ? model.unknownStats : []
@@ -1083,17 +1118,36 @@ function applyInstantMarketFallbackStats(model, catalog, resolveStatFn, { fallba
   }
   model.unknownStats = remainingUnknown
 
-  // D) Handle super-short standalone explicit lines skipped by parseItemInfo (e.g. CN "终结")
-  const hasNonPseudo = model.stats.some((s) => s && s.id && s.type !== 'pseudo')
-  if (!hasNonPseudo && !model.unknownStats.length && fallbackRawText) {
-    const rawCandidate = compactStatText(
-      String(fallbackRawText || '')
-        .replace(/\s*\((?:crafted|implicit|fractured|enchant)\)\s*/gi, ' ')
-    )
-    if (rawCandidate) {
-      const recovered = resolveInstantFallbackForText(catalog, resolveStatFn, rawCandidate, fallbackType, context)
-      if (recovered) {
-        mergeStatIntoList(model.stats, recovered)
+  // D) Scan all modifier sections of rawItemText line-by-line to recover short explicit lines
+  // silently skipped by parseItemInfo (e.g. CN "终结") even in multi-affix items or items with
+  // trailing influence/corrupted footer sections.
+  if (rawItemText) {
+    const accounted = collectAccountedStatLines(model)
+    const sections = String(rawItemText).split(/\r?\n-{3,}\r?\n/)
+    // Skip section 0 (Item Class / Rarity / Name / BaseType)
+    for (let sIdx = 1; sIdx < sections.length; sIdx += 1) {
+      const rawLines = sections[sIdx].split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+      if (!rawLines.length) continue
+      // Skip property/requirement/socket/implicit/enchant/footer-only sections
+      if (rawLines.some((l) => INSTANT_HEADER_SECTION_RE.test(l))) continue
+      if (rawLines.every((l) => INSTANT_FOOTER_OR_STATE_LINE_RE.test(l))) continue
+      if (rawLines.some((l) => /\((?:implicit|enchant)\)\s*$/i.test(l) || /^\{\s*(?:基底|Implicit)/i.test(l))) continue
+
+      for (const line of rawLines) {
+        if (INSTANT_FOOTER_OR_STATE_LINE_RE.test(line)) continue
+        if (/^\{.*\}$/.test(line) || /[:：]/.test(line)) continue
+        if (/\((?:implicit|enchant)\)\s*$/i.test(line)) continue
+        const isCraftedLine = /\(crafted\)\s*$/i.test(line)
+        const isFracturedLine = /\(fractured\)\s*$/i.test(line)
+        const cleanLine = compactStatText(line.replace(/\s*\((?:crafted|fractured)\)\s*$/i, ''))
+        if (!cleanLine) continue
+        if (accounted.has(cleanLine.toLowerCase())) continue
+        const lineType = isCraftedLine ? 'crafted' : (isFracturedLine ? 'fractured' : fallbackType)
+        const recovered = resolveInstantFallbackForText(catalog, resolveStatFn, cleanLine, lineType, context)
+        if (recovered) {
+          mergeStatIntoList(model.stats, recovered)
+          accounted.add(cleanLine.toLowerCase())
+        }
       }
     }
   }
@@ -3936,10 +3990,8 @@ export class PriceCheckService {
     }
 
     const resolveStatFn = (cat, text, type, ctx) => this.callRule('resolveCatalogStat', cat, text, type, ctx)
-    const itemSections = String(itemText || '').split(/\r?\n--------\r?\n/)
-    const fallbackTailText = itemSections.length >= 3 ? itemSections[itemSections.length - 1] : ''
     applyInstantMarketFallbackStats(model, this.catalog, resolveStatFn, {
-      fallbackRawText: fallbackTailText,
+      rawItemText: itemText,
       fallbackType: 'explicit'
     })
 
@@ -4097,7 +4149,7 @@ export class PriceCheckService {
           try {
             entryModel = this._parseHeadless(isolatedItemText, options)
             applyInstantMarketFallbackStats(entryModel, this.catalog, resolveStatFn, {
-              fallbackRawText: rawLineText,
+              rawItemText: isolatedItemText,
               fallbackType: entry.crafted ? 'crafted' : 'explicit'
             })
           } catch {

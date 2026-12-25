@@ -2459,15 +2459,18 @@ test('目标成品设定预设：保存/加载/覆盖/重命名/删除与重启�
   assert.equal(store.presets.length, 1)
   assert.equal(store.activePresetId, saved.preset.id)
 
-  // 2) 模拟重启：清空当前状态并重建全新 Pinia 实例，验证从本地持久化恢复列表并加载还原全部字段
+  // 2) 模拟重启：清空当前状态并重建全新 Pinia 实例，验证从本地持久化恢复列表且绝不产生幽灵 activePresetId（P1-1）
   store.dispose()
   setActivePinia(createPinia())
   const restartedStore = useCraftOptimizerStore()
   assert.equal(restartedStore.presets.length, 1, '重启后应保留已保存预设列表')
   assert.equal(restartedStore.presets[0].name, '亵渎法杖 · 召魔毕业')
+  assert.equal(restartedStore.draft.baseId, '', '重启冷启动时 draft 为空')
+  assert.equal(restartedStore.activePresetId, '', 'P1-1 回归：冷启动 draft 为空时 activePresetId 必须为空，严禁幽灵选中态导致单预设无法点击加载或误覆盖')
 
   const loaded = await restartedStore.applyPreset(saved.preset.id)
   assert.equal(loaded.ok, true)
+  assert.equal(restartedStore.activePresetId, saved.preset.id, '显式加载预设后 activePresetId 才与当前 draft 对齐')
   assert.equal(restartedStore.draft.baseId, 'base:profane-wand')
   assert.equal(restartedStore.draft.itemLevel, 85)
   assert.equal(restartedStore.draft.variantMode, 'locked')
@@ -2481,6 +2484,46 @@ test('目标成品设定预设：保存/加载/覆盖/重命名/删除与重启�
   assert.equal(restartedStore.baseCostInputs.fractured.unit, 'D')
   assert.equal(restartedStore.baseCostInputs.dustPer10k.amount, 12)
   assert.equal(restartedStore.bases.some((b) => b.id === 'base:profane-wand'), true, '加载预设后底材下拉应包含该底材')
+
+  // 2b) P2-1 回归：本地存储写入失败（如 QuotaExceededError）时 savePreset / renamePreset / deletePreset 必须返回失败并完整回滚内存态
+  const failingStorage = {
+    available: () => true,
+    getItem: () => null,
+    setItem: () => { throw new Error('QuotaExceededError') },
+    removeItem: () => {}
+  }
+  const failSave = restartedStore.savePreset('写入失败新预设', { storage: failingStorage })
+  assert.equal(failSave.ok, false, '新建预设写入失败应返回 ok: false')
+  assert.equal(restartedStore.presets.length, 1, '新建写入失败后 presets 必须回滚')
+  assert.equal(restartedStore.activePresetId, saved.preset.id, '新建写入失败后 activePresetId 必须回滚')
+
+  const failOverwrite = restartedStore.savePreset('写入失败覆盖名', { overwriteId: saved.preset.id, storage: failingStorage })
+  assert.equal(failOverwrite.ok, false, '覆盖预设写入失败应返回 ok: false')
+  assert.equal(restartedStore.presets[0].name, '亵渎法杖 · 召魔毕业', '覆盖写入失败后原预设名必须回滚')
+
+  const failRename = restartedStore.renamePreset(saved.preset.id, '写入失败重命名', { storage: failingStorage })
+  assert.equal(failRename.ok, false, '重命名写入失败应返回 ok: false')
+  assert.equal(restartedStore.presets[0].name, '亵渎法杖 · 召魔毕业', '重命名写入失败后原预设名必须回滚')
+
+  const failDelete = restartedStore.deletePreset(saved.preset.id, { storage: failingStorage })
+  assert.equal(failDelete.ok, false, '删除写入失败应返回 ok: false')
+  assert.equal(restartedStore.presets.length, 1, '删除写入失败后预设列表必须回滚')
+  assert.equal(restartedStore.activePresetId, saved.preset.id, '删除写入失败后 activePresetId 必须回滚')
+
+  // 2c) P2-4 回归：势力底材快照无论传入何种 variantMode 必须强制归一化为 locked；且性价比模式开关随预设保存还原
+  restartedStore.setValueMode(true, { autoSync: false })
+  restartedStore.setVariantConfig({ kind: 'influenced', influences: ['shaper'] }, { autoSync: false })
+  restartedStore.draft.variantMode = 'auto'
+  const infSaved = restartedStore.savePreset('塑界势力性价比预设')
+  assert.equal(infSaved.ok, true)
+  assert.equal(infSaved.preset.snapshot.draft.variantMode, 'locked', 'P2-4 回归：influenced 变体快照必须强制锁定 variantMode=locked')
+  assert.equal(infSaved.preset.snapshot.valueMode, true, '性价比模式开关应随预设快照持久化')
+  restartedStore.setValueMode(false, { autoSync: false })
+  await restartedStore.applyPreset(infSaved.preset.id)
+  assert.equal(restartedStore.valueMode, true, '加载预设后应准确还原性价比模式开关')
+  restartedStore.deletePreset(infSaved.preset.id)
+  await restartedStore.applyPreset(saved.preset.id)
+  assert.equal(restartedStore.valueMode, false, '切换回普通预设后应还原 valueMode=false')
 
   // 3) 覆盖更新与重命名
   restartedStore.setItemLevel(86, { autoSync: false })
