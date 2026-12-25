@@ -127,7 +127,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Minus, Notebook, Operation, Plus, PriceTag, Search, SetUp, ShoppingBag, SuitcaseLine } from '@element-plus/icons-vue'
+import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Minus, Notebook, Operation, Plus, PriceTag, Search, SetUp, SuitcaseLine } from '@element-plus/icons-vue'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { moveFeatureId } from '@/features/featureOrder.js'
 import { disableFeatureModule, enableFeatureModule, isFeatureRuntimeBusy } from '@/features/featureRuntime.js'
@@ -171,7 +171,7 @@ const dragState = reactive({
   initialOrderIds: []
 })
 
-const featureIcons = { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, ShoppingBag, SuitcaseLine }
+const featureIcons = { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, SuitcaseLine }
 
 watch(() => props.modelValue, (open) => {
   if (!open) {

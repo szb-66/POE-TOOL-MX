@@ -38,9 +38,9 @@ export const FEATURE_CATALOG = Object.freeze([
     route: '/bag',
     icon: 'SuitcaseLine',
     group: 'farming',
-    tagline: '一键极速存仓与仓库取件',
-    keywords: Object.freeze(['cunqu', 'cq', '背包', '入库', '存仓', '取件', 'bag', 'stash']),
-    relatedRoutes: Object.freeze(['/bag'])
+    tagline: '一键极速存仓、仓库取件、商店配方与魔物园取件',
+    keywords: Object.freeze(['cunqu', 'cq', '背包', '入库', '存仓', '取件', 'bag', 'stash', 'peifang', 'pf', '混沌配方', '配方', '商店配方', '商城配方', '商城', '搬砖', 'recipe', 'chaos', '君锋镇', '魔物园']),
+    relatedRoutes: Object.freeze(['/bag', '/recipe', '/shop'])
   }),
   feature({
     id: 'map',
@@ -96,16 +96,6 @@ export const FEATURE_CATALOG = Object.freeze([
     tagline: '商城、地图与野兽搜索正则生成',
     keywords: Object.freeze(['zhengze', 'zz', '正则', '搜索', '商城', '野兽', 'regex']),
     relatedRoutes: Object.freeze(['/regex'])
-  }),
-  feature({
-    id: 'recipe',
-    label: '配方',
-    route: '/recipe',
-    icon: 'ShoppingBag',
-    group: 'trade',
-    tagline: '混沌配方与仓库自动配装搬砖',
-    keywords: Object.freeze(['peifang', 'pf', '混沌配方', '配方', '商城', '搬砖', 'recipe', 'chaos']),
-    relatedRoutes: Object.freeze(['/recipe', '/shop'])
   }),
   feature({
     id: 'craft-planner',

@@ -9,7 +9,6 @@ export const pageLoaders = Object.freeze({
   '/combat': () => import('../domains/combat/CombatView.vue'),
   '/story': () => import('../domains/story/StoryView.vue'),
   '/regex': () => import('../domains/regex/RegexView.vue'),
-  '/recipe': () => import('../domains/shop/RecipeView.vue'),
   '/craft-planner': () => import('../domains/crafting/CraftPlannerView.vue'),
   '/price-check': () => import('../domains/priceCheck/PriceCheckView.vue'),
   '/stash-valuation': () => import('../domains/stashValuation/StashValuationView.vue'),

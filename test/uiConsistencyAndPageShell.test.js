@@ -30,7 +30,6 @@ const PRIMARY_ROUTE_VIEWS = [
   'src/domains/bag/BagView.vue',
   'src/domains/map/MapView.vue',
   'src/domains/regex/RegexView.vue',
-  'src/domains/shop/RecipeView.vue',
   'src/domains/items/ItemsView.vue',
   'src/domains/sanctum/SanctumView.vue',
   'src/domains/story/StoryView.vue',
@@ -83,7 +82,7 @@ test('PresetBar: 完整编译并被 4 套业务预设栏统一复用', async (t)
   }
 })
 
-test('页面框架统一性: 全部 19 个一级主窗口路由页均接入 PrimaryPageShell 且移除重复页面大标题', () => {
+test('页面框架统一性: 全部 18 个一级主窗口路由页均接入 PrimaryPageShell 且移除重复页面大标题', () => {
   for (const relPath of PRIMARY_ROUTE_VIEWS) {
     const content = readRepo(relPath)
     assert.match(content, /<PrimaryPageShell\b/, `${relPath} 必须使用 PrimaryPageShell 作为统一页面骨架`)
@@ -273,6 +272,7 @@ test('页面级帮助按钮全站统一: 右下角固定悬浮基准样式且无
   const bag = readRepo('src/domains/bag/BagView.vue')
   assert.match(bag, /aria-label="仓库自动取件说明"/)
   assert.match(bag, /aria-label="君锋镇取出高亮说明"/)
+  assert.match(bag, /aria-label="商店配方取件说明"/)
 
   const server = await withViteServer(t)
   const transformed = await server.transformRequest('/src/domains/help/PageHelpDrawer.vue')

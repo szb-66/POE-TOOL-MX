@@ -215,6 +215,28 @@ export function buildQuickCommandIndex({
     })
   }
 
+  const bagFeature = catalog.find(item => item.id === 'bag')
+  if (bagFeature && isFeatureSupported(bagFeature, capabilities)) {
+    const bagDisabled = disabledSet.has('bag')
+    const recipeRoute = '/bag?tab=pickup&section=recipe'
+    commands.push({
+      id: 'feature:bag-recipe',
+      category: 'feature',
+      categoryLabel: CATEGORY_LABEL_MAP.feature,
+      title: '商店配方取件',
+      subtitle: '存取 → 取件 · 混沌/机会/富豪/崇高/幻色/工匠/链结配方与自动取件',
+      badge: bagDisabled ? '点击添加并打开' : '存取 → 取件',
+      route: recipeRoute,
+      featureId: 'bag',
+      action: bagDisabled
+        ? { type: 'enable-and-navigate', featureId: 'bag', path: recipeRoute }
+        : { type: 'navigate', path: recipeRoute },
+      keywords: ['peifang', 'pf', '配方', '混沌配方', '商店配方', '商城配方', '商城', '搬砖', 'recipe', 'chaos'],
+      priority: bagDisabled ? 25 : 9,
+      disabledFeature: bagDisabled
+    })
+  }
+
   if (serverId === 'international') {
     commands.push({
       id: 'feature:localization',

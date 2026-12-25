@@ -110,26 +110,27 @@ export function installFeatureRuntime({ router }) {
     ])
     return { success: true }
   }
-  async function attachBag() {
+  async function attachBag({ waitForAccount = null } = {}) {
     if (!featureDisposers.has('bag')) {
-      setFeatureDisposer('bag', [stashStore.listen(), bestiaryStore.listen()])
+      setFeatureDisposer('bag', [stashStore.listen(), bestiaryStore.listen(), chaosStore.listenAutomation()])
       useJunfengListener('bag')
       useBagListener('bag')
+    }
+    const initChaosRecipe = async () => {
+      if (typeof waitForAccount === 'function') await waitForAccount()
+      return chaosStore.initializeRuntime({ preserveEnabledOnFailure: true })
     }
     const results = await Promise.all([
       initBagAutomation({ restoreEnabled: true }),
       stashStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
       junfengStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
-      bestiaryStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
+      bestiaryStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
+      initChaosRecipe()
     ])
     const failure = results.find(result => !successful(result))
     return failure || { success: true }
   }
   async function attachCombat() { await Promise.all([initCombatAssist(), initMapMechanicRoller()]); return { success: true } }
-  async function attachRecipe() {
-    if (!featureDisposers.has('recipe')) setFeatureDisposer('recipe', chaosStore.listenAutomation())
-    return chaosStore.initializeRuntime({ preserveEnabledOnFailure: true })
-  }
   async function attachPriceCheck() {
     if (!featureDisposers.has('price-check')) setFeatureDisposer('price-check', priceStore.listenOverlay())
     try { await priceStore.syncRuntime({ enabled: priceStore.settings.enabled }); return { success: true } }
@@ -169,13 +170,14 @@ export function installFeatureRuntime({ router }) {
     map: { isBusy: () => scriptStore.isRunning && scriptStore.mode === 'map', suspend: () => collectResults([() => stopScriptMode('map'), () => electronApi.window.closeOverlay()]), resume: async () => ({ success: true }) },
     'map-tracker': { isBusy: () => Boolean(mapTrackerStore.activeRun), suspend: async () => { const result = await collectResults([() => mapTrackerStore.setPaused(true), () => mapTrackerStore.setEnabled(false), () => electronApi.mapTracker.controlOverlay('hide')]); if (result.success) disposeFeature('map-tracker'); return result }, resume: attachMapTracker },
     bag: {
-      isBusy: () => bagStore.isStashing || stashStore.running || junfengStore.running || bestiaryStore.running,
+      isBusy: () => bagStore.isStashing || stashStore.running || junfengStore.running || bestiaryStore.running || ['running', 'paused'].includes(chaosStore.automation.status),
       suspend: async () => {
         const result = await collectResults([
           () => suspendNormalBagRuntime({ persistDisable: false }),
           () => stashStore.stop(), () => junfengStore.stop(), () => bestiaryStore.stop(),
+          () => electronApi.chaosRecipe.stopAutomation(), () => electronApi.chaosRecipe.closeOverlay(),
           () => stashStore.syncRuntime({ enabled: false }), () => junfengStore.sync({ enabled: false }),
-          () => bestiaryStore.sync({ enabled: false })
+          () => bestiaryStore.sync({ enabled: false }), () => chaosStore.syncRuntime({ enabled: false })
         ])
         if (result.success) { releaseBagListener('bag'); disposeFeature('bag'); releaseJunfengListener('bag') }
         return result
@@ -206,11 +208,6 @@ export function installFeatureRuntime({ router }) {
         return { success: true }
       },
       resume: attachStory
-    },
-    recipe: {
-      isBusy: () => ['running', 'paused'].includes(chaosStore.automation.status),
-      suspend: async () => { const result = await collectResults([() => electronApi.chaosRecipe.stopAutomation(), () => electronApi.chaosRecipe.closeOverlay(), () => chaosStore.syncRuntime({ enabled: false })]); if (result.success) disposeFeature('recipe'); return result },
-      resume: attachRecipe
     },
     'price-check': {
       isBusy: () => false,
@@ -259,12 +256,14 @@ export function installFeatureRuntime({ router }) {
         if (feature.id === 'map-tracker' && typeof waitForBackground === 'function') {
           await waitForBackground()
         }
-        if (['recipe', 'price-check'].includes(feature.id) && typeof waitForAccount === 'function') {
+        if (feature.id === 'price-check' && typeof waitForAccount === 'function') {
           await waitForAccount()
         }
         reportFeatureStartupEvent(feature.id, 'started')
         try {
-          const result = await adapter.resume()
+          const result = feature.id === 'bag'
+            ? await adapter.resume({ waitForAccount })
+            : await adapter.resume()
           reportFeatureStartupEvent(feature.id, successful(result) ? 'ready' : 'failed')
           if (!successful(result)) warnings.push({ name: feature.id, error: result?.error || '模块恢复失败' })
         } catch (error) {

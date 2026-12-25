@@ -8,7 +8,7 @@
     @tab-change="handleStorageTabChange"
   >
 
-    <template v-if="bagStore.isStashing || stashPickupStore.running || junfengStore.running || bestiaryStore.running" #tabs-extra>
+    <template v-if="bagStore.isStashing || stashPickupStore.running || junfengStore.running || bestiaryStore.running || isChaosRecipeActive" #tabs-extra>
       <div class="running-tasks" role="group" aria-label="运行中的存取任务">
         <span class="running-label">运行中</span>
         <el-button v-if="bagStore.isStashing" size="small" type="danger" :icon="VideoPause" @click="handleStopStash">
@@ -19,6 +19,9 @@
         </el-button>
         <el-button v-if="junfengStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(junfengStore)">
           停止君锋镇取件
+        </el-button>
+        <el-button v-if="isChaosRecipeActive" size="small" type="danger" :icon="VideoPause" @click="stopChaosRecipe">
+          停止商店配方
         </el-button>
         <el-button v-if="bestiaryStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(bestiaryStore)">
           停止魔物园取件
@@ -293,10 +296,10 @@
     </template>
     <template v-else>
             <el-alert v-if="pickupPending" type="warning" :closable="false" show-icon class="pickup-verification-note"
-              title="当前服务器暂未开放仓库取件或君锋镇"
+              title="当前服务器暂未开放仓库取件、商店配方或君锋镇"
               description="本服标题模板、网格和高亮模型分别保存；请查看设置页的功能可用状态。" />
             <div class="pickup-feature-grid">
-              <section class="pickup-feature">
+              <section class="pickup-feature bag-section-anchor" data-bag-section="stash-pickup">
                 <div class="section-header">
                   <h3 class="section-title label-with-help">
                     仓库自动取件
@@ -314,7 +317,16 @@
                     @change="toggleStashPickup"
                   />
                 </el-form-item>
-                <div class="shared-configuration-list">
+                <el-form-item label="共享取件浮窗">
+                  <div class="bestiary-inline-control">
+                    <span class="inventory-grid-text">仓库取件、商店配方与君锋镇共用</span>
+                    <el-button size="small" plain @click="resetPickupControlOverlayPosition">
+                      重置默认位置
+                    </el-button>
+                  </div>
+                </el-form-item>
+                <div class="shared-configuration-list bag-section-anchor" data-bag-section="stash-grid-calibration">
+                  <div class="shared-calibration-caption">共享仓库网格校准（仓库自动取件与商店配方共用 · 普通与大型共用）</div>
                   <StashGridConfigurationField
                     v-for="entry in calibrationOptions"
                     :key="entry.key"
@@ -367,7 +379,7 @@
                 </el-card>
               </section>
 
-              <section class="pickup-feature">
+              <section class="pickup-feature bag-section-anchor" data-bag-section="junfeng">
                 <div class="section-header">
                   <h3 class="section-title label-with-help">
                     君锋镇取出高亮
@@ -439,7 +451,19 @@
                 </el-card>
               </section>
 
-              <section class="pickup-feature">
+              <section class="pickup-feature pickup-feature--full bag-section-anchor" data-bag-section="recipe">
+                <div class="section-header">
+                  <h3 class="section-title label-with-help">
+                    商店配方取件
+                    <el-tooltip content="计算混沌石、机会石、富豪石、崇高石、幻色石、工匠石、链结石七类商店配方，并在游戏内共享取件浮窗中刷新、预览高亮与自动取件；仓库网格与上方仓库自动取件共用。" placement="top">
+                      <el-icon class="help-icon" tabindex="0" aria-label="商店配方取件说明"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </h3>
+                </div>
+                <ChaosRecipePanel @locate-grid-calibration="focusBagSection('stash-grid-calibration')" />
+              </section>
+
+              <section class="pickup-feature pickup-feature--full bag-section-anchor" data-bag-section="bestiary">
                 <div class="section-header">
                   <h3 class="section-title label-with-help">
                     魔物园自动取件
@@ -494,7 +518,14 @@
                         </el-radio-group>
                       </div>
                     </el-form-item>
-                    <div v-if="bestiaryStore.settings.detectionMode === 'custom'" class="shared-configuration-list bestiary-custom-template">
+                    <el-form-item label="悬浮按钮">
+                      <div class="bestiary-inline-control">
+                        <el-button size="small" plain @click="resetBestiaryOverlayPosition">
+                          重置按钮默认位置
+                        </el-button>
+                      </div>
+                    </el-form-item>
+                    <div v-if="bestiaryStore.settings.detectionMode === 'custom'" class="shared-configuration-list bestiary-custom-template bestiary-settings--full">
                       <TemplateCaptureConfigurationField
                         type="bestiaryBookmarkTitle"
                         region-key="bestiaryBookmarkRegion"
@@ -503,7 +534,7 @@
                         @configured="syncBestiaryAfterConfigChange"
                       />
                     </div>
-                    <el-form-item label="执行坐标">
+                    <el-form-item label="执行坐标" class="bestiary-settings--full bestiary-point-item">
                       <div class="bestiary-point-wrap">
                         <div class="bestiary-point-row">
                           <template v-if="bestiaryStore.settings.clickPointMode === 'custom' && bestiaryStore.settings.customClickPoint">
@@ -542,13 +573,6 @@
                         <CalibrationVisualExample guide-key="bestiary.click-point" variant="thumb" />
                       </div>
                     </el-form-item>
-                    <el-form-item label="悬浮按钮">
-                      <div class="bestiary-inline-control">
-                        <el-button size="small" plain @click="resetBestiaryOverlayPosition">
-                          重置按钮默认位置
-                        </el-button>
-                      </div>
-                    </el-form-item>
                   </el-form>
                   <div class="stash-pickup-actions">
                     <el-tag :type="bestiaryStatus.type">{{ bestiaryStatus.text }}</el-tag>
@@ -574,7 +598,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { QuestionFilled, VideoPause } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { electronApi } from '@/api/electron'
@@ -582,8 +607,10 @@ import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
 import { useBestiaryStore } from '@/stores/bestiary'
+import { useChaosRecipeStore } from '@/stores/chaosRecipe'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
+import ChaosRecipePanel from '@/domains/shop/ChaosRecipePanel.vue'
 import HighlightGridPreview from '@/components/highlight/HighlightGridPreview.vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
@@ -624,14 +651,19 @@ import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/c
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import { currentServer } from '@/utils/serverContext.js'
 
+const route = useRoute()
+const router = useRouter()
 const shellRef = ref(null)
 const bagStore = useBagStore()
 const stashPickupInputAvailable = currentServer.id === 'cn' || currentServer.capabilities['stash-pickup']?.gameInputAvailable === true
 const junfengInputAvailable = currentServer.id === 'cn' || currentServer.capabilities.junfeng?.gameInputAvailable === true
-const pickupPending = currentServer.id === 'international' && (!stashPickupInputAvailable || !junfengInputAvailable)
+const recipeInputAvailable = currentServer.id === 'cn' || currentServer.capabilities.recipe?.gameInputAvailable === true
+const pickupPending = currentServer.id === 'international' && (!stashPickupInputAvailable || !junfengInputAvailable || !recipeInputAvailable)
 const stashPickupStore = useStashPickupStore()
 const junfengStore = useJunfengStore()
 const bestiaryStore = useBestiaryStore()
+const chaosRecipeStore = useChaosRecipeStore()
+const isChaosRecipeActive = computed(() => ['running', 'paused'].includes(chaosRecipeStore.automation.status))
 const pickingBestiaryPoint = ref(false)
 const interfaceStore = useInterfaceDetectionStore()
 const settingsStore = useSettingsStore()
@@ -641,7 +673,64 @@ const BAG_TABS = [
   { name: 'pickup', label: '取件' }
 ]
 const STORAGE_TABS = ['inbound', 'pickup']
-const activeTab = ref(readPersistentTab(STORAGE_TAB_STORAGE_KEY, STORAGE_TABS, 'inbound'))
+const PICKUP_SECTIONS = new Set(['stash-pickup', 'stash-grid-calibration', 'junfeng', 'recipe', 'bestiary'])
+const activeTab = ref(resolveInitialStorageTab())
+let sectionLocateTimer = null
+let sectionHighlightTimer = null
+let highlightedSectionEl = null
+
+function resolveInitialStorageTab() {
+  const rawSection = typeof route.query.section === 'string' ? route.query.section.trim() : ''
+  if (rawSection && PICKUP_SECTIONS.has(rawSection)) return writePersistentTab(STORAGE_TAB_STORAGE_KEY, 'pickup', STORAGE_TABS, 'inbound')
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.trim() : ''
+  if (STORAGE_TABS.includes(rawTab)) return writePersistentTab(STORAGE_TAB_STORAGE_KEY, rawTab, STORAGE_TABS, 'inbound')
+  return readPersistentTab(STORAGE_TAB_STORAGE_KEY, STORAGE_TABS, 'inbound')
+}
+
+function clearSectionHighlight() {
+  if (sectionLocateTimer) { clearTimeout(sectionLocateTimer); sectionLocateTimer = null }
+  if (sectionHighlightTimer) { clearTimeout(sectionHighlightTimer); sectionHighlightTimer = null }
+  if (highlightedSectionEl) {
+    highlightedSectionEl.classList.remove('is-section-highlighted')
+    highlightedSectionEl = null
+  }
+}
+
+function focusBagSection(sectionId, attempt = 0) {
+  if (!sectionId || typeof document === 'undefined') return
+  clearSectionHighlight()
+  const root = shellRef.value?.contentEl || document
+  const target = root.querySelector?.(`[data-bag-section="${sectionId}"]`) || null
+  if (!target) {
+    if (attempt < 20) {
+      sectionLocateTimer = setTimeout(() => focusBagSection(sectionId, attempt + 1), 60)
+    }
+    return
+  }
+  target.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  target.classList.remove('is-section-highlighted')
+  void target.offsetWidth
+  target.classList.add('is-section-highlighted')
+  highlightedSectionEl = target
+  sectionHighlightTimer = setTimeout(() => {
+    target.classList.remove('is-section-highlighted')
+    if (highlightedSectionEl === target) highlightedSectionEl = null
+  }, 2200)
+}
+
+function syncRouteTabAndSection() {
+  if (route.path !== '/bag') return
+  const rawSection = typeof route.query.section === 'string' ? route.query.section.trim() : ''
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.trim() : ''
+  if (rawSection && PICKUP_SECTIONS.has(rawSection)) {
+    activeTab.value = writePersistentTab(STORAGE_TAB_STORAGE_KEY, 'pickup', STORAGE_TABS, 'inbound')
+    void nextTick(() => focusBagSection(rawSection))
+    return
+  }
+  if (STORAGE_TABS.includes(rawTab)) {
+    activeTab.value = writePersistentTab(STORAGE_TAB_STORAGE_KEY, rawTab, STORAGE_TABS, 'inbound')
+  }
+}
 const calibrationOptions = [
   { key: 'root', label: '文件夹外仓库' },
   { key: 'folder', label: '文件夹内仓库' }
@@ -682,6 +771,12 @@ const excludedSlotKeys = computed(() => new Set(
 
 function handleStorageTabChange(tab) {
   activeTab.value = writePersistentTab(STORAGE_TAB_STORAGE_KEY, tab, STORAGE_TABS, 'inbound')
+  if (route.path === '/bag' && (route.query.tab || route.query.section)) {
+    const nextQuery = { ...route.query }
+    delete nextQuery.section
+    if (nextQuery.tab) nextQuery.tab = activeTab.value
+    void router.replace({ path: '/bag', query: nextQuery })
+  }
 }
 
 function openStashPickupCorrection() {
@@ -950,6 +1045,23 @@ async function resetBestiaryClickPoint() {
   }
 }
 
+async function resetPickupControlOverlayPosition() {
+  try {
+    await chaosRecipeStore.resetControlOverlayOffset()
+    ElMessage.success('已恢复取件浮窗默认位置')
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
+
+async function stopChaosRecipe() {
+  try {
+    await chaosRecipeStore.stopAutomation()
+  } catch (error) {
+    ElMessage.error(`停止商店配方失败：${error.message}`)
+  }
+}
+
 async function resetBestiaryOverlayPosition() {
   try {
     await bestiaryStore.resetOverlayPosition()
@@ -1064,6 +1176,23 @@ onMounted(() => {
   }
   void refreshBagSpeedProfile()
   void settingsStore.refreshSpeedProfile()
+  syncRouteTabAndSection()
+})
+
+onActivated(() => {
+  syncRouteTabAndSection()
+})
+
+onDeactivated(() => {
+  clearSectionHighlight()
+})
+
+onBeforeUnmount(() => {
+  clearSectionHighlight()
+})
+
+watch(() => [route.path, route.query.tab, route.query.section], () => {
+  syncRouteTabAndSection()
 })
 
 watch(effectiveBagSpeedMode, (mode) => {
@@ -1159,7 +1288,21 @@ async function handleStopStash() {
 }
 .pickup-feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr)); gap: var(--spacing-lg); margin-bottom: var(--spacing-lg); }
 .pickup-feature { display: flex; min-width: 0; flex-direction: column; }
+.pickup-feature--full { grid-column: 1 / -1; }
 .pickup-feature > .section-card { flex: 1; margin-bottom: 0; }
+.bag-section-anchor { scroll-margin-top: 12px; border-radius: 10px; transition: box-shadow 0.25s ease, background-color 0.25s ease; }
+.bag-section-anchor.is-section-highlighted > .section-card,
+.bag-section-anchor.is-section-highlighted > :deep(.section-card),
+.bag-section-anchor.is-section-highlighted.shared-configuration-list {
+  box-shadow: 0 0 0 2px var(--el-color-primary);
+}
+.shared-calibration-caption { font-size: 12px; color: var(--text-secondary); }
+.bestiary-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+.bestiary-settings--full { grid-column: 1 / -1; }
+.bestiary-point-item { align-items: center; }
+@media (max-width: 960px) {
+  .bestiary-settings { grid-template-columns: 1fr; }
+}
 .label-with-help { display: inline-flex; align-items: center; gap: 6px; }
 .help-icon { color: var(--text-secondary); cursor: help; }
 .stats-row, .rule-editor { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }

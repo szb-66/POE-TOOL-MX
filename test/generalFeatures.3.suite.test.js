@@ -14,7 +14,7 @@ import _m2_assert from 'node:assert/strict'
 import { resetApplicationSettings as _m2_resetApplicationSettings } from '../src/domains/settings/settingsReset.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
-import { readFileSync as _m3_readFileSync } from 'node:fs'
+import { existsSync as _m3_existsSync, readFileSync as _m3_readFileSync } from 'node:fs'
 import { createPinia as _m3_createPinia, setActivePinia as _m3_setActivePinia } from 'pinia'
 import { electronApi as _m3_electronApi } from '../src/api/electron.js'
 import { useChaosRecipeStore as _m3_useChaosRecipeStore } from '../src/stores/chaosRecipe.js'
@@ -313,6 +313,7 @@ test('本地重置会等待模块恢复并把警告返回页面', async () => {
 await (async () => {
   const test = _m3_test
   const assert = _m3_assert
+  const existsSync = _m3_existsSync
   const readFileSync = _m3_readFileSync
   const createPinia = _m3_createPinia
   const setActivePinia = _m3_setActivePinia
@@ -331,10 +332,12 @@ function installStorage(initial = {}) {
   return values
 }
 
-test('配方页独立展示配方面板且不再承载正则标签', () => {
-  const recipe = readFileSync(new URL('../src/domains/shop/RecipeView.vue', import.meta.url), 'utf8')
-  assert.match(recipe, /<ChaosRecipePanel/)
-  assert.doesNotMatch(recipe, /el-tab-pane|商城正则/)
+test('商店配方面板已合入存取取件页签且不再存在独立配方页与正则标签', () => {
+  const bagView = readFileSync(new URL('../src/domains/bag/BagView.vue', import.meta.url), 'utf8')
+  const panel = readFileSync(new URL('../src/domains/shop/ChaosRecipePanel.vue', import.meta.url), 'utf8')
+  assert.equal(existsSync(new URL('../src/domains/shop/RecipeView.vue', import.meta.url)), false)
+  assert.match(bagView, /<ChaosRecipePanel/)
+  assert.doesNotMatch(panel, /el-tab-pane|商城正则/)
 })
 
 test('应用级初始化恢复配方账号、元数据和运行时', async () => {

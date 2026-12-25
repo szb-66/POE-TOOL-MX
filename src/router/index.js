@@ -48,12 +48,11 @@ const routes = [
   },
   {
     path: '/recipe',
-    name: 'Recipe',
-    component: pageLoaders['/recipe']
+    redirect: { path: '/bag', query: { tab: 'pickup', section: 'recipe' }, replace: true }
   },
   {
     path: '/shop',
-    redirect: { path: '/recipe', replace: true }
+    redirect: { path: '/bag', query: { tab: 'pickup', section: 'recipe' }, replace: true }
   },
   {
     path: '/craft-planner',

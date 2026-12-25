@@ -729,13 +729,15 @@ test('功能目录保持正式顺序且开发与正式版均不保留模型训�
   assert.equal(production.some(item => item.id === 'highlight-model-training'), false)
   assert.equal(development.some(item => item.id === 'highlight-model-training'), false)
   assert.deepEqual(production.map(item => item.route), [
-    '/items', '/bag', '/map', null, '/combat', '/story', '/regex', '/recipe',
+    '/items', '/bag', '/map', null, '/combat', '/story', '/regex',
     '/craft-planner', '/price-check', '/stash-valuation', '/valuable-bases', '/faustus', '/puzzle', '/sanctum', '/tools', '/pob-export'
   ])
+  assert.equal(production.some(item => item.id === 'recipe'), false)
   assert.equal(production.find(item => item.id === 'map-tracker')?.navigation, false)
   assert.equal(availableNavigationFeatureCatalog().some(item => item.id === 'map-tracker'), false)
   assert.equal(new Set(availableNavigationFeatureCatalog().map(item => item.route)).size, availableNavigationFeatureCatalog().length)
-  assert.equal(featureForRoute('/shop')?.id, 'recipe')
+  assert.equal(featureForRoute('/shop')?.id, 'bag')
+  assert.equal(featureForRoute('/recipe')?.id, 'bag')
   assert.equal(shortcutFeatureId('storyNext'), 'story')
   assert.equal(shortcutFeatureId('itemContextMenu'), null)
   assert.equal(shortcutFeatureId('mapTrackerKills'), null)
@@ -993,7 +995,7 @@ test('帮助专题使用唯一稳定 ID 并保留标题摘要', () => {
 test('模块指南覆盖全部侧栏业务路由', () => {
   assert.deepEqual(
     MODULE_TOPICS.map(topic => topic.route),
-    ['/', '/items', '/bag', '/map', '/combat', '/story', '/regex', '/recipe', '/craft-planner', '/price-check', '/puzzle', '/tools', '/settings']
+    ['/', '/items', '/bag', '/map', '/combat', '/story', '/regex', '/craft-planner', '/price-check', '/puzzle', '/tools', '/settings']
   )
   for (const topic of MODULE_TOPICS) {
     assert.ok(topic.module.purpose)
@@ -1002,7 +1004,8 @@ test('模块指南覆盖全部侧栏业务路由', () => {
     assert.ok(topic.module.steps.every(step => typeof step === 'string' && step.trim()), `${topic.id} 步骤不能为空`)
     assert.ok(topic.module.risk)
   }
-  assert.equal(MODULE_TOPICS.length, 13)
+  assert.equal(MODULE_TOPICS.length, 12)
+  assert.equal(moduleTopicById('recipe'), null)
 })
 
 test('moduleTopicById 按 id 返回模块主题', () => {
@@ -1017,12 +1020,11 @@ test('moduleHelpTopicsById 返回稳定有序的新手主题集合', () => {
   const expectedKeywords = {
     dashboard: ['需要关注', '模块卡片', '全局紧急停止'],
     items: ['物品预设', '词缀组合', '通货坐标'],
-    bag: ['背包安全入库', '物品黑名单', '君锋镇取出高亮'],
+    bag: ['背包安全入库', '物品黑名单', '君锋镇取出高亮', '商店配方', '混沌', '仓库快照', '全局紧急停止'],
     map: ['异界地图', '航海海图', '黑名单词缀', '符合条件存仓'],
     combat: ['检测间隔', '被动喝药', '主动喝药', '一键回城'],
     story: ['剧情预设', '技能预设', '剧情浮窗'],
     regex: ['商城正则', '地图正则', '复制正则'],
-    recipe: ['商城配方', '仓库快照', '全局紧急停止'],
     crafting: ['分类', '底材', '制作历史', '撤销', '重做'],
     'price-check': ['国服账号', '全局赛季', '国服查价', '公开挂单'],
     puzzle: ['本机校准', '锁定', '相对收益', '自动放置'],
@@ -1082,7 +1084,6 @@ test('帮助内容就近分配到对应一级页面', () => {
     ['src/domains/combat/CombatView.vue', 'combat'],
     ['src/domains/story/StoryView.vue', 'story'],
     ['src/domains/regex/RegexView.vue', 'regex'],
-    ['src/domains/shop/RecipeView.vue', 'recipe'],
     ['src/domains/puzzle/PuzzleView.vue', 'puzzle'],
     ['src/domains/tools/ToolsView.vue', 'tools']
   ]
@@ -1704,22 +1705,22 @@ await (async () => {
   const availableFeatureCatalog = _m12_availableFeatureCatalog
 const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 
-test('正则、配方和旧商城兼容路由完整接入懒加载', () => {
+test('正则路由懒加载，旧配方与商城路由重定向至存取取件页签', () => {
   const router = source('src/router/index.js')
   const loaders = source('src/router/pageLoaders.js')
   assert.match(router, /path: '\/regex'[\s\S]*component: pageLoaders\['\/regex'\]/)
-  assert.match(router, /path: '\/recipe'[\s\S]*component: pageLoaders\['\/recipe'\]/)
-  assert.match(router, /path: '\/shop'[\s\S]*redirect: \{ path: '\/recipe', replace: true \}/)
+  assert.match(router, /path: '\/recipe'[\s\S]*redirect: \{ path: '\/bag', query: \{ tab: 'pickup', section: 'recipe' \}, replace: true \}/)
+  assert.match(router, /path: '\/shop'[\s\S]*redirect: \{ path: '\/bag', query: \{ tab: 'pickup', section: 'recipe' \}, replace: true \}/)
   assert.match(loaders, /'\/regex': \(\) => import\('\.\.\/domains\/regex\/RegexView\.vue'\)/)
-  assert.match(loaders, /'\/recipe': \(\) => import\('\.\.\/domains\/shop\/RecipeView\.vue'\)/)
+  assert.doesNotMatch(loaders, /RecipeView\.vue/)
 })
 
-test('侧栏使用线性图标并按正则、配方顺序预加载', () => {
+test('侧栏使用线性图标、移除独立配方入口并保留存取与正则预加载', () => {
   const sidebar = source('src/components/Layout/Sidebar.vue')
   const catalog = availableFeatureCatalog()
-  assert.ok(catalog.findIndex(item => item.id === 'regex') < catalog.findIndex(item => item.id === 'recipe'))
+  assert.equal(catalog.some(item => item.id === 'recipe'), false)
+  assert.equal(catalog.find(item => item.id === 'bag').icon, 'SuitcaseLine')
   assert.equal(catalog.find(item => item.id === 'regex').icon, 'Operation')
-  assert.equal(catalog.find(item => item.id === 'recipe').icon, 'ShoppingBag')
   assert.match(sidebar, /warmRoute\(feature\.route\)/)
 })
 
@@ -1746,7 +1747,7 @@ test('新增页面组件均可被 Vue 编译器解析', () => {
   for (const path of [
     'src/domains/regex/RegexView.vue', 'src/domains/regex/VendorRegexPanel.vue',
     'src/domains/regex/MapRegexPanel.vue', 'src/domains/regex/BeastRegexPanel.vue', 'src/domains/regex/RegexResultCard.vue',
-    'src/domains/regex/RegexPresetSelector.vue', 'src/domains/shop/RecipeView.vue'
+    'src/domains/regex/RegexPresetSelector.vue', 'src/domains/bag/BagView.vue', 'src/domains/shop/ChaosRecipePanel.vue'
   ]) {
     assert.deepEqual(parse(source(path), { filename: path }).errors, [], path)
   }

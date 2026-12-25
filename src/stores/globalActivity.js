@@ -283,7 +283,7 @@ export function collectActiveTasks(sources = {}) {
         : chaosStatus === 'paused'
           ? '自动取件已暂停'
           : '游戏内配方控制已开启',
-      route: '/recipe',
+      route: { path: '/bag', query: { tab: 'pickup', section: 'recipe' } },
       activeInput: chaosStatus === 'running'
     })
   }

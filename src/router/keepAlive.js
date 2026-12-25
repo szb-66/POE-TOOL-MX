@@ -8,7 +8,6 @@ export const FEATURE_VIEW_COMPONENT_NAMES = Object.freeze({
   combat: 'CombatView',
   story: 'StoryView',
   regex: 'RegexView',
-  recipe: 'RecipeView',
   'craft-planner': 'CraftPlannerView',
   'price-check': 'PriceCheckView',
   'stash-valuation': 'StashValuationView',

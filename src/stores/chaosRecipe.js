@@ -177,7 +177,7 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
 
   async function syncRuntime(overrides = {}) {
     const requested = runtimePayload(overrides)
-    requested.enabled = useFeatureModulesStore().isEnabled('recipe') && Boolean(requested.enabled)
+    requested.enabled = useFeatureModulesStore().isEnabled('bag') && Boolean(requested.enabled)
     return unwrap(await electronApi.chaosRecipe.updateRuntime(requested))
   }
 

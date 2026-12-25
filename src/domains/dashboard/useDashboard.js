@@ -298,7 +298,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
 
     const featureIdByDashboardId = {
       items: 'items', bag: 'bag', map: 'map', combat: 'combat', mechanicRoller: 'combat',
-      shop: 'recipe', priceCheck: 'price-check', mapTracker: 'map-tracker'
+      shop: 'bag', priceCheck: 'price-check', mapTracker: 'map-tracker'
     }
     return values.map(module => {
       const featureId = featureIdByDashboardId[module.id]
@@ -817,7 +817,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
           execute: () => chaosRecipeStore.setEnabled(true, { configurationGuideBypass: true })
         })
       }
-      return router.push('/recipe')
+      return router.push({ path: '/bag', query: { tab: 'pickup', section: 'recipe' } })
     }
     if (moduleId === 'priceCheck') {
       const collect = () => priceCheckStore.collectConfiguration(CONFIGURATION_ACTIONS.enable)

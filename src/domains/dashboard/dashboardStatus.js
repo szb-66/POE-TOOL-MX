@@ -312,7 +312,7 @@ export function evaluateShopStatus(input = {}) {
   return createModuleStatus({
     id: 'shop',
     title: '配方',
-    route: '/recipe',
+    route: '/bag?tab=pickup&section=recipe',
     description: '计算七种商城配方并控制游戏内自动取件。',
     error,
     running,

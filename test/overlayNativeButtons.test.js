@@ -121,7 +121,7 @@ test('仅独立悬浮按钮浮窗采用游戏原生风格，带面板浮窗与�
     '../src/domains/settings/panels/OverlaySettingsPanel.vue',
     '../src/domains/settings/panels/GeneralSettingsPanel.vue',
     '../src/domains/bag/BagView.vue',
-    '../src/domains/shop/RecipeView.vue',
+    '../src/domains/shop/ChaosRecipePanel.vue',
     '../src/components/Layout/MainLayout.vue'
   ]) {
     assert.doesNotMatch(readSource(rel), /poe-overlay-(?:icon-)?btn/, `${rel} 不应混入独立浮窗按钮样式`)
