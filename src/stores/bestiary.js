@@ -99,6 +99,11 @@ export const useBestiaryStore = defineStore('bestiary', () => {
   }
 
   async function setDetectionMode(mode) {
+    if (running.value) {
+      throw Object.assign(new Error('魔物园自动取件正在运行，请先停止任务后再切换界面识别方式'), {
+        code: 'BESTIARY_RUNNING'
+      })
+    }
     const nextMode = mode === 'custom' ? 'custom' : 'default'
     const wasEnabled = Boolean(settings.value.enabled)
     const check = checkConfiguration({ detectionMode: nextMode })
@@ -193,6 +198,7 @@ export const useBestiaryStore = defineStore('bestiary', () => {
     state,
     running,
     checkConfiguration,
+    persist,
     sync,
     setEnabled,
     setDetectionMode,

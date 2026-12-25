@@ -230,6 +230,8 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
       return interfaceDetection?.getState?.() || {}
     }
     const templates = runtime.templates || {}
+    const matchThreshold = Number(runtime.matchThreshold ?? 0.8)
+    control?.setDetectionConfig?.({ templates, matchThreshold })
     return interfaceDetection?.updateConfig({
       templates: {
         stash_title: String(templates.stashTitle || ''),

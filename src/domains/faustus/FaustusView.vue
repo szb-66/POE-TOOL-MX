@@ -242,6 +242,7 @@
                         <el-radio-group
                           :model-value="store.overlaySettings.detectionMode"
                           size="small"
+                          :disabled="store.running"
                           @change="onSelectOverlayDetectionMode"
                         >
                           <el-radio-button value="default">默认推荐（免框选）</el-radio-button>

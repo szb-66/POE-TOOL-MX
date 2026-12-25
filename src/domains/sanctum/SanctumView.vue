@@ -87,6 +87,7 @@
 </template>
 <script setup>
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { effectEvidenceTargets, effectReadIssues, effectIssueText } from '../../../shared/sanctumEffects.js'
 import { sanctumProgressText } from '../../../shared/sanctumProgress.js'
@@ -116,7 +117,15 @@ const SANCTUM_TABS = [
   { name: 'strategy', label: '路线策略' },
   { name: 'calibration', label: '识别校准' }
 ]
+const route = useRoute()
+const SANCTUM_TAB_IDS = ['floor', 'strategy', 'calibration']
 const tab = ref('floor'), selectedId = ref('')
+watch(() => route.query.tab, (requestedTab) => {
+  const normalized = typeof requestedTab === 'string' ? requestedTab.trim() : ''
+  if (SANCTUM_TAB_IDS.includes(normalized) && normalized !== tab.value) {
+    tab.value = normalized
+  }
+}, { immediate: true })
 const page = ref(null)
 watch(tab, () => page.value?.setScrollTop(), { flush: 'post' })
 const openReadIssues = ref(['read-issues'])

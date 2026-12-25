@@ -534,6 +534,7 @@
                         <el-radio-group
                           :model-value="bestiaryStore.settings.detectionMode"
                           size="small"
+                          :disabled="bestiaryStore.running"
                           @change="setBestiaryDetectionMode"
                         >
                           <el-radio-button value="default">默认推荐（橙色兽骨书签）</el-radio-button>

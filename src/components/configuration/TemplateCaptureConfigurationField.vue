@@ -14,8 +14,8 @@
               v-if="supportsAutoCapture"
               type="primary"
               :loading="autoCapturing"
-              :disabled="capturing"
-              @click="dialogOpen = true"
+              :disabled="capturing || resetting"
+              @click="openAutoCaptureDialog"
             >
               一键截取…
             </el-button>
@@ -115,7 +115,11 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
-import { clearInterfaceTemplateAndReconcile } from '@/utils/interfaceDetectionReconcile.js'
+import {
+  clearInterfaceTemplateAndReconcile,
+  collectRunningModulesForTemplates,
+  formatRunningModulesBlockMessage
+} from '@/utils/interfaceDetectionReconcile.js'
 import { resolveTemplatePreviewUrl } from './templatePreviewUrl.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
 import stashTitleExample from '@/assets/images/title-calibration/stash-title-example.webp'
@@ -191,8 +195,21 @@ function syncBagDetectionAfterTemplateChange() {
     .catch(() => {})
 }
 
+function ensureNotBlockedByRunningTask(actionLabel) {
+  const runningModules = collectRunningModulesForTemplates([props.type])
+  if (!runningModules.length) return true
+  ElMessage.warning(formatRunningModulesBlockMessage(runningModules, actionLabel))
+  return false
+}
+
+function openAutoCaptureDialog() {
+  if (!ensureNotBlockedByRunningTask('重新截取模板')) return
+  dialogOpen.value = true
+}
+
 async function captureTemplate() {
-  if (capturing.value) return
+  if (capturing.value || resetting.value) return
+  if (!ensureNotBlockedByRunningTask('重新框选模板')) return
   capturing.value = true
   try {
     const result = await electronApi.bag.captureTemplate(props.type)
@@ -215,6 +232,10 @@ async function resetTemplate() {
   resetting.value = true
   try {
     const result = await clearInterfaceTemplateAndReconcile(props.type)
+    if (result?.blocked) {
+      ElMessage.warning(result.reason || '当前有任务正在运行，请先停止后再重置模板')
+      return
+    }
     if (!result?.cleared) return
     version.value = ''
     previewLoadFailed.value = false

@@ -136,8 +136,8 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
     id: 'storage-core',
     title: '存取与配方（核心共享）',
     description: '背包安全入库、仓库自动取件、商店配方共用；君锋镇与永火接收舱共用背包标题。',
-    route: '/bag',
-    routeLabel: '前往存取',
+    route: '/bag?tab=inbound',
+    routeLabel: '前往入库',
     templateTypes: Object.freeze(['stashTitle', 'inventoryTitle']),
     archived: false
   }),
@@ -145,7 +145,7 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
     id: 'junfeng',
     title: '君锋镇取出高亮',
     description: '识别君锋镇异界冒险地图物品收获面板，配置前请先在游戏内打开收获面板。',
-    route: '/bag',
+    route: '/bag?tab=pickup',
     routeLabel: '前往取件',
     templateTypes: Object.freeze(['junfengRewardTitle']),
     archived: false
@@ -154,7 +154,7 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
     id: 'bestiary',
     title: '魔物园自动取件',
     description: '识别猎魔笔记“已捕获的魔物”页签；支持默认推荐免框选或自定义框选。',
-    route: '/bag',
+    route: '/bag?tab=pickup',
     routeLabel: '前往取件',
     templateTypes: Object.freeze(['bestiaryBookmarkTitle']),
     modeStore: 'bestiary',
@@ -174,8 +174,8 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
     id: 'sanctum',
     title: '禁忌圣所',
     description: '管理圣所禁域地图、内嵌状态栏锚点与入口识别标题，与「圣所 → 识别校准」实时同步。',
-    route: '/sanctum',
-    routeLabel: '前往圣所',
+    route: '/sanctum?tab=calibration',
+    routeLabel: '前往识别校准',
     templateTypes: Object.freeze([]),
     sanctumTitleKeys: Object.freeze(SANCTUM_PUBLIC_TITLE_DEFINITIONS.map(item => item.key)),
     archived: false
@@ -184,7 +184,7 @@ export const INTERFACE_DETECTION_SETTINGS_GROUPS = Object.freeze([
     id: 'legacy-season',
     title: '过期赛季（S30 永火接收舱）',
     description: '往期 S30 永火接收舱一键入库标题模板，仅国服过期赛季功能使用。',
-    route: '/puzzle',
+    route: '/puzzle?tab=s30-allflame',
     routeLabel: '前往过期赛季',
     templateTypes: Object.freeze(['allflameReceiverTitle']),
     archived: true

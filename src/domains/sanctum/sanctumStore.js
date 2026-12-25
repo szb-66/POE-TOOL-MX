@@ -36,8 +36,13 @@ export const useSanctumStore = defineStore('sanctum', () => {
   }
   async function action(name, ...args) { const next = await call(name, ...args); applyState(next); return next }
   async function refresh() { return action('getState') }
+  function ensureSubscribed() {
+    if (!unsubscribe && typeof globalThis.window?.electronAPI?.onSanctumState === 'function') {
+      unsubscribe = globalThis.window.electronAPI.onSanctumState(next => { applyState(next) })
+    }
+  }
   async function initialize() {
-    if (!unsubscribe) unsubscribe = globalThis.window?.electronAPI?.onSanctumState(next => { applyState(next) })
+    ensureSubscribed()
     await action('setModuleEnabled', true)
   }
   function disconnect() { unsubscribe?.(); unsubscribe = null }
@@ -86,6 +91,6 @@ export const useSanctumStore = defineStore('sanctum', () => {
     if (!strategySaving) strategySaveTask = drainStrategySaves()
     return strategySaveTask
   }
-  return { state, error, busy, readOnly, toggling, setEnabled, call, action, refresh, initialize, suspend, disconnect,
+  return { state, error, busy, readOnly, toggling, setEnabled, call, action, refresh, ensureSubscribed, initialize, suspend, disconnect,
     strategyDraft, strategySaveStatus, strategySaveError, saveStrategyDraft }
 })

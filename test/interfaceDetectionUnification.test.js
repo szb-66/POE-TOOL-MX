@@ -1,9 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import path from 'node:path'
 import vm from 'node:vm'
 import { createPinia, setActivePinia } from 'pinia'
 import { createServer, loadConfigFromFile } from 'vite'
+import * as chaosPosition from '../electron/modules/chaosRecipe/controlOverlayPosition.js'
+import * as chaosLayout from '../electron/modules/chaosRecipe/layout.js'
+import * as chaosEngine from '../electron/modules/chaosRecipe/engine.js'
+import { createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
+import { OverlayDragSession } from '../electron/modules/window/overlayDrag.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../electron/modules/window/createAppWindow.js'
+import { normalizeAutomationTiming } from '../shared/operationDelay.js'
+import { formatJunfengButtonLabel } from '../electron/modules/junfeng/progress.js'
 
 import {
   INTERFACE_DETECTION_MODULE_REQUIREMENTS,
@@ -197,8 +207,26 @@ test('模块内入口与设置统一管理一致性：每个依赖模块页均�
   assert.match(settingsPanel, /useFaustusStore/)
   assert.match(settingsPanel, /useSanctumStore/)
   assert.match(settingsPanel, /resetInterfaceTemplatesAndReconcile/)
+  assert.match(settingsPanel, /onActivated\(syncSanctumState\)/)
+  assert.match(settingsPanel, /watch\(\(\) => props\.active/)
+  assert.match(settingsPanel, /sanctumStore\.ensureSubscribed\(\)/)
+  assert.match(settingsPanel, /currentServer\.capabilities\?\.puzzle\?\.available/)
+  assert.match(settingsPanel, /保留共享仓库网格校准、匹配阈值以及禁忌圣所公共标题/)
   assert.match(settingsPanel, /<CalibrationVisualExample\b/)
   assert.match(settingsPanel, /<TemplateCaptureConfigurationField[\s\S]*?show-guide[\s\S]*?show-reset/)
+
+  // 9. P2-1 子页签深链与视图响应
+  const settingsView = readRepo('src/domains/settings/SettingsView.vue')
+  const sanctumView = readRepo('src/domains/sanctum/SanctumView.vue')
+  const puzzleView = readRepo('src/domains/puzzle/PuzzleView.vue')
+  assert.match(settingsView, /<InterfaceDetectionSettings :active="activeTab === 'detection'" \/>/)
+  assert.match(bagView, /route\.query\.tab/)
+  assert.match(sanctumView, /route\.query\.tab/)
+  assert.match(puzzleView, /route\.query\.tab/)
+  assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'junfeng')?.route, '/bag?tab=pickup')
+  assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'bestiary')?.route, '/bag?tab=pickup')
+  assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'sanctum')?.route, '/sanctum?tab=calibration')
+  assert.equal(INTERFACE_DETECTION_SETTINGS_GROUPS.find(g => g.id === 'legacy-season')?.route, '/puzzle?tab=s30-allflame')
 })
 
 test('单一数据源双向同步、跨服隔离、重启持久化与 P2 清空模板跨模块状态一致化', async (t) => {
@@ -346,6 +374,399 @@ test('单一数据源双向同步、跨服隔离、重启持久化与 P2 清空�
       assert.equal(interfaceStore.templates[type], '')
     }
   }
+})
+
+test('P0-1 回归：自动化任务运行期间严格拦截清空/重置模板与切换识别模式且 0 破坏运行中任务', async (t) => {
+  const server = await createViteTestServer(t)
+  const { electronApi } = await server.ssrLoadModule('/src/api/electron.js')
+  const { useInterfaceDetectionStore } = await server.ssrLoadModule('/src/stores/interfaceDetection.js')
+  const { useBagStore } = await server.ssrLoadModule('/src/stores/bag.js')
+  const { useStashPickupStore } = await server.ssrLoadModule('/src/stores/stashPickup.js')
+  const { useJunfengStore } = await server.ssrLoadModule('/src/stores/junfeng.js')
+  const { useBestiaryStore } = await server.ssrLoadModule('/src/stores/bestiary.js')
+  const { useChaosRecipeStore } = await server.ssrLoadModule('/src/stores/chaosRecipe.js')
+  const { useFaustusStore } = await server.ssrLoadModule('/src/domains/faustus/faustusStore.js')
+  const {
+    clearInterfaceTemplateAndReconcile,
+    resetInterfaceTemplatesAndReconcile
+  } = await server.ssrLoadModule('/src/utils/interfaceDetectionReconcile.js')
+
+  const region = { left: 10, top: 10, right: 120, bottom: 60 }
+  const initialData = () => ({
+    interfaceDetectionSettings: JSON.stringify({
+      templates: {
+        stashTitle: 's.png',
+        inventoryTitle: 'i.png',
+        junfengRewardTitle: 'j.png',
+        allflameReceiverTitle: 'a.png',
+        bestiaryBookmarkTitle: 'b.png',
+        faustusMerchantTitle: 'f.png',
+        stashRegion: region,
+        inventoryRegion: region,
+        junfengRewardRegion: region,
+        allflameReceiverRegion: region,
+        bestiaryBookmarkRegion: region,
+        faustusMerchantRegion: region
+      },
+      matchThreshold: 0.75
+    }),
+    'allflameReceiverLegacyMigrated:v1': '1',
+    bagSettings: JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true }),
+    stashPickupSettings: JSON.stringify({ enabled: true }),
+    chaosRecipeSettings: JSON.stringify({ enabled: true }),
+    junfengHighlightSettings: JSON.stringify({ enabled: true }),
+    bestiaryWithdrawSettings: JSON.stringify({ enabled: true, detectionMode: 'custom' }),
+    faustusOverlaySettings: JSON.stringify({ enabled: true, detectionMode: 'custom' })
+  })
+
+  const scenarios = [
+    {
+      name: '背包安全入库运行中',
+      templateType: 'stashTitle',
+      expectedModule: '背包安全入库',
+      activate: ({ bagStore }) => { bagStore.isStashing = true }
+    },
+    {
+      name: '仓库自动取件运行中',
+      templateType: 'stashTitle',
+      expectedModule: '仓库自动取件',
+      activate: ({ stashPickupStore }) => { stashPickupStore.state.status = 'running' }
+    },
+    {
+      name: '商店配方运行中',
+      templateType: 'inventoryTitle',
+      expectedModule: '商店配方',
+      activate: ({ chaosStore }) => { chaosStore.automation.status = 'running' }
+    },
+    {
+      name: '商店配方暂停中',
+      templateType: 'stashTitle',
+      expectedModule: '商店配方',
+      activate: ({ chaosStore }) => { chaosStore.automation.status = 'paused' }
+    },
+    {
+      name: '君锋镇取件运行中',
+      templateType: 'junfengRewardTitle',
+      expectedModule: '君锋镇取出高亮',
+      activate: ({ junfengStore }) => { junfengStore.state.status = 'running' }
+    },
+    {
+      name: '魔物园取件运行中',
+      templateType: 'bestiaryBookmarkTitle',
+      expectedModule: '魔物园自动取件',
+      activate: ({ bestiaryStore }) => { bestiaryStore.state.status = 'running' }
+    },
+    {
+      name: '浮士德改价运行中',
+      templateType: 'faustusMerchantTitle',
+      expectedModule: '浮士德批量改价',
+      activate: ({ faustusStore }) => { faustusStore.state.status = 'running' }
+    }
+  ]
+
+  for (const scenario of scenarios) {
+    const storage = withServerStorage(t, { serverId: 'cn', initial: initialData() })
+    const calls = stubAllDetectionApis(t, electronApi)
+    setActivePinia(createPinia())
+
+    const stores = {
+      interfaceStore: useInterfaceDetectionStore(),
+      bagStore: useBagStore(),
+      stashPickupStore: useStashPickupStore(),
+      chaosStore: useChaosRecipeStore(),
+      junfengStore: useJunfengStore(),
+      bestiaryStore: useBestiaryStore(),
+      faustusStore: useFaustusStore()
+    }
+    scenario.activate(stores)
+
+    const beforeStored = storage.getItem('interfaceDetectionSettings')
+    const singleRes = await clearInterfaceTemplateAndReconcile(scenario.templateType)
+    assert.equal(singleRes.cleared, false, `${scenario.name}: 单条清空应被拦截`)
+    assert.equal(singleRes.blocked, true, `${scenario.name}: blocked 应为 true`)
+    assert.ok(singleRes.runningModules.includes(scenario.expectedModule), `${scenario.name}: 应指明运行中模块`)
+    assert.match(singleRes.reason, /停止/, `${scenario.name}: 应给出清晰中文停止提示`)
+    assert.equal(storage.getItem('interfaceDetectionSettings'), beforeStored, `${scenario.name}: 不得落盘修改模板`)
+
+    const allRes = await resetInterfaceTemplatesAndReconcile()
+    assert.equal(allRes.cleared, false, `${scenario.name}: 重置全部模板应被拦截`)
+    assert.equal(allRes.blocked, true, `${scenario.name}: 重置全部模板 blocked 应为 true`)
+    assert.ok(allRes.runningModules.includes(scenario.expectedModule))
+
+    // 确认零破坏：未调用任何停止/更新 IPC
+    assert.equal(calls.bagStopStash, 0, `${scenario.name}: 不得调用 stopStash`)
+    assert.equal(calls.bagStopDetection, 0, `${scenario.name}: 不得调用 stopDetection`)
+    assert.equal(calls.bagInterface.length, 0, `${scenario.name}: 不得推送 bagInterface`)
+    assert.equal(calls.stashPickupRuntime.length, 0)
+    assert.equal(calls.junfengRuntime.length, 0)
+    assert.equal(calls.bestiaryRuntime.length, 0)
+    assert.equal(calls.faustusRuntime.length, 0)
+    assert.equal(calls.chaosRuntime.length, 0)
+    assert.equal(calls.chaosDetection.length, 0)
+  }
+
+  // 模式切换运行中拦截（魔物园 & 浮士德）
+  withServerStorage(t, { serverId: 'cn', initial: initialData() })
+  stubAllDetectionApis(t, electronApi)
+  setActivePinia(createPinia())
+  const bestiaryStore = useBestiaryStore()
+  const faustusStore = useFaustusStore()
+  bestiaryStore.state.status = 'running'
+  faustusStore.state.status = 'running'
+  await assert.rejects(() => bestiaryStore.setDetectionMode('default'), /魔物园自动取件正在运行/)
+  assert.equal(bestiaryStore.settings.detectionMode, 'custom')
+  await assert.rejects(() => faustusStore.setOverlayDetectionMode('default'), /浮士德批量改价正在运行/)
+  assert.equal(faustusStore.overlaySettings.detectionMode, 'custom')
+})
+
+test('P1-1 与 P2-4 回归：「重置全部模板」保留共享仓库网格校准与匹配阈值；异常降级持久化 disabled 状态', async (t) => {
+  const server = await createViteTestServer(t)
+  const { electronApi } = await server.ssrLoadModule('/src/api/electron.js')
+  const { useInterfaceDetectionStore } = await server.ssrLoadModule('/src/stores/interfaceDetection.js')
+  const { useStashPickupStore } = await server.ssrLoadModule('/src/stores/stashPickup.js')
+  const { useJunfengStore } = await server.ssrLoadModule('/src/stores/junfeng.js')
+  const { useBestiaryStore } = await server.ssrLoadModule('/src/stores/bestiary.js')
+  const { useFaustusStore } = await server.ssrLoadModule('/src/domains/faustus/faustusStore.js')
+  const {
+    resetInterfaceTemplatesAndReconcile,
+    reconcileModulesForClearedTemplates
+  } = await server.ssrLoadModule('/src/utils/interfaceDetectionReconcile.js')
+
+  const region = { left: 10, top: 10, right: 120, bottom: 60 }
+  const rootGrid = { left: 33, top: 210, right: 1226, bottom: 1406, displayId: 'd1', scaleFactor: 1, capturedAt: '2026-12-26T00:00:00.000Z' }
+  const folderGrid = { left: 35, top: 266, right: 1224, bottom: 1462, displayId: 'd1', scaleFactor: 1, capturedAt: '2026-12-26T00:00:00.000Z' }
+
+  // P1-1: 默认 resetInterfaceTemplatesAndReconcile() 仅清空模板，保留 stashGridCalibration 与 matchThreshold
+  withServerStorage(t, {
+    serverId: 'cn',
+    initial: {
+      interfaceDetectionSettings: JSON.stringify({
+        templates: {
+          stashTitle: 's.png',
+          inventoryTitle: 'i.png',
+          junfengRewardTitle: 'j.png',
+          stashRegion: region,
+          inventoryRegion: region,
+          junfengRewardRegion: region
+        },
+        matchThreshold: 0.75,
+        stashGridCalibration: { root: rootGrid, folder: folderGrid }
+      })
+    }
+  })
+  const calls = stubAllDetectionApis(t, electronApi)
+  setActivePinia(createPinia())
+  const interfaceStore = useInterfaceDetectionStore()
+
+  const res = await resetInterfaceTemplatesAndReconcile()
+  assert.equal(res.cleared, true)
+  for (const type of INTERFACE_TEMPLATE_TYPES) {
+    assert.equal(interfaceStore.templates[type], '', `${type} 应已清空`)
+  }
+  assert.equal(interfaceStore.matchThreshold, 0.75, '重置全部模板必须保留原匹配阈值')
+  assert.deepEqual(interfaceStore.stashGridCalibration.root, rootGrid, '重置全部模板必须保留文件夹外仓库网格校准')
+  assert.deepEqual(interfaceStore.stashGridCalibration.folder, folderGrid, '重置全部模板必须保留文件夹内仓库网格校准')
+  assert.equal(calls.chaosDetection.at(-1)?.calibrationChanged, false)
+
+  // 系统级完整重置（includeCalibrationAndThreshold: true）才清空网格校准与阈值
+  await resetInterfaceTemplatesAndReconcile({ includeCalibrationAndThreshold: true, skipRunningGuard: true })
+  assert.equal(interfaceStore.matchThreshold, 0.8)
+  assert.deepEqual(interfaceStore.stashGridCalibration, { root: null, folder: null })
+
+  // P2-4: 异常降级分支必须同步持久化 enabled=false，重启后不复活
+  withServerStorage(t, {
+    serverId: 'cn',
+    initial: {
+      stashPickupSettings: JSON.stringify({ enabled: true }),
+      junfengHighlightSettings: JSON.stringify({ enabled: true }),
+      bestiaryWithdrawSettings: JSON.stringify({ enabled: true, detectionMode: 'custom' }),
+      faustusOverlaySettings: JSON.stringify({ enabled: true, detectionMode: 'custom' })
+    }
+  })
+  const originals = {
+    stash: electronApi.stashPickup.updateRuntime,
+    junfeng: electronApi.junfeng.updateRuntime,
+    bestiary: electronApi.bestiary.updateRuntime,
+    faustus: electronApi.faustus.updateRuntime
+  }
+  electronApi.stashPickup.updateRuntime = async () => { throw new Error('ipc down') }
+  electronApi.junfeng.updateRuntime = async () => { throw new Error('ipc down') }
+  electronApi.bestiary.updateRuntime = async () => { throw new Error('ipc down') }
+  electronApi.faustus.updateRuntime = async () => { throw new Error('ipc down') }
+  t.after(() => {
+    electronApi.stashPickup.updateRuntime = originals.stash
+    electronApi.junfeng.updateRuntime = originals.junfeng
+    electronApi.bestiary.updateRuntime = originals.bestiary
+    electronApi.faustus.updateRuntime = originals.faustus
+  })
+
+  setActivePinia(createPinia())
+  useStashPickupStore()
+  useJunfengStore()
+  useBestiaryStore()
+  useFaustusStore()
+
+  await reconcileModulesForClearedTemplates(['stashTitle', 'junfengRewardTitle', 'bestiaryBookmarkTitle', 'faustusMerchantTitle'])
+
+  // 重建 Pinia 模拟重启，确认全部持久化为 false
+  setActivePinia(createPinia())
+  assert.equal(useStashPickupStore().settings.enabled, false)
+  assert.equal(useJunfengStore().settings.enabled, false)
+  assert.equal(useBestiaryStore().settings.enabled, false)
+  assert.equal(useFaustusStore().overlaySettings.enabled, false)
+})
+
+test('P1-2 回归：更新模板或匹配阈值后，商店配方控制条缓存同步更新并传入 automation.start', async () => {
+  const overlaySource = readRepo('electron/modules/chaosRecipe/controlOverlay.js')
+    .replace(/^import [\s\S]*? from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace('const moduleDir = path.dirname(fileURLToPath(import.meta.url))', "const moduleDir = '.'")
+    .replace('export class ChaosRecipeControlOverlay', 'class ChaosRecipeControlOverlay')
+  class FakeWindow extends EventEmitter {
+    constructor(bounds) {
+      super()
+      this.bounds = bounds
+      this.destroyed = false
+      this.visible = false
+      this.webContents = Object.assign(new EventEmitter(), { id: 1, send() {}, isLoadingMainFrame: () => false })
+    }
+    getBounds() { return { ...this.bounds } }
+    setBounds(bounds) { this.bounds = bounds }
+    isDestroyed() { return this.destroyed }
+    setAlwaysOnTop() {}
+    isVisible() { return this.visible }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    loadFile() {}
+    destroy() { this.destroyed = true }
+    close() { this.destroyed = true; this.emit('closed') }
+  }
+  const Control = vm.runInNewContext(`${overlaySource}\nChaosRecipeControlOverlay`, {
+    ...chaosPosition,
+    ...chaosLayout,
+    ...chaosEngine,
+    createLoadAwarePublisher,
+    OverlayDragSession,
+    WINDOW_TITLES,
+    createOverlayWindowOptions,
+    lockWindowTitle,
+    installExternalLinkPolicy: () => {},
+    normalizeAutomationTiming,
+    formatJunfengButtonLabel,
+    path,
+    structuredClone,
+    performance,
+    console: { debug() {} },
+    app: { isPackaged: false },
+    process: { platform: 'win32', env: {} },
+    BrowserWindow: FakeWindow,
+    screen: { dipToScreenPoint: p => p, screenToDipPoint: p => p }
+  })
+
+  const control = new Control({ getMainWindow: () => null })
+  const startedWith = []
+  const service = {
+    control,
+    getAuthStatus: () => ({ authenticated: true }),
+    createPlan: () => ({ kind: 'set', setCount: 1, recipeLabel: '混沌石', tabs: [] }),
+    automation: {
+      getStatus: () => ({ status: 'idle' }),
+      start: async (_plan, options) => { startedWith.push(options); return { status: 'running' } }
+    },
+    overlay: { getState: () => ({ status: 'closed' }) }
+  }
+  control.attachService(service)
+  control.setRuntime({
+    enabled: true,
+    templates: { stashTitle: 'old_stash.png', inventoryTitle: 'old_inv.png' },
+    matchThreshold: 0.7
+  })
+
+  const handlers = new Map()
+  const ipcCode = readRepo('electron/modules/ipc/chaosRecipe.js')
+    .replace(/^import [\s\S]*? from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace('export function registerChaosRecipeHandlers', 'function registerChaosRecipeHandlers')
+  const register = vm.runInNewContext(`${ipcCode}\nregisterChaosRecipeHandlers`, {
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on: () => {} },
+    CHAOS_ERROR_CODES: {},
+    ChaosRecipeError: Error,
+    serializeChaosError: err => ({ message: err?.message || String(err) }),
+    resolveStashGridLayout: chaosLayout.resolveStashGridLayout,
+    selectAllSingleRecipeItems: chaosEngine.selectAllSingleRecipeItems
+  })
+  register(service, {}, {
+    interfaceDetection: {
+      getState: () => ({ running: true }),
+      updateConfig: () => ({ running: true })
+    }
+  })
+
+  await handlers.get('interface-detection-update-config')({}, {
+    templatesChanged: true,
+    templates: { stashTitle: 'new_stash.png', inventoryTitle: 'new_inv.png' },
+    matchThreshold: 0.9
+  })
+
+  assert.equal(control.runtime.templates.stashTitle, 'new_stash.png')
+  assert.equal(control.runtime.templates.inventoryTitle, 'new_inv.png')
+  assert.equal(control.runtime.matchThreshold, 0.9)
+
+  await handlers.get('chaos-recipe-control-action')({})
+  assert.equal(startedWith.length, 1)
+  assert.equal(startedWith[0].templates.stashTitle, 'new_stash.png')
+  assert.equal(startedWith[0].templates.inventoryTitle, 'new_inv.png')
+  assert.equal(startedWith[0].matchThreshold, 0.9)
+  control.cleanup()
+})
+
+test('P1-3 回归：sanctumStore.ensureSubscribed 支持 KeepAlive 下实时接收圣所标题更新且不误启模块', async (t) => {
+  const server = await createViteTestServer(t)
+  const { useSanctumStore } = await server.ssrLoadModule('/src/domains/sanctum/sanctumStore.js')
+
+  let pushedListener = null
+  let setModuleEnabledCalls = 0
+  const prevWindow = globalThis.window
+  globalThis.window = {
+    electronAPI: {
+      onSanctumState: (cb) => {
+        pushedListener = cb
+        return () => { pushedListener = null }
+      },
+      sanctum: {
+        getState: async () => ({ success: true, data: { enabled: false, publicTitles: { templates: {}, issues: {} } } }),
+        setModuleEnabled: async () => { setModuleEnabledCalls += 1; return { success: true, data: {} } }
+      }
+    }
+  }
+  t.after(() => {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  })
+
+  setActivePinia(createPinia())
+  const sanctumStore = useSanctumStore()
+  sanctumStore.ensureSubscribed()
+  assert.equal(setModuleEnabledCalls, 0, 'ensureSubscribed 不应自动启用圣所模块')
+  assert.ok(typeof pushedListener === 'function', '应已建立 sanctum:state 实时监听')
+
+  // 模拟圣所校准页在后台更新 sanctum-map 公共标题后广播事件
+  pushedListener({
+    enabled: true,
+    publicTitles: {
+      templates: {
+        'sanctum-map': { png: 'iVBORw0KGgoAAAANSUhEUg==', environment: { width: 1920, height: 1080, dpi: 96 } }
+      },
+      issues: {}
+    }
+  })
+  assert.equal(sanctumStore.state.enabled, true)
+  assert.ok(sanctumStore.state.publicTitles.templates['sanctum-map'], '设置页应实时同步最新圣所公共标题')
+
+  // 模拟圣所清空该标题后广播事件
+  pushedListener({
+    enabled: true,
+    publicTitles: { templates: {}, issues: {} }
+  })
+  assert.equal(sanctumStore.state.publicTitles.templates['sanctum-map'], undefined)
 })
 
 test('主进程 IPC 与 BagRuntimeController 完整透传全部 6 个模板且未运行态允许清空模板', async () => {

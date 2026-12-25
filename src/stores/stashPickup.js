@@ -226,7 +226,7 @@ export const useStashPickupStore = defineStore('stashPickup', () => {
 
   return {
     settings, state, preview, busy, running,
-    setEnabled, updateProfile, calibrate, runPreview,
+    save, setEnabled, updateProfile, calibrate, runPreview,
     start, stop, listen, initializeRuntime, syncRuntime
   }
 })

@@ -42,7 +42,7 @@
 
         <div v-if="visitedTabs.has('detection')" v-show="activeTab === 'detection'" class="settings-tab-panel settings-panel settings-panel--detection">
           <div class="settings-section-anchor" data-setting-section="interface-detection">
-            <InterfaceDetectionSettings />
+            <InterfaceDetectionSettings :active="activeTab === 'detection'" />
           </div>
           <div class="settings-section-anchor" data-setting-section="stash-tabs">
             <StashTabSelectionSettings />
@@ -243,7 +243,7 @@ async function handleReset() {
       stopAutomations: () => electronApi.emergencyStopAll(),
       syncShortcuts: () => updateShortcuts(DEFAULT_GLOBAL_SHORTCUTS),
       resetStoredSettings: () => { settingsStore.resetSettings(); setThemePreference('system') },
-      resetInterfaceDetection: () => resetInterfaceTemplatesAndReconcile(),
+      resetInterfaceDetection: () => resetInterfaceTemplatesAndReconcile({ includeCalibrationAndThreshold: true, skipRunningGuard: true }),
       resetControlOverlayOffset: () => chaosRecipeStore.resetControlOverlayOffset(),
       syncPriceCheckShortcut: () => priceCheckStore.syncRuntime({ shortcut: DEFAULT_GLOBAL_SHORTCUTS.priceCheck })
     })

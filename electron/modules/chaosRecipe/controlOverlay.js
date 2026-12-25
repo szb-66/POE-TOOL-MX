@@ -139,6 +139,24 @@ export class ChaosRecipeControlOverlay {
     return this.getState()
   }
 
+  setDetectionConfig({ templates, matchThreshold } = {}) {
+    const patch = {}
+    if (templates && typeof templates === 'object') {
+      patch.templates = structuredClone(templates)
+    }
+    const parsedThreshold = Number(matchThreshold)
+    if (Number.isFinite(parsedThreshold)) {
+      patch.matchThreshold = Math.min(1, Math.max(0.1, parsedThreshold))
+    }
+    if (!Object.keys(patch).length) return this.getState()
+    this.runtime = {
+      ...this.runtime,
+      ...patch
+    }
+    this.sync()
+    return this.getState()
+  }
+
   setRuntime(runtime = {}) {
     const dragOffset = this.dragSession.active ? this.runtime.controlOverlayOffset : undefined
     this.enabled = Boolean(runtime.enabled)

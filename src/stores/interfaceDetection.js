@@ -112,6 +112,13 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     return true
   }
 
+  function clearAllTemplates({ sync = true } = {}) {
+    const defaults = createDefaultBagSettings()
+    templates.value = defaults.templates
+    if (sync) save({ templatesChanged: true, calibrationChanged: false })
+    else persistOnly()
+  }
+
   function clearCaptureMetadata(type) {
     templates.value[templateKeys(type).capture] = null
   }
@@ -151,6 +158,7 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     setTemplateRegion,
     applyTemplateCapture,
     clearTemplate,
+    clearAllTemplates,
     clearCaptureMetadata,
     setMatchThreshold,
     setStashGridCalibration,

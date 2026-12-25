@@ -198,6 +198,6 @@ export const useJunfengStore = defineStore('junfeng', () => {
 
   return {
     settings, state, preview, busy, running,
-    setEnabled, calibrateGrid, runPreview, start, stop, listen, initializeRuntime, sync
+    persist, setEnabled, calibrateGrid, runPreview, start, stop, listen, initializeRuntime, sync
   }
 })

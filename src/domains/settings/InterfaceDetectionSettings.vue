@@ -6,11 +6,12 @@
         size="small"
         plain
         type="danger"
+        title="仅重置通用界面识别模板，保留仓库网格校准、匹配阈值与禁忌圣所标题"
         :loading="resettingAll"
         :disabled="configuredTemplateCount === 0"
         @click="handleResetAllTemplates"
       >
-        重置全部模板
+        重置通用模板
       </el-button>
     </div>
 
@@ -70,6 +71,7 @@
               <el-radio-group
                 :model-value="modeForGroup(group.modeStore)"
                 size="small"
+                :disabled="isModeSwitchDisabled(group.modeStore)"
                 @change="value => handleModeChange(group.modeStore, value)"
               >
                 <el-radio-button value="default">
@@ -114,7 +116,7 @@
           <template v-else-if="group.id === 'sanctum'">
             <div v-if="!sanctumEnabled" class="sanctum-disabled-hint">
               <span>圣所模块当前未启用，可查看已保存状态；如需重新框选或重置，请先前往圣所开启模块。</span>
-              <el-button size="small" plain @click="goToRoute('/sanctum')">打开圣所</el-button>
+              <el-button size="small" plain @click="goToRoute('/sanctum?tab=calibration')">打开圣所</el-button>
             </div>
             <div class="template-grid">
               <div
@@ -250,24 +252,35 @@
 </template>
 
 <script setup>
-import { computed, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { electronApi } from '@/api/electron'
+import { currentServer } from '@/utils/serverContext.js'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { useBestiaryStore } from '@/stores/bestiary'
 import { useFaustusStore } from '@/domains/faustus/faustusStore'
 import { useSanctumStore } from '@/domains/sanctum/sanctumStore'
-import { resetInterfaceTemplatesAndReconcile } from '@/utils/interfaceDetectionReconcile.js'
+import {
+  collectRunningModulesForModeSwitch,
+  collectRunningModulesForTemplates,
+  formatRunningModulesBlockMessage,
+  resetInterfaceTemplatesAndReconcile
+} from '@/utils/interfaceDetectionReconcile.js'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import {
   INTERFACE_DETECTION_SETTINGS_GROUPS,
   INTERFACE_TEMPLATE_BY_TYPE,
   INTERFACE_TEMPLATE_DEFINITIONS,
+  INTERFACE_TEMPLATE_TYPES,
   SANCTUM_PUBLIC_TITLE_DEFINITIONS,
   isInterfaceTemplateConfigured
 } from '../../../shared/interfaceDetectionCatalog.js'
+
+const props = defineProps({
+  active: { type: Boolean, default: true }
+})
 
 const router = useRouter()
 const store = useInterfaceDetectionStore()
@@ -280,19 +293,31 @@ const resettingAll = ref(false)
 const archivedPanels = ref([])
 const sanctumPendingKey = ref('')
 
+const puzzleAvailable = computed(() => currentServer.capabilities?.puzzle?.available !== false)
 const activeGroups = computed(() =>
   INTERFACE_DETECTION_SETTINGS_GROUPS.filter(group => !group.archived)
 )
 const archivedGroups = computed(() =>
-  INTERFACE_DETECTION_SETTINGS_GROUPS.filter(group => group.archived)
+  INTERFACE_DETECTION_SETTINGS_GROUPS.filter(group => {
+    if (!group.archived) return false
+    if (group.id === 'legacy-season' && !puzzleAvailable.value) return false
+    return true
+  })
+)
+const visibleTemplateDefinitions = computed(() =>
+  INTERFACE_TEMPLATE_DEFINITIONS.filter(def => !def.archived || puzzleAvailable.value)
 )
 const sanctumTitles = SANCTUM_PUBLIC_TITLE_DEFINITIONS
 const sanctumEnabled = computed(() => Boolean(sanctumStore.state?.enabled))
 const sanctumEditable = computed(() => sanctumEnabled.value && !sanctumStore.busy && !sanctumStore.readOnly)
 
 const configuredTemplateCount = computed(() =>
-  INTERFACE_TEMPLATE_DEFINITIONS.filter(def => isInterfaceTemplateConfigured(store.templates, def.type)).length
+  visibleTemplateDefinitions.value.filter(def => isInterfaceTemplateConfigured(store.templates, def.type)).length
 )
+
+function isModeSwitchDisabled(modeStore) {
+  return collectRunningModulesForModeSwitch(modeStore).length > 0
+}
 
 function templatesForGroup(group) {
   return (group.templateTypes || [])
@@ -350,6 +375,11 @@ function groupStatus(group) {
 }
 
 async function handleModeChange(modeStore, mode) {
+  const runningModules = collectRunningModulesForModeSwitch(modeStore)
+  if (runningModules.length) {
+    ElMessage.warning(formatRunningModulesBlockMessage(runningModules, '切换界面识别方式'))
+    return
+  }
   try {
     if (modeStore === 'bestiary') {
       const result = await bestiaryStore.setDetectionMode(mode)
@@ -382,6 +412,10 @@ async function handleTemplateConfigured(modeStore) {
 }
 
 async function handleSanctumCapture(key) {
+  if (sanctumStore.busy) {
+    ElMessage.warning('圣所正在采集中，请先停止后再修改或重置标题模板')
+    return
+  }
   if (!sanctumEditable.value || sanctumPendingKey.value) return
   sanctumPendingKey.value = key
   try {
@@ -394,6 +428,10 @@ async function handleSanctumCapture(key) {
 }
 
 async function handleSanctumClear(key) {
+  if (sanctumStore.busy) {
+    ElMessage.warning('圣所正在采集中，请先停止后再修改或重置标题模板')
+    return
+  }
   if (!sanctumEditable.value || sanctumPendingKey.value) return
   sanctumPendingKey.value = key
   try {
@@ -408,10 +446,15 @@ async function handleSanctumClear(key) {
 
 async function handleResetAllTemplates() {
   if (resettingAll.value || configuredTemplateCount.value === 0) return
+  const runningModules = collectRunningModulesForTemplates(INTERFACE_TEMPLATE_TYPES)
+  if (runningModules.length) {
+    ElMessage.warning(formatRunningModulesBlockMessage(runningModules, '重置全部通用模板'))
+    return
+  }
   try {
     await ElMessageBox.confirm(
-      '确定要重置全部已框选的界面识别模板吗？依赖这些模板且正在启用的模块将同步暂停，避免检测异常。',
-      '重置全部模板',
+      '确定要重置全部已框选的通用界面识别模板吗？仅清空模板图像与识别区域，会保留共享仓库网格校准、匹配阈值以及禁忌圣所公共标题；依赖这些模板且正在启用的模块将同步暂停。',
+      '重置通用模板',
       { confirmButtonText: '确定重置', cancelButtonText: '取消', type: 'warning' }
     )
   } catch {
@@ -420,10 +463,14 @@ async function handleResetAllTemplates() {
   resettingAll.value = true
   try {
     const result = await resetInterfaceTemplatesAndReconcile()
+    if (result?.blocked) {
+      ElMessage.warning(result.reason || '当前有自动化任务正在运行，请先停止后再重置模板')
+      return
+    }
     if (result.disabledModules?.length) {
-      ElMessage.warning(`已重置全部界面识别模板，并自动暂停依赖模块：${result.disabledModules.join('、')}`)
+      ElMessage.warning(`已重置通用界面识别模板，并自动暂停依赖模块：${result.disabledModules.join('、')}`)
     } else {
-      ElMessage.success('已重置全部界面识别模板')
+      ElMessage.success('已重置通用界面识别模板（已保留仓库网格校准与匹配阈值）')
     }
   } catch (error) {
     ElMessage.error(error?.message || '重置模板失败')
@@ -438,7 +485,7 @@ function goToRoute(path) {
 
 function updateDebugOverlay() {
   if (!showDebugOverlay.value) return
-  const rectangles = INTERFACE_TEMPLATE_DEFINITIONS
+  const rectangles = visibleTemplateDefinitions.value
     .filter(def => {
       const region = store.templates[def.regionKey]
       return Number(region?.right) > Number(region?.left) && Number(region?.bottom) > Number(region?.top)
@@ -451,6 +498,12 @@ function updateDebugOverlay() {
   electronApi.window.updateDebugOverlay({ rectangles })
 }
 
+function syncSanctumState() {
+  if (!globalThis.window?.electronAPI?.sanctum?.getState) return
+  sanctumStore.ensureSubscribed()
+  void sanctumStore.refresh().catch(() => {})
+}
+
 watch(showDebugOverlay, async (visible) => {
   if (visible) {
     await electronApi.window.openDebugOverlay()
@@ -460,12 +513,12 @@ watch(showDebugOverlay, async (visible) => {
   }
 })
 watch(() => store.templates, updateDebugOverlay, { deep: true })
-
-onMounted(() => {
-  if (globalThis.window?.electronAPI?.sanctum?.getState) {
-    void sanctumStore.refresh().catch(() => {})
-  }
+watch(() => props.active, (isActive) => {
+  if (isActive) syncSanctumState()
 })
+
+onMounted(syncSanctumState)
+onActivated(syncSanctumState)
 onDeactivated(() => { if (showDebugOverlay.value) showDebugOverlay.value = false })
 onUnmounted(() => { if (showDebugOverlay.value) electronApi.window.closeDebugOverlay() })
 </script>

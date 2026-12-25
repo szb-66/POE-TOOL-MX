@@ -147,6 +147,11 @@ export const useFaustusStore = defineStore('faustus', () => {
   }
 
   async function setOverlayDetectionMode(mode) {
+    if (running.value) {
+      throw Object.assign(new Error('浮士德批量改价正在运行，请先停止任务后再切换界面识别方式'), {
+        code: 'FAUSTUS_RUNNING'
+      })
+    }
     const nextMode = mode === 'custom' ? 'custom' : 'default'
     const wasEnabled = Boolean(overlaySettings.value.enabled)
     const check = checkOverlayDetection({ detectionMode: nextMode })
@@ -405,7 +410,7 @@ export const useFaustusStore = defineStore('faustus', () => {
     addWithdrawRule, updateWithdrawRule, removeWithdrawRule, updateMaxPrice,
     syncInternationalDcRate, applyFetchedDcRate, selectDcRateLeague,
     updateBand, addBand, removeBand,
-    checkOverlayDetection, syncRuntime, setOverlayEnabled, setOverlayDetectionMode,
+    checkOverlayDetection, persistOverlay, syncRuntime, setOverlayEnabled, setOverlayDetectionMode,
     resetOverlayPosition, initializeRuntime,
     calibrateGrid, start, stop, listen, connect, disconnect
   }

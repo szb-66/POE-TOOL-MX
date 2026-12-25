@@ -52,7 +52,8 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
@@ -73,7 +74,14 @@ const PUZZLE_TABS = [
 ]
 const LEGACY_TAB_STORAGE_KEY = 'legacySeason.activeTab'
 const LEGACY_TABS = ['s30-chart', 's30-chart-rolling', 's30-allflame']
+const route = useRoute()
 const activeLegacyTab = ref(readPersistentTab(LEGACY_TAB_STORAGE_KEY, LEGACY_TABS, 's30-chart'))
+watch(() => route.query.tab, (requestedTab) => {
+  const normalized = typeof requestedTab === 'string' ? requestedTab.trim() : ''
+  if (LEGACY_TABS.includes(normalized) && normalized !== activeLegacyTab.value) {
+    activeLegacyTab.value = writePersistentTab(LEGACY_TAB_STORAGE_KEY, normalized, LEGACY_TABS, 's30-chart')
+  }
+}, { immediate: true })
 const guidedCalibrationVisible = ref(false)
 const calibrationDialogVisible = ref(false)
 const page = ref(null)
