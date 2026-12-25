@@ -45,9 +45,6 @@
               </span>
             </div>
             <p class="server-desc">{{ option.description }}</p>
-            <ul class="server-highlights">
-              <li v-for="highlight in option.highlights" :key="highlight">{{ highlight }}</li>
-            </ul>
           </button>
         </div>
 
@@ -98,20 +95,12 @@ const SERVER_OPTIONS = Object.freeze([
   {
     id: 'cn',
     title: '国服',
-    description: '腾讯 WeGame / 国服简体中文客户端',
-    highlights: [
-      '完整支持查价、做装、洗图、极速存仓、刷图计时与混沌配方',
-      '内置 3.30 简体中文词库与主流社区通用预设'
-    ]
+    description: '腾讯 WeGame / 国服简体中文客户端'
   },
   {
     id: 'international',
     title: '国际服',
-    description: 'Steam / 官网国际服独立客户端',
-    highlights: [
-      '支持 Steam 与官网版一键汉化（市集翻译目前仅支持 Steam 版）',
-      '支持国际服仓库资产 poe.ninja 实时估价与跨语言词缀预设'
-    ]
+    description: 'Steam / 官网国际服独立客户端'
   }
 ])
 
@@ -269,8 +258,9 @@ onUnmounted(() => {
 .server-card {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   text-align: left;
-  padding: 16px;
+  padding: 13px 16px;
   border-radius: var(--border-radius-md);
   border: 1px solid var(--border-base);
   background: var(--surface-2, var(--bg-secondary));
@@ -294,7 +284,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  min-height: 24px;
+  margin-bottom: 5px;
 }
 
 .server-name {
@@ -348,17 +339,10 @@ onUnmounted(() => {
 }
 
 .server-desc {
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.server-highlights {
   margin: 0;
-  padding-left: 16px;
   font-size: 12px;
-  line-height: 1.65;
-  color: var(--text-regular);
+  line-height: 1.45;
+  color: var(--text-secondary);
 }
 
 .server-switch-notice {
@@ -411,7 +395,7 @@ onUnmounted(() => {
   }
   .el-dialog__body {
     padding-top: 4px;
-    padding-bottom: 14px;
+    padding-bottom: 12px;
   }
 }
 </style>
