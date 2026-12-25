@@ -300,7 +300,7 @@
     },
     {
       "path": "electron/assets/crafting-data/dataset.json",
-      "sha256": "14466d4c1d28239968428ce00d44e1b48a865ae9adf19b9046fe39e1544ebfce"
+      "sha256": "5362dd393c873e450460430c46d01b2dd28108016bbd774321296d9c3a06d600"
     },
     {
       "path": "electron/modules/priceCheck/catalog.json",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "b828ac5f6e3bf421a4e4aa61964933719cc019a5e5aded0db753971e4e8f3080"
+      "sha256": "416ee8a282b38639aacfc0ff60abb1b092914de0698a8b8926096d7efc9ad46b"
     }
   ],
   "data": {
@@ -8806,6 +8806,102 @@
       {
         "zh": "凋零之触（辅）",
         "en": "Withering Touch"
+      },
+      {
+        "zh": "束缚",
+        "en": "Constriction"
+      },
+      {
+        "zh": "束缚（辅）",
+        "en": "Constriction"
+      },
+      {
+        "zh": "匮乏",
+        "en": "Destitution"
+      },
+      {
+        "zh": "匮乏（辅）",
+        "en": "Destitution"
+      },
+      {
+        "zh": "衰减",
+        "en": "Diminishment"
+      },
+      {
+        "zh": "衰减（辅）",
+        "en": "Diminishment"
+      },
+      {
+        "zh": "失能",
+        "en": "Disempower"
+      },
+      {
+        "zh": "失能（辅）",
+        "en": "Disempower"
+      },
+      {
+        "zh": "负重",
+        "en": "Encumbrance"
+      },
+      {
+        "zh": "负重（辅）",
+        "en": "Encumbrance"
+      },
+      {
+        "zh": "无能",
+        "en": "Impotence"
+      },
+      {
+        "zh": "无能（辅）",
+        "en": "Impotence"
+      },
+      {
+        "zh": "昏沉",
+        "en": "Lethargy"
+      },
+      {
+        "zh": "昏沉（辅）",
+        "en": "Lethargy"
+      },
+      {
+        "zh": "凡庸",
+        "en": "Mediocrity"
+      },
+      {
+        "zh": "凡庸（辅）",
+        "en": "Mediocrity"
+      },
+      {
+        "zh": "抵消",
+        "en": "Nullification"
+      },
+      {
+        "zh": "抵消（辅）",
+        "en": "Nullification"
+      },
+      {
+        "zh": "苦修",
+        "en": "Penance"
+      },
+      {
+        "zh": "苦修（辅）",
+        "en": "Penance"
+      },
+      {
+        "zh": "贫困",
+        "en": "Poverty"
+      },
+      {
+        "zh": "贫困（辅）",
+        "en": "Poverty"
+      },
+      {
+        "zh": "压榨",
+        "en": "Taxation"
+      },
+      {
+        "zh": "压榨（辅）",
+        "en": "Taxation"
       }
     ],
     "anointed": [

@@ -363,5 +363,67 @@
         }
       ]
     }
+  ],
+  "indexableSupports": [
+    {
+      "zh": "束缚",
+      "en": "Constriction",
+      "source": "PoB Data/Gems.lua SkillGemSupportConstriction；src/domains/story/skillCatalog.json 束缚（辅）；catalog.json 被等级 1 的束缚辅助"
+    },
+    {
+      "zh": "匮乏",
+      "en": "Destitution",
+      "source": "PoB Data/Gems.lua SkillGemSupportDestitution；src/domains/story/skillCatalog.json 匮乏（辅）；catalog.json 被等级 1 的匮乏辅助"
+    },
+    {
+      "zh": "衰减",
+      "en": "Diminishment",
+      "source": "PoB Data/Gems.lua SkillGemSupportDiminishment；src/domains/story/skillCatalog.json 衰减（辅）；catalog.international.json Supported by Level 1 Diminishment"
+    },
+    {
+      "zh": "失能",
+      "en": "Disempower",
+      "source": "PoB Data/Gems.lua SkillGemSupportDisempower；src/domains/story/skillCatalog.json 失能（辅）；catalog.international.json Supported by Level 1 Disempower；国服游戏内实测 被等级 1 的失能辅助"
+    },
+    {
+      "zh": "负重",
+      "en": "Encumbrance",
+      "source": "PoB Data/Gems.lua SkillGemSupportEncumbrance；src/domains/story/skillCatalog.json 负重（辅）；catalog.json 被等级 1 的负重辅助"
+    },
+    {
+      "zh": "无能",
+      "en": "Impotence",
+      "source": "PoB Data/Gems.lua SkillGemSupportImpotence；src/domains/story/skillCatalog.json 无能（辅）；catalog.json 被等级 1 的无能辅助"
+    },
+    {
+      "zh": "昏沉",
+      "en": "Lethargy",
+      "source": "PoB Data/Gems.lua SkillGemSupportLethargy；src/domains/story/skillCatalog.json 昏沉（辅）；catalog.json 被等级 1 的昏沉辅助"
+    },
+    {
+      "zh": "凡庸",
+      "en": "Mediocrity",
+      "source": "PoB Data/Gems.lua SkillGemSupportMediocrity；src/domains/story/skillCatalog.json 凡庸（辅）；catalog.json 被等级 1 的凡庸辅助"
+    },
+    {
+      "zh": "抵消",
+      "en": "Nullification",
+      "source": "PoB Data/Gems.lua SkillGemSupportNullification；src/domains/story/skillCatalog.json 抵消（辅）；catalog.json 被等级 1 的抵消辅助"
+    },
+    {
+      "zh": "苦修",
+      "en": "Penance",
+      "source": "PoB Data/Gems.lua SkillGemSupportPenance；src/domains/story/skillCatalog.json 苦修（辅）；catalog.json 被等级 1 的苦修辅助"
+    },
+    {
+      "zh": "贫困",
+      "en": "Poverty",
+      "source": "PoB Data/Gems.lua SkillGemSupportPoverty；src/domains/story/skillCatalog.json 贫困（辅）；catalog.json 被等级 1 的贫困辅助"
+    },
+    {
+      "zh": "压榨",
+      "en": "Taxation",
+      "source": "PoB Data/Gems.lua SkillGemSupportTaxation；src/domains/story/skillCatalog.json 压榨（辅）；catalog.international.json Supported by Level 1 Taxation"
+    }
   ]
 }

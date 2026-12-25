@@ -396,6 +396,11 @@ def generate():
             add('stats', entry, source)
     for entry in overrides.get('properties', []):
         add('properties', entry, 'verified overrides')
+    for entry in overrides.get('indexableSupports', []):
+        zh, en = entry['zh'].strip(), entry['en'].strip()
+        bare = re.sub(r'\s*[（(](?:辅|辅助)[）)]$', '', zh)
+        for alias in sorted({zh, bare, f'{bare}（辅）'}):
+            add('indexableSupports', {'zh': alias, 'en': en}, 'verified overrides')
 
     for item in local[LOCAL_SOURCES[1]]['items']:
         if item.get('category') not in CN_CATEGORIES:

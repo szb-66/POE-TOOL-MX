@@ -45,11 +45,14 @@ export function withSupportNameVariants(translate) {
     const direct = translate(name)
     if (direct) return direct
     const cleaned = stripClientReferences(name)
+      .replace(/<[^>]+>\{([^}]+)\}/gu, '$1')
+      .replace(/\[([^[\]|]+)\]/gu, '$1')
+      .trim()
     if (cleaned !== name) {
       const result = translate(cleaned)
       if (result) return result
     }
-    const bare = cleaned.replace(GIFT_SUFFIX, '')
+    const bare = cleaned.replace(GIFT_SUFFIX, '').trim()
     return bare === cleaned ? undefined : translate(bare)
   }
 }

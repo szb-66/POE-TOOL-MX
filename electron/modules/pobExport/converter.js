@@ -27,6 +27,16 @@ function createConverterRuntime(rawPatch, fingerprint) {
   // data mostly uses half-width ones; retry the name in both forms.
   basic.transSkill = withGemNameVariants(basic.transSkill.bind(basic))
   basic.transIndexableSupports = withSupportNameVariants(basic.transIndexableSupports.bind(basic))
+  const transBuiltInSupport = basic.transBuiltInSupport.bind(basic)
+  basic.transBuiltInSupport = text => {
+    const direct = transBuiltInSupport(text)
+    if (direct) return direct
+    if (typeof text !== 'string') return undefined
+    const match = text.trim().match(/^被等级\s*(\d+)\s*的\s*(.+?)\s*辅助$/u)
+    if (!match) return undefined
+    const enSupport = basic.transIndexableSupports(match[2])
+    return enSupport ? `Supported by Level ${match[1]} ${enSupport}` : undefined
+  }
   const translateMod = basic.transMod.bind(basic)
   const translateModWithReferences = withReferenceFallback(text => {
     // Some upstream allocation templates embed the passive name literally, so

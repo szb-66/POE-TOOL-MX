@@ -1054,6 +1054,52 @@ test('国际服特殊传奇、3.30 脏器栏位、赏金饰品与 Vestigial/内�
   assert.equal($('Skills Skill').first().attr('imbuedSupport'), 'Added Chaos Damage')
   assert.match($('Items Item').last().text(), /Watcher's Eye\nPrismatic Jewel/)
 })
+
+test('国服 3.30 灌注负面内置辅助（含失能辅助及引用/空白格式）均可完整导出，未知内置辅助仍阻断', () => {
+  const negativeImbuedCases = [
+    ['束缚', 'Constriction'],
+    ['匮乏', 'Destitution'],
+    ['衰减', 'Diminishment'],
+    ['失能', 'Disempower'],
+    ['负重', 'Encumbrance'],
+    ['无能', 'Impotence'],
+    ['昏沉', 'Lethargy'],
+    ['凡庸', 'Mediocrity'],
+    ['抵消', 'Nullification'],
+    ['苦修', 'Penance'],
+    ['贫困', 'Poverty'],
+    ['压榨', 'Taxation']
+  ]
+  for (const [zh, en] of negativeImbuedCases) {
+    const f = buildFixture()
+    f.items.items[0].socketedItems[0].builtInSupport = `被等级 1 的${zh}辅助`
+    const result = convertBuild(f)
+    const $ = xml(result)
+    assert.equal($('Skills Skill').first().attr('imbuedSupport'), en, zh)
+    assert.deepEqual(result.warnings, [], zh)
+  }
+
+  for (const raw of [
+    '被等级 1 的[SupportDisempower|失能]辅助',
+    '被等级 1 的<white>{失能}辅助',
+    '被等级 1 的 失能 辅助',
+    '被等级 1 的 失能（辅） 辅助'
+  ]) {
+    const f = buildFixture()
+    f.items.items[0].socketedItems[0].builtInSupport = raw
+    const result = convertBuild(f)
+    const $ = xml(result)
+    assert.equal($('Skills Skill').first().attr('imbuedSupport'), 'Disempower', raw)
+    assert.deepEqual(result.warnings, [], raw)
+  }
+
+  const unknown = buildFixture()
+  unknown.items.items[0].socketedItems[0].builtInSupport = '被等级 1 的不存在辅助'
+  assert.throws(
+    () => convertBuild(unknown),
+    err => err.code === 'CONVERSION_FAILED' && err.details.blockingIssues.some(x => x.includes('未识别的内置辅助技能：被等级 1 的不存在辅助'))
+  )
+})
 })()
 
 // === Merged from pobExportState.test.js ===

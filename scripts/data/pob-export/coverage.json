@@ -300,7 +300,7 @@
     },
     {
       "path": "electron/assets/crafting-data/dataset.json",
-      "sha256": "14466d4c1d28239968428ce00d44e1b48a865ae9adf19b9046fe39e1544ebfce"
+      "sha256": "5362dd393c873e450460430c46d01b2dd28108016bbd774321296d9c3a06d600"
     },
     {
       "path": "electron/modules/priceCheck/catalog.json",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "b828ac5f6e3bf421a4e4aa61964933719cc019a5e5aded0db753971e4e8f3080"
+      "sha256": "416ee8a282b38639aacfc0ff60abb1b092914de0698a8b8926096d7efc9ad46b"
     }
   ],
   "categories": {
@@ -441,9 +441,9 @@
       "unsupported": 0
     },
     "indexableSupports": {
-      "total": 902,
+      "total": 926,
       "covered": 444,
-      "added": 458,
+      "added": 482,
       "missing": 0,
       "conflict": 0,
       "unsupported": 0
@@ -864,7 +864,7 @@
   ],
   "details": {
     "path": "coverage-details.json.gz",
-    "sha256": "c8abe8ba745a3daa504fe456b1f24ef93db595622fc594e53985c18d78b9f2e2",
-    "entries": 83117
+    "sha256": "f0d31fb50ccbfc4e5f4d885db1c50f276de5d490cd224755f496d2d76d9a79f6",
+    "entries": 83141
   }
 }
