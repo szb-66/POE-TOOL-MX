@@ -284,14 +284,15 @@ html:is(.app-dark-theme, .app-light-theme) ::-webkit-scrollbar-thumb { backgroun
 html:is(.app-dark-theme, .app-light-theme) ::-webkit-scrollbar-thumb:hover { background: var(--theme-scrollbar-hover); }
 
 html:is(.app-dark-theme, .app-light-theme) {
-  :focus-visible:not(.el-input__inner):not(.el-select__input):not(.el-cascader__search-input):not(.el-textarea__inner) {
+  :focus-visible:not(.el-input__inner):not(.el-select__input):not(.el-cascader__search-input):not(.el-textarea__inner):not(.el-switch__input) {
     outline: 2px solid var(--brand-color);
     outline-offset: 2px;
   }
   .el-input__inner:focus-visible,
   .el-select__input:focus-visible,
   .el-cascader__search-input:focus-visible,
-  .el-textarea__inner:focus-visible { outline: none; }
+  .el-textarea__inner:focus-visible,
+  .el-switch__input:focus-visible { outline: none; }
 }
 
 html.main-window-theme {

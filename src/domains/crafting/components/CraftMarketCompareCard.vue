@@ -70,7 +70,6 @@
               <span class="class-scope-label">同类底材</span>
               <el-switch
                 :model-value="!optimizerStore.marketExactBase"
-                size="small"
                 :disabled="optimizerStore.marketLoading || !optimizerStore.hasActiveTargets"
                 aria-label="同类底材"
                 @change="handleToggleClassScope"

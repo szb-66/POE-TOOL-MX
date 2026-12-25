@@ -366,3 +366,63 @@ test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的
   const transformed = await server.transformRequest('/src/components/configuration/CalibrationVisualExample.vue')
   assert.ok(transformed?.code, 'CalibrationVisualExample.vue Vite 转换应成功')
 })
+
+test('全站开关（Toggle Switch）样式与尺寸一致性回归守卫', () => {
+  const variables = readRepo('src/styles/variables.less')
+  const elementOverride = readRepo('src/styles/element-override.less')
+  const commonLess = readRepo('src/styles/common.less')
+
+  for (const token of [
+    '--switch-on-bg',
+    '--switch-on-bg-hover',
+    '--switch-off-bg',
+    '--switch-off-bg-hover',
+    '--switch-off-border',
+    '--switch-off-border-hover',
+    '--switch-thumb-bg',
+    '--switch-thumb-shadow',
+    '--switch-focus-ring'
+  ]) {
+    const count = (variables.match(new RegExp(`${token}:`, 'g')) || []).length
+    assert.ok(count >= 3, `variables.less 应在 :root、深色与浅色主题中均定义 ${token}（当前 ${count} 处）`)
+  }
+
+  assert.match(elementOverride, /\.el-switch\s*\{[\s\S]*--switch-width:\s*40px;[\s\S]*--switch-height:\s*20px;[\s\S]*--switch-thumb-size:\s*14px;/, 'element-override.less 应定义标准开关尺寸令牌')
+  assert.match(elementOverride, /&\.el-switch--small\s*\{[\s\S]*--switch-width:\s*32px;[\s\S]*--switch-height:\s*18px;[\s\S]*--switch-thumb-size:\s*12px;/, 'element-override.less 应定义紧凑小号开关尺寸令牌')
+  assert.match(elementOverride, /\.el-switch__core\s*\{[\s\S]*border:\s*0;[\s\S]*border-radius:\s*999px;/, '开关轨道应移除 1px 布局边框并使用 999px 胶囊圆角')
+  assert.match(elementOverride, /\.el-switch__action\s*\{[\s\S]*top:\s*var\(--switch-thumb-inset\);[\s\S]*left:\s*var\(--switch-thumb-inset\);/, '开关圆点应通过同心距变量显式居中定位')
+  assert.match(elementOverride, /left:\s*calc\(100% - var\(--switch-thumb-size\) - var\(--switch-thumb-inset\)\);/, '开关开启态圆点右侧边距应与关闭态左侧边距严格对称')
+  assert.match(commonLess, /:not\(\.el-switch__input\)/, 'common.less 全局 focus-visible 应排除隐藏的 .el-switch__input')
+
+  const srcRoot = fileURLToPath(new URL('../src', import.meta.url))
+  const vueFiles = listVueFiles(srcRoot)
+
+  const allowedSmallSwitchFiles = new Set([
+    'src/domains/combat/MapMechanicRollerTab.vue',
+    'src/domains/dashboard/components/ModuleStatusCard.vue',
+    'src/domains/items/components/AffixConditionRow.vue',
+    'src/domains/pobAdvisor/AuraCombatConfigPanel.vue'
+  ])
+
+  let totalSwitches = 0
+  for (const fullPath of vueFiles) {
+    const relPath = path.relative(path.resolve(srcRoot, '..'), fullPath).replace(/\\/g, '/')
+    const content = readFileSync(fullPath, 'utf8')
+    assert.doesNotMatch(content, /role=["']switch["']/, `${relPath} 不应手写原生开关，须统一使用 <el-switch>`)
+    assert.doesNotMatch(content, /\.el-switch__(?:core|action)\b/, `${relPath} 不应在局部样式覆写 .el-switch__core/.el-switch__action 几何`)
+
+    const switches = [...content.matchAll(/<el-switch\b[\s\S]*?(?:\/>|<\/el-switch>)/g)]
+    totalSwitches += switches.length
+    for (const match of switches) {
+      const tag = match[0]
+      assert.doesNotMatch(tag, /\binline-prompt\b/, `${relPath} 不应使用轨道内嵌文字 inline-prompt 开关`)
+      assert.doesNotMatch(tag, /:?\bwidth=/, `${relPath} 不应局部硬编码开关宽度`)
+      assert.doesNotMatch(tag, /--el-switch|active-color|inactive-color/, `${relPath} 不应局部覆写开关配色`)
+      if (/\bsize="small"/.test(tag)) {
+        assert.ok(allowedSmallSwitchFiles.has(relPath), `${relPath} 不应擅自使用 size="small" 开关；仅允许紧凑规则/卡片行使用`)
+      }
+      assert.doesNotMatch(tag, /\bsize="large"/, `${relPath} 不应使用 size="large" 开关`)
+    }
+  }
+  assert.ok(totalSwitches >= 60, `全站应扫描到全部 <el-switch> 实例（当前 ${totalSwitches}）`)
+})

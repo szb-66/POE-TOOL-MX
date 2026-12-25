@@ -303,3 +303,114 @@ html.app-dark-theme {
     --el-empty-fill-color-9: #161a20;
   }
 }
+
+/* 统一全站开关几何与视觉规范：移除 1px 布局边框并显式约束轨道/圆点同心距，消除缩放下圆点偏移 */
+html:is(.app-dark-theme, .app-light-theme, .business-overlay-theme) {
+  .el-switch {
+    --switch-width: 40px;
+    --switch-height: 20px;
+    --switch-thumb-size: 14px;
+    --switch-thumb-inset: calc((var(--switch-height) - var(--switch-thumb-size)) / 2);
+    --el-switch-on-color: var(--switch-on-bg);
+    --el-switch-off-color: var(--switch-off-bg);
+    --el-switch-border-color: transparent;
+    line-height: var(--switch-height);
+
+    &.el-switch--small {
+      --switch-width: 32px;
+      --switch-height: 18px;
+      --switch-thumb-size: 12px;
+    }
+
+    &.el-switch--large {
+      --switch-width: 48px;
+      --switch-height: 24px;
+      --switch-thumb-size: 18px;
+    }
+
+    .el-switch__core {
+      min-width: var(--switch-width);
+      height: var(--switch-height);
+      padding: 0;
+      border: 0;
+      border-radius: 999px;
+      background-color: var(--switch-off-bg);
+      box-shadow: inset 0 0 0 1px var(--switch-off-border);
+      transition: background-color .18s ease, box-shadow .18s ease;
+
+      .el-switch__action {
+        top: var(--switch-thumb-inset);
+        left: var(--switch-thumb-inset);
+        width: var(--switch-thumb-size);
+        height: var(--switch-thumb-size);
+        margin: 0;
+        border-radius: 50%;
+        background-color: var(--switch-thumb-bg);
+        color: var(--switch-off-bg);
+        box-shadow: var(--switch-thumb-shadow);
+        transition: left .18s cubic-bezier(.4, 0, .2, 1), background-color .18s ease, box-shadow .18s ease, color .18s ease;
+
+        .el-icon {
+          font-size: calc(var(--switch-thumb-size) - 4px);
+        }
+      }
+    }
+
+    &:not(.is-disabled):not(.is-checked):hover .el-switch__core {
+      background-color: var(--switch-off-bg-hover);
+      box-shadow: inset 0 0 0 1px var(--switch-off-border-hover);
+    }
+
+    &.is-checked {
+      .el-switch__core {
+        background-color: var(--switch-on-bg);
+        box-shadow: none;
+
+        .el-switch__action {
+          left: calc(100% - var(--switch-thumb-size) - var(--switch-thumb-inset));
+          color: var(--switch-on-bg);
+        }
+      }
+
+      &:not(.is-disabled):hover .el-switch__core {
+        background-color: var(--switch-on-bg-hover);
+      }
+    }
+
+    &.is-disabled {
+      opacity: .48;
+    }
+
+    .el-switch__input:focus-visible ~ .el-switch__core {
+      outline: 2px solid var(--switch-focus-ring);
+      outline-offset: 2px;
+    }
+
+    .el-switch__label {
+      display: inline-flex;
+      align-items: center;
+      height: auto;
+      line-height: 1.2;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--text-secondary);
+
+      &.is-active {
+        color: var(--text-primary);
+        font-weight: 500;
+      }
+
+      * {
+        font-size: inherit;
+        line-height: 1.2;
+      }
+    }
+
+    .el-switch__label--left { margin-right: 8px; }
+    .el-switch__label--right { margin-left: 8px; }
+
+    &.el-switch--small .el-switch__label {
+      font-size: 12px;
+    }
+  }
+}

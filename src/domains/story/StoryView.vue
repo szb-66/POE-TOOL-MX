@@ -36,7 +36,7 @@
         </el-button-group>
         <div class="overlay-toggle__switch">
           <span class="overlay-toggle__switch-label">游戏浮窗</span>
-          <el-switch size="small" :model-value="story.overlayVisible" :disabled="!story.overlayVisible && (!story.hasOverlayModule || !canUseGameInput('story'))" active-text="显示" inactive-text="隐藏" @change="toggleOverlay" />
+          <el-switch :model-value="story.overlayVisible" :disabled="!story.overlayVisible && (!story.hasOverlayModule || !canUseGameInput('story'))" active-text="显示" inactive-text="隐藏" @change="toggleOverlay" />
         </div>
       </div>
     </template>

@@ -269,11 +269,9 @@
                 </el-radio-button>
               </el-radio-group>
               <div class="estimate-choice muted">
-                粗估参考项
+                <span>粗估参考项</span>
                 <el-switch
                   :model-value="store.preferences.excludeEstimated"
-                  size="small"
-                  inline-prompt
                   active-text="排除"
                   inactive-text="计入"
                   aria-label="总价排除仅供参考项"
@@ -730,6 +728,13 @@ async function onStartScan() {
   display: flex;
   gap: 6px;
   font-size: 12px;
+}
+
+.estimate-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
 }
 
 .delta-up {

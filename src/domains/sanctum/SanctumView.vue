@@ -9,7 +9,7 @@
       <el-button v-if="tab === 'floor'" size="small" type="primary" :loading="store.state.running" :disabled="store.readOnly || store.busy || button.disabled || !store.state.liveCaptureAvailable" @click="perform('startLive')">{{ button.label }}</el-button>
       <el-tag size="small" v-if="tab !== 'floor' || store.state.running">{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
       <label for="sanctum-enabled" class="sanctum-enable-label">启用圣所</label>
-      <el-switch id="sanctum-enabled" size="small" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
+      <el-switch id="sanctum-enabled" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
     </template>
 
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />

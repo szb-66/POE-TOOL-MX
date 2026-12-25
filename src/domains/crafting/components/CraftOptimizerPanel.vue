@@ -351,7 +351,6 @@
                 <div class="value-mode-toggle" data-testid="value-mode-toggle">
                   <el-switch
                     v-model="valueModeModel"
-                    size="small"
                     aria-label="性价比模式"
                     data-testid="value-mode-switch"
                   />
@@ -909,7 +908,7 @@
               </div>
 
               <div class="autosync-row">
-                <el-switch v-model="optimizerStore.autoSyncEnabled" size="small" />
+                <el-switch v-model="optimizerStore.autoSyncEnabled" />
                 <small>调整勾选词缀或 T 级门槛后自动同步重算</small>
                 <span v-if="optimizerStore.dcRate > 0" class="dc-rate-chip">
                   1 D ≈ {{ Math.round(optimizerStore.dcRate) }} C
