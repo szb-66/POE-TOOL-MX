@@ -14,11 +14,17 @@
       <div class="form-row">
         <div class="form-item coordinate-item">
           <label class="form-label">被制作物品位置</label>
-          <CoordinateConfigurationField :model-value="itemPosition" :loading="picking === 'item'" :disabled="Boolean(picking)" :pick-title="`抓取${title}被制作物品位置`" @update:model-value="updateItemPosition" @pick="pickCoordinate('item')" />
+          <div class="coordinate-with-guide">
+            <CoordinateConfigurationField :model-value="itemPosition" :loading="picking === 'item'" :disabled="Boolean(picking)" :pick-title="`抓取${title}被制作物品位置`" @update:model-value="updateItemPosition" @pick="pickCoordinate('item')" />
+            <CalibrationVisualExample guide-key="item.position" variant="thumb" />
+          </div>
         </div>
         <div v-if="kind === 'harvest'" class="form-item coordinate-item">
           <label class="form-label">工艺按钮位置</label>
-          <CoordinateConfigurationField :model-value="actionPosition" :loading="picking === 'action'" :disabled="Boolean(picking)" pick-title="抓取花园工艺按钮位置" @update:model-value="updateActionPosition" @pick="pickCoordinate('action')" />
+          <div class="coordinate-with-guide">
+            <CoordinateConfigurationField :model-value="actionPosition" :loading="picking === 'action'" :disabled="Boolean(picking)" pick-title="抓取花园工艺按钮位置" @update:model-value="updateActionPosition" @pick="pickCoordinate('action')" />
+            <CalibrationVisualExample guide-key="harvest.craft-button" variant="thumb" />
+          </div>
         </div>
         <div class="form-item">
           <label class="form-label">词缀参考</label>
@@ -38,7 +44,10 @@
       <div v-if="kind === 'essence'" class="preset-coordinate-row">
         <div class="form-item coordinate-item compact-coordinate">
           <label class="form-label">目标使用精华位置</label>
-          <CoordinateConfigurationField :model-value="actionPosition" :loading="picking === 'action'" :disabled="Boolean(picking)" pick-title="抓取目标精华位置" @update:model-value="updateActionPosition" @pick="pickCoordinate('action')" />
+          <div class="coordinate-with-guide">
+            <CoordinateConfigurationField :model-value="actionPosition" :loading="picking === 'action'" :disabled="Boolean(picking)" pick-title="抓取目标精华位置" @update:model-value="updateActionPosition" @pick="pickCoordinate('action')" />
+            <CalibrationVisualExample guide-key="essence.position" variant="thumb" />
+          </div>
         </div>
       </div>
       <AffixGoalEditor :model-value="preset.affixGroups" @update:model-value="updateAffixGroups" />
@@ -49,6 +58,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { electronApi } from '@/api/electron'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import PresetSelector from '@/components/common/PresetSelector.vue'
@@ -113,12 +123,14 @@ async function handleStart() {
 <style scoped lang="less">
 .form-row + .form-row { margin-top: 10px; }
 .module-section { margin-bottom: var(--spacing-md); padding: 14px 16px; border: 1px solid var(--border-base); border-radius: 8px; background: var(--bg-primary); }
-.form-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 12px; }
+.form-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px 12px; }
 .form-item { display: flex; flex-direction: column; gap: var(--spacing-xs); }
 .form-label { color: var(--text-regular); font-size: var(--font-size-sm); font-weight: 500; }
 .preset-coordinate-row { display: flex; align-items: center; margin-bottom: var(--spacing-md); padding-bottom: var(--spacing-md); border-bottom: 1px solid var(--border-lighter); }
 .compact-coordinate { flex-direction: row; align-items: center; gap: var(--spacing-sm); }
 .compact-coordinate .form-label { flex: 0 0 auto; white-space: nowrap; }
+.coordinate-with-guide { display: inline-flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.compact-coordinate .coordinate-with-guide { align-items: center; }
 .shortcut-input { width: 130px; }
 a { display: inline-flex; text-decoration: none; }
 </style>

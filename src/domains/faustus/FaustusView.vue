@@ -256,6 +256,7 @@
                           type="faustusMerchantTitle"
                           region-key="faustusMerchantRegion"
                           label="商人面板识别模板"
+                          show-guide
                           @configured="onOverlayTemplateConfigured"
                         />
                       </div>

@@ -499,43 +499,47 @@
                         type="bestiaryBookmarkTitle"
                         region-key="bestiaryBookmarkRegion"
                         label="猎魔笔记识别模板"
+                        show-guide
                         @configured="syncBestiaryAfterConfigChange"
                       />
                     </div>
                     <el-form-item label="执行坐标">
-                      <div class="bestiary-point-row">
-                        <template v-if="bestiaryStore.settings.clickPointMode === 'custom' && bestiaryStore.settings.customClickPoint">
-                          <CoordinateConfigurationField
-                            :model-value="bestiaryStore.settings.customClickPoint"
-                            :loading="pickingBestiaryPoint"
-                            :disabled="bestiaryStore.running"
-                            show-pick-text
-                            pick-text="获取位置"
-                            pick-title="点击获取魔物卡片当前位置坐标"
-                            @change="updateBestiaryClickPoint"
-                            @pick="pickBestiaryClickPoint"
-                          />
-                          <el-button
-                            size="small"
-                            plain
-                            :disabled="bestiaryStore.running"
-                            @click="resetBestiaryClickPoint"
-                          >
-                            恢复默认
-                          </el-button>
-                        </template>
-                        <template v-else>
-                          <span class="inventory-grid-text">默认（首张魔物卡片中心，按分辨率自动适配）</span>
-                          <el-button
-                            size="small"
-                            plain
-                            :loading="pickingBestiaryPoint"
-                            :disabled="bestiaryStore.running"
-                            @click="pickBestiaryClickPoint"
-                          >
-                            点击获取当前位置坐标
-                          </el-button>
-                        </template>
+                      <div class="bestiary-point-wrap">
+                        <div class="bestiary-point-row">
+                          <template v-if="bestiaryStore.settings.clickPointMode === 'custom' && bestiaryStore.settings.customClickPoint">
+                            <CoordinateConfigurationField
+                              :model-value="bestiaryStore.settings.customClickPoint"
+                              :loading="pickingBestiaryPoint"
+                              :disabled="bestiaryStore.running"
+                              show-pick-text
+                              pick-text="获取位置"
+                              pick-title="点击获取魔物卡片当前位置坐标"
+                              @change="updateBestiaryClickPoint"
+                              @pick="pickBestiaryClickPoint"
+                            />
+                            <el-button
+                              size="small"
+                              plain
+                              :disabled="bestiaryStore.running"
+                              @click="resetBestiaryClickPoint"
+                            >
+                              恢复默认
+                            </el-button>
+                          </template>
+                          <template v-else>
+                            <span class="inventory-grid-text">默认（首张魔物卡片中心，按分辨率自动适配）</span>
+                            <el-button
+                              size="small"
+                              plain
+                              :loading="pickingBestiaryPoint"
+                              :disabled="bestiaryStore.running"
+                              @click="pickBestiaryClickPoint"
+                            >
+                              点击获取当前位置坐标
+                            </el-button>
+                          </template>
+                        </div>
+                        <CalibrationVisualExample guide-key="bestiary.click-point" variant="thumb" />
                       </div>
                     </el-form-item>
                     <el-form-item label="悬浮按钮">
@@ -581,6 +585,7 @@ import { useBestiaryStore } from '@/stores/bestiary'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import HighlightGridPreview from '@/components/highlight/HighlightGridPreview.vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import StashGridConfigurationField from '@/components/configuration/StashGridConfigurationField.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
@@ -1174,6 +1179,8 @@ async function handleStopStash() {
 .bestiary-prereq-alert { margin-bottom: 14px; }
 .bestiary-inline-control,
 .bestiary-point-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.bestiary-point-wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+.bestiary-point-wrap > .bestiary-point-row { flex: 1 1 auto; min-width: 0; }
 .bestiary-custom-template { margin-bottom: 14px; }
 .shared-configuration-list { display: grid; gap: 12px; }
 .stash-pickup-preview { display: grid; gap: 10px; margin-top: 12px; color: var(--text-secondary); }

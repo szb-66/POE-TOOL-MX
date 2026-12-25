@@ -187,7 +187,17 @@
             </text>
           </svg>
 
-          <!-- 4. 圣所地图/状态栏校准（矢量示意） -->
+          <!-- 4. 庄园工艺台「工艺」按钮（矢量示意） -->
+          <svg v-else-if="meta.diagram === 'harvest-craft-button'" viewBox="0 0 240 132" class="calibration-svg is-large">
+            <rect x="16" y="6" width="208" height="120" rx="6" class="svg-panel" />
+            <rect x="26" y="14" width="188" height="62" rx="4" class="svg-zone-dont" />
+            <text x="120" y="48" text-anchor="middle" class="svg-label-dont">✕ 勿点上方工艺列表与边框</text>
+            <rect x="64" y="86" width="112" height="28" rx="4" class="svg-zone-do" />
+            <circle cx="120" cy="100" r="6" class="svg-zone-do" />
+            <text x="120" y="103" text-anchor="middle" class="svg-title-text">✓ 工艺按钮正中心</text>
+          </svg>
+
+          <!-- 5. 圣所地图/状态栏校准（矢量示意） -->
           <svg v-else viewBox="0 0 240 132" class="calibration-svg is-large">
             <rect x="8" y="4" width="224" height="124" rx="6" class="svg-panel" />
             <rect v-if="meta.diagram === 'sanctum-map-group'" x="20" y="12" width="200" height="104" rx="4" class="svg-zone-do" />
@@ -228,6 +238,9 @@ import currencyPointExample from '@/assets/images/title-calibration/currency-poi
 import junfengRewardTitleExample from '@/assets/images/title-calibration/junfeng-reward-title-example.webp'
 import junfengGridExample from '@/assets/images/title-calibration/junfeng-grid-example.webp'
 import faustusGridExample from '@/assets/images/title-calibration/faustus-grid-example.webp'
+import faustusMerchantTitleExample from '@/assets/images/title-calibration/faustus-merchant-title-example.webp'
+import bestiaryBookmarkTitleExample from '@/assets/images/title-calibration/bestiary-bookmark-title-example.webp'
+import bestiaryClickPointExample from '@/assets/images/title-calibration/bestiary-click-point-example.webp'
 import orbHealthExample from '@/assets/images/title-calibration/orb-health-example.webp'
 import orbManaExample from '@/assets/images/title-calibration/orb-mana-example.webp'
 import portalCenterExample from '@/assets/images/title-calibration/portal-center-example.webp'
@@ -330,6 +343,32 @@ const REAL_VISUALS = Object.freeze({
     dontBox: { left: '1.59%', top: '0.79%', width: '96.83%', height: '10.00%' },
     grid: { cols: 12, rows: 12 },
     caption: '中文实机示例 · 绿框紧贴浮士德市集 12×12 网格，避开顶部「商人/商店」页签'
+  },
+  'faustus-merchant-title': {
+    src: faustusMerchantTitleExample,
+    alt: '流放之路 1 浮士德商人面板顶部「商人」标题中文实机示例',
+    shape: 'wide',
+    wide: true,
+    doBox: { left: '32.70%', top: '29.38%', width: '34.91%', height: '21.25%' },
+    dontBox: { left: '2.20%', top: '78.75%', width: '95.60%', height: '19.38%' },
+    caption: '中文实机示例 · 绿框为顶部「商人」标题牌（国际服英文为 MERCHANT，也可框选下方「商店 / 收益」固定栏）'
+  },
+  'bestiary-bookmark-title': {
+    src: bestiaryBookmarkTitleExample,
+    alt: '流放之路 1 猎魔笔记右侧底部亮起的橙色兽骨书签中文实机示例',
+    shape: 'square',
+    doBox: { left: '56.67%', top: '46.14%', width: '29.44%', height: '44.77%' },
+    dontBox: { left: '56.67%', top: '13.64%', width: '29.44%', height: '31.36%' },
+    caption: '中文实机示例 · 绿框紧贴猎魔笔记右侧底部亮起的橙色兽骨书签图标（勿框上方其他页签）'
+  },
+  'bestiary-click-point': {
+    src: bestiaryClickPointExample,
+    alt: '流放之路 1 猎魔笔记左上角首张魔物卡片正中心执行坐标中文实机示例',
+    shape: 'landscape',
+    wide: true,
+    doBox: { left: '6.79%', top: '33.59%', width: '23.57%', height: '38.46%' },
+    point: { left: '18.57%', top: '52.82%' },
+    caption: '中文实机示例 · 绿框与准星标出猎魔笔记左上角第一张魔物卡片正中心'
   },
   'orb-health': {
     src: orbHealthExample,

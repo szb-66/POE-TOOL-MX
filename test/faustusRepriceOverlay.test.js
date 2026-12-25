@@ -601,6 +601,7 @@ test('浮士德浮窗规范静态护栏：原生按钮样式、无快捷键提�
   const faustusView = readRepo('src/domains/faustus/FaustusView.vue')
   assert.match(faustusView, /TemplateCaptureConfigurationField/)
   assert.match(faustusView, /faustusMerchantTitle/)
+  assert.match(faustusView, /<TemplateCaptureConfigurationField[\s\S]*?faustusMerchantTitle[\s\S]*?show-guide/)
   assert.match(faustusView, /重置按钮默认位置/)
 
   const pkg = readRepo('package.json')

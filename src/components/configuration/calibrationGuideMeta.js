@@ -49,6 +49,33 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     dontLabel: '勿框：下方物品格或普通仓库面板',
     supportsAutoLocate: false
   }),
+  'template.faustus-merchant-title': Object.freeze({
+    id: 'template.faustus-merchant-title',
+    diagram: 'faustus-merchant-title',
+    title: '浮士德「商人」面板识别模板参考',
+    why: '请先在游戏内打开浮士德“商人”面板，推荐仅框选顶部固定不变的“商人”标题牌（国际服英文为 MERCHANT，也可框选下方“商店 / 收益”固定栏）；勿框下方会变化的数字页签或物品格，避免与普通仓库雷同或变动后失效。',
+    doLabel: '正确：顶部“商人 / MERCHANT”固定标题牌',
+    dontLabel: '勿框：下方动态市集页签栏与物品格',
+    supportsAutoLocate: false
+  }),
+  'template.bestiary-bookmark': Object.freeze({
+    id: 'template.bestiary-bookmark',
+    diagram: 'bestiary-bookmark-title',
+    title: '猎魔笔记「橙色兽骨书签」识别模板参考',
+    why: '请先在游戏内打开猎魔笔记“已捕获的魔物”页签，手动框选右侧底部亮起的橙色兽骨书签图标区域；勿框上方其他未选中书签或左侧会变化的魔物卡片。',
+    doLabel: '正确：右侧底部亮起的橙色兽骨书签',
+    dontLabel: '勿框：上方其他书签页签与左侧魔物列表',
+    supportsAutoLocate: false
+  }),
+  'bestiary.click-point': Object.freeze({
+    id: 'bestiary.click-point',
+    diagram: 'bestiary-click-point',
+    title: '猎魔笔记首张魔物卡片执行坐标参考',
+    why: '请先在游戏内打开猎魔笔记“已捕获的魔物”页签，点击拾取左上角第一张魔物卡片正中心；执行时助手会连续点击该位置取出魔物，后续卡片会自动补位。',
+    doLabel: '正确：左上角第一张魔物卡片正中心',
+    dontLabel: '勿点：顶部分类标题、卡片外空白或右侧书签栏',
+    supportsAutoLocate: true
+  }),
   'stash-grid.root': Object.freeze({
     id: 'stash-grid.root',
     diagram: 'stash-grid-root',
@@ -183,6 +210,24 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     doLabel: '正确：目标通货图标正中心',
     dontLabel: '勿点：堆叠数字边角或相邻通货格',
     supportsAutoLocate: false
+  }),
+  'essence.position': Object.freeze({
+    id: 'essence.position',
+    diagram: 'currency-point',
+    title: '目标精华图标正中心取点示意图',
+    why: '请先在游戏中打开精华仓库页（或放有目标精华的仓库页），点在目标精华图标正中心（避开堆叠数字边角与相邻格子），窗口移动后需重取。',
+    doLabel: '正确：目标精华图标正中心',
+    dontLabel: '勿点：堆叠数字边角或相邻精华格',
+    supportsAutoLocate: false
+  }),
+  'harvest.craft-button': Object.freeze({
+    id: 'harvest.craft-button',
+    diagram: 'harvest-craft-button',
+    title: '庄园工艺台「工艺」按钮取点示意图',
+    why: '请先在游戏中打开庄园工艺台并选中目标工艺条目，点在底部「工艺」按钮正中心；启动后助手会反复点击该按钮并读取装备词缀。',
+    doLabel: '正确：底部「工艺」按钮正中心',
+    dontLabel: '勿点：上方工艺条目列表或空白边框',
+    supportsAutoLocate: false
   })
 })
 
@@ -190,6 +235,7 @@ export function resolveCalibrationGuideMeta(key = '') {
   const normalized = String(key || '').trim()
   if (!normalized) return null
   if (CALIBRATION_GUIDE_ITEMS[normalized]) return CALIBRATION_GUIDE_ITEMS[normalized]
+  if (normalized === 'template.bestiary-bookmark-title') return CALIBRATION_GUIDE_ITEMS['template.bestiary-bookmark']
   if (normalized === 'stash-grid.any') return CALIBRATION_GUIDE_ITEMS['stash-grid.root']
   if (normalized === 'combat.potion.health.position') return CALIBRATION_GUIDE_ITEMS['combat.potion.health']
   if (normalized === 'combat.potion.mana.position') return CALIBRATION_GUIDE_ITEMS['combat.potion.mana']

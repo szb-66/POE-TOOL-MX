@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createServer, loadConfigFromFile } from 'vite'
+import { resolveCalibrationGuideMeta } from '../src/components/configuration/calibrationGuideMeta.js'
 
 function readRepo(relPath) {
   return readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8')
@@ -274,4 +277,92 @@ test('页面级帮助按钮全站统一: 右下角固定悬浮基准样式且无
   const server = await withViteServer(t)
   const transformed = await server.transformRequest('/src/domains/help/PageHelpDrawer.vue')
   assert.ok(transformed?.code, 'PageHelpDrawer.vue Vite 转换应成功')
+})
+
+function listVueFiles(dirUrl) {
+  const results = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && entry.name.endsWith('.vue')) results.push(full)
+    }
+  }
+  walk(dirUrl)
+  return results
+}
+
+test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的 CalibrationVisualExample 示例图', async (t) => {
+  const domainsDir = fileURLToPath(new URL('../src/domains', import.meta.url))
+  const vueFiles = listVueFiles(domainsDir)
+  assert.ok(vueFiles.length > 20, '应扫描到全部业务域 Vue 文件')
+
+  const fieldTagPattern = /<(TemplateCaptureConfigurationField|StashGridConfigurationField|InventoryGridConfigurationField)\b([\s\S]*?)\/>/g
+  const manualPickPattern = /<CoordinateConfigurationField\b|\b(?:pickScreenCoordinate|pickScreenRegion|pickRootRegion|pickInventoryRegion|pickAtlasRegion|captureCalibration)\b/
+
+  for (const fullPath of vueFiles) {
+    const relPath = path.relative(path.resolve(domainsDir, '../..'), fullPath).replace(/\\/g, '/')
+    const source = readFileSync(fullPath, 'utf8')
+
+    // 1. 凡复用标准框选组件，每个实例必须显式启用 show-guide
+    for (const match of source.matchAll(fieldTagPattern)) {
+      const [, componentName, attrs] = match
+      assert.match(
+        attrs,
+        /\bshow-guide\b/,
+        `${relPath} 中的 <${componentName}> 必须启用 show-guide 以展示可放大示例缩略图`
+      )
+    }
+
+    // 2. 凡包含坐标拾取或自定义框选交互的业务组件，必须配 CalibrationVisualExample
+    if (manualPickPattern.test(source)) {
+      assert.match(
+        source,
+        /<CalibrationVisualExample\b/,
+        `${relPath} 包含手动拾取坐标/框选交互，必须配备 <CalibrationVisualExample> 示例图`
+      )
+    }
+  }
+
+  // 3. TemplateCaptureConfigurationField 所有已注册模板类型必须均有 guideKey 与校准元数据
+  const templateFieldSrc = readRepo('src/components/configuration/TemplateCaptureConfigurationField.vue')
+  const visualSrc = readRepo('src/components/configuration/CalibrationVisualExample.vue')
+  const requiredTemplateGuides = [
+    ['stashTitle', 'template.stash-title', 'stash-title'],
+    ['inventoryTitle', 'template.inventory-title', 'inventory-title'],
+    ['junfengRewardTitle', 'template.junfeng-reward-title', 'junfeng-reward-title'],
+    ['allflameReceiverTitle', 'template.allflame-receiver-title', null],
+    ['bestiaryBookmarkTitle', 'template.bestiary-bookmark', 'bestiary-bookmark-title'],
+    ['faustusMerchantTitle', 'template.faustus-merchant-title', 'faustus-merchant-title']
+  ]
+  for (const [typeKey, guideKey, realVisualKey] of requiredTemplateGuides) {
+    assert.match(
+      templateFieldSrc,
+      new RegExp(`${typeKey}\\s*:\\s*'${guideKey.replace('.', '\\.')}'`),
+      `TemplateCaptureConfigurationField.GUIDE_KEY_MAP 应映射 ${typeKey} -> ${guideKey}`
+    )
+    const meta = resolveCalibrationGuideMeta(guideKey)
+    assert.ok(meta && meta.title && meta.doLabel && meta.dontLabel, `calibrationGuideMeta 缺少 ${guideKey} 定义`)
+    if (realVisualKey) {
+      assert.ok(visualSrc.includes(`'${realVisualKey}':`), `CalibrationVisualExample.REAL_VISUALS 缺少实机示例 ${realVisualKey}`)
+    }
+  }
+
+  // 4. 魔物园执行坐标与做装拾取坐标元数据完整
+  for (const key of ['bestiary.click-point', 'item.position', 'essence.position', 'harvest.craft-button']) {
+    const meta = resolveCalibrationGuideMeta(key)
+    assert.ok(meta && meta.title && meta.doLabel && meta.dontLabel, `calibrationGuideMeta 缺少 ${key} 定义`)
+  }
+  assert.ok(visualSrc.includes("'bestiary-click-point':"), 'CalibrationVisualExample 应配置魔物园首张卡片实机坐标示例')
+
+  // 5. 重点视图接线校验
+  const bagView = readRepo('src/domains/bag/BagView.vue')
+  assert.match(bagView, /<TemplateCaptureConfigurationField[\s\S]*?bestiaryBookmarkTitle[\s\S]*?show-guide/)
+  assert.match(bagView, /<CalibrationVisualExample\s+guide-key="bestiary\.click-point"\s+variant="thumb"/)
+  const faustusView = readRepo('src/domains/faustus/FaustusView.vue')
+  assert.match(faustusView, /<TemplateCaptureConfigurationField[\s\S]*?faustusMerchantTitle[\s\S]*?show-guide/)
+
+  const server = await withViteServer(t)
+  const transformed = await server.transformRequest('/src/components/configuration/CalibrationVisualExample.vue')
+  assert.ok(transformed?.code, 'CalibrationVisualExample.vue Vite 转换应成功')
 })

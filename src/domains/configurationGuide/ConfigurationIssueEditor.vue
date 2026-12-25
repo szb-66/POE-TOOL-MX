@@ -267,17 +267,23 @@
       />
     </div>
 
-    <div v-else-if="issue.editorId === 'puzzle.inventory-region' || issue.editorId === 'puzzle.atlas-region'" class="configuration-issue-editor__row">
-      <el-button type="primary" :loading="picking === issue.editorId" @click="pickPuzzleRegion">
-        {{ issue.editorId === 'puzzle.atlas-region' ? '框选 3×3 海图区' : '框选 6×10 碎片仓库区域' }}
-      </el-button>
-    </div>
+    <template v-else-if="issue.editorId === 'puzzle.inventory-region' || issue.editorId === 'puzzle.atlas-region'">
+      <div class="configuration-issue-editor__row">
+        <el-button type="primary" :loading="picking === issue.editorId" @click="pickPuzzleRegion">
+          {{ issue.editorId === 'puzzle.atlas-region' ? '框选 3×3 海图区' : '框选 6×10 碎片仓库区域' }}
+        </el-button>
+      </div>
+      <CalibrationVisualExample :guide-key="issue.editorId === 'puzzle.atlas-region' ? 'puzzle.atlas' : 'puzzle.inventory'" variant="strip" />
+    </template>
 
-    <div v-else-if="issue.editorId.startsWith('puzzle.tab.')" class="configuration-issue-editor__row">
-      <el-button type="primary" :loading="picking === issue.editorId" @click="pickPuzzleTab">
-        抓取第 {{ puzzlePage }} 页仓库页签坐标
-      </el-button>
-    </div>
+    <template v-else-if="issue.editorId.startsWith('puzzle.tab.')">
+      <div class="configuration-issue-editor__row">
+        <el-button type="primary" :loading="picking === issue.editorId" @click="pickPuzzleTab">
+          抓取第 {{ puzzlePage }} 页仓库页签坐标
+        </el-button>
+      </div>
+      <CalibrationVisualExample guide-key="puzzle.inventory" variant="strip" />
+    </template>
 
     <el-alert v-else title="该配置项暂时无法在此处编辑，请关闭引导后前往对应功能页配置。" type="warning" :closable="false" />
   </div>
@@ -369,7 +375,9 @@ const templateDefinitions = {
   'template.stash-title': { type: 'stashTitle', regionKey: 'stashRegion', label: '仓库标题模板' },
   'template.inventory-title': { type: 'inventoryTitle', regionKey: 'inventoryRegion', label: '背包标题模板' },
   'template.junfeng-reward-title': { type: 'junfengRewardTitle', regionKey: 'junfengRewardRegion', label: '君锋镇奖励标题模板' },
-  'template.allflame-receiver-title': { type: 'allflameReceiverTitle', regionKey: 'allflameReceiverRegion', label: '永火接收舱标题模板' }
+  'template.allflame-receiver-title': { type: 'allflameReceiverTitle', regionKey: 'allflameReceiverRegion', label: '永火接收舱标题模板' },
+  'template.bestiary-bookmark': { type: 'bestiaryBookmarkTitle', regionKey: 'bestiaryBookmarkRegion', label: '猎魔笔记识别模板' },
+  'template.faustus-merchant-title': { type: 'faustusMerchantTitle', regionKey: 'faustusMerchantRegion', label: '商人面板识别模板' }
 }
 
 const currencyKey = computed(() => props.issue.editorId.startsWith('currency.') ? props.issue.editorId.slice('currency.'.length) : '')

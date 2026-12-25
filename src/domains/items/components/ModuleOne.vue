@@ -14,14 +14,17 @@
       <div class="form-row">
         <div class="form-item item-position-item">
           <label class="form-label">被制作物品位置</label>
-          <CoordinateConfigurationField
-            :model-value="itemPosition"
-            :loading="itemPositionPicking"
-            :disabled="itemPositionPicking || batchEnabled"
-            pick-title="抓取被制作物品位置"
-            @update:model-value="updateItemPosition"
-            @pick="pickItemPosition"
-          />
+          <div class="coordinate-with-guide">
+            <CoordinateConfigurationField
+              :model-value="itemPosition"
+              :loading="itemPositionPicking"
+              :disabled="itemPositionPicking || batchEnabled"
+              pick-title="抓取被制作物品位置"
+              @update:model-value="updateItemPosition"
+              @pick="pickItemPosition"
+            />
+            <CalibrationVisualExample guide-key="item.position" variant="thumb" />
+          </div>
         </div>
         <div class="form-item">
           <label class="form-label">词缀参考</label>
@@ -56,6 +59,7 @@ import { useSettingsStore } from '../../settings/settingsStore'
 import { useScriptStore } from '../../../stores/script'
 import PresetSelector from '../../../components/common/PresetSelector.vue'
 import KeyCaptureInput from '../../../components/common/KeyCaptureInput.vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import { electronApi } from '@/api/electron'
 import { commitGlobalShortcut, startCrafting } from '../../../utils/scriptService'
@@ -143,7 +147,7 @@ async function handleStart() {
     .form-row {
       display: flex;
       gap: 10px 12px;
-      align-items: flex-end;
+      align-items: flex-start;
       flex-wrap: wrap;
 
       .form-item {
@@ -164,6 +168,13 @@ async function handleStart() {
         .poedb-link {
           display: inline-flex;
           text-decoration: none;
+        }
+
+        .coordinate-with-guide {
+          display: inline-flex;
+          align-items: flex-start;
+          gap: 10px;
+          flex-wrap: wrap;
         }
 
       }

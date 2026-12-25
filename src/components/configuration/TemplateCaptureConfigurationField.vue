@@ -121,7 +121,9 @@ const GUIDE_KEY_MAP = Object.freeze({
   stashTitle: 'template.stash-title',
   inventoryTitle: 'template.inventory-title',
   junfengRewardTitle: 'template.junfeng-reward-title',
-  allflameReceiverTitle: 'template.allflame-receiver-title'
+  allflameReceiverTitle: 'template.allflame-receiver-title',
+  bestiaryBookmarkTitle: 'template.bestiary-bookmark',
+  faustusMerchantTitle: 'template.faustus-merchant-title'
 })
 const PANEL_OPEN_TIPS = Object.freeze({
   stashTitle: '请先在游戏中打开仓库界面，再截取或框选左侧顶部“仓库”（国际服英文为 STASH）标题牌。',
