@@ -895,6 +895,7 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
     modifierId: effectiveModifier.id,
     sourceModifierId: rawModifier.id,
     minTierId: requiredTier.id,
+    originalMinTierId: target?.minTierId || requiredTier.id,
     anyTier,
     resolvedItemLevel: itemLevel,
     isAspect: false,

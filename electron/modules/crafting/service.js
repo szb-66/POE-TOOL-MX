@@ -275,8 +275,9 @@ export class CraftingService {
     return this.marketQuotes.quote(request)
   }
 
-  async prepareValueModeBaseQuotes(request = {}, priceMap = {}, { maxQuotes = 4, signal } = {}) {
+  async prepareValueModeBaseQuotes(request = {}, priceMap = {}, { maxQuotes = 4, signal, onProgress } = {}) {
     if (!request?.valueMode || !request?.baseId) return {}
+    if (signal?.aborted) return {}
     if (!this.priceCheckService || typeof this.priceCheckService.quoteInstantMarket !== 'function') {
       return {}
     }
@@ -286,6 +287,7 @@ export class CraftingService {
     }
 
     await this.initialize()
+    if (signal?.aborted) return {}
     const dataset = this.repository.getDataset()
     const base = (dataset?.bases || []).find((b) => b.id === request.baseId)
     if (!base) return {}
@@ -303,8 +305,16 @@ export class CraftingService {
 
     const quotesByIlvl = {}
     const league = String(request.league || this.getLeague?.() || '').trim()
-    for (const bp of breakpoints.slice(0, maxQuotes)) {
+    const targets = breakpoints.slice(0, maxQuotes)
+    for (let idx = 0; idx < targets.length; idx += 1) {
       if (signal?.aborted) break
+      const bp = targets[idx]
+      onProgress?.({
+        phase: 'quick',
+        completed: idx,
+        total: targets.length,
+        message: `正在查询各档底材市集实价 (${idx + 1}/${targets.length})…`
+      })
       const quote = await this.marketQuotes.quote({
         kind: 'base',
         baseId: request.baseId,
@@ -314,18 +324,25 @@ export class CraftingService {
         variant: bp.variantForMarketQuote || { kind: 'normal', influences: [] },
         league,
         valueMode: true
-      }, { signal }).catch(() => null)
-      if (!quote) continue
+      }, { signal }).catch(() => ({
+        ok: false,
+        quoteStatus: 'error',
+        referenceChaos: null,
+        referenceDivine: null,
+        matchedTotal: 0,
+        tradeUrl: ''
+      }))
+      if (signal?.aborted) break
       quotesByIlvl[String(bp.itemLevel)] = {
-        quoteStatus: quote.quoteStatus,
-        referenceChaos: quote.referenceChaos,
-        referenceDivine: quote.referenceDivine,
-        matchedTotal: quote.matchedTotal,
-        tradeUrl: quote.tradeUrl || '',
+        quoteStatus: quote?.quoteStatus || 'error',
+        referenceChaos: quote?.referenceChaos ?? null,
+        referenceDivine: quote?.referenceDivine ?? null,
+        matchedTotal: Number(quote?.matchedTotal) || 0,
+        tradeUrl: quote?.tradeUrl || '',
         minItemLevel: bp.marketMinIlvl,
         maxItemLevel: bp.marketMaxIlvl
       }
-      if (quote.quoteStatus === 'auth_required' || quote.quoteStatus === 'rate_limited') {
+      if (quote?.quoteStatus === 'auth_required' || quote?.quoteStatus === 'rate_limited') {
         break
       }
     }

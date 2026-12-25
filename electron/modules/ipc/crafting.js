@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { createRequire } from 'node:module'
 import { buildPlanPricingContext } from '../crafting/priceService.js'
 import {
   safeId,
@@ -108,7 +108,8 @@ function safePlanOptions(input = {}) {
   }
 }
 
-export function registerCraftingHandlers(service) {
+export function registerCraftingHandlers(service, { ipcMain: injectedIpcMain } = {}) {
+  const ipcMain = injectedIpcMain || createRequire(import.meta.url)('electron').ipcMain
   ipcMain.handle('crafting-get-status', async () => { await service.initialize(); return service.repository.getStatus() })
   ipcMain.handle('crafting-list-categories', async () => { await service.initialize(); return service.repository.listCategories() })
   ipcMain.handle('crafting-search-bases', async (_event, input = {}) => {
@@ -330,6 +331,7 @@ export function registerCraftingHandlers(service) {
     })
   })
   ipcMain.handle('crafting-start-plan', async (event, request, options = {}) => {
+    await service.initialize()
     await service.initializePrices()
     const snapshot = service.prices.getSnapshot()
     const { priceMap, priceSources, dcRate } = buildPlanPricingContext(snapshot)
@@ -361,18 +363,25 @@ export function registerCraftingHandlers(service) {
           ...(displayOverrides ? { displayOverrides } : {})
         }
       : request
-    if (
+    const shouldPrefetchValueModeBases = Boolean(
       normalizedRequest
       && typeof normalizedRequest === 'object'
       && normalizedRequest.valueMode === true
       && !normalizedRequest.valueModeBaseQuotes
       && typeof service.prepareValueModeBaseQuotes === 'function'
-    ) {
-      const valueModeBaseQuotes = await service.prepareValueModeBaseQuotes(normalizedRequest, priceMap).catch(() => ({}))
-      if (valueModeBaseQuotes && Object.keys(valueModeBaseQuotes).length > 0) {
-        normalizedRequest.valueModeBaseQuotes = valueModeBaseQuotes
-      }
-    }
+    )
+    const prepareRequest = shouldPrefetchValueModeBases
+      ? async ({ signal, onProgress }) => {
+          const valueModeBaseQuotes = await service
+            .prepareValueModeBaseQuotes(normalizedRequest, priceMap, { signal, onProgress })
+            .catch(() => ({}))
+          if (signal?.aborted) return normalizedRequest
+          if (valueModeBaseQuotes && Object.keys(valueModeBaseQuotes).length > 0) {
+            return { ...normalizedRequest, valueModeBaseQuotes }
+          }
+          return normalizedRequest
+        }
+      : null
     const taskId = service.tasks.start({
       request: normalizedRequest,
       dataset,
@@ -384,6 +393,7 @@ export function registerCraftingHandlers(service) {
         priceSources,
         ...(displayOverrides ? { displayOverrides } : {})
       },
+      prepareRequest,
       onEvent: (message) => { if (senderAlive(event.sender)) event.sender.send('crafting-plan-event', message) }
     })
     return { taskId }

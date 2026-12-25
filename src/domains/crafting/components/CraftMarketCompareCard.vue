@@ -12,12 +12,12 @@
           </span>
           <el-tooltip
             v-if="optimizerStore.valueMode"
-            content="性价比模式已开启：市集查价已同步放宽为不限词缀 T 级下限，并按推荐底材物品等级检索"
+            content="性价比模式已开启：成品市集查价已同步放宽，不限词缀 T 级数值下限与成品物品等级，直接比价最便宜的达标成品"
             placement="top"
             :show-after="120"
           >
             <span class="scope-badge" data-testid="market-value-mode-badge">
-              性价比 · 不限 T 级{{ valueModeMarketIlvlSuffix }}
+              性价比 · 不限 T 级与物等
             </span>
           </el-tooltip>
           <span
@@ -409,12 +409,6 @@ const topPlan = computed(() => optimizerStore.topPlan)
 const dcRate = computed(() => optimizerStore.dcRate)
 const verdict = computed(() => optimizerStore.marketVerdict)
 const currentClassLabel = computed(() => itemClassLabel(optimizerStore.draft.itemClass))
-const valueModeMarketIlvlSuffix = computed(() => {
-  const qIlvl = Number(quote.value?.valueModeQuery?.itemLevel)
-  const pIlvl = Number(topPlan.value?.recommendedItemLevel)
-  const ilvl = qIlvl > 0 ? qIlvl : (pIlvl > 0 ? pIlvl : Number(optimizerStore.draft.itemLevel))
-  return ilvl > 0 ? ` · iLvl ≥ ${Math.trunc(ilvl)}` : ''
-})
 
 const practicalActionLabel = computed(() => {
   const hasCraft = optimizerStore.hasPracticalCraftedTargets

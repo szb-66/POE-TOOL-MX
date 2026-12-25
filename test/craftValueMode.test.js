@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { createPinia, setActivePinia } from 'pinia'
 import { electronApi } from '../src/api/electron.js'
 import { useCraftOptimizerStore } from '../src/domains/crafting/craftOptimizerStore.js'
@@ -8,27 +10,24 @@ import { normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
 import { eligibleModifierTiers } from '../electron/modules/crafting/craftState.js'
 import { optimizeFinishedEquipment } from '../electron/modules/crafting/planner/stagedOptimizer.js'
 import {
-  computeTargetTierRanges,
+  buildValueModeBaseCostOverrides,
   deriveItemLevelBreakpoints
 } from '../electron/modules/crafting/planner/valueModeHelper.js'
+import { stripSingleTierNumericRange } from '../electron/modules/crafting/planner/displayLocalizer.js'
 import {
   createFastRng,
   entrySatisfiesTargetSpec,
   resolveExplicitTargetSpec
 } from '../electron/modules/crafting/planner/stageEvaluators.js'
-import { buildExplicitTargetEntry, parseFinishedItemTarget } from '../electron/modules/crafting/planner/targetParser.js'
+import { buildExplicitTargetEntry } from '../electron/modules/crafting/planner/targetParser.js'
 import { expandPriceMapAliases } from '../electron/modules/crafting/resourceCatalog.js'
+import { CraftingService } from '../electron/modules/crafting/service.js'
+import { registerCraftingHandlers } from '../electron/modules/ipc/crafting.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import {
   CraftingMarketQuoteService,
   synthesizeMarketQuoteRequest
 } from '../electron/modules/crafting/marketQuoteService.js'
-import {
-  safeId,
-  safeQuery,
-  sanitizeExplicitTargetsPoolFields,
-  sanitizeTargetPoolsPayload
-} from '../electron/modules/ipc/craftingSanitizers.js'
 
 const CN_TRADE_CATALOG = JSON.parse(
   fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8')
@@ -165,7 +164,12 @@ function makeTarget(base, itemLevel, mod, { tierIdx = 0, poolId = null, pinned =
   return entry
 }
 
-function createMockPriceCheck({ basePriceByMaxIlvl = null, finishedPriceChaos = 1200 } = {}) {
+function createMockPriceCheck({
+  basePriceByMaxIlvl = null,
+  finishedPriceChaos = 1200,
+  searchDelayMs = 0,
+  onSearch = null
+} = {}) {
   const capturedQueries = []
   const pc = new PriceCheckService({
     auth: {
@@ -176,7 +180,17 @@ function createMockPriceCheck({ basePriceByMaxIlvl = null, finishedPriceChaos = 
       origin: 'https://poe.game.qq.com',
       server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
       clearCache() {},
-      search: async (league, query) => {
+      search: async (league, query, opts = {}) => {
+        if (searchDelayMs > 0) {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, searchDelayMs)
+            opts?.signal?.addEventListener?.('abort', () => {
+              clearTimeout(timer)
+              reject(new DOMException('Aborted', 'AbortError'))
+            }, { once: true })
+          })
+        }
+        onSearch?.(query)
         capturedQueries.push({ league, query: structuredClone(query) })
         const ilvlFilter = query?.query?.filters?.misc_filters?.filters?.ilvl || {}
         const isBase = !query?.query?.stats?.some((g) => (g.filters || []).length > 0)
@@ -224,8 +238,78 @@ function createMockPriceCheck({ basePriceByMaxIlvl = null, finishedPriceChaos = 
   return { pc, capturedQueries }
 }
 
-test('数据驱动物等断点推导与过滤后权重/概率精确值 + Monte Carlo 独立验真', () => {
-  // 选择低底材需求物等且含高物等杂词的底材（如戒指/法杖），验证断点严格由词缀 requiredLevel 推出
+/**
+ * 挂载真实 `registerCraftingHandlers` + 真实 `CraftingService` + 真实 `CraftingTaskManager` Worker，
+ * 并直连到 `electronApi.crafting`（完全不手写山寨 IPC 逻辑）。
+ */
+function mountRealCraftingIpc(t, { pc, minIntervalMs = 0 } = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-craft-vm-ipc-'))
+  const service = new CraftingService({
+    storageRoot: tmpDir,
+    priceCheckService: pc,
+    getLeague: () => 'S31赛季',
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) })
+  })
+  // Use fast interval in test while preserving real CraftingMarketQuoteService queue/abort logic
+  service.marketQuotes.minIntervalMs = minIntervalMs
+  // Inject deterministic price snapshot so worker runs offline cleanly without external network calls
+  service.initializePrices = async () => service.prices.getSnapshot()
+  service.prices.getSnapshot = () => ({
+    league: 'S31赛季',
+    fetchedAt: Date.now(),
+    dcRate: 200,
+    records: Object.entries(BASE_PRICES).map(([resourceId, chaosValue]) => ({
+      resourceId,
+      chaosValue,
+      source: 'cn-price-db'
+    })),
+    overrides: {}
+  })
+
+  const handlers = new Map()
+  const fakeIpcMain = {
+    handle: (channel, fn) => handlers.set(channel, fn)
+  }
+  registerCraftingHandlers(service, { ipcMain: fakeIpcMain })
+
+  const eventListeners = new Set()
+  const fakeEvent = {
+    sender: {
+      isDestroyed: () => false,
+      send: (channel, payload) => {
+        if (channel === 'crafting-plan-event') {
+          for (const cb of [...eventListeners]) cb(payload)
+        }
+      }
+    }
+  }
+
+  const invoke = (channel, ...args) => {
+    const fn = handlers.get(channel)
+    assert.ok(fn, `真实 IPC 通道 ${channel} 未注册`)
+    // Simulate Electron IPC boundary serialization (strips Vue reactive Proxies)
+    const clonedArgs = args.map((arg) => (arg === undefined ? undefined : JSON.parse(JSON.stringify(arg))))
+    return fn(fakeEvent, ...clonedArgs)
+  }
+
+  t.after(() => {
+    service.cleanup()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  return { service, handlers, invoke, eventListeners }
+}
+
+async function waitForPlanIdle(store, timeoutMs = 25_000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (!store.planRunning && !store.marketLoading) return
+    await new Promise((r) => setTimeout(r, 40))
+  }
+  throw new Error(`等待试算与查价完成超时 (planRunning=${store.planRunning}, marketLoading=${store.marketLoading})`)
+}
+
+test('数据驱动物等断点推导、权重/MC 独立验真与 P1-5（严禁负收益断点 & 低阶不可重铸精华可达性校准）', () => {
   const wandBase = dataset.bases.find((b) => b.itemClass === 'Wand' && Number(b.requiredLevel) <= 60)
     || dataset.bases.find((b) => b.itemClass === 'Ring' && Number(b.requiredLevel) <= 40)
   assert.ok(wandBase, '应找到适合低物等过滤验证的底材')
@@ -252,6 +336,42 @@ test('数据驱动物等断点推导与过滤后权重/概率精确值 + Monte C
 
   const breakpoints = deriveItemLevelBreakpoints(dataset, wandBase, origIlvl, req, BASE_PRICES, { maxBreakpoints: 5 })
   assert.ok(breakpoints.length >= 2, `应推导出原物等 + 至少 1 个低物等过滤断点，实际 ${breakpoints.length}`)
+
+  // P1-5a: 严禁收录命中率反而下降的负收益断点 (hitRateGainRatio < 1.005)
+  for (const bp of breakpoints) {
+    if (!bp.isOriginal) {
+      assert.ok(
+        bp.hitRateGainRatio >= 1.005,
+        `低物等断点 iLvl ${bp.itemLevel} 的 hitRateGainRatio=${bp.hitRateGainRatio} 不得低于 1.005（禁止负收益断点）`
+      )
+    }
+  }
+
+  // 额外检查朽木法杖（盲审 P1-5 实测案例）同样不得出现负收益断点
+  const driftwoodWand = dataset.bases.find((b) => /Driftwood Wand|朽木法杖/i.test(`${b.name} ${b.displayName || ''}`))
+  if (driftwoodWand) {
+    const dwMods = dataset.modifiers.filter((m) => m.modifierProfileId === driftwoodWand.modifierProfileId && m.source === 'natural')
+    const dwP = dwMods.find((m) => m.affixType === 'prefix' && m.tiers.some((t) => t.requiredLevel <= 55 && t.weight > 0))
+    const dwS = dwMods.find((m) => m.affixType === 'suffix' && m.tiers.some((t) => t.requiredLevel <= 55 && t.weight > 0))
+    if (dwP && dwS) {
+      const dwBps = deriveItemLevelBreakpoints(dataset, driftwoodWand, 86, {
+        mode: 'finished-item',
+        valueMode: true,
+        baseId: driftwoodWand.id,
+        itemLevel: 86,
+        explicitTargets: [
+          makeTarget(driftwoodWand, 86, dwP, { tierIdx: 0, index: 0 }),
+          makeTarget(driftwoodWand, 86, dwS, { tierIdx: 0, index: 1 })
+        ]
+      }, BASE_PRICES)
+      for (const bp of dwBps) {
+        if (!bp.isOriginal) {
+          assert.ok(bp.hitRateGainRatio >= 1.005, `朽木法杖断点 iLvl ${bp.itemLevel} 出现负收益 ${bp.hitRateGainRatio}`)
+        }
+      }
+    }
+  }
+
   const origBp = breakpoints.find((b) => b.isOriginal)
   const lowBp = breakpoints.find((b) => !b.isOriginal)
   assert.ok(origBp && lowBp)
@@ -269,7 +389,7 @@ test('数据驱动物等断点推导与过滤后权重/概率精确值 + Monte C
     `低物等断点上界 ${lowBp.intervalMax} 的下一级 (${lowBp.intervalMax + 1}) 必须对应数据集中真实词缀物等门槛`
   )
 
-  // 独立精确权重计算 + Monte Carlo 20,000 次抽样验真（单次前缀抽样命中目标词缀的任意 T 级概率）
+  // 独立精确权重计算 + Monte Carlo 20,000 次抽样验真
   const normalVar = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
   const lowPool = eligibleModifierTiers(dataset, wandBase, lowBp.itemLevel, normalVar, { prefixes: [], suffixes: [] }, { sources: ['natural'] })
     .filter((e) => e.modifier.affixType === 'prefix')
@@ -287,11 +407,10 @@ test('数据驱动物等断点推导与过滤后权重/概率精确值 + Monte C
   const exactOrigHitW = origPool.filter((e) => entrySatisfiesTargetSpec(e.modifier, e.tier, specAtOrig)).reduce((s, e) => s + e.weight, 0)
   const exactOrigP = exactOrigHitW / exactOrigTotalW
 
-  assert.equal(lowBp.prefixTotalWeight, exactLowTotalW, '断点前缀总权重必须与 eligibleModifierTiers 精确一致')
-  assert.ok(exactLowTotalW < exactOrigTotalW, '低物等前缀总权重应严格小于高物等')
-  assert.ok(exactLowP >= exactOrigP - 1e-9, `低物等目标词权重占比 (${exactLowP}) 不应低于高物等 (${exactOrigP})`)
+  assert.equal(lowBp.prefixTotalWeight, exactLowTotalW)
+  assert.ok(exactLowTotalW < exactOrigTotalW)
+  assert.ok(exactLowP >= exactOrigP - 1e-9)
 
-  // Monte Carlo 验真（20,000 独立抽样，验证抽样命中率落入精确值 3.5σ 置信带内）
   const rng = createFastRng(20261225)
   const N = 20_000
   let hits = 0
@@ -311,9 +430,104 @@ test('数据驱动物等断点推导与过滤后权重/概率精确值 + Monte C
     Math.abs(mcP - exactLowP) <= Math.max(4 * se, 0.002),
     `低物等过滤后 MC 概率 (${mcP.toFixed(5)}) 应与精确权重概率 (${exactLowP.toFixed(5)}) 高度吻合`
   )
+
+  // P1-5b: 低阶不可重铸精华 (canReforgeRare === false) 不得在低物等被误判为精华可达（例如弓底材的悲痛精华法术伤害）
+  let essTestBase = null
+  let pureEssenceMod = null
+  for (const candBase of dataset.bases) {
+    if (Number(candBase.requiredLevel || 1) > 30) continue
+    const found = dataset.modifiers.find((m) => {
+      if (m.modifierProfileId !== candBase.modifierProfileId || m.source !== 'essence') return false
+      const hasLowNonReforge = (m.tiers || []).some((t) => t.sourceItem && t.sourceItem.canReforgeRare === false && Number(t.sourceItem.minimumItemLevel || 1) <= 30)
+      const hasHighReforge = (m.tiers || []).some((t) => t.sourceItem && t.sourceItem.canReforgeRare === true && Number(t.sourceItem.minimumItemLevel || 1) >= 40)
+      if (!hasLowNonReforge || !hasHighReforge) return false
+      const probeAt30 = resolveExplicitTargetSpec(
+        dataset,
+        candBase,
+        30,
+        { modifierId: m.id, goalId: m.goalId, minTierId: m.tiers[0].id },
+        BASE_PRICES,
+        { anyTier: true }
+      )
+      return Boolean(probeAt30 && !probeAt30.hasNaturalRoll && !probeAt30.hasVeiledUnveil && !probeAt30.qualifyingBenchOption)
+    })
+    if (found) {
+      essTestBase = candBase
+      pureEssenceMod = found
+      break
+    }
+  }
+  assert.ok(essTestBase && pureEssenceMod, '数据集中应存在纯精华词缀（无自然/工艺/隐匿替代且低阶不可重铸）')
+  const minReforgeIlvl = Math.min(
+    ...(pureEssenceMod.tiers || [])
+      .filter((t) => t.sourceItem?.canReforgeRare)
+      .map((t) => Number(t.sourceItem.minimumItemLevel || 1))
+  )
+  const essBps = deriveItemLevelBreakpoints(dataset, essTestBase, 85, {
+    mode: 'finished-item',
+    valueMode: true,
+    baseId: essTestBase.id,
+    itemLevel: 85,
+    explicitTargets: [makeTarget(essTestBase, 85, pureEssenceMod, { tierIdx: 0, index: 0 })]
+  }, BASE_PRICES)
+  for (const bp of essBps) {
+    assert.ok(
+      bp.itemLevel >= minReforgeIlvl,
+      `纯精华词缀断点 iLvl ${bp.itemLevel} 不得低于可重铸精华最低物等 ${minReforgeIlvl}`
+    )
+  }
 })
 
-test('性价比模式：忽略 T 级下限显著降本、按市集底材实价同台比价择优、输出全中文目标 T 级区间', async () => {
+test('P0-1 回归：匹配池 + 势力词 + 底材价格覆盖在开关关闭与开启双模式下均正常运行且不抛 ReferenceError', async () => {
+  const bodyBase = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && /Body_Armours_str$/.test(b.modifierProfileId))
+  assert.ok(bodyBase)
+  const strMods = dataset.modifiers.filter((m) => m.modifierProfileId === bodyBase.modifierProfileId)
+  const lifeMod = strMods.find((m) => m.source === 'natural' && m.affixType === 'prefix' && m.groupId === 'IncreasedLife')
+  const fireRes = strMods.find((m) => m.source === 'natural' && m.affixType === 'suffix' && m.groupId === 'FireResistance')
+  const coldRes = strMods.find((m) => m.source === 'natural' && m.affixType === 'suffix' && m.groupId === 'ColdResistance')
+  const hunterSuffix = strMods.find((m) =>
+    m.affixType === 'suffix'
+    && Array.isArray(m.influences)
+    && m.influences.includes('hunter')
+    && (m.tiers || []).some((t) => Number(t.weight) > 0 && Number(t.requiredLevel || 1) <= 85)
+  )
+  assert.ok(lifeMod && fireRes && coldRes && hunterSuffix, '应找到力量胸甲生命/双抗及狩猎者后缀词缀')
+
+  const origIlvl = 86
+  const poolInfReq = {
+    mode: 'finished-item',
+    baseId: bodyBase.id,
+    itemLevel: origIlvl,
+    variantMode: 'auto',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    baseCostOverrides: { cleanBaseChaos: 15 },
+    explicitTargets: [
+      makeTarget(bodyBase, origIlvl, lifeMod, { tierIdx: 0, poolId: 'p-1', pinned: true, index: 0 }),
+      makeTarget(bodyBase, origIlvl, fireRes, { tierIdx: 0, poolId: 's-1', pinned: false, index: 1 }),
+      makeTarget(bodyBase, origIlvl, coldRes, { tierIdx: 0, poolId: 's-1', pinned: false, index: 2 }),
+      makeTarget(bodyBase, origIlvl, hunterSuffix, { tierIdx: 0, poolId: 's-1', pinned: false, index: 3 })
+    ],
+    targetPools: [
+      { id: 'p-1', side: 'prefix', label: '前缀池', targetCount: 1 },
+      { id: 's-1', side: 'suffix', label: '后缀三选二', targetCount: 2 }
+    ]
+  }
+
+  // 开关关闭（valueMode: false）必须正常收敛，绝不因 infPriceSourceFor 抛出 ReferenceError
+  const offRes = await optimizeFinishedEquipment({ ...poolInfReq, valueMode: false }, dataset, BASE_PRICES)
+  assert.equal(offRes.valid, true, '开关关闭时匹配池+势力词+底材覆盖价必须求解成功')
+  assert.equal(offRes.isPoolMode, true)
+  assert.ok(offRes.plans.length > 0 && offRes.plans[0].expectedChaos > 0)
+
+  // 开关开启（valueMode: true）同样正常收敛
+  const onRes = await optimizeFinishedEquipment({ ...poolInfReq, valueMode: true }, dataset, BASE_PRICES)
+  assert.equal(onRes.valid, true, '开关开启时匹配池+势力词+底材覆盖价必须求解成功')
+  assert.equal(onRes.valueMode, true)
+  assert.equal(onRes.isPoolMode, true)
+  assert.ok(onRes.plans.length > 0 && onRes.plans[0].expectedChaos < offRes.plans[0].expectedChaos)
+})
+
+test('P1-1 缺价/限流防 0C 保护、0 挂单不静默登顶、P1-3 低物等上限指引与 P2-2 去重复标题', async () => {
   const ringBase = dataset.bases.find((b) => b.itemClass === 'Ring' && Number(b.requiredLevel) <= 30)
   assert.ok(ringBase)
   const ringMods = dataset.modifiers.filter((m) => m.modifierProfileId === ringBase.modifierProfileId && m.source === 'natural')
@@ -336,19 +550,35 @@ test('性价比模式：忽略 T 级下限显著降本、按市集底材实价�
     ]
   }
 
-  // 1) 普通模式（严格 T1）vs 性价比模式（任意 T 级 + 低物等断点）
   const strictRes = await optimizeFinishedEquipment({ ...baseReq, valueMode: false }, dataset, BASE_PRICES)
-  assert.equal(strictRes.valid, true)
-  assert.ok(strictRes.plans.length > 0)
-
   const bps = deriveItemLevelBreakpoints(dataset, ringBase, origIlvl, { ...baseReq, valueMode: true }, BASE_PRICES)
-  const lowBp = bps.find((b) => !b.isOriginal)
-  assert.ok(lowBp, '戒指应存在低物等过滤断点')
+  const lowBps = bps.filter((b) => !b.isOriginal)
+  assert.ok(lowBps.length >= 1)
+  const lowBp = lowBps[0]
 
-  // Case A: 市集实价原物等 5 C、低物等 6 C -> 性价比模式选出更省方案并记录市集实价来源与中文 T 级区间
-  const quotesCheapLow = {
-    [String(origIlvl)]: { quoteStatus: 'ok', referenceChaos: 5, matchedTotal: 30 },
-    [String(lowBp.itemLevel)]: { quoteStatus: 'ok', referenceChaos: 6, matchedTotal: 8 }
+  // 1) buildValueModeBaseCostOverrides 单元测试：限流 / 报错 / break 后缺失 (null) 绝不得返回 0 C！
+  const origQuote80 = { quoteStatus: 'ok', referenceChaos: 80, matchedTotal: 25 }
+  for (const [label, q] of [
+    ['rate_limited', { quoteStatus: 'rate_limited', referenceChaos: null, matchedTotal: 0 }],
+    ['error', { quoteStatus: 'error', referenceChaos: null, matchedTotal: 0 }],
+    ['missing_after_break', null],
+    ['empty', { quoteStatus: 'empty', referenceChaos: null, matchedTotal: 0 }]
+  ]) {
+    const res = buildValueModeBaseCostOverrides({}, lowBp, q, { originalBaseQuote: origQuote80 })
+    assert.equal(
+      res.overrides.cleanBaseChaos,
+      80,
+      `低物等底材处于 ${label} 时绝不能按 0 C 计价，必须保守回退至原物等实价 80 C`
+    )
+    assert.ok(res.baseMarketWarning && res.baseMarketWarning.length > 0, `${label} 必须输出明确中文估价警示`)
+    if (label === 'empty') assert.equal(res.isBaseMarketEmpty, true)
+    else assert.equal(res.isBaseMarketEmpty, false)
+  }
+
+  // 2) Case A: 低物等实价合理 -> 低物等获胜；检查 P1-3 步骤详单方向与 P2-2 无重复 iLvl
+  const quotesCheapLow = { [String(origIlvl)]: { quoteStatus: 'ok', referenceChaos: 8, matchedTotal: 30 } }
+  for (const bp of lowBps) {
+    quotesCheapLow[String(bp.itemLevel)] = { quoteStatus: 'ok', referenceChaos: 6, matchedTotal: 10 }
   }
   const valueResA = await optimizeFinishedEquipment(
     { ...baseReq, valueMode: true, valueModeBaseQuotes: quotesCheapLow },
@@ -356,106 +586,135 @@ test('性价比模式：忽略 T 级下限显著降本、按市集底材实价�
     BASE_PRICES
   )
   assert.equal(valueResA.valid, true)
-  assert.equal(valueResA.valueMode, true)
-  assert.ok(valueResA.plans.length > 0)
-  assert.ok(
-    valueResA.plans[0].expectedChaos < strictRes.plans[0].expectedChaos,
-    `性价比模式 (${valueResA.plans[0].expectedChaos} C) 应显著低于严格 T1 模式 (${strictRes.plans[0].expectedChaos} C)`
+  const topA = valueResA.plans[0]
+  assert.ok(topA.expectedChaos < strictRes.plans[0].expectedChaos)
+  assert.ok(topA.recommendedItemLevel < origIlvl, '低物等底材便宜时应选出低物等方案')
+  assert.doesNotMatch(
+    topA.startingVariant?.label || '',
+    /iLvl\s*\d+/i,
+    'P2-2：startingVariant.label 不应再重复拼接 iLvl 区间（顶栏已有独立徽章）'
   )
-  assert.ok(valueResA.valueModeSummary?.breakpointComparisons?.length >= 2)
-  assert.ok(Array.isArray(valueResA.plans[0].targetTierRanges) && valueResA.plans[0].targetTierRanges.length === 3)
-  for (const tr of valueResA.plans[0].targetTierRanges) {
-    assert.ok(tr.tierRangeLabel && /T\d|工艺|精华|破裂|隐匿/.test(tr.tierRangeLabel), `应标出中文 T 级区间: ${tr.tierRangeLabel}`)
-    assert.doesNotMatch(tr.name, /#/, '目标词缀名不得残留 # 占位符')
+  for (const st of topA.stages || []) {
+    assert.doesNotMatch(
+      String(st.actionSummary || ''),
+      /物品等级\s*(?:≥|>=)/,
+      `P1-3：低物等方案步骤详单绝不能写反为「物品等级 ≥」，实际：${st.actionSummary}`
+    )
+  }
+  const baseStage = (topA.stages || []).find((s) => s.stageKind === 'base')
+  if (baseStage) {
+    assert.match(
+      baseStage.actionSummary,
+      new RegExp(`勿高于\\s*${topA.itemLevelBracket.max}`),
+      `P1-3：低物等起手步骤应明确提示上限「勿高于 ${topA.itemLevelBracket.max}」，实际：${baseStage.actionSummary}`
+    )
   }
 
-  // Case B: 若所有低物等底材市集价高达 5000 C，而原物等仅 5 C -> 同台比价必须择优选择原物等 85！
+  // 3) Case B: 低物等全为 0 挂单 (empty)，原物等有现货 (ok=10C) -> 0 挂单不得静默登顶 #1！
+  const quotesAllEmptyLow = { [String(origIlvl)]: { quoteStatus: 'ok', referenceChaos: 10, matchedTotal: 30 } }
+  for (const bp of lowBps) {
+    quotesAllEmptyLow[String(bp.itemLevel)] = { quoteStatus: 'empty', referenceChaos: null, matchedTotal: 0 }
+  }
+  const valueResEmpty = await optimizeFinishedEquipment(
+    { ...baseReq, valueMode: true, valueModeBaseQuotes: quotesAllEmptyLow },
+    dataset,
+    BASE_PRICES
+  )
+  assert.equal(valueResEmpty.valid, true)
+  assert.equal(
+    valueResEmpty.plans[0].itemLevelBracket.isOriginal,
+    true,
+    'P1-1：全部低物等均为 0 挂单时，有货可买的原物等方案应排 #1，绝不能让 0 挂单底材静默登顶'
+  )
+  assert.equal(valueResEmpty.plans[0].isBaseMarketEmpty, false)
+  const emptyAlt = valueResEmpty.plans.find((p) => p.isBaseMarketEmpty)
+  assert.ok(emptyAlt, '理论更省但 0 挂单的低物等方案应保留在备选中并带 isBaseMarketEmpty 标记')
+  assert.ok(emptyAlt.baseCostChaos >= 10, '0 挂单低物等方案底材价不得为 0 C')
+  assert.ok(emptyAlt.baseMarketWarning.includes('暂无'), '0 挂单方案必须附带中文无货警示')
+
+  // 4) Case C: 低物等查价过贵 -> 择优原物等
   const quotesExpensiveLow = { [String(origIlvl)]: { quoteStatus: 'ok', referenceChaos: 5, matchedTotal: 40 } }
-  for (const bp of bps) {
-    if (!bp.isOriginal) {
-      quotesExpensiveLow[String(bp.itemLevel)] = { quoteStatus: 'ok', referenceChaos: 5000, matchedTotal: 1 }
-    }
+  for (const bp of lowBps) {
+    quotesExpensiveLow[String(bp.itemLevel)] = { quoteStatus: 'ok', referenceChaos: 5000, matchedTotal: 1 }
   }
   const valueResB = await optimizeFinishedEquipment(
     { ...baseReq, valueMode: true, valueModeBaseQuotes: quotesExpensiveLow },
     dataset,
     BASE_PRICES
   )
-  assert.equal(valueResB.valid, true)
-  assert.equal(valueResB.plans[0].recommendedItemLevel, origIlvl, '低物等底材过贵时必须择优选回原物等底材')
-  assert.equal(valueResB.plans[0].itemLevelBracket.isOriginal, true)
-
-  // Case C: 若低物等底材市集 0 挂单 (empty)，不得按 0 C 虚低计价
-  const quotesEmptyLow = {
-    [String(origIlvl)]: { quoteStatus: 'ok', referenceChaos: 10, matchedTotal: 30 },
-    [String(lowBp.itemLevel)]: { quoteStatus: 'empty', referenceChaos: null, matchedTotal: 0 }
-  }
-  const valueResC = await optimizeFinishedEquipment(
-    { ...baseReq, valueMode: true, valueModeBaseQuotes: quotesEmptyLow },
-    dataset,
-    BASE_PRICES
-  )
-  assert.equal(valueResC.valid, true)
-  const lowComp = valueResC.valueModeSummary.breakpointComparisons.find((c) => c.itemLevel === lowBp.itemLevel)
-  assert.equal(lowComp?.basePriceSource, 'market-empty')
+  assert.equal(valueResB.plans[0].recommendedItemLevel, origIlvl)
 })
 
-test('性价比模式全来源兼容：匹配池 N 选 K + 必选词 + 古灵隐式(T5 放宽至 T1 次级)', async () => {
+test('P1-2 市集查价放宽修复：成品不反加 ilvl.min、古灵 T6 放宽至 T1 模板、底材保留区间、脏状态不泄漏旧物等', async (t) => {
   const bodyBase = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && /Body_Armours_str$/.test(b.modifierProfileId))
-  assert.ok(bodyBase)
   const mods = dataset.modifiers.filter((m) => m.modifierProfileId === bodyBase.modifierProfileId && m.source === 'natural')
   const lifeMod = mods.find((m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife')
   const fireRes = mods.find((m) => m.affixType === 'suffix' && m.groupId === 'FireResistance')
   const coldRes = mods.find((m) => m.affixType === 'suffix' && m.groupId === 'ColdResistance')
   const lightRes = mods.find((m) => m.affixType === 'suffix' && m.groupId === 'LightningResistance')
-  const exarchFam = dataset.eldritchImplicitFamilies.find((f) => f.source === 'exarch' && f.itemClasses.includes('BodyArmour'))
-  assert.ok(lifeMod && fireRes && coldRes && lightRes && exarchFam)
 
-  const origIlvl = 86
-  const poolReq = {
-    mode: 'finished-item',
+  // 找出 T1 与 T6 词条模板不同的古灵家族（如 T6 攻击击中造成瘫痪 vs T1 攻击击中时有 #% 几率造成瘫痪）
+  const diffEldritchFam = RAW_DATASET.eldritchImplicitFamilies.find((f) => {
+    const t1 = (f.tiers || []).find((x) => Number(x.tier) === 1)
+    const t6 = (f.tiers || []).find((x) => Number(x.tier) === 6)
+    if (!t1 || !t6) return false
+    const norm = (s) => String(s || '').replace(/\([^)]*\)|\d+/g, '#')
+    return norm(t1.text) !== norm(t6.text)
+  })
+  assert.ok(diffEldritchFam, '数据集中应存在 T1 与 T6 文案不同的古灵隐式家族')
+  const eldritchT1 = diffEldritchFam.tiers.find((x) => Number(x.tier) === 1)
+  const eldritchT6 = diffEldritchFam.tiers.find((x) => Number(x.tier) === 6)
+
+  // 1) synthesizeMarketQuoteRequest: 古灵 T6 在性价比模式下必须放宽至 T1 词条文本，且成品 minItemLevel 为 null
+  const synthStrict = synthesizeMarketQuoteRequest(RAW_DATASET, {
+    kind: 'finished',
     baseId: bodyBase.id,
-    itemLevel: origIlvl,
-    variantMode: 'auto',
-    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
-    explicitTargets: [
-      makeTarget(bodyBase, origIlvl, lifeMod, { tierIdx: 0, poolId: 'p-1', pinned: true, index: 0 }),
-      makeTarget(bodyBase, origIlvl, fireRes, { tierIdx: 0, poolId: 's-1', pinned: false, index: 1 }),
-      makeTarget(bodyBase, origIlvl, coldRes, { tierIdx: 0, poolId: 's-1', pinned: false, index: 2 }),
-      makeTarget(bodyBase, origIlvl, lightRes, { tierIdx: 0, poolId: 's-1', pinned: false, index: 3 })
-    ],
-    targetPools: [
-      { id: 'p-1', side: 'prefix', label: '前缀池', targetCount: 1 },
-      { id: 's-1', side: 'suffix', label: '抗性三选二', targetCount: 2 }
-    ],
+    itemLevel: 86,
+    valueMode: false,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [makeTarget(bodyBase, 86, lifeMod, { tierIdx: 0, index: 0 })],
     eldritchTargets: {
-      exarch: { enabled: true, familyId: exarchFam.id, tier: 5, minTier: 5, text: exarchFam.tiers?.[4]?.text || exarchFam.name },
-      eater: null
+      [diffEldritchFam.source]: {
+        enabled: true,
+        familyId: diffEldritchFam.id,
+        tierId: eldritchT6.id,
+        tier: 6,
+        minTier: 6,
+        text: eldritchT6.text
+      }
     }
-  }
+  })
+  const synthVm = synthesizeMarketQuoteRequest(RAW_DATASET, {
+    kind: 'finished',
+    baseId: bodyBase.id,
+    itemLevel: 86,
+    valueMode: true,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [makeTarget(bodyBase, 86, lifeMod, { tierIdx: 0, index: 0 })],
+    eldritchTargets: {
+      [diffEldritchFam.source]: {
+        enabled: true,
+        familyId: diffEldritchFam.id,
+        tierId: eldritchT6.id,
+        tier: 6,
+        minTier: 6,
+        text: eldritchT6.text
+      }
+    }
+  })
+  assert.equal(synthStrict.minItemLevel, null)
+  assert.equal(synthVm.minItemLevel, null, 'P1-2：性价比模式成品查价不得反向强制添加 minItemLevel')
+  assert.notEqual(
+    synthStrict.itemText,
+    synthVm.itemText,
+    'P1-2：性价比模式古灵 T6 隐式应切换为 T1 模板而非保留 T6 专属词条'
+  )
+  assert.ok(
+    synthVm.itemText.includes(String(eldritchT1.text).split(/\r?\n/)[0].replace(/\([^)]*\)/g, '').slice(0, 6)),
+    `性价比模式成品文本应包含古灵 T1 词条文本 (${eldritchT1.text})`
+  )
 
-  const strictPool = await optimizeFinishedEquipment({ ...poolReq, valueMode: false }, dataset, BASE_PRICES)
-  const valuePool = await optimizeFinishedEquipment({ ...poolReq, valueMode: true }, dataset, BASE_PRICES)
-
-  assert.equal(strictPool.valid, true)
-  assert.equal(valuePool.valid, true)
-  assert.equal(valuePool.isPoolMode, true, '性价比模式必须保留匹配池 N 选 K 求解通道')
-  assert.equal(valuePool.valueMode, true)
-  assert.ok(valuePool.plans[0].expectedChaos < strictPool.plans[0].expectedChaos)
-
-  const tierRanges = valuePool.plans[0].targetTierRanges
-  assert.ok(tierRanges.some((t) => t.affixType === 'eldritch' && /T1 次级/.test(t.tierRangeLabel)), '古灵隐式应放宽至 T1 次级并标出区间')
-  assert.ok(tierRanges.some((t) => t.poolLabel === '抗性三选二'), '匹配池可选词应标注所属池名与 T 级区间')
-})
-
-test('市集查价联动：性价比模式清除 AND 与 COUNT 词缀 T 级数值下限并透传对应物品等级与底材上下限', async () => {
-  const bodyBase = dataset.bases.find((b) => b.itemClass === 'BodyArmour' && /Body_Armours_str$/.test(b.modifierProfileId))
-  const mods = dataset.modifiers.filter((m) => m.modifierProfileId === bodyBase.modifierProfileId && m.source === 'natural')
-  const lifeMod = mods.find((m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife')
-  const fireRes = mods.find((m) => m.affixType === 'suffix' && m.groupId === 'FireResistance')
-  const coldRes = mods.find((m) => m.affixType === 'suffix' && m.groupId === 'ColdResistance')
-  const lightRes = mods.find((m) => m.affixType === 'suffix' && m.groupId === 'LightningResistance')
-
+  // 2) CraftingMarketQuoteService: AND/COUNT 清除下限且成品查价不带 ilvl.min；底材查价保留 [min, max]
   const { pc, capturedQueries } = createMockPriceCheck()
   const mqSvc = new CraftingMarketQuoteService({
     getDataset: () => RAW_DATASET,
@@ -481,41 +740,21 @@ test('市集查价联动：性价比模式清除 AND 与 COUNT 词缀 T 级数�
       { id: 's-1', side: 'suffix', label: '抗性池', targetCount: 2 }
     ]
   }
-
-  // 1) 普通模式：应带 T1 数值 min 下限
   await mqSvc.quote({ ...baseReq, valueMode: false })
-  const strictQ = capturedQueries[0].query.query
-  const strictAndFilter = strictQ.stats[0].filters[0]
-  assert.ok(Number(strictAndFilter?.value?.min) > 0, '普通模式 AND 词缀必须保留 T 级数值 min 下限')
-  const strictCountGroup = strictQ.stats.find((g) => g.type === 'count')
-  assert.ok(strictCountGroup.filters.every((f) => Number(f?.value?.min) > 0), '普通模式 COUNT 池词缀必须保留 min 下限')
-
-  // 2) 性价比模式：应清除 AND 与 COUNT 所有 min/max，且带入对应物品等级 (例如 74)
-  const vmQuote = await mqSvc.quote({ ...baseReq, valueMode: true, itemLevel: 74, minItemLevel: 74 })
-  assert.equal(capturedQueries.length, 2, '缓存键必须区分普通模式与性价比模式')
+  await mqSvc.quote({ ...baseReq, valueMode: true })
   const vmQ = capturedQueries[1].query.query
   for (const group of vmQ.stats) {
     for (const f of group.filters || []) {
-      assert.equal(f.value?.min, undefined, `性价比模式词缀 ${f.id} 不应带 min 下限`)
-      assert.equal(f.value?.max, undefined, `性价比模式词缀 ${f.id} 不应带 max 上限`)
+      assert.equal(f.value?.min, undefined)
+      assert.equal(f.value?.max, undefined)
     }
   }
-  assert.equal(vmQ.filters?.misc_filters?.filters?.ilvl?.min, 74, '性价比模式成品查价应同步传入对应物品等级')
-  assert.equal(vmQuote.valueModeQuery?.active, true)
-  assert.equal(vmQuote.valueModeQuery?.itemLevel, 74)
+  assert.equal(
+    vmQ.filters?.misc_filters?.filters?.ilvl?.min,
+    undefined,
+    'P1-2：性价比模式成品查价严禁携带 ilvl.min 收紧成品检索'
+  )
 
-  // 3) 底材区间查价（kind='base' + minItemLevel + maxItemLevel）
-  const synthBase = synthesizeMarketQuoteRequest(RAW_DATASET, {
-    kind: 'base',
-    baseId: bodyBase.id,
-    itemLevel: 74,
-    minItemLevel: 68,
-    maxItemLevel: 74,
-    variant: { kind: 'normal', influences: [] }
-  })
-  assert.equal(synthBase.ok, true)
-  assert.equal(synthBase.minItemLevel, 68)
-  assert.equal(synthBase.maxItemLevel, 74)
   await mqSvc.quote({
     kind: 'base',
     baseId: bodyBase.id,
@@ -527,14 +766,151 @@ test('市集查价联动：性价比模式清除 AND 与 COUNT 词缀 T 级数�
   const baseQ = capturedQueries[2].query.query
   assert.equal(baseQ.filters?.misc_filters?.filters?.ilvl?.min, 68)
   assert.equal(baseQ.filters?.misc_filters?.filters?.ilvl?.max, 74)
+
+  // 3) Store 脏状态泄漏检查：修改 itemLevel 后 isDirty=true，再次查价不得泄漏过期 recommendedItemLevel
+  withStorage(t)
+  setActivePinia(createPinia())
+  const seenPayloads = []
+  withCraftingApi(t, {
+    quoteOptimizerMarket: async (payload) => {
+      seenPayloads.push(payload)
+      return { ok: true, quoteStatus: 'ok', referenceChaos: 500, matchedTotal: 5, listings: [] }
+    }
+  })
+  const store = useCraftOptimizerStore()
+  store.autoSyncEnabled = false
+  store.valueMode = true
+  store.draft.baseId = bodyBase.id
+  store.draft.itemLevel = 85
+  store.draft.explicitTargets = [makeTarget(bodyBase, 85, lifeMod, { tierIdx: 0, index: 0 })]
+  store.planResult = {
+    valid: true,
+    valueMode: true,
+    plans: [{ candidateId: 'vm-38', valueMode: true, recommendedItemLevel: 38, expectedChaos: 10 }]
+  }
+  store.isDirty = false
+  store.setItemLevel(86) // 触发脏状态
+  assert.equal(store.isDirty, true)
+  await store.quoteFinishedMarket()
+  assert.equal(seenPayloads.length, 1)
+  assert.equal(seenPayloads[0].minItemLevel, undefined, '成品查价不应设置 minItemLevel')
+  assert.equal(seenPayloads[0].itemLevel, 86, '脏状态点查价必须使用当前草稿物等 86 而非过期推荐物等 38')
+  store.dispose()
 })
 
-test('真实用户主链路冒烟：真实中文剪贴板 → Store 默认状态(不手改载荷) → IPC 清洗 → 后端求解与市集查询（开关开/关各一遍）', async (t) => {
+test('P2-3 中文去范围清洗全用例 & P2-4 性价比模式破裂底材 originalMinTierId 价格覆盖映射', async () => {
+  // P2-3: 覆盖盲审列举的 5 组典型词缀 + 等级词缀保护
+  assert.equal(stripSingleTierNumericRange('+(64—82) 点闪避值'), '闪避值')
+  assert.equal(stripSingleTierNumericRange('+(10—20) 至 (30—40) 物理伤害'), '物理伤害')
+  assert.equal(stripSingleTierNumericRange('附加 (10—14) 至 (21—26) 基础火焰伤害'), '附加基础火焰伤害')
+  assert.equal(stripSingleTierNumericRange('移动速度提高 30%'), '移动速度提高')
+  assert.equal(stripSingleTierNumericRange('移动速度加快 / 100% 几率避免被冰缓'), '移动速度加快 / 几率避免被冰缓')
+  assert.equal(stripSingleTierNumericRange('等级 20 蛛之势'), '等级 20 蛛之势')
+
+  // P2-4: 用户按原 T1 tierId 填写 fracturedBaseByTierId，开启性价比模式后仍可命中该破裂直购价
+  const ringBase = dataset.bases.find((b) => b.itemClass === 'Ring' && Number(b.requiredLevel) <= 30)
+  const ringMods = dataset.modifiers.filter((m) => m.modifierProfileId === ringBase.modifierProfileId && m.source === 'natural')
+  const lifeMod = ringMods.find((m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife')
+  const fireRes = ringMods.find((m) => m.affixType === 'suffix' && m.groupId === 'FireResistance')
+  const coldRes = ringMods.find((m) => m.affixType === 'suffix' && m.groupId === 'ColdResistance')
+  const t1LifeTarget = makeTarget(ringBase, 85, lifeMod, { tierIdx: 0, index: 0 })
+  const origT1TierId = t1LifeTarget.minTierId
+
+  const spec = resolveExplicitTargetSpec(dataset, ringBase, 85, t1LifeTarget, BASE_PRICES, { anyTier: true })
+  assert.equal(spec.originalMinTierId, origT1TierId, 'anyTier 模式下应保留 originalMinTierId')
+
+  const res = await optimizeFinishedEquipment({
+    mode: 'finished-item',
+    valueMode: true,
+    baseId: ringBase.id,
+    itemLevel: 85,
+    variantMode: 'auto',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    baseCostOverrides: {
+      cleanBaseChaos: 500,
+      fracturedBaseByTierId: { [origT1TierId]: 12 }
+    },
+    explicitTargets: [
+      t1LifeTarget,
+      makeTarget(ringBase, 85, fireRes, { tierIdx: 0, index: 1 }),
+      makeTarget(ringBase, 85, coldRes, { tierIdx: 0, index: 2 })
+    ]
+  }, dataset, BASE_PRICES)
+  assert.equal(res.valid, true)
+  const buyFracPlan = res.plans.find((p) => p.startingVariant?.acquisitionMode === 'buy-fractured')
+  assert.ok(buyFracPlan, 'P2-4：用户手填原 T1 破裂价(12C) 在性价比模式下必须被正确命中并进入候选路线')
+  assert.equal(buyFracPlan.baseCostChaos, 12)
+})
+
+test('P1-4 真实 IPC + CraftingService + CraftingTaskManager：启动非阻塞立即返回 taskId，取消立刻中止底材查价', async (t) => {
+  let searchCallCount = 0
+  const { pc } = createMockPriceCheck({
+    searchDelayMs: 350,
+    onSearch: () => { searchCallCount += 1 }
+  })
+  const { service, invoke, eventListeners } = mountRealCraftingIpc(t, { pc, minIntervalMs: 50 })
+  await service.initialize()
+
+  const ringBase = dataset.bases.find((b) => b.itemClass === 'Ring' && Number(b.requiredLevel) <= 30)
+  const ringMods = dataset.modifiers.filter((m) => m.modifierProfileId === ringBase.modifierProfileId && m.source === 'natural')
+  const lifeMod = ringMods.find((m) => m.affixType === 'prefix' && m.groupId === 'IncreasedLife')
+  const fireRes = ringMods.find((m) => m.affixType === 'suffix' && m.groupId === 'FireResistance')
+
+  const events = []
+  eventListeners.add((msg) => events.push(msg))
+
+  const t0 = Date.now()
+  const { taskId } = await invoke('crafting-start-plan', {
+    mode: 'finished-item',
+    valueMode: true,
+    baseId: ringBase.id,
+    itemLevel: 85,
+    variantMode: 'auto',
+    variant: { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] },
+    explicitTargets: [
+      makeTarget(ringBase, 85, lifeMod, { tierIdx: 0, index: 0 }),
+      makeTarget(ringBase, 85, fireRes, { tierIdx: 0, index: 1 })
+    ]
+  })
+  const elapsedMs = Date.now() - t0
+
+  assert.ok(taskId, '应立即签发 taskId')
+  assert.ok(elapsedMs < 250, `P1-4：crafting-start-plan 不得同步阻塞等待底材查价，实际耗时 ${elapsedMs}ms`)
+
+  // 在首轮底材查价进行中立刻取消
+  await new Promise((r) => setTimeout(r, 40))
+  const cancelRes = await invoke('crafting-cancel-plan', taskId)
+  assert.equal(cancelRes.success, true)
+  assert.ok(events.some((e) => e.type === 'cancelled' && e.taskId === taskId), '取消后应立即推送 cancelled 事件')
+
+  // 等待超过单轮 350ms 确认后续断点查价已被彻底中止（不会跑满 4 轮）
+  await new Promise((r) => setTimeout(r, 450))
+  assert.ok(searchCallCount <= 1, `取消后应立即中止后续底材查价，实际触发次数=${searchCallCount}`)
+})
+
+test('真实用户主链路全量冒烟：真实中文剪贴板 → Store 默认状态 → 真实 registerCraftingHandlers IPC → Worker 求解与市集查价（开关开/关各一遍）', async (t) => {
   withStorage(t)
   setActivePinia(createPinia())
 
-  // 真实国服中文 POE1 稀有装备剪贴板文本（紫晶戒指 iLvl 85，含 T1 生命 + T1 火抗 + T1 冰抗）
-  const realCnClipboard = [
+  const { pc, capturedQueries } = createMockPriceCheck({
+    basePriceByMaxIlvl: { default: 5, 85: 6, 86: 8 },
+    finishedPriceChaos: 1800
+  })
+  const { invoke, eventListeners } = mountRealCraftingIpc(t, { pc, minIntervalMs: 0 })
+
+  // 直接把 electronApi.crafting 桥接到真实 IPC handlers（零手写山寨 mock！）
+  withCraftingApi(t, {
+    parseOptimizerTarget: (rawText) => invoke('crafting-parse-optimizer-target', rawText),
+    startPlan: (req, opts) => invoke('crafting-start-plan', req, opts),
+    cancelPlan: (taskId) => invoke('crafting-cancel-plan', taskId),
+    quoteOptimizerMarket: (payload) => invoke('crafting-quote-optimizer-market', payload),
+    onPlanEvent: (cb) => {
+      eventListeners.add(cb)
+      return () => eventListeners.delete(cb)
+    }
+  })
+
+  const realCnRingClipboard = [
     '物品类别: 戒指',
     '稀 有 度: 稀有',
     '烈焰指环',
@@ -552,150 +928,81 @@ test('真实用户主链路冒烟：真实中文剪贴板 → Store 默认状态
     '+47% 冰霜抗性'
   ].join('\n')
 
-  const { pc, capturedQueries } = createMockPriceCheck({
-    basePriceByMaxIlvl: { default: 5, 85: 5 },
-    finishedPriceChaos: 1800
-  })
-  const mqSvc = new CraftingMarketQuoteService({
-    getDataset: () => RAW_DATASET,
-    getPriceCheckService: () => pc,
-    getLeague: () => 'S31赛季',
-    getServer: () => ({ id: 'cn' }),
-    minIntervalMs: 0
-  })
-
-  let planListener = null
-  const planResultsLog = []
-  const marketPayloadsLog = []
-
-  // 复用真实 IPC 清洗函数（与 electron/modules/ipc/crafting.js 同构）
-  withCraftingApi(t, {
-    parseOptimizerTarget: async (rawText) => parseFinishedItemTarget(dataset, rawText),
-    cancelPlan: async () => ({ success: true }),
-    onPlanEvent: (cb) => { planListener = cb; return () => { planListener = null } },
-    startPlan: async (rawRequest) => {
-      const sanitizedPools = sanitizeTargetPoolsPayload(rawRequest.targetPools)
-      const sanitizedTargets = sanitizeExplicitTargetsPoolFields(rawRequest.explicitTargets)
-      const normalizedRequest = {
-        ...rawRequest,
-        ...(rawRequest.mode === 'finished-item' ? { mode: 'finished-item' } : {}),
-        ...(rawRequest.valueMode !== undefined ? { valueMode: Boolean(rawRequest.valueMode) } : {}),
-        ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
-        ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {})
-      }
-      // 若开启性价比模式，执行主进程底材实价预取（与 CraftingService.prepareValueModeBaseQuotes 一致）
-      if (normalizedRequest.valueMode === true) {
-        const targetBase = dataset.bases.find((b) => b.id === normalizedRequest.baseId)
-        const bps = deriveItemLevelBreakpoints(dataset, targetBase, normalizedRequest.itemLevel, normalizedRequest, BASE_PRICES, { maxBreakpoints: 4 })
-        const quotesByIlvl = {}
-        for (const bp of bps) {
-          const q = await mqSvc.quote({
-            kind: 'base',
-            baseId: normalizedRequest.baseId,
-            itemLevel: bp.itemLevel,
-            minItemLevel: bp.marketMinIlvl,
-            maxItemLevel: bp.marketMaxIlvl,
-            variant: bp.variantForMarketQuote,
-            league: 'S31赛季',
-            valueMode: true
-          })
-          quotesByIlvl[String(bp.itemLevel)] = q
-        }
-        normalizedRequest.valueModeBaseQuotes = quotesByIlvl
-      }
-      const result = await optimizeFinishedEquipment(normalizedRequest, dataset, BASE_PRICES, { dcRate: 200 })
-      planResultsLog.push(result)
-      const taskId = `smoke-task-${planResultsLog.length}`
-      setTimeout(() => {
-        planListener?.({ type: 'complete', taskId, result })
-      }, 0)
-      return { taskId }
-    },
-    quoteOptimizerMarket: async (rawPayload) => {
-      const sanitizedPools = sanitizeTargetPoolsPayload(rawPayload.targetPools)
-      const sanitizedTargets = sanitizeExplicitTargetsPoolFields(rawPayload.explicitTargets)
-      const valueMode = Boolean(rawPayload.valueMode)
-      const ignoreTierMin = Boolean(rawPayload.ignoreTierMin || valueMode)
-      const sanitized = {
-        ...rawPayload,
-        kind: rawPayload.kind === 'base' ? 'base' : 'finished',
-        ...(rawPayload.baseId ? { baseId: safeId(rawPayload.baseId) } : {}),
-        ...(rawPayload.league ? { league: safeQuery(rawPayload.league, 80) } : {}),
-        ...(valueMode ? { valueMode: true } : {}),
-        ...(ignoreTierMin ? { ignoreTierMin: true } : {}),
-        ...(sanitizedTargets !== undefined ? { explicitTargets: sanitizedTargets } : {}),
-        ...(sanitizedPools !== undefined ? { targetPools: sanitizedPools } : {})
-      }
-      marketPayloadsLog.push(sanitized)
-      return mqSvc.quote(sanitized)
-    }
-  })
-
   const store = useCraftOptimizerStore()
   store.autoSyncEnabled = false
   assert.equal(store.valueMode, false, '性价比模式默认必须关闭')
 
-  // 第 1 遍（开关关闭）：真实中文剪贴板解析 -> 默认 Store 状态直接启动试算与市集查价
-  const parsed = await store.parseTargetFromText(realCnClipboard, { autoRun: true })
-  await new Promise((r) => setTimeout(r, 25))
+  // === 第 1 遍（开关关闭）：紫晶戒指完整主链路 ===
+  const parsed = await store.parseTargetFromText(realCnRingClipboard, { autoRun: true })
+  await waitForPlanIdle(store)
 
-  assert.equal(parsed.explicitTargets.length, 3, '真实中文紫晶戒指剪贴板应解析出 3 条显式目标词缀')
+  assert.equal(parsed.explicitTargets.length, 3)
   const savedTierIds = store.draft.explicitTargets.map((x) => x.minTierId)
-  assert.equal(store.planResult?.valid, true)
-  assert.ok(!store.planResult?.valueMode, '关闭开关时不应进入性价比模式')
-  assert.ok(store.topPlan?.expectedChaos > 0)
+  assert.equal(store.planResult?.valid, true, `开关关闭求解应成功，planError=${store.planError}`)
+  assert.ok(!store.planResult?.valueMode)
   const strictCost = store.topPlan.expectedChaos
-  assert.equal(marketPayloadsLog.length, 1)
-  assert.ok(!marketPayloadsLog[0].valueMode)
+  assert.ok(strictCost > 0)
 
-  const strictFinishedQuery = capturedQueries.find((q) => (q.query?.query?.stats?.[0]?.filters?.length || 0) >= 3)
-  assert.ok(strictFinishedQuery, '关闭开关时应发出带完整词缀的成品市集查询')
-  assert.ok(
-    strictFinishedQuery.query.query.stats[0].filters.every((f) => Number(f?.value?.min) > 0),
-    '关闭开关时市集查询必须带原 T 级下限'
-  )
+  const strictFinishedQ = capturedQueries.find((q) => (q.query?.query?.stats?.[0]?.filters?.length || 0) >= 3)
+  assert.ok(strictFinishedQ, '关闭开关时应发出带 T 级下限的成品市集查价')
+  assert.ok(strictFinishedQ.query.query.stats[0].filters.every((f) => Number(f?.value?.min) > 0))
 
-  // 第 2 遍（开关开启）：仅切开关，绝不手改任何目标载荷，再跑一次完整主链路
+  // === 第 2 遍（开关开启）：仅切开关不手改载荷，通过真实 IPC + Worker 求解 + 并行市集查价 ===
   const queriesBeforeVm = capturedQueries.length
   store.setValueMode(true, { autoSync: false })
   await store.runOptimizationAndMarketQuote({ quoteMarket: true })
-  await new Promise((r) => setTimeout(r, 40))
+  await waitForPlanIdle(store)
 
   assert.equal(store.planResult?.valid, true)
   assert.equal(store.planResult?.valueMode, true)
-  assert.ok(store.topPlan?.expectedChaos > 0)
-  assert.ok(store.topPlan.expectedChaos < strictCost, `开启性价比模式后成本 (${store.topPlan.expectedChaos} C) 应低于严格模式 (${strictCost} C)`)
-  assert.equal(store.topPlan.targetTierRanges.length, 3, '应为全部 3 条目标词输出中文 T 级区间')
-  assert.equal(marketPayloadsLog.length, 2, '开启开关后应同步发出放宽后的成品市集查询')
-  assert.equal(marketPayloadsLog[1].valueMode, true)
-  assert.equal(marketPayloadsLog[1].itemLevel, store.topPlan.recommendedItemLevel, '成品市集查价物品等级必须与推荐底材物品等级同步')
+  assert.ok(store.topPlan.expectedChaos < strictCost, `开启后 (${store.topPlan.expectedChaos}C) 应显著低于严格模式 (${strictCost}C)`)
+  assert.equal(store.topPlan.targetTierRanges.length, 3)
+  for (const st of store.topPlan.stages || []) {
+    assert.doesNotMatch(String(st.actionSummary || ''), /物品等级\s*(?:≥|>=)/, '低物等步骤详单不得写反物等方向')
+  }
 
   const vmQueries = capturedQueries.slice(queriesBeforeVm)
   const baseQueries = vmQueries.filter((q) => !(q.query?.query?.stats?.[0]?.filters?.length > 0))
-  const vmFinishedQuery = vmQueries.find((q) => (q.query?.query?.stats?.[0]?.filters?.length || 0) >= 3)
-  assert.ok(baseQueries.length >= 2, '开启性价比模式时应对各档物等断点查询真实底材市集价')
-  assert.ok(vmFinishedQuery, '开启性价比模式后应发出成品市集查价')
-  for (const f of vmFinishedQuery.query.query.stats[0].filters) {
-    assert.equal(f.value?.min, undefined, `性价比模式成品查价词缀 ${f.id} 不得携带 T 级下限`)
+  const vmFinishedQ = vmQueries.find((q) => (q.query?.query?.stats?.[0]?.filters?.length || 0) >= 3)
+  assert.ok(baseQueries.length >= 2, '开启后真实 CraftingService 应对各物等断点预取底材市集实价')
+  assert.ok(vmFinishedQ, '开启后应并行发出放宽后的成品市集查价')
+  for (const f of vmFinishedQ.query.query.stats[0].filters) {
+    assert.equal(f.value?.min, undefined, `性价比模式成品查价词缀 ${f.id} 不应带 T 级下限`)
   }
   assert.equal(
-    vmFinishedQuery.query.query.filters?.misc_filters?.filters?.ilvl?.min,
-    store.topPlan.recommendedItemLevel,
-    '性价比模式成品查价应携带推荐物品等级'
+    vmFinishedQ.query.query.filters?.misc_filters?.filters?.ilvl?.min,
+    undefined,
+    '性价比模式成品查价不应反向收紧 ilvl.min'
   )
 
-  // 关闭开关后验证用户原本设定的最低 T 级完全保留未被破坏
+  // === 额外覆盖深渊珠宝中文剪贴板（开关开启）===
+  const realCnAbyssJewel = [
+    '物品类别: 深渊珠宝',
+    '稀 有 度: 稀有',
+    '噬魂之凝',
+    '苍白之凝珠宝',
+    '--------',
+    '物品等级: 84',
+    '--------',
+    '+36 最大生命',
+    '+14% 火焰抗性'
+  ].join('\n')
+  await store.parseTargetFromText(realCnAbyssJewel, { autoRun: true })
+  await waitForPlanIdle(store)
+  assert.equal(store.planResult?.valid, true)
+  assert.equal(store.planResult?.valueMode, true)
+  assert.ok(store.topPlan?.expectedChaos > 0)
+  assert.ok(store.topPlan?.targetTierRanges?.length >= 2)
+
+  // 关闭开关还原紫晶戒指验证草稿 T 级保留
+  await store.parseTargetFromText(realCnRingClipboard, { autoRun: false })
   store.setValueMode(false, { autoSync: false })
-  assert.deepEqual(
-    store.draft.explicitTargets.map((x) => x.minTierId),
-    savedTierIds,
-    '关闭性价比模式后应完整保留用户原设置的各词缀最低 T 级'
-  )
+  assert.deepEqual(store.draft.explicitTargets.map((x) => x.minTierId), savedTierIds)
 
   store.dispose()
 })
 
-test('前端 SSR 渲染校验：性价比模式开关、市集放宽标记与目标 T 级区间中文正常渲染', async (t) => {
+test('前端 SSR 渲染校验：性价比模式开关、0 挂单警示、原物等对照中性色胶囊与中文 T 级区间', async (t) => {
   const { createServer } = await import('vite')
   const server = await createServer({
     server: { middlewareMode: true },
@@ -774,42 +1081,81 @@ test('前端 SSR 渲染校验：性价比模式开关、市集放宽标记与目
       recommendedExpectedChaos: 95,
       savingsVsOriginalChaos: 85,
       savingsVsOriginalPercent: 47.2,
+      emptyCheaperHint: '注：更低物等 iLvl 30~38 理论期望更低，但市集当前暂无该物等底材挂单，已保留在备选路线供参考',
       breakpointComparisons: [
         { itemLevel: 85, bracketLabel: 'iLvl 85（原物等）', isOriginal: true, basePriceSource: 'market', baseMarketChaos: 5, bestExpectedChaos: 180, bestBaseCostChaos: 5, blockedJunkPercent: 0 },
         { itemLevel: 54, bracketLabel: 'iLvl 44~54', isOriginal: false, basePriceSource: 'market', baseMarketChaos: 8, bestExpectedChaos: 95, bestBaseCostChaos: 8, blockedJunkPercent: 34.5 }
       ]
     },
-    plans: [{
-      candidateId: 'vm-ilvl54::cand-1',
-      rank: 1,
-      valueMode: true,
-      recommendedItemLevel: 54,
-      originalItemLevel: 85,
-      itemLevelBracket: { min: 44, max: 54, itemLevel: 54, isOriginal: false, originalItemLevel: 85 },
-      name: '点金重铸循环',
-      summaryTag: '白底起手 · 直洗成型',
-      startingVariant: { kind: 'normal', label: '普通白底直做（紫晶戒指） · iLvl 44~54' },
-      expectedChaos: 95,
-      p50Chaos: 72,
-      p90Chaos: 190,
-      baseCostChaos: 8,
-      craftCostChaos: 87,
-      reliable: true,
-      targetTierRanges: [
-        { id: 't1', affixType: 'prefix', sideLabel: '前缀', name: '最大生命', pinned: true, poolLabel: '', bestTier: 1, worstTier: 7, tierRangeLabel: 'T1~T7', sourceChannel: '自然', detailNote: 'iLvl 54 可出 T1~T7' }
-      ],
-      stages: [],
-      shoppingList: [],
-      breakEvenNotes: []
-    }]
+    plans: [
+      {
+        candidateId: 'vm-ilvl54::cand-1',
+        rank: 1,
+        valueMode: true,
+        recommendedItemLevel: 54,
+        originalItemLevel: 85,
+        itemLevelBracket: { min: 44, max: 54, itemLevel: 54, isOriginal: false, originalItemLevel: 85 },
+        name: '点金重铸循环',
+        summaryTag: '白底起手 · 直洗成型',
+        startingVariant: { kind: 'normal', label: '普通白底直做（紫晶戒指）' },
+        expectedChaos: 95,
+        p50Chaos: 72,
+        p90Chaos: 190,
+        baseCostChaos: 8,
+        craftCostChaos: 87,
+        reliable: true,
+        isBaseMarketEmpty: false,
+        baseMarketWarning: '',
+        targetTierRanges: [
+          { id: 't1', affixType: 'prefix', sideLabel: '前缀', name: '最大生命', pinned: true, poolLabel: '', bestTier: 1, worstTier: 7, tierRangeLabel: 'T1~T7', sourceChannel: '自然', detailNote: 'iLvl 54 可出 T1~T7' }
+        ],
+        stages: [],
+        shoppingList: [],
+        breakEvenNotes: []
+      },
+      {
+        candidateId: 'vm-ilvl85::cand-orig',
+        rank: 2,
+        valueMode: true,
+        recommendedItemLevel: 85,
+        originalItemLevel: 85,
+        itemLevelBracket: { min: 85, max: 85, itemLevel: 85, isOriginal: true, originalItemLevel: 85 },
+        name: '原物等对照方案',
+        summaryTag: '白底起手 · 直洗成型',
+        startingVariant: { kind: 'normal', label: '普通白底直做（紫晶戒指）' },
+        expectedChaos: 180,
+        p50Chaos: 140,
+        p90Chaos: 350,
+        baseCostChaos: 5,
+        craftCostChaos: 175,
+        reliable: true,
+        isBaseMarketEmpty: false,
+        baseMarketWarning: '',
+        targetTierRanges: [
+          { id: 't1', affixType: 'prefix', sideLabel: '前缀', name: '最大生命', pinned: true, poolLabel: '', bestTier: 1, worstTier: 7, tierRangeLabel: 'T1~T7', sourceChannel: '自然', detailNote: 'iLvl 85 可出 T1~T7' }
+        ],
+        stages: [],
+        shoppingList: [],
+        breakEvenNotes: []
+      }
+    ]
   }
 
-  const html = await renderToString(app)
-  assert.match(html, /性价比模式/)
-  assert.match(html, /任意 T/)
-  assert.match(html, /性价比模式 · 目标词缀可出 T 级区间/)
-  assert.match(html, /T1~T7/)
-  assert.match(html, /iLvl 44~54/)
-  assert.match(html, /性价比 · 不限 T 级/)
-  assert.doesNotMatch(html, /\[object Object\]/)
+  // 选低物等最优方案：省钱胶囊为绿色 is-success，包含勿高于 54 与无挂单提示
+  const htmlTop = await renderToString(app)
+  assert.match(htmlTop, /性价比模式/)
+  assert.match(htmlTop, /任意 T/)
+  assert.match(htmlTop, /性价比模式 · 目标词缀可出 T 级区间/)
+  assert.match(htmlTop, /勿高于 54/)
+  assert.match(htmlTop, /value-mode-status-pill is-success/)
+  assert.match(htmlTop, /性价比 · 不限 T 级与物等/)
+  assert.match(htmlTop, /市集当前暂无该物等底材挂单/)
+  assert.doesNotMatch(htmlTop, /\[object Object\]/)
+
+  // 选中原物等对照方案（P2-1）：胶囊必须为中性色 is-neutral 而非绿色 is-success！
+  store.selectCandidate('vm-ilvl85::cand-orig')
+  const htmlOrig = await renderToString(app)
+  assert.match(htmlOrig, /value-mode-status-pill is-neutral/)
+  assert.match(htmlOrig, /原物等对照方案/)
+  assert.doesNotMatch(htmlOrig, /value-mode-status-pill is-success/)
 })

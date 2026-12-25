@@ -831,7 +831,6 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   let marketGeneration = 0
   let autoSyncTimer = null
   let manualTargetCounter = 0
-  let pendingValueModeMarketSync = null
 
   const dcRate = computed(() => {
     const overrideDivine = Number(priceSnapshot.value?.overrides?.['currency:divine'])
@@ -1213,30 +1212,18 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
         }
         syncSelectedCandidate(message.result.plans)
       }
-      if (pendingValueModeMarketSync) {
-        const syncReq = pendingValueModeMarketSync
-        pendingValueModeMarketSync = null
-        if (message.result?.valid !== false) {
-          const recIlvl = Number(topPlan.value?.recommendedItemLevel) > 0
-            ? Math.trunc(Number(topPlan.value.recommendedItemLevel))
-            : draft.value.itemLevel
-          void quoteFinishedMarket({ exactBase: syncReq.exactBase, itemLevel: recIlvl })
-        }
-      }
       return
     }
     if (message.type === 'cancelled') {
       planRunning.value = false
       activeTaskId.value = ''
       planProgress.value = null
-      pendingValueModeMarketSync = null
       return
     }
     if (message.type === 'error') {
       planRunning.value = false
       activeTaskId.value = ''
       planProgress.value = null
-      pendingValueModeMarketSync = null
       planError.value = message.error || '路径求解失败'
     }
   }
@@ -1260,7 +1247,6 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
 
   async function cancelActivePlan() {
     clearAutoSyncTimer()
-    pendingValueModeMarketSync = null
     planGeneration += 1
     const taskId = activeTaskId.value
     activeTaskId.value = ''
@@ -2024,9 +2010,10 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     const ignoreCraftedTargets = Boolean(practical?.ignoreCrafted)
     const ignoreEldritchTargets = Boolean(practical?.ignoreEldritch)
     const isValueMode = Boolean(valueMode.value)
+    const canUseTopPlanIlvl = !isDirty.value && isValueMode && Boolean(topPlan.value?.valueMode) && Number(topPlan.value?.recommendedItemLevel) > 0
     const resolvedItemLevel = (itemLevelOverride !== null && itemLevelOverride !== undefined && Number(itemLevelOverride) > 0)
       ? Math.trunc(Number(itemLevelOverride))
-      : (isValueMode && Number(topPlan.value?.recommendedItemLevel) > 0
+      : (canUseTopPlanIlvl
           ? Math.trunc(Number(topPlan.value.recommendedItemLevel))
           : draft.value.itemLevel)
     return {
@@ -2034,7 +2021,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       baseId: draft.value.baseId,
       itemLevel: resolvedItemLevel,
       exactBase: Boolean(exactBase),
-      ...(isValueMode ? { valueMode: true, ignoreTierMin: true, minItemLevel: resolvedItemLevel } : {}),
+      ...(isValueMode ? { valueMode: true, ignoreTierMin: true } : {}),
       ...(ignoreCraftedTargets ? { ignoreCraftedTargets: true } : {}),
       ...(ignoreEldritchTargets ? { ignoreEldritchTargets: true } : {}),
       variant: {
@@ -2053,14 +2040,13 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     }
   }
 
-  async function startPlanCalculation(options = {}, { syncMarketOnComplete = null } = {}) {
+  async function startPlanCalculation(options = {}) {
     ensurePlanEventSubscription()
     if (!canStartOptimization.value) {
       planError.value = targetValidationWarning.value || '请先选择底材并至少勾选一条目标词缀'
       return null
     }
     await cancelActivePlan()
-    pendingValueModeMarketSync = syncMarketOnComplete || null
     const myGeneration = ++planGeneration
     planRunning.value = true
     planPhase.value = 'quick'
@@ -2233,23 +2219,6 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     if (!canStartOptimization.value) {
       planError.value = targetValidationWarning.value || '请先选择底材并至少勾选一条目标词缀'
       return { plan: null, market: null }
-    }
-    if (valueMode.value && quoteMarket) {
-      const plan = await startPlanCalculation(planOptions, {
-        syncMarketOnComplete: { exactBase }
-      }).catch(() => null)
-      if (!planRunning.value && pendingValueModeMarketSync) {
-        const syncReq = pendingValueModeMarketSync
-        pendingValueModeMarketSync = null
-        if (planResult.value?.valid !== false) {
-          const recIlvl = Number(topPlan.value?.recommendedItemLevel) > 0
-            ? Math.trunc(Number(topPlan.value.recommendedItemLevel))
-            : draft.value.itemLevel
-          const market = await quoteFinishedMarket({ exactBase: syncReq.exactBase, itemLevel: recIlvl }).catch(() => null)
-          return { plan, market }
-        }
-      }
-      return { plan, market: marketQuote.value }
     }
     const tasks = [
       startPlanCalculation(planOptions).catch(() => null),

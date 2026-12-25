@@ -67,10 +67,11 @@ function isClassicTargetReachableAtIlvl(spec, { dataset, base, itemLevel, reques
     lockedFracTier && entrySatisfiesTargetSpec(lockedFracTier.modifier, lockedFracTier.tier, spec)
   )
   const reqLvl = Number(spec.requiredTier?.requiredLevel || 1)
-  if (isLockedFracturedMatch || reqLvl <= itemLevel || spec.hasNaturalRoll || spec.hasVeiledUnveil) {
+  const isEssenceSource = spec.source === 'essence' || spec.modifier?.source === 'essence'
+  if (isLockedFracturedMatch || (!isEssenceSource && reqLvl <= itemLevel) || spec.hasNaturalRoll || spec.hasVeiledUnveil) {
     return true
   }
-  if (spec.matchingEssences?.length > 0) return true
+  if ((spec.matchingEssences || []).some((e) => e.canReforgeRare)) return true
   if (spec.qualifyingBenchOption && baseSupportsBench(base)) return true
   return false
 }
@@ -314,6 +315,7 @@ export function deriveItemLevelBreakpoints(
     if (mod.source === 'essence') {
       if (!modifierMatchesBase(mod, base, normalVar)) continue
       for (const tier of mod.tiers ?? []) {
+        if (!tier?.sourceItem?.canReforgeRare) continue
         const minLvl = Math.trunc(Number(tier?.sourceItem?.minimumItemLevel || 1))
         if (minLvl > baseFloor && minLvl <= origIlvl) thresholdSet.add(minLvl)
       }
@@ -394,10 +396,14 @@ export function deriveItemLevelBreakpoints(
   if (!origCandidate) return feasibleCandidates.slice(0, maxBreakpoints)
   if (!lowerCandidates.length) return [origCandidate]
 
-  // Only keep lower breakpoints that genuinely improve hit probability OR filter out junk weight
-  const improvingLower = lowerCandidates.filter(
-    (c) => c.hitRateGainRatio > 1.005 || c.junkWeight < origCandidate.junkWeight - 1e-6
-  )
+  // Only keep lower breakpoints that genuinely improve hit probability (never admit hitRateGainRatio < 1 negative-gain breakpoints)
+  const hasNaturalScoredTargets = origEval.scoredCount > 0
+  const improvingLower = lowerCandidates.filter((c) => {
+    if (hasNaturalScoredTargets) {
+      return c.hitRateGainRatio >= 1.005
+    }
+    return c.hitRateGainRatio >= 1.005 || (c.hitRateGainRatio >= 1.0 && c.junkWeight < origCandidate.junkWeight - 1e-6)
+  })
   if (!improvingLower.length) {
     return [origCandidate]
   }
@@ -460,8 +466,9 @@ export function deriveItemLevelBreakpoints(
 /**
  * 为某个具体物等断点组装底材价格覆盖：
  * - 若市集查价返回有效一口价（ok 且 referenceChaos > 0），以市集实价计入（priceSource = 'market'）；
- * - 若低物等市集返回 0 在售（empty），绝不按 0 C 虚低计费，回退至原物等实价/用户覆盖价并标注 market-empty；
- * - 若离线/未登录/限流/测试未注入市集价，保留用户原 baseCostOverrides。
+ * - 若低物等市集返回 0 在售（empty），绝不按 0 C 虚低计费，回退至原物等实价/用户覆盖价并标注 market-empty 与缺货警示；
+ * - 若低物等市集触发限流/报错/中断缺失（非 ok），只要原物等已有实价或用户有覆盖价，一律回退至不低于原物等实价，彻底封堵 0 C 白嫖；
+ * - 若离线/未登录且原物等也无市集价，保留用户原 baseCostOverrides。
  */
 export function buildValueModeBaseCostOverrides(
   baseOverrides = {},
@@ -483,6 +490,13 @@ export function buildValueModeBaseCostOverrides(
     ? breakpoint.variantForMarketQuote.influences
     : []
   const singleInf = quoteInfs.length === 1 ? quoteInfs[0] : null
+  const userInf = singleInf ? Number(baseOverrides?.influencedBaseByInfluence?.[singleInf]) : NaN
+  const userBaseChaos = Number.isFinite(userInf) && userInf > 0
+    ? userInf
+    : (hasUserClean ? userClean : 0)
+  const origChaos = (originalBaseQuote?.quoteStatus === 'ok' && Number(originalBaseQuote?.referenceChaos) > 0)
+    ? Number(originalBaseQuote.referenceChaos)
+    : 0
 
   if (baseQuote && baseQuote.quoteStatus === 'ok' && Number(baseQuote.referenceChaos) > 0) {
     const marketChaos = Number(baseQuote.referenceChaos)
@@ -493,14 +507,17 @@ export function buildValueModeBaseCostOverrides(
       next.cleanBaseChaos = marketChaos
       next.cleanBasePriceSource = 'market'
     }
-    return { overrides: next, basePriceSource: 'market', marketChaos }
+    return {
+      overrides: next,
+      basePriceSource: 'market',
+      marketChaos,
+      baseMarketWarning: '',
+      isBaseMarketEmpty: false
+    }
   }
 
-  if (baseQuote && baseQuote.quoteStatus === 'empty' && !breakpoint?.isOriginal) {
-    const origChaos = Number(originalBaseQuote?.referenceChaos)
-    const fallbackChaos = Number.isFinite(origChaos) && origChaos > 0
-      ? Math.max(origChaos, hasUserClean ? userClean : 0)
-      : (hasUserClean ? userClean : 0)
+  if (!breakpoint?.isOriginal && baseQuote?.quoteStatus === 'empty') {
+    const fallbackChaos = Math.max(origChaos, userBaseChaos)
     if (fallbackChaos > 0) {
       if (singleInf) {
         next.influencedBaseByInfluence[singleInf] = fallbackChaos
@@ -510,14 +527,59 @@ export function buildValueModeBaseCostOverrides(
         next.cleanBasePriceSource = 'market-empty'
       }
     }
-    return { overrides: next, basePriceSource: 'market-empty', marketChaos: null }
+    return {
+      overrides: next,
+      basePriceSource: 'market-empty',
+      marketChaos: null,
+      baseMarketWarning: '市集暂无此低物等底材在售（已按原物等底材价保守估价）',
+      isBaseMarketEmpty: true
+    }
   }
 
-  if (hasUserClean) {
-    next.cleanBasePriceSource = next.cleanBasePriceSource || 'override'
-    return { overrides: next, basePriceSource: 'override', marketChaos: null }
+  if (!breakpoint?.isOriginal) {
+    const fallbackChaos = Math.max(origChaos, userBaseChaos)
+    const status = String(baseQuote?.quoteStatus || '')
+    if (fallbackChaos > 0) {
+      const srcTag = status === 'rate_limited'
+        ? 'market-rate-limited'
+        : (origChaos > 0 ? 'market-unavailable' : (next.cleanBasePriceSource || 'override'))
+      if (singleInf) {
+        next.influencedBaseByInfluence[singleInf] = fallbackChaos
+        next.influencedBasePriceSourceByInfluence[singleInf] = srcTag
+      } else {
+        next.cleanBaseChaos = fallbackChaos
+        next.cleanBasePriceSource = srcTag
+      }
+      const warning = status === 'rate_limited'
+        ? '低物等底材市集查价触发限流，已按原物等底材价保守估价'
+        : (origChaos > 0 ? '低物等底材市集实价暂缺，已按原物等底材价保守估价' : '')
+      return {
+        overrides: next,
+        basePriceSource: srcTag,
+        marketChaos: null,
+        baseMarketWarning: warning,
+        isBaseMarketEmpty: false
+      }
+    }
+    if (status === 'rate_limited' || status === 'error' || status === 'auth_required') {
+      const warning = status === 'rate_limited'
+        ? '低物等底材市集查价触发限流，暂未能获取实价'
+        : (status === 'auth_required' ? '未登录官方市集，暂未能获取底材实价' : '低物等底材市集查价失败，暂未能获取实价')
+      return {
+        overrides: next,
+        basePriceSource: status === 'rate_limited' ? 'market-rate-limited' : 'market-unavailable',
+        marketChaos: null,
+        baseMarketWarning: warning,
+        isBaseMarketEmpty: false
+      }
+    }
   }
-  return { overrides: next, basePriceSource: 'fallback', marketChaos: null }
+
+  if (userBaseChaos > 0) {
+    next.cleanBasePriceSource = next.cleanBasePriceSource || 'override'
+    return { overrides: next, basePriceSource: 'override', marketChaos: null, baseMarketWarning: '', isBaseMarketEmpty: false }
+  }
+  return { overrides: next, basePriceSource: 'fallback', marketChaos: null, baseMarketWarning: '', isBaseMarketEmpty: false }
 }
 
 function summarizeValuesSpan(tiers = []) {
@@ -785,7 +847,7 @@ export function computeTargetTierRanges(
     }
 
     if (spec.matchingEssences?.length > 0) {
-      const cheapestEss = spec.matchingEssences[0]
+      const cheapestEss = spec.matchingEssences.find((e) => e.canReforgeRare) || spec.matchingEssences[0]
       ranges.push({
         id: spec.id || dedupKey,
         affixType: spec.affixType,
@@ -848,6 +910,45 @@ export function computeTargetTierRanges(
   return ranges
 }
 
+function rewriteLowIlvlStageGuidance(stages = [], bracket, itemLevel) {
+  if (!Array.isArray(stages) || !stages.length || !bracket || bracket.isOriginal) return stages
+  const min = Math.trunc(Number(bracket.min ?? itemLevel) || itemLevel)
+  const max = Math.trunc(Number(bracket.max ?? itemLevel) || itemLevel)
+  const rangeStr = min > 0 && max > min ? `${min}~${max}` : `${max}`
+  const exactGuide = `物品等级 ${rangeStr}（勿高于 ${max}，以过滤高 T 杂词）`
+  const ilvlAtLeastRe = new RegExp(`物品等级\\s*(?:≥|>=)\\s*${itemLevel}(?!\\d)`, 'g')
+  const anyIlvlAtLeastRe = /物品等级\s*(?:≥|>=)\s*\d+/g
+  const replaceText = (text) => {
+    if (typeof text !== 'string' || !text) return text
+    if (ilvlAtLeastRe.test(text)) {
+      return text.replace(ilvlAtLeastRe, exactGuide)
+    }
+    return text.replace(anyIlvlAtLeastRe, exactGuide)
+  }
+  return stages.map((st) => {
+    if (!st || typeof st !== 'object') return st
+    const nextAction = replaceText(st.actionSummary)
+    const nextMethod = replaceText(st.methodLabel)
+    const nextCond = replaceText(st.successCondition)
+    const nextTip = replaceText(st.blockingTip)
+    if (
+      nextAction === st.actionSummary
+      && nextMethod === st.methodLabel
+      && nextCond === st.successCondition
+      && nextTip === st.blockingTip
+    ) {
+      return st
+    }
+    return {
+      ...st,
+      actionSummary: nextAction,
+      methodLabel: nextMethod,
+      successCondition: nextCond,
+      blockingTip: nextTip
+    }
+  })
+}
+
 export function annotatePlanWithValueMode(plan, {
   dataset,
   base,
@@ -858,6 +959,8 @@ export function annotatePlanWithValueMode(plan, {
   eldritchTargets,
   baseQuote,
   basePriceSource,
+  baseMarketWarning = '',
+  isBaseMarketEmpty = false,
   requestInput,
   displayOverrides
 }) {
@@ -870,6 +973,7 @@ export function annotatePlanWithValueMode(plan, {
     originalItemLevel
   }
   const bracketLabel = formatItemLevelBracketCn(bracket)
+  const rewrittenStages = rewriteLowIlvlStageGuidance(plan.stages, bracket, itemLevel)
   const targetTierRanges = computeTargetTierRanges(
     dataset,
     base,
@@ -890,9 +994,7 @@ export function annotatePlanWithValueMode(plan, {
         ...plan.startingVariant,
         itemLevel,
         itemLevelBracket: bracket,
-        label: plan.startingVariant.label && !/iLvl\s*\d+/i.test(plan.startingVariant.label)
-          ? `${plan.startingVariant.label} · ${bracketLabel}`
-          : (plan.startingVariant.label || bracketLabel)
+        label: plan.startingVariant.label || bracketLabel
       }
     : {
         kind: 'normal',
@@ -902,6 +1004,7 @@ export function annotatePlanWithValueMode(plan, {
         label: bracketLabel
       }
 
+  const effectiveIsEmpty = Boolean(isBaseMarketEmpty || (!bracket.isOriginal && baseQuote?.quoteStatus === 'empty'))
   const baseMarketQuote = baseQuote
     ? {
         quoteStatus: baseQuote.quoteStatus || 'unknown',
@@ -911,7 +1014,8 @@ export function annotatePlanWithValueMode(plan, {
         minItemLevel: breakpoint.marketMinIlvl,
         maxItemLevel: breakpoint.marketMaxIlvl,
         tradeUrl: String(baseQuote.tradeUrl || ''),
-        priceSource: basePriceSource || 'fallback'
+        priceSource: basePriceSource || 'fallback',
+        warning: baseMarketWarning || ''
       }
     : {
         quoteStatus: 'unavailable',
@@ -921,20 +1025,25 @@ export function annotatePlanWithValueMode(plan, {
         minItemLevel: breakpoint.marketMinIlvl,
         maxItemLevel: breakpoint.marketMaxIlvl,
         tradeUrl: '',
-        priceSource: basePriceSource || 'fallback'
+        priceSource: basePriceSource || 'fallback',
+        warning: baseMarketWarning || ''
       }
 
   return {
     ...plan,
+    stages: rewrittenStages,
     candidateId: `vm-ilvl${itemLevel}::${plan.candidateId}`,
     id: `vm-ilvl${itemLevel}::${plan.id || plan.candidateId}`,
     valueMode: true,
     recommendedItemLevel: itemLevel,
     originalItemLevel,
     itemLevelBracket: bracket,
+    itemLevelCeilingHint: !bracket.isOriginal ? `勿高于 ${bracket.max}，以过滤高 T 杂词` : '',
     startingVariant,
     targetTierRanges,
     baseMarketQuote,
+    isBaseMarketEmpty: effectiveIsEmpty,
+    baseMarketWarning: baseMarketWarning || '',
     hitRateGainRatio: breakpoint.hitRateGainRatio,
     blockedJunkPercent: breakpoint.blockedJunkPercent
   }
@@ -965,6 +1074,8 @@ export function selectValueModePlans(breakpointResults = [], { originalItemLevel
       junkWeight: bp.junkWeight,
       basePriceSource: entry.basePriceSource || 'fallback',
       baseMarketStatus: entry.baseQuote?.quoteStatus || 'unavailable',
+      baseMarketWarning: entry.baseMarketWarning || '',
+      isBaseMarketEmpty: Boolean(entry.isBaseMarketEmpty || (!bp.isOriginal && entry.baseQuote?.quoteStatus === 'empty')),
       baseMarketChaos: Number(entry.baseQuote?.referenceChaos) > 0 ? Number(entry.baseQuote.referenceChaos) : null,
       bestExpectedChaos: best ? best.expectedChaos : null,
       bestBaseCostChaos: best ? best.baseCostChaos : null,
@@ -976,7 +1087,14 @@ export function selectValueModePlans(breakpointResults = [], { originalItemLevel
     }
   }
 
-  allPlans.sort((a, b) => (a.expectedChaos - b.expectedChaos) || (b.recommendedItemLevel - a.recommendedItemLevel))
+  // Prioritize buyable/non-empty base plans ahead of confirmed 0-listing (market-empty) low-iLvl plans
+  // so an unbuyable 0-listing narrow bracket never silently hijacks #1 over an immediately buyable plan!
+  const comparePlans = (a, b) => (
+    (Number(Boolean(a.isBaseMarketEmpty)) - Number(Boolean(b.isBaseMarketEmpty)))
+    || (a.expectedChaos - b.expectedChaos)
+    || (b.recommendedItemLevel - a.recommendedItemLevel)
+  )
+  allPlans.sort(comparePlans)
 
   const deduped = []
   const seenIds = new Set()
@@ -1014,11 +1132,25 @@ export function selectValueModePlans(breakpointResults = [], { originalItemLevel
     }
   }
 
+  // Also preserve the cheapest 0-listing (empty) low-ilvl plan in Top 5 if it is theoretically cheaper than #1,
+  // clearly marked with isBaseMarketEmpty so players know a cheaper narrow bracket exists if one appears on trade.
+  const bestEmptyCheaperPlan = deduped.find(
+    (p) => p.isBaseMarketEmpty && selected[0] && !selected[0].isBaseMarketEmpty && p.expectedChaos < selected[0].expectedChaos
+  ) || null
+  if (bestEmptyCheaperPlan && !selected.includes(bestEmptyCheaperPlan)) {
+    if (selected.length >= 5) {
+      const replaceIdx = selected[4] === bestOriginalPlan ? 3 : 4
+      selected[replaceIdx] = bestEmptyCheaperPlan
+    } else {
+      selected.push(bestEmptyCheaperPlan)
+    }
+  }
+
   for (const p of deduped) {
     if (selected.length >= 5) break
     if (!selected.includes(p)) selected.push(p)
   }
-  selected.sort((a, b) => (a.expectedChaos - b.expectedChaos) || (b.recommendedItemLevel - a.recommendedItemLevel))
+  selected.sort(comparePlans)
 
   const rankedPlans = selected.map((p, idx) => ({
     ...p,
@@ -1035,6 +1167,10 @@ export function selectValueModePlans(breakpointResults = [], { originalItemLevel
     ? roundNum((savingsVsOriginalChaos / origChaos) * 100, 1)
     : 0
 
+  const emptyCheaperHint = bestEmptyCheaperPlan
+    ? `注：更低物等 ${formatItemLevelBracketCn(bestEmptyCheaperPlan.itemLevelBracket)} 理论期望更低（约 ${Math.round(bestEmptyCheaperPlan.expectedChaos)} C），但市集当前暂无该物等底材挂单，已保留在备选路线供参考`
+    : ''
+
   const valueModeSummary = {
     enabled: true,
     originalItemLevel,
@@ -1047,6 +1183,9 @@ export function selectValueModePlans(breakpointResults = [], { originalItemLevel
       originalItemLevel
     },
     isLoweredItemLevel: Boolean(topPlan && topPlan.recommendedItemLevel < originalItemLevel),
+    isTopPlanBaseMarketEmpty: Boolean(topPlan?.isBaseMarketEmpty),
+    topPlanBaseMarketWarning: topPlan?.baseMarketWarning || '',
+    emptyCheaperHint,
     originalBestChaos: origChaos,
     recommendedExpectedChaos: topChaos,
     savingsVsOriginalChaos,

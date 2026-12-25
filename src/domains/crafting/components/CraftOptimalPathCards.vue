@@ -66,7 +66,22 @@
               <span v-if="primaryPlan.summaryTag" class="summary-tag">
                 {{ cleanCraftDisplayText(primaryPlan.summaryTag) }}
               </span>
-              <span class="delta-pill is-best">最低期望路线</span>
+              <span
+                v-if="primaryPlan.isBaseMarketEmpty"
+                class="delta-pill is-warn"
+                data-testid="plan-base-empty-pill"
+              >
+                市集暂无底材·估价
+              </span>
+              <span v-else class="delta-pill is-best">最低期望路线</span>
+              <el-tooltip
+                v-if="!primaryPlan.isBaseMarketEmpty && primaryPlan.baseMarketWarning"
+                :content="primaryPlan.baseMarketWarning"
+                placement="top"
+                :show-after="120"
+              >
+                <span class="delta-pill is-warn" data-testid="plan-base-warn-pill">底材估价</span>
+              </el-tooltip>
               <el-tooltip
                 v-if="primaryPlan.valueMode && primaryPlan.itemLevelBracket"
                 :content="formatValueModePlanTooltip(primaryPlan)"
@@ -198,6 +213,21 @@
                     {{ cleanCraftDisplayText(altPlan.summaryTag) }}
                   </span>
                   <span class="delta-pill">{{ formatDeltaVsTop1(altPlan) }}</span>
+                  <span
+                    v-if="altPlan.isBaseMarketEmpty"
+                    class="delta-pill is-warn"
+                    data-testid="alt-base-empty-pill"
+                  >
+                    市集暂无底材·估价
+                  </span>
+                  <el-tooltip
+                    v-else-if="altPlan.baseMarketWarning"
+                    :content="altPlan.baseMarketWarning"
+                    placement="top"
+                    :show-after="120"
+                  >
+                    <span class="delta-pill is-warn">底材估价</span>
+                  </el-tooltip>
                   <el-tooltip
                     v-if="altPlan.valueMode && altPlan.itemLevelBracket"
                     :content="formatValueModePlanTooltip(altPlan)"
@@ -324,6 +354,15 @@
           :closable="false"
         />
 
+        <el-alert
+          v-if="selectedPlan.valueMode && selectedPlan.baseMarketWarning"
+          :title="selectedPlan.baseMarketWarning"
+          type="warning"
+          show-icon
+          :closable="false"
+          data-testid="value-mode-base-warning"
+        />
+
         <!-- Value Mode: Recommended Item Level & Per-Target Possible Tier Ranges -->
         <section
           v-if="selectedPlan.valueMode && selectedPlan.targetTierRanges?.length"
@@ -334,10 +373,15 @@
             <div class="value-mode-head-left">
               <strong class="value-mode-box-title">性价比模式 · 目标词缀可出 T 级区间</strong>
               <span class="summary-tag">
-                底材 {{ formatValueModeBracketLabel(selectedPlan.itemLevelBracket, selectedPlan.recommendedItemLevel) }}
+                底材 {{ formatValueModeBracketLabel(selectedPlan.itemLevelBracket, selectedPlan.recommendedItemLevel) }}<template v-if="selectedPlan.itemLevelBracket && !selectedPlan.itemLevelBracket.isOriginal">（勿高于 {{ selectedPlan.itemLevelBracket.max }}）</template>
               </span>
-              <span v-if="valueModeSavingsText" class="value-mode-savings-pill">
-                {{ valueModeSavingsText }}
+              <span
+                v-if="valueModeStatusBadge"
+                class="value-mode-status-pill"
+                :class="`is-${valueModeStatusBadge.tone}`"
+                data-testid="value-mode-status-pill"
+              >
+                {{ valueModeStatusBadge.text }}
               </span>
             </div>
             <el-tooltip
@@ -359,6 +403,14 @@
               </template>
               <span class="value-mode-compare-trigger" tabindex="0">断点比价 ?</span>
             </el-tooltip>
+          </div>
+
+          <div
+            v-if="valueModeSummary?.emptyCheaperHint && !selectedPlan.isBaseMarketEmpty"
+            class="value-mode-empty-hint"
+            data-testid="value-mode-empty-hint"
+          >
+            {{ valueModeSummary.emptyCheaperHint }}
           </div>
 
           <div class="tier-range-grid">
@@ -829,21 +881,27 @@ const planPoolSummaryText = computed(() => {
 
 const valueModeSummary = computed(() => planResult.value?.valueModeSummary || null)
 
-const valueModeSavingsText = computed(() => {
+const valueModeStatusBadge = computed(() => {
   const plan = selectedPlan.value
   const summary = valueModeSummary.value
-  if (!plan?.valueMode || !summary) return ''
+  if (!plan?.valueMode || !summary) return null
   if (plan.itemLevelBracket?.isOriginal) {
-    return summary.isLoweredItemLevel ? '原物等对照方案' : '原物等即最优'
+    return {
+      text: summary.isLoweredItemLevel ? '原物等对照方案' : '原物等即最优',
+      tone: 'neutral'
+    }
   }
   const origChaos = Number(summary.originalBestChaos)
   const curChaos = Number(plan.expectedChaos)
   if (origChaos > 0 && curChaos > 0 && origChaos > curChaos) {
     const saved = origChaos - curChaos
     const pct = ((saved / origChaos) * 100).toFixed(1).replace(/\.0$/, '')
-    return `较原 iLvl ${summary.originalItemLevel} 省 ${formatPrimaryPrice(saved, dcRate.value)}（${pct}%）`
+    return {
+      text: `较原 iLvl ${summary.originalItemLevel} 省 ${formatPrimaryPrice(saved, dcRate.value)}（${pct}%）`,
+      tone: 'success'
+    }
   }
-  return ''
+  return null
 })
 
 const breakpointComparisonLines = computed(() => {
@@ -1067,6 +1125,12 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
     color: var(--el-color-success);
     background: var(--el-color-success-light-9);
     border: 1px solid var(--el-color-success-light-7);
+    font-weight: 600;
+  }
+  &.is-warn {
+    color: var(--el-color-warning);
+    background: var(--el-color-warning-light-9);
+    border: 1px solid var(--el-color-warning-light-7);
     font-weight: 600;
   }
 }
@@ -1849,14 +1913,31 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   color: var(--text-primary);
 }
 
-.value-mode-savings-pill {
+.value-mode-status-pill {
   padding: 1px 7px;
   border-radius: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--el-color-success);
-  background: var(--el-color-success-light-9);
-  border: 1px solid var(--el-color-success-light-7);
+  &.is-success {
+    color: var(--el-color-success);
+    background: var(--el-color-success-light-9);
+    border: 1px solid var(--el-color-success-light-7);
+  }
+  &.is-neutral {
+    color: var(--text-secondary);
+    background: var(--surface-1);
+    border: 1px solid var(--border-lighter);
+  }
+}
+
+.value-mode-empty-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--surface-1);
+  border: 1px dashed var(--border-lighter);
 }
 
 .value-mode-compare-trigger {

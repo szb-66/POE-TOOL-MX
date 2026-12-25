@@ -1348,7 +1348,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
               const p = evaluateSingleModPrep(dataset, base, itemLevel, singleV, recSpec, priceMap)
               if (!p.valid) return p
               const baseRes = recBaseChaos > 0
-                ? [{ resourceId: `base:${base.id}:${infA}`, resourceName: `${INFLUENCE_LABELS[infA]}${baseDisplayName}`, amount: 1, fixedUnitChaos: recBaseChaos, priceSource: 'override' }]
+                ? [{ resourceId: `base:${base.id}:${infA}`, resourceName: `${INFLUENCE_LABELS[infA]}${baseDisplayName}`, amount: 1, fixedUnitChaos: recBaseChaos, priceSource: infPriceSourceFor(infA) }]
                 : []
               return {
                 valid: true,
@@ -1736,12 +1736,15 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
       .filter((s) => !s.isAspect && (s.canonicalNaturalModifier || (s.modifier && s.modifier.source !== 'crafted')))
       .map((s) => {
         const fracMod = s.canonicalNaturalModifier || s.modifier
-        const directTier = fracMod.tiers.find((t) => t.id === s.minTierId && Number(t.requiredLevel || 1) <= itemLevel)
-          ?? [...fracMod.tiers]
-            .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
-            .sort((a, b) => b.tier - a.tier)
-            .find((t) => entrySatisfiesTargetSpec(fracMod, t, s))
-        return directTier ? { spec: s, fracTier: directTier } : null
+        const directTier = (s.anyTier && s.originalMinTierId && overrides.fracturedBaseByTierId?.[s.originalMinTierId] != null
+          ? fracMod.tiers.find((t) => t.id === s.originalMinTierId && Number(t.requiredLevel || 1) <= itemLevel)
+          : null)
+        ?? fracMod.tiers.find((t) => t.id === s.minTierId && Number(t.requiredLevel || 1) <= itemLevel)
+        ?? [...fracMod.tiers]
+          .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
+          .sort((a, b) => b.tier - a.tier)
+          .find((t) => entrySatisfiesTargetSpec(fracMod, t, s))
+      return directTier ? { spec: s, fracTier: directTier } : null
       })
       .filter(Boolean)
       .sort((a, b) => {
@@ -1759,6 +1762,7 @@ function enumerateStartingRoutes(dataset, base, itemLevel, request, coreSpecs, p
 
       const buyOverrideRaw = overrides.fracturedBaseByTierId?.[fracTier.id]
         ?? overrides.fracturedBaseByTierId?.[spec.minTierId]
+        ?? overrides.fracturedBaseByTierId?.[spec.originalMinTierId]
         ?? overrides.fracturedBaseByTierId?.[spec.goalId]
       const hasBuyOverride = buyOverrideRaw != null && Number.isFinite(Number(buyOverrideRaw)) && Number(buyOverrideRaw) > 0
       const buyFracChaos = hasBuyOverride ? Number(buyOverrideRaw) : null
@@ -2076,7 +2080,7 @@ function generateExactRollStageCandidates({
   const successCondText = [
     isPoolGoal
       ? `达成：${poolDisplay.text}`
-      : `达成：${effectiveTargetSpecs.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}`,
+      : `达成：${effectiveTargetSpecs.map((s) => `${s.anyTier ? '' : '≥'}${s.tierName} ${s.name}`).join(' + ')}`,
     ...(reqOpenP > 0 ? [`保留 ≥${reqOpenP} 空前缀`] : []),
     ...(reqOpenS > 0 ? [`保留 ≥${reqOpenS} 空后缀`] : [])
   ].join('，')
@@ -5241,7 +5245,7 @@ function evaluateTwoSideStagedCombinations({
           title: `第二侧（${secondLabel}）古灵混沌无锁重铸`,
           successCondition: secondPoolDisp
             ? `达成：${secondPoolDisp.text}`
-            : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}`,
+            : `命中${secondSideRem.map((s) => `${s.anyTier ? '' : '≥'}${s.tierName} ${s.name}`).join(' + ')}`,
           ...(secondPoolDisp ? { poolSummary: secondPoolDisp.poolSummary } : {})
         }
         combinations.push({
@@ -5940,7 +5944,7 @@ function evaluateTwoSideStagedCombinations({
           blockingTip: lock.matronNote || (useEldUnbrick && pMissFull > 0 ? '若重铸填满 3 词，用古灵无效石 100% 无损腾出空位继续锁侧' : ''),
           successCondition: secondHarvestDisp
             ? `达成：${secondHarvestDisp.text}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`
-            : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`,
+            : `命中${secondSideRem.map((s) => `${s.anyTier ? '' : '≥'}${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`,
           ...(secondHarvestDisp ? { poolSummary: secondHarvestDisp.poolSummary } : {}),
           failureFallback: useEldUnbrick
             ? `未命中继续上【${lock.label}】重铸；若填满 3 词则用【古灵无效石】安全清 1 词（第一侧零风险）`
@@ -7733,6 +7737,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
   const overrides = request.baseCostOverrides || {}
   const cleanBaseChaos = Math.max(0, Number(overrides.cleanBaseChaos) || 0)
   const cleanBasePriceSource = overrides.cleanBasePriceSource || 'override'
+  const infPriceSourceFor = (inf) => overrides.influencedBasePriceSourceByInfluence?.[inf] || overrides.influencedBasePriceSource || 'override'
 
   const routes = []
   const unpricedCandidates = []
@@ -7785,8 +7790,11 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
       const ov = Number(overrides.influencedBaseByInfluence?.[lockedVariant.influences[0]])
       if (Number.isFinite(ov) && ov >= 0) baseCost = ov
     }
+    const lockedPriceSource = lockedVariant.kind === 'fractured'
+      ? 'override'
+      : (lockedVariant.influences?.length === 1 ? infPriceSourceFor(lockedVariant.influences[0]) : cleanBasePriceSource)
     const baseRes = baseCost > 0
-      ? [{ resourceId: `base:${base.id}:locked`, resourceName: `${label}`, amount: 1, fixedUnitChaos: baseCost, priceSource: 'override' }]
+      ? [{ resourceId: `base:${base.id}:locked`, resourceName: `${label}`, amount: 1, fixedUnitChaos: baseCost, priceSource: lockedPriceSource }]
       : []
     routes.push({
       id: `var:locked:${lockedVariant.kind}:${(lockedVariant.influences || []).join('+')}:${lockedVariant.fracturedTierId || ''}`,
@@ -7895,7 +7903,10 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
         for (const spec of combinedFracSpecs.slice(0, 6)) {
           const fracMod = spec.canonicalNaturalModifier || spec.modifier
           if (!fracMod?.tiers?.length) continue
-          const fracTier = fracMod.tiers.find((t) => t.id === spec.minTierId && Number(t.requiredLevel || 1) <= itemLevel)
+          const fracTier = (spec.anyTier && spec.originalMinTierId && overrides.fracturedBaseByTierId?.[spec.originalMinTierId] != null
+              ? fracMod.tiers.find((t) => t.id === spec.originalMinTierId && Number(t.requiredLevel || 1) <= itemLevel)
+              : null)
+            ?? fracMod.tiers.find((t) => t.id === spec.minTierId && Number(t.requiredLevel || 1) <= itemLevel)
             ?? [...fracMod.tiers]
               .filter((t) => t.requiredLevel <= itemLevel && Number(t.weight || 0) > 0)
               .sort((a, b) => b.tier - a.tier)
@@ -7910,6 +7921,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
 
           const buyOverrideRaw = overrides.fracturedBaseByTierId?.[fracTier.id]
             ?? overrides.fracturedBaseByTierId?.[spec.minTierId]
+            ?? overrides.fracturedBaseByTierId?.[spec.originalMinTierId]
             ?? overrides.fracturedBaseByTierId?.[spec.goalId]
           const hasBuyOverride = buyOverrideRaw != null && Number.isFinite(Number(buyOverrideRaw)) && Number(buyOverrideRaw) > 0
           if (hasBuyOverride) {
@@ -7980,10 +7992,10 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
             if (candPreps.length) {
               const chosen = candPreps[0]
               const baseInputs = cleanBaseChaos > 0
-                ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }]
+                ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}（含破溃失败损毁）`, amount: chosen.attempts, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }]
                 : []
               const perAttemptRes = sumCosts([
-                ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: 'override' }] : []),
+                ...(cleanBaseChaos > 0 ? [{ resourceId: `base:${base.id}:clean`, resourceName: `白底${baseDisplayName}`, amount: 1, fixedUnitChaos: cleanBaseChaos, priceSource: cleanBasePriceSource }] : []),
                 chosen.prep.resources,
                 [{ resourceId: 'currency:fracturing', resourceName: '破溃宝珠', amount: 1 }]
               ])
@@ -8106,7 +8118,7 @@ function enumerateStartingRoutesForGoalSpec(dataset, base, itemLevel, request, g
               const p = evaluateSingleModPrep(dataset, base, itemLevel, singleV, reqA, priceMap)
               if (!p.valid) return p
               const baseRes = recBaseChaos > 0
-                ? [{ resourceId: `base:${base.id}:${infA}`, resourceName: `${INFLUENCE_LABELS[infA]}${baseDisplayName}`, amount: 1, fixedUnitChaos: recBaseChaos, priceSource: 'override' }]
+                ? [{ resourceId: `base:${base.id}:${infA}`, resourceName: `${INFLUENCE_LABELS[infA]}${baseDisplayName}`, amount: 1, fixedUnitChaos: recBaseChaos, priceSource: infPriceSourceFor(infA) }]
                 : []
               return {
                 valid: true,
@@ -10332,7 +10344,7 @@ async function optimizeFinishedEquipmentSingleLevel(requestInput, dataset, price
           const tier2 = (spec.modifier.tiers ?? []).find((t) => t.tier === 2)
           if (tier2 && Number(tier2.requiredLevel || 1) <= itemLevel) levelReachable = true
         }
-        if (!levelReachable && spec.matchingEssences?.length > 0) levelReachable = true
+        if (!levelReachable && (requestInput.valueMode ? (spec.matchingEssences || []).some((e) => e.canReforgeRare) : spec.matchingEssences?.length > 0)) levelReachable = true
         if (!levelReachable && spec.qualifyingBenchOption && baseSupportsBenchCrafts(base)) levelReachable = true
         if (!levelReachable) {
           errors.push({
@@ -11631,7 +11643,7 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
     checkAborted(signal)
     const bp = breakpoints[i]
     const bpQuote = baseQuotesByIlvl[String(bp.itemLevel)] || null
-    const { overrides: bpOverrides, basePriceSource } = buildValueModeBaseCostOverrides(
+    const { overrides: bpOverrides, basePriceSource, baseMarketWarning, isBaseMarketEmpty } = buildValueModeBaseCostOverrides(
       requestInput.baseCostOverrides,
       bp,
       bpQuote,
@@ -11676,6 +11688,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
       eldritchTargets: relaxedEldritch,
       baseQuote: bpQuote,
       basePriceSource,
+      baseMarketWarning,
+      isBaseMarketEmpty,
       requestInput: bpRequest,
       displayOverrides
     }))
@@ -11684,6 +11698,8 @@ export async function optimizeFinishedEquipment(requestInput, dataset, priceMap 
       breakpoint: bp,
       baseQuote: bpQuote,
       basePriceSource,
+      baseMarketWarning,
+      isBaseMarketEmpty,
       plans: annotatedPlans
     })
 

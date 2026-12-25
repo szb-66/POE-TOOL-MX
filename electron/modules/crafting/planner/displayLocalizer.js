@@ -178,17 +178,38 @@ export function translateResourceNameToCn(rawName, overrides = null) {
   return normalizeSimplifiedCnText(mapped)
 }
 
+function cleanNumericFragment(seg = '') {
+  const numTok = '[+-]?\\d+(?:\\.\\d+)?'
+  const rangeTok = `[+-]?\\(\\s*${numTok}\\s*[—–~-]\\s*${numTok}\\s*\\)%?`
+  let s = String(seg || '').trim()
+  if (!s) return ''
+  // 1. Strip paired range or numeric spans like "+(10—20) 至 (30—40)", "10 至 20", "# 至 #"
+  s = s.replace(new RegExp(`(?:${rangeTok}|${numTok}%?|#)\\s*(?:至|到|to)\\s*(?:${rangeTok}|${numTok}%?|#)`, 'gi'), ' ')
+  // 2. Strip single parenthesized roll range like "+(64—82)", "+(6—11)%", "(-7—-6)"
+  s = s.replace(new RegExp(rangeTok, 'g'), ' ')
+  // 3. Strip standalone percentages and signed single numbers (preserve 等级 20 / 每 10 点 / 1 级)
+  s = s.replace(/(?<![A-Za-z0-9等级第每])[+-]?\d+(?:\.\d+)?%/g, ' ')
+  s = s.replace(/(?<![A-Za-z0-9等级第每])[+-]\d+(?:\.\d+)?(?!\s*(?:级|秒|次|个|层))/g, ' ')
+  // 4. Strip leading bare number + optional 点 before Chinese text
+  s = s.replace(/^\s*(?:增加|提高)?\s*\d+(?:\.\d+)?\s*(?=点?[\u4e00-\u9fff])/u, '')
+  // 5. Collapse spaces and strip orphan "点" / "至" left behind after range removal
+  s = s.replace(/\s{2,}/g, ' ').trim()
+  s = s.replace(/^点(?=[\u4e00-\u9fff])/u, '')
+  s = s.replace(/(附加|额外|提供|获得|增加|提高|减少|降低)\s*点(?=[\u4e00-\u9fff])/gu, '$1')
+  s = s.replace(/^至\s*(?=[\u4e00-\u9fff])/u, '')
+  s = s.replace(/(附加|额外|造成|提供)\s+至\s+(?=[\u4e00-\u9fff])/gu, '$1')
+  s = s.replace(/(附加|增加|提高|加快|减少|降低)\s+(?=[\u4e00-\u9fff])/gu, '$1')
+  s = s.replace(/([【（[(])\s+/g, '$1')
+  s = s.replace(/\s+([】）\])])/g, '$1')
+  s = s.replace(/\s{2,}/g, ' ').trim()
+  return s
+}
+
 export function stripSingleTierNumericRange(rawText = '') {
   const input = String(rawText ?? '').trim()
   if (!input) return ''
-  return input
-    // Strip explicit single-tier roll intervals like +(3—9), +(6—11)%, (-7—-6), (10—20) to (30—40)
-    .replace(/[+-]?\(\s*[+-]?\d+(?:\.\d+)?\s*[—–~-]\s*[+-]?\d+(?:\.\d+)?\s*\)%?/g, '')
-    .replace(/^\s*(?:增加|提高)?\s*[+-]?\d+(?:\.\d+)?%?\s+(?=[\u4e00-\u9fff])/u, '')
-    .replace(/([【（[(])\s+/g, '$1')
-    .replace(/\s+([】）\])])/g, '$1')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
+  const parts = input.split(/\s*\/\s*/).map((seg) => cleanNumericFragment(seg)).filter(Boolean)
+  return parts.join(' / ')
 }
 
 /**

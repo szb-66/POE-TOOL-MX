@@ -376,17 +376,21 @@ function resolveExplicitTargetLine(modifiers, target, isEn = false) {
   }
 }
 
-function resolveEldritchTargetLine(dataset, source, spec) {
+function resolveEldritchTargetLine(dataset, source, spec, { anyTier = false } = {}) {
   if (!spec || spec.enabled === false) return null
   const families = Array.isArray(dataset?.eldritchImplicitFamilies) ? dataset.eldritchImplicitFamilies : []
   const family = spec.familyId
     ? families.find((f) => f.id === spec.familyId)
     : families.find((f) => f.source === source && (f.tiers || []).some((t) => t.id === spec.tierId))
-  const desiredTier = Number(spec.minTier ?? spec.tier) || 1
-  const tierObj = family?.tiers?.find((t) => (spec.tierId && t.id === spec.tierId) || Number(t.tier) === desiredTier)
-    || family?.tiers?.find((t) => Number(t.tier) === desiredTier)
-    || family?.tiers?.[0]
-    || null
+  const desiredTier = anyTier ? 1 : (Number(spec.minTier ?? spec.tier) || 1)
+  const tierObj = anyTier
+    ? (family?.tiers?.find((t) => Number(t.tier) === 1) || family?.tiers?.[0] || null)
+    : (
+        family?.tiers?.find((t) => (spec.tierId && t.id === spec.tierId) || Number(t.tier) === desiredTier)
+        || family?.tiers?.find((t) => Number(t.tier) === desiredTier)
+        || family?.tiers?.[0]
+        || null
+      )
   const rawText = tierObj?.text || spec.text || ''
   const rendered = renderTierThresholdText(rawText, tierObj?.values || [])
   return rendered || null
@@ -642,8 +646,8 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     }
   }
 
-  const rawExarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch)
-  const rawEaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater)
+  const rawExarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch, { anyTier: ignoreTierMin })
+  const rawEaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater, { anyTier: ignoreTierMin })
   const omittedEldritchLabels = []
   const exarchLine = ignoreEldritchTargets ? null : rawExarchLine
   const eaterLine = ignoreEldritchTargets ? null : rawEaterLine
@@ -773,12 +777,13 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
       }
     : null
 
-  const effectiveFinishedMinIlvl = explicitMinIlvl ?? (ignoreTierMin ? itemLevel : null)
+  // Finished item quote in valueMode MUST NOT tighten ilvl.min (keep null unless explicitly specified)
+  const effectiveFinishedMinIlvl = explicitMinIlvl
   const valueModeQuery = ignoreTierMin
     ? {
         active: true,
         ignoreTierMin: true,
-        itemLevel: effectiveFinishedMinIlvl ?? itemLevel
+        itemLevel: effectiveFinishedMinIlvl
       }
     : null
 
