@@ -59,22 +59,64 @@ export const MINION_ADAPTIVE_WEIGHTS = Object.freeze({
   })
 })
 
-export function computeEffectiveMinionSurvPct(delta) {
+export function computeEffectiveMinionSurvPct(delta, before = null, after = null) {
   if (!delta || typeof delta !== 'object') return 0
-  if (delta.minionEffectiveSurvPct != null && Number.isFinite(Number(delta.minionEffectiveSurvPct))) {
+  if (
+    before == null &&
+    after == null &&
+    delta.minionEffectiveSurvPct != null &&
+    Number.isFinite(Number(delta.minionEffectiveSurvPct))
+  ) {
     return Number(delta.minionEffectiveSurvPct)
   }
   const lifePct = Number.isFinite(Number(delta.minionLifePct)) ? Number(delta.minionLifePct) : 0
-  const ehpPct = Number.isFinite(Number(delta.minionEhpPct)) ? Number(delta.minionEhpPct) : 0
+  const rawEhpPct = Number.isFinite(Number(delta.minionEhpPct)) ? Number(delta.minionEhpPct) : 0
   const physPct = Number.isFinite(Number(delta.minionPhysMaxHitPct)) ? Number(delta.minionPhysMaxHitPct) : 0
   const elePct = Number.isFinite(Number(delta.minionEleMaxHitPct)) ? Number(delta.minionEleMaxHitPct) : 0
-  if (ehpPct <= 0 && lifePct <= 0) {
-    return Math.min(ehpPct, lifePct)
+
+  let basePct
+  if (rawEhpPct > 0) {
+    const anchor = Math.max(physPct, elePct, lifePct, 0)
+    const cap = Math.min(80, 15 + anchor * 1.5)
+    basePct = Math.min(rawEhpPct, cap)
+  } else {
+    basePct = Math.min(rawEhpPct, lifePct)
   }
-  const anchorGain = Math.max(lifePct, physPct, elePct, 0)
-  const cappedEhp = ehpPct > 0 ? Math.min(ehpPct, Math.min(60, 15 + anchorGain * 1.5)) : ehpPct
-  const composite = 0.45 * lifePct + 0.55 * cappedEhp
-  return Number(Math.max(-100, Math.min(60, composite)).toFixed(2))
+
+  let bEleMiss = 0
+  let aEleMiss = 0
+  if (before && after) {
+    bEleMiss = Math.max(0, (Number(before.minionFireResMax) || 75) - (Number(before.minionFireRes) || 0)) +
+      Math.max(0, (Number(before.minionColdResMax) || 75) - (Number(before.minionColdRes) || 0)) +
+      Math.max(0, (Number(before.minionLightningResMax) || 75) - (Number(before.minionLightningRes) || 0))
+    aEleMiss = Math.max(0, (Number(after.minionFireResMax) || 75) - (Number(after.minionFireRes) || 0)) +
+      Math.max(0, (Number(after.minionColdResMax) || 75) - (Number(after.minionColdRes) || 0)) +
+      Math.max(0, (Number(after.minionLightningResMax) || 75) - (Number(after.minionLightningRes) || 0))
+  } else if (
+    delta.minionEleMissBefore != null && Number.isFinite(Number(delta.minionEleMissBefore)) &&
+    delta.minionEleMissAfter != null && Number.isFinite(Number(delta.minionEleMissAfter))
+  ) {
+    bEleMiss = Number(delta.minionEleMissBefore)
+    aEleMiss = Number(delta.minionEleMissAfter)
+  }
+  const eleRepairBonus = Math.max(-18, Math.min(12, (bEleMiss - aEleMiss) * 0.25))
+
+  let bChaosShort = 0
+  let aChaosShort = 0
+  if (before && after) {
+    bChaosShort = Math.max(0, 20 - (before.minionChaosRes != null && Number.isFinite(Number(before.minionChaosRes)) ? Number(before.minionChaosRes) : 20))
+    aChaosShort = Math.max(0, 20 - (after.minionChaosRes != null && Number.isFinite(Number(after.minionChaosRes)) ? Number(after.minionChaosRes) : 20))
+  } else if (
+    delta.minionChaosShortBefore != null && Number.isFinite(Number(delta.minionChaosShortBefore)) &&
+    delta.minionChaosShortAfter != null && Number.isFinite(Number(delta.minionChaosShortAfter))
+  ) {
+    bChaosShort = Number(delta.minionChaosShortBefore)
+    aChaosShort = Number(delta.minionChaosShortAfter)
+  }
+  const chaosRepairBonus = Math.max(-8, Math.min(6, (bChaosShort - aChaosShort) * 0.12))
+
+  const rawTotal = Math.max(-100, Math.min(80, basePct + eleRepairBonus + chaosRepairBonus))
+  return Number(rawTotal.toFixed(2))
 }
 
 export function resolveMinionScoreWeights(objective = 'balanced', fragile = false) {

@@ -1406,7 +1406,8 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
         item.hasMinionInstability !== true &&
         item.tier !== 'exempt' &&
         item.tier !== 'temporary' &&
-        item.tier !== 'auto_resummon'
+        item.tier !== 'auto_resummon' &&
+        item.tier !== 'utility_golem'
       ) {
         const k = item.key || item.skillName || String(out.length)
         if (!seen.has(k)) {
@@ -1422,7 +1423,8 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
       m.hasMinionInstability !== true &&
       m.minionSurvivalTier !== 'exempt' &&
       m.minionSurvivalTier !== 'temporary' &&
-      m.minionSurvivalTier !== 'auto_resummon'
+      m.minionSurvivalTier !== 'auto_resummon' &&
+      m.minionSurvivalTier !== 'utility_golem'
     ) {
       out.push({
         key: 'main',

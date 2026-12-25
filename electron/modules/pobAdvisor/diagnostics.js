@@ -1246,7 +1246,8 @@ export function runDiagnostics(snapshot, options = {}) {
     item.known === true &&
     item.hasMinionInstability !== true &&
     item.tier !== 'exempt' &&
-    item.tier !== 'temporary'
+    item.tier !== 'temporary' &&
+    item.tier !== 'utility_golem'
   )
   // Legacy fallback: snapshot lacks minionSurvivalList but carries main minion metrics
   if (
@@ -1400,20 +1401,13 @@ export function runDiagnostics(snapshot, options = {}) {
     }
 
     if (autoResummonMinions.length > 0) {
-      const uncappedGolems = autoResummonMinions.filter(g =>
-        (Number(g.fireRes) || 0) < (Number(g.fireResMax) || 75) - 0.5 ||
-        (Number(g.coldRes) || 0) < (Number(g.coldResMax) || 75) - 0.5 ||
-        (Number(g.lightningRes) || 0) < (Number(g.lightningResMax) || 75) - 0.5
+      add(
+        'info',
+        'defense',
+        '已识别「原始霸主」：魔像免疫元素伤害并自动重召',
+        `${autoResummonMinions.map(g => g.skillNameZh || pobLocalizer.skill(g.skillName || '') || g.skillName).join('、')}已受元素使「原始霸主（Liege of the Primordial）」保护：免疫全部元素伤害且死亡 4 秒后自动重召，已自动免除元素抗性与红线拦截。`,
+        '无需额外为魔像堆叠元素抗性。'
       )
-      if (uncappedGolems.length > 0) {
-        add(
-          'info',
-          'defense',
-          '魔像元素抗性未满（已识别元素使自动重召豁免）',
-          `${uncappedGolems.map(g => g.skillNameZh || pobLocalizer.skill(g.skillName || '') || g.skillName).join('、')}存在元素抗性缺口；因已点亮「原初契约」死亡 4 秒后自动重召，已免除红线拦截。`,
-          '若希望魔像光环覆盖率更稳定，可顺手补充召唤物抗性。'
-        )
-      }
     }
   }
 

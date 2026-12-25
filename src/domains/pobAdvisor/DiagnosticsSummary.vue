@@ -170,10 +170,12 @@
       <el-tooltip
         v-for="badge in minionSurvivalBadges"
         :key="badge.key"
-        :content="badge.tooltip"
         placement="top"
         :show-after="140"
       >
+        <template #content>
+          <div class="minion-tooltip-lines">{{ badge.tooltip }}</div>
+        </template>
         <span class="minion-surv-pill cursor-help" :class="`tone-${badge.statusTone}`">
           <span class="minion-surv-dot" />
           <span class="minion-surv-text">{{ badge.shortText }}</span>
@@ -846,6 +848,11 @@ function onChangeMainSkill(selectionKey) {
 }
 .cursor-help {
   cursor: help;
+}
+.minion-tooltip-lines {
+  white-space: pre-line;
+  line-height: 1.5;
+  max-width: 340px;
 }
 
 /* 4 格核心 KPI：常规宽屏给四抗卡 1.45fr，<= 1120px 自动切换 2x2 */

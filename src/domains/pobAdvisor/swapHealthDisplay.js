@@ -305,7 +305,8 @@ export function formatMinionSurvivalBadges(snapshot) {
     item.known === true &&
     item.hasMinionInstability !== true &&
     item.tier !== 'exempt' &&
-    item.tier !== 'temporary'
+    item.tier !== 'temporary' &&
+    item.tier !== 'utility_golem'
   )
 
   if (
@@ -372,7 +373,7 @@ export function formatMinionSurvivalBadges(snapshot) {
     let statusLabel = '抗满稳健'
     if (isAutoResummon) {
       statusTone = 'info'
-      statusLabel = eleUncapped ? '自动重召' : '满抗 · 自动重召'
+      statusLabel = '元素免疫 · 自动重召'
     } else if (eleUncapped || chRes < 0) {
       statusTone = 'danger'
       statusLabel = eleUncapped ? `元素抗 ${minEle}/${minEleCap}%` : `混抗 ${chRes}%`
@@ -381,16 +382,18 @@ export function formatMinionSurvivalBadges(snapshot) {
       statusLabel = pool < 12000 ? `血量偏低` : (chRes < 20 ? `混抗 ${chRes}%` : `承伤偏脆`)
     }
 
-    const roleLabel = item.isMain ? '主力' : (isAutoResummon ? '自动重召' : '副召唤')
-    const shortRes = eleUncapped
-      ? `抗 ${minEle}/${minEleCap}%`
-      : `全抗 ${minEle}% / 混 ${chRes}%`
+    const roleLabel = item.isMain ? '主力' : (isAutoResummon ? '元素免疫 · 自动重召' : '副召唤')
+    const shortRes = isAutoResummon
+      ? `元素免疫 / 混 ${chRes}%`
+      : (eleUncapped ? `抗 ${minEle}/${minEleCap}%` : `全抗 ${minEle}% / 混 ${chRes}%`)
     const shortText = `${name} · 血 ${formatCompactLifeZh(pool)} · ${shortRes}`
 
     const tooltipLines = [
       `${name}（${roleLabel}${item.minionNameZh || item.minionName ? ` · ${item.minionNameZh || item.minionName}` : ''}）`,
       `生命 ${life.toLocaleString()}${es > 0 ? ` / 护盾 ${es.toLocaleString()}` : ''}${ehp > 0 ? ` · EHP ${formatCompactLifeZh(ehp)}` : ''}`,
-      `抗性：火 ${fRes}/${fMax}% · 冰 ${cRes}/${cMax}% · 闪 ${lRes}/${lMax}% · 混 ${chRes}%`,
+      isAutoResummon
+        ? `抗性：元素伤害免疫（原始霸主） · 混 ${chRes}%`
+        : `抗性：火 ${fRes}/${fMax}% · 冰 ${cRes}/${cMax}% · 闪 ${lRes}/${lMax}% · 混 ${chRes}%`,
       `一击线：物理 ${physHit.toLocaleString()}${eleHit > 0 ? ` / 元素 ${eleHit.toLocaleString()}` : ''}`
     ]
     const extraParts = []
@@ -399,7 +402,7 @@ export function formatMinionSurvivalBadges(snapshot) {
     if (atkBlk > 0 || splBlk > 0) extraParts.push(`格挡 ${atkBlk}%/${splBlk}%`)
     if (extraParts.length) tooltipLines.push(extraParts.join(' · '))
     if (isAutoResummon) {
-      tooltipLines.push('已点亮元素使「原初契约」自动重召，免除红线拦截')
+      tooltipLines.push('已启用「原始霸主（Liege of the Primordial）」：免疫元素伤害且死亡 4 秒自动重召，免除红线拦截')
     } else {
       tooltipLines.push('已开启防暴毙自动守护（推荐与换装自动拦截掉抗/血量骤降方案）')
     }

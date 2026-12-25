@@ -122,6 +122,7 @@ function classifyModAffix(modText) {
     /chance to Suppress Spell Damage$/i.test(text) ||
     /increased (?:Attack|Cast) Speed/i.test(text) ||
     /Minions have \d+% increased (?:Attack|Cast|Attack and Cast) Speed/i.test(text) ||
+    /Minions have \d+% increased maximum Life/i.test(text) ||
     /Critical Strike (?:Chance|Multiplier)/i.test(text) ||
     /Accuracy Rating/i.test(text) ||
     /Regenerate .* per second/i.test(text) ||
@@ -1027,7 +1028,40 @@ export const BENCH_CRAFTS = [
   { id: 'cast_speed_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: '16% increased Cast Speed', labelZh: '+16% 施法速度', conflictRe: /increased Cast Speed$/i, statKeywords: ['cast_speed', 'stat_2891184298'] },
   { id: 'cast_speed_jewellery', affix: 'suffix', slots: ['Amulet', 'Ring 1', 'Ring 2'], mod: '10% increased Cast Speed', labelZh: '+10% 施法速度', conflictRe: /increased Cast Speed$/i, statKeywords: ['cast_speed', 'stat_2891184298'] },
   { id: 'minion_speed_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: 'Minions have 18% increased Attack Speed', labelZh: '召唤生物攻速 +18%', conflictRe: /Minions have \d+% increased Attack/i, statKeywords: ['minion', 'stat_2843100721', 'stat_1589917703'] },
-  { id: 'minion_res_jewellery', affix: 'suffix', slots: ['Ring 1', 'Ring 2', 'Amulet'], mod: 'Minions have +15% to all Elemental Resistances', labelZh: '召唤生物全元素抗性 +15%', conflictRe: /Minions have \+\d+% to all Elemental Resistances/i, tags: ['minionRes'], statKeywords: ['minion', 'stat_1423639565', '召唤生物全元素抗性'] },
+  // Verified against PoB Data/ModMaster.lua:30 (AllResistancesMinionResistances, Suffix, Ring/Amulet)
+  {
+    id: 'minion_res_jewellery',
+    affix: 'suffix',
+    slots: ['Ring 1', 'Ring 2', 'Amulet'],
+    mod: '+9% to all Elemental Resistances\nMinions have +12% to all Elemental Resistances',
+    mods: ['+9% to all Elemental Resistances', 'Minions have +12% to all Elemental Resistances'],
+    labelZh: '+9% 全抗 / 召唤全抗 +12%',
+    conflictRe: /Minions have \+\d+% to all Elemental Resistances/i,
+    tags: ['minionRes', 'fireRes', 'coldRes', 'lightningRes'],
+    statKeywords: ['minion', 'stat_1423639565', '召唤生物全元素抗性']
+  },
+  // Verified against PoB Data/ModMaster.lua:254-255 (MinionLife, Suffix, Shield 16-20% / Ring 11-15%)
+  {
+    id: 'minion_life_shield',
+    affix: 'suffix',
+    slots: ['Weapon 2'],
+    itemTypes: ['Shield'],
+    mod: 'Minions have 20% increased maximum Life',
+    labelZh: '召唤生物最大生命 +20%',
+    conflictRe: /Minions have \d+% increased maximum Life/i,
+    tags: ['minionLife'],
+    statKeywords: ['minion', 'stat_770672621', '召唤生物最大生命']
+  },
+  {
+    id: 'minion_life_ring',
+    affix: 'suffix',
+    slots: ['Ring 1', 'Ring 2'],
+    mod: 'Minions have 15% increased maximum Life',
+    labelZh: '召唤生物最大生命 +15%',
+    conflictRe: /Minions have \d+% increased maximum Life/i,
+    tags: ['minionLife'],
+    statKeywords: ['minion', 'stat_770672621', '召唤生物最大生命']
+  },
   { id: 'crit_chance_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: '25% increased Critical Strike Chance', labelZh: '+25% 暴击率', conflictRe: /increased Critical Strike Chance$/i, statKeywords: ['critical_strike_chance', 'stat_2375316951', 'stat_587431675'] },
   { id: 'crit_multi_amulet', affix: 'suffix', slots: ['Amulet', 'Weapon 1'], mod: '+25% to Global Critical Strike Multiplier', labelZh: '+25% 全局暴击伤害加成', conflictRe: /Critical Strike Multiplier/i, statKeywords: ['critical_strike_multiplier', 'stat_3556824919'] },
   { id: 'dot_multi_weapon', affix: 'suffix', slots: ['Weapon 1', 'Amulet'], mod: '+18% to Damage over Time Multiplier', labelZh: '+18% 持续伤害加成', conflictRe: /Damage over Time Multiplier/i, statKeywords: ['dot_multi', 'damage_over_time'] },
@@ -1042,7 +1076,6 @@ export const BENCH_CRAFTS = [
   { id: 'phys_taken_as_helm', affix: 'prefix', slots: ['Helmet'], mod: '8% of Physical Damage from Hits taken as Fire Damage', labelZh: '8% 承受物理击中伤转火焰', conflictRe: /Physical Damage from Hits taken as/i, statKeywords: ['ehp', 'armour', 'phys'] },
   { id: 'ms_boots', affix: 'prefix', slots: ['Boots'], mod: '24% increased Movement Speed', labelZh: '+24% 移动速度', conflictRe: /increased Movement Speed$/i, statKeywords: ['movement_speed'] },
   { id: 'minion_dmg_gloves', affix: 'prefix', slots: ['Gloves', 'Helmet', 'Weapon 2'], mod: 'Minions deal 22% increased Damage', labelZh: '召唤生物伤害 +22%', conflictRe: /Minions deal \d+% increased Damage/i, statKeywords: ['minion', 'stat_1589917703'] },
-  { id: 'minion_life_gear', affix: 'prefix', slots: ['Helmet', 'Gloves', 'Weapon 2'], mod: 'Minions have 20% increased maximum Life', labelZh: '召唤生物最大生命 +20%', conflictRe: /Minions have \d+% increased maximum Life/i, tags: ['minionLife'], statKeywords: ['minion', 'stat_770672621', '召唤生物最大生命'] },
   { id: 'minion_dmg_weapon', affix: 'prefix', slots: ['Weapon 1'], mod: 'Minions deal 55% increased Damage', labelZh: '召唤生物伤害 +55%', conflictRe: /Minions deal \d+% increased Damage/i, statKeywords: ['minion', 'stat_1589917703'] },
   { id: 'spell_dmg_weapon', affix: 'prefix', slots: ['Weapon 1'], mod: '65% increased Spell Damage', labelZh: '+65% 法术伤害', conflictRe: /increased Spell Damage$/i, statKeywords: ['spell_damage', 'stat_2974417149'] },
   { id: 'phys_pct_weapon', affix: 'prefix', slots: ['Weapon 1'], mod: '129% increased Physical Damage', labelZh: '+129% 局部物理伤害', conflictRe: /increased Physical Damage$/i, statKeywords: ['physical_damage', 'stat_1509134228'] },
@@ -1057,24 +1090,31 @@ export function applyBenchCraft(rawText, craftEntry, craftability) {
 
   // Exclude existing crafted mods (they will be replaced) when checking natural mod conflicts
   const naturalEntries = sections.explicitEntries.filter(e => !e.tags.has('crafted'))
+  const craftLines = Array.isArray(craftEntry.mods) && craftEntry.mods.length > 0
+    ? craftEntry.mods.map(line => String(line || '').trim()).filter(Boolean)
+    : [String(craftEntry.mod || '').trim()].filter(Boolean)
+  if (!craftLines.length) return null
+
   if (craftEntry.conflictRe && naturalEntries.some(e => craftEntry.conflictRe.test(e.text))) {
     return null
   }
   // Avoid re-applying the exact same crafted mod or downgrading an existing stronger bench craft of the same family
   if (craftability.hasExistingCraft && craftability.existingCraftMod) {
-    if (craftability.existingCraftMod.toLowerCase() === craftEntry.mod.toLowerCase()) {
+    const existingLower = craftability.existingCraftMod.toLowerCase()
+    if (existingLower === craftEntry.mod.toLowerCase() || craftLines.some(l => l.toLowerCase() === existingLower)) {
       return null
     }
     if (craftEntry.conflictRe && craftEntry.conflictRe.test(craftability.existingCraftMod)) {
       const curNum = Number(craftability.existingCraftMod.match(/\d+(?:\.\d+)?/)?.[0] || 0)
-      const nextNum = Number(craftEntry.mod.match(/\d+(?:\.\d+)?/)?.[0] || 0)
+      const nextMatchedLine = craftLines.find(l => craftEntry.conflictRe.test(l)) || craftLines[0]
+      const nextNum = Number(nextMatchedLine.match(/\d+(?:\.\d+)?/)?.[0] || 0)
       if (curNum >= nextNum) return null
     }
   }
 
   const nextExplicitEntries = [
     ...naturalEntries,
-    { rawLine: `{crafted}${craftEntry.mod}`, text: craftEntry.mod, tags: new Set(['crafted']) }
+    ...craftLines.map(line => ({ rawLine: `{crafted}${line}`, text: line, tags: new Set(['crafted']) }))
   ]
 
   const updatedRaw = rebuildPobRaw({

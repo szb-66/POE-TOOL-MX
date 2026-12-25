@@ -1796,22 +1796,123 @@ do
 		["dread march"] = true,
 		["feasting fiends"] = true,
 		["righteous army"] = true,
-		["sanctuary of thought"] = false,
+	}
+
+	local MINION_DEFENSE_SUPPORT_NAMES = {
+		["meat shield support"] = true,
+		["minion life support"] = true,
+		["elemental army support"] = true,
+		["empower support"] = true,
+		["minion and totem elemental resistance support"] = true,
 	}
 
 	local function normSkillName(raw)
 		return tostring(raw or ""):lower():gsub("^vaal%s+", ""):gsub("^%s+", ""):gsub("%s+$", "")
 	end
 
-	local function buildHasLiegeOfPrimordial(buildObj)
-		if not buildObj or not buildObj.spec or not buildObj.spec.allocNodes then return false end
-		for _, node in pairs(buildObj.spec.allocNodes) do
-			if node and node.ascendancyName and tostring(node.dn or ""):lower() == "liege of the primordial" then
+	local function shallowCopyTable(tbl)
+		if type(tbl) ~= "table" then return tbl end
+		local copy = {}
+		for k, v in pairs(tbl) do
+			copy[k] = v
+		end
+		return copy
+	end
+
+	local function isActiveSkillMinionLike(sk)
+		if not sk then return false end
+		local ge = sk.activeEffect and sk.activeEffect.grantedEffect or nil
+		local sf = sk.skillFlags or (ge and ge.baseFlags) or nil
+		local st = sk.skillTypes or (ge and ge.skillTypes) or nil
+		return (sk.minion ~= nil)
+			or (type(sf) == "table" and (sf.minion == true or sf.haveMinion == true))
+			or (type(st) == "table" and SkillType and (st[SkillType.Minion] == true or st[SkillType.CreatesMinion] == true))
+	end
+
+	local function buildIsMinionFocused(buildObj, env)
+		local activeEnv = env or (buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv) or nil
+		local player = activeEnv and activeEnv.player or nil
+		local mainSk = player and player.mainSkill or nil
+		if isActiveSkillMinionLike(mainSk) then
+			return true
+		end
+		if buildObj and buildObj.skillsTab and type(buildObj.skillsTab.socketGroupList) == "table" then
+			for _, grp in ipairs(buildObj.skillsTab.socketGroupList) do
+				if grp and grp.enabled ~= false and grp.slotEnabled ~= false and grp.includeInFullDPS == true then
+					for _, dSk in ipairs(grp.displaySkillList or {}) do
+						if isActiveSkillMinionLike(dSk) then
+							return true
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function skillGroupHasCwdtOrTrigger(sk)
+		local grp = sk and sk.socketGroup or nil
+		if grp and type(grp.gemList) == "table" then
+			for _, g in ipairs(grp.gemList) do
+				if g and g.enabled ~= false then
+					local n = tostring(g.nameSpec or (g.gemData and g.gemData.name) or ""):lower()
+					if n:find("cast when damage taken", 1, true) then
+						return true
+					end
+				end
+			end
+		end
+		for _, eff in ipairs((sk and sk.effectList) or {}) do
+			local gn = tostring(eff and eff.grantedEffect and eff.grantedEffect.name or ""):lower()
+			if gn:find("cast when damage taken", 1, true) then
 				return true
 			end
 		end
 		return false
 	end
+
+	local function skillHasMinionDefenseSupport(sk)
+		local grp = sk and sk.socketGroup or nil
+		if grp and type(grp.gemList) == "table" then
+			for _, g in ipairs(grp.gemList) do
+				if g and g.enabled ~= false then
+					local n = tostring(g.nameSpec or (g.gemData and g.gemData.name) or ""):lower()
+					if MINION_DEFENSE_SUPPORT_NAMES[n] or MINION_DEFENSE_SUPPORT_NAMES[n .. " support"] then
+						return true
+					end
+				end
+			end
+		end
+		for _, eff in ipairs((sk and sk.effectList) or {}) do
+			local gn = tostring(eff and eff.grantedEffect and eff.grantedEffect.name or ""):lower()
+			if MINION_DEFENSE_SUPPORT_NAMES[gn] or MINION_DEFENSE_SUPPORT_NAMES[gn .. " support"] then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function buildHasLiegeOfPrimordial(buildObj, env)
+		local activeEnv = env or (buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv) or nil
+		-- 1. Authoritative: env.allocNodes covers BOTH direct Ascendancy allocation AND Forbidden Flame/Flesh grants
+		if activeEnv and type(activeEnv.allocNodes) == "table" then
+			for _, node in pairs(activeEnv.allocNodes) do
+				if node and tostring(node.dn or ""):lower() == "liege of the primordial" then
+					return true
+				end
+			end
+		end
+		-- 2. Fallback: buildObj.spec.allocNodes
+		if buildObj and buildObj.spec and type(buildObj.spec.allocNodes) == "table" then
+			for _, node in pairs(buildObj.spec.allocNodes) do
+				if node and tostring(node.dn or ""):lower() == "liege of the primordial" then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	_minionSurv.buildHasLiegeOfPrimordial = buildHasLiegeOfPrimordial
 
 	local function buildHasMawOfMischief(buildObj)
 		if not buildObj or not buildObj.itemsTab or not buildObj.itemsTab.slots then return false end
@@ -1873,7 +1974,7 @@ do
 		return false
 	end
 
-	function _minionSurv.classifySkillTier(activeSkill, buildObj, hasMI, hasLiege)
+	function _minionSurv.classifySkillTier(activeSkill, buildObj, hasMI, hasLiege, opts)
 		if not activeSkill then return "exempt", "" end
 		local ge = activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect or nil
 		local rawName = (ge and ge.name) or ""
@@ -1897,6 +1998,11 @@ do
 			return "exempt", rawName
 		end
 
+		local isMain = opts and opts.isMain == true
+		local isMinionBuild = (opts and opts.isMinionBuild ~= nil)
+			and (opts.isMinionBuild == true)
+			or buildIsMinionFocused(buildObj, opts and opts.env)
+
 		local isPermanent = (type(sf) == "table" and sf.permanentMinion == true)
 		if CRITICAL_PERMANENT_SKILLS[lower] and isPermanent then
 			return "critical", rawName
@@ -1906,6 +2012,16 @@ do
 			local isGolem = (type(sf) == "table" and sf.golem == true) or (lower:find("golem", 1, true) ~= nil)
 			if isGolem and hasLiege then
 				return "auto_resummon", rawName
+			end
+			-- Non-main utility / CWDT golem on non-minion builds (e.g. Deadeye running 1-link Ice Golem or CWDT Stone Golem):
+			-- NEVER treat as a protected redline minion!
+			if not isMain then
+				if skillGroupHasCwdtOrTrigger(activeSkill) then
+					return "utility_golem", rawName
+				end
+				if isGolem and not isMinionBuild and not skillHasMinionDefenseSupport(activeSkill) then
+					return "utility_golem", rawName
+				end
 			end
 			return "permanent", rawName
 		end
@@ -1925,8 +2041,8 @@ do
 		return 75
 	end
 
-	function _minionSurv.extractFromMinionOutput(mOut, activeSkill, buildObj, hasMI, hasLiege)
-		local tier, skillName = _minionSurv.classifySkillTier(activeSkill, buildObj, hasMI, hasLiege)
+	function _minionSurv.extractFromMinionOutput(mOut, activeSkill, buildObj, hasMI, hasLiege, opts)
+		local tier, skillName = _minionSurv.classifySkillTier(activeSkill, buildObj, hasMI, hasLiege, opts)
 		local known = (type(mOut) == "table" and num(mOut.Life, 0) > 0)
 		local minionObj = activeSkill and activeSkill.minion or nil
 		local minionTypeName = (minionObj and minionObj.minionData and minionObj.minionData.name) or ""
@@ -2088,7 +2204,8 @@ do
 		local aChaosShort = math.max(0, 20 - num(after.minionChaosRes, 20))
 		local chaosRepairBonus = math.max(-8, math.min(6, (bChaosShort - aChaosShort) * 0.12))
 
-		return tonumber(string.format("%.2f", basePct + eleRepairBonus + chaosRepairBonus))
+		local rawTotal = math.max(-100, math.min(80, basePct + eleRepairBonus + chaosRepairBonus))
+		return tonumber(string.format("%.2f", rawTotal))
 	end
 
 	local function tierPriority(tier, skillName)
@@ -2110,8 +2227,9 @@ do
 		local mainEnv = b.calcsTab.mainEnv
 		if not mainEnv or not mainEnv.player then return results end
 
-		local hasLiege = buildHasLiegeOfPrimordial(b)
+		local hasLiege = buildHasLiegeOfPrimordial(b, mainEnv)
 		local hasMI = _minionSurv.detectMinionInstability(b, nil, mainEnv.player.modDB, nil, true)
+		local isMinionBuild = buildIsMinionFocused(b, mainEnv)
 		local mainSkill = mainEnv.player.mainSkill
 		local mainOutput = b.calcsTab.mainOutput or {}
 
@@ -2124,7 +2242,7 @@ do
 
 		local seenKey = {}
 		local function makeEntry(sk, mOut, isMain)
-			local info = _minionSurv.extractFromMinionOutput(mOut, sk, b, hasMI, hasLiege)
+			local info = _minionSurv.extractFromMinionOutput(mOut, sk, b, hasMI, hasLiege, { isMain = isMain, isMinionBuild = isMinionBuild, env = mainEnv })
 			local grp = sk and sk.socketGroup or nil
 			local gIdx = (grp and groupIndexMap[grp]) or (isMain and (b.mainSocketGroup or 1)) or 0
 			return {
@@ -2180,7 +2298,7 @@ do
 				local grp = sk.socketGroup
 				local isSynthetic = grp and type(grp.label) == "string" and grp.label:match("^Advisor ") ~= nil
 				if not isSynthetic then
-					local tier, skName = _minionSurv.classifySkillTier(sk, b, hasMI, hasLiege)
+					local tier, skName = _minionSurv.classifySkillTier(sk, b, hasMI, hasLiege, { isMain = false, isMinionBuild = isMinionBuild, env = mainEnv })
 					if tier == "critical" or tier == "permanent" or tier == "auto_resummon" then
 						local nKey = normSkillName(skName)
 						local gIdx = (grp and groupIndexMap[grp]) or 0
@@ -2265,17 +2383,18 @@ do
 	end
 
 	function _minionSurv.evaluateAuxForOverride(b, baseAuxList, override, deadlineMs)
-		if not b or type(baseAuxList) ~= "table" or #baseAuxList == 0 then return nil end
-		if deadlineMs and GetTime() > deadlineMs then return nil end
+		if not b or type(baseAuxList) ~= "table" or #baseAuxList == 0 then return nil, false end
+		if deadlineMs and (GetTime() or 0) > deadlineMs then return nil, true end
 		local calcs = b.calcsTab and b.calcsTab.calcs
-		if not calcs then return nil end
+		if not calcs then return nil, false end
 
 		local okBase, baseEnv, cPlayer, cEnemy, cMinion = pcall(calcs.initEnv, b, "CALCULATOR", override)
-		if not okBase or not baseEnv or not baseEnv.player then return nil end
+		if not okBase or not baseEnv or not baseEnv.player then return nil, false end
 		pcall(calcs.perform, baseEnv, true) -- skipEHP=true on base player pass for speed; aux minions run skipEHP=false
 
-		local hasLiege = buildHasLiegeOfPrimordial(b)
+		local hasLiege = buildHasLiegeOfPrimordial(b, baseEnv)
 		local hasMI = _minionSurv.detectMinionInstability(b, nil, baseEnv.player.modDB, nil, true)
+		local isMinionBuild = buildIsMinionFocused(b, baseEnv)
 		local groupIndexMap = {}
 		if b.skillsTab and type(b.skillsTab.socketGroupList) == "table" then
 			for idx, grp in ipairs(b.skillsTab.socketGroupList) do
@@ -2284,9 +2403,13 @@ do
 		end
 		local accel = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skills = true, everything = true }
 		local afterList = {}
+		local partialTimedOut = false
 
 		for _, baseEntry in ipairs(baseAuxList) do
-			if deadlineMs and GetTime() > deadlineMs then break end
+			if deadlineMs and (GetTime() or 0) > deadlineMs then
+				partialTimedOut = true
+				break
+			end
 			local targetName = normSkillName(baseEntry.skillName)
 			local targetSk = nil
 			for _, sk in ipairs(baseEnv.player.activeSkillList or {}) do
@@ -2312,7 +2435,7 @@ do
 					subEnv.player.mainSkill = targetSk
 					local okPerf = pcall(calcs.perform, subEnv, false)
 					if okPerf and subEnv.minion and subEnv.minion.output then
-						local info = _minionSurv.extractFromMinionOutput(subEnv.minion.output, targetSk, b, hasMI, hasLiege)
+						local info = _minionSurv.extractFromMinionOutput(subEnv.minion.output, targetSk, b, hasMI, hasLiege, { isMain = false, isMinionBuild = isMinionBuild, env = baseEnv })
 						if info.known then
 							afterList[#afterList + 1] = {
 								key = baseEntry.key,
@@ -2343,7 +2466,28 @@ do
 			end
 		end
 
-		return afterList
+		return afterList, partialTimedOut
+	end
+
+	function _minionSurv.applyAuxAuditToRecord(rec, baseAuxList, afterAuxList, partialTimedOut)
+		if not rec then return false, nil end
+		if type(baseAuxList) ~= "table" or #baseAuxList == 0 or type(afterAuxList) ~= "table" or #afterAuxList == 0 then
+			if partialTimedOut then
+				rec.auxAuditStatus = "timed_out"
+				rec.auxAuditTimedOut = true
+			end
+			return false, nil
+		end
+		-- Never mutate shared baseMetrics reference in place (P2-3 fix)
+		if rec.before then
+			local clonedBefore = shallowCopyTable(rec.before)
+			clonedBefore.auxMinionSurvival = baseAuxList
+			rec.before = clonedBefore
+		end
+		local broken, brokenCode = _minionSurv.attachAuxAuditToCandidate(nil, rec.after, rec.delta, baseAuxList, afterAuxList)
+		rec.auxAuditStatus = partialTimedOut and "partial_timed_out" or "completed"
+		rec.auxAuditTimedOut = partialTimedOut == true
+		return broken, brokenCode
 	end
 
 	function _minionSurv.attachAuxAuditToCandidate(beforeMetrics, afterMetrics, delta, baseAuxList, afterAuxList)
@@ -2442,10 +2586,10 @@ do
 
 			local bChaos = num(before.minionChaosRes, 0)
 			local aChaos = num(after.minionChaosRes, 0)
-			local bChaosMax = num(before.minionChaosResMax, 75)
-			local aChaosMax = num(after.minionChaosResMax, 75)
-			if (bChaos >= bChaosMax - 0.5 and aChaos < aChaosMax - 0.5)
-				or (bChaos >= 20 and aChaos < 0) then
+			if before.minionSurvivalTier == "critical" and bChaos >= 0 and aChaos < 0 then
+				return true, "MINION_CHAOS_RES_DROP"
+			end
+			if bChaos >= 0 and (bChaos - aChaos) >= 12 and aChaos < 20 then
 				return true, "MINION_CHAOS_RES_DROP"
 			end
 
@@ -2459,14 +2603,19 @@ do
 			local aPhys = num(after.minionPhysMaxHit, 0)
 			local physPct = bPhys > 0 and ((aPhys - bPhys) / bPhys * 100) or 0
 
-			if lifePct <= -15 or (ehpPct <= -20 and physPct <= -12) then
+			local lifeLimit = before.minionSurvivalTier == "critical" and -12 or -15
+			local ehpLimit = before.minionSurvivalTier == "critical" and -18 or -22
+			local physLimit = before.minionSurvivalTier == "critical" and -8 or -10
+			if lifePct <= lifeLimit or (ehpPct <= ehpLimit and physPct <= physLimit) then
 				return true, "MINION_SURVIVAL_REGRESSION"
 			end
 
-			local bRegen = num(before.minionLifeRegen, 0)
-			local aRegen = num(after.minionLifeRegen, 0)
-			if bRegen >= 200 and (bRegen - aRegen) >= 150 and aRegen < bRegen * 0.55 then
-				return true, "MINION_SUSTAIN_DROP"
+			if not (opts and opts.ignoreSustain) then
+				local bRegen = num(before.minionLifeRegen, 0)
+				local aRegen = num(after.minionLifeRegen, 0)
+				if bRegen >= 150 and bLife > 0 and (bRegen / bLife) >= 0.015 and aRegen < bRegen * 0.45 and (bRegen - aRegen) >= 120 then
+					return true, "MINION_SUSTAIN_DROP"
+				end
 			end
 		end
 
@@ -3907,8 +4056,9 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 
 	local hasMinionInstability = _minionSurv.detectMinionInstability(buildObj, ksSet, mainModDB, removedSet, isMainOutput)
-	local hasLiegeOfPrimordial = _minionSurv.buildHasLiegeOfPrimordial(buildObj)
-	local minionSurv = _minionSurv.extractFromMinionOutput(output.Minion, player and player.mainSkill or nil, buildObj, hasMinionInstability, hasLiegeOfPrimordial)
+	local activeEnvForLiege = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv or nil
+	local hasLiegeOfPrimordial = _minionSurv.buildHasLiegeOfPrimordial(buildObj, activeEnvForLiege)
+	local minionSurv = _minionSurv.extractFromMinionOutput(output.Minion, player and player.mainSkill or nil, buildObj, hasMinionInstability, hasLiegeOfPrimordial, { isMain = true, env = activeEnvForLiege })
 
 	return {
 		activeDpsField = activeDpsField,
@@ -4339,6 +4489,18 @@ local function computeDelta(before, after)
 		minionColdResDiff = minionSurvKnown and (num(after.minionColdRes, 0) - num(before.minionColdRes, 0)) or 0,
 		minionLightningResDiff = minionSurvKnown and (num(after.minionLightningRes, 0) - num(before.minionLightningRes, 0)) or 0,
 		minionChaosResDiff = minionSurvKnown and (num(after.minionChaosRes, 0) - num(before.minionChaosRes, 0)) or 0,
+		minionEleMissBefore = minionSurvKnown and (
+			math.max(0, num(before.minionFireResMax, 75) - num(before.minionFireRes, 0))
+			+ math.max(0, num(before.minionColdResMax, 75) - num(before.minionColdRes, 0))
+			+ math.max(0, num(before.minionLightningResMax, 75) - num(before.minionLightningRes, 0))
+		) or 0,
+		minionEleMissAfter = minionSurvKnown and (
+			math.max(0, num(after.minionFireResMax, 75) - num(after.minionFireRes, 0))
+			+ math.max(0, num(after.minionColdResMax, 75) - num(after.minionColdRes, 0))
+			+ math.max(0, num(after.minionLightningResMax, 75) - num(after.minionLightningRes, 0))
+		) or 0,
+		minionChaosShortBefore = minionSurvKnown and math.max(0, 20 - num(before.minionChaosRes, 20)) or 0,
+		minionChaosShortAfter = minionSurvKnown and math.max(0, 20 - num(after.minionChaosRes, 20)) or 0,
 		minionLifeRegenDiff = minionSurvKnown and (num(after.minionLifeRegen, 0) - num(before.minionLifeRegen, 0)) or 0,
 		minionEffectiveSurvPct = 0,
 	}
@@ -7262,24 +7424,30 @@ local function runOptimizeAnoints(b, params)
 
 	table.sort(candidates, function(a, b2) return a.score > b2.score end)
 	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
-	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 60) or nil
+	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + (tonumber(params.auxAuditBudgetMs) or 260)) or nil
 	local trimmed = {}
 	for i = 1, #candidates do
 		if #trimmed >= limit then break end
 		local cand = candidates[i]
 		local auxBroken = false
-		if #baseAuxList > 0 and auxDeadline and (GetTime() or 0) <= auxDeadline then
+		if #baseAuxList > 0 then
 			local targetNode = b.spec.tree.nodes and b.spec.tree.nodes[cand.nodeId]
-			if targetNode then
+			if targetNode and auxDeadline and (GetTime() or 0) <= auxDeadline then
 				local ov = { addNodes = { [targetNode] = true } }
 				if amuletWithoutAnoint then
 					ov.repSlotName = "Amulet"
 					ov.repItem = amuletWithoutAnoint
 				end
-				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, ov, auxDeadline)
+				local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, ov, auxDeadline)
 				if afterAux then
-					auxBroken = _minionSurv.attachAuxAuditToCandidate(cand.before, cand.after, cand.delta, baseAuxList, afterAux)
+					auxBroken = _minionSurv.applyAuxAuditToRecord(cand, baseAuxList, afterAux, timedOut)
+				elseif timedOut then
+					cand.auxAuditStatus = "timed_out"
+					cand.auxAuditTimedOut = true
 				end
+			else
+				cand.auxAuditStatus = "timed_out"
+				cand.auxAuditTimedOut = true
 			end
 		end
 		if not auxBroken then
@@ -7451,7 +7619,7 @@ local function isHardForbiddenPassiveNode(node, protectSpectreLimit)
 	return false
 end
 
-local function isSoftProtectedPassiveNode(b, node)
+local function isSoftProtectedPassiveNode(b, node, protectMinionDefense)
 	if not node then return false end
 	if node.type == "Keystone" then
 		return true
@@ -7460,7 +7628,7 @@ local function isSoftProtectedPassiveNode(b, node)
 		return true
 	end
 	local stats = resolveNodeStats(b, node)
-	if _minionSurv.isSoftProtectedMinionDefenseNode(node, stats) then
+	if protectMinionDefense and _minionSurv.isSoftProtectedMinionDefenseNode(node, stats) then
 		return true
 	end
 	for _, line in ipairs(stats) do
@@ -7525,6 +7693,8 @@ local function runAnalyzePassives(b, params)
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local protectSpectreLimit, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	local protectMinionDefense = (baseMetrics.minionSurvivalProtected == true) or (#baseAuxList > 0)
 	local function buildPassiveCtx(removeSet, addSet)
 		local ctx = {}
 		if removeSet then ctx.removeNodes = removeSet end
@@ -7568,7 +7738,7 @@ local function runAnalyzePassives(b, params)
 					hasHardForbidden = true
 					break
 				end
-				if isSoftProtectedPassiveNode(b, dNode) then
+				if isSoftProtectedPassiveNode(b, dNode, protectMinionDefense) then
 					softNames[#softNames + 1] = dNode.dn or ("Node " .. tostring(dNode.id))
 				end
 				nodeIds[#nodeIds + 1] = dNode.id
@@ -8006,19 +8176,34 @@ local function runAnalyzePassives(b, params)
 	local topSwaps = {}
 	for i = 1, math.min(#swaps, 6) do topSwaps[#topSwaps + 1] = swaps[i] end
 
-	-- Lightweight Top-K auxiliary minion survivability audit (AG / Support Spectres / Golems)
-	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	-- Per-bucket budgeted Top-K auxiliary minion survivability audit (AG / Support Spectres / Golems)
+	-- Each bucket gets its own guaranteed budget so swaps are never starved by weakNodes!
+	local auxAuditStats = { weakAudited = 0, weakTimedOut = 0, masteryAudited = 0, masteryTimedOut = 0, swapsAudited = 0, swapsTimedOut = 0, elapsedMs = 0 }
 	if #baseAuxList > 0 then
-		local auxDeadline = (GetTime() or 0) + 65
+		local auxStartMs = GetTime() or 0
+		local weakDeadline = auxStartMs + (tonumber(params.auxWeakBudgetMs) or 350)
 		local safeWeak = {}
 		for _, w in ipairs(topWeak) do
 			local wn = b.spec.nodes and b.spec.nodes[w.nodeId]
 			local auxBroken = false
-			if wn and (GetTime() or 0) <= auxDeadline then
-				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = { [wn] = true } }, auxDeadline)
+			if wn and (GetTime() or 0) <= weakDeadline then
+				local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = { [wn] = true } }, weakDeadline)
 				if afterAux then
-					auxBroken = _minionSurv.attachAuxAuditToCandidate(w.before, w.after, w.delta, baseAuxList, afterAux)
+					auxBroken = _minionSurv.applyAuxAuditToRecord(w, baseAuxList, afterAux, timedOut)
+					if timedOut then
+						auxAuditStats.weakTimedOut = auxAuditStats.weakTimedOut + 1
+					else
+						auxAuditStats.weakAudited = auxAuditStats.weakAudited + 1
+					end
+				elseif timedOut then
+					w.auxAuditStatus = "timed_out"
+					w.auxAuditTimedOut = true
+					auxAuditStats.weakTimedOut = auxAuditStats.weakTimedOut + 1
 				end
+			elseif wn then
+				w.auxAuditStatus = "timed_out"
+				w.auxAuditTimedOut = true
+				auxAuditStats.weakTimedOut = auxAuditStats.weakTimedOut + 1
 			end
 			if not auxBroken then
 				safeWeak[#safeWeak + 1] = w
@@ -8026,17 +8211,31 @@ local function runAnalyzePassives(b, params)
 		end
 		topWeak = safeWeak
 
+		local masteryDeadline = (GetTime() or 0) + (tonumber(params.auxMasteryBudgetMs) or 240)
 		local safeMastery = {}
 		for _, ms in ipairs(topMasterySwaps) do
 			local mn = b.spec.nodes and b.spec.nodes[ms.nodeId]
 			local eff = b.spec.tree and b.spec.tree.masteryEffects and b.spec.tree.masteryEffects[ms.effectId]
 			local auxBroken = false
-			if mn and eff and (GetTime() or 0) <= auxDeadline then
+			if mn and eff and (GetTime() or 0) <= masteryDeadline then
 				local effNode = buildMasteryEffectNode(b, mn, eff)
-				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = { [mn] = true }, addNodes = { [effNode] = true } }, auxDeadline)
+				local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = { [mn] = true }, addNodes = { [effNode] = true } }, masteryDeadline)
 				if afterAux then
-					auxBroken = _minionSurv.attachAuxAuditToCandidate(ms.before, ms.after, ms.delta, baseAuxList, afterAux)
+					auxBroken = _minionSurv.applyAuxAuditToRecord(ms, baseAuxList, afterAux, timedOut)
+					if timedOut then
+						auxAuditStats.masteryTimedOut = auxAuditStats.masteryTimedOut + 1
+					else
+						auxAuditStats.masteryAudited = auxAuditStats.masteryAudited + 1
+					end
+				elseif timedOut then
+					ms.auxAuditStatus = "timed_out"
+					ms.auxAuditTimedOut = true
+					auxAuditStats.masteryTimedOut = auxAuditStats.masteryTimedOut + 1
 				end
+			elseif mn and eff then
+				ms.auxAuditStatus = "timed_out"
+				ms.auxAuditTimedOut = true
+				auxAuditStats.masteryTimedOut = auxAuditStats.masteryTimedOut + 1
 			end
 			if not auxBroken then
 				safeMastery[#safeMastery + 1] = ms
@@ -8044,10 +8243,11 @@ local function runAnalyzePassives(b, params)
 		end
 		topMasterySwaps = safeMastery
 
+		local swapsDeadline = (GetTime() or 0) + (tonumber(params.auxSwapsBudgetMs) or 400)
 		local safeSwaps = {}
 		for _, sw in ipairs(topSwaps) do
 			local auxBroken = false
-			if (GetTime() or 0) <= auxDeadline and sw.patch then
+			if sw.patch and (GetTime() or 0) <= swapsDeadline then
 				local remSet, addSet = {}, {}
 				for _, rid in ipairs(sw.patch.removeNodeIds or {}) do
 					local rn = b.spec.nodes and b.spec.nodes[rid]
@@ -8057,16 +8257,30 @@ local function runAnalyzePassives(b, params)
 					local an = b.spec.nodes and b.spec.nodes[aid]
 					if an then addSet[an] = true end
 				end
-				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = remSet, addNodes = addSet }, auxDeadline)
+				local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = remSet, addNodes = addSet }, swapsDeadline)
 				if afterAux then
-					auxBroken = _minionSurv.attachAuxAuditToCandidate(sw.before, sw.after, sw.delta, baseAuxList, afterAux)
+					auxBroken = _minionSurv.applyAuxAuditToRecord(sw, baseAuxList, afterAux, timedOut)
+					if timedOut then
+						auxAuditStats.swapsTimedOut = auxAuditStats.swapsTimedOut + 1
+					else
+						auxAuditStats.swapsAudited = auxAuditStats.swapsAudited + 1
+					end
+				elseif timedOut then
+					sw.auxAuditStatus = "timed_out"
+					sw.auxAuditTimedOut = true
+					auxAuditStats.swapsTimedOut = auxAuditStats.swapsTimedOut + 1
 				end
+			elseif sw.patch then
+				sw.auxAuditStatus = "timed_out"
+				sw.auxAuditTimedOut = true
+				auxAuditStats.swapsTimedOut = auxAuditStats.swapsTimedOut + 1
 			end
 			if not auxBroken then
 				safeSwaps[#safeSwaps + 1] = sw
 			end
 		end
 		topSwaps = safeSwaps
+		auxAuditStats.elapsedMs = math.max(0, (GetTime() or 0) - auxStartMs)
 	end
 
 	local focusNodeIds = {}
@@ -8087,6 +8301,7 @@ local function runAnalyzePassives(b, params)
 		remainingLevelUpPoints = remainingLevelPoints,
 		swaps = topSwaps,
 		masterySwaps = topMasterySwaps,
+		auxAuditSummary = #baseAuxList > 0 and auxAuditStats or nil,
 		treeMap = buildPassiveTreeMap(b, focusNodeIds),
 	}
 end
@@ -9595,23 +9810,31 @@ local function runScreenSlotUniques(b, params)
 
 	table.sort(candidates, function(a, b2) return a.score > b2.score end)
 	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
-	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 55) or nil
+	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + (tonumber(params.auxAuditBudgetMs) or 260)) or nil
 	local trimmed = {}
 	for i = 1, #candidates do
 		if #trimmed >= limit then break end
 		local cand = candidates[i]
 		local auxBroken = false
-		if #baseAuxList > 0 and auxDeadline and (GetTime() or 0) <= auxDeadline and cand.rawText then
-			local okIt, repItem = pcall(function()
-				local it = new("Item"):Item(cand.rawText)
-				if it and it.base then it:NormaliseQuality() end
-				return it
-			end)
-			if okIt and repItem and repItem.base then
-				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = slotName, repItem = repItem }, auxDeadline)
-				if afterAux then
-					auxBroken = _minionSurv.attachAuxAuditToCandidate(cand.before, cand.after, cand.delta, baseAuxList, afterAux)
+		if #baseAuxList > 0 then
+			if auxDeadline and (GetTime() or 0) <= auxDeadline and cand.rawText then
+				local okIt, repItem = pcall(function()
+					local it = new("Item"):Item(cand.rawText)
+					if it and it.base then it:NormaliseQuality() end
+					return it
+				end)
+				if okIt and repItem and repItem.base then
+					local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = slotName, repItem = repItem }, auxDeadline)
+					if afterAux then
+						auxBroken = _minionSurv.applyAuxAuditToRecord(cand, baseAuxList, afterAux, timedOut)
+					elseif timedOut then
+						cand.auxAuditStatus = "timed_out"
+						cand.auxAuditTimedOut = true
+					end
 				end
+			else
+				cand.auxAuditStatus = "timed_out"
+				cand.auxAuditTimedOut = true
 			end
 		end
 		if not auxBroken then
@@ -10001,7 +10224,7 @@ local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDP
 	if #rareSockets > 0 then
 		local blankWeItem = new("Item"):Item(buildVirtualWatchersEyeRaw({}))
 		local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
-		local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 40) or nil
+		local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 180) or nil
 		local bestSafe = nil
 		local skippedByConstraint = 0
 		for _, rs in ipairs(rareSockets) do
@@ -10281,7 +10504,7 @@ local function runOptimizeWatchersEye(b, params)
 	if target.targetMode == "replace_rare" or target.targetMode == "replace_existing_we" then
 		local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
 		if #baseAuxList > 0 then
-			local auxDeadline = (GetTime() or 0) + 45
+			local auxDeadline = (GetTime() or 0) + 220
 			local function auditWeList(list)
 				local kept = {}
 				for _, entry in ipairs(list) do
@@ -10291,11 +10514,17 @@ local function runOptimizeWatchersEye(b, params)
 						if okIt and repItem and repItem.base then
 							local ov = { repSlotName = target.targetSlotName, repItem = repItem }
 							if target.virtualNode then ov.addNodes = { [target.virtualNode] = true } end
-							local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, ov, auxDeadline)
+							local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, ov, auxDeadline)
 							if afterAux then
-								auxBroken = _minionSurv.attachAuxAuditToCandidate(entry.before, entry.after, entry.delta, baseAuxList, afterAux)
+								auxBroken = _minionSurv.applyAuxAuditToRecord(entry, baseAuxList, afterAux, timedOut)
+							elseif timedOut then
+								entry.auxAuditStatus = "timed_out"
+								entry.auxAuditTimedOut = true
 							end
 						end
+					elseif entry.rawText then
+						entry.auxAuditStatus = "timed_out"
+						entry.auxAuditTimedOut = true
 					end
 					if not auxBroken then
 						kept[#kept + 1] = entry
@@ -10703,7 +10932,7 @@ local function runEvaluateReferenceDiffBatch(b, params)
 	-- Lightweight Top-K auxiliary minion survivability audit for reference diff slot/jewel candidates
 	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
 	if #baseAuxList > 0 then
-		local auxDeadline = (GetTime() or 0) + 55
+		local auxDeadline = (GetTime() or 0) + 260
 		local slotOrder = {}
 		for idx, r in ipairs(slotResults) do
 			if r and r.ok and params.slotCandidates and params.slotCandidates[idx] then
@@ -10712,19 +10941,26 @@ local function runEvaluateReferenceDiffBatch(b, params)
 		end
 		table.sort(slotOrder, function(a, b2) return a.score > b2.score end)
 		for k = 1, math.min(#slotOrder, 6) do
-			if (GetTime() or 0) > auxDeadline then break end
 			local idx = slotOrder[k].idx
 			local r = slotResults[idx]
-			local cand = params.slotCandidates[idx]
-			local okIt, repItem = pcall(function()
-				local it = new("Item"):Item(cand.rawText)
-				if it and it.base then it:NormaliseQuality() end
-				return it
-			end)
-			if okIt and repItem and repItem.base then
-				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = r.slotName, repItem = repItem }, auxDeadline)
-				if afterAux then
-					_minionSurv.attachAuxAuditToCandidate(r.before, r.after, r.delta, baseAuxList, afterAux)
+			if (GetTime() or 0) > auxDeadline then
+				r.auxAuditStatus = "timed_out"
+				r.auxAuditTimedOut = true
+			else
+				local cand = params.slotCandidates[idx]
+				local okIt, repItem = pcall(function()
+					local it = new("Item"):Item(cand.rawText)
+					if it and it.base then it:NormaliseQuality() end
+					return it
+				end)
+				if okIt and repItem and repItem.base then
+					local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = r.slotName, repItem = repItem }, auxDeadline)
+					if afterAux then
+						_minionSurv.applyAuxAuditToRecord(r, baseAuxList, afterAux, timedOut)
+					elseif timedOut then
+						r.auxAuditStatus = "timed_out"
+						r.auxAuditTimedOut = true
+					end
 				end
 			end
 		end
@@ -10761,7 +10997,7 @@ local function runEvaluateMultiPatchBundles(b, params)
 
 	local results = {}
 	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
-	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 55) or nil
+	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 260) or nil
 	local auxCheckedCount = 0
 	for idx, bundle in ipairs(params.bundles or {}) do
 		local bundleId = bundle.id or idx
@@ -11022,13 +11258,6 @@ local function runEvaluateMultiPatchBundles(b, params)
 						end
 						local after = extractMetrics(out, b, { defenseMechanics = afterDM, spec = bundleOverride.spec })
 						local delta = computeDelta(baseMetrics, after)
-						if #baseAuxList > 0 and auxCheckedCount < 6 and auxDeadline and (GetTime() or 0) <= auxDeadline then
-							auxCheckedCount = auxCheckedCount + 1
-							local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, bundleOverride, auxDeadline)
-							if afterAux then
-								_minionSurv.attachAuxAuditToCandidate(baseMetrics, after, delta, baseAuxList, afterAux)
-							end
-						end
 						outcome = {
 							id = bundleId,
 							ok = true,
@@ -11037,6 +11266,21 @@ local function runEvaluateMultiPatchBundles(b, params)
 							delta = delta,
 							score = tonumber(string.format("%.2f", scoreMetricsDelta(delta, objective))),
 						}
+						if #baseAuxList > 0 and auxCheckedCount < 6 then
+							auxCheckedCount = auxCheckedCount + 1
+							if auxDeadline and (GetTime() or 0) <= auxDeadline then
+								local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, bundleOverride, auxDeadline)
+								if afterAux then
+									_minionSurv.applyAuxAuditToRecord(outcome, baseAuxList, afterAux, timedOut)
+								elseif timedOut then
+									outcome.auxAuditStatus = "timed_out"
+									outcome.auxAuditTimedOut = true
+								end
+							else
+								outcome.auxAuditStatus = "timed_out"
+								outcome.auxAuditTimedOut = true
+							end
+						end
 					else
 						outcome = { id = bundleId, ok = false, error = tostring(out) }
 					end
@@ -11245,31 +11489,81 @@ function handlers.evaluateCandidateItems(params)
 		end
 	end
 
-	-- Lightweight Top-K auxiliary minion survivability audit for candidate items
+	-- Top-K auxiliary minion survivability audit for candidate items:
+	-- 1) Filter out candidates that ALREADY violate player/main-minion hard constraints first so illegal items
+	--    never consume Top-K slots;
+	-- 2) Budgeted full audit (default 450ms for Top-10) with explicit status marking (never silently skipped);
+	-- 3) Shallow-copy before metrics per audited candidate to prevent mutating shared baseMetrics (P2-3).
 	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	local auxAuditSummary = nil
 	if #baseAuxList > 0 then
+		local auxStartMs = GetTime() or 0
 		local auxObjective = params.objective or "balanced"
-		local ranked = {}
+		local _, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
+		local eligibleRanked = {}
+		local hardBrokenFallback = {}
 		for idx, r in ipairs(results) do
 			if r and r.ok and overrideByResultIdx[idx] then
-				ranked[#ranked + 1] = { idx = idx, sc = scoreMetricsDelta(r.delta, auxObjective) }
+				local sc = scoreMetricsDelta(r.delta, auxObjective)
+				local broken = isHardConstraintBroken(baseMetrics, r.after, configuredSpectres)
+				if not broken then
+					eligibleRanked[#eligibleRanked + 1] = { idx = idx, sc = sc }
+				else
+					r.auxAuditStatus = "skipped_hard_broken"
+					r.auxAuditTimedOut = false
+					hardBrokenFallback[#hardBrokenFallback + 1] = { idx = idx, sc = sc }
+				end
 			end
 		end
-		table.sort(ranked, function(a, b2) return a.sc > b2.sc end)
-		local auxDeadline = (GetTime() or 0) + 60
-		local maxAuxAudit = math.min(#ranked, tonumber(params.auxAuditTopK) or 10)
-		for k = 1, maxAuxAudit do
-			if (GetTime() or 0) > auxDeadline then break end
-			local idx = ranked[k].idx
+		table.sort(eligibleRanked, function(a, b2) return a.sc > b2.sc end)
+		-- If all candidates already broke some player constraint (e.g. raw trade batch before bench craft),
+		-- still audit top items from fallback so UI/intercepted reasons include aux minion violations!
+		local auditQueue = #eligibleRanked > 0 and eligibleRanked or hardBrokenFallback
+		if auditQueue == hardBrokenFallback then
+			table.sort(auditQueue, function(a, b2) return a.sc > b2.sc end)
+		end
+		local budgetMs = tonumber(params.auxAuditBudgetMs) or 600
+		local auxDeadline = auxStartMs + budgetMs
+		local maxAuxAudit = math.min(#auditQueue, tonumber(params.auxAuditTopK) or 10)
+		local auditedCount = 0
+		local timedOutCount = 0
+		for k = 1, #auditQueue do
+			local idx = auditQueue[k].idx
 			local r = results[idx]
-			local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, overrideByResultIdx[idx], auxDeadline)
-			if afterAux then
-				_minionSurv.attachAuxAuditToCandidate(r.before, r.after, r.delta, baseAuxList, afterAux)
+			if k > maxAuxAudit then
+				r.auxAuditStatus = "skipped_below_topk"
+				r.auxAuditTimedOut = false
+			elseif (GetTime() or 0) > auxDeadline then
+				r.auxAuditStatus = "timed_out"
+				r.auxAuditTimedOut = true
+				timedOutCount = timedOutCount + 1
+			else
+				local afterAux, timedOut = _minionSurv.evaluateAuxForOverride(b, baseAuxList, overrideByResultIdx[idx], auxDeadline)
+				if afterAux and #afterAux > 0 then
+					_minionSurv.applyAuxAuditToRecord(r, baseAuxList, afterAux, timedOut)
+					if timedOut then
+						timedOutCount = timedOutCount + 1
+					else
+						auditedCount = auditedCount + 1
+					end
+				else
+					r.auxAuditStatus = timedOut and "timed_out" or "completed"
+					r.auxAuditTimedOut = timedOut == true
+					if timedOut then timedOutCount = timedOutCount + 1 else auditedCount = auditedCount + 1 end
+				end
 			end
 		end
+		auxAuditSummary = {
+			totalEligible = #eligibleRanked,
+			targetTopK = maxAuxAudit,
+			auditedCount = auditedCount,
+			timedOutCount = timedOutCount,
+			budgetMs = budgetMs,
+			elapsedMs = math.max(0, (GetTime() or 0) - auxStartMs),
+		}
 	end
 
-	return { before = baseMetrics, results = results }
+	return { before = baseMetrics, results = results, auxAuditSummary = auxAuditSummary }
 end
 
 function handlers.optimizeGems(params)

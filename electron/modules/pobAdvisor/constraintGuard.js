@@ -364,13 +364,13 @@ export function annotateAsymptoticEhpDelta(delta, before = null, after = null) {
   return out
 }
 
-export function scoreDelta(delta, objective = 'balanced') {
+export function scoreDelta(delta, objective = 'balanced', before = null, after = null) {
   const normObj = normalizeObjective(objective)
   const dpsPct = Number(delta?.dpsPct) || 0
   const effectiveEhpPct = computeEffectiveEhpPct(delta)
   if (delta?.minionSurvivalActive === true) {
     const w = resolveMinionScoreWeights(normObj, delta?.minionFragile === true)
-    const minionSurvPct = computeEffectiveMinionSurvPct(delta)
+    const minionSurvPct = computeEffectiveMinionSurvPct(delta, before, after)
     return Number((dpsPct * w.dpsWeight + effectiveEhpPct * w.ehpWeight + minionSurvPct * w.minionWeight).toFixed(2))
   }
   const pref = ADVISOR_OBJECTIVES[normObj]
@@ -836,7 +836,7 @@ export function evaluateConstraints({
             code: 'MINION_RES_UNCAP',
             message: `召唤物${label}跌破上限（${Math.round(aVal)}% / ${Math.round(aMax)}%，缺 ${Math.ceil(aMax - aVal)}%）`
           })
-        } else if (bVal < bMax - 0.5 && aVal < bVal - 5) {
+        } else if (bVal < bMax - 0.5 && (bVal - aVal) >= 5) {
           violations.push({
             code: 'MINION_RES_UNCAP',
             message: `召唤物${label}尚未满抗且进一步下降 ${Math.round(bVal - aVal)}%（当前 ${Math.round(aVal)}%）`
@@ -851,7 +851,7 @@ export function evaluateConstraints({
           code: 'MINION_CHAOS_RES_DROP',
           message: `核心常驻召唤物混沌抗性跌为负值（${Math.round(bMChaos)}% → ${Math.round(aMChaos)}%）`
         })
-      } else if (bMChaos >= 0 && aMChaos < bMChaos - 12 && aMChaos < 20) {
+      } else if (bMChaos >= 0 && (bMChaos - aMChaos) >= 12 && aMChaos < 20) {
         violations.push({
           code: 'MINION_CHAOS_RES_DROP',
           message: `召唤物混沌抗性大幅下降（${Math.round(bMChaos)}% → ${Math.round(aMChaos)}%）`
@@ -926,7 +926,7 @@ export function evaluateConstraints({
             })
             break
           }
-          if (bVal < bMax - 0.5 && aVal < bVal - 6) {
+          if (bVal < bMax - 0.5 && (bVal - aVal) >= 6) {
             violations.push({
               code: 'AUX_MINION_RES_UNCAP',
               message: `副召唤「${mLabel}」${elLabel}未满且进一步下降 ${Math.round(bVal - aVal)}%`
@@ -1021,7 +1021,7 @@ export function evaluateConstraints({
     }
   }
 
-  const score = scoreDelta(annotatedDelta, objective)
+  const score = scoreDelta(annotatedDelta, objective, before, after)
 
   // 10. Layer 2 Soft Synergy Mechanic Guard (Divine Shield, MoM, Ghost Dance, etc.)
   const explicitRemoved = [

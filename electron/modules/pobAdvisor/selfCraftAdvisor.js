@@ -168,7 +168,16 @@ function inferBuildProfile(snapshot, resistanceProfile = null) {
   const isCiOrEs = Boolean(m.chaosInoculation) || ((Number(m.energyShield) || 0) > (Number(m.life) || 0) * 0.9)
   const isMinion = m.activeDpsField === 'MinionDPS' || (Number(m.minionDps) || 0) > (Number(m.totalDps) || 0) * 0.5 || m.isMinionSkill === true
   const protectedMinionList = (Array.isArray(snapshot?.minionSurvivalList) ? snapshot.minionSurvivalList : [])
-    .filter(x => x && x.known === true && x.protected === true && x.hasMinionInstability !== true)
+    .filter(x =>
+      x &&
+      x.known === true &&
+      x.protected === true &&
+      x.hasMinionInstability !== true &&
+      x.tier !== 'utility_golem' &&
+      x.tier !== 'auto_resummon' &&
+      x.tier !== 'exempt' &&
+      x.tier !== 'temporary'
+    )
   const minionHasEleGap = protectedMinionList.some(x =>
     (Number(x.fireRes) || 0) < (Number(x.fireResMax) || 75) - 0.5 ||
     (Number(x.coldRes) || 0) < (Number(x.coldResMax) || 75) - 0.5 ||
@@ -228,6 +237,23 @@ function inferBuildProfile(snapshot, resistanceProfile = null) {
   }
 }
 
+function isSlotShield(slot, rawText = '') {
+  const itemType = String(slot?.itemType || '').trim().toLowerCase()
+  if (itemType === 'shield') return true
+  if (itemType && itemType !== 'weapon 2') return false
+  const text = `${slot?.baseName || ''} ${slot?.name || ''} ${rawText || ''}`
+  return /\b(?:shield|buckler|bundle)\b|盾|圆盾|鸢盾|塔盾|魔盾|刺盾/i.test(text) || /Chance to Block:/i.test(text)
+}
+
+function craftMatchesSlotItemType(craft, slot, rawText = '') {
+  if (!Array.isArray(craft?.itemTypes) || craft.itemTypes.length === 0) return true
+  if (craft.itemTypes.includes('Shield')) {
+    return isSlotShield(slot, rawText)
+  }
+  const slotType = String(slot?.itemType || '').trim().toLowerCase()
+  return craft.itemTypes.some(t => String(t).toLowerCase() === slotType)
+}
+
 function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfile, slotWeightEntry, objective) {
   if (!craftability.canBenchCraft) return []
   const slotName = slot.slotName
@@ -236,6 +262,7 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
   const tryAdd = (craft) => {
     if (!craft || seenIds.has(craft.id)) return
     if (!craft.slots.includes(slotName)) return
+    if (!craftMatchesSlotItemType(craft, slot, rawText)) return
     if (!canUseAffix(craftability, craft.affix)) return
     const applied = applyBenchCraft(rawText, craft, craftability)
     if (!applied) return
@@ -273,17 +300,20 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
   }
 
   // 1b. Prioritize minion elemental res / life bench craft when protected minions are fragile or uncapped
+  //     Strictly follows PoE Data/ModMaster.lua: both are SUFFIXes (Ring/Amulet hybrid res, Shield 20% / Ring 15% life)
   if (buildProfile.minionHasEleGap && canUseAffix(craftability, 'suffix')) {
     tryAdd(BENCH_CRAFTS.find(c => c.id === 'minion_res_jewellery'))
   }
-  if (buildProfile.minionNeedsSurvival && canUseAffix(craftability, 'prefix')) {
-    tryAdd(BENCH_CRAFTS.find(c => c.id === 'minion_life_gear'))
+  if (buildProfile.minionNeedsSurvival && canUseAffix(craftability, 'suffix')) {
+    tryAdd(BENCH_CRAFTS.find(c => c.id === 'minion_life_shield'))
+    tryAdd(BENCH_CRAFTS.find(c => c.id === 'minion_life_ring'))
   }
 
   // 2. High-value offensive / defensive bench crafts tailored to build & slot weights
   const weightEntries = Array.isArray(slotWeightEntry?.statWeights) ? slotWeightEntry.statWeights : []
   const eligible = BENCH_CRAFTS.filter(c =>
     c.slots.includes(slotName) &&
+    craftMatchesSlotItemType(c, slot, rawText) &&
     canUseAffix(craftability, c.affix) &&
     !seenIds.has(c.id) &&
     !c.id.startsWith('res_') &&
@@ -304,7 +334,7 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
       else if (craft.id.startsWith('life_')) score = buildProfile.isCiOrEs ? 0.05 : (objective === 'ehp' ? 1.1 : 0.85)
       else if (craft.id.startsWith('es_')) score = buildProfile.isCiOrEs ? 1.15 : 0.35
       else if (craft.id.startsWith('phys_taken_as_')) score = objective === 'ehp' ? 1.0 : 0.75
-      else if (craft.id === 'minion_res_jewellery' || craft.id === 'minion_life_gear') {
+      else if (craft.id === 'minion_res_jewellery' || craft.id === 'minion_life_shield' || craft.id === 'minion_life_ring') {
         score = buildProfile.minionNeedsSurvival ? 1.35 : (buildProfile.isMinion ? 0.65 : 0.02)
       } else if (craft.id.includes('minion')) score = buildProfile.isMinion ? 1.1 : 0.05
       else if (craft.id.includes('dot_multi')) score = buildProfile.isDot ? 1.05 : 0.1
