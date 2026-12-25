@@ -16,7 +16,8 @@ import {
   ELDRITCH_TIER_LABELS,
   cleanCraftDisplayText,
   derivePlanStepSummaryRows,
-  priceSourceLabel
+  priceSourceLabel,
+  splitStageStepLines
 } from '../src/domains/crafting/components/craftLabels.js'
 
 function withStorage(t, initial = {}) {
@@ -582,10 +583,15 @@ test('模板契约校验：PrimaryPageShell 独立双标签、纯只读路径卡
   assert.match(plannerView, /name:\s*'optimizer',\s*label:\s*'最优路径试算'/)
   assert.match(plannerView, /v-if="optimizerActivated"\s+v-show="activePageMode === 'optimizer'"/, '打开手动模拟 Tab 时按需懒挂载规划面板，不触发行情与市集请求')
 
-  // 2) 市集对比卡标注「仅可立即购买（一口价）」与放宽同装备类别按钮
-  assert.match(compareCard, /仅可立即购买（一口价）/)
-  assert.match(compareCard, /严格同底材/)
+  // 2) 市集对比卡标题栏已移除「仅可立即购买（一口价）」与「严格同底材」标签，并将「同类底材」开关迁入官方市集面板
+  assert.doesNotMatch(compareCard, /class="instant-badge"|仅可立即购买（一口价）/, '买成品 vs 自己做标题旁不得再显示「仅可立即购买（一口价）」标签')
+  assert.doesNotMatch(compareCard, /class="scope-badge"/, '买成品 vs 自己做标题旁不得再显示「严格同底材」标签')
+  assert.doesNotMatch(compareCard, /切换同装备类别/, '顶部操作栏不得残留旧版「切换同装备类别」按钮')
+  assert.match(compareCard, /data-testid="market-class-scope-switch"[\s\S]*?同类底材/, '官方市集面板内应提供「同类底材」开关')
   assert.match(compareCard, /放宽至同装备类别重查/)
+  assert.doesNotMatch(plannerView, /粘贴装备试算|耗材与底材行情/, '最优路径试算页顶栏右上角不应再显示重复按钮')
+  assert.match(optimizerPanel, /data-testid="optimizer-context-meta"/, '左侧卡片头部应承接服务器/赛季/版本状态')
+  assert.match(optimizerPanel, /data-testid="optimizer-preset-strip"/, '左侧卡片应提供目标设定预设入口')
 
   // 3) 严格校验四个新规划组件完全不引用 useCraftingStore，也绝无任何“跳转/导入到手动模拟工作台”按钮
   for (const [name, source] of [
@@ -863,7 +869,10 @@ test('全部新增 Vue 组件通过 Vite 编译转换，且打开手动模拟 Ta
   assert.match(optHtml, /展开备选路线 \(2\)/)
   assert.doesNotMatch(optHtml, /备选 #2/, '默认收起时不渲染备选 #2 卡片内容')
   assert.doesNotMatch(optHtml, /备选 #3/, '默认收起时不渲染备选 #3 卡片内容')
-  assert.match(optHtml, /仅可立即购买（一口价）/)
+  assert.doesNotMatch(optHtml, /仅可立即购买（一口价）/, '市集卡片标题旁不应再渲染「仅可立即购买（一口价）」标签')
+  assert.match(optHtml, /data-testid="market-class-scope-switch"/, '官方市集面板内应渲染同类底材开关')
+  assert.match(optHtml, /同类底材/)
+  assert.match(optHtml, /data-testid="optimizer-preset-strip"/, '左侧设定卡片应渲染预设栏')
   assert.match(optHtml, /推荐自己做/)
   assert.match(optHtml, /前置阻塞技巧/)
   assert.match(optHtml, /失败回退/)
@@ -2417,4 +2426,161 @@ test('红队 P1-1：loadPrices(refreshIfEmpty) 排除 vendor-fallback 防止屏�
   assert.equal(refreshCalled, 1, '仅含 fixed-chaos 与 vendor-fallback 时必须仍触发首次行情刷新')
   assert.equal(snap.dcRate, 350)
   store.dispose()
+})
+
+test('目标成品设定预设：保存/加载/覆盖/重命名/删除与重启后本地持久化完整保真', async (t) => {
+  withStorage(t)
+  setActivePinia(createPinia())
+
+  const store = useCraftOptimizerStore()
+  await store.parseTargetFromText('Rarity: Rare\nProfane Wand', { autoRun: false }).catch(() => {})
+  store.draft = normalizeParsedTargetDraft(sampleParsedDraft())
+  store.setItemLevel(85, { autoSync: false })
+  store.setVariantMode('locked', { autoSync: false })
+  store.setVariantConfig({ kind: 'fractured', fracturedTierId: 'tier:spell-dmg-1' }, { autoSync: false })
+  store.toggleTargetPinned('t-all-spell', true, { autoSync: false })
+  store.createSidePool('suffix', { label: '功能后缀池' })
+  store.setPoolTargetCount('suffix-pool-1', 1, { autoSync: false })
+  store.setEldritchTarget('exarch', {
+    enabled: true,
+    familyId: 'exarch:max-cold-res',
+    tier: 5,
+    tierId: 'exarch:t5',
+    text: '+2% 冰霜抗性上限'
+  }, { autoSync: false })
+  store.setBaseCostInput('clean', { amount: 25, unit: 'C' }, { autoSync: false })
+  store.setBaseCostInput('fractured', { amount: 4.5, unit: 'D' }, { autoSync: false })
+  store.setBaseCostInput('dustPer10k', { amount: 12, unit: 'C' }, { autoSync: false })
+
+  // 1) 保存为命名预设
+  const saved = store.savePreset('亵渎法杖 · 召魔毕业')
+  assert.equal(saved.ok, true)
+  assert.equal(saved.preset.name, '亵渎法杖 · 召魔毕业')
+  assert.equal(store.presets.length, 1)
+  assert.equal(store.activePresetId, saved.preset.id)
+
+  // 2) 模拟重启：清空当前状态并重建全新 Pinia 实例，验证从本地持久化恢复列表并加载还原全部字段
+  store.dispose()
+  setActivePinia(createPinia())
+  const restartedStore = useCraftOptimizerStore()
+  assert.equal(restartedStore.presets.length, 1, '重启后应保留已保存预设列表')
+  assert.equal(restartedStore.presets[0].name, '亵渎法杖 · 召魔毕业')
+
+  const loaded = await restartedStore.applyPreset(saved.preset.id)
+  assert.equal(loaded.ok, true)
+  assert.equal(restartedStore.draft.baseId, 'base:profane-wand')
+  assert.equal(restartedStore.draft.itemLevel, 85)
+  assert.equal(restartedStore.draft.variantMode, 'locked')
+  assert.equal(restartedStore.draft.variant.kind, 'fractured')
+  assert.equal(restartedStore.draft.variant.fracturedTierId, 'tier:spell-dmg-1')
+  assert.equal(restartedStore.draft.explicitTargets.find((x) => x.id === 't-all-spell')?.pinned, true)
+  assert.equal(restartedStore.draft.targetPools.some((p) => p.label === '功能后缀池'), true)
+  assert.equal(restartedStore.draft.eldritchTargets.exarch?.tier, 5)
+  assert.equal(restartedStore.baseCostInputs.clean.amount, 25)
+  assert.equal(restartedStore.baseCostInputs.fractured.amount, 4.5)
+  assert.equal(restartedStore.baseCostInputs.fractured.unit, 'D')
+  assert.equal(restartedStore.baseCostInputs.dustPer10k.amount, 12)
+  assert.equal(restartedStore.bases.some((b) => b.id === 'base:profane-wand'), true, '加载预设后底材下拉应包含该底材')
+
+  // 3) 覆盖更新与重命名
+  restartedStore.setItemLevel(86, { autoSync: false })
+  const overwritten = restartedStore.savePreset('', { overwriteId: saved.preset.id })
+  assert.equal(overwritten.ok, true)
+  assert.equal(overwritten.preset.snapshot.draft.itemLevel, 86)
+
+  const renamed = restartedStore.renamePreset(saved.preset.id, '亵渎法杖 · iLvl86 终版')
+  assert.equal(renamed.ok, true)
+  assert.equal(restartedStore.presets[0].name, '亵渎法杖 · iLvl86 终版')
+
+  // 4) 删除并验证持久化同步移除
+  const deleted = restartedStore.deletePreset(saved.preset.id)
+  assert.equal(deleted.ok, true)
+  assert.equal(restartedStore.presets.length, 0)
+  assert.equal(restartedStore.activePresetId, '')
+  restartedStore.dispose()
+
+  setActivePinia(createPinia())
+  const afterDeleteStore = useCraftOptimizerStore()
+  assert.equal(afterDeleteStore.presets.length, 0, '删除预设后重启不应再出现')
+  afterDeleteStore.dispose()
+})
+
+test('步骤详单多步说明（①②③…）拆行解析与 SSR 逐行列表渲染', async (t) => {
+  const parsedSteps = splitStageStepLines('① 胚子 A：改造洗出 +1 全法术；② 胚子 B：洗出召唤伤害；③ 放入君锋镇重铸台随机合成')
+  assert.equal(parsedSteps.lead, '')
+  assert.deepEqual(parsedSteps.steps, [
+    { marker: '①', text: '胚子 A：改造洗出 +1 全法术' },
+    { marker: '②', text: '胚子 B：洗出召唤伤害' },
+    { marker: '③', text: '放入君锋镇重铸台随机合成' }
+  ])
+
+  const parsedWithLead = splitStageStepLines('为保护非破裂后缀，严禁使用加密混沌石：① 先上锁前花园重铸；② 满前缀后点加密崇高石')
+  assert.equal(parsedWithLead.lead, '为保护非破裂后缀，严禁使用加密混沌石：')
+  assert.equal(parsedWithLead.steps.length, 2)
+  assert.equal(parsedWithLead.steps[0].marker, '①')
+  assert.equal(parsedWithLead.steps[1].marker, '②')
+
+  const singleLine = splitStageStepLines('使用改造石循环洗出目标词缀')
+  assert.equal(singleLine.steps.length, 0)
+  assert.equal(singleLine.plain, '使用改造石循环洗出目标词缀')
+
+  const server = await withViteServer(t)
+  const [
+    pathsMod,
+    { useCraftOptimizerStore: useViteOptimizerStore },
+    { createSSRApp, h },
+    { createPinia: createSsrPinia, setActivePinia: setSsrPinia },
+    { renderToString },
+    { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY }
+  ] = await Promise.all([
+    server.ssrLoadModule('/src/domains/crafting/components/CraftOptimalPathCards.vue'),
+    server.ssrLoadModule('/src/domains/crafting/craftOptimizerStore.js'),
+    import('vue'),
+    import('pinia'),
+    import('@vue/server-renderer'),
+    server.ssrLoadModule('element-plus')
+  ])
+
+  const pinia = createSsrPinia()
+  setSsrPinia(pinia)
+  const store = useViteOptimizerStore()
+  store.planResult = {
+    valid: true,
+    phase: 'refined',
+    dcRate: 180,
+    plans: [{
+      candidateId: 'multi-step-plan',
+      rank: 1,
+      expectedChaos: 1200,
+      p50Chaos: 900,
+      p90Chaos: 2200,
+      stages: [{
+        stageId: 'recomb-1',
+        stageIndex: 1,
+        title: '阶段 1：重铸台合成',
+        methodLabel: '君锋镇重铸台',
+        actionSummary: '① 胚子 A：准备纯净 3 前缀；② 胚子 B：准备破裂底材；③ 放入重铸台执行随机合成',
+        successCondition: '① 保留全部 3 条前缀；② 空出 1 条后缀用于工艺收尾',
+        failureFallback: '① 选中破裂底未齐 3 前：降蓝重洗；② 选中白底但保住 3 前：补购破裂底复用',
+        expectedChaos: 1200,
+        hitProbability: 0.15,
+        expectedAttempts: 6.67,
+        costsPerAttempt: []
+      }],
+      shoppingList: [],
+      breakEvenNotes: []
+    }]
+  }
+  store.selectedCandidateId = 'multi-step-plan'
+
+  const app = createSSRApp({ render: () => h(pathsMod.default) })
+  app.use(pinia)
+  app.provide(ID_INJECTION_KEY, { prefix: 4096, current: 0 })
+  app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
+  const html = await renderToString(app)
+
+  assert.match(html, /data-testid="stage-action-steps"/, '操作说明多步 ①②③ 应渲染为独立分步列表')
+  assert.match(html, /data-testid="stage-success-steps"/, '达标推进多步 ①② 应渲染为独立分步列表')
+  assert.match(html, /data-testid="stage-fallback-steps"/, '失败回退多步 ①② 应渲染为独立分步列表')
+  assert.equal((html.match(/class="stage-substep-item"/g) || []).length, 7, '3 步操作 + 2 步达标 + 2 步回退 = 7 个独立分行条目')
 })

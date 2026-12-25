@@ -354,6 +354,61 @@ export function cleanCraftDisplayText(rawText = '') {
     .trim()
 }
 
+const CIRCLED_STEP_MARKER_RE = /[①②③④⑤⑥⑦⑧⑨⑩]/
+
+/**
+ * 将包含 ①②③… 分步编号或显式换行符的阶段说明拆分为结构化分行列表，
+ * 避免多步操作说明堆成一整段难以阅读。
+ */
+export function splitStageStepLines(rawText = '') {
+  const raw = String(rawText ?? '').trim()
+  if (!raw) return { lead: '', steps: [], plain: '' }
+
+  // Preserve explicit newlines while cleaning each line separately
+  if (CIRCLED_STEP_MARKER_RE.test(raw)) {
+    const cleaned = cleanCraftDisplayText(raw.replace(/\r?\n/g, ' '))
+    const segments = cleaned.split(/(?=[①②③④⑤⑥⑦⑧⑨⑩])/)
+    let lead = ''
+    const steps = []
+    for (const seg of segments) {
+      const trimmed = seg.trim()
+      if (!trimmed) continue
+      if (CIRCLED_STEP_MARKER_RE.test(trimmed[0])) {
+        const marker = trimmed[0]
+        const text = trimmed
+          .slice(1)
+          .trim()
+          .replace(/[；;]+$/, '')
+          .trim()
+        if (text) steps.push({ marker, text })
+      } else {
+        lead = trimmed.replace(/[；;]+$/, '').trim()
+      }
+    }
+    if (steps.length >= 2 || (steps.length === 1 && lead)) {
+      return { lead, steps, plain: cleaned }
+    }
+    return { lead: '', steps: [], plain: cleaned }
+  }
+
+  if (raw.includes('\n')) {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((line) => cleanCraftDisplayText(line))
+      .filter(Boolean)
+    if (lines.length >= 2) {
+      return {
+        lead: '',
+        steps: lines.map((text) => ({ marker: '', text })),
+        plain: lines.join('\n')
+      }
+    }
+  }
+
+  const plain = cleanCraftDisplayText(raw)
+  return { lead: '', steps: [], plain }
+}
+
 export function derivePlanStepSummaryRows(plan = {}) {
   const stages = Array.isArray(plan?.stages) ? plan.stages : []
   if (stages.length > 0) {

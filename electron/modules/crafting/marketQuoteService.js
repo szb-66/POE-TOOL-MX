@@ -192,6 +192,163 @@ function listingMatchesTargetBase(listing, targetBaseKeys = []) {
 }
 
 const RANGE_TOKEN_RE = /\(\s*([+-]?\d+(?:\.\d+)?)\s*[—–-]\s*([+-]?\d+(?:\.\d+)?)\s*\)/g
+const POEDB_SKILL_MARKUP_RE = /\[[^\]|]+\|([^\]]+)\]/g
+const POEDB_INTERNAL_FLAG_LINE_RE = /^(?:grant focus skill|unique insanity do weird things)\s*\[\d+\]$/i
+const CN_REDUNDANT_GRANT_LINE_RE = /^赋予\s+\d+\s+级\s+(?:狂野怒火|火焰爆破|幽鬼之灵|召唤幽狼)$/
+
+const POEDB_LOCAL_SUPPORT_NAMES = Object.freeze({
+  'added fire damage': 'Added Fire Damage',
+  'additional accuracy': 'Additional Accuracy',
+  'arcane surge': 'Arcane Surge',
+  blind: 'Blind',
+  brutality: 'Brutality',
+  'cast on crit': 'Cast On Critical Strike',
+  'cast on damage taken': 'Cast when Damage Taken',
+  'cast on kill': 'Cast on Melee Kill',
+  'cast while channelling': 'Cast while Channelling',
+  'chance to bleed': 'Chance to Bleed',
+  'cold penetration': 'Cold Penetration',
+  'concentrated area': 'Concentrated Effect',
+  'controlled destruction': 'Controlled Destruction',
+  efficacy: 'Efficacy',
+  'elemental focus': 'Elemental Focus',
+  'elemental proliferation': 'Elemental Proliferation',
+  'endurance charge on stun': 'Endurance Charge on Melee Stun',
+  'faster attacks': 'Faster Attacks',
+  'faster cast': 'Faster Casting',
+  'faster projectiles': 'Faster Projectiles',
+  'fire penetration': 'Fire Penetration',
+  fortify: 'Fortify',
+  hypothermia: 'Hypothermia',
+  immolate: 'Immolate',
+  'increased area': 'Increased Area of Effect',
+  'increased burning damage': 'Burning Damage',
+  'increased critical damage': 'Increased Critical Damage',
+  'increased critical strikes': 'Increased Critical Strikes',
+  'increased duration': 'More Duration',
+  'increased minion damage': 'Minion Damage',
+  'increased minion life': 'Minion Life',
+  innervate: 'Innervate',
+  'item rarity': 'Item Rarity',
+  'lesser multiple projectiles': 'Multiple Projectiles',
+  'lesser poison': 'Chance to Poison',
+  'life leech': 'Life Leech',
+  'lightning penetration': 'Lightning Penetration',
+  maim: 'Maim',
+  'mana leech': 'Mana Leech',
+  'melee physical damage': 'Melee Physical Damage',
+  'melee splash': 'Melee Splash',
+  multicast: 'Spell Echo',
+  multistrike: 'Multistrike',
+  onslaught: 'Momentum',
+  'parallel projectiles': 'Volley',
+  poison: 'Critical Strike Affliction',
+  'power charge on crit': 'Power Charge On Critical',
+  'ranged attack totem': 'Ballista Totem',
+  'reduced duration': 'Less Duration',
+  'reduced mana cost': 'Inspiration',
+  'remote mine': 'High-Impact Mine',
+  ruthless: 'Ruthless',
+  'slower projectiles': 'Slower Projectiles',
+  'spell cascade': 'Spell Cascade',
+  'spell totem': 'Spell Totem',
+  'spirit strike': 'Ancestral Call',
+  trap: 'Trap',
+  'trap and mine damage': 'Trap and Mine Damage',
+  'trap cooldown': 'Advanced Traps',
+  'unbound ailments': 'Unbound Ailments',
+  'weapon elemental damage': 'Elemental Damage with Attacks'
+})
+
+const POEDB_LOCAL_GRANT_SKILLS = Object.freeze({
+  anger: 'Anger',
+  clarity: 'Clarity',
+  convocation: 'Convocation',
+  'decoy totem': 'Decoy Totem',
+  determination: 'Determination',
+  discipline: 'Discipline',
+  'enduring cry': 'Enduring Cry',
+  envy: 'Envy',
+  grace: 'Grace',
+  haste: 'Haste',
+  hatred: 'Hatred',
+  'herald of ash': 'Herald of Ash',
+  'herald of ice': 'Herald of Ice',
+  'herald of thunder': 'Herald of Thunder',
+  'rallying cry': 'Rallying Cry',
+  vitality: 'Vitality',
+  wrath: 'Wrath'
+})
+
+function normalizeSingleCraftingTradeLine(rawLine, { isEn = false } = {}) {
+  let line = String(rawLine || '').trim()
+  if (!line) return ''
+  if (POEDB_INTERNAL_FLAG_LINE_RE.test(line)) return ''
+
+  // Strip POEDB inline skill markup such as [FireBurstOnHit::20|Fire Burst] -> Fire Burst
+  if (line.includes('[') && line.includes('|')) {
+    line = line.replace(POEDB_SKILL_MARKUP_RE, '$1')
+  }
+
+  if (isEn) {
+    // Translate POEDB English internal Shaper/Elder support & skill grant placeholders
+    const supportMatch = line.match(/^local display socketed gems (?:get|supported by (?:level )?x)\s+(.+?)(?:\s+level)?\s*\[0\]$/i)
+    if (supportMatch) {
+      const key = supportMatch[1].trim().toLowerCase()
+      const officialName = POEDB_LOCAL_SUPPORT_NAMES[key]
+      if (officialName) return `Socketed Gems are Supported by Level 1 ${officialName}`
+    }
+    const grantMatch = line.match(/^local display grants (?:level x |skil(?:l)?\s+)?(.+?)(?:\s+level)?\s*\[0\]$/i)
+    if (grantMatch) {
+      const key = grantMatch[1].trim().toLowerCase()
+      const officialSkill = POEDB_LOCAL_GRANT_SKILLS[key]
+      if (officialSkill) return `Grants Level 1 ${officialSkill}`
+    }
+
+    // Align POEDB English singular/plural & article wording with official GGG Trade stat templates
+    line = line
+      .replace(/^Skills fire 1 additional Projectiles$/i, 'Skills fire an additional Projectile')
+      .replace(/^Gain 1 Endurance Charges every 4 seconds while Stationary$/i, 'Gain an Endurance Charge every 4 seconds while Stationary')
+      .replace(/^Gain (\d+) Endurance Charges every second if you've been Hit Recently$/i, "Gain $1 Endurance Charge every second if you've been Hit Recently")
+      .replace(/^([+-]?\d+(?:\.\d+)?) metres to Melee Strike Range if you have Killed Recently$/i, '$1 metre to Melee Strike Range if you have Killed Recently')
+      .replace(/^(While (?:a Unique Enemy|a Pinnacle Atlas Boss) is in your Presence, )?Non-Vaal Strike Skills target (\d+) additional nearby Enemies$/i, '$1Non-Vaal Strike Skills target $2 additional nearby Enemy')
+      .replace(/^Drops Burning Ground while moving, dealing (\d+(?:\.\d+)?) Fire Damage per second for (\d+(?:\.\d+)?) seconds$/i, 'Drops Burning Ground while moving, dealing $1 Fire Damage per second for $2 second')
+      .replace(/^You can apply an additional Curse$/i, 'You can apply 1 additional Curses')
+      .replace(/^(While (?:a Unique Enemy|a Pinnacle Atlas Boss) is in your Presence, )?(Freezes|Ignites|Shocks) you inflict spread to other Enemies within (\d+(?:\.\d+)?) metres$/i, '$1$2 you inflict spread to other Enemies within $3 metre')
+    return line
+  }
+
+  // Align POEDB CN wording differences with official CN Trade catalog matchers
+  line = line
+    .replace(/^生命每秒再生\s*([+-]?\d+(?:\.\d+)?)$/, '每秒再生 $1 生命')
+    .replace(/^[減减]少\s*(\d+(?:\.\d+)?)%\s*你身上的冻结效果$/, '减少 $1% 你身上的冰冻效果')
+    .replace(/^镶嵌的宝石被\s*(\d+)\s*级\s*(.+?)（辅）\s*辅助$/, '插入的技能石被 $1 级的$2辅助')
+    .replace(/^暴击时获得\s*1\s*充能$/, '暴击时获得 1 点充能')
+  return line
+}
+
+/**
+ * 将 POEDB 做装数据集词缀文本规范化为官方市集查价可识别的标准剪贴板文本：
+ * - 清理 POEDB 内部技能标记 `[SkillId::Lvl|Name]` 与非词缀内部行（如 `grant focus skill [1]`）；
+ * - 还原国际服 POEDB 未展开的 `local display ... [0]` 势力辅助/赋予技能行；
+ * - 对齐 POEDB 与官方市集之间的单复数、冠词及国服简繁/语序差异。
+ */
+export function normalizeCraftingTradeModText(rawText, { isEn = false } = {}) {
+  const rawLines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (!rawLines.length) return ''
+
+  const hasNonGrantLine = rawLines.length > 1 && rawLines.some((l) => !CN_REDUNDANT_GRANT_LINE_RE.test(l))
+  const out = []
+  for (const rawLine of rawLines) {
+    if (!isEn && hasNonGrantLine && CN_REDUNDANT_GRANT_LINE_RE.test(rawLine)) continue
+    const normalized = normalizeSingleCraftingTradeLine(rawLine, { isEn })
+    if (normalized) out.push(normalized)
+  }
+  return out.join('\n')
+}
 
 function defaultWaitWithAbort(ms, signal) {
   if (!(ms > 0)) return Promise.resolve()
@@ -368,7 +525,10 @@ function resolveExplicitTargetLine(modifiers, target, isEn = false) {
   }
 
   const rawText = tierObj?.text || target.text || ''
-  const rendered = renderTierThresholdText(rawText, tierObj?.values || target.values || [])
+  const rendered = normalizeCraftingTradeModText(
+    renderTierThresholdText(rawText, tierObj?.values || target.values || []),
+    { isEn }
+  )
   if (!rendered) return null
   return {
     text: rendered,
@@ -376,7 +536,7 @@ function resolveExplicitTargetLine(modifiers, target, isEn = false) {
   }
 }
 
-function resolveEldritchTargetLine(dataset, source, spec, { anyTier = false } = {}) {
+function resolveEldritchTargetLine(dataset, source, spec, { anyTier = false, isEn = false } = {}) {
   if (!spec || spec.enabled === false) return null
   const families = Array.isArray(dataset?.eldritchImplicitFamilies) ? dataset.eldritchImplicitFamilies : []
   const family = spec.familyId
@@ -392,7 +552,10 @@ function resolveEldritchTargetLine(dataset, source, spec, { anyTier = false } = 
         || null
       )
   const rawText = tierObj?.text || spec.text || ''
-  const rendered = renderTierThresholdText(rawText, tierObj?.values || [])
+  const rendered = normalizeCraftingTradeModText(
+    renderTierThresholdText(rawText, tierObj?.values || []),
+    { isEn }
+  )
   return rendered || null
 }
 
@@ -450,7 +613,7 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     if (isFracturedBase) {
       const hit = findTierByIdAcrossDataset(modifiers, fracturedTierId)
       if (hit?.tier) {
-        fracturedLine = renderTierThresholdText(hit.tier.text, hit.tier.values)
+        fracturedLine = normalizeCraftingTradeModText(renderTierThresholdText(hit.tier.text, hit.tier.values), { isEn })
       } else {
         const fallbackTarget = (request.explicitTargets || []).find((t) => t?.isFracturedOnSource || t?.fractured)
         const resolved = resolveExplicitTargetLine(modifiers, fallbackTarget, isEn)
@@ -646,8 +809,8 @@ export function synthesizeMarketQuoteRequest(dataset, request = {}) {
     }
   }
 
-  const rawExarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch, { anyTier: ignoreTierMin })
-  const rawEaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater, { anyTier: ignoreTierMin })
+  const rawExarchLine = resolveEldritchTargetLine(dataset, 'exarch', request.eldritchTargets?.exarch, { anyTier: ignoreTierMin, isEn })
+  const rawEaterLine = resolveEldritchTargetLine(dataset, 'eater', request.eldritchTargets?.eater, { anyTier: ignoreTierMin, isEn })
   const omittedEldritchLabels = []
   const exarchLine = ignoreEldritchTargets ? null : rawExarchLine
   const eaterLine = ignoreEldritchTargets ? null : rawEaterLine

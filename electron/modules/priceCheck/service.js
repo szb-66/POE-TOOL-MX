@@ -799,6 +799,306 @@ export function computeInstantMarketQuoteSummary(entries = [], {
   }
 }
 
+const INSTANT_FALLBACK_CATALOG_CACHE = new WeakMap()
+const INSTANT_SHIELD_BLOCK_STAT = 'stat_4253454700'
+const INSTANT_STAFF_BLOCK_STAT = 'stat_1001829678'
+const INSTANT_SHIELD_CAT_RE = /^(?:盾|盾牌|Shields?|armour\.shield)$/i
+const INSTANT_STAFF_CAT_RE = /^(?:长杖|战杖|Staves|Staff|Warstaves|Warstaff|weapon\.(?:staff|warstaff))$/i
+
+function compactStatText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim()
+}
+
+function normalizeInstantFallbackKey(value) {
+  return compactStatText(value)
+    .replace(/\d+(?:\.\d+)?/g, '#')
+    .replace(/[+-]#/g, '#')
+    .toLowerCase()
+}
+
+function escapeRegExpLiteral(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function instantRefTemplateToRegExp(template) {
+  const escaped = escapeRegExpLiteral(compactStatText(template))
+    .replace(/\\#/, '([+-]?\\d+(?:\\.\\d+)?)')
+    .replace(/#/g, '([+-]?\\d+(?:\\.\\d+)?)')
+    .replace(/\s+/g, '\\s+')
+  return new RegExp(`^${escaped}$`, 'i')
+}
+
+function getInstantFallbackCatalogIndex(catalog) {
+  if (!catalog || typeof catalog !== 'object') return null
+  const cached = INSTANT_FALLBACK_CATALOG_CACHE.get(catalog)
+  if (cached) return cached
+  const refIndex = new Map()
+  const entryById = new Map()
+  for (const entry of catalog.stats || []) {
+    if (!entry || typeof entry !== 'object') continue
+    for (const [type, rawIds] of Object.entries(entry.ids || {})) {
+      const list = Array.isArray(rawIds) ? rawIds : [rawIds]
+      for (const id of list) {
+        if (id) entryById.set(String(id), entry)
+      }
+      if (!Array.isArray(entry.refs) || !entry.refs.length) continue
+      for (const ref of entry.refs) {
+        const cleanRef = compactStatText(ref)
+        if (!cleanRef) continue
+        const key = normalizeInstantFallbackKey(cleanRef)
+        const bucket = refIndex.get(key) || []
+        bucket.push({ entry, ref: cleanRef, type, ids: list.filter(Boolean) })
+        refIndex.set(key, bucket)
+      }
+    }
+  }
+  const built = { refIndex, entryById }
+  INSTANT_FALLBACK_CATALOG_CACHE.set(catalog, built)
+  return built
+}
+
+function pickCanonicalInstantCandidate(candidates, rawText, catalogIndex) {
+  if (!Array.isArray(candidates) || candidates.length < 2) return null
+  const text = compactStatText(rawText)
+  const hasDigits = /\d/.test(text)
+
+  // Rule 1: Prefer parameterized '#' stat over fixed-literal unique stat
+  // (e.g. "Projectiles Pierce # additional Targets" vs literal "Projectiles Pierce 2 additional Targets")
+  if (hasDigits) {
+    const parameterized = candidates.filter((c) => /#/.test(String(c?.matcher || '')))
+    const fixedLiteral = candidates.filter((c) => !/#/.test(String(c?.matcher || '')))
+    if (parameterized.length === 1 && fixedLiteral.length > 0) {
+      return parameterized[0]
+    }
+  }
+
+  // Rule 2: Prefer candidate whose official primary matcher (entry.matchers[0]) matches verbatim
+  // (e.g. "不会中毒" vs "#% 几率避免中毒", "击中时对敌人附加脆弱诅咒。" vs "有 #% 几率...")
+  if (catalogIndex?.entryById) {
+    const textLower = text.toLowerCase()
+    const exactPrimary = candidates.filter((c) => {
+      const entry = catalogIndex.entryById.get(String(c?.id || ''))
+      const primary = compactStatText(entry?.matchers?.[0] || '')
+      if (!primary) return false
+      if (primary.toLowerCase() === textLower) return true
+      if (!/#/.test(primary) && normalizeInstantFallbackKey(primary) === normalizeInstantFallbackKey(text)) {
+        return true
+      }
+      return false
+    })
+    if (exactPrimary.length === 1) return exactPrimary[0]
+  }
+
+  return null
+}
+
+function buildInstantModelStat(match, text, type, { negate = false, valueless = false } = {}) {
+  const baseValues = valueless
+    ? []
+    : (Array.isArray(match.values) ? match.values.map(Number).filter(Number.isFinite) : [])
+  const values = negate ? baseValues.map((v) => -Math.abs(v)) : baseValues
+  const valueMultiplier = negate ? -1 : (Number(match.valueMultiplier) || 1)
+  const numericValue = values.length
+    ? (values.length === 1 ? values[0] : values.reduce((a, b) => a + b, 0) / values.length)
+    : undefined
+  const isNegated = numericValue !== undefined && numericValue < 0
+  return {
+    key: `${match.id}:fallback:${text}`,
+    id: match.id,
+    label: match.label || text,
+    text,
+    matcher: match.matcher || text,
+    type,
+    refs: [...(match.refs || [])],
+    ref: match.ref || (match.refs?.length === 1 ? match.refs[0] : null),
+    tier: null,
+    tags: [],
+    values,
+    valueMultiplier,
+    merge: match.merge || null,
+    sources: [{
+      key: `${match.id}:fallback:0`,
+      id: match.id,
+      type,
+      text,
+      name: '',
+      values,
+      valueMultiplier,
+      refs: [...(match.refs || [])],
+      ref: match.ref || null
+    }],
+    enabled: true,
+    ...(numericValue !== undefined ? (isNegated ? { max: numericValue } : { min: numericValue }) : {})
+  }
+}
+
+function resolveInstantFallbackForText(catalog, resolveStatFn, rawText, type, context = {}) {
+  const text = compactStatText(rawText)
+  if (!text || !catalog) return null
+  const catalogIndex = getInstantFallbackCatalogIndex(catalog)
+
+  const tryResolveDirect = (candidateText, opts = {}) => {
+    const res = resolveStatFn(catalog, candidateText, type, context)
+    if (res?.match) {
+      return buildInstantModelStat(res.match, text, type, opts)
+    }
+    if (Array.isArray(res?.candidates) && res.candidates.length >= 2) {
+      const picked = pickCanonicalInstantCandidate(res.candidates, candidateText, catalogIndex)
+      if (picked) return buildInstantModelStat(picked, text, type, opts)
+    }
+    return null
+  }
+
+  // 1) Direct resolve + canonical ambiguity disambiguation (also handles short lines like CN "终结")
+  const direct = tryResolveDirect(text)
+  if (direct) return direct
+
+  // 2) Match against catalog entry.refs (e.g. INTL "Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown ...")
+  if (catalogIndex?.refIndex) {
+    const key = normalizeInstantFallbackKey(text)
+    const bucket = catalogIndex.refIndex.get(key) || []
+    const category = compactStatText(context.category || '')
+    const isShield = INSTANT_SHIELD_CAT_RE.test(category)
+    const isStaff = INSTANT_STAFF_CAT_RE.test(category)
+    const refHits = new Map()
+    for (const item of bucket) {
+      if (item.type !== type) continue
+      const m = text.match(instantRefTemplateToRegExp(item.ref))
+      if (!m) continue
+      const extracted = m.slice(1).map(Number).filter(Number.isFinite)
+      for (const id of item.ids) {
+        const suffix = String(id).split('.').at(-1)
+        if (suffix === INSTANT_SHIELD_BLOCK_STAT && category && !isShield) continue
+        if (suffix === INSTANT_STAFF_BLOCK_STAT && category && !isStaff) continue
+        if (!refHits.has(id)) {
+          refHits.set(id, {
+            id,
+            label: item.entry.label || item.ref,
+            matcher: item.ref,
+            values: extracted,
+            valueMultiplier: 1,
+            refs: [...(item.entry.refs || [])],
+            ref: item.entry.refs?.length === 1 ? item.entry.refs[0] : null,
+            merge: item.entry.merge || null
+          })
+        }
+      }
+    }
+    if (refHits.size === 1) {
+      const only = [...refHits.values()][0]
+      return buildInstantModelStat(only, text, type)
+    }
+  }
+
+  // 3) English phrasing alignment: "when you Use a Skill" -> "on Using a Skill"
+  if (/when you Use a Skill/i.test(text)) {
+    const hit = tryResolveDirect(text.replace(/when you Use a Skill/i, 'on Using a Skill'))
+    if (hit) return hit
+  }
+
+  // 4) 100%-chance English form -> "#% chance to ..." (valueless filter to avoid over-filtering on Trade)
+  if (!/^\d+(?:\.\d+)?%\s+chance\b/i.test(text) && /^(?:Trigger|Gain|Unnerve|Intimidate|Cast)\b/i.test(text)) {
+    const lowerLead = text.charAt(0).toLowerCase() + text.slice(1)
+    for (const candidate of [
+      `100% chance to ${text}`,
+      `100% chance to ${lowerLead}`,
+      `100% chance to ${text.replace(/when you Use a Skill/i, 'on Using a Skill')}`
+    ]) {
+      const hit = tryResolveDirect(candidate, { valueless: true })
+      if (hit) return hit
+    }
+  }
+
+  // 5) Negated polarity variants (e.g. Eldritch "Withered you Inflict expires #% slower", CN "你受到的中毒/流血持续时间缩短 #%")
+  if (/expires\s+\d+(?:\.\d+)?%\s+slower$/i.test(text)) {
+    const hit = tryResolveDirect(text.replace(/slower$/i, 'faster'), { negate: true })
+    if (hit) return hit
+  }
+  const cnNegDuration = text.match(/^(你受到的(?:中毒|流血)持续时间)缩短\s*(\d+(?:\.\d+)?)%$/)
+  if (cnNegDuration) {
+    const hit = tryResolveDirect(`${cnNegDuration[1]}延长 ${cnNegDuration[2]}%`, { negate: true })
+    if (hit) return hit
+  }
+
+  return null
+}
+
+function applyInstantMarketFallbackStats(model, catalog, resolveStatFn, { fallbackRawText = '', fallbackType = 'explicit' } = {}) {
+  if (!model || !catalog) return
+  model.stats = Array.isArray(model.stats) ? model.stats : []
+  model.unknownStats = Array.isArray(model.unknownStats) ? model.unknownStats : []
+  const catalogIndex = getInstantFallbackCatalogIndex(catalog)
+  const context = {
+    category: model.identity?.category || model.item?.category || ''
+  }
+
+  const remainingUnknown = []
+  const unknowns = model.unknownStats
+  let idx = 0
+  while (idx < unknowns.length) {
+    const cur = unknowns[idx]
+    if (!cur || !cur.text) {
+      idx += 1
+      continue
+    }
+    const statType = cur.type || fallbackType
+
+    // A) Try canonical disambiguation when candidates >= 2
+    if (Array.isArray(cur.candidates) && cur.candidates.length >= 2) {
+      const picked = pickCanonicalInstantCandidate(cur.candidates, cur.text, catalogIndex)
+      if (picked) {
+        mergeStatIntoList(model.stats, buildInstantModelStat(picked, cur.text, statType))
+        idx += 1
+        continue
+      }
+    }
+
+    // B) Try multi-line span across consecutive unknownStats of the same type (e.g. 2-line crafted trigger mod)
+    let spanMatched = false
+    const maxStop = Math.min(unknowns.length, idx + 4)
+    for (let stop = maxStop; stop > idx + 1; stop -= 1) {
+      const slice = unknowns.slice(idx, stop)
+      if (slice.some((u) => !u?.text || (u.type || fallbackType) !== statType)) continue
+      const joined = slice.map((u) => u.text).join('\n')
+      const resolved = resolveInstantFallbackForText(catalog, resolveStatFn, joined, statType, context)
+      if (resolved) {
+        mergeStatIntoList(model.stats, resolved)
+        idx = stop
+        spanMatched = true
+        break
+      }
+    }
+    if (spanMatched) continue
+
+    // C) Try single-line fallback
+    const single = resolveInstantFallbackForText(catalog, resolveStatFn, cur.text, statType, context)
+    if (single) {
+      mergeStatIntoList(model.stats, single)
+      idx += 1
+      continue
+    }
+
+    remainingUnknown.push(cur)
+    idx += 1
+  }
+  model.unknownStats = remainingUnknown
+
+  // D) Handle super-short standalone explicit lines skipped by parseItemInfo (e.g. CN "终结")
+  const hasNonPseudo = model.stats.some((s) => s && s.id && s.type !== 'pseudo')
+  if (!hasNonPseudo && !model.unknownStats.length && fallbackRawText) {
+    const rawCandidate = compactStatText(
+      String(fallbackRawText || '')
+        .replace(/\s*\((?:crafted|implicit|fractured|enchant)\)\s*/gi, ' ')
+    )
+    if (rawCandidate) {
+      const recovered = resolveInstantFallbackForText(catalog, resolveStatFn, rawCandidate, fallbackType, context)
+      if (recovered) {
+        mergeStatIntoList(model.stats, recovered)
+      }
+    }
+  }
+}
+
 export class PriceCheckService {
   constructor({
     auth,
@@ -3635,6 +3935,14 @@ export class PriceCheckService {
       return makeEmptyResponse('error', error?.message || '目标物品无法构建市集查询')
     }
 
+    const resolveStatFn = (cat, text, type, ctx) => this.callRule('resolveCatalogStat', cat, text, type, ctx)
+    const itemSections = String(itemText || '').split(/\r?\n--------\r?\n/)
+    const fallbackTailText = itemSections.length >= 3 ? itemSections[itemSections.length - 1] : ''
+    applyInstantMarketFallbackStats(model, this.catalog, resolveStatFn, {
+      fallbackRawText: fallbackTailText,
+      fallbackType: 'explicit'
+    })
+
     const classicInfluenceIds = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map((inf) => inf.statId))
     const hasNonPseudoStats = (model.stats || []).some((stat) => stat.type !== 'pseudo' && stat.enabled)
     if (hasNonPseudoStats) {
@@ -3788,6 +4096,10 @@ export class PriceCheckService {
           let entryModel = null
           try {
             entryModel = this._parseHeadless(isolatedItemText, options)
+            applyInstantMarketFallbackStats(entryModel, this.catalog, resolveStatFn, {
+              fallbackRawText: rawLineText,
+              fallbackType: entry.crafted ? 'crafted' : 'explicit'
+            })
           } catch {
             entryModel = null
           }

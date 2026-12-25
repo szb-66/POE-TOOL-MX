@@ -3,38 +3,32 @@
     ref="page"
     v-model:active-tab="activePageMode"
     class="craft-page"
+    :class="{ 'craft-page--optimizer': activePageMode === 'optimizer' }"
     :tabs="PAGE_TABS"
     :help-topics="helpTopics"
     help-title="做装模拟帮助"
     @tab-change="handlePageModeChange"
   >
     <template #toolbar>
-      <el-tooltip placement="bottom-start" :content="snapshotDetails">
-        <span class="heading-sub" tabindex="0">
-          {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || optimizerStore.priceSnapshot?.league || '做装模拟' }}
-          <template v-if="store.status?.patch"> · {{ store.status.patch }}</template>
-        </span>
-      </el-tooltip>
-      <div class="header-actions">
-        <template v-if="activePageMode === 'simulator' && store.session">
-          <el-button size="small" @click="openCreateBar">底材</el-button>
-          <el-button size="small" type="primary" plain @click="actions.$el.scrollIntoView()">制作操作</el-button>
-        </template>
-        <template v-else-if="activePageMode === 'optimizer'">
-          <el-button size="small" type="primary" plain @click="optimizerPanelRef?.openPasteDialog?.()">
-            粘贴装备试算
-          </el-button>
-          <el-button size="small" @click="optimizerPanelRef?.openPriceDrawer?.()">
-            耗材与底材行情
-          </el-button>
-        </template>
-        <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
-        <el-tag v-if="isInternational" type="info" size="small">内置离线快照</el-tag>
-        <template v-else>
-          <el-button size="small" :loading="store.updating" @click="updateData">更新 POEDB 数据</el-button>
-          <el-button v-if="store.updating" size="small" @click="store.cancelUpdate">取消</el-button>
-        </template>
-      </div>
+      <template v-if="activePageMode === 'simulator'">
+        <el-tooltip placement="bottom-start" :content="snapshotDetails">
+          <span class="heading-sub" tabindex="0">
+            {{ contextLabel }}
+          </span>
+        </el-tooltip>
+        <div class="header-actions">
+          <template v-if="store.session">
+            <el-button size="small" @click="openCreateBar">底材</el-button>
+            <el-button size="small" type="primary" plain @click="actions.$el.scrollIntoView()">制作操作</el-button>
+          </template>
+          <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
+          <el-tag v-if="isInternational" type="info" size="small">内置离线快照</el-tag>
+          <template v-else>
+            <el-button size="small" :loading="store.updating" @click="updateData">更新 POEDB 数据</el-button>
+            <el-button v-if="store.updating" size="small" @click="store.cancelUpdate">取消</el-button>
+          </template>
+        </div>
+      </template>
     </template>
 
     <el-alert v-if="pageError" :title="pageError" type="error" show-icon closable class="page-alert" @close="pageError = ''" />
@@ -80,7 +74,16 @@
 
     <!-- Tab 2: Dedicated Read-Only Optimal Crafting Path & Instant-Buyout Comparison Panel -->
     <div v-if="optimizerActivated" v-show="activePageMode === 'optimizer'" class="optimizer-pane">
-      <CraftOptimizerPanel ref="optimizerPanelRef" />
+      <CraftOptimizerPanel
+        ref="optimizerPanelRef"
+        :context-label="contextLabel"
+        :snapshot-details="snapshotDetails"
+        :version-unconfirmed="versionUnconfirmed"
+        :show-data-update="!isInternational"
+        :updating-data="store.updating"
+        @update-data="updateData"
+        @cancel-update="store.cancelUpdate"
+      />
     </div>
   </PrimaryPageShell>
 </template>
@@ -122,10 +125,18 @@ const optimizerActivated = ref(activePageMode.value === 'optimizer')
 const page = ref(null)
 const actions = ref(null)
 const optimizerPanelRef = ref(null)
+const contextLabel = computed(() => {
+  const parts = [
+    isInternational ? '国际服' : '国服',
+    store.status?.league || optimizerStore.priceSnapshot?.league || '做装模拟'
+  ]
+  if (store.status?.patch) parts.push(store.status.patch)
+  return parts.join(' · ')
+})
 const snapshotDetails = computed(() => {
   const { generatedAt, counts } = store.status || {}
   return [formatDate(generatedAt), counts && `${counts.bases} 底材 / ${counts.modifierEntries} 词缀`,
-    isInternational && '快照随版本更新'].filter(Boolean).join(' · ')
+    isInternational && '内置离线快照 · 随版本更新'].filter(Boolean).join(' · ')
 })
 const pageError = ref('')
 const importDialogVisible = ref(false)
@@ -226,6 +237,9 @@ async function updateData() {
 <style scoped lang="less">
 .craft-page {
   color: var(--text-primary);
+}
+.craft-page--optimizer :deep(.primary-page__toolbar) {
+  display: none;
 }
 .heading-sub {
   white-space: nowrap;

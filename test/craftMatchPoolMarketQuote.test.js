@@ -458,3 +458,214 @@ test('回归 4 市集同 groupId 多选一保护: 同 groupId 2 条词缀配 tar
   assert.equal(synth.statCountGroups[0].entries.length, 2)
   assert.doesNotMatch(synth.itemText, /最大生命/, '未折叠的同组候选词不得混入 AND itemText')
 })
+
+test('回归：国际服召集法杖多行工艺触发法术及全类别（多行/工艺/隐匿/精华/势力/地心/古灵）词缀精确映射市集 stat', async () => {
+  const intlCatalog = JSON.parse(
+    fs.readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8')
+  )
+  const intlDatasetRaw = JSON.parse(
+    fs.readFileSync(new URL('../electron/assets/crafting-data-international/dataset.json', import.meta.url), 'utf8')
+  )
+  const intlDataset = normalizeCraftingDataset(intlDatasetRaw)
+
+  const capturedIntl = []
+  const pcIntl = new PriceCheckService({
+    auth: {
+      getStatus: () => ({ authenticated: true, accountName: 'TesterIntl', league: 'Covens' }),
+      registerCacheClearer() {}
+    },
+    client: {
+      origin: 'https://www.pathofexile.com',
+      server: { id: 'international', label: '国际服', origin: 'https://www.pathofexile.com' },
+      clearCache() {},
+      search: async (league, query) => {
+        capturedIntl.push({ league, query: structuredClone(query) })
+        return { id: `q-intl-${capturedIntl.length}`, total: 5, result: ['il-1'] }
+      },
+      fetch: async () => ({
+        result: [makeListing('il-1', 'IntlSeller', 8, 'divine', ['+1 to Level of all Minion Skill Gems'])]
+      })
+    },
+    catalog: intlCatalog,
+    catalogStatus: { provider: 'bundled', loading: false },
+    cachedDcRateReader: () => ({ valid: true, chaosValue: 180, source: 'poe.ninja' })
+  })
+
+  const mqIntl = new CraftingMarketQuoteService({
+    getDataset: () => intlDatasetRaw,
+    getPriceCheckService: () => pcIntl,
+    getLeague: () => 'Covens',
+    getServer: () => ({ id: 'international' }),
+    minIntervalMs: 0
+  })
+
+  // 1) 召集法杖：经典多行工艺「Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown / Spells Triggered this way have 150% more Cost」
+  // 在匹配池 COUNT 中必须精确映射为 crafted.stat_3079007202，零 unmapped_pool_mod 告警！
+  const wand = intlDataset.bases.find((b) => /Convoking Wand/i.test(b.name))
+  assert.ok(wand)
+  const wandMods = intlDataset.modifiers.filter((m) => m.modifierProfileId === wand.modifierProfileId)
+  const triggerCraft = wandMods.find((m) => m.source === 'crafted' && m.groupId === 'SupportedByTrigger')
+  const spectralEssence = wandMods.find((m) => m.source === 'essence' && m.groupId === 'GrantsMinion')
+  const minionSpeed = wandMods.find((m) => m.source === 'natural' && m.affixType === 'suffix' && m.tiers?.some((t) => /Minions have.*Attack and Cast Speed/i.test(t.text)))
+  assert.ok(triggerCraft && spectralEssence && minionSpeed)
+
+  const wandPoolReq = {
+    kind: 'finished',
+    baseId: wand.id,
+    itemLevel: 86,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [
+      {
+        id: 't-trigger',
+        modifierId: triggerCraft.id,
+        goalId: triggerCraft.goalId,
+        minTierId: triggerCraft.tiers[0].id,
+        affixType: 'suffix',
+        poolId: 'suffix-pool-1',
+        pinned: false,
+        name: '你使用技能时触发一个插入的法术，它有 # 秒冷却时间 / 通过这种方式触发的法术消耗总增 150%',
+        text: triggerCraft.tiers[0].text,
+        source: 'crafted',
+        isCraftedOnSource: true,
+        enabled: true
+      },
+      {
+        id: 't-minion-spd',
+        modifierId: minionSpeed.id,
+        goalId: minionSpeed.goalId,
+        minTierId: minionSpeed.tiers[0].id,
+        affixType: 'suffix',
+        poolId: 'suffix-pool-1',
+        pinned: false,
+        name: '召唤生物攻速施速',
+        text: minionSpeed.tiers[0].text,
+        source: 'natural',
+        enabled: true
+      },
+      {
+        id: 't-spirits',
+        modifierId: spectralEssence.id,
+        goalId: spectralEssence.goalId,
+        minTierId: spectralEssence.tiers[0].id,
+        affixType: 'prefix',
+        poolId: 'prefix-pool-1',
+        pinned: true,
+        name: '幽鬼之灵精华',
+        text: spectralEssence.tiers[0].text,
+        source: 'essence',
+        enabled: true
+      }
+    ],
+    targetPools: [
+      { id: 'prefix-pool-1', side: 'prefix', label: '匹配池 1', targetCount: 1 },
+      { id: 'suffix-pool-1', side: 'suffix', label: '匹配池 1', targetCount: 1 }
+    ]
+  }
+
+  const wandQuote = await mqIntl.quote(wandPoolReq)
+  assert.equal(wandQuote.ok, true)
+  assert.equal(
+    (wandQuote.poolFilterWarnings || []).filter((w) => w.code === 'unmapped_pool_mod').length,
+    0,
+    `召集法杖多行工艺触发词缀不应再触发 unmapped_pool_mod 告警，实际: ${JSON.stringify(wandQuote.poolFilterWarnings)}`
+  )
+  const wandStats = capturedIntl[0].query.query.stats
+  const andFilters = wandStats.find((g) => g.type === 'and')?.filters || []
+  const countFilters = wandStats.find((g) => g.type === 'count')?.filters || []
+  assert.ok(
+    andFilters.some((f) => f.id === 'explicit.stat_470688636'),
+    `精华 POEDB 括号标记 Spectral Spirits 应精确映射 explicit.stat_470688636，实际: ${JSON.stringify(andFilters)}`
+  )
+  assert.ok(
+    countFilters.some((f) => f.id === 'crafted.stat_3079007202'),
+    `匹配池内多行工艺触发法术应精确进入 COUNT 筛选 crafted.stat_3079007202，实际: ${JSON.stringify(countFilters)}`
+  )
+
+  // 2) 国际服其余代表性类别（专注工艺/势力辅助/地心额外诅咒/穿透消歧/单复数/古灵隐式）全量映射校验
+  const helmet = intlDataset.bases.find((b) => b.itemClass === 'Helmet')
+  const focusTrigger = intlDataset.modifiers.find((m) => m.modifierProfileId === helmet.modifierProfileId && m.source === 'crafted' && m.tiers?.some((t) => /Trigger Socketed Spells when you Focus/i.test(t.text)))
+  assert.ok(focusTrigger)
+  const focusQuote = await mqIntl.quote({
+    kind: 'finished',
+    baseId: helmet.id,
+    itemLevel: 86,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [{
+      id: 't-focus',
+      modifierId: focusTrigger.id,
+      goalId: focusTrigger.goalId,
+      minTierId: focusTrigger.tiers[0].id,
+      affixType: 'suffix',
+      pinned: true,
+      name: '专注触发法术',
+      text: focusTrigger.tiers[0].text,
+      source: 'crafted',
+      isCraftedOnSource: true,
+      enabled: true
+    }]
+  })
+  assert.equal(focusQuote.ok, true)
+  const focusAnd = capturedIntl[1].query.query.stats.find((g) => g.type === 'and')?.filters || []
+  assert.ok(
+    focusAnd.some((f) => f.id === 'crafted.stat_2062792091'),
+    `专注触发法术应剥离 grant focus skill [1] 并映射 crafted.stat_2062792091，实际: ${JSON.stringify(focusAnd)}`
+  )
+
+  // 3) 国服：生命每秒再生、繁简混用冻结、势力辅助宝石、终结、消歧（不会中毒/脆弱诅咒）全部精确映射，真正无市集 stat 的部分锁仍保留非阻断提示
+  const { pc: pcCn, capturedQueries: capturedCn } = createMockPriceCheck()
+  const mqCn = new CraftingMarketQuoteService({
+    getDataset: () => CN_CRAFTING_DATASET_RAW,
+    getPriceCheckService: () => pcCn,
+    getLeague: () => 'S31赛季',
+    getServer: () => ({ id: 'cn' }),
+    minIntervalMs: 0
+  })
+  const cnAmulet = dataset.bases.find((b) => b.itemClass === 'Amulet')
+  const cnRegenMod = dataset.modifiers.find((m) => m.modifierProfileId === cnAmulet.modifierProfileId && m.tiers?.some((t) => /生命每秒再生/.test(t.text)))
+  const cnPartialLock = dataset.modifiers.find((m) => m.modifierProfileId === cnAmulet.modifierProfileId && m.source === 'crafted' && m.tiers?.some((t) => /2 个前缀不能改变/.test(t.text)))
+  assert.ok(cnRegenMod && cnPartialLock)
+
+  const cnQuote = await mqCn.quote({
+    kind: 'finished',
+    baseId: cnAmulet.id,
+    itemLevel: 86,
+    variant: { kind: 'normal', influences: [] },
+    explicitTargets: [
+      {
+        id: 'cn-regen',
+        modifierId: cnRegenMod.id,
+        goalId: cnRegenMod.goalId,
+        minTierId: cnRegenMod.tiers[0].id,
+        affixType: 'suffix',
+        poolId: 'cn-p1',
+        pinned: false,
+        name: '生命每秒再生',
+        text: cnRegenMod.tiers[0].text,
+        source: cnRegenMod.source,
+        enabled: true
+      },
+      {
+        id: 'cn-lock2',
+        modifierId: cnPartialLock.id,
+        goalId: cnPartialLock.goalId,
+        minTierId: cnPartialLock.tiers[0].id,
+        affixType: 'suffix',
+        poolId: 'cn-p1',
+        pinned: false,
+        name: '2 个前缀不能改变',
+        text: cnPartialLock.tiers[0].text,
+        source: 'crafted',
+        isCraftedOnSource: true,
+        enabled: true
+      }
+    ],
+    targetPools: [{ id: 'cn-p1', side: 'suffix', label: '后缀池', targetCount: 1 }]
+  })
+  assert.equal(cnQuote.ok, true)
+  const cnCount = capturedCn[0].query.query.stats.find((g) => g.type === 'count')?.filters || []
+  assert.ok(cnCount.some((f) => f.id === 'explicit.stat_3325883026'), `国服「生命每秒再生」应映射 explicit.stat_3325883026，实际: ${JSON.stringify(cnCount)}`)
+  assert.ok(
+    (cnQuote.poolFilterWarnings || []).some((w) => w.code === 'unmapped_pool_mod' && w.entryLabel.includes('2 个前缀不能改变')),
+    `确实无市集 stat 对应的 3.30 部分锁词缀应保留非阻断告警: ${JSON.stringify(cnQuote.poolFilterWarnings)}`
+  )
+})

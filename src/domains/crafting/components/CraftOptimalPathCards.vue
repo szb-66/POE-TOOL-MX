@@ -480,9 +480,26 @@
                   </div>
                 </div>
 
-                <p v-if="stage.actionSummary" class="stage-action-summary">
-                  {{ cleanCraftDisplayText(stage.actionSummary) }}
-                </p>
+                <div v-if="stage.actionSummary" class="stage-action-summary-wrap">
+                  <template v-if="parseStageText(stage.actionSummary).steps.length">
+                    <p v-if="parseStageText(stage.actionSummary).lead" class="stage-action-summary stage-action-lead">
+                      {{ parseStageText(stage.actionSummary).lead }}
+                    </p>
+                    <ul class="stage-substeps-list" data-testid="stage-action-steps">
+                      <li
+                        v-for="(sub, subIdx) in parseStageText(stage.actionSummary).steps"
+                        :key="subIdx"
+                        class="stage-substep-item"
+                      >
+                        <span v-if="sub.marker" class="substep-marker">{{ sub.marker }}</span>
+                        <span class="substep-text">{{ sub.text }}</span>
+                      </li>
+                    </ul>
+                  </template>
+                  <p v-else class="stage-action-summary">
+                    {{ parseStageText(stage.actionSummary).plain }}
+                  </p>
+                </div>
 
                 <!-- Per-attempt material badges OR Adaptive MDP expected resource overview (P2-2) -->
                 <div v-if="stage.isAdaptivePolicy && stage.stageResources?.length" class="attempt-costs-row">
@@ -551,11 +568,47 @@
                 <div v-if="stage.successCondition || stage.failureFallback" class="stage-flow-notes">
                   <div v-if="stage.successCondition" class="flow-line is-success">
                     <span class="flow-icon">✓</span>
-                    <span><b>达标推进：</b>{{ cleanCraftDisplayText(stage.successCondition) }}</span>
+                    <div class="flow-body">
+                      <template v-if="parseStageText(stage.successCondition).steps.length">
+                        <div class="flow-head-line">
+                          <b>达标推进：</b>
+                          <span v-if="parseStageText(stage.successCondition).lead">{{ parseStageText(stage.successCondition).lead }}</span>
+                        </div>
+                        <ul class="flow-substeps-list" data-testid="stage-success-steps">
+                          <li
+                            v-for="(sub, subIdx) in parseStageText(stage.successCondition).steps"
+                            :key="subIdx"
+                            class="stage-substep-item"
+                          >
+                            <span v-if="sub.marker" class="substep-marker">{{ sub.marker }}</span>
+                            <span class="substep-text">{{ sub.text }}</span>
+                          </li>
+                        </ul>
+                      </template>
+                      <span v-else><b>达标推进：</b>{{ parseStageText(stage.successCondition).plain }}</span>
+                    </div>
                   </div>
                   <div v-if="stage.failureFallback" class="flow-line is-fallback">
                     <span class="flow-icon">↩</span>
-                    <span><b>失败回退：</b>{{ cleanCraftDisplayText(stage.failureFallback) }}</span>
+                    <div class="flow-body">
+                      <template v-if="parseStageText(stage.failureFallback).steps.length">
+                        <div class="flow-head-line">
+                          <b>失败回退：</b>
+                          <span v-if="parseStageText(stage.failureFallback).lead">{{ parseStageText(stage.failureFallback).lead }}</span>
+                        </div>
+                        <ul class="flow-substeps-list" data-testid="stage-fallback-steps">
+                          <li
+                            v-for="(sub, subIdx) in parseStageText(stage.failureFallback).steps"
+                            :key="subIdx"
+                            class="stage-substep-item"
+                          >
+                            <span v-if="sub.marker" class="substep-marker">{{ sub.marker }}</span>
+                            <span class="substep-text">{{ sub.text }}</span>
+                          </li>
+                        </ul>
+                      </template>
+                      <span v-else><b>失败回退：</b>{{ parseStageText(stage.failureFallback).plain }}</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -649,7 +702,7 @@
           </div>
           <p v-if="selectedPlan.scopeNotice" class="scope-notice">{{ selectedPlan.scopeNotice }}</p>
           <p v-if="unpricedLabels.length" class="unpriced-warn">
-            注意：部分候选路线因缺少以下耗材行情未纳入排序（可在右上角「行情与覆盖」手填单价后重算）：{{ unpricedLabels.slice(0, 6).join('、') }}
+            注意：部分候选路线因缺少以下耗材行情未纳入排序（可在左侧「行情与覆盖」手填单价后重算）：{{ unpricedLabels.slice(0, 6).join('、') }}
           </p>
         </footer>
       </div>
@@ -726,8 +779,13 @@ import {
   formatStageHitRate,
   formatStartingVariantLabel,
   formatValueModeBracketLabel,
-  priceSourceLabel
+  priceSourceLabel,
+  splitStageStepLines
 } from './craftLabels.js'
+
+function parseStageText(rawText) {
+  return splitStageStepLines(rawText)
+}
 
 const props = defineProps({
   defaultAlternativesExpanded: { type: Boolean, default: false }
@@ -1584,11 +1642,70 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   color: var(--text-secondary);
 }
 
+.stage-action-summary-wrap {
+  display: grid;
+  gap: 5px;
+}
+
 .stage-action-summary {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-primary);
+}
+
+.stage-action-lead {
+  color: var(--text-regular);
+}
+
+.stage-substeps-list,
+.flow-substeps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.stage-substeps-list {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.flow-substeps-list {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-primary);
+}
+
+.stage-substep-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.substep-marker {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--brand-color);
+}
+
+.substep-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.flow-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.flow-head-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 
 .attempt-costs-row {

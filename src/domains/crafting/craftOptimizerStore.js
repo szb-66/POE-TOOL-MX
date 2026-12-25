@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { serverStorage } from '../../../shared/serverStorage.js'
 import { electronApi } from '../../api/electron.js'
 import {
   ELDRITCH_TIER_LABELS,
@@ -11,6 +12,10 @@ import { compareTiersStrongestFirst } from './optimizerAffixCatalog.js'
 const DEFAULT_DC_RATE = 180
 const AUTO_SYNC_DEBOUNCE_MS = 380
 export const MAX_SIDE_POOL_CANDIDATES = 12
+export const OPTIMIZER_PRESETS_STORAGE_KEY = 'crafting.optimizer.presets.v1'
+export const OPTIMIZER_ACTIVE_PRESET_STORAGE_KEY = 'crafting.optimizer.activePresetId'
+const MAX_OPTIMIZER_PRESETS = 100
+const MAX_PRESET_NAME_LENGTH = 60
 
 export function defaultPoolIdForSide(side) {
   return side === 'suffix' ? 'suffix-pool-1' : 'prefix-pool-1'
@@ -776,6 +781,163 @@ function emptyBaseCostInputs() {
   }
 }
 
+function cloneJsonSafe(value, fallback) {
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return fallback
+  }
+}
+
+function normalizeBaseCostInputsSnapshot(raw = {}) {
+  const defaults = emptyBaseCostInputs()
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const pickAmount = (val, fallback) => {
+    if (val === null || val === undefined || val === '') return fallback
+    const num = Number(val)
+    return Number.isFinite(num) && num >= 0 ? num : fallback
+  }
+  const pickUnit = (val, fallback) => (String(val || fallback).toUpperCase() === 'D' ? 'D' : 'C')
+  return {
+    clean: {
+      amount: pickAmount(src.clean?.amount, defaults.clean.amount),
+      unit: pickUnit(src.clean?.unit, defaults.clean.unit)
+    },
+    fractured: {
+      amount: pickAmount(src.fractured?.amount, defaults.fractured.amount),
+      unit: pickUnit(src.fractured?.unit, defaults.fractured.unit),
+      tierId: String(src.fractured?.tierId || defaults.fractured.tierId)
+    },
+    influenced: {
+      amount: pickAmount(src.influenced?.amount, defaults.influenced.amount),
+      unit: pickUnit(src.influenced?.unit, defaults.influenced.unit),
+      influence: String(src.influenced?.influence || defaults.influenced.influence)
+    },
+    donor: {
+      amount: pickAmount(src.donor?.amount, defaults.donor.amount),
+      unit: pickUnit(src.donor?.unit, defaults.donor.unit),
+      tierId: String(src.donor?.tierId || defaults.donor.tierId)
+    },
+    dustPer10k: {
+      amount: pickAmount(src.dustPer10k?.amount, defaults.dustPer10k.amount) ?? 0,
+      unit: 'C'
+    },
+    goldPer10k: {
+      amount: pickAmount(src.goldPer10k?.amount, defaults.goldPer10k.amount) ?? 0,
+      unit: 'C'
+    }
+  }
+}
+
+function normalizeNumericRecord(raw = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim()
+    const num = Number(v)
+    if (key && Number.isFinite(num) && num >= 0) out[key] = num
+  }
+  return out
+}
+
+export function buildOptimizerPresetSnapshot({
+  draft: rawDraft = {},
+  baseCostInputs: rawBaseCosts = {},
+  customFracturedByTierId = {},
+  customInfluencedByInfluence = {},
+  customDonorByTierId = {}
+} = {}) {
+  const normalizedDraft = normalizeParsedTargetDraft(cloneJsonSafe(rawDraft, emptyDraft()), rawDraft?.sourceRawText || '')
+  const savedVariantMode = rawDraft?.variantMode === 'locked' || rawDraft?.variantMode === 'auto'
+    ? rawDraft.variantMode
+    : normalizedDraft.variantMode
+  normalizedDraft.variantMode = normalizedDraft.variant?.kind === 'synthesized' ? 'locked' : savedVariantMode
+  return {
+    draft: normalizedDraft,
+    baseCostInputs: normalizeBaseCostInputsSnapshot(rawBaseCosts),
+    customFracturedByTierId: normalizeNumericRecord(customFracturedByTierId),
+    customInfluencedByInfluence: normalizeNumericRecord(customInfluencedByInfluence),
+    customDonorByTierId: normalizeNumericRecord(customDonorByTierId)
+  }
+}
+
+export function normalizeOptimizerPresetEntry(rawEntry, index = 0) {
+  if (!rawEntry || typeof rawEntry !== 'object') return null
+  const id = String(rawEntry.id || '').trim()
+  const name = String(rawEntry.name || '').trim().slice(0, MAX_PRESET_NAME_LENGTH)
+  if (!id || !name) return null
+  const snapshotSource = rawEntry.snapshot && typeof rawEntry.snapshot === 'object'
+    ? rawEntry.snapshot
+    : rawEntry
+  const snapshot = buildOptimizerPresetSnapshot(snapshotSource)
+  const now = Date.now()
+  const createdAt = Number(rawEntry.createdAt) > 0 ? Number(rawEntry.createdAt) : now + index
+  const updatedAt = Number(rawEntry.updatedAt) > 0 ? Number(rawEntry.updatedAt) : createdAt
+  return {
+    id,
+    name,
+    createdAt,
+    updatedAt,
+    snapshot
+  }
+}
+
+export function readStoredOptimizerPresets(storage = serverStorage) {
+  try {
+    if (!storage || (typeof storage.available === 'function' && !storage.available())) return []
+    const raw = storage.getItem(OPTIMIZER_PRESETS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.presets) ? parsed.presets : [])
+    const seen = new Set()
+    const out = []
+    for (let i = 0; i < list.length && out.length < MAX_OPTIMIZER_PRESETS; i += 1) {
+      const entry = normalizeOptimizerPresetEntry(list[i], i)
+      if (!entry || seen.has(entry.id)) continue
+      seen.add(entry.id)
+      out.push(entry)
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function writeStoredOptimizerPresets(presets = [], storage = serverStorage) {
+  try {
+    if (!storage || (typeof storage.available === 'function' && !storage.available())) return false
+    const clean = (Array.isArray(presets) ? presets : [])
+      .slice(0, MAX_OPTIMIZER_PRESETS)
+      .map((entry, idx) => normalizeOptimizerPresetEntry(entry, idx))
+      .filter(Boolean)
+    storage.setItem(OPTIMIZER_PRESETS_STORAGE_KEY, JSON.stringify({ version: 1, presets: clean }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readStoredActivePresetId(storage = serverStorage) {
+  try {
+    if (!storage || (typeof storage.available === 'function' && !storage.available())) return ''
+    return String(storage.getItem(OPTIMIZER_ACTIVE_PRESET_STORAGE_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+function writeStoredActivePresetId(presetId = '', storage = serverStorage) {
+  try {
+    if (!storage || (typeof storage.available === 'function' && !storage.available())) return
+    if (presetId) storage.setItem(OPTIMIZER_ACTIVE_PRESET_STORAGE_KEY, String(presetId))
+    else storage.removeItem(OPTIMIZER_ACTIVE_PRESET_STORAGE_KEY)
+  } catch {
+    // Ignore storage write errors in restricted environments
+  }
+}
+
+let presetIdSeq = 0
+
 export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const initialized = ref(false)
   const initializing = ref(false)
@@ -788,6 +950,10 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
   const customFracturedByTierId = ref({})
   const customInfluencedByInfluence = ref({})
   const customDonorByTierId = ref({})
+
+  const presets = ref([])
+  const activePresetId = ref('')
+  const activePreset = computed(() => presets.value.find((p) => p.id === activePresetId.value) || null)
 
   const priceSnapshot = ref({
     fetchedAt: 0,
@@ -1281,6 +1447,7 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
 
   async function initializeOptimizer() {
     ensurePlanEventSubscription()
+    loadPresets()
     if (initialized.value || initializing.value) return
     initializing.value = true
     try {
@@ -1426,6 +1593,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
       const response = await electronApi.crafting.parseOptimizerTarget(trimmed)
       const normalized = normalizeParsedTargetDraft(response, trimmed)
       draft.value = normalized
+      activePresetId.value = ''
+      writeStoredActivePresetId('')
       marketExactBase.value = true
       marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
       marketQuote.value = null
@@ -1470,6 +1639,8 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     customFracturedByTierId.value = {}
     customInfluencedByInfluence.value = {}
     customDonorByTierId.value = {}
+    activePresetId.value = ''
+    writeStoredActivePresetId('')
     planResult.value = null
     planPhase.value = ''
     planError.value = ''
@@ -2232,6 +2403,156 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     selectedCandidateId.value = String(candidateId || '')
   }
 
+  function loadPresets(storage = serverStorage) {
+    const loaded = readStoredOptimizerPresets(storage)
+    presets.value = loaded
+    const storedActive = readStoredActivePresetId(storage)
+    if (storedActive && loaded.some((p) => p.id === storedActive)) {
+      activePresetId.value = storedActive
+    } else if (!loaded.some((p) => p.id === activePresetId.value)) {
+      activePresetId.value = ''
+    }
+    return loaded
+  }
+
+  function suggestPresetName() {
+    const baseLabel = String(draft.value.displayBaseName || draft.value.baseName || '目标装备').trim()
+    const baseTitle = `${baseLabel} · iLvl ${draft.value.itemLevel || 86}`
+    const existingNames = new Set(presets.value.map((p) => p.name))
+    if (!existingNames.has(baseTitle)) return baseTitle.slice(0, MAX_PRESET_NAME_LENGTH)
+    let suffix = 2
+    while (existingNames.has(`${baseTitle} (${suffix})`)) suffix += 1
+    return `${baseTitle} (${suffix})`.slice(0, MAX_PRESET_NAME_LENGTH)
+  }
+
+  function savePreset(rawName = '', { overwriteId = '', storage = serverStorage } = {}) {
+    const snapshot = buildOptimizerPresetSnapshot({
+      draft: draft.value,
+      baseCostInputs: baseCostInputs.value,
+      customFracturedByTierId: customFracturedByTierId.value,
+      customInfluencedByInfluence: customInfluencedByInfluence.value,
+      customDonorByTierId: customDonorByTierId.value
+    })
+    const now = Date.now()
+    const targetId = String(overwriteId || '').trim()
+    if (targetId) {
+      const idx = presets.value.findIndex((p) => p.id === targetId)
+      if (idx < 0) return { ok: false, reason: '未找到要覆盖的预设' }
+      const existing = presets.value[idx]
+      const resolvedName = String(rawName || '').trim().slice(0, MAX_PRESET_NAME_LENGTH) || existing.name
+      const updated = {
+        ...existing,
+        name: resolvedName,
+        updatedAt: now,
+        snapshot
+      }
+      presets.value = presets.value.map((p, i) => (i === idx ? updated : p))
+      activePresetId.value = updated.id
+      writeStoredOptimizerPresets(presets.value, storage)
+      writeStoredActivePresetId(updated.id, storage)
+      return { ok: true, preset: updated }
+    }
+
+    if (presets.value.length >= MAX_OPTIMIZER_PRESETS) {
+      return { ok: false, reason: `预设数量已达上限（${MAX_OPTIMIZER_PRESETS} 个），请先删除不需要的预设` }
+    }
+    const name = String(rawName || '').trim().slice(0, MAX_PRESET_NAME_LENGTH) || suggestPresetName()
+    const created = {
+      id: `opt-preset-${now}-${++presetIdSeq}`,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      snapshot
+    }
+    presets.value = [...presets.value, created]
+    activePresetId.value = created.id
+    writeStoredOptimizerPresets(presets.value, storage)
+    writeStoredActivePresetId(created.id, storage)
+    return { ok: true, preset: created }
+  }
+
+  async function applyPreset(presetId, { autoRun = false, storage = serverStorage } = {}) {
+    const id = String(presetId || '').trim()
+    const found = presets.value.find((p) => p.id === id)
+    if (!found) return { ok: false, reason: '未找到对应预设' }
+
+    await cancelActivePlan()
+    marketGeneration += 1
+    const restored = buildOptimizerPresetSnapshot(found.snapshot)
+
+    draft.value = restored.draft
+    baseCostInputs.value = restored.baseCostInputs
+    customFracturedByTierId.value = restored.customFracturedByTierId
+    customInfluencedByInfluence.value = restored.customInfluencedByInfluence
+    customDonorByTierId.value = restored.customDonorByTierId
+
+    if (restored.draft.baseId && !bases.value.some((b) => b.id === restored.draft.baseId)) {
+      bases.value = [
+        {
+          id: restored.draft.baseId,
+          name: restored.draft.baseName || restored.draft.displayBaseName,
+          displayName: restored.draft.displayBaseName || restored.draft.baseName,
+          itemClass: restored.draft.itemClass,
+          maxAffixes: restored.draft.maxAffixes,
+          categoryPath: [restored.draft.itemClass || '装备'],
+          requiredLevel: 1
+        },
+        ...bases.value
+      ]
+    }
+
+    planResult.value = null
+    planPhase.value = ''
+    planError.value = ''
+    selectedCandidateId.value = ''
+    marketExactBase.value = true
+    marketPracticalMode.value = { ignoreCrafted: false, ignoreEldritch: false }
+    marketQuote.value = null
+    marketError.value = ''
+    hasEvaluatedOnce.value = false
+    isDirty.value = false
+
+    activePresetId.value = found.id
+    writeStoredActivePresetId(found.id, storage)
+
+    if (autoRun && canStartOptimization.value) {
+      await runOptimizationAndMarketQuote({ quoteMarket: true, exactBase: true })
+    }
+    return { ok: true, preset: found }
+  }
+
+  function renamePreset(presetId, nextName, { storage = serverStorage } = {}) {
+    const id = String(presetId || '').trim()
+    const trimmed = String(nextName || '').trim().slice(0, MAX_PRESET_NAME_LENGTH)
+    if (!trimmed) return { ok: false, reason: '预设名称不能为空' }
+    const idx = presets.value.findIndex((p) => p.id === id)
+    if (idx < 0) return { ok: false, reason: '未找到对应预设' }
+    const updated = {
+      ...presets.value[idx],
+      name: trimmed,
+      updatedAt: Date.now()
+    }
+    presets.value = presets.value.map((p, i) => (i === idx ? updated : p))
+    writeStoredOptimizerPresets(presets.value, storage)
+    return { ok: true, preset: updated }
+  }
+
+  function deletePreset(presetId, { storage = serverStorage } = {}) {
+    const id = String(presetId || '').trim()
+    const exists = presets.value.some((p) => p.id === id)
+    if (!exists) return { ok: false, reason: '未找到对应预设' }
+    presets.value = presets.value.filter((p) => p.id !== id)
+    if (activePresetId.value === id) {
+      activePresetId.value = ''
+      writeStoredActivePresetId('', storage)
+    }
+    writeStoredOptimizerPresets(presets.value, storage)
+    return { ok: true }
+  }
+
+  // Hydrate persisted presets eagerly on store creation so preset list is ready immediately
+  loadPresets()
+
   function dispose() {
     clearAutoSyncTimer()
     void cancelActivePlan()
@@ -2252,6 +2573,9 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     customFracturedByTierId,
     customInfluencedByInfluence,
     customDonorByTierId,
+    presets,
+    activePresetId,
+    activePreset,
     priceSnapshot,
     pricesLoading,
     priceError,
@@ -2340,6 +2664,12 @@ export const useCraftOptimizerStore = defineStore('crafting-optimizer', () => {
     cancelActivePlan,
     selectCandidate,
     handlePlanEvent,
+    loadPresets,
+    suggestPresetName,
+    savePreset,
+    applyPreset,
+    renamePreset,
+    deletePreset,
     dispose
   }
 })

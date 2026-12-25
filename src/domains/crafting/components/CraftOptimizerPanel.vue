@@ -8,6 +8,40 @@
             <div class="setup-header">
               <div class="setup-title-group">
                 <b>目标成品设定与词缀微调</b>
+                <div v-if="contextLabel || versionUnconfirmed || showDataUpdate" class="setup-context-row">
+                  <el-tooltip
+                    v-if="contextLabel"
+                    placement="bottom-start"
+                    :content="snapshotDetails || contextLabel"
+                    :disabled="!snapshotDetails"
+                  >
+                    <span class="setup-context-meta" tabindex="0" data-testid="optimizer-context-meta">
+                      {{ contextLabel }}
+                    </span>
+                  </el-tooltip>
+                  <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
+                  <template v-if="showDataUpdate">
+                    <el-button
+                      size="small"
+                      link
+                      type="primary"
+                      :loading="updatingData"
+                      class="context-update-btn"
+                      @click="emit('update-data')"
+                    >
+                      更新 POEDB 数据
+                    </el-button>
+                    <el-button
+                      v-if="updatingData"
+                      size="small"
+                      link
+                      class="context-update-btn"
+                      @click="emit('cancel-update')"
+                    >
+                      取消
+                    </el-button>
+                  </template>
+                </div>
               </div>
               <div class="setup-actions">
                 <el-button size="small" type="primary" @click="openPasteDialog">
@@ -31,6 +65,44 @@
           </template>
 
           <div class="setup-body">
+            <!-- Saved Target Presets Bar -->
+            <div class="preset-strip" data-testid="optimizer-preset-strip">
+              <PresetBar
+                class="optimizer-preset-bar"
+                size="small"
+                compact
+                :model-value="optimizerStore.activePresetId"
+                :presets="optimizerStore.presets"
+                :placeholder="optimizerStore.presets.length ? '选择已保存预设' : '暂无预设，点击 + 保存当前设定'"
+                create-title="保存当前设定为新预设"
+                rename-title="重命名当前预设"
+                delete-title="删除当前预设"
+                :can-rename="Boolean(optimizerStore.activePreset)"
+                :can-delete="Boolean(optimizerStore.activePreset)"
+                @change="handleApplyPreset"
+                @create="handleCreatePreset"
+                @rename="handleRenamePreset"
+                @delete="handleDeletePreset"
+              >
+                <template #prefix>
+                  <span class="preset-strip-label">预设</span>
+                </template>
+                <template #extra>
+                  <el-button
+                    v-if="optimizerStore.activePreset"
+                    size="small"
+                    plain
+                    class="preset-overwrite-btn"
+                    title="用当前目标设定覆盖更新此预设"
+                    data-testid="preset-overwrite-btn"
+                    @click="handleOverwritePreset"
+                  >
+                    更新
+                  </el-button>
+                </template>
+              </PresetBar>
+            </div>
+
             <!-- Unmapped lines diagnostic notice -->
             <el-alert
               v-if="draft.unmappedLines?.length"
@@ -916,6 +988,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import PresetBar from '@/components/common/PresetBar.vue'
 import { electronApi } from '@/api/electron.js'
 import { MAX_SIDE_POOL_CANDIDATES, useCraftOptimizerStore } from '../craftOptimizerStore.js'
 import {
@@ -953,6 +1026,16 @@ const AFFIX_SIDE_MODULES = Object.freeze([
     placeholder: '搜索后缀词缀（如 抗性、暴击、攻速、施法速度、猫之势）'
   }
 ])
+
+const props = defineProps({
+  contextLabel: { type: String, default: '' },
+  snapshotDetails: { type: String, default: '' },
+  versionUnconfirmed: { type: Boolean, default: false },
+  showDataUpdate: { type: Boolean, default: false },
+  updatingData: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(['update-data', 'cancel-update'])
 
 const optimizerStore = useCraftOptimizerStore()
 const draft = computed(() => optimizerStore.draft)
@@ -1190,6 +1273,108 @@ function handleResetDraft() {
   resetCatalogRequests()
   resetEldritchRequests({ resetTier: true })
   closeSideAdder()
+}
+
+async function handleApplyPreset(presetId) {
+  if (!presetId) return
+  const res = await optimizerStore.applyPreset(presetId, { autoRun: false })
+  if (!res?.ok) {
+    ElMessage.warning(res?.reason || '加载预设失败')
+    return
+  }
+  resetCatalogRequests()
+  resetEldritchRequests({ resetTier: false })
+  closeSideAdder()
+  const costs = optimizerStore.baseCostInputs
+  const hasSavedBaseCost = Boolean(
+    costs.clean?.amount != null
+    || costs.fractured?.amount != null
+    || costs.influenced?.amount != null
+    || Number(costs.dustPer10k?.amount) > 0
+    || Number(costs.goldPer10k?.amount) > 0
+  )
+  if (hasSavedBaseCost) showInlineBaseCosts.value = true
+  ElMessage.success(`已加载预设「${res.preset.name}」`)
+}
+
+async function handleCreatePreset() {
+  if (!draft.value.baseId) {
+    ElMessage.warning('请先选择装备底材或粘贴成品装备后再保存预设')
+    return
+  }
+  try {
+    const { value } = await ElMessageBox.prompt('输入预设名称，保存当前底材、词缀池、起手策略与底材单价设定', '保存目标预设', {
+      inputValue: optimizerStore.suggestPresetName(),
+      inputPlaceholder: '例如：召集法杖 +2 召唤生物',
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValidator: (val) => (String(val || '').trim() ? true : '预设名称不能为空')
+    })
+    const res = optimizerStore.savePreset(value)
+    if (!res?.ok) {
+      ElMessage.warning(res?.reason || '保存预设失败')
+      return
+    }
+    ElMessage.success(`已保存预设「${res.preset.name}」`)
+  } catch {
+    // User cancelled prompt
+  }
+}
+
+function handleOverwritePreset() {
+  const current = optimizerStore.activePreset
+  if (!current) return
+  if (!draft.value.baseId) {
+    ElMessage.warning('当前未选择装备底材，无法覆盖预设')
+    return
+  }
+  const res = optimizerStore.savePreset(current.name, { overwriteId: current.id })
+  if (!res?.ok) {
+    ElMessage.warning(res?.reason || '更新预设失败')
+    return
+  }
+  ElMessage.success(`已更新预设「${res.preset.name}」`)
+}
+
+async function handleRenamePreset() {
+  const current = optimizerStore.activePreset
+  if (!current) return
+  try {
+    const { value } = await ElMessageBox.prompt('请输入新的预设名称', '重命名预设', {
+      inputValue: current.name,
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      inputValidator: (val) => (String(val || '').trim() ? true : '预设名称不能为空')
+    })
+    const res = optimizerStore.renamePreset(current.id, value)
+    if (!res?.ok) {
+      ElMessage.warning(res?.reason || '重命名预设失败')
+      return
+    }
+    ElMessage.success(`预设已重命名为「${res.preset.name}」`)
+  } catch {
+    // User cancelled prompt
+  }
+}
+
+async function handleDeletePreset() {
+  const current = optimizerStore.activePreset
+  if (!current) return
+  try {
+    await ElMessageBox.confirm(`确定删除预设「${current.name}」？删除后无法恢复。`, '删除预设', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+    const res = optimizerStore.deletePreset(current.id)
+    if (!res?.ok) {
+      ElMessage.warning(res?.reason || '删除预设失败')
+      return
+    }
+    ElMessage.success(`已删除预设「${current.name}」`)
+  } catch {
+    // User cancelled confirm
+  }
 }
 
 function handleSearchBase(query = '') {
@@ -1464,9 +1649,59 @@ defineExpose({ openPasteDialog, openPriceDrawer })
   flex-wrap: wrap;
 }
 
-.setup-title-group b {
-  font-size: 14px;
-  color: var(--text-primary);
+.setup-title-group {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  b {
+    font-size: 14px;
+    color: var(--text-primary);
+  }
+}
+
+.setup-context-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.setup-context-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+  cursor: help;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.context-update-btn {
+  padding: 0 2px;
+  height: auto;
+  font-size: 11.5px;
+}
+
+.preset-strip {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-lighter);
+}
+
+.optimizer-preset-bar {
+  width: 100%;
+}
+
+.preset-strip-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.preset-overwrite-btn {
+  flex-shrink: 0;
+  padding: 0 8px;
 }
 
 .setup-actions {

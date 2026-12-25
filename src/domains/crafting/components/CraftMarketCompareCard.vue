@@ -4,19 +4,13 @@
       <div class="compare-header">
         <div class="compare-title-wrap">
           <b class="compare-title">买成品 vs 自己做 · 成本与风险决策</b>
-          <span class="instant-badge" title="官方市集固定过滤 status='instant' (securable)，仅统计异步商人可立即购买一口价挂单">
-            仅可立即购买（一口价）
-          </span>
-          <span class="scope-badge" :class="{ 'is-relaxed': !optimizerStore.marketExactBase }">
-            {{ optimizerStore.marketExactBase ? '严格同底材' : `同装备类别 · ${currentClassLabel}` }}
-          </span>
           <el-tooltip
             v-if="optimizerStore.valueMode"
             content="性价比模式已开启：成品市集查价已同步放宽，不限词缀 T 级数值下限与成品物品等级，直接比价最便宜的达标成品"
             placement="top"
             :show-after="120"
           >
-            <span class="scope-badge" data-testid="market-value-mode-badge">
+            <span class="value-mode-badge" data-testid="market-value-mode-badge">
               性价比 · 不限 T 级与物等
             </span>
           </el-tooltip>
@@ -42,25 +36,6 @@
             恢复完整条件
           </el-button>
           <el-button
-            v-if="!optimizerStore.marketExactBase && optimizerStore.hasActiveTargets"
-            size="small"
-            text
-            type="primary"
-            :disabled="optimizerStore.marketLoading"
-            @click="optimizerStore.restoreExactBaseMarket()"
-          >
-            切回严格同底材
-          </el-button>
-          <el-button
-            v-else-if="optimizerStore.marketExactBase && optimizerStore.hasActiveTargets && quote?.quoteStatus === 'ok'"
-            size="small"
-            text
-            :disabled="optimizerStore.marketLoading"
-            @click="optimizerStore.relaxMarketToClass()"
-          >
-            切换同装备类别
-          </el-button>
-          <el-button
             size="small"
             plain
             :loading="optimizerStore.marketLoading"
@@ -77,8 +52,31 @@
       <!-- Left: Official Trade Instant-Buyout Finished Quote -->
       <section class="compare-pane market-pane">
         <div class="pane-head">
-          <span class="pane-label">官方市集 · 同门槛成品一口价</span>
-          <small v-if="quote?.league" class="pane-meta">{{ quote.league }}</small>
+          <div class="pane-head-left">
+            <span class="pane-label">官方市集 · 同门槛成品一口价</span>
+            <small v-if="quote?.league" class="pane-meta">{{ quote.league }}</small>
+          </div>
+          <el-tooltip
+            placement="top"
+            :content="optimizerStore.marketExactBase
+              ? `当前仅查严格同底材；开启后放宽至同装备类别（${currentClassLabel}）重查`
+              : `当前已放宽至同装备类别（${currentClassLabel}）；关闭后切回严格同底材重查`"
+          >
+            <label
+              class="class-scope-switch"
+              :class="{ 'is-disabled': optimizerStore.marketLoading || !optimizerStore.hasActiveTargets }"
+              data-testid="market-class-scope-switch"
+            >
+              <span class="class-scope-label">同类底材</span>
+              <el-switch
+                :model-value="!optimizerStore.marketExactBase"
+                size="small"
+                :disabled="optimizerStore.marketLoading || !optimizerStore.hasActiveTargets"
+                aria-label="同类底材"
+                @change="handleToggleClassScope"
+              />
+            </label>
+          </el-tooltip>
         </div>
 
         <div v-if="optimizerStore.marketLoading" class="pane-loading">
@@ -535,6 +533,15 @@ function statusTagText(status) {
   })[status] || status
 }
 
+async function handleToggleClassScope(useClassScope) {
+  if (!optimizerStore.hasActiveTargets || optimizerStore.marketLoading) return
+  if (useClassScope) {
+    await optimizerStore.relaxMarketToClass()
+  } else {
+    await optimizerStore.restoreExactBaseMarket()
+  }
+}
+
 async function handleOpenTrade(url) {
   try {
     await openOfficialTradeUrl(url)
@@ -572,32 +579,24 @@ async function handleOpenTrade(url) {
   color: var(--text-primary);
 }
 
-.instant-badge {
+.class-scope-switch {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--brand-color);
-  background: var(--el-color-primary-light-9);
-  border: 1px solid var(--el-color-primary-light-5);
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+
+  &.is-disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
 }
 
-.scope-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  color: var(--text-regular);
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--border-lighter);
-  &.is-relaxed {
-    color: var(--el-color-warning);
-    background: var(--el-color-warning-light-9);
-    border-color: var(--el-color-warning-light-5);
-  }
+.class-scope-label {
+  white-space: nowrap;
 }
 
 .practical-badge {
@@ -610,6 +609,17 @@ async function handleOpenTrade(url) {
   color: var(--brand-color);
   background: var(--el-color-primary-light-9);
   border: 1px solid var(--el-color-primary-light-7);
+}
+
+.value-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-regular);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--border-lighter);
 }
 
 .market-neutral-notice {
