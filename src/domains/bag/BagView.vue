@@ -894,7 +894,10 @@ async function toggleBestiary(enabled) {
 
 async function setBestiaryDetectionMode(mode) {
   try {
-    await bestiaryStore.setDetectionMode(mode)
+    const result = await bestiaryStore.setDetectionMode(mode)
+    if (result?.disabledForConfiguration) {
+      ElMessage.warning(`${result.reason}（已自动暂停启用，完成配置后重新开启）`)
+    }
   } catch (error) {
     ElMessage.error(error.message)
   }

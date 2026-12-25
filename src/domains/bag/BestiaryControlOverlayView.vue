@@ -245,7 +245,7 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 28px 1fr;
   align-items: center;
-  gap: var(--overlay-space-1);
+  gap: 4px;
   box-sizing: border-box;
   width: max-content;
   min-width: 198px;

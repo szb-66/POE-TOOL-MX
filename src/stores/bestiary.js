@@ -100,12 +100,24 @@ export const useBestiaryStore = defineStore('bestiary', () => {
 
   async function setDetectionMode(mode) {
     const nextMode = mode === 'custom' ? 'custom' : 'default'
+    const wasEnabled = Boolean(settings.value.enabled)
+    const check = checkConfiguration({ detectionMode: nextMode })
+    if (wasEnabled && !check.ready) {
+      settings.value = normalizeBestiarySettings({
+        ...settings.value,
+        enabled: false,
+        detectionMode: nextMode
+      })
+      persist()
+      await sync({ enabled: false, detectionMode: nextMode })
+      return { disabledForConfiguration: true, reason: check.reason }
+    }
     settings.value = normalizeBestiarySettings({ ...settings.value, detectionMode: nextMode })
     persist()
     if (settings.value.enabled) {
-      const check = checkConfiguration({ detectionMode: nextMode })
-      if (check.ready) await sync()
+      await sync()
     }
+    return { disabledForConfiguration: false, reason: '' }
   }
 
   async function setCustomClickPoint(point) {

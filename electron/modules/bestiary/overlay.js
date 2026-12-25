@@ -367,15 +367,19 @@ export class BestiaryControlOverlay {
     this.window.setBounds(next)
   }
 
+  resolveTargetBounds() {
+    const savedBounds = this.loadWindowState?.()?.bestiaryOverlayBounds || null
+    return getBestiaryOverlayBounds(savedBounds, this.displays(), this.currentSize, {
+      gameBounds: this.detection?.gameBounds || null,
+      coordinateApi: this.screen
+    })
+  }
+
   ensureWindow(initialSnapshot) {
     if (initialSnapshot) this.snapshot = initialSnapshot
     if (this.window && !this.window.isDestroyed()) return this.window
 
-    const savedBounds = this.loadWindowState?.()?.bestiaryOverlayBounds || null
-    const bounds = getBestiaryOverlayBounds(savedBounds, this.displays(), this.currentSize, {
-      gameBounds: this.detection?.gameBounds || null,
-      coordinateApi: this.screen
-    })
+    const bounds = this.resolveTargetBounds()
 
     const win = new this.BrowserWindow(createOverlayWindowOptions({
       ...bounds,
@@ -404,6 +408,9 @@ export class BestiaryControlOverlay {
 
     win.webContents.once('did-finish-load', () => {
       if (!this.window || this.window.isDestroyed() || this.window !== win) return
+      if (!this.dragSession.active) {
+        this.applyBounds(this.resolveTargetBounds())
+      }
       this.publishState({ force: true })
       if (this.snapshot?.visible) {
         if (!win.isVisible()) this.showWindow(win)
@@ -434,12 +441,8 @@ export class BestiaryControlOverlay {
       return next
     }
     const win = this.ensureWindow(next)
-    if (!this.dragSession.active && !this.loadWindowState?.()?.bestiaryOverlayBounds && this.detection?.gameBounds) {
-      const defaultBounds = getDefaultBestiaryOverlayBounds(this.displays(), this.currentSize, {
-        gameBounds: this.detection.gameBounds,
-        coordinateApi: this.screen
-      })
-      this.applyBounds(defaultBounds)
+    if (!this.dragSession.active) {
+      this.applyBounds(this.resolveTargetBounds())
     }
     if (win.webContents.isLoadingMainFrame()) return next
     this.publishState()

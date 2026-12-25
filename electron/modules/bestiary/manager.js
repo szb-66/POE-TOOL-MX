@@ -1,7 +1,7 @@
 /**
  * Purpose: 魔物园自动取件（猎魔笔记批量封印取出入包）主进程生命周期与执行管理器。
  */
-import { app } from 'electron'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -19,8 +19,22 @@ import { createEventLineParser, stopManagedChild } from '../python/pythonEventPr
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+const nodeRequire = createRequire(import.meta.url)
 const OWNER = '魔物园自动取件'
-const REQUIRED_MODULES = Object.freeze(['mss', 'numpy'])
+export const BESTIARY_REQUIRED_PYTHON_MODULES = Object.freeze(['cv2', 'mss', 'numpy'])
+const REQUIRED_MODULES = BESTIARY_REQUIRED_PYTHON_MODULES
+
+function detectIsPackaged() {
+  try {
+    const electronMod = nodeRequire('electron')
+    if (electronMod && typeof electronMod === 'object' && electronMod.app) {
+      return Boolean(electronMod.app.isPackaged)
+    }
+  } catch {
+    /* 纯 Node 单测环境无 Electron 运行时 */
+  }
+  return false
+}
 
 function configurationError(message, failureCode, configurationIssueId) {
   return Object.assign(new Error(message), {
@@ -72,7 +86,9 @@ export class BestiaryWithdrawManager {
     loadingFeedback,
     interfaceDetection,
     automationLock,
-    onStatusChange
+    onStatusChange,
+    isPackaged = null,
+    resourcesPath = null
   }) {
     this.python = python
     this.fileWatcher = fileWatcher
@@ -82,6 +98,8 @@ export class BestiaryWithdrawManager {
     this.interfaceDetection = interfaceDetection
     this.automationLock = automationLock
     this.onStatusChange = onStatusChange
+    this._isPackagedOverride = isPackaged
+    this._resourcesPathOverride = resourcesPath
     this.runtime = {
       ...normalizeBestiarySettings(),
       templates: {},
@@ -91,13 +109,17 @@ export class BestiaryWithdrawManager {
       ...normalizeAutomationTiming()
     }
     this.child = null
+    this.starting = false
+    this.startToken = 0
     this.pendingStops = new Set()
     this.preparationToken = null
     this.status = this.initialStatus()
     this.disposeDetection = interfaceDetection?.subscribe(state => {
-      if (this.status.status === 'running') {
+      if (this.status.status === 'running' || this.starting) {
         if (!state.foreground) {
           void this.stop('game-not-foreground')
+        } else if (state.running && !state.reloading && state.bestiaryDetected === false) {
+          void this.stop('bestiary-not-open')
         } else if (state.running && !state.reloading && state.bestiaryInventoryReady === false && state.inventoryReady === false) {
           void this.stop('inventory-not-open')
         }
@@ -118,9 +140,18 @@ export class BestiaryWithdrawManager {
     }
   }
 
+  isPackagedRuntime() {
+    if (typeof this._isPackagedOverride === 'boolean') return this._isPackagedOverride
+    return detectIsPackaged()
+  }
+
+  resourcesRoot() {
+    return this._resourcesPathOverride || process.resourcesPath
+  }
+
   scriptPath() {
-    const candidates = app.isPackaged
-      ? [path.join(process.resourcesPath, 'bestiary_auto_withdraw.py')]
+    const candidates = this.isPackagedRuntime()
+      ? [path.join(this.resourcesRoot(), 'bestiary_auto_withdraw.py')]
       : [path.resolve(moduleDir, '../../../src/assets/scripts/bestiary_auto_withdraw.py')]
     const found = candidates.find(fs.existsSync)
     if (!found) throw new Error('魔物园取件脚本不存在')
@@ -129,22 +160,22 @@ export class BestiaryWithdrawManager {
 
   builtinTemplatePath() {
     return resolveBestiaryBuiltinTemplatePath({
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath
+      isPackaged: this.isPackagedRuntime(),
+      resourcesPath: this.resourcesRoot()
     })
   }
 
   inventoryCrestTemplatePath() {
     return resolveBestiaryInventoryCrestTemplatePath({
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath
+      isPackaged: this.isPackagedRuntime(),
+      resourcesPath: this.resourcesRoot()
     })
   }
 
   weightsPath() {
     return resolveSlotHighlightWeightsPath({
-      isPackaged: app.isPackaged,
-      resourcesPath: process.resourcesPath
+      isPackaged: this.isPackagedRuntime(),
+      resourcesPath: this.resourcesRoot()
     })
   }
 
@@ -215,8 +246,13 @@ export class BestiaryWithdrawManager {
       throw configurationError(configuration.reason, configuration.failureCode, configuration.configurationIssueId)
     }
     const detection = this.interfaceDetection?.getState?.() || {}
-    if (detection.running && !detection.reloading && !detection.bestiaryInventoryReady && !detection.inventoryReady) {
-      throw new Error('未检测到右侧道具背包开启，请先按 I 打开背包后再试')
+    if (detection.running && !detection.reloading) {
+      if (detection.bestiaryDetected === false) {
+        throw new Error('未检测到猎魔笔记「已捕获魔物」界面，请先打开猎魔笔记后再试')
+      }
+      if (!detection.bestiaryInventoryReady && !detection.inventoryReady) {
+        throw new Error('未检测到右侧道具背包开启，请先按 I 打开背包后再试')
+      }
     }
     const resolvedPoint = resolveBestiaryClickPoint({
       settings: this.runtime,
@@ -252,7 +288,7 @@ export class BestiaryWithdrawManager {
         layout
       },
       excluded_slots: excludedSlots,
-      ...(weights && fs.existsSync(weights) ? { emptySlotModel: { weightsPath: weights, threshold: 0.9 } } : {}),
+      ...(weights && fs.existsSync(weights) ? { emptySlotModel: { weightsPath: weights, threshold: 0.98 } } : {}),
       environment_key: speedSnapshot.environmentKey,
       ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
       ...pythonAutomationTiming(this.runtime)
@@ -284,23 +320,39 @@ export class BestiaryWithdrawManager {
   }
 
   async start() {
-    if (this.child) throw new Error('魔物园自动取件正在运行')
+    if (this.child || this.starting) throw new Error('魔物园自动取件正在运行')
     this.ensureReady()
     const gate = this.automationLock?.acquire(OWNER) || { success: true }
     if (!gate.success) throw new Error(gate.error)
-    const activation = await this.windowActivation?.activateGame({ source: 'bestiary-withdraw-start' })
-    if (activation && !activation.success) {
-      this.automationLock?.release(OWNER)
-      throw new Error(this.windowActivation?.gameFailureMessage?.(activation.code) || `无法激活游戏窗口（${activation.code || 'activation-unavailable'}）`)
-    }
+    const runToken = ++this.startToken
+    this.starting = true
     this.preparationToken = this.loadingFeedback?.begin('bestiary.start', { owner: OWNER }) || null
-    this.status = { ...this.initialStatus(), status: 'running' }
-    this.emitStatus(this.status)
+    const isCancelled = () => this.startToken !== runToken || !this.starting
     try {
+      const activation = await this.windowActivation?.activateGame({ source: 'bestiary-withdraw-start' })
+      if (isCancelled()) {
+        this.finishPreparation()
+        this.automationLock?.release(OWNER)
+        return this.getStatus()
+      }
+      if (activation && !activation.success) {
+        this.starting = false
+        this.finishPreparation()
+        this.automationLock?.release(OWNER)
+        throw new Error(this.windowActivation?.gameFailureMessage?.(activation.code) || `无法激活游戏窗口（${activation.code || 'activation-unavailable'}）`)
+      }
+      this.status = { ...this.initialStatus(), status: 'running' }
+      this.emitStatus(this.status)
       const configPath = this.writeConfig()
       const pythonExe = await this.resolvePythonPath()
+      if (isCancelled()) {
+        this.finishPreparation()
+        this.automationLock?.release(OWNER)
+        return this.getStatus()
+      }
       const child = this.spawnProcess(['--config', configPath], event => this.handleEvent(child, event), pythonExe)
       this.child = child
+      this.starting = false
       child.on('error', error => {
         if (this.child !== child) return
         this.finishPreparation()
@@ -319,15 +371,18 @@ export class BestiaryWithdrawManager {
       })
       return this.getStatus()
     } catch (error) {
+      this.starting = false
       this.finishPreparation()
       this.child = null
       this.automationLock?.release(OWNER)
-      this.updateStatus({
-        status: 'stopped',
-        reason: error.message || String(error),
-        failureCode: error.failureCode || '',
-        configurationIssueId: error.configurationIssueId || ''
-      })
+      if (this.startToken === runToken) {
+        this.updateStatus({
+          status: 'stopped',
+          reason: error.message || String(error),
+          failureCode: error.failureCode || '',
+          configurationIssueId: error.configurationIssueId || ''
+        })
+      }
       throw error
     }
   }
@@ -394,6 +449,9 @@ export class BestiaryWithdrawManager {
   }
 
   async stop(reason = 'user') {
+    const wasActive = Boolean(this.child || this.starting || this.status.status === 'running')
+    this.startToken += 1
+    this.starting = false
     const child = this.child
     this.child = null
     this.finishPreparation()
@@ -401,7 +459,7 @@ export class BestiaryWithdrawManager {
       await stopChild(child, this.pendingStops)
     }
     this.automationLock?.release(OWNER)
-    if (this.status.status === 'running' || child) {
+    if (wasActive) {
       this.updateStatus({ status: 'stopped', reason })
     }
     return this.getStatus()

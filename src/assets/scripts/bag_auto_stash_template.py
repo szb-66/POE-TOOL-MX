@@ -1109,8 +1109,11 @@ class InterfaceMatcher:
     BESTIARY_BOOKMARK_SEARCH_MARGIN_1080P = 18.0
     BESTIARY_BUILTIN_REF_HEIGHT = 2036.0
     BESTIARY_ORANGE_RATIO_MIN = 0.35
+    BESTIARY_ORANGE_SAT_MIN = 105
+    BESTIARY_ORANGE_VAL_MIN = 115
     BESTIARY_INVENTORY_CREST_1080P = (368.0, 292.0, 6.0, 50.0)  # (left_from_right, right_from_right, top, bottom)
     BESTIARY_INVENTORY_CREST_MARGIN_1080P = 14.0
+    BESTIARY_INVENTORY_GRID_1080P = (648.0, 18.0, 588.0, 850.5)  # (left_from_right, right_from_right, top, bottom)
 
     def __init__(self, config):
         ensure_vision_dependencies()
@@ -1631,11 +1634,62 @@ class InterfaceMatcher:
         if patch.size == 0:
             return False, score
         hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-        orange_mask = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 28) & (hsv[:, :, 1] >= 95) & (hsv[:, :, 2] >= 85)
+        orange_mask = (
+            (hsv[:, :, 0] >= 8)
+            & (hsv[:, :, 0] <= 28)
+            & (hsv[:, :, 1] >= self.BESTIARY_ORANGE_SAT_MIN)
+            & (hsv[:, :, 2] >= self.BESTIARY_ORANGE_VAL_MIN)
+        )
         orange_ratio = float(orange_mask.mean())
         if orange_ratio < self.BESTIARY_ORANGE_RATIO_MIN:
             return False, score * 0.5
         return True, score
+
+    @staticmethod
+    def _has_inventory_grid_lines_gray(gray):
+        """真双通道第二路：校验右侧 12×5 背包内部 11×4 周期性暗沟+亮棱格线结构，拦住外观特效页签与暗屏/黑屏。"""
+        if gray is None or gray.ndim != 2 or gray.shape[0] < 40 or gray.shape[1] < 96:
+            return False
+        arr = gray.astype(np.float32)
+        h, w = arr.shape
+        sw, sh = w / 12.0, h / 5.0
+        band_r = max(2, int(round(min(sw, sh) * 0.08)))
+        col_p = arr.mean(axis=0)
+        row_p = arr.mean(axis=1)
+        v_contrasts, v_stds, v_darks = [], [], []
+        for c in range(1, 12):
+            x = int(round(c * sw))
+            lo, hi = max(0, x - band_r), min(w, x + band_r + 1)
+            seg = col_p[lo:hi]
+            if seg.size < 2:
+                return False
+            v_contrasts.append(float(seg.max() - seg.min()))
+            dark_col = lo + int(np.argmin(seg))
+            v_stds.append(float(arr[:, dark_col].std()))
+            v_darks.append(float(seg.min()))
+        h_contrasts, h_stds, h_darks = [], [], []
+        for r in range(1, 5):
+            y = int(round(r * sh))
+            lo, hi = max(0, y - band_r), min(h, y + band_r + 1)
+            seg = row_p[lo:hi]
+            if seg.size < 2:
+                return False
+            h_contrasts.append(float(seg.max() - seg.min()))
+            dark_row = lo + int(np.argmin(seg))
+            h_stds.append(float(arr[dark_row, :].std()))
+            h_darks.append(float(seg.min()))
+        v_hits = sum(1 for v in v_contrasts if v >= 10.0)
+        h_hits = sum(1 for v in h_contrasts if v >= 10.0)
+        return (
+            v_hits >= 8
+            and h_hits >= 3
+            and float(np.median(v_contrasts)) >= 12.0
+            and float(np.median(h_contrasts)) >= 12.0
+            and float(np.median(v_stds)) <= 18.0
+            and float(np.median(h_stds)) <= 18.0
+            and float(np.median(v_darks)) <= 45.0
+            and float(np.median(h_darks)) <= 45.0
+        )
 
     def _match_bestiary_inventory_builtin(self):
         template = self.templates.get("bestiary_inventory")
@@ -1663,7 +1717,20 @@ class InterfaceMatcher:
             return False, 0.0
         score, _matched_box = self._match_in_image(gray, region, scaled_tpl)
         threshold = min(float(self.config.get("match_threshold", 0.8)), 0.76)
-        return score >= threshold, score
+        if score < threshold:
+            return False, score
+        # 真双通道联合校验：命中盾徽后必须同时校验下方 12×5 背包格线结构（防止切至“外观特效”页签误放行）
+        gl_from_r, gr_from_r, g_top, g_bottom = self.BESTIARY_INVENTORY_GRID_1080P
+        grid_region = {
+            "left": max(bounds["left"], int(round(bounds["right"] - gl_from_r * hud_scale))),
+            "top": max(bounds["top"], int(round(bounds["top"] + g_top * hud_scale))),
+            "right": min(bounds["right"], int(round(bounds["right"] - gr_from_r * hud_scale))),
+            "bottom": min(bounds["bottom"], int(round(bounds["top"] + g_bottom * hud_scale))),
+        }
+        grid_gray = self._capture(grid_region)
+        if not self._has_inventory_grid_lines_gray(grid_gray):
+            return False, score * 0.5
+        return True, score
 
     def check_interface(self):
         templates = self.config.get("templates", {})
