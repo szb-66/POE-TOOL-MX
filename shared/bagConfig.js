@@ -297,6 +297,8 @@ export function captureKeyForTemplate(type) {
   if (type === 'inventoryTitle') return 'inventoryCapture'
   if (type === 'junfengRewardTitle') return 'junfengRewardCapture'
   if (type === 'allflameReceiverTitle') return 'allflameReceiverCapture'
+  if (type === 'bestiaryBookmarkTitle') return 'bestiaryBookmarkCapture'
+  if (type === 'faustusMerchantTitle') return 'faustusMerchantCapture'
   throw new Error('不支持的模板目标')
 }
 

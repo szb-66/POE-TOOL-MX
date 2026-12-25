@@ -21,7 +21,7 @@ export async function resetApplicationSettings({
 
   await syncShortcuts()
   const storedResetResult = await resetStoredSettings()
-  resetInterfaceDetection()
+  await resetInterfaceDetection()
   const operations = [
     ['control-overlay-offset', resetControlOverlayOffset],
     ['price-check-shortcut', syncPriceCheckShortcut]

@@ -236,14 +236,20 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
         inventory_title: String(templates.inventoryTitle || ''),
         junfeng_reward_title: String(templates.junfengRewardTitle || ''),
         allflame_receiver_title: String(templates.allflameReceiverTitle || ''),
+        bestiary_bookmark_title: String(templates.bestiaryBookmarkTitle || ''),
+        faustus_merchant_title: String(templates.faustusMerchantTitle || ''),
         stash_region: templates.stashRegion || {},
         inventory_region: templates.inventoryRegion || {},
         junfeng_reward_region: templates.junfengRewardRegion || {},
         allflame_receiver_region: templates.allflameReceiverRegion || {},
+        bestiary_bookmark_region: templates.bestiaryBookmarkRegion || {},
+        faustus_merchant_region: templates.faustusMerchantRegion || {},
         ...(templates.stashCapture?.gameBounds ? { stash_capture_game_bounds: templates.stashCapture.gameBounds } : {}),
         ...(templates.inventoryCapture?.gameBounds ? { inventory_capture_game_bounds: templates.inventoryCapture.gameBounds } : {}),
         ...(templates.junfengRewardCapture?.gameBounds ? { junfeng_reward_capture_game_bounds: templates.junfengRewardCapture.gameBounds } : {}),
-        ...(templates.allflameReceiverCapture?.gameBounds ? { allflame_receiver_capture_game_bounds: templates.allflameReceiverCapture.gameBounds } : {})
+        ...(templates.allflameReceiverCapture?.gameBounds ? { allflame_receiver_capture_game_bounds: templates.allflameReceiverCapture.gameBounds } : {}),
+        ...(templates.bestiaryBookmarkCapture?.gameBounds ? { bestiary_bookmark_capture_game_bounds: templates.bestiaryBookmarkCapture.gameBounds } : {}),
+        ...(templates.faustusMerchantCapture?.gameBounds ? { faustus_merchant_capture_game_bounds: templates.faustusMerchantCapture.gameBounds } : {})
       },
       match_threshold: Number(runtime.matchThreshold ?? 0.8)
     }) || {}

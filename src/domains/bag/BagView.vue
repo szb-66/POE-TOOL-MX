@@ -151,6 +151,14 @@
               </el-form>
             </el-card>
 
+            <ModuleInterfaceTemplatesCollapsible
+              class="inbound-templates-section"
+              title="界面识别模板"
+              description="入库功能需要识别仓库与背包顶部标题；此处修改与「设置 → 界面识别」实时同步。"
+              :template-types="['stashTitle', 'inventoryTitle']"
+              :columns="2"
+            />
+
             <div class="inbound-config-grid">
               <section class="inbound-config">
                 <div class="section-header">
@@ -325,6 +333,14 @@
                     </el-button>
                   </div>
                 </el-form-item>
+                <div class="shared-configuration-list">
+                  <ModuleInterfaceTemplatesCollapsible
+                    title="界面识别模板"
+                    :template-types="['stashTitle', 'inventoryTitle']"
+                    :columns="1"
+                    :bordered="false"
+                  />
+                </div>
                 <div class="shared-configuration-list bag-section-anchor" data-bag-section="stash-grid-calibration">
                   <div class="shared-calibration-caption">共享仓库网格校准（仓库自动取件与商店配方共用 · 普通与大型共用）</div>
                   <StashGridConfigurationField
@@ -403,6 +419,13 @@
                     region-key="junfengRewardRegion"
                     label="君锋镇奖励标题模板"
                     show-guide
+                    show-reset
+                  />
+                  <ModuleInterfaceTemplatesCollapsible
+                    title="共享背包标题模板"
+                    :template-types="['inventoryTitle']"
+                    :columns="1"
+                    :bordered="false"
                   />
                   <StashGridConfigurationField
                     kind="junfeng"
@@ -531,6 +554,7 @@
                         region-key="bestiaryBookmarkRegion"
                         label="猎魔笔记识别模板"
                         show-guide
+                        show-reset
                         @configured="syncBestiaryAfterConfigChange"
                       />
                     </div>
@@ -616,6 +640,7 @@ import CalibrationVisualExample from '@/components/configuration/CalibrationVisu
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import StashGridConfigurationField from '@/components/configuration/StashGridConfigurationField.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
+import ModuleInterfaceTemplatesCollapsible from '@/components/configuration/ModuleInterfaceTemplatesCollapsible.vue'
 import { formatBestiaryStopReason } from '../../../shared/bestiaryConfig.js'
 import {
   formatBagStopReason,

@@ -1351,8 +1351,10 @@ export class BagRuntimeController {
       const candidate = structuredClone(this.latestConfig)
       candidate.templates = buildRuntimeTemplatesPayload(config.templates)
       candidate.match_threshold = Number(config.matchThreshold ?? 0.8)
-      const error = validateBagConfigIssue(candidate).error
-      if (error) throw new Error(error)
+      if (this.moduleRunning && (candidate.module_enabled || candidate.allflame_receiver_enabled)) {
+        const error = validateBagConfigIssue(candidate).error
+        if (error) throw new Error(error)
+      }
       this.latestConfig = candidate
       if (this.moduleRunning && this.interfaceDetection) {
         const state = await this.interfaceDetection.updateConfig(candidate, 'bag')

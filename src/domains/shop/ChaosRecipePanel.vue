@@ -138,6 +138,14 @@
               去校准
             </el-button>
           </div>
+          <ModuleInterfaceTemplatesCollapsible
+            v-if="!readOnly"
+            class="recipe-templates-section"
+            title="界面识别模板"
+            :template-types="['stashTitle', 'inventoryTitle']"
+            :columns="2"
+            :bordered="false"
+          />
         </div>
 
         <div v-if="store.snapshot" class="chaos-subpanel">
@@ -258,6 +266,7 @@ import { currentServer, canUseGameInput } from '../../utils/serverContext.js'
 import { useChaosRecipeStore } from '../../stores/chaosRecipe.js'
 import { settingsRoute } from '@/router/settingsNavigation'
 import ShopStashTabConfigurationField from '@/components/configuration/ShopStashTabConfigurationField.vue'
+import ModuleInterfaceTemplatesCollapsible from '@/components/configuration/ModuleInterfaceTemplatesCollapsible.vue'
 import { CONFIGURATION_ACTIONS, CONFIGURATION_MODULES } from '@/domains/configurationGuide/configurationIssues.js'
 import { configurationIssueFromFailure } from '@/domains/configurationGuide/configurationFailures.js'
 import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/configurationCorrection.js'
@@ -561,6 +570,9 @@ function openShopCorrection(failure) {
 .configuration-correction-alert :deep(.el-alert) {
   min-width: 0;
   flex: 1;
+}
+.recipe-templates-section {
+  margin-top: 12px;
 }
 @media (max-width: 720px) {
   .single-row {

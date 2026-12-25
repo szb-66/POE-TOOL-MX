@@ -23,10 +23,20 @@
               :type="supportsAutoCapture ? 'default' : 'primary'"
               :plain="supportsAutoCapture"
               :loading="capturing"
-              :disabled="autoCapturing"
+              :disabled="autoCapturing || resetting"
               @click="captureTemplate"
             >
               {{ configured ? '手动重新框选' : '手动框选' }}
+            </el-button>
+            <el-button
+              v-if="showReset && configured"
+              text
+              type="danger"
+              :loading="resetting"
+              :disabled="capturing || autoCapturing"
+              @click="resetTemplate"
+            >
+              重置
             </el-button>
           </div>
         </div>
@@ -102,8 +112,10 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
+import { clearInterfaceTemplateAndReconcile } from '@/utils/interfaceDetectionReconcile.js'
 import { resolveTemplatePreviewUrl } from './templatePreviewUrl.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
 import stashTitleExample from '@/assets/images/title-calibration/stash-title-example.webp'
@@ -113,7 +125,8 @@ const props = defineProps({
   type: { type: String, required: true },
   regionKey: { type: String, required: true },
   label: { type: String, required: true },
-  showGuide: { type: Boolean, default: false }
+  showGuide: { type: Boolean, default: false },
+  showReset: { type: Boolean, default: false }
 })
 
 const AUTO_CAPTURE_TYPES = new Set(['stashTitle', 'inventoryTitle'])
@@ -143,10 +156,11 @@ const CAPTURE_KEYS = Object.freeze({
   faustusMerchantTitle: 'faustusMerchantCapture'
 })
 
-const emit = defineEmits(['configured'])
+const emit = defineEmits(['configured', 'cleared'])
 const store = useInterfaceDetectionStore()
 const capturing = ref(false)
 const autoCapturing = ref(false)
+const resetting = ref(false)
 const version = ref('')
 const previewLoadFailed = ref(false)
 const supportsAutoCapture = computed(() => AUTO_CAPTURE_TYPES.has(props.type))
@@ -193,6 +207,27 @@ async function captureTemplate() {
     ElMessage.error(error?.message || '框选失败')
   } finally {
     capturing.value = false
+  }
+}
+
+async function resetTemplate() {
+  if (resetting.value || capturing.value || autoCapturing.value || !configured.value) return
+  resetting.value = true
+  try {
+    const result = await clearInterfaceTemplateAndReconcile(props.type)
+    if (!result?.cleared) return
+    version.value = ''
+    previewLoadFailed.value = false
+    if (result.disabledModules?.length) {
+      ElMessage.warning(`已重置${props.label}，并自动暂停依赖模块：${result.disabledModules.join('、')}`)
+    } else {
+      ElMessage.success(`已重置${props.label}`)
+    }
+    emit('cleared', result)
+  } catch (error) {
+    ElMessage.error(error?.message || `重置${props.label}失败`)
+  } finally {
+    resetting.value = false
   }
 }
 

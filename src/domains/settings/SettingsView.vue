@@ -83,7 +83,6 @@ import { FAQ_TOPICS, GENERAL_TOPICS, moduleHelpTopicsById } from '@/domains/help
 import { useTheme } from '../../theme/useTheme'
 import { useSettingsStore } from './settingsStore'
 import { useFeedbackRepliesStore } from '@/stores/feedbackReplies'
-import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe'
 import { usePriceCheckStore } from '@/stores/priceCheck'
 import { DEFAULT_GLOBAL_SHORTCUTS } from '../../utils/shortcutConfig'
@@ -92,6 +91,7 @@ import { electronApi } from '@/api/electron'
 import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence'
 import { SETTINGS_TABS, resolveSettingsTab } from '@/router/settingsNavigation'
 import { resetApplicationSettings } from './settingsReset.js'
+import { resetInterfaceTemplatesAndReconcile } from '@/utils/interfaceDetectionReconcile.js'
 import { SETTINGS_SEARCH_ITEMS, resolveSettingsSectionTarget, searchSettingsItems } from './settingsSearchIndex.js'
 import GeneralSettingsPanel from './panels/GeneralSettingsPanel.vue'
 const InterfaceDetectionSettings = defineAsyncComponent(() => import('./InterfaceDetectionSettings.vue'))
@@ -110,7 +110,6 @@ const { setThemePreference } = useTheme()
 const route = useRoute()
 const router = useRouter()
 const settingsStore = useSettingsStore()
-const interfaceDetectionStore = useInterfaceDetectionStore()
 const chaosRecipeStore = useChaosRecipeStore()
 const priceCheckStore = usePriceCheckStore()
 const feedbackRepliesStore = useFeedbackRepliesStore()
@@ -244,7 +243,7 @@ async function handleReset() {
       stopAutomations: () => electronApi.emergencyStopAll(),
       syncShortcuts: () => updateShortcuts(DEFAULT_GLOBAL_SHORTCUTS),
       resetStoredSettings: () => { settingsStore.resetSettings(); setThemePreference('system') },
-      resetInterfaceDetection: () => interfaceDetectionStore.reset(),
+      resetInterfaceDetection: () => resetInterfaceTemplatesAndReconcile(),
       resetControlOverlayOffset: () => chaosRecipeStore.resetControlOverlayOffset(),
       syncPriceCheckShortcut: () => priceCheckStore.syncRuntime({ shortcut: DEFAULT_GLOBAL_SHORTCUTS.priceCheck })
     })

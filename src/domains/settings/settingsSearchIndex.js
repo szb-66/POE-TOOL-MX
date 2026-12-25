@@ -86,10 +86,10 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'detection.interface-detection',
     title: '游戏界面检测',
-    description: '预览并保存仓库、背包与君锋镇收获面板标题模板，设置匹配阈值，供自动入库、配方与君锋镇取件使用',
+    description: '统一管理存取、配方、君锋镇、魔物园、浮士德、圣所等全部界面识别模板与匹配阈值',
     tab: 'detection',
     sectionId: 'interface-detection',
-    keywords: ['界面识别', '界面检测', '仓库标题', '背包标题', '君锋镇', '军锋镇', '异界冒险', '收获面板', '模板', '匹配阈值', 'detection', 'template', 'jiemian', 'shibie', 'junfengzhen', 'jfz']
+    keywords: ['界面识别', '界面检测', '仓库标题', '背包标题', '君锋镇', '军锋镇', '异界冒险', '收获面板', '魔物园', '猎魔笔记', '浮士德', '商人面板', '圣所', '永火接收舱', '模板', '匹配阈值', 'detection', 'template', 'jiemian', 'shibie', 'junfengzhen', 'jfz', 'mowuyuan', 'fushide', 'shengsuo']
   },
   {
     id: 'detection.stash-tabs',

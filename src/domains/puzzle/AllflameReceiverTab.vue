@@ -58,6 +58,13 @@
           region-key="allflameReceiverRegion"
           label="永火接收舱标题模板"
           show-guide
+          show-reset
+        />
+        <ModuleInterfaceTemplatesCollapsible
+          title="共享背包标题模板"
+          :template-types="['inventoryTitle']"
+          :columns="1"
+          :bordered="false"
         />
       </div>
     </el-card>
@@ -70,6 +77,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled, VideoPause } from '@element-plus/icons-vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
+import ModuleInterfaceTemplatesCollapsible from '@/components/configuration/ModuleInterfaceTemplatesCollapsible.vue'
 import { useBagStore } from '@/stores/bag'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { formatBagStopReason, stopBagStash } from '@/utils/bagService'
@@ -177,6 +185,8 @@ function goToBagRules() {
   cursor: help;
 }
 .template-field-wrapper {
+  display: grid;
+  gap: 12px;
   margin-top: 8px;
 }
 .configuration-correction-alert {

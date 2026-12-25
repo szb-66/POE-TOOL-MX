@@ -153,6 +153,43 @@ function collectBagConfiguration(actionId = CONFIGURATION_ACTIONS.enable, target
   })
 }
 
+export async function suspendBagTargetsRuntime({ disableNormal = false, disableAllflame = false, persistDisable = true } = {}) {
+  const bagStore = useBagStore()
+  const nextNormal = disableNormal ? false : effectiveNormalBagEnabled(bagStore)
+  const nextAllflame = disableAllflame ? false : effectiveAllflameReceiverEnabled(bagStore)
+  if (nextNormal || nextAllflame) {
+    const candidate = currentConfig({
+      moduleEnabled: nextNormal,
+      allflameReceiverEnabled: nextAllflame
+    })
+    const result = await electronApi.bag.updateRuntimeConfig(candidate)
+    if (persistDisable) {
+      if (disableNormal) bagStore.setModuleEnabled(false)
+      if (disableAllflame) bagStore.setAllflameReceiverEnabled(false)
+    }
+    if (result?.success) {
+      bagStore.setMatchedStatus(
+        (nextNormal && bagStore.isStashMatched) || (nextAllflame && bagStore.isAllflameReceiverMatched),
+        {
+          stashReady: nextNormal && bagStore.isStashMatched,
+          ready: nextNormal && bagStore.isStashMatched,
+          allflameReceiverReady: nextAllflame && bagStore.isAllflameReceiverMatched
+        }
+      )
+      return { success: true }
+    }
+    // 若剩余目标同样缺失配置导致更新失败，则彻底停止检测避免留下坏状态。
+  }
+  await electronApi.bag.stopStash()?.catch?.(() => {})
+  await electronApi.bag.stopDetection()?.catch?.(() => {})
+  if (persistDisable) {
+    if (disableNormal) bagStore.setModuleEnabled(false)
+    if (disableAllflame) bagStore.setAllflameReceiverEnabled(false)
+  }
+  bagStore.resetStates()
+  return { success: true }
+}
+
 export async function suspendNormalBagRuntime({ persistDisable = false } = {}) {
   const bagStore = useBagStore()
   const keepAllflame = effectiveAllflameReceiverEnabled(bagStore)

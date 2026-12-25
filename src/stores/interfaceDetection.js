@@ -94,6 +94,24 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     save()
   }
 
+  function persistOnly() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(runtime())) } catch {}
+  }
+
+  function clearTemplate(type, { sync = true } = {}) {
+    if (!Object.hasOwn(templates.value, type)) return false
+    const { region: regionKey, capture: captureKey } = templateKeys(type)
+    templates.value = {
+      ...templates.value,
+      [type]: '',
+      [regionKey]: { left: 0, top: 0, right: 0, bottom: 0 },
+      [captureKey]: null
+    }
+    if (sync) save()
+    else persistOnly()
+    return true
+  }
+
   function clearCaptureMetadata(type) {
     templates.value[templateKeys(type).capture] = null
   }
@@ -110,12 +128,13 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     save({ templatesChanged: false, calibrationChanged: true })
   }
 
-  function reset() {
+  function reset({ sync = true } = {}) {
     const defaults = createDefaultBagSettings()
     templates.value = defaults.templates
     matchThreshold.value = defaults.matchThreshold
     stashGridCalibration.value = normalizeStashGridCalibration()
-    save()
+    if (sync) save()
+    else persistOnly()
   }
 
   // 启动时仅确保旧键迁移落盘，避免初始化阶段无条件群发 4 次配置同步 IPC。
@@ -131,6 +150,7 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     save,
     setTemplateRegion,
     applyTemplateCapture,
+    clearTemplate,
     clearCaptureMetadata,
     setMatchThreshold,
     setStashGridCalibration,
