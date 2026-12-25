@@ -10,6 +10,7 @@ const projectRoot = path.resolve(dirname, '..')
 const outputFile = path.join(projectRoot, 'electron', 'assets', 'item-footprints.json')
 const craftingFile = path.join(projectRoot, 'electron', 'assets', 'crafting-data', 'dataset.json')
 const EXPECTED_CRAFTING_BASES = 996
+const EXCLUDED_GENERIC_CLASS_ALIASES = new Set(['其它'])
 const EXTRA_SAFE_CLASS_ALIASES = Object.freeze({
   'Active Skill Gem': Object.freeze(['Active Skill Gems', 'Skill Gem', 'Skill Gems', '主动技能宝石', '主動技能寶石', '技能寶石']),
   'Support Skill Gem': Object.freeze(['Support Skill Gems', 'Support Gem', 'Support Gems', '輔助寶石']),
@@ -190,7 +191,7 @@ export function buildItemFootprintCatalog({
     if (!footprint || !record?.name || !record?.item_class) continue
     const key = exactRepoKey(record.name, record.item_class)
     const values = repoByIdentity.get(key) || []
-    values.push({ sourceId, ...footprint })
+    values.push({ sourceId, itemClass: compact(record.item_class), ...footprint })
     repoByIdentity.set(key, values)
   }
 
@@ -201,7 +202,13 @@ export function buildItemFootprintCatalog({
     const footprint = uniqueDimension(matches)
     if (!footprint) throw new Error(`做装基底无法唯一关联尺寸：${base.name} (${base.sourceId}/${base.itemClass})`)
     craftingResolved += 1
-    addCandidate(candidatesByName, base.name, { ...footprint, source: 'poedb-repoe-identity', local: true })
+    const repoClasses = [...new Set(matches.map((match) => compact(match.itemClass)).filter(Boolean))]
+    addCandidate(candidatesByName, base.name, {
+      ...footprint,
+      ...(repoClasses.length === 1 ? { itemClass: repoClasses[0] } : repoClasses.length > 1 ? { itemClasses: repoClasses } : { itemClass: base.itemClass }),
+      source: 'poedb-repoe-identity',
+      local: true
+    })
   }
 
   const names = officialNames(officialItemsPayload)
@@ -221,7 +228,8 @@ export function buildItemFootprintCatalog({
     const footprint = validDimension(record)
     const name = compact(toSimplified(record?.name || ''))
     if (!footprint || !name || !names.has(name)) continue
-    addCandidate(localizedByName, name, { sourceId, ...footprint, source: 'repoe-cn-official' })
+    const itemClass = compact(record?.item_class || repoeBaseItems[sourceId]?.item_class || '')
+    addCandidate(localizedByName, name, { sourceId, ...footprint, itemClass, source: 'repoe-cn-official' })
   }
   for (const group of officialItemsPayload?.result || []) {
     const mappedClass = UNIFORM_OFFICIAL_GROUP_CLASSES[compact(group?.id).toLowerCase()]
@@ -231,7 +239,7 @@ export function buildItemFootprintCatalog({
     for (const entry of group?.entries || []) {
       const name = compact(entry?.type || entry?.name)
       if (!name) continue
-      addCandidate(localizedByName, name, { sourceId: `official:${group.id}`, ...uniformFootprint, source: 'repoe-cn-official' })
+      addCandidate(localizedByName, name, { sourceId: `official:${group.id}`, ...uniformFootprint, itemClass: mappedClass, source: 'repoe-cn-official' })
     }
   }
 
@@ -244,7 +252,13 @@ export function buildItemFootprintCatalog({
       continue
     }
     officialMatched += 1
-    addCandidate(candidatesByName, name, { ...footprint, source: 'repoe-cn-official', local: false })
+    const classes = [...new Set(records.map((record) => compact(record.itemClass)).filter(Boolean))]
+    addCandidate(candidatesByName, name, {
+      ...footprint,
+      ...(classes.length === 1 ? { itemClass: classes[0] } : classes.length > 1 ? { itemClasses: classes } : {}),
+      source: 'repoe-cn-official',
+      local: false
+    })
   }
 
   const items = []
@@ -255,7 +269,15 @@ export function buildItemFootprintCatalog({
       officialAmbiguous += 1
       continue
     }
-    items.push({ name, ...footprint, source: records.some((record) => record.local) ? 'poedb-repoe-identity' : 'repoe-cn-official' })
+    const classes = [...new Set(records.flatMap((record) => (
+      Array.isArray(record.itemClasses) ? record.itemClasses : [record.itemClass]
+    )).map(compact).filter(Boolean))].sort((left, right) => left.localeCompare(right, 'en'))
+    items.push({
+      name,
+      ...(classes.length === 1 ? { category: classes[0] } : classes.length > 1 ? { categories: classes } : {}),
+      ...footprint,
+      source: records.some((record) => record.local) ? 'poedb-repoe-identity' : 'repoe-cn-official'
+    })
   }
   items.sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
 
@@ -264,7 +286,7 @@ export function buildItemFootprintCatalog({
     const simplifiedAliases = [itemClass, humanizeItemClass(itemClass), localized.name, localized.category, localized.category_id]
       .map((value) => compact(toSimplified(value || '')))
     const exactExtras = (EXTRA_SAFE_CLASS_ALIASES[itemClass] || []).map(compact)
-    return [...new Set([...simplifiedAliases, ...exactExtras].filter(Boolean))]
+    return [...new Set([...simplifiedAliases, ...exactExtras].filter((alias) => alias && !EXCLUDED_GENERIC_CLASS_ALIASES.has(alias)))]
   }
   const aliasDimensions = new Map()
   for (const [itemClass, dimensions] of classDimensions) {

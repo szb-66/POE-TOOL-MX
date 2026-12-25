@@ -14,6 +14,7 @@ export function buildInternationalItemFootprints({ gameVersion, repoeVersion, ba
   if (officialCatalog?.manifest?.server !== 'international' || officialCatalog.locale !== 'en' || !Array.isArray(officialCatalog.items)) throw new Error('必须使用独立国际服官方英文目录')
   const names = new Set(officialCatalog.items.map(item => compact(item.baseType || item.name)).filter(Boolean))
   const byName = new Map()
+  const classesByName = new Map()
   for (const record of Object.values(baseItems || {})) {
     const name = compact(record.name)
     if (!name || !names.has(name) || record.release_state === 'unreleased') continue
@@ -22,9 +23,23 @@ export function buildInternationalItemFootprints({ gameVersion, repoeVersion, ba
     const dimensions = byName.get(name) || new Map()
     dimensions.set(`${width}x${height}`, { width, height })
     byName.set(name, dimensions)
+    const itemClass = compact(record.item_class)
+    if (itemClass) {
+      const classes = classesByName.get(name) || new Set()
+      classes.add(itemClass)
+      classesByName.set(name, classes)
+    }
   }
   const items = [...byName].filter(([, dimensions]) => dimensions.size === 1)
-    .map(([name, dimensions]) => ({ name, ...dimensions.values().next().value, source: 'known-repoe-official-intersection' }))
+    .map(([name, dimensions]) => {
+      const classes = [...(classesByName.get(name) || [])].sort((left, right) => left.localeCompare(right, 'en'))
+      return {
+        name,
+        ...(classes.length === 1 ? { category: classes[0] } : classes.length > 1 ? { categories: classes } : {}),
+        ...dimensions.values().next().value,
+        source: 'known-repoe-official-intersection'
+      }
+    })
     .sort((left, right) => left.name.localeCompare(right.name, 'en'))
   if (!items.length) throw new Error('国际服已知尺寸交集为空，保留原目录')
   if (!Array.isArray(sources) || sources.length < 2 || sources.some(source => !/^[a-f0-9]{64}$/.test(source.sha256 || ''))) throw new Error('尺寸来源与哈希不完整')

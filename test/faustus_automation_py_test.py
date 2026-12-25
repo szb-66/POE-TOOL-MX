@@ -1918,12 +1918,15 @@ class FaustusAutomationTests(unittest.TestCase):
             "出售获得通货:非绑定"
         )
         cn_raw = json.loads((ROOT / "electron" / "assets" / "item-footprints.json").read_text(encoding="utf-8"))
+        cn_items = {}
+        for entry in cn_raw["items"]:
+            fp = {"width": entry["width"], "height": entry["height"]}
+            cn_items[self.mod.footprint_key("", entry["name"])] = fp
+            for cat in entry.get("categories") or ([entry["category"]] if entry.get("category") else []):
+                cn_items[self.mod.footprint_key(cat, entry["name"])] = fp
         cn_catalog = {
             "schemaVersion": 1,
-            "items": {
-                self.mod.footprint_key("", entry["name"]): {"width": entry["width"], "height": entry["height"]}
-                for entry in cn_raw["items"]
-            },
+            "items": cn_items,
             "categories": {
                 self.mod.normalize_footprint_text(alias): {"width": entry["width"], "height": entry["height"]}
                 for entry in cn_raw["categories"]
@@ -1931,13 +1934,16 @@ class FaustusAutomationTests(unittest.TestCase):
             },
         }
         intl_raw = json.loads((ROOT / "electron" / "assets" / "item-footprints.international.json").read_text(encoding="utf-8"))
+        intl_items = {}
+        for entry in intl_raw["items"]:
+            fp = {"width": entry["width"], "height": entry["height"]}
+            intl_items[self.mod.footprint_key("", entry["name"])] = fp
+            for cat in entry.get("categories") or ([entry["category"]] if entry.get("category") else []):
+                intl_items[self.mod.footprint_key(cat, entry["name"])] = fp
         intl_catalog = {
             "schemaVersion": 1,
             "strictKnownItems": True,
-            "items": {
-                self.mod.footprint_key("", entry["name"]): {"width": entry["width"], "height": entry["height"]}
-                for entry in intl_raw["items"]
-            },
+            "items": intl_items,
             "categories": {},
         }
 
@@ -2005,6 +2011,8 @@ class FaustusAutomationTests(unittest.TestCase):
             ("物品类别: 符文匕首\n稀 有 度: 稀有\n未知符文匕首\n--------\n未鉴定", {"width": 1, "height": 3}),
             ("物品类别: 战杖\n稀 有 度: 稀有\n未知战杖\n--------\n未鉴定", {"width": 2, "height": 4}),
             ("物品类别: 盾\n稀 有 度: 稀有\n未知未来新盾牌\n--------\n未鉴定", None),
+            ("物品类别: 盾\n稀 有 度: 稀有\n未知狂风\n--------\n未鉴定", None),
+            ("物品类别: 盾\n稀 有 度: 稀有\n残存的 威能鸢盾\n--------\n未鉴定", {"width": 2, "height": 3}),
             ("物品类别: 双手剑\n稀 有 度: 稀有\n未知未来新双手剑\n--------\n未鉴定", None),
         ]
         for text, expected in cn_cases:
@@ -2012,14 +2020,12 @@ class FaustusAutomationTests(unittest.TestCase):
                 parsed = self.mod.parse_item_header(text)
                 self.assertEqual(self.mod.resolve_item_footprint(parsed, cn_catalog), expected)
 
-        # 4. 国际服 strictKnownItems：带中英文前缀的已知底材精确命中，未知底材仍安全拒绝
-        intl_aliases = {
-            "warlock boots": "warlock boots",
+        # 4. 国际服 strictKnownItems：带中英文前缀与全部 10 例红队跨类词缀魔法装均精确隔离且不击穿拒识
+        full_intl_aliases = {entry["name"].lower(): entry["name"].lower() for entry in intl_raw["items"]}
+        full_intl_aliases.update({
             "咒士之靴": "warlock boots",
-            "colossal tower shield": "colossal tower shield",
             "巨型塔盾": "colossal tower shield",
-            "twilight regalia": "twilight regalia",
-        }
+        })
         intl_cases = [
             ("Item Class: Boots\nRarity: Rare\nFated Warlock Boots\n--------\nUnidentified", {"width": 2, "height": 2}),
             ("Item Class: Boots\nRarity: Unique\nSuperior Synthesised Warlock Boots\n--------\nUnidentified", {"width": 2, "height": 2}),
@@ -2028,11 +2034,56 @@ class FaustusAutomationTests(unittest.TestCase):
             ("Item Class: Shields\nRarity: Magic\nSuperior Stout Colossal Tower Shield of the Bear\n--------", {"width": 2, "height": 4}),
             (real_fated_boots, {"width": 2, "height": 2}),
             ("Item Class: Boots\nRarity: Rare\nFated Unknown Future Boots\n--------\nUnidentified", None),
+            ("Item Class: Boots\nRarity: Rare\nFated Unknown Keyring\n--------\nUnidentified", None),
+            # 红队盲审 10 例国际服魔法装备（命运卡/灵柩跨类词条绝不可反杀）
+            ("Item Class: Boots\nRarity: Magic\nWarlock Boots of Acclimatisation\n--------", {"width": 2, "height": 2}),
+            ("Item Class: Body Armours\nRarity: Magic\nVaal Regalia of the Enlightened\n--------", {"width": 2, "height": 3}),
+            ("Item Class: Body Armours\nRarity: Magic\nVaal Regalia of the Gladiator\n--------", {"width": 2, "height": 3}),
+            ("Item Class: Bows\nRarity: Magic\nShort Bow of the Dragon\n--------", {"width": 2, "height": 3}),
+            ("Item Class: One Hand Swords\nRarity: Magic\nRusted Sword of Acclimatisation\n--------", {"width": 1, "height": 3}),
+            ("Item Class: One Hand Swords\nRarity: Magic\nWarlord's Sabre\n--------", {"width": 1, "height": 3}),
+            ("Item Class: Claws\nRarity: Magic\nWarlord's Awl\n--------", {"width": 2, "height": 2}),
+            ("Item Class: Shields\nRarity: Magic\nOak Buckler of the Summoner\n--------", {"width": 2, "height": 2}),
+            ("Item Class: Boots\nRarity: Magic\nUnknown Future Boots of the Fox\n--------", None),
+            ("Item Class: Shields\nRarity: Magic\nWarlord's Unknown Shield\n--------", None),
         ]
         for text, expected in intl_cases:
-            with self.subTest(intl_case=text.splitlines()[0] + "/" + text.splitlines()[2]):
-                parsed = self.mod.parse_item_header(text, intl_aliases)
-                self.assertEqual(self.mod.resolve_item_footprint(parsed, intl_catalog), expected)
+            for alias_mode, aliases_arg in (("with_aliases", full_intl_aliases), ("no_aliases", None)):
+                if text == real_fated_boots and aliases_arg is None:
+                    continue
+                with self.subTest(intl_case=f"{alias_mode}:{text.splitlines()[0]}/{text.splitlines()[2]}"):
+                    parsed = self.mod.parse_item_header(text, aliases_arg)
+                    self.assertEqual(self.mod.resolve_item_footprint(parsed, intl_catalog), expected)
+
+        # 5. 端到端防回归：2x3 胸甲 Vaal Regalia of the Enlightened 在市集内只改价 1 次，绝不误判 1x1 连续打折 6 次
+        regalia_text = "Item Class: Body Armours\nRarity: Magic\nVaal Regalia of the Enlightened\n--------\nEnergy Shield: 200"
+        regalia_cells = [(col, row) for row in range(3) for col in range(2)]
+        regalia_adapter = ProbeGridRunAdapter(regalia_cells, {cell: regalia_text for cell in regalia_cells})
+        regalia_cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "bands": [{"id": "b1", "start": "10", "rangeCurrency": "chaos", "retainPercent": "80", "outputCurrency": "chaos"}],
+            "runtime_language": {"itemBaseAliases": full_intl_aliases},
+            "item_footprints": intl_catalog,
+        }
+        regalia_out = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(regalia_out):
+            self.mod.run_repricing(regalia_cfg, regalia_adapter, preflight_done=True)
+        regalia_events = [
+            json.loads(line[6:]) for line in regalia_out.getvalue().splitlines()
+            if line.startswith("EVENT ") and json.loads(line[6:]).get("event") == "item"
+        ]
+        self.assertEqual(len(regalia_events), 1)
+        self.assertEqual(regalia_events[0]["reasonCode"], "repriced")
+        self.assertEqual(regalia_adapter.actions.count("click_submit"), 1)
+
+        # 6. 歧义翻译底材必须 fail-closed，绝不绕过置空保护强行匹配
+        ambiguous_parsed = self.mod.parse_item_header(
+            "物品类别: 头部\n稀有度: 魔法\n坚固的 君主之盔\n--------",
+            {"君主之盔": None, "royal burgonet": "royal burgonet"},
+        )
+        self.assertTrue(ambiguous_parsed.get("ambiguousBase"))
+        self.assertIsNone(self.mod.resolve_item_footprint(ambiguous_parsed, intl_catalog))
 
 
 if __name__ == "__main__":

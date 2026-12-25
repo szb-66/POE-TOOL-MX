@@ -33,6 +33,7 @@ from poe_runtime_common import (
     is_excluded_poe2_process_name,
     is_excluded_poe2_window_title,
     is_map_footprint_category,
+    magic_english_head_candidates,
     normalize_footprint_text,
     normalized_copied_item_name,
     resolve_item_footprint_common,
@@ -388,6 +389,8 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
     base_name = header[1] if len(header) > 1 else header[0]
     if is_viscera_item:
         base_name = strip_viscera_grade_prefix(base_name) or base_name
+    ambiguous_base = False
+    magic_alias_match = False
     if aliases:
         normalize_base = lambda value: " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
         normalized_aliases = {}
@@ -396,36 +399,66 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
             normalized_aliases.setdefault(key, set()).add(english)
         key = normalize_base(base_name)
         is_map_item = is_map_footprint_category(normalize_footprint_text(category))
+        stripped_keys = strip_footprint_name_prefixes(base_name, is_map=is_map_item)
         alias_matched = False
-        for candidate_key in [key, *strip_footprint_name_prefixes(base_name, is_map=is_map_item)]:
+        for candidate_key in [key, *stripped_keys]:
             if candidate_key in normalized_aliases:
                 values = normalized_aliases[candidate_key]
-                base_name = next(iter(values)) if len(values) == 1 and None not in values else ""
+                if len(values) == 1 and None not in values:
+                    base_name = next(iter(values))
+                else:
+                    base_name = ""
+                    ambiguous_base = True
                 alias_matched = True
                 break
         if not alias_matched and len(header) == 1:
-            # A nested short base is not a second identity; disjoint bases remain ambiguous.
-            def latin_word(character):
-                return bool(character) and (character == "_" or character.isdecimal() or
-                                           "LATIN" in unicodedata.name(character, ""))
-            matches = []
-            for alias, values in normalized_aliases.items():
-                if not alias:
-                    continue
-                start = key.find(alias)
-                while start >= 0:
-                    end = start + len(alias)
-                    before = key[start - 1] if start else ""
-                    after = key[end] if end < len(key) else ""
-                    if not ((latin_word(alias[0]) and latin_word(before)) or
-                            (latin_word(alias[-1]) and latin_word(after))):
-                        matches.append((start, end, values))
-                    start = key.find(alias, start + 1)
-            maximal = [match for match in matches if not any(
-                other[0] <= match[0] and other[1] >= match[1] and other[1] - other[0] > match[1] - match[0]
-                for other in matches)]
-            candidates = {english for _, _, values in maximal for english in values}
-            base_name = next(iter(candidates)) if len(candidates) == 1 and None not in candidates else ""
+            rarity_folded = "".join(rarity_value.split()).casefold()
+            if rarity_folded in ("magic", "魔法"):
+                search_key = stripped_keys[-1] if stripped_keys else key
+                if any("\u3400" <= ch <= "\u9fff" for ch in search_key):
+                    matched_aliases = [
+                        (len(alias), values)
+                        for alias, values in normalized_aliases.items()
+                        if len(alias) >= 2 and any("\u3400" <= ch <= "\u9fff" for ch in alias)
+                        and search_key.endswith(alias) and len(search_key) > len(alias)
+                        and search_key[len(search_key) - len(alias) - 1] in (" ", "的", "之")
+                    ]
+                    if matched_aliases:
+                        longest = max(length for length, _ in matched_aliases)
+                        candidates = {en for length, values in matched_aliases if length == longest for en in values}
+                        if len(candidates) == 1 and None not in candidates:
+                            base_name = next(iter(candidates))
+                            magic_alias_match = True
+                        else:
+                            base_name = ""
+                            ambiguous_base = True
+                    else:
+                        base_name = ""
+                else:
+                    resolved = False
+                    for head in magic_english_head_candidates(search_key):
+                        matched_aliases = [
+                            (len(alias), values)
+                            for alias, values in normalized_aliases.items()
+                            if alias and not any("\u3400" <= ch <= "\u9fff" for ch in alias)
+                            and (head == alias or (head.endswith(alias) and len(head) > len(alias) and head[len(head) - len(alias) - 1] == " "))
+                        ]
+                        if not matched_aliases:
+                            continue
+                        longest = max(length for length, _ in matched_aliases)
+                        candidates = {en for length, values in matched_aliases if length == longest for en in values}
+                        if len(candidates) == 1 and None not in candidates:
+                            base_name = next(iter(candidates))
+                            magic_alias_match = True
+                        else:
+                            base_name = ""
+                            ambiguous_base = True
+                        resolved = True
+                        break
+                    if not resolved:
+                        base_name = ""
+            else:
+                base_name = ""
     parsed = {
         "category": category,
         "name": header[0],
@@ -433,6 +466,10 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
     }
     if rarity_value:
         parsed["rarity"] = rarity_value
+    if ambiguous_base:
+        parsed["ambiguousBase"] = True
+    if magic_alias_match:
+        parsed["magicAliasMatch"] = True
     return parsed
 
 

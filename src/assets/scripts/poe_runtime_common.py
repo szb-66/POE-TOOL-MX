@@ -2249,7 +2249,7 @@ FOOTPRINT_NAME_PREFIX_GROUPS = (
     ("quality", False, ("superior ", "精良的 ", "精良的")),
     ("fated", False, ("fated ", "命定的 ", "命定的", "命運的 ", "命運的", "命運 ", "命运 ")),
     ("synthesised", True, ("synthesised ", "忆境 ", "忆境", "憶境 ", "憶境", "追憶之 ", "追憶之", "追忆之 ", "追忆之")),
-    ("vestigial", False, ("vestigial ", "退化的 ", "退化的", "退化 ", "退化", "殘存的 ", "殘存 ", "残存 ")),
+    ("vestigial", False, ("vestigial ", "退化的 ", "退化的", "退化 ", "退化", "殘存的 ", "殘存的", "殘存 ", "残存的 ", "残存的", "残存 ")),
     ("foulborn", False, ("foulborn ", "秽生的 ", "秽生 ", "秽生", "穢生的 ", "穢生 ", "穢生")),
     ("fractured", False, ("fractured ", "分裂的 ", "分裂的", "破裂的 ", "破裂的", "破碎的 ", "破碎的")),
     ("blighted", False, (
@@ -2264,7 +2264,7 @@ FOOTPRINT_CATEGORY_ALIAS_GROUPS = (
     ("靴子", "鞋子", "boots"),
     ("头部", "头盔", "頭部", "頭盔", "helmet", "helmets"),
     ("手套", "gloves"),
-    ("胸甲", "身体护甲", "身體護甲", "body armour", "body armours"),
+    ("胸甲", "身体护甲", "身體護甲", "body armour", "body armours", "bodyarmour"),
     ("戒指", "ring", "rings"),
     ("项链", "护身符", "護身符", "項鍊", "amulet", "amulets"),
     ("腰带", "腰帶", "belt", "belts"),
@@ -2303,17 +2303,34 @@ FOOTPRINT_CATEGORY_ALIAS_GROUPS = (
     ("胎赠", "孕育赠礼", "胎贈", "wombgift", "wombgifts", "brequel fruit", "brequelfruit"),
     ("圣域研究", "禁域研究", "聖域研究", "sanctum research", "itemised sanctum", "itemisedsanctum"),
     ("记忆", "回忆", "回憶", "記憶", "memory line", "memory lines", "memoryline"),
-    ("匕首", "符纹匕首", "符文匕首", "符紋匕首", "dagger", "daggers", "rune dagger", "rune daggers"),
+    ("匕首", "dagger", "daggers"),
+    ("符纹匕首", "符文匕首", "符紋匕首", "rune dagger", "rune daggers", "runedagger"),
     ("法杖", "wand", "wands"),
-    ("细剑", "細劍", "thrusting one hand sword", "thrusting one hand swords"),
+    ("细剑", "細劍", "thrusting one hand sword", "thrusting one hand swords", "thrustingonehandsword"),
     ("钓竿", "鱼竿", "钓鱼竿", "釣魚竿", "釣竿", "魚竿", "fishing rod", "fishing rods", "fishingrod"),
     ("爪", "claw", "claws"),
     ("箭袋", "quiver", "quivers"),
-    ("双手锤", "雙手錘", "雙手鎚", "two hand mace", "two hand maces"),
-    ("双手斧", "雙手斧", "two hand axe", "two hand axes"),
+    ("双手锤", "雙手錘", "雙手鎚", "two hand mace", "two hand maces", "twohandmace"),
+    ("双手斧", "雙手斧", "two hand axe", "two hand axes", "twohandaxe"),
     ("征战长杖", "战杖", "戰杖", "征戰長杖", "warstaff", "warstaves"),
     ("尸体", "灵柩", "靈柩", "屍體", "corpse", "corpses", "itemised corpse", "itemised corpses", "itemisedcorpse"),
     ("内脏", "脏器", "臟器", "viscera"),
+    # 以下为可变占位类别：仅用于同类底材索引隔离，不会向 catalog.categories 注入任何固定尺寸兜底。
+    ("盾", "盾牌", "shield", "shields"),
+    ("单手剑", "單手劍", "one hand sword", "one hand swords", "onehandsword"),
+    ("双手剑", "雙手劍", "two hand sword", "two hand swords", "twohandsword"),
+    ("单手斧", "單手斧", "one hand axe", "one hand axes", "onehandaxe"),
+    ("单手锤", "單手錘", "單手鎚", "one hand mace", "one hand maces", "onehandmace"),
+    ("权杖", "權杖", "短杖", "sceptre", "sceptres"),
+    ("弓", "bow", "bows"),
+    ("长杖", "長杖", "staff", "staves"),
+    ("地图碎片", "地圖碎片", "map fragment", "map fragments", "mapfragment"),
+    ("通货", "通貨", "可堆叠通货", "可堆疊通貨", "currency", "stackable currency", "stackablecurrency"),
+    ("地心探索可堆叠可插入通货", "掘獄可堆疊有插槽通貨", "delve stackable socketable currency", "delvestackablesocketablecurrency", "delvesocketablecurrency"),
+    ("遗物", "遺物", "圣物", "聖物", "relic", "relics"),
+    ("雕像", "魔偶", "idol", "idols", "atlas relic", "atlas relics", "atlasrelic", "atlasrelics"),
+    ("移植物", "接肢", "graft", "grafts"),
+    ("雾隐物品", "壟罩物品", "enshrouded item", "enshrouded items", "cocooned item", "cocooneditem"),
 )
 
 
@@ -2346,6 +2363,17 @@ for _group in FOOTPRINT_CATEGORY_ALIAS_GROUPS:
         FOOTPRINT_CATEGORY_EQUIVALENTS[_key] = _normalized_group
 
 
+def allowed_footprint_categories(normalized_category):
+    if not normalized_category:
+        return ()
+    equivalents = FOOTPRINT_CATEGORY_EQUIVALENTS.get(normalized_category)
+    if equivalents:
+        return equivalents
+    if FOOTPRINT_ATLAS_MAP_CATEGORY_PATTERN.fullmatch(normalized_category):
+        return FOOTPRINT_CATEGORY_EQUIVALENTS.get("地图", ("map", "maps", "地图", "异界地图"))
+    return (normalized_category,)
+
+
 def strip_viscera_grade_prefix(value):
     text = " ".join(str(value or "").split()).strip()
     if not text:
@@ -2359,33 +2387,35 @@ def strip_viscera_grade_prefix(value):
     return ""
 
 
-def strip_footprint_name_prefixes(value, *, is_map=False):
-    """剥离显示修饰前缀（精良的/命定的/忆境/退化/秽生/分裂的/菌潮等），返回按剥离层数递增的候选列表。"""
-    original = normalize_footprint_text(value)
+def strip_footprint_name_prefixes_preserve_case(value, *, is_map=False):
+    """剥离显示修饰前缀并保留原始大小写，返回按剥离层数递增的候选列表。"""
+    original = " ".join(unicodedata.normalize("NFKC", str(value or "")).strip().split())
     if not original:
         return []
     candidates = []
-    seen = {original}
+    seen = {original.casefold()}
     current = original
     used_groups = set()
     for _ in range(4):
+        current_folded = current.casefold()
         matched = False
         for group_id, skip_if_map, prefixes in FOOTPRINT_NAME_PREFIX_GROUPS:
             if group_id in used_groups:
                 continue
             for prefix in prefixes:
-                if not current.startswith(prefix):
+                if not current_folded.startswith(prefix):
                     continue
                 inner = current[len(prefix):].strip()
+                inner_folded = inner.casefold()
                 if not inner:
                     continue
-                if skip_if_map and (is_map or inner in ("map", "地图", "地圖")):
+                if skip_if_map and (is_map or inner_folded in ("map", "地图", "地圖")):
                     continue
                 used_groups.add(group_id)
                 current = inner
-                if current not in seen:
-                    seen.add(current)
-                    candidates.append(current)
+                if inner_folded not in seen:
+                    seen.add(inner_folded)
+                    candidates.append(inner)
                 matched = True
                 break
             if matched:
@@ -2393,6 +2423,11 @@ def strip_footprint_name_prefixes(value, *, is_map=False):
         if not matched:
             break
     return candidates
+
+
+def strip_footprint_name_prefixes(value, *, is_map=False):
+    """剥离显示修饰前缀（精良的/命定的/忆境/退化/秽生/分裂的/菌潮等），返回归一化小写候选列表。"""
+    return [candidate.casefold() for candidate in strip_footprint_name_prefixes_preserve_case(value, is_map=is_map)]
 
 
 def is_map_footprint_category(normalized_category):
@@ -2414,75 +2449,117 @@ def resolve_category_footprint(category, categories, *, max_width=12, max_height
     direct = valid_footprint(categories.get(normalized_category), max_width=max_width, max_height=max_height)
     if direct:
         return direct
-    equivalents = FOOTPRINT_CATEGORY_EQUIVALENTS.get(normalized_category)
-    if not equivalents and FOOTPRINT_ATLAS_MAP_CATEGORY_PATTERN.fullmatch(normalized_category):
-        equivalents = FOOTPRINT_CATEGORY_EQUIVALENTS.get("地图")
-    if equivalents:
-        for alias in equivalents:
-            footprint = valid_footprint(categories.get(alias), max_width=max_width, max_height=max_height)
-            if footprint:
-                return footprint
+    for alias in allowed_footprint_categories(normalized_category):
+        footprint = valid_footprint(categories.get(alias), max_width=max_width, max_height=max_height)
+        if footprint:
+            return footprint
     return None
 
 
+def magic_english_head_candidates(search_name):
+    """剥离英文魔法名中的 ' of ...' 后缀，仅返回前缀+底材段候选，避免后缀词反杀底材。"""
+    idx = search_name.find(" of ")
+    if idx > 0:
+        head = search_name[:idx].strip()
+        return [head] if head else []
+    return [search_name] if search_name else []
+
+
 def _match_magic_catalog_footprint(item, catalog, normalized_category, *, max_width=12, max_height=12):
-    """仅对单行魔法物品在可变占位类别或已知目录中做无歧义底材匹配。"""
+    """仅对单行魔法物品在同类别底材集合中做词尾对齐的无歧义底材匹配，禁止跨类匹配命运卡/宝石/灵柩。"""
+    if item.get("ambiguousBase"):
+        return None
     items = catalog.get("items", {})
-    if not isinstance(items, dict) or not items:
+    if not isinstance(items, dict) or not items or not normalized_category:
         return None
     raw_name = str(item.get("name") or "").strip()
     raw_base = str(item.get("baseName") or "").strip()
-    # 仅处理单行物品（已鉴定稀有/传奇两行物品第二行已是完整底材名，不做子串匹配）。
+    # 仅处理单行物品（已鉴定稀有/传奇两行物品第二行已是完整底材名，不做后缀/魔法匹配）。
     if raw_base and raw_name and normalize_footprint_text(raw_base) != normalize_footprint_text(raw_name):
         return None
     rarity = "".join(str(item.get("rarity") or "").split()).casefold()
-    is_magic = rarity in ("magic", "魔法")
-    if not is_magic:
+    # 仅允许魔法或未标明稀有度（如直调）进入；明确为稀有/传奇/普通/通货等绝不走魔法匹配。
+    if rarity not in ("", "magic", "魔法"):
         return None
     base_candidate = raw_base or raw_name
+    if not base_candidate:
+        return None
     is_map = is_map_footprint_category(normalized_category)
-    search_names = []
     stripped_list = strip_footprint_name_prefixes(base_candidate, is_map=is_map)
-    if stripped_list:
-        search_names.append(stripped_list[-1])
-    normalized_original = normalize_footprint_text(base_candidate)
-    if normalized_original and normalized_original not in search_names:
-        search_names.append(normalized_original)
+    search_name = stripped_list[-1] if stripped_list else normalize_footprint_text(base_candidate)
+    if not search_name:
+        return None
     strict_known = bool(catalog.get("strictKnownItems"))
-    for search_name in search_names:
-        matches = []
-        for key, raw_fp in items.items():
-            if not isinstance(key, str) or "\x1f" not in key:
-                continue
-            key_category, key_name = key.split("\x1f", 1)
-            if key_category not in ("*", normalized_category):
-                continue
-            fp = valid_footprint(raw_fp, max_width=max_width, max_height=max_height)
-            if not fp:
-                continue
-            has_cjk = bool(re.search(r"[\u3400-\u9fff]", key_name))
-            if has_cjk:
-                if strict_known or len(key_name) < 2:
-                    continue
-                if search_name.endswith(key_name) and len(search_name) > len(key_name):
-                    preceding = search_name[len(search_name) - len(key_name) - 1]
-                    if preceding in (" ", "的", "之"):
-                        matches.append((len(key_name), fp))
-            else:
-                if re.search(r"(?<!\w)" + re.escape(key_name) + r"(?!\w)", search_name):
-                    matches.append((len(key_name), fp))
-        if not matches:
+    allowed_categories = set(allowed_footprint_categories(normalized_category))
+    has_categorized_items = any(
+        isinstance(key, str) and "\x1f" in key and not key.startswith("*\x1f")
+        for key in items
+    )
+
+    scoped_entries = []
+    for key, raw_fp in items.items():
+        if not isinstance(key, str) or "\x1f" not in key:
             continue
-        longest = max(length for length, _ in matches)
-        dims = {(fp["width"], fp["height"]) for length, fp in matches if length == longest}
-        if len(dims) == 1:
-            width, height = next(iter(dims))
-            return {"width": width, "height": height}
+        key_category, key_name = key.split("\x1f", 1)
+        if not key_name:
+            continue
+        if has_categorized_items:
+            if key_category not in allowed_categories:
+                continue
+        elif key_category != "*" and key_category not in allowed_categories:
+            continue
+        fp = valid_footprint(raw_fp, max_width=max_width, max_height=max_height)
+        if fp:
+            scoped_entries.append((key_name, fp))
+    if not scoped_entries:
+        return None
+
+    # 1. CJK 魔法装备：底材固定在词尾，且紧邻前缀结尾必为空格 / 的 / 之，且底材长度 >= 2
+    if any("\u3400" <= ch <= "\u9fff" for ch in search_name):
+        if strict_known:
+            return None
+        matches = []
+        for key_name, fp in scoped_entries:
+            if len(key_name) < 2 or not any("\u3400" <= ch <= "\u9fff" for ch in key_name):
+                continue
+            if search_name == key_name:
+                matches.append((len(key_name), fp))
+            elif search_name.endswith(key_name) and len(search_name) > len(key_name):
+                preceding = search_name[len(search_name) - len(key_name) - 1]
+                if preceding in (" ", "的", "之"):
+                    matches.append((len(key_name), fp))
+        if matches:
+            longest = max(length for length, _ in matches)
+            dims = {(fp["width"], fp["height"]) for length, fp in matches if length == longest}
+            if len(dims) == 1:
+                width, height = next(iter(dims))
+                return {"width": width, "height": height}
+        return None
+
+    # 2. 英文魔法装备：先剥离 trailing ' of ...' 后缀，再仅允许同类别词尾空格边界对齐匹配
+    for head in magic_english_head_candidates(search_name):
+        matches = []
+        for key_name, fp in scoped_entries:
+            if any("\u3400" <= ch <= "\u9fff" for ch in key_name):
+                continue
+            if is_map and strict_known and key_name == "map" and head != "map":
+                continue
+            if head == key_name or (head.endswith(key_name) and len(head) > len(key_name) and head[len(head) - len(key_name) - 1] == " "):
+                matches.append((len(key_name), fp))
+        if matches:
+            longest = max(length for length, _ in matches)
+            dims = {(fp["width"], fp["height"]) for length, fp in matches if length == longest}
+            if len(dims) == 1:
+                width, height = next(iter(dims))
+                return {"width": width, "height": height}
+            return None
     return None
 
 
 def resolve_item_footprint_common(item, catalog, *, allow_map_item_fallback=False, max_width=12, max_height=12):
     if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
+        return None
+    if item.get("ambiguousBase"):
         return None
     items = catalog.get("items", {})
     categories = catalog.get("categories", {})
@@ -2491,18 +2568,30 @@ def resolve_item_footprint_common(item, catalog, *, allow_map_item_fallback=Fals
     category = item.get("category", "")
     normalized_category = normalize_footprint_text(category)
     is_map = is_map_footprint_category(normalized_category)
+    category_aliases = allowed_footprint_categories(normalized_category)
+    allowed_set = set(category_aliases)
+    has_categorized_items = any(
+        isinstance(key, str) and "\x1f" in key and not key.startswith("*\x1f")
+        for key in items
+    )
+    is_magic_alias_guess = bool(item.get("magicAliasMatch"))
     raw_names = [item.get("baseName", ""), item.get("name", "")]
 
-    def _lookup_exact(candidate_name):
-        for key in (footprint_key(category, candidate_name), footprint_key("", candidate_name)):
-            footprint = valid_footprint(items.get(key), max_width=max_width, max_height=max_height)
+    def _lookup_exact(candidate_name, *, require_category_match=False):
+        norm_candidate = normalize_footprint_text(candidate_name)
+        if not norm_candidate:
+            return None
+        for cat_alias in category_aliases:
+            footprint = valid_footprint(items.get(footprint_key(cat_alias, norm_candidate)), max_width=max_width, max_height=max_height)
             if footprint:
                 return footprint
-        return None
+        if require_category_match and has_categorized_items and allowed_set:
+            return None
+        return valid_footprint(items.get(footprint_key("", norm_candidate)), max_width=max_width, max_height=max_height)
 
-    # 1. 原始底材/名称直接精确命中（最高优先级，避免误剥离真实底材名）
-    for raw_name in raw_names:
-        footprint = _lookup_exact(raw_name)
+    # 1. 原始底材/名称直接精确命中（最高优先级，避免误剥离真实底材名；若 baseName 来自无类别魔法别名推测则必须同类别匹配）
+    for idx, raw_name in enumerate(raw_names):
+        footprint = _lookup_exact(raw_name, require_category_match=(idx == 0 and is_magic_alias_guess))
         if footprint:
             return footprint
 
@@ -2527,7 +2616,7 @@ def resolve_item_footprint_common(item, catalog, *, allow_map_item_fallback=Fals
     if category_footprint:
         return category_footprint
 
-    # 5. 可变占位类别（单手/双手武器、盾牌等）的单行魔法物品无歧义底材匹配
+    # 5. 同类别单行魔法物品词尾对齐无歧义底材匹配
     magic_footprint = _match_magic_catalog_footprint(
         item, catalog, normalized_category, max_width=max_width, max_height=max_height
     )

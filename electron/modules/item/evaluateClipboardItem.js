@@ -163,7 +163,10 @@ export function evaluateClipboardItem({
       rarity: itemInfo.rarity,
       name: itemInfo.name,
       baseName: itemInfo.baseName,
-      footprint: footprintRegistry.resolve(itemInfo.category, itemInfo.baseName || itemInfo.name),
+      footprint: footprintRegistry.resolve(itemInfo.category, itemInfo.baseName || itemInfo.name, {
+        rarity: itemInfo.rarity,
+        hasExplicitBase: Boolean(itemInfo.baseName && itemInfo.baseName !== itemInfo.name)
+      }),
       level: itemInfo.level,
       ...(Number.isSafeInteger(itemInfo.itemTier) && itemInfo.itemTier > 0 ? { itemTier: itemInfo.itemTier } : {}),
       quality: itemInfo.quality,

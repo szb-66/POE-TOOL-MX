@@ -1590,13 +1590,33 @@ test('内置目录精确区分混合尺寸基底且只保留安全类别兜底',
   }
   assert.deepEqual(registry.resolve('靴子', '命定的 咒士之靴'), { width: 2, height: 2, source: 'bundled' })
   assert.deepEqual(registry.resolve('盾', '精良的 忆境 巨型塔盾'), { width: 2, height: 4, source: 'bundled' })
+  assert.deepEqual(registry.resolve('盾', '精良的 坚固之巨型塔盾'), { width: 2, height: 4, source: 'bundled' })
+  assert.deepEqual(registry.resolve('盾', '残存的 威能鸢盾'), { width: 2, height: 3, source: 'bundled' })
   assert.deepEqual(registry.resolve('靴子', '未知未来新鞋底'), { width: 2, height: 2, source: 'bundled' })
   assert.equal(registry.resolve('盾', '未知未来新盾牌'), null)
+  assert.equal(registry.resolve('盾', '未知狂风'), null)
+  assert.equal(snapshot.categories[normalizeFootprintText('其它')], undefined)
   const intlRegistry = new ItemFootprintRegistry(_m8_loadServerFootprintCatalog({ serverId: 'international', gameVersion: '3.30.0' }))
   assert.deepEqual(intlRegistry.resolve('Boots', 'Fated Warlock Boots'), { width: 2, height: 2, source: 'bundled' })
   assert.deepEqual(intlRegistry.resolve('Body Armours', 'Superior Synthesised Twilight Regalia'), { width: 2, height: 3, source: 'bundled' })
   assert.deepEqual(intlRegistry.resolve('Shields', 'Fated Colossal Tower Shield'), { width: 2, height: 4, source: 'bundled' })
+  assert.deepEqual(intlRegistry.resolve('Shields', 'Superior Stout Colossal Tower Shield of the Bear'), { width: 2, height: 4, source: 'bundled' })
   assert.equal(intlRegistry.resolve('Boots', 'Fated Unknown Future Boots'), null)
+  assert.equal(intlRegistry.resolve('Boots', 'Fated Unknown Keyring'), null)
+  for (const [cat, name, expected] of [
+    ['Boots', 'Warlock Boots of Acclimatisation', { width: 2, height: 2, source: 'bundled' }],
+    ['Body Armours', 'Vaal Regalia of the Enlightened', { width: 2, height: 3, source: 'bundled' }],
+    ['Body Armours', 'Vaal Regalia of the Gladiator', { width: 2, height: 3, source: 'bundled' }],
+    ['Bows', 'Short Bow of the Dragon', { width: 2, height: 3, source: 'bundled' }],
+    ['One Hand Swords', 'Rusted Sword of Acclimatisation', { width: 1, height: 3, source: 'bundled' }],
+    ['One Hand Swords', "Warlord's Sabre", { width: 1, height: 3, source: 'bundled' }],
+    ['Claws', "Warlord's Awl", { width: 2, height: 2, source: 'bundled' }],
+    ['Shields', 'Oak Buckler of the Summoner', { width: 2, height: 2, source: 'bundled' }],
+    ['Boots', 'Unknown Future Boots of the Fox', null],
+    ['Shields', "Warlord's Unknown Shield", null]
+  ]) {
+    assert.deepEqual(intlRegistry.resolve(cat, name, { rarity: 'Magic' }), expected, `${cat}/${name}`)
+  }
 })
 
 test('国服与国际服真实内脏剪贴板样本均解析为 2x2 占位并覆盖全部四个部位及等阶前缀', () => {

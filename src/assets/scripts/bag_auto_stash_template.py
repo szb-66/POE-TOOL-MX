@@ -23,16 +23,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from poe_runtime_common import (  # noqa: E402
     FOOTPRINT_VISCERA_CATEGORY_KEYS as VISCERA_FOOTPRINT_CATEGORIES,
     FOOTPRINT_VISCERA_GRADE_PREFIXES as VISCERA_GRADE_PREFIXES,
+    allowed_footprint_categories,
     create_screen_capturer,
     footprint_key,
     is_excluded_poe2_process_name,
     is_excluded_poe2_window_title,
     is_map_footprint_category,
+    magic_english_head_candidates,
     mss_capture_context,
     normalize_footprint_text,
     normalized_copied_item_name,
     resolve_item_footprint_common,
     strip_footprint_name_prefixes,
+    strip_footprint_name_prefixes_preserve_case,
     strip_viscera_grade_prefix,
     valid_footprint,
 )
@@ -699,24 +702,25 @@ BATCH_CATEGORY_ALIASES = {
     "Cluster Jewels": ("jewel", "珠宝"), "Life Flasks": ("flask", "药剂"),
     "Mana Flasks": ("flask", "药剂"), "Hybrid Flasks": ("flask", "药剂"),
     "Utility Flasks": ("flask", "药剂"), "Critical Utility Flasks": ("flask", "药剂"),
-    "头盔": ("helmet", "头盔"),
-    "身体护甲": ("bodyArmour", "胸甲"), "胸甲": ("bodyArmour", "胸甲"),
-    "手套": ("gloves", "手套"), "鞋子": ("boots", "鞋子"), "靴子": ("boots", "鞋子"), "长靴": ("boots", "鞋子"),
+    "头盔": ("helmet", "头盔"), "頭盔": ("helmet", "头盔"), "頭部": ("helmet", "头盔"),
+    "身体护甲": ("bodyArmour", "胸甲"), "身體護甲": ("bodyArmour", "胸甲"), "胸甲": ("bodyArmour", "胸甲"),
+    "手套": ("gloves", "手套"), "鞋子": ("boots", "鞋子"), "靴子": ("boots", "鞋子"), "长靴": ("boots", "鞋子"), "長靴": ("boots", "鞋子"), "鞋": ("boots", "鞋子"),
     "盾": ("shield", "盾牌"), "盾牌": ("shield", "盾牌"),
-    "单手剑": ("oneHandWeapon", "单手武器"), "单手斧": ("oneHandWeapon", "单手武器"),
-    "单手锤": ("oneHandWeapon", "单手武器"), "匕首": ("oneHandWeapon", "单手武器"),
-    "符文匕首": ("oneHandWeapon", "单手武器"), "符纹匕首": ("oneHandWeapon", "单手武器"), "爪": ("oneHandWeapon", "单手武器"),
-    "法杖": ("oneHandWeapon", "单手武器"), "短杖": ("oneHandWeapon", "单手武器"),
-    "双手剑": ("twoHandWeapon", "双手武器"), "双手斧": ("twoHandWeapon", "双手武器"),
-    "双手锤": ("twoHandWeapon", "双手武器"), "长杖": ("twoHandWeapon", "双手武器"),
-    "战杖": ("twoHandWeapon", "双手武器"), "征战长杖": ("twoHandWeapon", "双手武器"), "弓": ("bow", "弓"),
+    "单手剑": ("oneHandWeapon", "单手武器"), "單手劍": ("oneHandWeapon", "单手武器"), "細劍": ("oneHandWeapon", "单手武器"),
+    "单手斧": ("oneHandWeapon", "单手武器"), "單手斧": ("oneHandWeapon", "单手武器"),
+    "单手锤": ("oneHandWeapon", "单手武器"), "單手錘": ("oneHandWeapon", "单手武器"), "單手鎚": ("oneHandWeapon", "单手武器"), "匕首": ("oneHandWeapon", "单手武器"),
+    "符文匕首": ("oneHandWeapon", "单手武器"), "符纹匕首": ("oneHandWeapon", "单手武器"), "符紋匕首": ("oneHandWeapon", "单手武器"), "爪": ("oneHandWeapon", "单手武器"),
+    "法杖": ("oneHandWeapon", "单手武器"), "短杖": ("oneHandWeapon", "单手武器"), "權杖": ("oneHandWeapon", "单手武器"),
+    "双手剑": ("twoHandWeapon", "双手武器"), "雙手劍": ("twoHandWeapon", "双手武器"), "双手斧": ("twoHandWeapon", "双手武器"), "雙手斧": ("twoHandWeapon", "双手武器"),
+    "双手锤": ("twoHandWeapon", "双手武器"), "雙手錘": ("twoHandWeapon", "双手武器"), "雙手鎚": ("twoHandWeapon", "双手武器"), "长杖": ("twoHandWeapon", "双手武器"), "長杖": ("twoHandWeapon", "双手武器"),
+    "战杖": ("twoHandWeapon", "双手武器"), "戰杖": ("twoHandWeapon", "双手武器"), "征战长杖": ("twoHandWeapon", "双手武器"), "征戰長杖": ("twoHandWeapon", "双手武器"), "弓": ("bow", "弓"),
     "箭袋": ("quiver", "箭袋"), "戒指": ("ring", "戒指"),
-    "项链": ("amulet", "项链"), "腰带": ("belt", "腰带"),
-    "珠宝": ("jewel", "珠宝"), "深渊珠宝": ("jewel", "珠宝"),
-    "星团珠宝": ("jewel", "珠宝"), "生命药剂": ("flask", "药剂"),
-    "魔力药剂": ("flask", "药剂"), "复合药剂": ("flask", "药剂"),
-    "混合药剂": ("flask", "药剂"), "功能药剂": ("flask", "药剂"),
-    "暴击药剂": ("flask", "药剂")
+    "项链": ("amulet", "项链"), "項鍊": ("amulet", "项链"), "護身符": ("amulet", "项链"), "腰带": ("belt", "腰带"), "腰帶": ("belt", "腰带"),
+    "珠宝": ("jewel", "珠宝"), "珠寶": ("jewel", "珠宝"), "深渊珠宝": ("jewel", "珠宝"), "深淵珠寶": ("jewel", "珠宝"),
+    "星团珠宝": ("jewel", "珠宝"), "星團珠寶": ("jewel", "珠宝"), "生命药剂": ("flask", "药剂"), "生命藥劑": ("flask", "药剂"),
+    "魔力药剂": ("flask", "药剂"), "魔力藥劑": ("flask", "药剂"), "复合药剂": ("flask", "药剂"), "複合藥劑": ("flask", "药剂"),
+    "混合药剂": ("flask", "药剂"), "混合藥劑": ("flask", "药剂"), "功能药剂": ("flask", "药剂"), "功能藥劑": ("flask", "药剂"),
+    "暴击药剂": ("flask", "药剂"), "暴擊藥劑": ("flask", "药剂")
 }
 
 
@@ -730,21 +734,7 @@ def clipboard_fingerprint(text):
 
 
 def resolve_item_footprint(item, catalog):
-    footprint = resolve_item_footprint_common(item, catalog, allow_map_item_fallback=False)
-    if footprint:
-        return footprint
-    if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
-        return None
-    items = catalog.get("items", {})
-    if not isinstance(items, dict):
-        return None
-    category = item.get("category", "")
-    resolved_base = resolve_catalog_base_type(item, catalog)
-    for key in (footprint_key(category, resolved_base), footprint_key("", resolved_base)):
-        footprint = valid_footprint(items.get(key))
-        if footprint:
-            return footprint
-    return None
+    return resolve_item_footprint_common(item, catalog, allow_map_item_fallback=False)
 
 
 def resolve_catalog_base_type(item, catalog):
@@ -757,45 +747,111 @@ def resolve_catalog_base_type(item, catalog):
         return explicit_base or display_name
     category = (item or {}).get("category", "")
     normalized_category = normalize_footprint_text(category)
-    strip_prefixes = globals().get("strip_footprint_name_prefixes")
+    allowed_fn = globals().get("allowed_footprint_categories")
+    allowed_categories = set(allowed_fn(normalized_category)) if callable(allowed_fn) and normalized_category else (
+        {normalized_category} if normalized_category else set()
+    )
+    strip_preserve = globals().get("strip_footprint_name_prefixes_preserve_case")
     is_map_fn = globals().get("is_map_footprint_category")
     key_fn = globals().get("footprint_key")
     valid_fn = globals().get("valid_footprint")
     is_map = bool(is_map_fn(normalized_category)) if callable(is_map_fn) else False
 
     def _has_exact(candidate):
-        if callable(key_fn) and callable(valid_fn):
-            return bool(valid_fn(items.get(key_fn(category, candidate))) or valid_fn(items.get(key_fn("", candidate))))
         norm_candidate = normalize_footprint_text(candidate)
-        return bool(norm_candidate and (f"{normalized_category or '*'}\x1f{norm_candidate}" in items or f"*\x1f{norm_candidate}" in items))
+        if not norm_candidate:
+            return False
+        for cat_alias in allowed_categories:
+            lookup_key = key_fn(cat_alias, candidate) if callable(key_fn) else f"{cat_alias}\x1f{norm_candidate}"
+            entry = items.get(lookup_key)
+            if (valid_fn(entry) if callable(valid_fn) else bool(entry)):
+                return True
+        wildcard_key = key_fn("", candidate) if callable(key_fn) else f"*\x1f{norm_candidate}"
+        entry = items.get(wildcard_key)
+        return bool(valid_fn(entry) if callable(valid_fn) else entry)
 
     if explicit_base:
-        stripped = strip_prefixes(explicit_base, is_map=is_map) if callable(strip_prefixes) else []
+        stripped = strip_preserve(explicit_base, is_map=is_map) if callable(strip_preserve) else []
         for candidate in [explicit_base, *stripped]:
             if _has_exact(candidate):
                 return candidate
         return explicit_base
+
     normalized_name = normalize_footprint_text(display_name)
     if not normalized_name:
         return display_name
-    if callable(strip_prefixes):
-        for candidate in [display_name, *strip_prefixes(display_name, is_map=is_map)]:
-            if _has_exact(candidate):
-                return candidate
-    candidates = []
+    stripped_display = strip_preserve(display_name, is_map=is_map) if callable(strip_preserve) else []
+    for candidate in [display_name, *stripped_display]:
+        if _has_exact(candidate):
+            return candidate
+
+    rarity_key = "".join(str((item or {}).get("rarity") or "").split()).casefold()
+    if rarity_key not in ("", "magic", "魔法"):
+        return display_name
+
+    search_name = normalize_footprint_text(stripped_display[-1]) if stripped_display else normalized_name
+    strict_known = bool(catalog.get("strictKnownItems"))
+    has_categorized_items = any(
+        isinstance(key, str) and "\x1f" in key and not key.startswith("*\x1f")
+        for key in items
+    )
+    scoped_names = []
     for key in items:
         if not isinstance(key, str) or "\x1f" not in key:
             continue
         key_category, key_name = key.split("\x1f", 1)
-        if key_category not in ("*", normalized_category):
+        if not key_name:
             continue
-        magic = str((item or {}).get("rarity", "")).casefold() in ("magic", "魔法")
-        bounded = magic and not re.search(r"[\u3400-\u9fff]", key_name) and re.search(r"(?<!\w)" + re.escape(key_name) + r"(?!\w)", normalized_name)
-        if normalized_name == key_name or normalized_name.endswith(key_name) or bounded:
-            candidates.append(key_name)
-    longest = max((len(value) for value in candidates), default=0)
-    values = {value for value in candidates if len(value) == longest}
-    return next(iter(values)) if len(values) == 1 else display_name
+        if has_categorized_items:
+            if not allowed_categories or key_category not in allowed_categories:
+                continue
+        elif key_category != "*" and key_category not in allowed_categories:
+            continue
+        scoped_names.append(key_name)
+    if not scoped_names:
+        return display_name
+
+    if any("\u3400" <= ch <= "\u9fff" for ch in search_name):
+        if strict_known:
+            return display_name
+        candidates = [
+            key_name for key_name in scoped_names
+            if len(key_name) >= 2 and any("\u3400" <= ch <= "\u9fff" for ch in key_name)
+            and (
+                search_name == key_name
+                or (
+                    search_name.endswith(key_name)
+                    and len(search_name) > len(key_name)
+                    and search_name[len(search_name) - len(key_name) - 1] in (" ", "的", "之")
+                )
+            )
+        ]
+        longest = max((len(value) for value in candidates), default=0)
+        values = {value for value in candidates if len(value) == longest}
+        return next(iter(values)) if len(values) == 1 else display_name
+
+    head_fn = globals().get("magic_english_head_candidates")
+    if callable(head_fn):
+        heads = head_fn(search_name)
+    else:
+        idx = search_name.find(" of ")
+        head = search_name[:idx].strip() if idx > 0 else search_name
+        heads = [head] if head else []
+    for head in heads:
+        candidates = [
+            key_name for key_name in scoped_names
+            if not any("\u3400" <= ch <= "\u9fff" for ch in key_name)
+            and not (is_map and strict_known and key_name == "map" and head != "map")
+            and (
+                head == key_name
+                or (head.endswith(key_name) and len(head) > len(key_name) and head[len(head) - len(key_name) - 1] == " ")
+            )
+        ]
+        if candidates:
+            longest = max(len(value) for value in candidates)
+            values = {value for value in candidates if len(value) == longest}
+            return next(iter(values)) if len(values) == 1 else display_name
+    return display_name
 
 
 def resolved_footprint_slots(target, footprint, phase, ambiguous_slots):

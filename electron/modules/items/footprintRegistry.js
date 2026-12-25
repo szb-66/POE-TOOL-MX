@@ -19,7 +19,7 @@ const FOOTPRINT_PREFIX_GROUPS = Object.freeze([
   Object.freeze({ id: 'quality', prefixes: Object.freeze(['superior ', '精良的 ', '精良的']) }),
   Object.freeze({ id: 'fated', prefixes: Object.freeze(['fated ', '命定的 ', '命定的', '命運的 ', '命運的', '命運 ', '命运 ']) }),
   Object.freeze({ id: 'synthesised', skipIfMap: true, prefixes: Object.freeze(['synthesised ', '忆境 ', '忆境', '憶境 ', '憶境', '追憶之 ', '追憶之', '追忆之 ', '追忆之']) }),
-  Object.freeze({ id: 'vestigial', prefixes: Object.freeze(['vestigial ', '退化的 ', '退化的', '退化 ', '退化', '殘存的 ', '殘存 ', '残存 ']) }),
+  Object.freeze({ id: 'vestigial', prefixes: Object.freeze(['vestigial ', '退化的 ', '退化的', '退化 ', '退化', '殘存的 ', '殘存的', '殘存 ', '残存的 ', '残存的', '残存 ']) }),
   Object.freeze({ id: 'foulborn', prefixes: Object.freeze(['foulborn ', '秽生的 ', '秽生 ', '秽生', '穢生的 ', '穢生 ', '穢生']) }),
   Object.freeze({ id: 'fractured', prefixes: Object.freeze(['fractured ', '分裂的 ', '分裂的', '破裂的 ', '破裂的', '破碎的 ', '破碎的']) }),
   Object.freeze({ id: 'blighted', prefixes: Object.freeze(['blight-ravaged ', 'blighted ', '菌潮灭绝 ', '菌潮灭绝', '菌潮 ', '菌潮', '枯疫灭绝 ', '枯疫灭绝', '枯疫 ', '枯疫', '凋落蔓延的 ', '凋落蔓延的', '凋落的 ', '凋落的']) })
@@ -29,7 +29,7 @@ const FOOTPRINT_CATEGORY_ALIAS_GROUPS = Object.freeze([
   ['靴子', '鞋子', 'boots'],
   ['头部', '頭盔', '头盔', '頭部', 'helmet', 'helmets'],
   ['手套', 'gloves'],
-  ['胸甲', '身体护甲', '身體護甲', 'body armour', 'body armours'],
+  ['胸甲', '身体护甲', '身體護甲', 'body armour', 'body armours', 'bodyarmour'],
   ['戒指', 'ring', 'rings'],
   ['项链', '護身符', '护身符', '項鍊', 'amulet', 'amulets'],
   ['腰带', '腰帶', 'belt', 'belts'],
@@ -59,17 +59,34 @@ const FOOTPRINT_CATEGORY_ALIAS_GROUPS = Object.freeze([
   ['胎赠', '孕育赠礼', '胎贈', 'wombgift', 'wombgifts', 'brequel fruit', 'brequelfruit'],
   ['圣域研究', '禁域研究', '聖域研究', 'sanctum research', 'itemised sanctum', 'itemisedsanctum'],
   ['记忆', '回忆', '回憶', '記憶', 'memory line', 'memory lines', 'memoryline'],
-  ['匕首', '符纹匕首', '符文匕首', '符紋匕首', 'dagger', 'daggers', 'rune dagger', 'rune daggers'],
+  ['匕首', 'dagger', 'daggers'],
+  ['符纹匕首', '符文匕首', '符紋匕首', 'rune dagger', 'rune daggers', 'runedagger'],
   ['法杖', 'wand', 'wands'],
-  ['细剑', '細劍', 'thrusting one hand sword', 'thrusting one hand swords'],
+  ['细剑', '細劍', 'thrusting one hand sword', 'thrusting one hand swords', 'thrustingonehandsword'],
   ['钓竿', '鱼竿', '钓鱼竿', '釣魚竿', '釣竿', '魚竿', 'fishing rod', 'fishing rods', 'fishingrod'],
   ['爪', 'claw', 'claws'],
   ['箭袋', 'quiver', 'quivers'],
-  ['双手锤', '雙手錘', '雙手鎚', 'two hand mace', 'two hand maces'],
-  ['双手斧', '雙手斧', 'two hand axe', 'two hand axes'],
+  ['双手锤', '雙手錘', '雙手鎚', 'two hand mace', 'two hand maces', 'twohandmace'],
+  ['双手斧', '雙手斧', 'two hand axe', 'two hand axes', 'twohandaxe'],
   ['征战长杖', '战杖', '戰杖', '征戰長杖', 'warstaff', 'warstaves'],
   ['尸体', '灵柩', '靈柩', '屍體', 'corpse', 'corpses', 'itemised corpse', 'itemised corpses', 'itemisedcorpse'],
-  ['内脏', '脏器', '臟器', 'viscera']
+  ['内脏', '脏器', '臟器', 'viscera'],
+  // 可变占位类别：仅用于同类底材隔离匹配，不会向 categories 注入任何固定尺寸兜底。
+  ['盾', '盾牌', 'shield', 'shields'],
+  ['单手剑', '單手劍', 'one hand sword', 'one hand swords', 'onehandsword'],
+  ['双手剑', '雙手劍', 'two hand sword', 'two hand swords', 'twohandsword'],
+  ['单手斧', '單手斧', 'one hand axe', 'one hand axes', 'onehandaxe'],
+  ['单手锤', '單手錘', '單手鎚', 'one hand mace', 'one hand maces', 'onehandmace'],
+  ['权杖', '權杖', '短杖', 'sceptre', 'sceptres'],
+  ['弓', 'bow', 'bows'],
+  ['长杖', '長杖', 'staff', 'staves'],
+  ['地图碎片', '地圖碎片', 'map fragment', 'map fragments', 'mapfragment'],
+  ['通货', '通貨', '可堆叠通货', '可堆疊通貨', 'currency', 'stackable currency', 'stackablecurrency'],
+  ['地心探索可堆叠可插入通货', '掘獄可堆疊有插槽通貨', 'delve stackable socketable currency', 'delvestackablesocketablecurrency', 'delvesocketablecurrency'],
+  ['遗物', '遺物', '圣物', '聖物', 'relic', 'relics'],
+  ['雕像', '魔偶', 'idol', 'idols', 'atlas relic', 'atlas relics', 'atlasrelic', 'atlasrelics'],
+  ['移植物', '接肢', 'graft', 'grafts'],
+  ['雾隐物品', '壟罩物品', 'enshrouded item', 'enshrouded items', 'cocooned item', 'cocooneditem']
 ])
 
 const FOOTPRINT_CATEGORY_EQUIVALENTS = new Map()
@@ -79,6 +96,27 @@ for (const group of FOOTPRINT_CATEGORY_ALIAS_GROUPS) {
     FOOTPRINT_CATEGORY_EQUIVALENTS.set(key, normalizedGroup)
   }
 }
+
+function allowedFootprintCategories(normalizedCategory) {
+  if (!normalizedCategory) return []
+  const equivalents = FOOTPRINT_CATEGORY_EQUIVALENTS.get(normalizedCategory)
+  if (equivalents) return equivalents
+  if (ATLAS_MAP_CATEGORY_PATTERN.test(normalizedCategory)) {
+    return FOOTPRINT_CATEGORY_EQUIVALENTS.get('地图') || ['map', 'maps', '地图', '异界地图']
+  }
+  return [normalizedCategory]
+}
+
+function magicEnglishHeadCandidates(searchName) {
+  const idx = searchName.indexOf(' of ')
+  if (idx > 0) {
+    const head = searchName.slice(0, idx).trim()
+    return head ? [head] : []
+  }
+  return searchName ? [searchName] : []
+}
+
+const CJK_CHAR_RE = /[\u3400-\u9fff]/
 
 export function stripFootprintNamePrefixes(value, { isMap = false } = {}) {
   const original = normalizeFootprintText(value)
@@ -182,7 +220,7 @@ export class ItemFootprintRegistry {
     }
     for (const entry of catalog.items || []) {
       this.register({
-        categories: [entry.category],
+        categories: Array.isArray(entry.categories) ? entry.categories : [entry.category],
         names: [entry.baseName || entry.name],
         width: entry.width,
         height: entry.height,
@@ -240,18 +278,33 @@ export class ItemFootprintRegistry {
     })
   }
 
-  resolve(category, name) {
+  resolve(category, name, { rarity = '', hasExplicitBase = false, ambiguousBase = false } = {}) {
+    if (ambiguousBase) return null
     const normalizedName = normalizeFootprintText(name)
     if (!normalizedName) return null
     const normalizedCategory = normalizeFootprintText(category)
+    const categoryAliases = allowedFootprintCategories(normalizedCategory)
+    const allowedSet = new Set(categoryAliases)
+    let hasCategorizedItems = false
+    for (const key of this.items.keys()) {
+      if (key.includes('\u001f') && !key.startsWith('*\u001f')) {
+        hasCategorizedItems = true
+        break
+      }
+    }
     const lookupItem = (candidateName) => {
-      const keys = [
-        createFootprintKey(normalizedCategory, candidateName),
-        createFootprintKey('', candidateName)
-      ].filter(Boolean)
-      for (const key of keys) {
+      if (!candidateName) return null
+      for (const alias of categoryAliases) {
+        const key = createFootprintKey(alias, candidateName)
+        if (!key) continue
         if (this.conflicts.has(key)) return { conflict: true }
         const item = this.items.get(key)
+        if (item) return { footprint: { width: item.width, height: item.height, source: item.source } }
+      }
+      const wildcardKey = createFootprintKey('', candidateName)
+      if (wildcardKey) {
+        if (this.conflicts.has(wildcardKey)) return { conflict: true }
+        const item = this.items.get(wildcardKey)
         if (item) return { footprint: { width: item.width, height: item.height, source: item.source } }
       }
       return null
@@ -269,7 +322,8 @@ export class ItemFootprintRegistry {
       }
     }
     const isMap = MAP_CATEGORY_KEYS.has(normalizedCategory) || ATLAS_MAP_CATEGORY_PATTERN.test(normalizedCategory)
-    for (const stripped of stripFootprintNamePrefixes(name, { isMap })) {
+    const strippedCandidates = stripFootprintNamePrefixes(name, { isMap })
+    for (const stripped of strippedCandidates) {
       const strippedMatch = lookupItem(stripped)
       if (strippedMatch?.conflict) return null
       if (strippedMatch?.footprint) return strippedMatch.footprint
@@ -278,12 +332,76 @@ export class ItemFootprintRegistry {
     if (categoryEntry) {
       return { width: categoryEntry.width, height: categoryEntry.height, source: categoryEntry.source }
     }
-    const equivalentAliases = FOOTPRINT_CATEGORY_EQUIVALENTS.get(normalizedCategory)
-      || (ATLAS_MAP_CATEGORY_PATTERN.test(normalizedCategory) ? FOOTPRINT_CATEGORY_EQUIVALENTS.get('地图') : null)
-    if (equivalentAliases) {
-      for (const alias of equivalentAliases) {
-        const entry = this.categories.get(alias)
-        if (entry) return { width: entry.width, height: entry.height, source: entry.source }
+    for (const alias of categoryAliases) {
+      const entry = this.categories.get(alias)
+      if (entry) return { width: entry.width, height: entry.height, source: entry.source }
+    }
+    // 5. 同类别单行魔法物品词尾对齐无歧义底材匹配（与 Python 侧 poe_runtime_common 保持 100% 同口径）
+    const normalizedRarity = String(rarity || '').replace(/\s+/g, '').toLowerCase()
+    if (!hasExplicitBase && normalizedCategory && (normalizedRarity === '' || normalizedRarity === 'magic' || normalizedRarity === '魔法')) {
+      const searchName = strippedCandidates.length ? strippedCandidates[strippedCandidates.length - 1] : normalizedName
+      const scopedEntries = []
+      for (const [key, item] of this.items.entries()) {
+        if (this.conflicts.has(key)) continue
+        const sep = key.indexOf('\u001f')
+        if (sep < 0) continue
+        const keyCategory = key.slice(0, sep)
+        const keyName = key.slice(sep + 1)
+        if (!keyName) continue
+        if (hasCategorizedItems) {
+          if (!allowedSet.has(keyCategory)) continue
+        } else if (keyCategory !== '*' && !allowedSet.has(keyCategory)) {
+          continue
+        }
+        scopedEntries.push([keyName, item])
+      }
+      if (scopedEntries.length > 0) {
+        if (CJK_CHAR_RE.test(searchName)) {
+          if (!this.preferApiDimensions) {
+            const matches = []
+            for (const [keyName, item] of scopedEntries) {
+              if (keyName.length < 2 || !CJK_CHAR_RE.test(keyName)) continue
+              if (searchName === keyName) {
+                matches.push([keyName.length, item])
+              } else if (searchName.endsWith(keyName) && searchName.length > keyName.length) {
+                const preceding = searchName[searchName.length - keyName.length - 1]
+                if (preceding === ' ' || preceding === '的' || preceding === '之') {
+                  matches.push([keyName.length, item])
+                }
+              }
+            }
+            if (matches.length > 0) {
+              const longest = Math.max(...matches.map(([length]) => length))
+              const longestItems = matches.filter(([length]) => length === longest).map(([, item]) => item)
+              const dims = new Set(longestItems.map((item) => `${item.width}x${item.height}`))
+              if (dims.size === 1) {
+                const chosen = longestItems[0]
+                return { width: chosen.width, height: chosen.height, source: chosen.source }
+              }
+            }
+          }
+        } else {
+          for (const head of magicEnglishHeadCandidates(searchName)) {
+            const matches = []
+            for (const [keyName, item] of scopedEntries) {
+              if (CJK_CHAR_RE.test(keyName)) continue
+              if (isMap && this.preferApiDimensions && keyName === 'map' && head !== 'map') continue
+              if (head === keyName || (head.endsWith(keyName) && head.length > keyName.length && head[head.length - keyName.length - 1] === ' ')) {
+                matches.push([keyName.length, item])
+              }
+            }
+            if (matches.length > 0) {
+              const longest = Math.max(...matches.map(([length]) => length))
+              const longestItems = matches.filter(([length]) => length === longest).map(([, item]) => item)
+              const dims = new Set(longestItems.map((item) => `${item.width}x${item.height}`))
+              if (dims.size === 1) {
+                const chosen = longestItems[0]
+                return { width: chosen.width, height: chosen.height, source: chosen.source }
+              }
+              return null
+            }
+          }
+        }
       }
     }
     return null

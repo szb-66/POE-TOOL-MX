@@ -2276,15 +2276,28 @@ test('一键入库与仓库取件共享占位解析支持命定的咒士之靴�
     cnSamples: [
       { text: fatedBoots, expected: { width: 2, height: 2 } },
       { text: '物品类别: 盾\n稀 有 度: 稀有\n精良的 忆境 巨型塔盾\n--------\n未鉴定', expected: { width: 2, height: 4 } },
+      { text: '物品类别: 盾\n稀 有 度: 稀有\n残存的 威能鸢盾\n--------\n未鉴定', expected: { width: 2, height: 3 } },
       { text: '物品类别: 盾\n稀 有 度: 稀有\n测试盾\n忆境 巨型塔盾\n--------\n物品等级: 85', expected: { width: 2, height: 4 } },
       { text: '物品类别: 盾\n稀 有 度: 魔法\n精良的 坚固之巨型塔盾\n--------\n物品等级: 85', expected: { width: 2, height: 4 } },
       { text: '物品类别: 靴子\n稀 有 度: 稀有\n未知未来新靴\n--------\n未鉴定', expected: { width: 2, height: 2 } },
-      { text: '物品类别: 盾\n稀 有 度: 稀有\n未知未来新盾\n--------\n未鉴定', expected: null }
+      { text: '物品类别: 盾\n稀 有 度: 稀有\n未知未来新盾\n--------\n未鉴定', expected: null },
+      { text: '物品类别: 盾\n稀 有 度: 稀有\n未知狂风\n--------\n未鉴定', expected: null }
     ],
     intlSamples: [
       { text: 'Item Class: Boots\nRarity: Rare\nFated Warlock Boots\n--------\nUnidentified', expected: { width: 2, height: 2 } },
       { text: 'Item Class: Shields\nRarity: Rare\nSuperior Synthesised Colossal Tower Shield\n--------\nUnidentified', expected: { width: 2, height: 4 } },
-      { text: 'Item Class: Boots\nRarity: Rare\nFated Unknown Future Boots\n--------\nUnidentified', expected: null }
+      { text: 'Item Class: Boots\nRarity: Rare\nFated Unknown Future Boots\n--------\nUnidentified', expected: null },
+      { text: 'Item Class: Boots\nRarity: Rare\nFated Unknown Keyring\n--------\nUnidentified', expected: null },
+      { text: 'Item Class: Boots\nRarity: Magic\nWarlock Boots of Acclimatisation\n--------\nItem Level: 85', expected: { width: 2, height: 2 } },
+      { text: 'Item Class: Body Armours\nRarity: Magic\nVaal Regalia of the Enlightened\n--------\nItem Level: 85', expected: { width: 2, height: 3 } },
+      { text: 'Item Class: Body Armours\nRarity: Magic\nVaal Regalia of the Gladiator\n--------\nItem Level: 85', expected: { width: 2, height: 3 } },
+      { text: 'Item Class: Bows\nRarity: Magic\nShort Bow of the Dragon\n--------\nItem Level: 85', expected: { width: 2, height: 3 } },
+      { text: 'Item Class: One Hand Swords\nRarity: Magic\nRusted Sword of Acclimatisation\n--------\nItem Level: 85', expected: { width: 1, height: 3 } },
+      { text: "Item Class: One Hand Swords\nRarity: Magic\nWarlord's Sabre\n--------\nItem Level: 85", expected: { width: 1, height: 3 } },
+      { text: "Item Class: Claws\nRarity: Magic\nWarlord's Awl\n--------\nItem Level: 85", expected: { width: 2, height: 2 } },
+      { text: 'Item Class: Shields\nRarity: Magic\nOak Buckler of the Summoner\n--------\nItem Level: 85', expected: { width: 2, height: 2 } },
+      { text: 'Item Class: Boots\nRarity: Magic\nUnknown Future Boots of the Fox\n--------\nItem Level: 85', expected: null },
+      { text: "Item Class: Shields\nRarity: Magic\nWarlord's Unknown Shield\n--------\nItem Level: 85", expected: null }
     ]
   }
   const code = `
@@ -2307,10 +2320,29 @@ def check_all(samples, catalog, server_id):
         out.append({"fp": fp, "expected": sample["expected"], "slots": slots})
     return out
 
+module.apply_runtime_localization_snapshot({"localizationSnapshot": {"serverId": "international"}})
+preserved_case = module.resolve_catalog_base_type(
+    {"category": "Shields", "rarity": "Rare", "name": "Synthesised Colossal Tower Shield", "baseName": ""},
+    data["intlCatalog"]
+)
+no_cross_card = module.resolve_catalog_base_type(
+    {"category": "盾", "rarity": "稀有", "name": "未知狂风", "baseName": ""},
+    data["cnCatalog"]
+)
+no_cross_ring = module.resolve_catalog_base_type(
+    {"category": "Boots", "rarity": "Rare", "name": "Fated Unknown Keyring", "baseName": ""},
+    data["intlCatalog"]
+)
+
 print(json.dumps({
     "cn": check_all(data["cnSamples"], data["cnCatalog"], "cn"),
     "intl": check_all(data["intlSamples"], data["intlCatalog"], "international"),
-    "bootsCategory": list(module.resolve_batch_category("靴子"))
+    "bootsCategory": list(module.resolve_batch_category("靴子")),
+    "shoeCategory": list(module.resolve_batch_category("鞋")),
+    "twHelmetCategory": list(module.resolve_batch_category("頭盔")),
+    "preservedCase": preserved_case,
+    "noCrossCard": no_cross_card,
+    "noCrossRing": no_cross_ring
 }, ensure_ascii=False))
 `
   const result = runPython(code, { input: JSON.stringify(payload) })
@@ -2319,4 +2351,9 @@ print(json.dumps({
   }
   assert.deepEqual(result.cn[0].slots, [[0, 0], [0, 1], [1, 0], [1, 1]])
   assert.deepEqual(result.bootsCategory, ['boots', '鞋子'])
+  assert.deepEqual(result.shoeCategory, ['boots', '鞋子'])
+  assert.deepEqual(result.twHelmetCategory, ['helmet', '头盔'])
+  assert.equal(result.preservedCase, 'Colossal Tower Shield')
+  assert.equal(result.noCrossCard, '未知狂风')
+  assert.equal(result.noCrossRing, 'Fated Unknown Keyring')
 })
