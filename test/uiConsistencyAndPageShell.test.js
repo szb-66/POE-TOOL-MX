@@ -227,3 +227,51 @@ test('制作通用页可收起开关卡片: 标题行仅在展开有后续内容
     assert.ok(transformed?.code, `${relPath} Vite 转换应成功`)
   }
 })
+
+test('页面级帮助按钮全站统一: 右下角固定悬浮基准样式且无页面级覆写', async (t) => {
+  const drawer = readRepo('src/domains/help/PageHelpDrawer.vue')
+  assert.match(drawer, /class="page-help-fab"/)
+  assert.match(drawer, /type="primary"/)
+  assert.match(drawer, /aria-label="打开本页帮助"/)
+  assert.match(drawer, /<el-icon><QuestionFilled \/><\/el-icon>/)
+  assert.doesNotMatch(drawer, /\bcircle\b/, '基准样式应显式使用 6px 圆角方形，避免 circle 属性与全局按钮圆角覆写产生语义冲突')
+  assert.match(
+    drawer,
+    /\.page-help-fab\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?right:\s*22px;[\s\S]*?bottom:\s*22px;[\s\S]*?z-index:\s*100;[\s\S]*?width:\s*40px;[\s\S]*?height:\s*40px;[\s\S]*?padding:\s*0;[\s\S]*?border-radius:\s*var\(--border-radius-sm,\s*6px\);[\s\S]*?box-shadow:\s*var\(--el-box-shadow-light\);/,
+    'PageHelpDrawer 应锁定右下角 40x40 固定悬浮基准样式'
+  )
+
+  const shell = readRepo('src/components/Layout/PrimaryPageShell.vue')
+  assert.match(shell, /'primary-page--has-help':\s*Boolean\(resolvedHelpTopics && resolvedHelpTopics\.length\)/)
+
+  const commonLess = readRepo('src/styles/common.less')
+  assert.doesNotMatch(commonLess, /\.page-help-fab\b/, 'common.less 不应再将部分页面的 .page-help-fab 覆写到顶栏或改小尺寸')
+  assert.doesNotMatch(commonLess, /padding-right:\s*62px/, 'common.less 不应残留为顶栏帮助按钮预留的 padding-right: 62px')
+  assert.match(
+    commonLess,
+    /\.primary-page--has-help\s*>\s*\.primary-page__scroll\s*>\s*\.primary-page__content\s*\{\s*padding-bottom:\s*76px;\s*\}/,
+    '带帮助按钮的可滚动页面应统一在底部预留 76px 安全留白，防止滚动到底部时右侧末行控件被悬浮按钮遮挡'
+  )
+
+  for (const relPath of PRIMARY_ROUTE_VIEWS) {
+    const content = readRepo(relPath)
+    assert.doesNotMatch(content, /\.page-help-fab\b/, `${relPath} 不应覆盖公共 .page-help-fab 样式`)
+    assert.doesNotMatch(content, /<PageHelpDrawer\b/, `${relPath} 应统一通过 PrimaryPageShell 挂载帮助抽屉，避免重复页面级帮助入口`)
+  }
+
+  // 锁高页（剧情）与窄屏设置页保留底部防遮挡缓冲
+  const story = readRepo('src/domains/story/StoryView.vue')
+  assert.match(story, /\.skills-panel\s*:deep\(\.el-card__body\)\s*\{[^}]*padding-bottom:\s*68px;/)
+  assert.match(story, /\.story-page\s*:deep\(\.primary-page__body\)\s*\{[^}]*padding-bottom:\s*76px;/)
+  const settings = readRepo('src/domains/settings/SettingsView.vue')
+  assert.match(settings, /\.settings-content\s*\{\s*padding:\s*15px 15px 76px;\s*\}/)
+
+  // 局部字段说明 Tooltip 问号应完整保留，不与页面级帮助按钮混淆
+  const bag = readRepo('src/domains/bag/BagView.vue')
+  assert.match(bag, /aria-label="仓库自动取件说明"/)
+  assert.match(bag, /aria-label="君锋镇取出高亮说明"/)
+
+  const server = await withViteServer(t)
+  const transformed = await server.transformRequest('/src/domains/help/PageHelpDrawer.vue')
+  assert.ok(transformed?.code, 'PageHelpDrawer.vue Vite 转换应成功')
+})

@@ -66,28 +66,6 @@ body {
   overflow: hidden;
 }
 
-// 长表单页将帮助入口放进固定顶栏，避免悬浮按钮遮挡右侧输入框。
-.primary-page:is(.combat-page, .map-page, .items-page, .regex-page, .craft-page, .recipe-page, .story-page, .tools-page, .puzzle-page, .settings-page) {
-  position: relative;
-
-  > .primary-page__tabs, > .primary-page__toolbar-bar { padding-right: 62px; }
-
-  > .page-help-fab {
-    position: absolute;
-    top: 8px;
-    right: 18px;
-    bottom: auto;
-    width: 30px;
-    height: 30px;
-    box-shadow: none;
-    background: var(--bg-secondary);
-    border-color: var(--border-base);
-    color: var(--text-secondary);
-
-    &:hover, &:focus-visible { color: var(--brand-color); border-color: currentColor; }
-  }
-}
-
 .primary-page__tabs {
   --el-tabs-header-height: 45px;
   display: flex;
@@ -224,6 +202,11 @@ body {
   box-sizing: border-box;
   width: 100%;
   padding: 20px;
+}
+
+/* 有右下角悬浮帮助按钮的可滚动页面，在内容底部预留缓冲，防止滚动到底部时右侧控件被遮挡。 */
+.primary-page--has-help > .primary-page__scroll > .primary-page__content {
+  padding-bottom: 76px;
 }
 
 .primary-page__toolbar {

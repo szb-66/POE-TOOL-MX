@@ -2,7 +2,7 @@
   <el-button
     class="page-help-fab"
     type="primary"
-    circle
+    title="本页帮助"
     aria-label="打开本页帮助"
     @click="open()"
   >
@@ -55,8 +55,19 @@ defineExpose({ open })
   right: 22px;
   bottom: 22px;
   z-index: 100;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 40px;
   height: 40px;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--border-radius-sm, 6px);
   box-shadow: var(--el-box-shadow-light);
+
+  :deep(.el-icon) {
+    margin: 0;
+    font-size: 14px;
+  }
 }
 </style>

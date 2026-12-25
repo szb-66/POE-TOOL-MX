@@ -1,7 +1,10 @@
 <template>
   <div
     class="primary-page primary-page--column"
-    :class="{ 'primary-page--locked': scroll === 'locked' }"
+    :class="{
+      'primary-page--locked': scroll === 'locked',
+      'primary-page--has-help': Boolean(resolvedHelpTopics && resolvedHelpTopics.length)
+    }"
   >
     <div v-if="hasTabs" class="primary-page__tabs" :class="tabsClass">
       <el-tabs

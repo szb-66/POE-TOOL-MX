@@ -815,7 +815,7 @@ async function confirmDeleteGroup(group) {
 .story-guide-panel :deep(.el-card__header), .skills-panel :deep(.el-card__header) { flex: 0 0 auto; }
 .story-guide-panel :deep(.el-card__body), .skills-panel :deep(.el-card__body) { min-height: 0; flex: 1 1 0; }
 .story-guide-panel :deep(.el-card__body) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.skills-panel :deep(.el-card__body) { overflow-y: auto; padding-bottom: 56px; }
+.skills-panel :deep(.el-card__body) { overflow-y: auto; padding-bottom: 68px; }
 .story-module-title { flex: 0 0 auto; padding: 10px 12px; border-bottom: 1px solid var(--border-base); }
 .story-guide-layout { display: grid; height: auto; min-height: 0; flex: 1 1 0; padding: 12px; gap: 12px; box-sizing: border-box; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .chapter-directory, .chapter-details {
@@ -914,7 +914,7 @@ async function confirmDeleteGroup(group) {
   .overlay-toggle__controls { gap: 6px; }
   .timer-content { gap: 8px; }
 
-  .story-page :deep(.primary-page__body) { overflow-y: auto; }
+  .story-page :deep(.primary-page__body) { overflow-y: auto; padding-bottom: 76px; }
   .story-workspace { min-height: auto; flex: 0 0 auto; overflow: visible; }
   .story-workspace > .el-col > .el-card { height: auto; overflow: visible; }
   .story-workspace > .story-left-column > .story-guide-panel { height: auto; flex: 0 0 auto; }
