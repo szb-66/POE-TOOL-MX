@@ -188,20 +188,21 @@ export function normalizeModuleTwo(input = {}) {
         selectedCount: input.selectedCount
       }]
   const affixGroups = sourceGroups.map(normalizeAffixGroup)
+  const enableAlterationExalted = Boolean(input.enableAlterationExalted)
   return {
     enabled: input.enabled !== false,
     mode: MODES.has(input.mode) ? input.mode : 'alteration',
     affixGroups: affixGroups.length ? affixGroups : [createDefaultAffixGroup(0)],
     enableAugmentation: Boolean(input.enableAugmentation),
-    enableRegal: Boolean(input.enableRegal),
+    enableRegal: Boolean(input.enableRegal) || enableAlterationExalted,
     enableExalted: Boolean(input.enableExalted),
-    enableAlterationExalted: Boolean(input.enableAlterationExalted),
+    enableAlterationExalted,
     enableAlchemyExalted: Boolean(input.enableAlchemyExalted)
   }
 }
 
 export function isSmartExaltedEnabled(moduleTwo = {}) {
-  if (!moduleTwo || moduleTwo.enabled === false) return false
+  if (!moduleTwo || moduleTwo.enabled !== true) return false
   const mode = MODES.has(moduleTwo.mode) ? moduleTwo.mode : 'alteration'
   if (mode === 'alteration') return Boolean(moduleTwo.enableAlterationExalted)
   if (mode === 'alchemy') return Boolean(moduleTwo.enableAlchemyExalted)

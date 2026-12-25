@@ -20,6 +20,7 @@ import { prepareTrustedScriptRequest } from '../python/trustedScript.js'
 import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { handlePipeParseRequest, normalizeMapStatsSnapshot } from '../python/parsePipe.js'
 import { getElevatedAutomation } from '../elevatedAutomation/index.js'
+import { isSmartExaltedEnabled } from '../../../shared/affixConfig.js'
 
 const MAX_OUTPUT_TAIL_CHARS = 64 * 1024
 const MAX_STDOUT_LINE_BUFFER_CHARS = 1024 * 1024
@@ -384,13 +385,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       })
 
       // 启用智能崇高时预热本地离线词缀数据集（不访问网络与价格服务）
-      const m2 = trusted.preset?.moduleTwo
-      const smartExaltedRequested = Boolean(
-        m2 && m2.enabled !== false && (
-          ((m2.mode || 'alteration') === 'alteration' && m2.enableAlterationExalted)
-          || (m2.mode === 'alchemy' && m2.enableAlchemyExalted)
-        )
-      )
+      const smartExaltedRequested = isSmartExaltedEnabled(trusted.preset?.moduleTwo)
       if (mode === 'items' && craftingKind === 'general' && smartExaltedRequested && typeof crafting?.initialize === 'function') {
         await crafting.initialize().catch(() => null)
       }

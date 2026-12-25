@@ -354,6 +354,9 @@ def _disable_smart_exalted(reason, code="EXALTED_UNAVAILABLE_FALLBACK", phase="i
     if smart_exalted_unavailable_reason:
         return
     smart_exalted_unavailable_reason = str(reason or "崇高石不可用")
+    verified = globals().get("verified_currency_types")
+    if isinstance(verified, set):
+        verified.discard("exalted")
     print(f"[提示] {smart_exalted_unavailable_reason}，本次制作将跳过智能补崇高并继续原流程")
     emit_fn = globals().get("emit_crafting_operation")
     if callable(emit_fn):
@@ -1222,6 +1225,11 @@ def regal_magic_item_if_needed(result):
         and isinstance(exalted_plan, dict)
         and bool(exalted_plan.get("shouldRegalBridge"))
     )
+    if should_regal_bridge:
+        if not _check_smart_exalted_stock_before_apply():
+            if not is_running:
+                return False, result
+            should_regal_bridge = False
     if not should_regal and not should_regal_bridge:
         skip_reason = alteration_plan.get("skipRegalReason") if isinstance(alteration_plan, dict) else ""
         if skip_reason:
@@ -1257,6 +1265,8 @@ MAX_EXALTED_SLAMS_PER_RARE = 3
 
 def _check_smart_exalted_stock_before_apply():
     """检查智能补崇高可用库存：缺货时优雅降级跳过而不中断改造/点金主流程。"""
+    if not is_running:
+        return False
     if globals().get("smart_exalted_unavailable_reason"):
         return False
     counts = globals().get("currency_remaining_counts")
@@ -1266,6 +1276,8 @@ def _check_smart_exalted_stock_before_apply():
             verifier = globals().get("verify_currency_available")
             if callable(verifier):
                 status = verifier("exalted")
+                if not is_running:
+                    return False
                 if isinstance(status, dict) and status.get("depleted"):
                     _disable_smart_exalted("崇高石已用完", "EXALTED_DEPLETED_FALLBACK", phase="input")
                     return False
@@ -1302,12 +1314,18 @@ def exalted_rare_item_if_needed(result):
             break
 
         if not _check_smart_exalted_stock_before_apply():
+            if not is_running:
+                return False, result
             break
 
         action_reason = exalted_plan.get("actionReason") or "已命中部分目标且仅差 1 词达标，使用崇高石尝试补齐"
         print(f"[操作] 智能补崇高：{action_reason}")
         if not apply_currency("exalted"):
-            if not is_running or globals().get("last_currency_error"):
+            if not is_running:
+                return False, result
+            if globals().get("smart_exalted_unavailable_reason") and not globals().get("last_currency_error"):
+                break
+            if globals().get("last_currency_error"):
                 return False, result
             print("[错误] 使用崇高石失败")
             return False, result
@@ -1321,6 +1339,8 @@ def exalted_rare_item_if_needed(result):
         if refreshed_result.get("unchanged"):
             verifier = globals().get("verify_currency_available")
             status = verifier("exalted") if callable(verifier) else None
+            if not is_running:
+                return False, result
             if isinstance(status, dict) and status.get("depleted"):
                 _disable_smart_exalted("崇高石已用完", "EXALTED_DEPLETED_FALLBACK", phase="input")
             else:
@@ -2166,12 +2186,16 @@ def fail_currency_depleted(currency, custom_label=None):
 
 def verify_currency_available(currency):
     """按需实时核验通货坐标下是否仍有可用目标通货；有剩余时同步刷新库存计数。"""
+    if not is_running:
+        return {"available": False, "depleted": False, "uncertain": True, "aborted": True}
     if not currency or GetClipboardSequenceNumber is None:
         return {"available": True, "depleted": False, "uncertain": True}
     pos = currency_positions.get(currency)
     if not pos or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
         return {"available": True, "depleted": False, "uncertain": True}
     if not move_mouse(int(pos["x"]), int(pos["y"])):
+        if not is_running:
+            return {"available": False, "depleted": False, "uncertain": True, "aborted": True}
         return {"available": True, "depleted": False, "uncertain": True}
     try:
         sequence_before = GetClipboardSequenceNumber()
@@ -2181,9 +2205,14 @@ def verify_currency_available(currency):
         before_text = str(pyperclip.paste() or "")
     except Exception:
         before_text = ""
-    clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+    globals()["_clipboard_copy_expected_non_empty"] = False
+    try:
+        clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    finally:
+        globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
     if not is_running:
-        return {"available": True, "depleted": False, "uncertain": True}
+        return {"available": False, "depleted": False, "uncertain": True, "aborted": True}
     if not clipboard_text:
         currency_remaining_counts[currency] = 0
         return {"available": False, "depleted": True, "remaining": 0}
@@ -2209,6 +2238,8 @@ def verify_currency_available(currency):
 
 def ensure_currency_available(currency):
     """第一层拦截：仅在内存追踪库存归零时实时复核通货格，正常有库存时 O(1) 零开销放行。"""
+    if not is_running:
+        return False
     counts = globals().get("currency_remaining_counts")
     if not isinstance(counts, dict) or currency not in counts:
         return True
@@ -2219,7 +2250,12 @@ def ensure_currency_available(currency):
     if not callable(verifier):
         return True
     status = verifier(currency)
+    if not is_running:
+        return False
     if isinstance(status, dict) and status.get("depleted"):
+        if _is_optional_smart_exalted_currency(currency):
+            _disable_smart_exalted("崇高石已用完", "EXALTED_DEPLETED_FALLBACK", phase="input")
+            return False
         fail_currency_depleted(currency)
         return False
     return True
@@ -2547,6 +2583,8 @@ def preflight_required_currencies():
         )
 
     for currency in required_currency_types:
+        if not is_running:
+            return False
         expected = CURRENCY_NAMES.get(currency, currency)
         if currency in verified_currency_types:
             print(f"[预检] {expected}已在快速探测中验证通过")
@@ -2558,6 +2596,8 @@ def preflight_required_currencies():
                 f"未配置{expected}坐标，无法完成启动预检"
             )
         if not move_mouse(int(pos["x"]), int(pos["y"])):
+            if not is_running:
+                return False
             return fail_currency_preflight(
                 currency,
                 f"无法移动到{expected}坐标，已停止制作"
@@ -2575,13 +2615,28 @@ def preflight_required_currencies():
             before_text = str(pyperclip.paste() or "")
         except Exception:
             before_text = ""
-        clipboard_text = send_copy_command(
-            sequence_before,
-            before_text,
-            allow_unchanged_text=True
-        )
+        is_optional_exalted = _is_optional_smart_exalted_currency(currency)
+        if is_optional_exalted:
+            _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+            globals()["_clipboard_copy_expected_non_empty"] = False
+            try:
+                clipboard_text = send_copy_command(
+                    sequence_before,
+                    before_text,
+                    allow_unchanged_text=True
+                )
+            finally:
+                globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
+        else:
+            clipboard_text = send_copy_command(
+                sequence_before,
+                before_text,
+                allow_unchanged_text=True
+            )
+        if not is_running:
+            return False
         if not clipboard_text:
-            if _is_optional_smart_exalted_currency(currency):
+            if is_optional_exalted:
                 _disable_smart_exalted("仓库中暂无崇高石", "EXALTED_MISSING_FALLBACK", phase="preflight")
                 continue
             return fail_currency_preflight(currency, f"无法复制{expected}位置的物品信息", failure_code="CURRENCY_NOT_FOUND")
@@ -2593,8 +2648,10 @@ def preflight_required_currencies():
                 f"无法读取{expected}复制后的剪贴板序列号，已停止制作",
                 failure_code="CLIPBOARD_UNAVAILABLE"
             )
+        if not is_running:
+            return False
         if sequence_after == sequence_before:
-            if _is_optional_smart_exalted_currency(currency):
+            if is_optional_exalted:
                 _disable_smart_exalted("仓库中暂无崇高石", "EXALTED_MISSING_FALLBACK", phase="preflight")
                 continue
             return fail_currency_preflight(
@@ -2617,12 +2674,14 @@ def preflight_required_currencies():
         recorder = globals().get("record_currency_stack_size")
         if callable(recorder):
             stack_count = recorder(currency, clipboard_text)
-            if _is_optional_smart_exalted_currency(currency) and stack_count is not None and stack_count <= 0:
+            if is_optional_exalted and stack_count is not None and stack_count <= 0:
                 verified_currency_types.discard(currency)
                 _disable_smart_exalted("仓库中暂无崇高石", "EXALTED_MISSING_FALLBACK", phase="preflight")
                 continue
         print(f"[预检] {expected}验证通过")
 
+    if not is_running:
+        return False
     print("EVENT " + json.dumps({
         "event": "currency-preflight-succeeded",
         "mode": "items",

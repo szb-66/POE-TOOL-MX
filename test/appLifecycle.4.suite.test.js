@@ -19,6 +19,7 @@ import { createBatchRecoveryStore as _m2_createBatchRecoveryStore } from '../ele
 import { CraftingCurrencyUsageLedger as _m2_CraftingCurrencyUsageLedger } from '../electron/modules/python/currencyUsageLedger.js'
 import { resolveCraftingPython as _m2_resolveCraftingPython, resolveCraftingPythonAsync as _m2_resolveCraftingPythonAsync } from '../electron/modules/python/launcher.js'
 import { handlePipeParseRequest as _m2_handlePipeParseRequest, normalizeMapStatsSnapshot as _m2_normalizeMapStatsSnapshot } from '../electron/modules/python/parsePipe.js'
+import { isSmartExaltedEnabled as _m2_isSmartExaltedEnabled } from '../shared/affixConfig.js'
 
 // === Merged from startupPerformance.test.js ===
 await (async () => {
@@ -306,6 +307,7 @@ function handlerHarness(t, { active = false, pythonAvailable = true, activateGam
     resolveCraftingPythonAsync: _m2_resolveCraftingPythonAsync,
     handlePipeParseRequest: _m2_handlePipeParseRequest,
     normalizeMapStatsSnapshot: _m2_normalizeMapStatsSnapshot,
+    isSmartExaltedEnabled: _m2_isSmartExaltedEnabled,
     batchRecoveryStore: createBatchRecoveryStore(),
     prepareCraftingOverlay: async () => {},
     getElevatedAutomation: () => null,

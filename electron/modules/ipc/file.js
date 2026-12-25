@@ -14,6 +14,7 @@ import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.j
 import { buildCraftingAffixPayload } from '../item/craftingAffixPayload.js'
 import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSockets, matchMapRequirements } from '../item/matcher.js'
 import { evaluateSmartExaltedPlan } from '../crafting/exaltedAdvisor.js'
+import { isSmartExaltedEnabled } from '../../../shared/affixConfig.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
@@ -116,11 +117,12 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
             )
         const affixMode = config.moduleTwo.mode || 'alteration'
         const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
+        const effectiveEnableRegal = Boolean(config.moduleTwo.enableRegal || config.moduleTwo.enableAlterationExalted)
         if (affixMode === 'alteration') {
           alterationPlan = Array.isArray(config.moduleTwo.affixGroups)
             ? runEvaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
                 enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
-                enableRegal: Boolean(config.moduleTwo.enableRegal),
+                enableRegal: effectiveEnableRegal,
                 resolveAffixType,
                 matchResult: affixMatchResult
               })
@@ -128,23 +130,22 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
                 selectedAffixes: config.moduleTwo.selectedAffixes || [],
                 selectedCount: config.moduleTwo.selectedCount || 1,
                 enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
-                enableRegal: Boolean(config.moduleTwo.enableRegal),
+                enableRegal: effectiveEnableRegal,
                 resolveAffixType,
                 matchResult: affixMatchResult
               })
         }
-        const smartExaltedEnabled = (affixMode === 'alteration' && Boolean(config.moduleTwo.enableAlterationExalted))
-          || (affixMode === 'alchemy' && Boolean(config.moduleTwo.enableAlchemyExalted))
-        if (smartExaltedEnabled) {
+        if (isSmartExaltedEnabled(config.moduleTwo)) {
           const smartContext = crafting?.getSmartExaltedContext?.() || {}
           const evalOptions = {
             mode: affixMode,
             enableExalted: true,
             enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
-            enableRegal: Boolean(config.moduleTwo.enableRegal),
+            enableRegal: effectiveEnableRegal,
             resolveAffixType,
             matchResult: affixMatchResult,
             dataset: smartContext.dataset ?? null,
+            clipboardText,
             ...(!Array.isArray(config.moduleTwo.affixGroups) ? {
               selectedAffixes: config.moduleTwo.selectedAffixes || [],
               selectedCount: config.moduleTwo.selectedCount || 1

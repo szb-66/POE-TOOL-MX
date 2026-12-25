@@ -21,6 +21,7 @@ import { parseScriptEventLine, waitForScriptStartup } from '../electron/modules/
 import { CraftingCurrencyUsageLedger } from '../electron/modules/python/currencyUsageLedger.js'
 import { batchRecoveryStore } from '../electron/modules/crafting/batchRecovery.js'
 import { prepareTrustedScriptRequest } from '../electron/modules/python/trustedScript.js'
+import { isSmartExaltedEnabled } from '../shared/affixConfig.js'
 import { getServer } from '../shared/serverMode.js'
 
 const readSource = (relativePath) => fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8')
@@ -69,6 +70,7 @@ function createPythonIpcHarness(t) {
     CraftingCurrencyUsageLedger,
     batchRecoveryStore,
     prepareTrustedScriptRequest,
+    isSmartExaltedEnabled,
     handlePipeParseRequest: () => false,
     normalizeMapStatsSnapshot: (value) => value,
     getElevatedAutomation: () => null,

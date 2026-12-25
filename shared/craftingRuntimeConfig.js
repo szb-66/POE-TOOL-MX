@@ -319,7 +319,7 @@ export function buildCraftingRuntimeConfig(config = {}) {
         enabled: affixEnabled,
         mode: affixMode,
         enableAugmentation: Boolean(moduleTwo.enableAugmentation),
-        enableRegal: Boolean(moduleTwo.enableRegal),
+        enableRegal: Boolean(moduleTwo.enableRegal || moduleTwo.enableAlterationExalted),
         enableExalted: Boolean(moduleTwo.enableExalted),
         enableAlterationExalted: Boolean(moduleTwo.enableAlterationExalted),
         enableAlchemyExalted: Boolean(moduleTwo.enableAlchemyExalted)

@@ -2,20 +2,43 @@
  * Purpose: 改造石模式与点金石模式的「智能崇高石」评估器（纯基于达标条件与 3.30 规则，不依赖通货动态价格）。
  * Inputs: itemInfo、目标词缀组合、制作模式与可选离线词缀数据集（dataset）。
  * Outputs: 结构化 exaltedPlan（是否补崇高、是否需富豪桥接、空槽位信息、命中率参考及人类可读原因）。
- * Safety: 严格遵守 PoE1 3.30 规则（崇高仅用于稀有、普通装备 3P3S=6 词上限、珠宝 2P2S=4 词上限、药剂不可用、
- *         同 ModGroup / 低 T 占坑互斥、至少已命中 1 条目标且仅差 1 条达标才补崇高，避免对 0 命中垃圾装备空烧）。
+ * Safety: 严格遵守 PoE1 3.30 规则（崇高仅用于稀有、普通装备 3P3S=6 词上限、珠宝/星团 2P2S=4 词上限、药剂不可用、
+ *         全词缀来源槽位统计（自然/工艺/隐匿/地心/破裂/势力/精华/穿越计槽，隐式/古灵隐式/附魔不计）、
+ *         全源 ModGroup 与同效果/低 T 占坑互斥、元工艺限制、物等未知保守跳过、至少已命中 1 条目标且仅差 1 条达标才补崇高）。
  */
 
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
-import { expandAffixPatternsForMatching, lookupCrossServerBaseSourceIds } from './crossServerMap.js'
+import {
+  expandAffixPatternsForMatching,
+  lookupCrossServerBaseSourceIds,
+  translateAffixPattern
+} from './crossServerMap.js'
 import { eligibleModifierTiers } from './craftState.js'
-import { findBaseByName, getDatasetIndex } from './datasetIndex.js'
+import { findBaseByName, getDatasetIndex, getModifiersByProfileId } from './datasetIndex.js'
 import { matchAffixes } from '../item/matcher.js'
 
 const CLASSIC_INFLUENCES = new Set(['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord'])
-const EXPLICIT_MODIFIER_TYPES = new Set(['prefix', 'suffix', 'explicit', 'fractured', 'crafted'])
+const EXPLICIT_MODIFIER_TYPES = new Set([
+  'prefix',
+  'suffix',
+  'explicit',
+  'fractured',
+  'crafted',
+  'veiled',
+  'delve',
+  'essence',
+  'incursion'
+])
+const ALL_EXPLICIT_DATASET_SOURCES = new Set([
+  'natural',
+  'crafted',
+  'veiled',
+  'essence',
+  'delve',
+  'incursion'
+])
 const FLASK_CATEGORIES = new Set([
   '生命药剂', '魔力药剂', '复合药剂', '混合药剂', '功能药剂', '暴击药剂',
   '生命藥劑', '魔力藥劑', '複合藥劑', '混合藥劑', '功能藥劑', '暴擊藥劑',
@@ -26,7 +49,12 @@ const JEWEL_CATEGORIES = new Set([
   'Jewels', 'Abyss Jewels', 'Cluster Jewels'
 ])
 const CLUSTER_JEWEL_CATEGORIES = new Set(['星团珠宝', '星團珠寶', 'Cluster Jewels'])
+const CLUSTER_JEWEL_NAME_RE = /(?:大型|中型|小型)星[团團]珠[宝寶]|(?:Large|Medium|Small)\s+Cluster\s+Jewel/i
 const CJK_RE = /[\u3400-\u9fff]/u
+
+const RAW_NON_EXPLICIT_HEADER_RE = /附魔(?:(?:基底|固定)?(?:[属屬]性|[词詞][缀綴]))?|\bEnchant(?:ment)?\b|焚界者基底(?:[属屬]性|[词詞][缀綴])|灭界者基底(?:[属屬]性|[词詞][缀綴])|灼烙總督固定(?:[属屬]性|[词詞][缀綴])|吞噬天地固定(?:[属屬]性|[词詞][缀綴])|\b(?:Searing Exarch|Eater of Worlds) Implicit Modifier\b|(?:腐化|瓦[尔爾])基底|已[污汙]染固定(?:[属屬]性|[词詞][缀綴])|\bCorrupt(?:ed|ion) Implicit\b|退化基底(?:[属屬]性|[词詞][缀綴])|[残殘]存固定(?:[属屬]性|[词詞][缀綴])|\bVestigial Implicit\b|(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?|\bImplicit\b|基底(?:[属屬]性|[词詞][缀綴])|\bBase Modifier\b|[传傳]奇(?:[属屬]性|[词詞][缀綴])|\bUnique Modifier\b|灌注|\bImbued\b|(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])?|\bScourge\b|佣兵|雇佣兵|\bMercenary\b|致命贪婪|\bUltimatum\b|禁域|\bSanctum\b|古神熔[炉爐]|分配熔[炉爐]天[赋賦]|配置熔火天[赋賦]|\bCrucible\b/i
+const RAW_STATE_OR_INFLUENCE_LINE_RE = /^(?:已腐化|二次腐化|二次[污汙]染|Twice Corrupted|未鉴定|未鑑定|Unidentified|不可改变|不可調整的|Unmodifiable|已复制|镜像复制|已複製|Mirrored|已分裂|分裂|分化|分裂物品|Split|分裂之物|破裂之物|破碎之物|破裂物品|Fractured Item|烫金传奇|貼模傳奇|Foil Unique|账号绑定|帳號綁定|Account-bound|塑界之物|塑者之物|Shaper Item|裂界之物|尊師之物|Elder Item|圣战者物品|聖戰軍王物品|Crusader Item|救赎者物品|救贖者物品|Redeemer Item|狩猎者物品|狩獵者物品|Hunter Item|督军物品|總督軍物品|Warlord Item|忆境物品|追憶之物|Synthesised Item|焚界者物品|卓烙總督物品|Searing Exarch Item|灭界者物品|吞噬天地物品|Eater of Worlds Item|秽生(?:物品)?|Foulborn(?: Item)?)$/i
+const RAW_EXPLANATION_LINE_RE = /^[（(].*[）)]$/
 
 const CATEGORY_TO_ITEM_CLASSES = Object.freeze({
   胸甲: ['BodyArmour'],
@@ -90,11 +118,20 @@ const CATEGORY_TO_ITEM_CLASSES = Object.freeze({
 })
 
 const BASE_POOL_CACHE = new WeakMap()
+const ALL_SOURCE_POOL_CACHE = new WeakMap()
 
 function cleanEffectText(value = '') {
   return stripFixedValueAnnotation(String(value))
-    .split('\n')
-    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .split(/\r?\n/)
+    .map((line) => line
+      .replace(/^[▲▽]\s*/, '')
+      .replace(/\s*\((?:crafted|fractured|implicit|enchant)\)\s*$/i, '')
+      .replace(/(?:\s*(?:\[[^\]]*\]|\([^()\]]*★[^()\]]*\)))+\s*$/g, '')
+      .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+      .replace(/[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '')
+      .replace(/[（(](?:\.\.\.|…)[）)]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim())
     .filter(Boolean)
     .join('\n')
 }
@@ -130,6 +167,15 @@ function isJewelCategory(category = '') {
 function isClusterJewelCategory(category = '') {
   const text = String(category || '').trim()
   return CLUSTER_JEWEL_CATEGORIES.has(text) || /星团|星團|Cluster\s+Jewel/i.test(text)
+}
+
+function isClusterJewelItem(itemInfo) {
+  if (!itemInfo || typeof itemInfo !== 'object') return false
+  if (itemInfo.cluster) return true
+  if (isClusterJewelCategory(itemInfo.category)) return true
+  const baseName = String(itemInfo.baseName || '').trim()
+  const name = String(itemInfo.name || '').trim()
+  return CLUSTER_JEWEL_NAME_RE.test(baseName) || CLUSTER_JEWEL_NAME_RE.test(name)
 }
 
 function normalizeCondition(condition) {
@@ -204,39 +250,271 @@ function modifierAffixSlot(modifier) {
   return null
 }
 
-function extractExplicitModifiers(itemInfo) {
-  const modifiers = Array.isArray(itemInfo?.modifiers) ? itemInfo.modifiers : []
-  const structured = modifiers.filter((modifier) => modifier && typeof modifier === 'object' && EXPLICIT_MODIFIER_TYPES.has(modifier.type))
-  if (structured.length) {
-    return {
-      known: true,
-      entries: structured.map((modifier) => ({
-        type: String(modifier.type || ''),
-        name: String(modifier.name || ''),
-        text: cleanEffectText(modifier.text || modifier.lines?.join('\n') || ''),
-        aliases: [...(modifier.textAliases || []), ...(modifier.nameAliases || []), ...(itemInfo?.modTextAliases?.[modifier.text] ?? [])],
-        tier: Math.trunc(Number(modifier.tier)) || 0,
-        slot: modifierAffixSlot(modifier),
-        fractured: modifier.type === 'fractured',
-        crafted: modifier.type === 'crafted'
-      }))
+function lookupAliasesForLines(itemInfo, rawLines = [], cleanedText = '') {
+  const aliasMap = itemInfo?.modTextAliases
+  if (!aliasMap || typeof aliasMap !== 'object') return []
+  const out = new Set()
+  const addFrom = (key) => {
+    const list = aliasMap[key]
+    if (Array.isArray(list)) {
+      for (const val of list) {
+        const cleaned = cleanEffectText(val)
+        if (cleaned) out.add(cleaned)
+      }
     }
   }
-  const detailedMods = Array.isArray(itemInfo?.detailedMods) ? itemInfo.detailedMods : []
-  if (detailedMods.length) {
-    return {
-      known: true,
-      entries: detailedMods.map((modifier) => ({
-        type: String(modifier.type || ''),
-        name: String(modifier.name || ''),
-        text: cleanEffectText(modifier.text || modifier.lines?.join('\n') || ''),
-        aliases: [...(modifier.textAliases || []), ...(modifier.nameAliases || []), ...(itemInfo?.modTextAliases?.[modifier.text] ?? [])],
-        tier: Math.trunc(Number(modifier.tier)) || 0,
-        slot: modifierAffixSlot(modifier),
-        fractured: modifier.type === 'fractured',
-        crafted: modifier.type === 'crafted'
-      }))
+  if (cleanedText) addFrom(cleanedText)
+  for (const line of rawLines) {
+    if (!line) continue
+    addFrom(line)
+    const cleaned = cleanEffectText(line)
+    if (cleaned) addFrom(cleaned)
+  }
+  return [...out]
+}
+
+/**
+ * 当原始剪贴板文本包含 PoE 详细词缀头 `{ ... }` 时，直接按词缀块提取全部显式词缀：
+ * 保留工艺台 `(crafted)`、破裂 `(fractured)`、隐匿/影匿、地心、势力、精华、穿越的准确块边界、前后缀与等阶，
+ * 并严格排除基底、普通隐式、古灵隐式（焚界者/灭界者）、腐化隐式、附魔与天灾等非显式行。
+ */
+function extractExplicitModifiersFromRawText(rawText, itemInfo) {
+  const source = String(rawText || '')
+  if (!source || !/^\s*\{.+\}\s*$/m.test(source)) return null
+  const lines = source.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  let sawAnyHeader = false
+  let active = null
+  const entries = []
+
+  const flush = () => {
+    if (!active || !active.cleanedLines.length) {
+      active = null
+      return
     }
+    if (active.isExplicit) {
+      const text = active.cleanedLines.join('\n')
+      entries.push({
+        type: active.type,
+        name: active.name,
+        text,
+        aliases: lookupAliasesForLines(itemInfo, active.rawLines, text),
+        tier: active.tier,
+        slot: active.slot,
+        fractured: active.type === 'fractured',
+        crafted: active.type === 'crafted'
+      })
+    }
+    active = null
+  }
+
+  for (const line of lines) {
+    if (/^-{3,}$/.test(line)) {
+      flush()
+      continue
+    }
+    if (line.startsWith('{') && line.endsWith('}')) {
+      sawAnyHeader = true
+      flush()
+      const headerName = line.match(/"([^"]*)"/)?.[1] || ''
+      const semanticHeader = line.replace(/"[^"]*"/g, '""').split('—')[0]
+      if (RAW_NON_EXPLICIT_HEADER_RE.test(semanticHeader)) {
+        active = { isExplicit: false, cleanedLines: [], rawLines: [] }
+        continue
+      }
+      const slot = /前[缀綴](?:[属屬]性|[词詞][缀綴])?|\bPrefix(?:\s+Modifier)?\b/i.test(semanticHeader)
+        ? 'prefix'
+        : (/[后後][缀綴](?:[属屬]性|[词詞][缀綴])?|\bSuffix(?:\s+Modifier)?\b/i.test(semanticHeader) ? 'suffix' : null)
+      const semanticType = [
+        [/已破裂|(?:破碎|破裂|分裂)的?|\bFractured\b/i, 'fractured'],
+        [/已大[师師]工[艺藝]|大[师師][级級]|工[艺藝](?:[属屬]性|[词詞][缀綴])?|\b(?:Master Crafted|Crafted)\b/i, 'crafted'],
+        [/影匿|解密|[隐隱]匿(?:[属屬]性|[词詞][缀綴])?|\bVeiled\b/i, 'veiled'],
+        [/地心|\bDelve\b/i, 'delve']
+      ].find(([pattern]) => pattern.test(semanticHeader))?.[1]
+        || (/影匿|\bof .*Veil\b/i.test(headerName) ? 'veiled' : null)
+      const fallbackExplicit = /[仅僅]限稀有|稀有限定|\bRare-only\b|[亵褻][渎瀆]的|已[亵褻][渎瀆]|\bDesecrated\b/i.test(semanticHeader)
+        ? 'explicit'
+        : null
+      const type = semanticType || slot || fallbackExplicit
+      if (!type) {
+        active = { isExplicit: false, cleanedLines: [], rawLines: [] }
+        continue
+      }
+      const tierMatch = semanticHeader.match(/(?:等[阶階]|位[阶階]|[阶階][级級]|[阶階][层層])[：:]\s*(\d+)|\b(?:Tier|Rank)\s*[：:]\s*(\d+)/i)
+        || (type === 'crafted' ? semanticHeader.match(/(?:等[级級]|\bLvl)\s*[：:]\s*(\d+)/i) : null)
+      const tier = tierMatch ? parseInt(tierMatch[1] || tierMatch[2], 10) : 0
+      active = {
+        isExplicit: true,
+        type,
+        slot,
+        name: headerName,
+        tier: Number.isFinite(tier) ? tier : 0,
+        cleanedLines: [],
+        rawLines: []
+      }
+      continue
+    }
+
+    if (!active) continue
+    if (RAW_EXPLANATION_LINE_RE.test(line)) continue
+    if (/\((?:implicit|enchant)\)\s*$/i.test(line) || RAW_STATE_OR_INFLUENCE_LINE_RE.test(line)) {
+      flush()
+      continue
+    }
+    const strippedLine = line.replace(/\s*\((?:crafted|fractured)\)\s*$/i, '').trim()
+    const cleaned = cleanEffectText(strippedLine)
+    if (cleaned) {
+      active.rawLines.push(strippedLine)
+      active.cleanedLines.push(cleaned)
+    }
+  }
+  flush()
+  if (!sawAnyHeader) return null
+  return { known: true, entries }
+}
+
+function lookupShapesForText(text, aliases = []) {
+  const texts = [text, ...aliases].filter(Boolean)
+  const shapes = new Set()
+  for (const raw of texts) {
+    const cleaned = cleanEffectText(raw)
+    if (!cleaned) continue
+    const shape = normalizeTextShape(cleaned)
+    if (shape) shapes.add(shape)
+    if (CJK_RE.test(cleaned)) {
+      const simplified = toSimplifiedChinese(cleaned, { from: 'tw', to: 'cn' })
+      const simpShape = normalizeTextShape(simplified)
+      if (simpShape) shapes.add(simpShape)
+    } else {
+      const translated = translateAffixPattern(cleaned, 'zh-CN')
+      if (translated && translated !== cleaned) {
+        const transShape = normalizeTextShape(translated)
+        if (transShape) shapes.add(transShape)
+      }
+      if (cleaned.includes('\n')) {
+        const perLineTranslated = cleaned
+          .split('\n')
+          .map((line) => translateAffixPattern(line, 'zh-CN'))
+          .join('\n')
+        const perLineShape = normalizeTextShape(perLineTranslated)
+        if (perLineShape) shapes.add(perLineShape)
+      }
+    }
+  }
+  return [...shapes]
+}
+
+function mergeMultiLineUnstructuredEntries(entries, targetType, allSourcePool) {
+  if (!allSourcePool || entries.length < 2) return entries
+  const merged = []
+  let i = 0
+  while (i < entries.length) {
+    const curr = entries[i]
+    const next = entries[i + 1]
+    if (
+      next
+      && curr.type === targetType
+      && next.type === targetType
+      && !curr.slot
+      && !next.slot
+    ) {
+      const combinedText = `${curr.text}\n${next.text}`
+      const combinedShapes = lookupShapesForText(combinedText)
+      const hits = []
+      for (const shape of combinedShapes) {
+        const bucket = allSourcePool.byShape.get(shape)
+        if (bucket?.length) hits.push(...bucket)
+      }
+      if (hits.length > 0) {
+        merged.push({
+          ...curr,
+          text: combinedText,
+          aliases: [...new Set([...(curr.aliases || []), ...(next.aliases || [])])]
+        })
+        i += 2
+        continue
+      }
+    }
+    merged.push(curr)
+    i += 1
+  }
+  return merged
+}
+
+function extractExplicitModifiers(itemInfo, { clipboardText = '', allSourcePool = null } = {}) {
+  const rawSource = clipboardText || itemInfo?.originalText || ''
+  const fromRaw = extractExplicitModifiersFromRawText(rawSource, itemInfo)
+  if (fromRaw) return fromRaw
+
+  const modifiers = Array.isArray(itemInfo?.modifiers) ? itemInfo.modifiers : []
+  const structuredModifiers = modifiers.filter((modifier) => (
+    modifier && typeof modifier === 'object' && EXPLICIT_MODIFIER_TYPES.has(modifier.type)
+  ))
+  const detailedMods = Array.isArray(itemInfo?.detailedMods) ? itemInfo.detailedMods : []
+  const structuredDetailed = structuredModifiers.length
+    ? []
+    : detailedMods.filter((modifier) => (
+      modifier && typeof modifier === 'object' && (!modifier.type || EXPLICIT_MODIFIER_TYPES.has(modifier.type))
+    ))
+  const baseStructured = structuredModifiers.length ? structuredModifiers : structuredDetailed
+
+  const mapStructured = (modifier) => {
+    const rawText = modifier.text || modifier.lines?.join('\n') || ''
+    const cleaned = cleanEffectText(rawText)
+    return {
+      type: String(modifier.type || 'explicit'),
+      name: String(modifier.name || ''),
+      text: cleaned,
+      aliases: [
+        ...(modifier.textAliases || []),
+        ...(modifier.nameAliases || []),
+        ...lookupAliasesForLines(itemInfo, modifier.lines || [rawText], cleaned)
+      ],
+      tier: Math.trunc(Number(modifier.tier)) || 0,
+      slot: modifierAffixSlot(modifier),
+      fractured: modifier.type === 'fractured',
+      crafted: modifier.type === 'crafted'
+    }
+  }
+
+  let entries = baseStructured.map(mapStructured).filter((entry) => entry.text)
+  entries = mergeMultiLineUnstructuredEntries(entries, 'fractured', allSourcePool)
+
+  // 合并 parser.js 写入 itemInfo.craftedMods 但未写入 itemInfo.modifiers 的工艺台词缀
+  const rawCraftedMods = Array.isArray(itemInfo?.craftedMods) ? itemInfo.craftedMods : []
+  const existingCraftedShapes = new Set(
+    entries
+      .filter((entry) => entry.crafted)
+      .flatMap((entry) => [
+        normalizeTextShape(entry.text),
+        ...entry.text.split('\n').map((line) => normalizeTextShape(line))
+      ])
+      .filter(Boolean)
+  )
+  let pendingCrafted = []
+  for (const rawMod of rawCraftedMods) {
+    const cleaned = cleanEffectText(rawMod)
+    if (!cleaned) continue
+    const shape = normalizeTextShape(cleaned)
+    if (existingCraftedShapes.has(shape)) continue
+    pendingCrafted.push({
+      type: 'crafted',
+      name: '',
+      text: cleaned,
+      aliases: lookupAliasesForLines(itemInfo, [rawMod], cleaned),
+      tier: 0,
+      slot: null,
+      fractured: false,
+      crafted: true
+    })
+  }
+  pendingCrafted = mergeMultiLineUnstructuredEntries(pendingCrafted, 'crafted', allSourcePool)
+
+  const hasExplicitFallbackLines = Array.isArray(itemInfo?.explicitMods) && itemInfo.explicitMods.some((line) => cleanEffectText(line))
+  if (entries.length > 0) {
+    return { known: true, entries: [...entries, ...pendingCrafted] }
+  }
+  if (pendingCrafted.length > 0 && !hasExplicitFallbackLines) {
+    return { known: true, entries: pendingCrafted }
   }
   return { known: false, entries: [] }
 }
@@ -279,21 +557,23 @@ function matchConditionAgainstItem(condition, candidates) {
   })
 }
 
-function isConditionBlockedByLowerTierOnItem(condition, conditionSlot, explicitEntries) {
-  if (!condition || condition.kind !== 'catalog' || condition.minTier === null) return false
+function isConditionBlockedByExistingExplicit(condition, conditionSlot, explicitEntries) {
+  if (!condition || condition.kind !== 'catalog') return false
   const patterns = expandAffixPatternsForMatching(condition).map(effectPatternRegex)
   if (!patterns.length) return false
   return explicitEntries.some((modifier) => {
-    if (!(modifier.tier > 0 && modifier.tier > condition.minTier)) return false
     if (conditionSlot && conditionSlot !== 'any' && modifier.slot && modifier.slot !== conditionSlot) return false
     const texts = [modifier.text, ...(modifier.aliases ?? [])]
-    return texts.some((text) => patterns.some((pattern) => pattern.test(text)))
+    if (!texts.some((text) => patterns.some((pattern) => pattern.test(text)))) return false
+    // 已有同效果显式词缀但未满足 minTier（无论是低 T 还是无 T 的工艺/隐匿/破裂同效果），均会占坑阻断崇高石
+    if (condition.minTier === null) return false
+    return modifier.tier === 0 || modifier.tier > condition.minTier
   })
 }
 
 function resolveBaseFromDataset(dataset, itemInfo) {
   if (!dataset || typeof dataset !== 'object' || !itemInfo) return null
-  if (isClusterJewelCategory(itemInfo.category)) return null
+  if (isClusterJewelItem(itemInfo)) return null
   const category = String(itemInfo.category || '').trim()
   const simplifiedCategory = CJK_RE.test(category) ? toSimplifiedChinese(category, { from: 'tw', to: 'cn' }).trim() : category
   const allowedClasses = CATEGORY_TO_ITEM_CLASSES[category] || CATEGORY_TO_ITEM_CLASSES[simplifiedCategory] || null
@@ -351,6 +631,66 @@ function normalizeVariantFromItem(itemInfo) {
   return { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
 }
 
+function candidateModifiersForBase(dataset, base) {
+  if (base?.modifierProfileId) {
+    const scoped = getModifiersByProfileId(dataset, base.modifierProfileId)
+    const defaults = base.modifierProfileId === 'default' ? [] : getModifiersByProfileId(dataset, 'default')
+    if (scoped.length || defaults.length) return defaults.length ? [...scoped, ...defaults] : scoped
+  }
+  return Array.isArray(dataset?.modifiers) ? dataset.modifiers : []
+}
+
+function getCachedAllSourcePool(dataset, base) {
+  let cache = ALL_SOURCE_POOL_CACHE.get(dataset)
+  if (!cache) {
+    cache = new Map()
+    ALL_SOURCE_POOL_CACHE.set(dataset, cache)
+  }
+  const key = `${base.id}|${base.itemClass || ''}|${base.modifierProfileId || ''}`
+  const existing = cache.get(key)
+  if (existing) return existing
+
+  const classKey = (value) => String(value || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  const baseClassKey = classKey(base.itemClass)
+  const byShape = new Map()
+
+  const registerShape = (shape, record) => {
+    if (!shape) return
+    let bucket = byShape.get(shape)
+    if (!bucket) {
+      bucket = []
+      byShape.set(shape, bucket)
+    }
+    bucket.push(record)
+  }
+
+  for (const modifier of candidateModifiersForBase(dataset, base)) {
+    if (!modifier || !ALL_EXPLICIT_DATASET_SOURCES.has(modifier.source)) continue
+    if (modifier.itemClasses?.length && baseClassKey && !modifier.itemClasses.some((itemClass) => classKey(itemClass) === baseClassKey)) {
+      continue
+    }
+    const record = {
+      modifier,
+      source: modifier.source,
+      hasCraftedOptions: Array.isArray(modifier.craftedOptions) && modifier.craftedOptions.length > 0
+    }
+    const shapes = new Set()
+    const addText = (text) => {
+      const shape = normalizeTextShape(text)
+      if (shape) shapes.add(shape)
+    }
+    addText(modifier.effectKey)
+    for (const tier of modifier.tiers ?? []) addText(tier?.text)
+    for (const option of modifier.craftedOptions ?? []) addText(option?.text)
+    for (const shape of shapes) registerShape(shape, record)
+  }
+
+  const prepared = { byShape }
+  if (cache.size > 256) cache.clear()
+  cache.set(key, prepared)
+  return prepared
+}
+
 function getCachedNaturalPool(dataset, base, itemLevel, variant) {
   let cache = BASE_POOL_CACHE.get(dataset)
   if (!cache) {
@@ -365,34 +705,48 @@ function getCachedNaturalPool(dataset, base, itemLevel, variant) {
   const entries = eligibleModifierTiers(dataset, base, itemLevel, variant, emptyState, { source: 'natural' })
     .filter((entry) => Number(entry.weight) > 0)
 
-  const byShape = new Map()
-  for (const entry of entries) {
-    const shapes = new Set([
-      normalizeTextShape(entry.modifier.effectKey),
-      normalizeTextShape(entry.tier.text)
-    ].filter(Boolean))
-    for (const shape of shapes) {
-      let bucket = byShape.get(shape)
-      if (!bucket) {
-        bucket = []
-        byShape.set(shape, bucket)
-      }
-      bucket.push(entry)
-    }
-  }
-
-  const prepared = { entries, byShape }
+  const prepared = { entries }
   if (cache.size > 256) cache.clear()
   cache.set(key, prepared)
   return prepared
 }
 
-function detectMetaRestrictions(explicitEntries) {
+function inferKnownCraftedMetaSlot(entry) {
+  if (!entry?.crafted) return null
+  const texts = [entry.text, ...(entry.aliases || [])].filter(Boolean)
+  for (const raw of texts) {
+    const lowered = cleanEffectText(raw).toLowerCase()
+    if (!lowered) continue
+    if (/后缀无法被改变|後綴無法被改變|suffixes cannot be changed|suffix cannot be changed/.test(lowered)) {
+      return 'prefix'
+    }
+    if (
+      /无法骰出攻击词缀|無法骰出攻擊詞綴|cannot roll attack modifiers/.test(lowered)
+      || /无法骰出法术词缀|無法骰出法術詞綴|cannot roll caster modifiers/.test(lowered)
+      || /前缀无法被改变|前綴無法被改變|prefixes cannot be changed|prefix cannot be changed/.test(lowered)
+      || /可以拥有多个工艺属性|可以擁有最多\s*3\s*個工藝詞綴|can have up to 3 crafted modifiers/.test(lowered)
+    ) {
+      return 'suffix'
+    }
+  }
+  return null
+}
+
+function detectMetaRestrictions(explicitEntries, itemInfo) {
   let cannotRollAttack = false
   let cannotRollCaster = false
+  const craftedTexts = []
   for (const entry of explicitEntries) {
-    if (!entry.crafted) continue
-    const lowered = cleanEffectText(entry.text).toLowerCase()
+    if (entry.crafted) {
+      craftedTexts.push(entry.text, ...(entry.aliases || []))
+    }
+  }
+  for (const rawMod of itemInfo?.craftedMods ?? []) {
+    craftedTexts.push(rawMod, ...(itemInfo?.modTextAliases?.[rawMod] ?? []))
+  }
+  for (const rawText of craftedTexts) {
+    const lowered = cleanEffectText(rawText).toLowerCase()
+    if (!lowered) continue
     if (/无法骰出攻击词缀|無法骰出攻擊詞綴|cannot roll attack modifiers/.test(lowered)) {
       cannotRollAttack = true
     }
@@ -403,23 +757,35 @@ function detectMetaRestrictions(explicitEntries) {
   return { cannotRollAttack, cannotRollCaster }
 }
 
-function matchPoolEntriesForExplicit(explicitEntry, naturalPool) {
-  const texts = [explicitEntry.text, ...(explicitEntry.aliases || [])].filter(Boolean)
-  const matchedEntries = []
+function matchAllSourceEntriesForExplicit(explicitEntry, allSourcePool) {
+  if (!allSourcePool) return []
+  const shapes = lookupShapesForText(explicitEntry.text, explicitEntry.aliases)
+  const rawMatches = []
   const seenModIds = new Set()
-  for (const text of texts) {
-    const shape = normalizeTextShape(text)
-    const candidates = naturalPool.byShape.get(shape)
+  for (const shape of shapes) {
+    const candidates = allSourcePool.byShape.get(shape)
     if (!candidates?.length) continue
     for (const candidate of candidates) {
       if (explicitEntry.slot && candidate.modifier.affixType !== explicitEntry.slot) continue
       if (!seenModIds.has(candidate.modifier.id)) {
         seenModIds.add(candidate.modifier.id)
-        matchedEntries.push(candidate)
+        rawMatches.push(candidate)
       }
     }
   }
-  return matchedEntries
+  if (!rawMatches.length) return []
+
+  if (explicitEntry.crafted) {
+    const preferred = rawMatches.filter((entry) => entry.source === 'crafted' || entry.hasCraftedOptions)
+    if (preferred.length) return preferred
+  } else if (explicitEntry.type === 'veiled') {
+    const preferred = rawMatches.filter((entry) => entry.source === 'veiled')
+    if (preferred.length) return preferred
+  } else if (explicitEntry.type === 'delve') {
+    const preferred = rawMatches.filter((entry) => entry.source === 'delve')
+    if (preferred.length) return preferred
+  }
+  return rawMatches
 }
 
 function filterPoolByMeta(entries, { cannotRollAttack, cannotRollCaster }) {
@@ -497,6 +863,66 @@ function groupExceedsMagicOneAwayCapacity(analyzedGroup) {
   return false
 }
 
+function enumerateTwoMissingPairs(grp) {
+  if (grp.totalNeed !== 2) return []
+  const pairs = []
+  if (grp.needReq === 2 && grp.unsatReq.length === 2) {
+    pairs.push([grp.unsatReq[0], grp.unsatReq[1]])
+  } else if (grp.needReq === 1 && grp.needSel === 1 && grp.unsatReq.length === 1) {
+    for (const sel of grp.availSel) {
+      pairs.push([grp.unsatReq[0], sel])
+    }
+  } else if (grp.needReq === 0 && grp.needSel === 2) {
+    for (let i = 0; i < grp.availSel.length; i += 1) {
+      for (let j = i + 1; j < grp.availSel.length; j += 1) {
+        pairs.push([grp.availSel[i], grp.availSel[j]])
+      }
+    }
+  }
+  return pairs
+}
+
+function pairFitsOpenSlots(slotA, slotB, openPrefixes, openSuffixes, openTotal) {
+  if (openTotal < 2) return false
+  const needP = (slotA === 'prefix' ? 1 : 0) + (slotB === 'prefix' ? 1 : 0)
+  const needS = (slotA === 'suffix' ? 1 : 0) + (slotB === 'suffix' ? 1 : 0)
+  return needP <= openPrefixes && needS <= openSuffixes
+}
+
+function pairRollableWithoutConflict(condA, condB, regalPool, openPrefixes, openSuffixes, openTotal) {
+  if (!pairFitsOpenSlots(condA.slot, condB.slot, openPrefixes, openSuffixes, openTotal)) return false
+  const isCatalogA = condA.cond.kind === 'catalog'
+  const isCatalogB = condB.cond.kind === 'catalog'
+  const entriesA = isCatalogA ? matchingPoolEntriesForCondition(condA.cond, regalPool) : null
+  const entriesB = isCatalogB ? matchingPoolEntriesForCondition(condB.cond, regalPool) : null
+  if (isCatalogA && !entriesA.length) return false
+  if (isCatalogB && !entriesB.length) return false
+
+  if (isCatalogA && isCatalogB) {
+    for (const ea of entriesA) {
+      const ga = ea.modifier.groupId || ea.modifier.id
+      const sa = ea.modifier.affixType
+      for (const eb of entriesB) {
+        const gb = eb.modifier.groupId || eb.modifier.id
+        if (ga && gb && ga === gb) continue
+        const sb = eb.modifier.affixType
+        if (pairFitsOpenSlots(sa, sb, openPrefixes, openSuffixes, openTotal)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  if (isCatalogA) {
+    return entriesA.some((ea) => pairFitsOpenSlots(ea.modifier.affixType, condB.slot, openPrefixes, openSuffixes, openTotal))
+  }
+  if (isCatalogB) {
+    return entriesB.some((eb) => pairFitsOpenSlots(condA.slot, eb.modifier.affixType, openPrefixes, openSuffixes, openTotal))
+  }
+  return true
+}
+
 function formatPercent(prob) {
   const pct = Number(prob) * 100
   if (!Number.isFinite(pct) || pct <= 0) return '0%'
@@ -533,7 +959,8 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
     selectedCount = 1,
     matchResult = null,
     dataset = null,
-    resolveAffixType = null
+    resolveAffixType = null,
+    clipboardText = ''
   } = options
 
   if (!enableExalted || !['alteration', 'alchemy'].includes(mode)) {
@@ -584,13 +1011,15 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
     })
   }
 
-  const base = resolveBaseFromDataset(dataset, itemInfo)
-  const fallbackJewel = isJewelCategory(itemInfo.category)
+  const isCluster = isClusterJewelItem(itemInfo)
+  const base = isCluster ? null : resolveBaseFromDataset(dataset, itemInfo)
+  const fallbackJewel = isCluster || isJewelCategory(itemInfo.category)
   const maxP = Number(base?.maxAffixes?.prefix) > 0 ? Number(base.maxAffixes.prefix) : (fallbackJewel ? 2 : 3)
   const maxS = Number(base?.maxAffixes?.suffix) > 0 ? Number(base.maxAffixes.suffix) : (fallbackJewel ? 2 : 3)
   const maxTotal = maxP + maxS
 
-  const explicit = extractExplicitModifiers(itemInfo)
+  const allSourcePool = base && dataset ? getCachedAllSourcePool(dataset, base) : null
+  const explicit = extractExplicitModifiers(itemInfo, { clipboardText, allSourcePool })
   if (!explicit.known) {
     return buildResult({
       mode,
@@ -601,10 +1030,6 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
     })
   }
 
-  const variant = normalizeVariantFromItem(itemInfo)
-  const itemLevel = Math.max(1, Math.min(100, Math.trunc(Number(itemInfo.level) || 86)))
-  const naturalPool = base && dataset ? getCachedNaturalPool(dataset, base, itemLevel, variant) : null
-
   const occupiedGroupIds = new Set()
   let prefixCount = 0
   let suffixCount = 0
@@ -612,16 +1037,24 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
 
   for (const entry of explicit.entries) {
     let slot = entry.slot
-    if (naturalPool) {
-      const matched = matchPoolEntriesForExplicit(entry, naturalPool)
+    if (allSourcePool) {
+      const matched = matchAllSourceEntriesForExplicit(entry, allSourcePool)
+      const matchedSlots = new Set()
       for (const hit of matched) {
         const gid = hit.modifier.groupId || hit.modifier.id
         if (gid) occupiedGroupIds.add(gid)
+        if (hit.modifier.affixType === 'prefix' || hit.modifier.affixType === 'suffix') {
+          matchedSlots.add(hit.modifier.affixType)
+        }
       }
-      if (!slot && matched.length === 1) {
-        slot = matched[0].modifier.affixType
+      if (!slot && matchedSlots.size === 1) {
+        slot = [...matchedSlots][0]
         entry.slot = slot
       }
+    }
+    if (!slot) {
+      slot = inferKnownCraftedMetaSlot(entry)
+      if (slot) entry.slot = slot
     }
     if (slot === 'prefix') prefixCount += 1
     else if (slot === 'suffix') suffixCount += 1
@@ -669,6 +1102,26 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
     }
   }
 
+  const rawLevel = Math.trunc(Number(itemInfo.level))
+  const hasKnownItemLevel = Number.isInteger(rawLevel) && rawLevel > 0
+  if (!hasKnownItemLevel && base && dataset) {
+    return buildResult({
+      mode,
+      maxPrefixes: maxP,
+      maxSuffixes: maxS,
+      openPrefixes,
+      openSuffixes,
+      reason: 'item_level_unknown',
+      skipExaltedReason: '无法确认物品等级，保守跳过崇高石'
+    })
+  }
+
+  const variant = normalizeVariantFromItem(itemInfo)
+  const itemLevel = hasKnownItemLevel ? Math.max(1, Math.min(100, rawLevel)) : 0
+  const naturalPool = base && dataset && hasKnownItemLevel
+    ? getCachedNaturalPool(dataset, base, itemLevel, variant)
+    : null
+
   const candidates = candidateModifiersForMatch(itemInfo)
   const resolveSlot = (condition) => {
     if (!condition || condition.kind !== 'catalog') return 'any'
@@ -681,7 +1134,7 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
     const evalCond = (cond) => {
       const matched = matchConditionAgainstItem(cond, candidates)
       const slot = resolveSlot(cond)
-      const blocked = !matched && isConditionBlockedByLowerTierOnItem(cond, slot, explicit.entries)
+      const blocked = !matched && isConditionBlockedByExistingExplicit(cond, slot, explicit.entries)
       return { cond, matched, slot, blocked, key: conditionIdentityKey(cond) }
     }
     const reqStates = group.required.map(evalCond)
@@ -726,14 +1179,14 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
       openPrefixes,
       openSuffixes,
       reason: 'blocked',
-      skipExaltedReason: '目标词缀已被更低 T 级占用，补崇高无法达标，跳过崇高石'
+      skipExaltedReason: '目标词缀已被同效果或更低 T 级词缀占用，补崇高无法达标，跳过崇高石'
     })
   }
 
   const minMissingCount = Math.min(...reachableGroups.map((entry) => entry.totalNeed))
-  const metaRestrictions = detectMetaRestrictions(explicit.entries)
+  const metaRestrictions = detectMetaRestrictions(explicit.entries, itemInfo)
 
-  // 魔法态富豪桥接：仅针对「已至少命中 1 条目标、差 2 条达标、且魔法品质永远无法凑到差 1 条」的目标组合
+  // 魔法态富豪桥接：仅针对「已至少命中 1 条目标、差 2 条达标、魔法品质无法凑到差 1 条，且升级为稀有后槽位足够且无 ModGroup 冲突」的目标组合
   if (rarity === '魔法') {
     const bridgeGroups = reachableGroups.filter((entry) => (
       entry.totalNeed === 2
@@ -752,24 +1205,41 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
       })
     }
 
-    // 若离线词缀池可用，核验缺失的目录词缀在当前物等下确实可自然掷出
+    // 强制校验底材升级稀有后的前后缀空槽位容量（防珠宝 2P2S 等场景白烧富豪与重铸）
+    const slotFeasibleBridgeGroups = bridgeGroups
+      .map((grp) => ({
+        grp,
+        feasiblePairs: enumerateTwoMissingPairs(grp).filter(([a, b]) => (
+          pairFitsOpenSlots(a.slot, b.slot, openPrefixes, openSuffixes, openTotal)
+        ))
+      }))
+      .filter((entry) => entry.feasiblePairs.length > 0)
+
+    if (!slotFeasibleBridgeGroups.length) {
+      return buildResult({
+        mode,
+        maxPrefixes: maxP,
+        maxSuffixes: maxS,
+        openPrefixes,
+        openSuffixes,
+        minMissingCount,
+        reason: 'no_open_slot_for_target',
+        skipExaltedReason: '当前底材升级稀有后剩余前/后缀槽位不足以容纳缺失的 2 条目标词缀，跳过富豪→崇高桥接'
+      })
+    }
+
+    // 若离线词缀池可用，核验至少存在一组缺失目标可在当前物等/空位下自然掷出且彼此不属互斥 ModGroup
     if (naturalPool?.entries?.length) {
       const regalPool = filterPoolByMeta(
         naturalPool.entries.filter((entry) => !occupiedGroupIds.has(entry.modifier.groupId || entry.modifier.id)),
         metaRestrictions
       )
-      const anyRollable = bridgeGroups.some((grp) => {
-        const reqOk = grp.unsatReq.every((u) => (
-          u.cond.kind !== 'catalog' || matchingPoolEntriesForCondition(u.cond, regalPool).length > 0
+      const anyRollablePair = slotFeasibleBridgeGroups.some(({ feasiblePairs }) => (
+        feasiblePairs.some(([a, b]) => (
+          pairRollableWithoutConflict(a, b, regalPool, openPrefixes, openSuffixes, openTotal)
         ))
-        if (!reqOk) return false
-        if (grp.needSel <= 0) return true
-        const rollableSelCount = grp.availSel.filter((s) => (
-          s.cond.kind !== 'catalog' || matchingPoolEntriesForCondition(s.cond, regalPool).length > 0
-        )).length
-        return rollableSelCount >= grp.needSel
-      })
-      if (!anyRollable) {
+      ))
+      if (!anyRollablePair) {
         return buildResult({
           mode,
           maxPrefixes: maxP,
@@ -778,7 +1248,7 @@ export function evaluateSmartExaltedPlan(itemInfo, affixGroupsOrRequired, option
           openSuffixes,
           minMissingCount,
           reason: 'target_unrollable_by_exalted',
-          skipExaltedReason: '缺失的目标词缀在当前物等下无法自然掷出，跳过富豪→崇高桥接'
+          skipExaltedReason: '缺失的目标词缀在当前物等/槽位或词缀组互斥下无法自然掷出，跳过富豪→崇高桥接'
         })
       }
     }
