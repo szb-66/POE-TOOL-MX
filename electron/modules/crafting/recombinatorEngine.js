@@ -4,6 +4,7 @@ import { craftedOptionMatchesBase, modifierMatchesBase } from './variantRules.js
 
 export const RECOMBINATOR_MODEL_VERSION = 'poe1-3.30.0-community'
 export const RECOMBINATOR_MODEL_LABEL = '3.30 社区实测模型'
+export const RECOMBINATOR_EXCLUSIVE_MODEL_NOTE = '3.30 重铸台采用跨来源全局独占池（整装最多保留 1 条独占词）；3.26~3.30 官方未公开服务端精确合成算法，多大师/工艺独占垫词在部分实机场景存在社区差异，期望成本仅供参考。'
 
 export const RECOMBINATOR_RESOURCE_IDS = Object.freeze({
   gold: 'resource:recombinator:gold',
@@ -13,6 +14,102 @@ export const RECOMBINATOR_RESOURCE_IDS = Object.freeze({
 export const RECOMBINATOR_RESOURCE_NAMES = Object.freeze({
   gold: '君锋镇金币',
   dust: '奇术之尘'
+})
+
+/**
+ * PoE 1 3.30.0 跨词缀来源重铸台专属/独占池分类表（整装全局最多保留 1 条）。
+ * 数据来源：PoE 1 3.25.0e~3.30.0 poewiki / Prohibited Library 社区实测规则；
+ * 注：GGG 未公开服务端精确合成代码，3.26+ 社区反馈工艺台垫词入池收益存在变动风险，需在 UI 中明确提示。
+ */
+export const EXCLUSIVE_POOL_CATEGORIES = Object.freeze({
+  'crafted-meta': Object.freeze({
+    id: 'crafted-meta',
+    kind: 'crafted',
+    label: '元工艺独占（多大师/锁词/无法骰出）',
+    poolScope: 'global-max-1',
+    usableForPadding: true,
+    sourceNote: '3.25.0e~3.30.0 规则：元工艺始终属于全局独占池，可用于高价值胚子多大师垫词'
+  }),
+  'crafted-veiled': Object.freeze({
+    id: 'crafted-veiled',
+    kind: 'crafted',
+    label: '辛迪加解锁工艺独占',
+    poolScope: 'global-max-1',
+    usableForPadding: true,
+    sourceNote: '琼大师/辛迪加解锁工艺词缀，低阶仅需点金/混沌石，属于全局独占池'
+  }),
+  'crafted-bench': Object.freeze({
+    id: 'crafted-bench',
+    kind: 'crafted',
+    label: '普通工艺台独占（3.25.0e+）',
+    poolScope: 'global-max-1',
+    usableForPadding: true,
+    sourceNote: '3.25.0e 起所有工艺台词缀均归入独占池；3.26+ 实机垫池收益存在社区不确定性'
+  }),
+  essence: Object.freeze({
+    id: 'essence',
+    kind: 'essence',
+    label: '精华专属独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '非自然词池的精华专属词缀归入全局独占池'
+  }),
+  delve: Object.freeze({
+    id: 'delve',
+    kind: 'delve',
+    label: '地心化石独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '地下/化石专属词缀（underground）归入全局独占池'
+  }),
+  incursion: Object.freeze({
+    id: 'incursion',
+    kind: 'incursion',
+    label: '穿越神庙独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '阿兹瓦特神庙专属词缀归入全局独占池'
+  }),
+  veiled: Object.freeze({
+    id: 'veiled',
+    kind: 'veiled',
+    label: '隐匿/解密独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '辛迪加隐匿及解密词缀归入全局独占池'
+  }),
+  'veiled-pending': Object.freeze({
+    id: 'veiled-pending',
+    kind: 'veiled-pending',
+    label: '未揭露加密独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '未揭露加密前/后缀归入全局独占池'
+  }),
+  beast: Object.freeze({
+    id: 'beast',
+    kind: 'beast',
+    label: '野兽之势独占',
+    poolScope: 'global-max-1',
+    usableForPadding: true,
+    sourceNote: '猫/鸟/蟹/蛛之势属于全局独占池'
+  }),
+  elevated: Object.freeze({
+    id: 'elevated',
+    kind: 'elevated',
+    label: '尊崇势力独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '统御宝珠升阶的尊崇 T0 势力词缀归入全局独占池'
+  }),
+  'drop-only': Object.freeze({
+    id: 'drop-only',
+    kind: 'drop-only',
+    label: '掉落专属独占',
+    poolScope: 'global-max-1',
+    usableForPadding: false,
+    sourceNote: '非自然权重 0 掉落专属词缀（如裂隙/特殊机制限定词）归入全局独占池'
+  })
 })
 
 /**
@@ -37,7 +134,8 @@ const EXCLUSIVE_SOURCES = new Set([
   'veiled',
   'veiled-pending',
   'crafted',
-  'beast'
+  'beast',
+  'drop-only'
 ])
 
 const EXCLUSIVE_REASON_LABELS = Object.freeze({
@@ -47,8 +145,12 @@ const EXCLUSIVE_REASON_LABELS = Object.freeze({
   veiled: '隐匿/解密独占',
   'veiled-pending': '未揭露加密独占',
   crafted: '工艺台独占（3.30.0e）',
+  'crafted-meta': '元工艺独占（3.30.0e）',
+  'crafted-veiled': '辛迪加工艺独占（3.30.0e）',
+  'crafted-bench': '工艺台独占（3.30.0e）',
   beast: '野兽之势独占',
-  elevated: '尊崇势力独占'
+  elevated: '尊崇势力独占',
+  'drop-only': '掉落专属独占'
 })
 
 const ASPECT_PATTERNS = [
@@ -101,42 +203,63 @@ export function resolveAffixModifierAndTier(affix, dataset) {
   return { modifier, tier }
 }
 
-/**
- * 判定词缀是否为 PoE 1 3.30.0 重铸台独占词缀（整装最多保留 1 条）。
- */
-export function getExclusiveInfo(affix, dataset = null) {
-  if (!affix || typeof affix !== 'object') {
-    return { isExclusive: false, kind: '', reason: '' }
+function buildExclusiveResult(poolCategory, sourceType = '') {
+  const meta = EXCLUSIVE_POOL_CATEGORIES[poolCategory] || null
+  const kind = meta?.kind || poolCategory || ''
+  return {
+    isExclusive: Boolean(poolCategory),
+    poolCategory: poolCategory || '',
+    poolLabel: meta?.label || '',
+    kind,
+    reason: EXCLUSIVE_REASON_LABELS[poolCategory] || EXCLUSIVE_REASON_LABELS[kind] || (poolCategory ? '独占词缀' : ''),
+    usableForPadding: Boolean(meta?.usableForPadding),
+    sourceType: sourceType || kind || ''
   }
+}
+
+function classifyCraftedExclusiveCategory(affix, tier) {
+  if (affix?.metaCraft) return 'crafted-meta'
+  const hover = String(tier?.hover || affix?.hover || '')
+  if (/MultipleCraftedMods|CannotRoll|CannotBeChanged/i.test(hover)) return 'crafted-meta'
+  if (/JunMaster|Veiled/i.test(hover)) return 'crafted-veiled'
+  return 'crafted-bench'
+}
+
+/**
+ * 跨词缀来源的 3.30 重铸台专属/独占词缀分类器。
+ * 区分元工艺、辛迪加解锁工艺、普通工艺、精华专属、地心化石、穿越神庙、隐匿、野兽之势、尊崇势力与掉落专属。
+ */
+export function classifyExclusiveModifier(affix, dataset = null) {
+  if (!affix || typeof affix !== 'object') {
+    return buildExclusiveResult('', '')
+  }
+  const { modifier, tier } = resolveAffixModifierAndTier(affix, dataset)
   if (affix.metaCraft) {
-    return { isExclusive: true, kind: 'crafted', reason: EXCLUSIVE_REASON_LABELS.crafted }
+    return buildExclusiveResult('crafted-meta', 'crafted')
   }
   if (affix.veiled) {
-    return { isExclusive: true, kind: 'veiled', reason: EXCLUSIVE_REASON_LABELS.veiled }
+    return buildExclusiveResult('veiled', 'veiled')
   }
 
   const rawSource = String(affix.source || '').toLowerCase()
+  if (rawSource === 'crafted') {
+    return buildExclusiveResult(classifyCraftedExclusiveCategory(affix, tier), 'crafted')
+  }
   if (EXCLUSIVE_SOURCES.has(rawSource)) {
-    return {
-      isExclusive: true,
-      kind: rawSource,
-      reason: EXCLUSIVE_REASON_LABELS[rawSource] || '独占词缀'
-    }
+    return buildExclusiveResult(rawSource, rawSource)
   }
 
   const checkStrings = [affix.groupId, affix.modifierId, affix.name, affix.text, affix.rolledText]
   if (checkStrings.some((s) => s && ASPECT_PATTERNS.some((re) => re.test(String(s))))) {
-    return { isExclusive: true, kind: 'beast', reason: EXCLUSIVE_REASON_LABELS.beast }
+    return buildExclusiveResult('beast', 'beast')
   }
 
-  const { modifier, tier } = resolveAffixModifierAndTier(affix, dataset)
   const modSource = String(modifier?.source || '').toLowerCase()
+  if (modSource === 'crafted') {
+    return buildExclusiveResult(classifyCraftedExclusiveCategory(affix, tier), 'crafted')
+  }
   if (EXCLUSIVE_SOURCES.has(modSource)) {
-    return {
-      isExclusive: true,
-      kind: modSource,
-      reason: EXCLUSIVE_REASON_LABELS[modSource] || '独占词缀'
-    }
+    return buildExclusiveResult(modSource, modSource)
   }
 
   // 尊崇势力词缀（Elevated）：自然池中 weight === 0 且带势力，或 hover 含 Maven / Elevated
@@ -149,10 +272,29 @@ export function getExclusiveInfo(affix, dataset = null) {
     || /maven|elevated/i.test(hover)
     || /尊崇|T0\b/i.test(tierName)
   ) {
-    return { isExclusive: true, kind: 'elevated', reason: EXCLUSIVE_REASON_LABELS.elevated }
+    return buildExclusiveResult('elevated', 'elevated')
   }
 
-  return { isExclusive: false, kind: '', reason: '' }
+  // 非势力非自然权重 0 掉落专属词缀（如裂隙/特殊机制限定词）
+  if (
+    !hasInfluence
+    && modSource === 'natural'
+    && tier
+    && Number.isFinite(tierWeight)
+    && tierWeight === 0
+    && /breach|drop|grasping|bestiary|synthesis/i.test(hover)
+  ) {
+    return buildExclusiveResult('drop-only', 'drop-only')
+  }
+
+  return buildExclusiveResult('', rawSource || modSource || 'natural')
+}
+
+/**
+ * 判定词缀是否为 PoE 1 3.30.0 重铸台独占词缀（整装最多保留 1 条）。
+ */
+export function getExclusiveInfo(affix, dataset = null) {
+  return classifyExclusiveModifier(affix, dataset)
 }
 
 export function isExclusiveAffix(affix, dataset = null) {

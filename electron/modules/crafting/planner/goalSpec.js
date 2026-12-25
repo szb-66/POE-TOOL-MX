@@ -760,20 +760,31 @@ export function reduceGoalSpecByAffixes(goalSpec, existingItems = [], dataset = 
  */
 function affixMatchesSpecWithSwap(affix, sideAffixes, spec, dataset, resSwapPlan = null) {
   if (affixSatisfiesTargetSpec(affix, spec, dataset)) {
-    return { matched: true, swapSibling: null, swapAffix: null }
+    return { matched: true, swapSibling: null, swapAffix: null, swapTargetSpec: null }
   }
-  if (resSwapPlan?.applicable && resSwapPlan.targetSpec === spec) {
+  const swapTargets = resSwapPlan?.applicable
+    ? (Array.isArray(resSwapPlan.targetSpecs) && resSwapPlan.targetSpecs.length ? resSwapPlan.targetSpecs : (resSwapPlan.targetSpec ? [resSwapPlan.targetSpec] : []))
+    : []
+  if (swapTargets.includes(spec)) {
     // Strict PoE 1 rule: Harvest resistance conversion is FORBIDDEN if item already has any tier of spec.groupId!
     if (sideAffixes.some((a) => a.groupId === spec.groupId)) {
-      return { matched: false, swapSibling: null, swapAffix: null }
+      return { matched: false, swapSibling: null, swapAffix: null, swapTargetSpec: null }
     }
     for (const sib of resSwapPlan.siblings || []) {
-      if (affix.modifierId === sib.modifier.id && sib.eligibleTierIds.has(affix.tierId)) {
-        return { matched: true, swapSibling: sib, swapAffix: affix }
+      if (affix.modifierId !== sib.modifier.id) continue
+      const targetEntry = Array.isArray(sib.targets)
+        ? sib.targets.find((t) => t.targetSpec === spec)
+        : (resSwapPlan.targetSpec === spec ? sib : null)
+      const tierSet = targetEntry?.eligibleTierIds || sib.eligibleTierIds
+      if (tierSet && tierSet.has(affix.tierId)) {
+        const effectiveSib = targetEntry
+          ? { ...sib, ...targetEntry, modifier: sib.modifier, element: sib.element }
+          : sib
+        return { matched: true, swapSibling: effectiveSib, swapAffix: affix, swapTargetSpec: spec }
       }
     }
   }
-  return { matched: false, swapSibling: null, swapAffix: null }
+  return { matched: false, swapSibling: null, swapAffix: null, swapTargetSpec: null }
 }
 
 /**
@@ -782,77 +793,122 @@ function affixMatchesSpecWithSwap(affix, sideAffixes, spec, dataset, resSwapPlan
  * - Each physical affix `a` is assigned to AT MOST ONE pool (1 physical slot -> <= 1 point).
  * - Within each pool `g`, each `groupId` is counted AT MOST ONCE (`matchedGroupIds`).
  */
-function matchSideAffixesToPools(unusedAffixes, sidePools, allSideAffixes, dataset, resSwapPlan) {
+function matchSideAffixesToPools(unusedAffixes, sidePools, allSideAffixes, dataset, resSwapPlan, preOccupiedSwapTargetGroups = null) {
   const numAff = unusedAffixes.length
   const numPools = sidePools.length
   const reqCounts = sidePools.map((p) => Math.max(0, Number(p.optionalMinCount) || 0))
 
-  // Precompute which (affixIdx, poolIdx) pairs match
+  // Precompute which (affixIdx, poolIdx, effectiveGroupId) options match.
+  // For direct matches, prefer immediately over swap. For swap matches, preserve each distinct targetGroupId
+  // so that if one resistance target is already occupied (e.g. FireResistance), the sibling (e.g. Lightning)
+  // can cleanly convert into the remaining open resistance target (e.g. ColdResistance).
   const compat = Array.from({ length: numAff }, () => [])
   for (let ai = 0; ai < numAff; ai += 1) {
     const af = unusedAffixes[ai]
+    const ownGid = af.groupId || `__slot_${ai}`
     for (let pi = 0; pi < numPools; pi += 1) {
       const pool = sidePools[pi]
-      let matchInfo = null
+      let directMatch = null
+      const swapMatchesByTargetGroup = new Map()
       for (const sp of pool.specs || []) {
         const res = affixMatchesSpecWithSwap(af, allSideAffixes, sp, dataset, resSwapPlan)
-        if (res.matched) {
-          matchInfo = res
-          if (!res.swapSibling) break // prefer direct hit over swap!
+        if (!res.matched) continue
+        if (!res.swapSibling) {
+          directMatch = res
+          break
+        }
+        const targetGid = res.swapTargetSpec?.groupId || sp.groupId || ownGid
+        if (preOccupiedSwapTargetGroups?.has(targetGid)) continue
+        const swapCost = Number(res.swapSibling?.convertCostChaos ?? 0)
+        const prev = swapMatchesByTargetGroup.get(targetGid)
+        if (!prev || swapCost < prev.swapCost) {
+          swapMatchesByTargetGroup.set(targetGid, {
+            pi,
+            matchInfo: res,
+            effectiveGroupId: targetGid,
+            isSwap: true,
+            swapCost
+          })
         }
       }
-      if (matchInfo) {
-        compat[ai].push({ pi, matchInfo })
+      if (directMatch) {
+        compat[ai].push({
+          pi,
+          matchInfo: directMatch,
+          effectiveGroupId: ownGid,
+          isSwap: false,
+          swapCost: 0
+        })
+      } else if (swapMatchesByTargetGroup.size > 0) {
+        const sortedSwaps = [...swapMatchesByTargetGroup.values()].sort((a, b) => a.swapCost - b.swapCost)
+        for (const item of sortedSwaps) compat[ai].push(item)
       }
     }
   }
 
   let bestDeficit = Infinity
   let bestSwapCount = Infinity
+  let bestSwapCost = Infinity
   let bestAssignment = new Array(numAff).fill(-1)
   let bestMatchInfos = new Array(numAff).fill(null)
+  let bestEffGroups = new Array(numAff).fill('')
 
   const curAssign = new Array(numAff).fill(-1)
   const curInfos = new Array(numAff).fill(null)
+  const curEffGroups = new Array(numAff).fill('')
   const poolCounts = new Array(numPools).fill(0)
   const poolGroups = Array.from({ length: numPools }, () => new Set())
+  // Globally enforce that two distinct physical siblings (e.g. Cold + Lightning) CANNOT both convert
+  // into the same resistance ModGroup (e.g. FireResistance) on the same item!
+  const usedSwapTargetGroups = new Set(preOccupiedSwapTargetGroups || [])
 
-  const dfs = (ai, swapCnt) => {
+  const dfs = (ai, swapCnt, swapCost) => {
     if (ai === numAff) {
       let def = 0
       for (let pi = 0; pi < numPools; pi += 1) {
         def += Math.max(0, reqCounts[pi] - poolCounts[pi])
       }
-      if (def < bestDeficit || (def === bestDeficit && swapCnt < bestSwapCount)) {
+      if (
+        def < bestDeficit
+        || (def === bestDeficit && swapCnt < bestSwapCount)
+        || (def === bestDeficit && swapCnt === bestSwapCount && swapCost < bestSwapCost)
+      ) {
         bestDeficit = def
         bestSwapCount = swapCnt
+        bestSwapCost = swapCost
         bestAssignment = curAssign.slice()
         bestMatchInfos = curInfos.slice()
+        bestEffGroups = curEffGroups.slice()
       }
       return
     }
 
-    // Try assigning affix `ai` to each compatible pool (if its groupId not already counted in that pool)
-    const gid = unusedAffixes[ai].groupId || `__slot_${ai}`
-    for (const { pi, matchInfo } of compat[ai]) {
-      if (poolGroups[pi].has(gid)) continue
+    // Try assigning affix `ai` to each compatible (pool, effectiveGroupId) option
+    for (const opt of compat[ai]) {
+      const { pi, matchInfo, effectiveGroupId, isSwap, swapCost: addCost } = opt
+      if (poolGroups[pi].has(effectiveGroupId)) continue
       if (poolCounts[pi] >= reqCounts[pi]) continue
-      poolGroups[pi].add(gid)
+      if (isSwap && usedSwapTargetGroups.has(effectiveGroupId)) continue
+      poolGroups[pi].add(effectiveGroupId)
+      if (isSwap) usedSwapTargetGroups.add(effectiveGroupId)
       poolCounts[pi] += 1
       curAssign[ai] = pi
       curInfos[ai] = matchInfo
-      dfs(ai + 1, swapCnt + (matchInfo.swapSibling ? 1 : 0))
+      curEffGroups[ai] = effectiveGroupId
+      dfs(ai + 1, swapCnt + (isSwap ? 1 : 0), swapCost + addCost)
       curAssign[ai] = -1
       curInfos[ai] = null
+      curEffGroups[ai] = ''
       poolCounts[pi] -= 1
-      poolGroups[pi].delete(gid)
+      if (isSwap) usedSwapTargetGroups.delete(effectiveGroupId)
+      poolGroups[pi].delete(effectiveGroupId)
     }
 
     // Or leave affix `ai` unassigned
-    dfs(ai + 1, swapCnt)
+    dfs(ai + 1, swapCnt, swapCost)
   }
 
-  dfs(0, 0)
+  dfs(0, 0, 0)
 
   const poolResults = sidePools.map((pool, pi) => {
     const matchedAffixes = []
@@ -861,7 +917,7 @@ function matchSideAffixesToPools(unusedAffixes, sidePools, allSideAffixes, datas
       if (bestAssignment[ai] === pi) {
         const af = unusedAffixes[ai]
         matchedAffixes.push(af)
-        matchedGroupIds.add(af.groupId)
+        matchedGroupIds.add(bestEffGroups[ai] || af.groupId)
       }
     }
     const matchedCount = matchedGroupIds.size
@@ -880,15 +936,17 @@ function matchSideAffixesToPools(unusedAffixes, sidePools, allSideAffixes, datas
 
   let swapSibling = null
   let swapAffix = null
+  let swapTargetSpec = null
   for (let ai = 0; ai < numAff; ai += 1) {
     if (bestAssignment[ai] >= 0 && bestMatchInfos[ai]?.swapSibling) {
       swapSibling = bestMatchInfos[ai].swapSibling
       swapAffix = bestMatchInfos[ai].swapAffix
+      swapTargetSpec = bestMatchInfos[ai].swapTargetSpec || null
       break
     }
   }
 
-  return { poolResults, swapSibling, swapAffix }
+  return { poolResults, swapSibling, swapAffix, swapTargetSpec }
 }
 
 /**
@@ -935,6 +993,11 @@ export function evaluateGoalSpec(state, goalSpec, dataset, {
   const missingRequired = []
   let swapSibling = null
   let swapAffix = null
+  let swapTargetSpec = null
+
+  const swapTargetsList = resSwapPlan?.applicable
+    ? (Array.isArray(resSwapPlan.targetSpecs) && resSwapPlan.targetSpecs.length ? resSwapPlan.targetSpecs : (resSwapPlan.targetSpec ? [resSwapPlan.targetSpec] : []))
+    : []
 
   // 1. Required specs claim physical affix slots first (direct match preferred over resSwap)
   for (const reqSpec of goalSpec.requiredSpecs || []) {
@@ -944,7 +1007,7 @@ export function evaluateGoalSpec(state, goalSpec, dataset, {
       usedAffixRefs.add(matchedAffix)
       continue
     }
-    if (resSwapPlan?.applicable && resSwapPlan.targetSpec === reqSpec) {
+    if (swapTargetsList.includes(reqSpec)) {
       let swapHit = null
       for (const a of sideList) {
         if (usedAffixRefs.has(a)) continue
@@ -958,6 +1021,7 @@ export function evaluateGoalSpec(state, goalSpec, dataset, {
         usedAffixRefs.add(swapHit.swapAffix)
         swapSibling = swapHit.swapSibling
         swapAffix = swapHit.swapAffix
+        swapTargetSpec = swapHit.swapTargetSpec || reqSpec
         continue
       }
     }
@@ -971,7 +1035,8 @@ export function evaluateGoalSpec(state, goalSpec, dataset, {
     if (!sidePools.length) continue
     const sideList = side === 'prefix' ? prefixes : suffixes
     const unused = sideList.filter((a) => !usedAffixRefs.has(a))
-    const matchedSide = matchSideAffixesToPools(unused, sidePools, sideList, dataset, resSwapPlan)
+    const preOccupiedSwapTargets = swapTargetSpec?.groupId ? new Set([swapTargetSpec.groupId]) : null
+    const matchedSide = matchSideAffixesToPools(unused, sidePools, sideList, dataset, resSwapPlan, preOccupiedSwapTargets)
     for (const pr of matchedSide.poolResults) {
       for (const af of pr.matchedAffixes) usedAffixRefs.add(af)
       poolResults.push(pr)
@@ -979,6 +1044,7 @@ export function evaluateGoalSpec(state, goalSpec, dataset, {
     if (!swapSibling && matchedSide.swapSibling) {
       swapSibling = matchedSide.swapSibling
       swapAffix = matchedSide.swapAffix
+      swapTargetSpec = matchedSide.swapTargetSpec || null
     }
   }
 
@@ -1013,6 +1079,7 @@ export function evaluateGoalSpec(state, goalSpec, dataset, {
   if (allowOpportunisticBench && shortfall === 1 && opportunisticBenchSpecs?.length) {
     const oppSet = new Set(opportunisticBenchSpecs)
     const occupiedGroups = new Set(allAffixes.map((a) => a.groupId))
+    if (swapTargetSpec?.groupId) occupiedGroups.add(swapTargetSpec.groupId)
     let chosenBench = null
 
     if (missingRequired.length === 1) {

@@ -297,7 +297,7 @@ test('AT-1：国服 iLvl 84 召集法杖端到端主链路（parse -> store -> s
 
   const top1 = optRes.plans[0]
   const top1D = top1.expectedChaos / DC_RATE
-  assert.ok(top1D >= 400 && top1D <= 600, `Top-1 期望应落入 400~600 D 合理区间（实测 ${top1D.toFixed(1)} D，原为 4158.3 D）`)
+  assert.ok(top1D >= 80 && top1D <= 600, `Top-1 期望应落入 80~600 D 合理区间（引入重铸台独占垫词后显著优于原 493 D / 4158 D，实测 ${top1D.toFixed(1)} D）`)
 
   // 验证账本严格守恒（shoppingList 之和 === expectedChaos，误差 < 1 C）与 100% 纯简体中文
   for (const plan of optRes.plans.slice(0, 3)) {
@@ -561,14 +561,16 @@ test('AT-4：5 词跨侧 2P2S + 2P2S 重叠大池（含 1+3 非对称供体，15
     priceMap: cnPrices,
     stageCache: new Map(),
     allowRecursiveRecomb: true,
-    topN: 3
+    topN: 8
   })
-  assert.ok(cands.length >= 1, '应生成 5 词跨侧重叠大池重铸候选')
-  const best5 = cands[0]
+  assert.ok(cands.length >= 1, '应生成 5 词跨侧重铸候选')
+  const best5 = cands.find((c) => c.policy?.specsA?.length === 4 && c.policy?.specsB?.length === 4)
+  assert.ok(best5, '应包含 2P2S + 2P2S 重叠大池拓扑候选')
   assert.equal(best5.recombinatorMode, 'unpredictable')
   assert.equal(best5.policy.specsA.length, 4, '胚子 A 应为 2P2S (4词)')
   assert.equal(best5.policy.specsB.length, 4, '胚子 B 应为 2P2S (4词)')
   assert.ok(Array.isArray(best5.policy.specsC) && best5.policy.specsC.length === 4, '应启用 2P2S 第三同阶复用态 C')
+  assert.ok(cands[0].expectedChaos <= best5.expectedChaos + 1e-6, 'Top-1 独占垫词/最优路线不得劣于 2P2S+2P2S 重叠大池')
 
   // 验证至少一侧 2P2S 供体采用了 1+3 非对称可预测拆分（如 P2 + (P3+S1+S3)）
   const has1Plus3Donor = [best5.policy.prepA, best5.policy.prepB].some((sub) =>

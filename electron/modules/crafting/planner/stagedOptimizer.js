@@ -2,7 +2,14 @@ import { createEligibleModifierTierResolver, eligibleModifierTiers } from '../cr
 import { findBaseById, findTierById } from '../datasetIndex.js'
 import { conflictUpgradeChance } from '../eldritchRules.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
-import { HARVEST_TAG_LABELS } from '../harvestRules.js'
+import {
+  HARVEST_LESS_MULTIPLIER,
+  HARVEST_MORE_MULTIPLIER,
+  HARVEST_TAG_LABELS,
+  createSameTypePoolTransform,
+  getHarvestTendencyUncertainty,
+  modifierTags
+} from '../harvestRules.js'
 import {
   CONQUEROR_INFLUENCES,
   DOMINANCE_ITEM_CLASSES,
@@ -17,6 +24,7 @@ import {
   computeCombinedPoolAddProbability,
   createFastRng,
   entrySatisfiesTargetSpec,
+  evaluatePoolResistanceSwapOption,
   evaluateResistanceSwapOption,
   exactVeiledThreeChoiceProbability,
   findDualStatBenchCraftsForPair,
@@ -402,6 +410,193 @@ function buildFinishStage(finishPartition, base, priceMap) {
     attemptCosts: mergedCosts,
     totalResources: mergedCosts
   }
+}
+
+/**
+ * 为花园「更可能/更不可能保留相同词缀」（reforge_more_likely / reforge_less_likely）构建非作弊的稳态有效权重池。
+ *
+ * 数学原理（确定性马尔可夫链矩匹配，消除单池平均的 Jensen 偏差）：
+ * - 重复执行花园同类倾向重铸时，上一轮随机洗出的可变杂词标签会带入下一轮，形成带标签共现相关性与自强化效应的马尔可夫链。
+ * - 若直接用平均权重 E[W(T)] 构造静态池，会因 Jensen 不等式 E[1/W^k] > 1/E[W]^k 而系统性低估命中率；
+ *   若忽略杂词自强化，则会系统性高估命中率。
+ * - 本函数使用固定确定性 PRNG 在真实词缀池上推进短程马尔可夫链（burn-in + 稳态采样，耗时 < 1ms），
+ *   精确统计每轮真实标签集 T_m 下的前后缀有效池总权 W_P(T_m), W_S(T_m) 以及每条词缀的稳态平均权重，
+ *   再按目标需求阶数 k 的幂平均 (E[(hitW_m / W_m)^k])^(1/k) 校准等效稳态池权重，使解析期望与独立 MC 误差收敛。
+ */
+function buildHarvestTendencyEffectivePool({
+  basePool,
+  permanentTags = [],
+  direction = 'more',
+  expectedMutableSlots = 2.4,
+  mutableSide = null,
+  lockedPrefixCount = 0,
+  lockedSuffixCount = 0,
+  maxP = 3,
+  maxS = 3,
+  targetDemandP = 0,
+  targetDemandS = 0
+}) {
+  const permSet = new Set(permanentTags.filter(Boolean))
+  if (!permSet.size || !Array.isArray(basePool) || !basePool.length) return null
+  const mult = direction === 'more' ? HARVEST_MORE_MULTIPLIER : HARVEST_LESS_MULTIPLIER
+  const cleanPool = createSameTypePoolTransform([...permSet], direction)(basePool)
+
+  // 将 basePool 聚合到 modifier 级，便于超高速确定性马尔可夫链采样
+  const sideEntries = { prefix: [], suffix: [] }
+  for (const e of basePool) {
+    const w = Math.max(0, Number(e.weight) || 0)
+    if (!(w > 0)) continue
+    const side = e.modifier?.affixType === 'prefix' ? 'prefix' : 'suffix'
+    const tags = Array.isArray(e.modifier?.tags) ? e.modifier.tags : []
+    sideEntries[side].push({
+      entry: e,
+      groupId: e.modifier?.groupId || '',
+      baseWeight: w,
+      tags,
+      hasPermTag: tags.some((t) => permSet.has(t))
+    })
+  }
+
+  // 确定性 Mulberry32 PRNG（确保规划结果 100% 可复现、无随机抖动）
+  let rngState = (0x6d2b79f5 ^ (basePool.length * 2654435761) ^ (direction === 'more' ? 1337 : 7331)) >>> 0
+  const nextRand = () => {
+    rngState = (rngState + 0x6d2b79f5) >>> 0
+    let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+
+  const rollTotalRare = () => {
+    if (maxP + maxS <= 4) return nextRand() < 0.5 ? 3 : 4
+    const r = nextRand() * 12
+    return r < 8 ? 4 : (r < 11 ? 5 : 6)
+  }
+
+  const capP = mutableSide === 'suffix' ? 0 : Math.max(0, maxP - lockedPrefixCount)
+  const capS = mutableSide === 'prefix' ? 0 : Math.max(0, maxS - lockedSuffixCount)
+
+  const pickOneFromSide = (list, activeTags, occupiedGroups) => {
+    let totalW = 0
+    for (let i = 0; i < list.length; i += 1) {
+      const it = list[i]
+      if (occupiedGroups.has(it.groupId)) continue
+      const matched = it.hasPermTag || it.tags.some((t) => activeTags.has(t))
+      totalW += matched ? it.baseWeight * mult : it.baseWeight
+    }
+    if (!(totalW > 0)) return null
+    let r = nextRand() * totalW
+    for (let i = 0; i < list.length; i += 1) {
+      const it = list[i]
+      if (occupiedGroups.has(it.groupId)) continue
+      const matched = it.hasPermTag || it.tags.some((t) => activeTags.has(t))
+      r -= matched ? it.baseWeight * mult : it.baseWeight
+      if (r <= 0) return it
+    }
+    return null
+  }
+
+  const BURN_IN = 12
+  const SAMPLES = 96
+  const kP = Math.max(1, Math.min(3, Math.round(targetDemandP || 1)))
+  const kS = Math.max(1, Math.min(3, Math.round(targetDemandS || 1)))
+
+  let activeTags = new Set(permSet)
+  let sumInvW_P = 0
+  let sumInvW_S = 0
+  const sumEffW = new Float64Array(basePool.length)
+  const baseIdxMap = new Map()
+  for (let i = 0; i < basePool.length; i += 1) baseIdxMap.set(basePool[i], i)
+
+  for (let step = 0; step < BURN_IN + SAMPLES; step += 1) {
+    // 1. 统计当前标签集 activeTags 下的前后缀有效池总权重
+    if (step >= BURN_IN) {
+      let totP = 0
+      let totS = 0
+      for (const side of ['prefix', 'suffix']) {
+        const list = sideEntries[side]
+        let tot = 0
+        for (let i = 0; i < list.length; i += 1) {
+          const it = list[i]
+          const matched = it.hasPermTag || it.tags.some((t) => activeTags.has(t))
+          const w = matched ? it.baseWeight * mult : it.baseWeight
+          tot += w
+          const idx = baseIdxMap.get(it.entry)
+          if (idx !== undefined) sumEffW[idx] += w
+        }
+        if (side === 'prefix') totP = tot
+        else totS = tot
+      }
+      if (totP > 0) sumInvW_P += Math.pow(1 / totP, kP)
+      if (totS > 0) sumInvW_S += Math.pow(1 / totS, kS)
+    }
+
+    // 2. 按真实稀有词缀数量与前后缀抽取规则推进 1 步马尔可夫链，生成下一轮 activeTags
+    const targetTotal = rollTotalRare()
+    const needAdd = Math.max(0, Math.min(capP + capS, targetTotal - lockedPrefixCount - lockedSuffixCount))
+    let pAdded = 0
+    let sAdded = 0
+    const occP = new Set()
+    const occS = new Set()
+    const nextTags = new Set(permSet)
+    for (let draw = 0; draw < needAdd; draw += 1) {
+      const canP = pAdded < capP && sideEntries.prefix.length > 0
+      const canS = sAdded < capS && sideEntries.suffix.length > 0
+      if (!canP && !canS) break
+      let chooseSide = canP && canS ? (nextRand() < 0.5 ? 'prefix' : 'suffix') : (canP ? 'prefix' : 'suffix')
+      let picked = pickOneFromSide(sideEntries[chooseSide], activeTags, chooseSide === 'prefix' ? occP : occS)
+      if (!picked && canP && canS) {
+        chooseSide = chooseSide === 'prefix' ? 'suffix' : 'prefix'
+        picked = pickOneFromSide(sideEntries[chooseSide], activeTags, chooseSide === 'prefix' ? occP : occS)
+      }
+      if (!picked) break
+      if (chooseSide === 'prefix') {
+        pAdded += 1
+        occP.add(picked.groupId)
+      } else {
+        sAdded += 1
+        occS.add(picked.groupId)
+      }
+      for (const t of picked.tags) if (t) nextTags.add(t)
+    }
+    activeTags = nextTags
+  }
+
+  // 计算每侧的幂平均等效总权重 W_eff = (mean(W^(-k)))^(-1/k)，并据此校准非永久词缀的等效稀释缩放因子，
+  // 保持永久标签词缀权重严格为 baseWeight * mult，使解析单次命中率精确匹配 E[(w_perm / W(T))^k]！
+  const effTotalP = sumInvW_P > 0 ? Math.pow(sumInvW_P / SAMPLES, -1 / kP) : 0
+  const effTotalS = sumInvW_S > 0 ? Math.pow(sumInvW_S / SAMPLES, -1 / kS) : 0
+
+  const permTotal = { prefix: 0, suffix: 0 }
+  const nonPermMeanTotal = { prefix: 0, suffix: 0 }
+  for (let i = 0; i < basePool.length; i += 1) {
+    const e = basePool[i]
+    const side = e.modifier?.affixType === 'prefix' ? 'prefix' : 'suffix'
+    const isPerm = (e.modifier?.tags || []).some((t) => permSet.has(t))
+    if (isPerm) permTotal[side] += e.weight * mult
+    else nonPermMeanTotal[side] += sumEffW[i] / SAMPLES
+  }
+
+  const nonPermScale = { prefix: 1, suffix: 1 }
+  for (const [side, effTotal] of [['prefix', effTotalP], ['suffix', effTotalS]]) {
+    if (effTotal > permTotal[side] && nonPermMeanTotal[side] > 0) {
+      nonPermScale[side] = (effTotal - permTotal[side]) / nonPermMeanTotal[side]
+    }
+  }
+
+  const steadyPool = basePool
+    .map((entry, idx) => {
+      const side = entry.modifier?.affixType === 'prefix' ? 'prefix' : 'suffix'
+      const isPerm = (entry.modifier?.tags || []).some((t) => permSet.has(t))
+      if (isPerm) {
+        return { ...entry, weight: entry.weight * mult }
+      }
+      const meanW = sumEffW[idx] / SAMPLES
+      const calibratedW = Math.max(0, meanW * nonPermScale[side])
+      return { ...entry, weight: calibratedW }
+    })
+    .filter((entry) => entry.weight > 0)
+
+  return { cleanPool, steadyPool, permTags: [...permSet] }
 }
 
 /**
@@ -2050,7 +2245,10 @@ function generateExactRollStageCandidates({
   ])
 
   let resSwapOption = null
-  if (!isPoolGoal) {
+  if (isPoolGoal) {
+    const opt = evaluatePoolResistanceSwapOption(dataset, base, itemLevel, variant, goalSpec, occupiedGroups, priceMap)
+    if (opt.applicable) resSwapOption = opt
+  } else {
     for (const candSpec of effectiveTargetSpecs) {
       if (!candSpec.tags?.includes('resistance')) continue
       const otherGroups = new Set([...occupiedGroups].filter((g) => g !== candSpec.groupId))
@@ -2260,6 +2458,76 @@ function generateExactRollStageCandidates({
         opportunisticBenchSpecs
       })
       record(res)
+    }
+
+    // 3b. HARVEST TENDENCY REFORGE (reforge_more_likely / reforge_less_likely) on fractured bases
+    // 严格非作弊：仅依赖装备上已存在的破裂词缀标签（永不清空），并计入重复重铸时伴生杂词标签稀释。
+    if (variant.kind === 'fractured' && (basePrefixes.length + baseSuffixes.length) > 0) {
+      const fracTags = [...new Set([...basePrefixes, ...baseSuffixes].flatMap((a) => modifierTags(dataset, a)))]
+      if (fracTags.length > 0) {
+        const fracTagSet = new Set(fracTags)
+        const targetSharesFracTag = effectiveTargetSpecs.some((sp) => (sp.tags || []).some((t) => fracTagSet.has(t)))
+        const tagNamesCn = fracTags.slice(0, 4).map((t) => HARVEST_TAG_LABELS[t] || t).join('/')
+        for (const [effectKind, direction, shouldEval] of [
+          ['reforge_more_likely', 'more', targetSharesFracTag],
+          ['reforge_less_likely', 'less', !targetSharesFracTag]
+        ]) {
+          if (!shouldEval) continue
+          const craft = findHarvestCraft(dataset, effectKind)
+          if (!craft) continue
+          const demP = isPoolGoal
+            ? Math.max(0, (goalSpec.sideRequiredSlots?.prefix || 0) - basePrefixes.length)
+            : Math.max(0, effectiveTargetSpecs.filter((s) => s.affixType === 'prefix').length - basePrefixes.length)
+          const demS = isPoolGoal
+            ? Math.max(0, (goalSpec.sideRequiredSlots?.suffix || 0) - baseSuffixes.length)
+            : Math.max(0, effectiveTargetSpecs.filter((s) => s.affixType === 'suffix').length - baseSuffixes.length)
+          const built = buildHarvestTendencyEffectivePool({
+            basePool: baseMainPool,
+            permanentTags: fracTags,
+            direction,
+            lockedPrefixCount: basePrefixes.length,
+            lockedSuffixCount: baseSuffixes.length,
+            maxP,
+            maxS,
+            targetDemandP: demP,
+            targetDemandS: demS
+          })
+          if (!built?.steadyPool?.length) continue
+          const uncertainty = getHarvestTendencyUncertainty(effectKind)
+          const res = evaluateExactRollMethod({
+            id: `roll:harvest:${effectKind}`,
+            rollKind: direction === 'more' ? 'harvest-more-likely' : 'harvest-less-likely',
+            methodLabel: direction === 'more' ? '花园【更可能保留相同词缀】重铸' : '花园【更不可能保留相同词缀】重铸',
+            actionDesc: direction === 'more'
+              ? `依托破裂词缀已有标签【${tagNamesCn}】，反复使用庄园【更可能保留相同词缀】放大同标签词缀权重（社区实测约 ${HARVEST_MORE_MULTIPLIER}×，官方未公开精确倍率）`
+              : `依托破裂词缀已有标签【${tagNamesCn}】，反复使用庄园【更不可能保留相同词缀】压低同标签杂词权重（社区实测约 ${HARVEST_LESS_MULTIPLIER}×，官方未公开精确倍率）`,
+            attemptCosts: craft.cost,
+            initialSetupCosts: initAlchCost,
+            basePrefixes,
+            baseSuffixes,
+            maxP,
+            maxS,
+            mainPool: built.steadyPool,
+            tagPool: null,
+            harvestTag: null,
+            harvestCost: craft.cost,
+            targetSpecs: effectiveTargetSpecs,
+            goalSpec: isPoolGoal ? goalSpec : null,
+            reqOpenP,
+            reqOpenS,
+            priceMap,
+            allowEldritchRescue,
+            resSwapOption,
+            benchSpecs,
+            opportunisticBenchSpecs
+          })
+          if (res?.valid) {
+            res.modelUncertainty = uncertainty
+            res.blockingTip = [res.blockingTip, uncertainty.note].filter(Boolean).join('；')
+          }
+          record(res)
+        }
+      }
     }
   }
 
@@ -4926,7 +5194,10 @@ function evaluateTwoSideStagedCombinations({
     ...effectiveSecondSpecs.map((s) => s.groupId)
   ])
   let resSwapOpt = null
-  if (!isSecondPool) {
+  if (isSecondPool) {
+    const opt = evaluatePoolResistanceSwapOption(dataset, base, itemLevel, variant, secondSideGoalSpec, occupiedGroups, priceMap)
+    if (opt.applicable) resSwapOpt = opt
+  } else {
     for (const candSpec of secondSideRem) {
       if (!candSpec.tags?.includes('resistance')) continue
       const otherG = new Set([...occupiedGroups].filter((g) => g !== candSpec.groupId))
@@ -5996,6 +6267,279 @@ function evaluateTwoSideStagedCombinations({
             }
           }
         })
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Option 3B: Protected Harvest Tendency Reforge (reforge_more_likely / reforge_less_likely)
+    // 严格依托锁定第一侧 + 破裂词缀上真实存在的标签，计入连续未命中时的伴生杂词标签稀释与社区实测倍率不确定性说明。
+    // ------------------------------------------------------------------
+    const lockedAffixes = [...baseSt.prefixes, ...baseSt.suffixes]
+    const lockedTags = [...new Set(lockedAffixes.flatMap((a) => modifierTags(dataset, a)))]
+    if (lockedTags.length > 0) {
+      const lockedTagSet = new Set(lockedTags)
+      const secondSharesLockedTag = effectiveSecondSpecs.some((sp) => (sp.tags || []).some((t) => lockedTagSet.has(t)))
+      const lockedTagNamesCn = lockedTags.slice(0, 4).map((t) => HARVEST_TAG_LABELS[t] || t).join('/')
+      const baseFirstLenTend = firstSide === 'prefix' ? baseSt.prefixes.length : baseSt.suffixes.length
+      const expectedSecSlots = Math.max(1.2, Math.min(base.maxAffixes[secondSide], 4.8 - baseFirstLenTend))
+      const useEldUnbrickTend = Boolean(eldritchProt && eldAnnulP.valid)
+      const eldUnbrickCostTend = useEldUnbrickTend ? eldAnnulP.unitChaos : null
+      const s1NeedsResetScourTend = s1Stage?.policy?.kind === 'alt-aug-regal' && scourP.valid
+      const nonFracSecondFullTend = Math.max(1, base.maxAffixes[secondSide] - secondSidePreSpecs.length)
+
+      for (const [effectKind, direction, shouldEval] of [
+        ['reforge_more_likely', 'more', secondSharesLockedTag],
+        ['reforge_less_likely', 'less', !secondSharesLockedTag]
+      ]) {
+        if (!shouldEval) continue
+        const tendCraft = findHarvestCraft(dataset, effectKind)
+        if (!tendCraft) continue
+        const secDem = isSecondPool
+          ? Math.max(1, secondSideGoalSpec?.sideRequiredSlots?.[secondSide] || 1)
+          : Math.max(1, effectiveSecondSpecs.filter((s) => s.affixType === secondSide).length)
+        const builtTend = buildHarvestTendencyEffectivePool({
+          basePool: mainPool,
+          permanentTags: lockedTags,
+          direction,
+          expectedMutableSlots: expectedSecSlots,
+          mutableSide: secondSide,
+          lockedPrefixCount: baseSt.prefixes.length,
+          lockedSuffixCount: baseSt.suffixes.length,
+          maxP: base.maxAffixes.prefix,
+          maxS: base.maxAffixes.suffix,
+          targetDemandP: secondSide === 'prefix' ? secDem : 0,
+          targetDemandS: secondSide === 'suffix' ? secDem : 0
+        })
+        if (!builtTend?.steadyPool?.length) continue
+        const uncertainty = getHarvestTendencyUncertainty(effectKind)
+        const tendStageMode = direction === 'more' ? 'locked-harvest-more-likely' : 'locked-harvest-less-likely'
+
+        for (const lock of rerollBenchLocks.slice(0, 2)) {
+          const effectiveReqOpenFirst = reqOpenFirstAfter
+          const attemptCosts = sumCosts([lock.lockCostsPerAttempt, tendCraft.cost])
+          const pricedAtt = priceCostList(attemptCosts, priceMap)
+          if (!pricedAtt.valid) {
+            unpriced.push({ candidateId: `s2:harvest:${effectKind}`, name: `${lock.label} + 花园同类倾向重铸`, missingPrices: pricedAtt.missing })
+            continue
+          }
+
+          const swapModes = resSwapOpt?.applicable ? [null, resSwapOpt] : [null]
+          let bestTend = null
+          for (const activeSwap of swapModes) {
+            const dist = computeExactRareRollDistribution({
+              basePrefixes: baseSt.prefixes,
+              baseSuffixes: baseSt.suffixes,
+              maxP: base.maxAffixes.prefix,
+              maxS: base.maxAffixes.suffix,
+              mainPool: builtTend.steadyPool,
+              tagPool: null,
+              targetSpecs: effectiveSecondSpecs,
+              goalSpec: isSecondPool ? secondSideGoalSpec : null,
+              reqOpenP: secondSide === 'prefix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              reqOpenS: secondSide === 'suffix' ? reqOpenSecondAfter : effectiveReqOpenFirst,
+              resSwapPlan: activeSwap,
+              benchSpecs,
+              opportunisticBenchSpecs
+            })
+            if (!(dist.pHitTotal > 0)) continue
+
+            const pMissFull = lock.kind === 'fractured-only'
+              ? 0
+              : (secondSide === 'prefix' ? dist.missFullPProb : dist.missFullSProb)
+            const pMissFullFirst = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0))
+              ? 0
+              : (firstSide === 'prefix' ? (dist.missNeedOpenPProb || 0) : (dist.missNeedOpenSProb || 0))
+            const pMissBothFull = (lock.kind === 'fractured-only' || !(effectiveReqOpenFirst > 0))
+              ? 0
+              : (secondSide === 'prefix' ? (dist.missFullPAndNeedOpenSProb || 0) : (dist.missFullSAndNeedOpenPProb || 0))
+
+            let pHitRescued = 0
+            let annulsPerHitRescue = 0
+            let pHitRescueBrick = 0
+            if (dist.blockedOutcomes.length > 0 && (useEldUnbrickTend || annulP.valid)) {
+              for (const b of dist.blockedOutcomes) {
+                if (useEldUnbrickTend && b.lackingSide !== 'both') {
+                  const tot = b.helpfulJunk + b.vulnerableLacking
+                  if (tot > 0) {
+                    pHitRescued += b.prob * (b.helpfulJunk / tot)
+                    if (b.lackingSide === firstSide && firstSideNonFracCount > 0) {
+                      pHitRescueBrick += b.prob * (firstSideNonFracCount / tot)
+                    }
+                    annulsPerHitRescue += b.prob
+                  }
+                } else if (annulP.valid) {
+                  const tot = b.helpfulJunk + b.neutralJunk + b.vulnerableTargets + firstJunkCountFromS1
+                  if (tot > 0) {
+                    pHitRescued += b.prob * (b.helpfulJunk / tot)
+                    pHitRescueBrick += b.prob * (firstSideNonFracCount / tot)
+                    annulsPerHitRescue += b.prob
+                  }
+                }
+              }
+            }
+
+            const firstFullJunkCount = Math.max(1, (base.maxAffixes[firstSide] - effectiveReqOpenFirst + 1) - firstSideTargetSlots)
+            const outerRestartBaseTend = (!s1Stage && awakenerStartRoute?.stage0)
+              ? (awakenerStartRoute.stage0.craftOnlyChaos ?? awakenerStartRoute.stage0.expectedChaos ?? 0)
+              : 0
+            const outerNeedsResetScourTend = Boolean(
+              !s1Stage
+              && awakenerStartRoute?.dominanceMeta
+              && awakenerStartRoute.dominanceMeta.prepMode !== 'rare-harvest'
+              && scourP.valid
+            )
+            const mk = solveLockedRerollWithFullBrickMarkov({
+              stage1Chaos: s1Chaos + outerRestartBaseTend,
+              stage1RestartResetChaos: (s1NeedsResetScourTend || outerNeedsResetScourTend) ? scourP.unitChaos : 0,
+              attemptChaos: pricedAtt.totalChaos,
+              pHitClean: dist.pHitClean,
+              pHitRescued,
+              annulsPerHitRescueAttempt: annulsPerHitRescue,
+              pHitRescueBrickStage1: pHitRescueBrick,
+              pMissFull,
+              pMissFullFirst,
+              pMissBothFull,
+              firstFullJunkCount,
+              annulCostChaos: useEldUnbrickTend ? eldAnnulP.unitChaos : (annulP.valid ? annulP.unitChaos : Infinity),
+              eldritchSafeAnnulCostChaos: eldUnbrickCostTend,
+              nonFracFirstCount: firstSideNonFracCount,
+              nonFracFirstJunkCount: firstJunkCountFromS1,
+              nonFracSecondFullCount: nonFracSecondFullTend
+            })
+            if (!mk.valid) continue
+
+            let avgSwapChaos = 0
+            const avgSwapCosts = []
+            if (activeSwap && dist.swapSharesByElement?.size > 0) {
+              for (const sib of activeSwap.siblings) {
+                const share = dist.swapSharesByElement.get(sib.element) || 0
+                if (share > 0) {
+                  avgSwapChaos += share * sib.convertCostChaos
+                  avgSwapCosts.push(...scaleCosts(sib.convertCost, share))
+                }
+              }
+            }
+
+            let avgOppBenchChaos = 0
+            const avgOppBenchCosts = []
+            if (opportunisticBenchSpecs.length > 0 && dist.benchFinishShares?.size > 0) {
+              for (const [bSpec, share] of dist.benchFinishShares.entries()) {
+                if (share > 0 && bSpec?.qualifyingBenchOption?.pricedValid) {
+                  avgOppBenchChaos += share * bSpec.qualifyingBenchOption.chaosCost
+                  avgOppBenchCosts.push(...scaleCosts(bSpec.qualifyingBenchOption.cost, share))
+                }
+              }
+            }
+
+            const domOrbOnceTend = (useEldUnbrickTend && (pMissFull > 0 || annulsPerHitRescue > 0))
+              ? [{ resourceId: eldritchProt.domOrb.id, resourceName: eldritchProt.domOrb.name, amount: 1 }]
+              : []
+            const domOnceChaosTend = domOrbOnceTend.length ? eldritchProt.domOrbChaos : 0
+            const totalAnnuls = (mk.expectedUnbrickAnnuls || 0) + (mk.expectedRescueAnnuls || 0)
+            const annulRes = totalAnnuls > 0
+              ? [{
+                  resourceId: useEldUnbrickTend ? 'currency:eldritch-annulment' : 'currency:annulment',
+                  resourceName: useEldUnbrickTend ? '古灵无效石' : '剥离石',
+                  amount: totalAnnuls
+                }]
+              : []
+            const resetRes = ((s1NeedsResetScourTend || outerNeedsResetScourTend) && mk.expectedStage1Restarts > 0)
+              ? [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: mk.expectedStage1Restarts }]
+              : []
+            const s2TotalRes = sumCosts([
+              scaleCosts(attemptCosts, mk.expectedAttempts),
+              annulRes,
+              domOrbOnceTend,
+              resetRes,
+              avgSwapCosts,
+              avgOppBenchCosts
+            ])
+            const s2PricedTend = priceCostList(s2TotalRes, priceMap)
+            const s2Chaos = s2PricedTend.valid
+              ? s2PricedTend.totalChaos
+              : (mk.stage2DirectChaos + domOnceChaosTend + avgSwapChaos + avgOppBenchChaos)
+            const totalC = mk.stage1Multiplier * (s1Chaos + outerRestartBaseTend) + s2Chaos - outerRestartBaseTend
+            if (!bestTend || totalC < bestTend.totalC) {
+              bestTend = {
+                totalC,
+                mk,
+                s2TotalRes,
+                s2Chaos,
+                usedSwap: Boolean(activeSwap && avgSwapChaos > 0),
+                activeSwap,
+                pMissFull,
+                avgOppBenchChaos,
+                avgOppBenchCosts
+              }
+            }
+          }
+
+          if (!bestTend) continue
+          const { totalC, mk, s2TotalRes, s2Chaos, usedSwap, activeSwap, pMissFull, avgOppBenchChaos = 0, avgOppBenchCosts = [] } = bestTend
+          const scaledS1 = s1Stage
+            ? {
+                ...s1Stage,
+                expectedAttempts: s1Stage.expectedAttempts * mk.stage1Multiplier,
+                expectedChaos: s1Chaos * mk.stage1Multiplier,
+                p50Chaos: s1Stage.p50Chaos,
+                p90Chaos: s1Stage.p90Chaos * Math.max(1, mk.stage1Multiplier),
+                totalResources: scaleCosts(s1Res, mk.stage1Multiplier)
+              }
+            : null
+          const secondTendDisp = isSecondPool ? formatPoolTargetSummaryCn(secondSideGoalSpec) : null
+          const tendNameCn = direction === 'more' ? '更可能保留相同词缀' : '更不可能保留相同词缀'
+          const s2Stage = {
+            valid: true,
+            stageKind: 'second-side',
+            title: `第二侧（${secondLabel}）跨侧保护花园同类倾向重铸`,
+            methodLabel: `${lock.label} + 花园【${tendNameCn}】重铸${usedSwap ? ' + 花园转抗增权' : ''}`,
+            actionSummary: `附魔【${lock.label}】保护已完成${firstLabel}（携带标签【${lockedTagNamesCn}】），使用庄园【${tendNameCn}】重铸${secondLabel}（社区实测约 ${uncertainty.multiplier}×，单次成功率 ${(mk.pSuccess * 100).toFixed(2)}%${mk.stage1Multiplier > 1.001 ? `，已精确计入满词剥离回退风险 ×${mk.stage1Multiplier.toFixed(2)}` : ''}）`,
+            blockingTip: [lock.matronNote, uncertainty.note, useEldUnbrickTend && pMissFull > 0 ? '若重铸填满 3 词，用古灵无效石 100% 无损腾出空位继续锁侧' : ''].filter(Boolean).join('；'),
+            modelUncertainty: uncertainty,
+            successCondition: secondTendDisp
+              ? `达成：${secondTendDisp.text}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`
+              : `命中${secondSideRem.map((s) => `≥${s.tierName} ${s.name}`).join(' + ')}${reqOpenSecondAfter > 0 ? `，且保留 ≥${reqOpenSecondAfter} 空${secondLabel}` : ''}${effectiveReqOpenFirst > 0 ? `，且保留 ≥${effectiveReqOpenFirst} 空${firstLabel}` : ''}`,
+            ...(secondTendDisp ? { poolSummary: secondTendDisp.poolSummary } : {}),
+            failureFallback: useEldUnbrickTend
+              ? `未命中继续上【${lock.label}】执行同类倾向重铸；若填满 3 词则用【古灵无效石】安全清 1 词（第一侧零风险）`
+              : `未命中继续上【${lock.label}】执行同类倾向重铸；若填满 3 词则点【剥离石】腾空位（若剥毁第一侧则回退重做第一侧，成本已精确计入）`,
+            hitProbability: mk.pSuccess,
+            expectedAttempts: mk.expectedAttempts,
+            expectedChaos: s2Chaos,
+            p50Chaos: geometricQuantileAttempts(mk.pSuccess, 0.5) * pricedAtt.totalChaos,
+            p90Chaos: geometricQuantileAttempts(mk.pSuccess, 0.9) * pricedAtt.totalChaos,
+            attemptCosts,
+            totalResources: s2TotalRes,
+            avgOppBenchChaos,
+            avgOppBenchCosts
+          }
+          combinations.push({
+            totalChaos: totalC,
+            ...(awakenerStartRoute && !s1Stage && mk.stage1Multiplier > 1 + 1e-6 ? { stage0Multiplier: mk.stage1Multiplier } : {}),
+            stages: scaledS1 ? [scaledS1, s2Stage] : [s2Stage],
+            policy: {
+              kind: 'two-side-staged',
+              firstSide,
+              firstSideSpecs: firstSideAllSpecs,
+              ...(isFirstPool ? { firstSideGoalSpec } : {}),
+              stage1Policy: s1Stage?.policy || null,
+              stage2: {
+                mode: tendStageMode,
+                lockKind: lock.kind,
+                lockMetaId: lock.lockMetaId,
+                requiredMinLock: lock.requiredMinLock || 3,
+                harvestCost: tendCraft.cost,
+                targetSpecs: effectiveSecondSpecs,
+                ...(isSecondPool ? { goalSpec: secondSideGoalSpec } : {}),
+                opportunisticBenchSpecs,
+                reqOpenAfter: reqOpenSecondAfter,
+                reqOpenFirstAfter: effectiveReqOpenFirst,
+                resSwapPlan: activeSwap,
+                useEldritchUnbrick: useEldUnbrickTend
+              }
+            }
+          })
+        }
       }
     }
   }
@@ -7511,6 +8055,15 @@ function aggregatePlanRiskAndShoppingList({
       stageResources,
       ...(st.recombinatorMode ? { recombinatorMode: st.recombinatorMode } : {}),
       ...(scaledRecombFee ? { recombinatorFee: scaledRecombFee } : {}),
+      ...(st.modelUncertainty ? {
+        modelUncertainty: {
+          ...st.modelUncertainty,
+          badgeLabel: normalizeSimplifiedCnText(st.modelUncertainty.badgeLabel || ''),
+          sourceLabel: normalizeSimplifiedCnText(st.modelUncertainty.sourceLabel || ''),
+          note: normalizeSimplifiedCnText(st.modelUncertainty.note || '')
+        }
+      } : {}),
+      ...(st.exclusivePaddingInfo ? { exclusivePaddingInfo: st.exclusivePaddingInfo } : {}),
       ...(st.skippedPoolModLabels?.length ? { skippedPoolModLabels: st.skippedPoolModLabels } : {}),
       ...(st.poolSkipNotice ? { poolSkipNotice: normalizeSimplifiedCnText(st.poolSkipNotice) } : {}),
       ...(st.dynamicBenchCandidates?.length ? { dynamicBenchCandidates: st.dynamicBenchCandidates.map((lbl) => normalizeSimplifiedCnText(lbl)) } : {}),
@@ -7718,6 +8271,12 @@ function aggregatePlanRiskAndShoppingList({
     priceTime,
     scopeNotice: '基于 POE1 3.30.0 精确解析概率池、全流程吸收态马尔可夫方程与古灵/剥离决策树求解',
     ...(planRecombinatorFee ? { recombinatorFee: planRecombinatorFee } : {}),
+    ...(formattedStages.some((st) => st.modelUncertainty) ? {
+      modelUncertainties: formattedStages
+        .map((st) => st.modelUncertainty)
+        .filter(Boolean)
+        .filter((u, idx, arr) => arr.findIndex((x) => x.note === u.note) === idx)
+    } : {}),
     ...(operationalFriction ? { operationalFriction } : {}),
     ...(includePolicy && policy ? { policy } : {})
   }

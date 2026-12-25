@@ -1401,6 +1401,115 @@ export function evaluateResistanceSwapOption(dataset, base, itemLevel, variant, 
   }
 }
 
+/**
+ * 匹配池（N 选 K）语义层的花园元素抗性互转分析器（P1-7#4）。
+ * 规则严格遵循 PoE 1 庄园 convert_resistance：
+ * - 仅将「未在匹配池或必选目标中出现、且未被其他词缀组占用」的外部同系列元素抗性作为等价转换源；
+ * - 若三系抗性已全部直接在匹配池中，无需转抗（直接命中零成本）；
+ * - 若匹配池/必选目标仅包含 1~2 系元素抗性（如必选火抗 + 可选池，或可选池 [火抗, 混抗, 敏捷]），
+ *   则外部 1~2 系同阶抗性可作为等价命中目标，按精确条件概率计入花园转抗命能成本。
+ */
+export function evaluatePoolResistanceSwapOption(dataset, base, itemLevel, variant, goalSpec, occupiedGroupIds = new Set(), priceMap = {}) {
+  if (!goalSpec) return { applicable: false, siblings: [] }
+  const requiredSpecs = Array.isArray(goalSpec.requiredSpecs) ? goalSpec.requiredSpecs : []
+  const activePools = (goalSpec.pools || []).filter((p) => Number(p?.optionalMinCount) > 0)
+  const allCandidates = [
+    ...requiredSpecs,
+    ...activePools.flatMap((p) => p.specs || [])
+  ]
+  const elements = ['fire', 'cold', 'lightning']
+  const singleResSpecs = []
+  const seenGroup = new Set()
+  for (const sp of allCandidates) {
+    if (!sp || sp.isAspect || sp.isFracturedOnSource || !sp.modifier) continue
+    if (sp.modifier.source !== 'natural' || !sp.modifier.tags?.includes('resistance')) continue
+    const matchedEls = elements.filter((el) => sp.modifier.tags.includes(el))
+    if (matchedEls.length !== 1) continue
+    if (seenGroup.has(sp.groupId)) continue
+    seenGroup.add(sp.groupId)
+    singleResSpecs.push({
+      spec: sp,
+      element: matchedEls[0],
+      normEffect: normalizeResistanceSwapEffect(sp.modifier.effectKey || sp.text),
+      isRequired: requiredSpecs.includes(sp)
+    })
+  }
+  if (!singleResSpecs.length) return { applicable: false, siblings: [] }
+
+  // 按归一化抗性词缀效果分组（通常为标准三系元素抗性）
+  const byEffect = new Map()
+  for (const entry of singleResSpecs) {
+    const key = `${entry.spec.affixType}:${entry.normEffect}`
+    if (!byEffect.has(key)) byEffect.set(key, [])
+    byEffect.get(key).push(entry)
+  }
+
+  for (const group of byEffect.values()) {
+    // 若三系元素抗性均已存在于目标/匹配池中，全部均可直接命中，无需转抗
+    if (group.length >= 3) continue
+    group.sort((a, b) => Number(b.isRequired) - Number(a.isRequired))
+    const targetSpecs = group.map((g) => g.spec)
+    const presentGroupSet = new Set(targetSpecs.map((s) => s.groupId))
+    const externalOccupied = new Set([...occupiedGroupIds].filter((g) => !presentGroupSet.has(g)))
+    for (const gid of presentGroupSet) externalOccupied.add(gid)
+
+    // 针对每个目标抗性评估外部兄弟元素，合并按源元素分组（同一外部元素可能可转入 1 或 2 个池内目标抗性）
+    const sibByElement = new Map()
+    for (const gEntry of group) {
+      const otherOccupied = new Set([...externalOccupied])
+      otherOccupied.delete(gEntry.spec.groupId)
+      const opt = evaluateResistanceSwapOption(dataset, base, itemLevel, variant, gEntry.spec, otherOccupied, priceMap)
+      if (!opt.applicable) continue
+      for (const sib of opt.siblings) {
+        if (presentGroupSet.has(sib.modifier.groupId)) continue
+        const targetEntry = {
+          targetSpec: gEntry.spec,
+          targetElement: gEntry.element,
+          eligibleTiers: sib.eligibleTiers,
+          eligibleTierIds: sib.eligibleTierIds,
+          convertCraft: sib.convertCraft,
+          convertCost: sib.convertCost,
+          convertCostChaos: sib.convertCostChaos
+        }
+        const prev = sibByElement.get(sib.element)
+        if (!prev) {
+          sibByElement.set(sib.element, {
+            ...sib,
+            targetSpec: gEntry.spec,
+            targetElement: gEntry.element,
+            targets: [targetEntry]
+          })
+        } else {
+          prev.targets.push(targetEntry)
+          // 合并可转换的最高允许阶级并集，并按最便宜转换作为主成本展示
+          for (const tid of sib.eligibleTierIds) prev.eligibleTierIds.add(tid)
+          prev.targets.sort((a, b) => a.convertCostChaos - b.convertCostChaos)
+          const cheapest = prev.targets[0]
+          prev.targetSpec = cheapest.targetSpec
+          prev.targetElement = cheapest.targetElement
+          prev.convertCraft = cheapest.convertCraft
+          prev.convertCost = cheapest.convertCost
+          prev.convertCostChaos = cheapest.convertCostChaos
+        }
+      }
+    }
+
+    const siblings = [...sibByElement.values()]
+    if (siblings.length > 0) {
+      return {
+        applicable: true,
+        isPoolSwap: true,
+        targetSpec: targetSpecs[0],
+        targetSpecs,
+        targetElement: group[0].element,
+        siblings
+      }
+    }
+  }
+
+  return { applicable: false, siblings: [] }
+}
+
 export function solveOptimalAnnulmentRescue({
   rollCostChaos,
   pClean,

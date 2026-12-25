@@ -1,7 +1,7 @@
 import { addRandomAffix, bucketModifierFamilies, pickWeighted, rebuildMetaState, rollItem, rolledAffix } from '../actionProviders.js'
 import { clearMutableAffixes, effectiveLockedCount, eligibleModifierTiers, mutableAffixes, removeAffix, resolveProtectedAffixSet } from '../craftState.js'
 import { findBaseById, findModifierById } from '../datasetIndex.js'
-import { HARVEST_CATEGORY_LABELS, HARVEST_INFLUENCES, HARVEST_LESS_MULTIPLIER, HARVEST_MORE_MULTIPLIER, HARVEST_TAG_LABELS, blockedByRollMeta, conversionSources, conversionTargets, createSameTypePoolTransform, existingHarvestTags, harvestCraftCategory, harvestUnavailableExplanation, isEquipmentHarvestCraft, qualityEffectMatchesBase } from '../harvestRules.js'
+import { HARVEST_CATEGORY_LABELS, HARVEST_INFLUENCES, HARVEST_LESS_MULTIPLIER, HARVEST_MORE_MULTIPLIER, HARVEST_TAG_LABELS, blockedByRollMeta, conversionSources, conversionTargets, createSameTypePoolTransform, existingHarvestTags, getHarvestTendencyUncertainty, harvestCraftCategory, harvestUnavailableExplanation, isEquipmentHarvestCraft, qualityEffectMatchesBase } from '../harvestRules.js'
 import { normalizeCraftState } from '../model.js'
 import { EQUIPMENT_ITEM_CLASSES } from '../variantRules.js'
 import {
@@ -162,12 +162,20 @@ export function listManualHarvestCrafts(dataset, session) {
   const items = (dataset.crafts ?? []).filter((craft) => craft.provider === 'harvest').map((craft) => {
     const availability = harvestCraftAvailability(dataset, session, base, craft)
     const category = harvestCraftCategory(craft.effectKind)
+    const tendencyMeta = ['reforge_more_likely', 'reforge_less_likely'].includes(craft.effectKind)
+      ? getHarvestTendencyUncertainty(craft.effectKind)
+      : null
     return {
       ...structuredClone(craft), category, categoryLabel: HARVEST_CATEGORY_LABELS[category],
       canApply: availability.canApply, selectable: availability.canApply,
       unavailableReason: availability.reason, candidateCount: availability.candidateCount,
       tagLabel: HARVEST_TAG_LABELS[craft.params.tag] ?? '',
-      consequences: availability.canApply ? `当前状态有 ${availability.candidateCount} 个合法候选结果` : availability.reason
+      consequences: availability.canApply ? `当前状态有 ${availability.candidateCount} 个合法候选结果` : availability.reason,
+      ...(tendencyMeta ? {
+        probabilityModel: tendencyMeta.modelVersion,
+        probabilityModelSource: tendencyMeta.sourceLabel,
+        probabilityModelNote: tendencyMeta.note
+      } : {})
     }
   })
   return {

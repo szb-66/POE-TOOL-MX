@@ -570,6 +570,9 @@
           <div v-if="hoveredMeta.replacesExisting">
             <b>替换：</b>{{ hoveredMeta.replacedAffix?.displayText || hoveredMeta.replacedAffix?.text || hoveredMeta.replacedAffix?.displayName || hoveredMeta.replacedAffix?.name }}（+1 重铸石）
           </div>
+          <div v-if="hoveredMeta.probabilityModelNote" class="gt-model-note">
+            <b>模型说明：</b>{{ hoveredMeta.probabilityModelNote }}
+          </div>
           <div v-if="hoveredMeta.unlock && hoveredMeta.unlock !== '默认解锁'"><b>解锁：</b>{{ hoveredMeta.unlock }}</div>
         </div>
 
@@ -847,6 +850,8 @@ function onHoverEnter(event, domain, actionId, item, payload = {}) {
     destructive: item.destructive,
     requiresVaal: item.requiresVaal,
     probabilityModel: item.probabilityModel,
+    probabilityModelSource: item.probabilityModelSource || '',
+    probabilityModelNote: item.probabilityModelNote || '',
     unavailableReason: item.unavailableReason,
     iconSrc: materialIconSrc(iconId),
     canPreview
@@ -1469,6 +1474,15 @@ defineExpose({ resetForSession })
   font-size: 11px;
   color: var(--text-secondary);
   b { color: var(--text-regular); }
+}
+.gt-model-note {
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(230, 162, 60, 0.12);
+  border: 1px solid rgba(230, 162, 60, 0.35);
+  color: var(--text-regular);
+  font-size: 11px;
+  line-height: 1.45;
 }
 .gt-error {
   padding: 5px 7px;

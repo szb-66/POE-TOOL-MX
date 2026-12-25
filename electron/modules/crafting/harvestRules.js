@@ -10,8 +10,43 @@ export const HARVEST_TAGS = Object.freeze([
 ].map(([id, label]) => ({ id, label })))
 
 export const HARVEST_TAG_LABELS = Object.freeze(Object.fromEntries(HARVEST_TAGS.map(({ id, label }) => [id, label])))
-export const HARVEST_MORE_MULTIPLIER = 10
-export const HARVEST_LESS_MULTIPLIER = 0.1
+
+/**
+ * 花园同类倾向重铸（reforge_more_likely / reforge_less_likely）权重倍率集中配置。
+ *
+ * 数据来源与不确定性说明：
+ * - GGG 官方从未公开「重置并更可能/更不可能保留相同词缀类型」的服务端精确倍率；
+ * - PoE 1 3.19 庄园改版将旧版 "much more likely"（早期社区约 90×）下调为 "more likely"；
+ * - 依据 PoE 1 社区实测与主流做装模拟器（Craft of Exile / Prohibited Library / poewiki 社区统计），
+ *   当前版本实测近似为：保留相同词缀标签权重约 10×（部分样本区间 5×~10×），较少相同标签约 0.1×；
+ * - 所有模块（手动模拟、最优路径规划器、独立蒙特卡洛验真）均统一读取此常量，便于后续按更新实测一键校准。
+ */
+export const HARVEST_TENDENCY_MODEL_CONFIG = Object.freeze({
+  moreLikelyMultiplier: 10,
+  lessLikelyMultiplier: 0.1,
+  estimatedRangeLabel: '5×~10×（反向约 0.1×）',
+  modelVersion: 'poe1-3.19+-community-10x',
+  sourceLabel: '社区实测（Craft of Exile / Prohibited Library / poewiki）',
+  uncertaintyNote: '官方未公开精确倍率；3.19 改版后社区实测同标签权重约 10×（常见波动区间 5×~10×）、反向约 0.1×，期望成本仅供参考。'
+})
+
+export const HARVEST_MORE_MULTIPLIER = HARVEST_TENDENCY_MODEL_CONFIG.moreLikelyMultiplier
+export const HARVEST_LESS_MULTIPLIER = HARVEST_TENDENCY_MODEL_CONFIG.lessLikelyMultiplier
+
+export function getHarvestTendencyUncertainty(effectKind) {
+  const isMore = effectKind === 'reforge_more_likely' || effectKind === 'more'
+  const mult = isMore ? HARVEST_TENDENCY_MODEL_CONFIG.moreLikelyMultiplier : HARVEST_TENDENCY_MODEL_CONFIG.lessLikelyMultiplier
+  return {
+    badgeLabel: isMore ? `社区实测 ~${mult}×` : `社区实测 ~${mult}×`,
+    modelVersion: HARVEST_TENDENCY_MODEL_CONFIG.modelVersion,
+    sourceLabel: HARVEST_TENDENCY_MODEL_CONFIG.sourceLabel,
+    multiplier: mult,
+    note: isMore
+      ? `当前按社区实测近似 ${mult}× 同标签增权计算（${HARVEST_TENDENCY_MODEL_CONFIG.sourceLabel}）。${HARVEST_TENDENCY_MODEL_CONFIG.uncertaintyNote}`
+      : `当前按社区实测近似 ${mult}× 同标签降权计算（${HARVEST_TENDENCY_MODEL_CONFIG.sourceLabel}）。${HARVEST_TENDENCY_MODEL_CONFIG.uncertaintyNote}`
+  }
+}
+
 export const HARVEST_INFLUENCES = Object.freeze(['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord'])
 
 export const HARVEST_CATEGORY_LABELS = Object.freeze({

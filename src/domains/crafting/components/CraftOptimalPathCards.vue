@@ -95,6 +95,17 @@
               <span class="variant-chip">
                 起手：{{ formatStartingVariantLabel(primaryPlan.startingVariant) }}
               </span>
+              <el-tooltip
+                v-for="(unc, uIdx) in (primaryPlan.modelUncertainties || [])"
+                :key="`p1-unc-${uIdx}`"
+                placement="top"
+                :content="`${unc.sourceLabel ? `来源：${unc.sourceLabel}。` : ''}${unc.note}`"
+                effect="dark"
+              >
+                <span class="uncertainty-pill" data-testid="plan-uncertainty-pill">
+                  {{ unc.badgeLabel || '社区实测近似' }} ⓘ
+                </span>
+              </el-tooltip>
             </div>
 
             <div class="route-metrics">
@@ -471,6 +482,16 @@
                     <span v-if="stage.methodLabel" class="method-pill">
                       {{ cleanCraftDisplayText(stage.methodLabel) }}
                     </span>
+                    <el-tooltip
+                      v-if="stage.modelUncertainty"
+                      placement="top"
+                      :content="`${stage.modelUncertainty.sourceLabel ? `来源：${stage.modelUncertainty.sourceLabel}。` : ''}${stage.modelUncertainty.note}`"
+                      effect="dark"
+                    >
+                      <span class="uncertainty-pill" data-testid="stage-uncertainty-pill">
+                        {{ stage.modelUncertainty.badgeLabel || '社区实测近似' }} ⓘ
+                      </span>
+                    </el-tooltip>
                   </div>
                   <div class="stage-head-right">
                     <strong class="stage-cost">{{ formatCurrencyDual(stage.expectedChaos, dcRate) }}</strong>
@@ -1991,6 +2012,20 @@ defineExpose({ alternativesExpanded, toggleAlternatives })
   border: 1px solid var(--el-color-warning-light-5);
   background: var(--surface-1);
   color: var(--text-primary);
+}
+
+.uncertainty-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--el-color-warning-dark-2, #b88230);
+  background: var(--el-color-warning-light-9, rgba(230, 162, 60, 0.12));
+  border: 1px solid var(--el-color-warning-light-5, rgba(230, 162, 60, 0.35));
+  cursor: help;
 }
 
 .diagnostic-actions {

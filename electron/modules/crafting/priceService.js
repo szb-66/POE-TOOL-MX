@@ -17,6 +17,42 @@ import {
 const CACHE_TTL_MS = 60 * 60 * 1000
 const STALE_MS = 24 * 60 * 60 * 1000
 const YESTERDAY_STALE_MS = 48 * 60 * 60 * 1000
+const DEFAULT_BEAST_TRADE_MIN_INTERVAL_MS = 1200
+
+/**
+ * 核心做装野兽在官方市集目录（catalog.json / catalog.international.json）中的精确名称映射。
+ * 用于在价格库（cn-price-db / poe.ninja）缺少野兽报价时，通过已登录的官方市集一口价通道拉取真实行情；
+ * 严禁编造估价：未登录、孤立赛季或市集无挂单时保持未定价并沿用现有提示。
+ */
+export const OPTIMIZER_CORE_BEAST_TRADE_SPECS = Object.freeze([
+  Object.freeze({ resourceId: 'beast:wild-bristle-matron', tradeNameCn: '荒野母兽', tradeNameEn: 'Wild Bristle Matron', unique: false, autoQueryOnRefresh: true }),
+  Object.freeze({ resourceId: 'beast:craicic-chimeral', tradeNameCn: '深海鸣蛙', tradeNameEn: 'Craicic Croaker', unique: false, autoQueryOnRefresh: true }),
+  Object.freeze({ resourceId: 'beast:farric-wolf-alpha', tradeNameCn: '大地巨狼', tradeNameEn: 'Farric Wolf Alpha', unique: false, autoQueryOnRefresh: true }),
+  Object.freeze({ resourceId: 'beast:farric-lynx-alpha', tradeNameCn: '大地巨型猞猁', tradeNameEn: 'Farric Lynx Alpha', unique: false, autoQueryOnRefresh: true }),
+  Object.freeze({ resourceId: 'beast:the-black-morrigan', tradeNameCn: '黑羽之莫丽根', tradeNameEn: 'Black Mórrigan', unique: true, autoQueryOnRefresh: false }),
+  Object.freeze({ resourceId: 'beast:farrul-first-of-the-plains', tradeNameCn: '大地初子 法瑞尔', tradeNameEn: 'Farrul, First of the Plains', unique: false, autoQueryOnRefresh: false }),
+  Object.freeze({ resourceId: 'beast:saqawal-first-of-the-sky', tradeNameCn: '苍空初子 萨奇沃', tradeNameEn: 'Saqawal, First of the Sky', unique: false, autoQueryOnRefresh: false }),
+  Object.freeze({ resourceId: 'beast:craiceann-first-of-the-deep', tradeNameCn: '深海初子 克林斯昂', tradeNameEn: 'Craiceann, First of the Deep', unique: false, autoQueryOnRefresh: false }),
+  Object.freeze({ resourceId: 'beast:fenumus-first-of-the-night', tradeNameCn: '暗夜初子 费努姆斯', tradeNameEn: 'Fenumus, First of the Night', unique: false, autoQueryOnRefresh: false })
+])
+
+export function buildCapturedBeastTradeItemText(spec, serverId = 'cn') {
+  if (!spec) return ''
+  if (serverId === 'international') {
+    const rarity = spec.unique ? 'Unique' : 'Rare'
+    return `Item Class: Stackable Currency\nRarity: ${rarity}\n${spec.tradeNameEn}\n--------\nRight-click to add this to your bestiary.`
+  }
+  const rarity = spec.unique ? '传奇' : '稀有'
+  return `物品类别: 可堆叠通货\n稀 有 度: ${rarity}\n${spec.tradeNameCn}\n--------\n右击把该物品添加到你的魔物园中。`
+}
+
+function defaultWaitMs(ms) {
+  if (!(ms > 0)) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
 
 /**
  * 基础低阶/NPC 恒定通货安全回退锚点（仅针对浮士德盘口常年不挂牌的低阶通货，单位：混沌石 C）。
@@ -139,7 +175,32 @@ export function priceHealth(record, now = Date.now()) {
   return { valid: true, reason: '', warning: record.warning || (record.error ? record.errorInfo || 'API 标记为 OCR 异常' : '') }
 }
 
-export function normalizeCnSnapshotPrices(payload) {
+function findSnapshotLeagueBucket(itemsByLeague, targetLeague = '') {
+  if (!itemsByLeague || typeof itemsByLeague !== 'object') return null
+  const norm = (val) => String(val || '').trim().toLowerCase().replace(/\s+/g, '').replace(/赛季$/u, '')
+  const trimmed = String(targetLeague || '').trim()
+  if (trimmed) {
+    if (itemsByLeague[trimmed] && typeof itemsByLeague[trimmed] === 'object') {
+      return { league: trimmed, bucket: itemsByLeague[trimmed] }
+    }
+    const targetKey = norm(trimmed)
+    for (const [key, bucket] of Object.entries(itemsByLeague)) {
+      if (!bucket || typeof bucket !== 'object') continue
+      if (norm(key) === targetKey) return { league: key, bucket }
+    }
+    return null
+  }
+  for (const [key, bucket] of Object.entries(itemsByLeague)) {
+    if (!bucket || typeof bucket !== 'object') continue
+    if (isChallengeCurrencyIsolatedLeague(key)) continue
+    if (Array.isArray(bucket.entries) && bucket.entries.length > 0) {
+      return { league: key, bucket }
+    }
+  }
+  return null
+}
+
+export function normalizeCnSnapshotPrices(payload, { league = '' } = {}) {
   const currency = payload?.currency || payload || {}
   const rawItems = Array.isArray(currency.items) ? currency.items : []
   const observedAt = String(currency.cleanedAt || payload?.generatedAt || new Date().toISOString())
@@ -166,6 +227,69 @@ export function normalizeCnSnapshotPrices(payload) {
         warning: currency.isStale ? '国服价格库上游数据暂未刷新' : ''
       }
     })
+
+  // 兼容反馈后台未来可能下发的专用野兽价格段（snapshot.beasts 或 snapshot.beasts.items）
+  const rawBeasts = Array.isArray(payload?.beasts?.items)
+    ? payload.beasts.items
+    : (Array.isArray(payload?.beasts) ? payload.beasts : [])
+  const beastsObservedAt = String(payload?.beasts?.updatedAt || payload?.beasts?.cleanedAt || observedAt)
+  let extraIndex = mapped.length
+  for (const item of rawBeasts) {
+    if (!item || typeof item !== 'object') continue
+    const chaosValue = Number(item.chaos ?? item.chaosValue)
+    if (!(Number.isFinite(chaosValue) && chaosValue > 0)) continue
+    const catalogEntry = resolveCraftingResource({
+      resourceId: item.resourceId,
+      name: item.name || item.item_name,
+      engname: item.engname || item.nameEn
+    })
+    if (!catalogEntry) continue
+    mapped.push({
+      ...normalizePriceRecord({
+        resourceId: catalogEntry.resourceId,
+        itemName: catalogEntry.nameCn || item.name || catalogEntry.nameEn,
+        sellAverage: chaosValue,
+        priceField: 'sell_avg',
+        currencyUnit: 'c',
+        observedAt: String(item.observedAt || item.lastObservedAt || beastsObservedAt || new Date().toISOString()),
+        error: false,
+        errorInfo: ''
+      }, extraIndex++),
+      source: 'cn-price-db:beast',
+      validationError: '',
+      warning: item.lowConfidence ? '样本量较低，价格仅供参考' : ''
+    })
+  }
+
+  // 直接读取快照内 itemsByLeague 众包野兽/耗材价格（确保无 cnPriceDbProvider 的直连降级路径也不漏野兽价）
+  const matchedBucket = findSnapshotLeagueBucket(payload?.itemsByLeague, league)
+  const rawLeagueEntries = Array.isArray(matchedBucket?.bucket?.entries) ? matchedBucket.bucket.entries : []
+  for (const raw of rawLeagueEntries) {
+    if (!raw || typeof raw !== 'object') continue
+    const chaosValue = Number(raw.chaos ?? raw.chaosValue)
+    if (!(Number.isFinite(chaosValue) && chaosValue > 0)) continue
+    const catalogEntry = resolveCraftingResource({
+      name: raw.name || raw.baseType,
+      engname: raw.engname
+    })
+    if (!catalogEntry || !POE_NINJA_CRAFTING_CATEGORIES.has(catalogEntry.category)) continue
+    mapped.push({
+      ...normalizePriceRecord({
+        resourceId: catalogEntry.resourceId,
+        itemName: catalogEntry.nameCn || raw.name || catalogEntry.nameEn,
+        sellAverage: chaosValue,
+        priceField: 'sell_avg',
+        currencyUnit: 'c',
+        observedAt: String(raw.lastObservedAt || observedAt || new Date().toISOString()),
+        error: false,
+        errorInfo: ''
+      }, extraIndex++),
+      source: 'cn-price-db:crowdsourced',
+      validationError: '',
+      warning: (Boolean(raw.lowConfidence) || String(raw.confidence || '') === 'low') ? '样本量较低，价格仅供参考' : ''
+    })
+  }
+
   return deduplicateRecordsByResourceId(mapped)
 }
 
@@ -575,10 +699,13 @@ export class CraftingPriceService {
     fetchImpl = fetch,
     cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
+    priceCheckService = null,
     server = null,
     getLeague = () => '',
     config = FEEDBACK_CONFIG,
     now = () => Date.now(),
+    waitImpl = defaultWaitMs,
+    beastTradeMinIntervalMs = DEFAULT_BEAST_TRADE_MIN_INTERVAL_MS,
     getRequiredResources = () => [],
     logger = console
   }) {
@@ -586,11 +713,14 @@ export class CraftingPriceService {
     this.fetchImpl = fetchImpl
     this.cnPriceDbProvider = cnPriceDbProvider
     this.poeNinjaPriceProvider = poeNinjaPriceProvider
+    this.priceCheckService = priceCheckService
     this.defaultPoeNinjaProvider = null
     this.server = server
     this.getLeague = typeof getLeague === 'function' ? getLeague : () => ''
     this.config = config
     this.now = now
+    this.waitImpl = typeof waitImpl === 'function' ? waitImpl : defaultWaitMs
+    this.beastTradeMinIntervalMs = Math.max(0, Number(beastTradeMinIntervalMs) || 0)
     this.getRequiredResources = getRequiredResources
     this.logger = logger
     this.records = []
@@ -611,6 +741,12 @@ export class CraftingPriceService {
 
   setPoeNinjaPriceProvider(provider) {
     if (provider) this.poeNinjaPriceProvider = provider
+  }
+
+  setPriceCheckService(priceCheckService) {
+    if (priceCheckService !== undefined) {
+      this.priceCheckService = priceCheckService
+    }
   }
 
   _resolvePoeNinjaProvider() {
@@ -713,17 +849,37 @@ export class CraftingPriceService {
       }
 
       // 合并国服价格库众包/仓库类耗材（例如野兽 beast:*、特殊共振器等）
+      let catalogLeague = targetLeague
+      if (!catalogLeague && typeof this.cnPriceDbProvider.listSnapshotLeagues === 'function') {
+        const snapLeagues = this.cnPriceDbProvider.listSnapshotLeagues() || []
+        const firstActive = snapLeagues.find((l) => l?.name && !isChallengeCurrencyIsolatedLeague(l.name))
+        if (firstActive?.name) catalogLeague = firstActive.name
+      }
       let catalog = null
       try {
         if (typeof this.cnPriceDbProvider.getCatalog === 'function') {
-          catalog = await this.cnPriceDbProvider.getCatalog({ league: targetLeague, force })
+          catalog = await this.cnPriceDbProvider.getCatalog({ league: catalogLeague, force })
         } else if (typeof this.cnPriceDbProvider.getCachedCatalogSync === 'function') {
-          catalog = this.cnPriceDbProvider.getCachedCatalogSync(targetLeague)
+          catalog = this.cnPriceDbProvider.getCachedCatalogSync(catalogLeague)
         } else if (typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
-          catalog = await this.cnPriceDbProvider.loadCachedCatalog(targetLeague)
+          catalog = await this.cnPriceDbProvider.loadCachedCatalog(catalogLeague)
+        }
+        if (!catalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+          catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league: catalogLeague, force: false })
         }
       } catch (error) {
         this.logger?.warn?.('[crafting/priceService] 读取国服价格库扩展目录失败，仅保留浮士德通货快照:', error?.message || error)
+      }
+
+      // 若快照包含顶层专用 beasts 段，也同步归并
+      const cachedSnap = typeof this.cnPriceDbProvider.getCachedSnapshotSync === 'function'
+        ? this.cnPriceDbProvider.getCachedSnapshotSync()
+        : null
+      if (cachedSnap && (Array.isArray(cachedSnap.beasts) || Array.isArray(cachedSnap.beasts?.items))) {
+        const snapBeasts = normalizeCnSnapshotPrices({ currency: { items: [] }, beasts: cachedSnap.beasts, generatedAt: cachedSnap.generatedAt }, { league: catalogLeague })
+        if (snapBeasts.length) {
+          rawNormalized = deduplicateRecordsByResourceId([...rawNormalized, ...snapBeasts])
+        }
       }
 
       if (catalog && !catalog.isolatedLeague) {
@@ -737,7 +893,7 @@ export class CraftingPriceService {
         })
         rawNormalized = deduplicateRecordsByResourceId([...rawNormalized, ...catalogRecords])
       }
-      return { isolated: false, records: rawNormalized, dcRate: detectedDcRate }
+      return { isolated: false, league: catalogLeague || targetLeague, records: rawNormalized, dcRate: detectedDcRate }
     }
 
     const controller = new AbortController()
@@ -746,14 +902,102 @@ export class CraftingPriceService {
       const response = await this.fetchImpl(cnPriceSnapshotUrl(this.config), { signal: controller.signal })
       if (!response.ok) throw new Error(`价格服务返回 HTTP ${response.status}`)
       const payload = await response.json()
-      rawNormalized = normalizeSummaryPrices(payload)
+      rawNormalized = (payload && !Array.isArray(payload) && (Number(payload.schemaVersion) === 1 || Array.isArray(payload.currency?.items)))
+        ? normalizeCnSnapshotPrices(payload, { league: targetLeague })
+        : normalizeSummaryPrices(payload)
       if (Number(payload?.currency?.divineChaosRate) > 0) {
         detectedDcRate = Number(payload.currency.divineChaosRate)
       }
-      return { isolated: false, records: rawNormalized, dcRate: detectedDcRate }
+      return { isolated: false, league: targetLeague, records: rawNormalized, dcRate: detectedDcRate }
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /**
+   * 经由已登录的官方市集一口价通道（PriceCheckService.quoteInstantMarket）补充价格库缺失的核心做装野兽真实报价。
+   * 严禁编造估价：未登录、孤立赛季、网络异常或市集无有效挂单时直接跳过，保持未定价提示。
+   */
+  async _fetchMissingBeastsFromOfficialTrade({
+    existingRecords = [],
+    league = '',
+    dcRate = 0,
+    resourceIds = null
+  } = {}) {
+    const pc = this.priceCheckService
+    if (!pc || typeof pc.quoteInstantMarket !== 'function') return []
+    const authStatus = pc.auth?.getStatus?.() || pc.getStatus?.() || {}
+    if (!authStatus.authenticated) return []
+
+    const serverId = this.serverMode()
+    const effectiveLeague = String(
+      league
+      || this.resolveLeague('')
+      || authStatus.league
+      || pc.getStatus?.()?.league
+      || ''
+    ).trim()
+    if (!effectiveLeague || this.isIsolatedLeague(effectiveLeague)) return []
+
+    const nowTs = this.now()
+    const validIds = new Set()
+    for (const rec of existingRecords) {
+      if (!rec?.resourceId) continue
+      if (priceHealth(rec, nowTs).valid) validIds.add(rec.resourceId)
+    }
+    const normalizedOverrides = normalizePriceOverrides(this.overrides)
+    for (const [id, val] of Object.entries(normalizedOverrides)) {
+      if (Number(val) > 0) validIds.add(id)
+    }
+
+    const allowedIds = Array.isArray(resourceIds) && resourceIds.length ? new Set(resourceIds) : null
+    const targets = OPTIMIZER_CORE_BEAST_TRADE_SPECS.filter((spec) => {
+      if (allowedIds) return allowedIds.has(spec.resourceId) && !validIds.has(spec.resourceId)
+      return spec.autoQueryOnRefresh && !validIds.has(spec.resourceId)
+    })
+    if (!targets.length) return []
+
+    const observedAt = new Date(nowTs).toISOString()
+    const fetched = []
+    for (let i = 0; i < targets.length; i += 1) {
+      const spec = targets[i]
+      if (i > 0 && this.beastTradeMinIntervalMs > 0) {
+        await this.waitImpl(this.beastTradeMinIntervalMs)
+      }
+      try {
+        const quoted = await pc.quoteInstantMarket({
+          itemText: buildCapturedBeastTradeItemText(spec, serverId),
+          league: effectiveLeague,
+          exactBase: true,
+          dcRateOverride: Number(dcRate) > 0 ? Number(dcRate) : null
+        })
+        const chaosValue = Number(quoted?.referenceChaos)
+        if (quoted?.quoteStatus !== 'ok' || !(Number.isFinite(chaosValue) && chaosValue > 0)) {
+          continue
+        }
+        const catalogEntry = getCraftingResourceById(spec.resourceId)
+        const sampleCount = Number(quoted?.sampleCount) || 0
+        fetched.push({
+          ...normalizePriceRecord({
+            resourceId: spec.resourceId,
+            itemName: catalogEntry?.nameCn || spec.tradeNameCn,
+            sellAverage: Number(chaosValue.toFixed(4)),
+            priceField: 'sell_avg',
+            currencyUnit: 'c',
+            observedAt,
+            error: false,
+            errorInfo: ''
+          }, i),
+          source: 'official-trade:beast',
+          priceSource: 'official-trade:beast',
+          validationError: '',
+          warning: sampleCount > 0 && sampleCount < 3 ? '官方市集样本量较低，价格仅供参考' : ''
+        })
+      } catch (error) {
+        this.logger?.warn?.(`[crafting/priceService] 官方市集查询野兽 ${spec.resourceId} 失败，已跳过:`, error?.message || error)
+      }
+    }
+    return fetched
   }
 
   async _fetchInternationalPrices({ targetLeague, force }) {
@@ -791,7 +1035,22 @@ export class CraftingPriceService {
       return this.getSnapshot({ league: targetLeague, forceIsolated: true })
     }
 
-    const nextRecords = filterCraftingPrices(fetched.records, this.getRequiredResources())
+    let nextRecords = filterCraftingPrices(fetched.records, this.getRequiredResources())
+    const effectiveLeagueForTrade = String(fetched.league || targetLeague || this.lastLeague || '').trim()
+    const effectiveDcRate = Number(fetched.dcRate) > 0
+      ? Number(fetched.dcRate)
+      : (findBenchmark(nextRecords, 'currency:divine', ['神圣石', 'Divine Orb'], this.now()) || this.lastDcRate || 0)
+    const beastTradeRecords = await this._fetchMissingBeastsFromOfficialTrade({
+      existingRecords: nextRecords,
+      league: effectiveLeagueForTrade,
+      dcRate: effectiveDcRate
+    })
+    if (beastTradeRecords.length > 0) {
+      nextRecords = filterCraftingPrices(
+        deduplicateRecordsByResourceId([...nextRecords, ...beastTradeRecords]),
+        this.getRequiredResources()
+      )
+    }
     const previousValid = usableRemoteCount(this.relevantRecords(), this.now())
     const nextValid = usableRemoteCount(nextRecords, this.now())
     const suspiciousThreshold = Math.max(1, Math.floor(previousValid * 0.3))

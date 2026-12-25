@@ -1,18 +1,22 @@
 import { eligibleModifierTiers } from '../craftState.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
 import { HARVEST_TAG_LABELS } from '../harvestRules.js'
+import { craftedOptionMatchesBase, modifierMatchesBase } from '../variantRules.js'
 import {
+  RECOMBINATOR_EXCLUSIVE_MODEL_NOTE,
   RECOMBINATOR_MODEL_LABEL,
   RECOMBINATOR_RESOURCE_IDS,
   RECOMBINATOR_RESOURCE_NAMES,
   analyzeUnpredictableRecombine,
   buildAffixKey,
+  classifyExclusiveModifier,
   computePredictableSuccessModel,
   estimateRecombinatorFee,
   getUnpredictableCountDistribution,
   isExclusiveAffix
 } from '../recombinatorEngine.js'
 import {
+  baseSupportsBenchCrafts,
   computeExactMagicAltAug,
   computeExactRareRollDistribution
 } from './exactRollMath.js'
@@ -21,6 +25,7 @@ import {
   entrySatisfiesTargetSpec,
   priceCostList,
   rankTopFossilCombos,
+  resolve330MetaCraftCost,
   resolveUnitChaos,
   scaleCosts,
   sumCosts
@@ -564,7 +569,7 @@ function evaluateDonorPrepOptions({
   return picked
 }
 
-function buildRepresentativeItem(base, itemLevel, variant, specs, extraP, extraS, avgFillerP, avgFillerS, sideTag, isRare, essenceGroupId = null) {
+function buildRepresentativeItem(base, itemLevel, variant, specs, extraP, extraS, avgFillerP, avgFillerS, sideTag, isRare, essenceGroupId = null, padPlan = null) {
   const prefixes = []
   const suffixes = []
   for (const spec of specs) {
@@ -579,11 +584,115 @@ function buildRepresentativeItem(base, itemLevel, variant, specs, extraP, extraS
     suffixes.push(makeFillerAffix('suffix', i, avgFillerS, sideTag))
   }
   const rarity = (!isRare && prefixes.length <= 1 && suffixes.length <= 1) ? 'magic' : 'rare'
+  let padChaos = 0
+  const padCosts = []
+  let padAppliedCount = 0
+
+  if (padPlan) {
+    const maxP = base.maxAffixes.prefix
+    const maxS = base.maxAffixes.suffix
+    const limP = rarity === 'magic' ? 1 : maxP
+    const limS = rarity === 'magic' ? 1 : maxS
+    const occupied = new Set([...prefixes, ...suffixes].map((a) => a.groupId))
+    const availPads = (padPlan.pads || []).filter((p) => p && !occupied.has(p.groupId))
+    const openP = Math.max(0, limP - prefixes.length)
+    const openS = Math.max(0, limS - suffixes.length)
+
+    const makeCraftedPadAffix = (pad) => ({
+      _modifier: pad.modifier,
+      _tier: pad.option,
+      goalId: pad.modifier.goalId,
+      modifierId: pad.modifier.id,
+      tierId: pad.option.id,
+      optionId: pad.option.optionId || pad.option.id,
+      groupId: pad.groupId,
+      affixType: pad.affixType,
+      source: 'crafted',
+      fractured: false,
+      veiled: false,
+      metaCraft: false,
+      hover: pad.option.hover || '',
+      weight: 1000,
+      valueRanges: pad.option.values ?? [],
+      text: pad.text,
+      rolledText: pad.text
+    })
+
+    const tryPickPads = (limit, remP, remS) => {
+      const chosen = []
+      const usedG = new Set(occupied)
+      let pLeft = remP
+      let sLeft = remS
+      for (const pad of availPads) {
+        if (chosen.length >= limit) break
+        if (usedG.has(pad.groupId)) continue
+        if (pad.affixType === 'prefix' && pLeft > 0) {
+          chosen.push(pad)
+          usedG.add(pad.groupId)
+          pLeft -= 1
+        } else if (pad.affixType === 'suffix' && sLeft > 0) {
+          chosen.push(pad)
+          usedG.add(pad.groupId)
+          sLeft -= 1
+        }
+      }
+      return chosen
+    }
+
+    if (padPlan.useMultimod && rarity === 'rare' && openS >= 1 && !occupied.has('bench-meta:multimod') && !occupied.has('ItemGenerationCanHaveMultipleCraftedMods') && padPlan.multimodValid) {
+      const mmChosen = tryPickPads(2, openP, openS - 1)
+      if (mmChosen.length >= 2 || (padPlan.allowSingleWithMultimod && mmChosen.length >= 1)) {
+        suffixes.push({
+          goalId: 'meta:multimod',
+          modifierId: 'meta:multimod',
+          tierId: 'meta:multimod',
+          groupId: 'bench-meta:multimod',
+          affixType: 'suffix',
+          source: 'crafted',
+          fractured: false,
+          veiled: false,
+          metaCraft: true,
+          weight: 1000,
+          text: '最多可以拥有 3 个工艺词缀',
+          rolledText: '最多可以拥有 3 个工艺词缀'
+        })
+        padChaos += padPlan.multimodChaos
+        padCosts.push(...padPlan.multimodCost)
+        padAppliedCount += 1
+        for (const pad of mmChosen) {
+          ;(pad.affixType === 'prefix' ? prefixes : suffixes).push(makeCraftedPadAffix(pad))
+          padChaos += pad.chaosCost
+          padCosts.push(...pad.cost)
+          padAppliedCount += 1
+        }
+      } else {
+        const single = tryPickPads(1, openP, openS)
+        for (const pad of single) {
+          ;(pad.affixType === 'prefix' ? prefixes : suffixes).push(makeCraftedPadAffix(pad))
+          padChaos += pad.chaosCost
+          padCosts.push(...pad.cost)
+          padAppliedCount += 1
+        }
+      }
+    } else {
+      const single = tryPickPads(1, openP, openS)
+      for (const pad of single) {
+        ;(pad.affixType === 'prefix' ? prefixes : suffixes).push(makeCraftedPadAffix(pad))
+        padChaos += pad.chaosCost
+        padCosts.push(...pad.cost)
+        padAppliedCount += 1
+      }
+    }
+  }
+
   return {
     baseId: base.id,
     base,
     itemLevel,
     variant,
+    _padChaos: padChaos,
+    _padCosts: padCosts,
+    _padAppliedCount: padAppliedCount,
     state: {
       rarity,
       corrupted: false,
@@ -594,6 +703,82 @@ function buildRepresentativeItem(base, itemLevel, variant, specs, extraP, extraS
       suffixes,
       meta: {}
     }
+  }
+}
+
+/**
+ * 为重铸台独占词缀垫词筛选当前底材可用、与目标词缀组无冲突、按单价排序的工艺台独占词缀池。
+ */
+export function selectExclusiveBenchPadsForBase(dataset, base, itemLevel, excludedGroupIds = new Set(), priceMap = {}) {
+  void itemLevel
+  if (!base || !baseSupportsBenchCrafts(base)) return null
+  const scourP = resolveUnitChaos('currency:scouring', '重铸石', priceMap)
+  if (!scourP.valid) return null
+
+  const bestByGroup = new Map()
+  const normalVariant = { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+  for (const modifier of dataset.modifiers || []) {
+    if (!Array.isArray(modifier.craftedOptions) || !modifier.craftedOptions.length) continue
+    if (!modifier.groupId || excludedGroupIds.has(modifier.groupId)) continue
+    if (!modifierMatchesBase(modifier, base, normalVariant)) continue
+    for (const option of modifier.craftedOptions) {
+      if (!craftedOptionMatchesBase(option, base)) continue
+      const hover = String(option.hover || '')
+      if (/MultipleCraftedMods|CannotRoll|CannotBeChanged/i.test(hover)) continue
+      if (!Array.isArray(option.cost) || !option.cost.length) continue
+      const priced = priceCostList(option.cost, priceMap)
+      if (!priced.valid || !(priced.totalChaos >= 0)) continue
+      const excl = classifyExclusiveModifier({
+        source: 'crafted',
+        modifierId: modifier.id,
+        tierId: option.id,
+        optionId: option.optionId || option.id,
+        groupId: modifier.groupId,
+        hover
+      }, dataset)
+      if (!excl.isExclusive || !excl.usableForPadding) continue
+      const key = `${modifier.affixType}:${modifier.groupId}`
+      const cand = {
+        modifier,
+        option,
+        groupId: modifier.groupId,
+        affixType: modifier.affixType,
+        poolCategory: excl.poolCategory,
+        isVeiledBench: excl.poolCategory === 'crafted-veiled',
+        cost: sumCosts([option.cost]),
+        chaosCost: priced.totalChaos,
+        text: option.text || modifier.name || ''
+      }
+      const prev = bestByGroup.get(key)
+      if (
+        !prev
+        || cand.chaosCost < prev.chaosCost - 1e-6
+        || (Math.abs(cand.chaosCost - prev.chaosCost) <= 1e-6 && cand.isVeiledBench && !prev.isVeiledBench)
+      ) {
+        bestByGroup.set(key, cand)
+      }
+    }
+  }
+
+  const sortPads = (list) => list.sort((a, b) =>
+    (a.chaosCost - b.chaosCost)
+    || (Number(b.isVeiledBench) - Number(a.isVeiledBench))
+    || a.groupId.localeCompare(b.groupId)
+  )
+  const prefixPads = sortPads([...bestByGroup.values()].filter((p) => p.affixType === 'prefix'))
+  const suffixPads = sortPads([...bestByGroup.values()].filter((p) => p.affixType === 'suffix'))
+  if (!prefixPads.length && !suffixPads.length) return null
+
+  const multimodCost = resolve330MetaCraftCost('multimod', base)
+  const multimodPriced = priceCostList(multimodCost, priceMap)
+  return {
+    prefixPads,
+    suffixPads,
+    multimodCost,
+    multimodChaos: multimodPriced.valid ? multimodPriced.totalChaos : Infinity,
+    multimodValid: multimodPriced.valid,
+    scouringCost: [{ resourceId: 'currency:scouring', resourceName: '重铸石', amount: 1 }],
+    scouringChaos: scourP.unitChaos
   }
 }
 
@@ -699,6 +884,7 @@ function evaluateUnpredictableRecombinePlan({
   reqOpenP = 0,
   reqOpenS = 0,
   opportunisticBenchSpecs = [],
+  exclusivePadding = null,
   priceMap,
   baseCostOverrides,
   displayOverrides,
@@ -707,10 +893,16 @@ function evaluateUnpredictableRecombinePlan({
   avgFillerP,
   avgFillerS
 }) {
-  // 严格禁止双边独占冲突
+  // 严格禁止双边独占冲突；若开启工艺独占垫词，目标与供体本身不得已携带独占词缀
   const exclA = specsA.filter((s) => isSpecExclusiveForRecomb(s, dataset)).length + (prepA.usesExclusiveEssence && !specsA.some((s) => isSpecExclusiveForRecomb(s, dataset)) ? 1 : 0)
   const exclB = specsB.filter((s) => isSpecExclusiveForRecomb(s, dataset)).length + (prepB.usesExclusiveEssence && !specsB.some((s) => isSpecExclusiveForRecomb(s, dataset)) ? 1 : 0)
   if (exclA + exclB > 1) return null
+  if (exclusivePadding && (exclA + exclB > 0)) return null
+
+  const padPlanA = exclusivePadding?.donorA || null
+  const padPlanB = exclusivePadding?.donorB || null
+  const padScourChaos = exclusivePadding ? (Number(exclusivePadding.scouringChaos) || 0) : 0
+  const padScourCost = exclusivePadding?.scouringCost || []
 
   const basePricing = resolveRecombinatorBaseUnitChaos(base, itemLevel, baseCostOverrides, variant)
   const feePricing = resolveRecombinatorFeePricing(baseCostOverrides)
@@ -778,9 +970,18 @@ function evaluateUnpredictableRecombinePlan({
     }
   }
 
-  // 当所有目标词与动态补位都在同一侧时，另一侧只需要精确槽位数分布（无需枚举 6 词全排列，数学 100% 精确无损且提速 ~30x！）
+  // 当所有目标词与动态补位都在同一侧且对侧无独占垫词时，另一侧只需要精确槽位数分布（无需枚举 6 词全排列，数学 100% 精确无损且提速 ~30x！）
+  const padTouchesOppositeSide = Boolean(
+    exclusivePadding && primarySide && (
+      padPlanA?.useMultimod
+      || padPlanB?.useMultimod
+      || (padPlanA?.pads || []).some((p) => p.affixType !== primarySide)
+      || (padPlanB?.pads || []).some((p) => p.affixType !== primarySide)
+    )
+  )
   const allSingleSide = Boolean(
     primarySide
+    && !padTouchesOppositeSide
     && opportunisticBenchSpecs.every((s) => s.affixType === primarySide)
   )
   const singleSideCache = new Map()
@@ -824,29 +1025,72 @@ function evaluateUnpredictableRecombinePlan({
     return { pool, disjointSpec, overlapSpec, pDisjoint }
   }
 
-  const stickyFromA = reuseEnabled ? buildStickyPoolMeta(goalSpecA, specsA, essGroupA) : null
-  const stickyFromB = reuseEnabled ? buildStickyPoolMeta(goalSpecB, specsB, essGroupB) : null
-  const hasStickyPoolAffix = (pAffixes, sAffixes, stickyMeta) => {
-    if (!stickyMeta) return false
-    const list = stickyMeta.pool.side === 'prefix' ? pAffixes : sAffixes
-    return list.some((af) => (stickyMeta.pool.specs || []).some((sp) => affixSatisfiesTargetSpec(af, sp, dataset)))
+  const buildFixedCrossStickyMeta = (srcSpecs, dstSpecs) => {
+    if (goalSpec || !Array.isArray(srcSpecs) || srcSpecs.length < 2) return null
+    const dstGroups = new Set((dstSpecs || []).map((s) => s.groupId))
+    const uniqueSrc = srcSpecs.filter((s) => !dstGroups.has(s.groupId))
+    if (uniqueSrc.length < 2) return null
+    return {
+      fixedCrossSpecs: uniqueSrc,
+      disjointSpec: uniqueSrc[0],
+      overlapSpec: uniqueSrc[0],
+      pDisjoint: 0
+    }
   }
 
-  const evalDistributionPair = (dA, dB, { curSpecsA = specsA, curSpecsB = specsB, tag = 'base' } = {}) => {
+  const stickyFromA = reuseEnabled
+    ? (buildStickyPoolMeta(goalSpecA, specsA, essGroupA) || buildFixedCrossStickyMeta(specsA, specsB))
+    : null
+  const stickyFromB = reuseEnabled
+    ? (buildStickyPoolMeta(goalSpecB, specsB, essGroupB) || buildFixedCrossStickyMeta(specsB, specsA))
+    : null
+  const countStickyAffixes = (pAffixes, sAffixes, stickyMeta) => {
+    if (!stickyMeta) return 0
+    if (stickyMeta.fixedCrossSpecs) {
+      const all = [...pAffixes, ...sAffixes]
+      let cnt = 0
+      for (const sp of stickyMeta.fixedCrossSpecs) {
+        if (all.some((af) => affixSatisfiesTargetSpec(af, sp, dataset))) cnt += 1
+      }
+      return cnt
+    }
+    const list = stickyMeta.pool.side === 'prefix' ? pAffixes : sAffixes
+    return list.some((af) => (stickyMeta.pool.specs || []).some((sp) => affixSatisfiesTargetSpec(af, sp, dataset))) ? 1 : 0
+  }
+
+  const evalDistributionPair = (dA, dB, {
+    curSpecsA = specsA,
+    curSpecsB = specsB,
+    crossSourceA = null,
+    crossSourceB = null,
+    tag = 'base',
+    reusedCraftedProbA = 0,
+    reusedCraftedProbB = 0
+  } = {}) => {
     const nrmA = dA.reduce((s, x) => s + x.prob, 0) || 1
     const nrmB = dB.reduce((s, x) => s + x.prob, 0) || 1
-    const curPCountA = curSpecsA.filter((s) => s.affixType === 'prefix').length
-    const curSCountA = curSpecsA.filter((s) => s.affixType === 'suffix').length
-    const curPCountB = curSpecsB.filter((s) => s.affixType === 'prefix').length
-    const curSCountB = curSpecsB.filter((s) => s.affixType === 'suffix').length
     let pHit = 0
+    let pHitNeedsScour = 0
     let pReuseA = 0
+    let pReuseACrafted = 0
     let pReuseB = 0
+    let pReuseBCrafted = 0
     let pReuseA1 = 0
+    let pReuseA1Crafted = 0
     let pReuseB1 = 0
+    let pReuseB1Crafted = 0
     let pReuseC = 0
+    let pReuseCCrafted = 0
     let avgGold = 0
     let avgDust = 0
+    let avgPadChaos = 0
+    let padAppliedWeight = 0
+    const avgPadCostsList = []
+    if (exclusivePadding && (reusedCraftedProbA > 1e-9 || reusedCraftedProbB > 1e-9)) {
+      const scourExpected = Math.max(0, reusedCraftedProbA) + Math.max(0, reusedCraftedProbB)
+      avgPadChaos += scourExpected * padScourChaos
+      if (padScourCost.length) avgPadCostsList.push(scaleCosts(padScourCost, scourExpected))
+    }
     const hitSlotAcc = new Map()
     const oppBenchUsage = new Map()
     const reuseASlotAcc = new Map()
@@ -857,17 +1101,25 @@ function evaluateUnpredictableRecombinePlan({
 
     for (const sa of dA) {
       const wA = sa.prob / nrmA
+      const kCrossA = (crossSourceA && Number(sa.kCross) > 0) ? Math.min(crossSourceA.length, Number(sa.kCross)) : 0
+      const effSpecsA = kCrossA > 0 ? [...curSpecsA, ...crossSourceA.slice(0, kCrossA)] : curSpecsA
+      const curPCountA = effSpecsA.filter((s) => s.affixType === 'prefix').length
+      const curSCountA = effSpecsA.filter((s) => s.affixType === 'suffix').length
       const extraPA = Math.max(0, Math.min(maxP, sa.p) - curPCountA)
       const extraSA = Math.max(0, Math.min(maxS, sa.s) - curSCountA)
-      const isRareA = prepA.isRare || (sa.p > 1 || sa.s > 1) || curSpecsA.length > 1
+      const isRareA = prepA.isRare || sa.p > 1 || sa.s > 1
 
       for (const sb of dB) {
         const wB = sb.prob / nrmB
         const pairW = wA * wB
         if (!(pairW > 1e-6)) continue
+        const kCrossB = (crossSourceB && Number(sb.kCross) > 0) ? Math.min(crossSourceB.length, Number(sb.kCross)) : 0
+        const effSpecsB = kCrossB > 0 ? [...curSpecsB, ...crossSourceB.slice(0, kCrossB)] : curSpecsB
+        const curPCountB = effSpecsB.filter((s) => s.affixType === 'prefix').length
+        const curSCountB = effSpecsB.filter((s) => s.affixType === 'suffix').length
         const extraPB = Math.max(0, Math.min(maxP, sb.p) - curPCountB)
         const extraSB = Math.max(0, Math.min(maxS, sb.s) - curSCountB)
-        const isRareB = prepB.isRare || (sb.p > 1 || sb.s > 1) || curSpecsB.length > 1
+        const isRareB = prepB.isRare || sb.p > 1 || sb.s > 1
 
         if (allSingleSide) {
           const isPref = primarySide === 'prefix'
@@ -878,21 +1130,31 @@ function evaluateUnpredictableRecombinePlan({
           const otherReqOpen = isPref ? reqOpenS : reqOpenP
           const otherDist = getUnpredictableCountDistribution(otherPoolSize, otherMax)
 
-          const fullItemA = buildRepresentativeItem(base, itemLevel, variant, curSpecsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA)
-          const fullItemB = buildRepresentativeItem(base, itemLevel, variant, curSpecsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB)
+          const fullItemA = buildRepresentativeItem(base, itemLevel, variant, effSpecsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA, padPlanA)
+          const fullItemB = buildRepresentativeItem(base, itemLevel, variant, effSpecsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB, padPlanB)
           const feePair = estimateRecombinatorFee(dataset, fullItemA, fullItemB, { mode: 'unpredictable' })
           avgGold += pairW * (feePair.gold || 0)
           avgDust += pairW * (feePair.dust || 0)
+          const singlePadApplied = (fullItemA._padAppliedCount || 0) + (fullItemB._padAppliedCount || 0)
+          if (singlePadApplied > 0) {
+            padAppliedWeight += pairW
+            avgPadChaos += pairW * ((fullItemA._padChaos || 0) + (fullItemB._padChaos || 0))
+            const singlePadCosts = sumCosts([fullItemA._padCosts || [], fullItemB._padCosts || []])
+            if (singlePadCosts.length) avgPadCostsList.push(scaleCosts(singlePadCosts, pairW))
+          }
 
-          const sideKey = `${tag}:${mainExtraA}:${mainExtraB}`
+          const sideKey = `${tag}:${kCrossA}:${kCrossB}:${mainExtraA}:${mainExtraB}:${isRareA ? 1 : 0}:${isRareB ? 1 : 0}`
           let sideAna = singleSideCache.get(sideKey)
           if (!sideAna) {
-            const itemA1 = buildRepresentativeItem(base, itemLevel, variant, curSpecsA, isPref ? mainExtraA : 0, isPref ? 0 : mainExtraA, avgFillerP, avgFillerS, 'A', true, essGroupA)
-            const itemB1 = buildRepresentativeItem(base, itemLevel, variant, curSpecsB, isPref ? mainExtraB : 0, isPref ? 0 : mainExtraB, avgFillerP, avgFillerS, 'B', true, essGroupB)
+            const itemA1 = buildRepresentativeItem(base, itemLevel, variant, effSpecsA, isPref ? mainExtraA : 0, isPref ? 0 : mainExtraA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA, padPlanA)
+            const itemB1 = buildRepresentativeItem(base, itemLevel, variant, effSpecsB, isPref ? mainExtraB : 0, isPref ? 0 : mainExtraB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB, padPlanB)
             sideAna = analyzeUnpredictableRecombine(dataset, itemA1, itemB1, {
               outcomeClassifier: ({ prefixes, suffixes }) => {
-                const pAffixes = prefixes.map((e) => e.affix)
-                const sAffixes = suffixes.map((e) => e.affix)
+                const rawP = prefixes.map((e) => e.affix)
+                const rawS = suffixes.map((e) => e.affix)
+                const pAffixes = exclusivePadding ? rawP.filter((a) => a.source !== 'crafted') : rawP
+                const sAffixes = exclusivePadding ? rawS.filter((a) => a.source !== 'crafted') : rawS
+                const hasCrafted = (exclusivePadding && (pAffixes.length < rawP.length || sAffixes.length < rawS.length)) ? 1 : 0
                 const res = outcomeSatisfiesGoal(pAffixes, sAffixes, {
                   targetSpecs,
                   goalSpec,
@@ -906,7 +1168,7 @@ function evaluateUnpredictableRecombinePlan({
                 if (res.matched) {
                   const mainCnt = isPref ? pAffixes.length : sAffixes.length
                   const bTag = res.benchSpecUsed ? res.benchSpecUsed.goalId : 'none'
-                  return `hit:${mainCnt}:${bTag}`
+                  return `hit:${mainCnt}:${bTag}:${hasCrafted}`
                 }
                 if (reuseEnabled) {
                   const all = [...pAffixes, ...sAffixes]
@@ -918,17 +1180,19 @@ function evaluateUnpredictableRecombinePlan({
                     ? evaluateGoalSpec({ prefixes: pAffixes, suffixes: sAffixes }, goalSpecB, dataset).matched
                     : matchesAllSpecs(all, specsB, dataset)
                   if (keepA && sideLen >= minSideForReuseA) {
-                    return (stickyFromB && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromB))
-                      ? `reuseA1:${sideLen}`
-                      : `reuseA:${sideLen}`
+                    const kcB = stickyFromB ? countStickyAffixes(pAffixes, sAffixes, stickyFromB) : 0
+                    return kcB > 0
+                      ? `reuseA1:${sideLen}:${hasCrafted}:${kcB}`
+                      : `reuseA:${sideLen}:${hasCrafted}`
                   }
                   if (keepB && sideLen >= minSideForReuseB) {
-                    return (stickyFromA && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromA))
-                      ? `reuseB1:${sideLen}`
-                      : `reuseB:${sideLen}`
+                    const kcA = stickyFromA ? countStickyAffixes(pAffixes, sAffixes, stickyFromA) : 0
+                    return kcA > 0
+                      ? `reuseB1:${sideLen}:${hasCrafted}:${kcA}`
+                      : `reuseB:${sideLen}:${hasCrafted}`
                   }
                   if (specsC && matchesAllSpecs(all, specsC, dataset) && sideLen >= minSideForReuseC) {
-                    return `reuseC:${sideLen}`
+                    return `reuseC:${sideLen}:${hasCrafted}`
                   }
                 }
                 return 'scrap'
@@ -943,43 +1207,57 @@ function evaluateUnpredictableRecombinePlan({
             for (const [label, prob] of Object.entries(sideAna.classifiedProbabilities || {})) {
               const contrib = pairW * otherProb * prob
               if (label.startsWith('hit:')) {
-                const [, mainCntStr, bTag] = label.split(':')
+                const [, mainCntStr, bTag, craftStr] = label.split(':')
                 const mainCnt = Number(mainCntStr)
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
                 if (otherOk) {
                   pHit += contrib
+                  if (craftStr === '1') pHitNeedsScour += contrib
                   hitSlotAcc.set(sk, (hitSlotAcc.get(sk) || 0) + contrib)
                   if (bTag && bTag !== 'none') {
                     oppBenchUsage.set(bTag, (oppBenchUsage.get(bTag) || 0) + contrib)
                   }
                 } else if (reuseEnabled) {
                   pReuseA += contrib
+                  if (craftStr === '1') pReuseACrafted += contrib
                   reuseASlotAcc.set(sk, (reuseASlotAcc.get(sk) || 0) + contrib)
                 }
               } else if (label.startsWith('reuseA1:')) {
-                const mainCnt = Number(label.split(':')[1])
-                const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
+                const [, mainCntStr, craftStr, kcStr] = label.split(':')
+                const mainCnt = Number(mainCntStr)
+                const kc = Number(kcStr) || 1
+                const sk = isPref ? `${mainCnt}:${otherCnt}:${kc}` : `${otherCnt}:${mainCnt}:${kc}`
                 pReuseA1 += contrib
+                if (craftStr === '1') pReuseA1Crafted += contrib
                 reuseA1SlotAcc.set(sk, (reuseA1SlotAcc.get(sk) || 0) + contrib)
               } else if (label.startsWith('reuseA:')) {
-                const mainCnt = Number(label.split(':')[1])
+                const [, mainCntStr, craftStr] = label.split(':')
+                const mainCnt = Number(mainCntStr)
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
                 pReuseA += contrib
+                if (craftStr === '1') pReuseACrafted += contrib
                 reuseASlotAcc.set(sk, (reuseASlotAcc.get(sk) || 0) + contrib)
               } else if (label.startsWith('reuseB1:')) {
-                const mainCnt = Number(label.split(':')[1])
-                const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
+                const [, mainCntStr, craftStr, kcStr] = label.split(':')
+                const mainCnt = Number(mainCntStr)
+                const kc = Number(kcStr) || 1
+                const sk = isPref ? `${mainCnt}:${otherCnt}:${kc}` : `${otherCnt}:${mainCnt}:${kc}`
                 pReuseB1 += contrib
+                if (craftStr === '1') pReuseB1Crafted += contrib
                 reuseB1SlotAcc.set(sk, (reuseB1SlotAcc.get(sk) || 0) + contrib)
               } else if (label.startsWith('reuseB:')) {
-                const mainCnt = Number(label.split(':')[1])
+                const [, mainCntStr, craftStr] = label.split(':')
+                const mainCnt = Number(mainCntStr)
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
                 pReuseB += contrib
+                if (craftStr === '1') pReuseBCrafted += contrib
                 reuseBSlotAcc.set(sk, (reuseBSlotAcc.get(sk) || 0) + contrib)
               } else if (label.startsWith('reuseC:')) {
-                const mainCnt = Number(label.split(':')[1])
+                const [, mainCntStr, craftStr] = label.split(':')
+                const mainCnt = Number(mainCntStr)
                 const sk = isPref ? `${mainCnt}:${otherCnt}` : `${otherCnt}:${mainCnt}`
                 pReuseC += contrib
+                if (craftStr === '1') pReuseCCrafted += contrib
                 reuseCSlotAcc.set(sk, (reuseCSlotAcc.get(sk) || 0) + contrib)
               }
             }
@@ -987,15 +1265,18 @@ function evaluateUnpredictableRecombinePlan({
           continue
         }
 
-        const pairKey = `${tag}:${extraPA}:${extraSA}:${extraPB}:${extraSB}:${isRareA ? 1 : 0}:${isRareB ? 1 : 0}`
-        let analysis = fullPairCache.get(pairKey)
-        if (!analysis) {
-          const itemA = buildRepresentativeItem(base, itemLevel, variant, curSpecsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA)
-          const itemB = buildRepresentativeItem(base, itemLevel, variant, curSpecsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB)
-          analysis = analyzeUnpredictableRecombine(dataset, itemA, itemB, {
+        const pairKey = `${tag}:${kCrossA}:${kCrossB}:${extraPA}:${extraSA}:${extraPB}:${extraSB}:${isRareA ? 1 : 0}:${isRareB ? 1 : 0}`
+        let cachedPair = fullPairCache.get(pairKey)
+        if (!cachedPair) {
+          const itemA = buildRepresentativeItem(base, itemLevel, variant, effSpecsA, extraPA, extraSA, avgFillerP, avgFillerS, 'A', isRareA, essGroupA, padPlanA)
+          const itemB = buildRepresentativeItem(base, itemLevel, variant, effSpecsB, extraPB, extraSB, avgFillerP, avgFillerS, 'B', isRareB, essGroupB, padPlanB)
+          const analysis = analyzeUnpredictableRecombine(dataset, itemA, itemB, {
             outcomeClassifier: ({ prefixes, suffixes }) => {
-              const pAffixes = prefixes.map((e) => e.affix)
-              const sAffixes = suffixes.map((e) => e.affix)
+              const rawP = prefixes.map((e) => e.affix)
+              const rawS = suffixes.map((e) => e.affix)
+              const pAffixes = exclusivePadding ? rawP.filter((a) => a.source !== 'crafted') : rawP
+              const sAffixes = exclusivePadding ? rawS.filter((a) => a.source !== 'crafted') : rawS
+              const hasCrafted = (exclusivePadding && (pAffixes.length < rawP.length || sAffixes.length < rawS.length)) ? 1 : 0
               const res = outcomeSatisfiesGoal(pAffixes, sAffixes, {
                 targetSpecs,
                 goalSpec,
@@ -1008,7 +1289,7 @@ function evaluateUnpredictableRecombinePlan({
               })
               if (res.matched) {
                 const bTag = res.benchSpecUsed ? res.benchSpecUsed.goalId : 'none'
-                return `hit:${pAffixes.length}:${sAffixes.length}:${bTag}`
+                return `hit:${pAffixes.length}:${sAffixes.length}:${bTag}:${hasCrafted}`
               }
               if (reuseEnabled) {
                 const all = [...pAffixes, ...sAffixes]
@@ -1020,62 +1301,82 @@ function evaluateUnpredictableRecombinePlan({
                   ? evaluateGoalSpec({ prefixes: pAffixes, suffixes: sAffixes }, goalSpecB, dataset).matched
                   : matchesAllSpecs(all, specsB, dataset)
                 if (keepA && sideLen >= minSideForReuseA) {
-                  return (stickyFromB && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromB))
-                    ? `reuseA1:${pAffixes.length}:${sAffixes.length}`
-                    : `reuseA:${pAffixes.length}:${sAffixes.length}`
+                  const kcB = stickyFromB ? countStickyAffixes(pAffixes, sAffixes, stickyFromB) : 0
+                  return kcB > 0
+                    ? `reuseA1:${pAffixes.length}:${sAffixes.length}:${hasCrafted}:${kcB}`
+                    : `reuseA:${pAffixes.length}:${sAffixes.length}:${hasCrafted}`
                 }
                 if (keepB && sideLen >= minSideForReuseB) {
-                  return (stickyFromA && hasStickyPoolAffix(pAffixes, sAffixes, stickyFromA))
-                    ? `reuseB1:${pAffixes.length}:${sAffixes.length}`
-                    : `reuseB:${pAffixes.length}:${sAffixes.length}`
+                  const kcA = stickyFromA ? countStickyAffixes(pAffixes, sAffixes, stickyFromA) : 0
+                  return kcA > 0
+                    ? `reuseB1:${pAffixes.length}:${sAffixes.length}:${hasCrafted}:${kcA}`
+                    : `reuseB:${pAffixes.length}:${sAffixes.length}:${hasCrafted}`
                 }
                 if (specsC && matchesAllSpecs(all, specsC, dataset) && sideLen >= minSideForReuseC) {
-                  return `reuseC:${pAffixes.length}:${sAffixes.length}`
+                  return `reuseC:${pAffixes.length}:${sAffixes.length}:${hasCrafted}`
                 }
               }
               return 'scrap'
             }
           })
-          fullPairCache.set(pairKey, analysis)
+          cachedPair = {
+            analysis,
+            padChaosPair: (itemA._padChaos || 0) + (itemB._padChaos || 0),
+            padCostsPair: sumCosts([itemA._padCosts || [], itemB._padCosts || []]),
+            padApplied: (itemA._padAppliedCount || 0) + (itemB._padAppliedCount || 0)
+          }
+          fullPairCache.set(pairKey, cachedPair)
         }
 
+        const { analysis, padChaosPair, padCostsPair, padApplied } = cachedPair
         if (!analysis.valid) continue
         avgGold += pairW * (analysis.fee?.gold || 0)
         avgDust += pairW * (analysis.fee?.dust || 0)
+        if (padApplied > 0) {
+          padAppliedWeight += pairW
+          avgPadChaos += pairW * padChaosPair
+          if (padCostsPair.length) avgPadCostsList.push(scaleCosts(padCostsPair, pairW))
+        }
 
         for (const [label, prob] of Object.entries(analysis.classifiedProbabilities || {})) {
           const contrib = pairW * prob
           if (label.startsWith('hit:')) {
-            const [, pStr, sStr, bTag] = label.split(':')
+            const [, pStr, sStr, bTag, craftStr] = label.split(':')
             pHit += contrib
+            if (craftStr === '1') pHitNeedsScour += contrib
             const sk = `${pStr}:${sStr}`
             hitSlotAcc.set(sk, (hitSlotAcc.get(sk) || 0) + contrib)
             if (bTag && bTag !== 'none') {
               oppBenchUsage.set(bTag, (oppBenchUsage.get(bTag) || 0) + contrib)
             }
           } else if (label.startsWith('reuseA1:')) {
-            const [, pStr, sStr] = label.split(':')
+            const [, pStr, sStr, craftStr, kcStr] = label.split(':')
             pReuseA1 += contrib
-            const sk = `${pStr}:${sStr}`
+            if (craftStr === '1') pReuseA1Crafted += contrib
+            const sk = `${pStr}:${sStr}:${Number(kcStr) || 1}`
             reuseA1SlotAcc.set(sk, (reuseA1SlotAcc.get(sk) || 0) + contrib)
           } else if (label.startsWith('reuseA:')) {
-            const [, pStr, sStr] = label.split(':')
+            const [, pStr, sStr, craftStr] = label.split(':')
             pReuseA += contrib
+            if (craftStr === '1') pReuseACrafted += contrib
             const sk = `${pStr}:${sStr}`
             reuseASlotAcc.set(sk, (reuseASlotAcc.get(sk) || 0) + contrib)
           } else if (label.startsWith('reuseB1:')) {
-            const [, pStr, sStr] = label.split(':')
+            const [, pStr, sStr, craftStr, kcStr] = label.split(':')
             pReuseB1 += contrib
-            const sk = `${pStr}:${sStr}`
+            if (craftStr === '1') pReuseB1Crafted += contrib
+            const sk = `${pStr}:${sStr}:${Number(kcStr) || 1}`
             reuseB1SlotAcc.set(sk, (reuseB1SlotAcc.get(sk) || 0) + contrib)
           } else if (label.startsWith('reuseB:')) {
-            const [, pStr, sStr] = label.split(':')
+            const [, pStr, sStr, craftStr] = label.split(':')
             pReuseB += contrib
+            if (craftStr === '1') pReuseBCrafted += contrib
             const sk = `${pStr}:${sStr}`
             reuseBSlotAcc.set(sk, (reuseBSlotAcc.get(sk) || 0) + contrib)
           } else if (label.startsWith('reuseC:')) {
-            const [, pStr, sStr] = label.split(':')
+            const [, pStr, sStr, craftStr] = label.split(':')
             pReuseC += contrib
+            if (craftStr === '1') pReuseCCrafted += contrib
             const sk = `${pStr}:${sStr}`
             reuseCSlotAcc.set(sk, (reuseCSlotAcc.get(sk) || 0) + contrib)
           }
@@ -1085,8 +1386,15 @@ function evaluateUnpredictableRecombinePlan({
 
     const pScrap = Math.max(0, 1 - pHit - pReuseA - pReuseB - pReuseA1 - pReuseB1 - pReuseC)
     return {
-      pHit, pReuseA, pReuseB, pReuseA1, pReuseB1, pReuseC, pScrap,
-      avgGold, avgDust, hitSlotAcc, oppBenchUsage,
+      pHit, pHitNeedsScour,
+      pReuseA, pReuseACrafted,
+      pReuseB, pReuseBCrafted,
+      pReuseA1, pReuseA1Crafted,
+      pReuseB1, pReuseB1Crafted,
+      pReuseC, pReuseCCrafted,
+      pScrap,
+      avgGold, avgDust, avgPadChaos, avgPadCosts: sumCosts(avgPadCostsList), padAppliedWeight,
+      hitSlotAcc, oppBenchUsage,
       reuseASlotAcc, reuseBSlotAcc, reuseA1SlotAcc, reuseB1SlotAcc, reuseCSlotAcc
     }
   }
@@ -1100,14 +1408,23 @@ function evaluateUnpredictableRecombinePlan({
     }
     return {
       pHit: w1 * st1.pHit + w2 * st2.pHit,
+      pHitNeedsScour: w1 * (st1.pHitNeedsScour || 0) + w2 * (st2.pHitNeedsScour || 0),
       pReuseA: w1 * st1.pReuseA + w2 * st2.pReuseA,
+      pReuseACrafted: w1 * (st1.pReuseACrafted || 0) + w2 * (st2.pReuseACrafted || 0),
       pReuseB: w1 * st1.pReuseB + w2 * st2.pReuseB,
+      pReuseBCrafted: w1 * (st1.pReuseBCrafted || 0) + w2 * (st2.pReuseBCrafted || 0),
       pReuseA1: w1 * st1.pReuseA1 + w2 * st2.pReuseA1,
+      pReuseA1Crafted: w1 * (st1.pReuseA1Crafted || 0) + w2 * (st2.pReuseA1Crafted || 0),
       pReuseB1: w1 * st1.pReuseB1 + w2 * st2.pReuseB1,
+      pReuseB1Crafted: w1 * (st1.pReuseB1Crafted || 0) + w2 * (st2.pReuseB1Crafted || 0),
       pReuseC: w1 * (st1.pReuseC || 0) + w2 * (st2.pReuseC || 0),
+      pReuseCCrafted: w1 * (st1.pReuseCCrafted || 0) + w2 * (st2.pReuseCCrafted || 0),
       pScrap: w1 * st1.pScrap + w2 * st2.pScrap,
       avgGold: w1 * st1.avgGold + w2 * st2.avgGold,
       avgDust: w1 * st1.avgDust + w2 * st2.avgDust,
+      avgPadChaos: w1 * (st1.avgPadChaos || 0) + w2 * (st2.avgPadChaos || 0),
+      avgPadCosts: sumCosts([scaleCosts(st1.avgPadCosts || [], w1), scaleCosts(st2.avgPadCosts || [], w2)]),
+      padAppliedWeight: w1 * (st1.padAppliedWeight || 0) + w2 * (st2.padAppliedWeight || 0),
       hitSlotAcc: mergeMap(st1.hitSlotAcc, st2.hitSlotAcc),
       oppBenchUsage: mergeMap(st1.oppBenchUsage, st2.oppBenchUsage),
       reuseASlotAcc: mergeMap(st1.reuseASlotAcc, st2.reuseASlotAcc),
@@ -1122,8 +1439,10 @@ function evaluateUnpredictableRecombinePlan({
     const arr = [...acc.entries()]
       .filter(([, prob]) => prob > 1e-6)
       .map(([sk, prob]) => {
-        const [p, s] = sk.split(':').map(Number)
-        return { p, s, prob }
+        const parts = sk.split(':').map(Number)
+        return parts.length >= 3
+          ? { p: parts[0], s: parts[1], kCross: parts[2], prob }
+          : { p: parts[0], s: parts[1], prob }
       })
     return arr.length ? arr : fallback
   }
@@ -1132,6 +1451,7 @@ function evaluateUnpredictableRecombinePlan({
   // [0: 新制 A+B, 1: 复用 A + 新制 B, 2: 新制 A + 复用 B, 3: 复用 A(带B粘性池词) + 新制 B, 4: 新制 A + 复用 B(带A粘性池词), 5: 复用同阶交叉态 C + 新制更便宜供体]
   const s0 = evalDistributionPair(distA, distB)
   if (!(s0.pHit > 1e-4)) return null
+  if (exclusivePadding && !(s0.padAppliedWeight > 1e-5)) return null
 
   let v = [1 / s0.pHit, 0, 0, 0, 0, 0]
   let states = [s0, s0, s0, s0, s0, s0]
@@ -1143,28 +1463,46 @@ function evaluateUnpredictableRecombinePlan({
     const reuseDistB1 = accToDist(s0.reuseB1SlotAcc, reuseDistB)
     const reuseDistC = accToDist(s0.reuseCSlotAcc, pairCWith === 'B' ? distA : distB)
 
-    const s1 = s0.pReuseA > 1e-5 ? evalDistributionPair(reuseDistA, distB) : s0
-    const s2 = s0.pReuseB > 1e-5 ? evalDistributionPair(distA, reuseDistB) : s0
+    const pCraftA = s0.pReuseA > 1e-5 ? Math.min(1, s0.pReuseACrafted / s0.pReuseA) : 0
+    const pCraftB = s0.pReuseB > 1e-5 ? Math.min(1, s0.pReuseBCrafted / s0.pReuseB) : 0
+    const pCraftA1 = s0.pReuseA1 > 1e-5 ? Math.min(1, s0.pReuseA1Crafted / s0.pReuseA1) : 0
+    const pCraftB1 = s0.pReuseB1 > 1e-5 ? Math.min(1, s0.pReuseB1Crafted / s0.pReuseB1) : 0
+    const pCraftC = s0.pReuseC > 1e-5 ? Math.min(1, s0.pReuseCCrafted / s0.pReuseC) : 0
+
+    const s1 = s0.pReuseA > 1e-5 ? evalDistributionPair(reuseDistA, distB, { tag: 's1', reusedCraftedProbA: pCraftA }) : s0
+    const s2 = s0.pReuseB > 1e-5 ? evalDistributionPair(distA, reuseDistB, { tag: 's2', reusedCraftedProbB: pCraftB }) : s0
 
     let s3 = s1
     if (stickyFromB && s0.pReuseA1 > 1e-5) {
-      const stDisj = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.disjointSpec], curSpecsB: specsB, tag: 's3d' })
-      const stOver = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.overlapSpec], curSpecsB: specsB, tag: 's3o' })
-      s3 = blendTwoStates(stDisj, stickyFromB.pDisjoint, stOver, 1 - stickyFromB.pDisjoint)
+      if (stickyFromB.fixedCrossSpecs) {
+        s3 = evalDistributionPair(reuseDistA1, distB, { curSpecsA: specsA, curSpecsB: specsB, crossSourceA: stickyFromB.fixedCrossSpecs, tag: 's3o', reusedCraftedProbA: pCraftA1 })
+      } else if (stickyFromB.pDisjoint <= 1e-9) {
+        s3 = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.overlapSpec], curSpecsB: specsB, tag: 's3o', reusedCraftedProbA: pCraftA1 })
+      } else {
+        const stDisj = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.disjointSpec], curSpecsB: specsB, tag: 's3d', reusedCraftedProbA: pCraftA1 })
+        const stOver = evalDistributionPair(reuseDistA1, distB, { curSpecsA: [...specsA, stickyFromB.overlapSpec], curSpecsB: specsB, tag: 's3o', reusedCraftedProbA: pCraftA1 })
+        s3 = blendTwoStates(stDisj, stickyFromB.pDisjoint, stOver, 1 - stickyFromB.pDisjoint)
+      }
     }
 
     let s4 = s2
     if (stickyFromA && s0.pReuseB1 > 1e-5) {
-      const stDisj = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.disjointSpec], tag: 's4d' })
-      const stOver = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.overlapSpec], tag: 's4o' })
-      s4 = blendTwoStates(stDisj, stickyFromA.pDisjoint, stOver, 1 - stickyFromA.pDisjoint)
+      if (stickyFromA.fixedCrossSpecs) {
+        s4 = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: specsB, crossSourceB: stickyFromA.fixedCrossSpecs, tag: 's4o', reusedCraftedProbB: pCraftB1 })
+      } else if (stickyFromA.pDisjoint <= 1e-9) {
+        s4 = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.overlapSpec], tag: 's4o', reusedCraftedProbB: pCraftB1 })
+      } else {
+        const stDisj = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.disjointSpec], tag: 's4d', reusedCraftedProbB: pCraftB1 })
+        const stOver = evalDistributionPair(distA, reuseDistB1, { curSpecsA: specsA, curSpecsB: [...specsB, stickyFromA.overlapSpec], tag: 's4o', reusedCraftedProbB: pCraftB1 })
+        s4 = blendTwoStates(stDisj, stickyFromA.pDisjoint, stOver, 1 - stickyFromA.pDisjoint)
+      }
     }
 
     let s5 = s0
     if (specsC && s0.pReuseC > 1e-5) {
       s5 = pairCWith === 'B'
-        ? evalDistributionPair(reuseDistC, distB, { curSpecsA: specsC, curSpecsB: specsB, tag: 's5b' })
-        : evalDistributionPair(distA, reuseDistC, { curSpecsA: specsA, curSpecsB: specsC, tag: 's5a' })
+        ? evalDistributionPair(reuseDistC, distB, { curSpecsA: specsC, curSpecsB: specsB, tag: 's5b', reusedCraftedProbA: pCraftC })
+        : evalDistributionPair(distA, reuseDistC, { curSpecsA: specsA, curSpecsB: specsC, tag: 's5a', reusedCraftedProbB: pCraftC })
     }
 
     states = [s0, s1, s2, s3, s4, s5]
@@ -1253,14 +1591,29 @@ function evaluateUnpredictableRecombinePlan({
     }] : [])
   ]
 
+  const totalPadRoundsChaos = exclusivePadding
+    ? v.reduce((sum, vi, idx) => sum + vi * (states[idx].avgPadChaos || 0), 0)
+    : 0
+  const finalScourProb = exclusivePadding
+    ? Math.min(1, v.reduce((sum, vi, idx) => sum + vi * (states[idx].pHitNeedsScour || 0), 0))
+    : 0
+  const totalPadChaos = totalPadRoundsChaos + finalScourProb * padScourChaos
+  const totalPadResources = exclusivePadding
+    ? sumCosts([
+        ...v.map((vi, idx) => (vi > 0 && states[idx].avgPadCosts?.length ? scaleCosts(states[idx].avgPadCosts, vi) : [])),
+        ...(finalScourProb > 1e-9 && padScourCost.length ? [scaleCosts(padScourCost, finalScourProb)] : [])
+      ])
+    : []
+
   const totalResources = sumCosts([
     baseResourceEntry,
     scaleCosts(prepA.resources, nA),
     scaleCosts(prepB.resources, nB),
+    totalPadResources,
     feeResourceEntries,
     avgOppBenchCosts
   ])
-  const expectedChaos = nA * costA + nB * costB + outerFeeInfo.totalFeeChaos + avgOppBenchChaos
+  const expectedChaos = nA * costA + nB * costB + totalPadChaos + outerFeeInfo.totalFeeChaos + avgOppBenchChaos
   const perCycleCost = expectedChaos / nRec
   const p50Chaos = geometricQuantileAttempts(pHit, 0.5) * perCycleCost
   const p90Chaos = geometricQuantileAttempts(pHit, 0.9) * perCycleCost
@@ -1297,20 +1650,79 @@ function evaluateUnpredictableRecombinePlan({
   const targetLabel = poolDisplay?.text || targetSpecs.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')
   const reuseTip = reuseEnabled
     ? (specsC
-        ? `若合成失败但保留了整组胚子 A、胚子 B 或交叉同阶半成品（${specsC.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')}），均直接复用该半成品并仅重做另一件较便宜胚子`
-        : `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品并仅重做另一件胚子`)
+        ? `若合成失败但保留了整组胚子 A、胚子 B 或交叉同阶半成品（${specsC.map((s) => formatSpecWithTierCn(s, { overrides: displayOverrides })).join(' + ')}），均直接复用该半成品${exclusivePadding ? '（先移除残留工艺词缀并重新补垫独占工艺）' : ''}并仅重做另一件较便宜胚子`
+        : `若合成失败但保留了整组胚子 A 或胚子 B 目标词缀（且满足大池槽位），可直接复用该半成品${exclusivePadding ? '（先移除残留工艺词缀并重新补垫独占工艺）' : ''}并仅重做另一件胚子`)
     : `若合成失败未出齐目标词缀，换新${donorBasePrefix}底材重新制备双胚子`
+
+  const padStepDesc = exclusivePadding
+    ? (exclusivePadding.mode === 'multimod-double'
+        ? `在空位胚子上附魔「多大师 + 不同词缀组的独占工艺词缀」扩充词池（全局最多保留 1 条独占词），合成达标后若留有工艺词缀则用 1 颗重铸石移除工艺属性（多轮垫词期望耗材约 ${totalPadChaos.toFixed(1)} C）`
+        : `在两件胚子的空位上分别附魔 1 条不同词缀组的廉价独占工艺词缀扩充词池（全局最多保留 1 条独占词），合成达标后若留有工艺词缀则用 1 颗重铸石移除工艺属性（多轮垫词期望耗材约 ${totalPadChaos.toFixed(1)} C）`)
+    : ''
+
+  const policyExclusivePadding = exclusivePadding
+    ? {
+        mode: exclusivePadding.mode,
+        donorA: padPlanA ? {
+          useMultimod: Boolean(padPlanA.useMultimod),
+          allowSingleWithMultimod: Boolean(padPlanA.allowSingleWithMultimod),
+          pads: (padPlanA.pads || []).map((p) => ({
+            modifier: p.modifier,
+            option: p.option,
+            groupId: p.groupId,
+            affixType: p.affixType,
+            cost: p.cost,
+            text: p.text
+          }))
+        } : null,
+        donorB: padPlanB ? {
+          useMultimod: Boolean(padPlanB.useMultimod),
+          allowSingleWithMultimod: Boolean(padPlanB.allowSingleWithMultimod),
+          pads: (padPlanB.pads || []).map((p) => ({
+            modifier: p.modifier,
+            option: p.option,
+            groupId: p.groupId,
+            affixType: p.affixType,
+            cost: p.cost,
+            text: p.text
+          }))
+        } : null
+      }
+    : null
 
   return {
     valid: true,
-    id: `recomb:unpred:${prepA.id}__${prepB.id}`,
+    id: exclusivePadding
+      ? `recomb:unpred:pad:${exclusivePadding.mode}:${prepA.id}__${prepB.id}`
+      : `recomb:unpred:${prepA.id}__${prepB.id}`,
     stageKind: stageKind || 'first-side',
-    title: stageTitle || '君锋镇重铸台 · 随机模式大池合装',
-    methodLabel: `重铸台随机合成（${prepA.methodLabel} + ${prepB.methodLabel}）`,
+    title: exclusivePadding
+      ? (stageTitle ? `${stageTitle}（${exclusivePadding.label}）` : `君锋镇重铸台 · ${exclusivePadding.label}`)
+      : (stageTitle || '君锋镇重铸台 · 随机模式大池合装'),
+    methodLabel: exclusivePadding
+      ? `重铸台独占垫词合成（${exclusivePadding.label}：${prepA.methodLabel} + ${prepB.methodLabel}）`
+      : `重铸台随机合成（${prepA.methodLabel} + ${prepB.methodLabel}）`,
     actionSummary: normalizeSimplifiedCnText(
-      `① 胚子 A：在${donorBasePrefix}【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同${basePricing.influence ? `${donorBasePrefix}势力` : ''}底材上${prepB.actionDesc}；③ 放入君锋镇重铸台执行「随机合成（不可预测）」，严禁添加工艺填充词避免触发 3.30.0e 独占冲突（${recombinatorFee.note}）`
+      exclusivePadding
+        ? `① 胚子 A：在${donorBasePrefix}【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同${basePricing.influence ? `${donorBasePrefix}势力` : ''}底材上${prepB.actionDesc}；③ ${padStepDesc}；④ 放入君锋镇重铸台执行「随机合成（不可预测）」（${recombinatorFee.note}）`
+        : `① 胚子 A：在${donorBasePrefix}【${baseDisplayName}】上${prepA.actionDesc}；② 胚子 B：在另一件同${basePricing.influence ? `${donorBasePrefix}势力` : ''}底材上${prepB.actionDesc}；③ 放入君锋镇重铸台执行「随机合成（不可预测）」，严禁添加工艺填充词避免触发 3.30.0e 独占冲突（${recombinatorFee.note}）`
     ),
-    blockingTip: `3.30.0 规则提示：1~3 词小池已大幅削弱，优先利用自然伴生词凑足 4~6 词池提升 3 词留存率；无物等平摊，两件胚子均需达到目标物等 iLvl ${itemLevel}。`,
+    blockingTip: exclusivePadding
+      ? `3.30 独占垫词说明：利用跨来源全局独占池（整装最多保留 1 条独占词）抬升目标自然词留存率；${RECOMBINATOR_EXCLUSIVE_MODEL_NOTE}`
+      : `3.30.0 规则提示：1~3 词小池已大幅削弱，优先利用自然伴生词凑足 4~6 词池提升 3 词留存率；无物等平摊，两件胚子均需达到目标物等 iLvl ${itemLevel}。`,
+    ...(exclusivePadding ? {
+      modelUncertainty: {
+        badgeLabel: '独占垫词 · 社区模型',
+        sourceLabel: 'PoE 1 3.30 社区实测模型（Prohibited Library / poewiki）',
+        note: RECOMBINATOR_EXCLUSIVE_MODEL_NOTE
+      },
+      exclusivePaddingInfo: {
+        mode: exclusivePadding.mode,
+        label: exclusivePadding.label,
+        expectedPadChaos: roundChaos(totalPadChaos),
+        finalScourProb: Number(finalScourProb.toFixed(4))
+      }
+    } : {}),
     successCondition: normalizeSimplifiedCnText(`成品同时保留「${targetLabel}」${reqOpenP > 0 ? `并留 ≥${reqOpenP} 空前缀` : ''}${reqOpenS > 0 ? `并留 ≥${reqOpenS} 空后缀` : ''}`),
     ...(poolDisplay ? { poolSummary: poolDisplay.poolSummary } : {}),
     failureFallback: normalizeSimplifiedCnText(reuseTip),
@@ -1356,6 +1768,7 @@ function evaluateUnpredictableRecombinePlan({
       reqOpenP,
       reqOpenS,
       opportunisticBenchSpecs,
+      ...(policyExclusivePadding ? { exclusivePadding: policyExclusivePadding } : {}),
       reuseEnabled,
       primarySide,
       minSideForReuseA,
@@ -2553,12 +2966,18 @@ export function generateRecombinatorStageCandidates({
         for (const st of subStages) {
           if (!st?.valid || !Number.isFinite(st.expectedChaos)) continue
           const isPredSub = st.recombinatorMode === 'predictable'
+          const subBothMagic = Boolean(
+            st.policy?.prepA?.allowMagicStop
+            && st.policy?.prepB?.allowMagicStop
+            && (st.hitSlotDist || []).length > 0
+            && (st.hitSlotDist || []).every((sl) => sl.p <= 1 && sl.s <= 1)
+          )
           const splitHint = st.recombinatorSplitHint
             ? `（${st.recombinatorSplitHint}，期望 ${st.expectedAttempts.toFixed(1)} 轮）`
             : `（期望 ${st.expectedAttempts.toFixed(1)} 轮）`
           combined.push({
             id: `prep:recomb:${st.id}`,
-            isRare: true,
+            isRare: !subBothMagic,
             includesBaseCost: true,
             usesExclusiveEssence: false,
             methodLabel: isPredSub ? '重铸台可预测合胚' : '重铸台随机大池合胚',
@@ -2595,14 +3014,60 @@ export function generateRecombinatorStageCandidates({
 
   const unpredictableCandidates = []
   const predictableCandidates = []
+  const anyExclusiveTarget = targetSpecs.some((s) => isSpecExclusiveForRecomb(s, dataset))
+  const padCatalog = (!anyExclusiveTarget && !isSubDonorCall)
+    ? selectExclusiveBenchPadsForBase(dataset, base, itemLevel, targetGroupSet, priceMap)
+    : null
+
+  const avgDonorSlots = (prep, specs) => {
+    const dist = prep?.slotDist?.length ? prep.slotDist : [{ p: specs.filter((s) => s.affixType === 'prefix').length, s: specs.filter((s) => s.affixType === 'suffix').length, prob: 1 }]
+    const norm = dist.reduce((s, x) => s + (x.prob || 0), 0) || 1
+    let avgP = 0
+    let avgS = 0
+    for (const sl of dist) {
+      const w = (sl.prob || 0) / norm
+      avgP += w * (sl.p || 0)
+      avgS += w * (sl.s || 0)
+    }
+    return { avgP, avgS, avgTotal: avgP + avgS }
+  }
+
+  const buildDisjointPadOrder = (preferPrefixFirst, sameSideOnly = null) => {
+    if (!padCatalog) return { padsA: [], padsB: [] }
+    const pEven = padCatalog.prefixPads.filter((_, idx) => idx % 2 === 0).slice(0, 3)
+    const pOdd = padCatalog.prefixPads.filter((_, idx) => idx % 2 === 1).slice(0, 3)
+    const sEven = padCatalog.suffixPads.filter((_, idx) => idx % 2 === 0).slice(0, 3)
+    const sOdd = padCatalog.suffixPads.filter((_, idx) => idx % 2 === 1).slice(0, 3)
+    const pA = pEven.length ? pEven : padCatalog.prefixPads.slice(0, 3)
+    const pB = pOdd.length ? pOdd : padCatalog.prefixPads.slice(0, 3)
+    const sA = sEven.length ? sEven : padCatalog.suffixPads.slice(0, 3)
+    const sB = sOdd.length ? sOdd : padCatalog.suffixPads.slice(0, 3)
+    if (sameSideOnly === 'prefix') return { padsA: pA, padsB: pB }
+    if (sameSideOnly === 'suffix') return { padsA: sA, padsB: sB }
+    return preferPrefixFirst
+      ? { padsA: [...pA, ...sA], padsB: [...pB, ...sB] }
+      : { padsA: [...sA, ...pA], padsB: [...sB, ...pB] }
+  }
 
   for (const split of splits) {
     if (allowUnpredMode && split.forUnpred) {
       const prepsA = getPreps(split.specsA, false)
       const prepsB = getPreps(split.specsB, false)
       const unpredLimit = split.isCrossSideOverlap ? 1 : 3
+      const preferPrefixPad = pSpecsAll.length >= sSpecsAll.length
+      const sameTargetSide = allTargetsSameSide ? targetSpecs[0].affixType : null
+      const singleSidePads = padCatalog ? buildDisjointPadOrder(preferPrefixPad, sameTargetSide) : null
+      const fullPads = padCatalog ? buildDisjointPadOrder(preferPrefixPad, null) : null
+
       for (const pA of prepsA.slice(0, unpredLimit)) {
+        const slA = avgDonorSlots(pA, split.specsA)
         for (const pB of prepsB.slice(0, unpredLimit)) {
+          const slB = avgDonorSlots(pB, split.specsB)
+          const baseStageTitle = split.isCrossSideOverlap
+            ? '君锋镇重铸台 · 5 词跨侧重叠大池合装（2前2后 + 2前2后）'
+            : split.isCrossSideFull
+              ? '君锋镇重铸台 · 跨侧前胚+后胚随机合装'
+              : (stageTitle ? `${stageTitle}（重铸台随机大池）` : '君锋镇重铸台 · 随机模式大池合装')
           const stage = evaluateUnpredictableRecombinePlan({
             dataset,
             base,
@@ -2619,17 +3084,124 @@ export function generateRecombinatorStageCandidates({
             priceMap,
             baseCostOverrides,
             displayOverrides,
-            stageTitle: split.isCrossSideOverlap
-              ? '君锋镇重铸台 · 5 词跨侧重叠大池合装（2前2后 + 2前2后）'
-              : split.isCrossSideFull
-                ? '君锋镇重铸台 · 跨侧前胚+后胚随机合装'
-                : (stageTitle ? `${stageTitle}（重铸台随机大池）` : '君锋镇重铸台 · 随机模式大池合装'),
+            stageTitle: baseStageTitle,
             stageKind,
             avgFillerP,
             avgFillerS
           })
           if (stage && Number.isFinite(stage.expectedChaos)) {
             unpredictableCandidates.push(stage)
+          }
+
+          // 3.30 独占词缀垫词路线（廉价单工艺独占垫词 & 多大师双独占工艺垫词），仅对有空槽的干净/低词数胚子评估，纳入多轮垫词与清理成本，与其他路线同台比价
+          const cleanEnoughForPad = !split.isCrossSideOverlap && slA.avgTotal <= 4.3 && slB.avgTotal <= 4.3
+          const openTargetA = sameTargetSide === 'prefix'
+            ? (base.maxAffixes.prefix - slA.avgP)
+            : (sameTargetSide === 'suffix' ? (base.maxAffixes.suffix - slA.avgS) : ((base.maxAffixes.prefix + base.maxAffixes.suffix) - slA.avgTotal))
+          const openTargetB = sameTargetSide === 'prefix'
+            ? (base.maxAffixes.prefix - slB.avgP)
+            : (sameTargetSide === 'suffix' ? (base.maxAffixes.suffix - slB.avgS) : ((base.maxAffixes.prefix + base.maxAffixes.suffix) - slB.avgTotal))
+
+          if (
+            padCatalog
+            && singleSidePads
+            && cleanEnoughForPad
+            && (openTargetA >= 0.4 || openTargetB >= 0.4)
+            && !pA.usesExclusiveEssence
+            && !pB.usesExclusiveEssence
+          ) {
+            const singlePadConfig = {
+              mode: 'single-craft',
+              label: '廉价单工艺独占垫词',
+              donorA: { useMultimod: false, allowSingleWithMultimod: false, pads: singleSidePads.padsA, multimodValid: false, multimodChaos: Infinity, multimodCost: [] },
+              donorB: { useMultimod: false, allowSingleWithMultimod: false, pads: singleSidePads.padsB, multimodValid: false, multimodChaos: Infinity, multimodCost: [] },
+              scouringCost: padCatalog.scouringCost,
+              scouringChaos: padCatalog.scouringChaos
+            }
+            const paddedSingle = evaluateUnpredictableRecombinePlan({
+              dataset,
+              base,
+              itemLevel,
+              variant,
+              targetSpecs,
+              specsA: split.specsA,
+              specsB: split.specsB,
+              prepA: pA,
+              prepB: pB,
+              reqOpenP,
+              reqOpenS,
+              opportunisticBenchSpecs,
+              exclusivePadding: singlePadConfig,
+              priceMap,
+              baseCostOverrides,
+              displayOverrides,
+              stageTitle: stageTitle || '君锋镇重铸台 · 独占垫词合装',
+              stageKind,
+              avgFillerP,
+              avgFillerS
+            })
+            if (paddedSingle && Number.isFinite(paddedSingle.expectedChaos)) {
+              unpredictableCandidates.push(paddedSingle)
+            }
+
+            if (
+              padCatalog.multimodValid
+              && fullPads
+              && slA.avgTotal <= 3.5
+              && slB.avgTotal <= 3.5
+              && (
+                (pA.expectedChaos + pB.expectedChaos) >= padCatalog.multimodChaos * 0.25
+                || targetSpecs.length >= 3
+              )
+            ) {
+              const multimodPadConfig = {
+                mode: 'multimod-double',
+                label: '多大师+双独占工艺垫词',
+                donorA: {
+                  useMultimod: true,
+                  allowSingleWithMultimod: allTargetsSameSide && pSpecsAll.length > 0,
+                  pads: fullPads.padsA,
+                  multimodValid: padCatalog.multimodValid,
+                  multimodChaos: padCatalog.multimodChaos,
+                  multimodCost: padCatalog.multimodCost
+                },
+                donorB: {
+                  useMultimod: true,
+                  allowSingleWithMultimod: allTargetsSameSide && pSpecsAll.length > 0,
+                  pads: fullPads.padsB,
+                  multimodValid: padCatalog.multimodValid,
+                  multimodChaos: padCatalog.multimodChaos,
+                  multimodCost: padCatalog.multimodCost
+                },
+                scouringCost: padCatalog.scouringCost,
+                scouringChaos: padCatalog.scouringChaos
+              }
+              const paddedMultimod = evaluateUnpredictableRecombinePlan({
+                dataset,
+                base,
+                itemLevel,
+                variant,
+                targetSpecs,
+                specsA: split.specsA,
+                specsB: split.specsB,
+                prepA: pA,
+                prepB: pB,
+                reqOpenP,
+                reqOpenS,
+                opportunisticBenchSpecs,
+                exclusivePadding: multimodPadConfig,
+                priceMap,
+                baseCostOverrides,
+                displayOverrides,
+                stageTitle: stageTitle || '君锋镇重铸台 · 多大师独占垫词合装',
+                stageKind,
+                avgFillerP,
+                avgFillerS
+              })
+              if (paddedMultimod && Number.isFinite(paddedMultimod.expectedChaos)) {
+                unpredictableCandidates.push(paddedMultimod)
+              }
+            }
           }
         }
       }

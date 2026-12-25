@@ -42,6 +42,7 @@ export class CraftingService {
       fetchImpl,
       cnPriceDbProvider,
       poeNinjaPriceProvider,
+      priceCheckService,
       server,
       getLeague: this.getLeague,
       getRequiredResources: () => this.requiredPriceResources()
@@ -71,6 +72,7 @@ export class CraftingService {
   setMarketQuoteDependencies({ priceCheckService = undefined, poeNinjaPriceProvider = undefined } = {}) {
     if (priceCheckService !== undefined) {
       this.priceCheckService = priceCheckService
+      this.prices.setPriceCheckService(priceCheckService)
     }
     if (poeNinjaPriceProvider !== undefined && poeNinjaPriceProvider !== null) {
       this.prices.setPoeNinjaPriceProvider(poeNinjaPriceProvider)

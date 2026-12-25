@@ -21,7 +21,7 @@ import { findTierById } from '../datasetIndex.js'
 import { ELDRITCH_CURRENCY_DEFINITIONS, ELDRITCH_ITEM_CLASSES, conflictUpgradeChance } from '../eldritchRules.js'
 import { DOMINANCE_ITEM_CLASSES, resolveDominanceUpgradeTarget } from '../influenceRules.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
-import { blockedByRollMeta } from '../harvestRules.js'
+import { blockedByRollMeta, createSameTypePoolTransform, existingHarvestTags } from '../harvestRules.js'
 import { isSyndicateMemberVeiledEntry } from '../veiledRules.js'
 import {
   RECOMBINATOR_RESOURCE_IDS,
@@ -755,6 +755,35 @@ class GroundTruthCraftRunner {
     return state
   }
 
+  applyHarvestReforgeTendency(state, direction, craftCost) {
+    if (state.rarity !== 'rare') throw new IllegalCraftActionError('花园同类倾向重铸仅能用于稀有物品')
+    this.actionsTaken += 1
+    this.chargeCostList(craftCost)
+    // 严格按 PoE 1 规则：必须在清除可变词缀之前读取装备当前词缀标签
+    const tags = existingHarvestTags(this.dataset, state)
+    clearMutableAffixes(state, this.rng)
+    state.rarity = 'rare'
+    const sortedTags = [...new Set(tags)].sort()
+    const cacheKey = `harvestTend:${direction}:${sortedTags.join(',')}`
+    const pool = this.getCompiledPool(cacheKey, () => {
+      const transform = createSameTypePoolTransform(sortedTags, direction)
+      return eligibleModifierTiers(
+        this.dataset,
+        this.base,
+        this.itemLevel,
+        this.variant,
+        { prefixes: [], suffixes: [] },
+        { sources: this.sources, poolTransform: transform }
+      )
+    })
+    const target = rollAffixCount('rare', this.rng, this.maxTotal)
+    while (state.prefixes.length + state.suffixes.length < target) {
+      if (!this.addOneFromCompiled(pool, state)) break
+    }
+    rebuildMetaState(state)
+    return state
+  }
+
   applyHarvestRemoveAddTag(state, tag, craftCost) {
     if (!['magic', 'rare'].includes(state.rarity)) throw new IllegalCraftActionError('花园增删仅能用于魔法或稀有物品')
     if (state.influences.length) throw new IllegalCraftActionError('花园增删不能用于势力物品')
@@ -1255,8 +1284,9 @@ function stateMatchesAllSpecs(state, specs, dataset, resSwapPlan = null) {
 }
 
 function applyResSwapIfNeeded(runner, state, resSwapPlan, swapSibling, swapAffix = null) {
-  if (!swapSibling || !resSwapPlan?.targetSpec) return
-  const spec = resSwapPlan.targetSpec
+  if (!swapSibling) return
+  const spec = swapSibling.targetSpec || resSwapPlan?.targetSpec
+  if (!spec) return
   const key = spec.affixType === 'prefix' ? 'prefixes' : 'suffixes'
   // P0-1 HARD LEGALITY GUARD: Never allow creating duplicate ModGroup via Harvest resistance conversion!
   if (state[key].some((a) => a.groupId === spec.groupId)) {
@@ -1493,7 +1523,7 @@ function resetStateForPolicy(runner, state, nextPolicy) {
   }
   if (
     nextPolicy.kind === 'joint-roll'
-    && ['essence', 'fossil', 'chaos', 'harvest-reforge'].includes(nextPolicy.rollKind)
+    && ['essence', 'fossil', 'chaos', 'harvest-reforge', 'harvest-more-likely', 'harvest-less-likely'].includes(nextPolicy.rollKind)
   ) {
     // P0-4 FIX: Never scour a fractured rare item to magic before Essence/Fossil/Chaos/Harvest!
     if (state.rarity === 'magic') {
@@ -1531,7 +1561,7 @@ function executeJointRollPolicy(runner, state, policy, maxIter = null) {
   const useGoalSpec = Boolean(goalSpec && hasActiveOptionalPools(goalSpec))
 
   // Ensure valid starting rarity
-  if (state.rarity === 'normal' && ['chaos', 'harvest-reforge'].includes(rollKind)) {
+  if (state.rarity === 'normal' && ['chaos', 'harvest-reforge', 'harvest-more-likely', 'harvest-less-likely'].includes(rollKind)) {
     runner.applyAlchemy(state)
   }
 
@@ -1546,6 +1576,10 @@ function executeJointRollPolicy(runner, state, policy, maxIter = null) {
       if (state.rarity === 'normal') runner.applyAlchemy(state)
       else if (state.rarity === 'magic') runner.applyRegal(state)
       runner.applyHarvestReforgeTag(state, harvestTag, harvestCost)
+    } else if (rollKind === 'harvest-more-likely' || rollKind === 'harvest-less-likely') {
+      if (state.rarity === 'normal') runner.applyAlchemy(state)
+      else if (state.rarity === 'magic') runner.applyRegal(state)
+      runner.applyHarvestReforgeTendency(state, rollKind === 'harvest-more-likely' ? 'more' : 'less', harvestCost)
     } else if (rollKind === 'chaos') {
       if (state.rarity === 'normal') runner.applyAlchemy(state)
       else if (state.rarity === 'magic') runner.applyRegal(state)
@@ -2481,7 +2515,12 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
     return { done: false, brickedStage1: false }
   }
 
-  if (stage2.mode === 'locked-harvest' || stage2.mode === 'locked-veiled-chaos') {
+  if (
+    stage2.mode === 'locked-harvest'
+    || stage2.mode === 'locked-harvest-more-likely'
+    || stage2.mode === 'locked-harvest-less-likely'
+    || stage2.mode === 'locked-veiled-chaos'
+  ) {
     const {
       lockKind = 'bench-lock', // 'fractured-only' | 'bench-lock' | 'matron-lock'
       lockMetaId = null,
@@ -2611,8 +2650,12 @@ function executeStage2Inner(runner, state, { firstSide, firstSideSpecs, firstSid
         return { bricked: false, acted: true }
       }
 
-      if (stage2.mode === 'locked-harvest') {
-        runner.applyHarvestReforgeTag(state, harvestTag, harvestCost)
+      if (stage2.mode === 'locked-harvest' || stage2.mode === 'locked-harvest-more-likely' || stage2.mode === 'locked-harvest-less-likely') {
+        if (stage2.mode === 'locked-harvest') {
+          runner.applyHarvestReforgeTag(state, harvestTag, harvestCost)
+        } else {
+          runner.applyHarvestReforgeTendency(state, stage2.mode === 'locked-harvest-more-likely' ? 'more' : 'less', harvestCost)
+        }
         if (!firstOk()) {
           return { done: false, brickedStage1: true }
         }
@@ -2906,6 +2949,56 @@ function recombineOutputSatisfies(state, policy, dataset, maxP, maxS) {
   return false
 }
 
+function applyExclusivePaddingToDonor(runner, item, padPlan) {
+  if (!padPlan || !item?.state) return
+  const st = item.state
+  if (craftedAffixes(st).filter((a) => !a.fractured).length > 0) {
+    runner.applyBenchRemoveCrafted(st)
+  }
+  const limP = st.rarity === 'magic' ? 1 : runner.maxP
+  const limS = st.rarity === 'magic' ? 1 : runner.maxS
+  const occupied = new Set([...st.prefixes, ...st.suffixes].map((a) => a.groupId))
+  const availPads = (padPlan.pads || []).filter((p) => p && !occupied.has(p.groupId))
+  const openP = Math.max(0, limP - st.prefixes.length)
+  const openS = Math.max(0, limS - st.suffixes.length)
+
+  const pickPads = (limit, remP, remS) => {
+    const chosen = []
+    const usedG = new Set(occupied)
+    let pLeft = remP
+    let sLeft = remS
+    for (const pad of availPads) {
+      if (chosen.length >= limit) break
+      if (usedG.has(pad.groupId)) continue
+      if (pad.affixType === 'prefix' && pLeft > 0) {
+        chosen.push(pad)
+        usedG.add(pad.groupId)
+        pLeft -= 1
+      } else if (pad.affixType === 'suffix' && sLeft > 0) {
+        chosen.push(pad)
+        usedG.add(pad.groupId)
+        sLeft -= 1
+      }
+    }
+    return chosen
+  }
+
+  if (padPlan.useMultimod && st.rarity === 'rare' && openS >= 1 && !occupied.has('bench-meta:multimod') && !occupied.has('ItemGenerationCanHaveMultipleCraftedMods')) {
+    const mmChosen = pickPads(2, openP, openS - 1)
+    if (mmChosen.length >= 2 || (padPlan.allowSingleWithMultimod && mmChosen.length >= 1)) {
+      runner.applyBenchMeta(st, 'multimod')
+      for (const pad of mmChosen) {
+        runner.applyBenchCraftOption(st, pad.modifier, pad.option, pad.cost)
+      }
+      return
+    }
+  }
+  const single = pickPads(1, openP, openS)
+  for (const pad of single) {
+    runner.applyBenchCraftOption(st, pad.modifier, pad.option, pad.cost)
+  }
+}
+
 function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = null) {
   const effectiveMaxIter = resolveAdaptiveMaxIter(maxIter, policy?.expectedAttempts, 50000, 2000000)
   const {
@@ -2918,6 +3011,7 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
     specsB = [],
     goalSpecA = null,
     goalSpecB = null,
+    exclusivePadding = null,
     reuseEnabled = false,
     primarySide = null,
     minSideForReuseA = 0,
@@ -2948,6 +3042,11 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
     cachedB = null
     cachedC = null
 
+    if (exclusivePadding) {
+      if (exclusivePadding.donorA) applyExclusivePaddingToDonor(runner, itemA, exclusivePadding.donorA)
+      if (exclusivePadding.donorB) applyExclusivePaddingToDonor(runner, itemB, exclusivePadding.donorB)
+    }
+
     runner.actionsTaken += 1
     const res = executeUnpredictableRecombine(runner.dataset, itemA, itemB, runner.rng)
     if (!res.ok) {
@@ -2956,27 +3055,39 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
     runner.chargeRecombinatorFee(res.fee, { dustPer10kChaos, goldPer10kChaos })
 
     const outState = res.state
-    if (recombineOutputSatisfies(outState, policy, runner.dataset, runner.maxP, runner.maxS)) {
+    const checkState = exclusivePadding
+      ? {
+          ...outState,
+          prefixes: outState.prefixes.filter((a) => a.source !== 'crafted'),
+          suffixes: outState.suffixes.filter((a) => a.source !== 'crafted')
+        }
+      : outState
+    if (recombineOutputSatisfies(checkState, policy, runner.dataset, runner.maxP, runner.maxS)) {
       state.rarity = outState.rarity
       state.prefixes = outState.prefixes
       state.suffixes = outState.suffixes
       state.influences = [...(outState.influences ?? [])]
       state.eldritchTiers = { exarch: 0, eater: 0 }
-    state.eldritchDominance = null
+      state.eldritchDominance = null
       rebuildMetaState(state)
+      if (exclusivePadding && craftedAffixes(state).filter((a) => !a.fractured).length > 0) {
+        runner.applyBenchRemoveCrafted(state)
+      }
       return state
     }
 
     if (reuseEnabled && ['magic', 'rare'].includes(outState.rarity)) {
-      const all = [...outState.prefixes, ...outState.suffixes]
+      const natP = exclusivePadding ? outState.prefixes.filter((a) => a.source !== 'crafted') : outState.prefixes
+      const natS = exclusivePadding ? outState.suffixes.filter((a) => a.source !== 'crafted') : outState.suffixes
+      const all = [...natP, ...natS]
       const sideLen = primarySide === 'prefix'
-        ? outState.prefixes.length
-        : (primarySide === 'suffix' ? outState.suffixes.length : all.length)
+        ? natP.length
+        : (primarySide === 'suffix' ? natS.length : all.length)
       const keepA = goalSpecA
-        ? evaluateGoalSpec(outState, goalSpecA, runner.dataset).matched
+        ? evaluateGoalSpec({ ...outState, prefixes: natP, suffixes: natS }, goalSpecA, runner.dataset).matched
         : specsA.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
       const keepB = goalSpecB
-        ? evaluateGoalSpec(outState, goalSpecB, runner.dataset).matched
+        ? evaluateGoalSpec({ ...outState, prefixes: natP, suffixes: natS }, goalSpecB, runner.dataset).matched
         : specsB.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
       const keepC = Array.isArray(specsC) && specsC.length > 0
         ? specsC.every((spec) => all.some((af) => affixSatisfiesTargetSpec(af, spec, runner.dataset)))
