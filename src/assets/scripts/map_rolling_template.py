@@ -2287,9 +2287,8 @@ def check_map_requirements(item_data):
     return evaluate_map_requirements(item_data)["passed"]
 
 def heist_valid_stat_keys():
-    if map_config.get('serverId') == 'international':
-        return ('rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
-    return ('quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
+    # PoE 3.30 双服契约蓝图统一移除物品数量属性，保留四项有效属性。
+    return ('rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
 
 def heist_unreadable_stats(item_data):
     keys = heist_valid_stat_keys()

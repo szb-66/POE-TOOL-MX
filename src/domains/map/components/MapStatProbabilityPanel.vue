@@ -4,7 +4,7 @@
       <div class="panel-title-group">
         <span class="panel-title">基底数值概率参考</span>
         <el-tooltip
-          content="基于离线词缀权重估算单次洗出（不含品质与瓦尔加成；T17 灾厄图按固定 6 词与条件词缀池计算，综合概率计入黑白名单优先级）：绿色代表容易洗出（≥50%），黄色代表中等难度（10%–50%），红色代表稀有至理论上限（<10%）。默认“达标后补满”的崇高石不参与此概率计算。"
+          content="基于离线词缀权重估算单次洗出（不含品质钉与瓦尔 8 词加成；T16.5 原始者图按 4/5/6 词、T17 灾厄图按固定 6 词与条件词缀池计算）：绿（≥50%）、黄（10%–50%）、红（<10%～上限）分段表示词缀合格后的属性分位；每行右侧概率与综合徽章均按单次洗出计入黑名单与必出词缀。默认“达标后补满”不参与计算（补满若出黑名单仍会重洗），“补满冲基底”按两阶段门控模拟。"
           placement="top"
         >
           <el-icon class="help-icon"><QuestionFilled /></el-icon>
@@ -24,7 +24,8 @@
           class="tier-switch"
           @update:model-value="$emit('update:referenceTier', $event)"
         >
-          <el-radio-button value="top">常规地图 T11–T16</el-radio-button>
+          <el-radio-button value="top">常规 T11–T16</el-radio-button>
+          <el-radio-button value="originator">T16.5 原始者</el-radio-button>
           <el-radio-button value="uber">T17 灾厄图</el-radio-button>
         </el-radio-group>
 
@@ -36,8 +37,17 @@
 
     <div v-if="uberSwitchHint" class="tier-hint">
       <span>{{ uberSwitchHint }}</span>
+      <el-button
+        v-if="referenceTier === 'top'"
+        type="primary"
+        link
+        size="small"
+        @click="$emit('update:referenceTier', 'originator')"
+      >
+        切至 T16.5 原始者
+      </el-button>
       <el-button type="primary" link size="small" @click="$emit('update:referenceTier', 'uber')">
-        切换到 T17 灾厄图参考
+        切至 T17 灾厄图
       </el-button>
     </div>
 
@@ -49,7 +59,16 @@
       <div v-for="stat in distributions.stats" :key="stat.key" class="stat-row">
         <div class="stat-meta">
           <span class="stat-name">{{ stat.label }}</span>
-          <span v-if="stat.currentValue !== null" class="stat-target" :class="{ 'is-exceeded': stat.exceedsMax }">
+          <el-tooltip
+            v-if="stat.currentValue !== null && stat.available && stat.currentProbability !== null && distributions.hasAffixFilter"
+            :content="statProbabilityBreakdown(stat)"
+            placement="top"
+          >
+            <span class="stat-target stat-target--with-tip" :class="{ 'is-exceeded': stat.exceedsMax }">
+              要求 ≥ {{ stat.currentValue }}% · {{ formatProbability(stat.currentProbability) }}
+            </span>
+          </el-tooltip>
+          <span v-else-if="stat.currentValue !== null" class="stat-target" :class="{ 'is-exceeded': stat.exceedsMax }">
             要求 ≥ {{ stat.currentValue }}%
             <template v-if="stat.available && stat.currentProbability !== null">
               · {{ formatProbability(stat.currentProbability) }}
@@ -77,7 +96,7 @@
         </div>
 
         <div v-else class="stat-unavailable">
-          <span>{{ stat.uberOnly ? '仅 T17 灾厄图词缀可出' : '当前词缀池无此属性' }}</span>
+          <span>{{ stat.uberOnly ? '仅 T16.5 / T17 词缀池可出' : '当前词缀池无此属性' }}</span>
         </div>
 
         <div class="stat-cap">
@@ -107,19 +126,24 @@ const props = defineProps({
 defineEmits(['update:referenceTier'])
 
 const uberSwitchHint = computed(() => {
-  if (props.targetKind !== 'atlas' || props.referenceTier !== 'top') return ''
+  if (props.targetKind !== 'atlas' || props.referenceTier === 'uber') return ''
+  const hasUberRequired = Boolean(props.distributions?.requiredOnlyInUber)
+  if (props.referenceTier === 'originator') {
+    return hasUberRequired
+      ? '当前必出词缀仅在 T17 灾厄图中存在（T16.5 原始者图不可出），下方基底进度条暂未计入该项。'
+      : ''
+  }
   const hasUberStat = (props.distributions?.stats || []).some(
     stat => stat.uberOnly && stat.currentValue !== null && stat.currentValue > 0
   )
-  const hasUberRequired = Boolean(props.distributions?.requiredOnlyInUber)
   if (hasUberRequired && hasUberStat) {
-    return '当前配置包含仅 T17 灾厄图可出的属性和必出词缀，常规地图 T11–T16 中不可出。'
+    return '当前配置包含仅 T16.5 / T17 可出的属性和必出词缀，常规地图 T11–T16 中不可出。'
   }
   if (hasUberRequired) {
-    return '当前必出词缀仅在 T17 灾厄图中存在，下方基底进度条暂按常规地图参考估算。'
+    return '当前必出词缀仅在 T16.5 / T17 词缀池中存在，下方基底进度条暂按常规地图参考估算。'
   }
   if (hasUberStat) {
-    return '当前勾选了 T17 灾厄图专属属性，常规地图 T11–T16 中上限为 0%。'
+    return '当前勾选了 T16.5 / T17 专属属性，常规地图 T11–T16 中上限为 0%。'
   }
   return ''
 })
@@ -136,19 +160,26 @@ const overallSummary = computed(() => {
   if (dist.possibleInReferenceTier === false) {
     return { tone: 'is-danger', text: '当前参考池无解' }
   }
-  if (dist.requiredOnlyInUber && props.targetKind === 'atlas' && props.referenceTier === 'top') {
-    return { tone: 'is-warn', text: '必出词缀仅 T17 可出' }
+  if (dist.requiredOnlyInUber && props.targetKind === 'atlas' && props.referenceTier !== 'uber') {
+    return { tone: 'is-warn', text: props.referenceTier === 'originator' ? '必出词缀仅 T17 可出' : '必出词缀仅 T16.5 / T17 可出' }
   }
   const hasUnmatched = (dist.unmatchedRequiredMods || []).length > 0
   const prefix = hasUnmatched ? '已匹配条件单次 ' : '综合单次 '
   const p = dist.overall.passProbability
-  if (p === null) return { tone: 'is-warn', text: `${prefix}< 0.01%（极低）` }
+  if (p === null) return { tone: 'is-warn', text: `${prefix}<0.01%（极低）` }
   const pct = formatProbability(p)
   const rolls = dist.overall.expectedRolls
   if (p >= 0.25) return { tone: 'is-good', text: `${prefix}${pct}${rolls ? `（约 ${rolls} 次）` : ''}` }
   if (p >= 0.05) return { tone: 'is-warn', text: `${prefix}${pct}${rolls ? `（约 ${rolls} 次）` : ''}` }
   return { tone: 'is-danger', text: `${prefix}${pct}${rolls ? `（约 ${rolls} 次）` : ''}` }
 })
+
+function statProbabilityBreakdown(stat) {
+  const single = formatProbability(stat.currentProbability)
+  const affix = formatProbability(stat.affixPassRate)
+  const cond = formatProbability(stat.conditionalProbability)
+  return `单次洗出 ${single}（词缀合格 ${affix} × 合格后属性达标 ${cond}）`
+}
 
 function clampPercent(value) {
   return Math.max(0, Math.min(100, value))
@@ -170,7 +201,7 @@ function markerPercent(stat) {
 
 function formatProbability(probability) {
   const pct = Number(probability) * 100
-  if (!Number.isFinite(pct) || pct <= 0) return '<0.1%'
+  if (!Number.isFinite(pct) || pct < 0.01) return '<0.01%'
   if (pct >= 99.5) return '≈100%'
   if (pct >= 10) return `${pct.toFixed(0)}%`
   if (pct >= 1) return `${pct.toFixed(1)}%`
@@ -319,6 +350,12 @@ function formatProbability(probability) {
   color: var(--el-color-primary);
   font-size: 12px;
   white-space: nowrap;
+}
+
+.stat-target--with-tip {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 
 .stat-target.is-exceeded {

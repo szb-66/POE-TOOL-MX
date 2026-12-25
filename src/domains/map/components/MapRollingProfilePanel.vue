@@ -381,7 +381,7 @@ function removeModifier(type, index) {
 
 function handleTierChange(value) {
   manualTierSelected.value = true
-  referenceTier.value = value === 'uber' ? 'uber' : 'top'
+  referenceTier.value = value === 'uber' || value === 'originator' ? value : 'top'
 }
 
 const hasUberOnlyStatEnabled = computed(() => {

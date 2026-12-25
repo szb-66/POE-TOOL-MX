@@ -29,7 +29,7 @@ export function compareVariantMagnitude(left, right) {
 }
 
 const REWARD_EN = /^(?:\+?\(?[\d. —–-]+\)?%\s+)?(?:increased (?:Atlas Drops in this Area|Rarity of Items found in this Area|Pack size)|more (?:Maps|Threads|Currency) found in Area)$/i
-const REWARD_CN = /^(?:区域内的异界图鉴掉落提高|该区域物品掉落数量提高|该地图的物品稀有度提高|怪物群规模扩大|区域内找到的(?:地图|通货|丝线|圣甲虫)(?:数量)?总增)/
+const REWARD_CN = /^(?:区域内的异界图鉴掉落提高|该区域物品掉落数量提高|该地图的物品稀有度提高|怪物群规模扩大|区域内找到的(?:地图|通货|丝线|丝缕|圣甲虫)(?:数量)?总增)/
 const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:[\u2014-][+-]?\d+)?\)?%?/g
 const EDGE_PUNCTUATION = /^[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+|[\s+()\uff08\uff09,%\u2014\-\uff0c\u3002:：]+$/g
 

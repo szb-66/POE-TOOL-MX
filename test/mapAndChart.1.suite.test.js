@@ -816,22 +816,25 @@ test('source parser fails closed and chart identities must be unique', () => {
 })
 test('live snapshot has structured identities and positive witnesses for all tabs', () => {
   const data = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url)))
+  assert.equal(data.gameVersion, '3.30')
   assert.equal(data.pools.length, 7)
   assert.ok(data.pools.every(p => !p.baseStatVariants))
   assert.equal(data.coverage.atlas.quality, undefined)
   assert.equal(data.coverage.chart.bases.length, 4)
   assert.equal(data.coverage.chart.nonAffixes.length, 69)
-  assert.equal(data.coverage.atlas.conditionalAffixes.length, 52)
+  assert.equal(data.coverage.atlas.conditionalAffixes.length, 61)
   assert.ok(data.coverage.atlas.conditionalAffixes.every(m => m.spawnWeights.some(w => w.tag.startsWith('has_uber_map_'))))
   assert.equal(analyzeMapFeasibility({ kind: 'atlas', profile: { match: need('moreCurrency', 100) }, catalog: data }).status, 'possible')
+  assert.equal(analyzeMapFeasibility({ kind: 'atlas', profile: { match: need('moreThreads', 100) }, catalog: data }).status, 'possible')
   for (const p of data.pools) {
     assert.ok(p.mods.length > 40)
     assert.equal(new Set(p.mods.map(m => m.id)).size, p.mods.length)
     assert.ok(p.mods.every(m => m.groups.length && m.stats.length && m.lines.length))
   }
-  for (const kind of ['atlas', 'chart', 'heist']) {
-    assert.equal(analyzeMapFeasibility({ kind, profile: { match: need('quantity', 80) }, catalog: data }).status, 'possible')
-    assert.equal(analyzeMapFeasibility({ kind, profile: { match: need('quantity', 100000) }, catalog: data }).status, kind === 'heist' ? 'conditions-impossible' : 'unknown')
+  const probeStatByKind = { atlas: 'atlasDrops', chart: 'rarity', heist: 'rarity' }
+  for (const [kind, statKey] of Object.entries(probeStatByKind)) {
+    assert.equal(analyzeMapFeasibility({ kind, profile: { match: need(statKey, 80) }, catalog: data }).status, 'possible', kind)
+    assert.equal(analyzeMapFeasibility({ kind, profile: { match: need(statKey, 100000) }, catalog: data }).status, kind === 'heist' ? 'conditions-impossible' : 'unknown', kind)
   }
 })
 
@@ -1312,9 +1315,12 @@ test('地图与海图迁移只补齐缺失的可选动作并保留显式开关',
   assert.equal(partiallySaved.autoStash, false)
 })
 
-test('国际服 3.30 契约蓝图隐藏并忽略物品数量，同时保留跨服共享预设中的国服 3.29 配置', () => {
-  assert.equal(Object.values(_m7_HEIST_BASE_STATS).includes('quantity'), true)
+test('3.30 双服契约蓝图统一隐藏并清理已废弃的物品数量字段，保留其余四项有效属性', () => {
+  assert.equal(Object.values(_m7_HEIST_BASE_STATS).includes('quantity'), false)
   assert.equal(Object.values(_m7_INTERNATIONAL_HEIST_BASE_STATS).includes('quantity'), false)
+  assert.deepEqual(Object.values(_m7_HEIST_BASE_STATS), [
+    'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements'
+  ])
   assert.deepEqual(Object.values(_m7_INTERNATIONAL_HEIST_BASE_STATS), [
     'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements'
   ])
@@ -1328,10 +1334,13 @@ test('国际服 3.30 契约蓝图隐藏并忽略物品数量，同时保留跨�
       }
     }
   })
-  assert.deepEqual(stored.match.mandatoryStats.quantity, { enabled: true, value: 50 })
+  assert.equal(stored.match.mandatoryStats.quantity, undefined)
+  assert.deepEqual(stored.match.mandatoryStats.alertLevelReduction, { enabled: true, value: 30 })
+  assert.equal(stored.match.selectedCount, 4)
 
   const cnRuntime = getActiveMapRollingConfig(stored, null, 'heist', 'cn')
-  assert.deepEqual(cnRuntime.match.mandatoryStats.quantity, { enabled: true, value: 50 })
+  assert.equal(cnRuntime.match.mandatoryStats.quantity, undefined)
+  assert.deepEqual(cnRuntime.match.mandatoryStats.alertLevelReduction, { enabled: true, value: 30 })
 
   const intlRuntime = getActiveMapRollingConfig(stored, null, 'heist', 'international')
   assert.equal(intlRuntime.serverId, 'international')
@@ -1339,14 +1348,14 @@ test('国际服 3.30 契约蓝图隐藏并忽略物品数量，同时保留跨�
   assert.deepEqual(intlRuntime.match.mandatoryStats.alertLevelReduction, { enabled: true, value: 30 })
   assert.equal(intlRuntime.match.selectedCount, 4)
 
-  const intlContract330 = {
+  const contract330 = {
     category: '契约',
     isQuestItem: false,
     explicitMods: [],
     heistStats: { quantity: null, rarity: 45, alertLevelReduction: 32, timeBeforeLockdown: 20, maximumAliveReinforcements: 15 }
   }
-  assert.equal(_m4_matchMapRequirements(intlContract330, { ...stored, targetKind: 'heist', serverId: 'international' }).isMatch, true)
-  assert.equal(_m4_matchMapRequirements(intlContract330, { ...stored, targetKind: 'heist', serverId: 'cn' }).reason, 'unreadable-stat')
+  assert.equal(_m4_matchMapRequirements(contract330, { ...cnRuntime, targetKind: 'heist', serverId: 'cn' }).isMatch, true)
+  assert.equal(_m4_matchMapRequirements(contract330, { ...intlRuntime, targetKind: 'heist', serverId: 'international' }).isMatch, true)
 
   const mapViewSource = _m6_readFileSync(new URL('../src/domains/map/MapView.vue', import.meta.url), 'utf8')
   assert.match(mapViewSource, /INTERNATIONAL_HEIST_BASE_STATS/)

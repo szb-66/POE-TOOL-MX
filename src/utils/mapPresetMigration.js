@@ -33,13 +33,13 @@ export const INTERNATIONAL_CHART_BASE_STATS = Object.freeze({
   "亡者硫磺（Dead Man's Sulphur）": 'deadmanSulphur'
 })
 
-export const HEIST_BASE_STATS = {
-  '物品数量': 'quantity',
+// PoE 3.30 契约蓝图已移除物品数量属性，双服统一为四项可洗百分比属性。
+export const HEIST_BASE_STATS = Object.freeze({
   '物品稀有度': 'rarity',
   '警报等级衰减': 'alertLevelReduction',
   '封锁前的时间': 'timeBeforeLockdown',
   '最大存活援军': 'maximumAliveReinforcements'
-}
+})
 
 export const INTERNATIONAL_HEIST_BASE_STATS = Object.freeze({
   '物品稀有度': 'rarity',
@@ -192,8 +192,18 @@ export function createDefaultHeistConfig() {
 }
 
 export function cleanMigratedHeistConfig(raw = {}) {
-  const profile = migrateRollingProfile(raw, Object.values(HEIST_BASE_STATS), { migrateLegacyHeistWhitelist: true })
-  return { ...profile, exalted: { enabled: false, timing: 'afterMatch' }, vaal: { enabled: false, checkAfter: false }, grid: { ...DEFAULT_GRID, ...(raw.grid || {}) } }
+  const heistKeys = Object.values(HEIST_BASE_STATS)
+  const profile = migrateRollingProfile(raw, heistKeys, { migrateLegacyHeistWhitelist: true })
+  return {
+    ...profile,
+    match: {
+      ...profile.match,
+      selectedCount: Math.min(profile.match.selectedCount, heistKeys.length)
+    },
+    exalted: { enabled: false, timing: 'afterMatch' },
+    vaal: { enabled: false, checkAfter: false },
+    grid: { ...DEFAULT_GRID, ...(raw.grid || {}) }
+  }
 }
 
 export function createDefaultChartConfig() {

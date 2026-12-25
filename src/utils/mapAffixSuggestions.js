@@ -53,12 +53,12 @@ export function formatMapAffixTierDisplay(entry, { referenceTier = 'top', langua
 
   const normalToken = extractMapAffixValueSummary(normalText)
   const uberToken = extractMapAffixValueSummary(uberText)
-  if (referenceTier === 'uber') {
+  if (referenceTier === 'uber' || referenceTier === 'originator') {
     return {
       uberExample: uberText,
       displayExample: uberText,
       secondaryTierLabel: normalToken ? `T1–16 ${normalToken}` : '',
-      exampleTooltip: `常规 T1–16：${normalText}\nT17 灾厄图：${uberText}`
+      exampleTooltip: `常规 T1–16：${normalText}\nT16.5 / T17：${uberText}`
     }
   }
 
@@ -66,7 +66,7 @@ export function formatMapAffixTierDisplay(entry, { referenceTier = 'top', langua
     uberExample: uberText,
     displayExample: normalText,
     secondaryTierLabel: uberToken ? `T17 ${uberToken}` : '',
-    exampleTooltip: `常规 T1–16：${normalText}\nT17 灾厄图：${uberText}`
+    exampleTooltip: `常规 T1–16：${normalText}\nT16.5 / T17：${uberText}`
   }
 }
 
@@ -174,7 +174,9 @@ export function searchMapAffixSuggestions(targetKind, query, limit = 50, languag
     const keyword = String(query || '').trim().toLocaleLowerCase('zh-CN')
     if (!keyword) return []
     const safeLimit = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : 50
-    const referenceTier = options?.referenceTier === 'uber' ? 'uber' : 'top'
+    const referenceTier = options?.referenceTier === 'uber' || options?.referenceTier === 'originator'
+      ? options.referenceTier
+      : 'top'
     // 国服（zh-CN）恒定使用简体中文词库，绝不被国际服受管汉化或回退词库覆盖。
     const effectiveCatalog = language === 'zh-CN' ? new Map() : (localizedCatalog || new Map())
     return affixSuggestionsForKind(targetKind, language)

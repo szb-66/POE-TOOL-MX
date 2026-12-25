@@ -22,6 +22,7 @@
     "unique-items:data:refresh": "node scripts/generateUniqueItemSnapshot.js --live",
     "price-check:data:refresh": "node scripts/generateServerTradeCatalog.js --server cn --game-version 3.30.0",
     "item-footprints:data": "node scripts/generateItemFootprints.js --game-version 3.30.0",
+    "map-feasibility:data": "node scripts/generateMapFeasibilityData.js --all",
     "runtime:prepare": "node scripts/runtime/prepare.js",
     "runtime:verify": "node scripts/runtime/verify.js",
     "localization:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/buildLocalizationHelper.ps1",

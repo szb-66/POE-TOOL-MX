@@ -3,44 +3,44 @@
   "server": "international",
   "language": "en",
   "gameVersion": "3.30",
-  "sourceGameVersion": "3.30.0.4.3",
-  "snapshotDate": "2026-11-29",
+  "sourceGameVersion": "3.30.0.9.2",
+  "snapshotDate": "2026-12-25",
   "sources": [
     {
       "url": "https://repoe-fork.github.io/mods.min.json",
-      "sha256": "44bd8fd0f28781afc0f291c84b73f545f814da3b24b531e69157d127cb935604"
+      "sha256": "4b3d82ae34848a1b661a3c4ee8ac041bbd9ced33254b29964264feb42314985c"
     },
     {
       "url": "https://repoe-fork.github.io/Traditional%20Chinese/",
-      "sha256": "907b552e596aa7149a72dff7a7ac8ab21dd5e12c529ada4cbf600f959026328b"
+      "sha256": "5bc363bd78cfd96de4ba62bd1af34a377a290e13821b91d707a6cbadfad7d62c"
     },
     {
       "url": "https://repoe-fork.github.io/base_items.min.json",
-      "sha256": "4519986d3926981576ef584a907c73075e701534ca30869df7d6865a804a29f9"
+      "sha256": "7b3ce845052942470013b8816097f61c1ea44a569d899eb01394fc061ecbda96"
     },
     {
       "url": "https://poedb.tw/us/Maps_low_tier",
-      "sha256": "ea47327a639491761a5c9f1b02cbafbcd5fce318847412872d8c6604c39f69cd"
+      "sha256": "ee789e5a4569c1207a68314bf3b21686ff25d40a8427143b9a7ac5353ecd8b23"
     },
     {
       "url": "https://poedb.tw/us/Maps_mid_tier",
-      "sha256": "0f3758d8d697accc2959e72b2a238567cadfca7fc39c75aa68648d4f9db76880"
+      "sha256": "22acc9b8e21a5f143faea70631f8ff6311d9a8bca57fd007ba5691d68ceac6ca"
     },
     {
       "url": "https://poedb.tw/us/Maps_top_tier",
-      "sha256": "c6fff8a0044b918c4e033cef05c85a6177d304f77d4c0c1f011da9c635b352fe"
+      "sha256": "5c28b902f1b9dc03dc2f653e4b04595f7129ecdcb7179c2b75bded0f4770cd3a"
     },
     {
       "url": "https://poedb.tw/us/Maps_uber_tier",
-      "sha256": "887fcdd2b817bb5be6a507846078669b2a1d15a4c315cb9acaadaa0bd3d4cc58"
+      "sha256": "9bcfa7bd09636af453837484f2c25d570e6a22954c674695702743bef3b97ac2"
     },
     {
       "url": "https://poedb.tw/us/Contracts",
-      "sha256": "a92c1c604bb3ddce95b49c15e18781553deca1b2ecaa46007648acc070472c34"
+      "sha256": "f4119fcd0e2a6e4b33e5b9992e307af8903838d87c6a2947cec9c577798db130"
     },
     {
       "url": "https://poedb.tw/us/Blueprints",
-      "sha256": "84f08769ad577cb6103a16ff27bdb4aa5be9770dcc66d22d34a029e8965f3f5c"
+      "sha256": "faf4c64f5a8ed0152514ad3a64c0b9f7f9a01d5ae05150a6efa549973c4dfa57"
     }
   ],
   "coverage": {

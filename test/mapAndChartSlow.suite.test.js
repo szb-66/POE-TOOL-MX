@@ -324,7 +324,7 @@ test('契约蓝图与异界地图统一必出词缀和黑白名单优先级语�
 
 test('独立预设默认值、规范化和恢复隔离', () => {
   const c = config()
-  assert.equal(Object.keys(c.match.mandatoryStats).length, 5)
+  assert.equal(Object.keys(c.match.mandatoryStats).length, 4)
   assert.ok(Object.values(c.match.mandatoryStats).every(s => !s.enabled && s.value === 0))
   const migrated = cleanMigratedHeistConfig({ ...c, vaal: { enabled: true }, exalted: { enabled: true } })
   assert.equal(migrated.vaal.enabled, false)
@@ -345,13 +345,13 @@ test('预设增删改及重启持久化不会修改地图海图', () => {
     const maps = JSON.stringify([store.mapPresets, store.chartPresets])
     const preset = store.addHeistPreset('测试契约')
     store.setMapRollingKind('heist')
-    store.currentHeistPreset.heist.match.mandatoryStats.quantity = { enabled: true, value: 50 }
+    store.currentHeistPreset.heist.match.mandatoryStats.rarity = { enabled: true, value: 50 }
     store.updateCurrentHeistPreset({ name: '重命名' })
     setActivePinia(createPinia())
     store = usePresetStore()
     assert.equal(store.mapRollingKind, 'heist')
     assert.equal(store.currentHeistPreset.name, '重命名')
-    assert.equal(store.currentHeistPreset.heist.match.mandatoryStats.quantity.value, 50)
+    assert.equal(store.currentHeistPreset.heist.match.mandatoryStats.rarity.value, 50)
     assert.equal(JSON.stringify([store.mapPresets, store.chartPresets]), maps)
     assert.equal(store.deleteHeistPreset(preset.id), true)
     assert.equal(store.currentHeistPresetId, 'default')
@@ -375,10 +375,10 @@ function runScenario(c, items, stop = false) {
 
 test('运行时点金／混沌重洗、鉴定、合格存仓和异常停止', () => {
   const good = parseItemInfo(clipboard())
-  const bad = { ...good, heistStats: { ...good.heistStats, quantity: 1 } }
+  const bad = { ...good, heistStats: { ...good.heistStats, rarity: 1 } }
   const normal = { ...good, rarity: '普通', heistStats: {} }
   for (const method of ['alchemy', 'chaos']) {
-    const c = { ...enable(config(), 'quantity', 40), method, autoStash: true }
+    const c = { ...enable(config(), 'rarity', 20), method, autoStash: true }
     const result = runScenario(c, method === 'alchemy' ? [bad, normal, good] : [bad, good])
     assert.deepEqual(result.events, method === 'alchemy' ? ['scouring', 'alchemy', 'stash'] : ['chaos', 'stash'])
     assert.equal(result.outcome.qualified, true)
@@ -414,9 +414,9 @@ test('初始扫描跳过非目标，通货后读到非目标则停止', () => {
 
 test('契约蓝图 JavaScript 与 Python 条件结果一致', () => {
   const item = parseItemInfo(clipboard())
-  const cases = [config(), enable(config(), 'quantity', 40), enable(config(), 'quantity', 41), enable(config(), 'timeBeforeLockdown', 15, 'optionalStats')]
+  const cases = [config(), enable(config(), 'rarity', 20), enable(config(), 'rarity', 21), enable(config(), 'timeBeforeLockdown', 15, 'optionalStats')]
   const white = config(); white.match.whitelist = ['冰霜']; cases.push(white)
-  const conflict = enable(enable(config(), 'quantity', 30), 'quantity', 41, 'optionalStats'); cases.push(conflict)
+  const conflict = enable(enable(config(), 'rarity', 15), 'rarity', 21, 'optionalStats'); cases.push(conflict)
   for (const c of cases) {
     const script = `import json\n${block('def check_map_base(', 'if __name__ == "__main__":')}\nmap_config = json.loads(${JSON.stringify(JSON.stringify(c))})\nitem = json.loads(${JSON.stringify(JSON.stringify(item))})\nprint(json.dumps(check_map_requirements(item)))`
     const result = spawnSync(pythonPath, ['-c', script], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
