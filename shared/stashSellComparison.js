@@ -723,11 +723,16 @@ export function evaluateCnOrderbookSellItem(item, {
   let rawUnitDiffChaos = 0
   let rawSpreadPct = 0
   let rawTotalDiffChaos = 0
-  if (bidChaos && askChaos && askChaos >= bidChaos) {
+  if (bidChaos && askChaos) {
     rawUnitDiffChaos = Number((askChaos - bidChaos).toFixed(4))
     rawSpreadPct = Number((((askChaos - bidChaos) / bidChaos) * 100).toFixed(2))
     rawTotalDiffChaos = Number((rawUnitDiffChaos * stackSize).toFixed(2))
   }
+
+  const rawUnitChaos = positiveFinite(item?.unitChaos)
+  const fallbackTotalChaos = effectiveTotalChaos > 0
+    ? effectiveTotalChaos
+    : (effectiveUnitChaos > 0 ? Number((effectiveUnitChaos * stackSize).toFixed(2)) : 0)
 
   let status = 'no_data'
   let recommendedMethod = null
@@ -740,18 +745,31 @@ export function evaluateCnOrderbookSellItem(item, {
   let shortLabel = '无盘口'
   let reasonText = ''
 
-  if (depthScore !== null && depthScore < minDepthScore) {
+  if (bidChaos && askChaos && bidChaos > askChaos) {
+    status = 'crossed_guarded'
+    recommendedMethod = null
+    const conservativeUnit = rawUnitChaos ?? Math.min(bidChaos, askChaos)
+    expectedReceiveChaos = Number((conservativeUnit * stackSize).toFixed(2))
+    liquidityGuarded = true
+    guardedSide = 'crossed'
+    lowLiquidityWarning = true
+    badgeLabel = '盘口倒挂·慎交易'
+    shortLabel = '盘口倒挂'
+    reasonText = `买一（${formatCompactNumber(bidChaos)} C）高于卖一（${formatCompactNumber(askChaos)} C），浮士德盘口买卖价异常倒挂，建议游戏内核对实时挂单后再交易`
+  } else if (depthScore === null || depthScore < minDepthScore) {
     status = 'low_depth'
     recommendedMethod = askChaos ? 'list' : (bidChaos ? 'instant' : null)
-    expectedReceiveChaos = effectiveTotalChaos > 0
-      ? effectiveTotalChaos
-      : (askChaos ? baseResult.totalChaosIfListSell : baseResult.totalChaosIfInstantSell)
+    expectedReceiveChaos = fallbackTotalChaos > 0
+      ? fallbackTotalChaos
+      : (bidChaos ? baseResult.totalChaosIfInstantSell : baseResult.totalChaosIfListSell)
     liquidityGuarded = true
     guardedSide = 'depth'
     lowLiquidityWarning = true
-    badgeLabel = `盘口偏薄 (${depthScore}/5)`
-    shortLabel = '盘口偏薄'
-    reasonText = `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），买卖报价波动大，建议游戏内核对挂单后再定卖价`
+    badgeLabel = depthScore === null ? '盘口深度未知' : `盘口偏薄 (${depthScore}/5)`
+    shortLabel = depthScore === null ? '深度未知' : '盘口偏薄'
+    reasonText = depthScore === null
+      ? '该条目缺失浮士德盘口深度信息，风控拦截不计挂单差价，建议游戏内核对实时挂单后再定卖价'
+      : `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），买卖报价波动大，建议游戏内核对挂单后再定卖价`
   } else if (askChaos && !bidChaos) {
     status = 'ask_only'
     recommendedMethod = 'list'
@@ -769,7 +787,8 @@ export function evaluateCnOrderbookSellItem(item, {
   } else if (rawSpreadPct > maxReasonableSpreadPct) {
     liquidityGuarded = true
     lowLiquidityWarning = true
-    const anchor = effectiveUnitChaos > 0 ? effectiveUnitChaos : bidChaos
+    // 优先使用价格库原始清洗单价作为方向锚点，避免用户手动改价干扰风控方向判定
+    const anchor = rawUnitChaos ?? (effectiveUnitChaos > 0 ? effectiveUnitChaos : bidChaos)
     const distToBid = Math.abs(anchor - bidChaos)
     const distToAsk = Math.abs(anchor - askChaos)
     if (distToBid <= distToAsk) {
@@ -803,8 +822,7 @@ export function evaluateCnOrderbookSellItem(item, {
     expectedReceiveChaos = baseResult.totalChaosIfListSell
     badgeLabel = `推荐挂单 +${rawSpreadPct.toFixed(1)}%`
     shortLabel = `挂单 +${rawSpreadPct.toFixed(0)}%`
-    const depthNote = depthScore !== null ? `，盘口深度 ${depthScore}/5` : ''
-    reasonText = `浮士德挂卖一（${formatCompactNumber(askChaos)} C）比直接秒卖（${formatCompactNumber(bidChaos)} C）每件多赚 ${formatCompactNumber(rawUnitDiffChaos)} C${depthNote}`
+    reasonText = `浮士德挂卖一（${formatCompactNumber(askChaos)} C）比直接秒卖（${formatCompactNumber(bidChaos)} C）每件多赚 ${formatCompactNumber(rawUnitDiffChaos)} C，盘口深度 ${depthScore}/5`
   }
 
   return {
@@ -876,7 +894,11 @@ export function buildCnOrderbookSellRows(items = [], {
     }
     if (statusFilter === 'instant_sell') return row.status === 'instant_sell'
     if (statusFilter === 'guarded') {
-      return row.liquidityGuarded || row.status === 'low_depth' || row.status === 'ask_wall_guarded' || row.status === 'bid_lowball_guarded'
+      return row.liquidityGuarded
+        || row.status === 'crossed_guarded'
+        || row.status === 'low_depth'
+        || row.status === 'ask_wall_guarded'
+        || row.status === 'bid_lowball_guarded'
     }
     if (statusFilter === 'single_side') {
       return row.status === 'ask_only' || row.status === 'bid_only'

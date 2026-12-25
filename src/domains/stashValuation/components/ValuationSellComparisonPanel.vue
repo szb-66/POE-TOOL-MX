@@ -47,7 +47,7 @@
               </el-button>
             </template>
             <span v-else class="muted control-hint">
-              来源 {{ isCnOrderbook ? '国服价格库' : 'poe.ninja' }}，微调后实时重算
+              {{ isCnOrderbook ? '来源 国服价格库（用于 D 折算，微调后实时重算）' : '来源 poe.ninja，微调后实时重算' }}
             </span>
           </div>
         </div>
@@ -579,8 +579,11 @@
               <div v-else-if="row.status === 'hold_for_divine'" class="recommend-diff muted mono-num">
                 差 {{ row.shortfallForOneDivine }} 个 · 潜在 +{{ formatPrimary(row.potentialExtraChaos) }}
               </div>
+              <div v-else-if="row.status === 'crossed_guarded'" class="recommend-diff vol-warn mono-num">
+                盘口买卖价倒挂 · 建议游戏内核价
+              </div>
               <div v-else-if="row.status === 'low_depth'" class="recommend-diff vol-warn mono-num">
-                深度不足 · 建议游戏内核价
+                {{ row.depthScore === null ? '盘口深度未知 · 建议游戏内核价' : '深度不足 · 建议游戏内核价' }}
               </div>
               <div v-else-if="row.status === 'ask_wall_guarded'" class="recommend-diff vol-warn mono-num">
                 已防卖单虚高 (+{{ row.rawSpreadPct.toFixed(0) }}%)
@@ -770,7 +773,11 @@ function onResetCustomRate() {
 async function onRefreshCnOrderbook() {
   try {
     const data = await store.refreshPrices()
-    ElMessage.success(data?.priceStatus?.fromCache ? '国服盘口快照仍在缓存有效期内（30 秒冷却）' : '已刷新国服浮士德最新盘口')
+    if (data?.priceStatus?.fromCache) {
+      ElMessage.info('国服盘口快照仍在缓存有效期内（30 秒冷却），未重新拉取')
+      return
+    }
+    ElMessage.success(data?.latestSnapshot ? '已刷新国服浮士德最新盘口' : '已刷新国服行情缓存（尚未盘点仓库）')
   } catch (caught) {
     ElMessage.error(caught?.message || '刷新国服盘口失败')
   }
@@ -870,6 +877,7 @@ function statusTagType(status) {
     status === 'sell_chaos_safe' ||
     status === 'sell_divine_safe' ||
     status === 'both_low_liquidity' ||
+    status === 'crossed_guarded' ||
     status === 'low_depth' ||
     status === 'ask_wall_guarded' ||
     status === 'bid_lowball_guarded'

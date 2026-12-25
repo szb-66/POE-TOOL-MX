@@ -809,16 +809,83 @@ test('国服浮士德盘口出售建议：排重、挂单 vs 秒卖、深度与 
   }, { chaosPerDivine: rate })
   assert.equal(noData.status, 'no_data')
 
-  // 6. 批量筛选、排序与待售清单汇总
+  // 5b. [P1-2] 盘口倒挂（bidChaos > askChaos）必须风控拦截，严禁误判为可直接秒卖或 0.0%
+  const crossed = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:crossed-item',
+    name: '倒挂测试通货',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    unitChaos: 110,
+    bidChaos: 140,
+    askChaos: 100,
+    depthScore: 5
+  }, { chaosPerDivine: rate })
+  assert.equal(crossed.status, 'crossed_guarded')
+  assert.equal(crossed.liquidityGuarded, true)
+  assert.equal(crossed.lowLiquidityWarning, true)
+  assert.equal(crossed.actionableExtraChaos, 0)
+  assert.ok(crossed.rawSpreadPct < 0, '倒挂盘口严禁谎报 0.0% 价差')
+  assert.equal(crossed.expectedReceiveChaos, 220)
+  assert.match(crossed.badgeLabel, /倒挂/)
+
+  // 5c. [P2-1] 异常价差方向锚点优先使用原始 unitChaos，不受手动改价 effectiveUnitChaos 干扰
+  const manualOverriddenWall = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:wall-manual',
+    name: '卖单虚高手动改价项',
+    source: 'cn-price-db:currency',
+    stackSize: 1,
+    unitChaos: 302,
+    effectiveUnitChaos: 2150,
+    bidChaos: 302,
+    askChaos: 2200,
+    depthScore: 5
+  }, { chaosPerDivine: rate })
+  assert.equal(manualOverriddenWall.status, 'ask_wall_guarded')
+
+  // 5d. [P2-2] low_depth 未传 effectiveTotalChaos 时按 unitChaos * stackSize 保守计算，不退化到虚高 askChaos
+  const lowDepthNoTotal = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:low-depth-no-total',
+    name: '慈父之爱',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    unitChaos: 23432.5,
+    bidChaos: 23432.5,
+    askChaos: 77507.5,
+    depthScore: 1
+  }, { chaosPerDivine: rate })
+  assert.equal(lowDepthNoTotal.status, 'low_depth')
+  assert.equal(lowDepthNoTotal.expectedReceiveChaos, 46865)
+
+  // 5e. [P2-3] depthScore 缺失（null/undefined）不得绕过深度风控直接推 sell_ask
+  const unknownDepth = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:unknown-depth',
+    name: '无深度字段通货',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    unitChaos: 110,
+    bidChaos: 100,
+    askChaos: 120
+  }, { chaosPerDivine: rate })
+  assert.equal(unknownDepth.status, 'low_depth')
+  assert.equal(unknownDepth.liquidityGuarded, true)
+  assert.equal(unknownDepth.actionableExtraChaos, 0)
+
+  // 6. 批量筛选（含倒挂归入 guarded）、排序与待售清单汇总
   const rows = buildCnOrderbookSellRows([
     { valuationKey: 'exact:a', name: '倒映薄雾', category: 'currency', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 68315, unitChaos: 34157.5, bidChaos: 32445, askChaos: 35870, depthScore: 5 },
     { valuationKey: 'exact:b', name: '卡兰德的魔镜', category: 'currency', source: 'cn-price-db:currency', stackSize: 1, effectiveTotalChaos: 784448, unitChaos: 784448, bidChaos: 775796, askChaos: 793100, depthScore: 5 },
+    { valuationKey: 'exact:crossed', name: '倒挂测试通货', category: 'currency', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 220, unitChaos: 110, bidChaos: 140, askChaos: 100, depthScore: 5 },
     { valuationKey: 'exact:dust', name: '低价杂物', category: 'currency', source: 'cn-price-db:currency', stackSize: 1, effectiveTotalChaos: 5, unitChaos: 5, bidChaos: 4, askChaos: 5, depthScore: 4 }
   ], { chaosPerDivine: rate, minTotalChaos: 20 })
-  assert.equal(rows.length, 2)
+  assert.equal(rows.length, 3)
+  const guardedOnly = buildCnOrderbookSellRows([
+    { valuationKey: 'exact:crossed', name: '倒挂测试通货', category: 'currency', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 220, unitChaos: 110, bidChaos: 140, askChaos: 100, depthScore: 5 }
+  ], { chaosPerDivine: rate, statusFilter: 'guarded' })
+  assert.equal(guardedOnly.length, 1)
   const summary = computeCnOrderbookSellSummary(rows, { selectedKeys: ['exact:a', 'exact:b'], chaosPerDivine: rate })
   assert.equal(summary.sellAskCount, 1)
   assert.equal(summary.instantSellCount, 1)
+  assert.equal(summary.guardedCount, 1)
   assert.equal(summary.actionableExtraChaos, 6850)
   assert.equal(summary.selected.count, 2)
   assert.equal(summary.selected.extraChaos, 6850)
@@ -903,7 +970,7 @@ test('国服 7 日涨跌兼容与零造假、排序缺失沉底、精华/分类�
   const asc = filterAndSortValuationItems(sortable, { sortBy: 'change7d', sortOrder: 'asc' })
   assert.deepEqual(asc.map((x) => x.name), ['DownItem', 'UpItem', 'NullItem'])
 
-  // 5. 旧快照无 bid/ask/depthScore 时，getState 自动从最新价格库回填
+  // 5. [P1-1] 重启无内存扫描缓存时：刷新盘口整组原子覆盖（严禁 ?? 跨帧拼接、单边清空、change7d 撤回清空、不污染非 exact 项）
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-cn-hydrate-'))
   try {
     const repo = new StashValuationRepository(tmpDir)
@@ -911,25 +978,71 @@ test('国服 7 日涨跌兼容与零造假、排序缺失沉底、精华/分类�
       id: 'old-cn-snap',
       league: 'S31赛季',
       createdAt: '2026-12-25T10:00:00.000Z',
+      priceUpdatedAt: '2026-12-25T10:00:00.000Z',
       chaosPerDivine: 360,
       selectedTabs: [],
+      summary: { totalChaos: 1200, exactChaos: 1200, estimatedChaos: 0 },
       items: [
-        { valuationKey: 'exact:贪婪之破空精华', name: '贪婪之破空精华', category: 'essence', confidence: 'exact', unitChaos: 12, stackSize: 10, totalChaos: 120, source: 'cn-price-db:currency', change7d: null }
+        // 旧帧为单边买单 bid=100, ask=null, depth=2；另有旧 change7d=5.5
+        { valuationKey: 'exact:贪婪之破空精华', name: '贪婪之破空精华', category: 'essence', confidence: 'exact', unitChaos: 100, stackSize: 10, totalChaos: 1000, source: 'cn-price-db:currency', bidChaos: 100, askChaos: null, depthScore: 2, change7d: 5.5 },
+        // 旧帧为双边 bid=100, ask=110；新帧退化为单边 ask=145（bid 必须清空为 null）
+        { valuationKey: 'exact:单边退化测试', name: '单边退化测试', category: 'currency', confidence: 'exact', unitChaos: 105, stackSize: 2, totalChaos: 210, source: 'cn-price-db:currency', bidChaos: 100, askChaos: 110, depthScore: 4, change7d: 3.1 },
+        // 非 exact 项（暗金/未计价）即使 baseType 与 exactByName 重名也不得被误污染
+        { valuationKey: 'unique:某暗金:贪婪之破空精华:0l', name: '某暗金', baseType: '贪婪之破空精华', category: 'unique', confidence: 'estimated', unitChaos: 500, stackSize: 1, totalChaos: 500, source: 'cn-price-db:crowdsourced', change7d: null }
       ]
     })
+
+    const freshCatalog = buildCnPriceCatalogFromSnapshot({
+      schemaVersion: 1,
+      generatedAt: '2026-12-26T05:00:00.000Z',
+      currency: {
+        scope: 'current_challenge',
+        divineChaosRate: 380,
+        items: [
+          { name: '神圣石', engname: 'Divine Orb', category: '通货仓库', chaos: 380, bidChaos: 375, askChaos: 385, depthScore: 5 },
+          // 新帧涨至 bid=140, ask=145, depth=5，且撤回 change7d 为 null
+          { name: '贪婪之破空精华', engname: 'Deafening Essence of Greed', category: '精华仓库', chaos: 142.5, bidChaos: 140, askChaos: 145, depthScore: 5, change7d: null },
+          // 新帧仅剩卖单 ask=145, bid=null, depth=3
+          { name: '单边退化测试', engname: 'Single Side Test', category: '通货仓库', chaos: 145, bidChaos: null, askChaos: 145, depthScore: 3, change7d: null }
+        ]
+      },
+      itemsByLeague: {}
+    }, { league: 'S31赛季', fetchedAt: Date.parse('2026-12-26T05:00:00.000Z') })
+
     const service = new StashValuationService({
       server: { id: 'cn' },
       auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
       stashClient: { getCachedTabs: () => [], clearCache: () => {} },
-      priceProvider: { loadCachedCatalog: async () => catWith7d },
+      priceProvider: {
+        loadCachedCatalog: async () => freshCatalog,
+        fetchLeaguePrices: async () => ({ ...freshCatalog, fromCache: false })
+      },
       repository: repo
     })
-    const state = await service.getState({ league: 'S31赛季' })
-    const hydrated = state.latestSnapshot.items[0]
-    assert.equal(hydrated.bidChaos, 11)
-    assert.equal(hydrated.askChaos, 13)
-    assert.equal(hydrated.depthScore, 4)
-    assert.equal(hydrated.change7d, -4.2)
+
+    // 1) 重启后直接 refreshPrices（无 lastRawScanByLeague）整组原子替换并持久化
+    const refreshed = await service.refreshPrices({ league: 'S31赛季', force: true })
+    const refreshedEss = refreshed.latestSnapshot.items.find((i) => i.valuationKey === 'exact:贪婪之破空精华')
+    assert.equal(refreshedEss.bidChaos, 140, '新帧 bid 必须覆盖旧帧 100，严禁跨帧拼出 100 vs 145 假套利')
+    assert.equal(refreshedEss.askChaos, 145)
+    assert.equal(refreshedEss.depthScore, 5)
+    assert.equal(refreshedEss.unitChaos, 142.5)
+    assert.equal(refreshedEss.totalChaos, 1425)
+    assert.equal(refreshedEss.change7d, null, '后端撤回 change7d 时必须清空旧值')
+
+    const refreshedSingle = refreshed.latestSnapshot.items.find((i) => i.valuationKey === 'exact:单边退化测试')
+    assert.equal(refreshedSingle.bidChaos, null, '新帧仅单边卖单时必须清空旧 bidChaos')
+    assert.equal(refreshedSingle.askChaos, 145)
+    assert.equal(refreshedSingle.depthScore, 3)
+
+    const untouchedUnique = refreshed.latestSnapshot.items.find((i) => i.valuationKey.startsWith('unique:'))
+    assert.equal(untouchedUnique.bidChaos, undefined, '非 exact 条目不得被 exactByName 污染')
+    assert.equal(untouchedUnique.unitChaos, 500)
+
+    // 确认已持久化至磁盘，重启再次 getLatestSnapshot 可读到最新盘口
+    const persisted = await repo.getLatestSnapshot('S31赛季')
+    assert.equal(persisted.chaosPerDivine, 380)
+    assert.equal(persisted.items.find((i) => i.valuationKey === 'exact:贪婪之破空精华').bidChaos, 140)
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
@@ -945,17 +1058,25 @@ test('资产 UI 契约：走势图正圆 1:1 坐标系（无 preserveAspectRatio
     readRepo('src/stores/stashValuation.js')
   ])
 
-  // 走势图正圆护栏：严禁非等比拉伸，必须动态 ResizeObserver + 1:1 width/height/viewBox
+  // 走势图正圆 + 无重叠热区 + 精准小幅波动刻度护栏（P1-3）
   assert.doesNotMatch(diffPanel, /preserveAspectRatio\s*=\s*["']none["']/i, '走势图 SVG 不得使用 preserveAspectRatio="none" 导致圆点变扁')
   assert.match(diffPanel, /ResizeObserver/, '走势图应使用 ResizeObserver 跟踪容器真实宽度')
   assert.match(diffPanel, /:width="chartWidth"/, '走势图 SVG 应绑定真实像素宽度')
   assert.match(diffPanel, /:viewBox="`0 0 \$\{chartWidth\} \$\{CHART_HEIGHT\}`"/, '走势图 SVG viewBox 必须与实际宽高保持 1:1 比例')
+  assert.doesNotMatch(diffPanel, /<circle[^>]*r="14"/, '禁止使用固定 r="14" 的重叠热区圆导致 60 点窄屏劫持错选')
+  assert.match(diffPanel, /hitLeft/, '走势图应使用互不重叠的水平 Voronoi 分区定位交互点')
+  assert.match(diffPanel, /hoveredPointId/, '悬停状态应存 ID 并从 chartPoints 实时派生，避免 resize 引用旧坐标')
+  assert.doesNotMatch(diffPanel, /Math\.max\(1,\s*maxVal\s*-\s*minVal\)/, '禁止用 Math.max(1, maxVal - minVal) 截断小幅波动导致点位与 Y 轴刻度错位')
 
-  // 双服功能对齐护栏
+  // 双服功能对齐 + P2 护栏
   assert.match(storeSrc, /supportsSellComparison\s*=\s*computed\(\(\)\s*=>\s*true\)/, '双服均应开放出售建议入口')
   assert.match(storeSrc, /cn_orderbook/, '国服应接入浮士德盘口出售建议模式')
+  assert.match(storeSrc, /sellCompareStatusFilter\.value\s*=\s*'all'/, '切换赛季时应重置出售建议筛选状态')
+  assert.match(storeSrc, /liveQueryingKeys\.value\s*=\s*\{\}/, '切换赛季时应清理查实价进行态')
   assert.doesNotMatch(tableSrc, /function canLiveQuery[\s\S]*?!store\.isInternational/, '查实价应对国服与国际服统一开放')
+  assert.match(tableSrc, /hasValidChange7d/, '明细表 7 日涨跌渲染应防御空串与 NaN')
   assert.match(viewSrc, /:help-topics="pageHelpTopics"/, '资产页应接入 PrimaryPageShell 统一右下角帮助抽屉')
   assert.match(sellPanel, /秒卖价（买一）/, '国服出售建议面板应展示真实浮士德买一秒卖价')
   assert.match(sellPanel, /挂单价（卖一）/, '国服出售建议面板应展示真实浮士德卖一挂单价')
+  assert.match(sellPanel, /crossed_guarded/, '国服出售建议面板应展示倒挂盘口风控提示')
 })

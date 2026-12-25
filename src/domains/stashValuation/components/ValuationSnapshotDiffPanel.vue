@@ -17,6 +17,8 @@
             :viewBox="`0 0 ${chartWidth} ${CHART_HEIGHT}`"
             role="img"
             aria-label="历史资产净值折线图"
+            @mousemove="onChartMouseMove"
+            @mouseleave="hoveredPointId = ''"
           >
             <defs>
               <linearGradient :id="areaGradientId" x1="0" y1="0" x2="0" y2="1">
@@ -24,24 +26,26 @@
                 <stop offset="100%" stop-color="var(--brand-color, #409eff)" stop-opacity="0.02" />
               </linearGradient>
             </defs>
-            <g v-for="tick in yAxisTicks" :key="tick.key">
-              <line
-                :x1="CHART_PADDING.left"
-                :y1="tick.y"
-                :x2="chartPlotRight"
-                :y2="tick.y"
-                stroke="var(--border-base)"
-                stroke-dasharray="4 4"
-              />
-              <text
-                :x="CHART_PADDING.left - 8"
-                :y="tick.y + 4"
-                text-anchor="end"
-                class="chart-axis-text mono-num"
-              >
-                {{ tick.label }}
-              </text>
-            </g>
+            <line
+              v-for="y in gridLineYs"
+              :key="`grid-${y}`"
+              :x1="CHART_PADDING.left"
+              :y1="y"
+              :x2="chartPlotRight"
+              :y2="y"
+              stroke="var(--border-base)"
+              stroke-dasharray="4 4"
+            />
+            <text
+              v-for="tick in yAxisTicks"
+              :key="tick.key"
+              :x="CHART_PADDING.left - 8"
+              :y="tick.y + 4"
+              text-anchor="end"
+              class="chart-axis-text mono-num"
+            >
+              {{ tick.label }}
+            </text>
             <line
               v-if="activePoint"
               :x1="activePoint.x"
@@ -52,7 +56,7 @@
               stroke-opacity="0.4"
               stroke-dasharray="3 3"
             />
-            <polygon :points="areaPolygon" :fill="`url(#${areaGradientId})`" />
+            <polygon :points="areaPolygon" :fill="`url(#${areaGradientId})`" class="chart-passive" />
             <polyline
               :points="linePolyline"
               fill="none"
@@ -60,6 +64,7 @@
               stroke-width="2.5"
               stroke-linejoin="round"
               stroke-linecap="round"
+              class="chart-passive"
             />
             <g v-for="pt in chartPoints" :key="pt.id">
               <circle
@@ -72,17 +77,22 @@
                 class="chart-dot"
                 :class="{ 'is-active': activePoint?.id === pt.id }"
               />
-              <circle
-                :cx="pt.x"
-                :cy="pt.y"
-                r="14"
-                fill="transparent"
-                class="chart-dot-hit"
-                @mouseenter="hoveredPoint = pt"
-                @mouseleave="hoveredPoint = null"
-                @click="toggleSelectedPoint(pt)"
-              />
             </g>
+            <!-- 互不重叠的水平 Voronoi 交互分区：确保任意密度与窄屏下每个数据点圆心 100% 精准命中自身 -->
+            <rect
+              v-for="(pt, idx) in chartPoints"
+              :key="`hit-${pt.id}`"
+              :x="pt.hitLeft"
+              :y="0"
+              :width="pt.hitWidth"
+              :height="CHART_HEIGHT"
+              fill="transparent"
+              class="chart-dot-hit"
+              :data-point-id="pt.id"
+              :data-point-index="idx"
+              @mouseenter="hoveredPointId = pt.id"
+              @click="toggleSelectedPoint(pt)"
+            />
           </svg>
         </div>
         <div class="trend-axis-labels muted mono-num">
@@ -255,11 +265,16 @@ const areaGradientId = `valuationAreaGrad-${Math.random().toString(36).slice(2, 
 
 const store = useStashValuationStore()
 const changeFilter = ref('all')
-const hoveredPoint = ref(null)
+const hoveredPointId = ref('')
 const selectedPointId = ref('')
 const chartStageRef = ref(null)
 const chartWidth = ref(CHART_DEFAULT_WIDTH)
 let chartResizeObserver = null
+const gridLineYs = Object.freeze([
+  CHART_PADDING.top,
+  (CHART_PADDING.top + CHART_PADDING.bottom) / 2,
+  CHART_PADDING.bottom
+])
 
 function syncChartWidth() {
   const el = chartStageRef.value
@@ -294,32 +309,36 @@ const chartPlotRight = computed(() => Math.max(CHART_PADDING.left + 80, chartWid
 
 const chartRange = computed(() => {
   const list = chronologicalSnapshots.value
-  if (!list.length) return { minVal: 0, maxVal: 0, span: 1 }
+  if (!list.length) return { minVal: 0, maxVal: 0, span: 0, isFlat: true }
   const values = list.map((snap) => snapshotDisplayChaos(snap))
   const minVal = Math.min(...values)
   const maxVal = Math.max(...values)
+  const diff = maxVal - minVal
+  const isFlat = !(diff > 0)
   return {
     minVal,
     maxVal,
-    span: Math.max(1, maxVal - minVal)
+    span: isFlat ? 0 : diff,
+    isFlat
   }
 })
 
 const chartPoints = computed(() => {
   const list = chronologicalSnapshots.value
   if (!list.length) return []
-  const { minVal, span } = chartRange.value
+  const { minVal, span, isFlat } = chartRange.value
   const left = CHART_PADDING.left
   const right = chartPlotRight.value
   const top = CHART_PADDING.top
   const bottom = CHART_PADDING.bottom
+  const midY = (top + bottom) / 2
   const width = right - left
   const height = bottom - top
 
-  return list.map((snap, idx) => {
+  const rawPoints = list.map((snap, idx) => {
     const x = list.length === 1 ? left + width / 2 : left + (idx / (list.length - 1)) * width
     const val = snapshotDisplayChaos(snap)
-    const y = bottom - ((val - minVal) / span) * height
+    const y = isFlat ? midY : (bottom - ((val - minVal) / span) * height)
     return {
       id: snap.id,
       label: snap.label,
@@ -330,14 +349,30 @@ const chartPoints = computed(() => {
       y: Number(y.toFixed(1))
     }
   })
+
+  // 计算互不重叠的水平 Voronoi 交互区间 [hitLeft, hitLeft + hitWidth)
+  return rawPoints.map((pt, idx) => {
+    const hitLeft = idx === 0 ? 0 : (rawPoints[idx - 1].x + pt.x) / 2
+    const hitRight = idx === rawPoints.length - 1 ? chartWidth.value : (pt.x + rawPoints[idx + 1].x) / 2
+    return {
+      ...pt,
+      hitLeft: Number(hitLeft.toFixed(2)),
+      hitWidth: Number(Math.max(0.5, hitRight - hitLeft).toFixed(2))
+    }
+  })
 })
 
 const yAxisTicks = computed(() => {
   const pts = chartPoints.value
   if (pts.length < 2) return []
-  const { minVal, maxVal } = chartRange.value
-  const midVal = (minVal + maxVal) / 2
+  const { minVal, maxVal, isFlat } = chartRange.value
   const rate = pts[pts.length - 1]?.chaosPerDivine || store.effectiveChaosPerDivine
+  if (isFlat) {
+    return [
+      { key: 'mid', y: (CHART_PADDING.top + CHART_PADDING.bottom) / 2, label: formatAmount(maxVal, rate) }
+    ]
+  }
+  const midVal = (minVal + maxVal) / 2
   return [
     { key: 'max', y: CHART_PADDING.top, label: formatAmount(maxVal, rate) },
     { key: 'mid', y: (CHART_PADDING.top + CHART_PADDING.bottom) / 2, label: formatAmount(midVal, rate) },
@@ -346,12 +381,40 @@ const yAxisTicks = computed(() => {
 })
 
 const activePoint = computed(() => {
-  if (hoveredPoint.value) return hoveredPoint.value
+  if (hoveredPointId.value) {
+    const hovered = chartPoints.value.find((pt) => pt.id === hoveredPointId.value)
+    if (hovered) return hovered
+  }
   if (selectedPointId.value) {
     return chartPoints.value.find((pt) => pt.id === selectedPointId.value) || null
   }
   return null
 })
+
+function findNearestChartPointByX(pointerX) {
+  const pts = chartPoints.value
+  if (!pts.length) return null
+  let best = pts[0]
+  let bestDist = Math.abs(pts[0].x - pointerX)
+  for (let i = 1; i < pts.length; i += 1) {
+    const dist = Math.abs(pts[i].x - pointerX)
+    if (dist < bestDist) {
+      best = pts[i]
+      bestDist = dist
+    }
+  }
+  return best
+}
+
+function onChartMouseMove(event) {
+  const svgEl = event?.currentTarget
+  if (!svgEl || !chartPoints.value.length) return
+  const rect = svgEl.getBoundingClientRect?.()
+  if (!rect || !(rect.width > 0)) return
+  const pointerX = ((event.clientX - rect.left) / rect.width) * chartWidth.value
+  const nearest = findNearestChartPointByX(pointerX)
+  if (nearest) hoveredPointId.value = nearest.id
+}
 
 function toggleSelectedPoint(pt) {
   selectedPointId.value = selectedPointId.value === pt.id ? '' : pt.id
@@ -505,6 +568,11 @@ async function remove(row) {
 .chart-axis-text {
   fill: var(--text-secondary);
   font-size: 11px;
+  pointer-events: none;
+}
+
+.chart-passive {
+  pointer-events: none;
 }
 
 .chart-dot {

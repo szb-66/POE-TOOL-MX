@@ -363,7 +363,9 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
         comparingSell.value = false
         compareProgress.value = null
         singleFetchingKeys.value = {}
+        liveQueryingKeys.value = {}
         sellCompareWarnings.value = []
+        sellCompareStatusFilter.value = 'all'
         selectedSellKeys.value = []
         loadingState.value = false
         loadingTabs.value = false

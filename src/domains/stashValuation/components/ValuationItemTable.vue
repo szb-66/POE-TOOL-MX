@@ -252,11 +252,11 @@
         </template>
         <template #default="{ row }">
           <span
-            v-if="row.change7d !== null && row.change7d !== undefined"
+            v-if="hasValidChange7d(row.change7d)"
             class="mono-num"
             :class="changeClass(row.change7d)"
           >
-            {{ row.change7d > 0 ? '+' : '' }}{{ Number(row.change7d).toFixed(1) }}%
+            {{ Number(row.change7d) > 0 ? '+' : '' }}{{ Number(row.change7d).toFixed(1) }}%
           </span>
           <span v-else class="muted">—</span>
         </template>
@@ -421,6 +421,10 @@ function formatSecondary(chaos) {
   })
 }
 
+function hasValidChange7d(value) {
+  return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
+}
+
 function changeClass(value) {
   const num = Number(value)
   if (num > 0) return 'change-up'
@@ -514,6 +518,7 @@ function sellAdviceTagType(status) {
     status === 'sell_chaos_safe' ||
     status === 'sell_divine_safe' ||
     status === 'both_low_liquidity' ||
+    status === 'crossed_guarded' ||
     status === 'low_depth' ||
     status === 'ask_wall_guarded' ||
     status === 'bid_lowball_guarded'

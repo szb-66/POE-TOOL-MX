@@ -138,30 +138,121 @@ function relaxedMedianChaos(entries, { accountName = '', dcRate = 0 } = {}) {
   }
 }
 
-function hydrateSnapshotWithCatalog(snapshot, catalog) {
+function isExactCatalogItem(item) {
+  if (!item || typeof item !== 'object') return false
+  const source = String(item.source || '')
+  const key = String(item.valuationKey || '')
+  return source === 'cn-price-db:currency'
+    || source === 'poe.ninja:exchange'
+    || key.startsWith('exact:')
+}
+
+function normalizePositiveChaos(value) {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 ? Number(num.toFixed(4)) : null
+}
+
+function normalizeOptionalDepth(value) {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
+function normalizeOptionalChange7d(value) {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? Number(num.toFixed(2)) : null
+}
+
+function sparklinesEqual(a, b) {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/**
+ * 以整帧原子方式用最新 catalog 同步精确匹配条目（盘口三元组 bid/ask/depth 与 7 日涨跌/参考单价同帧替换，
+ * 严禁逐字段 ?? 跨帧拼接造成虚假套利或倒挂）。
+ */
+function hydrateSnapshotWithCatalog(snapshot, catalog, {
+  forceRefresh = false,
+  chaosPerDivine = 0,
+  preferences = null
+} = {}) {
   if (!snapshot || !Array.isArray(snapshot.items) || !catalog?.indexes?.exactByName) return snapshot
+
+  const snapPriceMs = Date.parse(snapshot.priceUpdatedAt || '')
+  const catalogUpdatedMs = Date.parse(catalog.updatedAt || '')
+  const hasAnyLegacyMissingOrderbook = snapshot.items.some(
+    (item) => isExactCatalogItem(item) && item.bidChaos === undefined && item.askChaos === undefined && item.depthScore === undefined
+  )
+  // 非显式刷新时，避免用更旧的本地缓存倒退覆盖较新的快照
+  if (!forceRefresh && !hasAnyLegacyMissingOrderbook && Number.isFinite(snapPriceMs) && Number.isFinite(catalogUpdatedMs) && catalogUpdatedMs < snapPriceMs) {
+    return snapshot
+  }
+
   const exactByName = catalog.indexes.exactByName
+  const effectiveRate = Number(chaosPerDivine) > 0
+    ? Number(chaosPerDivine)
+    : (Number(catalog.chaosPerDivine) > 0 ? Number(catalog.chaosPerDivine) : Number(snapshot.chaosPerDivine || 0))
   let changed = false
+
   const items = snapshot.items.map((item) => {
-    if (!item || typeof item !== 'object') return item
+    if (!isExactCatalogItem(item)) return item
     const entry = exactByName[normalizeNameKey(item.name)]
       || (item.engname ? exactByName[normalizeNameKey(item.engname)] : null)
-      || (item.baseType ? exactByName[normalizeNameKey(item.baseType)] : null)
       || null
-    if (!entry) return item
-    const nextBid = item.bidChaos ?? (Number(entry.bidChaos) > 0 ? Number(Number(entry.bidChaos).toFixed(4)) : null)
-    const nextAsk = item.askChaos ?? (Number(entry.askChaos) > 0 ? Number(Number(entry.askChaos).toFixed(4)) : null)
-    const nextDepth = item.depthScore ?? (entry.depthScore !== null && entry.depthScore !== undefined && Number.isFinite(Number(entry.depthScore)) ? Number(entry.depthScore) : null)
-    const nextEng = item.engname || String(entry.engname || '')
-    const nextChange7d = entry.change7d !== null && entry.change7d !== undefined ? entry.change7d : (item.change7d ?? null)
-    const nextSparkline = Array.isArray(entry.sparkline) ? entry.sparkline : (item.sparkline ?? null)
+
+    if (!entry) {
+      if (!forceRefresh) return item
+      if (
+        (item.bidChaos ?? null) === null &&
+        (item.askChaos ?? null) === null &&
+        (item.depthScore ?? null) === null &&
+        (item.change7d ?? null) === null &&
+        (item.sparkline ?? null) === null
+      ) {
+        return item
+      }
+      changed = true
+      return {
+        ...item,
+        bidChaos: null,
+        askChaos: null,
+        depthScore: null,
+        change7d: null,
+        sparkline: null
+      }
+    }
+
+    const nextBid = normalizePositiveChaos(entry.bidChaos)
+    const nextAsk = normalizePositiveChaos(entry.askChaos)
+    const nextDepth = normalizeOptionalDepth(entry.depthScore)
+    const nextEng = String(entry.engname || item.engname || '')
+    const nextChange7d = normalizeOptionalChange7d(entry.change7d)
+    const nextSparkline = Array.isArray(entry.sparkline) ? entry.sparkline : null
+    const nextUnitChaos = normalizePositiveChaos(entry.chaosValue) ?? Number(item.unitChaos || 0)
+    const stackSize = Math.max(0, Number(item.stackSize) || 0)
+    const nextTotalChaos = Number((nextUnitChaos * stackSize).toFixed(4))
+    const nextUnitDivine = effectiveRate > 0 && nextUnitChaos > 0
+      ? Number((nextUnitChaos / effectiveRate).toFixed(4))
+      : 0
+    const nextLowConfidence = Boolean(entry.lowConfidence)
+
     if (
-      nextBid === item.bidChaos &&
-      nextAsk === item.askChaos &&
-      nextDepth === item.depthScore &&
+      nextBid === (item.bidChaos ?? null) &&
+      nextAsk === (item.askChaos ?? null) &&
+      nextDepth === (item.depthScore ?? null) &&
       nextEng === (item.engname || '') &&
       nextChange7d === (item.change7d ?? null) &&
-      nextSparkline === (item.sparkline ?? null)
+      sparklinesEqual(nextSparkline, item.sparkline ?? null) &&
+      nextUnitChaos === Number(item.unitChaos || 0) &&
+      nextTotalChaos === Number(item.totalChaos || 0) &&
+      nextUnitDivine === Number(item.unitDivine || 0) &&
+      nextLowConfidence === Boolean(item.lowConfidence)
     ) {
       return item
     }
@@ -169,6 +260,10 @@ function hydrateSnapshotWithCatalog(snapshot, catalog) {
     return {
       ...item,
       engname: nextEng,
+      unitChaos: nextUnitChaos,
+      unitDivine: nextUnitDivine,
+      totalChaos: nextTotalChaos,
+      lowConfidence: nextLowConfidence,
       bidChaos: nextBid,
       askChaos: nextAsk,
       depthScore: nextDepth,
@@ -176,7 +271,30 @@ function hydrateSnapshotWithCatalog(snapshot, catalog) {
       sparkline: nextSparkline
     }
   })
-  return changed ? { ...snapshot, items } : snapshot
+
+  if (!changed && !forceRefresh) return snapshot
+
+  const nextSnapshot = {
+    ...snapshot,
+    items,
+    ...(forceRefresh
+      ? {
+          priceUpdatedAt: catalog.updatedAt || snapshot.priceUpdatedAt,
+          chaosPerDivine: effectiveRate,
+          warnings: catalog.warnings || []
+        }
+      : {})
+  }
+  if (forceRefresh && preferences) {
+    nextSnapshot.summary = computeValuationSummary(items, {
+      overrides: preferences.overrides,
+      excludedKeys: preferences.excludedKeys,
+      chaosPerDivine: effectiveRate,
+      excludeEstimated: preferences.excludeEstimated,
+      minUnitChaos: preferences.minUnitChaos
+    })
+  }
+  return nextSnapshot
 }
 
 export class StashValuationService {
@@ -382,7 +500,14 @@ export class StashValuationService {
     } else {
       const latest = await this.repository.getLatestSnapshot(resolvedLeague)
       if (latest) {
-        updatedSnapshot = hydrateSnapshotWithCatalog(latest, catalog)
+        const preferences = await this.repository.getLeaguePreferences(resolvedLeague)
+        const effectiveChaosPerDivine = this.resolveEffectiveChaosPerDivine(resolvedLeague, catalog.chaosPerDivine)
+        updatedSnapshot = hydrateSnapshotWithCatalog(latest, catalog, {
+          forceRefresh: true,
+          chaosPerDivine: effectiveChaosPerDivine,
+          preferences
+        })
+        await this.repository.saveSnapshot(resolvedLeague, updatedSnapshot)
       }
     }
 
