@@ -22,13 +22,20 @@ import {
   parseStashItemOverview
 } from '../electron/modules/stashValuation/priceProvider.js'
 import {
+  buildCnOrderbookSellRows,
   buildSellComparisonRows,
+  computeCnOrderbookSellSummary,
   computeSellComparisonSummary,
+  evaluateCnOrderbookSellItem,
   evaluateSellComparisonItem,
   formatTradeRatio,
   inferExchangeTypeForItem,
   isExchangeSellComparable
 } from '../shared/stashSellComparison.js'
+import {
+  buildCnPriceCatalogFromSnapshot
+} from '../electron/modules/cnPriceDb/cnPriceDbProvider.js'
+import { mapCnCurrencyCategory } from '../electron/modules/cnPriceDb/nameDictionary.js'
 import {
   StashValuationClient,
   computeRateLimitDelayMs,
@@ -688,4 +695,267 @@ test('PoeNinjaPriceProvider 双价缓存、部分失败降级、取消中断与 
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('国服浮士德盘口出售建议：排重、挂单 vs 秒卖、深度与 50% 异常价差风控及待售清单', () => {
+  const rate = 360
+
+  // 排除中英文 C/D 自身，允许国服 cn-price-db:currency
+  assert.equal(isExchangeSellComparable({ name: '混沌石', engname: 'Chaos Orb', source: 'cn-price-db:currency' }), false)
+  assert.equal(isExchangeSellComparable({ name: '神圣石', engname: 'Divine Orb', source: 'cn-price-db:currency' }), false)
+  assert.equal(isExchangeSellComparable({ name: '倒映薄雾', engname: 'Reflecting Mist', source: 'cn-price-db:currency' }), true)
+
+  // 1. 推荐挂单慢卖（3% < spread <= 50%, depth >= 2）
+  const sellAsk = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:倒映薄雾',
+    name: '倒映薄雾',
+    engname: 'Reflecting Mist',
+    category: 'currency',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    unitChaos: 34157.5,
+    bidChaos: 32445,
+    askChaos: 35870,
+    depthScore: 5
+  }, { chaosPerDivine: rate })
+  assert.equal(sellAsk.status, 'sell_ask')
+  assert.equal(sellAsk.recommendedMethod, 'list')
+  assert.equal(sellAsk.actionableExtraChaos, 6850)
+  assert.equal(sellAsk.expectedReceiveChaos, 71740)
+  assert.ok(sellAsk.rawSpreadPct > 10 && sellAsk.rawSpreadPct < 11)
+
+  // 2. 可直接秒卖（spread <= 3%, depth >= 2）
+  const instant = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:卡兰德的魔镜',
+    name: '卡兰德的魔镜',
+    category: 'currency',
+    source: 'cn-price-db:currency',
+    stackSize: 1,
+    unitChaos: 784448,
+    bidChaos: 775796,
+    askChaos: 793100,
+    depthScore: 5
+  }, { chaosPerDivine: rate })
+  assert.equal(instant.status, 'instant_sell')
+  assert.equal(instant.actionableExtraChaos, 0)
+
+  // 3. 低深度盘口风控拦截（depthScore < 2）
+  const lowDepth = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:慈父之爱',
+    name: '慈父之爱',
+    category: 'divination',
+    source: 'cn-price-db:currency',
+    stackSize: 1,
+    unitChaos: 23432.5,
+    bidChaos: 23432.5,
+    askChaos: 77507.5,
+    depthScore: 1
+  }, { chaosPerDivine: rate })
+  assert.equal(lowDepth.status, 'low_depth')
+  assert.equal(lowDepth.liquidityGuarded, true)
+  assert.equal(lowDepth.actionableExtraChaos, 0)
+
+  // 4. 异常大价差（> 50%）：卖单虚高挂墙 vs 买单压价
+  const askWall = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:宝石工艺之符文嵌板',
+    name: '宝石工艺之符文嵌板',
+    category: 'seasonal',
+    source: 'cn-price-db:currency',
+    stackSize: 2,
+    unitChaos: 302,
+    bidChaos: 302,
+    askChaos: 2200,
+    depthScore: 5
+  }, { chaosPerDivine: rate })
+  assert.equal(askWall.status, 'ask_wall_guarded')
+  assert.equal(askWall.liquidityGuarded, true)
+  assert.equal(askWall.actionableExtraChaos, 0)
+
+  const bidLowball = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:天启',
+    name: '天启',
+    category: 'divination',
+    source: 'cn-price-db:currency',
+    stackSize: 1,
+    unitChaos: 2343,
+    bidChaos: 1171,
+    askChaos: 2343,
+    depthScore: 5
+  }, { chaosPerDivine: rate })
+  assert.equal(bidLowball.status, 'bid_lowball_guarded')
+  assert.equal(bidLowball.recommendedMethod, 'list')
+  assert.equal(bidLowball.actionableExtraChaos, 0)
+
+  // 5. 单边盘口与无盘口
+  const askOnly = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:ask-only',
+    name: '仅卖单通货',
+    source: 'cn-price-db:currency',
+    stackSize: 3,
+    unitChaos: 50,
+    bidChaos: null,
+    askChaos: 50,
+    depthScore: 3
+  }, { chaosPerDivine: rate })
+  assert.equal(askOnly.status, 'ask_only')
+  assert.equal(askOnly.expectedReceiveChaos, 150)
+
+  const noData = evaluateCnOrderbookSellItem({
+    valuationKey: 'exact:manual-only',
+    name: '无盘口通货',
+    source: 'cn-price-db:currency',
+    stackSize: 3,
+    unitChaos: 50
+  }, { chaosPerDivine: rate })
+  assert.equal(noData.status, 'no_data')
+
+  // 6. 批量筛选、排序与待售清单汇总
+  const rows = buildCnOrderbookSellRows([
+    { valuationKey: 'exact:a', name: '倒映薄雾', category: 'currency', source: 'cn-price-db:currency', stackSize: 2, effectiveTotalChaos: 68315, unitChaos: 34157.5, bidChaos: 32445, askChaos: 35870, depthScore: 5 },
+    { valuationKey: 'exact:b', name: '卡兰德的魔镜', category: 'currency', source: 'cn-price-db:currency', stackSize: 1, effectiveTotalChaos: 784448, unitChaos: 784448, bidChaos: 775796, askChaos: 793100, depthScore: 5 },
+    { valuationKey: 'exact:dust', name: '低价杂物', category: 'currency', source: 'cn-price-db:currency', stackSize: 1, effectiveTotalChaos: 5, unitChaos: 5, bidChaos: 4, askChaos: 5, depthScore: 4 }
+  ], { chaosPerDivine: rate, minTotalChaos: 20 })
+  assert.equal(rows.length, 2)
+  const summary = computeCnOrderbookSellSummary(rows, { selectedKeys: ['exact:a', 'exact:b'], chaosPerDivine: rate })
+  assert.equal(summary.sellAskCount, 1)
+  assert.equal(summary.instantSellCount, 1)
+  assert.equal(summary.actionableExtraChaos, 6850)
+  assert.equal(summary.selected.count, 2)
+  assert.equal(summary.selected.extraChaos, 6850)
+})
+
+test('国服 7 日涨跌兼容与零造假、排序缺失沉底、精华/分类归类及旧快照盘口回填', async () => {
+  // 1. 无 7 日历史时严格返回 null（绝不造假，连自动补全混沌石亦为 null）
+  const snapWithout7d = {
+    schemaVersion: 1,
+    generatedAt: '2026-12-26T00:00:00.000Z',
+    currency: {
+      scope: 'current_challenge',
+      divineChaosRate: 360,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', category: '通货仓库', chaos: 360, bidChaos: 353, askChaos: 368, depthScore: 5 },
+        { name: '贪婪之破空精华', engname: 'Deafening Essence of Greed', category: '精华仓库', chaos: 12, bidChaos: 11, askChaos: 13, depthScore: 4 }
+      ]
+    },
+    itemsByLeague: {}
+  }
+  const catNo7d = buildCnPriceCatalogFromSnapshot(snapWithout7d, { league: 'S31赛季' })
+  assert.equal(catNo7d.indexes.exactByName['神圣石'].change7d, null)
+  assert.equal(catNo7d.indexes.exactByName['贪婪之破空精华'].change7d, null)
+  assert.equal(catNo7d.indexes.exactByName['混沌石'].change7d, null)
+
+  // 2. 后端未来下发 change7d 与 sparkline 时自动消费并透传到 valuator
+  const snapWith7d = {
+    ...snapWithout7d,
+    currency: {
+      ...snapWithout7d.currency,
+      items: [
+        { name: '神圣石', engname: 'Divine Orb', category: '通货仓库', chaos: 360, bidChaos: 353, askChaos: 368, depthScore: 5, change7d: 8.5, sparkline: [330, 338, 345, 350, 352, 358, 360] },
+        { name: '贪婪之破空精华', engname: 'Deafening Essence of Greed', category: '精华仓库', chaos: 12, bidChaos: 11, askChaos: 13, depthScore: 4, change7d: -4.2, sparkline: [12.5, 12.4, 12.2, 12.1, 12.0, 12.0, 12.0] }
+      ]
+    }
+  }
+  const catWith7d = buildCnPriceCatalogFromSnapshot(snapWith7d, { league: 'S31赛季' })
+  assert.equal(catWith7d.indexes.exactByName['神圣石'].change7d, 8.5)
+  assert.equal(catWith7d.indexes.exactByName['神圣石'].sparkline.length, 7)
+  assert.equal(catWith7d.indexes.exactByName['贪婪之破空精华'].change7d, -4.2)
+  assert.equal(catWith7d.indexes.exactByName['混沌石'].change7d, 0)
+
+  const valued = valuateStashItems({
+    priceCatalog: catWith7d,
+    tabResults: [{
+      tab: { id: 't-ess', name: '精华页' },
+      items: [
+        { baseType: '贪婪之破空精华', typeLine: '贪婪之破空精华', frameType: 5, stackSize: 10 },
+        { baseType: '贪婪之尖啸精华', typeLine: '贪婪之尖啸精华', frameType: 5, stackSize: 5 }
+      ]
+    }]
+  })
+  const t7 = valued.items.find((i) => i.name === '贪婪之破空精华')
+  assert.equal(t7.category, 'essence')
+  assert.equal(t7.bidChaos, 11)
+  assert.equal(t7.askChaos, 13)
+  assert.equal(t7.depthScore, 4)
+  assert.equal(t7.change7d, -4.2)
+  assert.equal(t7.engname, 'Deafening Essence of Greed')
+
+  // 未计价低阶精华正确归类为 essence 且支持查实价
+  const t6 = valued.items.find((i) => i.name === '贪婪之尖啸精华')
+  assert.equal(t6.category, 'essence')
+  assert.equal(t6.confidence, 'unpriced')
+  assert.equal(t6.marketQuery?.category, 'essence')
+
+  // 3. mapCnCurrencyCategory 中文分类关键字与精髓容错
+  assert.equal(mapCnCurrencyCategory('文身', '某测试项', ''), 'seasonal')
+  assert.equal(mapCnCurrencyCategory('符文之结', '某测试项', ''), 'seasonal')
+  assert.equal(mapCnCurrencyCategory('掘矿仓库', '某测试项', ''), 'fossil')
+  assert.equal(mapCnCurrencyCategory('菌潮仓库', '某测试项', ''), 'oil')
+  assert.equal(mapCnCurrencyCategory('精华仓库', '贪婪之破空精髓', ''), 'essence')
+
+  // 4. change7d 排序：缺失值 null 无论升序还是降序均沉底（不被误当成 0）
+  const sortable = [
+    { valuationKey: 'a', name: 'NullItem', unitChaos: 10, stackSize: 1, change7d: null },
+    { valuationKey: 'b', name: 'DownItem', unitChaos: 10, stackSize: 1, change7d: -5 },
+    { valuationKey: 'c', name: 'UpItem', unitChaos: 10, stackSize: 1, change7d: 12 }
+  ]
+  const desc = filterAndSortValuationItems(sortable, { sortBy: 'change7d', sortOrder: 'desc' })
+  assert.deepEqual(desc.map((x) => x.name), ['UpItem', 'DownItem', 'NullItem'])
+  const asc = filterAndSortValuationItems(sortable, { sortBy: 'change7d', sortOrder: 'asc' })
+  assert.deepEqual(asc.map((x) => x.name), ['DownItem', 'UpItem', 'NullItem'])
+
+  // 5. 旧快照无 bid/ask/depthScore 时，getState 自动从最新价格库回填
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-cn-hydrate-'))
+  try {
+    const repo = new StashValuationRepository(tmpDir)
+    await repo.saveSnapshot('S31赛季', {
+      id: 'old-cn-snap',
+      league: 'S31赛季',
+      createdAt: '2026-12-25T10:00:00.000Z',
+      chaosPerDivine: 360,
+      selectedTabs: [],
+      items: [
+        { valuationKey: 'exact:贪婪之破空精华', name: '贪婪之破空精华', category: 'essence', confidence: 'exact', unitChaos: 12, stackSize: 10, totalChaos: 120, source: 'cn-price-db:currency', change7d: null }
+      ]
+    })
+    const service = new StashValuationService({
+      server: { id: 'cn' },
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
+      stashClient: { getCachedTabs: () => [], clearCache: () => {} },
+      priceProvider: { loadCachedCatalog: async () => catWith7d },
+      repository: repo
+    })
+    const state = await service.getState({ league: 'S31赛季' })
+    const hydrated = state.latestSnapshot.items[0]
+    assert.equal(hydrated.bidChaos, 11)
+    assert.equal(hydrated.askChaos, 13)
+    assert.equal(hydrated.depthScore, 4)
+    assert.equal(hydrated.change7d, -4.2)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('资产 UI 契约：走势图正圆 1:1 坐标系（无 preserveAspectRatio=none）、双服出售建议与查实价对齐', async () => {
+  const readRepo = (rel) => fs.readFile(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const [diffPanel, viewSrc, tableSrc, sellPanel, storeSrc] = await Promise.all([
+    readRepo('src/domains/stashValuation/components/ValuationSnapshotDiffPanel.vue'),
+    readRepo('src/domains/stashValuation/StashValuationView.vue'),
+    readRepo('src/domains/stashValuation/components/ValuationItemTable.vue'),
+    readRepo('src/domains/stashValuation/components/ValuationSellComparisonPanel.vue'),
+    readRepo('src/stores/stashValuation.js')
+  ])
+
+  // 走势图正圆护栏：严禁非等比拉伸，必须动态 ResizeObserver + 1:1 width/height/viewBox
+  assert.doesNotMatch(diffPanel, /preserveAspectRatio\s*=\s*["']none["']/i, '走势图 SVG 不得使用 preserveAspectRatio="none" 导致圆点变扁')
+  assert.match(diffPanel, /ResizeObserver/, '走势图应使用 ResizeObserver 跟踪容器真实宽度')
+  assert.match(diffPanel, /:width="chartWidth"/, '走势图 SVG 应绑定真实像素宽度')
+  assert.match(diffPanel, /:viewBox="`0 0 \$\{chartWidth\} \$\{CHART_HEIGHT\}`"/, '走势图 SVG viewBox 必须与实际宽高保持 1:1 比例')
+
+  // 双服功能对齐护栏
+  assert.match(storeSrc, /supportsSellComparison\s*=\s*computed\(\(\)\s*=>\s*true\)/, '双服均应开放出售建议入口')
+  assert.match(storeSrc, /cn_orderbook/, '国服应接入浮士德盘口出售建议模式')
+  assert.doesNotMatch(tableSrc, /function canLiveQuery[\s\S]*?!store\.isInternational/, '查实价应对国服与国际服统一开放')
+  assert.match(viewSrc, /:help-topics="pageHelpTopics"/, '资产页应接入 PrimaryPageShell 统一右下角帮助抽屉')
+  assert.match(sellPanel, /秒卖价（买一）/, '国服出售建议面板应展示真实浮士德买一秒卖价')
+  assert.match(sellPanel, /挂单价（卖一）/, '国服出售建议面板应展示真实浮士德卖一挂单价')
 })

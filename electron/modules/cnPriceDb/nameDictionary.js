@@ -136,17 +136,20 @@ export function mapCnCurrencyCategory(rawCategory = '', name = '', engname = '')
   if (cat.includes('圣甲虫') || cat.includes('scarab') || cn.includes('圣甲虫') || en.includes('scarab')) {
     return 'scarab'
   }
-  if (cat.includes('精华') || cat.includes('essence') || cn.includes('精华') || en.includes('essence of')) {
+  if (
+    cat.includes('精华') || cat.includes('精髓') || cat.includes('essence') ||
+    cn.includes('精华') || cn.includes('精髓') || en.includes('essence of')
+  ) {
     return 'essence'
   }
   if (
-    cat.includes('地心') || cat.includes('化石') || cat.includes('共振器') ||
+    cat.includes('地心') || cat.includes('掘矿') || cat.includes('化石') || cat.includes('共振器') ||
     cat.includes('fossil') || cat.includes('resonator') ||
     cn.includes('化石') || cn.includes('共振器') || en.includes('fossil') || en.includes('resonator')
   ) {
     return 'fossil'
   }
-  if (cat.includes('圣油') || cat.includes('枯疫') || cat.includes('oil') || cn.endsWith('圣油') || en.endsWith(' oil')) {
+  if (cat.includes('圣油') || cat.includes('枯疫') || cat.includes('菌潮') || cat.includes('oil') || cn.endsWith('圣油') || en.endsWith(' oil')) {
     return 'oil'
   }
   if (cat.includes('雾魇') || cat.includes('惊悸') || cat.includes('delirium') || cn.includes('雾魇宝珠') || en.includes('delirium orb')) {
@@ -159,9 +162,10 @@ export function mapCnCurrencyCategory(rawCategory = '', name = '', engname = '')
     return 'invitation'
   }
   if (
-    cat.includes('丝线') || cat.includes('星盘') || cat.includes('纹身') || cat.includes('预兆') ||
-    cat.includes('余烬') || cat.includes('赛季') || cat.includes('命能') ||
-    cn.includes('丝线') || cn.includes('星盘') || cn.includes('纹身') || cn.includes('预兆') || cn.includes('命能') ||
+    cat.includes('丝线') || cat.includes('星盘') || cat.includes('纹身') || cat.includes('文身') ||
+    cat.includes('符文之结') || cat.includes('预兆') || cat.includes('余烬') || cat.includes('赛季') || cat.includes('命能') ||
+    cn.includes('丝线') || cn.includes('星盘') || cn.includes('纹身') || cn.includes('文身') ||
+    cn.includes('符文嵌板') || cn.includes('预兆') || cn.includes('命能') ||
     en.includes('thread') || en.includes('astrolabe') || en.includes('tattoo') || en.includes('omen') ||
     en.includes('runegraft') || en.includes('allflame') || en.includes('lifeforce') || en.includes('artifact')
   ) {

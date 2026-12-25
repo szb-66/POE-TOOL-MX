@@ -1,5 +1,9 @@
 <template>
-  <PrimaryPageShell class="stash-valuation-page">
+  <PrimaryPageShell
+    class="stash-valuation-page"
+    :help-topics="pageHelpTopics"
+    help-title="仓库资产帮助"
+  >
     <template #toolbar>
       <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" size="small" class="rate-badge mono-num">
         1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
@@ -312,6 +316,67 @@ import ValuationSnapshotDiffPanel from './components/ValuationSnapshotDiffPanel.
 const router = useRouter()
 const store = useStashValuationStore()
 const tabsExpanded = ref(false)
+
+const pageHelpTopics = computed(() => ([
+  {
+    id: 'stash-valuation-overview',
+    title: '仓库资产盘点与估价口径',
+    summary: '双服统一读取所选仓库页并按分类、仓库页与历史快照统计净值。',
+    blocks: [
+      {
+        type: 'paragraph',
+        text: store.isInternational
+          ? '国际服行情来自 poe.ninja（本地缓存 15 分钟），覆盖通货交易所 15 类标准品与暗金/宝石/地图/星团等仓库物品。'
+          : '国服大宗通货来自清洗后的浮士德盘口快照，暗金/命运卡/地图/宝石来自国服匿名查价聚合。永久区、专家与无情赛季会自动隔离挑战赛季通货快照，避免跨区污染。'
+      },
+      {
+        type: 'list',
+        items: [
+          '精确估价：通货、精华、碎片、圣甲虫、命运卡、化石、圣油等高流动性标准品。',
+          '粗估参考：暗金、宝石、地图、星团等受词缀/卷轴影响的品类，可在顶部一键排除。',
+          '未计价标准品：双服均支持点击「查实价」直查本服市集，去极值回填本地覆盖价；也可以随时「改价」或「剔除」。'
+        ]
+      }
+    ]
+  },
+  {
+    id: 'stash-valuation-sell-advice',
+    title: '出售建议说明',
+    summary: store.isInternational
+      ? '对比 poe.ninja 卖神圣石（D）与卖混沌石（C）双交易对价差与 24h 成交额风控。'
+      : '对比浮士德卖一挂单价（慢卖）与买一即时价（秒卖）盘口价差，并按深度与异常价差风控拦截。',
+    blocks: [
+      {
+        type: 'list',
+        items: store.isInternational
+          ? [
+              '点击「分析出售差价」按需拉取 C/D 双交易对，支持微调参考 D:C 汇率实时重算。',
+              '24h 成交额低于风控线的一侧会自动拦截防坑，持仓不足 1 D 的高价项会标注「攒够 N 个卖 D」。',
+              '勾选待售清单可实时合计本次变现预计到手 D + C 与相对盲卖多赚差价。'
+            ]
+          : [
+              '基于国服价格库已清洗的浮士德盘口买一价（直接秒卖）与卖一价（挂单慢卖）即时计算，无需额外逐条拉取。',
+              '盘口深度低于 2/5 或买卖价差超过 50% 的异常挂墙/低价压单会自动风控拦截，不虚报可多赚差价。',
+              '买卖价差 ≤ 3% 时推荐「可直接秒卖」省时变现；价差在 3%–50% 且盘口健康时推荐「挂单慢卖」并展示多赚差价。'
+            ]
+      }
+    ]
+  },
+  {
+    id: 'stash-valuation-trend-and-snapshots',
+    title: '7日涨跌与历史快照对比',
+    summary: '理解 7 日涨跌数据来源与本地盘点净值走势。',
+    blocks: [
+      {
+        type: 'list',
+        items: [
+          '每次执行「刷新仓库并估价」自动归档一条本地快照（按赛季保留最近 60 条），在「快照对比」可查看净值走势、增减明细与每小时效率。',
+          '国际服「7日涨跌」直接来自 poe.ninja 历史曲线；国服「7日涨跌」在后端累积满 7 天完整历史快照后自动下发展示，未满观察窗期间显示「—」绝不估算造假。'
+        ]
+      }
+    ]
+  }
+]))
 
 onMounted(async () => {
   await store.init()

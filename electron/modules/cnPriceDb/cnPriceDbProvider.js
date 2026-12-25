@@ -20,8 +20,27 @@ function positiveFinite(value) {
 }
 
 function finiteNumber(value, fallback = null) {
+  if (value === null || value === undefined || value === '') return fallback
   const num = Number(value)
   return Number.isFinite(num) ? num : fallback
+}
+
+function parseOptionalChange7d(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const direct = finiteNumber(raw.change7d, null)
+  if (direct !== null) return Number(direct.toFixed(2))
+  const fromSpark = finiteNumber(raw.sparkline?.totalChange ?? raw.sparkLine?.totalChange, null)
+  return fromSpark !== null ? Number(fromSpark.toFixed(2)) : null
+}
+
+function parseOptionalSparkline(raw) {
+  const source = Array.isArray(raw)
+    ? raw
+    : (Array.isArray(raw?.data) ? raw.data : null)
+  if (!source) return null
+  const points = source.map((v) => finiteNumber(v, null))
+  const validCount = points.filter((v) => v !== null).length
+  return validCount >= 2 ? points : null
 }
 
 function isSupportedChallengeCurrencyScope(currency) {
@@ -98,7 +117,8 @@ function mapCrowdsourcedEntry(raw) {
     name: name || baseType,
     baseType: baseType || name,
     chaosValue: Number(chaosValue.toFixed(4)),
-    change7d: null,
+    change7d: parseOptionalChange7d(raw),
+    sparkline: parseOptionalSparkline(raw.sparkline ?? raw.sparkLine),
     icon: '',
     detailsId: String(raw.key || ''),
     exchangeType: '',
@@ -201,7 +221,8 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
           category: mapCnCurrencyCategory(item?.category, resolved.displayName, resolved.officialEn || item?.engname),
           confidence: 'exact',
           chaosValue: Number(chaosValue.toFixed(4)),
-          change7d: null,
+          change7d: parseOptionalChange7d(item),
+          sparkline: parseOptionalSparkline(item?.sparkline ?? item?.sparkLine),
           icon: '',
           detailsId: resolved.officialSlug || '',
           exchangeType: '',
@@ -219,13 +240,15 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
       // 保证非隔离挑战赛季中混沌石始终存在基准 1 C
       const hasChaos = aliasPairs.some(({ aliasKeys }) => aliasKeys.includes('混沌石') || aliasKeys.includes('chaos orb'))
       if (!hasChaos && exchangeEntries.length > 0) {
+        const snapshotHasAnyChange7d = exchangeEntries.some((entry) => entry.change7d !== null && entry.change7d !== undefined)
         const chaosEntry = {
           name: '混沌石',
           engname: 'Chaos Orb',
           category: 'currency',
           confidence: 'exact',
           chaosValue: 1,
-          change7d: 0,
+          change7d: snapshotHasAnyChange7d ? 0 : null,
+          sparkline: null,
           icon: '',
           detailsId: 'chaos',
           exchangeType: '',

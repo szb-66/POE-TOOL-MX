@@ -1,5 +1,5 @@
 /**
- * 国际服仓库价值统计共享领域逻辑（主进程与渲染进程共用，纯函数无副作用）。
+ * 双服仓库价值统计共享领域逻辑（主进程与渲染进程共用，纯函数无副作用）。
  */
 
 export const VALUATION_CATEGORIES = Object.freeze([
@@ -276,6 +276,7 @@ export function filterAndSortValuationItems(items = [], {
       const haystack = [
         item.name,
         item.zhName,
+        item.engname,
         item.baseType,
         item.displayVariant,
         categoryLabel(item.category),
@@ -316,9 +317,14 @@ export function filterAndSortValuationItems(items = [], {
     } else if (sortBy === 'stackSize') {
       cmp = a.stackSize - b.stackSize
     } else if (sortBy === 'change7d') {
-      const av = Number.isFinite(Number(a.change7d)) ? Number(a.change7d) : -Infinity
-      const bv = Number.isFinite(Number(b.change7d)) ? Number(b.change7d) : -Infinity
-      cmp = av - bv
+      const aHas = a.change7d !== null && a.change7d !== undefined && a.change7d !== '' && Number.isFinite(Number(a.change7d))
+      const bHas = b.change7d !== null && b.change7d !== undefined && b.change7d !== '' && Number.isFinite(Number(b.change7d))
+      if (aHas && bHas) {
+        cmp = Number(a.change7d) - Number(b.change7d)
+      } else if (aHas !== bHas) {
+        // 缺失 7 日涨跌数据的条目无论升序还是降序均沉底
+        return aHas ? -1 : 1
+      }
     } else if (sortBy === 'name') {
       cmp = String(a.zhName || a.name || '').localeCompare(String(b.zhName || b.name || ''), 'zh-CN')
     } else {

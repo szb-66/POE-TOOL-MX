@@ -443,10 +443,15 @@ export function matchSingleItem(item, catalog) {
       baseType: stdBase
     }
   } else if (item.frameType === 5 && stdBase) {
-    fallbackCategory = 'currency'
+    if (/精华|精髓|essence of/i.test(stdBase)) fallbackCategory = 'essence'
+    else if (/化石|共振器|fossil|resonator/i.test(stdBase)) fallbackCategory = 'fossil'
+    else if (/圣油|\boil$/i.test(stdBase)) fallbackCategory = 'oil'
+    else if (/催化剂|catalyst$/i.test(stdBase)) fallbackCategory = 'catalyst'
+    else if (/雾魇宝珠|delirium orb/i.test(stdBase)) fallbackCategory = 'delirium'
+    else fallbackCategory = 'currency'
     marketQuery = {
       kind: 'exact',
-      category: 'currency',
+      category: fallbackCategory,
       name: stdBase,
       baseType: stdBase
     }
@@ -541,10 +546,18 @@ export function valuateStashItems({
       if (!existing) {
         const displayName = matched.displayName || rawItem.name || rawItem.baseType || rawItem.typeLine
         const zhName = lookupZh(displayName, rawItem.baseType)
+        const bidChaos = Number(matched.entry?.bidChaos) > 0 ? Number(Number(matched.entry.bidChaos).toFixed(4)) : null
+        const askChaos = Number(matched.entry?.askChaos) > 0 ? Number(Number(matched.entry.askChaos).toFixed(4)) : null
+        const rawDepth = matched.entry?.depthScore
+        const depthScore = rawDepth !== null && rawDepth !== undefined && rawDepth !== '' && Number.isFinite(Number(rawDepth))
+          ? Number(rawDepth)
+          : null
+        const sparkline = Array.isArray(matched.entry?.sparkline) ? matched.entry.sparkline : null
         aggregated.set(key, {
           valuationKey: key,
           name: displayName,
           zhName,
+          engname: String(matched.entry?.engname || ''),
           baseType: rawItem.baseType || rawItem.typeLine || '',
           displayVariant: matched.displayVariant || '',
           category: matched.category || 'unpriced',
@@ -557,7 +570,11 @@ export function valuateStashItems({
           exchangeType: matched.entry?.exchangeType || '',
           unitChaos: Number(unitChaos.toFixed(4)),
           unitDivine: chaosPerDivine > 0 && unitChaos > 0 ? Number((unitChaos / chaosPerDivine).toFixed(4)) : 0,
+          bidChaos,
+          askChaos,
+          depthScore,
           change7d: matched.entry?.change7d ?? null,
+          sparkline,
           stackSize,
           totalChaos: Number((unitChaos * stackSize).toFixed(4)),
           source: matched.entry?.source || '',

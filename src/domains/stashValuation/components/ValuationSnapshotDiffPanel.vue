@@ -9,34 +9,86 @@
       </template>
 
       <div v-if="chartPoints.length >= 2" class="trend-chart-wrap">
-        <svg class="trend-svg" viewBox="0 0 720 200" preserveAspectRatio="none" role="img" aria-label="历史资产净值折线图">
-          <defs>
-            <linearGradient id="valuationAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="var(--brand-color, #409eff)" stop-opacity="0.32" />
-              <stop offset="100%" stop-color="var(--brand-color, #409eff)" stop-opacity="0.02" />
-            </linearGradient>
-          </defs>
-          <line v-for="y in [24, 96, 168]" :key="y" x1="48" :y1="y" x2="700" :y2="y" stroke="var(--border-base)" stroke-dasharray="4 4" />
-          <polygon :points="areaPolygon" fill="url(#valuationAreaGrad)" />
-          <polyline :points="linePolyline" fill="none" stroke="var(--brand-color, #409eff)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
-          <g v-for="pt in chartPoints" :key="pt.id">
-            <circle
-              :cx="pt.x"
-              :cy="pt.y"
-              :r="hoveredPoint?.id === pt.id ? 6 : 4"
-              fill="var(--brand-color, #409eff)"
-              stroke="var(--bg-primary, #141414)"
-              stroke-width="2"
-              class="chart-dot"
-              @mouseenter="hoveredPoint = pt"
-              @mouseleave="hoveredPoint = null"
+        <div ref="chartStageRef" class="trend-svg-stage">
+          <svg
+            class="trend-svg"
+            :width="chartWidth"
+            :height="CHART_HEIGHT"
+            :viewBox="`0 0 ${chartWidth} ${CHART_HEIGHT}`"
+            role="img"
+            aria-label="历史资产净值折线图"
+          >
+            <defs>
+              <linearGradient :id="areaGradientId" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--brand-color, #409eff)" stop-opacity="0.32" />
+                <stop offset="100%" stop-color="var(--brand-color, #409eff)" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            <g v-for="tick in yAxisTicks" :key="tick.key">
+              <line
+                :x1="CHART_PADDING.left"
+                :y1="tick.y"
+                :x2="chartPlotRight"
+                :y2="tick.y"
+                stroke="var(--border-base)"
+                stroke-dasharray="4 4"
+              />
+              <text
+                :x="CHART_PADDING.left - 8"
+                :y="tick.y + 4"
+                text-anchor="end"
+                class="chart-axis-text mono-num"
+              >
+                {{ tick.label }}
+              </text>
+            </g>
+            <line
+              v-if="activePoint"
+              :x1="activePoint.x"
+              :y1="CHART_PADDING.top"
+              :x2="activePoint.x"
+              :y2="CHART_PADDING.bottom"
+              stroke="var(--brand-color, #409eff)"
+              stroke-opacity="0.4"
+              stroke-dasharray="3 3"
             />
-          </g>
-        </svg>
+            <polygon :points="areaPolygon" :fill="`url(#${areaGradientId})`" />
+            <polyline
+              :points="linePolyline"
+              fill="none"
+              stroke="var(--brand-color, #409eff)"
+              stroke-width="2.5"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+            />
+            <g v-for="pt in chartPoints" :key="pt.id">
+              <circle
+                :cx="pt.x"
+                :cy="pt.y"
+                :r="activePoint?.id === pt.id ? 6 : 4.5"
+                fill="var(--brand-color, #409eff)"
+                stroke="var(--bg-primary, var(--el-bg-color, #141414))"
+                stroke-width="2"
+                class="chart-dot"
+                :class="{ 'is-active': activePoint?.id === pt.id }"
+              />
+              <circle
+                :cx="pt.x"
+                :cy="pt.y"
+                r="14"
+                fill="transparent"
+                class="chart-dot-hit"
+                @mouseenter="hoveredPoint = pt"
+                @mouseleave="hoveredPoint = null"
+                @click="toggleSelectedPoint(pt)"
+              />
+            </g>
+          </svg>
+        </div>
         <div class="trend-axis-labels muted mono-num">
           <span>起点：{{ formatShortTime(chartPoints[0].createdAt) }}（{{ formatAmount(chartPoints[0].totalChaos, chartPoints[0].chaosPerDivine) }}）</span>
-          <span v-if="hoveredPoint" class="trend-hover-badge">
-            {{ hoveredPoint.label || formatShortTime(hoveredPoint.createdAt) }}：{{ formatAmount(hoveredPoint.totalChaos, hoveredPoint.chaosPerDivine) }}
+          <span v-if="activePoint" class="trend-hover-badge">
+            {{ activePoint.label || formatShortTime(activePoint.createdAt) }}：{{ formatAmount(activePoint.totalChaos, activePoint.chaosPerDivine) }}
           </span>
           <span>最新：{{ formatShortTime(chartPoints[chartPoints.length - 1].createdAt) }}（{{ formatAmount(chartPoints[chartPoints.length - 1].totalChaos, chartPoints[chartPoints.length - 1].chaosPerDivine) }}）</span>
         </div>
@@ -190,14 +242,46 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import { formatCurrencyAmount } from '../../../../shared/stashValuation.js'
 
+const CHART_HEIGHT = 200
+const CHART_DEFAULT_WIDTH = 720
+const CHART_MIN_WIDTH = 320
+const CHART_PADDING = Object.freeze({ left: 74, right: 20, top: 24, bottom: 168 })
+const areaGradientId = `valuationAreaGrad-${Math.random().toString(36).slice(2, 8)}`
+
 const store = useStashValuationStore()
 const changeFilter = ref('all')
 const hoveredPoint = ref(null)
+const selectedPointId = ref('')
+const chartStageRef = ref(null)
+const chartWidth = ref(CHART_DEFAULT_WIDTH)
+let chartResizeObserver = null
+
+function syncChartWidth() {
+  const el = chartStageRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect?.()
+  const measured = Math.round(Number(rect?.width || el.clientWidth || 0))
+  if (measured > 0) {
+    chartWidth.value = Math.max(CHART_MIN_WIDTH, measured)
+  }
+}
+
+function attachChartResizeObserver() {
+  chartResizeObserver?.disconnect()
+  chartResizeObserver = null
+  const el = chartStageRef.value
+  if (!el) return
+  syncChartWidth()
+  if (typeof ResizeObserver === 'function') {
+    chartResizeObserver = new ResizeObserver(() => syncChartWidth())
+    chartResizeObserver.observe(el)
+  }
+}
 
 function snapshotDisplayChaos(snap) {
   return store.preferences.excludeEstimated
@@ -206,24 +290,35 @@ function snapshotDisplayChaos(snap) {
 }
 
 const chronologicalSnapshots = computed(() => [...store.snapshots].reverse())
+const chartPlotRight = computed(() => Math.max(CHART_PADDING.left + 80, chartWidth.value - CHART_PADDING.right))
+
+const chartRange = computed(() => {
+  const list = chronologicalSnapshots.value
+  if (!list.length) return { minVal: 0, maxVal: 0, span: 1 }
+  const values = list.map((snap) => snapshotDisplayChaos(snap))
+  const minVal = Math.min(...values)
+  const maxVal = Math.max(...values)
+  return {
+    minVal,
+    maxVal,
+    span: Math.max(1, maxVal - minVal)
+  }
+})
 
 const chartPoints = computed(() => {
   const list = chronologicalSnapshots.value
   if (!list.length) return []
-  const values = list.map((snap) => snapshotDisplayChaos(snap))
-  const minVal = Math.min(...values)
-  const maxVal = Math.max(...values)
-  const span = Math.max(1, maxVal - minVal)
-  const left = 48
-  const right = 700
-  const top = 24
-  const bottom = 168
+  const { minVal, span } = chartRange.value
+  const left = CHART_PADDING.left
+  const right = chartPlotRight.value
+  const top = CHART_PADDING.top
+  const bottom = CHART_PADDING.bottom
   const width = right - left
   const height = bottom - top
 
   return list.map((snap, idx) => {
     const x = list.length === 1 ? left + width / 2 : left + (idx / (list.length - 1)) * width
-    const val = values[idx]
+    const val = snapshotDisplayChaos(snap)
     const y = bottom - ((val - minVal) / span) * height
     return {
       id: snap.id,
@@ -237,11 +332,36 @@ const chartPoints = computed(() => {
   })
 })
 
+const yAxisTicks = computed(() => {
+  const pts = chartPoints.value
+  if (pts.length < 2) return []
+  const { minVal, maxVal } = chartRange.value
+  const midVal = (minVal + maxVal) / 2
+  const rate = pts[pts.length - 1]?.chaosPerDivine || store.effectiveChaosPerDivine
+  return [
+    { key: 'max', y: CHART_PADDING.top, label: formatAmount(maxVal, rate) },
+    { key: 'mid', y: (CHART_PADDING.top + CHART_PADDING.bottom) / 2, label: formatAmount(midVal, rate) },
+    { key: 'min', y: CHART_PADDING.bottom, label: formatAmount(minVal, rate) }
+  ]
+})
+
+const activePoint = computed(() => {
+  if (hoveredPoint.value) return hoveredPoint.value
+  if (selectedPointId.value) {
+    return chartPoints.value.find((pt) => pt.id === selectedPointId.value) || null
+  }
+  return null
+})
+
+function toggleSelectedPoint(pt) {
+  selectedPointId.value = selectedPointId.value === pt.id ? '' : pt.id
+}
+
 const linePolyline = computed(() => chartPoints.value.map((pt) => `${pt.x},${pt.y}`).join(' '))
 const areaPolygon = computed(() => {
   const pts = chartPoints.value
   if (pts.length < 2) return ''
-  return `${pts[0].x},168 ${linePolyline.value} ${pts[pts.length - 1].x},168`
+  return `${pts[0].x},${CHART_PADDING.bottom} ${linePolyline.value} ${pts[pts.length - 1].x},${CHART_PADDING.bottom}`
 })
 
 const filteredChanges = computed(() => {
@@ -257,7 +377,15 @@ function loadCompare() {
   }
 }
 
-onMounted(loadCompare)
+onMounted(() => {
+  loadCompare()
+  attachChartResizeObserver()
+})
+onBeforeUnmount(() => {
+  chartResizeObserver?.disconnect()
+  chartResizeObserver = null
+})
+watch(() => chartStageRef.value, attachChartResizeObserver)
 watch(() => [store.compareBaseId, store.compareTargetId], loadCompare)
 
 function formatAmount(chaos, rate) {
@@ -364,13 +492,27 @@ async function remove(row) {
   gap: 8px;
 }
 
-.trend-svg {
+.trend-svg-stage {
   width: 100%;
-  height: 200px;
+  overflow: hidden;
+}
+
+.trend-svg {
   display: block;
+  max-width: 100%;
+}
+
+.chart-axis-text {
+  fill: var(--text-secondary);
+  font-size: 11px;
 }
 
 .chart-dot {
+  pointer-events: none;
+  transition: r 0.12s ease;
+}
+
+.chart-dot-hit {
   cursor: pointer;
 }
 

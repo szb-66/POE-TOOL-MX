@@ -197,11 +197,11 @@
         </template>
       </el-table-column>
 
-      <el-table-column v-if="store.supportsSellComparison" label="卖法建议" width="118" align="right">
+      <el-table-column v-if="store.supportsSellComparison" label="卖法建议" width="124" align="right">
         <template #default="{ row }">
           <template v-if="sellAdviceFor(row)?.comparable && !row.excluded">
             <el-button
-              v-if="sellAdviceFor(row).status === 'unfetched'"
+              v-if="store.sellComparisonMode === 'international_pair' && sellAdviceFor(row).status === 'unfetched'"
               size="small"
               link
               type="primary"
@@ -219,8 +219,8 @@
                 <el-tag
                   size="small"
                   :type="sellAdviceTagType(sellAdviceFor(row).status)"
-                  :effect="sellAdviceFor(row).status === 'sell_divine' || sellAdviceFor(row).status === 'sell_chaos' ? 'light' : 'plain'"
-                  :class="sellAdviceFor(row).status === 'sell_chaos' ? 'tag-sell-chaos' : (sellAdviceFor(row).status === 'sell_divine' ? 'tag-sell-divine' : '')"
+                  :effect="sellAdviceTagEffect(sellAdviceFor(row).status)"
+                  :class="sellAdviceTagClass(sellAdviceFor(row).status)"
                 >
                   {{ sellAdviceFor(row).shortLabel }}
                 </el-tag>
@@ -237,7 +237,19 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="7日涨跌" width="74" align="right">
+      <el-table-column width="86" align="right">
+        <template #header>
+          <span class="header-with-tip">
+            <span>7日涨跌</span>
+            <el-tooltip
+              v-if="!store.isInternational && !store.hasAnyChange7dData"
+              placement="top"
+              content="国服 7 日涨跌需后端满 7 天完整历史快照后自动展示，未满观察窗期间保持空白不估算"
+            >
+              <el-icon class="header-tip-icon" aria-label="7日涨跌数据说明"><InfoFilled /></el-icon>
+            </el-tooltip>
+          </span>
+        </template>
         <template #default="{ row }">
           <span
             v-if="row.change7d !== null && row.change7d !== undefined"
@@ -250,7 +262,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" :width="store.isInternational ? 96 : 152" align="right" fixed="right">
+      <el-table-column label="操作" width="152" align="right" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">
             <el-button
@@ -327,7 +339,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CaretBottom, CaretTop, Search } from '@element-plus/icons-vue'
+import { CaretBottom, CaretTop, InfoFilled, Search } from '@element-plus/icons-vue'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import {
   VALUATION_CATEGORIES,
@@ -466,8 +478,7 @@ async function clearOverride(row) {
 }
 
 function canLiveQuery(row) {
-  return !store.isInternational
-    && !row.excluded
+  return !row.excluded
     && row.effectiveConfidence === 'unpriced'
     && isLiveMarketLookupSupportedItem(row)
 }
@@ -496,16 +507,45 @@ function sellAdviceFor(row) {
 }
 
 function sellAdviceTagType(status) {
-  if (status === 'sell_divine') return 'warning'
+  if (status === 'sell_divine' || status === 'sell_ask') return 'warning'
   if (status === 'sell_chaos') return 'primary'
-  if (status === 'even') return 'success'
-  if (status === 'sell_chaos_safe' || status === 'sell_divine_safe' || status === 'both_low_liquidity') return 'danger'
+  if (status === 'even' || status === 'instant_sell') return 'success'
+  if (
+    status === 'sell_chaos_safe' ||
+    status === 'sell_divine_safe' ||
+    status === 'both_low_liquidity' ||
+    status === 'low_depth' ||
+    status === 'ask_wall_guarded' ||
+    status === 'bid_lowball_guarded'
+  ) {
+    return 'danger'
+  }
   return 'info'
+}
+
+function sellAdviceTagEffect(status) {
+  if (status === 'sell_divine' || status === 'sell_chaos' || status === 'sell_ask') return 'light'
+  return 'plain'
+}
+
+function sellAdviceTagClass(status) {
+  if (status === 'sell_chaos') return 'tag-sell-chaos'
+  if (status === 'sell_divine' || status === 'sell_ask') return 'tag-sell-divine'
+  return ''
 }
 
 function formatSellAdviceTooltip(advice) {
   if (!advice) return ''
   const parts = [advice.badgeLabel]
+  if (advice.mode === 'cn_orderbook') {
+    if (advice.bidChaos) parts.push(`秒卖(买一)：${advice.bidRatioText}`)
+    if (advice.askChaos) parts.push(`挂单(卖一)：${advice.askRatioText}`)
+    if (advice.depthScore !== null && advice.depthScore !== undefined) {
+      parts.push(`盘口深度：${advice.depthScore}/5`)
+    }
+    if (advice.reasonText) parts.push(advice.reasonText)
+    return parts.join(' ｜ ')
+  }
   if (advice.chaosUnitPrice) parts.push(`卖 C：${advice.chaosRatioText}`)
   if (advice.divineUnitPrice) {
     const equiv = advice.divineEquivChaos ? ` (≈${advice.divineEquivChaos.toFixed(1)} C)` : ''
@@ -670,19 +710,32 @@ async function onCheckSingleSell(row) {
 }
 
 .tag-sell-divine {
-  --el-tag-text-color: #f5b942;
-  --el-tag-border-color: color-mix(in srgb, #e6a23c 55%, transparent);
-  --el-tag-bg-color: color-mix(in srgb, #e6a23c 14%, transparent);
+  --el-tag-text-color: var(--brand-color, #e6a23c);
+  --el-tag-border-color: color-mix(in srgb, var(--brand-color, #e6a23c) 55%, transparent);
+  --el-tag-bg-color: color-mix(in srgb, var(--brand-color, #e6a23c) 14%, transparent);
 }
 
 .tag-sell-chaos {
-  --el-tag-text-color: #38bdf8;
-  --el-tag-border-color: color-mix(in srgb, #38bdf8 55%, transparent);
-  --el-tag-bg-color: color-mix(in srgb, #38bdf8 14%, transparent);
+  --el-tag-text-color: var(--el-color-primary, #38bdf8);
+  --el-tag-border-color: color-mix(in srgb, var(--el-color-primary, #38bdf8) 55%, transparent);
+  --el-tag-bg-color: color-mix(in srgb, var(--el-color-primary, #38bdf8) 14%, transparent);
 }
 
 .mono-num {
   font-variant-numeric: tabular-nums;
+}
+
+.header-with-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.header-tip-icon {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
 }
 
 .change-up {

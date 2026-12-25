@@ -12,10 +12,14 @@ import {
   recommendDefaultTabIds,
   resolveEffectiveValuationItem
 } from '../../shared/stashValuation.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../shared/leagueScope.js'
 import {
   SELL_COMPARISON_DEFAULTS,
+  buildCnOrderbookSellRows,
   buildSellComparisonRows,
+  computeCnOrderbookSellSummary,
   computeSellComparisonSummary,
+  evaluateCnOrderbookSellItem,
   evaluateSellComparisonItem,
   isExchangeSellComparable
 } from '../../shared/stashSellComparison.js'
@@ -46,12 +50,16 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   const poeAccount = usePoeAccountStore()
 
   const isInternational = computed(() => currentServer.id === 'international')
-  const supportsSellComparison = computed(() => isInternational.value)
+  const supportsSellComparison = computed(() => true)
+  const sellComparisonMode = computed(() => isInternational.value ? 'international_pair' : 'cn_orderbook')
   const serverLabel = computed(() => currentServer.label || (isInternational.value ? '国际服' : '国服'))
   const priceSourceLabel = computed(() => isInternational.value ? 'poe.ninja' : '国服价格库')
   const auth = computed(() => poeAccount.status)
   const league = computed(() => poeAccount.settings.league || '')
   const leagues = computed(() => poeAccount.leagues || [])
+  const isCnIsolatedCurrencyLeague = computed(() => (
+    !isInternational.value && isChallengeCurrencyIsolatedLeague(league.value)
+  ))
 
   const initialized = ref(false)
   const tabs = ref([])
@@ -122,10 +130,26 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     )
   )
 
+  const hasAnyChange7dData = computed(() =>
+    resolvedValuationItems.value.some((item) => (
+      item.change7d !== null && item.change7d !== undefined && item.change7d !== '' && Number.isFinite(Number(item.change7d))
+    ))
+  )
+
   const sellComparisonByKey = computed(() => {
     const map = new Map()
-    const quotes = pairQuotes.value || {}
     const rate = effectiveSellChaosPerDivine.value
+    if (sellComparisonMode.value === 'cn_orderbook') {
+      if (isCnIsolatedCurrencyLeague.value) return map
+      for (const item of resolvedValuationItems.value) {
+        map.set(
+          item.valuationKey,
+          evaluateCnOrderbookSellItem(item, { chaosPerDivine: rate })
+        )
+      }
+      return map
+    }
+    const quotes = pairQuotes.value || {}
     for (const item of resolvedValuationItems.value) {
       map.set(
         item.valuationKey,
@@ -136,6 +160,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   })
 
   const sellComparisonEligibleCount = computed(() => {
+    if (sellComparisonMode.value === 'cn_orderbook' && isCnIsolatedCurrencyLeague.value) return 0
     const minTotal = Math.max(0, Number(preferences.value.sellCompareMinTotalChaos ?? SELL_COMPARISON_DEFAULTS.defaultMinTotalChaos))
     let count = 0
     for (const item of resolvedValuationItems.value) {
@@ -146,17 +171,37 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     return count
   })
 
-  const sellComparisonAllRows = computed(() =>
-    buildSellComparisonRows(resolvedValuationItems.value, pairQuotes.value, {
+  const sellComparisonAllRows = computed(() => {
+    if (sellComparisonMode.value === 'cn_orderbook') {
+      if (isCnIsolatedCurrencyLeague.value) return []
+      return buildCnOrderbookSellRows(resolvedValuationItems.value, {
+        chaosPerDivine: effectiveSellChaosPerDivine.value,
+        minTotalChaos: preferences.value.sellCompareMinTotalChaos ?? SELL_COMPARISON_DEFAULTS.defaultMinTotalChaos,
+        sortBy: 'totalChaos',
+        sortOrder: 'desc'
+      })
+    }
+    return buildSellComparisonRows(resolvedValuationItems.value, pairQuotes.value, {
       chaosPerDivine: effectiveSellChaosPerDivine.value,
       minTotalChaos: preferences.value.sellCompareMinTotalChaos ?? SELL_COMPARISON_DEFAULTS.defaultMinTotalChaos,
       sortBy: 'totalChaos',
       sortOrder: 'desc'
     })
-  )
+  })
 
-  const sellComparisonRows = computed(() =>
-    buildSellComparisonRows(resolvedValuationItems.value, pairQuotes.value, {
+  const sellComparisonRows = computed(() => {
+    if (sellComparisonMode.value === 'cn_orderbook') {
+      if (isCnIsolatedCurrencyLeague.value) return []
+      return buildCnOrderbookSellRows(resolvedValuationItems.value, {
+        chaosPerDivine: effectiveSellChaosPerDivine.value,
+        minTotalChaos: preferences.value.sellCompareMinTotalChaos ?? SELL_COMPARISON_DEFAULTS.defaultMinTotalChaos,
+        search: sellCompareSearch.value,
+        statusFilter: sellCompareStatusFilter.value,
+        sortBy: sellCompareSortBy.value,
+        sortOrder: sellCompareSortOrder.value
+      })
+    }
+    return buildSellComparisonRows(resolvedValuationItems.value, pairQuotes.value, {
       chaosPerDivine: effectiveSellChaosPerDivine.value,
       minTotalChaos: preferences.value.sellCompareMinTotalChaos ?? SELL_COMPARISON_DEFAULTS.defaultMinTotalChaos,
       search: sellCompareSearch.value,
@@ -164,14 +209,20 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
       sortBy: sellCompareSortBy.value,
       sortOrder: sellCompareSortOrder.value
     })
-  )
+  })
 
-  const sellComparisonSummary = computed(() =>
-    computeSellComparisonSummary(sellComparisonAllRows.value, {
+  const sellComparisonSummary = computed(() => {
+    if (sellComparisonMode.value === 'cn_orderbook') {
+      return computeCnOrderbookSellSummary(sellComparisonAllRows.value, {
+        selectedKeys: selectedSellKeys.value,
+        chaosPerDivine: effectiveSellChaosPerDivine.value
+      })
+    }
+    return computeSellComparisonSummary(sellComparisonAllRows.value, {
       selectedKeys: selectedSellKeys.value,
       chaosPerDivine: effectiveSellChaosPerDivine.value
     })
-  )
+  })
 
   const summary = computed(() => computeValuationSummary(latestSnapshot.value?.items || [], {
     overrides: preferences.value.overrides,
@@ -760,6 +811,12 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   }
 
   function selectAllActionableSellItems() {
+    if (sellComparisonMode.value === 'cn_orderbook') {
+      selectedSellKeys.value = sellComparisonAllRows.value
+        .filter((row) => row.status === 'sell_ask')
+        .map((row) => row.valuationKey)
+      return
+    }
     selectedSellKeys.value = sellComparisonAllRows.value
       .filter((row) => row.status === 'sell_divine' || row.status === 'sell_chaos')
       .map((row) => row.valuationKey)
@@ -790,6 +847,9 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   return {
     isInternational,
     supportsSellComparison,
+    sellComparisonMode,
+    isCnIsolatedCurrencyLeague,
+    hasAnyChange7dData,
     serverLabel,
     priceSourceLabel,
     auth,

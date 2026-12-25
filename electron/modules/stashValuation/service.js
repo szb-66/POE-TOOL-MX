@@ -138,6 +138,47 @@ function relaxedMedianChaos(entries, { accountName = '', dcRate = 0 } = {}) {
   }
 }
 
+function hydrateSnapshotWithCatalog(snapshot, catalog) {
+  if (!snapshot || !Array.isArray(snapshot.items) || !catalog?.indexes?.exactByName) return snapshot
+  const exactByName = catalog.indexes.exactByName
+  let changed = false
+  const items = snapshot.items.map((item) => {
+    if (!item || typeof item !== 'object') return item
+    const entry = exactByName[normalizeNameKey(item.name)]
+      || (item.engname ? exactByName[normalizeNameKey(item.engname)] : null)
+      || (item.baseType ? exactByName[normalizeNameKey(item.baseType)] : null)
+      || null
+    if (!entry) return item
+    const nextBid = item.bidChaos ?? (Number(entry.bidChaos) > 0 ? Number(Number(entry.bidChaos).toFixed(4)) : null)
+    const nextAsk = item.askChaos ?? (Number(entry.askChaos) > 0 ? Number(Number(entry.askChaos).toFixed(4)) : null)
+    const nextDepth = item.depthScore ?? (entry.depthScore !== null && entry.depthScore !== undefined && Number.isFinite(Number(entry.depthScore)) ? Number(entry.depthScore) : null)
+    const nextEng = item.engname || String(entry.engname || '')
+    const nextChange7d = entry.change7d !== null && entry.change7d !== undefined ? entry.change7d : (item.change7d ?? null)
+    const nextSparkline = Array.isArray(entry.sparkline) ? entry.sparkline : (item.sparkline ?? null)
+    if (
+      nextBid === item.bidChaos &&
+      nextAsk === item.askChaos &&
+      nextDepth === item.depthScore &&
+      nextEng === (item.engname || '') &&
+      nextChange7d === (item.change7d ?? null) &&
+      nextSparkline === (item.sparkline ?? null)
+    ) {
+      return item
+    }
+    changed = true
+    return {
+      ...item,
+      engname: nextEng,
+      bidChaos: nextBid,
+      askChaos: nextAsk,
+      depthScore: nextDepth,
+      change7d: nextChange7d,
+      sparkline: nextSparkline
+    }
+  })
+  return changed ? { ...snapshot, items } : snapshot
+}
+
 export class StashValuationService {
   constructor({
     server = getServer('international'),
@@ -246,6 +287,7 @@ export class StashValuationService {
     const cachedPrice = resolvedLeague
       ? await this.priceProvider.loadCachedCatalog(resolvedLeague)
       : null
+    const hydratedLatestSnapshot = hydrateSnapshotWithCatalog(latestSnapshot, cachedPrice)
     const pairQuotes = resolvedLeague && typeof this.priceProvider.loadCachedPairQuotes === 'function'
       ? await this.priceProvider.loadCachedPairQuotes(resolvedLeague)
       : {}
@@ -257,7 +299,7 @@ export class StashValuationService {
       comparingSell: Boolean(this.activeSellCompareController),
       tabs,
       preferences,
-      latestSnapshot,
+      latestSnapshot: hydratedLatestSnapshot,
       snapshots,
       pairQuotes,
       priceStatus: cachedPrice
@@ -337,6 +379,11 @@ export class StashValuationService {
         items: valued.items
       }
       await this.repository.saveSnapshot(resolvedLeague, updatedSnapshot)
+    } else {
+      const latest = await this.repository.getLatestSnapshot(resolvedLeague)
+      if (latest) {
+        updatedSnapshot = hydrateSnapshotWithCatalog(latest, catalog)
+      }
     }
 
     const effectiveStatusRate = this.resolveEffectiveChaosPerDivine(resolvedLeague, catalog.chaosPerDivine)
