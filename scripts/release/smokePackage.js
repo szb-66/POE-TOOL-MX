@@ -27,6 +27,8 @@ const required = [
   path.join(resourcesRoot, 'bestiary_auto_withdraw.py'),
   path.join(resourcesRoot, 'bestiary-bookmark-template.png'),
   path.join(resourcesRoot, 'bestiary-inventory-crest-template.png'),
+  path.join(resourcesRoot, 'faustus-merchant-info-template.png'),
+  path.join(resourcesRoot, 'faustus-merchant-log-template.png'),
   path.join(resourcesRoot, 'chaos_recipe_pick_template.py'),
   path.join(resourcesRoot, 'stash_pickup_template.py'),
   path.join(resourcesRoot, 'poe_runtime_common.py'),

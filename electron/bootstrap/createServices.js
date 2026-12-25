@@ -83,6 +83,7 @@ import { BestiaryWithdrawManager } from '../modules/bestiary/manager.js'
 import { BestiaryControlOverlay } from '../modules/bestiary/overlay.js'
 import { loadWindowState, saveWindowState } from '../modules/window/state.js'
 import { FaustusManager } from '../modules/faustus/manager.js'
+import { FaustusRepriceOverlay } from '../modules/faustus/overlay.js'
 import { InternationalDcRateService } from '../modules/faustus/internationalDcRate.js'
 import { CnDcRateService } from '../modules/faustus/cnDcRate.js'
 import { CnPriceDbProvider } from '../modules/cnPriceDb/cnPriceDbProvider.js'
@@ -206,6 +207,7 @@ export async function createServices({
     bestiaryControlOverlay: null,
     elevatedAutomation: null,
     faustusManager: null,
+    faustusControlOverlay: null,
     puzzleService: null,
     puzzleFailureEvidence: null,
     gameWindowTitles: null,
@@ -742,6 +744,16 @@ export async function createServices({
         cnPriceDbProvider: sharedCnPriceDbProvider,
         getLeague: () => container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
       })
+  container.faustusControlOverlay = new FaustusRepriceOverlay({
+    BrowserWindow,
+    screen,
+    loadWindowState,
+    saveWindowState,
+    installExternalLinkPolicy,
+    interfaceDetection: container.interfaceDetection,
+    automationLock: container.automationLock,
+    commandLine: app.commandLine
+  })
   container.faustusManager = new FaustusManager({
     dcRateService: sharedFaustusDcRateService,
     server: serverMode.server,
@@ -755,6 +767,8 @@ export async function createServices({
     loadingFeedback: container.loadingFeedback,
     foregroundState: () => shortcutManager.getScopeState(),
     automationLock: container.automationLock,
+    interfaceDetection: container.interfaceDetection,
+    onStatusChange: () => container.faustusControlOverlay?.sync(),
     feedbackOverlay: faustusFeedbackOverlay,
     resolveDisplayBounds: calibration => {
       const displays = screen.getAllDisplays()
@@ -765,6 +779,7 @@ export async function createServices({
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath
   })
+  container.faustusControlOverlay.attachManager(container.faustusManager)
   container.puzzleService = new PuzzleAnalysisService({
     python: { ...pythonManager, ...pythonDetector },
     window: windowManager,

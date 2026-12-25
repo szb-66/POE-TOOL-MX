@@ -855,6 +855,16 @@ const mockApi = {
     start: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持浮士德改价' } }),
     stop: () => Promise.resolve({ success: true, data: { status: 'stopped' } }),
     fetchDcRate: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持自动获取国际服比例' } }),
+    updateRuntime: () => Promise.resolve({ success: true, data: { status: 'idle', reasonCode: '', processed: 0, total: 0 } }),
+    resetOverlayPosition: () => Promise.resolve({ success: true, data: { success: true } }),
+    startFromOverlay: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持浮士德改价' } }),
+    stopFromOverlay: () => Promise.resolve({ success: true, data: { status: 'stopped' } }),
+    getOverlayState: () => Promise.resolve(null),
+    onOverlayState: () => () => {},
+    onOverlayHover: () => () => {},
+    moveOverlay: () => {},
+    resizeOverlay: () => {},
+    syncOverlayInteractiveRects: () => {},
     onEvent: () => () => {}
   },
   junfeng: {
@@ -1408,6 +1418,16 @@ export const electronApi = isElectron ? {
     start: (request) => window.electronAPI.startFaustusRepricing?.(craftingIpcPayload(request)),
     stop: (reason) => window.electronAPI.stopFaustusRepricing?.(String(reason || 'user')),
     fetchDcRate: (request) => window.electronAPI.fetchFaustusDcRate?.(craftingIpcPayload(request || {})),
+    updateRuntime: (runtime) => window.electronAPI.updateFaustusRuntime?.(craftingIpcPayload(runtime)),
+    resetOverlayPosition: () => window.electronAPI.resetFaustusOverlayPosition?.(),
+    startFromOverlay: () => window.electronAPI.startFaustusOverlay?.(),
+    stopFromOverlay: () => window.electronAPI.stopFaustusOverlay?.(),
+    getOverlayState: () => window.electronAPI.getFaustusOverlayState?.(),
+    onOverlayState: (callback) => window.electronAPI.onFaustusOverlayState?.(callback) || (() => {}),
+    onOverlayHover: (callback) => window.electronAPI.onFaustusOverlayHover?.(callback) || (() => {}),
+    moveOverlay: (drag) => window.electronAPI.moveFaustusOverlay?.(drag),
+    resizeOverlay: (size) => window.electronAPI.resizeFaustusOverlay?.(size),
+    syncOverlayInteractiveRects: (rects) => window.electronAPI.syncFaustusOverlayInteractiveRects?.(rects),
     onEvent: (callback) => window.electronAPI.onFaustusEvent?.(callback) || (() => {})
   },
   junfeng: {

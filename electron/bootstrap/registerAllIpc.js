@@ -148,6 +148,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     bestiary: services.bestiaryWithdraw,
     bestiaryOverlay: services.bestiaryControlOverlay,
     faustus: services.faustusManager,
+    faustusOverlay: services.faustusControlOverlay,
     interfaceDetection: services.interfaceDetection,
     automationLock: services.automationLock,
     puzzle: services.puzzleService,

@@ -289,15 +289,17 @@ export function collectActiveTasks(sources = {}) {
   }
 
   const faustus = sources.faustus
-  if (faustus?.running) {
+  if (faustus?.running || faustus?.overlaySettings?.enabled) {
     tasks.push({
       id: 'faustus',
-      label: '浮士德改价',
-      detail: faustus.state?.total > 0
-        ? `进度 ${Number(faustus.state.processed) || 0}/${Number(faustus.state.total)}`
-        : '正在执行市集改价',
+      label: faustus.running ? '浮士德改价中' : '浮士德改价',
+      detail: faustus.running
+        ? (faustus.state?.total > 0
+            ? `进度 ${Number(faustus.state.processed) || 0}/${Number(faustus.state.total)}`
+            : '正在执行市集改价')
+        : '商人面板监测中',
       route: '/faustus',
-      activeInput: true
+      activeInput: Boolean(faustus.running)
     })
   }
 

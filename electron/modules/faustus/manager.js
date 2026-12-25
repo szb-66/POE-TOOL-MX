@@ -4,6 +4,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
+import {
+  normalizeFaustusOverlaySettings,
+  validateFaustusOverlayDetection,
+  validateFaustusOverlayRunReadiness
+} from '../../../shared/faustusOverlayConfig.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { getServer } from '../../../shared/serverMode.js'
@@ -81,6 +86,30 @@ export function sanitizeFaustusItemEvent(event = {}) {
   }
 }
 
+export function resolveFaustusBuiltinInfoTemplatePath({ isPackaged = false, resourcesPath = process.resourcesPath } = {}) {
+  const candidates = isPackaged
+    ? [
+        path.join(resourcesPath || '', 'faustus-merchant-info-template.png'),
+        path.join(resourcesPath || '', 'app.asar.unpacked', 'src', 'assets', 'images', 'faustus-merchant-info-template.png')
+      ]
+    : [
+        path.resolve(moduleDir, '../../../src/assets/images/faustus-merchant-info-template.png')
+      ]
+  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0]
+}
+
+export function resolveFaustusBuiltinLogTemplatePath({ isPackaged = false, resourcesPath = process.resourcesPath } = {}) {
+  const candidates = isPackaged
+    ? [
+        path.join(resourcesPath || '', 'faustus-merchant-log-template.png'),
+        path.join(resourcesPath || '', 'app.asar.unpacked', 'src', 'assets', 'images', 'faustus-merchant-log-template.png')
+      ]
+    : [
+        path.resolve(moduleDir, '../../../src/assets/images/faustus-merchant-log-template.png')
+      ]
+  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0]
+}
+
 export class FaustusManager {
   constructor({
     python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, foregroundState, subscribeForeground, automationLock,
@@ -88,7 +117,7 @@ export class FaustusManager {
     feedbackOverlay = null, resolveDisplayBounds = null, server = getServer(),
     localizationProvider = () => [], localizationRevisionProvider = () => '',
     workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
-    analysisRules = null
+    analysisRules = null, interfaceDetection = null, onStatusChange = null
   } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
@@ -110,6 +139,15 @@ export class FaustusManager {
       : DEFAULT_WORKER_IDLE_TIMEOUT_MS
     this.dcRateService = dcRateService
     this.analysisRules = analysisRules
+    this.interfaceDetection = interfaceDetection
+    this.onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : null
+    this.overlayRuntime = {
+      ...normalizeFaustusOverlaySettings(),
+      templates: {},
+      matchThreshold: 0.8,
+      config: null
+    }
+    this.lastTriggerSource = 'main'
     this.feedbackSessionId = null
     this.preparationToken = null
     this.startAttempt = null
@@ -155,6 +193,82 @@ export class FaustusManager {
     const found = candidates.find(candidate => this.fileSystem.existsSync?.(candidate))
     if (!found) throw new Error('浮士德改价固定脚本不存在')
     return found
+  }
+
+  builtinInfoTemplatePath() {
+    return resolveFaustusBuiltinInfoTemplatePath({
+      isPackaged: this.isPackaged,
+      resourcesPath: this.resourcesPath
+    })
+  }
+
+  builtinLogTemplatePath() {
+    return resolveFaustusBuiltinLogTemplatePath({
+      isPackaged: this.isPackaged,
+      resourcesPath: this.resourcesPath
+    })
+  }
+
+  setOverlayRuntime(runtime = {}) {
+    const incoming = runtime && typeof runtime === 'object' ? runtime : {}
+    const normalizedSettings = normalizeFaustusOverlaySettings({
+      ...this.overlayRuntime,
+      ...incoming
+    })
+    this.overlayRuntime = {
+      ...this.overlayRuntime,
+      ...(Object.hasOwn(incoming, 'templates') ? { templates: structuredClone(incoming.templates || {}) } : {}),
+      ...(Object.hasOwn(incoming, 'matchThreshold') ? { matchThreshold: Number(incoming.matchThreshold ?? 0.8) } : {}),
+      ...(Object.hasOwn(incoming, 'config') ? { config: incoming.config ? structuredClone(incoming.config) : null } : {}),
+      ...normalizedSettings
+    }
+    this.onStatusChange?.()
+    return this.getStatus()
+  }
+
+  getOverlayDetectionAvailability(runtime = this.overlayRuntime) {
+    return validateFaustusOverlayDetection({
+      overlaySettings: runtime,
+      templates: runtime?.templates || {}
+    })
+  }
+
+  getOverlayStartReadiness(runtime = this.overlayRuntime) {
+    return validateFaustusOverlayRunReadiness(runtime?.config || null)
+  }
+
+  buildDetectionConfig(candidate = this.overlayRuntime) {
+    const templates = candidate?.templates || {}
+    const useBuiltin = candidate?.detectionMode !== 'custom'
+    return {
+      active_targets: ['faustus'],
+      templates: {
+        faustus_use_builtin: useBuiltin,
+        faustus_info_builtin_template: this.builtinInfoTemplatePath(),
+        faustus_log_builtin_template: this.builtinLogTemplatePath(),
+        faustus_merchant_title: useBuiltin ? '' : String(templates.faustusMerchantTitle || ''),
+        faustus_merchant_region: useBuiltin ? {} : (templates.faustusMerchantRegion || {}),
+        ...(!useBuiltin && templates.faustusMerchantCapture?.gameBounds
+          ? { faustus_merchant_capture_game_bounds: templates.faustusMerchantCapture.gameBounds }
+          : {})
+      },
+      match_threshold: Number(candidate?.matchThreshold ?? 0.8)
+    }
+  }
+
+  async startFromOverlay() {
+    const readiness = this.getOverlayStartReadiness()
+    if (!readiness.ready) {
+      throw Object.assign(new Error(readiness.reason), {
+        code: readiness.failureCode || 'FAUSTUS_CONFIG_NOT_READY',
+        failureCode: readiness.failureCode || '',
+        configurationIssueId: readiness.configurationIssueId || ''
+      })
+    }
+    return this.start({
+      config: this.overlayRuntime.config,
+      triggerSource: 'overlay'
+    })
   }
 
   occupancyModelPaths() {
@@ -364,6 +478,7 @@ export class FaustusManager {
     this.acquireLock()
     const attempt = {}
     this.startAttempt = attempt
+    this.lastTriggerSource = request?.triggerSource === 'overlay' ? 'overlay' : 'main'
     this.status = { status: 'preparing', stage: 'preparing', reasonCode: '', processed: 0, total: 0 }
     try {
       this.preparationToken = this.loadingFeedback?.begin('faustus.start', { owner: OWNER }) || null
@@ -541,7 +656,11 @@ export class FaustusManager {
     this.hideFeedback()
     this.status = { ...this.status, status, stage: '', reasonCode: reasonCode === 'completed' ? 'completed' : reasonCode }
     this.publishState()
-    void this.windowActivation?.activateMain({ source: 'faustus-finish' })
+    const triggerSource = this.lastTriggerSource
+    this.lastTriggerSource = 'main'
+    if (triggerSource !== 'overlay') {
+      void this.windowActivation?.activateMain({ source: 'faustus-finish' })
+    }
   }
 
   fail(reasonCode, reason = '') {
@@ -551,6 +670,7 @@ export class FaustusManager {
 
   publishState() {
     this.publish({ type: 'state', state: this.getStatus() })
+    this.onStatusChange?.()
   }
 
   publish(payload) {
@@ -564,6 +684,8 @@ export class FaustusManager {
     this.startAttempt = null
     this.finishPreparation()
     const wasRunning = this.activeRun || Boolean(this.child) || ['running', 'preparing'].includes(this.status.status)
+    const triggerSource = this.lastTriggerSource
+    this.lastTriggerSource = 'main'
     this.activeRun = false
     const child = this.child
     const previousWorker = this.worker
@@ -576,7 +698,7 @@ export class FaustusManager {
     this.hideFeedback()
     this.status = { ...this.status, status: 'stopped', stage: '', reasonCode: reasonCode(reason, 'user') }
     if (wasRunning) this.publishState()
-    if (wasRunning) void this.windowActivation?.activateMain({ source: 'faustus-stop' })
+    if (wasRunning && triggerSource !== 'overlay') void this.windowActivation?.activateMain({ source: 'faustus-stop' })
     return this.getStatus()
   }
 

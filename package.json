@@ -172,6 +172,14 @@
         "to": "faustus_market_repricing.py"
       },
       {
+        "from": "src/assets/images/faustus-merchant-info-template.png",
+        "to": "faustus-merchant-info-template.png"
+      },
+      {
+        "from": "src/assets/images/faustus-merchant-log-template.png",
+        "to": "faustus-merchant-log-template.png"
+      },
+      {
         "from": "src/assets/scripts/puzzle_analyzer.py",
         "to": "puzzle_analyzer.py"
       },

@@ -50,6 +50,7 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
       electronApi.bag.updateInterfaceConfig(snapshot)?.catch(() => {})
       electronApi.junfeng.updateRuntime(snapshot)?.catch(() => {})
       electronApi.bestiary.updateRuntime(snapshot)?.catch(() => {})
+      electronApi.faustus.updateRuntime?.(snapshot)?.catch(() => {})
     }
     if (templatesChanged || calibrationChanged) {
       const calibration = JSON.parse(JSON.stringify(stashGridCalibration.value))
@@ -78,6 +79,7 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     if (type === 'junfengRewardTitle') return { region: 'junfengRewardRegion', capture: 'junfengRewardCapture' }
     if (type === 'allflameReceiverTitle') return { region: 'allflameReceiverRegion', capture: 'allflameReceiverCapture' }
     if (type === 'bestiaryBookmarkTitle') return { region: 'bestiaryBookmarkRegion', capture: 'bestiaryBookmarkCapture' }
+    if (type === 'faustusMerchantTitle') return { region: 'faustusMerchantRegion', capture: 'faustusMerchantCapture' }
     return { region: 'inventoryRegion', capture: 'inventoryCapture' }
   }
 

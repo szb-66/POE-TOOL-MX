@@ -46,7 +46,8 @@ const TEMPLATE_RUNTIME_KEYS = Object.freeze({
   inventoryTitle: { path: 'inventory_title', region: 'inventory_region', captureBounds: 'inventory_capture_game_bounds' },
   junfengRewardTitle: { path: 'junfeng_reward_title', region: 'junfeng_reward_region', captureBounds: 'junfeng_reward_capture_game_bounds' },
   allflameReceiverTitle: { path: 'allflame_receiver_title', region: 'allflame_receiver_region', captureBounds: 'allflame_receiver_capture_game_bounds' },
-  bestiaryBookmarkTitle: { path: 'bestiary_bookmark_title', region: 'bestiary_bookmark_region', captureBounds: 'bestiary_bookmark_capture_game_bounds' }
+  bestiaryBookmarkTitle: { path: 'bestiary_bookmark_title', region: 'bestiary_bookmark_region', captureBounds: 'bestiary_bookmark_capture_game_bounds' },
+  faustusMerchantTitle: { path: 'faustus_merchant_title', region: 'faustus_merchant_region', captureBounds: 'faustus_merchant_capture_game_bounds' }
 })
 
 function normalizeOptionalGameBounds(bounds) {
@@ -70,22 +71,26 @@ function buildRuntimeTemplatesPayload(templates = {}) {
   const junfengCaptureBounds = normalizeOptionalGameBounds(templates?.junfengRewardCapture?.gameBounds)
   const allflameCaptureBounds = normalizeOptionalGameBounds(templates?.allflameReceiverCapture?.gameBounds)
   const bestiaryCaptureBounds = normalizeOptionalGameBounds(templates?.bestiaryBookmarkCapture?.gameBounds)
+  const faustusCaptureBounds = normalizeOptionalGameBounds(templates?.faustusMerchantCapture?.gameBounds)
   return {
     stash_title: String(templates?.stashTitle || ''),
     inventory_title: String(templates?.inventoryTitle || ''),
     junfeng_reward_title: String(templates?.junfengRewardTitle || ''),
     allflame_receiver_title: String(templates?.allflameReceiverTitle || ''),
     bestiary_bookmark_title: String(templates?.bestiaryBookmarkTitle || ''),
+    faustus_merchant_title: String(templates?.faustusMerchantTitle || ''),
     stash_region: templates?.stashRegion || {},
     inventory_region: templates?.inventoryRegion || {},
     junfeng_reward_region: templates?.junfengRewardRegion || {},
     allflame_receiver_region: templates?.allflameReceiverRegion || {},
     bestiary_bookmark_region: templates?.bestiaryBookmarkRegion || {},
+    faustus_merchant_region: templates?.faustusMerchantRegion || {},
     ...(stashCaptureBounds ? { stash_capture_game_bounds: stashCaptureBounds } : {}),
     ...(inventoryCaptureBounds ? { inventory_capture_game_bounds: inventoryCaptureBounds } : {}),
     ...(junfengCaptureBounds ? { junfeng_reward_capture_game_bounds: junfengCaptureBounds } : {}),
     ...(allflameCaptureBounds ? { allflame_receiver_capture_game_bounds: allflameCaptureBounds } : {}),
-    ...(bestiaryCaptureBounds ? { bestiary_bookmark_capture_game_bounds: bestiaryCaptureBounds } : {})
+    ...(bestiaryCaptureBounds ? { bestiary_bookmark_capture_game_bounds: bestiaryCaptureBounds } : {}),
+    ...(faustusCaptureBounds ? { faustus_merchant_capture_game_bounds: faustusCaptureBounds } : {})
   }
 }
 
@@ -94,7 +99,8 @@ const TEMPLATE_LABELS = Object.freeze({
   inventoryTitle: '背包标题模板',
   junfengRewardTitle: '君锋镇奖励标题模板',
   allflameReceiverTitle: '永火接收舱标题模板',
-  bestiaryBookmarkTitle: '猎魔笔记识别模板'
+  bestiaryBookmarkTitle: '猎魔笔记识别模板',
+  faustusMerchantTitle: '商人面板识别模板'
 })
 
 function emptyDetectionState() {
@@ -1457,7 +1463,8 @@ export class BagRuntimeController {
         inventoryTitle: '请先在游戏中打开背包界面（默认按 I），拖动框选右侧顶部的固定“道具”（国际服英文为 INVENTORY）标题牌，勿框下方装备栏，按 Esc 取消',
         junfengRewardTitle: '请先在游戏中打开君锋镇异界冒险的地图物品收获面板（非普通仓库或排图圆盘），拖动框选顶部“奖励”标题区域，按 Esc 取消',
         allflameReceiverTitle: '请先在游戏中打开永火接收舱界面，拖动框选接收舱顶部的固定标题文字，勿框下方格子，按 Esc 取消',
-        bestiaryBookmarkTitle: '请先在游戏中打开猎魔笔记的“已捕获的魔物”页签，拖动框选右侧底部亮起的橙色兽骨书签图标区域，按 Esc 取消'
+        bestiaryBookmarkTitle: '请先在游戏中打开猎魔笔记的“已捕获的魔物”页签，拖动框选右侧底部亮起的橙色兽骨书签图标区域，按 Esc 取消',
+        faustusMerchantTitle: '请先在游戏中打开浮士德“商人”面板，拖动框选顶部固定标题元素（如“商人 / MERCHANT”横幅或“商店/收益”固定栏，勿框与普通仓库相同的区域），按 Esc 取消'
       }
       const result = await window.pickScreenRegion({
         purpose: `bag-template-${type}`,

@@ -127,6 +127,7 @@ export function createApplicationLifecycle({
       () => services?.bestiaryWithdraw?.cleanup(),
       () => services?.bestiaryControlOverlay?.cleanup(),
       () => services?.faustusManager?.cleanup(),
+      () => services?.faustusControlOverlay?.cleanup(),
       () => services?.chaosRecipeService?.overlay?.close(),
       () => services?.chaosControlOverlay?.cleanup(),
       () => services?.priceCheckService?.destroyOverlay(),

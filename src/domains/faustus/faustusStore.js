@@ -2,8 +2,15 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
+import { useInterfaceDetectionStore } from '@/stores/interfaceDetection.js'
+import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { currentServer } from '@/utils/serverContext.js'
 import { createFaustusConfigRepository, createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
+import {
+  createFaustusOverlaySettingsRepository,
+  normalizeFaustusOverlaySettings,
+  validateFaustusOverlayDetection
+} from '../../../shared/faustusOverlayConfig.js'
 import {
   FAUSTUS_CURRENCY,
   createFaustusWithdrawRule,
@@ -33,7 +40,9 @@ function newBand() {
 
 export const useFaustusStore = defineStore('faustus', () => {
   const repository = createFaustusConfigRepository()
+  const overlayRepository = createFaustusOverlaySettingsRepository()
   const config = ref(repository.load())
+  const overlaySettings = ref(overlayRepository.load())
   const state = ref({ status: 'idle', reasonCode: '', processed: 0, total: 0 })
   const logs = ref([])
   const busy = ref(false)
@@ -49,7 +58,8 @@ export const useFaustusStore = defineStore('faustus', () => {
     error: ''
   })
   let dcRateRequestId = 0
-  let unsubscribe = null
+  let viewUnsubscribe = null
+  let featureUnsubscribe = null
 
   const validation = computed(() => validateFaustusConfig(config.value))
   const withdrawOverlapHint = computed(() => getFaustusWithdrawOverlapHint(config.value))
@@ -61,8 +71,124 @@ export const useFaustusStore = defineStore('faustus', () => {
       && String(config.value.chaosPerDivine || '').trim() !== String(latest)
   })
 
+  function readInterfaceDetectionSnapshot() {
+    try {
+      const interfaceStore = useInterfaceDetectionStore()
+      return {
+        templates: JSON.parse(JSON.stringify(interfaceStore.templates || {})),
+        matchThreshold: interfaceStore.matchThreshold
+      }
+    } catch {
+      return { templates: {}, matchThreshold: 0.8 }
+    }
+  }
+
+  function isFaustusFeatureEnabled() {
+    try {
+      return useFeatureModulesStore().isEnabled('faustus')
+    } catch {
+      return true
+    }
+  }
+
+  function persistOverlay(value = overlaySettings.value) {
+    overlaySettings.value = overlayRepository.save(value)
+  }
+
+  function buildRuntimePayload(overrides = {}) {
+    const { templates, matchThreshold } = readInterfaceDetectionSnapshot()
+    const mergedOverlay = normalizeFaustusOverlaySettings({
+      ...overlaySettings.value,
+      ...(overrides || {})
+    })
+    return {
+      ...mergedOverlay,
+      enabled: isFaustusFeatureEnabled() && Boolean(mergedOverlay.enabled),
+      templates,
+      matchThreshold,
+      config: JSON.parse(JSON.stringify(config.value)),
+      ...(overrides && Object.hasOwn(overrides, 'templates') ? { templates: overrides.templates } : {}),
+      ...(overrides && Object.hasOwn(overrides, 'matchThreshold') ? { matchThreshold: overrides.matchThreshold } : {}),
+      ...(overrides && Object.hasOwn(overrides, 'config') ? { config: overrides.config } : {})
+    }
+  }
+
+  function checkOverlayDetection(overrides = {}) {
+    const { templates } = readInterfaceDetectionSnapshot()
+    return validateFaustusOverlayDetection({
+      overlaySettings: { ...overlaySettings.value, ...(overrides || {}) },
+      templates
+    })
+  }
+
+  async function syncRuntime(overrides = {}) {
+    if (typeof electronApi.faustus.updateRuntime !== 'function') return state.value
+    const requested = buildRuntimePayload(overrides)
+    const result = unwrap(await electronApi.faustus.updateRuntime(requested), '同步浮士德浮窗运行态失败')
+    if (result && typeof result === 'object') {
+      state.value = { ...state.value, ...result }
+    }
+    return state.value
+  }
+
+  async function setOverlayEnabled(value) {
+    const enabled = Boolean(value)
+    if (enabled) {
+      const check = checkOverlayDetection({ enabled: true })
+      if (!check.ready) {
+        throw Object.assign(new Error(check.reason), {
+          failureCode: check.failureCode,
+          configurationIssueId: check.configurationIssueId
+        })
+      }
+    }
+    await syncRuntime({ enabled })
+    persistOverlay({ ...overlaySettings.value, enabled })
+  }
+
+  async function setOverlayDetectionMode(mode) {
+    const nextMode = mode === 'custom' ? 'custom' : 'default'
+    const wasEnabled = Boolean(overlaySettings.value.enabled)
+    const check = checkOverlayDetection({ detectionMode: nextMode })
+    if (wasEnabled && !check.ready) {
+      persistOverlay({ ...overlaySettings.value, enabled: false, detectionMode: nextMode })
+      await syncRuntime({ enabled: false, detectionMode: nextMode })
+      return { disabledForConfiguration: true, reason: check.reason }
+    }
+    persistOverlay({ ...overlaySettings.value, detectionMode: nextMode })
+    if (overlaySettings.value.enabled) {
+      await syncRuntime()
+    }
+    return { disabledForConfiguration: false, reason: '' }
+  }
+
+  async function resetOverlayPosition() {
+    unwrap(await electronApi.faustus.resetOverlayPosition(), '重置浮士德浮窗位置失败')
+  }
+
+  async function initializeRuntime({ preserveEnabledOnFailure = false, restoreEnabled = true } = {}) {
+    if (!restoreEnabled) {
+      overlaySettings.value = normalizeFaustusOverlaySettings({ ...overlaySettings.value, enabled: false })
+    }
+    try {
+      await syncRuntime()
+      return { success: true }
+    } catch (error) {
+      if (!preserveEnabledOnFailure) {
+        persistOverlay({ ...overlaySettings.value, enabled: false })
+        try {
+          await syncRuntime({ enabled: false })
+        } catch {}
+      }
+      return { success: false, error: error?.message || String(error) }
+    }
+  }
+
   function persist(value = config.value, options = {}) {
     config.value = repository.save(value, options)
+    if (overlaySettings.value.enabled) {
+      void syncRuntime().catch(() => {})
+    }
   }
 
   function updateConfig(patch, { sortBands = true } = {}) {
@@ -231,28 +357,56 @@ export const useFaustusStore = defineStore('faustus', () => {
 
   function handleEvent(event) {
     if (!event || typeof event !== 'object') return
-    if (event.type === 'state') state.value = { ...state.value, ...event.state }
+    if (event.type === 'state') {
+      const wasRunning = ['preparing', 'running', 'stopping'].includes(state.value.status)
+      const nextStatus = event.state?.status
+      if (!wasRunning && (nextStatus === 'preparing' || nextStatus === 'running')) {
+        logs.value = []
+      }
+      state.value = { ...state.value, ...event.state }
+    }
     if (event.type === 'item') logs.value = [event.item, ...logs.value].slice(0, 500)
   }
 
+  function listen() {
+    featureUnsubscribe?.()
+    viewUnsubscribe?.()
+    viewUnsubscribe = null
+    featureUnsubscribe = electronApi.faustus.onEvent(handleEvent)
+    void Promise.resolve(electronApi.faustus.getStatus())
+      .then(res => { if (res?.success && res.data) state.value = { ...state.value, ...res.data } })
+      .catch(() => {})
+    return () => {
+      featureUnsubscribe?.()
+      featureUnsubscribe = null
+    }
+  }
+
   async function connect() {
-    unsubscribe?.()
-    unsubscribe = electronApi.faustus.onEvent(handleEvent)
+    if (!featureUnsubscribe) {
+      viewUnsubscribe?.()
+      viewUnsubscribe = electronApi.faustus.onEvent(handleEvent)
+    }
     try { state.value = unwrap(await electronApi.faustus.getStatus()) } catch { /* Electron 初始化稍后由事件同步 */ }
+    if (overlaySettings.value.enabled) {
+      void syncRuntime().catch(() => {})
+    }
   }
 
   function disconnect() {
-    unsubscribe?.()
-    unsubscribe = null
+    viewUnsubscribe?.()
+    viewUnsubscribe = null
   }
 
   return {
-    config, state, logs, busy, validation, withdrawOverlapHint, running,
+    config, overlaySettings, state, logs, busy, validation, withdrawOverlapHint, running,
     isInternational, dcRate, hasPendingAutoDcRate,
     updateConfig, updateManualChaosPerDivine, updateAutoWithdraw, setAutoWithdrawEnabled,
     addWithdrawRule, updateWithdrawRule, removeWithdrawRule, updateMaxPrice,
     syncInternationalDcRate, applyFetchedDcRate, selectDcRateLeague,
     updateBand, addBand, removeBand,
-    calibrateGrid, start, stop, connect, disconnect
+    checkOverlayDetection, syncRuntime, setOverlayEnabled, setOverlayDetectionMode,
+    resetOverlayPosition, initializeRuntime,
+    calibrateGrid, start, stop, listen, connect, disconnect
   }
 })

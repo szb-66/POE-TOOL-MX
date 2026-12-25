@@ -88,5 +88,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onBestiaryOverlayHover: (callback) => subscribe('bestiary-overlay-hover', (_event, active) => callback(Boolean(active))),
   moveBestiaryOverlay: (drag) => ipcRenderer.send('bestiary-overlay-move', drag),
   resizeBestiaryOverlay: (size) => ipcRenderer.send('bestiary-overlay-resize', size),
-  syncBestiaryOverlayInteractiveRects: (rects) => ipcRenderer.send('bestiary-overlay-interactive-rects', rects)
+  syncBestiaryOverlayInteractiveRects: (rects) => ipcRenderer.send('bestiary-overlay-interactive-rects', rects),
+
+  // 浮士德批量改价悬浮按钮
+  startFaustusOverlay: () => ipcRenderer.invoke('faustus-overlay-start'),
+  stopFaustusOverlay: () => ipcRenderer.invoke('faustus-overlay-stop'),
+  getFaustusOverlayState: () => ipcRenderer.invoke('faustus-overlay-state'),
+  onFaustusOverlayState: (callback) => subscribe('faustus-overlay-state', (_event, data) => callback(data)),
+  onFaustusOverlayHover: (callback) => subscribe('faustus-overlay-hover', (_event, active) => callback(Boolean(active))),
+  moveFaustusOverlay: (drag) => ipcRenderer.send('faustus-overlay-move', drag),
+  resizeFaustusOverlay: (size) => ipcRenderer.send('faustus-overlay-resize', size),
+  syncFaustusOverlayInteractiveRects: (rects) => ipcRenderer.send('faustus-overlay-interactive-rects', rects)
 })

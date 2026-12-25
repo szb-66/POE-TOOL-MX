@@ -15,7 +15,7 @@ import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver', 'bestiary'])
+const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver', 'bestiary', 'faustus'])
 const TARGET_TEMPLATE_KEYS = Object.freeze({
   inventory: ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
   stash: ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
@@ -28,6 +28,14 @@ const TARGET_TEMPLATE_KEYS = Object.freeze({
     'bestiary_use_builtin',
     'bestiary_builtin_template',
     'bestiary_inventory_builtin_template'
+  ],
+  faustus: [
+    'faustus_merchant_title',
+    'faustus_merchant_region',
+    'faustus_merchant_capture_game_bounds',
+    'faustus_use_builtin',
+    'faustus_info_builtin_template',
+    'faustus_log_builtin_template'
   ]
 })
 
@@ -62,6 +70,7 @@ function normalizeTemplates(templates = {}) {
   const junfengCaptureBounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
   const allflameCaptureBounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
   const bestiaryCaptureBounds = normalizeOptionalGameBounds(templates.bestiary_bookmark_capture_game_bounds)
+  const faustusCaptureBounds = normalizeOptionalGameBounds(templates.faustus_merchant_capture_game_bounds)
   return {
     stash_title: String(templates.stash_title || ''),
     inventory_title: String(templates.inventory_title || ''),
@@ -71,16 +80,22 @@ function normalizeTemplates(templates = {}) {
     bestiary_use_builtin: Boolean(templates.bestiary_use_builtin),
     bestiary_builtin_template: String(templates.bestiary_builtin_template || ''),
     bestiary_inventory_builtin_template: String(templates.bestiary_inventory_builtin_template || ''),
+    faustus_merchant_title: String(templates.faustus_merchant_title || ''),
+    faustus_use_builtin: Boolean(templates.faustus_use_builtin),
+    faustus_info_builtin_template: String(templates.faustus_info_builtin_template || ''),
+    faustus_log_builtin_template: String(templates.faustus_log_builtin_template || ''),
     stash_region: templates.stash_region || {},
     inventory_region: templates.inventory_region || {},
     junfeng_reward_region: templates.junfeng_reward_region || {},
     allflame_receiver_region: templates.allflame_receiver_region || {},
     bestiary_bookmark_region: templates.bestiary_bookmark_region || {},
+    faustus_merchant_region: templates.faustus_merchant_region || {},
     ...(stashCaptureBounds ? { stash_capture_game_bounds: stashCaptureBounds } : {}),
     ...(inventoryCaptureBounds ? { inventory_capture_game_bounds: inventoryCaptureBounds } : {}),
     ...(junfengCaptureBounds ? { junfeng_reward_capture_game_bounds: junfengCaptureBounds } : {}),
     ...(allflameCaptureBounds ? { allflame_receiver_capture_game_bounds: allflameCaptureBounds } : {}),
-    ...(bestiaryCaptureBounds ? { bestiary_bookmark_capture_game_bounds: bestiaryCaptureBounds } : {})
+    ...(bestiaryCaptureBounds ? { bestiary_bookmark_capture_game_bounds: bestiaryCaptureBounds } : {}),
+    ...(faustusCaptureBounds ? { faustus_merchant_capture_game_bounds: faustusCaptureBounds } : {})
   }
 }
 
@@ -92,6 +107,7 @@ function inferConsumerTargets(consumerId, config = {}) {
   if (consumerId === 'stash-pickup' || consumerId === 'chaos-recipe') return ['inventory', 'stash']
   if (consumerId === 'junfeng-highlight') return ['inventory', 'reward']
   if (consumerId === 'bestiary-withdraw') return ['bestiary']
+  if (consumerId === 'faustus-overlay') return ['faustus']
   if (consumerId === 'sanctum-control') return []
   if (consumerId === 'bag') {
     const hasExplicitFlags = Object.hasOwn(config, 'module_enabled') || Object.hasOwn(config, 'allflame_receiver_enabled')
@@ -168,6 +184,7 @@ export class InterfaceDetectionCoordinator {
       junfengReady: false,
       bestiaryDetected: false,
       bestiaryInventoryReady: false,
+      faustusDetected: false,
       foreground: false,
       gameBounds: null,
       reason: '',
@@ -333,6 +350,26 @@ export class InterfaceDetectionCoordinator {
         const bounds = normalizeOptionalGameBounds(templates.bestiary_bookmark_capture_game_bounds)
         if (bounds) mergedTemplates.bestiary_bookmark_capture_game_bounds = bounds
       }
+      if (consumerId === 'faustus-overlay') {
+        mergedTemplates.faustus_use_builtin = Boolean(templates.faustus_use_builtin)
+        if (templates.faustus_info_builtin_template) {
+          mergedTemplates.faustus_info_builtin_template = String(templates.faustus_info_builtin_template)
+        }
+        if (templates.faustus_log_builtin_template) {
+          mergedTemplates.faustus_log_builtin_template = String(templates.faustus_log_builtin_template)
+        }
+        if (templates.faustus_merchant_title) {
+          mergedTemplates.faustus_merchant_title = String(templates.faustus_merchant_title)
+          mergedTemplates.faustus_merchant_region = templates.faustus_merchant_region || {}
+          const bounds = normalizeOptionalGameBounds(templates.faustus_merchant_capture_game_bounds)
+          if (bounds) mergedTemplates.faustus_merchant_capture_game_bounds = bounds
+        }
+      } else if (templates.faustus_merchant_title && !mergedTemplates.faustus_merchant_title) {
+        mergedTemplates.faustus_merchant_title = String(templates.faustus_merchant_title)
+        mergedTemplates.faustus_merchant_region = templates.faustus_merchant_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.faustus_merchant_capture_game_bounds)
+        if (bounds) mergedTemplates.faustus_merchant_capture_game_bounds = bounds
+      }
       if (consumerId !== 'sanctum-control') {
         hasNonSanctumConsumer = true
         if (consumerConfig.inventory_only !== true) allInventoryOnly = false
@@ -388,7 +425,8 @@ export class InterfaceDetectionCoordinator {
       ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
       ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
       ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds'],
-      ['bestiary_bookmark_title', 'bestiary_bookmark_region', 'bestiary_bookmark_capture_game_bounds']
+      ['bestiary_bookmark_title', 'bestiary_bookmark_region', 'bestiary_bookmark_capture_game_bounds'],
+      ['faustus_merchant_title', 'faustus_merchant_region', 'faustus_merchant_capture_game_bounds']
     ]) {
       if (Object.hasOwn(nextTemplates, titleKey)) {
         const value = String(nextTemplates[titleKey] || '')
@@ -409,6 +447,15 @@ export class InterfaceDetectionCoordinator {
     }
     if (Object.hasOwn(nextTemplates, 'bestiary_inventory_builtin_template') && nextTemplates.bestiary_inventory_builtin_template) {
       baseTemplates.bestiary_inventory_builtin_template = String(nextTemplates.bestiary_inventory_builtin_template)
+    }
+    if (Object.hasOwn(nextTemplates, 'faustus_use_builtin')) {
+      baseTemplates.faustus_use_builtin = Boolean(nextTemplates.faustus_use_builtin)
+    }
+    if (Object.hasOwn(nextTemplates, 'faustus_info_builtin_template') && nextTemplates.faustus_info_builtin_template) {
+      baseTemplates.faustus_info_builtin_template = String(nextTemplates.faustus_info_builtin_template)
+    }
+    if (Object.hasOwn(nextTemplates, 'faustus_log_builtin_template') && nextTemplates.faustus_log_builtin_template) {
+      baseTemplates.faustus_log_builtin_template = String(nextTemplates.faustus_log_builtin_template)
     }
     this.config = {
       ...(this.config || {}),
@@ -566,6 +613,7 @@ export class InterfaceDetectionCoordinator {
           junfengReady: Boolean(event.junfengReady),
           bestiaryDetected: Boolean(event.bestiaryDetected),
           bestiaryInventoryReady: Boolean(event.bestiaryInventoryReady),
+          faustusDetected: Boolean(event.faustusDetected),
           foreground: Boolean(event.foreground),
           gameBounds: event.gameBounds || null,
           interfaces: event.interfaces || {}, receivedAt: Date.now(),
@@ -574,6 +622,7 @@ export class InterfaceDetectionCoordinator {
           inventoryScore: event.inventoryScore,
           rewardScore: event.rewardScore,
           bestiaryScore: event.bestiaryScore,
+          faustusScore: event.faustusScore,
           reason: '',
           exitCode: null,
           failureCode: '',
@@ -669,6 +718,7 @@ export class InterfaceDetectionCoordinator {
         junfengReady: false,
         bestiaryDetected: false,
         bestiaryInventoryReady: false,
+        faustusDetected: false,
         foreground: false,
         reason,
         exitCode: Number.isFinite(code) ? code : null,
@@ -691,7 +741,7 @@ export class InterfaceDetectionCoordinator {
       diagnostic.stop('startup_failed')
       this.draining = stopChild(child)
       await this.draining
-      this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, foreground: false, reason: error.message })
+      this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: false, reason: error.message })
       throw error
     } finally {
       if (this.startingChild === child) this.startingChild = null
@@ -703,7 +753,7 @@ export class InterfaceDetectionCoordinator {
     this.child = null
     if (previous) this.childDiagnostics.get(previous)?.stop('config_restart')
     this.draining = stopChild(previous)
-    this.publish({ running: false, reloading: true, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, foreground: false, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
+    this.publish({ running: false, reloading: true, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: false, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
     await this.draining
     return this.start()
   }
@@ -721,7 +771,7 @@ export class InterfaceDetectionCoordinator {
     this.child = null
     if (child) this.childDiagnostics.get(child)?.stop(reason)
     if (child) this.draining = stopChild(child)
-    this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, foreground: false, gameBounds: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
+    this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, bestiaryDetected: false, bestiaryInventoryReady: false, faustusDetected: false, foreground: false, gameBounds: null, reason: '', exitCode: null, failureCode: '', configurationIssueId: '' })
   }
 
   cleanup() {

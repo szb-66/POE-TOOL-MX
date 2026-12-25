@@ -162,6 +162,14 @@ const routes = [
     }
   },
   {
+    path: '/faustus-reprice-overlay',
+    name: 'FaustusRepriceOverlay',
+    component: () => import('../domains/faustus/FaustusRepriceOverlayView.vue'),
+    meta: {
+      noLayout: true
+    }
+  },
+  {
     path: '/chaos-recipe-overlay',
     name: 'ChaosRecipeOverlay',
     component: () => import('../domains/shop/ChaosRecipeOverlayView.vue'),

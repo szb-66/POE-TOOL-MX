@@ -36,6 +36,7 @@ import { registerEmergencyStopHandlers, triggerEmergencyStopFromShortcut } from 
 import { registerConfigTransferHandlers } from './configTransfer.js'
 import { registerConfigurationGuideHandlers } from './configurationGuide.js'
 import { registerFaustusHandlers } from './faustus.js'
+import { registerFaustusOverlayHandlers } from './faustusOverlay.js'
 import { registerLoadingFeedbackHandlers } from './loadingFeedback.js'
 import { registerClientEventsHandlers } from './clientEvents.js'
 import { registerMapTrackerHandlers } from './mapTracker.js'
@@ -46,7 +47,7 @@ import { registerValuableBasesHandlers } from './valuableBases.js'
 export function registerIpcHandlers(dependencies) {
   const {
     window, python, fileWatcher, itemParser, itemMatcher, shortcut, crafting, chaosRecipe, priceCheck,
-    poeCnAccount, stashPickup, junfeng, bestiary, bestiaryOverlay, faustus, sanctum, analysisRules,
+    poeCnAccount, stashPickup, junfeng, bestiary, bestiaryOverlay, faustus, faustusOverlay, sanctum, analysisRules,
     interfaceDetection, automationLock, puzzle, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
     applicationUpdate, feedback, featureUsage, onboardingTelemetry, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
@@ -130,6 +131,7 @@ export function registerIpcHandlers(dependencies) {
   if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop, featureUsage, onboardingTelemetry })
   if (faustus && featureUsage) faustus.featureUsage = featureUsage
   if (faustus) registerFaustusHandlers(faustus, window, getMainWindow)
+  if (faustus) registerFaustusOverlayHandlers(faustus, faustusOverlay, { getMainWindow, interfaceDetection, featureUsage })
   registerConfigTransferHandlers({ getMainWindow })
   registerConfigurationGuideHandlers(window, { windowActivation })
   sharedAutomationSpeedProfileService.bind({ appApi: app, screenApi: screen, interfaceDetection, getMainWindow })

@@ -34,7 +34,7 @@
               <template #header>
                 <div class="config-card-title">
                   <strong>基础配置</strong>
-                  <span>2 项必填 · 1 项可选</span>
+                  <span>2 项必填 · 2 项可选</span>
                 </div>
               </template>
               <div class="config-flow">
@@ -220,6 +220,52 @@
                     </div>
                   </div>
                 </section>
+
+                <section class="config-step">
+                  <div class="config-step__index">04</div>
+                  <div class="config-step__body">
+                    <div class="config-step__heading">
+                      <div>
+                        <span class="config-step__eyebrow">快捷触发 · 可选</span>
+                        <h3>游戏内悬浮按钮</h3>
+                      </div>
+                      <el-switch
+                        :model-value="store.overlaySettings.enabled"
+                        aria-label="启用游戏内改价悬浮按钮"
+                        @change="onToggleOverlay"
+                      />
+                    </div>
+                    <p class="muted">识别到浮士德“商人”面板时自动在网格下方显现悬浮按钮，打开普通仓库不误弹；点击直接按当前配置改价，执行中再点按钮或按急停键停止。</p>
+                    <div class="overlay-config">
+                      <div class="overlay-config__row">
+                        <span class="overlay-config__label">界面识别区域</span>
+                        <el-radio-group
+                          :model-value="store.overlaySettings.detectionMode"
+                          size="small"
+                          @change="onSelectOverlayDetectionMode"
+                        >
+                          <el-radio-button value="default">默认推荐（免框选）</el-radio-button>
+                          <el-radio-button value="custom">自定义框选</el-radio-button>
+                        </el-radio-group>
+                      </div>
+                      <p v-if="store.overlaySettings.detectionMode === 'default'" class="overlay-config__hint">
+                        自动识别商人面板顶部固定图形特征（不依赖语言，国服/国际服通用），与普通“仓库”严格区分。
+                      </p>
+                      <div v-else class="overlay-config__custom">
+                        <TemplateCaptureConfigurationField
+                          type="faustusMerchantTitle"
+                          region-key="faustusMerchantRegion"
+                          label="商人面板识别模板"
+                          @configured="onOverlayTemplateConfigured"
+                        />
+                      </div>
+                      <div class="overlay-config__actions">
+                        <el-button size="small" plain @click="onResetOverlayPosition">重置按钮默认位置</el-button>
+                        <span class="overlay-config__hint">悬停按钮左侧可拖动位置</span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
               </div>
             </el-card>
           </el-col>
@@ -382,6 +428,7 @@ import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
+import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
 import { useFaustusStore } from './faustusStore.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
@@ -483,6 +530,40 @@ function withdrawRuleError(ruleId) {
   return err ? formatFaustusValidationError(err, store.config) : ''
 }
 function onToggleAutoWithdraw(enabled) { store.setAutoWithdrawEnabled(enabled) }
+async function onToggleOverlay(enabled) {
+  try {
+    await store.setOverlayEnabled(enabled)
+    ElMessage.success(enabled ? '已开启浮士德改价悬浮按钮，打开商人面板时自动显现' : '已关闭浮士德改价悬浮按钮')
+  } catch (error) {
+    ElMessage.warning(error?.message || '切换浮士德悬浮按钮失败')
+  }
+}
+async function onSelectOverlayDetectionMode(mode) {
+  try {
+    const result = await store.setOverlayDetectionMode(mode)
+    if (result?.disabledForConfiguration) {
+      ElMessage.warning(result.reason || '自定义识别模式尚未框选商人面板模板，已暂停悬浮按钮')
+    }
+  } catch (error) {
+    ElMessage.warning(error?.message || '切换界面识别区域模式失败')
+  }
+}
+async function onOverlayTemplateConfigured() {
+  if (!store.overlaySettings.enabled) return
+  try {
+    await store.syncRuntime()
+  } catch (error) {
+    ElMessage.warning(error?.message || '同步商人面板识别模板失败')
+  }
+}
+async function onResetOverlayPosition() {
+  try {
+    await store.resetOverlayPosition()
+    ElMessage.success('已重置浮士德悬浮按钮默认位置')
+  } catch (error) {
+    ElMessage.error(error?.message || '重置按钮位置失败')
+  }
+}
 function commitBands() { store.updateConfig({ bands: store.config.bands }, { sortBands: true }) }
 function commitAutoWithdraw() { store.updateAutoWithdraw(store.config.autoWithdraw) }
 function commitMaxPrice() { store.updateMaxPrice(store.config.maxPrice) }
@@ -537,6 +618,12 @@ onUnmounted(() => {
 .withdraw-inputs { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 8px; width: 100%; }
 .withdraw-currency, .withdraw-item-types { width: 100%; }
 .withdraw-types-hint { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
+.overlay-config { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.overlay-config__row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.overlay-config__label { color: var(--text-primary); font-size: 13px; font-weight: 500; }
+.overlay-config__custom { margin-top: 2px; }
+.overlay-config__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.overlay-config__hint { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
 .log-header { flex-wrap: wrap; }
 .log-filter-group { flex-wrap: wrap; }
 .result-cell-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }

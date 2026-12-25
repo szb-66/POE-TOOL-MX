@@ -144,7 +144,12 @@ export function installFeatureRuntime({ router }) {
     }
     return initAllflameReceiverAutomation({ restoreEnabled: true })
   }
-  async function attachFaustus() { return { success: true } }
+  async function attachFaustus() {
+    if (!featureDisposers.has('faustus')) {
+      setFeatureDisposer('faustus', faustusStore.listen())
+    }
+    return faustusStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
+  }
   async function attachMapTracker() { if (!featureDisposers.has('map-tracker')) setFeatureDisposer('map-tracker', mapTrackerStore.listen()); await mapTrackerStore.refresh(); return { success: true } }
   async function attachStory() {
     if (!featureDisposers.has('story')) {
@@ -212,7 +217,21 @@ export function installFeatureRuntime({ router }) {
       suspend: async () => { const result = await collectResults([() => priceStore.syncRuntime({ enabled: false }), () => electronApi.priceCheck.closeOverlay()]); if (result.success) { priceStore.clearResults(); disposeFeature('price-check') } return result },
       resume: attachPriceCheck
     },
-    faustus: { isBusy: () => faustusStore.running, suspend: async () => { if (faustusStore.running) await faustusStore.stop(); faustusStore.disconnect(); return { success: true } }, resume: attachFaustus },
+    faustus: {
+      isBusy: () => faustusStore.running,
+      suspend: async () => {
+        const result = await collectResults([
+          () => (faustusStore.running ? faustusStore.stop() : { success: true }),
+          () => faustusStore.syncRuntime({ enabled: false })
+        ])
+        if (result.success) {
+          faustusStore.disconnect()
+          disposeFeature('faustus')
+        }
+        return result
+      },
+      resume: attachFaustus
+    },
     puzzle: {
       isBusy: () => puzzleStore.executing || puzzleStore.analyzing || puzzleStore.probingBorder || (bagStore.isStashing && bagStore.allflameReceiverEnabled && !bagStore.moduleEnabled),
       suspend: async () => {

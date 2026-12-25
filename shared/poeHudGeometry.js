@@ -58,6 +58,34 @@ export const POE_HUD_BESTIARY_FIRST_CARD = Object.freeze({
   centerY: 306
 })
 
+// 浮士德商人面板左锚定 HUD 基准几何（1920×1080 等效像素，随 clientHeight / 1080 等比缩放）
+// - 顶栏双无文字图形锚点：左上角橙色 (i) 帮助图标 + 右上角羽毛笔交易日志图标，与普通「仓库」面板零撞脸且跨国服/国际服语言通用
+// - 悬浮按钮默认位：12×12 商人网格底边（~803·s）与底部搜索栏（~876·s）之间的右半空位正中心
+export const POE_HUD_FAUSTUS_INFO_ICON = Object.freeze({
+  left: 21,
+  top: 55,
+  right: 58,
+  bottom: 92,
+  searchMargin: 16,
+  templateReferenceHeight: 1060
+})
+export const POE_HUD_FAUSTUS_LOG_ICON = Object.freeze({
+  left: 631,
+  top: 8,
+  right: 659,
+  bottom: 43,
+  searchMargin: 16,
+  templateReferenceHeight: 1060
+})
+export const POE_HUD_FAUSTUS_OVERLAY_BOX = Object.freeze({
+  left: 475,
+  top: 812,
+  right: 652,
+  bottom: 866,
+  centerX: 563.5,
+  centerY: 839
+})
+
 function finite(value) {
   const n = Number(value)
   return Number.isFinite(n) ? n : Number.NaN
@@ -281,4 +309,71 @@ export function estimateBestiaryFirstCardPoint(clientRect) {
   const x = Math.max(client.left, Math.min(client.right - 1, Math.round(client.left + POE_HUD_BESTIARY_FIRST_CARD.centerX * scale)))
   const y = Math.max(client.top, Math.min(client.bottom - 1, Math.round(client.top + POE_HUD_BESTIARY_FIRST_CARD.centerY * scale)))
   return { x, y, region, scale }
+}
+
+/**
+ * 推算浮士德商人面板左上角橙色 (i) 帮助图标的推荐识别区域。
+ */
+export function estimateFaustusInfoIconRegion(clientRect, { withSearchMargin = false } = {}) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const margin = withSearchMargin ? POE_HUD_FAUSTUS_INFO_ICON.searchMargin * scale : 0
+  const region = clampRegionToClient({
+    left: client.left + POE_HUD_FAUSTUS_INFO_ICON.left * scale - margin,
+    top: client.top + POE_HUD_FAUSTUS_INFO_ICON.top * scale - margin,
+    right: client.left + POE_HUD_FAUSTUS_INFO_ICON.right * scale + margin,
+    bottom: client.top + POE_HUD_FAUSTUS_INFO_ICON.bottom * scale + margin
+  }, client)
+  return {
+    ...region,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+    scale
+  }
+}
+
+/**
+ * 推算浮士德商人面板右上角羽毛笔交易日志图标的推荐识别区域。
+ */
+export function estimateFaustusLogIconRegion(clientRect, { withSearchMargin = false } = {}) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const margin = withSearchMargin ? POE_HUD_FAUSTUS_LOG_ICON.searchMargin * scale : 0
+  const region = clampRegionToClient({
+    left: client.left + POE_HUD_FAUSTUS_LOG_ICON.left * scale - margin,
+    top: client.top + POE_HUD_FAUSTUS_LOG_ICON.top * scale - margin,
+    right: client.left + POE_HUD_FAUSTUS_LOG_ICON.right * scale + margin,
+    bottom: client.top + POE_HUD_FAUSTUS_LOG_ICON.bottom * scale + margin
+  }, client)
+  return {
+    ...region,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+    scale
+  }
+}
+
+/**
+ * 推算浮士德批量改价悬浮按钮默认停靠区域（商人网格底边与底部搜索栏之间的右半空位）。
+ */
+export function estimateFaustusOverlayAnchor(clientRect) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const region = clampRegionToClient({
+    left: client.left + POE_HUD_FAUSTUS_OVERLAY_BOX.left * scale,
+    top: client.top + POE_HUD_FAUSTUS_OVERLAY_BOX.top * scale,
+    right: client.left + POE_HUD_FAUSTUS_OVERLAY_BOX.right * scale,
+    bottom: client.top + POE_HUD_FAUSTUS_OVERLAY_BOX.bottom * scale
+  }, client)
+  return {
+    ...region,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+    centerX: Math.round(client.left + POE_HUD_FAUSTUS_OVERLAY_BOX.centerX * scale),
+    centerY: Math.round(client.top + POE_HUD_FAUSTUS_OVERLAY_BOX.centerY * scale),
+    scale
+  }
 }

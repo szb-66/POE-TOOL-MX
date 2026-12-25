@@ -543,6 +543,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startFaustusRepricing: (request) => ipcRenderer.invoke('faustus-start', request),
   stopFaustusRepricing: (reason) => ipcRenderer.invoke('faustus-stop', reason),
   fetchFaustusDcRate: (request) => ipcRenderer.invoke('faustus-dc-rate', request),
+  updateFaustusRuntime: (runtime) => ipcRenderer.invoke('faustus-runtime-update', runtime),
+  resetFaustusOverlayPosition: () => ipcRenderer.invoke('faustus-overlay-reset-position'),
   onFaustusEvent: (callback) => {
     const listener = (_event, payload) => callback(payload)
     ipcRenderer.on('faustus-event', listener)
