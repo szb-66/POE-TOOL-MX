@@ -56,6 +56,10 @@
               title="点击定位或选择游戏 Client.txt 以启用进图自动跳步与自动计时"
               @click="handleConnectClientLog"
             >未连接日志</el-button>
+            <label class="module-switch" title="开启后剧情浮窗只显示当前步骤，隐藏上一步与下一步">
+              只显示当前步骤
+              <el-switch :model-value="settings.storyOverlayCurrentStepOnly" @change="settings.updateStoryOverlayCurrentStepOnly" />
+            </label>
             <label class="module-switch" title="根据 Client.txt 进图日志顺向自动推进剧情步骤">
               进图自动跳步
               <el-switch :model-value="settings.storyAutoAdvanceEnabled" @change="toggleAutoAdvance" />
@@ -233,7 +237,17 @@
                   <span>显示最低购买等级</span>
                   <el-switch :model-value="settings.storyShowSkillRequiredLevel" @change="settings.updateStoryShowSkillRequiredLevel" />
                 </label>
-                <el-button size="small" :icon="CopyDocument" :disabled="!story.canCopySkillsToNextChapter" @click="copySkillsToNext">复制到下一章</el-button>
+                <div class="panel-header-actions">
+                  <el-button
+                    size="small"
+                    text
+                    class="clear-purchased-button"
+                    :disabled="!story.currentSkillPresetPurchasedCount"
+                    :title="clearPurchasedTitle"
+                    @click="clearPurchasedSkills"
+                  >清空已购</el-button>
+                  <el-button size="small" :icon="CopyDocument" :disabled="!story.canCopySkillsToNextChapter" @click="copySkillsToNext">复制到下一章</el-button>
+                </div>
               </div>
             </div>
           </template>
@@ -409,6 +423,11 @@ const displayedChapters = computed(() => orderPreviewItems('chapter', story.chap
 const displayedSteps = computed(() => orderPreviewItems('step', story.viewedChapter?.steps || []))
 const displayedSkillGroups = computed(() => orderPreviewItems('skill-group', story.viewedSkillGroups))
 const viewedChapterAct = computed(() => inferActNumberFromChapter(story.viewedChapter?.name, story.viewedChapterIndex))
+const clearPurchasedTitle = computed(() => (
+  story.currentSkillPresetPurchasedCount > 0
+    ? `一键清空当前技能方案的已购买标记（共 ${story.currentSkillPresetPurchasedCount} 项）`
+    : '当前技能方案暂无已购买标记'
+))
 
 function handleAreaFilter(query) {
   areaSearchQuery.value = String(query || '')
@@ -673,6 +692,11 @@ async function copySkillsToNext() {
   } catch {}
 }
 
+function clearPurchasedSkills() {
+  if (!story.clearCurrentSkillPresetPurchased()) return
+  ElMessage.success('已清空当前技能方案的已购买状态')
+}
+
 watch([() => story.storyPresets, () => story.skillPresets], () => {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
@@ -842,6 +866,9 @@ async function confirmDeleteGroup(group) {
 .chapter-preset-bar { margin-bottom: 10px; }
 .add-chapter-button { width: 100%; margin-top: 10px; }
 .panel-header { justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+.panel-header-actions { display: inline-flex; align-items: center; gap: 4px; }
+.clear-purchased-button { padding: 0 6px; color: var(--text-secondary); font-size: 12px; }
+.clear-purchased-button:not(:disabled):hover { color: var(--text-primary); }
 .level-toggle { gap: 7px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .chapter-list, .step-list, .skill-groups, .skills-list { display: flex; flex-direction: column; gap: 10px; }
 .add-skill-group-button { width: 100%; }

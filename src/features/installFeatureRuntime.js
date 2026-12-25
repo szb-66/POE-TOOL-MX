@@ -144,7 +144,9 @@ export function installFeatureRuntime({ router }) {
   async function attachFaustus() { return { success: true } }
   async function attachMapTracker() { if (!featureDisposers.has('map-tracker')) setFeatureDisposer('map-tracker', mapTrackerStore.listen()); await mapTrackerStore.refresh(); return { success: true } }
   async function attachStory() {
-    if (!featureDisposers.has('story')) setFeatureDisposer('story', storyStore.listenClientEvents())
+    if (!featureDisposers.has('story')) {
+      setFeatureDisposer('story', [storyStore.listenClientEvents(), storyStore.listenOverlayEvents()])
+    }
     if (storyStore.shouldAutoConnectClientEvents) void storyStore.ensureClientEventsListening()
     return { success: true }
   }

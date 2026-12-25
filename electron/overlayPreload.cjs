@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getStoryOverlayDividerRatio: () => ipcRenderer.invoke('get-story-overlay-divider-ratio'),
   resizeStoryOverlay: (size) => ipcRenderer.invoke('resize-story-overlay', size),
   updateStoryOverlayLayout: (layout) => ipcRenderer.invoke('update-story-overlay-layout', layout),
+  syncStoryOverlayInteractiveRects: (rects) => ipcRenderer.send('story-overlay-interactive-rects', rects),
+  toggleStoryOverlaySkillPurchased: (payload) => ipcRenderer.send('story-overlay-toggle-skill-purchased', payload),
   moveStoryOverlay: (drag) => ipcRenderer.send('story-overlay-move', drag),
   moveStoryOverlayDivider: (drag) => ipcRenderer.send('story-overlay-divider-drag', drag),
   onStoryOverlayState: (callback) => subscribe('story-overlay-state', (_event, snapshot) => callback(snapshot)),

@@ -129,13 +129,44 @@ function normalizeSkillPreset(raw, index = 0) {
   }
 }
 
+export function normalizePurchasedSkillsByPresetId(raw, skillPresets = []) {
+  if (!raw || typeof raw !== 'object') return {}
+  const presetById = new Map((Array.isArray(skillPresets) ? skillPresets : []).map(preset => [preset?.id, preset]))
+  const result = {}
+  for (const [presetId, chapterMap] of Object.entries(raw)) {
+    const preset = presetById.get(presetId)
+    if (!preset || !chapterMap || typeof chapterMap !== 'object') continue
+    const normalizedChapters = {}
+    for (const [chapterKey, skillIds] of Object.entries(chapterMap)) {
+      const chapterIndex = Number(chapterKey)
+      if (!Number.isInteger(chapterIndex) || chapterIndex < 0 || !Array.isArray(skillIds)) continue
+      const slot = preset.chapterSkills?.[chapterIndex]
+      if (!slot || !Array.isArray(slot.skillGroups)) continue
+      const validIds = new Set(
+        slot.skillGroups.flatMap(group => (Array.isArray(group?.skills) ? group.skills.map(skill => skill?.id) : []))
+      )
+      const deduped = []
+      const seen = new Set()
+      for (const skillId of skillIds) {
+        if (typeof skillId !== 'string' || !validIds.has(skillId) || seen.has(skillId)) continue
+        seen.add(skillId)
+        deduped.push(skillId)
+      }
+      if (deduped.length) normalizedChapters[String(chapterIndex)] = deduped
+    }
+    if (Object.keys(normalizedChapters).length) result[presetId] = normalizedChapters
+  }
+  return result
+}
+
 export function createEmptyStoryData() {
   return {
     version: STORY_VERSION,
     storyPresets: [normalizeStoryPreset({ id: DEFAULT_STORY_PRESET_ID, name: '默认剧情' })],
     skillPresets: [normalizeSkillPreset({ id: DEFAULT_SKILL_PRESET_ID, name: '默认技能' })],
     currentStoryPresetId: DEFAULT_STORY_PRESET_ID,
-    currentSkillPresetId: DEFAULT_SKILL_PRESET_ID
+    currentSkillPresetId: DEFAULT_SKILL_PRESET_ID,
+    purchasedSkillsByPresetId: {}
   }
 }
 
@@ -237,7 +268,8 @@ export function normalizeStoryData(raw) {
       : storyPresets[0].id,
     currentSkillPresetId: skillPresets.some(item => item.id === raw.currentSkillPresetId)
       ? raw.currentSkillPresetId
-      : skillPresets[0].id
+      : skillPresets[0].id,
+    purchasedSkillsByPresetId: normalizePurchasedSkillsByPresetId(raw.purchasedSkillsByPresetId, skillPresets)
   }
 }
 
@@ -299,7 +331,8 @@ export function readStoryData(storage = localStorage) {
         : base.currentStoryPresetId,
       currentSkillPresetId: base.skillPresets.some(item => item.id === context.currentSkillPresetId)
         ? context.currentSkillPresetId
-        : base.currentSkillPresetId
+        : base.currentSkillPresetId,
+      purchasedSkillsByPresetId: normalizePurchasedSkillsByPresetId(context.purchasedSkillsByPresetId, base.skillPresets)
     }
   } catch {
     return createEmptyStoryData()
@@ -325,10 +358,15 @@ export function writeStoryData(data, storage = localStorage) {
         viewedChapterId: preset.viewedChapterId || null
       }
     ]))
+    const purchasedSkillsByPresetId = normalizePurchasedSkillsByPresetId(
+      data?.purchasedSkillsByPresetId ?? normalized.purchasedSkillsByPresetId,
+      normalized.skillPresets
+    )
     storage.setItem(STORY_CONTEXT_STORAGE_KEY, JSON.stringify({
       currentStoryPresetId: normalized.currentStoryPresetId,
       currentSkillPresetId: normalized.currentSkillPresetId,
-      progressByPresetId
+      progressByPresetId,
+      purchasedSkillsByPresetId
     }))
     return true
   } catch {
@@ -433,14 +471,28 @@ export function buildStorySnapshot(
   chapters,
   currentStepId,
   currentSkillGroups = null,
-  { currentChapterId = null, showRequiredLevel = false, serverId = null, aliases = null } = {}
+  {
+    currentChapterId = null,
+    showRequiredLevel = false,
+    serverId = null,
+    aliases = null,
+    purchasedSkillIds = null,
+    chapterIndex = null,
+    skillPresetId = null
+  } = {}
 ) {
   const selectedContext = getStoryContext(chapters, currentStepId)
   const currentChapter = selectedContext.current?.chapter
     || chapters.find(chapter => chapter.id === currentChapterId)
     || null
+  const resolvedChapterIndex = Number.isInteger(chapterIndex) && chapterIndex >= 0
+    ? chapterIndex
+    : (currentChapter ? chapters.findIndex(chapter => chapter.id === currentChapter.id) : -1)
   const legacyGroups = currentChapter?.skillGroups
   const skillGroups = Array.isArray(currentSkillGroups) ? currentSkillGroups : (legacyGroups || [])
+  const purchasedSet = purchasedSkillIds instanceof Set
+    ? purchasedSkillIds
+    : (Array.isArray(purchasedSkillIds) ? new Set(purchasedSkillIds) : null)
   const serializeEntry = entry => entry ? {
     chapterId: entry.chapter.id,
     chapterName: entry.chapter.name,
@@ -454,6 +506,8 @@ export function buildStorySnapshot(
     chapter: currentChapter ? {
       id: currentChapter.id,
       name: currentChapter.name,
+      ...(resolvedChapterIndex >= 0 ? { chapterIndex: resolvedChapterIndex } : {}),
+      ...(skillPresetId ? { skillPresetId } : {}),
       skillGroups: skillGroups.map(group => ({
         id: group.id,
         name: group.name,
@@ -468,7 +522,8 @@ export function buildStorySnapshot(
               color: resolved.color || skill.color,
               ...(showRequiredLevel && (resolved.gemId || skill.gemId) && Number.isInteger(resolved.requiredLevel ?? skill.requiredLevel)
                 ? { requiredLevel: resolved.requiredLevel ?? skill.requiredLevel }
-                : {})
+                : {}),
+              ...(purchasedSet?.has(skill.id) ? { purchased: true } : {})
             }
           })
       })).filter(group => group.skills.length)

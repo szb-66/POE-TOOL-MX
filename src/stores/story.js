@@ -33,11 +33,14 @@ export const useStoryStore = defineStore('story', () => {
   const skillPresets = ref(initial.skillPresets)
   const currentStoryPresetId = ref(initial.currentStoryPresetId)
   const currentSkillPresetId = ref(initial.currentSkillPresetId)
+  const purchasedSkillsByPresetId = ref(initial.purchasedSkillsByPresetId || {})
   const overlayVisible = ref(false)
   const clientEventsStatus = ref({ enabled: false, state: 'stopped', logPath: '', error: '' })
   const areaEventCursor = createClientAreaEventCursor()
   let unsubscribeClientEvents = null
   let clientEventsDisposer = null
+  let unsubscribeOverlaySkillToggle = null
+  let overlayEventsDisposer = null
   let clientSnapshotEpoch = 0
 
   const clientEventsReady = computed(() => Boolean(
@@ -80,6 +83,18 @@ export const useStoryStore = defineStore('story', () => {
   const viewedSkillGroups = computed(() =>
     currentSkillPreset.value?.chapterSkills?.[viewedChapterIndex.value]?.skillGroups || []
   )
+  const currentChapterPurchasedSkillIds = computed(() => {
+    const presetId = currentSkillPreset.value?.id
+    const idx = currentChapterIndex.value
+    if (!presetId || idx < 0) return []
+    return purchasedSkillsByPresetId.value?.[presetId]?.[String(idx)] || []
+  })
+  const currentSkillPresetPurchasedCount = computed(() => {
+    const presetId = currentSkillPreset.value?.id
+    const chapterMap = presetId ? purchasedSkillsByPresetId.value?.[presetId] : null
+    if (!chapterMap || typeof chapterMap !== 'object') return 0
+    return Object.values(chapterMap).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0)
+  })
   const contentSnapshot = computed(() => buildStorySnapshot(
     chapters.value,
     currentStepId.value,
@@ -87,14 +102,18 @@ export const useStoryStore = defineStore('story', () => {
     {
       currentChapterId: currentChapterId.value,
       showRequiredLevel: settings.storyShowSkillRequiredLevel,
-      serverId: currentServer.id
+      serverId: currentServer.id,
+      purchasedSkillIds: currentChapterPurchasedSkillIds.value,
+      chapterIndex: currentChapterIndex.value,
+      skillPresetId: currentSkillPreset.value?.id || null
     }
   ))
   const snapshot = computed(() => ({
     ...contentSnapshot.value,
     modules: {
       story: settings.storyOverlayStoryEnabled,
-      skills: settings.storyOverlaySkillsEnabled
+      skills: settings.storyOverlaySkillsEnabled,
+      currentStepOnly: settings.storyOverlayCurrentStepOnly
     },
     timer: {
       enabled: settings.storyTimerOverlayEnabled,
@@ -119,7 +138,8 @@ export const useStoryStore = defineStore('story', () => {
       storyPresets: storyPresets.value,
       skillPresets: skillPresets.value,
       currentStoryPresetId: currentStoryPresetId.value,
-      currentSkillPresetId: currentSkillPresetId.value
+      currentSkillPresetId: currentSkillPresetId.value,
+      purchasedSkillsByPresetId: purchasedSkillsByPresetId.value
     }
   }
 
@@ -219,6 +239,11 @@ export const useStoryStore = defineStore('story', () => {
     const index = skillPresets.value.findIndex(item => item.id === id)
     if (index < 0) return false
     skillPresets.value.splice(index, 1)
+    if (purchasedSkillsByPresetId.value[id]) {
+      const nextMap = { ...purchasedSkillsByPresetId.value }
+      delete nextMap[id]
+      purchasedSkillsByPresetId.value = nextMap
+    }
     if (currentSkillPresetId.value === id) currentSkillPresetId.value = skillPresets.value[0]?.id || DEFAULT_SKILL_PRESET_ID
     save()
     return true
@@ -333,7 +358,9 @@ export const useStoryStore = defineStore('story', () => {
     const slot = currentSkillPreset.value?.chapterSkills?.[chapterIndex]
     const index = slot?.skillGroups.findIndex(item => item.id === groupId) ?? -1
     if (!slot || index < 0) return false
+    const removedSkillIds = new Set((slot.skillGroups[index]?.skills || []).map(skill => skill.id))
     slot.skillGroups.splice(index, 1)
+    prunePurchasedSkillIds(currentSkillPreset.value?.id, chapterIndex, removedSkillIds)
     save()
     return true
   }
@@ -362,19 +389,110 @@ export const useStoryStore = defineStore('story', () => {
     const index = group?.skills.findIndex(item => item.id === skillId) ?? -1
     if (!group || index < 0) return false
     group.skills.splice(index, 1)
+    prunePurchasedSkillIds(currentSkillPreset.value?.id, chapterIndex, new Set([skillId]))
     save()
     return true
   }
 
   function copyCurrentChapterSkillsToNext() {
     if (!canCopySkillsToNextChapter.value) return false
+    const targetIndex = viewedChapterIndex.value + 1
     replaceChapterSkillGroups(
       currentSkillPreset.value.chapterSkills,
       viewedChapterIndex.value,
-      viewedChapterIndex.value + 1
+      targetIndex
     )
+    clearPurchasedSkillsForChapter(currentSkillPreset.value?.id, targetIndex)
     save()
     return true
+  }
+
+  function prunePurchasedSkillIds(presetId, chapterIndex, removedIds) {
+    if (!presetId || !Number.isInteger(chapterIndex) || chapterIndex < 0 || !removedIds?.size) return
+    const chapterKey = String(chapterIndex)
+    const presetMap = purchasedSkillsByPresetId.value[presetId]
+    const currentList = presetMap?.[chapterKey]
+    if (!Array.isArray(currentList) || !currentList.length) return
+    const filtered = currentList.filter(id => !removedIds.has(id))
+    if (filtered.length === currentList.length) return
+    const nextPresetMap = { ...presetMap }
+    if (filtered.length) nextPresetMap[chapterKey] = filtered
+    else delete nextPresetMap[chapterKey]
+    const nextRoot = { ...purchasedSkillsByPresetId.value }
+    if (Object.keys(nextPresetMap).length) nextRoot[presetId] = nextPresetMap
+    else delete nextRoot[presetId]
+    purchasedSkillsByPresetId.value = nextRoot
+  }
+
+  function clearPurchasedSkillsForChapter(presetId, chapterIndex) {
+    if (!presetId || !Number.isInteger(chapterIndex) || chapterIndex < 0) return false
+    const chapterKey = String(chapterIndex)
+    const presetMap = purchasedSkillsByPresetId.value[presetId]
+    if (!presetMap?.[chapterKey]?.length) return false
+    const nextPresetMap = { ...presetMap }
+    delete nextPresetMap[chapterKey]
+    const nextRoot = { ...purchasedSkillsByPresetId.value }
+    if (Object.keys(nextPresetMap).length) nextRoot[presetId] = nextPresetMap
+    else delete nextRoot[presetId]
+    purchasedSkillsByPresetId.value = nextRoot
+    return true
+  }
+
+  function toggleSkillPurchased({ skillId, chapterIndex = currentChapterIndex.value, skillPresetId = currentSkillPreset.value?.id } = {}) {
+    if (typeof skillId !== 'string' || !skillId) return false
+    const preset = skillPresets.value.find(item => item.id === skillPresetId) || currentSkillPreset.value
+    const resolvedIndex = Number.isInteger(Number(chapterIndex)) && Number(chapterIndex) >= 0
+      ? Number(chapterIndex)
+      : currentChapterIndex.value
+    if (!preset || resolvedIndex < 0) return false
+    const slot = preset.chapterSkills?.[resolvedIndex]
+    const exists = Boolean(slot?.skillGroups?.some(group => group.skills?.some(skill => skill.id === skillId)))
+    if (!exists) return false
+
+    const presetId = preset.id
+    const chapterKey = String(resolvedIndex)
+    const presetMap = purchasedSkillsByPresetId.value[presetId] || {}
+    const currentList = Array.isArray(presetMap[chapterKey]) ? presetMap[chapterKey] : []
+    const isPurchased = currentList.includes(skillId)
+    const nextList = isPurchased
+      ? currentList.filter(id => id !== skillId)
+      : [...currentList, skillId]
+
+    const nextPresetMap = { ...presetMap }
+    if (nextList.length) nextPresetMap[chapterKey] = nextList
+    else delete nextPresetMap[chapterKey]
+
+    const nextRoot = { ...purchasedSkillsByPresetId.value }
+    if (Object.keys(nextPresetMap).length) nextRoot[presetId] = nextPresetMap
+    else delete nextRoot[presetId]
+    purchasedSkillsByPresetId.value = nextRoot
+    save()
+    return !isPurchased
+  }
+
+  function clearCurrentSkillPresetPurchased() {
+    const presetId = currentSkillPreset.value?.id
+    if (!presetId || !purchasedSkillsByPresetId.value[presetId]) return false
+    const nextRoot = { ...purchasedSkillsByPresetId.value }
+    delete nextRoot[presetId]
+    purchasedSkillsByPresetId.value = nextRoot
+    save()
+    return true
+  }
+
+  function listenOverlayEvents() {
+    if (overlayEventsDisposer) return overlayEventsDisposer
+    unsubscribeOverlaySkillToggle = electronApi.storyOverlay.onSkillPurchasedToggled?.(payload => {
+      toggleSkillPurchased(payload)
+    }) || null
+    const dispose = () => {
+      if (overlayEventsDisposer !== dispose) return
+      unsubscribeOverlaySkillToggle?.()
+      unsubscribeOverlaySkillToggle = null
+      overlayEventsDisposer = null
+    }
+    overlayEventsDisposer = dispose
+    return dispose
   }
 
   function move(direction) {
@@ -513,6 +631,7 @@ export const useStoryStore = defineStore('story', () => {
 
   async function showOverlay(width = settings.storyOverlayWidth, opacity = settings.storyOverlayOpacity) {
     if (!hasOverlayModule.value) return { success: false, error: '请至少开启一个浮窗模块' }
+    listenOverlayEvents()
     if (settings.storyOverlaySkillsEnabled) {
       await ensureSkillCatalogsLoaded().catch(() => {})
     }
@@ -543,6 +662,9 @@ export const useStoryStore = defineStore('story', () => {
     skillPresets,
     currentStoryPresetId,
     currentSkillPresetId,
+    purchasedSkillsByPresetId,
+    currentChapterPurchasedSkillIds,
+    currentSkillPresetPurchasedCount,
     currentStoryPreset,
     currentSkillPreset,
     chapters,
@@ -588,6 +710,8 @@ export const useStoryStore = defineStore('story', () => {
     addSkill,
     deleteSkill,
     copyCurrentChapterSkillsToNext,
+    toggleSkillPurchased,
+    clearCurrentSkillPresetPurchased,
     previous,
     next,
     applyAreaEnteredEvent,
@@ -596,6 +720,7 @@ export const useStoryStore = defineStore('story', () => {
     ensureClientEventsListening,
     selectClientLogFile,
     listenClientEvents,
+    listenOverlayEvents,
     showOverlay,
     hideOverlay
   }

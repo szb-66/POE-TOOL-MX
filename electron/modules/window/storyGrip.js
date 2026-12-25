@@ -37,3 +37,46 @@ export function storyOverlayBoundsEqual(first, second) {
   return first.x === second.x && first.y === second.y &&
     first.width === second.width && first.height === second.height
 }
+
+export function normalizeStoryInteractiveRects(rects) {
+  if (!Array.isArray(rects)) return []
+  const normalized = []
+  for (const rect of rects) {
+    if (!rect || typeof rect !== 'object') continue
+    const x = Number(rect.x)
+    const y = Number(rect.y)
+    const width = Number(rect.width)
+    const height = Number(rect.height)
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) continue
+    if (width <= 0 || height <= 0) continue
+    normalized.push({
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height)
+    })
+  }
+  return normalized
+}
+
+export function storyInteractiveRectsEqual(first, second) {
+  if (!Array.isArray(first) || !Array.isArray(second) || first.length !== second.length) return false
+  for (let i = 0; i < first.length; i += 1) {
+    const a = first[i]
+    const b = second[i]
+    if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) return false
+  }
+  return true
+}
+
+export function isPointInStoryInteractiveRects(point, overlayBounds, rects) {
+  if (!point || !overlayBounds || !Array.isArray(rects) || !rects.length) return false
+  for (const rect of rects) {
+    const left = overlayBounds.x + rect.x
+    const top = overlayBounds.y + rect.y
+    if (point.x >= left && point.x < left + rect.width && point.y >= top && point.y < top + rect.height) {
+      return true
+    }
+  }
+  return false
+}

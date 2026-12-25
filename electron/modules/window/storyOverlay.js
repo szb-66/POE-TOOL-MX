@@ -15,7 +15,10 @@ import {
   getStoryDividerGripBounds,
   getStoryDividerRatioFromGrip,
   isPointInStoryDividerGrip,
+  isPointInStoryInteractiveRects,
   normalizeStoryDividerRatio,
+  normalizeStoryInteractiveRects,
+  storyInteractiveRectsEqual,
   storyOverlayBoundsEqual
 } from './storyGrip.js'
 import { STORY_TIMER_ONLY_WIDTH, getStoryOverlayRequestedWidth } from './storyOverlayWidth.js'
@@ -39,6 +42,7 @@ export function createStoryOverlayController({
   let storyOverlaySize = { width: 460, height: 220 }
   let storyOverlayContentWidth = 460
   let storyOverlayLayout = null
+  let storyOverlayInteractiveRects = []
   let storyOverlayDividerRatio = DEFAULT_STORY_DIVIDER_RATIO
   let storyOverlayOpacity = 100
   let storyOverlayFontScale = 1
@@ -48,7 +52,8 @@ export function createStoryOverlayController({
     getCursorPoint: () => screen.getCursorScreenPoint(),
     isPointInHandle: (point, bounds) => storyOverlayOpacity > 0 && storyOverlayWindow?.isVisible() &&
       (isPointInCenteredOverlayDragHandle(point, bounds, STORY_OVERLAY_DRAG_HIT_TOP) ||
-        isPointInStoryDividerGrip(point, bounds, storyOverlayLayout, storyOverlayDividerRatio))
+        isPointInStoryDividerGrip(point, bounds, storyOverlayLayout, storyOverlayDividerRatio) ||
+        isPointInStoryInteractiveRects(point, bounds, storyOverlayInteractiveRects))
   })
 
   function getStoryOverlayBounds(width, height) {
@@ -226,6 +231,7 @@ export function createStoryOverlayController({
       clearTimeout(saveTimer)
       if (storyOverlayWindow !== overlayWindow) return
       storyOverlayWindow = null
+      storyOverlayInteractiveRects = []
       storyOverlayDragPassthrough.stop()
     })
     return storyOverlayWindow
@@ -284,6 +290,14 @@ export function createStoryOverlayController({
     return true
   }
 
+  function updateStoryOverlayInteractiveRects(rects) {
+    const nextRects = normalizeStoryInteractiveRects(rects)
+    if (storyInteractiveRectsEqual(storyOverlayInteractiveRects, nextRects)) return true
+    storyOverlayInteractiveRects = nextRects
+    storyOverlayDragPassthrough.sync()
+    return true
+  }
+
   function updateStoryOverlay(snapshot) {
     storyOverlaySnapshot = snapshot || null
     if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
@@ -304,6 +318,7 @@ export function createStoryOverlayController({
   function closeStoryOverlayWindow() {
     const overlayWindow = storyOverlayWindow
     storyOverlayWindow = null
+    storyOverlayInteractiveRects = []
     storyOverlayDragPassthrough.stop()
     destroyWindowIfAlive(overlayWindow)
   }
@@ -323,6 +338,7 @@ export function createStoryOverlayController({
     setStoryOverlayOpacity,
     setStoryOverlayFontScale,
     updateStoryOverlayLayout,
+    updateStoryOverlayInteractiveRects,
     updateStoryOverlay,
     getStoryOverlaySnapshot,
     getStoryOverlayDividerRatio,

@@ -320,6 +320,27 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     success: window.updateStoryOverlayLayout(layout)
   }))
 
+  ipcMain.on('story-overlay-interactive-rects', (event, rects) => {
+    const overlay = window.getStoryOverlayWindow?.()
+    if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
+    window.updateStoryOverlayInteractiveRects?.(rects)
+  })
+
+  ipcMain.on('story-overlay-toggle-skill-purchased', (event, payload) => {
+    const overlay = window.getStoryOverlayWindow?.()
+    if (!overlay || overlay.isDestroyed() || overlay.webContents !== event.sender) return
+    if (!payload || typeof payload !== 'object' || typeof payload.skillId !== 'string' || !payload.skillId) return
+    const mainWindow = getMainWindow()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('story-overlay-skill-purchased-toggled', {
+        skillId: payload.skillId,
+        groupId: typeof payload.groupId === 'string' ? payload.groupId : '',
+        chapterIndex: Number.isInteger(Number(payload.chapterIndex)) ? Number(payload.chapterIndex) : -1,
+        skillPresetId: typeof payload.skillPresetId === 'string' ? payload.skillPresetId : ''
+      })
+    }
+  })
+
   // 调试覆盖层控制
   const { createDebugWindow, closeDebugWindow, getDebugWindow } = window
 

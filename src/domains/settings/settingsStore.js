@@ -41,10 +41,12 @@ import {
   resolveOverlayFontScalePercent
 } from '../../../shared/overlayFontScale.js'
 import {
+  DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY,
   DEFAULT_STORY_OVERLAY_WIDTH,
   DEFAULT_STORY_OVERLAY_OPACITY,
   DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL,
   migrateStoryOverlayLayout,
+  normalizeStoryOverlayCurrentStepOnly,
   normalizeStoryOverlayOpacity,
   normalizeStoryOverlayWidth,
   normalizeStoryShowSkillRequiredLevel,
@@ -169,6 +171,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const storyOverlayLayoutVersion = ref(STORY_OVERLAY_LAYOUT_VERSION)
   const storyOverlayOpacity = ref(DEFAULT_STORY_OVERLAY_OPACITY)
   const storyShowSkillRequiredLevel = ref(DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL)
+  const storyOverlayCurrentStepOnly = ref(DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY)
   const storyOverlayStoryEnabled = ref(true)
   const storyOverlaySkillsEnabled = ref(true)
   const storyTimerOverlayEnabled = ref(false)
@@ -642,6 +645,7 @@ export const useSettingsStore = defineStore('settings', () => {
         storyOverlayLayoutVersion: storyOverlayLayoutVersion.value,
         storyOverlayOpacity: storyOverlayOpacity.value,
         storyShowSkillRequiredLevel: storyShowSkillRequiredLevel.value,
+        storyOverlayCurrentStepOnly: storyOverlayCurrentStepOnly.value,
         storyOverlayStoryEnabled: storyOverlayStoryEnabled.value,
         storyOverlaySkillsEnabled: storyOverlaySkillsEnabled.value,
         storyTimerOverlayEnabled: storyTimerOverlayEnabled.value,
@@ -748,6 +752,7 @@ export const useSettingsStore = defineStore('settings', () => {
         storyOverlayLayoutVersion.value = storyOverlayLayout.layoutVersion
         storyOverlayOpacity.value = normalizeStoryOverlayOpacity(data.storyOverlayOpacity)
         storyShowSkillRequiredLevel.value = normalizeStoryShowSkillRequiredLevel(data.storyShowSkillRequiredLevel)
+        storyOverlayCurrentStepOnly.value = normalizeStoryOverlayCurrentStepOnly(data.storyOverlayCurrentStepOnly)
         storyOverlayStoryEnabled.value = data.storyOverlayStoryEnabled !== false
         storyOverlaySkillsEnabled.value = data.storyOverlaySkillsEnabled !== false
         storyTimerOverlayEnabled.value = data.storyTimerOverlayEnabled === true
@@ -781,6 +786,11 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const updateStoryShowSkillRequiredLevel = (visible) => {
     storyShowSkillRequiredLevel.value = Boolean(visible)
+    saveSettings()
+  }
+
+  const updateStoryOverlayCurrentStepOnly = (enabled) => {
+    storyOverlayCurrentStepOnly.value = Boolean(enabled)
     saveSettings()
   }
 
@@ -872,6 +882,7 @@ export const useSettingsStore = defineStore('settings', () => {
     storyOverlayLayoutVersion.value = STORY_OVERLAY_LAYOUT_VERSION
     storyOverlayOpacity.value = DEFAULT_STORY_OVERLAY_OPACITY
     storyShowSkillRequiredLevel.value = DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL
+    storyOverlayCurrentStepOnly.value = DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY
     storyOverlayStoryEnabled.value = true
     storyOverlaySkillsEnabled.value = true
     storyTimerOverlayEnabled.value = false
@@ -1039,6 +1050,7 @@ export const useSettingsStore = defineStore('settings', () => {
     storyOverlayWidth,
     storyOverlayOpacity,
     storyShowSkillRequiredLevel,
+    storyOverlayCurrentStepOnly,
     storyOverlayStoryEnabled,
     storyOverlaySkillsEnabled,
     storyTimerOverlayEnabled,
@@ -1085,6 +1097,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateStoryOverlayWidth,
     updateStoryOverlayOpacity,
     updateStoryShowSkillRequiredLevel,
+    updateStoryOverlayCurrentStepOnly,
     updateStoryOverlayModule,
     updateStoryTimerPauseInBackground,
     updateStoryAutoAdvanceEnabled,

@@ -735,6 +735,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resizeStoryOverlay: (size) => ipcRenderer.invoke('resize-story-overlay', size),
   setStoryOverlayOpacity: (opacity) => ipcRenderer.invoke('set-story-overlay-opacity', opacity),
   updateStoryOverlayLayout: (layout) => ipcRenderer.invoke('update-story-overlay-layout', layout),
+  syncStoryOverlayInteractiveRects: (rects) => ipcRenderer.send('story-overlay-interactive-rects', rects),
+  toggleStoryOverlaySkillPurchased: (payload) => ipcRenderer.send('story-overlay-toggle-skill-purchased', payload),
   moveStoryOverlay: (drag) => ipcRenderer.send('story-overlay-move', drag),
   moveStoryOverlayDivider: (drag) => ipcRenderer.send('story-overlay-divider-drag', drag),
   onStoryOverlayState: (callback) => {
@@ -746,6 +748,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, ratio) => callback(ratio)
     ipcRenderer.on('story-overlay-divider-ratio', listener)
     return () => ipcRenderer.removeListener('story-overlay-divider-ratio', listener)
+  },
+  onStoryOverlaySkillPurchasedToggled: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('story-overlay-skill-purchased-toggled', listener)
+    return () => ipcRenderer.removeListener('story-overlay-skill-purchased-toggled', listener)
   },
   // 系统默认浏览器安全打开外部链接（主进程严格校验仅放行 http/https）
   openExternal: (url) => ipcRenderer.invoke('system-open-external', url),

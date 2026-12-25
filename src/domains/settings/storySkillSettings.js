@@ -1,4 +1,5 @@
 export const DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL = true
+export const DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY = false
 export const DEFAULT_STORY_OVERLAY_OPACITY = 100
 export const DEFAULT_STORY_OVERLAY_WIDTH = 460
 export const MIN_STORY_OVERLAY_WIDTH = 320
@@ -8,6 +9,10 @@ const LEGACY_STORY_OVERLAY_WIDTH = 560
 
 export function normalizeStoryShowSkillRequiredLevel(value) {
   return typeof value === 'boolean' ? value : DEFAULT_STORY_SHOW_SKILL_REQUIRED_LEVEL
+}
+
+export function normalizeStoryOverlayCurrentStepOnly(value) {
+  return typeof value === 'boolean' ? value : DEFAULT_STORY_OVERLAY_CURRENT_STEP_ONLY
 }
 
 export function normalizeStoryOverlayOpacity(value) {

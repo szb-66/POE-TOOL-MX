@@ -154,6 +154,7 @@ export const {
   setStoryOverlayOpacity,
   setStoryOverlayFontScale,
   updateStoryOverlayLayout,
+  updateStoryOverlayInteractiveRects,
   updateStoryOverlay,
   getStoryOverlaySnapshot,
   getStoryOverlayDividerRatio,
