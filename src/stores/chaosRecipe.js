@@ -5,6 +5,7 @@ import { electronApi } from '../api/electron.js'
 import { useInterfaceDetectionStore } from './interfaceDetection.js'
 import { usePoeAccountStore } from './poeAccount.js'
 import { useFeatureModulesStore } from './featureModules.js'
+import { migrateLegacyDisabledRecipeFeature } from '../features/featureModuleRepository.js'
 import { normalizeAutomationTiming } from '../../shared/operationDelay.js'
 import {
   CHAOS_GRID_LAYOUT_LABELS,
@@ -80,6 +81,7 @@ export function normalizeChaosRecipeSettings(raw = {}) {
 }
 
 function loadSettings() {
+  migrateLegacyDisabledRecipeFeature(globalThis.localStorage)
   try {
     return normalizeChaosRecipeSettings(JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'))
   } catch {

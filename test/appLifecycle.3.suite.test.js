@@ -97,9 +97,15 @@ await (async () => {
   const serverContext = _m0_serverContext
 const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
 
-test('真实模块启动链路在国服与国际服均按保存配置恢复三类存取任务且不改持久开关', async () => {
+test('真实模块启动链路在国服与国际服均按保存配置恢复四类存取与配方任务且不改持久开关', async () => {
   for (const serverId of ['international', 'cn']) {
-    const disk = new Map([['bag', JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true })], ['stash', JSON.stringify({ enabled: true })], ['junfeng', JSON.stringify({ enabled: true })], ['bestiary', JSON.stringify({ enabled: true })]])
+    const disk = new Map([
+      ['bag', JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true })],
+      ['stash', JSON.stringify({ enabled: true })],
+      ['junfeng', JSON.stringify({ enabled: true })],
+      ['bestiary', JSON.stringify({ enabled: true })],
+      ['chaos', JSON.stringify({ enabled: true })]
+    ])
     const persisted = [...disk]
     let writes = 0
     let starts = 0
@@ -124,12 +130,31 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
       stores[id] = { settings, listen: () => () => {}, initializeRuntime: new Function('settings', syncName, saveName, 'loadCorrections', 'loadTrainingStatus', 'loadTrainingSessions',
         `${declaration}; return initializeRuntime`)(settings, async () => { runtime.push([id, settings.value.enabled]) }, () => { writes++; disk.set(id, JSON.stringify(settings.value)) }, async () => {}, async () => {}, async () => {}) }
     }
+    const chaosText = source('src/stores/chaosRecipe.js')
+    const chaosStart = chaosText.indexOf('async function initializeRuntime(')
+    const chaosDeclaration = chaosText.slice(chaosStart, chaosText.indexOf('\n  function setError(', chaosStart))
+    const chaosSettings = { value: JSON.parse(disk.get('chaos')) }
+    stores.chaos = {
+      settings: chaosSettings,
+      automation: { status: 'idle' },
+      listenAutomation: () => () => {},
+      initializeRuntime: new Function('accountStore', 'league', 'loadTabs', 'syncRuntime', 'settings', 'save', 'setError',
+        `${chaosDeclaration}; return initializeRuntime`)(
+        { restore: async () => {}, status: { authenticated: false } },
+        { value: '' },
+        async () => {},
+        async () => { runtime.push(['chaos', chaosSettings.value.enabled]) },
+        chaosSettings,
+        () => { writes++; disk.set('chaos', JSON.stringify(chaosSettings.value)) },
+        () => {}
+      )
+    }
     const scope = {
       currentServer: serverContext(serverId), electronApi: api, initBagAutomation,
-      useBagStore: () => bagStore, useStashPickupStore: () => stores.stash, useJunfengStore: () => stores.junfeng, useBestiaryStore: () => stores.bestiary,
+      useBagStore: () => bagStore, useStashPickupStore: () => stores.stash, useJunfengStore: () => stores.junfeng, useBestiaryStore: () => stores.bestiary, useChaosRecipeStore: () => stores.chaos,
       useFeatureModulesStore: () => ({ enabledFeatures: [{ id: 'bag' }], isEnabled: () => true }),
       registerFeatureRuntimeAdapter: () => () => {}, setFeatureShortcutSynchronizer() {}, reportFeatureStartupEvent() {},
-      ...Object.fromEntries(['useBatchCraftingStore', 'useChaosRecipeStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
+      ...Object.fromEntries(['useBatchCraftingStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
     }
     const installText = source('src/features/installFeatureRuntime.js').replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '').replace('export function installFeatureRuntime', 'function installFeatureRuntime')
     vm.runInNewContext(`${installText}\nglobalThis.install = installFeatureRuntime`, scope)
@@ -138,7 +163,7 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
     assert.equal(bagStore.moduleEnabled, true)
     assert.equal(bagStore.allflameReceiverEnabled, true)
     assert.equal(starts, 1)
-    assert.deepEqual(runtime, [['stash', true], ['junfeng', true], ['bestiary', true]])
+    assert.deepEqual(runtime, [['stash', true], ['junfeng', true], ['bestiary', true], ['chaos', true]])
     assert.equal(writes, 0)
     assert.deepEqual([...disk], persisted)
   }

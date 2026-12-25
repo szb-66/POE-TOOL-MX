@@ -724,7 +724,14 @@ function syncRouteTabAndSection() {
   const rawTab = typeof route.query.tab === 'string' ? route.query.tab.trim() : ''
   if (rawSection && PICKUP_SECTIONS.has(rawSection)) {
     activeTab.value = writePersistentTab(STORAGE_TAB_STORAGE_KEY, 'pickup', STORAGE_TABS, 'inbound')
-    void nextTick(() => focusBagSection(rawSection))
+    void nextTick(() => {
+      focusBagSection(rawSection)
+      if (route.path === '/bag' && route.query.section) {
+        const nextQuery = { ...route.query, tab: 'pickup' }
+        delete nextQuery.section
+        void router.replace({ path: '/bag', query: nextQuery })
+      }
+    })
     return
   }
   if (STORAGE_TABS.includes(rawTab)) {

@@ -811,7 +811,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         return configurationGuideStore.open({
           moduleId: CONFIGURATION_MODULES.shop,
           actionId: CONFIGURATION_ACTIONS.enable,
-          title: '完成商城配方校准',
+          title: '完成商店配方校准',
           actionLabel: '开启控制',
           collect,
           execute: () => chaosRecipeStore.setEnabled(true, { configurationGuideBypass: true })
@@ -998,7 +998,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
             !chaosRecipeStore.settings.selectedTabIds.length,
           run: async () => {
             await chaosRecipeStore.refresh()
-            ElMessage.success('商城配方已刷新')
+            ElMessage.success('商店配方已刷新')
           }
         },
         {
@@ -1010,7 +1010,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
             const enabled = !chaosRecipeStore.settings.enabled
             const result = await chaosRecipeStore.setEnabled(enabled)
             if (result?.configurationRequired) return
-            ElMessage.success(enabled ? '商城配方游戏内控制已开启' : '商城配方游戏内控制已关闭')
+            ElMessage.success(enabled ? '商店配方游戏内控制已开启' : '商店配方游戏内控制已关闭')
           }
         }
       ]

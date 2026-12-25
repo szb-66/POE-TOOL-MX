@@ -405,13 +405,13 @@ test('商城配方状态覆盖配置、快照、运行和异常优先级', () =>
   }
   const ready = evaluateShopStatus({ ...readyInput, regex: '' })
   assert.equal(ready.state, 'ready')
-  assert.equal(ready.title, '配方')
+  assert.equal(ready.title, '商店配方')
   assert.deepEqual(ready.metrics, [
     { label: '可取数量', value: '3 套' },
     { label: '预计奖励', value: 6 }
   ])
   assert.equal(evaluateShopStatus({}).state, 'attention')
-  assert.equal(evaluateShopStatus({ ...readyInput, snapshot: null }).statusText, '尚未刷新商城配方仓库数据')
+  assert.equal(evaluateShopStatus({ ...readyInput, snapshot: null }).statusText, '尚未刷新商店配方仓库数据')
   assert.equal(evaluateShopStatus({ ...readyInput, enabled: true }).state, 'running')
   assert.equal(evaluateShopStatus({
     ...readyInput,

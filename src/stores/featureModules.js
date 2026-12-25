@@ -10,6 +10,7 @@ import {
 } from '../features/featureOrder.js'
 import { currentServer } from '../utils/serverContext.js'
 import {
+  migrateLegacyDisabledRecipeFeature,
   readFeatureModuleState,
   resetFeatureModuleState,
   saveFeatureModuleState
@@ -20,6 +21,7 @@ const development = Boolean(import.meta.env?.DEV)
 export const useFeatureModulesStore = defineStore('featureModules', () => {
   const catalog = Object.freeze(availableFeatureCatalog({ development }))
   const validIdSet = new Set(catalog.map(item => item.id))
+  migrateLegacyDisabledRecipeFeature(globalThis.localStorage, { development })
   const initial = readFeatureModuleState(localStorage, { development })
   const disabledFeatureIds = ref([...initial.disabledFeatureIds])
   const featureOrder = ref(Array.isArray(initial.featureOrder) ? [...initial.featureOrder] : [])

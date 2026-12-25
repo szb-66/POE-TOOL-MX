@@ -277,7 +277,7 @@ export function collectActiveTasks(sources = {}) {
   if (chaosRecipe?.settings?.enabled || ['running', 'paused'].includes(chaosStatus)) {
     tasks.push({
       id: 'chaos-recipe',
-      label: '商城配方',
+      label: '商店配方',
       detail: chaosStatus === 'running'
         ? '自动取件中'
         : chaosStatus === 'paused'

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import vm from 'node:vm'
 import { createPinia, setActivePinia } from 'pinia'
 import {
   availableFeatureCatalog,
@@ -9,6 +10,10 @@ import {
   featureById,
   featureForRoute
 } from '../src/features/featureCatalog.js'
+import {
+  migrateLegacyDisabledRecipeFeature,
+  readFeatureModuleState
+} from '../src/features/featureModuleRepository.js'
 import { buildQuickCommandIndex, searchQuickCommands } from '../src/components/Layout/quickCommandIndex.js'
 import { moduleHelpTopicsById, moduleTopicById } from '../src/domains/help/helpContent.js'
 import { collectActiveTasks } from '../src/stores/globalActivity.js'
@@ -202,9 +207,157 @@ test('配方持久化配置、bag 模块开关门禁与悬浮按钮运行时同�
   await chaosStore.syncRuntime({ enabled: true })
   assert.equal(payloads.at(-1)?.enabled, false, '存取模块停用时商店配方控制浮窗应随之停用')
 
-  // installFeatureRuntime 已将配方运行时挂入 bag 生命周期
+  // installFeatureRuntime 已将配方运行时挂入 bag 生命周期且与本地 bag 启动解耦
   const runtimeSrc = readRepo('src/features/installFeatureRuntime.js')
-  assert.match(runtimeSrc, /setFeatureDisposer\('bag',\s*\[stashStore\.listen\(\),\s*bestiaryStore\.listen\(\),\s*chaosStore\.listenAutomation\(\)\]\)/)
+  assert.match(runtimeSrc, /setFeatureDisposer\('bag-chaos-recipe',\s*chaosStore\.listenAutomation\(\)\)/)
   assert.match(runtimeSrc, /chaosStore\.initializeRuntime\(\{ preserveEnabledOnFailure: true \}\)/)
   assert.doesNotMatch(runtimeSrc, /async function attachRecipe\(/)
+})
+
+test('P1-2 回归：老用户禁用 recipe 且启用 bag 时，一次性迁移关闭双服 chaosRecipeSettings.enabled 且不阻断后续手动开启', async t => {
+  const { storage, map } = withMemoryStorage(t, {
+    'featureModules:v1': JSON.stringify({
+      version: 1,
+      disabledFeatureIds: ['recipe', 'puzzle'],
+      featureOrder: ['bag', 'recipe', 'items']
+    }),
+    chaosRecipeSettings: JSON.stringify({
+      enabled: true,
+      selectedTabIds: ['tab-1'],
+      activeRecipeId: 'chaos',
+      targetSetCount: 2
+    }),
+    'server:international:chaosRecipeSettings': JSON.stringify({
+      enabled: true,
+      selectedTabIds: ['intl-tab-1'],
+      activeRecipeId: 'regal'
+    })
+  })
+
+  setActivePinia(createPinia())
+  const featureStore = useFeatureModulesStore()
+  const chaosStore = useChaosRecipeStore()
+
+  // 1. 升级迁移后：双服 enabled 均置为 false，其余业务配置完整保留，且 featureModules:v1 已清理已废弃的 recipe ID
+  assert.equal(chaosStore.settings.enabled, false, '老用户原禁用 recipe 时，升级后不得静默开启商店配方浮窗')
+  assert.deepEqual(chaosStore.settings.selectedTabIds, ['tab-1'])
+  assert.equal(chaosStore.settings.targetSetCount, 2)
+  const persistedCn = JSON.parse(map.get('chaosRecipeSettings'))
+  const persistedIntl = JSON.parse(map.get('server:international:chaosRecipeSettings'))
+  assert.equal(persistedCn.enabled, false)
+  assert.equal(persistedIntl.enabled, false)
+  assert.deepEqual(persistedIntl.selectedTabIds, ['intl-tab-1'])
+
+  const persistedModules = JSON.parse(map.get('featureModules:v1'))
+  assert.deepEqual(persistedModules.disabledFeatureIds, ['puzzle'])
+  assert.deepEqual(persistedModules.featureOrder, ['bag', 'items'])
+  assert.equal(featureStore.isEnabled('bag'), true)
+
+  // 2. 再次运行迁移完全幂等；用户后续手动开启商店配方可正常持久化并在重启后保持开启
+  assert.deepEqual(migrateLegacyDisabledRecipeFeature(storage), { migrated: false, disabledChaosRecipe: false })
+  const originalUpdateRuntime = electronApi.chaosRecipe.updateRuntime
+  const payloads = []
+  electronApi.chaosRecipe.updateRuntime = async payload => {
+    payloads.push(payload)
+    return { success: true, data: { enabled: payload.enabled } }
+  }
+  t.after(() => { electronApi.chaosRecipe.updateRuntime = originalUpdateRuntime })
+
+  await chaosStore.setEnabled(true, { configurationGuideBypass: true })
+  assert.equal(chaosStore.settings.enabled, true)
+  assert.equal(payloads.at(-1)?.enabled, true)
+  assert.equal(JSON.parse(map.get('chaosRecipeSettings')).enabled, true)
+
+  // 模拟重启重建 Pinia Store：不再被重复迁移关闭
+  setActivePinia(createPinia())
+  const reloadedChaosStore = useChaosRecipeStore()
+  assert.equal(reloadedChaosStore.settings.enabled, true)
+})
+
+test('P1-2 回归：老用户仅禁用 bag（未禁用 recipe）时，保持停用并在重新启用 bag 后恢复可用', async t => {
+  const { map } = withMemoryStorage(t, {
+    'featureModules:v1': JSON.stringify({
+      version: 1,
+      disabledFeatureIds: ['bag']
+    }),
+    chaosRecipeSettings: JSON.stringify({
+      enabled: true,
+      selectedTabIds: ['tab-1'],
+      activeRecipeId: 'chaos'
+    })
+  })
+
+  setActivePinia(createPinia())
+  const featureStore = useFeatureModulesStore()
+  const chaosStore = useChaosRecipeStore()
+  const originalUpdateRuntime = electronApi.chaosRecipe.updateRuntime
+  const payloads = []
+  electronApi.chaosRecipe.updateRuntime = async payload => {
+    payloads.push(payload)
+    return { success: true, data: { enabled: payload.enabled } }
+  }
+  t.after(() => { electronApi.chaosRecipe.updateRuntime = originalUpdateRuntime })
+
+  // bag 禁用期间：本地持久化开关不丢失，但运行态被门禁关闭
+  assert.equal(featureStore.isEnabled('bag'), false)
+  assert.equal(chaosStore.settings.enabled, true)
+  assert.equal(JSON.parse(map.get('chaosRecipeSettings')).enabled, true)
+  await chaosStore.syncRuntime()
+  assert.equal(payloads.at(-1)?.enabled, false)
+
+  // 重新启用 bag 后：商店配方立即恢复可用
+  featureStore.enable('bag')
+  assert.equal(featureStore.isEnabled('bag'), true)
+  await chaosStore.syncRuntime()
+  assert.equal(payloads.at(-1)?.enabled, true)
+  assert.deepEqual(readFeatureModuleState(globalThis.localStorage).disabledFeatureIds, [])
+})
+
+test('P2-1 / P2-2 / P2-3 回归：一次性 section 清理、bag 启动与配方网络解耦及速搜文案准确', async () => {
+  // P2-1：BagView 消费一次性 section 后通过 router.replace 清理 section，保留 tab=pickup 便于重复定位
+  const bagView = readRepo('src/domains/bag/BagView.vue')
+  assert.match(bagView, /focusBagSection\(rawSection\)[\s\S]*delete nextQuery\.section[\s\S]*router\.replace\(\{ path: '\/bag', query: nextQuery \}\)/)
+
+  // P2-3：速搜点击子入口启用父模块时提示实际添加的模块名（存取）而非子入口名
+  const palette = readRepo('src/components/Layout/QuickCommandPalette.vue')
+  assert.match(palette, /const featureLabel = featureStore\.catalog\.find\(item => item\.id === action\.featureId\)\?\.label \|\| command\.title/)
+  assert.match(palette, /已添加「\$\{featureLabel\}」模块并打开\$\{command\.title\}/)
+
+  // P2-2：商店配方账号/网络恢复失败时，不得将本地 bag 启动事件标记为 failed，且本地 bag 不等待 waitForAccount
+  const events = []
+  let releaseAccount = null
+  const waitForAccount = () => new Promise(resolve => { releaseAccount = resolve })
+  const scope = {
+    currentServer: serverContext('cn'),
+    electronApi: { chaosRecipe: { stopAutomation: async () => ({ success: true }), closeOverlay: async () => ({ success: true }) } },
+    initBagAutomation: async () => ({ success: true }),
+    useBagStore: () => ({ isStashing: false }),
+    useStashPickupStore: () => ({ running: false, listen: () => () => {}, initializeRuntime: async () => ({ success: true }) }),
+    useJunfengStore: () => ({ running: false, listen: () => () => {}, initializeRuntime: async () => ({ success: true }) }),
+    useBestiaryStore: () => ({ running: false, listen: () => () => {}, initializeRuntime: async () => ({ success: true }) }),
+    useChaosRecipeStore: () => ({
+      automation: { status: 'idle' },
+      listenAutomation: () => () => {},
+      initializeRuntime: async () => ({ success: false, error: '官网接口超时' }),
+      syncRuntime: async () => ({ success: true })
+    }),
+    useFeatureModulesStore: () => ({ enabledFeatures: [{ id: 'bag' }], isEnabled: id => id === 'bag' }),
+    registerFeatureRuntimeAdapter: () => () => {},
+    setFeatureShortcutSynchronizer() {},
+    reportFeatureStartupEvent: (id, status) => events.push([id, status]),
+    ...Object.fromEntries(['useBatchCraftingStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
+  }
+  const installText = readRepo('src/features/installFeatureRuntime.js')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+    .replace('export function installFeatureRuntime', 'function installFeatureRuntime')
+  vm.runInNewContext(`${installText}\nglobalThis.install = installFeatureRuntime`, scope)
+
+  const initPromise = scope.install({ router: {} }).initialize({ waitForAccount })
+  // 等待微任务，确认 bag 已在 waitForAccount 释放前完成 ready
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, [['bag', 'started'], ['bag', 'ready']])
+  releaseAccount()
+  const warnings = await initPromise
+  assert.deepEqual(events, [['bag', 'started'], ['bag', 'ready'], ['recipe', 'started'], ['recipe', 'failed']])
+  assert.deepEqual(JSON.parse(JSON.stringify(warnings)), [{ name: 'recipe', error: '官网接口超时' }])
 })

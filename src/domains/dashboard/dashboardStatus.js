@@ -293,7 +293,7 @@ export function evaluateShopStatus(input = {}) {
   if (!input.authenticated) issues.push('请先在设置页登录国服账号')
   if (!input.league) issues.push('请选择国服赛季')
   if (!Number(input.selectedTabCount)) issues.push('请至少选择一个仓库页')
-  if (!input.snapshot) issues.push('尚未刷新商城配方仓库数据')
+  if (!input.snapshot) issues.push('尚未刷新商店配方仓库数据')
 
   const automationRunning = ['running', 'paused'].includes(input.automationStatus)
   const running = Boolean(input.enabled || automationRunning)
@@ -302,7 +302,7 @@ export function evaluateShopStatus(input = {}) {
     ? `自动取件中 · ${input.activeRecipeLabel || '当前配方'}`
     : input.automationStatus === 'paused'
       ? `自动取件已暂停 · ${input.activeRecipeLabel || '当前配方'}`
-      : '游戏内商城配方控制已开启'
+      : '游戏内商店配方控制已开启'
   const available = !input.snapshot
     ? '待刷新'
     : input.activeRecipeKind === 'set'
@@ -311,13 +311,13 @@ export function evaluateShopStatus(input = {}) {
 
   return createModuleStatus({
     id: 'shop',
-    title: '配方',
+    title: '商店配方',
     route: '/bag?tab=pickup&section=recipe',
-    description: '计算七种商城配方并控制游戏内自动取件。',
+    description: '计算七种商店配方并控制游戏内自动取件。',
     error,
     running,
     issues,
-    readyText: '商城配方仓库数据已加载',
+    readyText: '商店配方仓库数据已加载',
     runningText,
     metrics: [
       { label: '可取数量', value: available },

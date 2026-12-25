@@ -214,15 +214,20 @@ async function executeCommand(command) {
   }
 
   if (action.type === 'enable-and-navigate') {
+    const featureLabel = featureStore.catalog.find(item => item.id === action.featureId)?.label || command.title
     const result = await enableFeatureModule(action.featureId, { store: featureStore })
     if (!result?.success) {
-      ElMessage.error(`${command.title}添加失败：${(result?.warnings || []).join('；')}`)
+      ElMessage.error(`${featureLabel}添加失败：${(result?.warnings || []).join('；')}`)
       return
     }
     if (result.warnings?.length) {
-      ElMessage.warning(`${command.title}已添加；${result.warnings.join('；')}`)
+      ElMessage.warning(`${featureLabel}已添加；${result.warnings.join('；')}`)
     } else {
-      ElMessage.success(`已添加「${command.title}」并打开`)
+      ElMessage.success(
+        featureLabel === command.title
+          ? `已添加「${command.title}」并打开`
+          : `已添加「${featureLabel}」模块并打开${command.title}`
+      )
     }
     await router.push(action.path)
     return

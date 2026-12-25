@@ -110,25 +110,35 @@ export function installFeatureRuntime({ router }) {
     ])
     return { success: true }
   }
-  async function attachBag({ waitForAccount = null } = {}) {
+  async function attachBagLocal() {
     if (!featureDisposers.has('bag')) {
-      setFeatureDisposer('bag', [stashStore.listen(), bestiaryStore.listen(), chaosStore.listenAutomation()])
+      setFeatureDisposer('bag', [stashStore.listen(), bestiaryStore.listen()])
       useJunfengListener('bag')
       useBagListener('bag')
-    }
-    const initChaosRecipe = async () => {
-      if (typeof waitForAccount === 'function') await waitForAccount()
-      return chaosStore.initializeRuntime({ preserveEnabledOnFailure: true })
     }
     const results = await Promise.all([
       initBagAutomation({ restoreEnabled: true }),
       stashStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
       junfengStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
-      bestiaryStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
-      initChaosRecipe()
+      bestiaryStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
     ])
     const failure = results.find(result => !successful(result))
     return failure || { success: true }
+  }
+  async function attachBagChaosRecipe({ waitForAccount = null } = {}) {
+    if (typeof waitForAccount === 'function') await waitForAccount()
+    if (!featureEnabled('bag')) return { success: true }
+    if (!featureDisposers.has('bag-chaos-recipe')) {
+      setFeatureDisposer('bag-chaos-recipe', chaosStore.listenAutomation())
+    }
+    return chaosStore.initializeRuntime({ preserveEnabledOnFailure: true })
+  }
+  async function attachBag() {
+    const localResult = await attachBagLocal()
+    if (!successful(localResult)) return localResult
+    // 商店配方恢复依赖官网账号与网络接口，失败时隔离记录而不阻断本地存取模块启用
+    void attachBagChaosRecipe().catch(() => {})
+    return { success: true }
   }
   async function attachCombat() { await Promise.all([initCombatAssist(), initMapMechanicRoller()]); return { success: true } }
   async function attachPriceCheck() {
@@ -179,7 +189,7 @@ export function installFeatureRuntime({ router }) {
           () => stashStore.syncRuntime({ enabled: false }), () => junfengStore.sync({ enabled: false }),
           () => bestiaryStore.sync({ enabled: false }), () => chaosStore.syncRuntime({ enabled: false })
         ])
-        if (result.success) { releaseBagListener('bag'); disposeFeature('bag'); releaseJunfengListener('bag') }
+        if (result.success) { releaseBagListener('bag'); disposeFeature('bag'); disposeFeature('bag-chaos-recipe'); releaseJunfengListener('bag') }
         return result
       },
       resume: attachBag
@@ -262,7 +272,7 @@ export function installFeatureRuntime({ router }) {
         reportFeatureStartupEvent(feature.id, 'started')
         try {
           const result = feature.id === 'bag'
-            ? await adapter.resume({ waitForAccount })
+            ? await attachBagLocal()
             : await adapter.resume()
           reportFeatureStartupEvent(feature.id, successful(result) ? 'ready' : 'failed')
           if (!successful(result)) warnings.push({ name: feature.id, error: result?.error || '模块恢复失败' })
@@ -271,6 +281,23 @@ export function installFeatureRuntime({ router }) {
           warnings.push({ name: feature.id, error: error?.message || String(error) })
         }
       })
+    const bagEnabled = featureStore.enabledFeatures.some(feature => feature.id === 'bag')
+    const recipeAvailable = !(currentServer.id === 'international' && currentServer.capabilities.recipe?.available === false)
+    if (bagEnabled && recipeAvailable) {
+      tasks.push((async () => {
+        if (typeof waitForAccount === 'function') await waitForAccount()
+        if (!featureEnabled('bag')) return
+        reportFeatureStartupEvent('recipe', 'started')
+        try {
+          const result = await attachBagChaosRecipe()
+          reportFeatureStartupEvent('recipe', successful(result) ? 'ready' : 'failed')
+          if (!successful(result)) warnings.push({ name: 'recipe', error: result?.error || '商店配方恢复失败' })
+        } catch (error) {
+          reportFeatureStartupEvent('recipe', 'failed')
+          warnings.push({ name: 'recipe', error: error?.message || String(error) })
+        }
+      })())
+    }
     await Promise.all(tasks)
     return warnings
   }
