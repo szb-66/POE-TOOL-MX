@@ -3,6 +3,7 @@
     ref="controlShell"
     class="control-shell"
     :class="{ 'junfeng-only': state.rewardDetected }"
+    :data-hydrated="hydrated ? 'true' : 'false'"
   >
     <div
       class="drag-handle"
@@ -126,6 +127,7 @@ const state = reactive({
   junfengAutomation: { status: 'idle' }
 })
 const busy = ref('')
+const hydrated = ref(false)
 const recipeMenuOpen = ref(false)
 const activeRecipeOption = computed(() =>
   state.recipeOptions.find((option) => option.value === state.activeRecipeId)
@@ -152,20 +154,53 @@ const recipeMenu = ref(null)
 let disposeState
 let resizeObserver
 let lastRectsKey = ''
+let lastReportedWidth = 0
+let lastReportedHeight = 0
+let pendingIncomingResponse = null
+let unmounted = false
 let pendingActionFailure = ''
 let pendingJunfengFailure = ''
 let pendingSelectionFailure = ''
 const drag = createOverlayDrag((message) => electronApi.chaosRecipe.moveControl(message), { finalCoordinates: true })
 
-useOverlayFontScale(null, {
+const fontScale = useOverlayFontScale(null, {
   onChange: () => {
+    if (!hydrated.value) return
     void nextTick(reportContentSize)
   }
 })
 
 function applyState(response) {
   const snapshot = response?.success ? response.data : response
-  if (snapshot) Object.assign(state, snapshot)
+  if (!snapshot) return
+  if (snapshot.visible === false && hydrated.value) {
+    // 窗口隐藏期间保留上一次可见时的按钮启用样式与布局尺寸，避免隐藏前把「取出物品」等按钮刷成灰暗禁用态导致下次重显首帧闪变；
+    // 仅同步模块开关与自动化运行结束状态，防止下次重显残留旧的「停止」文案；仅在布局可见按钮结构变化时才重测隐藏窗尺寸。
+    const layoutChanged = (
+      state.recipeEnabled !== Boolean(snapshot.recipeEnabled) ||
+      state.stashPickupEnabled !== Boolean(snapshot.stashPickupEnabled) ||
+      state.junfengEnabled !== Boolean(snapshot.junfengEnabled)
+    )
+    state.visible = false
+    state.recipeEnabled = Boolean(snapshot.recipeEnabled)
+    state.stashPickupEnabled = Boolean(snapshot.stashPickupEnabled)
+    state.junfengEnabled = Boolean(snapshot.junfengEnabled)
+    if (snapshot.automation) state.automation = snapshot.automation
+    if (snapshot.stashPickupAutomation) state.stashPickupAutomation = snapshot.stashPickupAutomation
+    if (snapshot.junfengAutomation) state.junfengAutomation = snapshot.junfengAutomation
+    state.stashPickupRunning = Boolean(snapshot.stashPickupRunning)
+    state.junfengRunning = Boolean(snapshot.junfengRunning)
+    if (snapshot.stashPickupAutomation?.status !== 'running' && snapshot.stashPickupLabel) {
+      state.stashPickupLabel = snapshot.stashPickupLabel
+    }
+    if (!snapshot.junfengRunning && snapshot.junfengButtonLabel) {
+      state.junfengButtonLabel = snapshot.junfengButtonLabel
+    }
+    recipeMenuOpen.value = false
+    if (layoutChanged) void nextTick(reportContentSize)
+    return
+  }
+  Object.assign(state, snapshot)
   if (pendingActionFailure) {
     state.actionReason = pendingActionFailure
     pendingActionFailure = ''
@@ -179,10 +214,11 @@ function applyState(response) {
     pendingSelectionFailure = ''
   }
   if (!state.canSelectRecipe) recipeMenuOpen.value = false
-  void nextTick(reportContentSize)
+  if (hydrated.value) void nextTick(reportContentSize)
 }
 
-function syncInteractiveRects() {
+function syncInteractiveRects({ force = false } = {}) {
+  if (!force && !hydrated.value) return
   const root = controlShell.value
   if (!root) return
   const rects = collectVisibleInteractiveRects(root, '.drag-handle, button', 2)
@@ -192,24 +228,30 @@ function syncInteractiveRects() {
   electronApi.chaosRecipe.syncControlInteractiveRects?.(rects)
 }
 
-function reportContentSize() {
+function reportContentSize(options = {}) {
+  const force = Boolean(options?.force)
+  if (!force && !hydrated.value) return
   const bounds = controlShell.value?.getBoundingClientRect()
   if (!bounds?.width || !bounds?.height) return
   const menuBounds = recipeMenuOpen.value ? recipeMenu.value?.getBoundingClientRect?.() : null
   const width = Math.ceil(Math.max(bounds.width, bounds.right, menuBounds ? menuBounds.right + 4 : 0))
   const height = Math.ceil(Math.max(bounds.height, bounds.bottom, menuBounds ? menuBounds.bottom + 4 : 0))
-  electronApi.chaosRecipe.resizeControl({ width, height })
-  syncInteractiveRects()
+  if (width !== lastReportedWidth || height !== lastReportedHeight) {
+    lastReportedWidth = width
+    lastReportedHeight = height
+    electronApi.chaosRecipe.resizeControl({ width, height })
+  }
+  syncInteractiveRects({ force })
 }
 
 watch(recipeMenu, (el, prev) => {
   if (prev) resizeObserver?.unobserve(prev)
   if (el) resizeObserver?.observe(el)
-  void nextTick(reportContentSize)
+  if (hydrated.value) void nextTick(reportContentSize)
 })
 
 watch(recipeMenuOpen, () => {
-  void nextTick(reportContentSize)
+  if (hydrated.value) void nextTick(reportContentSize)
 })
 
 async function run(kind) {
@@ -264,13 +306,31 @@ async function selectControlRecipe(recipeId, event) {
 }
 
 onMounted(async () => {
+  unmounted = false
+  disposeState = electronApi.chaosRecipe.onControlState((response) => {
+    if (!hydrated.value) {
+      pendingIncomingResponse = response
+      return
+    }
+    applyState(response)
+  })
+  const [initialResponse] = await Promise.all([
+    Promise.resolve(electronApi.chaosRecipe.getControlState()).catch(() => null),
+    fontScale.ready
+  ])
+  if (unmounted) return
+  applyState(pendingIncomingResponse || initialResponse)
+  pendingIncomingResponse = null
+  await nextTick()
+  if (unmounted) return
+  reportContentSize({ force: true })
+  hydrated.value = true
   resizeObserver = new ResizeObserver(reportContentSize)
   if (controlShell.value) resizeObserver.observe(controlShell.value)
   if (recipeMenu.value) resizeObserver.observe(recipeMenu.value)
-  disposeState = electronApi.chaosRecipe.onControlState(applyState)
-  applyState(await electronApi.chaosRecipe.getControlState())
 })
 onUnmounted(() => {
+  unmounted = true
   drag.dispose()
   resizeObserver?.disconnect()
   disposeState?.()
@@ -301,6 +361,9 @@ onUnmounted(() => {
   box-shadow: none;
   font-family: var(--font-ui);
   user-select: none;
+}
+.control-shell[data-hydrated='false'] {
+  opacity: 0;
 }
 .control-shell.junfeng-only {
   grid-template-rows: minmax(var(--overlay-control-height-large), auto);

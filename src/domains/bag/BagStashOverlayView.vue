@@ -1,5 +1,5 @@
 <template>
-  <div ref="overlayShell" class="bag-overlay" :title="overlayTitle">
+  <div ref="overlayShell" class="bag-overlay" :data-hydrated="hydrated ? 'true' : 'false'" :title="overlayTitle">
     <div
       class="drag-handle"
       title="拖动浮层"
@@ -56,14 +56,20 @@ const state = ref({
   label: '自动入库'
 })
 const starting = ref(false)
+const hydrated = ref(false)
 const overlayShell = ref(null)
 let disposeState
 let resizeObserver
 let lastRectsKey = ''
+let lastReportedWidth = 0
+let lastReportedHeight = 0
+let pendingIncomingSnapshot = null
+let unmounted = false
 const drag = createOverlayDrag((message) => electronApi.bag.moveOverlay(message))
 
-useOverlayFontScale(null, {
+const fontScale = useOverlayFontScale(null, {
   onChange: () => {
+    if (!hydrated.value) return
     void nextTick(syncGeometry)
   }
 })
@@ -89,16 +95,20 @@ const buttonAriaLabel = computed(() => {
   return state.value.disabled ? displayDisabledReason.value : state.value.label
 })
 
-function reportContentSize() {
+function reportContentSize({ force = false } = {}) {
+  if (!force && !hydrated.value) return
   const bounds = overlayShell.value?.getBoundingClientRect()
   if (!bounds?.width || !bounds?.height) return
-  electronApi.bag.resizeOverlay?.({
-    width: Math.ceil(bounds.width),
-    height: Math.ceil(bounds.height)
-  })
+  const width = Math.ceil(bounds.width)
+  const height = Math.ceil(bounds.height)
+  if (width === lastReportedWidth && height === lastReportedHeight) return
+  lastReportedWidth = width
+  lastReportedHeight = height
+  electronApi.bag.resizeOverlay?.({ width, height })
 }
 
-function syncInteractiveRects() {
+function syncInteractiveRects({ force = false } = {}) {
+  if (!force && !hydrated.value) return
   const root = overlayShell.value
   if (!root) return
   const rects = collectVisibleInteractiveRects(root, '.drag-handle, button', 2)
@@ -108,23 +118,41 @@ function syncInteractiveRects() {
   electronApi.bag.syncOverlayInteractiveRects?.(rects)
 }
 
-function syncGeometry() {
-  reportContentSize()
-  syncInteractiveRects()
+function syncGeometry(options = {}) {
+  reportContentSize(options)
+  syncInteractiveRects(options)
 }
 
 function applyState(snapshot) {
-  if (snapshot) state.value = { ...state.value, ...snapshot }
-  if (snapshot?.stashing) starting.value = false
-  void nextTick(syncGeometry)
+  if (!snapshot) return
+  if (snapshot.visible === false && !snapshot.stashing) {
+    // 窗口处于隐藏/预热态时保持亮金待命外观，避免隐藏前被刷成灰暗 disabled 态导致下次重显首帧闪变；
+    // 若刚结束入库状态则在隐藏态收回到标准按钮尺寸，确保下次显示尺寸一步到位。
+    const wasStashing = Boolean(state.value.stashing)
+    starting.value = false
+    state.value = {
+      ...state.value,
+      ...snapshot,
+      visible: false,
+      stashing: false,
+      disabled: false,
+      label: '自动入库'
+    }
+    if (hydrated.value && wasStashing) void nextTick(syncGeometry)
+    return
+  }
+  state.value = { ...state.value, ...snapshot }
+  if (snapshot.stashing) starting.value = false
+  if (hydrated.value) void nextTick(syncGeometry)
 }
 
 watch([starting, buttonText], () => {
+  if (!hydrated.value) return
   void nextTick(syncGeometry)
 })
 
 async function startStash() {
-  if (state.value.disabled || starting.value) return
+  if (!state.value.visible || state.value.disabled || starting.value) return
   starting.value = true
   try {
     const result = await electronApi.bag.startStash()
@@ -144,13 +172,31 @@ function startStashFromPointer(event) {
 }
 
 onMounted(async () => {
+  unmounted = false
+  disposeState = electronApi.bag.onOverlayState((snapshot) => {
+    if (!hydrated.value) {
+      pendingIncomingSnapshot = snapshot
+      return
+    }
+    applyState(snapshot)
+  })
+  const [initialSnapshot] = await Promise.all([
+    Promise.resolve(electronApi.bag.getOverlayState()).catch(() => null),
+    fontScale.ready
+  ])
+  if (unmounted) return
+  applyState(pendingIncomingSnapshot || initialSnapshot)
+  pendingIncomingSnapshot = null
+  await nextTick()
+  if (unmounted) return
+  syncGeometry({ force: true })
+  hydrated.value = true
   resizeObserver = new ResizeObserver(syncGeometry)
   if (overlayShell.value) resizeObserver.observe(overlayShell.value)
-  disposeState = electronApi.bag.onOverlayState(applyState)
-  applyState(await electronApi.bag.getOverlayState())
 })
 
 onUnmounted(() => {
+  unmounted = true
   drag.dispose()
   resizeObserver?.disconnect()
   disposeState?.()
@@ -180,6 +226,9 @@ onUnmounted(() => {
   padding: var(--overlay-space-2);
   font-family: var(--font-ui);
   user-select: none;
+}
+.bag-overlay[data-hydrated='false'] {
+  opacity: 0;
 }
 .drag-handle {
   z-index: 2;

@@ -26,6 +26,7 @@ import {
   normalizeInteractiveRects
 } from '../window/overlayDrag.js'
 import { installExternalLinkPolicy } from '../window/externalLinks.js'
+import { setWindowVisibilityImmediately } from '../window/transitions.js'
 import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 import { normalizeAutomationTiming } from '../../../shared/operationDelay.js'
 import { formatJunfengButtonLabel } from '../junfeng/progress.js'
@@ -46,6 +47,8 @@ export class ChaosRecipeControlOverlay {
     this.dragMoved = false
     this.statePublisher = createLoadAwarePublisher()
     this.contentSize = { ...CHAOS_CONTROL_DIP_SIZE }
+    this.appliedBounds = null
+    this.lastPublishedStateKey = ''
     this.interactiveRects = []
     this.passthrough = typeof OverlayDragPassthroughController === 'function'
       ? new OverlayDragPassthroughController({
@@ -329,6 +332,7 @@ export class ChaosRecipeControlOverlay {
       width: this.contentSize.width,
       height: this.contentSize.height,
       frame: false,
+      thickFrame: false,
       transparent: true,
       backgroundColor: '#00000000',
       alwaysOnTop: true,
@@ -349,7 +353,10 @@ export class ChaosRecipeControlOverlay {
     lockWindowTitle(createdWindow, WINDOW_TITLES.CHAOS_RECIPE_CONTROL_OVERLAY)
     installExternalLinkPolicy(createdWindow.webContents, () => {})
     this.windowLoaded = false
+    this.appliedBounds = null
+    this.lastPublishedStateKey = ''
     createdWindow.setAlwaysOnTop(true, 'screen-saver')
+    createdWindow.setContentProtection?.(true)
     createdWindow.on('close', () => {
       this.passthrough?.stop()
       this.finishDrag()
@@ -358,6 +365,8 @@ export class ChaosRecipeControlOverlay {
       this.passthrough?.stop()
       this.finishDrag()
       this.interactiveRects = []
+      this.appliedBounds = null
+      this.lastPublishedStateKey = ''
       if (this.window === createdWindow) { this.window = null; this.windowLoaded = false }
     })
     createdWindow.webContents.on('render-process-gone', () => {
@@ -367,6 +376,7 @@ export class ChaosRecipeControlOverlay {
     createdWindow.webContents.once('did-finish-load', () => {
       if (this.window === createdWindow && !createdWindow.isDestroyed()) {
         this.windowLoaded = true
+        this.lastPublishedStateKey = ''
         this.sync()
       }
     })
@@ -381,6 +391,27 @@ export class ChaosRecipeControlOverlay {
       if (this.window === createdWindow) { this.window = null; this.windowLoaded = false }
     })
     return createdWindow
+  }
+
+  showWindow(window = this.window) {
+    if (!window || window.isDestroyed()) return
+    // 先在隐藏态预同步穿透属性，避免 showInactive 后再改写 WS_EX_TRANSPARENT 引发 DWM 二次重绘闪烁
+    if (this.canUsePassthrough(window)) this.passthrough.sync()
+    if (typeof setWindowVisibilityImmediately === 'function') {
+      setWindowVisibilityImmediately(window, true, app?.commandLine)
+    } else {
+      window.setAlwaysOnTop?.(true, 'screen-saver')
+      window.showInactive()
+    }
+  }
+
+  hideWindow(window = this.window) {
+    if (!window || window.isDestroyed()) return
+    if (typeof setWindowVisibilityImmediately === 'function') {
+      setWindowVisibilityImmediately(window, false, app?.commandLine)
+    } else {
+      window.hide()
+    }
   }
 
   sync() {
@@ -400,23 +431,29 @@ export class ChaosRecipeControlOverlay {
     if (placement && this.dragSession.active && this.dragMoved) {
       this.runtime.controlOverlayOffset = placement.offset
     }
-    this.statePublisher.publish(window.webContents, () => {
-      if (!window.isDestroyed()) window.webContents.send('chaos-recipe-control-state', {
-        ...state,
-        offset: normalizeControlOffset(this.runtime.controlOverlayOffset)
+    const payload = {
+      ...state,
+      offset: normalizeControlOffset(this.runtime.controlOverlayOffset)
+    }
+    const payloadKey = JSON.stringify(payload)
+    if (payloadKey !== this.lastPublishedStateKey) {
+      this.statePublisher.publish(window.webContents, () => {
+        if (!window.isDestroyed()) {
+          this.lastPublishedStateKey = payloadKey
+          window.webContents.send('chaos-recipe-control-state', payload)
+        }
       })
-    })
+    }
     const loading = !this.windowLoaded && typeof window.webContents?.isLoadingMainFrame === 'function' && window.webContents.isLoadingMainFrame()
     if (state.visible && placement) {
       if (!loading && !window.isVisible()) {
-        window.setAlwaysOnTop?.(true, 'screen-saver')
-        window.showInactive()
+        this.showWindow(window)
       }
       if (!loading && this.canUsePassthrough(window)) this.passthrough.start()
     } else {
       this.passthrough?.stop()
       this.finishDrag()
-      if (window.isVisible()) window.hide()
+      if (window.isVisible()) this.hideWindow(window)
     }
     if (!app.isPackaged && (state.rewardDetected !== this.lastPerformanceRewardDetected || performance.now() - started >= 16)) {
       console.debug('[君锋镇性能]', { phase: 'overlay-sync', rewardDetected: state.rewardDetected,
@@ -441,10 +478,23 @@ export class ChaosRecipeControlOverlay {
       this.contentSize
     )
     if (placement) {
-      const { x, y, width, height } = placement
-      const current = this.window.getBounds()
-      if (current.x !== x || current.y !== y || current.width !== width || current.height !== height) {
-        this.window.setBounds({ x, y, width, height }, false)
+      const targetBounds = {
+        x: placement.x,
+        y: placement.y,
+        width: placement.width,
+        height: placement.height
+      }
+      // 以最近一次下发的逻辑 bounds 作为基线，避免 Windows 高分屏 getBounds() 1 DIP 舍入偏差导致每次 sync 重复 setBounds
+      const reference = this.appliedBounds || this.window.getBounds()
+      if (
+        !this.appliedBounds ||
+        reference.x !== targetBounds.x ||
+        reference.y !== targetBounds.y ||
+        reference.width !== targetBounds.width ||
+        reference.height !== targetBounds.height
+      ) {
+        this.window.setBounds(targetBounds, false)
+        this.appliedBounds = targetBounds
       }
     }
     return placement
@@ -483,7 +533,7 @@ export class ChaosRecipeControlOverlay {
   moveToDip(x, y) {
     if (!this.window || this.window.isDestroyed() || !this.detection.gameBounds) return null
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null
-    const current = this.window.getBounds()
+    const current = this.appliedBounds || this.window.getBounds()
     if (current.x === Math.round(x) && current.y === Math.round(y)) return null
     const physical = process.platform === 'win32'
       ? screen.dipToScreenPoint({ x: Math.round(x), y: Math.round(y) })
@@ -503,7 +553,7 @@ export class ChaosRecipeControlOverlay {
     if (point.phase === 'start') {
       if (!this.dragSession.active) {
         this.dragMoved = false
-        if (this.dragSession.begin(senderId, point, this.window.getBounds()) && this.canUsePassthrough()) {
+        if (this.dragSession.begin(senderId, point, this.appliedBounds || this.window.getBounds()) && this.canUsePassthrough()) {
           this.passthrough.setDragging(true)
         }
       }
@@ -541,6 +591,8 @@ export class ChaosRecipeControlOverlay {
     this.window = null
     this.windowLoaded = false
     this.interactiveRects = []
+    this.appliedBounds = null
+    this.lastPublishedStateKey = ''
     this.contentSize = { ...CHAOS_CONTROL_DIP_SIZE }
   }
 

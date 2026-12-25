@@ -1,7 +1,7 @@
 /**
  * Purpose: 窗口管理模块门面，统一装配主窗口、制作浮窗、背包浮窗、剧情浮窗、屏幕框选器与调试浮窗，保持导出签名 100% 兼容。
  */
-import { BrowserWindow, screen, nativeImage, nativeTheme, desktopCapturer } from 'electron'
+import { app, BrowserWindow, screen, nativeImage, nativeTheme, desktopCapturer } from 'electron'
 import {
   getDisplayPhysicalBounds,
   hasUsefulPixelVariance,
@@ -59,7 +59,8 @@ const bagOverlay = createBagOverlayController({
   screen,
   loadWindowState,
   saveWindowState,
-  installExternalLinkPolicy
+  installExternalLinkPolicy,
+  commandLine: app?.commandLine
 })
 
 const storyOverlay = createStoryOverlayController({

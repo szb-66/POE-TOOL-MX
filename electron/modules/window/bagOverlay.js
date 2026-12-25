@@ -8,6 +8,7 @@ import {
   isPointInInteractiveRects,
   normalizeInteractiveRects
 } from './overlayDrag.js'
+import { setWindowVisibilityImmediately } from './transitions.js'
 import {
   OVERLAY_PRELOAD_PATH,
   WINDOW_TITLES,
@@ -83,11 +84,14 @@ export function createBagOverlayController({
   screen,
   loadWindowState,
   saveWindowState,
-  installExternalLinkPolicy
+  installExternalLinkPolicy,
+  commandLine = null
 }) {
   let bagStashOverlayWindow = null
   let bagStashOverlaySnapshot = null
   let currentSize = { ...BAG_OVERLAY_SIZE }
+  let appliedBounds = null
+  let lastPublishedSnapshotKey = ''
   let interactiveRects = []
 
   const passthrough = new OverlayDragPassthroughController({
@@ -105,15 +109,39 @@ export function createBagOverlayController({
     )
   }
 
-  function publishBagStashOverlayState() {
+  function showBagOverlayWindow(window = bagStashOverlayWindow) {
+    if (!window || window.isDestroyed()) return
+    // 先在隐藏态预同步穿透属性，避免 showInactive 后再改写 WS_EX_TRANSPARENT 引发 DWM 二次重绘闪烁
+    if (canUsePassthrough(window)) passthrough.sync()
+    if (typeof setWindowVisibilityImmediately === 'function') {
+      setWindowVisibilityImmediately(window, true, commandLine)
+    } else {
+      window.setAlwaysOnTop?.(true, 'screen-saver')
+      window.showInactive()
+    }
+  }
+
+  function hideBagOverlayWindow(window = bagStashOverlayWindow) {
+    if (!window || window.isDestroyed()) return
+    if (typeof setWindowVisibilityImmediately === 'function') {
+      setWindowVisibilityImmediately(window, false, commandLine)
+    } else {
+      window.hide()
+    }
+  }
+
+  function publishBagStashOverlayState({ force = false } = {}) {
     if (!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed() || !bagStashOverlaySnapshot) return
+    const key = JSON.stringify(bagStashOverlaySnapshot)
+    if (!force && key === lastPublishedSnapshotKey) return
+    lastPublishedSnapshotKey = key
     bagStashOverlayWindow.webContents.send('bag-stash-overlay-state', bagStashOverlaySnapshot)
   }
 
-  function createBagStashOverlayWindow(initialSnapshot = null) {
+  function createBagStashOverlayWindow(initialSnapshot = null, { publish = true } = {}) {
     if (initialSnapshot) bagStashOverlaySnapshot = initialSnapshot
     if (bagStashOverlayWindow && !bagStashOverlayWindow.isDestroyed()) {
-      publishBagStashOverlayState()
+      if (publish) publishBagStashOverlayState()
       return bagStashOverlayWindow
     }
 
@@ -125,6 +153,7 @@ export function createBagOverlayController({
     bagStashOverlayWindow = new BrowserWindow(createOverlayWindowOptions({
       ...bounds,
       frame: false,
+      thickFrame: false,
       transparent: true,
       backgroundColor: '#00000000',
       alwaysOnTop: true,
@@ -136,26 +165,34 @@ export function createBagOverlayController({
       hasShadow: false,
       webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
     }, { title: WINDOW_TITLES.BAG_STASH_OVERLAY }))
+    appliedBounds = { ...bounds }
+    lastPublishedSnapshotKey = ''
     lockWindowTitle(bagStashOverlayWindow, WINDOW_TITLES.BAG_STASH_OVERLAY)
     installExternalLinkPolicy(bagStashOverlayWindow.webContents, () => {})
     bagStashOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
+    bagStashOverlayWindow.setContentProtection?.(true)
     loadAppRoute(bagStashOverlayWindow, { hash: '/bag-stash-overlay' })
 
     bagStashOverlayWindow.webContents.once('did-finish-load', () => {
       if (!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) return
-      publishBagStashOverlayState()
+      publishBagStashOverlayState({ force: true })
       if (bagStashOverlaySnapshot?.visible) {
-        bagStashOverlayWindow.setAlwaysOnTop?.(true, 'screen-saver')
-        bagStashOverlayWindow.showInactive()
+        if (!bagStashOverlayWindow.isVisible()) {
+          showBagOverlayWindow(bagStashOverlayWindow)
+        }
         if (canUsePassthrough()) passthrough.start()
       } else {
         passthrough.stop()
-        if (bagStashOverlayWindow.isVisible()) bagStashOverlayWindow.hide()
+        if (bagStashOverlayWindow.isVisible()) hideBagOverlayWindow(bagStashOverlayWindow)
       }
     })
 
     let saveTimer
     bagStashOverlayWindow.on('move', () => {
+      if (bagStashOverlayWindow && !bagStashOverlayWindow.isDestroyed() && appliedBounds) {
+        const { x, y } = bagStashOverlayWindow.getBounds()
+        appliedBounds = { ...appliedBounds, x, y }
+      }
       clearTimeout(saveTimer)
       saveTimer = setTimeout(() => {
         if (!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) return
@@ -168,6 +205,8 @@ export function createBagOverlayController({
       passthrough.stop()
       interactiveRects = []
       currentSize = { ...BAG_OVERLAY_SIZE }
+      appliedBounds = null
+      lastPublishedSnapshotKey = ''
       bagStashOverlayWindow = null
     })
     return bagStashOverlayWindow
@@ -179,20 +218,30 @@ export function createBagOverlayController({
     if ((!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) && !snapshot.visible) {
       return true
     }
-    const overlay = createBagStashOverlayWindow(snapshot)
+    const overlay = createBagStashOverlayWindow(snapshot, { publish: false })
     if (overlay.webContents.isLoadingMainFrame()) return true
     publishBagStashOverlayState()
     if (snapshot.visible) {
       if (!overlay.isVisible()) {
-        overlay.setAlwaysOnTop?.(true, 'screen-saver')
-        overlay.showInactive()
+        if (typeof showBagOverlayWindow === 'function') {
+          showBagOverlayWindow(overlay)
+        } else {
+          overlay.setAlwaysOnTop?.(true, 'screen-saver')
+          overlay.showInactive()
+        }
       }
       if (typeof canUsePassthrough === 'function' && typeof passthrough !== 'undefined' && canUsePassthrough(overlay)) {
         passthrough.start()
       }
     } else {
       if (typeof passthrough !== 'undefined') passthrough.stop()
-      if (overlay.isVisible()) overlay.hide()
+      if (overlay.isVisible()) {
+        if (typeof hideBagOverlayWindow === 'function') {
+          hideBagOverlayWindow(overlay)
+        } else {
+          overlay.hide()
+        }
+      }
     }
     return true
   }
@@ -202,21 +251,29 @@ export function createBagOverlayController({
     const sizeChanged = next.width !== currentSize.width || next.height !== currentSize.height
     currentSize = next
     if (!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) return next
+    if (!sizeChanged && appliedBounds && appliedBounds.width === next.width && appliedBounds.height === next.height) {
+      return next
+    }
     const current = bagStashOverlayWindow.getBounds()
-    if (!sizeChanged && current.width === next.width && current.height === next.height) return next
+    if (!sizeChanged && current.width === next.width && current.height === next.height) {
+      appliedBounds = { x: current.x, y: current.y, width: next.width, height: next.height }
+      return next
+    }
     const workArea = typeof screen?.getDisplayNearestPoint === 'function'
       ? screen.getDisplayNearestPoint({ x: current.x, y: current.y })?.workArea
       : null
     const nextBounds = workArea
       ? getBagOverlayDragBounds({ x: current.x, y: current.y }, workArea, next)
       : { x: current.x, y: current.y, width: next.width, height: next.height }
+    const reference = appliedBounds || current
     if (
-      current.x !== nextBounds.x ||
-      current.y !== nextBounds.y ||
-      current.width !== nextBounds.width ||
-      current.height !== nextBounds.height
+      reference.x !== nextBounds.x ||
+      reference.y !== nextBounds.y ||
+      reference.width !== nextBounds.width ||
+      reference.height !== nextBounds.height
     ) {
       bagStashOverlayWindow.setBounds(nextBounds, false)
+      appliedBounds = { ...nextBounds }
     }
     if (canUsePassthrough() && bagStashOverlayWindow.isVisible()) passthrough.sync()
     return next
@@ -247,6 +304,8 @@ export function createBagOverlayController({
     bagStashOverlaySnapshot = null
     interactiveRects = []
     currentSize = { ...BAG_OVERLAY_SIZE }
+    appliedBounds = null
+    lastPublishedSnapshotKey = ''
     if (bagStashOverlayWindow && !bagStashOverlayWindow.isDestroyed()) bagStashOverlayWindow.close()
     bagStashOverlayWindow = null
   }

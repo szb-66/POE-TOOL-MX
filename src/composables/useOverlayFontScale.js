@@ -45,12 +45,22 @@ export function useOverlayFontScale(target, { applyToRoot = true, enabled = true
   const scalePercent = computed(() => resolveOverlayFontScalePercent(config.value, target))
   const scaleFactor = computed(() => resolveOverlayFontScaleFactor(config.value, target))
 
-  function syncRoot() {
+  let lastNotifiedFactor = null
+  let resolveReady
+  const ready = new Promise((resolve) => {
+    resolveReady = resolve
+  })
+
+  function syncRoot({ forceNotify = false } = {}) {
+    const nextFactor = scaleFactor.value
     if (applyToRoot) {
-      applyOverlayFontScaleToRoot(scaleFactor.value)
+      applyOverlayFontScaleToRoot(nextFactor)
     }
-    if (typeof onChange === 'function') {
-      onChange(scaleFactor.value, scalePercent.value, config.value)
+    if (typeof onChange === 'function' && (forceNotify || nextFactor !== lastNotifiedFactor)) {
+      lastNotifiedFactor = nextFactor
+      onChange(nextFactor, scalePercent.value, config.value)
+    } else {
+      lastNotifiedFactor = nextFactor
     }
   }
 
@@ -67,8 +77,11 @@ export function useOverlayFontScale(target, { applyToRoot = true, enabled = true
 
   onMounted(async () => {
     unmounted = false
-    if (!enabled) return
-    syncRoot()
+    if (!enabled) {
+      resolveReady?.(scaleFactor.value)
+      return
+    }
+    syncRoot({ forceNotify: true })
     if (electronApi.overlayFontScale?.onChanged) {
       unsubscribe = electronApi.overlayFontScale.onChanged((nextConfig) => {
         if (unmounted) return
@@ -82,11 +95,14 @@ export function useOverlayFontScale(target, { applyToRoot = true, enabled = true
       }
     } catch {
       // 主进程未就绪或非 Electron 预览环境保留本地值
+    } finally {
+      resolveReady?.(scaleFactor.value)
     }
   })
 
   onBeforeUnmount(() => {
     unmounted = true
+    resolveReady?.(scaleFactor.value)
     unsubscribe?.()
     unsubscribe = null
     if (applyToRoot) {
@@ -98,6 +114,7 @@ export function useOverlayFontScale(target, { applyToRoot = true, enabled = true
     config,
     scalePercent,
     scaleFactor,
+    ready,
     applyConfig
   }
 }
