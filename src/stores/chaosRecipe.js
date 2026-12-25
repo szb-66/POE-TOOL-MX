@@ -146,9 +146,10 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
     let savedTiming = {}
     try { savedTiming = JSON.parse(localStorage.getItem('settings') || '{}') } catch {}
     const timing = normalizeAutomationTiming(savedTiming)
+    const { calibration: _ignoredSettingsCalibration, ...restSettings } = JSON.parse(JSON.stringify(settings.value))
+    const { calibration: _ignoredOverrideCalibration, ...restOverrides } = overrides || {}
     return {
-      ...JSON.parse(JSON.stringify(settings.value)),
-      calibration: JSON.parse(JSON.stringify(stashGridCalibration.value)),
+      ...restSettings,
       league: league.value,
       selectedItemIds: [...activeSelectedItemIds.value],
       selectedItemIdsByRecipe: JSON.parse(JSON.stringify(singleSelections.value)),
@@ -156,7 +157,8 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
       operationDelayMs: timing.operationDelayMs,
       fixedTiming: timing.fixedTiming,
       ...interfaceDetectionStore.runtime(),
-      ...overrides
+      ...restOverrides,
+      calibration: JSON.parse(JSON.stringify(stashGridCalibration.value))
     }
   }
 

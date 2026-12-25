@@ -112,12 +112,38 @@ export class ChaosRecipeControlOverlay {
     this.sync()
   }
 
+  setCalibration(calibration = null) {
+    if (!calibration || typeof calibration !== 'object') return this.getState()
+    const nextCalibration = {
+      root: calibration.root ? structuredClone(calibration.root) : null,
+      folder: calibration.folder ? structuredClone(calibration.folder) : null
+    }
+    this.runtime = {
+      ...this.runtime,
+      calibration: nextCalibration,
+      stashGridCalibration: structuredClone(nextCalibration)
+    }
+    this.sync()
+    return this.getState()
+  }
+
   setRuntime(runtime = {}) {
     const dragOffset = this.dragSession.active ? this.runtime.controlOverlayOffset : undefined
     this.enabled = Boolean(runtime.enabled)
+    const incomingCalibration = Object.hasOwn(runtime, 'calibration')
+      ? runtime.calibration
+      : (Object.hasOwn(runtime, 'stashGridCalibration') ? runtime.stashGridCalibration : this.runtime.calibration)
+    const fallbackCalibration = runtime.stashGridCalibration
+    const mergedCalibration = incomingCalibration && typeof incomingCalibration === 'object'
+      ? {
+          root: incomingCalibration.root ?? fallbackCalibration?.root ?? null,
+          folder: incomingCalibration.folder ?? fallbackCalibration?.folder ?? null
+        }
+      : this.runtime.calibration
     this.runtime = {
       ...this.runtime,
       ...structuredClone(runtime),
+      calibration: mergedCalibration ? structuredClone(mergedCalibration) : { root: null, folder: null },
       selectedTabIds: Array.isArray(runtime.selectedTabIds) ? runtime.selectedTabIds.map(String) : this.runtime.selectedTabIds,
       controlOverlayOffset: Object.hasOwn(runtime, 'controlOverlayOffset')
         ? normalizeControlOffset(runtime.controlOverlayOffset)

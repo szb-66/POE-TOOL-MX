@@ -222,6 +222,13 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
   }))
   ipcMain.handle('interface-detection-state', invoke(() => interfaceDetection?.getState() || {}))
   ipcMain.handle('interface-detection-update-config', invoke((runtime = {}) => {
+    const calibration = runtime.calibration || runtime.stashGridCalibration
+    if (calibration && typeof calibration === 'object') {
+      control?.setCalibration?.(calibration)
+    }
+    if (runtime.templatesChanged === false) {
+      return interfaceDetection?.getState?.() || {}
+    }
     const templates = runtime.templates || {}
     return interfaceDetection?.updateConfig({
       templates: {

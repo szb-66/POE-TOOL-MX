@@ -48,13 +48,19 @@ export const useInterfaceDetectionStore = defineStore('interfaceDetection', () =
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
     if (templatesChanged) {
       electronApi.bag.updateInterfaceConfig(snapshot)?.catch(() => {})
-      electronApi.chaosRecipe.updateDetectionConfig(snapshot)?.catch(() => {})
       electronApi.junfeng.updateRuntime(snapshot)?.catch(() => {})
     }
     if (templatesChanged || calibrationChanged) {
+      const calibration = JSON.parse(JSON.stringify(stashGridCalibration.value))
+      electronApi.chaosRecipe.updateDetectionConfig({
+        ...snapshot,
+        calibration,
+        templatesChanged,
+        calibrationChanged
+      })?.catch(() => {})
       electronApi.stashPickup.updateRuntime({
         ...snapshot,
-        calibration: JSON.parse(JSON.stringify(stashGridCalibration.value))
+        calibration
       })?.catch(() => {})
     }
   }
