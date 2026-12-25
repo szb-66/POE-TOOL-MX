@@ -1156,12 +1156,13 @@ test('启动尚未就绪时停止，不复活旧状态，重新注册等待旧�
 })
 
 test('背包窗口重复同步无原生显隐，截图隐藏后可恢复', () => {
-  const source = read('../electron/modules/window/bagOverlay.js').match(/function updateBagStashOverlay\(snapshot\) \{[\s\S]*?\n  \}/)[0]
+  const source = read('../electron/modules/window/bagOverlay.js').match(/function updateBagStashOverlay\(snapshot, options = \{\}\) \{[\s\S]*?\n  \}/)[0]
   let visible = false, shows = 0, hides = 0, sends = 0
   const window = { webContents: { isLoadingMainFrame: () => false }, isVisible: () => visible, isDestroyed: () => false,
     showInactive() { shows++; visible = true }, hide() { hides++; visible = false } }
   const sync = vm.runInNewContext(`${source}\nupdateBagStashOverlay`, {
-    bagStashOverlayWindow: window, bagStashOverlaySnapshot: null, createBagStashOverlayWindow: () => window, publishBagStashOverlayState: () => sends++
+    bagStashOverlayWindow: window, bagStashOverlaySnapshot: null, latestGameBounds: null,
+    createBagStashOverlayWindow: () => window, syncWindowPosition: () => {}, publishBagStashOverlayState: () => sends++
   })
   for (let i = 0; i < 10; i++) sync({ visible: true })
   assert.equal(shows, 1); assert.equal(sends, 10)
