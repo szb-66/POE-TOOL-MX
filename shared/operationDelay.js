@@ -2,8 +2,16 @@ export const OPERATION_DELAY = Object.freeze({
   default: 40
 })
 
-export const OPERATION_TIMING_VERSION = 3
+export const OPERATION_TIMING_VERSION = 4
+const LEGACY_DELAY_MIGRATION_VERSION = 3
 const LEGACY_OPERATION_DELAY_DEFAULT = 80
+
+export const TIMING_MODES = Object.freeze(['auto', 'manual'])
+export const DEFAULT_TIMING_MODE = 'auto'
+export const TIMING_MODE_LABELS = Object.freeze({
+  auto: '自动适配',
+  manual: '自定义固定'
+})
 
 const FIXED_TIMING_FIELDS = Object.freeze({
   modifierSettleMs: { default: 20 },
@@ -15,6 +23,15 @@ const FIXED_TIMING_FIELDS = Object.freeze({
   stashSettleMs: { default: 10 },
   patchVerifyMs: { default: 10 }
 })
+
+// 高级手动固定模式中允许用户微调的有效底层参数（已移除失效/误导项：clipboardConfirmMs、stashTabSettleMs、patchVerifyMs）。
+export const MANUAL_OVERRIDE_TIMING_KEYS = Object.freeze([
+  'modifierSettleMs',
+  'keyHoldMs',
+  'buttonHoldMs',
+  'releaseSettleMs',
+  'stashSettleMs'
+])
 
 const FIXED_TIMING_PYTHON_KEYS = Object.freeze({
   modifierSettleMs: 'modifier_settle_ms',
@@ -40,6 +57,10 @@ const finiteNumber = (value) => {
   return Number.isFinite(number) ? number : null
 }
 
+export function normalizeTimingMode(value) {
+  return value === 'manual' ? 'manual' : DEFAULT_TIMING_MODE
+}
+
 export function normalizeOperationDelay(value) {
   const delay = finiteNumber(value) ?? OPERATION_DELAY.default
   return delay >= 0 ? delay : OPERATION_DELAY.default
@@ -48,7 +69,7 @@ export function normalizeOperationDelay(value) {
 export function normalizeFixedTiming(value = {}) {
   const result = { ...FIXED_TIMING.defaults }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return result
-  for (const [key, rule] of Object.entries(FIXED_TIMING_FIELDS)) {
+  for (const [key] of Object.entries(FIXED_TIMING_FIELDS)) {
     const raw = value[key]
     if (raw == null || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) continue
     const number = Number(raw)
@@ -71,6 +92,7 @@ export function pythonFixedTiming(value = {}) {
 export function normalizeAutomationTiming(value = {}) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   return {
+    timingMode: normalizeTimingMode(source.timingMode),
     operationDelayMs: normalizeOperationDelay(source.operationDelayMs),
     fixedTiming: normalizeFixedTiming(source.fixedTiming)
   }
@@ -79,6 +101,7 @@ export function normalizeAutomationTiming(value = {}) {
 export function pythonAutomationTiming(value = {}) {
   const timing = normalizeAutomationTiming(value)
   return {
+    automation_timing_mode: timing.timingMode,
     operation_delay_ms: timing.operationDelayMs,
     fixed_timing: pythonFixedTiming(timing.fixedTiming)
   }
@@ -107,7 +130,50 @@ export function migrateOperationDelay(settings = {}, bagSettings = {}) {
     }
   }
 
-  return Number(settings.operationTimingVersion) !== OPERATION_TIMING_VERSION && delay === LEGACY_OPERATION_DELAY_DEFAULT
+  const version = Number(settings.operationTimingVersion) || 0
+  return version < LEGACY_DELAY_MIGRATION_VERSION && delay === LEGACY_OPERATION_DELAY_DEFAULT
     ? OPERATION_DELAY.default
     : delay
+}
+
+export function hasCustomTimingOverrides(settings = {}, bagSettings = {}) {
+  const migratedDelay = migrateOperationDelay(settings, bagSettings)
+  if (migratedDelay !== OPERATION_DELAY.default) return true
+  if (bagSettings && typeof bagSettings === 'object' && bagSettings.speedMode === 'fixed') return true
+  const rawFixed = settings && typeof settings === 'object' && settings.fixedTiming && typeof settings.fixedTiming === 'object'
+    ? settings.fixedTiming
+    : null
+  if (rawFixed) {
+    const normalized = normalizeFixedTiming(rawFixed)
+    for (const [key, defaultValue] of Object.entries(FIXED_TIMING.defaults)) {
+      if (normalized[key] !== defaultValue) return true
+    }
+  }
+  return false
+}
+
+export function migrateTimingMode(settings = {}, bagSettings = {}) {
+  const safeSettings = settings && typeof settings === 'object' ? settings : {}
+  const version = Number(safeSettings.operationTimingVersion) || 0
+  if (version >= OPERATION_TIMING_VERSION && TIMING_MODES.includes(safeSettings.timingMode)) {
+    return normalizeTimingMode(safeSettings.timingMode)
+  }
+  if (safeSettings.timingMode === 'manual') return 'manual'
+  if (safeSettings.timingMode === 'auto' && version >= OPERATION_TIMING_VERSION) return 'auto'
+  return hasCustomTimingOverrides(safeSettings, bagSettings) ? 'manual' : DEFAULT_TIMING_MODE
+}
+
+export function migrateAutomationTiming(settings = {}, bagSettings = {}) {
+  const safeSettings = settings && typeof settings === 'object' ? settings : {}
+  const operationDelayMs = migrateOperationDelay(safeSettings, bagSettings)
+  const fixedTiming = normalizeFixedTiming(safeSettings.fixedTiming)
+  const timingMode = migrateTimingMode(safeSettings, bagSettings)
+  const migrated = (Number(safeSettings.operationTimingVersion) || 0) !== OPERATION_TIMING_VERSION ||
+    !TIMING_MODES.includes(safeSettings.timingMode)
+  return {
+    timingMode,
+    operationDelayMs,
+    fixedTiming,
+    migrated
+  }
 }

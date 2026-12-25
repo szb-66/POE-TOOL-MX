@@ -203,7 +203,7 @@ test('配方取件每次移动、复制和点击前检查前台，失焦时释�
   assert.match(source, /self\.clipboard_timeout = CLIPBOARD_RESPONSE_MIN_SECONDS/)
   assert.match(source, /time\.sleep\(self\.clipboard_timeout\)[\s\S]*?pyperclip\.paste\(\)/)
   assert.match(source, /InputController\(config\)/)
-  assert.doesNotMatch(source, /timing_mode|adaptive_timeout_ms/)
+  assert.doesNotMatch(source, /\btiming_mode\b|adaptive_timeout_ms/)
   assert.match(source, /def ctrl_click\(self\):[\s\S]*?self\.keyboard\.press\(Key\.ctrl\)\s*time\.sleep\(MODIFIER_SETTLE_SECONDS\)[\s\S]*?self\.mouse\.press\(Button\.left\)\s*time\.sleep\(BUTTON_HOLD_SECONDS\)\s*self\.mouse\.release\(Button\.left\)\s*time\.sleep\(RELEASE_SETTLE_SECONDS\)\s*self\.keyboard\.release\(Key\.ctrl\)/)
   assert.match(source, /except GameNotForegroundError as error:[\s\S]*?code="GAME_NOT_FOREGROUND"/)
 })

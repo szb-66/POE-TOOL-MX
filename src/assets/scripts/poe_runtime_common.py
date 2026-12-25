@@ -18,6 +18,7 @@ import ctypes
 from ctypes import wintypes
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -1809,6 +1810,284 @@ def check_clipboard_changed(before_seq, before_text, pyperclip_module, get_seq_f
     if seq_changed:
         return CLIPBOARD_TEXT_UNCHANGED
     return None
+
+
+ADAPTIVE_CLIPBOARD_POLL_STEP_SECONDS = 0.0015
+ADAPTIVE_FRAME_POLL_STEP_SECONDS = 0.015
+
+
+def _clamp_float(value, low, high):
+    return max(low, min(high, float(value)))
+
+
+def resolve_automation_timing_mode(config, default="manual"):
+    """解析全局自动化节奏模式：'auto'（自动适配）或 'manual'（自定义固定）。"""
+    if not isinstance(config, dict):
+        return default
+    raw = config.get("automation_timing_mode")
+    if raw is None and isinstance(config.get("timing"), dict):
+        raw = config["timing"].get("timingMode")
+    if raw == "auto":
+        return "auto"
+    if raw == "manual":
+        return "manual"
+    return default
+
+
+def resolve_adaptive_profile(config):
+    """从顶层或 timing 子结构中提取本机速度画像与环境键。"""
+    if not isinstance(config, dict):
+        return "default", None
+    timing = config.get("timing") if isinstance(config.get("timing"), dict) else {}
+    env_key = str(config.get("environment_key") or timing.get("environmentKey") or "default")
+    profile = config.get("adaptive_profile")
+    if not isinstance(profile, dict):
+        profile = timing.get("adaptiveProfile")
+    return env_key, (profile if isinstance(profile, dict) else None)
+
+
+class AdaptiveHoverController:
+    """跨模块共享的 AIMD 悬停与剪贴板自适应控制器。
+
+    特点：
+    - 正常连续稳定时缓慢探底（加法递减）至安全下限；
+    - 遇剪贴板超时、悬停未刷新、重试或残余异常时立即乘法抬升（宁可退避也不丢键/误点）；
+    - 低配机/异常时物理输入脉宽自动回到保守安全值，避免跨帧丢键；
+    - 与制作/洗图的通货 RTT 单调退避闭环严格解耦，不压缩服务端等待。
+    """
+
+    def __init__(
+        self,
+        operation_delay_ms=40.0,
+        clipboard_confirm_ms=10.0,
+        adaptive_profile=None,
+        *,
+        min_move_delay_ms=10.0,
+        default_start_move_delay_ms=24.0,
+        stable_streak_step=8,
+        additive_decrease_ms=2.0,
+        backoff_factor=1.35,
+        backoff_offset_ms=4.0,
+        conservative_physical=True,
+    ):
+        try:
+            op_delay = max(0.0, float(operation_delay_ms))
+            if not math.isfinite(op_delay):
+                op_delay = 40.0
+        except (TypeError, ValueError):
+            op_delay = 40.0
+        self.operation_delay_ms = op_delay
+        min_floor = max(0.0, float(min_move_delay_ms))
+        self.min_move_delay_ms = min(min_floor, op_delay) if op_delay < min_floor else min_floor
+        self.max_move_delay_ms = max(op_delay, 80.0)
+        try:
+            cb_ms = float(clipboard_confirm_ms)
+            if not math.isfinite(cb_ms) or cb_ms <= 0:
+                cb_ms = 10.0
+        except (TypeError, ValueError):
+            cb_ms = 10.0
+        self.clipboard_confirm_ms = max(1.0, cb_ms)
+        self.stable_streak_step = max(2, int(stable_streak_step))
+        self.additive_decrease_ms = max(0.5, float(additive_decrease_ms))
+        self.backoff_factor = max(1.05, float(backoff_factor))
+        self.backoff_offset_ms = max(1.0, float(backoff_offset_ms))
+        self.conservative_physical = bool(conservative_physical)
+
+        profile = adaptive_profile if isinstance(adaptive_profile, dict) else {}
+        profile_move = profile.get("stableMoveDelayMs")
+        profile_copy = profile.get("emaCopyMs")
+        if isinstance(profile_move, (int, float)) and math.isfinite(profile_move):
+            start_move = _clamp_float(float(profile_move) * 1.15, self.min_move_delay_ms, self.max_move_delay_ms)
+        else:
+            start_move = _clamp_float(
+                min(op_delay, float(default_start_move_delay_ms)),
+                self.min_move_delay_ms,
+                self.max_move_delay_ms,
+            )
+        self.move_delay_ms = float(start_move)
+        if isinstance(profile_copy, (int, float)) and math.isfinite(profile_copy) and profile_copy > 0:
+            self.ema_copy_ms = float(_clamp_float(profile_copy, 2.0, 150.0))
+        else:
+            self.ema_copy_ms = 12.0
+        self.success_streak = 0
+        self.copy_samples = []
+        self.anomaly_count = 0
+
+    def move_delay_seconds(self):
+        return max(0.0, self.move_delay_ms / 1000.0)
+
+    def clipboard_timeout_seconds(self, expected_non_empty=False, floor_ms=None, ceiling_ms=None):
+        upper = float(ceiling_ms) if ceiling_ms is not None else max(140.0, self.clipboard_confirm_ms * 4.0)
+        floor = float(floor_ms) if floor_ms is not None else (55.0 if expected_non_empty else 40.0)
+        dynamic = _clamp_float(self.ema_copy_ms * 3.0 + 30.0, floor, max(floor, upper))
+        return dynamic / 1000.0
+
+    def physical_timing_seconds(
+        self,
+        modifier_settle=0.02,
+        key_hold=0.015,
+        button_hold=0.015,
+        release_settle=0.01,
+    ):
+        """返回自动模式下稳健的物理输入时序；一旦触发过退避异常则自动放宽至完整安全值。"""
+        if not self.conservative_physical:
+            return (
+                max(0.0, float(modifier_settle)),
+                min(max(0.0, float(key_hold)), 0.008),
+                min(max(0.0, float(button_hold)), 0.008),
+                min(max(0.0, float(release_settle)), 0.005),
+            )
+        if self.anomaly_count > 0:
+            return (
+                max(0.02, float(modifier_settle)),
+                max(0.015, float(key_hold)),
+                max(0.015, float(button_hold)),
+                max(0.01, float(release_settle)),
+            )
+        return (
+            _clamp_float(modifier_settle, 0.015, 0.02),
+            _clamp_float(key_hold, 0.012, 0.015),
+            _clamp_float(button_hold, 0.012, 0.015),
+            _clamp_float(release_settle, 0.008, 0.01),
+        )
+
+    def key_hold_seconds(self, base_seconds=0.015):
+        return self.physical_timing_seconds(key_hold=base_seconds)[1]
+
+    def button_hold_seconds(self, base_seconds=0.015):
+        return self.physical_timing_seconds(button_hold=base_seconds)[2]
+
+    def release_settle_seconds(self, base_seconds=0.01):
+        return self.physical_timing_seconds(release_settle=base_seconds)[3]
+
+    def modifier_settle_seconds(self, base_seconds=0.02):
+        return self.physical_timing_seconds(modifier_settle=base_seconds)[0]
+
+    def record_copy_success(self, copy_latency_ms, had_retry=False):
+        latency = max(0.5, float(copy_latency_ms))
+        self.copy_samples.append(latency)
+        self.ema_copy_ms = self.ema_copy_ms * 0.75 + latency * 0.25
+        if had_retry or latency > 25.0:
+            self.success_streak = 0
+            return
+        self.success_streak += 1
+        if self.success_streak >= self.stable_streak_step:
+            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - self.additive_decrease_ms)
+            self.success_streak = 0
+
+    def record_anomaly(self, _reason=""):
+        self.anomaly_count += 1
+        self.success_streak = 0
+        self.move_delay_ms = min(
+            self.max_move_delay_ms,
+            self.move_delay_ms * self.backoff_factor + self.backoff_offset_ms,
+        )
+        return self.move_delay_ms
+
+    def summary(self, environment_key="default", slot_count=0, **extra):
+        if not self.copy_samples and self.anomaly_count == 0 and int(slot_count or 0) <= 0:
+            return None
+        p95_copy_ms = None
+        if self.copy_samples:
+            ordered = sorted(self.copy_samples)
+            idx = min(len(ordered) - 1, int(math.ceil(len(ordered) * 0.95)) - 1)
+            p95_copy_ms = round(float(ordered[idx]), 1)
+        payload = {
+            "environmentKey": str(environment_key or "default"),
+            "convergedMoveDelayMs": round(float(self.move_delay_ms), 1),
+            "p95CopyMs": p95_copy_ms,
+            "slotCount": int(slot_count or len(self.copy_samples)),
+            "anomalyCount": int(self.anomaly_count),
+        }
+        payload.update(extra)
+        return payload
+
+
+def wait_for_clipboard_sequence_change(
+    before_seq,
+    before_text,
+    pyperclip_module,
+    *,
+    get_seq_fn=None,
+    timeout_seconds=0.12,
+    allow_unchanged_text=False,
+    is_running_fn=None,
+    is_foreground_fn=None,
+    poll_step_seconds=ADAPTIVE_CLIPBOARD_POLL_STEP_SECONDS,
+    adaptive_controller=None,
+    had_retry=False,
+    record_sample=True,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+):
+    """事件驱动剪贴板等待：以短步进轮询序列号变化，变化即刻读取并返回，超时返回 None。"""
+    timeout = max(0.0, float(timeout_seconds))
+    step = max(0.0005, float(poll_step_seconds))
+    if get_seq_fn is None or before_seq is None:
+        if timeout > 0:
+            sleep_fn(timeout)
+        if is_running_fn is not None and not is_running_fn():
+            return None
+        return check_clipboard_changed(
+            before_seq, before_text, pyperclip_module, get_seq_fn=get_seq_fn, allow_unchanged_text=allow_unchanged_text
+        )
+
+    started = clock_fn()
+    deadline = started + timeout
+    while True:
+        if is_running_fn is not None and not is_running_fn():
+            return None
+        if is_foreground_fn is not None and not is_foreground_fn():
+            return None
+        try:
+            current_seq = get_seq_fn()
+        except Exception:
+            current_seq = None
+        if current_seq is not None and current_seq != before_seq:
+            elapsed_ms = max(0.5, (clock_fn() - started) * 1000.0)
+            result = check_clipboard_changed(
+                before_seq,
+                before_text,
+                pyperclip_module,
+                get_seq_fn=lambda: current_seq,
+                allow_unchanged_text=allow_unchanged_text,
+            )
+            if result is not None and result != CLIPBOARD_TEXT_UNCHANGED and record_sample and adaptive_controller is not None:
+                adaptive_controller.record_copy_success(elapsed_ms, had_retry=had_retry)
+            return result
+        remaining = deadline - clock_fn()
+        if remaining <= 0:
+            return None
+        sleep_fn(min(step, remaining))
+
+
+def wait_for_frame_change_poll(
+    check_changed_fn,
+    *,
+    timeout_seconds=0.18,
+    poll_step_seconds=ADAPTIVE_FRAME_POLL_STEP_SECONDS,
+    initial_wait_seconds=ADAPTIVE_FRAME_POLL_STEP_SECONDS,
+    is_running_fn=None,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+):
+    """短步进画面变化确认：画面一变即刻放行，慢渲染/4K 机型最多等到 timeout_seconds。"""
+    timeout = max(0.0, float(timeout_seconds))
+    step = max(0.005, float(poll_step_seconds))
+    started = clock_fn()
+    deadline = started + timeout
+    first_wait = min(max(0.0, float(initial_wait_seconds)), timeout)
+    if first_wait > 0:
+        sleep_fn(first_wait)
+    while True:
+        if is_running_fn is not None and not is_running_fn():
+            return False
+        if check_changed_fn():
+            return True
+        remaining = deadline - clock_fn()
+        if remaining <= 0:
+            return False
+        sleep_fn(min(step, remaining))
 
 
 def run_stash_tab_selector_subprocess(

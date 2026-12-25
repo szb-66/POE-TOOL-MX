@@ -115,92 +115,129 @@
         <h3 class="section-title">操作延迟</h3>
       </div>
       <el-card class="section-card">
-        <el-form label-width="180px" label-position="left">
+        <el-form label-width="160px" label-position="left">
           <el-form-item class="spaced-field">
             <template #label>
               <span class="label-with-help">
-                自动操作等待
-                <el-tooltip :content="TIMING_FIELD_HELP.operationDelayMs" placement="top" popper-class="timing-help-tooltip">
-                  <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="自动操作等待说明"><QuestionFilled /></el-icon>
+                节奏模式
+                <el-tooltip :content="TIMING_MODE_HELP" placement="top" popper-class="timing-help-tooltip">
+                  <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="节奏模式说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </span>
             </template>
-            <el-input-number
-              :model-value="settingsStore.operationDelayMs"
-              :step="10"
-              controls-position="right"
-              style="width: 240px"
-              @change="handleOperationDelayChange"
+            <el-radio-group
+              :model-value="settingsStore.timingMode"
+              size="small"
+              @change="handleTimingModeChange"
             >
-              <template #suffix>ms</template>
-            </el-input-number>
-            <div class="hint-text">所有游戏自动化移动鼠标后的真实悬停稳定时间</div>
+              <el-radio-button
+                v-for="mode in TIMING_MODES"
+                :key="mode"
+                :value="mode"
+              >
+                {{ TIMING_MODE_LABELS[mode] }}
+              </el-radio-button>
+            </el-radio-group>
           </el-form-item>
-          <el-divider />
-          <h4 class="section-title">物理输入时序</h4>
-          <el-form-item
-            v-for="field in PHYSICAL_TIMING_FIELDS"
-            :key="field.key"
-          >
+
+          <el-form-item v-if="settingsStore.timingMode === 'auto'" class="spaced-field">
             <template #label>
               <span class="label-with-help">
-                {{ field.label }}
-                <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
-                  <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
+                本机环境画像
+                <el-tooltip :content="SPEED_PROFILE_HELP" placement="top" popper-class="timing-help-tooltip">
+                  <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="本机环境画像说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </span>
             </template>
-            <el-input-number
-              :model-value="settingsStore.fixedTiming[field.key]"
-              :step="10"
-              controls-position="right"
-              style="width: 240px"
-              @change="handleFixedTimingChange(field.key, $event)"
-            >
-              <template #suffix>ms</template>
-            </el-input-number>
+            <div class="speed-profile-row">
+              <span class="speed-profile-summary">{{ speedProfileSummaryText }}</span>
+              <el-button
+                size="small"
+                plain
+                :disabled="!settingsStore.speedProfile || resettingSpeedProfile"
+                :loading="resettingSpeedProfile"
+                @click="handleResetSpeedProfile"
+              >
+                重置学习画像
+              </el-button>
+            </div>
           </el-form-item>
-          <div class="hint-text">组合键、按键、鼠标按钮和释放时序始终生效</div>
-          <el-divider />
-          <h4 class="section-title">固定结果等待</h4>
-          <el-form-item
-            v-for="field in RESULT_TIMING_FIELDS"
-            :key="field.key"
-          >
-            <template #label>
-              <span class="label-with-help">
-                {{ field.label }}
-                <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
-                  <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <el-input-number
-              :model-value="settingsStore.fixedTiming[field.key]"
-              :step="10"
-              controls-position="right"
-              style="width: 240px"
-              @change="handleFixedTimingChange(field.key, $event)"
-            >
-              <template #suffix>ms</template>
-            </el-input-number>
-          </el-form-item>
-          <div class="hint-text">剪贴板、页签、存仓和画面验证始终使用这里的固定值</div>
         </el-form>
+
+        <el-collapse v-model="advancedTimingPanels" class="timing-advanced-collapse">
+          <el-collapse-item name="manual-overrides">
+            <template #title>
+              <span class="label-with-help">
+                高级：手动固定时序参数
+                <el-tooltip :content="ADVANCED_TIMING_HELP" placement="top" popper-class="timing-help-tooltip">
+                  <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="高级手动时序说明" @click.stop><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+            </template>
+            <el-form label-width="180px" label-position="left" class="timing-advanced-form">
+              <el-form-item class="spaced-field">
+                <template #label>
+                  <span class="label-with-help">
+                    自动操作等待
+                    <el-tooltip :content="TIMING_FIELD_HELP.operationDelayMs" placement="top" popper-class="timing-help-tooltip">
+                      <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="自动操作等待说明"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                </template>
+                <el-input-number
+                  :model-value="settingsStore.operationDelayMs"
+                  :step="10"
+                  controls-position="right"
+                  style="width: 220px"
+                  @change="handleOperationDelayChange"
+                >
+                  <template #suffix>ms</template>
+                </el-input-number>
+              </el-form-item>
+
+              <el-form-item
+                v-for="field in MANUAL_TIMING_FIELDS"
+                :key="field.key"
+              >
+                <template #label>
+                  <span class="label-with-help">
+                    {{ field.label }}
+                    <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
+                      <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                </template>
+                <el-input-number
+                  :model-value="settingsStore.fixedTiming[field.key]"
+                  :step="5"
+                  controls-position="right"
+                  style="width: 220px"
+                  @change="handleFixedTimingChange(field.key, $event)"
+                >
+                  <template #suffix>ms</template>
+                </el-input-number>
+              </el-form-item>
+            </el-form>
+          </el-collapse-item>
+        </el-collapse>
       </el-card>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import InventoryGridConfigurationField from '@/components/configuration/InventoryGridConfigurationField.vue'
 import { useSettingsStore } from '../settingsStore'
 import { CURRENCY_NAMES } from '../../../utils/constants'
-import { FIXED_TIMING } from '../../../../shared/operationDelay.js'
+import {
+  MANUAL_OVERRIDE_TIMING_KEYS,
+  TIMING_MODES,
+  TIMING_MODE_LABELS
+} from '../../../../shared/operationDelay.js'
 import { EMPTY_SLOT_THRESHOLD, validateInventoryGridRegion } from '../../../../shared/inventorySettings.js'
 import { electronApi } from '@/api/electron'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
@@ -209,38 +246,54 @@ const settingsStore = useSettingsStore()
 const coordinatePickingTarget = ref('')
 const bagGridPicking = ref(false)
 const bagGridAutoLocating = ref(false)
+const resettingSpeedProfile = ref(false)
+const advancedTimingPanels = ref(settingsStore.timingMode === 'manual' ? ['manual-overrides'] : [])
+
+const TIMING_MODE_HELP = '自动适配（推荐）：全部自动操作统一使用事件驱动剪贴板确认、画面变化短步进轮询与 AIMD 悬停调速，自动逼近当前机型与网络的安全速度极限（制作与洗图同时保留独立的通货 RTT 退避保护）。自定义固定：严格按下方高级区填写的固定毫秒数执行。'
+const SPEED_PROFILE_HELP = '按当前物理分辨率、DPI 缩放与游戏窗口尺寸隔离保存本机实测悬停与剪贴板响应基线；更换显示器、调整分辨率或感觉节奏偏慢时可一键重置，下次运行自动重新收敛。'
+const ADVANCED_TIMING_HELP = '仅在“自定义固定”模式下严格按此处数值执行；在“自动适配”模式下仅作为异常退避上限参考。剪贴板确认、选仓与画面验证已由自动事件/帧变化轮询接管，无需手动配置。'
 
 const TIMING_FIELD_LABELS = {
   modifierSettleMs: '组合键稳定',
   keyHoldMs: '按键保持',
   buttonHoldMs: '鼠标点击保持',
   releaseSettleMs: '释放后稳定',
-  clipboardConfirmMs: '剪贴板/空格确认',
-  stashTabSettleMs: '选仓后生效等待',
-  stashSettleMs: '存仓后生效等待',
-  patchVerifyMs: '画面变化验证等待'
+  stashSettleMs: '存/取仓生效等待'
 }
 
 const TIMING_FIELD_HELP = {
-  operationDelayMs: '所有游戏自动化把鼠标移动到目标后，到复制、点击或滚动等依赖悬停动作开始前的稳定等待。',
-  modifierSettleMs: 'Ctrl、Shift、Alt 等组合键按下后，到配合的普通键或鼠标动作开始前的等待，用于复制、批量存取等组合输入。',
-  keyHoldMs: '普通键按下到释放之间的保持时间，用于复制、旋转及其他键盘输入。',
-  buttonHoldMs: '鼠标按钮按下到释放之间的保持时间，用于制作、存取、旋转和放置等左右键点击。',
-  releaseSettleMs: '键盘键或鼠标按钮释放后，到下一次输入或结果处理前的稳定等待，用于全部连续输入链路。',
-  clipboardConfirmMs: '发送复制或触发目标格状态变化后，到读取剪贴板或确认空格状态前的等待，用于物品读取、来源复核和格位确认。',
-  stashTabSettleMs: '选择或切换仓库页签后，到读取页签内容或继续点击前的等待，用于仓库取件、商城配方和页签选择。',
-  stashSettleMs: '点击存仓后，到确认物品已转移或处理下一格前的等待，用于背包入库及相关存仓流程。',
-  patchVerifyMs: '执行会改变画面的动作后，到截图、OCR、验证变化或继续下一步前的等待，用于制作、地图、海图和自动放置验证。'
+  operationDelayMs: '自动操作移动鼠标到目标后，到复制、点击或滚动开始前的悬停稳定时间；自定义固定模式下严格按此值等待，自动适配模式下作为退避天花板参考。',
+  modifierSettleMs: 'Ctrl、Shift 等组合键按下后，到配合按键或鼠标点击开始前的稳定等待，用于防止低帧率下组合键退化为普通点击。',
+  keyHoldMs: '普通键盘按键按下到释放之间的保持时间，用于复制、技能与药剂输入。',
+  buttonHoldMs: '鼠标左/右键按下到释放之间的保持时间，用于制作、存取、旋转和放置等点击。',
+  releaseSettleMs: '按键或鼠标释放后，到下一次输入前的稳定等待，用于连续输入链路防粘连。',
+  stashSettleMs: '自定义固定模式下，点击存仓或取件后到确认转移结果前的等待时间（高延迟国际服可适当调大）。'
 }
 
-const PHYSICAL_TIMING_KEYS = new Set(['modifierSettleMs', 'keyHoldMs', 'buttonHoldMs', 'releaseSettleMs'])
-const TIMING_FIELDS = Object.keys(FIXED_TIMING.fields).map((key) => ({
+const MANUAL_TIMING_FIELDS = MANUAL_OVERRIDE_TIMING_KEYS.map((key) => ({
   key,
   label: TIMING_FIELD_LABELS[key],
   help: TIMING_FIELD_HELP[key]
 }))
-const PHYSICAL_TIMING_FIELDS = TIMING_FIELDS.filter(field => PHYSICAL_TIMING_KEYS.has(field.key))
-const RESULT_TIMING_FIELDS = TIMING_FIELDS.filter(field => !PHYSICAL_TIMING_KEYS.has(field.key))
+
+const speedProfileSummaryText = computed(() => {
+  const profile = settingsStore.speedProfile
+  if (!profile) return '尚未学习（首次运行自动操作后自动收敛）'
+  const parts = [`悬停 ${profile.stableMoveDelayMs}ms`]
+  if (profile.emaCopyMs != null) parts.push(`复制 ${profile.emaCopyMs}ms`)
+  parts.push(`已学习 ${profile.sampleRuns || 1} 轮`)
+  return parts.join(' · ')
+})
+
+watch(() => settingsStore.timingMode, (mode) => {
+  if (mode === 'manual' && !advancedTimingPanels.value.includes('manual-overrides')) {
+    advancedTimingPanels.value = ['manual-overrides']
+  }
+})
+
+onMounted(() => {
+  void settingsStore.refreshSpeedProfile()
+})
 
 function getCurrencyName(key) {
   return CURRENCY_NAMES[key] || key
@@ -360,6 +413,32 @@ async function handleAutoLocateBagGrid(grid) {
   }
 }
 
+async function handleTimingModeChange(mode) {
+  const result = await settingsStore.updateTimingMode(mode)
+  if (!result?.success) {
+    ElMessage.error(result?.error || '切换节奏模式失败')
+    return
+  }
+  if (mode === 'auto') {
+    void settingsStore.refreshSpeedProfile()
+  }
+}
+
+async function handleResetSpeedProfile() {
+  if (resettingSpeedProfile.value) return
+  resettingSpeedProfile.value = true
+  try {
+    const result = await settingsStore.resetSpeedProfile()
+    if (!result?.success) {
+      ElMessage.error(result?.error || '重置学习画像失败')
+      return
+    }
+    ElMessage.success('已重置本机速度画像，下次自动操作将重新收敛')
+  } finally {
+    resettingSpeedProfile.value = false
+  }
+}
+
 async function handleOperationDelayChange(value) {
   const result = await settingsStore.updateOperationDelay(value)
   if (!result.success) ElMessage.error(result.error)
@@ -374,6 +453,46 @@ async function handleFixedTimingChange(key, value) {
 <style scoped lang="less">
 .spaced-field :deep(.el-form-item__content) {
   column-gap: 10px;
+}
+
+.speed-profile-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.speed-profile-summary {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.timing-advanced-collapse {
+  margin-top: 8px;
+  border-top: 1px solid var(--border-lighter);
+  border-bottom: none;
+
+  :deep(.el-collapse-item__header) {
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    border-bottom: none;
+    height: 38px;
+  }
+
+  :deep(.el-collapse-item__wrap) {
+    background: transparent;
+    border-bottom: none;
+  }
+
+  :deep(.el-collapse-item__content) {
+    padding-top: 8px;
+    padding-bottom: 4px;
+  }
+}
+
+.timing-advanced-form :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
 }
 
 .section-guide {

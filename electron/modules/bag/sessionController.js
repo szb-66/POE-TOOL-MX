@@ -16,6 +16,7 @@ import {
 } from './orchestrator.js'
 import { BagStashWorkerManager } from './stashWorker.js'
 import { BagSpeedProfileStore, buildBagEnvironmentKey } from './speedProfileStore.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { createBagOverlaySnapshot } from './overlayState.js'
 import { savePngAtomically, assertBagTemplateTarget, isLegacySharedTemplatePath } from './templateCapture.js'
 import { createStashStatisticsBatch } from './stashStatistics.js'
@@ -340,7 +341,11 @@ export class BagRuntimeController {
         /* 单元测试环境未初始化 userData 时退回内存模式 */
         profilePath = ''
       }
-      this.speedProfileStore = new BagSpeedProfileStore({ filePath: profilePath })
+      if (profilePath && sharedAutomationSpeedProfileService?.getStore) {
+        this.speedProfileStore = sharedAutomationSpeedProfileService.getStore()
+      } else {
+        this.speedProfileStore = new BagSpeedProfileStore({ filePath: profilePath })
+      }
     }
     return this.speedProfileStore
   }
@@ -804,7 +809,12 @@ export class BagRuntimeController {
 
   updateBagAutomationTiming(value = {}) {
     const timing = normalizeAutomationTiming(value)
-    if (this.latestConfig) Object.assign(this.latestConfig, pythonAutomationTiming(timing))
+    if (this.latestConfig) {
+      Object.assign(this.latestConfig, pythonAutomationTiming(timing))
+      if (value && typeof value === 'object' && 'timingMode' in value) {
+        this.latestConfig.speed_mode = timing.timingMode === 'manual' ? 'fixed' : 'adaptive'
+      }
+    }
     return timing
   }
 
@@ -893,6 +903,7 @@ export class BagRuntimeController {
       const payload = { ...event }
       if (channel === 'bag-stash-completed' && event?.speedProfileSummary) {
         payload.speedProfile = profileStore.record(environmentKey, event.speedProfileSummary)
+        sharedAutomationSpeedProfileService?.broadcastUpdate?.({ environmentKey, profile: payload.speedProfile })
       }
       void statistics.finish()
         .then(result => this.send(channel, { ...payload, ...result }))
@@ -1341,6 +1352,7 @@ export class BagRuntimeController {
   resetSpeedProfile() {
     const environmentKey = this.resolveCurrentEnvironmentKey()
     this.getSpeedProfileStore().reset()
+    sharedAutomationSpeedProfileService?.broadcastUpdate?.({ environmentKey, profile: null })
     return {
       success: true,
       environmentKey,

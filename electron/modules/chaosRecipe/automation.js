@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
 import { resolveStashGridLayout } from './layout.js'
 import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
@@ -151,10 +152,15 @@ export class ChaosRecipeAutomationManager {
     const tab = this.currentTab()
     const items = tab?.items?.slice(this.itemOffset) || []
     if (!tab || !items.length) return this.advanceTab()
+    const speedSnapshot = typeof sharedAutomationSpeedProfileService !== 'undefined'
+      ? sharedAutomationSpeedProfileService.getSnapshot()
+      : { environmentKey: 'default', profile: null }
     const runtime = {
       items,
       templates: this.config.templates || {},
       match_threshold: Number(this.config.matchThreshold || 0.8),
+      environment_key: speedSnapshot.environmentKey,
+      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
       ...pythonAutomationTiming(this.config)
     }
     const configPath = writeTempJsonSync(this.fileWatcher, 'chaos_recipe_pick_config.json', runtime)
@@ -193,6 +199,9 @@ export class ChaosRecipeAutomationManager {
       this.overlayCurrent()
       this.send(event)
     } else if (event.event === 'completed') {
+      if (event.speedProfileSummary && typeof sharedAutomationSpeedProfileService !== 'undefined') {
+        try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+      }
       this.intentionalStop = true
       this.child = null
       this.advanceTab()

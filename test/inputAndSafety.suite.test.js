@@ -323,19 +323,21 @@ const scripts = {
 
 const source = (key) => readFileSync(scripts[key], 'utf8')
 
-test('五个自动化脚本定义一致的内部固定时序常量', () => {
+test('自动化脚本定义一致的内部固定时序常量并清理无效死变量', () => {
   const placeholderKeys = ['mapRolling', 'crafting']
-  const runtimeKeys = ['bag', 'chaosRecipe', 'stashPickup']
+  const runtimeKeys = ['bag', 'chaosRecipe']
   for (const key of placeholderKeys) {
     const content = source(key)
     assert.match(content, /MODIFIER_SETTLE_SECONDS = float\(fixed\.get\("modifierSettleMs", 20\)\) \/ 1000\.0/, `${key} 缺少组合键稳定配置`)
     assert.match(content, /KEY_HOLD_SECONDS = float\(fixed\.get\("keyHoldMs", 15\)\) \/ 1000\.0/, `${key} 缺少按键保持配置`)
     assert.match(content, /BUTTON_HOLD_SECONDS = float\(fixed\.get\("buttonHoldMs", 15\)\) \/ 1000\.0/, `${key} 缺少鼠标保持配置`)
     assert.match(content, /RELEASE_SETTLE_SECONDS = float\(fixed\.get\("releaseSettleMs", 10\)\) \/ 1000\.0/, `${key} 缺少释放稳定配置`)
-    assert.match(content, /CLIPBOARD_RESPONSE_MIN_SECONDS = float\(fixed\.get\("clipboardConfirmMs", 120\)\) \/ 1000\.0/, `${key} 缺少剪贴板确认配置`)
-    assert.match(content, /STASH_TAB_SETTLE_SECONDS = float\(fixed\.get\("stashTabSettleMs", 150\)\) \/ 1000\.0/, `${key} 缺少选仓等待配置`)
-    assert.match(content, /STASH_SETTLE_SECONDS = float\(fixed\.get\("stashSettleMs", 80\)\) \/ 1000\.0/, `${key} 缺少存仓等待配置`)
+    assert.match(content, /CLIPBOARD_RESPONSE_MIN_SECONDS = cb_confirm_ms \/ 1000\.0/, `${key} 缺少剪贴板确认配置`)
+    assert.doesNotMatch(content, /STASH_TAB_SETTLE_SECONDS/, `${key} 不应保留未使用的 STASH_TAB_SETTLE_SECONDS 死变量`)
   }
+  assert.doesNotMatch(source('crafting'), /STASH_SETTLE_SECONDS/, 'crafting 不应保留未使用的 STASH_SETTLE_SECONDS 死变量')
+  assert.match(source('mapRolling'), /STASH_SETTLE_SECONDS = float\(fixed\.get\("stashSettleMs", 10\)\) \/ 1000\.0/, 'mapRolling 缺少存仓等待配置')
+  assert.doesNotMatch(source('stashPickup'), /PATCH_VERIFY_SECONDS|def apply_fixed_timing/, 'stashPickup 不应保留未使用的死时序代码')
   for (const key of runtimeKeys) {
     const content = source(key)
     assert.match(content, /MODIFIER_SETTLE_SECONDS\s*=\s*0\.02/, `${key} 缺少组合键稳定默认值`)
@@ -374,7 +376,7 @@ test('背包 Ctrl+C 与 Ctrl+点击均满足 Ctrl 先按下、最后释放', () 
 
 test('混沌配方取件 Ctrl+C 与 Ctrl+点击均满足 Ctrl 先按下、最后释放', () => {
   const content = source('chaosRecipe')
-  const copyItem = content.slice(content.indexOf('def copy_item(self):'), content.indexOf('def ctrl_click(self):'))
+  const copyItem = content.slice(content.indexOf('def copy_item('), content.indexOf('def ctrl_click(self):'))
   assert.ok(copyItem.indexOf('self.keyboard.press(Key.ctrl)') < copyItem.indexOf('self.keyboard.press("c")'))
   assert.ok(copyItem.indexOf('self.keyboard.release("c")') < copyItem.indexOf('self.keyboard.release(Key.ctrl)'))
   const ctrlClick = content.slice(content.indexOf('def ctrl_click(self):'), content.indexOf('def transfer_item('))
@@ -465,15 +467,16 @@ await (async () => {
   const readFileSync = _m5_readFileSync
 const source = (relativePath) => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
 
-test('设置页展示固定操作时序并移除自适应控件和旧延迟预设', () => {
+test('设置页精简为节奏模式与本机画像并折叠高级固定参数', () => {
   const view = [
     source('../src/domains/settings/SettingsView.vue'),
     source('../src/domains/settings/panels/AutomationSettingsPanel.vue')
   ].join('\n')
+  assert.match(view, /节奏模式/)
+  assert.match(view, /本机环境画像/)
   assert.match(view, />\s*自动操作等待\s*</)
   assert.doesNotMatch(view, /OPERATION_DELAY\.(?:min|max)/)
-  assert.match(view, /悬停稳定时间/)
-  assert.match(view, /固定结果等待/)
+  assert.match(view, /el-collapse/)
   assert.doesNotMatch(view, /自适应等待|adaptiveTiming|adaptiveTimeoutMs/)
   assert.match(view, /TIMING_FIELD_HELP/)
   assert.match(view, /class="help-icon timing-help-trigger" tabindex="0"/)
@@ -514,9 +517,9 @@ test('完整时序 IPC 统一更新消费者且旧背包接口复用同一更新
   assert.match(api, /automationTiming:[\s\S]*update:/)
 })
 
-test('制作和地图脚本的悬停等待来自同一个真实值，点击与复制使用内部固定时序', () => {
+test('制作和地图脚本支持自动适配悬停与固定时序双模式，并保留独立通货 RTT 保护', () => {
   const configBuilder = source('../shared/craftingRuntimeConfig.js')
-  assert.equal((configBuilder.match(/normalizeAutomationTiming\(\{ operationDelayMs, fixedTiming \}\)/g) || []).length, 2)
+  assert.equal((configBuilder.match(/normalizeAutomationTiming\(\{ timingMode, operationDelayMs, fixedTiming \}\)/g) || []).length, 2)
   assert.equal((configBuilder.match(/operationDelayMs: normalizedTiming\.operationDelayMs/g) || []).length, 2)
   assert.equal((configBuilder.match(/fixedTiming: \{ \.\.\.normalizedTiming\.fixedTiming \}/g) || []).length, 2)
   assert.doesNotMatch(configBuilder, /DELAY_CLIPBOARD|clipboard_read_delay/)
@@ -528,18 +531,17 @@ test('制作和地图脚本的悬停等待来自同一个真实值，点击与�
     source('../src/assets/scripts/crafting_template.py'),
     source('../src/assets/scripts/map_rolling_template.py')
   ]) {
-    assert.match(template, /time\.sleep\(mouse_move_delay\)/)
+    assert.match(template, /hover_wait = adaptive_ctrl\.move_delay_seconds\(\) if adaptive_ctrl is not None else mouse_move_delay/)
+    assert.match(template, /time\.sleep\(hover_wait\)/)
     assert.match(template, /MODIFIER_SETTLE_SECONDS = float\(fixed\.get\("modifierSettleMs", 20\)\) \/ 1000\.0/)
     assert.match(template, /KEY_HOLD_SECONDS = float\(fixed\.get\("keyHoldMs", 15\)\) \/ 1000\.0/)
     assert.match(template, /BUTTON_HOLD_SECONDS = float\(fixed\.get\("buttonHoldMs", 15\)\) \/ 1000\.0/)
     assert.match(template, /RELEASE_SETTLE_SECONDS = float\(fixed\.get\("releaseSettleMs", 10\)\) \/ 1000\.0/)
-    assert.match(template, /CLIPBOARD_RESPONSE_MIN_SECONDS = float\(fixed\.get\("clipboardConfirmMs", 120\)\) \/ 1000\.0/)
-    assert.match(template, /STASH_TAB_SETTLE_SECONDS = float\(fixed\.get\("stashTabSettleMs", 150\)\) \/ 1000\.0/)
-    assert.match(template, /STASH_SETTLE_SECONDS = float\(fixed\.get\("stashSettleMs", 80\)\) \/ 1000\.0/)
-    assert.match(template, /mouse_controller\.press\(Button\.(left|right)\)\s*time\.sleep\(BUTTON_HOLD_SECONDS\)\s*mouse_controller\.release\(Button\.(left|right)\)/)
+    assert.match(template, /mouse_controller\.press\(Button\.(left|right)\)\s*time\.sleep\(btn_hold\)\s*mouse_controller\.release\(Button\.(left|right)\)/)
     assert.match(template, /def wait_for_clipboard_change\(before_seq, before_text, timeout_seconds, allow_unchanged_text=False\):/)
-    assert.match(template, /time\.sleep\(max\(0\.0, timeout_seconds\)\)[\s\S]*clipboard_changed\(before_seq, before_text, allow_unchanged_text\)/)
-    assert.doesNotMatch(template, /TIMING_MODE|ADAPTIVE_TIMEOUT|timing_mode|adaptive_timeout/)
+    assert.match(template, /wait_for_clipboard_sequence_change\(/)
+    assert.match(template, /INTL_POST_CURRENCY_SETTLE_MIN_SECONDS/)
+    assert.doesNotMatch(template, /TIMING_MODE|ADAPTIVE_TIMEOUT|\btiming_mode\b|adaptive_timeout/)
     assert.doesNotMatch(template, /key_press_delay|currency_right_click_delay|item_left_click_delay/)
   }
 })

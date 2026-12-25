@@ -51,6 +51,7 @@ export const useStashPickupStore = defineStore('stashPickup', () => {
       ...JSON.parse(JSON.stringify(settings.value)),
       calibration: JSON.parse(JSON.stringify(interfaceStore.stashGridCalibration)),
       ...interfaceStore.runtime(),
+      timingMode: settingsStore.timingMode,
       operationDelayMs: settingsStore.operationDelayMs,
       fixedTiming: settingsStore.fixedTiming,
       ...overrides

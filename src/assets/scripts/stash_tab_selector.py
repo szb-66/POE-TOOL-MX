@@ -30,9 +30,13 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from poe_runtime_common import (  # noqa: E402
+    AdaptiveHoverController,
     ensure_utf8_stdio,
     is_excluded_poe2_process_name,
     is_excluded_poe2_window_title,
+    resolve_adaptive_profile,
+    resolve_automation_timing_mode,
+    wait_for_frame_change_poll,
 )
 
 ensure_utf8_stdio()
@@ -372,11 +376,29 @@ class StashTabSelector:
         self.names = config.get("names") or {}
         self.target_name = str(config.get("targetName") or self.names.get("currency") or "")
         self.min_confidence = float(config.get("minConfidence", MIN_CONFIDENCE))
-        self.operation_delay = max(0.0, float(config.get("operation_delay_ms", 40))) / 1000.0
+        self.automation_timing_mode = resolve_automation_timing_mode(config, default="manual")
+        _, adaptive_profile = resolve_adaptive_profile(config)
+        op_delay_ms = max(0.0, float(config.get("operation_delay_ms", 40)))
         fixed_timing = config.get("fixed_timing", {})
-        self.button_hold = max(0.0, float(fixed_timing.get("button_hold_ms", 15))) / 1000.0
-        self.release_settle = max(0.0, float(fixed_timing.get("release_settle_ms", 10))) / 1000.0
+        raw_button_hold = max(0.0, float(fixed_timing.get("button_hold_ms", 15))) / 1000.0
+        raw_release_settle = max(0.0, float(fixed_timing.get("release_settle_ms", 10))) / 1000.0
         self.stash_tab_settle = max(0.0, float(fixed_timing.get("stash_tab_settle_ms", 10))) / 1000.0
+        if self.automation_timing_mode == "auto":
+            adaptive = AdaptiveHoverController(
+                operation_delay_ms=op_delay_ms,
+                adaptive_profile=adaptive_profile,
+                min_move_delay_ms=12.0,
+                default_start_move_delay_ms=20.0,
+                conservative_physical=True,
+            )
+            self.operation_delay = adaptive.move_delay_seconds()
+            _, _, self.button_hold, self.release_settle = adaptive.physical_timing_seconds(
+                button_hold=raw_button_hold, release_settle=raw_release_settle
+            )
+        else:
+            self.operation_delay = op_delay_ms / 1000.0
+            self.button_hold = raw_button_hold
+            self.release_settle = raw_release_settle
         self._ocr = ocr_engine
         self._mouse = None
 
@@ -416,8 +438,15 @@ class StashTabSelector:
         time.sleep(self.operation_delay)
 
     def _wait_for_frame_change(self, before: np.ndarray) -> bool:
-        time.sleep(self.stash_tab_settle)
         before_signature = frame_signature(before)
+        if getattr(self, "automation_timing_mode", "manual") == "auto":
+            return wait_for_frame_change_poll(
+                lambda: not same_frame(before_signature, frame_signature(self.capture())),
+                timeout_seconds=max(0.18, self.stash_tab_settle),
+                poll_step_seconds=0.015,
+                initial_wait_seconds=0.015,
+            )
+        time.sleep(self.stash_tab_settle)
         return not same_frame(before_signature, frame_signature(self.capture()))
 
     def scroll(self, notches: int) -> None:

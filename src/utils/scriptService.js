@@ -374,6 +374,7 @@ async function startSpecializedCrafting(craftingKind, {
     const generationConfig = {
       globalShortcuts: settingsStore.globalShortcuts,
       currencyPositions: {},
+      timingMode: settingsStore.timingMode,
       operationDelayMs: settingsStore.operationDelayMs,
       fixedTiming: settingsStore.fixedTiming,
       itemPosition,
@@ -660,6 +661,7 @@ async function startGeneralCrafting({
     const generationConfig = {
       globalShortcuts: settingsStore.globalShortcuts,
       currencyPositions: settingsStore.currencyPositions,
+      timingMode: settingsStore.timingMode,
       operationDelayMs: settingsStore.operationDelayMs,
       fixedTiming: settingsStore.fixedTiming,
       itemPosition: effectiveItemPosition,
@@ -946,6 +948,7 @@ export async function startMapRolling({
       globalShortcuts: settingsStore.globalShortcuts,
       currencyPositions: settingsStore.currencyPositions,
       inventory: settingsStore.inventory,
+      timingMode: settingsStore.timingMode,
       operationDelayMs: settingsStore.operationDelayMs,
       fixedTiming: settingsStore.fixedTiming,
       mapConfig: mapConfig,

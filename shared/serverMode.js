@@ -60,7 +60,7 @@ export function serverContext(id = 'cn', options = {}) {
 
 // 显式列出的通用设置及战斗配置（含坐标）跨服共享，其余坐标、进程、DPI 和业务状态保持独立。
 export const SHARED_SETTINGS_FIELDS = Object.freeze([
-  'globalShortcuts', 'shortcutScopeEnabled', 'operationDelayMs', 'operationTimingVersion', 'fixedTiming',
+  'globalShortcuts', 'shortcutScopeEnabled', 'timingMode', 'operationDelayMs', 'operationTimingVersion', 'fixedTiming',
   'debugMode', 'updateMode', 'updateSource', 'windowCloseBehavior', 'windowClosePromptSuppressed',
   'overlaySettings', 'overlayFontScale', 'overlayFontScaleOverrides', 'backgroundHistory', 'storyOverlayWidth', 'storyOverlayLayoutVersion', 'storyOverlayOpacity',
   'combatAssist'

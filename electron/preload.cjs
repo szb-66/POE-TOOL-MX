@@ -362,6 +362,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopBagStash: () => ipcRenderer.invoke('stop-bag-stash'),
   updateBagOperationDelay: (operationDelayMs) => ipcRenderer.invoke('update-bag-operation-delay', operationDelayMs),
   updateAutomationTiming: (timing) => ipcRenderer.invoke('automation-timing-update', timing),
+  getAutomationSpeedProfile: () => ipcRenderer.invoke('automation-speed-profile-get'),
+  resetAutomationSpeedProfile: () => ipcRenderer.invoke('automation-speed-profile-reset'),
+  onAutomationSpeedProfileUpdated: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('automation-speed-profile-updated', listener)
+    return () => ipcRenderer.removeListener('automation-speed-profile-updated', listener)
+  },
   updateBagEmptySlotThreshold: (emptySlotThreshold) => ipcRenderer.invoke('update-bag-empty-slot-threshold', emptySlotThreshold),
   updateBagRuntimeConfig: (config) => ipcRenderer.invoke('update-bag-runtime-config', config),
   getBagSpeedProfile: () => ipcRenderer.invoke('bag-speed-profile-get'),

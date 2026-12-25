@@ -64,7 +64,7 @@ function validateAutoScanBatchConfig(batchConfig) {
 
 // Complete validation and structured config construction before the caller stops any existing task.
 // Renderer script text, paths, language and communication files are never trusted.
-export function prepareTrustedScriptRequest({ event, config, mainWindow, overlayWindow = null, filePaths, server = getServer(), localizationSnapshot = null, pythonRules = null }) {
+export function prepareTrustedScriptRequest({ event, config, mainWindow, overlayWindow = null, filePaths, server = getServer(), localizationSnapshot = null, pythonRules = null, adaptiveProfile = null, environmentKey = 'default' }) {
   const authorized = [mainWindow, overlayWindow].some(window =>
     window && !window.isDestroyed() && window.webContents && !window.webContents.isDestroyed?.() && event?.sender === window.webContents)
   if (!authorized) {
@@ -88,6 +88,8 @@ export function prepareTrustedScriptRequest({ event, config, mainWindow, overlay
     language: selectedServer.language,
     localizationSnapshot: selectedServer.id === 'international' ? localizationSnapshot : null,
     pythonRules: pythonRules || localizationSnapshot?.pythonRules || null,
+    adaptiveProfile: adaptiveProfile && typeof adaptiveProfile === 'object' ? adaptiveProfile : null,
+    environmentKey: String(environmentKey || 'default'),
     preset,
     craftingKind: craftingKind || 'general',
     ...(config.mode === 'map' ? { mapConfig: preset.map } : {})

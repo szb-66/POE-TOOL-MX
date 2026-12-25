@@ -703,7 +703,7 @@ test('九项自动化时序默认值使用用户确认值', () => {
   assert.deepEqual(normalizeFixedTiming(), expectedDefaults)
 })
 
-test('完整时序使用封闭投影并忽略旧自适应字段', () => {
+test('完整时序使用封闭投影、默认自动适配并忽略旧自适应字段', () => {
   const timing = normalizeAutomationTiming({
     operationDelayMs: 0,
     adaptiveTiming: true,
@@ -711,10 +711,12 @@ test('完整时序使用封闭投影并忽略旧自适应字段', () => {
     fixedTiming: { buttonHoldMs: 7 }
   })
   assert.deepEqual(timing, {
+    timingMode: 'auto',
     operationDelayMs: 0,
     fixedTiming: { ...expectedDefaults, buttonHoldMs: 7 }
   })
   assert.deepEqual(pythonAutomationTiming(timing), {
+    automation_timing_mode: 'auto',
     operation_delay_ms: 0,
     fixed_timing: {
       modifier_settle_ms: 20,
@@ -746,7 +748,7 @@ test('固定时序保留任意非负有限用户值，缺失或无效值回退�
   })
 })
 
-test('设置与运行时协议不再持久化或传递自适应字段', () => {
+test('设置与运行时协议不再持久化或传递已废弃的旧自适应字段', () => {
   for (const relativePath of [
     '../src/domains/settings/settingsStore.js',
     '../src/utils/bagService.js',
@@ -761,7 +763,7 @@ test('设置与运行时协议不再持久化或传递自适应字段', () => {
     assert.doesNotMatch(content, /adaptiveTiming|adaptiveTimeoutMs/, relativePath)
   }
   const operationDelay = source('../shared/operationDelay.js')
-  assert.doesNotMatch(operationDelay, /ADAPTIVE_TIMING|timing_mode|adaptive_timeout_ms/)
+  assert.doesNotMatch(operationDelay, /ADAPTIVE_TIMING|\btiming_mode\b|adaptive_timeout_ms/)
 })
 
 test('背包与商城配方剪贴板确认完整使用固定等待值', () => {
@@ -785,18 +787,24 @@ print(json.dumps([bag.InputController(config).clipboard_delay, chaos.InputContro
   assert.deepEqual(runPython(code), [0.017, 0.017])
 })
 
-test('设置页始终显示固定结果等待并为九项延迟提供问号说明', () => {
+test('设置页一级仅保留节奏模式与本机画像，手动参数收进高级折叠区并移除误导字段', () => {
   const view = [
     source('../src/domains/settings/SettingsView.vue'),
     source('../src/domains/settings/panels/AutomationSettingsPanel.vue')
   ].join('\n')
   assert.doesNotMatch(view, /自适应等待|adaptiveTiming|adaptiveTimeoutMs/)
-  assert.doesNotMatch(view, /v-if="!adaptiveTiming"/)
-  assert.match(view, />固定结果等待</)
+  assert.match(view, /节奏模式/)
+  assert.match(view, /本机环境画像/)
+  assert.match(view, /重置学习画像/)
+  assert.match(view, /el-collapse/)
+  assert.match(view, /高级：手动固定时序参数/)
   assert.match(view, /TIMING_FIELD_HELP/)
-  assert.equal((view.match(/timing-help-trigger/g) || []).length >= 2, true)
-  for (const label of ['自动操作等待', '组合键稳定', '按键保持', '鼠标点击保持', '释放后稳定', '剪贴板/空格确认', '选仓后生效等待', '存仓后生效等待', '画面变化验证等待']) {
+  assert.equal((view.match(/timing-help-trigger/g) || []).length >= 4, true)
+  for (const label of ['自动操作等待', '组合键稳定', '按键保持', '鼠标点击保持', '释放后稳定', '存/取仓生效等待']) {
     assert.match(view, new RegExp(label))
+  }
+  for (const removed of ['剪贴板/空格确认', '选仓后生效等待', '画面变化验证等待']) {
+    assert.doesNotMatch(view, new RegExp(removed))
   }
 })
 })()
@@ -833,7 +841,7 @@ test('所有游戏输入链路把完整协议送到实际 Python 脚本', () => 
     ['electron/modules/stashPickup/manager.js', /pythonAutomationTiming\(this\.runtime\)/],
     ['electron/modules/junfeng/manager.js', /pythonAutomationTiming\(this\.runtime\)/],
     ['electron/modules/chaosRecipe/automation.js', /pythonAutomationTiming\(this\.config\)/],
-    ['electron/modules/puzzle/service.js', /pythonAutomationTiming\(\{ operationDelayMs, fixedTiming \}\)/],
+    ['electron/modules/puzzle/service.js', /pythonAutomationTiming\(\{ timingMode, operationDelayMs, fixedTiming \}\)/],
     ['electron/modules/ipc/combat.js', /pythonAutomationTiming\(payload\.automationTiming\)/],
     ['shared/craftingRuntimeConfig.js', /pythonAutomationTiming\(normalizedTiming\)/]
   ]
@@ -889,7 +897,7 @@ test('动作边界禁止重新引入裸数字等待或旧字段', () => {
   }
 
   for (const file of ['src', 'electron', 'shared']) {
-    assert.doesNotMatch(sourceTree(file), /adaptiveTiming|adaptiveTimeoutMs|timing_mode|adaptive_timeout_ms/, file)
+    assert.doesNotMatch(sourceTree(file), /adaptiveTiming|adaptiveTimeoutMs|\btiming_mode\b|adaptive_timeout_ms/, file)
   }
 })
 

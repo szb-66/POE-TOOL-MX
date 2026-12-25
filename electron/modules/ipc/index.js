@@ -7,6 +7,7 @@
  * Errors: 无
  */
 
+import { app, screen } from 'electron'
 import { registerWindowHandlers } from './window.js'
 import { registerPythonHandlers } from './python.js'
 import { registerFileHandlers } from './file.js'
@@ -28,6 +29,7 @@ import { registerPuzzleHandlers } from './puzzle.js'
 import { registerApplicationUpdateHandlers } from './update.js'
 import { registerJunfengHandlers } from './junfeng.js'
 import { registerAutomationTimingHandlers } from './automationTiming.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { registerFeedbackHandlers } from './feedback.js'
 import { registerEmergencyStopHandlers, triggerEmergencyStopFromShortcut } from './emergencyStop.js'
 import { registerConfigTransferHandlers } from './configTransfer.js'
@@ -129,7 +131,8 @@ export function registerIpcHandlers(dependencies) {
   if (faustus) registerFaustusHandlers(faustus, window, getMainWindow)
   registerConfigTransferHandlers({ getMainWindow })
   registerConfigurationGuideHandlers(window, { windowActivation })
-  registerAutomationTimingHandlers({ stashPickup, junfeng, chaosRecipe, updateCombatTiming: updateCombatAutomationTiming })
+  sharedAutomationSpeedProfileService.bind({ appApi: app, screenApi: screen, interfaceDetection, getMainWindow })
+  registerAutomationTimingHandlers({ stashPickup, junfeng, chaosRecipe, updateCombatTiming: updateCombatAutomationTiming, speedProfileService: sharedAutomationSpeedProfileService })
   registerClipboardHandlers()
   const system = registerSystemHandlers(python, gameWindowTitles, diagnostics, startupDiagnostics, failureEvidence, {
     server: dependencies.server,

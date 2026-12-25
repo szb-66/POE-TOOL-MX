@@ -13,6 +13,7 @@ import {
   validatePotionAssist
 } from '../../../shared/combatAssist.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { getElevatedAutomation, spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
@@ -147,9 +148,14 @@ function writeJsonAtomically(filePath, value) {
 
 function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate = latestAreaGate) {
   runtimeWriteSequence += 1
+  const speedSnapshot = typeof sharedAutomationSpeedProfileService !== 'undefined'
+    ? sharedAutomationSpeedProfileService.getSnapshot()
+    : { environmentKey: 'default', profile: null }
   return {
     ...config,
     ...timing,
+    environment_key: speedSnapshot.environmentKey,
+    ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
     paused_by_area: Boolean(areaGate?.paused),
     _revision: runtimeWriteSequence
   }

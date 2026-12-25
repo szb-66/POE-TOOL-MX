@@ -228,6 +228,7 @@ async function scanInventory() {
     }
     await store.scanInventory({
       inventory: settingsStore.inventory,
+      timingMode: settingsStore.timingMode,
       operationDelayMs: settingsStore.operationDelayMs,
       fixedTiming: settingsStore.fixedTiming
     })

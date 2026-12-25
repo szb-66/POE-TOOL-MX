@@ -44,7 +44,7 @@ function effectiveNormalBagEnabled(bagStore, overrides = {}) {
 function currentConfig(overrides = {}) {
   const bagStore = useBagStore()
   const settingsStore = useSettingsStore()
-  const { inventory, operationDelayMs, fixedTiming, ...bagOverrides } = overrides
+  const { inventory, timingMode, operationDelayMs, fixedTiming, ...bagOverrides } = overrides
   return buildBagRuntimeConfig({
     forceUniqueStash: bagStore.forceUniqueStash,
     visualOccupancyEnabled: bagStore.visualOccupancyEnabled,
@@ -58,6 +58,7 @@ function currentConfig(overrides = {}) {
     allflameReceiverEnabled: effectiveAllflameReceiverEnabled(bagStore, bagOverrides)
   }, {
     inventory: inventory || settingsStore.inventory,
+    timingMode: timingMode ?? settingsStore.timingMode,
     operationDelayMs: operationDelayMs ?? settingsStore.operationDelayMs,
     fixedTiming: fixedTiming ?? settingsStore.fixedTiming
   })
@@ -84,8 +85,9 @@ export function updateBagRuntimeConfig(patch = {}) {
     if ('allflameReceiverEnabled' in patch) bagStore.setAllflameReceiverEnabled(patch.allflameReceiverEnabled)
     const settingsStore = useSettingsStore()
     if ('inventory' in patch) settingsStore.updateInventorySettings(patch.inventory)
-    if (['operationDelayMs', 'fixedTiming'].some((key) => key in patch)) {
+    if (['timingMode', 'operationDelayMs', 'fixedTiming'].some((key) => key in patch)) {
       const timingResult = await settingsStore.updateAutomationTiming({
+        ...('timingMode' in patch ? { timingMode: patch.timingMode } : {}),
         ...('operationDelayMs' in patch ? { operationDelayMs: patch.operationDelayMs } : {}),
         ...('fixedTiming' in patch ? { fixedTiming: patch.fixedTiming } : {})
       })

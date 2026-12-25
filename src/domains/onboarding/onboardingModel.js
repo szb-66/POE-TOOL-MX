@@ -107,7 +107,7 @@ function hasConfiguredSettingsObject(data) {
   }
   if (data.windowClosePromptSuppressed === true) return true
   if (typeof data.shortcutScopeEnabled === 'boolean') return true
-  if (typeof data.operationTimingVersion === 'number' || typeof data.operationDelayMs === 'number') return true
+  if (typeof data.operationTimingVersion === 'number' || typeof data.operationDelayMs === 'number' || typeof data.timingMode === 'string') return true
   if (typeof data.updateMode === 'string' && data.updateMode.trim().length > 0) return true
   if (data.combatAssist && typeof data.combatAssist === 'object' && Object.keys(data.combatAssist).length > 0) return true
   if (data.overlaySettings && typeof data.overlaySettings === 'object' && Object.keys(data.overlaySettings).length > 0) return true

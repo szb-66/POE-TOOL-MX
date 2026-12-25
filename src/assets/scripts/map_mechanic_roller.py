@@ -35,6 +35,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from poe_runtime_common import (  # noqa: E402
+    AdaptiveHoverController,
     ParentWatchdog,
     capture_region_bgr,
     create_screen_capturer,
@@ -43,6 +44,8 @@ from poe_runtime_common import (  # noqa: E402
     ensure_utf8_stdio,
     foreground_game_state,
     get_cursor_pos,
+    resolve_adaptive_profile,
+    resolve_automation_timing_mode,
     get_win32_api,
     mss_capture_context,
     play_windows_beep,
@@ -863,10 +866,30 @@ class MapMechanicRollerSession:
         )
         self.play_sound = bool(self.config.get("playSoundOnStop", True))
 
-        self.operation_delay_sec = max(0.015, float(self.config.get("operation_delay_ms", 40) or 40) / 1000.0)
         fixed = self.config.get("fixed_timing") or {}
-        self.button_hold_sec = max(0.01, float(fixed.get("button_hold_ms", 15) or 15) / 1000.0)
-        self.release_settle_sec = max(0.01, float(fixed.get("release_settle_ms", 12) or 12) / 1000.0)
+        raw_op = self.config.get("operation_delay_ms")
+        op_delay_ms = 40.0 if raw_op is None else max(0.0, float(raw_op))
+        raw_btn = fixed.get("button_hold_ms")
+        btn_ms = 15.0 if raw_btn is None else max(0.0, float(raw_btn))
+        raw_rel = fixed.get("release_settle_ms")
+        rel_ms = 10.0 if raw_rel is None else max(0.0, float(raw_rel))
+        automation_timing_mode = resolve_automation_timing_mode(self.config, default="manual")
+        if automation_timing_mode == "auto":
+            _, adaptive_profile = resolve_adaptive_profile(self.config)
+            adaptive = AdaptiveHoverController(
+                operation_delay_ms=op_delay_ms,
+                adaptive_profile=adaptive_profile,
+                min_move_delay_ms=15.0,
+                default_start_move_delay_ms=24.0,
+                conservative_physical=True,
+            )
+            self.operation_delay_sec = adaptive.move_delay_seconds()
+            self.button_hold_sec = max(0.015, btn_ms / 1000.0)
+            self.release_settle_sec = max(0.01, rel_ms / 1000.0)
+        else:
+            self.operation_delay_sec = max(0.015, op_delay_ms / 1000.0)
+            self.button_hold_sec = max(0.01, btn_ms / 1000.0)
+            self.release_settle_sec = max(0.01, rel_ms / 1000.0)
 
         self.expected_cursor: tuple[int, int] | None = None
         self.explicit_anchor = _parse_explicit_anchor(self.config.get("anchor"))

@@ -22,6 +22,7 @@ from poe_runtime_common import (  # noqa: E402
     CURRENCY_NAMES,
     GAME_WINDOW_PROCESS_NAMES,
     GAME_WINDOW_TITLES,
+    AdaptiveHoverController,
     ParentWatchdog,
     PipeParseReader,
     check_clipboard_changed,
@@ -42,9 +43,12 @@ from poe_runtime_common import (  # noqa: E402
     normalized_copied_item_name,
     parse_currency_stack_size,
     play_windows_beep,
+    resolve_adaptive_profile,
+    resolve_automation_timing_mode,
     resolve_sibling_script,
     run_stash_tab_selector_subprocess,
     set_cursor_pos,
+    wait_for_clipboard_sequence_change,
     wait_for_pipe_parse_result,
     window_matches_game,
     window_process_name,
@@ -124,19 +128,23 @@ def _next_parse_request_id():
 
 
 # 延迟与固定时序配置（由 apply_runtime_config 注入）
+automation_timing_mode = "manual"
+_timing_environment_key = "default"
+_adaptive_hover_controller = None
 mouse_move_delay = 0.04
 MODIFIER_SETTLE_SECONDS = 0.02
 KEY_HOLD_SECONDS = 0.015
 BUTTON_HOLD_SECONDS = 0.015
 RELEASE_SETTLE_SECONDS = 0.01
-CLIPBOARD_RESPONSE_MIN_SECONDS = 0.12
+CLIPBOARD_RESPONSE_MIN_SECONDS = 0.01
 QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS = 0.38
 QUICK_PROBE_POLL_STEP_SECONDS = 0.03
-STASH_TAB_SETTLE_SECONDS = 0.15
-STASH_SETTLE_SECONDS = 0.08
+STASH_SETTLE_SECONDS = 0.01
 
 POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
 POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
+INTL_POST_CURRENCY_SETTLE_MIN_SECONDS = 0.11
+INTL_POST_CURRENCY_SETTLE_MAX_SECONDS = 0.32
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
 _post_currency_settle_seconds = None
 FILE_SYNC_POLL_INTERVAL_SECONDS = 0.01
@@ -177,8 +185,9 @@ is_shift_held = False
 def apply_runtime_config(config):
     """根据结构化 JSON 配置初始化洗图运行参数。"""
     global server_id, item_language, dpi_scale_factor, item_info_file, item_info_result_file
+    global automation_timing_mode, _timing_environment_key, _adaptive_hover_controller
     global mouse_move_delay, MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS
-    global RELEASE_SETTLE_SECONDS, CLIPBOARD_RESPONSE_MIN_SECONDS, STASH_TAB_SETTLE_SECONDS, STASH_SETTLE_SECONDS
+    global RELEASE_SETTLE_SECONDS, CLIPBOARD_RESPONSE_MIN_SECONDS, STASH_SETTLE_SECONDS
     global stop_shortcut, pynput_stop_shortcut
     global currency_positions, required_currency_types, localization_snapshot, python_rules, currency_expected_names
     global stash_tab_selection, grid_config, map_config, recovery_config
@@ -194,14 +203,27 @@ def apply_runtime_config(config):
 
     timing = cfg.get("timing") or {}
     fixed = timing.get("fixedTiming") or {}
-    mouse_move_delay = max(0.0, float(timing.get("operationDelayMs", 40))) / 1000.0
+    automation_timing_mode = resolve_automation_timing_mode(cfg, default="manual")
+    _timing_environment_key, adaptive_profile = resolve_adaptive_profile(cfg)
+    op_delay_ms = max(0.0, float(timing.get("operationDelayMs", 40)))
+    mouse_move_delay = op_delay_ms / 1000.0
     MODIFIER_SETTLE_SECONDS = float(fixed.get("modifierSettleMs", 20)) / 1000.0
     KEY_HOLD_SECONDS = float(fixed.get("keyHoldMs", 15)) / 1000.0
     BUTTON_HOLD_SECONDS = float(fixed.get("buttonHoldMs", 15)) / 1000.0
     RELEASE_SETTLE_SECONDS = float(fixed.get("releaseSettleMs", 10)) / 1000.0
-    CLIPBOARD_RESPONSE_MIN_SECONDS = float(fixed.get("clipboardConfirmMs", 120)) / 1000.0
-    STASH_TAB_SETTLE_SECONDS = float(fixed.get("stashTabSettleMs", 150)) / 1000.0
-    STASH_SETTLE_SECONDS = float(fixed.get("stashSettleMs", 80)) / 1000.0
+    cb_confirm_ms = float(fixed.get("clipboardConfirmMs", 10))
+    CLIPBOARD_RESPONSE_MIN_SECONDS = cb_confirm_ms / 1000.0
+    STASH_SETTLE_SECONDS = float(fixed.get("stashSettleMs", 10)) / 1000.0
+    if automation_timing_mode == "auto":
+        _adaptive_hover_controller = AdaptiveHoverController(
+            operation_delay_ms=op_delay_ms,
+            clipboard_confirm_ms=cb_confirm_ms,
+            adaptive_profile=adaptive_profile,
+            min_move_delay_ms=10.0,
+            conservative_physical=True,
+        )
+    else:
+        _adaptive_hover_controller = None
 
     shortcuts = cfg.get("shortcuts") or {}
     stop_shortcut = str(shortcuts.get("stop") or "F4")
@@ -259,7 +281,9 @@ def move_mouse(x, y):
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
         else:
             mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
-        time.sleep(mouse_move_delay)
+        adaptive_ctrl = globals().get("_adaptive_hover_controller")
+        hover_wait = adaptive_ctrl.move_delay_seconds() if adaptive_ctrl is not None else mouse_move_delay
+        time.sleep(hover_wait)
         if use_windows_api:
             actual_pos = get_cursor_pos_windows_api()
             if actual_pos and (abs(actual_pos[0] - x) > 5 or abs(actual_pos[1] - y) > 5):
@@ -276,15 +300,22 @@ def move_mouse(x, y):
 def click_mouse(button="left"):
     if not require_game_foreground():
         return False
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    if adaptive_ctrl is not None:
+        _, _, btn_hold, rel_settle = adaptive_ctrl.physical_timing_seconds(
+            MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+        )
+    else:
+        btn_hold, rel_settle = BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
     if button == "left":
         mouse_controller.press(Button.left)
-        time.sleep(BUTTON_HOLD_SECONDS)
+        time.sleep(btn_hold)
         mouse_controller.release(Button.left)
     elif button == "right":
         mouse_controller.press(Button.right)
-        time.sleep(BUTTON_HOLD_SECONDS)
+        time.sleep(btn_hold)
         mouse_controller.release(Button.right)
-    time.sleep(RELEASE_SETTLE_SECONDS)
+    time.sleep(rel_settle)
     return True
 
 def release_all_keys():
@@ -720,10 +751,15 @@ def right_click_currency(currency):
     return click_mouse("right")
 
 def current_post_currency_settle_seconds():
-    """返回本次洗图会话的通货生效等待时长（单调不降，避免运行中节拍突然加快）。"""
+    """返回本次洗图会话的通货生效等待时长（单调不降，避免运行中节拍突然加快；国际服起跑与上限更稳健）。"""
     global _post_currency_settle_seconds
+    is_intl = str(globals().get("server_id") or "cn") == "international"
+    default_min = float(globals().get(
+        "INTL_POST_CURRENCY_SETTLE_MIN_SECONDS" if is_intl else "POST_CURRENCY_SETTLE_MIN_SECONDS",
+        0.11 if is_intl else 0.08,
+    ))
     base = max(
-        float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08)),
+        default_min,
         float(globals().get("mouse_move_delay", 0.04) or 0.0)
     )
     current = globals().get("_post_currency_settle_seconds")
@@ -739,11 +775,19 @@ def wait_after_currency_apply():
         time.sleep(delay)
 
 def record_stale_copy_recheck_update():
-    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待并保持恒定。"""
+    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待并同步通知悬停控制器退避。"""
     global _post_currency_settle_seconds
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    if adaptive_ctrl is not None:
+        adaptive_ctrl.record_anomaly("stale-copy-recheck")
     current = current_post_currency_settle_seconds()
+    is_intl = str(globals().get("server_id") or "cn") == "international"
+    default_cap = float(globals().get(
+        "INTL_POST_CURRENCY_SETTLE_MAX_SECONDS" if is_intl else "POST_CURRENCY_SETTLE_MAX_SECONDS",
+        0.32 if is_intl else 0.20,
+    ))
     cap = max(
-        float(globals().get("POST_CURRENCY_SETTLE_MAX_SECONDS", 0.20)),
+        default_cap,
         float(globals().get("mouse_move_delay", 0.04) or 0.0)
     )
     step = float(globals().get("POST_CURRENCY_SETTLE_STEP_SECONDS", 0.03))
@@ -794,18 +838,25 @@ def send_copy_command(before_seq=None, before_text="", result_timeout=None, allo
     try:
         if not require_game_foreground():
             return None
+        adaptive_ctrl = globals().get("_adaptive_hover_controller")
+        if adaptive_ctrl is not None:
+            mod_settle, key_hold, _, rel_settle = adaptive_ctrl.physical_timing_seconds(
+                MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+            )
+        else:
+            mod_settle, key_hold, rel_settle = MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
         keyboard_controller.press(Key.ctrl)
         ctrl_pressed = True
-        time.sleep(MODIFIER_SETTLE_SECONDS)
+        time.sleep(mod_settle)
         if not require_game_foreground():
             return None
         keyboard_controller.press('c')
-        time.sleep(KEY_HOLD_SECONDS)
+        time.sleep(key_hold)
         keyboard_controller.release('c')
-        time.sleep(RELEASE_SETTLE_SECONDS)
+        time.sleep(rel_settle)
         keyboard_controller.release(Key.ctrl)
         ctrl_pressed = False
-        time.sleep(RELEASE_SETTLE_SECONDS)
+        time.sleep(rel_settle)
         if result_timeout is not None:
             return wait_for_clipboard_change(before_seq, before_text, result_timeout, allow_unchanged_text)
         return wait_for_clipboard_change(before_seq, before_text, CLIPBOARD_RESPONSE_MIN_SECONDS, allow_unchanged_text)
@@ -830,6 +881,26 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    if adaptive_ctrl is not None and GetClipboardSequenceNumber is not None and before_seq is not None:
+        dynamic_timeout = max(
+            max(0.0, float(timeout_seconds)),
+            adaptive_ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0),
+        )
+        clipboard_text = wait_for_clipboard_sequence_change(
+            before_seq,
+            before_text,
+            pyperclip,
+            get_seq_fn=GetClipboardSequenceNumber,
+            timeout_seconds=dynamic_timeout,
+            allow_unchanged_text=allow_unchanged_text,
+            is_running_fn=lambda: is_running,
+            is_foreground_fn=require_game_foreground,
+            adaptive_controller=adaptive_ctrl,
+        )
+        if clipboard_text is None:
+            return False
+        return clipboard_text
     time.sleep(max(0.0, timeout_seconds))
     if not is_running:
         return False
@@ -1498,9 +1569,14 @@ def _run_map_rolling():
         return False
 
     print(f"[完成] {target_label}洗练结束，共处理 {processed_count} 张")
-    print("EVENT " + json.dumps({
+    adaptive_ctrl = globals().get("_adaptive_hover_controller")
+    speed_summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default")) if adaptive_ctrl is not None else None
+    completed_payload = {
         "event": "crafting-completed", "mode": "map", "termination": "completed"
-    }, ensure_ascii=False), flush=True)
+    }
+    if speed_summary:
+        completed_payload["speedProfileSummary"] = speed_summary
+    print("EVENT " + json.dumps(completed_payload, ensure_ascii=False), flush=True)
     play_success_sound()
     time.sleep(0.15)
     is_running = False

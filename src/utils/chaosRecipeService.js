@@ -17,6 +17,7 @@ export async function startChaosRecipePicking() {
     const result = await store.startAutomation({
       templates: detectionStore.templates,
       matchThreshold: detectionStore.matchThreshold,
+      timingMode: settingsStore.timingMode,
       operationDelayMs: settingsStore.operationDelayMs,
       fixedTiming: settingsStore.fixedTiming
     })

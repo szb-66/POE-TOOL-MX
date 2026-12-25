@@ -17,6 +17,7 @@ import { CraftingCurrencyUsageLedger } from '../python/currencyUsageLedger.js'
 import { batchRecoveryStore } from '../crafting/batchRecovery.js'
 import { createOverlayDispatcher } from '../window/craftingOverlayLifecycle.js'
 import { prepareTrustedScriptRequest } from '../python/trustedScript.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { handlePipeParseRequest, normalizeMapStatsSnapshot } from '../python/parsePipe.js'
 import { getElevatedAutomation } from '../elevatedAutomation/index.js'
 
@@ -255,6 +256,11 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
   const executeGeneratedScript = async (event, config) => {
     let trusted
     let pythonPath
+    let speedProfileSnapshot = { environmentKey: 'default', profile: null }
+    try {
+      const targetPoint = config?.generationConfig?.itemPosition || config?.generationConfig?.inventory?.startPos || null
+      speedProfileSnapshot = sharedAutomationSpeedProfileService.getSnapshot({ point: targetPoint })
+    } catch { /* ignore profile lookup failure */ }
     try {
       trusted = prepareTrustedScriptRequest({
         event,
@@ -264,7 +270,9 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         filePaths: fileWatcher.getFilePaths(),
         server,
         localizationSnapshot: localizationRuntime?.snapshot(),
-        pythonRules: analysisRules?.getPythonRulesSnapshot?.() || null
+        pythonRules: analysisRules?.getPythonRulesSnapshot?.() || null,
+        adaptiveProfile: speedProfileSnapshot.profile,
+        environmentKey: speedProfileSnapshot.environmentKey
       })
     } catch (error) {
       return { success: false, error: error.message, code: error.code || 'INVALID_SCRIPT_REQUEST' }
@@ -548,6 +556,13 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           }
           if (scriptEvent?.event === 'crafting-manual-stopped') {
             scriptTermination = 'manual'
+            if (scriptEvent.speedProfileSummary) {
+              try {
+                sharedAutomationSpeedProfileService.record(scriptEvent.speedProfileSummary, {
+                  environmentKey: speedProfileSnapshot.environmentKey
+                })
+              } catch { /* ignore profile persist failure */ }
+            }
             if (mode === 'items') batchRecoveryStore.clear()
             if (!manualStopNotified) {
               manualStopNotified = true
@@ -568,6 +583,13 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           }
           if (scriptEvent?.event === 'crafting-completed') {
             scriptTermination = 'completed'
+            if (scriptEvent.speedProfileSummary) {
+              try {
+                sharedAutomationSpeedProfileService.record(scriptEvent.speedProfileSummary, {
+                  environmentKey: speedProfileSnapshot.environmentKey
+                })
+              } catch { /* ignore profile persist failure */ }
+            }
             if (mode === 'items') batchRecoveryStore.clear()
             continue
           }

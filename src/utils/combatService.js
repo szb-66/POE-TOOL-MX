@@ -124,6 +124,7 @@ export async function startPotionAssist({ configurationGuideBypass = false, sile
   const result = await electronApi.combat.startPotion({
     config: JSON.parse(JSON.stringify(settings.combatAssist)),
     automationTiming: {
+      timingMode: settings.timingMode,
       operationDelayMs: settings.operationDelayMs,
       fixedTiming: settings.fixedTiming
     }
@@ -188,6 +189,7 @@ export async function startLoopAssist({ configurationGuideBypass = false, silent
   const result = await electronApi.combat.startLoop({
     config: JSON.parse(JSON.stringify(settings.combatAssist)),
     automationTiming: {
+      timingMode: settings.timingMode,
       operationDelayMs: settings.operationDelayMs,
       fixedTiming: settings.fixedTiming
     }
@@ -389,6 +391,7 @@ export async function executePortalAssist({ configurationGuideBypass = false, tr
   const result = await electronApi.combat.executePortal({
     config: { portal: JSON.parse(JSON.stringify(settings.combatAssist.portal)) },
     automationTiming: {
+      timingMode: settings.timingMode,
       operationDelayMs: settings.operationDelayMs,
       fixedTiming: settings.fixedTiming
     }

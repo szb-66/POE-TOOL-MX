@@ -77,11 +77,11 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: 'automation.timing',
-    title: '操作延迟与输入时序',
-    description: '调整自动操作悬停等待、物理输入与固定结果等待时间',
+    title: '操作延迟与节奏适配',
+    description: '配置自动适配或自定义固定节奏，查看本机环境画像与高级底层时序',
     tab: 'automation',
     sectionId: 'timing',
-    keywords: ['延迟', '操作延迟', '时序', '等待时间', '按键保持', '固定结果等待', 'timing', 'delay', 'yanchi', 'yc']
+    keywords: ['延迟', '操作延迟', '时序', '节奏模式', '自动适配', '自定义固定', '本机画像', '等待时间', '按键保持', '高级时序', 'timing', 'delay', 'yanchi', 'yc']
   },
   {
     id: 'detection.interface-detection',

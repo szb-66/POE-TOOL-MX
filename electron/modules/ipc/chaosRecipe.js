@@ -96,6 +96,7 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
       calibration: request.calibration,
       templates: request.templates,
       matchThreshold: request.matchThreshold,
+      timingMode: request.timingMode,
       operationDelayMs: request.operationDelayMs,
       fixedTiming: request.fixedTiming
     })
@@ -208,6 +209,7 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
       calibration: runtime.calibration,
       templates: runtime.templates,
       matchThreshold: runtime.matchThreshold,
+      timingMode: runtime.timingMode,
       operationDelayMs: runtime.operationDelayMs,
       fixedTiming: runtime.fixedTiming
     })

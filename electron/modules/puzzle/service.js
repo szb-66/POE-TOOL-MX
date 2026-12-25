@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDisplayPhysicalBounds } from '../window/coordinates.js'
 import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import {
   gridCellCenter,
   normalizePuzzleRegionMetadata,
@@ -383,6 +384,9 @@ export class PuzzleAnalysisService {
         slots: Array.isArray(event.slots) && event.slots.length ? event.slots : this.execution.slots
       }, event)
     } else if (event.event === 'completed') {
+      if (event.speedProfileSummary) {
+        try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+      }
       this.restoreAutomationClipboard(child)
       this.automationChild = null
       this.setExecution({ status: 'completed', currentIndex: 8, completed: 9, reason: '', error: null }, event)
@@ -398,7 +402,7 @@ export class PuzzleAnalysisService {
     }
   }
 
-  async startAutoPlacement({ inventoryRegionMetadata, atlasRegionMetadata, inventoryTabPoints, targets, sourceSlots, operationDelayMs = OPERATION_DELAY.default, fixedTiming = {}, resume = false } = {}) {
+  async startAutoPlacement({ inventoryRegionMetadata, atlasRegionMetadata, inventoryTabPoints, targets, sourceSlots, timingMode, operationDelayMs = OPERATION_DELAY.default, fixedTiming = {}, resume = false } = {}) {
     if (this.automationChild || ['validating', 'running'].includes(this.execution.status)) {
       return { ...this.getAutoPlacementStatus(), success: false, error: { code: 'AUTO_PLACEMENT_BUSY', message: '海图自动放置正在运行' } }
     }
@@ -422,6 +426,7 @@ export class PuzzleAnalysisService {
       const activation = await this.windowActivation?.activateGame({ source: 'puzzle-auto-placement' })
       if (!activation?.success) throw codedError(activation?.code || 'ACTIVATION_UNAVAILABLE', '无法激活游戏窗口')
       const configPath = this.tempConfigPath().replace('puzzle-analysis-', 'puzzle-auto-place-')
+      const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
       fs.writeFileSync(configPath, JSON.stringify({
         inventoryRegion: inventory.selectedRegion,
         inventoryTabPoints: tabPoints,
@@ -434,7 +439,9 @@ export class PuzzleAnalysisService {
         copyTimeoutMs: 900,
         copySettleMs: 260,
         resume: Boolean(resume),
-        ...pythonAutomationTiming({ operationDelayMs, fixedTiming }),
+        environment_key: speedSnapshot.environmentKey,
+        ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
+        ...pythonAutomationTiming({ timingMode, operationDelayMs, fixedTiming }),
         templatesPath: this.templatesPath()
       }), 'utf8')
       pendingClipboardSnapshot = this.captureAutomationClipboard()

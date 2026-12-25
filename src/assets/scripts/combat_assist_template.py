@@ -16,6 +16,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from poe_runtime_common import (  # noqa: E402
+    AdaptiveHoverController,
     GAME_WINDOW_PROCESS_NAMES,
     GAME_WINDOW_TITLES,
     ParentWatchdog,
@@ -27,6 +28,8 @@ from poe_runtime_common import (  # noqa: E402
     game_window_titles,
     get_win32_api,
     is_game_foreground,
+    resolve_adaptive_profile,
+    resolve_automation_timing_mode,
     vk_key_scan,
     window_matches_game,
     window_process_name,
@@ -153,11 +156,31 @@ def _high_resolution_timer():
 
 def apply_input_timing(config):
     global OPERATION_DELAY_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
-    OPERATION_DELAY_SECONDS = max(0.0, float(config.get("operation_delay_ms", 40))) / 1000.0
+    op_delay_ms = max(0.0, float(config.get("operation_delay_ms", 40)))
     timing = config.get("fixed_timing", {}) if isinstance(config, dict) else {}
-    KEY_HOLD_SECONDS = max(0.0, float(timing.get("key_hold_ms", 15))) / 1000.0
-    BUTTON_HOLD_SECONDS = max(0.0, float(timing.get("button_hold_ms", 15))) / 1000.0
-    RELEASE_SETTLE_SECONDS = max(0.0, float(timing.get("release_settle_ms", 10))) / 1000.0
+    raw_key = max(0.0, float(timing.get("key_hold_ms", 15))) / 1000.0
+    raw_btn = max(0.0, float(timing.get("button_hold_ms", 15))) / 1000.0
+    raw_rel = max(0.0, float(timing.get("release_settle_ms", 10))) / 1000.0
+    mode = resolve_automation_timing_mode(config, default="manual")
+    if mode == "auto":
+        _, adaptive_profile = resolve_adaptive_profile(config)
+        adaptive = AdaptiveHoverController(
+            operation_delay_ms=op_delay_ms,
+            adaptive_profile=adaptive_profile,
+            min_move_delay_ms=12.0,
+            default_start_move_delay_ms=24.0,
+            conservative_physical=True,
+        )
+        OPERATION_DELAY_SECONDS = adaptive.move_delay_seconds()
+        # 战斗辅助无剪贴板反馈闭环，物理脉宽保持保守安全值以防 30FPS/低配机丢键
+        KEY_HOLD_SECONDS = max(0.015, raw_key)
+        BUTTON_HOLD_SECONDS = max(0.015, raw_btn)
+        RELEASE_SETTLE_SECONDS = max(0.01, raw_rel)
+    else:
+        OPERATION_DELAY_SECONDS = op_delay_ms / 1000.0
+        KEY_HOLD_SECONDS = raw_key
+        BUTTON_HOLD_SECONDS = raw_btn
+        RELEASE_SETTLE_SECONDS = raw_rel
 
 
 running = True

@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from './slotHighlightWeights.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
@@ -103,6 +104,7 @@ export class StashPickupManager {
   writeConfig() {
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
     return writeTempJsonSync(this.fileWatcher, 'stash_pickup_config.json', {
       calibration: this.runtime.calibration || {},
       layout_confidence: 1.15,
@@ -113,6 +115,8 @@ export class StashPickupManager {
       item_footprints: itemFootprintRegistry.snapshot(),
       ...(localizationSnapshot ? { localizationSnapshot } : {}),
       ...(pythonRules ? { pythonRules } : {}),
+      environment_key: speedSnapshot.environmentKey,
+      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
       ...pythonAutomationTiming(this.runtime)
     })
   }
@@ -248,6 +252,9 @@ export class StashPickupManager {
       failureCode: String(event.failureCode || ''),
       configurationIssueId: String(event.configurationIssueId || '')
     })
+    if (event.event === 'completed' && event.speedProfileSummary) {
+      try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+    }
     this.publish(event)
     if (event.event === 'completed' || event.event === 'aborted' || event.event === 'error') {
       this.child = null

@@ -768,7 +768,10 @@ const mockApi = {
     updateInterfaceConfig: () => Promise.resolve({ success: true }),
   },
   automationTiming: {
-    update: () => Promise.resolve({ success: false, error: '非 Electron 环境' })
+    update: () => Promise.resolve({ success: false, error: '非 Electron 环境' }),
+    getSpeedProfile: () => Promise.resolve({ success: true, environmentKey: 'default', profile: null }),
+    resetSpeedProfile: () => Promise.resolve({ success: true, environmentKey: 'default', profile: null }),
+    onSpeedProfileUpdated: () => () => {}
   },
   pobExport: {
     listCharacters: () => Promise.resolve({ success: false, error: { message: '请在桌面开发版中加载国服角色' } }),
@@ -1289,7 +1292,10 @@ export const electronApi = isElectron ? {
     updateInterfaceConfig: (config) => window.electronAPI.updateBagInterfaceConfig?.(craftingIpcPayload(config)),
   },
   automationTiming: {
-    update: (timing) => window.electronAPI.updateAutomationTiming?.(craftingIpcPayload(timing))
+    update: (timing) => window.electronAPI.updateAutomationTiming?.(craftingIpcPayload(timing)),
+    getSpeedProfile: () => window.electronAPI.getAutomationSpeedProfile?.(),
+    resetSpeedProfile: () => window.electronAPI.resetAutomationSpeedProfile?.(),
+    onSpeedProfileUpdated: (callback) => window.electronAPI.onAutomationSpeedProfileUpdated?.(callback) || (() => {})
   },
   pobExport: {
     listCharacters: (input) => window.electronAPI.listPobExportCharacters(craftingIpcPayload(input)),

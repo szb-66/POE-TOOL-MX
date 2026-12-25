@@ -306,6 +306,7 @@ function exitTitle(id) {
 
 async function startAutoPlacement() {
   const response = await store.startAutoPlacement({
+    timingMode: settingsStore.timingMode,
     operationDelayMs: settingsStore.operationDelayMs,
     fixedTiming: settingsStore.fixedTiming
   })

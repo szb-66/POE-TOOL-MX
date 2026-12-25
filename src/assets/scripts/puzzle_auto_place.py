@@ -23,10 +23,20 @@ from puzzle_analyzer import (
     load_json,
 )
 
-from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+from poe_runtime_common import (  # noqa: E402
+    AdaptiveHoverController,
+    ensure_utf8_stdio,
+    get_clipboard_sequence_number,
+    resolve_adaptive_profile,
+    resolve_automation_timing_mode,
+    wait_for_clipboard_sequence_change,
+)
 
 ensure_utf8_stdio()
 
+automation_timing_mode = "manual"
+_adaptive_hover_controller: AdaptiveHoverController | None = None
+_environment_key = "default"
 modifier_settle_seconds = 0.02
 key_hold_seconds = 0.015
 button_hold_seconds = 0.015
@@ -199,10 +209,31 @@ def copy_hovered_fragment_text(
 ) -> str:
     api = clipboard_api or _clipboard_api()
     move_physical(*source_point)
-    time.sleep(max(0.0, float(settle_ms) / 1000.0))
+    wait_s = _adaptive_hover_controller.move_delay_seconds() if _adaptive_hover_controller is not None else max(0.0, float(settle_ms) / 1000.0)
+    time.sleep(wait_s)
     sentinel = f"__poe_puzzle_source_copy_{os.getpid()}_{time.monotonic_ns()}__"
     api.copy(sentinel)
+    before_seq = get_clipboard_sequence_number() if (clipboard_api is None and _adaptive_hover_controller is not None) else None
     (copy_sender or send_copy_key)()
+    if _adaptive_hover_controller is not None and before_seq is not None:
+        dynamic_timeout = max(
+            max(0.0, float(timeout_ms) / 1000.0),
+            _adaptive_hover_controller.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=240.0),
+        )
+        copied = wait_for_clipboard_sequence_change(
+            before_seq,
+            sentinel,
+            api,
+            get_seq_fn=get_clipboard_sequence_number,
+            timeout_seconds=dynamic_timeout,
+            allow_unchanged_text=False,
+            is_foreground_fn=is_game_foreground,
+            adaptive_controller=_adaptive_hover_controller,
+        )
+        if copied and str(copied) != sentinel:
+            return str(copied)
+        _adaptive_hover_controller.record_anomaly("puzzle-copy-timeout")
+        return ""
     time.sleep(max(0.0, float(timeout_ms) / 1000.0))
     current = api.paste()
     return str(current) if current and str(current) != sentinel else ""
@@ -306,7 +337,8 @@ def inventory_tab_point(points: dict[str, Any], page: int) -> tuple[int, int]:
 def switch_inventory_page(points: dict[str, Any], page: int, delay: float) -> None:
     click_physical(*inventory_tab_point(points, page), "left", delay)
     move_physical(0, 0)
-    time.sleep(stash_tab_settle_seconds)
+    wait_s = max(0.06, stash_tab_settle_seconds) if automation_timing_mode == "auto" else stash_tab_settle_seconds
+    time.sleep(wait_s)
 
 
 def place_fragment(
@@ -316,7 +348,8 @@ def place_fragment(
     neutral_point: tuple[int, int] | None = None,
 ) -> None:
     click_physical(*source_point, "left", delay)
-    time.sleep(patch_verify_seconds)
+    wait_s = max(0.025, patch_verify_seconds) if automation_timing_mode == "auto" else patch_verify_seconds
+    time.sleep(wait_s)
     click_physical(*target_point, "left", delay)
     if neutral_point is not None:
         move_physical(*neutral_point)
@@ -390,7 +423,8 @@ def verify_source_rotation(
     latest = None
     fragment_type = str(source.get("type"))
     for attempt in range(1, 4):
-        time.sleep(patch_verify_seconds)
+        wait_s = (0.03 if attempt == 1 else 0.05) if automation_timing_mode == "auto" else patch_verify_seconds
+        time.sleep(wait_s)
         capture_kwargs = {
             "recognition": {
                 "typeHints": {f'{int(source["row"])}:{int(source["column"])}': fragment_type}
@@ -495,7 +529,8 @@ def verify_target(
     event("capture-series-start", regionType="atlas")
     try:
         for attempt in range(1, 4):
-            time.sleep(patch_verify_seconds)
+            wait_s = (0.03 if attempt == 1 else 0.05) if automation_timing_mode == "auto" else patch_verify_seconds
+            time.sleep(wait_s)
             result = capture_analyze(region, templates, "atlas", manage_overlay=False)
             index = int(target["row"]) * 3 + int(target["column"])
             latest = result.get("slots", [])[index] if result.get("success") and len(result.get("slots", [])) == 9 else None
@@ -508,6 +543,7 @@ def verify_target(
 
 
 def run_placement(config: dict[str, Any]) -> int:
+    global automation_timing_mode, _adaptive_hover_controller, _environment_key
     global modifier_settle_seconds, key_hold_seconds, button_hold_seconds
     global release_settle_seconds, clipboard_confirm_seconds
     global stash_tab_settle_seconds, patch_verify_seconds
@@ -522,15 +558,37 @@ def run_placement(config: dict[str, Any]) -> int:
     inventory_region = config["inventoryRegion"]
     atlas_region = config["atlasRegion"]
     neutral_point = verification_neutral_point(atlas_region, inventory_region, config.get("displayBounds"))
-    delay = max(0.0, float(config.get("operation_delay_ms", 40)) / 1000)
+    automation_timing_mode = resolve_automation_timing_mode(config, default="manual")
+    _environment_key, adaptive_profile = resolve_adaptive_profile(config)
+    op_delay_ms = max(0.0, float(config.get("operation_delay_ms", 40)))
     fixed_timing = config.get("fixed_timing", {})
-    modifier_settle_seconds = max(0.0, float(fixed_timing.get("modifier_settle_ms", 20))) / 1000.0
-    key_hold_seconds = max(0.0, float(fixed_timing.get("key_hold_ms", 15))) / 1000.0
-    button_hold_seconds = max(0.0, float(fixed_timing.get("button_hold_ms", 15))) / 1000.0
-    release_settle_seconds = max(0.0, float(fixed_timing.get("release_settle_ms", 10))) / 1000.0
-    clipboard_confirm_seconds = max(0.0, float(fixed_timing.get("clipboard_confirm_ms", 10))) / 1000.0
+    raw_mod = max(0.0, float(fixed_timing.get("modifier_settle_ms", 20))) / 1000.0
+    raw_key = max(0.0, float(fixed_timing.get("key_hold_ms", 15))) / 1000.0
+    raw_btn = max(0.0, float(fixed_timing.get("button_hold_ms", 15))) / 1000.0
+    raw_rel = max(0.0, float(fixed_timing.get("release_settle_ms", 10))) / 1000.0
+    cb_ms = max(0.0, float(fixed_timing.get("clipboard_confirm_ms", 10)))
+    clipboard_confirm_seconds = cb_ms / 1000.0
     stash_tab_settle_seconds = max(0.0, float(fixed_timing.get("stash_tab_settle_ms", 10))) / 1000.0
     patch_verify_seconds = max(0.0, float(fixed_timing.get("patch_verify_ms", 10))) / 1000.0
+    if automation_timing_mode == "auto":
+        _adaptive_hover_controller = AdaptiveHoverController(
+            operation_delay_ms=op_delay_ms,
+            clipboard_confirm_ms=cb_ms,
+            adaptive_profile=adaptive_profile,
+            min_move_delay_ms=10.0,
+            conservative_physical=True,
+        )
+        delay = _adaptive_hover_controller.move_delay_seconds()
+        modifier_settle_seconds, key_hold_seconds, button_hold_seconds, release_settle_seconds = (
+            _adaptive_hover_controller.physical_timing_seconds(raw_mod, raw_key, raw_btn, raw_rel)
+        )
+    else:
+        _adaptive_hover_controller = None
+        delay = op_delay_ms / 1000.0
+        modifier_settle_seconds = raw_mod
+        key_hold_seconds = raw_key
+        button_hold_seconds = raw_btn
+        release_settle_seconds = raw_rel
     if not is_game_foreground():
         return fail("GAME_NOT_FOREGROUND", "流放之路游戏窗口不在前台")
 
@@ -668,7 +726,9 @@ def run_placement(config: dict[str, Any]) -> int:
     mismatch = next((target for target in targets if not slot_matches(actual_slots[int(target["row"]) * 3 + int(target["column"])] if len(actual_slots) == 9 else None, target)), None)
     if mismatch:
         return fail("FINAL_VERIFICATION_FAILED", "海图终检与当前方案不一致", expected=mismatch)
-    event("completed", completed=9, total=9)
+    speed_summary = _adaptive_hover_controller.summary(_environment_key, slot_count=9) if _adaptive_hover_controller is not None else None
+    extra_done = {"speedProfileSummary": speed_summary} if speed_summary else {}
+    event("completed", completed=9, total=9, **extra_done)
     return 0
 
 

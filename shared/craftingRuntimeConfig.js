@@ -198,8 +198,11 @@ export function buildCraftingRuntimeConfig(config = {}) {
     language = getServer(serverId).language,
     globalShortcuts,
     currencyPositions,
+    timingMode,
     operationDelayMs,
     fixedTiming = {},
+    adaptiveProfile = null,
+    environmentKey = 'default',
     itemPosition,
     actionPosition = { x: 0, y: 0 },
     craftingKind = 'general',
@@ -218,10 +221,12 @@ export function buildCraftingRuntimeConfig(config = {}) {
 
   const itemInfoFile = validateFilePath(filePaths?.itemInfoFile || 'temp/item_info.txt')
   const itemInfoResultFile = validateFilePath(filePaths?.itemInfoResultFile || 'temp/item_info_result.json')
-  const normalizedTiming = normalizeAutomationTiming({ operationDelayMs, fixedTiming })
+  const normalizedTiming = normalizeAutomationTiming({ timingMode, operationDelayMs, fixedTiming })
   const normalizedStashTabSelection = {
     ...stashTabSelection,
-    ...pythonAutomationTiming(normalizedTiming)
+    ...pythonAutomationTiming(normalizedTiming),
+    environment_key: String(environmentKey || 'default'),
+    ...(adaptiveProfile && typeof adaptiveProfile === 'object' ? { adaptive_profile: structuredClone(adaptiveProfile) } : {})
   }
   const shortcuts = normalizeStopShortcut(globalShortcuts)
   const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
@@ -289,8 +294,11 @@ export function buildCraftingRuntimeConfig(config = {}) {
       itemInfoResultFile
     },
     timing: {
+      timingMode: normalizedTiming.timingMode,
       operationDelayMs: normalizedTiming.operationDelayMs,
-      fixedTiming: { ...normalizedTiming.fixedTiming }
+      fixedTiming: { ...normalizedTiming.fixedTiming },
+      environmentKey: String(environmentKey || 'default'),
+      ...(adaptiveProfile && typeof adaptiveProfile === 'object' ? { adaptiveProfile: structuredClone(adaptiveProfile) } : {})
     },
     shortcuts,
     positions: {
@@ -330,8 +338,11 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     globalShortcuts,
     currencyPositions,
     inventory,
+    timingMode,
     operationDelayMs,
     fixedTiming = {},
+    adaptiveProfile = null,
+    environmentKey = 'default',
     mapConfig = {},
     recovery = null,
     filePaths,
@@ -346,10 +357,12 @@ export function buildMapRollingRuntimeConfig(config = {}) {
 
   const itemInfoFile = validateFilePath(filePaths?.itemInfoFile || 'temp/item_info.txt')
   const itemInfoResultFile = validateFilePath(filePaths?.itemInfoResultFile || 'temp/item_info_result.json')
-  const normalizedTiming = normalizeAutomationTiming({ operationDelayMs, fixedTiming })
+  const normalizedTiming = normalizeAutomationTiming({ timingMode, operationDelayMs, fixedTiming })
   const normalizedStashTabSelection = {
     ...stashTabSelection,
-    ...pythonAutomationTiming(normalizedTiming)
+    ...pythonAutomationTiming(normalizedTiming),
+    environment_key: String(environmentKey || 'default'),
+    ...(adaptiveProfile && typeof adaptiveProfile === 'object' ? { adaptive_profile: structuredClone(adaptiveProfile) } : {})
   }
   const shortcuts = normalizeStopShortcut(globalShortcuts)
   const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
@@ -389,8 +402,11 @@ export function buildMapRollingRuntimeConfig(config = {}) {
       itemInfoResultFile
     },
     timing: {
+      timingMode: normalizedTiming.timingMode,
       operationDelayMs: normalizedTiming.operationDelayMs,
-      fixedTiming: { ...normalizedTiming.fixedTiming }
+      fixedTiming: { ...normalizedTiming.fixedTiming },
+      environmentKey: String(environmentKey || 'default'),
+      ...(adaptiveProfile && typeof adaptiveProfile === 'object' ? { adaptiveProfile: structuredClone(adaptiveProfile) } : {})
     },
     shortcuts,
     positions: {

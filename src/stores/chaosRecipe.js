@@ -152,6 +152,7 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
       league: league.value,
       selectedItemIds: [...activeSelectedItemIds.value],
       selectedItemIdsByRecipe: JSON.parse(JSON.stringify(singleSelections.value)),
+      timingMode: timing.timingMode,
       operationDelayMs: timing.operationDelayMs,
       fixedTiming: timing.fixedTiming,
       ...interfaceDetectionStore.runtime(),

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { fileURLToPath } from 'node:url'
 import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { normalizeJunfengRegion, validateJunfengGridEnvironment } from '../../../shared/junfengConfig.js'
 import { validateTemplateCaptureEnvironment } from '../../../shared/bagConfig.js'
 import { getDisplayPhysicalBounds } from '../window/coordinates.js'
@@ -203,6 +204,7 @@ export class JunfengHighlightManager {
   writeConfig(overrides = {}) {
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
     return writeTempJsonSync(this.fileWatcher, 'junfeng_highlight_config.json', {
       grid_region: normalizeJunfengRegion(overrides.gridRegion || this.runtime.gridRegion),
       grid: overrides.grid || this.runtime.grid || { columns: 12, rows: 11 },
@@ -213,6 +215,8 @@ export class JunfengHighlightManager {
       item_footprints: itemFootprintRegistry.snapshot(),
       ...(localizationSnapshot ? { localizationSnapshot } : {}),
       ...(pythonRules ? { pythonRules } : {}),
+      environment_key: speedSnapshot.environmentKey,
+      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
       ...pythonAutomationTiming(this.runtime)
     })
   }
@@ -324,6 +328,9 @@ export class JunfengHighlightManager {
       failureCode: String(event.failureCode || ''),
       configurationIssueId: String(event.configurationIssueId || '')
     })
+    if (event.event === 'completed' && event.speedProfileSummary) {
+      try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+    }
     this.publish(event)
     if (['completed', 'aborted', 'error'].includes(event.event)) {
       this.child = null

@@ -340,7 +340,7 @@ test('自动操作等待补齐默认值、保留用户非负值并按优先级�
   assert.equal(normalizeOperationDelay(12.5), 12.5)
   assert.equal(normalizeOperationDelay(125), 125)
   assert.deepEqual(OPERATION_DELAY, { default: 40 })
-  assert.equal(OPERATION_TIMING_VERSION, 3)
+  assert.equal(OPERATION_TIMING_VERSION, 4)
   assert.equal(migrateOperationDelay({ operationDelayMs: 120 }, { transferDelayMs: 200 }), 120)
   assert.equal(migrateOperationDelay({ operationDelayMs: 80 }), 40)
   assert.equal(migrateOperationDelay({ operationDelayMs: 80, operationTimingVersion: 3 }), 80)

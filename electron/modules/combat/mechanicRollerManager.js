@@ -14,6 +14,7 @@ import {
   normalizeAutomationTiming,
   pythonAutomationTiming
 } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import {
   getElevatedAutomation as defaultGetElevatedAutomation,
   spawnOperationProcess as defaultSpawnOperation
@@ -1112,6 +1113,7 @@ export class MapMechanicRollerManager {
     const timing = pythonAutomationTiming(
       payload.automationTiming || this.latestAutomationTiming || this.runtimeConfig?.automationTiming
     )
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
     const triggerSource = String(payload.triggerSource || '').trim()
     const anchor = isPlainObject(payload.anchor)
       && Number.isFinite(Number(payload.anchor.x))
@@ -1136,6 +1138,8 @@ export class MapMechanicRollerManager {
       ...(triggerSource ? { triggerSource } : {}),
       ...(anchor ? { anchor } : {}),
       ...(cardRegion ? { cardRegion } : {}),
+      environment_key: speedSnapshot.environmentKey,
+      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
       ...timing
     }
   }

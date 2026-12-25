@@ -13,6 +13,26 @@ import signal
 import sys
 import time
 import traceback
+from pathlib import Path
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+try:
+    from poe_runtime_common import (  # noqa: E402
+        AdaptiveHoverController,
+        get_clipboard_sequence_number,
+        resolve_adaptive_profile,
+        resolve_automation_timing_mode,
+        wait_for_clipboard_sequence_change,
+    )
+except ImportError:  # pragma: no cover
+    AdaptiveHoverController = None
+    get_clipboard_sequence_number = lambda: None  # noqa: E731
+    resolve_adaptive_profile = lambda _cfg: ("default", None)  # noqa: E731
+    resolve_automation_timing_mode = lambda _cfg, default="manual": default  # noqa: E731
+    wait_for_clipboard_sequence_change = None
 
 
 def enable_dpi_awareness():
@@ -234,6 +254,18 @@ class InputController:
         self.clipboard_timeout = CLIPBOARD_RESPONSE_MIN_SECONDS
         self.mouse = mouse.Controller()
         self.keyboard = keyboard.Controller()
+        self.automation_timing_mode = resolve_automation_timing_mode(config, default="manual")
+        self.environment_key, adaptive_profile = resolve_adaptive_profile(config)
+        self.adaptive = None
+        if self.automation_timing_mode == "auto" and AdaptiveHoverController is not None:
+            fixed_cfg = config.get("fixed_timing") if isinstance(config.get("fixed_timing"), dict) else {}
+            self.adaptive = AdaptiveHoverController(
+                operation_delay_ms=delay,
+                clipboard_confirm_ms=float(fixed_cfg.get("clipboard_confirm_ms", 10)),
+                adaptive_profile=adaptive_profile,
+                min_move_delay_ms=8.0,
+                conservative_physical=True,
+            )
 
     def release_all(self):
         for key in (Key.ctrl, Key.alt, Key.shift):
@@ -248,16 +280,72 @@ class InputController:
 
     def move(self, x, y):
         require_game_foreground()
+        self.last_move_pos = (int(x), int(y))
         if sys.platform == "win32":
             if not ctypes.windll.user32.SetCursorPos(int(x), int(y)):
                 return False
         else:
             self.mouse.position = (int(x), int(y))
-        time.sleep(self.delay)
+        override = getattr(self, "_next_move_delay_seconds", None)
+        if override is not None:
+            self._next_move_delay_seconds = None
+            wait_s = max(0.0, float(override))
+        elif self.adaptive is not None:
+            wait_s = self.adaptive.move_delay_seconds()
+        else:
+            wait_s = self.delay
+        if wait_s > 0:
+            time.sleep(wait_s)
         return True
+
+    def move_with_delay(self, x, y, delay_seconds):
+        self._next_move_delay_seconds = max(0.0, float(delay_seconds))
+        try:
+            return self.move(x, y)
+        finally:
+            self._next_move_delay_seconds = None
 
     def copy_item(self):
         require_game_foreground()
+        return self._copy_item_impl()
+
+    def copy_item_with_options(self, expected_non_empty=False, had_retry=False):
+        require_game_foreground()
+        return self._copy_item_impl(expected_non_empty=expected_non_empty, had_retry=had_retry)
+
+    def _copy_item_impl(self, expected_non_empty=False, had_retry=False):
+        if self.adaptive is not None and wait_for_clipboard_sequence_change is not None:
+            before_seq = get_clipboard_sequence_number()
+            if before_seq is not None:
+                mod_s, key_s, _btn_s, rel_s = self.adaptive.physical_timing_seconds(
+                    MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+                )
+                require_game_foreground()
+                self.keyboard.press(Key.ctrl)
+                time.sleep(mod_s)
+                require_game_foreground()
+                self.keyboard.press("c")
+                time.sleep(key_s)
+                self.keyboard.release("c")
+                time.sleep(rel_s)
+                self.keyboard.release(Key.ctrl)
+                time.sleep(rel_s)
+                timeout_s = self.adaptive.clipboard_timeout_seconds(
+                    expected_non_empty=expected_non_empty, floor_ms=55.0, ceiling_ms=220.0
+                )
+                copied = wait_for_clipboard_sequence_change(
+                    before_seq,
+                    "",
+                    pyperclip,
+                    get_seq_fn=get_clipboard_sequence_number,
+                    timeout_seconds=timeout_s,
+                    allow_unchanged_text=True,
+                    is_running_fn=lambda: RUNNING,
+                    is_foreground_fn=is_game_foreground,
+                    adaptive_controller=self.adaptive,
+                    had_retry=had_retry,
+                )
+                return str(copied or "").strip()
         try:
             pyperclip.copy("")
         except Exception:
@@ -283,6 +371,20 @@ class InputController:
 
     def ctrl_click(self):
         require_game_foreground()
+        if self.adaptive is not None:
+            mod_s, _key_s, btn_s, rel_s = self.adaptive.physical_timing_seconds(
+                MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+            )
+            self.keyboard.press(Key.ctrl)
+            time.sleep(mod_s)
+            require_game_foreground()
+            self.mouse.press(Button.left)
+            time.sleep(btn_s)
+            self.mouse.release(Button.left)
+            time.sleep(rel_s)
+            self.keyboard.release(Key.ctrl)
+            time.sleep(rel_s)
+            return
         self.keyboard.press(Key.ctrl)
         time.sleep(MODIFIER_SETTLE_SECONDS)
         require_game_foreground()
@@ -295,17 +397,26 @@ class InputController:
 
 
 def transfer_item(controller):
-    before = controller.copy_item()
+    adaptive = getattr(controller, "adaptive", None)
+    last_pos = getattr(controller, "last_move_pos", None)
+    before = controller.copy_item_with_options(expected_non_empty=True) if adaptive is not None else controller.copy_item()
+    if not before and adaptive is not None and last_pos is not None:
+        adaptive.record_anomaly("chaos-copy-miss")
+        if controller.move_with_delay(last_pos[0], last_pos[1], adaptive.move_delay_seconds()):
+            before = controller.copy_item_with_options(expected_non_empty=True, had_retry=True)
     if not before:
         return False, ("ITEM_MISMATCH", "目标位置没有可复制的物品")
-    for _attempt in range(TRANSFER_ATTEMPTS):
+    for attempt in range(TRANSFER_ATTEMPTS):
         if not RUNNING:
             return False, ("USER_STOPPED", "用户停止")
         controller.ctrl_click()
-        time.sleep(STASH_SETTLE_SECONDS)
-        after = controller.copy_item()
+        settle = max(STASH_SETTLE_SECONDS, 0.06 if attempt == 0 else 0.10) if adaptive is not None else STASH_SETTLE_SECONDS
+        time.sleep(settle)
+        after = controller.copy_item_with_options(expected_non_empty=(attempt > 0), had_retry=(attempt > 0)) if adaptive is not None else controller.copy_item()
         if after != before:
             return True, None
+        if adaptive is not None:
+            adaptive.record_anomaly("chaos-transfer-retry")
     return False, ("INVENTORY_FULL", "背包空间不足，请清空背包后继续")
 
 
@@ -322,7 +433,8 @@ def run(config):
                 emit("aborted", code="USER_STOPPED", reason="用户停止", index=index)
                 return 1
             screen = expected.get("screen", {})
-            if not CONTROLLER.move(screen.get("clickX", 0), screen.get("clickY", 0)):
+            click_x, click_y = screen.get("clickX", 0), screen.get("clickY", 0)
+            if not CONTROLLER.move(click_x, click_y):
                 emit("aborted", code="ITEM_MISMATCH", reason="无法移动到目标物品", index=index)
                 return 1
             transferred, error = transfer_item(CONTROLLER)
@@ -330,7 +442,10 @@ def run(config):
                 emit("aborted", code=error[0], reason=error[1], index=index)
                 return 2 if error[0] == "INVENTORY_FULL" else 1
             emit("item-picked", index=index, itemId=expected.get("id"), setId=expected.get("setId"))
-        emit("completed")
+        adaptive = getattr(CONTROLLER, "adaptive", None)
+        summary = adaptive.summary(CONTROLLER.environment_key, slot_count=len(config.get("items", []))) if adaptive is not None else None
+        extra_done = {"speedProfileSummary": summary} if summary else {}
+        emit("completed", **extra_done)
         return 0
     except GameNotForegroundError as error:
         emit("aborted", code="GAME_NOT_FOREGROUND", reason=str(error))

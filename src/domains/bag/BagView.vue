@@ -817,12 +817,19 @@ function setSpeedMode(speedMode) {
 
 async function handleResetSpeedProfile() {
   const result = await resetBagSpeedProfile()
-  if (result?.success) ElMessage.success('已重置本机入库测速画像')
-  else ElMessage.error(result?.error || '重置测速画像失败')
+  if (result?.success) {
+    void settingsStore.refreshSpeedProfile()
+    ElMessage.success('已重置本机速度画像')
+  } else ElMessage.error(result?.error || '重置测速画像失败')
 }
 
 onMounted(() => {
   void refreshBagSpeedProfile()
+  void settingsStore.refreshSpeedProfile()
+})
+
+watch(() => settingsStore.speedProfile, (profile) => {
+  bagStore.setSpeedProfile(profile ? { ...profile } : null)
 })
 
 watch(() => bagStore.isMatched, (matched) => {

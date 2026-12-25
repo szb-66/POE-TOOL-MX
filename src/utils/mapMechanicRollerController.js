@@ -52,6 +52,7 @@ export function createMapMechanicRollerController({
     const s = settings || {}
     return JSON.stringify({
       end: String(s?.globalShortcuts?.end || '').trim(),
+      timingMode: s?.timingMode ?? null,
       operationDelayMs: s?.operationDelayMs ?? null,
       fixedTiming: s?.fixedTiming ?? null
     })
@@ -69,6 +70,7 @@ export function createMapMechanicRollerController({
       preset: preset ? JSON.parse(JSON.stringify(preset)) : null,
       emergencyStopShortcut: String(settings?.globalShortcuts?.end || '').trim() || 'Alt+3',
       automationTiming: {
+        timingMode: settings?.timingMode,
         operationDelayMs: settings?.operationDelayMs,
         fixedTiming: settings?.fixedTiming
       }
@@ -268,6 +270,7 @@ export function createMapMechanicRollerController({
       ...(cardRegion ? { cardRegion } : {}),
       ...(Number.isInteger(slotIndex) ? { slotIndex } : {}),
       automationTiming: {
+        timingMode: settings?.timingMode,
         operationDelayMs: settings?.operationDelayMs,
         fixedTiming: settings?.fixedTiming
       }

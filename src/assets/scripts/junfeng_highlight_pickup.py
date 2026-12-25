@@ -10,12 +10,16 @@ SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIRECTORY not in sys.path:
     sys.path.insert(0, SCRIPT_DIRECTORY)
 
-from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+from poe_runtime_common import (  # noqa: E402
+    AdaptiveHoverController,
+    ensure_utf8_stdio,
+    resolve_adaptive_profile,
+    resolve_automation_timing_mode,
+)
 
 ensure_utf8_stdio()
 
 from stash_pickup_template import (
-    apply_fixed_timing,
     capture,
     choose_layout,
     is_game_foreground,
@@ -24,6 +28,7 @@ from stash_pickup_template import (
 )
 from bag_auto_stash_template import (
     InputController,
+    TransferRateLimiter,
     apply_fixed_timing as apply_transfer_timing,
     apply_runtime_localization_snapshot,
     ensure_input_dependencies,
@@ -188,7 +193,6 @@ def _tooltip_settle_seconds(config):
 
 
 def run(config, preview=False):
-    apply_fixed_timing({"fixed_timing": config.get("fixed_timing", {})})
     apply_runtime_localization_snapshot(config)
     if not is_game_foreground():
         raise RuntimeError("game-not-foreground")
@@ -309,6 +313,20 @@ def run(config, preview=False):
 
         apply_transfer_timing(config)
         clipboard_controller = InputController(config)
+        automation_timing_mode = resolve_automation_timing_mode(config, default="manual")
+        env_key, adaptive_profile = resolve_adaptive_profile(config)
+        adaptive = None
+        if automation_timing_mode == "auto" and getattr(clipboard_controller, "_initialized", False):
+            fixed_cfg = config.get("fixed_timing") if isinstance(config.get("fixed_timing"), dict) else {}
+            adaptive = AdaptiveHoverController(
+                operation_delay_ms=normalize_operation_delay(config.get("operation_delay_ms")),
+                clipboard_confirm_ms=float(fixed_cfg.get("clipboard_confirm_ms", 10)),
+                adaptive_profile=adaptive_profile,
+                min_move_delay_ms=8.0,
+                conservative_physical=True,
+            )
+            clipboard_controller.adaptive_controller = adaptive
+            clipboard_controller.rate_limiter = TransferRateLimiter()
         candidates = ordered_candidates(groups)
         candidate_keys = {(candidate["column"], candidate["row"]) for candidate in candidates}
         resolved_slots = set()
@@ -345,7 +363,17 @@ def run(config, preview=False):
                         **common,
                     )
                     return 2
-                before_status, item_text = clipboard_controller.copy_item_text()
+                before_status, item_text = clipboard_controller.copy_item_text(
+                    slot_expected_non_empty=True,
+                ) if adaptive is not None else clipboard_controller.copy_item_text()
+                if adaptive is not None and before_status == "empty":
+                    adaptive.record_anomaly("pickup-copy-miss")
+                    require_game_foreground()
+                    if clipboard_controller.move_with_delay(*target_position, adaptive.move_delay_seconds()):
+                        before_status, item_text = clipboard_controller.copy_item_text(
+                            slot_expected_non_empty=True,
+                            had_retry=True,
+                        )
                 if before_status == "empty":
                     ambiguous_slots.add(candidate_key)
                     emit(
@@ -392,7 +420,9 @@ def run(config, preview=False):
                     pickedItems=picked,
                     **common,
                 )
-            emit("completed", reason="completed", remainingItems=0, pickedItems=picked, **common)
+            speed_summary = adaptive.summary(env_key, slot_count=picked) if adaptive is not None else None
+            extra_done = {"speedProfileSummary": speed_summary} if speed_summary else {}
+            emit("completed", reason="completed", remainingItems=0, pickedItems=picked, **common, **extra_done)
             return 0
         finally:
             clipboard_controller.release_all()

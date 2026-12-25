@@ -47,6 +47,7 @@ export const useJunfengStore = defineStore('junfeng', () => {
       ...JSON.parse(JSON.stringify(settings.value)),
       templates: JSON.parse(JSON.stringify(interfaceStore.templates)),
       matchThreshold: interfaceStore.matchThreshold,
+      timingMode: general.timingMode,
       operationDelayMs: general.operationDelayMs,
       fixedTiming: general.fixedTiming,
       ...overrides

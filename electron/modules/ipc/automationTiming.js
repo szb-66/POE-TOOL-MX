@@ -1,10 +1,21 @@
 import { ipcMain } from 'electron'
 import { normalizeAutomationTiming } from '../../../shared/operationDelay.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
 import { updateBagAutomationTiming } from './bag.js'
 
 let appliedTiming = normalizeAutomationTiming()
 
-export function registerAutomationTimingHandlers({ stashPickup, junfeng, chaosRecipe, updateCombatTiming } = {}) {
+export function getAppliedAutomationTiming() {
+  return structuredClone(appliedTiming)
+}
+
+export function registerAutomationTimingHandlers({
+  stashPickup,
+  junfeng,
+  chaosRecipe,
+  updateCombatTiming,
+  speedProfileService = sharedAutomationSpeedProfileService
+} = {}) {
   const apply = async (timing) => {
     updateBagAutomationTiming(timing)
     stashPickup?.setRuntime(timing)
@@ -29,5 +40,15 @@ export function registerAutomationTimingHandlers({ stashPickup, junfeng, chaosRe
       }
       return { success: false, error: error.message || String(error), timing: previous }
     }
+  })
+
+  ipcMain.handle('automation-speed-profile-get', async () => {
+    const snapshot = speedProfileService.getSnapshot()
+    return { success: true, ...snapshot }
+  })
+
+  ipcMain.handle('automation-speed-profile-reset', async () => {
+    const snapshot = speedProfileService.reset()
+    return { success: true, ...snapshot }
   })
 }

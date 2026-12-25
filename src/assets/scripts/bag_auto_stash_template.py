@@ -2186,18 +2186,35 @@ def transfer_stash_item(controller, item, force_unique_stash=False):
 
 def transfer_pickup_item(controller):
     """取件后清空剪贴板原地复制确认，物品仍在时最多重试到第三次。"""
+    adaptive = getattr(controller, "adaptive_controller", None)
     try:
         if not controller.begin_ctrl():
             return False, runtime_stop_reason or "transfer-unconfirmed"
         for _attempt in range(3):
             if not controller.click_with_ctrl():
                 return False, runtime_stop_reason or "transfer-unconfirmed"
-            time.sleep(STASH_SETTLE_SECONDS)
-            copy_status, _text = controller.copy_item_text(ctrl_held=True, clear_first=True)
+            settle = max(STASH_SETTLE_SECONDS, 0.05 if _attempt == 0 else 0.09) if adaptive is not None else STASH_SETTLE_SECONDS
+            time.sleep(settle)
+            if adaptive is not None:
+                try:
+                    copy_status, _text = controller.copy_item_text(
+                        ctrl_held=True,
+                        clear_first=True,
+                        slot_expected_non_empty=(_attempt > 0),
+                        had_retry=(_attempt > 0),
+                    )
+                except TypeError:
+                    copy_status, _text = controller.copy_item_text(ctrl_held=True, clear_first=True)
+            else:
+                copy_status, _text = controller.copy_item_text(ctrl_held=True, clear_first=True)
             if copy_status == "empty":
                 return True, ""
             if copy_status != "copied":
+                if adaptive is not None:
+                    adaptive.record_anomaly("pickup-confirm-unreadable")
                 return False, runtime_stop_reason or "transfer-unconfirmed"
+            if adaptive is not None:
+                adaptive.record_anomaly("pickup-transfer-retry")
         return False, "inventory-full"
     except Exception:
         return False, runtime_stop_reason or "transfer-unconfirmed"
@@ -3146,7 +3163,14 @@ def run_stash(config):
     if not is_game_foreground():
         return abort("game-not-foreground", stats)
     controller = InputController(config)
-    speed_mode = "adaptive" if config.get("speed_mode") == "adaptive" else "fixed"
+    raw_speed_mode = config.get("speed_mode")
+    raw_timing_mode = config.get("automation_timing_mode")
+    if raw_speed_mode == "fixed" or raw_timing_mode == "manual":
+        speed_mode = "fixed"
+    elif raw_speed_mode == "adaptive" or raw_timing_mode == "auto":
+        speed_mode = "adaptive"
+    else:
+        speed_mode = "fixed"
     visual_occupancy_enabled = _is_visual_occupancy_enabled(config)
     adaptive = None
     if speed_mode == "adaptive" and getattr(controller, "_initialized", False):

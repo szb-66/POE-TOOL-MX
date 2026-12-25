@@ -12,13 +12,15 @@ import {
   resolveShortcutScopeHealth
 } from '@/utils/shortcutConfig'
 import {
+  DEFAULT_TIMING_MODE,
   FIXED_TIMING,
   OPERATION_DELAY,
   OPERATION_TIMING_VERSION,
-  migrateOperationDelay,
+  migrateAutomationTiming,
   normalizeAutomationTiming,
   normalizeFixedTiming,
-  normalizeOperationDelay
+  normalizeOperationDelay,
+  normalizeTimingMode
 } from '../../../shared/operationDelay.js'
 import { normalizeEmptySlotThreshold, normalizeInventoryRegion } from '../../../shared/inventorySettings.js'
 import {
@@ -118,8 +120,12 @@ export const useSettingsStore = defineStore('settings', () => {
   // 背包设置
   const inventory = ref(createDefaultInventorySettings())
 
+  const timingMode = ref(DEFAULT_TIMING_MODE)
   const operationDelayMs = ref(OPERATION_DELAY.default)
   const fixedTiming = ref({ ...FIXED_TIMING.defaults })
+  const speedProfile = ref(null)
+  const speedProfileEnvironmentKey = ref('default')
+  let speedProfileListenerBound = false
 
   const itemPosition = ref(createEmptyItemPosition())
   const essenceItemPosition = ref(createEmptyItemPosition())
@@ -278,6 +284,7 @@ export const useSettingsStore = defineStore('settings', () => {
   function updateAutomationTiming(patch = {}) {
     const commit = async () => {
       const previous = normalizeAutomationTiming({
+        timingMode: timingMode.value,
         operationDelayMs: operationDelayMs.value,
         fixedTiming: fixedTiming.value
       })
@@ -286,6 +293,7 @@ export const useSettingsStore = defineStore('settings', () => {
       try {
         const result = await electronApi.automationTiming.update(candidate)
         if (!result?.success) throw new Error(result?.error || '自动化时序同步失败')
+        timingMode.value = candidate.timingMode
         operationDelayMs.value = candidate.operationDelayMs
         fixedTiming.value = candidate.fixedTiming
         saveSettings()
@@ -298,12 +306,57 @@ export const useSettingsStore = defineStore('settings', () => {
     return automationTimingQueue
   }
 
+  function updateTimingMode(mode) {
+    return updateAutomationTiming({ timingMode: normalizeTimingMode(mode) })
+  }
+
   function updateOperationDelay(value) {
     return updateAutomationTiming({ operationDelayMs: normalizeOperationDelay(value) })
   }
 
   function updateFixedTiming(patch = {}) {
     return updateAutomationTiming({ fixedTiming: normalizeFixedTiming({ ...fixedTiming.value, ...patch }) })
+  }
+
+  function applySpeedProfileSnapshot(snapshot = null) {
+    if (!snapshot || typeof snapshot !== 'object') return
+    if (typeof snapshot.environmentKey === 'string' && snapshot.environmentKey) {
+      speedProfileEnvironmentKey.value = snapshot.environmentKey
+    }
+    speedProfile.value = snapshot.profile && typeof snapshot.profile === 'object'
+      ? { ...snapshot.profile }
+      : null
+  }
+
+  function bindSpeedProfileListener() {
+    if (speedProfileListenerBound) return
+    if (typeof electronApi?.automationTiming?.onSpeedProfileUpdated === 'function') {
+      speedProfileListenerBound = true
+      electronApi.automationTiming.onSpeedProfileUpdated((snapshot) => {
+        applySpeedProfileSnapshot(snapshot)
+      })
+    }
+  }
+
+  async function refreshSpeedProfile() {
+    bindSpeedProfileListener()
+    try {
+      const result = await electronApi?.automationTiming?.getSpeedProfile?.()
+      if (result?.success) applySpeedProfileSnapshot(result)
+      return result || { success: false }
+    } catch (error) {
+      return { success: false, error: error?.message || '读取本机速度画像失败' }
+    }
+  }
+
+  async function resetSpeedProfile() {
+    try {
+      const result = await electronApi?.automationTiming?.resetSpeedProfile?.()
+      if (result?.success) applySpeedProfileSnapshot(result)
+      return result || { success: false }
+    } catch (error) {
+      return { success: false, error: error?.message || '重置本机速度画像失败' }
+    }
   }
 
   function updateCombatAssist(config) {
@@ -618,6 +671,7 @@ export const useSettingsStore = defineStore('settings', () => {
         shortcutScopeEnabled: shortcutScopeEnabled.value,
         currencyPositions: sanitizeCurrencyPositions(currencyPositions.value),
         inventory: inventory.value,
+        timingMode: timingMode.value,
         operationDelayMs: operationDelayMs.value,
         operationTimingVersion: OPERATION_TIMING_VERSION,
         fixedTiming: fixedTiming.value,
@@ -668,9 +722,11 @@ export const useSettingsStore = defineStore('settings', () => {
       const data = saved ? JSON.parse(saved) : {}
       let legacyBagSettings = {}
       try { legacyBagSettings = JSON.parse(localStorage.getItem('bagSettings') || '{}') } catch (_error) { /* ignore invalid legacy data */ }
-      const operationTimingMigrated = data.operationTimingVersion !== OPERATION_TIMING_VERSION
-      operationDelayMs.value = migrateOperationDelay(data, legacyBagSettings)
-      fixedTiming.value = normalizeFixedTiming(data.fixedTiming)
+      const migratedTiming = migrateAutomationTiming(data, legacyBagSettings)
+      const operationTimingMigrated = data.operationTimingVersion !== OPERATION_TIMING_VERSION || migratedTiming.migrated
+      timingMode.value = migratedTiming.timingMode
+      operationDelayMs.value = migratedTiming.operationDelayMs
+      fixedTiming.value = migratedTiming.fixedTiming
       if (saved) {
         let shortcutSettingsMigrated = false
         if (typeof data.shortcutScopeEnabled === 'boolean') {
@@ -846,6 +902,7 @@ export const useSettingsStore = defineStore('settings', () => {
     shortcutScopeProcessName.value = ''
     currencyPositions.value = createEmptyCurrencyPositions()
     inventory.value = createDefaultInventorySettings()
+    timingMode.value = DEFAULT_TIMING_MODE
     operationDelayMs.value = OPERATION_DELAY.default
     fixedTiming.value = { ...FIXED_TIMING.defaults }
     itemPosition.value = createEmptyItemPosition()
@@ -902,6 +959,7 @@ export const useSettingsStore = defineStore('settings', () => {
       console.warn(`[settingsStore] 重置后同步${label}失败:`, error)
     }
     electronApi.automationTiming.update(normalizeAutomationTiming({
+      timingMode: timingMode.value,
       operationDelayMs: operationDelayMs.value,
       fixedTiming: fixedTiming.value
     }))?.catch(warnResetSync('自动化时序'))
@@ -1011,8 +1069,11 @@ export const useSettingsStore = defineStore('settings', () => {
     stashTabSelection,
     currencyPositions,
     inventory,
+    timingMode,
     operationDelayMs,
     fixedTiming,
+    speedProfile,
+    speedProfileEnvironmentKey,
     itemPosition,
     essenceItemPosition,
     harvestItemPosition,
@@ -1067,9 +1128,12 @@ export const useSettingsStore = defineStore('settings', () => {
     updateStashTabSelection,
     updateCurrencyPosition,
     updateInventorySettings,
+    updateTimingMode,
     updateOperationDelay,
     updateAutomationTiming,
     updateFixedTiming,
+    refreshSpeedProfile,
+    resetSpeedProfile,
     updateItemPosition,
     updateEssenceItemPosition,
     updateHarvestItemPosition,
