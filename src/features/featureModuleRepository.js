@@ -4,6 +4,7 @@ import {
   FEATURE_MODULE_STORAGE_VERSION,
   availableFeatureCatalog
 } from './featureCatalog.js'
+import { sanitizeFeatureOrder } from './featureOrder.js'
 
 const emptyState = () => ({ version: FEATURE_MODULE_STORAGE_VERSION, disabledFeatureIds: [] })
 
@@ -12,11 +13,11 @@ export function normalizeFeatureModuleState(value, { development = false } = {})
     return emptyState()
   }
   const validIds = new Set(availableFeatureCatalog({ development }).map(item => item.id))
-  const disabledFeatureIds = [...new Set(value.disabledFeatureIds
-    .filter(id => typeof id === 'string')
-    .map(id => id.trim())
-    .filter(id => validIds.has(id)))]
-  return { version: FEATURE_MODULE_STORAGE_VERSION, disabledFeatureIds }
+  const disabledFeatureIds = sanitizeFeatureOrder(value.disabledFeatureIds, validIds)
+  const featureOrder = sanitizeFeatureOrder(value.featureOrder, validIds)
+  return featureOrder.length
+    ? { version: FEATURE_MODULE_STORAGE_VERSION, disabledFeatureIds, featureOrder }
+    : { version: FEATURE_MODULE_STORAGE_VERSION, disabledFeatureIds }
 }
 
 export function readFeatureModuleState(storage = localStorage, options = {}) {

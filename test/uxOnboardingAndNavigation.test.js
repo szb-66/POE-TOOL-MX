@@ -2,13 +2,25 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createPinia, setActivePinia } from 'pinia'
-import { serverContext } from '../shared/serverMode.js'
-import { useOnboardingStore } from '../src/domains/onboarding/onboardingStore.js'
+import { serverContext, serverStorageKey } from '../shared/serverMode.js'
+import { useOnboardingStore, applyDefaultFeatureLayout } from '../src/domains/onboarding/onboardingStore.js'
 import { useFeatureModulesStore } from '../src/stores/featureModules.js'
-import { readFeatureModuleState } from '../src/features/featureModuleRepository.js'
+import {
+  normalizeFeatureModuleState,
+  readFeatureModuleState,
+  saveFeatureModuleState
+} from '../src/features/featureModuleRepository.js'
+import {
+  appendEnabledFeatureToOrder,
+  computeDefaultFeatureOrder,
+  mergeReorderedEnabledIds,
+  moveFeatureId,
+  resolveOrderedFeatureCatalog
+} from '../src/features/featureOrder.js'
 import {
   FEATURE_CATALOG,
   FEATURE_GROUPS,
+  FEATURE_MODULE_STORAGE_KEY,
   availableFeatureCatalog,
   featureGroupById
 } from '../src/features/featureCatalog.js'
@@ -317,19 +329,29 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(store, /function openManual\([\s\S]*?step\.value = 0/)
   assert.match(store, /async function prepareServerSwitch\(/)
 
-  // 侧边栏动态按 group 分组、速搜入口、汉化提示准确与无 Filled 图标约束
-  assert.match(sidebar, /FEATURE_GROUPS/)
-  assert.match(sidebar, /isGroupStart/)
+  // 侧边栏扁平无分区隔断、顺序直出、速搜入口、汉化提示准确与无 Filled 图标约束
+  assert.doesNotMatch(sidebar, /FEATURE_GROUPS/)
+  assert.doesNotMatch(sidebar, /isGroupStart/)
+  assert.doesNotMatch(sidebar, /nav-group-start/)
   assert.doesNotMatch(sidebar, /\['items', 'tools'\]\.includes/)
+  assert.match(sidebar, /featureStore\.enabledNavigationFeatures/)
   assert.match(sidebar, /exile-open-command-palette/)
   assert.match(sidebar, /国际服 Steam \/ 官网独立版本体汉化，游戏内市集翻译仅支持 Steam 国际服/)
   assert.doesNotMatch(sidebar, /国际服 Steam 一键汉化与市集翻译/)
   assert.doesNotMatch(sidebar, /\b\w*Filled\b/)
 
-  // 更多功能弹窗支持搜索、tagline 展示与恢复默认侧边栏
+  // 更多功能弹窗支持搜索、tagline 展示、已添加功能拖拽排序（搜索态禁用、按钮防冲突）与恢复默认侧边栏
   assert.match(moreDialog, /feature\.tagline/)
   assert.match(moreDialog, /恢复默认侧边栏/)
   assert.match(moreDialog, /searchQuery/)
+  assert.match(moreDialog, /canReorder/)
+  assert.match(moreDialog, /DRAG_ACTIVATION_DISTANCE_PX/)
+  assert.match(moreDialog, /onEnabledCardPointerDown/)
+  assert.match(moreDialog, /reorderEnabledFeatures/)
+  assert.match(moreDialog, /appendToEnd:\s*true/)
+  assert.match(moreDialog, /closest\?\.\('\.feature-toggle, button'\)/)
+  assert.match(moreDialog, /TransitionGroup/)
+  assert.match(moreDialog, /feature-card-drag-ghost/)
 
   // App.vue 异步挂载向导与命令面板，并在运行前采样老用户痕迹
   assert.match(appVue, /OnboardingWizardDialog = defineAsyncComponent/)
@@ -409,4 +431,173 @@ test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预
   assert.equal(readOnboardingState(reverseStorage, { serverId: 'cn' }).completed, true)
   assert.equal(readOnboardingState(reverseStorage, { serverId: 'international' }).completed, true)
   assert.deepEqual(readFeatureModuleState(reverseStorage).disabledFeatureIds, ['puzzle'])
+})
+
+test('featureOrder 纯函数：默认顺序、拖拽重排、残缺搜索集拦截与新增/已删模块兼容', () => {
+  const catalog = availableFeatureCatalog()
+  const defaultOrder = computeDefaultFeatureOrder(catalog)
+  assert.equal(defaultOrder.length, catalog.length)
+  // 默认顺序保持高频刷图分组优先，但不改动原始 catalog 定义
+  assert.equal(defaultOrder[0], 'bag')
+  assert.ok(defaultOrder.indexOf('price-check') < defaultOrder.indexOf('items'))
+  assert.ok(defaultOrder.indexOf('items') < defaultOrder.indexOf('tools'))
+
+  // moveFeatureId 不可变移动与边界安全
+  const moved = moveFeatureId(['a', 'b', 'c', 'd'], 'd', 'b')
+  assert.deepEqual(moved, ['a', 'd', 'b', 'c'])
+  assert.deepEqual(moveFeatureId(['a', 'b'], 'a', 'a'), ['a', 'b'])
+  assert.deepEqual(moveFeatureId(['a', 'b'], 'missing', 'b'), ['a', 'b'])
+
+  // resolveOrderedFeatureCatalog：保留自定义顺序，过滤已删/未知项，并补全未来新增项
+  const resolved = resolveOrderedFeatureCatalog(catalog, ['pob-export', 'removed-legacy-id', 'price-check', 'pob-export'])
+  assert.equal(resolved[0].id, 'pob-export')
+  assert.equal(resolved[1].id, 'price-check')
+  assert.equal(resolved.length, catalog.length)
+  assert.equal(resolved.some(item => item.id === 'removed-legacy-id'), false)
+
+  // mergeReorderedEnabledIds：拒绝搜索筛选残缺子集，防止污染完整顺序
+  const allIds = defaultOrder.filter(id => id !== 'puzzle')
+  assert.equal(
+    mergeReorderedEnabledIds({
+      catalog,
+      currentOrder: [],
+      currentEnabledIds: allIds,
+      nextEnabledIds: ['price-check', 'bag'],
+      disabledIds: ['puzzle']
+    }),
+    null
+  )
+
+  // 跨服场景：国际服未展示的 puzzle 若原在自定义顺序中，重排其余项时仍保留在末尾
+  const mergedCrossServer = mergeReorderedEnabledIds({
+    catalog,
+    currentOrder: [...allIds, 'puzzle'],
+    currentEnabledIds: allIds,
+    nextEnabledIds: moveFeatureId(allIds, 'pob-export', allIds[0]),
+    disabledIds: []
+  })
+  assert.equal(mergedCrossServer[0], 'pob-export')
+  assert.equal(mergedCrossServer[mergedCrossServer.length - 1], 'puzzle')
+
+  // appendEnabledFeatureToOrder：新添加功能追加到当前已添加功能末尾
+  const appended = appendEnabledFeatureToOrder({
+    catalog,
+    currentOrder: ['pob-export', 'bag'],
+    currentEnabledIds: ['pob-export', 'bag', 'combat'],
+    addedId: 'puzzle',
+    disabledIds: ['puzzle']
+  })
+  assert.deepEqual(appended.slice(0, 4), ['pob-export', 'bag', 'combat', 'puzzle'])
+})
+
+test('featureModuleRepository 老配置平滑兼容迁移与自定义排序持久化', () => {
+  // 老版本仅含 disabledFeatureIds：无 featureOrder 字段，迁移不丢失任何设置
+  const legacyRaw = JSON.stringify({ version: 1, disabledFeatureIds: ['puzzle', 'tools'] })
+  const legacyStorage = createMemoryStorage({ [FEATURE_MODULE_STORAGE_KEY]: legacyRaw })
+  assert.deepEqual(readFeatureModuleState(legacyStorage), {
+    version: 1,
+    disabledFeatureIds: ['puzzle', 'tools']
+  })
+
+  // 损坏的 featureOrder 字段不影响已保存的 disabledFeatureIds
+  const damagedOrder = normalizeFeatureModuleState({
+    version: 1,
+    disabledFeatureIds: ['puzzle'],
+    featureOrder: ['unknown-id', 123, null]
+  })
+  assert.deepEqual(damagedOrder, { version: 1, disabledFeatureIds: ['puzzle'] })
+
+  // 合法自定义顺序自动去重、过滤未知 ID 并可完整往返读写
+  const custom = normalizeFeatureModuleState({
+    version: 1,
+    disabledFeatureIds: ['puzzle'],
+    featureOrder: ['  pob-export ', 'price-check', 'removed-feature', 'pob-export']
+  })
+  assert.deepEqual(custom, {
+    version: 1,
+    disabledFeatureIds: ['puzzle'],
+    featureOrder: ['pob-export', 'price-check']
+  })
+  const storage = createMemoryStorage()
+  assert.equal(saveFeatureModuleState(custom, storage), true)
+  assert.deepEqual(readFeatureModuleState(storage), custom)
+
+  // 跨服共享存储键行为与现有侧边栏设置保持一致
+  assert.equal(serverStorageKey(FEATURE_MODULE_STORAGE_KEY, 'cn'), FEATURE_MODULE_STORAGE_KEY)
+  assert.equal(serverStorageKey(FEATURE_MODULE_STORAGE_KEY, 'international'), FEATURE_MODULE_STORAGE_KEY)
+})
+
+test('useFeatureModulesStore 排序严格同步侧边栏、重启持久化、新增追加与恢复默认重置顺序', async t => {
+  const storage = createMemoryStorage({
+    // 模拟老用户历史存储（无 featureOrder）
+    [FEATURE_MODULE_STORAGE_KEY]: JSON.stringify({ version: 1, disabledFeatureIds: ['puzzle'] })
+  })
+  const originalLocalStorage = globalThis.localStorage
+  globalThis.localStorage = storage
+  t.after(() => {
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+  })
+
+  setActivePinia(createPinia())
+  const store = useFeatureModulesStore()
+  const defaultEnabledIds = store.enabledFeatures.map(item => item.id)
+  const defaultNavIds = store.enabledNavigationFeatures.map(item => item.id)
+
+  // 老用户禁用项保留，且侧边栏与「已添加功能」顺序完全一致（仅过滤非导航的 map-tracker）
+  assert.equal(store.isEnabled('puzzle'), false)
+  assert.equal(defaultEnabledIds.includes('map-tracker'), true)
+  assert.equal(defaultNavIds.includes('map-tracker'), false)
+  assert.deepEqual(
+    defaultEnabledIds.filter(id => id !== 'map-tracker'),
+    defaultNavIds
+  )
+
+  // 1. 跨分组自由拖拽排序：把原本 utility 组的 pob-export 拖到第一位，craft-planner 拖到第二位
+  let customIds = moveFeatureId(defaultEnabledIds, 'pob-export', defaultEnabledIds[0])
+  customIds = moveFeatureId(customIds, 'craft-planner', customIds[1])
+  assert.equal(store.reorderEnabledFeatures(customIds), true)
+  assert.deepEqual(store.enabledFeatures.map(item => item.id), customIds)
+  assert.deepEqual(
+    store.enabledNavigationFeatures.map(item => item.id),
+    customIds.filter(id => id !== 'map-tracker'),
+    '侧边栏展示顺序必须严格等于自定义顺序，不得按 group 重排'
+  )
+
+  // 2. 搜索过滤态残缺子集传入 reorderEnabledFeatures 时直接拒绝，不污染完整排序
+  assert.equal(store.reorderEnabledFeatures(['pob-export', 'price-check']), false)
+  assert.deepEqual(store.enabledFeatures.map(item => item.id), customIds)
+
+  // 3. 模拟重启（新建 Pinia 实例重新读取 localStorage）：顺序与禁用状态完整保留
+  setActivePinia(createPinia())
+  const restartedStore = useFeatureModulesStore()
+  assert.equal(restartedStore.isEnabled('puzzle'), false)
+  assert.deepEqual(restartedStore.enabledFeatures.map(item => item.id), customIds)
+  assert.deepEqual(
+    restartedStore.enabledNavigationFeatures.map(item => item.id),
+    customIds.filter(id => id !== 'map-tracker')
+  )
+
+  // 4. 从「未添加功能」新增 puzzle 时追加至末尾，且新增后可继续拖动到第一位
+  assert.equal(restartedStore.enable('puzzle', { appendToEnd: true }), true)
+  const afterAddIds = restartedStore.enabledFeatures.map(item => item.id)
+  assert.equal(afterAddIds[afterAddIds.length - 1], 'puzzle')
+  const movedPuzzleFirst = moveFeatureId(afterAddIds, 'puzzle', afterAddIds[0])
+  assert.equal(restartedStore.reorderEnabledFeatures(movedPuzzleFirst), true)
+  assert.equal(restartedStore.enabledNavigationFeatures[0].id, 'puzzle')
+
+  // 5. 移除一个功能后，其余自定义顺序不乱
+  assert.equal(restartedStore.disable('tools'), true)
+  assert.equal(restartedStore.enabledNavigationFeatures[0].id, 'puzzle')
+  assert.equal(restartedStore.enabledNavigationFeatures[1].id, 'pob-export')
+
+  // 6. 「恢复默认侧边栏」同时恢复默认显示项（仅收纳 puzzle）与默认顺序
+  const restoreResult = await applyDefaultFeatureLayout({ featureStore: restartedStore })
+  assert.deepEqual(restoreResult.warnings, [])
+  assert.equal(restartedStore.isEnabled('puzzle'), false)
+  assert.equal(restartedStore.isEnabled('tools'), true)
+  assert.deepEqual(restartedStore.featureOrder, [])
+  assert.deepEqual(restartedStore.enabledFeatures.map(item => item.id), defaultEnabledIds)
+  assert.deepEqual(restartedStore.enabledNavigationFeatures.map(item => item.id), defaultNavIds)
+  assert.equal('featureOrder' in readFeatureModuleState(storage), false)
 })

@@ -50,10 +50,13 @@ async function applyDisabledFeatureIds(disabledIds, { featureStore = useFeatureM
 }
 
 export async function applyDefaultFeatureLayout({ featureStore = useFeatureModulesStore(), router = null } = {}) {
+  featureStore.resetOrder?.()
   const disabledIds = computeDefaultDisabledFeatureIds(featureStore.catalog, {
     isSupported: id => featureStore.isSupported(id)
   })
-  return applyDisabledFeatureIds(disabledIds, { featureStore, router })
+  const result = await applyDisabledFeatureIds(disabledIds, { featureStore, router })
+  featureStore.resetOrder?.()
+  return result
 }
 
 export async function applyPlaystylePacks(packIds, { featureStore = useFeatureModulesStore(), router = null } = {}) {
@@ -218,7 +221,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
         if (targetDisabledIds.length) {
           const currentPersisted = readFeatureModuleState(featureStorage)
           const mergedIds = [...new Set([...currentPersisted.disabledFeatureIds, ...targetDisabledIds])]
-          saveFeatureModuleState({ version: 1, disabledFeatureIds: mergedIds }, featureStorage)
+          saveFeatureModuleState({ ...currentPersisted, version: 1, disabledFeatureIds: mergedIds }, featureStorage)
           applyResult = { ...applyResult, disabledFeatureIds: mergedIds }
         }
       }

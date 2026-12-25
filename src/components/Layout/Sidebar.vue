@@ -20,10 +20,9 @@
     </div>
     <el-menu :default-active="activeMenu" class="sidebar-menu sidebar-menu--features" router>
       <el-menu-item
-        v-for="feature in groupedNavigationFeatures"
+        v-for="feature in navigationFeatures"
         :key="feature.id"
         :index="feature.route"
-        :class="{ 'nav-group-start': feature.isGroupStart }"
         :title="featureTooltip(feature)"
         @pointerenter="warmRoute(feature.route)"
         @focusin="warmRoute(feature.route)"
@@ -60,7 +59,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Grid, Guide, House, MapLocation, Notebook, Operation, PriceTag, Search, SetUp, ShoppingBag, Setting, SuitcaseLine, Switch } from '@element-plus/icons-vue'
 import { currentServer } from '@/utils/serverContext.js'
 import { preloadPage } from '@/router/pageLoaders'
-import { FEATURE_GROUPS } from '@/features/featureCatalog.js'
 import { useFeedbackRepliesStore } from '@/stores/feedbackReplies'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import MoreFeaturesDialog from './MoreFeaturesDialog.vue'
@@ -73,21 +71,7 @@ const moreDialogVisible = ref(false)
 const activeMenu = computed(() => route.path)
 const featureIcons = { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, ShoppingBag, SuitcaseLine }
 
-const GROUP_ORDER = new Map(FEATURE_GROUPS.map((group, index) => [group.id, index]))
-
-const groupedNavigationFeatures = computed(() => {
-  const source = featureStore.enabledNavigationFeatures
-  const ordered = [...source].sort((a, b) => {
-    const orderA = GROUP_ORDER.has(a.group) ? GROUP_ORDER.get(a.group) : 99
-    const orderB = GROUP_ORDER.has(b.group) ? GROUP_ORDER.get(b.group) : 99
-    if (orderA !== orderB) return orderA - orderB
-    return source.indexOf(a) - source.indexOf(b)
-  })
-  return ordered.map((feature, index) => ({
-    ...feature,
-    isGroupStart: index > 0 && feature.group !== ordered[index - 1].group
-  }))
-})
+const navigationFeatures = computed(() => featureStore.enabledNavigationFeatures)
 
 function featureTooltip(feature) {
   return feature.tagline ? `${feature.label} · ${feature.tagline}` : feature.label
@@ -154,8 +138,6 @@ onUnmounted(() => {
     display: flex; height: auto; min-height: 48px; padding: var(--spacing-sm) 0 !important; margin-bottom: 4px;
     flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: var(--border-radius-sm);
     color: var(--text-secondary); transition: color .15s ease, background-color .15s ease;
-    &.nav-group-start { margin-top: 12px; }
-    &.nav-group-start::before { content: ''; position: absolute; top: -7px; left: 8px; right: 8px; height: 1px; background: var(--border-base); }
     &:hover { background: var(--surface-hover); color: var(--text-primary); }
     &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: -2px; }
     > span:not(.feedback-reply-dot) { margin-top: 2px; font-size: var(--font-size-xs); line-height: 1.2; }

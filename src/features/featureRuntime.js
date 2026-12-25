@@ -37,8 +37,8 @@ export async function disableFeatureModule(featureId, { store, router } = {}) {
   }
 }
 
-export async function enableFeatureModule(featureId, { store } = {}) {
-  store.enable(featureId)
+export async function enableFeatureModule(featureId, { store, appendToEnd = false } = {}) {
+  store.enable(featureId, { appendToEnd })
   if (!store.isEnabled(featureId)) return { success: false, warnings: ['功能不可用，未能添加'] }
   const warnings = []
   try {
