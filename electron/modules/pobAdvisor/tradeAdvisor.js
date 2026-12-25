@@ -1020,10 +1020,11 @@ export class TradeAdvisor {
         craftingSteps,
         league: session.league || ''
       })
+      const annotatedDelta = annotateAsymptoticEhpDelta(outcome.delta, outcome.before, outcome.after)
       const rawCheck = evaluateConstraints({
         before: outcome.before,
         after: outcome.after,
-        delta: outcome.delta,
+        delta: annotatedDelta,
         slotInfo: slotInfo ? { ...slotInfo, hasUniqueMechanic: Boolean(slotWeightEntry?.hasUniqueMechanic || slotInfo?.hasUniqueMechanic) } : null,
         isTradeUpgrade: true,
         allowUniqueReplacement: true,
@@ -1047,7 +1048,7 @@ export class TradeAdvisor {
           totalCostDivine: totalCost.totalCostDivine
         }
       )
-      const wrapped = { outcome, check, variant: meta.variant, priceDivine, listingPriceText, totalCost, valueMetrics }
+      const wrapped = { outcome, annotatedDelta, check, variant: meta.variant, priceDivine, listingPriceText, totalCost, valueMetrics }
       for (const modeKey of TRADE_SORT_MODES) {
         const modeMap = bestOutcomeBySortMode[modeKey]
         const prev = modeMap.get(meta.listingId)
@@ -1071,7 +1072,8 @@ export class TradeAdvisor {
       const ctx = listingContextById.get(listingId)
       if (!ctx) return null
       const { entry, translated, sourceKind, routeKey, queryId = '' } = ctx
-      const { outcome, check, variant, priceDivine, listingPriceText, totalCost } = best
+      const { outcome, annotatedDelta, check, variant, priceDivine, listingPriceText, totalCost } = best
+      const effectiveDelta = annotatedDelta || outcome.delta
 
       const warnings = [...(check.warnings || [])]
       if (!translated.complete) {
@@ -1112,7 +1114,7 @@ export class TradeAdvisor {
         craftingSteps,
         hasCraftedUpgrade: craftingSteps.length > 0,
         completeTranslation: translated.complete,
-        delta: outcome.delta,
+        delta: effectiveDelta,
         score: check.score,
         effectiveScore,
         mechanicPenalty: check.mechanicPenalty || 0,
@@ -1134,7 +1136,7 @@ export class TradeAdvisor {
       }, priceDivine, {
         craftCostDivine: totalCost.craftCostDivine,
         totalCostDivine: totalCost.totalCostDivine
-      }), session.snapshot, outcome.before, outcome.after, outcome.delta, {
+      }), session.snapshot, outcome.before, outcome.after, effectiveDelta, {
         scenario: session.preferences?.scenario || 'pinnacle',
         mercenaryConfig: session.mercenaryConfig || null,
         slotName,

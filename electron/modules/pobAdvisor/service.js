@@ -36,7 +36,7 @@ import {
 } from '../../../shared/pobAdvisorPatchRules.js'
 import { AiExplainerService } from './aiExplainer.js'
 import { isBuildUrlInput, resolveBuildCodeOrLink } from './buildLinkImport.js'
-import { applyAdvisorConstraintPatches, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
+import { annotateAsymptoticEhpDelta, applyAdvisorConstraintPatches, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { applyAdvisorBaselinePricePatches, CostEstimator } from './costEstimator.js'
 import { applyAdvisorDiagnosticPatches, runDiagnostics } from './diagnostics.js'
 import { evaluateSwapHealthImpact } from './healthModel.js'
@@ -2953,10 +2953,11 @@ export class PobAdvisorService extends EventEmitter {
         throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '组合试算已取消')
       }
 
+      const annotatedDelta = annotateAsymptoticEhpDelta(ev.delta, ev.before, ev.after)
       const constraints = evaluateConstraints({
         before: ev.before,
         after: ev.after,
-        delta: ev.delta,
+        delta: annotatedDelta,
         isReferenceReplacement: true,
         options: {
           resistanceProfile: this.session.diagnostics?.resistanceProfile,
@@ -2966,7 +2967,7 @@ export class PobAdvisorService extends EventEmitter {
       })
 
       const swapHealthImpact = (this.session?.snapshot && ev.before && ev.after)
-        ? evaluateSwapHealthImpact(this.session.snapshot, ev.before, ev.after, ev.delta, {
+        ? evaluateSwapHealthImpact(this.session.snapshot, ev.before, ev.after, annotatedDelta, {
             scenario: this.session.preferences?.scenario || 'pinnacle',
             mercenaryConfig: this.session.mercenaryConfig || null
           })
@@ -2975,7 +2976,7 @@ export class PobAdvisorService extends EventEmitter {
       const result = {
         before: ev.before,
         after: ev.after,
-        delta: ev.delta,
+        delta: annotatedDelta,
         constraints,
         ...(swapHealthImpact ? { swapHealthImpact } : {}),
         code: includeCode && ev.patchedXml ? encodePobCode(ev.patchedXml) : ''

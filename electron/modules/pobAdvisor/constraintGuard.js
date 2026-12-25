@@ -257,18 +257,25 @@ export function computeEffectiveEhpPct(delta) {
   if (delta?.ehpAsymptotic === true && hasMaxHit) {
     const physPct = safeFiniteNumber(delta?.physMaxHitPct, 0)
     const elePct = safeFiniteNumber(delta?.eleMaxHitPct, 0)
-    const avoidanceDelta =
-      safeFiniteNumber(delta?.suppressionDiff, 0) * 0.3 +
-      safeFiniteNumber(delta?.attackBlockDiff, 0) * 0.8 +
-      safeFiniteNumber(delta?.spellBlockDiff, 0) * 0.8
+    const chaosPct = delta?.chaosMaxHitPct != null ? safeFiniteNumber(delta.chaosMaxHitPct, 0) : 0
     if (rawEhpPct < 0) {
-      const worstMaxHitLoss = Math.min(physPct, elePct, 0)
-      const anchor = Math.max(-80, Math.min(0, worstMaxHitLoss * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+      const worstMaxHitLoss = Math.min(physPct, elePct, chaosPct, 0)
+      const avoidanceLoss =
+        Math.min(0, safeFiniteNumber(delta?.suppressionDiff, 0)) * 0.3 +
+        Math.min(0, safeFiniteNumber(delta?.attackBlockDiff, 0)) * 0.8 +
+        Math.min(0, safeFiniteNumber(delta?.spellBlockDiff, 0)) * 0.8
+      const ehpResidual = rawEhpPct >= -35 ? (rawEhpPct * 0.08) : (-2.8 + (rawEhpPct + 35) * 0.25)
+      const anchor = Math.max(-80, Math.min(0, worstMaxHitLoss * 1.5 + avoidanceLoss + ehpResidual))
       return Math.max(rawEhpPct, anchor)
     }
     if (rawEhpPct > 0) {
       const maxHitGain = Math.max(physPct, elePct, 0)
-      const anchor = Math.min(80, Math.max(0, maxHitGain * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+      const avoidanceGain =
+        Math.max(0, safeFiniteNumber(delta?.suppressionDiff, 0)) * 0.3 +
+        Math.max(0, safeFiniteNumber(delta?.attackBlockDiff, 0)) * 0.8 +
+        Math.max(0, safeFiniteNumber(delta?.spellBlockDiff, 0)) * 0.8
+      const ehpResidual = rawEhpPct <= 35 ? (rawEhpPct * 0.08) : (2.8 + (rawEhpPct - 35) * 0.05)
+      const anchor = Math.min(80, Math.max(0, maxHitGain * 1.5 + avoidanceGain + ehpResidual))
       return Math.min(rawEhpPct, anchor)
     }
     return 0
@@ -298,7 +305,21 @@ export function annotateAsymptoticEhpDelta(delta, before = null, after = null) {
   if (out.spellBlockDiff == null && before && after) {
     out.spellBlockDiff = safeFiniteNumber(after.spellBlockChance, 0) - safeFiniteNumber(before.spellBlockChance, 0)
   }
-  if (out.ehpAsymptotic == null && before && after) {
+  if (
+    out.chaosMaxHitPct == null &&
+    before &&
+    after &&
+    !before.chaosInoculation &&
+    !after.chaosInoculation &&
+    !before.chaosMaxHitInfinite &&
+    !after.chaosMaxHitInfinite &&
+    safeFiniteNumber(before.chaosMaxHit, 0) > 0
+  ) {
+    const bChaos = safeFiniteNumber(before.chaosMaxHit, 0)
+    const aChaos = safeFiniteNumber(after.chaosMaxHit, 0)
+    out.chaosMaxHitPct = (aChaos - bChaos) / bChaos * 100
+  }
+  if (before && after) {
     const bEle = (
       safeFiniteNumber(before.fireMaxHit, 0) +
       safeFiniteNumber(before.coldMaxHit, 0) +
@@ -319,11 +340,19 @@ export function annotateAsymptoticEhpDelta(delta, before = null, after = null) {
       aEle,
       safeFiniteNumber(after.life, 0) + safeFiniteNumber(after.energyShield, 0)
     )
-    const bInf = bRef > 0 ? safeFiniteNumber(before.ehp, 0) / bRef : 0
-    const aInf = aRef > 0 ? safeFiniteNumber(after.ehp, 0) / aRef : 0
-    const ratio = Math.max(bInf, aInf)
-    out.ehpInflationRatio = Number(ratio.toFixed(2))
-    out.ehpAsymptotic = ratio >= 15
+    if (bRef > 0 || aRef > 0) {
+      const bInf = bRef > 0 ? safeFiniteNumber(before.ehp, 0) / bRef : 0
+      const aInf = aRef > 0 ? safeFiniteNumber(after.ehp, 0) / aRef : 0
+      const rawEhpPct = safeFiniteNumber(out.ehpPct, 0)
+      out.ehpInflationRatio = Number(Math.max(bInf, aInf).toFixed(2))
+      if (rawEhpPct < 0) {
+        out.ehpAsymptotic = bInf >= 15 && aInf >= 15
+      } else if (rawEhpPct > 0) {
+        out.ehpAsymptotic = aInf >= 15
+      } else {
+        out.ehpAsymptotic = bInf >= 15 && aInf >= 15
+      }
+    }
   }
   out.effectiveEhpPct = Number(computeEffectiveEhpPct(out).toFixed(2))
   return out

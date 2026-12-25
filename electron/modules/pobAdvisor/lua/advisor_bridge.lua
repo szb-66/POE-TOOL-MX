@@ -901,16 +901,22 @@ local function computeEffectiveEhpPct(delta)
 	if delta and delta.ehpAsymptotic == true and hasMaxHit then
 		local physPct = num(delta.physMaxHitPct, 0)
 		local elePct = num(delta.eleMaxHitPct, 0)
-		local avoidanceDelta = num(delta.suppressionDiff, 0) * 0.3
-			+ num(delta.attackBlockDiff, 0) * 0.8
-			+ num(delta.spellBlockDiff, 0) * 0.8
+		local chaosPct = delta.chaosMaxHitPct ~= nil and num(delta.chaosMaxHitPct, 0) or 0
 		if rawEhpPct < 0 then
-			local worstMaxHitLoss = math.min(physPct, elePct, 0)
-			local anchor = math.max(-80, math.min(0, worstMaxHitLoss * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+			local worstMaxHitLoss = math.min(physPct, elePct, chaosPct, 0)
+			local avoidanceLoss = math.min(0, num(delta.suppressionDiff, 0)) * 0.3
+				+ math.min(0, num(delta.attackBlockDiff, 0)) * 0.8
+				+ math.min(0, num(delta.spellBlockDiff, 0)) * 0.8
+			local ehpResidual = rawEhpPct >= -35 and (rawEhpPct * 0.08) or (-2.8 + (rawEhpPct + 35) * 0.25)
+			local anchor = math.max(-80, math.min(0, worstMaxHitLoss * 1.5 + avoidanceLoss + ehpResidual))
 			return math.max(rawEhpPct, anchor)
 		elseif rawEhpPct > 0 then
 			local maxHitGain = math.max(physPct, elePct, 0)
-			local anchor = math.min(80, math.max(0, maxHitGain * 1.5 + avoidanceDelta + rawEhpPct * 0.05))
+			local avoidanceGain = math.max(0, num(delta.suppressionDiff, 0)) * 0.3
+				+ math.max(0, num(delta.attackBlockDiff, 0)) * 0.8
+				+ math.max(0, num(delta.spellBlockDiff, 0)) * 0.8
+			local ehpResidual = rawEhpPct <= 35 and (rawEhpPct * 0.08) or (2.8 + (rawEhpPct - 35) * 0.05)
+			local anchor = math.min(80, math.max(0, maxHitGain * 1.5 + avoidanceGain + ehpResidual))
 			return math.min(rawEhpPct, anchor)
 		end
 		return 0
@@ -3414,6 +3420,12 @@ local function computeDelta(before, after)
 	local bEleMaxHit = (num(before.fireMaxHit, 0) + num(before.coldMaxHit, 0) + num(before.lightningMaxHit, 0)) / 3
 	local aEleMaxHit = (num(after.fireMaxHit, 0) + num(after.coldMaxHit, 0) + num(after.lightningMaxHit, 0)) / 3
 	local eleMaxHitPct = bEleMaxHit > 0 and ((aEleMaxHit - bEleMaxHit) / bEleMaxHit * 100) or 0
+	local chaosMaxHitPct = nil
+	if not before.chaosInoculation and not after.chaosInoculation
+		and not before.chaosMaxHitInfinite and not after.chaosMaxHitInfinite
+		and num(before.chaosMaxHit, 0) > 0 then
+		chaosMaxHitPct = (num(after.chaosMaxHit, 0) - num(before.chaosMaxHit, 0)) / num(before.chaosMaxHit, 0) * 100
+	end
 	local attackBlockDiff = num(after.attackBlockChance, 0) - num(before.attackBlockChance, 0)
 	local spellBlockDiff = num(after.spellBlockChance, 0) - num(before.spellBlockChance, 0)
 	local suppressionDiff = num(after.spellSuppressionChance, 0) - num(before.spellSuppressionChance, 0)
@@ -3422,7 +3434,14 @@ local function computeDelta(before, after)
 	local bInflation = bRefMaxHit > 0 and (num(before.ehp, 0) / bRefMaxHit) or 0
 	local aInflation = aRefMaxHit > 0 and (num(after.ehp, 0) / aRefMaxHit) or 0
 	local ehpInflationRatio = math.max(bInflation, aInflation)
-	local ehpAsymptotic = ehpInflationRatio >= 15
+	local ehpAsymptotic = false
+	if ehpPct < 0 then
+		ehpAsymptotic = (bInflation >= 15 and aInflation >= 15)
+	elseif ehpPct > 0 then
+		ehpAsymptotic = (aInflation >= 15)
+	else
+		ehpAsymptotic = (bInflation >= 15 and aInflation >= 15)
+	end
 	local out = {
 		dpsDiff = dpsDiff,
 		dpsPct = dpsPct,
@@ -3435,6 +3454,7 @@ local function computeDelta(before, after)
 		physMaxHitDiff = physMaxHitDiff,
 		physMaxHitPct = physMaxHitPct,
 		eleMaxHitPct = eleMaxHitPct,
+		chaosMaxHitPct = chaosMaxHitPct,
 		chaosResDiff = after.chaosRes - before.chaosRes,
 		fireResDiff = after.fireRes - before.fireRes,
 		coldResDiff = after.coldRes - before.coldRes,
@@ -7934,32 +7954,98 @@ local function isWatchersEyeItem(item)
 	if titleLower:find("watcher's eye", 1, true) or titleLower:find("守望之眼", 1, true) then
 		return true
 	end
-	if titleLower:find("sublime vision", 1, true) or titleLower:find("bound by destiny", 1, true) then
+	if titleLower:find("sublime vision", 1, true) or titleLower:find("崇高愿景", 1, true)
+		or titleLower:find("bound by destiny", 1, true) or titleLower:find("命运之缚", 1, true) then
 		return false
 	end
 	if (item.rarity == "UNIQUE" or item.rarity == "RELIC")
 		and StripEscapes(item.baseName or ""):lower() == "prismatic jewel"
 		and (titleLower == "" or titleLower == "?" or titleLower == "prismatic jewel") then
+		local hasAuraMod = false
 		for _, line in ipairs(item.explicitModLines or {}) do
 			local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or "")):lower()
+			if text:find("aura skills other than ", 1, true)
+				or text:find("influenced items are equipped", 1, true) then
+				return false
+			end
 			if text:find("while affected by ", 1, true) or text:find("while using ", 1, true) then
-				return true
+				hasAuraMod = true
 			end
 		end
+		return hasAuraMod
 	end
 	return false
 end
 
-local function collectImplicitLinesFromItem(item)
-	local lines = {}
-	if not item then return lines end
-	if type(item.implicitModLines) == "table" then
-		for _, line in ipairs(item.implicitModLines) do
-			local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
-			if text ~= "" then lines[#lines + 1] = text end
+local function formatRolledModLineForDisplay(modLine, text)
+	local hasRange = text:match("%(%-?[%d%.]+%-%-?[%d%.]+%)") ~= nil
+	if not hasRange then
+		return text
+	end
+	local rangeVal = (type(modLine) == "table" and modLine.range ~= nil) and modLine.range or 0.5
+	local scalarVal = (type(modLine) == "table") and modLine.valueScalar or nil
+	if itemLib and type(itemLib.applyRange) == "function" then
+		local okR, rolled = pcall(itemLib.applyRange, text, rangeVal, scalarVal)
+		if okR and type(rolled) == "string" and rolled ~= "" then
+			return StripEscapes(rolled)
 		end
 	end
-	return lines
+	local rNum = tonumber(rangeVal) or 0.5
+	return text:gsub("([%+-]?)%((%-?[%d%.]+)%-(%-?[%d%.]+)%)", function(sign, aStr, bStr)
+		local a = tonumber(aStr)
+		local b = tonumber(bStr)
+		if not a or not b then return sign .. aStr end
+		local val = a + rNum * (b - a)
+		local hasDec = (aStr:find("%.", 1, true) ~= nil) or (bStr:find("%.", 1, true) ~= nil)
+		local formatted = hasDec
+			and (string.format("%.2f", val):gsub("0+$", ""):gsub("%.$", ""))
+			or tostring(math.floor(val + 0.5))
+		return sign .. formatted
+	end)
+end
+
+local function collectImplicitLinesFromItem(item)
+	local rawLines = {}
+	local displayLines = {}
+	if not item then return rawLines, displayLines end
+	if type(item.implicitModLines) == "table" then
+		for _, modLine in ipairs(item.implicitModLines) do
+			if type(modLine) ~= "table" or modLine.disabled ~= true then
+				local text = StripEscapes(type(modLine) == "table" and (modLine.line or "") or tostring(modLine or ""))
+				if text ~= "" then
+					local rawLine = text
+					if type(modLine) == "table" then
+						if modLine.range ~= nil and rawLine:match("%(%-?[%d%.]+%-%-?[%d%.]+%)") then
+							local rStr
+							if type(modLine.range) == "number" then
+								rStr = string.format("%.6f", modLine.range):gsub("0+$", ""):gsub("%.$", "")
+							else
+								rStr = tostring(modLine.range)
+							end
+							rawLine = "{range:" .. rStr .. "}" .. rawLine
+						end
+						if modLine.corruptedRange ~= nil then
+							local crStr = type(modLine.corruptedRange) == "number"
+								and (string.format("%.2f", modLine.corruptedRange):gsub("0+$", ""):gsub("%.$", ""))
+								or tostring(modLine.corruptedRange)
+							rawLine = "{corruptedRange:" .. crStr .. "}" .. rawLine
+						end
+						if modLine.crafted then rawLine = "{crafted}" .. rawLine end
+						if modLine.synthesis then rawLine = "{synthesis}" .. rawLine end
+						if modLine.unscalable then rawLine = "{unscalable}" .. rawLine end
+					end
+					for seg in rawLine:gmatch("[^\r\n]+") do
+						if seg ~= "" then rawLines[#rawLines + 1] = seg end
+					end
+					local disp = formatRolledModLineForDisplay(modLine, text)
+					for seg in disp:gmatch("[^\r\n]+") do
+						if seg ~= "" then displayLines[#displayLines + 1] = seg end
+					end
+				end
+			end
+		end
+	end
+	return rawLines, displayLines
 end
 
 local function collectModLinesFromItem(item)
@@ -7968,8 +8054,10 @@ local function collectModLinesFromItem(item)
 	for _, list in ipairs({ item.enchantModLines, item.implicitModLines, item.explicitModLines }) do
 		if type(list) == "table" then
 			for _, line in ipairs(list) do
-				local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
-				if text ~= "" then lines[#lines + 1] = text end
+				if type(line) ~= "table" or line.disabled ~= true then
+					local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
+					if text ~= "" then lines[#lines + 1] = formatRolledModLineForDisplay(line, text) end
+				end
 			end
 		end
 	end
@@ -8785,7 +8873,9 @@ local function buildVirtualWatchersEyeRaw(modLines, opts)
 	if type(opts) == "table" and type(opts.implicitLines) == "table" then
 		for _, il in ipairs(opts.implicitLines) do
 			if type(il) == "string" and il ~= "" then
-				implicitLines[#implicitLines + 1] = il
+				for seg in il:gmatch("[^\r\n]+") do
+					if seg ~= "" then implicitLines[#implicitLines + 1] = seg end
+				end
 			end
 		end
 	end
@@ -8837,12 +8927,22 @@ local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDP
 				local item = (itemId and itemId > 0 and b.itemsTab.items) and b.itemsTab.items[itemId] or nil
 				if item then
 					if isWatchersEyeItem(item) then
+						local implicitsRaw, implicitsDisplay = collectImplicitLinesFromItem(item)
+						local enchants = {}
+						for _, line in ipairs(item.enchantModLines or {}) do
+							if type(line) ~= "table" or line.disabled ~= true then
+								local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
+								if text ~= "" then enchants[#enchants + 1] = formatRolledModLineForDisplay(line, text) end
+							end
+						end
 						existingWE = {
 							slotName = slotName,
 							nodeId = nodeId,
 							name = StripEscapes(item.title or item.name or "Watcher's Eye"),
 							baseName = StripEscapes(item.baseName or "Prismatic Jewel"),
-							implicits = collectImplicitLinesFromItem(item),
+							implicits = implicitsRaw,
+							implicitsDisplay = implicitsDisplay,
+							enchants = enchants,
 							mods = collectModLinesFromItem(item),
 						}
 					elseif not isClusterJewelItem(item) and not (item.rarity == "UNIQUE" or item.rarity == "RELIC") then

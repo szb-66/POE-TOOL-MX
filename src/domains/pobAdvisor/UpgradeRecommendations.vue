@@ -3983,8 +3983,11 @@ async function openTrade(url) {
 .compact-card-right {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 52%;
 }
 .alt-list {
   display: flex;

@@ -466,6 +466,10 @@ test('computeEffectiveEhpPct: monotonic without 30%/8% cliff inversion, handles 
       { label: 'aegis_538', lua: '{ ehpPct = 538.16, physMaxHitPct = 0, eleMaxHitPct = 0 }', js: { ehpPct: 538.16, physMaxHitPct: 0, eleMaxHitPct: 0 } },
       { label: 'asym_neg_we_cand1', lua: '{ ehpPct = -22.91, physMaxHitPct = -1.03, eleMaxHitPct = 0.29, ehpAsymptotic = true }', js: { ehpPct: -22.91, physMaxHitPct: -1.03, eleMaxHitPct: 0.29, ehpAsymptotic: true } },
       { label: 'asym_neg_we_cand2', lua: '{ ehpPct = -60.09, physMaxHitPct = -7.27, eleMaxHitPct = -3.51, suppressionDiff = 7, ehpAsymptotic = true }', js: { ehpPct: -60.09, physMaxHitPct: -7.27, eleMaxHitPct: -3.51, suppressionDiff: 7, ehpAsymptotic: true } },
+      { label: 'asym_neg_evasion_70', lua: '{ ehpPct = -70, physMaxHitPct = 0, eleMaxHitPct = 0, ehpAsymptotic = true }', js: { ehpPct: -70, physMaxHitPct: 0, eleMaxHitPct: 0, ehpAsymptotic: true } },
+      { label: 'asym_neg_pos_block_no_cancel', lua: '{ ehpPct = -60, physMaxHitPct = -10, eleMaxHitPct = 0, attackBlockDiff = 10, spellBlockDiff = 10, ehpAsymptotic = true }', js: { ehpPct: -60, physMaxHitPct: -10, eleMaxHitPct: 0, attackBlockDiff: 10, spellBlockDiff: 10, ehpAsymptotic: true } },
+      { label: 'asym_neg_pos_supp_no_cancel', lua: '{ ehpPct = -50, physMaxHitPct = -6, eleMaxHitPct = 0, suppressionDiff = 22, ehpAsymptotic = true }', js: { ehpPct: -50, physMaxHitPct: -6, eleMaxHitPct: 0, suppressionDiff: 22, ehpAsymptotic: true } },
+      { label: 'asym_neg_chaos_loss', lua: '{ ehpPct = -25, physMaxHitPct = 0, eleMaxHitPct = 0, chaosMaxHitPct = -12, ehpAsymptotic = true }', js: { ehpPct: -25, physMaxHitPct: 0, eleMaxHitPct: 0, chaosMaxHitPct: -12, ehpAsymptotic: true } },
       { label: 'asym_neg_block_loss', lua: '{ ehpPct = -45, physMaxHitPct = 0, eleMaxHitPct = 0, attackBlockDiff = -15, spellBlockDiff = -10, ehpAsymptotic = true }', js: { ehpPct: -45, physMaxHitPct: 0, eleMaxHitPct: 0, attackBlockDiff: -15, spellBlockDiff: -10, ehpAsymptotic: true } },
       { label: 'asym_pos_we_maxroll', lua: '{ ehpPct = 65.27, physMaxHitPct = 2.31, eleMaxHitPct = 1.62, ehpAsymptotic = true }', js: { ehpPct: 65.27, physMaxHitPct: 2.31, eleMaxHitPct: 1.62, ehpAsymptotic: true } },
       { label: 'asym_zero', lua: '{ ehpPct = 0, physMaxHitPct = 0, eleMaxHitPct = 0, ehpAsymptotic = true }', js: { ehpPct: 0, physMaxHitPct: 0, eleMaxHitPct: 0, ehpAsymptotic: true } },
@@ -580,6 +584,81 @@ test('Item 501: asymptotic EHP anchoring prevents false -22.9% EHP_REGRESSION on
     true,
     '非奇点常规构筑真实掉 12% EHP 必须继续拦截'
   )
+
+  // Red-Team P0-1 Counterexample A: Unequipping Aegis Aurora (drops OUT of asymptotic regime: 6.84M -> 120k, -98.25% EHP)
+  const dropAegisAfter = { ...highBlockBefore, ehp: 120000 }
+  const dropAegisDelta = annotateAsymptoticEhpDelta({
+    dpsPct: 12,
+    ehpPct: -98.25,
+    physMaxHitPct: 0,
+    eleMaxHitPct: 0
+  }, highBlockBefore, dropAegisAfter)
+  assert.equal(dropAegisDelta.ehpAsymptotic, false, '脱掉 Aegis 跌出奇点态（aInf < 15）不得标记为负向奇点噪声')
+  assert.equal(dropAegisDelta.effectiveEhpPct, -98.25, '跌出奇点态必须如实暴露 -98.25% 原始 EHP 坍塌')
+  for (const objective of ['balanced', 'dps']) {
+    const check = evaluateConstraints({
+      before: highBlockBefore,
+      after: dropAegisAfter,
+      delta: dropAegisDelta,
+      isTradeUpgrade: true,
+      allowUniqueReplacement: true,
+      preferences: { objective }
+    })
+    assert.equal(check.passed, false, `脱掉 Aegis 在 ${objective} 模式下必须被拦截`)
+    assert.equal(check.violations.some(v => v.code === 'EHP_REGRESSION'), true, `脱掉 Aegis 在 ${objective} 模式下必须触发 EHP_REGRESSION`)
+  }
+
+  // Red-Team P0-1 Counterexample B: Huge Evasion / Recovery drop (-70% EHP, MaxHit unchanged), BOTH falling out AND staying inside asymptote
+  const dropEvasionStillAsymAfter = { ...highBlockBefore, ehp: 2052852 } // aInf ~ 38.3 >= 15
+  const dropEvasionStillAsymDelta = annotateAsymptoticEhpDelta({
+    dpsPct: 8,
+    ehpPct: -70,
+    physMaxHitPct: 0,
+    eleMaxHitPct: 0
+  }, highBlockBefore, dropEvasionStillAsymAfter)
+  assert.ok(dropEvasionStillAsymDelta.effectiveEhpPct <= -10, `大掉闪避 -70% 即使仍在奇点内也必须 <= -10%，实际 ${dropEvasionStillAsymDelta.effectiveEhpPct}%`)
+  for (const objective of ['balanced', 'dps']) {
+    const check = evaluateConstraints({
+      before: highBlockBefore,
+      after: dropEvasionStillAsymAfter,
+      delta: dropEvasionStillAsymDelta,
+      isTradeUpgrade: true,
+      allowUniqueReplacement: true,
+      preferences: { objective }
+    })
+    assert.equal(check.violations.some(v => v.code === 'EHP_REGRESSION'), true, `大掉闪避 -70% 在 ${objective} 模式下必须触发 EHP_REGRESSION`)
+  }
+
+  // Red-Team P0-1 Counterexample C: Positive Block / Spell Suppression MUST NOT cancel real PhysMaxHit loss
+  const posBlockCancelCheck = evaluateConstraints({
+    before: highBlockBefore,
+    after: { ...highBlockBefore, ehp: 2737136, physMaxHit: 16998, attackBlockChance: 88, spellBlockChance: 90 },
+    delta: { dpsPct: 10, ehpPct: -60, physMaxHitPct: -10, eleMaxHitPct: 0, attackBlockDiff: 10, spellBlockDiff: 10 },
+    isTradeUpgrade: true,
+    allowUniqueReplacement: true,
+    preferences: { objective: 'dps' }
+  })
+  assert.equal(posBlockCancelCheck.violations.some(v => v.code === 'EHP_REGRESSION'), true, '正格挡不得抵消 -10% 物理一击实损与 -60% EHP 暴跌')
+
+  const posSuppCancelCheck = evaluateConstraints({
+    before: highBlockBefore,
+    after: { ...highBlockBefore, ehp: 3421420, physMaxHit: 17754, spellSuppressionChance: 49 },
+    delta: { dpsPct: 10, ehpPct: -50, physMaxHitPct: -6, eleMaxHitPct: 0, suppressionDiff: 22 },
+    isTradeUpgrade: true,
+    allowUniqueReplacement: true,
+    preferences: { objective: 'balanced' }
+  })
+  assert.equal(posSuppCancelCheck.violations.some(v => v.code === 'EHP_REGRESSION'), true, '正法压不得抵消 -6% 物理一击实损与 -50% EHP 暴跌')
+
+  // Red-Team P0-1 Counterexample D: Non-CI chaos MaxHit drop MUST be captured
+  const chaosLossDelta = annotateAsymptoticEhpDelta({
+    dpsPct: 5,
+    ehpPct: -25,
+    physMaxHitPct: 0,
+    eleMaxHitPct: 0
+  }, { ...highBlockBefore, chaosMaxHit: 36797, chaosInoculation: false }, { ...highBlockBefore, ehp: 5132130, chaosMaxHit: 32381, chaosInoculation: false })
+  assert.ok(chaosLossDelta.chaosMaxHitPct < -11.5)
+  assert.ok(chaosLossDelta.effectiveEhpPct < -15, `非 CI 构筑大掉混沌一击线应如实计入负向锚定，实际 ${chaosLossDelta.effectiveEhpPct}%`)
 })
 
 // ===========================================================================

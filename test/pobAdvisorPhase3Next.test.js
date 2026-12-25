@@ -4,6 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { isJewelSlotName, slotLabel } from '../shared/pobAdvisor.js'
 import { CostEstimator } from '../electron/modules/pobAdvisor/costEstimator.js'
+import { pobLocalizer } from '../electron/modules/pobAdvisor/localizer.js'
 import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
 import { loadCnTradeCatalog, loadEnglishTradeCatalog } from '../electron/modules/pobAdvisor/slotMods.js'
 import {
@@ -815,6 +816,194 @@ test('Phase3-4: Item 501 Watcher\'s Eye fixed mods, corrupted implicit preservat
     assert.equal(weSublime.targetMode, 'empty_socket', '佩戴崇高愿景（Prismatic Jewel）但未佩戴守望之眼时，绝不可误判为替换守望之眼')
     assert.equal(weSublime.targetSlotName, 'Jewel 7960', '应选用空置普通珠宝孔 7960，保护崇高愿景所在槽位 6230')
     assert.equal(weSublime.currentWatchersEye ?? null, null)
+
+    // --- Case 4 (P1-2): Corrupted implicit {range:1} roll preservation (+12% Cold/Lightning Res, NOT degraded to +11%) + full Chinese tooltip ---
+    const rangedCorruptedWeXml = [
+      '<Item id="10">Rarity: UNIQUE',
+      "Watcher's Eye",
+      'Prismatic Jewel',
+      'Item Level: 87',
+      'Limited to: 1',
+      'Implicits: 2',
+      '{tags:resource,life}Corrupted Blood cannot be inflicted on you',
+      '{tags:elemental,cold,lightning,resistance}{range:1}+(10-12)% to Cold and Lightning Resistances',
+      '5% increased maximum Energy Shield',
+      '5% increased maximum Life',
+      '5% increased maximum Mana',
+      '+600 to Armour while affected by Determination',
+      'Corrupted',
+      '</Item>'
+    ].join('\n')
+    const gearRangedCorrupted = createCoreSpellGearXml({
+      extraItemsXml: rangedCorruptedWeXml,
+      extraSlotsXml: '<Slot name="Jewel 6230" itemId="10"/>'
+    })
+    const xmlRangedCorrupted = buildTestXml({
+      nodes: CONNECTED_WITCH_NODES,
+      socketsXml: '<Socket nodeId="6230" itemId="10"/>',
+      itemsXml: gearRangedCorrupted.itemsXml,
+      slotsXml: gearRangedCorrupted.slotsXml,
+      skillsXml: createSpellSkillsXml()
+    })
+    await runtime.call('loadBuildXml', { xml: xmlRangedCorrupted, mainSocketGroup: 1 })
+    const weRanged = await runtime.call('optimizeWatchersEye', { objective: 'balanced' })
+    assert.equal(weRanged.targetMode, 'replace_existing_we')
+    assert.ok(weRanged.preservedImplicits.some(l => l.includes('{range:1}')), `应保留 {range:1} 精确 Roll，实际: ${JSON.stringify(weRanged.preservedImplicits)}`)
+    assert.equal(
+      weRanged.doubleMods[0].after.coldResOverCap,
+      weRanged.doubleMods[0].before.coldResOverCap,
+      '保留 {range:1} 后冰抗溢出值必须完全持平（不得从 +12% 退化为 +11%）'
+    )
+    assert.equal(
+      weRanged.doubleMods[0].after.lightningResOverCap,
+      weRanged.doubleMods[0].before.lightningResOverCap,
+      '保留 {range:1} 后电抗溢出值必须完全持平'
+    )
+    const enrichedRanged = await enrichWatchersEyeReport(weRanged, {
+      server: { id: 'international', language: 'en', origin: 'https://www.pathofexile.com' },
+      league: 'Mirage',
+      preferences: { objective: 'balanced' }
+    })
+    assert.ok(
+      enrichedRanged.currentWatchersEye.implicitsZh.every(s => !/[A-Za-z]{4,}/.test(s)),
+      `腐化基底 Tooltip 必须全中文不露英文原文，实际: ${JSON.stringify(enrichedRanged.currentWatchersEye.implicitsZh)}`
+    )
+    assert.ok(
+      enrichedRanged.currentWatchersEye.implicitsZh.some(s => s.includes('12%')),
+      `应展平并汉化具体 Roll +12%，实际: ${JSON.stringify(enrichedRanged.currentWatchersEye.implicitsZh)}`
+    )
+
+    // --- Case 5 (P1-2): {disabled} implicit MUST NOT be re-enabled in virtual candidates ---
+    const disabledImpWeXml = [
+      '<Item id="10">Rarity: UNIQUE',
+      "Watcher's Eye",
+      'Prismatic Jewel',
+      'Item Level: 87',
+      'Limited to: 1',
+      'Implicits: 1',
+      '{disabled}Corrupted Blood cannot be inflicted on you',
+      '5% increased maximum Energy Shield',
+      '5% increased maximum Life',
+      '5% increased maximum Mana',
+      '+600 to Armour while affected by Determination',
+      'Corrupted',
+      '</Item>'
+    ].join('\n')
+    const gearDisabledImp = createCoreSpellGearXml({
+      extraItemsXml: disabledImpWeXml,
+      extraSlotsXml: '<Slot name="Jewel 6230" itemId="10"/>'
+    })
+    const xmlDisabledImp = buildTestXml({
+      nodes: CONNECTED_WITCH_NODES,
+      socketsXml: '<Socket nodeId="6230" itemId="10"/>',
+      itemsXml: gearDisabledImp.itemsXml,
+      slotsXml: gearDisabledImp.slotsXml,
+      skillsXml: createSpellSkillsXml()
+    })
+    await runtime.call('loadBuildXml', { xml: xmlDisabledImp, mainSocketGroup: 1 })
+    const weDisabledImp = await runtime.call('optimizeWatchersEye', { objective: 'balanced' })
+    assert.deepEqual(weDisabledImp.preservedImplicits, [], '{disabled} 禁用基底不得被继承写入虚拟候选')
+    assert.equal(weDisabledImp.doubleMods[0].before.corruptedBloodImmune, false)
+    assert.equal(weDisabledImp.doubleMods[0].after.corruptedBloodImmune, false, '{disabled} 基底绝不可在候选试算中被重新启用')
+
+    // --- Case 6 (P1-1): localizer.js root fix (no compatibility.json overwrite) + live Watcher's Eye listing mods translation ---
+    assert.equal(pobLocalizer.modLine('5% increased maximum Mana'), '魔力上限提高 5%')
+    assert.equal(pobLocalizer.modLine('5% increased maximum Life'), '生命上限提高 5%')
+    assert.equal(pobLocalizer.modLine('4% increased maximum Energy Shield'), '能量护盾上限提高 4%')
+    assert.equal(pobLocalizer.modLine('10% increased Area of Effect'), '效果区域扩大 10%')
+    assert.equal(pobLocalizer.modLine('5% increased maximum Mana').includes('魔像'), false)
+
+    // --- Case 7 (P1-3): evaluateListingBatch propagates annotatedDelta even when online old backend omits ehpAsymptotic ---
+    const oldOnlineRuntime = {
+      mode: 'online',
+      evaluateCandidateItems: async (evalParams) => ({
+        results: (evalParams.candidates || []).map(c => ({
+          id: c.id,
+          ok: true,
+          before: {
+            life: 4778,
+            energyShield: 921,
+            ehp: 6842840,
+            physMaxHit: 18887,
+            fireMaxHit: 54313,
+            coldMaxHit: 51952,
+            lightningMaxHit: 54313,
+            attackBlockChance: 78,
+            spellBlockChance: 80,
+            spellSuppressionChance: 27
+          },
+          after: {
+            life: 4778,
+            energyShield: 926,
+            ehp: 5275100,
+            physMaxHit: 18692,
+            fireMaxHit: 54471,
+            coldMaxHit: 52103,
+            lightningMaxHit: 54471,
+            attackBlockChance: 78,
+            spellBlockChance: 80,
+            spellSuppressionChance: 27
+          },
+          // Simulating old online backend: NO ehpAsymptotic / effectiveEhpPct fields
+          delta: { dpsPct: 4.5, ehpPct: -22.91, physMaxHitPct: -1.03, eleMaxHitPct: 0.29, suppressionDiff: 0 }
+        }))
+      })
+    }
+    const batchAdvisor = new TradeAdvisor({
+      tradeClient: { origin: 'https://www.pathofexile.com', getRecommendedDelayMs: () => 0 },
+      priceCheckService: { getStatus: () => ({ league: 'Mirage', dcRate: { value: 150 } }) },
+      auth: { getStatus: () => ({ league: 'Mirage' }) },
+      server: { id: 'international', label: '国际服', language: 'en', origin: 'https://www.pathofexile.com' },
+      costEstimator: new CostEstimator({ server: { id: 'international' } })
+    })
+    const batchRes = await batchAdvisor.evaluateListingBatch({
+      runtime: oldOnlineRuntime,
+      session: {
+        effectiveXml: xmlUserCase,
+        league: 'Mirage',
+        smartConfig: { configOverrides: {}, activateUtilityFlasks: false },
+        snapshot: { summary: { mainSocketGroup: 1 }, slots: [], metrics: {} },
+        diagnostics: {},
+        preferences: { objective: 'balanced', sortMode: 'max_upgrade', budgetDivine: 20, tradeOnlineStatus: 'instant' }
+      },
+      slotName: 'Jewel 6230',
+      slotInfo: null,
+      slotWeightEntry: { slotName: 'Jewel 6230', slotKind: 'jewel', jewelCategory: 'base', nodeId: 6230 },
+      listingRecords: [
+        {
+          sourceKind: 'unique',
+          routeKey: 'test',
+          queryId: 'q-asym-1',
+          entry: {
+            id: 'slot-list-asym-1',
+            listing: { method: 'psapi', hideout_token: 'tok-1', price: { amount: 2, currency: 'divine' }, account: { name: 'Seller' } },
+            item: {
+              frameType: 3,
+              name: "Watcher's Eye",
+              typeLine: 'Prismatic Jewel',
+              baseType: 'Prismatic Jewel',
+              ilvl: 86,
+              explicitMods: [
+                '5% increased maximum Energy Shield',
+                '5% increased maximum Life',
+                '5% increased maximum Mana',
+                '7% additional Physical Damage Reduction while affected by Determination',
+                '+800 to Armour while affected by Determination'
+              ]
+            }
+          }
+        }
+      ],
+      dcRate: 150
+    })
+    assert.equal(batchRes.recommended.length, 1, '旧在线后端普通槽位批算奇点轻损应放行且透传 annotatedDelta')
+    assert.equal(batchRes.recommended[0].delta.ehpAsymptotic, true, 'evaluateListingBatch 必须将 ehpAsymptotic 透传至卡片 delta')
+    assert.ok(batchRes.recommended[0].delta.effectiveEhpPct > -5 && batchRes.recommended[0].delta.effectiveEhpPct < 0)
+    assert.ok(
+      batchRes.recommended[0].mods.some(m => m.includes('魔力上限提高 5%')) &&
+      batchRes.recommended[0].mods.every(m => !m.includes('魔像')),
+      `在售三相卡片 5% 魔力词缀必须正确译为「魔力上限提高 5%」，实际: ${JSON.stringify(batchRes.recommended[0].mods)}`
+    )
   } finally {
     runtime.dispose()
   }

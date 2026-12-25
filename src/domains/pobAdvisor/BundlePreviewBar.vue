@@ -43,7 +43,24 @@
           联合总 DPS：<strong>{{ fmtPct(store.bundleResult.delta.dpsPct) }}</strong>
           （{{ fmtNum(store.bundleResult.before.primaryDps) }} → {{ fmtNum(store.bundleResult.after.primaryDps) }}）
         </span>
-        <span>
+        <template v-if="store.bundleResult.delta?.ehpAsymptotic">
+          <span>
+            物理一击：<strong>{{ fmtPct(store.bundleResult.delta.physMaxHitPct) }}</strong>
+          </span>
+          <span>
+            元素一击：<strong>{{ fmtPct(store.bundleResult.delta.eleMaxHitPct) }}</strong>
+          </span>
+          <el-tooltip
+            :content="`高格挡/受击回复构筑的 PoB 原始 EHP（${fmtPct(store.bundleResult.delta.ehpPct)}）处于近无穷奇点区间，已按一击线锚定评估`"
+            placement="top"
+            :show-after="160"
+          >
+            <span class="cursor-help">
+              联合总 EHP：<strong>{{ fmtPct(resolveBundleEhpPct(store.bundleResult.delta)) }}</strong>
+            </span>
+          </el-tooltip>
+        </template>
+        <span v-else>
           联合总 EHP：<strong>{{ fmtPct(store.bundleResult.delta.ehpPct) }}</strong>
         </span>
         <el-tooltip
@@ -114,6 +131,14 @@ const recoveredItemCount = computed(() =>
 function fmtPct(v) {
   const n = Number(v) || 0
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
+}
+
+function resolveBundleEhpPct(delta) {
+  if (!delta) return 0
+  if (delta.ehpAsymptotic && Number.isFinite(Number(delta.effectiveEhpPct))) {
+    return Number(delta.effectiveEhpPct)
+  }
+  return Number(delta.ehpPct) || 0
 }
 
 function fmtNum(v) {

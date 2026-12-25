@@ -110,7 +110,7 @@ function parseSimpleCsvMap(filePath, targetMap, { excludeValue } = {}) {
 
 let baseDictCache = null
 
-function ingestDataset(data, { skills, passives, items, statTemplates }, { overwritePassives = true } = {}) {
+function ingestDataset(data, { skills, passives, items, statTemplates }, { overwritePassives = true, overwriteStats = true } = {}) {
   if (!data || typeof data !== 'object') return
   for (const section of ['gemSkills', 'transfiguredSkills', 'hybridSkills', 'indexableSupports']) {
     for (const entry of data[section] || []) {
@@ -156,6 +156,7 @@ function ingestDataset(data, { skills, passives, items, statTemplates }, { overw
     if (!entry?.en || !entry?.zh) continue
     const skel = statSkeleton(entry.en)
     if (!skel) continue
+    if (!overwriteStats && statTemplates.has(skel)) continue
     statTemplates.set(skel, { en: entry.en, zh: entry.zh })
   }
 }
@@ -172,7 +173,7 @@ function loadBaseDictionaries() {
   ingestDataset(CN_POE_DATA, maps)
   try {
     const compat = JSON.parse(fs.readFileSync(compatPath, 'utf8'))
-    ingestDataset(compat?.data, maps, { overwritePassives: false })
+    ingestDataset(compat?.data, maps, { overwritePassives: false, overwriteStats: false })
   } catch {
     /* keep cn-poe-utils base dataset if compatibility.json unavailable */
   }

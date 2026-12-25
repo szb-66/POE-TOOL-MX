@@ -39,17 +39,31 @@ function normalizeBaseUrl(url) {
 export function buildFactContextSummary(session) {
   if (!session?.snapshot) return {}
   const m = session.snapshot.metrics || {}
-  const summarizeCard = card => ({
-    title: card.title,
-    subtitle: card.subtitle,
-    dpsPct: Number((card.delta?.dpsPct || 0).toFixed(2)),
-    ehpPct: Number((card.delta?.ehpPct || 0).toFixed(2)),
-    priceDivine: card.priceDivine ?? null,
-    valuePerDivine: card.valuePerDivine ?? null,
-    passed: card.passed,
-    violations: (card.violations || []).map(v => v.message),
-    warnings: card.warnings || []
-  })
+  const summarizeCard = card => {
+    const isAsymptotic = Boolean(card.delta?.ehpAsymptotic)
+    const displayEhp = isAsymptotic && Number.isFinite(Number(card.delta?.effectiveEhpPct))
+      ? Number(card.delta.effectiveEhpPct)
+      : Number(card.delta?.ehpPct || 0)
+    return {
+      title: card.title,
+      subtitle: card.subtitle,
+      dpsPct: Number((card.delta?.dpsPct || 0).toFixed(2)),
+      ehpPct: Number(displayEhp.toFixed(2)),
+      ...(isAsymptotic
+        ? {
+            rawEhpPct: Number((card.delta?.ehpPct || 0).toFixed(2)),
+            ehpAsymptotic: true,
+            physMaxHitPct: Number((card.delta?.physMaxHitPct || 0).toFixed(2)),
+            eleMaxHitPct: Number((card.delta?.eleMaxHitPct || 0).toFixed(2))
+          }
+        : {}),
+      priceDivine: card.priceDivine ?? null,
+      valuePerDivine: card.valuePerDivine ?? null,
+      passed: card.passed,
+      violations: (card.violations || []).map(v => v.message),
+      warnings: card.warnings || []
+    }
+  }
 
   const tradeTop = []
   for (const slotRes of Object.values(session.tradeResultsBySlot || {})) {

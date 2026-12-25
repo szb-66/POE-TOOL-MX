@@ -203,21 +203,22 @@ function buildTargetMeta(raw) {
     const rawImplicits = Array.isArray(raw?.preservedImplicits) && raw.preservedImplicits.length
       ? raw.preservedImplicits
       : (Array.isArray(cur?.implicits) ? cur.implicits : [])
-    const implicitSet = new Set(rawImplicits)
+    const displayImplicits = Array.isArray(cur?.implicitsDisplay) && cur.implicitsDisplay.length
+      ? cur.implicitsDisplay
+      : rawImplicits.map(line => String(line || '').replace(/\{[^}]+\}/g, '').trim()).filter(Boolean)
+    const rawEnchants = Array.isArray(cur?.enchants) ? cur.enchants : []
+    const nonAuraSet = new Set([
+      ...rawImplicits,
+      ...displayImplicits,
+      ...rawEnchants
+    ])
     const fixedModsZh = (cur?.mods || [])
-      .map(line => {
-        const m = String(line || '').match(/^(\d+)% increased maximum (Life|Energy Shield|Mana)$/i)
-        if (!m) return ''
-        const kind = m[2].toLowerCase()
-        if (kind === 'life') return `生命上限提高 ${m[1]}%`
-        if (kind === 'energy shield') return `能量护盾上限提高 ${m[1]}%`
-        return `魔力上限提高 ${m[1]}%`
-      })
-      .filter(Boolean)
-    const modsZh = (cur?.mods || [])
-      .filter(line => !implicitSet.has(line) && !/^\d+% increased maximum (?:Life|Energy Shield|Mana)$/i.test(line))
+      .filter(line => /^\d+% increased maximum (?:Life|Energy Shield|Mana)$/i.test(line))
       .map(line => pobLocalizer.modLine(line))
-    const implicitsZh = rawImplicits.map(line => pobLocalizer.modLine(line))
+    const modsZh = (cur?.mods || [])
+      .filter(line => !nonAuraSet.has(line) && !/^\d+% increased maximum (?:Life|Energy Shield|Mana)$/i.test(line))
+      .map(line => pobLocalizer.modLine(line))
+    const implicitsZh = displayImplicits.map(line => pobLocalizer.modLine(line))
     const preservedImplicits = implicitsZh.length > 0
     return {
       targetMode: mode,
@@ -232,6 +233,7 @@ function buildTargetMeta(raw) {
             nameZh: pobLocalizer.itemName(cur.name) || '守望之眼',
             fixedModsZh,
             implicits: rawImplicits,
+            implicitsDisplay: displayImplicits,
             implicitsZh,
             preservedImplicits,
             modsZh
