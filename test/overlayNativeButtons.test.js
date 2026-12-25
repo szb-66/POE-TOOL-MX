@@ -92,12 +92,16 @@ test('仅独立悬浮按钮浮窗采用游戏原生风格，带面板浮窗与�
   assert.doesNotMatch(chaosView, /min-width:\s*350px/)
   assert.match(chaosView, /recipeMenu\.value\?\.getBoundingClientRect/)
 
-  // P1-2：取件浮窗 scoped 样式不得覆写危险态与禁用态主按钮文字色
+  // P1-2：取件浮窗 scoped 样式不得覆写危险态与禁用态主按钮文字色；仓库取件运行态保持相近暖金形态与稳定宽度
   assert.doesNotMatch(chaosView, /button\.primary\s*\{\s*color:/m)
   assert.match(chaosView, /button\.primary:not\(:disabled\):not\(\.danger\):not\(:hover\):not\(:active\)/)
+  assert.match(chaosView, /button\.primary\.is-running,\s*button\.primary\.is-running:disabled/s)
+  assert.match(chaosView, /button\.stash-pickup-btn/)
 
-  // P1-1 / P2-2：背包与圣所按钮高度随字号动态缩放，容器自适应 max-content
+  // P1-1 / P2-2：背包与圣所按钮高度随字号动态缩放，容器自适应 max-content，背包入库中不再附带快捷键提示
   assert.match(bagView, /--poe-btn-height:\s*max\(52px,\s*calc\(var\(--overlay-font-size/)
+  assert.match(bagView, /min-width:\s*max\(144px,/)
+  assert.doesNotMatch(bagView, /overlay-kbd|stashing-text|急停/)
   assert.match(bagView, /resizeOverlay/)
   assert.match(sanctumView, /--poe-btn-height:\s*max\(48px,\s*calc\(var\(--overlay-font-size/)
   assert.match(sanctumView, /resizeControlOverlay/)
@@ -329,7 +333,7 @@ test('圣所控制浮窗支持动态尺寸联动与透明缝隙穿透（禁用 f
   assert.equal(win.ignoreCalls.some((c) => c.options?.forward === true), false)
 })
 
-test('三处独立悬浮按钮浮窗 SSR 渲染验证类名与双行布局结构', async (t) => {
+test('三处独立悬浮按钮浮窗 SSR 渲染验证类名与精简布局结构', async (t) => {
   const vite = await createServer({
     configFile: false,
     plugins: [vue()],
@@ -353,11 +357,14 @@ test('三处独立悬浮按钮浮窗 SSR 渲染验证类名与双行布局结构
 
   const bagHtml = load(await renderToString(createSSRApp(BagStashOverlayView)))
   assert.equal(bagHtml('button.poe-overlay-btn').length, 1)
+  assert.equal(bagHtml('.overlay-kbd').length, 0)
 
   const sanctumHtml = load(await renderToString(createSSRApp(SanctumControlOverlayView)))
   assert.equal(sanctumHtml('button.poe-overlay-btn').length, 1)
 
   const chaosHtml = load(await renderToString(createSSRApp(ChaosRecipeControlOverlayView)))
   assert.equal(chaosHtml('.control-shell .control-stack .button-row').length, 1)
-  assert.equal(chaosHtml('.control-shell .control-stack .utility-row .status-message').length, 1)
+  // 未开启商店配方（含仅仓库取件模式）时，不渲染工具行与破坏排版的下方状态信息条
+  assert.equal(chaosHtml('.control-shell .control-stack .utility-row').length, 0)
+  assert.equal(chaosHtml('.control-shell .control-stack .status-message').length, 0)
 })

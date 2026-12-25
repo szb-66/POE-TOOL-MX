@@ -86,13 +86,12 @@ test('查价浮窗保留 6 列挂单结构（无复制私聊残留）、Esc 快�
   assert.doesNotMatch(view, /#747d8c|#808896|#1d2f25|#48c985|#858d9c|#747985/i)
 })
 
-test('背包入库浮窗具备安全急停键回退、入库中呼吸提示与玩家化禁用文案', () => {
+test('背包入库浮窗在入库中仅显示简洁“入库中”、保持呼吸提示与玩家化禁用文案', () => {
   const view = readSource('../src/domains/bag/BagStashOverlayView.vue')
 
-  assert.match(view, /getCurrentInstance/)
-  assert.match(view, /settingsStore\?\.globalShortcuts\?\.end \|\| 'Alt\+3'/)
   assert.match(view, /请同时打开仓库与背包/)
-  assert.match(view, /入库中 · <kbd class="overlay-kbd">\{\{ emergencyStopShortcut \}\}<\/kbd> 急停/)
+  assert.match(view, /if \(state\.value\.stashing\) return '入库中'/)
+  assert.doesNotMatch(view, /overlay-kbd|stashing-text|emergencyStopShortcut|急停/)
   assert.match(view, /class="status-icon stashing-dot"/)
   assert.match(view, /@keyframes bag-stashing-breathe/)
   assert.match(view, /button\.is-stashing/)

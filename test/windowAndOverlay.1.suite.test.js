@@ -327,6 +327,57 @@ test('仅开启仓库取件时残留 rewardDetected 不隐藏普通按钮，clos
   assert.deepEqual({ ...control.contentSize }, { ...position.CHAOS_CONTROL_DIP_SIZE })
 })
 
+test('仅开启仓库取件时状态条始终为空、运行中文案为“取出中”，且收缩窗口高度后高 DPI 锚点稳定无留白', () => {
+  const { control } = setup(1.5, 0)
+  control.enabled = false
+  control.close()
+  let pickupStatus = { status: 'idle', reason: '', pickedItems: 0, remainingCells: 0 }
+  control.stashPickup = { runtime: { enabled: true }, getStatus: () => ({ ...pickupStatus }) }
+  control.detection = {
+    foreground: true,
+    ready: true,
+    gameBounds: { left: 0, top: 0, right: 3840, bottom: 2160, width: 3840, height: 2160 }
+  }
+  control.runtime.controlOverlayOffset = { x: 450, y: 1500 }
+
+  // 1. 待命态：按钮“取出物品”，不生成状态条文案
+  const idleState = control.sync()
+  assert.equal(idleState.stashPickupLabel, '取出物品')
+  assert.equal(idleState.stashPickupRunning, false)
+  assert.equal(idleState.statusMessage, '')
+
+  // 渲染层上报无状态条后的紧凑单按钮尺寸，窗口高度收缩为 44px 且左上角锚点保持 300, 1000
+  control.resizeToContent({ width: 146, height: 44 })
+  assert.deepEqual(control.window.getBounds(), { x: 300, y: 1000, width: 146, height: 44 })
+
+  // 2. 运行态：按钮“取出中”，不生成进度条文案，窗口尺寸与锚点完全不变
+  pickupStatus = { status: 'running', reason: '', pickedItems: 5, remainingCells: 12 }
+  const runningState = control.sync()
+  assert.equal(runningState.stashPickupLabel, '取出中')
+  assert.equal(runningState.stashPickupRunning, true)
+  assert.equal(runningState.statusMessage, '')
+  assert.deepEqual(control.window.getBounds(), { x: 300, y: 1000, width: 146, height: 44 })
+
+  // 3. 完成态与异常停止态：按钮恢复“取出物品”，不生成“仓库取件已完成：已取 40”等破坏排版的信息条
+  for (const finished of [
+    { status: 'completed', reason: 'completed', pickedItems: 40, remainingCells: 0 },
+    { status: 'stopped', reason: 'inventory-full', pickedItems: 18, remainingCells: 4 },
+    { status: 'stopped', reason: 'no-candidates', pickedItems: 0, remainingCells: 0 }
+  ]) {
+    pickupStatus = finished
+    const settledState = control.sync()
+    assert.equal(settledState.stashPickupLabel, '取出物品')
+    assert.equal(settledState.stashPickupRunning, false)
+    assert.equal(settledState.statusMessage, '')
+    assert.deepEqual(control.window.getBounds(), { x: 300, y: 1000, width: 146, height: 44 })
+  }
+
+  // 4. 开启商店配方时，商店配方状态文案正常保留
+  control.enabled = true
+  const recipeState = control.sync()
+  assert.ok(recipeState.statusMessage.length > 0)
+})
+
 test('多屏混合 DPI 下控制浮窗通过 screen.screenToDipRect 保持在游戏屏幕可见区域内', () => {
   const source = readFileSync(new URL('../electron/modules/chaosRecipe/controlOverlay.js', import.meta.url), 'utf8')
     .replace(/^import [\s\S]*? from ['"][^'"]+['"]\r?\n/gm, '')

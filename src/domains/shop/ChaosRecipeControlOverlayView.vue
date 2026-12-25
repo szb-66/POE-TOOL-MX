@@ -15,7 +15,7 @@
     >
       <span></span><span></span><span></span>
     </div>
-    <div class="control-stack" :class="{ 'is-stash-only': !state.rewardDetected && !state.recipeEnabled && state.stashPickupEnabled }">
+    <div class="control-stack">
       <div class="button-row">
         <button
           v-if="state.recipeEnabled"
@@ -29,12 +29,13 @@
         <button
           v-if="state.stashPickupEnabled"
           v-show="!state.rewardDetected"
-          class="poe-overlay-btn primary"
-          :class="{ danger: state.stashPickupAutomation?.status === 'running' }"
-          :disabled="!state.canStashPickup || busy !== ''"
-          :title="state.stashPickupReason || state.stashPickupLabel"
+          class="poe-overlay-btn primary stash-pickup-btn"
+          :class="{ 'is-running': isStashPickupRunning || busy === 'stash' }"
+          :disabled="isStashPickupRunning || !state.canStashPickup || busy !== ''"
+          :title="stashPickupTitle"
+          :aria-label="stashPickupTitle"
           @pointerdown.stop.prevent="runFromPointer('stash', $event)"
-        >{{ busy === 'stash' ? '处理中…' : state.stashPickupLabel }}</button>
+        >{{ stashPickupButtonText }}</button>
         <button
           v-if="state.junfengEnabled && state.rewardDetected"
           class="poe-overlay-btn primary"
@@ -44,8 +45,8 @@
           @pointerdown.stop.prevent="runFromPointer('junfeng', $event)"
         >{{ junfengButtonText }}</button>
       </div>
-      <div v-if="!state.rewardDetected" class="utility-row" :class="{ 'is-menu-open': recipeMenuOpen }">
-        <div v-if="state.recipeEnabled" class="utility-buttons">
+      <div v-if="!state.rewardDetected && state.recipeEnabled" class="utility-row" :class="{ 'is-menu-open': recipeMenuOpen }">
+        <div class="utility-buttons">
           <button
             class="poe-overlay-btn poe-overlay-btn--compact poe-overlay-btn--subtle"
             :disabled="!state.canRefresh || busy !== ''"
@@ -80,7 +81,7 @@
             </div>
           </div>
         </div>
-        <div v-if="!state.rewardDetected" class="status-message" :class="{ ready: state.canRun || (!state.recipeEnabled && state.canStashPickup) }">
+        <div class="status-message" :class="{ ready: state.canRun }">
           {{ state.statusMessage || '正在同步商店配方状态…' }}
         </div>
       </div>
@@ -112,7 +113,9 @@ const state = reactive({
   automation: { status: 'idle' },
   recipeEnabled: false,
   stashPickupEnabled: false,
+  stashPickupRunning: false,
   canStashPickup: false,
+  stashPickupLabel: '取出物品',
   stashPickupAutomation: { status: 'idle' },
   rewardDetected: false,
   junfengEnabled: false,
@@ -127,6 +130,19 @@ const recipeMenuOpen = ref(false)
 const activeRecipeOption = computed(() =>
   state.recipeOptions.find((option) => option.value === state.activeRecipeId)
 )
+const isStashPickupRunning = computed(() => Boolean(
+  state.stashPickupRunning || state.stashPickupAutomation?.status === 'running'
+))
+const stashPickupButtonText = computed(() => (
+  isStashPickupRunning.value || busy.value === 'stash'
+    ? '取出中'
+    : (state.stashPickupLabel || '取出物品')
+))
+const stashPickupTitle = computed(() => (
+  isStashPickupRunning.value
+    ? '取出中'
+    : (state.stashPickupReason || state.stashPickupLabel || '取出物品')
+))
 const junfengButtonText = computed(() => busy.value === 'junfeng'
   ? '进行中（0/0）'
   : state.junfengButtonLabel
@@ -197,15 +213,13 @@ watch(recipeMenuOpen, () => {
 })
 
 async function run(kind) {
-  if (busy.value || (kind === 'junfeng' && state.junfengRunning)) return
+  if (busy.value || (kind === 'junfeng' && state.junfengRunning) || (kind === 'stash' && isStashPickupRunning.value)) return
   busy.value = kind
   try {
     const response = kind === 'junfeng'
       ? await electronApi.junfeng.start()
       : kind === 'stash'
-      ? (state.stashPickupAutomation?.status === 'running'
-          ? await electronApi.stashPickup.stop()
-          : await electronApi.stashPickup.start())
+      ? await electronApi.stashPickup.start()
       : kind === 'refresh'
       ? await electronApi.chaosRecipe.controlRefresh()
       : kind === 'preview'
@@ -346,6 +360,9 @@ onUnmounted(() => {
   height: var(--poe-btn-height);
   min-height: var(--poe-btn-height);
 }
+.button-row button.stash-pickup-btn {
+  min-width: max(112px, calc(var(--poe-btn-padding-x) * 2 + var(--poe-btn-font-size) * 4.2));
+}
 .utility-row.is-menu-open .utility-buttons > button,
 .utility-row.is-menu-open .recipe-picker > button,
 .utility-row.is-menu-open .status-message {
@@ -388,6 +405,14 @@ onUnmounted(() => {
 button.primary:not(:disabled):not(.danger):not(:hover):not(:active) {
   color: #f3cc90;
 }
+button.primary.is-running,
+button.primary.is-running:disabled {
+  border-image-source: url('../../assets/images/overlay-buttons/poe-btn-wide-hover.png');
+  color: #fff1cc;
+  filter: drop-shadow(0 0 4px rgba(236, 174, 78, 0.45));
+  cursor: default;
+  animation: stash-running-breathe 1.8s ease-in-out infinite;
+}
 button:not(:disabled):hover {
   cursor: pointer;
 }
@@ -412,11 +437,9 @@ button:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.control-stack.is-stash-only .utility-row {
-  justify-content: center;
-}
-.control-stack.is-stash-only .status-message {
-  max-width: calc(240px * var(--overlay-font-scale, 1));
-}
 .status-message.ready { color: #a7dca6; }
+@keyframes stash-running-breathe {
+  0%, 100% { filter: drop-shadow(0 0 5px rgba(236, 174, 78, 0.55)); }
+  50% { filter: drop-shadow(0 0 2px rgba(236, 174, 78, 0.2)); }
+}
 </style>

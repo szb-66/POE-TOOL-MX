@@ -1265,10 +1265,12 @@ test('君锋镇浮窗运行中禁用单向启动按钮并保留全局 End 停止
   assert.match(emergencyIpc, /managerAction\('junfeng', '君锋镇取件', junfeng\)/)
 })
 
-test('君锋镇模式仅保留拖动柄和按钮，其他模式继续显示状态行', () => {
+test('君锋镇与仅仓库取件模式仅保留拖动柄和按钮，商店配方模式继续显示工具行与状态行', () => {
   const view = source('src/domains/shop/ChaosRecipeControlOverlayView.vue')
   assert.match(view, /:class="\{ 'junfeng-only': state\.rewardDetected \}"/)
-  assert.match(view, /<div v-if="!state\.rewardDetected" class="status-message"/)
+  assert.match(view, /<div v-if="!state\.rewardDetected && state\.recipeEnabled" class="utility-row"/)
+  assert.match(view, /<div class="status-message" :class="\{ ready: state\.canRun \}">/)
+  assert.doesNotMatch(view, /is-stash-only/)
   assert.match(view, /\.control-shell\.junfeng-only\s*\{[^}]*grid-template-rows:[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s)
   assert.match(view, /\.control-shell\.junfeng-only \.drag-handle \{ grid-row: 1; \}/)
   assert.match(view, /ResizeObserver\(reportContentSize\)/)
@@ -1367,14 +1369,22 @@ test('仓库按钮依赖公共标题检测，执行阶段不再匹配标题且�
   assert.match(overlay, /this\.detection\.ready \|\| stashPickupRunning \|\| running \|\| paused/)
 })
 
-test('游戏浮窗显示仓库取件的真实停止原因', () => {
+test('仓库取件悬浮按钮不显示下方状态信息条，执行中简洁显示“取出中”并由主界面展示停止原因', () => {
   const manager = source('electron/modules/chaosRecipe/controlOverlay.js')
+  const view = source('src/domains/shop/ChaosRecipeControlOverlayView.vue')
+  const bagView = source('src/domains/bag/BagView.vue')
 
-  assert.match(manager, /game-not-foreground[\s\S]*游戏不在前台/)
-  assert.match(manager, /interface-lost[\s\S]*仓库或背包界面/)
-  assert.match(manager, /transfer-unconfirmed[\s\S]*无法确认物品已转移，已安全停止/)
-  assert.match(manager, /inventory-full[\s\S]*背包空间不足/)
-  assert.match(manager, /stashPickupStopMessage/)
+  assert.match(manager, /stashPickupLabel:\s*stashPickupRunning \? '取出中' : '取出物品'/)
+  assert.match(manager, /statusMessage:\s*this\.enabled \? statusMessage : ''/)
+  assert.doesNotMatch(manager, /stashPickupStopMessage|STASH_PICKUP_STOP_MESSAGES|仓库取件已完成|停止仓库取件/)
+  assert.match(view, /isStashPickupRunning[\s\S]*'取出中'/)
+  assert.match(view, /:disabled="isStashPickupRunning \|\| !state\.canStashPickup \|\| busy !== ''"/)
+  assert.doesNotMatch(view, /electronApi\.stashPickup\.stop\(\)/)
+
+  // 客户端主界面仍保留仓库取件的真实停止原因提示
+  assert.match(bagView, /'game-not-foreground':\s*'游戏不在前台，取件已停止'/)
+  assert.match(bagView, /'interface-lost':\s*'仓库或背包界面丢失，取件已停止'/)
+  assert.match(bagView, /'transfer-unconfirmed':\s*'无法确认物品已转移，已安全停止'/)
 })
 
 test('普通仓库与君锋镇共用三轮点击后复制确认且入库使用受控转移', () => {

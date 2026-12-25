@@ -32,21 +32,6 @@ import { formatJunfengButtonLabel } from '../junfeng/progress.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
-const STASH_PICKUP_STOP_MESSAGES = {
-  'game-not-foreground': '游戏不在前台，仓库取件已停止',
-  'interface-lost': '仓库或背包界面丢失，仓库取件已停止',
-  'transfer-unconfirmed': '无法确认物品已转移，已安全停止',
-  'inventory-full': '背包空间不足，仓库取件已停止',
-  'uncertain-cells': '存在无法确认的格子，仓库取件已停止'
-}
-
-function stashPickupStopMessage(automation = {}) {
-  if (automation.reason === 'completed') return `仓库取件已完成：已取 ${automation.pickedItems || 0}`
-  if (automation.reason === 'no-candidates') return '当前仓库页没有可取物品'
-  if (automation.reason) return STASH_PICKUP_STOP_MESSAGES[automation.reason] || `仓库取件已停止：${automation.reason}`
-  return '仓库自动取件已就绪'
-}
-
 export class ChaosRecipeControlOverlay {
   constructor({ getMainWindow, interfaceDetection, automationLock }) {
     this.getMainWindow = getMainWindow
@@ -266,9 +251,10 @@ export class ChaosRecipeControlOverlay {
       enabled: this.enabled || stashPickupEnabled || junfengEnabled,
       recipeEnabled: this.enabled,
       stashPickupEnabled,
+      stashPickupRunning,
       canStashPickup,
       stashPickupReason: stashPickupRunning ? '' : stashPickupOccupied ? `${lock.owner}正在运行` : !this.detection.ready ? '仓库与背包未就绪' : '',
-      stashPickupLabel: stashPickupRunning ? '停止仓库取件' : '取出物品',
+      stashPickupLabel: stashPickupRunning ? '取出中' : '取出物品',
       stashPickupAutomation,
       rewardDetected,
       junfengEnabled,
@@ -300,11 +286,7 @@ export class ChaosRecipeControlOverlay {
       canRun: Boolean((running || paused) || (canPreview && !occupiedByOther)),
       actionLabel,
       actionReason,
-      statusMessage: !this.enabled
-        ? (stashPickupRunning
-            ? `正在取出物品：已取 ${stashPickupAutomation.pickedItems || 0} · 剩余格 ${stashPickupAutomation.remainingCells || 0}`
-            : stashPickupStopMessage(stashPickupAutomation))
-        : statusMessage,
+      statusMessage: this.enabled ? statusMessage : '',
       automation,
       message: inventoryFull
         ? '背包空间不足，请清空背包后继续'
