@@ -46,6 +46,43 @@ export const ADVISOR_OBJECTIVES = Object.freeze({
   ehp: { id: 'ehp', label: '生存抗揍', dpsWeight: 0.25, ehpWeight: 0.75 }
 })
 
+export const MINION_ADAPTIVE_WEIGHTS = Object.freeze({
+  healthy: Object.freeze({
+    balanced: Object.freeze({ dpsWeight: 0.54, ehpWeight: 0.32, minionWeight: 0.14 }),
+    dps: Object.freeze({ dpsWeight: 0.84, ehpWeight: 0.09, minionWeight: 0.07 }),
+    ehp: Object.freeze({ dpsWeight: 0.20, ehpWeight: 0.52, minionWeight: 0.28 })
+  }),
+  fragile: Object.freeze({
+    balanced: Object.freeze({ dpsWeight: 0.45, ehpWeight: 0.25, minionWeight: 0.30 }),
+    dps: Object.freeze({ dpsWeight: 0.75, ehpWeight: 0.08, minionWeight: 0.17 }),
+    ehp: Object.freeze({ dpsWeight: 0.15, ehpWeight: 0.45, minionWeight: 0.40 })
+  })
+})
+
+export function computeEffectiveMinionSurvPct(delta) {
+  if (!delta || typeof delta !== 'object') return 0
+  if (delta.minionEffectiveSurvPct != null && Number.isFinite(Number(delta.minionEffectiveSurvPct))) {
+    return Number(delta.minionEffectiveSurvPct)
+  }
+  const lifePct = Number.isFinite(Number(delta.minionLifePct)) ? Number(delta.minionLifePct) : 0
+  const ehpPct = Number.isFinite(Number(delta.minionEhpPct)) ? Number(delta.minionEhpPct) : 0
+  const physPct = Number.isFinite(Number(delta.minionPhysMaxHitPct)) ? Number(delta.minionPhysMaxHitPct) : 0
+  const elePct = Number.isFinite(Number(delta.minionEleMaxHitPct)) ? Number(delta.minionEleMaxHitPct) : 0
+  if (ehpPct <= 0 && lifePct <= 0) {
+    return Math.min(ehpPct, lifePct)
+  }
+  const anchorGain = Math.max(lifePct, physPct, elePct, 0)
+  const cappedEhp = ehpPct > 0 ? Math.min(ehpPct, Math.min(60, 15 + anchorGain * 1.5)) : ehpPct
+  const composite = 0.45 * lifePct + 0.55 * cappedEhp
+  return Number(Math.max(-100, Math.min(60, composite)).toFixed(2))
+}
+
+export function resolveMinionScoreWeights(objective = 'balanced', fragile = false) {
+  const norm = normalizeObjective(objective)
+  const tier = fragile ? MINION_ADAPTIVE_WEIGHTS.fragile : MINION_ADAPTIVE_WEIGHTS.healthy
+  return tier[norm] || tier.balanced
+}
+
 export const ADVISOR_SORT_MODES = Object.freeze({
   max_upgrade: { id: 'max_upgrade', label: '极限提升' },
   value_per_divine: { id: 'value_per_divine', label: '每 D 性价比' }
@@ -132,7 +169,14 @@ export function resolveCardRoiDisplay(card, options = {}) {
   if (!Number.isFinite(effScore) || effScore <= 0) {
     const dpsPct = Number(card.delta?.dpsPct) || 0
     const ehpPct = Number(card.delta?.ehpPct) || 0
-    const derived = Number((dpsPct * pref.dpsWeight + ehpPct * pref.ehpWeight).toFixed(2))
+    let derived
+    if (card.delta?.minionSurvivalActive === true) {
+      const mWeights = resolveMinionScoreWeights(objective, card.delta?.minionFragile === true)
+      const mSurv = computeEffectiveMinionSurvPct(card.delta)
+      derived = Number((dpsPct * mWeights.dpsWeight + ehpPct * mWeights.ehpWeight + mSurv * mWeights.minionWeight).toFixed(2))
+    } else {
+      derived = Number((dpsPct * pref.dpsWeight + ehpPct * pref.ehpWeight).toFixed(2))
+    }
     effScore = derived > 0 ? derived : 0
   }
 
@@ -185,8 +229,12 @@ export function resolveCardRoiDisplay(card, options = {}) {
   if (effScore > 0) {
     const dpsVal = card.delta?.dpsPct != null ? Number(card.delta.dpsPct) : null
     const ehpVal = card.delta?.ehpPct != null ? Number(card.delta.ehpPct) : null
+    const mSurvVal = card.delta?.minionSurvivalActive === true ? computeEffectiveMinionSurvPct(card.delta) : null
+    const mPart = mSurvVal != null && Math.abs(mSurvVal) >= 0.5
+      ? ` / 召唤生存 ${mSurvVal >= 0 ? '+' : ''}${mSurvVal.toFixed(1)}%`
+      : ''
     const deltaDetail = (dpsVal != null || ehpVal != null)
-      ? `（DPS ${dpsVal >= 0 ? '+' : ''}${(dpsVal || 0).toFixed(1)}% / EHP ${ehpVal >= 0 ? '+' : ''}${(ehpVal || 0).toFixed(1)}%）`
+      ? `（DPS ${dpsVal >= 0 ? '+' : ''}${(dpsVal || 0).toFixed(1)}% / EHP ${ehpVal >= 0 ? '+' : ''}${(ehpVal || 0).toFixed(1)}%${mPart}）`
       : ''
     tooltipParts.push(`综合提升 +${effScore.toFixed(2)}%${deltaDetail}`)
   }

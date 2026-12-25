@@ -1,5 +1,11 @@
-import { ADVISOR_OBJECTIVES, normalizeObjective } from '../../../shared/pobAdvisor.js'
+import {
+  ADVISOR_OBJECTIVES,
+  computeEffectiveMinionSurvPct,
+  normalizeObjective,
+  resolveMinionScoreWeights
+} from '../../../shared/pobAdvisor.js'
 import { buildPostSwapSnapshot, detectHitApplicable } from './healthModel.js'
+import { pobLocalizer } from './localizer.js'
 import { resolveResistanceGuardContext } from './resistanceMechanics.js'
 
 export const SYNERGY_SCORE_THRESHOLD = 5.0
@@ -359,9 +365,15 @@ export function annotateAsymptoticEhpDelta(delta, before = null, after = null) {
 }
 
 export function scoreDelta(delta, objective = 'balanced') {
-  const pref = ADVISOR_OBJECTIVES[normalizeObjective(objective)]
+  const normObj = normalizeObjective(objective)
   const dpsPct = Number(delta?.dpsPct) || 0
   const effectiveEhpPct = computeEffectiveEhpPct(delta)
+  if (delta?.minionSurvivalActive === true) {
+    const w = resolveMinionScoreWeights(normObj, delta?.minionFragile === true)
+    const minionSurvPct = computeEffectiveMinionSurvPct(delta)
+    return Number((dpsPct * w.dpsWeight + effectiveEhpPct * w.ehpWeight + minionSurvPct * w.minionWeight).toFixed(2))
+  }
+  const pref = ADVISOR_OBJECTIVES[normObj]
   return Number((dpsPct * pref.dpsWeight + effectiveEhpPct * pref.ehpWeight).toFixed(2))
 }
 
@@ -799,6 +811,156 @@ export function evaluateConstraints({
     }
   }
 
+  // 8b. Minion Survivability Anti-Death Guard (permanent/critical main + auxiliary minions)
+  // Smoothly degrades to no-op when legacy online PoB omits minionSurvivalKnown / auxMinionSurvival,
+  // or when minion is exempt (undamagable / Minion Instability / temporary / auto_resummon).
+  if (!options?.ignoreMinionSurvival) {
+    if (
+      before?.minionSurvivalKnown === true &&
+      after?.minionSurvivalKnown === true &&
+      before?.minionSurvivalProtected === true &&
+      after?.hasMinionInstability !== true
+    ) {
+      const mResChecks = [
+        ['火抗', before.minionFireRes, before.minionFireResMax || 75, after.minionFireRes, after.minionFireResMax || 75],
+        ['冰抗', before.minionColdRes, before.minionColdResMax || 75, after.minionColdRes, after.minionColdResMax || 75],
+        ['闪抗', before.minionLightningRes, before.minionLightningResMax || 75, after.minionLightningRes, after.minionLightningResMax || 75]
+      ]
+      for (const [label, bValRaw, bMaxRaw, aValRaw, aMaxRaw] of mResChecks) {
+        const bVal = safeFiniteNumber(bValRaw, 0)
+        const bMax = safeFiniteNumber(bMaxRaw, 75)
+        const aVal = safeFiniteNumber(aValRaw, 0)
+        const aMax = safeFiniteNumber(aMaxRaw, 75)
+        if (bVal >= bMax - 0.5 && aVal < aMax - 0.5) {
+          violations.push({
+            code: 'MINION_RES_UNCAP',
+            message: `召唤物${label}跌破上限（${Math.round(aVal)}% / ${Math.round(aMax)}%，缺 ${Math.ceil(aMax - aVal)}%）`
+          })
+        } else if (bVal < bMax - 0.5 && aVal < bVal - 5) {
+          violations.push({
+            code: 'MINION_RES_UNCAP',
+            message: `召唤物${label}尚未满抗且进一步下降 ${Math.round(bVal - aVal)}%（当前 ${Math.round(aVal)}%）`
+          })
+        }
+      }
+
+      const bMChaos = safeFiniteNumber(before.minionChaosRes, 0)
+      const aMChaos = safeFiniteNumber(after.minionChaosRes, 0)
+      if (before.minionSurvivalTier === 'critical' && bMChaos >= 0 && aMChaos < 0) {
+        violations.push({
+          code: 'MINION_CHAOS_RES_DROP',
+          message: `核心常驻召唤物混沌抗性跌为负值（${Math.round(bMChaos)}% → ${Math.round(aMChaos)}%）`
+        })
+      } else if (bMChaos >= 0 && aMChaos < bMChaos - 12 && aMChaos < 20) {
+        violations.push({
+          code: 'MINION_CHAOS_RES_DROP',
+          message: `召唤物混沌抗性大幅下降（${Math.round(bMChaos)}% → ${Math.round(aMChaos)}%）`
+        })
+      } else if (bMChaos - aMChaos >= 12) {
+        warnings.push(`召唤物混沌抗性下降 ${Math.round(bMChaos - aMChaos)}%（当前 ${Math.round(aMChaos)}%）`)
+      }
+
+      const bMLife = safeFiniteNumber(before.minionLife, 0)
+      const aMLife = safeFiniteNumber(after.minionLife, 0)
+      const bMEhp = safeFiniteNumber(before.minionEhp, 0)
+      const aMEhp = safeFiniteNumber(after.minionEhp, 0)
+      const bMPhys = safeFiniteNumber(before.minionPhysMaxHit, 0)
+      const aMPhys = safeFiniteNumber(after.minionPhysMaxHit, 0)
+      const mLifePct = bMLife > 0 ? ((aMLife - bMLife) / bMLife) * 100 : safeFiniteNumber(delta?.minionLifePct, 0)
+      const mEhpPct = bMEhp > 0 ? ((aMEhp - bMEhp) / bMEhp) * 100 : safeFiniteNumber(delta?.minionEhpPct, 0)
+      const mPhysPct = bMPhys > 0 ? ((aMPhys - bMPhys) / bMPhys) * 100 : safeFiniteNumber(delta?.minionPhysMaxHitPct, 0)
+      const lifeLimit = before.minionSurvivalTier === 'critical' ? -12 : -15
+      const ehpLimit = before.minionSurvivalTier === 'critical' ? -18 : -22
+      const physLimit = before.minionSurvivalTier === 'critical' ? -8 : -10
+
+      if (mLifePct <= lifeLimit) {
+        violations.push({
+          code: 'MINION_SURVIVAL_REGRESSION',
+          message: `召唤物最大生命大幅下降 ${Math.abs(mLifePct).toFixed(1)}%（${Math.round(bMLife).toLocaleString()} → ${Math.round(aMLife).toLocaleString()}）`
+        })
+      } else if (mEhpPct <= ehpLimit && mPhysPct <= physLimit) {
+        violations.push({
+          code: 'MINION_SURVIVAL_REGRESSION',
+          message: `召唤物有效生存与一击线断崖下降（EHP ${mEhpPct.toFixed(1)}% / 物理一击线 ${mPhysPct.toFixed(1)}%）`
+        })
+      } else if (mLifePct <= -8 || mEhpPct <= -12) {
+        warnings.push(`召唤物生存略有下降（生命 ${mLifePct.toFixed(1)}% / EHP ${mEhpPct.toFixed(1)}%）`)
+      }
+
+      if (!isReferenceReplacement && !options?.ignoreSustain) {
+        const bMReg = safeFiniteNumber(before.minionLifeRegen, 0)
+        const aMReg = safeFiniteNumber(after.minionLifeRegen, 0)
+        if (bMReg >= 150 && bMLife > 0 && (bMReg / bMLife) >= 0.015 && aMReg < bMReg * 0.45 && (bMReg - aMReg) >= 120) {
+          violations.push({
+            code: 'MINION_SUSTAIN_DROP',
+            message: `召唤物生命秒回断崖下跌（${Math.round(bMReg)}/s → ${Math.round(aMReg)}/s）`
+          })
+        }
+      }
+    }
+
+    // Auxiliary protected minions audit (Animate Guardian / Support Spectres / Golems)
+    const beforeAux = Array.isArray(before?.auxMinionSurvival) ? before.auxMinionSurvival : []
+    const afterAux = Array.isArray(after?.auxMinionSurvival) ? after.auxMinionSurvival : []
+    if (beforeAux.length > 0 && afterAux.length > 0) {
+      const afterByKey = new Map(afterAux.map(item => [item.key || item.skillName, item]))
+      for (const bItem of beforeAux) {
+        if (!bItem?.known || !bItem?.protected) continue
+        const aItem = afterByKey.get(bItem.key || bItem.skillName)
+        if (!aItem?.known) continue
+        const mLabel = bItem.skillNameZh || pobLocalizer.skill(bItem.skillName) || bItem.skillName || '副召唤物'
+        const auxResChecks = [
+          ['火抗', bItem.fireRes, bItem.fireResMax || 75, aItem.fireRes, aItem.fireResMax || 75],
+          ['冰抗', bItem.coldRes, bItem.coldResMax || 75, aItem.coldRes, aItem.coldResMax || 75],
+          ['闪抗', bItem.lightningRes, bItem.lightningResMax || 75, aItem.lightningRes, aItem.lightningResMax || 75]
+        ]
+        for (const [elLabel, bv, bmx, av, amx] of auxResChecks) {
+          const bVal = safeFiniteNumber(bv, 0)
+          const bMax = safeFiniteNumber(bmx, 75)
+          const aVal = safeFiniteNumber(av, 0)
+          const aMax = safeFiniteNumber(amx, 75)
+          if (bVal >= bMax - 0.5 && aVal < aMax - 0.5) {
+            violations.push({
+              code: 'AUX_MINION_RES_UNCAP',
+              message: `副召唤「${mLabel}」${elLabel}跌破上限（${Math.round(aVal)}% / ${Math.round(aMax)}%）`
+            })
+            break
+          }
+          if (bVal < bMax - 0.5 && aVal < bVal - 6) {
+            violations.push({
+              code: 'AUX_MINION_RES_UNCAP',
+              message: `副召唤「${mLabel}」${elLabel}未满且进一步下降 ${Math.round(bVal - aVal)}%`
+            })
+            break
+          }
+        }
+        const bC = safeFiniteNumber(bItem.chaosRes, 0)
+        const aC = safeFiniteNumber(aItem.chaosRes, 0)
+        if (bItem.tier === 'critical' && bC >= 0 && aC < 0) {
+          violations.push({
+            code: 'AUX_MINION_CHAOS_RES_DROP',
+            message: `关键副召唤「${mLabel}」混沌抗性跌为负值（${Math.round(bC)}% → ${Math.round(aC)}%）`
+          })
+        }
+        const bL = safeFiniteNumber(bItem.life, 0)
+        const aL = safeFiniteNumber(aItem.life, 0)
+        const bE = safeFiniteNumber(bItem.ehp, 0)
+        const aE = safeFiniteNumber(aItem.ehp, 0)
+        const bP = safeFiniteNumber(bItem.physMaxHit, 0)
+        const aP = safeFiniteNumber(aItem.physMaxHit, 0)
+        const lPct = bL > 0 ? ((aL - bL) / bL) * 100 : 0
+        const ePct = bE > 0 ? ((aE - bE) / bE) * 100 : 0
+        const pPct = bP > 0 ? ((aP - bP) / bP) * 100 : 0
+        if (lPct <= -18 || (ePct <= -25 && pPct <= -12)) {
+          violations.push({
+            code: 'AUX_MINION_SURVIVAL_REGRESSION',
+            message: `副召唤「${mLabel}」生存断崖下降（生命 ${lPct.toFixed(1)}% / EHP ${ePct.toFixed(1)}%）`
+          })
+        }
+      }
+    }
+  }
+
   const objective = normalizeObjective(preferences.objective)
   const annotatedDelta = annotateAsymptoticEhpDelta(delta, before, after)
   const dpsPct = Number(annotatedDelta?.dpsPct) || 0
@@ -823,7 +985,14 @@ export function evaluateConstraints({
         })
       }
     } else if (objective === 'ehp') {
-      if (ehpPct <= 0.2) {
+      const minionSurvGain = delta?.minionSurvivalActive === true ? computeEffectiveMinionSurvPct(delta) : 0
+      const isStrongMinionDefenseUpgrade = Boolean(
+        delta?.minionSurvivalActive === true &&
+        delta?.minionFragile === true &&
+        minionSurvGain >= 8 &&
+        ehpPct >= -3
+      )
+      if (ehpPct <= 0.2 && !isStrongMinionDefenseUpgrade) {
         violations.push({
           code: 'EHP_REGRESSION',
           message: `生存抗揍模式下生存未正提升（EHP ${ehpPct >= 0 ? '+' : ''}${ehpPct.toFixed(1)}%）`

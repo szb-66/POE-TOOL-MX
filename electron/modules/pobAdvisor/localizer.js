@@ -468,6 +468,19 @@ export class PobChineseLocalizer {
     for (const row of localized.manaReservations || []) {
       row.skillNameZh = this.skill(row.skillName)
     }
+    for (const entry of localized.minionSurvivalList || []) {
+      if (!entry) continue
+      entry.skillNameZh = this.skill(entry.skillName) || entry.skillName || ''
+      if (entry.minionName) {
+        entry.minionNameZh = this.skill(entry.minionName) || entry.minionName
+      }
+    }
+    if (Array.isArray(localized.metrics?.auxMinionSurvival)) {
+      for (const entry of localized.metrics.auxMinionSurvival) {
+        if (!entry) continue
+        entry.skillNameZh = this.skill(entry.skillName) || entry.skillName || ''
+      }
+    }
     return localized
   }
 }

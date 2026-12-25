@@ -50,6 +50,13 @@ const VIOLATION_LABELS = {
   SUPPRESSION_UNCAP: '法术压制跌破满压',
   SPECTRE_LIMIT_DROP: '灵体上限下降',
   LIMIT_REGRESSION: '召唤/诅咒/图腾上限下降',
+  MINION_RES_UNCAP: '召唤物元素抗性跌破上限',
+  MINION_CHAOS_RES_DROP: '召唤物混沌抗性大幅下降',
+  MINION_SURVIVAL_REGRESSION: '召唤物生存大幅下降',
+  MINION_SUSTAIN_DROP: '召唤物回复续航断崖下跌',
+  AUX_MINION_RES_UNCAP: '副召唤物元素抗性跌破上限',
+  AUX_MINION_CHAOS_RES_DROP: '关键副召唤物混抗跌负',
+  AUX_MINION_SURVIVAL_REGRESSION: '副召唤物生存大幅下降',
   DPS_REGRESSION: '输出下降超出容忍',
   EHP_REGRESSION: '生存下降超出容忍',
   HARD_MECHANIC_BROKEN: '核心运转机制破坏',
@@ -270,6 +277,7 @@ export function buildWeightedTradeQuery({
   relaxLevel = 0,
   excludeResWeights = false,
   boostResWeight = false,
+  boostMinionResWeight = false,
   slotInfo = null
 }) {
   const category = resolveTradeCategoryForSlot(slotWeightEntry.slotName, slotWeightEntry.itemType, slotWeightEntry)
@@ -292,6 +300,16 @@ export function buildWeightedTradeQuery({
     topWeights.push({
       id: 'pseudo.pseudo_total_elemental_resistance',
       weight: Number(Math.max(0.08, avgWeight * 0.45).toFixed(4))
+    })
+  }
+  const hasMinionEleGap = Number(slotWeightEntry?.slotGap?.minionEleResGap) >= 12
+  if ((boostMinionResWeight || hasMinionEleGap) && !topWeights.some(w => w.id === 'explicit.stat_1423639565')) {
+    const avgWeight = topWeights.length
+      ? topWeights.reduce((acc, w) => acc + w.weight, 0) / topWeights.length
+      : 0.25
+    topWeights.push({
+      id: 'explicit.stat_1423639565',
+      weight: Number(Math.max(0.12, avgWeight * 0.6).toFixed(4))
     })
   }
 
@@ -465,9 +483,12 @@ export function buildRelaxedFallbackQuery({
   slotInfo = null
 }) {
   const resBlocked = (violationCounts.RES_UNCAP || 0) + (violationCounts.RES_DROP || 0) > 0
+  const minionResBlocked = (violationCounts.MINION_RES_UNCAP || 0) + (violationCounts.AUX_MINION_RES_UNCAP || 0) > 0
   return {
     key: 'fallback_relaxed',
-    label: resBlocked ? '兜底路：放宽硬门槛 + 强化总抗权重' : '兜底路：放宽缺口门槛重检',
+    label: resBlocked
+      ? '兜底路：放宽硬门槛 + 强化总抗权重'
+      : (minionResBlocked ? '兜底路：强化召唤物抗性权重重检' : '兜底路：放宽缺口门槛重检'),
     maxFetch: FALLBACK_MAX_CANDIDATES,
     payload: buildWeightedTradeQuery({
       slotWeightEntry,
@@ -475,9 +496,10 @@ export function buildRelaxedFallbackQuery({
       retainedMods,
       statusOption,
       includeGapFilters: true,
-      relaxLevel: resBlocked ? 1 : 2,
+      relaxLevel: (resBlocked || minionResBlocked) ? 1 : 2,
       excludeResWeights: !resBlocked,
       boostResWeight: resBlocked,
+      boostMinionResWeight: minionResBlocked,
       slotInfo
     })
   }
@@ -982,6 +1004,7 @@ export class TradeAdvisor {
       minionConfig: buildLuaMinionConfig(session),
       mercenaryConfig: buildLuaMercenaryConfig(session),
       slotName,
+      objective: session.preferences?.objective || 'balanced',
       candidates
     }
     const evalResponse = runtime?.mode === 'online'

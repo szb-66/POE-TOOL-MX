@@ -1239,6 +1239,184 @@ export function runDiagnostics(snapshot, options = {}) {
     }
   }
 
+  // 18. Permanent / Critical Minion Survivability Audit (auto-exempt temporary, undamagable, Minion Instability)
+  const rawMinionList = Array.isArray(snapshot?.minionSurvivalList) ? snapshot.minionSurvivalList : []
+  let auditedMinions = rawMinionList.filter(item =>
+    item &&
+    item.known === true &&
+    item.hasMinionInstability !== true &&
+    item.tier !== 'exempt' &&
+    item.tier !== 'temporary'
+  )
+  // Legacy fallback: snapshot lacks minionSurvivalList but carries main minion metrics
+  if (
+    auditedMinions.length === 0 &&
+    m.minionSurvivalKnown === true &&
+    m.minionSurvivalProtected === true &&
+    m.hasMinionInstability !== true
+  ) {
+    auditedMinions = [{
+      key: 'main',
+      skillName: snapshot?.summary?.mainSkillName || '',
+      skillNameZh: snapshot?.summary?.mainSkillNameZh || pobLocalizer.skill(snapshot?.summary?.mainSkillName || '') || '主力召唤物',
+      isMain: true,
+      tier: m.minionSurvivalTier || 'permanent',
+      protected: true,
+      known: true,
+      life: Number(m.minionLife) || 0,
+      energyShield: Number(m.minionEnergyShield) || 0,
+      ehp: Number(m.minionEhp) || 0,
+      physMaxHit: Number(m.minionPhysMaxHit) || 0,
+      eleMaxHit: Number(m.minionEleMaxHit) || 0,
+      fireRes: Number(m.minionFireRes) || 0,
+      fireResMax: Number(m.minionFireResMax) || 75,
+      coldRes: Number(m.minionColdRes) || 0,
+      coldResMax: Number(m.minionColdResMax) || 75,
+      lightningRes: Number(m.minionLightningRes) || 0,
+      lightningResMax: Number(m.minionLightningResMax) || 75,
+      chaosRes: Number(m.minionChaosRes) || 0,
+      chaosResMax: Number(m.minionChaosResMax) || 75,
+      lifeRegen: Number(m.minionLifeRegen) || 0,
+      esRegen: Number(m.minionEsRegen) || 0,
+      lifeLeechRate: Number(m.minionLifeLeechRate) || 0
+    }]
+  }
+
+  if (auditedMinions.length > 0) {
+    const protectedMinions = auditedMinions.filter(x => x.protected === true)
+    const autoResummonMinions = auditedMinions.filter(x => x.tier === 'auto_resummon')
+    const minionLifeFloor = charLevel >= 83 ? 12000 : (charLevel >= 68 ? 7000 : 0)
+    const minionPhysFloor = charLevel >= 83 ? 15000 : (charLevel >= 68 ? 9000 : 0)
+
+    const resolveMinionName = (item) => {
+      const base = item.skillNameZh || pobLocalizer.skill(item.skillName || '') || item.skillName || '召唤物'
+      return item.isMain ? `${base}（主力）` : `${base}（副召唤）`
+    }
+
+    const eleUncappedParts = []
+    let hasCriticalEleUncap = false
+    const lowChaosParts = []
+    let hasCriticalNegChaos = false
+    const fragileParts = []
+    const weakSustainParts = []
+
+    for (const item of protectedMinions) {
+      const mName = resolveMinionName(item)
+      const fRes = Number(item.fireRes) || 0
+      const fMax = Number(item.fireResMax) || 75
+      const cRes = Number(item.coldRes) || 0
+      const cMax = Number(item.coldResMax) || 75
+      const lRes = Number(item.lightningRes) || 0
+      const lMax = Number(item.lightningResMax) || 75
+      const chRes = Number(item.chaosRes) || 0
+      const missingEle = []
+      if (fRes < fMax - 0.5) missingEle.push(`火 ${Math.round(fRes)}/${Math.round(fMax)}%`)
+      if (cRes < cMax - 0.5) missingEle.push(`冰 ${Math.round(cRes)}/${Math.round(cMax)}%`)
+      if (lRes < lMax - 0.5) missingEle.push(`闪 ${Math.round(lRes)}/${Math.round(lMax)}%`)
+      if (missingEle.length > 0) {
+        eleUncappedParts.push(`${mName}：${missingEle.join(' / ')}`)
+        const maxGap = Math.max(fMax - fRes, cMax - cRes, lMax - lRes)
+        if (item.tier === 'critical' || item.isMain || maxGap >= 15) {
+          hasCriticalEleUncap = true
+        }
+      }
+
+      if (chRes < 0) {
+        lowChaosParts.push(`${mName} 混抗 ${Math.round(chRes)}%`)
+        if (item.tier === 'critical' || item.isMain) hasCriticalNegChaos = true
+      } else if (item.tier === 'critical' && chRes < 20 && charLevel >= 75) {
+        lowChaosParts.push(`${mName} 混抗 ${Math.round(chRes)}%（建议 ≥ 20%）`)
+      }
+
+      const pool = (Number(item.life) || 0) + (Number(item.energyShield) || 0)
+      const pHit = Number(item.physMaxHit) || 0
+      if (minionLifeFloor > 0 && (pool < minionLifeFloor || (pHit > 0 && pHit < minionPhysFloor))) {
+        fragileParts.push(`${mName}（血+盾 ${Math.round(pool).toLocaleString()}，物理一击线 ${Math.round(pHit).toLocaleString()}）`)
+      }
+
+      const regenSum = (Number(item.lifeRegen) || 0) + (Number(item.esRegen) || 0) + (Number(item.lifeLeechRate) || 0)
+      if (charLevel >= 75 && Number(item.life) > 0 && regenSum < Number(item.life) * 0.015) {
+        weakSustainParts.push(`${mName}（回复约 ${Math.round(regenSum)}/秒）`)
+      }
+    }
+
+    if (eleUncappedParts.length > 0) {
+      add(
+        hasCriticalEleUncap ? 'critical' : 'warning',
+        'defense',
+        '常驻召唤物元素抗性未达上限',
+        eleUncappedParts.join('；'),
+        '未满抗的常驻召唤物与幻化守卫/辅助灵体在元素爆发下极易暴毙，优先通过天赋「不屈大军 / 坟墓意图」、骨环戒指、元素大军辅助或元素净化补满 75% 全抗。'
+      )
+    }
+
+    if (lowChaosParts.length > 0) {
+      add(
+        hasCriticalNegChaos ? 'critical' : 'warning',
+        'defense',
+        hasCriticalNegChaos ? '常驻召唤物混沌抗性为负' : '关键召唤物混沌抗性偏低',
+        lowChaosParts.join('；'),
+        '高阶毒伤、腐蚀地面与混沌怪群容易直接击穿低混抗召唤物，建议通过天赋「坟墓意图」、骨环戒指混沌抗或星团大点「恐惧行军 / 腐朽结界」补正混沌抗性。'
+      )
+    }
+
+    if (fragileParts.length > 0) {
+      add(
+        'warning',
+        'defense',
+        '常驻召唤物血量或物理一击线偏低',
+        fragileParts.join('；'),
+        '建议提升召唤宝石等级（头盔/武器 +2 召唤宝石等级）、补充召唤物最大生命天赋/星团（如「生于死 / 焕新」），或为幻化守卫/辅助灵体连接「肉盾辅助 / 召唤物生命辅助」。'
+      )
+    }
+
+    if (weakSustainParts.length > 0) {
+      add(
+        'warning',
+        'defense',
+        '常驻召唤物缺少持续回复手段',
+        weakSustainParts.join('；'),
+        '长战与持续地面伤害会逐步耗死缺少回复的召唤物，建议点出「召唤物每秒回复生命 / 死亡回血」专精、使用「活力」光环或携带「焕新 / 盛宴魔鬼」星团。'
+      )
+    }
+
+    if (
+      protectedMinions.length > 0 &&
+      eleUncappedParts.length === 0 &&
+      lowChaosParts.length === 0 &&
+      fragileParts.length === 0 &&
+      weakSustainParts.length === 0
+    ) {
+      const okSummary = protectedMinions.slice(0, 3).map(item => {
+        const nm = item.skillNameZh || pobLocalizer.skill(item.skillName || '') || item.skillName
+        return `${nm} 血量 ${Math.round(Number(item.life) || 0).toLocaleString()} / 抗性 ${Math.round(Number(item.fireRes) || 0)}%`
+      }).join('；')
+      add(
+        'ok',
+        'defense',
+        '常驻召唤物生存防线稳健',
+        okSummary
+      )
+    }
+
+    if (autoResummonMinions.length > 0) {
+      const uncappedGolems = autoResummonMinions.filter(g =>
+        (Number(g.fireRes) || 0) < (Number(g.fireResMax) || 75) - 0.5 ||
+        (Number(g.coldRes) || 0) < (Number(g.coldResMax) || 75) - 0.5 ||
+        (Number(g.lightningRes) || 0) < (Number(g.lightningResMax) || 75) - 0.5
+      )
+      if (uncappedGolems.length > 0) {
+        add(
+          'info',
+          'defense',
+          '魔像元素抗性未满（已识别元素使自动重召豁免）',
+          `${uncappedGolems.map(g => g.skillNameZh || pobLocalizer.skill(g.skillName || '') || g.skillName).join('、')}存在元素抗性缺口；因已点亮「原初契约」死亡 4 秒后自动重召，已免除红线拦截。`,
+          '若希望魔像光环覆盖率更稳定，可顺手补充召唤物抗性。'
+        )
+      }
+    }
+  }
+
   const order = { critical: 0, warning: 1, info: 2, ok: 3 }
   findings.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9))
   const criticalCount = findings.filter(f => f.severity === 'critical').length

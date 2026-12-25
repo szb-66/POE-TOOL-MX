@@ -166,7 +166,37 @@ function inferBuildProfile(snapshot, resistanceProfile = null) {
   const hitDeficit = (Number(m.hitChance) || 100) < 98.5 && Number(m.hitChance) > 0
 
   const isCiOrEs = Boolean(m.chaosInoculation) || ((Number(m.energyShield) || 0) > (Number(m.life) || 0) * 0.9)
-  const isMinion = m.activeDpsField === 'MinionDPS' || (Number(m.minionDps) || 0) > (Number(m.totalDps) || 0) * 0.5
+  const isMinion = m.activeDpsField === 'MinionDPS' || (Number(m.minionDps) || 0) > (Number(m.totalDps) || 0) * 0.5 || m.isMinionSkill === true
+  const protectedMinionList = (Array.isArray(snapshot?.minionSurvivalList) ? snapshot.minionSurvivalList : [])
+    .filter(x => x && x.known === true && x.protected === true && x.hasMinionInstability !== true)
+  const minionHasEleGap = protectedMinionList.some(x =>
+    (Number(x.fireRes) || 0) < (Number(x.fireResMax) || 75) - 0.5 ||
+    (Number(x.coldRes) || 0) < (Number(x.coldResMax) || 75) - 0.5 ||
+    (Number(x.lightningRes) || 0) < (Number(x.lightningResMax) || 75) - 0.5
+  ) || (
+    m.minionSurvivalKnown === true &&
+    m.minionSurvivalProtected === true &&
+    m.hasMinionInstability !== true &&
+    (
+      (Number(m.minionFireRes) || 0) < (Number(m.minionFireResMax) || 75) - 0.5 ||
+      (Number(m.minionColdRes) || 0) < (Number(m.minionColdResMax) || 75) - 0.5 ||
+      (Number(m.minionLightningRes) || 0) < (Number(m.minionLightningResMax) || 75) - 0.5
+    )
+  )
+  const minionNeedsSurvival = minionHasEleGap || protectedMinionList.some(x =>
+    (Number(x.chaosRes) || 0) < 20 ||
+    ((Number(x.life) || 0) + (Number(x.energyShield) || 0)) < 12000 ||
+    ((Number(x.physMaxHit) || 0) > 0 && (Number(x.physMaxHit) || 0) < 15000)
+  ) || (
+    m.minionSurvivalKnown === true &&
+    m.minionSurvivalProtected === true &&
+    m.hasMinionInstability !== true &&
+    (
+      (Number(m.minionChaosRes) || 0) < 20 ||
+      ((Number(m.minionLife) || 0) + (Number(m.minionEnergyShield) || 0)) < 12000 ||
+      ((Number(m.minionPhysMaxHit) || 0) > 0 && (Number(m.minionPhysMaxHit) || 0) < 15000)
+    )
+  )
   const isDot = (Number(m.totalDotDps) || 0) > (Number(m.totalDps) || 0) * 0.45
   const isCrit = (Number(m.critChance) || 0) >= 25
   const isTrigger = (Number(m.triggerRate) || 0) > 0
@@ -188,6 +218,8 @@ function inferBuildProfile(snapshot, resistanceProfile = null) {
     hitDeficit,
     isCiOrEs,
     isMinion,
+    minionHasEleGap,
+    minionNeedsSurvival,
     isDot,
     isCrit,
     isTrigger,
@@ -240,6 +272,14 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
     tryAdd(BENCH_CRAFTS.find(c => c.id === 'res_fire_chaos'))
   }
 
+  // 1b. Prioritize minion elemental res / life bench craft when protected minions are fragile or uncapped
+  if (buildProfile.minionHasEleGap && canUseAffix(craftability, 'suffix')) {
+    tryAdd(BENCH_CRAFTS.find(c => c.id === 'minion_res_jewellery'))
+  }
+  if (buildProfile.minionNeedsSurvival && canUseAffix(craftability, 'prefix')) {
+    tryAdd(BENCH_CRAFTS.find(c => c.id === 'minion_life_gear'))
+  }
+
   // 2. High-value offensive / defensive bench crafts tailored to build & slot weights
   const weightEntries = Array.isArray(slotWeightEntry?.statWeights) ? slotWeightEntry.statWeights : []
   const eligible = BENCH_CRAFTS.filter(c =>
@@ -264,7 +304,9 @@ function selectSelfCraftBenchCandidates(slot, rawText, craftability, buildProfil
       else if (craft.id.startsWith('life_')) score = buildProfile.isCiOrEs ? 0.05 : (objective === 'ehp' ? 1.1 : 0.85)
       else if (craft.id.startsWith('es_')) score = buildProfile.isCiOrEs ? 1.15 : 0.35
       else if (craft.id.startsWith('phys_taken_as_')) score = objective === 'ehp' ? 1.0 : 0.75
-      else if (craft.id.includes('minion')) score = buildProfile.isMinion ? 1.1 : 0.05
+      else if (craft.id === 'minion_res_jewellery' || craft.id === 'minion_life_gear') {
+        score = buildProfile.minionNeedsSurvival ? 1.35 : (buildProfile.isMinion ? 0.65 : 0.02)
+      } else if (craft.id.includes('minion')) score = buildProfile.isMinion ? 1.1 : 0.05
       else if (craft.id.includes('dot_multi')) score = buildProfile.isDot ? 1.05 : 0.1
       else if (craft.id.includes('crit')) score = buildProfile.isCrit ? 1.0 : 0.35
       else if (craft.id.includes('speed') || craft.id.includes('dmg') || craft.id.includes('edwa')) {
@@ -301,7 +343,8 @@ function selectEldritchCandidatesForSlot(slot, rawText, craftability, buildProfi
       if (prof.includes('all')) score += 0.35
       if (prof.includes('ehp') && objective === 'ehp') score += 0.5
       if (prof.includes('minion') && buildProfile.isMinion) score += 0.8
-      if (prof.includes('minion') && !buildProfile.isMinion) score -= 0.4
+      if (entry.id === 'helm_exarch_minion_life' && buildProfile.minionNeedsSurvival) score += 0.6
+      if (prof.includes('minion') && !buildProfile.isMinion && !buildProfile.minionNeedsSurvival) score -= 0.4
       if (prof.includes('dot') && buildProfile.isDot) score += 0.65
       if (prof.includes('crit') && buildProfile.isCrit) score += 0.55
       if (prof.includes('es') && buildProfile.isCiOrEs) score += 0.65
@@ -450,6 +493,7 @@ export async function runSelfCraftProbe(runtime, {
       })
     : await runtime.call('evaluateCandidateItems', {
         useCurrentBuild: true,
+        objective,
         candidates: candidateList
       }, { signal })
 

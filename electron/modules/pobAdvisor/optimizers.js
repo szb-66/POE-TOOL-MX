@@ -91,7 +91,8 @@ export function processGemsStage(gemsRaw, preferences = {}, { guardOptions = {},
       options: effectiveGuardOptions,
       preferences
     })
-    if (check.score <= 0.2 && check.passed) continue
+    const minionSurvBoost = item.delta?.minionSurvivalActive === true && (Number(item.delta?.minionLifePct) > 1.0 || Number(item.delta?.minionEhpPct) > 1.0)
+    if (check.score <= 0.2 && check.passed && !minionSurvBoost) continue
     const fromZh = pobLocalizer.skill(item.fromGem)
     const toZh = pobLocalizer.skill(item.toGem)
     const isMainGroup = item.isMainGroup !== false

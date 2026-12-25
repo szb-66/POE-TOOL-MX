@@ -935,6 +935,32 @@ end
 local function scoreMetricsDelta(delta, objective)
 	if not delta then return 0 end
 	local obj = objective or "balanced"
+	if delta.minionSurvivalActive == true then
+		local fragile = delta.minionFragile == true
+		local dpsW, ehpW, mW
+		if obj == "dps" then
+			if fragile then
+				dpsW, ehpW, mW = 0.75, 0.08, 0.17
+			else
+				dpsW, ehpW, mW = 0.84, 0.09, 0.07
+			end
+		elseif obj == "ehp" then
+			if fragile then
+				dpsW, ehpW, mW = 0.15, 0.45, 0.40
+			else
+				dpsW, ehpW, mW = 0.20, 0.52, 0.28
+			end
+		else
+			if fragile then
+				dpsW, ehpW, mW = 0.45, 0.25, 0.30
+			else
+				dpsW, ehpW, mW = 0.54, 0.32, 0.14
+			end
+		end
+		return num(delta.dpsPct, 0) * dpsW
+			+ computeEffectiveEhpPct(delta) * ehpW
+			+ num(delta.minionEffectiveSurvPct, 0) * mW
+	end
 	local dpsW = obj == "dps" and 0.9 or (obj == "ehp" and 0.25 or 0.6)
 	local ehpW = obj == "dps" and 0.1 or (obj == "ehp" and 0.75 or 0.4)
 	return num(delta.dpsPct, 0) * dpsW + computeEffectiveEhpPct(delta) * ehpW
@@ -1729,6 +1755,779 @@ local function resolveResistMax(elem, output, modDB, maxResistCap, isMainOutput)
 		end
 	end
 	return 75
+end
+
+-- ---------------------------------------------------------------------------
+-- Minion Survivability Classification, Extraction, Adaptive Scoring & Top-K Aux Audit
+-- Scoped inside a single table to keep top-level LuaJIT local count well below 200.
+-- ---------------------------------------------------------------------------
+local _minionSurv = {}
+do
+	local CRITICAL_PERMANENT_SKILLS = {
+		["animate guardian"] = true,
+		["animate guardian of smiting"] = true,
+		["raise spectre"] = true,
+	}
+
+	local WHITELIST_PERMANENT_SKILLS = {
+		["summon reaper"] = true,
+		["summon reaper of eviscerating"] = true,
+		["summon reaper of revenants"] = true,
+		["summon sentinel of radiance"] = true,
+		["summon void spawn"] = true,
+		["summon arbalists"] = true,
+	}
+
+	local SACRIFICE_OR_DETONATE_SKILLS = {
+		["raise zombie of falling"] = true,
+		["dark pact"] = true,
+		["bodyswap of sacrifice"] = true,
+		["death wish"] = true,
+	}
+
+	local SOFT_PROTECTED_MINION_DEFENSE_NODES = {
+		["indomitable army"] = true,
+		["decay ward"] = true,
+		["grave intentions"] = true,
+		["sacrifice"] = true,
+		["blessed rebirth"] = true,
+		["life from death"] = true,
+		["renewal"] = true,
+		["dread march"] = true,
+		["feasting fiends"] = true,
+		["righteous army"] = true,
+		["sanctuary of thought"] = false,
+	}
+
+	local function normSkillName(raw)
+		return tostring(raw or ""):lower():gsub("^vaal%s+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	end
+
+	local function buildHasLiegeOfPrimordial(buildObj)
+		if not buildObj or not buildObj.spec or not buildObj.spec.allocNodes then return false end
+		for _, node in pairs(buildObj.spec.allocNodes) do
+			if node and node.ascendancyName and tostring(node.dn or ""):lower() == "liege of the primordial" then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function buildHasMawOfMischief(buildObj)
+		if not buildObj or not buildObj.itemsTab or not buildObj.itemsTab.slots then return false end
+		local helmSlot = buildObj.itemsTab.slots["Helmet"]
+		local helm = helmSlot and helmSlot.selItemId and helmSlot.selItemId > 0 and buildObj.itemsTab.items and buildObj.itemsTab.items[helmSlot.selItemId] or nil
+		if helm then
+			local titleLower = StripEscapes(helm.title or helm.name or ""):lower()
+			if titleLower:find("maw of mischief", 1, true) then return true end
+		end
+		return false
+	end
+
+	local function modDbHasMinionInstability(modDB)
+		if not modDB then return false end
+		if modDB.Flag and modDB:Flag(nil, "MinionInstability") == true then
+			return true
+		end
+		if modDB.List then
+			local okE, extraList = pcall(modDB.List, modDB, nil, "ExtraMinionSkill")
+			if okE and type(extraList) == "table" then
+				for _, entry in ipairs(extraList) do
+					if type(entry) == "table" and entry.skillId == "MinionInstability" then
+						return true
+					end
+				end
+			end
+			local okK, ksList = pcall(modDB.List, modDB, nil, "Keystone")
+			if okK and type(ksList) == "table" then
+				for _, ksName in ipairs(ksList) do
+					if ksName == "Minion Instability" then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	function _minionSurv.detectMinionInstability(buildObj, ksSet, mainModDB, removedSet, isMainOutput)
+		if ksSet and ksSet["Minion Instability"] == true then
+			return true
+		end
+		if isMainOutput and modDbHasMinionInstability(mainModDB) then
+			return true
+		end
+		if modDbHasMinionInstability(mainModDB) then
+			local removedMI = false
+			if removedSet and buildObj and buildObj.spec and buildObj.spec.nodes then
+				for nid in pairs(removedSet) do
+					local rn = buildObj.spec.nodes[nid]
+					if rn and rn.dn == "Minion Instability" then
+						removedMI = true
+						break
+					end
+				end
+			end
+			if not removedMI then return true end
+		end
+		return false
+	end
+
+	function _minionSurv.classifySkillTier(activeSkill, buildObj, hasMI, hasLiege)
+		if not activeSkill then return "exempt", "" end
+		local ge = activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect or nil
+		local rawName = (ge and ge.name) or ""
+		local lower = normSkillName(rawName)
+		if lower == "" then return "exempt", "" end
+
+		if hasMI or SACRIFICE_OR_DETONATE_SKILLS[lower] or buildHasMawOfMischief(buildObj) then
+			return "exempt", rawName
+		end
+
+		local st = activeSkill.skillTypes or (ge and ge.skillTypes) or nil
+		if type(st) == "table" and SkillType and SkillType.MinionsAreUndamagable and st[SkillType.MinionsAreUndamagable] == true then
+			return "exempt", rawName
+		end
+
+		local sf = activeSkill.skillFlags or (ge and ge.baseFlags) or nil
+		local isMinion = (type(sf) == "table" and (sf.minion == true or sf.haveMinion == true))
+			or (type(st) == "table" and SkillType and (st[SkillType.Minion] == true or st[SkillType.CreatesMinion] == true))
+			or (activeSkill.minion ~= nil)
+		if not isMinion then
+			return "exempt", rawName
+		end
+
+		local isPermanent = (type(sf) == "table" and sf.permanentMinion == true)
+		if CRITICAL_PERMANENT_SKILLS[lower] and isPermanent then
+			return "critical", rawName
+		end
+
+		if isPermanent or WHITELIST_PERMANENT_SKILLS[lower] then
+			local isGolem = (type(sf) == "table" and sf.golem == true) or (lower:find("golem", 1, true) ~= nil)
+			if isGolem and hasLiege then
+				return "auto_resummon", rawName
+			end
+			return "permanent", rawName
+		end
+
+		return "temporary", rawName
+	end
+
+	local function resolveMinionResMax(mOut, elem)
+		local val = mOut[elem .. "Resist"]
+		local miss = mOut["Missing" .. elem .. "Resist"]
+		if val ~= nil and miss ~= nil then
+			local sum = math.floor(num(val, 0) + num(miss, 0) + 0.5)
+			if sum >= 50 and sum <= 100 then
+				return sum
+			end
+		end
+		return 75
+	end
+
+	function _minionSurv.extractFromMinionOutput(mOut, activeSkill, buildObj, hasMI, hasLiege)
+		local tier, skillName = _minionSurv.classifySkillTier(activeSkill, buildObj, hasMI, hasLiege)
+		local known = (type(mOut) == "table" and num(mOut.Life, 0) > 0)
+		local minionObj = activeSkill and activeSkill.minion or nil
+		local minionTypeName = (minionObj and minionObj.minionData and minionObj.minionData.name) or ""
+		local minionLevel = minionObj and math.floor(num(minionObj.level, 0)) or 0
+		if not known then
+			return {
+				known = false,
+				tier = tier,
+				protected = false,
+				skillName = skillName,
+				minionTypeName = minionTypeName,
+				level = minionLevel,
+				hasMinionInstability = hasMI == true,
+				life = 0,
+				energyShield = 0,
+				ehp = 0,
+				physMaxHit = 0,
+				fireMaxHit = 0,
+				coldMaxHit = 0,
+				lightningMaxHit = 0,
+				chaosMaxHit = 0,
+				eleMaxHit = 0,
+				fireRes = 0,
+				coldRes = 0,
+				lightningRes = 0,
+				chaosRes = 0,
+				fireResMax = 75,
+				coldResMax = 75,
+				lightningResMax = 75,
+				chaosResMax = 75,
+				fireResOverCap = 0,
+				coldResOverCap = 0,
+				lightningResOverCap = 0,
+				chaosResOverCap = 0,
+				lifeRegen = 0,
+				esRegen = 0,
+				lifeLeechRate = 0,
+				armour = 0,
+				physReduction = 0,
+				blockChance = 0,
+				spellBlockChance = 0,
+				suppressionChance = 0,
+			}
+		end
+
+		local life = num(mOut.Life, 0)
+		local es = num(mOut.EnergyShield, 0)
+		local ehp = num(mOut.TotalEHP, 0)
+		if ehp == math.huge or ehp > 1e12 or ehp <= 0 then
+			ehp = life + es
+		end
+		local physMaxHit = num(mOut.PhysicalMaximumHitTaken, 0)
+		local fireMaxHit = num(mOut.FireMaximumHitTaken, 0)
+		local coldMaxHit = num(mOut.ColdMaximumHitTaken, 0)
+		local lightMaxHit = num(mOut.LightningMaximumHitTaken, 0)
+		local chaosMaxHit = num(mOut.ChaosMaximumHitTaken, 0)
+		local eleMaxHit = (fireMaxHit + coldMaxHit + lightMaxHit) / 3
+		local fireRes = num(mOut.FireResist, 0)
+		local coldRes = num(mOut.ColdResist, 0)
+		local lightRes = num(mOut.LightningResist, 0)
+		local chaosRes = num(mOut.ChaosResist, 0)
+		local fireResMax = resolveMinionResMax(mOut, "Fire")
+		local coldResMax = resolveMinionResMax(mOut, "Cold")
+		local lightResMax = resolveMinionResMax(mOut, "Lightning")
+		local chaosResMax = resolveMinionResMax(mOut, "Chaos")
+		local lifeRegen = num(mOut.NetLifeRegen, num(mOut.LifeRegenRecovery, num(mOut.LifeRegen, 0)))
+		local esRegen = num(mOut.NetEnergyShieldRegen, num(mOut.EnergyShieldRegenRecovery, num(mOut.EnergyShieldRegen, 0)))
+		local protected = (tier == "critical" or tier == "permanent") and (not hasMI)
+
+		return {
+			known = true,
+			tier = tier,
+			protected = protected,
+			skillName = skillName,
+			minionTypeName = minionTypeName,
+			level = minionLevel,
+			hasMinionInstability = hasMI == true,
+			life = life,
+			energyShield = es,
+			ehp = ehp,
+			physMaxHit = physMaxHit,
+			fireMaxHit = fireMaxHit,
+			coldMaxHit = coldMaxHit,
+			lightningMaxHit = lightMaxHit,
+			chaosMaxHit = chaosMaxHit,
+			eleMaxHit = eleMaxHit,
+			fireRes = fireRes,
+			coldRes = coldRes,
+			lightningRes = lightRes,
+			chaosRes = chaosRes,
+			fireResMax = fireResMax,
+			coldResMax = coldResMax,
+			lightningResMax = lightResMax,
+			chaosResMax = chaosResMax,
+			fireResOverCap = num(mOut.FireResistOverCap, 0),
+			coldResOverCap = num(mOut.ColdResistOverCap, 0),
+			lightningResOverCap = num(mOut.LightningResistOverCap, 0),
+			chaosResOverCap = num(mOut.ChaosResistOverCap, 0),
+			lifeRegen = lifeRegen,
+			esRegen = esRegen,
+			lifeLeechRate = num(mOut.LifeLeechGainRate, 0),
+			armour = num(mOut.Armour, 0),
+			physReduction = num(mOut.PhysicalDamageReduction, 0),
+			blockChance = num(mOut.EffectiveBlockChance, num(mOut.BlockChance, 0)),
+			spellBlockChance = num(mOut.EffectiveSpellBlockChance, num(mOut.SpellBlockChance, 0)),
+			suppressionChance = num(mOut.EffectiveSpellSuppressionChance, num(mOut.SpellSuppressionChance, 0)),
+		}
+	end
+
+	function _minionSurv.isMinionFragile(m)
+		if not m or m.minionSurvivalKnown ~= true or m.minionSurvivalProtected ~= true then
+			return false
+		end
+		if num(m.minionFireRes, 75) < num(m.minionFireResMax, 75) - 0.5
+			or num(m.minionColdRes, 75) < num(m.minionColdResMax, 75) - 0.5
+			or num(m.minionLightningRes, 75) < num(m.minionLightningResMax, 75) - 0.5 then
+			return true
+		end
+		if num(m.minionChaosRes, 20) < 20 then
+			return true
+		end
+		if num(m.minionPhysMaxHit, 0) > 0 and num(m.minionPhysMaxHit, 0) < 15000 then
+			return true
+		end
+		if (num(m.minionLife, 0) + num(m.minionEnergyShield, 0)) < 12000 then
+			return true
+		end
+		return false
+	end
+
+	function _minionSurv.computeEffectiveMinionSurvPct(before, after, delta)
+		if not before or not after or not delta then return 0 end
+		if before.minionSurvivalKnown ~= true or after.minionSurvivalKnown ~= true or before.minionSurvivalProtected ~= true then
+			return 0
+		end
+		local rawEhpPct = num(delta.minionEhpPct, 0)
+		local lifePct = num(delta.minionLifePct, 0)
+		local physPct = num(delta.minionPhysMaxHitPct, 0)
+		local elePct = num(delta.minionEleMaxHitPct, 0)
+		local basePct
+		if rawEhpPct > 0 then
+			local anchor = math.max(physPct, elePct, lifePct, 0)
+			local cap = math.min(80, 15 + anchor * 1.5)
+			basePct = math.min(rawEhpPct, cap)
+		else
+			basePct = math.min(rawEhpPct, lifePct)
+		end
+
+		-- Explicit utility credit for repairing missing minion resistances (or penalty for creating deficits)
+		local bEleMiss = math.max(0, num(before.minionFireResMax, 75) - num(before.minionFireRes, 0))
+			+ math.max(0, num(before.minionColdResMax, 75) - num(before.minionColdRes, 0))
+			+ math.max(0, num(before.minionLightningResMax, 75) - num(before.minionLightningRes, 0))
+		local aEleMiss = math.max(0, num(after.minionFireResMax, 75) - num(after.minionFireRes, 0))
+			+ math.max(0, num(after.minionColdResMax, 75) - num(after.minionColdRes, 0))
+			+ math.max(0, num(after.minionLightningResMax, 75) - num(after.minionLightningRes, 0))
+		local eleRepairBonus = math.max(-18, math.min(12, (bEleMiss - aEleMiss) * 0.25))
+
+		local bChaosShort = math.max(0, 20 - num(before.minionChaosRes, 20))
+		local aChaosShort = math.max(0, 20 - num(after.minionChaosRes, 20))
+		local chaosRepairBonus = math.max(-8, math.min(6, (bChaosShort - aChaosShort) * 0.12))
+
+		return tonumber(string.format("%.2f", basePct + eleRepairBonus + chaosRepairBonus))
+	end
+
+	local function tierPriority(tier, skillName)
+		local lower = normSkillName(skillName)
+		if lower:find("animate guardian", 1, true) then return 100 end
+		if lower == "raise spectre" then return 90 end
+		if tier == "critical" then return 85 end
+		if tier == "permanent" then return 60 end
+		if tier == "auto_resummon" then return 30 end
+		return 0
+	end
+
+	function _minionSurv.collectMinionSurvivalList(b, opts)
+		opts = opts or {}
+		local maxAux = tonumber(opts.maxAux) or 4
+		local results = {}
+		if not b or not b.calcsTab or not b.calcsTab.calcs then return results end
+		local calcs = b.calcsTab.calcs
+		local mainEnv = b.calcsTab.mainEnv
+		if not mainEnv or not mainEnv.player then return results end
+
+		local hasLiege = buildHasLiegeOfPrimordial(b)
+		local hasMI = _minionSurv.detectMinionInstability(b, nil, mainEnv.player.modDB, nil, true)
+		local mainSkill = mainEnv.player.mainSkill
+		local mainOutput = b.calcsTab.mainOutput or {}
+
+		local groupIndexMap = {}
+		if b.skillsTab and type(b.skillsTab.socketGroupList) == "table" then
+			for idx, grp in ipairs(b.skillsTab.socketGroupList) do
+				groupIndexMap[grp] = idx
+			end
+		end
+
+		local seenKey = {}
+		local function makeEntry(sk, mOut, isMain)
+			local info = _minionSurv.extractFromMinionOutput(mOut, sk, b, hasMI, hasLiege)
+			local grp = sk and sk.socketGroup or nil
+			local gIdx = (grp and groupIndexMap[grp]) or (isMain and (b.mainSocketGroup or 1)) or 0
+			return {
+				key = tostring(gIdx) .. ":" .. normSkillName(info.skillName),
+				groupIndex = gIdx,
+				skillName = info.skillName,
+				minionName = info.minionTypeName,
+				level = info.level,
+				isMain = isMain == true,
+				tier = info.tier,
+				protected = info.protected,
+				known = info.known,
+				hasMinionInstability = info.hasMinionInstability,
+				life = math.floor(info.life + 0.5),
+				energyShield = math.floor(info.energyShield + 0.5),
+				ehp = math.floor(info.ehp + 0.5),
+				physMaxHit = math.floor(info.physMaxHit + 0.5),
+				eleMaxHit = math.floor(info.eleMaxHit + 0.5),
+				chaosMaxHit = math.floor(info.chaosMaxHit + 0.5),
+				fireRes = math.floor(info.fireRes + 0.5),
+				fireResMax = math.floor(info.fireResMax + 0.5),
+				coldRes = math.floor(info.coldRes + 0.5),
+				coldResMax = math.floor(info.coldResMax + 0.5),
+				lightningRes = math.floor(info.lightningRes + 0.5),
+				lightningResMax = math.floor(info.lightningResMax + 0.5),
+				chaosRes = math.floor(info.chaosRes + 0.5),
+				chaosResMax = math.floor(info.chaosResMax + 0.5),
+				lifeRegen = tonumber(string.format("%.1f", info.lifeRegen)),
+				esRegen = tonumber(string.format("%.1f", info.esRegen)),
+				lifeLeechRate = tonumber(string.format("%.1f", info.lifeLeechRate)),
+				armour = math.floor(info.armour + 0.5),
+				physReduction = math.floor(info.physReduction + 0.5),
+				blockChance = tonumber(string.format("%.1f", info.blockChance)),
+				spellBlockChance = tonumber(string.format("%.1f", info.spellBlockChance)),
+				suppressionChance = tonumber(string.format("%.1f", info.suppressionChance)),
+			}
+		end
+
+		-- 1. Main skill (already computed in mainOutput.Minion, 0 extra cost)
+		if mainSkill and mainSkill.minion then
+			local mainEntry = makeEntry(mainSkill, mainOutput.Minion, true)
+			if mainEntry.tier == "critical" or mainEntry.tier == "permanent" or mainEntry.tier == "auto_resummon" then
+				seenKey[mainEntry.key] = true
+				results[#results + 1] = mainEntry
+			end
+		end
+
+		-- 2. Auxiliary permanent/critical minion skills via lightweight accelerated cachedPlayerDB pass
+		local candidateAux = {}
+		local seenAuxName = {}
+		for _, sk in ipairs(mainEnv.player.activeSkillList or {}) do
+			if sk and sk.minion and sk ~= mainSkill and not (sk.skillFlags and sk.skillFlags.disable) then
+				local grp = sk.socketGroup
+				local isSynthetic = grp and type(grp.label) == "string" and grp.label:match("^Advisor ") ~= nil
+				if not isSynthetic then
+					local tier, skName = _minionSurv.classifySkillTier(sk, b, hasMI, hasLiege)
+					if tier == "critical" or tier == "permanent" or tier == "auto_resummon" then
+						local nKey = normSkillName(skName)
+						local gIdx = (grp and groupIndexMap[grp]) or 0
+						local fullKey = tostring(gIdx) .. ":" .. nKey
+						if not seenKey[fullKey] and not seenAuxName[nKey] then
+							seenAuxName[nKey] = true
+							candidateAux[#candidateAux + 1] = {
+								skillName = skName,
+								normName = nKey,
+								groupIndex = gIdx,
+								tier = tier,
+								prio = tierPriority(tier, skName),
+							}
+						end
+					end
+				end
+			end
+		end
+
+		table.sort(candidateAux, function(a, b2)
+			if a.prio ~= b2.prio then return a.prio > b2.prio end
+			return a.groupIndex < b2.groupIndex
+		end)
+
+		if #candidateAux > 0 then
+			local okBase, baseEnv, cPlayer, cEnemy, cMinion = pcall(calcs.initEnv, b, "CALCULATOR")
+			if okBase and baseEnv then
+				pcall(calcs.perform, baseEnv)
+				local accel = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skills = true, everything = true }
+				local evalCount = 0
+				for _, cand in ipairs(candidateAux) do
+					if evalCount >= maxAux then break end
+					local targetSk = nil
+					for _, sk in ipairs(baseEnv.player.activeSkillList or {}) do
+						if sk and sk.minion and not (sk.skillFlags and sk.skillFlags.disable) then
+							local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+							local n = normSkillName(ge and ge.name or "")
+							local gIdx = (sk.socketGroup and groupIndexMap[sk.socketGroup]) or 0
+							if n == cand.normName and (cand.groupIndex == 0 or gIdx == cand.groupIndex) then
+								targetSk = sk
+								break
+							end
+						end
+					end
+					if targetSk then
+						local okSub, subEnv = pcall(calcs.initEnv, b, "CALCULATOR", nil, {
+							cachedPlayerDB = cPlayer,
+							cachedEnemyDB = cEnemy,
+							cachedMinionDB = cMinion,
+							env = baseEnv,
+							accelerate = accel,
+						})
+						if okSub and subEnv then
+							subEnv.player.mainSkill = targetSk
+							local okPerf = pcall(calcs.perform, subEnv, false)
+							if okPerf and subEnv.minion and subEnv.minion.output then
+								local entry = makeEntry(targetSk, subEnv.minion.output, false)
+								if entry.known then
+									seenKey[entry.key] = true
+									results[#results + 1] = entry
+									evalCount = evalCount + 1
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		return results
+	end
+
+	function _minionSurv.collectProtectedAuxBaseline(b, maxCount)
+		local list = _minionSurv.collectMinionSurvivalList(b, { maxAux = maxCount or 3 })
+		local aux = {}
+		for _, entry in ipairs(list) do
+			if not entry.isMain and entry.known and entry.protected then
+				aux[#aux + 1] = entry
+			end
+		end
+		return aux
+	end
+
+	function _minionSurv.evaluateAuxForOverride(b, baseAuxList, override, deadlineMs)
+		if not b or type(baseAuxList) ~= "table" or #baseAuxList == 0 then return nil end
+		if deadlineMs and GetTime() > deadlineMs then return nil end
+		local calcs = b.calcsTab and b.calcsTab.calcs
+		if not calcs then return nil end
+
+		local okBase, baseEnv, cPlayer, cEnemy, cMinion = pcall(calcs.initEnv, b, "CALCULATOR", override)
+		if not okBase or not baseEnv or not baseEnv.player then return nil end
+		pcall(calcs.perform, baseEnv, true) -- skipEHP=true on base player pass for speed; aux minions run skipEHP=false
+
+		local hasLiege = buildHasLiegeOfPrimordial(b)
+		local hasMI = _minionSurv.detectMinionInstability(b, nil, baseEnv.player.modDB, nil, true)
+		local groupIndexMap = {}
+		if b.skillsTab and type(b.skillsTab.socketGroupList) == "table" then
+			for idx, grp in ipairs(b.skillsTab.socketGroupList) do
+				groupIndexMap[grp] = idx
+			end
+		end
+		local accel = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skills = true, everything = true }
+		local afterList = {}
+
+		for _, baseEntry in ipairs(baseAuxList) do
+			if deadlineMs and GetTime() > deadlineMs then break end
+			local targetName = normSkillName(baseEntry.skillName)
+			local targetSk = nil
+			for _, sk in ipairs(baseEnv.player.activeSkillList or {}) do
+				if sk and sk.minion and not (sk.skillFlags and sk.skillFlags.disable) then
+					local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+					local n = normSkillName(ge and ge.name or "")
+					local gIdx = (sk.socketGroup and groupIndexMap[sk.socketGroup]) or 0
+					if n == targetName and (baseEntry.groupIndex == 0 or gIdx == baseEntry.groupIndex) then
+						targetSk = sk
+						break
+					end
+				end
+			end
+			if targetSk then
+				local okSub, subEnv = pcall(calcs.initEnv, b, "CALCULATOR", override, {
+					cachedPlayerDB = cPlayer,
+					cachedEnemyDB = cEnemy,
+					cachedMinionDB = cMinion,
+					env = baseEnv,
+					accelerate = accel,
+				})
+				if okSub and subEnv then
+					subEnv.player.mainSkill = targetSk
+					local okPerf = pcall(calcs.perform, subEnv, false)
+					if okPerf and subEnv.minion and subEnv.minion.output then
+						local info = _minionSurv.extractFromMinionOutput(subEnv.minion.output, targetSk, b, hasMI, hasLiege)
+						if info.known then
+							afterList[#afterList + 1] = {
+								key = baseEntry.key,
+								groupIndex = baseEntry.groupIndex,
+								skillName = info.skillName,
+								minionName = info.minionTypeName,
+								tier = info.tier,
+								protected = info.protected,
+								known = true,
+								life = math.floor(info.life + 0.5),
+								energyShield = math.floor(info.energyShield + 0.5),
+								ehp = math.floor(info.ehp + 0.5),
+								physMaxHit = math.floor(info.physMaxHit + 0.5),
+								eleMaxHit = math.floor(info.eleMaxHit + 0.5),
+								fireRes = math.floor(info.fireRes + 0.5),
+								fireResMax = math.floor(info.fireResMax + 0.5),
+								coldRes = math.floor(info.coldRes + 0.5),
+								coldResMax = math.floor(info.coldResMax + 0.5),
+								lightningRes = math.floor(info.lightningRes + 0.5),
+								lightningResMax = math.floor(info.lightningResMax + 0.5),
+								chaosRes = math.floor(info.chaosRes + 0.5),
+								chaosResMax = math.floor(info.chaosResMax + 0.5),
+								lifeRegen = tonumber(string.format("%.1f", info.lifeRegen)),
+							}
+						end
+					end
+				end
+			end
+		end
+
+		return afterList
+	end
+
+	function _minionSurv.attachAuxAuditToCandidate(beforeMetrics, afterMetrics, delta, baseAuxList, afterAuxList)
+		if type(baseAuxList) ~= "table" or #baseAuxList == 0 or type(afterAuxList) ~= "table" or #afterAuxList == 0 then
+			return false, nil
+		end
+		if beforeMetrics then beforeMetrics.auxMinionSurvival = baseAuxList end
+		if afterMetrics then afterMetrics.auxMinionSurvival = afterAuxList end
+
+		local byKey = {}
+		for _, a in ipairs(afterAuxList) do byKey[a.key] = a end
+		local impacts = {}
+		local worstLifePct = 0
+		local worstEhpPct = 0
+		local anyResDropped = false
+		local broken = false
+		local brokenCode = nil
+
+		for _, bItem in ipairs(baseAuxList) do
+			local aItem = byKey[bItem.key]
+			if aItem and bItem.known and aItem.known and bItem.protected then
+				local lifePct = bItem.life > 0 and ((aItem.life - bItem.life) / bItem.life * 100) or 0
+				local ehpPct = bItem.ehp > 0 and ((aItem.ehp - bItem.ehp) / bItem.ehp * 100) or 0
+				local physPct = bItem.physMaxHit > 0 and ((aItem.physMaxHit - bItem.physMaxHit) / bItem.physMaxHit * 100) or 0
+				local fireDrop = bItem.fireRes - aItem.fireRes
+				local coldDrop = bItem.coldRes - aItem.coldRes
+				local lightDrop = bItem.lightningRes - aItem.lightningRes
+				local chaosDrop = bItem.chaosRes - aItem.chaosRes
+				local eleUncap = (bItem.fireRes >= bItem.fireResMax - 0.5 and aItem.fireRes < aItem.fireResMax - 0.5)
+					or (bItem.coldRes >= bItem.coldResMax - 0.5 and aItem.coldRes < aItem.coldResMax - 0.5)
+					or (bItem.lightningRes >= bItem.lightningResMax - 0.5 and aItem.lightningRes < aItem.lightningResMax - 0.5)
+				local eleFurtherDrop = (bItem.fireRes < bItem.fireResMax - 0.5 and fireDrop >= 6)
+					or (bItem.coldRes < bItem.coldResMax - 0.5 and coldDrop >= 6)
+					or (bItem.lightningRes < bItem.lightningResMax - 0.5 and lightDrop >= 6)
+				if eleUncap or eleFurtherDrop then
+					anyResDropped = true
+					broken = true
+					brokenCode = brokenCode or "AUX_MINION_RES_UNCAP"
+				end
+				if bItem.tier == "critical" and bItem.chaosRes >= 0 and aItem.chaosRes < 0 then
+					anyResDropped = true
+					broken = true
+					brokenCode = brokenCode or "AUX_MINION_CHAOS_RES_DROP"
+				end
+				if lifePct <= -18 or (ehpPct <= -25 and physPct <= -12) then
+					broken = true
+					brokenCode = brokenCode or "AUX_MINION_SURVIVAL_REGRESSION"
+				end
+				if lifePct < worstLifePct then worstLifePct = lifePct end
+				if ehpPct < worstEhpPct then worstEhpPct = ehpPct end
+				impacts[#impacts + 1] = {
+					skillName = bItem.skillName,
+					minionName = bItem.minionName,
+					tier = bItem.tier,
+					lifePct = tonumber(string.format("%.1f", lifePct)),
+					ehpPct = tonumber(string.format("%.1f", ehpPct)),
+					fireResDiff = aItem.fireRes - bItem.fireRes,
+					coldResDiff = aItem.coldRes - bItem.coldRes,
+					lightningResDiff = aItem.lightningRes - bItem.lightningRes,
+					chaosResDiff = aItem.chaosRes - bItem.chaosRes,
+					eleUncap = eleUncap or eleFurtherDrop,
+				}
+			end
+		end
+
+		if delta then
+			delta.auxMinionImpacts = impacts
+			delta.auxMinionWorstLifePct = tonumber(string.format("%.1f", worstLifePct))
+			delta.auxMinionWorstEhpPct = tonumber(string.format("%.1f", worstEhpPct))
+			delta.auxMinionResDropped = anyResDropped
+		end
+		return broken, brokenCode
+	end
+
+	function _minionSurv.isMinionHardConstraintBroken(before, after, opts)
+		if not before or not after then return false, nil end
+		if opts and opts.ignoreMinionSurvival then return false, nil end
+
+		-- 1. Main permanent/critical minion survival guard (zero-cost from output.Minion)
+		if before.minionSurvivalKnown == true and after.minionSurvivalKnown == true
+			and before.minionSurvivalProtected == true and after.hasMinionInstability ~= true then
+			local checks = {
+				{ before.minionFireRes, before.minionFireResMax or 75, after.minionFireRes, after.minionFireResMax or 75 },
+				{ before.minionColdRes, before.minionColdResMax or 75, after.minionColdRes, after.minionColdResMax or 75 },
+				{ before.minionLightningRes, before.minionLightningResMax or 75, after.minionLightningRes, after.minionLightningResMax or 75 },
+			}
+			for _, c in ipairs(checks) do
+				local bVal, bMax, aVal, aMax = num(c[1], 0), num(c[2], 75), num(c[3], 0), num(c[4], 75)
+				if bVal >= bMax - 0.5 and aVal < aMax - 0.5 then
+					return true, "MINION_RES_UNCAP"
+				end
+				if bVal < bMax - 0.5 and (bVal - aVal) >= 5 then
+					return true, "MINION_RES_UNCAP"
+				end
+			end
+
+			local bChaos = num(before.minionChaosRes, 0)
+			local aChaos = num(after.minionChaosRes, 0)
+			local bChaosMax = num(before.minionChaosResMax, 75)
+			local aChaosMax = num(after.minionChaosResMax, 75)
+			if (bChaos >= bChaosMax - 0.5 and aChaos < aChaosMax - 0.5)
+				or (bChaos >= 20 and aChaos < 0) then
+				return true, "MINION_CHAOS_RES_DROP"
+			end
+
+			local bLife = num(before.minionLife, 0)
+			local aLife = num(after.minionLife, 0)
+			local lifePct = bLife > 0 and ((aLife - bLife) / bLife * 100) or 0
+			local bEhp = num(before.minionEhp, 0)
+			local aEhp = num(after.minionEhp, 0)
+			local ehpPct = bEhp > 0 and ((aEhp - bEhp) / bEhp * 100) or 0
+			local bPhys = num(before.minionPhysMaxHit, 0)
+			local aPhys = num(after.minionPhysMaxHit, 0)
+			local physPct = bPhys > 0 and ((aPhys - bPhys) / bPhys * 100) or 0
+
+			if lifePct <= -15 or (ehpPct <= -20 and physPct <= -12) then
+				return true, "MINION_SURVIVAL_REGRESSION"
+			end
+
+			local bRegen = num(before.minionLifeRegen, 0)
+			local aRegen = num(after.minionLifeRegen, 0)
+			if bRegen >= 200 and (bRegen - aRegen) >= 150 and aRegen < bRegen * 0.55 then
+				return true, "MINION_SUSTAIN_DROP"
+			end
+		end
+
+		-- 2. Auxiliary protected minions (when Top-K audit attached auxMinionSurvival)
+		if type(before.auxMinionSurvival) == "table" and type(after.auxMinionSurvival) == "table" then
+			local byKey = {}
+			for _, a in ipairs(after.auxMinionSurvival) do byKey[a.key] = a end
+			for _, bItem in ipairs(before.auxMinionSurvival) do
+				local aItem = byKey[bItem.key]
+				if aItem and bItem.known and aItem.known and bItem.protected then
+					if (bItem.fireRes >= bItem.fireResMax - 0.5 and aItem.fireRes < aItem.fireResMax - 0.5)
+						or (bItem.coldRes >= bItem.coldResMax - 0.5 and aItem.coldRes < aItem.coldResMax - 0.5)
+						or (bItem.lightningRes >= bItem.lightningResMax - 0.5 and aItem.lightningRes < aItem.lightningResMax - 0.5)
+						or (bItem.fireRes < bItem.fireResMax - 0.5 and (bItem.fireRes - aItem.fireRes) >= 6)
+						or (bItem.coldRes < bItem.coldResMax - 0.5 and (bItem.coldRes - aItem.coldRes) >= 6)
+						or (bItem.lightningRes < bItem.lightningResMax - 0.5 and (bItem.lightningRes - aItem.lightningRes) >= 6) then
+						return true, "AUX_MINION_RES_UNCAP"
+					end
+					if bItem.tier == "critical" and bItem.chaosRes >= 0 and aItem.chaosRes < 0 then
+						return true, "AUX_MINION_CHAOS_RES_DROP"
+					end
+					local lifePct = bItem.life > 0 and ((aItem.life - bItem.life) / bItem.life * 100) or 0
+					local ehpPct = bItem.ehp > 0 and ((aItem.ehp - bItem.ehp) / bItem.ehp * 100) or 0
+					local physPct = bItem.physMaxHit > 0 and ((aItem.physMaxHit - bItem.physMaxHit) / bItem.physMaxHit * 100) or 0
+					if lifePct <= -18 or (ehpPct <= -25 and physPct <= -12) then
+						return true, "AUX_MINION_SURVIVAL_REGRESSION"
+					end
+				end
+			end
+		end
+
+		return false, nil
+	end
+
+	function _minionSurv.isSoftProtectedMinionDefenseNode(node, stats)
+		if not node then return false end
+		local dnLower = tostring(node.dn or ""):lower()
+		if SOFT_PROTECTED_MINION_DEFENSE_NODES[dnLower] == true then
+			return true
+		end
+		for _, line in ipairs(stats or {}) do
+			local lower = tostring(line or ""):lower()
+			if lower:find("minions", 1, true) then
+				if lower:find("maximum life", 1, true)
+					or lower:find("elemental resistance", 1, true)
+					or lower:find("chaos resistance", 1, true)
+					or lower:find("regenerate", 1, true)
+					or lower:find("recover", 1, true)
+					or lower:find("leech", 1, true)
+					or lower:find("chance to block", 1, true)
+					or lower:find("physical damage reduction", 1, true)
+					or lower:find("cannot take damage", 1, true)
+					or lower:find("extra maximum energy shield", 1, true) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	_minionSurv.buildHasLiegeOfPrimordial = buildHasLiegeOfPrimordial
 end
 
 local SINGLE_ONLY_MINION_SKILLS = {
@@ -3107,6 +3906,10 @@ local function extractMetrics(output, buildObj, ctx)
 		end
 	end
 
+	local hasMinionInstability = _minionSurv.detectMinionInstability(buildObj, ksSet, mainModDB, removedSet, isMainOutput)
+	local hasLiegeOfPrimordial = _minionSurv.buildHasLiegeOfPrimordial(buildObj)
+	local minionSurv = _minionSurv.extractFromMinionOutput(output.Minion, player and player.mainSkill or nil, buildObj, hasMinionInstability, hasLiegeOfPrimordial)
+
 	return {
 		activeDpsField = activeDpsField,
 		primaryDps = primaryDps,
@@ -3249,6 +4052,42 @@ local function extractMetrics(output, buildObj, ctx)
 		eldritchBattery = eldritchBattery,
 		bloodMagic = bloodMagic,
 		defenseMechanics = defenseMechanics,
+		hasMinionInstability = hasMinionInstability,
+		minionSurvivalKnown = minionSurv.known,
+		minionSurvivalTier = minionSurv.tier,
+		minionSurvivalProtected = minionSurv.protected,
+		minionSkillName = minionSurv.skillName,
+		minionTypeName = minionSurv.minionTypeName,
+		minionLevel = minionSurv.level,
+		minionLife = minionSurv.life,
+		minionEnergyShield = minionSurv.energyShield,
+		minionEhp = minionSurv.ehp,
+		minionPhysMaxHit = minionSurv.physMaxHit,
+		minionFireMaxHit = minionSurv.fireMaxHit,
+		minionColdMaxHit = minionSurv.coldMaxHit,
+		minionLightningMaxHit = minionSurv.lightningMaxHit,
+		minionChaosMaxHit = minionSurv.chaosMaxHit,
+		minionEleMaxHit = minionSurv.eleMaxHit,
+		minionFireRes = minionSurv.fireRes,
+		minionColdRes = minionSurv.coldRes,
+		minionLightningRes = minionSurv.lightningRes,
+		minionChaosRes = minionSurv.chaosRes,
+		minionFireResMax = minionSurv.fireResMax,
+		minionColdResMax = minionSurv.coldResMax,
+		minionLightningResMax = minionSurv.lightningResMax,
+		minionChaosResMax = minionSurv.chaosResMax,
+		minionFireResOverCap = minionSurv.fireResOverCap,
+		minionColdResOverCap = minionSurv.coldResOverCap,
+		minionLightningResOverCap = minionSurv.lightningResOverCap,
+		minionChaosResOverCap = minionSurv.chaosResOverCap,
+		minionLifeRegen = minionSurv.lifeRegen,
+		minionEsRegen = minionSurv.esRegen,
+		minionLifeLeechRate = minionSurv.lifeLeechRate,
+		minionArmour = minionSurv.armour,
+		minionPhysReduction = minionSurv.physReduction,
+		minionBlockChance = minionSurv.blockChance,
+		minionSpellBlockChance = minionSurv.spellBlockChance,
+		minionSpellSuppressionChance = minionSurv.suppressionChance,
 	}
 end
 
@@ -3407,6 +4246,11 @@ local function isHardConstraintBroken(before, after, configuredSpectres, opts)
 			end
 		end
 	end
+	-- 8. Permanent / Critical Minion survivability guard
+	local mBroken, mCode = _minionSurv.isMinionHardConstraintBroken(before, after, opts)
+	if mBroken then
+		return true, mCode
+	end
 	return false, nil
 end
 
@@ -3442,7 +4286,19 @@ local function computeDelta(before, after)
 	else
 		ehpAsymptotic = (bInflation >= 15 and aInflation >= 15)
 	end
-	local out = {
+
+	local minionSurvKnown = (before.minionSurvivalKnown == true and after.minionSurvivalKnown == true)
+	local minionLifeDiff = minionSurvKnown and (num(after.minionLife, 0) - num(before.minionLife, 0)) or 0
+	local minionLifePct = (minionSurvKnown and num(before.minionLife, 0) > 0) and (minionLifeDiff / num(before.minionLife, 0) * 100) or 0
+	local minionEhpDiff = minionSurvKnown and (num(after.minionEhp, 0) - num(before.minionEhp, 0)) or 0
+	local minionEhpPct = (minionSurvKnown and num(before.minionEhp, 0) > 0) and (minionEhpDiff / num(before.minionEhp, 0) * 100) or 0
+	local minionPhysMaxHitDiff = minionSurvKnown and (num(after.minionPhysMaxHit, 0) - num(before.minionPhysMaxHit, 0)) or 0
+	local minionPhysMaxHitPct = (minionSurvKnown and num(before.minionPhysMaxHit, 0) > 0) and (minionPhysMaxHitDiff / num(before.minionPhysMaxHit, 0) * 100) or 0
+	local bMinionEleMaxHit = num(before.minionEleMaxHit, 0)
+	local aMinionEleMaxHit = num(after.minionEleMaxHit, 0)
+	local minionEleMaxHitPct = (minionSurvKnown and bMinionEleMaxHit > 0) and ((aMinionEleMaxHit - bMinionEleMaxHit) / bMinionEleMaxHit * 100) or 0
+
+	local delta = {
 		dpsDiff = dpsDiff,
 		dpsPct = dpsPct,
 		ehpDiff = ehpDiff,
@@ -3471,9 +4327,26 @@ local function computeDelta(before, after)
 		lifeLeechRateDiff = num(after.lifeLeechRate, 0) - num(before.lifeLeechRate, 0),
 		manaLeechRateDiff = num(after.manaLeechRate, 0) - num(before.manaLeechRate, 0),
 		netManaRegenDiff = num(after.netManaRegen, 0) - num(before.netManaRegen, 0),
+		minionSurvivalActive = (minionSurvKnown and before.minionSurvivalProtected == true and before.hasMinionInstability ~= true and after.hasMinionInstability ~= true),
+		minionFragile = _minionSurv.isMinionFragile(before),
+		minionLifeDiff = minionLifeDiff,
+		minionLifePct = minionLifePct,
+		minionEhpDiff = minionEhpDiff,
+		minionEhpPct = minionEhpPct,
+		minionPhysMaxHitPct = minionPhysMaxHitPct,
+		minionEleMaxHitPct = minionEleMaxHitPct,
+		minionFireResDiff = minionSurvKnown and (num(after.minionFireRes, 0) - num(before.minionFireRes, 0)) or 0,
+		minionColdResDiff = minionSurvKnown and (num(after.minionColdRes, 0) - num(before.minionColdRes, 0)) or 0,
+		minionLightningResDiff = minionSurvKnown and (num(after.minionLightningRes, 0) - num(before.minionLightningRes, 0)) or 0,
+		minionChaosResDiff = minionSurvKnown and (num(after.minionChaosRes, 0) - num(before.minionChaosRes, 0)) or 0,
+		minionLifeRegenDiff = minionSurvKnown and (num(after.minionLifeRegen, 0) - num(before.minionLifeRegen, 0)) or 0,
+		minionEffectiveSurvPct = 0,
 	}
-	out.effectiveEhpPct = tonumber(string.format("%.2f", computeEffectiveEhpPct(out)))
-	return out
+	delta.effectiveEhpPct = tonumber(string.format("%.2f", computeEffectiveEhpPct(delta)))
+	if delta.minionSurvivalActive then
+		delta.minionEffectiveSurvPct = _minionSurv.computeEffectiveMinionSurvPct(before, after, delta)
+	end
+	return delta
 end
 
 local currentBuildXml = nil
@@ -5399,6 +6272,7 @@ local function buildSnapshot(b)
 		allocatedPassives = serializeAllocatedPassives(b),
 		allocatedAscendancyPassives = serializeAllocatedAscendancyPassives(b),
 		luminaryNodes = detectLuminaryNodesInEnv(b.calcsTab and b.calcsTab.mainEnv, b),
+		minionSurvivalList = _minionSurv.collectMinionSurvivalList(b),
 		config = serializeConfig(b),
 	}
 end
@@ -5977,6 +6851,7 @@ local function runOptimizeGems(b, params)
 	local baseMetrics = extractMetrics(calcBase, b)
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
+	local configuredSpectres = (b and type(b.spectreList) == "table") and #b.spectreList or 0
 	local upgrades = {}
 	local replacements = {}
 
@@ -6062,7 +6937,8 @@ local function runOptimizeGems(b, params)
 									delta.ehpPct = math.min(8, delta.ehpPct * 0.2)
 								end
 								local sc = scoreMetricsDelta(delta, objective)
-								if sc > 0.25 or delta.dpsPct > 0.3 or delta.ehpPct > 0.3 then
+								local minionSurvUpgrade = delta.minionSurvivalActive == true and (delta.minionLifePct > 1.0 or delta.minionEhpPct > 1.0)
+								if sc > 0.25 or delta.dpsPct > 0.3 or delta.ehpPct > 0.3 or minionSurvUpgrade then
 									upgrades[#upgrades + 1] = {
 										kind = cand.kind,
 										title = cand.label,
@@ -6181,33 +7057,35 @@ local function runOptimizeGems(b, params)
 					local ok, out = pcall(calcFunc, {}, useFullDPS)
 					if ok and out then
 						local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
-						local delta = computeDelta(baseMetrics, after)
-						local sc = scoreMetricsDelta(delta, objective)
-						if sc > 1.0 then
-							slotBest[#slotBest + 1] = {
-								kind = "replaceSupport",
-								title = "辅助替换：" .. origNameSpec .. " -> " .. gd.name .. " (" .. tostring(lvl) .. "/" .. tostring(qual) .. ")",
-								groupIndex = targetGroupIdx,
-								groupLabel = mainGroupLabel,
-								isMainGroup = isPrimaryGroup,
-								gemIndex = target.gIdx,
-								fromGem = origNameSpec,
-								toGem = gd.name,
-								toLevel = lvl,
-								toQuality = qual,
-								score = tonumber(string.format("%.2f", sc)),
-								before = baseMetrics,
-								after = after,
-								delta = delta,
-								patch = {
-									type = "replaceGem",
+						if not isHardConstraintBroken(baseMetrics, after, configuredSpectres) then
+							local delta = computeDelta(baseMetrics, after)
+							local sc = scoreMetricsDelta(delta, objective)
+							if sc > 1.0 then
+								slotBest[#slotBest + 1] = {
+									kind = "replaceSupport",
+									title = "辅助替换：" .. origNameSpec .. " -> " .. gd.name .. " (" .. tostring(lvl) .. "/" .. tostring(qual) .. ")",
 									groupIndex = targetGroupIdx,
+									groupLabel = mainGroupLabel,
+									isMainGroup = isPrimaryGroup,
 									gemIndex = target.gIdx,
-									gemName = gd.name,
-									level = lvl,
-									quality = qual,
-								},
-							}
+									fromGem = origNameSpec,
+									toGem = gd.name,
+									toLevel = lvl,
+									toQuality = qual,
+									score = tonumber(string.format("%.2f", sc)),
+									before = baseMetrics,
+									after = after,
+									delta = delta,
+									patch = {
+										type = "replaceGem",
+										groupIndex = targetGroupIdx,
+										gemIndex = target.gIdx,
+										gemName = gd.name,
+										level = lvl,
+										quality = qual,
+									},
+								}
+							end
 						end
 					end
 				end
@@ -6383,9 +7261,30 @@ local function runOptimizeAnoints(b, params)
 	end
 
 	table.sort(candidates, function(a, b2) return a.score > b2.score end)
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 60) or nil
 	local trimmed = {}
-	for i = 1, math.min(#candidates, limit) do
-		trimmed[#trimmed + 1] = candidates[i]
+	for i = 1, #candidates do
+		if #trimmed >= limit then break end
+		local cand = candidates[i]
+		local auxBroken = false
+		if #baseAuxList > 0 and auxDeadline and (GetTime() or 0) <= auxDeadline then
+			local targetNode = b.spec.tree.nodes and b.spec.tree.nodes[cand.nodeId]
+			if targetNode then
+				local ov = { addNodes = { [targetNode] = true } }
+				if amuletWithoutAnoint then
+					ov.repSlotName = "Amulet"
+					ov.repItem = amuletWithoutAnoint
+				end
+				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, ov, auxDeadline)
+				if afterAux then
+					auxBroken = _minionSurv.attachAuxAuditToCandidate(cand.before, cand.after, cand.delta, baseAuxList, afterAux)
+				end
+			end
+		end
+		if not auxBroken then
+			trimmed[#trimmed + 1] = cand
+		end
 	end
 	return { currentAnoint = currentAnointName, candidates = trimmed }
 end
@@ -6561,6 +7460,9 @@ local function isSoftProtectedPassiveNode(b, node)
 		return true
 	end
 	local stats = resolveNodeStats(b, node)
+	if _minionSurv.isSoftProtectedMinionDefenseNode(node, stats) then
+		return true
+	end
 	for _, line in ipairs(stats) do
 		local lower = tostring(line or ""):lower()
 		if lower:find("cannot be frozen", 1, true)
@@ -7104,6 +8006,69 @@ local function runAnalyzePassives(b, params)
 	local topSwaps = {}
 	for i = 1, math.min(#swaps, 6) do topSwaps[#topSwaps + 1] = swaps[i] end
 
+	-- Lightweight Top-K auxiliary minion survivability audit (AG / Support Spectres / Golems)
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	if #baseAuxList > 0 then
+		local auxDeadline = (GetTime() or 0) + 65
+		local safeWeak = {}
+		for _, w in ipairs(topWeak) do
+			local wn = b.spec.nodes and b.spec.nodes[w.nodeId]
+			local auxBroken = false
+			if wn and (GetTime() or 0) <= auxDeadline then
+				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = { [wn] = true } }, auxDeadline)
+				if afterAux then
+					auxBroken = _minionSurv.attachAuxAuditToCandidate(w.before, w.after, w.delta, baseAuxList, afterAux)
+				end
+			end
+			if not auxBroken then
+				safeWeak[#safeWeak + 1] = w
+			end
+		end
+		topWeak = safeWeak
+
+		local safeMastery = {}
+		for _, ms in ipairs(topMasterySwaps) do
+			local mn = b.spec.nodes and b.spec.nodes[ms.nodeId]
+			local eff = b.spec.tree and b.spec.tree.masteryEffects and b.spec.tree.masteryEffects[ms.effectId]
+			local auxBroken = false
+			if mn and eff and (GetTime() or 0) <= auxDeadline then
+				local effNode = buildMasteryEffectNode(b, mn, eff)
+				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = { [mn] = true }, addNodes = { [effNode] = true } }, auxDeadline)
+				if afterAux then
+					auxBroken = _minionSurv.attachAuxAuditToCandidate(ms.before, ms.after, ms.delta, baseAuxList, afterAux)
+				end
+			end
+			if not auxBroken then
+				safeMastery[#safeMastery + 1] = ms
+			end
+		end
+		topMasterySwaps = safeMastery
+
+		local safeSwaps = {}
+		for _, sw in ipairs(topSwaps) do
+			local auxBroken = false
+			if (GetTime() or 0) <= auxDeadline and sw.patch then
+				local remSet, addSet = {}, {}
+				for _, rid in ipairs(sw.patch.removeNodeIds or {}) do
+					local rn = b.spec.nodes and b.spec.nodes[rid]
+					if rn then remSet[rn] = true end
+				end
+				for _, aid in ipairs(sw.patch.addNodeIds or {}) do
+					local an = b.spec.nodes and b.spec.nodes[aid]
+					if an then addSet[an] = true end
+				end
+				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { removeNodes = remSet, addNodes = addSet }, auxDeadline)
+				if afterAux then
+					auxBroken = _minionSurv.attachAuxAuditToCandidate(sw.before, sw.after, sw.delta, baseAuxList, afterAux)
+				end
+			end
+			if not auxBroken then
+				safeSwaps[#safeSwaps + 1] = sw
+			end
+		end
+		topSwaps = safeSwaps
+	end
+
 	local focusNodeIds = {}
 	for _, w in ipairs(topWeak) do focusNodeIds[w.nodeId] = true end
 	for _, n in ipairs(topNext) do
@@ -7255,6 +8220,9 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_491450213", line = "Minions have 50% increased Critical Strike Chance", value = 50, label = "召唤生物暴击率", scope = "minionSlot" },
 	{ id = "explicit.stat_1854213750", line = "Minions have +30% to Critical Strike Multiplier", value = 30, label = "召唤生物暴击伤害", scope = "minionSlot" },
 	{ id = "explicit.stat_770672621", line = "Minions have 30% increased maximum Life", value = 30, label = "召唤生物最大生命", scope = "minionSlot" },
+	{ id = "explicit.stat_1423639565", line = "Minions have +20% to all Elemental Resistances", value = 20, label = "召唤生物全元素抗性", scope = "minionSlot" },
+	{ id = "explicit.stat_3837707023", line = "Minions have +20% to Chaos Resistance", value = 20, label = "召唤生物混沌抗性", scope = "minionSlot" },
+	{ id = "explicit.stat_2479683456", line = "Minions Regenerate 2% of Life per second", value = 2, label = "召唤生物生命秒回", scope = "minionSlot" },
 }
 
 -- Regular Jewel (jewel.base) dedicated marginal stat probes (audited against CN & INTL catalogs)
@@ -7279,6 +8247,8 @@ local JEWEL_BASE_PROBE_MODS = {
 	{ id = "explicit.stat_3141070085", line = "10% increased Elemental Damage", value = 10, label = "元素伤害" },
 	{ id = "explicit.stat_1589917703", line = "Minions deal 16% increased Damage", value = 16, label = "召唤生物伤害" },
 	{ id = "explicit.stat_3091578504", line = "Minions have 6% increased Attack and Cast Speed", value = 6, label = "召唤生物攻施速" },
+	{ id = "explicit.stat_770672621", line = "Minions have 12% increased maximum Life", value = 12, label = "召唤生物最大生命" },
+	{ id = "explicit.stat_1423639565", line = "Minions have +10% to all Elemental Resistances", value = 10, label = "召唤生物全元素抗性" },
 	{ id = "explicit.stat_1263695895", line = "10% increased Light Radius", value = 10, label = "照亮范围" },
 	{ id = "explicit.stat_1880071428", line = "6% increased effect of Non-Curse Auras from your Skills", value = 6, label = "非诅咒光环效果" },
 	{ id = "pseudo.pseudo_total_elemental_resistance", line = "+12% to all Elemental Resistances", value = 36, label = "总元素抗性" },
@@ -7313,6 +8283,9 @@ local JEWEL_ABYSS_PROBE_MODS = {
 	{ id = "explicit.stat_3152982863", line = "Minions deal 18 to 30 additional Cold Damage", value = 24, label = "召唤冰霜点伤" },
 	{ id = "explicit.stat_2930653471", line = "Minions deal 6 to 48 additional Lightning Damage", value = 27, label = "召唤闪电点伤" },
 	{ id = "explicit.stat_2889601781", line = "Minions deal 18 to 28 additional Chaos Damage", value = 23, label = "召唤混沌点伤" },
+	{ id = "explicit.stat_770672621", line = "Minions have 12% increased maximum Life", value = 12, label = "召唤生物最大生命" },
+	{ id = "explicit.stat_1423639565", line = "Minions have +10% to all Elemental Resistances", value = 10, label = "召唤生物全元素抗性" },
+	{ id = "explicit.stat_2479683456", line = "Minions Regenerate 1% of Life per second", value = 1, label = "召唤生物生命秒回" },
 	{ id = "explicit.stat_3680664274", line = "+6% chance to Suppress Spell Damage", value = 6, label = "法术压制率" },
 	{ id = "explicit.stat_1871765599", line = "45% chance to Avoid being Shocked", value = 45, label = "避免感电" },
 	{ id = "explicit.stat_1783006896", line = "45% chance to Avoid being Ignited", value = 45, label = "避免点燃" },
@@ -7804,6 +8777,15 @@ local function computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
 		manaReservationGap = math.ceil(-emptyMetrics.manaUnreserved)
 	end
 
+	local minionEleResGap = 0
+	if baseMetrics.minionSurvivalKnown == true and emptyMetrics.minionSurvivalKnown == true
+		and baseMetrics.minionSurvivalProtected == true and baseMetrics.hasMinionInstability ~= true then
+		local mFireGap = math.max(0, math.ceil(math.min(num(baseMetrics.minionFireRes, 0), num(emptyMetrics.minionFireResMax, 75)) - num(emptyMetrics.minionFireRes, 0)))
+		local mColdGap = math.max(0, math.ceil(math.min(num(baseMetrics.minionColdRes, 0), num(emptyMetrics.minionColdResMax, 75)) - num(emptyMetrics.minionColdRes, 0)))
+		local mLightGap = math.max(0, math.ceil(math.min(num(baseMetrics.minionLightningRes, 0), num(emptyMetrics.minionLightningResMax, 75)) - num(emptyMetrics.minionLightningRes, 0)))
+		minionEleResGap = math.max(mFireGap, mColdGap, mLightGap)
+	end
+
 	return {
 		fireResGap = fireGap,
 		coldResGap = coldGap,
@@ -7816,6 +8798,7 @@ local function computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
 		suppressionGap = suppressionGap,
 		hitChanceGap = hitChanceGap,
 		manaReservationGap = manaReservationGap,
+		minionEleResGap = minionEleResGap,
 		eldritchImplicits = eldritchImplicits or {},
 	}
 end
@@ -7838,6 +8821,7 @@ local function buildCompensatedBaseRaw(baseName, slotGap)
 	if slotGap.suppressionGap > 0 then lines[#lines + 1] = "+" .. tostring(slotGap.suppressionGap) .. "% chance to Suppress Spell Damage" end
 	if slotGap.hitChanceGap > 0 then lines[#lines + 1] = "+600 to Accuracy Rating" end
 	if slotGap.manaReservationGap > 0 then lines[#lines + 1] = "12% increased Mana Reservation Efficiency of Skills" end
+	if (slotGap.minionEleResGap or 0) > 0 then lines[#lines + 1] = "Minions have +" .. tostring(slotGap.minionEleResGap) .. "% to all Elemental Resistances" end
 	return table.concat(lines, "\n") .. "\n"
 end
 
@@ -8610,9 +9594,29 @@ local function runScreenSlotUniques(b, params)
 	end
 
 	table.sort(candidates, function(a, b2) return a.score > b2.score end)
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 55) or nil
 	local trimmed = {}
-	for i = 1, math.min(#candidates, limit) do
-		trimmed[#trimmed + 1] = candidates[i]
+	for i = 1, #candidates do
+		if #trimmed >= limit then break end
+		local cand = candidates[i]
+		local auxBroken = false
+		if #baseAuxList > 0 and auxDeadline and (GetTime() or 0) <= auxDeadline and cand.rawText then
+			local okIt, repItem = pcall(function()
+				local it = new("Item"):Item(cand.rawText)
+				if it and it.base then it:NormaliseQuality() end
+				return it
+			end)
+			if okIt and repItem and repItem.base then
+				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = slotName, repItem = repItem }, auxDeadline)
+				if afterAux then
+					auxBroken = _minionSurv.attachAuxAuditToCandidate(cand.before, cand.after, cand.delta, baseAuxList, afterAux)
+				end
+			end
+		end
+		if not auxBroken then
+			trimmed[#trimmed + 1] = cand
+		end
 	end
 	return { slotName = slotName, candidates = trimmed }
 end
@@ -8996,6 +10000,8 @@ local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDP
 	-- Priority 3: Allocated regular rare/magic/normal jewel with minimal removal loss & no hard-constraint break
 	if #rareSockets > 0 then
 		local blankWeItem = new("Item"):Item(buildVirtualWatchersEyeRaw({}))
+		local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+		local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 40) or nil
 		local bestSafe = nil
 		local skippedByConstraint = 0
 		for _, rs in ipairs(rareSockets) do
@@ -9003,6 +10009,12 @@ local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDP
 			if okCalc and out then
 				local afterBlank = extractMetrics(out, b)
 				local broken = isHardConstraintBroken(baseMetrics, afterBlank, configuredSpectres)
+				if not broken and #baseAuxList > 0 and auxDeadline and (GetTime() or 0) <= auxDeadline then
+					local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = rs.slotName, repItem = blankWeItem }, auxDeadline)
+					if afterAux then
+						broken = _minionSurv.attachAuxAuditToCandidate(nil, afterBlank, nil, baseAuxList, afterAux)
+					end
+				end
 				if not broken then
 					local delta = computeDelta(baseMetrics, afterBlank)
 					local netDeltaScore = scoreMetricsDelta(delta, objective)
@@ -9263,6 +10275,37 @@ local function runOptimizeWatchersEye(b, params)
 	local doubleTop = {}
 	for i = 1, math.min(#doubleAll, doubleLimit) do
 		doubleTop[#doubleTop + 1] = doubleAll[i]
+	end
+
+	-- Lightweight Top-K aux minion audit when replacing an existing jewel/WE
+	if target.targetMode == "replace_rare" or target.targetMode == "replace_existing_we" then
+		local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+		if #baseAuxList > 0 then
+			local auxDeadline = (GetTime() or 0) + 45
+			local function auditWeList(list)
+				local kept = {}
+				for _, entry in ipairs(list) do
+					local auxBroken = false
+					if (GetTime() or 0) <= auxDeadline and entry.rawText then
+						local okIt, repItem = pcall(function() return new("Item"):Item(entry.rawText) end)
+						if okIt and repItem and repItem.base then
+							local ov = { repSlotName = target.targetSlotName, repItem = repItem }
+							if target.virtualNode then ov.addNodes = { [target.virtualNode] = true } end
+							local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, ov, auxDeadline)
+							if afterAux then
+								auxBroken = _minionSurv.attachAuxAuditToCandidate(entry.before, entry.after, entry.delta, baseAuxList, afterAux)
+							end
+						end
+					end
+					if not auxBroken then
+						kept[#kept + 1] = entry
+					end
+				end
+				return kept
+			end
+			singleTop = auditWeList(singleTop)
+			doubleTop = auditWeList(doubleTop)
+		end
 	end
 
 	return {
@@ -9657,6 +10700,36 @@ local function runEvaluateReferenceDiffBatch(b, params)
 		end
 	end
 
+	-- Lightweight Top-K auxiliary minion survivability audit for reference diff slot/jewel candidates
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	if #baseAuxList > 0 then
+		local auxDeadline = (GetTime() or 0) + 55
+		local slotOrder = {}
+		for idx, r in ipairs(slotResults) do
+			if r and r.ok and params.slotCandidates and params.slotCandidates[idx] then
+				slotOrder[#slotOrder + 1] = { idx = idx, score = tonumber(r.score) or -999 }
+			end
+		end
+		table.sort(slotOrder, function(a, b2) return a.score > b2.score end)
+		for k = 1, math.min(#slotOrder, 6) do
+			if (GetTime() or 0) > auxDeadline then break end
+			local idx = slotOrder[k].idx
+			local r = slotResults[idx]
+			local cand = params.slotCandidates[idx]
+			local okIt, repItem = pcall(function()
+				local it = new("Item"):Item(cand.rawText)
+				if it and it.base then it:NormaliseQuality() end
+				return it
+			end)
+			if okIt and repItem and repItem.base then
+				local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, { repSlotName = r.slotName, repItem = repItem }, auxDeadline)
+				if afterAux then
+					_minionSurv.attachAuxAuditToCandidate(r.before, r.after, r.delta, baseAuxList, afterAux)
+				end
+			end
+		end
+	end
+
 	return {
 		before = baseMetrics,
 		slotResults = slotResults,
@@ -9687,6 +10760,9 @@ local function runEvaluateMultiPatchBundles(b, params)
 	local tempIdCounter = math.max(maxExistingId + 10000, 900000)
 
 	local results = {}
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	local auxDeadline = #baseAuxList > 0 and ((GetTime() or 0) + 55) or nil
+	local auxCheckedCount = 0
 	for idx, bundle in ipairs(params.bundles or {}) do
 		local bundleId = bundle.id or idx
 		local patches = type(bundle.patches) == "table" and bundle.patches or {}
@@ -9946,6 +11022,13 @@ local function runEvaluateMultiPatchBundles(b, params)
 						end
 						local after = extractMetrics(out, b, { defenseMechanics = afterDM, spec = bundleOverride.spec })
 						local delta = computeDelta(baseMetrics, after)
+						if #baseAuxList > 0 and auxCheckedCount < 6 and auxDeadline and (GetTime() or 0) <= auxDeadline then
+							auxCheckedCount = auxCheckedCount + 1
+							local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, bundleOverride, auxDeadline)
+							if afterAux then
+								_minionSurv.attachAuxAuditToCandidate(baseMetrics, after, delta, baseAuxList, afterAux)
+							end
+						end
 						outcome = {
 							id = bundleId,
 							ok = true,
@@ -9983,6 +11066,7 @@ local handlers = {}
 function handlers.ping()
 	return {
 		ok = true,
+		bridgeVersion = "1.1.0",
 		jit = jit and jit.version or _VERSION,
 		pobVersion = launch and launch.versionNumber or "unknown",
 		lutCacheConfigured = _timeless.lutCacheDir ~= "",
@@ -10026,6 +11110,7 @@ function handlers.evaluatePatches(params)
 	if not xml then error("No build loaded") end
 	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	local before = extractMetrics(b.calcsTab.mainOutput, b)
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
 
 	local patches = params.patches or {}
 	for _, patch in ipairs(patches) do
@@ -10033,10 +11118,17 @@ function handlers.evaluatePatches(params)
 	end
 	flushBuild()
 	local after = extractMetrics(b.calcsTab.mainOutput, b)
+	local delta = computeDelta(before, after)
+	if #baseAuxList > 0 then
+		local afterAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+		if #afterAuxList > 0 then
+			_minionSurv.attachAuxAuditToCandidate(before, after, delta, baseAuxList, afterAuxList)
+		end
+	end
 	local result = {
 		before = before,
 		after = after,
-		delta = computeDelta(before, after),
+		delta = delta,
 	}
 	if params.includeXml then
 		result.patchedXml = b:SaveDB("advisor")
@@ -10093,6 +11185,7 @@ function handlers.evaluateCandidateItems(params)
 	end
 
 	local results = {}
+	local overrideByResultIdx = {}
 
 	for _, cand in ipairs(params.candidates or {}) do
 		local targetSlot = cand.slotName or defaultSlotName
@@ -10132,14 +11225,17 @@ function handlers.evaluateCandidateItems(params)
 						and { overrideForDefense = override }
 						or { defenseMechanics = baseLightDM }
 					local after = extractMetrics(out, b, candCtx)
-					results[#results + 1] = {
+					local delta = computeDelta(baseMetrics, after)
+					local resIdx = #results + 1
+					results[resIdx] = {
 						id = cand.id,
 						slotName = targetSlot,
 						ok = true,
 						before = baseMetrics,
 						after = after,
-						delta = computeDelta(baseMetrics, after),
+						delta = delta,
 					}
+					overrideByResultIdx[resIdx] = override
 				else
 					results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(out) }
 				end
@@ -10148,6 +11244,31 @@ function handlers.evaluateCandidateItems(params)
 			results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(newItem or "Missing slotName") }
 		end
 	end
+
+	-- Lightweight Top-K auxiliary minion survivability audit for candidate items
+	local baseAuxList = _minionSurv.collectProtectedAuxBaseline(b, 3)
+	if #baseAuxList > 0 then
+		local auxObjective = params.objective or "balanced"
+		local ranked = {}
+		for idx, r in ipairs(results) do
+			if r and r.ok and overrideByResultIdx[idx] then
+				ranked[#ranked + 1] = { idx = idx, sc = scoreMetricsDelta(r.delta, auxObjective) }
+			end
+		end
+		table.sort(ranked, function(a, b2) return a.sc > b2.sc end)
+		local auxDeadline = (GetTime() or 0) + 60
+		local maxAuxAudit = math.min(#ranked, tonumber(params.auxAuditTopK) or 10)
+		for k = 1, maxAuxAudit do
+			if (GetTime() or 0) > auxDeadline then break end
+			local idx = ranked[k].idx
+			local r = results[idx]
+			local afterAux = _minionSurv.evaluateAuxForOverride(b, baseAuxList, overrideByResultIdx[idx], auxDeadline)
+			if afterAux then
+				_minionSurv.attachAuxAuditToCandidate(r.before, r.after, r.delta, baseAuxList, afterAux)
+			end
+		end
+	end
+
 	return { before = baseMetrics, results = results }
 end
 

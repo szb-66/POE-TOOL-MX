@@ -125,6 +125,19 @@
                     EHP {{ fmtPct(item.ehpPct) }}
                   </span>
                   <el-tooltip
+                    v-if="resolveMinionDelta(item.activeCard)"
+                    :content="resolveMinionDelta(item.activeCard).tooltip"
+                    placement="top"
+                    :show-after="160"
+                  >
+                    <span
+                      class="delta-pill swap-health-pill cursor-help"
+                      :class="`tone-${resolveMinionDelta(item.activeCard).tone}`"
+                    >
+                      {{ resolveMinionDelta(item.activeCard).text }}
+                    </span>
+                  </el-tooltip>
+                  <el-tooltip
                     v-if="resolveSwapHealth(item.activeCard)"
                     :content="resolveSwapHealth(item.activeCard).tooltip"
                     placement="top"
@@ -412,6 +425,19 @@
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.ehpPct)">EHP {{ fmtPct(resolveGroupActiveCard(group).delta?.ehpPct) }}</span>
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.dpsPct)">DPS {{ fmtPct(resolveGroupActiveCard(group).delta?.dpsPct) }}</span>
                       <el-tooltip
+                        v-if="resolveMinionDelta(resolveGroupActiveCard(group))"
+                        :content="resolveMinionDelta(resolveGroupActiveCard(group)).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveMinionDelta(resolveGroupActiveCard(group)).tone}`"
+                        >
+                          {{ resolveMinionDelta(resolveGroupActiveCard(group)).text }}
+                        </span>
+                      </el-tooltip>
+                      <el-tooltip
                         v-if="resolveSwapHealth(resolveGroupActiveCard(group))"
                         :content="resolveSwapHealth(resolveGroupActiveCard(group)).tooltip"
                         placement="top"
@@ -620,6 +646,19 @@
                     <span class="delta-pill" :class="deltaClass(anointGroup.primary.delta?.dpsPct)">DPS {{ fmtPct(anointGroup.primary.delta?.dpsPct) }}</span>
                     <span class="delta-pill" :class="deltaClass(anointGroup.primary.delta?.ehpPct)">EHP {{ fmtPct(anointGroup.primary.delta?.ehpPct) }}</span>
                     <el-tooltip
+                      v-if="resolveMinionDelta(anointGroup.primary)"
+                      :content="resolveMinionDelta(anointGroup.primary).tooltip"
+                      placement="top"
+                      :show-after="160"
+                    >
+                      <span
+                        class="delta-pill swap-health-pill cursor-help"
+                        :class="`tone-${resolveMinionDelta(anointGroup.primary).tone}`"
+                      >
+                        {{ resolveMinionDelta(anointGroup.primary).text }}
+                      </span>
+                    </el-tooltip>
+                    <el-tooltip
                       v-if="resolveSwapHealth(anointGroup.primary)"
                       :content="resolveSwapHealth(anointGroup.primary).tooltip"
                       placement="top"
@@ -749,6 +788,19 @@
                     <div class="delta-group">
                       <span class="delta-pill" :class="deltaClass(group.primary.delta?.dpsPct)">DPS {{ fmtPct(group.primary.delta?.dpsPct) }}</span>
                       <span class="delta-pill" :class="deltaClass(group.primary.delta?.ehpPct)">EHP {{ fmtPct(group.primary.delta?.ehpPct) }}</span>
+                      <el-tooltip
+                        v-if="resolveMinionDelta(group.primary)"
+                        :content="resolveMinionDelta(group.primary).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveMinionDelta(group.primary).tone}`"
+                        >
+                          {{ resolveMinionDelta(group.primary).text }}
+                        </span>
+                      </el-tooltip>
                       <el-tooltip
                         v-if="resolveSwapHealth(group.primary)"
                         :content="resolveSwapHealth(group.primary).tooltip"
@@ -894,6 +946,19 @@
                     <div class="delta-group">
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.dpsPct)">DPS {{ fmtPct(resolveGroupActiveCard(group).delta?.dpsPct) }}</span>
                       <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.ehpPct)">EHP {{ fmtPct(resolveGroupActiveCard(group).delta?.ehpPct) }}</span>
+                      <el-tooltip
+                        v-if="resolveMinionDelta(resolveGroupActiveCard(group))"
+                        :content="resolveMinionDelta(resolveGroupActiveCard(group)).tooltip"
+                        placement="top"
+                        :show-after="160"
+                      >
+                        <span
+                          class="delta-pill swap-health-pill cursor-help"
+                          :class="`tone-${resolveMinionDelta(resolveGroupActiveCard(group)).tone}`"
+                        >
+                          {{ resolveMinionDelta(resolveGroupActiveCard(group)).text }}
+                        </span>
+                      </el-tooltip>
                       <el-tooltip
                         v-if="resolveSwapHealth(resolveGroupActiveCard(group))"
                         :content="resolveSwapHealth(resolveGroupActiveCard(group)).tooltip"
@@ -1366,6 +1431,19 @@
                           </el-tooltip>
                           <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
+                            v-if="resolveMinionDelta(card)"
+                            :content="resolveMinionDelta(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveMinionDelta(card).tone}`"
+                            >
+                              {{ resolveMinionDelta(card).text }}
+                            </span>
+                          </el-tooltip>
+                          <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
                             placement="top"
@@ -1632,6 +1710,19 @@
                             </span>
                           </el-tooltip>
                           <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveMinionDelta(card)"
+                            :content="resolveMinionDelta(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveMinionDelta(card).tone}`"
+                            >
+                              {{ resolveMinionDelta(card).text }}
+                            </span>
+                          </el-tooltip>
                           <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
@@ -2117,6 +2208,19 @@
                           </el-tooltip>
                           <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
+                            v-if="resolveMinionDelta(card)"
+                            :content="resolveMinionDelta(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveMinionDelta(card).tone}`"
+                            >
+                              {{ resolveMinionDelta(card).text }}
+                            </span>
+                          </el-tooltip>
+                          <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
                             placement="top"
@@ -2217,6 +2321,19 @@
                             </span>
                           </el-tooltip>
                           <span v-else class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                          <el-tooltip
+                            v-if="resolveMinionDelta(card)"
+                            :content="resolveMinionDelta(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveMinionDelta(card).tone}`"
+                            >
+                              {{ resolveMinionDelta(card).text }}
+                            </span>
+                          </el-tooltip>
                           <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
@@ -2456,6 +2573,19 @@
                           <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
                           <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
                           <el-tooltip
+                            v-if="resolveMinionDelta(card)"
+                            :content="resolveMinionDelta(card).tooltip"
+                            placement="top"
+                            :show-after="160"
+                          >
+                            <span
+                              class="delta-pill swap-health-pill cursor-help"
+                              :class="`tone-${resolveMinionDelta(card).tone}`"
+                            >
+                              {{ resolveMinionDelta(card).text }}
+                            </span>
+                          </el-tooltip>
+                          <el-tooltip
                             v-if="resolveSwapHealth(card)"
                             :content="resolveSwapHealth(card).tooltip"
                             placement="top"
@@ -2530,7 +2660,7 @@ import {
 } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 import PassiveTreeLocatorDialog from './PassiveTreeLocatorDialog.vue'
-import { formatSwapHealthDisplay } from './swapHealthDisplay.js'
+import { formatMinionDeltaBadge, formatSwapHealthDisplay } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
 const defenseGroupRef = ref(null)
@@ -2945,6 +3075,10 @@ function resolveRoiInfo(card, fallbackDcRate = null) {
 
 function resolveSwapHealth(card) {
   return formatSwapHealthDisplay(card)
+}
+
+function resolveMinionDelta(card) {
+  return formatMinionDeltaBadge(card)
 }
 
 function formatValuePerDivine(card, fallbackDcRate = null) {

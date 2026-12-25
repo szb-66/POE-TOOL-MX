@@ -1392,6 +1392,164 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     }
   }
 
+  // 1e. Permanent / Critical Minion Survivability (conditional: ONLY active when protected minions are known;
+  //     0 impact on non-minion builds, temporary/undamagable/MI minions, or legacy online snapshots!)
+  const resolveProtectedMinionsForHealth = () => {
+    const out = []
+    const seen = new Set()
+    const list = Array.isArray(snapshot?.minionSurvivalList) ? snapshot.minionSurvivalList : []
+    for (const item of list) {
+      if (
+        item &&
+        item.known === true &&
+        item.protected === true &&
+        item.hasMinionInstability !== true &&
+        item.tier !== 'exempt' &&
+        item.tier !== 'temporary' &&
+        item.tier !== 'auto_resummon'
+      ) {
+        const k = item.key || item.skillName || String(out.length)
+        if (!seen.has(k)) {
+          seen.add(k)
+          out.push(item)
+        }
+      }
+    }
+    if (
+      out.length === 0 &&
+      m.minionSurvivalKnown === true &&
+      m.minionSurvivalProtected === true &&
+      m.hasMinionInstability !== true &&
+      m.minionSurvivalTier !== 'exempt' &&
+      m.minionSurvivalTier !== 'temporary' &&
+      m.minionSurvivalTier !== 'auto_resummon'
+    ) {
+      out.push({
+        key: 'main',
+        skillName: snapshot?.summary?.mainSkillName || '',
+        skillNameZh: snapshot?.summary?.mainSkillNameZh || snapshot?.summary?.mainSkillName || '主力召唤物',
+        isMain: true,
+        tier: m.minionSurvivalTier || 'permanent',
+        protected: true,
+        known: true,
+        life: num(m.minionLife, 0),
+        energyShield: num(m.minionEnergyShield, 0),
+        ehp: num(m.minionEhp, 0),
+        physMaxHit: num(m.minionPhysMaxHit, 0),
+        fireRes: num(m.minionFireRes, 0),
+        fireResMax: num(m.minionFireResMax, 75),
+        coldRes: num(m.minionColdRes, 0),
+        coldResMax: num(m.minionColdResMax, 75),
+        lightningRes: num(m.minionLightningRes, 0),
+        lightningResMax: num(m.minionLightningResMax, 75),
+        chaosRes: num(m.minionChaosRes, 0),
+        chaosResMax: num(m.minionChaosResMax, 75)
+      })
+    }
+    return out
+  }
+
+  const protectedMinions = resolveProtectedMinionsForHealth()
+  if (protectedMinions.length > 0) {
+    const mPoolTargets = stage.id === 'campaign'
+      ? { low: 2200, target: 4500, high: 8000 }
+      : (stage.id === 'early_maps'
+          ? { low: 6000, target: 11000, high: 20000 }
+          : (stage.id === 'red_maps'
+              ? { low: 10000, target: 18000, high: 32000 }
+              : { low: 12000, target: 22000, high: 42000 }))
+    const mPhysTargets = stage.id === 'campaign'
+      ? { low: 3000, target: 6000, high: 12000 }
+      : (stage.id === 'early_maps'
+          ? { low: 8000, target: 14000, high: 26000 }
+          : (stage.id === 'red_maps'
+              ? { low: 13000, target: 22000, high: 40000 }
+              : { low: 15000, target: 28000, high: 52000 }))
+
+    let worstMinionScore = 1.0
+    let maxMinionEleGap = 0
+    const mEleParts = []
+    const mNegChaosParts = []
+    const mFragileParts = []
+
+    for (const mn of protectedMinions) {
+      const mLabel = mn.skillNameZh || mn.skillName || '召唤物'
+      const fMax = Math.min(75, num(mn.fireResMax, 75))
+      const cMax = Math.min(75, num(mn.coldResMax, 75))
+      const lMax = Math.min(75, num(mn.lightningResMax, 75))
+      const fVal = num(mn.fireRes, 0)
+      const cVal = num(mn.coldRes, 0)
+      const lVal = num(mn.lightningRes, 0)
+      const gaps = [
+        ['火', Math.max(0, fMax - fVal), fVal, fMax],
+        ['冰', Math.max(0, cMax - cVal), cVal, cMax],
+        ['闪', Math.max(0, lMax - lVal), lVal, lMax]
+      ]
+      let worstElGap = 0
+      const thisMissing = []
+      for (const [zh, g, v, mx] of gaps) {
+        if (g > 0.5) {
+          worstElGap = Math.max(worstElGap, g)
+          thisMissing.push(`${zh}${Math.round(v)}/${Math.round(mx)}%`)
+        }
+      }
+      if (worstElGap > 0) {
+        maxMinionEleGap = Math.max(maxMinionEleGap, worstElGap)
+        mEleParts.push(`${mLabel}（${thisMissing.join('/')}）`)
+      }
+      const eleS = worstElGap > 0 ? (0.90 * Math.exp(-worstElGap / 30)) : 1.0
+
+      const chVal = num(mn.chaosRes, 0)
+      const chaosS = chVal <= 0
+        ? (0.45 * clamp((chVal + 60) / 60, 0.05, 1))
+        : (0.45 + 0.55 * clamp(chVal / 40, 0, 1))
+      if (chVal < 0 && stage.id !== 'campaign') {
+        mNegChaosParts.push(`${mLabel} ${Math.round(chVal)}%`)
+      }
+
+      const mPool = Math.max(0, num(mn.life, 0)) + Math.max(0, num(mn.energyShield, 0))
+      const mPhys = Math.max(0, num(mn.physMaxHit, 0))
+      const poolS = smoothRatioScore(mPool, mPoolTargets.low, mPoolTargets.target, mPoolTargets.high)
+      const physS = mPhys > 0 ? smoothRatioScore(mPhys, mPhysTargets.low, mPhysTargets.target, mPhysTargets.high) : poolS
+      if (stage.id !== 'campaign' && (mPool < mPoolTargets.low || (mPhys > 0 && mPhys < mPhysTargets.low))) {
+        mFragileParts.push(`${mLabel}（血盾 ${Math.round(mPool).toLocaleString()}）`)
+      }
+
+      const thisScore = 0.45 * eleS + 0.20 * chaosS + 0.35 * (0.5 * poolS + 0.5 * physS)
+      worstMinionScore = Math.min(worstMinionScore, thisScore)
+    }
+
+    if (maxMinionEleGap > 0) {
+      const mPen = Math.min(32, 10 * Math.log1p(maxMinionEleGap / 6))
+      viabilityPenaltySum += mPen
+      addFinding(blockers, {
+        code: 'MINION_ELE_RES_UNCAP',
+        pillar: 'survivability',
+        title: '常驻召唤物元素抗性未满',
+        detail: `${mEleParts.join('；')}（最大缺口 ${Math.round(maxMinionEleGap)}%）`,
+        impactPoints: Number(mPen.toFixed(2))
+      })
+    }
+    if (mNegChaosParts.length > 0) {
+      addFinding(defects, {
+        code: 'MINION_CHAOS_RES_NEGATIVE',
+        pillar: 'survivability',
+        title: `常驻召唤物混沌抗性为负（${mNegChaosParts.join('；')}）`,
+        detail: '负混抗常驻召唤物在毒伤与混沌爆发环境下极易暴毙。'
+      })
+    }
+    if (mFragileParts.length > 0) {
+      addFinding(defects, {
+        code: 'MINION_SURVIVAL_FRAGILE',
+        pillar: 'survivability',
+        title: `常驻召唤物承伤偏脆（${mFragileParts.join('；')}）`,
+        detail: '建议提升召唤宝石等级、补充召唤物最大生命天赋或肉盾/召唤物生命辅助。'
+      })
+    }
+
+    survItems.push({ id: 'minionSurvival', weight: 8, status: 'applicable', score01: worstMinionScore })
+  }
+
   const survAgg = aggregateWeightedItems(survItems)
 
   // =========================================================================
@@ -1944,17 +2102,61 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
 
   // Step 1: Symmetrically compute BOTH true unmasked evaluations first so callers
   // NEVER lose real before OR after scores/blockers/defects!
-  const rawBeforeEval = evaluateBuildHealthV2({ ...baseSnapshot, metrics: beforeMetrics }, {
+  const rawBeforeSnap = { ...baseSnapshot, metrics: beforeMetrics }
+  const rawBeforeEval = evaluateBuildHealthV2(rawBeforeSnap, {
     ...options,
     resistanceProfile: undefined
   })
-  const rawAfterSnap = hasFullAfterSnapshot
+  const projectMinionSurvivalListForMetrics = (baseList, targetMetrics) => {
+    if (!Array.isArray(baseList) || baseList.length === 0) return baseList
+    const auxByKey = new Map(
+      (Array.isArray(targetMetrics?.auxMinionSurvival) ? targetMetrics.auxMinionSurvival : [])
+        .map(x => [x.key || x.skillName, x])
+    )
+    return baseList.map(entry => {
+      if (!entry) return entry
+      if (entry.isMain && targetMetrics?.minionSurvivalKnown === true) {
+        return {
+          ...entry,
+          known: true,
+          protected: targetMetrics.minionSurvivalProtected === true,
+          hasMinionInstability: targetMetrics.hasMinionInstability === true,
+          life: num(targetMetrics.minionLife, entry.life),
+          energyShield: num(targetMetrics.minionEnergyShield, entry.energyShield),
+          ehp: num(targetMetrics.minionEhp, entry.ehp),
+          physMaxHit: num(targetMetrics.minionPhysMaxHit, entry.physMaxHit),
+          fireRes: num(targetMetrics.minionFireRes, entry.fireRes),
+          fireResMax: num(targetMetrics.minionFireResMax, entry.fireResMax),
+          coldRes: num(targetMetrics.minionColdRes, entry.coldRes),
+          coldResMax: num(targetMetrics.minionColdResMax, entry.coldResMax),
+          lightningRes: num(targetMetrics.minionLightningRes, entry.lightningRes),
+          lightningResMax: num(targetMetrics.minionLightningResMax, entry.lightningResMax),
+          chaosRes: num(targetMetrics.minionChaosRes, entry.chaosRes),
+          chaosResMax: num(targetMetrics.minionChaosResMax, entry.chaosResMax)
+        }
+      }
+      const auxMatch = auxByKey.get(entry.key || entry.skillName)
+      if (auxMatch && auxMatch.known === true) {
+        return { ...entry, ...auxMatch, isMain: false }
+      }
+      return entry
+    })
+  }
+  const rawAfterSnapBase = hasFullAfterSnapshot
     ? { ...options.afterSnapshot, metrics: afterMetrics }
     : buildPostSwapSnapshot(baseSnapshot, {
         slotName: options.slotName || '',
         rawText: options.replacementRawText ?? null,
         metrics: afterMetrics
       })
+  const rawAfterSnap = hasFullAfterSnapshot
+    ? rawAfterSnapBase
+    : {
+        ...rawAfterSnapBase,
+        ...(Array.isArray(baseSnapshot?.minionSurvivalList)
+          ? { minionSurvivalList: projectMinionSurvivalListForMetrics(baseSnapshot.minionSurvivalList, afterMetrics) }
+          : {})
+      }
   const rawAfterEval = evaluateBuildHealthV2(rawAfterSnap, {
     ...options,
     resistanceProfile: undefined
@@ -2012,6 +2214,14 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
     alignedBefore.triggerProfile = null
     alignedAfter.triggerProfile = null
     maskedUnknownFields.push('triggerProfile')
+  }
+
+  // Smoothly align optional minionSurvivalKnown when only one side carries it (e.g. mixed legacy snapshots)
+  const bMinionKnown = beforeMetrics?.minionSurvivalKnown === true && beforeMetrics?.minionSurvivalProtected === true
+  const aMinionKnown = afterMetrics?.minionSurvivalKnown === true && afterMetrics?.minionSurvivalProtected === true
+  if (bMinionKnown !== aMinionKnown && !Array.isArray(baseSnapshot?.minionSurvivalList)) {
+    alignedBefore.minionSurvivalKnown = false
+    alignedAfter.minionSurvivalKnown = false
   }
 
   if (!exemptChanged && !coreMechChanged && bDM.damageShift && !aDM.damageShift) {
@@ -2174,6 +2384,22 @@ export function evaluateSwapHealthImpact(baseSnapshot, beforeMetrics, afterMetri
     const aReg = Number(afterMetrics.netLifeRegen)
     if (bReg >= 150 && (bReg - aReg) >= 80 && aReg < bReg * 0.85) {
       tradeoffs.push({ code: 'REGEN_DROP', severity: 'mild', label: `净秒回 ${Math.round(bReg)}/s → ${Math.round(aReg)}/s` })
+    }
+  }
+  if (
+    beforeMetrics?.minionSurvivalKnown === true &&
+    afterMetrics?.minionSurvivalKnown === true &&
+    beforeMetrics?.minionSurvivalProtected === true &&
+    afterMetrics?.hasMinionInstability !== true
+  ) {
+    const mLifePct = num(delta?.minionLifePct, 0)
+    const mEhpPct = num(delta?.minionEhpPct, 0)
+    if (mLifePct <= -6 || mEhpPct <= -10) {
+      tradeoffs.push({
+        code: 'MINION_SURVIVAL_DROP',
+        severity: (mLifePct <= -12 || mEhpPct <= -18) ? 'moderate' : 'mild',
+        label: `召唤生存 生命 ${mLifePct.toFixed(1)}% / EHP ${mEhpPct.toFixed(1)}%`
+      })
     }
   }
 

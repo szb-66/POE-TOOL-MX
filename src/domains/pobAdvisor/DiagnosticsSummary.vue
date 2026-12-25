@@ -164,6 +164,23 @@
       </span>
     </div>
 
+    <!-- 常驻召唤物生存防线（仅在存在怕死主/副召唤时自动展示，无额外开关） -->
+    <div v-if="minionSurvivalBadges.length" class="minion-survival-strip">
+      <span class="minion-strip-title">召唤物生存</span>
+      <el-tooltip
+        v-for="badge in minionSurvivalBadges"
+        :key="badge.key"
+        :content="badge.tooltip"
+        placement="top"
+        :show-after="140"
+      >
+        <span class="minion-surv-pill cursor-help" :class="`tone-${badge.statusTone}`">
+          <span class="minion-surv-dot" />
+          <span class="minion-surv-text">{{ badge.shortText }}</span>
+        </span>
+      </el-tooltip>
+    </div>
+
     <!-- 4 格核心 KPI（第 3 格四抗卡采用 2x2 横向胶囊 + 容器查询兜底，杜绝窄屏堆叠） -->
     <div class="kpi-grid">
       <div class="kpi-card">
@@ -272,7 +289,7 @@ import { computed, ref } from 'vue'
 import { InfoFilled, MagicStick, QuestionFilled } from '@element-plus/icons-vue'
 import { buildTopPriorityActions } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
-import { formatHealthPillarSummary, resolveDiagnosticsHeaderVerdict } from './swapHealthDisplay.js'
+import { formatHealthPillarSummary, formatMinionSurvivalBadges, resolveDiagnosticsHeaderVerdict } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
 const showHealthBreakdown = ref(false)
@@ -284,6 +301,7 @@ const diagnostics = computed(() => report.value?.diagnostics || { healthScore: 1
 const healthSummary = computed(() => formatHealthPillarSummary(diagnostics.value?.healthModel))
 const resistanceProfile = computed(() => diagnostics.value?.resistanceProfile || null)
 const activeMechanics = computed(() => resistanceProfile.value?.mechanics || diagnostics.value?.mechanics || [])
+const minionSurvivalBadges = computed(() => formatMinionSurvivalBadges(report.value?.snapshot))
 const topActionCount = computed(() => buildTopPriorityActions(report.value, 3).length)
 const headerVerdict = computed(() => resolveDiagnosticsHeaderVerdict(diagnostics.value, healthSummary.value))
 const effectiveCriticalCount = computed(() => headerVerdict.value.criticalCount)
@@ -764,6 +782,70 @@ function onChangeMainSkill(selectionKey) {
   background: color-mix(in srgb, var(--brand-color) 15%, transparent);
   color: var(--brand-color);
   font-weight: 600;
+}
+
+/* 常驻召唤物生存状态条（极简，颜色只表状态，详情收进悬停提示） */
+.minion-survival-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--surface-2, var(--bg-secondary));
+  border: 1px solid var(--border-base);
+}
+.minion-strip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.minion-surv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
+  color: var(--text-primary);
+  white-space: nowrap;
+  &.tone-good {
+    border-color: color-mix(in srgb, var(--success-color) 38%, transparent);
+    background: color-mix(in srgb, var(--success-color) 10%, transparent);
+    color: var(--success-color);
+    .minion-surv-dot { background: var(--success-color); }
+  }
+  &.tone-warn {
+    border-color: color-mix(in srgb, var(--warning-color) 42%, transparent);
+    background: color-mix(in srgb, var(--warning-color) 11%, transparent);
+    color: var(--warning-color);
+    .minion-surv-dot { background: var(--warning-color); }
+  }
+  &.tone-danger {
+    border-color: color-mix(in srgb, var(--danger-color) 45%, transparent);
+    background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+    color: var(--danger-color);
+    .minion-surv-dot { background: var(--danger-color); }
+  }
+  &.tone-info {
+    border-color: color-mix(in srgb, var(--info-color, #709CC6) 40%, transparent);
+    background: color-mix(in srgb, var(--info-color, #709CC6) 10%, transparent);
+    color: var(--info-color, #709CC6);
+    .minion-surv-dot { background: var(--info-color, #709CC6); }
+  }
+}
+.minion-surv-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.cursor-help {
+  cursor: help;
 }
 
 /* 4 格核心 KPI：常规宽屏给四抗卡 1.45fr，<= 1120px 自动切换 2x2 */
