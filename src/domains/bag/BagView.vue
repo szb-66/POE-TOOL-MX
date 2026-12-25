@@ -76,13 +76,13 @@
                       </el-tooltip>
                     </span>
                   </template>
-                  <el-radio-group :model-value="bagStore.speedMode" size="small" @change="setSpeedMode">
+                  <el-radio-group :model-value="effectiveBagSpeedMode" size="small" @change="setSpeedMode">
                     <el-radio-button v-for="mode in BAG_SPEED_MODES" :key="mode" :value="mode">
                       {{ BAG_SPEED_MODE_LABELS[mode] }}
                     </el-radio-button>
                   </el-radio-group>
                 </el-form-item>
-                <el-form-item v-if="bagStore.speedMode === 'adaptive'" label="本机画像" class="module-summary-item">
+                <el-form-item v-if="effectiveBagSpeedMode === 'adaptive'" label="本机画像" class="module-summary-item">
                   <div class="speed-profile-row">
                     <span class="speed-profile-text">{{ speedProfileSummaryText }}</span>
                     <el-button
@@ -811,8 +811,13 @@ function setVisualOccupancyEnabled(visualOccupancyEnabled) {
   return applyBagRuntimePatch({ visualOccupancyEnabled })
 }
 
+const effectiveBagSpeedMode = computed(() => (settingsStore.timingMode === 'manual' ? 'fixed' : 'adaptive'))
+
 function setSpeedMode(speedMode) {
-  return applyBagRuntimePatch({ speedMode })
+  return applyBagRuntimePatch({
+    speedMode,
+    timingMode: speedMode === 'fixed' ? 'manual' : 'auto'
+  })
 }
 
 async function handleResetSpeedProfile() {
@@ -824,13 +829,23 @@ async function handleResetSpeedProfile() {
 }
 
 onMounted(() => {
+  if (bagStore.speedMode !== effectiveBagSpeedMode.value) {
+    bagStore.setSpeedMode(effectiveBagSpeedMode.value)
+  }
   void refreshBagSpeedProfile()
   void settingsStore.refreshSpeedProfile()
 })
 
-watch(() => settingsStore.speedProfile, (profile) => {
-  bagStore.setSpeedProfile(profile ? { ...profile } : null)
+watch(effectiveBagSpeedMode, (mode) => {
+  if (bagStore.speedMode !== mode) {
+    bagStore.setSpeedMode(mode)
+  }
 })
+
+watch(() => settingsStore.speedProfilesByOperation, (byOp) => {
+  const bagProfile = byOp && typeof byOp === 'object' ? byOp.bag : null
+  bagStore.setSpeedProfile(bagProfile ? { ...bagProfile } : null)
+}, { deep: true })
 
 watch(() => bagStore.isMatched, (matched) => {
   if (matched) void refreshBagSpeedProfile()

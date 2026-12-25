@@ -1878,8 +1878,8 @@ class AdaptiveHoverController:
             op_delay = 40.0
         self.operation_delay_ms = op_delay
         min_floor = max(0.0, float(min_move_delay_ms))
-        self.min_move_delay_ms = min(min_floor, op_delay) if op_delay < min_floor else min_floor
-        self.max_move_delay_ms = max(op_delay, 80.0)
+        self.min_move_delay_ms = min_floor
+        self.max_move_delay_ms = max(self.min_move_delay_ms, op_delay, 80.0)
         try:
             cb_ms = float(clipboard_confirm_ms)
             if not math.isfinite(cb_ms) or cb_ms <= 0:
@@ -1900,7 +1900,7 @@ class AdaptiveHoverController:
             start_move = _clamp_float(float(profile_move) * 1.15, self.min_move_delay_ms, self.max_move_delay_ms)
         else:
             start_move = _clamp_float(
-                min(op_delay, float(default_start_move_delay_ms)),
+                float(default_start_move_delay_ms),
                 self.min_move_delay_ms,
                 self.max_move_delay_ms,
             )
@@ -1916,7 +1916,15 @@ class AdaptiveHoverController:
     def move_delay_seconds(self):
         return max(0.0, self.move_delay_ms / 1000.0)
 
-    def clipboard_timeout_seconds(self, expected_non_empty=False, floor_ms=None, ceiling_ms=None):
+    def clipboard_timeout_seconds(
+        self,
+        expected_non_empty=False,
+        floor_ms=None,
+        ceiling_ms=None,
+        slot_expected_non_empty=None,
+    ):
+        if slot_expected_non_empty is not None:
+            expected_non_empty = bool(slot_expected_non_empty)
         upper = float(ceiling_ms) if ceiling_ms is not None else max(140.0, self.clipboard_confirm_ms * 4.0)
         floor = float(floor_ms) if floor_ms is not None else (55.0 if expected_non_empty else 40.0)
         dynamic = _clamp_float(self.ema_copy_ms * 3.0 + 30.0, floor, max(floor, upper))
@@ -2041,6 +2049,8 @@ def wait_for_clipboard_sequence_change(
             return None
         try:
             current_seq = get_seq_fn()
+        except (TypeError, AttributeError, NameError):
+            raise
         except Exception:
             current_seq = None
         if current_seq is not None and current_seq != before_seq:

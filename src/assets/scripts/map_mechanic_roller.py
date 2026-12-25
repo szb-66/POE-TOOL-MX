@@ -866,13 +866,21 @@ class MapMechanicRollerSession:
         )
         self.play_sound = bool(self.config.get("playSoundOnStop", True))
 
+        def _parse_nonneg_float(raw, default_val):
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                return float(default_val)
+            try:
+                val = float(raw)
+                if not math.isfinite(val):
+                    return float(default_val)
+                return max(0.0, val)
+            except (TypeError, ValueError):
+                return float(default_val)
+
         fixed = self.config.get("fixed_timing") or {}
-        raw_op = self.config.get("operation_delay_ms")
-        op_delay_ms = 40.0 if raw_op is None else max(0.0, float(raw_op))
-        raw_btn = fixed.get("button_hold_ms")
-        btn_ms = 15.0 if raw_btn is None else max(0.0, float(raw_btn))
-        raw_rel = fixed.get("release_settle_ms")
-        rel_ms = 10.0 if raw_rel is None else max(0.0, float(raw_rel))
+        op_delay_ms = _parse_nonneg_float(self.config.get("operation_delay_ms"), 40.0)
+        btn_ms = _parse_nonneg_float(fixed.get("button_hold_ms"), 15.0)
+        rel_ms = _parse_nonneg_float(fixed.get("release_settle_ms"), 10.0)
         automation_timing_mode = resolve_automation_timing_mode(self.config, default="manual")
         if automation_timing_mode == "auto":
             _, adaptive_profile = resolve_adaptive_profile(self.config)
@@ -883,7 +891,7 @@ class MapMechanicRollerSession:
                 default_start_move_delay_ms=24.0,
                 conservative_physical=True,
             )
-            self.operation_delay_sec = adaptive.move_delay_seconds()
+            self.operation_delay_sec = max(0.015, adaptive.move_delay_seconds())
             self.button_hold_sec = max(0.015, btn_ms / 1000.0)
             self.release_settle_sec = max(0.01, rel_ms / 1000.0)
         else:

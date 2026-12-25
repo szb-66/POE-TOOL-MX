@@ -434,3 +434,491 @@ print(json.dumps({
   assert.deepEqual(result.combat_manual, [55, 22, 18, 12])
   assert.equal(result.selector_auto_move, 16.1)
 })
+
+test('P0-1 回归与异常不得静默吞掉：仓库取件/君锋镇在 auto 模式下真实调用链通过，编程 TypeError 必须上抛', () => {
+  const result = runPython(`
+import importlib.util, json, sys, types
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+bag = load("bag_auto_stash_p0", "src/assets/scripts/bag_auto_stash_template.py")
+bag.is_running = True
+bag.is_game_foreground = lambda: True
+
+seq_state = {"seq": 100, "clip": ""}
+class FakeClip:
+    @staticmethod
+    def copy(val):
+        seq_state["clip"] = val
+        seq_state["seq"] += 1
+    @staticmethod
+    def paste():
+        return seq_state["clip"]
+
+bag.pyperclip = FakeClip
+bag.clipboard_sequence_number = lambda: seq_state["seq"]
+bag.time.sleep = lambda _s: None
+
+ctrl = bag.InputController({"operation_delay_ms": 40})
+ctrl._initialized = True
+ctrl.release_all = lambda: None
+ctrl.begin_ctrl = lambda: True
+ctrl.click_with_ctrl = lambda: True
+
+# 模拟第一次复制得到物品，取件后原地确认变为空（无响应 -> empty）
+copy_phase = {"step": 0}
+def fake_send_copy(_ctrl_held=False):
+    copy_phase["step"] += 1
+    if copy_phase["step"] == 1:
+        seq_state["clip"] = "Item Class: Rings\\nRarity: Rare\\nTest Ring"
+        seq_state["seq"] += 1
+    else:
+        # 物品已被 Ctrl+Click 取走，清空后无新响应
+        pass
+    return True
+ctrl._send_copy = fake_send_copy
+
+# 挂上与 junfeng_highlight_pickup 完全一致的 AdaptiveHoverController
+ctrl.adaptive_controller = common.AdaptiveHoverController(
+    operation_delay_ms=40,
+    clipboard_confirm_ms=10,
+    min_move_delay_ms=8.0,
+    conservative_physical=True,
+)
+
+# 1. 复现原 P0-1：slot_expected_non_empty=True 调用 copy_item_text 必须成功返回 copied
+status_before, text_before = ctrl.copy_item_text(slot_expected_non_empty=True)
+# 2. 真实执行 transfer_pickup_item（含 clear_first=True + slot_expected_non_empty）
+picked_ok, picked_reason = bag.transfer_pickup_item(ctrl)
+
+# 3. 异常不得静默吞掉：若 adaptive_controller 接口契约损坏抛 TypeError，必须原样上抛而非吞成 unreadable
+class BrokenAdaptive:
+    def clipboard_timeout_seconds(self):
+        raise TypeError("broken signature")
+ctrl.adaptive_controller = BrokenAdaptive()
+copy_propagated = False
+try:
+    ctrl.copy_item_text(slot_expected_non_empty=True)
+except TypeError:
+    copy_propagated = True
+
+transfer_propagated = False
+try:
+    bag.transfer_pickup_item(ctrl)
+except TypeError:
+    transfer_propagated = True
+
+# 4. 校验 P1-3：bag speed_mode 单一真源（automation_timing_mode 优先于遗留 speed_mode）
+mode_auto_overrides_fixed = bag.resolve_bag_speed_mode({"speed_mode": "fixed", "automation_timing_mode": "auto"})
+mode_manual_overrides_adaptive = bag.resolve_bag_speed_mode({"speed_mode": "adaptive", "automation_timing_mode": "manual"})
+direct_click_auto = bag.can_use_direct_click(
+    {"speed_mode": "fixed", "automation_timing_mode": "auto", "visual_occupancy_enabled": False},
+    {"mode": "model"},
+)
+direct_click_manual = bag.can_use_direct_click(
+    {"speed_mode": "adaptive", "automation_timing_mode": "manual", "visual_occupancy_enabled": False},
+    {"mode": "model"},
+)
+
+print(json.dumps({
+    "status_before": status_before,
+    "has_ring": "Test Ring" in text_before,
+    "picked_ok": picked_ok,
+    "picked_reason": picked_reason,
+    "copy_propagated": copy_propagated,
+    "transfer_propagated": transfer_propagated,
+    "mode_auto_overrides_fixed": mode_auto_overrides_fixed,
+    "mode_manual_overrides_adaptive": mode_manual_overrides_adaptive,
+    "direct_click_auto": direct_click_auto,
+    "direct_click_manual": direct_click_manual,
+}))
+`)
+
+  assert.equal(result.status_before, 'copied')
+  assert.equal(result.has_ring, true)
+  assert.equal(result.picked_ok, true)
+  assert.equal(result.picked_reason, '')
+  assert.equal(result.copy_propagated, true, '底层 TypeError 不得被吞成 unreadable')
+  assert.equal(result.transfer_propagated, true, 'transfer_pickup_item 内 TypeError 不得被吞成 transfer-unconfirmed')
+  assert.equal(result.mode_auto_overrides_fixed, 'adaptive')
+  assert.equal(result.mode_manual_overrides_adaptive, 'fixed')
+  assert.equal(result.direct_click_auto, true)
+  assert.equal(result.direct_click_manual, false)
+})
+
+test('P1-1 与 P1-2 回归：洗图重铸+点金动态计算 travel_overlap；制作空格扫描不污染画像；洗图非空格超时触发退避', () => {
+  const result = runPython(`
+import importlib.util, json, sys
+sys.path.insert(0, "src/assets/scripts")
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+# 1. 制作脚本：批量扫描 10 个空格（expected_non_empty=False）不得触发 anomaly 或推高画像
+craft = load("craft_p12", "src/assets/scripts/crafting_template.py")
+craft.apply_runtime_config({
+    "serverId": "cn",
+    "language": "zh-CN",
+    "timing": {"timingMode": "auto", "operationDelayMs": 40, "fixedTiming": {}},
+})
+craft.is_running = True
+craft.require_game_foreground = lambda: True
+craft.GetClipboardSequenceNumber = lambda: 7
+class EmptyClip:
+    @staticmethod
+    def paste():
+        return ""
+craft.pyperclip = EmptyClip
+craft.wait_for_clipboard_sequence_change = lambda *a, **kw: None
+start_craft_delay = craft._adaptive_hover_controller.move_delay_ms
+craft._clipboard_copy_expected_non_empty = False
+for _ in range(10):
+    craft.wait_for_clipboard_change(7, "", 0.01, allow_unchanged_text=True)
+after_empty_scans_delay = craft._adaptive_hover_controller.move_delay_ms
+after_empty_scans_anomalies = craft._adaptive_hover_controller.anomaly_count
+
+# 真实非空格读取超时 -> 必须触发退避
+craft._clipboard_copy_expected_non_empty = True
+craft.wait_for_clipboard_change(7, "", 0.01, allow_unchanged_text=False)
+after_real_timeout_delay = craft._adaptive_hover_controller.move_delay_ms
+after_real_timeout_anomalies = craft._adaptive_hover_controller.anomaly_count
+
+# 2. 洗图脚本：非空格超时触发退避，空格/存仓确认不污染画像
+map_mod = load("map_p11", "src/assets/scripts/map_rolling_template.py")
+map_mod.apply_runtime_config({
+    "serverId": "international",
+    "language": "en",
+    "timing": {
+        "timingMode": "auto",
+        "operationDelayMs": 40,
+        "adaptiveProfile": {"stableMoveDelayMs": 10, "emaCopyMs": 5},
+    },
+})
+map_mod.is_running = True
+map_mod.require_game_foreground = lambda: True
+map_mod.GetClipboardSequenceNumber = lambda: 9
+map_mod.pyperclip = EmptyClip
+map_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: None
+map_start_delay = map_mod._adaptive_hover_controller.move_delay_ms
+map_mod._clipboard_copy_expected_non_empty = False
+map_mod.wait_for_clipboard_change(9, "", 0.01, allow_unchanged_text=True)
+map_after_empty_anomalies = map_mod._adaptive_hover_controller.anomaly_count
+map_mod._clipboard_copy_expected_non_empty = True
+map_mod.wait_for_clipboard_change(9, "", 0.01, allow_unchanged_text=False)
+map_after_real_anomalies = map_mod._adaptive_hover_controller.anomaly_count
+map_after_real_delay = map_mod._adaptive_hover_controller.move_delay_ms
+
+# 3. 复现 P1-1：洗图国际服重铸+点金在 auto 模式下动态计算 travel_overlap，保证实际等待 >= 110ms
+map_mod.apply_runtime_config({
+    "serverId": "international",
+    "language": "en",
+    "timing": {
+        "timingMode": "auto",
+        "operationDelayMs": 40,
+        "adaptiveProfile": {"stableMoveDelayMs": 10, "emaCopyMs": 5},
+    },
+})
+map_mod._post_currency_settle_seconds = None
+map_mod.is_running = True
+map_mod.map_config = {
+    "targetKind": "atlas",
+    "serverId": "international",
+    "method": "alchemy",
+    "match": {"blacklist": ["Reflect"], "whitelist": [], "mandatoryStats": {}, "optionalStats": {}},
+    "currencies": {"scouring": True, "alchemy": True, "chaos": False},
+    "vaal": {"enabled": False},
+    "exalted": {"enabled": False},
+    "chisel": {"enabled": False},
+    "stash": {"enabled": False},
+    "strategy": "scour_alchemy",
+}
+map_mod.currency_positions = {"scouring": {"x": 10, "y": 10}, "alchemy": {"x": 20, "y": 20}}
+sleeps = []
+map_mod.time.sleep = lambda s: sleeps.append(float(s))
+map_mod.ensure_currency_available = lambda _c: True
+map_mod.apply_currency = lambda _c, _x, _y, wait_after_apply=True: True
+read_calls = {"n": 0}
+def fake_read(_x, _y, **kw):
+    read_calls["n"] += 1
+    return {
+        "category": "Maps",
+        "rarity": "Rare",
+        "name": "Clean Map",
+        "explicitMods": ["+20% Monster Pack Size"],
+        "implicitMods": [],
+        "itemQuantity": 90,
+        "itemRarity": 40,
+        "monsterPackSize": 30,
+    }
+map_mod.read_current_rolling_target = fake_read
+map_mod.check_map_requirements = lambda item: "Reflect" not in (item.get("explicitMods") or [])
+map_mod.stash_item = lambda _x, _y: True
+map_mod.emit_crafting_operation = lambda *a, **kw: None
+initial_bad_map = {
+    "category": "Maps",
+    "rarity": "稀有",
+    "name": "Bad Map",
+    "explicitMods": ["Reflect"],
+    "implicitMods": [],
+    "itemQuantity": 80,
+    "itemRarity": 30,
+    "monsterPackSize": 25,
+}
+map_mod.map_config["mode"] = "scour_alchemy"
+map_mod.process_single_map(initial_bad_map, 100, 100)
+eff_move = map_mod._adaptive_hover_controller.move_delay_seconds()
+_, _, eff_btn, eff_rel = map_mod._adaptive_hover_controller.physical_timing_seconds(0.02, 0.015, 0.015, 0.01)
+real_travel_ms = round((2 * eff_move + eff_btn + eff_rel) * 1000, 1)
+extra_wait_ms = round((sleeps[0] if sleeps else 0.0) * 1000, 1)
+
+print(json.dumps({
+    "start_craft_delay": start_craft_delay,
+    "after_empty_scans_delay": after_empty_scans_delay,
+    "after_empty_scans_anomalies": after_empty_scans_anomalies,
+    "after_real_timeout_delay": after_real_timeout_delay,
+    "after_real_timeout_anomalies": after_real_timeout_anomalies,
+    "map_start_delay": map_start_delay,
+    "map_after_empty_anomalies": map_after_empty_anomalies,
+    "map_after_real_anomalies": map_after_real_anomalies,
+    "map_after_real_delay": map_after_real_delay,
+    "real_travel_ms": real_travel_ms,
+    "extra_wait_ms": extra_wait_ms,
+    "effective_total_ms": round(real_travel_ms + extra_wait_ms, 1),
+}))
+`)
+
+  assert.equal(result.after_empty_scans_anomalies, 0, '批量扫描空格不得累计异常')
+  assert.equal(result.after_empty_scans_delay, result.start_craft_delay, '批量扫描空格不得拉高悬停速度画像')
+  assert.equal(result.after_real_timeout_anomalies, 1)
+  assert.ok(result.after_real_timeout_delay > result.start_craft_delay)
+  assert.equal(result.map_after_empty_anomalies, 0)
+  assert.equal(result.map_after_real_anomalies, 1)
+  assert.ok(result.map_after_real_delay > result.map_start_delay)
+  assert.ok(result.extra_wait_ms >= 50, `国际服 auto 模式重铸+点金应补足真实差额等待（实际 ${result.extra_wait_ms}ms）`)
+  assert.ok(result.effective_total_ms >= 109.5, `总生效等待不得低于国际服 110ms 基线（实际 ${result.effective_total_ms}ms）`)
+})
+
+test('P1-5 回归：operationDelayMs=0 或空字符串在 auto/manual 下均不得击穿安全下限（含 map_mechanic_roller 实测）', () => {
+  const result = runPython(`
+import importlib.util, json, sys, threading
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+# 1. AdaptiveHoverController 在 operation_delay_ms=0 时维持 min_floor 与默认起跑值
+ctrl = common.AdaptiveHoverController(
+    operation_delay_ms=0,
+    min_move_delay_ms=15.0,
+    default_start_move_delay_ms=24.0,
+)
+
+# 2. 真实加载 map_mechanic_roller.py 并构造实例验证 0ms 与 ""
+spec = importlib.util.spec_from_file_location("mech_mod", "src/assets/scripts/map_mechanic_roller.py")
+mech = importlib.util.module_from_spec(spec)
+sys.modules["mech_mod"] = mech
+spec.loader.exec_module(mech)
+
+base_cfg = {"mechanic": "blight", "rules": {"mode": "any", "targetIds": []}, "hotkey": "Alt+2"}
+r_auto_zero = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "auto", "operation_delay_ms": 0}, stop_event=threading.Event())
+r_auto_empty = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "auto", "operation_delay_ms": "", "fixed_timing": {"button_hold_ms": "", "release_settle_ms": ""}}, stop_event=threading.Event())
+r_manual_zero = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "manual", "operation_delay_ms": 0}, stop_event=threading.Event())
+
+print(json.dumps({
+    "ctrl_min_ms": ctrl.min_move_delay_ms,
+    "ctrl_start_ms": ctrl.move_delay_ms,
+    "ctrl_max_ms": ctrl.max_move_delay_ms,
+    "mech_auto_zero_ms": round(r_auto_zero.operation_delay_sec * 1000, 1),
+    "mech_auto_empty_ms": round(r_auto_empty.operation_delay_sec * 1000, 1),
+    "mech_manual_zero_ms": round(r_manual_zero.operation_delay_sec * 1000, 1),
+}))
+`)
+
+  assert.equal(result.ctrl_min_ms, 15)
+  assert.equal(result.ctrl_start_ms, 24)
+  assert.equal(result.ctrl_max_ms, 80)
+  assert.ok(result.mech_auto_zero_ms >= 15, 'auto 模式下 operationDelayMs=0 不得击穿 15ms 下限')
+  assert.ok(result.mech_auto_empty_ms >= 15, 'auto 模式下空字符串不得抛异常或击穿下限')
+  assert.equal(result.mech_manual_zero_ms, 15)
+})
+
+test('P1-6 与 P2-2 回归：混沌配方确认期失焦/急停不得误判取件成功；海图放置排除 UNCHANGED 且失败路径仍上报画像', () => {
+  const result = runPython(`
+import importlib.util, io, json, sys, types
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+# 1. 混沌配方：auto 模式确认期间失焦 -> 抛出 GameNotForegroundError；急停 -> 返回 USER_STOPPED，绝不误判成功
+chaos = load("chaos_p16", "src/assets/scripts/chaos_recipe_pick_template.py")
+chaos.time.sleep = lambda _s: None
+class DummyKey:
+    def press(self, _k): pass
+    def release(self, _k): pass
+class DummyMouse:
+    def press(self, _b): pass
+    def release(self, _b): pass
+chaos.mouse = types.SimpleNamespace(Controller=lambda: DummyMouse())
+chaos.keyboard = types.SimpleNamespace(Controller=lambda: DummyKey())
+
+fg = {"ok": True}
+chaos.is_game_foreground = lambda: fg["ok"]
+chaos.get_clipboard_sequence_number = lambda: 10
+
+# 1a. 失焦场景
+chaos.RUNNING = True
+fg["ok"] = True
+ctrl_fg = chaos.InputController({"automation_timing_mode": "auto", "operation_delay_ms": 40})
+call_idx = {"n": 0}
+def fake_wait_fg(*a, **kw):
+    call_idx["n"] += 1
+    if call_idx["n"] == 1:
+        return "Item Class: Rings\\nRare Ring"
+    # 点击后确认阶段失焦
+    fg["ok"] = False
+    return None
+chaos.wait_for_clipboard_sequence_change = fake_wait_fg
+fg_raised = False
+try:
+    chaos.transfer_item(ctrl_fg)
+except chaos.GameNotForegroundError:
+    fg_raised = True
+
+# 1b. 急停场景
+chaos.RUNNING = True
+fg["ok"] = True
+ctrl_stop = chaos.InputController({"automation_timing_mode": "auto", "operation_delay_ms": 40})
+call_idx["n"] = 0
+def fake_wait_stop(*a, **kw):
+    call_idx["n"] += 1
+    if call_idx["n"] == 1:
+        return "Item Class: Rings\\nRare Ring"
+    chaos.RUNNING = False
+    return None
+chaos.wait_for_clipboard_sequence_change = fake_wait_stop
+stop_ok, stop_err = chaos.transfer_item(ctrl_stop)
+
+# 2. 海图放置：copy_hovered_fragment_text 过滤 CLIPBOARD_TEXT_UNCHANGED 并触发异常退避；fail 上报 speedProfileSummary
+puzzle = load("puzzle_p22", "src/assets/scripts/puzzle_auto_place.py")
+puzzle.time.sleep = lambda _s: None
+puzzle.move_physical = lambda _x, _y: None
+puzzle.is_game_foreground = lambda: True
+puzzle.get_clipboard_sequence_number = lambda: 5
+puzzle._environment_key = "env-puzzle"
+puzzle._adaptive_hover_controller = common.AdaptiveHoverController(operation_delay_ms=40, min_move_delay_ms=10.0)
+puzzle.wait_for_clipboard_sequence_change = lambda *a, **kw: common.CLIPBOARD_TEXT_UNCHANGED
+class FakePuzzleClip:
+    def copy(self, _v): pass
+    def paste(self): return ""
+puzzle.pyperclip = FakePuzzleClip()
+puzzle._clipboard_api = lambda: FakePuzzleClip()
+copied_unchanged = puzzle.copy_hovered_fragment_text((100, 100), 100, 20, copy_sender=lambda: None)
+puzzle_anomalies = puzzle._adaptive_hover_controller.anomaly_count
+
+captured = []
+puzzle.event = lambda name, **payload: captured.append({"event": name, **payload})
+puzzle.fail("SOURCE_TYPE_COPY_FAILED", "test fail")
+fail_has_summary = bool(captured and captured[-1].get("speedProfileSummary", {}).get("operationType") == "puzzle")
+
+print(json.dumps({
+    "fg_raised": fg_raised,
+    "stop_ok": stop_ok,
+    "stop_code": stop_err[0] if isinstance(stop_err, tuple) else None,
+    "copied_unchanged": copied_unchanged,
+    "puzzle_anomalies": puzzle_anomalies,
+    "fail_has_summary": fail_has_summary,
+}))
+`)
+
+  assert.equal(result.fg_raised, true, '混沌配方确认期失焦必须抛 GameNotForegroundError 暂停而非误判成功')
+  assert.equal(result.stop_ok, false, '混沌配方确认期急停不得误判取件成功')
+  assert.equal(result.stop_code, 'USER_STOPPED')
+  assert.equal(result.copied_unchanged, '')
+  assert.equal(result.puzzle_anomalies, 1)
+  assert.equal(result.fail_has_summary, true)
+})
+
+test('P1-4 与操作类型隔离：多显示器副屏环境键一致、不同操作类型速度画像互不污染、设置页汇总与全量重置生效', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automation-speed-multi-'))
+  try {
+    const displays = [
+      {
+        id: 1,
+        scaleFactor: 1.0,
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        size: { width: 1920, height: 1080 }
+      },
+      {
+        id: 2,
+        scaleFactor: 1.5,
+        bounds: { x: 1920, y: 0, width: 2560, height: 1440 },
+        size: { width: 2560, height: 1440 }
+      }
+    ]
+    const service = new AutomationSpeedProfileService({
+      filePath: path.join(dir, 'bag-speed-profiles.json'),
+      screenApi: {
+        getAllDisplays: () => displays,
+        dipToScreenPoint: (p) => {
+          if (p.x >= 1920) {
+            return { x: 1920 + Math.round((p.x - 1920) * 1.5), y: Math.round(p.y * 1.5) }
+          }
+          return { x: p.x, y: p.y }
+        }
+      },
+      interfaceDetection: {
+        getState: () => ({ gameBounds: null })
+      }
+    })
+
+    // 副屏（4K@150%）上做装与入库分别写入不同速度画像
+    const craftSnap0 = service.getSnapshot({ operationType: 'crafting', point: { x: 2600, y: 800 } })
+    const bagSnap0 = service.getSnapshot({ operationType: 'bag', point: { x: 3000, y: 1200 } })
+    assert.notEqual(craftSnap0.environmentKey, bagSnap0.environmentKey, '不同操作类型必须使用隔离环境键')
+    assert.equal(craftSnap0.baseEnvironmentKey, bagSnap0.baseEnvironmentKey, '同一副屏基础显示键应一致')
+
+    service.record({ convergedMoveDelayMs: 52, p95CopyMs: 18, slotCount: 6 }, {
+      operationType: 'crafting',
+      point: { x: 2600, y: 800 }
+    })
+    service.record({ convergedMoveDelayMs: 11, p95CopyMs: 6, slotCount: 30 }, {
+      operationType: 'bag',
+      point: { x: 3000, y: 1200 }
+    })
+
+    // 互不污染验证
+    assert.equal(service.getSnapshot({ operationType: 'bag', point: { x: 3000, y: 1200 } }).profile.stableMoveDelayMs, 11)
+    assert.equal(service.getSnapshot({ operationType: 'crafting', point: { x: 2600, y: 800 } }).profile.stableMoveDelayMs, 52)
+    assert.equal(service.getSnapshot({ operationType: 'pickup', region: { left: 2200, top: 400, right: 2800, bottom: 1000 } }).profile, null)
+
+    // 设置页无参查询应命中副屏已学画像汇总，不再误报「尚未学习」
+    const overview = service.getSnapshot()
+    assert.ok(overview.profile, '设置页无参查询应展示副屏已学画像')
+    assert.equal(overview.profilesByOperation.bag.stableMoveDelayMs, 11)
+    assert.equal(overview.profilesByOperation.crafting.stableMoveDelayMs, 52)
+    assert.equal(overview.totalSampleRuns, 2)
+
+    // 设置页无参重置必须清掉副屏与全部操作类型画像
+    service.reset()
+    assert.equal(service.getSnapshot().profile, null)
+    assert.equal(service.getSnapshot({ operationType: 'bag', point: { x: 3000, y: 1200 } }).profile, null)
+    assert.equal(service.getSnapshot({ operationType: 'crafting', point: { x: 2600, y: 800 } }).profile, null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

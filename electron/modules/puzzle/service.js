@@ -385,7 +385,9 @@ export class PuzzleAnalysisService {
       }, event)
     } else if (event.event === 'completed') {
       if (event.speedProfileSummary) {
-        try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+        try {
+          sharedAutomationSpeedProfileService.record(event.speedProfileSummary, { operationType: 'puzzle' })
+        } catch { /* ignore */ }
       }
       this.restoreAutomationClipboard(child)
       this.automationChild = null
@@ -393,6 +395,11 @@ export class PuzzleAnalysisService {
       this.overlay?.close?.()
       this.releaseAutomation()
     } else if (event.event === 'error') {
+      if (event.speedProfileSummary) {
+        try {
+          sharedAutomationSpeedProfileService.record(event.speedProfileSummary, { operationType: 'puzzle' })
+        } catch { /* ignore */ }
+      }
       this.restoreAutomationClipboard(child)
       this.automationChild = null
       const error = { code: event.code || 'AUTO_PLACEMENT_FAILED', message: event.reason || '海图自动放置失败', ...event }
@@ -426,7 +433,10 @@ export class PuzzleAnalysisService {
       const activation = await this.windowActivation?.activateGame({ source: 'puzzle-auto-placement' })
       if (!activation?.success) throw codedError(activation?.code || 'ACTIVATION_UNAVAILABLE', '无法激活游戏窗口')
       const configPath = this.tempConfigPath().replace('puzzle-analysis-', 'puzzle-auto-place-')
-      const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
+      const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+        operationType: 'puzzle',
+        region: atlas.selectedRegion || inventory.selectedRegion || null
+      })
       fs.writeFileSync(configPath, JSON.stringify({
         inventoryRegion: inventory.selectedRegion,
         inventoryTabPoints: tabPoints,

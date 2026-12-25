@@ -174,7 +174,10 @@
                 </el-tooltip>
               </span>
             </template>
-            <el-form label-width="180px" label-position="left" class="timing-advanced-form">
+            <div v-if="settingsStore.timingMode === 'auto'" class="timing-advanced-mode-hint">
+              当前为「自动适配」模式，以下数值仅作异常退避上限参考；切换至「自定义固定」后严格按此执行。
+            </div>
+            <el-form label-width="160px" label-position="left" class="timing-advanced-form">
               <el-form-item class="spaced-field">
                 <template #label>
                   <span class="label-with-help">
@@ -217,6 +220,17 @@
                   <template #suffix>ms</template>
                 </el-input-number>
               </el-form-item>
+
+              <el-form-item class="timing-advanced-actions">
+                <el-button
+                  size="small"
+                  plain
+                  :loading="resettingManualTiming"
+                  @click="handleResetManualTimingDefaults"
+                >
+                  恢复默认参数
+                </el-button>
+              </el-form-item>
             </el-form>
           </el-collapse-item>
         </el-collapse>
@@ -247,7 +261,20 @@ const coordinatePickingTarget = ref('')
 const bagGridPicking = ref(false)
 const bagGridAutoLocating = ref(false)
 const resettingSpeedProfile = ref(false)
+const resettingManualTiming = ref(false)
 const advancedTimingPanels = ref(settingsStore.timingMode === 'manual' ? ['manual-overrides'] : [])
+
+const OPERATION_PROFILE_LABELS = {
+  bag: '一键入库',
+  pickup: '仓库取件',
+  junfeng: '君锋镇',
+  'chaos-recipe': '混沌配方',
+  crafting: '装备制作',
+  map: '自动洗图',
+  puzzle: '海图放置',
+  combat: '战斗辅助',
+  mechanic: '玩法洗词'
+}
 
 const TIMING_MODE_HELP = '自动适配（推荐）：全部自动操作统一使用事件驱动剪贴板确认、画面变化短步进轮询与 AIMD 悬停调速，自动逼近当前机型与网络的安全速度极限（制作与洗图同时保留独立的通货 RTT 退避保护）。自定义固定：严格按下方高级区填写的固定毫秒数执行。'
 const SPEED_PROFILE_HELP = '按当前物理分辨率、DPI 缩放与游戏窗口尺寸隔离保存本机实测悬停与剪贴板响应基线；更换显示器、调整分辨率或感觉节奏偏慢时可一键重置，下次运行自动重新收敛。'
@@ -277,9 +304,21 @@ const MANUAL_TIMING_FIELDS = MANUAL_OVERRIDE_TIMING_KEYS.map((key) => ({
 }))
 
 const speedProfileSummaryText = computed(() => {
-  const profile = settingsStore.speedProfile
+  const byOp = settingsStore.speedProfilesByOperation || {}
+  const entries = Object.entries(byOp).filter(([, item]) => item && typeof item === 'object')
+  if (entries.length > 1) {
+    const items = entries
+      .slice(0, 3)
+      .map(([op, item]) => `${OPERATION_PROFILE_LABELS[op] || op} ${item.stableMoveDelayMs}ms`)
+    if (entries.length > 3) items.push(`等 ${entries.length} 项`)
+    const totalRuns = settingsStore.speedProfileTotalRuns
+      || entries.reduce((sum, [, item]) => sum + Math.max(1, Number(item.sampleRuns) || 1), 0)
+    return `${items.join(' · ')} · 累计 ${totalRuns} 轮`
+  }
+  const profile = entries[0]?.[1] || settingsStore.speedProfile
   if (!profile) return '尚未学习（首次运行自动操作后自动收敛）'
-  const parts = [`悬停 ${profile.stableMoveDelayMs}ms`]
+  const opLabel = entries[0]?.[0] ? OPERATION_PROFILE_LABELS[entries[0][0]] : ''
+  const parts = [`${opLabel ? `${opLabel} ` : ''}悬停 ${profile.stableMoveDelayMs}ms`]
   if (profile.emaCopyMs != null) parts.push(`复制 ${profile.emaCopyMs}ms`)
   parts.push(`已学习 ${profile.sampleRuns || 1} 轮`)
   return parts.join(' · ')
@@ -448,6 +487,21 @@ async function handleFixedTimingChange(key, value) {
   const result = await settingsStore.updateFixedTiming({ [key]: value })
   if (!result?.success) ElMessage.error(result?.error)
 }
+
+async function handleResetManualTimingDefaults() {
+  if (resettingManualTiming.value) return
+  resettingManualTiming.value = true
+  try {
+    const result = await settingsStore.resetManualTimingDefaults()
+    if (!result?.success) {
+      ElMessage.error(result?.error || '恢复默认参数失败')
+      return
+    }
+    ElMessage.success('已恢复全部手动固定时序参数为默认值')
+  } finally {
+    resettingManualTiming.value = false
+  }
+}
 </script>
 
 <style scoped lang="less">
@@ -489,6 +543,16 @@ async function handleFixedTimingChange(key, value) {
     padding-top: 8px;
     padding-bottom: 4px;
   }
+}
+
+.timing-advanced-mode-hint {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.03));
+  border-radius: 6px;
 }
 
 .timing-advanced-form :deep(.el-form-item:last-child) {

@@ -104,9 +104,14 @@ export class StashPickupManager {
   writeConfig() {
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
-    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
+    const anchorRegion = this.runtime.calibration?.root || this.runtime.calibration?.folder || null
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+      operationType: 'pickup',
+      region: anchorRegion
+    })
     return writeTempJsonSync(this.fileWatcher, 'stash_pickup_config.json', {
       calibration: this.runtime.calibration || {},
+      operation_type: 'pickup',
       layout_confidence: 1.15,
       weights_path: this.weightsPath(),
       highlight_threshold: 0.95,
@@ -252,8 +257,10 @@ export class StashPickupManager {
       failureCode: String(event.failureCode || ''),
       configurationIssueId: String(event.configurationIssueId || '')
     })
-    if (event.event === 'completed' && event.speedProfileSummary) {
-      try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+    if (['completed', 'aborted'].includes(event.event) && event.speedProfileSummary) {
+      try {
+        sharedAutomationSpeedProfileService.record(event.speedProfileSummary, { operationType: 'pickup' })
+      } catch { /* ignore */ }
     }
     this.publish(event)
     if (event.event === 'completed' || event.event === 'aborted' || event.event === 'error') {

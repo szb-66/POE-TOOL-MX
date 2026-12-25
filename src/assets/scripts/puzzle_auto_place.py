@@ -25,6 +25,7 @@ from puzzle_analyzer import (
 
 from poe_runtime_common import (  # noqa: E402
     AdaptiveHoverController,
+    CLIPBOARD_TEXT_UNCHANGED,
     ensure_utf8_stdio,
     get_clipboard_sequence_number,
     resolve_adaptive_profile,
@@ -50,6 +51,10 @@ def event(name: str, **payload: Any) -> None:
 
 
 def fail(code: str, reason: str, **details: Any) -> int:
+    if _adaptive_hover_controller is not None and "speedProfileSummary" not in details:
+        summary = _adaptive_hover_controller.summary(_environment_key, operationType="puzzle")
+        if summary:
+            details["speedProfileSummary"] = summary
     event("error", code=code, reason=reason, **details)
     return 2
 
@@ -230,7 +235,7 @@ def copy_hovered_fragment_text(
             is_foreground_fn=is_game_foreground,
             adaptive_controller=_adaptive_hover_controller,
         )
-        if copied and str(copied) != sentinel:
+        if copied and copied != CLIPBOARD_TEXT_UNCHANGED and str(copied) != sentinel:
             return str(copied)
         _adaptive_hover_controller.record_anomaly("puzzle-copy-timeout")
         return ""
@@ -252,6 +257,8 @@ def confirm_source_copy(
         copied = copy_hovered_fragment_text(
             source_point, timeout_ms, settle_ms, clipboard_api, copy_sender
         )
+    except (TypeError, AttributeError, NameError):
+        raise
     except Exception as error:
         return {
             "success": False,
@@ -570,6 +577,19 @@ def run_placement(config: dict[str, Any]) -> int:
     clipboard_confirm_seconds = cb_ms / 1000.0
     stash_tab_settle_seconds = max(0.0, float(fixed_timing.get("stash_tab_settle_ms", 10))) / 1000.0
     patch_verify_seconds = max(0.0, float(fixed_timing.get("patch_verify_ms", 10))) / 1000.0
+    def _sync_step_timing() -> float:
+        global modifier_settle_seconds, key_hold_seconds, button_hold_seconds, release_settle_seconds
+        if _adaptive_hover_controller is not None:
+            modifier_settle_seconds, key_hold_seconds, button_hold_seconds, release_settle_seconds = (
+                _adaptive_hover_controller.physical_timing_seconds(raw_mod, raw_key, raw_btn, raw_rel)
+            )
+            return _adaptive_hover_controller.move_delay_seconds()
+        modifier_settle_seconds = raw_mod
+        key_hold_seconds = raw_key
+        button_hold_seconds = raw_btn
+        release_settle_seconds = raw_rel
+        return op_delay_ms / 1000.0
+
     if automation_timing_mode == "auto":
         _adaptive_hover_controller = AdaptiveHoverController(
             operation_delay_ms=op_delay_ms,
@@ -578,17 +598,9 @@ def run_placement(config: dict[str, Any]) -> int:
             min_move_delay_ms=10.0,
             conservative_physical=True,
         )
-        delay = _adaptive_hover_controller.move_delay_seconds()
-        modifier_settle_seconds, key_hold_seconds, button_hold_seconds, release_settle_seconds = (
-            _adaptive_hover_controller.physical_timing_seconds(raw_mod, raw_key, raw_btn, raw_rel)
-        )
     else:
         _adaptive_hover_controller = None
-        delay = op_delay_ms / 1000.0
-        modifier_settle_seconds = raw_mod
-        key_hold_seconds = raw_key
-        button_hold_seconds = raw_btn
-        release_settle_seconds = raw_rel
+    delay = _sync_step_timing()
     if not is_game_foreground():
         return fail("GAME_NOT_FOREGROUND", "流放之路游戏窗口不在前台")
 
@@ -615,6 +627,7 @@ def run_placement(config: dict[str, Any]) -> int:
     if planned_sources is None:
         return fail("PLAN_INVALID", "自动放置必须包含九个计划来源格")
     for position, target in enumerate(targets):
+        delay = _sync_step_timing()
         if int(target["index"]) in completed_indices:
             event("step-completed", currentIndex=position, completed=len(completed_indices), target=target, skipped=True)
             continue
@@ -665,6 +678,7 @@ def run_placement(config: dict[str, Any]) -> int:
                 expectedType=expected_type,
                 actualType=copy_check.get("actualType"),
             )
+        delay = _sync_step_timing()
         confirmed_type = str(copy_check["type"])
         inventory = capture_analyze(
             inventory_region,
@@ -726,7 +740,7 @@ def run_placement(config: dict[str, Any]) -> int:
     mismatch = next((target for target in targets if not slot_matches(actual_slots[int(target["row"]) * 3 + int(target["column"])] if len(actual_slots) == 9 else None, target)), None)
     if mismatch:
         return fail("FINAL_VERIFICATION_FAILED", "海图终检与当前方案不一致", expected=mismatch)
-    speed_summary = _adaptive_hover_controller.summary(_environment_key, slot_count=9) if _adaptive_hover_controller is not None else None
+    speed_summary = _adaptive_hover_controller.summary(_environment_key, slot_count=9, operationType="puzzle") if _adaptive_hover_controller is not None else None
     extra_done = {"speedProfileSummary": speed_summary} if speed_summary else {}
     event("completed", completed=9, total=9, **extra_done)
     return 0

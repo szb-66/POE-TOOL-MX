@@ -149,7 +149,7 @@ function writeJsonAtomically(filePath, value) {
 function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate = latestAreaGate) {
   runtimeWriteSequence += 1
   const speedSnapshot = typeof sharedAutomationSpeedProfileService !== 'undefined'
-    ? sharedAutomationSpeedProfileService.getSnapshot()
+    ? sharedAutomationSpeedProfileService.getSnapshot({ operationType: 'combat' })
     : { environmentKey: 'default', profile: null }
   return {
     ...config,

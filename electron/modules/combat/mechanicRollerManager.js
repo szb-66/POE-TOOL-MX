@@ -1113,7 +1113,6 @@ export class MapMechanicRollerManager {
     const timing = pythonAutomationTiming(
       payload.automationTiming || this.latestAutomationTiming || this.runtimeConfig?.automationTiming
     )
-    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
     const triggerSource = String(payload.triggerSource || '').trim()
     const anchor = isPlainObject(payload.anchor)
       && Number.isFinite(Number(payload.anchor.x))
@@ -1121,6 +1120,11 @@ export class MapMechanicRollerManager {
       ? { x: Math.round(Number(payload.anchor.x)), y: Math.round(Number(payload.anchor.y)) }
       : null
     const cardRegion = isPlainObject(payload.cardRegion) ? payload.cardRegion : null
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+      operationType: 'mechanic',
+      point: anchor,
+      region: cardRegion
+    })
     const diagnosticDir = this.diagnosticLogPath
       ? path.join(path.dirname(this.diagnosticLogPath), 'mechanic-roller-failures')
       : ''

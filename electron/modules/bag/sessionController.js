@@ -375,15 +375,47 @@ export class BagRuntimeController {
       displays = []
     }
     const startPos = this.latestConfig?.inventory?.startPos
+    const region = this.latestConfig?.inventory?.region
+    const gameBounds = this.latestDetectionState?.gameBounds || null
     let matchedDisplay = null
-    if (startPos && Number.isFinite(Number(startPos.x)) && Number.isFinite(Number(startPos.y))) {
+    let anchor = null
+    if (startPos && Number.isFinite(Number(startPos.x)) && Number.isFinite(Number(startPos.y))
+        && !(Number(startPos.x) === 0 && Number(startPos.y) === 0)) {
+      anchor = { x: Number(startPos.x), y: Number(startPos.y) }
       matchedDisplay = displays.find((d) => {
         const b = d.physicalBounds
         return b && startPos.x >= b.x && startPos.x < b.x + b.width && startPos.y >= b.y && startPos.y < b.y + b.height
       }) || null
+    } else if (region && Number.isFinite(Number(region.left)) && Number.isFinite(Number(region.right))
+        && Number.isFinite(Number(region.top)) && Number.isFinite(Number(region.bottom))) {
+      anchor = {
+        x: Math.round((Number(region.left) + Number(region.right)) / 2),
+        y: Math.round((Number(region.top) + Number(region.bottom)) / 2)
+      }
+      matchedDisplay = displays.find((d) => {
+        const b = d.physicalBounds
+        return b && anchor.x >= b.x && anchor.x < b.x + b.width && anchor.y >= b.y && anchor.y < b.y + b.height
+      }) || null
+    } else if (gameBounds && Number.isFinite(Number(gameBounds.x)) && Number.isFinite(Number(gameBounds.y))
+        && Number(gameBounds.width) > 0 && Number(gameBounds.height) > 0) {
+      anchor = {
+        x: Math.round(Number(gameBounds.x) + Number(gameBounds.width) / 2),
+        y: Math.round(Number(gameBounds.y) + Number(gameBounds.height) / 2)
+      }
+      matchedDisplay = displays.find((d) => {
+        const b = d.physicalBounds
+        return b && anchor.x >= b.x && anchor.x < b.x + b.width && anchor.y >= b.y && anchor.y < b.y + b.height
+      }) || null
     }
     const display = matchedDisplay || displays[0] || null
-    return buildBagEnvironmentKey({ display, gameBounds: this.latestDetectionState?.gameBounds || null })
+    const envKey = buildBagEnvironmentKey({ display, gameBounds })
+    sharedAutomationSpeedProfileService?.rememberAnchor?.({
+      point: anchor,
+      region,
+      gameBounds,
+      baseEnvironmentKey: envKey
+    })
+    return envKey
   }
 
   resolveElevatedBroker() {
@@ -903,7 +935,9 @@ export class BagRuntimeController {
       const payload = { ...event }
       if (channel === 'bag-stash-completed' && event?.speedProfileSummary) {
         payload.speedProfile = profileStore.record(environmentKey, event.speedProfileSummary)
-        sharedAutomationSpeedProfileService?.broadcastUpdate?.({ environmentKey, profile: payload.speedProfile })
+        const overview = sharedAutomationSpeedProfileService?.getSnapshot?.({ environmentKey })
+          || { environmentKey, profile: payload.speedProfile }
+        sharedAutomationSpeedProfileService?.broadcastUpdate?.(overview)
       }
       void statistics.finish()
         .then(result => this.send(channel, { ...payload, ...result }))
@@ -1242,6 +1276,7 @@ export class BagRuntimeController {
     const operationDelayMs = normalizeOperationDelay(value)
     if (this.latestConfig) {
       this.updateBagAutomationTiming({
+        ...(this.latestConfig.automation_timing_mode ? { timingMode: this.latestConfig.automation_timing_mode } : {}),
         operationDelayMs,
         fixedTiming: Object.fromEntries(Object.entries(this.latestConfig.fixed_timing || {}).map(([key, timingValue]) => [
           key.replace(/_([a-z])/g, (_match, letter) => letter.toUpperCase()), timingValue
@@ -1352,7 +1387,12 @@ export class BagRuntimeController {
   resetSpeedProfile() {
     const environmentKey = this.resolveCurrentEnvironmentKey()
     this.getSpeedProfileStore().reset()
-    sharedAutomationSpeedProfileService?.broadcastUpdate?.({ environmentKey, profile: null })
+    sharedAutomationSpeedProfileService?.broadcastUpdate?.({
+      environmentKey,
+      profile: null,
+      profilesByOperation: {},
+      totalSampleRuns: 0
+    })
     return {
       success: true,
       environmentKey,

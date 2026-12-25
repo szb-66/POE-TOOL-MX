@@ -204,9 +204,13 @@ export class JunfengHighlightManager {
   writeConfig(overrides = {}) {
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
-    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot()
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+      operationType: 'junfeng',
+      region: normalizeJunfengRegion(overrides.gridRegion || this.runtime.gridRegion)
+    })
     return writeTempJsonSync(this.fileWatcher, 'junfeng_highlight_config.json', {
       grid_region: normalizeJunfengRegion(overrides.gridRegion || this.runtime.gridRegion),
+      operation_type: 'junfeng',
       grid: overrides.grid || this.runtime.grid || { columns: 12, rows: 11 },
       highlight_threshold: 0.95,
       enable_border_boost: true,
@@ -328,8 +332,10 @@ export class JunfengHighlightManager {
       failureCode: String(event.failureCode || ''),
       configurationIssueId: String(event.configurationIssueId || '')
     })
-    if (event.event === 'completed' && event.speedProfileSummary) {
-      try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+    if (['completed', 'aborted'].includes(event.event) && event.speedProfileSummary) {
+      try {
+        sharedAutomationSpeedProfileService.record(event.speedProfileSummary, { operationType: 'junfeng' })
+      } catch { /* ignore */ }
     }
     this.publish(event)
     if (['completed', 'aborted', 'error'].includes(event.event)) {

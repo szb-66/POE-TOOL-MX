@@ -125,6 +125,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const fixedTiming = ref({ ...FIXED_TIMING.defaults })
   const speedProfile = ref(null)
   const speedProfileEnvironmentKey = ref('default')
+  const speedProfilesByOperation = ref({})
+  const speedProfileTotalRuns = ref(0)
   let speedProfileListenerBound = false
 
   const itemPosition = ref(createEmptyItemPosition())
@@ -281,6 +283,22 @@ export const useSettingsStore = defineStore('settings', () => {
 
   let automationTimingQueue = Promise.resolve()
 
+  function syncLegacyBagSpeedModeStorage(mode) {
+    try {
+      const raw = localStorage.getItem('bagSettings')
+      if (!raw) return
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') return
+      const targetSpeedMode = mode === 'manual' ? 'fixed' : 'adaptive'
+      if (parsed.speedMode !== targetSpeedMode) {
+        parsed.speedMode = targetSpeedMode
+        localStorage.setItem('bagSettings', JSON.stringify(parsed))
+      }
+    } catch {
+      /* 忽略旧背包配置同步异常 */
+    }
+  }
+
   function updateAutomationTiming(patch = {}) {
     const commit = async () => {
       const previous = normalizeAutomationTiming({
@@ -297,6 +315,7 @@ export const useSettingsStore = defineStore('settings', () => {
         operationDelayMs.value = candidate.operationDelayMs
         fixedTiming.value = candidate.fixedTiming
         saveSettings()
+        syncLegacyBagSpeedModeStorage(candidate.timingMode)
         return { success: true, timing: candidate }
       } catch (error) {
         return { success: false, error: error?.message || '自动化时序同步失败', timing: previous }
@@ -318,6 +337,13 @@ export const useSettingsStore = defineStore('settings', () => {
     return updateAutomationTiming({ fixedTiming: normalizeFixedTiming({ ...fixedTiming.value, ...patch }) })
   }
 
+  function resetManualTimingDefaults() {
+    return updateAutomationTiming({
+      operationDelayMs: OPERATION_DELAY.default,
+      fixedTiming: { ...FIXED_TIMING.defaults }
+    })
+  }
+
   function applySpeedProfileSnapshot(snapshot = null) {
     if (!snapshot || typeof snapshot !== 'object') return
     if (typeof snapshot.environmentKey === 'string' && snapshot.environmentKey) {
@@ -326,6 +352,16 @@ export const useSettingsStore = defineStore('settings', () => {
     speedProfile.value = snapshot.profile && typeof snapshot.profile === 'object'
       ? { ...snapshot.profile }
       : null
+    if (snapshot.profilesByOperation && typeof snapshot.profilesByOperation === 'object') {
+      speedProfilesByOperation.value = { ...snapshot.profilesByOperation }
+    } else if (!speedProfile.value) {
+      speedProfilesByOperation.value = {}
+    }
+    if (Number.isFinite(Number(snapshot.totalSampleRuns))) {
+      speedProfileTotalRuns.value = Math.max(0, Math.trunc(Number(snapshot.totalSampleRuns)))
+    } else if (!speedProfile.value) {
+      speedProfileTotalRuns.value = 0
+    }
   }
 
   function bindSpeedProfileListener() {
@@ -1074,6 +1110,8 @@ export const useSettingsStore = defineStore('settings', () => {
     fixedTiming,
     speedProfile,
     speedProfileEnvironmentKey,
+    speedProfilesByOperation,
+    speedProfileTotalRuns,
     itemPosition,
     essenceItemPosition,
     harvestItemPosition,
@@ -1132,6 +1170,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateOperationDelay,
     updateAutomationTiming,
     updateFixedTiming,
+    resetManualTimingDefaults,
     refreshSpeedProfile,
     resetSpeedProfile,
     updateItemPosition,

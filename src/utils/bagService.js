@@ -45,20 +45,25 @@ function currentConfig(overrides = {}) {
   const bagStore = useBagStore()
   const settingsStore = useSettingsStore()
   const { inventory, timingMode, operationDelayMs, fixedTiming, ...bagOverrides } = overrides
+  const effectiveTimingMode = timingMode
+    ?? ('speedMode' in bagOverrides
+      ? (bagOverrides.speedMode === 'fixed' ? 'manual' : 'auto')
+      : settingsStore.timingMode)
+  const effectiveSpeedMode = effectiveTimingMode === 'manual' ? 'fixed' : 'adaptive'
   return buildBagRuntimeConfig({
     forceUniqueStash: bagStore.forceUniqueStash,
     visualOccupancyEnabled: bagStore.visualOccupancyEnabled,
-    speedMode: bagStore.speedMode,
     templates: bagStore.templates,
     matchThreshold: bagStore.matchThreshold,
     blacklist: bagStore.blacklist,
     inventoryLayout: bagStore.inventoryLayout,
     ...bagOverrides,
+    speedMode: effectiveSpeedMode,
     moduleEnabled: effectiveNormalBagEnabled(bagStore, bagOverrides),
     allflameReceiverEnabled: effectiveAllflameReceiverEnabled(bagStore, bagOverrides)
   }, {
     inventory: inventory || settingsStore.inventory,
-    timingMode: timingMode ?? settingsStore.timingMode,
+    timingMode: effectiveTimingMode,
     operationDelayMs: operationDelayMs ?? settingsStore.operationDelayMs,
     fixedTiming: fixedTiming ?? settingsStore.fixedTiming
   })
@@ -76,23 +81,28 @@ export function updateBagRuntimeConfig(patch = {}) {
       const result = await electronApi.bag.updateRuntimeConfig(candidate)
       if (!result?.success) return { success: false, error: result?.error || '背包运行配置同步失败' }
     }
-    if ('blacklist' in patch) bagStore.setBlacklist(patch.blacklist)
-    if ('inventoryLayout' in patch) bagStore.setInventoryLayout(patch.inventoryLayout)
-    if ('forceUniqueStash' in patch) bagStore.setForceUniqueStash(patch.forceUniqueStash)
-    if ('visualOccupancyEnabled' in patch) bagStore.setVisualOccupancyEnabled(patch.visualOccupancyEnabled)
-    if ('speedMode' in patch) bagStore.setSpeedMode(patch.speedMode)
-    if ('moduleEnabled' in patch) bagStore.setModuleEnabled(patch.moduleEnabled)
-    if ('allflameReceiverEnabled' in patch) bagStore.setAllflameReceiverEnabled(patch.allflameReceiverEnabled)
     const settingsStore = useSettingsStore()
-    if ('inventory' in patch) settingsStore.updateInventorySettings(patch.inventory)
-    if (['timingMode', 'operationDelayMs', 'fixedTiming'].some((key) => key in patch)) {
+    const nextTimingMode = 'timingMode' in patch
+      ? patch.timingMode
+      : ('speedMode' in patch ? (patch.speedMode === 'fixed' ? 'manual' : 'auto') : undefined)
+    if (nextTimingMode !== undefined || ['operationDelayMs', 'fixedTiming'].some((key) => key in patch)) {
       const timingResult = await settingsStore.updateAutomationTiming({
-        ...('timingMode' in patch ? { timingMode: patch.timingMode } : {}),
+        ...(nextTimingMode !== undefined ? { timingMode: nextTimingMode } : {}),
         ...('operationDelayMs' in patch ? { operationDelayMs: patch.operationDelayMs } : {}),
         ...('fixedTiming' in patch ? { fixedTiming: patch.fixedTiming } : {})
       })
       if (!timingResult.success) return timingResult
     }
+    if ('blacklist' in patch) bagStore.setBlacklist(patch.blacklist)
+    if ('inventoryLayout' in patch) bagStore.setInventoryLayout(patch.inventoryLayout)
+    if ('forceUniqueStash' in patch) bagStore.setForceUniqueStash(patch.forceUniqueStash)
+    if ('visualOccupancyEnabled' in patch) bagStore.setVisualOccupancyEnabled(patch.visualOccupancyEnabled)
+    if (nextTimingMode !== undefined) {
+      bagStore.setSpeedMode(nextTimingMode === 'manual' ? 'fixed' : 'adaptive')
+    }
+    if ('moduleEnabled' in patch) bagStore.setModuleEnabled(patch.moduleEnabled)
+    if ('allflameReceiverEnabled' in patch) bagStore.setAllflameReceiverEnabled(patch.allflameReceiverEnabled)
+    if ('inventory' in patch) settingsStore.updateInventorySettings(patch.inventory)
     return { success: true }
   }
   bagRuntimeQueue = bagRuntimeQueue.then(commit, commit)

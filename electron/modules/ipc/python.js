@@ -256,10 +256,16 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
   const executeGeneratedScript = async (event, config) => {
     let trusted
     let pythonPath
+    const speedOperationType = config?.mode === 'map' ? 'map' : 'crafting'
     let speedProfileSnapshot = { environmentKey: 'default', profile: null }
     try {
       const targetPoint = config?.generationConfig?.itemPosition || config?.generationConfig?.inventory?.startPos || null
-      speedProfileSnapshot = sharedAutomationSpeedProfileService.getSnapshot({ point: targetPoint })
+      const targetRegion = config?.generationConfig?.inventory?.region || null
+      speedProfileSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+        operationType: speedOperationType,
+        point: targetPoint,
+        region: targetRegion
+      })
     } catch { /* ignore profile lookup failure */ }
     try {
       trusted = prepareTrustedScriptRequest({
@@ -554,12 +560,24 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             latestRecovery = scriptEvent.recovery || latestRecovery
             continue
           }
+          if (scriptEvent?.event === 'automation-speed-profile-summary') {
+            if (scriptEvent.speedProfileSummary) {
+              try {
+                sharedAutomationSpeedProfileService.record(scriptEvent.speedProfileSummary, {
+                  environmentKey: speedProfileSnapshot.environmentKey,
+                  operationType: speedOperationType
+                })
+              } catch { /* ignore profile persist failure */ }
+            }
+            continue
+          }
           if (scriptEvent?.event === 'crafting-manual-stopped') {
             scriptTermination = 'manual'
             if (scriptEvent.speedProfileSummary) {
               try {
                 sharedAutomationSpeedProfileService.record(scriptEvent.speedProfileSummary, {
-                  environmentKey: speedProfileSnapshot.environmentKey
+                  environmentKey: speedProfileSnapshot.environmentKey,
+                  operationType: speedOperationType
                 })
               } catch { /* ignore profile persist failure */ }
             }
@@ -586,7 +604,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             if (scriptEvent.speedProfileSummary) {
               try {
                 sharedAutomationSpeedProfileService.record(scriptEvent.speedProfileSummary, {
-                  environmentKey: speedProfileSnapshot.environmentKey
+                  environmentKey: speedProfileSnapshot.environmentKey,
+                  operationType: speedOperationType
                 })
               } catch { /* ignore profile persist failure */ }
             }

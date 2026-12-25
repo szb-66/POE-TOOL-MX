@@ -152,8 +152,12 @@ export class ChaosRecipeAutomationManager {
     const tab = this.currentTab()
     const items = tab?.items?.slice(this.itemOffset) || []
     if (!tab || !items.length) return this.advanceTab()
+    const firstScreen = items[0]?.screen || null
+    const anchorPoint = firstScreen && Number.isFinite(Number(firstScreen.clickX)) && Number.isFinite(Number(firstScreen.clickY))
+      ? { x: Number(firstScreen.clickX), y: Number(firstScreen.clickY) }
+      : null
     const speedSnapshot = typeof sharedAutomationSpeedProfileService !== 'undefined'
-      ? sharedAutomationSpeedProfileService.getSnapshot()
+      ? sharedAutomationSpeedProfileService.getSnapshot({ operationType: 'chaos-recipe', point: anchorPoint })
       : { environmentKey: 'default', profile: null }
     const runtime = {
       items,
@@ -200,7 +204,9 @@ export class ChaosRecipeAutomationManager {
       this.send(event)
     } else if (event.event === 'completed') {
       if (event.speedProfileSummary && typeof sharedAutomationSpeedProfileService !== 'undefined') {
-        try { sharedAutomationSpeedProfileService.record(event.speedProfileSummary) } catch { /* ignore */ }
+        try {
+          sharedAutomationSpeedProfileService.record(event.speedProfileSummary, { operationType: 'chaos-recipe' })
+        } catch { /* ignore */ }
       }
       this.intentionalStop = true
       this.child = null

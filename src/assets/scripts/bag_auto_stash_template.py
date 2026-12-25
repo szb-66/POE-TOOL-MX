@@ -2019,6 +2019,9 @@ class InputController:
             elif current_text != before_text:
                 return "empty", ""
             return "no-response", ""
+        except (TypeError, AttributeError, NameError):
+            self.release_all()
+            raise
         except Exception:
             self.release_all()
             return "unreadable", ""
@@ -2196,15 +2199,20 @@ def transfer_pickup_item(controller):
             settle = max(STASH_SETTLE_SECONDS, 0.05 if _attempt == 0 else 0.09) if adaptive is not None else STASH_SETTLE_SECONDS
             time.sleep(settle)
             if adaptive is not None:
-                try:
-                    copy_status, _text = controller.copy_item_text(
+                copy_fn = controller.copy_item_text
+                copy_code = getattr(copy_fn, "__code__", None)
+                supports_adaptive_kwargs = bool(
+                    copy_code is not None and "slot_expected_non_empty" in getattr(copy_code, "co_varnames", ())
+                )
+                if supports_adaptive_kwargs:
+                    copy_status, _text = copy_fn(
                         ctrl_held=True,
                         clear_first=True,
                         slot_expected_non_empty=(_attempt > 0),
                         had_retry=(_attempt > 0),
                     )
-                except TypeError:
-                    copy_status, _text = controller.copy_item_text(ctrl_held=True, clear_first=True)
+                else:
+                    copy_status, _text = copy_fn(ctrl_held=True, clear_first=True)
             else:
                 copy_status, _text = controller.copy_item_text(ctrl_held=True, clear_first=True)
             if copy_status == "empty":
@@ -2216,6 +2224,8 @@ def transfer_pickup_item(controller):
             if adaptive is not None:
                 adaptive.record_anomaly("pickup-transfer-retry")
         return False, "inventory-full"
+    except (TypeError, AttributeError, NameError):
+        raise
     except Exception:
         return False, runtime_stop_reason or "transfer-unconfirmed"
     finally:
@@ -2390,6 +2400,20 @@ def _resolve_requested_extra_columns(inventory):
         return 1
 
 
+def resolve_bag_speed_mode(config):
+    if not isinstance(config, dict):
+        return "fixed"
+    raw_timing_mode = config.get("automation_timing_mode")
+    if raw_timing_mode == "manual":
+        return "fixed"
+    if raw_timing_mode == "auto":
+        return "adaptive"
+    raw_speed_mode = config.get("speed_mode")
+    if raw_speed_mode == "adaptive":
+        return "adaptive"
+    return "fixed"
+
+
 def can_use_direct_click(config, pre_screen_summary):
     if not isinstance(config, dict) or not isinstance(pre_screen_summary, dict):
         return False
@@ -2399,7 +2423,7 @@ def can_use_direct_click(config, pre_screen_summary):
         if mode not in ("model", "heuristic"):
             return False
     else:
-        if config.get("speed_mode") != "adaptive":
+        if resolve_bag_speed_mode(config) != "adaptive":
             return False
         if mode != "model":
             return False
@@ -3163,14 +3187,7 @@ def run_stash(config):
     if not is_game_foreground():
         return abort("game-not-foreground", stats)
     controller = InputController(config)
-    raw_speed_mode = config.get("speed_mode")
-    raw_timing_mode = config.get("automation_timing_mode")
-    if raw_speed_mode == "fixed" or raw_timing_mode == "manual":
-        speed_mode = "fixed"
-    elif raw_speed_mode == "adaptive" or raw_timing_mode == "auto":
-        speed_mode = "adaptive"
-    else:
-        speed_mode = "fixed"
+    speed_mode = resolve_bag_speed_mode(config)
     visual_occupancy_enabled = _is_visual_occupancy_enabled(config)
     adaptive = None
     if speed_mode == "adaptive" and getattr(controller, "_initialized", False):

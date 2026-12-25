@@ -9,7 +9,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 const SCHEMA_VERSION = 1
-const MAX_PROFILES = 32
+const MAX_PROFILES = 64
 const MOVE_DELAY_MIN_MS = 6
 const MOVE_DELAY_MAX_MS = 120
 const COPY_MS_MIN = 2
@@ -108,6 +108,11 @@ export class BagSpeedProfileStore {
     const key = String(environmentKey || 'default')
     const found = this._profiles.get(key)
     return found ? { ...found } : null
+  }
+
+  list() {
+    this._ensureLoaded()
+    return [...this._profiles.values()].map(item => ({ ...item }))
   }
 
   record(environmentKey, summary = {}) {

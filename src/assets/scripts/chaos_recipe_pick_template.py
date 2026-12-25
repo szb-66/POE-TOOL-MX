@@ -345,6 +345,9 @@ class InputController:
                     adaptive_controller=self.adaptive,
                     had_retry=had_retry,
                 )
+                if not RUNNING:
+                    return ""
+                require_game_foreground()
                 return str(copied or "").strip()
         try:
             pyperclip.copy("")
@@ -413,6 +416,10 @@ def transfer_item(controller):
         settle = max(STASH_SETTLE_SECONDS, 0.06 if attempt == 0 else 0.10) if adaptive is not None else STASH_SETTLE_SECONDS
         time.sleep(settle)
         after = controller.copy_item_with_options(expected_non_empty=(attempt > 0), had_retry=(attempt > 0)) if adaptive is not None else controller.copy_item()
+        if not RUNNING:
+            return False, ("USER_STOPPED", "用户停止")
+        if adaptive is not None:
+            require_game_foreground()
         if after != before:
             return True, None
         if adaptive is not None:
@@ -443,7 +450,7 @@ def run(config):
                 return 2 if error[0] == "INVENTORY_FULL" else 1
             emit("item-picked", index=index, itemId=expected.get("id"), setId=expected.get("setId"))
         adaptive = getattr(CONTROLLER, "adaptive", None)
-        summary = adaptive.summary(CONTROLLER.environment_key, slot_count=len(config.get("items", []))) if adaptive is not None else None
+        summary = adaptive.summary(CONTROLLER.environment_key, slot_count=len(config.get("items", [])), operationType="chaos-recipe") if adaptive is not None else None
         extra_done = {"speedProfileSummary": summary} if summary else {}
         emit("completed", **extra_done)
         return 0

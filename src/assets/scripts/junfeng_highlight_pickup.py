@@ -315,6 +315,7 @@ def run(config, preview=False):
         clipboard_controller = InputController(config)
         automation_timing_mode = resolve_automation_timing_mode(config, default="manual")
         env_key, adaptive_profile = resolve_adaptive_profile(config)
+        op_type = str(config.get("operation_type") or "pickup")
         adaptive = None
         if automation_timing_mode == "auto" and getattr(clipboard_controller, "_initialized", False):
             fixed_cfg = config.get("fixed_timing") if isinstance(config.get("fixed_timing"), dict) else {}
@@ -420,7 +421,7 @@ def run(config, preview=False):
                     pickedItems=picked,
                     **common,
                 )
-            speed_summary = adaptive.summary(env_key, slot_count=picked) if adaptive is not None else None
+            speed_summary = adaptive.summary(env_key, slot_count=picked, operationType=op_type) if adaptive is not None else None
             extra_done = {"speedProfileSummary": speed_summary} if speed_summary else {}
             emit("completed", reason="completed", remainingItems=0, pickedItems=picked, **common, **extra_done)
             return 0

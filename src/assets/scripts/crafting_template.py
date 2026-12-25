@@ -690,7 +690,12 @@ def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
                 pyperclip.copy("")
             except Exception:
                 return fail_item_runtime("无法清空剪贴板以扫描背包格", "CLIPBOARD_UNAVAILABLE")
-            copied = capture_clipboard_text(allow_unchanged_text=True)
+            _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+            globals()["_clipboard_copy_expected_non_empty"] = False
+            try:
+                copied = capture_clipboard_text(allow_unchanged_text=True)
+            finally:
+                globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
             if not is_running:
                 return False
             if not copied or copied == CLIPBOARD_TEXT_UNCHANGED:
@@ -862,11 +867,18 @@ def _run_crafting():
             def on_stop_hotkey():
                 global is_running
                 print(f"\n[快捷键] 监测到停止快捷键 ({stop_shortcut})")
-                print("EVENT " + json.dumps({
+                stop_payload = {
                     "event": "crafting-manual-stopped", "mode": "items",
                     "craftingKind": globals().get("crafting_kind", "general"),
                     "termination": "manual", "reason": "用户主动停止制作"
-                }, ensure_ascii=False), flush=True)
+                }
+                adaptive_ctrl = globals().get("_adaptive_hover_controller")
+                if adaptive_ctrl is not None:
+                    summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default"), operationType="crafting")
+                    if summary:
+                        stop_payload["speedProfileSummary"] = summary
+                        globals()["_speed_profile_summary_emitted"] = True
+                print("EVENT " + json.dumps(stop_payload, ensure_ascii=False), flush=True)
                 is_running = False
                 # 强制释放所有键
                 release_all_keys()
@@ -1011,12 +1023,13 @@ def _run_crafting():
 
     print("[完成] 所有制作流程完成！")
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
-    speed_summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default")) if adaptive_ctrl is not None else None
+    speed_summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default"), operationType="crafting") if adaptive_ctrl is not None else None
     completed_payload = {
         "event": "crafting-completed", "mode": "items", "craftingKind": crafting_kind, "termination": "completed"
     }
     if speed_summary:
         completed_payload["speedProfileSummary"] = speed_summary
+        globals()["_speed_profile_summary_emitted"] = True
     print("EVENT " + json.dumps(completed_payload, ensure_ascii=False), flush=True)
     play_success_sound()
     time.sleep(0.15)
@@ -2184,7 +2197,12 @@ def _quick_probe_currency_at_position(currency):
         before_text = str(pyperclip.paste() or "")
     except Exception:
         before_text = ""
-    clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+    globals()["_clipboard_copy_expected_non_empty"] = False
+    try:
+        clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    finally:
+        globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
     if clipboard_text is False and is_running:
         extra_wait = max(0.0, QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS - CLIPBOARD_RESPONSE_MIN_SECONDS)
         poll_deadline = time.monotonic() + extra_wait
@@ -2754,7 +2772,14 @@ def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=Fals
         keyboard_controller.release(Key.ctrl)
         ctrl_pressed = False
         time.sleep(rel_settle)
-        return wait_for_clipboard_change(before_seq, before_text, CLIPBOARD_RESPONSE_MIN_SECONDS, allow_unchanged_text)
+        return wait_for_clipboard_change(
+            before_seq,
+            before_text,
+            CLIPBOARD_RESPONSE_MIN_SECONDS,
+            allow_unchanged_text,
+        )
+    except (TypeError, AttributeError, NameError):
+        raise
     except Exception as e:
         print(f"[错误] 发送复制命令失败: {e}")
         return False
@@ -2777,11 +2802,16 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
+    expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
     if adaptive_ctrl is not None and GetClipboardSequenceNumber is not None and before_seq is not None:
         dynamic_timeout = max(
             max(0.0, float(timeout_seconds)),
-            adaptive_ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0),
+            adaptive_ctrl.clipboard_timeout_seconds(
+                expected_non_empty=expected_non_empty,
+                floor_ms=60.0 if expected_non_empty else 40.0,
+                ceiling_ms=260.0 if expected_non_empty else 140.0,
+            ),
         )
         clipboard_text = wait_for_clipboard_sequence_change(
             before_seq,
@@ -2795,7 +2825,8 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
             adaptive_controller=adaptive_ctrl,
         )
         if clipboard_text is None:
-            adaptive_ctrl.record_anomaly("clipboard-timeout")
+            if expected_non_empty and is_running:
+                adaptive_ctrl.record_anomaly("clipboard-timeout")
             return False
         return clipboard_text
     time.sleep(max(0.0, timeout_seconds))
@@ -3151,6 +3182,17 @@ def main(argv=None):
         traceback.print_exc()
         return 1
     finally:
+        if not globals().get("_speed_profile_summary_emitted"):
+            adaptive_ctrl = globals().get("_adaptive_hover_controller")
+            if adaptive_ctrl is not None:
+                summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default"), operationType="crafting")
+                if summary:
+                    globals()["_speed_profile_summary_emitted"] = True
+                    print("EVENT " + json.dumps({
+                        "event": "automation-speed-profile-summary",
+                        "mode": "items",
+                        "speedProfileSummary": summary,
+                    }, ensure_ascii=False), flush=True)
         _stop_pynput_stop_hotkey()
         watchdog.stop()
         release_shift_if_held()

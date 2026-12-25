@@ -457,7 +457,12 @@ def _quick_probe_currency_at_position(currency):
         before_text = str(pyperclip.paste() or "")
     except Exception:
         before_text = ""
-    clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+    globals()["_clipboard_copy_expected_non_empty"] = False
+    try:
+        clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    finally:
+        globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
     if clipboard_text is False and is_running:
         extra_wait = max(0.0, QUICK_PROBE_CLIPBOARD_MAX_WAIT_SECONDS - CLIPBOARD_RESPONSE_MIN_SECONDS)
         poll_deadline = time.monotonic() + extra_wait
@@ -860,6 +865,8 @@ def send_copy_command(before_seq=None, before_text="", result_timeout=None, allo
         if result_timeout is not None:
             return wait_for_clipboard_change(before_seq, before_text, result_timeout, allow_unchanged_text)
         return wait_for_clipboard_change(before_seq, before_text, CLIPBOARD_RESPONSE_MIN_SECONDS, allow_unchanged_text)
+    except (TypeError, AttributeError, NameError):
+        raise
     except Exception:
         return None
     finally:
@@ -881,11 +888,16 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
+    expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
     if adaptive_ctrl is not None and GetClipboardSequenceNumber is not None and before_seq is not None:
         dynamic_timeout = max(
             max(0.0, float(timeout_seconds)),
-            adaptive_ctrl.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=260.0),
+            adaptive_ctrl.clipboard_timeout_seconds(
+                expected_non_empty=expected_non_empty,
+                floor_ms=60.0 if expected_non_empty else 40.0,
+                ceiling_ms=260.0 if expected_non_empty else 140.0,
+            ),
         )
         clipboard_text = wait_for_clipboard_sequence_change(
             before_seq,
@@ -899,6 +911,8 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
             adaptive_controller=adaptive_ctrl,
         )
         if clipboard_text is None:
+            if expected_non_empty and is_running:
+                adaptive_ctrl.record_anomaly("clipboard-timeout")
             return False
         return clipboard_text
     time.sleep(max(0.0, timeout_seconds))
@@ -1063,7 +1077,12 @@ def stash_item(x, y):
             time.sleep(RELEASE_SETTLE_SECONDS)
             before_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
             before_text = str(pyperclip.paste() or "")
-            item_still_present = send_copy_command(before_seq, before_text, confirm_timeout, allow_unchanged_text=True)
+            _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+            globals()["_clipboard_copy_expected_non_empty"] = False
+            try:
+                item_still_present = send_copy_command(before_seq, before_text, confirm_timeout, allow_unchanged_text=True)
+            finally:
+                globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
             if item_still_present is None:
                 return False
             if not item_still_present:
@@ -1076,7 +1095,12 @@ def stash_item(x, y):
                 return False
             recheck_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
             recheck_text = str(pyperclip.paste() or "")
-            still_there = send_copy_command(recheck_seq, recheck_text, STASH_SETTLE_SECONDS, allow_unchanged_text=True)
+            _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+            globals()["_clipboard_copy_expected_non_empty"] = False
+            try:
+                still_there = send_copy_command(recheck_seq, recheck_text, STASH_SETTLE_SECONDS, allow_unchanged_text=True)
+            finally:
+                globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
             if still_there is None:
                 return False
             if not still_there:
@@ -1202,11 +1226,16 @@ def read_current_rolling_target(x, y, attempts=3, allow_unchanged_text=False, em
         if not is_running:
             break
         # 同文本重发仅用于解析分发后的补发；复制未取得新文本时不得接受旧 tooltip。
-        request_id = read_and_parse(
-            x, y,
-            allow_unchanged_text=allow_unchanged_text or (attempt > 0 and last_dispatched),
-            verify_freshness=verify_freshness
-        )
+        _prev_expected = globals().get("_clipboard_copy_expected_non_empty", True)
+        globals()["_clipboard_copy_expected_non_empty"] = not bool(empty_on_copy_failure)
+        try:
+            request_id = read_and_parse(
+                x, y,
+                allow_unchanged_text=allow_unchanged_text or (attempt > 0 and last_dispatched),
+                verify_freshness=verify_freshness
+            )
+        finally:
+            globals()["_clipboard_copy_expected_non_empty"] = _prev_expected
         if request_id == "unchanged":
             last_dispatched = False
             saw_unchanged = True
@@ -1361,10 +1390,17 @@ def _run_map_rolling():
             def on_stop():
                 global is_running
                 print("\n[快捷键] 停止脚本")
-                print("EVENT " + json.dumps({
+                stop_payload = {
                     "event": "crafting-manual-stopped", "mode": "map",
                     "termination": "manual", "reason": "用户主动停止地图或海图洗练"
-                }, ensure_ascii=False), flush=True)
+                }
+                adaptive_ctrl = globals().get("_adaptive_hover_controller")
+                if adaptive_ctrl is not None:
+                    summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default"), operationType="map")
+                    if summary:
+                        stop_payload["speedProfileSummary"] = summary
+                        globals()["_speed_profile_summary_emitted"] = True
+                print("EVENT " + json.dumps(stop_payload, ensure_ascii=False), flush=True)
                 is_running = False
                 release_all_keys()
 
@@ -1570,12 +1606,13 @@ def _run_map_rolling():
 
     print(f"[完成] {target_label}洗练结束，共处理 {processed_count} 张")
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
-    speed_summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default")) if adaptive_ctrl is not None else None
+    speed_summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default"), operationType="map") if adaptive_ctrl is not None else None
     completed_payload = {
         "event": "crafting-completed", "mode": "map", "termination": "completed"
     }
     if speed_summary:
         completed_payload["speedProfileSummary"] = speed_summary
+        globals()["_speed_profile_summary_emitted"] = True
     print("EVENT " + json.dumps(completed_payload, ensure_ascii=False), flush=True)
     play_success_sound()
     time.sleep(0.15)
@@ -1754,11 +1791,22 @@ def process_single_map(initial_result, slot_x, slot_y):
         settle_fn = globals().get("current_post_currency_settle_seconds")
         needed_settle = float(settle_fn()) if callable(settle_fn) else float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08))
         # 下一步点金石会经历：移向点金石 + 右键点击 + 移回地图格，天然覆盖绝大部分服务端重铸回包时间。
-        travel_overlap = (
-            2.0 * float(globals().get("mouse_move_delay", 0.04) or 0.0)
-            + float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0)
-            + float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0)
-        )
+        adaptive_ctrl = globals().get("_adaptive_hover_controller")
+        if adaptive_ctrl is not None:
+            eff_move = float(adaptive_ctrl.move_delay_seconds())
+            _, _, eff_btn, eff_rel = adaptive_ctrl.physical_timing_seconds(
+                float(globals().get("MODIFIER_SETTLE_SECONDS", 0.02) or 0.0),
+                float(globals().get("KEY_HOLD_SECONDS", 0.015) or 0.0),
+                float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0),
+                float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0),
+            )
+            travel_overlap = 2.0 * eff_move + eff_btn + eff_rel
+        else:
+            travel_overlap = (
+                2.0 * float(globals().get("mouse_move_delay", 0.04) or 0.0)
+                + float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0)
+                + float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0)
+            )
         extra_wait = max(0.0, needed_settle - travel_overlap)
         if extra_wait > 0 and "time" in globals():
             time.sleep(extra_wait)
@@ -2357,6 +2405,17 @@ def main(argv=None):
         traceback.print_exc()
         return 1
     finally:
+        if not globals().get("_speed_profile_summary_emitted"):
+            adaptive_ctrl = globals().get("_adaptive_hover_controller")
+            if adaptive_ctrl is not None:
+                summary = adaptive_ctrl.summary(globals().get("_timing_environment_key", "default"), operationType="map")
+                if summary:
+                    globals()["_speed_profile_summary_emitted"] = True
+                    print("EVENT " + json.dumps({
+                        "event": "automation-speed-profile-summary",
+                        "mode": "map",
+                        "speedProfileSummary": summary,
+                    }, ensure_ascii=False), flush=True)
         _stop_pynput_stop_hotkey()
         watchdog.stop()
         release_shift_if_held()
