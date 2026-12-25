@@ -25,6 +25,18 @@ const ITEM_CLASS_BY_PATH = [
   [/\/Weapons\/TwoHandWeapons\/Staves\//, '长杖']
 ]
 const itemClassForBase = id => ITEM_CLASS_BY_PATH.find(([pattern]) => pattern.test(String(id || '')))?.[1] || ''
+// 与 electron/modules/localization/text.js 的 NON_ITEM_STAT_TABLES 保持一致：
+// 怪物、技能、宝石与高级说明表不会出现在玩家装备词缀行上，排除以避免跨表同名译文制造假失败。
+export const NON_ITEM_STAT_TABLES = new Set([
+  'monster_stat_descriptions',
+  'skill_stat_descriptions',
+  'active_skill_gem_stat_descriptions',
+  'gem_stat_descriptions',
+  'minion_skill_stat_descriptions',
+  'advanced_mod_stat_descriptions'
+])
+export const isAuditItemStatEntry = entry => entry?.kind === 'stat' &&
+  !NON_ITEM_STAT_TABLES.has(String(entry.table || '').replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())
 
 function createService(entries, catalog) {
   return new PriceCheckService({
@@ -62,7 +74,7 @@ function classify(service, text, expectedIds, siblingIds = new Set()) {
 export function auditStats(service, entries, catalog, { limit = 0, types = ['explicit', 'implicit'], shard = null } = {}) {
   const byAbstract = new Map()
   for (const entry of entries) {
-    if (entry.kind !== 'stat' || !entry.en || visible(entry.en).includes('\n')) continue
+    if (!isAuditItemStatEntry(entry) || !entry.en || visible(entry.en).includes('\n')) continue
     const key = abstract(entry.en)
     if (!byAbstract.has(key)) byAbstract.set(key, [])
     byAbstract.get(key).push(entry)
