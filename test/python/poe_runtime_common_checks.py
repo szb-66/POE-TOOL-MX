@@ -367,12 +367,18 @@ def test_win32_srccopy_capturer_excludes_captureblt_and_releases_handles():
         bgr = common.capture_region_bgr({"left": 10, "top": 20, "width": 4, "height": 3}, grabber=source)
         assert bgr.shape == (3, 4, 3)
         assert tuple(bgr[0, 0]) == (10, 20, 30)
+        gray = source.grab_gray({"left": 10, "top": 20, "width": 4, "height": 3})
+        assert gray.shape == (3, 4)
+        assert gray.dtype == np.uint8
+        assert int(gray[0, 0]) == 22, f"unexpected gray value: {gray[0, 0]}"
         assert sum(1 for e in events if e[0] == "CreateDIBSection") == 1
 
-        # 改变尺寸时应先恢复 old_obj 再删除旧 DIB
+        # 改变尺寸在 LRU 缓存容量内保留旧 DIB，超容量时淘汰最久未用 DIB，退出时恢复 old_obj 并全部释放
         shot2 = source.grab({"left": 0, "top": 0, "right": 6, "bottom": 2})
         assert shot2.size == (6, 2)
-        assert ("SelectObject", 22, 999) in events
+        for extra_w in (7, 8, 9):
+            shot_extra = source.grab({"left": 0, "top": 0, "width": extra_w, "height": 2})
+            assert shot_extra.size == (extra_w, 2)
         assert ("DeleteObject", 101) in events
 
         # BitBlt 失败一次时应自动重建 DC 并重试成功
@@ -381,6 +387,7 @@ def test_win32_srccopy_capturer_excludes_captureblt_and_releases_handles():
         assert shot3.size == (6, 2)
 
     cap.close()
+    assert ("SelectObject", 22, 999) in events
     assert all(rop == 0x00CC0020 for rop in state["bitblt_rops"]), f"unexpected rops: {state['bitblt_rops']}"
     assert ("GdiFlush",) in events
     assert ("DeleteDC", 22) in events

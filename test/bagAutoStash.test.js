@@ -381,7 +381,7 @@ test('手动入库要求检测就绪且游戏位于前台', () => {
   assert.equal(state.beginManual().success, true)
 })
 
-test('Python 检测状态需要连续三次命中或丢失才切换', () => {
+test('Python 检测状态需要连续两次命中或丢失才切换并过滤单帧抖动', () => {
   const code = `
 import importlib.util, json, sys
 sys.dont_write_bytecode = True
@@ -390,7 +390,7 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 state = (False, 0, 0)
 changes = []
-for matched in [True, True, True, False, False, False]:
+for matched in [True, False, True, True, False, True, False, False]:
     ready, hits, misses, changed = module.advance_detection_state(*state, matched)
     state = (ready, hits, misses)
     changes.append([ready, changed])
@@ -399,8 +399,8 @@ print(json.dumps(changes))
   const result = spawnSync(runtimePython, ['-c', code], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), [
-    [false, false], [false, false], [true, true],
-    [true, false], [true, false], [false, true]
+    [false, false], [false, false], [false, false], [true, true],
+    [true, false], [true, false], [true, false], [false, true]
   ])
 })
 
@@ -412,7 +412,8 @@ spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 events = []
-focus = iter([False, False, True, True, True])
+sleeps = []
+focus = iter([False, False, True, True])
 class Matcher:
     valid = True
     checks = 0
@@ -424,21 +425,23 @@ module.InterfaceMatcher = Matcher
 module.is_game_foreground = lambda: next(focus)
 module.get_game_client_bounds = lambda: {"left": 1}
 module.emit = lambda event, **payload: events.append({"event": event, **payload})
-def sleep(_delay):
-    if Matcher.checks >= 3:
+def sleep(delay):
+    sleeps.append(delay)
+    if Matcher.checks >= 2:
         module.is_running = False
 module.time.sleep = sleep
 result = module.run_detection({})
-print(json.dumps({"result": result, "checks": Matcher.checks, "events": events}))
+print(json.dumps({"result": result, "checks": Matcher.checks, "events": events, "sleeps": sleeps}))
 `
   const result = spawnSync(runtimePython, ['-c', code], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
   assert.equal(result.status, 0, result.stderr)
   const values = JSON.parse(result.stdout)
   assert.equal(values.result, 0)
-  assert.equal(values.checks, 3)
+  assert.equal(values.checks, 2)
   assert.equal(values.events[0].foreground, false)
   assert.equal(values.events.at(-1).ready, true)
   assert.equal(values.events.at(-1).foreground, true)
+  assert.deepEqual(values.sleeps, [0.35, 0.1, 0.1])
 })
 
 test('Python 入库启动时只校验游戏前台，运行中失焦会停止且释放输入', () => {
@@ -806,7 +809,7 @@ print(json.dumps({
   assert.deepEqual(outcome.empty_no_seq, ['empty', ''])
 })
 
-test('Python 永火接收舱与背包连续三次匹配后独立就绪', () => {
+test('Python 永火接收舱与背包连续两次匹配后独立就绪', () => {
   const code = `
 import importlib.util, json, sys
 sys.dont_write_bytecode = True
@@ -831,7 +834,7 @@ module.is_game_foreground = lambda: True
 module.get_game_client_bounds = lambda: {"left": 1}
 module.emit = lambda event, **payload: events.append({"event": event, **payload})
 def sleep(_delay):
-    if Matcher.checks >= 3:
+    if Matcher.checks >= 2:
         module.is_running = False
 module.time.sleep = sleep
 result = module.run_detection({})
@@ -841,6 +844,7 @@ print(json.dumps({"result": result, "events": events}))
   assert.equal(result.status, 0, result.stderr)
   const values = JSON.parse(result.stdout)
   assert.equal(values.result, 0)
+  assert.equal(values.events[1].allflameReceiverReady, false)
   assert.equal(values.events.at(-1).ready, false)
   assert.equal(values.events.at(-1).stashReady, false)
   assert.equal(values.events.at(-1).allflameReceiverReady, true)

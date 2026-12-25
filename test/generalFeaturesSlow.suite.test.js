@@ -983,7 +983,7 @@ print(json.dumps({'found':found,'issues':issues,'shapes':shapes,'absent':absent,
   assert.deepEqual(result.wrong, [{}, {}, {}])
 })
 
-test('坏圣所模板不阻断三次背包命中与周期心跳，关闭后无圣所截图', () => {
+test('坏圣所模板不阻断两次背包命中与周期心跳，关闭后无圣所截图', () => {
   const result = runPython(`
 import sys,json,numpy as np
 sys.path.insert(0,'src/assets/scripts')
@@ -1008,9 +1008,9 @@ disabled=m.check_titles(env)
 print(json.dumps({'events':events,'sleeps':sleeps,'disabled':disabled}))
 `)
   assert.equal(result.events.length, 5)
-  assert.deepEqual(result.events.map(e => e.ready), [false, false, false, true, true])
+  assert.deepEqual(result.events.map(e => e.ready), [false, false, true, true, true])
   assert.ok(result.events.slice(1).every(e => e.titleIssues['sanctum-map'].includes('重新框选')))
-  assert.deepEqual(result.sleeps, [.2, .2, .2, .2])
+  assert.deepEqual(result.sleeps, [.1, .1, .1, .1])
   assert.deepEqual(result.disabled, {})
 })
 

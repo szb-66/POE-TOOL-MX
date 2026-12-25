@@ -97,6 +97,10 @@ def ensure_vision_dependencies():
     try:
         if cv2 is None:
             import cv2 as _cv2
+            try:
+                _cv2.setNumThreads(1)
+            except Exception:
+                pass
             cv2 = _cv2
         return ensure_scan_vision_dependencies()
     except ImportError as exc:
@@ -871,21 +875,49 @@ def has_unresolved_name_blacklist_risk(rules):
     return False
 
 
+DETECTION_CONFIRM_MATCH_FRAMES = 2
+DETECTION_CONFIRM_MISS_FRAMES = 2
+DETECTION_POLL_BACKGROUND_SECONDS = 0.35
+DETECTION_POLL_IDLE_SECONDS = 0.2
+DETECTION_POLL_ACTIVE_SECONDS = 0.1
+
+
 def advance_detection_state(ready, matched_count, missed_count, matched):
     changed = False
     if matched:
         matched_count += 1
         missed_count = 0
-        if not ready and matched_count >= 3:
+        if not ready and matched_count >= DETECTION_CONFIRM_MATCH_FRAMES:
             ready = True
             changed = True
     else:
         missed_count += 1
         matched_count = 0
-        if ready and missed_count >= 3:
+        if ready and missed_count >= DETECTION_CONFIRM_MISS_FRAMES:
             ready = False
             changed = True
     return ready, matched_count, missed_count, changed
+
+
+def compute_detection_poll_interval(
+    foreground,
+    *,
+    ready_states=(),
+    pending_match_counts=(),
+    active_interfaces=None,
+):
+    if not foreground:
+        return DETECTION_POLL_BACKGROUND_SECONDS
+    if any(bool(ready) for ready in ready_states):
+        return DETECTION_POLL_ACTIVE_SECONDS
+    if any(int(count or 0) > 0 for count in pending_match_counts):
+        return DETECTION_POLL_ACTIVE_SECONDS
+    if isinstance(active_interfaces, dict) and any(
+        isinstance(entry, dict) and entry.get("matched") is True
+        for entry in active_interfaces.values()
+    ):
+        return DETECTION_POLL_ACTIVE_SECONDS
+    return DETECTION_POLL_IDLE_SECONDS
 
 
 def is_game_foreground():
@@ -1049,8 +1081,22 @@ def _rect_within_bounds(region, bounds):
     )
 
 
+def _rect_contains(outer, inner):
+    norm_outer = _normalize_rect_box(outer)
+    norm_inner = _normalize_rect_box(inner)
+    if norm_outer is None or norm_inner is None:
+        return False
+    return (
+        norm_outer["left"] <= norm_inner["left"]
+        and norm_outer["top"] <= norm_inner["top"]
+        and norm_outer["right"] >= norm_inner["right"]
+        and norm_outer["bottom"] >= norm_inner["bottom"]
+    )
+
+
 class InterfaceMatcher:
     FALLBACK_SEARCH_INTERVAL_SECONDS = 0.5
+    LOCKED_FALLBACK_SEARCH_INTERVAL_SECONDS = 2.8
     TRACKED_SEARCH_MARGIN_PX = 16
     TARGET_CONFIG_PREFIX = {
         "stash": "stash",
@@ -1135,8 +1181,20 @@ class InterfaceMatcher:
         }
         for attempt in range(2):
             try:
-                shot = self._get_screen().grab(monitor)
-                return cv2.cvtColor(np.array(shot), cv2.COLOR_BGRA2GRAY)
+                screen = self._get_screen()
+                grab_gray = getattr(screen, "grab_gray", None)
+                if callable(grab_gray):
+                    return grab_gray(monitor)
+                shot = screen.grab(monitor)
+                if hasattr(shot, "bgra") and hasattr(shot, "height") and hasattr(shot, "width"):
+                    bgra_view = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+                    return cv2.cvtColor(bgra_view, cv2.COLOR_BGRA2GRAY)
+                frame = np.asarray(shot)
+                if frame.ndim == 2:
+                    return frame
+                if frame.ndim == 3 and frame.shape[2] == 3:
+                    return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                return cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
             except Exception:
                 self.close()
                 if attempt == 1:
@@ -1268,7 +1326,19 @@ class InterfaceMatcher:
             "scale": float(scale),
             "tpl_w": int(tw),
             "tpl_h": int(th),
+            "bounds": dict(bounds),
         }
+        # 当前 bounds 已实测命中，同步刷新大条带回退时钟与窗口记录，避免关闭瞬间误触发大条带全扫。
+        last_fallback_at = getattr(self, "_last_fallback_at", None)
+        if last_fallback_at is None:
+            last_fallback_at = {}
+            self._last_fallback_at = last_fallback_at
+        last_fallback_bounds = getattr(self, "_last_fallback_bounds", None)
+        if last_fallback_bounds is None:
+            last_fallback_bounds = {}
+            self._last_fallback_bounds = last_fallback_bounds
+        last_fallback_at[name] = time.monotonic()
+        last_fallback_bounds[name] = dict(bounds)
         norm_region = _normalize_rect_box(config_region)
         if norm_region is not None and abs(float(scale) - 1.0) <= 0.008:
             expected_left = (norm_region["left"] + norm_region["right"] - tw) / 2.0
@@ -1401,7 +1471,9 @@ class InterfaceMatcher:
         if bounds is None:
             return False, best_score
 
-        if used_derived_primary and _rect_within_bounds(region, bounds) and _normalize_rect_box(region) != _normalize_rect_box(primary_region):
+        same_scale_as_raw = abs(float(primary_scale) - 1.0) <= 0.008
+        raw_covered_by_primary = same_scale_as_raw and _rect_contains(primary_region, region)
+        if used_derived_primary and _rect_within_bounds(region, bounds) and not raw_covered_by_primary:
             raw_score, raw_box = self._match_region_once(region, template)
             if raw_score > best_score:
                 best_score = raw_score
@@ -1420,7 +1492,17 @@ class InterfaceMatcher:
 
         now = time.monotonic()
         bounds_changed = last_fallback_bounds.get(name) != bounds
-        if not bounds_changed and (now - last_fallback_at.get(name, -1e9)) < self.FALLBACK_SEARCH_INTERVAL_SECONDS:
+        tracked_anchor = tracked_anchors.get(name)
+        anchor_locked_for_bounds = bool(
+            tracked_anchor is not None
+            and (tracked_anchor.get("bounds") is None or tracked_anchor.get("bounds") == bounds)
+        )
+        fallback_interval = (
+            self.LOCKED_FALLBACK_SEARCH_INTERVAL_SECONDS
+            if anchor_locked_for_bounds
+            else self.FALLBACK_SEARCH_INTERVAL_SECONDS
+        )
+        if not bounds_changed and (now - last_fallback_at.get(name, -1e9)) < fallback_interval:
             return False, best_score
 
         last_fallback_at[name] = now
@@ -2335,7 +2417,7 @@ def run_detection(config):
                              foreground=False, gameBounds=game_bounds)
                     last_foreground = foreground
                     last_game_bounds = game_bounds
-                    time.sleep(0.35)
+                    time.sleep(DETECTION_POLL_BACKGROUND_SECONDS)
                     continue
 
                 game_bounds = get_game_client_bounds()
@@ -2354,17 +2436,23 @@ def run_detection(config):
                     matches.get("allflameReceiverMatched", False))
                 junfeng_ready = reward_detected and matches["inventoryMatched"]
                 inventory_changed = matches["inventoryMatched"] != last_inventory_matched
+                interfaces = matcher.check_titles(game_bounds) if config.get("interface_titles") else {}
                 if config.get("interface_titles") or stash_changed or reward_changed or allflame_receiver_changed or inventory_changed or foreground != last_foreground or game_bounds != last_game_bounds:
                     emit("detection-state", ready=stash_ready, inventoryReady=matches["inventoryMatched"], stashReady=stash_ready,
                          rewardDetected=reward_detected, junfengReady=junfeng_ready,
                          allflameReceiverReady=allflame_receiver_ready,
                          foreground=foreground, gameBounds=game_bounds,
-                         interfaces=matcher.check_titles(game_bounds) if config.get("interface_titles") else {},
+                         interfaces=interfaces,
                          titleIssues=getattr(matcher, 'title_issues', {}), **scores)
                 last_foreground = foreground
                 last_game_bounds = game_bounds
                 last_inventory_matched = matches["inventoryMatched"]
-                time.sleep(0.2)
+                time.sleep(compute_detection_poll_interval(
+                    foreground,
+                    ready_states=(stash_ready, reward_detected, allflame_receiver_ready),
+                    pending_match_counts=(stash_matched_count, reward_matched_count, allflame_receiver_matched_count),
+                    active_interfaces=interfaces,
+                ))
             except Exception as exc:
                 print(traceback.format_exc(), file=sys.stderr, flush=True)
                 emit("detection-error", reason=str(exc))

@@ -439,3 +439,300 @@ test('normalizeCaptureMetadata 与 buildBagRuntimeConfigPayload 保留并透传 
   assert.deepEqual(effective.active_targets, ['inventory', 'stash'])
   assert.deepEqual(effective.templates.inventory_capture_game_bounds, captureBounds, '同目标其他消费者未传 capture_game_bounds 时不应清空已有锚点')
 })
+
+test('2/2 防抖与状态感知动态轮询：单帧抖动不误切换，空闲 200ms、待确认/已打开 100ms、后台 350ms 且覆盖全共用目标', () => {
+  const payload = runPythonJson(`
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+# 1) advance_detection_state 2/2 防抖：单帧闪烁/遮挡不切换，连续 2 帧才切换
+state = (False, 0, 0)
+transitions = []
+for matched in [True, False, True, True, False, True, False, False]:
+    ready, hits, misses, changed = module.advance_detection_state(*state, matched)
+    state = (ready, hits, misses)
+    transitions.append([ready, hits, misses, changed])
+
+# 2) run_detection 全流程状态感知轮询：空闲 -> 单帧闪烁 -> 连续2帧打开 -> 单帧遮挡 -> 连续2帧关闭 -> 回到空闲 -> 后台立即隐藏
+frames = [
+    (True, False),   # 空闲未命中 -> 0.2s
+    (True, True),    # 单帧闪烁第1帧（待确认）-> 0.1s
+    (True, False),   # 闪烁回落为空闲 -> 0.2s
+    (True, True),    # 打开第1帧（待确认）-> 0.1s
+    (True, True),    # 打开第2帧（ready=True）-> 0.1s
+    (True, False),   # 单帧遮挡（ready仍True）-> 0.1s
+    (True, True),    # 遮挡恢复（ready仍True）-> 0.1s
+    (True, False),   # 关闭第1帧（ready仍True）-> 0.1s
+    (True, False),   # 关闭第2帧（ready=False，回空闲）-> 0.2s
+    (True, True),    # 再次打开第1帧 -> 0.1s
+    (True, True),    # 再次打开第2帧（ready=True）-> 0.1s
+    (False, False),  # 切后台：立即归零隐藏 -> 0.35s
+]
+idx = {"i": 0}
+events = []
+sleeps = []
+focus_values = [True] + [f[0] for f in frames]
+focus_iter = iter(focus_values)
+
+class FakeMatcher:
+    valid = True
+    def __init__(self, config): pass
+    def check_interface(self):
+        matched = frames[idx["i"]][1]
+        idx["i"] += 1
+        return {
+            "stashMatched": matched,
+            "rewardMatched": False,
+            "inventoryMatched": matched,
+            "allflameReceiverMatched": False,
+        }, {"stashScore": 0.95 if matched else 0.1, "inventoryScore": 0.95 if matched else 0.1}
+
+module.InterfaceMatcher = FakeMatcher
+module.is_game_foreground = lambda: next(focus_iter)
+module.get_game_client_bounds = lambda: {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+module.emit = lambda event, **data: events.append({"event": event, **data})
+
+def fake_sleep(delay):
+    sleeps.append(round(delay, 3))
+    if len(sleeps) >= len(frames):
+        module.is_running = False
+
+module.time.sleep = fake_sleep
+module.is_running = True
+module.run_detection({})
+
+# 3) 共用目标（君锋镇 reward、永火接收舱 allflame_receiver、圣所 sanctum-map）独立触发动态节拍
+shared_intervals = {
+    "background": module.compute_detection_poll_interval(False, ready_states=(True,)),
+    "idle": module.compute_detection_poll_interval(True, ready_states=(False, False, False), pending_match_counts=(0, 0, 0), active_interfaces={"sanctum-map": {"matched": False}}),
+    "rewardPending": module.compute_detection_poll_interval(True, ready_states=(False, False, False), pending_match_counts=(0, 1, 0)),
+    "allflameReady": module.compute_detection_poll_interval(True, ready_states=(False, False, True), pending_match_counts=(0, 0, 0)),
+    "sanctumActive": module.compute_detection_poll_interval(True, ready_states=(False, False, False), pending_match_counts=(0, 0, 0), active_interfaces={"sanctum-map": {"matched": True}}),
+}
+
+print(json.dumps({
+    "transitions": transitions,
+    "sleeps": sleeps,
+    "readySequence": [e.get("ready") for e in events if e.get("event") == "detection-state"],
+    "lastForeground": events[-1].get("foreground"),
+    "lastReady": events[-1].get("ready"),
+    "sharedIntervals": shared_intervals,
+}))
+`)
+  assert.deepEqual(payload.transitions, [
+    [false, 1, 0, false],
+    [false, 0, 1, false],
+    [false, 1, 0, false],
+    [true, 2, 0, true],
+    [true, 0, 1, false],
+    [true, 1, 0, false],
+    [true, 0, 1, false],
+    [false, 0, 2, true]
+  ])
+  assert.deepEqual(payload.sleeps, [0.2, 0.1, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.2, 0.1, 0.1, 0.35])
+  assert.equal(payload.lastForeground, false)
+  assert.equal(payload.lastReady, false)
+  assert.deepEqual(payload.sharedIntervals, {
+    background: 0.35,
+    idle: 0.2,
+    rewardPending: 0.1,
+    allflameReady: 0.1,
+    sanctumActive: 0.1
+  })
+})
+
+test('InterfaceMatcher 已锁锚点关闭瞬间不撞大条带、窗口变化仍可快速自愈，且剪枝被超集包含的冗余二次截屏', { skip: !hasCv2 }, () => {
+  const payload = runPythonJson(`
+import importlib.util, json, sys
+import cv2, numpy as np
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.ensure_vision_dependencies()
+
+rng = np.random.default_rng(99)
+inv_tpl = rng.integers(30, 230, size=(36, 62), dtype=np.uint8)
+cv2.rectangle(inv_tpl, (4, 4), (57, 31), 250, 2)
+
+bounds_a = {"left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080}
+# 原始 region（±10px 边距）完全被 _project_anchor 生成的 primary_region（±16px 边距）包含
+inv_pos = [1578, 65]
+raw_region = {"left": 1568, "top": 55, "right": 1650, "bottom": 111}
+scene = {"open": True, "pos": list(inv_pos)}
+captures = []
+now = [100.0]
+module.time.monotonic = lambda: now[0]
+
+def fake_capture(region):
+    captures.append(dict(region))
+    l, t, r, b = int(region["left"]), int(region["top"]), int(region["right"]), int(region["bottom"])
+    canvas = np.full((b - t, r - l), 14, dtype=np.uint8)
+    if scene["open"]:
+        px, py = scene["pos"]
+        th, tw = inv_tpl.shape
+        x0, y0, x1, y1 = max(l, px), max(t, py), min(r, px + tw), min(b, py + th)
+        if x1 > x0 and y1 > y0:
+            canvas[y0 - t:y1 - t, x0 - l:x1 - l] = inv_tpl[y0 - py:y1 - py, x0 - px:x1 - px]
+    return canvas
+
+matcher = object.__new__(module.InterfaceMatcher)
+matcher.config = {
+    "active_targets": ["inventory"],
+    "match_threshold": 0.8,
+    "templates": {"inventory_region": raw_region},
+}
+matcher.templates = {"inventory": inv_tpl}
+matcher._active_targets = {"inventory"}
+matcher._sct = None
+matcher._game_bounds = None
+matcher._tracked_anchors = {}
+matcher._resized_templates = {}
+matcher._last_fallback_at = {}
+matcher._last_fallback_bounds = {}
+matcher._last_translation_hint = None
+matcher._capture = fake_capture
+matcher.set_game_bounds(bounds_a)
+
+# 1) 打开并命中，锁定当前 bounds_a 锚点
+ok_open, _ = matcher._match("inventory", raw_region)
+
+# 2) 关闭界面，在 0.1s、0.2s、1.5s 连续检测：既不重复截 raw_region（超集剪枝），也不撞顶部大条带（锁定冷却 2.8s）
+scene["open"] = False
+closed_capture_widths = []
+for dt in (0.1, 0.2, 1.5):
+    now[0] = 100.0 + dt
+    captures.clear()
+    matched, _ = matcher._match("inventory", raw_region)
+    assert matched is False
+    closed_capture_widths.append([c["right"] - c["left"] for c in captures])
+
+# 3) 超过 LOCKED_FALLBACK_SEARCH_INTERVAL_SECONDS (2.8s) 后允许 1 次兜底大条带
+now[0] = 103.0
+captures.clear()
+matcher._match("inventory", raw_region)
+after_locked_cooldown_widths = [c["right"] - c["left"] for c in captures]
+
+# 4) 窗口 bounds 发生变化且目标发生非线性位移导致锚点投影未命中：首帧立即触发大条带自愈
+bounds_b = {"left": 100, "top": 40, "right": 1700, "bottom": 940, "width": 1600, "height": 900}
+matcher.set_game_bounds(bounds_b)
+scene["open"] = True
+scene["pos"] = [1320, 120]  # 故意偏离原锚点投影位置，检验大条带自愈
+now[0] = 103.1
+captures.clear()
+ok_healed, _ = matcher._match("inventory", raw_region)
+healed_widths = [c["right"] - c["left"] for c in captures]
+
+# 5) 当 primary_region 未完全包含 raw_region 时，不剪枝原始 region 回退
+matcher.set_game_bounds(bounds_a)
+matcher._tracked_anchors["inventory"] = {
+    "edge": "right",
+    "offset_x": 400.0,
+    "offset_y": 65.0,
+    "game_height": 1080,
+    "scale": 1.0,
+    "tpl_w": 62,
+    "tpl_h": 36,
+    "bounds": dict(bounds_a),
+}
+matcher._last_fallback_bounds["inventory"] = dict(bounds_a)
+matcher._last_fallback_at["inventory"] = 200.0
+now[0] = 200.1
+scene["open"] = True
+scene["pos"] = list(inv_pos)  # 位于 raw_region 内，但不在偏移后的 primary_region 内
+captures.clear()
+ok_raw_fallback, _ = matcher._match("inventory", raw_region)
+raw_fallback_count = len(captures)
+
+print(json.dumps({
+    "okOpen": ok_open,
+    "closedCaptureWidths": closed_capture_widths,
+    "afterLockedCooldownWidths": after_locked_cooldown_widths,
+    "okHealed": ok_healed,
+    "healedWidths": healed_widths,
+    "okRawFallback": ok_raw_fallback,
+    "rawFallbackCount": raw_fallback_count,
+}))
+`)
+  assert.equal(payload.okOpen, true)
+  // 关闭后 0.1s、0.2s、1.5s 每帧都只截 1 次紧致小 ROI（宽度 = 62 + 32 = 94），不二次截 raw_region、不撞大条带
+  assert.deepEqual(payload.closedCaptureWidths, [[94], [94], [94]])
+  // 超过 2.8s 冷却后触发 1 次小 ROI + 1 次大条带兜底
+  assert.equal(payload.afterLockedCooldownWidths.length, 2)
+  assert.ok(payload.afterLockedCooldownWidths[1] >= 600)
+  // 窗口 bounds 变化首帧无视冷却立刻自愈命中
+  assert.equal(payload.okHealed, true)
+  assert.ok(payload.healedWidths.some((w) => w >= 500), 'bounds 变化后应立即通过顶部大条带自愈找回标题')
+  // primary_region 未包含 raw_region 时保留原始 region 回退
+  assert.equal(payload.okRawFallback, true)
+  assert.equal(payload.rawFallbackCount, 2)
+})
+
+test('InterfaceMatcher._capture 优先走零拷贝 grab_gray，并保持 cv2 单线程配置', { skip: !hasCv2 }, () => {
+  const payload = runPythonJson(`
+import importlib.util, json, sys
+import cv2, numpy as np
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.ensure_vision_dependencies()
+
+threads_after_init = cv2.getNumThreads()
+
+# 1) 支持 grab_gray 时直出灰度，不调用 grab()
+calls = []
+class ZeroCopyScreen:
+    def grab_gray(self, monitor):
+        calls.append(("grab_gray", monitor))
+        return np.full((monitor["height"], monitor["width"]), 77, dtype=np.uint8)
+    def grab(self, monitor):
+        calls.append(("grab", monitor))
+        raise AssertionError("should not call grab when grab_gray is available")
+    def close(self): pass
+
+matcher = object.__new__(module.InterfaceMatcher)
+matcher._sct = ZeroCopyScreen()
+gray1 = matcher._capture({"left": 10, "top": 20, "right": 30, "bottom": 35})
+
+# 2) 回退到带 .bgra 的 mss 风格 shot 时直接 frombuffer 零拷贝转灰度
+class FakeShot:
+    def __init__(self, w, h):
+        self.width = w
+        self.height = h
+        buf = bytearray(w * h * 4)
+        for i in range(0, len(buf), 4):
+            buf[i] = 10
+            buf[i + 1] = 20
+            buf[i + 2] = 30
+            buf[i + 3] = 255
+        self.bgra = bytes(buf)
+
+class FallbackScreen:
+    def grab(self, monitor):
+        calls.append(("fallback_grab", monitor))
+        return FakeShot(monitor["width"], monitor["height"])
+    def close(self): pass
+
+matcher._sct = FallbackScreen()
+gray2 = matcher._capture({"left": 0, "top": 0, "right": 8, "bottom": 6})
+
+print(json.dumps({
+    "threads": threads_after_init,
+    "calls": [c[0] for c in calls],
+    "shape1": list(gray1.shape),
+    "val1": int(gray1[0, 0]),
+    "shape2": list(gray2.shape),
+    "val2": int(gray2[0, 0]),
+}))
+`)
+  assert.equal(payload.threads, 1, 'ensure_vision_dependencies 应保持 cv2.setNumThreads(1)')
+  assert.deepEqual(payload.calls, ['grab_gray', 'fallback_grab'])
+  assert.deepEqual(payload.shape1, [15, 20])
+  assert.equal(payload.val1, 77)
+  assert.deepEqual(payload.shape2, [6, 8])
+  assert.equal(payload.val2, 22)
+})
