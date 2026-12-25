@@ -1,0 +1,418 @@
+/**
+ * Purpose: 魔物园自动取件（猎魔笔记批量封印取出入包）主进程生命周期与执行管理器。
+ */
+import { app } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { spawnOperationProcess } from '../elevatedAutomation/index.js'
+import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import {
+  normalizeBestiarySettings,
+  resolveBestiaryClickPoint,
+  validateBestiaryConfiguration
+} from '../../../shared/bestiaryConfig.js'
+import { sharedAutomationSpeedProfileService } from '../automation/speedProfileService.js'
+import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
+import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
+
+const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+const OWNER = '魔物园自动取件'
+const REQUIRED_MODULES = Object.freeze(['mss', 'numpy'])
+
+function configurationError(message, failureCode, configurationIssueId) {
+  return Object.assign(new Error(message), {
+    failureCode: String(failureCode || ''),
+    configurationIssueId: String(configurationIssueId || '')
+  })
+}
+
+function stopChild(child, pendingStops = null) {
+  if (!child || child.killed) return Promise.resolve(true)
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500, releaseModifiers: true })
+  if (pendingStops) {
+    pendingStops.add(promise)
+    promise.finally(() => pendingStops.delete(promise))
+  }
+  return promise
+}
+
+export function resolveBestiaryBuiltinTemplatePath({ isPackaged = false, resourcesPath = process.resourcesPath } = {}) {
+  const candidates = isPackaged
+    ? [
+        path.join(resourcesPath || '', 'bestiary-bookmark-template.png'),
+        path.join(resourcesPath || '', 'app.asar.unpacked', 'src', 'assets', 'images', 'bestiary-bookmark-template.png')
+      ]
+    : [
+        path.resolve(moduleDir, '../../../src/assets/images/bestiary-bookmark-template.png')
+      ]
+  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0]
+}
+
+export function resolveBestiaryInventoryCrestTemplatePath({ isPackaged = false, resourcesPath = process.resourcesPath } = {}) {
+  const candidates = isPackaged
+    ? [
+        path.join(resourcesPath || '', 'bestiary-inventory-crest-template.png'),
+        path.join(resourcesPath || '', 'app.asar.unpacked', 'src', 'assets', 'images', 'bestiary-inventory-crest-template.png')
+      ]
+    : [
+        path.resolve(moduleDir, '../../../src/assets/images/bestiary-inventory-crest-template.png')
+      ]
+  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0]
+}
+
+export class BestiaryWithdrawManager {
+  constructor({
+    python,
+    fileWatcher,
+    getMainWindow,
+    windowActivation,
+    loadingFeedback,
+    interfaceDetection,
+    automationLock,
+    onStatusChange
+  }) {
+    this.python = python
+    this.fileWatcher = fileWatcher
+    this.getMainWindow = getMainWindow
+    this.windowActivation = windowActivation
+    this.loadingFeedback = loadingFeedback
+    this.interfaceDetection = interfaceDetection
+    this.automationLock = automationLock
+    this.onStatusChange = onStatusChange
+    this.runtime = {
+      ...normalizeBestiarySettings(),
+      templates: {},
+      matchThreshold: 0.8,
+      inventory: null,
+      excludedSlots: [],
+      ...normalizeAutomationTiming()
+    }
+    this.child = null
+    this.pendingStops = new Set()
+    this.preparationToken = null
+    this.status = this.initialStatus()
+    this.disposeDetection = interfaceDetection?.subscribe(state => {
+      if (this.status.status === 'running') {
+        if (!state.foreground) {
+          void this.stop('game-not-foreground')
+        } else if (state.running && !state.reloading && state.bestiaryInventoryReady === false && state.inventoryReady === false) {
+          void this.stop('inventory-not-open')
+        }
+      }
+      this.onStatusChange?.()
+    })
+  }
+
+  initialStatus() {
+    return {
+      status: 'idle',
+      withdrawnCount: 0,
+      emptySlotsCount: 0,
+      remainingSlots: 0,
+      reason: '',
+      failureCode: '',
+      configurationIssueId: ''
+    }
+  }
+
+  scriptPath() {
+    const candidates = app.isPackaged
+      ? [path.join(process.resourcesPath, 'bestiary_auto_withdraw.py')]
+      : [path.resolve(moduleDir, '../../../src/assets/scripts/bestiary_auto_withdraw.py')]
+    const found = candidates.find(fs.existsSync)
+    if (!found) throw new Error('魔物园取件脚本不存在')
+    return found
+  }
+
+  builtinTemplatePath() {
+    return resolveBestiaryBuiltinTemplatePath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    })
+  }
+
+  inventoryCrestTemplatePath() {
+    return resolveBestiaryInventoryCrestTemplatePath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    })
+  }
+
+  weightsPath() {
+    return resolveSlotHighlightWeightsPath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    })
+  }
+
+  pythonPath() {
+    const found = this.python.detectPythonPathWithModules?.([...REQUIRED_MODULES]) || this.python.detectPythonPath?.()
+    if (!found) throw new Error('未找到魔物园取件所需 Python 运行时')
+    return found
+  }
+
+  async resolvePythonPath() {
+    if (typeof this.python.resolvePythonRuntimeAsync === 'function') {
+      const resolved = await this.python.resolvePythonRuntimeAsync([...REQUIRED_MODULES])
+      if (resolved?.path) return resolved.path
+    }
+    return this.pythonPath()
+  }
+
+  setRuntime(runtime = {}) {
+    const normalizedSettings = normalizeBestiarySettings({
+      ...this.runtime,
+      ...(runtime || {})
+    })
+    this.runtime = {
+      ...this.runtime,
+      ...structuredClone(runtime || {}),
+      ...normalizedSettings,
+      ...(Object.hasOwn(runtime || {}, 'timingMode') || Object.hasOwn(runtime || {}, 'operationDelayMs') || Object.hasOwn(runtime || {}, 'fixedTiming')
+        ? normalizeAutomationTiming({ ...this.runtime, ...(runtime || {}) })
+        : {})
+    }
+    this.onStatusChange?.()
+    return this.getStatus()
+  }
+
+  getConfigurationAvailability(runtime = this.runtime) {
+    return validateBestiaryConfiguration({
+      settings: runtime,
+      inventory: runtime.inventory,
+      templates: runtime.templates || {}
+    })
+  }
+
+  buildDetectionConfig(candidate = this.runtime) {
+    const templates = candidate.templates || {}
+    const useBuiltin = candidate.detectionMode !== 'custom'
+    const builtinPath = this.builtinTemplatePath()
+    const inventoryCrestPath = this.inventoryCrestTemplatePath()
+    return {
+      active_targets: ['bestiary'],
+      templates: {
+        bestiary_use_builtin: useBuiltin,
+        bestiary_builtin_template: builtinPath,
+        bestiary_inventory_builtin_template: inventoryCrestPath,
+        bestiary_bookmark_title: useBuiltin ? '' : String(templates.bestiaryBookmarkTitle || ''),
+        bestiary_bookmark_region: useBuiltin ? {} : (templates.bestiaryBookmarkRegion || {}),
+        ...(!useBuiltin && templates.bestiaryBookmarkCapture?.gameBounds
+          ? { bestiary_bookmark_capture_game_bounds: templates.bestiaryBookmarkCapture.gameBounds }
+          : {})
+      },
+      match_threshold: Number(candidate.matchThreshold ?? 0.8)
+    }
+  }
+
+  ensureReady() {
+    if (!this.runtime.enabled) throw new Error('魔物园自动取件未启用')
+    const configuration = this.getConfigurationAvailability()
+    if (!configuration.ready) {
+      throw configurationError(configuration.reason, configuration.failureCode, configuration.configurationIssueId)
+    }
+    const detection = this.interfaceDetection?.getState?.() || {}
+    if (detection.running && !detection.reloading && !detection.bestiaryInventoryReady && !detection.inventoryReady) {
+      throw new Error('未检测到右侧道具背包开启，请先按 I 打开背包后再试')
+    }
+    const resolvedPoint = resolveBestiaryClickPoint({
+      settings: this.runtime,
+      gameBounds: detection.gameBounds || null
+    })
+    if (!resolvedPoint && this.runtime.clickPointMode === 'custom') {
+      throw configurationError('自定义执行坐标无效，请重新拾取或恢复默认位置', 'CONFIGURATION_MISSING', 'bestiary.click-point')
+    }
+  }
+
+  writeConfig() {
+    const detection = this.interfaceDetection?.getState?.() || {}
+    const inventory = this.runtime.inventory ? structuredClone(this.runtime.inventory) : {}
+    const excludedSlots = Array.isArray(this.runtime.excludedSlots) ? this.runtime.excludedSlots : []
+    const layout = {
+      ...(inventory.layout && typeof inventory.layout === 'object' ? inventory.layout : {}),
+      excludedSlots
+    }
+    const weights = this.weightsPath()
+    const inventoryCrestPath = this.inventoryCrestTemplatePath()
+    const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
+      operationType: 'bestiary',
+      gameBounds: detection.gameBounds || null,
+      point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null
+    })
+    return writeTempJsonSync(this.fileWatcher, 'bestiary_withdraw_config.json', {
+      operation_type: 'bestiary',
+      click_point_mode: this.runtime.clickPointMode || 'default',
+      custom_click_point: this.runtime.clickPointMode === 'custom' ? this.runtime.customClickPoint : null,
+      ...(inventoryCrestPath && fs.existsSync(inventoryCrestPath) ? { inventory_crest_template: inventoryCrestPath } : {}),
+      inventory: {
+        ...inventory,
+        layout
+      },
+      excluded_slots: excludedSlots,
+      ...(weights && fs.existsSync(weights) ? { emptySlotModel: { weightsPath: weights, threshold: 0.9 } } : {}),
+      environment_key: speedSnapshot.environmentKey,
+      ...(speedSnapshot.profile ? { adaptive_profile: speedSnapshot.profile } : {}),
+      ...pythonAutomationTiming(this.runtime)
+    })
+  }
+
+  spawnProcess(args, onEvent, pythonExe = this.pythonPath()) {
+    const env = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUNBUFFERED: '1',
+      ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+      ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+    }
+    const child = spawnOperationProcess({
+      operationId: 'bestiary.pickup',
+      pythonPath: pythonExe,
+      scriptPath: this.scriptPath(),
+      args,
+      env,
+      stdin: 'ignore',
+      fallbackSpawn: spawn
+    })
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', createEventLineParser(onEvent, line => console.log('[魔物园自动取件]', line)))
+    child.stderr.on('data', line => console.error('[魔物园自动取件]', String(line).trim()))
+    return child
+  }
+
+  async start() {
+    if (this.child) throw new Error('魔物园自动取件正在运行')
+    this.ensureReady()
+    const gate = this.automationLock?.acquire(OWNER) || { success: true }
+    if (!gate.success) throw new Error(gate.error)
+    const activation = await this.windowActivation?.activateGame({ source: 'bestiary-withdraw-start' })
+    if (activation && !activation.success) {
+      this.automationLock?.release(OWNER)
+      throw new Error(this.windowActivation?.gameFailureMessage?.(activation.code) || `无法激活游戏窗口（${activation.code || 'activation-unavailable'}）`)
+    }
+    this.preparationToken = this.loadingFeedback?.begin('bestiary.start', { owner: OWNER }) || null
+    this.status = { ...this.initialStatus(), status: 'running' }
+    this.emitStatus(this.status)
+    try {
+      const configPath = this.writeConfig()
+      const pythonExe = await this.resolvePythonPath()
+      const child = this.spawnProcess(['--config', configPath], event => this.handleEvent(child, event), pythonExe)
+      this.child = child
+      child.on('error', error => {
+        if (this.child !== child) return
+        this.finishPreparation()
+        this.child = null
+        this.automationLock?.release(OWNER)
+        this.updateStatus({ status: 'stopped', reason: error.message || String(error) })
+      })
+      child.on('close', code => {
+        if (this.child !== child) return
+        this.finishPreparation()
+        this.child = null
+        this.automationLock?.release(OWNER)
+        if (this.status.status === 'running') {
+          this.updateStatus({ status: 'stopped', reason: code === 0 ? 'completed' : `process-exit-${code}` })
+        }
+      })
+      return this.getStatus()
+    } catch (error) {
+      this.finishPreparation()
+      this.child = null
+      this.automationLock?.release(OWNER)
+      this.updateStatus({
+        status: 'stopped',
+        reason: error.message || String(error),
+        failureCode: error.failureCode || '',
+        configurationIssueId: error.configurationIssueId || ''
+      })
+      throw error
+    }
+  }
+
+  finishPreparation() {
+    if (!this.preparationToken) return
+    const token = this.preparationToken
+    this.preparationToken = null
+    this.loadingFeedback?.finish(token)
+  }
+
+  handleEvent(child, event) {
+    if (this.child !== child) return
+    if (event.event === 'started' || event.event === 'progress') {
+      this.finishPreparation()
+      this.updateStatus({
+        status: 'running',
+        withdrawnCount: Number(event.withdrawnCount || 0),
+        emptySlotsCount: Number(event.emptySlotsCount || this.status.emptySlotsCount || 0),
+        remainingSlots: Number(event.remainingSlots || 0),
+        reason: '',
+        failureCode: '',
+        configurationIssueId: ''
+      })
+    } else if (event.event === 'completed' || event.event === 'aborted' || event.event === 'error') {
+      this.finishPreparation()
+      if (event.speedProfileSummary && typeof event.speedProfileSummary === 'object') {
+        try {
+          sharedAutomationSpeedProfileService.recordRun({
+            ...event.speedProfileSummary,
+            operationType: 'bestiary'
+          })
+        } catch {
+          /* 测速画像保存失败不阻断取件收尾 */
+        }
+      }
+      this.updateStatus({
+        status: event.event === 'completed' ? 'completed' : 'stopped',
+        withdrawnCount: Number(event.withdrawnCount ?? this.status.withdrawnCount ?? 0),
+        emptySlotsCount: Number(event.emptySlotsCount ?? this.status.emptySlotsCount ?? 0),
+        remainingSlots: Number(event.remainingSlots ?? this.status.remainingSlots ?? 0),
+        reason: String(event.reason || (event.event === 'completed' ? 'completed' : 'stopped')),
+        failureCode: String(event.failureCode || ''),
+        configurationIssueId: String(event.configurationIssueId || '')
+      })
+    }
+  }
+
+  updateStatus(patch) {
+    this.status = { ...this.status, ...patch }
+    this.emitStatus(this.status)
+  }
+
+  emitStatus(snapshot) {
+    const mainWindow = this.getMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('bestiary-event', snapshot)
+    }
+    this.onStatusChange?.()
+  }
+
+  getStatus() {
+    return structuredClone(this.status)
+  }
+
+  async stop(reason = 'user') {
+    const child = this.child
+    this.child = null
+    this.finishPreparation()
+    if (child) {
+      await stopChild(child, this.pendingStops)
+    }
+    this.automationLock?.release(OWNER)
+    if (this.status.status === 'running' || child) {
+      this.updateStatus({ status: 'stopped', reason })
+    }
+    return this.getStatus()
+  }
+
+  async cleanup() {
+    this.disposeDetection?.()
+    this.disposeDetection = null
+    await this.stop('cleanup')
+    if (this.pendingStops.size > 0) {
+      await Promise.allSettled([...this.pendingStops])
+    }
+  }
+}

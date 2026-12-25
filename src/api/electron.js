@@ -866,6 +866,20 @@ const mockApi = {
     pickGridRegion: () => Promise.resolve({ success: true, data: { canceled: true } }),
     onEvent: () => () => {}
   },
+  bestiary: {
+    updateRuntime: () => Promise.resolve({ success: true, data: { status: 'idle' } }),
+    start: () => Promise.resolve({ success: false, error: { message: '仅 Electron 客户端支持魔物园取件' } }),
+    stop: () => Promise.resolve({ success: true, data: { status: 'stopped' } }),
+    getStatus: () => Promise.resolve({ success: true, data: { status: 'idle' } }),
+    resetOverlayPosition: () => Promise.resolve({ success: true, data: { success: true } }),
+    getOverlayState: () => Promise.resolve(null),
+    onEvent: () => () => {},
+    onOverlayState: () => () => {},
+    onOverlayHover: () => () => {},
+    moveOverlay: () => {},
+    resizeOverlay: () => {},
+    syncOverlayInteractiveRects: () => {}
+  },
   stashTabs: {
     pickRootRegion: () => Promise.resolve({ success: true, canceled: true }),
     preview: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持仓库页识别' })
@@ -1404,6 +1418,20 @@ export const electronApi = isElectron ? {
     getStatus: () => window.electronAPI.getJunfengStatus?.(),
     pickGridRegion: () => window.electronAPI.pickJunfengGridRegion?.(),
     onEvent: (callback) => window.electronAPI.onJunfengEvent?.(callback) || (() => {})
+  },
+  bestiary: {
+    updateRuntime: (runtime) => window.electronAPI.updateBestiaryRuntime?.(craftingIpcPayload(runtime)),
+    start: () => window.electronAPI.startBestiary?.(),
+    stop: () => window.electronAPI.stopBestiary?.(),
+    getStatus: () => window.electronAPI.getBestiaryStatus?.(),
+    resetOverlayPosition: () => window.electronAPI.resetBestiaryOverlayPosition?.(),
+    getOverlayState: () => window.electronAPI.getBestiaryOverlayState?.(),
+    onEvent: (callback) => window.electronAPI.onBestiaryEvent?.(callback) || (() => {}),
+    onOverlayState: (callback) => window.electronAPI.onBestiaryOverlayState?.(callback) || (() => {}),
+    onOverlayHover: (callback) => window.electronAPI.onBestiaryOverlayHover?.(callback) || (() => {}),
+    moveOverlay: (drag) => window.electronAPI.moveBestiaryOverlay?.(drag),
+    resizeOverlay: (size) => window.electronAPI.resizeBestiaryOverlay?.(size),
+    syncOverlayInteractiveRects: (rects) => window.electronAPI.syncBestiaryOverlayInteractiveRects?.(rects)
   },
   stashTabs: {
     pickRootRegion: () => window.electronAPI.pickStashTabRootRegion?.(),

@@ -234,6 +234,19 @@ export function collectActiveTasks(sources = {}) {
     })
   }
 
+  const bestiary = sources.bestiary
+  if (bestiary?.running || bestiary?.settings?.enabled) {
+    tasks.push({
+      id: 'bestiary',
+      label: bestiary.running ? '魔物园取件中' : '魔物园取件',
+      detail: bestiary.running
+        ? `已取出 ${Number(bestiary.state?.withdrawnCount) || 0} 只`
+        : '猎魔笔记监测中',
+      route: '/bag',
+      activeInput: Boolean(bestiary.running)
+    })
+  }
+
   const mapTracker = sources.mapTracker
   if (mapTracker?.enabled && !mapTracker?.paused) {
     const activeRun = mapTracker.activeRun

@@ -25,6 +25,7 @@ export const ELEVATED_OPERATION_IDS = Object.freeze([
   'stash-tabs.select',
   'stash-pickup.run',
   'junfeng.pickup',
+  'bestiary.pickup',
   'puzzle.analyze',
   'puzzle.chart-mods',
   'puzzle.auto-place',

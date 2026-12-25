@@ -12,6 +12,7 @@ export function getAppliedAutomationTiming() {
 export function registerAutomationTimingHandlers({
   stashPickup,
   junfeng,
+  bestiary,
   chaosRecipe,
   updateCombatTiming,
   speedProfileService = sharedAutomationSpeedProfileService
@@ -20,6 +21,7 @@ export function registerAutomationTimingHandlers({
     updateBagAutomationTiming(timing)
     stashPickup?.setRuntime(timing)
     junfeng?.setRuntime(timing)
+    bestiary?.setRuntime(timing)
     const control = chaosRecipe?.control
     if (control) control.setRuntime({ ...control.runtime, ...timing, enabled: control.enabled })
     await updateCombatTiming?.(timing)

@@ -238,6 +238,7 @@
   ],
   "requiredScripts": [
     "src/assets/scripts/bag_auto_stash_template.py",
+    "src/assets/scripts/bestiary_auto_withdraw.py",
     "src/assets/scripts/chaos_recipe_pick_template.py",
     "src/assets/scripts/chart_mods_probe.py",
     "src/assets/scripts/client_process_probe.py",

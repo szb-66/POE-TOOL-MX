@@ -24,6 +24,40 @@ export const POE_HUD_STASH_CONTROL_TOP = 796
 export const POE_HUD_INVENTORY_PANEL_LEFT_FROM_RIGHT = 648
 export const POE_HUD_INVENTORY_GOLD_TOP = 544
 
+// 猎魔笔记（已捕获魔物页签）左锚定 HUD 基准几何（1920×1080 等效像素，随 clientHeight / 1080 等比缩放）
+export const POE_HUD_BESTIARY_BOOKMARK = Object.freeze({
+  left: 592,
+  top: 639,
+  right: 637,
+  bottom: 699,
+  searchMargin: 16,
+  templateReferenceHeight: 2036
+})
+export const POE_HUD_INVENTORY_CREST = Object.freeze({
+  leftFromRight: 368,
+  rightFromRight: 292,
+  top: 6,
+  bottom: 50,
+  searchMargin: 14,
+  templateReferenceHeight: 2036
+})
+export const POE_HUD_BESTIARY_OVERLAY_BOX = Object.freeze({
+  left: 468,
+  top: 881,
+  right: 645,
+  bottom: 936,
+  centerX: 556.5,
+  centerY: 908.5
+})
+export const POE_HUD_BESTIARY_FIRST_CARD = Object.freeze({
+  left: 52,
+  top: 211,
+  right: 226,
+  bottom: 401,
+  centerX: 139,
+  centerY: 306
+})
+
 function finite(value) {
   const n = Number(value)
   return Number.isFinite(n) ? n : Number.NaN
@@ -183,4 +217,68 @@ export function estimatePortalClickPoint(clientRect) {
     x: Math.round(client.left + client.width / 2),
     y: Math.round(client.top + client.height * 0.45)
   }
+}
+
+/**
+ * 推算猎魔笔记右侧底部橙色兽骨书签（已捕获魔物页签）的推荐识别区域。
+ * 左侧面板左锚定，按客户区高度等比缩放，兼容 16:9 / 16:10 / 21:9 超宽屏与 1080p / 2K / 4K。
+ */
+export function estimateBestiaryBookmarkRegion(clientRect, { withSearchMargin = false } = {}) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const margin = withSearchMargin ? POE_HUD_BESTIARY_BOOKMARK.searchMargin * scale : 0
+  const region = clampRegionToClient({
+    left: client.left + POE_HUD_BESTIARY_BOOKMARK.left * scale - margin,
+    top: client.top + POE_HUD_BESTIARY_BOOKMARK.top * scale - margin,
+    right: client.left + POE_HUD_BESTIARY_BOOKMARK.right * scale + margin,
+    bottom: client.top + POE_HUD_BESTIARY_BOOKMARK.bottom * scale + margin
+  }, client)
+  return {
+    ...region,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+    scale
+  }
+}
+
+/**
+ * 推算魔物园悬浮按钮默认停靠区域（猎魔笔记底部右半下方空位）。
+ */
+export function estimateBestiaryOverlayAnchor(clientRect) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const region = clampRegionToClient({
+    left: client.left + POE_HUD_BESTIARY_OVERLAY_BOX.left * scale,
+    top: client.top + POE_HUD_BESTIARY_OVERLAY_BOX.top * scale,
+    right: client.left + POE_HUD_BESTIARY_OVERLAY_BOX.right * scale,
+    bottom: client.top + POE_HUD_BESTIARY_OVERLAY_BOX.bottom * scale
+  }, client)
+  return {
+    ...region,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+    centerX: Math.round(client.left + POE_HUD_BESTIARY_OVERLAY_BOX.centerX * scale),
+    centerY: Math.round(client.top + POE_HUD_BESTIARY_OVERLAY_BOX.centerY * scale),
+    scale
+  }
+}
+
+/**
+ * 推算猎魔笔记已捕获列表左上角第 1 张魔物卡片中心（默认执行坐标）。
+ */
+export function estimateBestiaryFirstCardPoint(clientRect) {
+  const client = normalizeGameClientRect(clientRect)
+  if (!client) return null
+  const scale = client.height / POE_HUD_REFERENCE_HEIGHT
+  const region = clampRegionToClient({
+    left: client.left + POE_HUD_BESTIARY_FIRST_CARD.left * scale,
+    top: client.top + POE_HUD_BESTIARY_FIRST_CARD.top * scale,
+    right: client.left + POE_HUD_BESTIARY_FIRST_CARD.right * scale,
+    bottom: client.top + POE_HUD_BESTIARY_FIRST_CARD.bottom * scale
+  }, client)
+  const x = Math.max(client.left, Math.min(client.right - 1, Math.round(client.left + POE_HUD_BESTIARY_FIRST_CARD.centerX * scale)))
+  const y = Math.max(client.top, Math.min(client.bottom - 1, Math.round(client.top + POE_HUD_BESTIARY_FIRST_CARD.centerY * scale)))
+  return { x, y, region, scale }
 }

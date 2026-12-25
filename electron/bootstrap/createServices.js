@@ -79,6 +79,9 @@ import { listSanctumSamples, replaySanctumSample } from '../modules/sanctum/repl
 import { withCalibrationGameWindow } from '../modules/sanctum/calibrationWindow.js'
 import { StashPickupManager } from '../modules/stashPickup/manager.js'
 import { JunfengHighlightManager } from '../modules/junfeng/manager.js'
+import { BestiaryWithdrawManager } from '../modules/bestiary/manager.js'
+import { BestiaryControlOverlay } from '../modules/bestiary/overlay.js'
+import { loadWindowState, saveWindowState } from '../modules/window/state.js'
 import { FaustusManager } from '../modules/faustus/manager.js'
 import { InternationalDcRateService } from '../modules/faustus/internationalDcRate.js'
 import { CnDcRateService } from '../modules/faustus/cnDcRate.js'
@@ -199,6 +202,8 @@ export async function createServices({
     sanctumControlOverlay: null,
     stashPickup: null,
     junfengHighlight: null,
+    bestiaryWithdraw: null,
+    bestiaryControlOverlay: null,
     elevatedAutomation: null,
     faustusManager: null,
     puzzleService: null,
@@ -333,6 +338,7 @@ export async function createServices({
         chaosRecipe: container.chaosRecipeService,
         stashPickup: container.stashPickup,
         junfeng: container.junfengHighlight,
+        bestiary: container.bestiaryWithdraw,
         faustus: container.faustusManager,
         puzzle: container.puzzleService,
         mapTracker: container.mapTrackerService,
@@ -701,6 +707,27 @@ export async function createServices({
     analysisRules: container.analysisRules,
     onStatusChange: () => container.chaosControlOverlay?.sync()
   })
+  container.bestiaryControlOverlay = new BestiaryControlOverlay({
+    BrowserWindow,
+    screen,
+    loadWindowState,
+    saveWindowState,
+    installExternalLinkPolicy,
+    interfaceDetection: container.interfaceDetection,
+    automationLock: container.automationLock,
+    commandLine: app.commandLine
+  })
+  container.bestiaryWithdraw = new BestiaryWithdrawManager({
+    python: { ...pythonManager, ...pythonDetector },
+    fileWatcher,
+    getMainWindow,
+    windowActivation: container.windowActivation,
+    loadingFeedback: container.loadingFeedback,
+    interfaceDetection: container.interfaceDetection,
+    automationLock: container.automationLock,
+    onStatusChange: () => container.bestiaryControlOverlay?.sync()
+  })
+  container.bestiaryControlOverlay.attachManager(container.bestiaryWithdraw)
   const sharedInternationalDcRateService = serverMode.mode === 'international'
     ? new InternationalDcRateService({
         server: serverMode.server,

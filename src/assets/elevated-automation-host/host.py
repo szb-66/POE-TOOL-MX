@@ -126,6 +126,7 @@ OPERATION_SPECS = {
     "stash-tabs.select": OperationSpec("stash_tab_selector.py"),
     "stash-pickup.run": OperationSpec("junfeng_highlight_pickup.py", releases_modifiers_on_stop=True),
     "junfeng.pickup": OperationSpec("junfeng_highlight_pickup.py", releases_modifiers_on_stop=True),
+    "bestiary.pickup": OperationSpec("bestiary_auto_withdraw.py", releases_modifiers_on_stop=True),
     "puzzle.analyze": OperationSpec("puzzle_analyzer.py", use_script_dir_cwd=True),
     "puzzle.chart-mods": OperationSpec("chart_mods_probe.py", use_script_dir_cwd=True),
     "puzzle.auto-place": OperationSpec("puzzle_auto_place.py", use_script_dir_cwd=True, releases_modifiers_on_stop=True),

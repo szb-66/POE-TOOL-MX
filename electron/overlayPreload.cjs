@@ -78,5 +78,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startStashPickup: () => ipcRenderer.invoke('stash-pickup-start'),
   stopStashPickup: () => ipcRenderer.invoke('stash-pickup-stop'),
   startJunfeng: () => ipcRenderer.invoke('junfeng-start'),
-  stopJunfeng: () => ipcRenderer.invoke('junfeng-stop')
+  stopJunfeng: () => ipcRenderer.invoke('junfeng-stop'),
+
+  // 魔物园自动取件悬浮按钮
+  startBestiary: () => ipcRenderer.invoke('bestiary-start'),
+  stopBestiary: () => ipcRenderer.invoke('bestiary-stop'),
+  getBestiaryOverlayState: () => ipcRenderer.invoke('bestiary-overlay-state'),
+  onBestiaryOverlayState: (callback) => subscribe('bestiary-overlay-state', (_event, data) => callback(data)),
+  onBestiaryOverlayHover: (callback) => subscribe('bestiary-overlay-hover', (_event, active) => callback(Boolean(active))),
+  moveBestiaryOverlay: (drag) => ipcRenderer.send('bestiary-overlay-move', drag),
+  resizeBestiaryOverlay: (size) => ipcRenderer.send('bestiary-overlay-resize', size),
+  syncBestiaryOverlayInteractiveRects: (rects) => ipcRenderer.send('bestiary-overlay-interactive-rects', rects)
 })

@@ -15,7 +15,7 @@ const READ_ONLY_CHANNELS = new Set([
   'combat-get-potion-status', 'combat-get-loop-status', 'combat-sample-pixel',
   'combat-update-potion-config', 'combat-update-loop-config',
   'combat-mechanic-roll-status', 'combat-mechanic-feedback-ready', 'combat-prewarm-mechanic-roller',
-  'stash-pickup-status', 'junfeng-status',
+  'stash-pickup-status', 'junfeng-status', 'bestiary-status', 'bestiary-overlay-state',
   'client-events-status', 'client-events-select-log', 'client-events-detect-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',
   'screen-picker-region-select', 'coordinate-picker-cancel', 'capture-bag-template', 'capture-bag-templates-auto',
@@ -36,6 +36,7 @@ function channelFeature(channel, args) {
   if (/^(?:batch-crafting-|crafting-batch-|crafting-overlay-)/.test(channel)) return 'items'
   if (/^stash-pickup-/.test(channel)) return 'stash-pickup'
   if (/^junfeng-/.test(channel)) return 'junfeng'
+  if (/^bestiary-/.test(channel)) return 'bag'
   if (/^combat-/.test(channel)) return 'combat'
   if (/^price-check-/.test(channel)) return 'price-check'
   if (/^chaos-recipe-/.test(channel)) return 'recipe'
@@ -76,7 +77,7 @@ export function serverChannelFailure(context, channel, switching = false, args =
   if (channel === 'map-tracker:settings' && args[0]?.enabled === false && Object.keys(args[0]).every(key => ['enabled', 'paused'].includes(key))) return null
   if (channel === 'client-events-settings-update' && args[0]?.enabled === false && Object.keys(args[0]).every(key => key === 'enabled')) return null
   if (channel === 'shortcut-triggered' && args[0] === 'end') return null
-  if (['chaos-recipe-runtime-update', 'price-check-runtime-update', 'stash-pickup-runtime-update', 'junfeng-runtime-update'].includes(channel) && args[0]?.enabled === false) return null
+  if (['chaos-recipe-runtime-update', 'price-check-runtime-update', 'stash-pickup-runtime-update', 'junfeng-runtime-update', 'bestiary-runtime-update'].includes(channel) && args[0]?.enabled === false) return null
   if (switching && !channel.startsWith('server-mode:')) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受新任务' }
   if (context.id !== 'cn' && ['start-bag-detection', 'update-bag-runtime-config'].includes(channel) && args[0]?.allflameReceiverEnabled) {
     return { code: 'SERVER_FEATURE_UNAVAILABLE', message: '国际服不适配过期赛季功能（永火接收舱）' }

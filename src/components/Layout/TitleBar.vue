@@ -280,6 +280,7 @@ import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
+import { useBestiaryStore } from '@/stores/bestiary'
 import { useMapTrackerStore } from '@/stores/mapTracker'
 import { usePriceCheckStore } from '@/stores/priceCheck'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe'
@@ -313,6 +314,7 @@ globalActivity.bindSources({
   bag: useBagStore(),
   stashPickup: useStashPickupStore(),
   junfeng: useJunfengStore(),
+  bestiary: useBestiaryStore(),
   mapTracker: useMapTrackerStore(),
   priceCheck: usePriceCheckStore(),
   chaosRecipe: useChaosRecipeStore(),

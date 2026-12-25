@@ -99,7 +99,7 @@ const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf
 
 test('真实模块启动链路在国服与国际服均按保存配置恢复三类存取任务且不改持久开关', async () => {
   for (const serverId of ['international', 'cn']) {
-    const disk = new Map([['bag', JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true })], ['stash', JSON.stringify({ enabled: true })], ['junfeng', JSON.stringify({ enabled: true })]])
+    const disk = new Map([['bag', JSON.stringify({ moduleEnabled: true, allflameReceiverEnabled: true })], ['stash', JSON.stringify({ enabled: true })], ['junfeng', JSON.stringify({ enabled: true })], ['bestiary', JSON.stringify({ enabled: true })]])
     const persisted = [...disk]
     let writes = 0
     let starts = 0
@@ -114,7 +114,8 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
     const stores = {}
     for (const [id, file, syncName, saveName] of [
       ['stash', 'src/stores/stashPickup.js', 'syncRuntime', 'save'],
-      ['junfeng', 'src/stores/junfeng.js', 'sync', 'persist']
+      ['junfeng', 'src/stores/junfeng.js', 'sync', 'persist'],
+      ['bestiary', 'src/stores/bestiary.js', 'sync', 'persist']
     ]) {
       const text = source(file)
       const start = text.indexOf('async function initializeRuntime(')
@@ -125,7 +126,7 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
     }
     const scope = {
       currentServer: serverContext(serverId), electronApi: api, initBagAutomation,
-      useBagStore: () => bagStore, useStashPickupStore: () => stores.stash, useJunfengStore: () => stores.junfeng,
+      useBagStore: () => bagStore, useStashPickupStore: () => stores.stash, useJunfengStore: () => stores.junfeng, useBestiaryStore: () => stores.bestiary,
       useFeatureModulesStore: () => ({ enabledFeatures: [{ id: 'bag' }], isEnabled: () => true }),
       registerFeatureRuntimeAdapter: () => () => {}, setFeatureShortcutSynchronizer() {}, reportFeatureStartupEvent() {},
       ...Object.fromEntries(['useBatchCraftingStore', 'useChaosRecipeStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
@@ -137,7 +138,7 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
     assert.equal(bagStore.moduleEnabled, true)
     assert.equal(bagStore.allflameReceiverEnabled, true)
     assert.equal(starts, 1)
-    assert.deepEqual(runtime, [['stash', true], ['junfeng', true]])
+    assert.deepEqual(runtime, [['stash', true], ['junfeng', true], ['bestiary', true]])
     assert.equal(writes, 0)
     assert.deepEqual([...disk], persisted)
   }

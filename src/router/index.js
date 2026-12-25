@@ -154,6 +154,14 @@ const routes = [
     }
   },
   {
+    path: '/bestiary-control-overlay',
+    name: 'BestiaryControlOverlay',
+    component: () => import('../domains/bag/BestiaryControlOverlayView.vue'),
+    meta: {
+      noLayout: true
+    }
+  },
+  {
     path: '/chaos-recipe-overlay',
     name: 'ChaosRecipeOverlay',
     component: () => import('../domains/shop/ChaosRecipeOverlayView.vue'),

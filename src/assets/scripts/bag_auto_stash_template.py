@@ -1103,7 +1103,14 @@ class InterfaceMatcher:
         "inventory": "inventory",
         "reward": "junfeng_reward",
         "allflame_receiver": "allflame_receiver",
+        "bestiary": "bestiary_bookmark",
     }
+    BESTIARY_BOOKMARK_1080P = (592.0, 639.0, 637.0, 699.0)
+    BESTIARY_BOOKMARK_SEARCH_MARGIN_1080P = 18.0
+    BESTIARY_BUILTIN_REF_HEIGHT = 2036.0
+    BESTIARY_ORANGE_RATIO_MIN = 0.35
+    BESTIARY_INVENTORY_CREST_1080P = (368.0, 292.0, 6.0, 50.0)  # (left_from_right, right_from_right, top, bottom)
+    BESTIARY_INVENTORY_CREST_MARGIN_1080P = 14.0
 
     def __init__(self, config):
         ensure_vision_dependencies()
@@ -1135,12 +1142,30 @@ class InterfaceMatcher:
         return name in self._active_targets
 
     def _load_templates(self):
+        templates_cfg = self.config.get("templates", {}) if isinstance(self.config, dict) else {}
         definitions = {
-            "stash": self.config.get("templates", {}).get("stash_title", ""),
-            "inventory": self.config.get("templates", {}).get("inventory_title", ""),
-            "reward": self.config.get("templates", {}).get("junfeng_reward_title", ""),
-            "allflame_receiver": self.config.get("templates", {}).get("allflame_receiver_title", "")
+            "stash": templates_cfg.get("stash_title", ""),
+            "inventory": templates_cfg.get("inventory_title", ""),
+            "reward": templates_cfg.get("junfeng_reward_title", ""),
+            "allflame_receiver": templates_cfg.get("allflame_receiver_title", ""),
         }
+        bestiary_use_builtin = bool(templates_cfg.get("bestiary_use_builtin"))
+        bestiary_custom_path = str(templates_cfg.get("bestiary_bookmark_title", "") or "")
+        bestiary_builtin_path = str(templates_cfg.get("bestiary_builtin_template", "") or "")
+        bestiary_inv_builtin_path = str(templates_cfg.get("bestiary_inventory_builtin_template", "") or "")
+        self._bestiary_builtin_active = False
+        if self._is_target_active("bestiary"):
+            if not bestiary_use_builtin and bestiary_custom_path and os.path.exists(bestiary_custom_path):
+                definitions["bestiary"] = bestiary_custom_path
+            elif bestiary_builtin_path and os.path.exists(bestiary_builtin_path):
+                definitions["bestiary"] = bestiary_builtin_path
+                self._bestiary_builtin_active = True
+            elif bestiary_custom_path and os.path.exists(bestiary_custom_path):
+                definitions["bestiary"] = bestiary_custom_path
+            if bestiary_inv_builtin_path and os.path.exists(bestiary_inv_builtin_path):
+                inv_crest = load_grayscale_image(bestiary_inv_builtin_path)
+                if inv_crest is not None:
+                    self.templates["bestiary_inventory"] = inv_crest
         for name, image_path in definitions.items():
             if not self._is_target_active(name):
                 continue
@@ -1159,14 +1184,49 @@ class InterfaceMatcher:
 
     @property
     def valid(self):
-        return bool(self.config.get("interface_titles")) or "inventory" in self.templates and (self.config.get("inventory_only") is True or any(
-            name in self.templates for name in ("stash", "reward", "allflame_receiver")
-        ))
+        return (
+            bool(self.config.get("interface_titles"))
+            or "bestiary" in self.templates
+            or (
+                "inventory" in self.templates
+                and (
+                    self.config.get("inventory_only") is True
+                    or any(name in self.templates for name in ("stash", "reward", "allflame_receiver"))
+                )
+            )
+        )
 
     def _get_screen(self):
         if self._sct is None:
             self._sct = create_screen_capturer()
         return self._sct
+
+    def _capture_color(self, region):
+        width = int(region.get("right", 0)) - int(region.get("left", 0))
+        height = int(region.get("bottom", 0)) - int(region.get("top", 0))
+        if width <= 0 or height <= 0:
+            return None
+        monitor = {
+            "left": int(region.get("left", 0)),
+            "top": int(region.get("top", 0)),
+            "width": width,
+            "height": height
+        }
+        for attempt in range(2):
+            try:
+                shot = self._get_screen().grab(monitor)
+                if hasattr(shot, "bgra") and hasattr(shot, "height") and hasattr(shot, "width"):
+                    bgra_view = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+                    return cv2.cvtColor(bgra_view, cv2.COLOR_BGRA2BGR)
+                frame = np.asarray(shot)
+                if frame.ndim == 3 and frame.shape[2] == 3:
+                    return frame
+                return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+            except Exception:
+                self.close()
+                if attempt == 1:
+                    raise
+        return None
 
     def _capture(self, region):
         width = int(region.get("right", 0)) - int(region.get("left", 0))
@@ -1533,6 +1593,78 @@ class InterfaceMatcher:
 
         return False, best_score
 
+    def _match_bestiary_builtin(self):
+        if not self._is_target_active("bestiary"):
+            return False, 0.0
+        template = self.templates.get("bestiary")
+        bounds = getattr(self, "_game_bounds", None)
+        if template is None or bounds is None:
+            return False, 0.0
+        gh = int(bounds.get("height", 0))
+        if gh < 360:
+            return False, 0.0
+        hud_scale = float(gh) / 1080.0
+        tpl_scale = float(gh) / self.BESTIARY_BUILTIN_REF_HEIGHT
+        scaled_tpl = self._template_for_scale("bestiary", tpl_scale)
+        if scaled_tpl is None:
+            return False, 0.0
+        bl, bt, br, bb = self.BESTIARY_BOOKMARK_1080P
+        margin = self.BESTIARY_BOOKMARK_SEARCH_MARGIN_1080P * hud_scale
+        region = {
+            "left": max(bounds["left"], int(round(bounds["left"] + bl * hud_scale - margin))),
+            "top": max(bounds["top"], int(round(bounds["top"] + bt * hud_scale - margin))),
+            "right": min(bounds["right"], int(round(bounds["left"] + br * hud_scale + margin))),
+            "bottom": min(bounds["bottom"], int(round(bounds["top"] + bb * hud_scale + margin))),
+        }
+        bgr = self._capture_color(region)
+        if bgr is None:
+            return False, 0.0
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        score, matched_box = self._match_in_image(gray, region, scaled_tpl)
+        threshold = min(float(self.config.get("match_threshold", 0.8)), 0.78)
+        if score < threshold or matched_box is None:
+            return False, score
+        local_x = max(0, matched_box["left"] - region["left"])
+        local_y = max(0, matched_box["top"] - region["top"])
+        th, tw = int(scaled_tpl.shape[0]), int(scaled_tpl.shape[1])
+        patch = bgr[local_y:local_y + th, local_x:local_x + tw]
+        if patch.size == 0:
+            return False, score
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        orange_mask = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 28) & (hsv[:, :, 1] >= 95) & (hsv[:, :, 2] >= 85)
+        orange_ratio = float(orange_mask.mean())
+        if orange_ratio < self.BESTIARY_ORANGE_RATIO_MIN:
+            return False, score * 0.5
+        return True, score
+
+    def _match_bestiary_inventory_builtin(self):
+        template = self.templates.get("bestiary_inventory")
+        bounds = getattr(self, "_game_bounds", None)
+        if template is None or bounds is None:
+            return False, 0.0
+        gh = int(bounds.get("height", 0))
+        if gh < 360:
+            return False, 0.0
+        hud_scale = float(gh) / 1080.0
+        tpl_scale = float(gh) / self.BESTIARY_BUILTIN_REF_HEIGHT
+        scaled_tpl = self._template_for_scale("bestiary_inventory", tpl_scale)
+        if scaled_tpl is None:
+            return False, 0.0
+        l_from_r, r_from_r, top_ref, bottom_ref = self.BESTIARY_INVENTORY_CREST_1080P
+        margin = self.BESTIARY_INVENTORY_CREST_MARGIN_1080P * hud_scale
+        region = {
+            "left": max(bounds["left"], int(round(bounds["right"] - l_from_r * hud_scale - margin))),
+            "top": max(bounds["top"], int(round(bounds["top"] + top_ref * hud_scale - margin))),
+            "right": min(bounds["right"], int(round(bounds["right"] - r_from_r * hud_scale + margin))),
+            "bottom": min(bounds["bottom"], int(round(bounds["top"] + bottom_ref * hud_scale + margin))),
+        }
+        gray = self._capture(region)
+        if gray is None:
+            return False, 0.0
+        score, _matched_box = self._match_in_image(gray, region, scaled_tpl)
+        threshold = min(float(self.config.get("match_threshold", 0.8)), 0.76)
+        return score >= threshold, score
+
     def check_interface(self):
         templates = self.config.get("templates", {})
         inventory_ok, inventory_score = self._match("inventory", templates.get("inventory_region", {}))
@@ -1544,18 +1676,36 @@ class InterfaceMatcher:
         else:
             stash_ok, stash_score = False, 0.0
             allflame_receiver_ok, allflame_receiver_score = False, 0.0
-        # 君锋镇奖励标题需要独立信号以控制浮窗显隐，不随背包短路。
+        # 君锋镇奖励标题与猎魔笔记兽骨书签需要独立信号以控制浮窗显隐，不随背包短路。
         reward_ok, reward_score = self._match("reward", templates.get("junfeng_reward_region", {}))
+        if getattr(self, "_bestiary_builtin_active", False):
+            bestiary_ok, bestiary_score = self._match_bestiary_builtin()
+        else:
+            bestiary_ok, bestiary_score = self._match("bestiary", templates.get("bestiary_bookmark_region", {}))
+        # 魔物园取件同时校验右侧道具背包是否开启：已命中用户背包标题直接复用，否则使用内置无文字背包盾徽短路校验。
+        if bestiary_ok:
+            if inventory_ok:
+                bestiary_inv_ok, bestiary_inv_score = True, inventory_score
+            elif "bestiary_inventory" in self.templates:
+                bestiary_inv_ok, bestiary_inv_score = self._match_bestiary_inventory_builtin()
+            else:
+                bestiary_inv_ok, bestiary_inv_score = False, 0.0
+        else:
+            bestiary_inv_ok, bestiary_inv_score = False, 0.0
         return {
             "stashMatched": stash_ok and inventory_ok,
             "rewardMatched": reward_ok,
             "inventoryMatched": inventory_ok,
             "allflameReceiverMatched": allflame_receiver_ok and inventory_ok,
+            "bestiaryMatched": bestiary_ok,
+            "bestiaryInventoryMatched": bestiary_inv_ok,
         }, {
             "stashScore": stash_score,
             "inventoryScore": inventory_score,
             "rewardScore": reward_score,
             "allflameReceiverScore": allflame_receiver_score,
+            "bestiaryScore": bestiary_score,
+            "bestiaryInventoryScore": bestiary_inv_score,
         }
 
     def check_titles(self, bounds):
@@ -2384,6 +2534,8 @@ def run_detection(config):
     stash_ready = False
     allflame_receiver_ready = False
     reward_detected = False
+    bestiary_detected = False
+    bestiary_inventory_ready = False
     last_foreground = is_game_foreground()
     last_game_bounds = get_game_client_bounds()
     last_bg_bounds_check = time.monotonic()
@@ -2391,8 +2543,10 @@ def run_detection(config):
     stash_matched_count = stash_missed_count = 0
     allflame_receiver_matched_count = allflame_receiver_missed_count = 0
     reward_matched_count = reward_missed_count = 0
+    bestiary_matched_count = bestiary_missed_count = 0
+    bestiary_inv_matched_count = bestiary_inv_missed_count = 0
     emit("detection-state", ready=False, inventoryReady=False, stashReady=False, rewardDetected=False,
-         junfengReady=False, allflameReceiverReady=False,
+         junfengReady=False, allflameReceiverReady=False, bestiaryDetected=False, bestiaryInventoryReady=False,
          foreground=last_foreground, gameBounds=last_game_bounds)
     try:
         while is_running:
@@ -2405,15 +2559,17 @@ def run_detection(config):
                         last_bg_bounds_check = now
                     else:
                         game_bounds = last_game_bounds
-                    changed = stash_ready or allflame_receiver_ready or reward_detected or foreground != last_foreground or game_bounds != last_game_bounds
-                    stash_ready = allflame_receiver_ready = reward_detected = False
+                    changed = stash_ready or allflame_receiver_ready or reward_detected or bestiary_detected or bestiary_inventory_ready or foreground != last_foreground or game_bounds != last_game_bounds
+                    stash_ready = allflame_receiver_ready = reward_detected = bestiary_detected = bestiary_inventory_ready = False
                     stash_matched_count = stash_missed_count = 0
                     allflame_receiver_matched_count = allflame_receiver_missed_count = 0
                     reward_matched_count = reward_missed_count = 0
+                    bestiary_matched_count = bestiary_missed_count = 0
+                    bestiary_inv_matched_count = bestiary_inv_missed_count = 0
                     last_inventory_matched = False
                     if changed:
                         emit("detection-state", ready=False, inventoryReady=False, stashReady=False, rewardDetected=False,
-                             junfengReady=False, allflameReceiverReady=False,
+                             junfengReady=False, allflameReceiverReady=False, bestiaryDetected=False, bestiaryInventoryReady=False,
                              foreground=False, gameBounds=game_bounds)
                     last_foreground = foreground
                     last_game_bounds = game_bounds
@@ -2426,7 +2582,8 @@ def run_detection(config):
                 matches, scores = matcher.check_interface()
                 if isinstance(matches, bool):
                     matches = {"stashMatched": matches, "rewardMatched": False,
-                               "inventoryMatched": matches, "allflameReceiverMatched": False}
+                               "inventoryMatched": matches, "allflameReceiverMatched": False,
+                               "bestiaryMatched": False, "bestiaryInventoryMatched": False}
                 stash_ready, stash_matched_count, stash_missed_count, stash_changed = advance_detection_state(
                     stash_ready, stash_matched_count, stash_missed_count, matches["stashMatched"])
                 reward_detected, reward_matched_count, reward_missed_count, reward_changed = advance_detection_state(
@@ -2434,13 +2591,21 @@ def run_detection(config):
                 allflame_receiver_ready, allflame_receiver_matched_count, allflame_receiver_missed_count, allflame_receiver_changed = advance_detection_state(
                     allflame_receiver_ready, allflame_receiver_matched_count, allflame_receiver_missed_count,
                     matches.get("allflameReceiverMatched", False))
+                bestiary_detected, bestiary_matched_count, bestiary_missed_count, bestiary_changed = advance_detection_state(
+                    bestiary_detected, bestiary_matched_count, bestiary_missed_count,
+                    matches.get("bestiaryMatched", False))
+                bestiary_inventory_ready, bestiary_inv_matched_count, bestiary_inv_missed_count, bestiary_inv_changed = advance_detection_state(
+                    bestiary_inventory_ready, bestiary_inv_matched_count, bestiary_inv_missed_count,
+                    matches.get("bestiaryInventoryMatched", False))
                 junfeng_ready = reward_detected and matches["inventoryMatched"]
                 inventory_changed = matches["inventoryMatched"] != last_inventory_matched
                 interfaces = matcher.check_titles(game_bounds) if config.get("interface_titles") else {}
-                if config.get("interface_titles") or stash_changed or reward_changed or allflame_receiver_changed or inventory_changed or foreground != last_foreground or game_bounds != last_game_bounds:
+                if config.get("interface_titles") or stash_changed or reward_changed or allflame_receiver_changed or bestiary_changed or bestiary_inv_changed or inventory_changed or foreground != last_foreground or game_bounds != last_game_bounds:
                     emit("detection-state", ready=stash_ready, inventoryReady=matches["inventoryMatched"], stashReady=stash_ready,
                          rewardDetected=reward_detected, junfengReady=junfeng_ready,
                          allflameReceiverReady=allflame_receiver_ready,
+                         bestiaryDetected=bestiary_detected,
+                         bestiaryInventoryReady=bestiary_inventory_ready,
                          foreground=foreground, gameBounds=game_bounds,
                          interfaces=interfaces,
                          titleIssues=getattr(matcher, 'title_issues', {}), **scores)
@@ -2449,8 +2614,8 @@ def run_detection(config):
                 last_inventory_matched = matches["inventoryMatched"]
                 time.sleep(compute_detection_poll_interval(
                     foreground,
-                    ready_states=(stash_ready, reward_detected, allflame_receiver_ready),
-                    pending_match_counts=(stash_matched_count, reward_matched_count, allflame_receiver_matched_count),
+                    ready_states=(stash_ready, reward_detected, allflame_receiver_ready, bestiary_detected, bestiary_inventory_ready),
+                    pending_match_counts=(stash_matched_count, reward_matched_count, allflame_receiver_matched_count, bestiary_matched_count, bestiary_inv_matched_count),
                     active_interfaces=interfaces,
                 ))
             except Exception as exc:

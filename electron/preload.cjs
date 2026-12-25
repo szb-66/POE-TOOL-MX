@@ -606,6 +606,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('junfeng-highlight-event', listener)
     return () => ipcRenderer.removeListener('junfeng-highlight-event', listener)
   },
+  // 魔物园自动取件
+  updateBestiaryRuntime: (runtime) => ipcRenderer.invoke('bestiary-runtime-update', runtime),
+  startBestiary: () => ipcRenderer.invoke('bestiary-start'),
+  stopBestiary: () => ipcRenderer.invoke('bestiary-stop'),
+  getBestiaryStatus: () => ipcRenderer.invoke('bestiary-status'),
+  resetBestiaryOverlayPosition: () => ipcRenderer.invoke('bestiary-overlay-reset-position'),
+  onBestiaryEvent: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('bestiary-event', listener)
+    return () => ipcRenderer.removeListener('bestiary-event', listener)
+  },
   // 国服官方挂单查价
   getPriceCheckStatus: () => ipcRenderer.invoke('price-check-status'),
   updatePriceCheckRuntime: (runtime) => ipcRenderer.invoke('price-check-runtime-update', runtime),

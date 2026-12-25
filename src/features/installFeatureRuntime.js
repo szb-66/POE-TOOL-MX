@@ -6,6 +6,7 @@ import { useCombatStore } from '@/stores/combat.js'
 import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { useJunfengStore } from '@/stores/junfeng.js'
+import { useBestiaryStore } from '@/stores/bestiary.js'
 import { usePriceCheckStore } from '@/stores/priceCheck.js'
 import { usePuzzleStore } from '@/stores/puzzle.js'
 import { useScriptStore } from '@/stores/script.js'
@@ -38,6 +39,7 @@ export function installFeatureRuntime({ router }) {
   const bagStore = useBagStore()
   const stashStore = useStashPickupStore()
   const junfengStore = useJunfengStore()
+  const bestiaryStore = useBestiaryStore()
   const combatStore = useCombatStore()
   const mechanicRollerStore = useMapMechanicRollerStore()
   const storyStore = useStoryStore()
@@ -110,14 +112,15 @@ export function installFeatureRuntime({ router }) {
   }
   async function attachBag() {
     if (!featureDisposers.has('bag')) {
-      setFeatureDisposer('bag', stashStore.listen())
+      setFeatureDisposer('bag', [stashStore.listen(), bestiaryStore.listen()])
       useJunfengListener('bag')
       useBagListener('bag')
     }
     const results = await Promise.all([
       initBagAutomation({ restoreEnabled: true }),
       stashStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
-      junfengStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
+      junfengStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
+      bestiaryStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
     ])
     const failure = results.find(result => !successful(result))
     return failure || { success: true }
@@ -161,12 +164,13 @@ export function installFeatureRuntime({ router }) {
     map: { isBusy: () => scriptStore.isRunning && scriptStore.mode === 'map', suspend: () => collectResults([() => stopScriptMode('map'), () => electronApi.window.closeOverlay()]), resume: async () => ({ success: true }) },
     'map-tracker': { isBusy: () => Boolean(mapTrackerStore.activeRun), suspend: async () => { const result = await collectResults([() => mapTrackerStore.setPaused(true), () => mapTrackerStore.setEnabled(false), () => electronApi.mapTracker.controlOverlay('hide')]); if (result.success) disposeFeature('map-tracker'); return result }, resume: attachMapTracker },
     bag: {
-      isBusy: () => bagStore.isStashing || stashStore.running || junfengStore.running,
+      isBusy: () => bagStore.isStashing || stashStore.running || junfengStore.running || bestiaryStore.running,
       suspend: async () => {
         const result = await collectResults([
           () => suspendNormalBagRuntime({ persistDisable: false }),
-          () => stashStore.stop(), () => junfengStore.stop(),
-          () => stashStore.syncRuntime({ enabled: false }), () => junfengStore.sync({ enabled: false })
+          () => stashStore.stop(), () => junfengStore.stop(), () => bestiaryStore.stop(),
+          () => stashStore.syncRuntime({ enabled: false }), () => junfengStore.sync({ enabled: false }),
+          () => bestiaryStore.sync({ enabled: false })
         ])
         if (result.success) { releaseBagListener('bag'); disposeFeature('bag'); releaseJunfengListener('bag') }
         return result

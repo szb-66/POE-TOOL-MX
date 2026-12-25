@@ -1,0 +1,350 @@
+<template>
+  <div
+    ref="overlayShell"
+    class="bestiary-overlay"
+    :data-hydrated="hydrated ? 'true' : 'false'"
+    :title="overlayTitle"
+    @pointerenter="onShellPointerEnter"
+    @pointerleave="onShellPointerLeave"
+  >
+    <div
+      class="drag-handle"
+      :class="{ 'is-visible': isInteractive }"
+      title="拖动浮层"
+      @pointerdown="drag.pointerDown"
+      @pointermove="drag.pointerMove"
+      @pointerup="drag.pointerUp"
+      @pointercancel="drag.pointerUp"
+    >
+      <span></span><span></span><span></span>
+    </div>
+    <button
+      type="button"
+      class="poe-overlay-btn poe-overlay-btn--bestiary"
+      :class="{
+        'is-running': state.running,
+        'is-ready': !state.disabled && !state.running && !starting,
+        'is-waiting': state.disabled && !state.running && !starting
+      }"
+      :disabled="(state.disabled && !state.running) || starting"
+      :aria-label="buttonAriaLabel"
+      @pointerdown.stop.prevent="handleButtonPointer"
+    >
+      <span v-if="state.running" class="status-icon running-dot" aria-hidden="true"></span>
+      <span v-else-if="starting" class="status-icon starting-dot" aria-hidden="true">…</span>
+      <svg v-else-if="!state.disabled" class="status-icon ready-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 4v8m0 0-3.25-3.25M8 12l3.25-3.25M3.5 13h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <svg v-else class="status-icon waiting-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2.5" y="3.5" width="11" height="9" rx="1.6" stroke="currentColor" stroke-width="1.4" />
+        <path d="M2.5 6.8h11" stroke="currentColor" stroke-width="1.3" />
+      </svg>
+      <span>{{ buttonText }}</span>
+    </button>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { electronApi } from '@/api/electron'
+import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
+import { collectVisibleInteractiveRects, serializeInteractiveRects } from '@/utils/overlayInteractiveRects'
+import { createOverlayDrag } from '@/utils/useOverlayDrag'
+
+const state = ref({
+  visible: false,
+  enabled: false,
+  detected: false,
+  foreground: false,
+  running: false,
+  disabled: false,
+  disabledReason: '',
+  label: '取出魔物'
+})
+const starting = ref(false)
+const hydrated = ref(false)
+const hovered = ref(false)
+const dragging = ref(false)
+const overlayShell = ref(null)
+let disposeState
+let disposeHover
+let resizeObserver
+let lastRectsKey = ''
+let lastReportedWidth = 0
+let lastReportedHeight = 0
+let pendingIncomingSnapshot = null
+let unmounted = false
+
+const isInteractive = computed(() => hovered.value || dragging.value)
+
+const drag = createOverlayDrag((message) => {
+  if (message?.phase === 'start') dragging.value = true
+  else if (message?.phase === 'end') dragging.value = false
+  electronApi.bestiary.moveOverlay(message)
+})
+
+function onShellPointerEnter() {
+  hovered.value = true
+}
+
+function onShellPointerLeave() {
+  if (!dragging.value) hovered.value = false
+}
+
+const fontScale = useOverlayFontScale(null, {
+  onChange: () => {
+    if (!hydrated.value) return
+    void nextTick(syncGeometry)
+  }
+})
+
+const buttonText = computed(() => {
+  if (state.value.running) return '取出中'
+  return starting.value ? '启动中' : '取出魔物'
+})
+
+const overlayTitle = computed(() => {
+  if (state.value.running) return '取出中，点击停止'
+  return state.value.disabled ? (state.value.disabledReason || '暂不可执行') : '点击批量取出魔物入包'
+})
+
+const buttonAriaLabel = computed(() => {
+  if (state.value.running) return '取出中'
+  return state.value.disabled ? (state.value.disabledReason || '暂不可执行') : '取出魔物'
+})
+
+function reportContentSize({ force = false } = {}) {
+  if (!force && !hydrated.value) return
+  const bounds = overlayShell.value?.getBoundingClientRect()
+  if (!bounds?.width || !bounds?.height) return
+  const width = Math.ceil(bounds.width)
+  const height = Math.ceil(bounds.height)
+  if (width === lastReportedWidth && height === lastReportedHeight) return
+  lastReportedWidth = width
+  lastReportedHeight = height
+  electronApi.bestiary.resizeOverlay?.({ width, height })
+}
+
+function syncInteractiveRects({ force = false } = {}) {
+  if (!force && !hydrated.value) return
+  const root = overlayShell.value
+  if (!root) return
+  const rects = collectVisibleInteractiveRects(root, '.drag-handle, button', 2)
+  const key = serializeInteractiveRects(rects)
+  if (key === lastRectsKey) return
+  lastRectsKey = key
+  electronApi.bestiary.syncOverlayInteractiveRects?.(rects)
+}
+
+function syncGeometry(options = {}) {
+  reportContentSize(options)
+  syncInteractiveRects(options)
+}
+
+function applyState(snapshot) {
+  if (!snapshot) return
+  if (snapshot.visible === false && !snapshot.running) {
+    // 隐藏态保持亮金待命外观与默认尺寸，避免下次重显首帧闪变
+    const wasRunning = Boolean(state.value.running)
+    starting.value = false
+    hovered.value = false
+    dragging.value = false
+    state.value = {
+      ...state.value,
+      ...snapshot,
+      visible: false,
+      running: false,
+      disabled: false,
+      label: '取出魔物'
+    }
+    if (hydrated.value && wasRunning) void nextTick(syncGeometry)
+    return
+  }
+  state.value = { ...state.value, ...snapshot }
+  if (snapshot.running) starting.value = false
+  if (hydrated.value) void nextTick(syncGeometry)
+}
+
+watch([starting, buttonText], () => {
+  if (!hydrated.value) return
+  void nextTick(syncGeometry)
+})
+
+async function triggerAction() {
+  if (!state.value.visible || starting.value) return
+  if (state.value.running) {
+    await electronApi.bestiary.stop()
+    return
+  }
+  if (state.value.disabled) return
+  starting.value = true
+  try {
+    const result = await electronApi.bestiary.start()
+    if (!result?.success) {
+      state.value = {
+        ...state.value,
+        disabledReason: result?.error?.message || result?.error || '启动魔物园取件失败'
+      }
+    }
+  } finally {
+    starting.value = false
+  }
+}
+
+function handleButtonPointer(event) {
+  if (event.button === 0) void triggerAction()
+}
+
+onMounted(async () => {
+  unmounted = false
+  disposeState = electronApi.bestiary.onOverlayState((snapshot) => {
+    if (!hydrated.value) {
+      pendingIncomingSnapshot = snapshot
+      return
+    }
+    applyState(snapshot)
+  })
+  disposeHover = electronApi.bestiary.onOverlayHover?.((active) => {
+    hovered.value = Boolean(active)
+  })
+  const [initialSnapshot] = await Promise.all([
+    Promise.resolve(electronApi.bestiary.getOverlayState()).catch(() => null),
+    fontScale.ready
+  ])
+  if (unmounted) return
+  applyState(pendingIncomingSnapshot || initialSnapshot)
+  pendingIncomingSnapshot = null
+  await nextTick()
+  if (unmounted) return
+  syncGeometry({ force: true })
+  hydrated.value = true
+  resizeObserver = new ResizeObserver(syncGeometry)
+  if (overlayShell.value) resizeObserver.observe(overlayShell.value)
+})
+
+onUnmounted(() => {
+  unmounted = true
+  drag.dispose()
+  resizeObserver?.disconnect()
+  disposeState?.()
+  disposeHover?.()
+})
+</script>
+
+<style scoped>
+:global(html), :global(body), :global(#app), :global(.app-root) {
+  width: max-content;
+  height: max-content;
+  margin: 0;
+  overflow: hidden;
+  background: transparent !important;
+}
+.bestiary-overlay {
+  position: relative;
+  flex: none;
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  align-items: center;
+  gap: var(--overlay-space-1);
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 198px;
+  height: max-content;
+  min-height: 72px;
+  /* 四周预留足量透明内边距以完整容纳执行态呼吸光晕，避免被浮窗边界裁出硬边（透明留白全穿透） */
+  padding: 10px 14px 10px 8px;
+  font-family: var(--font-ui);
+  user-select: none;
+}
+.bestiary-overlay[data-hydrated='false'] {
+  opacity: 0;
+}
+.drag-handle {
+  z-index: 2;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.drag-handle.is-visible {
+  opacity: 1;
+}
+.drag-handle:active { cursor: grabbing; }
+.drag-handle span {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #e2b872;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .95), 0 0 0 1px rgba(0, 0, 0, .65);
+}
+button.poe-overlay-btn--bestiary {
+  grid-column: 2;
+  --poe-btn-font-size: var(--overlay-font-size, 12px);
+  --poe-btn-height: max(52px, calc(var(--overlay-font-size, 12px) * 3.8));
+  --poe-btn-cap-width: calc(var(--poe-btn-height) * 0.25);
+  --poe-btn-padding-x: calc(var(--poe-btn-cap-width) + 0.58em);
+  -webkit-app-region: no-drag;
+  display: flex;
+  width: 100%;
+  min-width: max(144px, calc(var(--poe-btn-padding-x) * 2 + var(--overlay-font-size, 12px) * 5.75));
+  height: var(--poe-btn-height);
+  min-height: var(--poe-btn-height);
+  gap: var(--overlay-space-2);
+  font: 600 var(--overlay-font-size, 12px)/1.2 var(--font-ui);
+}
+button.poe-overlay-btn--bestiary.is-running {
+  border-image-source: url('../../assets/images/overlay-buttons/poe-btn-wide-hover.png');
+  color: #fff1cc;
+  filter: drop-shadow(0 0 4px rgba(236, 174, 78, 0.45));
+  cursor: pointer;
+  animation: bestiary-breathe 1.8s ease-in-out infinite;
+}
+.status-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--overlay-font-size, 12px) * 1.25);
+  height: calc(var(--overlay-font-size, 12px) * 1.25);
+}
+.ready-icon,
+.waiting-icon {
+  width: calc(var(--overlay-font-size, 12px) * 1.25);
+  height: calc(var(--overlay-font-size, 12px) * 1.25);
+}
+.ready-icon {
+  color: #f4cc8a;
+}
+.waiting-icon {
+  color: #b7ad9f;
+}
+.running-dot::before {
+  content: '';
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success-color, #67c23a);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--success-color, #67c23a) 75%, transparent);
+  animation: bestiary-pulse 1.4s ease-in-out infinite;
+}
+.starting-dot {
+  font-size: 15px;
+  line-height: 1;
+  color: #f4cc8a;
+}
+@keyframes bestiary-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .4; transform: scale(.8); }
+}
+@keyframes bestiary-breathe {
+  0%, 100% { filter: drop-shadow(0 0 4px rgba(236, 174, 78, 0.5)); }
+  50% { filter: drop-shadow(0 0 2px rgba(236, 174, 78, 0.2)); }
+}
+</style>

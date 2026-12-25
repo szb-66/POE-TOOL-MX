@@ -8,7 +8,7 @@
     @tab-change="handleStorageTabChange"
   >
 
-    <template v-if="bagStore.isStashing || stashPickupStore.running || junfengStore.running" #tabs-extra>
+    <template v-if="bagStore.isStashing || stashPickupStore.running || junfengStore.running || bestiaryStore.running" #tabs-extra>
       <div class="running-tasks" role="group" aria-label="运行中的存取任务">
         <span class="running-label">运行中</span>
         <el-button v-if="bagStore.isStashing" size="small" type="danger" :icon="VideoPause" @click="handleStopStash">
@@ -19,6 +19,9 @@
         </el-button>
         <el-button v-if="junfengStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(junfengStore)">
           停止君锋镇取件
+        </el-button>
+        <el-button v-if="bestiaryStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(bestiaryStore)">
+          停止魔物园取件
         </el-button>
       </div>
     </template>
@@ -435,6 +438,132 @@
               </div>
                 </el-card>
               </section>
+
+              <section class="pickup-feature">
+                <div class="section-header">
+                  <h3 class="section-title label-with-help">
+                    魔物园自动取件
+                    <el-tooltip content="识别猎魔笔记“已捕获的魔物”页签后在游戏内显示悬浮按钮，自动将魔物批量封印取出至 12×5 背包空位，跳过保护格并在取满或取空时自动停止。" placement="top">
+                      <el-icon class="help-icon" tabindex="0" aria-label="魔物园自动取件说明"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </h3>
+                </div>
+                <el-card class="section-card bestiary-card">
+                  <el-alert
+                    type="warning"
+                    show-icon
+                    :closable="false"
+                    class="bestiary-prereq-alert"
+                    title="需先传送至魔物园，再打开猎魔笔记（已捕获魔物页签）与背包"
+                  />
+                  <el-form label-width="120px" label-position="left" class="bestiary-settings">
+                    <el-form-item label="启用功能">
+                      <el-switch
+                        :model-value="bestiaryStore.settings.enabled"
+                        @change="toggleBestiary"
+                      />
+                    </el-form-item>
+                    <el-form-item label="背包区域">
+                      <div class="inventory-grid-row">
+                        <span
+                          class="inventory-grid-text"
+                          :class="{ 'is-unconfigured': !isInventoryGridConfigured }"
+                        >
+                          {{ inventoryGridSummaryText }}
+                        </span>
+                        <el-button
+                          size="small"
+                          :type="isInventoryGridConfigured ? 'default' : 'warning'"
+                          plain
+                          :disabled="bestiaryStore.running"
+                          @click="openInventoryGridRecalibration"
+                        >
+                          {{ isInventoryGridConfigured ? '重新校准' : '校准背包网格' }}
+                        </el-button>
+                      </div>
+                    </el-form-item>
+                    <el-form-item label="界面识别">
+                      <div class="bestiary-inline-control">
+                        <el-radio-group
+                          :model-value="bestiaryStore.settings.detectionMode"
+                          size="small"
+                          @change="setBestiaryDetectionMode"
+                        >
+                          <el-radio-button value="default">默认推荐（橙色兽骨书签）</el-radio-button>
+                          <el-radio-button value="custom">自定义框选</el-radio-button>
+                        </el-radio-group>
+                      </div>
+                    </el-form-item>
+                    <div v-if="bestiaryStore.settings.detectionMode === 'custom'" class="shared-configuration-list bestiary-custom-template">
+                      <TemplateCaptureConfigurationField
+                        type="bestiaryBookmarkTitle"
+                        region-key="bestiaryBookmarkRegion"
+                        label="猎魔笔记识别模板"
+                        @configured="syncBestiaryAfterConfigChange"
+                      />
+                    </div>
+                    <el-form-item label="执行坐标">
+                      <div class="bestiary-point-row">
+                        <template v-if="bestiaryStore.settings.clickPointMode === 'custom' && bestiaryStore.settings.customClickPoint">
+                          <CoordinateConfigurationField
+                            :model-value="bestiaryStore.settings.customClickPoint"
+                            :loading="pickingBestiaryPoint"
+                            :disabled="bestiaryStore.running"
+                            show-pick-text
+                            pick-text="获取位置"
+                            pick-title="点击获取魔物卡片当前位置坐标"
+                            @change="updateBestiaryClickPoint"
+                            @pick="pickBestiaryClickPoint"
+                          />
+                          <el-button
+                            size="small"
+                            plain
+                            :disabled="bestiaryStore.running"
+                            @click="resetBestiaryClickPoint"
+                          >
+                            恢复默认
+                          </el-button>
+                        </template>
+                        <template v-else>
+                          <span class="inventory-grid-text">默认（首张魔物卡片中心，按分辨率自动适配）</span>
+                          <el-button
+                            size="small"
+                            plain
+                            :loading="pickingBestiaryPoint"
+                            :disabled="bestiaryStore.running"
+                            @click="pickBestiaryClickPoint"
+                          >
+                            点击获取当前位置坐标
+                          </el-button>
+                        </template>
+                      </div>
+                    </el-form-item>
+                    <el-form-item label="悬浮按钮">
+                      <div class="bestiary-inline-control">
+                        <el-button size="small" plain @click="resetBestiaryOverlayPosition">
+                          重置按钮默认位置
+                        </el-button>
+                      </div>
+                    </el-form-item>
+                  </el-form>
+                  <div class="stash-pickup-actions">
+                    <el-tag :type="bestiaryStatus.type">{{ bestiaryStatus.text }}</el-tag>
+                    <el-tag type="success">已取 {{ bestiaryStore.state.withdrawnCount }}</el-tag>
+                    <el-tag type="info">可用空位 {{ bestiaryStore.state.emptySlotsCount }}</el-tag>
+                  </div>
+                  <div v-if="!bestiaryStore.running && isBestiaryNoticeStop(bestiaryStore.state.reason)" class="configuration-correction-alert">
+                    <el-alert :title="bestiaryStopReason" :type="bestiaryStopAlertType" :closable="false" />
+                    <el-button
+                      v-if="bestiaryStore.state.configurationIssueId === 'inventory.grid'"
+                      type="warning"
+                      plain
+                      @click="openInventoryGridRecalibration"
+                    >
+                      去校准背包
+                    </el-button>
+                  </div>
+                </el-card>
+              </section>
             </div>
     </template>
   </PrimaryPageShell>
@@ -448,11 +577,14 @@ import { electronApi } from '@/api/electron'
 import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
+import { useBestiaryStore } from '@/stores/bestiary'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import HighlightGridPreview from '@/components/highlight/HighlightGridPreview.vue'
+import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import StashGridConfigurationField from '@/components/configuration/StashGridConfigurationField.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
+import { formatBestiaryStopReason } from '../../../shared/bestiaryConfig.js'
 import {
   formatBagStopReason,
   refreshBagSpeedProfile,
@@ -494,6 +626,8 @@ const junfengInputAvailable = currentServer.id === 'cn' || currentServer.capabil
 const pickupPending = currentServer.id === 'international' && (!stashPickupInputAvailable || !junfengInputAvailable)
 const stashPickupStore = useStashPickupStore()
 const junfengStore = useJunfengStore()
+const bestiaryStore = useBestiaryStore()
+const pickingBestiaryPoint = ref(false)
 const interfaceStore = useInterfaceDetectionStore()
 const settingsStore = useSettingsStore()
 const STORAGE_TAB_STORAGE_KEY = 'storage.activeTab'
@@ -670,6 +804,9 @@ function openInventoryGridRecalibration() {
       if (bagStore.moduleEnabled && !bagStore.isDetecting) {
         void retryBagDetectionAfterTemplateChange()
       }
+      if (bestiaryStore.settings.enabled) {
+        void bestiaryStore.sync().catch(() => {})
+      }
     }
   })
 }
@@ -707,6 +844,21 @@ const junfengStopReason = computed(() => ({
   completed: '高亮物品已取出',
   user: '用户已停止取件'
 }[junfengStore.state.reason] || `君锋镇取件停止：${junfengStore.state.reason}`))
+const bestiaryStatus = computed(() => {
+  if (bestiaryStore.running) return { type: 'warning', text: '正在取出魔物' }
+  if (!bestiaryStore.settings.enabled) return { type: 'info', text: '功能未启用' }
+  if (bestiaryStore.state.status === 'completed') return { type: 'success', text: '已完成' }
+  if (bestiaryStore.state.status === 'stopped') return { type: 'info', text: '已停止' }
+  return { type: 'success', text: '等待猎魔笔记界面' }
+})
+const bestiaryStopReason = computed(() => formatBestiaryStopReason(bestiaryStore.state.reason))
+const bestiaryStopAlertType = computed(() => (
+  ['inventory-full', 'list-empty', 'completed'].includes(bestiaryStore.state.reason) ? 'success' : 'warning'
+))
+
+function isBestiaryNoticeStop(reason) {
+  return Boolean(reason) && !['user', 'user-stopped', 'disabled', 'completed'].includes(reason)
+}
 
 async function handleModuleToggle(enabled) {
   try {
@@ -727,6 +879,76 @@ async function previewStashPickup() {
 
 async function toggleJunfeng(enabled) {
   try { await junfengStore.setEnabled(enabled) } catch (error) { ElMessage.error(error.message) }
+}
+
+async function toggleBestiary(enabled) {
+  try {
+    await bestiaryStore.setEnabled(enabled)
+  } catch (error) {
+    ElMessage.warning(error.message)
+    if (error?.configurationIssueId === 'inventory.grid') {
+      void openInventoryGridRecalibration()
+    }
+  }
+}
+
+async function setBestiaryDetectionMode(mode) {
+  try {
+    await bestiaryStore.setDetectionMode(mode)
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
+
+async function syncBestiaryAfterConfigChange() {
+  if (!bestiaryStore.settings.enabled) return
+  try {
+    await bestiaryStore.sync()
+  } catch (error) {
+    ElMessage.warning(error.message)
+  }
+}
+
+async function pickBestiaryClickPoint() {
+  if (pickingBestiaryPoint.value) return
+  pickingBestiaryPoint.value = true
+  try {
+    const result = await electronApi.window.pickScreenCoordinate()
+    if (!result || result.canceled) return
+    if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
+    await bestiaryStore.setCustomClickPoint({ x: result.x, y: result.y })
+    ElMessage.success(`已设置魔物执行坐标 (${result.x}, ${result.y})`)
+  } catch (error) {
+    ElMessage.error(`获取坐标失败：${error.message}`)
+  } finally {
+    pickingBestiaryPoint.value = false
+  }
+}
+
+async function updateBestiaryClickPoint(point) {
+  try {
+    await bestiaryStore.setCustomClickPoint(point)
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
+
+async function resetBestiaryClickPoint() {
+  try {
+    await bestiaryStore.resetClickPointToDefault()
+    ElMessage.success('已恢复默认执行位置（首张魔物卡片中心）')
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
+
+async function resetBestiaryOverlayPosition() {
+  try {
+    await bestiaryStore.resetOverlayPosition()
+    ElMessage.success('已恢复悬浮按钮默认位置')
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
 }
 
 async function calibrateJunfengGrid() {
@@ -859,11 +1081,17 @@ function toggleExcludedSlot(column, row) {
   const key = slotKey(column, row)
   const excludedSlots = bagStore.inventoryLayout.excludedSlots.filter((slot) => slotKey(slot.column, slot.row) !== key)
   if (excludedSlots.length === bagStore.inventoryLayout.excludedSlots.length) excludedSlots.push({ column, row })
-  return applyBagRuntimePatch({ inventoryLayout: { ...bagStore.inventoryLayout, excludedSlots } })
+  return applyBagRuntimePatch({ inventoryLayout: { ...bagStore.inventoryLayout, excludedSlots } }).then((ok) => {
+    if (ok && bestiaryStore.settings.enabled) void bestiaryStore.sync().catch(() => {})
+    return ok
+  })
 }
 
 function clearExcludedSlots() {
-  return applyBagRuntimePatch({ inventoryLayout: { ...bagStore.inventoryLayout, excludedSlots: [] } })
+  return applyBagRuntimePatch({ inventoryLayout: { ...bagStore.inventoryLayout, excludedSlots: [] } }).then((ok) => {
+    if (ok && bestiaryStore.settings.enabled) void bestiaryStore.sync().catch(() => {})
+    return ok
+  })
 }
 
 async function stopPickup(store) {
@@ -938,7 +1166,12 @@ async function handleStopStash() {
 .rule-table { margin-top: 16px; }
 .stash-pickup-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0 0; }
 .stash-pickup-settings :deep(.el-form-item__content),
-.junfeng-settings :deep(.el-form-item__content) { gap: 8px; }
+.junfeng-settings :deep(.el-form-item__content),
+.bestiary-settings :deep(.el-form-item__content) { gap: 8px; }
+.bestiary-prereq-alert { margin-bottom: 14px; }
+.bestiary-inline-control,
+.bestiary-point-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.bestiary-custom-template { margin-bottom: 14px; }
 .shared-configuration-list { display: grid; gap: 12px; }
 .stash-pickup-preview { display: grid; gap: 10px; margin-top: 12px; color: var(--text-secondary); }
 .junfeng-preview { display: grid; gap: 10px; margin-top: 14px; }

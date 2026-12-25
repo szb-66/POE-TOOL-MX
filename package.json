@@ -144,6 +144,18 @@
         "to": "junfeng_highlight_pickup.py"
       },
       {
+        "from": "src/assets/scripts/bestiary_auto_withdraw.py",
+        "to": "bestiary_auto_withdraw.py"
+      },
+      {
+        "from": "src/assets/images/bestiary-bookmark-template.png",
+        "to": "bestiary-bookmark-template.png"
+      },
+      {
+        "from": "src/assets/images/bestiary-inventory-crest-template.png",
+        "to": "bestiary-inventory-crest-template.png"
+      },
+      {
         "from": "src/assets/scripts/slot_highlight_classifier.py",
         "to": "slot_highlight_classifier.py"
       },
