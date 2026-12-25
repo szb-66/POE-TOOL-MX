@@ -62,7 +62,10 @@ export class SanctumControlOverlay {
     this.passthrough = new OverlayDragPassthroughController({
       getWindow: () => this.window,
       getCursorPoint: () => this.screenApi.getCursorScreenPoint(),
-      isPointInHandle: (point, bounds) => isPointInInteractiveRects(point, bounds, this.interactiveRects)
+      isPointInHandle: (point, bounds) => isPointInInteractiveRects(point, bounds, this.interactiveRects),
+      onInteractiveChange: (interactive, window) => {
+        window.webContents?.send?.('sanctum:controlHover', Boolean(interactive))
+      }
     })
     this.hidden = 0
     this.registered = false
@@ -108,7 +111,18 @@ export class SanctumControlOverlay {
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
     const displays = this.screenApi.getAllDisplays().map(d => ({ ...d, primary: d.id === this.screenApi.getPrimaryDisplay().id }))
-    const bounds = getBagOverlayBounds(this.service.state.controlOverlayBounds, displays, this.contentSize)
+    const coordinateApi = process.platform === 'win32'
+      ? {
+          screenToDipPoint: typeof this.screenApi.screenToDipPoint === 'function' ? (p) => this.screenApi.screenToDipPoint(p) : null,
+          dipToScreenPoint: typeof this.screenApi.dipToScreenPoint === 'function' ? (p) => this.screenApi.dipToScreenPoint(p) : null,
+          screenToDipRect: typeof this.screenApi.screenToDipRect === 'function' ? (r) => this.screenApi.screenToDipRect(null, r) : null
+        }
+      : null
+    const bounds = getBagOverlayBounds(this.service.state.controlOverlayBounds, displays, this.contentSize, {
+      anchor: 'right-center',
+      gameBounds: this.detection?.getState?.()?.gameBounds || null,
+      coordinateApi
+    })
     const window = new this.BrowserWindowClass(createOverlayWindowOptions({
       ...bounds,
       show: false,
@@ -190,7 +204,13 @@ export class SanctumControlOverlay {
     const next = normalizeInteractiveRects(rects)
     if (interactiveRectsEqual(this.interactiveRects, next)) return false
     this.interactiveRects = next
-    if (this.canUsePassthrough() && this.window.isVisible()) this.passthrough.sync()
+    if (this.canUsePassthrough() && this.window.isVisible()) {
+      const prevIgnoring = this.passthrough.ignoring
+      this.passthrough.sync()
+      if (prevIgnoring === false && this.passthrough.ignoring === false) {
+        this.window.webContents?.send?.('sanctum:controlHover', true)
+      }
+    }
     return true
   }
   move(sender, message) {

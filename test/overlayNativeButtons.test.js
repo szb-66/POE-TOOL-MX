@@ -220,7 +220,8 @@ test('背包入库浮窗控制器支持内容联动扩容、边界夹取与透�
 
   ctrl.updateBagStashOverlay({ visible: true, stashing: false, disabled: false, label: '自动入库' })
   const win = windows[0]
-  assert.deepEqual(win.getBounds(), { x: 1780, y: 500, width: 188, height: 64 })
+  // 历史保存坐标 x=1780 加上 188 宽会冲出 1920 右边界，创建时即自动钳制回可见区域 x=1732
+  assert.deepEqual(win.getBounds(), { x: 1732, y: 500, width: 188, height: 64 })
 
   // P1-1：切换到入库中长文案时扩容至 260x64，且自动向左夹取避免冲出 1920 右边界
   ctrl.resizeBagStashOverlay({ width: 260, height: 64 })

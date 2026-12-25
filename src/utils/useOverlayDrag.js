@@ -1,4 +1,4 @@
-export function createOverlayDrag(moveWindow, { finalCoordinates = false } = {}) {
+export function createOverlayDrag(moveWindow, { finalCoordinates = false, onDraggingChange = null } = {}) {
   let active = false
   let pointerId
   let target
@@ -6,6 +6,7 @@ export function createOverlayDrag(moveWindow, { finalCoordinates = false } = {})
   function pointerDown(event) {
     if (event.button !== 0 || active) return
     active = true
+    onDraggingChange?.(true)
     pointerId = event.pointerId
     target = event.currentTarget
     moveWindow({ phase: 'start', screenX: event.screenX, screenY: event.screenY })
@@ -21,6 +22,7 @@ export function createOverlayDrag(moveWindow, { finalCoordinates = false } = {})
   function pointerUp(event) {
     if (!active || (event && event.pointerId !== pointerId)) return
     active = false
+    onDraggingChange?.(false)
     const end = { phase: 'end' }
     if (finalCoordinates && event?.type === 'pointerup' &&
         Number.isFinite(event.screenX) && Number.isFinite(event.screenY)) {

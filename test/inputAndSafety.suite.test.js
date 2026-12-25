@@ -31,7 +31,7 @@ import _m7_test from 'node:test'
 import _m7_assert from 'node:assert/strict'
 import { readFileSync as _m7_readFileSync } from 'node:fs'
 import { AutomationLock as _m7_AutomationLock } from '../electron/modules/automation/lock.js'
-import { CHAOS_CONTROL_DIP_SIZE as _m7_CHAOS_CONTROL_DIP_SIZE, CHAOS_CONTROL_MARGIN as _m7_CHAOS_CONTROL_MARGIN, clampControlPhysicalBounds as _m7_clampControlPhysicalBounds, normalizeControlDipSize as _m7_normalizeControlDipSize, normalizeControlOffset as _m7_normalizeControlOffset, placeControlInDip as _m7_placeControlInDip } from '../electron/modules/chaosRecipe/controlOverlayPosition.js'
+import { CHAOS_CONTROL_DIP_SIZE as _m7_CHAOS_CONTROL_DIP_SIZE, CHAOS_CONTROL_MARGIN as _m7_CHAOS_CONTROL_MARGIN, CHAOS_CONTROL_REF_LEFT as _m7_CHAOS_CONTROL_REF_LEFT, CHAOS_CONTROL_REF_TOP as _m7_CHAOS_CONTROL_REF_TOP, clampControlPhysicalBounds as _m7_clampControlPhysicalBounds, normalizeControlDipSize as _m7_normalizeControlDipSize, normalizeControlOffset as _m7_normalizeControlOffset, placeControlInDip as _m7_placeControlInDip } from '../electron/modules/chaosRecipe/controlOverlayPosition.js'
 import _m8_test from 'node:test'
 import _m8_assert from 'node:assert/strict'
 import _m8_fs from 'node:fs'
@@ -617,6 +617,8 @@ await (async () => {
   const AutomationLock = _m7_AutomationLock
   const CHAOS_CONTROL_DIP_SIZE = _m7_CHAOS_CONTROL_DIP_SIZE
   const CHAOS_CONTROL_MARGIN = _m7_CHAOS_CONTROL_MARGIN
+  const CHAOS_CONTROL_REF_LEFT = _m7_CHAOS_CONTROL_REF_LEFT
+  const CHAOS_CONTROL_REF_TOP = _m7_CHAOS_CONTROL_REF_TOP
   const clampControlPhysicalBounds = _m7_clampControlPhysicalBounds
   const normalizeControlDipSize = _m7_normalizeControlDipSize
   const normalizeControlOffset = _m7_normalizeControlOffset
@@ -638,8 +640,9 @@ test('混沌控制浮窗使用相对游戏物理坐标并限制到客户区', ()
   assert.equal(normalizeControlOffset({ x: null, y: null }), null)
   const game = { left: -1920, top: 0, right: 0, bottom: 1080, width: 1920, height: 1080 }
   const initial = clampControlPhysicalBounds(game, null)
-  assert.equal(initial.left, -1920 + CHAOS_CONTROL_MARGIN)
-  assert.equal(initial.bottom, 1080 - CHAOS_CONTROL_MARGIN)
+  assert.equal(initial.left, -1920 + CHAOS_CONTROL_REF_LEFT)
+  assert.equal(initial.top, CHAOS_CONTROL_REF_TOP)
+  assert.ok(initial.bottom <= 1080)
 
   const bounds = clampControlPhysicalBounds(game, { x: 50, y: 1550 })
   assert.equal(bounds.left, -1870)
@@ -653,8 +656,9 @@ test('混沌控制浮窗未拖动时动态定位且不会持久化初始位置',
     screenToDipPoint: ({ x, y }) => ({ x: x / 2, y: y / 2 }),
     dipToScreenPoint: ({ x, y }) => ({ x: x * 2, y: y * 2 })
   })
-  assert.equal(placement.x, CHAOS_CONTROL_MARGIN)
-  assert.equal(placement.y, 720 - CHAOS_CONTROL_DIP_SIZE.height - CHAOS_CONTROL_MARGIN)
+  assert.equal(placement.x, Math.round(CHAOS_CONTROL_REF_LEFT * 720 / 1080))
+  assert.equal(placement.y, Math.round(CHAOS_CONTROL_REF_TOP * 720 / 1080))
+  assert.ok(placement.y + placement.height <= 720)
 
   const manager = source('../electron/modules/chaosRecipe/controlOverlay.js')
   assert.match(manager, /controlOverlayOffset:\s*null/)
@@ -698,8 +702,8 @@ test('多屏混合 DPI 下优先使用 screenToDipRect 避免右下角越界落�
   }
   const placement = placeControlInDip(game, null, mixedDpiApi)
   const expectedGameDipHeight = Math.round(2160 / 1.75)
-  assert.equal(placement.x, CHAOS_CONTROL_MARGIN)
-  assert.equal(placement.y, expectedGameDipHeight - CHAOS_CONTROL_DIP_SIZE.height - CHAOS_CONTROL_MARGIN)
+  assert.equal(placement.x, Math.round(CHAOS_CONTROL_REF_LEFT * expectedGameDipHeight / 1080))
+  assert.equal(placement.y, Math.round(CHAOS_CONTROL_REF_TOP * expectedGameDipHeight / 1080))
   assert.ok(placement.y + placement.height <= expectedGameDipHeight)
 
   const clamped = placeControlInDip(game, { x: 5000, y: 4000 }, mixedDpiApi)

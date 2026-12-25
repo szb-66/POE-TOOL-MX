@@ -16,6 +16,14 @@ export const POE_HUD_REFERENCE_HEIGHT = 1080
 export const MIN_GAME_CLIENT_WIDTH = 640
 export const MIN_GAME_CLIENT_HEIGHT = 360
 
+// 1080p 基准下的悬浮控制按钮组参考锚点（按游戏客户区高度 s = height / 1080 等比缩放）：
+// - 左侧仓库底部工具条：左缘对齐仓库面板左侧（12·s），顶缘紧贴文件夹仓库网格底缘（790·s）下方横条处（796·s），底缘位于搜索框（~890·s）上方
+// - 右侧背包自动入库按钮：按钮本体左缘对齐右侧道具/背包面板左内缘与金币条左缘（right - 648·s），底缘紧贴金币栏顶缘（544·s）上方、位于药水栏左侧空白区
+export const POE_HUD_STASH_CONTROL_LEFT = 12
+export const POE_HUD_STASH_CONTROL_TOP = 796
+export const POE_HUD_INVENTORY_PANEL_LEFT_FROM_RIGHT = 648
+export const POE_HUD_INVENTORY_GOLD_TOP = 544
+
 function finite(value) {
   const n = Number(value)
   return Number.isFinite(n) ? n : Number.NaN

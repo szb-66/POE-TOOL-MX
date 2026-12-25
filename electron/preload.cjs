@@ -406,6 +406,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('bag-stash-overlay-state', listener)
     return () => ipcRenderer.removeListener('bag-stash-overlay-state', listener)
   },
+  onBagStashOverlayHover: (callback) => {
+    const listener = (_event, active) => callback(Boolean(active))
+    ipcRenderer.on('bag-stash-overlay-hover', listener)
+    return () => ipcRenderer.removeListener('bag-stash-overlay-hover', listener)
+  },
   moveBagStashOverlay: (drag) => ipcRenderer.send('bag-stash-overlay-move', drag),
   resizeBagStashOverlay: (size) => ipcRenderer.send('bag-stash-overlay-resize', size),
   syncBagStashOverlayInteractiveRects: (rects) => ipcRenderer.send('bag-stash-overlay-interactive-rects', rects),
@@ -501,6 +506,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('chaos-recipe-control-state', listener)
     return () => ipcRenderer.removeListener('chaos-recipe-control-state', listener)
+  },
+  onChaosRecipeControlHover: (callback) => {
+    const listener = (_event, active) => callback(Boolean(active))
+    ipcRenderer.on('chaos-recipe-control-hover', listener)
+    return () => ipcRenderer.removeListener('chaos-recipe-control-hover', listener)
   },
   onChaosRecipeControlOffset: (callback) => {
     const listener = (_event, data) => callback(data)
@@ -657,6 +667,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, state) => callback(state)
     ipcRenderer.on('sanctum:controlState', listener)
     return () => ipcRenderer.removeListener('sanctum:controlState', listener)
+  },
+  onSanctumControlHover: callback => {
+    const listener = (_event, active) => callback(Boolean(active))
+    ipcRenderer.on('sanctum:controlHover', listener)
+    return () => ipcRenderer.removeListener('sanctum:controlHover', listener)
   },
   onSanctumOverlay: callback => {
     const listener = (_event, state) => callback(state)

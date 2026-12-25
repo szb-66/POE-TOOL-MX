@@ -1,6 +1,11 @@
 <template>
-  <div ref="overlayShell" class="bag-overlay">
-    <div class="drag-handle" title="拖动圣所采集按钮" @pointerdown="drag.pointerDown" @pointermove="drag.pointerMove" @pointerup="drag.pointerUp" @pointercancel="drag.pointerUp"><span></span><span></span><span></span></div>
+  <div
+    ref="overlayShell"
+    class="bag-overlay"
+    @pointerenter="onShellPointerEnter"
+    @pointerleave="onShellPointerLeave"
+  >
+    <div class="drag-handle" :class="{ 'is-visible': isInteractive }" title="拖动圣所采集按钮" @pointerdown="drag.pointerDown" @pointermove="drag.pointerMove" @pointerup="drag.pointerUp" @pointercancel="drag.pointerUp"><span></span><span></span><span></span></div>
     <button
       class="poe-overlay-btn poe-overlay-btn--sanctum"
       :class="{ 'is-running': state.running || starting }"
@@ -20,11 +25,28 @@ const api = globalThis.window?.electronAPI
 const state = ref({ disabled: true, running: false, label: '开始采集', reason: '' })
 const starting = ref(false), error = ref('')
 const overlayShell = ref(null)
+const hovered = ref(false)
+const dragging = ref(false)
+const isInteractive = computed(() => hovered.value || dragging.value)
 const buttonLabel = computed(() => state.value.disabled ? state.value.label : starting.value ? '正在启动' : error.value ? '分析失败·重试' : state.value.label)
-const drag = createOverlayDrag(message => api?.sanctum?.moveControlOverlay?.(message), { finalCoordinates: true })
+const drag = createOverlayDrag(message => api?.sanctum?.moveControlOverlay?.(message), {
+  finalCoordinates: true,
+  onDraggingChange: (active) => {
+    dragging.value = active
+  }
+})
 let unsubscribe
+let unsubscribeHover
 let resizeObserver
 let lastRectsKey = ''
+
+function onShellPointerEnter() {
+  hovered.value = true
+}
+
+function onShellPointerLeave() {
+  if (!dragging.value) hovered.value = false
+}
 
 useOverlayFontScale(null, {
   onChange: () => {
@@ -59,6 +81,10 @@ function syncGeometry() {
 function applyState(value) {
   if (!value) return
   state.value = { ...value }
+  if (value.visible === false) {
+    hovered.value = false
+    dragging.value = false
+  }
   if (value.running) { starting.value = false; error.value = '' }
   void nextTick(syncGeometry)
 }
@@ -83,11 +109,14 @@ onMounted(async () => {
   resizeObserver = new ResizeObserver(syncGeometry)
   if (overlayShell.value) resizeObserver.observe(overlayShell.value)
   unsubscribe = api?.onSanctumControlState?.(applyState)
+  unsubscribeHover = api?.onSanctumControlHover?.((active) => {
+    hovered.value = Boolean(active)
+  })
   const result = await api?.sanctum?.getControlState?.()
   if (result?.success) applyState(result.data)
   else void nextTick(syncGeometry)
 })
-onUnmounted(() => { unsubscribe?.(); resizeObserver?.disconnect(); drag.dispose() })
+onUnmounted(() => { unsubscribe?.(); unsubscribeHover?.(); resizeObserver?.disconnect(); drag.dispose() })
 </script>
 <style scoped>
 :global(html), :global(body), :global(#app), :global(.app-root) {
@@ -115,6 +144,7 @@ onUnmounted(() => { unsubscribe?.(); resizeObserver?.disconnect(); drag.dispose(
 }
 .drag-handle {
   z-index: 2;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -122,6 +152,11 @@ onUnmounted(() => { unsubscribe?.(); resizeObserver?.disconnect(); drag.dispose(
   justify-content: center;
   cursor: grab;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.drag-handle.is-visible {
+  opacity: 1;
 }
 .drag-handle:active { cursor: grabbing; }
 .drag-handle span {

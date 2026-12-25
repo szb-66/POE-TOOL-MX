@@ -54,7 +54,10 @@ export class ChaosRecipeControlOverlay {
       ? new OverlayDragPassthroughController({
           getWindow: () => this.window,
           getCursorPoint: () => screen.getCursorScreenPoint(),
-          isPointInHandle: (point, bounds) => isPointInInteractiveRects(point, bounds, this.interactiveRects)
+          isPointInHandle: (point, bounds) => isPointInInteractiveRects(point, bounds, this.interactiveRects),
+          onInteractiveChange: (interactive, window) => {
+            window.webContents?.send?.('chaos-recipe-control-hover', Boolean(interactive))
+          }
         })
       : null
     this.enabled = false
@@ -96,7 +99,13 @@ export class ChaosRecipeControlOverlay {
     const unchanged = typeof interactiveRectsEqual === 'function' && interactiveRectsEqual(this.interactiveRects, next)
     if (unchanged) return false
     this.interactiveRects = next
-    if (this.canUsePassthrough() && this.window.isVisible()) this.passthrough.sync()
+    if (this.canUsePassthrough() && this.window.isVisible()) {
+      const prevIgnoring = this.passthrough.ignoring
+      this.passthrough.sync()
+      if (prevIgnoring === false && this.passthrough.ignoring === false) {
+        this.window.webContents?.send?.('chaos-recipe-control-hover', true)
+      }
+    }
     return true
   }
 
@@ -465,6 +474,12 @@ export class ChaosRecipeControlOverlay {
 
   applyPosition(offset = this.runtime.controlOverlayOffset) {
     if (!this.window || this.window.isDestroyed()) return null
+    const displays = typeof screen?.getAllDisplays === 'function'
+      ? screen.getAllDisplays().map((display) => ({
+          ...display,
+          primary: display.id === screen.getPrimaryDisplay?.()?.id
+        }))
+      : null
     const placement = placeControlInDip(
       this.detection.gameBounds,
       offset,
@@ -472,9 +487,10 @@ export class ChaosRecipeControlOverlay {
         ? {
             screenToDipPoint: (point) => screen.screenToDipPoint(point),
             dipToScreenPoint: (point) => screen.dipToScreenPoint(point),
-            screenToDipRect: typeof screen.screenToDipRect === 'function' ? (rect) => screen.screenToDipRect(null, rect) : null
+            screenToDipRect: typeof screen.screenToDipRect === 'function' ? (rect) => screen.screenToDipRect(null, rect) : null,
+            displays
           }
-        : null,
+        : (displays ? { displays } : null),
       this.contentSize
     )
     if (placement) {

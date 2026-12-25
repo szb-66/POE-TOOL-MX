@@ -300,8 +300,8 @@ test('浮层恢复有效位置，失效位置回退到主屏工作区', () => {
     x: 2100, y: 100, ...BAG_OVERLAY_SIZE
   })
   assert.deepEqual(getBagOverlayBounds({ x: 5000, y: 5000 }, displays), {
-    x: 1708,
-    y: 508,
+    x: 1238,
+    y: 480,
     ...BAG_OVERLAY_SIZE
   })
 })

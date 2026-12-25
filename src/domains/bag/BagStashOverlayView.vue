@@ -1,7 +1,15 @@
 <template>
-  <div ref="overlayShell" class="bag-overlay" :data-hydrated="hydrated ? 'true' : 'false'" :title="overlayTitle">
+  <div
+    ref="overlayShell"
+    class="bag-overlay"
+    :data-hydrated="hydrated ? 'true' : 'false'"
+    :title="overlayTitle"
+    @pointerenter="onShellPointerEnter"
+    @pointerleave="onShellPointerLeave"
+  >
     <div
       class="drag-handle"
+      :class="{ 'is-visible': isInteractive }"
       title="拖动浮层"
       @pointerdown="drag.pointerDown"
       @pointermove="drag.pointerMove"
@@ -58,14 +66,30 @@ const state = ref({
 const starting = ref(false)
 const hydrated = ref(false)
 const overlayShell = ref(null)
+const hovered = ref(false)
+const dragging = ref(false)
+const isInteractive = computed(() => hovered.value || dragging.value)
 let disposeState
+let disposeHover
 let resizeObserver
 let lastRectsKey = ''
 let lastReportedWidth = 0
 let lastReportedHeight = 0
 let pendingIncomingSnapshot = null
 let unmounted = false
-const drag = createOverlayDrag((message) => electronApi.bag.moveOverlay(message))
+const drag = createOverlayDrag((message) => electronApi.bag.moveOverlay(message), {
+  onDraggingChange: (active) => {
+    dragging.value = active
+  }
+})
+
+function onShellPointerEnter() {
+  hovered.value = true
+}
+
+function onShellPointerLeave() {
+  if (!dragging.value) hovered.value = false
+}
 
 const fontScale = useOverlayFontScale(null, {
   onChange: () => {
@@ -127,9 +151,11 @@ function applyState(snapshot) {
   if (!snapshot) return
   if (snapshot.visible === false && !snapshot.stashing) {
     // 窗口处于隐藏/预热态时保持亮金待命外观，避免隐藏前被刷成灰暗 disabled 态导致下次重显首帧闪变；
-    // 若刚结束入库状态则在隐藏态收回到标准按钮尺寸，确保下次显示尺寸一步到位。
+    // 若刚结束入库状态则在隐藏态收回到标准按钮尺寸，确保下次显示尺寸一步到位；同时复位抓手悬停/拖拽态。
     const wasStashing = Boolean(state.value.stashing)
     starting.value = false
+    hovered.value = false
+    dragging.value = false
     state.value = {
       ...state.value,
       ...snapshot,
@@ -142,6 +168,10 @@ function applyState(snapshot) {
     return
   }
   state.value = { ...state.value, ...snapshot }
+  if (!state.value.visible) {
+    hovered.value = false
+    dragging.value = false
+  }
   if (snapshot.stashing) starting.value = false
   if (hydrated.value) void nextTick(syncGeometry)
 }
@@ -180,6 +210,9 @@ onMounted(async () => {
     }
     applyState(snapshot)
   })
+  disposeHover = electronApi.bag.onOverlayHover?.((active) => {
+    hovered.value = Boolean(active)
+  })
   const [initialSnapshot] = await Promise.all([
     Promise.resolve(electronApi.bag.getOverlayState()).catch(() => null),
     fontScale.ready
@@ -200,6 +233,7 @@ onUnmounted(() => {
   drag.dispose()
   resizeObserver?.disconnect()
   disposeState?.()
+  disposeHover?.()
 })
 </script>
 
@@ -232,6 +266,7 @@ onUnmounted(() => {
 }
 .drag-handle {
   z-index: 2;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -239,6 +274,11 @@ onUnmounted(() => {
   justify-content: center;
   cursor: grab;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.drag-handle.is-visible {
+  opacity: 1;
 }
 .drag-handle:active { cursor: grabbing; }
 .drag-handle span {

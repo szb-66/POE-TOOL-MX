@@ -128,11 +128,14 @@ test('背包入库浮窗防闪烁：无动画显隐、隐藏态预同步穿透�
   assert.deepEqual(win.contentProtectionCalls, [true])
   assert.equal(win.isVisible(), false)
 
-  // 2. 首次显示：只发 1 次 IPC；在隐藏态先预写 WS_EX_TRANSPARENT，再禁动画置顶显示，可见后不再重复改写穿透
+  // 2. 首次显示：状态 IPC 只发 1 次（抓手悬停通道同步初始 false 也仅 1 次）；在隐藏态先预写 WS_EX_TRANSPARENT，再禁动画置顶显示，可见后不再重复改写穿透
   win.sentPayloads.length = 0
   win.events.length = 0
   ctrl.updateBagStashOverlay({ visible: true, disabled: false, stashing: false, label: '自动入库' })
-  assert.equal(win.sentPayloads.length, 1, '同一次 updateBagStashOverlay 不得重复推送两次状态 IPC')
+  const statePayloads = () => win.sentPayloads.filter((item) => item.channel === 'bag-stash-overlay-state')
+  const hoverPayloads = () => win.sentPayloads.filter((item) => item.channel === 'bag-stash-overlay-hover')
+  assert.equal(statePayloads().length, 1, '同一次 updateBagStashOverlay 不得重复推送两次状态 IPC')
+  assert.deepEqual(hoverPayloads().map((item) => item.payload), [false], '隐藏态预同步穿透时仅同步一次初始非悬停态')
   assert.equal(win.isVisible(), true)
 
   const ignoreIdx = win.events.findIndex((e) => e[0] === 'ignoreMouse')
@@ -148,7 +151,8 @@ test('背包入库浮窗防闪烁：无动画显隐、隐藏态预同步穿透�
   for (let i = 0; i < 5; i++) {
     ctrl.updateBagStashOverlay({ visible: true, disabled: false, stashing: false, label: '自动入库' })
   }
-  assert.equal(win.sentPayloads.length, 1)
+  assert.equal(statePayloads().length, 1)
+  assert.equal(hoverPayloads().length, 1)
 
   // 4. 隐藏再重显：每次重显都先隐藏态预写穿透 + 重申 screen-saver 置顶 + 禁动画显示，且绝不动态翻转 setContentProtection
   win.events.length = 0
@@ -298,7 +302,10 @@ test('仓库控制浮窗防闪烁：无动画显隐、隐藏态预同步穿透�
   assert.equal(win.options.thickFrame, false)
   assert.deepEqual(win.contentProtectionCalls, [true])
   assert.equal(win.isVisible(), true)
-  assert.equal(win.sentPayloads.length, 1)
+  const statePayloads = () => win.sentPayloads.filter((item) => item.channel === 'chaos-recipe-control-state')
+  const hoverPayloads = () => win.sentPayloads.filter((item) => item.channel === 'chaos-recipe-control-hover')
+  assert.equal(statePayloads().length, 1)
+  assert.deepEqual(hoverPayloads().map((item) => item.payload), [false])
 
   const ignoreIdx = win.events.findIndex((e) => e[0] === 'ignoreMouse')
   const showIdx = win.events.findIndex((e) => e[0] === 'showInactive')
@@ -314,7 +321,8 @@ test('仓库控制浮窗防闪烁：无动画显隐、隐藏态预同步穿透�
   simulateHighDpiBias = true
   for (let i = 0; i < 6; i++) control.sync()
   assert.equal(win.setBoundsCalls.length, 1, '高分屏下连续 sync 不得重复调用 setBounds')
-  assert.equal(win.sentPayloads.length, 1, '状态未变时不得重复向渲染层推送 IPC')
+  assert.equal(statePayloads().length, 1, '状态未变时不得重复向渲染层推送状态 IPC')
+  assert.equal(hoverPayloads().length, 1, '悬停未变时不得重复向渲染层推送悬停 IPC')
 
   // 隐藏再重显：保留 screen-saver 置顶、隐藏态预同步穿透且不翻转 setContentProtection
   control.detection = { ...control.detection, ready: false }

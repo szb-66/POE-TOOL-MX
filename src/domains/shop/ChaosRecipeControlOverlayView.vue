@@ -4,9 +4,12 @@
     class="control-shell"
     :class="{ 'junfeng-only': state.rewardDetected }"
     :data-hydrated="hydrated ? 'true' : 'false'"
+    @pointerenter="onShellPointerEnter"
+    @pointerleave="onShellPointerLeave"
   >
     <div
       class="drag-handle"
+      :class="{ 'is-visible': isInteractive }"
       title="拖动商店配方按钮组"
       @pointerdown="drag.pointerDown"
       @pointermove="drag.pointerMove"
@@ -151,7 +154,11 @@ const junfengButtonText = computed(() => busy.value === 'junfeng'
 )
 const controlShell = ref(null)
 const recipeMenu = ref(null)
+const hovered = ref(false)
+const dragging = ref(false)
+const isInteractive = computed(() => hovered.value || dragging.value)
 let disposeState
+let disposeHover
 let resizeObserver
 let lastRectsKey = ''
 let lastReportedWidth = 0
@@ -161,7 +168,20 @@ let unmounted = false
 let pendingActionFailure = ''
 let pendingJunfengFailure = ''
 let pendingSelectionFailure = ''
-const drag = createOverlayDrag((message) => electronApi.chaosRecipe.moveControl(message), { finalCoordinates: true })
+const drag = createOverlayDrag((message) => electronApi.chaosRecipe.moveControl(message), {
+  finalCoordinates: true,
+  onDraggingChange: (active) => {
+    dragging.value = active
+  }
+})
+
+function onShellPointerEnter() {
+  hovered.value = true
+}
+
+function onShellPointerLeave() {
+  if (!dragging.value) hovered.value = false
+}
 
 const fontScale = useOverlayFontScale(null, {
   onChange: () => {
@@ -175,13 +195,15 @@ function applyState(response) {
   if (!snapshot) return
   if (snapshot.visible === false && hydrated.value) {
     // 窗口隐藏期间保留上一次可见时的按钮启用样式与布局尺寸，避免隐藏前把「取出物品」等按钮刷成灰暗禁用态导致下次重显首帧闪变；
-    // 仅同步模块开关与自动化运行结束状态，防止下次重显残留旧的「停止」文案；仅在布局可见按钮结构变化时才重测隐藏窗尺寸。
+    // 仅同步模块开关与自动化运行结束状态，防止下次重显残留旧的「停止」文案；仅在布局可见按钮结构变化时才重测隐藏窗尺寸；同时复位抓手悬停/拖拽态。
     const layoutChanged = (
       state.recipeEnabled !== Boolean(snapshot.recipeEnabled) ||
       state.stashPickupEnabled !== Boolean(snapshot.stashPickupEnabled) ||
       state.junfengEnabled !== Boolean(snapshot.junfengEnabled)
     )
     state.visible = false
+    hovered.value = false
+    dragging.value = false
     state.recipeEnabled = Boolean(snapshot.recipeEnabled)
     state.stashPickupEnabled = Boolean(snapshot.stashPickupEnabled)
     state.junfengEnabled = Boolean(snapshot.junfengEnabled)
@@ -201,6 +223,10 @@ function applyState(response) {
     return
   }
   Object.assign(state, snapshot)
+  if (!state.visible) {
+    hovered.value = false
+    dragging.value = false
+  }
   if (pendingActionFailure) {
     state.actionReason = pendingActionFailure
     pendingActionFailure = ''
@@ -314,6 +340,9 @@ onMounted(async () => {
     }
     applyState(response)
   })
+  disposeHover = electronApi.chaosRecipe.onControlHover?.((active) => {
+    hovered.value = Boolean(active)
+  })
   const [initialResponse] = await Promise.all([
     Promise.resolve(electronApi.chaosRecipe.getControlState()).catch(() => null),
     fontScale.ready
@@ -334,6 +363,7 @@ onUnmounted(() => {
   drag.dispose()
   resizeObserver?.disconnect()
   disposeState?.()
+  disposeHover?.()
 })
 </script>
 
@@ -404,6 +434,11 @@ onUnmounted(() => {
   gap: 4px;
   cursor: grab;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.drag-handle.is-visible {
+  opacity: 1;
 }
 .drag-handle:active { cursor: grabbing; }
 .drag-handle span {

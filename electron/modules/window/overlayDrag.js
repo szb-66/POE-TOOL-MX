@@ -84,16 +84,122 @@ export function getFixedOverlayDragBounds(point, workArea, size) {
   }
 }
 
+export function resolveGameBoundsInDip(gameBounds, coordinateApi = null) {
+  if (!gameBounds || typeof gameBounds !== 'object') return null
+  const left = Number(gameBounds.left ?? gameBounds.x)
+  const top = Number(gameBounds.top ?? gameBounds.y)
+  const width = gameBounds.width !== undefined
+    ? Number(gameBounds.width)
+    : Number(gameBounds.right) - left
+  const height = gameBounds.height !== undefined
+    ? Number(gameBounds.height)
+    : Number(gameBounds.bottom) - top
+  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null
+  const right = left + width
+  const bottom = top + height
+
+  const toDip = coordinateApi?.screenToDipPoint || ((point) => point)
+  const toDipRect = typeof coordinateApi?.screenToDipRect === 'function'
+    ? coordinateApi.screenToDipRect
+    : null
+  const rect = toDipRect
+    ? toDipRect({
+        x: Math.round(left),
+        y: Math.round(top),
+        width: Math.round(width),
+        height: Math.round(height)
+      })
+    : null
+  if (rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0) {
+    return {
+      x: rect.x,
+      y: rect.y,
+      width: Math.max(1, rect.width),
+      height: Math.max(1, rect.height),
+      physicalWidth: width,
+      physicalHeight: height
+    }
+  }
+  const topLeft = toDip({ x: left, y: top })
+  const bottomRight = toDip({ x: right, y: bottom })
+  return {
+    x: topLeft.x,
+    y: topLeft.y,
+    width: Math.max(1, bottomRight.x - topLeft.x),
+    height: Math.max(1, bottomRight.y - topLeft.y),
+    physicalWidth: width,
+    physicalHeight: height
+  }
+}
+
+export function rectIntersection(a, b) {
+  if (!a || !b) return null
+  const left = Math.max(a.x, b.x)
+  const top = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  if (right <= left || bottom <= top) return null
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+export function resolveVisibleClampRect(targetRect, displays = [], size = null) {
+  if (!targetRect) return null
+  if (!Array.isArray(displays) || displays.length === 0) {
+    return { x: targetRect.x, y: targetRect.y, width: targetRect.width, height: targetRect.height }
+  }
+  let bestDisplay = null
+  let bestArea = -1
+  for (const display of displays) {
+    const areaRect = display?.bounds || display?.workArea
+    if (!areaRect) continue
+    const inter = rectIntersection(targetRect, areaRect)
+    const area = inter ? inter.width * inter.height : 0
+    if (area > bestArea) {
+      bestArea = area
+      bestDisplay = display
+    }
+  }
+  if (!bestDisplay || bestArea <= 0) {
+    const primary = displays.find((d) => d?.primary) || displays[0]
+    return primary?.workArea || primary?.bounds || {
+      x: targetRect.x, y: targetRect.y, width: targetRect.width, height: targetRect.height
+    }
+  }
+  const workArea = bestDisplay.workArea || bestDisplay.bounds
+  const fullBounds = bestDisplay.bounds || workArea
+  const coversBeyondWorkArea = Boolean(fullBounds && workArea && (
+    targetRect.x < workArea.x ||
+    targetRect.y < workArea.y ||
+    targetRect.x + targetRect.width > workArea.x + workArea.width ||
+    targetRect.y + targetRect.height > workArea.y + workArea.height
+  ))
+  const screenRect = coversBeyondWorkArea ? fullBounds : workArea
+  const inter = rectIntersection(targetRect, screenRect)
+  const minW = Math.max(1, Math.round(Number(size?.width) || 1))
+  const minH = Math.max(1, Math.round(Number(size?.height) || 1))
+  if (inter && inter.width >= Math.min(minW, screenRect.width) && inter.height >= Math.min(minH, screenRect.height)) {
+    return inter
+  }
+  return screenRect
+}
+
 export class OverlayDragPassthroughController {
-  constructor({ getWindow, getCursorPoint, isPointInHandle, intervalMs = 32 }) {
+  constructor({ getWindow, getCursorPoint, isPointInHandle, onInteractiveChange = null, intervalMs = 32 }) {
     this.getWindow = getWindow
     this.getCursorPoint = getCursorPoint
     this.isPointInHandle = isPointInHandle
+    this.onInteractiveChange = typeof onInteractiveChange === 'function' ? onInteractiveChange : null
     this.intervalMs = intervalMs
     this.timer = null
     this.enabled = true
     this.dragging = false
     this.ignoring = null
+  }
+
+  notifyInteractiveChange(interactive, window) {
+    if (!this.onInteractiveChange) return
+    if (!window || window.isDestroyed()) return
+    this.onInteractiveChange(Boolean(interactive), window)
   }
 
   sync() {
@@ -106,6 +212,7 @@ export class OverlayDragPassthroughController {
     this.ignoring = ignore
     // 禁用 forward: true，杜绝 Electron 在 Windows 主进程挂载 WH_MOUSE_LL 全局低级鼠标钩子导致整机鼠标假死
     window.setIgnoreMouseEvents(ignore, { forward: false })
+    this.notifyInteractiveChange(!ignore, window)
   }
 
   start() {
@@ -119,8 +226,12 @@ export class OverlayDragPassthroughController {
   stop() {
     if (this.timer != null) clearInterval(this.timer)
     this.timer = null
+    const wasInteractive = this.ignoring === false
     this.dragging = false
     this.ignoring = null
+    if (wasInteractive) {
+      this.notifyInteractiveChange(false, this.getWindow())
+    }
   }
 
   setEnabled(enabled) {

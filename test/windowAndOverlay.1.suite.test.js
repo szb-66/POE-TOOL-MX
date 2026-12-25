@@ -265,7 +265,8 @@ test('未拖动保留动态默认位置，业务同步不覆盖已有保存偏�
   control.detection.gameBounds.bottom -= 100
   control.sync()
   assert.equal(control.runtime.controlOverlayOffset, null)
-  assert.equal(control.window.getBounds().y, first.y - 100)
+  assert.equal(control.window.getBounds().y, Math.round(position.CHAOS_CONTROL_REF_TOP * 900 / 1080))
+  assert.ok(control.window.getBounds().y < first.y)
   assert.equal(commits.length, 0)
   control.runtime.controlOverlayOffset = { x: 1500, y: 950 }
   control.sync()
@@ -421,8 +422,10 @@ test('多屏混合 DPI 下控制浮窗通过 screen.screenToDipRect 保持在游
   control.sync()
   assert.ok(rectCalls >= 1)
   const bounds = control.window.getBounds()
-  assert.equal(bounds.x, position.CHAOS_CONTROL_MARGIN)
-  assert.equal(bounds.y, Math.round(2160 / 1.75) - position.CHAOS_CONTROL_DIP_SIZE.height - position.CHAOS_CONTROL_MARGIN)
+  const expectedGameDipHeight = Math.round(2160 / 1.75)
+  assert.equal(bounds.x, Math.round(position.CHAOS_CONTROL_REF_LEFT * expectedGameDipHeight / 1080))
+  assert.equal(bounds.y, Math.round(position.CHAOS_CONTROL_REF_TOP * expectedGameDipHeight / 1080))
+  assert.ok(bounds.y + bounds.height <= expectedGameDipHeight)
   assert.equal(control.window.isVisible(), true)
 })
 

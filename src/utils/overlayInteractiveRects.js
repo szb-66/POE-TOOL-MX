@@ -13,11 +13,15 @@ export function collectVisibleInteractiveRects(root, selector = '.drag-handle, b
     }
     const rect = el.getBoundingClientRect()
     if (!(rect.width > 0 && rect.height > 0)) continue
+    const x = Math.max(0, Math.floor(rect.left - pad))
+    const y = Math.max(0, Math.floor(rect.top - pad))
+    const right = Math.ceil((rect.right ?? (rect.left + rect.width)) + pad)
+    const bottom = Math.ceil((rect.bottom ?? (rect.top + rect.height)) + pad)
     rects.push({
-      x: Math.max(0, Math.floor(rect.left - pad)),
-      y: Math.max(0, Math.floor(rect.top - pad)),
-      width: Math.ceil(rect.width + pad * 2),
-      height: Math.ceil(rect.height + pad * 2)
+      x,
+      y,
+      width: Math.max(1, right - x),
+      height: Math.max(1, bottom - y)
     })
   }
   return rects

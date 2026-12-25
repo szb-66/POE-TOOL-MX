@@ -329,7 +329,9 @@ export class BagRuntimeController {
       this.bagWindowApi.closeBagStashOverlayWindow()
       return
     }
-    this.bagWindowApi.updateBagStashOverlay(this.currentOverlaySnapshot())
+    this.bagWindowApi.updateBagStashOverlay(this.currentOverlaySnapshot(), {
+      gameBounds: this.latestDetectionState?.gameBounds || null
+    })
   }
 
   getSpeedProfileStore() {
@@ -589,7 +591,9 @@ export class BagRuntimeController {
     if (!this.bagWindowApi || !this.moduleRunning) return
     if (!this.latestConfig?.module_enabled && !this.latestConfig?.allflame_receiver_enabled) return
     try {
-      this.bagWindowApi.createBagStashOverlayWindow?.(this.currentOverlaySnapshot())
+      this.bagWindowApi.createBagStashOverlayWindow?.(this.currentOverlaySnapshot(), {
+        gameBounds: this.latestDetectionState?.gameBounds || null
+      })
     } catch {
       // 预创建隐藏浮窗失败不阻断检测主流程
     }

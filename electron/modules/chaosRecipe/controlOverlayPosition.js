@@ -1,7 +1,16 @@
+import {
+  POE_HUD_REFERENCE_HEIGHT,
+  POE_HUD_STASH_CONTROL_LEFT,
+  POE_HUD_STASH_CONTROL_TOP
+} from '../../../shared/poeHudGeometry.js'
+import { resolveVisibleClampRect } from '../window/overlayDrag.js'
+
 export const CHAOS_CONTROL_PHYSICAL_SIZE = Object.freeze({ width: 560, height: 76 })
 export const CHAOS_CONTROL_DIP_SIZE = Object.freeze({ width: 560, height: 88 })
 export const CHAOS_CONTROL_MAX_DIP_SIZE = Object.freeze({ width: 1040, height: 160 })
 export const CHAOS_CONTROL_MARGIN = 50
+export const CHAOS_CONTROL_REF_LEFT = POE_HUD_STASH_CONTROL_LEFT
+export const CHAOS_CONTROL_REF_TOP = POE_HUD_STASH_CONTROL_TOP
 
 function finite(value, fallback) {
   const number = Number(value)
@@ -28,13 +37,16 @@ export function normalizeControlOffset(value) {
   }
 }
 
-export function defaultControlOffset(gameBounds, size = CHAOS_CONTROL_PHYSICAL_SIZE, margin = CHAOS_CONTROL_MARGIN) {
+export function defaultControlOffset(gameBounds, size = CHAOS_CONTROL_PHYSICAL_SIZE) {
   if (!gameBounds) return null
   const width = Math.max(1, Number(gameBounds.width) || Number(gameBounds.right) - Number(gameBounds.left))
   const height = Math.max(1, Number(gameBounds.height) || Number(gameBounds.bottom) - Number(gameBounds.top))
+  const hudScale = height / POE_HUD_REFERENCE_HEIGHT
+  const boxWidth = Math.min(size.width, width)
+  const boxHeight = Math.min(size.height, height)
   return {
-    x: Math.max(0, Math.min(margin, width - Math.min(size.width, width))),
-    y: Math.max(0, height - Math.min(size.height, height) - margin)
+    x: Math.max(0, Math.min(Math.round(CHAOS_CONTROL_REF_LEFT * hudScale), width - boxWidth)),
+    y: Math.max(0, Math.min(Math.round(CHAOS_CONTROL_REF_TOP * hudScale), height - boxHeight))
   }
 }
 
@@ -85,8 +97,13 @@ export function placeControlInDip(gameBounds, offset, coordinateApi, size = CHAO
     : toDip({ x: gameBounds.right, y: gameBounds.bottom })
   const gameDipWidth = Math.max(1, gameBottomRight.x - gameTopLeft.x)
   const gameDipHeight = Math.max(1, gameBottomRight.y - gameTopLeft.y)
-  const width = Math.min(size.width, gameDipWidth)
-  const height = Math.min(size.height, gameDipHeight)
+  const gameDipRect = { x: gameTopLeft.x, y: gameTopLeft.y, width: gameDipWidth, height: gameDipHeight }
+  const clampRect = Array.isArray(coordinateApi?.displays) && coordinateApi.displays.length > 0
+    ? resolveVisibleClampRect(gameDipRect, coordinateApi.displays, size)
+    : gameDipRect
+  const width = Math.min(size.width, clampRect.width)
+  const height = Math.min(size.height, clampRect.height)
+  const hudScale = gameDipHeight / POE_HUD_REFERENCE_HEIGHT
   const requested = normalized
     ? (gameRect
         ? {
@@ -98,11 +115,15 @@ export function placeControlInDip(gameBounds, offset, coordinateApi, size = CHAO
             y: gameBounds.top + normalized.y
           }))
     : {
-        x: Math.min(gameBottomRight.x - width, gameTopLeft.x + CHAOS_CONTROL_MARGIN),
-        y: Math.max(gameTopLeft.y, gameBottomRight.y - height - CHAOS_CONTROL_MARGIN)
+        x: gameTopLeft.x + Math.round(CHAOS_CONTROL_REF_LEFT * hudScale),
+        y: gameTopLeft.y + Math.round(CHAOS_CONTROL_REF_TOP * hudScale)
       }
-  const x = Math.max(gameTopLeft.x, Math.min(gameBottomRight.x - width, requested.x))
-  const y = Math.max(gameTopLeft.y, Math.min(gameBottomRight.y - height, requested.y))
+  const minX = clampRect.x
+  const minY = clampRect.y
+  const maxX = Math.max(minX, clampRect.x + clampRect.width - width)
+  const maxY = Math.max(minY, clampRect.y + clampRect.height - height)
+  const x = Math.max(minX, Math.min(maxX, requested.x))
+  const y = Math.max(minY, Math.min(maxY, requested.y))
   const physical = toPhysical({ x: Math.round(x), y: Math.round(y) })
   return {
     x: Math.round(x),

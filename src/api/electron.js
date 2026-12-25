@@ -764,6 +764,7 @@ const mockApi = {
     titleCapture: () => Promise.resolve({ success: false, error: '仅桌面客户端支持一键截取标题模板' }),
     getOverlayState: () => Promise.resolve(null),
     onOverlayState: () => () => {},
+    onOverlayHover: () => () => {},
     moveOverlay: () => {},
     updateInterfaceConfig: () => Promise.resolve({ success: true }),
   },
@@ -834,6 +835,7 @@ const mockApi = {
     onAutomationEvent: () => () => {},
     onOverlayState: () => () => {},
     onControlState: () => () => {},
+    onControlHover: () => () => {},
     onControlOffset: () => () => {},
     onSnapshotUpdated: () => () => {},
     onControlRecipeSelected: () => () => {}
@@ -1288,6 +1290,7 @@ export const electronApi = isElectron ? {
       : Promise.resolve({ success: false, error: '当前预览窗口运行旧版主进程，请重启助手后使用标题预览，或改用“手动框选”' }),
     getOverlayState: () => window.electronAPI.getBagStashOverlayState?.(),
     onOverlayState: (callback) => window.electronAPI.onBagStashOverlayState?.(callback) || (() => {}),
+    onOverlayHover: (callback) => window.electronAPI.onBagStashOverlayHover?.(callback) || (() => {}),
     moveOverlay: (drag) => window.electronAPI.moveBagStashOverlay?.(craftingIpcPayload(drag)),
     resizeOverlay: (size) => window.electronAPI.resizeBagStashOverlay?.(craftingIpcPayload(size)),
     syncOverlayInteractiveRects: (rects) => window.electronAPI.syncBagStashOverlayInteractiveRects?.(craftingIpcPayload(rects)),
@@ -1371,6 +1374,7 @@ export const electronApi = isElectron ? {
     onAutomationEvent: (callback) => window.electronAPI.onChaosRecipeAutomationEvent?.(callback) || (() => {}),
     onOverlayState: (callback) => window.electronAPI.onChaosRecipeOverlayState?.(callback) || (() => {}),
     onControlState: (callback) => window.electronAPI.onChaosRecipeControlState?.(callback) || (() => {}),
+    onControlHover: (callback) => window.electronAPI.onChaosRecipeControlHover?.(callback) || (() => {}),
     onControlOffset: (callback) => window.electronAPI.onChaosRecipeControlOffset?.(callback) || (() => {}),
     onSnapshotUpdated: (callback) => window.electronAPI.onChaosRecipeSnapshotUpdated?.(callback) || (() => {}),
     onControlRecipeSelected: (callback) => window.electronAPI.onChaosRecipeControlRecipeSelected?.(callback) || (() => {})
