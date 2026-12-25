@@ -155,7 +155,8 @@ function handleModeChange() {
 
 <style scoped lang="less">
 .module-eldritch { width: 100%; }
-.top-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-md); margin-bottom: var(--spacing-md); }
+.top-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-md); }
+.top-row:not(:last-child) { margin-bottom: var(--spacing-md); }
 .source-select { width: 150px; }
 .tier-select { width: 135px; }
 .rule-tip { margin-bottom: var(--spacing-md); }

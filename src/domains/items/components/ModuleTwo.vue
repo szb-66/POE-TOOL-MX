@@ -51,6 +51,6 @@ function commit() {
 .top-row, .mode-options { display: flex; align-items: center; gap: var(--spacing-md); }
 .option-with-tip { display: inline-flex; align-items: center; gap: 4px; }
 .tip-icon { color: var(--text-secondary); cursor: help; }
-.top-row { margin-bottom: var(--spacing-md); }
+.top-row:not(:last-child) { margin-bottom: var(--spacing-md); }
 .mode-selector { width: 130px; }
 </style>

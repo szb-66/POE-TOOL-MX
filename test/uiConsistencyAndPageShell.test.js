@@ -203,3 +203,27 @@ test('第一、二批组件与样式游离修复回归护栏', () => {
     assert.doesNotMatch(content, /<el-radio(?:-button)?\b[^>]*\slabel=/, `${relPath} 不应继续使用已废弃的 el-radio label 属性`)
   }
 })
+
+test('制作通用页可收起开关卡片: 标题行仅在展开有后续内容时保留下边距', async (t) => {
+  const collapsibleModules = [
+    'src/domains/items/components/ModuleEldritch.vue',
+    'src/domains/items/components/ModuleTwo.vue'
+  ]
+  const server = await withViteServer(t)
+
+  for (const relPath of collapsibleModules) {
+    const source = readRepo(relPath)
+    assert.match(
+      source,
+      /\.top-row:not\(:last-child\)\s*\{\s*margin-bottom:\s*var\(--spacing-md\);\s*\}/,
+      `${relPath} 的 .top-row 应仅在非 :last-child（展开态）时设置 margin-bottom`
+    )
+    assert.doesNotMatch(
+      source,
+      /\.top-row\s*\{[^}]*margin-bottom\s*:/,
+      `${relPath} 的 .top-row 不应无条件设置 margin-bottom，避免收起态底部留白过大`
+    )
+    const transformed = await server.transformRequest(`/${relPath}`)
+    assert.ok(transformed?.code, `${relPath} Vite 转换应成功`)
+  }
+})
