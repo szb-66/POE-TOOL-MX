@@ -12,6 +12,105 @@ const FOOTPRINT_VISCERA_TEMPLATES = Object.freeze(DEFAULT_VISCERA_NAME_TEMPLATES
   ...template,
   tw: template.grade === 'greater' ? '高階 {0}' : '低階 {0}'
 })))
+const ATLAS_MAP_CATEGORY_PATTERN = /^(?:maps?|地图|异界地图|地圖|異界地圖)(?:\s*[（(][^）)]+[）)]|\s+(?:low|mid|top|uber))?$/i
+const MAP_CATEGORY_KEYS = new Set(['map', 'maps', '地图', '异界地图', '地圖', '異界地圖'])
+
+const FOOTPRINT_PREFIX_GROUPS = Object.freeze([
+  Object.freeze({ id: 'quality', prefixes: Object.freeze(['superior ', '精良的 ', '精良的']) }),
+  Object.freeze({ id: 'fated', prefixes: Object.freeze(['fated ', '命定的 ', '命定的', '命運的 ', '命運的', '命運 ', '命运 ']) }),
+  Object.freeze({ id: 'synthesised', skipIfMap: true, prefixes: Object.freeze(['synthesised ', '忆境 ', '忆境', '憶境 ', '憶境', '追憶之 ', '追憶之', '追忆之 ', '追忆之']) }),
+  Object.freeze({ id: 'vestigial', prefixes: Object.freeze(['vestigial ', '退化的 ', '退化的', '退化 ', '退化', '殘存的 ', '殘存 ', '残存 ']) }),
+  Object.freeze({ id: 'foulborn', prefixes: Object.freeze(['foulborn ', '秽生的 ', '秽生 ', '秽生', '穢生的 ', '穢生 ', '穢生']) }),
+  Object.freeze({ id: 'fractured', prefixes: Object.freeze(['fractured ', '分裂的 ', '分裂的', '破裂的 ', '破裂的', '破碎的 ', '破碎的']) }),
+  Object.freeze({ id: 'blighted', prefixes: Object.freeze(['blight-ravaged ', 'blighted ', '菌潮灭绝 ', '菌潮灭绝', '菌潮 ', '菌潮', '枯疫灭绝 ', '枯疫灭绝', '枯疫 ', '枯疫', '凋落蔓延的 ', '凋落蔓延的', '凋落的 ', '凋落的']) })
+])
+
+const FOOTPRINT_CATEGORY_ALIAS_GROUPS = Object.freeze([
+  ['靴子', '鞋子', 'boots'],
+  ['头部', '頭盔', '头盔', '頭部', 'helmet', 'helmets'],
+  ['手套', 'gloves'],
+  ['胸甲', '身体护甲', '身體護甲', 'body armour', 'body armours'],
+  ['戒指', 'ring', 'rings'],
+  ['项链', '護身符', '护身符', '項鍊', 'amulet', 'amulets'],
+  ['腰带', '腰帶', 'belt', 'belts'],
+  ['珠宝', '珠寶', '星团珠宝', '星團珠寶', 'jewel', 'jewels', 'cluster jewel', 'cluster jewels'],
+  ['深渊珠宝', '深淵珠寶', 'abyss jewel', 'abyss jewels', 'abyssjewel'],
+  ['药剂', '藥劑', '生命药剂', '生命藥劑', '魔力药剂', '魔力藥劑', '复合药剂', '複合藥劑', '混合药剂', '混合藥劑', '功能药剂', '功能藥劑', '暴击药剂', '暴擊藥劑', 'flask', 'flasks', 'life flask', 'life flasks', 'lifeflask', 'mana flask', 'mana flasks', 'manaflask', 'hybrid flask', 'hybrid flasks', 'hybridflask', 'utility flask', 'utility flasks', 'utilityflask', 'critical utility flask', 'critical utility flasks', 'utilityflaskcritical'],
+  ['酊剂', '酊劑', '萃取物', 'tincture', 'tinctures'],
+  ['技能宝石', '技能寶石', '主动技能宝石', '主動技能寶石', 'active skill gem', 'active skill gems', 'skill gem', 'skill gems'],
+  ['辅助宝石', '輔助寶石', 'support skill gem', 'support skill gems', 'support gem', 'support gems'],
+  ['命运卡', '命運卡', 'divination card', 'divination cards', 'divinationcard'],
+  ['地图', '异界地图', '地圖', '異界地圖', 'map', 'maps', 'map key', 'mapkey'],
+  ['海图', '海圖', 'chart', 'charts', 'deepwater chart', 'deepwater charts', 'deepwaterchart'],
+  ['裂痕石', '裂隙石', '裂隙之石', 'breachstone', 'breachstones'],
+  ['探险日志', '先祖秘藏日志', '探險日誌', '远征日志', 'expedition logbook', 'expedition logbooks', 'expeditionlogbook'],
+  ['契约书', '契约', '契約', '契約書', 'contract', 'contracts', 'heist contract', 'heist contracts', 'heistcontract'],
+  ['蓝图', '宏图', '藍圖', 'blueprint', 'blueprints', 'heist blueprint', 'heist blueprints', 'heistblueprint'],
+  ['饰品', '飾品', 'trinket', 'trinkets'],
+  ['劫盗胸针', '赏金猎人胸针', '賞金獵人胸針', '劫盜胸針', 'heist brooch', 'heist brooches', 'heist equipment reward', 'heistequipmentreward'],
+  ['劫盗工具', '赏金猎人工具', '賞金獵人工具', '劫盜工具', 'heist tool', 'heist tools', 'heist equipment tool', 'heistequipmenttool'],
+  ['劫盗披风', '赏金猎人披风', '賞金獵人披風', '劫盜披風', 'heist cloak', 'heist cloaks', 'heist equipment utility', 'heistequipmentutility'],
+  ['劫盗装备', '赏金猎人装备', '賞金獵人裝備', '劫盜裝備', 'heist gear', 'heist equipment weapon', 'heistequipmentweapon'],
+  ['培育器', '孕育石', 'incubator', 'incubators', 'incubator stackable', 'incubatorstackable'],
+  ['遗钥', '宝库钥匙', '寶庫鑰匙', '遺鑰', 'vault key', 'vault keys', 'vaultkey'],
+  ['异界迷宫物品', '迷宫地图', '迷宮地圖', '異界迷宮物品', 'labyrinth map item', 'labyrinth map items', 'labyrinthmapitem'],
+  ['联盟石', '赛季石', '賽季石', '聯盟石', 'leaguestone', 'leaguestones'],
+  ['不灭之火余烬', '不灭余烬', '不滅之火餘燼', 'ember of the allflame', 'embers of the allflame', 'necropolis pack', 'necropolispack'],
+  ['胎赠', '孕育赠礼', '胎贈', 'wombgift', 'wombgifts', 'brequel fruit', 'brequelfruit'],
+  ['圣域研究', '禁域研究', '聖域研究', 'sanctum research', 'itemised sanctum', 'itemisedsanctum'],
+  ['记忆', '回忆', '回憶', '記憶', 'memory line', 'memory lines', 'memoryline'],
+  ['匕首', '符纹匕首', '符文匕首', '符紋匕首', 'dagger', 'daggers', 'rune dagger', 'rune daggers'],
+  ['法杖', 'wand', 'wands'],
+  ['细剑', '細劍', 'thrusting one hand sword', 'thrusting one hand swords'],
+  ['钓竿', '鱼竿', '钓鱼竿', '釣魚竿', '釣竿', '魚竿', 'fishing rod', 'fishing rods', 'fishingrod'],
+  ['爪', 'claw', 'claws'],
+  ['箭袋', 'quiver', 'quivers'],
+  ['双手锤', '雙手錘', '雙手鎚', 'two hand mace', 'two hand maces'],
+  ['双手斧', '雙手斧', 'two hand axe', 'two hand axes'],
+  ['征战长杖', '战杖', '戰杖', '征戰長杖', 'warstaff', 'warstaves'],
+  ['尸体', '灵柩', '靈柩', '屍體', 'corpse', 'corpses', 'itemised corpse', 'itemised corpses', 'itemisedcorpse'],
+  ['内脏', '脏器', '臟器', 'viscera']
+])
+
+const FOOTPRINT_CATEGORY_EQUIVALENTS = new Map()
+for (const group of FOOTPRINT_CATEGORY_ALIAS_GROUPS) {
+  const normalizedGroup = [...new Set(group.map((alias) => String(alias || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('zh-CN')).filter(Boolean))]
+  for (const key of normalizedGroup) {
+    FOOTPRINT_CATEGORY_EQUIVALENTS.set(key, normalizedGroup)
+  }
+}
+
+export function stripFootprintNamePrefixes(value, { isMap = false } = {}) {
+  const original = normalizeFootprintText(value)
+  if (!original) return []
+  const candidates = []
+  const seen = new Set([original])
+  let current = original
+  const usedGroups = new Set()
+  for (let round = 0; round < 4; round += 1) {
+    let matched = false
+    for (const group of FOOTPRINT_PREFIX_GROUPS) {
+      if (usedGroups.has(group.id)) continue
+      for (const prefix of group.prefixes) {
+        if (!current.startsWith(prefix)) continue
+        const inner = current.slice(prefix.length).trim()
+        if (!inner) continue
+        if (group.skipIfMap && (isMap || inner === 'map' || inner === '地图' || inner === '地圖')) continue
+        usedGroups.add(group.id)
+        current = inner
+        if (!seen.has(current)) {
+          seen.add(current)
+          candidates.push(current)
+        }
+        matched = true
+        break
+      }
+      if (matched) break
+    }
+    if (!matched) break
+  }
+  return candidates
+}
 
 export function normalizeFootprintText(value) {
   return String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('zh-CN')
@@ -169,10 +268,25 @@ export class ItemFootprintRegistry {
         if (gradedMatch?.footprint) return gradedMatch.footprint
       }
     }
+    const isMap = MAP_CATEGORY_KEYS.has(normalizedCategory) || ATLAS_MAP_CATEGORY_PATTERN.test(normalizedCategory)
+    for (const stripped of stripFootprintNamePrefixes(name, { isMap })) {
+      const strippedMatch = lookupItem(stripped)
+      if (strippedMatch?.conflict) return null
+      if (strippedMatch?.footprint) return strippedMatch.footprint
+    }
     const categoryEntry = this.categories.get(normalizedCategory)
-    return categoryEntry
-      ? { width: categoryEntry.width, height: categoryEntry.height, source: categoryEntry.source }
-      : null
+    if (categoryEntry) {
+      return { width: categoryEntry.width, height: categoryEntry.height, source: categoryEntry.source }
+    }
+    const equivalentAliases = FOOTPRINT_CATEGORY_EQUIVALENTS.get(normalizedCategory)
+      || (ATLAS_MAP_CATEGORY_PATTERN.test(normalizedCategory) ? FOOTPRINT_CATEGORY_EQUIVALENTS.get('地图') : null)
+    if (equivalentAliases) {
+      for (const alias of equivalentAliases) {
+        const entry = this.categories.get(alias)
+        if (entry) return { width: entry.width, height: entry.height, source: entry.source }
+      }
+    }
+    return null
   }
 
   snapshot() {

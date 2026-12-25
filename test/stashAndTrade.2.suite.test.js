@@ -837,6 +837,8 @@ test('浮士德低价取出支持按物品类型判断并兼容国服国际服�
   assert.equal(classifyFaustusItemCategory('双手剑'), 'weapon')
   assert.equal(classifyFaustusItemCategory('One Hand Swords'), 'weapon')
   assert.equal(classifyFaustusItemCategory('胸甲'), 'armour')
+  assert.equal(classifyFaustusItemCategory('身体护甲'), 'armour')
+  assert.equal(classifyFaustusItemCategory('靴子'), 'armour')
   assert.equal(classifyFaustusItemCategory('Body Armours'), 'armour')
   assert.equal(classifyFaustusItemCategory('戒指'), 'accessory')
   assert.equal(classifyFaustusItemCategory('Amulets'), 'accessory')

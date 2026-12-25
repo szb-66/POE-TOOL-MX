@@ -8,7 +8,7 @@ export const FAUSTUS_WITHDRAW_ITEM_TYPES = Object.freeze([
     label: '武器',
     hint: '单手/双手/弓/法杖等',
     aliases: Object.freeze([
-      '武器', '单手剑', '细剑', '单手斧', '单手锤', '权杖', '爪', '匕首', '符文匕首', '符纹匕首',
+      '武器', '单手剑', '细剑', '单手斧', '单手锤', '权杖', '短杖', '爪', '匕首', '符文匕首', '符纹匕首',
       '法杖', '弓', '长杖', '战杖', '征战长杖', '双手剑', '双手斧', '双手锤', '钓竿', '鱼竿',
       '單手劍', '細劍', '單手斧', '單手錘', '單手鎚', '權杖', '符紋匕首', '長杖', '戰杖', '征戰長杖',
       '雙手劍', '雙手斧', '雙手錘', '雙手鎚', '釣竿', '魚竿',
@@ -25,8 +25,8 @@ export const FAUSTUS_WITHDRAW_ITEM_TYPES = Object.freeze([
     label: '护甲',
     hint: '胸甲/头/手/鞋/盾/箭袋',
     aliases: Object.freeze([
-      '护甲', '胸甲', '头部', '头盔', '手套', '鞋子', '盾', '盾牌', '箭袋',
-      '護甲', '頭部', '頭盔',
+      '护甲', '胸甲', '身体护甲', '头部', '头盔', '手套', '鞋子', '靴子', '长靴', '鞋', '盾', '盾牌', '箭袋',
+      '護甲', '身體護甲', '頭部', '頭盔', '長靴',
       'armour', 'armours', 'body armour', 'body armours', 'helmet', 'helmets',
       'gloves', 'boots', 'shield', 'shields', 'quiver', 'quivers'
     ])
@@ -56,8 +56,8 @@ export const FAUSTUS_WITHDRAW_ITEM_TYPES = Object.freeze([
     label: '药剂与酊剂',
     hint: '生命/魔力/功能药剂/酊剂',
     aliases: Object.freeze([
-      '药剂', '生命药剂', '魔力药剂', '复合药剂', '功能药剂', '暴击药剂', '酊剂', '萃取物',
-      '藥劑', '生命藥劑', '魔力藥劑', '複合藥劑', '功能藥劑', '暴擊藥劑', '酊劑',
+      '药剂', '生命药剂', '魔力药剂', '复合药剂', '混合药剂', '功能药剂', '暴击药剂', '酊剂', '萃取物',
+      '藥劑', '生命藥劑', '魔力藥劑', '複合藥劑', '混合藥劑', '功能藥劑', '暴擊藥劑', '酊劑',
       'flask', 'flasks', 'life flask', 'life flasks', 'lifeflask',
       'mana flask', 'mana flasks', 'manaflask', 'hybrid flask', 'hybrid flasks', 'hybridflask',
       'utility flask', 'utility flasks', 'utilityflask',
@@ -120,7 +120,7 @@ export const FAUSTUS_WITHDRAW_ITEM_TYPES = Object.freeze([
     label: '夺宝物品',
     hint: '契约/蓝图/饰品/劫盗装备',
     aliases: Object.freeze([
-      '契约', '契约书', '蓝图', '饰品', '赏金猎人装备', '赏金猎人工具', '赏金猎人披风', '赏金猎人胸针',
+      '契约', '契约书', '蓝图', '宏图', '饰品', '赏金猎人装备', '赏金猎人工具', '赏金猎人披风', '赏金猎人胸针',
       '劫盗装备', '劫盗工具', '劫盗披风', '劫盗胸针',
       '契約', '契約書', '藍圖', '飾品', '賞金獵人裝備', '賞金獵人工具', '賞金獵人披風', '賞金獵人胸針',
       '劫盜裝備', '劫盜工具', '劫盜披風', '劫盜胸針',

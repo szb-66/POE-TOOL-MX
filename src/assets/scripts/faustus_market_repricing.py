@@ -27,9 +27,18 @@ if SCRIPT_DIRECTORY not in sys.path:
     sys.path.insert(0, SCRIPT_DIRECTORY)
 
 from poe_runtime_common import (
+    FOOTPRINT_VISCERA_CATEGORY_KEYS as VISCERA_CATEGORY_KEYS,
+    FOOTPRINT_VISCERA_GRADE_PREFIXES as VISCERA_GRADE_PREFIXES,
+    footprint_key,
     is_excluded_poe2_process_name,
     is_excluded_poe2_window_title,
+    is_map_footprint_category,
+    normalize_footprint_text,
     normalized_copied_item_name,
+    resolve_item_footprint_common,
+    strip_footprint_name_prefixes,
+    strip_viscera_grade_prefix,
+    valid_footprint as _valid_footprint_common,
 )
 
 
@@ -325,22 +334,7 @@ def identify_copied_item(copied_text):
     return {"itemName": best_effort_item_name(normalized)}
 
 
-VISCERA_CATEGORY_KEYS = frozenset({"viscera", "内脏", "脏器", "臟器"})
 VISCERA_SLOT_LINES = frozenset({"Head", "Torso", "Upper Limb", "Lower Limb", "头部", "頭", "躯干", "軀幹", "上肢", "下肢"})
-VISCERA_GRADE_PREFIXES = ("Greater ", "Lesser ", "高级 ", "次级 ", "高階 ", "低階 ")
-
-
-def strip_viscera_grade_prefix(name):
-    text = " ".join(str(name or "").split()).strip()
-    if not text:
-        return ""
-    lowered = text.casefold()
-    for prefix in VISCERA_GRADE_PREFIXES:
-        if lowered.startswith(prefix.casefold()):
-            stripped = text[len(prefix):].strip()
-            if stripped:
-                return stripped
-    return ""
 
 
 def parse_item_header(copied_text, aliases=None, decoration_rules=None):
@@ -356,6 +350,7 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
     is_viscera_item = rarity_index < 0 and normalize_footprint_text(category) in VISCERA_CATEGORY_KEYS
     if rarity_index < 0 and not is_viscera_item:
         return None
+    rarity_value = ""
     if is_viscera_item:
         separator_index = next(
             (index for index in range(category_index + 1, len(lines)) if re.fullmatch(r"-{3,}", lines[index])),
@@ -400,10 +395,15 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
             key = normalize_base(alias)
             normalized_aliases.setdefault(key, set()).add(english)
         key = normalize_base(base_name)
-        if key in normalized_aliases:
-            values = normalized_aliases[key]
-            base_name = next(iter(values)) if len(values) == 1 and None not in values else ""
-        elif len(header) == 1:
+        is_map_item = is_map_footprint_category(normalize_footprint_text(category))
+        alias_matched = False
+        for candidate_key in [key, *strip_footprint_name_prefixes(base_name, is_map=is_map_item)]:
+            if candidate_key in normalized_aliases:
+                values = normalized_aliases[candidate_key]
+                base_name = next(iter(values)) if len(values) == 1 and None not in values else ""
+                alias_matched = True
+                break
+        if not alias_matched and len(header) == 1:
             # A nested short base is not a second identity; disjoint bases remain ambiguous.
             def latin_word(character):
                 return bool(character) and (character == "_" or character.isdecimal() or
@@ -426,15 +426,14 @@ def parse_item_header(copied_text, aliases=None, decoration_rules=None):
                 for other in matches)]
             candidates = {english for _, _, values in maximal for english in values}
             base_name = next(iter(candidates)) if len(candidates) == 1 and None not in candidates else ""
-    return {
+    parsed = {
         "category": category,
         "name": header[0],
         "baseName": base_name,
     }
-
-
-def normalize_footprint_text(value):
-    return " ".join(unicodedata.normalize("NFKC", str(value or "")).strip().casefold().split())
+    if rarity_value:
+        parsed["rarity"] = rarity_value
+    return parsed
 
 
 def normalize_item_identity(value):
@@ -442,22 +441,8 @@ def normalize_item_identity(value):
     return "\n".join(" ".join(line.split()) for line in normalized.splitlines()).strip()
 
 
-def footprint_key(category, name):
-    normalized_name = normalize_footprint_text(name)
-    if not normalized_name:
-        return ""
-    return "{}\x1f{}".format(normalize_footprint_text(category) or "*", normalized_name)
-
-
 def valid_footprint(value):
-    if not isinstance(value, dict):
-        return None
-    width, height = value.get("width"), value.get("height")
-    if isinstance(width, bool) or isinstance(height, bool):
-        return None
-    if not isinstance(width, int) or not isinstance(height, int):
-        return None
-    return {"width": width, "height": height} if 1 <= width <= GRID_COLUMNS and 1 <= height <= GRID_ROWS else None
+    return _valid_footprint_common(value, max_width=GRID_COLUMNS, max_height=GRID_ROWS)
 
 
 MAP_CATEGORY_NAMES = frozenset({
@@ -471,7 +456,7 @@ MAP_CATEGORY_NAMES = frozenset({
 
 WITHDRAW_ITEM_TYPE_ALIASES = {
     "weapon": (
-        "武器", "单手剑", "细剑", "单手斧", "单手锤", "权杖", "爪", "匕首", "符文匕首", "符纹匕首",
+        "武器", "单手剑", "细剑", "单手斧", "单手锤", "权杖", "短杖", "爪", "匕首", "符文匕首", "符纹匕首",
         "法杖", "弓", "长杖", "战杖", "征战长杖", "双手剑", "双手斧", "双手锤", "钓竿", "鱼竿",
         "單手劍", "細劍", "單手斧", "單手錘", "單手鎚", "權杖", "符紋匕首", "長杖", "戰杖", "征戰長杖",
         "雙手劍", "雙手斧", "雙手錘", "雙手鎚", "釣竿", "魚竿",
@@ -483,8 +468,8 @@ WITHDRAW_ITEM_TYPE_ALIASES = {
         "fishing rod", "fishing rods", "fishingrod",
     ),
     "armour": (
-        "护甲", "胸甲", "头部", "头盔", "手套", "鞋子", "盾", "盾牌", "箭袋",
-        "護甲", "頭部", "頭盔",
+        "护甲", "胸甲", "身体护甲", "头部", "头盔", "手套", "鞋子", "靴子", "长靴", "鞋", "盾", "盾牌", "箭袋",
+        "護甲", "身體護甲", "頭部", "頭盔", "長靴",
         "armour", "armours", "body armour", "body armours", "helmet", "helmets",
         "gloves", "boots", "shield", "shields", "quiver", "quivers",
     ),
@@ -499,8 +484,8 @@ WITHDRAW_ITEM_TYPE_ALIASES = {
         "jewel", "jewels", "abyss jewel", "abyss jewels", "abyssjewel", "cluster jewel", "cluster jewels",
     ),
     "flask": (
-        "药剂", "生命药剂", "魔力药剂", "复合药剂", "功能药剂", "暴击药剂", "酊剂", "萃取物",
-        "藥劑", "生命藥劑", "魔力藥劑", "複合藥劑", "功能藥劑", "暴擊藥劑", "酊劑",
+        "药剂", "生命药剂", "魔力药剂", "复合药剂", "混合药剂", "功能药剂", "暴击药剂", "酊剂", "萃取物",
+        "藥劑", "生命藥劑", "魔力藥劑", "複合藥劑", "混合藥劑", "功能藥劑", "暴擊藥劑", "酊劑",
         "flask", "flasks", "life flask", "life flasks", "lifeflask",
         "mana flask", "mana flasks", "manaflask", "hybrid flask", "hybrid flasks", "hybridflask",
         "utility flask", "utility flasks", "utilityflask",
@@ -533,7 +518,7 @@ WITHDRAW_ITEM_TYPE_ALIASES = {
         "incubator", "incubators", "incubator stackable", "incubatorstackable",
     ),
     "heist": (
-        "契约", "契约书", "蓝图", "饰品", "赏金猎人装备", "赏金猎人工具", "赏金猎人披风", "赏金猎人胸针",
+        "契约", "契约书", "蓝图", "宏图", "饰品", "赏金猎人装备", "赏金猎人工具", "赏金猎人披风", "赏金猎人胸针",
         "劫盗装备", "劫盗工具", "劫盗披风", "劫盗胸针",
         "契約", "契約書", "藍圖", "飾品", "賞金獵人裝備", "賞金獵人工具", "賞金獵人披風", "賞金獵人胸針",
         "劫盜裝備", "劫盜工具", "劫盜披風", "劫盜胸針",
@@ -578,37 +563,13 @@ def matches_withdraw_item_types(item_category, allowed_item_types):
 
 
 def resolve_item_footprint(item, catalog):
-    if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
-        return None
-    items = catalog.get("items", {})
-    categories = catalog.get("categories", {})
-    if not isinstance(items, dict) or not isinstance(categories, dict):
-        return None
-    category = item.get("category", "")
-    normalized_category = normalize_footprint_text(category)
-    candidate_names = [item.get("baseName", ""), item.get("name", "")]
-    if not normalized_category or normalized_category in VISCERA_CATEGORY_KEYS:
-        for raw_name in list(candidate_names):
-            stripped = strip_viscera_grade_prefix(raw_name)
-            if stripped:
-                candidate_names.append(stripped)
-    for name in candidate_names:
-        for key in (footprint_key(category, name), footprint_key("", name)):
-            footprint = valid_footprint(items.get(key))
-            if footprint:
-                return footprint
-    category_footprint = valid_footprint(categories.get(normalized_category))
-    if category_footprint:
-        return category_footprint
-    if normalized_category in MAP_CATEGORY_NAMES:
-        # 仅在目录已确认通用地图基底/类别为 1x1 时复用，兼顾国际服 known-items-only 与空目录安全拒绝。
-        for map_key in (footprint_key("", "map"), footprint_key("", "地图")):
-            if valid_footprint(items.get(map_key)) == {"width": 1, "height": 1}:
-                return {"width": 1, "height": 1}
-        for map_cat in ("map", "地图", "异界地图"):
-            if valid_footprint(categories.get(map_cat)) == {"width": 1, "height": 1}:
-                return {"width": 1, "height": 1}
-    return None
+    return resolve_item_footprint_common(
+        item,
+        catalog,
+        allow_map_item_fallback=True,
+        max_width=GRID_COLUMNS,
+        max_height=GRID_ROWS,
+    )
 
 
 def candidate_footprint_rectangles(target, footprint, resolved_slots, excluded_slots=None):

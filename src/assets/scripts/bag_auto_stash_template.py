@@ -21,11 +21,20 @@ import unicodedata
 import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from poe_runtime_common import (  # noqa: E402
+    FOOTPRINT_VISCERA_CATEGORY_KEYS as VISCERA_FOOTPRINT_CATEGORIES,
+    FOOTPRINT_VISCERA_GRADE_PREFIXES as VISCERA_GRADE_PREFIXES,
     create_screen_capturer,
+    footprint_key,
     is_excluded_poe2_process_name,
     is_excluded_poe2_window_title,
+    is_map_footprint_category,
     mss_capture_context,
+    normalize_footprint_text,
     normalized_copied_item_name,
+    resolve_item_footprint_common,
+    strip_footprint_name_prefixes,
+    strip_viscera_grade_prefix,
+    valid_footprint,
 )
 
 
@@ -692,15 +701,15 @@ BATCH_CATEGORY_ALIASES = {
     "Utility Flasks": ("flask", "药剂"), "Critical Utility Flasks": ("flask", "药剂"),
     "头盔": ("helmet", "头盔"),
     "身体护甲": ("bodyArmour", "胸甲"), "胸甲": ("bodyArmour", "胸甲"),
-    "手套": ("gloves", "手套"), "鞋子": ("boots", "鞋子"),
+    "手套": ("gloves", "手套"), "鞋子": ("boots", "鞋子"), "靴子": ("boots", "鞋子"), "长靴": ("boots", "鞋子"),
     "盾": ("shield", "盾牌"), "盾牌": ("shield", "盾牌"),
     "单手剑": ("oneHandWeapon", "单手武器"), "单手斧": ("oneHandWeapon", "单手武器"),
     "单手锤": ("oneHandWeapon", "单手武器"), "匕首": ("oneHandWeapon", "单手武器"),
-    "符文匕首": ("oneHandWeapon", "单手武器"), "爪": ("oneHandWeapon", "单手武器"),
+    "符文匕首": ("oneHandWeapon", "单手武器"), "符纹匕首": ("oneHandWeapon", "单手武器"), "爪": ("oneHandWeapon", "单手武器"),
     "法杖": ("oneHandWeapon", "单手武器"), "短杖": ("oneHandWeapon", "单手武器"),
     "双手剑": ("twoHandWeapon", "双手武器"), "双手斧": ("twoHandWeapon", "双手武器"),
     "双手锤": ("twoHandWeapon", "双手武器"), "长杖": ("twoHandWeapon", "双手武器"),
-    "战杖": ("twoHandWeapon", "双手武器"), "弓": ("bow", "弓"),
+    "战杖": ("twoHandWeapon", "双手武器"), "征战长杖": ("twoHandWeapon", "双手武器"), "弓": ("bow", "弓"),
     "箭袋": ("quiver", "箭袋"), "戒指": ("ring", "戒指"),
     "项链": ("amulet", "项链"), "腰带": ("belt", "腰带"),
     "珠宝": ("jewel", "珠宝"), "深渊珠宝": ("jewel", "珠宝"),
@@ -720,80 +729,59 @@ def clipboard_fingerprint(text):
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:20]
 
 
-def normalize_footprint_text(value):
-    return " ".join(unicodedata.normalize("NFKC", str(value or "")).strip().casefold().split())
-
-
-def footprint_key(category, name):
-    normalized_name = normalize_footprint_text(name)
-    if not normalized_name:
-        return ""
-    return "{}\x1f{}".format(normalize_footprint_text(category) or "*", normalized_name)
-
-
-def valid_footprint(value):
-    if not isinstance(value, dict):
-        return None
-    width, height = value.get("width"), value.get("height")
-    if isinstance(width, bool) or isinstance(height, bool):
-        return None
-    if not isinstance(width, int) or not isinstance(height, int):
-        return None
-    return {"width": width, "height": height} if 1 <= width <= 12 and 1 <= height <= 12 else None
-
-
-VISCERA_FOOTPRINT_CATEGORIES = frozenset({"viscera", "内脏", "脏器", "臟器"})
-VISCERA_GRADE_PREFIXES = ("Greater ", "Lesser ", "高级 ", "次级 ", "高階 ", "低階 ")
-
-
-def strip_viscera_grade_prefix(value):
-    text = " ".join(str(value or "").split()).strip()
-    if not text:
-        return ""
-    lowered = text.casefold()
-    for prefix in VISCERA_GRADE_PREFIXES:
-        if lowered.startswith(prefix.casefold()):
-            stripped = text[len(prefix):].strip()
-            if stripped:
-                return stripped
-    return ""
-
-
 def resolve_item_footprint(item, catalog):
+    footprint = resolve_item_footprint_common(item, catalog, allow_map_item_fallback=False)
+    if footprint:
+        return footprint
     if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
         return None
     items = catalog.get("items", {})
-    categories = catalog.get("categories", {})
-    if not isinstance(items, dict) or not isinstance(categories, dict):
+    if not isinstance(items, dict):
         return None
     category = item.get("category", "")
-    normalized_category = normalize_footprint_text(category)
-    names = [item.get("baseName", ""), item.get("name", ""), resolve_catalog_base_type(item, catalog)]
-    if not normalized_category or normalized_category in VISCERA_FOOTPRINT_CATEGORIES:
-        for raw_name in (item.get("baseName", ""), item.get("name", "")):
-            stripped = strip_viscera_grade_prefix(raw_name)
-            if stripped:
-                names.append(stripped)
-    for name in names:
-        for key in (footprint_key(category, name), footprint_key("", name)):
-            footprint = valid_footprint(items.get(key))
-            if footprint:
-                return footprint
-    return valid_footprint(categories.get(normalized_category))
+    resolved_base = resolve_catalog_base_type(item, catalog)
+    for key in (footprint_key(category, resolved_base), footprint_key("", resolved_base)):
+        footprint = valid_footprint(items.get(key))
+        if footprint:
+            return footprint
+    return None
 
 
 def resolve_catalog_base_type(item, catalog):
     explicit_base = str((item or {}).get("baseName") or "").strip()
-    if explicit_base:
-        return explicit_base
     display_name = str((item or {}).get("name") or "").strip()
-    normalized_name = normalize_footprint_text(display_name)
-    if not normalized_name or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
-        return display_name
+    if not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
+        return explicit_base or display_name
     items = catalog.get("items", {})
     if not isinstance(items, dict):
+        return explicit_base or display_name
+    category = (item or {}).get("category", "")
+    normalized_category = normalize_footprint_text(category)
+    strip_prefixes = globals().get("strip_footprint_name_prefixes")
+    is_map_fn = globals().get("is_map_footprint_category")
+    key_fn = globals().get("footprint_key")
+    valid_fn = globals().get("valid_footprint")
+    is_map = bool(is_map_fn(normalized_category)) if callable(is_map_fn) else False
+
+    def _has_exact(candidate):
+        if callable(key_fn) and callable(valid_fn):
+            return bool(valid_fn(items.get(key_fn(category, candidate))) or valid_fn(items.get(key_fn("", candidate))))
+        norm_candidate = normalize_footprint_text(candidate)
+        return bool(norm_candidate and (f"{normalized_category or '*'}\x1f{norm_candidate}" in items or f"*\x1f{norm_candidate}" in items))
+
+    if explicit_base:
+        stripped = strip_prefixes(explicit_base, is_map=is_map) if callable(strip_prefixes) else []
+        for candidate in [explicit_base, *stripped]:
+            if _has_exact(candidate):
+                return candidate
+        return explicit_base
+    normalized_name = normalize_footprint_text(display_name)
+    if not normalized_name:
         return display_name
-    normalized_category = normalize_footprint_text((item or {}).get("category"))
+    if callable(strip_prefixes):
+        for candidate in [display_name, *strip_prefixes(display_name, is_map=is_map)]:
+            if _has_exact(candidate):
+                return candidate
     candidates = []
     for key in items:
         if not isinstance(key, str) or "\x1f" not in key:

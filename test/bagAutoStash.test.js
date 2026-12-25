@@ -2253,3 +2253,70 @@ print(json.dumps({
     assert.deepEqual(entry.slots, [[0, 0], [0, 1], [1, 0], [1, 1]], entry.name)
   }
 })
+
+test('一键入库与仓库取件共享占位解析支持命定的咒士之靴、多层前缀、可变武器盾牌与靴子类别兜底', () => {
+  const cnCatalog = new ItemFootprintRegistry(loadServerFootprintCatalog({ serverId: 'cn', gameVersion: '3.30.0' })).snapshot()
+  const intlCatalog = new ItemFootprintRegistry(loadServerFootprintCatalog({ serverId: 'international', gameVersion: '3.30.0' })).snapshot()
+  const fatedBoots = [
+    '物品类别: 靴子',
+    '稀 有 度: 稀有',
+    '命定的 咒士之靴',
+    '--------',
+    '能量护盾: 72',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '未鉴定',
+    '--------',
+    '塑界之器'
+  ].join('\n')
+  const payload = {
+    cnCatalog,
+    intlCatalog,
+    cnSamples: [
+      { text: fatedBoots, expected: { width: 2, height: 2 } },
+      { text: '物品类别: 盾\n稀 有 度: 稀有\n精良的 忆境 巨型塔盾\n--------\n未鉴定', expected: { width: 2, height: 4 } },
+      { text: '物品类别: 盾\n稀 有 度: 稀有\n测试盾\n忆境 巨型塔盾\n--------\n物品等级: 85', expected: { width: 2, height: 4 } },
+      { text: '物品类别: 盾\n稀 有 度: 魔法\n精良的 坚固之巨型塔盾\n--------\n物品等级: 85', expected: { width: 2, height: 4 } },
+      { text: '物品类别: 靴子\n稀 有 度: 稀有\n未知未来新靴\n--------\n未鉴定', expected: { width: 2, height: 2 } },
+      { text: '物品类别: 盾\n稀 有 度: 稀有\n未知未来新盾\n--------\n未鉴定', expected: null }
+    ],
+    intlSamples: [
+      { text: 'Item Class: Boots\nRarity: Rare\nFated Warlock Boots\n--------\nUnidentified', expected: { width: 2, height: 2 } },
+      { text: 'Item Class: Shields\nRarity: Rare\nSuperior Synthesised Colossal Tower Shield\n--------\nUnidentified', expected: { width: 2, height: 4 } },
+      { text: 'Item Class: Boots\nRarity: Rare\nFated Unknown Future Boots\n--------\nUnidentified', expected: null }
+    ]
+  }
+  const code = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+data = json.load(sys.stdin)
+phase = [{"column": c, "row": r, "excluded": False} for c in range(12) for r in range(5)]
+target = {"column": 0, "row": 0, "excluded": False}
+
+def check_all(samples, catalog, server_id):
+    module.apply_runtime_localization_snapshot({"localizationSnapshot": {"serverId": server_id}})
+    out = []
+    for sample in samples:
+        parsed = module.parse_item_header(sample["text"])
+        fp = module.resolve_item_footprint(parsed, catalog)
+        slots = sorted(module.resolved_footprint_slots(target, fp, phase, set())) if fp else []
+        out.append({"fp": fp, "expected": sample["expected"], "slots": slots})
+    return out
+
+print(json.dumps({
+    "cn": check_all(data["cnSamples"], data["cnCatalog"], "cn"),
+    "intl": check_all(data["intlSamples"], data["intlCatalog"], "international"),
+    "bootsCategory": list(module.resolve_batch_category("靴子"))
+}, ensure_ascii=False))
+`
+  const result = runPython(code, { input: JSON.stringify(payload) })
+  for (const entry of [...result.cn, ...result.intl]) {
+    assert.deepEqual(entry.fp, entry.expected)
+  }
+  assert.deepEqual(result.cn[0].slots, [[0, 0], [0, 1], [1, 0], [1, 1]])
+  assert.deepEqual(result.bootsCategory, ['boots', '鞋子'])
+})

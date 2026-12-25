@@ -48,12 +48,29 @@
     "officialMatched": 1398,
     "officialAmbiguous": 1,
     "itemRecords": 1650,
-    "categoryAliases": 179
+    "categoryAliases": 337
   },
   "categories": [
     {
       "aliases": [
+        "宝库钥匙",
+        "寶庫鑰匙",
+        "遗钥",
+        "遺鑰",
+        "Vault Key",
+        "Vault Keys",
+        "VaultKey"
+      ],
+      "width": 1,
+      "height": 1
+    },
+    {
+      "aliases": [
+        "不灭余烬",
         "不灭之火余烬",
+        "不滅之火餘燼",
+        "Ember of the Allflame",
+        "Embers of the Allflame",
         "Necropolis Pack",
         "NecropolisPack"
       ],
@@ -81,10 +98,13 @@
     {
       "aliases": [
         "地图",
+        "地圖",
         "异界地图",
+        "異界地圖",
         "Map",
         "Map Key",
-        "MapKey"
+        "MapKey",
+        "Maps"
       ],
       "width": 1,
       "height": 1
@@ -122,7 +142,11 @@
     {
       "aliases": [
         "辅助宝石",
-        "Support Skill Gem"
+        "輔助寶石",
+        "Support Gem",
+        "Support Gems",
+        "Support Skill Gem",
+        "Support Skill Gems"
       ],
       "width": 1,
       "height": 1
@@ -130,7 +154,11 @@
     {
       "aliases": [
         "海图",
+        "海圖",
+        "Chart",
+        "Charts",
         "Deepwater Chart",
+        "Deepwater Charts",
         "DeepwaterChart"
       ],
       "width": 1,
@@ -138,8 +166,38 @@
     },
     {
       "aliases": [
+        "宏图",
+        "蓝图",
+        "藍圖",
+        "Blueprint",
+        "Blueprints",
+        "Heist Blueprint",
+        "Heist Blueprints",
+        "HeistBlueprint"
+      ],
+      "width": 1,
+      "height": 1
+    },
+    {
+      "aliases": [
+        "护身符",
+        "護身符",
+        "项链",
+        "項鍊",
+        "Amulet",
+        "Amulets"
+      ],
+      "width": 1,
+      "height": 1
+    },
+    {
+      "aliases": [
+        "回忆",
+        "回憶",
         "记忆",
+        "記憶",
         "Memory Line",
+        "Memory Lines",
         "MemoryLine"
       ],
       "width": 1,
@@ -148,7 +206,13 @@
     {
       "aliases": [
         "技能宝石",
-        "Active Skill Gem"
+        "技能寶石",
+        "主动技能宝石",
+        "主動技能寶石",
+        "Active Skill Gem",
+        "Active Skill Gems",
+        "Skill Gem",
+        "Skill Gems"
       ],
       "width": 1,
       "height": 1
@@ -156,6 +220,11 @@
     {
       "aliases": [
         "劫盗胸针",
+        "劫盜胸針",
+        "赏金猎人胸针",
+        "賞金獵人胸針",
+        "Heist Brooch",
+        "Heist Brooches",
         "Heist Equipment Reward",
         "HeistEquipmentReward"
       ],
@@ -165,7 +234,8 @@
     {
       "aliases": [
         "戒指",
-        "Ring"
+        "Ring",
+        "Rings"
       ],
       "width": 1,
       "height": 1
@@ -180,9 +250,17 @@
     },
     {
       "aliases": [
-        "蓝图",
-        "Heist Blueprint",
-        "HeistBlueprint"
+        "禁域研究",
+        "其它",
+        "圣域研究",
+        "聖域研究",
+        "一般地图物品",
+        "Itemised Sanctum",
+        "ItemisedSanctum",
+        "Misc Map Item",
+        "Misc Map Items",
+        "MiscMapItem",
+        "Sanctum Research"
       ],
       "width": 1,
       "height": 1
@@ -190,7 +268,11 @@
     {
       "aliases": [
         "联盟石",
-        "Leaguestone"
+        "聯盟石",
+        "赛季石",
+        "賽季石",
+        "Leaguestone",
+        "Leaguestones"
       ],
       "width": 1,
       "height": 1
@@ -207,7 +289,23 @@
     {
       "aliases": [
         "裂痕石",
-        "Breachstone"
+        "裂隙石",
+        "裂隙之石",
+        "Breachstone",
+        "Breachstones"
+      ],
+      "width": 1,
+      "height": 1
+    },
+    {
+      "aliases": [
+        "迷宫地图",
+        "迷宮地圖",
+        "异界迷宫物品",
+        "異界迷宮物品",
+        "Labyrinth Map Item",
+        "Labyrinth Map Items",
+        "LabyrinthMapItem"
       ],
       "width": 1,
       "height": 1
@@ -215,7 +313,9 @@
     {
       "aliases": [
         "命运卡",
+        "命運卡",
         "Divination Card",
+        "Divination Cards",
         "DivinationCard"
       ],
       "width": 1,
@@ -224,8 +324,10 @@
     {
       "aliases": [
         "培育器",
+        "孕育石",
         "Incubator",
         "Incubator Stackable",
+        "Incubators",
         "IncubatorStackable"
       ],
       "width": 1,
@@ -233,21 +335,14 @@
     },
     {
       "aliases": [
-        "其它",
-        "圣域研究",
-        "一般地图物品",
-        "Itemised Sanctum",
-        "ItemisedSanctum",
-        "Misc Map Item",
-        "MiscMapItem"
-      ],
-      "width": 1,
-      "height": 1
-    },
-    {
-      "aliases": [
+        "契约",
         "契约书",
+        "契約",
+        "契約書",
+        "Contract",
+        "Contracts",
         "Heist Contract",
+        "Heist Contracts",
         "HeistContract"
       ],
       "width": 1,
@@ -256,7 +351,9 @@
     {
       "aliases": [
         "深渊珠宝",
+        "深淵珠寶",
         "Abyss Jewel",
+        "Abyss Jewels",
         "AbyssJewel"
       ],
       "width": 1,
@@ -265,7 +362,9 @@
     {
       "aliases": [
         "饰品",
-        "Trinket"
+        "飾品",
+        "Trinket",
+        "Trinkets"
       ],
       "width": 1,
       "height": 1
@@ -292,8 +391,12 @@
     {
       "aliases": [
         "胎赠",
+        "胎贈",
+        "孕育赠礼",
         "Brequel Fruit",
-        "BrequelFruit"
+        "BrequelFruit",
+        "Wombgift",
+        "Wombgifts"
       ],
       "width": 1,
       "height": 1
@@ -301,7 +404,11 @@
     {
       "aliases": [
         "探险日志",
+        "探險日誌",
+        "先祖秘藏日志",
+        "远征日志",
         "Expedition Logbook",
+        "Expedition Logbooks",
         "ExpeditionLogbook"
       ],
       "width": 1,
@@ -309,26 +416,14 @@
     },
     {
       "aliases": [
-        "项链",
-        "Amulet"
-      ],
-      "width": 1,
-      "height": 1
-    },
-    {
-      "aliases": [
-        "遗钥",
-        "Vault Key",
-        "VaultKey"
-      ],
-      "width": 1,
-      "height": 1
-    },
-    {
-      "aliases": [
-        "异界迷宫物品",
-        "Labyrinth Map Item",
-        "LabyrinthMapItem"
+        "星团珠宝",
+        "星團珠寶",
+        "珠宝",
+        "珠寶",
+        "Cluster Jewel",
+        "Cluster Jewels",
+        "Jewel",
+        "Jewels"
       ],
       "width": 1,
       "height": 1
@@ -345,14 +440,6 @@
     },
     {
       "aliases": [
-        "珠宝",
-        "Jewel"
-      ],
-      "width": 1,
-      "height": 1
-    },
-    {
-      "aliases": [
         "诅咒达克特",
         "Cursed Ducat",
         "CursedDucat",
@@ -363,28 +450,48 @@
     },
     {
       "aliases": [
-        "萃取物",
-        "Tincture"
+        "暴击药剂",
+        "暴擊藥劑",
+        "复合药剂",
+        "複合藥劑",
+        "功能药剂",
+        "功能藥劑",
+        "混合药剂",
+        "混合藥劑",
+        "魔力药剂",
+        "魔力藥劑",
+        "生命药剂",
+        "生命藥劑",
+        "药剂",
+        "藥劑",
+        "Critical Utility Flask",
+        "Critical Utility Flasks",
+        "Flask",
+        "Flasks",
+        "Hybrid Flask",
+        "Hybrid Flasks",
+        "HybridFlask",
+        "Life Flask",
+        "Life Flasks",
+        "LifeFlask",
+        "Mana Flask",
+        "Mana Flasks",
+        "ManaFlask",
+        "Utility Flask",
+        "Utility Flasks",
+        "UtilityFlask",
+        "UtilityFlaskCritical"
       ],
       "width": 1,
       "height": 2
     },
     {
       "aliases": [
-        "复合药剂",
-        "功能药剂",
-        "魔力药剂",
-        "生命药剂",
-        "药剂",
-        "Flask",
-        "Hybrid Flask",
-        "HybridFlask",
-        "Life Flask",
-        "LifeFlask",
-        "Mana Flask",
-        "ManaFlask",
-        "Utility Flask",
-        "UtilityFlask"
+        "萃取物",
+        "酊剂",
+        "酊劑",
+        "Tincture",
+        "Tinctures"
       ],
       "width": 1,
       "height": 2
@@ -401,9 +508,13 @@
     {
       "aliases": [
         "匕首",
+        "符文匕首",
         "符纹匕首",
+        "符紋匕首",
         "Dagger",
-        "Rune Dagger"
+        "Daggers",
+        "Rune Dagger",
+        "Rune Daggers"
       ],
       "width": 1,
       "height": 3
@@ -411,7 +522,8 @@
     {
       "aliases": [
         "法杖",
-        "Wand"
+        "Wand",
+        "Wands"
       ],
       "width": 1,
       "height": 3
@@ -419,8 +531,13 @@
     {
       "aliases": [
         "钓竿",
+        "钓鱼竿",
+        "釣竿",
+        "釣魚竿",
         "鱼竿",
+        "魚竿",
         "Fishing Rod",
+        "Fishing Rods",
         "FishingRod"
       ],
       "width": 1,
@@ -429,7 +546,9 @@
     {
       "aliases": [
         "细剑",
-        "Thrusting One Hand Sword"
+        "細劍",
+        "Thrusting One Hand Sword",
+        "Thrusting One Hand Swords"
       ],
       "width": 1,
       "height": 4
@@ -437,7 +556,9 @@
     {
       "aliases": [
         "腰带",
-        "Belt"
+        "腰帶",
+        "Belt",
+        "Belts"
       ],
       "width": 2,
       "height": 1
@@ -445,7 +566,12 @@
     {
       "aliases": [
         "劫盗工具",
+        "劫盜工具",
+        "赏金猎人工具",
+        "賞金獵人工具",
         "Heist Equipment Tool",
+        "Heist Tool",
+        "Heist Tools",
         "HeistEquipmentTool"
       ],
       "width": 2,
@@ -454,6 +580,11 @@
     {
       "aliases": [
         "劫盗披风",
+        "劫盜披風",
+        "赏金猎人披风",
+        "賞金獵人披風",
+        "Heist Cloak",
+        "Heist Cloaks",
         "Heist Equipment Utility",
         "HeistEquipmentUtility"
       ],
@@ -463,7 +594,11 @@
     {
       "aliases": [
         "劫盗装备",
+        "劫盜裝備",
+        "赏金猎人装备",
+        "賞金獵人裝備",
         "Heist Equipment Weapon",
+        "Heist Gear",
         "HeistEquipmentWeapon"
       ],
       "width": 2,
@@ -501,7 +636,10 @@
       "aliases": [
         "头部",
         "头盔",
-        "Helmet"
+        "頭部",
+        "頭盔",
+        "Helmet",
+        "Helmets"
       ],
       "width": 2,
       "height": 2
@@ -509,6 +647,7 @@
     {
       "aliases": [
         "鞋子",
+        "靴子",
         "Boots"
       ],
       "width": 2,
@@ -517,7 +656,8 @@
     {
       "aliases": [
         "爪",
-        "Claw"
+        "Claw",
+        "Claws"
       ],
       "width": 2,
       "height": 2
@@ -525,15 +665,19 @@
     {
       "aliases": [
         "箭袋",
-        "Quiver"
+        "Quiver",
+        "Quivers"
       ],
       "width": 2,
       "height": 3
     },
     {
       "aliases": [
+        "身体护甲",
+        "身體護甲",
         "胸甲",
-        "Body Armour"
+        "Body Armour",
+        "Body Armours"
       ],
       "width": 2,
       "height": 3
@@ -541,7 +685,10 @@
     {
       "aliases": [
         "双手锤",
-        "Two Hand Mace"
+        "雙手錘",
+        "雙手鎚",
+        "Two Hand Mace",
+        "Two Hand Maces"
       ],
       "width": 2,
       "height": 4
@@ -549,24 +696,35 @@
     {
       "aliases": [
         "双手斧",
-        "Two Hand Axe"
+        "雙手斧",
+        "Two Hand Axe",
+        "Two Hand Axes"
       ],
       "width": 2,
       "height": 4
     },
     {
       "aliases": [
+        "战杖",
+        "戰杖",
         "征战长杖",
-        "Warstaff"
+        "征戰長杖",
+        "Warstaff",
+        "Warstaves"
       ],
       "width": 2,
       "height": 4
     },
     {
       "aliases": [
+        "灵柩",
+        "靈柩",
         "尸体",
+        "屍體",
         "Corpse",
+        "Corpses",
         "Itemised Corpse",
+        "Itemised Corpses",
         "ItemisedCorpse"
       ],
       "width": 3,

@@ -1896,6 +1896,144 @@ class FaustusAutomationTests(unittest.TestCase):
         self.assertEqual(only_adapter.opened, [(0, 0), (1, 0), (2, 0)])
         self.assertEqual(only_adapter.withdrawn, [(0, 0), (2, 0)])
 
+    def test_fated_warlock_boots_and_prefixed_unidentified_items_resolve_footprint_and_reprice_once(self):
+        real_fated_boots = (
+            "物品类别: 靴子\n"
+            "稀 有 度: 稀有\n"
+            "命定的 咒士之靴\n"
+            "--------\n"
+            "能量护盾: 72\n"
+            "--------\n"
+            "需求:\n"
+            "智慧: 177\n"
+            "--------\n"
+            "插槽: W \n"
+            "--------\n"
+            "物品等级: 85\n"
+            "--------\n"
+            "未鉴定\n"
+            "--------\n"
+            "塑界之器\n"
+            "--------\n"
+            "出售获得通货:非绑定"
+        )
+        cn_raw = json.loads((ROOT / "electron" / "assets" / "item-footprints.json").read_text(encoding="utf-8"))
+        cn_catalog = {
+            "schemaVersion": 1,
+            "items": {
+                self.mod.footprint_key("", entry["name"]): {"width": entry["width"], "height": entry["height"]}
+                for entry in cn_raw["items"]
+            },
+            "categories": {
+                self.mod.normalize_footprint_text(alias): {"width": entry["width"], "height": entry["height"]}
+                for entry in cn_raw["categories"]
+                for alias in entry["aliases"]
+            },
+        }
+        intl_raw = json.loads((ROOT / "electron" / "assets" / "item-footprints.international.json").read_text(encoding="utf-8"))
+        intl_catalog = {
+            "schemaVersion": 1,
+            "strictKnownItems": True,
+            "items": {
+                self.mod.footprint_key("", entry["name"]): {"width": entry["width"], "height": entry["height"]}
+                for entry in intl_raw["items"]
+            },
+            "categories": {},
+        }
+
+        # 1. 现场原文在真实国服目录、仅底材目录、仅类别目录（靴子/鞋子）下均精确解析为 2x2
+        parsed_boots = self.mod.parse_item_header(real_fated_boots)
+        self.assertIsNotNone(parsed_boots)
+        self.assertEqual(self.mod.resolve_item_footprint(parsed_boots, cn_catalog), {"width": 2, "height": 2})
+        self.assertEqual(
+            self.mod.resolve_item_footprint(
+                parsed_boots,
+                {"schemaVersion": 1, "items": {"*\x1f咒士之靴": {"width": 2, "height": 2}}, "categories": {}},
+            ),
+            {"width": 2, "height": 2},
+        )
+        self.assertEqual(
+            self.mod.resolve_item_footprint(
+                parsed_boots,
+                {"schemaVersion": 1, "items": {}, "categories": {"鞋子": {"width": 2, "height": 2}}},
+            ),
+            {"width": 2, "height": 2},
+        )
+        self.assertEqual(self.mod.classify_item_category(parsed_boots["category"]), "armour")
+
+        # 2. 两双 2x2 命定的 咒士之靴在 12x12 市集格内各仅改价一次，其余 3 格自动标记已访问不重复报错
+        boot_a = real_fated_boots
+        boot_b = real_fated_boots.replace("能量护盾: 72", "能量护盾: 88")
+        item_map = {
+            (2, 10): boot_a, (3, 10): boot_a, (2, 11): boot_a, (3, 11): boot_a,
+            (3, 0): boot_b, (4, 0): boot_b, (3, 1): boot_b, (4, 1): boot_b,
+        }
+        adapter = ProbeGridRunAdapter(list(item_map.keys()), item_map)
+        cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "bands": [{"id": "b1", "start": "10", "rangeCurrency": "chaos", "retainPercent": "80", "outputCurrency": "chaos"}],
+            "item_footprints": cn_catalog,
+        }
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(cfg, adapter, preflight_done=True)
+        events = [json.loads(line[6:]) for line in output.getvalue().splitlines() if line.startswith("EVENT ")]
+        items = [event for event in events if event.get("event") == "item"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual([item["reasonCode"] for item in items], ["repriced", "repriced"])
+        self.assertEqual([item["grid"] for item in items], ["4,1", "3,11"])
+        self.assertEqual(adapter.actions.count("click_submit"), 2)
+
+        # 3. 覆盖未鉴定稀有/传奇、多层中英文前缀、3.25~3.30 新底材、可变占位武器/盾牌与固定占位类别兜底
+        cn_cases = [
+            ("物品类别: 靴子\n稀 有 度: 传奇\n精良的 命定的 咒士之靴\n--------\n未鉴定", {"width": 2, "height": 2}),
+            ("物品类别: 胸甲\n稀 有 度: 稀有\n命定的 暮光法衣\n--------\n未鉴定", {"width": 2, "height": 3}),
+            ("物品类别: 盾\n稀 有 度: 稀有\n精良的 忆境 巨型塔盾\n--------\n未鉴定", {"width": 2, "height": 4}),
+            ("物品类别: 盾\n稀 有 度: 稀有\n退化 威能鸢盾\n--------\n未鉴定", {"width": 2, "height": 3}),
+            ("物品类别: 盾\n稀 有 度: 稀有\n破晓壁垒\n忆境 巨型塔盾\n--------\n格挡几率: 25%", {"width": 2, "height": 4}),
+            ("物品类别: 盾\n稀 有 度: 魔法\n精良的 坚固之巨型塔盾\n--------\n物品等级: 85", {"width": 2, "height": 4}),
+            ("物品类别: 双手剑\n稀 有 度: 稀有\n命定的 虎牙巨剑\n--------\n未鉴定", {"width": 2, "height": 4}),
+            ("物品类别: 弓\n稀 有 度: 稀有\n分裂的 短弓\n--------\n未鉴定", {"width": 2, "height": 3}),
+            ("物品类别: 胸甲\n稀 有 度: 普通\n瓦尔法衣\n--------\n物品等级: 85", {"width": 2, "height": 3}),
+            ("物品类别: 胸甲\n稀 有 度: 普通\n命运皮甲\n--------\n物品等级: 85", {"width": 2, "height": 3}),
+            ("物品类别: 靴子\n稀 有 度: 稀有\n未知未来新鞋底\n--------\n未鉴定", {"width": 2, "height": 2}),
+            ("物品类别: 身体护甲\n稀 有 度: 稀有\n未知未来新胸甲\n--------\n未鉴定", {"width": 2, "height": 3}),
+            ("物品类别: 护身符\n稀 有 度: 稀有\n未知未来新护身符\n--------\n未鉴定", {"width": 1, "height": 1}),
+            ("物品类别: 暴击药剂\n稀 有 度: 魔法\n未知暴击药剂\n--------\n物品等级: 85", {"width": 1, "height": 2}),
+            ("物品类别: 酊剂\n稀 有 度: 魔法\n未知酊剂\n--------\n物品等级: 85", {"width": 1, "height": 2}),
+            ("物品类别: 符文匕首\n稀 有 度: 稀有\n未知符文匕首\n--------\n未鉴定", {"width": 1, "height": 3}),
+            ("物品类别: 战杖\n稀 有 度: 稀有\n未知战杖\n--------\n未鉴定", {"width": 2, "height": 4}),
+            ("物品类别: 盾\n稀 有 度: 稀有\n未知未来新盾牌\n--------\n未鉴定", None),
+            ("物品类别: 双手剑\n稀 有 度: 稀有\n未知未来新双手剑\n--------\n未鉴定", None),
+        ]
+        for text, expected in cn_cases:
+            with self.subTest(case=text.splitlines()[0] + "/" + text.splitlines()[2]):
+                parsed = self.mod.parse_item_header(text)
+                self.assertEqual(self.mod.resolve_item_footprint(parsed, cn_catalog), expected)
+
+        # 4. 国际服 strictKnownItems：带中英文前缀的已知底材精确命中，未知底材仍安全拒绝
+        intl_aliases = {
+            "warlock boots": "warlock boots",
+            "咒士之靴": "warlock boots",
+            "colossal tower shield": "colossal tower shield",
+            "巨型塔盾": "colossal tower shield",
+            "twilight regalia": "twilight regalia",
+        }
+        intl_cases = [
+            ("Item Class: Boots\nRarity: Rare\nFated Warlock Boots\n--------\nUnidentified", {"width": 2, "height": 2}),
+            ("Item Class: Boots\nRarity: Unique\nSuperior Synthesised Warlock Boots\n--------\nUnidentified", {"width": 2, "height": 2}),
+            ("Item Class: Body Armours\nRarity: Rare\nVestigial Twilight Regalia\n--------\nUnidentified", {"width": 2, "height": 3}),
+            ("Item Class: Shields\nRarity: Rare\nDoom Wall\nSynthesised Colossal Tower Shield\n--------", {"width": 2, "height": 4}),
+            ("Item Class: Shields\nRarity: Magic\nSuperior Stout Colossal Tower Shield of the Bear\n--------", {"width": 2, "height": 4}),
+            (real_fated_boots, {"width": 2, "height": 2}),
+            ("Item Class: Boots\nRarity: Rare\nFated Unknown Future Boots\n--------\nUnidentified", None),
+        ]
+        for text, expected in intl_cases:
+            with self.subTest(intl_case=text.splitlines()[0] + "/" + text.splitlines()[2]):
+                parsed = self.mod.parse_item_header(text, intl_aliases)
+                self.assertEqual(self.mod.resolve_item_footprint(parsed, intl_catalog), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

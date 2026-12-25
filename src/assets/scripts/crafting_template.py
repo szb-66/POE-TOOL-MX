@@ -384,7 +384,7 @@ BATCH_CATEGORY_NAMES = {
     "helmet": {"头盔", "头部", "頭盔", "頭部"},
     "bodyArmour": {"胸甲", "身体护甲", "身體護甲"},
     "gloves": {"手套"},
-    "boots": {"鞋子", "长靴", "鞋", "長靴"},
+    "boots": {"鞋子", "靴子", "长靴", "鞋", "長靴"},
     "shield": {"盾", "盾牌"},
     "oneHandWeapon": {"爪", "匕首", "符文匕首", "符紋匕首", "法杖", "单手剑", "單手劍", "细剑", "細劍", "单手斧", "單手斧", "单手锤", "單手錘", "短杖", "权杖", "權杖"},
     "twoHandWeapon": {"双手剑", "雙手劍", "双手斧", "雙手斧", "双手锤", "雙手錘", "长杖", "長杖", "战杖", "戰杖", "征戰長杖"},
@@ -1839,7 +1839,7 @@ def craft_eldritch_implicits(initial_result=None):
             return fail_eldritch_crafting("已腐化物品不能使用古灵直接通货", "ELDRITCH_CORRUPTED", skippable=True)
         if result.get("isMirrored") or result.get("isUnmodifiable"):
             return fail_eldritch_crafting("不可改变或镜像物品不能进行古灵制作", "ELDRITCH_UNMODIFIABLE", skippable=True)
-        if category not in {"头部", "头盔", "手套", "鞋子", "胸甲", "身体护甲"}:
+        if category not in {"头部", "头盔", "手套", "鞋子", "靴子", "胸甲", "身体护甲"}:
             return fail_eldritch_crafting("古灵直接通货只能用于头盔、手套、鞋子或胸甲", "ELDRITCH_UNSUPPORTED_BASE", skippable=True)
         if result.get("influences"):
             return fail_eldritch_crafting("势力或忆境物品不能使用古灵直接通货", "ELDRITCH_INFLUENCED", skippable=True)
