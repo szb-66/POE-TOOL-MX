@@ -149,9 +149,10 @@ export function valuesMeetThreshold(actual = [], required = []) {
   })
 }
 
-export function qualifyingCraftedOptions(modifier, requiredTier, base = null, itemLevel = 100) {
+export function qualifyingCraftedOptions(modifier, requiredTier, base = null, _itemLevel = 100) {
   return (modifier.craftedOptions ?? []).filter((option) => {
-    if (option.requiredLevel > itemLevel || !valuesMeetThreshold(option.values, requiredTier.values)) return false
+    // PoE 1 规则：工艺台附魔不受物品等级 itemLevel 限制（仅提升装备的角色需求等级）。
+    if (!valuesMeetThreshold(option.values, requiredTier.values)) return false
     if (!base || !option.itemClasses?.length) return true
     return craftedOptionMatchesBase(option, base)
   })

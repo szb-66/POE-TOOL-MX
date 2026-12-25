@@ -230,7 +230,8 @@ export function normalizeModifierFamily(input, index = 0, root = 'modifiers') {
             amount: number(item.amount, `${optionPath}.cost[${costIndex}].amount`, { min: 0 })
           }
         }) : [],
-        unlock: String(option.unlock ?? '').trim()
+        unlock: String(option.unlock ?? '').trim(),
+        hover: String(option.hover ?? '').trim()
       }
     })
   }

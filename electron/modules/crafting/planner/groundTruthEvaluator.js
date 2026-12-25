@@ -18,7 +18,7 @@ import {
   resolveProtectedAffixSet
 } from '../craftState.js'
 import { findTierById } from '../datasetIndex.js'
-import { ELDRITCH_ITEM_CLASSES } from '../eldritchRules.js'
+import { ELDRITCH_CURRENCY_DEFINITIONS, ELDRITCH_ITEM_CLASSES, conflictUpgradeChance } from '../eldritchRules.js'
 import { createFossilPoolTransform } from '../fossilRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { isSyndicateMemberVeiledEntry } from '../veiledRules.js'
@@ -110,13 +110,22 @@ function makeMetaSimAffix(metaId) {
   }
 }
 
+function resolveSimEldritchDominance(state) {
+  const ex = Number(state?.eldritchTiers?.exarch) || 0
+  const ea = Number(state?.eldritchTiers?.eater) || 0
+  if (ex > ea) return 'prefix'
+  if (ea > ex) return 'suffix'
+  return null
+}
+
 function createInitialSimState(dataset, variant) {
   const state = {
     rarity: 'normal',
     prefixes: [],
     suffixes: [],
     influences: [...(variant?.influences ?? [])],
-    eldritchDominance: null, // null | 'prefix' | 'suffix'
+    eldritchTiers: { exarch: 0, eater: 0 },
+    eldritchDominance: null, // null | 'prefix' | 'suffix' (derived from eldritchTiers)
     meta: {
       prefixesLocked: false,
       suffixesLocked: false,
@@ -143,7 +152,8 @@ function cloneSimState(st) {
     prefixes: st.prefixes.slice(),
     suffixes: st.suffixes.slice(),
     influences: st.influences.slice(),
-    eldritchDominance: st.eldritchDominance,
+    eldritchTiers: { exarch: Number(st.eldritchTiers?.exarch) || 0, eater: Number(st.eldritchTiers?.eater) || 0 },
+    eldritchDominance: resolveSimEldritchDominance(st),
     meta: { ...st.meta }
   }
 }
@@ -892,18 +902,66 @@ class GroundTruthCraftRunner {
 
   applyEldritchDominance(state, side) {
     if (!this.supportsEldritch) throw new IllegalCraftActionError('该底材/变体不支持古灵通货')
-    if (state.eldritchDominance === side) return state
-    this.actionsTaken += 1
-    if (side === 'prefix') this.charge('currency:lesser-eldritch-ember', '次级古灵余烬', 1)
-    else this.charge('currency:lesser-eldritch-ichor', '次级古灵溶液', 1)
-    state.eldritchDominance = side
+    if (!state.eldritchTiers) state.eldritchTiers = { exarch: 0, eater: 0 }
+    const mySource = side === 'prefix' ? 'exarch' : 'eater'
+    const oppSource = side === 'prefix' ? 'eater' : 'exarch'
+    const currentDom = resolveSimEldritchDominance(state)
+    if (currentDom === side) {
+      state.eldritchDominance = side
+      return state
+    }
+
+    const applyDirectTier = (source, tier) => {
+      const def = ELDRITCH_CURRENCY_DEFINITIONS.find((d) => d.kind === 'implicit' && d.source === source && d.tier === tier)
+      if (!def) throw new IllegalCraftActionError(`未找到古灵隐式通货: ${source} T${tier}`)
+      this.actionsTaken += 1
+      this.charge(def.resourceId, def.name, 1)
+      state.eldritchTiers[source] = tier
+      state.eldritchDominance = resolveSimEldritchDominance(state)
+    }
+
+    // PoE 1 真实古灵支配规则：两侧同阶为「无支配」，压过对侧必须使用严格更高阶（oppTier + 1 ≤ 4）的余烬/溶液；
+    // 若对侧已达 T4（卓越）及以上，余烬/溶液无法直接反超，必须补上双隐式后拍冲突石降对升己直至唯一支配！
+    const oppTier = Number(state.eldritchTiers[oppSource]) || 0
+    if (oppTier < 4) {
+      applyDirectTier(mySource, oppTier + 1)
+      return state
+    }
+
+    let guard = 0
+    while (resolveSimEldritchDominance(state) !== side && guard++ < 40) {
+      const curMy = Number(state.eldritchTiers[mySource]) || 0
+      const curOpp = Number(state.eldritchTiers[oppSource]) || 0
+      if (curOpp < 4) {
+        applyDirectTier(mySource, curOpp + 1)
+        break
+      }
+      if (curMy <= 0) {
+        applyDirectTier(mySource, 1)
+        continue
+      }
+      this.actionsTaken += 1
+      this.charge('currency:orb-of-conflict', '冲突石', 1)
+      const pUpMy = conflictUpgradeChance(curMy, curOpp)
+      if (this.rng() < pUpMy) {
+        state.eldritchTiers[mySource] = Math.min(6, curMy + 1)
+        state.eldritchTiers[oppSource] = Math.max(0, curOpp - 1)
+      } else {
+        state.eldritchTiers[oppSource] = Math.min(6, curOpp + 1)
+        state.eldritchTiers[mySource] = Math.max(0, curMy - 1)
+      }
+      state.eldritchDominance = resolveSimEldritchDominance(state)
+    }
+    if (resolveSimEldritchDominance(state) !== side) {
+      throw new IllegalCraftActionError('无法通过古灵通货或冲突石建立目标侧唯一古灵支配')
+    }
     return state
   }
 
   applyEldritchChaos(state) {
-    if (!this.supportsEldritch || !state.eldritchDominance) throw new IllegalCraftActionError('古灵混沌石需要建立唯一古灵支配')
+    const side = resolveSimEldritchDominance(state)
+    if (!this.supportsEldritch || !side) throw new IllegalCraftActionError('古灵混沌石需要建立唯一古灵支配（两侧同阶无支配）')
     if (state.rarity !== 'rare') throw new IllegalCraftActionError('古灵混沌石仅能用于稀有物品')
-    const side = state.eldritchDominance
     const key = side === 'prefix' ? 'prefixes' : 'suffixes'
     const oppKey = side === 'prefix' ? 'suffixes' : 'prefixes'
     this.actionsTaken += 1
@@ -921,9 +979,9 @@ class GroundTruthCraftRunner {
   }
 
   applyEldritchExalt(state) {
-    if (!this.supportsEldritch || !state.eldritchDominance) throw new IllegalCraftActionError('古灵崇高石需要建立唯一古灵支配')
+    const side = resolveSimEldritchDominance(state)
+    if (!this.supportsEldritch || !side) throw new IllegalCraftActionError('古灵崇高石需要建立唯一古灵支配（两侧同阶无支配）')
     if (state.rarity !== 'rare') throw new IllegalCraftActionError('古灵崇高石仅能用于稀有物品')
-    const side = state.eldritchDominance
     const key = side === 'prefix' ? 'prefixes' : 'suffixes'
     if (state[key].length >= this.base.maxAffixes[side]) throw new IllegalCraftActionError('古灵崇高石目标侧已满')
     this.actionsTaken += 1
@@ -935,8 +993,8 @@ class GroundTruthCraftRunner {
   }
 
   applyEldritchAnnul(state) {
-    if (!this.supportsEldritch || !state.eldritchDominance) throw new IllegalCraftActionError('古灵无效石需要建立唯一古灵支配')
-    const side = state.eldritchDominance
+    const side = resolveSimEldritchDominance(state)
+    if (!this.supportsEldritch || !side) throw new IllegalCraftActionError('古灵无效石需要建立唯一古灵支配（两侧同阶无支配）')
     const key = side === 'prefix' ? 'prefixes' : 'suffixes'
     const protectedSet = resolveProtectedAffixSet(state, this.rng)
     const cands = state[key].filter((a) => !protectedSet.has(a))
@@ -1107,6 +1165,47 @@ class GroundTruthCraftRunner {
     if (!added) throw new IllegalCraftActionError(`${orbName}无合法可添加势力词缀`)
     rebuildMetaState(state)
     return added
+  }
+
+  applyOrbOfDominance(state) {
+    if (!['magic', 'rare'].includes(state.rarity)) throw new IllegalCraftActionError('统御宝珠仅能用于魔法或稀有物品')
+    if (!state.influences.length) throw new IllegalCraftActionError('统御宝珠仅能用于势力物品')
+    const allInf = [...state.prefixes, ...state.suffixes].filter(
+      (a) => !a.fractured && (a._modifier?.influences?.some((inf) => state.influences.includes(inf)) || state.influences.includes(a.source))
+    )
+    const protectedSet = resolveProtectedAffixSet(state, this.rng)
+    const removables = allInf.filter((a) => !protectedSet.has(a))
+    const upgradables = allInf.filter((a) => {
+      const mod = a._modifier
+      const curTier = a._tier
+      if (!mod || !curTier) return false
+      if (curTier.tier === 1 && Number(curTier.weight) === 0) return true
+      return Boolean(mod.tiers?.some((t) => t.tier === curTier.tier - 1))
+    })
+    const pairs = []
+    for (const rem of removables) {
+      for (const upg of upgradables) {
+        if (rem !== upg) pairs.push({ rem, upg })
+      }
+    }
+    if (!pairs.length) throw new IllegalCraftActionError('统御宝珠至少需要两条势力词缀（一条可移除，一条可升阶）')
+    this.actionsTaken += 1
+    this.charge('currency:orb-of-dominance', '统御宝珠', 1)
+    const remList = [...new Set(pairs.map((p) => p.rem))]
+    const chosenRem = remList[Math.min(remList.length - 1, Math.floor(this.rng() * remList.length))]
+    const upgChoices = pairs.filter((p) => p.rem === chosenRem).map((p) => p.upg)
+    const chosenUpg = upgChoices[Math.min(upgChoices.length - 1, Math.floor(this.rng() * upgChoices.length))]
+    removeAffix(state, { type: chosenRem.affixType, entry: chosenRem })
+    removeAffix(state, { type: chosenUpg.affixType, entry: chosenUpg })
+    const mod = chosenUpg._modifier
+    const curTier = chosenUpg._tier
+    const nextTier = (curTier.tier === 1 && Number(curTier.weight) === 0)
+      ? curTier
+      : (mod.tiers.find((t) => t.tier === curTier.tier - 1) || curTier)
+    const upgraded = makeLightSimAffix(mod, nextTier, { source: chosenUpg.source })
+    state[upgraded.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(upgraded)
+    rebuildMetaState(state)
+    return { removed: chosenRem, upgraded }
   }
 
   applyFracturingOrb(state) {
@@ -1390,6 +1489,7 @@ function resetStateForPolicy(runner, state, nextPolicy) {
     state.rarity = 'normal'
     state.prefixes = []
     state.suffixes = []
+    state.eldritchTiers = { exarch: 0, eater: 0 }
     state.eldritchDominance = null
     rebuildMetaState(state)
     return
@@ -1757,19 +1857,33 @@ function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
     }
 
     // Execute the deterministic/targeted add action!
+    const reqOpenP = Math.max(0, Number(policy.reqOpenP) || 0)
+    const reqOpenS = Math.max(0, Number(policy.reqOpenS) || 0)
     if (addActionKind === 'exalted' || addActionKind === 'foulborn-exalted') {
       const isFoul = addActionKind === 'foulborn-exalted'
       const addKey = addSpec.affixType === 'prefix' ? 'prefixes' : 'suffixes'
       const maxAdd = runner.base.maxAffixes[addSpec.affixType]
-      // Slam Exalt until addSpec hits or target side fills (e.g. Bow 2P+1S + cannot-roll-attack:
-      // if 1st Exalt lands on the last open suffix, 2nd Exalt is 100% guaranteed to hit +1 Socketed Gems!).
+      const minOpenAddAfter = addSpec.affixType === 'prefix' ? reqOpenP : reqOpenS
+      const canStillWinAfterSlam = () => {
+        const curOpenP = runner.maxP - state.prefixes.length
+        // Note: cannot-roll-attack/caster occupies 1 suffix slot and will be removed after slam!
+        const curOpenSEff = (runner.maxS - state.suffixes.length) + (metaBlockId ? 1 : 0)
+        if (addSpec.affixType === 'prefix') {
+          return curOpenP >= reqOpenP + 1 && curOpenSEff >= reqOpenS
+        }
+        return (runner.maxS - state.suffixes.length) >= 1 && curOpenSEff >= reqOpenS + 1 && curOpenP >= reqOpenP
+      }
       let slams = 0
       while (slams < 3 && state[addKey].length < maxAdd && !stateMatchesSpec(state, addSpec, runner.dataset).matched) {
         if (state.prefixes.length >= runner.maxP && state.suffixes.length >= runner.maxS) break
+        if (metaBlockId && !canStillWinAfterSlam()) break
         runner.applyExalt(state, isFoul)
         slams += 1
         // Only multi-slam when meta-blocking makes hitting target side guaranteed once opposite side fills
         if (!metaBlockId) break
+      }
+      if ((maxAdd - state[addKey].length) < minOpenAddAfter && stateMatchesSpec(state, addSpec, runner.dataset).matched) {
+        // Target hit on the last reserved slot leaving no room for Stage 3 finish -> retry
       }
     } else if (addActionKind === 'farric-wolf-alpha') {
       runner.applyFarricWolfAlpha(state)
@@ -1783,7 +1897,11 @@ function executeDeterministicAddPolicy(runner, state, policy, maxIter = 50000) {
       if (craftedAffixes(state).length > 0) {
         runner.applyBenchRemoveCrafted(state)
       }
-      if (!stateReadyForFinish(state, finish, runner.dataset)) {
+      if (
+        (runner.maxP - state.prefixes.length) < reqOpenP
+        || (runner.maxS - state.suffixes.length) < reqOpenS
+        || !stateReadyForFinish(state, finish, runner.dataset)
+      ) {
         continue
       }
       applyFinishStep(runner, state, finish)
@@ -2632,6 +2750,7 @@ function executeAwakenerMergePolicy(runner, state, policy, maxIter = 50000) {
     state.rarity = 'rare'
     state.prefixes = []
     state.suffixes = []
+    state.eldritchTiers = { exarch: 0, eater: 0 }
     state.eldritchDominance = null
     state.influences = [...new Set([...(recSpec.influences ?? []), ...(donSpec.influences ?? [])])].slice(0, 2)
     const addFixed = (spec) => {
@@ -2675,6 +2794,7 @@ function executeSelfFracturePolicy(runner, state, policy, maxIter = 50000) {
     state.prefixes = []
     state.suffixes = []
     state.influences = []
+    state.eldritchTiers = { exarch: 0, eater: 0 }
     state.eldritchDominance = null
     rebuildMetaState(state)
 
@@ -2844,7 +2964,8 @@ function executeRecombineUnpredictablePolicy(runner, state, policy, maxIter = nu
       state.prefixes = outState.prefixes
       state.suffixes = outState.suffixes
       state.influences = [...(outState.influences ?? [])]
-      state.eldritchDominance = null
+      state.eldritchTiers = { exarch: 0, eater: 0 }
+    state.eldritchDominance = null
       rebuildMetaState(state)
       return state
     }
@@ -3106,7 +3227,8 @@ function executeRecombineHybridFracturedPolicy(runner, state, policy, maxIter = 
       state.prefixes = outState.prefixes
       state.suffixes = outState.suffixes
       state.influences = [...(outState.influences ?? [])]
-      state.eldritchDominance = null
+      state.eldritchTiers = { exarch: 0, eater: 0 }
+    state.eldritchDominance = null
       rebuildMetaState(state)
       return state
     }
@@ -3180,7 +3302,8 @@ function executeRecombinePredictablePolicy(runner, state, policy, maxIter = null
       state.prefixes = res.state.prefixes
       state.suffixes = res.state.suffixes
       state.influences = [...(res.state.influences ?? [])]
-      state.eldritchDominance = null
+      state.eldritchTiers = { exarch: 0, eater: 0 }
+    state.eldritchDominance = null
       rebuildMetaState(state)
       return state
     }
@@ -3203,6 +3326,7 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
     reqOpenOppAfter = 0,
     useEldritchOppUnbrick = false,
     useEldritchTargetRescue = false,
+    useRegularTargetRescue = false,
     finish = null
   } = policy
   const oppSide = targetSide === 'prefix' ? 'suffix' : 'prefix'
@@ -3347,11 +3471,112 @@ function executeSameSideVeiledPolicy(runner, state, policy, maxIter = 50000) {
         }
         continue
       }
+    } else if (useRegularTargetRescue && !runner.supportsEldritch && state[targetKey].length === kNat + 1) {
+      // 非古灵底材同侧隐匿失败救援：用普通剥离石尝试剥掉同侧多余杂词/坏隐匿词（剥掉对侧杂词可继续尝试直至命中目标侧）
+      let rescueGuard = 0
+      let rescued = false
+      while (rescueGuard++ < 6 && state[targetKey].length === kNat + 1) {
+        runner.applyAnnulment(state)
+        if (!checkNatOk()) break
+        if (state[targetKey].length === kNat) {
+          if (state[oppKey].length >= maxOpp) {
+            runner.applyAnnulment(state)
+            if (checkNatOk() && state[targetKey].length === kNat && state[oppKey].length < maxOpp) {
+              rescued = true
+            }
+          } else {
+            rescued = true
+          }
+          break
+        }
+      }
+      if (rescued) continue
     }
 
     needPrep = true
   }
   throw new IllegalCraftActionError('同侧隐匿揭露策略超过最大尝试次数')
+}
+
+function executeDominanceElevationPolicy(runner, state, policy, maxIter = 50000) {
+  const {
+    influence,
+    targetSpec,
+    tier2Spec,
+    prepMode = 'alt-regal', // 'alt-regal' | 'rare-harvest' | 'lock-harvest-second'
+    prepPolicy = null,
+    secondHarvestTag = null,
+    secondHarvestCost = null,
+    postElevationPolicy = null,
+    finish = null
+  } = policy
+  const mainSide = targetSpec.affixType
+  const mainKey = mainSide === 'prefix' ? 'prefixes' : 'suffixes'
+  const oppKey = mainSide === 'prefix' ? 'suffixes' : 'prefixes'
+  const maxOpp = runner.base.maxAffixes[mainSide === 'prefix' ? 'suffix' : 'prefix']
+
+  const countOtherInfMods = () => [...state.prefixes, ...state.suffixes].filter(
+    (a) => !a.fractured
+      && a.groupId !== targetSpec.groupId
+      && (a._modifier?.influences?.includes(influence) || a.source === influence)
+  ).length
+
+  for (let attempt = 0; attempt < maxIter; attempt += 1) {
+    if (attempt > 0 && state.rarity !== 'normal') {
+      runner.applyScouring(state)
+    }
+    state.influences = [influence]
+
+    if (prepMode === 'rare-harvest' && prepPolicy) {
+      executePolicyNode(runner, state, prepPolicy, false)
+      if (!stateMatchesSpec(state, tier2Spec, runner.dataset).matched || countOtherInfMods() < 1) {
+        continue
+      }
+    } else if (prepMode === 'lock-harvest-second' && prepPolicy && secondHarvestTag && secondHarvestCost) {
+      executePolicyNode(runner, state, prepPolicy, false)
+      if (state.rarity === 'magic') runner.applyRegal(state)
+      if (!stateMatchesSpec(state, tier2Spec, runner.dataset).matched) continue
+      if (countOtherInfMods() < 1) {
+        if (craftedAffixes(state).length > 0) runner.applyBenchRemoveCrafted(state)
+        if (state[oppKey].length >= maxOpp) continue
+        const curMain = state[mainKey].length
+        const lockId = curMain <= 1
+          ? (mainSide === 'prefix' ? 'lock-1-prefix' : 'lock-1-suffix')
+          : (curMain === 2
+              ? (mainSide === 'prefix' ? 'lock-2-prefixes' : 'lock-2-suffixes')
+              : (mainSide === 'prefix' ? 'lock-prefixes' : 'lock-suffixes'))
+        runner.applyBenchMeta(state, lockId)
+        runner.applyHarvestReforgeTag(state, secondHarvestTag, secondHarvestCost)
+      }
+      if (!stateMatchesSpec(state, tier2Spec, runner.dataset).matched || countOtherInfMods() < 1) {
+        continue
+      }
+    } else {
+      // alt-regal: Alt+Aug for tier2Spec -> optional Aug if 1-mod magic -> Regal
+      if (prepPolicy) {
+        executePolicyNode(runner, state, prepPolicy, false)
+      }
+      if (state.rarity === 'magic' && (state.prefixes.length + state.suffixes.length) === 1) {
+        runner.applyAugmentation(state, false)
+      }
+      if (state.rarity === 'magic') {
+        runner.applyRegal(state, false)
+      }
+      if (!stateMatchesSpec(state, tier2Spec, runner.dataset).matched || countOtherInfMods() < 1) {
+        continue
+      }
+    }
+
+    runner.applyOrbOfDominance(state)
+    if (stateMatchesSpec(state, targetSpec, runner.dataset).matched) {
+      if (postElevationPolicy) {
+        return executePolicyNode(runner, state, postElevationPolicy, true)
+      }
+      if (finish) applyFinishStep(runner, state, finish)
+      return state
+    }
+  }
+  throw new IllegalCraftActionError('统御宝珠升尊崇 T0 策略超时')
 }
 
 function executePolicyNode(runner, state, policy, runFinish = true) {
@@ -3398,6 +3623,9 @@ function executePolicyNode(runner, state, policy, runFinish = true) {
   }
   if (policy.kind === 'two-side-staged') {
     return executeTwoSideStagedPolicy(runner, state, policy)
+  }
+  if (policy.kind === 'dominance-elevation') {
+    return executeDominanceElevationPolicy(runner, state, policy)
   }
   if (policy.kind === 'awakener-merge') {
     return executeAwakenerMergePolicy(runner, state, policy)
@@ -3515,6 +3743,12 @@ export function validatePolicyLegality(policy, dataset, base, itemLevel, variant
       if (curVariant?.kind === 'fractured' && !preFractureClean) {
         violations.push('破裂物品不能通过改造石洗词')
       }
+    } else if (node.kind === 'dominance-elevation') {
+      if (!curVariant?.influences?.length) {
+        violations.push('统御宝珠升尊崇路线需要势力底材')
+      }
+      walk(node.prepPolicy, { preFractureClean, overrideVariant })
+      walk(node.postElevationPolicy, { preFractureClean, overrideVariant })
     } else if (node.kind === 'awakener-merge') {
       const checkNoDestructiveAfterAwakener = (pol) => {
         if (!pol) return

@@ -1,6 +1,6 @@
 import { bucketModifierFamilies, pickWeighted } from './actionProviders.js'
 import { clearMutableAffixes, effectiveLockedCount, eligibleModifierTiers, mutableAffixes } from './craftState.js'
-import { findBaseById } from './datasetIndex.js'
+import { findBaseById, getDatasetIndex } from './datasetIndex.js'
 import { normalizeCraftState } from './model.js'
 import { modifierMatchesBase } from './variantRules.js'
 
@@ -123,6 +123,22 @@ export function veiledOptionView(entry) {
   }
 }
 
+function isVeiledCraftedOption(dataset, affix, veiledGroups) {
+  if (!affix || affix.source !== 'crafted') return false
+  if (!veiledGroups.has(affix.groupId)) return false
+  const { craftedOptionsById } = getDatasetIndex(dataset)
+  const located = (affix.optionId && craftedOptionsById.get(affix.optionId))
+    || (affix.tierId && craftedOptionsById.get(affix.tierId))
+    || null
+  const hover = String(located?.option?.hover || '')
+  if (hover) {
+    // PoE 1 规则：仅辛迪加隐匿解锁的工艺版本（JunMaster / Veiled）阻断加密崇高石；
+    // 普通工艺台词缀（EinharMaster / Helena 等）即使与隐匿词缀同 groupId 也不阻断加密崇高石。
+    return /JunMaster|Veiled/i.test(hover)
+  }
+  return true
+}
+
 function hasVeiledOrCraftedVersion(dataset, session) {
   const base = findBaseById(dataset, session.baseId)
   if (!base) return false
@@ -131,7 +147,7 @@ function hasVeiledOrCraftedVersion(dataset, session) {
   const veiledGroups = new Set(dataset.modifiers
     .filter((modifier) => modifier.source === 'veiled' && modifierMatchesBase(modifier, base, session.variant))
     .map((modifier) => modifier.groupId))
-  return affixes.some((affix) => affix.source === 'crafted' && veiledGroups.has(affix.groupId))
+  return affixes.some((affix) => isVeiledCraftedOption(dataset, affix, veiledGroups))
 }
 
 export function availableVeiledPositions(dataset, session, state) {

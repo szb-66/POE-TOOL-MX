@@ -4,6 +4,13 @@ import { findBaseById } from '../datasetIndex.js'
 import { CHAOTIC_RESONATORS, FOSSIL_DEFINITIONS, FOSSIL_TAG_LABELS, createFossilPoolTransform, fossilPoolStats } from '../fossilRules.js'
 import { normalizeCraftState } from '../model.js'
 import { EQUIPMENT_ITEM_CLASSES, HOLLOW_FOSSIL_ITEM_CLASSES, modifierMatchesBase } from '../variantRules.js'
+
+const FOSSIL_ALLOWED_ITEM_CLASSES = new Set([
+  ...EQUIPMENT_ITEM_CLASSES,
+  'Jewel',
+  'AbyssJewel',
+  'ClusterJewel'
+])
 import { corruptedImplicitCandidates, replaceImplicitWithVaal, rollCorruptedImplicit } from '../vaalRules.js'
 import {
   actionContext,
@@ -47,7 +54,7 @@ function glyphicCandidates(dataset, base, session, state = emptyRareState(sessio
 }
 
 function fossilCommonUnavailableReason(session, base, naturalPool = null) {
-  if (!EQUIPMENT_ITEM_CLASSES.includes(base.itemClass)) return '共振器不能用于该底材类别'
+  if (!FOSSIL_ALLOWED_ITEM_CLASSES.has(base.itemClass)) return '共振器不能用于该底材类别'
   if (Array.isArray(naturalPool) && !naturalPool.length) return '当前数据快照没有该底材的天然词缀池，已禁用共振器以避免生成错误结果'
   if (session.state.mirrored) return '镜像物品不能使用共振器'
   if (session.state.corrupted) return '已腐化物品不能使用共振器'

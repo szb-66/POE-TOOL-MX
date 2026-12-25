@@ -521,7 +521,6 @@ export function findDualStatBenchCraftsForPair(dataset, base, itemLevel, specA, 
   for (const mod of (dataset.modifiers ?? [])) {
     if (mod.affixType !== specA.affixType || !mod.craftedOptions?.length) continue
     for (const option of mod.craftedOptions) {
-      if (Number(option.requiredLevel || 1) > itemLevel) continue
       if (!craftedOptionMatchesBase(option, base)) continue
       const comps = expandDualStatEffects(option.text, option.values)
       if (!comps.length) continue
@@ -644,7 +643,6 @@ export function resolveExplicitTargetSpec(dataset, base, itemLevel, target, pric
   const seenBenchKey = new Set()
   const collectBench = (mod, isDualMatch = false) => {
     for (const option of mod.craftedOptions ?? []) {
-      if (Number(option.requiredLevel || 1) > itemLevel) continue
       if (base && !craftedOptionMatchesBase(option, base)) continue
       const key = `${mod.id}:${option.id || option.optionId || option.text}`
       if (seenBenchKey.has(key)) continue
@@ -1039,14 +1037,13 @@ export function listCandidateBlockingBenchCrafts(dataset, base, itemLevel, occup
     byBase = new Map()
     benchBlockRawCache.set(dataset, byBase)
   }
-  const cacheKey = `${base.id}:${itemLevel}`
+  const cacheKey = `${base.id}`
   let rawOptions = byBase.get(cacheKey)
   if (!rawOptions) {
     rawOptions = []
     for (const modifier of (dataset.modifiers ?? [])) {
       if (!modifier.craftedOptions?.length) continue
       for (const option of modifier.craftedOptions) {
-        if (Number(option.requiredLevel || 1) > itemLevel) continue
         if (!craftedOptionMatchesBase(option, base)) continue
         if ((option.cost ?? []).some((c) => canonicalResourceId(c.resourceId, c.resourceName) === 'currency:divine')) continue
         rawOptions.push({ modifier, option, cost: sumCosts([option.cost]) })
@@ -2170,103 +2167,62 @@ export function solveEldritchImplicits(dataset, base, itemLevel, eldritchTargets
     }
   }
 
-  // Both sides require T5+ (e.g. T5 + T5 or T6 + T5):
-  // Elevate first side to T6 first, then roll second side to T4 and Conflict (72% success from (T4, T6) -> (T5, T5)!)
-  if (firstTier === 6 && secondTier === 6) {
+  // Both sides require T5+ (only T5 + T5 is physically reachable!):
+  // Direct Embers/Ichors cap at T4 (Exceptional), so after any direct roll a + b <= 6 + 4 = 10.
+  // Orb of Conflict maps (a, b) -> (min(6, a+1), b-1) or (a-1, min(6, b+1)), preserving a' + b' <= a + b <= 10.
+  // Therefore T6 + T6 (sum 12) and T6 + T5 (sum 11) are mathematically unreachable in PoE 1.
+  if (firstTier + secondTier > 10) {
     return {
       active: true,
       valid: false,
-      error: '冲突石每次升级一侧必降低另一侧，常规冲突工艺无法同时达成双侧 T6 完美隐式（最高 T6 + T5）'
-    }
-  }
-  // Ensure side that needs T5 (while other stays >= firstTier) starts with first side pushed to T6!
-  const highSide = firstTier === 6 ? second : first // wait: if (6, 5), after conflict (4, 6) -> (5, 5) downgrades 6->5! To end at (6, 5), push `second` to T6? No! From (5, 6), upgrading 5->6 downgrades 6->5, ending at (6, 5)!!
-  const finalSixSide = firstTier === 6 ? first : null
-  if (!finalSixSide) {
-    // Both are T5: push `first` to T6, then roll `second` to T4 and Conflict -> (T5, T5) with p = conflictUpgradeChance(4, 6) = 0.72!
-    const pushTo6 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, first.source, first.familyId, 6, priceMap, seed)
-    if (!pushTo6.valid) return { active: true, ...pushTo6 }
-    const def4 = eldritchDirectDefinition(second.source, 4)
-    const roll4 = solveEldritchDirectRollAttempts(dataset, base, itemLevel, second.source, 4, second.familyId)
-    const p4 = def4 ? resolveUnitChaos(def4.resourceId, def4.name, priceMap) : { valid: false }
-    const conflictDef = ELDRITCH_CURRENCY_DEFINITIONS.find((e) => e.kind === 'conflict')
-    const pConf = resolveUnitChaos(conflictDef.resourceId, conflictDef.name, priceMap)
-    if (!roll4 || !p4.valid || !pConf.valid) {
-      return { active: true, valid: false, unpriced: true, missingPrices: [], error: '缺少双 T5 古灵隐式所需卓越通货或冲突石价格' }
-    }
-    const pSuccess = conflictUpgradeChance(4, 6) // 0.72; on failure (0.28), first side stays min(6, 6+1) = 6!! So we never lose T6 on first side!!
-    const roll4Cost = roll4.expectedFromNull * p4.unitChaos
-    const attempts = 1 / pSuccess
-    const step2Chaos = attempts * (roll4Cost + pConf.unitChaos)
-    const step2Res = [
-      { resourceId: def4.resourceId, resourceName: def4.name, amount: attempts * roll4.expectedFromNull },
-      { resourceId: conflictDef.resourceId, resourceName: conflictDef.name, amount: attempts }
-    ]
-    const step2Stage = {
-      valid: true,
-      source: second.source,
-      familyId: second.familyId,
-      targetTier: 5,
-      usesConflict: true,
-      expectedChaos: step2Chaos,
-      p50Chaos: roll4Cost + pConf.unitChaos,
-      p90Chaos: Math.ceil(Math.log(0.1) / Math.log(1 - pSuccess)) * (roll4Cost + pConf.unitChaos),
-      expectedAttempts: attempts,
-      hitProbability: pSuccess,
-      resources: step2Res,
-      methodLabel: `${def4.name}刷 T4 + 冲突石冲双 T5 (72%)`,
-      actionSummary: `第一侧升至完美(T6)后，用【${def4.name}】洗出第二侧卓越(T4)并点 1 颗【冲突石】：72% 概率直接达成双精美(T5+T5)；若失败第一侧仍保持 T6，仅需重刷第二侧 T4 再点冲突石`,
-      successCondition: '两侧同时达到精美(T5)古灵隐式',
-      failureFallback: `若冲突石未升第二侧（第一侧保持 T6 不掉），重新用【${def4.name}】刷出 T4 再点冲突石`
-    }
-    return {
-      active: true,
-      valid: true,
-      expectedChaos: pushTo6.expectedChaos + step2Chaos,
-      p50Chaos: pushTo6.p50Chaos + step2Stage.p50Chaos,
-      p90Chaos: pushTo6.p90Chaos + step2Stage.p90Chaos,
-      resources: sumCosts([pushTo6.resources, step2Res]),
-      stages: [pushTo6, step2Stage]
+      error: `古灵余烬/溶液直接附魔上限为卓越(T4)，且冲突石每次升一侧 1 阶必降另一侧 1 阶，双侧隐式总阶数恒满足 ≤ 10，无法同时达成 T${firstTier} + T${secondTier}（常规冲突工艺最高仅可达 T6 + T4 或 T5 + T5）`
     }
   }
 
-  // (T6, T5): push `second` to T6, push `first` to T5 (wait: rolling first to T4 + 2 conflicts from (4, 6) -> (5, 5) -> (6, 4) drops second to T4! To end at (6, 5), you MUST pass through (5, 6) -> (6, 5)!)
-  const pushSecond6 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, second.source, second.familyId, 6, priceMap, seed)
-  const pushFirst5 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, first.source, first.familyId, 5, priceMap, seed + 17)
-  if (!pushSecond6.valid) return { active: true, ...pushSecond6 }
-  if (!pushFirst5.valid) return { active: true, ...pushFirst5 }
-  const pFinal = conflictUpgradeChance(5, 6) // 0.61 from (5, 6) -> (6, 5)
+  // Both are T5: push `first` to T6, then roll `second` to T4 and Conflict -> (T5, T5) with p = conflictUpgradeChance(4, 6) = 0.72!
+  const pushTo6 = solveSingleEldritchSideMarkov(dataset, base, itemLevel, first.source, first.familyId, 6, priceMap, seed)
+  if (!pushTo6.valid) return { active: true, ...pushTo6 }
+  const def4 = eldritchDirectDefinition(second.source, 4)
+  const roll4 = solveEldritchDirectRollAttempts(dataset, base, itemLevel, second.source, 4, second.familyId)
+  const p4 = def4 ? resolveUnitChaos(def4.resourceId, def4.name, priceMap) : { valid: false }
   const conflictDef = ELDRITCH_CURRENCY_DEFINITIONS.find((e) => e.kind === 'conflict')
   const pConf = resolveUnitChaos(conflictDef.resourceId, conflictDef.name, priceMap)
-  const totalCycles = 1 / (0.72 * pFinal)
-  const approxChaos = totalCycles * (pushSecond6.expectedChaos * 0.5 + pushFirst5.expectedChaos * 0.5 + (pConf.unitChaos || 30))
-  const combinedRes = scaleCosts(sumCosts([pushSecond6.resources, pushFirst5.resources, [{ resourceId: conflictDef.resourceId, resourceName: conflictDef.name, amount: 2 }]]), totalCycles * 0.5)
-  const pricedRes = priceCostList(combinedRes, priceMap)
-  const exactTotal = pricedRes.valid ? pricedRes.totalChaos : approxChaos
+  if (!roll4 || !p4.valid || !pConf.valid) {
+    return { active: true, valid: false, unpriced: true, missingPrices: [], error: '缺少双 T5 古灵隐式所需卓越通货或冲突石价格' }
+  }
+  const pSuccess = conflictUpgradeChance(4, 6) // 0.72; on failure (0.28), first side stays min(6, 6+1) = 6!! So we never lose T6 on first side!!
+  const roll4Cost = roll4.expectedFromNull * p4.unitChaos
+  const attempts = 1 / pSuccess
+  const step2Chaos = attempts * (roll4Cost + pConf.unitChaos)
+  const step2Res = [
+    { resourceId: def4.resourceId, resourceName: def4.name, amount: attempts * roll4.expectedFromNull },
+    { resourceId: conflictDef.resourceId, resourceName: conflictDef.name, amount: attempts }
+  ]
+  const step2Stage = {
+    valid: true,
+    source: second.source,
+    familyId: second.familyId,
+    targetTier: 5,
+    usesConflict: true,
+    expectedChaos: step2Chaos,
+    p50Chaos: roll4Cost + pConf.unitChaos,
+    p90Chaos: Math.ceil(Math.log(0.1) / Math.log(1 - pSuccess)) * (roll4Cost + pConf.unitChaos),
+    expectedAttempts: attempts,
+    hitProbability: pSuccess,
+    resources: step2Res,
+    methodLabel: `${def4.name}刷 T4 + 冲突石冲双 T5 (72%)`,
+    actionSummary: `第一侧升至完美(T6)后，用【${def4.name}】洗出第二侧卓越(T4)并点 1 颗【冲突石】：72% 概率直接达成双精美(T5+T5)；若失败第一侧仍保持 T6，仅需重刷第二侧 T4 再点冲突石`,
+    successCondition: '两侧同时达到精美(T5)古灵隐式',
+    failureFallback: `若冲突石未升第二侧（第一侧保持 T6 不掉），重新用【${def4.name}】刷出 T4 再点冲突石`
+  }
   return {
     active: true,
     valid: true,
-    expectedChaos: exactTotal,
-    p50Chaos: exactTotal * 0.72,
-    p90Chaos: exactTotal * 2.2,
-    resources: combinedRes,
-    stages: [{
-      valid: true,
-      source: first.source,
-      familyId: first.familyId,
-      targetTier: 6,
-      usesConflict: true,
-      expectedChaos: exactTotal,
-      p50Chaos: exactTotal * 0.72,
-      p90Chaos: exactTotal * 2.2,
-      expectedAttempts: totalCycles,
-      hitProbability: 1 / totalCycles,
-      resources: combinedRes,
-      methodLabel: '双侧高阶冲突石交替冲阶 (T6 + T5)',
-      actionSummary: '先将副目标升至完美(T6)，主目标刷至 T4 后连续冲突经 (T5, T6) 冲击 (T6, T5)',
-      successCondition: `同时达成 T6 ${ELDRITCH_SOURCE_LABELS[first.source]} + T5 ${ELDRITCH_SOURCE_LABELS[second.source]}`,
-      failureFallback: '若冲突降阶则回补低阶侧至 T4/T6 重新冲击'
-    }]
+    expectedChaos: pushTo6.expectedChaos + step2Chaos,
+    p50Chaos: pushTo6.p50Chaos + step2Stage.p50Chaos,
+    p90Chaos: pushTo6.p90Chaos + step2Stage.p90Chaos,
+    resources: sumCosts([pushTo6.resources, step2Res]),
+    stages: [pushTo6, step2Stage]
   }
 }
 

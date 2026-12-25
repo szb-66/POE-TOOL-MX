@@ -24,7 +24,7 @@ export const UNPREDICTABLE_COUNT_TABLE = Object.freeze({
   0: Object.freeze([[0, 1.0]]),
   1: Object.freeze([[1, 0.59], [0, 0.41]]),
   2: Object.freeze([[2, 0.042], [1, 0.814], [0, 0.144]]),
-  3: Object.freeze([[3, 0.0], [2, 0.06], [1, 0.427], [0, 0.513]]),
+  3: Object.freeze([[3, 0.06], [2, 0.427], [1, 0.513], [0, 0.0]]),
   4: Object.freeze([[3, 0.30], [2, 0.60], [1, 0.10]]),
   5: Object.freeze([[3, 0.57], [2, 0.43]]),
   6: Object.freeze([[3, 0.70], [2, 0.30]])

@@ -48,9 +48,20 @@ function removableOppositeAffixes(state, addType, rng = null) {
 }
 
 function influenceCandidates(dataset, base, session, influence) {
+  if (session.state.rarity !== 'rare') return []
   if (!session.state.influences.includes(influence)) return []
-  return eligibleModifierTiers(dataset, base, session.itemLevel, session.variant, session.state, { sources: ['natural'] })
-    .filter(({ modifier }) => modifier.influences?.includes(influence) && !blockedByRollMeta(session.state, modifier))
+  const openPrefix = affixCapacity(session.state, base, 'prefix') > 0
+  const openSuffix = affixCapacity(session.state, base, 'suffix') > 0
+  if (!openPrefix && !openSuffix) return []
+  const sources = [...new Set(['natural', ...(session.state.influences ?? [])])]
+  // PoE 1 一手规则（Add a Mod to a Shaper/Elder/Conqueror Item）：
+  // 效果等同对对应势力稀有物品拍普通崇高石，从常规与势力全词池抽取，遵守空位上限与无法骰出攻击/法术，不保证必出势力词缀。
+  return eligibleModifierTiers(dataset, base, session.itemLevel, session.variant, session.state, { sources })
+    .filter(({ modifier }) => {
+      if (modifier.affixType === 'prefix' && !openPrefix) return false
+      if (modifier.affixType === 'suffix' && !openSuffix) return false
+      return !blockedByRollMeta(session.state, modifier)
+    })
 }
 
 function randomMetaCandidates(session, base, registry) {
@@ -67,12 +78,16 @@ function imprintUnavailableReason(session, restore = false) {
   if (common) return common
   if (!restore) {
     if (session.state.corrupted) return '已腐化物品不能创建拓印'
+    if (session.state.mirrored) return '镜像物品不能创建拓印'
     if (session.state.rarity !== 'magic') return '只能为魔法物品创建拓印'
     if (session.variant.kind === 'fractured' || [...session.state.prefixes, ...session.state.suffixes].some((entry) => entry.fractured)) {
       return '破裂魔法物品不能创建拓印'
     }
     return ''
   }
+  if (session.state.corrupted) return '已腐化物品不能使用拓印恢复'
+  if (session.state.mirrored) return '镜像物品不能使用拓印恢复'
+  if (session.state.split) return '已分裂物品不能使用拓印恢复'
   if (!session.imprint) return '当前会话没有可用拓印'
   if (session.imprint.itemId !== session.activeItemId) return '拓印只绑定创建时的原物品'
   if (session.variant.kind === 'fractured' || [...session.state.prefixes, ...session.state.suffixes].some((entry) => entry.fractured)) return '拓印不能恢复到破裂物品'
@@ -107,7 +122,11 @@ function beastRecipeReason(dataset, base, session, recipe, registry, beastLevel)
   const influence = BEAST_INFLUENCE_RECIPES.find((entry) => entry.id === recipe.id)?.influence
   if (influence) {
     if (!session.state.influences.includes(influence)) return `仅能用于${recipe.label}物品`
-    return influenceCandidates(dataset, base, session, influence).length ? '' : `当前状态没有可添加的${recipe.label}词缀`
+    if (session.state.rarity !== 'rare') return '该配方仅能用于稀有物品'
+    if (affixCapacity(session.state, base, 'prefix') <= 0 && affixCapacity(session.state, base, 'suffix') <= 0) {
+      return '当前装备前后缀位已满'
+    }
+    return influenceCandidates(dataset, base, session, influence).length ? '' : `当前状态没有可添加的合法词缀`
   }
   if (recipe.id === 'add-random-meta') {
     if (session.state.rarity === 'normal') return '添加随机工艺元词缀不能用于普通物品，仅可用于魔法或稀有物品'
@@ -208,9 +227,9 @@ export function executeManualBeastcraft(dataset, inputSession, recipeId, input =
     const influence = BEAST_INFLUENCE_RECIPES.find((entry) => entry.id === recipe.id)?.influence
     if (influence) {
       const selected = pickBeastCandidate(influenceCandidates(dataset, base, session, influence), rng)
+      if (!selected) throw new Error('当前状态没有可添加的合法词缀')
       const added = rolledAffix(selected.modifier, selected.tier, rng)
       context.state[selected.modifier.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(added)
-      if (context.state.rarity === 'normal') context.state.rarity = 'magic'
       session.state = normalizeCraftState(context.state)
       details.addedModifier = structuredClone(added)
       details.influence = influence

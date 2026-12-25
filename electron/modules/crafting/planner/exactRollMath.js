@@ -3101,13 +3101,14 @@ export function solveEldritchSecondSideMDP({
     if (targetGroupIds.has(e.modifier.groupId) || (blockCraft && e.modifier.groupId === blockCraft.groupId)) continue
     grpWeights.set(e.modifier.groupId, (grpWeights.get(e.modifier.groupId) || 0) + e.weight)
   }
-  let sumW = 0
-  let sumW2 = 0
-  for (const w of grpWeights.values()) {
-    sumW += w
-    sumW2 += w * w
+  const junkGroupWeights = [...grpWeights.values()]
+  const remJunkWByCount = computeExactRemainingJunkWeights(junkGroupWeights, maxNonFrac)
+  const totalPureJunkW = junkGroupWeights.reduce((s, w) => s + w, 0)
+  const avgOneTargetGroupW = poolGroupCount > 0 ? targetModGroupW / poolGroupCount : 0
+  const removedJunkW = (count) => {
+    const c = Math.max(0, Math.min(maxNonFrac, Math.round(Number(count) || 0)))
+    return Math.max(0, totalPureJunkW - (remJunkWByCount[c] ?? 0))
   }
-  const avgJunkW = sumW > 0 ? sumW2 / sumW : 0
 
   // P0-2 & Opportunistic Finish: Track same-side finish bench target in {0:unseen, 1:low-tier conflict, 2:natural-hit >= required!}
   const sameSideBenchSpecs = (benchSpecs || []).filter(
@@ -3140,7 +3141,7 @@ export function solveEldritchSecondSideMDP({
     const removedFinishW = (bState > 0 && !blockMatchesFinish) ? finishTotalGroupW : 0
     const denom = Math.max(
       curHitW + curMissW > 0 ? (curHitW + curMissW) : 1,
-      totalW - removedBurnedW - removedBlockW - removedFinishW - junkCount * avgJunkW
+      totalW - removedBurnedW - removedBlockW - removedFinishW - removedJunkW(junkCount)
     )
     const pHit = curHitW > 0 ? Math.min(1, curHitW / denom) : 0
     const pBurn = curMissW > 0 ? Math.min(1 - pHit, curMissW / denom) : 0
@@ -3178,7 +3179,14 @@ export function solveEldritchSecondSideMDP({
         const curHitW = hSt === 0 ? (remPoolHitByBurn[Math.min(maxBurned, burnSt)] || 0) : 0
         const curMissW = hSt === 0 ? (remPoolMissByBurn[Math.min(maxBurned, burnSt)] || 0) : 0
         const remFinishW = (hasFinishModel && bSt === 0) ? finishTotalGroupW : 0
-        const remJunkW = Math.max(0, totalW - targetModGroupW - (hasFinishModel ? finishTotalGroupW : 0) - junkDrawn * avgJunkW)
+        // 匹配池（poolGroupCount >= 2）命中 1 条目标词进入 hSt=1 后，其余未抽中的匹配池词组仍属于可抽词池（归为杂词分母），不可白白抹除！
+        const remOtherPoolW = (hSt === 1 && poolGroupCount >= 2)
+          ? Math.max(0, (remPoolGroupWByBurn[Math.min(maxBurned, burnSt)] || 0) - avgOneTargetGroupW)
+          : 0
+        const remJunkW = Math.max(
+          0,
+          totalW - targetModGroupW - (hasFinishModel ? finishTotalGroupW : 0) - removedJunkW(junkDrawn) + remOtherPoolW
+        )
         const denom0 = curRemTargetW + remFinishW + remJunkW
         if (!(denom0 > 0)) {
           addP(k, prob)
@@ -3628,12 +3636,23 @@ export function solveLockedRerollWithFullBrickMarkov({
       unbrickAnnulsPerTry += pBoth * annulsBoth
       pUnbrickBrickStage1 += pBoth * pBrickFirst
     } else if (Number.isFinite(annulCostChaos) && annulCostChaos >= 0) {
+      // Exact absorbing expectation when BOTH firstSide (J1 junk) and secondSide (S mods) need >=1 annulment:
+      // Step 1 draws uniformly from (T + J1 + S):
+      //   - Hit T (T/tot): immediate brick, 1 annul used.
+      //   - Hit J1 (J1/tot): firstSide cleared; now need >=1 from S while (J1-1) neutral mods remain ->
+      //       pSurvive = S / (T + S), extra annuls = 1 + max(0, J1 - 1) / (T + S + 1).
+      //   - Hit S (S/tot): secondSide cleared; now need >=1 from J1 while (S-1) neutral mods remain ->
+      //       pSurvive = J1 / (T + J1), extra annuls = 1 + max(0, S - 1) / (T + J1 + 1).
       const tot = T + J1 + S
       const pSurviveBoth = tot > 0
         ? ((J1 / tot) * ((T + S) > 0 ? S / (T + S) : 0)) + ((S / tot) * ((T + J1) > 0 ? J1 / (T + J1) : 0))
         : 0
       const pBrickBoth = Math.max(0, 1 - pSurviveBoth)
-      const annulsBoth = tot > 0 ? 1 + (J1 + S) / tot : 1
+      const extraAfterJ1 = (T + S + 1) > 0 ? 1 + (Math.max(0, J1 - 1) / (T + S + 1)) : 1
+      const extraAfterS = (T + J1 + 1) > 0 ? 1 + (Math.max(0, S - 1) / (T + J1 + 1)) : 1
+      const annulsBoth = tot > 0
+        ? 1 + (J1 / tot) * extraAfterJ1 + (S / tot) * extraAfterS
+        : 1
       unbrickAnnulCostPerTry += pBoth * annulsBoth * annulCostChaos
       unbrickAnnulsPerTry += pBoth * annulsBoth
       pUnbrickBrickStage1 += pBoth * pBrickBoth
@@ -3878,13 +3897,13 @@ export function computeExactVeiledChaosMetrics({
     const missSecondFull = c2 >= maxSecond
     const missFirstFull = reqOpenFirstAfter > 0 && openFirstAfter < reqOpenFirstAfter
     if (missSecondFull) {
-      pMissFull += pState * (1 - pUnveil)
+      pMissFull += missProb
     }
     if (missFirstFull) {
-      pMissFullFirst += pState * (1 - pUnveil)
+      pMissFullFirst += missProb
     }
     if (missSecondFull && missFirstFull) {
-      pMissBothFull += pState * (1 - pUnveil)
+      pMissBothFull += missProb
     }
     if (c1 >= maxFirst && c1 > firstSideCount) {
       if (missSecondFull) pMissFirstGrewFull += missProb

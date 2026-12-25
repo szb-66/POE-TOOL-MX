@@ -535,13 +535,20 @@ test('无法骰出攻击限制新增池但不会保护已有攻击词缀免于�
   assert.equal(addedDefinition.tags.includes('attack') || addedDefinition.tags.includes('攻击'), false)
 })
 
-test('六势力配方只添加对应势力词缀', () => {
+test('六势力配方仅用于对应势力稀有物品并按崇高全池新增一条词缀', () => {
   const influencedBase = dataset.bases.find((entry) => entry.itemClass === 'Helmet' && entry.allowedVariants.includes('influenced'))
-  const current = createManualSession(dataset, { baseId: influencedBase.id, itemLevel: 100, variant: { kind: 'influenced', influences: ['shaper'] }, seed: 30 })
+  const normalSession = createManualSession(dataset, { baseId: influencedBase.id, itemLevel: 100, variant: { kind: 'influenced', influences: ['shaper'] }, seed: 30 })
+  assert.equal(recipe(normalSession, 'add-shaper-mod').canApply, false)
+  assert.match(recipe(normalSession, 'add-shaper-mod').unavailableReason, /稀有物品/)
+
+  const current = applyManualCurrency(dataset, normalSession, 'currency:alchemy').session
+  current.state.prefixes = current.state.prefixes.slice(0, 1)
+  current.state.suffixes = current.state.suffixes.slice(0, 1)
+  const beforeCount = affixes(current.state).length
   const result = applyManualBeastcraft(dataset, current, 'add-shaper-mod')
-  assert.equal(affixes(result.session.state).length, 1)
-  assert.equal(result.session.state.rarity, 'magic')
-  assert.equal(affixes(result.session.state)[0].source, 'shaper')
+  assert.equal(result.session.state.rarity, 'rare')
+  assert.equal(affixes(result.session.state).length, beforeCount + 1)
+  assert.ok(['natural', 'shaper'].includes(result.event.addedModifier.source))
   assert.match(recipe(result.session, 'add-elder-mod').unavailableReason, /裂界者/)
 })
 
@@ -722,8 +729,15 @@ test('溅血化石和共振器拒绝无腐化候选、镜像及已腐化状态',
   assert.equal(missingBloodstained.selectable, false)
   assert.match(missingBloodstained.unavailableReason, /没有已验证的腐化固定词缀候选/)
 
-  const jewelSession = createManualSession(dataset, { baseId: jewel.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 1 })
-  assert.match(listManualFossils(dataset, jewelSession).items.find((entry) => entry.id === 'bloodstained').unavailableReason, /不能用于该底材类别/)
+  const normalJewelSession = createManualSession(dataset, { baseId: jewel.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 1 })
+  assert.match(listManualFossils(dataset, normalJewelSession).items.find((entry) => entry.id === 'bloodstained').unavailableReason, /稀有物品|没有已验证的腐化固定词缀候选/)
+  const rareJewelSession = applyManualCurrency(dataset, normalJewelSession, 'currency:alchemy').session
+  assert.match(listManualFossils(dataset, rareJewelSession).items.find((entry) => entry.id === 'bloodstained').unavailableReason, /没有已验证的腐化固定词缀候选/)
+  const unsupportedBase = dataset.bases.find((base) => /Flask/i.test(base.itemClass))
+  if (unsupportedBase) {
+    const flaskSession = createManualSession(dataset, { baseId: unsupportedBase.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 1 })
+    assert.match(listManualFossils(dataset, flaskSession).items.find((entry) => entry.id === 'bloodstained').unavailableReason, /不能用于该底材类别/)
+  }
 
   const mirrored = rareSession(2)
   mirrored.state.mirrored = true

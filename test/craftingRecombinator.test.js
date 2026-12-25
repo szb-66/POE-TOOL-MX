@@ -316,15 +316,21 @@ test('3.30.0 抽槽概率表：1~3 词小池暴跌 vs 4~6 词大池高留存率�
   assert.ok(Math.abs(cnt2 / N - 0.042) < 0.015, `2 词池出 2 词率应逼近 4.2%，实得 ${(cnt2 / N * 100).toFixed(2)}%`)
   assert.ok(Math.abs(cnt1 / N - 0.814) < 0.025, `2 词池出 1 词率应逼近 81.4%，实得 ${(cnt1 / N * 100).toFixed(2)}%`)
 
-  // 3 词池（2+1）出 3 词率严格 0%
+  // 3 词池（2+1）按 PoE 1 3.30 实测表：0 词 0%、1 词 ~51.3%、2 词 ~42.7%、3 词 ~6.0%
   const a2 = makeItem(ring, { prefixes: [makeAffix(natPrefixes[0]), makeAffix(natPrefixes[1])] })
   const b1c = makeItem(ring, { prefixes: [makeAffix(natPrefixes[2])] })
+  let pool3Got0 = 0
+  let pool3Got2 = 0
   let pool3Got3 = 0
-  for (let i = 0; i < 600; i += 1) {
+  for (let i = 0; i < N; i += 1) {
     const out = executeUnpredictableRecombine(dataset, a2, b1c, rng)
+    if (out.state.prefixes.length === 0) pool3Got0 += 1
+    if (out.state.prefixes.length === 2) pool3Got2 += 1
     if (out.state.prefixes.length === 3) pool3Got3 += 1
   }
-  assert.equal(pool3Got3, 0, '3.30.0 3 词池出 3 词概率必须为 0%')
+  assert.equal(pool3Got0, 0, '3.30.0 3 词池出 0 词概率必须为 0%')
+  assert.ok(Math.abs(pool3Got2 / N - 0.427) < 0.03, `3 词池出 2 词率应逼近 42.7%，实得 ${(pool3Got2 / N * 100).toFixed(2)}%`)
+  assert.ok(Math.abs(pool3Got3 / N - 0.06) < 0.015, `3 词池出 3 词率应逼近 6.0%，实得 ${(pool3Got3 / N * 100).toFixed(2)}%`)
 
   // 6 词池（3+3）出 3 词率应逼近 70%
   const a3 = makeItem(ring, { prefixes: [makeAffix(natPrefixes[0]), makeAffix(natPrefixes[1]), makeAffix(natPrefixes[2])] })
@@ -914,9 +920,9 @@ test('红队回归 OOS-5（P1-2）：随机重铸大池 → 古灵混沌石按 h
   const unpredEldPlan = optRes.plans.find(
     (p) => p.policy?.kind === 'two-side-staged'
       && p.policy?.stage1Policy?.kind === 'recombine-unpredictable'
-      && p.policy?.stage2?.mode === 'eldritch-chaos'
+      && (p.policy?.stage2?.mode === 'eldritch-chaos' || p.policy?.stage2?.mode === 'eldritch-mdp')
   )
-  assert.ok(unpredEldPlan, '候选方案中应包含「随机重铸大池 → 古灵混沌石」两阶段路线')
+  assert.ok(unpredEldPlan, '候选方案中应包含「随机重铸大池 → 古灵第二侧」两阶段路线')
 
   const mc = simulatePolicyMonteCarlo(unpredEldPlan.policy, {
     dataset,

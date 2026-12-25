@@ -121,7 +121,10 @@ export function executeManualInfluenceCraft(dataset, inputSession, actionId) {
     details.influenceChange = { before: [], after: [definition.influence] }
     details.addedInfluenceModifier = structuredClone(session.state.prefixes[prefixCount] ?? session.state.suffixes[suffixCount])
   } else if (definition.kind === 'dominance') {
-    const pairs = dominancePairs(dataset, session)
+    const pairs = dominancePairs(dataset, session, rng)
+    if (!pairs.length) {
+      throw new Error('部分锁词本次随机保护了全部可移除势力词缀，没有合法的统御宝珠配对')
+    }
     const removableEntries = []
     const upgradesByRemoval = new Map()
     for (const pair of pairs) {

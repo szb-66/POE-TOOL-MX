@@ -62,7 +62,8 @@ export const BEAST_INFLUENCE_RECIPES = Object.freeze([
   ['warlord', '督军', 'Fenumal Scrabbler']
 ].map(([influence, label, beast]) => ({
   id: `add-${influence}-mod`, influence, label, beast, secondaryBeast: 'Craicic Maw',
-  name: `添加一条${label}词缀`, category: 'influence', supported: true
+  name: `向${label}物品添加一条随机词缀`, category: 'influence', supported: true,
+  effect: `向${label}稀有物品随机添加一条合法词缀（等同普通崇高石，从常规与势力词池抽取，不保证必出势力词缀）`
 })))
 
 const ASPECTS = [
