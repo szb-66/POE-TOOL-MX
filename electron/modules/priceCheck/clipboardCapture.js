@@ -15,6 +15,58 @@ export const DEFAULT_COPY_HOLD_MS = 10
 export const RETRY_COPY_HOLD_MS = 16
 
 const CLIPBOARD_CAPTURE_SENTINEL_PATTERN = /^__poe_price_check_[0-9a-f-]+__$/i
+const CJK_UNIFIED_CHAR_RE = /[\u4E00-\u9FFF]/
+const CJK_AT_LEAST_TWO_RE = /[\u4E00-\u9FFF]{2,}/
+const POE_CN_MOJIBAKE_STRUCTURE_RE = /(?:(?:物品类别|稀\s*有\s*度|物品等级)\s*[:：]|\{\s*(?:基底属性|基底词缀|前缀属性|前缀词缀|后缀属性|后缀词缀|传奇属性|传奇词缀|大师级|分裂|隐匿|附魔|腐化|工艺))/
+const MIN_GBK_SIGNED_CHAR_MOJIBAKE_COUNT = 6
+
+let cachedGbkDecoder = undefined
+
+function getGbkDecoder() {
+  if (cachedGbkDecoder !== undefined) return cachedGbkDecoder
+  try {
+    cachedGbkDecoder = new TextDecoder('gbk', { fatal: false })
+  } catch {
+    cachedGbkDecoder = null
+  }
+  return cachedGbkDecoder
+}
+
+/**
+ * 确定性恢复国服剪贴板偶发 GBK signed-char -> UTF-16 (0xFF80..0xFFFF) 符号扩展乱码。
+ * 仅在同时满足纯 ASCII + 0xFF80..0xFFFF 码位边界、高位扩展字节数 >= 6、无常规汉字、
+ * GBK 解码无 U+FFFD 替换符且命中中文 PoE 物品结构特征时替换，确保对正常中英日文零误伤。
+ */
+export function recoverGbkSignedCharMojibake(text) {
+  if (typeof text !== 'string' || text.length < MIN_GBK_SIGNED_CHAR_MOJIBAKE_COUNT) return text
+  if (CJK_UNIFIED_CHAR_RE.test(text)) return text
+  const bytes = new Uint8Array(text.length)
+  let highCount = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const cp = text.charCodeAt(i)
+    if (cp <= 0x7F) {
+      bytes[i] = cp
+    } else if (cp >= 0xFF80 && cp <= 0xFFFF) {
+      bytes[i] = cp & 0xFF
+      highCount += 1
+    } else {
+      return text
+    }
+  }
+  if (highCount < MIN_GBK_SIGNED_CHAR_MOJIBAKE_COUNT) return text
+  const decoder = getGbkDecoder()
+  if (!decoder) return text
+  let decoded
+  try {
+    decoded = decoder.decode(bytes)
+  } catch {
+    return text
+  }
+  if (!decoded || decoded.includes('\uFFFD')) return text
+  if (!CJK_AT_LEAST_TWO_RE.test(decoded)) return text
+  if (!POE_CN_MOJIBAKE_STRUCTURE_RE.test(decoded)) return text
+  return decoded
+}
 
 function normalizeCopyHoldMs(value) {
   const numeric = Number(value)
@@ -519,7 +571,7 @@ export async function captureFreshClipboardText({
       const afterRetry = clipboard.readText()
       if (afterRetry && afterRetry !== sentinel && !isClipboardCaptureSentinel(afterRetry)) {
         restorePreviousIfOwned(afterRetry)
-        return afterRetry
+        return recoverGbkSignedCharMojibake(afterRetry)
       }
       return null
     }
@@ -528,7 +580,7 @@ export async function captureFreshClipboardText({
       const current = clipboard.readText()
       if (current && current !== sentinel && !isClipboardCaptureSentinel(current)) {
         restorePreviousIfOwned(current)
-        return current
+        return recoverGbkSignedCharMojibake(current)
       }
       if (!retried && shouldRetryCopy && Date.now() - startedAt >= retryCopyAfterMs) {
         const retryText = await performRetryCopy()
@@ -540,7 +592,7 @@ export async function captureFreshClipboardText({
     let finalText = clipboard.readText()
     if (finalText && finalText !== sentinel && !isClipboardCaptureSentinel(finalText)) {
       restorePreviousIfOwned(finalText)
-      return finalText
+      return recoverGbkSignedCharMojibake(finalText)
     }
     // 防止单次事件循环抖动导致尚未补发重试即直接越过 deadline 丢掉唯一一次重试机会
     if (!retried && shouldRetryCopy) {
@@ -554,7 +606,7 @@ export async function captureFreshClipboardText({
         finalText = clipboard.readText()
         if (finalText && finalText !== sentinel && !isClipboardCaptureSentinel(finalText)) {
           restorePreviousIfOwned(finalText)
-          return finalText
+          return recoverGbkSignedCharMojibake(finalText)
         }
       }
     }

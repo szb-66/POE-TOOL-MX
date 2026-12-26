@@ -161,6 +161,7 @@ _TRAILING_PRICE_PAREN_RE = re.compile(
 )
 _EXTRA_DECORATION_CHARS = frozenset("*※•·‧・")
 _EDGE_VARIATION_CHARS = frozenset("\ufe0e\ufe0f")
+_POE_RICH_TEXT_TAG_RE = re.compile(r"<[A-Za-z][A-Za-z0-9_:-]{0,31}>\{([^{}]*)\}")
 DEFAULT_DECORATION_RULES = {
     "extraDecorationChars": "*※•·‧・",
     "edgeVariationChars": "\ufe0e\ufe0f",
@@ -235,6 +236,8 @@ def _resolve_decoration_rules(decoration_rules=None):
 
 
 def _is_decoration_symbol(ch, extra_chars=_EXTRA_DECORATION_CHARS, strip_pua=True):
+    if ch in ("<", ">"):
+        return False
     if ch in extra_chars:
         return True
     cat = unicodedata.category(ch)
@@ -1594,6 +1597,16 @@ def detected_item_name(header_lines):
     return candidates[-1] if candidates else "未检测到物品"
 
 
+def _unwrap_poe_rich_text_tags(value):
+    current = value
+    for _ in range(8):
+        next_val = _POE_RICH_TEXT_TAG_RE.sub(r"\1", current)
+        if next_val == current:
+            break
+        current = next_val
+    return current
+
+
 def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decoration_rules=None):
     original = _ZERO_WIDTH_RE.sub("", str(actual or "")).strip()
     if not original:
@@ -1612,7 +1625,9 @@ def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decorati
     allow_fullwidth = bool(strip_fullwidth_brackets) and strip_fw_currency
     current = original
     for _ in range(8):
-        next_val = _SQUARE_TAG_RE.sub("", current).strip() if strip_square else current
+        next_val = _unwrap_poe_rich_text_tags(current).strip()
+        if strip_square:
+            next_val = _SQUARE_TAG_RE.sub("", next_val).strip()
         if strip_parens:
             lead_paren = _LEADING_PAREN_RE.match(next_val)
             if lead_paren and any(_is_decoration_symbol(ch, extra_chars, strip_pua) for ch in lead_paren.group(1)):

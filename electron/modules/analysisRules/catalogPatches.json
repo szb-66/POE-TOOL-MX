@@ -21,6 +21,36 @@
         "queryType": "觉醒者托尔曼 ",
         "category": "monster",
         "unique": false
+      },
+      {
+        "name": "起源者的崇高石",
+        "baseType": "起源者的崇高石",
+        "category": "currency",
+        "unique": false
+      },
+      {
+        "name": "折射之雾",
+        "baseType": "折射之雾",
+        "category": "currency",
+        "unique": false
+      },
+      {
+        "name": "秽生增幅石",
+        "baseType": "秽生增幅石",
+        "category": "currency",
+        "unique": false
+      },
+      {
+        "name": "秽生富豪石",
+        "baseType": "秽生富豪石",
+        "category": "currency",
+        "unique": false
+      },
+      {
+        "name": "秽生崇高石",
+        "baseType": "秽生崇高石",
+        "category": "currency",
+        "unique": false
       }
     ],
     "addStats": [],

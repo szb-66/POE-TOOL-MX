@@ -6,6 +6,7 @@
  */
 
 const ZERO_WIDTH_RE = /[\u200b-\u200d\ufeff]/gu
+const POE_RICH_TEXT_TAG_RE = /<[A-Za-z][A-Za-z0-9_:-]{0,31}>\{([^{}]*)\}/gu
 const SQUARE_TAG_RE = /\[[^\[\]]*\]/gu
 const LEADING_PAREN_RE = /^[（(]([^（）()]*)[）)]\s*/u
 const TRAILING_PAREN_RE = /[（(]([^（）()]*)[）)]$/u
@@ -86,6 +87,7 @@ export function normalizeItemNameDecorationRules(rawRules = null) {
 }
 
 function isDecorationSymbol(ch, extraSet, stripPrivateUseArea) {
+  if (ch === '<' || ch === '>') return false
   if (extraSet.has(ch)) return true
   if (SYMBOL_CHAR_RE.test(ch)) return true
   if (stripPrivateUseArea && PUA_CHAR_RE.test(ch)) return true
@@ -105,6 +107,16 @@ function hasDecorationSymbol(text, extraSet, stripPrivateUseArea) {
   return false
 }
 
+function unwrapPoeRichTextTags(value) {
+  let current = value
+  for (let i = 0; i < 8; i += 1) {
+    const next = current.replace(POE_RICH_TEXT_TAG_RE, '$1')
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
 export function stripItemNameDecorations(value, { stripFullwidthBrackets = false, rules = null } = {}) {
   const original = String(value || '').replace(ZERO_WIDTH_RE, '').trim()
   if (!original) return ''
@@ -119,7 +131,7 @@ export function stripItemNameDecorations(value, { stripFullwidthBrackets = false
 
   let current = original
   for (let round = 0; round < 8; round += 1) {
-    let next = current
+    let next = unwrapPoeRichTextTags(current).trim()
     if (effectiveRules.stripSquareTags) {
       next = next.replace(SQUARE_TAG_RE, '').trim()
     }

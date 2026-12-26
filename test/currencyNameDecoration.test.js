@@ -270,7 +270,12 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     ['★知识卷轴=<1C★', true, '知识卷轴'],
     ['【T4】知识卷轴=<1C', true, '知识卷轴'],
     ['Scroll of Wisdom=<1c', true, 'Scroll of Wisdom'],
-    ['猎首【仿品】=<20D', false, '猎首【仿品】']
+    ['猎首【仿品】=<20D', false, '猎首【仿品】'],
+    ['<efarmLucky>{[♥]神圣石}', true, '神圣石'],
+    ['<efarmVeryLucky>{[升]悲痛之尖啸精华}', true, '悲痛之尖啸精华'],
+    ['<efarmDangerous>{[瓦]忌惮之破空精华}', true, '忌惮之破空精华'],
+    ['卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}', true, '卡兰德的魔镜'],
+    ['神恩之贤主钉<prophecy>{[112c]}', true, '神恩之贤主钉']
   ]
 
   const preserveCases = [
@@ -292,7 +297,11 @@ test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且�
     ['=0.06C', true, '=0.06C'],
     ['=<1C', true, '=<1C'],
     ['<1C', true, '<1C'],
-    ['(<1C)', true, '(<1C)']
+    ['(<1C)', true, '(<1C)'],
+    ['>10%', false, '>10%'],
+    ['<5%', false, '<5%'],
+    ['普通{文本}', false, '普通{文本}'],
+    ['<efarmLucky>{}', true, '<efarmLucky>{}']
   ]
 
   const allCases = [...positiveCases, ...preserveCases]

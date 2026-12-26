@@ -520,7 +520,7 @@ export function schedulePostWindowServices({
     await services.chaosRecipeService.restoreAuth()
     registerUniqueItemImageProtocol({ protocol, net, repository: services.uniqueItemImages })
     try {
-      await services.priceCheckService.refreshCatalog()
+      await services.priceCheckService.refreshCatalog({ source: 'background' })
     } catch (error) {
       startupLog.record({
         phase: 'price-check-catalog',

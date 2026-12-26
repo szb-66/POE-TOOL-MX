@@ -74,8 +74,10 @@ export function classifyPriceCheckFailure(error, context = {}) {
   const rawCode = String(error?.code || '').trim()
   const upperCode = rawCode.toUpperCase()
   const lowerCode = rawCode.toLowerCase()
+  const failureCode = String(error?.failureCode || '').trim().toUpperCase()
   const message = String(error?.message || '').trim()
   const details = (error?.details && typeof error.details === 'object') ? error.details : {}
+  const officialMessage = String(details.officialMessage || '').trim()
   const status = Number(details.status ?? error?.status)
   const itemText = typeof context?.itemText === 'string' ? context.itemText : ''
   const affixPatchFlag = Boolean(
@@ -132,8 +134,10 @@ export function classifyPriceCheckFailure(error, context = {}) {
   if (
     upperCode === 'IDENTITY_UNRESOLVED'
     || upperCode === 'ITEM_PARSE_FAILED'
+    || failureCode === 'UNKNOWN_ITEM_BASE_TYPE'
     || ['parse', 'model', 'resolve'].includes(stage)
-    || /无法解析|解析失败|无法识别物品|无法确定物品身份|缺少物品文本/.test(message)
+    || /无法解析|解析失败|无法识别物品|无法确定物品身份|缺少物品文本|不认识物品底材/.test(message)
+    || /unknown item(?:\s+base\s+type|\s+name)?/i.test(officialMessage)
   ) {
     return { stage: stage === 'unknown' ? 'parse' : stage, reason: 'parse_failed' }
   }

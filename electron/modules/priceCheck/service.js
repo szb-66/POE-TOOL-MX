@@ -19,7 +19,7 @@ import { POE_CN_TRADE_ORIGIN } from './client.js'
 import { resolveCatalogStat, warmTradeCatalogIndexes } from './catalog.js'
 import { createMercenaryWarrantResolver } from './mercenary.js'
 import { createPriceCheckErrorLog } from './errorLog.js'
-import { isClipboardCaptureSentinel } from './clipboardCapture.js'
+import { isClipboardCaptureSentinel, recoverGbkSignedCharMojibake } from './clipboardCapture.js'
 import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedbackPolicy.js'
 import { classifyPriceCheckFailure } from '../../../shared/priceCheckFailure.js'
 import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
@@ -2146,9 +2146,14 @@ export class PriceCheckService {
     }
   }
 
-  async refreshCatalog() {
+  async refreshCatalog({ source = 'manual' } = {}) {
     if (!this.catalogRefresher) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持刷新交易目录')
-    if (this.catalogRefreshPending) return this.catalogRefreshPending
+    const isBackgroundRefresh = source === 'background'
+    if (this.catalogRefreshPending) {
+      if (!isBackgroundRefresh) this.catalogRefreshRecordFailure = true
+      return this.catalogRefreshPending
+    }
+    this.catalogRefreshRecordFailure = !isBackgroundRefresh
     this.catalogStatus = {
       ...this.catalogStatus,
       loading: true,
@@ -2175,7 +2180,12 @@ export class PriceCheckService {
         return this.catalogStatus
       })
       .catch((error) => {
-        this.recordFailure('catalog', error)
+        const hasFallbackCatalog = Boolean(
+          this.catalog && Array.isArray(this.catalog.items) && this.catalog.items.length > 0
+        )
+        if (this.catalogRefreshRecordFailure || !hasFallbackCatalog) {
+          this.recordFailure('catalog', error)
+        }
         this.catalogStatus = {
           ...this.catalogStatus,
           provider: this.catalogStatus.provider || 'bundled',
@@ -2186,7 +2196,10 @@ export class PriceCheckService {
         this.updateOverlay({ catalog: this.catalogStatus })
         throw error
       })
-      .finally(() => { this.catalogRefreshPending = null })
+      .finally(() => {
+        this.catalogRefreshPending = null
+        this.catalogRefreshRecordFailure = false
+      })
     return this.catalogRefreshPending
   }
 
@@ -2677,7 +2690,7 @@ export class PriceCheckService {
   parse(text, options = {}, { extraTexts = [] } = {}) {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
-    let input = String(text || '')
+    let input = recoverGbkSignedCharMojibake(String(text || ''))
     if (isClipboardCaptureSentinel(input)) {
       throw createSentinelCaptureError()
     }
@@ -2925,7 +2938,7 @@ export class PriceCheckService {
     const localizationRevision = this.localizationRevision
     options = this.sanitizeOptions(options)
     queryImmediately = queryImmediately === true
-    const rawItemText = typeof text === 'string' ? text : ''
+    const rawItemText = typeof text === 'string' ? recoverGbkSignedCharMojibake(text) : ''
     if (rawItemText && !isClipboardCaptureSentinel(rawItemText)) {
       this.consecutiveClipboardCaptureEmptyCount = 0
     } else if (model) {
@@ -3180,11 +3193,19 @@ export class PriceCheckService {
           const baseType = String(
             effectiveQuery.query?.type?.option || effectiveQuery.query?.type || currentModel.identity?.type || ''
           ).trim()
-          throw new ChaosRecipeError(
+          const parsedStatus = Number(error?.details?.status ?? error?.status)
+          const status = Number.isInteger(parsedStatus) && parsedStatus > 0 ? parsedStatus : undefined
+          const wrapped = new ChaosRecipeError(
             CHAOS_ERROR_CODES.INVALID_REQUEST,
             `${this.client.server?.label || '国服'}交易接口不认识物品底材“${baseType || '未知'}”，请重新复制物品；如果这是通货，请使用游戏内货币兑换`,
-            { baseType, officialMessage: error.details?.officialMessage }
+            {
+              baseType,
+              officialMessage: error.details?.officialMessage,
+              ...(status !== undefined ? { status } : {})
+            }
           )
+          wrapped.failureCode = 'UNKNOWN_ITEM_BASE_TYPE'
+          throw wrapped
         } else {
           throw error
         }
