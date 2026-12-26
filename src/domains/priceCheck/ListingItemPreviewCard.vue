@@ -14,47 +14,63 @@
         >{{ line }}</span>
       </div>
     </header>
-    <section v-if="preview.statsSummary?.length || preview.quality > 0 || preview.sockets" class="lpc-section">
-      <div v-if="preview.quality > 0" class="lpc-chip quality">{{ uiText.quality }} +{{ preview.quality }}%</div>
-      <div v-for="stat in preview.statsSummary" :key="stat.key" class="lpc-stat-item">
-        <small>{{ stat.label }}: </small><b>{{ stat.value }}</b>
+    <section v-if="preview.statsSummary?.length || preview.quality > 0 || preview.sockets" class="lpc-section lpc-props-section">
+      <div v-if="preview.quality > 0" class="lpc-prop-row lpc-chip quality">
+        <small>{{ uiText.quality }}: </small><b :class="{ 'is-augmented': preview.qualityAugmented !== false }">+{{ preview.quality }}%</b>
       </div>
-      <div v-if="preview.sockets" class="lpc-chip sockets" :title="preview.sockets.text">
-        {{ socketsSummaryText(preview.sockets) }}
-        {{ preview.sockets.text }}
+      <div v-for="stat in preview.statsSummary" :key="stat.key" class="lpc-prop-row lpc-stat-item">
+        <small>{{ stat.label }}: </small><b :class="{ 'is-augmented': stat.augmented }">{{ stat.value }}</b>
+      </div>
+      <div v-if="preview.sockets" class="lpc-prop-row lpc-chip sockets" :title="preview.sockets.text">
+        <span class="lpc-prop-label">{{ socketsSummaryText(preview.sockets) }}</span>
+        {{ ' ' }}<b class="lpc-prop-value">{{ preview.sockets.text }}</b>
       </div>
     </section>
-    <section v-if="preview.itemLevel || preview.bindingText || preview.requirements?.length" class="lpc-section">
-      <div v-if="preview.itemLevel">{{ uiText.itemLevel }}: <b>{{ preview.itemLevel }}</b></div>
-      <div v-if="preview.bindingText">{{ preview.bindingText }}</div>
-      <div v-if="preview.requirements?.length">{{ uiText.requires }}
-        <span v-for="(req, i) in preview.requirements" :key="i">{{ i ? uiText.reqSep : '' }}{{ req.name }}<template v-if="req.value">{{ ' ' }}<b>{{ req.value }}</b></template></span>
+    <section v-if="preview.itemLevel || preview.bindingText || preview.requirements?.length" class="lpc-section lpc-meta-section">
+      <div v-if="preview.itemLevel" class="lpc-prop-row">
+        <span class="lpc-prop-label">{{ uiText.itemLevel }}: </span><b class="lpc-prop-value">{{ preview.itemLevel }}</b>
+      </div>
+      <div v-if="preview.bindingText" class="lpc-prop-row lpc-binding-row">
+        <template v-if="bindingParts">
+          <span class="lpc-prop-label">{{ bindingParts.label }}: </span><b class="lpc-prop-value">{{ bindingParts.value }}</b>
+        </template>
+        <span v-else class="lpc-prop-label">{{ preview.bindingText }}</span>
+      </div>
+      <div v-if="preview.requirements?.length" class="lpc-prop-row lpc-req-row">
+        <span class="lpc-prop-label">{{ uiText.requires }}</span>
+        <span v-for="(req, i) in preview.requirements" :key="i" class="lpc-req-item">
+          <span v-if="i" class="lpc-prop-label">{{ uiText.reqSep }}</span>
+          <template v-else>{{ ' ' }}</template>
+          <template v-if="isValueFirstRequirement(req)">
+            <b class="lpc-prop-value">{{ req.value }}</b>{{ ' ' }}<span class="lpc-prop-label">{{ req.name }}</span>
+          </template>
+          <template v-else>
+            <span class="lpc-prop-label">{{ req.name }}</span><template v-if="req.value">{{ ' ' }}<b class="lpc-prop-value">{{ req.value }}</b></template>
+          </template>
+        </span>
       </div>
     </section>
 
-    <section v-for="block in modifierBlocks" :key="block.key" class="lpc-section">
-      <div v-for="group in block.groups" :key="group.type" class="lpc-mod-group" :class="`mod-type-${group.type}`">
+    <section v-for="block in modifierBlocks" :key="block.key" class="lpc-section lpc-mods-section">
+      <div
+        v-for="(group, gIdx) in block.groups"
+        :key="`${group.type}-${gIdx}`"
+        class="lpc-mod-group"
+        :class="`mod-type-${group.type}`"
+      >
         <div
           v-for="(mod, mIdx) in group.mods"
-          :key="`${group.type}-${mIdx}`"
+          :key="`${group.type}-${gIdx}-${mIdx}`"
           class="lpc-mod-row"
-          :class="{ 'is-matched': isMatchedMod(mod) }"
+          :class="[mod.modType ? `mod-type-${mod.modType}` : '', { 'is-matched': isMatchedMod(mod) }]"
         >
-          <span
-            v-if="modCaption(group.type, mod)"
-            class="lpc-mod-badge"
-            :class="`badge-${group.type}`"
-          >
-            {{ modCaption(group.type, mod) }}
-          </span>
-          <span
-            v-if="resolveTierText(mod)"
-            class="lpc-mod-tier"
+          <div
+            v-if="resolveModMetaHeader(group.type, mod)"
+            class="lpc-mod-meta"
             :class="[tierToneClass(mod), mod.affixType ? `affix-${mod.affixType}` : '']"
           >
-            {{ resolveTierText(mod) }}
-          </span>
-          <span v-if="mod.affixNames?.length" class="lpc-mod-badge">{{ mod.affixNames.join(' / ') }}</span>
+            {{ resolveModMetaHeader(group.type, mod) }}
+          </div>
           <span class="lpc-mod-text">
             <template v-for="(seg, sIdx) in modSegments(mod)" :key="sIdx">
               <span
@@ -102,17 +118,19 @@ const props = defineProps({
   pinned: { type: Boolean, default: false }
 })
 
-const GROUP_BADGES = {
-  enchant: { cn: '附魔', tw: '附魔', en: 'Ench' },
-  implicit: { cn: '基底', tw: '固定', en: 'Imp' },
-  utility: { cn: '功能', tw: '功能', en: 'Util' },
-  fractured: { cn: '破裂', tw: '破裂', en: 'Frac' },
-  veiled: { cn: '隐匿', tw: '隱匿', en: 'Veil' },
-  crafted: { cn: '工艺', tw: '工藝', en: 'Craft' },
-  mutated: { cn: '变异', tw: '變異', en: 'Mut' },
-  scourge: { cn: '天灾', tw: '災魘', en: 'Scrg' },
-  crucible: { cn: '熔炉', tw: '熔爐', en: 'Cruc' }
+const GROUP_FALLBACK_HEADERS = {
+  enchant: { cn: '附魔基底属性', tw: '附魔固定屬性', en: 'Enchantment Modifier' },
+  implicit: { cn: '基底属性', tw: '固定屬性', en: 'Implicit Modifier' },
+  utility: { cn: '功能', tw: '功能', en: 'Utility' },
+  fractured: { cn: '破碎的属性', tw: '已破裂屬性', en: 'Fractured Modifier' },
+  veiled: { cn: '隐匿', tw: '隱匿', en: 'Veiled' },
+  crafted: { cn: '大师级 工艺属性', tw: '已大師工藝屬性', en: 'Master Crafted Modifier' },
+  mutated: { cn: '变异', tw: '變異', en: 'Mutated' },
+  scourge: { cn: '天灾词缀', tw: '災魘詞綴', en: 'Scourge Modifier' },
+  crucible: { cn: '熔炉天赋', tw: '熔火天賦', en: 'Crucible Modifier' }
 }
+
+const VALUE_FIRST_ATTR_NAMES = new Set(['力量', '敏捷', '智慧'])
 
 const lang = computed(() => (props.language === 'en' || props.language === 'tw' ? props.language : 'cn'))
 
@@ -121,7 +139,7 @@ const UI_TEXTS = {
     quality: '品质',
     itemLevel: '物品等级',
     requires: '需求',
-    reqSep: '、',
+    reqSep: ', ',
     q20Quality: '20%品质',
     pinned: '已展开',
     rangeFallback: '词条浮动区间'
@@ -130,7 +148,7 @@ const UI_TEXTS = {
     quality: '品質',
     itemLevel: '物品等級',
     requires: '需求',
-    reqSep: '、',
+    reqSep: ', ',
     q20Quality: '20%品質',
     pinned: '已展開',
     rangeFallback: '詞綴浮動區間'
@@ -147,6 +165,20 @@ const UI_TEXTS = {
 }
 
 const uiText = computed(() => UI_TEXTS[lang.value] || UI_TEXTS.cn)
+
+const bindingParts = computed(() => {
+  const raw = String(props.preview?.bindingText || '').trim()
+  if (!raw) return null
+  const match = raw.match(/^([^:：]+)\s*[:：]\s*(.+)$/)
+  if (!match) return null
+  return { label: match[1].trim(), value: match[2].trim() }
+})
+
+function isValueFirstRequirement(req) {
+  if (!req || lang.value === 'en') return false
+  return VALUE_FIRST_ATTR_NAMES.has(String(req.name || '').trim())
+    && /^\d+$/.test(String(req.value || '').trim())
+}
 
 function socketsSummaryText(sockets) {
   if (!sockets) return ''
@@ -195,7 +227,7 @@ function titleUnits(line) {
 const dustTitle = computed(() => (lang.value === 'en' ? 'Thaumaturgic Dust' : (lang.value === 'tw' ? '奇術魔塵' : '奇术之尘')))
 const dustPerChaosSuffix = computed(() => (lang.value === 'en' ? '/ C' : '尘/C'))
 
-// 数据源按来源拆分词缀。相邻的外延、工艺、破裂等同属一块，沿用原顺序。
+// 数据源按来源拆分词缀。相邻的外延、工艺、破裂等同属一块，沿用已排好序的顺序。
 const modifierBlocks = computed(() => {
   const groups = (props.preview?.modGroups || []).filter(group => group.mods?.length)
   const baseTypes = new Set(['implicit', 'enchant'])
@@ -205,38 +237,90 @@ const modifierBlocks = computed(() => {
   ].filter(block => block.groups.length)
 })
 
-function modCaption(type, mod) {
-  if (mod.corruptedImplicit) return { cn: '腐化基底属性', tw: '汙染固定屬性', en: 'Corrupted implicit' }[lang.value]
-  if (showGroupBadge(type)) return groupBadgeLabel(type, mod)
-  if (type === 'explicit' && props.preview.rarity === 'unique') {
-    return { cn: '传奇属性', tw: '傳奇屬性', en: 'Unique modifier' }[lang.value]
-  }
+function extractFallbackTierNumbers(mod) {
+  if (!mod) return ''
+  if (mod.affixType === 'mixed' && mod.tier) return String(mod.tier)
+  if (Array.isArray(mod.tierRanks) && mod.tierRanks.length) return mod.tierRanks.join('+')
+  if (Number.isInteger(mod.tierRank) && mod.tierRank >= 0) return String(mod.tierRank)
+  const raw = String(mod.tier || '').trim().toUpperCase()
+  if (!raw) return ''
+  const nums = [...raw.matchAll(/[PS](\d+)/g)].map((m) => Number(m[1]))
+  if (nums.length) return nums.join('+')
   return ''
 }
 
-function showGroupBadge(type) {
-  return type !== 'explicit' && Boolean(GROUP_BADGES[type])
-}
-
-function groupBadgeLabel(type, mod) {
-  if (type === 'crafted' && mod?.craftedBadgeLabel) {
-    return mod.craftedBadgeLabel
-  }
-  return GROUP_BADGES[type]?.[lang.value] || GROUP_BADGES[type]?.cn || type
-}
-
-function resolveTierText(mod) {
-  if (!mod) return ''
-  if (mod.tierLabel) return mod.tierLabel
+function inferFallbackAffixSide(mod) {
+  if (!mod) return null
+  if (mod.affixType) return mod.affixType
+  if (mod.craftedAffix) return mod.craftedAffix
   const raw = String(mod.tier || '').trim().toUpperCase()
-  if (!raw) return ''
-  const match = raw.match(/^([PS])(\d+)$/)
-  if (!match) return raw
-  if (lang.value === 'en') return raw
-  const affixWord = match[1] === 'P'
-    ? (lang.value === 'tw' ? '前綴' : '前缀')
-    : (lang.value === 'tw' ? '後綴' : '后缀')
-  return `${affixWord} T${Number(match[2])}`
+  if (/^P\d+/.test(raw)) return 'prefix'
+  if (/^S\d+/.test(raw)) return 'suffix'
+  return null
+}
+
+function resolveModMetaHeader(groupType, mod) {
+  if (!mod) return ''
+  const targetLang = lang.value
+  if (mod.metaHeader && (!mod.metaHeaderLang || mod.metaHeaderLang === targetLang)) {
+    return mod.metaHeader
+  }
+
+  const effectiveType = mod.modType || groupType
+  const tags = Array.isArray(mod.tags) && mod.tags.length ? mod.tags : []
+  const tagSuffix = tags.length ? ` — ${tags.join(', ')}` : ''
+  const names = Array.isArray(mod.affixNames) && mod.affixNames.length ? mod.affixNames : []
+  const quoteNames = names.length ? ` "${names.join(' / ')}"` : ''
+
+  const tierWord = targetLang === 'en' ? 'Tier' : (targetLang === 'tw' ? '階級' : '等阶')
+  const prefixTitle = targetLang === 'en' ? 'Prefix Modifier' : (targetLang === 'tw' ? '前綴屬性' : '前缀属性')
+  const suffixTitle = targetLang === 'en' ? 'Suffix Modifier' : (targetLang === 'tw' ? '後綴屬性' : '后缀属性')
+  const mixedTitle = targetLang === 'en' ? 'Prefix / Suffix Modifier' : (targetLang === 'tw' ? '前綴屬性 / 後綴屬性' : '前缀属性 / 后缀属性')
+
+  if (mod.corruptedImplicit) {
+    const base = targetLang === 'en' ? 'Corrupted implicit' : (targetLang === 'tw' ? '汙染固定屬性' : '腐化基底属性')
+    return `${base}${tagSuffix}`
+  }
+
+  const side = inferFallbackAffixSide(mod)
+  const tierNums = extractFallbackTierNumbers(mod)
+  const tierPart = tierNums ? ` (${tierWord}: ${tierNums})` : ''
+
+  if (effectiveType === 'crafted') {
+    const craftedPrefix = targetLang === 'en' ? 'Master Crafted' : (targetLang === 'tw' ? '已大師工藝' : '大师级')
+    const sideTitle = side === 'prefix'
+      ? prefixTitle
+      : (side === 'suffix' ? suffixTitle : (targetLang === 'en' ? 'Modifier' : (targetLang === 'tw' ? '工藝屬性' : '工艺属性')))
+    return `${craftedPrefix} ${sideTitle}${quoteNames}${tierPart}${tagSuffix}`
+  }
+
+  if (effectiveType === 'fractured') {
+    const fracPrefix = targetLang === 'en' ? 'Fractured' : (targetLang === 'tw' ? '已破裂' : '破碎的')
+    const sideTitle = side === 'prefix'
+      ? prefixTitle
+      : (side === 'suffix'
+        ? suffixTitle
+        : (side === 'mixed' ? mixedTitle : (targetLang === 'en' ? 'Modifier' : (targetLang === 'tw' ? '屬性' : '属性'))))
+    return `${fracPrefix} ${sideTitle}${quoteNames}${tierPart}${tagSuffix}`
+  }
+
+  if (effectiveType === 'explicit') {
+    if (side === 'prefix' || side === 'suffix' || side === 'mixed') {
+      const sideTitle = side === 'prefix' ? prefixTitle : (side === 'suffix' ? suffixTitle : mixedTitle)
+      return `${sideTitle}${quoteNames}${tierPart}${tagSuffix}`
+    }
+    if (props.preview?.rarity === 'unique') {
+      const base = targetLang === 'en' ? 'Unique Modifier' : (targetLang === 'tw' ? '傳奇屬性' : '传奇属性')
+      return `${base}${tagSuffix}`
+    }
+    if (names.length) return `"${names.join(' / ')}"${tagSuffix}`
+    if (tags.length) return tags.join(', ')
+    return ''
+  }
+
+  const fallback = GROUP_FALLBACK_HEADERS[effectiveType]?.[targetLang] || GROUP_FALLBACK_HEADERS[effectiveType]?.cn || ''
+  if (!fallback) return ''
+  return `${fallback}${quoteNames}${tierPart}${tagSuffix}`
 }
 
 function resolveTierRank(mod) {
@@ -307,14 +391,14 @@ function formatNumber(value) {
   --banner: url('./art/normal.png');
   --slice: 57;
   --height: 69;
-  background: rgba(0, 0, 0, .83);
+  background: rgba(0, 0, 0, .86);
   border: 1px solid var(--edge);
-  color: #c1b9ad;
+  color: #828282;
   font-size: var(--overlay-font-size-md);
   text-align: center;
   text-shadow: 1px 1px 2px #000;
   overflow-wrap: anywhere;
-  padding-bottom: 7px;
+  padding-bottom: 8px;
 }
 .is-inline { width: min(100%, 480px); margin-inline: auto; }
 .rarity-unique, .rarity-uniquefoil {
@@ -367,13 +451,26 @@ function formatNumber(value) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.lpc-section { margin: 4px 6px; line-height: 1.35; }
-.lpc-section b { color: #fff; font-weight: normal; }
-.lpc-stat-item small { font-size: inherit; }
+.lpc-section { margin: 4px 8px; line-height: 1.35; }
+.lpc-prop-row { line-height: 1.38; color: #828282; }
+.lpc-prop-label { color: #828282; }
+.lpc-section b,
+.lpc-prop-value { color: #ffffff; font-weight: normal; }
+.lpc-section b.is-augmented,
+.lpc-prop-value.is-augmented { color: #8888ff; }
+.lpc-stat-item small { font-size: inherit; color: #828282; }
+.lpc-chip.quality small { font-size: inherit; color: #828282; }
 .lpc-flag { margin-inline: 4px; }
 .lpc-flavour { color: var(--ink); font-style: italic; white-space: pre-line; }
-.lpc-reminder { color: #aaa; font-style: italic; white-space: pre-line; }
-.lpc-chip.quality, .lpc-flag.tone-info { color: #8fd4ff; }
+.lpc-reminder {
+  color: #828282;
+  font-style: italic;
+  font-size: calc(13px * var(--overlay-font-scale));
+  line-height: 1.25;
+  margin-top: 2px;
+  white-space: pre-line;
+}
+.lpc-flag.tone-info { color: #8fd4ff; }
 .lpc-flag.tone-warn { color: #f4c675; }
 .lpc-chip.pinned-chip {
   margin: 8px 6px 0;
@@ -387,25 +484,38 @@ function formatNumber(value) {
   content: '';
   display: block;
   height: 2px;
-  margin: 5px auto;
-  width: 65%;
+  margin: 6px auto;
+  width: 68%;
   background: linear-gradient(90deg, transparent, var(--edge), transparent);
 }
-.lpc-mod-row { margin: 3px 6px; }
-.lpc-mod-badge, .lpc-mod-tier {
-  font-size: var(--overlay-font-size);
-  font-style: italic;
-  color: #aaa;
-  padding-inline: 2px;
+.lpc-mod-row {
+  margin: 6px 4px;
 }
-.lpc-mod-tier.tier-t1 { color: #f7cf72; }
-.lpc-mod-tier.tier-t23 { color: #92cbb1; }
+.lpc-mods-section > .lpc-mod-group:first-child > .lpc-mod-row:first-child {
+  margin-top: 2px;
+}
+.lpc-mods-section > .lpc-mod-group:last-child > .lpc-mod-row:last-child {
+  margin-bottom: 2px;
+}
+.lpc-mod-meta {
+  display: block;
+  font-size: calc(13px * var(--overlay-font-scale));
+  font-style: italic;
+  color: #828282;
+  line-height: 1.2;
+  margin-bottom: 1px;
+}
+.lpc-mod-meta.tier-t1,
+.lpc-mod-meta.tier-t23,
+.lpc-mod-meta.tier-low {
+  color: #828282;
+}
 .lpc-mod-text {
   display: block;
   white-space: pre-line;
-  color: #8c90ff;
-  font-size: calc(17px * var(--overlay-font-scale));
-  line-height: 1.25;
+  color: #8888ff;
+  font-size: calc(16px * var(--overlay-font-scale));
+  line-height: 1.24;
 }
 .mod-type-fractured .lpc-mod-text { color: #c8b47e; }
 .mod-type-crafted .lpc-mod-text { color: #b4c8ff; }
@@ -415,21 +525,12 @@ function formatNumber(value) {
 .mod-type-mutated .lpc-mod-text { color: #d5a6ff; }
 .mod-type-scourge .lpc-mod-text { color: #e891ad; }
 .mod-type-crucible .lpc-mod-text { color: #f0a36f; }
-.lpc-mod-badge.badge-fractured { color: #c8b47e; }
-.lpc-mod-badge.badge-crafted { color: #b4c8ff; }
-.lpc-mod-badge.badge-enchant { color: #8fd8e8; }
-.lpc-mod-badge.badge-veiled { color: #cba6f7; }
-.lpc-mod-badge.badge-scourge { color: #e891ad; }
-.lpc-mod-badge.badge-crucible { color: #f0a36f; }
-.is-matched .lpc-mod-text::before {
-  content: '◆ ';
-  color: #e2bb6a;
-  font-size: .6em;
-  vertical-align: middle;
+.lpc-inline-range {
+  font-size: .92em;
+  opacity: .84;
 }
-.lpc-inline-range { font-size: .94em; }
-.lpc-inline-range.roll-high { color: #86e0ae; }
-.lpc-inline-range.roll-low { color: #bca698; }
+.lpc-inline-range.roll-high { opacity: .94; }
+.lpc-inline-range.roll-low { opacity: .74; }
 
 .lpc-dust-footer {
   text-align: center;

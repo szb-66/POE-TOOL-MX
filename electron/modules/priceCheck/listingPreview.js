@@ -32,25 +32,156 @@ const STAT_LABELS = Object.freeze({
   dps: { cn: '总 DPS', tw: '總 DPS', en: 'DPS' },
   pdps: { cn: '物理 DPS', tw: '物理 DPS', en: 'pDPS' },
   edps: { cn: '元素 DPS', tw: '元素 DPS', en: 'eDPS' },
-  crit: { cn: '暴击率', tw: '暴擊率', en: 'Crit' },
-  aps: { cn: '攻速', tw: '攻速', en: 'APS' },
+  crit: { cn: '暴击率', tw: '暴擊率', en: 'Critical Strike Chance' },
+  aps: { cn: '每秒攻击次数', tw: '每秒攻擊次數', en: 'Attacks per Second' },
   ar: { cn: '护甲', tw: '護甲', en: 'Armour' },
-  ev: { cn: '闪避', tw: '閃避', en: 'Evasion' },
-  es: { cn: '护盾', tw: '護盾', en: 'ES' },
+  ev: { cn: '闪避值', tw: '閃避值', en: 'Evasion Rating' },
+  es: { cn: '能量护盾', tw: '能量護盾', en: 'Energy Shield' },
   ward: { cn: '结界', tw: '保護', en: 'Ward' },
   percentile: { cn: '基底防御', tw: '基底防禦', en: 'Base %' },
-  mapTier: { cn: '地图阶级', tw: '地圖階級', en: 'Tier' },
-  iiq: { cn: '数量', tw: '數量', en: 'IIQ' },
-  iir: { cn: '稀有度', tw: '稀有度', en: 'IIR' },
-  packSize: { cn: '怪群', tw: '怪群', en: 'Pack' },
-  gemLevel: { cn: '宝石等级', tw: '寶石等級', en: 'Level' },
-  stackSize: { cn: '堆叠', tw: '堆疊', en: 'Stack' }
+  mapTier: { cn: '地图阶级', tw: '地圖階級', en: 'Map Tier' },
+  iiq: { cn: '物品数量', tw: '物品數量', en: 'Item Quantity' },
+  iir: { cn: '物品稀有度', tw: '物品稀有度', en: 'Item Rarity' },
+  packSize: { cn: '怪物群大小', tw: '怪物群大小', en: 'Monster Pack Size' },
+  gemLevel: { cn: '等级', tw: '等級', en: 'Level' },
+  stackSize: { cn: '堆叠数量', tw: '堆疊數量', en: 'Stack Size' }
 })
 
 const AFFIX_LABELS = Object.freeze({
   prefix: { cn: '前缀', tw: '前綴', en: 'P' },
   suffix: { cn: '后缀', tw: '後綴', en: 'S' },
   crafted: { cn: '工艺', tw: '工藝', en: 'Craft' }
+})
+
+const MOD_TAG_LABELS = Object.freeze({
+  defences: { cn: '防御', tw: '防禦', en: 'Defences' },
+  defence: { cn: '防御', tw: '防禦', en: 'Defences' },
+  defense: { cn: '防御', tw: '防禦', en: 'Defences' },
+  armour: { cn: '护甲', tw: '護甲', en: 'Armour' },
+  evasion: { cn: '闪避', tw: '閃避', en: 'Evasion' },
+  energy_shield: { cn: '能量护盾', tw: '能量護盾', en: 'Energy Shield' },
+  ward: { cn: '结界', tw: '保護', en: 'Ward' },
+  block: { cn: '格挡', tw: '格擋', en: 'Block' },
+  life: { cn: '生命', tw: '生命', en: 'Life' },
+  mana: { cn: '魔力', tw: '魔力', en: 'Mana' },
+  resource: { cn: '资源', tw: '資源', en: 'Resource' },
+  elemental: { cn: '元素', tw: '元素', en: 'Elemental' },
+  fire: { cn: '火焰', tw: '火焰', en: 'Fire' },
+  cold: { cn: '冰霜', tw: '冰霜', en: 'Cold' },
+  lightning: { cn: '闪电', tw: '閃電', en: 'Lightning' },
+  chaos: { cn: '混沌', tw: '混沌', en: 'Chaos' },
+  physical: { cn: '物理', tw: '物理', en: 'Physical' },
+  resistance: { cn: '抗性', tw: '抗性', en: 'Resistance' },
+  resistances: { cn: '抗性', tw: '抗性', en: 'Resistance' },
+  attribute: { cn: '属性', tw: '屬性', en: 'Attribute' },
+  attributes: { cn: '属性', tw: '屬性', en: 'Attribute' },
+  attack: { cn: '攻击', tw: '攻擊', en: 'Attack' },
+  caster: { cn: '施法', tw: '法術', en: 'Caster' },
+  spell: { cn: '法术', tw: '法術', en: 'Spell' },
+  speed: { cn: '速度', tw: '速度', en: 'Speed' },
+  critical: { cn: '暴击', tw: '暴擊', en: 'Critical' },
+  damage: { cn: '伤害', tw: '傷害', en: 'Damage' },
+  minion: { cn: '召唤生物', tw: '召喚物', en: 'Minion' },
+  aura: { cn: '光环', tw: '光環', en: 'Aura' },
+  curse: { cn: '诅咒', tw: '詛咒', en: 'Curse' },
+  gem: { cn: '宝石', tw: '寶石', en: 'Gem' },
+  flask: { cn: '药剂', tw: '藥劑', en: 'Flask' },
+  ailment: { cn: '异常状态', tw: '異常狀態', en: 'Ailment' },
+  bleed: { cn: '流血', tw: '流血', en: 'Bleed' },
+  poison: { cn: '中毒', tw: '中毒', en: 'Poison' },
+  ignite: { cn: '点燃', tw: '點燃', en: 'Ignite' },
+  chill: { cn: '冰缓', tw: '冰緩', en: 'Chill' },
+  freeze: { cn: '冰冻', tw: '冰凍', en: 'Freeze' },
+  shock: { cn: '感电', tw: '感電', en: 'Shock' },
+  elemental_damage: { cn: '元素伤害', tw: '元素傷害', en: 'Elemental Damage' },
+  physical_damage: { cn: '物理伤害', tw: '物理傷害', en: 'Physical Damage' },
+  chaos_damage: { cn: '混沌伤害', tw: '混沌傷害', en: 'Chaos Damage' },
+  caster_damage: { cn: '法术伤害', tw: '法術傷害', en: 'Caster Damage' },
+  dot_multi: { cn: '持续伤害加成', tw: '持續傷害加成', en: 'Damage over Time' },
+  skill: { cn: '技能', tw: '技能', en: 'Skill' },
+  support: { cn: '辅助', tw: '輔助', en: 'Support' },
+  vaal: { cn: '瓦尔', tw: '瓦爾', en: 'Vaal' },
+  drop: { cn: '掉落', tw: '掉落', en: 'Drop' },
+  charge: { cn: '充能球', tw: '充能球', en: 'Charge' },
+  endurance_charge: { cn: '耐力球', tw: '耐力球', en: 'Endurance Charge' },
+  frenzy_charge: { cn: '狂怒球', tw: '狂怒球', en: 'Frenzy Charge' },
+  power_charge: { cn: '暴击球', tw: '暴擊球', en: 'Power Charge' },
+  brand: { cn: '烙印', tw: '烙印', en: 'Brand' },
+  totem: { cn: '图腾', tw: '圖騰', en: 'Totem' },
+  trap: { cn: '陷阱', tw: '陷阱', en: 'Trap' },
+  mine: { cn: '地雷', tw: '地雷', en: 'Mine' },
+  warcry: { cn: '战吼', tw: '戰吼', en: 'Warcry' },
+  herald: { cn: '捷', tw: '捷', en: 'Herald' },
+  golem: { cn: '魔像', tw: '魔像', en: 'Golem' },
+  banner: { cn: '战旗', tw: '戰旗', en: 'Banner' },
+  movement: { cn: '移动', tw: '移動', en: 'Movement' },
+  projectile: { cn: '投射物', tw: '投射物', en: 'Projectile' },
+  area: { cn: '范围', tw: '範圍', en: 'Area' },
+  duration: { cn: '持续时间', tw: '持續時間', en: 'Duration' },
+  channelling: { cn: '持续吟唱', tw: '引導', en: 'Channelling' },
+  trigger: { cn: '触发', tw: '觸發', en: 'Trigger' },
+  melee: { cn: '近战', tw: '近戰', en: 'Melee' },
+  bow: { cn: '弓', tw: '弓', en: 'Bow' },
+  wand: { cn: '法杖', tw: '法杖', en: 'Wand' },
+  claw: { cn: '爪', tw: '爪', en: 'Claw' },
+  dagger: { cn: '匕首', tw: '匕首', en: 'Dagger' },
+  sword: { cn: '剑', tw: '劍', en: 'Sword' },
+  axe: { cn: '斧', tw: '斧', en: 'Axe' },
+  mace: { cn: '锤', tw: '錘', en: 'Mace' },
+  staff: { cn: '长杖', tw: '長杖', en: 'Staff' },
+  sceptre: { cn: '短杖', tw: '短杖', en: 'Sceptre' },
+  shield: { cn: '盾牌', tw: '盾牌', en: 'Shield' },
+  quiver: { cn: '箭袋', tw: '箭袋', en: 'Quiver' },
+  jewel: { cn: '珠宝', tw: '珠寶', en: 'Jewel' },
+  abyss: { cn: '深渊', tw: '深淵', en: 'Abyss' },
+  influence: { cn: '势力', tw: '勢力', en: 'Influence' },
+  shaper: { cn: '塑界', tw: '塑者', en: 'Shaper' },
+  elder: { cn: '裂界', tw: '尊師', en: 'Elder' },
+  crusader: { cn: '圣战', tw: '聖戰', en: 'Crusader' },
+  redeemer: { cn: '救赎', tw: '救贖', en: 'Redeemer' },
+  hunter: { cn: '狩猎', tw: '狩獵', en: 'Hunter' },
+  warlord: { cn: '督军', tw: '督軍', en: 'Warlord' },
+  searing_exarch: { cn: '焚界者', tw: '灼烙總督', en: 'Searing Exarch' },
+  eater_of_worlds: { cn: '灭界者', tw: '吞噬天地', en: 'Eater of Worlds' },
+  eldritch: { cn: '古灵', tw: '異能', en: 'Eldritch' },
+  veiled: { cn: '隐匿', tw: '隱匿', en: 'Veiled' },
+  essence: { cn: '精华', tw: '精髓', en: 'Essence' },
+  delve: { cn: '地心', tw: '掘獄', en: 'Delve' },
+  incursion: { cn: '穿越', tw: '穿越', en: 'Incursion' },
+  synthesis: { cn: '忆境', tw: '追憶', en: 'Synthesis' },
+  fractured: { cn: '破裂', tw: '破裂', en: 'Fractured' },
+  corrupted: { cn: '腐化', tw: '汙染', en: 'Corrupted' },
+  crafted: { cn: '工艺', tw: '工藝', en: 'Crafted' }
+})
+
+const MOD_TAG_ALIAS_INDEX = (() => {
+  const map = new Map()
+  for (const [key, labels] of Object.entries(MOD_TAG_LABELS)) {
+    map.set(key, labels)
+    map.set(key.replace(/_/g, ' '), labels)
+    for (const val of Object.values(labels)) {
+      map.set(val.toLowerCase(), labels)
+    }
+  }
+  // 兼容常见中文别名
+  map.set('召唤物', MOD_TAG_LABELS.minion)
+  map.set('召喚生物', MOD_TAG_LABELS.minion)
+  map.set('法術', MOD_TAG_LABELS.caster)
+  return map
+})()
+
+const IGNORED_INTERNAL_MOD_TAGS = new Set([
+  'default',
+  'red_herring',
+  'unveiled_mod',
+  'influence_mod'
+])
+
+const AFFIX_ORDERED_GROUP_TYPES = new Set(['fractured', 'explicit', 'crafted'])
+const AFFIX_SUBTYPE_ORDER = Object.freeze({
+  fractured: 0,
+  explicit: 1,
+  crafted: 2
 })
 
 const REQUIREMENT_KEY_LABELS = Object.freeze({
@@ -142,22 +273,27 @@ function formatNumericValue(num) {
 }
 
 function extractQualityInfo(properties = []) {
-  if (!Array.isArray(properties)) return { value: 0, label: '' }
+  if (!Array.isArray(properties)) return { value: 0, label: '', augmented: false }
   for (const prop of properties) {
     const rawName = cleanTradeDisplayText(prop?.name)
     const isQuality = Number(prop?.type) === 6
       || /^(?:Quality|品质|品質)(?:\s*[（(].*[）)])?$/i.test(rawName)
     if (!isQuality) continue
     const rawVal = cleanTradeDisplayText(prop?.values?.[0]?.[0])
+    const valueFlag = prop?.values?.[0]?.[1]
     const match = rawVal.match(/\+?(\d+)\s*%?/)
     if (match) {
       const parsed = Number(match[1])
       if (Number.isFinite(parsed) && parsed >= 0) {
-        return { value: parsed, label: rawName }
+        return {
+          value: parsed,
+          label: rawName,
+          augmented: valueFlag == null ? parsed > 0 : Number(valueFlag) === 1
+        }
       }
     }
   }
-  return { value: 0, label: '' }
+  return { value: 0, label: '', augmented: false }
 }
 
 function extractSocketsSummary(sockets = []) {
@@ -183,20 +319,27 @@ function extractSocketsSummary(sockets = []) {
   }
 }
 
-function extractPropertyNumber(properties = [], types = [], namePattern = null) {
+function extractPropertyEntry(properties = [], types = [], namePattern = null) {
   if (!Array.isArray(properties)) return null
   for (const prop of properties) {
     const typeMatch = types.length && types.includes(Number(prop?.type))
     const nameMatch = namePattern && namePattern.test(cleanTradeDisplayText(prop?.name))
     if (!typeMatch && !nameMatch) continue
     const raw = cleanTradeDisplayText(prop?.values?.[0]?.[0])
+    const augmented = Number(prop?.values?.[0]?.[1]) === 1
     const match = raw.match(/-?\d+(?:\.\d+)?/)
     if (match) {
       const parsed = Number(match[0])
-      if (Number.isFinite(parsed) && parsed > 0) return parsed
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return { value: parsed, augmented }
+      }
     }
   }
   return null
+}
+
+function extractPropertyNumber(properties = [], types = [], namePattern = null) {
+  return extractPropertyEntry(properties, types, namePattern)?.value ?? null
 }
 
 function displayLines(value) {
@@ -411,52 +554,66 @@ function extractStatsSummary(item, lang) {
   const ext = item?.extended && typeof item.extended === 'object' ? item.extended : {}
   const props = Array.isArray(item?.properties) ? item.properties : []
   const rows = []
-  const push = (key, value, suffix = '') => {
+  const push = (key, value, suffix = '', augmented = false) => {
     if (value == null || !(Number(value) > 0)) return
     rows.push({
       key,
       label: STAT_LABELS[key]?.[lang] || STAT_LABELS[key]?.cn || key,
-      value: `${value}${suffix}`
+      value: `${value}${suffix}`,
+      ...(augmented ? { augmented: true } : {})
     })
   }
 
+  const physProp = extractPropertyEntry(props, [9], /^(?:Physical Damage|物理伤害|物理傷害)$/i)
+  const eleProp = extractPropertyEntry(props, [10], /^(?:Elemental Damage|元素伤害|元素傷害)$/i)
   const dps = round1(ext.dps)
   const pdps = round1(ext.pdps)
   const edps = round1(ext.edps)
   if (dps) {
-    if (pdps) push('pdps', pdps)
-    if (edps) push('edps', edps)
-    push('dps', dps)
-    const crit = round1(extractPropertyNumber(props, [12], /^(?:Critical Strike Chance|攻击暴击率|暴擊率)$/i))
-    const aps = round1(extractPropertyNumber(props, [13], /^(?:Attacks per Second|每秒攻击次数|每秒攻擊次數)$/i))
-    if (crit) push('crit', crit, '%')
-    if (aps) push('aps', aps)
+    if (pdps) push('pdps', pdps, '', Boolean(physProp?.augmented))
+    if (edps) push('edps', edps, '', Boolean(eleProp?.augmented))
+    push('dps', dps, '', Boolean(physProp?.augmented || eleProp?.augmented))
+    const critProp = extractPropertyEntry(props, [12], /^(?:Critical Strike Chance|攻击暴击率|暴擊率)$/i)
+    const apsProp = extractPropertyEntry(props, [13], /^(?:Attacks per Second|每秒攻击次数|每秒攻擊次數)$/i)
+    const crit = round1(critProp?.value)
+    const aps = round1(apsProp?.value)
+    if (crit) push('crit', crit, '%', Boolean(critProp?.augmented))
+    if (aps) push('aps', aps, '', Boolean(apsProp?.augmented))
   } else {
-    const ar = round0(ext.ar ?? extractPropertyNumber(props, [16], /^(?:Armour|护甲|護甲)$/i))
-    const ev = round0(ext.ev ?? extractPropertyNumber(props, [17], /^(?:Evasion Rating|闪避值|閃避值)$/i))
-    const es = round0(ext.es ?? extractPropertyNumber(props, [18], /^(?:Energy Shield|能量护盾|能量護盾)$/i))
-    const ward = round0(ext.ward ?? extractPropertyNumber(props, [54], /^(?:Ward|结界|保護)$/i))
-    if (ar) push('ar', ar)
-    if (ev) push('ev', ev)
-    if (es) push('es', es)
-    if (ward) push('ward', ward)
+    const arProp = extractPropertyEntry(props, [16], /^(?:Armour|护甲|護甲)$/i)
+    const evProp = extractPropertyEntry(props, [17], /^(?:Evasion Rating|闪避值|閃避值)$/i)
+    const esProp = extractPropertyEntry(props, [18], /^(?:Energy Shield|能量护盾|能量護盾)$/i)
+    const wardProp = extractPropertyEntry(props, [54], /^(?:Ward|结界|保護)$/i)
+    const ar = round0(ext.ar ?? arProp?.value)
+    const ev = round0(ext.ev ?? evProp?.value)
+    const es = round0(ext.es ?? esProp?.value)
+    const ward = round0(ext.ward ?? wardProp?.value)
+    if (ar) push('ar', ar, '', Boolean(arProp?.augmented))
+    if (ev) push('ev', ev, '', Boolean(evProp?.augmented))
+    if (es) push('es', es, '', Boolean(esProp?.augmented))
+    if (ward) push('ward', ward, '', Boolean(wardProp?.augmented))
     const percentile = round0(ext.base_defence_percentile)
     if (percentile != null && (ar || ev || es || ward)) {
       push('percentile', percentile, '%')
     }
     if (!rows.length) {
-      const mapTier = round0(extractPropertyNumber(props, [1], /^(?:Map Tier|地图阶级|地圖階級)$/i))
+      const mapTierProp = extractPropertyEntry(props, [1], /^(?:Map Tier|地图阶级|地圖階級)$/i)
+      const mapTier = round0(mapTierProp?.value)
       if (mapTier) {
-        push('mapTier', mapTier)
-        const iiq = round0(extractPropertyNumber(props, [2], /^(?:Item Quantity|物品数量|物品數量)$/i))
-        const iir = round0(extractPropertyNumber(props, [3], /^(?:Item Rarity|物品稀有度|物品稀有度)$/i))
-        const pack = round0(extractPropertyNumber(props, [4], /^(?:Monster Pack Size|怪群数量|怪群大小|怪物群大小)$/i))
-        if (iiq) push('iiq', `+${iiq}`, '%')
-        if (iir) push('iir', `+${iir}`, '%')
-        if (pack) push('packSize', `+${pack}`, '%')
+        push('mapTier', mapTier, '', Boolean(mapTierProp?.augmented))
+        const iiqProp = extractPropertyEntry(props, [2], /^(?:Item Quantity|物品数量|物品數量)$/i)
+        const iirProp = extractPropertyEntry(props, [3], /^(?:Item Rarity|物品稀有度|物品稀有度)$/i)
+        const packProp = extractPropertyEntry(props, [4], /^(?:Monster Pack Size|怪群数量|怪群大小|怪物群大小)$/i)
+        const iiq = round0(iiqProp?.value)
+        const iir = round0(iirProp?.value)
+        const pack = round0(packProp?.value)
+        if (iiq) push('iiq', `+${iiq}`, '%', Boolean(iiqProp?.augmented))
+        if (iir) push('iir', `+${iir}`, '%', Boolean(iirProp?.augmented))
+        if (pack) push('packSize', `+${pack}`, '%', Boolean(packProp?.augmented))
       } else if (Number(item?.frameType) === 4) {
-        const gemLevel = round0(extractPropertyNumber(props, [5], /^(?:Level|等级|等級)$/i))
-        if (gemLevel) push('gemLevel', gemLevel)
+        const gemLevelProp = extractPropertyEntry(props, [5], /^(?:Level|等级|等級)$/i)
+        const gemLevel = round0(gemLevelProp?.value)
+        if (gemLevel) push('gemLevel', gemLevel, '', Boolean(gemLevelProp?.augmented))
       }
       if (!rows.length && Number(item?.stackSize) > 1) {
         const maxStack = Number(item?.maxStackSize) > 0 ? `/${Math.floor(item.maxStackSize)}` : ''
@@ -499,21 +656,26 @@ function extractFlags(item, lang) {
 
 function normalizeRawModEntries(item) {
   const buckets = Object.fromEntries(MOD_GROUP_SPECS.map((spec) => [spec.type, []]))
+  let globalOrder = 0
   for (const spec of MOD_GROUP_SPECS) {
     const rawList = item?.[spec.itemField]
     if (!Array.isArray(rawList)) continue
     for (let sourceIndex = 0; sourceIndex < rawList.length; sourceIndex += 1) {
       const entry = rawList[sourceIndex]
+      const rawOrder = globalOrder
+      globalOrder += 1
       if (typeof entry === 'string') {
         const rawText = cleanTradeDisplayText(entry)
         if (rawText) {
           buckets[spec.type].push({
             rawText,
             statId: '',
+            tags: null,
             mods: null,
             flags: null,
             domain: spec.type,
-            sourceIndex
+            sourceIndex,
+            rawOrder
           })
         }
       } else if (entry && typeof entry.description === 'string') {
@@ -521,22 +683,27 @@ function normalizeRawModEntries(item) {
         if (!rawText) continue
         const flags = entry.flags && typeof entry.flags === 'object' ? entry.flags : entry
         const domain = String(entry.domain || '').toLowerCase()
+        const normalizedHash = normalizeTradeStatId(entry.hash)
+        const modList = Array.isArray(entry.mods) ? entry.mods : null
         let targetType = spec.type
         if (spec.type === 'explicit') {
-          if (flags.mutated === true || domain === 'mutated') targetType = 'mutated'
-          else if (flags.fractured === true || domain === 'fractured') targetType = 'fractured'
-          else if (flags.crafted === true || domain === 'crafted') targetType = 'crafted'
-          else if (flags.crucible === true || domain === 'crucible') targetType = 'crucible'
-          else if (flags.scourge === true || domain === 'scourge') targetType = 'scourge'
+          if (flags.mutated === true || domain === 'mutated' || normalizedHash.startsWith('mutated.')) targetType = 'mutated'
+          else if (flags.fractured === true || domain === 'fractured' || normalizedHash.startsWith('fractured.') || modList?.some((m) => m?.fractured === true)) targetType = 'fractured'
+          else if (flags.crafted === true || domain === 'crafted' || normalizedHash.startsWith('crafted.') || modList?.some((m) => m?.crafted === true)) targetType = 'crafted'
+          else if (flags.crucible === true || domain === 'crucible' || normalizedHash.startsWith('crucible.')) targetType = 'crucible'
+          else if (flags.scourge === true || domain === 'scourge' || normalizedHash.startsWith('scourge.')) targetType = 'scourge'
+          else if (flags.veiled === true || domain === 'veiled' || normalizedHash.startsWith('veiled.')) targetType = 'veiled'
         }
         buckets[targetType].push({
           rawText,
-          statId: normalizeTradeStatId(entry.hash),
+          statId: normalizedHash,
+          tags: Array.isArray(entry.tags) ? entry.tags : null,
           reminders: displayLines(entry.reminderText),
-          mods: Array.isArray(entry.mods) ? entry.mods : null,
+          mods: modList,
           flags,
           domain: domain || targetType,
-          sourceIndex
+          sourceIndex,
+          rawOrder
         })
       }
     }
@@ -617,10 +784,242 @@ function inferCraftedAffix(modObjects = []) {
   for (const mod of modObjects) {
     const name = String(mod?.name || '').trim()
     if (!name) continue
-    if (/^of\s+/i.test(name)) return 'suffix'
+    if (/^of\s+/i.test(name) || /之$/.test(name)) return 'suffix'
     return 'prefix'
   }
   return null
+}
+
+function inferVeiledAffix(rawText = '', displayText = '', modObjects = []) {
+  for (const mod of modObjects) {
+    const rawTier = String(mod?.tier || '').trim().toUpperCase()
+    if (rawTier.startsWith('P')) return 'prefix'
+    if (rawTier.startsWith('S')) return 'suffix'
+  }
+  const combined = `${rawText} ${displayText}`
+  if (/\bVeiled\s+Prefix\b|隐匿前缀|隱匿前綴/i.test(combined)) return 'prefix'
+  if (/\bVeiled\s+Suffix\b|隐匿后缀|隱匿後綴/i.test(combined)) return 'suffix'
+  return null
+}
+
+function localizeModTag(rawTag, lang, locCtx) {
+  const cleaned = cleanTradeDisplayText(rawTag)
+  if (!cleaned) return ''
+  const lower = cleaned.toLowerCase()
+  const snake = lower.replace(/[\s-]+/g, '_')
+  if (IGNORED_INTERNAL_MOD_TAGS.has(snake) || IGNORED_INTERNAL_MOD_TAGS.has(lower)) return ''
+
+  const mapped = MOD_TAG_ALIAS_INDEX.get(snake) || MOD_TAG_ALIAS_INDEX.get(lower)
+  if (mapped) return mapped[lang] || mapped.cn
+
+  if (lang === 'en') {
+    if (CJK_PATTERN.test(cleaned)) return ''
+    return cleaned
+      .replace(/_/g, ' ')
+      .replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+  }
+
+  if (CJK_PATTERN.test(cleaned)) return cleaned
+  if (locCtx?.listingLocalizer?.localizeModTag) {
+    try {
+      const hit = locCtx.listingLocalizer.localizeModTag(cleaned, { locale: lang })
+      if (hit && hit !== cleaned) return hit
+    } catch { /* 安全回退 */ }
+  }
+  if (locCtx?.localize && locCtx?.resolver?.localize) {
+    try {
+      const spaced = cleaned.replace(/_/g, ' ')
+      const hit = locCtx.resolver.localize(spaced, { locale: lang, tables: ['clientstrings', 'words'] })
+      if (hit && hit !== spaced) return hit
+    } catch { /* 安全回退 */ }
+  }
+  return cleaned.replace(/_/g, ' ')
+}
+
+function extractModTags(entry, modObjects = [], lang = 'cn', locCtx = null) {
+  const rawTags = []
+  const collect = (list) => {
+    if (!Array.isArray(list)) return
+    for (const tag of list) {
+      if (typeof tag === 'string' && tag.trim()) rawTags.push(tag.trim())
+    }
+  }
+  collect(entry?.tags)
+  for (const mod of modObjects) {
+    if (!mod || typeof mod !== 'object') continue
+    collect(mod.tags)
+    if (Array.isArray(mod.magnitudes)) {
+      for (const mag of mod.magnitudes) {
+        collect(mag?.tags)
+      }
+    }
+  }
+  if (!rawTags.length) return []
+
+  const localized = []
+  const seen = new Set()
+  for (const raw of rawTags) {
+    const label = localizeModTag(raw, lang, locCtx)
+    if (!label) continue
+    const dedupeKey = label.toLowerCase()
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    localized.push(label)
+  }
+  return localized
+}
+
+function formatNativeTierNumbers(tierMeta) {
+  if (!tierMeta) return ''
+  if (tierMeta.affixType === 'mixed') return tierMeta.tier || ''
+  if (Array.isArray(tierMeta.tierRanks) && tierMeta.tierRanks.length) {
+    return tierMeta.tierRanks.join('+')
+  }
+  if (tierMeta.tierRank != null) return String(tierMeta.tierRank)
+  return ''
+}
+
+function buildNativeModMetaHeader({
+  groupType,
+  rarity,
+  affixNames = [],
+  tierMeta = null,
+  tags = [],
+  corruptedImplicit = false,
+  lang = 'cn'
+}) {
+  const tagSuffix = tags.length ? ` — ${tags.join(', ')}` : ''
+  const quoteNames = affixNames.length ? ` "${affixNames.join(' / ')}"` : ''
+
+  const tierWord = lang === 'en' ? 'Tier' : (lang === 'tw' ? '階級' : '等阶')
+  const prefixTitle = lang === 'en' ? 'Prefix Modifier' : (lang === 'tw' ? '前綴屬性' : '前缀属性')
+  const suffixTitle = lang === 'en' ? 'Suffix Modifier' : (lang === 'tw' ? '後綴屬性' : '后缀属性')
+  const mixedTitle = lang === 'en' ? 'Prefix / Suffix Modifier' : (lang === 'tw' ? '前綴屬性 / 後綴屬性' : '前缀属性 / 后缀属性')
+
+  if (corruptedImplicit) {
+    const base = lang === 'en' ? 'Corrupted implicit' : (lang === 'tw' ? '汙染固定屬性' : '腐化基底属性')
+    return `${base}${tagSuffix}`
+  }
+
+  if (groupType === 'crafted') {
+    const craftedPrefix = lang === 'en' ? 'Master Crafted' : (lang === 'tw' ? '已大師工藝' : '大师级')
+    const side = tierMeta?.craftedAffix || tierMeta?.affixType
+    const sideTitle = side === 'prefix'
+      ? prefixTitle
+      : (side === 'suffix' ? suffixTitle : (lang === 'en' ? 'Modifier' : (lang === 'tw' ? '工藝屬性' : '工艺属性')))
+    const tierNums = formatNativeTierNumbers(tierMeta)
+    const tierPart = tierNums ? ` (${tierWord}: ${tierNums})` : ''
+    return `${craftedPrefix} ${sideTitle}${quoteNames}${tierPart}${tagSuffix}`
+  }
+
+  if (groupType === 'fractured') {
+    const fracPrefix = lang === 'en' ? 'Fractured' : (lang === 'tw' ? '已破裂' : '破碎的')
+    const side = tierMeta?.affixType
+    const sideTitle = side === 'prefix'
+      ? prefixTitle
+      : (side === 'suffix'
+        ? suffixTitle
+        : (side === 'mixed' ? mixedTitle : (lang === 'en' ? 'Modifier' : (lang === 'tw' ? '屬性' : '属性'))))
+    const tierNums = formatNativeTierNumbers(tierMeta)
+    const tierPart = tierNums ? ` (${tierWord}: ${tierNums})` : ''
+    return `${fracPrefix} ${sideTitle}${quoteNames}${tierPart}${tagSuffix}`
+  }
+
+  if (groupType === 'explicit') {
+    const side = tierMeta?.affixType
+    if (side === 'prefix' || side === 'suffix' || side === 'mixed') {
+      const sideTitle = side === 'prefix' ? prefixTitle : (side === 'suffix' ? suffixTitle : mixedTitle)
+      const tierNums = formatNativeTierNumbers(tierMeta)
+      const tierPart = tierNums ? ` (${tierWord}: ${tierNums})` : ''
+      return `${sideTitle}${quoteNames}${tierPart}${tagSuffix}`
+    }
+    if (rarity === 'unique') {
+      const base = lang === 'en' ? 'Unique Modifier' : (lang === 'tw' ? '傳奇屬性' : '传奇属性')
+      return `${base}${tagSuffix}`
+    }
+    if (affixNames.length) {
+      return `"${affixNames.join(' / ')}"${tagSuffix}`
+    }
+    if (tags.length) {
+      return tags.join(', ')
+    }
+    return ''
+  }
+
+  const groupFallbackLabels = {
+    enchant: { cn: '附魔基底属性', tw: '附魔固定屬性', en: 'Enchantment Modifier' },
+    implicit: { cn: '基底属性', tw: '固定屬性', en: 'Implicit Modifier' },
+    utility: { cn: '功能', tw: '功能', en: 'Utility' },
+    veiled: { cn: '隐匿', tw: '隱匿', en: 'Veiled' },
+    mutated: { cn: '变异', tw: '變異', en: 'Mutated' },
+    scourge: { cn: '天灾词缀', tw: '災魘詞綴', en: 'Scourge Modifier' },
+    crucible: { cn: '熔炉天赋', tw: '熔火天賦', en: 'Crucible Modifier' }
+  }
+  const baseLabel = groupFallbackLabels[groupType]?.[lang] || groupFallbackLabels[groupType]?.cn || ''
+  if (!baseLabel) return ''
+  const tierNums = formatNativeTierNumbers(tierMeta)
+  const tierPart = tierNums ? ` (${tierWord}: ${tierNums})` : ''
+  return `${baseLabel}${quoteNames}${tierPart}${tagSuffix}`
+}
+
+function buildCompoundModKey(specType, modObjects = [], hashModIndices = null) {
+  if (Array.isArray(hashModIndices) && hashModIndices.length) {
+    return `idx:${specType}:${hashModIndices.join(',')}`
+  }
+  if (!Array.isArray(modObjects) || !modObjects.length) return ''
+  const sigs = modObjects
+    .map((mod) => {
+      const name = cleanTradeDisplayText(mod?.name)
+      const tier = String(mod?.tier || '').trim().toUpperCase()
+      const level = mod?.level != null ? String(mod.level) : ''
+      if (!name || !tier) return ''
+      return `${name}|${tier}|${level}`
+    })
+    .filter(Boolean)
+  if (!sigs.length) return ''
+  return `sig:${specType}:${sigs.join('+')}`
+}
+
+function resolveAffixSideRank(record) {
+  const side = record.mod.affixType || record.mod.craftedAffix || record.veiledAffix || null
+  if (side === 'prefix') return 0
+  if (side === 'mixed') return 1
+  if (side === 'suffix') return 2
+  return 3
+}
+
+function sortAndGroupAffixRecords(records = []) {
+  if (!records.length) return []
+  const groupAnchor = new Map()
+  for (const rec of records) {
+    if (!rec.compoundKey) continue
+    if (!groupAnchor.has(rec.compoundKey) || rec.rawOrder < groupAnchor.get(rec.compoundKey)) {
+      groupAnchor.set(rec.compoundKey, rec.rawOrder)
+    }
+  }
+
+  const ordered = [...records].sort((a, b) => {
+    const sideDiff = resolveAffixSideRank(a) - resolveAffixSideRank(b)
+    if (sideDiff !== 0) return sideDiff
+    const subA = AFFIX_SUBTYPE_ORDER[a.type] ?? 9
+    const subB = AFFIX_SUBTYPE_ORDER[b.type] ?? 9
+    if (subA !== subB) return subA - subB
+    const anchorA = a.compoundKey ? groupAnchor.get(a.compoundKey) : a.rawOrder
+    const anchorB = b.compoundKey ? groupAnchor.get(b.compoundKey) : b.rawOrder
+    if (anchorA !== anchorB) return anchorA - anchorB
+    return a.rawOrder - b.rawOrder
+  })
+
+  const grouped = []
+  for (const rec of ordered) {
+    const last = grouped[grouped.length - 1]
+    if (last && last.type === rec.type) {
+      last.mods.push(rec.mod)
+    } else {
+      grouped.push({ type: rec.type, mods: [rec.mod] })
+    }
+  }
+  return grouped
 }
 
 function extractTierMeta(modObjects = [], groupType = 'explicit', lang = 'cn') {
@@ -691,6 +1090,10 @@ function extractTierMeta(modObjects = [], groupType = 'explicit', lang = 'cn') {
     tier,
     tierLabel,
     tierRank: bestRank,
+    tierRanks: (prefixes.length && !suffixes.length
+      ? prefixes
+      : (suffixes.length && !prefixes.length ? suffixes : [...prefixes, ...suffixes])
+    ).map((item) => item.rank),
     affixType
   }
 }
@@ -1051,14 +1454,21 @@ function isCorruptedImplicitEntry(item, spec, entry, modObjects = []) {
   return false
 }
 
-function buildModGroups(item, { localize = false, language = 'cn', resolver = null, listingLocalizer = null, catalog = null } = {}) {
+function buildModGroups(item, { localize = false, language = 'cn', rarity = 'normal', resolver = null, listingLocalizer = null, catalog = null } = {}) {
   const buckets = normalizeRawModEntries(item)
   const extMods = item?.extended?.mods && typeof item.extended.mods === 'object' ? item.extended.mods : {}
   const extHashes = item?.extended?.hashes && typeof item.extended.hashes === 'object' ? item.extended.hashes : {}
   let catalogMatcherMap = null
 
-  const groups = []
+  const preGroups = []
+  const affixRecords = []
+  const postGroups = []
+  let seenAffixSection = false
+
   for (const spec of MOD_GROUP_SPECS) {
+    const isAffixOrdered = AFFIX_ORDERED_GROUP_TYPES.has(spec.type)
+    if (isAffixOrdered) seenAffixSection = true
+
     const entries = buckets[spec.type]
     if (!entries.length) continue
 
@@ -1072,18 +1482,20 @@ function buildModGroups(item, { localize = false, language = 'cn', resolver = nu
       ? alignLegacyHashesForLines(entries, groupHashes, catalogMatcherMap)
       : []
 
-    const mods = entries.map((entry, index) => {
+    const builtRecords = entries.map((entry, index) => {
       const hashEntry = alignedHashes[index]
       const statId = entry.statId || normalizeTradeStatId(hashEntry?.[0])
 
       // 优先使用新版官方 API 对象自带的 entry.mods；否则回退到旧版 extended.mods + extended.hashes
       let modObjects = []
+      let hashModIndices = null
       if (Array.isArray(entry.mods) && entry.mods.length) {
         modObjects = entry.mods
       } else {
         const modIndices = Array.isArray(hashEntry?.[1]) ? hashEntry[1] : []
-        modObjects = modIndices
-          .map((idx) => (Number.isInteger(idx) && idx >= 0 ? groupExtMods[idx] : null))
+        hashModIndices = modIndices.filter((idx) => Number.isInteger(idx) && idx >= 0)
+        modObjects = hashModIndices
+          .map((idx) => groupExtMods[idx])
           .filter(Boolean)
       }
 
@@ -1094,14 +1506,29 @@ function buildModGroups(item, { localize = false, language = 'cn', resolver = nu
       const inline = buildInlineRangeSegments(displayText, slots, entry.rawText)
       const dynamicRanges = slots.filter((s) => !s.fixed && s.text).map((s) => s.text)
       const names = [...new Set(modObjects.flatMap(mod => displayLines(mod?.name)).map(name => localizeAffixName(name, locCtx)))]
+      const visibleNames = item.identified !== false ? names : []
+      const tags = item.identified !== false ? extractModTags(entry, modObjects, language, locCtx) : []
       const reminders = entry.reminders?.length
         ? entry.reminders.map(note => localizeReminderLine(note, locCtx))
         : []
       const corruptedImplicit = isCorruptedImplicitEntry(item, spec, entry, modObjects)
+      const veiledAffix = spec.type === 'veiled' ? inferVeiledAffix(entry.rawText, displayText, modObjects) : null
+      const metaHeader = buildNativeModMetaHeader({
+        groupType: spec.type,
+        rarity,
+        affixNames: visibleNames,
+        tierMeta,
+        tags,
+        corruptedImplicit,
+        lang: language
+      })
 
-      return {
+      const mod = {
         text: displayText,
-        ...(names.length && item.identified !== false ? { affixNames: names } : {}),
+        modType: spec.type,
+        ...(visibleNames.length ? { affixNames: visibleNames } : {}),
+        ...(tags.length ? { tags } : {}),
+        ...(metaHeader ? { metaHeader, metaHeaderLang: language } : {}),
         ...(reminders.length ? { reminders } : {}),
         ...(corruptedImplicit ? { corruptedImplicit: true } : {}),
         inlineText: inline.inlineText,
@@ -1111,17 +1538,37 @@ function buildModGroups(item, { localize = false, language = 'cn', resolver = nu
         ...(tierMeta?.tier ? { tier: tierMeta.tier } : {}),
         ...(tierMeta?.tierLabel ? { tierLabel: tierMeta.tierLabel } : {}),
         ...(tierMeta?.tierRank != null ? { tierRank: tierMeta.tierRank } : {}),
+        ...(tierMeta?.tierRanks?.length ? { tierRanks: tierMeta.tierRanks } : {}),
         ...(tierMeta?.affixType ? { affixType: tierMeta.affixType } : {}),
         ...(tierMeta?.craftedAffix ? { craftedAffix: tierMeta.craftedAffix } : {}),
         ...(tierMeta?.craftedBadgeLabel ? { craftedBadgeLabel: tierMeta.craftedBadgeLabel } : {}),
         ...(dynamicRanges.length ? { ranges: dynamicRanges } : {}),
         ...(inline.rollPercent != null ? { rollPercent: inline.rollPercent } : {})
       }
+
+      return {
+        type: spec.type,
+        mod,
+        veiledAffix,
+        rawOrder: entry.rawOrder ?? index,
+        compoundKey: buildCompoundModKey(spec.type, modObjects, hashModIndices)
+      }
     })
 
-    groups.push({ type: spec.type, mods })
+    if (isAffixOrdered) {
+      affixRecords.push(...builtRecords)
+    } else if (!seenAffixSection) {
+      preGroups.push({ type: spec.type, mods: builtRecords.map((r) => r.mod) })
+    } else {
+      postGroups.push({ type: spec.type, mods: builtRecords.map((r) => r.mod) })
+    }
   }
-  return groups
+
+  return [
+    ...preGroups,
+    ...sortAndGroupAffixRecords(affixRecords),
+    ...postGroups
+  ]
 }
 
 /**
@@ -1176,6 +1623,7 @@ export function buildListingItemPreview(entry, {
   const modGroups = buildModGroups(item, {
     localize: shouldLocalize,
     language: lang,
+    rarity,
     resolver: localizationResolver,
     listingLocalizer,
     catalog
@@ -1200,7 +1648,7 @@ export function buildListingItemPreview(entry, {
     ...(typeLine ? { typeLine } : {}),
     ...(baseType && baseType !== typeLine ? { baseType } : {}),
     ...(itemLevel ? { itemLevel } : {}),
-    ...(qualityInfo.value > 0 ? { quality: qualityInfo.value } : {}),
+    ...(qualityInfo.value > 0 ? { quality: qualityInfo.value, qualityAugmented: qualityInfo.augmented } : {}),
     ...(sockets ? { sockets } : {}),
     ...(statsSummary.length ? { statsSummary } : {}),
     ...listingDetails(item, {

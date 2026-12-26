@@ -597,7 +597,7 @@ test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，且无 mod
     const $en = load(enCardHtml)
     const enText = $en.text()
     assert.doesNotMatch(enText, /[\u3400-\u9fff]/u, `英文界面挂单详情不应残留任何中文：${enText}`)
-    assert.match(enText, /Quality \+15%/)
+    assert.match(enText, /Quality:\s*\+15%/)
     assert.match(enText, /4 Sockets 4L/)
     assert.match(enText, /Item Level:\s*85/)
     assert.match(enText, /Account-bound/)
@@ -787,4 +787,111 @@ test('盲审定向回归：P1-1/P1-2/P2-1~P2-4 覆盖样式、国际服全字段
     }
   })
   assert.equal(corruptedSynthNotMisclassified.modGroups[0].mods[0].corruptedImplicit, undefined)
+})
+
+test('挂单详情原生 Alt 样式渲染验收：augmented 蓝值 vs 普通白值、键灰数白、元信息灰斜体与无多余圆点符号', async () => {
+  const cardVue = readRepoFile('src/domains/priceCheck/ListingItemPreviewCard.vue')
+  // 不再通过伪元素在词缀正文前插入 ◆ 符号
+  assert.doesNotMatch(cardVue, /content:\s*['"]◆/)
+  // 键灰、普通值白、加成值蓝紫、元信息行灰斜体
+  assert.match(cardVue, /\.lpc-prop-value\.is-augmented\s*\{\s*color:\s*#8888ff;/i)
+  assert.match(cardVue, /\.lpc-mod-meta\s*\{[^}]*font-style:\s*italic;[^}]*color:\s*#828282;/s)
+
+  const rootDir = fileURLToPath(new URL('..', import.meta.url))
+  const server = await createServer({
+    configFile: false,
+    root: rootDir,
+    logLevel: 'silent',
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': path.resolve(rootDir, 'src') } },
+    server: { middlewareMode: true, watch: null },
+    appType: 'custom'
+  })
+  try {
+    const { default: ListingItemPreviewCard } = await server.ssrLoadModule('/src/domains/priceCheck/ListingItemPreviewCard.vue')
+    const preview = buildListingItemPreview({
+      item: {
+        frameType: 2,
+        name: '祸害 防身甲',
+        typeLine: '夜纹之袍',
+        baseType: '夜纹之袍',
+        ilvl: 85,
+        properties: [
+          { name: '品质', values: [['+24%', 1]], type: 6 },
+          { name: '能量护盾', values: [['699', 1]], type: 18 },
+          { name: '护甲', values: [['244', 0]], type: 16 },
+          { name: '出售获得通货', values: [['非绑定', 0]] }
+        ],
+        requirements: [
+          { name: '等级', values: [['78', 0]] },
+          { name: '智慧', values: [['254', 0]] }
+        ],
+        explicitMods: [
+          {
+            description: '+45% 火焰抗性',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_fire',
+            mods: [{ name: '岩浆之', tier: 'S2', tags: ['elemental', 'fire', 'resistance'], magnitudes: [{ min: '42', max: '45' }] }]
+          },
+          {
+            description: '该装备的能量护盾提高 96%',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_es',
+            mods: [{ name: '坚不可摧的', tier: 'P2', tags: ['defences', 'energy_shield'], magnitudes: [{ min: '92', max: '100' }] }]
+          },
+          {
+            description: '+131 最大生命',
+            flags: { fractured: true },
+            domain: 'fractured',
+            hash: 'stat.fractured.stat_life',
+            mods: [{ name: '丰饶的', tier: 'P4', tags: ['life'], magnitudes: [{ min: '130', max: '144' }] }]
+          },
+          {
+            description: '晕眩回复和格挡回复提高 26%',
+            domain: 'explicit',
+            hash: 'stat.explicit.stat_stun',
+            mods: [{ name: '玉皮之', tier: 'S1', tags: [], magnitudes: [{ min: '26', max: '28' }] }]
+          }
+        ],
+        extended: { es: 699, ar: 244 }
+      }
+    }, { serverMode: 'cn', language: 'cn' })
+
+    const html = await renderToString(createSSRApp(ListingItemPreviewCard, {
+      preview,
+      language: 'cn',
+      matchedStatIds: new Set(['fractured.stat_life'])
+    }))
+    const $ = load(html)
+
+    // 品质与能量护盾为 augmented 蓝值，护甲为普通白值
+    assert.equal($('.lpc-chip.quality b.is-augmented').text().trim(), '+24%')
+    const statItems = $('.lpc-stat-item')
+    assert.equal(statItems.eq(0).find('small').text().trim(), '护甲:')
+    assert.equal(statItems.eq(0).find('b').hasClass('is-augmented'), false)
+    assert.equal(statItems.eq(0).find('b').text().trim(), '244')
+    assert.equal(statItems.eq(1).find('small').text().trim(), '能量护盾:')
+    assert.equal(statItems.eq(1).find('b').hasClass('is-augmented'), true)
+    assert.equal(statItems.eq(1).find('b').text().trim(), '699')
+
+    // 物等 / 绑定 / 需求键灰数白
+    assert.match($('.lpc-meta-section').text(), /物品等级:\s*85/)
+    assert.equal($('.lpc-binding-row .lpc-prop-label').text().trim(), '出售获得通货:')
+    assert.equal($('.lpc-binding-row .lpc-prop-value').text().trim(), '非绑定')
+    assert.match($('.lpc-req-row').text().replace(/\s+/g, ' ').trim(), /^需求 等级 78, 254 智慧$/)
+
+    // 渲染顺序严格前缀在前、后缀在后，且破裂词缀带 mod-type-fractured 类
+    const metas = $('.lpc-mod-meta').map((_, el) => $(el).text().trim()).get()
+    assert.deepEqual(metas, [
+      '破碎的 前缀属性 "丰饶的" (等阶: 4) — 生命',
+      '前缀属性 "坚不可摧的" (等阶: 2) — 防御, 能量护盾',
+      '后缀属性 "岩浆之" (等阶: 2) — 元素, 火焰, 抗性',
+      '后缀属性 "玉皮之" (等阶: 1)'
+    ])
+    assert.equal($('.lpc-mod-row').eq(0).hasClass('mod-type-fractured'), true)
+    assert.equal($('.lpc-mod-row').eq(0).hasClass('is-matched'), true)
+  } finally {
+    await server.close()
+  }
 })

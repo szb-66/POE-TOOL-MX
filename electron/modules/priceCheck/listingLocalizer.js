@@ -987,6 +987,16 @@ export function createListingLocalizer(entries = []) {
     return fallback || text
   }
 
+  function localizeModTag(rawTag, { locale = 'cn' } = {}) {
+    if (!rawTag || locale === 'en' || !['cn', 'tw'].includes(locale)) return String(rawTag || '')
+    const text = visibleText(rawTag)
+    if (!text || CJK_RE.test(text)) return text
+    const spaced = text.replace(/_/g, ' ').trim()
+    const hit = pickBestFromList(exactByEn.get(spaced), locale, { tables: ['clientstrings', 'words'] })
+      || pickBestFromList(exactByEnLower.get(spaced.toLowerCase()), locale, { tables: ['clientstrings', 'words'] })
+    return hit || text
+  }
+
   return {
     entryCount: entries.length,
     localizeMod,
@@ -996,6 +1006,7 @@ export function createListingLocalizer(entries = []) {
     localizeReminderText,
     localizeModName,
     localizeRequirementTemplate,
-    localizeRequirementTerm
+    localizeRequirementTerm,
+    localizeModTag
   }
 }

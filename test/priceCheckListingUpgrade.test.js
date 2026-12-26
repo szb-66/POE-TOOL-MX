@@ -367,31 +367,45 @@ test('真实官方 /api/trade/fetch 对象化词缀结构：无 extended.mods �
   })
   assert.equal(bootsPreview.typeLine, '异色鞋（冰闪）')
   const implicitGroup = bootsPreview.modGroups.find((g) => g.type === 'implicit')
-  const fracturedGroup = bootsPreview.modGroups.find((g) => g.type === 'fractured')
-  const explicitGroup = bootsPreview.modGroups.find((g) => g.type === 'explicit')
-  const craftedGroup = bootsPreview.modGroups.find((g) => g.type === 'crafted')
+  const nonBaseMods = bootsPreview.modGroups
+    .filter((g) => g.type !== 'implicit' && g.type !== 'enchant')
+    .flatMap((g) => g.mods.map((mod) => ({ groupType: g.type, ...mod })))
 
   assert.equal(implicitGroup.mods[0].inlineText, '+16(16-20)% 冰霜与闪电抗性')
   assert.equal(implicitGroup.mods[0].statId, 'implicit.stat_4277795662')
-  assert.equal(fracturedGroup.mods[0].tierLabel, '前缀 T1')
-  assert.equal(fracturedGroup.mods[0].inlineText, '该装备的护甲与闪避提高 41(39-42)%')
 
-  assert.equal(explicitGroup.mods[0].tierLabel, '后缀 T1')
-  assert.equal(explicitGroup.mods[0].tierRank, 1)
-  assert.equal(explicitGroup.mods[0].statId, 'explicit.stat_3680664274')
-  assert.equal(explicitGroup.mods[0].inlineText, '法术伤害压制率 +14(13-14)%')
-  assert.equal(explicitGroup.mods[1].tierLabel, '前缀 T1')
-  assert.equal(explicitGroup.mods[1].inlineText, '该装备的闪避与能量护盾提高 94(92-100)%')
-  assert.equal(explicitGroup.mods[2].tierLabel, '前缀 T1')
-  assert.equal(explicitGroup.mods[2].inlineText, '+123(120-129) 最大生命')
-  assert.equal(explicitGroup.mods[3].tierLabel, '后缀 T1')
-  assert.equal(explicitGroup.mods[3].inlineText, '每秒再生 74.3(64.1-96) 生命')
-  assert.equal(explicitGroup.mods[4].tierLabel, '后缀 T5')
-  assert.equal(explicitGroup.mods[4].tierRank, 5)
-  assert.equal(explicitGroup.mods[4].inlineText, '物品稀有度 +13(11-15)%')
+  // 显式词缀区块严格「前缀在前（破裂前 -> 自然前 -> 工艺前）、后缀在后」且同组内顺序稳定
+  assert.equal(nonBaseMods.length, 7)
+  assert.equal(nonBaseMods[0].groupType, 'fractured')
+  assert.equal(nonBaseMods[0].tierLabel, '前缀 T1')
+  assert.equal(nonBaseMods[0].inlineText, '该装备的护甲与闪避提高 41(39-42)%')
 
-  assert.equal(craftedGroup.mods[0].craftedBadgeLabel, '前缀·工艺')
-  assert.equal(craftedGroup.mods[0].inlineText, '移动速度加快 14(13-15)%')
+  assert.equal(nonBaseMods[1].groupType, 'explicit')
+  assert.equal(nonBaseMods[1].tierLabel, '前缀 T1')
+  assert.equal(nonBaseMods[1].inlineText, '该装备的闪避与能量护盾提高 94(92-100)%')
+
+  assert.equal(nonBaseMods[2].groupType, 'explicit')
+  assert.equal(nonBaseMods[2].tierLabel, '前缀 T1')
+  assert.equal(nonBaseMods[2].inlineText, '+123(120-129) 最大生命')
+
+  assert.equal(nonBaseMods[3].groupType, 'crafted')
+  assert.equal(nonBaseMods[3].craftedBadgeLabel, '前缀·工艺')
+  assert.equal(nonBaseMods[3].inlineText, '移动速度加快 14(13-15)%')
+
+  assert.equal(nonBaseMods[4].groupType, 'explicit')
+  assert.equal(nonBaseMods[4].tierLabel, '后缀 T1')
+  assert.equal(nonBaseMods[4].tierRank, 1)
+  assert.equal(nonBaseMods[4].statId, 'explicit.stat_3680664274')
+  assert.equal(nonBaseMods[4].inlineText, '法术伤害压制率 +14(13-14)%')
+
+  assert.equal(nonBaseMods[5].groupType, 'explicit')
+  assert.equal(nonBaseMods[5].tierLabel, '后缀 T1')
+  assert.equal(nonBaseMods[5].inlineText, '每秒再生 74.3(64.1-96) 生命')
+
+  assert.equal(nonBaseMods[6].groupType, 'explicit')
+  assert.equal(nonBaseMods[6].tierLabel, '后缀 T5')
+  assert.equal(nonBaseMods[6].tierRank, 5)
+  assert.equal(nonBaseMods[6].inlineText, '物品稀有度 +13(11-15)%')
 
   // 无防御/基底提示的未鉴定 Two-Toned Boots 也能安全回退为“异色鞋”
   const unidBoots = buildListingItemPreview({
@@ -732,4 +746,289 @@ test('serverIpcPolicy 双服均放行 price-check-travel-to-hideout 且前端布
   assert.doesNotMatch(overlayVue, /复制私聊|handleCopyWhisper|copyWhisper|copiedListingId|copy-placeholder/)
   // 严禁在查价浮窗中使用 forward 穿透
   assert.doesNotMatch(overlayVue, /setIgnoreMouseEvents/)
+})
+
+test('显式词缀严格前后缀稳定分组排序：覆盖混排、破裂前后缀、工艺前后缀、无槽位词条、独立基底与复合词缀成组', () => {
+  // 1. 复现图 1 混排输入：后缀 T1 智慧 -> 前缀×3 -> 后缀×2
+  const mixedRobe = {
+    id: 'mixed-robe-cn',
+    item: {
+      frameType: 2,
+      name: '宿敌 夜幕',
+      typeLine: '夜纹之袍',
+      baseType: '夜纹之袍',
+      ilvl: 85,
+      properties: [
+        { name: '品质', values: [['+24%', 1]], type: 6 },
+        { name: '能量护盾', values: [['699', 1]], type: 18 },
+        { name: '护甲', values: [['120', 0]], type: 16 }
+      ],
+      requirements: [
+        { name: '等级', values: [['78', 0]] },
+        { name: '智慧', values: [['254', 0]] }
+      ],
+      enchantMods: ['最大魔力提高 8%'],
+      implicitMods: ['+12% 所有元素抗性'],
+      explicitMods: [
+        {
+          description: '+53 智慧',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_int',
+          mods: [{ name: '天才之', tier: 'S1', level: 82, tags: ['attribute'], magnitudes: [{ min: '51', max: '55' }] }]
+        },
+        {
+          description: '+62 最大能量护盾',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_es_flat',
+          mods: [{ name: '夺目的', tier: 'P3', level: 68, tags: ['defences', 'energy_shield'], magnitudes: [{ min: '62', max: '76' }] }]
+        },
+        {
+          description: '该装备的能量护盾提高 98%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_es_pct',
+          mods: [{ name: '坚不可摧的', tier: 'P2', level: 72, tags: ['defences', 'energy_shield'], magnitudes: [{ min: '92', max: '100' }] }]
+        },
+        {
+          description: '+152 最大生命',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_life',
+          mods: [{ name: '蓬勃的', tier: 'P3', level: 74, tags: ['life'], magnitudes: [{ min: '145', max: '159' }] }]
+        },
+        {
+          description: '+47% 火焰抗性',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_fire_res',
+          mods: [{ name: '提耶须之', tier: 'S1', level: 84, tags: ['elemental', 'fire', 'resistance'], magnitudes: [{ min: '46', max: '48' }] }]
+        },
+        {
+          description: '+46% 冰霜抗性',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_cold_res',
+          mods: [{ name: '哈斯特之', tier: 'S1', level: 84, tags: ['elemental', 'cold', 'resistance'], magnitudes: [{ min: '46', max: '48' }] }]
+        }
+      ],
+      extended: { es: 699, ar: 120, base_defence_percentile: 15 }
+    }
+  }
+
+  const robePreview = buildListingItemPreview(mixedRobe, { serverMode: 'cn', language: 'cn' })
+  // 附魔与基底保持独立在前，不与显式混排
+  assert.equal(robePreview.modGroups[0].type, 'enchant')
+  assert.equal(robePreview.modGroups[1].type, 'implicit')
+  const robeExplicit = robePreview.modGroups.filter((g) => g.type === 'explicit').flatMap((g) => g.mods)
+  assert.deepEqual(
+    robeExplicit.map((m) => [m.affixType, m.tier, m.text]),
+    [
+      ['prefix', 'P3', '+62 最大能量护盾'],
+      ['prefix', 'P2', '该装备的能量护盾提高 98%'],
+      ['prefix', 'P3', '+152 最大生命'],
+      ['suffix', 'S1', '+53 智慧'],
+      ['suffix', 'S1', '+47% 火焰抗性'],
+      ['suffix', 'S1', '+46% 冰霜抗性']
+    ]
+  )
+  // augmented 标志精确透传：品质(+24%)与护盾(699)为 augmented，护甲(120)与基底防御(15%)为普通白值
+  assert.equal(robePreview.quality, 24)
+  assert.equal(robePreview.qualityAugmented, true)
+  const arStat = robePreview.statsSummary.find((s) => s.key === 'ar')
+  const esStat = robePreview.statsSummary.find((s) => s.key === 'es')
+  const pctStat = robePreview.statsSummary.find((s) => s.key === 'percentile')
+  assert.equal(arStat?.augmented, undefined)
+  assert.equal(esStat?.augmented, true)
+  assert.equal(esStat?.label, '能量护盾')
+  assert.equal(pctStat?.augmented, undefined)
+
+  // 2. 跨类型混排：破裂后缀 + 工艺前缀 + 普通前缀 + 破裂前缀 + 复合前缀两行被隔开 + 无槽位特殊词条 + 工艺后缀
+  const complexEntry = {
+    id: 'complex-affix-order',
+    item: {
+      frameType: 2,
+      name: '混沌 圣甲',
+      typeLine: '夜纹之袍',
+      ilvl: 86,
+      explicitMods: [
+        {
+          description: '+45% 火焰抗性',
+          flags: { fractured: true },
+          domain: 'fractured',
+          hash: 'stat.fractured.stat_fire',
+          mods: [{ name: '岩浆之', tier: 'S2', level: 72, tags: ['elemental', 'fire', 'resistance'], magnitudes: [{ min: '42', max: '45' }] }]
+        },
+        {
+          description: '+70 最大生命',
+          flags: { crafted: true },
+          domain: 'crafted',
+          hash: 'stat.crafted.stat_life',
+          mods: [{ name: '升级的', tier: 'P1', level: 40, tags: ['life'], magnitudes: [{ min: '55', max: '70' }] }]
+        },
+        {
+          description: '该装备的能量护盾提高 38%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_hybrid_es',
+          mods: [{ name: 'Seraphim', tier: 'P2', level: 60, tags: ['defences', 'energy_shield'], magnitudes: [{ min: '33', max: '42' }] }]
+        },
+        {
+          description: '无槽位特殊传奇词条 A',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_special_a',
+          mods: []
+        },
+        {
+          description: '+131 最大生命',
+          flags: { fractured: true },
+          domain: 'fractured',
+          hash: 'stat.fractured.stat_life_frac',
+          mods: [{ name: '丰饶的', tier: 'P4', level: 64, tags: ['life'], magnitudes: [{ min: '130', max: '144' }] }]
+        },
+        {
+          description: '晕眩和格挡回复提高 16%',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_hybrid_stun',
+          mods: [{ name: 'Seraphim', tier: 'P2', level: 60, tags: [], magnitudes: [{ min: '14', max: '17' }] }]
+        },
+        {
+          description: '攻击速度加快 12%',
+          flags: { crafted: true },
+          domain: 'crafted',
+          hash: 'stat.crafted.stat_as',
+          mods: [{ name: '工艺之', tier: 'S1', level: 40, tags: ['attack', 'speed'], magnitudes: [{ min: '10', max: '12' }] }]
+        },
+        {
+          description: '+35% 闪电抗性',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_light',
+          mods: [{ name: '闪电之', tier: 'S3', level: 60, tags: ['elemental', 'lightning', 'resistance'], magnitudes: [{ min: '30', max: '35' }] }]
+        },
+        {
+          description: '无槽位特殊传奇词条 B',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_special_b',
+          mods: []
+        }
+      ]
+    }
+  }
+
+  const complexPreview = buildListingItemPreview(complexEntry, { serverMode: 'cn', language: 'cn' })
+  const orderedMods = complexPreview.modGroups.flatMap((g) => g.mods.map((m) => ({
+    groupType: g.type,
+    modType: m.modType,
+    side: m.affixType || m.craftedAffix || 'none',
+    text: m.text
+  })))
+
+  assert.deepEqual(orderedMods, [
+    // 前缀区块：破裂前缀 -> 复合前缀两行紧邻成组 -> 工艺前缀
+    { groupType: 'fractured', modType: 'fractured', side: 'prefix', text: '+131 最大生命' },
+    { groupType: 'explicit', modType: 'explicit', side: 'prefix', text: '该装备的能量护盾提高 38%' },
+    { groupType: 'explicit', modType: 'explicit', side: 'prefix', text: '晕眩和格挡回复提高 16%' },
+    { groupType: 'crafted', modType: 'crafted', side: 'prefix', text: '+70 最大生命' },
+    // 后缀区块：破裂后缀 -> 自然后缀 -> 工艺后缀
+    { groupType: 'fractured', modType: 'fractured', side: 'suffix', text: '+45% 火焰抗性' },
+    { groupType: 'explicit', modType: 'explicit', side: 'suffix', text: '+35% 闪电抗性' },
+    { groupType: 'crafted', modType: 'crafted', side: 'suffix', text: '攻击速度加快 12%' },
+    // 无槽位区块：保持原相对顺序
+    { groupType: 'explicit', modType: 'explicit', side: 'none', text: '无槽位特殊传奇词条 A' },
+    { groupType: 'explicit', modType: 'explicit', side: 'none', text: '无槽位特殊传奇词条 B' }
+  ])
+})
+
+test('原生 Alt 词缀元信息行三语格式（cn/tw/en）：词缀名、等阶、标签本地化与缺失优雅降级', () => {
+  const sampleItem = {
+    frameType: 2,
+    name: 'Bane Carapace',
+    typeLine: 'Twilight Regalia',
+    baseType: 'Twilight Regalia',
+    ilvl: 85,
+    explicitMods: [
+      {
+        description: '96% increased Energy Shield',
+        domain: 'explicit',
+        hash: 'stat.explicit.stat_es',
+        mods: [{ name: 'Unassailable', tier: 'P2', tags: ['defences', 'energy_shield'], magnitudes: [{ min: '92', max: '100' }] }]
+      },
+      {
+        description: '+45% to Fire Resistance',
+        domain: 'explicit',
+        hash: 'stat.explicit.stat_fire',
+        mods: [{ name: 'of the Magma', tier: 'S2', tags: ['elemental', 'fire', 'resistance'], magnitudes: [{ min: '42', max: '45' }] }]
+      },
+      {
+        description: '26% increased Stun and Block Recovery',
+        domain: 'explicit',
+        hash: 'stat.explicit.stat_stun',
+        mods: [{ name: 'of the Lizard', tier: 'S1', tags: [], magnitudes: [{ min: '26', max: '28' }] }]
+      },
+      {
+        description: '+65 to maximum Life',
+        flags: { crafted: true },
+        domain: 'crafted',
+        hash: 'stat.crafted.stat_life',
+        mods: [{ name: 'Upgraded', tier: 'R2', tags: ['life'], magnitudes: [{ min: '55', max: '70' }] }]
+      },
+      {
+        description: '+131 to maximum Life',
+        flags: { fractured: true },
+        domain: 'fractured',
+        hash: 'stat.fractured.stat_life',
+        mods: [{ name: 'Vigorous', tier: 'P4', tags: ['life'], magnitudes: [{ min: '130', max: '144' }] }]
+      }
+    ]
+  }
+
+  const mockLocalizer = {
+    localizeMod: (t, { locale }) => ({
+      cn: {
+        '96% increased Energy Shield': '该装备的能量护盾提高 96%',
+        '+45% to Fire Resistance': '+45% 火焰抗性',
+        '26% increased Stun and Block Recovery': '晕眩回复和格挡回复提高 26%',
+        '+65 to maximum Life': '+65 最大生命',
+        '+131 to maximum Life': '+131 最大生命'
+      },
+      tw: {
+        '96% increased Energy Shield': '該裝備的能量護盾提高 96%',
+        '+45% to Fire Resistance': '+45% 火焰抗性',
+        '26% increased Stun and Block Recovery': '暈眩和格擋回復提高 26%',
+        '+65 to maximum Life': '+65 最大生命',
+        '+131 to maximum Life': '+131 最大生命'
+      }
+    }[locale]?.[t] || t),
+    localizeBaseType: (t, { locale }) => (locale === 'tw' ? '暮光法衣' : '夜纹之袍'),
+    localizeName: (t, { locale }) => (locale === 'tw' ? '禍害 防身甲' : '祸害 防身甲'),
+    localizeModName: (t, { locale }) => ({
+      cn: { Unassailable: '坚不可摧的', 'of the Magma': '岩浆之', 'of the Lizard': '玉皮之', Upgraded: '升级的', Vigorous: '丰饶的' },
+      tw: { Unassailable: '堅不可摧的', 'of the Magma': '岩漿之', 'of the Lizard': '玉皮之', Upgraded: '升級的', Vigorous: '豐饒的' }
+    }[locale]?.[t] || t)
+  }
+
+  const cnPreview = buildListingItemPreview({ item: sampleItem }, { serverMode: 'international', language: 'cn', listingLocalizer: mockLocalizer })
+  const cnHeaders = cnPreview.modGroups.flatMap((g) => g.mods.map((m) => m.metaHeader))
+  assert.deepEqual(cnHeaders, [
+    '破碎的 前缀属性 "丰饶的" (等阶: 4) — 生命',
+    '前缀属性 "坚不可摧的" (等阶: 2) — 防御, 能量护盾',
+    '大师级 前缀属性 "升级的" — 生命',
+    '后缀属性 "岩浆之" (等阶: 2) — 元素, 火焰, 抗性',
+    '后缀属性 "玉皮之" (等阶: 1)'
+  ])
+
+  const twPreview = buildListingItemPreview({ item: sampleItem }, { serverMode: 'international', language: 'tw', listingLocalizer: mockLocalizer })
+  const twHeaders = twPreview.modGroups.flatMap((g) => g.mods.map((m) => m.metaHeader))
+  assert.deepEqual(twHeaders, [
+    '已破裂 前綴屬性 "豐饒的" (階級: 4) — 生命',
+    '前綴屬性 "堅不可摧的" (階級: 2) — 防禦, 能量護盾',
+    '已大師工藝 前綴屬性 "升級的" — 生命',
+    '後綴屬性 "岩漿之" (階級: 2) — 元素, 火焰, 抗性',
+    '後綴屬性 "玉皮之" (階級: 1)'
+  ])
+
+  const enPreview = buildListingItemPreview({ item: sampleItem }, { serverMode: 'international', language: 'en', listingLocalizer: mockLocalizer })
+  const enHeaders = enPreview.modGroups.flatMap((g) => g.mods.map((m) => m.metaHeader))
+  assert.deepEqual(enHeaders, [
+    'Fractured Prefix Modifier "Vigorous" (Tier: 4) — Life',
+    'Prefix Modifier "Unassailable" (Tier: 2) — Defences, Energy Shield',
+    'Master Crafted Prefix Modifier "Upgraded" — Life',
+    'Suffix Modifier "of the Magma" (Tier: 2) — Elemental, Fire, Resistance',
+    'Suffix Modifier "of the Lizard" (Tier: 1)'
+  ])
+  assert.doesNotMatch(enHeaders.join('\n'), /[\u3400-\u9fff]/u)
 })
