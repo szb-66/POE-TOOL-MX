@@ -3,11 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 export const DEFAULT_TEST_DIR = path.resolve('test')
+export const EXCLUDED_TEST_DIRS = Object.freeze(new Set(['fixtures', 'helpers', 'node_modules']))
+const STRICT_POSITIVE_INT_RE = /^[1-9]\d*$/
 
 /**
  * Single source of truth for heavy/slow test files.
- * Any test file under `test/` matching `*.test.js` / `*.test.cjs` that is NOT listed here
- * automatically belongs to the `fast` tier (zero-miss default).
+ * Any test file under `test/` matching `*.test.(js|cjs|mjs)` (recursively, excluding
+ * fixtures/helpers/node_modules) that is NOT listed here automatically belongs to the
+ * `fast` tier (zero-miss default).
  *
  * Categories:
  * - crafting-mc: heavy Monte Carlo / multi-stage crafting solver benchmarks & holdout suites
@@ -88,6 +91,12 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
     reason: '分阶段做装优化器仿真与回放（本地实测 ~13s）',
     modules: ['electron/modules/crafting']
   },
+  {
+    file: 'craftSameSideVeiledRegression.test.js',
+    category: 'crafting-mc',
+    reason: '单侧隐匿词缀无条件 1500 次蒙特卡洛真值校验（实测 ~7~12.5s）',
+    modules: ['electron/modules/crafting', 'src/domains/crafting']
+  },
 
   // --- Heavy Python vision / OCR / Vite E2E suites ---
   {
@@ -148,7 +157,7 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
     file: 'puzzleSlow.suite.test.js',
     category: 'vision-e2e',
     reason: '拼图视觉分析与自动摆放 Python 重型套件（本地实测 ~25s）',
-    modules: ['src/domains/puzzle', 'src/assets/scripts/puzzle_analyzer.py', 'src/assets/scripts/puzzle_auto_place.py']
+    modules: ['electron/modules/puzzle', 'src/domains/puzzle', 'src/assets/scripts/puzzle_analyzer.py', 'src/assets/scripts/puzzle_auto_place.py']
   },
   {
     file: 'priceCheckSlow.suite.test.js',
@@ -160,7 +169,7 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
     file: 'stashAndTradeSlow.suite.test.js',
     category: 'vision-e2e',
     reason: '仓库取件与浮士德交易 Python 视觉重型套件（本地实测 ~11s）',
-    modules: ['electron/modules/faustus', 'src/assets/scripts/faustus_market_repricing.py', 'src/assets/scripts/stash_pickup_template.py', 'src/assets/scripts/stash_tab_selector.py']
+    modules: ['electron/modules/faustus', 'electron/modules/stashPickup', 'src/assets/scripts/faustus_market_repricing.py', 'src/assets/scripts/stash_pickup_template.py', 'src/assets/scripts/stash_tab_selector.py']
   },
   {
     file: 'generalFeaturesSlow.suite.test.js',
@@ -212,20 +221,49 @@ export const SLOW_TEST_FILES = Object.freeze(SLOW_TEST_MANIFEST.map((entry) => e
 export const SLOW_TEST_FILE_SET = new Set(SLOW_TEST_FILES)
 
 export function isTestFileName(name) {
-  return name.endsWith('.test.js') || name.endsWith('.test.cjs')
+  return /\.test\.(?:js|cjs|mjs)$/.test(name)
+}
+
+export function normalizeTestRelativePath(relPath) {
+  return relPath.split(path.sep).join('/')
+}
+
+export function parseStrictPositiveInt(raw) {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw > 0 ? raw : null
+  }
+  const str = String(raw ?? '').trim()
+  if (!STRICT_POSITIVE_INT_RE.test(str)) return null
+  const value = Number(str)
+  return Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
 export function discoverTestFiles(testDir = DEFAULT_TEST_DIR) {
-  return readdirSync(testDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && isTestFileName(entry.name))
-    .map((entry) => entry.name)
-    .sort()
+  const rootDir = path.resolve(testDir)
+  const found = []
+
+  function walk(currentDir, prefix) {
+    for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith('.') || EXCLUDED_TEST_DIRS.has(entry.name)) continue
+        const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
+        walk(path.join(currentDir, entry.name), nextPrefix)
+        continue
+      }
+      if (entry.isFile() && isTestFileName(entry.name)) {
+        found.push(prefix ? `${prefix}/${entry.name}` : entry.name)
+      }
+    }
+  }
+
+  walk(rootDir, '')
+  return found.sort()
 }
 
 export function resolveTestTiers(testDir = DEFAULT_TEST_DIR, slowFiles = SLOW_TEST_FILES) {
   const all = discoverTestFiles(testDir)
   const allSet = new Set(all)
-  const slowSet = new Set(slowFiles)
+  const slowSet = new Set(slowFiles.map((name) => normalizeTestRelativePath(name)))
 
   const fast = []
   const slow = []
@@ -249,34 +287,33 @@ export function normalizeTierMode(rawMode = 'fast') {
   return rawMode
 }
 
+export function toSpawnTargetPath(fullPath, cwd = process.cwd()) {
+  const rel = path.relative(cwd, fullPath)
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    return rel
+  }
+  return fullPath
+}
+
 export function selectTestFiles(mode = 'fast', testDir = DEFAULT_TEST_DIR, slowFiles = SLOW_TEST_FILES) {
   const normalized = normalizeTierMode(mode)
   const tiers = resolveTestTiers(testDir, slowFiles)
-  if (normalized === 'all') {
-    return {
-      mode: normalized,
-      tiers,
-      files: tiers.all,
-      paths: tiers.all.map((name) => path.join(tiers.testDir, name))
-    }
+  let files = null
+  if (normalized === 'all') files = tiers.all
+  else if (normalized === 'slow') files = tiers.slow
+  else if (normalized === 'fast') files = tiers.fast
+  else throw new Error(`Unsupported test tier mode: ${mode}`)
+
+  const paths = files.map((name) => path.join(tiers.testDir, name))
+  const relativePaths = paths.map((fullPath) => toSpawnTargetPath(fullPath))
+
+  return {
+    mode: normalized,
+    tiers,
+    files,
+    paths,
+    relativePaths
   }
-  if (normalized === 'slow') {
-    return {
-      mode: normalized,
-      tiers,
-      files: tiers.slow,
-      paths: tiers.slow.map((name) => path.join(tiers.testDir, name))
-    }
-  }
-  if (normalized === 'fast') {
-    return {
-      mode: normalized,
-      tiers,
-      files: tiers.fast,
-      paths: tiers.fast.map((name) => path.join(tiers.testDir, name))
-    }
-  }
-  throw new Error(`Unsupported test tier mode: ${mode}`)
 }
 
 export function resolveDefaultConcurrency(mode, {
@@ -284,8 +321,11 @@ export function resolveDefaultConcurrency(mode, {
   isCi = Boolean(process.env.CI),
   envConcurrency = process.env.POE_TEST_CONCURRENCY
 } = {}) {
-  const parsedEnv = Number.parseInt(String(envConcurrency ?? ''), 10)
-  if (Number.isInteger(parsedEnv) && parsedEnv > 0) {
+  if (envConcurrency !== undefined && envConcurrency !== null && String(envConcurrency).trim() !== '') {
+    const parsedEnv = parseStrictPositiveInt(envConcurrency)
+    if (parsedEnv === null) {
+      throw new Error(`Invalid POE_TEST_CONCURRENCY value: ${envConcurrency} (expected a positive integer)`)
+    }
     return parsedEnv
   }
   const normalized = normalizeTierMode(mode)
