@@ -279,6 +279,54 @@ def emit(event, **payload):
         sys.stdout.flush()
 
 
+_INPUT_MOUSE = 0
+_MOUSEEVENTF_MOVE = 0x0001
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("union", _INPUT_UNION),
+    ]
+
+
 class _PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
         ("dwSize", wintypes.DWORD),
@@ -334,6 +382,9 @@ class _Win32Api:
             wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t,
         ]
         u.mouse_event.restype = None
+        if hasattr(u, "SendInput"):
+            u.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+            u.SendInput.restype = wintypes.UINT
         u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
         u.SetCursorPos.restype = wintypes.BOOL
         u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
@@ -507,6 +558,33 @@ def set_cursor_pos(x, y):
     if api is None:
         return False
     return bool(api.user32.SetCursorPos(int(x), int(y)))
+
+
+def nudge_mouse_hover():
+    """补发零位移 MOUSEEVENTF_MOVE，促使 PoE 引擎立即刷新当前物理坐标下的 UI 悬停命中状态。"""
+    api = get_win32_api()
+    if api is None:
+        return False
+    try:
+        if hasattr(api.user32, "SendInput"):
+            event = _INPUT(type=_INPUT_MOUSE)
+            event.union.mi = _MOUSEINPUT(
+                dx=0,
+                dy=0,
+                mouseData=0,
+                dwFlags=_MOUSEEVENTF_MOVE,
+                time=0,
+                dwExtraInfo=0,
+            )
+            if int(api.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))) == 1:
+                return True
+    except Exception:
+        pass
+    try:
+        api.user32.mouse_event(_MOUSEEVENTF_MOVE, 0, 0, 0, 0)
+        return True
+    except Exception:
+        return False
 
 
 # --- 游戏窗口标题与进程名热更新匹配 ---

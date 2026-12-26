@@ -9376,3 +9376,286 @@ print(json.dumps({'ok': True}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('玩法洗词点击通货防误触角色移动时序回归：完整事件顺序、auto/manual 安全底线、悬停唤起、异常抬键、停滞退避与悬停急停', () => {
+  const pyCheck = `
+import json, sys, threading, types
+import numpy as np
+
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts')}')
+import poe_runtime_common as common
+import map_mechanic_roller as mmr
+
+# --- 1. auto 与 manual 各种配置下，悬停/按住/释放后驻留均严守安全底线，且尊重用户更大的保守值 ---
+preset = {
+    'strategy': 'chaos',
+    'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '内含额外通货物品', 'operator': 'none', 'value': 0}]}],
+    'blacklist': [],
+}
+
+s_auto_default = mmr.MapMechanicRollerSession(
+    {'preset': preset, 'automation_timing_mode': 'auto', 'operation_delay_ms': 40, 'fixed_timing': {'button_hold_ms': 15, 'release_settle_ms': 10}},
+    stop_event=threading.Event(),
+)
+assert round(s_auto_default.operation_delay_sec * 1000, 1) == 65.0, s_auto_default.operation_delay_sec
+assert round(s_auto_default.button_hold_sec * 1000, 1) == 30.0, s_auto_default.button_hold_sec
+assert round(s_auto_default.release_settle_sec * 1000, 1) == 45.0, s_auto_default.release_settle_sec
+
+s_auto_aggressive = mmr.MapMechanicRollerSession(
+    {
+        'preset': preset,
+        'automation_timing_mode': 'auto',
+        'operation_delay_ms': 0,
+        'adaptive_profile': {'stableMoveDelayMs': 8, 'emaCopyMs': 4},
+        'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1},
+    },
+    stop_event=threading.Event(),
+)
+assert round(s_auto_aggressive.operation_delay_sec * 1000, 1) == 55.0, s_auto_aggressive.operation_delay_sec
+assert round(s_auto_aggressive.button_hold_sec * 1000, 1) == 30.0, s_auto_aggressive.button_hold_sec
+assert round(s_auto_aggressive.release_settle_sec * 1000, 1) == 45.0, s_auto_aggressive.release_settle_sec
+
+s_manual_aggressive = mmr.MapMechanicRollerSession(
+    {
+        'preset': preset,
+        'automation_timing_mode': 'manual',
+        'operation_delay_ms': 5,
+        'fixed_timing': {'button_hold_ms': 5, 'release_settle_ms': 2},
+    },
+    stop_event=threading.Event(),
+)
+assert round(s_manual_aggressive.operation_delay_sec * 1000, 1) == 55.0
+assert round(s_manual_aggressive.button_hold_sec * 1000, 1) == 30.0
+assert round(s_manual_aggressive.release_settle_sec * 1000, 1) == 45.0
+
+s_manual_conservative = mmr.MapMechanicRollerSession(
+    {
+        'preset': preset,
+        'automation_timing_mode': 'manual',
+        'operation_delay_ms': 110,
+        'fixed_timing': {'button_hold_ms': 42, 'release_settle_ms': 68},
+    },
+    stop_event=threading.Event(),
+)
+assert round(s_manual_conservative.operation_delay_sec * 1000, 1) == 110.0
+assert round(s_manual_conservative.button_hold_sec * 1000, 1) == 42.0
+assert round(s_manual_conservative.release_settle_sec * 1000, 1) == 68.0
+
+# --- 2. 端到端走真实 _send_left_click + 虚拟时钟/Win32 API 验证严格事件顺序与时间下限 ---
+# move_to_currency -> hover_nudge -> hover_settle(>=55ms) -> mouse_down -> click_hold(>=30ms) -> mouse_up -> post_click_dwell(>=45ms) -> park_cursor -> hover_nudge
+bounds = {'left': 0, 'top': 0, 'right': 3840, 'bottom': 2160}  # 4K 分辨率实机场景
+dummy_frame = np.zeros((2160, 3840, 3), dtype=np.uint8)
+cr = {'x': 1540, 'y': 620, 'width': 740, 'height': 380}
+chaos_center = {'x': 1860, 'y': 1072}
+expected_park = mmr.compute_safe_park_point(cr, bounds)
+
+def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell_ms):
+    trace = []
+    fake_t = {'now': 100.0}
+    cur_pos = {'p': (expected_park[0], expected_park[1])}
+
+    def fake_monotonic():
+        return fake_t['now']
+
+    def fake_sleep(sec):
+        dt = max(0.0, float(sec))
+        fake_t['now'] += dt
+        trace.append(('sleep', round(dt * 1000.0, 3)))
+
+    clicked_state = {'done': False}
+    class FakeUser32:
+        def SetCursorPos(self, x, y):
+            cur_pos['p'] = (int(x), int(y))
+            trace.append(('move', (int(x), int(y))))
+            return 1
+        def SendInput(self, count, p_inputs, cb_size):
+            assert int(count) == 1 and int(cb_size) in (28, 40), (count, cb_size)
+            trace.append(('hover_nudge_sendinput', cur_pos['p']))
+            return 1
+        def mouse_event(self, flags, dx, dy, data, extra):
+            if int(flags) == mmr._MOUSEEVENTF_LEFTDOWN:
+                trace.append(('mouse_down', cur_pos['p']))
+            elif int(flags) == mmr._MOUSEEVENTF_LEFTUP:
+                trace.append(('mouse_up', cur_pos['p']))
+                clicked_state['done'] = True
+            elif int(flags) == common._MOUSEEVENTF_MOVE:
+                trace.append(('hover_nudge_mouse_event', cur_pos['p']))
+
+    fake_api = types.SimpleNamespace(user32=FakeUser32())
+    frames = [
+        {
+            'found': True, 'rarity': 'rare', 'unidentified': False, 'corrupted': False,
+            'cardRegion': cr,
+            'bodyRegion': {'x': cr['x'] + 20, 'y': cr['y'] + 90, 'width': cr['width'] - 40, 'height': cr['height'] - 110},
+            'trayRegion': {'x': cr['x'], 'y': cr['y'] + cr['height'] + 10, 'width': cr['width'], 'height': 140},
+            'titleLines': ['Strongbox'], 'guardLines': [], 'statusLines': [],
+            'affixLines': ['+12% Increased Quantity'],
+            'currencies': [{'key': 'chaos', 'name': '混沌石', 'confidence': 0.96, 'iconSize': 76, 'center': chaos_center, 'region': {'x': chaos_center['x'] - 38, 'y': chaos_center['y'] - 38, 'width': 76, 'height': 76}}],
+            'currencyKeys': ['chaos'], 'metrics': {},
+        },
+        {
+            'found': True, 'rarity': 'rare', 'unidentified': False, 'corrupted': False,
+            'cardRegion': cr,
+            'bodyRegion': {'x': cr['x'] + 20, 'y': cr['y'] + 90, 'width': cr['width'] - 40, 'height': cr['height'] - 110},
+            'trayRegion': {'x': cr['x'], 'y': cr['y'] + cr['height'] + 10, 'width': cr['width'], 'height': 140},
+            'titleLines': ['Strongbox'], 'guardLines': [], 'statusLines': [],
+            'affixLines': ['内含额外通货物品'],
+            'currencies': [{'key': 'chaos', 'name': '混沌石', 'confidence': 0.96, 'iconSize': 76, 'center': chaos_center, 'region': {'x': chaos_center['x'] - 38, 'y': chaos_center['y'] - 38, 'width': 76, 'height': 76}}],
+            'currencyKeys': ['chaos'], 'metrics': {},
+        },
+    ]
+    def fake_analyze(_f, **kw):
+        return frames[1] if clicked_state['done'] else frames[0]
+
+    orig_analyze = mmr.analyze_mechanic_frame
+    orig_mmr_api = mmr.get_win32_api
+    orig_common_api = common.get_win32_api
+    orig_sleep = mmr.time.sleep
+    orig_monotonic = mmr.time.monotonic
+    mmr.analyze_mechanic_frame = fake_analyze
+    mmr.get_win32_api = lambda: fake_api
+    common.get_win32_api = lambda: fake_api
+    mmr.time.sleep = fake_sleep
+    mmr.time.monotonic = fake_monotonic
+    try:
+        sess = mmr.MapMechanicRollerSession(
+            {
+                'preset': preset,
+                'maxOperations': 5,
+                'afterClickDelayMs': 80,
+                'matchSteadyVerifyMs': 0,
+                'inFlightRttGuardMs': 0,
+                'stopOnMouseMove': True,
+                'playSoundOnStop': False,
+                **mode_cfg,
+            },
+            stop_event=threading.Event(),
+            engine=object(),
+            emit_fn=lambda ev, **kw: None,
+            foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'PathOfExileSteam.exe', bounds),
+            poe2_checker=lambda: (False, ''),
+            cursor_getter=lambda: cur_pos['p'],
+            frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        )
+        sess._interruptible_sleep = lambda _s: (True, None, None)
+        res = sess.run_roll()
+    finally:
+        mmr.analyze_mechanic_frame = orig_analyze
+        mmr.get_win32_api = orig_mmr_api
+        common.get_win32_api = orig_common_api
+        mmr.time.sleep = orig_sleep
+        mmr.time.monotonic = orig_monotonic
+
+    assert res['stopCode'] == 'matched' and res['operations'] == 1, res
+    # 解析关键事件位置并累计各阶段时长
+    i_move_cur = next(i for i, e in enumerate(trace) if e == ('move', (chaos_center['x'], chaos_center['y'])))
+    i_nudge_cur = next(i for i in range(i_move_cur + 1, len(trace)) if e_is_nudge(trace[i], (chaos_center['x'], chaos_center['y'])))
+    i_down = next(i for i in range(i_nudge_cur + 1, len(trace)) if trace[i] == ('mouse_down', (chaos_center['x'], chaos_center['y'])))
+    i_up = next(i for i in range(i_down + 1, len(trace)) if trace[i] == ('mouse_up', (chaos_center['x'], chaos_center['y'])))
+    i_park = next(i for i in range(i_up + 1, len(trace)) if trace[i] == ('move', expected_park))
+    i_nudge_park = next(i for i in range(i_park + 1, len(trace)) if e_is_nudge(trace[i], expected_park))
+
+    hover_ms = round(sum(e[1] for e in trace[i_nudge_cur + 1 : i_down] if e[0] == 'sleep'), 1)
+    hold_ms = round(sum(e[1] for e in trace[i_down + 1 : i_up] if e[0] == 'sleep'), 1)
+    dwell_ms = round(sum(e[1] for e in trace[i_up + 1 : i_park] if e[0] == 'sleep'), 1)
+
+    assert i_move_cur < i_nudge_cur < i_down < i_up < i_park < i_nudge_park, trace
+    assert hover_ms >= expect_hover_ms - 0.1, f'hover_settle 过短: {hover_ms} < {expect_hover_ms}, trace={trace}'
+    assert hold_ms >= expect_hold_ms - 0.1, f'click_hold 过短: {hold_ms} < {expect_hold_ms}, trace={trace}'
+    assert dwell_ms >= expect_dwell_ms - 0.1, f'post_click_dwell 过短: {dwell_ms} < {expect_dwell_ms}, trace={trace}'
+    return hover_ms, hold_ms, dwell_ms
+
+def e_is_nudge(ev, pt):
+    return ev[0] in ('hover_nudge_sendinput', 'hover_nudge_mouse_event') and ev[1] == pt
+
+auto_default_t = run_timeline_case(
+    {'automation_timing_mode': 'auto', 'operation_delay_ms': 40, 'fixed_timing': {'button_hold_ms': 15, 'release_settle_ms': 10}},
+    expect_hover_ms=65.0, expect_hold_ms=30.0, expect_dwell_ms=45.0,
+)
+auto_aggr_t = run_timeline_case(
+    {'automation_timing_mode': 'auto', 'operation_delay_ms': 0, 'adaptive_profile': {'stableMoveDelayMs': 10}, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+    expect_hover_ms=55.0, expect_hold_ms=30.0, expect_dwell_ms=45.0,
+)
+manual_aggr_t = run_timeline_case(
+    {'automation_timing_mode': 'manual', 'operation_delay_ms': 0, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+    expect_hover_ms=55.0, expect_hold_ms=30.0, expect_dwell_ms=45.0,
+)
+
+# --- 3. 底层 _send_left_click 强兜底与异常必抬键 + nudge_mouse_hover 回退 mouse_event ---
+low_events = []
+class FallbackUser32:
+    def SendInput(self, *a):
+        return 0  # 模拟 SendInput 失败，必须自动回退 mouse_event
+    def mouse_event(self, flags, dx, dy, data, extra):
+        low_events.append(int(flags))
+orig_mmr_api2 = mmr.get_win32_api
+orig_common_api2 = common.get_win32_api
+orig_sleep2 = mmr.time.sleep
+mmr.get_win32_api = lambda: types.SimpleNamespace(user32=FallbackUser32())
+common.get_win32_api = lambda: types.SimpleNamespace(user32=FallbackUser32())
+try:
+    assert common.nudge_mouse_hover() is True
+    assert low_events == [common._MOUSEEVENTF_MOVE], low_events
+    low_events.clear()
+    def boom_sleep(_s):
+        raise RuntimeError('abort during hold')
+    mmr.time.sleep = boom_sleep
+    raised = False
+    try:
+        mmr._send_left_click(0.001, 0.001)
+    except RuntimeError:
+        raised = True
+    assert raised and low_events == [mmr._MOUSEEVENTF_LEFTDOWN, mmr._MOUSEEVENTF_LEFTUP], low_events
+finally:
+    mmr.get_win32_api = orig_mmr_api2
+    common.get_win32_api = orig_common_api2
+    mmr.time.sleep = orig_sleep2
+
+# --- 4. 悬停落稳期间用户手动移鼠 -> 立刻中止且绝不触发点击 ---
+cur_abort = {'p': (expected_park[0], expected_park[1])}
+abort_clicks = []
+abort_sleeps = {'n': 0}
+orig_sleep3 = mmr.time.sleep
+def move_mid_hover(sec):
+    abort_sleeps['n'] += 1
+    if abort_sleeps['n'] == 1:
+        cur_abort['p'] = (cur_abort['p'][0] + 180, cur_abort['p'][1])  # 模拟用户手动甩开鼠标
+mmr.time.sleep = move_mid_hover
+try:
+    sess_abort = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'automation_timing_mode': 'auto', 'stopOnMouseMove': True, 'mouseMoveThresholdPx': 28, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'PathOfExileSteam.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: cur_abort['p'],
+        cursor_setter=lambda x, y: (cur_abort.__setitem__('p', (x, y)), True)[1],
+        hover_nudger=lambda: True,
+        click_sender=lambda h, r: abort_clicks.append((h, r)) or True,
+    )
+    ok_click, abort_code, _abort_msg = sess_abort._execute_currency_click(chaos_center['x'], chaos_center['y'], expected_park[0], expected_park[1])
+finally:
+    mmr.time.sleep = orig_sleep3
+assert ok_click is False and abort_code == 'mouse_moved' and not abort_clicks, (ok_click, abort_code, abort_clicks)
+
+# --- 5. 停滞轮次（stagnant_streak > 0）自动保守退避，hover 与 dwell 递增且有上限 ---
+h0, k0, d0 = s_auto_default._resolve_click_timings(stagnant_streak=0)
+h1, k1, d1 = s_auto_default._resolve_click_timings(stagnant_streak=1)
+h2, k2, d2 = s_auto_default._resolve_click_timings(stagnant_streak=2)
+h5, k5, d5 = s_auto_default._resolve_click_timings(stagnant_streak=5)
+assert round(h0 * 1000, 1) == 65.0 and round(d0 * 1000, 1) == 45.0
+assert round(h1 * 1000, 1) == 90.0 and round(d1 * 1000, 1) == 60.0
+assert round(h2 * 1000, 1) == 115.0 and round(d2 * 1000, 1) == 75.0
+assert round(h5 * 1000, 1) == 140.0 and round(d5 * 1000, 1) == 90.0
+assert k0 == k1 == k2 == k5 == 0.030
+
+print(json.dumps({
+    'ok': True,
+    'auto_default': auto_default_t,
+    'auto_aggr': auto_aggr_t,
+    'manual_aggr': manual_aggr_t,
+}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})

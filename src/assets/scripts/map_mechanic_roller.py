@@ -48,6 +48,7 @@ from poe_runtime_common import (  # noqa: E402
     resolve_automation_timing_mode,
     get_win32_api,
     mss_capture_context,
+    nudge_mouse_hover,
     play_windows_beep,
     set_cursor_pos,
     window_process_name,
@@ -83,6 +84,26 @@ _VK_MENU = 0x12
 _MODIFIER_VKS = (_VK_MENU, _VK_CONTROL, _VK_SHIFT)
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _NORMAL_PRIORITY_CLASS = 0x00000020
+
+# 玩法洗词点击通货防误触角色移动安全时序底线（针对 4K 高分屏与复杂怪群掉帧场景）：
+# PoE1 3D 场景浮动卡片下方的通货栏依赖渲染/逻辑帧刷新 UI Hit-Test，点击后若立即瞬移光标到地面停泊点，
+# 游戏会将按下/释放误判到 3D 地面触发角色走动。因此任何 auto/manual 配置均不得压穿下列安全底线：
+# - 悬停落稳 >= 55ms（auto 默认起跑 65ms），保证 40~60 FPS 下完成 2~4 帧 UI Hit-Test 切换；
+# - 左键按住 >= 30ms，保证按下与抬起跨帧分离不被吞键；
+# - 释放后驻留 >= 45ms，保证游戏在通货图标上完整结算点击回调后再将鼠标移离至停泊点。
+MIN_CURRENCY_HOVER_SETTLE_MS = 55.0
+DEFAULT_CURRENCY_HOVER_SETTLE_MS = 65.0
+MIN_CURRENCY_CLICK_HOLD_MS = 30.0
+MIN_CURRENCY_POST_CLICK_DWELL_MS = 45.0
+STAGNANT_HOVER_BACKOFF_STEP_MS = 25.0
+STAGNANT_DWELL_BACKOFF_STEP_MS = 15.0
+MAX_STAGNANT_TIMING_BACKOFF_LEVEL = 3
+
+MIN_CURRENCY_HOVER_SETTLE_SEC = MIN_CURRENCY_HOVER_SETTLE_MS / 1000.0
+MIN_CURRENCY_CLICK_HOLD_SEC = MIN_CURRENCY_CLICK_HOLD_MS / 1000.0
+MIN_CURRENCY_POST_CLICK_DWELL_SEC = MIN_CURRENCY_POST_CLICK_DWELL_MS / 1000.0
+STAGNANT_HOVER_BACKOFF_STEP_SEC = STAGNANT_HOVER_BACKOFF_STEP_MS / 1000.0
+STAGNANT_DWELL_BACKOFF_STEP_SEC = STAGNANT_DWELL_BACKOFF_STEP_MS / 1000.0
 
 
 def _any_modifier_key_pressed() -> bool:
@@ -246,10 +267,14 @@ def _send_left_click(hold_seconds: float, release_settle_seconds: float) -> bool
     api = get_win32_api()
     if api is None:
         return False
+    hold_sec = max(MIN_CURRENCY_CLICK_HOLD_SEC, float(hold_seconds or 0.0))
+    dwell_sec = max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, float(release_settle_seconds or 0.0))
     api.user32.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    time.sleep(max(0.008, hold_seconds))
-    api.user32.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    time.sleep(max(0.008, release_settle_seconds))
+    try:
+        time.sleep(hold_sec)
+    finally:
+        api.user32.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(dwell_sec)
     return True
 
 
@@ -848,6 +873,7 @@ class MapMechanicRollerSession:
         poe2_checker=is_poe2_foreground,
         cursor_getter=get_cursor_pos,
         cursor_setter=set_cursor_pos,
+        hover_nudger=None,
         click_sender=_send_left_click,
         frame_capturer=capture_region_bgr,
         grabber=None,
@@ -861,6 +887,12 @@ class MapMechanicRollerSession:
         self.poe2_checker = poe2_checker
         self.cursor_getter = cursor_getter
         self.cursor_setter = cursor_setter
+        if hover_nudger is not None:
+            self.hover_nudger = hover_nudger
+        elif cursor_setter is set_cursor_pos:
+            self.hover_nudger = nudge_mouse_hover
+        else:
+            self.hover_nudger = None
         self.click_sender = click_sender
         self.frame_capturer = frame_capturer
         self.grabber = grabber
@@ -916,19 +948,19 @@ class MapMechanicRollerSession:
         if automation_timing_mode == "auto":
             _, adaptive_profile = resolve_adaptive_profile(self.config)
             adaptive = AdaptiveHoverController(
-                operation_delay_ms=op_delay_ms,
+                operation_delay_ms=max(op_delay_ms, DEFAULT_CURRENCY_HOVER_SETTLE_MS),
                 adaptive_profile=adaptive_profile,
-                min_move_delay_ms=15.0,
-                default_start_move_delay_ms=24.0,
+                min_move_delay_ms=MIN_CURRENCY_HOVER_SETTLE_MS,
+                default_start_move_delay_ms=DEFAULT_CURRENCY_HOVER_SETTLE_MS,
                 conservative_physical=True,
             )
-            self.operation_delay_sec = max(0.015, adaptive.move_delay_seconds())
-            self.button_hold_sec = max(0.015, btn_ms / 1000.0)
-            self.release_settle_sec = max(0.01, rel_ms / 1000.0)
+            self.operation_delay_sec = max(MIN_CURRENCY_HOVER_SETTLE_SEC, adaptive.move_delay_seconds())
+            self.button_hold_sec = max(MIN_CURRENCY_CLICK_HOLD_SEC, btn_ms / 1000.0)
+            self.release_settle_sec = max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, rel_ms / 1000.0)
         else:
-            self.operation_delay_sec = max(0.015, op_delay_ms / 1000.0)
-            self.button_hold_sec = max(0.01, btn_ms / 1000.0)
-            self.release_settle_sec = max(0.01, rel_ms / 1000.0)
+            self.operation_delay_sec = max(MIN_CURRENCY_HOVER_SETTLE_SEC, op_delay_ms / 1000.0)
+            self.button_hold_sec = max(MIN_CURRENCY_CLICK_HOLD_SEC, btn_ms / 1000.0)
+            self.release_settle_sec = max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, rel_ms / 1000.0)
 
         self.expected_cursor: tuple[int, int] | None = None
         self.explicit_anchor = _parse_explicit_anchor(self.config.get("anchor"))
@@ -1022,14 +1054,84 @@ class MapMechanicRollerSession:
         except Exception:
             return None
 
-    def _move_cursor_programmatically(self, x: int, y: int) -> bool:
+    def _move_cursor_programmatically(self, x: int, y: int, *, nudge_hover: bool = False) -> bool:
         """程序主动移动鼠标，并同步刷新预期基准坐标，避免触发用户手动移鼠误停。"""
         tx, ty = int(x), int(y)
         ok = bool(self.cursor_setter(tx, ty))
+        if ok and nudge_hover and callable(self.hover_nudger):
+            try:
+                self.hover_nudger()
+            except Exception:
+                pass
         actual = self.cursor_getter()
         self._mouse_stop_grace_until = 0.0
         self.expected_cursor = actual if actual is not None else (tx, ty)
         return ok
+
+    def _resolve_click_timings(self, *, stagnant_streak: int = 0) -> tuple[float, float, float]:
+        """计算单次点击的 (悬停落稳, 按键保持, 释放后驻留) 秒数；遇停滞轮次自动保守退避，且永不击穿安全底线。"""
+        level = max(0, min(MAX_STAGNANT_TIMING_BACKOFF_LEVEL, int(stagnant_streak or 0)))
+        hover_settle = (
+            max(MIN_CURRENCY_HOVER_SETTLE_SEC, float(self.operation_delay_sec))
+            + level * STAGNANT_HOVER_BACKOFF_STEP_SEC
+        )
+        click_hold = max(MIN_CURRENCY_CLICK_HOLD_SEC, float(self.button_hold_sec))
+        post_click_dwell = (
+            max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, float(self.release_settle_sec))
+            + level * STAGNANT_DWELL_BACKOFF_STEP_SEC
+        )
+        return hover_settle, click_hold, post_click_dwell
+
+    def _sleep_click_phase(self, duration_sec: float) -> tuple[bool, str | None, str | None]:
+        """点击前悬停落稳阶段的可中断短步等待：实时响应急停、移鼠与失焦，不干扰外部对 _interruptible_sleep 的桩钩子。"""
+        remaining = max(0.0, float(duration_sec))
+        while remaining > 0.0:
+            if self.stop_event.is_set():
+                return False, "user_stopped", "已手动停止"
+            if self._user_moved_mouse():
+                return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+            ok, _bounds, code, msg = self._check_environment()
+            if not ok:
+                return False, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+            step = min(0.015, remaining)
+            t0 = time.monotonic()
+            time.sleep(step)
+            elapsed = max(0.0, time.monotonic() - t0)
+            remaining -= max(step, elapsed)
+        if self.stop_event.is_set():
+            return False, "user_stopped", "已手动停止"
+        if self._user_moved_mouse():
+            return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+        ok, _bounds, code, msg = self._check_environment()
+        if not ok:
+            return False, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+        return True, None, None
+
+    def _execute_currency_click(
+        self,
+        click_x: int,
+        click_y: int,
+        park_x: int,
+        park_y: int,
+        *,
+        stagnant_streak: int = 0,
+    ) -> tuple[bool, str | None, str | None]:
+        """执行完整安全的通货点击时序：移至通货并唤起悬停 -> 悬停落稳 -> 按下保持 -> 抬起并驻留结算 -> 移回停泊点。"""
+        hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings(
+            stagnant_streak=stagnant_streak
+        )
+        moved = self._move_cursor_programmatically(click_x, click_y, nudge_hover=True)
+        if not moved:
+            return False, "runtime_error", "移动鼠标到通货图标失败，已安全停止"
+        ok_hover, h_code, h_msg = self._sleep_click_phase(hover_settle_sec)
+        if not ok_hover:
+            return False, h_code, h_msg
+        click_ok = self.click_sender(click_hold_sec, post_click_dwell_sec)
+        if click_ok is False:
+            return False, "runtime_error", "发送鼠标左键点击失败，已安全停止"
+        if not self._user_moved_mouse():
+            self._move_cursor_programmatically(park_x, park_y, nudge_hover=True)
+        return True, None, None
 
     def _user_moved_mouse(self) -> bool:
         if not self.stop_on_mouse_move:
@@ -1503,17 +1605,17 @@ class MapMechanicRollerSession:
             return False, None, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
 
         trigger_abs_x, trigger_abs_y = point
-        self._move_cursor_programmatically(trigger_abs_x, trigger_abs_y)
-        time.sleep(self.operation_delay_sec)
-        if self.stop_event.is_set():
-            return False, None, "user_stopped", "已手动停止"
-        if self._user_moved_mouse():
-            return False, None, "mouse_moved", "检测到手动移动鼠标，已自动停止"
-        ok, _live_bounds, code, msg = self._check_environment()
-        if not ok:
-            return False, None, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+        hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings()
+        moved = self._move_cursor_programmatically(trigger_abs_x, trigger_abs_y, nudge_hover=True)
+        if not moved:
+            return False, None, "runtime_error", "移动鼠标到卡片正文失败，未自动开启"
+        ok_hover, h_code, h_msg = self._sleep_click_phase(hover_settle_sec)
+        if not ok_hover:
+            return False, None, h_code or "user_stopped", h_msg or "已停止"
 
-        self.click_sender(self.button_hold_sec, self.release_settle_sec)
+        click_ok = self.click_sender(click_hold_sec, post_click_dwell_sec)
+        if click_ok is False:
+            return False, None, "runtime_error", "发送鼠标左键点击失败，未自动开启"
         point_dict = {"x": trigger_abs_x, "y": trigger_abs_y}
         self.emit("triggered", point=point_dict, operations=self.operations)
         return True, point_dict, None, None
@@ -2801,6 +2903,7 @@ class MapMechanicRollerSession:
                         and (
                             (frame_age_ms >= 60.0 and invalid_click_guard_streak < 2)
                             or locked_slot_reverify_failed
+                            or stagnant_streak > 0
                         )
                     ):
                         still_there = self._verify_target_still_present_before_click(
@@ -2876,28 +2979,25 @@ class MapMechanicRollerSession:
                         stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
                         break
 
-                    # 1. 首击前快速确认热键修饰键已松开（未按下时 0ms 瞬过），再移动到通货图标中心并点击
+                    # 1. 首击前快速确认热键修饰键已松开（未按下时 0ms 瞬过），再按安全完整时序点击通货并移回停泊点
                     if self.operations == 0 and self.trigger_source == "hotkey":
                         mod_ok, mod_code, mod_msg = self._wait_modifiers_released(0.15)
                         if not mod_ok:
                             stop_code, stop_reason = mod_code or "user_stopped", mod_msg or "已停止"
                             break
-                    self._move_cursor_programmatically(click_abs_x, click_abs_y)
-                    time.sleep(self.operation_delay_sec)
-                    if self.stop_event.is_set():
-                        stop_code, stop_reason = "user_stopped", "已手动停止"
+                    clicked_ok, click_code, click_msg = self._execute_currency_click(
+                        click_abs_x,
+                        click_abs_y,
+                        park_x,
+                        park_y,
+                        stagnant_streak=stagnant_streak,
+                    )
+                    if not clicked_ok:
+                        stop_code, stop_reason = click_code or "user_stopped", click_msg or "已停止"
                         break
-                    ok, _b, code, msg = self._check_environment()
-                    if not ok:
-                        stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
-                        break
-                    self.click_sender(self.button_hold_sec, self.release_settle_sec)
                     last_clicked_text_key = cur_text_key
                     last_click_monotonic = time.monotonic()
                     last_clicked_currency = target_currency_key
-
-                    # 2. 立即移到卡片外安全停泊点，防止通货 Tooltip 浮窗遮挡卡片词缀！
-                    self._move_cursor_programmatically(park_x, park_y)
                     self.operations += 1
 
                     self.emit(
@@ -3076,17 +3176,16 @@ class MapMechanicRollerSession:
                             fin_park_x, fin_park_y = compute_safe_park_point(
                                 next_obs.get("cardRegion") or cr, bounds
                             )
-                            self._move_cursor_programmatically(fin_x, fin_y)
-                            time.sleep(self.operation_delay_sec)
-                            if self.stop_event.is_set():
-                                stop_code, stop_reason = "user_stopped", "已手动停止"
+                            fin_clicked_ok, fin_code, fin_msg = self._execute_currency_click(
+                                fin_x,
+                                fin_y,
+                                fin_park_x,
+                                fin_park_y,
+                                stagnant_streak=0,
+                            )
+                            if not fin_clicked_ok:
+                                stop_code, stop_reason = fin_code or "user_stopped", fin_msg or "已停止"
                                 break
-                            ok, _b, code, msg = self._check_environment()
-                            if not ok:
-                                stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
-                                break
-                            self.click_sender(self.button_hold_sec, self.release_settle_sec)
-                            self._move_cursor_programmatically(fin_park_x, fin_park_y)
                             self.operations += 1
                             fin_name = str(finisher_item.get("name") or next_finisher)
                             self.emit(

@@ -722,16 +722,17 @@ ctrl = common.AdaptiveHoverController(
     default_start_move_delay_ms=24.0,
 )
 
-# 2. 真实加载 map_mechanic_roller.py 并构造实例验证 0ms 与 ""
+# 2. 真实加载 map_mechanic_roller.py 并构造实例验证 0ms 与 ""（防 4K 误触角色移动安全底线：hover>=55ms, hold>=30ms, dwell>=45ms）
 spec = importlib.util.spec_from_file_location("mech_mod", "src/assets/scripts/map_mechanic_roller.py")
 mech = importlib.util.module_from_spec(spec)
 sys.modules["mech_mod"] = mech
 spec.loader.exec_module(mech)
 
 base_cfg = {"mechanic": "blight", "rules": {"mode": "any", "targetIds": []}, "hotkey": "Alt+2"}
-r_auto_zero = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "auto", "operation_delay_ms": 0}, stop_event=threading.Event())
+r_auto_zero = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "auto", "operation_delay_ms": 0, "fixed_timing": {"button_hold_ms": 0, "release_settle_ms": 0}}, stop_event=threading.Event())
 r_auto_empty = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "auto", "operation_delay_ms": "", "fixed_timing": {"button_hold_ms": "", "release_settle_ms": ""}}, stop_event=threading.Event())
-r_manual_zero = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "manual", "operation_delay_ms": 0}, stop_event=threading.Event())
+r_auto_fast_profile = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "auto", "operation_delay_ms": 0, "adaptive_profile": {"stableMoveDelayMs": 10}}, stop_event=threading.Event())
+r_manual_zero = mech.MapMechanicRollerSession({**base_cfg, "automation_timing_mode": "manual", "operation_delay_ms": 0, "fixed_timing": {"button_hold_ms": 0, "release_settle_ms": 0}}, stop_event=threading.Event())
 
 print(json.dumps({
     "ctrl_min_ms": ctrl.min_move_delay_ms,
@@ -739,16 +740,26 @@ print(json.dumps({
     "ctrl_max_ms": ctrl.max_move_delay_ms,
     "mech_auto_zero_ms": round(r_auto_zero.operation_delay_sec * 1000, 1),
     "mech_auto_empty_ms": round(r_auto_empty.operation_delay_sec * 1000, 1),
+    "mech_auto_fast_profile_ms": round(r_auto_fast_profile.operation_delay_sec * 1000, 1),
     "mech_manual_zero_ms": round(r_manual_zero.operation_delay_sec * 1000, 1),
+    "mech_auto_hold_ms": round(r_auto_zero.button_hold_sec * 1000, 1),
+    "mech_auto_dwell_ms": round(r_auto_zero.release_settle_sec * 1000, 1),
+    "mech_manual_hold_ms": round(r_manual_zero.button_hold_sec * 1000, 1),
+    "mech_manual_dwell_ms": round(r_manual_zero.release_settle_sec * 1000, 1),
 }))
 `)
 
   assert.equal(result.ctrl_min_ms, 15)
   assert.equal(result.ctrl_start_ms, 24)
   assert.equal(result.ctrl_max_ms, 80)
-  assert.ok(result.mech_auto_zero_ms >= 15, 'auto 模式下 operationDelayMs=0 不得击穿 15ms 下限')
-  assert.ok(result.mech_auto_empty_ms >= 15, 'auto 模式下空字符串不得抛异常或击穿下限')
-  assert.equal(result.mech_manual_zero_ms, 15)
+  assert.ok(result.mech_auto_zero_ms >= 55, 'auto 模式下 operationDelayMs=0 不得击穿 55ms 悬停落稳底线')
+  assert.ok(result.mech_auto_empty_ms >= 55, 'auto 模式下空字符串不得抛异常或击穿悬停落稳底线')
+  assert.equal(result.mech_auto_fast_profile_ms, 55, 'auto 模式下激进画像也不得击穿 55ms 悬停落稳底线')
+  assert.equal(result.mech_manual_zero_ms, 55, 'manual 模式下 operationDelayMs=0 不得击穿 55ms 悬停落稳底线')
+  assert.equal(result.mech_auto_hold_ms, 30)
+  assert.equal(result.mech_auto_dwell_ms, 45)
+  assert.equal(result.mech_manual_hold_ms, 30)
+  assert.equal(result.mech_manual_dwell_ms, 45)
 })
 
 test('P1-6 与 P2-2 回归：混沌配方确认期失焦/急停不得误判取件成功；海图放置排除 UNCHANGED 且失败路径仍上报画像', () => {
