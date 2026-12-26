@@ -695,7 +695,7 @@ export async function createServices({
     automationLock: container.automationLock,
     localizationRuntime,
     analysisRules: container.analysisRules,
-    server: serverMode.server,
+    getServer: () => serverMode.server,
     onStatusChange: () => container.chaosControlOverlay?.sync()
   })
   container.junfengHighlight = new JunfengHighlightManager({

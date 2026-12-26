@@ -196,6 +196,7 @@ def _tooltip_settle_seconds(config):
 
 
 PICKUP_TRUSTED_EMPTY_THRESHOLD = 0.98
+PICKUP_TRUSTED_DIMMED_THRESHOLD = 0.65
 _STACK_SIZE_RE = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]")
 
 
@@ -229,6 +230,18 @@ def _copy_candidate_item(clipboard_controller, *, adaptive=None, clear_first=Fal
     return clipboard_controller.copy_item_text()
 
 
+def _rehover_for_verify(clipboard_controller, target_position, config, adaptive=None):
+    require_game_foreground()
+    if adaptive is not None:
+        return bool(clipboard_controller.move_with_delay(*target_position, adaptive.move_delay_seconds()))
+    settle = max(0.04, normalize_operation_delay(config.get("operation_delay_ms")) / 1000.0)
+    if hasattr(clipboard_controller, "move_with_delay"):
+        return bool(clipboard_controller.move_with_delay(*target_position, settle))
+    time.sleep(settle)
+    require_game_foreground()
+    return True
+
+
 def _is_pickup_stale_duplicate(previous_text, current_text, item, footprint=None):
     if not previous_text or previous_text != current_text or not isinstance(item, dict):
         return False
@@ -240,6 +253,42 @@ def _is_pickup_stale_duplicate(previous_text, current_text, item, footprint=None
     if isinstance(footprint, dict) and (int(footprint.get("width", 1)) > 1 or int(footprint.get("height", 1)) > 1):
         return True
     return False
+
+
+def _parse_gold_frame(value, columns=None, rows=None):
+    if not isinstance(value, dict):
+        return None
+    try:
+        fc = int(value["column"])
+        fr = int(value["row"])
+        fw = int(value["width"])
+        fh = int(value["height"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if fw < 1 or fh < 1 or fc < 0 or fr < 0:
+        return None
+    if columns is not None and fc + fw > int(columns):
+        return None
+    if rows is not None and fr + fh > int(rows):
+        return None
+    return (fc, fr, fw, fh)
+
+
+def _has_matching_gold_frame(candidate, footprint, columns, rows):
+    if not isinstance(candidate, dict) or not isinstance(footprint, dict):
+        return False
+    parsed = _parse_gold_frame(candidate.get("goldFrame"), columns, rows)
+    if parsed is None:
+        return False
+    try:
+        col = int(candidate["column"])
+        row = int(candidate["row"])
+        width = int(footprint.get("width", 0))
+        height = int(footprint.get("height", 0))
+    except (TypeError, ValueError, KeyError):
+        return False
+    fc, fr, fw, fh = parsed
+    return fw == width and fh == height and fc <= col < fc + fw and fr <= row < fr + fh
 
 
 def _build_initial_ambiguous_slots(cells, candidate_keys, uncertain):
@@ -258,24 +307,50 @@ def _build_initial_ambiguous_slots(cells, candidate_keys, uncertain):
             if "probability" in cell and float(cell.get("probability", 1.0)) < PICKUP_TRUSTED_EMPTY_THRESHOLD:
                 ambiguous_slots.add(key)
             continue
-        if label == "dimmed" and bool(cell.get("searchMode")):
-            # 搜索过滤模式下的灰暗格为不匹配的其他物品，不阻断相邻高亮多格物品的占位跳过。
+        if (
+            label == "dimmed"
+            and bool(cell.get("searchMode"))
+            and not bool(cell.get("borderSuppressed"))
+            and float(cell.get("probability", 0.0)) >= PICKUP_TRUSTED_DIMMED_THRESHOLD
+        ):
+            # 搜索过滤模式下仅非抑制且高置信真灰暗格 (>=0.65) 豁免阻断；
+            # 被抑制格 (borderSuppressed=True) 或低置信 dimmed 必须留在 ambiguous_slots 中。
             continue
         ambiguous_slots.add(key)
     ambiguous_slots.update((cell["column"], cell["row"]) for cell in uncertain)
     return ambiguous_slots
 
 
-def _covered_by_prior_unresolved(candidate_key, unresolved_transferred_slots):
-    col, row = candidate_key
-    for ux, uy in unresolved_transferred_slots:
-        if 0 <= col - ux < 2 and 0 <= row - uy < 4 and (ux, uy) != candidate_key:
-            return True
-    return False
+def _collect_search_dimmed_slots(cells, candidate_keys):
+    return {
+        (cell["column"], cell["row"])
+        for cell in cells
+        if (cell["column"], cell["row"]) not in candidate_keys and cell.get("label") == "dimmed"
+    }
 
 
-def resolve_pickup_footprint_slots(candidate, footprint, candidates, ambiguous_slots, columns, rows):
-    """解析取件物品可安全跳过的占位格；无法可靠确定左上角或尺寸越界时保守返回空集（回退 1×1）。"""
+def _covered_by_prior_unresolved(candidate, unresolved_transferred_frames, columns, rows):
+    """仅当候选格与先前未解析大件属于同一个闭合金框 goldFrame 时，才确认为同一物品残余格并豁免阻断。"""
+    if not unresolved_transferred_frames or not isinstance(candidate, dict):
+        return False
+    frame = _parse_gold_frame(candidate.get("goldFrame"), columns, rows)
+    if frame is None:
+        return False
+    try:
+        col = int(candidate["column"])
+        row = int(candidate["row"])
+    except (TypeError, ValueError, KeyError):
+        return False
+    fc, fr, fw, fh = frame
+    if not (fc <= col < fc + fw and fr <= row < fr + fh):
+        return False
+    return frame in unresolved_transferred_frames
+
+
+def resolve_pickup_footprint_slots(
+    candidate, footprint, candidates, ambiguous_slots, columns, rows, *, search_dimmed_slots=None
+):
+    """解析取件物品可安全跳过的占位格；无法可靠确定左上角、金框冲突或尺寸越界时保守返回空集（回退 1×1）。"""
     if not footprint or not isinstance(candidate, dict):
         return set()
     try:
@@ -292,43 +367,55 @@ def resolve_pickup_footprint_slots(candidate, footprint, candidates, ambiguous_s
     if not (0 <= col < max_cols and 0 <= row < max_rows):
         return set()
 
-    # 1. 双证据快路径：搜索模式闭合金框与双服物品目录占位宽高完全一致时，直接锁定该闭合金框矩形。
-    gold_frame = candidate.get("goldFrame")
-    if isinstance(gold_frame, dict):
-        try:
-            fc = int(gold_frame["column"])
-            fr = int(gold_frame["row"])
-            fw = int(gold_frame["width"])
-            fh = int(gold_frame["height"])
-        except (TypeError, ValueError, KeyError):
-            fc = fr = fw = fh = -1
-        if (
-            fw == width
-            and fh == height
-            and 0 <= fc
-            and 0 <= fr
-            and fc + fw <= max_cols
-            and fr + fh <= max_rows
-            and fc <= col < fc + fw
-            and fr <= row < fr + fh
-        ):
-            return {
-                (fc + dx, fr + dy)
-                for dx in range(fw)
-                for dy in range(fh)
-            }
+    raw_gold_frame = candidate.get("goldFrame")
+    own_frame = _parse_gold_frame(raw_gold_frame, max_cols, max_rows)
+
+    # 1. 双证据快路径与金框冲突阻断：
+    #    搜索模式闭合金框与双服物品目录占位宽高完全一致时直接锁定；
+    #    若存在闭合金框但与多格底材尺寸矛盾（如内部反光错切），立即保守回退 1×1，严禁穿透到步骤 2。
+    if isinstance(raw_gold_frame, dict):
+        if own_frame is not None:
+            fc, fr, fw, fh = own_frame
+            if fw == width and fh == height and fc <= col < fc + fw and fr <= row < fr + fh:
+                return {
+                    (fc + dx, fr + dy)
+                    for dx in range(fw)
+                    for dy in range(fh)
+                }
+        if width > 1 or height > 1:
+            return set()
 
     # 2. 边界夹紧保护：锚点矩形超出网格右/下边界时，说明当前格并非左上角，保守回退 1×1。
     if col + width > max_cols or row + height > max_rows:
         return set()
+
+    effective_ambiguous = set(ambiguous_slots or ())
+    if (width > 1 or height > 1) and bool(candidate.get("searchMode")) and search_dimmed_slots:
+        # 搜索模式下缺少匹配闭合金框的多格物品不豁免 dimmed 前驱，防止破边暗左上角误侵占右侧邻格。
+        effective_ambiguous.update(search_dimmed_slots)
+
     slots = resolved_footprint_slots(
-        candidate, {"width": width, "height": height}, candidates, ambiguous_slots
+        candidate, {"width": width, "height": height}, candidates, effective_ambiguous
     )
-    return {
-        (x, y)
-        for (x, y) in slots
-        if 0 <= x < max_cols and 0 <= y < max_rows
-    }
+    if not slots:
+        return set()
+
+    candidate_by_key = {(entry["column"], entry["row"]): entry for entry in candidates}
+    clamped = set()
+    for (x, y) in slots:
+        if not (0 <= x < max_cols and 0 <= y < max_rows):
+            return set()
+        if (x, y) != (col, row):
+            other = candidate_by_key.get((x, y))
+            other_frame = _parse_gold_frame(other.get("goldFrame"), max_cols, max_rows) if isinstance(other, dict) else None
+            if other_frame is not None:
+                oc, or_, ow, oh = other_frame
+                if not (oc <= col < oc + ow and or_ <= row < or_ + oh):
+                    return set()
+                if own_frame is not None and other_frame != own_frame:
+                    return set()
+        clamped.add((x, y))
+    return clamped
 
 
 def run(config, preview=False):
@@ -470,13 +557,15 @@ def run(config, preview=False):
         candidates = ordered_candidates(groups)
         candidate_keys = {(candidate["column"], candidate["row"]) for candidate in candidates}
         resolved_slots = set()
-        unresolved_transferred_slots = set()
+        unresolved_transferred_frames = set()
         ambiguous_slots = _build_initial_ambiguous_slots(cells, candidate_keys, uncertain)
+        search_dimmed_slots = _collect_search_dimmed_slots(cells, candidate_keys)
         item_footprints = config.get("item_footprints", {})
         common["candidateItems"] = len(candidates)
         picked = 0
         last_copied_text = ""
         clipboard_needs_clear = True
+        previous_slot_empty_timeout = False
         try:
             _clear_clipboard_if_real(clipboard_controller)
             emit("started", remainingItems=len(candidates), pickedItems=0, **common)
@@ -543,14 +632,13 @@ def run(config, preview=False):
                 item = parse_item_header(item_text) if before_status == "copied" else None
                 footprint = resolve_item_footprint(item, item_footprints) if item is not None else None
                 if (
-                    adaptive is not None
-                    and before_status == "copied"
+                    before_status == "copied"
                     and item is not None
                     and _is_pickup_stale_duplicate(last_copied_text, item_text, item, footprint)
                 ):
-                    adaptive.record_anomaly("stale-hover-duplicate")
-                    require_game_foreground()
-                    if not clipboard_controller.move_with_delay(*target_position, adaptive.move_delay_seconds()):
+                    if adaptive is not None:
+                        adaptive.record_anomaly("stale-hover-duplicate")
+                    if not _rehover_for_verify(clipboard_controller, target_position, config, adaptive=adaptive):
                         emit(
                             "aborted",
                             reason="game-not-foreground",
@@ -567,9 +655,40 @@ def run(config, preview=False):
                     )
                     item = parse_item_header(item_text) if before_status == "copied" else None
                     footprint = resolve_item_footprint(item, item_footprints) if item is not None else None
+                elif (
+                    previous_slot_empty_timeout
+                    and before_status == "copied"
+                    and isinstance(footprint, dict)
+                    and (int(footprint.get("width", 1)) > 1 or int(footprint.get("height", 1)) > 1)
+                    and not _has_matching_gold_frame(candidate, footprint, columns, rows)
+                ):
+                    # 上一格 Ctrl+C 超时判空后，若当前格读到无匹配金框的多格装备，做一次 clear_first 复核以排除前格迟到写回串读。
+                    first_text = item_text
+                    if not _rehover_for_verify(clipboard_controller, target_position, config, adaptive=adaptive):
+                        emit(
+                            "aborted",
+                            reason="game-not-foreground",
+                            remainingItems=len(candidates) - index,
+                            pickedItems=picked,
+                            **common,
+                        )
+                        return 2
+                    verify_status, verify_text = _copy_candidate_item(
+                        clipboard_controller,
+                        adaptive=adaptive,
+                        clear_first=True,
+                        had_retry=True,
+                    )
+                    if verify_status != "copied" or verify_text != first_text:
+                        if adaptive is not None:
+                            adaptive.record_anomaly("stale-hover-duplicate")
+                        before_status, item_text = verify_status, verify_text
+                        item = parse_item_header(item_text) if before_status == "copied" else None
+                        footprint = resolve_item_footprint(item, item_footprints) if item is not None else None
                 if before_status == "empty":
                     clipboard_needs_clear = True
-                    if not _covered_by_prior_unresolved(candidate_key, unresolved_transferred_slots):
+                    previous_slot_empty_timeout = True
+                    if not _covered_by_prior_unresolved(candidate, unresolved_transferred_frames, columns, rows):
                         ambiguous_slots.add(candidate_key)
                     emit(
                         "progress",
@@ -590,12 +709,16 @@ def run(config, preview=False):
                     )
                     return 2
                 footprint_slots = resolve_pickup_footprint_slots(
-                    candidate, footprint, candidates, ambiguous_slots, columns, rows
+                    candidate,
+                    footprint,
+                    candidates,
+                    ambiguous_slots,
+                    columns,
+                    rows,
+                    search_dimmed_slots=search_dimmed_slots,
                 )
                 transferred, reason = transfer_pickup_item(clipboard_controller)
                 if not transferred:
-                    if reason == "inventory-full":
-                        resolved_slots.update(footprint_slots or {candidate_key})
                     emit(
                         "aborted",
                         reason=reason,
@@ -606,11 +729,14 @@ def run(config, preview=False):
                     return 2
                 last_copied_text = item_text
                 clipboard_needs_clear = False
+                previous_slot_empty_timeout = False
                 if footprint_slots:
                     resolved_slots.update(footprint_slots)
                 else:
                     resolved_slots.add(candidate_key)
-                    unresolved_transferred_slots.add(candidate_key)
+                    unresolved_frame = _parse_gold_frame(candidate.get("goldFrame"), columns, rows)
+                    if unresolved_frame is not None:
+                        unresolved_transferred_frames.add(unresolved_frame)
                 picked += 1
                 emit(
                     "progress",

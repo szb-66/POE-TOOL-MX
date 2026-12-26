@@ -715,6 +715,8 @@ def classify_grid(image, columns, rows, classifier, highlight_threshold=DEFAULT_
         frame_info = gold_frame_by_cell.get((tile["column"], tile["row"]))
         if frame_info is not None:
             cell["goldFrame"] = dict(frame_info)
+        if suppressed[idx]:
+            cell["borderSuppressed"] = True
         if search_mode:
             cell["searchMode"] = True
         if decision == "candidate":
