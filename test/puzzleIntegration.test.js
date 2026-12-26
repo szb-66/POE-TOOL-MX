@@ -613,5 +613,8 @@ test('识别资源进入资源清单但测试不触发安装包构建', () => {
   const packageConfig = JSON.parse(source('../package.json'))
   assert.ok(packageConfig.build.extraResources.some(entry => entry.to === 'puzzle_analyzer.py'))
   assert.ok(packageConfig.build.extraResources.some(entry => entry.to === 'puzzle_templates.json'))
-  assert.match(packageConfig.scripts.test, /^node --test(?: --test-concurrency=[1-9]\d*)?$/)
+  assert.match(
+    packageConfig.scripts.test,
+    /^(?:node --test(?: --test-concurrency=[1-9]\d*)?|node scripts\/runTests\.js all)$/
+  )
 })

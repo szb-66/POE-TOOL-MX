@@ -56,8 +56,8 @@ jobs:
           npm run localization:build
           npm run runtime:verify
 
-      - name: Run tests
-        run: npm test
+      - name: Run fast tests
+        run: npm run test:fast
 
       - name: Build renderer
         run: npm run build

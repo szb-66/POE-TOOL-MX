@@ -5,7 +5,8 @@
   "description": "流放之路物品制作助手工具",
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=4",
+    "test": "node scripts/runTests.js all",
+    "test:fast": "node scripts/runTests.js fast",
     "test:unit": "node scripts/runTests.js unit",
     "test:slow": "node scripts/runTests.js slow",
     "sanctum:data": "node scripts/generateSanctumCatalog.js",

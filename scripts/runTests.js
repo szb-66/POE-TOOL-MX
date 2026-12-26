@@ -1,62 +1,123 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import {
+  DEFAULT_TEST_DIR,
+  SLOW_TEST_MANIFEST,
+  normalizeTierMode,
+  resolveDefaultConcurrency,
+  resolveTestTiers,
+  selectTestFiles
+} from './testTiers.js'
 
-const testDir = path.resolve('test')
-const mode = process.argv[2] || 'unit'
+const VALID_MODES = new Set(['fast', 'slow', 'all', 'list', 'unit'])
 
-if (!['unit', 'slow', 'all', 'list'].includes(mode)) {
-  console.error('Usage: node scripts/runTests.js <unit|slow|all|list>')
+function parseCliArgs(argv) {
+  let mode = 'fast'
+  let modeSet = false
+  let dryRun = false
+  let json = false
+  let concurrency = null
+  const extraNodeArgs = []
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--') {
+      extraNodeArgs.push(...argv.slice(i + 1))
+      break
+    }
+    if (!modeSet && !arg.startsWith('-')) {
+      mode = arg
+      modeSet = true
+      continue
+    }
+    if (arg === '--dry-run') {
+      dryRun = true
+      continue
+    }
+    if (arg === '--json') {
+      json = true
+      continue
+    }
+    if (arg.startsWith('--concurrency=')) {
+      const value = Number.parseInt(arg.slice('--concurrency='.length), 10)
+      if (!Number.isInteger(value) || value <= 0) {
+        console.error(`Invalid --concurrency value: ${arg}`)
+        process.exit(2)
+      }
+      concurrency = value
+      continue
+    }
+    if (arg === '--concurrency') {
+      const next = argv[i + 1]
+      const value = Number.parseInt(String(next ?? ''), 10)
+      if (!Number.isInteger(value) || value <= 0) {
+        console.error(`Invalid --concurrency value: ${next}`)
+        process.exit(2)
+      }
+      concurrency = value
+      i += 1
+      continue
+    }
+    extraNodeArgs.push(arg)
+  }
+
+  return { mode, dryRun, json, concurrency, extraNodeArgs }
+}
+
+const { mode, dryRun, json, concurrency: cliConcurrency, extraNodeArgs } = parseCliArgs(process.argv.slice(2))
+
+if (!VALID_MODES.has(mode)) {
+  console.error('Usage: node scripts/runTests.js <fast|slow|all|list|unit> [--dry-run] [--json] [--concurrency=<n>] [-- ...nodeTestArgs]')
   process.exit(2)
 }
 
-const ALWAYS_SLOW_FILES = new Set([
-  'viteSmoke.test.js',
-  'junfengHighlight.test.js',
-  'bagAutoStash.test.js',
-  'craftingParseSynchronization.test.js'
-])
-
-function isSlowTestFile(filename, content) {
-  if (ALWAYS_SLOW_FILES.has(filename)) return true
-  if (/Slow(?:\.\d+)?\.suite\.test\.js$/.test(filename)) return true
-  // Tests spinning up a Vite dev server
-  if (/from\s+['"]vite['"]|import\(['"]vite['"]\)/.test(content)) return true
-  // Tests spawning Python runtimes or running real PNG/OCR screenshot fixtures
-  if (/helpers\/python\.js|execFileSync?\([^)]*python|spawnSync?\([^)]*python|chart_mods_probe_checks|stash_tab_selector_checks/.test(content)) return true
-  if (/test\/fixtures\/(?:sanctum|puzzle|junfeng|faustus|mapTracker)/.test(content) && /\.png/i.test(content)) return true
-  return false
-}
-
-const allFiles = readdirSync(testDir)
-  .filter((name) => name.endsWith('.test.js') || name.endsWith('.test.cjs'))
-  .sort()
-
-const unitFiles = []
-const slowFiles = []
-for (const name of allFiles) {
-  const fullPath = path.join(testDir, name)
-  const content = readFileSync(fullPath, 'utf8')
-  if (isSlowTestFile(name, content)) slowFiles.push(fullPath)
-  else unitFiles.push(fullPath)
-}
-
 if (mode === 'list') {
+  const tiers = resolveTestTiers(DEFAULT_TEST_DIR)
   console.log(JSON.stringify({
-    total: allFiles.length,
-    unit: unitFiles.length,
-    slow: slowFiles.length,
-    slowFiles: slowFiles.map((f) => path.basename(f))
+    total: tiers.all.length,
+    fast: tiers.fast.length,
+    slow: tiers.slow.length,
+    missingSlowFiles: tiers.missingSlowFiles,
+    slowManifest: SLOW_TEST_MANIFEST,
+    slowFiles: tiers.slow,
+    fastFiles: tiers.fast
   }, null, 2))
+  process.exit(tiers.missingSlowFiles.length > 0 ? 1 : 0)
+}
+
+const selection = selectTestFiles(mode, DEFAULT_TEST_DIR)
+if (selection.tiers.missingSlowFiles.length > 0) {
+  console.error(`[test:${selection.mode}] Stale entries in SLOW_TEST_FILES: ${selection.tiers.missingSlowFiles.join(', ')}`)
+  process.exit(1)
+}
+
+const effectiveConcurrency = cliConcurrency ?? resolveDefaultConcurrency(selection.mode)
+const normalizedLabel = normalizeTierMode(mode)
+
+if (dryRun) {
+  if (json) {
+    console.log(JSON.stringify({
+      mode: normalizedLabel,
+      requestedMode: mode,
+      concurrency: effectiveConcurrency,
+      count: selection.files.length,
+      total: selection.tiers.all.length,
+      files: selection.files
+    }, null, 2))
+  } else {
+    console.log(`[test:${normalizedLabel}] Dry run: ${selection.files.length} / ${selection.tiers.all.length} test files (concurrency=${effectiveConcurrency})`)
+    for (const file of selection.files) {
+      console.log(`  - test/${file}`)
+    }
+  }
   process.exit(0)
 }
 
-const concurrency = mode === 'unit' ? Math.min(8, Math.max(4, os.cpus().length - 2)) : 4
-const selected = mode === 'all' ? allFiles.map((name) => path.join(testDir, name)) : (mode === 'slow' ? slowFiles : unitFiles)
-console.log(`[test:${mode}] Running ${selected.length} / ${allFiles.length} test files (concurrency=${concurrency})...`)
+console.log(`[test:${normalizedLabel}] Running ${selection.files.length} / ${selection.tiers.all.length} test files (concurrency=${effectiveConcurrency})...`)
 
-const result = spawnSync(process.execPath, ['--test', `--test-concurrency=${concurrency}`, ...selected], {
-  stdio: 'inherit'
-})
+const result = spawnSync(
+  process.execPath,
+  ['--test', `--test-concurrency=${effectiveConcurrency}`, ...extraNodeArgs, ...selection.paths],
+  { stdio: 'inherit' }
+)
+
 process.exit(result.status ?? 1)
