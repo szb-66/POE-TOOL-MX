@@ -2395,36 +2395,44 @@ class InputController:
                 except Exception:
                     return "unreadable", ""
             adaptive = getattr(self, "adaptive_controller", None)
-            if adaptive is not None:
-                before_seq = clipboard_sequence_number()
-                if before_seq is not None:
-                    effective_ctrl_held = bool(ctrl_held) or bool(getattr(self, "ctrl_session_held", False))
-                    sent_at = time.monotonic()
-                    if not self._send_copy(effective_ctrl_held):
-                        return "unreadable", ""
-                    timeout_s = adaptive.clipboard_timeout_seconds(slot_expected_non_empty=slot_expected_non_empty)
-                    deadline = sent_at + timeout_s
-                    while True:
-                        if not is_running:
-                            return "no-response", ""
-                        if not is_game_foreground():
-                            stop_for_foreground_loss(self)
-                            return "unreadable", ""
-                        current_seq = clipboard_sequence_number()
-                        if current_seq is not None and current_seq != before_seq:
-                            elapsed_ms = (time.monotonic() - sent_at) * 1000.0
-                            current_text = str(pyperclip.paste() or "")
-                            if current_text.strip():
-                                if not clear_first:
-                                    adaptive.record_copy_success(elapsed_ms, had_retry=had_retry)
-                                return "copied", current_text
-                            return "empty", ""
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            return "no-response", ""
-                        time.sleep(min(CLIPBOARD_POLL_INTERVAL_SECONDS, remaining))
-
             before_seq = clipboard_sequence_number()
+            if before_seq is not None:
+                if adaptive is None and not clear_first:
+                    str(pyperclip.paste() or "")
+                effective_ctrl_held = bool(ctrl_held) or bool(getattr(self, "ctrl_session_held", False))
+                sent_at = time.monotonic()
+                if not self._send_copy(effective_ctrl_held):
+                    return "unreadable", ""
+                if adaptive is not None:
+                    timeout_s = adaptive.clipboard_timeout_seconds(slot_expected_non_empty=slot_expected_non_empty)
+                else:
+                    manual_floor = (
+                        UNIQUE_TRANSFER_COPY_TIMEOUT_SECONDS
+                        if (clear_first and slot_expected_non_empty)
+                        else (0.12 if slot_expected_non_empty else 0.06)
+                    )
+                    timeout_s = max(max(0.0, float(self.clipboard_delay)), manual_floor)
+                deadline = sent_at + timeout_s
+                while True:
+                    if not is_running:
+                        return "no-response", ""
+                    if not is_game_foreground():
+                        stop_for_foreground_loss(self)
+                        return "unreadable", ""
+                    current_seq = clipboard_sequence_number()
+                    if current_seq is not None and current_seq != before_seq:
+                        elapsed_ms = (time.monotonic() - sent_at) * 1000.0
+                        current_text = str(pyperclip.paste() or "")
+                        if current_text.strip():
+                            if adaptive is not None and not clear_first:
+                                adaptive.record_copy_success(elapsed_ms, had_retry=had_retry)
+                            return "copied", current_text
+                        return "empty", ""
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return "no-response", ""
+                    time.sleep(min(CLIPBOARD_POLL_INTERVAL_SECONDS, remaining))
+
             before_text = str(pyperclip.paste() or "")
             sent_at = time.monotonic()
             if not self._send_copy(ctrl_held):

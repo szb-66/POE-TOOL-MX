@@ -314,25 +314,40 @@ class InputController:
         return self._copy_item_impl(expected_non_empty=expected_non_empty, had_retry=had_retry)
 
     def _copy_item_impl(self, expected_non_empty=False, had_retry=False):
-        if self.adaptive is not None and wait_for_clipboard_sequence_change is not None:
+        if wait_for_clipboard_sequence_change is not None:
             before_seq = get_clipboard_sequence_number()
             if before_seq is not None:
-                mod_s, key_s, _btn_s, rel_s = self.adaptive.physical_timing_seconds(
-                    MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
-                )
-                require_game_foreground()
-                self.keyboard.press(Key.ctrl)
-                time.sleep(mod_s)
-                require_game_foreground()
-                self.keyboard.press("c")
-                time.sleep(key_s)
-                self.keyboard.release("c")
-                time.sleep(rel_s)
-                self.keyboard.release(Key.ctrl)
-                time.sleep(rel_s)
-                timeout_s = self.adaptive.clipboard_timeout_seconds(
-                    expected_non_empty=expected_non_empty, floor_ms=55.0, ceiling_ms=220.0
-                )
+                if self.adaptive is not None:
+                    mod_s, key_s, _btn_s, rel_s = self.adaptive.physical_timing_seconds(
+                        MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+                    )
+                    timeout_s = self.adaptive.clipboard_timeout_seconds(
+                        expected_non_empty=expected_non_empty, floor_ms=55.0, ceiling_ms=220.0
+                    )
+                else:
+                    mod_s, key_s, rel_s = MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, RELEASE_SETTLE_SECONDS
+                    manual_floor = 0.12 if expected_non_empty else 0.06
+                    timeout_s = max(max(0.0, float(self.clipboard_timeout)), manual_floor)
+                ctrl_pressed = False
+                try:
+                    require_game_foreground()
+                    self.keyboard.press(Key.ctrl)
+                    ctrl_pressed = True
+                    time.sleep(mod_s)
+                    require_game_foreground()
+                    self.keyboard.press("c")
+                    time.sleep(key_s)
+                    self.keyboard.release("c")
+                    time.sleep(rel_s)
+                    self.keyboard.release(Key.ctrl)
+                    ctrl_pressed = False
+                    time.sleep(rel_s)
+                finally:
+                    if ctrl_pressed:
+                        try:
+                            self.keyboard.release(Key.ctrl)
+                        except Exception:
+                            pass
                 copied = wait_for_clipboard_sequence_change(
                     before_seq,
                     "",

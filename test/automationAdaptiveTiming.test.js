@@ -922,3 +922,228 @@ test('P1-4 与操作类型隔离：多显示器副屏环境键一致、不同操
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('工单 7EE99555 回归：manual 自定义延迟模式下剪贴板确认统一走事件驱动轮询（慢机 45ms 必成功、快机 2ms 秒返、失焦/急停即停）', () => {
+  const result = runPython(`
+import importlib.util, json, sys, time
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+def make_timed_seq_and_clip(delay_s, new_text, base_seq=100, initial_text="old"):
+    state = {"t": 0.0, "seq": base_seq, "text": initial_text, "written": False, "sleeps": []}
+    def fake_clock():
+        return state["t"]
+    def fake_sleep(s):
+        dt = max(0.0, float(s))
+        state["sleeps"].append(dt)
+        state["t"] += dt
+        if not state["written"] and state["t"] >= delay_s:
+            state["written"] = True
+            state["seq"] += 1
+            state["text"] = new_text
+    def fake_seq():
+        return state["seq"]
+    class Clip:
+        @staticmethod
+        def paste():
+            return state["text"]
+        @staticmethod
+        def copy(val):
+            state["text"] = str(val)
+            state["seq"] += 1
+    return state, fake_clock, fake_sleep, fake_seq, Clip
+
+def run_wait_case(mod, mode_label, delay_s, expected_non_empty=True, expect_fg_abort=False, expect_stop_abort=False):
+    mod.apply_runtime_config({
+        "serverId": "cn",
+        "language": "zh-CN",
+        "timing": {
+            "timingMode": "manual",
+            "operationDelayMs": 60,
+            "fixedTiming": {"clipboardConfirmMs": 10},
+        },
+    })
+    assert mod._adaptive_hover_controller is None, f"{mode_label} manual 应无自适应控制器"
+    assert round(mod.CLIPBOARD_RESPONSE_MIN_SECONDS * 1000) == 10
+    mod.is_running = True
+    mod._clipboard_copy_expected_non_empty = expected_non_empty
+    state, fake_clock, fake_sleep, fake_seq, Clip = make_timed_seq_and_clip(delay_s, f"Item Class: Maps\\nRarity: Rare\\n{mode_label}")
+    mod.GetClipboardSequenceNumber = fake_seq
+    mod.pyperclip = Clip
+    fg_calls = {"n": 0}
+    def fake_fg():
+        fg_calls["n"] += 1
+        if expect_fg_abort and fg_calls["n"] >= 3:
+            return False
+        if expect_stop_abort and fg_calls["n"] >= 3:
+            mod.is_running = False
+        return True
+    mod.require_game_foreground = fake_fg
+    orig_wait = mod.wait_for_clipboard_sequence_change
+    def wrapped_wait(*args, **kwargs):
+        kwargs["clock_fn"] = fake_clock
+        kwargs["sleep_fn"] = fake_sleep
+        return common.wait_for_clipboard_sequence_change(*args, **kwargs)
+    mod.wait_for_clipboard_sequence_change = wrapped_wait
+    try:
+        got = mod.wait_for_clipboard_change(100, "old", 0.01, allow_unchanged_text=False)
+    finally:
+        mod.wait_for_clipboard_sequence_change = orig_wait
+    return got, round(state["t"] * 1000.0, 2)
+
+# 1. 洗图 manual 模式：clipboardConfirmMs=10ms，游戏 45ms 写入必须成功；快机 2ms 秒返不死等 120ms；失焦/急停立刻中止
+map_mod = load("map_manual_poll", "src/assets/scripts/map_rolling_template.py")
+map_slow_text, map_slow_ms = run_wait_case(map_mod, "map-slow", 0.045, expected_non_empty=True)
+map_fast_text, map_fast_ms = run_wait_case(map_mod, "map-fast", 0.002, expected_non_empty=True)
+map_fg_res, map_fg_ms = run_wait_case(map_mod, "map-fg", 0.5, expected_non_empty=True, expect_fg_abort=True)
+map_stop_res, map_stop_ms = run_wait_case(map_mod, "map-stop", 0.5, expected_non_empty=True, expect_stop_abort=True)
+
+# 2. 装备制作 manual 模式：同样 45ms 成功、2ms 秒返
+craft_mod = load("craft_manual_poll", "src/assets/scripts/crafting_template.py")
+craft_slow_text, craft_slow_ms = run_wait_case(craft_mod, "craft-slow", 0.045, expected_non_empty=True)
+craft_fast_text, craft_fast_ms = run_wait_case(craft_mod, "craft-fast", 0.002, expected_non_empty=True)
+
+# 3. 混沌配方 manual 模式：clipboard_confirm_ms=10ms，游戏 45ms 写入成功、快机 2ms 秒返、不串读旧剪贴板
+chaos_mod = load("chaos_manual_poll", "src/assets/scripts/chaos_recipe_pick_template.py")
+chaos_mod.RUNNING = True
+chaos_mod.is_game_foreground = lambda: True
+chaos_mod.require_game_foreground = lambda: None
+class DummyKeyboard:
+    def __init__(self):
+        self.events = []
+    def press(self, k):
+        self.events.append(("down", k))
+    def release(self, k):
+        self.events.append(("up", k))
+class DummyMouse:
+    position = (0, 0)
+    def press(self, b): pass
+    def release(self, b): pass
+chaos_mod.keyboard = type("K", (), {"Controller": DummyKeyboard})
+chaos_mod.mouse = type("M", (), {"Controller": DummyMouse})
+chaos_mod.Key = type("Key", (), {"ctrl": "ctrl"})
+chaos_mod.Button = type("Btn", (), {"left": "left"})
+c_ctrl = chaos_mod.InputController({
+    "automation_timing_mode": "manual",
+    "operation_delay_ms": 60,
+    "fixed_timing": {"clipboard_confirm_ms": 10},
+})
+assert c_ctrl.adaptive is None
+c_state, c_clock, c_sleep, c_seq, CClip = make_timed_seq_and_clip(0.045, "Rarity: Rare\\nChaos Ring", base_seq=50, initial_text="STALE_ITEM")
+chaos_mod.get_clipboard_sequence_number = c_seq
+chaos_mod.pyperclip = CClip
+chaos_mod.time.sleep = lambda s: None
+chaos_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
+    *a, **{**kw, "clock_fn": c_clock, "sleep_fn": c_sleep}
+)
+chaos_slow_text = c_ctrl.copy_item_with_options(expected_non_empty=True)
+chaos_slow_ms = round(c_state["t"] * 1000.0, 2)
+
+# 未变化时不得串读旧剪贴板文本 STALE_ITEM
+c_stale_state, c_stale_clock, c_stale_sleep, c_stale_seq, CStaleClip = make_timed_seq_and_clip(9.0, "NEVER", base_seq=60, initial_text="STALE_ITEM")
+chaos_mod.get_clipboard_sequence_number = c_stale_seq
+chaos_mod.pyperclip = CStaleClip
+chaos_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
+    *a, **{**kw, "clock_fn": c_stale_clock, "sleep_fn": c_stale_sleep}
+)
+chaos_stale_text = c_ctrl.copy_item_with_options(expected_non_empty=False)
+
+# 4. 背包入库 / 仓库取件共享 InputController（bag_auto_stash_template.py）manual 模式：45ms 写入必成功，2ms 秒返
+bag_mod = load("bag_manual_poll", "src/assets/scripts/bag_auto_stash_template.py")
+bag_mod.is_running = True
+bag_mod.is_game_foreground = lambda: True
+bag_mod.ensure_input_dependencies = lambda: None
+bag_mod._create_native_input_if_real = lambda: None
+bag_mod.keyboard = type("K", (), {"Controller": DummyKeyboard})
+bag_mod.mouse = type("M", (), {"Controller": DummyMouse})
+bag_mod.Key = type("Key", (), {"ctrl": "ctrl", "shift": "shift"})
+bag_mod.Button = type("Btn", (), {"left": "left"})
+bag_ctrl = bag_mod.InputController({"operation_delay_ms": 60})
+bag_ctrl.clipboard_delay = 0.01
+bag_ctrl.adaptive_controller = None
+bag_ctrl._send_copy = lambda ctrl_held=False: True
+b_state, b_clock, b_sleep, b_seq, BClip = make_timed_seq_and_clip(0.045, "Rarity: Currency\\nChaos Orb", base_seq=80, initial_text="OLD")
+bag_mod.clipboard_sequence_number = b_seq
+bag_mod.pyperclip = BClip
+bag_mod.time.monotonic = b_clock
+bag_mod.time.sleep = b_sleep
+bag_slow_status, bag_slow_text = bag_ctrl._copy_item_text_once(slot_expected_non_empty=True)
+bag_slow_ms = round(b_state["t"] * 1000.0, 2)
+
+b_fast_state, b_fast_clock, b_fast_sleep, b_fast_seq, BFastClip = make_timed_seq_and_clip(0.002, "Rarity: Currency\\nDivine Orb", base_seq=90, initial_text="OLD")
+bag_mod.clipboard_sequence_number = b_fast_seq
+bag_mod.pyperclip = BFastClip
+bag_mod.time.monotonic = b_fast_clock
+bag_mod.time.sleep = b_fast_sleep
+bag_fast_status, bag_fast_text = bag_ctrl._copy_item_text_once(slot_expected_non_empty=True)
+bag_fast_ms = round(b_fast_state["t"] * 1000.0, 2)
+
+# 5. 海图放置 puzzle_auto_place.py manual 模式：timeout_ms=10 时 45ms 写入必成功
+puzzle_mod = load("puzzle_manual_poll", "src/assets/scripts/puzzle_auto_place.py")
+puzzle_mod._adaptive_hover_controller = None
+puzzle_mod.move_physical = lambda x, y: None
+puzzle_mod.is_game_foreground = lambda: True
+p_state, p_clock, p_sleep, p_seq, PClip = make_timed_seq_and_clip(0.045, "Item Class: Deepwater Chart\\nShape: L", base_seq=120, initial_text="")
+puzzle_mod._clipboard_api = lambda: PClip
+puzzle_mod.get_clipboard_sequence_number = p_seq
+puzzle_mod.time.sleep = lambda s: None
+puzzle_mod.wait_for_clipboard_sequence_change = lambda *a, **kw: common.wait_for_clipboard_sequence_change(
+    *a, **{**kw, "clock_fn": p_clock, "sleep_fn": p_sleep}
+)
+puzzle_slow_text = puzzle_mod.copy_hovered_fragment_text((100, 100), timeout_ms=10, settle_ms=0, copy_sender=lambda: None)
+puzzle_slow_ms = round(p_state["t"] * 1000.0, 2)
+
+print(json.dumps({
+    "map_slow_ok": isinstance(map_slow_text, str) and "map-slow" in map_slow_text,
+    "map_slow_ms": map_slow_ms,
+    "map_fast_ok": isinstance(map_fast_text, str) and "map-fast" in map_fast_text,
+    "map_fast_ms": map_fast_ms,
+    "map_fg_res": map_fg_res,
+    "map_fg_ms": map_fg_ms,
+    "map_stop_res": map_stop_res,
+    "map_stop_ms": map_stop_ms,
+    "craft_slow_ok": isinstance(craft_slow_text, str) and "craft-slow" in craft_slow_text,
+    "craft_slow_ms": craft_slow_ms,
+    "craft_fast_ok": isinstance(craft_fast_text, str) and "craft-fast" in craft_fast_text,
+    "craft_fast_ms": craft_fast_ms,
+    "chaos_slow_ok": "Chaos Ring" in chaos_slow_text,
+    "chaos_slow_ms": chaos_slow_ms,
+    "chaos_stale_text": chaos_stale_text,
+    "bag_slow_ok": bag_slow_status == "copied" and "Chaos Orb" in bag_slow_text,
+    "bag_slow_ms": bag_slow_ms,
+    "bag_fast_ok": bag_fast_status == "copied" and "Divine Orb" in bag_fast_text,
+    "bag_fast_ms": bag_fast_ms,
+    "puzzle_slow_ok": "Shape: L" in puzzle_slow_text,
+    "puzzle_slow_ms": puzzle_slow_ms,
+}))
+`)
+
+  assert.equal(result.map_slow_ok, true, '洗图 manual 模式下 45ms 写入必须成功读取，不得报复制当前目标失败')
+  assert.ok(result.map_slow_ms >= 45 && result.map_slow_ms < 60, `慢机轮询应在 45ms 后立即完成，实际 ${result.map_slow_ms}ms`)
+  assert.equal(result.map_fast_ok, true)
+  assert.ok(result.map_fast_ms < 15, `快机 2ms 返回不得死等 120ms，实际 ${result.map_fast_ms}ms`)
+  assert.equal(result.map_fg_res, false, '失焦必须立即中止剪贴板轮询')
+  assert.ok(result.map_fg_ms < 20, `失焦中止不得死等超时，实际 ${result.map_fg_ms}ms`)
+  assert.equal(result.map_stop_res, false, '急停必须立即中止剪贴板轮询')
+  assert.ok(result.map_stop_ms < 20, `急停中止不得死等超时，实际 ${result.map_stop_ms}ms`)
+
+  assert.equal(result.craft_slow_ok, true, '装备制作 manual 模式下 45ms 写入必须成功读取')
+  assert.equal(result.craft_fast_ok, true)
+  assert.ok(result.craft_fast_ms < 15, `装备制作快机应秒返，实际 ${result.craft_fast_ms}ms`)
+
+  assert.equal(result.chaos_slow_ok, true, '混沌配方 manual 模式下 45ms 写入必须成功读取')
+  assert.equal(result.chaos_stale_text, '', '混沌配方 manual 模式剪贴板未变化时绝不可串读旧文本')
+
+  assert.equal(result.bag_slow_ok, true, '一键入库/仓库取件共享控制器 manual 模式下 45ms 写入必须成功读取')
+  assert.equal(result.bag_fast_ok, true)
+  assert.ok(result.bag_fast_ms < 15, `背包控制器快机应秒返，实际 ${result.bag_fast_ms}ms`)
+
+  assert.equal(result.puzzle_slow_ok, true, '海图放置 manual 模式下 45ms 写入必须成功读取')
+})

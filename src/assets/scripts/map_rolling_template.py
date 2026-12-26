@@ -890,15 +890,19 @@ def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
     expected_non_empty = bool(globals().get("_clipboard_copy_expected_non_empty", True))
     adaptive_ctrl = globals().get("_adaptive_hover_controller")
-    if adaptive_ctrl is not None and GetClipboardSequenceNumber is not None and before_seq is not None:
-        dynamic_timeout = max(
-            max(0.0, float(timeout_seconds)),
-            adaptive_ctrl.clipboard_timeout_seconds(
-                expected_non_empty=expected_non_empty,
-                floor_ms=60.0 if expected_non_empty else 40.0,
-                ceiling_ms=260.0 if expected_non_empty else 140.0,
-            ),
-        )
+    if GetClipboardSequenceNumber is not None and before_seq is not None:
+        if adaptive_ctrl is not None:
+            dynamic_timeout = max(
+                max(0.0, float(timeout_seconds)),
+                adaptive_ctrl.clipboard_timeout_seconds(
+                    expected_non_empty=expected_non_empty,
+                    floor_ms=60.0 if expected_non_empty else 40.0,
+                    ceiling_ms=260.0 if expected_non_empty else 140.0,
+                ),
+            )
+        else:
+            manual_floor = 0.12 if expected_non_empty else 0.06
+            dynamic_timeout = max(max(0.0, float(timeout_seconds)), manual_floor)
         clipboard_text = wait_for_clipboard_sequence_change(
             before_seq,
             before_text,
@@ -909,9 +913,11 @@ def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_un
             is_running_fn=lambda: is_running,
             is_foreground_fn=require_game_foreground,
             adaptive_controller=adaptive_ctrl,
+            sleep_fn=time.sleep,
+            clock_fn=time.monotonic,
         )
         if clipboard_text is None:
-            if expected_non_empty and is_running:
+            if adaptive_ctrl is not None and expected_non_empty and is_running:
                 adaptive_ctrl.record_anomaly("clipboard-timeout")
             return False
         return clipboard_text

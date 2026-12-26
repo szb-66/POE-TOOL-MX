@@ -8924,3 +8924,206 @@ print(json.dumps({'ok': True}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('工单 7EE99555 回归：修复 currency_dx_jump 容差矛盾与脆弱 len(tray_items) 键，同时严守防误点安全底线', () => {
+  const pyCheck = `
+import json, sys, threading
+import numpy as np
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+icon_h = 38
+cr1 = {'x': 760, 'y': 300, 'width': 400, 'height': 200}  # card_cx=960, card_b=500
+cr2_wide = {'x': 760, 'y': 260, 'width': 480, 'height': 240}  # card_cx=1000 (+40px), card_b=500
+cr3_shifted_down = {'x': 760, 'y': 290, 'width': 480, 'height': 240}  # card_b=530 (+30px, 角色位移)
+slot_key = ('chaos', 'rare')
+locked_dx = {slot_key: 930.0 - 960.0}
+
+# 1. 图标绝对坐标纹丝未动 (930, 535)，仅卡片框右扩使 card_cx 偏移 +40px（在 card_cx_jump 96px 内）-> 必须放行，不再误杀 currency_dx_jump
+target_fixed = {
+    'center': {'x': 930, 'y': 535},
+    'region': {'x': 911, 'y': 516, 'width': 38, 'height': 38},
+    'iconSize': 38,
+    'confidence': 0.92,
+}
+ok_fixed, reason_fixed = mmr._validate_currency_click_target(
+    target_fixed, cr2_wide, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=slot_key,
+    locked_icon_size=38, locked_card_cx=960.0, locked_currency_dx=locked_dx,
+    locked_slot_x=930.0, locked_slot_verified=False,
+    locked_tray_dy=35.0, locked_card_bottom=500.0, locked_tray_y=535.0,
+)
+assert ok_fixed and reason_fixed == 'ok', (ok_fixed, reason_fixed)
+
+# 1b. 通过微块复验回到锁定坐标 (930, 535) 时同样放行
+ok_ver, reason_ver = mmr._validate_currency_click_target(
+    target_fixed, cr2_wide, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=slot_key,
+    locked_icon_size=38, locked_card_cx=960.0, locked_currency_dx=locked_dx,
+    locked_slot_x=930.0, locked_slot_verified=True,
+    locked_tray_dy=35.0, locked_card_bottom=500.0, locked_tray_y=535.0,
+)
+assert ok_ver and reason_ver == 'ok', (ok_ver, reason_ver)
+
+# 2. 安全底线反例 A：图标自身真实跳变 +45px（即使 card_cx 也恰好右偏 +40px 令 cur_dx 看似未变！）-> 必须严格拦截 currency_dx_jump
+target_real_jump = {
+    'center': {'x': 975, 'y': 535},
+    'region': {'x': 956, 'y': 516, 'width': 38, 'height': 38},
+    'iconSize': 38,
+    'confidence': 0.90,
+}
+ok_jump, reason_jump = mmr._validate_currency_click_target(
+    target_real_jump, cr2_wide, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=slot_key,
+    locked_icon_size=38, locked_card_cx=960.0, locked_currency_dx=locked_dx,
+    locked_slot_x=930.0, locked_slot_verified=False,
+    locked_tray_dy=35.0, locked_card_bottom=500.0, locked_tray_y=535.0,
+)
+assert (not ok_jump) and reason_jump == 'currency_dx_jump', (ok_jump, reason_jump)
+
+# 3. 安全底线反例 B：角色移动导致卡片底边漂移 +30px（bottom_stable=False）且相对 dx 偏 40px -> 必须严格拦截 currency_dx_jump
+target_moved = {
+    'center': {'x': 930, 'y': 565},
+    'region': {'x': 911, 'y': 546, 'width': 38, 'height': 38},
+    'iconSize': 38,
+    'confidence': 0.90,
+}
+ok_moved, reason_moved = mmr._validate_currency_click_target(
+    target_moved, cr3_shifted_down, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=slot_key,
+    locked_icon_size=38, locked_card_cx=960.0, locked_currency_dx=locked_dx,
+    locked_slot_x=930.0, locked_slot_verified=False,
+    locked_tray_dy=35.0, locked_card_bottom=500.0, locked_tray_y=535.0,
+)
+assert (not ok_moved) and reason_moved == 'currency_dx_jump', (ok_moved, reason_moved)
+
+# 4. 安全底线反例 C：点击落入卡片正文（误开启地图玩法）依然严格拦截 click_inside_card_body
+target_body = {
+    'center': {'x': 930, 'y': 470},
+    'region': {'x': 911, 'y': 451, 'width': 38, 'height': 38},
+    'iconSize': 38,
+    'confidence': 0.92,
+}
+ok_body, reason_body = mmr._validate_currency_click_target(
+    target_body, cr2_wide, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=slot_key,
+    locked_icon_size=38, locked_card_cx=960.0, locked_currency_dx=locked_dx,
+    locked_slot_x=930.0, locked_slot_verified=False,
+    locked_tray_dy=35.0, locked_card_bottom=500.0, locked_tray_y=535.0,
+)
+assert (not ok_body) and reason_body == 'click_inside_card_body', (ok_body, reason_body)
+
+# 5. 端到端会话回归（A：局部漏检改变 len(tray_items) 4->2 + card_cx 右偏 +40px 且图标未动 -> 稳定洗出目标不误杀；
+#                   B：真实图标跳变 +55px 且原位微块复验失败 -> 安全拦截停机并报 currency_dx_jump）
+def make_obs(cr, currencies, affixes):
+    return {
+        'found': True,
+        'rarity': 'rare',
+        'unidentified': False,
+        'corrupted': False,
+        'detectedLanguage': 'zh',
+        'titleLines': ['原始根须'],
+        'guardLines': [],
+        'statusLines': [],
+        'affixLines': affixes,
+        'affixLineItems': [{'text': a, 'region': {'x': cr['x'] + 20, 'y': cr['y'] + 60, 'width': 200, 'height': 24}} for a in affixes],
+        'cardRegion': dict(cr),
+        'bodyRegion': {'x': cr['x'], 'y': cr['y'] + 40, 'width': cr['width'], 'height': cr['height'] - 40},
+        'trayRegion': {'x': cr['x'], 'y': cr['y'] + cr['height'], 'width': cr['width'], 'height': 70},
+        'currencies': currencies,
+        'currencyKeys': [c['key'] for c in currencies],
+        'metrics': {'locateMs': 1.0, 'iconsMs': 1.0, 'ocrMs': 1.0, 'totalMs': 3.0},
+    }
+
+def c_item(key, name, x, y=535, conf=0.93):
+    return {'key': key, 'name': name, 'confidence': conf, 'iconSize': 38, 'center': {'x': x, 'y': y}, 'region': {'x': x - 19, 'y': y - 19, 'width': 38, 'height': 38}}
+
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+dummy_frame = np.zeros((H, W, 3), dtype=np.uint8)
+preset = {
+    'strategy': 'chaos',
+    'targetGroups': [{'id': 'g1', 'name': '目标', 'enabled': True, 'matchMode': 'any', 'rules': [{'enabled': True, 'keyword': '掉落额外通货', 'operator': 'none', 'value': 0}]}],
+    'blacklist': [],
+}
+orig_analyze = mmr.analyze_mechanic_frame
+
+# 5A: 第 1 轮 4 个通货，第 2 轮漏检只剩 2 个通货且卡片右偏 +40px，第 3 轮洗出目标
+frames_5a = [
+    make_obs(cr1, [c_item('scouring', '重铸石', 880), c_item('chaos', '混沌石', 930), c_item('exalted', '崇高石', 980), c_item('vaal', '瓦尔宝珠', 1030)], ['物品数量提高 10%']),
+    make_obs(cr2_wide, [c_item('scouring', '重铸石', 880), c_item('chaos', '混沌石', 930)], ['物品数量提高 20%']),
+    make_obs(cr2_wide, [c_item('chaos', '混沌石', 930)], ['掉落额外通货']),
+]
+idx_5a = {'i': 0}
+clicks_5a = []
+events_5a = []
+def fake_analyze_5a(frame, **kw):
+    i = min(idx_5a['i'], len(frames_5a) - 1)
+    idx_5a['i'] += 1
+    return frames_5a[i]
+
+mmr.analyze_mechanic_frame = fake_analyze_5a
+try:
+    sess_a = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'maxOperations': 10, 'afterClickDelayMs': 0, 'stopOnMouseMove': False, 'playSoundOnStop': False, 'operation_delay_ms': 0, 'matchSteadyVerifyMs': 0, 'inFlightRttGuardMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: events_5a.append((ev, kw)),
+        foreground_reader=lambda: (True, '流放之路', 'game-foreground', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        cursor_getter=lambda: (930, 535),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: clicks_5a.append((h, r)) or True,
+    )
+    sess_a._interruptible_sleep = lambda _s: (True, None, None)
+    sess_a._verify_target_still_present_before_click = lambda **kw: True
+    res_a = sess_a.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res_a['stopCode'] == 'matched' and res_a['operations'] == 2, res_a
+
+# 5B: 第 1 轮锁定 chaos(930, 535)，第 2+ 轮识别真实跳偏到 (985, 535) 且原位微块复验返回 False -> 必须拦截并报 currency_dx_jump
+frames_5b = [
+    make_obs(cr1, [c_item('scouring', '重铸石', 880), c_item('chaos', '混沌石', 930), c_item('exalted', '崇高石', 980), c_item('vaal', '瓦尔宝珠', 1030)], ['物品数量提高 10%']),
+    make_obs(cr1, [c_item('scouring', '重铸石', 880), c_item('chaos', '混沌石', 985)], ['物品数量提高 20%']),
+    make_obs(cr1, [c_item('scouring', '重铸石', 880), c_item('chaos', '混沌石', 985)], ['物品数量提高 20%']),
+    make_obs(cr1, [c_item('scouring', '重铸石', 880), c_item('chaos', '混沌石', 985)], ['物品数量提高 20%']),
+]
+idx_5b = {'i': 0}
+clicks_5b = []
+def fake_analyze_5b(frame, **kw):
+    i = min(idx_5b['i'], len(frames_5b) - 1)
+    idx_5b['i'] += 1
+    return frames_5b[i]
+
+mmr.analyze_mechanic_frame = fake_analyze_5b
+try:
+    sess_b = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'maxOperations': 10, 'afterClickDelayMs': 0, 'stopOnMouseMove': False, 'playSoundOnStop': False, 'operation_delay_ms': 0, 'matchSteadyVerifyMs': 0, 'inFlightRttGuardMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'game-foreground', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        cursor_getter=lambda: (930, 535),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: clicks_5b.append((h, r)) or True,
+    )
+    sess_b._interruptible_sleep = lambda _s: (True, None, None)
+    sess_b._verify_target_still_present_before_click = lambda **kw: False
+    res_b = sess_b.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res_b['stopCode'] == 'card_lost' and 'currency_dx_jump' in str(res_b.get('reason') or ''), res_b
+assert res_b['operations'] == 1 and len(clicks_5b) == 1, (res_b, clicks_5b)
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})

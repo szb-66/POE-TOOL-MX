@@ -218,13 +218,16 @@ def copy_hovered_fragment_text(
     time.sleep(wait_s)
     sentinel = f"__poe_puzzle_source_copy_{os.getpid()}_{time.monotonic_ns()}__"
     api.copy(sentinel)
-    before_seq = get_clipboard_sequence_number() if (clipboard_api is None and _adaptive_hover_controller is not None) else None
+    before_seq = get_clipboard_sequence_number() if clipboard_api is None else None
     (copy_sender or send_copy_key)()
-    if _adaptive_hover_controller is not None and before_seq is not None:
-        dynamic_timeout = max(
-            max(0.0, float(timeout_ms) / 1000.0),
-            _adaptive_hover_controller.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=240.0),
-        )
+    if before_seq is not None:
+        if _adaptive_hover_controller is not None:
+            dynamic_timeout = max(
+                max(0.0, float(timeout_ms) / 1000.0),
+                _adaptive_hover_controller.clipboard_timeout_seconds(expected_non_empty=True, floor_ms=60.0, ceiling_ms=240.0),
+            )
+        else:
+            dynamic_timeout = max(max(0.0, float(timeout_ms) / 1000.0), 0.12)
         copied = wait_for_clipboard_sequence_change(
             before_seq,
             sentinel,
@@ -237,7 +240,8 @@ def copy_hovered_fragment_text(
         )
         if copied and copied != CLIPBOARD_TEXT_UNCHANGED and str(copied) != sentinel:
             return str(copied)
-        _adaptive_hover_controller.record_anomaly("puzzle-copy-timeout")
+        if _adaptive_hover_controller is not None:
+            _adaptive_hover_controller.record_anomaly("puzzle-copy-timeout")
         return ""
     time.sleep(max(0.0, float(timeout_ms) / 1000.0))
     current = api.paste()

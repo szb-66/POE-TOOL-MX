@@ -256,6 +256,7 @@ import json, types
 import ${modName} as mod
 mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
 mod.is_running = True
+mod.require_game_foreground = lambda: True
 mod.GetClipboardSequenceNumber = lambda: 42
 mod.pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
 clock = {"now": 0.0}
@@ -374,6 +375,7 @@ import json, types
 import ${modName} as mod
 mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
 mod.is_running = True
+mod.require_game_foreground = lambda: True
 mod.GetClipboardSequenceNumber = lambda: 42
 mod.pyperclip = types.SimpleNamespace(paste=lambda: "新物品文本")
 mod.time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=lambda: 1.0)
@@ -391,6 +393,7 @@ import json, types
 import ${modName} as mod
 mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
 mod.is_running = True
+mod.require_game_foreground = lambda: True
 mod.GetClipboardSequenceNumber = lambda: 42
 mod.pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
 mod.time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=lambda: 1.0)

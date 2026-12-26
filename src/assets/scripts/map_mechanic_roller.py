@@ -583,9 +583,12 @@ def _validate_currency_click_target(
     win_h: int,
     currency_key: str = "",
     tray_count: int = 0,
+    slot_key: Any = None,
     locked_icon_size: int | None = None,
     locked_card_cx: float | None = None,
-    locked_currency_dx: dict[tuple[str, int], float] | None = None,
+    locked_currency_dx: dict[Any, float] | None = None,
+    locked_slot_x: float | None = None,
+    locked_slot_verified: bool = False,
     locked_tray_dy: float | None = None,
     locked_card_bottom: float | None = None,
     locked_tray_y: float | None = None,
@@ -651,11 +654,11 @@ def _validate_currency_click_target(
 
     # 4b. 底部与通货栏水平带锚定校验：角色静止洗词期间卡片底边与通货栏 Y 轴恒定不动，
     #     哪怕切换不同通货槽位（如蜕变->改造->富豪），点击 Y 也严禁跳离固定通货栏水平带！
+    bottom_stable = (
+        locked_card_bottom is None
+        or abs(card_b - float(locked_card_bottom)) <= max(18.0, icon_h * 0.50)
+    )
     if locked_tray_y is not None:
-        bottom_stable = (
-            locked_card_bottom is None
-            or abs(card_b - float(locked_card_bottom)) <= max(18.0, icon_h * 0.50)
-        )
         if bottom_stable and abs(cy - float(locked_tray_y)) > max(16.0, icon_h * 0.45):
             return False, "tray_y_jump"
 
@@ -669,12 +672,36 @@ def _validate_currency_click_target(
             pass
 
     cur_dx = cx - card_cx
-    if locked_currency_dx and currency_key and tray_count > 0:
-        expected_dx = locked_currency_dx.get((currency_key, int(tray_count)))
-        if expected_dx is not None:
-            tol_dx = max(28.0, icon_h * 0.90)
-            if abs(cur_dx - float(expected_dx)) > tol_dx:
-                return False, "currency_dx_jump"
+    tol_dx = max(28.0, icon_h * 0.90)
+    expected_dx = None
+    if locked_currency_dx:
+        if slot_key is not None:
+            expected_dx = locked_currency_dx.get(slot_key)
+        if expected_dx is None and currency_key and tray_count > 0:
+            expected_dx = locked_currency_dx.get((currency_key, int(tray_count)))
+
+    anchor_abs_x: float | None = None
+    if locked_slot_x is not None:
+        anchor_abs_x = float(locked_slot_x)
+    elif locked_card_cx is not None and expected_dx is not None:
+        anchor_abs_x = float(locked_card_cx) + float(expected_dx)
+
+    # 4c. 若已锁定该槽位的固定绝对 X 坐标且卡片底边未动，图标绝对 X 跳变超过 tol_dx 必为真实跳变，严格拦截
+    if locked_slot_x is not None and bottom_stable and abs(cx - float(locked_slot_x)) > tol_dx:
+        return False, "currency_dx_jump"
+
+    # 4d. 相对卡片中心的 dx 跳变校验：若卡片底边未动且图标绝对 X 仍紧贴已锁定原位，
+    #     说明偏移仅源于卡片词缀宽窄/边框波动（card_cx 在 96px 容差内轻微波动），不得误杀合法点击；
+    #     若图标绝对坐标同步偏离或卡片底边不稳，则严格拦截 currency_dx_jump。
+    if expected_dx is not None and abs(cur_dx - float(expected_dx)) > tol_dx:
+        abs_anchor_tol = max(6.0, icon_h * 0.20) if locked_slot_verified else max(12.0, icon_h * 0.35)
+        anchored_in_place = (
+            bottom_stable
+            and anchor_abs_x is not None
+            and abs(cx - anchor_abs_x) <= abs_anchor_tol
+        )
+        if not anchored_in_place:
+            return False, "currency_dx_jump"
 
     if target.get("fxMatched") and locked_tray_dy is not None:
         conf = float(target.get("confidence") or 0.0)
@@ -1710,8 +1737,8 @@ class MapMechanicRollerSession:
         locked_card_bottom: float | None = None
         locked_tray_y: float | None = None
         locked_tray_dy: float | None = None
-        locked_currency_dx: dict[tuple[str, int], float] = {}
-        locked_currency_centers: dict[tuple[str, int], dict[str, Any]] = {}
+        locked_currency_dx: dict[tuple[str, str], float] = {}
+        locked_currency_centers: dict[tuple[str, str], dict[str, Any]] = {}
         last_clicked_text_key = ""
         last_click_monotonic = 0.0
         last_clicked_currency = ""
@@ -2521,6 +2548,7 @@ class MapMechanicRollerSession:
                     # 防点歪硬约束 #1：底部与通货坐标锚定防漂移 + 绝对几何边界校验，绝不盲点正文或下方 3D 玩法实体！
                     target_item = decision["target"]
                     target_currency_key = str(decision.get("currency") or "").strip().lower()
+                    cur_rarity_key = str(obs.get("rarity") or "").strip().lower() or "unknown"
                     tray_items = obs.get("currencies") or []
                     cur_card_b = float(cr["y"]) + float(cr["height"])
                     icon_h_est = float(
@@ -2529,12 +2557,16 @@ class MapMechanicRollerSession:
                         or locked_icon_size
                         or max(20, int(round(win_h * 0.0355)))
                     )
+                    # 使用 (currency_key, rarity) 而非易受视觉漏检抖动影响的 len(tray_items) 作为槽位锚定键，
+                    # 同一稀有度下即使偶发漏检其他槽位也能稳定锚定当前通货，同时跨稀有度切换时天然隔离布局。
+                    current_slot_key = (target_currency_key, cur_rarity_key) if target_currency_key else None
                     locked_slot = (
-                        locked_currency_centers.get((target_currency_key, len(tray_items)))
-                        if (target_currency_key and len(tray_items) > 0)
+                        locked_currency_centers.get(current_slot_key)
+                        if current_slot_key is not None
                         else None
                     )
                     pre_verified_locked_slot = False
+                    locked_slot_reverify_failed = False
                     if locked_slot is not None and isinstance(target_item.get("center"), dict):
                         bottom_unchanged = (
                             locked_card_bottom is None
@@ -2582,6 +2614,8 @@ class MapMechanicRollerSession:
                                         "center": {"x": lock_x, "y": lock_y},
                                         **({"region": corrected_reg} if corrected_reg is not None else {}),
                                     }
+                                else:
+                                    locked_slot_reverify_failed = True
 
                     valid_target, invalid_reason = _validate_currency_click_target(
                         target_item,
@@ -2590,9 +2624,12 @@ class MapMechanicRollerSession:
                         win_h=win_h,
                         currency_key=target_currency_key,
                         tray_count=len(tray_items),
+                        slot_key=current_slot_key,
                         locked_icon_size=locked_icon_size,
                         locked_card_cx=locked_card_cx,
                         locked_currency_dx=locked_currency_dx,
+                        locked_slot_x=float(locked_slot["x"]) if locked_slot is not None else None,
+                        locked_slot_verified=pre_verified_locked_slot,
                         locked_tray_dy=locked_tray_dy,
                         locked_card_bottom=locked_card_bottom,
                         locked_tray_y=locked_tray_y,
@@ -2650,18 +2687,21 @@ class MapMechanicRollerSession:
                             continue
 
                     invalid_click_guard_streak = 0
-                    # 锁定通过校验的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防光效漂移污染）
+                    # 锁定通过校验的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防单帧边界波动污染基准）
                     if not target_item.get("fxMatched") and float(target_item.get("confidence") or 1.0) >= 0.85:
                         cur_card_cx = float(cr["x"]) + float(cr["width"]) / 2.0
-                        locked_card_cx = cur_card_cx
-                        locked_card_bottom = cur_card_b
-                        locked_tray_y = float(target_center["y"])
-                        locked_tray_dy = float(target_center["y"]) - cur_card_b
-                        if target_currency_key and len(tray_items) > 0:
-                            slot_key = (target_currency_key, len(tray_items))
-                            locked_currency_dx[slot_key] = float(target_center["x"]) - cur_card_cx
-                            if slot_key not in locked_currency_centers:
-                                locked_currency_centers[slot_key] = {
+                        if locked_card_cx is None:
+                            locked_card_cx = cur_card_cx
+                        if locked_card_bottom is None:
+                            locked_card_bottom = cur_card_b
+                        if locked_tray_y is None:
+                            locked_tray_y = float(target_center["y"])
+                        if locked_tray_dy is None:
+                            locked_tray_dy = float(target_center["y"]) - cur_card_b
+                        if current_slot_key is not None:
+                            if current_slot_key not in locked_currency_centers or locked_slot_reverify_failed:
+                                locked_currency_dx[current_slot_key] = float(target_center["x"]) - float(locked_card_cx)
+                                locked_currency_centers[current_slot_key] = {
                                     "x": int(target_center["x"]),
                                     "y": int(target_center["y"]),
                                     "iconSize": target_item.get("iconSize") or locked_icon_size,
