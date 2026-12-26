@@ -281,3 +281,18 @@ test('查价浮窗挂单价格列渲染为「数量 × 通货图标」，保留�
   assert.match(viewSource, /@error="handleCurrencyIconError\(/)
   assert.match(viewSource, /failedCurrencyIconSrcs/)
 })
+
+test('查价浮窗数字输入框具备舒适左右内边距且网格列宽可完整容纳 4 位数字与占位文字', () => {
+  const viewSource = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+
+  // 不再出现过窄的 2px 内边距覆盖
+  assert.doesNotMatch(viewSource, /\.overlay-shell\s+\.number\s+:deep\(\.el-input__wrapper\)\s*\{\s*padding-inline:\s*[0-3]px;/)
+  assert.match(viewSource, /\.overlay-shell\s+:deep\(\.el-input__wrapper\)\s*\{\s*padding-inline:\s*[6-8]px;\s*\}/)
+  assert.match(viewSource, /\.overlay-shell\s+\.number\s+:deep\(\.el-input__wrapper\),[\s\S]*?padding-inline:\s*[6-8]px;/)
+
+  // 属性行与词缀行数字列宽满足 4 位数字与占位词展示
+  assert.match(viewSource, /\.property-row\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(5\dpx,\s*4\.\dem\)\s+minmax\(5\dpx,\s*4\.\dem\);/)
+  assert.match(viewSource, /\.property-row:has\(\.habit-pin-btn\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(4[89]px,\s*4\.\dem\)\s+minmax\(4[89]px,\s*4\.\dem\)\s+20px;/)
+  assert.match(viewSource, /\.stat-row,\s*\.unknown\s*\{[^}]*repeat\(2,\s*minmax\(5\dpx,\s*4\.\dem\)\)/)
+})
+

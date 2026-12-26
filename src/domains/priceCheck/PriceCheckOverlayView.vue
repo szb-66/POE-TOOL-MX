@@ -2202,9 +2202,8 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .filter-row.enabled { background: color-mix(in srgb, var(--brand-color) 14%, var(--surface-1)); border-color: var(--brand-color); }
 .filter-row.enabled:hover { background: color-mix(in srgb, var(--brand-color) 19%, var(--surface-1)); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
 .filter-row:focus-visible { outline: 1px solid var(--brand-color); outline-offset: -1px; }
-.property-row { grid-template-columns: minmax(0, 1fr) minmax(44px, 3.8em) minmax(44px, 3.8em); background: var(--surface-2); border-color: var(--border-base); }
-.property-row:has(.habit-pin-btn) { grid-template-columns: minmax(0, 1fr) minmax(42px, 3.5em) minmax(42px, 3.5em) 20px; gap: 4px; }
-.property-row :deep(.el-input__wrapper) { padding-left: 6px; padding-right: 6px; }
+.property-row { grid-template-columns: minmax(0, 1fr) minmax(50px, 4.2em) minmax(50px, 4.2em); background: var(--surface-2); border-color: var(--border-base); }
+.property-row:has(.habit-pin-btn) { grid-template-columns: minmax(0, 1fr) minmax(48px, 4.1em) minmax(48px, 4.1em) 20px; gap: 4px; }
 .property-row:has(.property-option) { grid-template-columns: minmax(0, 1fr) minmax(96px, 7.6em); }
 .property-row:has(.property-option):has(.habit-pin-btn) { grid-template-columns: minmax(0, 1fr) minmax(88px, 6.8em) 20px; gap: 4px; }
 .information-grid { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-regular); }
@@ -2227,8 +2226,8 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .mercenary-support.enabled { color: #f0e7ff; background: #49325e; border-color: #ba8de1; }
 .mercenary-support small { margin-left: 3px; color: inherit; }
 .mercenary-empty { display: block; padding: 2px 5px 0 82px; color: var(--text-secondary); }
-.stat-row, .unknown { grid-template-columns: minmax(3em, auto) minmax(1.8em, auto) minmax(0, 1fr) repeat(2, minmax(48px, 3.9em)); }
-.stat-row:has(.habit-pin-btn) { grid-template-columns: minmax(3em, auto) minmax(1.8em, auto) minmax(0, 1fr) repeat(2, minmax(48px, 3.9em)) 22px; }
+.stat-row, .unknown { grid-template-columns: minmax(3em, auto) minmax(1.8em, auto) minmax(0, 1fr) repeat(2, minmax(52px, 4.3em)); }
+.stat-row:has(.habit-pin-btn) { grid-template-columns: minmax(3em, auto) minmax(1.8em, auto) minmax(0, 1fr) repeat(2, minmax(52px, 4.3em)) 22px; }
 .stat-spacer { display: block; }
 .identity-name-row { display: flex; align-items: center; gap: 4px; width: 100%; }
 .identity-name-row:hover .habit-pin-btn,
@@ -2511,14 +2510,18 @@ button:disabled { opacity: .45; cursor: default; }
   border-radius: 0;
   box-shadow: inset 0 0 0 1px #745731;
   min-height: 24px;
-  padding: 1px 4px;
+  padding: 1px 6px;
 }
+.overlay-shell :deep(.el-input__wrapper) { padding-inline: 7px; }
 .overlay-shell :deep(.el-select__wrapper.is-focused), .overlay-shell :deep(.el-input__wrapper.is-focus) {
   box-shadow: inset 0 0 0 1px #ffdc84;
 }
 .overlay-shell :deep(.el-input__inner), .overlay-shell :deep(.el-select__selected-item) { color: #ebd3a7; }
 .overlay-shell :deep(input::placeholder) { color: #918c88; }
-.overlay-shell .number :deep(.el-input__wrapper) { padding-inline: 2px; }
+.overlay-shell .number :deep(.el-input__wrapper),
+.overlay-shell .setting-number :deep(.el-input__wrapper) { padding-inline: 7px; }
+.overlay-shell .number :deep(.el-input__inner),
+.overlay-shell .setting-number :deep(.el-input__inner) { font-variant-numeric: tabular-nums; }
 .settings-grid, .property-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(202px * var(--overlay-font-scale))), 1fr));
 }
