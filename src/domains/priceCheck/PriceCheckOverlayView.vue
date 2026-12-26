@@ -1,5 +1,6 @@
 <template>
   <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'overlay-font-scale-scope': Boolean(previewFontScaleStyle), 'game-text-english': state?.model?.presentation?.language === 'en' }" :style="previewFontScaleStyle" @pointerdown="handleGlobalPointerDown">
+    <div class="overlay-bottom-ornament" aria-hidden="true"></div>
     <div class="market-heading">
       <strong>市集查价</strong>
       <button class="close-button" aria-label="关闭" :disabled="props.previewMode" :title="props.previewMode ? '预览模式不会关闭真实浮窗' : '关闭'" @click="close"></button>
@@ -52,14 +53,14 @@
       </section>
       <section v-if="!settingsCollapsed" class="panel settings-grid">
         <label>在线状态
-          <el-select v-model="queryOptions.status" popper-class="price-check-select-popper business-overlay-theme" @change="syncSetting('status')">
+          <el-select v-model="queryOptions.status" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('status')">
             <el-option label="在线可交易" value="available" />
             <el-option label="即时购买" value="instant" />
             <el-option label="包含离线" value="any" />
           </el-select>
         </label>
         <label>挂单时间
-          <el-select v-model="queryOptions.listed" popper-class="price-check-select-popper business-overlay-theme" @change="syncSetting('listed')">
+          <el-select v-model="queryOptions.listed" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('listed')">
             <el-option label="所有时间" value="any" />
             <el-option label="1 天内" value="1day" />
             <el-option label="3 天内" value="3days" />
@@ -70,7 +71,7 @@
           </el-select>
         </label>
         <label>通货
-          <el-select v-model="queryOptions.currency" popper-class="price-check-select-popper business-overlay-theme" @change="syncSetting('currency')">
+          <el-select v-model="queryOptions.currency" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('currency')">
             <el-option label="任意通货" value="any" />
             <el-option :label="gameText('混沌石')" value="chaos" />
             <el-option :label="gameText('神圣石')" value="divine" />
@@ -78,14 +79,14 @@
           </el-select>
         </label>
         <label>词缀初选
-          <el-select v-model="queryOptions.initialSelection" popper-class="price-check-select-popper business-overlay-theme" @change="syncSetting('initialSelection')">
+          <el-select v-model="queryOptions.initialSelection" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('initialSelection')">
             <el-option label="自动" value="auto" />
             <el-option label="全部" value="all" />
             <el-option label="无" value="none" />
           </el-select>
         </label>
         <label>浮窗字号
-          <el-select :model-value="priceCheckFontScaleValue" popper-class="price-check-select-popper business-overlay-theme" @change="handlePriceCheckFontScaleChange">
+          <el-select :model-value="priceCheckFontScaleValue" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="handlePriceCheckFontScaleChange">
             <el-option :label="`跟随全局 (${globalOverlayFontScale}%)`" value="global" />
             <el-option
               v-for="preset in OVERLAY_FONT_SCALE_PRESETS"
@@ -209,7 +210,7 @@
                 <span v-if="rarityFilterMeta?.source === 'pinned'" class="state-habit-dot pinned" aria-hidden="true"></span>
                 <span v-else-if="rarityFilterMeta?.source === 'learned'" class="state-habit-dot learned" aria-hidden="true"></span>
               </span>
-              <el-select v-model="rarityFilterModel" popper-class="price-check-select-popper business-overlay-theme">
+              <el-select v-model="rarityFilterModel" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2">
                 <el-option
                   v-for="option in rarityOptions"
                   :key="option.value"
@@ -230,7 +231,7 @@
                 <span v-if="stateFilterMeta(definition.key)?.source === 'pinned'" class="state-habit-dot pinned" aria-hidden="true"></span>
                 <span v-else-if="stateFilterMeta(definition.key)?.source === 'learned'" class="state-habit-dot learned" aria-hidden="true"></span>
               </span>
-              <el-select v-model="state.model.stateFilters[definition.key]" popper-class="price-check-select-popper business-overlay-theme">
+              <el-select v-model="state.model.stateFilters[definition.key]" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2">
                 <el-option label="任意" value="any" />
                 <el-option label="是" value="true" />
                 <el-option label="否" value="false" />
@@ -258,7 +259,7 @@
             >
               <span class="filter-name" :title="propertyTooltip(property)">{{ gameText(property.label) }}</span>
               <template v-if="property.options?.length">
-                <el-select v-model="property.value" class="property-option" popper-class="price-check-select-popper business-overlay-theme" @click.stop @keydown.stop>
+                <el-select v-model="property.value" class="property-option" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @click.stop @keydown.stop>
                   <el-option v-for="option in property.options" :key="option.id" :label="gameText(option.label)" :value="option.id" />
                 </el-select>
               </template>
@@ -374,7 +375,6 @@
             <span class="tier" :class="{ known: stat.tier }">{{ stat.tier ? `T${stat.tier}` : '—' }}</span>
             <span class="filter-name" :title="statTooltip(stat)">
               {{ stat.displayText || gameText(stat.text) }}
-              <small v-if="stat.tags?.length">{{ stat.tags.join('、') }}</small>
               <small v-if="stat.queryVariants?.length > 1" class="equivalence-hint">已合并多个官方同文案过滤项</small>
             </span>
             <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.min" class="number" size="small" :min="0" :controls="false" placeholder="最小" @update:model-value="setNumericField(stat, 'min', $event)" @click.stop @keydown.stop />
@@ -2280,12 +2280,13 @@ button:disabled { opacity: .45; cursor: default; }
 .state-message.error.error-state-card { padding: 14px 14px 12px; }
 .catalog-warning { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .catalog-warning button { flex: 0 0 auto; padding: 3px 7px; }
-.catalog-status { color: var(--text-secondary); text-align: center; font-size: var(--overlay-font-size-2xs); }
+.catalog-status { margin: 8px 0; padding: 1px 0; line-height: 1.4; color: var(--text-secondary); text-align: center; font-size: var(--overlay-font-size-2xs); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
 .overlay-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-top: 6px; padding: 5px 8px; border: 1px solid var(--border-base); border-radius: var(--overlay-radius-sm); background: var(--overlay-hint-bg); color: var(--overlay-hint-text); font-size: var(--overlay-font-size-2xs); }
 .footer-hints { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px; color: var(--overlay-hint-text); }
 .overlay-kbd { display: inline-block; padding: 0 4px; border: 1px solid var(--overlay-kbd-border); border-radius: 3px; background: var(--overlay-kbd-bg); color: var(--text-primary); font-family: var(--font-numeric); font-size: var(--overlay-font-size-2xs); font-weight: 700; line-height: 1.45; }
 .disclaimer { color: var(--text-secondary); font-size: var(--overlay-font-size-2xs); margin-left: auto; }
 .overlay-shell {
+  position: relative;
   --app-bg: #070809;
   --surface-1: #141311;
   --surface-2: #1c1916;
@@ -2303,6 +2304,26 @@ button:disabled { opacity: .45; cursor: default; }
   --unchecked: url('./art/empty.png');
   --checked: url('./art/check.png');
   container-type: inline-size;
+}
+.overlay-bottom-ornament {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: min(304px, calc(100cqi * 304 / 720));
+  max-height: 48%;
+  pointer-events: none;
+  z-index: 0;
+  background: url('./art/bottom-ornament.png') center bottom / 100% auto no-repeat;
+  opacity: 0.85;
+  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.92) 48%, rgba(0, 0, 0, 0.42) 78%, transparent 100%);
+  mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.92) 48%, rgba(0, 0, 0, 0.42) 78%, transparent 100%);
+}
+.market-heading,
+.topbar,
+.content {
+  position: relative;
+  z-index: 1;
 }
 .market-heading {
   position: relative;
@@ -2417,8 +2438,17 @@ button:disabled { opacity: .45; cursor: default; }
   display: grid;
   place-items: center;
 }
-.listing .travel-btn:hover:not(:disabled) { filter: brightness(1.35); }
-.listing .travel-btn:active:not(:disabled) { filter: brightness(.85); }
+.listing .travel-btn:hover:not(:disabled),
+.listing .travel-btn:focus-visible:not(:disabled) {
+  background: url('./art/portal.png') center / contain no-repeat;
+  border: none;
+  filter: brightness(1.28);
+}
+.listing .travel-btn:active:not(:disabled) {
+  background: url('./art/portal.png') center / contain no-repeat;
+  border: none;
+  filter: brightness(.85);
+}
 .travel-btn svg { width: 64%; fill: currentColor; stroke: #ffef99; stroke-width: .8; }
 .travel-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .travel-btn.travelling::before {
@@ -2449,4 +2479,74 @@ button:disabled { opacity: .45; cursor: default; }
 .action-row button.primary { flex: 1.3; filter: brightness(1.22); }
 .action-row button:hover:not(:disabled) { background: transparent; filter: brightness(1.4); }
 .action-row button:disabled { filter: grayscale(.65); }
+</style>
+
+<style>
+html .el-popper.el-select__popper.poe-price-select-popper {
+  background: rgba(6, 5, 4, 0.94);
+  border: 1px solid #846037;
+  border-radius: 0;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.78);
+  color: #d2bf96;
+  --el-bg-color-overlay: rgba(6, 5, 4, 0.94);
+  --el-border-color-light: #846037;
+  --el-fill-color-light: #8f6537;
+  --el-text-color-regular: #d2bf96;
+  --el-color-primary: #fff2cf;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-popper__arrow {
+  display: none;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown {
+  background: transparent;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__list {
+  padding: 0;
+  margin: 0;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item {
+  display: flex;
+  align-items: center;
+  height: auto;
+  min-height: calc(26px * var(--overlay-font-scale, 1));
+  line-height: 1.4;
+  padding: 4px 10px;
+  font-size: var(--overlay-font-size, 12px);
+  color: #d2bf96;
+  background: transparent;
+  border-bottom: 1px solid rgba(116, 87, 49, 0.35);
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item:last-child {
+  border-bottom: none;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item.is-selected {
+  background: rgba(143, 101, 55, 0.45);
+  color: #f2e2bb;
+  font-weight: 600;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item:not(.is-disabled):hover,
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item.is-hovering:not(.is-disabled),
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item.is-selected:not(.is-disabled):hover,
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item.is-selected.is-hovering:not(.is-disabled) {
+  background: #8f6537;
+  color: #fff2cf;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-select-dropdown__item.is-disabled {
+  color: #6b6154;
+  background: transparent;
+}
+
+html .el-popper.el-select__popper.poe-price-select-popper .el-scrollbar__bar.is-vertical .el-scrollbar__thumb {
+  background-color: rgba(132, 96, 55, 0.65);
+  border-radius: 0;
+}
 </style>

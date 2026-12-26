@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
@@ -650,4 +650,96 @@ test('查价浮窗非传奇勾选框显示底材名、随机名移入元数据�
   })
   assert.equal(intlRareEn('.identity-name strong').text().trim(), 'Profane Wand')
   assert.equal(intlRareEn('.identity-meta').text().trim(), 'Rare · Wands · Blood Call · Covens')
+
+  // 8. 词缀筛选行不显示属性标签（stat.tags），但保留词缀来源、T阶、文案与等价提示，并渲染底部雕花层
+  const polished = await renderOverlay({
+    model: {
+      item: { rarity: '传奇', category: '胸甲', name: '维多里奥之绝响', baseType: '漆彩束衣' },
+      identity: { name: '维多里奥之绝响', type: '漆彩束衣', category: 'armour.chest', categoryLabel: '胸甲', nameEnabled: true },
+      stats: [
+        {
+          key: 'explicit:aura-gem',
+          id: 'explicit.stat_aura_gem',
+          type: 'explicit',
+          text: '此物品上装备的光环技能石等级 +1',
+          tags: ['光环', '宝石'],
+          tier: null,
+          enabled: false
+        },
+        {
+          key: 'explicit:life',
+          id: 'explicit.stat_life',
+          type: 'explicit',
+          text: '+131 最大生命',
+          tags: ['生命', '防御'],
+          tier: 4,
+          enabled: true,
+          queryVariants: [{ id: 'a' }, { id: 'b' }]
+        }
+      ]
+    }
+  })
+  assert.equal(polished('.overlay-bottom-ornament').length, 1)
+  assert.equal(polished('.overlay-bottom-ornament').attr('aria-hidden'), 'true')
+  const statRows = polished('.stat-row')
+  assert.equal(statRows.length, 2)
+  assert.equal(statRows.eq(0).find('.stat-source').text().trim(), '外延')
+  assert.equal(statRows.eq(0).find('.filter-name').text().trim(), '此物品上装备的光环技能石等级 +1')
+  assert.equal(statRows.eq(0).find('.filter-name small').length, 0)
+  assert.doesNotMatch(statRows.eq(0).find('.filter-name').text(), /光环、宝石/)
+  assert.equal(statRows.eq(1).find('.tier').text().trim(), 'T4')
+  assert.equal(statRows.eq(1).find('.filter-name small').length, 1)
+  assert.equal(statRows.eq(1).find('.filter-name .equivalence-hint').text().trim(), '已合并多个官方同文案过滤项')
+  assert.doesNotMatch(statRows.eq(1).find('.filter-name').text(), /生命、防御/)
+})
+
+test('查价浮窗 5 项界面精修：藏身处悬浮保留红底提亮、原生下拉弹窗严格隔离、目录行留白、底部暗纹与隐藏词缀属性标签', () => {
+  const view = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+  const ornamentUrl = new URL('../src/domains/priceCheck/art/bottom-ornament.png', import.meta.url)
+
+  // 1. 藏身处按钮悬浮与焦点态必须显式保留 portal.png 背景与无边框，仅在原图上提亮
+  assert.match(
+    view,
+    /\.listing \.travel-btn:hover:not\(:disabled\),\s*\.listing \.travel-btn:focus-visible:not\(:disabled\)\s*\{[^}]*background:\s*url\('\.\/art\/portal\.png'\)\s*center\s*\/\s*contain\s*no-repeat;[^}]*border:\s*none;[^}]*filter:\s*brightness\(1\.\d+\);/s
+  )
+  assert.match(
+    view,
+    /\.listing \.travel-btn:active:not\(:disabled\)\s*\{[^}]*background:\s*url\('\.\/art\/portal\.png'\)\s*center\s*\/\s*contain\s*no-repeat;[^}]*border:\s*none;[^}]*filter:\s*brightness\(\.85\);/s
+  )
+
+  // 2. 所有 <el-select> 统一使用 poe-price-select-popper 与 :show-arrow="false"，且非 scoped 样式严格隔离在 .poe-price-select-popper 内
+  const selectTags = view.match(/<el-select\b[^>]*>/g) || []
+  assert.equal(selectTags.length, 8, '查价浮窗全部 8 处 <el-select> 均应被检查')
+  for (const tag of selectTags) {
+    assert.match(tag, /popper-class="poe-price-select-popper"/, `缺少专属 popper-class: ${tag}`)
+    assert.match(tag, /:show-arrow="false"/, `缺少 :show-arrow="false": ${tag}`)
+    assert.match(tag, /:offset="[02]"/, `缺少紧凑 offset: ${tag}`)
+  }
+  const unscopedStyle = view.match(/<style>\s*([\s\S]*?)<\/style>\s*$/)?.[1] || ''
+  assert.ok(unscopedStyle.length > 0, '应存在独立的非 scoped 弹窗样式块')
+  assert.match(unscopedStyle, /border-radius:\s*0;/)
+  assert.match(unscopedStyle, /border:\s*1px solid #846037;/)
+  assert.match(unscopedStyle, /rgba\(6,\s*5,\s*4,\s*0\.94\)/)
+  assert.match(unscopedStyle, /rgba\(116,\s*87,\s*49,\s*0\.35\)/)
+  assert.match(unscopedStyle, /#8f6537/)
+  const ruleSelectors = [...unscopedStyle.matchAll(/(^|\})\s*([^{}]+?)\s*\{/g)].map((m) => m[2].trim())
+  assert.ok(ruleSelectors.length >= 6)
+  for (const selectorGroup of ruleSelectors) {
+    for (const selector of selectorGroup.split(',')) {
+      assert.match(selector.trim(), /\.poe-price-select-popper\b/, `非 scoped 规则不得越界污染外部组件: ${selector.trim()}`)
+    }
+  }
+
+  // 3. 底部目录与云端规则信息行具备上下呼吸间距
+  assert.match(view, /\.catalog-status\s*\{[^}]*margin:\s*[6-8]px 0;/)
+
+  // 4. 底部暗纹素材已入库（有效 720×304 PNG），且位于内容层之下、不可交互并向上渐隐
+  assert.equal(existsSync(ornamentUrl), true, 'bottom-ornament.png 应存在')
+  const png = readFileSync(ornamentUrl)
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  assert.deepEqual({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) }, { width: 720, height: 304 })
+  assert.match(view, /\.overlay-bottom-ornament\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*0;[^}]*bottom-ornament\.png[^}]*mask-image:\s*linear-gradient\(to top,/s)
+
+  // 5. 词缀筛选行模板不再渲染 stat.tags
+  assert.doesNotMatch(view, /stat\.tags\?\.length|stat\.tags\.join/)
 })

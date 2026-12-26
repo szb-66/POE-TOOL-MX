@@ -285,9 +285,9 @@ test('查价浮窗表单控件复用全局主题并保留数值空值语义', as
 
   assert.doesNotMatch(view, /<select\b|<option\b/)
   assert.doesNotMatch(view, /<input[^>]*type="number"/)
-  assert.match(view, /<el-select v-model="queryOptions\.status"[^>]*popper-class="price-check-select-popper business-overlay-theme"[^>]*@change="syncSetting\('status'\)"/)
-  assert.match(view, /<el-select v-model="state\.model\.stateFilters\[definition\.key\]"[^>]*popper-class="price-check-select-popper business-overlay-theme"/)
-  assert.match(view, /<el-select v-model="property\.value"[^>]*class="property-option"[^>]*@click\.stop @keydown\.stop/)
+  assert.match(view, /<el-select v-model="queryOptions\.status"[^>]*popper-class="poe-price-select-popper"[^>]*:show-arrow="false"[^>]*@change="syncSetting\('status'\)"/)
+  assert.match(view, /<el-select v-model="state\.model\.stateFilters\[definition\.key\]"[^>]*popper-class="poe-price-select-popper"[^>]*:show-arrow="false"/)
+  assert.match(view, /<el-select v-model="property\.value"[^>]*class="property-option"[^>]*popper-class="poe-price-select-popper"[^>]*:show-arrow="false"[^>]*@click\.stop @keydown\.stop/)
   assert.equal((view.match(/<el-input-number/g) || []).length, 4)
   assert.equal((view.match(/<el-input-number[^>]*size="small"/g) || []).length, 4)
   assert.equal((view.match(/:controls="false"/g) || []).length, 4)
