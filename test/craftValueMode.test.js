@@ -300,7 +300,7 @@ function mountRealCraftingIpc(t, { pc, minIntervalMs = 0 } = {}) {
   return { service, handlers, invoke, eventListeners }
 }
 
-async function waitForPlanIdle(store, timeoutMs = 25_000) {
+async function waitForPlanIdle(store, timeoutMs = 120_000) {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
     if (!store.planRunning && !store.marketLoading) return

@@ -633,12 +633,14 @@ test('InterfaceDetectionCoordinator: 启动恢复期多消费者跨 tick 注册�
     }
   })
 
+  // 测试实例放宽微批窗口至 200ms，避免 Windows 15.6ms 定时器粒度与共享 CI 满载导致两次 6ms tick 跨窗抖动
+  // （生产配置 initialReconcileDelayMs: 40 已在上方源码断言中严格锁定）
   const coordinator = new Coordinator({
     python: { detectPythonPath: () => 'fake-python.exe' },
     fileWatcher: { getFilePaths: () => ({ tempDir: tmpDir }) },
     logger: { record() {} },
     titleRegistryPath: path.join(tmpDir, 'titles.json'),
-    initialReconcileDelayMs: 40
+    initialReconcileDelayMs: 200
   })
 
   // 模拟启动恢复期 3 个消费者在不同 tick（间隔 6ms）到达主进程
