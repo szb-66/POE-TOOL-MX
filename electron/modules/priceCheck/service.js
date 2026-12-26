@@ -22,6 +22,7 @@ import { createPriceCheckErrorLog } from './errorLog.js'
 import { isClipboardCaptureSentinel, recoverGbkSignedCharMojibake } from './clipboardCapture.js'
 import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedbackPolicy.js'
 import { classifyPriceCheckFailure } from '../../../shared/priceCheckFailure.js'
+import { unwrapPoeRichTextTags } from '../../../shared/itemNameDecoration.js'
 import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
@@ -99,8 +100,9 @@ export function extractQuickItemPreview(rawText) {
       rarity = rarityMatch[1].trim()
       continue
     }
-    if (!QUICK_PREVIEW_FIELD_RE.test(line)) {
-      nameLines.push(line)
+    const unwrappedLine = unwrapPoeRichTextTags(line)
+    if (!QUICK_PREVIEW_FIELD_RE.test(unwrappedLine)) {
+      nameLines.push(unwrappedLine.trim() || line)
     }
   }
   if (!itemClass && !rarity && !hasSeparator) return null

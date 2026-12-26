@@ -1588,16 +1588,9 @@ def copied_item_header(text):
     return lines
 
 
-def detected_item_name(header_lines):
-    """从物品头部行中提取物品名（跳过包含冒号的元数据行）。"""
-    candidates = [
-        line for line in header_lines
-        if ":" not in line and "：" not in line
-    ]
-    return candidates[-1] if candidates else "未检测到物品"
-
-
 def _unwrap_poe_rich_text_tags(value):
+    if not isinstance(value, str) or not value:
+        return ""
     current = value
     for _ in range(8):
         next_val = _POE_RICH_TEXT_TAG_RE.sub(r"\1", current)
@@ -1605,6 +1598,19 @@ def _unwrap_poe_rich_text_tags(value):
             break
         current = next_val
     return current
+
+
+def _is_header_item_name_line(line):
+    if not isinstance(line, str) or not line:
+        return False
+    unwrapped = _unwrap_poe_rich_text_tags(line)
+    return ":" not in unwrapped and "：" not in unwrapped
+
+
+def detected_item_name(header_lines):
+    """从物品头部行中提取物品名（先拆 PoE 富文本标签壳，再跳过包含冒号的元数据行）。"""
+    candidates = [line for line in header_lines if _is_header_item_name_line(line)]
+    return candidates[-1] if candidates else "未检测到物品"
 
 
 def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decoration_rules=None):
@@ -1714,7 +1720,7 @@ def evaluate_currency_identity_local(
     python_rules=None,
 ):
     header = copied_item_header(clipboard_text)
-    name_candidates = [line for line in header if ":" not in line and "：" not in line]
+    name_candidates = [line for line in header if _is_header_item_name_line(line)]
     has_name = bool(name_candidates)
     raw_name = name_candidates[-1] if has_name else "未检测到物品"
     rules = python_rules if isinstance(python_rules, dict) else {}
@@ -1752,7 +1758,7 @@ def evaluate_essence_identity_local(
     python_rules=None,
 ):
     header = copied_item_header(clipboard_text)
-    name_candidates = [line for line in header if ":" not in line and "：" not in line]
+    name_candidates = [line for line in header if _is_header_item_name_line(line)]
     has_name = bool(name_candidates)
     raw_name = name_candidates[-1] if has_name else "未检测到物品"
     rules = python_rules if isinstance(python_rules, dict) else {}

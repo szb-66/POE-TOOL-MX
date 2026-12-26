@@ -6,7 +6,12 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { pythonPath } from './helpers/python.js'
 import { stripItemNameDecorations } from '../shared/itemNameDecoration.js'
-import { evaluateCurrencyIdentity } from '../shared/currencyIdentityRules.js'
+import {
+  evaluateCurrencyIdentity,
+  evaluateEssenceIdentity,
+  extractCopiedItemHeader,
+  extractDetectedItemName
+} from '../shared/currencyIdentityRules.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
 import { createLocalizationDictionary } from '../electron/modules/localization/text.js'
@@ -562,4 +567,114 @@ print(json.dumps({
   pyResult.py_each_ms.forEach((ms, idx) => {
     assert.ok(ms < REDOS_BUDGET_MS, `Python 清洗病态输入耗时超限（>=${REDOS_BUDGET_MS}ms）: ${pathologicalInputs[idx].slice(0, 16)}... => ${ms.toFixed(2)}ms`)
   })
+})
+
+test('含冒号参数的 PoE 富文本价格标签（如 <gradient:rare>）在 JS 与 Python 通货/精华头部提取与身份校验双端端到端一致', () => {
+  const altClipboard = [
+    '物品类别: 可堆叠通货',
+    '稀 有 度: 通货',
+    '改造石<fire>{<gradient:rare>{[0.05c]}}',
+    '--------',
+    '堆叠数量: 20 / 20'
+  ].join('\n')
+  const mirrorClipboard = [
+    '物品类别: 可堆叠通货',
+    '稀 有 度: 通货',
+    '卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}',
+    '--------',
+    '堆叠数量: 1 / 10'
+  ].join('\n')
+  const essenceClipboard = [
+    '物品类别: 可堆叠通货',
+    '稀 有 度: 通货',
+    '悲痛之尖啸精华<fire>{<gradient:rare>{[5c]}}',
+    '--------',
+    '堆叠数量: 5 / 9'
+  ].join('\n')
+  const metadataOnlyClipboard = [
+    '物品类别: 可堆叠通货',
+    '稀 有 度: 通货',
+    '--------',
+    '堆叠数量: 1 / 10'
+  ].join('\n')
+
+  assert.equal(
+    extractDetectedItemName(extractCopiedItemHeader(mirrorClipboard)),
+    '卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}'
+  )
+  assert.equal(extractDetectedItemName(extractCopiedItemHeader(metadataOnlyClipboard)), '未检测到物品')
+
+  const altRes = evaluateCurrencyIdentity(altClipboard, {
+    currency: 'alteration',
+    expectedNames: ['改造石', 'Orb of Alteration']
+  })
+  assert.equal(altRes.matched, true)
+  assert.equal(altRes.rawName, '改造石<fire>{<gradient:rare>{[0.05c]}}')
+  assert.equal(altRes.normalizedName, '改造石')
+  assert.equal(altRes.stackSize, 20)
+
+  const mirrorRes = evaluateCurrencyIdentity(mirrorClipboard, {
+    currency: 'mirror',
+    expectedNames: ['卡兰德的魔镜', 'Mirror of Kalandra']
+  })
+  assert.equal(mirrorRes.matched, true)
+  assert.equal(mirrorRes.normalizedName, '卡兰德的魔镜')
+  assert.equal(mirrorRes.stackSize, 1)
+
+  const essenceRes = evaluateEssenceIdentity(essenceClipboard, {
+    expectedName: '悲痛之尖啸精华'
+  })
+  assert.equal(essenceRes.matched, true)
+  assert.equal(essenceRes.rawName, '悲痛之尖啸精华<fire>{<gradient:rare>{[5c]}}')
+  assert.equal(essenceRes.normalizedName, '悲痛之尖啸精华')
+  assert.equal(essenceRes.stackSize, 5)
+
+  const metaRes = evaluateCurrencyIdentity(metadataOnlyClipboard, {
+    currency: 'alteration',
+    expectedNames: ['改造石']
+  })
+  assert.equal(metaRes.matched, false)
+  assert.equal(metaRes.rawName, '未检测到物品')
+
+  const pyOut = execFileSync(pythonExe, ['-c', `import importlib.util, json, sys
+sys.dont_write_bytecode = True
+payload = json.load(sys.stdin)
+spec = importlib.util.spec_from_file_location('poe_runtime_common', payload['commonPyPath'])
+common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(common)
+
+mirror_headers = common.copied_item_header(payload['mirrorClipboard'])
+meta_headers = common.copied_item_header(payload['metadataOnlyClipboard'])
+expected = {'alteration': ['Orb of Alteration', '改造石'], 'mirror': ['Mirror of Kalandra', '卡兰德的魔镜']}
+print(json.dumps({
+    'mirror_detected': common.detected_item_name(mirror_headers),
+    'meta_detected': common.detected_item_name(meta_headers),
+    'alt_local': common.evaluate_currency_identity_local(payload['altClipboard'], 'alteration', currency_expected_names=expected),
+    'mirror_local': common.evaluate_currency_identity_local(payload['mirrorClipboard'], 'mirror', currency_expected_names=expected),
+    'essence_local': common.evaluate_essence_identity_local(payload['essenceClipboard'], expected_name='悲痛之尖啸精华'),
+    'meta_local': common.evaluate_currency_identity_local(payload['metadataOnlyClipboard'], 'alteration', currency_expected_names=expected),
+}, ensure_ascii=False))`], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    input: JSON.stringify({
+      commonPyPath,
+      altClipboard,
+      mirrorClipboard,
+      essenceClipboard,
+      metadataOnlyClipboard
+    })
+  })
+  const pyResult = JSON.parse(pyOut.trim())
+  assert.equal(pyResult.mirror_detected, '卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}')
+  assert.equal(pyResult.meta_detected, '未检测到物品')
+  assert.equal(pyResult.alt_local.matched, true)
+  assert.equal(pyResult.alt_local.normalizedName, '改造石')
+  assert.equal(pyResult.alt_local.stackSize, 20)
+  assert.equal(pyResult.mirror_local.matched, true)
+  assert.equal(pyResult.mirror_local.normalizedName, '卡兰德的魔镜')
+  assert.equal(pyResult.essence_local.matched, true)
+  assert.equal(pyResult.essence_local.normalizedName, '悲痛之尖啸精华')
+  assert.equal(pyResult.essence_local.stackSize, 5)
+  assert.equal(pyResult.meta_local.matched, false)
+  assert.equal(pyResult.meta_local.rawName, '未检测到物品')
 })

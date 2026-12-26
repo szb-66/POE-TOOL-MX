@@ -8,7 +8,8 @@
 import {
   DEFAULT_ITEM_NAME_DECORATION_RULES,
   normalizeItemNameDecorationRules,
-  stripItemNameDecorations
+  stripItemNameDecorations,
+  unwrapPoeRichTextTags
 } from './itemNameDecoration.js'
 
 const STACK_SIZE_RE = /(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)/
@@ -69,10 +70,14 @@ export function extractCopiedItemHeader(text) {
   return lines
 }
 
+function isHeaderItemNameLine(line) {
+  if (typeof line !== 'string' || !line) return false
+  const unwrapped = unwrapPoeRichTextTags(line)
+  return !unwrapped.includes(':') && !unwrapped.includes('：')
+}
+
 export function extractDetectedItemName(headerLines) {
-  const candidates = (Array.isArray(headerLines) ? headerLines : []).filter(
-    (line) => typeof line === 'string' && !line.includes(':') && !line.includes('：')
-  )
+  const candidates = (Array.isArray(headerLines) ? headerLines : []).filter(isHeaderItemNameLine)
   return candidates.length > 0 ? candidates[candidates.length - 1] : '未检测到物品'
 }
 
@@ -108,7 +113,7 @@ export function evaluateCurrencyIdentity(
 ) {
   const currencyId = String(currency || '').trim()
   const headerLines = extractCopiedItemHeader(clipboardText)
-  const nameCandidates = headerLines.filter((line) => !line.includes(':') && !line.includes('：'))
+  const nameCandidates = headerLines.filter(isHeaderItemNameLine)
   const hasName = nameCandidates.length > 0
   const rawName = hasName ? nameCandidates[nameCandidates.length - 1] : '未检测到物品'
   const normalizedName = hasName
@@ -169,7 +174,7 @@ export function evaluateEssenceIdentity(
   } = {}
 ) {
   const headerLines = extractCopiedItemHeader(clipboardText)
-  const nameCandidates = headerLines.filter((line) => !line.includes(':') && !line.includes('：'))
+  const nameCandidates = headerLines.filter(isHeaderItemNameLine)
   const hasName = nameCandidates.length > 0
   const rawName = hasName ? nameCandidates[nameCandidates.length - 1] : '未检测到物品'
   const normalizedName = hasName

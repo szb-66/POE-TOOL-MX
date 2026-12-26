@@ -107,7 +107,8 @@ function hasDecorationSymbol(text, extraSet, stripPrivateUseArea) {
   return false
 }
 
-function unwrapPoeRichTextTags(value) {
+export function unwrapPoeRichTextTags(value) {
+  if (typeof value !== 'string' || !value) return ''
   let current = value
   for (let i = 0; i < 8; i += 1) {
     const next = current.replace(POE_RICH_TEXT_TAG_RE, '$1')

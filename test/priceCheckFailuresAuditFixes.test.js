@@ -1,7 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { stripItemNameDecorations } from '../shared/itemNameDecoration.js'
+import { stripItemNameDecorations, unwrapPoeRichTextTags } from '../shared/itemNameDecoration.js'
+import {
+  evaluateCurrencyIdentity,
+  evaluateEssenceIdentity,
+  extractCopiedItemHeader,
+  extractDetectedItemName
+} from '../shared/currencyIdentityRules.js'
 import { classifyPriceCheckFailure } from '../shared/priceCheckFailure.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
@@ -11,7 +17,7 @@ import {
   captureFreshClipboardText,
   recoverGbkSignedCharMojibake
 } from '../electron/modules/priceCheck/clipboardCapture.js'
-import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { PriceCheckService, extractQuickItemPreview } from '../electron/modules/priceCheck/service.js'
 import { evaluatePatchInspection } from '../electron/modules/affixPatch/evaluator.js'
 import catalogPatches from '../electron/modules/analysisRules/catalogPatches.json' with { type: 'json' }
 
@@ -387,4 +393,115 @@ test('B-3: 官方 HTTP 400 Unknown item base type 经 service.check 保留 statu
     ),
     { stage: 'query', reason: 'query_too_complex' }
   )
+})
+
+// =====================================================================
+// 红队盲审闭环：P1-1 / P2-1 / P2-2
+// =====================================================================
+
+test('P1-1: unwrapPoeRichTextTags 保护含冒号富文本价格标签不被通货/精华头部过滤误丢弃', () => {
+  assert.equal(unwrapPoeRichTextTags('卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}'), '卡兰德的魔镜[2140d]')
+
+  const altClipboard = '物品类别: 可堆叠通货\n稀 有 度: 通货\n改造石<fire>{<gradient:rare>{[0.05c]}}\n--------\n堆叠数量: 20 / 20'
+  const essenceClipboard = '物品类别: 可堆叠通货\n稀 有 度: 通货\n悲痛之尖啸精华<fire>{<gradient:rare>{[5c]}}\n--------\n堆叠数量: 5 / 9'
+  const mirrorHeaders = extractCopiedItemHeader('物品类别: 可堆叠通货\n稀 有 度: 通货\n卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}\n--------')
+
+  assert.equal(extractDetectedItemName(mirrorHeaders), '卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}')
+
+  const altEval = evaluateCurrencyIdentity(altClipboard, {
+    currency: 'alteration',
+    expectedNames: ['改造石', 'Orb of Alteration']
+  })
+  assert.equal(altEval.matched, true)
+  assert.equal(altEval.normalizedName, '改造石')
+  assert.equal(altEval.stackSize, 20)
+
+  const essenceEval = evaluateEssenceIdentity(essenceClipboard, {
+    expectedName: '悲痛之尖啸精华'
+  })
+  assert.equal(essenceEval.matched, true)
+  assert.equal(essenceEval.normalizedName, '悲痛之尖啸精华')
+  assert.equal(essenceEval.stackSize, 5)
+})
+
+test('P2-1: evaluatePatchInspection 优先委托 analysisRules.call(stripItemNameDecorations) 且异常时安全回退静态实现', () => {
+  const patchedCatalog = applyCatalogPatch(cnCatalog, catalogPatches.cn)
+  const stripCalls = []
+  const customRules = {
+    call(name, ...args) {
+      if (name === 'stripItemNameDecorations') {
+        stripCalls.push(args[0])
+        return '神圣石'
+      }
+      if (name === 'parseItemInfo') return parseItemInfo(...args)
+      return { match: null, candidates: [] }
+    }
+  }
+
+  const delegatedResult = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0',
+    colorTags: [],
+    headerSamples: [],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: [
+      { itemId: 'Metadata/Items/Currency/CurrencyModValues', en: 'Divine Orb', cn: '自定义云端新补丁壳{神圣石}', kind: 'currency' }
+    ]
+  }, { serverMode: 'cn', catalog: patchedCatalog, analysisRules: customRules })
+
+  assert.deepEqual(stripCalls, ['自定义云端新补丁壳{神圣石}'])
+  assert.equal(delegatedResult.status, 'ready')
+  assert.equal(delegatedResult.issueFlags.includes('base_name_rewritten'), false)
+
+  // 若旧版规则对象未导出 stripItemNameDecorations（抛出错误），安全回退静态 stripItemNameDecorations
+  const fallbackRules = {
+    call(name, ...args) {
+      if (name === 'stripItemNameDecorations') throw new Error('missing optional export')
+      if (name === 'parseItemInfo') return parseItemInfo(...args)
+      return { match: null, candidates: [] }
+    }
+  }
+  const fallbackResult = evaluatePatchInspection({
+    clientKind: 'wegame_cn',
+    gameVersion: '3.30.0',
+    colorTags: [],
+    headerSamples: [],
+    csdSuspicious: [],
+    csdSamples: [],
+    baseItemSamples: [
+      { itemId: 'Metadata/Items/Currency/CurrencyModValues', en: 'Divine Orb', cn: '<efarmLucky>{[♥]神圣石}', kind: 'currency' }
+    ]
+  }, { serverMode: 'cn', catalog: patchedCatalog, analysisRules: fallbackRules })
+  assert.equal(fallbackResult.status, 'ready')
+  assert.equal(fallbackResult.issueFlags.includes('base_name_rewritten'), false)
+})
+
+test('P2-2: extractQuickItemPreview 先拆 PoE 富文本壳再判断键值元数据行，不将 <gradient:rare> 误判为元数据', () => {
+  const mirrorClipboard = [
+    '物品类别: 可堆叠通货',
+    '稀 有 度: 通货',
+    '卡兰德的魔镜<fire>{<gradient:rare>{[2140d]}}',
+    '--------',
+    '堆叠数量: 1 / 10'
+  ].join('\n')
+
+  const preview = extractQuickItemPreview(mirrorClipboard)
+  assert.ok(preview)
+  assert.equal(preview.title, '卡兰德的魔镜[2140d]')
+  assert.equal(preview.itemClass, '可堆叠通货')
+  assert.equal(preview.rarity, '通货')
+
+  // 普通非物品名键值元数据行仍正常跳过
+  const normalClipboard = [
+    '物品类别: 戒指',
+    '稀 有 度: 传奇',
+    '赌神芬多',
+    '金光戒指',
+    '--------',
+    '物品等级: 85'
+  ].join('\n')
+  const normalPreview = extractQuickItemPreview(normalClipboard)
+  assert.equal(normalPreview.title, '赌神芬多')
+  assert.equal(normalPreview.subtitle, '金光戒指')
 })

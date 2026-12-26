@@ -469,6 +469,15 @@ export function evaluatePatchInspection(raw, {
   const resolveStatFn = typeof analysisRules?.call === 'function'
     ? (cat, text, type) => analysisRules.call('resolveCatalogStat', cat, text, type)
     : resolveCatalogStat
+  const stripNameDecorationsFn = typeof analysisRules?.call === 'function'
+    ? (value, options) => {
+        try {
+          return analysisRules.call('stripItemNameDecorations', value, options)
+        } catch {
+          return stripItemNameDecorations(value, options)
+        }
+      }
+    : stripItemNameDecorations
 
   const managed = raw?.managed || {}
   const rawColorTags = Array.isArray(raw?.colorTags) ? raw.colorTags : []
@@ -664,7 +673,7 @@ export function evaluatePatchInspection(raw, {
         continue
       }
 
-      const cnCleaned = trunc(stripItemNameDecorations(cnRaw, {
+      const cnCleaned = trunc(stripNameDecorationsFn(cnRaw, {
         stripFullwidthBrackets: kind === 'currency',
         rules: decorationRules || null
       }), 120)
