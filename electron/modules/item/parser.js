@@ -1,6 +1,7 @@
 import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } from '../../../shared/itemTextLanguage.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
 import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../shared/priceCheckMetadata.js'
@@ -899,6 +900,7 @@ export function parseItemInfo(clipboardText) {
     itemInfo.itemQuantity = heist.heistStats.quantity ?? 0
     itemInfo.itemRarity = heist.heistStats.rarity ?? 0
   }
+  enrichMapItemModTextAliases(itemInfo)
   return itemInfo
 }
 

@@ -40,6 +40,7 @@ export const REQUIRED_ENGINE_EXPORTS = Object.freeze([
 
 export const OPTIONAL_ENGINE_EXPORTS = Object.freeze([
   'stripItemNameDecorations',
+  'expandMapAffixTermForMatching',
   'evaluateCurrencyIdentity',
   'evaluateEssenceIdentity',
   'getPythonRulesSnapshot',

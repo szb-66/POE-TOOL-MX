@@ -278,6 +278,9 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         server,
         localizationSnapshot: localizationRuntime?.snapshot(),
         pythonRules: analysisRules?.getPythonRulesSnapshot?.() || null,
+        expandMapAffixTerm: typeof analysisRules?.callOptional === 'function'
+          ? (term, targetKind) => analysisRules.callOptional('expandMapAffixTermForMatching', term, targetKind)
+          : null,
         adaptiveProfile: speedProfileSnapshot.profile,
         environmentKey: speedProfileSnapshot.environmentKey
       })

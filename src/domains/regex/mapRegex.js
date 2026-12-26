@@ -3,6 +3,10 @@ import { resolveMapAffixUberExample } from '../../utils/mapAffixSuggestions.js'
 import { currentServer } from '../../utils/serverContext.js'
 import { catalogSearchText } from '../../utils/localizedCatalog.js'
 import { compileCompactExpressions, escapeRegexText } from './compactExpression.js'
+import {
+  expandCnMapRegexVariants,
+  resolveCnMapRegexFallback
+} from '../../../shared/mapAffixCnAliases.js'
 import { finalizeRegex, quotedToken, REGEX_LENGTH_LIMIT } from './regexResult.js'
 import { finalizeLocalizedResult, localizedExpression } from './localizedRegex.js'
 import {
@@ -39,7 +43,12 @@ const mapCorpusEntries = [
   ...RAW_MAP_STATS.map(item => ({ id: `stat:${item.id}`, source: item.label, variants: [item.sample], fallbackExpression: item.label })),
   ...RAW_MAP_RARITIES.map(item => ({ id: `rarity:${item.id}`, source: item.text, variants: [item.text], fallbackExpression: escapeRegexText(item.text) })),
   { id: 'state:corrupted', source: '已腐化', variants: ['已腐化'], fallbackExpression: '已腐化' },
-  ...rawAffixes.map(item => ({ id: `affix:${item.id}`, source: item.example, variants: item.variants, fallbackExpression: escapeRegexText(item.value) }))
+  ...rawAffixes.map(item => ({
+    id: `affix:${item.id}`,
+    source: item.example,
+    variants: expandCnMapRegexVariants(item.variants),
+    fallbackExpression: resolveCnMapRegexFallback(item.value, escapeRegexText(item.value))
+  }))
 ]
 const compactExpressions = compileCompactExpressions(mapCorpusEntries)
 

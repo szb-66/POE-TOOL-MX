@@ -39,6 +39,7 @@ import { visceraNameTemplates } from '../localization/viscera.js'
 import { itemNamePrefixTemplates } from '../localization/itemNamePrefixes.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { expandMapAffixTermForMatching } from '../../../shared/crossServerMapAffix.js'
 import {
   evaluateCurrencyIdentity,
   evaluateEssenceIdentity,
@@ -88,6 +89,7 @@ export {
   itemNamePrefixTemplates,
   stripItemNameBasePrefixes,
   stripItemNameDecorations,
+  expandMapAffixTermForMatching,
   evaluateCurrencyIdentity,
   evaluateEssenceIdentity,
   getPythonRulesSnapshot,

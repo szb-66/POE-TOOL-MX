@@ -17,7 +17,22 @@ import { sanitizePythonRulesSnapshot } from './currencyIdentityRules.js'
 
 const STOP_SHORTCUT_PATTERN = /^(?:(?:ctrl|control|alt|shift|commandorcontrol|cmdorctrl|meta|super)\+)*(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4])|num(?:pad)?[0-9]|space|enter|return|esc|escape|tab|up|down|left|right|pageup|pagedown|home|end|insert)$/i
 
-function buildMapTermExpansions(mapConfig = {}) {
+function resolveExpandedMapTerms(term, targetKind, expandMapAffixTerm) {
+  if (typeof expandMapAffixTerm === 'function') {
+    try {
+      const candidate = expandMapAffixTerm(term, targetKind)
+      if (Array.isArray(candidate)) {
+        const cleaned = [...new Set(candidate.filter(item => typeof item === 'string' && item.trim()))]
+        if (cleaned.length > 0) return cleaned
+      }
+    } catch {
+      // 规则展开异常时安全回退到本地内置展开，不阻断洗图启动。
+    }
+  }
+  return expandMapAffixTermForMatching(term, targetKind)
+}
+
+function buildMapTermExpansions(mapConfig = {}, expandMapAffixTerm = null) {
   const targetKind = ['chart', 'heist'].includes(mapConfig.targetKind) ? mapConfig.targetKind : 'atlas'
   const match = mapConfig.match || {}
   const terms = [...new Set([
@@ -25,7 +40,7 @@ function buildMapTermExpansions(mapConfig = {}) {
     ...(match.requiredMods || []),
     ...(match.whitelist || [])
   ].filter(term => typeof term === 'string' && term))]
-  return Object.fromEntries(terms.map(term => [term, expandMapAffixTermForMatching(term, targetKind)]))
+  return Object.fromEntries(terms.map(term => [term, resolveExpandedMapTerms(term, targetKind, expandMapAffixTerm)]))
 }
 
 // 国际服客户端可能已安装汉化但助手侧词库未激活（或由其他工具汉化），复制文本仍是中文。
@@ -212,7 +227,8 @@ export function buildCraftingRuntimeConfig(config = {}) {
     stashTabSelection = { enabled: false },
     dpiScale = 1.0,
     localizationSnapshot = null,
-    pythonRules = null
+    pythonRules = null,
+    expandMapAffixTerm = null
   } = config
 
   getServer(serverId)
@@ -351,7 +367,8 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     stashTabSelection = { enabled: false },
     dpiScale = 1.0,
     localizationSnapshot = null,
-    pythonRules = null
+    pythonRules = null,
+    expandMapAffixTerm = null
   } = config
 
   getServer(serverId)
@@ -387,7 +404,7 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     serverId,
     match: {
       ...(mapConfig.match || {}),
-      termExpansions: buildMapTermExpansions(mapConfig)
+      termExpansions: buildMapTermExpansions(mapConfig, expandMapAffixTerm)
     }
   }
 

@@ -1,5 +1,6 @@
 // Pure, bounded, deterministic solver and stat distribution estimator. No game access or automation dependencies.
 import { expandMapAffixTermForMatching } from '../../../shared/crossServerMapAffix.js'
+import { expandCnMapAffixAliasesForTerm } from '../../../shared/mapAffixCnAliases.js'
 
 export const STAT_LABELS = Object.freeze({
   quantity: '物品数量',
@@ -74,19 +75,12 @@ function matchMapLine(line, term) {
   return shapeMapLine(line) === shapeMapLine(term)
 }
 
-const CN_TERM_SYNONYM_PAIRS = [
-  ['所有怪物的伤害都可以点燃、冰冻和感电', '所有怪物的伤害都可以点燃、冻结和感电']
-]
-
 function expandTermWithAliases(term, kind, termAliases = null) {
   const extra = Array.isArray(termAliases?.[term]) ? termAliases[term] : []
-  const synonymExtras = []
-  for (const [a, b] of CN_TERM_SYNONYM_PAIRS) {
-    if (term === a) synonymExtras.push(b)
-    else if (term === b) synonymExtras.push(a)
+  const seeds = [...new Set([term, ...extra].filter(x => typeof x === 'string' && x.length > 0))]
+  if (kind !== 'atlas' && kind !== 'heist') {
+    return [...new Set(seeds.flatMap(candidate => [candidate, ...expandCnMapAffixAliasesForTerm(candidate)]))]
   }
-  const seeds = [...new Set([term, ...extra, ...synonymExtras].filter(x => typeof x === 'string' && x.length > 0))]
-  if (kind !== 'atlas' && kind !== 'heist') return seeds
   return [...new Set(seeds.flatMap(candidate => expandMapAffixTermForMatching(candidate, kind)))]
 }
 

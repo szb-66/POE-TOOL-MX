@@ -1,4 +1,8 @@
 import data from './crossServerMapAffixData.js'
+import {
+  expandCnMapAffixAliasesForTerm,
+  getCnMapAffixEquivalentTerms
+} from './mapAffixCnAliases.js'
 
 const VARIABLE_NUMBER = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?%?/g
 
@@ -42,6 +46,12 @@ function buildKindIndex(rows) {
     byId.set(row.id, row)
     registerExact(row.id, row.id)
     registerTemplate(row.cn, row.id)
+    for (const alias of getCnMapAffixEquivalentTerms(row.cn)) {
+      registerTemplate(alias, row.id)
+    }
+    for (const alias of expandCnMapAffixAliasesForTerm(row.cn)) {
+      registerTemplate(alias, row.id)
+    }
     registerTemplate(row.en, row.id)
     registerTemplate(row.enPattern, row.id)
   }
@@ -107,11 +117,14 @@ export function translateMapAffixList(terms, targetKind = 'atlas', targetLanguag
 }
 
 export function expandMapAffixTermForMatching(term, targetKind = 'atlas') {
+  if (!term) return []
+  const cnAliases = expandCnMapAffixAliasesForTerm(term)
   const index = getIndex(targetKind)
-  if (!index || !term) return term ? [term] : []
+  if (!index) return [...new Set([term, ...cnAliases].filter(Boolean))]
   const canonicalId = findCanonicalMapAffixId(term, targetKind)
-  if (!canonicalId) return [term]
+  if (!canonicalId) return [...new Set([term, ...cnAliases].filter(Boolean))]
   const row = index.byId.get(canonicalId)
-  if (!row) return [term]
-  return [...new Set([term, row.cn, row.enPattern, row.en].filter(Boolean))]
+  if (!row) return [...new Set([term, ...cnAliases].filter(Boolean))]
+  const rowCnAliases = expandCnMapAffixAliasesForTerm(row.cn)
+  return [...new Set([term, row.cn, ...cnAliases, ...rowCnAliases, row.enPattern, row.en].filter(Boolean))]
 }

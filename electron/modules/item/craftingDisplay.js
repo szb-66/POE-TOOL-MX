@@ -1,4 +1,5 @@
 import { applyOriginalModifierText } from '../priceCheck/displayText.js'
+import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 
 export function applyCraftingDisplay(item, { source, lineMappings = [], dictionary } = {}) {
   const lines = String(source || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
@@ -24,5 +25,6 @@ export function applyCraftingDisplay(item, { source, lineMappings = [], dictiona
     applyOriginalModifierText({ stats }, mappings)
     item[display] = stats.map(stat => stat.displayText || stat.text)
   }
+  enrichMapItemModTextAliases(item)
   return item
 }
