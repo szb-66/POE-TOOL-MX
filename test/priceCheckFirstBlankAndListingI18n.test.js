@@ -619,13 +619,19 @@ test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，且无 mod
         extended: { category: 'accessories' }
       }
     }, { serverMode: 'international', language: 'en' })
-    const enQ20Text = load(await renderToString(createSSRApp(ListingItemPreviewCard, {
+    const $enQ20 = load(await renderToString(createSSRApp(ListingItemPreviewCard, {
       preview: enQ20Preview,
       language: 'en'
-    }))).text()
+    })))
+    const enQ20Text = $enQ20.text()
     assert.doesNotMatch(enQ20Text, /[\u3400-\u9fff]/u)
-    assert.match(enQ20Text, /Thaumaturgic Dust/)
+    assert.doesNotMatch(enQ20Text, /Thaumaturgic Dust/)
     assert.match(enQ20Text, /20% Quality/)
+    assert.equal($enQ20('.lpc-dust-footer img.lpc-dust-icon').length, 1)
+    assert.equal($enQ20('.lpc-dust-footer img.lpc-dust-icon').attr('alt'), 'Thaumaturgic Dust')
+    assert.match($enQ20('.lpc-dust-footer img.lpc-dust-icon').attr('src') || '', /thaumaturgic-dust\.png/)
+    assert.match($enQ20('.lpc-dust-footer').attr('title') || '', /Thaumaturgic Dust/)
+    assert.match($enQ20('.lpc-dust-footer').attr('aria-label') || '', /Thaumaturgic Dust/)
   } finally {
     await server.close()
   }

@@ -90,9 +90,20 @@
       <span v-for="flag in preview.flags" :key="flag.key" class="lpc-flag" :class="`tone-${flag.tone || 'neutral'}`">{{ flag.label }}</span>
     </section>
     <section v-if="preview.flavourText?.length" class="lpc-section lpc-flavour">{{ preview.flavourText.join('\n') }}</section>
-    <footer v-if="preview.dust?.currentDust > 0" class="lpc-section lpc-dust-footer">
+    <footer
+      v-if="preview.dust?.currentDust > 0"
+      class="lpc-section lpc-dust-footer"
+      :title="dustTooltip"
+      :aria-label="dustTooltip"
+    >
       <div class="lpc-dust-main">
-        <span class="lpc-dust-label">{{ dustTitle }}</span>
+        <img
+          class="lpc-dust-icon"
+          :src="thaumaturgicDustIcon"
+          :alt="dustTitle"
+          :title="dustTooltip"
+          decoding="async"
+        >
         <strong class="lpc-dust-value">{{ formatNumber(preview.dust.currentDust) }}</strong>
         <span v-if="preview.dust.dustPerChaos > 0" class="lpc-dust-ratio">
           {{ formatNumber(preview.dust.dustPerChaos) }} {{ dustPerChaosSuffix }}
@@ -108,6 +119,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import thaumaturgicDustIcon from './art/thaumaturgic-dust.png'
 
 const props = defineProps({
   preview: { type: Object, default: null },
@@ -225,7 +237,22 @@ function titleUnits(line) {
 }
 
 const dustTitle = computed(() => (lang.value === 'en' ? 'Thaumaturgic Dust' : (lang.value === 'tw' ? '奇術魔塵' : '奇术之尘')))
-const dustPerChaosSuffix = computed(() => (lang.value === 'en' ? '/ C' : '尘/C'))
+const dustPerChaosSuffix = computed(() => (lang.value === 'en' ? '/ C' : (lang.value === 'tw' ? '塵/C' : '尘/C')))
+const dustTooltip = computed(() => {
+  const dust = props.preview?.dust
+  if (!dust || !(dust.currentDust > 0)) return dustTitle.value
+  const currentVal = formatNumber(dust.currentDust)
+  const q20Val = dust.q20Dust > dust.currentDust ? formatNumber(dust.q20Dust) : ''
+  const ratioVal = dust.dustPerChaos > 0 ? `${formatNumber(dust.dustPerChaos)} ${dustPerChaosSuffix.value}` : ''
+  if (lang.value === 'en') {
+    const q20Part = q20Val ? ` (${uiText.value.q20Quality} ${q20Val})` : ''
+    const ratioPart = ratioVal ? ` · ${ratioVal}` : ''
+    return `${dustTitle.value}: ${currentVal}${q20Part}${ratioPart}`
+  }
+  const q20Part = q20Val ? `（${uiText.value.q20Quality} ${q20Val}）` : ''
+  const ratioPart = ratioVal ? ` · ${ratioVal}` : ''
+  return `${dustTitle.value}：${currentVal}${q20Part}${ratioPart}`
+})
 
 // 数据源按来源拆分词缀。相邻的外延、工艺、破裂等同属一块，沿用已排好序的顺序。
 const modifierBlocks = computed(() => {
@@ -543,10 +570,13 @@ function formatNumber(value) {
   gap: 6px;
 }
 
-.lpc-dust-label {
-  color: #c8b2ff;
-  font-size: var(--overlay-font-size-2xs);
-  font-weight: 700;
+.lpc-dust-icon {
+  flex: 0 0 auto;
+  width: calc(17px * var(--overlay-font-scale, 1));
+  height: calc(17px * var(--overlay-font-scale, 1));
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.72));
 }
 
 .lpc-dust-value {

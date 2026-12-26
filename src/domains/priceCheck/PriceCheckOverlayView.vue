@@ -142,11 +142,22 @@
           <span class="identity-meta">{{ identityMetaText }}</span>
         </div>
         <div v-if="activeFlags.length || currentItemDust" class="identity-side">
-          <div v-if="currentItemDust" class="dust-pill" :title="currentItemDustTooltip">
-            <span class="dust-pill-label">{{ currentDustLabel }}</span>
+          <div
+            v-if="currentItemDust"
+            class="dust-pill"
+            :title="currentItemDustTooltip"
+            :aria-label="currentItemDustTooltip"
+          >
+            <img
+              class="dust-icon"
+              :src="thaumaturgicDustIcon"
+              :alt="currentDustLabel"
+              :title="currentItemDustTooltip"
+              decoding="async"
+            >
             <strong class="dust-pill-value">{{ formatDustNumber(currentItemDust.currentDust) }}</strong>
             <small v-if="currentItemDust.q20Dust > currentItemDust.currentDust" class="dust-pill-q20">
-              满品 {{ formatDustNumber(currentItemDust.q20Dust) }}
+              {{ currentDustQ20Prefix }} {{ formatDustNumber(currentItemDust.q20Dust) }}
             </small>
           </div>
           <div v-if="activeFlags.length" class="flags">
@@ -712,6 +723,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from 'vue'
 import { ArrowDown } from '@element-plus/icons-vue'
+import thaumaturgicDustIcon from './art/thaumaturgic-dust.png'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
@@ -881,6 +893,9 @@ const overlayLanguage = computed(() => {
 const currentDustLabel = computed(() => (
   overlayLanguage.value === 'en' ? 'Thaumaturgic Dust' : (overlayLanguage.value === 'tw' ? '奇術魔塵' : '奇术之尘')
 ))
+const currentDustQ20Prefix = computed(() => (
+  overlayLanguage.value === 'en' ? '20% Quality' : (overlayLanguage.value === 'tw' ? '滿品' : '满品')
+))
 const currentItemDust = computed(() => {
   const dust = state.value?.itemDust
   return dust && Number(dust.currentDust) > 0 ? dust : null
@@ -891,14 +906,27 @@ const affixPatchHintText = computed(() => (
 const currentItemDustTooltip = computed(() => {
   const dust = currentItemDust.value
   if (!dust) return ''
+  const currentVal = formatDustNumber(dust.currentDust)
+  const q20Val = dust.q20Dust > dust.currentDust ? formatDustNumber(dust.q20Dust) : ''
+  if (overlayLanguage.value === 'en') {
+    const parts = [`iLvl ${dust.itemLevel}`, `Quality +${dust.quality || 0}%`]
+    if (dust.influencesCount > 0) parts.push(`${dust.influencesCount} Influence${dust.influencesCount > 1 ? 's' : ''}`)
+    if (dust.corruptedImplicitsCount > 0) parts.push(`${dust.corruptedImplicitsCount} Corrupted Implicit${dust.corruptedImplicitsCount > 1 ? 's' : ''}`)
+    const q20Part = q20Val ? ` (20% Quality ${q20Val})` : ''
+    return `${currentDustLabel.value}: ${currentVal}${q20Part} · ${parts.join(' · ')}`
+  }
+  if (overlayLanguage.value === 'tw') {
+    const parts = [`物等 ${dust.itemLevel}`, `品質 +${dust.quality || 0}%`]
+    if (dust.influencesCount > 0) parts.push(`${dust.influencesCount} 種影響`)
+    if (dust.corruptedImplicitsCount > 0) parts.push(`${dust.corruptedImplicitsCount} 條汙染固定屬性`)
+    const q20Part = q20Val ? `（滿品 ${q20Val}）` : ''
+    return `${currentDustLabel.value}：${currentVal}${q20Part} · ${parts.join(' · ')}`
+  }
   const parts = [`物等 ${dust.itemLevel}`, `品质 +${dust.quality || 0}%`]
   if (dust.influencesCount > 0) parts.push(`${dust.influencesCount} 种影响`)
   if (dust.corruptedImplicitsCount > 0) parts.push(`${dust.corruptedImplicitsCount} 条腐化基底`)
-  let text = `当前可分解 ${formatDustNumber(dust.currentDust)} ${currentDustLabel.value}（${parts.join(' · ')}）`
-  if (dust.q20Dust > dust.currentDust) {
-    text += `；打满 20% 品质可分解 ${formatDustNumber(dust.q20Dust)} ${currentDustLabel.value}`
-  }
-  return text
+  const q20Part = q20Val ? `（满品 ${q20Val}）` : ''
+  return `${currentDustLabel.value}：${currentVal}${q20Part} · ${parts.join(' · ')}`
 })
 function formatDustNumber(value) {
   const num = Number(value)
@@ -2184,10 +2212,10 @@ onUnmounted(() => {
 .identity strong { color: color-mix(in srgb, var(--brand-color) 78%, white); font-size: var(--overlay-font-size-md); }
 .identity span, small { color: var(--text-secondary); }
 .identity-side { display: flex; min-width: 148px; max-width: 52%; flex: 0 1 auto; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
-.dust-pill { display: inline-flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 4px 6px; padding: 3px 8px; border: 1px solid rgba(176, 138, 255, 0.45); border-radius: 5px; background: linear-gradient(180deg, rgba(114, 78, 184, 0.24), rgba(68, 46, 118, 0.2)); }
-.dust-pill-label { color: #cdb6ff; font-size: var(--overlay-font-size-2xs); font-weight: 700; }
-.dust-pill-value { color: #efe5ff; font-family: var(--font-numeric); font-size: var(--overlay-font-size); font-weight: 700; }
-.dust-pill-q20 { color: #b8a4e3; font-family: var(--font-numeric); font-size: var(--overlay-font-size-2xs); }
+.dust-pill { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; padding: 3px 8px; border: 1px solid rgba(176, 138, 255, 0.45); border-radius: 5px; background: linear-gradient(180deg, rgba(114, 78, 184, 0.24), rgba(68, 46, 118, 0.2)); }
+.dust-icon { flex: 0 0 auto; width: calc(17px * var(--overlay-font-scale, 1)); height: calc(17px * var(--overlay-font-scale, 1)); object-fit: contain; display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.72)); }
+.dust-pill-value { color: #efe5ff; font-family: var(--font-numeric); font-size: var(--overlay-font-size); font-weight: 700; line-height: 1.2; }
+.dust-pill-q20 { color: #b8a4e3; font-family: var(--font-numeric); font-size: var(--overlay-font-size-2xs); line-height: 1.2; }
 .flags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .flags span { padding: 2px 5px; color: #ffcc85; border: 1px solid #795a2d; border-radius: 4px; font-size: var(--overlay-font-size-2xs); }
 h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); padding: 2px 0; font-size: var(--overlay-font-size); color: var(--text-primary); background: var(--surface-1); }
@@ -2522,8 +2550,11 @@ button:disabled { opacity: .45; cursor: default; }
 .overlay-shell .setting-number :deep(.el-input__wrapper) { padding-inline: 7px; }
 .overlay-shell .number :deep(.el-input__inner),
 .overlay-shell .setting-number :deep(.el-input__inner) { font-variant-numeric: tabular-nums; }
-.settings-grid, .property-grid {
+.settings-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(202px * var(--overlay-font-scale))), 1fr));
+}
+.property-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(222px * var(--overlay-font-scale))), 1fr));
 }
 .overlay-shell .filter-row:is(.stat-row, .property-row, .identity-name) {
   position: relative;

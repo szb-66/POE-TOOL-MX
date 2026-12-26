@@ -462,7 +462,7 @@ const CORE_CURRENCY_ENTRIES = [
   {
     src: MATERIAL_ICONS['resource:harvest:crystallised-rancour'] || '',
     defaultLabel: '结晶怨恨',
-    aliases: ['crystallised-rancour', 'Crystallised Rancour', '结晶怨恨']
+    aliases: ['sandswept-lifeforce', 'crystallised-rancour', 'Crystallised Rancour', '结晶怨恨', '憎恨结晶']
   },
   {
     src: MATERIAL_ICONS['resonator:primitive'] || '',

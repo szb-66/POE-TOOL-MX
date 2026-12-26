@@ -270,7 +270,7 @@ test('查价物品属性固定两列并保留整行选择和输入隔离', async
   const view = await source('src/domains/priceCheck/PriceCheckOverlayView.vue')
   assert.match(view, /class="property-grid">[\s\S]*v-for="property in propertyRows"/)
   assert.match(view, /\.property-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
-  assert.match(view, /\.property-row \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(44px, 3\.8em\) minmax\(44px, 3\.8em\);[^}]*background: var\(--surface-2\);[^}]*border-color: var\(--border-base\);/)
+  assert.match(view, /\.property-row \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(50px, 4\.2em\) minmax\(50px, 4\.2em\);[^}]*background: var\(--surface-2\);[^}]*border-color: var\(--border-base\);/)
   assert.match(view, /class="filter-name" :title="propertyTooltip\(property\)"/)
   assert.match(view, /role="checkbox"[\s\S]*@click="toggleFilter\(property\)"/)
   assert.match(view, /:model-value="property\.min"[\s\S]*@update:model-value="setNumericField\(property, 'min', \$event\)"[\s\S]*@click\.stop @keydown\.stop/)

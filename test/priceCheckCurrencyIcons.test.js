@@ -79,6 +79,8 @@ test('常见官方市集通货 ID、别名与中英文名称均可准确映射�
     ['tainted-orb-of-fusing', 'tainted-orb-of-fusing.png'],
     ['prismatic-catalyst', 'prismatic-catalyst.png'],
     ['wild-lifeforce', 'wild-crystallised-lifeforce.png'],
+    ['sandswept-lifeforce', 'crystallised-rancour.png'],
+    ['crystallised-rancour', 'crystallised-rancour.png'],
     ['deafening-essence-of-greed', 'deafening-essence-of-greed.png'],
     ['pristine-fossil', 'pristine-fossil.png']
   ]
@@ -97,6 +99,8 @@ test('常见官方市集通货 ID、别名与中英文名称均可准确映射�
   assert.ok(resolvePriceCurrencyIcon('', "Hinekora's Lock").endsWith('/hinekoras-lock.png'))
   assert.ok(resolvePriceCurrencyIcon('', '破裂石').endsWith('/fracturing-orb.png'))
   assert.ok(resolvePriceCurrencyIcon('', '無效石').endsWith('/orb-of-annulment.png'))
+  assert.ok(resolvePriceCurrencyIcon('', '憎恨结晶').endsWith('/crystallised-rancour.png'))
+  assert.ok(resolvePriceCurrencyIcon('', '结晶怨恨').endsWith('/crystallised-rancour.png'))
   assert.equal(resolvePriceCurrencyDefaultLabel('chrome'), '幻色石')
   assert.equal(resolvePriceCurrencyDefaultLabel('divine'), '神圣石')
 
@@ -290,9 +294,131 @@ test('查价浮窗数字输入框具备舒适左右内边距且网格列宽可�
   assert.match(viewSource, /\.overlay-shell\s+:deep\(\.el-input__wrapper\)\s*\{\s*padding-inline:\s*[6-8]px;\s*\}/)
   assert.match(viewSource, /\.overlay-shell\s+\.number\s+:deep\(\.el-input__wrapper\),[\s\S]*?padding-inline:\s*[6-8]px;/)
 
-  // 属性行与词缀行数字列宽满足 4 位数字与占位词展示
+  // 属性行与词缀行数字列宽满足 4 位数字与占位词展示，且属性网格最小列宽保证 660px@100% 下 4 字属性名不折行
+  assert.match(viewSource, /\.property-grid\s*\{\s*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*calc\(22\dpx \* var\(--overlay-font-scale\)\)\),\s*1fr\)\);/)
   assert.match(viewSource, /\.property-row\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(5\dpx,\s*4\.\dem\)\s+minmax\(5\dpx,\s*4\.\dem\);/)
   assert.match(viewSource, /\.property-row:has\(\.habit-pin-btn\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(4[89]px,\s*4\.\dem\)\s+minmax\(4[89]px,\s*4\.\dem\)\s+20px;/)
   assert.match(viewSource, /\.stat-row,\s*\.unknown\s*\{[^}]*repeat\(2,\s*minmax\(5\dpx,\s*4\.\dem\)\)/)
+})
+
+test('奇术之尘顶栏徽章与挂单详情底栏改用透明高清 PNG 图标展示且不渲染文字标签', async (t) => {
+  const dustAssetPath = fileURLToPath(new URL('../src/domains/priceCheck/art/thaumaturgic-dust.png', import.meta.url))
+  assert.equal(existsSync(dustAssetPath), true, '奇术之尘 PNG 图标应存在于 src/domains/priceCheck/art/thaumaturgic-dust.png')
+  assert.equal(readFileSync(dustAssetPath).subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+
+  const vite = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent'
+  })
+  t.after(() => vite.close())
+
+  const [
+    { default: PriceCheckOverlayView },
+    { default: ListingItemPreviewCard }
+  ] = await Promise.all([
+    vite.ssrLoadModule('/src/domains/priceCheck/PriceCheckOverlayView.vue'),
+    vite.ssrLoadModule('/src/domains/priceCheck/ListingItemPreviewCard.vue')
+  ])
+
+  const renderOverlay = async (language) => {
+    const app = createSSRApp(PriceCheckOverlayView, {
+      previewMode: true,
+      previewState: {
+        status: 'ready',
+        league: 'Standard',
+        itemDust: {
+          currentDust: 18890,
+          q20Dust: 19740,
+          itemLevel: 84,
+          quality: 0,
+          influencesCount: 0,
+          corruptedImplicitsCount: 0
+        },
+        model: {
+          item: { rarity: '传奇', category: '戒指', name: '赌神芬多', baseType: '金光戒指' },
+          identity: { name: '赌神芬多', type: '金光戒指', category: 'accessory.ring', categoryLabel: '戒指', nameEnabled: true },
+          presentation: { language, texts: {} },
+          stateFilters: {},
+          properties: [],
+          stats: []
+        },
+        result: { queryId: 'q-dust', total: 0, listings: [], distribution: { target: 100, fetched: 0, usable: 0, complete: true, groups: [] } }
+      }
+    }).use(createPinia())
+    for (const name of ['el-icon', 'el-select', 'el-option', 'el-input-number']) {
+      app.component(name, { render() { return h('div', this.$slots.default?.()) } })
+    }
+    return load(await renderToString(app))
+  }
+
+  for (const [language, expectedAlt, expectedQ20] of [
+    ['cn', '奇术之尘', '满品 19,740'],
+    ['tw', '奇術魔塵', '滿品 19,740'],
+    ['en', 'Thaumaturgic Dust', '20% Quality 19,740']
+  ]) {
+    const $overlay = await renderOverlay(language)
+    const pill = $overlay('.dust-pill')
+    assert.equal(pill.length, 1)
+    assert.equal(pill.find('.dust-pill-label').length, 0)
+    assert.doesNotMatch(pill.text(), /奇术之尘|奇術魔塵|Thaumaturgic Dust/)
+    assert.match(pill.text(), /18,890/)
+    assert.match(pill.text(), new RegExp(expectedQ20.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    const icon = pill.find('img.dust-icon')
+    assert.equal(icon.length, 1)
+    assert.match(icon.attr('src') || '', /thaumaturgic-dust\.png/)
+    assert.equal(icon.attr('alt'), expectedAlt)
+    assert.match(pill.attr('title') || '', new RegExp(`${expectedAlt}[：:]\\s*18,890`))
+    assert.equal(pill.attr('aria-label'), pill.attr('title'))
+    assert.equal(icon.attr('title'), pill.attr('title'))
+  }
+
+  const samplePreview = {
+    rarity: 'unique',
+    name: '赌神芬多',
+    baseType: '金光戒指',
+    typeLine: '金光戒指',
+    identified: true,
+    dust: {
+      currentDust: 29015,
+      q20Dust: 34818,
+      dustPerChaos: 1934
+    }
+  }
+
+  for (const [language, expectedAlt, expectedRatio, expectedQ20] of [
+    ['cn', '奇术之尘', '1,934 尘/C', '20%品质 34,818'],
+    ['tw', '奇術魔塵', '1,934 塵/C', '20%品質 34,818'],
+    ['en', 'Thaumaturgic Dust', '1,934 / C', '20% Quality 34,818']
+  ]) {
+    const $card = load(await renderToString(createSSRApp(ListingItemPreviewCard, {
+      preview: samplePreview,
+      language,
+      inline: true,
+      pinned: true
+    })))
+    const footer = $card('.lpc-dust-footer')
+    assert.equal(footer.length, 1)
+    assert.equal(footer.find('.lpc-dust-label').length, 0)
+    assert.doesNotMatch(footer.text(), /奇术之尘|奇術魔塵|Thaumaturgic Dust/)
+    assert.match(footer.text(), /29,015/)
+    assert.match(footer.text(), new RegExp(expectedRatio.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.match(footer.text(), new RegExp(expectedQ20.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    if (language === 'en') {
+      assert.doesNotMatch(footer.text(), /[\u3400-\u9fff]/u)
+      assert.doesNotMatch(footer.attr('title') || '', /[\u3400-\u9fff]/u)
+    }
+    const icon = footer.find('img.lpc-dust-icon')
+    assert.equal(icon.length, 1)
+    assert.match(icon.attr('src') || '', /thaumaturgic-dust\.png/)
+    assert.equal(icon.attr('alt'), expectedAlt)
+    assert.match(footer.attr('title') || '', new RegExp(`${expectedAlt}[：:]\\s*29,015`))
+    assert.equal(footer.attr('aria-label'), footer.attr('title'))
+    assert.equal(icon.attr('title'), footer.attr('title'))
+  }
 })
 
