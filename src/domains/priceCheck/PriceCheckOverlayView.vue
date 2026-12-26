@@ -1,5 +1,9 @@
 <template>
   <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'overlay-font-scale-scope': Boolean(previewFontScaleStyle), 'game-text-english': state?.model?.presentation?.language === 'en' }" :style="previewFontScaleStyle" @pointerdown="handleGlobalPointerDown">
+    <div class="market-heading">
+      <strong>市集查价</strong>
+      <button class="close-button" aria-label="关闭" :disabled="props.previewMode" :title="props.previewMode ? '预览模式不会关闭真实浮窗' : '关闭'" @click="close"></button>
+    </div>
     <header class="topbar">
       <button
         type="button"
@@ -18,7 +22,6 @@
       <div class="dc-rate">{{ dcRateText }}</div>
       <span v-if="props.previewMode" class="preview-badge">预览模式</span>
       <div class="shortcut">{{ priceCheckShortcutText }}</div>
-      <button class="close-button" aria-label="关闭" :disabled="props.previewMode" :title="props.previewMode ? '预览模式不会关闭真实浮窗' : '关闭'" @click="close">×</button>
     </header>
 
     <main v-if="state && state.status !== 'idle'" class="content">
@@ -508,6 +511,7 @@
                 'is-hovered': hoveredPreview.visible && hoveredPreview.listing?.id === listing.id
               }"
               :title="listing.itemPreview ? '悬停预览装备词缀，点击可固定展开对比' : undefined"
+              @wheel="scrollHoverPreview(listing, $event)"
               @mouseenter="scheduleHoverPreview(listing, $event)"
               @mouseleave="cancelHoverPreview(listing.id)"
               @click="toggleExpandedListing(listing)"
@@ -524,9 +528,16 @@
                   class="travel-btn"
                   :class="{ travelling: travellingListingId === listing.id }"
                   :disabled="Boolean(travellingListingId)"
-                  :title="props.previewMode ? '预览模式不会发起真实传送' : '直接前往卖家藏身处购买'"
+                  aria-label="进藏身处"
+                  :aria-busy="travellingListingId === listing.id"
+                  :title="props.previewMode ? '预览模式不会发起真实传送' : '进藏身处 · 直接前往卖家藏身处购买'"
                   @click.stop="handleTravelToHideout(listing)"
-                >{{ travellingListingId === listing.id ? '传送中…' : '进藏身处' }}</button>
+                >
+                  <svg v-if="travellingListingId !== listing.id" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M1 11 12 2l5 4V4h3v5l3 2-1.5 2L12 5.5 2.5 13ZM5 12l7-5 7 5v9h-5v-7h-4v7H5Z" />
+                  </svg>
+                  <span>{{ travellingListingId === listing.id ? '传送中…' : '进藏身处' }}</span>
+                </button>
                 <span
                   v-else
                   class="travel-unavailable"
@@ -925,12 +936,12 @@ async function positionHoverPopover(anchorRect) {
   }
   const margin = 8
   const gap = 6
-  const width = Math.min(440, Math.max(280, Math.round(shellRect.width - margin * 2)))
+  const width = Math.min(440, Math.max(1, Math.floor(shellRect.width - margin * 2)))
   const left = Math.round(shellRect.left + Math.max(margin, (shellRect.width - width) / 2))
   const spaceAbove = Math.max(0, anchorRect.top - (shellRect.top + margin) - gap)
   const spaceBelow = Math.max(0, (shellRect.bottom - margin) - anchorRect.bottom - gap)
-  const preferAbove = spaceAbove >= 190 || spaceAbove >= spaceBelow
-  const maxHeight = Math.max(140, Math.min(430, Math.floor(preferAbove ? spaceAbove : spaceBelow)))
+  const preferAbove = spaceAbove >= spaceBelow
+  const maxHeight = Math.max(1, Math.floor(Math.max(spaceAbove, spaceBelow)))
 
   hoveredPreview.width = width
   hoveredPreview.x = left
@@ -947,6 +958,18 @@ async function positionHoverPopover(anchorRect) {
   } else {
     hoveredPreview.y = Math.round(Math.min(shellRect.bottom - margin - popRect.height, anchorRect.bottom + gap))
   }
+}
+
+// 悬浮卡不截获指针，长物品滚到边界后继续滚动挂单列表。
+function scrollHoverPreview(listing, event) {
+  const card = hoverPreviewRef.value
+  if (!card || !hoveredPreview.visible || hoveredPreview.listing?.id !== listing.id || event.ctrlKey || !event.deltaY) return
+  const limit = card.scrollHeight - card.clientHeight
+  if (limit <= 0) return
+  if (event.deltaY > 0 ? card.scrollTop >= limit - 1 : card.scrollTop <= 0) return
+  event.preventDefault()
+  const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? card.clientHeight : 1
+  card.scrollTop += event.deltaY * step
 }
 
 function scheduleHoverPreview(listing, event) {
@@ -1940,7 +1963,8 @@ function statusLabel(listing) {
   if (listing.afk) return '暂离'
   return listing.online ? '在线' : '离线'
 }
-function handleWindowScroll() {
+function handleWindowScroll(event) {
+  if (event.target === hoverPreviewRef.value) return
   closeHabitMenu()
   clearHoverPreviewImmediately()
 }
@@ -2025,10 +2049,9 @@ onUnmounted(() => {
 .settings-grid label { display: grid; grid-template-columns: minmax(4.6em, auto) minmax(0, 1fr); gap: 6px; align-items: center; color: var(--text-regular); }
 .settings-grid .settings-checks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-top: 2px; }
 .settings-grid .check-label { display: inline-flex; align-items: center; gap: 7px; }
-.check-label input[type="checkbox"] { appearance: none; position: relative; flex: 0 0 auto; width: 14px; height: 14px; margin: 0; background: var(--surface-2); border: 1px solid var(--border-base); border-radius: 3px; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, outline-color .15s ease; }
-.check-label input[type="checkbox"]:not(:disabled):hover { border-color: var(--control-hover-border); }
-.check-label input[type="checkbox"]:checked { background: var(--checkbox-checked-bg); border-color: var(--checkbox-checked-bg); }
-.check-label input[type="checkbox"]:checked::after { content: ''; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px; border: solid var(--checkbox-check-color); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.check-label input[type="checkbox"] { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 50%; cursor: pointer; background: var(--unchecked) center / contain; }
+.check-label input[type="checkbox"]:checked { background-image: var(--checked); }
+.check-label input[type="checkbox"]:hover { filter: brightness(1.3); }
 .check-label input[type="checkbox"]:focus-visible { outline: 2px solid var(--checkbox-focus-ring); outline-offset: 2px; }
 .panel-heading { display: flex; width: 100%; min-height: 24px; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; color: var(--text-primary); background: transparent; border: 0; border-radius: var(--overlay-radius-sm); text-align: left; }
 .panel-heading:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: transparent; }
@@ -2107,10 +2130,8 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .mercenary-support.enabled { color: #f0e7ff; background: #49325e; border-color: #ba8de1; }
 .mercenary-support small { margin-left: 3px; color: inherit; }
 .mercenary-empty { display: block; padding: 2px 5px 0 82px; color: var(--text-secondary); }
-.stat-row, .unknown { grid-template-columns: minmax(3.6em, auto) minmax(2.6em, auto) minmax(0, 1fr) minmax(56px, 4.6em) minmax(56px, 4.6em); }
-.stat-row:has(.habit-pin-btn) { grid-template-columns: minmax(3.6em, auto) minmax(2.6em, auto) minmax(0, 1fr) minmax(54px, 4.4em) minmax(54px, 4.4em) 22px; }
-.game-text-english .stat-row, .game-text-english .unknown { grid-template-columns: minmax(5.8em, auto) minmax(2.6em, auto) minmax(0, 1fr) minmax(56px, 4.6em) minmax(56px, 4.6em); }
-.game-text-english .stat-row:has(.habit-pin-btn) { grid-template-columns: minmax(5.8em, auto) minmax(2.6em, auto) minmax(0, 1fr) minmax(54px, 4.4em) minmax(54px, 4.4em) 22px; }
+.stat-row, .unknown { grid-template-columns: minmax(3em, auto) minmax(1.8em, auto) minmax(0, 1fr) repeat(2, minmax(48px, 3.9em)); }
+.stat-row:has(.habit-pin-btn) { grid-template-columns: minmax(3em, auto) minmax(1.8em, auto) minmax(0, 1fr) repeat(2, minmax(48px, 3.9em)) 22px; }
 .stat-spacer { display: block; }
 .identity-name-row { display: flex; align-items: center; gap: 4px; width: 100%; }
 .identity-name-row:hover .habit-pin-btn,
@@ -2206,13 +2227,8 @@ button:disabled { opacity: .45; cursor: default; }
 .affix-patch-hint { display: flex; align-items: flex-start; gap: 7px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--warning-color) 48%, var(--border-base)); border-radius: var(--overlay-radius-sm); background: color-mix(in srgb, var(--warning-color) 11%, var(--surface-1)); color: var(--text-primary); font-size: var(--overlay-font-size-xs); line-height: 1.5; }
 .affix-patch-hint-badge { flex: 0 0 auto; padding: 1px 6px; border-radius: 3px; border: 1px solid color-mix(in srgb, var(--warning-color) 55%, var(--border-base)); background: color-mix(in srgb, var(--warning-color) 18%, var(--surface-2)); color: var(--warning-color); font-size: var(--overlay-font-size-2xs); font-weight: 700; line-height: 1.4; }
 .affix-patch-hint-text { min-width: 0; flex: 1; color: var(--text-primary); overflow-wrap: anywhere; }
-.action-row .primary { color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); }
-.action-row .primary:hover:not(:disabled) { color: var(--brand-on-color); background: color-mix(in srgb, var(--brand-color) 84%, white); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
-.action-row .secondary { color: var(--text-primary); background: var(--surface-2); border-color: var(--border-base); }
-.action-row .secondary:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: var(--control-hover-border); }
-.action-row button { min-height: var(--overlay-control-height); padding: 2px var(--overlay-space-2); font-size: var(--overlay-font-size-small); }
 .result-heading { display: flex; justify-content: center; align-items: baseline; gap: 8px; padding: 5px; font-size: var(--overlay-font-size-lg); }
-.listing-head, .listing { display: grid; grid-template-columns: minmax(6.2em, 0.9fr) minmax(2.5em, auto) minmax(4.2em, auto) minmax(3.4em, auto) minmax(5.5em, 1.35fr) minmax(5.2em, auto); gap: 6px; align-items: center; padding: 5px 8px; }
+.listing-head, .listing { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .58fr) minmax(0, 1.05fr) minmax(0, .83fr) minmax(0, 1.38fr) minmax(0, 1.13fr); gap: 4px; align-items: center; padding: 5px; }
 .listing-head { color: var(--text-secondary); background: var(--app-bg); font-weight: 700; font-size: var(--overlay-font-size-xs); }
 .listing-head > span:nth-child(2),
 .listing-head > span:nth-child(3),
@@ -2231,12 +2247,10 @@ button:disabled { opacity: .45; cursor: default; }
 .listing .instant { color: var(--text-primary); background: var(--danger-color); border-radius: 4px; padding: 2px 4px; text-align: center; }
 .seller { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--overlay-font-size-xs); }
 .hideout-cell { display: flex; align-items: center; justify-content: center; }
-.travel-btn { width: 100%; min-height: var(--overlay-control-height); padding: 2px 6px; font-size: var(--overlay-font-size-2xs); font-weight: 700; white-space: nowrap; color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); transition: background-color .15s ease, border-color .15s ease, opacity .15s ease; }
-.travel-btn:hover:not(:disabled) { color: var(--brand-on-color); background: color-mix(in srgb, var(--brand-color) 84%, white); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
 .travel-btn.travelling { opacity: 0.72; }
 .travel-unavailable { color: var(--text-secondary); font-family: var(--font-numeric); font-size: var(--overlay-font-size-xs); user-select: none; }
 .listing-inline-drawer { padding: 0 6px 6px; }
-.listing-hover-popover { position: fixed; z-index: 9990; pointer-events: none; overflow: hidden; }
+.listing-hover-popover { position: fixed; z-index: 9990; pointer-events: none; overflow: auto; scrollbar-width: thin; scrollbar-color: #785736 #0c0c0c; }
 .load-more { display: block; margin: 7px auto; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .loading-progress-primary { line-height: 1.45; }
@@ -2271,4 +2285,168 @@ button:disabled { opacity: .45; cursor: default; }
 .footer-hints { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px; color: var(--overlay-hint-text); }
 .overlay-kbd { display: inline-block; padding: 0 4px; border: 1px solid var(--overlay-kbd-border); border-radius: 3px; background: var(--overlay-kbd-bg); color: var(--text-primary); font-family: var(--font-numeric); font-size: var(--overlay-font-size-2xs); font-weight: 700; line-height: 1.45; }
 .disclaimer { color: var(--text-secondary); font-size: var(--overlay-font-size-2xs); margin-left: auto; }
+.overlay-shell {
+  --app-bg: #070809;
+  --surface-1: #141311;
+  --surface-2: #1c1916;
+  --surface-hover: #392918;
+  --border-base: #51402c;
+  --border-lighter: #735833;
+  --text-primary: #e4d6b9;
+  --text-regular: #cbb990;
+  --text-secondary: #a69885;
+  --brand-color: #ecb665;
+  --brand-on-color: #241607;
+  --overlay-border: #846037;
+  --overlay-radius-md: 0;
+  --overlay-radius-sm: 1px;
+  --unchecked: url('./art/empty.png');
+  --checked: url('./art/check.png');
+  container-type: inline-size;
+}
+.market-heading {
+  position: relative;
+  flex: none;
+  aspect-ratio: 1246 / 188;
+  background: url('./art/market.png') center / 100% 100%;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.preview .market-heading { -webkit-app-region: no-drag; }
+.market-heading strong {
+  position: absolute;
+  inset: 50% 35% 18% 36%;
+  display: grid;
+  place-items: center;
+  color: #241607;
+  text-shadow: 0 1px #ffdd8b;
+  font-size: min(3.65cqi, calc(19px * var(--overlay-font-scale)));
+  letter-spacing: .1em;
+}
+.market-heading .close-button {
+  position: absolute;
+  inset: 50% 2% 16% auto;
+  width: 5.2%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.market-heading .close-button:hover:not(:disabled) {
+  background: #ffb54133;
+  border-radius: 50%;
+}
+.topbar { min-height: 30px; }
+.content { scrollbar-width: thin; scrollbar-color: #785736 #0c0c0c; }
+.panel, .results { border: 1px solid #594127; background: #10100f; }
+.panel.identity { background: linear-gradient(110deg, #352417, #161413 64%); border: 3px double #836038; }
+.identity strong { color: #ffe581; }
+.identity-name:not(.enabled) strong { color: #aaa; }
+.panel .panel-heading, .section-heading, .result-heading, .panel > h3 {
+  background: url('./art/group.png') center / 100% 100%;
+  padding: 3px 7px;
+  min-height: 25px;
+  color: #f5dfb7;
+  border: 0;
+  text-shadow: 1px 1px 1px black;
+}
+.panel h3, .panel-heading-title { color: #ffeaca; font-size: var(--overlay-font-size-md); }
+.overlay-shell :deep(.el-select__wrapper), .overlay-shell :deep(.el-input__wrapper) {
+  background: #040404;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px #745731;
+  min-height: 24px;
+  padding: 1px 4px;
+}
+.overlay-shell :deep(.el-select__wrapper.is-focused), .overlay-shell :deep(.el-input__wrapper.is-focus) {
+  box-shadow: inset 0 0 0 1px #ffdc84;
+}
+.overlay-shell :deep(.el-input__inner), .overlay-shell :deep(.el-select__selected-item) { color: #ebd3a7; }
+.overlay-shell :deep(input::placeholder) { color: #918c88; }
+.overlay-shell .number :deep(.el-input__wrapper) { padding-inline: 2px; }
+.settings-grid, .property-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(202px * var(--overlay-font-scale))), 1fr));
+}
+.filter-row:is(.stat-row, .property-row, .identity-name) {
+  position: relative;
+  padding-left: 26px;
+  border-radius: 0;
+  background: url('./art/row.png') center / 100% 100%;
+  border-color: #31291e;
+  --row-text: #bababa;
+}
+.filter-row:is(.stat-row, .property-row, .identity-name).enabled {
+  background: linear-gradient(90deg, #332817, #17171c);
+  border-color: #735631;
+  --row-text: #ffdc84;
+}
+.filter-row:is(.stat-row, .property-row, .identity-name):hover:not(:disabled) { background: #392918; }
+.filter-row:is(.stat-row, .property-row, .identity-name)::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: calc(50% - 9px);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--unchecked) center / contain;
+}
+.filter-row.enabled::before { background-image: var(--checked); }
+.filter-row:is(.stat-row, .property-row) :is(.filter-name, .stat-source, .tier, .filter-name small) {
+  color: var(--row-text);
+  background: none;
+  border: none;
+}
+.stat-row .stat-source { font-size: var(--overlay-font-size); font-style: italic; white-space: normal; max-width: 5em; }
+.stat-row .filter-name { font-size: calc(13px * var(--overlay-font-scale)); }
+.filter-name { white-space: normal; overflow-wrap: anywhere; }
+.result-heading { flex-wrap: wrap; }
+.listing-head { background: #261e16; }
+.listing-price { color: #ffd592; }
+.listing-price, .listing-status, .listing-time { white-space: normal; overflow-wrap: anywhere; }
+.listing .instant { background: #3a2a17; color: #ffce7f; border: 1px solid #795733; }
+.listing .travel-btn {
+  width: var(--overlay-control-height);
+  height: var(--overlay-control-height);
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: url('./art/portal.png') center / contain no-repeat;
+  color: #ffdb60;
+  display: grid;
+  place-items: center;
+}
+.listing .travel-btn:hover:not(:disabled) { filter: brightness(1.35); }
+.listing .travel-btn:active:not(:disabled) { filter: brightness(.85); }
+.travel-btn svg { width: 64%; fill: currentColor; stroke: #ffef99; stroke-width: .8; }
+.travel-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.travel-btn.travelling::before {
+  content: '';
+  width: 50%;
+  aspect-ratio: 1;
+  border: 2px solid #ffd561;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: portal-spin .7s linear infinite;
+}
+@keyframes portal-spin { to { transform: rotate(360deg); } }
+.listing-inline-drawer { background: repeating-linear-gradient(165deg, #171814, #141513 6px, #191917 10px); }
+.result-tabs button.active { color: #ffcc83; background: linear-gradient(#1b1007, #552707); border: 1px solid #89643c; }
+.action-row button {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 17px;
+  border: 0;
+  border-image: url('./art/amber.png') 0 42 fill / 0 16px stretch;
+  background: transparent;
+  color: #ffca80;
+  font-size: var(--overlay-font-size-md);
+  font-weight: bold;
+  text-shadow: 1px 1px black;
+}
+.action-row button.primary { flex: 1.3; filter: brightness(1.22); }
+.action-row button:hover:not(:disabled) { background: transparent; filter: brightness(1.4); }
+.action-row button:disabled { filter: grayscale(.65); }
 </style>

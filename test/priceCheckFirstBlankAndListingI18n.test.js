@@ -502,6 +502,57 @@ test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，且无 mod
     assert.match($card.text(), /禁断之火上有匹配的词缀则配置 秽言亡语/)
     assert.match($card.text(), /功能/)
     assert.match($card.text(), /隐匿/)
+
+    // 以真实挂单映射输出验收悬浮和固定两种详情，确保可选数据不互相覆盖。
+    const renderListing = async (item, inline = false) => {
+      const preview = buildListingItemPreview({ item })
+      const app = createSSRApp(ListingItemPreviewCard, { preview, inline, pinned: inline })
+      return load(await renderToString(app))
+    }
+    const gloves = {
+      frameType: 3, name: '三重扣', typeLine: '网眼手套', ilvl: 85, corrupted: true,
+      extended: { ar: 67, es: 14 },
+      properties: [{ name: '出售获得通货', values: [['非绑定', 0]] }],
+      requirements: [{ name: '等级', values: [['32', 0]] }, { name: '力量', values: [['26', 0]] }],
+      implicitMods: [{ description: '+19% 混沌抗性', flags: { corrupted: true } }],
+      explicitMods: [
+        '该装备的护甲与能量护盾提高 110%',
+        { description: '召唤生物有 6% 的几率使敌人受到冻结、感电与点燃', reminderText: ['冰冻说明', '感电说明'] }
+      ],
+      flavourText: ['元素的奥秘就藏在正三角形中。']
+    }
+    for (const inline of [true, false]) {
+      const $ = await renderListing(gloves, inline)
+      const parts = $('section.lpc-section').map((_, el) => $(el).text()).get()
+      assert.equal(parts.length, 6)
+      assert.match(parts[0], /护甲.*67.*护盾.*14/s)
+      assert.match(parts[1], /85.*非绑定.*32.*26/s)
+      assert.match(parts[2], /腐化基底属性.*19%/s)
+      assert.match(parts[3], /110%.*6%.*冰冻说明.*感电说明/s)
+      assert.match(parts[4], /已腐化/)
+      assert.match(parts[5], /正三角形/)
+      assert.equal($('.lpc-mod-row').last().find('.lpc-reminder').length, 2)
+      assert.equal($('.lpc-title-block.double').length, 1)
+    }
+    const hidden = await renderListing({ ...gloves, identified: false })
+    assert.doesNotMatch(hidden.text(), /三重扣|正三角形/)
+    assert.equal(hidden('.lpc-title-block').text(), '网眼手套')
+    const short = await renderListing({ frameType: 2, name: '钴蓝珠宝', typeLine: '钴蓝珠宝' })
+    assert.equal(short('.lpc-title-block').text(), '钴蓝珠宝')
+    assert.equal(short('.lpc-section').length, 0)
+    for (const [frameType, rarity, name, typeLine, identified, lines] of [
+      [3, 'unique', '三重扣', '网眼手套', true, ['三重扣', '网眼手套']],
+      [3, 'unique', '隐藏名称', '梦境之锤', false, ['梦境之锤']],
+      [2, 'rare', '祸害 防身甲', '夜纹之袍', true, ['祸害 防身甲', '夜纹之袍']],
+      [2, 'rare', '隐藏名称', '钴蓝珠宝', false, ['钴蓝珠宝']],
+      [1, 'magic', '', '中型星团珠宝', false, ['中型星团珠宝']],
+      [0, 'normal', '', '萨姆尼盔', true, ['萨姆尼盔']]
+    ]) {
+      const $ = await renderListing({ frameType, name, typeLine, identified })
+      const title = $('.rarity-' + rarity + ' .lpc-title-block')
+      assert.deepEqual(title.children().map((_, el) => $(el).text()).get(), lines)
+      assert.equal(title.hasClass('double'), lines.length === 2)
+    }
   } finally {
     await server.close()
   }

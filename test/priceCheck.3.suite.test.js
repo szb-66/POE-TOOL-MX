@@ -216,9 +216,11 @@ test('查价浮窗操作按钮使用主次层级且悬浮状态保持对应配�
   assert.equal((actionRow.match(/<button class="secondary"/g) || []).length, 2)
   assert.match(actionRow, /class="secondary"[^>]*>\{\{ filtersCollapsed/)
   assert.match(actionRow, /class="secondary"[^>]*>网页市集<\/button>/)
-  assert.match(view, /\.action-row \.primary:hover:not\(:disabled\) \{[^}]*color: var\(--brand-on-color\);[^}]*background: color-mix\(in srgb, var\(--brand-color\) 84%, white\);/)
-  assert.match(view, /\.action-row \.secondary:hover:not\(:disabled\) \{[^}]*color: var\(--text-primary\);[^}]*background: var\(--surface-hover\);[^}]*border-color: var\(--control-hover-border\);/)
-  assert.match(view, /\.action-row button \{ min-height: var\(--overlay-control-height\); padding: 2px var\(--overlay-space-2\); font-size: var\(--overlay-font-size-small\); \}/)
+  // 原生纹理按钮不再通过替换纯色背景标识主次，搜索按钮更宽、更亮。
+  assert.match(view, /\.action-row button \{[^}]*border-image:[^}]*amber\.png/)
+  assert.match(view, /\.action-row button\.primary \{[^}]*flex: 1\.[1-9][^}]*brightness\(1\./)
+  assert.match(view, /\.action-row button:hover:not\(:disabled\) \{[^}]*brightness\(1\./)
+  assert.match(view, /\.action-row button:disabled \{[^}]*grayscale/)
   assert.doesNotMatch(view, /\.search \{|\.market \{/)
 })
 

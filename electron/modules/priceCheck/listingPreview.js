@@ -172,6 +172,35 @@ function extractPropertyNumber(properties = [], types = [], namePattern = null) 
   return null
 }
 
+function displayLines(value) {
+  return (Array.isArray(value) ? value : [value])
+    .filter(line => typeof line === 'string')
+    .map(cleanTradeDisplayText)
+    .filter(Boolean)
+}
+
+// 只转发市集确实提供的展示字段，不根据账号、物品类别或腐化状态猜测绑定。
+function listingDetails(item) {
+  const requirements = []
+  for (const row of Array.isArray(item.requirements) ? item.requirements : []) {
+    const name = cleanTradeDisplayText(row?.name)
+    const values = Array.isArray(row?.values) ? row.values : []
+    const value = values.map(pair => cleanTradeDisplayText(pair?.[0])).filter(Boolean).join(' / ')
+    if (name && value) requirements.push({ name, value })
+  }
+  const bindingLabel = /^出售[获獲]得通[货貨](?:\s*[:：]\s*|$)/
+  const binding = (Array.isArray(item.properties) ? item.properties : [])
+    .find(prop => bindingLabel.test(prop?.name))
+  const bindingName = cleanTradeDisplayText(binding?.name)
+  const bindingValue = bindingName.replace(bindingLabel, '').trim() || cleanTradeDisplayText(binding?.values?.[0]?.[0])
+  const flavourText = displayLines(item.flavourText)
+  return {
+    ...(requirements.length ? { requirements } : {}),
+    ...(bindingValue ? { bindingText: bindingName.split(/[:：]/)[0].trim() + '：' + bindingValue } : {}),
+    ...(flavourText.length && item.identified !== false ? { flavourText } : {})
+  }
+}
+
 function extractStatsSummary(item, lang) {
   const ext = item?.extended && typeof item.extended === 'object' ? item.extended : {}
   const props = Array.isArray(item?.properties) ? item.properties : []
@@ -297,6 +326,7 @@ function normalizeRawModEntries(item) {
         buckets[targetType].push({
           rawText,
           statId: normalizeTradeStatId(entry.hash),
+          reminders: displayLines(entry.reminderText),
           mods: Array.isArray(entry.mods) ? entry.mods : null,
           flags,
           domain: domain || targetType,
@@ -831,9 +861,13 @@ function buildModGroups(item, { localize = false, language = 'cn', resolver = nu
       const displayText = localizeTextLine(entry.rawText, { localize, language, resolver, listingLocalizer })
       const inline = buildInlineRangeSegments(displayText, slots, entry.rawText)
       const dynamicRanges = slots.filter((s) => !s.fixed && s.text).map((s) => s.text)
+      const names = [...new Set(modObjects.flatMap(mod => displayLines(mod?.name)))]
 
       return {
         text: displayText,
+        ...(names.length && item.identified !== false ? { affixNames: names } : {}),
+        ...(entry.reminders?.length ? { reminders: entry.reminders } : {}),
+        ...(spec.type === 'implicit' && entry.flags?.corrupted === true ? { corruptedImplicit: true } : {}),
         inlineText: inline.inlineText,
         segments: inline.segments,
         ...(displayText !== entry.rawText ? { rawText: entry.rawText } : {}),
@@ -933,6 +967,7 @@ export function buildListingItemPreview(entry, {
     ...(qualityInfo.value > 0 ? { quality: qualityInfo.value } : {}),
     ...(sockets ? { sockets } : {}),
     ...(statsSummary.length ? { statsSummary } : {}),
+    ...listingDetails(item),
     ...(flags.length ? { flags } : {}),
     modGroups,
     ...(dust ? { dust } : {})
