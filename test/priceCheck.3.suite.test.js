@@ -973,11 +973,11 @@ test('秽生与已有状态事实解析为是且其余状态默认任意', async
   assert.equal(item.isMutated, true)
   assert.deepEqual(model.facts, {
     identified: true, corrupted: true, mirrored: true, fractured: true, split: true,
-    mutated: true, synthesised: true, searing: true, tangled: true, crafted: false, veiled: false
+    mutated: true, vestigial: false, synthesised: true, searing: true, tangled: true, crafted: false, veiled: false
   })
   assert.deepEqual(model.stateFilters, {
     identified: 'any', corrupted: 'any', mirrored: 'true', fractured: 'true', split: 'true',
-    mutated: 'true', synthesised: 'true', searing: 'any', tangled: 'any', crafted: 'any', veiled: 'any'
+    mutated: 'true', vestigial: 'any', synthesised: 'true', searing: 'any', tangled: 'any', crafted: 'any', veiled: 'any'
   })
 })
 
@@ -1440,23 +1440,32 @@ test('真实硫磺喷灯的任务速度和工程学速度是独立过滤项', ()
   assert.equal(buildOfficialTradeQuery(recheck(m, m)).query.stats[0].filters.length, 0)
 })
 
-test('退化传奇需明确同意后才按名称查询且可信限制无法删除', () => {
+test('退化传奇自动剥离底材前缀并启用官方 vestigial 筛选且兼容旧模型底材清洗', () => {
   const m = model(samples.vestigial)
   assert.equal(m.stats.length, 6)
   assert.deepEqual(m.unknownStats, [])
-  assert.throws(() => buildOfficialTradeQuery(m), /退化版本/)
-  const tampered = structuredClone(m)
-  delete tampered.identityPrecision
-  tampered.identity.type = '黄金之面'
-  assert.throws(() => buildOfficialTradeQuery(recheck(tampered, m)), /退化版本/)
-  m.identityPrecision.allowNameOnly = true
+  assert.equal(m.identity.name, '意志交锋')
+  assert.equal(m.identity.type, '黄金之面')
+  assert.equal(m.facts.vestigial, true)
+  assert.equal(m.stateFilters.vestigial, 'true')
+  assert.equal(m.identityPrecision, undefined)
   const q = buildOfficialTradeQuery(recheck(m, m)).query
   assert.equal(q.name, '意志交锋')
-  assert.equal(q.type, undefined)
+  assert.equal(q.type, '黄金之面')
   assert.equal(q.filters.misc_filters.filters.corrupted.option, 'true')
+  assert.equal(q.filters.misc_filters.filters.vestigial.option, 'true')
+  // 历史旧模型仍携带退化前缀底材时，经 sanitize 清洗后同样自动剥离并开启 vestigial，绝不向官方发非法 type
+  const legacyModel = structuredClone(m)
+  legacyModel.identity.type = '退化黄金之面'
+  legacyModel.facts.vestigial = false
+  legacyModel.stateFilters.vestigial = 'any'
+  const cleaned = sanitizePriceCheckModel(legacyModel, catalog)
+  assert.equal(cleaned.identity.type, '黄金之面')
+  assert.equal(cleaned.facts.vestigial, true)
+  assert.equal(cleaned.identityPrecision, undefined)
 })
 
-test('实际服务重查保留特殊身份、日志勾选与退化确认', async () => {
+test('实际服务重查保留特殊身份、日志勾选与退化状态过滤', async () => {
   const requests = []
   const states = []
   const service = new PriceCheckService({
@@ -1471,16 +1480,22 @@ test('实际服务重查保留特殊身份、日志勾选与退化确认', async
   })
   service.updateRuntime({ enabled: true })
   await service.check({ text: samples.vestigial, league: '测试赛季' })
-  assert.equal(requests.length, 0)
-  assert.equal(states.at(-1).status, 'ready-to-query')
-  await service.rerun()
-  assert.equal(requests.length, 0)
-  const confirmed = structuredClone(service.latest.model)
-  confirmed.identityPrecision.allowNameOnly = true
-  await service.rerun({ model: confirmed })
   assert.equal(requests.length, 1)
-  assert.equal(requests.at(-1).query.type, undefined)
+  assert.equal(states.at(-1).status, 'ready')
   assert.equal(requests.at(-1).query.name, '意志交锋')
+  assert.equal(requests.at(-1).query.type, '黄金之面')
+  assert.equal(requests.at(-1).query.filters.misc_filters.filters.vestigial.option, 'true')
+  await service.rerun()
+  assert.equal(requests.length, 2)
+  assert.equal(requests.at(-1).query.name, '意志交锋')
+  assert.equal(requests.at(-1).query.type, '黄金之面')
+  assert.equal(requests.at(-1).query.filters.misc_filters.filters.vestigial.option, 'true')
+  const relaxed = structuredClone(service.latest.model)
+  relaxed.stateFilters.vestigial = 'any'
+  await service.rerun({ model: relaxed })
+  assert.equal(requests.length, 3)
+  assert.equal(requests.at(-1).query.type, '黄金之面')
+  assert.equal(requests.at(-1).query.filters.misc_filters.filters.vestigial, undefined)
   for (const [text, expected] of [[samples.gem, 'alt_x'], [samples.blighted, 'blighted'], [samples.uberBlighted, 'uberblighted']]) {
     await service.check({ text, league: '测试赛季', execute: false })
     await service.rerun()

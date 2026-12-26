@@ -129,6 +129,7 @@ export const PRICE_CHECK_STATE_FILTERS = Object.freeze([
   { key: 'fractured', officialKey: 'fractured_item', label: '分裂之物' },
   { key: 'split', officialKey: 'split', label: '分裂' },
   { key: 'mutated', officialKey: 'mutated', label: '秽生' },
+  { key: 'vestigial', officialKey: 'vestigial', label: '退化' },
   { key: 'synthesised', officialKey: 'synthesised_item', label: '忆境' },
   { key: 'searing', officialKey: 'searing_item', label: '焚界者' },
   { key: 'tangled', officialKey: 'tangled_item', label: '灭界者' },

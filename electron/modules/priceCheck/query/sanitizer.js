@@ -1,4 +1,5 @@
 import { deepClone } from '../../../../shared/deepClone.js'
+import { stripItemNameBasePrefixesWithMeta } from '../../../../shared/itemNamePrefixes.js'
 import { isTradeStatId } from '../catalogCore.js'
 import { CHART_SHAPES } from '../chartRegions.js'
 import { SPECIAL_DISCRIMINATORS, isLogbookStat } from '../specialItems.js'
@@ -298,10 +299,15 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       max
     }
   }).filter((property) => property && PROPERTY_IDS.has(property.id) && (property.id !== 'map.shape' || property.value)) : []
+  const rawResolvedType = safeText(trustedModel?.identity?.type ?? value.identity?.type)
+  const strippedLegacyType = stripItemNameBasePrefixesWithMeta(rawResolvedType)
+  const hasLegacyVestigialType = strippedLegacyType.matchedIds.includes('DivergentItem')
+  const resolvedType = hasLegacyVestigialType ? strippedLegacyType.baseName : rawResolvedType
   const legacyFlags = Object.fromEntries(
-    ['corrupted', 'unidentified', 'mirrored', 'split', 'fractured']
+    ['corrupted', 'unidentified', 'mirrored', 'split', 'fractured', 'vestigial']
       .map((key) => [key, Boolean(value.flags?.[key] ?? value.item?.[key])])
   )
+  if (hasLegacyVestigialType) legacyFlags.vestigial = true
   const fallbackFacts = {
     identified: !legacyFlags.unidentified,
     corrupted: legacyFlags.corrupted,
@@ -309,6 +315,7 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
     fractured: legacyFlags.fractured,
     split: legacyFlags.split,
     mutated: false,
+    vestigial: legacyFlags.vestigial,
     synthesised: false,
     searing: false,
     tangled: false,
@@ -319,15 +326,15 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
     key,
     Boolean(trustedFacts?.[key] ?? value.facts?.[key] ?? fallbackFacts[key])
   ]))
+  if (hasLegacyVestigialType) facts.vestigial = true
   const flags = { ...legacyFlags, ...facts, unidentified: !facts.identified }
   const sourceCategory = safeText(trustedCategory ?? value.item?.category)
   const officialCategory = resolvePriceCheckCategory(sourceCategory)
   const trustedDiscriminator = safeText(trustedModel?.identity?.discriminator, 40)
   const submittedDiscriminator = safeText(value.identity?.discriminator, 40)
-  const resolvedType = safeText(trustedModel?.identity?.type ?? value.identity?.type)
   const catalogSpecialIdentity = SPECIAL_DISCRIMINATORS.includes(submittedDiscriminator) &&
     (catalog?.items || []).some((entry) => entry.discriminator === submittedDiscriminator &&
-      entry.baseType === value.identity?.type && (
+      entry.baseType === resolvedType && (
         (entry.category === 'gem' && officialCategory?.category.startsWith('gem.')) ||
         (entry.category === 'map' && officialCategory?.category === 'map') ||
         (entry.category === 'currency' && officialCategory?.category === 'currency')
@@ -375,13 +382,13 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
           .map(([key, text]) => [key, safeText(text, 500)]))
       }
     } : {}),
-    identityPrecision: (() => {
-      const required = trustedModel?.identityPrecision?.requiresConsent ||
-        ((trustedModel?.item?.rarity ?? value.item?.rarity) === '传奇' && /^退化/.test(trustedModel?.identity?.type ?? value.identity?.type ?? ''))
-      return required ? { requiresConsent: true, allowNameOnly: value.identityPrecision?.allowNameOnly === true,
-        message: '当前无法精准区分退化版本。仅按传奇名称查询可能包含普通版本。' } : undefined
-    })(),
-    item: { ...(value.item || {}), ...(trustedModel?.item || {}), category: sourceCategory, ...flags },
+    item: {
+      ...(value.item || {}),
+      ...(trustedModel?.item || {}),
+      ...(hasLegacyVestigialType ? { baseType: resolvedType } : {}),
+      category: sourceCategory,
+      ...flags
+    },
     identity: {
       name,
       type: resolvedType,

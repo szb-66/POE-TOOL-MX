@@ -56,7 +56,7 @@ export const HIGH_VARIANCE_UNIQUE_NAMES = new Set([
 ])
 
 const FORBIDDEN_TRUE_STATE_KEYS = [
-  'mirrored', 'split', 'fractured', 'mutated', 'synthesised', 'searing', 'tangled', 'crafted', 'veiled'
+  'mirrored', 'split', 'fractured', 'mutated', 'vestigial', 'synthesised', 'searing', 'tangled', 'crafted', 'veiled'
 ]
 
 function normKey(value) {
@@ -265,7 +265,7 @@ export function evaluateStandardObservationCandidate({
   if (model.rarityFilter === 'uniquefoil' || effectiveRarity === 'uniquefoil') return null
   const facts = model.facts || {}
   if (
-    facts.mirrored || facts.split || facts.fractured || facts.mutated ||
+    facts.mirrored || facts.split || facts.fractured || facts.mutated || facts.vestigial ||
     facts.synthesised || facts.searing || facts.tangled
   ) {
     return null

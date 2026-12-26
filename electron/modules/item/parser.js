@@ -1,5 +1,5 @@
 import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } from '../../../shared/itemTextLanguage.js'
-import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
+import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { enrichMapItemModTextAliases } from '../../../shared/mapAffixCnAliases.js'
 import { parseHeistMetadata } from './heist.js'
@@ -200,6 +200,7 @@ export function parseItemInfo(clipboardText) {
     isSplit: false,
     isFractured: false,
     isMutated: false,
+    isVestigial: false,
     links: 0,
     implicitMods: [],
     explicitMods: [],
@@ -477,6 +478,7 @@ export function parseItemInfo(clipboardText) {
         ? 'prefix'
         : (/(?:^|[\s{▲▽])[后後][缀綴](?:[属屬]性|[词詞][缀綴])?(?=[\s"}(（]|$)|\bSuffix Modifier\b/i.test(semanticHeader) ? 'suffix' : null)
       if (/[秽穢]生|\bFoulborn\b/i.test(semanticHeader)) itemInfo.isMutated = true
+      if (/退化基底(?:[属屬]性|[词詞][缀綴])|[残殘]存固定(?:[属屬]性|[词詞][缀綴])|\bVestigial Implicit\b/i.test(semanticHeader)) itemInfo.isVestigial = true
       // 当前游戏的详细复制会输出类似“破碎的 后缀属性”。语义来源必须先于
       // 前/后缀位置判断，否则破碎词缀会被错误归为 explicit。
       const semanticType = [
@@ -828,15 +830,34 @@ export function parseItemInfo(clipboardText) {
   }
 
   flushModifier()
-  if (!itemInfo.baseName && itemInfo.name && (itemInfo.rarity.replace(/\s/g, '') === '普通' || itemInfo.isUnidentified)) {
-    const strippedBase = stripItemNameBasePrefixes(itemInfo.name, { isMap: isMapCategory(itemInfo.category) })
-    if (strippedBase) itemInfo.baseName = strippedBase
+  const applyMatchedPrefixFlags = (matchedIds) => {
+    if (matchedIds.includes('SynthesisedItem') && !itemInfo.influences.includes('synthesised')) {
+      itemInfo.influences.push('synthesised')
+    }
+    if (matchedIds.includes('DivergentItem')) {
+      itemInfo.isVestigial = true
+    }
+  }
+  const normalizedRarity = itemInfo.rarity.replace(/\s/g, '')
+  if (!itemInfo.baseName && itemInfo.name && (normalizedRarity === '普通' || itemInfo.isUnidentified)) {
+    const stripped = stripItemNameBasePrefixesWithMeta(itemInfo.name, { isMap: isMapCategory(itemInfo.category) })
+    if (stripped.baseName) {
+      applyMatchedPrefixFlags(stripped.matchedIds)
+      itemInfo.baseName = stripped.baseName
+    }
+  } else if (!itemInfo.baseName && itemInfo.name && normalizedRarity === '魔法' && !isMapCategory(itemInfo.category)) {
+    // 已鉴定魔法物品为单行“显示前缀 + 词缀 + 底材 + 后缀”，仅剥离外层显示前缀并保留 baseName 为空交给底材提取。
+    const stripped = stripItemNameBasePrefixesWithMeta(itemInfo.name)
+    if (stripped.baseName) {
+      applyMatchedPrefixFlags(stripped.matchedIds)
+      itemInfo.name = stripped.baseName
+    }
   } else if (itemInfo.baseName && !isMapCategory(itemInfo.category)) {
-    // 稀有/传奇的第二行底材同样可能带显示前缀（如“忆境 三相戒指”），官方交易底材不含该前缀。
-    const strippedBase = stripItemNameBasePrefixes(itemInfo.baseName)
-    if (strippedBase) {
-      if (/^(?:Synthesised\s|忆境\s|追憶之\s)/.test(itemInfo.baseName) && !itemInfo.influences.includes('synthesised')) itemInfo.influences.push('synthesised')
-      itemInfo.baseName = strippedBase
+    // 稀有/传奇的第二行底材同样可能带显示前缀（如“忆境 三相戒指”、“退化星芒战铠”），官方交易底材不含该前缀。
+    const stripped = stripItemNameBasePrefixesWithMeta(itemInfo.baseName)
+    if (stripped.baseName) {
+      applyMatchedPrefixFlags(stripped.matchedIds)
+      itemInfo.baseName = stripped.baseName
     }
   }
   itemInfo.isLegendary = itemInfo.rarity.replace(/\s/g, '') === '传奇'

@@ -167,7 +167,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   )
   const effectiveCategory = isMonsterBeast ? '已捕获野兽' : category
   const effectiveOfficialCategory = isMonsterBeast ? resolvePriceCheckCategory('已捕获野兽') : officialCategory
-  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !isMonsterBeast && !/^(?:退化|殘存\s*|Vestigial\s+)/.test(copiedBaseType)
+  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !isMonsterBeast
     ? resolveUniqueCatalogBaseType(item, catalog, copiedBaseType)
     : copiedBaseType
   const isClusterJewel = /^(?:大型|中型|小型)星团珠宝$/.test(baseType)
@@ -432,6 +432,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     fractured: Boolean(item.isFractured),
     split: Boolean(item.isSplit),
     mutated: Boolean(item.isMutated),
+    vestigial: Boolean(item.isVestigial),
     synthesised: item.influences?.includes('synthesised') === true,
     searing: item.influences?.includes('searing-exarch') === true,
     tangled: item.influences?.includes('eater-of-worlds') === true,
@@ -479,7 +480,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       unidentified: Boolean(item.isUnidentified),
       mirrored: Boolean(item.isMirrored),
       split: Boolean(item.isSplit),
-      fractured: Boolean(item.isFractured)
+      fractured: Boolean(item.isFractured),
+      vestigial: Boolean(item.isVestigial)
     },
     identity: {
       name: fixedIdentity,
@@ -500,7 +502,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       unidentified: Boolean(item.isUnidentified),
       mirrored: Boolean(item.isMirrored),
       split: Boolean(item.isSplit),
-      fractured: Boolean(item.isFractured)
+      fractured: Boolean(item.isFractured),
+      vestigial: Boolean(item.isVestigial)
     },
     facts,
     rarityFilter: createPriceCheckRarityFilter({
@@ -583,9 +586,5 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   if (isLogbook) addLogbookStats(model, item.logbookRegions, catalog, options.initialSelection !== 'none')
   model.stats.push(...createClassicInfluenceStats(item.influences, catalog))
   applyAutoSelection(model, options, habitProfile)
-  if (rarity === '传奇' && /^(?:退化|殘存\s*|Vestigial\s+)/.test(baseType)) {
-    model.identityPrecision = { requiresConsent: true, allowNameOnly: false,
-      message: '当前无法精准区分退化版本。仅按传奇名称查询可能包含普通版本。' }
-  }
   return resolveUnidentifiedUnique(model, catalog)
 }

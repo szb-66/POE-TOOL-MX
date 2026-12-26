@@ -30,7 +30,7 @@ const terms = [
   ['Identified', '已鉴定', '已鑑定'], ['Unidentified', '未鉴定', '未鑑定'],
   ['Corrupted', '腐化', '已汙染', 'ItemPopupCorrupted'], ['Mirrored', '复制', '已複製', 'ItemPopupMirrored'],
   ['Fractured Item', '分裂之物', '破裂之物', 'ItemPopupFracturedItem'],
-  ['Split', '分裂', '分化', 'ItemPopupSplit'], ['Foulborn', '秽生', '穢生'],
+  ['Split', '分裂', '分化', 'ItemPopupSplit'], ['Foulborn', '秽生', '穢生'], ['Vestigial', '退化', '殘存'],
   ['Synthesised Item', '忆境', '追憶之物', 'ItemPopupSynthesisedItem'],
   ['Searing Exarch Item', '焚界者', '卓烙總督物品', 'ItemPopupSearingExarchItem'], ['Eater of Worlds Item', '灭界者', '吞噬天地物品', 'ItemPopupEaterofWorldsItem'],
   ['Crafted', '工艺', '工藝'], ['Veiled', '影匿', '隱匿', 'UnifiedCraftingCategoryVeiled'], ['Implicit', '基底', '固定'],

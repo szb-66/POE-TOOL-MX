@@ -1022,7 +1022,10 @@ test('国际服分裂、破裂之物、烫金传奇、先祖秘藏日志、赏�
   const vestigial = `物品类别: 头部\n稀 有 度: 传奇\n意志交锋\n退化黄金之面\n--------\n物品等级: 87`
   const vestigialModel = service.parse(vestigial)
   assert.equal(vestigialModel.identity.name, 'Willclash')
-  assert.equal(vestigialModel.identityPrecision?.requiresConsent, true)
+  assert.equal(vestigialModel.identity.type, 'Golden Mask')
+  assert.equal(vestigialModel.facts.vestigial, true)
+  assert.equal(vestigialModel.stateFilters.vestigial, 'true')
+  assert.equal(vestigialModel.identityPrecision, undefined)
 })
 
 test('变形者外衣赋予20级精神失常及各类参数化技能、天赋、星团附魔与要塞守卫词缀均正确解析', async () => {

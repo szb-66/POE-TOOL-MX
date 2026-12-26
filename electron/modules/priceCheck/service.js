@@ -1249,6 +1249,7 @@ export class PriceCheckService {
     this.isHeavyWarmUpDeferred = typeof isHeavyWarmUpDeferred === 'function' ? isHeavyWarmUpDeferred : null
     this.localizationWarmUpDelayMs = Math.max(0, Number(localizationWarmUpDelayMs) || 0)
     this.localizationWarmUpRetryMs = Math.max(20, Number(localizationWarmUpRetryMs) || 500)
+    this.rerunTrustedModels = new WeakMap()
     this.latest = null
     this.lastItemText = ''
     this.settingsRevision = 0
@@ -2741,13 +2742,8 @@ export class PriceCheckService {
       if (localized && model.identity.category !== 'viscera') {
         const identity = model.identity
         // Do not let the generic model's suffix fallback reduce an unknown translated base to "Ring".
-        const rawCopiedBase = String(item.baseName || item.name || '')
-        const copiedBase = model.identityPrecision?.requiresConsent
-          ? rawCopiedBase.replace(/^(?:Vestigial\s+|退化|殘存\s*)/, '')
-          : rawCopiedBase
-        const expectedType = model.identityPrecision?.requiresConsent
-          ? String(identity.type || '').replace(/^(?:Vestigial\s+|退化|殘存\s*)/, '')
-          : identity.type
+        const copiedBase = String(item.baseName || item.name || '')
+        const expectedType = identity.type
         const mapIdentity = identity.discriminator === 'map' && copiedBase === '地图' && expectedType === 'Map'
         const blightMapIdentity = ['blighted', 'uberblighted'].includes(identity.discriminator) && copiedBase === '地图'
         const candidates = (this.catalog.items || []).filter(entry => (
@@ -2969,9 +2965,18 @@ export class PriceCheckService {
       throw error
     }
     let currentModel
+    const trustedModel = model ? this.rerunTrustedModels.get(model) || null : null
+    if (trustedModel) this.rerunTrustedModels.delete(model)
     try {
       currentModel = model
-        ? this.callRule('sanitizePriceCheckModel', model, this.catalog)
+        ? this.callRule(
+            'sanitizePriceCheckModel',
+            model,
+            this.catalog,
+            trustedModel?.facts,
+            trustedModel?.item?.category,
+            trustedModel
+          )
         : this.parse(text, options, { extraTexts: league ? [league] : [] })
       if (model && this.client.server?.id === 'international') {
         this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
@@ -3458,6 +3463,7 @@ export class PriceCheckService {
       })
       this.emitHabitsChanged(habitRecord.snapshot)
     }
+    this.rerunTrustedModels.set(model, source.model)
     return this.check({
       league: String(request.league || source.league || ''),
       model,
