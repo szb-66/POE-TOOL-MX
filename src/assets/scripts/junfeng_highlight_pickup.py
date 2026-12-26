@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -10,9 +11,11 @@ SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIRECTORY not in sys.path:
     sys.path.insert(0, SCRIPT_DIRECTORY)
 
+import bag_auto_stash_template as _bag_template  # noqa: E402
 from poe_runtime_common import (  # noqa: E402
     AdaptiveHoverController,
     ensure_utf8_stdio,
+    get_clipboard_sequence_number,
     resolve_adaptive_profile,
     resolve_automation_timing_mode,
 )
@@ -192,6 +195,142 @@ def _tooltip_settle_seconds(config):
     return max(0.08, normalize_operation_delay(config.get("operation_delay_ms")) / 1000.0)
 
 
+PICKUP_TRUSTED_EMPTY_THRESHOLD = 0.98
+_STACK_SIZE_RE = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]")
+
+
+def _is_pickup_running():
+    return bool(getattr(_bag_template, "is_running", True))
+
+
+def _clear_clipboard_if_real(controller):
+    if not getattr(controller, "_initialized", False):
+        return
+    try:
+        pyperclip_mod = getattr(_bag_template, "pyperclip", None)
+        if pyperclip_mod is not None:
+            pyperclip_mod.copy("")
+    except Exception:
+        pass
+
+
+def _copy_candidate_item(clipboard_controller, *, adaptive=None, clear_first=False, had_retry=False):
+    if adaptive is not None:
+        return clipboard_controller.copy_item_text(
+            clear_first=clear_first,
+            slot_expected_non_empty=True,
+            had_retry=had_retry,
+        )
+    if clear_first:
+        try:
+            return clipboard_controller.copy_item_text(clear_first=True)
+        except TypeError:
+            pass
+    return clipboard_controller.copy_item_text()
+
+
+def _is_pickup_stale_duplicate(previous_text, current_text, item, footprint=None):
+    if not previous_text or previous_text != current_text or not isinstance(item, dict):
+        return False
+    if _STACK_SIZE_RE.search(current_text):
+        return False
+    rarity = str(item.get("rarity") or "").casefold()
+    if rarity in ("rare", "稀有", "unique", "传奇", "傳奇"):
+        return True
+    if isinstance(footprint, dict) and (int(footprint.get("width", 1)) > 1 or int(footprint.get("height", 1)) > 1):
+        return True
+    return False
+
+
+def _build_initial_ambiguous_slots(cells, candidate_keys, uncertain):
+    ambiguous_slots = set()
+    for cell in cells:
+        key = (cell["column"], cell["row"])
+        if key in candidate_keys:
+            continue
+        decision = cell.get("decision")
+        if decision == "uncertain":
+            ambiguous_slots.add(key)
+            continue
+        label = cell.get("label")
+        if label == "empty":
+            # 低置信空格（例如多格物品偏暗左上角被误判为空）纳入阻断集，高置信空格 (>=0.98) 放行。
+            if "probability" in cell and float(cell.get("probability", 1.0)) < PICKUP_TRUSTED_EMPTY_THRESHOLD:
+                ambiguous_slots.add(key)
+            continue
+        if label == "dimmed" and bool(cell.get("searchMode")):
+            # 搜索过滤模式下的灰暗格为不匹配的其他物品，不阻断相邻高亮多格物品的占位跳过。
+            continue
+        ambiguous_slots.add(key)
+    ambiguous_slots.update((cell["column"], cell["row"]) for cell in uncertain)
+    return ambiguous_slots
+
+
+def _covered_by_prior_unresolved(candidate_key, unresolved_transferred_slots):
+    col, row = candidate_key
+    for ux, uy in unresolved_transferred_slots:
+        if 0 <= col - ux < 2 and 0 <= row - uy < 4 and (ux, uy) != candidate_key:
+            return True
+    return False
+
+
+def resolve_pickup_footprint_slots(candidate, footprint, candidates, ambiguous_slots, columns, rows):
+    """解析取件物品可安全跳过的占位格；无法可靠确定左上角或尺寸越界时保守返回空集（回退 1×1）。"""
+    if not footprint or not isinstance(candidate, dict):
+        return set()
+    try:
+        width = int(footprint.get("width", 0))
+        height = int(footprint.get("height", 0))
+        col = int(candidate["column"])
+        row = int(candidate["row"])
+        max_cols = int(columns)
+        max_rows = int(rows)
+    except (TypeError, ValueError, KeyError):
+        return set()
+    if width < 1 or height < 1 or max_cols <= 0 or max_rows <= 0:
+        return set()
+    if not (0 <= col < max_cols and 0 <= row < max_rows):
+        return set()
+
+    # 1. 双证据快路径：搜索模式闭合金框与双服物品目录占位宽高完全一致时，直接锁定该闭合金框矩形。
+    gold_frame = candidate.get("goldFrame")
+    if isinstance(gold_frame, dict):
+        try:
+            fc = int(gold_frame["column"])
+            fr = int(gold_frame["row"])
+            fw = int(gold_frame["width"])
+            fh = int(gold_frame["height"])
+        except (TypeError, ValueError, KeyError):
+            fc = fr = fw = fh = -1
+        if (
+            fw == width
+            and fh == height
+            and 0 <= fc
+            and 0 <= fr
+            and fc + fw <= max_cols
+            and fr + fh <= max_rows
+            and fc <= col < fc + fw
+            and fr <= row < fr + fh
+        ):
+            return {
+                (fc + dx, fr + dy)
+                for dx in range(fw)
+                for dy in range(fh)
+            }
+
+    # 2. 边界夹紧保护：锚点矩形超出网格右/下边界时，说明当前格并非左上角，保守回退 1×1。
+    if col + width > max_cols or row + height > max_rows:
+        return set()
+    slots = resolved_footprint_slots(
+        candidate, {"width": width, "height": height}, candidates, ambiguous_slots
+    )
+    return {
+        (x, y)
+        for (x, y) in slots
+        if 0 <= x < max_cols and 0 <= y < max_rows
+    }
+
+
 def run(config, preview=False):
     apply_runtime_localization_snapshot(config)
     if not is_game_foreground():
@@ -331,17 +470,26 @@ def run(config, preview=False):
         candidates = ordered_candidates(groups)
         candidate_keys = {(candidate["column"], candidate["row"]) for candidate in candidates}
         resolved_slots = set()
-        ambiguous_slots = {
-            (cell["column"], cell["row"])
-            for cell in cells
-            if (cell["column"], cell["row"]) not in candidate_keys and cell.get("label") != "empty"
-        }
-        ambiguous_slots.update((cell["column"], cell["row"]) for cell in uncertain)
+        unresolved_transferred_slots = set()
+        ambiguous_slots = _build_initial_ambiguous_slots(cells, candidate_keys, uncertain)
+        item_footprints = config.get("item_footprints", {})
         common["candidateItems"] = len(candidates)
         picked = 0
+        last_copied_text = ""
+        clipboard_needs_clear = True
         try:
+            _clear_clipboard_if_real(clipboard_controller)
             emit("started", remainingItems=len(candidates), pickedItems=0, **common)
             for index, candidate in enumerate(candidates):
+                if not _is_pickup_running():
+                    emit(
+                        "aborted",
+                        reason="user-stopped",
+                        remainingItems=len(candidates) - index,
+                        pickedItems=picked,
+                        **common,
+                    )
+                    return 2
                 candidate_key = (candidate["column"], candidate["row"])
                 if candidate_key in resolved_slots:
                     emit(
@@ -364,19 +512,65 @@ def run(config, preview=False):
                         **common,
                     )
                     return 2
-                before_status, item_text = clipboard_controller.copy_item_text(
-                    slot_expected_non_empty=True,
-                ) if adaptive is not None else clipboard_controller.copy_item_text()
+                use_clear_first = (
+                    (clipboard_needs_clear or get_clipboard_sequence_number() is None)
+                    if adaptive is not None
+                    else True
+                )
+                before_status, item_text = _copy_candidate_item(
+                    clipboard_controller,
+                    adaptive=adaptive,
+                    clear_first=use_clear_first,
+                )
                 if adaptive is not None and before_status == "empty":
                     adaptive.record_anomaly("pickup-copy-miss")
                     require_game_foreground()
-                    if clipboard_controller.move_with_delay(*target_position, adaptive.move_delay_seconds()):
-                        before_status, item_text = clipboard_controller.copy_item_text(
-                            slot_expected_non_empty=True,
-                            had_retry=True,
+                    if not clipboard_controller.move_with_delay(*target_position, adaptive.move_delay_seconds()):
+                        emit(
+                            "aborted",
+                            reason="game-not-foreground",
+                            remainingItems=len(candidates) - index,
+                            pickedItems=picked,
+                            **common,
                         )
+                        return 2
+                    before_status, item_text = _copy_candidate_item(
+                        clipboard_controller,
+                        adaptive=adaptive,
+                        clear_first=True,
+                        had_retry=True,
+                    )
+                item = parse_item_header(item_text) if before_status == "copied" else None
+                footprint = resolve_item_footprint(item, item_footprints) if item is not None else None
+                if (
+                    adaptive is not None
+                    and before_status == "copied"
+                    and item is not None
+                    and _is_pickup_stale_duplicate(last_copied_text, item_text, item, footprint)
+                ):
+                    adaptive.record_anomaly("stale-hover-duplicate")
+                    require_game_foreground()
+                    if not clipboard_controller.move_with_delay(*target_position, adaptive.move_delay_seconds()):
+                        emit(
+                            "aborted",
+                            reason="game-not-foreground",
+                            remainingItems=len(candidates) - index,
+                            pickedItems=picked,
+                            **common,
+                        )
+                        return 2
+                    before_status, item_text = _copy_candidate_item(
+                        clipboard_controller,
+                        adaptive=adaptive,
+                        clear_first=True,
+                        had_retry=True,
+                    )
+                    item = parse_item_header(item_text) if before_status == "copied" else None
+                    footprint = resolve_item_footprint(item, item_footprints) if item is not None else None
                 if before_status == "empty":
-                    ambiguous_slots.add(candidate_key)
+                    clipboard_needs_clear = True
+                    if not _covered_by_prior_unresolved(candidate_key, unresolved_transferred_slots):
+                        ambiguous_slots.add(candidate_key)
                     emit(
                         "progress",
                         currentIndex=index + 1,
@@ -395,8 +589,13 @@ def run(config, preview=False):
                         **common,
                     )
                     return 2
+                footprint_slots = resolve_pickup_footprint_slots(
+                    candidate, footprint, candidates, ambiguous_slots, columns, rows
+                )
                 transferred, reason = transfer_pickup_item(clipboard_controller)
                 if not transferred:
+                    if reason == "inventory-full":
+                        resolved_slots.update(footprint_slots or {candidate_key})
                     emit(
                         "aborted",
                         reason=reason,
@@ -405,14 +604,13 @@ def run(config, preview=False):
                         **common,
                     )
                     return 2
-                item = parse_item_header(item_text)
-                footprint = resolve_item_footprint(item, config.get("item_footprints", {}))
-                footprint_slots = resolved_footprint_slots(
-                    candidate, footprint, candidates, ambiguous_slots
-                )
-                resolved_slots.update(footprint_slots)
-                if not footprint_slots:
-                    ambiguous_slots.add(candidate_key)
+                last_copied_text = item_text
+                clipboard_needs_clear = False
+                if footprint_slots:
+                    resolved_slots.update(footprint_slots)
+                else:
+                    resolved_slots.add(candidate_key)
+                    unresolved_transferred_slots.add(candidate_key)
                 picked += 1
                 emit(
                     "progress",

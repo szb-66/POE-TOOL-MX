@@ -37,7 +37,7 @@ function terminate(child, pendingStops = null) {
 }
 
 export class StashPickupManager {
-  constructor({ python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, interfaceDetection, automationLock, onStatusChange, localizationRuntime = null, analysisRules = null }) {
+  constructor({ python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, interfaceDetection, automationLock, onStatusChange, localizationRuntime = null, analysisRules = null, server = null }) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.getMainWindow = getMainWindow
@@ -48,6 +48,7 @@ export class StashPickupManager {
     this.onStatusChange = onStatusChange
     this.localizationRuntime = localizationRuntime
     this.analysisRules = analysisRules
+    this.server = server
     this.runtime = { enabled: false, calibration: {}, operationDelayMs: OPERATION_DELAY.default }
     this.child = null
     this.pendingStops = new Set()
@@ -104,6 +105,7 @@ export class StashPickupManager {
   writeConfig() {
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
+    const serverMode = String(this.server?.id || localizationSnapshot?.serverId || 'cn')
     const anchorRegion = this.runtime.calibration?.root || this.runtime.calibration?.folder || null
     const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
       operationType: 'pickup',
@@ -112,6 +114,7 @@ export class StashPickupManager {
     return writeTempJsonSync(this.fileWatcher, 'stash_pickup_config.json', {
       calibration: this.runtime.calibration || {},
       operation_type: 'pickup',
+      server_mode: serverMode,
       layout_confidence: 1.15,
       weights_path: this.weightsPath(),
       highlight_threshold: 0.95,

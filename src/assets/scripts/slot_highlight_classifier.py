@@ -568,6 +568,8 @@ def classify_grid(image, columns, rows, classifier, highlight_threshold=DEFAULT_
 
     boosted = np.zeros(len(tiles), dtype=bool)
     suppressed = np.zeros(len(tiles), dtype=bool)
+    gold_frame_by_cell = {}
+    search_mode = False
     if enable_border_boost and len(tiles) >= 2:
         frame_mask, h_edges, v_edges, rects = detect_gold_frames(image, columns, rows)
         non_empty = (empty_probs < 0.25).reshape(rows, columns)
@@ -596,6 +598,18 @@ def classify_grid(image, columns, rows, classifier, highlight_threshold=DEFAULT_
 
         valid_frame_mask = frame_mask & non_empty
         has_closed_frames = bool(np.any(valid_frame_mask))
+
+        if rects and has_closed_frames:
+            for c0, r0, w, h, _score, _span_x, _span_y in rects:
+                if not bool(np.all(frame_mask[r0:r0 + h, c0:c0 + w])):
+                    continue
+                if not bool(np.any(valid_frame_mask[r0:r0 + h, c0:c0 + w])):
+                    continue
+                frame_info = {"column": int(c0), "row": int(r0), "width": int(w), "height": int(h)}
+                for rr in range(r0, r0 + h):
+                    for cc in range(c0, c0 + w):
+                        if valid_frame_mask[rr, cc]:
+                            gold_frame_by_cell[(cc, rr)] = frame_info
 
         if has_closed_frames:
             # Dual-evidence search-filter mode: closed gold frames exist AND page has clear dimmed items.
@@ -698,6 +712,11 @@ def classify_grid(image, columns, rows, classifier, highlight_threshold=DEFAULT_
             "decision": decision,
             "modelVersion": classifier.version,
         }
+        frame_info = gold_frame_by_cell.get((tile["column"], tile["row"]))
+        if frame_info is not None:
+            cell["goldFrame"] = dict(frame_info)
+        if search_mode:
+            cell["searchMode"] = True
         if decision == "candidate":
             candidates.append({**cell, "probability": effective_hi})
         elif decision == "uncertain":
