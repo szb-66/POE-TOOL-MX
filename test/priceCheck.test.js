@@ -4244,3 +4244,76 @@ test('全自动 D:C 汇率：S31赛季优先国服价格库、并发单飞去重
     (err) => !String(err?.message || '').includes('手动填写')
   )
 })
+
+test('国服魔法双后缀实验底材（FB-20261226-134C40B9）精准提取底材并防跨大类短名误伤', async () => {
+  const { catalog } = await loadTradeCatalog(catalogPath)
+
+  // 1. 工单原样文本（带详细词缀头）
+  const ticketRaw = [
+    '物品类别: 戒指',
+    '稀 有 度: 魔法',
+    '齿轮戒指 哈斯特之 岩浆之',
+    '--------',
+    '需求:',
+    '等级: 67',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 基底属性 }',
+    '允许的前缀 -1',
+    '允许的后缀 +1',
+    '基底词缀不能改变 — 数值不可调整',
+    '后缀幅度提高 25% — 数值不可调整',
+    '--------',
+    '{ 后缀属性 "哈斯特之" (等阶：1) — 元素, 冰霜, 抗性 ——提高 25% }',
+    '+48(46-48)% 冰霜抗性',
+    '{ 后缀属性 "岩浆之" (等阶：2) — 元素, 火焰, 抗性 ——提高 25% }',
+    '+45(42-45)% 火焰抗性',
+    '--------',
+    '出售获得通货:非绑定'
+  ].join('\n')
+  const ticketModel = createPriceCheckModel(parseItemInfo(ticketRaw), catalog, { initialSelection: 'auto' })
+  assert.equal(ticketModel.item.baseType, '齿轮戒指')
+  assert.equal(ticketModel.identity.type, '齿轮戒指')
+  assert.equal(ticketModel.unknownStats.length, 0)
+  const ticketQuery = buildOfficialTradeQuery(ticketModel)
+  assert.equal(ticketQuery.query.type, '齿轮戒指')
+  assert.equal(ticketQuery.query.filters.type_filters.filters.category.option, 'accessory.ring')
+
+  // 2. 无详细词缀头的双后缀实验戒指 + 叠加显示前缀（精良的/忆境）
+  const matrix = [
+    ['戒指', '齿轮戒指 哈斯特之 岩浆之', '齿轮戒指'],
+    ['戒指', '螺纹戒指 哈斯特之 岩浆之', '螺纹戒指'],
+    ['戒指', '渐变戒指 哈斯特之 岩浆之', '渐变戒指'],
+    ['戒指', '精良的 齿轮戒指 哈斯特之 岩浆之', '齿轮戒指'],
+    ['戒指', '忆境 齿轮戒指 哈斯特之 岩浆之', '齿轮戒指'],
+    // 双前缀实验底材与常规魔法回归
+    ['戒指', '闪耀的 坚毅的 地线戒指', '地线戒指'],
+    ['戒指', '闪耀的 坚毅的 集成戒指', '集成戒指'],
+    ['戒指', '闪耀的 坚毅的 复合戒指', '复合戒指'],
+    ['戒指', '哈斯特之齿轮戒指', '齿轮戒指'],
+    ['戒指', '坚毅的哈斯特之红玉戒指', '红玉戒指'],
+    ['赏金猎人工具', '人格之基础易容工具', '基础易容工具'],
+    // 带冒号底材防被短名“戒指”截断
+    ['戒指', '戒指：暮色 哈斯特之 岩浆之', '戒指：暮色'],
+    // 跨大类短名（奉献/狂怒/亵渎）不截胡同大类双后缀底材
+    ['戒指', '齿轮戒指 奉献之 狂怒', '齿轮戒指']
+  ]
+  for (const [category, name, expectedBase] of matrix) {
+    const parsed = parseItemInfo(`物品类别: ${category}\n稀 有 度: 魔法\n${name}\n--------\n物品等级: 85`)
+    const model = createPriceCheckModel(parsed, catalog, { initialSelection: 'none' })
+    assert.equal(model.identity.type, expectedBase, `${category} / ${name}`)
+    assert.equal(buildOfficialTradeQuery(model).query.type, expectedBase, `query.type for ${name}`)
+  }
+
+  // 3. 含显示前缀且带详细词缀头的双后缀魔法物品
+  const superiorDetailed = ticketRaw.replace('齿轮戒指 哈斯特之 岩浆之', '精良的 齿轮戒指 哈斯特之 岩浆之')
+  assert.equal(createPriceCheckModel(parseItemInfo(superiorDetailed), catalog).identity.type, '齿轮戒指')
+
+  // 4. 未知魔法戒指含跨大类短名（命运卡“奉献”、技能宝石“狂怒”/“亵渎”）不得误配跨大类底材
+  for (const crossName of ['奉献 狂怒', '未知戒指 亵渎', '奉献之 狂怒']) {
+    const parsed = parseItemInfo(`物品类别: 戒指\n稀 有 度: 魔法\n${crossName}\n--------\n物品等级: 85`)
+    const model = createPriceCheckModel(parsed, catalog, { initialSelection: 'none' })
+    assert.equal(model.identity.type, crossName, `不得跨大类误匹配: ${crossName}`)
+  }
+})

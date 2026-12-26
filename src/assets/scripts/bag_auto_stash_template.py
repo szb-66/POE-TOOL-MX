@@ -826,6 +826,15 @@ def resolve_catalog_base_type(item, catalog):
                 )
             )
         ]
+        if not candidates:
+            candidates = [
+                key_name for key_name in scoped_names
+                if len(key_name) >= 2 and any("\u3400" <= ch <= "\u9fff" for ch in key_name)
+                and search_name.startswith(key_name)
+                and len(search_name) > len(key_name)
+                and search_name[len(key_name)].isspace()
+                and search_name[len(key_name):].strip()
+            ]
         longest = max((len(value) for value in candidates), default=0)
         values = {value for value in candidates if len(value) == longest}
         return next(iter(values)) if len(values) == 1 else display_name

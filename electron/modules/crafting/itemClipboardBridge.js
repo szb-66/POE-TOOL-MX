@@ -821,20 +821,26 @@ function resolveBaseItem(dataset, parsed, normalizedText = '') {
   const searchStrings = rawCandidates.map((text) => text.toLowerCase())
   for (const text of searchStrings) {
     const isAscii = /^[a-z0-9\s'’-]+$/i.test(text)
-    const matches = []
+    const matchedEntries = []
     for (const item of index.basesSortedByLength) {
       if (item.length < 2) continue
       if (isAscii) {
         const escaped = item.lower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         if (new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(text)) {
-          matches.push(item.base)
+          matchedEntries.push(item)
         }
       } else if (text.includes(item.lower)) {
-        matches.push(item.base)
+        matchedEntries.push(item)
       }
-      if (matches.length >= 6) break
     }
-    const preferred = pickPreferred(matches)
+    if (!matchedEntries.length) continue
+    const classFiltered = allowedClasses
+      ? matchedEntries.filter((entry) => allowedClasses.includes(entry.base.itemClass))
+      : matchedEntries
+    const scoped = classFiltered.length ? classFiltered : matchedEntries
+    const maxLen = Math.max(...scoped.map((entry) => entry.length))
+    const longestBases = scoped.filter((entry) => entry.length === maxLen).map((entry) => entry.base)
+    const preferred = pickPreferred(longestBases)
     if (preferred) return preferred
   }
 
@@ -1901,10 +1907,35 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   // Base stats & defence percentile
   const baseDefence = restoreBaseDefences(base, parsed, quality, initialRng)
 
-  // Ensure rarity matches affix counts if needed
+  // Ensure rarity matches affix counts if needed (accounting for experimental Heist bases like Cogwork/Geodesic Ring)
+  const magicAffixDelta = (patterns) => {
+    const sources = [
+      (baseImplicits ?? []).map((entry) => String(entry?.rolledText || entry?.text || '')).join('\n'),
+      (base.implicitModifiers ?? []).map((entry) => String(entry?.text || '')).join('\n')
+    ]
+    for (const text of sources) {
+      if (!text) continue
+      for (const re of patterns) {
+        const match = text.match(re)
+        if (match) return Number(match[1]) || 0
+      }
+    }
+    return 0
+  }
+  const magicPrefixLimit = Math.max(0, 1 + magicAffixDelta([
+    /允许的前缀\s*([+-]?\d+)/u,
+    /([+-]?\d+)\s+Prefix\s+Modifiers?\s+allowed/i
+  ]))
+  const magicSuffixLimit = Math.max(0, 1 + magicAffixDelta([
+    /允许的后缀\s*([+-]?\d+)/u,
+    /([+-]?\d+)\s+Suffix\s+Modifiers?\s+allowed/i
+  ]))
+  const fitsMagicLimits = prefixes.length <= magicPrefixLimit &&
+    suffixes.length <= magicSuffixLimit &&
+    prefixes.length + suffixes.length <= 2
   let effectiveRarity = rarity
-  if (effectiveRarity === 'normal' && (prefixes.length || suffixes.length)) effectiveRarity = prefixes.length <= 1 && suffixes.length <= 1 ? 'magic' : 'rare'
-  if (effectiveRarity === 'magic' && (prefixes.length > 1 || suffixes.length > 1)) effectiveRarity = 'rare'
+  if (effectiveRarity === 'normal' && (prefixes.length || suffixes.length)) effectiveRarity = fitsMagicLimits ? 'magic' : 'rare'
+  if (effectiveRarity === 'magic' && !fitsMagicLimits) effectiveRarity = 'rare'
 
   const rawState = {
     rarity: effectiveRarity,

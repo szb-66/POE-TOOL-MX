@@ -2357,3 +2357,68 @@ print(json.dumps({
   assert.equal(result.noCrossCard, '未知狂风')
   assert.equal(result.noCrossRing, 'Fated Unknown Keyring')
 })
+
+test('CJK 魔法双后缀实验底材在背包底材识别与占位匹配中支持头部空白边界（含显示前缀）', () => {
+  const catalog = {
+    schemaVersion: 1,
+    categories: {},
+    items: {
+      '戒指\u001f戒指': { width: 1, height: 1 },
+      '戒指\u001f齿轮戒指': { width: 1, height: 1 },
+      '戒指\u001f螺纹戒指': { width: 1, height: 1 },
+      '戒指\u001f戒指:暮色': { width: 1, height: 1 },
+      '盾\u001f巨型塔盾': { width: 2, height: 4 }
+    }
+  }
+  const samples = [
+    {
+      text: '物品类别: 戒指\n稀 有 度: 魔法\n齿轮戒指 哈斯特之 岩浆之\n--------\n物品等级: 85',
+      expectedBase: '齿轮戒指',
+      expectedFp: { width: 1, height: 1 }
+    },
+    {
+      text: '物品类别: 戒指\n稀 有 度: 魔法\n精良的 齿轮戒指 哈斯特之 岩浆之\n--------\n物品等级: 85',
+      expectedBase: '齿轮戒指',
+      expectedFp: { width: 1, height: 1 }
+    },
+    {
+      text: '物品类别: 戒指\n稀 有 度: 魔法\n螺纹戒指 哈斯特之 岩浆之\n--------\n物品等级: 85',
+      expectedBase: '螺纹戒指',
+      expectedFp: { width: 1, height: 1 }
+    },
+    {
+      text: '物品类别: 戒指\n稀 有 度: 魔法\n戒指：暮色 哈斯特之 岩浆之\n--------\n物品等级: 85',
+      expectedBase: '戒指:暮色',
+      expectedFp: { width: 1, height: 1 }
+    },
+    {
+      text: '物品类别: 盾\n稀 有 度: 魔法\n精良的 坚固之巨型塔盾\n--------\n物品等级: 85',
+      expectedBase: '巨型塔盾',
+      expectedFp: { width: 2, height: 4 }
+    }
+  ]
+  const code = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+data = json.load(sys.stdin)
+module.apply_runtime_localization_snapshot({"localizationSnapshot": {"serverId": "cn"}})
+out = []
+for sample in data["samples"]:
+    parsed = module.parse_item_header(sample["text"])
+    out.append({
+        "base": module.resolve_catalog_base_type(parsed, data["catalog"]),
+        "fp": module.resolve_item_footprint(parsed, data["catalog"]),
+        "expectedBase": sample["expectedBase"],
+        "expectedFp": sample["expectedFp"]
+    })
+print(json.dumps(out, ensure_ascii=False))
+`
+  const result = runPython(code, { input: JSON.stringify({ catalog, samples }) })
+  for (const row of result) {
+    assert.equal(row.base, row.expectedBase)
+    assert.deepEqual(row.fp, row.expectedFp)
+  }
+})

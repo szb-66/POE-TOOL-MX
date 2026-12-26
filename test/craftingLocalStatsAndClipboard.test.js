@@ -1300,4 +1300,62 @@ describe('ManualSessionManager 会话托管与按需目录', () => {
     const chaosCost = view.costTotals.find((c) => c.resourceId === 'currency:chaos')
     assert.ok(chaosCost && chaosCost.amount >= 8, `裁剪历史后累计混沌消耗不应丢失，实际 ${chaosCost?.amount}`)
   })
+
+  test('剪贴板导入魔法双后缀齿轮戒指时优先最长底材且保持魔法稀有度（不再误判通用戒指或 rare）', () => {
+    const cogworkMagicText = [
+      '物品类别: 戒指',
+      '稀 有 度: 魔法',
+      '齿轮戒指 哈斯特之 岩浆之',
+      '--------',
+      '需求:',
+      '等级: 67',
+      '--------',
+      '物品等级: 85',
+      '--------',
+      '{ 基底属性 }',
+      '允许的前缀 -1',
+      '允许的后缀 +1',
+      '基底词缀不能改变 — 数值不可调整',
+      '后缀幅度提高 25% — 数值不可调整',
+      '--------',
+      '{ 后缀属性 "哈斯特之" (等阶：1) — 元素, 冰霜, 抗性 ——提高 25% }',
+      '+48(46-48)% 冰霜抗性',
+      '{ 后缀属性 "岩浆之" (等阶：2) — 元素, 火焰, 抗性 ——提高 25% }',
+      '+45(42-45)% 火焰抗性',
+      '--------',
+      '出售获得通货:非绑定'
+    ].join('\n')
+
+    const imported = parseClipboardToManualSession(cnDataset, cogworkMagicText)
+    assert.equal(imported.session.base.name, '齿轮戒指')
+    assert.equal(imported.session.state.rarity, 'magic')
+    assert.equal(imported.session.state.prefixes.length, 0)
+    assert.equal(imported.session.state.suffixes.length, 2)
+
+    // 双前缀实验底材地线戒指同样识别为最长底材并保持魔法稀有度
+    const geodesicMagicText = [
+      '物品类别: 戒指',
+      '稀 有 度: 魔法',
+      '闪耀的 坚毅的 地线戒指',
+      '--------',
+      '物品等级: 85',
+      '--------',
+      '{ 基底属性 }',
+      '允许的前缀 +1',
+      '允许的后缀 -1',
+      '基底词缀不能改变 — 数值不可调整',
+      '前缀幅度提高 25% — 数值不可调整',
+      '--------',
+      '{ 前缀属性 "坚毅的" (等阶：1) — 生命 ——提高 25% }',
+      '+95 最大生命',
+      '{ 前缀属性 "闪耀的" (等阶：1) — 防御, 能量护盾 ——提高 25% }',
+      '+55 最大能量护盾'
+    ].join('\n')
+
+    const importedGeodesic = parseClipboardToManualSession(cnDataset, geodesicMagicText)
+    assert.equal(importedGeodesic.session.base.name, '地线戒指')
+    assert.equal(importedGeodesic.session.state.rarity, 'magic')
+    assert.equal(importedGeodesic.session.state.prefixes.length, 2)
+    assert.equal(importedGeodesic.session.state.suffixes.length, 0)
+  })
 })

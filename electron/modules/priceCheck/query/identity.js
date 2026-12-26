@@ -1,5 +1,6 @@
 import { resolveCatalogStat } from '../catalogCore.js'
 import { stripItemNameDecorations } from '../../../../shared/itemNameDecoration.js'
+import { stripItemNameBasePrefixes } from '../../../../shared/itemNamePrefixes.js'
 import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata.js'
 import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
 import { MERCENARY_WARRANT_DISCRIMINATOR, safeQueryIdentityText, safeText } from './constants.js'
@@ -112,8 +113,9 @@ export function resolveNonUniqueBaseType(item, catalog) {
 
   const fullName = safeText(item.name)
   if (!fullName) return fallback
-  if (catalog?.locale === 'en' && item.rarity?.replace(/\s/g, '') === '魔法') {
-    const family = resolvePriceCheckCategory(item.category)?.category.split('.')[0]
+  const normalizedRarity = item.rarity?.replace(/\s/g, '') || ''
+  const family = resolvePriceCheckCategory(item.category)?.category.split('.')[0] || ''
+  if (catalog?.locale === 'en' && normalizedRarity === '魔法') {
     const normalized = fullName.replace(/\s+/g, ' ').toLowerCase()
     const word = value => /[\p{Script=Latin}\p{N}_]/u.test(value || '')
     const matches = []
@@ -133,17 +135,122 @@ export function resolveNonUniqueBaseType(item, catalog) {
     if (identities.size > 1) throw new Error('魔法物品名称含多个底材候选，已阻止查询')
     return identities.size === 1 ? identities.values().next().value : fallback
   }
-  const candidates = new Set()
+
+  const familyBaseTypes = new Set()
+  const allBaseTypes = new Set()
   for (const entry of catalog?.items || []) {
     if (entry?.unique === true) continue
     const baseType = safeText(entry?.baseType || entry?.type)
-    if (baseType && fullName.endsWith(baseType)) candidates.add(baseType)
+    if (!baseType) continue
+    allBaseTypes.add(baseType)
+    if (family && safeText(entry?.category) === family) familyBaseTypes.add(baseType)
   }
-  if (!candidates.size) return fallback
+  if (!allBaseTypes.size) return fallback
 
-  const longestLength = Math.max(...[...candidates].map((baseType) => baseType.length))
-  const longest = [...candidates].filter((baseType) => baseType.length === longestLength)
-  return longest.length === 1 ? longest[0] : fallback
+  const isMap = family === 'map'
+  const strippedDisplayName = stripItemNameBasePrefixes(fullName, { isMap })
+  const nameCandidates = strippedDisplayName ? [fullName, strippedDisplayName] : [fullName]
+  const pickLongestUnique = (candidates) => {
+    if (!candidates.size) return ''
+    const longestLength = Math.max(...[...candidates].map((baseType) => baseType.length))
+    const longest = [...candidates].filter((baseType) => baseType.length === longestLength)
+    return longest.length === 1 ? longest[0] : ''
+  }
+  const matchExact = (pool) => {
+    for (const candidate of nameCandidates) {
+      if (pool.has(candidate)) return candidate
+    }
+    return ''
+  }
+  const affixNames = normalizedRarity === '魔法'
+    ? (item.modifiers || [])
+        .filter((mod) => (
+          mod?.type === 'prefix' || mod?.type === 'suffix' ||
+          mod?.affixType === 'prefix' || mod?.affixType === 'suffix'
+        ))
+        .map((mod) => safeText(mod?.name))
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length)
+    : []
+  const matchByStrippingAffixes = (pool) => {
+    if (!affixNames.length) return ''
+    for (const candidate of nameCandidates) {
+      let remaining = candidate
+      const pending = [...affixNames]
+      while (pending.length) {
+        let matchedIndex = -1
+        let stripFromStart = false
+        for (let idx = 0; idx < pending.length; idx += 1) {
+          const affix = pending[idx]
+          if (remaining.length <= affix.length) continue
+          const atStart = remaining.startsWith(affix)
+          const atEnd = remaining.endsWith(affix)
+          if (!atStart && !atEnd) continue
+          const startSpaced = atStart && /^\s/u.test(remaining.slice(affix.length))
+          const endSpaced = atEnd && /\s$/u.test(remaining.slice(0, remaining.length - affix.length))
+          matchedIndex = idx
+          stripFromStart = atStart && (!atEnd || (startSpaced && !endSpaced))
+          if (startSpaced || endSpaced) break
+        }
+        if (matchedIndex < 0) break
+        const [affix] = pending.splice(matchedIndex, 1)
+        remaining = (stripFromStart ? remaining.slice(affix.length) : remaining.slice(0, -affix.length)).trim()
+        if (!remaining) break
+        if (pool.has(remaining)) return remaining
+        const strippedRemaining = stripItemNameBasePrefixes(remaining, { isMap })
+        if (strippedRemaining && pool.has(strippedRemaining)) return strippedRemaining
+      }
+    }
+    return ''
+  }
+  const matchEndsWith = (pool) => {
+    for (const candidate of nameCandidates) {
+      const hits = new Set()
+      for (const baseType of pool) {
+        if (candidate.endsWith(baseType)) hits.add(baseType)
+      }
+      const picked = pickLongestUnique(hits)
+      if (picked) return picked
+    }
+    return ''
+  }
+  const matchMagicLeadingBase = (pool) => {
+    if (normalizedRarity !== '魔法') return ''
+    for (const candidate of nameCandidates) {
+      const hits = new Set()
+      for (const baseType of pool) {
+        if (
+          candidate.length > baseType.length &&
+          candidate.startsWith(baseType) &&
+          /^\s/u.test(candidate.slice(baseType.length)) &&
+          candidate.slice(baseType.length).trim().length > 0
+        ) {
+          hits.add(baseType)
+        }
+      }
+      const picked = pickLongestUnique(hits)
+      if (picked) return picked
+    }
+    return ''
+  }
+
+  const resolveInPool = (pool, { allowLeadingMagic = true } = {}) => (
+    matchExact(pool) ||
+    matchByStrippingAffixes(pool) ||
+    matchEndsWith(pool) ||
+    (allowLeadingMagic ? matchMagicLeadingBase(pool) : '')
+  )
+
+  if (family && familyBaseTypes.size > 0) {
+    const inFamily = resolveInPool(familyBaseTypes, { allowLeadingMagic: true })
+    if (inFamily) return inFamily
+    // 明确大类且目录已存在同大类底材时，魔法物品严禁跨大类用词头/词尾误配命运卡或技能宝石短名。
+    if (normalizedRarity === '魔法') {
+      return matchExact(allBaseTypes) || fallback
+    }
+  }
+
+  return resolveInPool(allBaseTypes, { allowLeadingMagic: true }) || fallback
 }
 
 export function resolveDirectMapBaseType(item, catalog) {

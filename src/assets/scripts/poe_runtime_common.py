@@ -2668,7 +2668,8 @@ def _match_magic_catalog_footprint(item, catalog, normalized_category, *, max_wi
     if not scoped_entries:
         return None
 
-    # 1. CJK 魔法装备：底材固定在词尾，且紧邻前缀结尾必为空格 / 的 / 之，且底材长度 >= 2
+    # 1. CJK 魔法装备：优先匹配词尾底材（单前/单后/一前一片/双前缀，紧邻前缀结尾为空格/的/之），
+    #    未命中时再匹配双后缀实验底材（MagicNameSuffixSuffix: "{0} {1} {2}"）的头部空白边界。
     if any("\u3400" <= ch <= "\u9fff" for ch in search_name):
         if strict_known:
             return None
@@ -2681,6 +2682,17 @@ def _match_magic_catalog_footprint(item, catalog, normalized_category, *, max_wi
             elif search_name.endswith(key_name) and len(search_name) > len(key_name):
                 preceding = search_name[len(search_name) - len(key_name) - 1]
                 if preceding in (" ", "的", "之"):
+                    matches.append((len(key_name), fp))
+        if not matches:
+            for key_name, fp in scoped_entries:
+                if len(key_name) < 2 or not any("\u3400" <= ch <= "\u9fff" for ch in key_name):
+                    continue
+                if (
+                    search_name.startswith(key_name)
+                    and len(search_name) > len(key_name)
+                    and search_name[len(key_name)].isspace()
+                    and search_name[len(key_name):].strip()
+                ):
                     matches.append((len(key_name), fp))
         if matches:
             longest = max(length for length, _ in matches)
