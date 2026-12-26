@@ -499,7 +499,7 @@
             <span>价格</span><span>物等</span><span>状态</span><span>时间</span><span>卖家</span><span>藏身处</span>
           </div>
           <div
-            v-for="listing in state.result.listings || []"
+            v-for="{ listing, price } in displayedListings"
             :key="listing.id"
             class="listing-item"
           >
@@ -516,7 +516,26 @@
               @mouseleave="cancelHoverPreview(listing.id)"
               @click="toggleExpandedListing(listing)"
             >
-              <strong class="listing-price">{{ listing.amount || '—' }} {{ currencyLabel(listing.currency, listing.currencyLabel) }}</strong>
+              <strong
+                class="listing-price"
+                :class="{ 'listing-price--icon': price.hasIcon }"
+                :title="price.title"
+                :aria-label="price.title"
+              >
+                <template v-if="price.hasIcon">
+                  <span class="listing-price-amount">{{ price.amountText }}</span>
+                  <span class="listing-price-times" aria-hidden="true">×</span>
+                  <img
+                    class="listing-currency-icon"
+                    :src="price.iconSrc"
+                    :alt="price.currencyName"
+                    :title="price.title"
+                    decoding="async"
+                    @error="handleCurrencyIconError(price.iconSrc)"
+                  >
+                </template>
+                <template v-else>{{ price.fallbackText }}</template>
+              </strong>
               <span class="listing-ilvl">{{ listing.itemLevel || '—' }}</span>
               <span class="listing-status" :class="{ instant: listing.instantBuyout }">{{ statusLabel(listing) }}</span>
               <span class="listing-time">{{ relativeTime(listing.indexed) }}</span>
@@ -579,13 +598,46 @@
             >{{ state.rateLimit ? '继续抓取' : '加载全部样本' }}</button>
           </div>
           <div
-            v-for="group in state.result.distribution?.groups || []"
+            v-for="{ group, price, divineEquivalent, title } in displayedDistributionGroups"
             :key="group.key"
             class="distribution-row"
             :class="{ highest: group.highest }"
           >
             <div class="distribution-label">
-              <strong>{{ distributionPrice(group) }}</strong>
+              <strong class="distribution-price" :title="title" :aria-label="title">
+                <span class="distribution-price-main">
+                  <template v-if="price.hasIcon">
+                    <span class="listing-price-amount">{{ price.amountText }}</span>
+                    <span class="listing-price-times" aria-hidden="true">×</span>
+                    <img
+                      class="listing-currency-icon distribution-currency-icon"
+                      :src="price.iconSrc"
+                      :alt="price.currencyName"
+                      :title="price.title"
+                      decoding="async"
+                      @error="handleCurrencyIconError(price.iconSrc)"
+                    >
+                  </template>
+                  <template v-else>{{ price.fallbackText }}</template>
+                </span>
+                <span v-if="divineEquivalent" class="distribution-equiv">
+                  <span>（≈</span>
+                  <template v-if="divineEquivalent.hasIcon">
+                    <span class="listing-price-amount">{{ divineEquivalent.amountText }}</span>
+                    <span class="listing-price-times" aria-hidden="true">×</span>
+                    <img
+                      class="listing-currency-icon distribution-currency-icon"
+                      :src="divineEquivalent.iconSrc"
+                      :alt="divineEquivalent.currencyName"
+                      :title="divineEquivalent.title"
+                      decoding="async"
+                      @error="handleCurrencyIconError(divineEquivalent.iconSrc)"
+                    >
+                  </template>
+                  <template v-else>{{ divineEquivalent.fallbackText }}</template>
+                  <span>）</span>
+                </span>
+              </strong>
               <span>{{ group.count }} 条 · {{ group.percent }}%</span>
               <small v-if="group.divineCount || group.chaosCount">D {{ group.divineCount }} / C {{ group.chaosCount }}</small>
             </div>
@@ -672,6 +724,7 @@ import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheck
 import { buildPriceCheckErrorGuide } from './priceCheckErrorGuide.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController, shouldShowManualDistributionLoad } from './priceCheckDistributionUi.js'
+import { resolvePriceCurrencyDefaultLabel, resolvePriceDisplay } from './priceCurrencyIcons.js'
 const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatRarityHabitLabel, formatRarityValueLabel, formatStateHabitLabel, formatStateValueLabel, formatStatTypeHabitLabel, makeRarityHabitKey, makeStateHabitKey, normalizeStatDisplayLabel, resolveHabitScope, resolveStatHabitKey, resolveStatTypeHabitKey, formatIdentityTooltip, formatPinButtonTitle, formatRarityFilterTooltip, formatStateFilterTooltip, nextPinMode } = priceCheckHabitUi
 
 const props = defineProps({
@@ -757,6 +810,13 @@ const travellingListingId = ref(null)
 const overlayShellRef = ref(null)
 const hoverPreviewRef = ref(null)
 const expandedListingIds = ref(new Set())
+const failedCurrencyIconSrcs = ref(new Set())
+function handleCurrencyIconError(src) {
+  if (!src || failedCurrencyIconSrcs.value.has(src)) return
+  const next = new Set(failedCurrencyIconSrcs.value)
+  next.add(src)
+  failedCurrencyIconSrcs.value = next
+}
 const hoveredPreview = reactive({
   visible: false,
   listing: null,
@@ -1948,16 +2008,53 @@ function typeLabel(type) {
 }
 function statTypeClass(type) { return `stat-source-${PRICE_CHECK_STAT_TYPES[type]?.token || 'unknown'}` }
 function currencyLabel(currency, localized = '') {
-  return gameText(localized || ({ chaos: '混沌石', divine: '神圣石' })[currency] || currency)
+  return gameText(localized || resolvePriceCurrencyDefaultLabel(currency) || currency)
 }
-function distributionPrice(group) {
-  if (group.currency === 'chaos') {
-    const rate = Number(state.value?.dcRate?.value)
-    const divine = rate > 0 ? group.amount / rate : 0
-    return divine >= 0.1 ? `${group.amount} C（≈ ${Number(divine.toFixed(2))} D）` : `${group.amount} C`
-  }
-  return `${group.amount} ${currencyLabel(group.currency, group.currencyLabel)}`
-}
+const displayedListings = computed(() => {
+  const failed = failedCurrencyIconSrcs.value
+  return (state.value?.result?.listings || []).map((listing) => {
+    const resolvedLabel = currencyLabel(listing.currency, listing.currencyLabel)
+    return {
+      listing,
+      price: resolvePriceDisplay({
+        amount: listing.amount,
+        currency: listing.currency,
+        currencyLabel: listing.currencyLabel,
+        resolvedLabel,
+        failedIconSrcs: failed
+      })
+    }
+  })
+})
+const displayedDistributionGroups = computed(() => {
+  const failed = failedCurrencyIconSrcs.value
+  const rate = Number(state.value?.dcRate?.value)
+  return (state.value?.result?.distribution?.groups || []).map((group) => {
+    const resolvedLabel = currencyLabel(group.currency, group.currencyLabel)
+    const price = resolvePriceDisplay({
+      amount: group.amount,
+      currency: group.currency,
+      currencyLabel: group.currencyLabel,
+      resolvedLabel,
+      failedIconSrcs: failed
+    })
+    let divineEquivalent = null
+    if (group.currency === 'chaos' && rate > 0) {
+      const divineAmount = group.amount / rate
+      if (divineAmount >= 0.1) {
+        divineEquivalent = resolvePriceDisplay({
+          amount: Number(divineAmount.toFixed(2)),
+          currency: 'divine',
+          currencyLabel: '',
+          resolvedLabel: currencyLabel('divine'),
+          failedIconSrcs: failed
+        })
+      }
+    }
+    const title = divineEquivalent ? `${price.title}（≈ ${divineEquivalent.title}）` : price.title
+    return { group, price, divineEquivalent, title }
+  })
+})
 function statusLabel(listing) {
   if (listing.instantBuyout) return '即时购买'
   if (listing.afk) return '暂离'
@@ -2217,7 +2314,10 @@ button:disabled { opacity: .45; cursor: default; }
 .distribution-row { padding: 6px 4px; border-radius: 4px; }
 .distribution-row:hover { background: var(--surface-hover); }
 .distribution-row.highest { background: color-mix(in srgb, var(--success-color) 16%, var(--surface-1)); }
-.distribution-label { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: baseline; }
+.distribution-label { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.distribution-price { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; color: #ffd592; font-family: var(--font-numeric); }
+.distribution-price-main, .distribution-equiv { display: inline-flex; align-items: center; gap: calc(3px * var(--overlay-font-scale, 1)); min-width: 0; }
+.distribution-equiv { color: var(--text-regular); font-weight: 500; font-size: var(--overlay-font-size-xs); }
 .distribution-label small { color: var(--brand-color); font-family: var(--font-numeric); }
 .distribution-track { height: 6px; margin-top: 4px; overflow: hidden; background: var(--surface-2); border-radius: 3px; }
 .distribution-track span { display: block; height: 100%; min-width: 2px; background: var(--brand-color); border-radius: inherit; }
@@ -2492,8 +2592,45 @@ button:disabled { opacity: .45; cursor: default; }
 .filter-name { white-space: normal; overflow-wrap: anywhere; }
 .result-heading { flex-wrap: wrap; }
 .listing-head { background: #261e16; }
-.listing-price { color: #ffd592; }
+.listing-price { color: #ffd592; font-variant-numeric: tabular-nums; }
 .listing-price, .listing-status, .listing-time { white-space: normal; overflow-wrap: anywhere; }
+.listing-price.listing-price--icon {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--overlay-font-scale, 1));
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.listing-price-amount {
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.listing-price-times {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, #ffd592 50%, var(--text-secondary));
+  font-weight: 400;
+  font-size: 0.92em;
+  line-height: 1;
+  user-select: none;
+}
+.listing-currency-icon {
+  flex: 0 0 auto;
+  width: calc(19px * var(--overlay-font-scale, 1));
+  height: calc(19px * var(--overlay-font-scale, 1));
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.72));
+}
+.distribution-currency-icon {
+  width: calc(17px * var(--overlay-font-scale, 1));
+  height: calc(17px * var(--overlay-font-scale, 1));
+}
 .listing .instant { background: #3a2a17; color: #ffce7f; border: 1px solid #795733; }
 .listing .travel-btn {
   width: var(--overlay-control-height);
