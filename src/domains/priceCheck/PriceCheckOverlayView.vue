@@ -2095,7 +2095,7 @@ onUnmounted(() => {
 .flags span { padding: 2px 5px; color: #ffcc85; border: 1px solid #795a2d; border-radius: 4px; font-size: var(--overlay-font-size-2xs); }
 h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); padding: 2px 0; font-size: var(--overlay-font-size); color: var(--text-primary); background: var(--surface-1); }
 .section-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: var(--overlay-space-1); background: var(--surface-1); }
-.section-heading h3 { position: static; margin: 0; }
+.section-heading h3 { position: static; margin: 0; padding: 0; background: transparent; }
 .section-actions { display: flex; align-items: center; gap: 4px; }
 .mini-action { min-height: calc(20px + (var(--overlay-font-scale) - 1) * 6px); padding: 1px 6px; font-size: var(--overlay-font-size-2xs); color: var(--text-regular); background: var(--surface-2); border: 1px solid var(--border-base); border-radius: 3px; }
 .filter-list { padding: 5px; }

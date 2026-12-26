@@ -115,8 +115,30 @@ const RELEVANT_DAT_TABLES = new Set([
   'expeditionfactions',
   'worldareas',
   'monstervarieties',
-  'achievementitems'
+  'achievementitems',
+  'heistjobs',
+  'characters',
+  'npcs'
 ])
+
+const SCOPED_DAT_TABLES = new Set([
+  'flavourtext',
+  'remindertext',
+  'mods'
+])
+
+function normalizeQuoteAndSpace(value) {
+  return visibleText(value)
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .trim()
+}
+
+function stripOuterParens(value) {
+  const trimmed = String(value || '').trim()
+  const match = trimmed.match(/^[（(]([\s\S]+)[）)]$/u)
+  return match ? match[1].trim() : trimmed
+}
 
 function resolveRawLocaleText(entry, locale) {
   if (!entry) return ''
@@ -208,6 +230,11 @@ export function createListingLocalizer(entries = []) {
   const numericBuckets = new Map() // patternKey -> Array<{ en, cn, tw, priority, entry, compiled }>
   const baseTypesByEn = new Map() // lowerEn -> Array<{ id, cn, tw, table }>
   const wordsByEn = new Map() // lowerEn -> { cn, tw, priority }
+  const flavourByEn = new Map() // normalizedLowerEn -> { cn, tw, priority }
+  const reminderByEn = new Map() // normalizedLowerEn -> { cn, tw, priority }
+  const modNamesByEn = new Map() // lowerEn -> { cn, tw, priority }
+  const requirementTemplatesByEn = new Map() // lowerEn -> { cn, tw, priority }
+  const requirementTermsByEn = new Map() // lowerEn -> { cn, tw, priority }
 
   const nameTables = {
     passive: new Map(),
@@ -285,7 +312,8 @@ export function createListingLocalizer(entries = []) {
     if (UNUSED_ENTRY_RE.test(String(entry.en))) continue
 
     const table = normalizeTableName(entry.table)
-    if (entry.kind === 'dat' && !RELEVANT_DAT_TABLES.has(table)) continue
+    const isScopedTable = entry.kind === 'dat' && SCOPED_DAT_TABLES.has(table)
+    if (entry.kind === 'dat' && !RELEVANT_DAT_TABLES.has(table) && !isScopedTable) continue
     const en = visibleText(entry.en)
     if (!en) continue
     const cn = resolveRawLocaleText(entry, 'cn')
@@ -293,8 +321,46 @@ export function createListingLocalizer(entries = []) {
     if (!cn && !tw) continue
     const priority = tablePriority(entry)
 
+    // 独立专表索引（风味文本、词缀说明、前后缀名），不混入通用词缀精确匹配表，避免污染主词缀翻译
+    if (isScopedTable) {
+      if (table === 'flavourtext' && entry.field === 'Text') {
+        putBestName(flavourByEn, normalizeQuoteAndSpace(en), cn, tw, 100)
+        if (en.includes('\n')) {
+          const enLines = en.split('\n')
+          const cnLines = cn ? cn.split('\n') : []
+          const twLines = tw ? tw.split('\n') : []
+          if (cnLines.length === enLines.length || twLines.length === enLines.length) {
+            for (let lineIdx = 0; lineIdx < enLines.length; lineIdx += 1) {
+              const lineEn = normalizeQuoteAndSpace(enLines[lineIdx])
+              const lineCn = cnLines.length === enLines.length ? cnLines[lineIdx] : ''
+              const lineTw = twLines.length === enLines.length ? twLines[lineIdx] : ''
+              if (lineEn && (lineCn || lineTw)) {
+                putBestName(flavourByEn, lineEn, lineCn, lineTw, 80)
+              }
+            }
+          }
+        }
+      } else if (table === 'remindertext' && entry.field === 'Text') {
+        putBestName(reminderByEn, normalizeQuoteAndSpace(en), cn, tw, 100)
+        const innerEn = stripOuterParens(normalizeQuoteAndSpace(en))
+        if (innerEn && innerEn !== normalizeQuoteAndSpace(en)) {
+          putBestName(reminderByEn, innerEn, cn ? stripOuterParens(cn) : '', tw ? stripOuterParens(tw) : '', 90)
+        }
+      } else if (table === 'mods' && entry.field === 'Name') {
+        putBestName(modNamesByEn, en, cn, tw, 100)
+      }
+      continue
+    }
+
     // 1. 专项名称表索引（用于枚举/选项占位符回填）
     if (entry.kind === 'dat') {
+      if (table === 'heistjobs' && entry.field === 'Name') {
+        putBestName(requirementTermsByEn, en, cn, tw, 100)
+      } else if (table === 'characters' && entry.field === 'Name') {
+        putBestName(requirementTermsByEn, en, cn, tw, 95)
+      } else if (table === 'npcs' && (entry.field === 'Name' || entry.field === 'ShortName')) {
+        putBestName(requirementTermsByEn, en, cn, tw, entry.field === 'Name' ? 90 : 85)
+      }
       if (table === 'passiveskills' && entry.field === 'Name') {
         putBestName(nameTables.passive, en, cn, tw, 100)
       } else if (table === 'activeskills' && entry.field === 'DisplayedName') {
@@ -332,6 +398,9 @@ export function createListingLocalizer(entries = []) {
           templateOverrides.set('grantsEffect', { cn, tw })
         } else if (entry.id === 'BrequelGraftSkillString') {
           templateOverrides.set('usesLevel', { cn, tw })
+        }
+        if (en.includes('{0}') && /(?:Level|Requires|in\s+\{)/i.test(en)) {
+          putBestName(requirementTemplatesByEn, en, cn, tw, 100)
         }
       } else if (table === 'baseitemtypes' && entry.field === 'Name') {
         const lower = en.toLowerCase()
@@ -682,6 +751,21 @@ export function createListingLocalizer(entries = []) {
     const text = visibleText(rawText)
     if (!text || CJK_RE.test(text)) return rawText
 
+    if (tables?.length === 1) {
+      const onlyTable = normalizeTableName(tables[0])
+      if (onlyTable === 'flavourtext') {
+        const hit = flavourByEn.get(normalizeQuoteAndSpace(text).toLowerCase())
+        return hit ? finalizeLocaleText(hit.cn, hit.tw, locale) : ''
+      }
+      if (onlyTable === 'remindertext') {
+        return localizeReminderText(text, { locale })
+      }
+      if (onlyTable === 'mods') {
+        const hit = modNamesByEn.get(compact(text).toLowerCase())
+        return hit ? finalizeLocaleText(hit.cn, hit.tw, locale) : ''
+      }
+    }
+
     // 1. 精确匹配（区分大小写优先，再大小写不敏感）
     const exactHit = pickBestFromList(exactByEn.get(text), locale, { tables, ids })
       || pickBestFromList(exactByEnLower.get(text.toLowerCase()), locale, { tables, ids })
@@ -818,10 +902,100 @@ export function createListingLocalizer(entries = []) {
     return text
   }
 
+  function localizeFlavourText(lines, { locale = 'cn' } = {}) {
+    const list = Array.isArray(lines) ? lines : [lines]
+    if (!list.length || locale === 'en' || !['cn', 'tw'].includes(locale)) return list
+    const joined = list.map((line) => visibleText(line)).filter(Boolean).join('\n')
+    if (!joined || CJK_RE.test(joined)) return list
+
+    const wholeHit = flavourByEn.get(normalizeQuoteAndSpace(joined).toLowerCase())
+    const wholeText = wholeHit ? finalizeLocaleText(wholeHit.cn, wholeHit.tw, locale) : ''
+    if (wholeText) {
+      return wholeText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    }
+
+    let changed = false
+    const mapped = list.map((line) => {
+      const normalized = normalizeQuoteAndSpace(line).toLowerCase()
+      const hit = normalized ? flavourByEn.get(normalized) : null
+      const translated = hit ? finalizeLocaleText(hit.cn, hit.tw, locale) : ''
+      if (translated && translated !== line) {
+        changed = true
+        return translated
+      }
+      return line
+    })
+    return changed ? mapped : list
+  }
+
+  function localizeReminderText(rawText, { locale = 'cn' } = {}) {
+    if (!rawText || locale === 'en' || !['cn', 'tw'].includes(locale)) return String(rawText || '')
+    const text = visibleText(rawText)
+    if (!text || CJK_RE.test(text)) return text
+
+    const normalized = normalizeQuoteAndSpace(text)
+    const directHit = reminderByEn.get(normalized.toLowerCase())
+    if (directHit) {
+      const translated = finalizeLocaleText(directHit.cn, directHit.tw, locale)
+      if (translated) return translated
+    }
+    const hadParens = /^[（(][\s\S]+[）)]$/u.test(normalized)
+    const inner = stripOuterParens(normalized)
+    const innerHit = reminderByEn.get(inner.toLowerCase()) || reminderByEn.get(`(${inner})`.toLowerCase())
+    if (innerHit) {
+      const translated = finalizeLocaleText(innerHit.cn, innerHit.tw, locale)
+      if (translated) {
+        if (hadParens && !/^[（(][\s\S]+[）)]$/u.test(translated)) {
+          return `（${translated}）`
+        }
+        if (!hadParens && /^[（(][\s\S]+[）)]$/u.test(translated)) {
+          return stripOuterParens(translated)
+        }
+        return translated
+      }
+    }
+    return text
+  }
+
+  function localizeModName(rawText, { locale = 'cn' } = {}) {
+    if (!rawText || locale === 'en' || !['cn', 'tw'].includes(locale)) return String(rawText || '')
+    const text = visibleText(rawText)
+    if (!text || CJK_RE.test(text)) return text
+    const hit = modNamesByEn.get(compact(text).toLowerCase())
+    const translated = hit ? finalizeLocaleText(hit.cn, hit.tw, locale) : ''
+    return translated || text
+  }
+
+  function localizeRequirementTemplate(rawText, { locale = 'cn' } = {}) {
+    if (!rawText || locale === 'en' || !['cn', 'tw'].includes(locale)) return String(rawText || '')
+    const text = visibleText(rawText)
+    if (!text || CJK_RE.test(text)) return text
+    const hit = requirementTemplatesByEn.get(compact(text).toLowerCase())
+    const translated = hit ? finalizeLocaleText(hit.cn, hit.tw, locale) : ''
+    return translated || text
+  }
+
+  function localizeRequirementTerm(rawText, { locale = 'cn' } = {}) {
+    if (!rawText || locale === 'en' || !['cn', 'tw'].includes(locale)) return String(rawText || '')
+    const text = visibleText(rawText)
+    if (!text || CJK_RE.test(text)) return text
+    const direct = requirementTermsByEn.get(compact(text).toLowerCase())
+    const directText = direct ? finalizeLocaleText(direct.cn, direct.tw, locale) : ''
+    if (directText) return directText
+    const fallback = pickBestFromList(exactByEn.get(text), locale, { tables: ['heistjobs', 'characters', 'npcs', 'clientstrings'] })
+      || pickBestFromList(exactByEnLower.get(text.toLowerCase()), locale, { tables: ['heistjobs', 'characters', 'npcs', 'clientstrings'] })
+    return fallback || text
+  }
+
   return {
     entryCount: entries.length,
     localizeMod,
     localizeBaseType,
-    localizeName
+    localizeName,
+    localizeFlavourText,
+    localizeReminderText,
+    localizeModName,
+    localizeRequirementTemplate,
+    localizeRequirementTerm
   }
 }

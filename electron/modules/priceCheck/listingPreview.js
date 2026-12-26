@@ -53,6 +53,33 @@ const AFFIX_LABELS = Object.freeze({
   crafted: { cn: '工艺', tw: '工藝', en: 'Craft' }
 })
 
+const REQUIREMENT_KEY_LABELS = Object.freeze({
+  level: { cn: '等级', tw: '等級', en: 'Level' },
+  等级: { cn: '等级', tw: '等級', en: 'Level' },
+  等級: { cn: '等级', tw: '等級', en: 'Level' },
+  str: { cn: '力量', tw: '力量', en: 'Str' },
+  strength: { cn: '力量', tw: '力量', en: 'Str' },
+  力量: { cn: '力量', tw: '力量', en: 'Str' },
+  dex: { cn: '敏捷', tw: '敏捷', en: 'Dex' },
+  dexterity: { cn: '敏捷', tw: '敏捷', en: 'Dex' },
+  敏捷: { cn: '敏捷', tw: '敏捷', en: 'Dex' },
+  int: { cn: '智慧', tw: '智慧', en: 'Int' },
+  intelligence: { cn: '智慧', tw: '智慧', en: 'Int' },
+  智慧: { cn: '智慧', tw: '智慧', en: 'Int' },
+  class: { cn: '职业', tw: '職業', en: 'Class' },
+  职业: { cn: '职业', tw: '職業', en: 'Class' },
+  職業: { cn: '职业', tw: '職業', en: 'Class' }
+})
+
+const BINDING_EXACT_LABELS = Object.freeze({
+  'account-bound': { cn: '账号绑定', tw: '帳號綁定', en: 'Account-bound' },
+  '账号绑定': { cn: '账号绑定', tw: '帳號綁定', en: 'Account-bound' },
+  '帳號綁定': { cn: '账号绑定', tw: '帳號綁定', en: 'Account-bound' },
+  'cannot be traded or modified': { cn: '无法被交易或修改属性', tw: '無法被交易或修改屬性', en: 'Cannot be traded or modified' },
+  '无法被交易或修改属性': { cn: '无法被交易或修改属性', tw: '無法被交易或修改屬性', en: 'Cannot be traded or modified' },
+  '無法被交易或修改屬性': { cn: '无法被交易或修改属性', tw: '無法被交易或修改屬性', en: 'Cannot be traded or modified' }
+})
+
 const CLASSIC_INFLUENCE_KEYS = ['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord']
 
 const MOD_GROUP_SPECS = Object.freeze([
@@ -179,25 +206,204 @@ function displayLines(value) {
     .filter(Boolean)
 }
 
+function localizeRequirementKey(rawName, lang, locCtx) {
+  const cleaned = cleanTradeDisplayText(rawName)
+  if (!cleaned) return ''
+  const canonicalKey = cleaned.replace(/\s*[:：]\s*$/, '').trim().toLowerCase()
+  const mapped = REQUIREMENT_KEY_LABELS[canonicalKey]
+  if (mapped) return mapped[lang] || mapped.cn
+  if (locCtx?.localize && lang !== 'en') {
+    const hostHit = locCtx.listingLocalizer?.localizeRequirementTerm?.(cleaned, { locale: lang })
+    if (hostHit && hostHit !== cleaned) return hostHit
+    const fallback = localizeTextLine(cleaned, {
+      ...locCtx,
+      tables: ['heistjobs', 'characters', 'npcs', 'clientstrings']
+    })
+    if (fallback && fallback !== cleaned) return fallback
+  }
+  return cleaned.replace(/\s*[:：]\s*$/, '').trim()
+}
+
+function localizeRequirementValue(rawVal, lang, locCtx) {
+  const cleaned = cleanTradeDisplayText(rawVal)
+  if (!cleaned) return ''
+  if (/^[+-]?\d+(?:\.\d+)?%?$/.test(cleaned)) return cleaned
+  if (locCtx?.localize && lang !== 'en') {
+    const hostHit = locCtx.listingLocalizer?.localizeRequirementTerm?.(cleaned, { locale: lang })
+    if (hostHit && hostHit !== cleaned) return hostHit
+    const fallback = localizeTextLine(cleaned, {
+      ...locCtx,
+      tables: ['heistjobs', 'characters', 'npcs', 'clientstrings']
+    })
+    if (fallback && fallback !== cleaned) return fallback
+  }
+  return cleaned
+}
+
+function formatRequirementRow(row, lang, locCtx) {
+  const rawName = cleanTradeDisplayText(row?.name)
+  if (!rawName) return null
+  const values = Array.isArray(row?.values) ? row.values : []
+  const cleanedValues = values
+    .map((pair) => cleanTradeDisplayText(Array.isArray(pair) ? pair[0] : pair))
+    .filter(Boolean)
+
+  // displayMode === 3 或含 {0} 占位符模板（例如赏金猎人「Level {0} in {1}」->「欺诈（等级2）」）
+  if (Number(row?.displayMode) === 3 || /\{\d+\}/.test(rawName)) {
+    let template = rawName
+    if (locCtx?.localize && lang !== 'en') {
+      const tplHit = locCtx.listingLocalizer?.localizeRequirementTemplate?.(rawName, { locale: lang })
+        || localizeTextLine(rawName, { ...locCtx, tables: ['clientstrings'] })
+      if (tplHit && tplHit !== rawName) template = tplHit
+    }
+    const localizedArgs = cleanedValues.map((val) => localizeRequirementValue(val, lang, locCtx))
+    const rendered = template
+      .replace(/\{(\d+)\}/g, (token, idxStr) => {
+        const idx = Number(idxStr)
+        return localizedArgs[idx] != null ? localizedArgs[idx] : token
+      })
+      .replace(/^(?:Requires\s+|需要\s*)/i, '')
+      .trim()
+    if (rendered) {
+      return { name: rendered, value: '' }
+    }
+  }
+
+  // 纯文本需求（无 values），如「欺诈（等级 2）」或「Level 2 in Deception」
+  if (!cleanedValues.length) {
+    let text = rawName
+    if (locCtx?.localize && lang !== 'en') {
+      const heistMatch = rawName.match(/^Level\s+(\d+)\s+in\s+(.+)$/i)
+      if (heistMatch) {
+        const job = localizeRequirementValue(heistMatch[2], lang, locCtx)
+        const tpl = locCtx.listingLocalizer?.localizeRequirementTemplate?.('Level {0} in {1}', { locale: lang })
+          || localizeTextLine('Level {0} in {1}', { ...locCtx, tables: ['clientstrings'] })
+        if (tpl && tpl !== 'Level {0} in {1}' && job) {
+          text = tpl.replace(/\{0\}/g, heistMatch[1]).replace(/\{1\}/g, job)
+        }
+      }
+      if (text === rawName) {
+        const localized = localizeRequirementValue(rawName, lang, locCtx)
+        if (localized && localized !== rawName) text = localized
+      }
+    }
+    return { name: text, value: '' }
+  }
+
+  const name = localizeRequirementKey(rawName, lang, locCtx)
+  const value = cleanedValues
+    .map((val) => localizeRequirementValue(val, lang, locCtx))
+    .filter(Boolean)
+    .join(' / ')
+  if (!name) return null
+  return { name, value }
+}
+
+function localizeFlavourLines(lines, { localize = false, language = 'cn', resolver = null, listingLocalizer = null } = {}) {
+  if (!lines.length || !localize || language === 'en') return lines
+  if (listingLocalizer?.localizeFlavourText) {
+    try {
+      const hit = listingLocalizer.localizeFlavourText(lines, { locale: language })
+      if (Array.isArray(hit) && hit.length && hit.join('\n') !== lines.join('\n')) {
+        return hit
+      }
+    } catch { /* 安全回退 */ }
+  }
+  if (resolver && typeof resolver.localize === 'function') {
+    try {
+      const joined = lines.join('\n')
+      const whole = resolver.localize(joined, { locale: language, tables: ['flavourtext'] })
+      if (whole && whole !== joined) {
+        return displayLines(whole.split(/\r?\n/))
+      }
+      const perLine = lines.map((line) => {
+        const translated = resolver.localize(line, { locale: language, tables: ['flavourtext'] })
+        return translated || line
+      })
+      if (perLine.join('\n') !== joined) return perLine
+    } catch { /* 安全回退 */ }
+  }
+  return lines
+}
+
+function localizeReminderLine(note, { localize = false, language = 'cn', resolver = null, listingLocalizer = null } = {}) {
+  if (!note || !localize || language === 'en') return note
+  if (listingLocalizer?.localizeReminderText) {
+    try {
+      const hit = listingLocalizer.localizeReminderText(note, { locale: language })
+      if (hit && hit !== note) return hit
+    } catch { /* 安全回退 */ }
+  }
+  if (resolver && typeof resolver.localize === 'function') {
+    try {
+      const direct = resolver.localize(note, { locale: language, tables: ['remindertext'] })
+      if (direct && direct !== note) return direct
+      const wrapped = /^[（(][\s\S]+[）)]$/u.test(note) ? note : `(${note})`
+      if (wrapped !== note) {
+        const wrappedHit = resolver.localize(wrapped, { locale: language, tables: ['remindertext'] })
+        if (wrappedHit && wrappedHit !== wrapped) {
+          return wrappedHit.replace(/^[（(]([\s\S]+)[）)]$/u, '$1').trim() || wrappedHit
+        }
+      }
+    } catch { /* 安全回退 */ }
+  }
+  return note
+}
+
+function localizeAffixName(name, { localize = false, language = 'cn', resolver = null, listingLocalizer = null } = {}) {
+  if (!name || !localize || language === 'en') return name
+  if (listingLocalizer?.localizeModName) {
+    try {
+      const hit = listingLocalizer.localizeModName(name, { locale: language })
+      if (hit && hit !== name) return hit
+    } catch { /* 安全回退 */ }
+  }
+  if (resolver && typeof resolver.localize === 'function') {
+    try {
+      const hit = resolver.localize(name, { locale: language, tables: ['mods'] })
+      if (hit && hit !== name) return hit
+    } catch { /* 安全回退 */ }
+  }
+  return name
+}
+
 // 只转发市集确实提供的展示字段，不根据账号、物品类别或腐化状态猜测绑定。
-function listingDetails(item) {
+function listingDetails(item, { localize = false, language = 'cn', resolver = null, listingLocalizer = null } = {}) {
+  const locCtx = { localize, language, resolver, listingLocalizer }
   const requirements = []
   for (const row of Array.isArray(item.requirements) ? item.requirements : []) {
-    const name = cleanTradeDisplayText(row?.name)
-    const values = Array.isArray(row?.values) ? row.values : []
-    const value = values.map(pair => cleanTradeDisplayText(pair?.[0])).filter(Boolean).join(' / ')
-    if (name && value) requirements.push({ name, value })
+    const formatted = formatRequirementRow(row, language, locCtx)
+    if (formatted) requirements.push(formatted)
   }
+
   const bindingLabel = /^出售[获獲]得通[货貨](?:\s*[:：]\s*|$)/
-  const binding = (Array.isArray(item.properties) ? item.properties : [])
-    .find(prop => bindingLabel.test(prop?.name))
-  const bindingName = cleanTradeDisplayText(binding?.name)
-  const bindingValue = bindingName.replace(bindingLabel, '').trim() || cleanTradeDisplayText(binding?.values?.[0]?.[0])
-  const flavourText = displayLines(item.flavourText)
+  let bindingText = ''
+  for (const prop of Array.isArray(item.properties) ? item.properties : []) {
+    const cleanedName = cleanTradeDisplayText(prop?.name)
+    if (!cleanedName) continue
+    if (bindingLabel.test(cleanedName)) {
+      const bindingValue = cleanedName.replace(bindingLabel, '').trim() || cleanTradeDisplayText(prop?.values?.[0]?.[0])
+      if (bindingValue) {
+        const prefix = cleanedName.split(/[:：]/)[0].trim()
+        bindingText = `${prefix}：${bindingValue}`
+        break
+      }
+    }
+    const exactBinding = BINDING_EXACT_LABELS[cleanedName.toLowerCase()]
+    if (exactBinding) {
+      bindingText = exactBinding[language] || exactBinding.cn
+      break
+    }
+  }
+
+  const rawFlavourText = displayLines(item.flavourText)
+  const flavourText = rawFlavourText.length && item.identified !== false
+    ? localizeFlavourLines(rawFlavourText, locCtx)
+    : []
   return {
     ...(requirements.length ? { requirements } : {}),
-    ...(bindingValue ? { bindingText: bindingName.split(/[:：]/)[0].trim() + '：' + bindingValue } : {}),
-    ...(flavourText.length && item.identified !== false ? { flavourText } : {})
+    ...(bindingText ? { bindingText } : {}),
+    ...(flavourText.length ? { flavourText } : {})
   }
 }
 
@@ -820,6 +1026,31 @@ function localizeBaseType(rawText, item, { localize = false, language = 'cn', re
   return rawText
 }
 
+function isCorruptedImplicitEntry(item, spec, entry, modObjects = []) {
+  if (spec?.type !== 'implicit') return false
+  if (entry?.flags?.corrupted === true) return true
+  const entryDomain = String(entry?.domain || '').trim().toLowerCase()
+  if (entryDomain === 'corrupted' || entryDomain === 'vaal') return true
+  if (!item?.corrupted) return false
+
+  for (const mod of modObjects) {
+    if (!mod || typeof mod !== 'object') continue
+    if (mod.corrupted === true || mod.flags?.corrupted === true) return true
+    const modDomain = String(mod.domain || '').trim().toLowerCase()
+    if (modDomain === 'corrupted' || modDomain === 'vaal') return true
+    const tier = String(mod.tier || '').trim()
+    const name = cleanTradeDisplayText(mod.name)
+    if (/^C\d*$/i.test(tier)) return true
+    if (/corrupt|vaal|腐化|汙染|污染/i.test(`${tier} ${name}`)) return true
+    const isEldritchOrSynth = Boolean(item.synthesised)
+      || Boolean(item.searing || item.tangled)
+      || /^[PSE]\d+$/i.test(tier)
+      || /eldritch|exarch|eater|searing|tangled|synth|焚界|灭界|滅界|忆境|追憶/i.test(name)
+    if (!isEldritchOrSynth && Boolean(name)) return true
+  }
+  return false
+}
+
 function buildModGroups(item, { localize = false, language = 'cn', resolver = null, listingLocalizer = null, catalog = null } = {}) {
   const buckets = normalizeRawModEntries(item)
   const extMods = item?.extended?.mods && typeof item.extended.mods === 'object' ? item.extended.mods : {}
@@ -856,18 +1087,23 @@ function buildModGroups(item, { localize = false, language = 'cn', resolver = nu
           .filter(Boolean)
       }
 
+      const locCtx = { localize, language, resolver, listingLocalizer }
       const tierMeta = extractTierMeta(modObjects, spec.type, language)
       const slots = extractMagnitudeSlots(modObjects, statId)
-      const displayText = localizeTextLine(entry.rawText, { localize, language, resolver, listingLocalizer })
+      const displayText = localizeTextLine(entry.rawText, locCtx)
       const inline = buildInlineRangeSegments(displayText, slots, entry.rawText)
       const dynamicRanges = slots.filter((s) => !s.fixed && s.text).map((s) => s.text)
-      const names = [...new Set(modObjects.flatMap(mod => displayLines(mod?.name)))]
+      const names = [...new Set(modObjects.flatMap(mod => displayLines(mod?.name)).map(name => localizeAffixName(name, locCtx)))]
+      const reminders = entry.reminders?.length
+        ? entry.reminders.map(note => localizeReminderLine(note, locCtx))
+        : []
+      const corruptedImplicit = isCorruptedImplicitEntry(item, spec, entry, modObjects)
 
       return {
         text: displayText,
         ...(names.length && item.identified !== false ? { affixNames: names } : {}),
-        ...(entry.reminders?.length ? { reminders: entry.reminders } : {}),
-        ...(spec.type === 'implicit' && entry.flags?.corrupted === true ? { corruptedImplicit: true } : {}),
+        ...(reminders.length ? { reminders } : {}),
+        ...(corruptedImplicit ? { corruptedImplicit: true } : {}),
         inlineText: inline.inlineText,
         segments: inline.segments,
         ...(displayText !== entry.rawText ? { rawText: entry.rawText } : {}),
@@ -967,7 +1203,12 @@ export function buildListingItemPreview(entry, {
     ...(qualityInfo.value > 0 ? { quality: qualityInfo.value } : {}),
     ...(sockets ? { sockets } : {}),
     ...(statsSummary.length ? { statsSummary } : {}),
-    ...listingDetails(item),
+    ...listingDetails(item, {
+      localize: shouldLocalize,
+      language: lang,
+      resolver: localizationResolver,
+      listingLocalizer
+    }),
     ...(flags.length ? { flags } : {}),
     modGroups,
     ...(dust ? { dust } : {})

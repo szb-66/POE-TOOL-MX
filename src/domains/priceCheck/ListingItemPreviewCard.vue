@@ -15,20 +15,20 @@
       </div>
     </header>
     <section v-if="preview.statsSummary?.length || preview.quality > 0 || preview.sockets" class="lpc-section">
-      <div v-if="preview.quality > 0" class="lpc-chip quality">品质 +{{ preview.quality }}%</div>
+      <div v-if="preview.quality > 0" class="lpc-chip quality">{{ uiText.quality }} +{{ preview.quality }}%</div>
       <div v-for="stat in preview.statsSummary" :key="stat.key" class="lpc-stat-item">
         <small>{{ stat.label }}: </small><b>{{ stat.value }}</b>
       </div>
       <div v-if="preview.sockets" class="lpc-chip sockets" :title="preview.sockets.text">
-        {{ preview.sockets.count }}孔<template v-if="preview.sockets.maxLinks >= 4"> {{ preview.sockets.maxLinks }}连</template>
+        {{ socketsSummaryText(preview.sockets) }}
         {{ preview.sockets.text }}
       </div>
     </section>
     <section v-if="preview.itemLevel || preview.bindingText || preview.requirements?.length" class="lpc-section">
-      <div v-if="preview.itemLevel">物品等级: <b>{{ preview.itemLevel }}</b></div>
+      <div v-if="preview.itemLevel">{{ uiText.itemLevel }}: <b>{{ preview.itemLevel }}</b></div>
       <div v-if="preview.bindingText">{{ preview.bindingText }}</div>
-      <div v-if="preview.requirements?.length">需求
-        <span v-for="(req, i) in preview.requirements" :key="i">{{ i ? '、' : '' }}{{ req.name }} <b>{{ req.value }}</b></span>
+      <div v-if="preview.requirements?.length">{{ uiText.requires }}
+        <span v-for="(req, i) in preview.requirements" :key="i">{{ i ? uiText.reqSep : '' }}{{ req.name }}<template v-if="req.value">{{ ' ' }}<b>{{ req.value }}</b></template></span>
       </div>
     </section>
 
@@ -61,7 +61,7 @@
                 v-if="seg.isRange"
                 class="lpc-inline-range"
                 :class="rollToneClass(seg.rollPercent ?? mod.rollPercent)"
-                :title="seg.rollPercent != null ? `该数值在当前阶位区间约 ${seg.rollPercent}%` : '词条浮动区间'"
+                :title="rangeTitle(seg.rollPercent)"
               >{{ seg.text }}</span>
               <template v-else>{{ seg.text }}</template>
             </template>
@@ -83,10 +83,10 @@
         </span>
       </div>
       <div v-if="preview.dust.q20Dust > preview.dust.currentDust" class="lpc-dust-q20">
-        20%品质 {{ formatNumber(preview.dust.q20Dust) }}
+        {{ uiText.q20Quality }} {{ formatNumber(preview.dust.q20Dust) }}
       </div>
     </footer>
-    <div v-if="inline && pinned" class="lpc-chip pinned-chip">已展开</div>
+    <div v-if="inline && pinned" class="lpc-chip pinned-chip">{{ uiText.pinned }}</div>
   </article>
 </template>
 
@@ -115,6 +115,57 @@ const GROUP_BADGES = {
 }
 
 const lang = computed(() => (props.language === 'en' || props.language === 'tw' ? props.language : 'cn'))
+
+const UI_TEXTS = {
+  cn: {
+    quality: '品质',
+    itemLevel: '物品等级',
+    requires: '需求',
+    reqSep: '、',
+    q20Quality: '20%品质',
+    pinned: '已展开',
+    rangeFallback: '词条浮动区间'
+  },
+  tw: {
+    quality: '品質',
+    itemLevel: '物品等級',
+    requires: '需求',
+    reqSep: '、',
+    q20Quality: '20%品質',
+    pinned: '已展開',
+    rangeFallback: '詞綴浮動區間'
+  },
+  en: {
+    quality: 'Quality',
+    itemLevel: 'Item Level',
+    requires: 'Requires',
+    reqSep: ', ',
+    q20Quality: '20% Quality',
+    pinned: 'Pinned',
+    rangeFallback: 'Modifier roll range'
+  }
+}
+
+const uiText = computed(() => UI_TEXTS[lang.value] || UI_TEXTS.cn)
+
+function socketsSummaryText(sockets) {
+  if (!sockets) return ''
+  const count = Number(sockets.count) || 0
+  const maxLinks = Number(sockets.maxLinks) || 0
+  if (lang.value === 'en') {
+    const socketPart = `${count} ${count === 1 ? 'Socket' : 'Sockets'}`
+    return maxLinks >= 4 ? `${socketPart} ${maxLinks}L` : socketPart
+  }
+  const linkUnit = lang.value === 'tw' ? '連' : '连'
+  return maxLinks >= 4 ? `${count}孔 ${maxLinks}${linkUnit}` : `${count}孔`
+}
+
+function rangeTitle(rollPercent) {
+  if (rollPercent == null) return uiText.value.rangeFallback
+  if (lang.value === 'en') return `Roll is ~${rollPercent}% within this tier`
+  if (lang.value === 'tw') return `該數值在目前階位區間約 ${rollPercent}%`
+  return `该数值在当前阶位区间约 ${rollPercent}%`
+}
 // 挂单的 typeLine 可能已经包含魔法词缀。未鉴定时优先使用裸底材。
 const titleLines = computed(() => {
   const item = props.preview
@@ -268,7 +319,7 @@ function formatNumber(value) {
 .is-inline { width: min(100%, 480px); margin-inline: auto; }
 .rarity-unique, .rarity-uniquefoil {
   --edge: #b45c28;
-  --ink: #b45e18;
+  --ink: #df7c2e;
   --banner: url('./art/unique.png');
   --slice: 58;
   --height: 67;
@@ -318,11 +369,19 @@ function formatNumber(value) {
 }
 .lpc-section { margin: 4px 6px; line-height: 1.35; }
 .lpc-section b { color: #fff; font-weight: normal; }
+.lpc-stat-item small { font-size: inherit; }
 .lpc-flag { margin-inline: 4px; }
 .lpc-flavour { color: var(--ink); font-style: italic; white-space: pre-line; }
 .lpc-reminder { color: #aaa; font-style: italic; white-space: pre-line; }
 .lpc-chip.quality, .lpc-flag.tone-info { color: #8fd4ff; }
-.lpc-chip.pinned-chip, .lpc-flag.tone-warn { color: #f4c675; }
+.lpc-flag.tone-warn { color: #f4c675; }
+.lpc-chip.pinned-chip {
+  margin: 8px 6px 0;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--edge) 48%, transparent);
+  color: #f4c675;
+  font-size: var(--overlay-font-size-xs);
+}
 .lpc-flag.tone-danger { color: #ff3838; }
 .lpc-section + .lpc-section::before {
   content: '';
@@ -344,10 +403,24 @@ function formatNumber(value) {
 .lpc-mod-text {
   display: block;
   white-space: pre-line;
-  color: #9999ff;
+  color: #8c90ff;
   font-size: calc(17px * var(--overlay-font-scale));
   line-height: 1.25;
 }
+.mod-type-fractured .lpc-mod-text { color: #c8b47e; }
+.mod-type-crafted .lpc-mod-text { color: #b4c8ff; }
+.mod-type-enchant .lpc-mod-text { color: #8fd8e8; }
+.mod-type-utility .lpc-mod-text { color: #9ad9d4; }
+.mod-type-veiled .lpc-mod-text { color: #cba6f7; }
+.mod-type-mutated .lpc-mod-text { color: #d5a6ff; }
+.mod-type-scourge .lpc-mod-text { color: #e891ad; }
+.mod-type-crucible .lpc-mod-text { color: #f0a36f; }
+.lpc-mod-badge.badge-fractured { color: #c8b47e; }
+.lpc-mod-badge.badge-crafted { color: #b4c8ff; }
+.lpc-mod-badge.badge-enchant { color: #8fd8e8; }
+.lpc-mod-badge.badge-veiled { color: #cba6f7; }
+.lpc-mod-badge.badge-scourge { color: #e891ad; }
+.lpc-mod-badge.badge-crucible { color: #f0a36f; }
 .is-matched .lpc-mod-text::before {
   content: '◆ ';
   color: #e2bb6a;

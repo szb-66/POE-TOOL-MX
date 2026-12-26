@@ -553,7 +553,238 @@ test('前端浮窗回归：非 reset 的 idle 帧不会清空主体，且无 mod
       assert.deepEqual(title.children().map((_, el) => $(el).text()).get(), lines)
       assert.equal(title.hasClass('double'), lines.length === 2)
     }
+
+    // 3. P1-2：国际服英文界面挂单详情彻底无中英混杂（品质/孔连/物等/需求/20%品质/已展开/腐化基底/标签）
+    const enPreview = buildListingItemPreview({
+      id: 'intl-en-full',
+      listing: { price: { amount: 12, currency: 'chaos' } },
+      item: {
+        frameType: 3,
+        name: "Ventor's Gamble",
+        typeLine: 'Gold Ring',
+        baseType: 'Gold Ring',
+        ilvl: 85,
+        corrupted: true,
+        properties: [
+          { name: 'Quality', values: [['+15%', 1]], type: 6 },
+          { name: 'Account-bound', values: [] }
+        ],
+        sockets: [
+          { group: 0, attr: 'S', sColour: 'R' },
+          { group: 0, attr: 'D', sColour: 'G' },
+          { group: 0, attr: 'I', sColour: 'B' },
+          { group: 0, attr: 'S', sColour: 'R' }
+        ],
+        requirements: [
+          { name: 'Level', values: [['65', 0]], displayMode: 0 },
+          { name: 'Str', values: [['80', 0]], displayMode: 0 },
+          { name: 'Level {0} in {1}', values: [['2', 0], ['Deception', 0]], displayMode: 3 }
+        ],
+        implicitMods: [{ description: '+19% to Chaos Resistance', flags: { corrupted: true } }],
+        explicitMods: [
+          { description: '+48 to maximum Life', reminderText: ['(Life protects you from death)'] }
+        ],
+        flavourText: ['God blesses those who bless themselves.'],
+        extended: { category: 'accessories', ar: 67 }
+      }
+    }, { serverMode: 'international', language: 'en' })
+    const enCardHtml = await renderToString(createSSRApp(ListingItemPreviewCard, {
+      preview: enPreview,
+      language: 'en',
+      inline: true,
+      pinned: true
+    }))
+    const $en = load(enCardHtml)
+    const enText = $en.text()
+    assert.doesNotMatch(enText, /[\u3400-\u9fff]/u, `英文界面挂单详情不应残留任何中文：${enText}`)
+    assert.match(enText, /Quality \+15%/)
+    assert.match(enText, /4 Sockets 4L/)
+    assert.match(enText, /Item Level:\s*85/)
+    assert.match(enText, /Account-bound/)
+    assert.match(enText, /Requires\s+Level\s+65,\s*Str\s+80,\s*Level 2 in Deception/)
+    assert.match(enText, /Corrupted implicit/)
+    assert.match(enText, /Corrupted/)
+    assert.match(enText, /Pinned/)
+
+    // 未腐化英文传奇（含 q20Dust）核验 "20% Quality" 与无中文残留
+    const enQ20Preview = buildListingItemPreview({
+      id: 'intl-en-q20',
+      listing: { price: { amount: 10, currency: 'chaos' } },
+      item: {
+        frameType: 3,
+        name: "Ventor's Gamble",
+        typeLine: 'Gold Ring',
+        baseType: 'Gold Ring',
+        ilvl: 85,
+        extended: { category: 'accessories' }
+      }
+    }, { serverMode: 'international', language: 'en' })
+    const enQ20Text = load(await renderToString(createSSRApp(ListingItemPreviewCard, {
+      preview: enQ20Preview,
+      language: 'en'
+    }))).text()
+    assert.doesNotMatch(enQ20Text, /[\u3400-\u9fff]/u)
+    assert.match(enQ20Text, /Thaumaturgic Dust/)
+    assert.match(enQ20Text, /20% Quality/)
   } finally {
     await server.close()
   }
+})
+
+test('盲审定向回归：P1-1/P1-2/P2-1~P2-4 覆盖样式、国际服全字段汉化、边缘回包解析与腐化基底区分', () => {
+  // P1-1: .section-heading h3 必须重置透明底色避免遮挡 group.png
+  const overlayVue = readRepoFile('src/domains/priceCheck/PriceCheckOverlayView.vue')
+  assert.match(overlayVue, /\.section-heading h3\s*\{[^}]*background:\s*transparent/)
+
+  // P2-1 / P2-3 / P2-4: 属性名 <small> 等字号、词缀类型正文区分色、固定展开底标间距与传奇标题提亮
+  const cardVue = readRepoFile('src/domains/priceCheck/ListingItemPreviewCard.vue')
+  assert.match(cardVue, /\.lpc-stat-item small\s*\{[^}]*font-size:\s*inherit/)
+  assert.match(cardVue, /\.mod-type-fractured\s+\.lpc-mod-text\s*\{[^}]*color:\s*#c8b47e/i)
+  assert.match(cardVue, /\.mod-type-crafted\s+\.lpc-mod-text\s*\{[^}]*color:\s*#b4c8ff/i)
+  assert.match(cardVue, /\.lpc-chip\.pinned-chip\s*\{[^}]*margin:\s*8px 6px 0[^}]*border-top:/s)
+  assert.match(cardVue, /\.rarity-unique,\s*\.rarity-uniquefoil\s*\{[^}]*--ink:\s*#df7c2e/i)
+  assert.doesNotMatch(cardVue, /--ink:\s*#b45e18/i)
+
+  // P1-2 + P2-2: 词库接入 flavourtext / remindertext / mods::Name / heistjobs / clientstrings
+  const localizer = createListingLocalizer([
+    ...buildSampleDictionaryEntries(),
+    { kind: 'dat', table: 'flavourtext', id: 'UniqueShieldStr13', field: 'Text', en: '"The newcomers warn of doom.\r\nWhy fear the fire?"\r\n- Maxarius', cn: '“新来之人警告毁灭。\r\n为何惧怕火焰？”\r\n— 玛萨留斯', tw: '「新來之人警告毀滅。」' },
+    { kind: 'dat', table: 'remindertext', id: 'ReminderTextPoison', field: 'Text', en: '(Poison deals Chaos Damage over time)', cn: '（中毒造成持续混沌伤害）', tw: '（中毒造成持續混沌傷害）' },
+    { kind: 'dat', table: 'mods', id: 'LocalIncreasedEvasionRating6', field: 'Name', en: 'Phased', cn: '相位的', tw: '相位的' },
+    { kind: 'dat', table: 'mods', id: 'FlaskBuffStunRecoveryWhileHealing', field: 'Name', en: 'of Stiffness', cn: '僵固之', tw: '剛度之' },
+    { kind: 'dat', table: 'heistjobs', id: 'Deception', field: 'Name', en: 'Deception', cn: '欺诈', tw: '詐欺' },
+    { kind: 'dat', table: 'clientstrings', id: 'ItemDisplayHeistJobRequirement', field: 'Text', en: 'Level {0} in {1}', cn: '{1}（等级{0}）', tw: '等級 {0} 於 {1}' }
+  ])
+
+  const intlCnPreview = buildListingItemPreview({
+    id: 'intl-cn-full',
+    item: {
+      frameType: 2,
+      name: 'Miracle Band',
+      typeLine: 'Vaal Regalia',
+      baseType: 'Vaal Regalia',
+      ilvl: 86,
+      properties: [{ name: '<<set:MS>>Account-bound', values: [] }],
+      requirements: [
+        { name: 'Level', values: [['68', 0]], displayMode: 0 },
+        { name: 'Str', values: [['107', 0]], displayMode: 0 },
+        { name: 'Dex', values: [['76', 0]], displayMode: 0 },
+        { name: 'Int', values: [['76', 0]], displayMode: 0 },
+        { name: 'Class:', values: [['Witch', 0]], displayMode: 0 },
+        { name: 'Level {0} in {1}', values: [['2', 0], ['Deception', 0]], displayMode: 3 },
+        { name: '欺诈（等级 3）' }
+      ],
+      explicitMods: [
+        {
+          description: '+92 to maximum Life',
+          domain: 'explicit',
+          hash: 'stat.explicit.stat_3299347043',
+          reminderText: ['(Poison deals Chaos Damage over time)', 'Unmapped Reminder Note'],
+          mods: [
+            { name: 'Phased', tier: 'P1', magnitudes: [{ min: '80', max: '99' }] },
+            { name: 'of Stiffness', tier: 'S2', magnitudes: [] },
+            { name: 'UnmappedAffixName', tier: '', magnitudes: [] }
+          ]
+        }
+      ],
+      flavourText: ['"The newcomers warn of doom.', 'Why fear the fire?"', '- Maxarius']
+    }
+  }, {
+    serverMode: 'international',
+    language: 'cn',
+    listingLocalizer: localizer
+  })
+
+  assert.equal(intlCnPreview.bindingText, '账号绑定')
+  assert.deepEqual(intlCnPreview.requirements, [
+    { name: '等级', value: '68' },
+    { name: '力量', value: '107' },
+    { name: '敏捷', value: '76' },
+    { name: '智慧', value: '76' },
+    { name: '职业', value: 'Witch' },
+    { name: '欺诈（等级2）', value: '' },
+    { name: '欺诈（等级 3）', value: '' }
+  ])
+  assert.deepEqual(intlCnPreview.flavourText, ['“新来之人警告毁灭。', '为何惧怕火焰？”', '— 玛萨留斯'])
+  const mod0 = intlCnPreview.modGroups[0].mods[0]
+  assert.deepEqual(mod0.affixNames, ['相位的', '僵固之', 'UnmappedAffixName'])
+  assert.deepEqual(mod0.reminders, ['（中毒造成持续混沌伤害）', 'Unmapped Reminder Note'])
+
+  // P2-2: bindingLabel 先经 cleanTradeDisplayText 清洗（处理 <<set:...>> 控制标签）
+  const cnBinding1 = buildListingItemPreview({
+    item: {
+      frameType: 3,
+      name: '三重扣',
+      typeLine: '网眼手套',
+      properties: [{ name: '<<set:MS>>出售获得通货：非绑定' }]
+    }
+  })
+  assert.equal(cnBinding1.bindingText, '出售获得通货：非绑定')
+
+  const cnBinding2 = buildListingItemPreview({
+    item: {
+      frameType: 3,
+      name: '三重扣',
+      typeLine: '网眼手套',
+      properties: [{ name: '<<set:MS>>出售获得通货', values: [['<<set:MS>>绑定', 0]] }]
+    }
+  })
+  assert.equal(cnBinding2.bindingText, '出售获得通货：绑定')
+
+  // P2-2: corruptedImplicit 多形态识别且绝不误伤已腐化装备上未瓦变的普通基底 / 忆境 / 古灵基底
+  const corruptedByDomain = buildListingItemPreview({
+    item: {
+      frameType: 3, name: '三重扣', typeLine: '网眼手套', corrupted: true,
+      implicitMods: [{ description: '+19% 混沌抗性', domain: 'corrupted' }]
+    }
+  })
+  assert.equal(corruptedByDomain.modGroups[0].mods[0].corruptedImplicit, true)
+
+  const corruptedByExtendedTier = buildListingItemPreview({
+    item: {
+      frameType: 3, name: '三重扣', typeLine: '网眼手套', corrupted: true,
+      implicitMods: ['+19% 混沌抗性'],
+      extended: {
+        mods: { implicit: [{ name: '', tier: 'C1', magnitudes: [{ hash: 'implicit.stat_2923486259', min: '19', max: '29' }] }] },
+        hashes: { implicit: [['implicit.stat_2923486259', [0]]] }
+      }
+    }
+  })
+  assert.equal(corruptedByExtendedTier.modGroups[0].mods[0].corruptedImplicit, true)
+
+  const corruptedNormalImplicitNotMisclassified = buildListingItemPreview({
+    item: {
+      frameType: 3, name: '赌神芬多', typeLine: '金光戒指', corrupted: true,
+      implicitMods: ['物品稀有度提高 14%'],
+      extended: {
+        mods: { implicit: [{ name: '', tier: '', magnitudes: [{ hash: 'implicit.stat_3917489142', min: '6', max: '15' }] }] },
+        hashes: { implicit: [['implicit.stat_3917489142', [0]]] }
+      }
+    }
+  })
+  assert.equal(corruptedNormalImplicitNotMisclassified.modGroups[0].mods[0].corruptedImplicit, undefined)
+
+  const corruptedEldritchNotMisclassified = buildListingItemPreview({
+    item: {
+      frameType: 2, name: '暗影护手', typeLine: '网眼手套', corrupted: true, searing: true,
+      implicitMods: ['火焰抗性 +12%'],
+      extended: {
+        mods: { implicit: [{ name: 'of the Searing Exarch', tier: 'E1', magnitudes: [] }] },
+        hashes: { implicit: [['implicit.stat_3372524247', [0]]] }
+      }
+    }
+  })
+  assert.equal(corruptedEldritchNotMisclassified.modGroups[0].mods[0].corruptedImplicit, undefined)
+
+  const corruptedSynthNotMisclassified = buildListingItemPreview({
+    item: {
+      frameType: 2, name: '忆境之戒', typeLine: '金光戒指', corrupted: true, synthesised: true,
+      implicitMods: ['最大生命提高 6%'],
+      extended: {
+        mods: { implicit: [{ name: 'Synthesised', tier: '', magnitudes: [] }] },
+        hashes: { implicit: [['implicit.stat_life', [0]]] }
+      }
+    }
+  })
+  assert.equal(corruptedSynthNotMisclassified.modGroups[0].mods[0].corruptedImplicit, undefined)
 })
