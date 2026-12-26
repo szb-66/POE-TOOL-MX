@@ -1332,6 +1332,7 @@ class MapMechanicRollerSession:
         include_title_ocr: bool,
         fast_skip_body_ocr: bool,
         hint_icon_size: int | None,
+        skip_full_coverage: bool = False,
     ) -> tuple[dict[str, Any] | None, np.ndarray | None, tuple[int, int], tuple[int, int] | None]:
         """全窗口直检未命中时，复用 Watcher 同款 540p 预筛候选 ROI 逐一局部定位（消除 Watcher 与洗词启动差异）。"""
         if full_frame is None or full_frame.size == 0:
@@ -1345,6 +1346,16 @@ class MapMechanicRollerSession:
             return None, None, (0, 0), None
         if not has_cand or not cand_rois:
             return None, None, (0, 0), None
+
+        if skip_full_coverage:
+            full_area = float(max(1, fw * fh))
+            cand_rois = [
+                roi
+                for roi in cand_rois
+                if (max(0, roi[2] - roi[0]) * max(0, roi[3] - roi[1])) / full_area < 0.72
+            ]
+            if not cand_rois:
+                return None, None, (0, 0), None
 
         if anchor is not None:
             ax, ay = float(anchor[0]), float(anchor[1])
@@ -2085,6 +2096,7 @@ class MapMechanicRollerSession:
                                 include_title_ocr=False,
                                 fast_skip_body_ocr=True,
                                 hint_icon_size=locked_icon_size,
+                                skip_full_coverage=True,
                             )
                             if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
                                 frame = pf_sub
@@ -2125,6 +2137,7 @@ class MapMechanicRollerSession:
                             include_title_ocr=False,
                             fast_skip_body_ocr=True,
                             hint_icon_size=locked_icon_size,
+                            skip_full_coverage=True,
                         )
                         if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
                             frame = pf_sub
@@ -2172,6 +2185,7 @@ class MapMechanicRollerSession:
                                     include_title_ocr=False,
                                     fast_skip_body_ocr=True,
                                     hint_icon_size=locked_icon_size,
+                                    skip_full_coverage=True,
                                 )
                                 if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
                                     frame = pf_sub
@@ -2209,6 +2223,7 @@ class MapMechanicRollerSession:
                                         include_title_ocr=False,
                                         fast_skip_body_ocr=True,
                                         hint_icon_size=None,
+                                        skip_full_coverage=True,
                                     )
                                     if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
                                         frame = pf_sub

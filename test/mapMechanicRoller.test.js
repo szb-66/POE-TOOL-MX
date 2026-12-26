@@ -9983,3 +9983,181 @@ print(json.dumps({'ok': True, 'cr1': cr1, 'cr2': cr2, 'box3': list(box3)}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('回归(暮色沙丘暗地慢/超时)：单侧暗地粘连纯黑分层锁卡、39%居中金色分隔线 fastBodyOcr 与巨型 prefilter ROI 去重', () => {
+  const pyCheck = `
+import json, sys, threading, time
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as vis
+import map_mechanic_roller as mmr
+
+templates = {k: art for k, _n, art in vis.load_currency_templates()}
+engine = vis.get_ocr_engine()
+vis.warmup_ocr_engine(engine)
+
+def build_dusk_dunes_scene(W, H):
+    scale_x = W / 2000.0
+    scale_y = H / 1081.0
+    # 模拟暮色沙丘暗色调地图：左侧大片暗绿地面(max_ch=16..34)紧贴卡片左沿，右侧亮绿草地(max_ch=68)，
+    # 使默认 dark_thr=44 形成单侧暗地粘连(roi_dark_ratio>0.55 且 spans_full_roi=False)
+    img = np.full((H, W, 3), (12, 22, 16), dtype=np.uint8)
+    cx = int(round(412 * scale_x))
+    cy = int(round(281 * scale_y))
+    cw = int(round(396 * scale_x))
+    hdr_h = int(round(56 * scale_y))
+    by1 = cy + hdr_h
+    bh = int(round(138 * scale_y))
+    by2 = by1 + bh
+
+    # 卡片左侧 12px 暗绿边缝(max_ch=32) + 更左大片暗坑(max_ch=16)
+    seam_w = max(8, int(round(12 * scale_x)))
+    img[:, max(0, cx - seam_w):cx] = (18, 32, 24)
+    # 卡片右侧亮绿草地(max_ch=68)与散落金色/蓝色地面特效噪声
+    img[:, cx + cw:] = (28, 68, 48)
+    for nx in range(int(round(920 * scale_x)), int(round(1650 * scale_x)), max(60, int(round(110 * scale_x)))):
+        for ny in range(int(round(220 * scale_y)), int(round(760 * scale_y)), max(60, int(round(130 * scale_y)))):
+            cv2.circle(img, (nx, ny), max(6, int(round(9 * scale_x))), (165, 115, 70), -1)
+            cv2.rectangle(img, (nx + 16, ny + 8), (nx + 36, ny + 20), (35, 130, 175), -1)
+
+    # 双行稀有金色标题栏 + 纯黑正文盒(max_ch=6)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (20, 26, 32), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (62, 148, 198), max(2, int(round(2 * scale_y))))
+    orn_w = int(round(44 * scale_x))
+    cv2.rectangle(img, (cx + 4, cy + 4), (cx + orn_w, by1 - 4), (58, 142, 188), -1)
+    cv2.rectangle(img, (cx + cw - orn_w, cy + 4), (cx + cw - 4, by1 - 4), (58, 142, 188), -1)
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (4, 6, 5), -1)
+
+    # 仅占正文宽度 39% 的居中金色细分隔线（旧阈值 >=45% 必然漏检导致 fastBodyOcr 作废回退 Det）
+    div_y = by1 + int(round(34 * scale_y))
+    div_w = int(round(cw * 0.39))
+    div_x1 = cx + (cw - div_w) // 2
+    div_h = max(2, int(round(2 * scale_y)))
+    cv2.rectangle(img, (div_x1, div_y), (div_x1 + div_w, div_y + div_h), (56, 102, 134), -1)
+
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', max(14, int(round(18 * scale_y))))
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', max(13, int(round(16 * scale_y))))
+    draw.text((cx + int(round(145 * scale_x)), cy + int(round(4 * scale_y))), '虬结 植株', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + int(round(150 * scale_x)), cy + int(round(28 * scale_y))), '鲜活根须', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + int(round(132 * scale_x)), by1 + int(round(8 * scale_y))), '由神圣动物守卫', font=font_body, fill=(195, 195, 195))
+    affixes = [
+        '额外生成 6 只稀有 3 阶神圣动物',
+        '遭遇战完成时释放的荒林鬼灵提高 73%',
+        '神圣动物掉落的命能数量提高 93%',
+        '3 阶神圣动物额外掉落一叠未知命运卡',
+    ]
+    for idx, txt in enumerate(affixes):
+        ly = by1 + int(round((40 + idx * 22) * scale_y))
+        draw.text((cx + int(round(26 * scale_x)), ly), txt, font=font_body, fill=(136, 136, 255))
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+    # 下方混沌石 + 重铸石托盘
+    icon_h = max(28, int(round(H * 0.0345)))
+    ty = by2 + max(10, int(round(14 * scale_y)))
+    slot_step = int(round(icon_h * 1.65))
+    start_x = cx + (cw - slot_step - icon_h) // 2
+    for idx, key in enumerate(('chaos', 'scouring')):
+        art = templates[key]
+        iw = max(8, int(round(icon_h * art.shape[1] / art.shape[0])))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * slot_step
+        pad = max(4, icon_h // 7)
+        cv2.rectangle(img, (ix - pad, ty - pad), (ix + iw + pad, ty + icon_h + pad), (14, 16, 16), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        patch = img[ty:ty + icon_h, ix:ix + iw].astype(np.float32)
+        img[ty:ty + icon_h, ix:ix + iw] = np.uint8(scaled[:, :, :3] * alpha + patch * (1.0 - alpha))
+
+    return img, {'x': cx, 'y': cy, 'width': cw, 'height': by2 - cy, 'by1': by1, 'by2': by2, 'div_rel_y': div_y - by1}
+
+# 1. 验证 1080p 与 4K 暗地单侧粘连场景：精准锁卡、不腰斩、39% 居中分隔线检出、fastBodyOcr=True、零双倍通货扫描
+metrics_summary = {}
+for tag, (W, H) in [('1080p', (2000, 1081)), ('4K', (3840, 2160))]:
+    scene, gt = build_dusk_dunes_scene(W, H)
+    # 校验 39% 宽度居中金色分隔线直接检出
+    raw_body = scene[gt['by1']:gt['by2'], gt['x']:gt['x'] + gt['width']]
+    det_div = vis._find_body_divider_y(raw_body)
+    assert det_div is not None and abs(det_div - gt['div_rel_y']) <= max(4, int(round(H * 0.005))), (tag, det_div, gt['div_rel_y'])
+
+    # 模拟热键锚点在卡片正中（首帧 initial_anchor_roi）与无锚点全图
+    anc = (gt['x'] + gt['width'] / 2.0, gt['y'] + gt['height'] / 2.0)
+    init_roi = mmr._compute_initial_anchor_roi(anc, W, H)
+    assert init_roi is not None
+    ox, oy, rw, rh = init_roi
+    obs_init = vis.analyze_mechanic_frame(
+        scene[oy:oy + rh, ox:ox + rw],
+        anchor=anc,
+        engine=engine,
+        include_title_ocr=False,
+        fast_skip_body_ocr=True,
+        roi_offset=(ox, oy),
+        full_frame_size=(W, H),
+    )
+    assert obs_init['found'] is True, f'{tag} 暗地单侧粘连首帧不应漏检'
+    assert obs_init['fastBodyOcr'] is True, f'{tag} 应走 fastBodyOcr 不因 39% 分隔线回退 Det: {obs_init["metrics"]}'
+    assert obs_init['trayAnchoredRecovery'] is False, f'{tag} 不应腰斩正文触发双倍通货扫描: {obs_init["bodyRegion"]}'
+    assert abs(obs_init['cardRegion']['width'] - gt['width']) <= max(16, int(round(W * 0.015))), (tag, obs_init['cardRegion'], gt)
+    assert obs_init['bodyRegion']['height'] >= int(round((gt['by2'] - gt['by1']) * 0.85)), (tag, obs_init['bodyRegion'], gt)
+    assert obs_init['currencyKeys'] == ['chaos', 'scouring'], (tag, obs_init['currencyKeys'])
+    assert len(obs_init['affixLines']) == 4, (tag, obs_init['affixLines'])
+
+    # 校验无锚点全图扫描同样精准检出
+    obs_full = vis.analyze_mechanic_frame(
+        scene,
+        anchor=None,
+        engine=engine,
+        include_title_ocr=False,
+        fast_skip_body_ocr=True,
+    )
+    assert obs_full['found'] is True and obs_full['fastBodyOcr'] is True and obs_full['currencyKeys'] == ['chaos', 'scouring'], (tag, obs_full['metrics'], obs_full.get('currencyKeys'))
+
+    # 校验追踪 ROI + 锁定 iconSize 稳态路径
+    icon_sz = mmr._extract_locked_icon_size(obs_init)
+    trk_roi = mmr._compute_tracking_roi(obs_init['cardRegion'], W, H)
+    tox, toy, trw, trh = trk_roi
+    obs_trk = vis.analyze_mechanic_frame(
+        scene[toy:toy + trh, tox:tox + trw],
+        anchor=anc,
+        engine=engine,
+        include_title_ocr=False,
+        fast_skip_body_ocr=True,
+        roi_offset=(tox, toy),
+        full_frame_size=(W, H),
+        hint_icon_size=icon_sz,
+    )
+    assert obs_trk['found'] is True and obs_trk['fastBodyOcr'] is True and obs_trk['trayAnchoredRecovery'] is False
+    assert obs_trk['currencyKeys'] == ['chaos', 'scouring']
+    metrics_summary[tag] = {'init': obs_init['metrics'], 'trk': obs_trk['metrics']}
+
+# 2. 验证巨型 prefilter ROI (>=72% 全图面积) 在 skip_full_coverage=True 时直接跳过，绝不重复全图扫描；小 ROI 正常放行
+sess = mmr.MapMechanicRollerSession({'preset': {'strategy': 'chaos', 'targetGroups': []}, 'playSoundOnStop': False}, stop_event=threading.Event(), engine=engine)
+dummy_full = np.zeros((1080, 1920, 3), dtype=np.uint8)
+analyze_calls = []
+orig_pf = mmr.fast_screen_has_card_candidate
+orig_call = mmr._call_analyze_frame
+try:
+    mmr.fast_screen_has_card_candidate = lambda frame, full_frame_size=None: (True, [(0, 10, 1920, 960)])
+    mmr._call_analyze_frame = lambda *a, **kw: (analyze_calls.append(kw.get('roi_offset')), {'found': False})[1]
+    res_skip = sess._analyze_via_prefilter_rois(
+        dummy_full, anchor=None, engine=engine, include_title_ocr=False, fast_skip_body_ocr=True, hint_icon_size=None, skip_full_coverage=True
+    )
+    assert res_skip[0] is None and len(analyze_calls) == 0, f'巨型全图 prefilter ROI 必须跳过防双倍全图扫描: {analyze_calls}'
+
+    # 小聚焦 ROI (<72% 面积) 应正常放行
+    mmr.fast_screen_has_card_candidate = lambda frame, full_frame_size=None: (True, [(350, 220, 900, 620)])
+    res_small = sess._analyze_via_prefilter_rois(
+        dummy_full, anchor=None, engine=engine, include_title_ocr=False, fast_skip_body_ocr=True, hint_icon_size=None, skip_full_coverage=True
+    )
+    assert len(analyze_calls) == 1 and analyze_calls[0] == (350, 220), analyze_calls
+finally:
+    mmr.fast_screen_has_card_candidate = orig_pf
+    mmr._call_analyze_frame = orig_call
+
+print(json.dumps({'ok': True, 'metrics': metrics_summary}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})

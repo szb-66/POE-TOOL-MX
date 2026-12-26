@@ -2137,13 +2137,76 @@ def _extract_body_box(
         return c_sl, c_sr
 
     # 全暗背景或碎石暗影粘连兜底：
-    # - 非全暗背景(roi_dark_ratio<0.55)下常规宽度簇失效或左右边触及内部边界时，优先尝试 2D 实心密度分离（剥离紧贴卡片侧边的沙漠岩石裂隙）；
-    # - 全暗背景(roi_dark_ratio>=0.55)保持原有标题栏高对比度水平带锚定路径不变。
+    # - 暗色调地图（如暮色沙丘 max_ch≈22~42 暗绿地面）下，default dark_thr=44 易把正文纯黑盒（max_ch<=16）
+    #   与单侧/双侧暗地粘成一片；优先用纯黑收紧阈值（20/26）精准切出卡片正文 [sl, sr]，零开销影响亮背景；
+    # - 非全暗背景(roi_dark_ratio<0.55)下常规宽度簇失效或左右边触及内部边界时，尝试 2D 实心密度分离；
+    # - 连纯黑收紧都无法分离的全黑地图，放宽至单侧撞边也允许进入标题栏高对比度水平带锚定兜底。
+    def _find_sl_sr_via_tight_dark() -> tuple[int, int, int, np.ndarray, np.ndarray] | None:
+        if int(np.count_nonzero(text_in_dark)) < 16:
+            return None
+        k_tnear = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5))
+        # 紧致水平闭运算核（<=9px）：卡片正文内部字符已由 t_text/t_halo 覆盖，无需 36px 宽核；
+        # 窄核可防止跨过卡片外侧 10~15px 的微亮边缝把远处暗黑地面重新桥接进正文盒！
+        t_hk = cv2.getStructuringElement(cv2.MORPH_RECT, (min(9, max(5, int(round(img_w * 0.004)))), 1))
+        for tight_thr in (18, 24):
+            t_dark = max_ch <= tight_thr
+            t_dark_ratio = float(np.mean(t_dark))
+            if t_dark_ratio < 0.04 or t_dark_ratio >= 0.62:
+                continue
+            t_near = cv2.dilate(np.uint8(t_dark) * 255, k_tnear) > 0
+            t_text = text_in_dark & t_near
+            t_body = t_dark | t_text | (text_halo & t_near) | (bar_in_body & t_near)
+            t_filled = cv2.morphologyEx(np.uint8(t_body) * 255, cv2.MORPH_CLOSE, t_hk) > 0
+            t_rows = _find_longest_true_runs_per_row(t_filled, min_valid_w, max_valid_w)
+            if len(t_rows) < 14:
+                continue
+            t_pool = t_rows
+            t_text_rows = np.flatnonzero(np.count_nonzero(t_text, axis=1) >= 3)
+            if t_text_rows.size > 0:
+                t_pad = max(20, int(round(img_h * 0.024)))
+                t_lo = max(0, int(t_text_rows[0]) - t_pad)
+                t_hi = min(t_filled.shape[0] - 1, int(t_text_rows[-1]) + t_pad)
+                tb_rows = [row for row in t_rows if t_lo <= row[0] <= t_hi]
+                if len(tb_rows) >= 14:
+                    t_pool = tb_rows
+            t_cl = _find_best_width_cluster(t_pool)
+            if len(t_cl) < 14 and t_pool is not t_rows:
+                t_cl = _find_best_width_cluster(t_rows)
+            if len(t_cl) < 14:
+                continue
+            t_sl = int(round(float(np.median([row[1] for row in t_cl]))))
+            t_sr = int(round(float(np.median([row[2] for row in t_cl]))))
+            if t_sr - t_sl < min_valid_w or t_sr - t_sl > max_valid_w:
+                continue
+            t_leaks = (rx1 > 0 and t_sl <= 2) or (rx2 < roi_w and t_sr >= roi.shape[1] - 2)
+            if t_leaks:
+                continue
+            return t_sl, t_sr, tight_thr, t_filled, t_dark
+        return None
+
     used_2d_density_lr = False
+    used_tight_dark = False
+    eff_dark_thr = dark_thr
     roi_dark_ratio = float(np.mean(dark_strict))
     spans_full_roi = roi_dark_ratio >= 0.60 and sr - sl >= roi.shape[1] - 4 and roi.shape[1] > min_valid_w + 16
     side_edge_leak = (rx1 > 0 and sl <= 2) or (rx2 < roi_w and sr >= roi.shape[1] - 2)
-    if roi_dark_ratio < 0.55 and (sr - sl < min_valid_w or side_edge_leak):
+    outer_edge_touch = sl <= 2 or sr >= roi.shape[1] - 2
+    if dark_thr == 44 and roi_dark_ratio >= 0.35 and (
+        sr - sl < min_valid_w or spans_full_roi or side_edge_leak or outer_edge_touch
+    ):
+        tight_res = _find_sl_sr_via_tight_dark()
+        if tight_res is not None:
+            t_sl, t_sr, t_thr, t_filled, t_dark = tight_res
+            improved_width = (sr - sl < min_valid_w) or spans_full_roi or side_edge_leak or ((t_sr - t_sl) <= (sr - sl) - 12)
+            if improved_width:
+                sl, sr = t_sl, t_sr
+                eff_dark_thr = t_thr
+                filled = t_filled
+                dark_strict = t_dark
+                spans_full_roi = False
+                side_edge_leak = False
+                used_tight_dark = True
+    if not used_tight_dark and roi_dark_ratio < 0.55 and (sr - sl < min_valid_w or side_edge_leak):
         dens_lr = _find_sl_sr_via_2d_density()
         if dens_lr is not None:
             d_sl, d_sr = dens_lr
@@ -2160,16 +2223,17 @@ def _extract_body_box(
             if not d_leaks and not drops_card_text:
                 sl, sr = d_sl, d_sr
                 spans_full_roi = False
+                side_edge_leak = False
                 used_2d_density_lr = True
-    if sr - sl < min_valid_w or spans_full_roi:
-        anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.55 else None
+    if sr - sl < min_valid_w or spans_full_roi or (side_edge_leak and roi_dark_ratio >= 0.48):
+        anchored = _anchor_body_via_header_band() if roi_dark_ratio >= 0.48 else None
         if anchored is not None:
             sl, sr, st, sb = anchored
             used_header_anchor = True
         elif sr - sl < min_valid_w or spans_full_roi:
             return None
 
-    real_body = (max_ch <= dark_thr) | text_in_dark | text_halo
+    real_body = (max_ch <= eff_dark_thr) | text_in_dark | text_halo
     used_strict_rocky_trim = used_2d_density_lr
     if not used_header_anchor:
         # 按 [sl, sr] 区间覆盖率筛选所有正文行（向量化一次计算全部行，兼容个别行左侧/右侧粘连血条）
@@ -2486,7 +2550,7 @@ def _extract_body_box(
     k_icon_w = max(8, int(round(img_h * 0.008)))
     k_icon_h = max(20, int(round(img_h * 0.019)))
     nt_bright_thr = max(55, dark_thr + 14)
-    all_dark_thr = max(42, dark_thr - 2)
+    all_dark_thr = max(18, eff_dark_thr + 2) if used_tight_dark else max(42, dark_thr - 2)
     # 先以 3×3 闭运算填平通货图标内部 1~2px 暗色雕纹（单行文字行高 10~18px 仍远小于 k_icon_h 严格为 0）
     bright_solid_u8 = cv2.morphologyEx(
         np.uint8((max_ch >= nt_bright_thr) & (~bar_dil)) * 255,
@@ -3124,6 +3188,23 @@ def locate_mechanic_cards(
                         best_fast_cand is None or cand_up_fx["score"] > best_fast_cand["score"]
                     ):
                         best_fast_cand = cand_up_fx
+            # 若 upper_anchor_box 仅因为人为底切线 u_y2 将卡片腰斩成半截残卡，顺手在完整 anchor_box 上用 fx 阈值补救完整卡片
+            if (
+                best_fast_cand is not None
+                and anchor_box is not None
+                and float(best_fast_cand["cardBox"][3]) * scale >= float(upper_anchor_box[3]) - 6.0
+                and (best_fast_cand["cardBox"][3] - best_fast_cand["bodyTop"]) < full_h * 0.11
+            ):
+                for fx_dark_thr in (58, 66):
+                    cand_full_fx = _eval_fast_box(anchor_box, dark_thr=fx_dark_thr)
+                    if (
+                        cand_full_fx is not None
+                        and not _is_suspect_below_tooltip(cand_full_fx)
+                        and (cand_full_fx["cardBox"][3] - cand_full_fx["bodyTop"])
+                        > (best_fast_cand["cardBox"][3] - best_fast_cand["bodyTop"]) + max(16, int(round(full_h * 0.02)))
+                    ):
+                        best_fast_cand = cand_full_fx
+                        break
         if best_fast_cand is not None:
             return [
                 _build_located_card_dict(
@@ -3277,37 +3358,53 @@ def locate_mechanic_cards(
         pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if eff_w < max(48, int(full_ww * 0.035)) else 0)
         coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + eff_w + pad_x), min(wh, y + h + pad_y)))
 
-    if anchor_scaled is not None and len(coarse_boxes) > 2:
-        ax_ord, ay_ord = anchor_scaled
-
-        def _coarse_anchor_dist(box: tuple[int, int, int, int]) -> float:
-            bx1_o, by1_o, bx2_o, by2_o = box
-            dx_o = max(0.0, bx1_o - ax_ord, ax_ord - bx2_o)
-            dy_o = max(0.0, by1_o - ay_ord, ay_ord - by2_o)
-            return math.hypot(dx_o, dy_o)
-
-        if anchor_box is not None and coarse_boxes and coarse_boxes[0] == anchor_box:
-            coarse_boxes = [coarse_boxes[0], *sorted(coarse_boxes[1:], key=_coarse_anchor_dist)]
-        else:
-            coarse_boxes.sort(key=_coarse_anchor_dist)
-
-    candidates: list[dict[str, Any]] = []
-    seen_body_boxes: set[tuple[int, int, int, int]] = set()
+    # 去重、预筛并对非锚点候选框按「锚点距离 + 蓝/红词缀与亮边框质量」优先级排序与预算限流：
+    # 暗黑/特效密集场景下真卡优先排入前 1~3 位直接命中 break，无卡空屏也绝不在 50+ 地面阴影上空耗数百毫秒。
+    red_strict_rank = (
+        (work_masks["r"] >= 135)
+        & (cv2.subtract(work_masks["r"], work_masks["g"]) >= 80)
+        & (cv2.subtract(work_masks["r"], work_masks["b"]) >= 80)
+        & (~work_masks["solid_red_bar"])
+    )
+    chroma_rank_u8 = np.uint8(work_masks["blue_text"] | red_strict_rank) * 255
+    anchor_box_set = set(anchor_search_boxes)
     seen_coarse_boxes: set[tuple[int, int, int, int]] = set()
-
+    ordered_anchor_boxes: list[tuple[int, int, int, int]] = []
+    scored_other_boxes: list[tuple[float, tuple[int, int, int, int]]] = []
     for coarse_box in coarse_boxes:
         ckey = (coarse_box[0] // 8, coarse_box[1] // 8, coarse_box[2] // 8, coarse_box[3] // 8)
         if ckey in seen_coarse_boxes:
             continue
         seen_coarse_boxes.add(ckey)
-        # 快速过滤既无文字又无亮边框的纯暗地面噪声块，避免全屏扫描在几十个阴影轮廓上空跑 _extract_body_box
-        if coarse_box not in anchor_search_boxes:
-            cb_x1, cb_y1, cb_x2, cb_y2 = coarse_box
-            if (
-                cv2.countNonZero(text_mask[cb_y1:cb_y2, cb_x1:cb_x2]) < 8
-                and cv2.countNonZero(border_mask[cb_y1:cb_y2, cb_x1:cb_x2]) < 40
-            ):
-                continue
+        if coarse_box in anchor_box_set:
+            ordered_anchor_boxes.append(coarse_box)
+            continue
+        cb_x1, cb_y1, cb_x2, cb_y2 = coarse_box
+        t_px = int(cv2.countNonZero(text_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
+        b_px = int(cv2.countNonZero(border_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
+        if t_px < 8 and b_px < 40:
+            continue
+        br_px = int(cv2.countNonZero(chroma_rank_u8[cb_y1:cb_y2, cb_x1:cb_x2]))
+        area_c = max(1, (cb_x2 - cb_x1) * (cb_y2 - cb_y1))
+        quality_score = min(br_px, 4000) * 2.0 + min(t_px, 3000) * 0.4 + min(b_px, 6000) * 0.25 - (area_c / max(1.0, full_ww * full_wh)) * 1200.0
+        if anchor_scaled is not None:
+            ax_ord, ay_ord = anchor_scaled
+            dx_o = max(0.0, cb_x1 - ax_ord, ax_ord - cb_x2)
+            dy_o = max(0.0, cb_y1 - ay_ord, ay_ord - cb_y2)
+            dist_norm_o = math.hypot(dx_o, dy_o) / max(1.0, math.hypot(full_ww, full_wh))
+            rank_score = quality_score - dist_norm_o * 12000.0
+        else:
+            rank_score = quality_score
+        scored_other_boxes.append((rank_score, coarse_box))
+
+    scored_other_boxes.sort(key=lambda item: item[0], reverse=True)
+    max_other_boxes = 20 if limit == 1 else 28
+    pruned_coarse_boxes = ordered_anchor_boxes + [box for _sc, box in scored_other_boxes[:max_other_boxes]]
+
+    candidates: list[dict[str, Any]] = []
+    seen_body_boxes: set[tuple[int, int, int, int]] = set()
+
+    for coarse_box in pruned_coarse_boxes:
         body_scaled = _extract_body_box(work, coarse_box, ref_size=(full_ww, full_wh), full_masks=work_masks)
         if body_scaled is None:
             continue
@@ -4210,17 +4307,29 @@ def _segment_body_text_lines(
     if divider_y is not None and 0 <= divider_y < bh:
         fg[max(0, divider_y - 2) : min(bh, divider_y + 3), :] = False
 
-    # 剥离贯穿全宽的极细水平分隔线（如金色/银色横线：连续水平线段 >= 42% 宽度，或高覆盖且非蓝/红/特殊字行）
+    # 剥离贯穿全宽或居中连续的极细水平分隔线（如金色/银色横线：连续水平线段 >= 30% 宽度且占该行前景 >= 85%，或高覆盖且非蓝/红字行）
     row_cov = np.mean(fg, axis=1)
     blue_red_cov = np.mean(masks["blue_text"] | masks["red_text"], axis=1)
     hr_list: list[int] = []
     min_hr_run = max(30, int(round(bw * 0.42)))
+    min_centered_hr_run = max(44, int(round(bw * 0.30)))
+    min_edge_border_run = max(40, int(round(bw * 0.70)))
     for row_idx in range(bh):
         rc = float(row_cov[row_idx])
-        if rc >= 0.62 and float(blue_red_cov[row_idx]) < 0.05:
+        if (row_idx <= 2 or row_idx >= bh - 3) and rc >= 0.70 and _row_max_true_run(fg[row_idx]) >= min_edge_border_run:
             hr_list.append(row_idx)
-        elif rc >= 0.45 and float(blue_red_cov[row_idx]) < 0.05 and _row_max_true_run(fg[row_idx]) >= min_hr_run:
+            continue
+        if float(blue_red_cov[row_idx]) >= 0.05:
+            continue
+        if rc >= 0.62:
             hr_list.append(row_idx)
+        elif rc >= 0.45 and _row_max_true_run(fg[row_idx]) >= min_hr_run:
+            hr_list.append(row_idx)
+        elif rc >= 0.28:
+            row_px = int(np.count_nonzero(fg[row_idx]))
+            max_run = _row_max_true_run(fg[row_idx])
+            if max_run >= min_centered_hr_run and row_px > 0 and (max_run / float(row_px)) >= 0.85:
+                hr_list.append(row_idx)
     if hr_list:
         fg[hr_list, :] = False
         key_text = key_text.copy()
@@ -4392,6 +4501,13 @@ def _fast_ocr_body_lines(
             )
             if is_tiny_corner_noise:
                 continue
+            # 极矮（<=0.8%H）且不含蓝/红词缀像素的水平装饰细线残留直接忽略，避免整批作废已高置信认出的全部词缀行
+            is_thin_non_chroma_rule = (
+                (y2 - y1) <= max(8, int(round(frame_height * 0.008)))
+                and int(np.count_nonzero((body_masks["blue_text"] | body_masks["red_text"])[y1:y2, x1:x2])) < 8
+            )
+            if is_thin_non_chroma_rule:
+                continue
             # 若该行有明显蓝/红/特殊颜色词缀文字像素却识别失败，立即回退 Det 防止漏行
             if int(np.count_nonzero(key_text[y1:y2, x1:x2])) >= 45:
                 return None
@@ -4477,13 +4593,39 @@ def _find_body_divider_y(body_bgr: np.ndarray) -> int | None:
     not_blue = (b - r) < 25
     mask = np.uint8(bright_line & not_blue)
     row_cov = mask.mean(axis=1)
+    min_solid_run = max(44, int(round(bw * 0.28)))
+
+    def _is_divider_row(row_idx: int) -> bool:
+        cov = float(row_cov[row_idx])
+        if cov >= 0.45:
+            return True
+        if cov < 0.28:
+            return False
+        row_bool = mask[row_idx] > 0
+        row_px = int(np.count_nonzero(row_bool))
+        if row_px < min_solid_run:
+            return False
+        padded = np.concatenate(([False], row_bool, [False]))
+        diffs = np.diff(padded.astype(np.int8))
+        starts = np.flatnonzero(diffs == 1)
+        ends = np.flatnonzero(diffs == -1)
+        if starts.size == 0:
+            return False
+        lens = ends - starts
+        best_i = int(np.argmax(lens))
+        best_len = int(lens[best_i])
+        if best_len < min_solid_run or (best_len / float(row_px)) < 0.85:
+            return False
+        run_cx = (float(starts[best_i]) + float(ends[best_i])) * 0.5
+        return bw * 0.25 <= run_cx <= bw * 0.75
+
     y = max(10, int(bh * 0.10))
     y_end = min(bh - 10, int(bh * 0.72))
     max_thick = max(6, int(round(bh * 0.03)))
     while y < y_end:
-        if row_cov[y] >= 0.45:
+        if _is_divider_row(y):
             band_end = y
-            while band_end + 1 < y_end and row_cov[band_end + 1] >= 0.38:
+            while band_end + 1 < y_end and (row_cov[band_end + 1] >= 0.38 or _is_divider_row(band_end + 1)):
                 band_end += 1
             band_thick = band_end - y + 1
             if band_thick <= max_thick:
