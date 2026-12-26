@@ -17,6 +17,11 @@ import * as _m1_Vue from 'vue'
 import { createPriceCheckPreview as _m1_createPriceCheckPreview } from '../src/domains/priceCheck/priceCheckPreview.js'
 import { clearSelectionForStats as _m1_clearSelectionForStats, formatPropertyTooltip as _m1_formatPropertyTooltip, formatStatTooltip as _m1_formatStatTooltip, priceCheckHabitUi as _m1_priceCheckHabitUi, restoreAutoSelectionForStats as _m1_restoreAutoSelectionForStats } from '../src/domains/priceCheck/priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController as _m1_createDistributionLoadController, shouldShowManualDistributionLoad as _m1_shouldShowManualDistributionLoad } from '../src/domains/priceCheck/priceCheckDistributionUi.js'
+import { resolvePriceCurrencyDefaultLabel as _m1_resolvePriceCurrencyDefaultLabel, resolvePriceDisplay as _m1_resolvePriceDisplay } from '../src/domains/priceCheck/priceCurrencyIcons.js'
+import { formatAnalysisRulesTag as _m1_formatAnalysisRulesTag, normalizeAnalysisRulesInfo as _m1_normalizeAnalysisRulesInfo } from '../src/domains/priceCheck/priceCheckErrorReport.js'
+import { buildPriceCheckErrorGuide as _m1_buildPriceCheckErrorGuide } from '../src/domains/priceCheck/priceCheckErrorGuide.js'
+import { currentServer as _m1_currentServer } from '../src/utils/serverContext.js'
+import { shouldShowErrorFeedbackButton as _m1_shouldShowErrorFeedbackButton } from '../shared/errorFeedbackPolicy.js'
 import { PRICE_CHECK_RARITY_OPTIONS as _m1_PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS as _m1_PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES as _m1_PRICE_CHECK_STAT_TYPES } from '../shared/priceCheckMetadata.js'
 import { OVERLAY_FONT_SCALE_PRESETS as _m1_OVERLAY_FONT_SCALE_PRESETS, normalizeOverlayFontScaleConfig as _m1_normalizeOverlayFontScaleConfig, resolveOverlayFontScaleFactor as _m1_resolveOverlayFontScaleFactor, resolveOverlayFontScalePercent as _m1_resolveOverlayFontScalePercent } from '../shared/overlayFontScale.js'
 import _m2_test from 'node:test'
@@ -641,6 +646,15 @@ await (async () => {
   const priceCheckHabitUi = _m1_priceCheckHabitUi
   const createDistributionLoadController = _m1_createDistributionLoadController
   const shouldShowManualDistributionLoad = _m1_shouldShowManualDistributionLoad
+  const resolvePriceCurrencyDefaultLabel = _m1_resolvePriceCurrencyDefaultLabel
+  const resolvePriceDisplay = _m1_resolvePriceDisplay
+  const formatAnalysisRulesTag = _m1_formatAnalysisRulesTag
+  const normalizeAnalysisRulesInfo = _m1_normalizeAnalysisRulesInfo
+  const buildPriceCheckErrorGuide = _m1_buildPriceCheckErrorGuide
+  const currentServer = _m1_currentServer
+  const shouldShowErrorFeedbackButton = _m1_shouldShowErrorFeedbackButton
+  const thaumaturgicDustIcon = new URL('../src/domains/priceCheck/art/thaumaturgic-dust.png', import.meta.url).href
+  const ListingItemPreviewCard = { name: 'ListingItemPreviewCard', render: () => null }
   const PRICE_CHECK_RARITY_OPTIONS = _m1_PRICE_CHECK_RARITY_OPTIONS
   const PRICE_CHECK_STATE_FILTERS = _m1_PRICE_CHECK_STATE_FILTERS
   const PRICE_CHECK_STAT_TYPES = _m1_PRICE_CHECK_STAT_TYPES
@@ -683,13 +697,19 @@ async function mountOverlay(openOfficial, initialSnapshot = null) {
   }
   const component = new Function(
     'Vue', 'useSettingsStore', 'useOverlayFontScale', 'OVERLAY_FONT_SCALE_PRESETS', 'resolveOverlayFontScaleFactor',
-    'electronApi', 'ArrowDown', 'PRICE_CHECK_RARITY_OPTIONS', 'PRICE_CHECK_STATE_FILTERS', 'PRICE_CHECK_STAT_TYPES',
+    'electronApi', 'ArrowDown', 'thaumaturgicDustIcon', 'currentServer', 'shouldShowErrorFeedbackButton',
+    'ListingItemPreviewCard', 'formatAnalysisRulesTag', 'normalizeAnalysisRulesInfo', 'buildPriceCheckErrorGuide',
+    'resolvePriceCurrencyDefaultLabel', 'resolvePriceDisplay',
+    'PRICE_CHECK_RARITY_OPTIONS', 'PRICE_CHECK_STATE_FILTERS', 'PRICE_CHECK_STAT_TYPES',
     'clearSelectionForStats', 'formatPropertyTooltip', 'formatStatTooltip', 'priceCheckHabitUi', 'restoreAutoSelectionForStats',
     'createDistributionLoadController', 'shouldShowManualDistributionLoad',
     `${compiled}; return component`
   )(
     Vue, () => ({ globalShortcuts: {} }), useOverlayFontScale, OVERLAY_FONT_SCALE_PRESETS, resolveOverlayFontScaleFactor,
-    api, { render: () => null }, PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES,
+    api, { render: () => null }, thaumaturgicDustIcon, currentServer, shouldShowErrorFeedbackButton,
+    ListingItemPreviewCard, formatAnalysisRulesTag, normalizeAnalysisRulesInfo, buildPriceCheckErrorGuide,
+    resolvePriceCurrencyDefaultLabel, resolvePriceDisplay,
+    PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES,
     clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats,
     createDistributionLoadController, shouldShowManualDistributionLoad
   )
