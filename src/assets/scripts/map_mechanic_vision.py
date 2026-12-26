@@ -1891,23 +1891,50 @@ def _extract_body_box(
         & (cv2.subtract(r, b) >= 80)
         & (~masks["solid_red_bar"])
     )
-    # 剥离亮沙地/红褐岩石地形上的 2D 实心暖色色块，保留 1080p 缩放下细笔画的暗金/橙/红词缀文字，
-    # 防止沙漠碎石暗裂隙通过 gold_text/orange_text/red_text 与卡片正文左右粘连塌缩。
-    warm_text = masks["gold_text"] | masks["orange_text"] | masks["red_text"]
-    if np.any(warm_text):
-        k_blob = max(5, int(round(img_h * 0.005)))
-        blob_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_blob, k_blob))
-        warm_blob = cv2.morphologyEx(np.uint8(warm_text) * 255, cv2.MORPH_OPEN, blob_kernel) > 0
-        if np.any(warm_blob):
-            warm_blob_dil = cv2.dilate(np.uint8(warm_blob) * 255, blob_kernel) > 0
-            clean_body_text = body_text_union & (~warm_blob_dil)
+    # 剥离亮沙地/雪地/冰岩/紫球地形上的 2D 实心色块，保留 1080p 缩放下细笔画的词缀文字，
+    # 防止沙漠碎石暗裂隙与雪地冰岩通过 white_text/gold_text/orange_text/blue_text 与卡片正文左右粘连或拉偏宽度簇。
+    k_blob = max(5, int(round(img_h * 0.005)))
+    blob_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_blob, k_blob))
+    dark_dens_k = max(11, int(round(img_h * 0.014))) | 1
+    dark_local_dens = cv2.blur(dark_strict.astype(np.float32), (dark_dens_k, dark_dens_k))
+    # 卡片正文内部的真实文字（含单测合成实心矩形条）邻域均被暗底包围；卡外雪地/蓝灰冰岩仅借单像素暗裂隙触发 near_dark_local，局部暗底密度极低
+    min_text_dark_dens = 0.22 if dark_thr > 44 else 0.28
+    in_dark_context = dark_local_dens >= min_text_dark_dens
+
+    terrain_special_text = (
+        masks["gold_text"]
+        | masks["orange_text"]
+        | masks["red_text"]
+        | masks["white_text"]
+        | masks["cyan_text"]
+        | masks["purple_text"]
+    )
+    if np.any(terrain_special_text):
+        terrain_blob = cv2.morphologyEx(np.uint8(terrain_special_text) * 255, cv2.MORPH_OPEN, blob_kernel) > 0
+        if np.any(terrain_blob):
+            terrain_blob_dil = cv2.dilate(np.uint8(terrain_blob) * 255, blob_kernel) > 0
+            # 仅剥离处于低暗底密度地形或实心大色块的非文字区域（保护暗底内的合成矩形白/金词缀条）
+            strip_terrain = terrain_blob_dil & (~in_dark_context | (~masks["white_text"] & ~masks["cyan_text"] & ~masks["purple_text"]))
+            clean_body_text = body_text_union & (~strip_terrain)
         else:
             clean_body_text = body_text_union
     else:
         clean_body_text = body_text_union
+    # 卡外亮白雪地/浅灰石板即便边缘紧贴卡片暗边也不得通过 white_text 渗入正文盒
+    clean_body_text = clean_body_text & (~(masks["white_text"] & (~in_dark_context)))
+
+    # 剥离卡外蓝灰冰岩/水体（在低暗底密度地形上命中 blue_text），绝不误伤卡片暗底内的真实蓝字（含 5 行密集词缀）或合成蓝条
+    blue_dark_ok = dark_local_dens >= (0.16 if dark_thr > 44 else 0.20)
+    if np.any(blue_text):
+        blue_blob = cv2.morphologyEx(np.uint8(blue_text) * 255, cv2.MORPH_OPEN, blob_kernel) > 0
+        clean_blue_text = blue_text & blue_dark_ok & (~(blue_blob & (~in_dark_context)))
+    else:
+        clean_blue_text = blue_text
+
+    strict_chroma_text = (clean_blue_text | red_strict_text) & near_dark_text & (~health_bar_pix)
     text_in_dark = (
-        ((blue_text | red_strict_text) & near_dark_text)
-        | (clean_body_text & near_dark_local)
+        strict_chroma_text
+        | (clean_body_text & near_dark_local & in_dark_context)
     ) & (~health_bar_pix)
     text_dil1 = (
         cv2.dilate(
@@ -1916,7 +1943,7 @@ def _extract_body_box(
         )
         > 0
     )
-    text_halo = (blue_halo & near_dark_text) | (text_dil1 & (max_ch >= 39) & (max_ch <= 165) & (~health_bar_pix))
+    text_halo = (blue_halo & near_dark_text & in_dark_context) | (text_dil1 & (max_ch >= 39) & (max_ch <= 165) & (~health_bar_pix))
     bar_in_body = bar_dil & vertical_dark_bridge
 
     body_pix = dark_strict | text_in_dark | text_halo | bar_in_body
@@ -2017,17 +2044,59 @@ def _extract_body_box(
     used_header_anchor = False
     sl = sr = st = sb = 0
     if len(valid_rows) >= 14:
-        # 正文盒宽度在绝大多数行里高度一致：优先在包含正文多色文字的垂直带内寻找出现频次最高的宽度簇（±6px），
-        # 避免暗色地面或宽托盘在正文下方形成更长暗带把宽度簇拉偏。
-        roi_text_rows = np.flatnonzero(np.count_nonzero(text_in_dark, axis=1) >= 3)
+        # 正文盒宽度在绝大多数行里高度一致：优先锁定包含暗底内纯净蓝/红词缀文字的主垂直带与水平重叠行，
+        # 彻底隔绝正文下方暗色树根/掉落物标签或上方地形建筑抢占宽度簇导致卡片左右削边！
         cluster_pool = valid_rows
-        if roi_text_rows.size > 0:
-            band_pad = max(20, int(round(img_h * 0.024)))
-            t_lo = max(0, int(roi_text_rows[0]) - band_pad)
-            t_hi = min(filled.shape[0] - 1, int(roi_text_rows[-1]) + band_pad)
-            text_band_rows = [row for row in valid_rows if t_lo <= row[0] <= t_hi]
-            if len(text_band_rows) >= 14:
-                cluster_pool = text_band_rows
+        band_pad = max(20, int(round(img_h * 0.024)))
+        chroma_rows = np.flatnonzero(np.count_nonzero(strict_chroma_text, axis=1) >= 3)
+        selected_chroma_band = False
+        if chroma_rows.size > 0:
+            chroma_gap = max(24, int(round(img_h * 0.032)))
+            c_segs: list[list[int]] = []
+            for r_idx in chroma_rows.tolist():
+                if c_segs and r_idx - c_segs[-1][-1] <= chroma_gap:
+                    c_segs[-1].append(r_idx)
+                else:
+                    c_segs.append([r_idx])
+
+            def _chroma_seg_score(seg: list[int]) -> tuple[int, int, int]:
+                s0, s1 = seg[0], seg[-1] + 1
+                px_cnt = int(np.count_nonzero(strict_chroma_text[s0:s1, :]))
+                if anchor_y is not None and len(c_segs) > 1:
+                    ay_local = anchor_y - float(ry1)
+                    est_top = float(s0) - max(36.0, img_h * 0.052)
+                    est_bot = float(s1) + max(48.0, img_h * 0.090)
+                    dist = max(0.0, est_top - ay_local, ay_local - est_bot)
+                    direct = 1 if dist <= 0.0 else 0
+                    bucket = -int(dist // max(8.0, img_h * 0.012))
+                    return (direct, bucket, px_cnt)
+                return (0, 0, px_cnt)
+
+            best_c_seg = max(c_segs, key=_chroma_seg_score)
+            c_s0, c_s1 = best_c_seg[0], best_c_seg[-1] + 1
+            c_cols = np.flatnonzero(np.count_nonzero(strict_chroma_text[c_s0:c_s1, :], axis=0) >= 1)
+            c_lo = max(0, c_s0 - band_pad)
+            c_hi = min(filled.shape[0] - 1, (c_s1 - 1) + band_pad)
+            if c_cols.size > 0:
+                cx_lo, cx_hi = int(c_cols[0]), int(c_cols[-1])
+                chroma_band_rows = [
+                    row for row in valid_rows
+                    if c_lo <= row[0] <= c_hi and row[2] >= cx_lo and row[1] <= cx_hi
+                ]
+            else:
+                chroma_band_rows = [row for row in valid_rows if c_lo <= row[0] <= c_hi]
+            if len(chroma_band_rows) >= 14:
+                cluster_pool = chroma_band_rows
+                selected_chroma_band = True
+
+        if not selected_chroma_band:
+            roi_text_rows = np.flatnonzero(np.count_nonzero(text_in_dark, axis=1) >= 3)
+            if roi_text_rows.size > 0:
+                t_lo = max(0, int(roi_text_rows[0]) - band_pad)
+                t_hi = min(filled.shape[0] - 1, int(roi_text_rows[-1]) + band_pad)
+                text_band_rows = [row for row in valid_rows if t_lo <= row[0] <= t_hi]
+                if len(text_band_rows) >= 14:
+                    cluster_pool = text_band_rows
 
         best_cluster = _find_best_width_cluster(cluster_pool)
         if len(best_cluster) < 14 and cluster_pool is not valid_rows:
@@ -2048,13 +2117,11 @@ def _extract_body_box(
         if len(solid_rows) < 12:
             return None
         cand_pool = solid_rows
-        chroma_rows = np.flatnonzero(
-            np.count_nonzero((blue_text | red_strict_text) & near_dark_text & (~health_bar_pix), axis=1) >= 3
-        )
-        if chroma_rows.size > 0:
+        chroma_rows_d = np.flatnonzero(np.count_nonzero(strict_chroma_text, axis=1) >= 3)
+        if chroma_rows_d.size > 0:
             b_pad = max(16, int(round(img_h * 0.020)))
-            c_lo = max(0, int(chroma_rows[0]) - b_pad)
-            c_hi = min(solid_2d.shape[0] - 1, int(chroma_rows[-1]) + b_pad)
+            c_lo = max(0, int(chroma_rows_d[0]) - b_pad)
+            c_hi = min(solid_2d.shape[0] - 1, int(chroma_rows_d[-1]) + b_pad)
             chroma_solid = [row for row in solid_rows if c_lo <= row[0] <= c_hi]
             if len(chroma_solid) >= 12:
                 cand_pool = chroma_solid
@@ -2081,7 +2148,16 @@ def _extract_body_box(
         if dens_lr is not None:
             d_sl, d_sr = dens_lr
             d_leaks = (rx1 > 0 and d_sl <= 2) or (rx2 < roi_w and d_sr >= roi.shape[1] - 2)
-            if not d_leaks:
+            # 若原 [sl, sr] 有效宽度内包含大量蓝/红词缀文字，而 2D 密度收缩把右侧/左侧词缀文字切掉 >=15%，
+            # 说明原粗框偏窄而非碎石粘连，拒绝截断并留给后续 _allow_expand 外扩粗框完整提取卡片！
+            drops_card_text = False
+            if sr - sl >= min_valid_w and not d_leaks:
+                orig_chroma = int(np.count_nonzero(strict_chroma_text[:, sl:sr]))
+                if orig_chroma >= 40:
+                    kept_chroma = int(np.count_nonzero(strict_chroma_text[:, d_sl:d_sr]))
+                    if kept_chroma < orig_chroma * 0.85:
+                        drops_card_text = True
+            if not d_leaks and not drops_card_text:
                 sl, sr = d_sl, d_sr
                 spans_full_roi = False
                 used_2d_density_lr = True
@@ -2160,16 +2236,52 @@ def _extract_body_box(
             used_header_anchor = True
         else:
             st, sb = seg_res
-            # 裁剪左右外沿可能因侧边血条闭运算粘连进来的非正文列（仅保留含真实暗底或正文像素的列，且绝不裁切暗底内蓝/鲜红词缀文字！）
-            red_strict_edge = (
-                (r >= 135)
-                & (cv2.subtract(r, g) >= 80)
-                & (cv2.subtract(r, b) >= 80)
-                & (~masks["solid_red_bar"])
-            )
-            strict_chroma_text = (blue_text | red_strict_edge) & near_dark_text & (~health_bar_pix)
+            # 1) 切断因水平闭运算跨越亮雪地/地面缝隙误焊进来的卡外暗图腾/暗岩石（存在 >=5px 连续低暗底无词缀竖沟时按主词缀段切割）
+            col_dark_or_bar = np.mean((dark_strict | bar_in_body)[st:sb, sl:sr], axis=0)
             col_body_ratio = np.mean(real_body[st:sb, sl:sr], axis=0)
             col_chroma_text = np.count_nonzero(strict_chroma_text[st:sb, sl:sr], axis=0)
+            col_any_text = np.count_nonzero(text_in_dark[st:sb, sl:sr], axis=0)
+            valley_mask = (col_dark_or_bar < 0.22) & (col_body_ratio < 0.45) & ((col_chroma_text == 0) | ((col_dark_or_bar < 0.16) & (col_chroma_text <= 4)))
+            min_valley_w = max(5, int(round(img_w * 0.003)))
+            if np.any(valley_mask):
+                valleys: list[tuple[int, int]] = []
+                v_i = 0
+                v_len = len(valley_mask)
+                while v_i < v_len:
+                    if valley_mask[v_i]:
+                        v_j = v_i + 1
+                        while v_j < v_len and valley_mask[v_j]:
+                            v_j += 1
+                        if v_j - v_i >= min_valley_w:
+                            valleys.append((v_i, v_j))
+                        v_i = v_j
+                    else:
+                        v_i += 1
+                if valleys:
+                    h_segs: list[tuple[int, int]] = []
+                    cur_s = 0
+                    for v_s, v_e in valleys:
+                        if v_s > cur_s:
+                            h_segs.append((cur_s, v_s))
+                        cur_s = v_e
+                    if cur_s < v_len:
+                        h_segs.append((cur_s, v_len))
+                    valid_h_segs = [seg for seg in h_segs if (seg[1] - seg[0]) >= min_valid_w]
+                    if valid_h_segs:
+                        best_h_seg = max(
+                            valid_h_segs,
+                            key=lambda seg: (
+                                int(np.sum(col_chroma_text[seg[0] : seg[1]])),
+                                int(np.sum(col_any_text[seg[0] : seg[1]])),
+                                seg[1] - seg[0],
+                            ),
+                        )
+                        sl, sr = sl + best_h_seg[0], sl + best_h_seg[1]
+                        col_dark_or_bar = np.mean((dark_strict | bar_in_body)[st:sb, sl:sr], axis=0)
+                        col_body_ratio = np.mean(real_body[st:sb, sl:sr], axis=0)
+                        col_chroma_text = np.count_nonzero(strict_chroma_text[st:sb, sl:sr], axis=0)
+
+            # 2) 裁剪左右外沿可能因侧边血条/雪地冰岩闭运算粘连进来的非正文列（绝不裁切暗底内蓝/鲜红词缀文字！）
             trim_l = 0
             trim_r = len(col_body_ratio)
             if used_strict_rocky_trim:
@@ -2179,9 +2291,21 @@ def _extract_body_box(
                 col_trim_thr = min(0.62, max(0.35, float(np.median(col_body_ratio)) - 0.25))
             else:
                 col_trim_thr = 0.35
-            while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < col_trim_thr and int(col_chroma_text[trim_l]) == 0:
+            while (
+                trim_r - trim_l > min_valid_w
+                and (
+                    (int(col_chroma_text[trim_l]) == 0 and (float(col_body_ratio[trim_l]) < col_trim_thr or float(col_dark_or_bar[trim_l]) < 0.22))
+                    or (float(col_dark_or_bar[trim_l]) < 0.16 and int(col_chroma_text[trim_l]) <= 4)
+                )
+            ):
                 trim_l += 1
-            while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < col_trim_thr and int(col_chroma_text[trim_r - 1]) == 0:
+            while (
+                trim_r - trim_l > min_valid_w
+                and (
+                    (int(col_chroma_text[trim_r - 1]) == 0 and (float(col_body_ratio[trim_r - 1]) < col_trim_thr or float(col_dark_or_bar[trim_r - 1]) < 0.22))
+                    or (float(col_dark_or_bar[trim_r - 1]) < 0.16 and int(col_chroma_text[trim_r - 1]) <= 4)
+                )
+            ):
                 trim_r -= 1
             sl += trim_l
             sr = sl + (trim_r - trim_l)
@@ -4509,6 +4633,9 @@ def classify_body_lines(
             if not has_affix_signal:
                 status_lines.append(text)
                 continue
+        # 过滤水平分隔线/底边框被 PP-OCRv6 误识为纯日文假名或纯符号横杠的伪行（如「ニーース」「こーッッススーーーーニーア」）
+        if not _CJK_CHAR_RE.search(text) and not _ASCII_LETTER_RE.search(text) and not re.search(r"\d", text):
+            continue
         affix_lines.append(text)
         affix_line_items.append({"text": text, "region": _copy_region(region)})
 

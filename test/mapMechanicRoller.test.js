@@ -9880,3 +9880,106 @@ print(json.dumps({
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('工单 7EE99555 六图实测回归：雪地冰岩/暗树根/暗图腾防粘连削边、2D密度保蓝字不截断与纯假名分隔线过滤', () => {
+  const pyCheck = `
+import json, sys
+import cv2
+import numpy as np
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import map_mechanic_vision as mmv
+
+W, H = 1920, 1080
+
+def draw_blue_card(canvas, cx, cy, cw, body_h, *, header_h=34, unid=False):
+    # 魔法蓝卡标题栏（蓝框+蓝底+两端雕花）
+    cv2.rectangle(canvas, (cx, cy), (cx + cw, cy + header_h), (26, 20, 18), -1)
+    cv2.rectangle(canvas, (cx, cy), (cx + cw, cy + header_h), (195, 130, 115), 2)
+    cv2.rectangle(canvas, (cx + 4, cy + 4), (cx + 28, cy + header_h - 4), (165, 110, 95), -1)
+    cv2.rectangle(canvas, (cx + cw - 28, cy + 4), (cx + cw - 4, cy + header_h - 4), (165, 110, 95), -1)
+    # 暗底正文盒
+    by1 = cy + header_h
+    by2 = by1 + body_h
+    cv2.rectangle(canvas, (cx, by1), (cx + cw, by2), (18, 18, 18), -1)
+    # 模拟 1080p 真实蓝字细笔画（非实心大块）
+    def draw_stroke_line(lx1, lx2, ly, color):
+        for gx in range(lx1, lx2, 12):
+            cv2.line(canvas, (gx, ly), (gx + 7, ly), color, 2)
+            cv2.line(canvas, (gx + 3, ly - 5), (gx + 3, ly + 7), color, 2)
+            cv2.line(canvas, (gx, ly + 6), (gx + 7, ly + 6), color, 2)
+    draw_stroke_line(cx + 76, cx + cw - 76, by1 + 18, (235, 145, 130))
+    if unid:
+        draw_stroke_line(cx + 100, cx + cw - 100, by1 + 48, (35, 35, 225))
+    else:
+        draw_stroke_line(cx + 12, cx + cw - 12, by1 + 48, (235, 145, 130))
+    return by1, by2
+
+# --- 场景 1（复现 070845）：亮白雪地 + 右侧紧邻蓝灰冰岩 + 下方暗色花园树根与紫球，绝不可让树根劫持宽度簇削切左侧正文 ---
+img1 = np.full((H, W, 3), (185, 185, 185), dtype=np.uint8)  # 亮白雪地
+draw_blue_card(img1, 295, 428, 345, 70, unid=False)
+# 卡片右侧 10px 处放置蓝灰冰岩（带暗裂隙，易触发 blue_text + white_text + near_dark_local）
+cv2.rectangle(img1, (648, 430), (726, 528), (155, 125, 115), -1)
+for dy in range(436, 526, 12):
+    cv2.line(img1, (652, dy), (720, dy + 3), (18, 18, 18), 2)
+# 卡片下方放置暗色树根（w=240, 90行，远多于卡片正文行数）+ 紫色花球 + 金色掉落物标签
+cv2.rectangle(img1, (395, 565), (635, 675), (20, 18, 22), -1)
+for px, py in [(430, 595), (480, 625), (540, 645), (590, 610)]:
+    cv2.circle(img1, (px, py), 10, (210, 130, 190), -1)
+cv2.rectangle(img1, (560, 555), (660, 582), (20, 20, 20), -1)
+cv2.rectangle(img1, (568, 563), (652, 574), (90, 175, 205), 2)
+
+loc1 = mmv.locate_mechanic_card(img1)
+assert loc1 is not None, '场景1雪地蓝卡应被准确检出'
+cr1 = loc1['cardRegion']
+assert abs(cr1['x'] - 295) <= 12, f'场景1左侧绝不可被树根宽度簇削切: {cr1}'
+assert abs((cr1['x'] + cr1['width']) - 640) <= 18, f'场景1右侧绝不可粘连蓝灰冰岩: {cr1}'
+assert loc1['rarity'] == 'magic', f'场景1稀有度应为 magic: {loc1["rarity"]}'
+
+# --- 场景 2（复现 070820 锚点追踪）：未鉴定蓝卡右侧隔 18px 雪地缝紧邻暗黑图腾，必须切断图腾防 width=487 与下游 card_cx_jump ---
+img2 = np.full((H, W, 3), (175, 175, 175), dtype=np.uint8)
+draw_blue_card(img2, 436, 336, 294, 70, unid=True)
+# 右侧 14px 雪地缝外放置 160px 宽纯黑图腾（无蓝/红词缀文字）
+cv2.rectangle(img2, (746, 320), (910, 470), (10, 14, 12), -1)
+loc2 = mmv.locate_mechanic_card(img2, anchor=(582.0, 395.0))
+assert loc2 is not None, '场景2未鉴定蓝卡应被准确检出'
+cr2 = loc2['cardRegion']
+cx2 = cr2['x'] + cr2['width'] / 2.0
+assert cr2['width'] <= 340, f'场景2必须切断右侧暗图腾，绝不可膨胀到 ~487px: {cr2}'
+assert abs(cx2 - 583.0) <= 22.0, f'场景2卡片中心必须稳定贴近真中心防 card_cx_jump: cx={cx2}, {cr2}'
+assert loc2['rarity'] == 'magic', f'场景2稀有度应保持 magic 而非被图腾稀释为 normal: {loc2["rarity"]}'
+
+# --- 场景 3（复现 031528 窄粗框）：5 行密集蓝字稀有卡粗框右沿贴近卡边时，2D 密度绝不可切掉右侧 >=15% 蓝字 ---
+img3 = np.full((H, W, 3), (170, 170, 170), dtype=np.uint8)
+cx3, cy3, cw3, hdr3, bh3 = 756, 157, 372, 54, 156
+cv2.rectangle(img3, (cx3, cy3), (cx3 + cw3, cy3 + hdr3), (26, 36, 46), -1)
+cv2.rectangle(img3, (cx3, cy3), (cx3 + cw3, cy3 + hdr3), (65, 180, 225), 2)
+cv2.rectangle(img3, (cx3, cy3 + hdr3), (cx3 + cw3, cy3 + hdr3 + bh3), (18, 18, 18), -1)
+# 5 行密集蓝字横跨全宽
+for row_i in range(5):
+    ly = cy3 + hdr3 + 20 + row_i * 28
+    for gx in range(cx3 + 14, cx3 + cw3 - 14, 11):
+        cv2.line(img3, (gx, ly), (gx + 7, ly), (235, 145, 130), 2)
+        cv2.line(img3, (gx + 3, ly - 5), (gx + 3, ly + 7), (235, 145, 130), 2)
+# 紧贴卡片右外沿 2px 处有小块暗影使窄粗框右缘触发 side_edge_leak
+cv2.rectangle(img3, (cx3 + cw3, cy3 + hdr3), (cx3 + cw3 + 22, cy3 + hdr3 + bh3), (20, 20, 20), -1)
+box3 = mmv._extract_body_box(img3, (554, 186, cx3 + cw3 + 2, 726), ref_size=(W, H))
+assert box3 is not None, '场景3窄粗框应外扩完整提取'
+assert (box3[2] - box3[0]) >= 340, f'场景3绝不可被 2D 密度截断成 ~244px 半截卡: {box3}'
+
+# --- 场景 4（复现 070820 & 070921 分隔线/底框假名误识）：纯日文假名/符号伪行必须过滤，真词缀零误伤 ---
+cls_res = mmv.classify_body_lines([
+    {'text': '由神圣动物守卫', 'color': 'blue', 'region': {'x': 80, 'y': 10, 'width': 160, 'height': 20}},
+    {'text': 'ニーース', 'color': 'blue', 'region': {'x': 60, 'y': 32, 'width': 220, 'height': 6}},
+    {'text': '神圣动物为魔法的几率提高148%', 'color': 'blue', 'region': {'x': 12, 'y': 46, 'width': 320, 'height': 21}},
+    {'text': 'こーッッススーーーーニーア', 'color': 'unknown', 'region': {'x': 3, 'y': 128, 'width': 350, 'height': 9}},
+    {'text': '---===---', 'color': 'unknown', 'region': {'x': 10, 'y': 134, 'width': 300, 'height': 4}},
+])
+assert cls_res['guardLines'] == ['由神圣动物守卫'], cls_res
+assert cls_res['affixLines'] == ['神圣动物为魔法的几率提高148%'], cls_res
+
+print(json.dumps({'ok': True, 'cr1': cr1, 'cr2': cr2, 'box3': list(box3)}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
