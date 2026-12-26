@@ -10161,3 +10161,155 @@ print(json.dumps({'ok': True, 'metrics': metrics_summary}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('Item 530 红队盲审回归(F1/F2/F3)：半透明贴边亮底不裁窄数值、满屏50蓝字掉落不挤出纯白卡与8px金字低置信回退Det', () => {
+  const pyCheck = `
+import json, sys
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as vis
+
+engine = vis.get_ocr_engine()
+vis.warmup_ocr_engine(engine)
+
+# === 1. P1-F1: 半透明稀有黄卡右半叠加 +18 亮底（1080p 与 4K 跨明暗雪地）+ ROI 左沿紧贴卡片 2px ===
+for tag, (W, H) in [('1080p_f1', (1920, 1080)), ('4K_f1', (3840, 2160))]:
+    sx, sy = W / 1920.0, H / 1080.0
+    img = np.full((H, W, 3), (28, 34, 38), dtype=np.uint8)
+    cx = int(round(317 * sx))
+    cy = int(round(163 * sy))
+    cw = int(round(420 * sx))
+    hdr_h = int(round(56 * sy))
+    by1 = cy + hdr_h
+    bh = int(round(115 * sy))
+    by2 = by1 + bh
+    # 左侧暗影地面(max_ch=26) + 右侧亮石/雪地(max_ch=90)
+    img[:, :cx + cw // 2] = (18, 26, 22)
+    img[:, cx + cw // 2:] = (76, 84, 90)
+    # 标题栏
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (22, 28, 34), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (64, 150, 200), max(2, int(round(2 * sy))))
+    orn_w = int(round(44 * sx))
+    cv2.rectangle(img, (cx + 4, cy + 4), (cx + orn_w, by1 - 4), (58, 142, 188), -1)
+    cv2.rectangle(img, (cx + cw - orn_w, cy + 4), (cx + cw - 4, by1 - 4), (58, 142, 188), -1)
+    # 半透明正文：左半 56% 深黑(max_ch=12)，右半 44% 叠亮 +18 变为 max_ch=30（模拟 070921 / 雪地透底）
+    mid_x = cx + int(round(cw * 0.56))
+    cv2.rectangle(img, (cx, by1), (mid_x, by2), (10, 12, 11), -1)
+    cv2.rectangle(img, (mid_x, by1), (cx + cw, by2), (28, 30, 30), -1)
+
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    f_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', max(14, int(round(18 * sy))))
+    f_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', max(13, int(round(16 * sy))))
+    draw.text((cx + int(round(150 * sx)), cy + int(round(4 * sy))), '腐化 植株', font=f_title, fill=(255, 255, 119))
+    draw.text((cx + int(round(155 * sx)), cy + int(round(28 * sy))), '鲜活根须', font=f_title, fill=(255, 255, 119))
+    lines_f1 = [
+        '神圣动物怪物群规模提高 46%',
+        '额外生成 3 只稀有 3 阶神圣动物',
+        '神圣动物掉落的命能数量提高 81%',
+        '神圣动物为魔法的几率提高 145%',
+    ]
+    for idx, txt in enumerate(lines_f1):
+        draw.text((cx + int(round(24 * sx)), by1 + int(round((10 + idx * 24) * sy))), txt, font=f_body, fill=(136, 136, 255))
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+    # ROI 左沿紧贴卡片左侧 2px（触发 outer_edge_touch=True）
+    roi_x1 = max(0, cx - max(2, int(round(2 * sx))))
+    roi_y1 = max(0, cy - int(round(80 * sy)))
+    roi_x2 = min(W, cx + cw + int(round(140 * sx)))
+    roi_y2 = min(H, by2 + int(round(160 * sy)))
+    obs_f1 = vis.analyze_mechanic_frame(
+        img[roi_y1:roi_y2, roi_x1:roi_x2],
+        anchor=(cx + cw / 2.0, cy + (by2 - cy) / 2.0),
+        engine=engine,
+        include_title_ocr=False,
+        fast_skip_body_ocr=True,
+        roi_offset=(roi_x1, roi_y1),
+        full_frame_size=(W, H),
+    )
+    assert obs_f1['found'] is True, tag
+    assert abs(obs_f1['cardRegion']['width'] - cw) <= max(18, int(round(W * 0.015))), (tag, obs_f1['cardRegion'], cw)
+    joined_f1 = ' | '.join(obs_f1.get('affixLines') or [])
+    for tok in ('46%', '81%', '145%'):
+        assert tok in joined_f1, f'{tag} 丢失百分比数值 {tok}: {obs_f1.get("affixLines")}'
+
+# === 2. P1-F2: 纯中性普通白卡(br_px == 0) + 非卡区 50 枚蓝字掉落标签，max_cards=1 与 2 均 100% 检出白卡 ===
+W2, H2 = 1920, 1080
+white_scene = np.full((H2, W2, 3), (66, 74, 70), dtype=np.uint8)
+wcx, wcy, wcw, whdr, wbh = 345, 264, 300, 32, 42
+wby1 = wcy + whdr
+wby2 = wby1 + wbh
+# 纯黑正文 + 纯中性灰银标题栏（后画标题栏保留完整 2px 下边框）+ 纯白灰守卫文字（零蓝色/红色像素，br_px == 0）
+cv2.rectangle(white_scene, (wcx, wby1), (wcx + wcw, wby2), (8, 8, 8), -1)
+cv2.rectangle(white_scene, (wcx, wcy), (wcx + wcw, wby1), (26, 26, 26), -1)
+cv2.rectangle(white_scene, (wcx, wcy), (wcx + wcw, wby1), (182, 182, 182), 2)
+cv2.rectangle(white_scene, (wcx + 4, wcy + 4), (wcx + 38, wby1 - 4), (168, 168, 168), -1)
+cv2.rectangle(white_scene, (wcx + wcw - 38, wcy + 4), (wcx + wcw - 4, wby1 - 4), (168, 168, 168), -1)
+pil_w = Image.fromarray(cv2.cvtColor(white_scene, cv2.COLOR_BGR2RGB))
+draw_w = ImageDraw.Draw(pil_w)
+font_w = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 16)
+draw_w.text((wcx + 108, wcy + 4), '奥术保险箱', font=font_w, fill=(210, 210, 210))
+draw_w.text((wcx + 88, wby1 + 10), '被 3 群怪物守护', font=font_w, fill=(195, 195, 195))
+white_scene = cv2.cvtColor(np.array(pil_w), cv2.COLOR_RGB2BGR)
+
+placed = 0
+for gy in range(150, 820, 48):
+    for gx in range(70, 1560, 130):
+        if placed >= 50:
+            break
+        if not (gx + 96 < wcx - 40 or gx > wcx + wcw + 40 or gy + 24 < wcy - 40 or gy > wby2 + 165):
+            continue
+        cv2.rectangle(white_scene, (gx, gy), (gx + 84, gy + 18), (10, 10, 12), -1)
+        for tx in range(gx + 6, gx + 78, 8):
+            cv2.rectangle(white_scene, (tx, gy + 4), (tx + 5, gy + 14), (255, 136, 136), -1)
+        placed += 1
+    if placed >= 50:
+        break
+assert placed == 50, placed
+for mc in (1, 2):
+    found_cards = vis.locate_mechanic_cards(white_scene, anchor=None, max_cards=mc)
+    hit_white = any(abs(c['cardRegion']['x'] - wcx) <= 24 and abs(c['cardRegion']['y'] - wcy) <= 24 for c in found_cards)
+    assert hit_white, f'50 枚蓝字掉落标签下 max_cards={mc} 必须检出纯白卡: {found_cards}'
+
+# === 3. P1/P2-F3: 1080p 8px 高金色英文行 "are corrupted" 在 text_rec 低置信 0.2 时必须触发 Det 回退救回 3/3 行 ===
+body_f3 = np.full((110, 380, 3), (8, 8, 8), dtype=np.uint8)
+pil_f3 = Image.fromarray(cv2.cvtColor(body_f3, cv2.COLOR_BGR2RGB))
+draw_f3 = ImageDraw.Draw(pil_f3)
+f_en = ImageFont.truetype('C:/Windows/Fonts/arial.ttf', 11)
+f_cn = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 16)
+draw_f3.text((150, 12), 'are corrupted', font=f_en, fill=(210, 165, 75))
+draw_f3.text((110, 42), 'contains an extra scarab', font=f_en, fill=(205, 205, 205))
+draw_f3.text((110, 72), '怪物群规模扩大 40%', font=f_cn, fill=(136, 136, 255))
+body_f3 = cv2.cvtColor(np.array(pil_f3), cv2.COLOR_RGB2BGR)
+
+class LowConfFirstLineEngine:
+    def __init__(self, real_eng):
+        self._real = real_eng
+    def text_rec(self, rec_in):
+        out = self._real.text_rec(rec_in)
+        txts = list(out.txts)
+        scores = list(out.scores)
+        if txts:
+            txts[0] = 'are'
+            scores[0] = 0.20
+        class _R: pass
+        r = _R()
+        r.txts = tuple(txts)
+        r.scores = tuple(scores)
+        return r
+    def __call__(self, img_rgb):
+        return self._real(img_rgb)
+
+bands_f3, fb_f3 = vis._segment_body_text_lines(body_f3, frame_height=1080)
+assert not fb_f3 and len(bands_f3) == 3 and (bands_f3[0]['y2'] - bands_f3[0]['y1']) <= 9, bands_f3
+f3_lines, f3_used_fast = vis._ocr_body_lines_adaptive(LowConfFirstLineEngine(engine), body_f3, frame_height=1080)
+assert f3_used_fast is False, f'8px 金色真实文字行低置信严禁静默丢弃，应回退 Det: {f3_lines}'
+assert len(f3_lines) == 3 and any('corrupted' in l['text'].lower() for l in f3_lines), f3_lines
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})

@@ -2138,17 +2138,25 @@ def _extract_body_box(
 
     # 全暗背景或碎石暗影粘连兜底：
     # - 暗色调地图（如暮色沙丘 max_ch≈22~42 暗绿地面）下，default dark_thr=44 易把正文纯黑盒（max_ch<=16）
-    #   与单侧/双侧暗地粘成一片；优先用纯黑收紧阈值（20/26）精准切出卡片正文 [sl, sr]，零开销影响亮背景；
+    #   与单侧/双侧暗地粘成一片；优先用纯黑收紧阈值（18/24/30）精准切出卡片正文 [sl, sr]，零开销影响亮背景；
+    #   同时强制校验正文文字覆盖率与边界外侧防截断守卫，绝不把半透明卡片叠加亮地/光晕的一侧裁窄截丢数值；
     # - 非全暗背景(roi_dark_ratio<0.55)下常规宽度簇失效或左右边触及内部边界时，尝试 2D 实心密度分离；
     # - 连纯黑收紧都无法分离的全黑地图，放宽至单侧撞边也允许进入标题栏高对比度水平带锚定兜底。
     def _find_sl_sr_via_tight_dark() -> tuple[int, int, int, np.ndarray, np.ndarray] | None:
         if int(np.count_nonzero(text_in_dark)) < 16:
             return None
+        # 复用 Item 529 已过滤卡外雪地冰岩的 strict_chroma_text；
+        # 若原 [sl, sr] 已因 side_edge_leak 被卡外暗影污染，则放开参考跨度至全 ROI 防截断守卫被误盲。
+        strict_chroma_guard = strict_chroma_text
+        has_clean_orig_span = (sr - sl) >= min_valid_w and not side_edge_leak
+        ref_x1 = sl if has_clean_orig_span else 0
+        ref_x2 = sr if has_clean_orig_span else roi.shape[1]
         k_tnear = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5))
         # 紧致水平闭运算核（<=9px）：卡片正文内部字符已由 t_text/t_halo 覆盖，无需 36px 宽核；
         # 窄核可防止跨过卡片外侧 10~15px 的微亮边缝把远处暗黑地面重新桥接进正文盒！
         t_hk = cv2.getStructuringElement(cv2.MORPH_RECT, (min(9, max(5, int(round(img_w * 0.004)))), 1))
-        for tight_thr in (18, 24):
+        edge_probe_w = max(8, int(round(img_w * 0.008)))
+        for tight_thr in (18, 24, 30):
             t_dark = max_ch <= tight_thr
             t_dark_ratio = float(np.mean(t_dark))
             if t_dark_ratio < 0.04 or t_dark_ratio >= 0.62:
@@ -2181,8 +2189,65 @@ def _extract_body_box(
             t_leaks = (rx1 > 0 and t_sl <= 2) or (rx2 < roi_w and t_sr >= roi.shape[1] - 2)
             if t_leaks:
                 continue
+
+            # 正文文字覆盖率与新边界外侧连续词缀守卫（P1-F1）：
+            # 防止半透明卡片跨明暗背景时亮侧暗底 > tight_thr 导致正文被拦腰裁窄并丢失首尾字符/数值。
+            y_pad_g = max(16, int(round(img_h * 0.020)))
+            ref_y1 = max(0, min(row[0] for row in t_cl) - y_pad_g)
+            ref_y2 = min(roi.shape[0], max(row[0] for row in t_cl) + 1 + y_pad_g)
+            # 1) 检查新左右边界外侧紧邻 2~8px 是否存在连续词缀文字被直接切断
+            if t_sl > ref_x1 + 2:
+                l_out = strict_chroma_guard[ref_y1:ref_y2, max(ref_x1, t_sl - edge_probe_w) : t_sl]
+                l_cols = np.count_nonzero(l_out, axis=0)
+                if l_cols.size >= 2 and int(np.count_nonzero(l_cols[-2:])) >= 1 and int(np.count_nonzero(l_cols > 0)) >= 3:
+                    continue
+            if t_sr < ref_x2 - 2:
+                r_out = strict_chroma_guard[ref_y1:ref_y2, t_sr : min(ref_x2, t_sr + edge_probe_w)]
+                r_cols = np.count_nonzero(r_out, axis=0)
+                if r_cols.size >= 2 and int(np.count_nonzero(r_cols[:2])) >= 1 and int(np.count_nonzero(r_cols > 0)) >= 3:
+                    continue
+            # 2) 检查原参考带内强蓝/红词缀像素保留率 >= 92%（无蓝红词缀时校验 text_in_dark >= 90%）
+            ref_chroma_band = strict_chroma_guard[ref_y1:ref_y2, ref_x1:ref_x2]
+            ref_chroma_px = int(np.count_nonzero(ref_chroma_band))
+            if ref_chroma_px >= 24:
+                kept_chroma_px = int(np.count_nonzero(strict_chroma_guard[ref_y1:ref_y2, t_sl:t_sr]))
+                if kept_chroma_px < ref_chroma_px * 0.92:
+                    continue
+            else:
+                ref_txt_px = int(np.count_nonzero(text_in_dark[ref_y1:ref_y2, ref_x1:ref_x2]))
+                if ref_txt_px >= 16:
+                    kept_txt_px = int(np.count_nonzero(text_in_dark[ref_y1:ref_y2, t_sl:t_sr]))
+                    if kept_txt_px < ref_txt_px * 0.90:
+                        continue
             return t_sl, t_sr, tight_thr, t_filled, t_dark
         return None
+
+    def _has_real_outer_edge_adhesion(t_sl: int, t_sr: int, t_filled: np.ndarray) -> bool:
+        """仅当纯 outer_edge_touch 确实发生外侧暗地粘连（脱离贴边侧 + 原宽超限或显著宽于标题栏）时才放行缩窄。"""
+        left_touched = sl <= 2
+        right_touched = sr >= roi.shape[1] - 2
+        detached = (left_touched and t_sl > 2) or (right_touched and t_sr < roi.shape[1] - 2)
+        if not detached:
+            return False
+        orig_w = sr - sl
+        if orig_w > max_valid_w:
+            return True
+        # 比较正文盒上方紧邻标题栏亮框跨度，确认原宽确实被暗地拉宽而非卡片本身紧贴 ROI 边缘
+        t_active = np.flatnonzero(np.mean(t_filled[:, t_sl:t_sr], axis=1) >= 0.70)
+        if t_active.size == 0:
+            return False
+        est_body_top = int(t_active[0])
+        hdr_h_scan = max(24, int(round(img_h * 0.060)))
+        hy1 = max(0, est_body_top - hdr_h_scan)
+        hy2 = est_body_top
+        if hy2 - hy1 < 8:
+            return False
+        hdr_bright_band = (max_ch[hy1:hy2, sl:sr] >= 48) & (~bar_dil[hy1:hy2, sl:sr])
+        hdr_runs = _find_longest_true_runs_per_row(hdr_bright_band, min_valid_w, max_valid_w)
+        if len(hdr_runs) < 4:
+            return False
+        hdr_span = float(np.median([row[3] for row in hdr_runs]))
+        return float(orig_w) > hdr_span + max(24.0, img_w * 0.015)
 
     used_2d_density_lr = False
     used_tight_dark = False
@@ -2197,8 +2262,11 @@ def _extract_body_box(
         tight_res = _find_sl_sr_via_tight_dark()
         if tight_res is not None:
             t_sl, t_sr, t_thr, t_filled, t_dark = tight_res
-            improved_width = (sr - sl < min_valid_w) or spans_full_roi or side_edge_leak or ((t_sr - t_sl) <= (sr - sl) - 12)
-            if improved_width:
+            if sr - sl < min_valid_w or spans_full_roi or side_edge_leak:
+                accept_tight = True
+            else:
+                accept_tight = (t_sr - t_sl) <= (sr - sl) - 12 and _has_real_outer_edge_adhesion(t_sl, t_sr, t_filled)
+            if accept_tight:
                 sl, sr = t_sl, t_sr
                 eff_dark_thr = t_thr
                 filled = t_filled
@@ -3268,13 +3336,12 @@ def locate_mechanic_cards(
 
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    # 构建粗候选框：
+    # 构建粗候选框（按来源分桶，防止满屏蓝/红掉落物标签挤出无蓝红字的纯白卡/未鉴定卡）：
     # 0) 显式锚点局部紧致窗口（热键锁卡时天然隔离窗口黑框、小地图与右侧 HUD）；
     # 1) 常规暗底+文本轮廓（放宽合并阴影高度上限至 0.85H；超大暗区改用紧邻暗底的标题亮框子聚类）；
     # 2) 暗底内紧致蓝/红/特殊字簇（彻底剥离亮地面小地图蓝线与技能特效污染）+ 全图文本簇兜底。
-    coarse_boxes: list[tuple[int, int, int, int]] = []
-    for abox in anchor_search_boxes:
-        coarse_boxes.append(abox)
+    dark_coarse_boxes: list[tuple[int, int, int, int]] = []
+    text_coarse_boxes: list[tuple[int, int, int, int]] = []
 
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
@@ -3302,7 +3369,7 @@ def locate_mechanic_cards(
                     pad_x = max(32, int(round(bw_s * 0.16)))
                     pad_top = max(24, int(round(full_wh * 0.03)))
                     pad_bot = max(140, int(round(full_wh * 0.32)))
-                    coarse_boxes.append((
+                    dark_coarse_boxes.append((
                         max(0, gx - pad_x),
                         max(0, gy - pad_top),
                         min(ww, gx + bw_s + pad_x),
@@ -3314,7 +3381,7 @@ def locate_mechanic_cards(
         # 若粗轮廓因地面阴影拉大，先不过早按粗中心排除，交给 _extract_body_box 精确提取正文盒后再做 HUD 排除
         if w <= full_ww * 0.42 and h <= full_wh * 0.55 and _is_in_hud_exclusion(cx, cy, x + w + ox_s, full_ww, full_wh):
             continue
-        coarse_boxes.append((x, y, x + w, y + h))
+        dark_coarse_boxes.append((x, y, x + w, y + h))
 
     min_text_w = max(20, int(full_ww * 0.013))
     min_text_h = max(8, int(full_wh * 0.008))
@@ -3334,7 +3401,7 @@ def locate_mechanic_cards(
                 continue
             pad_x = max(54, int(round(w * 0.28)), int(round(full_ww * 0.13)) if w < max(48, int(full_ww * 0.035)) else 0)
             pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if w < max(48, int(full_ww * 0.035)) else 0)
-            coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w + pad_x), min(wh, y + h + pad_y)))
+            text_coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w + pad_x), min(wh, y + h + pad_y)))
 
     # 2b) 全图文本簇兜底（覆盖强光渗透导致正文底偏亮的极端帧）
     tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, full_ww // 28), max(22, full_wh // 36)))
@@ -3356,10 +3423,13 @@ def locate_mechanic_cards(
                 continue
         pad_x = max(54, int(round(eff_w * 0.28)), int(round(full_ww * 0.13)) if eff_w < max(48, int(full_ww * 0.035)) else 0)
         pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if eff_w < max(48, int(full_ww * 0.035)) else 0)
-        coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + eff_w + pad_x), min(wh, y + h + pad_y)))
+        text_coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + eff_w + pad_x), min(wh, y + h + pad_y)))
 
-    # 去重、预筛并对非锚点候选框按「锚点距离 + 蓝/红词缀与亮边框质量」优先级排序与预算限流：
-    # 暗黑/特效密集场景下真卡优先排入前 1~3 位直接命中 break，无卡空屏也绝不在 50+ 地面阴影上空耗数百毫秒。
+    # 分桶配额保留 + 去重（P1-F2）：
+    # 1) 桶 A（暗底轮廓保底桶）：单卡保底前 10 / 双卡保底前 14，按暗底与边框结构分排序（不让 br_px==0 吃亏），
+    #    确保满屏蓝/红掉落物标签时纯中性普通白卡/单行未鉴定卡稳定入围；
+    # 2) 桶 B（蓝/红词缀优先桶）：单卡前 12 / 双卡前 16，保证暗图/特效密集下的稀有/魔法卡排最前即刻命中 break；
+    # 3) 两桶按 ckey 去重合并，既控住暗图空屏耗时上限，又杜绝掉落物标签挤出纯白卡。
     red_strict_rank = (
         (work_masks["r"] >= 135)
         & (cv2.subtract(work_masks["r"], work_masks["g"]) >= 80)
@@ -3367,18 +3437,63 @@ def locate_mechanic_cards(
         & (~work_masks["solid_red_bar"])
     )
     chroma_rank_u8 = np.uint8(work_masks["blue_text"] | red_strict_rank) * 255
-    anchor_box_set = set(anchor_search_boxes)
-    seen_coarse_boxes: set[tuple[int, int, int, int]] = set()
+    full_area_s = max(1.0, float(full_ww * full_wh))
+    diag_s = max(1.0, math.hypot(full_ww, full_wh))
+
+    def _anchor_penalty(cb_x1: int, cb_y1: int, cb_x2: int, cb_y2: int) -> float:
+        if anchor_scaled is None:
+            return 0.0
+        ax_ord, ay_ord = anchor_scaled
+        dx_o = max(0.0, cb_x1 - ax_ord, ax_ord - cb_x2)
+        dy_o = max(0.0, cb_y1 - ay_ord, ay_ord - cb_y2)
+        return (math.hypot(dx_o, dy_o) / diag_s) * 12000.0
+
     ordered_anchor_boxes: list[tuple[int, int, int, int]] = []
-    scored_other_boxes: list[tuple[float, tuple[int, int, int, int]]] = []
-    for coarse_box in coarse_boxes:
+    seen_anchor_keys: set[tuple[int, int, int, int]] = set()
+    for abox in anchor_search_boxes:
+        akey = (abox[0] // 8, abox[1] // 8, abox[2] // 8, abox[3] // 8)
+        if akey not in seen_anchor_keys:
+            seen_anchor_keys.add(akey)
+            ordered_anchor_boxes.append(abox)
+
+    scored_dark_boxes: list[tuple[float, tuple[int, int, int, int], tuple[int, int, int, int]]] = []
+    seen_dark_keys: set[tuple[int, int, int, int]] = set(seen_anchor_keys)
+    for coarse_box in dark_coarse_boxes:
         ckey = (coarse_box[0] // 8, coarse_box[1] // 8, coarse_box[2] // 8, coarse_box[3] // 8)
-        if ckey in seen_coarse_boxes:
+        if ckey in seen_dark_keys:
             continue
-        seen_coarse_boxes.add(ckey)
-        if coarse_box in anchor_box_set:
-            ordered_anchor_boxes.append(coarse_box)
+        seen_dark_keys.add(ckey)
+        cb_x1, cb_y1, cb_x2, cb_y2 = coarse_box
+        t_px = int(cv2.countNonZero(text_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
+        b_px = int(cv2.countNonZero(border_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
+        if t_px < 8 and b_px < 40:
             continue
+        d_px = int(cv2.countNonZero(dark_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
+        area_c = max(1, (cb_x2 - cb_x1) * (cb_y2 - cb_y1))
+        dark_ratio_c = d_px / float(area_c)
+        cb_w, cb_h = cb_x2 - cb_x1, cb_y2 - cb_y1
+        card_shape_bonus = 1200.0 if (full_ww * 0.10 <= cb_w <= full_ww * 0.42 and full_wh * 0.025 <= cb_h <= full_wh * 0.45) else 0.0
+        # 桶 A 纯结构分：按暗底紧实度 + 亮边框 + 卡片几何比例排序，纯白卡(br_px==0)与蓝/黄卡完全平等竞争
+        dark_score = (
+            dark_ratio_c * 2400.0
+            + min(b_px, 6000) * 0.45
+            + min(t_px, 3000) * 0.20
+            + card_shape_bonus
+            - (area_c / full_area_s) * 1400.0
+            - _anchor_penalty(cb_x1, cb_y1, cb_x2, cb_y2)
+        )
+        scored_dark_boxes.append((dark_score, coarse_box, ckey))
+    scored_dark_boxes.sort(key=lambda item: item[0], reverse=True)
+    dark_quota = 10 if limit == 1 else 14
+    selected_dark = scored_dark_boxes[:dark_quota]
+
+    scored_text_boxes: list[tuple[float, tuple[int, int, int, int], tuple[int, int, int, int]]] = []
+    seen_text_keys: set[tuple[int, int, int, int]] = set(seen_anchor_keys)
+    for coarse_box in text_coarse_boxes:
+        ckey = (coarse_box[0] // 8, coarse_box[1] // 8, coarse_box[2] // 8, coarse_box[3] // 8)
+        if ckey in seen_text_keys:
+            continue
+        seen_text_keys.add(ckey)
         cb_x1, cb_y1, cb_x2, cb_y2 = coarse_box
         t_px = int(cv2.countNonZero(text_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
         b_px = int(cv2.countNonZero(border_mask[cb_y1:cb_y2, cb_x1:cb_x2]))
@@ -3386,20 +3501,34 @@ def locate_mechanic_cards(
             continue
         br_px = int(cv2.countNonZero(chroma_rank_u8[cb_y1:cb_y2, cb_x1:cb_x2]))
         area_c = max(1, (cb_x2 - cb_x1) * (cb_y2 - cb_y1))
-        quality_score = min(br_px, 4000) * 2.0 + min(t_px, 3000) * 0.4 + min(b_px, 6000) * 0.25 - (area_c / max(1.0, full_ww * full_wh)) * 1200.0
-        if anchor_scaled is not None:
-            ax_ord, ay_ord = anchor_scaled
-            dx_o = max(0.0, cb_x1 - ax_ord, ax_ord - cb_x2)
-            dy_o = max(0.0, cb_y1 - ay_ord, ay_ord - cb_y2)
-            dist_norm_o = math.hypot(dx_o, dy_o) / max(1.0, math.hypot(full_ww, full_wh))
-            rank_score = quality_score - dist_norm_o * 12000.0
-        else:
-            rank_score = quality_score
-        scored_other_boxes.append((rank_score, coarse_box))
+        text_score = (
+            min(br_px, 4000) * 2.0
+            + min(t_px, 3000) * 0.4
+            + min(b_px, 6000) * 0.25
+            - (area_c / full_area_s) * 1200.0
+            - _anchor_penalty(cb_x1, cb_y1, cb_x2, cb_y2)
+        )
+        scored_text_boxes.append((text_score, coarse_box, ckey))
+    scored_text_boxes.sort(key=lambda item: item[0], reverse=True)
+    text_quota = 12 if limit == 1 else 16
 
-    scored_other_boxes.sort(key=lambda item: item[0], reverse=True)
-    max_other_boxes = 20 if limit == 1 else 28
-    pruned_coarse_boxes = ordered_anchor_boxes + [box for _sc, box in scored_other_boxes[:max_other_boxes]]
+    # 按 ckey 去重合并：锚点框 -> 暗底结构保底桶(与基线顺序一致，纯白卡零漏检且不被掉落物标签抢先 break) -> 蓝/红词缀优先桶
+    merged_keys: set[tuple[int, int, int, int]] = set(seen_anchor_keys)
+    pruned_coarse_boxes: list[tuple[int, int, int, int]] = list(ordered_anchor_boxes)
+    for _sc, box, ckey in selected_dark:
+        if ckey in merged_keys:
+            continue
+        merged_keys.add(ckey)
+        pruned_coarse_boxes.append(box)
+    selected_text_cnt = 0
+    for _sc, box, ckey in scored_text_boxes:
+        if ckey in merged_keys:
+            continue
+        merged_keys.add(ckey)
+        pruned_coarse_boxes.append(box)
+        selected_text_cnt += 1
+        if selected_text_cnt >= text_quota:
+            break
 
     candidates: list[dict[str, Any]] = []
     seen_body_boxes: set[tuple[int, int, int, int]] = set()
@@ -4501,11 +4630,26 @@ def _fast_ocr_body_lines(
             )
             if is_tiny_corner_noise:
                 continue
-            # 极矮（<=0.8%H）且不含蓝/红词缀像素的水平装饰细线残留直接忽略，避免整批作废已高置信认出的全部词缀行
-            is_thin_non_chroma_rule = (
+            # 极矮（<=0.8%H）、不含蓝/红词缀像素且具备「连续实心水平细线」形态的装饰细线残影才允许忽略（P1/P2-F3）；
+            # 离散多笔画组成的矮小金/橙/紫/青/白文字行（如 1080p 8px 英文小写行）绝不得跳过 Det 回退！
+            is_thin_non_chroma_rule = False
+            if (
                 (y2 - y1) <= max(8, int(round(frame_height * 0.008)))
                 and int(np.count_nonzero((body_masks["blue_text"] | body_masks["red_text"])[y1:y2, x1:x2])) < 8
-            )
+            ):
+                min_rule_run = max(40, int(round(bw_cur * 0.25)))
+                rule_fg_band = (
+                    (body_masks["body_text_union"][y1:y2, :] & (~body_masks["white_text"][y1:y2, :]))
+                    | ((body_masks["max_ch"][y1:y2, :] >= 88) & (~body_masks["health_bar_pix"][y1:y2, :]))
+                )
+                for r_off in range(rule_fg_band.shape[0]):
+                    r_px = int(np.count_nonzero(rule_fg_band[r_off]))
+                    if r_px < min_rule_run:
+                        continue
+                    max_r = _row_max_true_run(rule_fg_band[r_off])
+                    if max_r >= min_rule_run and (max_r / float(r_px)) >= 0.80:
+                        is_thin_non_chroma_rule = True
+                        break
             if is_thin_non_chroma_rule:
                 continue
             # 若该行有明显蓝/红/特殊颜色词缀文字像素却识别失败，立即回退 Det 防止漏行
