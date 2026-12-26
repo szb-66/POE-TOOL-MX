@@ -55,12 +55,12 @@ export const FEATURE_CATALOG = Object.freeze([
   }),
   feature({
     id: 'map-tracker',
-    label: '地图跟踪',
+    label: '地图追踪',
     route: null,
     icon: 'MapLocation',
     group: 'farming',
-    tagline: '自动记录刷图耗时与效率统计',
-    keywords: Object.freeze(['ditugenzong', 'dtgz', '刷图计时', '刷图统计', '地图跟踪', 'tracker']),
+    tagline: '自动记录刷图耗时、掉落归属与收益效率',
+    keywords: Object.freeze(['dituzhuizong', 'dtzz', 'ditugenzong', 'dtgz', '刷图计时', '刷图统计', '地图追踪', '地图跟踪', 'tracker']),
     navigation: false,
     shortcutKeys: Object.freeze([]),
     relatedRoutes: Object.freeze([])

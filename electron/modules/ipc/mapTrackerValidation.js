@@ -48,7 +48,6 @@ export function sanitizeMapTrackerPatch(value = {}) {
   const input = object(value)
   const result = {}
   if (Object.hasOwn(input, 'enabled')) result.enabled = input.enabled === true
-  if (Object.hasOwn(input, 'paused')) result.paused = input.paused === true
   if (Object.hasOwn(input, 'sessionStartedAt')) {
     result.sessionStartedAt = input.sessionStartedAt && Number.isFinite(Date.parse(input.sessionStartedAt))
       ? new Date(input.sessionStartedAt).toISOString()

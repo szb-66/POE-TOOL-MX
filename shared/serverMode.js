@@ -16,7 +16,7 @@ export const SERVER_FEATURES = Object.freeze({
   account: '账号与赛季', 'price-check': '官方挂单查价', recipe: '仓库配方', 'pob-export': '角色导出',
   items: '物品制作', map: '地图制作', bag: '背包仓库', combat: '刷图辅助', story: '剧情辅助',
   regex: '搜索正则', 'craft-planner': '做装模拟', sanctum: '圣所', faustus: '浮士德市集',
-  puzzle: '过期赛季', 'map-tracker': '地图跟踪', 'stash-pickup': '仓库取件', junfeng: '君锋镇',
+  puzzle: '过期赛季', 'map-tracker': '地图追踪', 'stash-pickup': '仓库取件', junfeng: '君锋镇',
   'stash-valuation': '仓库资产', 'valuable-bases': '高价底材'
 })
 

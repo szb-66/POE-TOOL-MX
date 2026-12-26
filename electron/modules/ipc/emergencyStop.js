@@ -57,7 +57,6 @@ export function createEmergencyStopCoordinator({
     { id: 'portal', label: '一键回城', stop: stopPortalAutomation },
     { id: 'mechanic-roller', label: '玩法洗词', stop: stopMechanicRollerAutomation },
     { id: 'puzzle', label: '海图自动化', stop: reason => puzzle?.emergencyStop?.(reason) || { success: true, stopped: false } },
-    { id: 'map-tracker', label: '地图跟踪增强采集', stop: () => mapTracker?.emergencyStop?.() || { success: true, stopped: false } },
     { id: 'sanctum', label: '圣所', stop: () => sanctum?.emergencyStop?.() || { success: true, stopped: false } }
   ], [
     { id: 'elevated-host', label: '高权限自动化 Host', stop: stopElevatedHost }

@@ -27,7 +27,7 @@
             刷新行情
           </el-button>
         </template>
-        <p v-else class="collapsed-hint">开启后自动记录每张图耗时、自动入库掉落归属与刷图收益效率。</p>
+        <p v-else class="collapsed-hint">开启后自动监听游戏日志并记录每张图耗时、自动入库掉落归属与刷图收益效率。</p>
       </div>
 
       <div class="header-actions">
@@ -57,15 +57,6 @@
             <el-radio-button value="chaos">C</el-radio-button>
           </el-radio-group>
 
-          <el-button
-            size="small"
-            :type="store.paused ? 'warning' : 'default'"
-            plain
-            :disabled="store.busy"
-            @click="togglePause"
-          >
-            {{ store.paused ? '继续计时' : '暂停' }}
-          </el-button>
           <el-button size="small" :disabled="store.busy" @click="onStartNewSession">
             新轮次
           </el-button>
@@ -86,7 +77,6 @@
         :panel="panel"
         :active-run-summary="activeRunSummary"
         :recent-run-summary="recentRunSummary"
-        :paused="store.paused"
         :loot-enabled="Boolean(store.snapshot.settings?.enhancements?.loot)"
         :has-any-cost="hasAnyCost"
         :range-prefix="rangePrefix"
@@ -236,14 +226,6 @@ function focusRunDetail(runId) {
 async function enable(value) {
   try {
     await store.setEnabled(value)
-  } catch (error) {
-    ElMessage.error(error.message)
-  }
-}
-
-async function togglePause() {
-  try {
-    await store.setPaused(!store.paused)
   } catch (error) {
     ElMessage.error(error.message)
   }

@@ -838,8 +838,8 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       return configurationGuideStore.open({
         moduleId: CONFIGURATION_MODULES.mapTracker,
         actionId: CONFIGURATION_ACTIONS.mapTrackerEnable,
-        title: '完成刷图计时日志配置',
-        actionLabel: '启用刷图计时',
+        title: '完成地图追踪日志配置',
+        actionLabel: '启用地图追踪',
         collect: collectMapTrackerGuideIssues,
         execute: async () => {
           await mapTrackerStore.refreshClient()
@@ -891,7 +891,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       calibrate: () => openModuleCalibration('bag')
     },
     mapTracker: {
-      isRunning: () => Boolean(mapTrackerStore.enabled && !mapTrackerStore.paused),
+      isRunning: () => Boolean(mapTrackerStore.enabled),
       getIssueText: () => collectMapTrackerGuideIssues().ok ? '' : '需要开启 Client.txt 日志联动',
       validate: async () => {
         await mapTrackerStore.refreshClient()
@@ -927,9 +927,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       if (capability && !capability.available) return []
     }
     if (module.id === 'mapTracker') {
-      const actions = [{ id: 'toggle', label: mapTrackerStore.enabled ? '关闭' : '启用', type: mapTrackerStore.enabled ? 'danger' : 'primary', run: () => mapTrackerStore.setEnabled(!mapTrackerStore.enabled) }]
-      if (mapTrackerStore.enabled) actions.push({ id: 'pause', label: mapTrackerStore.paused ? '继续' : '暂停', type: 'default', run: () => mapTrackerStore.setPaused(!mapTrackerStore.paused) })
-      return actions
+      return [{ id: 'toggle', label: mapTrackerStore.enabled ? '关闭' : '启用', type: mapTrackerStore.enabled ? 'danger' : 'primary', run: () => mapTrackerStore.setEnabled(!mapTrackerStore.enabled) }]
     }
     if (module.id === 'items') {
       return scriptStore.isRunning && scriptStore.mode === 'items'

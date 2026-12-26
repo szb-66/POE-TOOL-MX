@@ -72,7 +72,6 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   const isInternational = computed(() => currentServer.id === 'international')
   const activeRun = computed(() => snapshot.value.activeRun)
   const enabled = computed(() => snapshot.value.settings?.enabled === true)
-  const paused = computed(() => snapshot.value.settings?.paused === true)
   const valuation = computed(() => snapshot.value.settings?.valuation || initial().settings.valuation)
   const priceStatus = computed(() => snapshot.value.priceStatus || initial().priceStatus)
   const displayUnit = computed(() => valuation.value.displayUnit === 'chaos' ? 'chaos' : 'divine')
@@ -172,7 +171,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
 
   async function setEnabled(value, { configurationGuideBypass = false } = {}) {
     if (value && !useFeatureModulesStore().isEnabled('map-tracker')) {
-      throw new Error('地图跟踪功能尚未添加')
+      throw new Error('地图追踪功能尚未添加')
     }
     if (value && !configurationGuideBypass) {
       busy.value = true
@@ -198,7 +197,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
         return runWithConfigurationGuide({
           moduleId: 'map-tracker',
           actionId: 'enable',
-          title: '完成地图跟踪配置',
+          title: '完成地图追踪配置',
           actionLabel: '启用',
           collect: clientCheck,
           execute: async () => {
@@ -209,7 +208,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
         })
       }
     }
-    const result = await commitSettings({ enabled: value === true, ...(value ? { paused: false } : {}) })
+    const result = await commitSettings({ enabled: value === true })
     if (value) {
       await syncDefaultLeague()
       const targetLeague = snapshot.value.settings?.valuation?.league || ''
@@ -220,7 +219,6 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     return result
   }
 
-  const setPaused = (value) => commitSettings({ paused: value === true })
   const setEnhancement = (key, value) => commitSettings({ enhancements: { [key]: value === true } })
   const updateValuation = (patch) => commitSettings({ valuation: patch })
   const setDisplayUnit = (unit) => updateValuation({ displayUnit: unit === 'chaos' ? 'chaos' : 'divine' })
@@ -305,7 +303,6 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     isInternational,
     activeRun,
     enabled,
-    paused,
     valuation,
     priceStatus,
     displayUnit,
@@ -315,7 +312,6 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     refresh,
     refreshClient,
     setEnabled,
-    setPaused,
     setEnhancement,
     commitSettings,
     updateValuation,

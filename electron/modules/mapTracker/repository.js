@@ -1,6 +1,6 @@
 import { mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createMapRun, normalizeMapTrackerSettings } from './model.js'
+import { createMapRun, migrateLegacyMapTrackerSettings, normalizeMapTrackerSettings } from './model.js'
 
 const SCHEMA_VERSION = 1
 const DEFAULT_MAX_CORRUPT_BACKUPS = 3
@@ -423,10 +423,20 @@ export class MapTrackerRepository {
     return errors
   }
 
-  async getSettings() {
-    return normalizeMapTrackerSettings(
-      await readJson(this.settingsPath, {}, this.corruptReadOptions())
-    )
+  async getSettings({ persistMigration = false } = {}) {
+    const raw = await readJson(this.settingsPath, null, this.corruptReadOptions(isPlainObject))
+    if (!raw) return normalizeMapTrackerSettings()
+    const { settings, migrated } = migrateLegacyMapTrackerSettings(raw)
+    if (persistMigration && migrated) {
+      return serializeMutation(this.settingsPath, async () => {
+        const latestRaw = await readJson(this.settingsPath, null, this.corruptReadOptions(isPlainObject))
+        if (!latestRaw) return normalizeMapTrackerSettings()
+        const latest = migrateLegacyMapTrackerSettings(latestRaw)
+        if (latest.migrated) await atomicWrite(this.settingsPath, latest.settings)
+        return latest.settings
+      })
+    }
+    return settings
   }
 
   async saveSettings(patch) {

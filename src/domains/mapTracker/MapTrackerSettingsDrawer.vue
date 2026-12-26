@@ -162,7 +162,7 @@
           active-text="启用极简游戏内浮窗"
           @change="value => act(() => store.commitSettings({ overlay: { enabled: value } }))"
         />
-        <p>仅游戏前台显示极简双行（计时 + 地图名/传送门），内容鼠标穿透，拖动顶部抓手调整位置。</p>
+        <p>仅控制游戏前台是否显示极简双行浮窗（计时 + 地图名/传送门），关闭浮窗不影响后台地图追踪计时与掉落记录。内容鼠标穿透，拖动顶部抓手调整位置。</p>
         <div>
           <el-button size="small" @click="act(() => electronApi.mapTracker.controlOverlay('reset'))">
             恢复默认位置

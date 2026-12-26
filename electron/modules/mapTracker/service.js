@@ -230,7 +230,7 @@ export class MapTrackerService {
     return {
       initializationState: this.initializationState,
       enabled: Boolean(this.settings?.enabled),
-      paused: Boolean(this.settings?.paused),
+      paused: false,
       errorCount: this.errors.length,
       lastFailureStage: this.initDiagnostics.lastFailureStage,
       lastFailureReasonCode: this.initDiagnostics.lastFailureReasonCode,
@@ -321,7 +321,7 @@ export class MapTrackerService {
 
   async initializeState(tracker = { stage: 'initialize_state' }) {
     tracker.stage = 'load_settings'
-    this.settings = await this.repository.getSettings()
+    this.settings = await this.repository.getSettings({ persistMigration: true })
     if (this.stopping) return
     tracker.stage = 'clear_legacy_loot'
     try {
@@ -338,7 +338,6 @@ export class MapTrackerService {
     this.machine = new MapTrackerStateMachine({ now: this.now })
     this.machine.setForeground(this.foreground, this.now())
     this.machine.setEnabled(this.settings.enabled)
-    this.machine.setPaused(this.settings.paused)
     this.machine.setDefaultMapCostChaos(this.settings.valuation?.defaultMapCostChaos || 0)
     tracker.stage = 'load_active_run'
     const draft = await this.repository.getActiveRun()
@@ -676,6 +675,7 @@ export class MapTrackerService {
     this.settings = await this.repository.saveSettings({
       ...this.settings,
       ...patch,
+      paused: false,
       lootInitialized: nextLootInitialized,
       enhancements: nextEnhancements,
       overlay: { ...this.settings.overlay, ...(patch.overlay || {}) },
@@ -683,7 +683,6 @@ export class MapTrackerService {
     })
     this.machine.setDefaultMapCostChaos(this.settings.valuation?.defaultMapCostChaos || 0)
     this.machine.setEnabled(this.settings.enabled, this.now())
-    this.machine.setPaused(this.settings.paused, this.now())
 
     if (leagueChanged) {
       await this.priceAdapter.loadCached?.(this.settings.valuation.league).catch(() => {})
@@ -705,7 +704,7 @@ export class MapTrackerService {
   }
 
   isStashCollectionActive() {
-    return Boolean(!this.stopping && this.settings?.enabled && !this.settings?.paused && this.settings?.enhancements?.loot)
+    return Boolean(!this.stopping && this.settings?.enabled && this.settings?.enhancements?.loot)
   }
 
   /**
@@ -878,10 +877,9 @@ export class MapTrackerService {
     })
   }
 
+  // 地图追踪为纯只读日志监听与被动入库统计，不产生游戏输入；全局急停不得打断地图追踪计时与掉落记录
   async emergencyStop() {
-    const wasRunning = this.settings.enabled && !this.settings.paused
-    await this.updateSettings({ paused: true })
-    return { success: true, stopped: wasRunning }
+    return { success: true, stopped: false }
   }
 
   async enrichRunsWithValuation(runs = []) {

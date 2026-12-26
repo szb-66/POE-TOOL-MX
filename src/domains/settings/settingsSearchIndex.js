@@ -126,10 +126,10 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'system.client-logs',
     title: '游戏日志联动（Client.txt）',
-    description: '用于刷图自动计时、安全区自动暂停与查看最近日志事件',
+    description: '用于地图追踪自动计时、安全区自动暂停与查看最近日志事件',
     tab: 'system',
     sectionId: 'client-logs',
-    keywords: ['日志', 'client.txt', 'client', '日志联动', '刷图计时', '安全区', '安全区暂停', '事件', 'log', 'rizhi', 'rz']
+    keywords: ['日志', 'client.txt', 'client', '日志联动', '地图追踪', '地图跟踪', '刷图计时', '安全区', '安全区暂停', '事件', 'log', 'rizhi', 'rz']
   },
   {
     id: 'system.window-behavior',

@@ -45,6 +45,7 @@
     </section>
 
     <MapTrackerDashboard
+      v-if="mapTrackerFeatureEnabled"
       @configure="mapTrackerSettingsVisible = true; mapTrackerDetailsVisible = false"
       @history="mapTrackerDetailsVisible = true; mapTrackerSettingsVisible = false"
     />
@@ -180,9 +181,12 @@ import MapTrackerDrawer from '@/domains/mapTracker/MapTrackerDrawer.vue'
 import MapTrackerDashboard from '@/domains/mapTracker/MapTrackerDashboard.vue'
 import { groupDashboardModules } from './dashboardGroups'
 import { useDashboard } from './useDashboard'
+import { useFeatureModulesStore } from '@/stores/featureModules'
 import { reportStartupEvent } from '../../utils/startupReporter'
 
 const emit = defineEmits(['open-health-help'])
+const featureModulesStore = useFeatureModulesStore()
+const mapTrackerFeatureEnabled = computed(() => featureModulesStore.isEnabled('map-tracker'))
 const selectedState = ref('')
 const showDisabledModules = ref(false)
 const disabledModulesOpen = computed({

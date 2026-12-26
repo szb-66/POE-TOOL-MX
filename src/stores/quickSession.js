@@ -24,8 +24,8 @@ export const QUICK_SESSION_CATALOG = Object.freeze([
   Object.freeze({
     id: 'mapTracker',
     featureId: 'map-tracker',
-    label: '刷图计时',
-    description: '自动记录每张地图用时与收益',
+    label: '地图追踪',
+    description: '自动记录每张地图耗时、掉落与收益',
     route: '/'
   }),
   Object.freeze({

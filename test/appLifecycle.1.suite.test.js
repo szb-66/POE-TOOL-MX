@@ -1418,14 +1418,14 @@ test('慢日志恢复期间状态可查询，依赖操作等待，初始化只�
   assert.equal(service.initialize(), pending)
   assert.equal(service.snapshot().initializationState, 'initializing')
   let updated = false
-  const settings = service.updateSettings({ paused: true }).then(() => { updated = true })
+  const settings = service.updateSettings({ overlay: { enabled: true } }).then(() => { updated = true })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(updated, false)
   release.resolve()
   await Promise.all([pending, settings])
   assert.equal(calls, 1)
   assert.equal(service.snapshot().initializationState, 'ready')
-  assert.equal(service.snapshot().settings.paused, true)
+  assert.equal(service.snapshot().settings.overlay.enabled, true)
 })
 
 test('日志恢复中关闭地图服务，不创建订阅或定时器', async t => {

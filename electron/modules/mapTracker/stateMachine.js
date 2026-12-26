@@ -10,7 +10,6 @@ export class MapTrackerStateMachine {
     this.activeRun = null
     this.currentArea = null
     this.enabled = false
-    this.paused = false
     this.gameForeground = false
     this.gameState = 'unknown'
     this.idleMs = 0
@@ -53,7 +52,6 @@ export class MapTrackerStateMachine {
   canAccumulate() {
     return this.gameState === 'in-game'
       && this.enabled
-      && !this.paused
       && this.gameForeground
       && this.activeRun
       && mapTypes.includes(this.currentArea?.type)
@@ -68,11 +66,6 @@ export class MapTrackerStateMachine {
   setEnabled(value, at = this.now()) {
     this.tick(at)
     this.enabled = value === true
-  }
-
-  setPaused(value, at = this.now()) {
-    this.tick(at)
-    this.paused = value === true
   }
 
   setForeground(value, at = this.now()) {
@@ -154,7 +147,7 @@ export class MapTrackerStateMachine {
     if (event.type === 'game-state') return this.setGameState(event.state, at, event.reason)
     if (event.type === 'client-state' && event.state !== 'started') return this.setGameState('unknown', at)
     this.tick(at)
-    if (!this.enabled || this.paused || this.gameState !== 'in-game' || !this.activeRun || !mapTypes.includes(this.currentArea?.type)) {
+    if (!this.enabled || this.gameState !== 'in-game' || !this.activeRun || !mapTypes.includes(this.currentArea?.type)) {
       return null
     }
     if (event.type === 'player-death') this.activeRun.deaths += 1

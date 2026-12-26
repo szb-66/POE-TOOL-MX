@@ -557,13 +557,13 @@ test('首次进图、回城再入和附属区域维持同一局', () => {
   assert.equal(machine.activeRun.portalsUsed, 2)
 })
 
-test('计时排除失焦和暂停但包含空闲并在新实例自动结算', () => {
+test('计时排除失焦但包含空闲并在新实例自动结算', () => {
   let time = 0; const machine = new MapTrackerStateMachine({ now: () => time })
   machine.setEnabled(true); machine.setForeground(true)
   machine.handleEvent({ type: 'area-entered', areaId: 'MapWorldsCemetery', seed: '1', areaLevel: 83, mapTier: 16 })
   time = 1000; machine.tick(); machine.setIdleMs(10000)
-  time = 3000; machine.tick(); machine.setIdleMs(0); machine.setPaused(true)
-  time = 5000; machine.tick(); machine.setPaused(false)
+  time = 3000; machine.tick(); machine.setIdleMs(0); machine.setForeground(false)
+  time = 5000; machine.tick(); machine.setForeground(true)
   time = 6000; machine.handleEvent({ type: 'area-entered', areaId: 'MapWorldsMuseum', seed: '2', areaLevel: 82, mapTier: 15 })
   assert.equal(machine.completed[0].activeDurationMs, 4000)
   assert.equal(machine.completed[0].endReason, 'next-map')

@@ -683,7 +683,7 @@ const captureAreas = computed(() => {
     { value: 'localization', label: '游戏汉化' },
     { value: 'marketLocalization', label: '市集汉化' },
     { value: 'sanctum', label: '圣所辅助' },
-    { value: 'mapTracker', label: '刷图计时' },
+    { value: 'mapTracker', label: '地图追踪' },
     { value: 'faustus', label: '浮士德改价' },
     { value: 'stashValuation', label: '仓库估值' },
     { value: 'pobExport', label: 'POB 导出' },

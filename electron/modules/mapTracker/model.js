@@ -11,8 +11,10 @@ export const DEFAULT_MAP_TRACKER_VALUATION = Object.freeze({
   excludedKeys: Object.freeze([])
 })
 
+export const MAP_TRACKER_SETTINGS_SCHEMA_VERSION = 3
+
 export const DEFAULT_MAP_TRACKER_SETTINGS = Object.freeze({
-  schemaVersion: 2,
+  schemaVersion: MAP_TRACKER_SETTINGS_SCHEMA_VERSION,
   enabled: false,
   paused: false,
   lootInitialized: false,
@@ -114,9 +116,10 @@ export function normalizeMapTrackerSettings(value = {}) {
     ? new Date(input.sessionStartedAt).toISOString()
     : null
   return {
-    schemaVersion: 2,
+    schemaVersion: MAP_TRACKER_SETTINGS_SCHEMA_VERSION,
     enabled: input.enabled === true,
-    paused: input.paused === true,
+    // 地图追踪与刷图计时统一为单一 enabled 真相源，废弃旧版独立 paused 暂停态
+    paused: false,
     lootInitialized: input.lootInitialized === true,
     selectedCharacter: input.selectedCharacter && typeof input.selectedCharacter === 'object' ? {
       name: cleanText(input.selectedCharacter.name),
@@ -135,6 +138,35 @@ export function normalizeMapTrackerSettings(value = {}) {
     },
     valuation: normalizeValuationSettings(input.valuation),
     sessionStartedAt
+  }
+}
+
+/**
+ * 平滑迁移存量老配置到单一真相源（schemaVersion 3）：
+ * 1. 清除历史残留的 paused: true 或废弃计时开关字段（如 timerEnabled），杜绝“地图追踪开着但计时/掉落全停”；
+ * 2. 若旧版已开启地图追踪但从未初始化入库掉落记录（lootInitialized !== true && enhancements.loot !== true），
+ *    自动联动开启入库掉落统计，避免老用户升级后依然漏记掉落（若用户曾显式关闭则尊重选择）。
+ */
+export function migrateLegacyMapTrackerSettings(raw = null) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { settings: normalizeMapTrackerSettings(), migrated: false }
+  }
+  const normalized = normalizeMapTrackerSettings(raw)
+  const hadLegacyPaused = raw.paused === true
+  const hadLegacyTimerKey = Object.hasOwn(raw, 'timerEnabled')
+  const needsLegacyLootAlign = normalized.enabled === true
+    && raw.lootInitialized !== true
+    && normalized.enhancements.loot !== true
+  const needsSchemaBump = Number(raw.schemaVersion) !== MAP_TRACKER_SETTINGS_SCHEMA_VERSION
+
+  if (needsLegacyLootAlign) {
+    normalized.enhancements.loot = true
+    normalized.lootInitialized = true
+  }
+
+  return {
+    settings: normalized,
+    migrated: Boolean(hadLegacyPaused || hadLegacyTimerKey || needsLegacyLootAlign || needsSchemaBump)
   }
 }
 

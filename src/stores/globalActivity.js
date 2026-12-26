@@ -248,11 +248,11 @@ export function collectActiveTasks(sources = {}) {
   }
 
   const mapTracker = sources.mapTracker
-  if (mapTracker?.enabled && !mapTracker?.paused) {
+  if (mapTracker?.enabled) {
     const activeRun = mapTracker.activeRun
     tasks.push({
       id: 'map-tracker',
-      label: '刷图计时',
+      label: '地图追踪',
       detail: activeRun
         ? `${activeRun.areaName || activeRun.areaId || '地图中'}${activeRun.mapTier != null ? ` · T${activeRun.mapTier}` : ''}`
         : '等待进入地图',

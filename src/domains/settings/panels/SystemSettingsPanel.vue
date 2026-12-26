@@ -83,7 +83,7 @@
     <!-- 游戏日志联动 -->
     <div class="settings-section-anchor" data-setting-section="client-logs">
       <div class="section-header">
-        <h3 class="section-title">游戏日志联动（刷图计时与安全区自动暂停）</h3>
+        <h3 class="section-title">游戏日志联动（地图追踪与安全区自动暂停）</h3>
       </div>
       <el-card class="section-card">
         <el-form label-width="120px" label-position="left">
@@ -94,7 +94,7 @@
                 <el-tag :type="clientEvents.state === 'started' ? 'success' : clientEvents.state === 'error' ? 'danger' : 'info'">{{ clientEventStateText }}</el-tag>
                 <el-tag>{{ clientGameStateText }}</el-tag>
               </div>
-              <span class="hint-text">开启后只读取游戏新增日志，用于刷图自动计时，以及进入城镇或藏身处时自动暂停战斗辅助。</span>
+              <span class="hint-text">开启后只读取游戏新增日志，用于地图追踪自动计时与掉落归属，以及进入城镇或藏身处时自动暂停战斗辅助。</span>
               <span v-if="clientEvents.error" class="hint-text client-log-error">{{ clientEvents.error }}</span>
             </div>
           </el-form-item>

@@ -372,20 +372,20 @@ test('地图跟踪启用复用配置引导并在继续前重检 Client.txt', () 
   assert.match(store, /return setEnabled\(true, \{ configurationGuideBypass: true \}\)/)
 })
 
-test('模块移除暂停采集、隐藏浮窗并保留草稿', () => {
+test('模块移除关闭追踪、隐藏浮窗并保留草稿', () => {
   const runtime = source('src/features/installFeatureRuntime.js')
   const adapter = runtime.slice(runtime.indexOf("'map-tracker':"), runtime.indexOf('bag:', runtime.indexOf("'map-tracker':")))
-  assert.match(adapter, /setPaused\(true\)/)
+  assert.match(adapter, /setEnabled\(false\)/)
+  assert.doesNotMatch(adapter, /setPaused/)
   assert.match(adapter, /controlOverlay\('hide'\)/)
   assert.doesNotMatch(adapter, /discard|deleteRun/)
 })
 
-test('紧急停止暂停跟踪器且已彻底清理旧的鼠标掉落监听死代码', () => {
+test('紧急停止不再暂停被动地图追踪且已彻底清理旧的鼠标掉落监听死代码', () => {
   const emergency = source('electron/modules/ipc/emergencyStop.js')
   const main = source('electron/main.js')
   const broker = source('electron/modules/elevatedAutomation/broker.js')
-  assert.match(emergency, /map-tracker.*地图跟踪增强采集/)
-  assert.match(emergency, /mapTracker\?\.emergencyStop/)
+  assert.doesNotMatch(emergency, /map-tracker|mapTracker\?\.emergencyStop/)
   assert.doesNotMatch(main, /new LootCaptureController|new LootClickObserver/)
   assert.doesNotMatch(broker, /map-tracker\.loot-click/)
   assert.doesNotMatch(main, /MapTrackerHold|mapTrackerHold|map_tracker_hold/)
@@ -574,4 +574,133 @@ test('损坏备份按同前缀上限保留最近 3 份，且原子写入遵循�
   })
   const afterWriteFiles = await readdir(repository.root)
   assert.equal(afterWriteFiles.some((name) => name.includes('.tmp-')), false, '原子写入完成后不应残留临时文件')
+})
+
+test('地图追踪统一单一真相源：开启即自动计时与记掉落，隐藏浮窗与全局急停均不中断记录', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-unified-'))
+  let now = Date.parse('2026-12-26T08:00:00.000Z')
+  const repository = new MapTrackerRepository(root)
+  const service = new MapTrackerService({
+    repository,
+    now: () => now,
+    activePersistIntervalMs: 0
+  })
+  t.after(async () => {
+    await service.shutdown({ normal: false })
+    await rm(root, { recursive: true, force: true })
+  })
+  await service.initialize()
+
+  // 1. 仅开启地图追踪（且游戏内浮窗显式关闭）——无需再开任何单独计时开关
+  await service.updateSettings({ enabled: true, overlay: { enabled: false } })
+  assert.equal(service.snapshot().settings.enabled, true)
+  assert.equal(service.snapshot().settings.paused, false)
+  assert.equal(service.snapshot().settings.enhancements.loot, true)
+  assert.equal(service.snapshot().settings.overlay.enabled, false)
+
+  // 2. IPC 补丁传入已废弃的 paused: true 被丢弃，无法制造“地图追踪开但计时停”割裂态
+  const sanitized = sanitizeMapTrackerPatch({ enabled: true, paused: true, timerEnabled: false })
+  assert.deepEqual(sanitized, { enabled: true })
+  await service.updateSettings({ paused: true })
+  assert.equal(service.snapshot().settings.paused, false)
+
+  // 3. 触发全局急停（emergencyStop）不暂停也不关闭地图追踪
+  const stopResult = await service.emergencyStop()
+  assert.deepEqual(stopResult, { success: true, stopped: false })
+  assert.equal(service.snapshot().settings.enabled, true)
+  assert.equal(service.snapshot().settings.paused, false)
+
+  // 4. 进图计时 + 出图入库记录掉落（即使浮窗为关闭状态）
+  service.setForeground(true)
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: '531', areaLevel: 83, mapTier: 16 })
+  now += 90_000
+  await service.tick()
+  assert.equal(service.snapshot().activeRun.activeDurationMs, 90_000)
+
+  now += 5_000
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h1', areaLevel: 68 })
+  const recorded = await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 25 }, 'unified:stash:1')
+  assert.equal(recorded, true)
+
+  const today = service.snapshot().summary.windows.today
+  assert.equal(today.count, 1)
+  assert.equal(today.runs[0].activeDurationMs, 95_000)
+  assert.equal(today.runs[0].lootCount, 25)
+  assert.equal(today.runs[0].grossChaos, 25)
+})
+
+test('老配置平滑迁移：旧版残留 paused=true 与未初始化入库自动对齐并恢复计时和掉落记录', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-migrate-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  // 场景 A：存量老用户 settings.json 残留 enabled=true + paused=true + enhancements.loot=false（从未显式关闭）+ 废弃 timerEnabled=false
+  const repoA = new MapTrackerRepository(path.join(root, 'case-a'))
+  await mkdir(repoA.root, { recursive: true })
+  await writeFile(repoA.settingsPath, JSON.stringify({
+    schemaVersion: 2,
+    enabled: true,
+    paused: true,
+    timerEnabled: false,
+    enhancements: { loot: false },
+    overlay: { enabled: false, x: null, y: null }
+  }), 'utf8')
+
+  let nowA = Date.parse('2026-12-26T09:00:00.000Z')
+  const serviceA = new MapTrackerService({ repository: repoA, now: () => nowA, activePersistIntervalMs: 0 })
+  t.after(() => serviceA.shutdown({ normal: false }))
+  await serviceA.initialize()
+
+  const snapA = serviceA.snapshot()
+  assert.equal(snapA.settings.schemaVersion, 3)
+  assert.equal(snapA.settings.enabled, true)
+  assert.equal(snapA.settings.paused, false)
+  assert.equal(snapA.settings.lootInitialized, true)
+  assert.equal(snapA.settings.enhancements.loot, true)
+
+  const persistedA = JSON.parse(await readFile(repoA.settingsPath, 'utf8'))
+  assert.equal(persistedA.schemaVersion, 3)
+  assert.equal(persistedA.paused, false)
+  assert.equal(persistedA.enhancements.loot, true)
+  assert.equal('timerEnabled' in persistedA, false)
+
+  // 验证升级后进图/出图正常记录时间与地图掉落
+  serviceA.setForeground(true)
+  await serviceA.handleEvent({ type: 'area-entered', areaId: 'MapWorldsCemetery', seed: 'm1', areaLevel: 83, mapTier: 16 })
+  nowA += 60_000
+  await serviceA.tick()
+  assert.equal(serviceA.snapshot().activeRun.activeDurationMs, 60_000)
+  await serviceA.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h2', areaLevel: 68 })
+  assert.equal(await serviceA.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 18 }, 'mig:1'), true)
+  assert.equal(serviceA.snapshot().summary.windows.today.runs[0].lootCount, 18)
+
+  // 场景 B：老用户显式关闭过入库掉落（lootInitialized: true, enhancements.loot: false），但曾被急停写过 paused: true
+  const repoB = new MapTrackerRepository(path.join(root, 'case-b'))
+  await mkdir(repoB.root, { recursive: true })
+  await writeFile(repoB.settingsPath, JSON.stringify({
+    schemaVersion: 2,
+    enabled: true,
+    paused: true,
+    lootInitialized: true,
+    enhancements: { loot: false }
+  }), 'utf8')
+  const serviceB = new MapTrackerService({ repository: repoB, now: () => nowA, activePersistIntervalMs: 0 })
+  t.after(() => serviceB.shutdown({ normal: false }))
+  await serviceB.initialize()
+  assert.equal(serviceB.snapshot().settings.paused, false, '应自动清除历史 paused=true')
+  assert.equal(serviceB.snapshot().settings.enhancements.loot, false, '应尊重用户此前显式关闭入库统计的选择')
+})
+
+test('前端 UI 与命名收口：移除独立暂停/继续计时按钮并统一为地图追踪语义', () => {
+  const dashboard = source('src/domains/mapTracker/MapTrackerDashboard.vue')
+  const liveStrip = source('src/domains/mapTracker/components/MapTrackerLiveStrip.vue')
+  const settingsDrawer = source('src/domains/mapTracker/MapTrackerSettingsDrawer.vue')
+  const overlayView = source('src/domains/mapTracker/MapTrackerOverlayView.vue')
+  const mapStore = source('src/stores/mapTracker.js')
+
+  assert.doesNotMatch(dashboard, /继续计时|togglePause|store\.paused/)
+  assert.match(dashboard, /active-text="地图追踪"/)
+  assert.doesNotMatch(liveStrip, /已暂停|\bpaused\b/)
+  assert.doesNotMatch(overlayView, /is-paused|isPaused/)
+  assert.doesNotMatch(mapStore, /\bsetPaused\b/)
+  assert.match(settingsDrawer, /关闭浮窗不影响后台地图追踪计时与掉落记录/)
 })

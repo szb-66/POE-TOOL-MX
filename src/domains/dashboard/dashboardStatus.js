@@ -167,9 +167,9 @@ export function evaluateMapTrackerStatus(input = {}) {
     ? '0 C'
     : (displayUnit === 'divine' && rate > 0 ? `${todayDivine.toFixed(2)} D` : `${Math.round(todayChaos)} C`)
   return createModuleStatus({
-    id: 'mapTracker', title: '地图跟踪器', route: '/', description: '记录每张地图有效用时、自动入库归属与刷图收益效率。',
-    error: input.snapshot?.errors?.[0] || input.error || '', running: Boolean(settings.enabled && !settings.paused), issues: settings.enabled ? issues : [],
-    readyText: settings.enabled ? '地图跟踪已暂停' : '默认关闭，启用后开始记录',
+    id: 'mapTracker', title: '地图追踪', route: '/', description: '自动记录每张地图有效用时、入库掉落归属与刷图收益效率。',
+    error: input.snapshot?.errors?.[0] || input.error || '', running: Boolean(settings.enabled), issues: settings.enabled ? issues : [],
+    readyText: '默认关闭，启用后自动计时并记录掉落',
     runningText: active ? `${active.areaName || active.areaId} · T${active.mapTier ?? '—'}` : '等待进入地图',
     metrics: [
       { label: '当前计时', value: formatMapTrackerDuration(active?.activeDurationMs || 0) },

@@ -141,7 +141,9 @@ test('区服选择由标题栏和设置搜索直接打开，通用面板无重�
 test('SystemSettingsPanel 完成游戏日志联动玩家化、事件表默认折叠与底部危险操作隔离', () => {
   const system = source('../src/domains/settings/panels/SystemSettingsPanel.vue')
   assert.doesNotMatch(system, /Client\.txt 事件中心/)
-  assert.match(system, /游戏日志联动（刷图计时与安全区自动暂停）/)
+  assert.match(system, /游戏日志联动（地图追踪与安全区自动暂停）/)
+  assert.ok(searchSettingsItems('地图追踪').some(item => item.sectionId === 'client-logs'))
+  assert.ok(searchSettingsItems('刷图计时').some(item => item.sectionId === 'client-logs'))
   assert.match(system, /<el-collapse\s+v-model="clientLogAdvancedPanels"/)
   assert.match(system, /const clientLogAdvancedPanels = ref\(\[\]\)/)
   assert.match(system, /高级：查看最近日志事件/)

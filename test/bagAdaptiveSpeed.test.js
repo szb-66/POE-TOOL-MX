@@ -154,13 +154,13 @@ test('直点资格严格校验黑名单、传奇强入、入库统计与模型�
   }), false)
 
   const tracker = new MapTrackerService()
-  tracker.settings = { enabled: false, paused: false, enhancements: { loot: true } }
+  tracker.settings = { enabled: false, enhancements: { loot: true } }
   assert.equal(tracker.isStashCollectionActive(), false)
   tracker.settings = { enabled: true, paused: true, enhancements: { loot: true } }
+  assert.equal(tracker.isStashCollectionActive(), true)
+  tracker.settings = { enabled: true, enhancements: { loot: false } }
   assert.equal(tracker.isStashCollectionActive(), false)
-  tracker.settings = { enabled: true, paused: false, enhancements: { loot: false } }
-  assert.equal(tracker.isStashCollectionActive(), false)
-  tracker.settings = { enabled: true, paused: false, enhancements: { loot: true } }
+  tracker.settings = { enabled: true, enhancements: { loot: true } }
   assert.equal(tracker.isStashCollectionActive(), true)
   tracker.stopping = true
   assert.equal(tracker.isStashCollectionActive(), false)

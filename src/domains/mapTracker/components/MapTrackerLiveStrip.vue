@@ -3,13 +3,12 @@
     <!-- 实时刷图状态条 -->
     <div class="live-strip" :class="liveStripClass">
       <template v-if="activeRunSummary">
-        <span class="live-dot" :class="{ paused }" />
+        <span class="live-dot" />
         <div class="live-main">
           <strong>{{ mapLabel(activeRunSummary.areaName) }}</strong>
           <el-tag v-if="activeRunSummary.mapTier != null" size="small" effect="plain">
             T{{ activeRunSummary.mapTier }}
           </el-tag>
-          <el-tag v-if="paused" size="small" type="warning">已暂停</el-tag>
           <span class="live-meta mono-num">
             用时 <b>{{ formatDuration(activeRunSummary.activeDurationMs) }}</b>
             · 传送门 {{ activeRunSummary.portalsUsed || 1 }}
@@ -168,7 +167,6 @@ const props = defineProps({
   panel: { type: Object, required: true },
   activeRunSummary: { type: Object, default: null },
   recentRunSummary: { type: Object, default: null },
-  paused: { type: Boolean, default: false },
   lootEnabled: { type: Boolean, default: false },
   hasAnyCost: { type: Boolean, default: false },
   rangePrefix: { type: String, default: '今日' },
@@ -193,7 +191,6 @@ const avgProfitTooltip = computed(() => (
 ))
 const liveStripClass = computed(() => ({
   'is-active': Boolean(props.activeRunSummary),
-  'is-paused': Boolean(props.activeRunSummary && props.paused),
   'is-accepting': Boolean(!props.activeRunSummary && props.recentRunSummary?.acceptingLoot)
 }))
 
@@ -237,11 +234,6 @@ function profitColorClass(value) {
     background: rgba(103, 194, 58, 0.08);
   }
 
-  &.is-paused {
-    border-color: rgba(230, 162, 60, 0.45);
-    background: rgba(230, 162, 60, 0.08);
-  }
-
   &.is-accepting {
     border-color: rgba(176, 139, 76, 0.45);
     background: rgba(176, 139, 76, 0.08);
@@ -255,11 +247,6 @@ function profitColorClass(value) {
   background: var(--el-color-success);
   box-shadow: 0 0 0 3px rgba(103, 194, 58, 0.22);
   flex-shrink: 0;
-
-  &.paused {
-    background: var(--el-color-warning);
-    box-shadow: 0 0 0 3px rgba(230, 162, 60, 0.22);
-  }
 
   &.is-idle {
     background: var(--brand-color, #b08b4c);

@@ -1,5 +1,5 @@
 <template>
-  <main class="map-tracker-overlay" :class="{ 'is-paused': isPaused }">
+  <main class="map-tracker-overlay">
     <div
       class="drag-handle"
       title="拖动浮窗"
@@ -30,12 +30,11 @@ import { formatDuration } from './formatters.js'
 
 useOverlayFontScale('mapTracker')
 
-const snapshot = ref({ settings: { overlay: {}, paused: false }, activeRun: null })
+const snapshot = ref({ settings: { overlay: {} }, activeRun: null })
 let dispose
 
 const drag = createOverlayDrag(message => electronApi.mapTracker.moveOverlay(message))
 const run = computed(() => snapshot.value.activeRun)
-const isPaused = computed(() => snapshot.value.settings?.paused === true)
 const duration = computed(() => formatDuration(run.value?.activeDurationMs || 0))
 
 onMounted(async () => {
@@ -67,10 +66,6 @@ onUnmounted(() => dispose?.())
   gap: 4px;
 }
 
-.map-tracker-overlay.is-paused {
-  border-color: rgba(230, 162, 60, 0.55);
-}
-
 .timer {
   display: block;
   font-size: calc(29px * var(--overlay-font-scale));
@@ -79,10 +74,6 @@ onUnmounted(() => dispose?.())
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
   color: #f2dab0;
-}
-
-.map-tracker-overlay.is-paused .timer {
-  color: #b7a88f;
 }
 
 .details {

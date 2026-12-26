@@ -21,7 +21,7 @@ export const OVERLAY_FONT_SCALE_TARGET_META = Object.freeze([
   Object.freeze({ key: 'story', label: '剧情浮窗' }),
   Object.freeze({ key: 'priceCheck', label: '查价浮窗' }),
   Object.freeze({ key: 'crafting', label: '制作 / 洗图' }),
-  Object.freeze({ key: 'mapTracker', label: '刷图追踪' })
+  Object.freeze({ key: 'mapTracker', label: '地图追踪' })
 ])
 
 export const OVERLAY_FONT_SCALE_ROUTE_MAP = Object.freeze({

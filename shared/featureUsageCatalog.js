@@ -14,7 +14,7 @@ export const FEATURE_USAGE_CATALOG = Object.freeze([
   Object.freeze({ featureId: 'combat_potion', label: '战斗喝药', group: 'farming' }),
   Object.freeze({ featureId: 'combat_portal', label: '一键回城', group: 'farming' }),
   Object.freeze({ featureId: 'mechanic_roller', label: '玩法洗词', group: 'farming' }),
-  Object.freeze({ featureId: 'map_tracker', label: '刷图计时', group: 'farming' }),
+  Object.freeze({ featureId: 'map_tracker', label: '地图追踪', group: 'farming' }),
   Object.freeze({ featureId: 'price_check', label: '悬停查价', group: 'farming' }),
 
   // crafting (7)

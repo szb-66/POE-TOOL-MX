@@ -108,10 +108,10 @@ export const SETTINGS_QUICK_TARGETS = Object.freeze([
   settingTarget({
     id: 'settings:client-logs',
     title: '游戏日志联动',
-    subtitle: 'Client.txt 刷图计时与安全区自动暂停',
+    subtitle: 'Client.txt 地图追踪与安全区自动暂停',
     tab: 'system',
     section: 'client-logs',
-    keywords: Object.freeze(['rizhi', 'rz', 'client', '日志', 'client.txt', '安全区', '刷图计时', 'log'])
+    keywords: Object.freeze(['rizhi', 'rz', 'client', '日志', 'client.txt', '安全区', '地图追踪', '地图跟踪', '刷图计时', 'log'])
   }),
   settingTarget({
     id: 'settings:window-behavior',

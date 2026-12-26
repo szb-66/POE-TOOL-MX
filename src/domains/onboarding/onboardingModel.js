@@ -16,7 +16,7 @@ export const PLAYSTYLE_PACKS = Object.freeze([
     id: 'daily-farming',
     title: '日常刷图推荐',
     badge: '默认推荐',
-    description: '悬停查价、极速存仓、战斗喝药、洗图与刷图计时，覆盖日常刷图全链路',
+    description: '悬停查价、极速存仓、战斗喝药、洗图与地图追踪，覆盖日常刷图全链路',
     defaultSelected: true,
     featureIds: Object.freeze(['price-check', 'bag', 'combat', 'map', 'map-tracker', 'tools', 'pob-export'])
   }),

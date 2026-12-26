@@ -77,7 +77,7 @@ test('quickSession: 一键开刷在单项未校准时跳过并保留校准入口
         calibrate: () => { calibrated = true }
       },
       mapTracker: {
-        label: '刷图计时',
+        label: '地图追踪',
         isRunning: () => true,
         validate: () => ({ ok: true, errors: [] }),
         start: async () => { started.push('mapTracker'); return true }
@@ -217,7 +217,7 @@ test('globalActivity: 运行任务聚合覆盖主要自动化与伴随模块', (
     bag: { moduleEnabled: true, isDetecting: true, isStashing: true, stashProgress: 42 },
     stashPickup: { running: true, settings: { enabled: true } },
     junfeng: { running: false, settings: { enabled: true } },
-    mapTracker: { enabled: true, paused: false, activeRun: { areaName: '猩红神殿', mapTier: 16 } },
+    mapTracker: { enabled: true, activeRun: { areaName: '猩红神殿', mapTier: 16 } },
     priceCheck: { settings: { enabled: true } },
     chaosRecipe: { settings: { enabled: true }, automation: { status: 'running' } },
     faustus: { running: true, state: { processed: 3, total: 10 } },
@@ -240,6 +240,7 @@ test('globalActivity: 运行任务聚合覆盖主要自动化与伴随模块', (
     ]
   )
   assert.equal(tasks.find(t => t.id === 'combat').detail, '自动喝药 + 主动循环')
+  assert.equal(tasks.find(t => t.id === 'map-tracker').label, '地图追踪')
   assert.match(tasks.find(t => t.id === 'map-tracker').detail, /猩红神殿.*T16/)
   assert.equal(tasks.find(t => t.id === 'faustus').detail, '进度 3/10')
 })
