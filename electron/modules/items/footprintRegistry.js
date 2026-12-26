@@ -370,6 +370,19 @@ export class ItemFootprintRegistry {
                 }
               }
             }
+            if (matches.length === 0 && hasCategorizedItems) {
+              for (const [keyName, item] of scopedEntries) {
+                if (keyName.length < 2 || !CJK_CHAR_RE.test(keyName)) continue
+                if (
+                  searchName.startsWith(keyName) &&
+                  searchName.length > keyName.length &&
+                  /\s/u.test(searchName[keyName.length]) &&
+                  searchName.slice(keyName.length).trim().length > 0
+                ) {
+                  matches.push([keyName.length, item])
+                }
+              }
+            }
             if (matches.length > 0) {
               const longest = Math.max(...matches.map(([length]) => length))
               const longestItems = matches.filter(([length]) => length === longest).map(([, item]) => item)

@@ -165,8 +165,10 @@ export function resolveNonUniqueBaseType(item, catalog) {
   const affixNames = normalizedRarity === '魔法'
     ? (item.modifiers || [])
         .filter((mod) => (
-          mod?.type === 'prefix' || mod?.type === 'suffix' ||
-          mod?.affixType === 'prefix' || mod?.affixType === 'suffix'
+          mod?.type !== 'crafted' && (
+            mod?.type === 'prefix' || mod?.type === 'suffix' ||
+            mod?.affixType === 'prefix' || mod?.affixType === 'suffix'
+          )
         ))
         .map((mod) => safeText(mod?.name))
         .filter(Boolean)
@@ -188,9 +190,11 @@ export function resolveNonUniqueBaseType(item, catalog) {
           if (!atStart && !atEnd) continue
           const startSpaced = atStart && /^\s/u.test(remaining.slice(affix.length))
           const endSpaced = atEnd && /\s$/u.test(remaining.slice(0, remaining.length - affix.length))
-          matchedIndex = idx
-          stripFromStart = atStart && (!atEnd || (startSpaced && !endSpaced))
-          if (startSpaced || endSpaced) break
+          if (matchedIndex < 0 || startSpaced || endSpaced) {
+            matchedIndex = idx
+            stripFromStart = atStart && (!atEnd || (startSpaced && !endSpaced))
+            if (startSpaced || endSpaced) break
+          }
         }
         if (matchedIndex < 0) break
         const [affix] = pending.splice(matchedIndex, 1)
@@ -250,7 +254,7 @@ export function resolveNonUniqueBaseType(item, catalog) {
     }
   }
 
-  return resolveInPool(allBaseTypes, { allowLeadingMagic: true }) || fallback
+  return resolveInPool(allBaseTypes, { allowLeadingMagic: false }) || fallback
 }
 
 export function resolveDirectMapBaseType(item, catalog) {

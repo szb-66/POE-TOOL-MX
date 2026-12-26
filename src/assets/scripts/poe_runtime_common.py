@@ -2683,7 +2683,7 @@ def _match_magic_catalog_footprint(item, catalog, normalized_category, *, max_wi
                 preceding = search_name[len(search_name) - len(key_name) - 1]
                 if preceding in (" ", "的", "之"):
                     matches.append((len(key_name), fp))
-        if not matches:
+        if not matches and has_categorized_items:
             for key_name, fp in scoped_entries:
                 if len(key_name) < 2 or not any("\u3400" <= ch <= "\u9fff" for ch in key_name):
                     continue

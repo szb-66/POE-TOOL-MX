@@ -2421,4 +2421,52 @@ print(json.dumps(out, ensure_ascii=False))
     assert.equal(row.base, row.expectedBase)
     assert.deepEqual(row.fp, row.expectedFp)
   }
+
+  // [P2-1] JS 侧 ItemFootprintRegistry.resolve 与 Python 保持 100% 同口径（无固定 categories 兜底目录亦可命中）
+  const jsRegistry = new ItemFootprintRegistry({
+    schemaVersion: 1,
+    categories: [],
+    items: [
+      { category: '戒指', name: '戒指', width: 1, height: 1 },
+      { category: '戒指', name: '齿轮戒指', width: 1, height: 1 },
+      { category: '戒指', name: '螺纹戒指', width: 1, height: 1 },
+      { category: '戒指', name: '戒指：暮色', width: 1, height: 1 },
+      { category: '盾', name: '巨型塔盾', width: 2, height: 4 }
+    ]
+  })
+  assert.deepEqual(jsRegistry.resolve('戒指', '齿轮戒指 哈斯特之 岩浆之', { rarity: '魔法' }), { width: 1, height: 1, source: 'bundled' })
+  assert.deepEqual(jsRegistry.resolve('戒指', '精良的 齿轮戒指 哈斯特之 岩浆之', { rarity: '魔法' }), { width: 1, height: 1, source: 'bundled' })
+  assert.deepEqual(jsRegistry.resolve('戒指', '螺纹戒指 哈斯特之 岩浆之', { rarity: '魔法' }), { width: 1, height: 1, source: 'bundled' })
+  assert.deepEqual(jsRegistry.resolve('戒指', '戒指：暮色 哈斯特之 岩浆之', { rarity: '魔法' }), { width: 1, height: 1, source: 'bundled' })
+  assert.deepEqual(jsRegistry.resolve('盾', '精良的 坚固之巨型塔盾', { rarity: '魔法' }), { width: 2, height: 4, source: 'bundled' })
+
+  // [P2-2] 纯通配符目录（无分类键 has_categorized_items == False）禁止句首跨类匹配，防止“奉献 未知塔盾”误命中 *\x1f奉献
+  const wildcardOnlyCatalog = {
+    schemaVersion: 1,
+    categories: {},
+    items: {
+      '*\u001f奉献': { width: 1, height: 1 }
+    }
+  }
+  const wildcardCheck = runPython(code, {
+    input: JSON.stringify({
+      catalog: wildcardOnlyCatalog,
+      samples: [
+        {
+          text: '物品类别: 盾\n稀 有 度: 魔法\n奉献 未知塔盾\n--------\n物品等级: 85',
+          expectedBase: '奉献 未知塔盾',
+          expectedFp: null
+        }
+      ]
+    })
+  })
+  assert.equal(wildcardCheck[0].base, '奉献 未知塔盾')
+  assert.equal(wildcardCheck[0].fp, null)
+
+  const jsWildcardRegistry = new ItemFootprintRegistry({
+    schemaVersion: 1,
+    categories: [],
+    items: [{ categories: [], name: '奉献', width: 1, height: 1 }]
+  })
+  assert.equal(jsWildcardRegistry.resolve('盾', '奉献 未知塔盾', { rarity: '魔法' }), null)
 })

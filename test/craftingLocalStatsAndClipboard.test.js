@@ -1357,5 +1357,86 @@ describe('ManualSessionManager 会话托管与按需目录', () => {
     assert.equal(importedGeodesic.session.state.rarity, 'magic')
     assert.equal(importedGeodesic.session.state.prefixes.length, 2)
     assert.equal(importedGeodesic.session.state.suffixes.length, 0)
+
+    // [P1-2] 繁体（TW）魔法双后缀/双前缀/常规戒指导入简体数据集时跨候选取全局最长底材，不被 2 字“戒指”截胡
+    const twCogwork = parseClipboardToManualSession(cnDataset, [
+      '物品種類: 戒指',
+      '稀 有 度: 魔法',
+      '齒輪戒指 哈斯特之 岩漿之',
+      '--------',
+      '物品等級: 85',
+      '--------',
+      '{ 基底屬性 }',
+      '允許的前綴 -1',
+      '允許的後綴 +1',
+      '基底詞綴不能改變',
+      '後綴幅度提高 25%',
+      '--------',
+      '{ 後綴 "哈斯特之" (階級：1) }',
+      '+48% 冰冷抗性',
+      '{ 後綴 "岩漿之" (階級：2) }',
+      '+45% 火焰抗性'
+    ].join('\n'))
+    assert.equal(twCogwork.session.base.name, '齿轮戒指')
+    assert.equal(twCogwork.session.state.rarity, 'magic')
+    assert.equal(twCogwork.session.state.prefixes.length, 0)
+    assert.equal(twCogwork.session.state.suffixes.length, 2)
+
+    const twHelical = parseClipboardToManualSession(cnDataset, [
+      '物品種類: 戒指',
+      '稀 有 度: 魔法',
+      '螺紋戒指 哈斯特之 岩漿之',
+      '--------',
+      '物品等級: 85',
+      '--------',
+      '{ 基底屬性 }',
+      '允許的前綴 -2',
+      '允許的後綴 +1',
+      '基底詞綴不能改變',
+      '後綴幅度提高 50%',
+      '--------',
+      '{ 後綴 "哈斯特之" (階級：1) }',
+      '+48% 冰冷抗性',
+      '{ 後綴 "岩漿之" (階級：2) }',
+      '+45% 火焰抗性'
+    ].join('\n'))
+    assert.equal(twHelical.session.base.name, '螺纹戒指')
+    assert.equal(twHelical.session.state.rarity, 'magic')
+    assert.equal(twHelical.session.state.suffixes.length, 2)
+
+    const twGeodesic = parseClipboardToManualSession(cnDataset, [
+      '物品種類: 戒指',
+      '稀 有 度: 魔法',
+      '閃耀的 堅毅的 地線戒指',
+      '--------',
+      '物品等級: 85',
+      '--------',
+      '{ 基底屬性 }',
+      '允許的前綴 +1',
+      '允許的後綴 -1',
+      '基底詞綴不能改變',
+      '前綴幅度提高 25%',
+      '--------',
+      '{ 前綴 "堅毅的" (階級：1) }',
+      '+95 最大生命',
+      '{ 前綴 "閃耀的" (階級：1) }',
+      '+55 最大能量護盾'
+    ].join('\n'))
+    assert.equal(twGeodesic.session.base.name, '地线戒指')
+    assert.equal(twGeodesic.session.state.rarity, 'magic')
+    assert.equal(twGeodesic.session.state.prefixes.length, 2)
+
+    const twSapphire = parseClipboardToManualSession(cnDataset, [
+      '物品種類: 戒指',
+      '稀 有 度: 魔法',
+      '精良的 堅毅的 藍玉戒指',
+      '--------',
+      '物品等級: 85',
+      '--------',
+      '{ 前綴 "堅毅的" (階級：1) }',
+      '+70 最大生命'
+    ].join('\n'))
+    assert.equal(twSapphire.session.base.name, '蓝玉戒指')
+    assert.equal(twSapphire.session.state.rarity, 'magic')
   })
 })

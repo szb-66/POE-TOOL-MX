@@ -4316,4 +4316,63 @@ test('国服魔法双后缀实验底材（FB-20261226-134C40B9）精准提取底
     const model = createPriceCheckModel(parsed, catalog, { initialSelection: 'none' })
     assert.equal(model.identity.type, crossName, `不得跨大类误匹配: ${crossName}`)
   }
+
+  // 5. [P1-1] 未映射大类（契约/遗物/雕像等 family === ''）的魔法物品严禁在全量目录执行句首短名匹配
+  for (const [unmappedCategory, unmappedName] of [
+    ['契约', '奉献 契约：新地区'],
+    ['遗物', '狂怒 新遗物'],
+    ['雕像', '亵渎 新雕像']
+  ]) {
+    const parsed = parseItemInfo(`物品类别: ${unmappedCategory}\n稀 有 度: 魔法\n${unmappedName}\n--------\n物品等级: 85`)
+    const model = createPriceCheckModel(parsed, catalog, { initialSelection: 'none' })
+    assert.equal(model.identity.type, unmappedName, `未映射大类不得被跨大类短名劫持: ${unmappedCategory} / ${unmappedName}`)
+    assert.equal(buildOfficialTradeQuery(model).query.type, unmappedName)
+  }
+
+  // 6. [P1-3] matchByStrippingAffixes 保留最长首命中（不因后续无空格短项覆盖而误削底材）且排除 crafted 工艺词缀
+  const noSpaceCollisionText = [
+    '物品类别: 戒指',
+    '稀 有 度: 魔法',
+    '冰霜之戒指：暮色',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 前缀属性 "冰霜之" (等阶：1) }',
+    '+20 最大生命',
+    '{ 后缀属性 "：暮色" (等阶：1) }',
+    '+20% 冰霜抗性'
+  ].join('\n')
+  const noSpaceModel = createPriceCheckModel(parseItemInfo(noSpaceCollisionText), catalog, { initialSelection: 'none' })
+  assert.equal(noSpaceModel.identity.type, '戒指：暮色')
+
+  const craftedPrefixText = [
+    '物品类别: 戒指',
+    '稀 有 度: 魔法',
+    '哈斯特之紫晶戒指',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 后缀属性 "哈斯特之" (等阶：1) — 元素, 冰霜, 抗性 }',
+    '+46% 冰霜抗性',
+    '{ 已大师工艺 前缀属性 "紫晶" (等阶：1) — 生命 }',
+    '+45(40-50) 最大生命'
+  ].join('\n')
+  const craftedPrefixParsed = parseItemInfo(craftedPrefixText)
+  assert.ok(craftedPrefixParsed.modifiers.some((m) => m.type === 'crafted' && m.affixType === 'prefix' && m.name === '紫晶'))
+  const craftedPrefixModel = createPriceCheckModel(craftedPrefixParsed, catalog, { initialSelection: 'none' })
+  assert.equal(craftedPrefixModel.identity.type, '紫晶戒指')
+
+  // 纯工艺前缀（无自然词缀修饰）也不得将底材“紫晶戒指”误削为“戒指”
+  const craftedOnlyCollisionText = [
+    '物品类别: 戒指',
+    '稀 有 度: 魔法',
+    '紫晶戒指',
+    '--------',
+    '物品等级: 85',
+    '--------',
+    '{ 已大师工艺 前缀属性 "紫晶" (等阶：1) — 生命 }',
+    '+45(40-50) 最大生命'
+  ].join('\n')
+  const craftedOnlyModel = createPriceCheckModel(parseItemInfo(craftedOnlyCollisionText), catalog, { initialSelection: 'none' })
+  assert.equal(craftedOnlyModel.identity.type, '紫晶戒指')
 })

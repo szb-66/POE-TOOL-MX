@@ -818,22 +818,25 @@ function resolveBaseItem(dataset, parsed, normalizedText = '') {
   }
 
   // 4. Fallback for magic items where name contains prefix/suffix around base name
+  // Cross all searchStrings (including TW->CN simplified candidates) before choosing the globally longest base,
+  // so 2-char generic bases like "戒指" in an earlier raw TW string never preempt a 4-char simplified base like "齿轮戒指".
   const searchStrings = rawCandidates.map((text) => text.toLowerCase())
+  const matchedEntries = []
+  const seenBaseIds = new Set()
   for (const text of searchStrings) {
     const isAscii = /^[a-z0-9\s'’-]+$/i.test(text)
-    const matchedEntries = []
     for (const item of index.basesSortedByLength) {
       if (item.length < 2) continue
-      if (isAscii) {
-        const escaped = item.lower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        if (new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(text)) {
-          matchedEntries.push(item)
-        }
-      } else if (text.includes(item.lower)) {
+      const matched = isAscii
+        ? new RegExp(`(?:^|\\s)${item.lower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`).test(text)
+        : text.includes(item.lower)
+      if (matched && !seenBaseIds.has(item.base.id)) {
+        seenBaseIds.add(item.base.id)
         matchedEntries.push(item)
       }
     }
-    if (!matchedEntries.length) continue
+  }
+  if (matchedEntries.length) {
     const classFiltered = allowedClasses
       ? matchedEntries.filter((entry) => allowedClasses.includes(entry.base.itemClass))
       : matchedEntries
@@ -1924,10 +1927,12 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   }
   const magicPrefixLimit = Math.max(0, 1 + magicAffixDelta([
     /允许的前缀\s*([+-]?\d+)/u,
+    /允許的前綴\s*([+-]?\d+)/u,
     /([+-]?\d+)\s+Prefix\s+Modifiers?\s+allowed/i
   ]))
   const magicSuffixLimit = Math.max(0, 1 + magicAffixDelta([
     /允许的后缀\s*([+-]?\d+)/u,
+    /允許的後綴\s*([+-]?\d+)/u,
     /([+-]?\d+)\s+Suffix\s+Modifiers?\s+allowed/i
   ]))
   const fitsMagicLimits = prefixes.length <= magicPrefixLimit &&

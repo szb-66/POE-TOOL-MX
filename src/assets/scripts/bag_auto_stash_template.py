@@ -826,7 +826,7 @@ def resolve_catalog_base_type(item, catalog):
                 )
             )
         ]
-        if not candidates:
+        if not candidates and has_categorized_items:
             candidates = [
                 key_name for key_name in scoped_names
                 if len(key_name) >= 2 and any("\u3400" <= ch <= "\u9fff" for ch in key_name)
