@@ -281,6 +281,12 @@ def emit(event, **payload):
 
 _INPUT_MOUSE = 0
 _MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_VIRTUALDESK = 0x4000
+_MOUSEEVENTF_ABSOLUTE = 0x8000
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -385,6 +391,9 @@ class _Win32Api:
         if hasattr(u, "SendInput"):
             u.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
             u.SendInput.restype = wintypes.UINT
+        if hasattr(u, "GetSystemMetrics"):
+            u.GetSystemMetrics.argtypes = [ctypes.c_int]
+            u.GetSystemMetrics.restype = ctypes.c_int
         u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
         u.SetCursorPos.restype = wintypes.BOOL
         u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
@@ -560,31 +569,98 @@ def set_cursor_pos(x, y):
     return bool(api.user32.SetCursorPos(int(x), int(y)))
 
 
-def nudge_mouse_hover():
-    """补发零位移 MOUSEEVENTF_MOVE，促使 PoE 引擎立即刷新当前物理坐标下的 UI 悬停命中状态。"""
+def normalize_virtual_desktop_coords(x, y, vx, vy, vw, vh):
+    """将屏幕物理像素坐标按虚拟桌面像素中心公式归一化至 [0, 65535] 绝对坐标（单/多屏/负坐标副屏 0px 往返误差）。"""
+    width = int(vw)
+    height = int(vh)
+    if width <= 0 or height <= 0:
+        return None
+    ax = max(0, min(65535, int(math.floor(((int(x) - int(vx)) + 0.5) * 65536.0 / float(width)))))
+    ay = max(0, min(65535, int(math.floor(((int(y) - int(vy)) + 0.5) * 65536.0 / float(height)))))
+    return ax, ay
+
+
+def nudge_mouse_hover(x=None, y=None):
+    """发送虚拟桌面绝对坐标 MOVE 事件（MOVE|ABSOLUTE|VIRTUALDESK），真实触发 WM_MOUSEMOVE/WH_MOUSE_LL 刷新 PoE UI 悬停命中。"""
     api = get_win32_api()
     if api is None:
         return False
+    if x is not None and y is not None:
+        tx, ty = int(x), int(y)
+    else:
+        pos = get_cursor_pos()
+        if pos is None:
+            return False
+        tx, ty = int(pos[0]), int(pos[1])
+
+    abs_coords = None
     try:
-        if hasattr(api.user32, "SendInput"):
-            event = _INPUT(type=_INPUT_MOUSE)
-            event.union.mi = _MOUSEINPUT(
-                dx=0,
-                dy=0,
-                mouseData=0,
-                dwFlags=_MOUSEEVENTF_MOVE,
-                time=0,
-                dwExtraInfo=0,
-            )
-            if int(api.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))) == 1:
-                return True
+        if hasattr(api.user32, "GetSystemMetrics"):
+            vx = int(api.user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+            vy = int(api.user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+            vw = int(api.user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+            vh = int(api.user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+            abs_coords = normalize_virtual_desktop_coords(tx, ty, vx, vy, vw, vh)
     except Exception:
-        pass
-    try:
-        api.user32.mouse_event(_MOUSEEVENTF_MOVE, 0, 0, 0, 0)
-        return True
-    except Exception:
-        return False
+        abs_coords = None
+
+    sent = False
+    if abs_coords is not None:
+        ax, ay = abs_coords
+        flags = _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
+        try:
+            if hasattr(api.user32, "SendInput"):
+                event = _INPUT(type=_INPUT_MOUSE)
+                event.union.mi = _MOUSEINPUT(
+                    dx=ax,
+                    dy=ay,
+                    mouseData=0,
+                    dwFlags=flags,
+                    time=0,
+                    dwExtraInfo=0,
+                )
+                if int(api.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))) == 1:
+                    sent = True
+        except Exception:
+            sent = False
+        if not sent:
+            try:
+                api.user32.mouse_event(flags, ax, ay, 0, 0)
+                sent = True
+            except Exception:
+                sent = False
+    else:
+        # 极端环境下 GetSystemMetrics 不可用时的最后兜底
+        try:
+            if hasattr(api.user32, "SendInput"):
+                event = _INPUT(type=_INPUT_MOUSE)
+                event.union.mi = _MOUSEINPUT(
+                    dx=0,
+                    dy=0,
+                    mouseData=0,
+                    dwFlags=_MOUSEEVENTF_MOVE,
+                    time=0,
+                    dwExtraInfo=0,
+                )
+                if int(api.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))) == 1:
+                    sent = True
+        except Exception:
+            sent = False
+        if not sent:
+            try:
+                api.user32.mouse_event(_MOUSEEVENTF_MOVE, 0, 0, 0, 0)
+                sent = True
+            except Exception:
+                sent = False
+
+    if sent:
+        try:
+            actual = get_cursor_pos()
+            if actual is not None and (int(actual[0]) != tx or int(actual[1]) != ty):
+                api.user32.SetCursorPos(tx, ty)
+        except Exception:
+            pass
+    return sent
 
 
 # --- 游戏窗口标题与进程名热更新匹配 ---

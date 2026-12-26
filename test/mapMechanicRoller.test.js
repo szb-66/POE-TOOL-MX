@@ -9377,16 +9377,22 @@ print(json.dumps({'ok': True}))
   assert.equal(parsed.ok, true)
 })
 
-test('玩法洗词点击通货防误触角色移动时序回归：完整事件顺序、auto/manual 安全底线、悬停唤起、异常抬键、停滞退避与悬停急停', () => {
+test('玩法洗词点击通货防误触角色移动时序回归：完整事件顺序、虚拟桌面绝对悬停唤起(F1)、急停失焦防劫持(F2)与上限防卡键(F3)', () => {
   const pyCheck = `
-import json, sys, threading, types
+import ctypes, json, math, sys, threading, types
 import numpy as np
 
 sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts')}')
 import poe_runtime_common as common
 import map_mechanic_roller as mmr
 
-# --- 1. auto 与 manual 各种配置下，悬停/按住/释放后驻留均严守安全底线，且尊重用户更大的保守值 ---
+EXPECTED_ABS_MOVE_FLAGS = (
+    common._MOUSEEVENTF_MOVE
+    | common._MOUSEEVENTF_ABSOLUTE
+    | common._MOUSEEVENTF_VIRTUALDESK
+)
+
+# --- 1. auto 与 manual 各种配置下，悬停/按住/释放后驻留均严守安全底线、尊重保守值且不越安全上限(F3) ---
 preset = {
     'strategy': 'chaos',
     'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '内含额外通货物品', 'operator': 'none', 'value': 0}]}],
@@ -9441,16 +9447,52 @@ assert round(s_manual_conservative.operation_delay_sec * 1000, 1) == 110.0
 assert round(s_manual_conservative.button_hold_sec * 1000, 1) == 42.0
 assert round(s_manual_conservative.release_settle_sec * 1000, 1) == 68.0
 
-# --- 2. 端到端走真实 _send_left_click + 虚拟时钟/Win32 API 验证严格事件顺序与时间下限 ---
-# move_to_currency -> hover_nudge -> hover_settle(>=55ms) -> mouse_down -> click_hold(>=30ms) -> mouse_up -> post_click_dwell(>=45ms) -> park_cursor -> hover_nudge
+# F3: manual 极端超大配置受安全上限钳制（hover<=1000ms, hold<=300ms, dwell<=500ms），避免强杀卡死左键
+s_manual_huge = mmr.MapMechanicRollerSession(
+    {
+        'preset': preset,
+        'automation_timing_mode': 'manual',
+        'operation_delay_ms': 99999,
+        'fixed_timing': {'button_hold_ms': 5000, 'release_settle_ms': 9000},
+    },
+    stop_event=threading.Event(),
+)
+assert round(s_manual_huge.operation_delay_sec * 1000, 1) == 1000.0
+assert round(s_manual_huge.button_hold_sec * 1000, 1) == 300.0
+assert round(s_manual_huge.release_settle_sec * 1000, 1) == 500.0
+hh, kh, dh = s_manual_huge._resolve_click_timings(stagnant_streak=3)
+assert round(hh * 1000, 1) == 1000.0 and round(kh * 1000, 1) == 300.0 and round(dh * 1000, 1) == 500.0
+
+# --- 1b. F1 虚拟桌面绝对坐标像素中心公式多拓扑 0px 精度验证（1080p / 单 4K / 双 4K / 左侧负坐标副屏） ---
+for label, vx, vy, vw, vh in (
+    ('1080p', 0, 0, 1920, 1080),
+    ('single_4k', 0, 0, 3840, 2160),
+    ('dual_4k', 0, 0, 7680, 2160),
+    ('left_4k_neg', -3840, 0, 7680, 2160),
+):
+    for tx in (vx, vx + 1, vx + vw // 4, vx + vw // 2, vx + vw - 2, vx + vw - 1):
+        for ty in (vy, vy + 1, vy + vh // 2, vy + vh - 2, vy + vh - 1):
+            ax, ay = common.normalize_virtual_desktop_coords(tx, ty, vx, vy, vw, vh)
+            assert 0 <= ax <= 65535 and 0 <= ay <= 65535, (label, tx, ty, ax, ay)
+            back_x_a = ((ax * vw) >> 16) + vx
+            back_y_a = ((ay * vh) >> 16) + vy
+            back_x_b = int(round(ax * (vw - 1) / 65535.0)) + vx
+            back_y_b = int(round(ay * (vh - 1) / 65535.0)) + vy
+            assert back_x_a == tx and back_x_b == tx, (label, tx, ax, back_x_a, back_x_b)
+            assert back_y_a == ty and back_y_b == ty, (label, ty, ay, back_y_a, back_y_b)
+
+# --- 2. 端到端走真实 _send_left_click + 虚拟时钟/Win32 API 验证严格事件顺序、SendInput _INPUT 解包与时间下限 ---
+# move_to_currency -> hover_nudge(MOVE|ABSOLUTE|VIRTUALDESK) -> hover_settle(>=55ms) -> mouse_down -> click_hold(>=30ms) -> mouse_up -> post_click_dwell(>=45ms) -> park_cursor -> hover_nudge
 bounds = {'left': 0, 'top': 0, 'right': 3840, 'bottom': 2160}  # 4K 分辨率实机场景
 dummy_frame = np.zeros((2160, 3840, 3), dtype=np.uint8)
 cr = {'x': 1540, 'y': 620, 'width': 740, 'height': 380}
 chaos_center = {'x': 1860, 'y': 1072}
 expected_park = mmr.compute_safe_park_point(cr, bounds)
 
-def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell_ms):
+def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell_ms, vdesk=(0, 0, 3840, 2160)):
+    vx, vy, vw, vh = vdesk
     trace = []
+    sendinput_records = []
     fake_t = {'now': 100.0}
     cur_pos = {'p': (expected_park[0], expected_park[1])}
 
@@ -9464,12 +9506,31 @@ def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell
 
     clicked_state = {'done': False}
     class FakeUser32:
+        def GetSystemMetrics(self, idx):
+            return {
+                common.SM_XVIRTUALSCREEN: vx,
+                common.SM_YVIRTUALSCREEN: vy,
+                common.SM_CXVIRTUALSCREEN: vw,
+                common.SM_CYVIRTUALSCREEN: vh,
+            }[int(idx)]
+        def GetCursorPos(self, p_pt):
+            pt = ctypes.cast(p_pt, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+            pt.x, pt.y = cur_pos['p']
+            return 1
         def SetCursorPos(self, x, y):
             cur_pos['p'] = (int(x), int(y))
             trace.append(('move', (int(x), int(y))))
             return 1
         def SendInput(self, count, p_inputs, cb_size):
             assert int(count) == 1 and int(cb_size) in (28, 40), (count, cb_size)
+            inp = ctypes.cast(p_inputs, ctypes.POINTER(common._INPUT)).contents
+            assert int(inp.type) == common._INPUT_MOUSE, inp.type
+            assert int(inp.union.mi.dwFlags) == EXPECTED_ABS_MOVE_FLAGS, hex(inp.union.mi.dwFlags)
+            exp_ax, exp_ay = common.normalize_virtual_desktop_coords(cur_pos['p'][0], cur_pos['p'][1], vx, vy, vw, vh)
+            assert int(inp.union.mi.dx) == exp_ax and int(inp.union.mi.dy) == exp_ay, (
+                int(inp.union.mi.dx), int(inp.union.mi.dy), exp_ax, exp_ay, cur_pos['p']
+            )
+            sendinput_records.append((int(inp.union.mi.dwFlags), int(inp.union.mi.dx), int(inp.union.mi.dy)))
             trace.append(('hover_nudge_sendinput', cur_pos['p']))
             return 1
         def mouse_event(self, flags, dx, dy, data, extra):
@@ -9478,7 +9539,7 @@ def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell
             elif int(flags) == mmr._MOUSEEVENTF_LEFTUP:
                 trace.append(('mouse_up', cur_pos['p']))
                 clicked_state['done'] = True
-            elif int(flags) == common._MOUSEEVENTF_MOVE:
+            elif int(flags) == EXPECTED_ABS_MOVE_FLAGS:
                 trace.append(('hover_nudge_mouse_event', cur_pos['p']))
 
     fake_api = types.SimpleNamespace(user32=FakeUser32())
@@ -9547,6 +9608,7 @@ def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell
         mmr.time.monotonic = orig_monotonic
 
     assert res['stopCode'] == 'matched' and res['operations'] == 1, res
+    assert len(sendinput_records) >= 2, sendinput_records
     # 解析关键事件位置并累计各阶段时长
     i_move_cur = next(i for i, e in enumerate(trace) if e == ('move', (chaos_center['x'], chaos_center['y'])))
     i_nudge_cur = next(i for i in range(i_move_cur + 1, len(trace)) if e_is_nudge(trace[i], (chaos_center['x'], chaos_center['y'])))
@@ -9570,32 +9632,51 @@ def e_is_nudge(ev, pt):
 
 auto_default_t = run_timeline_case(
     {'automation_timing_mode': 'auto', 'operation_delay_ms': 40, 'fixed_timing': {'button_hold_ms': 15, 'release_settle_ms': 10}},
-    expect_hover_ms=65.0, expect_hold_ms=30.0, expect_dwell_ms=45.0,
+    expect_hover_ms=65.0, expect_hold_ms=30.0, expect_dwell_ms=45.0, vdesk=(0, 0, 7680, 2160),
 )
 auto_aggr_t = run_timeline_case(
     {'automation_timing_mode': 'auto', 'operation_delay_ms': 0, 'adaptive_profile': {'stableMoveDelayMs': 10}, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
-    expect_hover_ms=55.0, expect_hold_ms=30.0, expect_dwell_ms=45.0,
+    expect_hover_ms=55.0, expect_hold_ms=30.0, expect_dwell_ms=45.0, vdesk=(-3840, 0, 7680, 2160),
 )
 manual_aggr_t = run_timeline_case(
     {'automation_timing_mode': 'manual', 'operation_delay_ms': 0, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
-    expect_hover_ms=55.0, expect_hold_ms=30.0, expect_dwell_ms=45.0,
+    expect_hover_ms=55.0, expect_hold_ms=30.0, expect_dwell_ms=45.0, vdesk=(0, 0, 3840, 2160),
 )
 
-# --- 3. 底层 _send_left_click 强兜底与异常必抬键 + nudge_mouse_hover 回退 mouse_event ---
+# --- 3. F1 回退同标志 mouse_event + 偏差 SetCursorPos 校准 + 无参 hover_nudger 桩兼容 + 异常必抬键 ---
 low_events = []
+recalibrated = []
 class FallbackUser32:
+    def GetSystemMetrics(self, idx):
+        return {
+            common.SM_XVIRTUALSCREEN: -3840,
+            common.SM_YVIRTUALSCREEN: 0,
+            common.SM_CXVIRTUALSCREEN: 7680,
+            common.SM_CYVIRTUALSCREEN: 2160,
+        }[int(idx)]
+    def GetCursorPos(self, p_pt):
+        pt = ctypes.cast(p_pt, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+        # 故意模拟发送后坐标偏移 1px，验证 SetCursorPos 精确校准回正
+        pt.x, pt.y = -1999, 1001
+        return 1
+    def SetCursorPos(self, x, y):
+        recalibrated.append((int(x), int(y)))
+        return 1
     def SendInput(self, *a):
-        return 0  # 模拟 SendInput 失败，必须自动回退 mouse_event
+        return 0  # 模拟 SendInput 失败，必须回退同标志 mouse_event
     def mouse_event(self, flags, dx, dy, data, extra):
-        low_events.append(int(flags))
+        low_events.append((int(flags), int(dx), int(dy)))
+
 orig_mmr_api2 = mmr.get_win32_api
 orig_common_api2 = common.get_win32_api
 orig_sleep2 = mmr.time.sleep
 mmr.get_win32_api = lambda: types.SimpleNamespace(user32=FallbackUser32())
 common.get_win32_api = lambda: types.SimpleNamespace(user32=FallbackUser32())
 try:
-    assert common.nudge_mouse_hover() is True
-    assert low_events == [common._MOUSEEVENTF_MOVE], low_events
+    assert common.nudge_mouse_hover(-2000, 1000) is True
+    exp_fb_ax, exp_fb_ay = common.normalize_virtual_desktop_coords(-2000, 1000, -3840, 0, 7680, 2160)
+    assert low_events == [(EXPECTED_ABS_MOVE_FLAGS, exp_fb_ax, exp_fb_ay)], low_events
+    assert recalibrated == [(-2000, 1000)], recalibrated
     low_events.clear()
     def boom_sleep(_s):
         raise RuntimeError('abort during hold')
@@ -9605,13 +9686,153 @@ try:
         mmr._send_left_click(0.001, 0.001)
     except RuntimeError:
         raised = True
-    assert raised and low_events == [mmr._MOUSEEVENTF_LEFTDOWN, mmr._MOUSEEVENTF_LEFTUP], low_events
+    assert raised and [e[0] for e in low_events] == [mmr._MOUSEEVENTF_LEFTDOWN, mmr._MOUSEEVENTF_LEFTUP], low_events
 finally:
     mmr.get_win32_api = orig_mmr_api2
     common.get_win32_api = orig_common_api2
     mmr.time.sleep = orig_sleep2
 
-# --- 4. 悬停落稳期间用户手动移鼠 -> 立刻中止且绝不触发点击 ---
+# --- 4. F2 & F3 专项反例回归：click_hold/post_click_dwell 期间 F11 急停与 Alt+Tab 失焦，必发 LEFTUP、绝不回移停泊点 ---
+def run_interrupt_during_click_case(phase, kind):
+    ev_stop = threading.Event()
+    fg_ok = {'v': True}
+    cur_p = {'p': (expected_park[0], expected_park[1])}
+    moves = []
+    btn_events = []
+    sleeps_ms = []
+    phase_state = {'in_hold': False, 'in_dwell': False, 'fired': False}
+    clock = {'t': 10.0}
+
+    def fake_mono():
+        return clock['t']
+
+    def fake_slp(sec):
+        dt = max(0.0, float(sec))
+        clock['t'] += dt
+        sleeps_ms.append(round(dt * 1000.0, 2))
+        if not phase_state['fired']:
+            if phase == 'hold' and phase_state['in_hold']:
+                phase_state['fired'] = True
+                if kind == 'f11':
+                    ev_stop.set()
+                else:
+                    fg_ok['v'] = False
+            elif phase == 'dwell' and phase_state['in_dwell']:
+                phase_state['fired'] = True
+                if kind == 'f11':
+                    ev_stop.set()
+                else:
+                    fg_ok['v'] = False
+
+    class InterruptUser32:
+        def GetSystemMetrics(self, idx):
+            return {
+                common.SM_XVIRTUALSCREEN: 0,
+                common.SM_YVIRTUALSCREEN: 0,
+                common.SM_CXVIRTUALSCREEN: 3840,
+                common.SM_CYVIRTUALSCREEN: 2160,
+            }[int(idx)]
+        def GetCursorPos(self, p_pt):
+            pt = ctypes.cast(p_pt, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+            pt.x, pt.y = cur_p['p']
+            return 1
+        def SetCursorPos(self, x, y):
+            cur_p['p'] = (int(x), int(y))
+            moves.append((int(x), int(y)))
+            return 1
+        def SendInput(self, count, p_inputs, cb_size):
+            return 1
+        def mouse_event(self, flags, dx, dy, data, extra):
+            if int(flags) == mmr._MOUSEEVENTF_LEFTDOWN:
+                phase_state['in_hold'] = True
+                btn_events.append('down')
+            elif int(flags) == mmr._MOUSEEVENTF_LEFTUP:
+                phase_state['in_hold'] = False
+                phase_state['in_dwell'] = True
+                btn_events.append('up')
+
+    api_stub = types.SimpleNamespace(user32=InterruptUser32())
+    o_mmr_api = mmr.get_win32_api
+    o_com_api = common.get_win32_api
+    o_slp = mmr.time.sleep
+    o_mono = mmr.time.monotonic
+    mmr.get_win32_api = lambda: api_stub
+    common.get_win32_api = lambda: api_stub
+    mmr.time.sleep = fake_slp
+    mmr.time.monotonic = fake_mono
+    try:
+        sess_i = mmr.MapMechanicRollerSession(
+            {
+                'preset': preset,
+                'automation_timing_mode': 'manual',
+                'operation_delay_ms': 60,
+                'fixed_timing': {'button_hold_ms': 5000, 'release_settle_ms': 5000},  # 同时验证 F3 超大值短步急停
+                'stopOnMouseMove': True,
+                'playSoundOnStop': False,
+            },
+            stop_event=ev_stop,
+            foreground_reader=lambda: (fg_ok['v'], 'Path of Exile', 'game-foreground', 'PathOfExileSteam.exe', bounds),
+            poe2_checker=lambda: (False, ''),
+            cursor_getter=lambda: cur_p['p'],
+        )
+        ok_res, code_res, _msg_res = sess_i._execute_currency_click(
+            chaos_center['x'], chaos_center['y'], expected_park[0], expected_park[1]
+        )
+    finally:
+        mmr.get_win32_api = o_mmr_api
+        common.get_win32_api = o_com_api
+        mmr.time.sleep = o_slp
+        mmr.time.monotonic = o_mono
+
+    expected_code = 'user_stopped' if kind == 'f11' else 'focus_lost'
+    assert ok_res is False and code_res == expected_code, (phase, kind, ok_res, code_res)
+    assert btn_events == ['down', 'up'], f'LEFTUP 必发: {btn_events}'
+    assert moves == [(chaos_center['x'], chaos_center['y'])], f'F2 绝不可在急停/失焦后回移停泊点: {moves}'
+    # F3: hold 期间按 F11，总睡眠远低于 300ms 上限与 1800ms 强杀窗口
+    if phase == 'hold' and kind == 'f11':
+        assert sum(sleeps_ms) <= 100.0, f'hold 期间 F11 应在 1 步(<=15ms)内退出抬键，实际总睡={sum(sleeps_ms)}ms'
+    if phase == 'dwell':
+        assert sum(sleeps_ms) < 400.0, f'dwell 期间急停/失焦应立即中断不睡满 500ms，实际总睡={sum(sleeps_ms)}ms'
+
+run_interrupt_during_click_case('hold', 'f11')
+run_interrupt_during_click_case('dwell', 'f11')
+run_interrupt_during_click_case('dwell', 'alt_tab')
+
+# F2: 外部注入自定义 click_sender(h, d) 期间触发 F11 与 Alt+Tab，同样绝不回移停泊点
+for custom_kind in ('f11', 'alt_tab'):
+    ev_c = threading.Event()
+    fg_c = {'v': True}
+    moves_c = []
+    cur_c = {'p': (expected_park[0], expected_park[1])}
+    o_slp_c = mmr.time.sleep
+    mmr.time.sleep = lambda _s: None
+    try:
+        def custom_click(h, d):
+            assert h >= 0.030 and d >= 0.045, (h, d)
+            if custom_kind == 'f11':
+                ev_c.set()
+            else:
+                fg_c['v'] = False
+            return True
+        sess_c2 = mmr.MapMechanicRollerSession(
+            {'preset': preset, 'automation_timing_mode': 'auto', 'stopOnMouseMove': True, 'playSoundOnStop': False},
+            stop_event=ev_c,
+            foreground_reader=lambda: (fg_c['v'], 'Path of Exile', 'game-foreground', 'PathOfExileSteam.exe', bounds),
+            poe2_checker=lambda: (False, ''),
+            cursor_getter=lambda: cur_c['p'],
+            cursor_setter=lambda x, y: (cur_c.__setitem__('p', (x, y)), moves_c.append((x, y)), True)[2],
+            hover_nudger=lambda: True,  # 同步验证无参 hover_nudger 桩兼容
+            click_sender=custom_click,
+        )
+        ok_c2, code_c2, _ = sess_c2._execute_currency_click(
+            chaos_center['x'], chaos_center['y'], expected_park[0], expected_park[1]
+        )
+    finally:
+        mmr.time.sleep = o_slp_c
+    assert ok_c2 is False and code_c2 == ('user_stopped' if custom_kind == 'f11' else 'focus_lost'), (custom_kind, ok_c2, code_c2)
+    assert moves_c == [(chaos_center['x'], chaos_center['y'])], f'自定义 click_sender 后绝不可回移停泊点: {moves_c}'
+
+# --- 5. 悬停落稳期间用户手动移鼠 -> 立刻中止且绝不触发点击 ---
 cur_abort = {'p': (expected_park[0], expected_park[1])}
 abort_clicks = []
 abort_sleeps = {'n': 0}
@@ -9637,7 +9858,7 @@ finally:
     mmr.time.sleep = orig_sleep3
 assert ok_click is False and abort_code == 'mouse_moved' and not abort_clicks, (ok_click, abort_code, abort_clicks)
 
-# --- 5. 停滞轮次（stagnant_streak > 0）自动保守退避，hover 与 dwell 递增且有上限 ---
+# --- 6. 停滞轮次（stagnant_streak > 0）自动保守退避，hover 与 dwell 递增且有上限 ---
 h0, k0, d0 = s_auto_default._resolve_click_timings(stagnant_streak=0)
 h1, k1, d1 = s_auto_default._resolve_click_timings(stagnant_streak=1)
 h2, k2, d2 = s_auto_default._resolve_click_timings(stagnant_streak=2)
