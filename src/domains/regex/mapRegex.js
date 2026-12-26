@@ -3,10 +3,7 @@ import { resolveMapAffixUberExample } from '../../utils/mapAffixSuggestions.js'
 import { currentServer } from '../../utils/serverContext.js'
 import { catalogSearchText } from '../../utils/localizedCatalog.js'
 import { compileCompactExpressions, escapeRegexText } from './compactExpression.js'
-import {
-  expandCnMapRegexVariants,
-  resolveCnMapRegexFallback
-} from '../../../shared/mapAffixCnAliases.js'
+import { expandCnMapRegexVariants } from '../../../shared/mapAffixCnAliases.js'
 import { finalizeRegex, quotedToken, REGEX_LENGTH_LIMIT } from './regexResult.js'
 import { finalizeLocalizedResult, localizedExpression } from './localizedRegex.js'
 import {
@@ -47,7 +44,7 @@ const mapCorpusEntries = [
     id: `affix:${item.id}`,
     source: item.example,
     variants: expandCnMapRegexVariants(item.variants),
-    fallbackExpression: resolveCnMapRegexFallback(item.value, escapeRegexText(item.value))
+    fallbackExpression: escapeRegexText(item.value)
   }))
 ]
 const compactExpressions = compileCompactExpressions(mapCorpusEntries)

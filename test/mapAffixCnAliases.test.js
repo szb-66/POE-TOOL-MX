@@ -164,19 +164,52 @@ test('工单 FB-20261226-DADA3577 截图2与截图3在无 localizationRuntime �
   }
 })
 
-test('模拟 v2.8.0/v2.9.0 存量客户端 Python map_rolling_template.py（旧静态 termExpansions，仅依赖云端规则包产出的 modTextAliases）精准拦截截图2与截图3', () => {
+test('模拟 v2.8.0/v2.9.0 存量客户端 Python map_rolling_template.py（旧静态 termExpansions，仅依赖云端规则包产出的 modTextAliases）精准拦截全部 4 组官方双文案及截图2/3', () => {
   const cnRuntime = new LocalizationRuntime({ serverId: 'cn' })
+  const officialBlacklist = [
+    ...TICKET_BLACKLIST,
+    '被怪物击中时中毒',
+    '玩家阻挡被压制的法术伤害量',
+    '所有怪物的伤害都可以点燃、冻结和感电'
+  ]
+  const officialConfig = makeTicketConfig(officialBlacklist)
   const payload = {
     scriptPath: mapRollingPyPath,
     scriptsDir,
-    blacklist: [...TICKET_BLACKLIST],
-    // 刻意模拟 v2.8.0 / v2.9.0 存量客户端本地静态生成的旧 termExpansions（不含“怪物的生命总增”）
+    blacklist: officialBlacklist,
+    // 刻意模拟 v2.8.0 / v2.9.0 存量客户端本地静态生成的旧 termExpansions（不含官方第二套文案）
     legacyTermExpansions: {
-      '怪物生命总增': ['怪物生命总增', '#% more Monster Life']
+      '怪物生命总增': ['怪物生命总增', '#% more Monster Life'],
+      '被怪物击中时中毒': ['被怪物击中时中毒', 'Monsters Poison on Hit'],
+      '玩家阻挡被压制的法术伤害量': ['玩家阻挡被压制的法术伤害量'],
+      '所有怪物的伤害都可以点燃、冻结和感电': ['所有怪物的伤害都可以点燃、冻结和感电']
     },
     items: [
-      evaluateClipboardItem({ clipboardText: TICKET_MAP_SCREENSHOT_2, config: makeTicketConfig(), localizationRuntime: cnRuntime }).result,
-      evaluateClipboardItem({ clipboardText: TICKET_MAP_SCREENSHOT_3, config: makeTicketConfig(), localizationRuntime: cnRuntime }).result
+      {
+        label: '截图2',
+        expectedTerm: '怪物生命总增',
+        item: evaluateClipboardItem({ clipboardText: TICKET_MAP_SCREENSHOT_2, config: officialConfig, localizationRuntime: cnRuntime }).result
+      },
+      {
+        label: '截图3',
+        expectedTerm: '怪物生命总增',
+        item: evaluateClipboardItem({ clipboardText: TICKET_MAP_SCREENSHOT_3, config: officialConfig, localizationRuntime: cnRuntime }).result
+      },
+      {
+        label: '官方中毒双译',
+        expectedTerm: '被怪物击中时中毒',
+        item: evaluateClipboardItem({ clipboardText: buildMapItemText(['怪物击中时造成中毒']), config: officialConfig, localizationRuntime: cnRuntime }).result
+      },
+      {
+        label: '官方压制双译',
+        expectedTerm: '玩家阻挡被压制的法术伤害量',
+        item: evaluateClipboardItem({ clipboardText: buildMapItemText(['玩家阻挡被压制的法术伤害 -20%']), config: officialConfig, localizationRuntime: cnRuntime }).result
+      },
+      {
+        label: '官方三异常双译',
+        expectedTerm: '所有怪物的伤害都可以点燃、冻结和感电',
+        item: evaluateClipboardItem({ clipboardText: buildMapItemText(['所有怪物的伤害都可以点燃、冰冻和感电']), config: officialConfig, localizationRuntime: cnRuntime }).result
+      }
     ]
   }
 
@@ -189,10 +222,11 @@ test('模拟 v2.8.0/v2.9.0 存量客户端 Python map_rolling_template.py（旧�
     'spec.loader.exec_module(mod)',
     'mod.map_config = {"targetKind": "atlas", "match": {"listPriority": "blacklist", "blacklist": data["blacklist"], "whitelist": [], "requiredMods": [], "termExpansions": data["legacyTermExpansions"]}}',
     'out = []',
-    'for item in data["items"]:',
+    'for case in data["items"]:',
+    '    item = case["item"]',
     '    ev = mod.evaluate_map_requirements(item)',
     '    bl_stats, wl_stats = mod.count_affix_stats(item)',
-    '    out.append({"eval": ev, "blacklistStats": bl_stats, "whitelistStats": wl_stats})',
+    '    out.append({"label": case["label"], "expectedTerm": case["expectedTerm"], "eval": ev, "blacklistStats": bl_stats, "whitelistStats": wl_stats})',
     'print(json.dumps(out, ensure_ascii=False))'
   ].join('\n')
 
@@ -201,34 +235,31 @@ test('模拟 v2.8.0/v2.9.0 存量客户端 Python map_rolling_template.py（旧�
     encoding: 'utf8'
   })
   const results = JSON.parse(rawOut.trim())
-  assert.equal(results.length, 2)
-  for (const [idx, res] of results.entries()) {
-    assert.deepEqual(res.eval, { passed: false, viaWhitelist: false, reason: 'blacklist' }, `截图${idx + 2} Python 侧必须拦截`)
-    assert.equal(res.blacklistStats['怪物生命总增'], 1, `截图${idx + 2} 黑名单统计应计入 怪物生命总增`)
+  assert.equal(results.length, 5)
+  for (const res of results) {
+    assert.deepEqual(res.eval, { passed: false, viaWhitelist: false, reason: 'blacklist' }, `${res.label} Python 侧必须拦截`)
+    assert.equal(res.blacklistStats[res.expectedTerm], 1, `${res.label} 黑名单统计应计入 ${res.expectedTerm}`)
   }
 })
 
-test('全部 5 组官方双译/API/错译与 7 组同构 怪物/怪物的 等价组双向命中（含无空格与反向预设）', () => {
-  assert.equal(CN_MAP_AFFIX_EQUIVALENT_GROUPS.length, 12)
+test('全部 4 组官方实证等价词缀在 JS 链路（含无空格与反向预设）双向命中', () => {
+  assert.equal(CN_MAP_AFFIX_EQUIVALENT_GROUPS.length, 4)
+  assert.deepEqual(
+    CN_MAP_AFFIX_EQUIVALENT_GROUPS.map((group) => group.id),
+    [
+      'monster_more_life',
+      'monster_poison_on_hit',
+      'player_spell_suppression_prevented',
+      'monster_all_damage_ailments'
+    ]
+  )
 
   const bidirectionalCases = [
-    // 5 组官方双译 / API 差异 / 历史同义词 / 错译
     ['怪物生命总增', '怪物的生命总增 40%', '怪物的生命总增', '怪物生命总增 40%'],
     ['怪物生命总增', '怪物的生命总增25%', '怪物的生命总增', '怪物生命总增25%'],
     ['被怪物击中时中毒', '怪物击中时造成中毒', '怪物击中时造成中毒', '被怪物击中时中毒'],
     ['玩家阻挡被压制的法术伤害量', '玩家阻挡被压制的法术伤害 -20%', '玩家阻挡被压制的法术伤害', '玩家阻挡被压制的法术伤害量 -20%'],
-    ['所有怪物的伤害都可以点燃、冻结和感电', '所有怪物的伤害都可以点燃、冰冻和感电', '所有怪物的伤害都可以点燃、冰冻和感电', '所有怪物的伤害都可以点燃、冻结和感电'],
-    ['召唤生物的伤害穿透', '怪物伤害穿透 15% 元素抗性', '怪物伤害穿透', '召唤生物的伤害穿透 15% 元素抗性'],
-    ['召唤生物的伤害穿透', '怪物的伤害穿透 15% 元素抗性', '怪物的伤害穿透', '召唤生物的伤害穿透 15% 元素抗性'],
-    // 7 组同构 怪物 / 怪物的
-    ['怪物伤害提高', '怪物的伤害提高 25%', '怪物的伤害提高', '怪物伤害提高 25%'],
-    ['怪物攻击速度加快', '怪物的攻击速度加快 35%', '怪物的攻击速度加快', '怪物攻击速度加快 35%'],
-    ['怪物施法速度加快', '怪物的施法速度加快 40%', '怪物的施法速度加快', '怪物施法速度加快 40%'],
-    ['怪物移动速度加快', '怪物的移动速度加快 30%', '怪物的移动速度加快', '怪物移动速度加快 30%'],
-    ['怪物暴击率提高', '怪物的暴击率提高 360%', '怪物的暴击率提高', '怪物暴击率提高 360%'],
-    ['怪物暴击伤害加成', '+42% 怪物的暴击伤害加成', '怪物的暴击伤害加成', '+42% 怪物暴击伤害加成'],
-    ['怪物暴击伤害加成', '+42%怪物的暴击伤害加成', '怪物的暴击伤害加成', '+42%怪物暴击伤害加成'],
-    ['怪物效果区域的扩大', '怪物的效果区域扩大 70%', '怪物的效果区域扩大', '怪物效果区域的扩大 70%']
+    ['所有怪物的伤害都可以点燃、冻结和感电', '所有怪物的伤害都可以点燃、冰冻和感电', '所有怪物的伤害都可以点燃、冰冻和感电', '所有怪物的伤害都可以点燃、冻结和感电']
   ]
 
   for (const [termA, modB, termB, modA] of bidirectionalCases) {
@@ -257,6 +288,39 @@ test('全部 5 组官方双译/API/错译与 7 组同构 怪物/怪物的 等价
       })
       assert.deepEqual(bareRes, { isMatch: false, reason: 'blacklist' }, `无 modTextAliases 时 ${termA} 仍应通过展开命中 ${modB}`)
     }
+  }
+})
+
+test('第三方补丁改字不做额外别名兜底，但用户手填自定义黑名单子串仍可直接生效', () => {
+  const thirdPartyCases = [
+    ['召唤生物的伤害穿透', '怪物伤害穿透 15% 元素抗性', '怪物伤害穿透'],
+    ['召唤生物的伤害穿透', '怪物的伤害穿透 15% 元素抗性', '怪物的伤害穿透'],
+    ['怪物伤害提高', '怪物的伤害提高 25%', '怪物的伤害提高'],
+    ['怪物攻击速度加快', '怪物的攻击速度加快 35%', '怪物的攻击速度加快'],
+    ['怪物施法速度加快', '怪物的施法速度加快 40%', '怪物的施法速度加快'],
+    ['怪物移动速度加快', '怪物的移动速度加快 30%', '怪物的移动速度加快'],
+    ['怪物暴击率提高', '怪物的暴击率提高 360%', '怪物的暴击率提高'],
+    ['怪物暴击伤害加成', '+42% 怪物的暴击伤害加成', '怪物的暴击伤害加成'],
+    ['怪物效果区域的扩大', '怪物的效果区域扩大 70%', '怪物的效果区域扩大']
+  ]
+
+  for (const [officialTerm, patchedMod, customTerm] of thirdPartyCases) {
+    assert.deepEqual(generateCnMapModTextAliases(patchedMod), [], `第三方补丁文案 ${patchedMod} 不应生成等价别名`)
+    assert.deepEqual(expandCnMapAffixAliasesForTerm(officialTerm), [], `官方词条 ${officialTerm} 不应展开第三方补丁别名`)
+    assert.deepEqual(expandCnMapAffixAliasesForTerm(customTerm), [], `第三方补丁词条 ${customTerm} 不应反查展开官方别名`)
+
+    const item = parseItemInfo(buildMapItemText([patchedMod]))
+    const officialRes = matchMapRequirements(item, {
+      targetKind: 'atlas',
+      match: { listPriority: 'blacklist', blacklist: [officialTerm], whitelist: [], requiredMods: [] }
+    })
+    assert.equal(officialRes.isMatch, true, `官方词条 ${officialTerm} 不应为第三方补丁文案 ${patchedMod} 兜底`)
+
+    const customRes = matchMapRequirements(item, {
+      targetKind: 'atlas',
+      match: { listPriority: 'blacklist', blacklist: [customTerm], whitelist: [], requiredMods: [] }
+    })
+    assert.deepEqual(customRes, { isMatch: false, reason: 'blacklist' }, `用户手填自定义子串 ${customTerm} 应直接命中 ${patchedMod}`)
   }
 })
 
@@ -339,12 +403,16 @@ test('严格边界与零误杀：长前缀词缀、不相干词缀、非地图�
 })
 
 test('跨模块单一真相源收口：crossServerMapAffix / trustedScript 规则包展开与降级 / mapFeasibility / 沙箱打包', async () => {
-  // 1) crossServerMapAffix 双向 canonicalId 识别与 chart 展开
+  // 1) crossServerMapAffix 双向 canonicalId 识别与全 4 组官方展开
   assert.equal(findCanonicalMapAffixId('怪物的生命总增', 'atlas'), 'atlas:876af556b663d3f6')
   assert.equal(findCanonicalMapAffixId('怪物击中时造成中毒', 'atlas'), 'atlas:445da9050de2f7f7')
+  assert.equal(findCanonicalMapAffixId('玩家阻挡被压制的法术伤害', 'atlas'), 'atlas:1748751b210f9bbe')
+  assert.equal(findCanonicalMapAffixId('所有怪物的伤害都可以点燃、冰冻和感电', 'atlas'), 'atlas:af394e3a8afff4a2')
   assert.ok(expandMapAffixTermForMatching('怪物生命总增', 'atlas').includes('怪物的生命总增 #%'))
   assert.ok(expandMapAffixTermForMatching('怪物生命总增', 'chart').includes('怪物的生命总增 #%'))
   assert.ok(expandCnMapAffixAliasesForTerm('被怪物击中时中毒').includes('怪物击中时造成中毒'))
+  assert.ok(expandCnMapAffixAliasesForTerm('玩家阻挡被压制的法术伤害量').includes('玩家阻挡被压制的法术伤害'))
+  assert.ok(expandCnMapAffixAliasesForTerm('所有怪物的伤害都可以点燃、冻结和感电').includes('所有怪物的伤害都可以点燃、冰冻和感电'))
 
   // 2) craftingRuntimeConfig / trustedScript 优先使用注入的云端规则展开，异常或空值时安全回退
   const customCfg = buildMapRollingRuntimeConfig({
@@ -402,26 +470,48 @@ test('跨模块单一真相源收口：crossServerMapAffix / trustedScript 规�
   assert.ok(safeExpanded.includes('怪物的生命总增 #%'))
   assert.equal(manager.activeSource, 'cloud', '缺少可选导出不得触发熔断')
 
-  // 5) mapFeasibility 复用统一真源：使用别名计算的命中/通过概率与主词条完全一致
+  // 5) mapFeasibility 复用统一真源：全部 4 组官方别名计算的命中/通过概率与主词条完全一致
   const baseFeas = analyzeMapStatDistributions({
     catalog: mapFeasibilityCatalog,
     kind: 'atlas',
     referenceTier: 'top',
     serverId: 'cn',
-    profile: { method: 'chaos', match: { blacklist: ['怪物生命总增', '所有怪物的伤害都可以点燃、冻结和感电'] } }
+    profile: {
+      method: 'chaos',
+      match: {
+        blacklist: [
+          '怪物生命总增',
+          '被怪物击中时中毒',
+          '玩家阻挡被压制的法术伤害量',
+          '所有怪物的伤害都可以点燃、冻结和感电'
+        ]
+      }
+    }
   })
   const aliasFeas = analyzeMapStatDistributions({
     catalog: mapFeasibilityCatalog,
     kind: 'atlas',
     referenceTier: 'top',
     serverId: 'cn',
-    profile: { method: 'chaos', match: { blacklist: ['怪物的生命总增', '所有怪物的伤害都可以点燃、冰冻和感电'] } }
+    profile: {
+      method: 'chaos',
+      match: {
+        blacklist: [
+          '怪物的生命总增',
+          '怪物击中时造成中毒',
+          '玩家阻挡被压制的法术伤害',
+          '所有怪物的伤害都可以点燃、冰冻和感电'
+        ]
+      }
+    }
   })
   assert.equal(aliasFeas.overall.passProbability, baseFeas.overall.passProbability)
   assert.ok(baseFeas.overall.passProbability > 0 && baseFeas.overall.passProbability < 1)
 })
 
-test('国服仓库地图正则生成器兼容全部双文案等价变体且 0 误匹配、长度受控在 250 字符内', () => {
+test('国服仓库地图正则生成器兼容全部 4 组官方双文案且 0 误匹配、长度紧凑且不因第三方补丁膨胀', () => {
+  assert.equal(MAP_REGEX_AFFIXES.length, 131)
+
   // 全量 131 条词缀自检：所有正例变体（含等价别名）必命中，所有负例语料必不误中
   for (const entry of MAP_REGEX_CORPUS) {
     const affix = MAP_REGEX_AFFIXES.find((item) => `affix:${item.id}` === entry.id)
@@ -452,6 +542,7 @@ test('国服仓库地图正则生成器兼容全部双文案等价变体且 0 �
   assert.equal(generated.overLimit, false)
   assert.ok(generated.length <= 250)
 
+  // 验证全部 4 组官方双文案正则均双向命中
   const lifeAffix = MAP_REGEX_AFFIXES.find((item) => item.id === 'atlas:876af556b663d3f6')
   assert.equal(new RegExp(lifeAffix.compactExpression, 'u').test('怪物生命总增 40%'), true)
   assert.equal(new RegExp(lifeAffix.compactExpression, 'u').test('怪物的生命总增 25%'), true)
@@ -460,8 +551,17 @@ test('国服仓库地图正则生成器兼容全部双文案等价变体且 0 �
   assert.equal(new RegExp(poisonAffix.compactExpression, 'u').test('被怪物击中时中毒'), true)
   assert.equal(new RegExp(poisonAffix.compactExpression, 'u').test('怪物击中时造成中毒'), true)
 
+  const suppressAffix = MAP_REGEX_AFFIXES.find((item) => item.id === 'atlas:1748751b210f9bbe')
+  assert.equal(new RegExp(suppressAffix.compactExpression, 'u').test('玩家阻挡被压制的法术伤害量 -20%'), true)
+  assert.equal(new RegExp(suppressAffix.compactExpression, 'u').test('玩家阻挡被压制的法术伤害 -20%'), true)
+
+  const ailmentAffix = MAP_REGEX_AFFIXES.find((item) => item.id === 'atlas:af394e3a8afff4a2')
+  assert.equal(new RegExp(ailmentAffix.compactExpression, 'u').test('所有怪物的伤害都可以点燃、冻结和感电'), true)
+  assert.equal(new RegExp(ailmentAffix.compactExpression, 'u').test('所有怪物的伤害都可以点燃、冰冻和感电'), true)
+
+  // 已移除第三方补丁条目后，“怪物伤害提高”恢复紧凑正则，不被 “怪物的?伤害提高” 拉长
   const damageAffix = MAP_REGEX_AFFIXES.find((item) => item.id === 'atlas:e204d91ed215542c')
+  assert.ok(damageAffix.compactExpression.length <= 4, `怪物伤害提高应保持紧凑正则，实际为 ${damageAffix.compactExpression}`)
   assert.equal(new RegExp(damageAffix.compactExpression, 'u').test('怪物伤害提高 25%'), true)
-  assert.equal(new RegExp(damageAffix.compactExpression, 'u').test('怪物的伤害提高 25%'), true)
   assert.equal(new RegExp(damageAffix.compactExpression, 'u').test('传奇首领的伤害提高 25%'), false)
 })
