@@ -105,15 +105,22 @@
 
         <el-col :xs="24" :md="16"><el-card>
       <template #header><strong>查询设置</strong></template>
-      <el-form label-width="140px">
+      <el-form label-width="148px" label-position="left">
         <el-form-item label="立即查价">
+          <template #label>
+            <span class="label-with-help">
+              立即查价
+              <el-tooltip content="关闭时，按查价快捷键仍会读取物品并打开浮窗，确认条件后点击“搜索”再访问官方接口" placement="top">
+                <el-icon class="field-help-icon" tabindex="0" aria-label="立即查价说明"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
+          </template>
           <el-switch
             :model-value="store.settings.queryImmediately"
             :active-text="`${priceCheckShortcutText} 后立即查询`"
             inactive-text="在浮窗确认后搜索"
             @change="value => changeSetting('queryImmediately', value)"
           />
-          <span class="inline-hint">关闭时，已设置的查价快捷键仍会读取物品并打开浮窗，点击“搜索”后才访问官方接口</span>
         </el-form-item>
         <el-form-item label="在线状态">
           <el-select :model-value="store.settings.status" @change="value => changeSetting('status', value)">
@@ -135,17 +142,44 @@
         </el-form-item>
         <el-form-item label="通货">
           <el-select :model-value="store.settings.currency" @change="value => changeSetting('currency', value)">
-            <el-option label="任意" value="any" />
+            <el-option label="任意通货" value="any" />
             <el-option label="混沌石" value="chaos" />
             <el-option label="神圣石" value="divine" />
-            <el-option label="混沌石或神圣石" value="chaos_divine" />
+            <el-option label="混沌石 / 神圣石" value="chaos_divine" />
           </el-select>
         </el-form-item>
         <el-form-item label="词缀初始勾选">
+          <template #label>
+            <span class="label-with-help">
+              词缀初始勾选
+              <el-tooltip content="设为“自动”时，点击浮窗“搜索”会自动按品类学习勾选偏好，也可在浮窗内通过小图钉或右键菜单手动固定" placement="top">
+                <el-icon class="field-help-icon" tabindex="0" aria-label="词缀初始勾选说明"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
+          </template>
           <el-select :model-value="store.settings.initialSelection" @change="value => changeSetting('initialSelection', value)">
             <el-option label="自动" value="auto" />
             <el-option label="全部" value="all" />
             <el-option label="无" value="none" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="浮窗字号">
+          <template #label>
+            <span class="label-with-help">
+              浮窗字号
+              <el-tooltip content="默认跟随“设置 → 覆盖层”中的全局悬浮窗字号，也可单独指定查价浮窗字号并即时同步生效" placement="top">
+                <el-icon class="field-help-icon" tabindex="0" aria-label="浮窗字号说明"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
+          </template>
+          <el-select :model-value="priceCheckFontScaleValue" @change="handlePriceCheckFontScaleChange">
+            <el-option :label="`跟随全局 (${appSettings.overlayFontScale}%)`" value="global" />
+            <el-option
+              v-for="preset in OVERLAY_FONT_SCALE_PRESETS"
+              :key="preset.value"
+              :label="`${preset.label} (${preset.shortLabel})`"
+              :value="preset.value"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="合并重复挂单">
@@ -155,16 +189,22 @@
           />
         </el-form-item>
         <el-form-item label="价格分布自动抓取">
+          <template #label>
+            <span class="label-with-help">
+              价格分布自动抓取
+              <el-tooltip content="关闭后切换到价格分布时仅保留首轮样本，可按需手动继续抓取，有助于减少官方接口请求并降低限流风险" placement="top">
+                <el-icon class="field-help-icon" tabindex="0" aria-label="价格分布自动抓取说明"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
+          </template>
           <el-switch
             :model-value="store.settings.autoLoadDistribution"
             active-text="自动抓满（最多 100 条）"
             inactive-text="仅抓首轮（按需手动）"
             @change="value => changeSetting('autoLoadDistribution', value)"
           />
-          <span class="inline-hint">关闭后切换到价格分布时保留首轮样本，可手动继续抓取，有助于减少官方接口请求并降低限流风险</span>
         </el-form-item>
       </el-form>
-      <p class="muted">当“词缀初始勾选”为“自动”时，点击浮窗“搜索”会自动按品类学习勾选偏好；也可以在浮窗内通过小图钉或右键菜单手动固定。</p>
         </el-card></el-col>
 
         <el-col :xs="24" :md="8"><el-card>
@@ -199,6 +239,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import { resolveDisplayDcRate } from '../../utils/priceCheckSettings.js'
+import { OVERLAY_FONT_SCALE_PRESETS } from '../../../shared/overlayFontScale.js'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
 import { usePoeAccountStore } from '@/stores/poeAccount'
@@ -252,6 +293,13 @@ function formatDcTime(iso) {
   return `${pad(dt.getHours())}:${pad(dt.getMinutes())}`
 }
 const priceCheckShortcutText = computed(() => appSettings.globalShortcuts.priceCheck || '未设置')
+const priceCheckFontScaleValue = computed(() => {
+  const override = appSettings.overlayFontScaleOverrides?.priceCheck
+  return override == null ? 'global' : override
+})
+function handlePriceCheckFontScaleChange(value) {
+  appSettings.updateOverlayFontScaleOverride('priceCheck', value === 'global' ? null : value)
+}
 const catalogVersionLabel = computed(() => {
   const raw = String(store.catalog?.gameVersion || '').trim()
   if (!raw) return '内置目录'
@@ -398,7 +446,10 @@ onMounted(() => {
 .configuration-correction-alert { margin-top: 12px; display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
 .price-check-content .el-form .el-select { width: 280px; }
-.inline-hint { display: block; flex-basis: 100%; line-height: 1.6; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
+.price-check-content .el-form :deep(.el-form-item:last-child) { margin-bottom: 0; }
+.label-with-help { display: inline-flex; align-items: center; gap: 5px; }
+.field-help-icon { color: var(--el-text-color-secondary); cursor: help; outline: none; }
+.field-help-icon:hover, .field-help-icon:focus-visible { color: var(--el-color-primary); }
 .instructions { margin: 0 0 16px; padding-left: 22px; line-height: 1.9; }
 @media (max-width: 960px) {
   .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

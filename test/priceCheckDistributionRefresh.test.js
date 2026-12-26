@@ -299,13 +299,14 @@ test('首轮抓取已覆盖全部匹配结果（<= 10 条）时 distribution.com
   assert.equal(checked.result.distribution.complete, true)
 })
 
-test('查价设置页与浮窗提供价格分布自动抓取开关及手动加载入口', async () => {
+test('查价设置页提供价格分布自动抓取开关，浮窗实时同步配置并保留手动加载入口', async () => {
   const [page, overlay] = await Promise.all([
     fs.readFile(path.join(repoRoot, 'src/domains/priceCheck/PriceCheckView.vue'), 'utf8'),
     fs.readFile(path.join(repoRoot, 'src/domains/priceCheck/PriceCheckOverlayView.vue'), 'utf8')
   ])
   assert.match(page, /label="价格分布自动抓取"[\s\S]*store\.settings\.autoLoadDistribution[\s\S]*changeSetting\('autoLoadDistribution'/)
-  assert.match(overlay, /queryOptions\.autoLoadDistribution[\s\S]*syncSetting\('autoLoadDistribution'\)/)
+  assert.match(overlay, /onSettingsChanged\(\(snapshot\)[\s\S]*Object\.assign\(queryOptions, snapshot\.options\)/)
+  assert.match(overlay, /autoLoadDistribution:\s*queryOptions\.autoLoadDistribution/)
   assert.match(overlay, /canLoadMoreDistribution[\s\S]*loadDistributionManually/)
   assert.match(overlay, /加载全部样本/)
   assert.match(overlay, /继续抓取/)

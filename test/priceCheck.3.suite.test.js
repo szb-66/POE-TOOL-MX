@@ -195,11 +195,11 @@ test('查价浮窗根据鼠标离开锚点或窗口判断关闭意图', () => {
   assert.equal(hasLeftPriceCheckIntent({ x: 100, y: 100 }, anchor, bounds, true), true)
 })
 
-test('查价浮层满高单滚动并折叠低频设置', async () => {
+test('查价浮层满高单滚动且移除顶栏设置行后仅保留横幅拖拽', async () => {
   const view = await source('src/domains/priceCheck/PriceCheckOverlayView.vue')
-  assert.match(view, /settingsCollapsed = ref\(true\)/)
+  assert.doesNotMatch(view, /settingsCollapsed|<header\s+class="topbar"|class="[^"]*settings-grid/)
   assert.match(view, /\.overlay-shell \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*height: 100vh;[^}]*overflow: hidden;/)
-  assert.match(view, /\.topbar \{[^}]*flex: 0 0 auto;[^}]*min-height: calc\(38px \+ \(var\(--overlay-font-scale\) - 1\) \* 10px\);/)
+  assert.match(view, /\.market-heading\s*\{[^}]*flex:\s*none;[^}]*cursor:\s*grab;[^}]*-webkit-app-region:\s*drag;/s)
   assert.match(view, /\.content \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow: auto;/)
   const filterListRule = view.match(/\.filter-list \{[^}]*\}/)?.[0] || ''
   const mercenaryRule = view.match(/\.mercenary-panel \{[^}]*\}/)?.[0] || ''
@@ -285,15 +285,14 @@ test('查价浮窗表单控件复用全局主题并保留数值空值语义', as
 
   assert.doesNotMatch(view, /<select\b|<option\b/)
   assert.doesNotMatch(view, /<input[^>]*type="number"/)
-  assert.match(view, /<el-select v-model="queryOptions\.status"[^>]*popper-class="poe-price-select-popper"[^>]*:show-arrow="false"[^>]*@change="syncSetting\('status'\)"/)
   assert.match(view, /<el-select v-model="state\.model\.stateFilters\[definition\.key\]"[^>]*popper-class="poe-price-select-popper"[^>]*:show-arrow="false"/)
   assert.match(view, /<el-select v-model="property\.value"[^>]*class="property-option"[^>]*popper-class="poe-price-select-popper"[^>]*:show-arrow="false"[^>]*@click\.stop @keydown\.stop/)
   assert.equal((view.match(/<el-input-number/g) || []).length, 4)
   assert.equal((view.match(/<el-input-number[^>]*size="small"/g) || []).length, 4)
   assert.equal((view.match(/:controls="false"/g) || []).length, 4)
   assert.match(view, /function setNumericField\(target, key, value\) \{\s*target\[key\] = value == null \? undefined : value\s*\}/)
-  assert.match(view, /\.number :deep\(\.el-input\),\s*\.setting-number :deep\(\.el-input\) \{ height: auto; min-height: calc\(24px \+ \(var\(--overlay-font-scale\) - 1\) \* 8px\); \}/)
-  assert.match(view, /\.number :deep\(\.el-input__wrapper\),\s*\.setting-number :deep\(\.el-input__wrapper\) \{ min-height: calc\(22px \+ \(var\(--overlay-font-scale\) - 1\) \* 8px\); padding-top: 1px; padding-bottom: 1px; \}/)
+  assert.match(view, /\.number :deep\(\.el-input\) \{ height: auto; min-height: calc\(24px \+ \(var\(--overlay-font-scale\) - 1\) \* 8px\); \}/)
+  assert.match(view, /\.number :deep\(\.el-input__wrapper\) \{ min-height: calc\(22px \+ \(var\(--overlay-font-scale\) - 1\) \* 8px\); padding-top: 1px; padding-bottom: 1px; \}/)
   assert.doesNotMatch(view, /select:not\(:disabled\)|select:focus-visible/)
   assert.match(elementTheme, /html:is\(\.app-dark-theme, \.app-light-theme\)[\s\S]*\.el-select__wrapper[\s\S]*background: var\(--surface-2\)/)
   assert.match(elementTheme, /\.el-select-dropdown__item[\s\S]*&\.is-hovering[\s\S]*&\.is-selected/)
@@ -422,9 +421,8 @@ test('查价设置跨页面双向同步并提供价格分布和候选选择', as
   assert.match(store, /async function retryCatalog\(\)[\s\S]*priceCheck\.retryCatalog/)
   assert.match(store, /key === 'queryImmediately'[\s\S]*saveSettings\(\)/)
   assert.match(store, /priceCheck\.capture\(\{[\s\S]*queryImmediately: settings\.value\.queryImmediately/)
-  assert.match(overlay, /syncSetting\('status'\)/)
-  assert.match(overlay, /syncSetting\('collapseListings'\)/)
-  assert.match(overlay, /1D ≈ \$\{rate\}C/)
+  assert.match(page, /label="浮窗字号"[\s\S]*handlePriceCheckFontScaleChange/)
+  assert.match(overlay, /onSettingsChanged\(\(snapshot\)[\s\S]*Object\.assign\(queryOptions, snapshot\.options\)/)
   assert.match(overlay, /showDistribution[\s\S]*loadDistribution/)
   assert.doesNotMatch(overlay, /物品已读取|点击“搜索”/)
   assert.match(overlay, /formatRateLimit[\s\S]*官方接口限制请求频率/)
@@ -562,13 +560,15 @@ test('空查价快捷键保留模块启用状态且跳过注册', async () => {
   assert.match(view, /priceCheckShortcutText[\s\S]*'未设置'/)
 })
 
-test('真实查价浮窗从主进程快照读取最新快捷键', async () => {
-  const [store, view] = await Promise.all([
+test('查价快捷键在主窗口维护并同步至主进程运行态，浮窗不再重复展示顶栏快捷键徽章', async () => {
+  const [store, page, view] = await Promise.all([
     source('src/stores/priceCheck.js'),
+    source('src/domains/priceCheck/PriceCheckView.vue'),
     source('src/domains/priceCheck/PriceCheckOverlayView.vue')
   ])
   assert.match(store, /shortcut:\s*appSettings\.globalShortcuts\.priceCheck[\s\S]*updateRuntime\(\{[\s\S]*\.\.\.requested/)
-  assert.match(view, /props\.previewMode[\s\S]*appSettings\.globalShortcuts\.priceCheck[\s\S]*state\.value\?\.shortcut/)
+  assert.match(page, /appSettings\.globalShortcuts\.priceCheck/)
+  assert.doesNotMatch(view, /priceCheckShortcutText|class="shortcut"/)
 })
 
 test('统一国服账号通道替代商城与查价重复认证入口', async () => {
@@ -864,7 +864,6 @@ test('查价组件预览模式隔离生命周期与外部操作', () => {
   assert.match(view, /function clonePreviewInput\(value\) \{\s*return value == null \? value : structuredClone\(toRaw\(value\)\)\s*\}/)
   assert.match(view, /const state = ref\(props\.previewMode \? clonePreviewInput\(props\.previewState\) : null\)/)
   assert.match(view, /props\.previewMode && props\.previewOptions \? clonePreviewInput\(props\.previewOptions\) : \{\}/)
-  assert.match(view, /if \(props\.previewMode\) return[\s\S]*priceCheck\.updateSettings/)
   assert.match(view, /onMounted\(\(\) => \{\s*if \(props\.previewMode\) return/)
   assert.match(view, /function close\(\) \{\s*if \(props\.previewMode\) return/)
   assert.match(view, /function openOfficial\(\) \{\s*if \(props\.previewMode \|\| openingOfficial\.value\) return/)
@@ -880,14 +879,14 @@ test('查价组件预览模式隔离生命周期与外部操作', () => {
 test('查价预览保留本地交互并禁用搜索、网页市集和关闭', () => {
   const view = source('src/domains/priceCheck/PriceCheckOverlayView.vue')
 
-  assert.match(view, /v-if="props\.previewMode" class="preview-badge">预览模式/)
+  assert.doesNotMatch(view, /class="preview-badge"|class="topbar"/)
   assert.match(view, /class="close-button"[\s\S]*:disabled="props\.previewMode"/)
   assert.match(view, /class="primary"[\s\S]*:disabled="props\.previewMode \|\| busy/)
   assert.match(view, /class="secondary"[\s\S]*:disabled="props\.previewMode \|\| state\.status !== 'ready' \|\| openingOfficial"/)
   assert.match(view, /\.overlay-shell\.preview \{[^}]*height: 640px;[^}]*min-height: 0;/)
   assert.match(view, /\.overlay-shell\.preview \.content \{ height: auto; \}/)
   assert.match(view, /\.content \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow: auto;/)
-  assert.match(view, /\.overlay-shell\.preview \.topbar \{[^}]*-webkit-app-region: no-drag;/)
+  assert.match(view, /\.preview \.market-heading \{[^}]*-webkit-app-region: no-drag;/)
   const filterListRule = view.match(/\.filter-list \{[^}]*\}/)?.[0] || ''
   const mercenaryRule = view.match(/\.mercenary-panel \{[^}]*\}/)?.[0] || ''
   assert.doesNotMatch(filterListRule, /max-height|overflow/)
@@ -1655,7 +1654,7 @@ test('独立浮窗入口延迟加载主窗口外壳且非预览查价浮窗不�
 
   assert.match(appVue, /const MainLayout = defineAsyncComponent\(\(\) => import\('\.\/components\/Layout\/MainLayout\.vue'\)\)/)
   assert.match(appVue, /const TitleBar = defineAsyncComponent\(\(\) => import\('\.\/components\/Layout\/TitleBar\.vue'\)\)/)
-  assert.match(overlayView, /const appSettings = props\.previewMode \? useSettingsStore\(\) : null/)
+  assert.doesNotMatch(overlayView, /useSettingsStore/)
   assert.doesNotMatch(overlayView, /查价器已启动，请稍候/)
   assert.match(ipcIndex, /if \(key === 'priceCheck'\)[\s\S]*priceCheck\.triggerHotkeyCapture\([\s\S]*priceCheck\?\.beginHotkeyCapture\?\.\(\)/)
 })

@@ -292,7 +292,7 @@ test('查价浮窗数字输入框具备舒适左右内边距且网格列宽可�
   // 不再出现过窄的 2px 内边距覆盖
   assert.doesNotMatch(viewSource, /\.overlay-shell\s+\.number\s+:deep\(\.el-input__wrapper\)\s*\{\s*padding-inline:\s*[0-3]px;/)
   assert.match(viewSource, /\.overlay-shell\s+:deep\(\.el-input__wrapper\)\s*\{\s*padding-inline:\s*[6-8]px;\s*\}/)
-  assert.match(viewSource, /\.overlay-shell\s+\.number\s+:deep\(\.el-input__wrapper\),[\s\S]*?padding-inline:\s*[6-8]px;/)
+  assert.match(viewSource, /\.overlay-shell\s+\.number\s+:deep\(\.el-input__wrapper\)\s*\{\s*padding-inline:\s*[6-8]px;\s*\}/)
 
   // 属性行与词缀行数字列宽满足 4 位数字与占位词展示，且属性网格最小列宽保证 660px@100% 下 4 字属性名不折行
   assert.match(viewSource, /\.property-grid\s*\{\s*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*calc\(22\dpx \* var\(--overlay-font-scale\)\)\),\s*1fr\)\);/)

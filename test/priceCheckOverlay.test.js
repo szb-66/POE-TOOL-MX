@@ -709,7 +709,7 @@ test('查价浮窗 5 项界面精修：藏身处悬浮保留红底提亮、原�
 
   // 2. 所有 <el-select> 统一使用 poe-price-select-popper 与 :show-arrow="false"，且非 scoped 样式严格隔离在 .poe-price-select-popper 内
   const selectTags = view.match(/<el-select\b[^>]*>/g) || []
-  assert.equal(selectTags.length, 8, '查价浮窗全部 8 处 <el-select> 均应被检查')
+  assert.equal(selectTags.length, 3, '查价浮窗移除内联设置抽屉后剩余 3 处 <el-select>（稀有度/状态/属性选项）均应被检查')
   for (const tag of selectTags) {
     assert.match(tag, /popper-class="poe-price-select-popper"/, `缺少专属 popper-class: ${tag}`)
     assert.match(tag, /:show-arrow="false"/, `缺少 :show-arrow="false": ${tag}`)
@@ -825,4 +825,71 @@ test('查价浮窗全部带图纹路元素在悬浮与交互态下保留原图�
   assert.match(view, /\.check-label input\[type="checkbox"\]:hover\s*\{\s*filter:\s*brightness\(1\.3\);\s*\}/)
   assert.match(view, /\.filter-row\.enabled::before\s*\{\s*background-image:\s*var\(--checked\);\s*\}/)
   assert.doesNotMatch(previewCard, /:hover|:focus|:active/)
+})
+
+test('查价浮窗移除 topbar 与内联设置抽屉，全部 7 项设置收口至软件主窗口且与浮窗实时同步', async (t) => {
+  const overlaySrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+  const pageSrc = readFileSync(new URL('../src/domains/priceCheck/PriceCheckView.vue', import.meta.url), 'utf8')
+  const overlaySettingsSrc = readFileSync(new URL('../src/domains/settings/panels/OverlaySettingsPanel.vue', import.meta.url), 'utf8')
+
+  // 1. 浮窗彻底移除 .topbar 整行与内联设置抽屉
+  assert.doesNotMatch(overlaySrc, /<header\s+class="topbar"|settingsCollapsed|class="[^"]*settings-grid|class="icon-button"|class="settings-icon"|class="dc-rate"|class="preview-badge"|class="shortcut"|syncSetting\(/)
+  assert.match(overlaySrc, /\.market-heading\s*\{[^}]*cursor:\s*grab;[^}]*-webkit-app-region:\s*drag;/s)
+  assert.match(overlaySrc, /\.close-button\s*\{[^}]*-webkit-app-region:\s*no-drag;/)
+  assert.match(overlaySrc, /useOverlayFontScale\('priceCheck',\s*\{\s*applyToRoot:\s*!props\.previewMode,\s*enabled:\s*!props\.previewMode\s*\}\)/)
+  assert.match(overlaySrc, /electronApi\.priceCheck\.onSettingsChanged\(\(snapshot\)\s*=>/)
+
+  // 2. 主窗口查价页承接全部原浮窗 7 项设置（含迁移的浮窗字号）且无重复入口
+  for (const label of ['在线状态', '挂单时间', '通货', '词缀初始勾选', '浮窗字号', '合并重复挂单', '价格分布自动抓取']) {
+    assert.match(pageSrc, new RegExp(`label="${label}"`), `PriceCheckView 应包含「${label}」`)
+  }
+  assert.match(pageSrc, /appSettings\.updateOverlayFontScaleOverride\('priceCheck', value === 'global' \? null : value\)/)
+  assert.match(overlaySettingsSrc, /OVERLAY_FONT_SCALE_TARGET_META/)
+  assert.doesNotMatch(overlaySettingsSrc, /collapseListings|autoLoadDistribution|initialSelection/)
+
+  // 3. SSR 验证浮窗预览与主窗口查价页均正常渲染且共享同一份 settingsStore 字号配置源
+  const vite = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent'
+  })
+  t.after(() => vite.close())
+
+  const [
+    { default: PriceCheckOverlayView },
+    { createPriceCheckPreview },
+    { useSettingsStore }
+  ] = await Promise.all([
+    vite.ssrLoadModule('/src/domains/priceCheck/PriceCheckOverlayView.vue'),
+    vite.ssrLoadModule('/src/domains/priceCheck/priceCheckPreview.js'),
+    vite.ssrLoadModule('/src/domains/settings/settingsStore.js')
+  ])
+
+  const pinia = createPinia()
+  const preview = createPriceCheckPreview()
+  const overlayApp = createSSRApp(PriceCheckOverlayView, {
+    previewMode: true,
+    previewState: preview.state,
+    previewOptions: preview.options
+  }).use(pinia)
+  for (const name of ['el-icon', 'el-select', 'el-option', 'el-input-number']) {
+    overlayApp.component(name, { render() { return h('div', this.$slots.default?.()) } })
+  }
+  const $overlay = load(await renderToString(overlayApp))
+  assert.equal($overlay('.topbar').length, 0)
+  assert.equal($overlay('.settings-grid').length, 0)
+  assert.equal($overlay('.market-heading strong').text().trim(), '市集查价')
+  assert.equal($overlay('.panel.identity').length, 1)
+
+  const settingsStore = useSettingsStore(pinia)
+  assert.equal(settingsStore.overlayFontScaleOverrides.priceCheck, null)
+  settingsStore.updateOverlayFontScaleOverride('priceCheck', 130)
+  assert.equal(settingsStore.overlayFontScaleOverrides.priceCheck, 130)
+  assert.equal(settingsStore.getOverlayFontScale('priceCheck'), 130)
+  settingsStore.updateOverlayFontScaleOverride('priceCheck', null)
+  assert.equal(settingsStore.overlayFontScaleOverrides.priceCheck, null)
 })

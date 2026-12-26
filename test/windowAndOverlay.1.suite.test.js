@@ -1276,8 +1276,8 @@ test('可穿透浮窗共享 Pointer Capture 协议，原生标题栏明确显示
   }
 
   const priceCheck = source('../src/domains/priceCheck/PriceCheckOverlayView.vue')
-  assert.match(priceCheck, /\.topbar \{[^}]*cursor: grab;[^}]*-webkit-app-region: drag;/)
-  assert.match(priceCheck, /\.topbar:active \{ cursor: grabbing; \}/)
+  assert.match(priceCheck, /\.market-heading\s*\{[^}]*cursor:\s*grab;[^}]*-webkit-app-region:\s*drag;/s)
+  assert.match(priceCheck, /\.market-heading:active \{ cursor: grabbing; \}/)
 })
 
 test('制作进度浮窗通过独立会话移动且不再依赖悬停启停拖动', () => {

@@ -1,29 +1,10 @@
 <template>
-  <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'overlay-font-scale-scope': Boolean(previewFontScaleStyle), 'game-text-english': state?.model?.presentation?.language === 'en' }" :style="previewFontScaleStyle" @pointerdown="handleGlobalPointerDown">
+  <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" @pointerdown="handleGlobalPointerDown">
     <div class="overlay-bottom-ornament" aria-hidden="true"></div>
     <div class="market-heading">
       <strong>市集查价</strong>
       <button class="close-button" aria-label="关闭" :disabled="props.previewMode" :title="props.previewMode ? '预览模式不会关闭真实浮窗' : '关闭'" @click="close"></button>
     </div>
-    <header class="topbar">
-      <button
-        type="button"
-        class="icon-button"
-        :class="{ active: !settingsCollapsed }"
-        :aria-expanded="!settingsCollapsed"
-        aria-label="显示或隐藏查询设置"
-        title="显示或隐藏查询设置"
-        @click="settingsCollapsed = !settingsCollapsed"
-      >
-        <svg class="settings-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="2.35" stroke="currentColor" stroke-width="1.4" />
-          <path d="M8 1.9v1.55M8 12.55v1.55M1.9 8h1.55M12.55 8h1.55M3.68 3.68l1.1 1.1M11.22 11.22l1.1 1.1M12.32 3.68l-1.1 1.1M4.78 11.22l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-        </svg>
-      </button>
-      <div class="dc-rate">{{ dcRateText }}</div>
-      <span v-if="props.previewMode" class="preview-badge">预览模式</span>
-      <div class="shortcut">{{ priceCheckShortcutText }}</div>
-    </header>
 
     <main v-if="state && state.status !== 'idle'" class="content">
       <section v-if="state.status === 'parsing' && !state.model" class="panel parsing-skeleton" aria-live="polite">
@@ -50,56 +31,6 @@
           <span v-if="state.preview?.subtitle" class="parsing-subtitle">{{ state.preview.subtitle }}</span>
         </div>
         <div class="parsing-status">若未自动刷新，请回到游戏重新按查价快捷键重试。</div>
-      </section>
-      <section v-if="!settingsCollapsed" class="panel settings-grid">
-        <label>在线状态
-          <el-select v-model="queryOptions.status" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('status')">
-            <el-option label="在线可交易" value="available" />
-            <el-option label="即时购买" value="instant" />
-            <el-option label="包含离线" value="any" />
-          </el-select>
-        </label>
-        <label>挂单时间
-          <el-select v-model="queryOptions.listed" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('listed')">
-            <el-option label="所有时间" value="any" />
-            <el-option label="1 天内" value="1day" />
-            <el-option label="3 天内" value="3days" />
-            <el-option label="1 周内" value="1week" />
-            <el-option label="2 周内" value="2weeks" />
-            <el-option label="1 月内" value="1month" />
-            <el-option label="2 月内" value="2months" />
-          </el-select>
-        </label>
-        <label>通货
-          <el-select v-model="queryOptions.currency" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('currency')">
-            <el-option label="任意通货" value="any" />
-            <el-option :label="gameText('混沌石')" value="chaos" />
-            <el-option :label="gameText('神圣石')" value="divine" />
-            <el-option :label="`${gameText('混沌石')} / ${gameText('神圣石')}`" value="chaos_divine" />
-          </el-select>
-        </label>
-        <label>词缀初选
-          <el-select v-model="queryOptions.initialSelection" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="syncSetting('initialSelection')">
-            <el-option label="自动" value="auto" />
-            <el-option label="全部" value="all" />
-            <el-option label="无" value="none" />
-          </el-select>
-        </label>
-        <label>浮窗字号
-          <el-select :model-value="priceCheckFontScaleValue" popper-class="poe-price-select-popper" :show-arrow="false" :offset="2" @change="handlePriceCheckFontScaleChange">
-            <el-option :label="`跟随全局 (${globalOverlayFontScale}%)`" value="global" />
-            <el-option
-              v-for="preset in OVERLAY_FONT_SCALE_PRESETS"
-              :key="preset.value"
-              :label="`${preset.label} (${preset.shortLabel})`"
-              :value="preset.value"
-            />
-          </el-select>
-        </label>
-        <div class="settings-checks">
-          <label class="check-label"><input v-model="queryOptions.collapseListings" type="checkbox" @change="syncSetting('collapseListings')" /> 合并重复挂单</label>
-          <label class="check-label" title="关闭后切换到价格分布时保留首轮样本，可按需手动继续抓取以降低限流风险"><input v-model="queryOptions.autoLoadDistribution" type="checkbox" @change="syncSetting('autoLoadDistribution')" /> 分布自动抓满</label>
-        </div>
       </section>
 
       <section v-if="state.model" class="panel identity">
@@ -726,9 +657,7 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import thaumaturgicDustIcon from './art/thaumaturgic-dust.png'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext.js'
-import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useOverlayFontScale } from '@/composables/useOverlayFontScale'
-import { OVERLAY_FONT_SCALE_PRESETS, resolveOverlayFontScaleFactor } from '../../../shared/overlayFontScale.js'
 import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
 import { shouldShowErrorFeedbackButton } from '../../../shared/errorFeedbackPolicy.js'
 import ListingItemPreviewCard from './ListingItemPreviewCard.vue'
@@ -744,48 +673,10 @@ const props = defineProps({
   previewState: { type: Object, default: null },
   previewOptions: { type: Object, default: null }
 })
-const appSettings = props.previewMode ? useSettingsStore() : null
-const overlayFontScale = useOverlayFontScale('priceCheck', {
+useOverlayFontScale('priceCheck', {
   applyToRoot: !props.previewMode,
   enabled: !props.previewMode
 })
-const previewFontScaleOverride = ref(undefined)
-const globalOverlayFontScale = computed(() => (
-  props.previewMode
-    ? (appSettings?.overlayFontScale ?? 100)
-    : overlayFontScale.config.value.global
-))
-const priceCheckFontScaleValue = computed(() => {
-  if (props.previewMode) {
-    if (previewFontScaleOverride.value !== undefined) {
-      return previewFontScaleOverride.value == null ? 'global' : previewFontScaleOverride.value
-    }
-    const storeVal = appSettings?.overlayFontScaleOverrides?.priceCheck
-    return storeVal == null ? 'global' : storeVal
-  }
-  const override = overlayFontScale.config.value.overrides?.priceCheck
-  return override == null ? 'global' : override
-})
-const previewFontScaleStyle = computed(() => {
-  if (!props.previewMode || previewFontScaleOverride.value === undefined) return undefined
-  const factor = resolveOverlayFontScaleFactor({
-    global: globalOverlayFontScale.value,
-    overrides: { priceCheck: previewFontScaleOverride.value }
-  }, 'priceCheck')
-  return { '--overlay-font-scale': String(factor) }
-})
-function handlePriceCheckFontScaleChange(value) {
-  const next = value === 'global' ? null : value
-  if (props.previewMode) {
-    previewFontScaleOverride.value = next
-    return
-  }
-  overlayFontScale.applyConfig({
-    global: overlayFontScale.config.value.global,
-    overrides: { ...overlayFontScale.config.value.overrides, priceCheck: next }
-  })
-  void electronApi.overlayFontScale?.update?.({ target: 'priceCheck', value: next })
-}
 
 function clonePreviewInput(value) {
   return value == null ? value : structuredClone(toRaw(value))
@@ -806,11 +697,6 @@ const propertyRows = computed(() => [
   ...(state.value?.model?.stats || []).filter((stat) => mapRewardIds.has(stat.id))
 ])
 const statRows = computed(() => (state.value?.model?.stats || []).filter((stat) => !mapRewardIds.has(stat.id)))
-const priceCheckShortcutText = computed(() => (
-  props.previewMode
-    ? appSettings.globalShortcuts.priceCheck || '未设置'
-    : state.value?.shortcut || '未设置'
-))
 const busy = ref(false)
 const errorActionPending = ref(false)
 const openingOfficial = ref(false)
@@ -848,7 +734,6 @@ watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.err
 })
 const filtersCollapsed = ref(false)
 const stateFiltersCollapsed = ref(false)
-const settingsCollapsed = ref(true)
 const resultView = ref('list')
 const distributionLoading = ref(false)
 const queryOptions = reactive({
@@ -1149,12 +1034,6 @@ const identityMetaText = computed(() => {
 const canToggleName = computed(() => Boolean(
   toggleableIdentityName.value && state.value?.model?.identity?.category
 ))
-const dcRateText = computed(() => {
-  const rate = Number(state.value?.dcRate?.value)
-  if (!(rate > 0)) return 'DC 暂不可用'
-  const source = ({ 'cn-price-db': '价格库', 'poe.ninja': 'poe.ninja', 'poecurrency.top': '自动', 'trade-sample': '本服采样' })[state.value.dcRate.source] || '缓存'
-  return `1D ≈ ${rate}C · ${source}`
-})
 function formatRateLimit(error) {
   if (!error) return ''
   const retryAfter = Number(error.details?.retryAfter)
@@ -1365,12 +1244,6 @@ async function reportCurrentError() {
 watch(() => state.value?.options, (options) => {
   if (options) Object.assign(queryOptions, options)
 }, { immediate: true })
-
-async function syncSetting(key) {
-  if (props.previewMode) return
-  const response = await electronApi.priceCheck.updateSettings({ [key]: queryOptions[key] })
-  if (response?.success && response.data?.settingsRevision) settingsRevision = response.data.settingsRevision
-}
 
 function setNumericField(target, key, value) {
   target[key] = value == null ? undefined : value
@@ -2145,19 +2018,7 @@ onUnmounted(() => {
 .overlay-shell { display: flex; flex-direction: column; height: 100vh; color: var(--text-primary); background: var(--app-bg); border: 1px solid var(--overlay-border); border-radius: var(--overlay-radius-md); overflow: hidden; font: var(--overlay-font-size)/1.3 var(--font-ui); animation: none; transition: none; }
 .overlay-shell.preview { height: 640px; min-height: 0; }
 .overlay-shell.preview .content { height: auto; }
-.overlay-shell.preview .topbar { cursor: default; -webkit-app-region: no-drag; }
-.topbar { flex: 0 0 auto; min-height: calc(38px + (var(--overlay-font-scale) - 1) * 10px); display: flex; align-items: center; padding: var(--overlay-space-1) var(--overlay-space-3); background: var(--surface-1); border-bottom: 1px solid var(--border-base); cursor: grab; -webkit-app-region: drag; }
-.topbar:active { cursor: grabbing; }
-.icon-button, .close-button, .shortcut, .dc-rate { -webkit-app-region: no-drag; }
-.icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--overlay-control-height-large); height: var(--overlay-control-height-large); padding: 0; color: var(--text-regular); background: var(--surface-2); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-sm); transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
-.settings-icon { width: 15px; height: 15px; display: block; }
-.icon-button:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: var(--control-hover-border); }
-.icon-button.active { color: var(--brand-color); background: color-mix(in srgb, var(--brand-color) 14%, var(--surface-2)); border-color: var(--overlay-border); }
-.icon-button:active:not(:disabled) { transform: translateY(1px); }
-.dc-rate { margin-left: var(--overlay-space-3); color: color-mix(in srgb, var(--warning-color) 78%, white); font-family: var(--font-numeric); font-size: var(--overlay-font-size-small); }
-.preview-badge { margin-left: var(--overlay-space-3); padding: 2px var(--overlay-space-2); color: color-mix(in srgb, var(--warning-color) 84%, white); background: color-mix(in srgb, var(--warning-color) 14%, var(--surface-2)); border: 1px solid color-mix(in srgb, var(--warning-color) 50%, var(--border-base)); border-radius: var(--overlay-radius-sm); font-size: var(--overlay-font-size-small); font-weight: 700; }
-.shortcut { margin-left: auto; padding: var(--overlay-space-1) var(--overlay-space-3); color: color-mix(in srgb, var(--brand-color) 78%, white); background: color-mix(in srgb, var(--brand-color) 14%, var(--surface-2)); border: 1px solid var(--overlay-kbd-border); border-radius: var(--overlay-radius-sm); font-family: var(--font-numeric); font-weight: 700; }
-.close-button { margin-left: 6px; padding: 0 5px; border: 0; background: transparent; font-size: calc(20px * var(--overlay-font-scale)); }
+.close-button { -webkit-app-region: no-drag; margin-left: 6px; padding: 0 5px; border: 0; background: transparent; font-size: calc(20px * var(--overlay-font-scale)); }
 .content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--overlay-space-2); }
 .panel { margin-bottom: var(--overlay-space-1); padding: var(--overlay-space-2); background: var(--surface-1); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-md); }
 .parsing-skeleton { display: flex; flex-direction: column; gap: 8px; padding: 12px 10px; }
@@ -2170,10 +2031,7 @@ onUnmounted(() => {
 .parsing-bar-lg { width: 88%; }
 .parsing-bar-md { width: 68%; }
 .parsing-bar-sm { width: 52%; }
-.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
-.settings-grid label { display: grid; grid-template-columns: minmax(4.6em, auto) minmax(0, 1fr); gap: 6px; align-items: center; color: var(--text-regular); }
-.settings-grid .settings-checks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-top: 2px; }
-.settings-grid .check-label { display: inline-flex; align-items: center; gap: 7px; }
+.check-label { display: inline-flex; align-items: center; gap: 7px; color: var(--text-regular); }
 .check-label input[type="checkbox"] { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 50%; cursor: pointer; background: var(--unchecked) center / contain; }
 .check-label input[type="checkbox"]:checked { background-image: var(--checked); }
 .check-label input[type="checkbox"]:hover { filter: brightness(1.3); }
@@ -2188,19 +2046,14 @@ onUnmounted(() => {
 .state-filter-grid label { display: grid; min-width: 0; overflow: hidden; grid-template-columns: minmax(0, 1fr) minmax(calc(62px * var(--overlay-font-scale)), 1fr); align-items: center; gap: var(--overlay-space-1); color: var(--text-regular); }
 .state-filter-grid label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .game-text-english .state-filter-grid { grid-template-columns: repeat(auto-fit, minmax(calc(162px * var(--overlay-font-scale)), 1fr)); }
-.settings-grid :deep(.el-select),
-.settings-grid :deep(.el-input-number),
 .state-filter-grid :deep(.el-select),
 .property-option,
 .number { width: 100%; min-width: 0; }
 :deep(.el-select__wrapper),
 :deep(.el-input__wrapper) { min-height: var(--overlay-control-height); padding-top: 2px; padding-bottom: 2px; font-size: var(--overlay-font-size); }
-.number :deep(.el-input__inner),
-.setting-number :deep(.el-input__inner) { text-align: left; }
-.number :deep(.el-input),
-.setting-number :deep(.el-input) { height: auto; min-height: calc(24px + (var(--overlay-font-scale) - 1) * 8px); }
-.number :deep(.el-input__wrapper),
-.setting-number :deep(.el-input__wrapper) { min-height: calc(22px + (var(--overlay-font-scale) - 1) * 8px); padding-top: 1px; padding-bottom: 1px; }
+.number :deep(.el-input__inner) { text-align: left; }
+.number :deep(.el-input) { height: auto; min-height: calc(24px + (var(--overlay-font-scale) - 1) * 8px); }
+.number :deep(.el-input__wrapper) { min-height: calc(22px + (var(--overlay-font-scale) - 1) * 8px); padding-top: 1px; padding-bottom: 1px; }
 .identity { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .identity-main { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 3px; }
 .identity-name { appearance: none; display: flex; width: 100%; max-width: 100%; min-height: calc(28px + (var(--overlay-font-scale) - 1) * 8px); height: auto; align-items: center; gap: 7px; padding: 3px 8px; color: inherit; background: transparent; font: inherit; text-align: left; }
@@ -2447,7 +2300,6 @@ button:disabled { opacity: .45; cursor: default; }
   mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.92) 48%, rgba(0, 0, 0, 0.42) 78%, transparent 100%);
 }
 .market-heading,
-.topbar,
 .content {
   position: relative;
   z-index: 1;
@@ -2457,10 +2309,12 @@ button:disabled { opacity: .45; cursor: default; }
   flex: none;
   aspect-ratio: 1246 / 188;
   background: url('./art/market.png') center / 100% 100%;
+  cursor: grab;
   -webkit-app-region: drag;
   user-select: none;
 }
-.preview .market-heading { -webkit-app-region: no-drag; }
+.market-heading:active { cursor: grabbing; }
+.preview .market-heading { cursor: default; -webkit-app-region: no-drag; }
 .market-heading strong {
   position: absolute;
   inset: 50% 35% 18% 36%;
@@ -2505,7 +2359,6 @@ button:disabled { opacity: .45; cursor: default; }
   box-shadow: none;
   backdrop-filter: none;
 }
-.topbar { min-height: 30px; }
 .content { scrollbar-width: thin; scrollbar-color: #785736 #0c0c0c; }
 .panel, .results { border: 1px solid #594127; background: #10100f; }
 .panel.identity { background: linear-gradient(110deg, #352417, #161413 64%); border: 3px double #836038; }
@@ -2546,13 +2399,8 @@ button:disabled { opacity: .45; cursor: default; }
 }
 .overlay-shell :deep(.el-input__inner), .overlay-shell :deep(.el-select__selected-item) { color: #ebd3a7; }
 .overlay-shell :deep(input::placeholder) { color: #918c88; }
-.overlay-shell .number :deep(.el-input__wrapper),
-.overlay-shell .setting-number :deep(.el-input__wrapper) { padding-inline: 7px; }
-.overlay-shell .number :deep(.el-input__inner),
-.overlay-shell .setting-number :deep(.el-input__inner) { font-variant-numeric: tabular-nums; }
-.settings-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(202px * var(--overlay-font-scale))), 1fr));
-}
+.overlay-shell .number :deep(.el-input__wrapper) { padding-inline: 7px; }
+.overlay-shell .number :deep(.el-input__inner) { font-variant-numeric: tabular-nums; }
 .property-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(222px * var(--overlay-font-scale))), 1fr));
 }

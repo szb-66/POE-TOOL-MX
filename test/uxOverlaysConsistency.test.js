@@ -61,11 +61,11 @@ test('制作与洗图浮窗使用统一边框阴影、语义令牌并透传动�
   assert.match(overlayFailureBanner, /:deep\(\.el-button\)\s*\{[\s\S]*margin-left:\s*0;/)
 })
 
-test('查价浮窗保留 6 列挂单结构（无复制私聊残留）、Esc 快捷关闭、规范设置图标与语义化配色', () => {
+test('查价浮窗保留 6 列挂单结构（无复制私聊残留）、Esc 快捷关闭、移除内联设置顶栏与语义化配色', () => {
   const view = readSource('../src/domains/priceCheck/PriceCheckOverlayView.vue')
 
   assert.doesNotMatch(view, />⚙</)
-  assert.match(view, /<svg class="settings-icon"/)
+  assert.doesNotMatch(view, /<header\s+class="topbar"|class="settings-icon"|class="[^"]*settings-grid/)
   assert.doesNotMatch(view, /import \{[^}]*Setting[^}]*\} from '@element-plus\/icons-vue'/)
 
   assert.doesNotMatch(view, /copiedListingId|handleCopyWhisper|copyWhisper|copiedResetTimer|复制私聊|已复制 ✓/)

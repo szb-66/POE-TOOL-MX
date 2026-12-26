@@ -381,12 +381,14 @@ test('架构红线审计：禁止 setZoomFactor、T3 像素叠层零缩放、令
   assert.match(storyView, /浮窗字号/)
   assert.match(storyView, /handleStoryFontScaleChange/)
 
-  const priceCheckView = readSource('../src/domains/priceCheck/PriceCheckOverlayView.vue')
-  assert.match(priceCheckView, /浮窗字号/)
-  assert.match(priceCheckView, /handlePriceCheckFontScaleChange/)
-  assert.match(priceCheckView, /enabled:\s*!props\.previewMode/)
-  assert.match(priceCheckView, /'overlay-font-scale-scope':\s*Boolean\(previewFontScaleStyle\)/)
-  assert.doesNotMatch(priceCheckView, /\.filter-row\s*\{[^}]*\bheight:\s*32px/)
+  const priceCheckPage = readSource('../src/domains/priceCheck/PriceCheckView.vue')
+  assert.match(priceCheckPage, /浮窗字号/)
+  assert.match(priceCheckPage, /handlePriceCheckFontScaleChange/)
+  assert.match(priceCheckPage, /updateOverlayFontScaleOverride\('priceCheck'/)
+
+  const priceCheckOverlay = readSource('../src/domains/priceCheck/PriceCheckOverlayView.vue')
+  assert.match(priceCheckOverlay, /useOverlayFontScale\('priceCheck',\s*\{\s*applyToRoot:\s*!props\.previewMode,\s*enabled:\s*!props\.previewMode\s*\}\)/)
+  assert.doesNotMatch(priceCheckOverlay, /\.filter-row\s*\{[^}]*\bheight:\s*32px/)
 
   const scopeBlock = variables.match(/\.overlay-font-scale-scope\s*\{[\s\S]*?\}/)?.[0] || ''
   assert.ok(scopeBlock, 'variables.less 必须提供 .overlay-font-scale-scope 以在局部字号覆写时重算派生令牌')
