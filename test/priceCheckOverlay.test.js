@@ -743,3 +743,86 @@ test('查价浮窗 5 项界面精修：藏身处悬浮保留红底提亮、原�
   // 5. 词缀筛选行模板不再渲染 stat.tags
   assert.doesNotMatch(view, /stat\.tags\?\.length|stat\.tags\.join/)
 })
+
+test('查价浮窗全部带图纹路元素在悬浮与交互态下保留原图纹路并具备提亮反馈', () => {
+  const view = readFileSync(new URL('../src/domains/priceCheck/PriceCheckOverlayView.vue', import.meta.url), 'utf8')
+  const previewCard = readFileSync(new URL('../src/domains/priceCheck/ListingItemPreviewCard.vue', import.meta.url), 'utf8')
+
+  // 1. 状态过滤折叠标题栏（group.png）：悬浮/焦点/按下均保留 group.png 且无纯色覆盖，提亮/压暗反馈明确
+  assert.match(
+    view,
+    /\.panel \.panel-heading:hover:not\(:disabled\),\s*\.panel \.panel-heading:focus-visible:not\(:disabled\)\s*\{[^}]*background:\s*url\('\.\/art\/group\.png'\)\s*center\s*\/\s*100%\s*100%;[^}]*border:\s*0;[^}]*filter:\s*brightness\(1\.2[0-9]\);/s
+  )
+  assert.match(
+    view,
+    /\.panel \.panel-heading:active:not\(:disabled\)\s*\{[^}]*background:\s*url\('\.\/art\/group\.png'\)\s*center\s*\/\s*100%\s*100%;[^}]*border:\s*0;[^}]*filter:\s*brightness\(0\.9[0-9]\);/s
+  )
+
+  // 2. 筛选行（stat-row / property-row / identity-name，使用 row.png）：严禁使用纯色 background 简写覆盖 row.png
+  assert.doesNotMatch(
+    view,
+    /\.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\):hover:not\(:disabled\)\s*\{\s*background:\s*#[0-9a-f]+;\s*\}/i
+  )
+  assert.match(
+    view,
+    /\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\):not\(\.enabled\):hover:not\(:disabled\):not\(\.disabled\),\s*\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\):not\(\.enabled\):focus-visible:not\(:disabled\):not\(\.disabled\)\s*\{[^}]*linear-gradient\([^)]*rgba\([^}]*url\('\.\/art\/row\.png'\)\s*center\s*\/\s*100%\s*100%;/s
+  )
+  assert.match(
+    view,
+    /\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\)\.enabled\s*\{[^}]*linear-gradient\([^)]*rgba\([^}]*url\('\.\/art\/row\.png'\)\s*center\s*\/\s*100%\s*100%;[^}]*--row-text:\s*#ffdc84;/s
+  )
+  assert.match(
+    view,
+    /\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\)\.enabled:hover:not\(:disabled\):not\(\.disabled\),\s*\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\)\.enabled:focus-visible:not\(:disabled\):not\(\.disabled\)\s*\{[^}]*linear-gradient\([^)]*rgba\([^}]*url\('\.\/art\/row\.png'\)\s*center\s*\/\s*100%\s*100%;/s
+  )
+  assert.match(
+    view,
+    /\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\)\.disabled:hover\s*\{[^}]*url\('\.\/art\/row\.png'\)\s*center\s*\/\s*100%\s*100%;/s
+  )
+  assert.match(
+    view,
+    /\.overlay-shell \.filter-row:is\(\.stat-row,\s*\.property-row,\s*\.identity-name\)\.enabled\.disabled:hover\s*\{[^}]*url\('\.\/art\/row\.png'\)\s*center\s*\/\s*100%\s*100%;/s
+  )
+
+  // 3. 关闭按钮（覆盖在 market.png 右上角圆形 X 热点上）：透明无边框，悬浮/焦点通过圆形微光与 backdrop-filter 提亮，禁用与按下不盖纯色方框
+  assert.match(
+    view,
+    /\.market-heading \.close-button:hover:not\(:disabled\),\s*\.market-heading \.close-button:focus-visible:not\(:disabled\)\s*\{[^}]*radial-gradient\([^}]*border:\s*0;[^}]*border-radius:\s*50%;[^}]*backdrop-filter:\s*brightness\(1\.2[0-9]\);/s
+  )
+  assert.match(
+    view,
+    /\.market-heading \.close-button:active:not\(:disabled\)\s*\{[^}]*background:\s*transparent;[^}]*border:\s*0;[^}]*backdrop-filter:\s*brightness\(0\.8[0-9]\);/s
+  )
+  assert.match(
+    view,
+    /\.market-heading \.close-button:disabled,\s*\.market-heading \.close-button:disabled:hover\s*\{[^}]*background:\s*transparent;[^}]*border:\s*0;/s
+  )
+
+  // 4. 琥珀色主操作按钮（amber.png）：悬浮/焦点/按下/禁用均保持 background: transparent 与 border-color: transparent，严禁使用 border: 简写隐式清空 border-image
+  assert.match(
+    view,
+    /\.action-row button:hover:not\(:disabled\)\s*\{[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;[^}]*filter:\s*brightness\(1\.4\);/s
+  )
+  assert.match(
+    view,
+    /\.action-row button:focus-visible:not\(:disabled\)\s*\{[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;[^}]*filter:\s*brightness\(1\.3[0-9]\);/s
+  )
+  assert.match(
+    view,
+    /\.action-row button:active:not\(:disabled\)\s*\{[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;[^}]*filter:\s*brightness\(0\.9[0-9]\);/s
+  )
+  assert.match(
+    view,
+    /\.action-row button:disabled\s*\{[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;[^}]*filter:\s*grayscale\(\.65\);/s
+  )
+  assert.doesNotMatch(
+    view,
+    /\.action-row button:(?:hover|focus-visible|active|disabled)[^{]*\{[^}]*\bborder:\s*(?:0|none)\b/
+  )
+
+  // 5. 勾选圆点（empty.png / check.png）仅替换 background-image 且保留尺寸定位；预览卡片 6 张标题底图无悬浮覆盖
+  assert.match(view, /\.check-label input\[type="checkbox"\]:checked\s*\{\s*background-image:\s*var\(--checked\);\s*\}/)
+  assert.match(view, /\.check-label input\[type="checkbox"\]:hover\s*\{\s*filter:\s*brightness\(1\.3\);\s*\}/)
+  assert.match(view, /\.filter-row\.enabled::before\s*\{\s*background-image:\s*var\(--checked\);\s*\}/)
+  assert.doesNotMatch(previewCard, /:hover|:focus|:active/)
+})
