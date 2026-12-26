@@ -1147,3 +1147,161 @@ print(json.dumps({
 
   assert.equal(result.puzzle_slow_ok, true, '海图放置 manual 模式下 45ms 写入必须成功读取')
 })
+
+test('Item 521 盲审回归(F1 & F4)：bag manual 轮询不受 55ms 物理按键耗时侵蚀 + 混沌配方 transfer_item 首读享 120ms 非空下限', () => {
+  const result = runPython(`
+import importlib.util, json, sys
+sys.path.insert(0, "src/assets/scripts")
+import poe_runtime_common as common
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+# 1. F1 回归：bag_auto_stash_template.py 真实 _send_copy 耗时 55ms + slot_expected_non_empty=False + clipboard_delay=50ms + 按 C 后 45ms 写入
+bag = load("bag_f1_reg", "src/assets/scripts/bag_auto_stash_template.py")
+bag.is_running = True
+bag.is_game_foreground = lambda: True
+bag.is_ctrl_pressed = lambda: True
+bag.ensure_input_dependencies = lambda: None
+bag._create_native_input_if_real = lambda: None
+bag.MODIFIER_SETTLE_SECONDS = 0.02
+bag.KEY_HOLD_SECONDS = 0.015
+bag.RELEASE_SETTLE_SECONDS = 0.01
+
+f1_clock = {"t": 0.0, "c_pressed_at": None, "seq": 100, "text": "STALE_OLD", "written": False}
+def f1_monotonic():
+    return f1_clock["t"]
+def f1_sleep(s):
+    dt = max(0.0, float(s))
+    f1_clock["t"] += dt
+    if (
+        f1_clock["c_pressed_at"] is not None
+        and not f1_clock["written"]
+        and (f1_clock["t"] - f1_clock["c_pressed_at"]) >= 0.045
+    ):
+        f1_clock["written"] = True
+        f1_clock["seq"] += 1
+        f1_clock["text"] = "Item Class: Currency\\nChaos Orb"
+
+class F1Keyboard:
+    def press(self, k):
+        if k == "c":
+            f1_clock["c_pressed_at"] = f1_clock["t"]
+    def release(self, k):
+        pass
+class F1Mouse:
+    position = (0, 0)
+    def press(self, b): pass
+    def release(self, b): pass
+class F1Clip:
+    @staticmethod
+    def paste():
+        return f1_clock["text"]
+    @staticmethod
+    def copy(val):
+        f1_clock["text"] = str(val)
+        f1_clock["seq"] += 1
+
+bag.keyboard = type("K", (), {"Controller": F1Keyboard})
+bag.mouse = type("M", (), {"Controller": F1Mouse})
+bag.Key = type("Key", (), {"ctrl": "ctrl", "shift": "shift"})
+bag.Button = type("Btn", (), {"left": "left"})
+bag.time.monotonic = f1_monotonic
+bag.time.sleep = f1_sleep
+bag.clipboard_sequence_number = lambda: f1_clock["seq"]
+bag.pyperclip = F1Clip
+
+bc = bag.InputController({"operation_delay_ms": 60})
+bc.clipboard_delay = 0.05
+bc.adaptive_controller = None
+f1_status, f1_text = bc._copy_item_text_once(ctrl_held=False, clear_first=False, slot_expected_non_empty=False)
+f1_total_ms = round(f1_clock["t"] * 1000.0, 2)
+
+# 2. F4 回归：chaos_recipe_pick_template.py transfer_item() manual 模式首读 before 享 120ms 非空下限（慢机 75ms 写入必成功）
+chaos = load("chaos_f4_reg", "src/assets/scripts/chaos_recipe_pick_template.py")
+chaos.RUNNING = True
+chaos.is_game_foreground = lambda: True
+chaos.require_game_foreground = lambda: None
+chaos.STASH_SETTLE_SECONDS = 0.0
+class CKeyboard:
+    def press(self, k): pass
+    def release(self, k): pass
+class CMouse:
+    position = (0, 0)
+    def press(self, b): pass
+    def release(self, b): pass
+chaos.keyboard = type("K", (), {"Controller": CKeyboard})
+chaos.mouse = type("M", (), {"Controller": CMouse})
+chaos.Key = type("Key", (), {"ctrl": "ctrl"})
+chaos.Button = type("Btn", (), {"left": "left"})
+chaos.time.sleep = lambda _s: None
+
+c_ctrl = chaos.InputController({
+    "automation_timing_mode": "manual",
+    "operation_delay_ms": 60,
+    "fixed_timing": {"clipboard_confirm_ms": 10},
+})
+assert c_ctrl.adaptive is None
+
+call_idx = {"n": 0}
+def f4_wait_for_seq(before_seq, before_text, pyperclip_mod, **kw):
+    call_idx["n"] += 1
+    c_state = {"t": 0.0, "seq": before_seq, "text": "STALE", "written": False}
+    delay_s = 0.075 if call_idx["n"] == 1 else 9.0
+    def clk(): return c_state["t"]
+    def slp(s):
+        c_state["t"] += max(0.0, float(s))
+        if not c_state["written"] and c_state["t"] >= delay_s:
+            c_state["written"] = True
+            c_state["seq"] = before_seq + 1
+            c_state["text"] = "Rarity: Rare\\nSlow Ring"
+    class ClipWrap:
+        @staticmethod
+        def paste(): return c_state["text"]
+    return common.wait_for_clipboard_sequence_change(
+        before_seq, before_text, ClipWrap,
+        get_seq_fn=lambda: c_state["seq"],
+        timeout_seconds=kw["timeout_seconds"],
+        allow_unchanged_text=kw.get("allow_unchanged_text", True),
+        is_running_fn=kw.get("is_running_fn"),
+        is_foreground_fn=kw.get("is_foreground_fn"),
+        adaptive_controller=kw.get("adaptive_controller"),
+        clock_fn=clk,
+        sleep_fn=slp,
+    )
+
+chaos.get_clipboard_sequence_number = lambda: 300
+chaos.wait_for_clipboard_sequence_change = f4_wait_for_seq
+f4_ok, f4_err = chaos.transfer_item(c_ctrl)
+
+# 2b. 仅定义 copy_item() 的外部 mock 必须无损回退
+class LegacyMockCtrl:
+    def __init__(self):
+        self.calls = 0
+    def copy_item(self):
+        self.calls += 1
+        return "Rarity: Rare\\nLegacy Amulet" if self.calls == 1 else ""
+    def ctrl_click(self):
+        pass
+f4_legacy_ok, f4_legacy_err = chaos.transfer_item(LegacyMockCtrl())
+
+print(json.dumps({
+    "f1_status": f1_status,
+    "f1_ok": f1_status == "copied" and "Chaos Orb" in f1_text,
+    "f1_total_ms": f1_total_ms,
+    "f4_ok": f4_ok,
+    "f4_err": f4_err,
+    "f4_legacy_ok": f4_legacy_ok,
+    "f4_legacy_err": f4_legacy_err,
+}))
+`)
+
+  assert.equal(result.f1_ok, true, `F1 回归：55ms 按键 + 45ms 写入在 manual 模式下不得误判空格，实际 status=${result.f1_status}, total=${result.f1_total_ms}ms`)
+  assert.ok(result.f1_total_ms >= 65 && result.f1_total_ms <= 85, `F1 应在按 C 后 ~45ms 即返回（总计 ~65ms），实际 ${result.f1_total_ms}ms`)
+  assert.equal(result.f4_ok, true, `F4 回归：chaos transfer_item manual 首读 75ms 写入应成功，实际 err=${JSON.stringify(result.f4_err)}`)
+  assert.equal(result.f4_legacy_ok, true, `仅定义 copy_item 的外部 mock 应正常回退，实际 err=${JSON.stringify(result.f4_legacy_err)}`)
+})

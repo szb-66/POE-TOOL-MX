@@ -417,7 +417,8 @@ class InputController:
 def transfer_item(controller):
     adaptive = getattr(controller, "adaptive", None)
     last_pos = getattr(controller, "last_move_pos", None)
-    before = controller.copy_item_with_options(expected_non_empty=True) if adaptive is not None else controller.copy_item()
+    copy_with_opts = getattr(controller, "copy_item_with_options", None)
+    before = copy_with_opts(expected_non_empty=True) if callable(copy_with_opts) else controller.copy_item()
     if not before and adaptive is not None and last_pos is not None:
         adaptive.record_anomaly("chaos-copy-miss")
         if controller.move_with_delay(last_pos[0], last_pos[1], adaptive.move_delay_seconds()):

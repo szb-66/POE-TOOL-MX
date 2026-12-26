@@ -9127,3 +9127,252 @@ print(json.dumps({'ok': True}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })
+
+test('Item 521 盲审回归(F2 & F3)：蓝卡 5↔4 槽与黄卡 4↔3 槽居中平移正常洗出 + 复验失败窗口与容差收紧绝不盲点覆写', () => {
+  const pyCheck = `
+import json, sys, threading
+import numpy as np
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+dummy_frame = np.zeros((H, W, 3), dtype=np.uint8)
+
+def make_obs(cr, currencies, affixes, rarity='rare'):
+    return {
+        'found': True,
+        'rarity': rarity,
+        'unidentified': False,
+        'corrupted': False,
+        'detectedLanguage': 'zh',
+        'titleLines': ['原始根须'],
+        'guardLines': [],
+        'statusLines': [],
+        'affixLines': affixes,
+        'affixLineItems': [{'text': a, 'region': {'x': cr['x'] + 20, 'y': cr['y'] + 60, 'width': 200, 'height': 24}} for a in affixes],
+        'cardRegion': dict(cr),
+        'bodyRegion': {'x': cr['x'], 'y': cr['y'] + 40, 'width': cr['width'], 'height': cr['height'] - 40},
+        'trayRegion': {'x': cr['x'], 'y': cr['y'] + cr['height'], 'width': cr['width'], 'height': 70},
+        'currencies': currencies,
+        'currencyKeys': [c['key'] for c in currencies],
+        'metrics': {'locateMs': 1.0, 'iconsMs': 1.0, 'ocrMs': 1.0, 'totalMs': 3.0},
+    }
+
+def c_item(key, name, x, y=397, conf=0.96, sz=38):
+    return {'key': key, 'name': name, 'confidence': conf, 'iconSize': sz, 'center': {'x': x, 'y': y}, 'region': {'x': x - sz // 2, 'y': y - sz // 2, 'width': sz, 'height': sz}}
+
+# --- 1. F3 单元测试：未复验容差不得比已复验更宽，且 locked_slot_reverify_failed=True 必拦截 ---
+cr_base = {'x': 758, 'y': 179, 'width': 372, 'height': 194}  # cx=944, bottom=373
+cr_shift45 = {'x': 758, 'y': 179, 'width': 462, 'height': 194}  # cx=989 (+45px), bottom=373
+s_key = ('chaos', 'rare', 2)
+dx_map = {s_key: 921.0 - 944.0}
+target_drift10 = c_item('chaos', '混沌石', 931, 397)  # drift = +10px (> 6.84px 未复验阈值)
+ok_unver10, r_unver10 = mmr._validate_currency_click_target(
+    target_drift10, cr_shift45, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=s_key,
+    locked_icon_size=38, locked_card_cx=944.0, locked_currency_dx=dx_map,
+    locked_slot_x=921.0, locked_slot_verified=False, locked_slot_reverify_failed=False,
+    locked_tray_dy=24.0, locked_card_bottom=373.0, locked_tray_y=397.0,
+)
+assert (not ok_unver10) and r_unver10 == 'currency_dx_jump', (ok_unver10, r_unver10)
+
+target_drift2 = c_item('chaos', '混沌石', 923, 397)
+ok_revfail, r_revfail = mmr._validate_currency_click_target(
+    target_drift2, cr_shift45, win_w=W, win_h=H,
+    currency_key='chaos', tray_count=2, slot_key=s_key,
+    locked_icon_size=38, locked_card_cx=944.0, locked_currency_dx=dx_map,
+    locked_slot_x=921.0, locked_slot_verified=False, locked_slot_reverify_failed=True,
+    locked_tray_dy=24.0, locked_card_bottom=373.0, locked_tray_y=397.0,
+)
+assert (not ok_revfail) and r_revfail == 'currency_dx_jump', (ok_revfail, r_revfail)
+
+# --- 2. F2 回归 A：魔法蓝卡 5槽->4槽->5槽（增幅石显隐，alt 居中平移 818->850->818 + card_cx -4px）必须正常洗出 matched ---
+cr_m1 = {'x': 758, 'y': 179, 'width': 372, 'height': 194}  # cx=944, bottom=373
+cr_m2 = {'x': 754, 'y': 157, 'width': 372, 'height': 216}  # cx=940 (-4px), bottom=373
+magic_preset = {
+    'strategy': 'alteration',
+    'smartAugment': False,
+    'targetGroups': [{'id': 'g1', 'name': '目标', 'enabled': True, 'matchMode': 'any', 'rules': [{'enabled': True, 'keyword': '额外生成 3 只稀有 3 阶神圣动物', 'operator': 'none', 'value': 0}]}],
+    'blacklist': [],
+}
+frames_f2a = [
+    make_obs(cr_m1, [c_item('alteration', '改造石', 818), c_item('augmentation', '增幅石', 881), c_item('regal', '富豪石', 944), c_item('scouring', '重铸石', 1007), c_item('vaal', '瓦尔宝珠', 1070)], ['物品数量提高 10%'], rarity='magic'),
+    make_obs(cr_m2, [c_item('alteration', '改造石', 850), c_item('regal', '富豪石', 913), c_item('scouring', '重铸石', 976), c_item('vaal', '瓦尔宝珠', 1039)], ['物品数量提高 15%', '怪物群规模提高 12%'], rarity='magic'),
+    make_obs(cr_m1, [c_item('alteration', '改造石', 818), c_item('augmentation', '增幅石', 881), c_item('regal', '富豪石', 944), c_item('scouring', '重铸石', 1007), c_item('vaal', '瓦尔宝珠', 1070)], ['物品数量提高 20%'], rarity='magic'),
+    make_obs(cr_m2, [c_item('alteration', '改造石', 850), c_item('regal', '富豪石', 913), c_item('scouring', '重铸石', 976), c_item('vaal', '瓦尔宝珠', 1039)], ['额外生成 3 只稀有 3 阶神圣动物'], rarity='magic'),
+]
+state_f2a = {'i': 0, 'cur_x': 818, 'clicks': []}
+orig_analyze = mmr.analyze_mechanic_frame
+def fake_analyze_f2a(frame, **kw):
+    idx = min(state_f2a['i'], len(frames_f2a) - 1)
+    state_f2a['i'] += 1
+    obs = frames_f2a[idx]
+    state_f2a['cur_x'] = obs['currencies'][0]['center']['x']
+    return obs
+
+mmr.analyze_mechanic_frame = fake_analyze_f2a
+try:
+    cursor_pos = {'p': (818, 397)}
+    def set_cur(x, y):
+        cursor_pos['p'] = (x, y)
+        return True
+    sess_f2a = mmr.MapMechanicRollerSession(
+        {'preset': magic_preset, 'maxOperations': 10, 'afterClickDelayMs': 0, 'stopOnMouseMove': False, 'playSoundOnStop': False, 'operation_delay_ms': 0, 'matchSteadyVerifyMs': 0, 'inFlightRttGuardMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'game-foreground', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        cursor_getter=lambda: cursor_pos['p'],
+        cursor_setter=set_cur,
+        click_sender=lambda h, r: state_f2a['clicks'].append(cursor_pos['p']) or True,
+    )
+    sess_f2a._interruptible_sleep = lambda _s: (True, None, None)
+    # 模拟真实微块复验：仅当复验坐标处于本帧真实通货 ±12px 内才返回 True
+    sess_f2a._verify_target_still_present_before_click = lambda **kw: abs(int(kw['click_abs_x']) - state_f2a['cur_x']) <= 12
+    res_f2a = sess_f2a.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res_f2a['stopCode'] == 'matched' and res_f2a['operations'] == 3, (res_f2a, state_f2a)
+assert state_f2a['clicks'] == [(818, 397), (850, 397), (818, 397)], state_f2a['clicks']
+
+# --- 3. F2 回归 B：稀有黄卡 4槽->3槽（崇高石消失，chaos 居中右移 850->882 + card_cx -4px）必须正常洗出 matched ---
+rare_preset = {
+    'strategy': 'chaos',
+    'targetGroups': [{'id': 'g1', 'name': '目标', 'enabled': True, 'matchMode': 'any', 'rules': [{'enabled': True, 'keyword': '掉落额外通货', 'operator': 'none', 'value': 0}]}],
+    'blacklist': [],
+}
+frames_f2b = [
+    make_obs(cr_m1, [c_item('scouring', '重铸石', 787), c_item('chaos', '混沌石', 850), c_item('exalted', '崇高石', 913), c_item('vaal', '瓦尔宝珠', 976)], ['物品数量提高 10%'], rarity='rare'),
+    make_obs(cr_m2, [c_item('scouring', '重铸石', 819), c_item('chaos', '混沌石', 882), c_item('vaal', '瓦尔宝珠', 945)], ['物品数量提高 20%'], rarity='rare'),
+    make_obs(cr_m2, [c_item('scouring', '重铸石', 819), c_item('chaos', '混沌石', 882), c_item('vaal', '瓦尔宝珠', 945)], ['掉落额外通货'], rarity='rare'),
+]
+state_f2b = {'i': 0, 'cur_x': 850, 'clicks': []}
+def fake_analyze_f2b(frame, **kw):
+    idx = min(state_f2b['i'], len(frames_f2b) - 1)
+    state_f2b['i'] += 1
+    obs = frames_f2b[idx]
+    state_f2b['cur_x'] = next(c['center']['x'] for c in obs['currencies'] if c['key'] == 'chaos')
+    return obs
+
+mmr.analyze_mechanic_frame = fake_analyze_f2b
+try:
+    cursor_pos_b = {'p': (850, 397)}
+    def set_cur_b(x, y):
+        cursor_pos_b['p'] = (x, y)
+        return True
+    sess_f2b = mmr.MapMechanicRollerSession(
+        {'preset': rare_preset, 'maxOperations': 10, 'afterClickDelayMs': 0, 'stopOnMouseMove': False, 'playSoundOnStop': False, 'operation_delay_ms': 0, 'matchSteadyVerifyMs': 0, 'inFlightRttGuardMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'game-foreground', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        cursor_getter=lambda: cursor_pos_b['p'],
+        cursor_setter=set_cur_b,
+        click_sender=lambda h, r: state_f2b['clicks'].append(cursor_pos_b['p']) or True,
+    )
+    sess_f2b._interruptible_sleep = lambda _s: (True, None, None)
+    sess_f2b._verify_target_still_present_before_click = lambda **kw: abs(int(kw['click_abs_x']) - state_f2b['cur_x']) <= 12
+    res_f2b = sess_f2b.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res_f2b['stopCode'] == 'matched' and res_f2b['operations'] == 2, (res_f2b, state_f2b)
+assert state_f2b['clicks'] == [(850, 397), (882, 397)], state_f2b['clicks']
+
+# --- 4. F3 端到端反例 A：drift=10px (921->931)、card_cx +45px、frame_age_ms < 60ms 且实时微块复验返回 False -> 必拦不点击、不覆写锁点 ---
+frames_f3a = [
+    make_obs(cr_base, [c_item('chaos', '混沌石', 921), c_item('scouring', '重铸石', 984)], ['物品数量提高 10%'], rarity='rare'),
+    make_obs(cr_shift45, [c_item('chaos', '混沌石', 931), c_item('scouring', '重铸石', 994)], ['物品数量提高 20%'], rarity='rare'),
+    make_obs(cr_shift45, [c_item('chaos', '混沌石', 931), c_item('scouring', '重铸石', 994)], ['物品数量提高 20%'], rarity='rare'),
+    make_obs(cr_shift45, [c_item('chaos', '混沌石', 931), c_item('scouring', '重铸石', 994)], ['物品数量提高 20%'], rarity='rare'),
+]
+state_f3a = {'i': 0, 'clicks': [], 'reverify_xs': []}
+def fake_analyze_f3a(frame, **kw):
+    idx = min(state_f3a['i'], len(frames_f3a) - 1)
+    state_f3a['i'] += 1
+    return frames_f3a[idx]
+
+mmr.analyze_mechanic_frame = fake_analyze_f3a
+try:
+    cursor_pos_3a = {'p': (921, 397)}
+    def set_cur_3a(x, y):
+        cursor_pos_3a['p'] = (x, y)
+        return True
+    sess_f3a = mmr.MapMechanicRollerSession(
+        {'preset': rare_preset, 'maxOperations': 10, 'afterClickDelayMs': 0, 'stopOnMouseMove': False, 'playSoundOnStop': False, 'operation_delay_ms': 0, 'matchSteadyVerifyMs': 0, 'inFlightRttGuardMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'game-foreground', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        cursor_getter=lambda: cursor_pos_3a['p'],
+        cursor_setter=set_cur_3a,
+        click_sender=lambda h, r: state_f3a['clicks'].append(cursor_pos_3a['p']) or True,
+    )
+    sess_f3a._interruptible_sleep = lambda _s: (True, None, None)
+    def fake_reverify_3a(**kw):
+        state_f3a['reverify_xs'].append(int(kw['click_abs_x']))
+        return False
+    sess_f3a._verify_target_still_present_before_click = fake_reverify_3a
+    res_f3a = sess_f3a.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res_f3a['stopCode'] == 'card_lost' and res_f3a['operations'] == 1, (res_f3a, state_f3a)
+assert state_f3a['clicks'] == [(921, 397)], f'F3 复验失败时绝不可盲点 (931,397): {state_f3a["clicks"]}'
+assert state_f3a['reverify_xs'] == [921, 921, 921], f'F3 绝不可覆写锁点 921: {state_f3a["reverify_xs"]}'
+
+# --- 5. F3 端到端反例 B（加码）：drift=20px (921->941, 超出 16px 复验窗) + card_cx +20px (cur_dx==expected_dx) + frame_age_ms<60ms + 复验失败 -> 硬约束 #2 必拦不盲点 ---
+cr_shift20 = {'x': 778, 'y': 179, 'width': 372, 'height': 194}  # cx=964 (+20px)
+frames_f3b = [
+    make_obs(cr_base, [c_item('chaos', '混沌石', 921), c_item('scouring', '重铸石', 984)], ['物品数量提高 10%'], rarity='rare'),
+    make_obs(cr_shift20, [c_item('chaos', '混沌石', 941), c_item('scouring', '重铸石', 1004)], ['物品数量提高 20%'], rarity='rare'),
+    make_obs(cr_shift20, [c_item('chaos', '混沌石', 941), c_item('scouring', '重铸石', 1004)], ['物品数量提高 20%'], rarity='rare'),
+    make_obs(cr_shift20, [c_item('chaos', '混沌石', 941), c_item('scouring', '重铸石', 1004)], ['物品数量提高 20%'], rarity='rare'),
+]
+state_f3b = {'i': 0, 'clicks': []}
+def fake_analyze_f3b(frame, **kw):
+    idx = min(state_f3b['i'], len(frames_f3b) - 1)
+    state_f3b['i'] += 1
+    return frames_f3b[idx]
+
+mmr.analyze_mechanic_frame = fake_analyze_f3b
+try:
+    cursor_pos_3b = {'p': (921, 397)}
+    def set_cur_3b(x, y):
+        cursor_pos_3b['p'] = (x, y)
+        return True
+    sess_f3b = mmr.MapMechanicRollerSession(
+        {'preset': rare_preset, 'maxOperations': 10, 'afterClickDelayMs': 0, 'stopOnMouseMove': False, 'playSoundOnStop': False, 'operation_delay_ms': 0, 'matchSteadyVerifyMs': 0, 'inFlightRttGuardMs': 0},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, '流放之路', 'game-foreground', 'PathOfExile_x64Tencent.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
+        cursor_getter=lambda: cursor_pos_3b['p'],
+        cursor_setter=set_cur_3b,
+        click_sender=lambda h, r: state_f3b['clicks'].append(cursor_pos_3b['p']) or True,
+    )
+    sess_f3b._interruptible_sleep = lambda _s: (True, None, None)
+    sess_f3b._verify_target_still_present_before_click = lambda **kw: False
+    res_f3b = sess_f3b.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+assert res_f3b['stopCode'] == 'card_lost' and res_f3b['operations'] == 1, (res_f3b, state_f3b)
+assert state_f3b['clicks'] == [(921, 397)], f'F3 加码反例绝不可盲点 (941,397): {state_f3b["clicks"]}'
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 60000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})

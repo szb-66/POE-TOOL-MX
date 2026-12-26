@@ -2400,9 +2400,9 @@ class InputController:
                 if adaptive is None and not clear_first:
                     str(pyperclip.paste() or "")
                 effective_ctrl_held = bool(ctrl_held) or bool(getattr(self, "ctrl_session_held", False))
-                sent_at = time.monotonic()
                 if not self._send_copy(effective_ctrl_held):
                     return "unreadable", ""
+                sent_at = time.monotonic()
                 if adaptive is not None:
                     timeout_s = adaptive.clipboard_timeout_seconds(slot_expected_non_empty=slot_expected_non_empty)
                 else:

@@ -589,6 +589,7 @@ def _validate_currency_click_target(
     locked_currency_dx: dict[Any, float] | None = None,
     locked_slot_x: float | None = None,
     locked_slot_verified: bool = False,
+    locked_slot_reverify_failed: bool = False,
     locked_tray_dy: float | None = None,
     locked_card_bottom: float | None = None,
     locked_tray_y: float | None = None,
@@ -690,11 +691,14 @@ def _validate_currency_click_target(
     if locked_slot_x is not None and bottom_stable and abs(cx - float(locked_slot_x)) > tol_dx:
         return False, "currency_dx_jump"
 
-    # 4d. 相对卡片中心的 dx 跳变校验：若卡片底边未动且图标绝对 X 仍紧贴已锁定原位，
+    # 4d. 相对卡片中心的 dx 跳变校验：若卡片底边未动、未经历原位复验失败且图标绝对 X 仍紧贴已锁定原位，
     #     说明偏移仅源于卡片词缀宽窄/边框波动（card_cx 在 96px 容差内轻微波动），不得误杀合法点击；
-    #     若图标绝对坐标同步偏离或卡片底边不稳，则严格拦截 currency_dx_jump。
+    #     未复验态容差收紧至亚像素阈值（<=max(6, 0.18h)），绝不比已复验态更宽；
+    #     一旦原位复验已失败（locked_slot_reverify_failed=True）或图标绝对坐标同步偏离/底边不稳，强制拦截 currency_dx_jump。
     if expected_dx is not None and abs(cur_dx - float(expected_dx)) > tol_dx:
-        abs_anchor_tol = max(6.0, icon_h * 0.20) if locked_slot_verified else max(12.0, icon_h * 0.35)
+        if locked_slot_reverify_failed:
+            return False, "currency_dx_jump"
+        abs_anchor_tol = max(6.0, icon_h * 0.20) if locked_slot_verified else max(6.0, icon_h * 0.18)
         anchored_in_place = (
             bottom_stable
             and anchor_abs_x is not None
@@ -1737,8 +1741,9 @@ class MapMechanicRollerSession:
         locked_card_bottom: float | None = None
         locked_tray_y: float | None = None
         locked_tray_dy: float | None = None
-        locked_currency_dx: dict[tuple[str, str], float] = {}
-        locked_currency_centers: dict[tuple[str, str], dict[str, Any]] = {}
+        locked_currency_dx: dict[tuple[str, str, int], float] = {}
+        locked_currency_centers: dict[tuple[str, str, int], dict[str, Any]] = {}
+        locked_rarity_centers: dict[tuple[str, str], dict[str, Any]] = {}
         last_clicked_text_key = ""
         last_click_monotonic = 0.0
         last_clicked_currency = ""
@@ -1799,6 +1804,7 @@ class MapMechanicRollerSession:
                         locked_tray_dy = None
                         locked_currency_dx.clear()
                         locked_currency_centers.clear()
+                        locked_rarity_centers.clear()
                         tracked_card_region = None
                         last_known_card_region = None
                         self._prefetched_roi_frame = None
@@ -2550,6 +2556,7 @@ class MapMechanicRollerSession:
                     target_currency_key = str(decision.get("currency") or "").strip().lower()
                     cur_rarity_key = str(obs.get("rarity") or "").strip().lower() or "unknown"
                     tray_items = obs.get("currencies") or []
+                    cur_tray_count = len(tray_items)
                     cur_card_b = float(cr["y"]) + float(cr["height"])
                     icon_h_est = float(
                         target_item.get("iconSize")
@@ -2557,28 +2564,49 @@ class MapMechanicRollerSession:
                         or locked_icon_size
                         or max(20, int(round(win_h * 0.0355)))
                     )
-                    # 使用 (currency_key, rarity) 而非易受视觉漏检抖动影响的 len(tray_items) 作为槽位锚定键，
-                    # 同一稀有度下即使偶发漏检其他槽位也能稳定锚定当前通货，同时跨稀有度切换时天然隔离布局。
-                    current_slot_key = (target_currency_key, cur_rarity_key) if target_currency_key else None
+                    # 双层锚定键：
+                    # 1) layout_slot_key = (currency_key, rarity, tray_count) 隔离同稀有度下不同槽位数布局
+                    #    （如魔法蓝卡 1词<->2词 5<->4 槽增幅石显隐、稀有黄卡 <6词<->6词 4<->3 槽崇高石显隐）；
+                    # 2) rarity_slot_key = (currency_key, rarity) 保留同稀有度最近原位绝对锚点，
+                    #    用于识别「偶发漏检其他槽位导致 tray_count 变化但目标图标仍在原位」与「真实异常跳变」。
+                    layout_slot_key = (
+                        (target_currency_key, cur_rarity_key, cur_tray_count)
+                        if (target_currency_key and cur_tray_count > 0)
+                        else None
+                    )
+                    rarity_slot_key = (target_currency_key, cur_rarity_key) if target_currency_key else None
                     locked_slot = (
-                        locked_currency_centers.get(current_slot_key)
-                        if current_slot_key is not None
+                        locked_currency_centers.get(layout_slot_key)
+                        if layout_slot_key is not None
+                        else None
+                    )
+                    rarity_anchor = (
+                        locked_rarity_centers.get(rarity_slot_key)
+                        if rarity_slot_key is not None
                         else None
                     )
                     pre_verified_locked_slot = False
                     locked_slot_reverify_failed = False
+                    reverify_window_miss = False
+                    reused_rarity_in_place = False
+                    new_layout_transition_verified = False
+                    validate_slot_key = layout_slot_key
+                    validate_locked_slot_x: float | None = float(locked_slot["x"]) if locked_slot is not None else None
+                    subpixel_tol = max(6.0, icon_h_est * 0.18)
+                    reverify_win_radius = max(10.0, icon_h_est * 0.42)
+                    bottom_unchanged = (
+                        locked_card_bottom is None
+                        or abs(cur_card_b - float(locked_card_bottom)) <= max(16.0, icon_h_est * 0.45)
+                    )
+
                     if locked_slot is not None and isinstance(target_item.get("center"), dict):
-                        bottom_unchanged = (
-                            locked_card_bottom is None
-                            or abs(cur_card_b - float(locked_card_bottom)) <= max(16.0, icon_h_est * 0.45)
-                        )
                         if bottom_unchanged:
                             raw_cx = float(target_item["center"]["x"])
                             raw_cy = float(target_item["center"]["y"])
                             lock_x = int(locked_slot["x"])
                             lock_y = int(locked_slot["y"])
                             drift = math.hypot(raw_cx - lock_x, raw_cy - lock_y)
-                            if drift <= max(6.0, icon_h_est * 0.18):
+                            if drift <= subpixel_tol:
                                 # 底边未动且偏移在亚像素级：直接沿用已锁定的固定通货坐标，连点零抖动
                                 target_item = {
                                     **target_item,
@@ -2616,24 +2644,129 @@ class MapMechanicRollerSession:
                                     }
                                 else:
                                     locked_slot_reverify_failed = True
+                                    # F3 安全防线：若漂移目标就在 verify_currency_icon_at 刚实时复验失败的窗口内，
+                                    # 说明该邻域内已证实无目标通货，严禁继续放行或覆写锁点！
+                                    if drift <= reverify_win_radius:
+                                        reverify_window_miss = True
+                    elif rarity_anchor is not None and isinstance(target_item.get("center"), dict):
+                        if bottom_unchanged:
+                            raw_cx = float(target_item["center"]["x"])
+                            raw_cy = float(target_item["center"]["y"])
+                            old_x = int(rarity_anchor["x"])
+                            old_y = int(rarity_anchor["y"])
+                            old_tray_count = int(rarity_anchor.get("trayCount") or 0)
+                            old_layout_key = (
+                                (target_currency_key, cur_rarity_key, old_tray_count)
+                                if (target_currency_key and old_tray_count > 0)
+                                else None
+                            )
+                            drift_r = math.hypot(raw_cx - old_x, raw_cy - old_y)
+                            if drift_r <= subpixel_tol:
+                                # 偶发视觉漏检其他槽位导致 len(tray_items) 变化，但目标通货本身原位纹丝未动：
+                                # 直接复用原位绝对坐标，并沿用旧布局键参与防漂移校验，零误杀。
+                                reused_rarity_in_place = True
+                                target_item = {
+                                    **target_item,
+                                    "center": {"x": old_x, "y": old_y},
+                                }
+                                validate_slot_key = old_layout_key
+                                validate_locked_slot_x = float(old_x)
+                            else:
+                                # 目标相对同稀有度原位锚点发生明显位移：先在原位复验是否其实仍在原位
+                                still_at_old = self._verify_target_still_present_before_click(
+                                    click_abs_x=int(bounds["left"]) + old_x,
+                                    click_abs_y=int(bounds["top"]) + old_y,
+                                    currency_key=target_currency_key,
+                                    icon_size=rarity_anchor.get("iconSize") or locked_icon_size,
+                                    bounds=bounds,
+                                    grabber=grabber,
+                                )
+                                if still_at_old:
+                                    reused_rarity_in_place = True
+                                    pre_verified_locked_slot = True
+                                    slot_reg = target_item.get("region")
+                                    if isinstance(slot_reg, dict):
+                                        rw_s = int(slot_reg.get("width") or icon_h_est)
+                                        rh_s = int(slot_reg.get("height") or icon_h_est)
+                                        corrected_reg = {
+                                            "x": int(round(old_x - rw_s / 2.0)),
+                                            "y": int(round(old_y - rh_s / 2.0)),
+                                            "width": rw_s,
+                                            "height": rh_s,
+                                        }
+                                    else:
+                                        corrected_reg = slot_reg
+                                    target_item = {
+                                        **target_item,
+                                        "center": {"x": old_x, "y": old_y},
+                                        **({"region": corrected_reg} if corrected_reg is not None else {}),
+                                    }
+                                    validate_slot_key = old_layout_key
+                                    validate_locked_slot_x = float(old_x)
+                                else:
+                                    locked_slot_reverify_failed = True
+                                    if drift_r <= reverify_win_radius:
+                                        reverify_window_miss = True
+                                    else:
+                                        # 检查是否为同稀有度合法结构槽位数变化（如蓝卡 5<->4、黄卡 4<->3 居中平移）：
+                                        # 必须同时满足：高置信度、Y 紧贴固定通货水平带、平移量在 1~2 槽合理范围内，
+                                        # 且对新坐标的实时微块复验必须通过！
+                                        tray_y_aligned = (
+                                            locked_tray_y is None
+                                            or abs(raw_cy - float(locked_tray_y)) <= max(12.0, icon_h_est * 0.35)
+                                        )
+                                        max_layout_shift = max(85.0, icon_h_est * 2.25)
+                                        is_high_conf = (
+                                            not target_item.get("fxMatched")
+                                            and float(target_item.get("confidence") or 0.0) >= 0.85
+                                        )
+                                        if (
+                                            tray_y_aligned
+                                            and is_high_conf
+                                            and abs(raw_cx - old_x) <= max_layout_shift
+                                        ):
+                                            still_at_new = self._verify_target_still_present_before_click(
+                                                click_abs_x=int(bounds["left"]) + int(round(raw_cx)),
+                                                click_abs_y=int(bounds["top"]) + int(round(raw_cy)),
+                                                currency_key=target_currency_key,
+                                                icon_size=target_item.get("iconSize") or locked_icon_size,
+                                                bounds=bounds,
+                                                grabber=grabber,
+                                            )
+                                            if still_at_new:
+                                                new_layout_transition_verified = True
+                                                pre_verified_locked_slot = True
+                                                locked_slot_reverify_failed = False
+                                                validate_slot_key = layout_slot_key
+                                                validate_locked_slot_x = None
+                                            else:
+                                                validate_slot_key = old_layout_key
+                                                validate_locked_slot_x = float(old_x)
+                                        else:
+                                            validate_slot_key = old_layout_key
+                                            validate_locked_slot_x = float(old_x)
 
-                    valid_target, invalid_reason = _validate_currency_click_target(
-                        target_item,
-                        cr,
-                        win_w=win_w,
-                        win_h=win_h,
-                        currency_key=target_currency_key,
-                        tray_count=len(tray_items),
-                        slot_key=current_slot_key,
-                        locked_icon_size=locked_icon_size,
-                        locked_card_cx=locked_card_cx,
-                        locked_currency_dx=locked_currency_dx,
-                        locked_slot_x=float(locked_slot["x"]) if locked_slot is not None else None,
-                        locked_slot_verified=pre_verified_locked_slot,
-                        locked_tray_dy=locked_tray_dy,
-                        locked_card_bottom=locked_card_bottom,
-                        locked_tray_y=locked_tray_y,
-                    )
+                    if reverify_window_miss:
+                        valid_target, invalid_reason = False, "reverify_missing_at_locked"
+                    else:
+                        valid_target, invalid_reason = _validate_currency_click_target(
+                            target_item,
+                            cr,
+                            win_w=win_w,
+                            win_h=win_h,
+                            currency_key=target_currency_key,
+                            tray_count=cur_tray_count,
+                            slot_key=validate_slot_key,
+                            locked_icon_size=locked_icon_size,
+                            locked_card_cx=locked_card_cx,
+                            locked_currency_dx=locked_currency_dx,
+                            locked_slot_x=validate_locked_slot_x,
+                            locked_slot_verified=pre_verified_locked_slot,
+                            locked_slot_reverify_failed=locked_slot_reverify_failed,
+                            locked_tray_dy=locked_tray_dy,
+                            locked_card_bottom=locked_card_bottom,
+                            locked_tray_y=locked_tray_y,
+                        )
                     if not valid_target:
                         invalid_click_guard_streak += 1
                         tracked_card_region = None
@@ -2659,14 +2792,16 @@ class MapMechanicRollerSession:
                     click_abs_y = int(bounds["top"]) + int(target_center["y"])
                     park_x, park_y = compute_safe_park_point(cr, bounds)
 
-                    # 防点歪硬约束 #2：第 2+ 下点击且 OCR 耗时 >= 60ms 时，在移鼠前做 1 次极小局部块瞬时在位复验，
+                    # 防点歪硬约束 #2：第 2+ 下点击且（OCR 耗时 >= 60ms 或原位锁定复验刚失败）时，在移鼠前做 1 次极小局部块瞬时在位复验，
                     # 若在途点击刚生效导致通货消失或卡片移位，立刻中止盲点并重截最新帧！
                     frame_age_ms = (time.monotonic() - frame_captured_at) * 1000.0
                     if (
                         self.operations > 0
                         and not pre_verified_locked_slot
-                        and frame_age_ms >= 60.0
-                        and invalid_click_guard_streak < 2
+                        and (
+                            (frame_age_ms >= 60.0 and invalid_click_guard_streak < 2)
+                            or locked_slot_reverify_failed
+                        )
                     ):
                         still_there = self._verify_target_still_present_before_click(
                             click_abs_x=click_abs_x,
@@ -2680,15 +2815,25 @@ class MapMechanicRollerSession:
                             invalid_click_guard_streak += 1
                             tracked_card_region = None
                             self._prefetched_roi_frame = None
-                            slept_ok, s_code, s_msg = self._interruptible_sleep(0.035)
-                            if not slept_ok:
-                                stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
-                                break
-                            continue
+                            park_x_v, park_y_v = compute_safe_park_point(cr, bounds)
+                            self._move_cursor_programmatically(park_x_v, park_y_v)
+                            if invalid_click_guard_streak <= 2:
+                                slept_ok, s_code, s_msg = self._interruptible_sleep(0.035)
+                                if not slept_ok:
+                                    stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                                    break
+                                continue
+                            stop_code = "card_lost"
+                            stop_reason = "通货实时微块复验未确认目标在位，为防止误开启地图玩法已安全停止"
+                            break
 
                     invalid_click_guard_streak = 0
                     # 锁定通过校验的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防单帧边界波动污染基准）
-                    if not target_item.get("fxMatched") and float(target_item.get("confidence") or 1.0) >= 0.85:
+                    if (
+                        not target_item.get("fxMatched")
+                        and float(target_item.get("confidence") or 1.0) >= 0.85
+                        and not locked_slot_reverify_failed
+                    ):
                         cur_card_cx = float(cr["x"]) + float(cr["width"]) / 2.0
                         if locked_card_cx is None:
                             locked_card_cx = cur_card_cx
@@ -2698,15 +2843,30 @@ class MapMechanicRollerSession:
                             locked_tray_y = float(target_center["y"])
                         if locked_tray_dy is None:
                             locked_tray_dy = float(target_center["y"]) - cur_card_b
-                        if current_slot_key is not None:
-                            if current_slot_key not in locked_currency_centers or locked_slot_reverify_failed:
-                                locked_currency_dx[current_slot_key] = float(target_center["x"]) - float(locked_card_cx)
-                                locked_currency_centers[current_slot_key] = {
+                        if layout_slot_key is not None and not reused_rarity_in_place:
+                            if layout_slot_key not in locked_currency_centers:
+                                # 新布局槽位基准使用当帧对齐的 cur_card_cx，不混用旧 locked_card_cx 污染 dx
+                                locked_currency_dx[layout_slot_key] = float(target_center["x"]) - cur_card_cx
+                                locked_currency_centers[layout_slot_key] = {
                                     "x": int(target_center["x"]),
                                     "y": int(target_center["y"]),
                                     "iconSize": target_item.get("iconSize") or locked_icon_size,
                                     "cardBottom": cur_card_b,
+                                    "cardCx": cur_card_cx,
+                                    "trayCount": cur_tray_count,
                                 }
+                        if rarity_slot_key is not None and (
+                            rarity_slot_key not in locked_rarity_centers
+                            or new_layout_transition_verified
+                        ):
+                            locked_rarity_centers[rarity_slot_key] = {
+                                "x": int(target_center["x"]),
+                                "y": int(target_center["y"]),
+                                "iconSize": target_item.get("iconSize") or locked_icon_size,
+                                "cardBottom": cur_card_b,
+                                "cardCx": cur_card_cx,
+                                "trayCount": cur_tray_count,
+                            }
 
                     if self._user_moved_mouse():
                         stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
