@@ -381,3 +381,84 @@ test('selectionHabits: 新旧客户端状态集合（含 vestigial 与缺省 ves
   assert.equal(sanitized.stateFilters.vestigial, 'true')
   assert.equal(sanitized.identityPrecision, undefined)
 })
+
+test('P1-1: 国际服内置汉化带词缀魔法退化装备（含堆叠品质与繁中变体、无退化基底头）保留 isVestigial 并精确发出 vestigial=true', async () => {
+  const cases = [
+    ['简体魔法退化', '物品类别: 胸甲\n稀 有 度: 魔法\n退化坚毅的圣战锁甲\n--------\n物品等级: 85'],
+    ['简体堆叠品质+魔法退化', '物品类别: 胸甲\n稀 有 度: 魔法\n精良的 退化坚毅的圣战锁甲\n--------\n物品等级: 85'],
+    ['繁中魔法退化', '物品種類: 胸甲\n稀 有 度: 魔法\n殘存 堅毅的聖戰鎖甲\n--------\n物品等級: 85']
+  ]
+  for (const [label, clipboardText] of cases) {
+    const requests = []
+    const service = new PriceCheckService({
+      catalog: intlCatalog,
+      localizationProvider: () => INTL_LOCALIZATION_ENTRIES,
+      localizationRevision: () => 'rev-p1-magic-vestigial',
+      auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer() {} },
+      client: {
+        server: { id: 'international', label: '国际服' },
+        clearCache() {},
+        search: async (_league, body) => {
+          requests.push(body)
+          return { id: 'probe', total: 1, result: [] }
+        },
+        fetch: async () => ({ result: [] })
+      },
+      overlay: { create() {}, update() {} }
+    })
+    service.updateRuntime({ enabled: true })
+
+    await service.check({ text: clipboardText, league: 'Covens' })
+    assert.equal(requests.length, 1, label)
+    assert.equal(service.latest.model.identity.type, 'Crusader Plate', label)
+    assert.equal(service.latest.model.facts.vestigial, true, label)
+    assert.equal(service.latest.model.stateFilters.vestigial, 'true', label)
+    assert.equal(requests[0].query.filters?.misc_filters?.filters?.vestigial?.option, 'true', label)
+
+    const withBase = structuredClone(service.latest.model)
+    withBase.identity.nameEnabled = true
+    await service.rerun({ model: withBase })
+    assert.equal(requests.length, 2, label)
+    assert.equal(requests[1].query.type, 'Crusader Plate', label)
+    assert.equal(requests[1].query.filters?.misc_filters?.filters?.vestigial?.option, 'true', label)
+    service.updateRuntime({ enabled: false })
+  }
+})
+
+test('P2-3: 国际服未鉴定退化传奇经 resolveIdentity 选名后保留纯净底材与 vestigial=true', async () => {
+  const requests = []
+  const service = new PriceCheckService({
+    catalog: intlCatalog,
+    localizationProvider: () => INTL_LOCALIZATION_ENTRIES,
+    localizationRevision: () => 'rev-p2-resolve-id',
+    auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer() {} },
+    client: {
+      server: { id: 'international', label: '国际服' },
+      clearCache() {},
+      search: async (_league, body) => {
+        requests.push(body)
+        return { id: 'probe', total: 1, result: [] }
+      },
+      fetch: async () => ({ result: [] })
+    },
+    overlay: { create() {}, update() {} }
+  })
+  service.updateRuntime({ enabled: true })
+
+  await service.check({
+    text: '物品类别: 胸甲\n稀 有 度: 传奇\n退化星芒战铠\n--------\n物品等级: 85\n--------\n未鉴定',
+    league: 'Covens'
+  })
+  assert.equal(requests.length, 0)
+  assert.equal(service.latest.model.identityResolution?.required, true)
+  const blunderboreCandidate = service.latest.model.identityResolution.candidates.find((c) => c.name === 'Blunderbore')
+  assert.ok(blunderboreCandidate)
+
+  await service.resolveIdentity(blunderboreCandidate.key)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].query.name, 'Blunderbore')
+  assert.equal(requests[0].query.type, 'Astral Plate')
+  assert.equal(requests[0].query.filters?.misc_filters?.filters?.vestigial?.option, 'true')
+  assert.equal(requests[0].query.filters?.misc_filters?.filters?.identified?.option, 'false')
+  service.updateRuntime({ enabled: false })
+})

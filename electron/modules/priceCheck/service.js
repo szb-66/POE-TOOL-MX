@@ -3518,6 +3518,7 @@ export class PriceCheckService {
     }
     model.identityResolution = { ...model.identityResolution, required: false, selectedKey: candidate.key }
     const queryImmediately = source.queryImmediately === true
+    this.rerunTrustedModels.set(model, model)
     return this.check({
       league: source.league,
       model,
@@ -3576,6 +3577,7 @@ export class PriceCheckService {
     model.unknownStats.splice(unknownIndex, 1)
     this.callRule('refreshPseudoStats', model, this.catalog, options)
     const queryImmediately = source.queryImmediately === true
+    this.rerunTrustedModels.set(model, model)
     return this.check({
       league: source.league,
       model,

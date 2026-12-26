@@ -9,6 +9,7 @@ import { createUniqueNameResolver } from './uniqueName.js'
 import { createSupportGemResolver } from './supportGem.js'
 import { splitVisceraName, visceraNameTemplates } from './viscera.js'
 import { itemNamePrefixTemplates, resolvePrefixedItemName } from './itemNamePrefixes.js'
+import { stripItemNameBasePrefixesWithMeta } from '../../../shared/itemNamePrefixes.js'
 import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { createApproximateStatIndex } from './approximateStat.js'
@@ -1258,9 +1259,11 @@ export function createLocalizationDictionary(entries = []) {
         .filter(({ line, index }) => index < separator && line && !knownLabels.has(line.match(/^([^:]+):/)?.[1]))
       let magicBaseName = null
       if (rarity === 'Magic' && nameIndexes.length === 1 && cjk.test(nameIndexes[0].line)) {
-        const resolved = resolveMagicBaseName(nameIndexes[0].line, translated, [], selectDisambiguatedBase)
-        if (resolved !== nameIndexes[0].line) {
-          translated[nameIndexes[0].index] = resolved
+        const rawMagicLine = nameIndexes[0].line
+        const resolved = resolveMagicBaseName(rawMagicLine, translated, [], selectDisambiguatedBase)
+        if (resolved !== rawMagicLine) {
+          const hasVestigialPrefix = stripItemNameBasePrefixesWithMeta(rawMagicLine).matchedIds.includes('DivergentItem')
+          translated[nameIndexes[0].index] = hasVestigialPrefix ? `Vestigial ${resolved}` : resolved
           magicBaseName = resolved
         }
       }
