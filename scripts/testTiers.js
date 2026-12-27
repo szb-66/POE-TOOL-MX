@@ -106,6 +106,12 @@ export const SLOW_TEST_MANIFEST = Object.freeze([
     modules: ['electron/modules/combat', 'src/assets/scripts/map_mechanic_vision.py', 'src/assets/scripts/map_mechanic_roller.py', 'shared/mapMechanicRoller.js']
   },
   {
+    file: 'mapMechanicRollerBatch1.test.js',
+    category: 'vision-e2e',
+    reason: '地图机制洗图 Batch1 Python OpenCV/RapidOCR 多分辨率选卡与实景对抗回归（本地实测 ~30s）',
+    modules: ['electron/modules/combat', 'src/assets/scripts/map_mechanic_vision.py', 'src/assets/scripts/map_mechanic_roller.py', 'shared/mapMechanicRoller.js']
+  },
+  {
     file: 'bagVisualOccupancy.test.js',
     category: 'vision-e2e',
     reason: '背包格子视觉占用 Python 实图分类测试（本地实测 ~14s）',

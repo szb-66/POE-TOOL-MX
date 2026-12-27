@@ -880,30 +880,93 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
   assert.equal(shouldRecordStashTabOcrFailure(Object.assign(new Error('av blocked'), { code: 'ELEVATION_BLOCKED_BY_AV' })), false)
   assert.equal(shouldRecordStashTabOcrFailure(new Error('未找到具备 rapidocr 的 Python 3')), false)
 
-  // 3. MapMechanicRollerManager 透传 ELEVATION_BLOCKED_BY_AV（同步 start 失败与异步 ensureWorker 失败均不得误记为 OCR_FAILED）
-  const emittedStatuses = []
+  // 3. MapMechanicRollerManager 透传 ELEVATION_BLOCKED_BY_AV（Batch 2 新架构：普通权限常驻 OCR + 提权宿主建连/探测同步或异步被杀软拦截，以及本地 OCR 子进程异步启动被杀软拦截，均不得误记为 OCR_FAILED）
+  const enabledConfig = {
+    ...createDefaultMechanicRollerConfig('cn'),
+    enabled: true
+  }
+  const createReadyWorkerSpawn = () => () => {
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.stdin = new PassThrough()
+    child.killed = false
+    child.exitCode = null
+    child.kill = () => { child.killed = true; child.exitCode = 0; return true }
+    setImmediate(() => {
+      child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+    })
+    return child
+  }
+
+  // 3a. 提权宿主 ensureConnected 同步抛出 ELEVATION_BLOCKED_BY_AV
+  const syncEmittedStatuses = []
   const syncBlockedManager = new MapMechanicRollerManager({
+    platform: 'win32',
     python: { detectPythonPath: () => 'python' },
     resolveScriptPath: () => 'map_mechanic_roller.py',
-    onStatus: payload => emittedStatuses.push(payload),
-    spawnOperation: () => {
-      throw Object.assign(new Error('被杀软拦截'), { code: 'ELEVATION_BLOCKED_BY_AV' })
+    onStatus: payload => syncEmittedStatuses.push(payload),
+    spawnWorker: createReadyWorkerSpawn(),
+    elevatedAutomation: {
+      isCurrentProcessElevated: async () => false,
+      hasActiveConnection: () => false,
+      shouldUseElevatedHost: async () => true,
+      ensureConnected: () => {
+        throw Object.assign(new Error('被杀软拦截'), { code: 'ELEVATION_BLOCKED_BY_AV' })
+      }
     }
   })
+  syncBlockedManager.syncRuntimeConfig({ enabled: true, config: enabledConfig })
 
-  const startRes = await syncBlockedManager.start({
-    config: createDefaultMechanicRollerConfig('cn')
-  })
+  const startRes = await syncBlockedManager.start({ config: enabledConfig })
   assert.equal(startRes.success, false)
   assert.equal(startRes.errorCode, 'ELEVATION_BLOCKED_BY_AV')
-  const startErrStatus = emittedStatuses.find(item => item.event === 'error')
+  const startErrStatus = syncEmittedStatuses.find(item => item.event === 'error')
   assert.equal(startErrStatus?.errorCode, 'ELEVATION_BLOCKED_BY_AV')
+  assert.equal(startErrStatus?.stopCode, 'start_failed')
   assert.equal(shouldRecordMechanicOcrFailure(startErrStatus), false)
+  await syncBlockedManager.cleanup()
 
+  // 3b. 提权宿主 ensureConnected 与 shouldUseElevatedHost 异步拒绝 ELEVATION_BLOCKED_BY_AV
+  for (const brokerMode of ['ensureConnected', 'shouldUseElevatedHost']) {
+    const asyncElevationStatuses = []
+    const asyncElevationManager = new MapMechanicRollerManager({
+      platform: 'win32',
+      python: { detectPythonPath: () => 'python' },
+      resolveScriptPath: () => 'map_mechanic_roller.py',
+      onStatus: payload => asyncElevationStatuses.push(payload),
+      spawnWorker: createReadyWorkerSpawn(),
+      elevatedAutomation: {
+        isCurrentProcessElevated: async () => false,
+        hasActiveConnection: () => false,
+        shouldUseElevatedHost: async () => {
+          if (brokerMode === 'shouldUseElevatedHost') {
+            throw Object.assign(new Error('权限探测被杀软拦截'), { code: 'ELEVATION_BLOCKED_BY_AV' })
+          }
+          return true
+        },
+        ensureConnected: async () => {
+          throw Object.assign(new Error('提权建连被杀软拦截'), { code: 'ELEVATION_BLOCKED_BY_AV' })
+        }
+      }
+    })
+    asyncElevationManager.syncRuntimeConfig({ enabled: true, config: enabledConfig })
+
+    const res = await asyncElevationManager.start({ config: enabledConfig })
+    assert.equal(res.success, false)
+    assert.equal(res.errorCode, 'ELEVATION_BLOCKED_BY_AV')
+    const errStatus = asyncElevationStatuses.find(item => item.event === 'error')
+    assert.equal(errStatus?.errorCode, 'ELEVATION_BLOCKED_BY_AV')
+    assert.equal(errStatus?.stopCode, 'start_failed')
+    assert.equal(shouldRecordMechanicOcrFailure(errStatus), false)
+    await asyncElevationManager.cleanup()
+  }
+
+  // 3c. 本地 OCR Worker 异步启动失败且错误码为 ELEVATION_BLOCKED_BY_AV
   const asyncBlockedManager = new MapMechanicRollerManager({
     python: { detectPythonPath: () => 'python' },
     resolveScriptPath: () => 'map_mechanic_roller.py',
-    spawnOperation: () => {
+    spawnWorker: () => {
       const child = new EventEmitter()
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
@@ -918,6 +981,7 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
       return child
     }
   })
+  asyncBlockedManager.syncRuntimeConfig({ enabled: true, config: enabledConfig })
 
   await assert.rejects(
     asyncBlockedManager.ensureWorker(),
@@ -927,6 +991,7 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
       return true
     }
   )
+  await asyncBlockedManager.cleanup()
 
   // 4. MapMechanicRollerManager 透传 worker 发出的真实 OCR_FAILED（应记录 OCR_FAILED）
   const ocrStatuses = []
@@ -935,7 +1000,7 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
     python: { detectPythonPath: () => 'python' },
     resolveScriptPath: () => 'map_mechanic_roller.py',
     onStatus: payload => ocrStatuses.push(payload),
-    spawnOperation: () => {
+    spawnWorker: () => {
       const child = new EventEmitter()
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
@@ -950,6 +1015,7 @@ test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环
       return child
     }
   })
+  ocrManager.syncRuntimeConfig({ enabled: true, config: enabledConfig })
 
   await ocrManager.ensureWorker()
   activeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'error', stopCode: 'ocr_failed', errorCode: 'OCR_FAILED', error: 'RapidOCR 推理失败' })}\n`)

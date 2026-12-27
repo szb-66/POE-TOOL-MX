@@ -63,6 +63,7 @@ on:
       - "test/craft*.test.js"
       - "test/pob*.test.js"
       - "test/mapMechanicRoller.test.js"
+      - "test/mapMechanicRollerBatch1.test.js"
       - "test/bagVisualOccupancy.test.js"
       - ".github/workflows/slow-tests.yml"
   push:
@@ -130,6 +131,7 @@ on:
       - "test/craft*.test.js"
       - "test/pob*.test.js"
       - "test/mapMechanicRoller.test.js"
+      - "test/mapMechanicRollerBatch1.test.js"
       - "test/bagVisualOccupancy.test.js"
       - ".github/workflows/slow-tests.yml"
   schedule:
