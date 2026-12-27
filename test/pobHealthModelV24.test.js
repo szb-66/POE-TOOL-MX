@@ -3391,4 +3391,41 @@ test('NO_EFFECTIVE_DPS 阻断在吞噬烈焰（Voracious Flame）或先祖魂约
   const dualTotemBlocker = evaluateBuildHealth(dualTotemArcSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
   assert.ok(dualTotemBlocker)
   assert.match(dualTotemBlocker.detail, /吞噬烈焰|Voracious Flame/, '双基石 + 图腾非火焰技能应归因吞噬烈焰')
+
+  // P1 (Round 3): Same socket group containing unrelated active Decoy Totem alongside self-cast Fireball
+  // must blame Ancestral Bond in both authoritative (mainSkillIsProxy=false) and legacy fallback paths.
+  for (const [label, extraMetrics, decoyIsSupport] of [
+    ['authoritative mainSkillIsProxy=false', { mainSkillIsProxy: false, isTotemSkill: false }, false],
+    ['legacy fallback with isSupport=false', {}, false],
+    ['legacy fallback with untyped gems', {}, undefined]
+  ]) {
+    const mixedSnap = makeHealthySnapshot({
+      summary: { mainSkillName: 'Fireball', mainSocketGroup: 1 },
+      metrics: {
+        primaryDps: 0,
+        totalDps: 0,
+        combinedDps: 0,
+        totalDotDps: 0,
+        fireHitAverage: 0,
+        fireDotDps: 0,
+        igniteDps: 0,
+        isMinionSkill: false,
+        allocatedKeystones: ['Ancestral Bond', 'Voracious Flame'],
+        ...extraMetrics
+      },
+      skills: [{
+        index: 1,
+        isMain: true,
+        activeSkillName: 'Fireball',
+        gems: [
+          { name: 'Fireball', enabled: true, ...(decoyIsSupport !== undefined ? { isSupport: false } : {}) },
+          { name: 'Decoy Totem', enabled: true, ...(decoyIsSupport !== undefined ? { isSupport: decoyIsSupport } : {}) }
+        ]
+      }]
+    })
+    const mixedBlocker = evaluateBuildHealth(mixedSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
+    assert.ok(mixedBlocker, label)
+    assert.match(mixedBlocker.detail, /先祖魂约|Ancestral Bond/, `${label}: 同组混插 Decoy Totem 不应误判主技能为图腾`)
+    assert.doesNotMatch(mixedBlocker.detail, /吞噬烈焰|Voracious Flame/, label)
+  }
 })

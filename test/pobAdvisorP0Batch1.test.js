@@ -1339,6 +1339,79 @@ test('live Headless PoB 3.30 integration: P0-1 maxRes, P0-2 support blacklist & 
       assert.ok(blocker, `${skillName} 双基石应触发 NO_EFFECTIVE_DPS`)
       assert.match(blocker.detail, expectedRe, `双基石下 ${skillName}(totem=${withTotem}) 归因错误：${blocker.detail}`)
     }
+
+    // P1 (Round 3): Same socket group mixing self-cast Fireball + unrelated active Decoy Totem
+    // must report mainSkillIsProxy=false and blame Ancestral Bond, whereas Fireball + Spell Totem reports mainSkillIsProxy=true.
+    const mixedDecoyXml = buildTestXml({
+      className: 'Templar',
+      ascendClassName: 'Hierophant',
+      classId: 5,
+      ascendClassId: 2,
+      nodes: DUAL_KEYSTONE_TEMPLAR_NODES,
+      skillsXml: '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Fireball"/><Gem enabled="true" level="20" quality="20" nameSpec="Decoy Totem"/></Skill>'
+    })
+    const mixedDecoySnap = await runtime.call('loadBuildXml', { xml: mixedDecoyXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(mixedDecoySnap.summary.mainSkillName, 'Fireball')
+    assert.equal(mixedDecoySnap.metrics.mainSkillIsProxy, false, '自施 Fireball 同组混插 Decoy Totem 不应判定为代理施放')
+    assert.equal(mixedDecoySnap.metrics.isTotemSkill, false)
+    const mixedDecoyBlocker = (runDiagnostics(mixedDecoySnap, { scenario: 'pinnacle' }).healthModel?.blockers || []).find(b => b.code === 'NO_EFFECTIVE_DPS')
+    assert.ok(mixedDecoyBlocker)
+    assert.match(mixedDecoyBlocker.detail, /先祖魂约|Ancestral Bond/, '同组混插 Decoy Totem 时自施 Fireball 应归因先祖魂约')
+    assert.doesNotMatch(mixedDecoyBlocker.detail, /吞噬烈焰|Voracious Flame/)
+
+    const fireballTotemXml = buildTestXml({
+      className: 'Templar',
+      ascendClassName: 'Hierophant',
+      classId: 5,
+      ascendClassId: 2,
+      nodes: DUAL_KEYSTONE_TEMPLAR_NODES,
+      skillsXml: '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1"><Gem enabled="true" level="20" quality="20" nameSpec="Fireball"/><Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/></Skill>'
+    })
+    const fireballTotemSnap = await runtime.call('loadBuildXml', { xml: fireballTotemXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(fireballTotemSnap.metrics.mainSkillIsProxy, true, 'Fireball + Spell Totem 应识别为代理施放')
+    assert.equal(fireballTotemSnap.metrics.isTotemSkill, true)
+    assert.ok(fireballTotemSnap.metrics.primaryDps > 0, '双基石下 Fireball + Spell Totem 应正常造成火焰图腾伤害')
+
+    // -----------------------------------------------------------------------
+    // Case M (P2 Round 3): optimizeWatchersEye filters unselected variant mods
+    // -----------------------------------------------------------------------
+    const weVariantXml = buildTestXml({
+      nodes: CONNECTED_WITCH_NODES,
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        "Watcher's Eye",
+        'Prismatic Jewel',
+        'Variant: Wrath Extra',
+        'Variant: Wrath Pen',
+        'Selected Variant: 1',
+        'Limited to: 1',
+        'Implicits: 0',
+        '5% increased maximum Life',
+        '5% increased maximum Energy Shield',
+        '5% increased maximum Mana',
+        '{variant:1}Gain 15% of Physical Damage as Extra Lightning Damage while affected by Wrath',
+        '{variant:2}Damage Penetrates 12% Lightning Resistance while affected by Wrath',
+        '</Item>'
+      ].join('\n'),
+      socketsXml: '<Socket nodeId="61419" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Arc"/></Skill>',
+        '<Skill enabled="true" slot="Helmet"><Gem enabled="true" level="20" quality="0" nameSpec="Wrath"/></Skill>'
+      ].join('\n')
+    })
+    await runtime.call('loadBuildXml', { xml: weVariantXml, autoSelectMainSkill: true })
+    const weOpt = await runtime.call('optimizeWatchersEye', { objective: 'balanced', maxCombos: 3 })
+    const curWeMods = weOpt?.currentWatchersEye?.mods || []
+    assert.ok(
+      curWeMods.some(line => /Gain 15% of Physical Damage as Extra Lightning Damage while affected by Wrath/i.test(line)),
+      `optimizeWatchersEye 应保留已选变体词缀，实际=${JSON.stringify(curWeMods)}`
+    )
+    assert.equal(
+      curWeMods.some(line => /Damage Penetrates 12% Lightning Resistance while affected by Wrath/i.test(line)),
+      false,
+      `optimizeWatchersEye 禁止泄露未选变体词缀，实际=${JSON.stringify(curWeMods)}`
+    )
   } finally {
     runtime.dispose()
   }

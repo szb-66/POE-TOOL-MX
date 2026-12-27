@@ -1126,11 +1126,28 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     const ksLowerSet = new Set((m.allocatedKeystones || []).map(k => String(k || '').trim().toLowerCase()))
     const mainGroupObj = (snapshot?.skills || []).find(g => g && g.isMain)
       || (snapshot?.skills || []).find(g => g && Number(g.index) === Number(snapshot?.summary?.mainSocketGroup))
-    const mainGroupText = [
-      snapshot?.summary?.mainSkillName || '',
-      mainGroupObj?.activeSkillName || '',
-      ...((mainGroupObj?.gems || []).filter(g => g && g.enabled !== false).map(g => g.name || ''))
-    ].join(' ')
+    const hasAuthoritativeProxy =
+      typeof m.mainSkillIsProxy === 'boolean' ||
+      typeof m.isTotemSkill === 'boolean' ||
+      typeof m.isTrapSkill === 'boolean' ||
+      typeof m.isMineSkill === 'boolean'
+    let mainSkillUsesProxy = false
+    if (hasAuthoritativeProxy) {
+      mainSkillUsesProxy =
+        m.mainSkillIsProxy === true ||
+        m.isTotemSkill === true ||
+        m.isTrapSkill === true ||
+        m.isMineSkill === true
+    } else {
+      const mainSkillSelfText = `${snapshot?.summary?.mainSkillName || ''} ${mainGroupObj?.activeSkillName || ''}`
+      const enabledSupportGems = (mainGroupObj?.gems || []).filter(g => g && g.enabled !== false && g.isSupport === true)
+      const legacyUntypedSupportGems = (mainGroupObj?.gems || []).filter(g => g && g.enabled !== false && g.isSupport === undefined)
+      const supportText = enabledSupportGems.map(g => g.name || '').join(' ')
+      const legacyProxySupportText = legacyUntypedSupportGems.map(g => g.name || '').join(' ')
+      mainSkillUsesProxy =
+        /\b(?:totem|ballista|trap|mine)\b/i.test(`${mainSkillSelfText} ${supportText}`) ||
+        /\b(?:spell totem|ballista totem|ranged attack totem|trap|blastchain mine|high-impact mine|remote mine|locus mine)(?:\s+support)?\b/i.test(legacyProxySupportText)
+    }
     let noDpsDetail = '主技能组可能未正确装配、未勾选或处于失效状态，请核对主技能选择。'
     const hasFireOutput =
       Number(m.fireHitAverage) > 0 ||
@@ -1139,7 +1156,7 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
     if (
       ksLowerSet.has('ancestral bond') &&
       m.isMinionSkill !== true &&
-      !/\b(?:totem|ballista|trap|mine)\b/i.test(mainGroupText)
+      !mainSkillUsesProxy
     ) {
       noDpsDetail = '检测到基石「先祖魂约（Ancestral Bond：自身技能无法造成伤害）」处于生效状态，但当前主技能组未启用图腾/陷阱/地雷辅助，请核对法术图腾等辅助宝石或主技能选择。'
     } else if (ksLowerSet.has('voracious flame') && !hasFireOutput) {

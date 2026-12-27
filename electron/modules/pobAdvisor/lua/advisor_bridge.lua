@@ -3831,11 +3831,19 @@ local function extractMetrics(output, buildObj, ctx)
 	local isAttackSkill = nil
 	local isSpellSkill = nil
 	local isMinionSkill = nil
+	local isTotemSkill = nil
+	local isTrapSkill = nil
+	local isMineSkill = nil
+	local mainSkillIsProxy = nil
 	local mainSkillForClass = player and player.mainSkill or nil
 	if activeDpsField == "MinionDPS" then
 		isMinionSkill = true
 		isAttackSkill = false
 		isSpellSkill = false
+		isTotemSkill = false
+		isTrapSkill = false
+		isMineSkill = false
+		mainSkillIsProxy = false
 	elseif mainSkillForClass then
 		local sf = mainSkillForClass.skillFlags
 		local st = mainSkillForClass.skillTypes
@@ -3847,9 +3855,19 @@ local function extractMetrics(output, buildObj, ctx)
 				or (type(st) == "table" and SkillType and st[SkillType.Spell] == true)
 			local minFlag = (type(sf) == "table" and sf.minion == true)
 				or (type(st) == "table" and SkillType and st[SkillType.Minion] == true)
+			local totFlag = (type(sf) == "table" and sf.totem == true)
+				or (type(st) == "table" and SkillType and st[SkillType.SummonsTotem] == true)
+			local trpFlag = (type(sf) == "table" and sf.trap == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Trapped] == true)
+			local mineFlag = (type(sf) == "table" and sf.mine == true)
+				or (type(st) == "table" and SkillType and st[SkillType.RemoteMined] == true)
 			isAttackSkill = atkFlag == true
 			isSpellSkill = splFlag == true
 			isMinionSkill = minFlag == true
+			isTotemSkill = totFlag == true
+			isTrapSkill = trpFlag == true
+			isMineSkill = mineFlag == true
+			mainSkillIsProxy = (isTotemSkill or isTrapSkill or isMineSkill) == true
 		end
 	end
 	local isDotPrimary = (effectiveDotDps > 0) and (primaryDps <= 0 or (effectiveDotDps / math.max(1, primaryDps)) >= 0.45)
@@ -4145,6 +4163,10 @@ local function extractMetrics(output, buildObj, ctx)
 		isAttackSkill = isAttackSkill,
 		isSpellSkill = isSpellSkill,
 		isMinionSkill = isMinionSkill,
+		isTotemSkill = isTotemSkill,
+		isTrapSkill = isTrapSkill,
+		isMineSkill = isMineSkill,
+		mainSkillIsProxy = mainSkillIsProxy,
 		isDotPrimary = isDotPrimary,
 		manaUnreservedKnown = manaUnreservedKnown,
 		netLifeRegenKnown = netLifeRegenKnown,
@@ -9246,7 +9268,7 @@ local function collectImplicitLinesFromItem(item)
 	if not item then return rawLines, displayLines end
 	if type(item.implicitModLines) == "table" then
 		for _, modLine in ipairs(item.implicitModLines) do
-			if type(modLine) ~= "table" or modLine.disabled ~= true then
+			if (type(modLine) ~= "table") or isItemModLineActive(item, modLine) then
 				local text = StripEscapes(type(modLine) == "table" and (modLine.line or "") or tostring(modLine or ""))
 				if text ~= "" then
 					local rawLine = text
@@ -9290,7 +9312,7 @@ local function collectModLinesFromItem(item)
 	for _, list in ipairs({ item.enchantModLines, item.implicitModLines, item.explicitModLines }) do
 		if type(list) == "table" then
 			for _, line in ipairs(list) do
-				if type(line) ~= "table" or line.disabled ~= true then
+				if (type(line) ~= "table") or isItemModLineActive(item, line) then
 					local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
 					if text ~= "" then lines[#lines + 1] = formatRolledModLineForDisplay(line, text) end
 				end
@@ -10194,7 +10216,7 @@ local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDP
 						local implicitsRaw, implicitsDisplay = collectImplicitLinesFromItem(item)
 						local enchants = {}
 						for _, line in ipairs(item.enchantModLines or {}) do
-							if type(line) ~= "table" or line.disabled ~= true then
+							if (type(line) ~= "table") or isItemModLineActive(item, line) then
 								local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
 								if text ~= "" then enchants[#enchants + 1] = formatRolledModLineForDisplay(line, text) end
 							end
