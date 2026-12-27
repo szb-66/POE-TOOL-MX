@@ -660,7 +660,8 @@ import {
   BAG_BLACKLIST_MATCH_MODE_LABELS,
   BAG_SPEED_MODES,
   BAG_SPEED_MODE_LABELS,
-  INVENTORY_LAYOUT
+  INVENTORY_LAYOUT,
+  resolveBagDetectionStatus
 } from '../../../shared/bagConfig.js'
 import {
   collectBagConfigurationIssues,
@@ -891,14 +892,15 @@ function isAbnormalStop(reason) {
   return Boolean(reason) && !['user', 'user-stopped', 'completed', 'process-ended', 'no-candidates'].includes(reason)
 }
 
-const detectionStatus = computed(() => {
-  if (!bagStore.moduleEnabled) return { type: 'info', text: '模块未启用' }
-  if (bagStore.isStashMatched) return { type: 'success', text: '仓库与背包已就绪' }
-  if (!bagStore.isDetecting) return { type: 'danger', text: '检测已停止' }
-  if (!bagStore.isGameForeground) return { type: 'info', text: '等待切回游戏窗口' }
-  if (bagStore.isInventoryMatched) return { type: 'warning', text: '已识别背包，等待打开仓库' }
-  return { type: 'warning', text: '等待仓库与背包同时打开' }
-})
+const detectionStatus = computed(() => resolveBagDetectionStatus({
+  enabled: bagStore.moduleEnabled,
+  matched: bagStore.isStashMatched,
+  detecting: bagStore.isDetecting,
+  reloading: bagStore.isReloading,
+  gameForeground: bagStore.isGameForeground,
+  inventoryMatched: bagStore.isInventoryMatched,
+  targetLabel: '仓库'
+}))
 const hasRunStats = computed(() => bagStore.stashStats.scannedSlots > 0)
 const speedProfileSummaryText = computed(() => {
   const profile = bagStore.speedProfile

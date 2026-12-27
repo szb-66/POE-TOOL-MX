@@ -380,3 +380,20 @@ export function validateTemplateCaptureEnvironment(label, templatePath, region, 
   }
   return { error: '', warning: '' }
 }
+
+export function resolveBagDetectionStatus({
+  enabled = false,
+  matched = false,
+  detecting = false,
+  reloading = false,
+  gameForeground = null,
+  inventoryMatched = false,
+  targetLabel = '仓库'
+} = {}) {
+  if (!enabled) return { type: 'info', text: '模块未启用' }
+  if (matched) return { type: 'success', text: `${targetLabel}与背包已就绪` }
+  if (!detecting) return { type: 'danger', text: '检测已停止' }
+  if (inventoryMatched) return { type: 'warning', text: `已识别背包，等待打开${targetLabel}` }
+  if (!reloading && gameForeground === false) return { type: 'info', text: '等待切回游戏窗口' }
+  return { type: 'warning', text: `等待${targetLabel}与背包同时打开` }
+}

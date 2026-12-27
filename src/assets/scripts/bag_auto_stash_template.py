@@ -1152,6 +1152,8 @@ class InterfaceMatcher:
     FALLBACK_SEARCH_INTERVAL_SECONDS = 0.5
     LOCKED_FALLBACK_SEARCH_INTERVAL_SECONDS = 2.8
     TRACKED_SEARCH_MARGIN_PX = 16
+    MIN_SCALED_TEMPLATE_DIM_PX = 8
+    MIN_TEMPLATE_STD = 5.0
     TARGET_CONFIG_PREFIX = {
         "stash": "stash",
         "inventory": "inventory",
@@ -1348,14 +1350,25 @@ class InterfaceMatcher:
                     raise
         return None
 
+    @classmethod
+    def _is_valid_match_template(cls, template):
+        if template is None or getattr(template, "ndim", 0) < 2:
+            return False
+        th, tw = int(template.shape[0]), int(template.shape[1])
+        if th < cls.MIN_SCALED_TEMPLATE_DIM_PX or tw < cls.MIN_SCALED_TEMPLATE_DIM_PX:
+            return False
+        return float(np.std(template)) >= float(cls.MIN_TEMPLATE_STD)
+
     def _template_for_scale(self, name, scale):
         template = self.templates.get(name)
         if template is None:
             return None
         if abs(float(scale) - 1.0) <= 0.008:
             return template
-        target_w = max(8, int(round(template.shape[1] * float(scale))))
-        target_h = max(8, int(round(template.shape[0] * float(scale))))
+        target_w = int(round(template.shape[1] * float(scale)))
+        target_h = int(round(template.shape[0] * float(scale)))
+        if target_w < self.MIN_SCALED_TEMPLATE_DIM_PX or target_h < self.MIN_SCALED_TEMPLATE_DIM_PX:
+            return None
         cache = getattr(self, "_resized_templates", None)
         if cache is None:
             cache = {}
@@ -1366,6 +1379,8 @@ class InterfaceMatcher:
             return cached
         interpolation = cv2.INTER_AREA if float(scale) < 1.0 else cv2.INTER_LINEAR
         resized = cv2.resize(template, (target_w, target_h), interpolation=interpolation)
+        if not self._is_valid_match_template(resized):
+            return None
         if len(cache) >= 32:
             cache.clear()
         cache[key] = resized
@@ -1553,6 +1568,8 @@ class InterfaceMatcher:
 
     def _match_in_image(self, image, region, template):
         if image is None or template is None or template.shape[0] > image.shape[0] or template.shape[1] > image.shape[1]:
+            return 0.0, None
+        if not self._is_valid_match_template(template):
             return 0.0, None
         result = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(result)

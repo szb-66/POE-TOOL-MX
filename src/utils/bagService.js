@@ -175,7 +175,8 @@ export async function suspendBagTargetsRuntime({ disableNormal = false, disableA
           ready: nextNormal && bagStore.isStashMatched,
           allflameReceiverReady: nextAllflame && bagStore.isAllflameReceiverMatched,
           foreground: bagStore.isGameForeground,
-          inventoryReady: bagStore.isInventoryMatched
+          inventoryReady: bagStore.isInventoryMatched,
+          reloading: bagStore.isReloading
         }
       )
       return { success: true }
@@ -205,7 +206,8 @@ export async function suspendNormalBagRuntime({ persistDisable = false } = {}) {
       ready: false,
       allflameReceiverReady: bagStore.isAllflameReceiverMatched,
       foreground: bagStore.isGameForeground,
-      inventoryReady: bagStore.isInventoryMatched
+      inventoryReady: bagStore.isInventoryMatched,
+      reloading: bagStore.isReloading
     })
     return { success: true }
   }
@@ -229,7 +231,8 @@ export async function suspendAllflameReceiverRuntime({ persistDisable = false } 
       ready: bagStore.isStashMatched,
       allflameReceiverReady: false,
       foreground: bagStore.isGameForeground,
-      inventoryReady: bagStore.isInventoryMatched
+      inventoryReady: bagStore.isInventoryMatched,
+      reloading: bagStore.isReloading
     })
     return { success: true }
   }

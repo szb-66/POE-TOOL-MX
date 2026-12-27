@@ -339,6 +339,8 @@ export async function detectGameDpi({
   gameWindowTitles = GAME_WINDOW_TITLE_PARTS,
   gameWindowProcessNames = DEFAULT_GAME_WINDOW_PROCESS_NAMES,
   currentServerId = '',
+  timeoutMs = 5000,
+  strictClientRect = false,
   execFileImpl = execFileAsync
 } = {}) {
   if (platform !== 'win32') {
@@ -348,11 +350,15 @@ export async function detectGameDpi({
     return { found: false, error: '未找到 Python 3，无法识别游戏窗口 DPI' }
   }
 
+  const resolvedTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Math.round(Number(timeoutMs))
+    : 5000
+
   try {
     const { stdout } = await execFileImpl(pythonPath, ['-c', WINDOWS_DPI_PROBE], {
       encoding: 'utf8',
       windowsHide: true,
-      timeout: 5000,
+      timeout: resolvedTimeout,
       maxBuffer: 1024 * 1024,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
     })
@@ -398,7 +404,9 @@ export async function detectGameDpi({
       }
     }
     const displayMode = classifyGameDisplayMode(selected)
-    const clientRect = normalizeGameClientRect(selected.clientRect || selected.windowRect)
+    const exactClientRect = normalizeGameClientRect(selected.clientRect)
+    const fallbackWindowRect = normalizeGameClientRect(selected.windowRect)
+    const clientRect = exactClientRect || (strictClientRect ? null : fallbackWindowRect)
     return {
       found: true,
       dpi,
@@ -408,6 +416,7 @@ export async function detectGameDpi({
       executablePath: selected.executablePath || '',
       minimized: Boolean(selected.minimized),
       ...(clientRect ? { clientRect } : {}),
+      clientRectIsExact: Boolean(exactClientRect),
       displayMode: displayMode.mode,
       displayModeSupported: displayMode.supported,
       diagnosticReason: serverMismatch?.mismatch ? 'server-mismatch' : null,
@@ -449,6 +458,7 @@ export async function getGameClientPhysicalBounds(options = {}) {
   return {
     success: true,
     clientRect: result.clientRect,
+    clientRectIsExact: result.clientRectIsExact === true,
     windowTitle: result.windowTitle || '',
     displayMode: result.displayMode || null,
     scaleFactor: result.scaleFactor || 1,

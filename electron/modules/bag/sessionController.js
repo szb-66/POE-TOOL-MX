@@ -40,6 +40,21 @@ import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWei
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+const CAPTURE_GAME_BOUNDS_PROBE_TIMEOUT_MS = 1200
+
+function raceWithTimeout(promise, timeoutMs) {
+  let timer = null
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs)
+    timer.unref?.()
+  })
+  return Promise.race([
+    Promise.resolve(promise).catch(() => null),
+    timeoutPromise
+  ]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
 
 const TEMPLATE_RUNTIME_KEYS = Object.freeze({
   stashTitle: { path: 'stash_title', region: 'stash_region', captureBounds: 'stash_capture_game_bounds' },
@@ -1509,7 +1524,14 @@ export class BagRuntimeController {
     return true
   }
 
-  async captureBagTemplate(window, shared, type, python = null, getBounds = getGameClientPhysicalBounds) {
+  async captureBagTemplate(
+    window,
+    shared,
+    type,
+    python = null,
+    getBounds = getGameClientPhysicalBounds,
+    { boundsProbeTimeoutMs = CAPTURE_GAME_BOUNDS_PROBE_TIMEOUT_MS } = {}
+  ) {
     try {
       if (this.stashProcess || this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.()) {
         throw new Error('入库进行中，暂时不能替换模板')
@@ -1536,13 +1558,26 @@ export class BagRuntimeController {
       const effectivePython = python || this.activePython
       if (!gameBounds && effectivePython && typeof getBounds === 'function') {
         try {
-          const boundsResult = await getBounds({
-            pythonPath: effectivePython?.detectPythonPath?.(),
-            gameWindowTitles: shared?.gameWindowTitles?.getTitles?.(),
-            gameWindowProcessNames: shared?.gameWindowTitles?.getProcessNames?.(),
-            currentServerId: shared?.server?.id || shared?.server?.mode || ''
-          })
-          const probed = normalizeOptionalGameBounds(boundsResult?.success ? boundsResult.clientRect : null)
+          const timeoutMs = Number.isFinite(Number(boundsProbeTimeoutMs)) && Number(boundsProbeTimeoutMs) > 0
+            ? Math.round(Number(boundsProbeTimeoutMs))
+            : CAPTURE_GAME_BOUNDS_PROBE_TIMEOUT_MS
+          const boundsResult = await raceWithTimeout(
+            getBounds({
+              pythonPath: effectivePython?.detectPythonPath?.(),
+              gameWindowTitles: shared?.gameWindowTitles?.getTitles?.(),
+              gameWindowProcessNames: shared?.gameWindowTitles?.getProcessNames?.(),
+              currentServerId: shared?.server?.id || shared?.server?.mode || '',
+              timeoutMs,
+              strictClientRect: true
+            }),
+            timeoutMs
+          )
+          const hasExactClientRect = Boolean(
+            boundsResult?.success
+            && boundsResult.clientRect
+            && boundsResult.clientRectIsExact !== false
+          )
+          const probed = hasExactClientRect ? normalizeOptionalGameBounds(boundsResult.clientRect) : null
           if (probed) {
             const selected = result?.selectedRegion
             const withinProbed = !selected || (

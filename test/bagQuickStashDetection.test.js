@@ -7,8 +7,9 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { normalizeCaptureMetadata } from '../shared/bagConfig.js'
+import { normalizeCaptureMetadata, resolveBagDetectionStatus } from '../shared/bagConfig.js'
 import { BagRuntimeController, buildBagRuntimeConfigPayload } from '../electron/modules/bag/sessionController.js'
+import { getGameClientPhysicalBounds } from '../electron/modules/system/gameDpi.js'
 import { createBagOverlayController } from '../electron/modules/window/bagOverlay.js'
 import { pythonPath } from './helpers/python.js'
 
@@ -816,7 +817,7 @@ print(json.dumps({
   assert.ok(payload.stashScore >= 0.95)
 })
 
-test('captureBagTemplate 在检测未启动时自动补采游戏窗口 clientRect 作为 gameBounds，且仅在框选落入游戏窗口内时写入', async () => {
+test('captureBagTemplate 在检测未启动时自动补采游戏窗口 clientRect 作为 gameBounds，且支持限时降级与拒绝外框回退', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-capture-bounds-'))
   try {
     const controller = new BagRuntimeController({
@@ -827,27 +828,34 @@ test('captureBagTemplate 在检测未启动时自动补采游戏窗口 clientRec
     const gameClientRect = { left: 200, top: 100, right: 2120, bottom: 1180, width: 1920, height: 1080 }
     const fakePython = { detectPythonPath: () => 'python.exe' }
     const shared = { templateDir: tmpDir }
+    const pickInBounds = {
+      pickScreenRegion: async () => ({
+        success: true,
+        png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        displayId: '1',
+        scaleFactor: 1,
+        displayPhysicalBounds: { x: 0, y: 0, width: 3440, height: 1440 },
+        templateSize: { width: 100, height: 48 },
+        selectedRegion: { left: 1700, top: 140, right: 1800, bottom: 188 }
+      })
+    }
 
-    // 1) 框选区域在游戏窗口内：应补采并持久化 gameBounds
+    // 1) 框选区域在游戏窗口内：应透传短超时与 strictClientRect，并持久化精确 clientRect
+    let capturedProbeOptions = null
     const inBoundsRes = await controller.captureBagTemplate(
-      {
-        pickScreenRegion: async () => ({
-          success: true,
-          png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-          displayId: '1',
-          scaleFactor: 1,
-          displayPhysicalBounds: { x: 0, y: 0, width: 3440, height: 1440 },
-          templateSize: { width: 100, height: 48 },
-          selectedRegion: { left: 1700, top: 140, right: 1800, bottom: 188 }
-        })
-      },
+      pickInBounds,
       shared,
       'inventoryTitle',
       fakePython,
-      async () => ({ success: true, clientRect: gameClientRect })
+      async (opts) => {
+        capturedProbeOptions = opts
+        return { success: true, clientRect: gameClientRect, clientRectIsExact: true }
+      }
     )
     assert.equal(inBoundsRes.success, true)
     assert.deepEqual(inBoundsRes.metadata.gameBounds, gameClientRect)
+    assert.equal(capturedProbeOptions?.strictClientRect, true)
+    assert.equal(capturedProbeOptions?.timeoutMs, 1200)
 
     // 2) 框选区域不在游戏窗口内：不误挂无关的 gameBounds
     const outOfBoundsRes = await controller.captureBagTemplate(
@@ -865,20 +873,199 @@ test('captureBagTemplate 在检测未启动时自动补采游戏窗口 clientRec
       shared,
       'stashTitle',
       fakePython,
-      async () => ({ success: true, clientRect: gameClientRect })
+      async () => ({ success: true, clientRect: gameClientRect, clientRectIsExact: true })
     )
     assert.equal(outOfBoundsRes.success, true)
     assert.equal('gameBounds' in outOfBoundsRes.metadata, false)
+
+    // 3) P2-1：getBounds 慢响应或卡死时，按短超时限时降级为 null，不阻塞保存
+    const t0 = Date.now()
+    const timedOutRes = await controller.captureBagTemplate(
+      pickInBounds,
+      shared,
+      'inventoryTitle',
+      fakePython,
+      () => new Promise(() => {}),
+      { boundsProbeTimeoutMs: 40 }
+    )
+    const elapsedMs = Date.now() - t0
+    assert.equal(timedOutRes.success, true)
+    assert.equal('gameBounds' in timedOutRes.metadata, false)
+    assert.ok(elapsedMs < 500, `超时降级不应阻塞保存，实际耗时 ${elapsedMs}ms`)
+
+    // 4) P2-2：严禁把缺失 clientRect 的外框 bounds / windowRect（如 1936x1120）当成物理客户区写入
+    const outerOnlyRes = await controller.captureBagTemplate(
+      pickInBounds,
+      shared,
+      'inventoryTitle',
+      fakePython,
+      async () => ({
+        success: true,
+        bounds: { left: 192, top: 68, right: 2128, bottom: 1188, width: 1936, height: 1120 }
+      })
+    )
+    assert.equal(outerOnlyRes.success, true)
+    assert.equal('gameBounds' in outerOnlyRes.metadata, false)
+
+    const fallbackWindowRectRes = await controller.captureBagTemplate(
+      pickInBounds,
+      shared,
+      'inventoryTitle',
+      fakePython,
+      async () => ({
+        success: true,
+        clientRect: { left: 192, top: 68, right: 2128, bottom: 1188, width: 1936, height: 1120 },
+        clientRectIsExact: false
+      })
+    )
+    assert.equal(fallbackWindowRectRes.success, true)
+    assert.equal('gameBounds' in fallbackWindowRectRes.metadata, false)
+
+    // 5) 真实 getGameClientPhysicalBounds(strictClientRect=true)：底层仅返回 windowRect 无 clientRect 时拒绝回退外框
+    let seenExecTimeout = null
+    const strictDpiRes = await getGameClientPhysicalBounds({
+      platform: 'win32',
+      pythonPath: 'python.exe',
+      timeoutMs: 1200,
+      strictClientRect: true,
+      execFileImpl: async (_cmd, _args, options) => {
+        seenExecTimeout = options?.timeout
+        return {
+          stdout: JSON.stringify([{
+            title: '流放之路',
+            processName: 'PathOfExile_x64Tencent.exe',
+            executablePath: 'C:\\PoE\\PathOfExile_x64Tencent.exe',
+            foreground: true,
+            minimized: false,
+            area: 1936 * 1120,
+            dpi: 96,
+            style: 0x00C00000,
+            windowRect: { left: 192, top: 68, right: 2128, bottom: 1188 },
+            clientRect: null,
+            monitorRect: { left: 0, top: 0, right: 3440, bottom: 1440 },
+            notificationState: 5
+          }])
+        }
+      }
+    })
+    assert.equal(seenExecTimeout, 1200)
+    assert.equal(strictDpiRes.success, false)
+    assert.equal(strictDpiRes.code, 'GAME_WINDOW_MINIMIZED')
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
 
-test('BagView 与 bagStore 区分“等待切回游戏窗口”“已识别背包，等待打开仓库”与“等待仓库与背包同时打开”', () => {
+test('InterfaceMatcher 过滤缩放后退化为常数/低标准差或尺寸过小的模板候选，避免 TM_CCOEFF_NORMED 1.0 假命中', { skip: !hasCv2 }, () => {
+  const payload = runPythonJson(`
+import importlib.util, json, sys
+import cv2, numpy as np
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(bagScriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.ensure_vision_dependencies()
+
+# 1) 1px 棋盘模板（原图 std=50），按 0.5x INTER_AREA 缩小后所有像素坍缩为常数 150（std=0）
+checker = np.indices((40, 80)).sum(axis=0) % 2
+checker_tpl = np.where(checker == 0, 100, 200).astype(np.uint8)
+orig_std = float(np.std(checker_tpl))
+
+# 2) 随机噪声场景（1600x720 窗口跑在 3440x1440 显示器上，ratio=0.5）
+rng = np.random.default_rng(12345)
+noise_canvas = rng.integers(10, 240, size=(720, 1600), dtype=np.uint8)
+live_bounds = {"left": 0, "top": 0, "right": 1600, "bottom": 720, "width": 1600, "height": 720}
+
+class FakeScreen:
+    monitors = [
+        {"left": 0, "top": 0, "width": 3440, "height": 1440},
+        {"left": 0, "top": 0, "width": 3440, "height": 1440},
+    ]
+
+def fake_capture(region):
+    l, t, r, b = int(region["left"]), int(region["top"]), int(region["right"]), int(region["bottom"])
+    w, h = max(0, r - l), max(0, b - t)
+    if w <= 0 or h <= 0:
+        return None
+    return noise_canvas[:h, :w].copy()
+
+matcher = object.__new__(module.InterfaceMatcher)
+matcher.config = {
+    "active_targets": ["inventory"],
+    "match_threshold": 0.8,
+    "templates": {"inventory_region": {"left": 2800, "top": 40, "right": 2920, "bottom": 100}},
+}
+matcher.templates = {"inventory": checker_tpl, "tiny": rng.integers(20, 230, size=(12, 12), dtype=np.uint8)}
+matcher._active_targets = {"inventory"}
+matcher._sct = FakeScreen()
+matcher._game_bounds = None
+matcher._tracked_anchors = {}
+matcher._resized_templates = {}
+matcher._last_fallback_at = {}
+matcher._last_fallback_bounds = {}
+matcher._last_translation_hint = None
+matcher._capture = fake_capture
+matcher.set_game_bounds(live_bounds)
+
+scaled_checker = matcher._template_for_scale("inventory", 0.5)
+scaled_tiny = matcher._template_for_scale("tiny", 0.5)  # 12 * 0.5 = 6 < 8px
+matched, score = matcher._match("inventory", matcher.config["templates"]["inventory_region"])
+flat_score, flat_box = matcher._match_in_image(noise_canvas[:80, :120], {"left": 0, "top": 0, "right": 120, "bottom": 80}, np.full((20, 40), 150, dtype=np.uint8))
+
+print(json.dumps({
+    "origStd": round(orig_std, 2),
+    "scaledCheckerIsNone": scaled_checker is None,
+    "scaledTinyIsNone": scaled_tiny is None,
+    "matched": matched,
+    "score": round(score, 4),
+    "flatScore": round(flat_score, 4),
+    "flatBoxIsNone": flat_box is None,
+}))
+`)
+  assert.equal(payload.origStd, 50)
+  assert.equal(payload.scaledCheckerIsNone, true, '缩半塌缩为常数的退化模板应被过滤')
+  assert.equal(payload.scaledTinyIsNone, true, '缩放后小于最小有效尺寸的模板应被过滤')
+  assert.equal(payload.matched, false, '退化缩放模板不得在随机噪声上产生 1.0 假命中')
+  assert.ok(payload.score < 0.8)
+  assert.equal(payload.flatScore, 0)
+  assert.equal(payload.flatBoxIsNone, true)
+})
+
+test('resolveBagDetectionStatus 与 bagStore 仅在非重载、未就绪且显式 foreground=false 且未识别背包时显示等待切回游戏窗口', () => {
+  // 1) 显式非重载 + 未就绪 + foreground=false + inventoryMatched=false -> 等待切回游戏窗口
+  assert.deepEqual(
+    resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: false, gameForeground: false, inventoryMatched: false }),
+    { type: 'info', text: '等待切回游戏窗口' }
+  )
+  // 2) foreground 缺失（undefined / null）-> 不误报等待切回游戏窗口
+  assert.deepEqual(
+    resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: false, gameForeground: undefined, inventoryMatched: false }),
+    { type: 'warning', text: '等待仓库与背包同时打开' }
+  )
+  assert.deepEqual(
+    resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: false, gameForeground: null, inventoryMatched: false }),
+    { type: 'warning', text: '等待仓库与背包同时打开' }
+  )
+  // 3) reloading=true（即使 foreground=false）-> 不误报等待切回游戏窗口
+  assert.deepEqual(
+    resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: true, gameForeground: false, inventoryMatched: false }),
+    { type: 'warning', text: '等待仓库与背包同时打开' }
+  )
+  // 4) inventoryMatched=true（即使 foreground=false）-> 已识别背包，等待打开仓库/接收舱
+  assert.deepEqual(
+    resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: false, gameForeground: false, inventoryMatched: true }),
+    { type: 'warning', text: '已识别背包，等待打开仓库' }
+  )
+  assert.deepEqual(
+    resolveBagDetectionStatus({ enabled: true, detecting: true, reloading: false, gameForeground: false, inventoryMatched: true, targetLabel: '接收舱' }),
+    { type: 'warning', text: '已识别背包，等待打开接收舱' }
+  )
+  // 5) 源码接线核对：bagStore 保持三态 isGameForeground 与 isReloading，两视图复用 resolveBagDetectionStatus
   const storeSource = fs.readFileSync(path.join(repoRoot, 'src/stores/bag.js'), 'utf8')
   const bagViewSource = fs.readFileSync(path.join(repoRoot, 'src/domains/bag/BagView.vue'), 'utf8')
-  assert.match(storeSource, /isGameForeground\.value = Boolean\(detail\.foreground\)/)
-  assert.match(storeSource, /isInventoryMatched\.value = Boolean\(detail\.inventoryReady\)/)
-  assert.match(bagViewSource, /if \(!bagStore\.isGameForeground\) return \{ type: 'info', text: '等待切回游戏窗口' \}/)
-  assert.match(bagViewSource, /if \(bagStore\.isInventoryMatched\) return \{ type: 'warning', text: '已识别背包，等待打开仓库' \}/)
+  const receiverTabSource = fs.readFileSync(path.join(repoRoot, 'src/domains/puzzle/AllflameReceiverTab.vue'), 'utf8')
+  assert.match(storeSource, /isGameForeground\.value = typeof detail\.foreground === 'boolean' \? detail\.foreground : null/)
+  assert.match(storeSource, /isReloading\.value = Boolean\(detail\.reloading\)/)
+  assert.match(bagViewSource, /resolveBagDetectionStatus\(/)
+  assert.match(receiverTabSource, /resolveBagDetectionStatus\(/)
 })

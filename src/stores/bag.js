@@ -37,8 +37,9 @@ export const useBagStore = defineStore('bag', () => {
   const blacklist = ref(defaults.blacklist)
   const inventoryLayout = ref(defaults.inventoryLayout)
   const isDetecting = ref(false)
+  const isReloading = ref(false)
   const isMatched = ref(false)
-  const isGameForeground = ref(false)
+  const isGameForeground = ref(null)
   const isInventoryMatched = ref(false)
   const isStashMatched = ref(false)
   const isAllflameReceiverMatched = ref(false)
@@ -114,7 +115,8 @@ export const useBagStore = defineStore('bag', () => {
   function setDetectionStatus(status) { isDetecting.value = Boolean(status) }
   function setMatchedStatus(status, detail = {}) {
     isMatched.value = Boolean(status)
-    isGameForeground.value = Boolean(detail.foreground)
+    isReloading.value = Boolean(detail.reloading)
+    isGameForeground.value = typeof detail.foreground === 'boolean' ? detail.foreground : null
     isInventoryMatched.value = Boolean(detail.inventoryReady)
     isStashMatched.value = Boolean(detail.stashReady ?? detail.ready)
     isAllflameReceiverMatched.value = Boolean(detail.allflameReceiverReady)
@@ -174,8 +176,9 @@ export const useBagStore = defineStore('bag', () => {
   }
   function resetStates() {
     isDetecting.value = false
+    isReloading.value = false
     isMatched.value = false
-    isGameForeground.value = false
+    isGameForeground.value = null
     isInventoryMatched.value = false
     isStashMatched.value = false
     isAllflameReceiverMatched.value = false
@@ -188,7 +191,7 @@ export const useBagStore = defineStore('bag', () => {
 
   return {
     moduleEnabled, allflameReceiverEnabled, forceUniqueStash, visualOccupancyEnabled, speedMode, speedProfile, templates, matchThreshold, blacklist, inventoryLayout,
-    isDetecting, isMatched, isGameForeground, isInventoryMatched, isStashMatched, isAllflameReceiverMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
+    isDetecting, isReloading, isMatched, isGameForeground, isInventoryMatched, isStashMatched, isAllflameReceiverMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
     setModuleEnabled, setAllflameReceiverEnabled, setForceUniqueStash, setVisualOccupancyEnabled, setSpeedMode, setSpeedProfile,
     setTemplateRegion, applyTemplateCapture, clearCaptureMetadata, setMatchThreshold, setBlacklist, setInventoryLayout,
     setDetectionStatus, setMatchedStatus, setStashingStatus, setStopReason,

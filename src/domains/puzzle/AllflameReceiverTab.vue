@@ -81,6 +81,7 @@ import ModuleInterfaceTemplatesCollapsible from '@/components/configuration/Modu
 import { useBagStore } from '@/stores/bag'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { formatBagStopReason, stopBagStash } from '@/utils/bagService'
+import { resolveBagDetectionStatus } from '../../../shared/bagConfig.js'
 import {
   collectAllflameConfiguration,
   isAllflameReceiverAvailable,
@@ -97,14 +98,15 @@ const featureStore = useFeatureModulesStore()
 const receiverAvailable = computed(() => isAllflameReceiverAvailable())
 const bagModuleEnabled = computed(() => featureStore.isEnabled('bag'))
 
-const detectionStatus = computed(() => {
-  if (!bagStore.allflameReceiverEnabled) return { type: 'info', text: '模块未启用' }
-  if (bagStore.isAllflameReceiverMatched) return { type: 'success', text: '接收舱与背包已就绪' }
-  if (!bagStore.isDetecting) return { type: 'danger', text: '检测已停止' }
-  if (!bagStore.isGameForeground) return { type: 'info', text: '等待切回游戏窗口' }
-  if (bagStore.isInventoryMatched) return { type: 'warning', text: '已识别背包，等待打开接收舱' }
-  return { type: 'warning', text: '等待接收舱与背包同时打开' }
-})
+const detectionStatus = computed(() => resolveBagDetectionStatus({
+  enabled: bagStore.allflameReceiverEnabled,
+  matched: bagStore.isAllflameReceiverMatched,
+  detecting: bagStore.isDetecting,
+  reloading: bagStore.isReloading,
+  gameForeground: bagStore.isGameForeground,
+  inventoryMatched: bagStore.isInventoryMatched,
+  targetLabel: '接收舱'
+}))
 
 const showReceiverStopAlert = computed(() => Boolean(
   bagStore.lastStopReason && (
