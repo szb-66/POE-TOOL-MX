@@ -252,6 +252,26 @@ function detectFeedingFrenzySource(c) {
   )
 }
 
+function detectFrenzyChargeSource(snapshot, c) {
+  const keystones = (snapshot?.metrics?.allocatedKeystones || []).map(k => String(k || '').trim().toLowerCase())
+  const hasCountAsMaxFrenzy =
+    /\bralakesh(?:'s impatience)?\b/i.test(c.namesText) ||
+    /count\s+as\s+having\s+maximum\s+number\s+of\s+frenzy\s+charges/i.test(c.modsText)
+  if (hasCountAsMaxFrenzy) return true
+
+  const blocksFrenzyGain =
+    keystones.includes('inner conviction') ||
+    /\binner conviction\b/i.test(c.passivesText) ||
+    /gain\s+power\s+charges\s+instead\s+of\s+frenzy\s+charges|cannot\s+gain\s+frenzy\s+charges|maximum\s+frenzy\s+charges\s+is\s+0/i.test(c.modsText)
+  if (blocksFrenzyGain) return false
+
+  const cleanedCorpus = c.generalCorpus.replace(
+    /gain\s+power\s+charges\s+instead\s+of\s+frenzy\s+charges|cannot\s+gain\s+frenzy\s+charges/gi,
+    ''
+  )
+  return /blood rage|frenzy charge|ralakesh|ice bite|poacher's mark|raider|way of the poacher/i.test(cleanedCorpus)
+}
+
 export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConfig = false, userOverrides = {} } = {}) {
   const normalizedScenario = normalizeScenario(scenario)
   const scenarioInfo = ADVISOR_SCENARIOS[normalizedScenario]
@@ -306,7 +326,7 @@ export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConf
     {
       key: 'useFrenzyCharges',
       label: '满狂怒球',
-      detect: () => /blood rage|frenzy charge|ralakesh|ice bite|poacher's mark|raider|way of the poacher/i.test(corpus)
+      detect: () => detectFrenzyChargeSource(snapshot, c)
     },
     {
       key: 'useEnduranceCharges',

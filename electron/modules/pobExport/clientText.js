@@ -110,6 +110,10 @@ export function normalizeTimelessJewelCandidates(text) {
   const tailVariants = new Set([tailRaw])
   if (tailRaw.includes('圣堂武僧')) tailVariants.add(tailRaw.replaceAll('圣堂武僧', '圣堂教团'))
   for (const t of [...tailVariants]) {
+    if (t.includes('征服')) tailVariants.add(t.replaceAll('征服', '抑制'))
+    if (t.includes('抑制')) tailVariants.add(t.replaceAll('抑制', '征服'))
+  }
+  for (const t of [...tailVariants]) {
     if (t.includes('范围内的')) tailVariants.add(t.replaceAll('范围内的', '范围中的'))
     if (t.includes('范围中的')) tailVariants.add(t.replaceAll('范围中的', '范围内的'))
   }

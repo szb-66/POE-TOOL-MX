@@ -1123,11 +1123,29 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
   const hasDpsField = isFiniteNum(m.primaryDps)
   if (hasDpsField && Number(m.primaryDps) <= 100 && !isMercUnconfigured) {
     viabilityPenaltySum += 28
+    const ksLowerSet = new Set((m.allocatedKeystones || []).map(k => String(k || '').trim().toLowerCase()))
+    const mainGroupObj = (snapshot?.skills || []).find(g => g && g.isMain)
+      || (snapshot?.skills || []).find(g => g && Number(g.index) === Number(snapshot?.summary?.mainSocketGroup))
+    const mainGroupText = [
+      snapshot?.summary?.mainSkillName || '',
+      mainGroupObj?.activeSkillName || '',
+      ...((mainGroupObj?.gems || []).filter(g => g && g.enabled !== false).map(g => g.name || ''))
+    ].join(' ')
+    let noDpsDetail = '主技能组可能未正确装配、未勾选或处于失效状态，请核对主技能选择。'
+    if (ksLowerSet.has('voracious flame') && !(Number(m.fireHitAverage) > 0)) {
+      noDpsDetail = '检测到基石「吞噬烈焰（Voracious Flame：无法造成非火焰伤害）」处于生效状态，导致非火焰伤害归零；若使用好战的信仰（Militant Faith）等永恒珠宝转化该基石，请核对珠宝槽位、范围（Radius）与词缀是否被 PoB 正确解析。'
+    } else if (
+      ksLowerSet.has('ancestral bond') &&
+      m.isMinionSkill !== true &&
+      !/\b(?:totem|ballista|trap|mine)\b/i.test(mainGroupText)
+    ) {
+      noDpsDetail = '检测到基石「先祖魂约（Ancestral Bond：自身技能无法造成伤害）」处于生效状态，但当前主技能组未启用图腾/陷阱/地雷辅助，请核对法术图腾等辅助宝石或主技能选择。'
+    }
     addFinding(blockers, {
       code: 'NO_EFFECTIVE_DPS',
       pillar: 'offense',
       title: `未检测到有效主力输出（当前 DPS ${Math.round(Number(m.primaryDps))}）`,
-      detail: '主技能组可能未正确装配、未勾选或处于失效状态，请核对主技能选择。',
+      detail: noDpsDetail,
       impactPoints: 28
     })
   }

@@ -206,6 +206,56 @@ test('P0-4: smartConfig strips defensive/resistance mods and only enables Chill/
     config: {}
   })
   assert.equal(coldWithEf.configOverrides.conditionEnemyChilled, undefined, '连元素集中时纯冰主技能不能自动推冰缓')
+
+  // Inner Conviction ("Gain Power Charges instead of Frenzy Charges") must NOT falsely infer useFrenzyCharges
+  const innerConvictionSnap = {
+    summary: { mainSkillName: 'Storm Burst of Repulsion', ascendClassName: 'Hierophant' },
+    metrics: {
+      primaryDps: 1_520_000,
+      allocatedKeystones: ['Ancestral Bond', 'Inner Conviction'],
+      mainCanShock: true
+    },
+    allocatedPassives: [
+      {
+        id: 63903,
+        name: 'Inner Conviction',
+        stats: ['3% more Spell Damage per Power Charge', 'Gain Power Charges instead of Frenzy Charges']
+      }
+    ],
+    slots: [],
+    flasks: [],
+    skills: [{
+      index: 1, enabled: true, isMain: true,
+      gems: [
+        { name: 'Storm Burst of Repulsion', enabled: true },
+        { name: 'Spell Totem', enabled: true }
+      ]
+    }],
+    config: {}
+  }
+  const resIc = inferSmartConfig(innerConvictionSnap, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resIc.configOverrides.usePowerCharges, true, '内在信念应保留暴击球推导')
+  assert.equal(resIc.configOverrides.useFrenzyCharges, undefined, '内在信念（获得暴击球而非狂怒球）绝不能误开满狂怒球')
+
+  // Explicit user override still respected even with Inner Conviction
+  const resIcManual = inferSmartConfig(innerConvictionSnap, {
+    scenario: 'pinnacle',
+    hasSavedConfig: false,
+    userOverrides: { useFrenzyCharges: true }
+  })
+  assert.equal(resIcManual.configOverrides.useFrenzyCharges, true, '用户手动开启狂怒球应保留生效')
+
+  // Inner Conviction + Ralakesh's Impatience ("Count as having maximum number of Frenzy Charges") still enables frenzy charges
+  const resIcRalakesh = inferSmartConfig({
+    ...innerConvictionSnap,
+    slots: [{
+      slotName: 'Boots',
+      equipped: true,
+      name: "Ralakesh's Impatience",
+      mods: ['Count as having maximum number of Frenzy Charges']
+    }]
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resIcRalakesh.configOverrides.useFrenzyCharges, true, '内在信念搭配拉拉克丝之急躁应正常开启满狂怒球')
 })
 
 // ===========================================================================

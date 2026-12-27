@@ -500,7 +500,8 @@ test('国服全角（辅）技能名与客户端引用标记可识别', () => {
     '生效期间，你受到的冻结持续时间缩短 64%',
     '增加的小天赋获得：15% increased Critical Strike Chance',
     '其中 1 个增加的天赋为[affliction_notable_precise_retaliation|睚眦必报]',
-    '赞美 3926 名被 神主多米纳斯 转化的新信徒 范围内的天赋被 圣堂武僧 抑制'
+    '赞美 3926 名被 神主多米纳斯 转化的新信徒 范围内的天赋被 圣堂武僧 抑制',
+    '赞美 8167 名被神主多米纳斯转化的新信徒\n范围内的天赋被圣堂教团征服'
   ]
   const result = convertBuild(f)
   const $ = xml(result)
@@ -513,6 +514,7 @@ test('国服全角（辅）技能名与客户端引用标记可识别', () => {
   assert.match(item, /Added Small Passive Skills grant: 15% increased Critical Strike Chance/)
   assert.match(item, /1 Added Passive Skill is Precise Retaliation/)
   assert.match(item, /Carved to glorify 3926 new faithful converted by High Templar Dominus\nPassives in radius are Conquered by the Templars/)
+  assert.match(item, /Carved to glorify 8167 new faithful converted by High Templar Dominus\nPassives in radius are Conquered by the Templars/)
   assert.deepEqual(result.warnings, [])
 })
 
