@@ -2409,6 +2409,51 @@ for r2_label, r2_title, r2_line, r2_partial_last, r2_double_white in (
     assert loc_r2['status'] == 'ambiguous_uncertain', f'二轮反例({r2_label})未返回 ambiguous_uncertain: {loc_r2}'
     occluded_statuses[r2_label] = loc_r2['status']
 
+# 3d) 三轮对抗回归（P1-1 非目录词缀「物品数量提高 35%」在残缺标题/54px 藏宝箱遮挡/双边缺损冲白下均须严格 ambiguous_uncertain）
+for r3_label, r3_title, r3_line, r3_mode in (
+    ('r3_partial_last_qty35', '保险箱', '物品数量提高 35%', 'partial_last'),
+    ('r3_tall54_strongbox_qty35', '魔骨 藏宝箱', '物品数量提高 35%', 'tall54_partial'),
+    ('r3_double_white_qty35', '保险箱', '物品数量提高 35%', 'double_white'),
+):
+    c_r3 = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c_r3, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+    cr_r3 = draw_card(c_r3, 1340, 260, [r3_line], [], rarity='rare', title=r3_title)
+    by_r3 = cr_r3['y'] + cr_r3['height'] + 10
+    cv2.rectangle(c_r3, (1260, by_r3), (1300, by_r3 + 40), (14, 14, 16), -1)
+    cv2.rectangle(c_r3, (1312, by_r3), (1352, by_r3 + 40), (14, 14, 16), -1)
+    if r3_mode == 'partial_last':
+        c_r3[270:302, 1349:1380] = [235, 240, 245]
+    elif r3_mode == 'tall54_partial':
+        c_r3[270:302, 1336:1410] = [235, 240, 245]
+    elif r3_mode == 'double_white':
+        c_r3[240:270, 1230:1450] = [20, 48, 80]
+        c_r3[264:308, 1500:1550] = [20, 48, 80]
+        c_r3[270:302, 1290:1390] = [235, 240, 245]
+    loc_r3 = v.locate_unique_mechanic_card_full_client(c_r3, engine=eng)
+    assert loc_r3['status'] == 'ambiguous_uncertain', f'三轮P1-1反例({r3_label})未返回 ambiguous_uncertain: {loc_r3}'
+    occluded_statuses[r3_label] = loc_r3['status']
+
+# 3e) 三轮对抗回归（P1-2 可点击授权与疑似停机严格隔离，严防「爆炸」子串误授权非玩法面板点击或误停机）
+for p12_label, p12_title, p12_line in (
+    ('quest_explode_archer', '任务追踪', '击败爆炸箭手'),
+    ('splinter_explode_death', '裂隙碎片', '怪物死亡时爆炸'),
+    ('quest_explode_death', '任务追踪', '怪物死亡时爆炸'),
+):
+    c_neg_ic = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c_neg_ic, 1340, 260, [p12_line], ['chaos', 'scouring'], rarity='rare', title=p12_title)
+    loc_neg_ic = v.locate_unique_mechanic_card_full_client(c_neg_ic, engine=eng)
+    assert loc_neg_ic['status'] == 'not_found', f'三轮P1-2带图标负例({p12_label})绝不可被目录子串授权: {loc_neg_ic}'
+
+# 主白卡 + 第二面板两暗槽「任务追踪 / 击败爆炸箭手」 -> 必须由黑名单排除，主卡保持 unique！
+c_quest_unc = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+draw_card(c_quest_unc, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+cr_qu = draw_card(c_quest_unc, 1340, 260, ['击败爆炸箭手'], [], rarity='rare', title='任务追踪')
+by_qu = cr_qu['y'] + cr_qu['height'] + 10
+cv2.rectangle(c_quest_unc, (1260, by_qu), (1300, by_qu + 40), (14, 14, 16), -1)
+cv2.rectangle(c_quest_unc, (1312, by_qu), (1352, by_qu + 40), (14, 14, 16), -1)
+loc_qu = v.locate_unique_mechanic_card_full_client(c_quest_unc, engine=eng)
+assert loc_qu['status'] == 'unique', f'任务追踪两暗槽应被黑名单排除而非误报歧义: {loc_qu}'
+
 print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedStatuses': occluded_statuses}))
 `)
   assert.equal(res.ok, true)

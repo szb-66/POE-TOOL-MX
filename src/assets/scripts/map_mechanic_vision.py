@@ -5121,8 +5121,18 @@ _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE = re.compile(
 _NON_MECHANIC_HUD_TITLE_RE = re.compile(
     r"(?:剩[余餘](?:超[过過])?\s*\d+\s*[只隻]怪物|(?:剩[余餘示]?|超[过過])\s*\d+\s*[只隻]|monsters?\s+remaining|"
     r"怪物等[级級]|monster\s+level|赛[季季]\s*[区區]|賽季\s*[区區]|"
-    r"[随隨]意拾取|分流|支[线線]任[务務]|主[线線]任[务務]|"
-    r"[宝寶]石[无無]法升[级級]|藏身[处處]\s*[:：]|^\d+\s*金[币幣]$|^\d+\s*gold$)",
+    r"[随隨]意拾取|分流|支[线線]任[务務]|主[线線]任[务務]|任[务務]追[踪蹤]|quest\s*tracker|"
+    r"裂[隙痕]碎片|裂痕裂片|breach\s+splinter|"
+    r"[宝寶]石[无無]法升[级級]|藏身[处處]\s*[:：]|^\d+\s*/\s*\d+$|^\d+\s*金[币幣]$|^\d+\s*gold$)",
+    re.IGNORECASE,
+)
+
+# 仅用于 uncertain_mode=True 多边缺损候选的快速正文形态复核（在排除全部非玩法黑名单之后），绝不用于 qualified 点击授权
+_UNCERTAIN_ROLLABLE_AFFIX_LIKE_RE = re.compile(
+    r"(?:[%％]|"
+    r"(?:物品[数數]量|物品稀有度|[额額]外包含|[额額]外掉落|[额額]外生成|[内內]含|守[卫衛护護]|"
+    r"冰[冻凍]|[冻凍][结結]|点[燃燃]|引爆|施放|[释釋]放|召[唤喚]|[宝寶]箱等[级級]|神[圣聖][动動]物|命能|命[运運]卡)|"
+    r"\b(?:increased|more|additional|extra|contains?|contained|guarded|freezes?|ignites?|casts?|detonates?|summons?|quantity|rarity|lifeforce|sacred\s+fauna|support\s+gems?)\b)",
     re.IGNORECASE,
 )
 
@@ -5363,15 +5373,15 @@ def _verify_mechanic_card_identity(
 ) -> tuple[bool, str, list[str]]:
     """核验候选面板确为玩法卡片而非普通装备/通货 Tooltip 或空标题面板。
 
-    - 常规模式（uncertain_mode=False，用于 qualified 点击授权）：严要求标题或正文具备正向玩法证据。
-    - 疑似歧义模式（uncertain_mode=True，用于 ambiguous_uncertain 安全停机，fail-closed）：
-      1) 命中明确非玩法黑名单（地图词缀 HUD、装备/通货 Tooltip、任务/宝石/金币）一律拒绝；
-      2) 标题或正文命中正向玩法证据一律保留；
-      3) 对多边缺失的开放式 HUD（frame_missing_sides >= 2），仅当标题明确读出正向玩法命名时才保留；
-      4) 对完整闭框或单边局部缺损/遮挡候选（frame_missing_sides <= 1）：
-         - 若标题被特效冲白/遮挡/裁切未读出清晰完整标题，只要正文含有效可读非黑名单文字（无需硬编码进小词表），
-           一律 fail-closed 保留为 uncertain；
-         - 若标题完整可读但无任何玩法信号（如「裂隙碎片」），或标题与正文均无可读文字（空白噪声框），则拒绝。
+    严格正交分层：
+    - 可点击授权模式（uncertain_mode=False，用于 qualified）：严要求标题或正文命中严格玩法正向白名单，
+      绝不使用词缀目录匹配或宽泛词缀形态作为点击授权凭据；
+    - 疑似安全停机模式（uncertain_mode=True，用于 ambiguous_uncertain，永不授权点击，fail-closed）：
+      1) 标题或正文命中明确非玩法黑名单（地图词缀 HUD、装备/通货 Tooltip、任务追踪、裂隙碎片、宝石/金币/计数）一律拒绝；
+      2) 完整闭框或单边局部缺损（frame_missing_sides <= 1）且未命中黑名单：只要标题正向命中或正文存在有效可读文字，
+         一律 fail-closed 保留为 uncertain（仅空白无字噪声框拒绝）；
+      3) 多边开放/双边缺损（frame_missing_sides >= 2）且未命中黑名单：标题正向命中，或快速正文 text_rec 命中正向玩法信号/
+         整行目录模板/可洗词缀形态时保留为 uncertain，否则拒绝为 open_header_frame_hud。
     """
     ih, iw = image_bgr.shape[:2]
     tr = card.get("titleRegion") or {}
@@ -5502,7 +5512,7 @@ def _verify_mechanic_card_identity(
         if _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE.search(b_line) or _NON_MECHANIC_HUD_BODY_RE.search(b_line):
             return False, f"item_tooltip_body:{b_line}", title_texts
 
-    # 3. 玩法身份正向证据（标题正向词根 OR 正文守卫/状态/玩法关键词/三语标准玩法词缀目录精确模板）
+    # 3. 玩法身份正向证据（strict positive：qualified 点击授权绝不依赖词缀目录子串/形态匹配！）
     if title_positive:
         return True, "mechanic_title_matched", title_texts
     for b_line in body_texts:
@@ -5512,27 +5522,21 @@ def _verify_mechanic_card_identity(
             or any(p in folded for p in _UNIDENTIFIED_PATTERNS)
             or any(p in folded for p in _CORRUPTED_PATTERNS)
             or any(kw in folded for kw in _MECHANIC_BODY_POSITIVE_KEYWORDS)
-            or _line_matches_any_catalog_exact(b_line)
         ):
             return True, "mechanic_body_matched", title_texts
 
-    if is_open_frame_uncertain:
-        return False, "open_header_frame_hud", title_texts
-
-    # 4. 疑似歧义 fail-closed 兜底（不依赖硬编码正向词表）：
-    #    强结构/单边局部缺损候选卡若标题受特效冲白或侧边裁切未读出清晰完整标题，
-    #    只要正文含有效可读文字且无任何非玩法黑名单证据，一律保守保留为 uncertain 安全停机！
-    if uncertain_mode and frame_missing_sides <= 1:
-        has_clear_title = _has_meaningful_ocr_text(
-            [joined_title],
-            min_cjk=3 if frame_missing_sides == 1 else 2,
-            min_latin=5 if frame_missing_sides == 1 else 4,
-        )
-        has_readable_body = _has_meaningful_ocr_text(body_texts, min_cjk=2, min_latin=4)
-        if not has_clear_title and has_readable_body:
-            return True, "uncertain_occluded_title_readable_body", title_texts
-        if not has_clear_title and not has_readable_body:
+    # 4. 疑似安全停机模式（uncertain_mode=True，永不授权点击）：Fail-Closed + 明确非玩法黑名单已于步骤 1/2 过滤
+    if uncertain_mode:
+        if frame_missing_sides <= 1:
+            if _has_meaningful_ocr_text(body_texts, min_cjk=2, min_latin=4):
+                return True, "uncertain_unblacklisted_card_with_body", title_texts
             return False, "empty_title_and_body_ocr", []
+        # 双边及以上缺损（frame_missing_sides >= 2）：在非玩法黑名单已排除前提下，
+        # 仅当正文命中整行玩法目录模板或可洗词缀形态时保守停机，纯空白或普通非词缀 HUD 文字拒绝。
+        for b_line in body_texts:
+            if _line_matches_any_catalog_full(b_line) or _UNCERTAIN_ROLLABLE_AFFIX_LIKE_RE.search(b_line):
+                return True, "uncertain_open_frame_affix_body", title_texts
+        return False, "open_header_frame_hud", title_texts
 
     if not joined_title:
         return False, "empty_title_ocr", []
@@ -8867,6 +8871,22 @@ def _match_custom_rule_fuzzy(raw_keyword: str, line: str) -> tuple[bool, int]:
             return True, sim["matchedCount"]
 
     return False, 0
+
+
+def _line_matches_any_catalog_full(line: str) -> bool:
+    """严格整行全匹配玩法三语词缀目录（anchored fullmatch，严禁子串误命中如「击败爆炸箭手」）。"""
+    norm_line = _normalize_line_for_template(line)
+    if not norm_line:
+        return False
+    runtime = _load_catalog_runtime()
+    for rec in runtime["records"]:
+        if rec["has_value"]:
+            if any(item["regex"].fullmatch(norm_line) for item in rec["compiled_regexes"]):
+                return True
+        else:
+            if any(item["regex"].fullmatch(norm_line) for item in rec["exact_pattern_regexes"]):
+                return True
+    return False
 
 
 def _line_matches_any_catalog_exact(line: str) -> bool:
