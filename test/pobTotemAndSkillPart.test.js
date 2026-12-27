@@ -1064,6 +1064,36 @@ test('Live PoB Audit Regressions: P1-1 Soul Mantle equip/unequip parity, P1-3 Ba
     assert.equal(validRawPart2Snap.summary.mainSkillPart, 2, '合法原始 XML skillPart="2" 必须正常保留')
     assert.equal(validRawPart2Snap.metrics.skillDurationProtected, false)
 
+    // Round-3 Audit Regression: Self-closing <SkillSet id="1"/> before activeSkillSet="2" with skillPart="999"
+    // MUST NOT swallow SkillSet 2 or allow CalcActiveSkill.lua:285 to clamp 999 to Part 2!
+    const selfClosingSkillSetXml = [
+      '<PathOfBuilding>',
+      '\t<Build level="90" targetVersion="3_0" className="Templar" ascendClassName="Hierophant" mainSocketGroup="1" bandit="None" pantheonMajorGod="None" pantheonMinorGod="None"/>',
+      '\t<Tree activeSpec="1"><Spec title="Default" treeVersion="3_30" classId="5" ascendClassId="2" nodes=""/></Tree>',
+      '\t<Items activeItemSet="1">',
+      `<Item id="1">\n${plainBodyRaw}\n</Item>`,
+      '\t\t<ItemSet id="1"><Slot name="Body Armour" itemId="1"/></ItemSet>',
+      '\t</Items>',
+      '\t<Skills activeSkillSet="2">',
+      '\t\t<SkillSet id="1"/>',
+      '\t\t<SkillSet id="2">',
+      '\t\t\t<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+      '\t\t\t\t<Gem enabled="true" level="20" quality="20" skillPart="999" skillPartCalcs="999" nameSpec="Storm Burst of Repulsion"/>',
+      '\t\t\t\t<Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/>',
+      '\t\t\t</Skill>',
+      '\t\t</SkillSet>',
+      '\t</Skills>',
+      '\t<Config/>',
+      '</PathOfBuilding>'
+    ].join('\n')
+    const selfClosingSnap = await runtime.call('loadBuildXml', { xml: selfClosingSkillSetXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(selfClosingSnap.summary.mainSkillName, 'Storm Burst of Repulsion')
+    assert.equal(selfClosingSnap.summary.mainSkillPart, 1, '活动集 2 前存在自闭合 <SkillSet id="1"/> 时，skillPart="999" 仍必须安全回退 Part 1')
+    assert.equal(selfClosingSnap.metrics.skillDurationProtected, true, '活动集 2 越界回退 Part 1 后持续时间保护必须保持开启')
+    // Also verify JS parseSkillGroupsFromXml handles self-closing <SkillSet id="1"/> before activeSkillSet="2"
+    const jsParsedSelfClose = new PobAdvisorService({ userData: '' }).parseSkillGroupsFromXml(selfClosingSkillSetXml)
+    assert.equal(jsParsedSelfClose?.summary?.mainSkillName, 'Storm Burst of Repulsion')
+
     // --- P2-3: Saved profile manualMainSkillPart is bound to skill identity and does NOT bleed across different skills ---
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-part-bind-'))
     const service = new PobAdvisorService({

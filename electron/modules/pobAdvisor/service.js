@@ -794,11 +794,11 @@ export class PobAdvisorService extends EventEmitter {
     const activeSetMatch = xml.match(/<Skills\b[^>]*\bactiveSkillSet="(\d+)"/i)
     let targetBlock = skillsXml
     if (skillsXml.includes('<SkillSet')) {
-      const sets = [...skillsXml.matchAll(/<SkillSet\b([^>]*)>([\s\S]*?)<\/SkillSet>/gi)]
+      const sets = [...skillsXml.matchAll(/<SkillSet\b([^>]*)(?:\/>|>([\s\S]*?)<\/SkillSet>)/gi)]
       if (sets.length > 0) {
         const wantedId = activeSetMatch ? activeSetMatch[1] : '1'
-        const matchedSet = sets.find(m => new RegExp(`\\bid="${wantedId}"`).test(m[1])) || sets[0]
-        targetBlock = matchedSet[2]
+        const matchedSet = sets.find(m => new RegExp(`\\bid=(?:"${wantedId}"|'${wantedId}')`).test(m[1])) || sets[0]
+        targetBlock = matchedSet[2] || ''
       }
     }
     const readAttr = (attrs, name) => {

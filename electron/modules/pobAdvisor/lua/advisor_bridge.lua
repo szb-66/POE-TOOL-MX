@@ -5544,6 +5544,56 @@ local function parseRawXmlSkillParts(xmlText)
 	if type(xmlText) ~= "string" or not xmlText:find("skillPart", 1, true) then
 		return nil
 	end
+	-- Prefer PoB's built-in XML AST parser (lua/xml.lua) so self-closing <SkillSet id="1"/>,
+	-- comments, quotes, and nested tags are parsed identically to SkillsTab:Load.
+	local okXml, pobXml = pcall(require, "xml")
+	if okXml and type(pobXml) == "table" and type(pobXml.ParseXML) == "function" then
+		local okParse, tree = pcall(pobXml.ParseXML, xmlText)
+		if okParse and type(tree) == "table" and type(tree[1]) == "table" then
+			local root = tree[1]
+			local rawBySet = {}
+			local function collectSkillNode(skillNode, setId)
+				if type(skillNode) ~= "table" or skillNode.elem ~= "Skill" then return end
+				local sAttr = type(skillNode.attrib) == "table" and skillNode.attrib or {}
+				if sAttr.source ~= nil then return end
+				rawBySet[setId] = rawBySet[setId] or {}
+				local gIdx = #rawBySet[setId] + 1
+				rawBySet[setId][gIdx] = {}
+				local sPart = tonumber(sAttr.skillPart)
+				local mIdx = 0
+				for _, child in ipairs(skillNode) do
+					if type(child) == "table" and child.elem == "Gem" then
+						mIdx = mIdx + 1
+						local gAttr = type(child.attrib) == "table" and child.attrib or {}
+						local gPart = tonumber(gAttr.skillPart)
+						local gPartCalcs = tonumber(gAttr.skillPartCalcs)
+						if mIdx == 1 and sPart ~= nil then
+							gPart = sPart
+						end
+						if gPart ~= nil or gPartCalcs ~= nil then
+							rawBySet[setId][gIdx][mIdx] = { part = gPart, partCalcs = gPartCalcs }
+						end
+					end
+				end
+			end
+			for _, section in ipairs(root) do
+				if type(section) == "table" and section.elem == "Skills" then
+					for _, node in ipairs(section) do
+						if type(node) == "table" and node.elem == "Skill" then
+							collectSkillNode(node, 1)
+						elseif type(node) == "table" and node.elem == "SkillSet" then
+							local ssId = tonumber(type(node.attrib) == "table" and node.attrib.id) or 1
+							rawBySet[ssId] = rawBySet[ssId] or {}
+							for _, subNode in ipairs(node) do
+								collectSkillNode(subNode, ssId)
+							end
+						end
+					end
+				end
+			end
+			return rawBySet
+		end
+	end
 	local skillsBody = xmlText:match("<Skills[^>]*>(.-)</Skills>") or xmlText
 	local rawBySet = {}
 	local function parseSkillsBlock(block, setId)
@@ -5553,7 +5603,7 @@ local function parseRawXmlSkillParts(xmlText)
 		while true do
 			local sStart, sEnd, sAttrs, selfClose = block:find("<Skill%f[%s/>]([^>]-)(/?>)", pos)
 			if not sStart then break end
-			gIdx = gIdx + 1
+			local hasSource = readXmlAttrValue(sAttrs, "source") ~= nil
 			local sPart = tonumber(readXmlAttrValue(sAttrs, "skillPart"))
 			local inner = ""
 			if selfClose == "/>" then
@@ -5567,26 +5617,43 @@ local function parseRawXmlSkillParts(xmlText)
 					pos = sEnd + 1
 				end
 			end
-			local mIdx = 0
-			for gAttrs in inner:gmatch("<Gem%f[%s/>]([^>]-)/?>") do
-				mIdx = mIdx + 1
-				local gPart = tonumber(readXmlAttrValue(gAttrs, "skillPart"))
-				local gPartCalcs = tonumber(readXmlAttrValue(gAttrs, "skillPartCalcs"))
-				if mIdx == 1 and sPart ~= nil then
-					gPart = sPart
-				end
-				if gPart ~= nil or gPartCalcs ~= nil then
-					rawBySet[setId][gIdx] = rawBySet[setId][gIdx] or {}
-					rawBySet[setId][gIdx][mIdx] = { part = gPart, partCalcs = gPartCalcs }
+			if not hasSource then
+				gIdx = gIdx + 1
+				local mIdx = 0
+				for gAttrs in inner:gmatch("<Gem%f[%s/>]([^>]-)/?>") do
+					mIdx = mIdx + 1
+					local gPart = tonumber(readXmlAttrValue(gAttrs, "skillPart"))
+					local gPartCalcs = tonumber(readXmlAttrValue(gAttrs, "skillPartCalcs"))
+					if mIdx == 1 and sPart ~= nil then
+						gPart = sPart
+					end
+					if gPart ~= nil or gPartCalcs ~= nil then
+						rawBySet[setId][gIdx] = rawBySet[setId][gIdx] or {}
+						rawBySet[setId][gIdx][mIdx] = { part = gPart, partCalcs = gPartCalcs }
+					end
 				end
 			end
 		end
 	end
 	local hasSkillSet = false
-	for ssAttrs, ssInner in skillsBody:gmatch("<SkillSet%f[%s>]([^>]*)>(.-)</SkillSet>") do
+	local ssPos = 1
+	while true do
+		local ssStart, ssEnd, ssAttrs, ssClose = skillsBody:find("<SkillSet%f[%s/>]([^>]-)(/?>)", ssPos)
+		if not ssStart then break end
 		hasSkillSet = true
 		local ssId = tonumber(readXmlAttrValue(ssAttrs, "id")) or 1
-		parseSkillsBlock(ssInner, ssId)
+		if ssClose == "/>" then
+			rawBySet[ssId] = rawBySet[ssId] or {}
+			ssPos = ssEnd + 1
+		else
+			local closeStart, closeEnd = skillsBody:find("</SkillSet>", ssEnd + 1, true)
+			if closeStart then
+				parseSkillsBlock(skillsBody:sub(ssEnd + 1, closeStart - 1), ssId)
+				ssPos = closeEnd + 1
+			else
+				ssPos = ssEnd + 1
+			end
+		end
 	end
 	if not hasSkillSet then
 		parseSkillsBlock(skillsBody, 1)
