@@ -1487,6 +1487,15 @@ class RemoteHostStepExecutor:
 
             expected_cur = self.expected_cursor_getter()
             raw_created = wgen.get("processCreatedAt")
+            try:
+                created_int = (
+                    int(raw_created)
+                    if (raw_created is not None and not isinstance(raw_created, bool))
+                    else 0
+                )
+            except (TypeError, ValueError):
+                created_int = 0
+            has_created = created_int > 0
             wire_request = {
                 "protocolVersion": MECHANIC_STEP_PROTOCOL_VERSION,
                 "sessionId": session_id,
@@ -1504,8 +1513,10 @@ class RemoteHostStepExecutor:
                 "windowGen": {
                     "hwnd": hwnd,
                     "pid": pid,
-                    "processCreatedAt": int(raw_created) if raw_created is not None else None,
-                    "processCreatedAtAvailable": raw_created is not None,
+                    # Win32 FILETIME 为 64 位 100ns 时间戳（~1.34e17 > JS Number.MAX_SAFE_INTEGER 9.007e15），
+                    # 经 Electron/Node JSON.parse 透传数字会丢失低位精度导致 host.py 误报进程创建时间不匹配，必须以十进制字符串无损传输。
+                    "processCreatedAt": str(created_int) if has_created else None,
+                    "processCreatedAtAvailable": has_created,
                     "clientRect": {
                         "left": int(wgen["clientLeft"]),
                         "top": int(wgen["clientTop"]),

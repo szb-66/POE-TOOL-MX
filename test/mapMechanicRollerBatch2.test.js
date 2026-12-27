@@ -1666,3 +1666,234 @@ print(json.dumps({
     }
   }
 })
+
+test('Batch2 #11: 64 位 Win32 FILETIME processCreatedAt 跨 Node.js JSON 无损透传（防 > MAX_SAFE_INTEGER 舍入误杀）、真 PID 复用 100ns 级严格拦截与跨权限不可用兜底', async () => {
+  // 先在 Node.js 侧证实：真实 2026 Win32 FILETIME 超过 Number.MAX_SAFE_INTEGER，直接作为 JSON 数字会丢精度
+  const REAL_FILETIME_STR = '134428199780071985'
+  assert.notEqual(String(JSON.parse(REAL_FILETIME_STR)), REAL_FILETIME_STR, '原始 64 位 FILETIME 经 JS Number 解析必然丢精度')
+
+  // 1. RemoteHostStepExecutor 发出真实 64 位 FILETIME -> 经 Node.js JSON.parse/JSON.stringify 完整中转 -> 交由 host.py 校验与执行
+  const capturedWireJson = runPy(`
+import json, sys, threading, time
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import map_mechanic_roller as mmr
+
+captured = []
+class CaptureTransport:
+    def execute(self, step_req_id, wire_req, timeout_sec=2.0):
+        captured.append(wire_req)
+        return {
+            "state": "parked", "dispatchedPress": True, "cancelled": False,
+            "pressedOffsetMs": 65.0, "releasedOffsetMs": 96.0, "parkedOffsetMs": 145.0,
+            "finalCursor": wire_req.get("park") or wire_req["target"],
+            "errorCode": "", "errorMessage": "",
+        }
+    def cancel(self, **_kw):
+        pass
+
+wgen_real = {
+    "hwnd": 28707570, "pid": 45580, "processCreatedAt": 134428199780071985,
+    "clientLeft": 0, "clientTop": 40, "clientWidth": 3840, "clientHeight": 2036, "dpi": 168,
+}
+wgen_zero = {**wgen_real, "processCreatedAt": 0}
+wgen_none = {**wgen_real, "processCreatedAt": None}
+
+for idx, wg in enumerate((wgen_real, wgen_zero, wgen_none), start=1):
+    ex = mmr.RemoteHostStepExecutor(
+        stop_event=threading.Event(),
+        transport=CaptureTransport(),
+        cursor_getter=lambda: (500, 500),
+        guard_checker=lambda: (True, None, None),
+        window_gen_reader=lambda wg=wg: wg,
+        expected_cursor_getter=lambda: (500, 500),
+        expected_cursor_setter=lambda _p: None,
+        stop_on_mouse_move=False,
+    )
+    req = mmr.ActionStepRequest(
+        session_id=f"sess-ft-{idx}", generation=1, seq=1, action_type="click_currency",
+        currency_key="chaos", target_x=2200, target_y=850, park_x=1200, park_y=600,
+        allowed_bounds=(2100, 780, 2900, 960), window_gen=wg,
+        frame_captured_at=time.monotonic(), frame_deadline_mono=time.monotonic() + 2.0,
+    )
+    rc = ex.execute_step(req)
+    assert rc.ok, rc
+
+print(json.dumps({"captured": captured}))
+`)
+
+  // 经过 Node.js JSON.parse -> JSON.stringify 完整往返（复现 Electron 主进程 mechanicRollerManager + broker + pipeClient 真实边界）
+  const [wireReal, wireZero, wireNone] = capturedWireJson.captured
+  assert.equal(typeof wireReal.windowGen.processCreatedAt, 'string', '64 位 FILETIME 必须以十进制字符串发送以避开 JS double 精度丢失')
+  assert.equal(wireReal.windowGen.processCreatedAt, REAL_FILETIME_STR)
+  assert.equal(wireReal.windowGen.processCreatedAtAvailable, true)
+  assert.equal(wireZero.windowGen.processCreatedAt, null)
+  assert.equal(wireZero.windowGen.processCreatedAtAvailable, false)
+  assert.equal(wireNone.windowGen.processCreatedAt, null)
+  assert.equal(wireNone.windowGen.processCreatedAtAvailable, false)
+
+  const roundtrippedRealWire = JSON.stringify({
+    ...wireReal,
+    type: 'mechanic-step-execute',
+    requestId: '11111111-1111-4111-8111-111111111111'
+  })
+
+  // 2. 在 host.py 侧验证：无损 64 位字符串精确通过、差 1 tick (100ns) 的真 PID 复用被严拦、跨权限 None 首次锁定+后续防复用、反作弊双 None 仍可安全点击、非法格式被严拦
+  const hostRes = runPy(`
+import importlib.util, json, threading, uuid
+spec = importlib.util.spec_from_file_location("host_ft", ${JSON.stringify(HOST_PY)})
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+
+class LiveFiletimeApi:
+    def __init__(self, created_at):
+        self.cursor = (500, 500)
+        self.fg = {
+            "ok": True, "hwnd": 28707570, "pid": 45580, "processCreatedAt": created_at,
+            "title": "流放之路", "processName": "pathofexile_x64.exe", "isGameWindow": True,
+            "clientRect": {"left": 0, "top": 40, "width": 3840, "height": 2036}, "dpi": 168,
+        }
+        self.downs = 0
+    def inspect_foreground_window(self):
+        return dict(self.fg)
+    def get_cursor_pos(self):
+        return self.cursor
+    def set_cursor_pos(self, x, y):
+        self.cursor = (int(x), int(y))
+        return True
+    def nudge_mouse_hover(self, x, y):
+        return True
+    def mouse_left_down(self):
+        self.downs += 1
+    def mouse_left_up(self):
+        pass
+
+def run_step(sess, msg, receipts, ev):
+    ev.clear()
+    sess._handle_mechanic_step_execute(msg)
+    assert ev.wait(timeout=3.0)
+    return receipts[-1]
+
+api = LiveFiletimeApi(134428199780071985)
+receipts = []
+ev = threading.Event()
+sess = host.AutomationHostSession(${JSON.stringify(SCRIPTS_DIR)}, mechanic_input_api=api)
+class Ch:
+    def send(self, m):
+        if m.get("type") == "mechanic-step-receipt":
+            receipts.append(m)
+            ev.set()
+sess.channel = Ch()
+
+# 2a. 真实经 Node.js JSON 往返的 64 位字符串消息 -> 精确匹配通过并完成点击+停泊
+msg_real = json.loads(${JSON.stringify(roundtrippedRealWire)})
+r_ok = run_step(sess, msg_real, receipts, ev)
+assert r_ok["state"] == "parked" and r_ok["dispatchedPress"] is True, r_ok
+
+# 2b. 仅相差 1 tick (100ns) 的真实 PID 复用 -> 必须严格拒绝且不增加点击次数
+api.fg["processCreatedAt"] = 134428199780071986
+msg_reused = {**msg_real, "requestId": str(uuid.uuid4()), "seq": 2, "expectedCursor": {"x": 1200, "y": 600}}
+r_reused = run_step(sess, msg_reused, receipts, ev)
+assert r_reused["state"] == "not_dispatched" and r_reused["errorCode"] == "window_changed", r_reused
+assert api.downs == 1
+
+# 2c. 跨权限 worker 拿不到 processCreatedAt (None + Available=False)，host.py 可读取 -> 第 1 步锁定，第 2 步同进程放行，第 3 步 PID 复用严拦
+api.fg["processCreatedAt"] = 134428199780071985
+base_unavail = {
+    **msg_real,
+    "sessionId": "sess-unavail-pin",
+    "windowGen": {**msg_real["windowGen"], "processCreatedAt": None, "processCreatedAtAvailable": False},
+    "expectedCursor": {"x": 1200, "y": 600},
+}
+r_pin1 = run_step(sess, {**base_unavail, "requestId": str(uuid.uuid4()), "seq": 1}, receipts, ev)
+assert r_pin1["state"] == "parked" and r_pin1["dispatchedPress"] is True, r_pin1
+r_pin2 = run_step(sess, {**base_unavail, "requestId": str(uuid.uuid4()), "seq": 2}, receipts, ev)
+assert r_pin2["state"] == "parked" and r_pin2["dispatchedPress"] is True, r_pin2
+api.fg["processCreatedAt"] = 134428199780071999
+r_pin3 = run_step(sess, {**base_unavail, "requestId": str(uuid.uuid4()), "seq": 3}, receipts, ev)
+assert r_pin3["state"] == "not_dispatched" and r_pin3["errorCode"] == "window_changed", r_pin3
+
+# 2d. 极端反作弊场景：worker 与 host.py 均返回 None -> 仍凭同 HWND + PID + 标题/进程名 + 客户区 + DPI 安全放行
+api.fg["processCreatedAt"] = None
+base_both_none = {**base_unavail, "sessionId": "sess-both-none"}
+r_both_none = run_step(sess, {**base_both_none, "requestId": str(uuid.uuid4()), "seq": 1}, receipts, ev)
+assert r_both_none["state"] == "parked" and r_both_none["dispatchedPress"] is True, r_both_none
+
+# 2e. 非法格式（0/负数/非纯数字/矛盾标记/超 63 位范围）一律 INVALID_WINDOW_GEN 拒收
+for bad_wg in (
+    {**msg_real["windowGen"], "processCreatedAt": "0", "processCreatedAtAvailable": True},
+    {**msg_real["windowGen"], "processCreatedAt": "-123", "processCreatedAtAvailable": True},
+    {**msg_real["windowGen"], "processCreatedAt": "123abc", "processCreatedAtAvailable": True},
+    {**msg_real["windowGen"], "processCreatedAt": "9223372036854775808", "processCreatedAtAvailable": True},
+    {**msg_real["windowGen"], "processCreatedAt": "134428199780071985", "processCreatedAtAvailable": False},
+    {**msg_real["windowGen"], "processCreatedAt": None, "processCreatedAtAvailable": True},
+):
+    r_bad = run_step(sess, {**msg_real, "requestId": str(uuid.uuid4()), "sessionId": "sess-bad", "seq": 1, "windowGen": bad_wg}, receipts, ev)
+    assert r_bad["state"] == "not_dispatched" and r_bad["errorCode"] == "INVALID_WINDOW_GEN", (bad_wg, r_bad)
+
+sess.mechanic_executor.close()
+print(json.dumps({"ok": True, "downs": api.downs}))
+`)
+  assert.equal(hostRes.ok, true)
+  assert.equal(hostRes.downs, 4)
+
+  // 3. 真实 Windows 命名管道端到端验证 broker.js <-> host.py 接受 64 位字符串 processCreatedAt
+  if (process.platform === 'win32') {
+    const pipeName = createSessionPipeName()
+    const descriptor = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      pipeName,
+      parentProcessId: process.pid,
+      resourceRoot: SCRIPTS_DIR
+    }), 'utf8').toString('base64')
+
+    const hostProc = spawn(PYTHON_EXE, ['-B', HOST_PY, '--descriptor-base64', descriptor], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+    })
+
+    const broker = new ElevatedAutomationBroker({
+      platform: 'win32',
+      resolveRuntime: async () => ({ pythonPath: PYTHON_EXE, hostPath: HOST_PY, resourceRoot: SCRIPTS_DIR }),
+      launchHost: async () => ({ processId: hostProc.pid }),
+      connectHost: ({ pipeName: p, expectedHostProcessId }) => connectNamedPipeHost({ pipeName: p, expectedHostProcessId, timeoutMs: 8000 }),
+      createPipeName: () => pipeName,
+      probeCurrentElevated: async () => false,
+      probeGameElevation: async () => 'elevated'
+    })
+
+    try {
+      await broker.ensureConnected()
+      // 传入 64 位字符串 processCreatedAt（越界坐标确保只走到协议校验不触碰真实前台窗口，验证不再报 INVALID_WINDOW_GEN）
+      const rcStr = await broker.executeMechanicStep({
+        sessionId: 'e2e-ft-str',
+        generation: 1,
+        seq: 1,
+        action: 'click_currency',
+        currencyKey: 'chaos',
+        target: { x: 9999, y: 9999 },
+        allowedBounds: [100, 100, 200, 200],
+        windowGen: {
+          hwnd: 28707570,
+          pid: 45580,
+          processCreatedAt: REAL_FILETIME_STR,
+          processCreatedAtAvailable: true,
+          clientRect: { left: 0, top: 40, width: 3840, height: 2036 },
+          dpi: 168
+        },
+        frameRemainingMs: 800,
+        timing: { hoverSettleMs: 65, clickHoldMs: 30, postClickDwellMs: 45 }
+      })
+      assert.equal(rcStr.state, 'not_dispatched')
+      assert.equal(rcStr.errorCode, 'TARGET_OUT_OF_BOUNDS', '64 位字符串 processCreatedAt 应通过协议校验，仅因故意越界坐标报 TARGET_OUT_OF_BOUNDS')
+    } finally {
+      await broker.shutdown()
+      if (hostProc.exitCode === null) {
+        await new Promise(resolve => {
+          const t = setTimeout(() => { try { hostProc.kill() } catch {} resolve() }, 1500)
+          hostProc.once('close', () => { clearTimeout(t); resolve() })
+        })
+      }
+    }
+  }
+})

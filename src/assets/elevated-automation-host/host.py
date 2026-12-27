@@ -1402,6 +1402,9 @@ def validate_game_window_targets_sync_message(message):
     }
 
 
+_POSITIVE_DECIMAL_INT_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+
+
 def _strict_int(value, code, message, *, min_value=-32768, max_value=32767):
     if type(value) is not int or not (min_value <= value <= max_value):
         raise HostBoundaryError(code, message)
@@ -1512,15 +1515,27 @@ def validate_mechanic_step_execute_message(message):
     pid = _strict_int(raw_win.get("pid"), "INVALID_WINDOW_GEN", "windowGen.pid 无效", min_value=1, max_value=0xFFFFFFFF)
     raw_created = raw_win.get("processCreatedAt")
     raw_created_avail = raw_win.get("processCreatedAtAvailable")
+    if raw_created_avail is not None and type(raw_created_avail) is not bool:
+        raise HostBoundaryError("INVALID_WINDOW_GEN", "windowGen.processCreatedAtAvailable 必须为布尔值")
     if raw_created is None:
         if raw_created_avail is not False:
             raise HostBoundaryError("INVALID_WINDOW_GEN", "windowGen.processCreatedAt 缺失且未标注不可用")
         process_created_at = None
     else:
-        process_created_at = _strict_int(
-            raw_created, "INVALID_WINDOW_GEN", "windowGen.processCreatedAt 必须为正整数",
-            min_value=1, max_value=(1 << 63) - 1,
-        )
+        if raw_created_avail is False:
+            raise HostBoundaryError("INVALID_WINDOW_GEN", "windowGen.processCreatedAt 与 processCreatedAtAvailable 状态冲突")
+        if type(raw_created) is str:
+            if not _POSITIVE_DECIMAL_INT_RE.fullmatch(raw_created):
+                raise HostBoundaryError("INVALID_WINDOW_GEN", "windowGen.processCreatedAt 必须为正整数")
+            parsed_created = int(raw_created)
+            if not (1 <= parsed_created <= (1 << 63) - 1):
+                raise HostBoundaryError("INVALID_WINDOW_GEN", "windowGen.processCreatedAt 超出有效范围")
+            process_created_at = parsed_created
+        else:
+            process_created_at = _strict_int(
+                raw_created, "INVALID_WINDOW_GEN", "windowGen.processCreatedAt 必须为正整数",
+                min_value=1, max_value=(1 << 63) - 1,
+            )
 
     raw_rect = raw_win.get("clientRect")
     if not _plain_object(raw_rect) or set(raw_rect) != {"left", "top", "width", "height"}:
@@ -1828,7 +1843,8 @@ class Win32MechanicInputApi:
                     if self.kernel32.GetProcessTimes(
                         hproc, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
                     ):
-                        created_at = (int(ct.dwHighDateTime) << 32) | int(ct.dwLowDateTime)
+                        created_val = (int(ct.dwHighDateTime) << 32) | int(ct.dwLowDateTime)
+                        created_at = created_val if created_val > 0 else None
             finally:
                 self.kernel32.CloseHandle(hproc)
         if not pname:

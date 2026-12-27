@@ -606,7 +606,8 @@ def get_process_creation_time(pid):
             ctypes.byref(user_t),
         ):
             return None
-        return (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+        created_val = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+        return created_val if created_val > 0 else None
     except Exception:
         return None
     finally:
