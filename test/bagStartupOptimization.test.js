@@ -904,3 +904,108 @@ test('BagRuntimeController: 启动检测与开仓就绪自动非阻塞预热 loc
 
   await controller.cleanupBagProcesses()
 })
+
+test('BagRuntimeController & WindowActivationService: UAC 点否后给出游戏内恢复指引且不锁死重试', async (t) => {
+  // 1. WindowActivationService.activateGame 透传 uacCancelled 与清晰指引，且不误报杀软/UIPI 遥测
+  const blockedEvents = []
+  const service = new WindowActivationService({
+    platform: 'win32',
+    pythonPathProvider: () => 'fake-python.exe',
+    gameWindowRegistry: {
+      getTitles: () => ['流放之路'],
+      getProcessNames: () => ['PathOfExile_x64.exe']
+    },
+    onElevationBlocked: reason => blockedEvents.push(reason),
+    activateWindowsGame: async () => ({
+      success: false,
+      code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH,
+      uacCancelled: true,
+      message: '您取消了管理员授权，无法向管理员权限游戏发送点击；请重新触发并在系统弹窗中点“是”，或右键以管理员身份运行流放助手'
+    })
+  })
+  const actRes = await service.activateGame({ source: 'bag-auto-stash' })
+  assert.equal(actRes.success, false)
+  assert.equal(actRes.code, WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH)
+  assert.equal(actRes.uacCancelled, true)
+  assert.match(actRes.message, /以管理员身份运行流放助手/)
+  assert.deepEqual(blockedEvents, [], 'UAC 用户取消不得误记入 elevationBlocked 遥测')
+
+  // 2. BagRuntimeController 在窗口激活或 Worker 阶段因 UAC 点否失败时，向游戏内浮层发出清晰恢复提示且再次触发可直接恢复
+  const notices = []
+  let activateAttempt = 0
+  let workerAttempt = 0
+  const { controller, config } = createBagControllerHarness(t, {
+    broker: null,
+    spawnWorker: async () => {
+      workerAttempt += 1
+      if (workerAttempt === 1) {
+        throw Object.assign(new Error('用户取消了管理员授权'), { code: 'ELEVATION_CANCELLED' })
+      }
+      const child = createFakeWorkerChild()
+      setImmediate(() => child.stdout.emit('data', 'EVENT {"event":"worker-ready","modelPreloaded":true}\n'))
+      return child
+    }
+  })
+  controller.mechanicFeedbackOverlay = {
+    showGameNotice: payload => notices.push(payload)
+  }
+  controller.bagWindowApi = {
+    ...controller.bagWindowApi,
+    activateGameWindow: async () => {
+      activateAttempt += 1
+      if (activateAttempt === 1) {
+        return {
+          success: false,
+          code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH,
+          uacCancelled: true,
+          message: '您取消了管理员授权，请重新触发并在弹窗中点“是”'
+        }
+      }
+      return { success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED }
+    }
+  }
+
+  const fakePython = {
+    detectPythonPath: () => 'fake-python.exe',
+    resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' })
+  }
+  await controller.startDetection(fakePython, config)
+  await controller.stashWarmupPending
+  workerAttempt = 0
+  controller.applyDetectionState({
+    ready: true,
+    stashReady: true,
+    foreground: true,
+    gameBounds: { x: 0, y: 0, width: 1920, height: 1080 }
+  })
+
+  // 第一次点击：激活阶段 UAC 点否
+  const first = await controller.startStashProcess(fakePython, null)
+  assert.equal(first.success, false)
+  assert.equal(first.errorCode, WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH)
+  assert.equal(first.uacCancelled, true)
+  assert.equal(controller.session.stashing, false, '激活阶段 UAC 点否后必须释放 stashing 状态')
+  assert.equal(notices.length, 1)
+  assert.equal(notices[0].badge, '需要授权')
+  assert.match(notices[0].detail, /点“是”.*管理员身份运行流放助手/)
+
+  // 第二次点击：激活通过，但 Worker 启动阶段 UAC 点否
+  const second = await controller.startStashProcess(fakePython, null)
+  assert.equal(second.success, false)
+  assert.equal(second.errorCode, 'ELEVATION_CANCELLED')
+  assert.equal(second.uacCancelled, true)
+  assert.equal(controller.session.stashing, false, 'Worker 阶段 UAC 点否后必须释放 stashing 状态')
+  assert.equal(notices.length, 2)
+  assert.equal(notices[1].badge, '需要授权')
+
+  // 第三次点击：用户点“是”批准授权 -> 立即正常启动自动入库
+  const third = await controller.startStashProcess(fakePython, null)
+  assert.equal(third.success, true)
+  assert.equal(third.worker, true)
+
+  // 3. IPC 装配契约：registerBagHandlers 必须透传 mechanicFeedbackOverlay
+  const ipcIndexSource = fs.readFileSync(path.join(process.cwd(), 'electron/modules/ipc/index.js'), 'utf8')
+  assert.match(ipcIndexSource, /registerBagHandlers\([\s\S]*?mechanicFeedbackOverlay,/)
+
+  await controller.cleanupBagProcesses()
+})

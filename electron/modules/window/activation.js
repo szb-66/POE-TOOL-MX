@@ -459,7 +459,12 @@ export async function activateWindowsGameWindow({
         return { success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED, target }
       } catch (error) {
         if (error?.code === 'ELEVATION_CANCELLED') {
-          return { success: false, code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH, uacCancelled: true }
+          return {
+            success: false,
+            code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH,
+            uacCancelled: true,
+            message: '您取消了管理员授权，无法向管理员权限游戏发送点击；请重新触发并在系统弹窗中点“是”，或右键以管理员身份运行流放助手'
+          }
         }
         if (error?.code === 'ELEVATION_BLOCKED_BY_AV') {
           return { success: false, code: WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED }
@@ -592,6 +597,7 @@ export class WindowActivationService {
     const response = {
       success: Boolean(result?.success),
       code: result?.code || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR,
+      ...(result?.uacCancelled === true ? { uacCancelled: true } : {}),
       ...(result?.message ? { message: String(result.message) } : {}),
       ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {})
     }

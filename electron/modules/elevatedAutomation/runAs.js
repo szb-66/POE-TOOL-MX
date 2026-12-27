@@ -120,10 +120,14 @@ function interpretLauncherPayload(payload) {
   const winError = Number(payload.winError || 0)
 
   if (reason === 'USER_CANCELLED' || winError === 1223) {
-    throw new ElevatedRunAsError('ELEVATION_CANCELLED', '用户取消了管理员授权，无法向管理员权限游戏发送操作', {
-      reason: 'USER_CANCELLED',
-      winError: 1223
-    })
+    throw new ElevatedRunAsError(
+      'ELEVATION_CANCELLED',
+      '用户取消了管理员授权，无法向管理员权限游戏发送操作；请重新触发并在系统弹窗中点“是”，或右键以管理员身份运行流放助手',
+      {
+        reason: 'USER_CANCELLED',
+        winError: 1223
+      }
+    )
   }
 
   if (reason === 'FILE_MISSING') {
@@ -188,10 +192,14 @@ export async function launchElevatedHost(invocation, { execFileImpl = execFileAs
     }
 
     if (cancelled(error)) {
-      throw new ElevatedRunAsError('ELEVATION_CANCELLED', '用户取消了管理员授权，无法向管理员权限游戏发送操作', {
-        reason: 'USER_CANCELLED',
-        winError: 1223
-      })
+      throw new ElevatedRunAsError(
+        'ELEVATION_CANCELLED',
+        '用户取消了管理员授权，无法向管理员权限游戏发送操作；请重新触发并在系统弹窗中点“是”，或右键以管理员身份运行流放助手',
+        {
+          reason: 'USER_CANCELLED',
+          winError: 1223
+        }
+      )
     }
 
     if (isTimeoutError(error)) {

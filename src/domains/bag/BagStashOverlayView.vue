@@ -64,6 +64,7 @@ const state = ref({
   label: '自动入库'
 })
 const starting = ref(false)
+const lastStartError = ref('')
 const hydrated = ref(false)
 const overlayShell = ref(null)
 const hovered = ref(false)
@@ -111,7 +112,8 @@ const buttonText = computed(() => {
 
 const overlayTitle = computed(() => {
   if (state.value.stashing) return '入库中'
-  return state.value.disabled ? displayDisabledReason.value : '点击执行自动入库'
+  if (state.value.disabled) return displayDisabledReason.value
+  return lastStartError.value || '点击执行自动入库'
 })
 
 const buttonAriaLabel = computed(() => {
@@ -154,6 +156,7 @@ function applyState(snapshot) {
     // 若刚结束入库状态则在隐藏态收回到标准按钮尺寸，确保下次显示尺寸一步到位；同时复位抓手悬停/拖拽态。
     const wasStashing = Boolean(state.value.stashing)
     starting.value = false
+    lastStartError.value = ''
     hovered.value = false
     dragging.value = false
     state.value = {
@@ -172,7 +175,10 @@ function applyState(snapshot) {
     hovered.value = false
     dragging.value = false
   }
-  if (snapshot.stashing) starting.value = false
+  if (snapshot.stashing) {
+    starting.value = false
+    lastStartError.value = ''
+  }
   if (hydrated.value) void nextTick(syncGeometry)
 }
 
@@ -184,12 +190,15 @@ watch([starting, buttonText], () => {
 async function startStash() {
   if (!state.value.visible || state.value.disabled || starting.value) return
   starting.value = true
+  lastStartError.value = ''
   try {
     const result = await electronApi.bag.startStash()
     if (!result?.success) {
+      const message = result?.error || '启动入库失败'
+      lastStartError.value = message
       state.value = {
         ...state.value,
-        disabledReason: result?.error || '启动入库失败'
+        disabledReason: message
       }
     }
   } finally {

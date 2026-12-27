@@ -8,7 +8,7 @@
  */
 
 export const UAC_CANCELLED_GAME_NOTICE =
-  '游戏以管理员权限运行，未授权提权时部分全局快捷键可能被系统拦截'
+  '游戏以管理员权限运行，未授权提权时部分全局快捷键与自动操作会被系统拦截；重新点击功能并在弹窗中点“是”，或以管理员身份运行流放助手即可恢复'
 
 export function isUacCancelledError(error) {
   if (!error) return false

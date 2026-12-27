@@ -254,6 +254,7 @@ export class BagRuntimeController {
     this.interfaceDetection = null
     this.automationLock = null
     this.loadingFeedback = null
+    this.mechanicFeedbackOverlay = null
     this.mapTracker = null
     this.featureUsage = null
     this.onboardingTelemetry = null
@@ -275,6 +276,7 @@ export class BagRuntimeController {
     this.interfaceDetection = shared.interfaceDetection
     this.automationLock = shared.automationLock
     this.loadingFeedback = shared.loadingFeedback
+    this.mechanicFeedbackOverlay = shared.mechanicFeedbackOverlay || null
     this.mapTracker = shared.mapTracker
     this.featureUsage = shared.featureUsage || null
     this.onboardingTelemetry = shared.onboardingTelemetry || null
@@ -898,12 +900,64 @@ export class BagRuntimeController {
 
     const runToken = ++this.stashRunToken
     const isRunCurrent = () => runToken === this.stashRunToken
-    const abortBeforeLaunch = (response) => {
+    const notifyStashStartFailure = (response) => {
+      if (!response || response.success || response.canceled) return
+      const overlay = this.mechanicFeedbackOverlay
+      if (!overlay || typeof overlay.showGameNotice !== 'function') return
+      const code = String(response.errorCode || '').trim()
+      const isUacCancelled = response.uacCancelled === true || code === 'ELEVATION_CANCELLED'
+      const isPrivilegeMismatch = code === 'privilege-mismatch'
+      const isElevationBlocked = code === 'ELEVATION_BLOCKED_BY_AV' || code === 'elevation-blocked'
+      let payload
+      if (isUacCancelled) {
+        payload = {
+          tone: 'warning',
+          badge: '需要授权',
+          title: '未允许管理员授权，自动入库已暂停',
+          detail: '再次点击「自动入库」并在系统弹窗中点“是”，或右键以管理员身份运行流放助手',
+          durationMs: 5500
+        }
+      } else if (isPrivilegeMismatch) {
+        payload = {
+          tone: 'warning',
+          badge: '权限受限',
+          title: '自动入库需要管理员授权',
+          detail: response.error || '游戏以管理员权限运行，请重新点击并在弹窗中点“是”，或以管理员身份运行流放助手',
+          durationMs: 5500
+        }
+      } else if (isElevationBlocked) {
+        payload = {
+          tone: 'warning',
+          badge: '安全拦截',
+          title: '管理员授权疑似被安全软件拦截',
+          detail: '请切回流放助手查看解决方法，或右键以管理员身份运行流放助手',
+          durationMs: 5500
+        }
+      } else {
+        payload = {
+          tone: 'warning',
+          badge: '自动入库',
+          title: '自动入库启动失败',
+          detail: String(response.error || '请检查游戏窗口与权限设置后重试'),
+          durationMs: 4200
+        }
+      }
+      try {
+        overlay.showGameNotice({
+          ...payload,
+          ...(this.latestDetectionState?.gameBounds ? { gameBounds: this.latestDetectionState.gameBounds } : {})
+        })
+      } catch {
+        // 游戏内轻提示失败不阻断入库主流程返回
+      }
+    }
+    const abortBeforeLaunch = (response, { notify = false } = {}) => {
       if (isRunCurrent()) {
         this.session.finishStash()
         this.automationLock?.release('自动入库')
         this.syncBagOverlay()
       }
+      if (notify) notifyStashStartFailure(response)
       return response
     }
 
@@ -911,7 +965,7 @@ export class BagRuntimeController {
     try {
       activation = await this.bagWindowApi.activateGameWindow('bag-auto-stash')
     } catch (error) {
-      return abortBeforeLaunch({ success: false, error: error?.message || '启动自动入库失败' })
+      return abortBeforeLaunch({ success: false, error: error?.message || '启动自动入库失败' }, { notify: true })
     }
     if (!isRunCurrent() || !this.moduleRunning) {
       return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
@@ -919,9 +973,10 @@ export class BagRuntimeController {
     if (!activation.success) {
       return abortBeforeLaunch({
         success: false,
-        error: this.bagWindowApi.describeGameActivationFailure(activation.code),
-        errorCode: activation.code
-      })
+        error: activation.message || this.bagWindowApi.describeGameActivationFailure(activation.code),
+        errorCode: activation.code,
+        ...(activation.uacCancelled === true ? { uacCancelled: true } : {})
+      }, { notify: true })
     }
 
     let prepared
@@ -1052,8 +1107,9 @@ export class BagRuntimeController {
         return abortBeforeLaunch({
           success: false,
           error: workerError.message || '高权限入库启动失败',
-          errorCode: workerError.code
-        })
+          errorCode: workerError.code,
+          ...(workerError.code === 'ELEVATION_CANCELLED' ? { uacCancelled: true } : {})
+        }, { notify: true })
       }
     }
 

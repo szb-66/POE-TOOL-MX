@@ -121,6 +121,7 @@ export function registerIpcHandlers(dependencies) {
     interfaceDetection,
     automationLock,
     loadingFeedback,
+    mechanicFeedbackOverlay,
     mapTracker,
     elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     localizationRuntime: dependencies.localizationRuntime,
