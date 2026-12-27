@@ -1089,3 +1089,580 @@ test('Batch2 #6: Windows 真实命名管道端到端验证 host.py <-> broker.js
     }
   }
 })
+
+test('Batch2 #7 (P0-1): elevated_host 停机在 Host 释放确认前即使 Worker 提前发 stopped 也绝不提前释锁或恢复 idle，超时保持 stopping 与锁保护', async () => {
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+
+  const broker = new EventEmitter()
+  broker.currentElevatedCache = false
+  broker.isCurrentProcessElevated = async () => false
+  broker.hasActiveConnection = () => true
+  broker.supportsMechanicStep = () => true
+  broker.shouldUseElevatedHost = async () => true
+  broker.ensureConnected = async () => ({ capabilities: ['hotkey-bridge', 'mechanic-step-v1'] })
+  broker.executeMechanicStep = async () => ({ state: 'released', dispatchedPress: true })
+
+  let resolveCancelCall = null
+  let cancelMode = 'timeout'
+  broker.cancelMechanicStep = () => new Promise(resolve => {
+    resolveCancelCall = resolve
+    if (cancelMode === 'confirm') {
+      setImmediate(() => resolve({ success: true, connected: true, cancelled: true, inputReleased: true }))
+    }
+  })
+
+  const lock = new AutomationLock()
+  const worker = makeFakeVisionWorker(81001, { autoRespond: false })
+  worker.stdin.on('data', chunk => {
+    for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+      const msg = JSON.parse(line)
+      if (msg.cmd === 'roll') {
+        worker.stdout.write(`EVENT ${JSON.stringify({ event: 'started', runId: msg.runId, maxOperations: 50 })}\n`)
+      } else if (msg.cmd === 'stop') {
+        // 模拟 Worker 5ms 后先发 stop_ack + stopped，而 Host 取消仍挂起未返回
+        setTimeout(() => {
+          worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stop_ack', requestId: msg.requestId, inputFrozen: true, inputReleased: true })}\n`)
+          worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: '已手动停止', operations: 1 })}\n`)
+        }, 5)
+      } else if (msg.cmd === 'shutdown') {
+        worker.exitCode = 0
+        worker.emit('close', 0)
+      }
+    }
+  })
+
+  const stoppedBroadcasts = []
+  const mgr = new MapMechanicRollerManager({
+    platform: 'win32',
+    automationLock: lock,
+    elevatedAutomation: () => broker,
+    python: { resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' }) },
+    resolveScriptPath: () => 'fake_mechanic.py',
+    spawnWorker: () => worker,
+    stopProcess: async child => { child.kill(); return true },
+    onStatus: payload => {
+      if (payload?.event === 'stopped') stoppedBroadcasts.push(payload)
+    }
+  })
+
+  try {
+    mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+    const startRes = await mgr.start({ config: cfg, preset: cfg.presets[0], triggerSource: 'hotkey' })
+    assert.equal(startRes.success, true)
+    assert.equal(startRes.inputMode, 'elevated_host')
+    assert.equal(lock.getState().owner, 'map-mechanic-roller')
+
+    // 触发停机：Worker 5ms 后先发 stopped，但 Host cancel 挂起
+    const stopPromise = mgr.stop('shortcut')
+    await new Promise(r => setTimeout(r, 35))
+
+    // Host 确认前：绝不可恢复 idle、绝不可释放锁、绝不可广播 stopped
+    assert.notEqual(mgr.status, 'idle', 'Host 确认释放前绝不可恢复 idle')
+    assert.equal(mgr.status, 'stopping')
+    assert.equal(lock.getState().owner, 'map-mechanic-roller', 'Host 确认释放前绝不可释放互斥锁')
+    assert.equal(stoppedBroadcasts.length, 0, 'Host 确认释放前绝不可广播 stopped')
+    const hijackBefore = lock.acquire('other-automation')
+    assert.equal(hijackBefore.success, false, 'Host 确认释放前其他模块绝不可抢占互斥锁')
+
+    // Host 最终取消超时失败 -> 必须维持 stopping 与互斥锁保护，返回 HOST_CANCEL_UNCONFIRMED
+    resolveCancelCall({
+      success: false,
+      connected: true,
+      cancelled: false,
+      inputReleased: false,
+      errorCode: 'MECHANIC_CANCEL_TIMEOUT',
+      error: 'Host 取消超时'
+    })
+    const stopRes = await stopPromise
+    assert.equal(stopRes.success, false)
+    assert.equal(stopRes.errorCode, 'HOST_CANCEL_UNCONFIRMED')
+    assert.equal(mgr.status, 'stopping', 'Host 取消未确认失败后必须维持 stopping 状态')
+    assert.equal(lock.getState().owner, 'map-mechanic-roller', 'Host 取消未确认失败后绝不可释放互斥锁')
+    assert.equal(stoppedBroadcasts.length, 0, 'Host 取消未确认失败后绝不可广播 stopped')
+    const hijackAfter = lock.acquire('other-automation')
+    assert.equal(hijackAfter.success, false, 'Host 取消未确认后其他模块仍不可抢锁')
+
+    // 再次发起 stop() 且本次 Host 确认已释放 -> 正常收口释放锁、恢复 idle 并广播 stopped
+    cancelMode = 'confirm'
+    const retryStopRes = await mgr.stop('retry_confirm')
+    assert.equal(retryStopRes.success, true)
+    assert.equal(mgr.status, 'idle')
+    assert.equal(lock.getState().owner, '', 'Host 确认释放后应释放互斥锁')
+    assert.equal(lock.getState().locked, false)
+    assert.equal(stoppedBroadcasts.length, 1, 'Host 确认释放后应补发 stopped 事件')
+  } finally {
+    cancelMode = 'confirm'
+    if (typeof resolveCancelCall === 'function') {
+      try { resolveCancelCall({ success: true, connected: true, cancelled: true, inputReleased: true }) } catch {}
+    }
+    await mgr.cleanup()
+  }
+})
+
+test('Batch2 #8 (P1-3 & P1-4): stop() 并发调用单飞合并保护健康慢 OCR，且 _resolveInputChannelForStart 透传有效 pythonPath 并对探测异常 fail-closed', async () => {
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+
+  // 1. P1-3: Stop #1 收到合法 stop_ack 后 10ms 并发触发 Stop #2，健康慢 OCR 不被误杀、PID 不变、_pendingDrainedStops === 1
+  {
+    const broker = new EventEmitter()
+    broker.currentElevatedCache = false
+    broker.isCurrentProcessElevated = async () => false
+    broker.hasActiveConnection = () => false
+    broker.shouldUseElevatedHost = async () => false
+
+    let spawnCount = 0
+    const worker = makeFakeVisionWorker(82001, { autoRespond: false })
+    let stopCmdCount = 0
+    worker.stdin.on('data', chunk => {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+        const msg = JSON.parse(line)
+        if (msg.cmd === 'roll') {
+          worker.stdout.write(`EVENT ${JSON.stringify({ event: 'started', runId: msg.runId, maxOperations: 50 })}\n`)
+        } else if (msg.cmd === 'stop') {
+          stopCmdCount += 1
+          // 收到 stop 后立即回 stop_ack，但模拟慢 OCR 推理 350ms 后才发 stopped
+          worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stop_ack', requestId: msg.requestId, inputFrozen: true, inputReleased: true })}\n`)
+          setTimeout(() => {
+            worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: '慢 OCR 排空结束', operations: 1 })}\n`)
+          }, 350)
+        } else if (msg.cmd === 'shutdown') {
+          worker.exitCode = 0
+          worker.emit('close', 0)
+        }
+      }
+    })
+
+    const mgr = new MapMechanicRollerManager({
+      platform: 'win32',
+      elevatedAutomation: () => broker,
+      stopGraceMs: 80,
+      python: { resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'C:/fake/python.exe' }) },
+      resolveScriptPath: () => 'fake_mechanic.py',
+      spawnWorker: () => { spawnCount += 1; return worker },
+      stopProcess: async child => { child.kill(); return true }
+    })
+
+    try {
+      mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+      const startRes1 = await mgr.start({ config: cfg, preset: cfg.presets[0], triggerSource: 'hotkey' })
+      assert.equal(startRes1.success, true)
+      const pidBefore = mgr.worker.pid
+
+      // 并发触发 Stop #1 与 10ms 后的 Stop #2
+      const p1 = mgr.stop('shortcut')
+      await new Promise(r => setTimeout(r, 10))
+      const p2 = mgr.stop('ui_stop')
+      const [r1, r2] = await Promise.all([p1, p2])
+
+      assert.equal(r1.success, true)
+      assert.equal(r2.success, true)
+      assert.equal(r1.workerPreserved, true)
+      assert.equal(r2.workerPreserved, true)
+      assert.equal(stopCmdCount, 1, '并发 stop() 应单飞合并，绝不重复发 stop 覆盖 _stopAcked')
+      assert.equal(worker.killed, false, '健康慢 OCR Worker 绝不能因并发 stop() 被误杀')
+      assert.equal(mgr.worker?.pid, pidBefore, '慢 OCR Worker PID 必须保持不变')
+      assert.equal(mgr._pendingDrainedStops, 1, '_pendingDrainedStops 必须严格等于 1，绝不可双增')
+
+      // 等待慢 OCR 迟到 stopped 排空后，再次启动可正常成功且仍复用同一 Worker
+      await new Promise(r => setTimeout(r, 400))
+      assert.equal(mgr._pendingDrainedStops, 0)
+      const startRes2 = await mgr.start({ config: cfg, preset: cfg.presets[0], triggerSource: 'hotkey' })
+      assert.equal(startRes2.success, true)
+      assert.equal(spawnCount, 1)
+      assert.equal(mgr.worker.pid, pidBefore)
+    } finally {
+      await mgr.cleanup()
+    }
+  }
+
+  // 2. P1-4: 透传非空 pythonPath，且 shouldUseElevatedHost 抛异常时 fail-closed 拒启（绝不静默切回 local）
+  {
+    const seenPythonPaths = []
+    let throwOnProbe = false
+    const broker = new EventEmitter()
+    broker.currentElevatedCache = false
+    broker.isCurrentProcessElevated = async () => false
+    broker.hasActiveConnection = () => false
+    broker.shouldUseElevatedHost = async (opts = {}) => {
+      seenPythonPaths.push(opts.pythonPath)
+      if (throwOnProbe) {
+        throw new Error('WMI/elevation probe crashed')
+      }
+      return false
+    }
+
+    const worker = makeFakeVisionWorker(82002)
+    const mgr = new MapMechanicRollerManager({
+      platform: 'win32',
+      elevatedAutomation: () => broker,
+      python: { resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'C:/fake/runtime/python.exe' }) },
+      resolveScriptPath: () => 'fake_mechanic.py',
+      spawnWorker: () => worker,
+      stopProcess: async child => { child.kill(); return true }
+    })
+
+    try {
+      mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+      // 先预热使 worker 存活，再 start() 验证仍透传非空 pythonPath
+      await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+      const okStart = await mgr.start({ config: cfg, preset: cfg.presets[0], triggerSource: 'hotkey' })
+      assert.equal(okStart.success, true)
+      assert.equal(seenPythonPaths[0], 'C:/fake/runtime/python.exe', 'start() 即使 worker 已存活也必须透传有效 pythonPath')
+      await mgr.stop('test')
+
+      // 注入探测异常 -> 必须 fail-closed 拒启，绝不退回 local、绝不下发 roll
+      const rollCountBefore = worker.commands.filter(c => c.cmd === 'roll').length
+      throwOnProbe = true
+      const failStart = await mgr.start({ config: cfg, preset: cfg.presets[0], triggerSource: 'hotkey' })
+      assert.equal(failStart.success, false, 'shouldUseElevatedHost 抛异常必须 fail-closed 拒启')
+      assert.equal(failStart.errorCode, 'ELEVATION_PROBE_FAILED')
+      assert.equal(worker.commands.filter(c => c.cmd === 'roll').length, rollCountBefore, '探测失败后绝不可下发 roll 命令')
+      assert.equal(seenPythonPaths[1], 'C:/fake/runtime/python.exe')
+    } finally {
+      await mgr.cleanup()
+    }
+  }
+})
+
+test('Batch2 #9 (P1-2 & P2-1): RemoteHostStepTransport 取消后绝不再派发不死等超时，park_cursor 不误标 dispatched_press，elevated_host 缺 transport 拒绝回退本地', () => {
+  const pyCode = `
+import json, sys, threading, time
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import map_mechanic_roller as mmr
+
+# 1. P1-2: 先 cancel 再 execute -> 零派发且毫秒级返回 cancelled（不拖到 timeout_sec）
+emitted = []
+tp = mmr.RemoteHostStepTransport(lambda event, **kw: emitted.append((event, kw)), run_id="run-p1-2")
+tp.cancel(session_id="s-p1-2", generation=1, reason="user_stopped")
+t0 = time.monotonic()
+resp = tp.execute("req-after-cancel", {"sessionId": "s-p1-2", "generation": 1, "seq": 1}, timeout_sec=0.6)
+elapsed_ms = (time.monotonic() - t0) * 1000.0
+dispatched_requests = [e for e in emitted if e[0] == "mechanic_step_request"]
+
+# 2. P1-2 (Executor): cancel() 后调用 execute_step -> 零派发且立即 cancelled
+exec_emitted = []
+tp2 = mmr.RemoteHostStepTransport(lambda event, **kw: exec_emitted.append((event, kw)), run_id="run-p1-2b")
+stop_ev = threading.Event()
+wgen = {"hwnd": 1001, "pid": 2002, "dpi": 96, "processCreatedAt": 12345, "clientLeft": 0, "clientTop": 0, "clientWidth": 1920, "clientHeight": 1080}
+executor = mmr.RemoteHostStepExecutor(
+    stop_event=stop_ev,
+    transport=tp2,
+    cursor_getter=lambda: (200, 200),
+    guard_checker=lambda: (True, None, None),
+    window_gen_reader=lambda: wgen,
+    expected_cursor_getter=lambda: (200, 200),
+    expected_cursor_setter=lambda pos: None,
+)
+executor.cancel()
+req_cancel = mmr.ActionStepRequest(
+    session_id="s-p1-2b", generation=1, seq=1, action_type="click_currency", currency_key="chaos",
+    target_x=200, target_y=200, allowed_bounds=(150, 150, 250, 250),
+    window_gen=wgen, frame_captured_at=time.monotonic(), frame_deadline_mono=time.monotonic() + 2.0,
+)
+rc_exec = executor.execute_step(req_cancel)
+exec_dispatched = [e for e in exec_emitted if e[0] == "mechanic_step_request"]
+
+# 3. P2-1: park_cursor 远端回执（state=parked, dispatchedPress=False）不应误置 pressed_at 或 dispatched_press
+class FakeParkTransport:
+    def execute(self, step_req_id, wire_req, timeout_sec=4.0):
+        if wire_req["action"] == "park_cursor":
+            return {
+                "state": mmr.STEP_STATE_PARKED,
+                "dispatchedPress": False,
+                "parkedOffsetMs": 12.0,
+                "finalCursor": {"x": 300, "y": 300},
+            }
+        return {
+            "state": mmr.STEP_STATE_PARKED,
+            "dispatchedPress": True,
+            "pressedOffsetMs": 50.0,
+            "releasedOffsetMs": 80.0,
+            "parkedOffsetMs": 110.0,
+            "finalCursor": {"x": 300, "y": 300},
+        }
+    def cancel(self, **kw):
+        pass
+
+ex_park = mmr.RemoteHostStepExecutor(
+    stop_event=threading.Event(),
+    transport=FakeParkTransport(),
+    cursor_getter=lambda: (200, 200),
+    guard_checker=lambda: (True, None, None),
+    window_gen_reader=lambda: wgen,
+    expected_cursor_getter=lambda: (200, 200),
+    expected_cursor_setter=lambda pos: None,
+)
+r_park = ex_park.execute_step(mmr.ActionStepRequest(
+    session_id="s-park", generation=1, seq=1, action_type="park_cursor",
+    target_x=300, target_y=300, allowed_bounds=(0, 0, 1920, 1080),
+    window_gen=wgen, frame_captured_at=time.monotonic(), frame_deadline_mono=time.monotonic() + 2.0,
+))
+r_click_park = ex_park.execute_step(mmr.ActionStepRequest(
+    session_id="s-park", generation=1, seq=2, action_type="click_currency", currency_key="chaos",
+    target_x=200, target_y=200, park_x=300, park_y=300, allowed_bounds=(150, 150, 250, 250),
+    window_gen=wgen, frame_captured_at=time.monotonic(), frame_deadline_mono=time.monotonic() + 2.0,
+))
+
+# 4. P2-1: input_mode="elevated_host" 且无 remote_step_transport 必须 fail-closed 抛错，绝不回退本地执行器
+fallback_rejected = False
+try:
+    mmr.MapMechanicRollerSession(
+        config={"inputMode": "elevated_host", "dryRun": False},
+        stop_event=threading.Event(),
+        input_mode="elevated_host",
+        remote_step_transport=None,
+    )
+except ValueError:
+    fallback_rejected = True
+
+print(json.dumps({
+    "respState": resp.get("state"),
+    "respDispatchedPress": resp.get("dispatchedPress"),
+    "elapsedMs": round(elapsed_ms, 2),
+    "dispatchedCount": len(dispatched_requests),
+    "execCancelState": rc_exec.state,
+    "execDispatchedCount": len(exec_dispatched),
+    "parkPressedAtIsNone": r_park.pressed_at is None,
+    "parkDispatchedPress": r_park.dispatched_press,
+    "clickParkPressedAtSet": r_click_park.pressed_at is not None,
+    "clickParkDispatchedPress": r_click_park.dispatched_press,
+    "fallbackRejected": fallback_rejected,
+}))
+`
+  const res = runPy(pyCode)
+  assert.equal(res.respState, 'cancelled')
+  assert.equal(res.respDispatchedPress, false)
+  assert.equal(res.dispatchedCount, 0, 'cancel() 之后绝不可再发出 mechanic_step_request')
+  assert.ok(res.elapsedMs < 100, `cancel() 后 execute() 应毫秒级返回而非死等超时，实际 ${res.elapsedMs}ms`)
+  assert.equal(res.execCancelState, 'cancelled')
+  assert.equal(res.execDispatchedCount, 0)
+  assert.equal(res.parkPressedAtIsNone, true, 'park_cursor 回执绝不可误置 pressed_at')
+  assert.equal(res.parkDispatchedPress, false, 'park_cursor 回执 dispatched_press 必须为 False')
+  assert.equal(res.clickParkPressedAtSet, true)
+  assert.equal(res.clickParkDispatchedPress, true)
+  assert.equal(res.fallbackRejected, true, 'elevated_host 缺 remote_step_transport 必须抛 ValueError 拒绝静默回退本地')
+})
+
+test('Batch2 #10 (P1-1, P2-2, P2-3, P2-4): UAC 无环境变量自定义窗口配置同步、broker stopAll 错误传播与活动态清理、PMv2 严判与 force_release 异常保真', async () => {
+  // 1. P1-1 & P2-3 & P2-4 (Python 侧 host.py 单元测试)
+  const pyCode = `
+import importlib.util, json, os, sys, uuid
+spec = importlib.util.spec_from_file_location("elevated_host_mod_r2", ${JSON.stringify(HOST_PY)})
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+
+# 1a. P1-1: 验证无 POE_GAME_WINDOW_TITLES_FILE 环境变量时，通过协议同步的自定义标题/进程名可通过校验且 PoE2 仍被拒绝
+saved_env = os.environ.pop("POE_GAME_WINDOW_TITLES_FILE", None)
+try:
+    normalized = host.validate_game_window_targets_sync_message({
+        "type": "game-window-targets-sync",
+        "requestId": str(uuid.uuid4()),
+        "titles": ["我的自定义流放窗口", "Path of Exile 2"],
+        "processNames": ["CustomPoe1Client.exe", "PathOfExile2.exe"],
+    })
+    api = host.Win32MechanicInputApi(targets_getter=lambda: (normalized["titles"], normalized["processNames"]))
+    resolved = api._targets_getter()
+    accepts_custom_pair = host._is_poe1_window_identity("我的自定义流放窗口", "CustomPoe1Client.exe", targets=resolved)
+    rejects_wrong_proc = not host._is_poe1_window_identity("我的自定义流放窗口", "notepad.exe", targets=resolved)
+    rejects_poe2 = not host._is_poe1_window_identity("Path of Exile 2", "PathOfExile2.exe", targets=resolved)
+    rejects_unrelated = not host._is_poe1_window_identity("Notepad", "notepad.exe", targets=resolved)
+finally:
+    if saved_env is not None:
+        os.environ["POE_GAME_WINDOW_TITLES_FILE"] = saved_env
+
+# 1b. P2-3: ensure_thread_pmv2() 缺 API fail-closed 返回 False，且用 AreDpiAwarenessContextsEqual 区分 PMv2 与 PMv1
+class FakeUser32NoApi:
+    pass
+api_no_dpi = host.Win32MechanicInputApi()
+api_no_dpi.user32 = FakeUser32NoApi()
+no_api_res = api_no_dpi.ensure_thread_pmv2()
+
+class FakeUser32Pmv1:
+    def SetThreadDpiAwarenessContext(self, ctx): return 1
+    def GetThreadDpiAwarenessContext(self): return 111
+    def AreDpiAwarenessContextsEqual(self, a, b): return False
+api_pmv1 = host.Win32MechanicInputApi()
+api_pmv1.user32 = FakeUser32Pmv1()
+pmv1_res = api_pmv1.ensure_thread_pmv2()
+
+class FakeUser32Pmv2:
+    def SetThreadDpiAwarenessContext(self, ctx): return 1
+    def GetThreadDpiAwarenessContext(self): return 222
+    def AreDpiAwarenessContextsEqual(self, a, b): return a == 222 and b == host._DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+api_pmv2 = host.Win32MechanicInputApi()
+api_pmv2.user32 = FakeUser32Pmv2()
+pmv2_res = api_pmv2.ensure_thread_pmv2()
+
+# 1c. P2-4: force_release_if_pressed() 在 mouse_left_up 抛异常时保留 _button_down=True 并返回 False，成功时才清零返回 True
+class FlakyReleaseApi:
+    def __init__(self):
+        self.fail_next = True
+        self.up_calls = 0
+    def mouse_left_up(self):
+        self.up_calls += 1
+        if self.fail_next:
+            raise OSError("SendInput failed")
+
+flaky_api = FlakyReleaseApi()
+exec_release = host.MechanicStepExecutor(lambda _r: None, api=flaky_api)
+exec_release._button_down = True
+first_attempt = exec_release.force_release_if_pressed()
+still_down_after_fail = exec_release.is_button_down()
+flaky_api.fail_next = False
+second_attempt = exec_release.force_release_if_pressed()
+down_after_success = exec_release.is_button_down()
+exec_release.close()
+
+print(json.dumps({
+    "acceptsCustomPair": accepts_custom_pair,
+    "rejectsWrongProc": rejects_wrong_proc,
+    "rejectsPoe2": rejects_poe2,
+    "rejectsUnrelated": rejects_unrelated,
+    "noApiRes": no_api_res,
+    "pmv1Res": pmv1_res,
+    "pmv2Res": pmv2_res,
+    "firstAttempt": first_attempt,
+    "stillDownAfterFail": still_down_after_fail,
+    "secondAttempt": second_attempt,
+    "downAfterSuccess": down_after_success,
+    "upCalls": flaky_api.up_calls,
+}))
+`
+  const pyRes = runPy(pyCode)
+  assert.equal(pyRes.acceptsCustomPair, true)
+  assert.equal(pyRes.rejectsWrongProc, true)
+  assert.equal(pyRes.rejectsPoe2, true)
+  assert.equal(pyRes.rejectsUnrelated, true)
+  assert.equal(pyRes.noApiRes, false, '缺失 DPI 上下文 API 时 ensure_thread_pmv2 必须 fail-closed 返回 False')
+  assert.equal(pyRes.pmv1Res, false, 'PMv1 上下文必须被严格判为 False')
+  assert.equal(pyRes.pmv2Res, true, 'PMv2 上下文应判为 True')
+  assert.equal(pyRes.firstAttempt, false, 'mouse_left_up 抛异常时 force_release_if_pressed 必须返回 False')
+  assert.equal(pyRes.stillDownAfterFail, true, 'mouse_left_up 抛异常时必须保留 _button_down=True')
+  assert.equal(pyRes.secondAttempt, true)
+  assert.equal(pyRes.downAfterSuccess, false)
+  assert.equal(pyRes.upCalls, 2)
+
+  // 2. P2-2: broker 收到正常回执清理 activeMechanicStepSession，且 stopAll() 在 targets>0 时不吞 mechanicCancelError
+  {
+    class MockConn extends EventEmitter {
+      constructor() {
+        super()
+        this.closed = false
+        this.capabilities = ['hotkey-bridge', 'mechanic-step-v1']
+        this.sent = []
+      }
+      isOpen() { return !this.closed }
+      async send(msg) { this.sent.push(msg) }
+      close() {
+        if (this.closed) return
+        this.closed = true
+        this.emit('close')
+      }
+    }
+
+    const conn = new MockConn()
+    const broker = new ElevatedAutomationBroker({ platform: 'win32', resolveRuntime: async () => ({}) })
+    broker._attachConnection(conn)
+
+    // 2a. 正常收到回执后 hasActiveMechanicStep() 必须立即归 false
+    const execPromise = broker.executeMechanicStep({
+      sessionId: 'sess-clean',
+      generation: 1,
+      seq: 1,
+      action: 'park_cursor',
+      target: { x: 100, y: 100 }
+    }, { timeoutMs: 2000 })
+    await new Promise(r => setImmediate(r))
+    assert.equal(broker.hasActiveMechanicStep(), true)
+    const stepMsg = conn.sent.find(m => m.type === 'mechanic-step-execute')
+    conn.emit('message', {
+      type: 'mechanic-step-receipt',
+      requestId: stepMsg.requestId,
+      protocolVersion: 1,
+      state: 'parked',
+      dispatchedPress: false
+    })
+    const rc = await execPromise
+    assert.equal(rc.state, 'parked')
+    assert.equal(broker.hasActiveMechanicStep(), false, '正常收到回执且无在途单步后 hasActiveMechanicStep() 必须归 false')
+
+    // 2b. stopAll() 当 targets.length > 0 且 cancelMechanicStep 返回失败时，必须传播错误而非静默返 success: true
+    broker.active.set('fake-task-1', {
+      requestId: 'fake-task-1',
+      operationId: 'bag.auto-stash',
+      isResident: false,
+      terminated: false,
+      kill: () => true,
+      fail: () => {}
+    })
+    broker.activeMechanicStepSession = { sessionId: 'sess-err', generation: 1 }
+    broker.cancelMechanicStep = async () => ({
+      success: false,
+      connected: true,
+      cancelled: false,
+      inputReleased: false,
+      errorMessage: 'HOST_CANCEL_FAILED'
+    })
+    const stopAllRes = await broker.stopAll({ includeResident: false })
+    assert.equal(stopAllRes.success, false, 'targets>0 时 stopAll() 绝不能静默吞掉 mechanicCancelError')
+    assert.match(String(stopAllRes.error || ''), /HOST_CANCEL_FAILED/)
+    conn.close()
+  }
+
+  // 3. P1-1 端到端: 真实命名管道启动无 POE_GAME_WINDOW_TITLES_FILE 环境变量的 host.py，验证建连自动同步与热更新同步
+  if (process.platform === 'win32') {
+    const pipeName = createSessionPipeName()
+    const descriptor = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      pipeName,
+      parentProcessId: process.pid,
+      resourceRoot: SCRIPTS_DIR
+    }), 'utf8').toString('base64')
+
+    const cleanEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+    delete cleanEnv.POE_GAME_WINDOW_TITLES_FILE
+
+    const hostProc = spawn(PYTHON_EXE, ['-B', HOST_PY, '--descriptor-base64', descriptor], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: cleanEnv
+    })
+
+    const broker = new ElevatedAutomationBroker({
+      platform: 'win32',
+      resolveRuntime: async () => ({ pythonPath: PYTHON_EXE, hostPath: HOST_PY, resourceRoot: SCRIPTS_DIR }),
+      launchHost: async () => ({ processId: hostProc.pid }),
+      connectHost: ({ pipeName: p, expectedHostProcessId }) => connectNamedPipeHost({ pipeName: p, expectedHostProcessId, timeoutMs: 8000 }),
+      createPipeName: () => pipeName,
+      probeCurrentElevated: async () => false,
+      probeGameElevation: async () => 'elevated',
+      getGameWindowTargets: () => ({
+        titles: ['自定义国服窗口'],
+        processNames: ['CustomWeGamePoe1.exe']
+      })
+    })
+
+    try {
+      await broker.ensureConnected()
+      const syncRes = await broker.syncGameWindowTargets({
+        titles: ['自定义国服窗口', 'Path of Exile'],
+        processNames: ['CustomWeGamePoe1.exe', 'PathOfExile_x64.exe']
+      })
+      assert.equal(syncRes.supported, true)
+      assert.equal(syncRes.connected, true)
+      assert.equal(syncRes.synced, true)
+      assert.equal(syncRes.titlesCount, 2)
+      assert.equal(syncRes.processNamesCount, 2)
+    } finally {
+      await broker.shutdown()
+      if (hostProc.exitCode === null) {
+        await new Promise(resolve => {
+          const t = setTimeout(() => { try { hostProc.kill() } catch {} resolve() }, 1500)
+          hostProc.once('close', () => { clearTimeout(t); resolve() })
+        })
+      }
+    }
+  }
+})

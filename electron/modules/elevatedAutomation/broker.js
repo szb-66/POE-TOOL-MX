@@ -1,6 +1,7 @@
 import { spawn as defaultSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
 
 import { detectRunningAntivirus } from './avDetector.js'
 import { connectNamedPipeHost } from './pipeClient.js'
@@ -110,6 +111,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
     probeCurrentElevated = probeCurrentProcessElevated,
     probeGameElevation = probeTargetGameElevation,
     detectAntivirus = detectRunningAntivirus,
+    getGameWindowTargets = null,
     onElevationBlocked = null,
     elevationBlockedCooldownMs = 4000,
     standardElevationCacheTtlMs = 3000,
@@ -127,6 +129,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
     this.probeCurrentElevated = probeCurrentElevated
     this.probeGameElevation = probeGameElevation
     this.detectAntivirus = detectAntivirus
+    this.getGameWindowTargets = typeof getGameWindowTargets === 'function' ? getGameWindowTargets : null
     this.onElevationBlocked = onElevationBlocked
     this.elevationBlockedCooldownMs = Math.max(0, Number(elevationBlockedCooldownMs) || 0)
     this.standardElevationCacheTtlMs = Math.max(0, Number(standardElevationCacheTtlMs) || 0)
@@ -138,7 +141,10 @@ export class ElevatedAutomationBroker extends EventEmitter {
     this.pendingHotkeySyncs = new Map()
     this.pendingMechanicSteps = new Map()
     this.pendingMechanicCancels = new Map()
+    this.pendingWindowTargetSyncs = new Map()
     this.activeMechanicStepSession = null
+    this._customGameWindowTargets = null
+    this._windowTargetsSyncPromise = null
     this.accepting = true
     this.currentElevatedCache = null
     this.standardGameElevationExpiresAt = 0
@@ -380,6 +386,9 @@ export class ElevatedAutomationBroker extends EventEmitter {
         const pending = this.pendingMechanicSteps.get(message.requestId)
         if (pending) {
           this.pendingMechanicSteps.delete(message.requestId)
+          if (this.pendingMechanicSteps.size === 0) {
+            this.activeMechanicStepSession = null
+          }
           clearTimeout(pending.timer)
           pending.resolve({
             requestId: String(message.requestId || ''),
@@ -419,11 +428,36 @@ export class ElevatedAutomationBroker extends EventEmitter {
         }
         return
       }
+      if (message?.type === 'game-window-targets-sync-result') {
+        const pending = this.pendingWindowTargetSyncs.get(message.requestId)
+        if (pending) {
+          this.pendingWindowTargetSyncs.delete(message.requestId)
+          clearTimeout(pending.timer)
+          pending.resolve({
+            supported: true,
+            connected: true,
+            synced: message.success === true,
+            titlesCount: Number(message.titlesCount) || 0,
+            processNamesCount: Number(message.processNamesCount) || 0,
+            ...(message.code ? { code: String(message.code) } : {}),
+            ...(message.error ? { error: String(message.error) } : {})
+          })
+        }
+        return
+      }
       const child = this.active.get(message?.requestId)
       if (child) child.accept(message)
     })
     connection.on('error', error => this._handleConnectionLost(connection, error))
     connection.on('close', () => this._handleConnectionLost(connection))
+    // UAC 拉起的 host.py 不继承 Electron 运行时环境变量，建连后自动同步已校验的游戏窗口标题与进程名配置
+    if (this.supportsMechanicStep() && this._resolveCurrentGameWindowTargets()) {
+      const syncTask = this.syncGameWindowTargets().catch(() => null)
+      this._windowTargetsSyncPromise = syncTask
+      void syncTask.finally(() => {
+        if (this._windowTargetsSyncPromise === syncTask) this._windowTargetsSyncPromise = null
+      })
+    }
     this.emit('connected', connection)
   }
 
@@ -482,12 +516,115 @@ export class ElevatedAutomationBroker extends EventEmitter {
     }
   }
 
+  _settlePendingWindowTargetSyncs(errorCode = 'HOST_DISCONNECTED') {
+    const entries = [...this.pendingWindowTargetSyncs.values()]
+    this.pendingWindowTargetSyncs.clear()
+    this._windowTargetsSyncPromise = null
+    for (const pending of entries) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        supported: false,
+        connected: false,
+        synced: false,
+        titlesCount: 0,
+        processNamesCount: 0,
+        error: errorCode
+      })
+    }
+  }
+
+  _resolveCurrentGameWindowTargets() {
+    if (this._customGameWindowTargets) {
+      return this._customGameWindowTargets
+    }
+    if (this.getGameWindowTargets) {
+      try {
+        const res = this.getGameWindowTargets()
+        if (res && Array.isArray(res.titles) && res.titles.length > 0 && Array.isArray(res.processNames) && res.processNames.length > 0) {
+          return {
+            titles: res.titles.map(item => String(item || '').trim()).filter(Boolean),
+            processNames: res.processNames.map(item => String(item || '').trim()).filter(Boolean)
+          }
+        }
+      } catch {
+        // 忽略读取异常
+      }
+    }
+    const envPath = String(process.env.POE_GAME_WINDOW_TITLES_FILE || '').trim()
+    if (envPath) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(envPath, 'utf8'))
+        const titles = Array.isArray(raw?.titles) ? raw.titles.map(item => String(item || '').trim()).filter(Boolean) : []
+        const processNames = Array.isArray(raw?.processNames) ? raw.processNames.map(item => String(item || '').trim()).filter(Boolean) : []
+        if (titles.length > 0 && processNames.length > 0) {
+          return { titles, processNames }
+        }
+      } catch {
+        // 配置文件不存在或损坏时交由 Host 默认清单兜底
+      }
+    }
+    return null
+  }
+
+  /**
+   * 通过命名管道将已校验的游戏窗口标题与进程名同步给高权限 Host（解决 UAC 启动不继承环境变量问题）。
+   */
+  async syncGameWindowTargets(targets = null, { timeoutMs = 2000 } = {}) {
+    if (targets && typeof targets === 'object') {
+      const titles = Array.isArray(targets.titles) ? targets.titles.map(item => String(item || '').trim()).filter(Boolean) : []
+      const processNames = Array.isArray(targets.processNames) ? targets.processNames.map(item => String(item || '').trim()).filter(Boolean) : []
+      if (titles.length > 0 && processNames.length > 0) {
+        this._customGameWindowTargets = { titles, processNames }
+      }
+    }
+    const effective = this._resolveCurrentGameWindowTargets()
+    if (!effective || !effective.titles.length || !effective.processNames.length) {
+      return { supported: false, connected: usable(this.connection), synced: false, skipped: true }
+    }
+    const connection = this.connection
+    if (!usable(connection) || !this.supportsMechanicStep()) {
+      return { supported: false, connected: usable(connection), synced: false }
+    }
+    const requestId = this.createRequestId()
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!this.pendingWindowTargetSyncs.delete(requestId)) return
+        resolve({
+          supported: true,
+          connected: usable(this.connection),
+          synced: false,
+          error: 'WINDOW_TARGETS_SYNC_TIMEOUT'
+        })
+      }, Math.max(200, Number(timeoutMs) || 2000))
+      timer.unref?.()
+
+      this.pendingWindowTargetSyncs.set(requestId, { resolve, timer })
+      Promise.resolve(connection.send({
+        type: 'game-window-targets-sync',
+        requestId,
+        titles: effective.titles,
+        processNames: effective.processNames
+      })).catch(error => {
+        if (!this.pendingWindowTargetSyncs.delete(requestId)) return
+        clearTimeout(timer)
+        this._handleConnectionLost(connection, error)
+        resolve({
+          supported: false,
+          connected: false,
+          synced: false,
+          error: error?.message || 'HOST_DISCONNECTED'
+        })
+      })
+    })
+  }
+
   _handleConnectionLost(connection, error = null) {
     const wasCurrent = this.connection === connection
     if (wasCurrent) this.connection = null
     this._settlePendingHotkeySyncs(error?.message || 'HOST_DISCONNECTED')
     this._settlePendingMechanicSteps('HOST_DISCONNECTED', error?.message || '高权限自动化 Host 连接已断开')
     this._settlePendingMechanicCancels('HOST_DISCONNECTED')
+    this._settlePendingWindowTargetSyncs('HOST_DISCONNECTED')
     const pending = [...this.active.values()]
     this.active.clear()
     const message = error?.message || '高权限自动化 Host 连接已断开'
@@ -502,6 +639,9 @@ export class ElevatedAutomationBroker extends EventEmitter {
    * 断连或回执超时一律返回 state='unknown' 停机，绝不静默重试、绝不自动切回本地执行。
    */
   async executeMechanicStep(stepPayload = {}, { timeoutMs = null } = {}) {
+    if (this._windowTargetsSyncPromise) {
+      await this._windowTargetsSyncPromise.catch(() => null)
+    }
     const connection = this.connection
     const seq = Number(stepPayload?.seq) || 0
     const sessionId = String(stepPayload?.sessionId || '')
@@ -1050,8 +1190,16 @@ export class ElevatedAutomationBroker extends EventEmitter {
           success: false,
           stopped: false,
           partial: true,
-          error: `部分高权限常驻进程定向停止失败：${killErrors.map(e => `${e.operationId || e.requestId}(${e.error})`).join('；')}`,
+          error: `部分高权限常驻进程定向停止失败：${killErrors.map(e => `${e.operationId || e.requestId}(${e.error})`).join('；')}${mechanicCancelError ? `；${mechanicCancelError}` : ''}`,
           failedOperations: killErrors
+        }
+      }
+      if (mechanicCancelError) {
+        return {
+          success: false,
+          stopped: false,
+          partial: true,
+          error: mechanicCancelError
         }
       }
       return { success: true, stopped: true }
@@ -1079,6 +1227,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
     this._settlePendingHotkeySyncs('HOST_SHUTDOWN')
     this._settlePendingMechanicSteps('HOST_SHUTDOWN', '应用正在退出')
     this._settlePendingMechanicCancels('HOST_SHUTDOWN')
+    this._settlePendingWindowTargetSyncs('HOST_SHUTDOWN')
     if (usable(connection)) {
       try {
         await connection.send({ type: 'shutdown' })
@@ -1112,6 +1261,7 @@ export function createWindowsElevatedAutomation({
   probeGameElevation = probeTargetGameElevation,
   onElevationBlocked = null,
   detectAntivirus = detectRunningAntivirus,
+  getGameWindowTargets = null,
   elevationBlockedCooldownMs = 4000,
   standardElevationCacheTtlMs = 3000,
   now = () => Date.now()
@@ -1127,6 +1277,7 @@ export function createWindowsElevatedAutomation({
     probeGameElevation,
     onElevationBlocked,
     detectAntivirus,
+    getGameWindowTargets,
     elevationBlockedCooldownMs,
     standardElevationCacheTtlMs,
     now,

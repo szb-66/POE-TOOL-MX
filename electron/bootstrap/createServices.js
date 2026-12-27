@@ -269,6 +269,10 @@ export async function createServices({
 
   container.elevatedAutomation = createWindowsElevatedAutomation({
     standardElevationCacheTtlMs: 30000,
+    getGameWindowTargets: () => ({
+      titles: container.gameWindowTitles?.getTitles?.() || [],
+      processNames: container.gameWindowTitles?.getProcessNames?.() || []
+    }),
     resolveRuntime: async () => {
       const pythonPath = await resolveElevatedAutomationPythonPath(pythonDetector)
       if (!pythonPath) return null

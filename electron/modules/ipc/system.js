@@ -29,6 +29,7 @@ import {
   mapGameDpiDisplayMode
 } from '../../../shared/onboardingTelemetryCatalog.js'
 import { detectGameClientKind } from '../localization/clientInstallation.js'
+import { getElevatedAutomation } from '../elevatedAutomation/index.js'
 
 const HEALTH_OPERATIONS = {
   platform: 'platform_check', userData: 'user_data_check', administrator: 'administrator_check',
@@ -342,6 +343,10 @@ export function registerSystemHandlers(
     try {
       const result = gameWindowTitles.update(titles)
       detectDpi.invalidate()
+      void getElevatedAutomation()?.syncGameWindowTargets?.({
+        titles: result.titles,
+        processNames: result.processNames
+      }).catch(() => {})
       return { success: true, titles: result.titles, processNames: result.processNames }
     } catch (error) {
       return { success: false, error: error.message || String(error) }
@@ -351,6 +356,10 @@ export function registerSystemHandlers(
     try {
       const result = gameWindowTitles.updateProcessNames(processNames)
       detectDpi.invalidate()
+      void getElevatedAutomation()?.syncGameWindowTargets?.({
+        titles: result.titles,
+        processNames: result.processNames
+      }).catch(() => {})
       return { success: true, titles: result.titles, processNames: result.processNames }
     } catch (error) {
       return { success: false, error: error.message || String(error) }

@@ -672,7 +672,7 @@ test('InterfaceDetectionCoordinator: 启动恢复期多消费者跨 tick 注册�
   await coordinator.draining
 })
 
-test('MapMechanicRollerManager: 收到提权宿主 connected 事件时平滑升权已预热的普通空闲 Worker，未预热不擅自拉起且清理释放监听', async () => {
+test('MapMechanicRollerManager: 单一普通权限常驻 OCR，未启用不拉起、提权宿主 connected 绝不杀旧换模重建且清理零残留监听', async () => {
   if (process.platform !== 'win32') return
   const broker = new EventEmitter()
   let connected = false
@@ -682,8 +682,10 @@ test('MapMechanicRollerManager: 收到提权宿主 connected 事件时平滑升�
 
   let elevatedSpawns = 0
   let fallbackSpawns = 0
+  let nextPid = 55000
   const makeChild = (elevated) => {
     const c = createFakeWorkerChild()
+    c.pid = ++nextPid
     c.isRemoteElevated = elevated
     c.stdin.write = (line) => {
       if (String(line).includes('"shutdown"')) {
@@ -691,7 +693,7 @@ test('MapMechanicRollerManager: 收到提权宿主 connected 事件时平滑升�
       }
       return true
     }
-    setImmediate(() => c.stdout.emit('data', 'EVENT {"event":"ready"}\n'))
+    setImmediate(() => c.stdout.emit('data', `EVENT ${JSON.stringify({ event: 'ready', pid: c.pid, ocrInitCount: 1 })}\n`))
     return c
   }
 
@@ -705,28 +707,36 @@ test('MapMechanicRollerManager: 收到提权宿主 connected 事件时平滑升�
     stopProcess: async child => { child.kill(); return true }
   })
 
-  // 未预热时收到 connected 不应擅自拉起 RapidOCR Worker
+  // 未启用、未预热时收到 connected 不应擅自拉起 RapidOCR Worker
   connected = true
   broker.emit('connected')
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(elevatedSpawns, 0)
   assert.equal(fallbackSpawns, 0)
 
-  // 先在未连接时以普通权限只读预热，随后连上提权宿主 -> 自动平滑升权为提权 Worker
+  // 启用并预热：仅以单一本地普通权限视觉/OCR Worker 启动（不通过提权 Host 拉起高权限 OCR）
   connected = false
-  await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  await mgr.syncRuntimeConfig({ enabled: true, config: { enabled: true } })
+  const prewarmRes = await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  assert.equal(prewarmRes.success, true)
   assert.equal(fallbackSpawns, 1)
+  assert.equal(elevatedSpawns, 0)
   assert.equal(mgr.worker.isRemoteElevated, false)
+  const initialPid = mgr.worker.pid
 
+  // 提权宿主连上后，严禁销毁或重建已常驻的普通权限 OCR Worker
   connected = true
   broker.emit('connected')
   await new Promise(resolve => setTimeout(resolve, 50))
-  assert.equal(elevatedSpawns, 1, '已预热的普通空闲 Worker 应在提权宿主连上后自动平滑升权')
-  assert.equal(mgr.worker.isRemoteElevated, true)
+  assert.equal(elevatedSpawns, 0, '提权宿主连上后绝不允许通过提权通道重建 OCR Worker')
+  assert.equal(fallbackSpawns, 1, '提权宿主连上后绝不允许重启本地 OCR Worker')
+  assert.equal(mgr.worker.pid, initialPid, '健康启用周期内 OCR Worker PID 必须保持不变')
+  assert.equal(mgr.getStatus().visionInitCount, 1, 'OCR 模型初始化计数必须严格为 1')
 
-  assert.equal(broker.listenerCount('connected'), 1)
+  assert.equal(broker.listenerCount('connected'), 0, '不再监听 broker connected 事件触发换模重建')
+  assert.equal(broker.listenerCount('disconnected'), 1, '仅监听 broker disconnected 用于断连停机兜底')
   await mgr.cleanup()
-  assert.equal(broker.listenerCount('connected'), 0, 'cleanup() 必须移除 connected 监听器防泄漏')
+  assert.equal(broker.listenerCount('disconnected'), 0, 'cleanup() 必须移除 disconnected 监听器防泄漏')
 })
 
 test('LocalizationRuntime: 大词库 snapshot() 与全量 current() 零差异且避免全量词典构建与逐条 visibleText 跨 VM 风暴', () => {

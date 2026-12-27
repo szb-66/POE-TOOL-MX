@@ -132,6 +132,12 @@ export class MapMechanicRollerManager {
     this._lastRuntimeConfigSignature = ''
     this._stopAckRequestId = ''
     this._stopAcked = false
+    this._stopInFlightPromise = null
+    this._stopInFlightIsShutdown = false
+    this._hostCancelPending = false
+    this._hostCancelUnconfirmed = false
+    this._deferredWorkerStoppedEvent = null
+    this._resolvedPythonPath = ''
     this._drainingSlowOcr = false
     this._activeRunId = ''
     this._activeSessionId = ''
@@ -443,17 +449,24 @@ export class MapMechanicRollerManager {
     if (typeof this.python?.resolvePythonRuntimeAsync === 'function') {
       const runtime = await this.python.resolvePythonRuntimeAsync([...MECHANIC_ROLLER_PYTHON_MODULES])
       if (runtime?.ready && runtime?.path) {
+        this._resolvedPythonPath = runtime.path
         return { path: runtime.path, error: '' }
       }
       return { path: null, error: buildMissingMechanicPythonError(runtime) }
     }
     if (typeof this.python?.detectPythonPathWithModules === 'function') {
       const found = this.python.detectPythonPathWithModules([...MECHANIC_ROLLER_PYTHON_MODULES])
-      if (found) return { path: found, error: '' }
+      if (found) {
+        this._resolvedPythonPath = found
+        return { path: found, error: '' }
+      }
       return { path: null, error: buildMissingMechanicPythonError() }
     }
     const found = this.python?.detectPythonPath?.()
-    if (found) return { path: found, error: '' }
+    if (found) {
+      this._resolvedPythonPath = found
+      return { path: found, error: '' }
+    }
     return { path: null, error: '未找到 Python 可执行文件' }
   }
 
@@ -592,8 +605,12 @@ export class MapMechanicRollerManager {
     if (!needElevated && typeof broker.shouldUseElevatedHost === 'function') {
       try {
         needElevated = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
-      } catch {
-        needElevated = false
+      } catch (error) {
+        // 严格 fail-closed：游戏权限探测异常绝不静默降级回本地点击，必须明确中止启动！
+        this.inputChannelReady = false
+        const probeErr = new Error(error?.message || '检测目标游戏权限失败，为防误切本地通道已中止启动')
+        probeErr.code = String(error?.code || 'ELEVATION_PROBE_FAILED')
+        throw probeErr
       }
     }
     if (!needElevated && broker.hasActiveConnection?.()) {
@@ -682,6 +699,8 @@ export class MapMechanicRollerManager {
       const resolved = await this._resolvePythonRuntime()
       if (!resolved.path) throw new Error(resolved.error || '未找到 Python 可执行文件')
       pythonPath = resolved.path
+    } else {
+      this._resolvedPythonPath = pythonPath
     }
 
     if (isAlive(this.worker) && this.workerReady) {
@@ -1334,7 +1353,6 @@ export class MapMechanicRollerManager {
       this._pendingDrainedStops = 0
       this._activeRunId = ''
       this.rollCommandSent = false
-      this.status = 'idle'
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
       if (Number.isFinite(Number(event.completedRounds))) this.completedRounds = Number(event.completedRounds)
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
@@ -1371,6 +1389,14 @@ export class MapMechanicRollerManager {
           diagnostic: event.diagnostic || null
         })
       }
+      // P0-1 红线门闩：elevated_host 停机期间，只要 Host 尚未确认释放输入（或已失败处于未确认锁定态），
+      // 本地 Worker 先到达的 stopped 仅记录结果并唤醒 stopWaiters，严禁提前置 idle、严禁释锁、严禁广播 stopped！
+      if (this._hostCancelPending || this._hostCancelUnconfirmed) {
+        this._deferredWorkerStoppedEvent = { event, alreadyPreviewed }
+        this._resolveStopWaiters()
+        return
+      }
+      this.status = 'idle'
       this._activeSessionId = ''
       this._activeSessionGeneration = 0
       this._releaseLock()
@@ -1404,10 +1430,15 @@ export class MapMechanicRollerManager {
     this.rollCommandSent = false
 
     const wasRunning = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
-    this.status = 'idle'
     this._matchPreviewActive = false
     this.activeRollAnchor = null
     this.activeRollCardRegion = null
+    if (this._hostCancelPending || this._hostCancelUnconfirmed) {
+      // Host 尚未确认释放输入：仅唤醒 stopWaiters，绝不提前释放互斥锁或置 idle！
+      this._resolveStopWaiters()
+      return
+    }
+    this.status = 'idle'
     this._releaseLock()
     this._resolveStopWaiters()
     if (wasRunning) {
@@ -1708,8 +1739,8 @@ export class MapMechanicRollerManager {
 
     try {
       await this.ensureWorker({ expectedConfigGeneration: myConfigGen })
-      const resolvedRuntime = isAlive(this.worker) ? null : await this._resolvePythonRuntime()
-      const { inputMode } = await this._resolveInputChannelForStart({ pythonPath: resolvedRuntime?.path || '' })
+      const resolvedPythonPath = this._resolvedPythonPath || (await this._resolvePythonRuntime())?.path || ''
+      const { inputMode } = await this._resolveInputChannelForStart({ pythonPath: resolvedPythonPath })
       const disabledOrUnauthorized = !this._isFeatureAuthorized() || !this._isRuntimeEnabled() || payload.config?.enabled === false
       if (myGeneration !== this.runGeneration || this.status !== 'starting' || this.configGeneration !== myConfigGen || disabledOrUnauthorized || this._drainingSlowOcr) {
         if (disabledOrUnauthorized) {
@@ -1781,7 +1812,33 @@ export class MapMechanicRollerManager {
   }
 
   async stop(reason = 'user') {
-    const wasActive = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
+    const isShutdown = reason === 'shutdown'
+    // P1-3 单飞合并：并发 stop() 复用在途 Promise，杜绝相互覆盖 _stopAckRequestId/_stopAcked 误杀健康慢 OCR 或双增 _pendingDrainedStops
+    if (this._stopInFlightPromise) {
+      if (isShutdown && !this._stopInFlightIsShutdown) {
+        await this._stopInFlightPromise.catch(() => null)
+        // 若上一轮非 shutdown 停机保留了慢 OCR 或仍处于非 idle，再执行 shutdown 收口
+        if (this.status === 'idle' && !this._drainingSlowOcr && !this._hostCancelUnconfirmed) {
+          return { success: true, stopped: true }
+        }
+      } else {
+        return this._stopInFlightPromise
+      }
+    }
+
+    const task = this._runStop(reason).finally(() => {
+      if (this._stopInFlightPromise === task) {
+        this._stopInFlightPromise = null
+        this._stopInFlightIsShutdown = false
+      }
+    })
+    this._stopInFlightPromise = task
+    this._stopInFlightIsShutdown = isShutdown
+    return task
+  }
+
+  async _runStop(reason = 'user') {
+    const wasActive = this.status === 'running' || this.status === 'starting' || this.status === 'stopping' || this._hostCancelUnconfirmed
     if (!wasActive) {
       this._releaseLock()
       try {
@@ -1797,7 +1854,7 @@ export class MapMechanicRollerManager {
     this.runGeneration += 1
 
     // 若仍处于冷启动等待 worker 就绪且尚未下发 roll 指令，直接取消本次启动并释放锁，保留预热中的 worker
-    if (this.status === 'starting' && !this.rollCommandSent) {
+    if (this.status === 'starting' && !this.rollCommandSent && !this._hostCancelUnconfirmed) {
       this.status = 'idle'
       this.activeRollAnchor = null
       this.activeRollCardRegion = null
@@ -1817,15 +1874,25 @@ export class MapMechanicRollerManager {
     const stopSessionId = this._activeSessionId
     const stopSessionGen = this._activeSessionGeneration
     const wasElevatedInput = this.inputChannelMode === 'elevated_host'
+    const workerAlreadyStopped = Boolean(this._hostCancelUnconfirmed && !this.rollCommandSent)
     this._stopAckRequestId = stopReqId
     this._stopAcked = false
-    let stoppedByWorker = false
-    const stoppedPromise = new Promise(resolve => {
-      this.stopWaiters.push(() => {
-        stoppedByWorker = true
-        resolve()
-      })
-    })
+    if (wasElevatedInput) {
+      // 在向本地 Worker 发 stop 前先拉起 Host 取消门闩，防止 Worker 5ms 内先回 stopped 提前释锁置 idle！
+      this._hostCancelPending = true
+      if (!workerAlreadyStopped) {
+        this._deferredWorkerStoppedEvent = null
+      }
+    }
+    let stoppedByWorker = workerAlreadyStopped
+    const stoppedPromise = workerAlreadyStopped
+      ? Promise.resolve()
+      : new Promise(resolve => {
+          this.stopWaiters.push(() => {
+            stoppedByWorker = true
+            resolve()
+          })
+        })
 
     // 双路并发撤销：若当前处于高权限输入模式，第一时间直接通知 Host 取消执行线程并等待释放确认；同时通知本地视觉 Worker 停止
     const broker = this._resolveElevatedBroker()
@@ -1842,7 +1909,7 @@ export class MapMechanicRollerManager {
         }))
       : Promise.resolve({ success: true, connected: false, inputReleased: true, hadActiveStep: false })
 
-    if (isAlive(this.worker)) {
+    if (!workerAlreadyStopped && isAlive(this.worker)) {
       try {
         this._writeCommand({ cmd: 'stop', requestId: stopReqId })
       } catch {
@@ -1861,16 +1928,19 @@ export class MapMechanicRollerManager {
       ])
     ])
 
+    this._hostCancelPending = false
     const hostCancelConfirmed = !wasElevatedInput
       || Boolean(hostCancelResult?.inputReleased === true || hostCancelResult?.connected === false)
     if (wasElevatedInput && !hostCancelConfirmed) {
-      // Host 仍在线且未能确认释放输入：绝不释放互斥锁、绝不谎报 stopped=true 或允许重启会话！
+      // Host 仍在线且未能确认释放输入：锁定 _hostCancelUnconfirmed，维持 stopping 与互斥锁保护，绝不置 idle 或广播 stopped！
+      this._hostCancelUnconfirmed = true
       this.suppressNextStopFeedback = false
       const cancelErr = hostCancelResult?.errorMessage || '高权限 Host 未能确认释放玩法单步输入，已保持锁定保护'
       this.lastError = cancelErr
       this._emitStatus({ event: 'error', error: cancelErr, errorCode: 'HOST_CANCEL_UNCONFIRMED' })
       return { success: false, stopped: false, error: cancelErr, errorCode: 'HOST_CANCEL_UNCONFIRMED' }
     }
+    this._hostCancelUnconfirmed = false
 
     let killedForFaultTimeout = false
     let preservedHealthySlowOcr = false
@@ -1906,7 +1976,9 @@ export class MapMechanicRollerManager {
     this._activeSessionId = ''
     this._activeSessionGeneration = 0
     this.rollCommandSent = false
-    if (!stoppedByWorker || this.status !== 'idle') {
+    const deferredStop = this._deferredWorkerStoppedEvent
+    this._deferredWorkerStoppedEvent = null
+    if (!stoppedByWorker || this.status !== 'idle' || deferredStop) {
       this.status = 'idle'
       this.activeRollAnchor = null
       this.activeRollCardRegion = null
@@ -1916,7 +1988,19 @@ export class MapMechanicRollerManager {
       }
       this._releaseLock()
       this._resolveStopWaiters()
-      this._emitStatus({ event: 'stopped' })
+      const deferredEv = deferredStop?.event
+      this._emitStatus({
+        event: 'stopped',
+        ...(deferredStop ? { skipOverlayNotify: Boolean(deferredStop.alreadyPreviewed) } : {}),
+        ...(deferredEv?.observation ? { observation: deferredEv.observation } : {}),
+        ...(deferredEv?.decision ? { decision: deferredEv.decision } : {}),
+        ...(deferredEv ? {
+          windowBounds: deferredEv.windowBounds || null,
+          cardScreenRegion: deferredEv.cardScreenRegion || null,
+          matchedScreenRegions: Array.isArray(deferredEv.matchedScreenRegions) ? deferredEv.matchedScreenRegions : [],
+          autoTriggered: Boolean(deferredEv.autoTriggered)
+        } : {})
+      })
     }
     this.suppressNextStopFeedback = false
     // 故障隔离强杀后已在 idle 且引用清零：立即按限次退避安排后台补预热，彻底修复先 _retireWorker 导致永不补热的 Bug

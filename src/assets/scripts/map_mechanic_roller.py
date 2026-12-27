@@ -755,7 +755,6 @@ class ActionStepReceipt:
         return self.pressed_at is not None or self.state in (
             STEP_STATE_PRESSED,
             STEP_STATE_RELEASED,
-            STEP_STATE_PARKED,
         )
 
 
@@ -1141,6 +1140,7 @@ class RemoteHostStepTransport:
         self._pending_events: dict[str, threading.Event] = {}
         self._pending_receipts: dict[str, dict[str, Any]] = {}
         self._cancel_event = threading.Event()
+        self._cancelled = False
         self._disconnected = False
         self._disconnect_reason = ""
 
@@ -1174,7 +1174,9 @@ class RemoteHostStepTransport:
                 ev.set()
 
     def cancel(self, *, session_id: str = "", generation: int | None = None, reason: str = "cancel") -> None:
-        self._cancel_event.set()
+        with self._lock:
+            self._cancelled = True
+            self._cancel_event.set()
         try:
             payload: dict[str, Any] = {
                 "sessionId": str(session_id or ""),
@@ -1207,7 +1209,14 @@ class RemoteHostStepTransport:
                     "errorCode": "HOST_DISCONNECTED",
                     "errorMessage": self._disconnect_reason or "高权限输入通道已断开",
                 }
-            self._cancel_event.clear()
+            if self._cancelled or self._cancel_event.is_set():
+                return {
+                    "state": STEP_STATE_CANCELLED,
+                    "dispatchedPress": False,
+                    "cancelled": True,
+                    "errorCode": "user_stopped",
+                    "errorMessage": "已手动停止",
+                }
             self._pending_events[key] = ev
         try:
             req_fields: dict[str, Any] = {
@@ -1521,6 +1530,14 @@ class RemoteHostStepExecutor:
                 "nudgeHover": bool(req.nudge_hover),
             }
 
+            with self._lock:
+                if self._cancelled or self.stop_event.is_set():
+                    receipt.state = STEP_STATE_CANCELLED
+                    receipt.cancelled = True
+                    receipt.error_code = "user_stopped"
+                    receipt.error_message = "已手动停止"
+                    return receipt
+
             dispatch_mono = time.monotonic()
             step_req_id = str(uuid.uuid4())
             timeout_sec = max(
@@ -1544,7 +1561,7 @@ class RemoteHostStepExecutor:
             # 仅以本进程单调时钟 + Host 相对耗时换算时间戳，绝不跨进程混减绝对时间戳！
             if isinstance(raw_resp.get("pressedOffsetMs"), (int, float)):
                 receipt.pressed_at = dispatch_mono + max(0.0, float(raw_resp["pressedOffsetMs"])) / 1000.0
-            elif raw_resp.get("dispatchedPress") or raw_state in (STEP_STATE_PRESSED, STEP_STATE_RELEASED, STEP_STATE_PARKED):
+            elif bool(raw_resp.get("dispatchedPress")) or raw_state in (STEP_STATE_PRESSED, STEP_STATE_RELEASED):
                 receipt.pressed_at = dispatch_mono
             if isinstance(raw_resp.get("releasedOffsetMs"), (int, float)):
                 receipt.released_at = dispatch_mono + max(0.0, float(raw_resp["releasedOffsetMs"])) / 1000.0
@@ -2435,7 +2452,9 @@ class MapMechanicRollerSession:
         self.input_mode = str(input_mode or self.config.get("inputMode") or "local").strip().lower()
         if step_executor is not None:
             self.step_executor = step_executor
-        elif self.input_mode == "elevated_host" and remote_step_transport is not None:
+        elif self.input_mode == "elevated_host":
+            if remote_step_transport is None:
+                raise ValueError("elevated_host 模式缺少 remote_step_transport，拒绝回退本地执行器")
             self.step_executor = RemoteHostStepExecutor(
                 stop_event=self.stop_event,
                 transport=remote_step_transport,

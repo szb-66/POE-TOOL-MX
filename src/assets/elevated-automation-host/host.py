@@ -1328,7 +1328,7 @@ def _load_poe1_window_targets():
     return titles, process_names
 
 
-def _is_poe1_window_identity(title, process_name):
+def _is_poe1_window_identity(title, process_name, *, targets=None):
     raw_title = str(title or "").strip()
     pname = os.path.basename(str(process_name or "").strip()).casefold()
     if not raw_title or not pname:
@@ -1337,11 +1337,69 @@ def _is_poe1_window_identity(title, process_name):
         return False
     if _POE2_PROCESS_RE.match(pname):
         return False
-    titles, process_names = _load_poe1_window_targets()
+    if targets is not None:
+        titles, process_names = targets
+    else:
+        titles, process_names = _load_poe1_window_targets()
     title_low = raw_title.casefold()
     if not any(t.casefold() in title_low for t in titles):
         return False
     return pname in process_names
+
+
+def validate_game_window_targets_sync_message(message):
+    if not _plain_object(message) or message.get("type") != "game-window-targets-sync":
+        raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏窗口配置同步消息无效")
+    allowed_keys = {"type", "requestId", "titles", "processNames"}
+    if not set(message).issubset(allowed_keys):
+        raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏窗口配置同步消息包含未授权字段")
+    request_id = _validate_uuid4(message.get("requestId"))
+
+    raw_titles = message.get("titles")
+    if type(raw_titles) is not list or not (1 <= len(raw_titles) <= 64):
+        raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏窗口标题列表无效或超限")
+    cleaned_titles = []
+    seen_titles = set()
+    for item in raw_titles:
+        if type(item) is not str or "\0" in item:
+            raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏窗口标题条目无效")
+        text = item.strip()
+        if not text or len(text) > 128:
+            raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏窗口标题长度无效")
+        if any(pat.search(text) for pat in _POE2_TITLE_PATTERNS):
+            continue
+        folded = text.casefold()
+        if folded not in seen_titles:
+            seen_titles.add(folded)
+            cleaned_titles.append(text)
+    if not cleaned_titles:
+        raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "未包含有效的 PoE1 游戏窗口标题")
+
+    raw_pnames = message.get("processNames")
+    if type(raw_pnames) is not list or not (1 <= len(raw_pnames) <= 64):
+        raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏进程名列表无效或超限")
+    cleaned_pnames = []
+    seen_pnames = set()
+    for item in raw_pnames:
+        if type(item) is not str or "\0" in item or "/" in item or "\\" in item or ".." in item:
+            raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏进程名条目无效")
+        text = item.strip()
+        if not text or len(text) > 128:
+            raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "游戏进程名长度无效")
+        folded = text.casefold()
+        if _POE2_PROCESS_RE.match(folded):
+            continue
+        if folded not in seen_pnames:
+            seen_pnames.add(folded)
+            cleaned_pnames.append(folded)
+    if not cleaned_pnames:
+        raise HostBoundaryError("INVALID_WINDOW_TARGETS_SYNC", "未包含有效的 PoE1 游戏进程名")
+
+    return {
+        "requestId": request_id,
+        "titles": tuple(cleaned_titles),
+        "processNames": frozenset(cleaned_pnames),
+    }
 
 
 def _strict_int(value, code, message, *, min_value=-32768, max_value=32767):
@@ -1640,9 +1698,10 @@ def validate_mechanic_step_cancel_message(message):
 class Win32MechanicInputApi:
     """高权限 Host 原生 Win32 玩法单步验证与输入后端（PMv2 物理客户区 + 无低级钩子 + 无读游戏内存）。"""
 
-    def __init__(self):
+    def __init__(self, *, targets_getter=None):
         if os.name != "nt":
             raise HostBoundaryError("WINDOWS_REQUIRED", "高权限单步输入仅支持 Windows")
+        self._targets_getter = targets_getter
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._configure_signatures()
@@ -1692,6 +1751,9 @@ class Win32MechanicInputApi:
         if hasattr(u, "GetThreadDpiAwarenessContext"):
             u.GetThreadDpiAwarenessContext.argtypes = []
             u.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        if hasattr(u, "AreDpiAwarenessContextsEqual"):
+            u.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            u.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
         if hasattr(u, "GetAwarenessFromDpiAwarenessContext"):
             u.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
             u.GetAwarenessFromDpiAwarenessContext.restype = ctypes.c_int
@@ -1732,12 +1794,19 @@ class Win32MechanicInputApi:
                 u.SetThreadDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         except Exception:
             pass
-        has_ctx_api = hasattr(u, "GetThreadDpiAwarenessContext") and hasattr(u, "GetAwarenessFromDpiAwarenessContext")
-        if not has_ctx_api:
-            return True
+        # 严格 fail-closed：缺失线程 DPI 上下文查询 API 时绝不谎报通过
+        if not hasattr(u, "GetThreadDpiAwarenessContext"):
+            return False
         try:
             ctx = u.GetThreadDpiAwarenessContext()
-            return bool(ctx and int(u.GetAwarenessFromDpiAwarenessContext(ctx)) == _DPI_AWARENESS_PER_MONITOR_AWARE)
+            if not ctx:
+                return False
+            # 优先使用 AreDpiAwarenessContextsEqual 严格区分 PMv2 与 PMv1
+            if hasattr(u, "AreDpiAwarenessContextsEqual"):
+                return bool(u.AreDpiAwarenessContextsEqual(ctx, _DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+            if hasattr(u, "GetAwarenessFromDpiAwarenessContext"):
+                return int(u.GetAwarenessFromDpiAwarenessContext(ctx)) == _DPI_AWARENESS_PER_MONITOR_AWARE
+            return False
         except Exception:
             return False
 
@@ -1798,7 +1867,8 @@ class Win32MechanicInputApi:
         if pid <= 0:
             return {"ok": False, "errorCode": "focus_lost", "errorMessage": "无法获取前台窗口进程 PID"}
         pname, created_at = self._query_process_info(pid)
-        if not _is_poe1_window_identity(title, pname):
+        resolved_targets = self._targets_getter() if callable(self._targets_getter) else None
+        if not _is_poe1_window_identity(title, pname, targets=resolved_targets):
             return {"ok": False, "errorCode": "focus_lost", "errorMessage": "前台窗口不是受支持的 PoE1 游戏窗口"}
         rect = wintypes.RECT()
         if not u.GetClientRect(hwnd, ctypes.byref(rect)):
@@ -1890,9 +1960,10 @@ class Win32MechanicInputApi:
 class MechanicStepExecutor:
     """高权限 Host 玩法专用单步事务执行器：独立串行线程 + 原子取消/按下临界区 + 幂等去重 + 必释放兜底。"""
 
-    def __init__(self, on_receipt, *, api=None, clock=time.monotonic, poll_slice_sec=MECHANIC_POLL_SLICE_SEC):
+    def __init__(self, on_receipt, *, api=None, clock=time.monotonic, poll_slice_sec=MECHANIC_POLL_SLICE_SEC, targets_getter=None):
         self._on_receipt = on_receipt
         self._api = api
+        self._targets_getter = targets_getter
         self._clock = clock
         self._poll_slice_sec = max(0.002, min(0.02, float(poll_slice_sec)))
         self._state_lock = threading.RLock()
@@ -1919,7 +1990,7 @@ class MechanicStepExecutor:
 
     def _ensure_api(self):
         if self._api is None:
-            self._api = Win32MechanicInputApi()
+            self._api = Win32MechanicInputApi(targets_getter=self._targets_getter)
         return self._api
 
     def _ensure_started_locked(self):
@@ -2162,16 +2233,17 @@ class MechanicStepExecutor:
         return self.cancel(session_id=None, generation=None, reason=reason, wait_release_sec=wait_release_sec)
 
     def force_release_if_pressed(self):
-        """若鼠标左键仍处于按下态，在临界区内强制补发 LEFTUP，杜绝卡键。"""
+        """若鼠标左键仍处于按下态，在临界区内强制补发 LEFTUP；仅释放调用无异常时才清零按下标记。"""
         with self._press_lock:
             if not self._button_down:
                 return False
+            api = self._api
+            if api is None:
+                return False
             try:
-                api = self._api
-                if api is not None:
-                    api.mouse_left_up()
+                api.mouse_left_up()
             except Exception:
-                pass
+                return False
             self._button_down = False
             return True
 
@@ -2594,8 +2666,20 @@ class AutomationHostSession:
         self.active = {}
         self.used_request_ids = set()
         self.closed = False
+        self._synced_game_window_targets = None
         self.hotkey_controller = ElevatedHotkeyController(self._on_hotkey_triggered, api=hotkey_api)
-        self.mechanic_executor = MechanicStepExecutor(self._safe_send, api=mechanic_input_api)
+        self.mechanic_executor = MechanicStepExecutor(
+            self._safe_send,
+            api=mechanic_input_api,
+            targets_getter=self.get_game_window_targets,
+        )
+
+    def get_game_window_targets(self):
+        with self.condition:
+            synced = self._synced_game_window_targets
+        if synced is not None:
+            return synced
+        return _load_poe1_window_targets()
 
     def serve(self, channel):
         self.channel = channel
@@ -2628,6 +2712,8 @@ class AutomationHostSession:
                     self._handle_mechanic_step_execute(message)
                 elif kind == "mechanic-step-cancel":
                     self._handle_mechanic_step_cancel(message)
+                elif kind == "game-window-targets-sync":
+                    self._handle_game_window_targets_sync(message)
                 elif kind == "hotkey-sync":
                     size = len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
                     if not sync_inbox.submit(message, size):
@@ -2654,6 +2740,39 @@ class AutomationHostSession:
             self.close_hotkeys()
             self.stop_all()
             self.wait_for_idle(5.0)
+
+    def _handle_game_window_targets_sync(self, message):
+        request_id = message.get("requestId") if _plain_object(message) else None
+        try:
+            synced = validate_game_window_targets_sync_message(message)
+            request_id = synced["requestId"]
+            with self.condition:
+                self._synced_game_window_targets = (synced["titles"], synced["processNames"])
+            self._safe_send({
+                "type": "game-window-targets-sync-result",
+                "requestId": request_id,
+                "success": True,
+                "titlesCount": len(synced["titles"]),
+                "processNamesCount": len(synced["processNames"]),
+            })
+        except HostBoundaryError as error:
+            if type(request_id) is str:
+                self._safe_send({
+                    "type": "game-window-targets-sync-result",
+                    "requestId": request_id,
+                    "success": False,
+                    "code": error.code,
+                    "error": error.message,
+                })
+        except Exception as error:
+            if type(request_id) is str:
+                self._safe_send({
+                    "type": "game-window-targets-sync-result",
+                    "requestId": request_id,
+                    "success": False,
+                    "code": "WINDOW_TARGETS_SYNC_FAILED",
+                    "error": str(error)[:240] or "游戏窗口配置同步失败",
+                })
 
     def _handle_mechanic_step_execute(self, message):
         request_id = message.get("requestId") if _plain_object(message) else None
