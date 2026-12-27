@@ -4908,6 +4908,102 @@ def propose_card_rois_540p(
     }
 
 
+def _compute_card_body_wide_dark_mask(
+    sub_bgr: np.ndarray,
+    full_w: int,
+    *,
+    dark_threshold: int = 44,
+) -> np.ndarray:
+    """提取卡片正文连续宽暗底掩膜：兼容亮地面半透明白卡(<=44)并水平桥接单行细字笔画，不误连离散地面碎石。"""
+    max_ch = np.max(sub_bgr, axis=2)
+    dark_u8 = np.uint8(max_ch <= int(dark_threshold)) * 255
+    # 小宽度水平闭运算桥接正文内部单行文字笔画断裂（如单行白卡「由神圣动物守卫」横穿 39px 矮正文盒），
+    # 随后再做宽水平开运算，确保零碎暗岩/草丛不会连成假宽带。
+    bridge_w = max(15, int(round(full_w * 0.010)))
+    bridged = cv2.morphologyEx(
+        dark_u8,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (bridge_w, 1)),
+    )
+    open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(72, int(round(full_w * 0.055))), 1))
+    return cv2.morphologyEx(bridged, cv2.MORPH_OPEN, open_k)
+
+
+def _has_closed_card_header_frame(
+    image_bgr: np.ndarray,
+    card: dict[str, Any],
+    *,
+    full_h: int,
+) -> bool:
+    """结构校验候选卡片标题栏具备真实四边闭合矩形边框梯度（非单横线开放式 HUD 如右上地图词缀栏/任务追踪）。"""
+    ih, iw = image_bgr.shape[:2]
+    tr = card.get("titleRegion") or {}
+    br = card.get("bodyRegion") or {}
+    tx1 = max(0, int(tr.get("x", 0)))
+    ty1 = max(0, int(tr.get("y", 0)))
+    tw = int(tr.get("width", 0))
+    th = int(tr.get("height", 0))
+    tx2 = min(iw, tx1 + tw)
+    ty2 = min(ih, ty1 + th)
+    if tx2 - tx1 < 40 or ty2 - ty1 < 12:
+        return False
+
+    band = max(3, int(round(full_h * 0.004)))
+    pad = band + 2
+    body_top_y = int(br.get("y", ty2)) if isinstance(br, dict) and br.get("y") is not None else ty2
+    # 若定位阶段仅取了单行标题高度（例如双行稀有卡标题受特效冲白降级为 normal），额外探查标准双行标题顶边，
+    # 避免误杀真实双行卡；开放式 HUD（如地图词缀栏）在单/双行高度均无四边闭合边框。
+    cand_tops: list[int] = [ty1]
+    if (ty2 - ty1) < max(42, int(round(full_h * 0.046))):
+        dbl_h = max(44, int(round(full_h * 0.050)))
+        dbl_top = max(0, body_top_y - dbl_h)
+        if dbl_top + 4 < ty1:
+            cand_tops.append(dbl_top)
+
+    min_top = min(cand_tops)
+    px1 = max(0, tx1 - pad)
+    py1 = max(0, min_top - pad)
+    px2 = min(iw, tx2 + pad)
+    py2 = min(ih, ty2 + pad)
+    patch = image_bgr[py1:py2, px1:px2]
+    if patch.size == 0 or patch.shape[0] < 8 or patch.shape[1] < 20:
+        return False
+
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
+
+    rel_bot = ty2 - py1
+    rel_lx = tx1 - px1
+    rel_rx = tx2 - px1
+    bot_band = gy[max(0, rel_bot - band - 2) : min(gy.shape[0], rel_bot + band + 1), rel_lx:rel_rx]
+    if bot_band.size == 0:
+        return False
+    bot_cov = float(np.mean(np.max(bot_band, axis=0) >= 26.0))
+    if bot_cov < 0.68:
+        return False
+
+    for c_top in cand_tops:
+        rel_top = c_top - py1
+        top_span = band + (4 if c_top != ty1 else 1)
+        top_band = gy[max(0, rel_top - top_span) : min(gy.shape[0], rel_top + top_span + 1), rel_lx:rel_rx]
+        if top_band.size == 0:
+            continue
+        top_cov = float(np.mean(np.max(top_band, axis=0) >= 26.0))
+        if top_cov < 0.68:
+            continue
+        left_band = gx[rel_top:rel_bot, max(0, rel_lx - band) : min(gx.shape[1], rel_lx + band + 2)]
+        right_band = gx[rel_top:rel_bot, max(0, rel_rx - band - 2) : min(gx.shape[1], rel_rx + band + 1)]
+        side_covs: list[float] = []
+        if tx1 > 3 and left_band.size > 0:
+            side_covs.append(float(np.mean(np.max(left_band, axis=1) >= 26.0)))
+        if tx2 < iw - 3 and right_band.size > 0:
+            side_covs.append(float(np.mean(np.max(right_band, axis=1) >= 26.0)))
+        if not side_covs or min(side_covs) >= 0.55:
+            return True
+    return False
+
+
 def _refine_card_above_tray_seed(
     image_bgr: np.ndarray,
     seed_point: tuple[int, int],
@@ -4936,14 +5032,12 @@ def _refine_card_above_tray_seed(
     if sub_x2 - sub_x1 < 80 or sub_y2 - sub_y1 < 60:
         return []
     sub = image_bgr[sub_y1:sub_y2, sub_x1:sub_x2]
-    # 亚毫秒连续宽黑带早筛：卡片正文必然包含宽度 >= 0.055*W、连续多行的纯黑底矩形，
-    # 0.5ms 精准淘汰右下技能栏/纯亮地面/零碎暗石假种子，零损召回真卡！
+    # 亚毫秒连续宽黑带早筛：卡片正文必然包含宽度 >= 0.055*W、连续多行的暗底矩形；
+    # 使用与 _card_foreground_mask 一致的 <=44 半透明暗底阈值 + 细字笔画桥接，避免单行普通白卡在亮沙地上被误拒触发慢扫！
     min_seed_dark_px = max(320, int(round(full_w * 0.055 * full_h * 0.014)))
-    sub_dark_u8 = np.uint8(np.max(sub, axis=2) <= 34) * 255
-    if int(cv2.countNonZero(sub_dark_u8)) < min_seed_dark_px:
+    if int(np.count_nonzero(np.max(sub, axis=2) <= 44)) < min_seed_dark_px:
         return []
-    open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(72, int(round(full_w * 0.055))), 1))
-    wide_dark = cv2.morphologyEx(sub_dark_u8, cv2.MORPH_OPEN, open_k)
+    wide_dark = _compute_card_body_wide_dark_mask(sub, full_w, dark_threshold=44)
     if (
         int(np.count_nonzero(np.any(wide_dark > 0, axis=1))) < max(10, int(round(full_h * 0.011)))
         or int(cv2.countNonZero(wide_dark)) < min_seed_dark_px
@@ -5011,6 +5105,29 @@ _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE = re.compile(
     r"右[键鍵]点[击擊]|right\s*click\s*this\s*item|物理[伤傷]害|攻[击擊]速度|暴[击擊]率|"
     r"护甲\s*[:：]|閃避值\s*[:：]|闪避值\s*[:：]|能量护盾\s*[:：]|品质\s*[:：]|品質\s*[:：]|"
     r"physical\s*damage|attacks\s*per\s*second|critical\s*strike\s*chance|armour\s*:|evasion\s*rating\s*:|energy\s*shield\s*:)",
+    re.IGNORECASE,
+)
+
+# 地图信息/词缀列表 HUD、任务追踪、宝石提示等非玩法卡片面板特征（简繁英通用，绝不命中真玩法卡片）
+_NON_MECHANIC_HUD_TITLE_RE = re.compile(
+    r"(?:剩[余餘](?:超[过過])?\s*\d+\s*[只隻]怪物|monsters?\s+remaining|"
+    r"怪物等[级級]|monster\s+level|赛[季季]\s*[区區]|賽季\s*[区區]|"
+    r"[随隨]意拾取|分流|支[线線]任[务務]|主[线線]任[务務]|"
+    r"[宝寶]石[无無]法升[级級]|藏身[处處]\s*[:：]|^\d+\s*金[币幣]$|^\d+\s*gold$)",
+    re.IGNORECASE,
+)
+
+_NON_MECHANIC_HUD_BODY_RE = re.compile(
+    r"(?:玩家的所有抗性上限|玩家技能的非[诅詛]咒光[环環]|"
+    r"[区區]域[内內]的[异異]界[图圖][鉴鑑]掉落|[该該][区區]域物品掉落[数數]量|"
+    r"[该該]地[图圖]的物品稀有度|怪物群[规規]模[扩擴]大|怪物[将將]生命上限的|"
+    r"怪物暴[击擊][伤傷]害加成|未[鉴鑑]定的[区區]域|"
+    r"剩[余餘](?:超[过過])?\s*\d+\s*[只隻]怪物|支[线線]任[务務]|主[线線]任[务務]|[宝寶]石[无無]法升[级級]|"
+    r"players?\s+have\s+.*maximum\s+resistances|"
+    r"non-curse\s+auras\s+from\s+skills|area\s+is\s+unidentified|"
+    r"monsters?\s+remaining|monster\s+level\s*:|"
+    r"monsters?\s+gain\s+\d+%.*maximum\s+life|monsters?\s+have\s+\d+%.*critical\s+strike|"
+    r"item\s+quantity\s*:|item\s+rarity\s*:|monster\s+pack\s+size\s*:)",
     re.IGNORECASE,
 )
 
@@ -5217,6 +5334,7 @@ def _verify_mechanic_card_identity(
     *,
     full_h: int,
     engine: Any = None,
+    allow_body_rescue_on_empty_title: bool = False,
 ) -> tuple[bool, str, list[str]]:
     """核验候选面板确为玩法卡片而非普通装备/通货 Tooltip 或空标题面板。"""
     ih, iw = image_bgr.shape[:2]
@@ -5234,7 +5352,8 @@ def _verify_mechanic_card_identity(
         ty1 = max(0, min(ty1, body_top_y - double_hdr_h))
         ty2 = max(ty2, min(ih, body_top_y))
     title_bgr = image_bgr[ty1:ty2, tx1:tx2]
-    if not _has_nonempty_title_strokes(title_bgr):
+    has_title_strokes = _has_nonempty_title_strokes(title_bgr)
+    if not has_title_strokes and not allow_body_rescue_on_empty_title:
         return False, "empty_title_strokes", []
 
     ocr_engine = engine
@@ -5246,7 +5365,7 @@ def _verify_mechanic_card_identity(
         except Exception:
             ocr_engine = None
     if ocr_engine is None:
-        return True, "pixel_title_ok", []
+        return (True, "pixel_title_ok", []) if has_title_strokes else (False, "empty_title_strokes", [])
 
     # 1. 轻量标题行 OCR（优先 text_rec 单/双行快路径 ~15ms，失败回退 _ocr_region_lines）
     title_texts: list[str] = []
@@ -5270,6 +5389,7 @@ def _verify_mechanic_card_identity(
             if (
                 fast_joined
                 and not _NON_MECHANIC_TITLE_BLACKLIST_RE.search(fast_joined)
+                and not _NON_MECHANIC_HUD_TITLE_RE.search(fast_joined)
                 and not _MECHANIC_TITLE_POSITIVE_RE.search(fast_joined)
             ):
                 t_lines = _ocr_region_lines(ocr_engine, work_title, frame_height=t_frame_h, min_confidence=0.35)
@@ -5280,6 +5400,7 @@ def _verify_mechanic_card_identity(
                     fb_joined = " ".join(fallback_texts).strip()
                     if (
                         _NON_MECHANIC_TITLE_BLACKLIST_RE.search(fb_joined)
+                        or _NON_MECHANIC_HUD_TITLE_RE.search(fb_joined)
                         or _MECHANIC_TITLE_POSITIVE_RE.search(fb_joined)
                         or len(fb_joined) > len(fast_joined)
                     ):
@@ -5291,12 +5412,15 @@ def _verify_mechanic_card_identity(
         title_texts = []
 
     joined_title = " ".join(title_texts).strip()
-    if not joined_title:
+    if not joined_title and not allow_body_rescue_on_empty_title:
         return False, "empty_title_ocr", []
-    if _NON_MECHANIC_TITLE_BLACKLIST_RE.search(joined_title):
+    if joined_title and (
+        _NON_MECHANIC_TITLE_BLACKLIST_RE.search(joined_title)
+        or _NON_MECHANIC_HUD_TITLE_RE.search(joined_title)
+    ):
         return False, f"non_mechanic_title:{joined_title}", title_texts
 
-    title_positive = bool(_MECHANIC_TITLE_POSITIVE_RE.search(joined_title))
+    title_positive = bool(joined_title and _MECHANIC_TITLE_POSITIVE_RE.search(joined_title))
 
     # 2. 轻量正文检查：拦截装备/通货说明专属字段（如“物品等级 84”“堆叠数量”“Item Level”等），
     #    并提取玩法正文正向信号。当标题已命中玩法词根时仅走快路径 text_rec 拦截装备字段，绝不拖慢定位。
@@ -5332,7 +5456,7 @@ def _verify_mechanic_card_identity(
             body_texts = []
 
     for b_line in body_texts:
-        if _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE.search(b_line):
+        if _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE.search(b_line) or _NON_MECHANIC_HUD_BODY_RE.search(b_line):
             return False, f"item_tooltip_body:{b_line}", title_texts
 
     # 3. 玩法身份正向证据（强要求：标题命中玩法命名 OR 正文存在玩法守卫/状态/玩法专属词根，
@@ -5348,6 +5472,8 @@ def _verify_mechanic_card_identity(
             or any(kw in folded for kw in _MECHANIC_BODY_POSITIVE_KEYWORDS)
         ):
             return True, "mechanic_body_matched", title_texts
+    if not joined_title:
+        return False, "empty_title_ocr", []
     return False, "no_mechanic_identity_signal", title_texts
 
 
@@ -5401,15 +5527,18 @@ def _verify_card_candidate_joint(
         hint_icon_size=fast_hint_sz,
         fx_fallback=True,
     )
+    closed_hdr: bool | None = None
     if not raw_icons:
-        raw_icons = detect_currency_icons_in_tray(
-            tray_bgr,
-            frame_height=full_h,
-            asset_dir_str=asset_dir_str,
-            priority_keys=prio_keys,
-            hint_icon_size=None,
-            fx_fallback=True,
-        )
+        closed_hdr = _has_closed_card_header_frame(image_bgr, card, full_h=full_h)
+        if closed_hdr:
+            raw_icons = detect_currency_icons_in_tray(
+                tray_bgr,
+                frame_height=full_h,
+                asset_dir_str=asset_dir_str,
+                priority_keys=prio_keys,
+                hint_icon_size=None,
+                fx_fallback=True,
+            )
 
     body_bottom_y = int(cr["y"]) + int(cr["height"])
     card_cx = int(cr["x"]) + int(cr["width"]) / 2.0
@@ -5450,6 +5579,9 @@ def _verify_card_candidate_joint(
 
     if not valid_icons:
         # 具备强完整卡片几何结构但托盘可能被战斗特效瞬遮/无法确认：绝不按屏幕位置（含右上小地图角）挖死盲区跳过歧义校验！
+        # 但必须先通过两道通用结构与身份门禁：
+        # 1) 真实四边闭合标题栏梯度（亚毫秒拒绝右上地图词缀栏/任务追踪/技能栏等开放式无框 HUD，零误伤真玩法卡片）；
+        # 2) 玩法身份核验（允许标题被特效瞬遮时由正文玩法词根兜底保安全，同时彻底拒绝地图词缀/装备 Tooltip/裂隙碎片/空白框）。
         if (
             float(card.get("score") or 0.0) >= 7.5
             and body_dark >= 0.42
@@ -5461,6 +5593,20 @@ def _verify_card_candidate_joint(
             med_gray = float(np.median(tray_gray))
             rel_slot_ratio = float(np.mean(tray_gray <= max(24.0, med_gray - 12.0)))
             if 0.04 <= deep_slot_ratio <= 0.65 or 0.04 <= rel_slot_ratio <= 0.65:
+                if closed_hdr is None:
+                    closed_hdr = _has_closed_card_header_frame(image_bgr, card, full_h=full_h)
+                if not closed_hdr:
+                    return "rejected", {**card, "rejectedReason": "open_header_frame_hud"}
+                if verify_identity:
+                    u_id_ok, u_id_reason, _ = _verify_mechanic_card_identity(
+                        image_bgr,
+                        card,
+                        full_h=full_h,
+                        engine=engine,
+                        allow_body_rescue_on_empty_title=True,
+                    )
+                    if not u_id_ok:
+                        return "rejected", {**card, "rejectedReason": f"uncertain_{u_id_reason}"}
                 return "uncertain", {**card, "uncertainReason": "card_like_without_confirmed_currency"}
         return "rejected", card
 
@@ -5607,8 +5753,8 @@ def locate_unique_mechanic_card_full_client(
                 )
             should_scan_roi = False
         else:
-            # 2. 对无种子 ROI 做亚毫秒连续宽黑带 + 长水平边框线早筛（过滤零碎暗岩石/大面积纯黑墙影，保留真卡片矩形）
-            sub_dark = np.max(sub, axis=2) <= 34
+            # 2. 对无种子 ROI 做亚毫秒连续宽黑带 + 长水平边框线早筛（兼容半透明白卡<=44与单行细字桥接，保留真卡片矩形并过滤零碎暗岩石）
+            sub_dark = np.max(sub, axis=2) <= 44
             if raw_located:
                 for existing in raw_located:
                     ecr = existing["cardRegion"]
@@ -5621,7 +5767,13 @@ def locate_unique_mechanic_card_full_client(
             if int(np.count_nonzero(sub_dark)) < min_card_dark_px:
                 should_scan_roi = False
             else:
-                wide_dark = cv2.morphologyEx(sub_dark.view(np.uint8) * 255, cv2.MORPH_OPEN, dark_open_k)
+                bridge_w = max(15, int(round(full_w * 0.010)))
+                bridged_dark = cv2.morphologyEx(
+                    sub_dark.view(np.uint8) * 255,
+                    cv2.MORPH_CLOSE,
+                    cv2.getStructuringElement(cv2.MORPH_RECT, (bridge_w, 1)),
+                )
+                wide_dark = cv2.morphologyEx(bridged_dark, cv2.MORPH_OPEN, dark_open_k)
                 wide_rows = int(np.count_nonzero(np.any(wide_dark > 0, axis=1)))
                 should_scan_roi = wide_rows >= max(10, int(round(full_h * 0.011))) and int(np.count_nonzero(wide_dark)) >= min_card_dark_px
                 if should_scan_roi:

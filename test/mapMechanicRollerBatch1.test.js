@@ -2158,3 +2158,203 @@ print(json.dumps({'ok': True, 'hydraTimings': hydra_timings, 'hydraAboveStatuses
   assert.equal(overlayCalls.length, overlayCountDuringR2, '旧 runId 迟到 match_preview 绝不可误弹浮窗！')
   await mgr.cleanup()
 })
+
+test('Batch1 #11 (实机单卡误报 ambiguous_uncertain 根因回归): 亮沙地单行白卡+右侧地图词缀HUD/带框非玩法面板稳定返回 unique 且零慢扫回退，同时严守真第二张遮挡/双卡安全底线', () => {
+  const res = runPy(`
+import json, os, sys
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import map_mechanic_vision as v
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _n, art in templates}
+
+def load_font(sz):
+    for fp in ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/arial.ttf'):
+        if os.path.isfile(fp):
+            return ImageFont.truetype(fp, sz)
+    return ImageFont.load_default()
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    fh, fw = canvas.shape[:2]
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(fw, x + w), min(fh, y + size)
+    if x2 <= x1 or y2 <= y1:
+        return
+    crop = scaled[y1 - y : y2 - y, x1 - x : x2 - x]
+    alpha = crop[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y1:y2, x1:x2].astype(np.float32)
+    canvas[y1:y2, x1:x2] = np.clip(crop[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+def draw_card(canvas, cx, top_y, lines, currencies, rarity='normal', title='鲜活根须', body_bg=(14, 14, 16), occlude_title=False):
+    H, W = canvas.shape[:2]
+    scale = H / 1080.0
+    cw = max(220, int(round((292 if rarity == 'normal' else 380) * scale)))
+    hh = int(round((32 if rarity != 'rare' else 52) * scale))
+    line_h = max(18, int(round(24 * scale)))
+    bh = max(int(round(39 * scale)), len(lines) * line_h + int(round(16 * scale)))
+    x1 = max(0, int(round(cx - cw / 2)))
+    x2 = min(W, x1 + cw)
+    y1 = max(0, int(round(top_y)))
+    by1 = y1 + hh
+    by2 = min(H - 1, by1 + bh)
+    if rarity == 'rare':
+        hdr_bg, border_c, title_fill = (20, 48, 80), (62, 172, 226), (245, 224, 152)
+    elif rarity == 'magic':
+        hdr_bg, border_c, title_fill = (78, 38, 22), (218, 138, 86), (136, 168, 245)
+    else:
+        hdr_bg, border_c, title_fill = (52, 54, 58), (168, 172, 178), (228, 228, 232)
+    canvas[y1:by1, x1:x2] = hdr_bg
+    thk = max(2, int(round(2 * scale)))
+    cv2.rectangle(canvas, (x1, y1), (x2, y1 + thk), border_c, -1)
+    cv2.rectangle(canvas, (x1, by1 - thk), (x2, by1), border_c, -1)
+    cv2.rectangle(canvas, (x1, y1), (x1 + int(round(22 * scale)), by1), border_c, -1)
+    cv2.rectangle(canvas, (x2 - int(round(22 * scale)), y1), (x2, by1), border_c, -1)
+    canvas[by1:by2, x1:x2] = body_bg
+    cv2.rectangle(canvas, (x1, by1), (x2, by2), border_c, max(1, int(round(2 * scale))))
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil)
+    f_title = load_font(max(14, int(round(18 * scale))))
+    f_body = load_font(max(13, int(round(17 * scale))))
+    if title and not occlude_title:
+        tb = draw.textbbox((0, 0), title, font=f_title)
+        tx = x1 + max(int(round(26 * scale)), int(round((cw - (tb[2] - tb[0])) / 2)))
+        ty = y1 + max(2, int(round((hh - (tb[3] - tb[1])) / 2)) - 2)
+        draw.text((tx, ty), title, font=f_title, fill=title_fill)
+    for i, text in enumerate(lines):
+        lb = draw.textbbox((0, 0), text, font=f_body)
+        lx = x1 + max(int(round(12 * scale)), int(round((cw - (lb[2] - lb[0])) / 2)))
+        draw.text((lx, by1 + int(round(8 * scale)) + i * line_h), text, font=f_body, fill=(136, 152, 235))
+    canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+    if occlude_title:
+        # 模拟战斗亮光特效瞬间横扫标题中央文字区（标题 OCR 读空，同时保留标题栏四边闭合边框与正文）
+        cv2.rectangle(canvas, (x1 + int(round(cw * 0.28)), y1 + int(round(hh * 0.20))), (x2 - int(round(cw * 0.28)), by1 - int(round(hh * 0.20))), (235, 240, 245), -1)
+    icon_sz = max(24, int(round(38 * scale)))
+    gap = max(8, int(round(12 * scale)))
+    total_w = len(currencies) * icon_sz + max(0, len(currencies) - 1) * gap
+    sx = int(round((x1 + x2) / 2 - total_w / 2))
+    sy = by2 + max(6, int(round(8 * scale)))
+    for idx, k in enumerate(currencies):
+        ox = sx + idx * (icon_sz + gap)
+        pad = max(3, int(round(4 * scale)))
+        cv2.rectangle(canvas, (max(0, ox - pad), max(0, sy - pad)), (min(W - 1, ox + icon_sz + pad), min(H - 1, sy + icon_sz + pad)), (14, 14, 16), -1)
+        cv2.rectangle(canvas, (max(0, ox - pad), max(0, sy - pad)), (min(W - 1, ox + icon_sz + pad), min(H - 1, sy + icon_sz + pad)), (110, 102, 86), 1)
+        paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
+    return {'x': x1, 'y': y1, 'width': x2 - x1, 'height': by2 - y1}
+
+def draw_map_mod_hud(canvas, header_text, mod_lines):
+    """精准还原 PoE 右侧开放式地图词缀列表 HUD（顶部仅一条细金分隔线、左侧无标题栏边框、深黑长面板右对齐蓝字）。"""
+    H, W = canvas.shape[:2]
+    scale = H / 1080.0
+    panel_w = int(round(344 * scale))
+    x1 = W - panel_w
+    x2 = W
+    hdr_y = int(round(178 * scale))
+    div_y = int(round(210 * scale))
+    line_h = max(14, int(round(18 * scale)))
+    panel_h = int(round(26 * scale)) + len(mod_lines) * line_h + int(round(10 * scale))
+    y2 = min(H - 1, div_y + panel_h)
+    # 顶部细金分隔线与暗底地图词缀面板（无顶边、无左侧标题框）
+    cv2.rectangle(canvas, (x1, div_y), (x2, y2), (10, 11, 13), -1)
+    cv2.line(canvas, (x1, div_y), (x2 - 1, div_y), (96, 138, 178), max(1, int(round(2 * scale))))
+    cv2.line(canvas, (x1, y2), (x2 - 1, y2), (96, 138, 178), max(1, int(round(2 * scale))))
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil)
+    f_hud = load_font(max(12, int(round(15 * scale))))
+    hb = draw.textbbox((0, 0), header_text, font=f_hud)
+    draw.text((x2 - int(round(14 * scale)) - (hb[2] - hb[0]), hdr_y + int(round(8 * scale))), header_text, font=f_hud, fill=(176, 146, 98))
+    for idx, mline in enumerate(mod_lines):
+        mb = draw.textbbox((0, 0), mline, font=f_hud)
+        mx = max(x1 + int(round(6 * scale)), x2 - int(round(10 * scale)) - (mb[2] - mb[0]))
+        my = div_y + int(round(24 * scale)) + idx * line_h
+        draw.text((mx, my), mline, font=f_hud, fill=(136, 152, 236))
+    canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+
+eng = v.get_ocr_engine()
+v.warmup_ocr_engine(eng)
+
+cn_map_mods = [
+    '玩家的所有抗性上限为 -10%',
+    '怪物暴击率提高 436%',
+    '+50% 怪物暴击伤害加成',
+    '怪物将生命上限的 55% 转化为额外能量护盾上限',
+    '玩家技能的非诅咒光环效果降低 68%',
+    '区域内的异界图鉴掉落提高 76%',
+    '该区域物品掉落数量提高 25%',
+    '该地图的物品稀有度提高 46%',
+    '怪物群规模扩大 27%',
+]
+en_map_mods = [
+    'Players have -10% to all maximum Resistances',
+    'Monsters have 436% increased Critical Strike Chance',
+    'Monsters gain 55% of Maximum Life as Extra Maximum Energy Shield',
+    'Players have 68% less effect of Non-Curse Auras from Skills',
+    'Item Quantity: +25%',
+    'Item Rarity: +46%',
+    'Monster Pack Size: +27%',
+    'Area is Unidentified',
+]
+
+# 1. 多分辨率(1080p/1440p/4K) + 亮沙地/暗地穴 + 中英文右侧地图词缀 HUD + 亮沙半透明单行白卡(鲜活根须+单点金石) -> 全部 unique 且零慢扫！
+multi_results = {}
+for label, W, H, bg_bgr, body_bgr, hud_hdr, hud_mods in (
+    ('1080p_sand_cn', 1920, 1080, (58, 92, 118), (36, 37, 38), '剩余超过 50 只怪物', cn_map_mods),
+    ('1440p_sand_cn', 2560, 1440, (56, 88, 112), (36, 37, 38), '剩余超过 50 只怪物', cn_map_mods),
+    ('4k_dark_en', 3840, 2160, (18, 22, 26), (14, 15, 16), 'More than 50 monsters remaining', en_map_mods),
+):
+    canvas = np.full((H, W, 3), bg_bgr, dtype=np.uint8)
+    draw_card(canvas, int(W * 0.39), int(H * 0.43), ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须', body_bg=body_bgr)
+    draw_map_mod_hud(canvas, hud_hdr, hud_mods)
+    loc = v.locate_unique_mechanic_card_full_client(canvas, engine=eng)
+    assert loc['status'] == 'unique', (label, loc['status'], loc.get('uncertainCandidates'), loc.get('metrics'))
+    assert loc['usedSlowFallback'] is False, (label, '单行半透明白卡不应触发全图慢扫回退', loc.get('metrics'))
+    assert loc['card']['currencyKeys'] == ['alchemy'], (label, loc['card']['currencyKeys'])
+    multi_results[label] = {'status': loc['status'], 'usedSlowFallback': loc['usedSlowFallback']}
+
+# 验证普通单点金白卡在三种洗词策略下的决策交互（chaos/scour_alch 点点金，alteration 报缺蜕变石，绝不误报歧义）
+canvas_strat = np.full((1080, 1920, 3), (58, 92, 118), dtype=np.uint8)
+draw_card(canvas_strat, 760, 464, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须', body_bg=(36, 37, 38))
+draw_map_mod_hud(canvas_strat, '剩余超过 50 只怪物', cn_map_mods)
+loc_s = v.locate_unique_mechanic_card_full_client(canvas_strat, engine=eng)
+assert loc_s['status'] == 'unique'
+obs_s = v.analyze_mechanic_frame(canvas_strat, engine=eng, prelocated_card=loc_s['card'], preverified_currencies=loc_s['card']['currencies'])
+for strat, exp_act, exp_key in (('chaos', 'click', 'alchemy'), ('scour_alch', 'click', 'alchemy'), ('alteration', 'stop', 'transmutation')):
+    dec = v.decide_next_action(obs_s, {'strategy': strat, 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'any', 'rules': [{'enabled': True, 'keyword': '命运卡'}]}], 'blacklist': []})
+    assert dec['action'] == exp_act, (strat, dec)
+    if exp_act == 'click':
+        assert dec['currency'] == exp_key, (strat, dec)
+    else:
+        assert dec.get('stopCode') == 'missing_currency' and dec.get('missingCurrency') == exp_key, (strat, dec)
+
+# 2. 带完整闭合边框的非玩法面板（装备 Tooltip / 裂隙碎片 / 含「怪物群规模扩大」「未鉴定的区域」地图框）上方配暗底 -> 必被身份校验排除，主卡仍为 unique！
+for bad_label, bad_title, bad_lines in (
+    ('weapon_tooltip', '破碎的长剑', ['物品等级 84', '物理伤害: 120-210']),
+    ('splinter_tooltip', '裂隙碎片', ['物品数量提高 20%']),
+    ('framed_map_mods', '暮色沙丘', ['怪物群规模扩大 27%', '未鉴定的区域']),
+):
+    c_bad = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c_bad, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+    cr_b = draw_card(c_bad, 1340, 260, bad_lines, [], rarity='rare', title=bad_title)
+    by_b = cr_b['y'] + cr_b['height'] + 10
+    cv2.rectangle(c_bad, (1260, by_b), (1300, by_b + 40), (14, 14, 16), -1)
+    cv2.rectangle(c_bad, (1312, by_b), (1352, by_b + 40), (14, 14, 16), -1)
+    loc_b = v.locate_unique_mechanic_card_full_client(c_bad, engine=eng)
+    assert loc_b['status'] == 'unique', (bad_label, loc_b['status'], loc_b.get('uncertainCandidates'))
+
+# 3. 安全底线不回退：同屏第二张真玩法疑似卡（即使标题栏被战斗亮光特效遮挡，仅正文留「由神圣动物守卫」+两暗槽）仍必须报 ambiguous_uncertain！
+c_safe = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+draw_card(c_safe, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+cr_s2 = draw_card(c_safe, 1340, 260, ['由神圣动物守卫', '额外包含 2 个物品'], [], rarity='rare', title='荒野根须', occlude_title=True)
+by_s2 = cr_s2['y'] + cr_s2['height'] + 10
+cv2.rectangle(c_safe, (1260, by_s2), (1300, by_s2 + 40), (14, 14, 16), -1)
+cv2.rectangle(c_safe, (1312, by_s2), (1352, by_s2 + 40), (14, 14, 16), -1)
+loc_safe = v.locate_unique_mechanic_card_full_client(c_safe, engine=eng)
+assert loc_safe['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), f'标题受遮挡的真第二张疑似玩法卡被漏放: {loc_safe}'
+
+print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedSecondStatus': loc_safe['status']}))
+`)
+  assert.equal(res.ok, true)
+})
