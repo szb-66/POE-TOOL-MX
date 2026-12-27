@@ -17,6 +17,7 @@ import {
   detectPoe2ItemText
 } from '../shared/poe2ItemDetection.js'
 import { parseItemInfo as parseFrontendClipboardItem } from '../src/utils/clipboard.js'
+import { MAP_PRICE_CHECK_FIXTURES } from './fixtures/mapChartItems.js'
 import { pythonPath } from './helpers/python.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -750,4 +751,362 @@ print(json.dumps({
     atlas_val: 18,
     threads_val: 22
   })
+})
+
+test('P1-1 回归：查价只读 getters 与 ensurePriceCheckDictionary 绝不触发 inspect、helper reconcile-standalone、activate 或改写 mappingState', async (t) => {
+  const storageRoot = makeTempDir(t, 'poe-zhtw-p1-1-')
+  const gameDir = makeTempDir(t, 'poe-zhtw-p1-1-game-')
+  const keys = makeKeyPair()
+  const release = buildSampleSignedRelease(keys.privateKey, { releaseId: 'rel-ro-isolated' })
+
+  // 预先落盘一份已签名 ready.json（不写 active.json）
+  const seedDownloader = new LocalizationDownloader({
+    storageRoot,
+    publicKey: keys.publicKey,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/stable.json')) {
+        return new Response(JSON.stringify(release.envelope), {
+          headers: { etag: release.envelope.manifest.releaseId }
+        })
+      }
+      return new Response(release.blobs.get(url.split('/').pop()))
+    }
+  })
+  await seedDownloader.check()
+  await seedDownloader.download()
+  fs.writeFileSync(path.join(storageRoot, 'settings.json'), JSON.stringify({
+    clientKind: 'standalone',
+    gameDirectory: gameDir,
+    gameDirectories: { standalone: gameDir, steam: '' }
+  }))
+
+  let verifyCalls = 0
+  let inspectCalls = 0
+  let helperCalls = 0
+  let activateCalls = 0
+  const downloader = new LocalizationDownloader({
+    storageRoot,
+    publicKey: keys.publicKey,
+    fetchImpl: async () => { throw new Error('命中本地 ready.json 时不应联网') }
+  })
+  const origActivate = downloader.activate.bind(downloader)
+  downloader.activate = (...args) => {
+    activateCalls += 1
+    return origActivate(...args)
+  }
+
+  let verifyArmed = false
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot,
+    downloader,
+    helper: {
+      available: () => true,
+      async run(op) {
+        helperCalls += 1
+        return { adopted: true, scan: { applied: true, mode: 'simplified', resourceVersion: 'rel-ro-isolated', op } }
+      }
+    },
+    inspect: () => {
+      inspectCalls += 1
+      return { clientKind: 'standalone', gameDirectory: gameDir, ggpkPath: path.join(gameDir, 'Content.ggpk') }
+    },
+    verifyInstalled: () => {
+      if (!verifyArmed) return { ready: false, installed: false }
+      verifyCalls += 1
+      return {
+        ready: false,
+        installed: true,
+        hasActiveRecord: true,
+        needsStandaloneReconcile: true,
+        reason: 'standalone index changed'
+      }
+    }
+  })
+
+  // 启动完成后开启 reconcile 触发条件，验证查价只读链路零触达
+  verifyArmed = true
+  const beforeMappingState = service.state.mappingState
+  const beforeMode = service.state.mode
+
+  assert.equal(service.getPriceCheckRevision(), 'rel-ro-isolated')
+  assert.equal(service.getPriceCheckEntries().length, 2)
+  const ensured = await service.ensurePriceCheckDictionary()
+  assert.equal(ensured.ready, true)
+  assert.equal(ensured.source, 'cache')
+  assert.equal(ensured.revision, 'rel-ro-isolated')
+
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(verifyCalls, 0, '查价只读读取与按需拉取不得调用 verifyInstalled / refreshActiveValidation')
+  assert.equal(inspectCalls, 0, '不得调用 inspect 探测游戏目录')
+  assert.equal(helperCalls, 0, '不得调用 helper.run(reconcile-standalone)')
+  assert.equal(activateCalls, 0, '不得调用 downloader.activate 写入 active.json')
+  assert.equal(fs.existsSync(path.join(storageRoot, 'active.json')), false)
+  assert.equal(service.state.mappingState, beforeMappingState)
+  assert.equal(service.state.mode, beforeMode)
+})
+
+test('P1-2 回归：ensurePriceCheckDictionary 与手动 download 并发走同一串行队列，零 EPERM 且跨版本互不覆盖', async (t) => {
+  const storageRoot = makeTempDir(t, 'poe-zhtw-p1-2-')
+  const keys = makeKeyPair()
+  // 构造跨桶多对象发布包 v1 与 v2
+  const entriesV1 = Array.from({ length: 12 }, (_, idx) => (
+    datEntry('baseitemtypes', `Metadata/Items/Rings/Ring${idx}`, 'Name', `Sample Ring ${idx}`, `样本戒指 ${idx}`, `樣本戒指 ${idx}`)
+  ))
+  const entriesV2 = [
+    ...entriesV1,
+    datEntry('baseitemtypes', 'Metadata/Items/Rings/Ring99', 'Name', 'Gold Ring', '金光戒指', '金光戒指')
+  ]
+  const relV1 = buildRelease({ protocolVersion: 1, engineVersion: 1, gameVersion: '3.30.0e', entries: entriesV1 }, keys.privateKey, { releaseId: 'rel-v1' })
+  const relV2 = buildRelease({ protocolVersion: 1, engineVersion: 1, gameVersion: '3.30.0f', entries: entriesV2 }, keys.privateKey, { releaseId: 'rel-v2' })
+
+  let activeRelease = relV1
+  const objectDownloads = new Map()
+  let holdFirstObject = true
+  let releaseFirstObject
+  let firstObjectStarted
+  const firstObjectGate = new Promise((resolve) => { releaseFirstObject = resolve })
+  const firstObjectReached = new Promise((resolve) => { firstObjectStarted = resolve })
+
+  const downloader = new LocalizationDownloader({
+    storageRoot,
+    publicKey: keys.publicKey,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/stable.json')) {
+        return new Response(JSON.stringify(activeRelease.envelope), {
+          headers: { etag: activeRelease.envelope.manifest.releaseId }
+        })
+      }
+      const hash = url.split('/').pop()
+      objectDownloads.set(hash, (objectDownloads.get(hash) || 0) + 1)
+      if (holdFirstObject) {
+        holdFirstObject = false
+        firstObjectStarted()
+        await firstObjectGate
+      }
+      const blob = relV2.blobs.get(hash) || relV1.blobs.get(hash)
+      return new Response(blob)
+    }
+  })
+
+  const { service } = createStrictReadOnlyLocalizationService({ storageRoot, downloader })
+
+  // 场景 A：用户先在“游戏汉化”页手动 check() 拿到 v1，随后查价触发只读拉取（此时远端已发布 v1），
+  // 在首块对象下载期间用户点击手动 download() —— 两者必须串行执行，零 EPERM，且对象不重复下载。
+  await service.check()
+  const roPromise = service.ensurePriceCheckDictionary()
+  await firstObjectReached
+  const manualPromise = service.download()
+  releaseFirstObject()
+
+  const [roResult, manualStatus] = await Promise.all([roPromise, manualPromise])
+  assert.equal(roResult.ready, true)
+  assert.equal(roResult.revision, 'rel-v1')
+  assert.equal(manualStatus.readyVersion, 'rel-v1')
+  for (const [hash, count] of objectDownloads.entries()) {
+    assert.equal(count, 1, `同版本对象 ${hash} 串行去重后仅应下载 1 次`)
+  }
+
+  // 场景 B：跨版本清单绑定隔离：先手动 check v1 记住 downloader.pending=v1，清空内存缓存后远端切到 v2，
+  // 查价只读拉取 v2 不得篡改手动 check 保存的 v1 pending，随后手动 download 仍精确落盘 v1。
+  activeRelease = relV1
+  await service.check()
+  service.ready = null
+  service.priceCheckHistoryBundle = null
+  activeRelease = relV2
+  const roV2 = await service.ensurePriceCheckDictionary()
+  assert.equal(roV2.revision, 'rel-v2')
+  const manualV1 = await service.download()
+  assert.equal(manualV1.readyVersion, 'rel-v1', '只读查价拉取 v2 不得覆盖手动 check 绑定的 v1 清单')
+})
+
+test('P1-3 回归：繁中冷启动拉库期间并发发起纯英文查价，A 拉库落盘后不误取消或清空英文请求 B', async (t) => {
+  const storageRoot = makeTempDir(t, 'poe-zhtw-p1-3-')
+  const keys = makeKeyPair()
+  const release = buildSampleSignedRelease(keys.privateKey, { releaseId: 'rel-tw-cold' })
+
+  let releaseManifest
+  let manifestEntered
+  const manifestGate = new Promise((resolve) => { releaseManifest = resolve })
+  const manifestReached = new Promise((resolve) => { manifestEntered = resolve })
+
+  const downloader = new LocalizationDownloader({
+    storageRoot,
+    publicKey: keys.publicKey,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/stable.json')) {
+        manifestEntered()
+        await manifestGate
+        return new Response(JSON.stringify(release.envelope), {
+          headers: { etag: release.envelope.manifest.releaseId }
+        })
+      }
+      return new Response(release.blobs.get(url.split('/').pop()))
+    }
+  })
+
+  const { service: locService } = createStrictReadOnlyLocalizationService({ storageRoot, downloader })
+  let releaseEnglishSearch
+  let englishSearchEntered
+  const englishSearchGate = new Promise((resolve) => { releaseEnglishSearch = resolve })
+  const englishSearchReached = new Promise((resolve) => { englishSearchEntered = resolve })
+  const searchQueries = []
+
+  const priceCheck = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: {
+      server: { id: 'international', label: '国际服' },
+      clearCache() {},
+      async search(league, query) {
+        searchQueries.push({ league, query })
+        if (searchQueries.length === 1) {
+          englishSearchEntered()
+          await englishSearchGate
+        }
+        return { id: `q-${searchQueries.length}`, total: 0, result: [] }
+      },
+      async fetch() {
+        return { result: [] }
+      }
+    },
+    catalog: INTERNATIONAL_CATALOG,
+    catalogStatus: { provider: 'official', gameVersion: '3.30.0f', degraded: false, stale: false },
+    localizationProvider: () => locService.getPriceCheckEntries(),
+    localizationRevisionProvider: () => locService.getPriceCheckRevision(),
+    localizationStatusProvider: () => locService.getStatus(),
+    ensurePriceCheckLocalization: (opts) => locService.ensurePriceCheckDictionary(opts)
+  })
+  priceCheck.runtime.enabled = true
+
+  // 1. 繁中请求 A 冷启动并卡在清单请求
+  const reqA = priceCheck.check({ text: ZH_TW_GOLD_RING, league: 'Covens', options: { initialSelection: 'all' } })
+  await manifestReached
+
+  // 2. 并发发起纯英文请求 B 并进入 search
+  const reqB = priceCheck.check({ text: ENGLISH_GOLD_RING, league: 'Covens', options: { initialSelection: 'all' } })
+  await englishSearchReached
+
+  // 3. 先放行 A 完成 ready.json 落盘（A 自身因被 B 取代而 AbortError），再放行 B
+  releaseManifest()
+  await assert.rejects(() => reqA, (err) => err?.name === 'AbortError')
+  assert.equal(locService.getPriceCheckRevision(), 'rel-tw-cold')
+
+  releaseEnglishSearch()
+  const resB = await reqB
+  assert.equal(resB.model.identity.type, 'Gold Ring')
+  assert.equal(priceCheck.latest?.model?.identity?.type, 'Gold Ring', '英文请求 B 的结果不得被首次只读补库清空')
+  assert.equal(priceCheck.getStatus().localizationRevision, 'rel-tw-cold')
+
+  // 4. 随后再次繁中查价 C 直接复用已就绪词库
+  const resC = await priceCheck.check({ text: ZH_TW_GOLD_RING, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.equal(resC.model.identity.type, 'Gold Ring')
+})
+
+test('P2-1 回归：downloader.check 同步抛出异常时不触发 TDZ 锁死 pending，force 可恢复重试', async (t) => {
+  const storageRoot = makeTempDir(t, 'poe-zhtw-p2-1-')
+  const sampleBundle = {
+    manifest: { releaseId: 'rel-recovered', gameVersion: '3.30.0f' },
+    entries: [datEntry('baseitemtypes', 'Metadata/Items/Rings/Ring14', 'Name', 'Gold Ring', '金光戒指', '金光戒指')]
+  }
+  let shouldThrowSync = true
+  const mockDownloader = {
+    load: () => null,
+    loadCachedHistory: () => null,
+    check() {
+      if (shouldThrowSync) throw new Error('sync check boom')
+      return Promise.resolve({ releaseId: 'rel-recovered' })
+    },
+    async download() {
+      return { releaseId: 'rel-recovered' }
+    },
+    async loadAsync(file) {
+      return file === 'ready.json' ? sampleBundle : null
+    }
+  }
+  const { service } = createStrictReadOnlyLocalizationService({ storageRoot, downloader: mockDownloader })
+
+  await assert.rejects(
+    () => service.ensurePriceCheckDictionary(),
+    (err) => err?.code === 'LOCALIZATION_UNAVAILABLE'
+      && !/Cannot access 'task' before initialization/.test(String(err.message))
+      && /sync check boom/.test(String(err.message))
+  )
+  assert.equal(service.priceCheckFetchPending, null, '同步抛错后 priceCheckFetchPending 必须清空')
+
+  shouldThrowSync = false
+  const recovered = await service.ensurePriceCheckDictionary({ force: true })
+  assert.equal(recovered.ready, true)
+  assert.equal(recovered.revision, 'rel-recovered')
+})
+
+test('P2-2 & P2-3 回归：clipboard.js 支持前导 ## 物品等级、普通繁中地图不误取 { 固定詞綴 } 且保留“無法使用的值”与“更多 綢帶”', () => {
+  // P2-2: test/fixtures/mapChartItems.js originator-memory-more-maps-105
+  const originatorMap = MAP_PRICE_CHECK_FIXTURES.find((item) => item.id === 'originator-memory-more-maps-105').text
+  const parsedOriginator = parseFrontendClipboardItem(originatorMap)
+  assert.equal(parsedOriginator.level, 84, '应剥离前导 ## 并正确解析物品等级 84')
+  assert.equal(parsedOriginator.mapTier, 16)
+  assert.equal(parsedOriginator.moreMaps, 105)
+  assert.ok(
+    parsedOriginator.explicitMods.includes('区域被起源者回忆影响 — 数值不可调整'),
+    '不应被“不可调整”状态词误杀词缀正文'
+  )
+  assert.ok(
+    !parsedOriginator.explicitMods.some((line) => /在私人地图装置|出售获得通货|怪物等级/.test(line)),
+    '底部提示行与属性行不应混入 explicitMods'
+  )
+
+  // P2-3a: 普通 T16 繁中地图（FB-20261227-8264C46C）
+  const normalTwMap = [
+    '物品種類: 地圖',
+    '稀有度: 普通',
+    '地圖（階級 16）',
+    '--------',
+    '物品等級: 84',
+    '--------',
+    '怪物等級：83',
+    '--------',
+    '{ 固定詞綴 }',
+    '區域受到開創者的記憶影響 — 無法使用的值',
+    '--------',
+    '透過個人的地圖裝置來使用這張地圖以前往這個階級或更低的該地圖。每張地圖只能被使用一次。'
+  ].join('\n')
+  const parsedNormal = parseFrontendClipboardItem(normalTwMap)
+  assert.equal(parsedNormal.name, '地圖（階級 16）', '普通繁中地图 name 不应误取 { 固定詞綴 }')
+  assert.equal(parsedNormal.baseName, '地圖（階級 16）')
+  assert.equal(parsedNormal.mapTier, 16)
+  assert.equal(parsedNormal.level, 84)
+  assert.deepEqual(
+    parsedNormal.explicitMods,
+    ['區域受到開創者的記憶影響 — 無法使用的值'],
+    '“無法使用的值”不应被“無法使用”子串误杀，且 { 固定詞綴 } / 怪物等級：83 / 底部提示应被过滤'
+  )
+
+  // P2-3b: 稀有 T16 繁中地图（含带空格的 更多 綢帶）
+  const rareTwMap = [
+    '物品種類: 地圖',
+    '稀有度: 稀有',
+    '勝利方位角',
+    '地圖（階級 16）',
+    '--------',
+    '輿圖掉落物: +75% (augmented)',
+    '物品稀有度: +66% (augmented)',
+    '怪物群大小: +29% (augmented)',
+    '更多地圖: +35% (augmented)',
+    '更多 綢帶: +36% (augmented)',
+    '更多通貨: +47% (augmented)',
+    '--------',
+    '物品等級: 84',
+    '--------',
+    '怪物等級：83',
+    '--------',
+    '{ 固定詞綴 }',
+    '區域受到開創者的記憶影響 — 無法使用的值'
+  ].join('\n')
+  const parsedRare = parseFrontendClipboardItem(rareTwMap)
+  assert.equal(parsedRare.name, '勝利方位角')
+  assert.equal(parsedRare.baseName, '地圖（階級 16）')
+  assert.equal(parsedRare.atlasDrops, 75)
+  assert.equal(parsedRare.moreThreads, 36)
+  assert.equal(parsedRare.moreCurrency, 47)
+  assert.deepEqual(parsedRare.explicitMods, ['區域受到開創者的記憶影響 — 無法使用的值'])
 })

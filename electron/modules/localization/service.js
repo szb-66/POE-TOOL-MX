@@ -147,6 +147,7 @@ export class LocalizationService extends EventEmitter {
     this.clearedClients = new Set()
     this.reconcileAttempted = new Set()
     this.reconcilePending = null
+    this.downloaderQueue = Promise.resolve()
     this.priceCheckFetchPending = null
     this.priceCheckFetchFailedAt = 0
     this.priceCheckFetchLastError = null
@@ -415,9 +416,10 @@ export class LocalizationService extends EventEmitter {
   getActiveRevision() { this.refreshActiveValidation(); return this.active?.manifest.releaseId || '' }
   /**
    * 查价翻译可以复用上次已应用或已下载的已签名词库：即使当前“中文映射”被停用，
-   * 游戏里仍可能保留旧的汉化文本。这里只把词库用于文本翻译，不会重新应用或修改游戏。
+   * 游戏里仍可能保留旧的汉化文本。这里只做纯只读本地缓存读取，绝不触发游戏目录探测或校验。
    */
   priceCheckFallbackBundle() {
+    if (this.serverId !== 'international') return null
     if (this.active?.entries?.length) return this.active
     if (this.activeCandidate?.entries?.length) return this.activeCandidate
     if (this.ready?.entries?.length) return this.ready
@@ -427,12 +429,16 @@ export class LocalizationService extends EventEmitter {
     return this.priceCheckHistoryBundle?.entries?.length ? this.priceCheckHistoryBundle : null
   }
   getPriceCheckEntries() {
-    this.refreshActiveValidation()
     return this.priceCheckFallbackBundle()?.entries || []
   }
   getPriceCheckRevision() {
-    this.refreshActiveValidation()
     return this.priceCheckFallbackBundle()?.manifest.releaseId || ''
+  }
+  enqueueDownloaderTask(action) {
+    const previous = this.downloaderQueue || Promise.resolve()
+    const current = previous.catch(() => {}).then(() => action())
+    this.downloaderQueue = current.catch(() => {})
+    return current
   }
   nowMs() {
     const current = this.now()
@@ -442,7 +448,8 @@ export class LocalizationService extends EventEmitter {
   }
   /**
    * 国际服查价专用：当本地尚无任何已验证词库包时，静默按需拉取并验签官方词库包到只读缓存 ready.json。
-   * 绝对不探测、不读取、不写入游戏客户端目录，也不启用游戏本体汉化补丁。
+   * 绝对不触发 refreshActiveValidation / inspect / helper / activate，不修改游戏客户端或 active.json，
+   * 且与“游戏汉化”页手动检查/下载/应用共用同一串行下载互斥队列，避免并发写 ready.json 触发 EPERM。
    */
   ensurePriceCheckDictionary({ force = false } = {}) {
     if (this.serverId !== 'international') {
@@ -455,7 +462,6 @@ export class LocalizationService extends EventEmitter {
         priceCheckDictionaryFetchFailed: true
       }))
     }
-    this.refreshActiveValidation()
     const existing = this.priceCheckFallbackBundle()
     if (existing?.entries?.length) {
       this.priceCheckFetchFailedAt = 0
@@ -501,57 +507,57 @@ export class LocalizationService extends EventEmitter {
       ))
     }
 
-    const task = (async () => {
+    let task = null
+    task = Promise.resolve().then(async () => {
       try {
-        if (this.pending) {
-          await this.pending.catch(() => { /* 前序任务异常由原调用方处理 */ })
-        }
-        if (this.state.closing) {
-          throw Object.assign(new Error('助手正在退出或重启，暂不拉取只读查价词库'), {
-            code: 'LOCALIZATION_UNAVAILABLE',
-            reasonCode: 'service_closing',
-            priceCheckDictionaryFetchFailed: true
-          })
-        }
-        this.refreshActiveValidation()
-        const afterWait = this.priceCheckFallbackBundle()
-        if (afterWait?.entries?.length) {
+        return await this.enqueueDownloaderTask(async () => {
+          if (this.state.closing) {
+            throw Object.assign(new Error('助手正在退出或重启，暂不拉取只读查价词库'), {
+              code: 'LOCALIZATION_UNAVAILABLE',
+              reasonCode: 'service_closing',
+              priceCheckDictionaryFetchFailed: true
+            })
+          }
+          const afterWait = this.priceCheckFallbackBundle()
+          if (afterWait?.entries?.length) {
+            this.priceCheckFetchFailedAt = 0
+            this.priceCheckFetchLastError = null
+            return {
+              ready: true,
+              source: 'cache',
+              revision: afterWait.manifest?.releaseId || '',
+              gameVersion: afterWait.manifest?.gameVersion || '',
+              entryCount: afterWait.entries.length
+            }
+          }
+          const update = await this.downloader.check({ preservePending: true })
+          const checkedEnvelope = this.downloader.lastCheckedEnvelope || null
+          await this.downloader.download(() => {}, checkedEnvelope ? { envelope: checkedEnvelope } : undefined)
+          const loaded = typeof this.downloader.loadAsync === 'function'
+            ? await this.downloader.loadAsync('ready.json')
+            : this.downloader.load?.('ready.json')
+          if (!loaded?.entries?.length || (update?.releaseId && loaded.manifest?.releaseId !== update.releaseId)) {
+            throw Object.assign(
+              new Error('自动拉取的国际服只读查价词库校验未通过，未修改游戏文件；请稍后重试查价'),
+              {
+                code: 'LOCALIZATION_UNAVAILABLE',
+                reasonCode: 'data_invalid',
+                priceCheckDictionaryFetchFailed: true
+              }
+            )
+          }
+          this.ready = loaded
+          this.priceCheckHistoryBundle = undefined
           this.priceCheckFetchFailedAt = 0
           this.priceCheckFetchLastError = null
           return {
             ready: true,
-            source: 'cache',
-            revision: afterWait.manifest?.releaseId || '',
-            gameVersion: afterWait.manifest?.gameVersion || '',
-            entryCount: afterWait.entries.length
+            source: 'downloaded',
+            revision: loaded.manifest?.releaseId || '',
+            gameVersion: loaded.manifest?.gameVersion || '',
+            entryCount: loaded.entries.length
           }
-        }
-        const update = await this.downloader.check()
-        await this.downloader.download(() => {})
-        const loaded = typeof this.downloader.loadAsync === 'function'
-          ? await this.downloader.loadAsync('ready.json')
-          : this.downloader.load?.('ready.json')
-        if (!loaded?.entries?.length || (update?.releaseId && loaded.manifest?.releaseId !== update.releaseId)) {
-          throw Object.assign(
-            new Error('自动拉取的国际服只读查价词库校验未通过，未修改游戏文件；请稍后重试查价'),
-            {
-              code: 'LOCALIZATION_UNAVAILABLE',
-              reasonCode: 'data_invalid',
-              priceCheckDictionaryFetchFailed: true
-            }
-          )
-        }
-        this.ready = loaded
-        this.priceCheckHistoryBundle = undefined
-        this.priceCheckFetchFailedAt = 0
-        this.priceCheckFetchLastError = null
-        return {
-          ready: true,
-          source: 'downloaded',
-          revision: loaded.manifest?.releaseId || '',
-          gameVersion: loaded.manifest?.gameVersion || '',
-          entryCount: loaded.entries.length
-        }
+        })
       } catch (error) {
         this.priceCheckFetchFailedAt = this.nowMs()
         this.priceCheckFetchLastError = error
@@ -576,7 +582,7 @@ export class LocalizationService extends EventEmitter {
       } finally {
         if (this.priceCheckFetchPending === task) this.priceCheckFetchPending = null
       }
-    })()
+    })
 
     this.priceCheckFetchPending = task
     return task
@@ -719,6 +725,7 @@ export class LocalizationService extends EventEmitter {
     // Finish native commit and signed-dictionary activation before closing its pipes.
     await this.reconcilePending?.catch(() => { /* 只读核验收尾 */ })
     await this.priceCheckFetchPending?.catch(() => { /* 只读查价词库拉取收尾 */ })
+    await this.downloaderQueue?.catch(() => { /* 串行下载队列收尾 */ })
     await this.pending?.catch(() => { /* 等待前序任务收尾，原异常已由触发方处理 */ })
     await this.helper.waitForIdle?.()
   }
@@ -920,7 +927,7 @@ export class LocalizationService extends EventEmitter {
   }
   async check() {
     return this.perform('check', async () => {
-      const update = await this.downloader.check()
+      const update = await this.enqueueDownloaderTask(() => this.downloader.check())
       const status = this.publish({ update })
       if (this.state.gameDirectory) {
         this.notifyVersionEvent({
@@ -935,9 +942,12 @@ export class LocalizationService extends EventEmitter {
   }
   async download() {
     return this.perform('download', async () => {
-      const result = await this.downloader.download(this.progress)
-      this.ready = this.downloader.load('ready.json')
-      if (!this.ready) throw new Error('下载的翻译资源校验失败，未更改活动资源')
+      const result = await this.enqueueDownloaderTask(async () => {
+        const downloaded = await this.downloader.download(this.progress)
+        this.ready = this.downloader.load('ready.json')
+        if (!this.ready) throw new Error('下载的翻译资源校验失败，未更改活动资源')
+        return downloaded
+      })
       return this.publish({ download: result, update: { ...(this.state.update || {}), downloadBytes: 0, missingObjects: 0 } })
     })
   }
@@ -963,29 +973,32 @@ export class LocalizationService extends EventEmitter {
       let bundle = gameVersion && !['unknown', 'unverified'].includes(gameVersion) ? [this.ready, this.active].find(value => value && value.manifest.gameVersion === gameVersion) || null : null
       if (mode === 'simplified') {
         this.publish({ phase: 'check', progress: null })
-        try {
-          const update = await this.downloader.check()
-          this.publish({ update })
-          if (update.missingObjects > 0) this.publish({ phase: 'download', progress: null })
-          // A fully cached release still needs signature/object checks and a ready.json commit.
-          const download = await this.downloader.download(this.progress)
-          this.ready = this.downloader.load('ready.json')
-          if (!this.ready || this.ready.manifest.releaseId !== update.releaseId) throw new Error('下载的翻译资源校验失败，未应用汉化')
-          bundle = this.ready
-          this.publish({ download, update: { ...update, downloadBytes: 0, missingObjects: 0 } })
-        } catch (error) {
-          if (error.code !== 'LOCALIZATION_RESOURCE_UNAVAILABLE') throw error
-          // Reload signed data from disk; a remembered in-memory bundle is not proof that its cache is intact.
-          bundle = this.downloader.load('ready.json') || this.downloader.load()
-          for (const releaseId of cachedReleaseIds) {
-            if (bundle) break
-            bundle = this.downloader.loadRevision?.(releaseId)
+        await this.enqueueDownloaderTask(async () => {
+          try {
+            const update = await this.downloader.check()
+            const checkedEnvelope = this.downloader.lastCheckedEnvelope || null
+            this.publish({ update })
+            if (update.missingObjects > 0) this.publish({ phase: 'download', progress: null })
+            // A fully cached release still needs signature/object checks and a ready.json commit.
+            const download = await this.downloader.download(this.progress, checkedEnvelope ? { envelope: checkedEnvelope } : undefined)
+            this.ready = this.downloader.load('ready.json')
+            if (!this.ready || this.ready.manifest.releaseId !== update.releaseId) throw new Error('下载的翻译资源校验失败，未应用汉化')
+            bundle = this.ready
+            this.publish({ download, update: { ...update, downloadBytes: 0, missingObjects: 0 } })
+          } catch (error) {
+            if (error.code !== 'LOCALIZATION_RESOURCE_UNAVAILABLE') throw error
+            // Reload signed data from disk; a remembered in-memory bundle is not proof that its cache is intact.
+            bundle = this.downloader.load('ready.json') || this.downloader.load()
+            for (const releaseId of cachedReleaseIds) {
+              if (bundle) break
+              bundle = this.downloader.loadRevision?.(releaseId)
+            }
+            bundle ||= this.downloader.loadCachedHistory?.()
+            if (!bundle) throw error
+            this.ready = bundle
+            this.publish({ resourceWarning: `资源服务暂不可用，已复用本地 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。`, download: { releaseId: bundle.manifest.releaseId, downloadedBytes: 0, downloadedObjects: 0 }, update: null })
           }
-          bundle ||= this.downloader.loadCachedHistory?.()
-          if (!bundle) throw error
-          this.ready = bundle
-          this.publish({ resourceWarning: `资源服务暂不可用，已复用本地 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。`, download: { releaseId: bundle.manifest.releaseId, downloadedBytes: 0, downloadedObjects: 0 }, update: null })
-        }
+        })
         if (!this.state.resourceWarning && gameVersion && !['unknown', 'unverified', bundle.manifest.gameVersion].includes(gameVersion)) {
           this.publish({ resourceWarning: `已复用 ${bundle.manifest.gameVersion} 词库；仅应用与当前游戏匹配的译文，未匹配内容保留繁体或英文。` })
         }

@@ -133,6 +133,7 @@ export class LocalizationDownloader {
     this.objectRetries = Math.max(0, Math.trunc(Number(objectRetries) || 0))
     this.retryDelayMs = Math.max(0, Number(retryDelayMs) || 0)
     this.pending = null
+    this.lastCheckedEnvelope = null
     // Tracks canonicalJson(descriptor) keys whose exact SHA-256 compressed bytes have already passed full gunzip+validation.
     // Re-reads still verify compressed byte length and SHA-256 on disk without repeating 3 rounds of full gunzip.
     this.validatedObjectKeys = new Set()
@@ -287,7 +288,7 @@ export class LocalizationDownloader {
     }
     throw lastError
   }
-  async check() {
+  async check({ preservePending = false } = {}) {
     const key = await this.keyAsync()
     const channelFile = path.join(this.storageRoot, 'channel.json')
     let cached
@@ -296,14 +297,17 @@ export class LocalizationDownloader {
     const { response, bytes } = await this.request('/resources/poe1/steam/stable.json', headers)
     const envelope = response.status === 304 ? cached?.envelope : JSON.parse(bytes.toString('utf8'))
     const manifest = verifyEnvelope(envelope, key)
-    this.pending = envelope
+    if (!preservePending) {
+      this.pending = envelope
+    }
+    this.lastCheckedEnvelope = envelope
     await writeJsonAtomicAsync(channelFile, { envelope, etag: response.headers.get('etag') || cached?.etag || '' })
     const missing = await this.missingAsync(manifest)
     return { releaseId: manifest.releaseId, gameVersion: manifest.gameVersion, entryCount: manifest.entryCount, missingObjects: missing.length, totalObjects: manifest.objects.length, downloadBytes: missing.reduce((total, object) => total + object.bytes, 0) }
   }
-  async download(onProgress = () => {}) {
-    if (!this.pending) throw new Error('请先手动检查翻译资源更新')
-    const envelope = this.pending
+  async download(onProgress = () => {}, { envelope: explicitEnvelope = null } = {}) {
+    const envelope = explicitEnvelope || this.pending
+    if (!envelope) throw new Error('请先手动检查翻译资源更新')
     const manifest = verifyEnvelope(envelope, await this.keyAsync())
     const missing = await this.missingAsync(manifest)
     let downloadedBytes = 0

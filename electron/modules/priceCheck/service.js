@@ -1236,6 +1236,7 @@ export class PriceCheckService {
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
     this.listingLocalizer = null
+    this.lastParseUsedLocalization = false
     this.localizedCurrencyCache = new Map()
     this.now = now
     this.distributionWait = distributionWait
@@ -2703,6 +2704,7 @@ export class PriceCheckService {
   parse(text, options = {}, { extraTexts = [] } = {}) {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
+    this.lastParseUsedLocalization = false
     let input = recoverGbkSignedCharMojibake(String(text || ''))
     if (isClipboardCaptureSentinel(input)) {
       throw createSentinelCaptureError()
@@ -2755,6 +2757,7 @@ export class PriceCheckService {
         }
         input = resolved.text
         localized = resolved.localized
+        this.lastParseUsedLocalization = Boolean(localized)
         lineMappings = resolved.lineMappings || []
         this.lastUnresolvedLines = resolved.unresolvedModifierLines || []
         ambiguousLines = resolved.ambiguousLines || []
@@ -2894,12 +2897,14 @@ export class PriceCheckService {
     if (this.client.server?.id !== 'international') return
     const revision = String(this.localizationRevisionProvider() || '')
     if (revision === this.localizationRevision) return
+    const previousRevision = this.localizationRevision
     this.localizationRevision = revision
     this.localizationResolver = null
     this.listingLocalizer = null
     this.mercenaryResolver = null
     this.localizedCurrencyCache.clear()
-    if (resetActiveSession) {
+    // 仅在替换或作废已在使用的旧词库时清空会话；从空首次补齐只读词库不取消并发的纯英文查询。
+    if (resetActiveSession && previousRevision) {
       this.clear()
     }
   }
@@ -2917,9 +2922,12 @@ export class PriceCheckService {
     }
   }
 
-  assertLocalizationRevision(revision) {
+  assertLocalizationRevision(revision, { usedLocalization = true } = {}) {
     this.syncLocalizationRevision()
-    if (revision !== this.localizationRevision) throw new DOMException('汉化资源已更改，请重新查询', 'AbortError')
+    if (revision !== this.localizationRevision) {
+      if (!revision && this.localizationRevision && !usedLocalization) return
+      throw new DOMException('汉化资源已更改，请重新查询', 'AbortError')
+    }
   }
 
   modelFromItem(item, options = {}) {
@@ -2995,6 +3003,7 @@ export class PriceCheckService {
     let currentModel
     const trustedModel = model ? this.rerunTrustedModels.get(model) || null : null
     if (trustedModel) this.rerunTrustedModels.delete(model)
+    let requestUsedLocalization = Boolean(model ? (trustedModel?.usedLocalization ?? this.latest?.usedLocalization ?? false) : false)
     if (
       !model
       && this.client.server?.id === 'international'
@@ -3048,6 +3057,9 @@ export class PriceCheckService {
             trustedModel
           )
         : this.parse(text, options, { extraTexts: league ? [league] : [] })
+      if (!model) {
+        requestUsedLocalization = Boolean(this.lastParseUsedLocalization)
+      }
       if (model && this.client.server?.id === 'international') {
         this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
         this.callRule('applyGameTextPresentation', currentModel, {
@@ -3306,7 +3318,7 @@ export class PriceCheckService {
         fetched = await this.client.fetch(search.id, ids, { signal: controller.signal, league })
         clearSessionSlowTimer()
       }
-      this.assertLocalizationRevision(localizationRevision)
+      this.assertLocalizationRevision(localizationRevision, { usedLocalization: requestUsedLocalization })
       if (requestSequence !== this.requestSequence) throw new DOMException('查询已取消', 'AbortError')
       const rawEntries = fetched.result.filter(Boolean)
       const remainingResultIds = allIds.slice(10)
@@ -3315,6 +3327,7 @@ export class PriceCheckService {
       this.latest = {
         league,
         model: currentModel,
+        usedLocalization: requestUsedLocalization,
         queryImmediately,
         query: effectiveQuery,
         degradedWithoutBaseType,
@@ -3682,7 +3695,7 @@ export class PriceCheckService {
     const requestSequence = this.requestSequence
     const signal = this.controller?.signal
     const assertCurrent = () => {
-      this.assertLocalizationRevision(localizationRevision)
+      this.assertLocalizationRevision(localizationRevision, { usedLocalization: latest.usedLocalization !== false })
       if (signal?.aborted || requestSequence !== this.requestSequence || latest !== this.latest) {
         throw new DOMException('查询已取消', 'AbortError')
       }
@@ -3734,7 +3747,7 @@ export class PriceCheckService {
     const signal = this.controller?.signal
     let previousRequestStartedAt = null
     const assertCurrent = () => {
-      this.assertLocalizationRevision(localizationRevision)
+      this.assertLocalizationRevision(localizationRevision, { usedLocalization: latest.usedLocalization !== false })
       if (signal?.aborted || requestSequence !== this.requestSequence || latest !== this.latest) {
         throw new DOMException('查询已取消', 'AbortError')
       }

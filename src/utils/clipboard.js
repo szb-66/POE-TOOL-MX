@@ -58,6 +58,7 @@ export function parseItemInfo(clipboardText) {
 
   let currentSection = ''
   let socketLine = ''
+  let inHeader = true
   let nameFound = false
   let baseNameFound = false
   let seenItemLevel = false
@@ -70,191 +71,49 @@ export function parseItemInfo(clipboardText) {
     '個人的地圖裝置',
     '放入一个物品',
     '放入一個物品',
-    '出售获得通货',
-    '出售獲得通貨',
     '航行词缀将在完成测绘后揭示',
     '航程詞綴將在完成測繪後揭露',
     '航程詞綴將在繪製後顯現',
-    '航程詞綴:',
-    '航程詞綴：',
     'Voyage Modifier will be revealed once Charted',
     '将此物品带给瓦莱丽',
     '將此物品帶給君王號上的薇洛里',
     '將此物品帶給薇洛里',
-    '海图形状：',
-    '海图形状:',
-    '海圖形狀：',
-    '海圖形狀:',
-    '已腐化',
-    '已汙染',
-    '已污染',
-    '二次腐化',
-    '二次汙染',
-    '二次污染',
-    '不可調整的',
-    '不可调整的',
-    '不可改变',
-    '不可改變',
-    '無法改變',
-    '不可修改',
-    '已复制',
-    '已複製',
-    '已分裂',
-    '分化',
-    '分裂之物',
-    '破裂之物',
-    '破碎之物',
-    '破裂物品',
-    '忆境物品',
-    '憶境物品',
-    '追憶之物',
-    '烫金传奇',
-    '貼模傳奇',
-    '账号绑定',
-    '帳號綁定',
-    '无法被交易或修改属性',
-    '無法被交易或修改屬性',
-    '裂界者物品',
-    '尊師之物',
-    '裂界之器',
-    '塑界者物品',
-    '塑者之物',
-    '塑界之器',
-    '圣战者物品',
-    '聖戰者物品',
-    '聖戰軍王物品',
-    '圣战之器',
-    '救赎者物品',
-    '救贖者物品',
-    '救赎之器',
-    '狩猎者物品',
-    '狩獵者物品',
-    '狩猎之器',
-    '督军物品',
-    '督軍物品',
-    '總督軍物品',
-    '督军之器',
-    '焚界者物品',
-    '灼烙總督物品',
-    '卓烙總督物品',
-    '灭界者物品',
-    '滅界者物品',
-    '吞噬天地物品',
-    '只能使用',
-    '无法使用',
-    '無法使用',
-    '无法拥有',
-    '無法擁有',
-    '地图阶级:',
-    '地圖階級:',
-    '地圖階級：',
-    '物品阶级:',
-    '物品階級:',
-    '物品階級：',
-    '物品数量:',
-    '物品數量:',
-    '物品數量：',
-    '物品稀有度:',
-    '物品稀有度：',
-    '怪物群大小:',
-    '怪物群大小：',
-    '怪群大小:',
-    '群怪数量:',
-    '群怪數量:',
-    '区域等级:',
-    '區域等級:',
-    '地區等級:',
-    '地區等級：',
-    '亡者硫磺:',
-    '亡者硫酸:',
-    '亡者硫酸：',
-    '更多地图:',
-    '更多地圖:',
-    '更多地圖：',
-    '更多圣甲虫:',
-    '更多聖甲蟲:',
-    '更多聖甲蟲：',
-    '更多丝线:',
-    '更多絲線:',
-    '更多綢帶:',
-    '更多綢帶：',
-    '异界掉落:',
-    '異界掉落:',
-    '輿圖掉落物:',
-    '輿圖掉落物：',
-    '輿圖掉落:',
-    '更多通货:',
-    '更多通貨:',
-    '更多通貨：',
-    '更多命运卡:',
-    '更多命運卡:',
-    '更多命運卡：',
-    '获得黄金:',
-    '獲得黃金:',
-    '已找到金幣:',
-    '地图掉落几率:',
-    '地圖掉落機率:',
-    '腐化物品几率:',
-    '已汙染物品機率:',
-    '已污染物品機率:',
-    '怪物等级:',
-    '怪物等級:',
-    '品质:',
-    '品質:',
-    '品質：',
-    '护甲:',
-    '護甲:',
-    '闪避值:',
-    '閃避值:',
-    '能量护盾:',
-    '能量護盾:',
-    '结界:',
-    '結界:',
-    '保護:',
-    '保護：',
-    '格挡几率:',
-    '格擋機率:',
-    '格擋率:',
-    '攻击暴击率:',
-    '攻擊暴擊率:',
-    '暴擊率:',
-    '每秒攻击次数:',
-    '每秒攻擊次數:',
-    '武器范围:',
-    '武器範圍:',
-    '武器距離:',
-    '物理伤害:',
-    '物理傷害:',
-    '元素伤害:',
-    '元素傷害:',
-    '火焰伤害:',
-    '火焰傷害:',
-    '冰霜伤害:',
-    '冰霜傷害:',
-    '闪电伤害:',
-    '閃電傷害:',
-    '混沌伤害:',
-    '混沌傷害:',
-    '回忆束丝:',
-    '回憶束絲:',
-    '記憶束絲:',
-    '需求:',
-    '需求：',
-    '需求條件:',
-    '等级:',
-    '等級:',
-    '等級：',
-    '力量:',
-    '敏捷:',
-    '智慧:',
     '--------'
   ]
+  const STANDALONE_STATE_LINES = new Set([
+    '已腐化', '已汙染', '已污染', '二次腐化', '二次汙染', '二次污染', 'Corrupted', 'Twice Corrupted',
+    '不可改變', '不可改变', '無法改變', '不可修改', '不可調整的', '不可调整的', 'Unmodifiable', 'Cannot be modified',
+    '已复制', '已複製', '镜像复制', '鏡像複製', 'Mirrored',
+    '已分裂', '分裂', '分化', '分裂物品', 'Split',
+    '分裂之物', '破裂之物', '破碎之物', '破裂物品', 'Fractured Item',
+    '忆境物品', '憶境物品', '追憶之物', 'Synthesised Item',
+    '烫金传奇', '貼模傳奇', 'Foil Unique',
+    '账号绑定', '帳號綁定', 'Account-bound',
+    '赏金宝藏', '違禁品', 'Contraband',
+    '打捞', '打撈', 'Dredge',
+    '天灾', '災魘', 'Scourged',
+    '裂界者物品', '尊師之物', '裂界之器', 'Elder Item',
+    '塑界者物品', '塑者之物', '塑界之器', 'Shaper Item',
+    '圣战者物品', '聖戰者物品', '聖戰軍王物品', '圣战之器', 'Crusader Item',
+    '救赎者物品', '救贖者物品', '救赎之器', 'Redeemer Item',
+    '狩猎者物品', '狩獵者物品', '狩猎之器', 'Hunter Item',
+    '督军物品', '督軍物品', '總督軍物品', '督军之器', 'Warlord Item',
+    '焚界者物品', '灼烙總督物品', '卓烙總督物品', 'Searing Exarch Item',
+    '灭界者物品', '滅界者物品', '吞噬天地物品', 'Eater of Worlds Item'
+  ])
+  const USAGE_NOTICE_RE = /^(?:你只能|你无法|你無法|只能使用|只能被使用|无法使用|無法使用|无法拥有|無法擁有|无法被交易或修改属性|無法被交易或修改屬性|仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be used)/
   const isMapCategory = (category) => category === '异界地图' || category === '地图' || category === '異界地圖' || category === '地圖'
   const isChartCategory = (category) => category === '海图' || category === '海圖'
-  const CORRUPTED_STATE_RE = /^(?:##\s+)?(?:已腐化|已汙染|已污染|二次腐化|二次汙染|二次污染|Corrupted|Twice Corrupted)$/i
-  const UNMODIFIABLE_STATE_RE = /^(?:##\s+)?(?:不可改变|不可改變|無法改變|不可修改|不可調整的|不可调整的|Unmodifiable|Cannot be modified)$/i
-  const NON_NAME_PROPERTY_RE = /^(?:需求|需求條件|等级|等級|力量|敏捷|智慧|护甲|護甲|闪避值|閃避值|能量护盾|能量護盾|结界|結界|保護|物理伤害|物理傷害|元素伤害|元素傷害|混沌伤害|混沌傷害|攻击暴击率|攻擊暴擊率|暴擊率|每秒攻击次数|每秒攻擊次數|品质|品質|物品等级|物品等級|物品阶级|物品階級|区域等级|區域等級|地區等級|海图形状|海圖形狀|亡者硫磺|亡者硫酸|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|更多丝线|更多絲線|更多綢帶|插槽)\s*[:：]/
-  const isIgnoredTextLine = (text) => ignorePatterns.some(pattern => text.includes(pattern)) || /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map)/.test(text)
+  const isModifierHeaderLine = (text) => /^\{.*\}$/.test(text)
+  const CORRUPTED_STATE_RE = /^(?:已腐化|已汙染|已污染|二次腐化|二次汙染|二次污染|Corrupted|Twice Corrupted)$/i
+  const UNMODIFIABLE_STATE_RE = /^(?:不可改变|不可改變|無法改變|不可修改|不可調整的|不可调整的|Unmodifiable|Cannot be modified)$/i
+  const NON_NAME_PROPERTY_RE = /^(?:需求|需求條件|等级|等級|力量|敏捷|智慧|护甲|護甲|闪避值|閃避值|能量护盾|能量護盾|结界|結界|保護|格挡几率|格擋機率|格擋率|物理伤害|物理傷害|元素伤害|元素傷害|火焰伤害|火焰傷害|冰霜伤害|冰霜傷害|闪电伤害|閃電傷害|混沌伤害|混沌傷害|攻击暴击率|攻擊暴擊率|暴擊率|每秒攻击次数|每秒攻擊次數|武器范围|武器範圍|武器距離|品质|品質|物品等级|物品等級|物品阶级|物品階級|地图阶级|地圖階級|区域等级|區域等級|地區等級|怪物等级|怪物等級|物品数量|物品數量|物品稀有度|怪物群大小|怪群大小|群怪数量|群怪數量|海图形状|海圖形狀|亡者硫磺|亡者硫酸|异界掉落|異界掉落|輿圖掉落物|舆图掉落物|輿圖掉落|更多\s*(?:丝线|絲線|綢帶|绸带|地图|地圖|圣甲虫|聖甲蟲|通货|通貨|命运卡|命運卡)|获得黄金|獲得黃金|已找到金幣|地图掉落几率|地圖掉落機率|腐化物品几率|已汙染物品機率|已污染物品機率|回忆束丝|回憶束絲|記憶束絲|出售获得通货|出售獲得通貨|航程詞綴|堆叠数量|堆疊數量|插槽)\s*[:：]/
+  const isIgnoredTextLine = (text) => (
+    STANDALONE_STATE_LINES.has(text) ||
+    NON_NAME_PROPERTY_RE.test(text) ||
+    USAGE_NOTICE_RE.test(text) ||
+    ignorePatterns.some(pattern => text.includes(pattern))
+  )
   const extractMapTier = (text) => {
     if (!text) return 0
 
@@ -274,9 +133,13 @@ export function parseItemInfo(clipboardText) {
   }
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
+    const line = lines[i].replace(/^##\s+/, '')
     if (/^-{3,}$/.test(line)) {
+      inHeader = false
       if (nameFound) baseNameFound = true
+      continue
+    }
+    if (isModifierHeaderLine(line)) {
       continue
     }
     if (/^(?:物品阶级|物品階級)[：:]/.test(line)) {
@@ -321,17 +184,19 @@ export function parseItemInfo(clipboardText) {
       }
       if (!baseNameFound) {
         itemInfo.baseName = line
+        itemInfo.name ||= line
+        nameFound = true
         baseNameFound = true
       }
     }
     // 物品名称（在稀有度之后的第一行非空行，且不是分隔线，不是属性行）
-    else if (isChartCategory(itemInfo.category) && /(?:海图|海圖|Chart)$/.test(line) && !line.includes(':')) {
+    else if (inHeader && isChartCategory(itemInfo.category) && /(?:海图|海圖|Chart)$/.test(line) && !line.includes(':')) {
       itemInfo.baseName = line
       itemInfo.name ||= line
       nameFound = true
       baseNameFound = true
     }
-    else if (itemInfo.rarity && !nameFound && line && 
+    else if (inHeader && itemInfo.rarity && !nameFound && line && 
              !line.includes('--------') && 
              !line.includes(':') &&
              !isIgnoredTextLine(line) &&
@@ -340,7 +205,7 @@ export function parseItemInfo(clipboardText) {
       nameFound = true
     }
     // 基底名称（在物品名称下方，且不是分隔线，不是属性行）
-    else if (nameFound && !baseNameFound && line && 
+    else if (inHeader && nameFound && !baseNameFound && line && 
              !line.includes('--------') && 
              !line.includes(':') &&
              !isIgnoredTextLine(line) &&
@@ -406,7 +271,7 @@ export function parseItemInfo(clipboardText) {
       const match = line.match(/^(?:亡者硫磺|亡者硫酸)\s*[:：]\s*\+?(\d+)%/)
       if (match) itemInfo.deadmanSulphur = parseInt(match[1])
     }
-    else if (/^(?:异界掉落|異界掉落|輿圖掉落物|舆图掉落物|輿圖掉落|更多丝线|更多絲線|更多綢帶|更多绸带|更多地图|更多地圖|更多圣甲虫|更多聖甲蟲|更多通货|更多通貨|更多命运卡|更多命運卡)\s*[:：]/.test(line)) {
+    else if (/^(?:异界掉落|異界掉落|輿圖掉落物|舆图掉落物|輿圖掉落|更多\s*(?:丝线|絲線|綢帶|绸带|地图|地圖|圣甲虫|聖甲蟲|通货|通貨|命运卡|命運卡))\s*[:：]/.test(line)) {
       const keys = {
         '异界掉落': 'atlasDrops',
         '異界掉落': 'atlasDrops',
@@ -427,7 +292,8 @@ export function parseItemInfo(clipboardText) {
         '更多命運卡': 'moreDivinationCards'
       }
       const match = line.match(/^([^:：]+)\s*[:：]\s*\+?(\d+)%/)
-      if (match && keys[match[1].trim()]) itemInfo[keys[match[1].trim()]] = parseInt(match[2])
+      const normalizedKey = match ? match[1].replace(/\s+/g, '') : ''
+      if (match && keys[normalizedKey]) itemInfo[keys[normalizedKey]] = parseInt(match[2])
     }
     // 插槽信息
     else if (/^插槽\s*[:：]/.test(line)) {
