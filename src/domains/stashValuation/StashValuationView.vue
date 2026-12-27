@@ -256,9 +256,17 @@
                   明细清单 ({{ store.summary.totalItemTypes }})
                 </el-radio-button>
                 <el-radio-button v-if="store.supportsSellComparison" value="sell-comparison">
-                  出售建议
-                  <template v-if="store.sellComparisonSummary.actionableCount > 0">
-                    ({{ store.sellComparisonSummary.actionableCount }})
+                  <template v-if="store.sellComparisonMode === 'cn_orderbook'">
+                    盘口风险
+                    <template v-if="store.sellComparisonSummary.riskCount > 0">
+                      ({{ store.sellComparisonSummary.riskCount }})
+                    </template>
+                  </template>
+                  <template v-else>
+                    出售建议
+                    <template v-if="store.sellComparisonSummary.actionableCount > 0">
+                      ({{ store.sellComparisonSummary.actionableCount }})
+                    </template>
                   </template>
                 </el-radio-button>
                 <el-radio-button value="breakdown">
@@ -339,10 +347,10 @@ const pageHelpTopics = computed(() => ([
   },
   {
     id: 'stash-valuation-sell-advice',
-    title: '出售建议说明',
+    title: store.isInternational ? '出售建议说明' : '盘口风险说明',
     summary: store.isInternational
       ? '对比 poe.ninja 卖神圣石（D）与卖混沌石（C）双交易对价差与 24h 成交额风控。'
-      : '对比浮士德卖一挂单价（慢卖）与买一即时价（秒卖）盘口价差，并按深度与异常价差风控拦截。',
+      : '基于浮士德买卖盘口识别买单压价、卖单虚高、盘口倒挂、盘口偏薄与无买单等异常风险。',
     blocks: [
       {
         type: 'list',
@@ -353,9 +361,9 @@ const pageHelpTopics = computed(() => ([
               '勾选待售清单可实时合计本次变现预计到手 D + C 与相对盲卖多赚差价。'
             ]
           : [
-              '基于国服价格库已清洗的浮士德盘口买一价（直接秒卖）与卖一价（挂单慢卖）即时计算，无需额外逐条拉取。',
-              '盘口深度低于 2/5 或买卖价差超过 50% 的异常挂墙/低价压单会自动风控拦截，不虚报可多赚差价。',
-              '买卖价差 ≤ 3% 时推荐「可直接秒卖」省时变现；价差在 3%–50% 且盘口健康时推荐「挂单慢卖」并展示多赚差价。'
+              '基于国服价格库已清洗的浮士德买一价（秒卖）与卖一价（挂单）即时检测，自动标出异常盘口。',
+              '重点识别 5 类盘口风险：买单压价过深（勿直接秒卖）、卖单虚高（参考买一）、盘口倒挂（慎交易）、盘口偏薄（深度不足 2/5）与仅可挂单（无买单）。',
+              '买卖价差处于正常区间且深度充足的物品标记为「正常」，中性展示不告警，可按需选择秒卖或挂单。'
             ]
       }
     ]

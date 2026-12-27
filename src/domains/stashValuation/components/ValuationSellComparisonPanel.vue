@@ -47,7 +47,7 @@
               </el-button>
             </template>
             <span v-else class="muted control-hint">
-              {{ isCnOrderbook ? '来源 国服价格库（用于 D 折算，微调后实时重算）' : '来源 poe.ninja，微调后实时重算' }}
+              {{ isCnOrderbook ? '用于 D 折算' : '来源 poe.ninja，微调后实时重算' }}
             </span>
           </div>
         </div>
@@ -97,7 +97,7 @@
         type="info"
         :closable="false"
         show-icon
-        :title="`当前赛季「${store.league}」不套用挑战赛季浮士德通货盘口，暂无法生成盘口出售建议`"
+        :title="`当前赛季「${store.league}」不套用挑战赛季浮士德通货盘口，暂无法检测盘口风险`"
       />
 
       <div v-if="store.comparingSell && store.compareProgress" class="compare-progress">
@@ -122,73 +122,54 @@
       />
     </el-card>
 
-    <!-- 4 列收益概览 KPI 卡 -->
-    <el-row v-if="isCnOrderbook" class="app-grid sell-kpi-grid" :gutter="16">
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="kpi-card kpi-card--primary">
-          <div class="kpi-card__label">
-            <span>挂单可多赚差价</span>
-            <el-tag size="small" type="success" effect="plain">
-              {{ store.sellComparisonSummary.actionableCount }} 种
-            </el-tag>
+    <!-- 国服：极紧凑一行异常盘口摘要条 -->
+    <div
+      v-if="isCnOrderbook && !store.isCnIsolatedCurrencyLeague && store.sellComparisonSummary.fetchedCount > 0"
+      class="cn-risk-strip"
+    >
+      <template v-if="store.sellComparisonSummary.riskCount > 0">
+        <div class="cn-risk-strip__main">
+          <span class="cn-risk-dot" aria-hidden="true" />
+          <span class="cn-risk-strip__headline">
+            发现 <strong class="mono-num cn-risk-count">{{ store.sellComparisonSummary.riskCount }}</strong> 项异常盘口
+          </span>
+          <span v-if="store.sellComparisonSummary.riskTotalChaos > 0" class="muted mono-num cn-risk-strip__total">
+            涉及约 {{ formatPrimary(store.sellComparisonSummary.riskTotalChaos) }}
+          </span>
+          <span class="cn-risk-strip__sep" aria-hidden="true">·</span>
+          <div class="cn-risk-strip__chips">
+            <button
+              v-for="item in cnRiskBreakdownChips"
+              :key="item.status"
+              type="button"
+              class="cn-risk-chip"
+              :class="[
+                `cn-risk-chip--${item.tone}`,
+                { 'is-active': store.sellCompareStatusFilter === item.status }
+              ]"
+              @click="toggleQuickStatus(item.status)"
+            >
+              <span>{{ item.label }}</span>
+              <strong class="mono-num">{{ item.count }}</strong>
+            </button>
           </div>
-          <div class="kpi-card__value mono-num extra-gain">
-            +{{ formatPrimary(store.sellComparisonSummary.actionableExtraChaos) }}
-          </div>
-          <div class="kpi-card__sub muted mono-num">
-            +{{ formatSecondary(store.sellComparisonSummary.actionableExtraChaos) }} · 仅计深度 ≥ 2 且价差合理项
-          </div>
-        </el-card>
-      </el-col>
+        </div>
+        <el-button
+          size="small"
+          :type="store.sellCompareStatusFilter === 'risk_only' ? 'primary' : 'default'"
+          :plain="store.sellCompareStatusFilter !== 'risk_only'"
+          @click="toggleQuickStatus('risk_only')"
+        >
+          {{ store.sellCompareStatusFilter === 'risk_only' ? '显示全部' : `仅看异常 (${store.sellComparisonSummary.riskCount})` }}
+        </el-button>
+      </template>
+      <div v-else class="cn-risk-strip__ok muted">
+        已扫描 <strong class="mono-num">{{ store.sellComparisonSummary.fetchedCount }}</strong> 种交易所物品，当前未发现异常盘口
+      </div>
+    </div>
 
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="kpi-card kpi-card--clickable" @click="toggleQuickStatus('sell_ask')">
-          <div class="kpi-card__label">
-            <span>推荐挂单慢卖</span>
-            <el-tag size="small" type="warning" effect="plain" class="tag-sell-divine">挂卖一更赚</el-tag>
-          </div>
-          <div class="kpi-card__value mono-num">
-            {{ store.sellComparisonSummary.sellAskCount }} 种
-          </div>
-          <div class="kpi-card__sub muted mono-num">
-            挂单预计到手约 {{ formatPrimary(store.sellComparisonSummary.recommendedListChaosTotal) }}
-          </div>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="kpi-card kpi-card--clickable" @click="toggleQuickStatus('instant_sell')">
-          <div class="kpi-card__label">
-            <span>可直接秒卖</span>
-            <el-tag size="small" type="success" effect="plain">价差 ≤ 3%</el-tag>
-          </div>
-          <div class="kpi-card__value mono-num">
-            {{ store.sellComparisonSummary.instantSellCount }} 种
-          </div>
-          <div class="kpi-card__sub muted mono-num">
-            吃买一预计到手约 {{ formatPrimary(store.sellComparisonSummary.recommendedInstantChaosTotal) }}
-          </div>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never" class="kpi-card kpi-card--clickable" @click="toggleQuickStatus('guarded')">
-          <div class="kpi-card__label">
-            <span>风控拦截 / 单边盘口</span>
-            <el-tag size="small" type="info" effect="plain">
-              有盘口 {{ store.sellComparisonSummary.fetchedCount }}/{{ store.sellComparisonSummary.comparableCount }}
-            </el-tag>
-          </div>
-          <div class="kpi-card__value mono-num">
-            {{ store.sellComparisonSummary.guardedCount }} / {{ store.sellComparisonSummary.singleSideCount }}
-          </div>
-          <div class="kpi-card__sub muted mono-num">
-            深度不足或买卖价差超过 50% 自动防坑
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
-    <el-row v-else class="app-grid sell-kpi-grid" :gutter="16">
+    <!-- 国际服：4 列收益概览 KPI 卡 -->
+    <el-row v-if="!isCnOrderbook" class="app-grid sell-kpi-grid" :gutter="16">
       <el-col :xs="24" :sm="12" :lg="6">
         <el-card shadow="never" class="kpi-card kpi-card--primary">
           <div class="kpi-card__label">
@@ -254,9 +235,9 @@
       </el-col>
     </el-row>
 
-    <!-- 待售清单汇总条 -->
+    <!-- 国际服：待售清单汇总条 -->
     <el-card
-      v-if="store.sellComparisonSummary.fetchedCount > 0"
+      v-if="!isCnOrderbook && store.sellComparisonSummary.fetchedCount > 0"
       shadow="never"
       class="sell-list-bar"
       :class="{ 'is-active': store.sellComparisonSummary.selected.count > 0 }"
@@ -266,52 +247,30 @@
           <el-tag type="primary" effect="dark" size="small">
             待售清单 · {{ store.sellComparisonSummary.selected.count }} 种
           </el-tag>
-          <template v-if="isCnOrderbook">
-            <span class="sell-list-metric">
-              预计到手：
-              <strong class="mono-num divine-text">{{ formatPrimary(store.sellComparisonSummary.selected.totalEquivChaos) }}</strong>
-              <span class="muted mono-num">
-                ({{ formatSecondary(store.sellComparisonSummary.selected.totalEquivChaos) }})
-              </span>
+          <span class="sell-list-metric">
+            预计到手：
+            <strong class="mono-num divine-text">{{ store.sellComparisonSummary.selected.receiveDivine.toFixed(2) }} D</strong>
+            <span class="muted"> + </span>
+            <strong class="mono-num chaos-text">{{ Math.round(store.sellComparisonSummary.selected.receiveChaos).toLocaleString() }} C</strong>
+            <span class="muted mono-num">
+              (合 {{ formatPrimary(store.sellComparisonSummary.selected.totalEquivChaos) }})
             </span>
-            <span class="sell-list-metric">
-              相比直接秒卖多赚：
-              <strong class="mono-num extra-gain">
-                +{{ formatPrimary(store.sellComparisonSummary.selected.extraChaos) }}
-              </strong>
-              <span class="muted mono-num">
-                (+{{ formatSecondary(store.sellComparisonSummary.selected.extraChaos) }})
-              </span>
+          </span>
+          <span class="sell-list-metric">
+            相比选错通货多赚：
+            <strong class="mono-num extra-gain">
+              +{{ formatPrimary(store.sellComparisonSummary.selected.extraChaos) }}
+            </strong>
+            <span class="muted mono-num">
+              (+{{ formatSecondary(store.sellComparisonSummary.selected.extraChaos) }})
             </span>
-          </template>
-          <template v-else>
-            <span class="sell-list-metric">
-              预计到手：
-              <strong class="mono-num divine-text">{{ store.sellComparisonSummary.selected.receiveDivine.toFixed(2) }} D</strong>
-              <span class="muted"> + </span>
-              <strong class="mono-num chaos-text">{{ Math.round(store.sellComparisonSummary.selected.receiveChaos).toLocaleString() }} C</strong>
-              <span class="muted mono-num">
-                (合 {{ formatPrimary(store.sellComparisonSummary.selected.totalEquivChaos) }})
-              </span>
-            </span>
-            <span class="sell-list-metric">
-              相比选错通货多赚：
-              <strong class="mono-num extra-gain">
-                +{{ formatPrimary(store.sellComparisonSummary.selected.extraChaos) }}
-              </strong>
-              <span class="muted mono-num">
-                (+{{ formatSecondary(store.sellComparisonSummary.selected.extraChaos) }})
-              </span>
-            </span>
-            <span v-if="store.sellComparisonSummary.selected.holdCount > 0" class="muted sell-list-note">
-              注：含 {{ store.sellComparisonSummary.selected.holdCount }} 种不足 1 D 项（按立即卖 C 计入）
-            </span>
-          </template>
+          </span>
+          <span v-if="store.sellComparisonSummary.selected.holdCount > 0" class="muted sell-list-note">
+            注：含 {{ store.sellComparisonSummary.selected.holdCount }} 种不足 1 D 项（按立即卖 C 计入）
+          </span>
         </div>
         <div v-else class="sell-list-bar__empty muted">
-          {{ isCnOrderbook
-            ? '勾选下方任意待出售物品，可实时统计按建议方式变现预计到手总值及相比直接秒卖多赚的差价。'
-            : '勾选下方任意待出售物品，可实时统计本次变现预计到手 D + C 以及相对盲卖多赚的总差价。' }}
+          勾选下方任意待出售物品，可实时统计本次变现预计到手 D + C 以及相对盲卖多赚的总差价。
         </div>
         <div class="sell-list-bar__actions">
           <el-button
@@ -321,9 +280,7 @@
             :disabled="store.sellComparisonSummary.actionableCount === 0"
             @click="store.selectAllActionableSellItems()"
           >
-            {{ isCnOrderbook
-              ? `勾选全部推荐挂单项 (${store.sellComparisonSummary.actionableCount})`
-              : `勾选全部有差价项 (${store.sellComparisonSummary.actionableCount})` }}
+            勾选全部有差价项 ({{ store.sellComparisonSummary.actionableCount }})
           </el-button>
           <el-button
             v-if="store.sellComparisonSummary.selected.count > 0"
@@ -347,14 +304,20 @@
           placeholder="搜索中/英文物品名或仓库页..."
           :prefix-icon="Search"
         />
-        <el-select v-model="store.sellCompareStatusFilter" class="toolbar-status" placeholder="筛选推荐状态">
+        <el-select
+          v-model="store.sellCompareStatusFilter"
+          class="toolbar-status"
+          :placeholder="isCnOrderbook ? '筛选盘口状态' : '筛选推荐状态'"
+        >
           <el-option label="全部状态" value="all" />
           <template v-if="isCnOrderbook">
-            <el-option label="推荐挂单慢卖" value="sell_ask" />
-            <el-option label="可直接秒卖（价差 ≤ 3%）" value="instant_sell" />
-            <el-option label="风控拦截（偏薄/异常价差）" value="guarded" />
-            <el-option label="单边盘口（仅挂单/仅买单）" value="single_side" />
-            <el-option label="暂无盘口数据" value="no_data" />
+            <el-option label="仅异常盘口" value="risk_only" />
+            <el-option label="买单压价" value="bid_depressed" />
+            <el-option label="卖单虚高" value="ask_inflated" />
+            <el-option label="盘口倒挂" value="inverted" />
+            <el-option label="盘口偏薄" value="thin_depth" />
+            <el-option label="无买单（仅可挂单）" value="ask_only" />
+            <el-option label="盘口正常" value="normal" />
           </template>
           <template v-else>
             <el-option label="立即可多赚（卖 D / 卖 C）" value="actionable" />
@@ -387,7 +350,7 @@
 
       <el-empty
         v-if="!store.latestSnapshot?.items?.length"
-        :description="isCnOrderbook ? '请先盘点仓库资产，再查看浮士德盘口出售建议。' : '请先盘点仓库资产，再进行 C/D 出售差价分析。'"
+        :description="isCnOrderbook ? '请先盘点仓库资产，再查看浮士德盘口风险。' : '请先盘点仓库资产，再进行 C/D 出售差价分析。'"
       />
       <el-table
         v-else
@@ -395,10 +358,10 @@
         size="small"
         stripe
         class="sell-table"
-        empty-text="当前筛选条件下暂无可比价的交易所资产"
+        :empty-text="isCnOrderbook ? '当前筛选条件下暂无交易所物品' : '当前筛选条件下暂无可比价的交易所资产'"
       >
-        <!-- 自定义跨页稳定勾选列 -->
-        <el-table-column width="36" align="center">
+        <!-- 国际服：自定义跨页稳定勾选列 -->
+        <el-table-column v-if="!isCnOrderbook" width="36" align="center">
           <template #header>
             <el-checkbox
               :model-value="allCurrentPageSelected"
@@ -560,9 +523,40 @@
           </el-table-column>
         </template>
 
-        <el-table-column label="推荐与差价" min-width="156" align="right">
+        <el-table-column :label="isCnOrderbook ? '盘口风险' : '推荐与差价'" :min-width="isCnOrderbook ? 196 : 156" align="right">
           <template #default="{ row }">
-            <div class="recommend-cell">
+            <div v-if="isCnOrderbook" class="recommend-cell">
+              <template v-if="row.isRisk">
+                <el-tooltip :content="row.reasonText" placement="top">
+                  <el-tag
+                    size="small"
+                    :type="statusTagType(row.status)"
+                    effect="plain"
+                  >
+                    {{ row.badgeLabel }}
+                  </el-tag>
+                </el-tooltip>
+                <div class="recommend-diff mono-num" :class="cnRiskHintClass(row.status)">
+                  <span>{{ row.riskHint }}</span>
+                  <span v-if="showCnSpreadInHint(row)" class="cn-hint-spread">
+                    ({{ formatSignedSpread(row.rawSpreadPct) }})
+                  </span>
+                </div>
+              </template>
+              <template v-else-if="row.status === 'normal'">
+                <el-tooltip :content="row.reasonText" placement="top">
+                  <div class="cn-normal-cell">
+                    <span class="muted">正常</span>
+                    <span v-if="row.hasSpread" class="cn-normal-spread muted mono-num">
+                      {{ formatSignedSpread(row.rawSpreadPct) }}
+                    </span>
+                  </div>
+                </el-tooltip>
+              </template>
+              <span v-else class="muted">暂无盘口</span>
+            </div>
+
+            <div v-else class="recommend-cell">
               <el-tooltip :content="row.reasonText || '点击右侧「查双价」获取该物品 C/D 实时交易对'" placement="top">
                 <el-tag
                   size="small"
@@ -578,18 +572,6 @@
               </div>
               <div v-else-if="row.status === 'hold_for_divine'" class="recommend-diff muted mono-num">
                 差 {{ row.shortfallForOneDivine }} 个 · 潜在 +{{ formatPrimary(row.potentialExtraChaos) }}
-              </div>
-              <div v-else-if="row.status === 'crossed_guarded'" class="recommend-diff vol-warn mono-num">
-                盘口买卖价倒挂 · 建议游戏内核价
-              </div>
-              <div v-else-if="row.status === 'low_depth'" class="recommend-diff vol-warn mono-num">
-                {{ row.depthScore === null ? '盘口深度未知 · 建议游戏内核价' : '深度不足 · 建议游戏内核价' }}
-              </div>
-              <div v-else-if="row.status === 'ask_wall_guarded'" class="recommend-diff vol-warn mono-num">
-                已防卖单虚高 (+{{ row.rawSpreadPct.toFixed(0) }}%)
-              </div>
-              <div v-else-if="row.status === 'bid_lowball_guarded'" class="recommend-diff vol-warn mono-num">
-                买单压价过深 · 勿直接秒卖
               </div>
               <div v-else-if="row.liquidityGuarded" class="recommend-diff vol-warn mono-num">
                 已防低流动虚高 ({{ row.rawSpreadPct.toFixed(0) }}%)
@@ -664,12 +646,33 @@ const isCnOrderbook = computed(() => store.sellComparisonMode === 'cn_orderbook'
 const currentPage = ref(1)
 const pageSize = ref(50)
 
-const sortColumns = [
-  { key: 'totalChaos', label: '总价' },
-  { key: 'extraChaos', label: '立即可多赚' },
-  { key: 'spreadPct', label: '价差比例' },
-  { key: 'name', label: '名称' }
-]
+const sortColumns = computed(() => (
+  isCnOrderbook.value
+    ? [
+        { key: 'riskPriority', label: '风险优先' },
+        { key: 'totalChaos', label: '总价' },
+        { key: 'spreadPct', label: '价差比例' },
+        { key: 'name', label: '名称' }
+      ]
+    : [
+        { key: 'totalChaos', label: '总价' },
+        { key: 'extraChaos', label: '立即可多赚' },
+        { key: 'spreadPct', label: '价差比例' },
+        { key: 'name', label: '名称' }
+      ]
+))
+
+const cnRiskBreakdownChips = computed(() => {
+  const s = store.sellComparisonSummary
+  if (!isCnOrderbook.value || !s) return []
+  return [
+    { status: 'bid_depressed', label: '买单压价', count: s.bidDepressedCount || 0, tone: 'danger' },
+    { status: 'ask_inflated', label: '卖单虚高', count: s.askInflatedCount || 0, tone: 'warning' },
+    { status: 'inverted', label: '盘口倒挂', count: s.invertedCount || 0, tone: 'danger' },
+    { status: 'thin_depth', label: '盘口偏薄', count: s.thinDepthCount || 0, tone: 'warning' },
+    { status: 'ask_only', label: '无买单', count: s.askOnlyCount || 0, tone: 'warning' }
+  ].filter((item) => item.count > 0)
+})
 
 const minTotalChaos = computed(() =>
   Number(store.preferences.sellCompareMinTotalChaos ?? SELL_COMPARISON_DEFAULTS.defaultMinTotalChaos)
@@ -869,33 +872,58 @@ function formatVolume(volChaos) {
 }
 
 function statusTagType(status) {
-  if (status === 'sell_divine' || status === 'sell_ask') return 'warning'
+  if (status === 'sell_divine') return 'warning'
   if (status === 'sell_chaos') return 'primary'
   if (status === 'hold_for_divine') return 'info'
-  if (status === 'even' || status === 'instant_sell') return 'success'
+  if (status === 'even') return 'success'
   if (
     status === 'sell_chaos_safe' ||
     status === 'sell_divine_safe' ||
     status === 'both_low_liquidity' ||
-    status === 'crossed_guarded' ||
-    status === 'low_depth' ||
-    status === 'ask_wall_guarded' ||
-    status === 'bid_lowball_guarded'
+    status === 'inverted' ||
+    status === 'bid_depressed'
   ) {
     return 'danger'
+  }
+  if (
+    status === 'ask_inflated' ||
+    status === 'thin_depth' ||
+    status === 'ask_only'
+  ) {
+    return 'warning'
   }
   return 'info'
 }
 
 function statusTagEffect(status) {
-  if (status === 'sell_divine' || status === 'sell_chaos' || status === 'sell_ask') return 'light'
+  if (status === 'sell_divine' || status === 'sell_chaos') return 'light'
   return 'plain'
 }
 
 function statusTagClass(status) {
-  if (status === 'sell_divine' || status === 'sell_ask') return 'tag-sell-divine'
+  if (status === 'sell_divine') return 'tag-sell-divine'
   if (status === 'sell_chaos') return 'tag-sell-chaos'
   return ''
+}
+
+function cnRiskHintClass(status) {
+  if (status === 'inverted' || status === 'bid_depressed') return 'risk-danger'
+  return 'vol-warn'
+}
+
+function showCnSpreadInHint(row) {
+  return Boolean(
+    row?.hasSpread &&
+    (row.status === 'bid_depressed' || row.status === 'ask_inflated' || row.status === 'inverted')
+  )
+}
+
+function formatSignedSpread(pct) {
+  const num = Number(pct)
+  if (!Number.isFinite(num)) return ''
+  if (Math.abs(num) < 0.05) return '0%'
+  const rounded = Math.abs(num) >= 10 ? num.toFixed(0) : num.toFixed(1)
+  return num > 0 ? `+${rounded}%` : `${rounded}%`
 }
 
 function onIconError(event) {
@@ -1207,6 +1235,116 @@ function onIconError(event) {
 .pair-sub {
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.cn-risk-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  background: var(--surface-1, var(--el-bg-color-overlay));
+  font-size: 13px;
+}
+
+.cn-risk-strip__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cn-risk-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex: 0 0 7px;
+}
+
+.cn-risk-strip__headline {
+  color: var(--text-primary);
+}
+
+.cn-risk-count {
+  color: #f59e0b;
+}
+
+.cn-risk-strip__total,
+.cn-risk-strip__sep {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.cn-risk-strip__chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cn-risk-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-base);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  &:hover {
+    color: var(--text-primary);
+    border-color: var(--text-secondary);
+  }
+  &--danger strong {
+    color: #ef4444;
+  }
+  &--warning strong {
+    color: #f59e0b;
+  }
+  &.is-active {
+    color: var(--text-primary);
+    border-color: var(--brand-color, #e6a23c);
+    background: color-mix(in srgb, var(--brand-color, #e6a23c) 12%, transparent);
+  }
+}
+
+.cn-risk-strip__ok {
+  font-size: 13px;
+}
+
+.risk-danger {
+  color: #ef4444;
+  font-weight: 600;
+}
+
+.cn-hint-spread {
+  margin-left: 3px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.cn-normal-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.cn-normal-spread {
+  font-size: 11px;
+  opacity: 0.78;
 }
 
 .vol-warn {

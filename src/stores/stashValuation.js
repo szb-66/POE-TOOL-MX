@@ -96,7 +96,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   const sellCompareWarnings = ref([])
   const sellCompareSearch = ref('')
   const sellCompareStatusFilter = ref('all')
-  const sellCompareSortBy = ref('totalChaos')
+  const sellCompareSortBy = ref(sellComparisonMode.value === 'cn_orderbook' ? 'riskPriority' : 'totalChaos')
   const sellCompareSortOrder = ref('desc')
   const selectedSellKeys = ref([])
 
@@ -214,7 +214,6 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   const sellComparisonSummary = computed(() => {
     if (sellComparisonMode.value === 'cn_orderbook') {
       return computeCnOrderbookSellSummary(sellComparisonAllRows.value, {
-        selectedKeys: selectedSellKeys.value,
         chaosPerDivine: effectiveSellChaosPerDivine.value
       })
     }
@@ -366,6 +365,8 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
         liveQueryingKeys.value = {}
         sellCompareWarnings.value = []
         sellCompareStatusFilter.value = 'all'
+        sellCompareSortBy.value = sellComparisonMode.value === 'cn_orderbook' ? 'riskPriority' : 'totalChaos'
+        sellCompareSortOrder.value = 'desc'
         selectedSellKeys.value = []
         loadingState.value = false
         loadingTabs.value = false
@@ -814,9 +815,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
 
   function selectAllActionableSellItems() {
     if (sellComparisonMode.value === 'cn_orderbook') {
-      selectedSellKeys.value = sellComparisonAllRows.value
-        .filter((row) => row.status === 'sell_ask')
-        .map((row) => row.valuationKey)
+      selectedSellKeys.value = []
       return
     }
     selectedSellKeys.value = sellComparisonAllRows.value

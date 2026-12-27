@@ -197,41 +197,73 @@
         </template>
       </el-table-column>
 
-      <el-table-column v-if="store.supportsSellComparison" label="卖法建议" width="124" align="right">
+      <el-table-column
+        v-if="store.supportsSellComparison"
+        :label="store.sellComparisonMode === 'cn_orderbook' ? '盘口风险' : '卖法建议'"
+        width="124"
+        align="right"
+      >
         <template #default="{ row }">
           <template v-if="sellAdviceFor(row)?.comparable && !row.excluded">
-            <el-button
-              v-if="store.sellComparisonMode === 'international_pair' && sellAdviceFor(row).status === 'unfetched'"
-              size="small"
-              link
-              type="primary"
-              :loading="Boolean(store.singleFetchingKeys[row.valuationKey])"
-              @click="onCheckSingleSell(row)"
-            >
-              查双价
-            </el-button>
-            <el-tooltip
-              v-else
-              placement="top"
-              :content="formatSellAdviceTooltip(sellAdviceFor(row))"
-            >
-              <div class="sell-advice-cell" @click="store.activeView = 'sell-comparison'">
-                <el-tag
-                  size="small"
-                  :type="sellAdviceTagType(sellAdviceFor(row).status)"
-                  :effect="sellAdviceTagEffect(sellAdviceFor(row).status)"
-                  :class="sellAdviceTagClass(sellAdviceFor(row).status)"
-                >
-                  {{ sellAdviceFor(row).shortLabel }}
-                </el-tag>
-                <span
-                  v-if="sellAdviceFor(row).actionableExtraChaos > 0"
-                  class="sell-advice-gain mono-num"
-                >
-                  +{{ formatPrimary(sellAdviceFor(row).actionableExtraChaos) }}
-                </span>
-              </div>
-            </el-tooltip>
+            <template v-if="store.sellComparisonMode === 'cn_orderbook'">
+              <el-tooltip
+                v-if="sellAdviceFor(row).isRisk"
+                placement="top"
+                :content="formatSellAdviceTooltip(sellAdviceFor(row))"
+              >
+                <div class="sell-advice-cell" @click="store.activeView = 'sell-comparison'">
+                  <el-tag
+                    size="small"
+                    :type="sellAdviceTagType(sellAdviceFor(row).status)"
+                    effect="plain"
+                  >
+                    {{ sellAdviceFor(row).shortLabel }}
+                  </el-tag>
+                </div>
+              </el-tooltip>
+              <el-tooltip
+                v-else-if="sellAdviceFor(row).status === 'normal'"
+                placement="top"
+                :content="formatSellAdviceTooltip(sellAdviceFor(row))"
+              >
+                <span class="muted sell-advice-normal" @click="store.activeView = 'sell-comparison'">正常</span>
+              </el-tooltip>
+              <span v-else class="muted">—</span>
+            </template>
+            <template v-else>
+              <el-button
+                v-if="sellAdviceFor(row).status === 'unfetched'"
+                size="small"
+                link
+                type="primary"
+                :loading="Boolean(store.singleFetchingKeys[row.valuationKey])"
+                @click="onCheckSingleSell(row)"
+              >
+                查双价
+              </el-button>
+              <el-tooltip
+                v-else
+                placement="top"
+                :content="formatSellAdviceTooltip(sellAdviceFor(row))"
+              >
+                <div class="sell-advice-cell" @click="store.activeView = 'sell-comparison'">
+                  <el-tag
+                    size="small"
+                    :type="sellAdviceTagType(sellAdviceFor(row).status)"
+                    :effect="sellAdviceTagEffect(sellAdviceFor(row).status)"
+                    :class="sellAdviceTagClass(sellAdviceFor(row).status)"
+                  >
+                    {{ sellAdviceFor(row).shortLabel }}
+                  </el-tag>
+                  <span
+                    v-if="sellAdviceFor(row).actionableExtraChaos > 0"
+                    class="sell-advice-gain mono-num"
+                  >
+                    +{{ formatPrimary(sellAdviceFor(row).actionableExtraChaos) }}
+                  </span>
+                </div>
+              </el-tooltip>
+            </template>
           </template>
           <span v-else class="muted">—</span>
         </template>
@@ -511,31 +543,36 @@ function sellAdviceFor(row) {
 }
 
 function sellAdviceTagType(status) {
-  if (status === 'sell_divine' || status === 'sell_ask') return 'warning'
+  if (status === 'sell_divine') return 'warning'
   if (status === 'sell_chaos') return 'primary'
-  if (status === 'even' || status === 'instant_sell') return 'success'
+  if (status === 'even') return 'success'
   if (
     status === 'sell_chaos_safe' ||
     status === 'sell_divine_safe' ||
     status === 'both_low_liquidity' ||
-    status === 'crossed_guarded' ||
-    status === 'low_depth' ||
-    status === 'ask_wall_guarded' ||
-    status === 'bid_lowball_guarded'
+    status === 'inverted' ||
+    status === 'bid_depressed'
   ) {
     return 'danger'
+  }
+  if (
+    status === 'ask_inflated' ||
+    status === 'thin_depth' ||
+    status === 'ask_only'
+  ) {
+    return 'warning'
   }
   return 'info'
 }
 
 function sellAdviceTagEffect(status) {
-  if (status === 'sell_divine' || status === 'sell_chaos' || status === 'sell_ask') return 'light'
+  if (status === 'sell_divine' || status === 'sell_chaos') return 'light'
   return 'plain'
 }
 
 function sellAdviceTagClass(status) {
   if (status === 'sell_chaos') return 'tag-sell-chaos'
-  if (status === 'sell_divine' || status === 'sell_ask') return 'tag-sell-divine'
+  if (status === 'sell_divine') return 'tag-sell-divine'
   return ''
 }
 
@@ -705,6 +742,11 @@ async function onCheckSingleSell(row) {
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
+  cursor: pointer;
+}
+
+.sell-advice-normal {
+  font-size: 12px;
   cursor: pointer;
 }
 

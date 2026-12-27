@@ -1,7 +1,7 @@
 /**
- * 双服仓库资产出售建议纯函数领域逻辑：
- * - 国际服：神圣石（D）vs 混沌石（C）双交易对出售比价（poe.ninja exchange/current/details）
- * - 国服：浮士德盘口出售建议（挂单卖一 askChaos vs 直接秒卖买一 bidChaos + 盘口深度与异常价差风控）
+ * 双服仓库资产交易所分析纯函数领域逻辑：
+ * - 国际服：神圣石（D）vs 混沌石（C）双交易对出售建议（poe.ninja exchange/current/details）
+ * - 国服：浮士德盘口风险检测（识别买单压价、卖单虚高、盘口倒挂、盘口偏薄与无买单等异常盘口）
  * 主进程与渲染进程共用，无副作用，支持前端实时调整参考 D:C 汇率即时重算。
  */
 
@@ -13,10 +13,30 @@ export const SELL_COMPARISON_DEFAULTS = Object.freeze({
 })
 
 export const CN_ORDERBOOK_SELL_DEFAULTS = Object.freeze({
-  minSpreadPct: 3,
   maxReasonableSpreadPct: 50,
   minDepthScore: 2,
   defaultMinTotalChaos: 20
+})
+
+export const CN_ORDERBOOK_RISK_STATUSES = Object.freeze([
+  'inverted',
+  'bid_depressed',
+  'ask_inflated',
+  'thin_depth',
+  'ask_only'
+])
+
+const CN_ORDERBOOK_RISK_STATUS_SET = new Set(CN_ORDERBOOK_RISK_STATUSES)
+
+const CN_ORDERBOOK_RISK_SEVERITY = Object.freeze({
+  inverted: 5,
+  bid_depressed: 4,
+  ask_inflated: 3,
+  thin_depth: 2,
+  ask_only: 1,
+  normal: 0,
+  no_data: -1,
+  not_comparable: -2
 })
 
 const EXCHANGE_EXCLUDED_NAMES = new Set(['chaos orb', 'divine orb', '混沌石', '神圣石'])
@@ -635,13 +655,13 @@ export function computeSellComparisonSummary(rows = [], {
 }
 
 /**
- * 国服浮士德盘口单品出售建议评估：
- * 基于国服价格库已清洗的真实盘口买一价（bidChaos = 直接秒卖）、卖一价（askChaos = 挂单慢卖）与深度分（depthScore），
- * 实施与后端同源的流动性与 50% 合理价差风控，输出诚实、无造假的出售建议。
+ * 国服浮士德盘口单品风控评估：
+ * 基于国服价格库已清洗的真实盘口买一价（bidChaos = 直接秒卖）、卖一价（askChaos = 挂单价）与深度分（depthScore），
+ * 仅识别并突出真实异常盘口风险（买单压价 / 卖单虚高 / 盘口倒挂 / 盘口偏薄 / 仅可挂单），
+ * 正常价差区间保持中性不告警，不产出「推荐挂单」或「多赚差价」语义。
  */
 export function evaluateCnOrderbookSellItem(item, {
   chaosPerDivine = 0,
-  minSpreadPct = CN_ORDERBOOK_SELL_DEFAULTS.minSpreadPct,
   maxReasonableSpreadPct = CN_ORDERBOOK_SELL_DEFAULTS.maxReasonableSpreadPct,
   minDepthScore = CN_ORDERBOOK_SELL_DEFAULTS.minDepthScore
 } = {}) {
@@ -683,21 +703,15 @@ export function evaluateCnOrderbookSellItem(item, {
     totalDivineIfInstantSell: bidChaos ? toDivine(bidChaos * stackSize, 3) : 0,
     totalChaosIfListSell: askChaos ? Number((askChaos * stackSize).toFixed(2)) : 0,
     totalDivineIfListSell: askChaos ? toDivine(askChaos * stackSize, 3) : 0,
+    hasSpread: false,
     rawUnitDiffChaos: 0,
-    rawSpreadPct: 0,
-    rawTotalDiffChaos: 0,
+    rawSpreadPct: null,
     status: 'no_data',
-    recommendedMethod: null, // 'list' | 'instant' | null
-    actionableExtraChaos: 0,
-    actionableExtraDivine: 0,
-    expectedReceiveChaos: 0,
-    expectedReceiveDivine: 0,
-    canReachOneDivine: false,
-    liquidityGuarded: false,
-    guardedSide: null,
-    lowLiquidityWarning: false,
+    isRisk: false,
+    riskSeverity: CN_ORDERBOOK_RISK_SEVERITY.no_data,
     badgeLabel: '暂无盘口',
     shortLabel: '无盘口',
+    riskHint: '',
     reasonText: ''
   }
 
@@ -705,6 +719,7 @@ export function evaluateCnOrderbookSellItem(item, {
     return {
       ...baseResult,
       status: 'not_comparable',
+      riskSeverity: CN_ORDERBOOK_RISK_SEVERITY.not_comparable,
       badgeLabel: '非交易所',
       shortLabel: '—'
     }
@@ -714,149 +729,108 @@ export function evaluateCnOrderbookSellItem(item, {
     return {
       ...baseResult,
       status: 'no_data',
+      riskSeverity: CN_ORDERBOOK_RISK_SEVERITY.no_data,
       badgeLabel: '暂无盘口',
       shortLabel: '无盘口',
       reasonText: '国服价格库暂未收录该物品的浮士德买卖盘口数据'
     }
   }
 
+  const hasSpread = Boolean(bidChaos && askChaos)
   let rawUnitDiffChaos = 0
-  let rawSpreadPct = 0
-  let rawTotalDiffChaos = 0
-  if (bidChaos && askChaos) {
+  let rawSpreadPct = null
+  if (hasSpread) {
     rawUnitDiffChaos = Number((askChaos - bidChaos).toFixed(4))
     rawSpreadPct = Number((((askChaos - bidChaos) / bidChaos) * 100).toFixed(2))
-    rawTotalDiffChaos = Number((rawUnitDiffChaos * stackSize).toFixed(2))
   }
 
   const rawUnitChaos = positiveFinite(item?.unitChaos)
-  const fallbackTotalChaos = effectiveTotalChaos > 0
-    ? effectiveTotalChaos
-    : (effectiveUnitChaos > 0 ? Number((effectiveUnitChaos * stackSize).toFixed(2)) : 0)
 
-  let status = 'no_data'
-  let recommendedMethod = null
-  let actionableExtraChaos = 0
-  let expectedReceiveChaos = 0
-  let liquidityGuarded = false
-  let guardedSide = null
-  let lowLiquidityWarning = false
-  let badgeLabel = '暂无盘口'
-  let shortLabel = '无盘口'
+  let status = 'normal'
+  let badgeLabel = '正常'
+  let shortLabel = '正常'
+  let riskHint = ''
   let reasonText = ''
 
-  if (bidChaos && askChaos && bidChaos > askChaos) {
-    status = 'crossed_guarded'
-    recommendedMethod = null
-    const conservativeUnit = rawUnitChaos ?? Math.min(bidChaos, askChaos)
-    expectedReceiveChaos = Number((conservativeUnit * stackSize).toFixed(2))
-    liquidityGuarded = true
-    guardedSide = 'crossed'
-    lowLiquidityWarning = true
-    badgeLabel = '盘口倒挂·慎交易'
+  if (hasSpread && bidChaos > askChaos) {
+    status = 'inverted'
+    badgeLabel = '盘口倒挂'
     shortLabel = '盘口倒挂'
-    reasonText = `买一（${formatCompactNumber(bidChaos)} C）高于卖一（${formatCompactNumber(askChaos)} C），浮士德盘口买卖价异常倒挂，建议游戏内核对实时挂单后再交易`
+    riskHint = '盘口倒挂 · 慎交易'
+    reasonText = `买一（${formatCompactNumber(bidChaos)} C）高于卖一（${formatCompactNumber(askChaos)} C），浮士德买卖价异常倒挂，请先在游戏内核对实时挂单`
   } else if (depthScore === null || depthScore < minDepthScore) {
-    status = 'low_depth'
-    recommendedMethod = askChaos ? 'list' : (bidChaos ? 'instant' : null)
-    expectedReceiveChaos = fallbackTotalChaos > 0
-      ? fallbackTotalChaos
-      : (bidChaos ? baseResult.totalChaosIfInstantSell : baseResult.totalChaosIfListSell)
-    liquidityGuarded = true
-    guardedSide = 'depth'
-    lowLiquidityWarning = true
-    badgeLabel = depthScore === null ? '盘口深度未知' : `盘口偏薄 (${depthScore}/5)`
-    shortLabel = depthScore === null ? '深度未知' : '盘口偏薄'
+    status = 'thin_depth'
+    badgeLabel = '盘口偏薄'
+    shortLabel = '盘口偏薄'
+    riskHint = depthScore === null ? '深度未知 · 核对挂单' : `盘口偏薄 · 深度 ${depthScore}/5`
     reasonText = depthScore === null
-      ? '该条目缺失浮士德盘口深度信息，风控拦截不计挂单差价，建议游戏内核对实时挂单后再定卖价'
-      : `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），买卖报价波动大，建议游戏内核对挂单后再定卖价`
+      ? '该条目缺失浮士德盘口深度信息，建议在游戏内核对实时挂单后再交易'
+      : `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），深度不足、滑点风险较高`
   } else if (askChaos && !bidChaos) {
     status = 'ask_only'
-    recommendedMethod = 'list'
-    expectedReceiveChaos = baseResult.totalChaosIfListSell
-    badgeLabel = '仅可挂单卖'
-    shortLabel = '仅挂单'
-    reasonText = `当前浮士德仅有卖单（卖一 ${formatCompactNumber(askChaos)} C），无即时买单，需挂卖单等待成交`
+    badgeLabel = '仅可挂单'
+    shortLabel = '无买单'
+    riskHint = '无买单'
+    reasonText = `当前浮士德仅有卖单（卖一 ${formatCompactNumber(askChaos)} C），无即时买单，无法直接秒卖`
   } else if (bidChaos && !askChaos) {
-    status = 'bid_only'
-    recommendedMethod = 'instant'
-    expectedReceiveChaos = baseResult.totalChaosIfInstantSell
-    badgeLabel = '可直卖买单'
-    shortLabel = '仅买单'
-    reasonText = `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C），可直接吃买单快速变现`
+    status = 'normal'
+    badgeLabel = '正常'
+    shortLabel = '正常'
+    riskHint = ''
+    reasonText = `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C，深度 ${depthScore}/5），可直接吃买单成交`
   } else if (rawSpreadPct > maxReasonableSpreadPct) {
-    liquidityGuarded = true
-    lowLiquidityWarning = true
-    // 优先使用价格库原始清洗单价作为方向锚点，避免用户手动改价干扰风控方向判定
+    // 优先使用价格库原始清洗单价作为方向锚点，避免用户手动改价干扰异常方向判定
     const anchor = rawUnitChaos ?? (effectiveUnitChaos > 0 ? effectiveUnitChaos : bidChaos)
     const distToBid = Math.abs(anchor - bidChaos)
     const distToAsk = Math.abs(anchor - askChaos)
     if (distToBid <= distToAsk) {
-      status = 'ask_wall_guarded'
-      recommendedMethod = 'instant'
-      guardedSide = 'ask'
-      expectedReceiveChaos = baseResult.totalChaosIfInstantSell
-      badgeLabel = '卖单虚高·参考买一'
+      status = 'ask_inflated'
+      badgeLabel = '卖单虚高'
       shortLabel = '卖单虚高'
-      reasonText = `卖一（${formatCompactNumber(askChaos)} C）较买一（${formatCompactNumber(bidChaos)} C）高出 +${rawSpreadPct.toFixed(0)}%，超出 ${maxReasonableSpreadPct}% 风控线，疑似高价挂墙；不按虚高价计差价`
+      riskHint = '卖单虚高 · 参考买一'
+      reasonText = `卖一（${formatCompactNumber(askChaos)} C）较买一（${formatCompactNumber(bidChaos)} C）高出 +${rawSpreadPct.toFixed(0)}%，超出 ${maxReasonableSpreadPct}% 正常区间，疑似高价挂墙，建议参考买一价`
     } else {
-      status = 'bid_lowball_guarded'
-      recommendedMethod = 'list'
-      guardedSide = 'bid'
-      expectedReceiveChaos = baseResult.totalChaosIfListSell
-      badgeLabel = '买单压价·建议挂单'
-      shortLabel = '防压价挂单'
-      reasonText = `买一（${formatCompactNumber(bidChaos)} C）较卖一（${formatCompactNumber(askChaos)} C）压价过深（差幅 +${rawSpreadPct.toFixed(0)}%），切勿直接秒卖踩坑，建议参考卖一挂单出售`
+      status = 'bid_depressed'
+      badgeLabel = '买单压价'
+      shortLabel = '买单压价'
+      riskHint = '买单压价过深 · 勿直接秒卖'
+      reasonText = `买一（${formatCompactNumber(bidChaos)} C）较卖一（${formatCompactNumber(askChaos)} C）压价过深（差幅 +${rawSpreadPct.toFixed(0)}%），切勿直接秒卖踩坑`
     }
-  } else if (rawSpreadPct <= minSpreadPct) {
-    status = 'instant_sell'
-    recommendedMethod = 'instant'
-    expectedReceiveChaos = baseResult.totalChaosIfInstantSell
-    badgeLabel = '可直接秒卖'
-    shortLabel = '可秒卖'
-    reasonText = `浮士德买卖价差仅 ${rawSpreadPct.toFixed(1)}%（≤ ${minSpreadPct}%），直接吃买单秒卖几乎无损且省时`
   } else {
-    status = 'sell_ask'
-    recommendedMethod = 'list'
-    actionableExtraChaos = rawTotalDiffChaos
-    expectedReceiveChaos = baseResult.totalChaosIfListSell
-    badgeLabel = `推荐挂单 +${rawSpreadPct.toFixed(1)}%`
-    shortLabel = `挂单 +${rawSpreadPct.toFixed(0)}%`
-    reasonText = `浮士德挂卖一（${formatCompactNumber(askChaos)} C）比直接秒卖（${formatCompactNumber(bidChaos)} C）每件多赚 ${formatCompactNumber(rawUnitDiffChaos)} C，盘口深度 ${depthScore}/5`
+    status = 'normal'
+    badgeLabel = '正常'
+    shortLabel = '正常'
+    riskHint = ''
+    reasonText = `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，盘口深度 ${depthScore}/5，处于正常价差区间`
   }
+
+  const isRisk = CN_ORDERBOOK_RISK_STATUS_SET.has(status)
 
   return {
     ...baseResult,
+    hasSpread,
     rawUnitDiffChaos,
     rawSpreadPct,
-    rawTotalDiffChaos,
     status,
-    recommendedMethod,
-    actionableExtraChaos: Number(actionableExtraChaos.toFixed(2)),
-    actionableExtraDivine: toDivine(actionableExtraChaos, 3),
-    expectedReceiveChaos: Number(expectedReceiveChaos.toFixed(2)),
-    expectedReceiveDivine: toDivine(expectedReceiveChaos, 3),
-    canReachOneDivine: rate > 0 ? (expectedReceiveChaos >= rate - 1e-6) : false,
-    liquidityGuarded,
-    guardedSide,
-    lowLiquidityWarning,
+    isRisk,
+    riskSeverity: CN_ORDERBOOK_RISK_SEVERITY[status] ?? 0,
     badgeLabel,
     shortLabel,
+    riskHint,
     reasonText
   }
 }
 
 /**
- * 批量评估、筛选并排序国服浮士德出售建议列表。
+ * 批量评估、筛选并排序国服浮士德盘口风险列表。
  */
 export function buildCnOrderbookSellRows(items = [], {
   chaosPerDivine = 0,
   minTotalChaos = 0,
   search = '',
   statusFilter = 'all',
-  sortBy = 'totalChaos',
+  sortBy = 'riskPriority',
   sortOrder = 'desc',
-  minSpreadPct = CN_ORDERBOOK_SELL_DEFAULTS.minSpreadPct,
   maxReasonableSpreadPct = CN_ORDERBOOK_SELL_DEFAULTS.maxReasonableSpreadPct,
   minDepthScore = CN_ORDERBOOK_SELL_DEFAULTS.minDepthScore
 } = {}) {
@@ -871,7 +845,6 @@ export function buildCnOrderbookSellRows(items = [], {
     if (minTotal > 0 && totalChaos < minTotal) continue
     evaluated.push(evaluateCnOrderbookSellItem(item, {
       chaosPerDivine,
-      minSpreadPct,
       maxReasonableSpreadPct,
       minDepthScore
     }))
@@ -884,64 +857,43 @@ export function buildCnOrderbookSellRows(items = [], {
         row.zhName,
         row.engname,
         row.badgeLabel,
+        row.riskHint,
         ...(row.tabBreakdown || []).map((t) => t.tabName)
       ].filter(Boolean).join(' ').toLowerCase()
       if (!haystack.includes(keyword)) return false
     }
 
-    if (statusFilter === 'actionable' || statusFilter === 'sell_ask') {
-      return row.status === 'sell_ask'
-    }
-    if (statusFilter === 'instant_sell') return row.status === 'instant_sell'
-    if (statusFilter === 'guarded') {
-      return row.liquidityGuarded
-        || row.status === 'crossed_guarded'
-        || row.status === 'low_depth'
-        || row.status === 'ask_wall_guarded'
-        || row.status === 'bid_lowball_guarded'
-    }
-    if (statusFilter === 'single_side') {
-      return row.status === 'ask_only' || row.status === 'bid_only'
-    }
+    if (statusFilter === 'risk_only') return row.isRisk
+    if (statusFilter === 'bid_depressed') return row.status === 'bid_depressed'
+    if (statusFilter === 'ask_inflated') return row.status === 'ask_inflated'
+    if (statusFilter === 'inverted') return row.status === 'inverted'
+    if (statusFilter === 'thin_depth') return row.status === 'thin_depth'
+    if (statusFilter === 'ask_only') return row.status === 'ask_only'
+    if (statusFilter === 'normal') return row.status === 'normal'
     if (statusFilter === 'no_data') return row.status === 'no_data'
     return true
   })
 
-  const statusPriority = (status) => {
-    switch (status) {
-      case 'sell_ask':
-        return 5
-      case 'bid_lowball_guarded':
-        return 4
-      case 'instant_sell':
-        return 3
-      case 'ask_only':
-      case 'bid_only':
-        return 2
-      case 'ask_wall_guarded':
-      case 'low_depth':
-        return 1
-      default:
-        return 0
-    }
-  }
-
   const direction = sortOrder === 'asc' ? 1 : -1
   filtered.sort((a, b) => {
-    let cmp = 0
     if (sortBy === 'spreadPct') {
-      const av = a.status === 'sell_ask' || a.status === 'instant_sell' ? a.rawSpreadPct : -1
-      const bv = b.status === 'sell_ask' || b.status === 'instant_sell' ? b.rawSpreadPct : -1
-      cmp = av - bv
+      // 无双边价差的项无论升降序均沉底
+      if (a.hasSpread !== b.hasSpread) return a.hasSpread ? -1 : 1
+      if (a.hasSpread && b.hasSpread) {
+        const cmp = a.rawSpreadPct - b.rawSpreadPct
+        if (cmp !== 0) return cmp * direction
+      }
     } else if (sortBy === 'totalChaos') {
-      cmp = a.effectiveTotalChaos - b.effectiveTotalChaos
+      const cmp = a.effectiveTotalChaos - b.effectiveTotalChaos
+      if (cmp !== 0) return cmp * direction
     } else if (sortBy === 'name') {
-      cmp = String(a.zhName || a.name || '').localeCompare(String(b.zhName || b.name || ''), 'zh-CN')
+      const cmp = String(a.zhName || a.name || '').localeCompare(String(b.zhName || b.name || ''), 'zh-CN')
+      if (cmp !== 0) return cmp * direction
     } else {
-      cmp = a.actionableExtraChaos - b.actionableExtraChaos
-      if (cmp === 0) cmp = statusPriority(a.status) - statusPriority(b.status)
+      // 默认 riskPriority：异常盘口优先，同级按资产总值降序
+      const cmp = a.riskSeverity - b.riskSeverity
+      if (cmp !== 0) return cmp * direction
     }
-    if (cmp !== 0) return cmp * direction
     const fallback = b.effectiveTotalChaos - a.effectiveTotalChaos
     if (fallback !== 0) return fallback
     return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')
@@ -951,59 +903,69 @@ export function buildCnOrderbookSellRows(items = [], {
 }
 
 /**
- * 汇总国服浮士德出售建议全量指标与待售清单收益。
+ * 汇总国服浮士德盘口风险统计（各类异常盘口数量与涉及资产总值）。
  */
 export function computeCnOrderbookSellSummary(rows = [], {
-  selectedKeys = [],
   chaosPerDivine = 0
 } = {}) {
   const rate = positiveFinite(chaosPerDivine) || 0
-  const selectedSet = selectedKeys instanceof Set
-    ? selectedKeys
-    : new Set(Array.isArray(selectedKeys) ? selectedKeys : [])
 
   let comparableCount = 0
   let fetchedCount = 0
-  let sellAskCount = 0
-  let instantSellCount = 0
-  let guardedCount = 0
-  let singleSideCount = 0
-  let actionableExtraChaos = 0
-  let recommendedListChaosTotal = 0
-  let recommendedInstantChaosTotal = 0
+  let riskCount = 0
+  let normalCount = 0
+  let noDataCount = 0
+  let bidDepressedCount = 0
+  let askInflatedCount = 0
+  let invertedCount = 0
+  let thinDepthCount = 0
+  let askOnlyCount = 0
 
-  let selectedCount = 0
-  let selectedListChaos = 0
-  let selectedInstantChaos = 0
-  let selectedExpectedChaos = 0
-  let selectedExtraChaos = 0
+  let riskTotalChaos = 0
+  let bidDepressedTotalChaos = 0
+  let askInflatedTotalChaos = 0
+  let invertedTotalChaos = 0
+  let thinDepthTotalChaos = 0
+  let askOnlyTotalChaos = 0
 
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || !row.comparable) continue
     comparableCount += 1
-    if (row.status !== 'no_data') fetchedCount += 1
+    const totalChaos = Math.max(0, safeFinite(row.effectiveTotalChaos, 0))
 
-    if (row.status === 'sell_ask') {
-      sellAskCount += 1
-      actionableExtraChaos += row.actionableExtraChaos
-      recommendedListChaosTotal += row.expectedReceiveChaos
-    } else if (row.status === 'instant_sell') {
-      instantSellCount += 1
-      recommendedInstantChaosTotal += row.expectedReceiveChaos
-    } else if (row.status === 'ask_only' || row.status === 'bid_only') {
-      singleSideCount += 1
+    if (row.status === 'no_data') {
+      noDataCount += 1
+      continue
     }
+    fetchedCount += 1
 
-    if (row.liquidityGuarded || row.status === 'low_depth') {
-      guardedCount += 1
-    }
-
-    if (selectedSet.has(row.valuationKey)) {
-      selectedCount += 1
-      selectedExpectedChaos += row.expectedReceiveChaos
-      selectedExtraChaos += row.actionableExtraChaos
-      if (row.recommendedMethod === 'list') selectedListChaos += row.expectedReceiveChaos
-      else if (row.recommendedMethod === 'instant') selectedInstantChaos += row.expectedReceiveChaos
+    if (row.status === 'bid_depressed') {
+      bidDepressedCount += 1
+      bidDepressedTotalChaos += totalChaos
+      riskCount += 1
+      riskTotalChaos += totalChaos
+    } else if (row.status === 'ask_inflated') {
+      askInflatedCount += 1
+      askInflatedTotalChaos += totalChaos
+      riskCount += 1
+      riskTotalChaos += totalChaos
+    } else if (row.status === 'inverted') {
+      invertedCount += 1
+      invertedTotalChaos += totalChaos
+      riskCount += 1
+      riskTotalChaos += totalChaos
+    } else if (row.status === 'thin_depth') {
+      thinDepthCount += 1
+      thinDepthTotalChaos += totalChaos
+      riskCount += 1
+      riskTotalChaos += totalChaos
+    } else if (row.status === 'ask_only') {
+      askOnlyCount += 1
+      askOnlyTotalChaos += totalChaos
+      riskCount += 1
+      riskTotalChaos += totalChaos
+    } else if (row.status === 'normal') {
+      normalCount += 1
     }
   }
 
@@ -1014,38 +976,20 @@ export function computeCnOrderbookSellSummary(rows = [], {
     chaosPerDivine: rate,
     comparableCount,
     fetchedCount,
-    sellAskCount,
-    instantSellCount,
-    actionableCount: sellAskCount,
-    guardedCount,
-    singleSideCount,
-    sellDivineCount: 0,
-    sellChaosCount: 0,
-    holdForDivineCount: 0,
-    evenCount: instantSellCount,
-    actionableExtraChaos: Number(actionableExtraChaos.toFixed(2)),
-    actionableExtraDivine: toDivine(actionableExtraChaos),
-    potentialHoldExtraChaos: 0,
-    potentialHoldExtraDivine: 0,
-    recommendedListChaosTotal: Number(recommendedListChaosTotal.toFixed(1)),
-    recommendedListDivineTotal: toDivine(recommendedListChaosTotal),
-    recommendedInstantChaosTotal: Number(recommendedInstantChaosTotal.toFixed(1)),
-    recommendedInstantDivineTotal: toDivine(recommendedInstantChaosTotal),
-    recommendedDivineTotal: toDivine(recommendedListChaosTotal),
-    recommendedChaosTotal: Number(recommendedInstantChaosTotal.toFixed(1)),
-    selected: {
-      count: selectedCount,
-      holdCount: 0,
-      listChaos: Number(selectedListChaos.toFixed(1)),
-      listDivine: toDivine(selectedListChaos),
-      instantChaos: Number(selectedInstantChaos.toFixed(1)),
-      instantDivine: toDivine(selectedInstantChaos),
-      receiveDivine: toDivine(selectedExpectedChaos),
-      receiveChaos: Number(selectedExpectedChaos.toFixed(1)),
-      extraChaos: Number(selectedExtraChaos.toFixed(2)),
-      extraDivine: toDivine(selectedExtraChaos),
-      totalEquivChaos: Number(selectedExpectedChaos.toFixed(1)),
-      totalEquivDivine: toDivine(selectedExpectedChaos)
-    }
+    riskCount,
+    normalCount,
+    noDataCount,
+    bidDepressedCount,
+    askInflatedCount,
+    invertedCount,
+    thinDepthCount,
+    askOnlyCount,
+    riskTotalChaos: Number(riskTotalChaos.toFixed(1)),
+    riskTotalDivine: toDivine(riskTotalChaos),
+    bidDepressedTotalChaos: Number(bidDepressedTotalChaos.toFixed(1)),
+    askInflatedTotalChaos: Number(askInflatedTotalChaos.toFixed(1)),
+    invertedTotalChaos: Number(invertedTotalChaos.toFixed(1)),
+    thinDepthTotalChaos: Number(thinDepthTotalChaos.toFixed(1)),
+    askOnlyTotalChaos: Number(askOnlyTotalChaos.toFixed(1))
   }
 }
