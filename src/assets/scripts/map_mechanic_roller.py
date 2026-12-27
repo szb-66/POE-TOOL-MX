@@ -73,6 +73,7 @@ from map_mechanic_vision import (  # noqa: E402
     locate_unique_mechanic_card_full_client,
     predict_and_verify_steady_card,
     quick_ocr_known_body,
+    refresh_vision_language_state,
     resolve_rarity_with_currency_evidence,
     verify_currency_icon_at,
     warmup_ocr_engine,
@@ -389,7 +390,7 @@ STEP_STATE_RELEASED = "released"
 STEP_STATE_PARKED = "parked"
 STEP_STATE_UNKNOWN = "unknown"
 
-DEFAULT_FRAME_TTL_MS = 220.0
+DEFAULT_FRAME_TTL_MS = 1200.0
 DEFAULT_PACER_INITIAL_BEAT_MS = 320.0
 DEFAULT_PACER_MIN_BEAT_MS = 220.0
 DEFAULT_PACER_MAX_BEAT_MS = 900.0
@@ -542,21 +543,30 @@ def _char_edit_distance_bounded(a: str, b: str, limit: int = 4) -> int:
     return prev[lb]
 
 
+_CONFIRM_NUM_STRIP_RE = re.compile(r"[+-]?\d+(?:\.\d+)?[%％]?")
+
+
+def _affix_line_stem(line: str) -> str:
+    compact = "".join(str(line or "").split()).casefold()
+    return _CONFIRM_NUM_STRIP_RE.sub("#", compact)
+
+
 def _classify_post_click_effect(
     prev_obs: dict[str, Any] | None,
     cur_obs: dict[str, Any] | None,
     clicked_currency: str,
 ) -> tuple[str, str]:
-    """四态生效确认核心判据：比较点击前后同卡状态与完整词条+数值，绝不凭 OCR 单字抖动放行。
+    """四态生效确认核心判据：按本轮动作严格校验合法状态转移，绝不凭单帧单数字抖动或漏行直接放行。
 
     返回 (verdict, detail)：
-    - 'confirmed': 确认生效（合法稀有度/鉴定/槽态转移，或完整行/数值明确变化）
-    - 'ambiguous_jitter': 疑似 OCR 单字噪声微抖（数值与行数全同且编辑距离极小），需跨两次独立采集复核
+    - 'confirmed': 确认生效（本轮动作对应的合法状态转移，或多行不同词条模板完整变化）
+    - 'ambiguous_jitter': 单帧疑似变化/单数字抖动/漏行/非法跳变，必须经跨两次独立采集稳定复读确认
     - 'unchanged': 同文未变（无法区分未生效，严禁重发，继续观察直至独立安全期限）
     """
     if not isinstance(prev_obs, dict) or not isinstance(cur_obs, dict):
         return "unchanged", "missing_obs"
 
+    action = str(clicked_currency or "").strip().lower()
     prev_rarity = str(prev_obs.get("rarity") or "").strip().lower()
     cur_rarity = str(cur_obs.get("rarity") or "").strip().lower()
     prev_unid = bool(prev_obs.get("unidentified"))
@@ -564,54 +574,133 @@ def _classify_post_click_effect(
     prev_corr = bool(prev_obs.get("corrupted"))
     cur_corr = bool(cur_obs.get("corrupted"))
 
-    # 1. 合法状态转移（稀有度切换、鉴定完成、腐化完成）
-    if prev_unid and not cur_unid:
-        return "confirmed", "identified_transition"
-    if not prev_corr and cur_corr:
-        return "confirmed", "corrupted_transition"
-    if prev_rarity and cur_rarity and prev_rarity != cur_rarity:
-        return "confirmed", f"rarity_transition:{prev_rarity}->{cur_rarity}"
+    prev_keys = {str(k).strip().lower() for k in (prev_obs.get("currencyKeys") or []) if k}
+    cur_keys = {str(k).strip().lower() for k in (cur_obs.get("currencyKeys") or []) if k}
 
-    # 2. 通货槽集合合法转移（如白卡->黄卡、增幅石显隐、满词崇高石显隐）
-    prev_keys = tuple(sorted(str(k).strip().lower() for k in (prev_obs.get("currencyKeys") or []) if k))
-    cur_keys = tuple(sorted(str(k).strip().lower() for k in (cur_obs.get("currencyKeys") or []) if k))
-    if clicked_currency in ("scouring", "alchemy", "transmutation", "regal", "wisdom") and prev_keys and cur_keys and prev_keys != cur_keys:
-        return "confirmed", "currency_tray_transition"
-
-    # 3. 完整词条行 + 数值比对
     prev_lines = ["".join(str(x or "").split()).casefold() for x in (prev_obs.get("affixLines") or []) if "".join(str(x or "").split())]
     cur_lines = ["".join(str(x or "").split()).casefold() for x in (cur_obs.get("affixLines") or []) if "".join(str(x or "").split())]
 
+    # 1. 按本轮动作严格校验合法状态转移（严禁非法换色或无状态转移时仅凭通货槽缺失放行）
+    if action == "wisdom":
+        if prev_unid and not cur_unid:
+            return "confirmed", "identified_transition"
+        if not prev_lines and cur_lines and not cur_unid:
+            return "confirmed", "identified_affixes_appeared"
+        return "unchanged", "wisdom_not_identified"
+
+    if action == "scouring":
+        # 重铸石必须把卡片洗成普通白卡（cur_rarity == 'normal'），仍为 rare 只丢 chaos 绝不可确认！
+        if cur_rarity == "normal" and not cur_unid and not cur_corr:
+            return "confirmed", "scoured_to_normal"
+        return "unchanged", "scouring_not_normal"
+
+    if action == "alchemy":
+        # 点金石必须把白卡升为稀有黄卡且出现词条或稀有通货
+        if cur_rarity == "rare" and (prev_rarity == "normal" or (not prev_lines and cur_lines)):
+            return "confirmed", "alchemy_to_rare"
+        return "unchanged", "alchemy_not_rare"
+
+    if action == "transmutation":
+        if cur_rarity == "magic" and (prev_rarity == "normal" or (not prev_lines and cur_lines)):
+            return "confirmed", "transmutation_to_magic"
+        return "unchanged", "transmutation_not_magic"
+
+    if action == "regal":
+        if cur_rarity == "rare" and prev_rarity == "magic" and not cur_corr:
+            return "confirmed", "regal_to_rare"
+        return "unchanged", "regal_not_rare"
+
+    if action == "vaal":
+        if not prev_corr and cur_corr:
+            return "confirmed", "vaal_corrupted"
+        return "unchanged", "vaal_not_corrupted"
+
+    if action == "chaos":
+        # 混沌石绝不会把稀有黄卡变成蓝卡或白卡！异常换色一律拒作确认
+        if cur_rarity and cur_rarity != "rare":
+            return "unchanged", f"illegal_chaos_rarity:{cur_rarity}"
+        if cur_unid or cur_corr:
+            return "unchanged", "illegal_chaos_status"
+    elif action in ("alteration", "augmentation"):
+        # 改造/增幅绝不会把魔法蓝卡变成黄卡或白卡！
+        if cur_rarity and cur_rarity != "magic":
+            return "unchanged", f"illegal_{action}_rarity:{cur_rarity}"
+        if cur_unid or cur_corr:
+            return "unchanged", f"illegal_{action}_status"
+    else:
+        # 其他通用状态转移（兼容未指定动作的调用方）
+        if prev_unid and not cur_unid:
+            return "confirmed", "identified_transition"
+        if not prev_corr and cur_corr:
+            return "confirmed", "corrupted_transition"
+        if prev_rarity and cur_rarity and prev_rarity != cur_rarity:
+            return "confirmed", f"rarity_transition:{prev_rarity}->{cur_rarity}"
+
+    # 2. 同稀有度洗词（混沌 / 改造 / 增幅）词条与数值比对
     if prev_lines == cur_lines:
         return "unchanged", "same_affix_lines"
 
-    # 若之前为空且现在读到完整词条（如白卡刚升蓝/黄或未鉴定刚展开）
     if not prev_lines and cur_lines:
         return "confirmed", "affixes_appeared"
-    if prev_lines and not cur_lines and cur_rarity == "normal":
-        return "confirmed", "cleared_to_normal"
 
-    # 行数变化直接确认（除非某一边只少/多了一条极短噪声）
-    if len(prev_lines) != len(cur_lines):
-        return "confirmed", "line_count_changed"
+    # 增幅石仅允许词缀增加且不丢失原词缀；行数减少一律视为漏行抖动
+    if action == "augmentation":
+        if len(cur_lines) <= len(prev_lines):
+            return "ambiguous_jitter", "augment_line_not_increased"
+        # 新行增幅也需稳定复核或明确多出完整新词
+        return "ambiguous_jitter", "augment_line_added_recheck"
 
-    # 比较每行提取的数值序列（PoE 词条洗变后几乎必然伴随数值或词条类别改变）
-    prev_nums = [tuple(extract_numbers(line)) for line in (prev_obs.get("affixLines") or [])]
-    cur_nums = [tuple(extract_numbers(line)) for line in (cur_obs.get("affixLines") or [])]
-    if prev_nums != cur_nums:
-        return "confirmed", "numbers_changed"
+    # 行数减少极可能是单帧漏行/遮挡（严禁单帧漏行直接确认放行！）
+    if len(cur_lines) < len(prev_lines):
+        return "ambiguous_jitter", f"line_count_dropped:{len(prev_lines)}->{len(cur_lines)}"
 
-    # 行数与数字全同：逐行计算字符编辑距离，区分真正新词与 OCR 单字抖动
+    prev_stems = [_affix_line_stem(line) for line in (prev_obs.get("affixLines") or []) if "".join(str(line or "").split())]
+    cur_stems = [_affix_line_stem(line) for line in (cur_obs.get("affixLines") or []) if "".join(str(line or "").split())]
+
+    # 行数增加（例如混沌 3 行变 5 行）：若保留的旧行模板全部完全不同且 >= 2 条新模板才直接确认，否则需跨帧复核
+    if len(cur_lines) > len(prev_lines):
+        prev_stem_set = set(prev_stems)
+        new_stems = [st for st in cur_stems if st not in prev_stem_set]
+        if len(new_stems) >= 2 and len(cur_stems) >= 2 and len(prev_stems) >= 2:
+            return "confirmed", "multi_affix_templates_changed"
+        return "ambiguous_jitter", f"line_count_increased_recheck:{len(prev_lines)}->{len(cur_lines)}"
+
+    # 行数相同：检查是否仅数字微变/单行变化（例如 20% -> 28% 单数字 OCR 误读），一律要求跨两次独立采集稳定复读确认！
+    changed_stems = 0
     total_edit = 0
-    changed_lines = 0
-    for pl, cl in zip(prev_lines, cur_lines):
+    for ps, cs, pl, cl in zip(prev_stems, cur_stems, prev_lines, cur_lines):
+        if ps != cs:
+            changed_stems += 1
         if pl != cl:
-            changed_lines += 1
-            total_edit += _char_edit_distance_bounded(pl, cl, limit=4)
-    if total_edit >= 4 or changed_lines >= 2:
-        return "confirmed", "full_lines_changed"
-    # 仅有 1~3 个字符微小差异且数值完全一致 -> 疑似 OCR 单字抖动，要求跨两次独立采集复核！
-    return "ambiguous_jitter", f"minor_char_delta:{total_edit}"
+            total_edit += _char_edit_distance_bounded(pl, cl, limit=6)
+
+    if len(cur_lines) >= 2 and changed_stems >= 2 and total_edit >= 6:
+        return "confirmed", "multi_full_lines_changed"
+    # 其余所有单行/同模板数字变化（含 20% -> 28% 误读）均须经过第二次独立采集稳定复读确认！
+    return "ambiguous_jitter", f"single_or_numeric_recheck:stems={changed_stems},edit={total_edit}"
+
+
+_ALLOWED_STEP_ACTIONS = frozenset({"click_currency", "park_cursor", "trigger_body"})
+
+
+def _is_valid_window_generation(win_gen: Any) -> bool:
+    if not isinstance(win_gen, dict) or not win_gen:
+        return False
+    for key in ("clientLeft", "clientTop", "clientWidth", "clientHeight"):
+        val = win_gen.get(key)
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+            return False
+    if int(win_gen["clientWidth"]) <= 0 or int(win_gen["clientHeight"]) <= 0:
+        return False
+    return True
+
+
+def _point_in_client_gen(x: int, y: int, win_gen: dict[str, Any]) -> bool:
+    left = int(win_gen["clientLeft"])
+    top = int(win_gen["clientTop"])
+    right = left + int(win_gen["clientWidth"])
+    bottom = top + int(win_gen["clientHeight"])
+    return left <= int(x) < right and top <= int(y) < bottom
 
 
 @dataclass(frozen=True)
@@ -630,6 +719,7 @@ class ActionStepRequest:
     currency_key: str = ""
     park_x: int | None = None
     park_y: int | None = None
+    allowed_bounds: tuple[int, int, int, int] | None = None
     hover_settle_sec: float = MIN_CURRENCY_HOVER_SETTLE_SEC
     click_hold_sec: float = MIN_CURRENCY_CLICK_HOLD_SEC
     post_click_dwell_sec: float = MIN_CURRENCY_POST_CLICK_DWELL_SEC
@@ -666,7 +756,7 @@ class ActionStepReceipt:
 
 
 class LocalCancellableStepExecutor:
-    """本地单步可取消执行器：单在途、幂等回执、过期拒绝、取消与按下判定串行化、已按下必释放。"""
+    """受限本地单步可取消执行器：动作/坐标/代际/单会话/递增序号强校验、取消与 LEFTDOWN 同临界区串行化、已按下必释放。"""
 
     def __init__(
         self,
@@ -691,11 +781,15 @@ class LocalCancellableStepExecutor:
 
         self._lock = threading.Lock()
         self._in_flight = False
+        self._button_down = False
         self._cancelled = False
+        self._active_session_id: str | None = None
+        self._active_generation: int = 0
+        self._last_seq: int = 0
         self._receipt_cache: dict[tuple[str, int, int], ActionStepReceipt] = {}
 
     def cancel(self) -> None:
-        """线程安全即时置取消：与临按下判定串行化，取消生效后零新增按下。"""
+        """线程安全即时置取消：与实际 LEFTDOWN 按下共享同一临界区，返回后绝不再产生任何新的 LEFTDOWN。"""
         with self._lock:
             self._cancelled = True
         self.stop_event.set()
@@ -703,6 +797,11 @@ class LocalCancellableStepExecutor:
     def is_cancelled(self) -> bool:
         with self._lock:
             return self._cancelled or self.stop_event.is_set()
+
+    def is_input_idle(self) -> bool:
+        """查询执行器是否确认无在途注入且所有按键均已释放（用于 stop_ack 真实释放确认）。"""
+        with self._lock:
+            return (not self._in_flight) and (not self._button_down)
 
     def _sleep_guard_phase(self, duration_sec: float) -> tuple[bool, str, str]:
         remaining = max(0.0, float(duration_sec or 0.0))
@@ -724,8 +823,42 @@ class LocalCancellableStepExecutor:
             return False, g_code or "focus_lost", g_msg or "执行守卫中断"
         return True, "", ""
 
+    def _validate_request_contract(self, req: ActionStepRequest) -> tuple[bool, str, str]:
+        if not isinstance(req, ActionStepRequest):
+            return False, "invalid_request", "执行请求对象无效"
+        if str(req.action_type or "") not in _ALLOWED_STEP_ACTIONS:
+            return False, "invalid_action", f"不支持的动作类型：{req.action_type}"
+        if not str(req.session_id or "").strip():
+            return False, "invalid_request", "缺少会话标识 session_id"
+        if int(req.generation) < 1 or int(req.seq) < 1:
+            return False, "invalid_request", "会话代际或动作序号必须为正整数"
+        if not _is_valid_window_generation(req.window_gen):
+            return False, "invalid_window_gen", "缺少有效的窗口客户区代际信息，拒绝执行"
+        if not _point_in_client_gen(req.target_x, req.target_y, req.window_gen):
+            return False, "target_out_of_bounds", "目标坐标超出当前游戏客户区边界，拒绝执行"
+        if req.allowed_bounds is not None:
+            ax1, ay1, ax2, ay2 = (int(v) for v in req.allowed_bounds)
+            if not (ax1 <= int(req.target_x) <= ax2 and ay1 <= int(req.target_y) <= ay2):
+                return False, "target_out_of_bounds", "目标坐标超出合法卡片/槽位范围，拒绝执行"
+        if req.park_x is not None or req.park_y is not None:
+            if req.park_x is None or req.park_y is None or not _point_in_client_gen(req.park_x, req.park_y, req.window_gen):
+                return False, "target_out_of_bounds", "停泊坐标超出当前游戏客户区边界，拒绝执行"
+        return True, "", ""
+
     def execute_step(self, req: ActionStepRequest) -> ActionStepReceipt:
-        cache_key = (req.session_id, int(req.generation), int(req.seq))
+        valid_req, v_code, v_msg = self._validate_request_contract(req)
+        if not valid_req:
+            return ActionStepReceipt(
+                seq=int(getattr(req, "seq", 0) or 0),
+                state=STEP_STATE_NOT_DISPATCHED,
+                error_code=v_code,
+                error_message=v_msg,
+            )
+
+        session_id = str(req.session_id).strip()
+        gen = int(req.generation)
+        seq = int(req.seq)
+        cache_key = (session_id, gen, seq)
         with self._lock:
             cached = self._receipt_cache.get(cache_key)
             if cached is not None:
@@ -741,16 +874,31 @@ class LocalCancellableStepExecutor:
                     cancelled=cached.cancelled,
                     idempotent_replay=True,
                 )
+            if self._active_session_id is not None and self._active_session_id != session_id:
+                return ActionStepReceipt(
+                    seq=seq,
+                    state=STEP_STATE_NOT_DISPATCHED,
+                    error_code="session_mismatch",
+                    error_message="执行器仅允许单活跃会话，拒绝串会话请求",
+                )
+            if self._active_session_id is not None:
+                if gen < self._active_generation or (gen == self._active_generation and seq <= self._last_seq):
+                    return ActionStepReceipt(
+                        seq=seq,
+                        state=STEP_STATE_NOT_DISPATCHED,
+                        error_code="seq_out_of_order",
+                        error_message="动作代际或序号非严格递增，拒绝乱序请求",
+                    )
             if self._in_flight:
                 return ActionStepReceipt(
-                    seq=req.seq,
+                    seq=seq,
                     state=STEP_STATE_NOT_DISPATCHED,
                     error_code="step_in_flight",
                     error_message="存在未完成的在途输入动作，拒绝并发派发",
                 )
             if self._cancelled or self.stop_event.is_set():
                 receipt = ActionStepReceipt(
-                    seq=req.seq,
+                    seq=seq,
                     state=STEP_STATE_NOT_DISPATCHED,
                     cancelled=True,
                     error_code="user_stopped",
@@ -758,17 +906,20 @@ class LocalCancellableStepExecutor:
                 )
                 self._receipt_cache[cache_key] = receipt
                 return receipt
+            self._active_session_id = session_id
+            self._active_generation = gen
+            self._last_seq = seq
             self._in_flight = True
 
-        receipt = ActionStepReceipt(seq=req.seq, state=STEP_STATE_NOT_DISPATCHED)
+        receipt = ActionStepReceipt(seq=seq, state=STEP_STATE_NOT_DISPATCHED)
         try:
-            # 1. 帧有效期与窗口代际校验
+            # 1. 入场帧硬截止与窗口代际校验
             if time.monotonic() > float(req.frame_deadline_mono):
                 receipt.error_code = "frame_expired"
                 receipt.error_message = "当前帧已过期，取消派发点击并重新采集"
                 return receipt
             live_gen = self.window_gen_reader()
-            if live_gen is not None and req.window_gen and not _window_generations_equal(live_gen, req.window_gen):
+            if live_gen is not None and not _window_generations_equal(live_gen, req.window_gen):
                 receipt.error_code = "window_changed"
                 receipt.error_message = "游戏窗口位置、尺寸或 DPI 发生变化，已作废在途动作"
                 return receipt
@@ -806,43 +957,74 @@ class LocalCancellableStepExecutor:
                 receipt.cancelled = h_code == "user_stopped"
                 return receipt
 
-            # 3. 临按下前再验：窗口代际 + 帧有效期 + 指针位置 + 局部槽框（在锁内与 cancel() 串行化）
+            # 3. 悬停到位后、临按下前全量再验：帧硬截止 + 实时指针/守卫 + 窗口代际 + 实时槽位复验回调
+            if time.monotonic() > float(req.frame_deadline_mono):
+                receipt.error_code = "frame_expired"
+                receipt.error_message = "悬停后当前帧已超硬截止期限，已拒绝点击"
+                return receipt
+
+            ok_g_pre, gp_code, gp_msg = self.guard_checker()
+            if not ok_g_pre:
+                receipt.error_code = gp_code or "focus_lost"
+                receipt.error_message = gp_msg or "临按下前安全守卫中止"
+                receipt.cancelled = receipt.error_code == "user_stopped"
+                return receipt
+
             if callable(req.pre_press_verifier):
                 v_ok, v_code, v_msg = req.pre_press_verifier()
                 if not v_ok:
                     receipt.error_code = v_code or "pre_press_verify_failed"
                     receipt.error_message = v_msg or "临按下前复验未通过，已拒绝点击"
+                    receipt.cancelled = receipt.error_code == "user_stopped"
                     return receipt
 
+            # 回调完成后再次确认指针未移走、窗口未变、帧未过期
+            if time.monotonic() > float(req.frame_deadline_mono):
+                receipt.error_code = "frame_expired"
+                receipt.error_message = "临按下前帧已超硬截止期限，已拒绝点击"
+                return receipt
+            ok_g_post_v, gpv_code, gpv_msg = self.guard_checker()
+            if not ok_g_post_v:
+                receipt.error_code = gpv_code or "focus_lost"
+                receipt.error_message = gpv_msg or "临按下前指针或焦点校验未通过，已拒绝点击"
+                receipt.cancelled = receipt.error_code == "user_stopped"
+                return receipt
+
             live_gen2 = self.window_gen_reader()
-            if live_gen2 is not None and req.window_gen and not _window_generations_equal(live_gen2, req.window_gen):
+            if live_gen2 is not None and not _window_generations_equal(live_gen2, req.window_gen):
                 receipt.error_code = "window_changed"
                 receipt.error_message = "临按下前窗口状态变化，已拒绝点击"
                 return receipt
 
-            with self._lock:
-                if self._cancelled or self.stop_event.is_set():
-                    receipt.cancelled = True
-                    receipt.error_code = "user_stopped"
-                    receipt.error_message = "已手动停止"
-                    return receipt
-                # 一旦越过此串行化闸门即进入按下态（必须保证后续释放）
-                receipt.state = STEP_STATE_PRESSED
-                receipt.pressed_at = time.monotonic()
-
-            # 4. 执行按下并保证释放（LEFTDOWN -> hold -> finally LEFTUP）
+            # 4. 原子取消检查 + 实际 LEFTDOWN 按下（同一互斥临界区，确保 cancel() 返回后绝不再产生新 LEFTDOWN；已按下必释放）
             if self.click_sender is _send_left_click:
-                click_ok = _send_left_click(
-                    req.click_hold_sec,
-                    req.post_click_dwell_sec,
-                    stop_event=self.stop_event,
-                    skip_release_settle=True,
-                )
-                receipt.released_at = time.monotonic()
-                if click_ok is False:
+                api = get_win32_api()
+                if api is None:
                     receipt.error_code = "runtime_error"
-                    receipt.error_message = "发送鼠标左键点击失败，已安全停止"
+                    receipt.error_message = "发送鼠标左键点击失败（Win32 API 不可用），已安全停止"
                     return receipt
+                hold_sec = min(MAX_CURRENCY_CLICK_HOLD_SEC, max(MIN_CURRENCY_CLICK_HOLD_SEC, float(req.click_hold_sec or 0.0)))
+                with self._lock:
+                    if self._cancelled or self.stop_event.is_set():
+                        receipt.cancelled = True
+                        receipt.error_code = "user_stopped"
+                        receipt.error_message = "已手动停止"
+                        return receipt
+                    if time.monotonic() > float(req.frame_deadline_mono):
+                        receipt.error_code = "frame_expired"
+                        receipt.error_message = "临按下前帧已过期，已拒绝点击"
+                        return receipt
+                    api.user32.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                    self._button_down = True
+                    receipt.state = STEP_STATE_PRESSED
+                    receipt.pressed_at = time.monotonic()
+                try:
+                    _sleep_short_steps(hold_sec, stop_event=self.stop_event)
+                finally:
+                    api.user32.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                    with self._lock:
+                        self._button_down = False
+                    receipt.released_at = time.monotonic()
                 receipt.state = STEP_STATE_RELEASED
                 # 若已在按下期间取消，只保证释放，不再驻留、不再移回停泊点
                 if self.is_cancelled():
@@ -859,8 +1041,25 @@ class LocalCancellableStepExecutor:
                     receipt.final_cursor = self.cursor_getter()
                     return receipt
             else:
-                click_ok = self.click_sender(req.click_hold_sec, req.post_click_dwell_sec)
-                receipt.released_at = time.monotonic()
+                with self._lock:
+                    if self._cancelled or self.stop_event.is_set():
+                        receipt.cancelled = True
+                        receipt.error_code = "user_stopped"
+                        receipt.error_message = "已手动停止"
+                        return receipt
+                    if time.monotonic() > float(req.frame_deadline_mono):
+                        receipt.error_code = "frame_expired"
+                        receipt.error_message = "临按下前帧已过期，已拒绝点击"
+                        return receipt
+                    self._button_down = True
+                    receipt.state = STEP_STATE_PRESSED
+                    receipt.pressed_at = time.monotonic()
+                try:
+                    click_ok = self.click_sender(req.click_hold_sec, req.post_click_dwell_sec)
+                finally:
+                    with self._lock:
+                        self._button_down = False
+                    receipt.released_at = time.monotonic()
                 if click_ok is False:
                     receipt.error_code = "runtime_error"
                     receipt.error_message = "发送鼠标左键点击失败，已安全停止"
@@ -1961,8 +2160,9 @@ class MapMechanicRollerSession:
         frame_captured_at: float | None = None,
         frame_ttl_ms: float = DEFAULT_FRAME_TTL_MS,
         pre_press_verifier: Callable[[], tuple[bool, str, str]] | None = None,
+        allowed_bounds: tuple[int, int, int, int] | None = None,
     ) -> tuple[bool, str | None, str | None]:
-        """经由单步可取消执行接口执行完整安全的通货点击时序（含临按下前复验、取消优先、必释放、精确记录按下时刻）。"""
+        """经由单步可取消执行接口执行完整安全的通货点击时序（严格原始帧硬截止不续期、临按下前复验、取消优先、必释放）。"""
         self._last_click_dispatched = False
         self._last_press_monotonic = None
         hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings(
@@ -1970,8 +2170,13 @@ class MapMechanicRollerSession:
         )
         now = time.monotonic()
         cap_at = float(frame_captured_at) if frame_captured_at is not None else now
-        # 帧有效期需覆盖单次悬停等待，防止正常悬停导致自我超时，同时拦截陈旧排队帧
-        deadline = max(cap_at + max(0.12, float(frame_ttl_ms) / 1000.0), now + hover_settle_sec + 0.12)
+        # 严格保留原始采集帧硬截止 TTL（绝不按 now 取 max 续期陈旧帧！）
+        deadline = cap_at + max(0.05, float(frame_ttl_ms) / 1000.0)
+        if not self.current_window_generation:
+            ok_env, _b_env, env_code, env_msg = self._check_environment()
+            if not ok_env:
+                return False, env_code or "focus_lost", env_msg or "游戏窗口失去焦点，已自动停止"
+        win_gen = dict(self.current_window_generation or {})
         req = ActionStepRequest(
             session_id=self.session_id,
             generation=self.session_generation,
@@ -1982,7 +2187,8 @@ class MapMechanicRollerSession:
             target_y=int(click_y),
             park_x=int(park_x),
             park_y=int(park_y),
-            window_gen=dict(self.current_window_generation or {}),
+            allowed_bounds=allowed_bounds,
+            window_gen=win_gen,
             frame_captured_at=cap_at,
             frame_deadline_mono=deadline,
             hover_settle_sec=hover_settle_sec,
@@ -2039,10 +2245,10 @@ class MapMechanicRollerSession:
         if (
             self.locked_window_generation is not None
             and win_gen is not None
-            and _window_identity_changed(self.locked_window_generation, win_gen)
+            and not _window_generations_equal(self.locked_window_generation, win_gen)
         ):
             self._prefetched_roi_frame = None
-            return False, None, "window_changed", "目标游戏窗口实例已切换（HWND/PID 变更），已安全停止"
+            return False, None, "window_changed", "目标游戏窗口实例、位置、尺寸或 DPI 发生变化，已安全停止"
         return True, bounds, None, None
 
     def _interruptible_sleep(self, duration_sec: float) -> tuple[bool, str | None, str | None]:
@@ -2051,6 +2257,8 @@ class MapMechanicRollerSession:
             if self.stop_event.is_set():
                 return False, "user_stopped", "已手动停止"
             if self._user_moved_mouse():
+                if self._cursor_read_failed:
+                    return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
                 return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
             ok, _bounds, code, msg = self._check_environment()
             if not ok:
@@ -2084,6 +2292,8 @@ class MapMechanicRollerSession:
             if self.stop_event.is_set():
                 return False, "user_stopped", "已手动停止"
             if self._user_moved_mouse():
+                if self._cursor_read_failed:
+                    return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
                 return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
             try:
                 if not reader():
@@ -2468,60 +2678,106 @@ class MapMechanicRollerSession:
         grabber=None,
         card_bottom: float | None = None,
     ) -> bool:
-        """fail-closed 实时微块在位复验（含首击与已锁槽）：缺参/微块过小/空帧/尺寸不符一律拒绝，核对实测槽中心与卡底关系。"""
+        """fail-closed 实时微块在位复验（含首击与已锁槽）：强制核实卡底真实边界、通货槽框结构与目标中心，孤立图标必拒。"""
         if not currency_key or not isinstance(bounds, dict):
+            return False
+        if icon_size is None or int(icon_size) < 16 or card_bottom is None:
             return False
         try:
             win_l = int(bounds["left"])
             win_t = int(bounds["top"])
             win_r = int(bounds["right"])
             win_b = int(bounds["bottom"])
+            rel_card_bot = float(card_bottom)
         except (KeyError, TypeError, ValueError):
             return False
         win_h = win_b - win_t
         win_w = win_r - win_l
-        if win_h <= 0 or win_w <= 0:
+        if win_h <= 0 or win_w <= 0 or not math.isfinite(rel_card_bot):
             return False
-        expected_sz = int(icon_size) if (icon_size and int(icon_size) >= 16) else max(24, int(round(win_h * 0.0355)))
-        half_side = max(36, int(round(expected_sz * 1.05)))
-        left = max(win_l, int(click_abs_x) - half_side)
-        top = max(win_t, int(click_abs_y) - half_side)
-        right = min(win_r, int(click_abs_x) + half_side)
-        bottom = min(win_b, int(click_abs_y) + half_side)
+
+        expected_sz = int(icon_size)
+        abs_card_bot = win_t + int(round(rel_card_bot))
+        dy_target = float(int(click_abs_y) - abs_card_bot)
+        if dy_target <= max(4.0, float(expected_sz) * 0.20) or dy_target > max(68.0, float(win_h) * 0.098):
+            return False
+
+        # 对称以点击目标中心抓框（保证微块中心对准目标槽，且宽度 >= 3.3x 图标宽、上沿覆盖卡底之上 >=16px，
+        # 既满足微块居中不扩为整卡，又能实测卡底长水平边框与暗底，100% 拒绝孤立粘贴图标！）
+        half_icon = max(36, int(round(expected_sz * 1.05)))
+        half_w = max(half_icon, int(round(expected_sz * 1.65)))
+        half_h = min(max(half_icon, int(round(dy_target)) + 16), max(half_icon, int(round(win_h * 0.14))))
+        left = max(win_l, int(click_abs_x) - half_w)
+        right = min(win_r, int(click_abs_x) + half_w)
+        top = max(win_t, int(click_abs_y) - half_h)
+        bottom = min(win_b, int(click_abs_y) + half_h)
         rw = right - left
         rh = bottom - top
-        if rw < 24 or rh < 24:
+        if rw < 32 or rh < 32:
             return False
-        patch = self.frame_capturer({"left": left, "top": top, "width": rw, "height": rh}, grabber=grabber)
+
+        strip = self.frame_capturer({"left": left, "top": top, "width": rw, "height": rh}, grabber=grabber)
         # 严格 fail-closed：空帧、黑帧或截屏返回尺寸与请求局部块不符一律返回 False！
         if (
-            patch is None
-            or not isinstance(patch, np.ndarray)
-            or patch.size == 0
-            or patch.shape[0] != rh
-            or patch.shape[1] != rw
-            or _is_black_or_invalid_frame(patch)
+            strip is None
+            or not isinstance(strip, np.ndarray)
+            or strip.size == 0
+            or strip.shape[0] != rh
+            or strip.shape[1] != rw
+            or _is_black_or_invalid_frame(strip)
         ):
             return False
+
+        # 1. 在实时微块中定位并校验通货图标
+        ic_lx1 = max(0, int(click_abs_x) - half_icon - left)
+        ic_ly1 = max(0, int(click_abs_y) - half_icon - top)
+        ic_lx2 = min(rw, int(click_abs_x) + half_icon - left)
+        ic_ly2 = min(rh, int(click_abs_y) + half_icon - top)
+        if ic_lx2 - ic_lx1 < 24 or ic_ly2 - ic_ly1 < 24:
+            return False
+        icon_patch = strip[ic_ly1:ic_ly2, ic_lx1:ic_lx2]
         ok, _score, verified_center = verify_currency_icon_at(
-            patch,
+            icon_patch,
             currency_key,
             frame_height=win_h,
             expected_icon_size=expected_sz,
         )
         if not ok or verified_center is None:
             return False
-        # 保留并核对验证中心：相对目标点击坐标偏移不得过大，且严格位于卡底下方合法通货带内
-        abs_vcx = left + int(verified_center[0])
-        abs_vcy = top + int(verified_center[1])
+
+        abs_vcx = left + ic_lx1 + int(verified_center[0])
+        abs_vcy = top + ic_ly1 + int(verified_center[1])
         max_center_drift = max(12.0, float(expected_sz) * 0.42)
         if math.hypot(abs_vcx - int(click_abs_x), abs_vcy - int(click_abs_y)) > max_center_drift:
             return False
-        if card_bottom is not None:
-            rel_vcy = float(abs_vcy - win_t)
-            dy = rel_vcy - float(card_bottom)
-            if dy <= max(2.0, float(expected_sz) * 0.12) or dy > max(56.0, float(win_h) * 0.095):
-                return False
+        rel_vcy = float(abs_vcy - win_t)
+        dy_verified = rel_vcy - rel_card_bot
+        if dy_verified <= max(4.0, float(expected_sz) * 0.20) or dy_verified > max(68.0, float(win_h) * 0.098):
+            return False
+
+        # 2. 实时核实宽卡底水平边框 + 上方正文暗底：
+        #    搜索区间限定在 [card_bottom - 10, 槽顶之前]，既兼容紧贴文字底边的短卡（真实卡底略低于 card_bottom），
+        #    又严格止步于图标顶边之上，确保孤立图标（带或不带单槽框，宽仅 ~35%）100% 返回 False！
+        strip_gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+        gy_abs = np.abs(cv2.Sobel(strip_gray, cv2.CV_32F, 0, 1, ksize=3))
+        local_bot_y = abs_card_bot - top
+        slot_top_local = (int(click_abs_y) - max(6, int(round(expected_sz * 0.52)))) - top
+        b_lo = max(2, local_bot_y - 10)
+        b_hi = min(rh - 2, max(local_bot_y + 11, slot_top_local + 1), slot_top_local + 2)
+        if b_hi <= b_lo:
+            return False
+        bot_band_gy = gy_abs[b_lo:b_hi, :]
+        row_med_gy = np.median(bot_band_gy, axis=1)
+        row_cov_gy = np.mean(bot_band_gy >= 14.0, axis=1)
+        best_r = int(np.argmax(row_med_gy))
+        if float(row_med_gy[best_r]) < 14.0 or float(row_cov_gy[best_r]) < 0.55:
+            return False
+        actual_bot_local = b_lo + best_r
+        above_y1 = max(0, actual_bot_local - max(8, int(round(expected_sz * 0.30))))
+        above_y2 = max(above_y1 + 2, actual_bot_local - 1)
+        above_max = np.max(strip[above_y1:above_y2, :], axis=2)
+        if above_max.size == 0 or float(np.mean(above_max <= 64)) < 0.45:
+            return False
         return True
 
     def _rescan_tray_full_scale(
@@ -2576,23 +2832,62 @@ class MapMechanicRollerSession:
         self,
         obs: dict[str, Any] | None,
         window_bounds: dict[str, int] | None,
+        *,
+        frame_captured_at: float | None = None,
+        frame_window_gen: dict[str, Any] | None = None,
     ) -> tuple[bool, dict[str, int] | None, str | None, str | None]:
-        """在完整安全守卫下左键点击卡片 Body 区域触发玩法，点击后保留光标在正文位置不回移停泊点。"""
-        point = compute_body_trigger_point(obs, window_bounds)
-        if point is None:
-            return False, None, "no_region", "未定位到卡片正文，未自动开启"
+        """在同等安全守卫下左键点击卡片 Body 区域触发玩法：校验实时窗口与帧代际一致、禁止窗口漂移点旧坐标、统一读鼠失败停机。"""
         if self.stop_event.is_set():
             return False, None, "user_stopped", "已手动停止"
         if self._user_moved_mouse():
+            if self._cursor_read_failed:
+                return False, None, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
             return False, None, "mouse_moved", "检测到手动移动鼠标，已自动停止"
-        ok, _live_bounds, code, msg = self._check_environment()
-        if not ok:
+        ok, live_bounds, code, msg = self._check_environment()
+        if not ok or not live_bounds:
             return False, None, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+
+        # 严禁使用过期/漂移前的旧 window_bounds 计算点击坐标并绑定新代际放行！
+        if isinstance(window_bounds, dict):
+            for k in ("left", "top", "right", "bottom"):
+                if int(live_bounds.get(k, -1)) != int(window_bounds.get(k, -2)):
+                    return False, None, "window_changed", "游戏窗口位置或尺寸已漂移，为防误点已取消自动开启"
+        expected_gen = frame_window_gen or self.locked_window_generation
+        if expected_gen is not None and not _window_generations_equal(expected_gen, self.current_window_generation):
+            return False, None, "window_changed", "窗口代际发生变化，已取消自动开启"
+
+        point = compute_body_trigger_point(obs, live_bounds)
+        if point is None:
+            return False, None, "no_region", "未定位到卡片正文，未自动开启"
 
         trigger_abs_x, trigger_abs_y = point
         self._last_click_dispatched = False
         hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings()
         now = time.monotonic()
+        cap_at = float(frame_captured_at) if frame_captured_at is not None else now
+        deadline = cap_at + max(0.25, DEFAULT_FRAME_TTL_MS / 1000.0)
+        cur_gen_snap = dict(self.current_window_generation or _synthesize_window_generation(live_bounds) or {})
+        body_reg = (obs or {}).get("bodyRegion") or (obs or {}).get("cardRegion") or {}
+        allowed_box = None
+        if isinstance(body_reg, dict) and int(body_reg.get("width", 0)) > 0 and int(body_reg.get("height", 0)) > 0:
+            bx1 = int(live_bounds["left"]) + int(body_reg["x"])
+            by1 = int(live_bounds["top"]) + int(body_reg["y"])
+            allowed_box = (bx1, by1, bx1 + int(body_reg["width"]), by1 + int(body_reg["height"]))
+
+        def _pre_trigger_recheck() -> tuple[bool, str, str]:
+            if self.stop_event.is_set():
+                return False, "user_stopped", "已手动停止"
+            if self._user_moved_mouse():
+                if self._cursor_read_failed:
+                    return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
+                return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+            ok_e, lb_e, e_code, e_msg = self._check_environment()
+            if not ok_e or not lb_e:
+                return False, e_code or "focus_lost", e_msg or "游戏窗口失去焦点"
+            if not _window_generations_equal(cur_gen_snap, self.current_window_generation):
+                return False, "window_changed", "临按下前窗口状态变化，已取消自动开启"
+            return True, "", ""
+
         req = ActionStepRequest(
             session_id=self.session_id,
             generation=self.session_generation,
@@ -2602,13 +2897,15 @@ class MapMechanicRollerSession:
             target_y=int(trigger_abs_y),
             park_x=None,
             park_y=None,
-            window_gen=dict(self.current_window_generation or {}),
-            frame_captured_at=now,
-            frame_deadline_mono=now + hover_settle_sec + 0.5,
+            allowed_bounds=allowed_box,
+            window_gen=cur_gen_snap,
+            frame_captured_at=cap_at,
+            frame_deadline_mono=deadline,
             hover_settle_sec=hover_settle_sec,
             click_hold_sec=click_hold_sec,
             post_click_dwell_sec=post_click_dwell_sec,
             nudge_hover=True,
+            pre_press_verifier=_pre_trigger_recheck,
         )
         receipt = self.step_executor.execute_step(req)
         self._last_click_dispatched = receipt.dispatched_press
@@ -2790,7 +3087,7 @@ class MapMechanicRollerSession:
         full_h: int,
         locked_icon_size: int | None,
     ) -> list[dict[str, Any]] | None:
-        """稳态托盘先验单点复验：稳定单策略且稀有度未变时只核对已知槽位，换色/移槽/缺货/冲突立即返回 None 触发整条托盘复扫。"""
+        """稳态托盘先验按槽复验：严格逐一验证 prior_currencies 全部槽位（绝不透传未经当前帧验证的旧通货图标！），任一缺槽/移槽/换色立即返回 None 触发整条托盘复扫。"""
         strategy = str(self.preset.get("strategy") or "chaos").strip().lower()
         cur_rarity = str(steady_card.get("rarity") or "").strip().lower()
         if not prior_currencies or not cur_rarity or cur_rarity != str(prior_rarity or "").strip().lower():
@@ -2815,9 +3112,15 @@ class MapMechanicRollerSession:
             return None
         tx1, ty1 = int(tray["x"]), int(tray["y"])
         tx2, ty2 = tx1 + int(tray["width"]), ty1 + int(tray["height"])
-        verified_map: dict[str, dict[str, Any]] = {}
-        for rk in required_keys:
-            item = by_key[rk]
+
+        # 逐槽核验 prior_currencies 中的每一枚已知通货（单枚局部微块复验 <0.5ms；绝不把未验证的旧图标如已消失的瓦尔宝珠照原样透传！）
+        verified_out: list[dict[str, Any]] = []
+        for item in prior_currencies:
+            if not isinstance(item, dict):
+                return None
+            rk = str(item.get("key") or "").strip().lower()
+            if not rk:
+                return None
             center = item.get("center") or {}
             cx, cy = int(center.get("x", -1)), int(center.get("y", -1))
             if not (tx1 <= cx <= tx2 and ty1 <= cy <= ty2):
@@ -2835,6 +3138,7 @@ class MapMechanicRollerSession:
                 patch, rk, frame_height=full_h, expected_icon_size=exp_sz
             )
             if not ok or v_center is None:
+                # 任一已知槽位消失、变动或不可确认 -> 立即触发整条托盘复扫
                 return None
             vcx = ox + lx1 + int(v_center[0])
             vcy = oy + ly1 + int(v_center[1])
@@ -2843,23 +3147,20 @@ class MapMechanicRollerSession:
             reg = item.get("region") or {}
             rw = int(reg.get("width") or exp_sz)
             rh = int(reg.get("height") or exp_sz)
-            verified_map[rk] = {
-                **item,
-                "confidence": round(float(score), 4),
-                "center": {"x": vcx, "y": vcy},
-                "region": {
-                    "x": int(round(vcx - rw / 2.0)),
-                    "y": int(round(vcy - rh / 2.0)),
-                    "width": rw,
-                    "height": rh,
-                },
-            }
-
-        out: list[dict[str, Any]] = []
-        for item in prior_currencies:
-            k = str(item.get("key") or "").strip().lower()
-            out.append(verified_map.get(k, dict(item)))
-        return out
+            verified_out.append(
+                {
+                    **item,
+                    "confidence": round(float(score), 4),
+                    "center": {"x": vcx, "y": vcy},
+                    "region": {
+                        "x": int(round(vcx - rw / 2.0)),
+                        "y": int(round(vcy - rh / 2.0)),
+                        "width": rw,
+                        "height": rh,
+                    },
+                }
+            )
+        return verified_out
 
     def _scan_tray_currencies_for_card(
         self,
@@ -2919,9 +3220,11 @@ class MapMechanicRollerSession:
         last_frame_window_gen = dict(self.locked_window_generation)
 
         start_cursor = self.cursor_getter()
-        from_card_overlay = self.trigger_source == "card-overlay" or self.explicit_anchor is not None
+        # 仅限明确显式浮钮来源（triggerSource == 'card-overlay' 且带显式锚点）才允许走浮钮选卡并豁免首 240ms 移鼠守卫；
+        # 普通热键或任意非 card-overlay 来源携带 anchor 一律按无鼠标全图唯一选卡处理，绝不跳过移鼠基线与守卫！
+        from_card_overlay = (self.trigger_source == "card-overlay") and (self.explicit_anchor is not None)
         explicit_rel_anchor: tuple[float, float] | None = None
-        if self.explicit_anchor is not None:
+        if from_card_overlay and self.explicit_anchor is not None:
             explicit_rel_anchor = (
                 self.explicit_anchor[0] - int(bounds["left"]),
                 self.explicit_anchor[1] - int(bounds["top"]),
@@ -2950,7 +3253,7 @@ class MapMechanicRollerSession:
 
         anchor: tuple[float, float] | None = explicit_rel_anchor
         initial_screen_anchor: dict[str, int] | None = None
-        if self.explicit_anchor is not None:
+        if from_card_overlay and self.explicit_anchor is not None:
             initial_screen_anchor = {
                 "x": int(round(self.explicit_anchor[0])),
                 "y": int(round(self.explicit_anchor[1])),
@@ -3005,6 +3308,8 @@ class MapMechanicRollerSession:
         last_click_monotonic = 0.0
         last_clicked_currency = ""
         last_pad_wait_ms = 0.0
+        click_cycle_had_rescan = False
+        click_cycle_had_det_fallback = False
         pending_jitter_key: tuple[str, str, bool] | None = None
         match_already_previewed = False
         match_timing = {}
@@ -3020,6 +3325,52 @@ class MapMechanicRollerSession:
         stop_code = "user_stopped"
         stop_reason = "已停止"
         roll_started_at = time.monotonic()
+
+        def _pacer_phase_for(strategy_name: str, clicked_curr: str, next_curr: str = "") -> str:
+            st = str(strategy_name or "chaos").strip().lower()
+            ck = str(clicked_curr or "").strip().lower()
+            nk = str(next_curr or "").strip().lower()
+            if st == "scour_alch":
+                return f"scour_alch:{ck or nk or 'default'}"
+            return ck or nk or "default"
+
+        def _move_park_or_abort(px: int, py: int) -> tuple[bool, str, str]:
+            if self._move_cursor_programmatically(px, py):
+                return True, "", ""
+            if self._cursor_read_failed:
+                return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
+            if self._user_moved_mouse():
+                return False, "mouse_moved", "检测到手动移动鼠标（抢鼠保护），已自动停止"
+            return False, "runtime_error", "移动鼠标至安全停泊点失败，已安全停止"
+
+        def _card_matches_locked_identity(card_obj: dict[str, Any] | None, win_w_cur: int, win_h_cur: int) -> bool:
+            if locked_card_identity is None or not isinstance(card_obj, dict):
+                return True
+            cr_chk = card_obj.get("cardRegion")
+            if not isinstance(cr_chk, dict):
+                return False
+            c_cx = float(cr_chk.get("x", 0)) + float(cr_chk.get("width", 0)) / 2.0
+            c_bot = float(cr_chk.get("y", 0)) + float(cr_chk.get("height", 0))
+            return (
+                abs(c_cx - float(locked_card_identity["cardCx"])) <= max(72.0, win_w_cur * 0.065)
+                and abs(c_bot - float(locked_card_identity["cardBottom"])) <= max(32.0, win_h_cur * 0.035)
+            )
+
+        def _prefetched_identity_valid(pref: dict[str, Any]) -> bool:
+            if locked_card_identity is None:
+                return True
+            p_id = pref.get("cardIdentity")
+            if not isinstance(p_id, dict):
+                return False
+            if not _window_generations_equal(p_id.get("windowGen"), locked_card_identity.get("windowGen")):
+                return False
+            try:
+                return (
+                    abs(float(p_id["cardCx"]) - float(locked_card_identity["cardCx"])) <= 24.0
+                    and abs(float(p_id["cardBottom"]) - float(locked_card_identity["cardBottom"])) <= 24.0
+                )
+            except (KeyError, TypeError, ValueError):
+                return False
 
         def _reset_geometry_locks() -> None:
             nonlocal locked_icon_size, locked_win_h, locked_card_cx, locked_card_bottom
@@ -3066,8 +3417,6 @@ class MapMechanicRollerSession:
             with mss_capture_context(self.grabber) as grabber:
                 while not self.stop_event.is_set():
                     round_started = time.monotonic()
-                    round_had_rescan = False
-                    round_had_det_fallback = False
                     if self._user_moved_mouse():
                         if self._cursor_read_failed:
                             stop_code, stop_reason = "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
@@ -3083,9 +3432,12 @@ class MapMechanicRollerSession:
                     cur_win_gen = dict(self.current_window_generation or _synthesize_window_generation(bounds))
                     win_w = max(1, int(bounds["right"]) - int(bounds["left"]))
                     win_h = max(1, int(bounds["bottom"]) - int(bounds["top"]))
+                    # 锁卡后窗口移动、缩放或 DPI 变化一律直接安全停机 window_changed，严禁清锁重走全图选卡静默换卡！
                     if not _window_generations_equal(last_frame_window_gen, cur_win_gen) or (locked_win_h and win_h != locked_win_h):
-                        _reset_geometry_locks()
-                        last_frame_window_gen = dict(cur_win_gen)
+                        self._prefetched_roi_frame = None
+                        stop_code = "window_changed"
+                        stop_reason = "游戏窗口位置、尺寸或 DPI 发生变化，为防止换卡误洗已安全停止"
+                        break
 
                     frame_captured_at = time.monotonic()
                     prefetched = self._prefetched_roi_frame
@@ -3104,6 +3456,7 @@ class MapMechanicRollerSession:
                         and not _is_black_or_invalid_frame(prefetched["frame"])
                         and prefetched.get("fullSize") == (win_w, win_h)
                         and _window_generations_equal(prefetched.get("windowGen"), cur_win_gen)
+                        and _prefetched_identity_valid(prefetched)
                         and (time.monotonic() - float(prefetched.get("capturedAt") or 0.0)) <= 0.25
                     ):
                         frame = prefetched["frame"]
@@ -3131,10 +3484,11 @@ class MapMechanicRollerSession:
                                     frame,
                                     explicit_anchor=explicit_rel_anchor if from_card_overlay else None,
                                     hint_icon_size=locked_icon_size,
+                                    engine=engine,
                                 )
                                 loc_status = str(loc.get("status") or "not_found")
                                 if loc_status in ("ambiguous_multiple", "ambiguous_uncertain"):
-                                    cand_n = int(loc.get("candidateCount") or 2)
+                                    cand_n = int(len(loc.get("candidates") or []) or loc.get("candidateCount") or 2)
                                     stop_code = "ambiguous_cards"
                                     if loc_status == "ambiguous_multiple":
                                         stop_reason = (
@@ -3153,7 +3507,29 @@ class MapMechanicRollerSession:
                                         "ambiguousReason": loc.get("reason") or "",
                                     }
                                     break
-                                if loc_status == "unique" and isinstance(loc.get("card"), dict):
+                                if loc_status == "empty_tray_candidate" and isinstance(loc.get("card"), dict):
+                                    empty_card = loc["card"]
+                                    if empty_card.get("screenClipped"):
+                                        stop_code = "screen_clipped"
+                                        stop_reason = (
+                                            f"卡片贴近屏幕边界导致文字裁切（{empty_card.get('clipReason') or 'clipped'}），"
+                                            "为防止漏读词条已安全停止"
+                                        )
+                                        break
+                                    # 仅用于缺通货复核/停机提示（currencies=[]，绝不会触发点击授权）
+                                    obs = _call_analyze_frame(
+                                        frame,
+                                        anchor=None,
+                                        engine=engine,
+                                        include_title_ocr=False,
+                                        fast_skip_body_ocr=True,
+                                        roi_offset=(0, 0),
+                                        full_frame_size=None,
+                                        hint_icon_size=locked_icon_size,
+                                        prelocated_card=empty_card,
+                                        preverified_currencies=[],
+                                    )
+                                elif loc_status == "unique" and isinstance(loc.get("card"), dict):
                                     loc_card = loc["card"]
                                     if loc_card.get("screenClipped"):
                                         stop_code = "screen_clipped"
@@ -3306,7 +3682,7 @@ class MapMechanicRollerSession:
                                         "rarity": str(obs.get("rarity") or ""),
                                     }
                             else:
-                                round_had_rescan = True
+                                click_cycle_had_rescan = True
                                 fallback_stage = "steady_fallback_full_unique"
                                 full_frame = fallback_full_frame if fallback_full_frame is not None else self._capture_window_frame(bounds, grabber=grabber)
                                 frame_captured_at = time.monotonic()
@@ -3320,10 +3696,11 @@ class MapMechanicRollerSession:
                                         full_frame,
                                         explicit_anchor=None,
                                         hint_icon_size=locked_icon_size,
+                                        engine=engine,
                                     )
                                     loc_status = str(loc.get("status") or "not_found")
                                     if loc_status in ("ambiguous_multiple", "ambiguous_uncertain"):
-                                        cand_n = int(loc.get("candidateCount") or 2)
+                                        cand_n = int(len(loc.get("candidates") or []) or loc.get("candidateCount") or 2)
                                         stop_code = "ambiguous_cards"
                                         stop_reason = (
                                             f"画面同时检测到 {cand_n} 张玩法卡片或额外候选面板，为防止误洗已安全停止"
@@ -3335,15 +3712,7 @@ class MapMechanicRollerSession:
                                             stop_code = "screen_clipped"
                                             stop_reason = "卡片贴近屏幕边界导致文字裁切，为防止漏读词条已安全停止"
                                             break
-                                        lcr = loc_card["cardRegion"]
-                                        new_cx = float(lcr["x"]) + float(lcr["width"]) / 2.0
-                                        new_bot = float(lcr["y"]) + float(lcr["height"])
-                                        lock_cx_i = float(locked_card_identity["cardCx"])
-                                        lock_bot_i = float(locked_card_identity["cardBottom"])
-                                        if (
-                                            abs(new_cx - lock_cx_i) > max(72.0, win_w * 0.065)
-                                            or abs(new_bot - lock_bot_i) > max(32.0, win_h * 0.035)
-                                        ):
+                                        if not _card_matches_locked_identity(loc_card, win_w, win_h):
                                             stop_code = "card_lost"
                                             stop_reason = "锁定的玩法卡片已移位或切换，严禁静默换卡，已安全停止"
                                             break
@@ -3422,8 +3791,9 @@ class MapMechanicRollerSession:
                                 obs = full_obs
                                 fallback_stage = "full_after_roi"
 
-                    if obs.get("found") and not (obs.get("metrics") or {}).get("fastBodyOcr", True):
-                        round_had_det_fallback = True
+                    # 顶层 fastBodyOcr=False（且未跳过正文 OCR）时才记入 Det 回退样本排除标志（避免错读 metrics.fastBodyOcr）
+                    if obs.get("found") and obs.get("fastBodyOcr") is False and not obs.get("skippedBodyOcr"):
+                        click_cycle_had_det_fallback = True
 
                     if obs.get("found") and obs.get("screenClipped"):
                         stop_code = "screen_clipped"
@@ -3589,7 +3959,7 @@ class MapMechanicRollerSession:
                     decision = decide_next_action(obs, self.preset)
 
                     if decision.get("stop") and decision.get("stopCode") == "missing_currency":
-                        round_had_rescan = True
+                        click_cycle_had_rescan = True
                         if locked_icon_size is not None and frame is not None:
                             rescanned_obs = self._rescan_tray_full_scale(
                                 frame, obs, roi_offset=roi_offset, full_h=win_h
@@ -3608,17 +3978,62 @@ class MapMechanicRollerSession:
                         ):
                             full_check_frame = self._capture_window_frame(bounds, grabber=grabber)
                             frame_captured_at = time.monotonic()
-                            full_check_obs = _call_analyze_frame(
-                                full_check_frame,
-                                anchor=anchor if not using_real_vision else None,
-                                engine=engine,
-                                include_title_ocr=False,
-                                fast_skip_body_ocr=True,
-                                roi_offset=(0, 0),
-                                full_frame_size=None,
-                                hint_icon_size=None,
-                            )
+                            full_check_obs: dict[str, Any] = {"found": False}
+                            if using_real_vision:
+                                if not _is_black_or_invalid_frame(full_check_frame):
+                                    fc_loc = locate_unique_mechanic_card_full_client(
+                                        full_check_frame,
+                                        explicit_anchor=explicit_rel_anchor if (from_card_overlay and locked_card_identity is None) else None,
+                                        hint_icon_size=None,
+                                        engine=engine,
+                                    )
+                                    fc_status = str(fc_loc.get("status") or "not_found")
+                                    if fc_status in ("ambiguous_multiple", "ambiguous_uncertain"):
+                                        stop_code = "ambiguous_cards"
+                                        stop_reason = "缺货全图复核检测到同屏多张或额外候选卡片，为防止误洗已安全停止"
+                                        break
+                                    if fc_status == "unique" and isinstance(fc_loc.get("card"), dict):
+                                        fc_card = fc_loc["card"]
+                                        if fc_card.get("screenClipped"):
+                                            stop_code = "screen_clipped"
+                                            stop_reason = "卡片贴近屏幕边界导致文字裁切，为防止漏读词条已安全停止"
+                                            break
+                                        if not _card_matches_locked_identity(fc_card, win_w, win_h):
+                                            stop_code = "card_lost"
+                                            stop_reason = "缺货复核发现锁定卡片已移位或切换，严禁静默换卡，已安全停止"
+                                            break
+                                        full_check_obs = _call_analyze_frame(
+                                            full_check_frame,
+                                            anchor=None,
+                                            engine=engine,
+                                            include_title_ocr=False,
+                                            fast_skip_body_ocr=True,
+                                            roi_offset=(0, 0),
+                                            full_frame_size=None,
+                                            hint_icon_size=None,
+                                            prelocated_card=fc_card,
+                                            preverified_currencies=fc_card.get("currencies"),
+                                        )
+                            else:
+                                full_check_obs = _call_analyze_frame(
+                                    full_check_frame,
+                                    anchor=anchor,
+                                    engine=engine,
+                                    include_title_ocr=False,
+                                    fast_skip_body_ocr=True,
+                                    roi_offset=(0, 0),
+                                    full_frame_size=None,
+                                    hint_icon_size=None,
+                                )
                             if full_check_obs.get("found"):
+                                if full_check_obs.get("occlusionConflict"):
+                                    stop_code = "occlusion_conflict"
+                                    stop_reason = "检测到卡片疑似被血条或特效遮挡且原图双读冲突，已安全停止"
+                                    break
+                                if full_check_obs.get("screenClipped"):
+                                    stop_code = "screen_clipped"
+                                    stop_reason = "卡片贴近屏幕边界导致文字裁切，已安全停止"
+                                    break
                                 frame = full_check_frame
                                 roi_offset = (0, 0)
                                 full_frame_size = None
@@ -3641,7 +4056,10 @@ class MapMechanicRollerSession:
                             current_cursor = self.cursor_getter()
                             if _is_cursor_near_card_or_tray(current_cursor, cr, bounds):
                                 park_x, park_y = compute_safe_park_point(cr, bounds)
-                                self._move_cursor_programmatically(park_x, park_y)
+                                pk_ok, pk_c, pk_m = _move_park_or_abort(park_x, park_y)
+                                if not pk_ok:
+                                    stop_code, stop_reason = pk_c, pk_m
+                                    break
                             burst_aborted = False
                             for burst_i in range(2):
                                 burst_ok, b_code, b_msg = self._interruptible_sleep(0.045)
@@ -3649,25 +4067,72 @@ class MapMechanicRollerSession:
                                     stop_code, stop_reason = b_code or "user_stopped", b_msg or "已停止"
                                     burst_aborted = True
                                     break
-                                if burst_i == 0 and last_known_card_region is not None:
+                                if burst_i == 0 and last_known_card_region is not None and not using_real_vision:
                                     b_frame, b_off, b_full_sz, _b_used = self._capture_tracked_or_full(
                                         bounds, last_known_card_region, grabber=grabber
                                     )
                                 else:
                                     b_frame, b_off, b_full_sz = self._capture_window_frame(bounds, grabber=grabber), (0, 0), None
                                 frame_captured_at = time.monotonic()
-                                b_obs = _call_analyze_frame(
-                                    b_frame,
-                                    anchor=anchor if not using_real_vision else None,
-                                    engine=engine,
-                                    include_title_ocr=False,
-                                    fast_skip_body_ocr=True,
-                                    roi_offset=b_off,
-                                    full_frame_size=b_full_sz,
-                                    hint_icon_size=None,
-                                )
+                                b_obs: dict[str, Any] = {"found": False}
+                                if using_real_vision:
+                                    if not _is_black_or_invalid_frame(b_frame):
+                                        b_loc = locate_unique_mechanic_card_full_client(
+                                            b_frame,
+                                            explicit_anchor=explicit_rel_anchor if (from_card_overlay and locked_card_identity is None) else None,
+                                            hint_icon_size=None,
+                                            engine=engine,
+                                        )
+                                        b_st = str(b_loc.get("status") or "not_found")
+                                        if b_st in ("ambiguous_multiple", "ambiguous_uncertain"):
+                                            stop_code = "ambiguous_cards"
+                                            stop_reason = "缺货突发复核检测到同屏多张或额外候选卡片，为防止误洗已安全停止"
+                                            burst_aborted = True
+                                            break
+                                        if b_st == "unique" and isinstance(b_loc.get("card"), dict):
+                                            b_card = b_loc["card"]
+                                            if b_card.get("screenClipped"):
+                                                stop_code = "screen_clipped"
+                                                stop_reason = "卡片贴近屏幕边界导致文字裁切，为防止漏读词条已安全停止"
+                                                burst_aborted = True
+                                                break
+                                            if not _card_matches_locked_identity(b_card, win_w, win_h):
+                                                continue
+                                            b_obs = _call_analyze_frame(
+                                                b_frame,
+                                                anchor=None,
+                                                engine=engine,
+                                                include_title_ocr=False,
+                                                fast_skip_body_ocr=True,
+                                                roi_offset=(0, 0),
+                                                full_frame_size=None,
+                                                hint_icon_size=None,
+                                                prelocated_card=b_card,
+                                                preverified_currencies=b_card.get("currencies"),
+                                            )
+                                else:
+                                    b_obs = _call_analyze_frame(
+                                        b_frame,
+                                        anchor=anchor,
+                                        engine=engine,
+                                        include_title_ocr=False,
+                                        fast_skip_body_ocr=True,
+                                        roi_offset=b_off,
+                                        full_frame_size=b_full_sz,
+                                        hint_icon_size=None,
+                                    )
                                 if not b_obs.get("found"):
                                     continue
+                                if b_obs.get("occlusionConflict"):
+                                    stop_code = "occlusion_conflict"
+                                    stop_reason = "检测到卡片疑似被血条或特效遮挡且原图双读冲突，已安全停止"
+                                    burst_aborted = True
+                                    break
+                                if b_obs.get("screenClipped"):
+                                    stop_code = "screen_clipped"
+                                    stop_reason = "卡片贴近屏幕边界导致文字裁切，已安全停止"
+                                    burst_aborted = True
+                                    break
                                 b_dec = decide_next_action(b_obs, self.preset)
                                 if not (b_dec.get("stop") and b_dec.get("stopCode") == "missing_currency"):
                                     frame = b_frame
@@ -3739,7 +4204,10 @@ class MapMechanicRollerSession:
                                 current_cursor, cr, bounds
                             ):
                                 park_x, park_y = compute_safe_park_point(cr, bounds)
-                                self._move_cursor_programmatically(park_x, park_y)
+                                pk_ok, pk_c, pk_m = _move_park_or_abort(park_x, park_y)
+                                if not pk_ok:
+                                    stop_code, stop_reason = pk_c, pk_m
+                                    break
                             self.emit(
                                 "progress",
                                 operations=self.operations,
@@ -3876,33 +4344,66 @@ class MapMechanicRollerSession:
                                                         pixel_changed = False
 
                                         if pixel_changed:
-                                            v_obs = _call_analyze_frame(
-                                                v_frame,
-                                                anchor=anchor,
-                                                engine=engine,
-                                                include_title_ocr=False,
-                                                fast_skip_body_ocr=True,
-                                                roi_offset=v_offset,
-                                                full_frame_size=v_full_size,
-                                                hint_icon_size=locked_icon_size,
-                                            )
-                                            if not v_obs.get("found") and v_used_roi:
+                                            v_obs: dict[str, Any] = {"found": False}
+                                            v_captured_at = time.monotonic()
+                                            if using_real_vision:
                                                 v_full_frame = self._capture_window_frame(v_bounds, grabber=grabber)
+                                                v_captured_at = time.monotonic()
+                                                if not _is_black_or_invalid_frame(v_full_frame):
+                                                    v_loc = locate_unique_mechanic_card_full_client(
+                                                        v_full_frame,
+                                                        explicit_anchor=None,
+                                                        hint_icon_size=locked_icon_size,
+                                                        engine=engine,
+                                                    )
+                                                    v_st = str(v_loc.get("status") or "not_found")
+                                                    if v_st == "unique" and isinstance(v_loc.get("card"), dict) and _card_matches_locked_identity(v_loc["card"], win_w, win_h):
+                                                        v_card = v_loc["card"]
+                                                        if not v_card.get("screenClipped"):
+                                                            v_obs = _call_analyze_frame(
+                                                                v_full_frame,
+                                                                anchor=None,
+                                                                engine=engine,
+                                                                include_title_ocr=False,
+                                                                fast_skip_body_ocr=True,
+                                                                roi_offset=(0, 0),
+                                                                full_frame_size=None,
+                                                                hint_icon_size=locked_icon_size,
+                                                                prelocated_card=v_card,
+                                                                preverified_currencies=v_card.get("currencies"),
+                                                            )
+                                                            v_frame = v_full_frame
+                                                            v_offset = (0, 0)
+                                                            v_full_size = None
+                                            else:
                                                 v_obs = _call_analyze_frame(
-                                                    v_full_frame,
+                                                    v_frame,
                                                     anchor=anchor,
                                                     engine=engine,
                                                     include_title_ocr=False,
                                                     fast_skip_body_ocr=True,
-                                                    roi_offset=(0, 0),
-                                                    full_frame_size=None,
+                                                    roi_offset=v_offset,
+                                                    full_frame_size=v_full_size,
                                                     hint_icon_size=locked_icon_size,
                                                 )
-                                                if v_obs.get("found"):
-                                                    v_frame = v_full_frame
-                                                    v_offset = (0, 0)
-                                                    v_full_size = None
-                                            if v_obs.get("found"):
+                                                if not v_obs.get("found") and v_used_roi:
+                                                    v_full_frame = self._capture_window_frame(v_bounds, grabber=grabber)
+                                                    v_captured_at = time.monotonic()
+                                                    v_obs = _call_analyze_frame(
+                                                        v_full_frame,
+                                                        anchor=anchor,
+                                                        engine=engine,
+                                                        include_title_ocr=False,
+                                                        fast_skip_body_ocr=True,
+                                                        roi_offset=(0, 0),
+                                                        full_frame_size=None,
+                                                        hint_icon_size=locked_icon_size,
+                                                    )
+                                                    if v_obs.get("found"):
+                                                        v_frame = v_full_frame
+                                                        v_offset = (0, 0)
+                                                        v_full_size = None
+                                            if v_obs.get("found") and not v_obs.get("occlusionConflict") and not v_obs.get("screenClipped"):
                                                 v_dec = decide_next_action(v_obs, self.preset)
                                                 v_compact_obs = _compact_observation_for_event(v_obs)
                                                 v_compact_dec = _compact_decision_for_event(v_dec)
@@ -3914,6 +4415,7 @@ class MapMechanicRollerSession:
                                                         obs = v_obs
                                                         cr = v_cr
                                                         decision = v_dec
+                                                        frame_captured_at = v_captured_at
                                                         last_observation = v_compact_obs
                                                         last_decision = v_compact_dec
                                                         last_window_bounds = dict(v_bounds)
@@ -3925,21 +4427,15 @@ class MapMechanicRollerSession:
                                                         stop_reason = str(v_dec.get("reason") or "已洗出目标词条")
                                                         match_already_previewed = False
                                                 else:
-                                                    # 滞后回包将刚命中的词条覆盖成了未达标词条：撤回误命中、同步最新正文并继续洗！
+                                                    # 命中即冻结输入原则：一旦判定命中绝不允许静默清除上击并恢复继续洗！
+                                                    # 检测到滞后回包覆盖成未命中词条时，撤回误命中浮窗、同步最新画面并以 result_unknown 安全停机，零新增点击！
                                                     obs = v_obs
                                                     cr = v_cr
-                                                    tracked_card_region = v_cr
-                                                    last_known_card_region = dict(v_cr)
-                                                    anchor = (v_cr["x"] + v_cr["width"] / 2.0, v_cr["y"] + v_cr["height"] / 2.0)
                                                     last_observation = v_compact_obs
                                                     last_decision = v_compact_dec
-                                                    last_signature = _observation_signature(v_obs, v_frame, roi_offset=v_offset)
-                                                    last_clicked_text_key = ""
-                                                    last_clicked_obs = None
-                                                    self.confirm_state = CONFIRM_STATE_CONFIRMED
-                                                    stagnant_streak = 0
                                                     match_already_previewed = False
                                                     self._prefetched_roi_frame = None
+                                                    self.confirm_state = CONFIRM_STATE_UNKNOWN
                                                     self.emit(
                                                         "match_reverted",
                                                         matchTiming={
@@ -3953,15 +4449,22 @@ class MapMechanicRollerSession:
                                                         decision=last_decision,
                                                         windowBounds=dict(v_bounds),
                                                         cardScreenRegion=_to_screen_rect(v_cr, v_bounds),
-                                                        message="检测到国际服滞后回包覆盖了命中词条，已同步最新画面继续洗词…",
+                                                        message="命中冻结后检测到滞后回包覆盖，已安全停机（零新增点击，请核对当前词条后决定是否继续）",
                                                         **_speed_metrics(),
                                                     )
-                                                    continue
+                                                    stop_code = "result_unknown"
+                                                    stop_reason = "命中冻结后检测到滞后回包覆盖词条，为防止过洗已安全停机（零新增点击）"
+                                                    matched_screen_regions = []
+                                                    auto_trigger_enabled = False
+                                                    break
 
                                 match_timing["verifyMs"] = round((time.monotonic() - verify_started) * 1000)
-                            if auto_trigger_enabled and not missing_notes:
+                            if stop_code == "matched" and auto_trigger_enabled and not missing_notes:
                                 ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(
-                                    obs, last_window_bounds or bounds
+                                    obs,
+                                    last_window_bounds or bounds,
+                                    frame_captured_at=frame_captured_at,
+                                    frame_window_gen=cur_win_gen,
                                 )
                                 match_already_previewed = False
                                 if ok_trig:
@@ -3979,8 +4482,8 @@ class MapMechanicRollerSession:
                         break
 
                     # === 四态独立生效确认（DISPATCHED -> SUSPECTED_REPAINT -> CONFIRMED / UNKNOWN）===
-                    # 重绘探针绝不绕过同文保护！继续洗必须确认同卡稳定新词或合法状态/槽态转移；
-                    # 噪声疑点跨两次独立采集复核；同文持续观察至独立安全期限仍未知则安全停机，严禁超时到点盲点重发！
+                    # 重绘探针绝不绕过同文保护！继续洗必须确认同卡稳定新词或合法状态转移；
+                    # 噪声疑点/单数字/漏行须跨两次独立采集复核；所有分支共享统一独立安全期限，严禁超时盲点重发或按 sleep 覆写跳过保护！
                     cur_text_key = _normalized_affix_text_key(obs)
                     is_post_match_preview = bool(decision.get("postMatchAction"))
                     if (
@@ -3998,6 +4501,16 @@ class MapMechanicRollerSession:
                                 eff_kind = "confirmed"
                                 pending_jitter_key = None
                             else:
+                                # 所有未确认分支统一受独立安全期限保护（防止交替不同抖动无限 continue 绕过截止！）
+                                if self.effect_confirm_deadline_ms > 0:
+                                    elapsed_since_click_ms = (time.monotonic() - last_click_monotonic) * 1000.0
+                                    if elapsed_since_click_ms >= float(self.effect_confirm_deadline_ms):
+                                        self.confirm_state = CONFIRM_STATE_UNKNOWN
+                                        stop_code = "result_unknown"
+                                        stop_reason = (
+                                            "点击后词条读数持续抖动且超过安全期限仍未稳定确认，为防过洗已安全停止"
+                                        )
+                                        break
                                 pending_jitter_key = jitter_sig
                                 self._prefetched_roi_frame = None
                                 slept_ok, s_code, s_msg = self._interruptible_sleep(0.025)
@@ -4009,6 +4522,7 @@ class MapMechanicRollerSession:
                         if eff_kind == "confirmed":
                             self.confirm_state = CONFIRM_STATE_CONFIRMED
                             pending_jitter_key = None
+                            had_backoff_this_cycle = bool(stagnant_streak > 0 or invalid_click_guard_streak > 0)
                             stagnant_streak = 0
                             strategy_key = str(self.preset.get("strategy") or "chaos").strip().lower()
                             if strategy_key == "scour_alch":
@@ -4019,30 +4533,25 @@ class MapMechanicRollerSession:
 
                             if self.pacer.last_pressed_at is not None:
                                 hover_est, _, _ = self._resolve_click_timings(stagnant_streak=0)
+                                # 本拍内尚未执行下一次补时，绝不误减上一拍按下前的 last_pad_wait_ms！
                                 raw_work_ms = max(
                                     0.0,
                                     (time.monotonic() - self.pacer.last_pressed_at) * 1000.0
-                                    - last_pad_wait_ms
                                     + hover_est * 1000.0,
                                 )
-                                phase_for_sample = (
-                                    f"scour_alch:{last_clicked_currency}"
-                                    if strategy_key == "scour_alch"
-                                    else (last_clicked_currency or "default")
-                                )
+                                phase_for_sample = _pacer_phase_for(strategy_key, last_clicked_currency)
                                 self.pacer.observe_valid_work(
                                     work_ms=raw_work_ms,
                                     phase=phase_for_sample,
                                     is_first_frame=(self.operations <= 1),
                                     had_timeout=bool(self._last_wait_timed_out),
-                                    had_rescan=bool(round_had_rescan),
-                                    had_det_fallback=bool(round_had_det_fallback),
-                                    had_backoff=bool(stagnant_streak > 0 or invalid_click_guard_streak > 0),
+                                    had_rescan=bool(click_cycle_had_rescan),
+                                    had_det_fallback=bool(click_cycle_had_det_fallback),
+                                    had_backoff=had_backoff_this_cycle,
                                 )
                         else:
                             if (
                                 self.effect_confirm_deadline_ms > 0
-                                and "_interruptible_sleep" not in self.__dict__
                                 and last_clicked_currency
                                 in ("chaos", "alteration", "scouring", "alchemy", "transmutation", "augmentation", "wisdom")
                             ):
@@ -4326,7 +4835,10 @@ class MapMechanicRollerSession:
                         tracked_card_region = None
                         self._prefetched_roi_frame = None
                         park_x_g, park_y_g = compute_safe_park_point(cr, bounds)
-                        self._move_cursor_programmatically(park_x_g, park_y_g)
+                        pk_ok, pk_c, pk_m = _move_park_or_abort(park_x_g, park_y_g)
+                        if not pk_ok:
+                            stop_code, stop_reason = pk_c, pk_m
+                            break
                         if invalid_click_guard_streak <= 2:
                             slept_ok, s_code, s_msg = self._interruptible_sleep(0.045)
                             if not slept_ok:
@@ -4347,6 +4859,7 @@ class MapMechanicRollerSession:
                     park_x, park_y = compute_safe_park_point(cr, bounds)
 
                     # 自适应匀速节拍器：仅在 auto 模式且非首击、非收尾、非命中时补齐节拍尾差；永不追拍，可随时中断！
+                    # 注意查表相位与 observe_valid_work 严格对齐（均按上一拍触发的动作相位，保证重铸/点金两拍相位完全一致）
                     last_pad_wait_ms = 0.0
                     if (
                         self.pacing_mode == "auto"
@@ -4356,11 +4869,7 @@ class MapMechanicRollerSession:
                     ):
                         hover_est_p, _, _ = self._resolve_click_timings(stagnant_streak=stagnant_streak)
                         strategy_p = str(self.preset.get("strategy") or "chaos").strip().lower()
-                        phase_p = (
-                            f"scour_alch:{target_currency_key}"
-                            if strategy_p == "scour_alch"
-                            else (target_currency_key or "default")
-                        )
+                        phase_p = _pacer_phase_for(strategy_p, last_clicked_currency, target_currency_key)
                         pad_sec = self.pacer.compute_pad_wait_sec(
                             now=time.monotonic(),
                             next_hover_prep_sec=hover_est_p,
@@ -4374,34 +4883,100 @@ class MapMechanicRollerSession:
                                 stop_code, stop_reason = p_code or "user_stopped", p_msg or "已停止"
                                 break
 
-                    # 防点歪硬约束 #2：取消首击与已锁槽跳过复验！每次点击前必须执行实时微块在位复验（fail-closed）
-                    still_there = self._verify_target_still_present_before_click(
-                        click_abs_x=click_abs_x,
-                        click_abs_y=click_abs_y,
+                    # 防点歪硬约束 #2：取消首击与已锁槽跳过复验！统一在移鼠悬停到位后、临按下前的 _pre_press_recheck
+                    # 执行实时微块在位复验（fail-closed），既覆盖悬停期漂移/抢鼠/窗口变动，又避免单击重复抓帧。
+                    target_icon_sz = target_item.get("iconSize") or locked_icon_size or int(round(icon_h_est))
+
+                    if self._user_moved_mouse():
+                        if self._cursor_read_failed:
+                            stop_code, stop_reason = "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
+                        else:
+                            stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
+                        break
+                    ok, _b, code, msg = self._check_environment()
+                    if not ok:
+                        stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                        break
+
+                    if self.operations == 0 and self.trigger_source == "hotkey":
+                        mod_ok, mod_code, mod_msg = self._wait_modifiers_released(0.15)
+                        if not mod_ok:
+                            stop_code, stop_reason = mod_code or "user_stopped", mod_msg or "已停止"
+                            break
+
+                    def _pre_press_recheck() -> tuple[bool, str, str]:
+                        if self.stop_event.is_set():
+                            return False, "user_stopped", "已手动停止"
+                        if self._user_moved_mouse():
+                            if self._cursor_read_failed:
+                                return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
+                            return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+                        ok_e, live_b, e_code, e_msg = self._check_environment()
+                        if not ok_e or not live_b:
+                            return False, e_code or "focus_lost", e_msg or "窗口失去焦点"
+                        if not _window_generations_equal(cur_win_gen, self.current_window_generation):
+                            return False, "window_changed", "点击前窗口尺寸或位置已变化，已安全停止"
+                        # 悬停到位后临按下前再次核验实时图像槽位与卡底边界
+                        if not self._verify_target_still_present_before_click(
+                            click_abs_x=click_abs_x,
+                            click_abs_y=click_abs_y,
+                            currency_key=target_currency_key,
+                            icon_size=target_icon_sz,
+                            bounds=live_b,
+                            grabber=grabber,
+                            card_bottom=cur_card_b,
+                        ):
+                            return False, "card_lost", "通货实时微块复验未确认目标在位，为防止误开启地图玩法已安全停止"
+                        return True, "", ""
+
+                    tray_reg_now = obs.get("trayRegion") or {}
+                    allowed_slot_box = None
+                    if isinstance(tray_reg_now, dict) and int(tray_reg_now.get("width", 0)) > 0 and int(tray_reg_now.get("height", 0)) > 0:
+                        tx_a1 = int(bounds["left"]) + int(tray_reg_now["x"]) - 12
+                        ty_a1 = int(bounds["top"]) + int(tray_reg_now["y"]) - 12
+                        allowed_slot_box = (
+                            tx_a1,
+                            ty_a1,
+                            tx_a1 + int(tray_reg_now["width"]) + 24,
+                            ty_a1 + int(tray_reg_now["height"]) + 24,
+                        )
+
+                    clicked_ok, click_code, click_msg = self._execute_currency_click(
+                        click_abs_x,
+                        click_abs_y,
+                        park_x,
+                        park_y,
+                        stagnant_streak=stagnant_streak,
                         currency_key=target_currency_key,
-                        icon_size=target_item.get("iconSize") or locked_icon_size,
-                        bounds=bounds,
-                        grabber=grabber,
-                        card_bottom=cur_card_b,
+                        frame_captured_at=frame_captured_at,
+                        pre_press_verifier=_pre_press_recheck,
+                        allowed_bounds=allowed_slot_box,
                     )
-                    if not still_there:
-                        invalid_click_guard_streak += 1
-                        tracked_card_region = None
-                        self._prefetched_roi_frame = None
-                        park_x_v, park_y_v = compute_safe_park_point(cr, bounds)
-                        self._move_cursor_programmatically(park_x_v, park_y_v)
-                        if invalid_click_guard_streak <= 2:
-                            slept_ok, s_code, s_msg = self._interruptible_sleep(0.035)
-                            if not slept_ok:
-                                stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                    if not clicked_ok:
+                        if self._last_click_dispatched:
+                            self.operations += 1
+                            stop_code, stop_reason = click_code or "user_stopped", click_msg or "已停止"
+                            break
+                        if click_code == "card_lost":
+                            invalid_click_guard_streak += 1
+                            tracked_card_region = None
+                            self._prefetched_roi_frame = None
+                            park_x_v, park_y_v = compute_safe_park_point(cr, bounds)
+                            pk_ok, pk_c, pk_m = _move_park_or_abort(park_x_v, park_y_v)
+                            if not pk_ok:
+                                stop_code, stop_reason = pk_c, pk_m
                                 break
-                            continue
-                        stop_code = "card_lost"
-                        stop_reason = "通货实时微块复验未确认目标在位，为防止误开启地图玩法已安全停止"
+                            if invalid_click_guard_streak <= 2:
+                                slept_ok, s_code, s_msg = self._interruptible_sleep(0.035)
+                                if not slept_ok:
+                                    stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                                    break
+                                continue
+                        stop_code, stop_reason = click_code or "user_stopped", click_msg or "已停止"
                         break
 
                     invalid_click_guard_streak = 0
-                    # 锁定通过校验的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防单帧边界波动污染基准）
+                    # 锁定通过实时复验并成功点击的跨帧刚性几何基准（底边、通货栏固定 Y 与各槽位固定坐标，防单帧边界波动污染基准）
                     if (
                         not target_item.get("fxMatched")
                         and float(target_item.get("confidence") or 1.0) >= 0.85
@@ -4418,7 +4993,6 @@ class MapMechanicRollerSession:
                             locked_tray_dy = float(target_center["y"]) - cur_card_b
                         if layout_slot_key is not None and not reused_rarity_in_place:
                             if layout_slot_key not in locked_currency_centers:
-                                # 新布局槽位基准使用当帧对齐的 cur_card_cx，不混用旧 locked_card_cx 污染 dx
                                 locked_currency_dx[layout_slot_key] = float(target_center["x"]) - cur_card_cx
                                 locked_currency_centers[layout_slot_key] = {
                                     "x": int(target_center["x"]),
@@ -4440,47 +5014,6 @@ class MapMechanicRollerSession:
                                 "cardCx": cur_card_cx,
                                 "trayCount": cur_tray_count,
                             }
-
-                    if self._user_moved_mouse():
-                        if self._cursor_read_failed:
-                            stop_code, stop_reason = "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
-                        else:
-                            stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
-                        break
-                    ok, _b, code, msg = self._check_environment()
-                    if not ok:
-                        stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
-                        break
-
-                    if self.operations == 0 and self.trigger_source == "hotkey":
-                        mod_ok, mod_code, mod_msg = self._wait_modifiers_released(0.15)
-                        if not mod_ok:
-                            stop_code, stop_reason = mod_code or "user_stopped", mod_msg or "已停止"
-                            break
-
-                    def _pre_press_recheck() -> tuple[bool, str, str]:
-                        ok_e, live_b, e_code, e_msg = self._check_environment()
-                        if not ok_e or not live_b:
-                            return False, e_code or "focus_lost", e_msg or "窗口失去焦点"
-                        if not _window_generations_equal(cur_win_gen, self.current_window_generation):
-                            return False, "window_changed", "点击前窗口尺寸或位置已变化，已安全停止"
-                        return True, "", ""
-
-                    clicked_ok, click_code, click_msg = self._execute_currency_click(
-                        click_abs_x,
-                        click_abs_y,
-                        park_x,
-                        park_y,
-                        stagnant_streak=stagnant_streak,
-                        currency_key=target_currency_key,
-                        frame_captured_at=frame_captured_at,
-                        pre_press_verifier=_pre_press_recheck,
-                    )
-                    if not clicked_ok:
-                        if self._last_click_dispatched:
-                            self.operations += 1
-                        stop_code, stop_reason = click_code or "user_stopped", click_msg or "已停止"
-                        break
                     pressed_mono = self._last_press_monotonic or time.monotonic()
                     self.pacer.record_press(pressed_mono)
                     last_clicked_text_key = cur_text_key
@@ -4488,6 +5021,8 @@ class MapMechanicRollerSession:
                     last_click_monotonic = pressed_mono
                     last_clicked_currency = target_currency_key
                     pending_jitter_key = None
+                    click_cycle_had_rescan = False
+                    click_cycle_had_det_fallback = False
                     self.confirm_state = CONFIRM_STATE_DISPATCHED
                     self.operations += 1
 
@@ -4586,7 +5121,10 @@ class MapMechanicRollerSession:
                                 return
 
                             ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(
-                                refresh["rawObs"], last_window_bounds
+                                refresh["rawObs"],
+                                last_window_bounds,
+                                frame_captured_at=time.monotonic(),
+                                frame_window_gen=dict(self.current_window_generation or cur_win_gen),
                             )
                             if ok_trig:
                                 auto_triggered = True
@@ -4611,38 +5149,168 @@ class MapMechanicRollerSession:
                             )
                             break
 
-                        # 改造洗同时开启「达标后补富豪」+「达标后补瓦尔」：等待富豪生效后仅补点一次瓦尔即停机
-                        slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
+                        # 改造洗同时开启「达标后补富豪」+「达标后补瓦尔」：
+                        # 严格走同等四态确认：等待并确认同卡由 magic -> rare（未腐化、无遮挡/裁切、身份一致），
+                        # 再传入原始采集时间、通货名与临按下前实时复验后执行瓦尔，绝不固定等待盲点！
+                        regal_before_obs = dict(obs)
+                        regal_deadline_ms = max(float(self.effect_confirm_deadline_ms or 0.0), float(self.after_click_delay_ms) * 2.5, 600.0)
+                        regal_confirmed = False
+                        regal_aborted = False
+                        next_obs: dict[str, Any] = {"found": False}
+                        next_frame = None
+                        next_offset = (0, 0)
+                        next_frame_captured_at = time.monotonic()
+                        next_win_gen = dict(cur_win_gen)
+
+                        regal_roi_spec = None
+                        if tracked_card_region is not None:
+                            r_roi = _compute_tracking_roi(tracked_card_region, win_w, win_h)
+                            if r_roi is not None:
+                                r_ox, r_oy, r_rw, r_rh = r_roi
+                                regal_roi_spec = {
+                                    "rect": {
+                                        "left": int(bounds["left"]) + r_ox,
+                                        "top": int(bounds["top"]) + r_oy,
+                                        "width": r_rw,
+                                        "height": r_rh,
+                                    },
+                                    "roiOffset": (r_ox, r_oy),
+                                    "fullSize": (win_w, win_h),
+                                }
+
+                        slept_ok, s_code, s_msg = self._wait_after_click(
+                            wait_ms=self.after_click_delay_ms,
+                            before_thumb=before_thumb,
+                            repaint_rect=repaint_rect,
+                            grabber=grabber,
+                            roi_capture_spec=regal_roi_spec,
+                            clicked_currency="regal",
+                            engine=engine,
+                            body_region=obs.get("bodyRegion"),
+                            prev_affix_lines=obs.get("affixLines"),
+                            card_identity=locked_card_identity,
+                        )
                         if not slept_ok:
                             stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
                             break
-                        ok, bounds, code, msg = self._check_environment()
-                        if not ok or not bounds:
-                            stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+
+                        regal_attempt = 0
+                        while not self.stop_event.is_set():
+                            regal_attempt += 1
+                            ok, bounds, code, msg = self._check_environment()
+                            if not ok or not bounds:
+                                stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                                regal_aborted = True
+                                break
+                            next_win_gen = dict(self.current_window_generation or _synthesize_window_generation(bounds) or {})
+                            if not _window_generations_equal(cur_win_gen, next_win_gen):
+                                stop_code, stop_reason = "window_changed", "富豪石收尾期间窗口发生变化，已安全停止"
+                                regal_aborted = True
+                                break
+
+                            if using_real_vision:
+                                next_frame = self._capture_window_frame(bounds, grabber=grabber)
+                                next_frame_captured_at = time.monotonic()
+                                next_offset = (0, 0)
+                                next_full_size = None
+                                if not _is_black_or_invalid_frame(next_frame):
+                                    r_loc = locate_unique_mechanic_card_full_client(
+                                        next_frame,
+                                        explicit_anchor=None,
+                                        hint_icon_size=locked_icon_size,
+                                        engine=engine,
+                                    )
+                                    r_st = str(r_loc.get("status") or "not_found")
+                                    if r_st in ("ambiguous_multiple", "ambiguous_uncertain"):
+                                        stop_code, stop_reason = "ambiguous_cards", "富豪石收尾确认时检测到多张候选卡片，已安全停止"
+                                        regal_aborted = True
+                                        break
+                                    if r_st == "unique" and isinstance(r_loc.get("card"), dict):
+                                        r_card = r_loc["card"]
+                                        if r_card.get("screenClipped"):
+                                            stop_code, stop_reason = "screen_clipped", "富豪石收尾后卡片贴边裁切，已安全停止"
+                                            regal_aborted = True
+                                            break
+                                        if not _card_matches_locked_identity(r_card, win_w, win_h):
+                                            stop_code, stop_reason = "card_lost", "富豪石收尾后锁定卡片移位或切换，已安全停止"
+                                            regal_aborted = True
+                                            break
+                                        next_obs = _call_analyze_frame(
+                                            next_frame,
+                                            anchor=None,
+                                            engine=engine,
+                                            include_title_ocr=False,
+                                            fast_skip_body_ocr=False,
+                                            roi_offset=(0, 0),
+                                            full_frame_size=None,
+                                            hint_icon_size=locked_icon_size,
+                                            prelocated_card=r_card,
+                                            preverified_currencies=r_card.get("currencies"),
+                                        )
+                            else:
+                                next_frame, next_offset, next_full_size, _used_roi = self._capture_tracked_or_full(
+                                    bounds, tracked_card_region, grabber=grabber
+                                )
+                                next_frame_captured_at = time.monotonic()
+                                next_obs = _call_analyze_frame(
+                                    next_frame,
+                                    anchor=anchor,
+                                    engine=engine,
+                                    include_title_ocr=False,
+                                    fast_skip_body_ocr=False,
+                                    roi_offset=next_offset,
+                                    full_frame_size=next_full_size,
+                                    hint_icon_size=locked_icon_size,
+                                )
+
+                            if next_obs.get("found"):
+                                if next_obs.get("occlusionConflict"):
+                                    stop_code, stop_reason = "occlusion_conflict", "富豪石收尾后检测到遮挡双读冲突，未执行瓦尔宝珠"
+                                    regal_aborted = True
+                                    break
+                                if next_obs.get("screenClipped"):
+                                    stop_code, stop_reason = "screen_clipped", "富豪石收尾后卡片裁切，未执行瓦尔宝珠"
+                                    regal_aborted = True
+                                    break
+                                last_observation = _compact_observation_for_event(next_obs)
+                                tracked_card_region = next_obs.get("cardRegion") or tracked_card_region
+                                regal_verdict, _regal_detail = _classify_post_click_effect(
+                                    regal_before_obs, next_obs, "regal"
+                                )
+                                if regal_verdict == "confirmed" and str(next_obs.get("rarity") or "").strip().lower() == "rare":
+                                    regal_confirmed = True
+                                    break
+                                if next_obs.get("corrupted"):
+                                    break
+
+                            elapsed_regal_ms = (time.monotonic() - last_click_monotonic) * 1000.0
+                            if elapsed_regal_ms >= regal_deadline_ms or regal_attempt >= 8:
+                                break
+                            slept_r, sr_code, sr_msg = self._interruptible_sleep(
+                                min(0.045, max(0.015, (regal_deadline_ms - elapsed_regal_ms) / 1000.0))
+                            )
+                            if not slept_r:
+                                stop_code, stop_reason = sr_code or "user_stopped", sr_msg or "已停止"
+                                regal_aborted = True
+                                break
+
+                        if regal_aborted:
                             break
-                        next_frame, next_offset, next_full_size, _used_roi = self._capture_tracked_or_full(
-                            bounds, tracked_card_region, grabber=grabber
-                        )
-                        next_obs = _call_analyze_frame(
-                            next_frame,
-                            anchor=anchor,
-                            engine=engine,
-                            include_title_ocr=False,
-                            fast_skip_body_ocr=False,
-                            roi_offset=next_offset,
-                            full_frame_size=next_full_size,
-                            hint_icon_size=locked_icon_size,
-                        )
-                        if next_obs.get("found"):
-                            last_observation = _compact_observation_for_event(next_obs)
-                            tracked_card_region = next_obs.get("cardRegion") or tracked_card_region
+
                         next_currencies = {
                             item["key"]: item for item in (next_obs.get("currencies") or [])
                         }
                         finisher_item = next_currencies.get(next_finisher) if (
-                            next_obs.get("found") and not next_obs.get("corrupted")
+                            regal_confirmed and next_obs.get("found") and not next_obs.get("corrupted")
                         ) else None
                         fin_card_region = next_obs.get("cardRegion") or cr
+                        fin_card_bottom = float(fin_card_region["y"]) + float(fin_card_region["height"])
+                        fin_icon_sz = (
+                            (finisher_item or {}).get("iconSize")
+                            or ((finisher_item or {}).get("region") or {}).get("height")
+                            or locked_icon_size
+                            or int(round(icon_h_est))
+                        )
                         fin_valid, _fin_invalid_reason = (
                             _validate_currency_click_target(
                                 finisher_item,
@@ -4655,7 +5323,7 @@ class MapMechanicRollerSession:
                                 locked_card_cx=locked_card_cx,
                             )
                             if finisher_item is not None
-                            else (False, "missing_finisher")
+                            else (False, "missing_finisher" if regal_confirmed else "regal_not_confirmed")
                         )
                         if finisher_item is not None and fin_valid:
                             before_thumb, repaint_rect = self._extract_repaint_probe(
@@ -4667,12 +5335,40 @@ class MapMechanicRollerSession:
                             fin_park_x, fin_park_y = compute_safe_park_point(
                                 next_obs.get("cardRegion") or cr, bounds
                             )
+
+                            def _fin_pre_press_recheck() -> tuple[bool, str, str]:
+                                if self.stop_event.is_set():
+                                    return False, "user_stopped", "已手动停止"
+                                if self._user_moved_mouse():
+                                    if self._cursor_read_failed:
+                                        return False, "cursor_read_failed", "无法读取鼠标位置（GetCursorPos 失败），已安全停止"
+                                    return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+                                ok_fe, live_fb, fe_code, fe_msg = self._check_environment()
+                                if not ok_fe or not live_fb:
+                                    return False, fe_code or "focus_lost", fe_msg or "窗口失去焦点"
+                                if not _window_generations_equal(next_win_gen, self.current_window_generation):
+                                    return False, "window_changed", "瓦尔收尾点击前窗口已变化，已安全停止"
+                                if not self._verify_target_still_present_before_click(
+                                    click_abs_x=fin_x,
+                                    click_abs_y=fin_y,
+                                    currency_key=next_finisher,
+                                    icon_size=fin_icon_sz,
+                                    bounds=live_fb,
+                                    grabber=grabber,
+                                    card_bottom=fin_card_bottom,
+                                ):
+                                    return False, "card_lost", "瓦尔收尾临按下前实时槽位复验未通过，已拒绝点击"
+                                return True, "", ""
+
                             fin_clicked_ok, fin_code, fin_msg = self._execute_currency_click(
                                 fin_x,
                                 fin_y,
                                 fin_park_x,
                                 fin_park_y,
                                 stagnant_streak=0,
+                                currency_key=next_finisher,
+                                frame_captured_at=next_frame_captured_at,
+                                pre_press_verifier=_fin_pre_press_recheck,
                             )
                             if not fin_clicked_ok:
                                 if self._last_click_dispatched:
@@ -4702,11 +5398,18 @@ class MapMechanicRollerSession:
                             )
                         else:
                             stop_code = "matched"
-                            stop_reason = (
-                                f"{done_reason}（未找到瓦尔宝珠，未自动开启）"
-                                if auto_trigger_enabled
-                                else f"{done_reason}（未找到瓦尔宝珠）"
-                            )
+                            if not regal_confirmed:
+                                stop_reason = (
+                                    f"{done_reason}（富豪石生效未确认，未执行瓦尔宝珠且未自动开启）"
+                                    if auto_trigger_enabled
+                                    else f"{done_reason}（富豪石生效未确认，未执行瓦尔宝珠）"
+                                )
+                            else:
+                                stop_reason = (
+                                    f"{done_reason}（未找到瓦尔宝珠，未自动开启）"
+                                    if auto_trigger_enabled
+                                    else f"{done_reason}（未找到瓦尔宝珠）"
+                                )
                             if next_obs.get("found"):
                                 fin_eval = evaluate_affix_rules(
                                     list(next_obs.get("affixLines") or []),
@@ -4937,15 +5640,39 @@ def run_worker_loop() -> int:
                 break
             if cmd == "stop":
                 _cancel_active()
-                emit("stop_ack", requestId=req_id)
+                # 等待执行端确认不再注入且所有按键均已释放（最多 200ms），绝不把刚收到命令冒充释放确认！
+                input_released = True
+                sess_now = active_session_ref[0]
+                if sess_now is not None and hasattr(sess_now, "step_executor"):
+                    input_released = False
+                    ack_deadline = time.monotonic() + 0.20
+                    while time.monotonic() < ack_deadline:
+                        if sess_now.step_executor.is_input_idle():
+                            input_released = True
+                            break
+                        time.sleep(0.005)
+                    if not input_released:
+                        input_released = bool(sess_now.step_executor.is_input_idle())
+                emit(
+                    "stop_ack",
+                    requestId=req_id,
+                    inputFrozen=True,
+                    inputReleased=bool(input_released),
+                )
                 continue
             if cmd == "refresh_language":
-                language_state["language"] = str(cmd_msg.get("language") or language_state["language"] or "zh")
+                target_lang = str(cmd_msg.get("language") or language_state["language"] or "zh")
+                vision_lang = refresh_vision_language_state(target_lang)
+                language_state["language"] = vision_lang["language"]
+                language_state["revision"] = vision_lang["revision"]
+                language_state["recordCount"] = vision_lang["recordCount"]
                 language_state["updatedAt"] = time.time_ns() // 1_000_000
                 emit(
                     "language_refreshed",
                     requestId=req_id,
                     language=language_state["language"],
+                    revision=language_state["revision"],
+                    recordCount=language_state["recordCount"],
                 )
                 continue
             if cmd == "roll":

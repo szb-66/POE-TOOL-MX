@@ -137,7 +137,9 @@ export function registerIpcHandlers(dependencies) {
     elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     featureUsage,
     onboardingTelemetry,
-    affixPatch: dependencies.affixPatch || null
+    affixPatch: dependencies.affixPatch || null,
+    server: dependencies.server || null,
+    canUseFeature: typeof dependencies.canUseCombatFeature === 'function' ? dependencies.canUseCombatFeature : null
   })
   if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop, featureUsage, onboardingTelemetry })
   if (faustus && featureUsage) faustus.featureUsage = featureUsage

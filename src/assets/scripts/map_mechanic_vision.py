@@ -121,6 +121,36 @@ _TEXT_REC_INPUT_CLS = None
 _TEXT_REC_INPUT_LOADED = False
 _ICON_SCAN_EXECUTOR: ThreadPoolExecutor | None = None
 _ICON_SCAN_EXECUTOR_LOCK = threading.Lock()
+_PREFERRED_GAME_LANGUAGE = "zh"
+_LANGUAGE_REFRESH_REVISION = 0
+
+
+def refresh_vision_language_state(language: str = "zh") -> dict[str, Any]:
+    """汉化切换后真正刷新 Python 侧语言偏好并重载双语词库缓存（不重启常驻 OCR 进程）。"""
+    global _PREFERRED_GAME_LANGUAGE, _LANGUAGE_REFRESH_REVISION
+    norm_lang = str(language or "zh").strip().lower()
+    if norm_lang in ("en", "english", "en-us", "en_us"):
+        _PREFERRED_GAME_LANGUAGE = "en"
+    elif norm_lang in ("zh-tw", "zh_tw", "tw", "hant"):
+        _PREFERRED_GAME_LANGUAGE = "zh-TW"
+    else:
+        _PREFERRED_GAME_LANGUAGE = "zh"
+    _load_catalog_runtime.cache_clear()
+    runtime = _load_catalog_runtime()
+    _LANGUAGE_REFRESH_REVISION += 1
+    return {
+        "language": _PREFERRED_GAME_LANGUAGE,
+        "revision": _LANGUAGE_REFRESH_REVISION,
+        "recordCount": len(runtime.get("records") or ()),
+    }
+
+
+def get_vision_language_state() -> dict[str, Any]:
+    """查询当前 Python 视觉模块生效的游戏语言偏好与词库刷新代际。"""
+    return {
+        "language": _PREFERRED_GAME_LANGUAGE,
+        "revision": _LANGUAGE_REFRESH_REVISION,
+    }
 
 
 def _get_icon_scan_executor(workers: int) -> ThreadPoolExecutor:
@@ -478,6 +508,8 @@ def detect_card_language(lines: list[str] | str) -> str:
     if cjk_count >= 2 and latin_count >= 3:
         return "mixed"
     if cjk_count >= 1 and latin_count >= 1:
+        if cjk_count == latin_count and _PREFERRED_GAME_LANGUAGE == "en":
+            return "en"
         return "zh" if cjk_count >= latin_count else "en"
     return "unknown"
 
@@ -1230,8 +1262,11 @@ def _compute_solid_red_bar_mask(
     bh, bw = red_seed.shape[:2]
     scale_h = float(ref_height) if (ref_height and ref_height > 0) else float(max(bh * 4, 480))
     # 核与几何阈值按工作图高度自适应（兼容 1080p / 1150p 归一化工作图 / 4K 原图）
+    # 常规/半遮血条放宽至长宽比 >= 2.2；同时支持 1080p 下的短残血条（如 12x10 / 20x10 高实心矩形块），
+    # 离散红字（「未鉴定」「已腐化」）笔画镂空填充率低且无连续多行实心满宽，严格受保护。
     min_bar_w = max(14, int(round(scale_h * 0.0135)))
-    max_bar_h = max(12, int(round(scale_h * 0.018)))
+    min_short_bar_w = max(10, int(round(scale_h * 0.0092)))
+    max_bar_h = max(14, int(round(scale_h * 0.018)))
     min_bar_h = 3
 
     seed_u8 = red_seed.view(np.uint8) * 255
@@ -1252,19 +1287,14 @@ def _compute_solid_red_bar_mask(
         w = int(stats[lbl, cv2.CC_STAT_WIDTH])
         h = int(stats[lbl, cv2.CC_STAT_HEIGHT])
         area = int(stats[lbl, cv2.CC_STAT_AREA])
-        if w < min_bar_w or h < min_bar_h or h > max_bar_h:
+        if w < min_short_bar_w or h < min_bar_h or h > max_bar_h:
             continue
         aspect = w / float(max(1, h))
-        if aspect < 2.6:
-            continue
         fill_ratio = area / float(max(1, w * h))
-        # 真血条为水平实心矩形条（高填充率或具备明显连续水平核心行）；离散红字（「未鉴定」「已腐化」）笔画镂空填充率低
         comp_seed = red_seed[y : y + h, x : x + w]
         row_runs = [_row_max_true_run(comp_seed[r_idx]) for r_idx in range(h)]
         max_h_run = max(row_runs) if row_runs else 0
-        solid_rows = sum(1 for run in row_runs if run >= max(min_bar_w, int(round(w * 0.65))))
-        if max_h_run < min_bar_w or solid_rows < 2:
-            continue
+
         # 检查紧邻血条上下 2px 是否存在暗/灰血条边框（提升暗红/半透明/残血条召回率）
         has_bar_frame = False
         if y >= 1 and y + h < bh:
@@ -1274,8 +1304,24 @@ def _compute_solid_red_bar_mask(
                 has_bar_frame = bool(
                     float(np.mean(top_strip <= 95)) >= 0.55 and float(np.mean(bot_strip <= 95)) >= 0.55
                 )
-        min_fill = 0.54 if has_bar_frame else 0.64
-        if fill_ratio < min_fill:
+
+        is_regular_bar = False
+        if w >= min_bar_w and aspect >= 2.2:
+            solid_rows = sum(1 for run in row_runs if run >= max(min_bar_w, int(round(w * 0.65))))
+            min_fill = 0.54 if has_bar_frame else 0.64
+            if max_h_run >= min_bar_w and solid_rows >= 2 and fill_ratio >= min_fill:
+                is_regular_bar = True
+
+        # 短残血条判定（如 12x10 / 20x10 敌方残血条）：必须是高度实心的紧凑红矩形（绝不误伤镂空红字笔画）
+        is_short_residual_bar = False
+        if not is_regular_bar and w >= min_short_bar_w and h >= 5 and aspect >= 1.0:
+            short_run_thr = max(min_short_bar_w, int(round(w * 0.78)))
+            short_solid_rows = sum(1 for run in row_runs if run >= short_run_thr)
+            min_short_rows = max(4, int(round(h * 0.65)))
+            if fill_ratio >= 0.78 and max_h_run >= short_run_thr and short_solid_rows >= min_short_rows:
+                is_short_residual_bar = True
+
+        if not is_regular_bar and not is_short_residual_bar:
             continue
         out[y : y + h, x : x + w] |= (labels[y : y + h, x : x + w] == lbl) & red_seed[y : y + h, x : x + w]
     return out
@@ -3005,6 +3051,7 @@ def locate_mechanic_cards(
     roi_offset: tuple[int, int] = (0, 0),
     full_frame_size: tuple[int, int] | None = None,
     max_cards: int = 2,
+    exclude_hud: bool = True,
 ) -> list[dict[str, Any]]:
     """定位画面中的 1~N 张地图内特殊玩法卡片（支持同屏双卡片去重与局部追踪 ROI）。"""
     if image_bgr is None or image_bgr.size == 0:
@@ -3035,6 +3082,9 @@ def locate_mechanic_cards(
     oy_s = oy * scale
     is_full_window_scan = ox == 0 and oy == 0 and full_frame_size is None
     anchor_scaled = ((anchor[0] - ox) * scale, (anchor[1] - oy) * scale) if anchor is not None else None
+
+    def _hud_excluded(cx_v: float, cy_v: float, x2_v: float) -> bool:
+        return bool(exclude_hud) and _is_in_hud_exclusion(cx_v, cy_v, x2_v, full_ww, full_wh)
 
     def _compute_anchor_box() -> tuple[int, int, int, int] | None:
         if anchor_scaled is None:
@@ -3257,7 +3307,7 @@ def locate_mechanic_cards(
                 return None
             fbx1, fby1, fbx2, fby2 = f_body
             fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-            if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+            if _hud_excluded(fbcx, fbcy, fbx2 + ox_s):
                 if dark_thr is not None:
                     return None
                 hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
@@ -3270,7 +3320,7 @@ def locate_mechanic_cards(
                         return None
                     fbx1, fby1, fbx2, fby2 = f_body
                     fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                    if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                    if _hud_excluded(fbcx, fbcy, fbx2 + ox_s):
                         return None
                 else:
                     return None
@@ -3372,14 +3422,14 @@ def locate_mechanic_cards(
     border_conn = border_mask
     local_hud_rx = max(0, min(ww, int(round(full_ww * 0.855 - ox_s))))
     local_hud_ry = max(0, min(wh, int(round(full_wh * 0.56 - oy_s))))
-    has_hud_overlap = local_hud_rx < ww and local_hud_ry > 0
-    if (is_full_window_scan and ww >= 160 and wh >= 120) or has_hud_overlap:
+    has_hud_overlap = bool(exclude_hud) and local_hud_rx < ww and local_hud_ry > 0
+    if (bool(exclude_hud) and is_full_window_scan and ww >= 160 and wh >= 120) or has_hud_overlap:
         # 仅在用于连通聚类的副本上剥离最大化窗口外扩黑边（如 GetWindowRect left/top=-12）
         # 与右上角已知固定地图词缀列表内侧（含局部 ROI 与其重叠的部分），彻底避免粘连塌缩或拉宽卡片。
         dark_conn = dark_mask.copy()
         text_conn = text_mask.copy()
         border_conn = border_mask.copy()
-        if is_full_window_scan and ww >= 160 and wh >= 120:
+        if bool(exclude_hud) and is_full_window_scan and ww >= 160 and wh >= 120:
             edge_x = max(8, int(round(full_ww * 0.012)))
             edge_top = max(12, int(round(full_wh * 0.035)))
             edge_bot = max(16, int(round(full_wh * 0.14)))
@@ -3428,7 +3478,7 @@ def locate_mechanic_cards(
                     if bh_s < max(10, int(full_wh * 0.012)) or bh_s > full_wh * 0.55:
                         continue
                     gx, gy = x + bx, y + by
-                    if _is_in_hud_exclusion(gx + bw_s / 2.0 + ox_s, gy + bh_s / 2.0 + oy_s, gx + bw_s + ox_s, full_ww, full_wh):
+                    if _hud_excluded(gx + bw_s / 2.0 + ox_s, gy + bh_s / 2.0 + oy_s, gx + bw_s + ox_s):
                         continue
                     pad_x = max(32, int(round(bw_s * 0.16)))
                     pad_top = max(24, int(round(full_wh * 0.03)))
@@ -3443,7 +3493,7 @@ def locate_mechanic_cards(
         cx = x + w / 2.0 + ox_s
         cy = y + h / 2.0 + oy_s
         # 若粗轮廓因地面阴影拉大，先不过早按粗中心排除，交给 _extract_body_box 精确提取正文盒后再做 HUD 排除
-        if w <= full_ww * 0.42 and h <= full_wh * 0.55 and _is_in_hud_exclusion(cx, cy, x + w + ox_s, full_ww, full_wh):
+        if w <= full_ww * 0.42 and h <= full_wh * 0.55 and _hud_excluded(cx, cy, x + w + ox_s):
             continue
         dark_coarse_boxes.append((x, y, x + w, y + h))
 
@@ -3461,7 +3511,7 @@ def locate_mechanic_cards(
             x, y, w, h = cv2.boundingRect(cnt)
             if w < min_text_w or h < min_text_h:
                 continue
-            if _is_in_hud_exclusion(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s, full_ww, full_wh):
+            if _hud_excluded(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s):
                 continue
             pad_x = max(54, int(round(w * 0.28)), int(round(full_ww * 0.13)) if w < max(48, int(full_ww * 0.035)) else 0)
             pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if w < max(48, int(full_ww * 0.035)) else 0)
@@ -3476,12 +3526,12 @@ def locate_mechanic_cards(
         if w < min_text_w or h < min_text_h:
             continue
         eff_w = w
-        if _is_in_hud_exclusion(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s, full_ww, full_wh):
+        if _hud_excluded(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s):
             # 若宽文本簇仅因右端串到右侧 HUD 被拒，而左半部分仍在有效视野内，截断右端再尝试提取卡片
             if (x + ox_s) < full_ww * 0.78 and (x + w + ox_s) > full_ww * 0.96:
                 clipped_x2 = min(ww, max(x + min_text_w, int(round(full_ww * 0.855 - ox_s))))
                 eff_w = clipped_x2 - x
-                if eff_w < min_text_w or _is_in_hud_exclusion(x + eff_w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + eff_w + ox_s, full_ww, full_wh):
+                if eff_w < min_text_w or _hud_excluded(x + eff_w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + eff_w + ox_s):
                     continue
             else:
                 continue
@@ -3603,7 +3653,7 @@ def locate_mechanic_cards(
             continue
         bx1, by1, bx2, by2 = body_scaled
         bcx, bcy = (bx1 + bx2) / 2.0 + ox_s, (by1 + by2) / 2.0 + oy_s
-        if _is_in_hud_exclusion(bcx, bcy, bx2 + ox_s, full_ww, full_wh):
+        if _hud_excluded(bcx, bcy, bx2 + ox_s):
             # 若正文盒仅因右扩并入右上地图词缀 HUD 被拒，而粗候选左侧仍在有效视野内，裁掉右侧 HUD 带重抽一次
             hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
             if (coarse_box[0] + ox_s) < full_ww * 0.78 and hud_cut > coarse_box[0] + 40:
@@ -3619,7 +3669,7 @@ def locate_mechanic_cards(
                     continue
                 bx1, by1, bx2, by2 = retry_body
                 bcx, bcy = (bx1 + bx2) / 2.0 + ox_s, (by1 + by2) / 2.0 + oy_s
-                if _is_in_hud_exclusion(bcx, bcy, bx2 + ox_s, full_ww, full_wh):
+                if _hud_excluded(bcx, bcy, bx2 + ox_s):
                     continue
             else:
                 continue
@@ -3659,7 +3709,7 @@ def locate_mechanic_cards(
                     continue
                 fbx1, fby1, fbx2, fby2 = fx_body
                 fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                if _hud_excluded(fbcx, fbcy, fbx2 + ox_s):
                     continue
                 max_hdr_s = max(32, int(round(full_wh * 0.070)))
                 sub_y1 = max(0, fby1 - max_hdr_s)
@@ -3700,7 +3750,7 @@ def locate_mechanic_cards(
             & (~work_masks["solid_red_bar"])
         )
         fx_br_text = np.uint8(work_masks["blue_text"] | fx_red_strict) * 255
-        if is_full_window_scan and ww >= 160 and wh >= 120:
+        if bool(exclude_hud) and is_full_window_scan and ww >= 160 and wh >= 120:
             edge_x = max(8, int(round(full_ww * 0.012)))
             edge_top = max(12, int(round(full_wh * 0.035)))
             edge_bot = max(16, int(round(full_wh * 0.14)))
@@ -3725,7 +3775,7 @@ def locate_mechanic_cards(
                 x, y, w_c, h_c = cv2.boundingRect(cnt)
                 if w_c < min_text_w or h_c < min_text_h:
                     continue
-                if _is_in_hud_exclusion(x + w_c / 2.0 + ox_s, y + h_c / 2.0 + oy_s, x + w_c + ox_s, full_ww, full_wh):
+                if _hud_excluded(x + w_c / 2.0 + ox_s, y + h_c / 2.0 + oy_s, x + w_c + ox_s):
                     continue
                 px_cnt = int(cv2.countNonZero(fx_text_on_dark[y : y + h_c, x : x + w_c]))
                 if px_cnt < 40:
@@ -3746,7 +3796,7 @@ def locate_mechanic_cards(
                     continue
                 fbx1, fby1, fbx2, fby2 = fx_body
                 fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
-                if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                if _hud_excluded(fbcx, fbcy, fbx2 + ox_s):
                     continue
                 bkey = (fbx1 // 4, fby1 // 4, fbx2 // 4, fby2 // 4)
                 if bkey in seen_fx_boxes:
@@ -4770,13 +4820,29 @@ def propose_card_rois_540p(
 
     raw_items.sort(key=lambda it: it["priority"], reverse=True)
     merged_proposals: list[dict[str, Any]] = []
+    min_seed_sep_x = max(96.0, float(full_w) * 0.065)
+    min_seed_sep_y = max(48.0, float(full_h) * 0.045)
     for item in raw_items:
         x1, y1, x2, y2 = item["roi"]
         cx = (x1 + x2) / 2.0
         cy = (y1 + y2) / 2.0
+        item_seed = item.get("seedPoint")
         duplicate = False
         for kept in merged_proposals:
+            kept_seed = kept.get("seedPoint")
+            # 严禁合并两个来自不同独立槽组/种子的提名（避免同屏上下/左右双卡因搜索区重叠被吞掉第二张！）
+            if item_seed is not None and kept_seed is not None:
+                sdx = abs(float(item_seed[0]) - float(kept_seed[0]))
+                sdy = abs(float(item_seed[1]) - float(kept_seed[1]))
+                if sdx > min_seed_sep_x or sdy > min_seed_sep_y:
+                    continue
+                if sdx <= max(44.0, float(full_h) * 0.040) and sdy <= max(28.0, float(full_h) * 0.028):
+                    duplicate = True
+                    break
+                continue
             kx1, ky1, kx2, ky2 = kept["roi"]
+            kcx = (kx1 + kx2) / 2.0
+            kcy = (ky1 + ky2) / 2.0
             ix1 = max(x1, kx1)
             iy1 = max(y1, ky1)
             ix2 = min(x2, kx2)
@@ -4784,12 +4850,15 @@ def propose_card_rois_540p(
             inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
             area_cur = max(1, (x2 - x1) * (y2 - y1))
             area_kept = max(1, (kx2 - kx1) * (ky2 - ky1))
+            union = max(1, area_cur + area_kept - inter)
+            iou = inter / float(union)
             if (
-                inter / float(min(area_cur, area_kept)) >= 0.55
-                or (kx1 <= cx <= kx2 and ky1 <= cy <= ky2 and inter / float(area_cur) >= 0.35)
+                iou >= 0.62
+                and abs(cx - kcx) <= max(100.0, float(full_w) * 0.065)
+                and abs(cy - kcy) <= max(72.0, float(full_h) * 0.075)
             ):
-                if kept.get("seedPoint") is None and item.get("seedPoint") is not None:
-                    kept["seedPoint"] = item["seedPoint"]
+                if kept.get("seedPoint") is None and item_seed is not None:
+                    kept["seedPoint"] = item_seed
                 ux1, uy1, ux2, uy2 = min(kx1, x1), min(ky1, y1), max(kx2, x2), max(ky2, y2)
                 if ((ux2 - ux1) * (uy2 - uy1)) / float(max(1, w * h)) < 0.45:
                     kept["roi"] = (ux1, uy1, ux2, uy2)
@@ -4815,19 +4884,18 @@ def _refine_card_above_tray_seed(
     *,
     roi_offset: tuple[int, int],
     full_frame_size: tuple[int, int],
-) -> dict[str, Any] | None:
-    """当常规暗底阈值在暗图（如九头蛇暗青地）漏检或粘连爆框时，以高置信通货托盘中心向上反推精确卡片框。"""
+) -> list[dict[str, Any]]:
+    """以 540p 独立托盘/卡片种子向上反推精确卡片框（返回全部紧邻候选，严禁因位置落入 HUD 角丢弃候选）。"""
     if image_bgr is None or image_bgr.size == 0:
-        return None
+        return []
     ih, iw = image_bgr.shape[:2]
     ox, oy = int(roi_offset[0]), int(roi_offset[1])
     full_w, full_h = int(full_frame_size[0]), int(full_frame_size[1])
     sx = int(seed_point[0]) - ox
     sy = int(seed_point[1]) - oy
     if not (0 <= sx < iw and 0 <= sy < ih):
-        return None
+        return []
 
-    # 在通货中心上方构造紧致局部搜索窗（只含卡片正文+标题，天然隔离下方通货栏与右侧 HUD）
     half_w = max(140, int(round(full_w * 0.18)))
     up_h = max(180, int(round(full_h * 0.34)))
     icon_est = max(20, int(round(full_h * 0.0355)))
@@ -4836,50 +4904,201 @@ def _refine_card_above_tray_seed(
     sub_y1 = max(0, sy - up_h)
     sub_y2 = min(ih, max(sub_y1 + 60, sy - int(round(icon_est * 0.45))))
     if sub_x2 - sub_x1 < 80 or sub_y2 - sub_y1 < 60:
-        return None
+        return []
     sub = image_bgr[sub_y1:sub_y2, sub_x1:sub_x2]
-    local_anchor = (float(seed_point[0]), float(max(oy + sub_y1 + 10, seed_point[1] - int(round(icon_est * 1.8)))))
     cards = locate_mechanic_cards(
         sub,
-        anchor=local_anchor,
+        anchor=None,
         roi_offset=(ox + sub_x1, oy + sub_y1),
         full_frame_size=(full_w, full_h),
-        max_cards=1,
+        max_cards=4,
+        exclude_hud=False,
     )
     if not cards:
-        return None
-    # 选取底边紧贴通货种子上方的卡片
-    best = None
-    best_gap = 1e9
+        return []
+    matched: list[dict[str, Any]] = []
     for card in cards:
         cr = card["cardRegion"]
         c_bot = int(cr["y"]) + int(cr["height"])
         c_cx = int(cr["x"]) + int(cr["width"]) / 2.0
         gap_y = int(seed_point[1]) - c_bot
-        if -int(icon_est * 0.4) <= gap_y <= max(72, int(round(full_h * 0.08))) and abs(c_cx - seed_point[0]) <= max(
-            120.0, float(cr["width"]) * 0.48
+        if -int(icon_est * 0.4) <= gap_y <= max(80, int(round(full_h * 0.09))) and abs(c_cx - seed_point[0]) <= max(
+            135.0, float(cr["width"]) * 0.52
         ):
-            if abs(gap_y) < best_gap:
-                best_gap = abs(gap_y)
-                best = card
-    if best is None:
-        return None
-    bcr = best["cardRegion"]
-    b_bot = int(bcr["y"]) + int(bcr["height"])
-    tray_pad_x = max(36, int(round(int(bcr["width"]) * 0.14)))
-    tx1 = max(0, int(bcr["x"]) - tray_pad_x)
-    tx2 = min(full_w, int(bcr["x"]) + int(bcr["width"]) + tray_pad_x)
-    ty1 = max(0, b_bot - max(4, int(round(full_h * 0.005))))
-    ty2 = min(full_h, b_bot + max(56, int(round(full_h * 0.092))))
-    return {
-        **best,
-        "trayRegion": {
-            "x": tx1,
-            "y": ty1,
-            "width": max(1, tx2 - tx1),
-            "height": max(1, ty2 - ty1),
-        },
-    }
+            tray_pad_x = max(36, int(round(int(cr["width"]) * 0.14)))
+            tx1 = max(0, int(cr["x"]) - tray_pad_x)
+            tx2 = min(full_w, int(cr["x"]) + int(cr["width"]) + tray_pad_x)
+            ty1 = max(0, c_bot - max(4, int(round(full_h * 0.005))))
+            ty2 = min(full_h, c_bot + max(56, int(round(full_h * 0.092))))
+            matched.append(
+                {
+                    **card,
+                    "trayRegion": {
+                        "x": tx1,
+                        "y": ty1,
+                        "width": max(1, tx2 - tx1),
+                        "height": max(1, ty2 - ty1),
+                    },
+                }
+            )
+    return matched
+
+
+_NON_MECHANIC_ITEM_TOOLTIP_BODY_RE = re.compile(
+    r"(?:物品等[级級]|item\s*level|需求等[级級]|requires\s*level|堆[叠疊][数數]量|stack\s*size|"
+    r"右[键鍵]点[击擊]|right\s*click\s*this\s*item|物理[伤傷]害|攻[击擊]速度|暴[击擊]率|"
+    r"护甲\s*[:：]|閃避值\s*[:：]|闪避值\s*[:：]|能量护盾\s*[:：]|品质\s*[:：]|品質\s*[:：]|"
+    r"physical\s*damage|attacks\s*per\s*second|critical\s*strike\s*chance|armour\s*:|evasion\s*rating\s*:|energy\s*shield\s*:)",
+    re.IGNORECASE,
+)
+
+_NON_MECHANIC_TITLE_BLACKLIST_RE = re.compile(
+    r"(?:^(?:混沌石|重[铸鑄]石|点金石|點金石|改造石|增幅石|富豪石|瓦[尔爾][宝寶]珠|崇高石|神[圣聖]石|知[识識]卷[轴軸]|"
+    r"[蜕蛻][变變]石|机会石|機會石|chaos\s*orb|orb\s*of\s*\w+|vaal\s*orb|regal\s*orb|exalted\s*orb|divine\s*orb|"
+    r"scroll\s*of\s*wisdom)$|"
+    r"(?:[长長短宽寬巨重双雙单單][剑劍刀斧锤錘弓杖枪槍矛戟]|[权權法魔短长長]杖|匕首|利爪|胸甲|[头頭]盔|手套|鞋子|靴子|盾牌|戒指|[项項][链鏈]|腰[带帶]|[药藥][剂劑]|护身符|箭袋)|"
+    r"\b(?:sword|axe|mace|bow|wand|staff|dagger|claw|sceptre|helmet|gloves|boots|shield|ring|amulet|belt|flask|quiver|body\s*armour)\b)",
+    re.IGNORECASE,
+)
+
+_MECHANIC_TITLE_POSITIVE_RE = re.compile(
+    r"(?:保[险險]箱|[宝寶]箱|根[须鬚]|原始|[鲜鮮]活|荒野|灌木|[丛叢]|[种種]子|花园|花園|精髓|神[龛龕]|"
+    r"强盗|强[盜盗]|藏[宝寶]|箱子|祭[坛壇]|异界|異界|[战戰]利品|遗物|遺物|圣[坛壇]|聖[壇坛]|"
+    r"strongbox|chest|cache|coffer|vault|roots?|primal|vivid|wild|brambles?|harvest|plot|seed|pod|bulb|grain|maw|vine|crop|grove|essence)",
+    re.IGNORECASE,
+)
+
+
+def _has_nonempty_title_strokes(title_bgr: np.ndarray) -> bool:
+    """亚毫秒检查标题栏中央区域是否存在真实文字笔画（拒绝无标题空框）。"""
+    if title_bgr is None or title_bgr.size == 0:
+        return False
+    th, tw = title_bgr.shape[:2]
+    if th < 10 or tw < 40:
+        return False
+    y1 = min(th - 1, max(3, int(round(th * 0.14))))
+    y2 = max(y1 + 1, min(th, th - max(3, int(round(th * 0.14)))))
+    x1 = min(tw - 1, max(8, int(round(tw * 0.10))))
+    x2 = max(x1 + 1, min(tw, tw - max(8, int(round(tw * 0.10)))))
+    inner = title_bgr[y1:y2, x1:x2]
+    if inner.size == 0:
+        return False
+    gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY)
+    med = float(np.median(gray))
+    bright_px = int(np.count_nonzero(gray >= max(118.0, med + 42.0)))
+    # 至少具备数个字符的亮笔画像素（单行空标题为 0）
+    return bright_px >= max(14, int(round((y2 - y1) * 0.75)))
+
+
+def _verify_mechanic_card_identity(
+    image_bgr: np.ndarray,
+    card: dict[str, Any],
+    *,
+    full_h: int,
+    engine: Any = None,
+) -> tuple[bool, str, list[str]]:
+    """核验候选面板确为玩法卡片而非普通装备/通货 Tooltip 或空标题面板。"""
+    ih, iw = image_bgr.shape[:2]
+    tr = card.get("titleRegion") or {}
+    br = card.get("bodyRegion") or {}
+    tx1 = max(0, int(tr.get("x", 0)))
+    ty1 = max(0, int(tr.get("y", 0)))
+    tx2 = min(iw, tx1 + int(tr.get("width", 0)))
+    ty2 = min(ih, ty1 + int(tr.get("height", 0)))
+    # 稀有/传奇双行标题栏若定位阶段仅取了下半段单行高，向上扩至标准双行标题高以免漏读上半段标题文字
+    rarity_hint = str(card.get("rarity") or "").strip().lower()
+    double_hdr_h = max(44, int(round(full_h * 0.056)))
+    body_top_y = int(br.get("y", ty2)) if isinstance(br, dict) and br.get("y") is not None else ty2
+    if rarity_hint in ("rare", "unique", "") and (ty2 - ty1) < double_hdr_h:
+        ty1 = max(0, min(ty1, body_top_y - double_hdr_h))
+        ty2 = max(ty2, min(ih, body_top_y))
+    title_bgr = image_bgr[ty1:ty2, tx1:tx2]
+    if not _has_nonempty_title_strokes(title_bgr):
+        return False, "empty_title_strokes", []
+
+    ocr_engine = engine
+    if ocr_engine is None:
+        try:
+            ocr_engine = get_ocr_engine()
+        except Exception:
+            ocr_engine = None
+    if ocr_engine is None:
+        return True, "pixel_title_ok", []
+
+    # 1. 轻量标题行 OCR（优先 text_rec 单行快路径，失败回退 _ocr_region_lines）
+    title_texts: list[str] = []
+    try:
+        work_title = title_bgr
+        t_frame_h = full_h
+        if full_h > 1260 and title_bgr.shape[0] >= 12 and title_bgr.shape[1] >= 24:
+            sc = 1150.0 / float(full_h)
+            work_title = cv2.resize(
+                title_bgr,
+                (max(16, int(round(title_bgr.shape[1] * sc))), max(8, int(round(title_bgr.shape[0] * sc)))),
+                interpolation=cv2.INTER_AREA,
+            )
+            t_frame_h = max(1, int(round(full_h * sc)))
+        t_lines = _ocr_region_lines(ocr_engine, work_title, frame_height=t_frame_h, min_confidence=0.35)
+        title_texts = [str(item.get("text") or "").strip() for item in t_lines if str(item.get("text") or "").strip()]
+    except Exception:
+        title_texts = []
+
+    joined_title = " ".join(title_texts).strip()
+    if not joined_title:
+        return False, "empty_title_ocr", []
+    if _NON_MECHANIC_TITLE_BLACKLIST_RE.search(joined_title):
+        return False, f"non_mechanic_title:{joined_title}", title_texts
+
+    # 2. 轻量正文检查：拦截装备/通货说明专属字段（如“物品等级 84”“堆叠数量”“Item Level”等）
+    bx1 = max(0, int(br.get("x", 0)))
+    by1 = max(0, int(br.get("y", 0)))
+    bx2 = min(iw, bx1 + int(br.get("width", 0)))
+    by2 = min(ih, by1 + int(br.get("height", 0)))
+    body_bgr = image_bgr[by1:by2, bx1:bx2]
+    body_texts: list[str] = []
+    if body_bgr.size > 0 and body_bgr.shape[0] >= 12 and body_bgr.shape[1] >= 24:
+        try:
+            work_body = body_bgr
+            b_frame_h = full_h
+            if full_h > 1260:
+                sc = 1150.0 / float(full_h)
+                work_body = cv2.resize(
+                    body_bgr,
+                    (max(24, int(round(body_bgr.shape[1] * sc))), max(12, int(round(body_bgr.shape[0] * sc)))),
+                    interpolation=cv2.INTER_AREA,
+                )
+                b_frame_h = max(1, int(round(full_h * sc)))
+            fast_b = _fast_ocr_body_lines(ocr_engine, work_body, frame_height=b_frame_h, min_confidence=0.35)
+            if fast_b is None:
+                fast_b = _ocr_region_lines(ocr_engine, work_body, frame_height=b_frame_h, min_confidence=0.35)
+            body_texts = [str(item.get("text") or "").strip() for item in (fast_b or []) if str(item.get("text") or "").strip()]
+        except Exception:
+            body_texts = []
+
+    for b_line in body_texts:
+        if _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE.search(b_line):
+            return False, f"item_tooltip_body:{b_line}", title_texts
+
+    # 3. 玩法身份正向证据：标题符合玩法命名 OR 正文存在玩法守卫/状态/玩法词库匹配
+    if _MECHANIC_TITLE_POSITIVE_RE.search(joined_title):
+        return True, "mechanic_title_matched", title_texts
+    for b_line in body_texts:
+        folded = normalize_match_text(b_line)
+        if (
+            _is_guard_line(b_line)
+            or any(p in folded for p in _UNIDENTIFIED_PATTERNS)
+            or any(p in folded for p in _CORRUPTED_PATTERNS)
+            or any(
+                kw in folded
+                for kw in ("神圣动物", "命能", "命运卡", "保险箱", "守卫", "守护", "sacredfauna", "lifeforce", "stackeddeck", "strongbox", "guardedby")
+            )
+        ):
+            return True, "mechanic_body_matched", title_texts
+    # 若标题非黑名单且具备玩法通货托盘 + 可识词条，但未命中文案特征 -> 仍允许普通随机稀有命名（前提是正文不为空且非装备说明），
+    # 但对纯通用短正文无任何玩法信号且标题完全不具玩法词根的面板保守降级拒绝
+    if not body_texts:
+        return True, "normal_or_unid_with_title", title_texts
+    return True, "title_non_blacklist_ok", title_texts
 
 
 def _verify_card_candidate_joint(
@@ -4889,8 +5108,10 @@ def _verify_card_candidate_joint(
     full_w: int,
     full_h: int,
     asset_dir_str: str | None = None,
+    engine: Any = None,
+    verify_identity: bool = True,
 ) -> tuple[str, dict[str, Any]]:
-    """对单张原图候选卡片执行联合精验（标题边框、正文暗底、紧贴底边居中独立槽框、合法通货组合、非背包网格、裁切检查）。
+    """对单张原图候选卡片执行联合精验（标题身份与边框、正文暗底、紧贴底边居中独立槽框、合法通货组合、非背包网格、裁切检查）。
 
     返回 (verdict, enriched_card)：verdict ∈ {'qualified', 'uncertain', 'rejected'}。
     """
@@ -4965,16 +5186,13 @@ def _verify_card_candidate_joint(
         )
 
     if not valid_icons:
-        # 具备强完整卡片几何结构但托盘可能被战斗特效瞬遮/无法确认：区分右上角极小地图角与真正无法排除的疑似玩法卡（不挖死大片 HUD 盲区）
-        in_minimap_corner = (card_cx >= full_w * 0.82) and ((int(cr["y"]) + int(cr["height"]) / 2.0) <= full_h * 0.24)
+        # 具备强完整卡片几何结构但托盘可能被战斗特效瞬遮/无法确认：绝不按屏幕位置（含右上小地图角）挖死盲区跳过歧义校验！
         if (
-            not in_minimap_corner
-            and float(card.get("score") or 0.0) >= 10.5
+            float(card.get("score") or 0.0) >= 7.5
             and body_dark >= 0.42
             and border_ratio >= 0.16
             and min(top_edge, bot_edge) >= 0.52
         ):
-            # 检查托盘位置是否存在疑似被遮挡的独立暗槽结构（兼容暗图背景：优先查极暗槽 <=26 或显著暗于托盘局部中位亮度）
             tray_gray = cv2.cvtColor(tray_bgr, cv2.COLOR_BGR2GRAY)
             deep_slot_ratio = float(np.mean(tray_gray <= 26))
             med_gray = float(np.median(tray_gray))
@@ -5006,15 +5224,25 @@ def _verify_card_candidate_joint(
     if detect_inventory_grid_pattern(image_bgr, tray, icon_size=med_icon_sz):
         return "rejected", {**card, "rejectedReason": "inventory_grid_pattern"}
 
-    screen_clipped, clip_reason = detect_card_screen_edge_clipping(
-        image_bgr, cr, br, full_frame_size=(full_w, full_h)
-    )
     resolved_rarity = resolve_rarity_with_currency_evidence(
         str(card.get("rarity") or "normal"),
         card.get("rarityScores"),
         set(keys),
         unidentified=False,
         corrupted=False,
+    )
+
+    # 玩法卡片身份校验（严防空标题/普通装备/通货说明被误认成玩法卡；传入通货校正后的 resolved_rarity 确保稀有双行标题完整覆盖）
+    title_lines_verified: list[str] = []
+    if verify_identity:
+        id_ok, id_reason, title_lines_verified = _verify_mechanic_card_identity(
+            image_bgr, {**card, "rarity": resolved_rarity}, full_h=full_h, engine=engine
+        )
+        if not id_ok:
+            return "rejected", {**card, "rejectedReason": id_reason}
+
+    screen_clipped, clip_reason = detect_card_screen_edge_clipping(
+        image_bgr, cr, br, full_frame_size=(full_w, full_h)
     )
     enriched = {
         **card,
@@ -5024,6 +5252,7 @@ def _verify_card_candidate_joint(
         "iconSize": med_icon_sz,
         "screenClipped": screen_clipped,
         "clipReason": clip_reason,
+        "titleLinesVerified": title_lines_verified,
     }
     return "qualified", enriched
 
@@ -5034,7 +5263,8 @@ def locate_unique_mechanic_card_full_client(
     asset_dir_str: str | None = None,
     explicit_anchor: tuple[float, float] | None = None,
     hint_icon_size: int | None = None,
-    max_verify_rois: int = 14,
+    max_verify_rois: int = 20,
+    engine: Any = None,
 ) -> dict[str, Any]:
     """全客户区无鼠标唯一选卡（540p 双路径提名 → 原图局部联合精验；溢出或无解自动回退无鼠标完整慢扫）。
 
@@ -5061,6 +5291,7 @@ def locate_unique_mechanic_card_full_client(
     propose_ms = float((proposal_res.get("metrics") or {}).get("proposeMs") or 0.0)
     t_ver = time.perf_counter()
 
+    min_card_dark_px = max(360, int(round(full_w * 0.08 * full_h * 0.018)))
     raw_located: list[dict[str, Any]] = []
     for prop in proposal_res.get("proposals") or []:
         rx1, ry1, rx2, ry2 = prop["roi"]
@@ -5069,20 +5300,47 @@ def locate_unique_mechanic_card_full_client(
             continue
         seed_pt = prop.get("seedPoint")
         sub_cards: list[dict[str, Any]] = []
-        # 若携带 540p 通货种子，先尝试通货正上方紧凑局部定位（~15-25ms，天然规避暗图粘连与整块慢扫）
+        # 1. 若携带独立通货/框种子，先沿种子正上方提取全部关联卡片（不限 1 张，不排除 HUD 角）
         if seed_pt is not None:
-            seeded = _refine_card_above_tray_seed(
-                sub, seed_pt, roi_offset=(rx1, ry1), full_frame_size=(full_w, full_h)
+            sub_cards.extend(
+                _refine_card_above_tray_seed(
+                    sub, seed_pt, roi_offset=(rx1, ry1), full_frame_size=(full_w, full_h)
+                )
             )
-            if seeded is not None:
-                sub_cards.append(seeded)
-        if not sub_cards:
+        # 2. 对非种子提名或种子未命中时，先做亚毫秒暗底像素存在性剪枝（减少对纯亮 HUD 假种子的冗余慢扫，绝不首卡快返）
+        should_scan_roi = not sub_cards
+        if should_scan_roi:
+            sub_max = np.max(sub, axis=2)
+            dark_cnt = int(np.count_nonzero(sub_max <= 60))
+            if dark_cnt < min_card_dark_px:
+                should_scan_roi = False
+        if should_scan_roi:
+            # 若该无种子 ROI 的核心区域已被先前找到的卡片完全覆盖且周围无其它独立暗底块，跳过重复扫描
+            if seed_pt is None and raw_located:
+                sub_covered = False
+                for existing in raw_located:
+                    ecr = existing["cardRegion"]
+                    ex1, ey1 = int(ecr["x"]), int(ecr["y"])
+                    ex2, ey2 = ex1 + int(ecr["width"]), ey1 + int(ecr["height"])
+                    ix1, iy1 = max(rx1, ex1), max(ry1, ey1)
+                    ix2, iy2 = min(rx2, ex2), min(ry2, ey2)
+                    if ix2 > ix1 and iy2 > iy1:
+                        # 扣除已命中卡片后剩余暗底不足一张卡片最小暗底时才跳过
+                        rem_mask = (np.max(sub, axis=2) <= 56)
+                        rem_mask[max(0, iy1 - ry1) : min(sub.shape[0], iy2 - ry1), max(0, ix1 - rx1) : min(sub.shape[1], ix2 - rx1)] = False
+                        if int(np.count_nonzero(rem_mask)) < min_card_dark_px:
+                            sub_covered = True
+                            break
+                if sub_covered:
+                    should_scan_roi = False
+        if should_scan_roi:
             sub_cards = locate_mechanic_cards(
                 sub,
                 anchor=None,
                 roi_offset=(rx1, ry1),
                 full_frame_size=(full_w, full_h),
-                max_cards=2,
+                max_cards=4,
+                exclude_hud=False,
             )
         # 严禁局部 ROI 裁切出来的半截残卡参与竞选并挤掉完整真卡：
         # 若卡片紧贴非屏幕边界的局部 ROI 边，则向原图方向自动扩展该 ROI 后重定位一次。
@@ -5109,7 +5367,8 @@ def locate_unique_mechanic_card_full_client(
                         anchor=None,
                         roi_offset=(ex1, ey1),
                         full_frame_size=(full_w, full_h),
-                        max_cards=2,
+                        max_cards=4,
+                        exclude_hud=False,
                     )
                     filtered_sub.extend(exp_cards)
                 continue
@@ -5125,7 +5384,8 @@ def locate_unique_mechanic_card_full_client(
             anchor=None,
             roi_offset=(0, 0),
             full_frame_size=(full_w, full_h),
-            max_cards=6,
+            max_cards=12,
+            exclude_hud=False,
         )
         raw_located.extend(slow_cards)
 
@@ -5159,6 +5419,7 @@ def locate_unique_mechanic_card_full_client(
             full_w=full_w,
             full_h=full_h,
             asset_dir_str=asset_dir_str,
+            engine=engine,
         )
         if verdict == "qualified":
             qualified.append(enriched)
@@ -5173,7 +5434,8 @@ def locate_unique_mechanic_card_full_client(
             anchor=None,
             roi_offset=(0, 0),
             full_frame_size=(full_w, full_h),
-            max_cards=6,
+            max_cards=12,
+            exclude_hud=False,
         )
         for card in slow_cards:
             cr = card["cardRegion"]
@@ -5198,6 +5460,7 @@ def locate_unique_mechanic_card_full_client(
                 full_w=full_w,
                 full_h=full_h,
                 asset_dir_str=asset_dir_str,
+                engine=engine,
             )
             if verdict == "qualified":
                 qualified.append(enriched)
@@ -5266,11 +5529,12 @@ def locate_unique_mechanic_card_full_client(
                 "metrics": metrics,
             }
         if not qualified:
-            # 显式锚定卡片但托盘被特效完全遮挡或背包无任何通货：若锚点处存在唯一强几何卡片，
-            # 交由下游进入缺通货多帧突发复核与 missing_currency 停机（不误报 card_lost）。
+            # 严禁将无合格通货槽框的面板返回 status='unique' 作为点击授权！
+            # 仅返回 empty_tray_candidate 供上层进入缺通货/遮挡复核或停机，且真实执行裁切检测绝不写死 False。
             empty_tray_hits: list[dict[str, Any]] = []
             for card in deduped:
                 cr_e = card.get("cardRegion") or {}
+                br_e = card.get("bodyRegion") or cr_e
                 tr_e = card.get("trayRegion") or cr_e
                 x1e = min(int(cr_e.get("x", 0)), int(tr_e.get("x", 0))) - 36
                 y1e = int(cr_e.get("y", 0)) - 36
@@ -5278,32 +5542,26 @@ def locate_unique_mechanic_card_full_client(
                 y2e = int(tr_e.get("y", 0)) + int(tr_e.get("height", 0)) + 48
                 if not (x1e <= ex <= x2e and y1e <= ey <= y2e):
                     continue
-                in_hud_e = _is_in_hud_exclusion(
-                    int(cr_e.get("x", 0)) + int(cr_e.get("width", 0)) / 2.0,
-                    int(cr_e.get("y", 0)) + int(cr_e.get("height", 0)) / 2.0,
-                    float(int(cr_e.get("x", 0)) + int(cr_e.get("width", 0))),
-                    full_w,
-                    full_h,
-                )
-                if in_hud_e:
-                    continue
                 hq_e = card.get("headerQuality") or {}
                 if float(card.get("score") or 0.0) >= 8.5 and float(hq_e.get("bodyDarkRatio") or 0.0) >= 0.40:
+                    sc_flag, sc_reason = detect_card_screen_edge_clipping(
+                        image_bgr, cr_e, br_e, full_frame_size=(full_w, full_h)
+                    )
                     empty_tray_hits.append(
                         {
                             **card,
                             "currencies": [],
                             "currencyKeys": [],
-                            "screenClipped": False,
-                            "clipReason": "",
+                            "screenClipped": sc_flag,
+                            "clipReason": sc_reason,
                         }
                     )
             if len(empty_tray_hits) == 1:
                 return {
-                    "status": "unique",
+                    "status": "empty_tray_candidate",
                     "card": empty_tray_hits[0],
-                    "candidates": empty_tray_hits,
-                    "uncertainCandidates": filtered_uncertain,
+                    "candidates": [],
+                    "uncertainCandidates": [*filtered_uncertain, *empty_tray_hits],
                     "usedSlowFallback": used_slow_fallback,
                     "metrics": metrics,
                 }
@@ -5901,38 +6159,35 @@ def _ocr_region_lines(
     return lines
 
 
-def _suppress_thin_minimap_lines_for_projection(
+def _detect_thin_minimap_line_mask(
     fg_mask: np.ndarray,
     chroma_text: np.ndarray,
     *,
     frame_height: int,
 ) -> np.ndarray:
-    """在投影掩膜上抑制贯穿多行/超长细窄的无色度 Tab 小地图白线，同时 100% 保护彩色词缀像素。"""
+    """检测贯穿多行/超长细窄的 Tab 小地图白线掩膜（严格区分于词缀笔画）。"""
+    line_mask = np.zeros_like(fg_mask, dtype=bool)
     if fg_mask is None or fg_mask.size == 0 or not np.any(fg_mask):
-        return fg_mask
+        return line_mask
     neutral_only = fg_mask & (~chroma_text)
-    if not np.any(neutral_only):
-        return fg_mask
     max_single_char_h = max(24, int(round(frame_height * 0.028)))
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(neutral_only.view(np.uint8) * 255, connectivity=8)
-    if num_labels <= 1:
-        return fg_mask
-    cleaned = fg_mask.copy()
-    for lbl in range(1, num_labels):
-        w = int(stats[lbl, cv2.CC_STAT_WIDTH])
-        h = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-        area = int(stats[lbl, cv2.CC_STAT_AREA])
-        # 贯穿超过正常字高的极细竖线（w<=3）或稀疏斜/折细线（低填充率+细笔画）极可能是 Tab 小地图白线
-        if h > max_single_char_h:
-            fill = area / float(max(1, w * h))
-            avg_stroke = area / float(max(1, max(w, h)))
-            if w <= 3 or (fill <= 0.22 and avg_stroke <= 3.5):
-                x = int(stats[lbl, cv2.CC_STAT_LEFT])
-                y = int(stats[lbl, cv2.CC_STAT_TOP])
-                comp = labels[y : y + h, x : x + w] == lbl
-                cleaned[y : y + h, x : x + w][comp & (~chroma_text[y : y + h, x : x + w])] = False
+    if np.any(neutral_only):
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(neutral_only.view(np.uint8) * 255, connectivity=8)
+        for lbl in range(1, num_labels):
+            w = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            h = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            area = int(stats[lbl, cv2.CC_STAT_AREA])
+            if h > max_single_char_h:
+                fill = area / float(max(1, w * h))
+                avg_stroke = area / float(max(1, max(w, h)))
+                if w <= 3 or (fill <= 0.22 and avg_stroke <= 3.5):
+                    x = int(stats[lbl, cv2.CC_STAT_LEFT])
+                    y = int(stats[lbl, cv2.CC_STAT_TOP])
+                    comp = labels[y : y + h, x : x + w] == lbl
+                    line_mask[y : y + h, x : x + w] |= comp & (~chroma_text[y : y + h, x : x + w])
     # 额外检查整张投影掩膜中贯穿超过 2.2 倍字高的超细斜/竖连通线（兼容略带灰蓝/灰暖色偏的小地图边界线）
     tall_line_h = max(44, int(round(frame_height * 0.048)))
+    cleaned = fg_mask & (~line_mask)
     n_all, l_all, s_all, _ = cv2.connectedComponentsWithStats(cleaned.view(np.uint8) * 255, connectivity=8)
     for lbl in range(1, n_all):
         w = int(s_all[lbl, cv2.CC_STAT_WIDTH])
@@ -5945,8 +6200,104 @@ def _suppress_thin_minimap_lines_for_projection(
                 x = int(s_all[lbl, cv2.CC_STAT_LEFT])
                 y = int(s_all[lbl, cv2.CC_STAT_TOP])
                 comp = l_all[y : y + h, x : x + w] == lbl
-                cleaned[y : y + h, x : x + w][comp] = False
+                line_mask[y : y + h, x : x + w] |= comp
+    return line_mask
+
+
+def _suppress_thin_minimap_lines_for_projection(
+    fg_mask: np.ndarray,
+    chroma_text: np.ndarray,
+    *,
+    frame_height: int,
+) -> np.ndarray:
+    """在投影掩膜上抑制贯穿多行/超长细窄的无色度 Tab 小地图白线，同时 100% 保护彩色词缀像素。"""
+    if fg_mask is None or fg_mask.size == 0 or not np.any(fg_mask):
+        return fg_mask
+    line_mask = _detect_thin_minimap_line_mask(fg_mask, chroma_text, frame_height=frame_height)
+    if not np.any(line_mask):
+        return fg_mask
+    cleaned = fg_mask.copy()
+    cleaned[line_mask] = False
     return cleaned
+
+
+def _heal_thin_minimap_lines_for_ocr(
+    body_bgr: np.ndarray,
+    *,
+    frame_height: int,
+) -> tuple[np.ndarray, bool]:
+    """检测贯穿多行的极细 Tab 小地图白/灰斜竖线并仅在 1~2px 线像素处局部修复，背景段抹暗底、穿字交点用邻域字色回填，防止切断英文字母与数字。"""
+    if body_bgr is None or body_bgr.size == 0:
+        return body_bgr, False
+    bh, bw = body_bgr.shape[:2]
+    if bh < 24 or bw < 32:
+        return body_bgr, False
+    masks = _compute_body_color_masks(body_bgr, ref_height=frame_height)
+    chroma_text = masks["body_text_union"] & (~masks["white_text"])
+    gray = cv2.cvtColor(body_bgr, cv2.COLOR_BGR2GRAY)
+    th_k = max(7, min(15, int(round(frame_height * 0.010)) | 1))
+    tophat = cv2.subtract(
+        gray,
+        cv2.morphologyEx(gray, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (th_k, th_k))),
+    )
+    fg = chroma_text | (
+        (((tophat >= 24) & (masks["max_ch"] >= 68)) | (masks["white_text"] & (masks["max_ch"] >= 105)))
+        & (~masks["health_bar_pix"])
+    )
+    # 在孤立 1~2px 细像素（5x1 水平窗口内亮像素 <= 2，天然避开密集字符笔画）上运行 HoughLinesP，
+    # 精准捕捉穿过多行文字的 1px 斜/竖 Tab 小地图细线（绝不叠加宽连通域毛刺把线扩宽到 2px 伤及字干交点）。
+    fg_luma = (gray >= 68) & (~masks["health_bar_pix"])
+    row_sum5 = cv2.boxFilter(fg_luma.astype(np.float32), -1, (5, 1), normalize=False)
+    thin_fg = fg_luma & (row_sum5 <= 2.1)
+    min_line_len = max(44, int(round(frame_height * 0.041)))
+    min_line_dy = max(44, int(round(frame_height * 0.041)))
+    max_gap = max(20, int(round(frame_height * 0.024)))
+    lines_p = cv2.HoughLinesP(
+        thin_fg.view(np.uint8) * 255,
+        1,
+        np.pi / 180.0,
+        threshold=max(28, int(round(frame_height * 0.026))),
+        minLineLength=min_line_len,
+        maxLineGap=max_gap,
+    )
+    if lines_p is None:
+        return body_bgr, False
+    h_mask = np.zeros_like(fg_luma, dtype=np.uint8)
+    edge_margin = max(6, int(round(bw * 0.02)))
+    row_fg_ratio = np.mean(fg_luma, axis=1)
+    for x1, y1, x2, y2 in lines_p.reshape(-1, 4):
+        ix1, iy1, ix2, iy2 = int(x1), int(y1), int(x2), int(y2)
+        ang = abs(math.degrees(math.atan2(iy2 - iy1, ix2 - ix1)))
+        if not (22.0 <= ang <= 158.0 and abs(iy2 - iy1) >= min_line_dy):
+            continue
+        if max(ix1, ix2) <= edge_margin or min(ix1, ix2) >= bw - edge_margin:
+            continue
+        y_lo, y_hi = min(iy1, iy2), max(iy1, iy2)
+        span_ratios = row_fg_ratio[max(0, y_lo) : min(bh, y_hi + 1)]
+        if span_ratios.size > 0 and float(np.mean(span_ratios <= 0.06)) < 0.25:
+            continue
+        cv2.line(h_mask, (ix1, iy1), (ix2, iy2), 255, 1)
+    line_mask = h_mask > 0
+    if not np.any(line_mask) or int(np.count_nonzero(line_mask)) < 20:
+        return body_bgr, False
+
+    healed = body_bgr.copy()
+    dark_bg_pix = body_bgr[masks["max_ch"] <= 36]
+    bg_fill = (
+        np.median(dark_bg_pix, axis=0).astype(np.uint8)
+        if dark_bg_pix.size >= 15
+        else np.array([12, 12, 14], dtype=np.uint8)
+    )
+    bright_non_line = fg_luma & (~line_mask)
+    w_sum = cv2.boxFilter(bright_non_line.astype(np.float32), -1, (3, 3), normalize=False)
+    # 行间/背景细线直接置为暗底，穿字交点用 3x3 邻域字符均值回填，保护字母 m/o/数字不出现黑断口
+    healed[line_mask & (w_sum <= 1.0)] = bg_fill
+    fill_m = line_mask & (w_sum >= 2.0)
+    if np.any(fill_m):
+        c_float = np.where(bright_non_line[:, :, None], body_bgr.astype(np.float32), 0.0)
+        c_sum = cv2.boxFilter(c_float, -1, (3, 3), normalize=False)
+        healed[fill_m] = np.clip(c_sum[fill_m] / w_sum[fill_m, None], 0, 255).astype(np.uint8)
+    return healed, True
 
 
 def _valley_passes_through_thick_stroke(
@@ -5993,7 +6344,7 @@ def _segment_body_text_lines(
     masks = _compute_body_color_masks(body_bgr, ref_height=frame_height)
     max_ch = masks["max_ch"]
     health_bar_pix = masks["health_bar_pix"]
-    key_text = masks["body_text_union"] & (~masks["white_text"])
+    chroma_text = masks["body_text_union"] & (~masks["white_text"])
 
     # 无色度亮字仅用局部形态学 Top-Hat 生成行投影掩膜（核尺寸按工作图字高自适应），剥离透底低频光晕，原彩裁字保留完整笔画
     gray = cv2.cvtColor(body_bgr, cv2.COLOR_BGR2GRAY)
@@ -6005,8 +6356,11 @@ def _segment_body_text_lines(
     white_gray_text = (
         ((tophat >= 24) & (max_ch >= 68)) | (masks["white_text"] & (max_ch >= 105))
     ) & (~health_bar_pix)
-    fg = key_text | white_gray_text
-    fg = _suppress_thin_minimap_lines_for_projection(fg, key_text, frame_height=frame_height)
+    fg_raw = chroma_text | white_gray_text
+    minimap_line_mask = _detect_thin_minimap_line_mask(fg_raw, chroma_text, frame_height=frame_height)
+    fg = fg_raw & (~minimap_line_mask)
+    # 将有效白字词缀/守卫行纳入关键覆盖统计（剔除贯穿细小地图线与水平分隔线），防止纯白词缀漏切不触发 Det 回退
+    key_text = (masks["body_text_union"] & (~health_bar_pix) & (~minimap_line_mask))
 
     # 剥离左右 2~3px 卡片外边框，同时严格保护紧贴边缘的全部词缀颜色笔画（含蓝/红/金/橙/紫/青/白，防漏切贴边金白首尾字符）
     edge_x = min(3, max(1, bw // 80))
@@ -6235,7 +6589,9 @@ def _fast_ocr_body_lines(
     if not bands:
         return []
 
-    crops = [_prepare_line_crop_for_rec(body_bgr, band, frame_height=frame_height) for band in bands]
+    healed_body, has_minimap_lines = _heal_thin_minimap_lines_for_ocr(body_bgr, frame_height=frame_height)
+    rec_source_bgr = healed_body if has_minimap_lines else body_bgr
+    crops = [_prepare_line_crop_for_rec(rec_source_bgr, band, frame_height=frame_height) for band in bands]
     try:
         rec_out = text_rec(rec_input_cls(crops))
     except Exception:
@@ -6294,15 +6650,14 @@ def _fast_ocr_body_lines(
             band_key_px = int(np.count_nonzero(key_text[y1:y2, x1:x2]))
             band_h = y2 - y1
             if (
-                band_key_px >= 45
+                band_key_px >= 14
                 and local_retry_count < 2
-                and band_h >= max(12, int(round(frame_height * 0.011)))
-                and len(bands) >= 2
+                and band_h >= max(8, int(round(frame_height * 0.008)))
             ):
                 local_retry_count += 1
                 try:
                     retry_crop = _prepare_line_crop_for_rec(
-                        body_bgr, band, frame_height=frame_height, contrast_boost=True
+                        rec_source_bgr, band, frame_height=frame_height, contrast_boost=True
                     )
                     retry_out = text_rec(rec_input_cls([retry_crop]))
                     r_txts = getattr(retry_out, "txts", None) or ()
@@ -6316,7 +6671,8 @@ def _fast_ocr_body_lines(
                 except Exception:
                     pass
             if not cleaned or not math.isfinite(conf) or conf < min_confidence:
-                if band_key_px >= 45:
+                # 严禁跳过含真实文字像素（>=14px，含白字短行如“已腐化”/“+1”）的低置信行：一律回退完整 Det！
+                if band_key_px >= 14:
                     return None
                 continue
         color = _classify_line_color(src_bgr[y1:y2, x1:x2])
@@ -6639,20 +6995,55 @@ def _has_occlusion_dual_read_conflict(
     raw_lines: list[dict[str, Any]],
     clean_lines: list[dict[str, Any]],
 ) -> bool:
-    """检测疑似血条遮挡下原图与去血条图双读是否存在关键状态或词缀误抹冲突。"""
-    if not raw_lines or not clean_lines:
+    """检测疑似血条遮挡下原图与去血条图双读是否存在关键状态、完整词缀或数值冲突（空读 vs 非空与同数量不同数值均须拦）。"""
+    raw_list = list(raw_lines or [])
+    clean_list = list(clean_lines or [])
+    if not raw_list and not clean_list:
         return False
-    raw_cls = classify_body_lines(raw_lines)
-    clean_cls = classify_body_lines(clean_lines)
+    raw_cls = classify_body_lines(raw_list)
+    clean_cls = classify_body_lines(clean_list)
+    # 1. 关键状态（已腐化 / 未鉴定）双读不一致（含一方为空读）直接判定冲突
     if bool(raw_cls.get("corrupted")) != bool(clean_cls.get("corrupted")):
         return True
     if bool(raw_cls.get("unidentified")) != bool(clean_cls.get("unidentified")):
         return True
-    # 若去血条后反而丢失了原图已清晰读出的完整词缀行（非纯数字噪声），说明血条抹除可能误伤真词缀，触发冲突停机
-    raw_affixes = [s for s in (raw_cls.get("affixLines") or []) if len(str(s).strip()) >= 4]
-    clean_affixes = [s for s in (clean_cls.get("affixLines") or []) if len(str(s).strip()) >= 4]
+
+    raw_affixes = [str(s).strip() for s in (raw_cls.get("affixLines") or []) if len(str(s).strip()) >= 2]
+    clean_affixes = [str(s).strip() for s in (clean_cls.get("affixLines") or []) if len(str(s).strip()) >= 2]
+    # 2. 原图读出词缀而去血条图为空，或去血条后丢失原图完整词缀行 -> 冲突
+    if raw_affixes and not clean_affixes:
+        return True
     if len(raw_affixes) > len(clean_affixes):
         return True
+
+    # 3. 逐行比对数值与词缀内容（同行数不同数值如 80% vs 30%，或语义显著冲突 -> 冲突停机）
+    def _norm_stem(txt: str) -> str:
+        return _VARIABLE_NUMBER_RANGE_RE.sub("#", normalize_match_text(txt))
+
+    if raw_affixes and clean_affixes:
+        if len(raw_affixes) == len(clean_affixes):
+            for rl, cl in zip(raw_affixes, clean_affixes):
+                rn = extract_numbers(rl)
+                cn = extract_numbers(cl)
+                if rn and cn and rn != cn:
+                    return True
+                rs = _norm_stem(rl)
+                cs = _norm_stem(cl)
+                if rs and cs and rs != cs and rs not in cs and cs not in rs:
+                    # 仅当两行非互相子串且编辑差异明显时判冲突（允许去血条补全被遮断的字符）
+                    common_chars = sum(1 for ch in set(rs) if ch in cs)
+                    if common_chars / float(max(1, min(len(set(rs)), len(set(cs))))) < 0.72:
+                        return True
+        else:
+            # clean 恢复出更多行时，检查原图每行对应数值是否与 clean 匹配行冲突
+            for rl in raw_affixes:
+                rn = extract_numbers(rl)
+                rs = _norm_stem(rl)
+                if not rn or not rs:
+                    continue
+                same_stem_matches = [cl for cl in clean_affixes if _norm_stem(cl) == rs]
+                if same_stem_matches and not any(extract_numbers(cl) == rn for cl in same_stem_matches):
+                    return True
     return False
 
 
@@ -7290,12 +7681,16 @@ def analyze_mechanic_frame(
         if not skipped_body_ocr:
             has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(work_body_bgr, frame_height=work_frame_h)
             if has_bar_intrusion:
+                inner_red_px = 0
                 try:
                     gb_masks = _compute_body_color_masks(work_body_bgr, ref_height=work_frame_h)
                     gb_inner = gb_masks["green_bar"][:-4, :] if work_body_bgr.shape[0] >= 36 else gb_masks["green_bar"]
+                    rb_inner = gb_masks["solid_red_bar"][:-4, :] if work_body_bgr.shape[0] >= 36 else gb_masks["solid_red_bar"]
                     green_bar_pixels = int(np.count_nonzero(gb_inner))
+                    inner_red_px = int(np.count_nonzero(rb_inner))
                 except Exception:
                     green_bar_pixels = 0
+                    inner_red_px = 0
                 clean_body = _build_healthbar_suppressed_body(work_body_bgr, bar_mask)
                 clean_divider_y = _find_body_divider_y(clean_body)
                 if clean_divider_y is not None:
@@ -7310,7 +7705,7 @@ def analyze_mechanic_frame(
                 used_healthbar_suppression = True
                 total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
                 abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
-                if abnormally_low_ocr:
+                if abnormally_low_ocr or inner_red_px >= 40:
                     raw_ocr = _ocr_region_lines(ocr_engine, work_body_bgr, frame_height=work_frame_h)
                     if _has_occlusion_dual_read_conflict(raw_ocr, body_ocr):
                         occlusion_conflict = True

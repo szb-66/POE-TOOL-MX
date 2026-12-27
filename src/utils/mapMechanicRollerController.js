@@ -53,6 +53,20 @@ export function createMapMechanicRollerController({
   let unsubscribeSettings = null
   let syncTimer = null
   let stoppedEventEpoch = 0
+  let lastStoreConfigSig = ''
+
+  function getStoreConfigSyncSignature(store = null) {
+    const cfg = store?.config
+    if (!cfg || typeof cfg !== 'object') return ''
+    try {
+      return JSON.stringify({
+        config: cfg,
+        allowed: Boolean(canUseGameInput('combat'))
+      })
+    } catch {
+      return ''
+    }
+  }
 
   function getSettingsSyncSignature(settings = null) {
     const s = settings || {}
@@ -88,6 +102,7 @@ export function createMapMechanicRollerController({
       return Promise.resolve({ success: false })
     }
     try {
+      lastStoreConfigSig = getStoreConfigSyncSignature(getStore?.())
       return Promise.resolve(combatApi.syncMechanicRollerRuntime(buildRuntimeSyncPayload())).catch(() => ({
         success: false
       }))
@@ -202,8 +217,13 @@ export function createMapMechanicRollerController({
       }) || null
     }
     if (!unsubscribeStore && typeof store?.$subscribe === 'function') {
+      lastStoreConfigSig = getStoreConfigSyncSignature(store)
       unsubscribeStore = store.$subscribe(() => {
-        scheduleRuntimeSync()
+        const nextConfigSig = getStoreConfigSyncSignature(getStore?.())
+        if (nextConfigSig !== lastStoreConfigSig) {
+          lastStoreConfigSig = nextConfigSig
+          scheduleRuntimeSync()
+        }
       })
     }
     const settings = getSettings?.()

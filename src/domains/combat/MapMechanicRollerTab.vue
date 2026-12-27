@@ -37,7 +37,9 @@
       <div v-else-if="store.status === 'starting'" class="status-banner">
         <el-alert
           type="info"
-          title="正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动全屏定位唯一卡片，期间请勿移动鼠标）"
+          :title="store.config.stopOnMouseMove
+            ? '正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动全屏定位唯一卡片，期间请勿移动鼠标）'
+            : '正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动全屏定位唯一卡片）'"
           show-icon
           :closable="false"
         />
@@ -67,7 +69,7 @@
           <span class="usage-arrow">→</span>
           <span class="usage-step">不限鼠标位置直接按启停热键（全屏唯一锁卡，多卡自动停机）</span>
           <span class="usage-arrow">→</span>
-          <span class="usage-step">自动鉴定并匀速洗词（移鼠或按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
+          <span class="usage-step">自动鉴定并匀速洗词（<template v-if="store.config.stopOnMouseMove">移鼠或</template>按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
         </div>
 
         <el-alert
@@ -101,7 +103,7 @@
               placeholder="如 Alt+R 或 F6"
               @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
             />
-            <span class="hint">游戏内展示玩法卡片后直接按此键即可全屏自动定位唯一卡片并启停（不限鼠标位置，移鼠或按 {{ emergencyShortcut }} 随时急停）</span>
+            <span class="hint">游戏内展示玩法卡片后直接按此键即可全屏自动定位唯一卡片并启停（不限鼠标位置，<template v-if="store.config.stopOnMouseMove">移鼠或</template>按 {{ emergencyShortcut }} 随时急停）</span>
           </div>
         </el-form-item>
       </el-form>
@@ -268,8 +270,8 @@
                   <el-radio-button value="manual">高级手动</el-radio-button>
                 </el-radio-group>
                 <span v-if="store.config.pacingMode !== 'manual'" class="pacing-live-hint">
-                  <template v-if="store.targetBeatMs > 0 || store.measuredBeatMs > 0">
-                    目标 {{ Math.round(store.targetBeatMs || store.measuredBeatMs) }}ms/拍<template v-if="store.measuredBeatMs > 0"> · 实测 {{ Math.round(store.measuredBeatMs) }}ms</template>
+                  <template v-if="store.measuredBeatMs > 0">
+                    实测 {{ Math.round(store.measuredBeatMs) }}ms/拍
                   </template>
                   <template v-else>自适应锁拍 · 命中 0ms 立即停手</template>
                 </span>

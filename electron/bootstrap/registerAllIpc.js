@@ -118,6 +118,12 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
 
   const handles = registerIpcHandlers({
     server: serverMode.server,
+    canUseCombatFeature: () => {
+      const ctx = serverMode.context || serverMode.server
+      if (!ctx) return true
+      if (ctx.id === 'cn') return true
+      return ctx.capabilities?.combat?.gameInputAvailable === true
+    },
     isServerConfirmed: () => serverMode.isServerConfirmed(),
     templateDir: serverMode.dataPath('templates'),
     localizationRuntime: services.localizationRuntime,

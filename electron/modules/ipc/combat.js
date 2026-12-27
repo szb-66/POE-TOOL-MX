@@ -586,7 +586,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null, affixPatch = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null, affixPatch = null, server = null, canUseFeature = null } = {}) {
   processTools = { python, window, fileWatcher }
   combatFeatureUsage = featureUsage || null
   unsubscribeClientEvents?.()
@@ -596,12 +596,23 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   }) || null
   bindElevatedBrokerHotUpgrade(elevatedAutomation)
   latestAreaGate = readAreaGate(autoPauseInSafeZone)
+  const resolvedCanUseFeature = typeof canUseFeature === 'function'
+    ? canUseFeature
+    : (server
+        ? () => {
+            const ctx = typeof server.getContext === 'function' ? server.getContext() : (server.context || server)
+            if (!ctx) return true
+            if (ctx.id === 'cn') return true
+            return ctx.capabilities?.combat?.gameInputAvailable === true
+          }
+        : null)
   mechanicRollerManager = typeof MapMechanicRollerManager === 'function'
     ? new MapMechanicRollerManager({
         python,
         automationLock,
         feedbackOverlay: mechanicFeedbackOverlay,
         ...(elevatedAutomation ? { elevatedAutomation } : {}),
+        ...(resolvedCanUseFeature ? { canUseFeature: resolvedCanUseFeature } : {}),
         onStatus: payload => {
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
             try {

@@ -94,6 +94,7 @@ export class MapMechanicRollerManager {
     stopProcess = defaultStopPythonProcess,
     diagnosticLogPath = '',
     autoRewarmDelayMs = DEFAULT_AUTO_REWARM_DELAY_MS,
+    stopGraceMs = STOP_GRACE_MS,
     canUseFeature = null,
     appInfo = () => ({ isPackaged: false, resourcesPath: '', appPath: '' })
   } = {}) {
@@ -109,6 +110,7 @@ export class MapMechanicRollerManager {
     this.stopProcess = stopProcess
     this.diagnosticLogPath = typeof diagnosticLogPath === 'string' ? diagnosticLogPath.trim() : ''
     this.autoRewarmDelayMs = Math.max(0, Number(autoRewarmDelayMs ?? DEFAULT_AUTO_REWARM_DELAY_MS))
+    this.stopGraceMs = Math.max(30, Number(stopGraceMs ?? STOP_GRACE_MS))
     this.canUseFeature = typeof canUseFeature === 'function' ? canUseFeature : null
     this.appInfo = appInfo
 
@@ -122,6 +124,10 @@ export class MapMechanicRollerManager {
     this.rejectWorkerReady = null
     this._ensureSeq = 0
     this.configGeneration = 0
+    this._lastRuntimeConfigSignature = ''
+    this._stopAckRequestId = ''
+    this._stopAcked = false
+    this._drainingSlowOcr = false
     this._shuttingDown = false
     this._cleanedUp = false
     this._pendingElevatedUpgrade = false
@@ -625,10 +631,10 @@ export class MapMechanicRollerManager {
         throw new Error('当前状态未授权启用玩法洗词')
       }
       if (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration) {
-        throw new Error('配置代际已变更，已取消过期的预热请求')
+        throw new Error('配置代际已变更，已取消过期的启动或预热请求')
       }
-      if (!requireInputAccess && this.runtimeConfig && this.runtimeConfig.enabled === false) {
-        throw new Error('玩法洗词已关闭，已取消预热')
+      if (this.runtimeConfig && this.runtimeConfig.enabled === false) {
+        throw new Error('玩法洗词已关闭，已取消启动或预热')
       }
     }
     checkStaleConfig()
@@ -813,15 +819,13 @@ export class MapMechanicRollerManager {
       if (!this.workerReady) {
         const err = new Error('玩法洗词引擎初始化超时（RapidOCR 启动超时）')
         err.code = 'OCR_INIT_TIMEOUT'
-        const rejectReady = this.rejectWorkerReady
         this._retireWorker(child)
-        this._resetWorkerState()
+        this._resetWorkerState(err)
         this._emitStatus({
           event: 'error',
           errorCode: 'OCR_INIT_TIMEOUT',
           error: err.message
         })
-        rejectReady?.(err)
         void this._killWorker(child)
       }
     }, WORKER_READY_TIMEOUT_MS)
@@ -855,15 +859,16 @@ export class MapMechanicRollerManager {
       if (
         this._cleanedUp
         || this._shuttingDown
+        || !this._isFeatureAuthorized()
         || (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration)
-        || (!requireInputAccess && this.runtimeConfig && this.runtimeConfig.enabled === false)
+        || (this.runtimeConfig && this.runtimeConfig.enabled === false)
       ) {
         if (this.worker === child) {
           await this._terminateWorker()
         } else {
           await this._killWorker(child)
         }
-        throw new Error('配置已关闭或代际变更，已回收过期预热进程')
+        throw new Error('配置已关闭、未授权或代际变更，已回收过期工作进程')
       }
     } finally {
       clearTimeout(readyTimer)
@@ -880,16 +885,20 @@ export class MapMechanicRollerManager {
         ...this.runtimeConfig,
         automationTiming: normalized
       }
+      try {
+        this._lastRuntimeConfigSignature = JSON.stringify(this.runtimeConfig)
+      } catch {
+        // ignore
+      }
     }
     return normalized
   }
 
-  /** 同步渲染层配置快照（总开关、预设与时序），递增配置代际并在关闭时取消待启动/补热并清理常驻模型进程。 */
+  /** 同步渲染层配置快照（总开关、预设与时序）：仅在配置实质变化时递增代际，同配置回传绝不杀预热或废掉补热计时器。 */
   syncRuntimeConfig(payload = {}) {
     if (!isPlainObject(payload)) {
       return { success: false, error: '玩法洗词运行时配置无效' }
     }
-    this.configGeneration += 1
     const normalized = normalizeMechanicRollerConfig(payload.config || {})
     const enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : Boolean(normalized.enabled)
     const preset = payload.preset ? payload.preset : getActiveMechanicPreset(normalized)
@@ -901,25 +910,51 @@ export class MapMechanicRollerManager {
     }
     this.pacingMode = normalized.pacingMode || 'auto'
 
-    this.runtimeConfig = {
+    const nextRuntimeConfig = {
       enabled,
       config: { ...normalized, enabled },
       preset,
       emergencyStopShortcut: String(payload.emergencyStopShortcut || this.emergencyStopShortcut || '').trim(),
       automationTiming: normalizedTiming || null
     }
+    let nextSig = ''
+    try {
+      nextSig = JSON.stringify(nextRuntimeConfig)
+    } catch {
+      nextSig = ''
+    }
+    if (nextSig && nextSig === this._lastRuntimeConfigSignature) {
+      return {
+        success: true,
+        enabled,
+        configGeneration: this.configGeneration,
+        unchanged: true
+      }
+    }
+
+    this._lastRuntimeConfigSignature = nextSig
+    this.configGeneration += 1
+    this.runtimeConfig = nextRuntimeConfig
+
     if (!enabled) {
       this._pendingElevatedUpgrade = false
       this._cancelAutoRewarm()
-      // 禁用态必须彻底取消待启动、停止运行并回收常驻模型进程（避免未启用模块滞留常驻进程）
-      if (this.status !== 'idle' || isAlive(this.worker) || this.workerReadyPromise) {
+      // 禁用态同步置位 workerReady=false，并结算挂起中的预热 promise（绝不永远 pending），异步停止运行并回收常驻模型进程
+      const hadActive = this.status !== 'idle' || isAlive(this.worker) || Boolean(this.workerReadyPromise)
+      if (!isAlive(this.worker) && this.workerReadyPromise) {
+        this._resetWorkerState(new Error('玩法洗词已关闭，预热已取消'))
+      } else {
+        this.workerReady = false
+        this.workerWarming = false
+      }
+      if (hadActive) {
         void (async () => {
           try {
             if (this.status !== 'idle') {
               await this.stop('shutdown')
             }
             if (this.runtimeConfig?.enabled === false) {
-              await this._terminateWorker()
+              await this._terminateWorker(new Error('玩法洗词已关闭，预热已取消'))
             }
           } catch {
             // 忽略禁用清理异步异常
@@ -961,12 +996,24 @@ export class MapMechanicRollerManager {
     }
   }
 
-  _resetWorkerState() {
+  _resetWorkerState(settleError = null) {
+    const rejectPending = this.rejectWorkerReady
     this.workerReady = false
     this.workerWarming = false
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
+    this._drainingSlowOcr = false
+    if (rejectPending) {
+      const err = settleError instanceof Error
+        ? settleError
+        : new Error(String(settleError || '玩法洗词工作进程已重置或关闭'))
+      try {
+        rejectPending(err)
+      } catch {
+        // ignore
+      }
+    }
   }
 
   async _killWorker(target) {
@@ -1006,6 +1053,17 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'language_refreshed') {
+      return
+    }
+    if (kind === 'stop_ack') {
+      // 仅以执行端明确确认「不再注入且按键均已释放」作为健康慢 OCR 保活依据（绝不把刚收到命令冒充释放确认）
+      if (
+        event.inputFrozen === true
+        && event.inputReleased === true
+        && (!this._stopAckRequestId || !event.requestId || String(event.requestId) === this._stopAckRequestId)
+      ) {
+        this._stopAcked = true
+      }
       return
     }
     if (kind === 'started') {
@@ -1167,7 +1225,11 @@ export class MapMechanicRollerManager {
     if (kind === 'stopped') {
       // 忽略已过期轮次或闲置期的迟到 stopped 事件（保留健康常驻 OCR 进程，只丢弃过期轮次）
       const wasActiveRun = this.rollCommandSent || this.status === 'running' || this.status === 'stopping'
-      if (!wasActiveRun) return
+      if (!wasActiveRun) {
+        this._drainingSlowOcr = false
+        return
+      }
+      this._drainingSlowOcr = false
       this.rollCommandSent = false
       this.status = 'idle'
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
@@ -1227,16 +1289,15 @@ export class MapMechanicRollerManager {
     this._retireWorker(child)
     const wasReady = this.workerReady
     const wasWarming = this.workerWarming
-    const rejectReady = this.rejectWorkerReady
-    this._resetWorkerState()
+    const readyError = !wasReady
+      ? Object.assign(
+          new Error(errorMessage || this.lastError || `玩法洗词工作进程异常退出（code=${code}）`),
+          errorCode ? { code: errorCode } : {}
+        )
+      : null
+    this._resetWorkerState(readyError)
     this.runGeneration += 1
     this.rollCommandSent = false
-
-    if (!wasReady && rejectReady) {
-      const readyError = new Error(errorMessage || this.lastError || `玩法洗词工作进程异常退出（code=${code}）`)
-      if (errorCode) readyError.code = errorCode
-      rejectReady(readyError)
-    }
 
     const wasRunning = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
     this.status = 'idle'
@@ -1271,12 +1332,14 @@ export class MapMechanicRollerManager {
       payload.automationTiming || this.latestAutomationTiming || this.runtimeConfig?.automationTiming
     )
     const triggerSource = String(payload.triggerSource || '').trim()
-    const anchor = isPlainObject(payload.anchor)
+    const isCardOverlayTrigger = triggerSource === 'card-overlay'
+    const anchor = isCardOverlayTrigger
+      && isPlainObject(payload.anchor)
       && Number.isFinite(Number(payload.anchor.x))
       && Number.isFinite(Number(payload.anchor.y))
       ? { x: Math.round(Number(payload.anchor.x)), y: Math.round(Number(payload.anchor.y)) }
       : null
-    const cardRegion = isPlainObject(payload.cardRegion) ? payload.cardRegion : null
+    const cardRegion = isCardOverlayTrigger && isPlainObject(payload.cardRegion) ? payload.cardRegion : null
     const speedSnapshot = sharedAutomationSpeedProfileService.getSnapshot({
       operationType: 'mechanic',
       point: anchor,
@@ -1436,6 +1499,28 @@ export class MapMechanicRollerManager {
       })
       return { success: false, error: message }
     }
+    if (!this._isFeatureAuthorized()) {
+      const message = '当前服务器或状态未授权使用玩法洗词'
+      this._reportStartRejection({
+        reasonCode: 'unauthorized',
+        error: message,
+        triggerSource: payload.triggerSource,
+        emergencyStopShortcut: payload.emergencyStopShortcut,
+        emitStatus: this.status === 'idle'
+      })
+      return { success: false, error: message, errorCode: 'UNAUTHORIZED' }
+    }
+    if (this.runtimeConfig && this.runtimeConfig.enabled === false) {
+      const message = '请先开启玩法洗词功能'
+      this._reportStartRejection({
+        reasonCode: 'disabled',
+        error: message,
+        triggerSource: payload.triggerSource,
+        emergencyStopShortcut: payload.emergencyStopShortcut,
+        emitStatus: this.status === 'idle'
+      })
+      return { success: false, error: message, errorCode: 'DISABLED' }
+    }
     if (this.status === 'running' || this.status === 'starting') {
       return { success: false, busy: true, error: '玩法洗词已在运行中' }
     }
@@ -1482,6 +1567,7 @@ export class MapMechanicRollerManager {
     }
 
     const myGeneration = ++this.runGeneration
+    const myConfigGen = this.configGeneration
     const isColdStart = !(this.workerReady && isAlive(this.worker))
     this.rollCommandSent = false
     this.emergencyStopShortcut = this._resolveEmergencyStopShortcut(payload.emergencyStopShortcut)
@@ -1506,12 +1592,21 @@ export class MapMechanicRollerManager {
     this._emitStatus({ event: 'starting', coldStart: isColdStart })
 
     try {
-      await this.ensureWorker({ requireInputAccess: true })
-      if (myGeneration !== this.runGeneration || this.status !== 'starting') {
+      await this.ensureWorker({ requireInputAccess: true, expectedConfigGeneration: myConfigGen })
+      const disabledOrUnauthorized = !this._isFeatureAuthorized() || (this.runtimeConfig && this.runtimeConfig.enabled === false)
+      if (myGeneration !== this.runGeneration || this.status !== 'starting' || this.configGeneration !== myConfigGen || disabledOrUnauthorized) {
+        if (disabledOrUnauthorized) {
+          await this._terminateWorker(new Error('玩法洗词已关闭，启动已取消'))
+        }
+        if (this.status === 'starting') {
+          this.status = 'idle'
+          this.activeRollAnchor = null
+          this.activeRollCardRegion = null
+        }
         if (this.status !== 'running' && this.status !== 'starting') {
           this._releaseLock()
         }
-        return { success: false, cancelled: true, error: '启动前已被停止' }
+        return { success: false, cancelled: true, error: disabledOrUnauthorized ? '玩法洗词已关闭，已取消启动' : '启动前已被停止' }
       }
       // 下发新一轮 roll 指令前同步清空上一轮残留高亮框
       this._clearFeedbackHighlightsBeforeRoll()
@@ -1586,6 +1681,9 @@ export class MapMechanicRollerManager {
     }
 
     this.status = 'stopping'
+    const stopReqId = randomUUID()
+    this._stopAckRequestId = stopReqId
+    this._stopAcked = false
     let stoppedByWorker = false
     const stoppedPromise = new Promise(resolve => {
       this.stopWaiters.push(() => {
@@ -1596,7 +1694,7 @@ export class MapMechanicRollerManager {
 
     if (isAlive(this.worker)) {
       try {
-        this._writeCommand({ cmd: 'stop', requestId: randomUUID() })
+        this._writeCommand({ cmd: 'stop', requestId: stopReqId })
       } catch {
         // 管道异常则直接走强杀
       }
@@ -1605,20 +1703,37 @@ export class MapMechanicRollerManager {
     const timedOut = await Promise.race([
       stoppedPromise.then(() => false),
       new Promise(resolve => {
-        const timer = setTimeout(() => resolve(true), STOP_GRACE_MS)
+        const timer = setTimeout(() => resolve(true), this.stopGraceMs)
         timer.unref?.()
       })
     ])
 
     let killedForFaultTimeout = false
+    let preservedHealthySlowOcr = false
     if (timedOut && isAlive(this.worker)) {
-      killedForFaultTimeout = true
-      const target = this.worker
-      this._retireWorker(target)
-      this._resetWorkerState()
-      await this._killWorker(target)
+      // 区分健康慢 OCR 与失联卡死：已收到执行端明确确认「不再注入且按键均已释放」的 stop_ack 时，
+      // 保留健康常驻 OCR 进程并丢弃迟到结果，绝不误杀常驻模型！
+      if (this._stopAcked === true && !isShutdown) {
+        preservedHealthySlowOcr = true
+        this._drainingSlowOcr = true
+      } else {
+        const target = this.worker
+        const killOk = await this._killWorker(target)
+        if (!killOk || isAlive(target)) {
+          // 终止失败严禁谎报 stopped=true、释放互斥锁或恢复 idle（防止并发启动冲突或后台失控点击）
+          this.suppressNextStopFeedback = false
+          const killErr = '无法终止无响应的玩法洗词进程，已保持锁定保护'
+          this.lastError = killErr
+          this._emitStatus({ event: 'error', error: killErr, errorCode: 'STOP_KILL_FAILED' })
+          return { success: false, stopped: false, error: killErr, errorCode: 'STOP_KILL_FAILED' }
+        }
+        killedForFaultTimeout = true
+        this._retireWorker(target)
+        this._resetWorkerState(new Error('玩法洗词进程无响应，已故障隔离强杀'))
+      }
     }
 
+    this._stopAckRequestId = ''
     this.rollCommandSent = false
     if (!stoppedByWorker || this.status !== 'idle') {
       this.status = 'idle'
@@ -1638,21 +1753,25 @@ export class MapMechanicRollerManager {
       this._scheduleBackgroundRewarm()
     }
     this._flushPendingElevatedUpgrade()
-    return { success: true, stopped: true }
+    return {
+      success: true,
+      stopped: true,
+      ...(preservedHealthySlowOcr ? { workerPreserved: true } : {})
+    }
   }
 
   async emergencyStop(reason = 'shortcut') {
     return this.stop(reason)
   }
 
-  async _terminateWorker() {
+  async _terminateWorker(settleError = null) {
     const target = this.worker
     if (!target) {
-      this._resetWorkerState()
+      this._resetWorkerState(settleError)
       return
     }
     this._retireWorker(target)
-    this._resetWorkerState()
+    this._resetWorkerState(settleError)
     if (!isAlive(target)) {
       return
     }
@@ -1686,6 +1805,7 @@ export class MapMechanicRollerManager {
     this._shuttingDown = true
     this._pendingElevatedUpgrade = false
     this._cancelAutoRewarm()
+    this._lastRuntimeConfigSignature = ''
     if (this.runtimeConfig) {
       this.runtimeConfig = { ...this.runtimeConfig, enabled: false }
     }
@@ -1710,6 +1830,7 @@ export class MapMechanicRollerManager {
     this._shuttingDown = true
     this._pendingElevatedUpgrade = false
     this._cancelAutoRewarm()
+    this._lastRuntimeConfigSignature = ''
     this._disposeBrokerListener?.()
     this._disposeBrokerListener = null
     this._boundBroker = null

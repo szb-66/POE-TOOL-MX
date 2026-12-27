@@ -6170,9 +6170,19 @@ for analysis_ms in (30, 75):
             state['guards'].append(state['clicked'])
         return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
 
+    _stub_pools = [
+        ['额外 10 群神圣动物', '区域怪物伤害提高 30%'],
+        ['物品数量提高 42%', '怪物暴击率提高 65%'],
+        ['额外包含 2 个命运卡', '神圣动物生成率提高 70%'],
+        ['怪物移动速度提高 25%', '额外包含 3 个通货物品'],
+    ]
     class _StubOcr:
         def __call__(self, img, **kw):
-            return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], f'额外 {10 + state["clicked"]} 群神圣动物', 0.99]], 0.0)
+            pair = _stub_pools[state["clicked"] % len(_stub_pools)]
+            return ([
+                [[[0, 0], [120, 0], [120, 20], [0, 20]], pair[0], 0.99],
+                [[[0, 24], [140, 24], [140, 44], [0, 44]], pair[1], 0.99],
+            ], 0.0)
 
     stop_ev = threading.Event()
     session = r.MapMechanicRollerSession(
@@ -6416,6 +6426,7 @@ sess2 = r.MapMechanicRollerSession(
         'maxMissingCurrencyRounds': 1,
         'playSoundOnStop': False,
         'diagnosticDir': snap_dir,
+        'triggerSource': 'card-overlay',
         'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
     },
     stop_event=threading.Event(),
@@ -8176,12 +8187,12 @@ clicks_lock = []
 cur_pt = [1200, 360]
 seq_lock = {"n": 0}
 def lock_capturer(rect, grabber=None):
-    src = img_1line if seq_lock["n"] <= 1 else img_6line
+    src = img_1line if len(clicks_lock) == 0 else img_6line
     return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
 def lock_analyze(frame, **kw):
     seq_lock["n"] += 1
-    n = seq_lock["n"]
-    if n == 1:
+    clk_n = len(clicks_lock)
+    if clk_n == 0:
         return {
             "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
             "affixLines": ["神圣动物生成率提高 18%"], "affixLineItems": [],
@@ -8198,7 +8209,7 @@ def lock_analyze(frame, **kw):
             "trayRegion": {"x": cr_1["x"]-20, "y": 416, "width": cr_1["width"]+40, "height": 90},
             "metrics": {},
         }
-    if n == 2:
+    if clk_n == 1:
         # 卡片长高到 6 行（底边不动），且视觉误报混沌石被闪电拉偏了 (x+95, y+22)！
         return {
             "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
@@ -8404,10 +8415,10 @@ with patch.object(mmr, "analyze_mechanic_frame", side_effect=rev_analyze):
     res_rev = sess_rev.run_roll()
 
 ev_names = [e[0] for e in rev_state["events"]]
-assert res_rev["stopCode"] == "matched", res_rev
-assert "match_reverted" in ev_names, f"滞后回包覆盖成未命中词条时必须发出 match_reverted 并继续洗: {ev_names}"
-assert rev_state["clicks"] == 2, f"撤回误命中后应继续洗并点击第 2 下直到真正稳定命中: {rev_state['clicks']}"
-assert res_rev["observation"]["affixLines"] == ["神圣动物掉落的命能数量提高 138%"], res_rev["observation"]
+assert res_rev["stopCode"] == "result_unknown", res_rev
+assert "match_reverted" in ev_names, f"滞后回包覆盖成未命中词条时必须发出 match_reverted 撤回误命中浮窗: {ev_names}"
+assert rev_state["clicks"] == 1, f"命中即冻结输入，滞后回包覆盖后严禁静默恢复继续洗产生第 2 击: {rev_state['clicks']}"
+assert res_rev["observation"]["affixLines"] == ["额外生成 12 只魔法 2 阶神圣动物", "神圣动物掉落的命能数量提高 81%"], res_rev["observation"]
 
 # 4. 视觉回归：双行稀有标题第 2 行「野性根须」即使强光/无分隔线也绝不混入 affixLines，且紧贴边缘零首尾削边！
 eng = v.get_ocr_engine()
@@ -9098,7 +9109,7 @@ idx_5a = {'i': 0}
 clicks_5a = []
 events_5a = []
 def fake_analyze_5a(frame, **kw):
-    i = min(idx_5a['i'], len(frames_5a) - 1)
+    i = min(len(clicks_5a), len(frames_5a) - 1)
     idx_5a['i'] += 1
     return frames_5a[i]
 
@@ -9245,7 +9256,7 @@ frames_f2a = [
 state_f2a = {'i': 0, 'cur_x': 818, 'clicks': []}
 orig_analyze = mmr.analyze_mechanic_frame
 def fake_analyze_f2a(frame, **kw):
-    idx = min(state_f2a['i'], len(frames_f2a) - 1)
+    idx = min(len(state_f2a['clicks']), len(frames_f2a) - 1)
     state_f2a['i'] += 1
     obs = frames_f2a[idx]
     state_f2a['cur_x'] = obs['currencies'][0]['center']['x']
@@ -9292,7 +9303,7 @@ frames_f2b = [
 ]
 state_f2b = {'i': 0, 'cur_x': 850, 'clicks': []}
 def fake_analyze_f2b(frame, **kw):
-    idx = min(state_f2b['i'], len(frames_f2b) - 1)
+    idx = min(len(state_f2b['clicks']), len(frames_f2b) - 1)
     state_f2b['i'] += 1
     obs = frames_f2b[idx]
     state_f2b['cur_x'] = next(c['center']['x'] for c in obs['currencies'] if c['key'] == 'chaos')

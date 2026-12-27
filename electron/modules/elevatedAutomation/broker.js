@@ -702,11 +702,31 @@ export class ElevatedAutomationBroker extends EventEmitter {
       && !excluded.has(String(child.operationId || '').trim())
       && (includeResident || !child.isResident)
     ))
+    const killErrors = []
     for (const child of targets) {
-      try { child.kill('SIGTERM') } catch { /* 忽略单个子进程取消异常，继续通知 Host 兜底急停 */ }
+      try {
+        child.kill('SIGTERM')
+      } catch (err) {
+        killErrors.push({
+          operationId: String(child.operationId || ''),
+          requestId: String(child.requestId || ''),
+          error: err?.message || String(err)
+        })
+      }
     }
     const connection = this.connection || await this.startupPromise?.catch(() => null)
-    if (!usable(connection)) return { success: true, stopped: targets.length > 0 }
+    if (!usable(connection)) {
+      if (killErrors.length > 0) {
+        return {
+          success: false,
+          stopped: false,
+          partial: true,
+          error: `定向停止高权限常驻进程失败：${killErrors.map(e => `${e.operationId || e.requestId}(${e.error})`).join('；')}`,
+          failedOperations: killErrors
+        }
+      }
+      return { success: true, stopped: targets.length > 0 }
+    }
     if (targets.length === 0) {
       return { success: true, stopped: false }
     }
@@ -718,10 +738,24 @@ export class ElevatedAutomationBroker extends EventEmitter {
         ? { type: 'stop-all' }
         : { type: 'stop-all', includeResident: false }
       await connection.send(payload)
+      if (killErrors.length > 0) {
+        return {
+          success: false,
+          stopped: false,
+          partial: true,
+          error: `部分高权限常驻进程定向停止失败：${killErrors.map(e => `${e.operationId || e.requestId}(${e.error})`).join('；')}`,
+          failedOperations: killErrors
+        }
+      }
       return { success: true, stopped: true }
     } catch (error) {
       this._handleConnectionLost(connection, error)
-      return { success: false, stopped: false, error: error?.message || '停止高权限自动化失败' }
+      return {
+        success: false,
+        stopped: false,
+        error: error?.message || '停止高权限自动化失败',
+        ...(killErrors.length > 0 ? { failedOperations: killErrors } : {})
+      }
     }
   }
 

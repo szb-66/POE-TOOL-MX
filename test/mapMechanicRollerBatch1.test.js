@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { createPinia, setActivePinia } from 'pinia'
 import {
   createDefaultMechanicRollerConfig,
   normalizeMechanicRollerConfig
@@ -13,7 +14,12 @@ import {
 import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
 import { buildMechanicFeedbackBanner } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
 import { ElevatedAutomationBroker } from '../electron/modules/elevatedAutomation/broker.js'
-import { resolveMechanicStopToast } from '../src/utils/mapMechanicRollerController.js'
+import { AutomationLock } from '../electron/modules/automation/lock.js'
+import { useMapMechanicRollerStore } from '../src/stores/mapMechanicRoller.js'
+import {
+  createMapMechanicRollerController,
+  resolveMechanicStopToast
+} from '../src/utils/mapMechanicRollerController.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -206,7 +212,9 @@ def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始
     draw = ImageDraw.Draw(pil)
     f_title = load_font(max(14, int(round(17 * scale))))
     f_body = load_font(max(13, int(round(16 * scale))))
-    draw.text((x1 + int(round(44 * scale)), y1 + int(round(8 * scale))), title, font=f_title, fill=(245, 224, 152))
+    title_fill = (245, 224, 152) if rarity == 'rare' else ((136, 168, 245) if rarity == 'magic' else (220, 220, 224))
+    if title:
+        draw.text((x1 + int(round(44 * scale)), y1 + int(round(8 * scale))), title, font=f_title, fill=title_fill)
     for i, text in enumerate(lines):
         draw.text((x1 + int(round(18 * scale)), by1 + int(round(10 * scale)) + i * line_h), text, font=f_body, fill=affix_color)
     canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
@@ -224,7 +232,9 @@ def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始
         paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
     return {'x': x1, 'y': y1, 'width': x2 - x1, 'height': by2 - y1}
 
-# 1. 1080p / 1440p / 原生 4K + 简繁英 + 1~8 行 + 普通/魔法/稀有 无鼠标全图唯一定位，统计 P50/P95/P99
+# 1. 1080p / 1440p / 原生 4K + 简繁英 + 1~8 行 + 普通/魔法/稀有 无鼠标全图唯一定位，统计热态 P50/P95/P99
+ocr_engine = v.get_ocr_engine()
+v.warmup_ocr_engine(ocr_engine)
 locate_times_ms = []
 cases = [
     ('1080p_rare_zh_5lines', 1920, 1080, 960, 260, 'rare', ['3 阶神圣动物额外掉落 1 叠未知命运卡', '神圣动物生成率提高 85%', '物品数量提高 42%', '额外包含 2 个通货物品', '区域怪物伤害提高 30%'], ['chaos', 'scouring']),
@@ -240,7 +250,7 @@ for name, W, H, cx, ty, rar, lines, currs in cases:
     cv2.circle(img, (int(W * 0.78), int(H * 0.3)), int(H * 0.14), (210, 130, 50), -1)
     draw_card(img, cx, ty, lines, currs, rarity=rar)
     t0 = time.perf_counter()
-    res_loc = v.locate_unique_mechanic_card_full_client(img, explicit_anchor=None)
+    res_loc = v.locate_unique_mechanic_card_full_client(img, explicit_anchor=None, engine=ocr_engine)
     dt_ms = (time.perf_counter() - t0) * 1000.0
     locate_times_ms.append(round(dt_ms, 2))
     assert res_loc['status'] == 'unique', (name, res_loc['status'], res_loc.get('metrics'))
@@ -378,16 +388,24 @@ masks_gold = v._compute_body_color_masks(gold_body, ref_height=1080)
 assert int(np.count_nonzero(masks_gold['solid_red_bar'])) == 0, '金橙词缀与已腐化红字绝不可误判 solid_red_bar'
 assert v._has_red_status_pixels(gold_body) is True, '已腐化红字必须保留可检出'
 
-# 2. 真敌方红血条（亮红与暗红残血条）精准检出 solid_red_bar 并触发 healthbar_intrusion
+# 2. 真敌方红血条（亮红/暗红及 1080p 12x10 / 20x10 短残血条）精准检出 solid_red_bar
 bar_body = gold_body.copy()
 cv2.rectangle(bar_body, (60, 110), (260, 124), (24, 28, 178), -1)  # 真敌方暗红血条
 cv2.rectangle(bar_body, (59, 109), (261, 125), (30, 30, 35), 1)
 masks_bar = v._compute_body_color_masks(bar_body, ref_height=1080)
-assert int(np.count_nonzero(masks_bar['solid_red_bar'])) > 1200, '真敌方红血条必须被 solid_red_bar 拦截'
-has_bar, _gpx, rpx = v._detect_healthbar_intrusion(bar_body, frame_height=1080)
-assert has_bar is True and rpx > 1200, (has_bar, _gpx, rpx)
+solid_red_px = int(np.count_nonzero(masks_bar['solid_red_bar']))
+assert solid_red_px > 1200, '真敌方红血条必须被 solid_red_bar 拦截'
+has_bar, _bar_mask, _body_text_px = v._detect_healthbar_intrusion(bar_body, frame_height=1080)
+assert has_bar is True and solid_red_px > 1200, (has_bar, solid_red_px)
 
-# 3. 抗 Tab 小地图白线贯穿正文切行 + 英文下行字母 g/y/p/q 保护
+# 2b. P1-3 短残血条回归：1080p BGR(24,28,178) 宽 12/20、高 10 均须检出
+for short_w in (12, 20):
+    short_bar_img = gold_body.copy()
+    cv2.rectangle(short_bar_img, (120, 115), (120 + short_w - 1, 115 + 10 - 1), (24, 28, 178), -1)
+    m_short = v._compute_body_color_masks(short_bar_img, ref_height=1080)
+    assert int(np.count_nonzero(m_short['solid_red_bar'])) >= short_w * 8, (short_w, int(np.count_nonzero(m_short['solid_red_bar'])))
+
+# 3. 抗 Tab 小地图白线贯穿正文切行 + 英文下行字母 g/y/p/q 保护 + 真实 RapidOCR 数值/单词准确度
 mm_body = np.full((180, 460, 3), (12, 12, 14), dtype=np.uint8)
 pil_m = Image.fromarray(cv2.cvtColor(mm_body, cv2.COLOR_BGR2RGB))
 f_en = load_font(17)
@@ -400,8 +418,11 @@ cv2.line(mm_body, (150, 0), (150, 179), (165, 175, 185), 1)
 cv2.line(mm_body, (260, 0), (320, 179), (160, 185, 200), 1)
 spans, _split_used = v._segment_body_text_lines(mm_body, frame_height=1080)
 assert len(spans) == 3, f'抗小地图切行应精确切出 3 行: {spans}'
+mm_lines, _fast_used = v._ocr_body_lines_adaptive(v.get_ocr_engine(), mm_body, frame_height=1080)
+mm_joined = ' | '.join(item['text'] for item in mm_lines).lower()
+assert '85%' in mm_joined and 'lifeforce' in mm_joined and 'additional' in mm_joined and 'monsters' in mm_joined, mm_lines
 
-# 4. 疑似遮挡双读冲突检测
+# 4. 疑似遮挡双读冲突检测（含 P1-3：空读 vs 非空“已腐化”、同行数不同数值 80% vs 30%）
 assert v._has_occlusion_dual_read_conflict(
     [{'text': '神圣动物生成率提高 90%'}, {'text': '物品数量提高 40%'}],
     [{'text': '物品数量提高 40%'}],
@@ -411,11 +432,19 @@ assert v._has_occlusion_dual_read_conflict(
     [{'text': '物品数量提高 40%'}],
 ) is True
 assert v._has_occlusion_dual_read_conflict(
+    [{'text': '已腐化'}],
+    [],
+) is True
+assert v._has_occlusion_dual_read_conflict(
+    [{'text': '物品数量提高 80%'}],
+    [{'text': '物品数量提高 30%'}],
+) is True
+assert v._has_occlusion_dual_read_conflict(
     [{'text': '物品数量提高 40%'}],
     [{'text': '物品数量提高 40%'}],
 ) is False
 
-print(json.dumps({'ok': True, 'spans': spans, 'redBarPx': int(rpx)}))
+print(json.dumps({'ok': True, 'spans': spans, 'solidRedBarPx': solid_red_px}))
 `)
   assert.equal(res.ok, true)
 })
@@ -505,24 +534,33 @@ finally:
     mmr.analyze_mechanic_frame = orig_analyze
 assert res_unk['stopCode'] == 'result_unknown' and len(clicks_unk) == 1, (res_unk, clicks_unk)
 
-# 3. 单字噪声抖动判据 -> 返回 ambiguous_jitter 要求跨两次独立采集复核
+# 3. 单字/单数字噪声抖动与多行完整变词判据（P0-2）
 v_jit, _ = mmr._classify_post_click_effect(
     make_obs(['神圣动物生成率提高 20%']),
-    make_obs(['神圣动特生成率提高 20%']),  # 单字 OCR 噪声且数字未变
+    make_obs(['神圣动特生成率提高 20%']),
     'chaos',
 )
 assert v_jit == 'ambiguous_jitter', v_jit
+# 单行同模板单数字变化（20% -> 28%/35%）必须要求跨两次独立采集复读确认，绝不凭单帧误读直接放行二击！
 v_num, _ = mmr._classify_post_click_effect(
     make_obs(['神圣动物生成率提高 20%']),
-    make_obs(['神圣动物生成率提高 35%']),
+    make_obs(['神圣动物生成率提高 28%']),
     'chaos',
 )
-assert v_num == 'confirmed', v_num
+assert v_num == 'ambiguous_jitter', v_num
+# 多行不同词条模板完整变化 -> 立即确认
+v_multi, _ = mmr._classify_post_click_effect(
+    make_obs(['神圣动物生成率提高 20%', '物品数量提高 15%']),
+    make_obs(['额外包含 3 个通货物品', '区域怪物伤害提高 40%']),
+    'chaos',
+)
+assert v_multi == 'confirmed', v_multi
 
-# 4. LocalCancellableStepExecutor：过期帧拒发、幂等去重、取消后零新增按下
+# 4. LocalCancellableStepExecutor：过期帧拒发、幂等去重、取消后零新增按下 + P1-4 受限契约强校验
 presses = []
 stop_ev = threading.Event()
 cur_ex = {'p': (100, 100)}
+valid_wg = {'hwnd': 1, 'pid': 10, 'processCreatedAt': 100, 'clientLeft': 0, 'clientTop': 0, 'clientWidth': 1920, 'clientHeight': 1080, 'dpi': 96}
 ex = mmr.LocalCancellableStepExecutor(
     stop_event=stop_ev,
     cursor_getter=lambda: cur_ex['p'],
@@ -531,14 +569,14 @@ ex = mmr.LocalCancellableStepExecutor(
     click_sender=lambda h, r: presses.append(1) or True,
     guard_checker=lambda: (not stop_ev.is_set(), 'user_stopped' if stop_ev.is_set() else None, 'stop' if stop_ev.is_set() else None),
     move_helper=lambda x, y, _n: (cur_ex.__setitem__('p', (x, y)), (True, None, None))[1],
-    window_gen_reader=lambda: {'hwnd': 1},
+    window_gen_reader=lambda: dict(valid_wg),
 )
 now_m = time.monotonic()
 # 4a. 过期帧拒发
 r_exp = ex.execute_step(mmr.ActionStepRequest(
     session_id='s1', generation=1, seq=1, action_type='click_currency',
     target_x=500, target_y=500, park_x=200, park_y=200,
-    window_gen={'hwnd': 1}, frame_captured_at=now_m - 2.0, frame_deadline_mono=now_m - 0.1,
+    window_gen=dict(valid_wg), frame_captured_at=now_m - 2.0, frame_deadline_mono=now_m - 0.1,
     hover_settle_sec=0.001, click_hold_sec=0.001, post_click_dwell_sec=0.001,
 ))
 assert r_exp.ok is False and r_exp.error_code == 'frame_expired' and len(presses) == 0, r_exp
@@ -546,7 +584,7 @@ assert r_exp.ok is False and r_exp.error_code == 'frame_expired' and len(presses
 req_ok = mmr.ActionStepRequest(
     session_id='s1', generation=1, seq=2, action_type='click_currency',
     target_x=500, target_y=500, park_x=200, park_y=200,
-    window_gen={'hwnd': 1}, frame_captured_at=now_m, frame_deadline_mono=now_m + 2.0,
+    window_gen=dict(valid_wg), frame_captured_at=now_m, frame_deadline_mono=now_m + 2.0,
     hover_settle_sec=0.001, click_hold_sec=0.001, post_click_dwell_sec=0.001,
 )
 r1 = ex.execute_step(req_ok)
@@ -557,7 +595,7 @@ ex.cancel()
 r_can = ex.execute_step(mmr.ActionStepRequest(
     session_id='s1', generation=1, seq=3, action_type='click_currency',
     target_x=500, target_y=500, park_x=200, park_y=200,
-    window_gen={'hwnd': 1}, frame_captured_at=now_m, frame_deadline_mono=now_m + 2.0,
+    window_gen=dict(valid_wg), frame_captured_at=now_m, frame_deadline_mono=now_m + 2.0,
     hover_settle_sec=0.001, click_hold_sec=0.001, post_click_dwell_sec=0.001,
 ))
 assert r_can.ok is False and r_can.dispatched_press is False and len(presses) == 1, r_can
@@ -761,4 +799,737 @@ test('Batch1 #5: 预热代际/禁用清理/授权拦截、急停强杀故障补�
   await broker.stopAll({ includeResident: true, excludeOperationIds: ['combat.mechanic-roll'] })
   assert.deepEqual(killLog, ['faustus'], '仅停止其他 resident，必须保活 combat.mechanic-roll')
   assert.deepEqual(sentToHost, [{ type: 'stop-all', includeResident: false }], '存在保活排除项时 Host 兜底不得清 resident')
+})
+
+
+test('Batch1 #6 (GPT P0-1 & P1-1 & P1-2 & P2-4 回归): 任意位置双卡/右上小地图角歧义 0 击停机、装备/通货/空标题拒认、单点复验不透传幽灵瓦尔、稳态预测三色稀有度准确', () => {
+  const hydraPath = 'C:/Users/A/AppData/Roaming/orca/agy-sessions/db1e1d2c32f9d78d1e508dcc2cd7b6a0/brain/3699ad11-9dc0-4d7f-a14d-bfc15e2fcf8a/.user_uploaded/uploaded_media_1798341681330.jpg'
+  const res = runPy(`
+import json, os, sys, threading
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _n, art in templates}
+
+def load_font(sz):
+    for fp in ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/arial.ttf'):
+        if os.path.isfile(fp):
+            return ImageFont.truetype(fp, sz)
+    return ImageFont.load_default()
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    fh, fw = canvas.shape[:2]
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(fw, x + w), min(fh, y + size)
+    if x2 <= x1 or y2 <= y1:
+        return
+    crop = scaled[y1 - y : y2 - y, x1 - x : x2 - x]
+    alpha = crop[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y1:y2, x1:x2].astype(np.float32)
+    canvas[y1:y2, x1:x2] = np.clip(crop[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+def draw_card(canvas, cx, top_y, lines, currencies, rarity='rare', title='原始根须'):
+    H, W = canvas.shape[:2]
+    scale = H / 1080.0
+    cw = max(240, int(round(390 * scale)))
+    hh = int(round((54 if rarity == 'rare' else 32) * scale))
+    line_h = max(18, int(round(24 * scale)))
+    bh = max(int(round(46 * scale)), len(lines) * line_h + int(round(26 * scale)))
+    x1 = max(0, int(round(cx - cw / 2)))
+    x2 = min(W, x1 + cw)
+    y1 = max(0, int(round(top_y)))
+    by1 = y1 + hh
+    by2 = min(H - 1, by1 + bh)
+    if rarity == 'rare':
+        hdr_bg, border_c, title_fill = (20, 48, 80), (62, 172, 226), (245, 224, 152)
+    elif rarity == 'magic':
+        hdr_bg, border_c, title_fill = (78, 38, 22), (218, 138, 86), (136, 168, 245)
+    else:
+        hdr_bg, border_c, title_fill = (52, 54, 58), (168, 172, 178), (222, 222, 226)
+    canvas[y1:by1, x1:x2] = hdr_bg
+    thk = max(2, int(round(3 * scale)))
+    cv2.rectangle(canvas, (x1, y1), (x2, y1 + thk), border_c, -1)
+    cv2.rectangle(canvas, (x1, by1 - thk), (x2, by1), border_c, -1)
+    cv2.rectangle(canvas, (x1 + thk, y1 + thk), (x1 + int(round(32 * scale)), by1 - thk), border_c, -1)
+    cv2.rectangle(canvas, (x2 - int(round(32 * scale)), y1 + thk), (x2 - thk, by1 - thk), border_c, -1)
+    canvas[by1:by2, x1:x2] = (12, 12, 14)
+    cv2.rectangle(canvas, (x1, by1), (x2, by2), border_c, max(2, int(round(2 * scale))))
+    pil = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil)
+    f_title = load_font(max(14, int(round(17 * scale))))
+    f_body = load_font(max(13, int(round(16 * scale))))
+    if title:
+        draw.text((x1 + int(round(44 * scale)), y1 + int(round(8 * scale))), title, font=f_title, fill=title_fill)
+    for i, text in enumerate(lines):
+        draw.text((x1 + int(round(18 * scale)), by1 + int(round(10 * scale)) + i * line_h), text, font=f_body, fill=(215, 175, 130))
+    canvas[:] = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+    icon_sz = max(24, int(round(36 * scale)))
+    gap = max(8, int(round(12 * scale)))
+    total_w = len(currencies) * icon_sz + max(0, len(currencies) - 1) * gap
+    sx = int(round((x1 + x2) / 2 - total_w / 2))
+    sy = by2 + max(6, int(round(10 * scale)))
+    for idx, k in enumerate(currencies):
+        ox = sx + idx * (icon_sz + gap)
+        pad = max(3, int(round(4 * scale)))
+        cv2.rectangle(canvas, (max(0, ox - pad), max(0, sy - pad)), (min(W - 1, ox + icon_sz + pad), min(H - 1, sy + icon_sz + pad)), (14, 14, 16), -1)
+        cv2.rectangle(canvas, (max(0, ox - pad), max(0, sy - pad)), (min(W - 1, ox + icon_sz + pad), min(H - 1, sy + icon_sz + pad)), (110, 102, 86), 1)
+        paste_rgba(canvas, icon_map[k], ox, sy, icon_sz)
+    return {'x': x1, 'y': y1, 'width': x2 - x1, 'height': by2 - y1}
+
+eng = v.get_ocr_engine()
+bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+
+# P0-1a: GPT 复现位置 1 —— 第二张完整卡在 (560, 480)（与第一张 (560, 260) 同列无重叠）-> 必报 ambiguous_cards 且 0 次按下！
+# P0-1b: GPT 复现位置 2 —— 第二张完整卡在右上小地图角 (1660, 100) -> 必报 ambiguous_cards 且 0 次按下！
+for pos2 in ((560, 560), (560, 480), (1660, 100)):
+    img_d = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+    draw_card(img_d, 560, 220 if pos2 == (560, 480) else 260, ['神圣动物生成率提高 40%', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare')
+    draw_card(img_d, pos2[0], pos2[1], ['神圣动物生成率提高 90%', '物品数量提高 50%'], ['chaos', 'scouring'], rarity='rare')
+    loc_d = v.locate_unique_mechanic_card_full_client(img_d, explicit_anchor=None, engine=eng)
+    assert loc_d['status'] == 'ambiguous_multiple', (pos2, loc_d['status'])
+    clicks = []
+    sess = mmr.MapMechanicRollerSession(
+        {'preset': {'strategy': 'chaos', 'targetGroups': [{'id': 'g1', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '不会命中'}]}], 'blacklist': []}, 'playSoundOnStop': False, 'stopOnMouseMove': False},
+        stop_event=threading.Event(),
+        engine=eng,
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (200, 200),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: clicks.append(1) or True,
+        frame_capturer=lambda rect, grabber=None: img_d[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    res_d = sess.run_roll()
+    assert res_d['stopCode'] == 'ambiguous_cards' and len(clicks) == 0, (pos2, res_d, clicks)
+
+# P0-1c: GPT 复现位置 3 —— 疑似卡+两暗槽平移至右上小地图角 (1660, 100) -> 必报 ambiguous_uncertain，严禁硬排除小地图角！
+img_u_corner = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+draw_card(img_u_corner, 560, 260, ['神圣动物生成率提高 40%', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare')
+cr_uc = draw_card(img_u_corner, 1660, 100, ['物品数量提高 30%', '额外包含 2 个物品'], [], rarity='rare')
+by_uc = cr_uc['y'] + cr_uc['height'] + 10
+cv2.rectangle(img_u_corner, (1580, by_uc), (1620, by_uc + 40), (14, 14, 16), -1)
+cv2.rectangle(img_u_corner, (1632, by_uc), (1672, by_uc + 40), (14, 14, 16), -1)
+loc_uc = v.locate_unique_mechanic_card_full_client(img_u_corner, explicit_anchor=None, engine=eng)
+assert loc_uc['status'] in ('ambiguous_uncertain', 'ambiguous_multiple'), loc_uc['status']
+
+# P1-1a: 装备/通货/空标题 Tooltip 即使带合法 chaos+scouring 也必须被玩法身份校验拒绝（绝不返回 unique）
+for bad_title in ('破碎的长剑', '混沌石', ''):
+    img_bad = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+    draw_card(img_bad, 960, 260, ['物品等级 84', '物品数量提高 20%'], ['chaos', 'scouring'], rarity='rare', title=bad_title)
+    loc_bad = v.locate_unique_mechanic_card_full_client(img_bad, explicit_anchor=None, engine=eng)
+    assert loc_bad['status'] == 'not_found', (bad_title, loc_bad['status'])
+
+# P1-1b: 显式锚点指向无合格槽框的空托盘面板 -> 绝不可返回 status='unique'（须为 empty_tray_candidate）
+img_empty_tray = np.full((1080, 1920, 3), (36, 40, 48), dtype=np.uint8)
+cr_et = draw_card(img_empty_tray, 960, 260, ['物品数量提高 30%', '额外包含 2 个物品'], [], rarity='rare')
+loc_et = v.locate_unique_mechanic_card_full_client(img_empty_tray, explicit_anchor=(960.0, 350.0), engine=eng)
+assert loc_et['status'] != 'unique', loc_et['status']
+
+# P1-2: 单点复验绝不透传未经验证的旧通货图标（如九头蛇旧列表含混沌+不存在的瓦尔 -> 必须返回 None 触发全托盘复扫）
+hydra_path = ${JSON.stringify(hydraPath)}
+if os.path.isfile(hydra_path):
+    h_img = cv2.imdecode(np.fromfile(hydra_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    h_loc = v.locate_unique_mechanic_card_full_client(h_img, explicit_anchor=None, engine=eng)
+    assert h_loc['status'] == 'unique'
+    h_card = h_loc['card']
+    chaos_ic = next(c for c in h_card['currencies'] if c['key'] == 'chaos')
+    fake_vaal = {**chaos_ic, 'key': 'vaal', 'name': '瓦尔宝珠', 'center': {'x': chaos_ic['center']['x'] + 90, 'y': chaos_ic['center']['y']}}
+    sess_sp = mmr.MapMechanicRollerSession({'preset': {'strategy': 'chaos', 'targetGroups': [], 'blacklist': []}, 'playSoundOnStop': False}, stop_event=threading.Event())
+    sp_res = sess_sp._try_steady_single_point_currencies(
+        h_img, h_card, [chaos_ic, fake_vaal], prior_rarity='rare', roi_offset=(0, 0), full_h=h_img.shape[0], locked_icon_size=h_card['iconSize']
+    )
+    assert sp_res is None, f'存在未验证/已消失的瓦尔宝珠时绝不可照原样透传: {sp_res}'
+
+# P2-4: 稳态预测对正确着色的 normal/magic/rare 卡片输出精确稀有度（不再一律输出 rare）
+for rar, currs, lines in (
+    ('normal', ['transmutation', 'alchemy'], ['由神圣动物守卫']),
+    ('magic', ['alteration', 'augmentation'], ['物品数量提高 20%', '神圣动物生成率提高 50%']),
+    ('rare', ['chaos', 'scouring'], ['神圣动物生成率提高 80%', '物品数量提高 40%', '额外包含 2 个通货物品']),
+):
+    img_r = np.full((1080, 1920, 3), (38, 44, 56), dtype=np.uint8)
+    cr_r = draw_card(img_r, 960, 260, lines, currs, rarity=rar)
+    prior = {
+        'cardCx': cr_r['x'] + cr_r['width'] / 2.0,
+        'cardBottom': cr_r['y'] + cr_r['height'],
+        'trayY': cr_r['y'] + cr_r['height'] + 28.0,
+        'iconSize': 36,
+        'cardRegion': cr_r,
+    }
+    st_r = v.predict_and_verify_steady_card(img_r, prior, roi_offset=(0, 0), full_frame_size=(1920, 1080))
+    assert st_r and st_r.get('status') == 'ok' and st_r['card']['rarity'] == rar, (rar, st_r)
+
+# P2-1: refresh_vision_language_state 真正更新语言偏好与词库刷新代际
+lang_res = v.refresh_vision_language_state('en')
+assert lang_res['language'] == 'en' and lang_res['revision'] >= 1 and lang_res['recordCount'] > 0, lang_res
+assert v.get_vision_language_state()['language'] == 'en'
+v.refresh_vision_language_state('zh')
+
+print(json.dumps({'ok': True}))
+`)
+  assert.equal(res.ok, true)
+})
+
+test('Batch1 #7 (GPT P0-2/3/4/5/6/7 & P1-4/5/9 回归): 防单数字二击、取消与LEFTDOWN原子临界区、90s旧帧与悬停后抢鼠拒点、孤立图标复验False、窗口漂移/命中冻结/富豪后瓦尔/受限执行器/PMv2/节拍相位', () => {
+  const hydraPath = 'C:/Users/A/AppData/Roaming/orca/agy-sessions/db1e1d2c32f9d78d1e508dcc2cd7b6a0/brain/3699ad11-9dc0-4d7f-a14d-bfc15e2fcf8a/.user_uploaded/uploaded_media_1798341681330.jpg'
+  const res = runPy(`
+import json, os, sys, threading, time
+from types import SimpleNamespace
+import cv2, numpy as np
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import poe_runtime_common as common
+import map_mechanic_roller as mmr
+
+bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+valid_wg = {'hwnd': 101, 'pid': 2001, 'processCreatedAt': 999, 'clientLeft': 0, 'clientTop': 0, 'clientWidth': 1920, 'clientHeight': 1080, 'dpi': 96}
+preset_hit = {
+    'strategy': 'chaos',
+    'targetGroups': [{'id': 'g1', 'name': '大奖', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '神圣动物生成率提高', 'operator': '>=', 'value': 85}]}],
+    'blacklist': [],
+}
+def make_obs(affixes, rarity='rare', currencies=None, cr=None):
+    c_reg = cr or {'x': 700, 'y': 260, 'width': 420, 'height': 180}
+    currs = currencies if currencies is not None else [
+        {'key': 'chaos', 'name': '混沌石', 'confidence': 0.96, 'iconSize': 36, 'center': {'x': 880, 'y': 468}, 'region': {'x': 862, 'y': 450, 'width': 36, 'height': 36}}
+    ]
+    return {
+        'found': True, 'rarity': rarity, 'unidentified': False, 'corrupted': False,
+        'titleLines': ['原始根须'], 'guardLines': [], 'statusLines': [],
+        'affixLines': affixes, 'affixLineItems': [],
+        'cardRegion': dict(c_reg),
+        'bodyRegion': {'x': c_reg['x'], 'y': c_reg['y'] + 54, 'width': c_reg['width'], 'height': c_reg['height'] - 54},
+        'trayRegion': {'x': c_reg['x'] - 40, 'y': c_reg['y'] + c_reg['height'], 'width': c_reg['width'] + 80, 'height': 70},
+        'currencies': currs, 'currencyKeys': [c['key'] for c in currs], 'metrics': {},
+    }
+
+orig_analyze = mmr.analyze_mechanic_frame
+
+# P0-2a: GPT 复现序列 20% -> 28%(单数字误读) -> 92%(目标>=85%) -> 仅 1 击即 matched（0 过洗！）
+seq_p02 = {'n': 0, 'clicks': 0}
+def analyze_p02(_f, **kw):
+    seq_p02['n'] += 1
+    if seq_p02['n'] == 1:
+        return make_obs(['神圣动物生成率提高 20%'])
+    if seq_p02['n'] == 2:
+        return make_obs(['神圣动物生成率提高 28%'])
+    return make_obs(['神圣动物生成率提高 92%'])
+mmr.analyze_mechanic_frame = analyze_p02
+try:
+    cur_p = {'p': (300, 300)}
+    sess_p02 = mmr.MapMechanicRollerSession(
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 1200, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg)),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: cur_p['p'],
+        cursor_setter=lambda x, y: (cur_p.__setitem__('p', (x, y)), True)[1],
+        click_sender=lambda h, r: (seq_p02.__setitem__('clicks', seq_p02['clicks'] + 1), True)[1],
+        frame_capturer=lambda rect, grabber=None: np.full((rect['height'], rect['width'], 3), 24, dtype=np.uint8),
+    )
+    sess_p02._verify_target_still_present_before_click = lambda **kw: True
+    sess_p02._wait_after_click = lambda **kw: (True, None, None)
+    res_p02 = sess_p02.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+assert res_p02['stopCode'] == 'matched' and seq_p02['clicks'] == 1, (res_p02, seq_p02)
+
+# P0-2b: 合法状态转移严校验（混沌黄变蓝、重铸仍黄只丢chaos、单帧漏行均不可返回 confirmed）
+assert mmr._classify_post_click_effect(make_obs(['物品数量提高 20%'], 'rare'), make_obs(['物品数量提高 20%'], 'magic'), 'chaos')[0] != 'confirmed'
+assert mmr._classify_post_click_effect(
+    make_obs(['物品数量提高 20%'], 'rare', [{'key': 'chaos', 'center': {'x': 880, 'y': 468}}, {'key': 'scouring', 'center': {'x': 920, 'y': 468}}]),
+    make_obs(['物品数量提高 20%'], 'rare', [{'key': 'scouring', 'center': {'x': 920, 'y': 468}}]),
+    'scouring',
+)[0] != 'confirmed'
+assert mmr._classify_post_click_effect(
+    make_obs(['物品数量提高 20%', '神圣动物生成率提高 40%'], 'rare'),
+    make_obs(['物品数量提高 20%'], 'rare'),
+    'chaos',
+)[0] != 'confirmed'
+
+# P0-2c: 交替抖动（20% -> 28% -> 29% -> 28%...）且覆写 _interruptible_sleep 仍受独立截止保护 -> result_unknown、1 击！
+alt_state = {'n': 0, 'clicks': 0}
+def analyze_alt(_f, **kw):
+    alt_state['n'] += 1
+    if alt_state['n'] == 1:
+        return make_obs(['神圣动物生成率提高 20%'])
+    return make_obs(['神圣动物生成率提高 28%'] if alt_state['n'] % 2 == 0 else ['神圣动物生成率提高 29%'])
+mmr.analyze_mechanic_frame = analyze_alt
+try:
+    sess_alt = mmr.MapMechanicRollerSession(
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 60, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg)),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (300, 300),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: (alt_state.__setitem__('clicks', alt_state['clicks'] + 1), True)[1],
+        frame_capturer=lambda rect, grabber=None: np.full((rect['height'], rect['width'], 3), 24, dtype=np.uint8),
+    )
+    sess_alt._verify_target_still_present_before_click = lambda **kw: True
+    sess_alt._wait_after_click = lambda **kw: (True, None, None)
+    sess_alt._interruptible_sleep = lambda _s: (time.sleep(0.015), (True, None, None))[1]
+    res_alt = sess_alt.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+assert res_alt['stopCode'] == 'result_unknown' and alt_state['clicks'] == 1, (res_alt, alt_state)
+
+# P0-3: 同步 cancel_active_step 发生在 get_win32_api 瞬间 -> 0 次 LEFTDOWN、0 次 LEFTUP、回执 user_stopped！
+mouse_events = []
+orig_get_api = mmr.get_win32_api
+sess_c3 = mmr.MapMechanicRollerSession(
+    {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+    stop_event=threading.Event(),
+    foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg)),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (880, 468),
+    cursor_setter=lambda x, y: True,
+    click_sender=mmr._send_left_click,
+)
+sess_c3.current_window_generation = dict(valid_wg)
+def fake_get_win32_cancelling():
+    sess_c3.cancel_active_step()
+    return SimpleNamespace(user32=SimpleNamespace(mouse_event=lambda f, *a: mouse_events.append(f)))
+mmr.get_win32_api = fake_get_win32_cancelling
+try:
+    ok_c3, code_c3, _msg_c3 = sess_c3._execute_currency_click(
+        880, 468, 200, 200, currency_key='chaos', frame_captured_at=time.monotonic(), frame_ttl_ms=1000.0
+    )
+finally:
+    mmr.get_win32_api = orig_get_api
+assert ok_c3 is False and code_c3 == 'user_stopped' and mouse_events == [], (ok_c3, code_c3, mouse_events)
+
+# P0-4a: 90 秒前旧帧必拒（绝不按 max 续期！）
+clicks_p04 = []
+cur_p04 = {'p': (300, 300)}
+sess_p04 = mmr.MapMechanicRollerSession(
+    {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': True, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+    stop_event=threading.Event(),
+    foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg)),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: cur_p04['p'],
+    cursor_setter=lambda x, y: (cur_p04.__setitem__('p', (x, y)), True)[1],
+    click_sender=lambda h, r: clicks_p04.append(1) or True,
+)
+sess_p04.current_window_generation = dict(valid_wg)
+sess_p04.expected_cursor = (300, 300)
+ok_old, code_old, _ = sess_p04._execute_currency_click(
+    880, 468, 200, 200, currency_key='chaos', frame_captured_at=time.monotonic() - 90.0, frame_ttl_ms=500.0
+)
+assert ok_old is False and code_old == 'frame_expired' and len(clicks_p04) == 0, (ok_old, code_old, clicks_p04)
+
+# P0-4b: 悬停到位后、最后 pre_press_verifier 回调瞬间指针被拖走 (300,300)->(900,990) -> 必拒 mouse_moved 且 0 击！
+def hijack_in_verifier():
+    cur_p04['p'] = (900, 990)
+    return True, '', ''
+ok_hj, code_hj, _ = sess_p04._execute_currency_click(
+    880, 468, 200, 200, currency_key='chaos', frame_captured_at=time.monotonic(), frame_ttl_ms=2000.0, pre_press_verifier=hijack_in_verifier
+)
+assert ok_hj is False and code_hj == 'mouse_moved' and len(clicks_p04) == 0, (ok_hj, code_hj, clicks_p04)
+
+# P0-5: 孤立混沌图标 [310:348, 1330:1368] 其余全填 BGR(22,22,22) -> (None,None) 与 (37,300) 均 100% 返回 False！
+hydra_path = ${JSON.stringify(hydraPath)}
+if os.path.isfile(hydra_path):
+    h_img = cv2.imdecode(np.fromfile(hydra_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    iso = np.full_like(h_img, (22, 22, 22))
+    iso[310:348, 1330:1368] = h_img[310:348, 1330:1368]
+    h_bounds = {'left': 0, 'top': 0, 'right': h_img.shape[1], 'bottom': h_img.shape[0]}
+    sess_iso = mmr.MapMechanicRollerSession(
+        {'preset': preset_hit, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        frame_capturer=lambda rect, grabber=None: iso[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']].copy(),
+    )
+    assert sess_iso._verify_target_still_present_before_click(click_abs_x=1349, click_abs_y=329, currency_key='chaos', icon_size=None, bounds=h_bounds, card_bottom=None) is False
+    assert sess_iso._verify_target_still_present_before_click(click_abs_x=1349, click_abs_y=329, currency_key='chaos', icon_size=37, bounds=h_bounds, card_bottom=300) is False
+
+# P0-6: 锁卡后窗口平移/改尺寸/改DPI 直接停机 window_changed（绝不清锁换卡）
+wg_shift = {'n': 0}
+def shifting_fg():
+    wg_shift['n'] += 1
+    if wg_shift['n'] <= 2:
+        return (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg))
+    b2 = {'left': 120, 'top': 0, 'right': 2040, 'bottom': 1080}
+    return (True, 'Path of Exile', 'fg', 'PathOfExile.exe', b2, {**valid_wg, 'clientLeft': 120})
+mmr.analyze_mechanic_frame = lambda _f, **kw: make_obs(['神圣动物生成率提高 20%'])
+try:
+    sess_wshift = mmr.MapMechanicRollerSession(
+        {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=shifting_fg,
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (300, 300),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=lambda rect, grabber=None: np.full((rect['height'], rect['width'], 3), 24, dtype=np.uint8),
+    )
+    sess_wshift._verify_target_still_present_before_click = lambda **kw: True
+    res_ws = sess_wshift.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+assert res_ws['stopCode'] == 'window_changed' and res_ws['operations'] == 0, res_ws
+
+# P0-7a: 自动开启窗口从 left=0 漂移至 left=2000 -> 立即拒点 window_changed（0 次点击！）
+trig_clicks = []
+b_shifted = {'left': 2000, 'top': 0, 'right': 3920, 'bottom': 1080}
+sess_trig = mmr.MapMechanicRollerSession(
+    {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': False},
+    stop_event=threading.Event(),
+    foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', b_shifted, {**valid_wg, 'clientLeft': 2000}),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (300, 300),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda h, r: trig_clicks.append(1) or True,
+)
+ok_tr, _pt_tr, code_tr, _msg_tr = sess_trig._execute_auto_trigger_body(make_obs(['神圣动物生成率提高 92%']), bounds)
+assert ok_tr is False and code_tr == 'window_changed' and len(trig_clicks) == 0, (ok_tr, code_tr, trig_clicks)
+
+# P0-7b: 富豪后未确认同卡变黄（仍为 magic）-> 绝不盲点瓦尔（operations == 1）
+regal_preset = {
+    'strategy': 'alteration',
+    'applyRegalOnMatch': True,
+    'applyVaalOnMatch': True,
+    'targetGroups': [{'id': 'g1', 'name': '大奖', 'enabled': True, 'matchMode': 'all', 'rules': [{'enabled': True, 'keyword': '神圣动物生成率提高', 'operator': '>=', 'value': 85}]}],
+    'blacklist': [],
+}
+regal_clicks = []
+magic_hit_obs = make_obs(
+    ['神圣动物生成率提高 92%'],
+    rarity='magic',
+    currencies=[
+        {'key': 'alteration', 'name': '改造石', 'confidence': 0.96, 'iconSize': 36, 'center': {'x': 820, 'y': 468}, 'region': {'x': 802, 'y': 450, 'width': 36, 'height': 36}},
+        {'key': 'regal', 'name': '富豪石', 'confidence': 0.96, 'iconSize': 36, 'center': {'x': 880, 'y': 468}, 'region': {'x': 862, 'y': 450, 'width': 36, 'height': 36}},
+        {'key': 'vaal', 'name': '瓦尔宝珠', 'confidence': 0.96, 'iconSize': 36, 'center': {'x': 940, 'y': 468}, 'region': {'x': 922, 'y': 450, 'width': 36, 'height': 36}},
+    ],
+)
+mmr.analyze_mechanic_frame = lambda _f, **kw: dict(magic_hit_obs)
+try:
+    sess_rv = mmr.MapMechanicRollerSession(
+        {'preset': regal_preset, 'playSoundOnStop': False, 'stopOnMouseMove': False, 'afterClickDelayMs': 80, 'effectConfirmDeadlineMs': 80, 'matchSteadyVerifyMs': 0, 'operation_delay_ms': 1, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg)),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (300, 300),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: regal_clicks.append(1) or True,
+        frame_capturer=lambda rect, grabber=None: np.full((rect['height'], rect['width'], 3), 24, dtype=np.uint8),
+    )
+    sess_rv._verify_target_still_present_before_click = lambda **kw: True
+    sess_rv._wait_after_click = lambda **kw: (True, None, None)
+    sess_rv._interruptible_sleep = lambda _s: (time.sleep(0.02), (True, None, None))[1]
+    res_rv = sess_rv.run_roll()
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+assert res_rv['operations'] == 1 and len(regal_clicks) == 1 and '富豪石生效未确认' in res_rv['reason'], (res_rv, regal_clicks)
+
+# P1-4: LocalCancellableStepExecutor 强制校验动作白名单、越界点位、空代际、单会话、严格递增序号
+ex_presses = []
+ex_cur = {'p': (100, 100)}
+ex_strict = mmr.LocalCancellableStepExecutor(
+    stop_event=threading.Event(),
+    cursor_getter=lambda: ex_cur['p'],
+    cursor_setter=lambda x, y: (ex_cur.__setitem__('p', (x, y)), True)[1],
+    hover_nudger=None,
+    click_sender=lambda h, r: ex_presses.append(1) or True,
+    guard_checker=lambda: (True, None, None),
+    move_helper=lambda x, y, _n: (ex_cur.__setitem__('p', (x, y)), (True, None, None))[1],
+    window_gen_reader=lambda: dict(valid_wg),
+)
+now_s = time.monotonic()
+assert ex_strict.execute_step(mmr.ActionStepRequest('X', 1, 1, 'invalid', 500, 500, dict(valid_wg), now_s, now_s + 2.0)).error_code == 'invalid_action'
+assert ex_strict.execute_step(mmr.ActionStepRequest('X', 1, 1, 'click_currency', 500, 500, {}, now_s, now_s + 2.0)).error_code == 'invalid_window_gen'
+assert ex_strict.execute_step(mmr.ActionStepRequest('X', 1, 1, 'click_currency', -500, -700, dict(valid_wg), now_s, now_s + 2.0)).error_code == 'target_out_of_bounds'
+r_x34 = ex_strict.execute_step(mmr.ActionStepRequest('X', 3, 4, 'click_currency', 500, 500, dict(valid_wg), now_s, now_s + 2.0, hover_settle_sec=0.001, click_hold_sec=0.001, post_click_dwell_sec=0.001))
+assert r_x34.ok is True
+assert ex_strict.execute_step(mmr.ActionStepRequest('Y', 1, 2, 'click_currency', 500, 500, dict(valid_wg), now_s, now_s + 2.0)).error_code == 'session_mismatch'
+assert ex_strict.execute_step(mmr.ActionStepRequest('X', 3, 2, 'click_currency', 500, 500, dict(valid_wg), now_s, now_s + 2.0)).error_code == 'seq_out_of_order'
+assert ex_strict.execute_step(mmr.ActionStepRequest('X', 2, 9, 'click_currency', 500, 500, dict(valid_wg), now_s, now_s + 2.0)).error_code == 'seq_out_of_order'
+assert len(ex_presses) == 1
+
+# P1-5a: PMv2 真实核实（伪 API 返回设置成功但实际 awareness=0 -> 必须返回 False 且 window_client_bounds 返回 None）
+orig_common_api = common.get_win32_api
+fake_unaware_api = SimpleNamespace(
+    user32=SimpleNamespace(
+        SetThreadDpiAwarenessContext=lambda _c: 1,
+        GetThreadDpiAwarenessContext=lambda: 123,
+        GetAwarenessFromDpiAwarenessContext=lambda _c: 0,
+        GetDpiForWindow=lambda _h: 0,
+        IsWindow=lambda _h: True,
+        IsIconic=lambda _h: False,
+        IsWindowVisible=lambda _h: True,
+    ),
+    kernel32=SimpleNamespace(),
+)
+common.get_win32_api = lambda: fake_unaware_api
+try:
+    assert common.ensure_thread_pmv2_dpi_awareness() is False
+    assert common.window_client_bounds(999) is None
+    snap_deg = common.window_generation_snapshot(999, pid=0, bounds=bounds)
+    assert snap_deg['dpi'] is None and snap_deg['dpiAvailable'] is False and snap_deg['degraded'] is True
+finally:
+    common.get_win32_api = orig_common_api
+
+# P1-5b: _interruptible_sleep / _wait_modifiers_released / _execute_auto_trigger_body 读鼠 None 统一报 cursor_read_failed
+sess_none_cur = mmr.MapMechanicRollerSession(
+    {'preset': preset_hit, 'playSoundOnStop': False, 'stopOnMouseMove': True},
+    stop_event=threading.Event(),
+    foreground_reader=lambda: (True, 'Path of Exile', 'fg', 'PathOfExile.exe', bounds, dict(valid_wg)),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: None,
+    modifier_state_reader=lambda: True,
+)
+sess_none_cur.expected_cursor = (300, 300)
+assert sess_none_cur._interruptible_sleep(0.05)[1] == 'cursor_read_failed'
+assert sess_none_cur._wait_modifiers_released(0.05)[1] == 'cursor_read_failed'
+assert sess_none_cur._execute_auto_trigger_body(make_obs(['神圣动物生成率提高 92%']), bounds)[2] == 'cursor_read_failed'
+
+print(json.dumps({'ok': True}))
+`)
+  assert.equal(res.ok, true)
+})
+
+test('Batch1 #8 (GPT P1-6/7/8 & P2-1 回归): Pinia 同配置回传不杀预热与补热、禁用态拒发 roll 且 settle promise、stop_ack 保活慢 OCR 与强杀失败保锁、Broker 不吞 resident 异常', async () => {
+  const defCfg = createDefaultMechanicRollerConfig('cn')
+  const makeChild = (pid) => {
+    const c = Object.assign(new EventEmitter(), {
+      pid,
+      killed: false,
+      exitCode: null,
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: {
+        destroyed: false,
+        written: [],
+        write(data) { this.written.push(String(data)) }
+      },
+      kill() {
+        if (this.killed) return
+        this.killed = true
+        this.exitCode = 0
+        this.emit('close', 0)
+      }
+    })
+    return c
+  }
+
+  // 1. P1-6: 真实 Pinia + Controller + Manager：收到 ready/telemetry 状态变更绝不回传加代杀预热，异常退出后退避补热正常拉起！
+  {
+    setActivePinia(createPinia())
+    const store = useMapMechanicRollerStore()
+    store.setEnabled(true)
+
+    const children = []
+    let statusCb = null
+    const mgr = new MapMechanicRollerManager({
+      platform: 'linux',
+      autoRewarmDelayMs: 30,
+      python: { detectPythonPath: () => 'python' },
+      resolveScriptPath: () => 'fake.py',
+      onStatus: payload => { statusCb?.(payload) },
+      spawnOperation: () => {
+        const c = makeChild(10000 + children.length)
+        children.push(c)
+        setTimeout(() => c.stdout.write(`EVENT ${JSON.stringify({ event: 'ready', timings: { totalMs: 80 } })}\n`), 15)
+        return c
+      },
+      stopProcess: async target => { target.kill(); return true }
+    })
+
+    const controller = createMapMechanicRollerController({
+      combatApi: {
+        onMechanicRollerStatus: cb => { statusCb = cb; return () => { statusCb = null } },
+        getMechanicRollerStatus: async () => mgr.getStatus(),
+        syncMechanicRollerRuntime: async payload => mgr.syncRuntimeConfig(payload),
+        prewarmMechanicRoller: async opts => mgr.prewarm(opts),
+        shutdownMechanicRoller: async () => mgr.shutdown()
+      },
+      getStore: () => store,
+      getSettings: () => ({ globalShortcuts: { end: 'Alt+3' }, timingMode: 'auto', operationDelayMs: 40, fixedTiming: {} }),
+      canUseGameInput: () => true
+    })
+
+    await controller.initMapMechanicRoller()
+    const genAfterInit = mgr.configGeneration
+    // 等 ready 到达并经过 60ms 节流窗
+    await new Promise(r => setTimeout(r, 140))
+    assert.equal(mgr.configGeneration, genAfterInit, 'ready/status 回传绝不可递增 configGeneration')
+    assert.equal(children.length, 1)
+    assert.equal(children[0].killed, false, '同配置回传绝不可杀掉刚就绪的预热 Worker')
+    assert.ok(!children[0].stdin.written.some(l => l.includes('"cmd":"shutdown"')), '绝不可向刚就绪 Worker 发送 shutdown')
+    assert.equal(mgr.getStatus().workerReady, true)
+
+    // 模拟意外崩溃退出 -> 退避补热定时器绝不被无关状态更新废掉，自动拉起第 2 个 Worker
+    children[0].kill()
+    await new Promise(r => setTimeout(r, 150))
+    assert.equal(children.length, 2, '异常退出后补热计时器必须存活并拉起新 Worker')
+    assert.equal(mgr.getStatus().workerReady, true)
+
+    controller.disposeMapMechanicRoller()
+    await mgr.cleanup()
+  }
+
+  // 2. P1-7: 禁用态拒发 roll（即使 start 传入 enabled:true）、探测期间禁用同步清 workerReady=false、预热中禁用 prompt settle promise（绝不永远 pending）
+  {
+    const children = []
+    let resolveProbe = null
+    const mgr = new MapMechanicRollerManager({
+      platform: 'linux',
+      python: {
+        resolvePythonRuntimeAsync: () => new Promise(resolve => { resolveProbe = resolve })
+      },
+      resolveScriptPath: () => 'fake.py',
+      spawnOperation: () => {
+        const c = makeChild(11000 + children.length)
+        children.push(c)
+        return c
+      },
+      stopProcess: async target => { target.kill(); return true }
+    })
+
+    // 2a. 主端禁用态下，直接调用 start({ config: { ...defCfg, enabled: true } }) 必须被拒，0 次 spawn/roll
+    mgr.syncRuntimeConfig({ enabled: false, config: defCfg })
+    const rejDisabled = await mgr.start({ config: { ...defCfg, enabled: true } })
+    assert.equal(rejDisabled.success, false)
+    assert.equal(rejDisabled.errorCode, 'DISABLED')
+    assert.equal(children.length, 0)
+
+    // 2b. 预热拉起后未 ready 前禁用 -> prewarm promise 必须在短时间内 settle（绝不永久 pending），且 workerReady === false
+    mgr.syncRuntimeConfig({ enabled: true, config: { ...defCfg, enabled: true } })
+    const prewarmP = mgr.prewarm({ prewarmWorker: true, primeOverlay: false })
+    await new Promise(r => setTimeout(r, 10))
+    resolveProbe({ ready: true, path: 'python' })
+    await new Promise(r => setTimeout(r, 15))
+    assert.equal(children.length, 1)
+    mgr.syncRuntimeConfig({ enabled: false, config: defCfg })
+    const settled = await Promise.race([
+      prewarmP.then(r => ({ settled: true, res: r })),
+      new Promise(r => setTimeout(() => r({ settled: false }), 250))
+    ])
+    assert.equal(settled.settled, true, '禁用后挂起中的 prewarm promise 必须及时 settle，绝不永远 pending')
+    assert.equal(mgr.getStatus().workerReady, false)
+    await mgr.cleanup()
+  }
+
+  // 3. P1-8a: 急停收到 stop_ack(inputFrozen:true, inputReleased:true) 但 OCR 慢于 stopGraceMs -> 保活健康常驻 Worker，丢弃迟到 stopped！
+  {
+    const lock = new AutomationLock()
+    const children = []
+    const mgr = new MapMechanicRollerManager({
+      platform: 'linux',
+      automationLock: lock,
+      stopGraceMs: 60,
+      python: { detectPythonPath: () => 'python' },
+      resolveScriptPath: () => 'fake.py',
+      spawnOperation: () => {
+        const c = makeChild(12000 + children.length)
+        children.push(c)
+        setTimeout(() => c.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+        return c
+      },
+      stopProcess: async target => { target.kill(); return true }
+    })
+    mgr.syncRuntimeConfig({ enabled: true, config: { ...defCfg, enabled: true } })
+    await mgr.start({ config: { ...defCfg, enabled: true } })
+    children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+    await new Promise(r => setTimeout(r, 10))
+
+    // 拦截 stop 指令，回发真实释放确认 stop_ack，但模拟 OCR 超时 120ms 后才返回迟到 stopped
+    const origWrite = children[0].stdin.write.bind(children[0].stdin)
+    children[0].stdin.write = data => {
+      origWrite(data)
+      const parsed = JSON.parse(String(data).trim())
+      if (parsed.cmd === 'stop') {
+        children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'stop_ack', requestId: parsed.requestId, inputFrozen: true, inputReleased: true })}\n`)
+      }
+    }
+    const stopRes = await mgr.stop('shortcut')
+    assert.equal(stopRes.success, true)
+    assert.equal(stopRes.stopped, true)
+    assert.equal(stopRes.workerPreserved, true, '收到真实释放 stop_ack 的健康慢 OCR 必须保留常驻 Worker')
+    assert.equal(children[0].killed, false)
+    assert.equal(mgr.getStatus().workerReady, true)
+    assert.equal(lock.getState().locked, false)
+    // 迟到的旧轮次 stopped 必须被静默丢弃且不损坏 Worker
+    children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: 'late' })}\n`)
+    await new Promise(r => setTimeout(r, 15))
+    assert.equal(children[0].killed, false)
+    assert.equal(mgr.getStatus().status, 'idle')
+    await mgr.cleanup()
+  }
+
+  // 4. P1-8b: 无 stop_ack 且强杀返回 false -> 绝不可报 stopped=true、绝不可释放互斥锁、绝不可恢复 idle！
+  {
+    const lock = new AutomationLock()
+    const children = []
+    const mgr = new MapMechanicRollerManager({
+      platform: 'linux',
+      automationLock: lock,
+      stopGraceMs: 50,
+      autoRewarmDelayMs: 20,
+      python: { detectPythonPath: () => 'python' },
+      resolveScriptPath: () => 'fake.py',
+      spawnOperation: () => {
+        const c = makeChild(13000 + children.length)
+        children.push(c)
+        setTimeout(() => c.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+        return c
+      },
+      stopProcess: async () => false // 模拟强杀失败，进程仍活着
+    })
+    mgr.syncRuntimeConfig({ enabled: true, config: { ...defCfg, enabled: true } })
+    await mgr.start({ config: { ...defCfg, enabled: true } })
+    children[0].stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+    await new Promise(r => setTimeout(r, 10))
+    const stopFail = await mgr.stop('shortcut')
+    assert.equal(stopFail.success, false)
+    assert.equal(stopFail.stopped, false)
+    assert.equal(lock.getState().locked, true, '终止失败时绝不可释放互斥锁！')
+    assert.notEqual(mgr.getStatus().status, 'idle', '终止失败时绝不可恢复 idle！')
+    // 清理测试对象
+    children[0].kill()
+    await mgr.cleanup()
+  }
+
+  // 5. P2-1: Broker 排除 combat.mechanic-roll 时，若其他 resident (如 sanctum.native) kill 抛错，绝不可吞错返回假 success=true！
+  {
+    const broker = new ElevatedAutomationBroker({
+      platform: 'win32',
+      resolveRuntime: () => ({ pythonPath: 'python', hostScriptPath: 'host.py' })
+    })
+    broker.connection = {
+      closed: false,
+      send: async () => {},
+      close: () => {}
+    }
+    broker.active.set('req-mech', {
+      requestId: 'req-mech',
+      operationId: 'combat.mechanic-roll',
+      isResident: true,
+      terminated: false,
+      kill: () => {}
+    })
+    broker.active.set('req-sanctum', {
+      requestId: 'req-sanctum',
+      operationId: 'sanctum.native',
+      isResident: true,
+      terminated: false,
+      kill: () => { throw new Error('EPERM: kill failed') }
+    })
+    const resBroker = await broker.stopAll({ includeResident: true, excludeOperationIds: ['combat.mechanic-roll'] })
+    assert.equal(resBroker.success, false, '定向停止其他 resident 抛错时绝不可返回假 success=true')
+    assert.equal(resBroker.failedOperations?.length, 1)
+    assert.equal(resBroker.failedOperations[0].operationId, 'sanctum.native')
+  }
 })

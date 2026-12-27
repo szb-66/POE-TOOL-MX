@@ -521,15 +521,13 @@ def get_thread_dpi_awareness():
 
 
 def ensure_thread_pmv2_dpi_awareness():
-    """确保当前线程上下文处于 PMv2 物理像素坐标系（适用于工作线程与主线程双端核实）。"""
+    """确保当前线程上下文处于 PMv2 物理像素坐标系（严格核实实际线程 awareness==2，杜绝假阳性）。"""
     api = get_win32_api()
     if api is None:
         return False
     try:
         if hasattr(api.user32, "SetThreadDpiAwarenessContext"):
-            prev = api.user32.SetThreadDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-            if prev:
-                return get_thread_dpi_awareness() == _DPI_AWARENESS_PER_MONITOR_AWARE or True
+            api.user32.SetThreadDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
     except Exception:
         pass
     return get_thread_dpi_awareness() == _DPI_AWARENESS_PER_MONITOR_AWARE
@@ -564,11 +562,11 @@ def enable_per_monitor_dpi_awareness():
     return enabled
 
 
-def get_window_dpi(hwnd):
-    """获取指定窗口所在显示器的物理 DPI（失败回退 96）。"""
+def get_window_dpi_strict(hwnd):
+    """严格读取指定窗口所在显示器的物理 DPI；读取失败返回 None（绝不静默伪造 96）。"""
     api = get_win32_api()
     if api is None or not hwnd:
-        return 96
+        return None
     try:
         if hasattr(api.user32, "GetDpiForWindow"):
             dpi = int(api.user32.GetDpiForWindow(hwnd))
@@ -576,7 +574,13 @@ def get_window_dpi(hwnd):
                 return dpi
     except Exception:
         pass
-    return 96
+    return None
+
+
+def get_window_dpi(hwnd):
+    """获取指定窗口所在显示器的物理 DPI（仅保留兼容旧调用；需严格区分缺失时请用 get_window_dpi_strict）。"""
+    dpi = get_window_dpi_strict(hwnd)
+    return int(dpi) if dpi is not None else 96
 
 
 def get_process_creation_time(pid):
@@ -991,12 +995,21 @@ def window_bounds(hwnd):
 
 
 def window_client_bounds(hwnd):
-    """获取窗口物理客户区矩形（GetClientRect + ClientToScreen，右下排他，允许副屏负坐标，排除隐形边框与最小化）。"""
+    """获取窗口物理客户区矩形（GetClientRect + ClientToScreen，右下排他，允许副屏负坐标，排除隐形边框与最小化）。
+
+    若当前线程支持 DPI Awareness API 但核实未处于 PMv2，则 fail-closed 返回 None，防止逻辑/虚拟坐标污染物理点击。
+    """
     api = get_win32_api()
     if api is None or not hwnd:
         return None
     try:
-        ensure_thread_pmv2_dpi_awareness()
+        pmv2_ok = ensure_thread_pmv2_dpi_awareness()
+        has_dpi_ctx_api = (
+            hasattr(api.user32, "SetThreadDpiAwarenessContext")
+            or hasattr(api.user32, "GetThreadDpiAwarenessContext")
+        )
+        if has_dpi_ctx_api and not pmv2_ok:
+            return None
         if hasattr(api.user32, "IsWindow") and not api.user32.IsWindow(hwnd):
             return None
         if hasattr(api.user32, "IsIconic") and api.user32.IsIconic(hwnd):
@@ -1026,9 +1039,10 @@ def window_client_bounds(hwnd):
 
 
 def window_generation_snapshot(hwnd, *, pid=0, bounds=None):
-    """构建窗口代际快照（HWND / PID / 进程创建时刻 / 物理客户区原点与尺寸 / DPI），任一变化即作废旧帧与在途请求。"""
+    """构建窗口代际快照（HWND / PID / 进程创建时刻 / 物理客户区原点与尺寸 / DPI），明确标注缺失与降级风险。"""
     if not hwnd:
         return None
+    pmv2_verified = ensure_thread_pmv2_dpi_awareness()
     client_bounds = bounds if isinstance(bounds, dict) else window_client_bounds(hwnd)
     if not client_bounds:
         return None
@@ -1039,15 +1053,29 @@ def window_generation_snapshot(hwnd, *, pid=0, bounds=None):
     if width <= 0 or height <= 0:
         return None
     resolved_pid = int(pid or 0) or int(window_process_id(hwnd) or 0)
+    created_at = get_process_creation_time(resolved_pid) if resolved_pid else None
+    strict_dpi = get_window_dpi_strict(hwnd)
+    degraded_reasons = []
+    if not pmv2_verified:
+        degraded_reasons.append("pmv2_unverified")
+    if strict_dpi is None:
+        degraded_reasons.append("dpi_unavailable")
+    if not resolved_pid or created_at is None:
+        degraded_reasons.append("process_creation_time_unavailable")
     return {
         "hwnd": int(hwnd),
         "pid": resolved_pid,
-        "processCreatedAt": get_process_creation_time(resolved_pid) if resolved_pid else None,
+        "processCreatedAt": created_at,
+        "processCreatedAtAvailable": created_at is not None,
         "clientLeft": left,
         "clientTop": top,
         "clientWidth": width,
         "clientHeight": height,
-        "dpi": int(get_window_dpi(hwnd)),
+        "dpi": int(strict_dpi) if strict_dpi is not None else None,
+        "dpiAvailable": strict_dpi is not None,
+        "pmv2Verified": bool(pmv2_verified),
+        "degraded": bool(degraded_reasons),
+        "degradedReasons": degraded_reasons,
     }
 
 
