@@ -600,6 +600,21 @@ export class OnlinePobProvider {
     }
   }
 
+  isUnsupportedSkillPartServerError(error) {
+    if (!error || typeof error !== 'object') return false
+    const status = Number(error?.details?.status ?? error?.status ?? 0)
+    const code = String(error?.code || '').toUpperCase()
+    const msg = `${error?.message || ''} ${error?.details?.message || ''} ${error?.details?.field || ''} ${error?.details?.reason || ''}`
+    if (/mainSkillPart/i.test(msg)) return true
+    if (code === 'POB_INVALID_PAYLOAD' || code === 'VALIDATION_ERROR' || code === 'INVALID_REQUEST' || code === 'BAD_REQUEST') {
+      return true
+    }
+    if ((status === 400 || status === 422) && !/VERSION|COMPLEXITY|LIMIT|DECOMPRESS|AUTH|UNAUTHORIZED|RATE/i.test(code)) {
+      return true
+    }
+    return false
+  }
+
   async submitAndWait({
     jobType,
     buildContext,
@@ -613,14 +628,16 @@ export class OnlinePobProvider {
     signal = null,
     maxCreateRetries = 3
   }) {
-    const idempotencyKey = makeIdempotencyKey(jobType)
-    const body = {
+    let idempotencyKey = makeIdempotencyKey(jobType)
+    let activeBuildContext = buildContext
+    let skillPartFallbackApplied = false
+    const makeBody = () => ({
       jobType,
       idempotencyKey,
       expectedPobVersion: expectedPobVersion || null,
-      buildContext,
+      buildContext: activeBuildContext,
       params
-    }
+    })
 
     let created = null
     let attempt = 0
@@ -631,11 +648,35 @@ export class OnlinePobProvider {
       }
       attempt += 1
       try {
-        created = await this.client.createJob(body, { idempotencyKey, signal })
+        created = await this.client.createJob(makeBody(), { idempotencyKey, signal })
         break
       } catch (err) {
         if (signal?.aborted || err?.code === ADVISOR_ERROR_CODES.CANCELLED) {
           throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '在线计算已取消')
+        }
+        if (
+          !skillPartFallbackApplied &&
+          activeBuildContext &&
+          Object.prototype.hasOwnProperty.call(activeBuildContext, 'mainSkillPart') &&
+          this.isUnsupportedSkillPartServerError(err)
+        ) {
+          skillPartFallbackApplied = true
+          const { mainSkillPart: _omitted, ...compatBuildContext } = activeBuildContext
+          activeBuildContext = compatBuildContext
+          idempotencyKey = makeIdempotencyKey(jobType)
+          attempt = Math.max(0, attempt - 1)
+          onProgress?.({
+            mode: 'online',
+            jobType,
+            taskKind,
+            jobStatus: 'queued',
+            phase: 'queued',
+            stage: 'queued',
+            percent: 5,
+            message: '当前在线 PoB 服务端暂不支持技能形态切换，已自动回退默认形态继续计算…',
+            timestamp: this.now()
+          })
+          continue
         }
         if (!isTransientNetworkError(err) || attempt >= maxAttempts) {
           throw err
@@ -661,7 +702,7 @@ export class OnlinePobProvider {
       }
     }
 
-    return await this.attachAndWaitForJob({
+    const result = await this.attachAndWaitForJob({
       jobId: created.jobId,
       jobToken: created.jobToken,
       jobType,
@@ -673,6 +714,10 @@ export class OnlinePobProvider {
       onStageResult,
       signal
     })
+    if (skillPartFallbackApplied && result && typeof result === 'object') {
+      return { ...result, skillPartUnsupportedByServer: true }
+    }
+    return result
   }
 
   async runFullAnalysis({
@@ -740,7 +785,8 @@ export class OnlinePobProvider {
       stages: finalPayload?.result?.stages || {},
       version: finalPayload?.version || null,
       metrics: finalPayload?.metrics || null,
-      completedStages: finalPayload?.completedStages || []
+      completedStages: finalPayload?.completedStages || [],
+      ...(finalPayload?.skillPartUnsupportedByServer ? { skillPartUnsupportedByServer: true } : {})
     }
   }
 

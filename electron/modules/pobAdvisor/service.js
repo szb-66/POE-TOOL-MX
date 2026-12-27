@@ -966,6 +966,9 @@ export class PobAdvisorService extends EventEmitter {
       manualMainSkillPart: session.manualMainSkillPart !== undefined
         ? session.manualMainSkillPart
         : (existing.manualMainSkillPart ?? null),
+      manualMainSkillPartSkill: session.manualMainSkillPart !== undefined
+        ? (session.manualMainSkillPart ? (session.manualMainSkillPartSkill || null) : null)
+        : (existing.manualMainSkillPartSkill ?? null),
       fullDpsSkillNames,
       unlockedUniqueSlots,
       retainedModsBySlot,
@@ -1427,6 +1430,7 @@ export class PobAdvisorService extends EventEmitter {
     mainSocketGroup = null,
     mainActiveSkill = null,
     mainSkillPart = null,
+    mainSkillPartBinding = null,
     manualMainSkillName = '',
     skillOverrides = null,
     savedSkillRules = null,
@@ -1460,12 +1464,13 @@ export class PobAdvisorService extends EventEmitter {
     const explicitFullDpsIndices = this.sanitizeFullDpsGroupIndices(fullDpsGroupIndices)
 
     // First load to inspect skills/flasks/mods for Smart Config & Vaal aura check
+    // First load to inspect skills/flasks/mods for Smart Config & Vaal aura check.
+    // Do NOT apply a saved-profile mainSkillPart before verifying main skill identity (skill name + socketGroup + parts range).
     const initialSnapshotRaw = await this.runtime.call('loadBuildXml', {
       xml: effectiveXml,
       autoSelectMainSkill: !mainSocketGroup,
       mainSocketGroup,
       mainActiveSkill: mainSocketGroup ? mainActiveSkill : null,
-      ...(Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1 ? { mainSkillPart: Math.floor(Number(mainSkillPart)) } : {}),
       skillOverrides: Array.isArray(skillOverrides) ? skillOverrides : [],
       minionConfig: luaMinionConfig,
       mercenaryConfig: luaMercenaryConfig,
@@ -1520,9 +1525,45 @@ export class PobAdvisorService extends EventEmitter {
         ? '正在用 PoB 联动计算佣兵主力输出、光环与连接传导…'
         : '正在应用战斗配置、光环与灵体/守卫/佣兵加成…'
     })
-    const resolvedMainSkillPart = Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1
-      ? Math.floor(Number(mainSkillPart))
+    // Validate mainSkillPart against the resolved main skill identity & valid parts range:
+    // - Saved profile part MUST match skillName AND socketGroup (and mainActiveSkill when known) so switching builds/skills never bleeds parts.
+    // - Out-of-bounds part (> parts.length or < 1) falls back cleanly to null (PoB default), never clamping to last part.
+    const resolvedSkillName = (() => {
+      const grp = (initialSnapshotRaw.skills || []).find(g => Number(g?.index) === Number(resolvedMainGroup))
+      const sub = grp && resolvedMainActiveSkill
+        ? (grp.activeSkills || []).find(s => Number(s?.index) === Number(resolvedMainActiveSkill))
+        : null
+      return String(sub?.name || grp?.activeSkillName || initialSnapshotRaw.summary?.mainSkillName || '').trim()
+    })()
+    const isSameGroupAsInitial = Number(resolvedMainGroup) === Number(initialSnapshotRaw.summary?.mainSocketGroup) &&
+      Number(resolvedMainActiveSkill || 1) === Number(initialSnapshotRaw.summary?.mainActiveSkill || 1)
+    const initialPartsCount = isSameGroupAsInitial && Array.isArray(initialSnapshotRaw.summary?.mainSkillParts)
+      ? initialSnapshotRaw.summary.mainSkillParts.length
       : null
+
+    let resolvedMainSkillPart = null
+    if (Number.isInteger(Number(mainSkillPart)) && Number(mainSkillPart) >= 1) {
+      const candidatePart = Math.floor(Number(mainSkillPart))
+      let bindingMatches = true
+      if (mainSkillPartBinding && typeof mainSkillPartBinding === 'object') {
+        const boundName = String(mainSkillPartBinding.skillName || '').trim().toLowerCase()
+        const boundGroup = Number(mainSkillPartBinding.mainSocketGroup)
+        const boundActive = Number(mainSkillPartBinding.mainActiveSkill)
+        if (!boundName || !resolvedSkillName || boundName !== resolvedSkillName.toLowerCase()) {
+          bindingMatches = false
+        }
+        if (Number.isFinite(boundGroup) && boundGroup >= 1 && Number(resolvedMainGroup) !== boundGroup) {
+          bindingMatches = false
+        }
+        if (Number.isFinite(boundActive) && boundActive >= 1 && Number(resolvedMainActiveSkill || 1) !== boundActive) {
+          bindingMatches = false
+        }
+      }
+      const rangeMatches = initialPartsCount === null || (initialPartsCount > 1 && candidatePart <= initialPartsCount)
+      if (bindingMatches && rangeMatches) {
+        resolvedMainSkillPart = candidatePart
+      }
+    }
     let snapshotRaw = await this.runtime.call('loadBuildXml', {
       xml: effectiveXml,
       configOverrides: smartConfig.configOverrides,
@@ -1577,6 +1618,19 @@ export class PobAdvisorService extends EventEmitter {
       }
     }
 
+    // Confirm resolvedMainSkillPart is actually valid for the final loaded main skill (e.g. if mainSocketGroup changed from initial probe)
+    const finalPartsCount = Array.isArray(snapshotRaw.summary?.mainSkillParts) ? snapshotRaw.summary.mainSkillParts.length : 0
+    const validatedManualMainSkillPart = (resolvedMainSkillPart && finalPartsCount > 1 && resolvedMainSkillPart <= finalPartsCount)
+      ? resolvedMainSkillPart
+      : null
+    const validatedManualMainSkillPartSkill = validatedManualMainSkillPart
+      ? {
+          skillName: String(snapshotRaw.summary?.mainSkillName || resolvedSkillName || '').trim(),
+          mainSocketGroup: Number(snapshotRaw.summary?.mainSocketGroup || resolvedMainGroup) || 1,
+          mainActiveSkill: Number(snapshotRaw.summary?.mainActiveSkill || resolvedMainActiveSkill || 1) || 1
+        }
+      : null
+
     const snapshot = pobLocalizer.localizeSnapshot(snapshotRaw)
     const toggleableSkills = this.extractToggleableSkills(snapshot)
     const diagnostics = runDiagnostics(snapshot, {
@@ -1602,7 +1656,7 @@ export class PobAdvisorService extends EventEmitter {
           activateUtilityFlasks: smartConfig.activateUtilityFlasks,
           mainSocketGroup: snapshot.summary.mainSocketGroup,
           mainActiveSkill: snapshot.summary.mainActiveSkill,
-          ...(snapshot.summary.mainSkillPart ? { mainSkillPart: snapshot.summary.mainSkillPart } : {}),
+          ...(validatedManualMainSkillPart ? { mainSkillPart: validatedManualMainSkillPart } : {}),
           skillOverrides: effectiveSkillOverrides,
           fullDpsGroupIndices: resolvedFullDpsIndices,
           minionConfig: luaMinionConfig,
@@ -1646,7 +1700,8 @@ export class PobAdvisorService extends EventEmitter {
       detectedMercenarySource: detectedMercenarySource || null,
       xmlHasSpectres,
       manualMainSkillName: manualMainSkillName || '',
-      manualMainSkillPart: resolvedMainSkillPart,
+      manualMainSkillPart: validatedManualMainSkillPart,
+      manualMainSkillPartSkill: validatedManualMainSkillPartSkill,
       smartConfig,
       snapshot,
       toggleableSkills,
@@ -1913,13 +1968,20 @@ export class PobAdvisorService extends EventEmitter {
       ? this.toLuaMinionConfig(targetAcc.normalizedMinionConfig, ctx.mercenaryConfig)
       : null
 
+    const onlineManualSkillPart = (ctx.manualMainSkillPart && !finalPayload?.skillPartUnsupportedByServer)
+      ? ctx.manualMainSkillPart
+      : null
+    const onlineSkillPartWarnings = finalPayload?.skillPartUnsupportedByServer
+      ? [...(ctx.sourceWarnings || []), '当前在线 PoB 服务端暂不支持技能形态切换，已自动回退默认形态完成分析']
+      : (ctx.sourceWarnings || [])
+
     const followUpBuildContext = {
       xml: ctx.effectiveXml,
       configOverrides: targetAcc.smartConfig?.configOverrides || {},
       activateUtilityFlasks: targetAcc.smartConfig?.activateUtilityFlasks,
       mainSocketGroup: targetAcc.snapshot?.summary?.mainSocketGroup || null,
       mainActiveSkill: targetAcc.snapshot?.summary?.mainActiveSkill || null,
-      ...(targetAcc.snapshot?.summary?.mainSkillPart ? { mainSkillPart: targetAcc.snapshot.summary.mainSkillPart } : {}),
+      ...(onlineManualSkillPart ? { mainSkillPart: onlineManualSkillPart } : {}),
       skillOverrides: targetAcc.effectiveSkillOverrides || [],
       ...(Array.isArray(targetAcc.resolvedFullDpsIndices) ? { fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices } : {}),
       minionConfig: luaMinionConfig,
@@ -1960,7 +2022,7 @@ export class PobAdvisorService extends EventEmitter {
         activateUtilityFlasks: targetAcc.smartConfig?.activateUtilityFlasks,
         mainSocketGroup: targetAcc.snapshot.summary.mainSocketGroup,
         mainActiveSkill: targetAcc.snapshot.summary.mainActiveSkill,
-        ...(targetAcc.snapshot.summary.mainSkillPart ? { mainSkillPart: targetAcc.snapshot.summary.mainSkillPart } : {}),
+        ...(onlineManualSkillPart ? { mainSkillPart: onlineManualSkillPart } : {}),
         skillOverrides: targetAcc.effectiveSkillOverrides || [],
         fullDpsGroupIndices: targetAcc.resolvedFullDpsIndices ?? null,
         minionConfig: luaMinionConfig,
@@ -1989,7 +2051,7 @@ export class PobAdvisorService extends EventEmitter {
       preservedUserConfig: Boolean(ctx.preservedUserConfig),
       sourceLabel: ctx.sourceLabel || '',
       profileKey: ctx.profileKey || '',
-      sourceWarnings: ctx.sourceWarnings || [],
+      sourceWarnings: onlineSkillPartWarnings,
       league,
       effectiveXml: ctx.effectiveXml,
       referenceXml: ctx.referenceXml || '',
@@ -2005,7 +2067,14 @@ export class PobAdvisorService extends EventEmitter {
       detectedMercenarySource: ctx.detectedMercenarySource || null,
       xmlHasSpectres: Boolean(targetAcc.xmlHasSpectres),
       manualMainSkillName: ctx.manualMainSkillName || '',
-      manualMainSkillPart: ctx.manualMainSkillPart ?? null,
+      manualMainSkillPart: onlineManualSkillPart,
+      manualMainSkillPartSkill: onlineManualSkillPart
+        ? {
+            skillName: String(targetAcc.snapshot?.summary?.mainSkillName || '').trim(),
+            mainSocketGroup: Number(targetAcc.snapshot?.summary?.mainSocketGroup) || 1,
+            mainActiveSkill: Number(targetAcc.snapshot?.summary?.mainActiveSkill) || 1
+          }
+        : null,
       smartConfig: targetAcc.smartConfig,
       snapshot: targetAcc.snapshot,
       toggleableSkills: targetAcc.toggleableSkills,
@@ -2035,6 +2104,7 @@ export class PobAdvisorService extends EventEmitter {
     mainSocketGroup = null,
     mainActiveSkill = null,
     mainSkillPart = null,
+    mainSkillPartBinding = null,
     manualMainSkillName = '',
     skillOverrides = null,
     savedSkillRules = null,
@@ -2100,9 +2170,23 @@ export class PobAdvisorService extends EventEmitter {
         : savedSkillRules.filter(r => r?.groupIndex && r?.gemIndex)
     }
 
-    const resolvedOnlineSkillPart = Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1
+    let resolvedOnlineSkillPart = Number.isInteger(Number(mainSkillPart)) && Number(mainSkillPart) >= 1
       ? Math.floor(Number(mainSkillPart))
       : null
+    if (resolvedOnlineSkillPart && mainSkillPartBinding && typeof mainSkillPartBinding === 'object') {
+      // Only reuse saved profile mainSkillPart online if we can confirm the build's main skill matches the binding!
+      const lookupSnap = ruleLookupSnapshot || this.parseSkillGroupsFromXml(effectiveXml)
+      const lookupGroup = resolvedMainGroup || lookupSnap?.summary?.mainSocketGroup || null
+      const lookupActive = resolvedMainActiveSkill || lookupSnap?.summary?.mainActiveSkill || 1
+      const grp = lookupSnap?.skills?.find(g => Number(g?.index) === Number(lookupGroup))
+      const sub = grp?.activeSkills?.find(s => Number(s?.index) === Number(lookupActive))
+      const candName = String(sub?.name || grp?.activeSkillName || lookupSnap?.summary?.mainSkillName || '').trim().toLowerCase()
+      const boundName = String(mainSkillPartBinding.skillName || '').trim().toLowerCase()
+      const boundGroup = Number(mainSkillPartBinding.mainSocketGroup)
+      if (!boundName || !candName || boundName !== candName || (Number.isFinite(boundGroup) && boundGroup >= 1 && Number(lookupGroup) !== boundGroup)) {
+        resolvedOnlineSkillPart = null
+      }
+    }
 
     const ctx = {
       effectiveXml,
@@ -2159,7 +2243,7 @@ export class PobAdvisorService extends EventEmitter {
       autoSelectMainSkill: !resolvedMainGroup,
       mainSocketGroup: resolvedMainGroup,
       mainActiveSkill: resolvedMainGroup ? resolvedMainActiveSkill : null,
-      ...(Number.isFinite(Number(mainSkillPart)) && Number(mainSkillPart) >= 1 ? { mainSkillPart: Math.floor(Number(mainSkillPart)) } : {}),
+      ...(resolvedOnlineSkillPart ? { mainSkillPart: resolvedOnlineSkillPart } : {}),
       skillOverrides: effectiveSkillOverrides,
       fullDpsGroupIndices: resolvedFullDpsIndices,
       minionConfig: luaMinionConfig,
@@ -2392,11 +2476,17 @@ export class PobAdvisorService extends EventEmitter {
       const manualMainSkillName = input.mainSocketGroup
         ? ''
         : (savedProfile?.manualMainSkillName || '')
-      const resolvedInputSkillPart = Number.isFinite(Number(input.mainSkillPart)) && Number(input.mainSkillPart) >= 1
+      const hasExplicitInputPart = Number.isInteger(Number(input.mainSkillPart)) && Number(input.mainSkillPart) >= 1
+      const hasSavedPart = !input.mainSocketGroup &&
+        Number.isInteger(Number(savedProfile?.manualMainSkillPart)) &&
+        Number(savedProfile.manualMainSkillPart) >= 1 &&
+        Boolean(savedProfile?.manualMainSkillPartSkill?.skillName)
+      const resolvedInputSkillPart = hasExplicitInputPart
         ? Math.floor(Number(input.mainSkillPart))
-        : (!input.mainSocketGroup && Number.isFinite(Number(savedProfile?.manualMainSkillPart)) && Number(savedProfile.manualMainSkillPart) >= 1
-            ? Math.floor(Number(savedProfile.manualMainSkillPart))
-            : null)
+        : (hasSavedPart ? Math.floor(Number(savedProfile.manualMainSkillPart)) : null)
+      const resolvedInputSkillPartBinding = hasExplicitInputPart
+        ? null
+        : (hasSavedPart ? savedProfile.manualMainSkillPartSkill : null)
       const preservedUserConfig = this.hasSavedCharacterProfile(savedProfile)
 
       if (profileKey && (input.minionConfig !== undefined || input.mercenaryConfig !== undefined || input.configOverrides !== undefined)) {
@@ -2432,6 +2522,7 @@ export class PobAdvisorService extends EventEmitter {
         mainSocketGroup: input.mainSocketGroup || null,
         mainActiveSkill: input.mainActiveSkill || null,
         mainSkillPart: resolvedInputSkillPart,
+        mainSkillPartBinding: resolvedInputSkillPartBinding,
         manualMainSkillName,
         skillOverrides: Array.isArray(input.skillOverrides) ? input.skillOverrides : null,
         savedSkillRules,
@@ -2503,6 +2594,7 @@ export class PobAdvisorService extends EventEmitter {
               mercenaryConfig: null,
               manualMainSkillName: '',
               manualMainSkillPart: null,
+              manualMainSkillPartSkill: null,
               unlockedUniqueSlots,
               retainedModsBySlot,
               updatedAt: new Date().toISOString()
@@ -2562,12 +2654,23 @@ export class PobAdvisorService extends EventEmitter {
         patch.mainActiveSkill !== undefined &&
         Number(nextMainActiveSkill || 1) !== Number(currentMainActive || 1)
       )
-      const currentSkillPart = this.session.manualMainSkillPart ?? this.session.snapshot?.summary?.mainSkillPart ?? null
+      const currentSkillPart = this.session.manualMainSkillPart ?? null
       const nextMainSkillPart = patch.mainSkillPart !== undefined
-        ? (Number.isFinite(Number(patch.mainSkillPart)) && Number(patch.mainSkillPart) >= 1
+        ? (Number.isInteger(Number(patch.mainSkillPart)) && Number(patch.mainSkillPart) >= 1
             ? Math.floor(Number(patch.mainSkillPart))
             : null)
         : ((groupChanged || activeChanged) ? null : currentSkillPart)
+      const nextMainSkillPartSkill = nextMainSkillPart
+        ? {
+            skillName: String(
+              (groupChanged || activeChanged)
+                ? nextManualMainSkillName
+                : (this.session.snapshot?.summary?.mainSkillName || nextManualMainSkillName || '')
+            ).trim(),
+            mainSocketGroup: Number(nextMainGroup) || 1,
+            mainActiveSkill: Number(nextMainActiveSkill || 1) || 1
+          }
+        : null
       let nextManualMainSkillName = this.session.manualMainSkillName || ''
       if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
         const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
@@ -2615,7 +2718,8 @@ export class PobAdvisorService extends EventEmitter {
         mercenaryConfig: nextMercenaryConfig,
         hasCustomMercenaryConfig: nextHasCustomMercenaryConfig,
         manualMainSkillName: nextManualMainSkillName,
-        manualMainSkillPart: nextMainSkillPart
+        manualMainSkillPart: nextMainSkillPart,
+        manualMainSkillPartSkill: nextMainSkillPartSkill
       })
       await this.persistSession()
 
@@ -2962,7 +3066,7 @@ export class PobAdvisorService extends EventEmitter {
         activateUtilityFlasks: this.session.smartConfig.activateUtilityFlasks,
         mainSocketGroup: this.session.snapshot.summary.mainSocketGroup,
         mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
-        ...(this.session.snapshot.summary.mainSkillPart ? { mainSkillPart: this.session.snapshot.summary.mainSkillPart } : {}),
+        ...(this.session.manualMainSkillPart ? { mainSkillPart: this.session.manualMainSkillPart } : {}),
         skillOverrides: this.session.skillOverrides || [],
         ...(Array.isArray(this.session.fullDpsGroupIndices) ? { fullDpsGroupIndices: this.session.fullDpsGroupIndices } : {}),
         minionConfig: this.toLuaMinionConfig(this.session.minionConfig, this.session.mercenaryConfig),

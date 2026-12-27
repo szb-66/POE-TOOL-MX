@@ -252,14 +252,14 @@
               召唤物 DPS（单只）
             </template>
           </template>
-          <template v-else-if="isTotemScaledDps">
+          <template v-else-if="totemDpsBreakdown.isTotemScaled">
             <el-tooltip
-              :content="`单图腾 DPS：${Math.round(singleTotemDps).toLocaleString()} × ${totemDisplayCount} 图腾 = 总 DPS ${Math.round(metrics.primaryDps || 0).toLocaleString()}`"
+              :content="totemDpsBreakdown.tooltip"
               placement="bottom"
               :show-after="150"
             >
               <span class="minion-dps-breakdown">
-                单图腾 {{ formatCompact(singleTotemDps) }} × {{ totemDisplayCount }} 图腾
+                {{ totemDpsBreakdown.shortText }}
               </span>
             </el-tooltip>
           </template>
@@ -323,7 +323,7 @@ import { computed, ref } from 'vue'
 import { InfoFilled, MagicStick, QuestionFilled } from '@element-plus/icons-vue'
 import { buildTopPriorityActions } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
-import { formatHealthPillarSummary, formatMinionSurvivalBadges, resolveDiagnosticsHeaderVerdict } from './swapHealthDisplay.js'
+import { formatHealthPillarSummary, formatMinionSurvivalBadges, formatTotemDpsBreakdown, resolveDiagnosticsHeaderVerdict } from './swapHealthDisplay.js'
 
 const store = usePobAdvisorStore()
 const showHealthBreakdown = ref(false)
@@ -417,21 +417,7 @@ const singleMinionDps = computed(() => {
   return minionDisplayCount.value > 0 ? total / minionDisplayCount.value : total
 })
 
-const totemDisplayCount = computed(() => {
-  const count = Number(metrics.value.totemCount || 1)
-  return Number.isFinite(count) && count > 1 ? Math.round(count) : 1
-})
-
-const isTotemScaledDps = computed(() =>
-  metrics.value.activeDpsField === 'TotemDPS' && totemDisplayCount.value > 1
-)
-
-const singleTotemDps = computed(() => {
-  const explicitSingle = Number(metrics.value.totemDps)
-  if (Number.isFinite(explicitSingle) && explicitSingle > 0) return explicitSingle
-  const total = Number(metrics.value.primaryDps) || 0
-  return totemDisplayCount.value > 0 ? total / totemDisplayCount.value : total
-})
+const totemDpsBreakdown = computed(() => formatTotemDpsBreakdown(metrics.value, formatCompact))
 
 const fullDpsBreakdownItems = computed(() => {
   const explicit = Array.isArray(metrics.value.fullDpsSkills)
@@ -525,8 +511,8 @@ const dpsScopeTooltip = computed(() => {
   if (isMercenaryCarryDps.value) {
     return `${mercenaryDpsBreakdownTooltip.value}。所有宝石、天赋、涂油与市集换装试算均按此佣兵有效输出联动评估。${base}`
   }
-  if (isTotemScaledDps.value) {
-    return `单图腾 ${formatCompact(singleTotemDps.value)} × ${totemDisplayCount.value} 图腾（按图腾上限自动汇总，与天赋/换装试算同口径）。${base}`
+  if (totemDpsBreakdown.value.isTotemScaled) {
+    return `${totemDpsBreakdown.value.scopePrefix}${base}`
   }
   return isMultiFullDps.value ? `${fullDpsBreakdownTooltip.value}。${base}` : base
 })

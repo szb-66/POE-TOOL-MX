@@ -2759,22 +2759,17 @@ local function resolveMainSkillObject(buildObj, player)
 	return nil
 end
 
-local function isExcludedTotemAutoScaleSkill(mainSkillObj)
-	if not mainSkillObj then return true end
-	local sf = mainSkillObj.skillFlags
-	if type(sf) == "table" and sf.minion == true then
+local function isExcludedTotemAutoScaleSkillName(nameLower, skillPart, isMinion)
+	if isMinion == true then
 		return true
 	end
-	local ae = mainSkillObj.activeEffect
-	local ge = ae and ae.grantedEffect
-	local nameLower = tostring((ge and ge.name) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-	if nameLower == "" then return true end
+	if type(nameLower) ~= "string" or nameLower == "" then return true end
 	if NON_STACKING_TOTEM_SKILLS[nameLower] then
 		return true
 	end
 	-- Explosive Arrow Part 1 & Part 2 already factor activeTotems into fuse rate and explosion speed in PoB
 	if nameLower == "explosive arrow" then
-		local part = tonumber(mainSkillObj.skillPart) or tonumber(ae and ae.srcInstance and ae.srcInstance.skillPart) or 1
+		local part = tonumber(skillPart) or 1
 		if part ~= 3 then
 			return true
 		end
@@ -2782,13 +2777,9 @@ local function isExcludedTotemAutoScaleSkill(mainSkillObj)
 	return false
 end
 
-local function isHiddenDurationScalingSkillPart(mainSkillObj)
-	if not mainSkillObj then return false end
-	local ae = mainSkillObj.activeEffect
-	local ge = ae and ae.grantedEffect
-	local nameLower = tostring((ge and ge.name) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-	if nameLower == "" then return false end
-	local part = tonumber(mainSkillObj.skillPart) or tonumber(ae and ae.srcInstance and ae.srcInstance.skillPart) or 1
+local function isHiddenDurationScalingSkillPartName(nameLower, skillPart)
+	if type(nameLower) ~= "string" or nameLower == "" then return false end
+	local part = tonumber(skillPart) or 1
 	-- Storm Burst: Part 1 ("1 Orb Tick") omits DurationMod; Parts 2 & 3 include it in preDamageFunc
 	if nameLower == "storm burst" then
 		return part == 1
@@ -2804,9 +2795,9 @@ local function isHiddenDurationScalingSkillPart(mainSkillObj)
 		or nameLower == "lightning spire trap of overloading" then
 		return part >= 1 and part <= 3
 	end
-	-- Ball Lightning of Orbiting: Part 1 ("One Bolt") omits duration-scaled orbiting hits; Parts 2-3 include it
+	-- Ball Lightning of Orbiting: PoB Data/Skills/act_int.lua uses raw skillData.duration without DurationMod across ALL parts (1/2/3)
 	if nameLower == "ball lightning of orbiting" then
-		return part == 1
+		return true
 	end
 	-- Wintertide Brand: Part 2 ("Manual Stages") omits duration ramp; Part 1 includes it
 	if nameLower == "wintertide brand" then
@@ -2822,20 +2813,116 @@ local function isHiddenDurationScalingSkillPart(mainSkillObj)
 	return false
 end
 
-local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotDpsCap, playerDps, combinedDps)
-	local mainSkillObj = resolveMainSkillObject(buildObj, player)
-	local sf = mainSkillObj and mainSkillObj.skillFlags or nil
-	local st = mainSkillObj and mainSkillObj.skillTypes or nil
-	local isTotem = (type(sf) == "table" and sf.totem == true)
-		or (type(st) == "table" and SkillType and st[SkillType.SummonsTotem] == true)
-	local rawLimit = num(output and output.ActiveTotemLimit, 0)
-	if rawLimit <= 0 and isTotem and mainSkillObj and mainSkillObj.skillModList then
-		rawLimit = num(mainSkillObj.skillModList:Sum("BASE", mainSkillObj.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit"), 0)
+local function extractSkillMetaFromEnv(env)
+	local p = env and env.player or nil
+	local ms = p and p.mainSkill or nil
+	local meta = {
+		hasSkillMeta = false,
+		skillNameLower = "",
+		skillPart = 1,
+		isAttack = false,
+		isSpell = false,
+		isMinion = false,
+		isTotem = false,
+		isTrap = false,
+		isMine = false,
+		dotCanStack = false,
+		mainTotemLimit = 0,
+		anyTotemLimit = 0,
+	}
+	if ms then
+		local sf = ms.skillFlags
+		local st = ms.skillTypes
+		local ae = ms.activeEffect
+		local ge = ae and ae.grantedEffect
+		meta.skillNameLower = tostring((ge and ge.name) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+		meta.skillPart = tonumber(ms.skillPart) or tonumber(ae and ae.srcInstance and ae.srcInstance.skillPart) or 1
+		if (type(sf) == "table") or (type(st) == "table" and SkillType ~= nil) then
+			meta.hasSkillMeta = true
+			meta.isAttack = ((type(sf) == "table" and sf.attack == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Attack] == true)) == true
+			meta.isSpell = ((type(sf) == "table" and sf.spell == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Spell] == true)) == true
+			meta.isMinion = ((type(sf) == "table" and sf.minion == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Minion] == true)) == true
+			meta.isTotem = ((type(sf) == "table" and sf.totem == true)
+				or (type(st) == "table" and SkillType and st[SkillType.SummonsTotem] == true)) == true
+			meta.isTrap = ((type(sf) == "table" and sf.trap == true)
+				or (type(st) == "table" and SkillType and st[SkillType.Trapped] == true)) == true
+			meta.isMine = ((type(sf) == "table" and sf.mine == true)
+				or (type(st) == "table" and SkillType and st[SkillType.RemoteMined] == true)) == true
+			meta.dotCanStack = (type(sf) == "table" and sf.DotCanStack == true) == true
+		end
+		if meta.isTotem then
+			local outLim = num(p.output and p.output.ActiveTotemLimit, 0)
+			if outLim <= 0 and ms.skillModList then
+				outLim = num(ms.skillModList:Sum("BASE", ms.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit"), 0)
+			end
+			meta.mainTotemLimit = outLim
+		end
 	end
+	local anyLim = meta.mainTotemLimit
+	if anyLim <= 0 and p and type(p.activeSkillList) == "table" then
+		for _, sk in ipairs(p.activeSkillList) do
+			if sk and sk.skillModList and sk.skillFlags and sk.skillFlags.totem then
+				local lim = num(sk.skillModList:Sum("BASE", sk.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit"), 0)
+				if lim > anyLim then anyLim = lim end
+			end
+		end
+	end
+	if anyLim <= 0 and p and p.modDB then
+		anyLim = num(p.modDB:Sum("BASE", nil, "ActiveTotemLimit", "ActiveBallistaLimit"), 0)
+	end
+	meta.anyTotemLimit = anyLim
+	return meta
+end
+
+local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotDpsCap, playerDps, combinedDps)
+	local candMeta = output and output.__advisorSkillMeta or nil
+	local isTotem = false
+	local isMinion = false
+	local dotCanStack = false
+	local skillNameLower = ""
+	local skillPart = 1
+	local rawLimit = 0
+
+	if type(candMeta) == "table" then
+		-- Always prefer live candidate-env skill metadata stamped during calcs.perform(env)
+		-- so swaps that add/remove Spell Totem (e.g. Soul Mantle) never inherit stale mainEnv flags!
+		isTotem = candMeta.isTotem == true
+		isMinion = candMeta.isMinion == true
+		dotCanStack = candMeta.dotCanStack == true
+		skillNameLower = candMeta.skillNameLower or ""
+		skillPart = tonumber(candMeta.skillPart) or 1
+		if isTotem then
+			rawLimit = num(output and output.ActiveTotemLimit, num(candMeta.mainTotemLimit, 0))
+		end
+	else
+		local mainSkillObj = resolveMainSkillObject(buildObj, player)
+		local sf = mainSkillObj and mainSkillObj.skillFlags or nil
+		local st = mainSkillObj and mainSkillObj.skillTypes or nil
+		local ae = mainSkillObj and mainSkillObj.activeEffect or nil
+		local ge = ae and ae.grantedEffect or nil
+		isTotem = ((type(sf) == "table" and sf.totem == true)
+			or (type(st) == "table" and SkillType and st[SkillType.SummonsTotem] == true)) == true
+		isMinion = (type(sf) == "table" and sf.minion == true) == true
+		dotCanStack = (type(sf) == "table" and sf.DotCanStack == true) == true
+		skillNameLower = tostring((ge and ge.name) or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+		skillPart = tonumber(mainSkillObj and mainSkillObj.skillPart)
+			or tonumber(ae and ae.srcInstance and ae.srcInstance.skillPart)
+			or 1
+		if isTotem then
+			rawLimit = num(output and output.ActiveTotemLimit, 0)
+			if rawLimit <= 0 and mainSkillObj and mainSkillObj.skillModList then
+				rawLimit = num(mainSkillObj.skillModList:Sum("BASE", mainSkillObj.skillCfg, "ActiveTotemLimit", "ActiveBallistaLimit"), 0)
+			end
+		end
+	end
+
 	local count = math.floor(rawLimit)
 	local durMod = num(output and output.DurationMod, 0)
 	local durVal = num(output and output.Duration, 0)
-	local durProtected = isHiddenDurationScalingSkillPart(mainSkillObj)
+	local durProtected = isHiddenDurationScalingSkillPartName(skillNameLower, skillPart)
 	local res = {
 		scaled = false,
 		totemCount = 1,
@@ -2848,7 +2935,7 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 		skillDuration = durVal,
 		skillDurationProtected = durProtected,
 	}
-	if not isTotem or count <= 1 or playerDps <= 0 or isExcludedTotemAutoScaleSkill(mainSkillObj) then
+	if not isTotem or count <= 1 or playerDps <= 0 or isExcludedTotemAutoScaleSkillName(skillNameLower, skillPart, isMinion) then
 		return res
 	end
 
@@ -2866,7 +2953,6 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 	local burnGround = math.max(num(output.BurningGroundDPS, 0), num(output.MirageBurningGroundDPS, 0))
 	local causticGround = math.max(num(output.CausticGroundDPS, 0), num(output.MirageCausticGroundDPS, 0))
 	local decayDps = num(output.DecayDPS, 0)
-	local dotCanStack = (type(sf) == "table" and sf.DotCanStack == true)
 	local singleDotRaw = totalDot + poisonDps + causticGround + igniteDps + burnGround + bleedDps + cbDps + decayDps
 	local singleDotCapped = math.min(singleDotRaw, dotDpsCap)
 	local singleBaseNoCull = hitDps + impaleDps + singleDotCapped
@@ -2898,7 +2984,7 @@ local function computeTotemScalingAndDurationMeta(output, buildObj, player, dotD
 		scaledTotalDps = (scaledHit + scaledDotCapped) * tailMult
 	end
 
-	if scaledTotalDps > playerDps * 1.01 then
+	if scaledTotalDps > playerDps + 1e-6 then
 		res.scaled = true
 		res.totemCount = count
 		res.singleDps = playerDps
@@ -2930,16 +3016,15 @@ local function extractMainSkillParts(buildObj, mainGroupObj, mainActiveSkill)
 			name = tostring((type(p) == "table" and p.name) or ("Part " .. tostring(i))),
 		}
 	end
-	local curPart = tonumber(activeSk.skillPart) or tonumber(ae.srcInstance and ae.srcInstance.skillPart) or 1
-	curPart = math.max(1, math.min(#partsList, math.floor(curPart)))
+	local rawCurPart = tonumber(activeSk.skillPart) or tonumber(ae.srcInstance and ae.srcInstance.skillPart) or 1
+	local curPart = (rawCurPart >= 1 and rawCurPart <= #partsList) and math.floor(rawCurPart) or 1
 	local curPartName = (partsList[curPart] and partsList[curPart].name) or tostring(activeSk.skillPartName or "")
 	return curPart, curPartName, partsList
 end
 
 local function applyMainSkillPartToBuild(b, mainSkillPart)
 	local pIdx = tonumber(mainSkillPart)
-	if not pIdx or pIdx < 1 then return false end
-	pIdx = math.floor(pIdx)
+	if not pIdx or pIdx < 1 or pIdx ~= math.floor(pIdx) then return false end
 	local grp = b and b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[b.mainSocketGroup or 1]
 	if not grp then return false end
 	local dList = grp.displaySkillList
@@ -2952,10 +3037,14 @@ local function applyMainSkillPartToBuild(b, mainSkillPart)
 	if type(rawParts) ~= "table" or #rawParts <= 1 or not ae.srcInstance then
 		return false
 	end
-	local clamped = math.max(1, math.min(#rawParts, pIdx))
-	if ae.srcInstance.skillPart ~= clamped or ae.srcInstance.skillPartCalcs ~= clamped then
-		ae.srcInstance.skillPart = clamped
-		ae.srcInstance.skillPartCalcs = clamped
+	-- Strictly reject out-of-bounds skillPart values (e.g. 999) instead of clamping to the last part,
+	-- which would silently switch e.g. Storm Burst to Part 2 and bypass duration protection.
+	if pIdx > #rawParts then
+		return false
+	end
+	if ae.srcInstance.skillPart ~= pIdx or ae.srcInstance.skillPartCalcs ~= pIdx then
+		ae.srcInstance.skillPart = pIdx
+		ae.srcInstance.skillPartCalcs = pIdx
 		return true
 	end
 	return false
@@ -3773,10 +3862,19 @@ local function installMercenaryPerformHook(b)
 	calcsMod.__advisorMercPerformWrapped = true
 	calcsMod.perform = function(env, ...)
 		local res = origPerform(env, ...)
-		if not isEvaluatingMercenaryBuild and activeMercenaryCarryCtx and env and env.player and env.player.output then
-			local okSt, st = pcall(extractPlayerSupportStateFromEnv, env, env.build, activeMercenaryCarryCtx.cfg)
-			if okSt and st then
-				env.player.output.__mercSupportState = st
+		local isFullDpsPass = (select(1, ...) == true)
+		if env and env.player and env.player.output then
+			if not isFullDpsPass then
+				local okMeta, meta = pcall(extractSkillMetaFromEnv, env)
+				if okMeta and meta then
+					env.player.output.__advisorSkillMeta = meta
+				end
+			end
+			if not isEvaluatingMercenaryBuild and activeMercenaryCarryCtx then
+				local okSt, st = pcall(extractPlayerSupportStateFromEnv, env, env.build, activeMercenaryCarryCtx.cfg)
+				if okSt and st then
+					env.player.output.__mercSupportState = st
+				end
 			end
 		end
 		return res
@@ -3922,6 +4020,9 @@ local function extractMetrics(output, buildObj, ctx)
 
 	local curseLimit = num(output.EnemyCurseLimit, 0)
 	local totemLimit = num(output.ActiveTotemLimit, 0)
+	if totemLimit <= 0 and type(output.__advisorSkillMeta) == "table" then
+		totemLimit = num(output.__advisorSkillMeta.anyTotemLimit, 0)
+	end
 	local brandLimit = num(output.ActiveBrandLimit, 0)
 	local zombieLimit = num(output.ActiveZombieLimit, 0)
 	local skeletonLimit = num(output.ActiveSkeletonLimit, 0)
@@ -4078,6 +4179,15 @@ local function extractMetrics(output, buildObj, ctx)
 		isTrapSkill = false
 		isMineSkill = false
 		mainSkillIsProxy = false
+	elseif type(output.__advisorSkillMeta) == "table" and output.__advisorSkillMeta.hasSkillMeta then
+		local cm = output.__advisorSkillMeta
+		isAttackSkill = cm.isAttack == true
+		isSpellSkill = cm.isSpell == true
+		isMinionSkill = cm.isMinion == true
+		isTotemSkill = cm.isTotem == true
+		isTrapSkill = cm.isTrap == true
+		isMineSkill = cm.isMine == true
+		mainSkillIsProxy = (isTotemSkill or isTrapSkill or isMineSkill) == true
 	elseif mainSkillForClass then
 		local sf = mainSkillForClass.skillFlags
 		local st = mainSkillForClass.skillTypes

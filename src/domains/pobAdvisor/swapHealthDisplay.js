@@ -521,3 +521,63 @@ export function formatMinionDeltaBadge(cardOrDelta) {
     tooltip: tooltipLines.join('\n')
   }
 }
+
+/**
+ * Format multi-totem DPS breakdown subtext & tooltip.
+ * Distinguishes pure linear totem stacking (e.g. Storm Burst Totem: single x N = total)
+ * from mixed hit + non-stackable DoT totems (e.g. Fireball Totem: Hit x N + Ignite x 1)
+ * so the UI never shows misleading "single x N" arithmetic when total != single x N.
+ */
+export function formatTotemDpsBreakdown(metrics = {}, formatCompact = null) {
+  const m = metrics && typeof metrics === 'object' ? metrics : {}
+  const rawCount = Number(m.totemCount || 1)
+  const count = Number.isFinite(rawCount) && rawCount > 1 ? Math.round(rawCount) : 1
+  const totalDps = Number(m.primaryDps) || 0
+  const isTotemScaled = m.activeDpsField === 'TotemDPS' && count > 1 && totalDps > 0
+  if (!isTotemScaled) {
+    return {
+      isTotemScaled: false,
+      isLinear: false,
+      count: 1,
+      singleDps: totalDps,
+      totalDps,
+      shortText: '',
+      tooltip: '',
+      scopePrefix: ''
+    }
+  }
+  const explicitSingle = Number(m.totemDps)
+  const singleDps = Number.isFinite(explicitSingle) && explicitSingle > 0 ? explicitSingle : (totalDps / count)
+  const fmt = typeof formatCompact === 'function'
+    ? formatCompact
+    : (v => {
+        const n = Number(v) || 0
+        if (n >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`
+        if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`
+        return Math.round(n).toLocaleString()
+      })
+  const expectedLinear = singleDps * count
+  const isLinear = totalDps > 0 && Math.abs(totalDps - expectedLinear) / totalDps <= 0.01
+  if (isLinear) {
+    return {
+      isTotemScaled: true,
+      isLinear: true,
+      count,
+      singleDps,
+      totalDps,
+      shortText: `单图腾 ${fmt(singleDps)} × ${count} 图腾`,
+      tooltip: `单图腾 DPS：${Math.round(singleDps).toLocaleString()} × ${count} 图腾 = 总 DPS ${Math.round(totalDps).toLocaleString()}`,
+      scopePrefix: `单图腾 ${fmt(singleDps)} × ${count} 图腾（按图腾上限自动汇总，与天赋/换装试算同口径）。`
+    }
+  }
+  return {
+    isTotemScaled: true,
+    isLinear: false,
+    count,
+    singleDps,
+    totalDps,
+    shortText: `${count} 图腾总计（单图腾 ${fmt(singleDps)}，不可叠加持续伤计 1 倍）`,
+    tooltip: `${count} 图腾总 DPS：${Math.round(totalDps).toLocaleString()}（单图腾 ${Math.round(singleDps).toLocaleString()}；击中/可叠加伤害按 ${count} 图腾汇总，点燃/流血等不可叠加持续伤计 1 倍）`,
+    scopePrefix: `${count} 图腾总计（单图腾 ${fmt(singleDps)}，击中/可叠加伤害按 ${count} 图腾汇总，不可叠加持续伤计 1 倍，与天赋/换装试算同口径）。`
+  }
+}

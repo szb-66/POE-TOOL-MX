@@ -812,7 +812,8 @@ export function evaluateConstraints({
   }
 
   // 8a. Hidden Skill Effect Duration scaling guard (e.g. Storm Burst / Storm Burst of Repulsion Part 1)
-  if (!isReferenceReplacement && !options?.ignoreDuration && before?.skillDurationProtected === true) {
+  // Enforced uniformly across single-item optimizers AND bundle/combo evaluations (never bypassed by isReferenceReplacement).
+  if (!options?.ignoreDuration && before?.skillDurationProtected === true) {
     const bDurMod = safeFiniteNumber(before?.skillDurationMod, 0)
     const aDurMod = safeFiniteNumber(after?.skillDurationMod, 0)
     if (bDurMod > 0 && aDurMod > 0 && aDurMod < bDurMod * 0.995) {

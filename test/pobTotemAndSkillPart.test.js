@@ -6,9 +6,11 @@ import test from 'node:test'
 import { evaluateConstraints } from '../electron/modules/pobAdvisor/constraintGuard.js'
 import { evaluateBuildHealthV2 } from '../electron/modules/pobAdvisor/healthModel.js'
 import { pobLocalizer } from '../electron/modules/pobAdvisor/localizer.js'
-import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
+import { OnlinePobProvider } from '../electron/modules/pobAdvisor/providers.js'
+import { HeadlessPobRuntime, PobAdvisorError, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
 import { buildSanitizedOnlineBuildContext } from '../electron/modules/pobAdvisor/sanitizer.js'
 import { PobAdvisorService } from '../electron/modules/pobAdvisor/service.js'
+import { formatTotemDpsBreakdown } from '../src/domains/pobAdvisor/swapHealthDisplay.js'
 
 function findInstalledPobDir() {
   try {
@@ -109,6 +111,88 @@ test('constraintGuard: blocks SKILL_DURATION_DROP when skillDurationProtected is
   })
   assert.equal(unprotected.passed, true)
   assert.ok(!unprotected.violations.some(v => v.code === 'SKILL_DURATION_DROP'))
+
+  // P1-2: Bundle / combo evaluation (isReferenceReplacement: true) MUST NOT bypass SKILL_DURATION_DROP
+  const bundleDropped = evaluateConstraints({
+    before: base,
+    after: { ...base, skillDurationMod: 1.85 },
+    isReferenceReplacement: true
+  })
+  assert.equal(bundleDropped.passed, false)
+  assert.ok(bundleDropped.violations.some(v => v.code === 'SKILL_DURATION_DROP'))
+})
+
+test('P2-2: formatTotemDpsBreakdown distinguishes pure linear totems from mixed hit+non-stacking DoT totems', () => {
+  // Pure linear 4-totem (Storm Burst of Repulsion)
+  const linear = formatTotemDpsBreakdown({
+    activeDpsField: 'TotemDPS',
+    primaryDps: 6_086_568,
+    totemDps: 1_521_642,
+    totemCount: 4
+  })
+  assert.equal(linear.isTotemScaled, true)
+  assert.equal(linear.isLinear, true)
+  assert.equal(linear.shortText, '单图腾 152.2 万 × 4 图腾')
+
+  // Mixed Fireball Totem (Hit x 3 + non-stacking Ignite x 1): 1581.72 != 809.69 * 3
+  const mixed = formatTotemDpsBreakdown({
+    activeDpsField: 'TotemDPS',
+    primaryDps: 1581.72,
+    totemDps: 809.69,
+    totemCount: 3
+  })
+  assert.equal(mixed.isTotemScaled, true)
+  assert.equal(mixed.isLinear, false)
+  assert.equal(mixed.shortText, '3 图腾总计（单图腾 810，不可叠加持续伤计 1 倍）')
+  assert.doesNotMatch(mixed.shortText, /×\s*3\s*图腾/)
+  assert.match(mixed.tooltip, /不可叠加持续伤计 1 倍/)
+})
+
+test('P1-4: OnlinePobProvider omits default mainSkillPart and gracefully falls back when strict legacy server rejects explicit mainSkillPart', async () => {
+  const receivedBodies = []
+  const fakeClient = {
+    async createJob(body) {
+      receivedBodies.push(structuredClone(body))
+      if (Object.prototype.hasOwnProperty.call(body.buildContext || {}, 'mainSkillPart')) {
+        throw new PobAdvisorError('POB_INVALID_PAYLOAD', 'Unknown field: buildContext.mainSkillPart', {
+          status: 400,
+          field: 'buildContext.mainSkillPart'
+        })
+      }
+      return { jobId: `job_${receivedBodies.length}`, jobToken: 'tok_1', status: 'completed' }
+    },
+    async getJob(jobId) {
+      return { jobId, status: 'completed', completedStages: ['load'], result: { stages: { load: { snapshot: { summary: {}, metrics: {} } } } } }
+    },
+    async getJobResult(jobId) {
+      return { jobId, status: 'completed', completedStages: ['load'], result: { stages: { load: { snapshot: { summary: {}, metrics: {} } } } }, version: { pobVersion: '2.68.1' } }
+    }
+  }
+
+  const provider = new OnlinePobProvider({ client: fakeClient, userData: '' })
+  const xml = '<PathOfBuilding><Build level="95"/></PathOfBuilding>'
+
+  // 1. Default call (mainSkillPart omitted/null): payload has NO mainSkillPart key at all
+  const defaultRes = await provider.runFullAnalysis({ xml, mainSocketGroup: 1, mainActiveSkill: 1, mainSkillPart: null })
+  assert.equal(receivedBodies.length, 1)
+  assert.equal('mainSkillPart' in receivedBodies[0].buildContext, false)
+  assert.equal(Boolean(defaultRes.skillPartUnsupportedByServer), false)
+
+  // 2. Explicit mainSkillPart=2 against strict legacy server: retries once without mainSkillPart with fresh idempotencyKey
+  const progressMsgs = []
+  const fallbackRes = await provider.runFullAnalysis({
+    xml,
+    mainSocketGroup: 1,
+    mainActiveSkill: 1,
+    mainSkillPart: 2,
+    onProgress: info => { if (info?.message) progressMsgs.push(info.message) }
+  })
+  assert.equal(receivedBodies.length, 3)
+  assert.equal(receivedBodies[1].buildContext.mainSkillPart, 2)
+  assert.equal('mainSkillPart' in receivedBodies[2].buildContext, false)
+  assert.notEqual(receivedBodies[1].idempotencyKey, receivedBodies[2].idempotencyKey)
+  assert.equal(fallbackRes.skillPartUnsupportedByServer, true)
+  assert.ok(progressMsgs.some(m => /暂不支持技能形态切换/.test(m)))
 })
 
 test('localizer: translates TotemDPS and common PoB skillPart labels cleanly', () => {
@@ -499,8 +583,204 @@ test('Live PoB E2E: 1111.txt 4-totem Storm Burst of Repulsion Part 1 & Part 2 + 
         assert.ok(!protectedIds.has(Number(rid)), `Part 2 天赋推荐不得退掉核心持续时间节点 ${rid} (${item.title})`)
       }
     }
+
+    // 3. P1-2: Switch back to Part 1 and verify bundle/combo simulation ALSO intercepts removing node 53042 (Exceptional Performance)
+    await service.recalculate({ mainSkillPart: 1 })
+    const bundleRes = await service.simulateBundle({
+      patches: [{ type: 'modifyNodes', removeNodeIds: [53042], addNodeIds: [] }]
+    })
+    assert.equal(bundleRes.before.skillDurationProtected, true)
+    assert.ok(bundleRes.after.skillDurationMod < bundleRes.before.skillDurationMod * 0.95)
+    assert.equal(bundleRes.constraints.passed, false, '组合试算在 Part 1 下退掉 53042 必须被 SKILL_DURATION_DROP 拦截')
+    assert.ok(
+      bundleRes.constraints.violations.some(v => v.code === 'SKILL_DURATION_DROP'),
+      `Expected SKILL_DURATION_DROP in bundle constraints, got ${JSON.stringify(bundleRes.constraints.violations)}`
+    )
   } finally {
     runtime.dispose()
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Live PoB Audit Regressions: P1-1 Soul Mantle equip/unequip parity, P1-3 Ball Lightning of Orbiting Parts 1-3, P2-1/P2-3 out-of-bounds skillPart & profile identity binding', async (t) => {
+  const pobDir = findInstalledPobDir()
+  if (!pobDir) {
+    t.skip('本地未安装 PathOfBuildingCommunity-Portable，跳过真实 Headless PoB 盲审回归测试')
+    return
+  }
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ state: { directory: path.dirname(pobDir) } })
+  })
+
+  const makeBodyXml = ({ bodyItemXml, skillsXml }) => [
+    '<PathOfBuilding>',
+    '\t<Build level="90" targetVersion="3_0" className="Templar" ascendClassName="Hierophant" mainSocketGroup="1" bandit="None" pantheonMajorGod="None" pantheonMinorGod="None"/>',
+    '\t<Tree activeSpec="1"><Spec title="Default" treeVersion="3_30" classId="5" ascendClassId="2" nodes=""/></Tree>',
+    '\t<Items activeItemSet="1">',
+    bodyItemXml,
+    '\t\t<ItemSet id="1"><Slot name="Body Armour" itemId="1"/></ItemSet>',
+    '\t</Items>',
+    '\t<Skills activeSkillSet="1"><SkillSet id="1">',
+    skillsXml,
+    '\t</SkillSet></Skills>',
+    '\t<Config/>',
+    '</PathOfBuilding>'
+  ].join('\n')
+
+  const plainBodyRaw = [
+    'Rarity: RARE',
+    'Plain Robe',
+    'Spidersilk Robe',
+    'Implicits: 0',
+    '+40 to maximum Life'
+  ].join('\n')
+  const soulMantleRaw = [
+    'Rarity: UNIQUE',
+    'Soul Mantle',
+    'Spidersilk Robe',
+    'Implicits: 0',
+    'Socketed Gems are Supported by Level 20 Spell Totem',
+    '100% increased Energy Shield',
+    '50% increased Totem Life',
+    '+1 to maximum number of Summoned Totems',
+    'Inflicts a random Hex on you when your Totems die, with 80% more Effect'
+  ].join('\n')
+  const arcMultiTotemSkills = [
+    '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+    '\t<Gem enabled="true" level="20" quality="20" nameSpec="Arc"/>',
+    '\t<Gem enabled="true" level="20" quality="20" nameSpec="Multiple Totems"/>',
+    '</Skill>'
+  ].join('\n')
+
+  try {
+    // --- P1-1: Soul Mantle equip/unequip candidate eval MUST match direct XML load exactly ---
+    const plainXml = makeBodyXml({ bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`, skillsXml: arcMultiTotemSkills })
+    const soulXml = makeBodyXml({ bodyItemXml: `<Item id="1">\n${soulMantleRaw}\n</Item>`, skillsXml: arcMultiTotemSkills })
+
+    const directPlain = await runtime.call('loadBuildXml', { xml: plainXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    const directSoul = await runtime.call('loadBuildXml', { xml: soulXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(directPlain.metrics.isTotemSkill, false)
+    assert.equal(directPlain.metrics.activeDpsField, 'CombinedDPS')
+    assert.equal(directPlain.metrics.totemCount, 1)
+    assert.equal(directSoul.metrics.isTotemSkill, true)
+    assert.equal(directSoul.metrics.activeDpsField, 'TotemDPS')
+    assert.ok(directSoul.metrics.totemCount >= 3)
+
+    // Equip Soul Mantle onto plain Arc + Multiple Totems via evaluateCandidateItems
+    await runtime.call('loadBuildXml', { xml: plainXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    const equipEval = await runtime.call('evaluateCandidateItems', {
+      useCurrentBuild: true,
+      slotName: 'Body Armour',
+      candidates: [{ id: 'equip-sm', slotName: 'Body Armour', rawText: soulMantleRaw }]
+    })
+    const equipAfter = equipEval.results[0].after
+    assert.equal(equipAfter.isTotemSkill, true, '穿上 Soul Mantle 后候选 env 必须识别为图腾技能')
+    assert.equal(equipAfter.activeDpsField, 'TotemDPS')
+    assert.equal(equipAfter.totemCount, directSoul.metrics.totemCount)
+    assert.ok(
+      Math.abs(equipAfter.primaryDps - directSoul.metrics.primaryDps) / directSoul.metrics.primaryDps < 0.005,
+      `穿上 Soul Mantle 试算 DPS (${equipAfter.primaryDps}) 应与直接加载 XML (${directSoul.metrics.primaryDps}) 精确一致`
+    )
+
+    // Unequip Soul Mantle (replace with plain robe) via evaluateCandidateItems
+    await runtime.call('loadBuildXml', { xml: soulXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    const unequipEval = await runtime.call('evaluateCandidateItems', {
+      useCurrentBuild: true,
+      slotName: 'Body Armour',
+      candidates: [{ id: 'unequip-sm', slotName: 'Body Armour', rawText: plainBodyRaw }]
+    })
+    const unequipAfter = unequipEval.results[0].after
+    assert.equal(unequipAfter.isTotemSkill, false, '脱下 Soul Mantle 后候选 env 必须还原为非图腾技能')
+    assert.equal(unequipAfter.activeDpsField, 'CombinedDPS')
+    assert.equal(unequipAfter.totemCount, 1)
+    assert.ok(
+      Math.abs(unequipAfter.primaryDps - directPlain.metrics.primaryDps) / directPlain.metrics.primaryDps < 0.005,
+      `脱下 Soul Mantle 试算 DPS (${unequipAfter.primaryDps}) 应与直接加载 XML (${directPlain.metrics.primaryDps}) 精确一致`
+    )
+
+    // --- P1-3: Ball Lightning of Orbiting Parts 1, 2, AND 3 all protect Skill Effect Duration ---
+    const bloSkills = [
+      '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+      '\t<Gem enabled="true" level="20" quality="20" nameSpec="Ball Lightning of Orbiting"/>',
+      '</Skill>'
+    ].join('\n')
+    const bloXml = makeBodyXml({ bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`, skillsXml: bloSkills })
+    for (const partIdx of [1, 2, 3]) {
+      const snap = await runtime.call('loadBuildXml', { xml: bloXml, mainSocketGroup: 1, mainActiveSkill: 1, mainSkillPart: partIdx })
+      assert.equal(snap.summary.mainSkillPart, partIdx)
+      assert.equal(snap.metrics.skillDurationProtected, true, `Ball Lightning of Orbiting Part ${partIdx} 必须开启持续时间保护`)
+    }
+
+    // --- P2-1: Fireball + Spell Totem + Multiple Totems scales hit component while keeping Ignite 1x ---
+    const fbTotemXml = makeBodyXml({
+      bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`,
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Fireball"/>',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/>',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Multiple Totems"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const fbSnap = await runtime.call('loadBuildXml', { xml: fbTotemXml, mainSocketGroup: 1, mainActiveSkill: 1 })
+    assert.equal(fbSnap.metrics.activeDpsField, 'TotemDPS')
+    assert.equal(fbSnap.metrics.totemCount, 3)
+    assert.ok(fbSnap.metrics.primaryDps > fbSnap.metrics.totemDps, '火球图腾总伤应高于单图腾')
+    assert.ok(fbSnap.metrics.primaryDps < fbSnap.metrics.totemDps * 3, '火球图腾含不可叠加点燃，总伤应严格小于单图腾 × 3')
+    const fbUi = formatTotemDpsBreakdown(fbSnap.metrics)
+    assert.equal(fbUi.isTotemScaled, true)
+    assert.equal(fbUi.isLinear, false)
+    assert.match(fbUi.shortText, /不可叠加持续伤计 1 倍/)
+
+    // --- P2-3: Out-of-bounds mainSkillPart (999 / 0 / -1) MUST NOT clamp to Part 2 ---
+    const sbXml = makeBodyXml({
+      bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`,
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Storm Burst of Repulsion"/>',
+        '\t<Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    for (const badPart of [999, 0, -1]) {
+      const badSnap = await runtime.call('loadBuildXml', { xml: sbXml, mainSocketGroup: 1, mainActiveSkill: 1, mainSkillPart: badPart })
+      assert.equal(badSnap.summary.mainSkillPart, 1, `越界 skillPart=${badPart} 必须回退默认 Part 1，绝不可 clamp 到 Part 2`)
+      assert.equal(badSnap.metrics.skillDurationProtected, true)
+    }
+
+    // --- P2-3: Saved profile manualMainSkillPart is bound to skill identity and does NOT bleed across different skills ---
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-part-bind-'))
+    const service = new PobAdvisorService({
+      runtime,
+      pobLauncher: { getState: async () => ({ state: { directory: path.dirname(pobDir) } }) },
+      userData: tmpDir
+    })
+    try {
+      const iceSpearXml = makeBodyXml({
+        bodyItemXml: `<Item id="1">\n${plainBodyRaw}\n</Item>`,
+        skillsXml: [
+          '<Skill enabled="true" slot="Body Armour" mainActiveSkill="1">',
+          '\t<Gem enabled="true" level="20" quality="20" nameSpec="Ice Spear"/>',
+          '</Skill>'
+        ].join('\n')
+      })
+      // Analyze Storm Burst under character "SameChar", switch to Part 2
+      await service.analyze({ source: 'code', code: sbXml, character: 'SameChar', league: 'TestLeague' })
+      const sbRep2 = await service.recalculate({ mainSkillPart: 2 })
+      assert.equal(sbRep2.snapshot.summary.mainSkillPart, 2)
+      assert.equal(service.session.manualMainSkillPart, 2)
+      assert.equal(service.session.manualMainSkillPartSkill?.skillName, 'Storm Burst of Repulsion')
+
+      // Now analyze a DIFFERENT main skill (Ice Spear) under the SAME character profile -> Part 2 MUST NOT bleed!
+      const iceRep = await service.analyze({ source: 'code', code: iceSpearXml, character: 'SameChar', league: 'TestLeague' })
+      assert.equal(iceRep.snapshot.summary.mainSkillName, 'Ice Spear')
+      assert.equal(iceRep.snapshot.summary.mainSkillPart, 1, '切换主技能后旧技能保存的 Part 2 不得串用到新技能')
+      assert.equal(service.session.manualMainSkillPart, null)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  } finally {
+    runtime.dispose()
   }
 })
