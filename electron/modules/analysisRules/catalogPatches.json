@@ -54,7 +54,22 @@
       }
     ],
     "addStats": [],
-    "patchStats": [],
+    "patchStats": [
+      {
+        "id": "implicit.stat_1865744989",
+        "appendMatchers": [
+          "受到的混沌伤害无法穿透能量护盾的 #%",
+          "#% of Chaos Damage taken does not bypass Energy Shield"
+        ]
+      },
+      {
+        "id": "explicit.stat_1865744989",
+        "appendMatchers": [
+          "受到的混沌伤害无法穿透能量护盾的 #%",
+          "#% of Chaos Damage taken does not bypass Energy Shield"
+        ]
+      }
+    ],
     "addUnqueryableStats": [],
     "addCurrencyLabels": {},
     "addChartRegions": {}
@@ -70,7 +85,20 @@
       }
     ],
     "addStats": [],
-    "patchStats": [],
+    "patchStats": [
+      {
+        "id": "implicit.stat_1865744989",
+        "appendMatchers": [
+          "#% of Chaos Damage taken does not bypass Energy Shield"
+        ]
+      },
+      {
+        "id": "explicit.stat_1865744989",
+        "appendMatchers": [
+          "#% of Chaos Damage taken does not bypass Energy Shield"
+        ]
+      }
+    ],
     "addUnqueryableStats": [],
     "addCurrencyLabels": {},
     "addChartRegions": {}
