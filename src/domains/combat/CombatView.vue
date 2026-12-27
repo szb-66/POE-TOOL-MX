@@ -256,7 +256,7 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>一键回城</strong>
-                <el-tooltip content="在游戏内按全局触发快捷键发送开启传送门按键，等待指定时间后点击配置位置；仅在游戏窗口位于前台时执行。" placement="top">
+                <el-tooltip content="在游戏内按全局触发快捷键发送开启传送门按键，等待指定时间后点击配置位置；仅在游戏窗口位于前台且非安全区时生效（城镇、藏身处等安全区自动跳过；Client.txt 未就绪时保持可用）。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看一键回城说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </div>

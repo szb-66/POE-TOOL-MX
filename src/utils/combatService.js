@@ -422,6 +422,9 @@ export async function executePortalAssist({ configurationGuideBypass = false, tr
     return false
   }
   store.applyPortalFailure(null)
+  if (result?.skipped && result?.reason === 'safe-zone') {
+    return false
+  }
   ElMessage.success('回城流程已执行')
   void reportDiagnosticRecovery('combat', 'automation')
   return true

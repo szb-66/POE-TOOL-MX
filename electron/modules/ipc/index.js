@@ -13,7 +13,12 @@ import { registerPythonHandlers } from './python.js'
 import { registerFileHandlers } from './file.js'
 import { registerShortcutHandlers } from './shortcut.js'
 import { registerBagHandlers } from './bag.js'
-import { registerCombatHandlers, toggleMechanicRollerFromHotkey, updateCombatAutomationTiming } from './combat.js'
+import {
+  handlePortalHotkeyInSafeZone,
+  registerCombatHandlers,
+  toggleMechanicRollerFromHotkey,
+  updateCombatAutomationTiming
+} from './combat.js'
 import { registerClipboardHandlers } from './clipboard.js'
 import { registerCraftingHandlers } from './crafting.js'
 import { registerSystemHandlers } from './system.js'
@@ -98,6 +103,12 @@ export function registerIpcHandlers(dependencies) {
           if (direct?.handled) return { handled: true, promise: direct.promise }
         }
         priceCheck?.beginHotkeyCapture?.()
+        return
+      }
+      if (key === 'portal') {
+        const shortcutBackend = String(shortcut?.getScopeState?.()?.backend || 'electron')
+        const blocked = handlePortalHotkeyInSafeZone({ shortcutBackend })
+        if (blocked?.handled) return blocked
         return
       }
       if (key === 'mechanicRollStart') {

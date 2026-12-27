@@ -102,6 +102,34 @@ function readAreaGate(enabled = autoPauseInSafeZone) {
   })
 }
 
+function readPortalSafeZoneGate() {
+  const areaGate = readAreaGate(true)
+  const blocked = areaGate.reason === 'safe-zone'
+  return {
+    blocked,
+    reason: blocked ? 'safe-zone' : areaGate.reason,
+    areaId: areaGate.areaId || '',
+    areaName: areaGate.areaName || '',
+    areaGate
+  }
+}
+
+export function handlePortalHotkeyInSafeZone({ shortcutBackend = '' } = {}) {
+  const portalGate = readPortalSafeZoneGate()
+  if (!portalGate.blocked) return { handled: false }
+  const areaLabel = portalGate.areaName || portalGate.areaId || '安全区'
+  const backendLabel = shortcutBackend ? `，热键源: ${shortcutBackend}` : ''
+  console.info(`[combat] 当前位于安全区（${areaLabel}），已静默跳过一键回城${backendLabel}`)
+  return {
+    handled: true,
+    skipped: true,
+    reason: 'safe-zone',
+    areaId: portalGate.areaId,
+    areaName: portalGate.areaName,
+    areaGate: portalGate.areaGate
+  }
+}
+
 async function ensureClientEventsForAutoPause({ waitMs = 0 } = {}) {
   if (!autoPauseInSafeZone || !clientEventsService?.ensureStarted) return
   const snapshot = clientEventsService.snapshot?.()
@@ -848,6 +876,19 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     const config = normalizeCombatAssist(payload.config)
     const validation = validatePortalAssist(config)
     if (!validation.isValid) return { success: false, error: validation.errors[0] || '回城配置无效' }
+    const portalGate = readPortalSafeZoneGate()
+    if (portalGate.blocked) {
+      const areaLabel = portalGate.areaName || portalGate.areaId || '安全区'
+      console.info(`[combat] 当前位于安全区（${areaLabel}），已静默跳过一键回城`)
+      return {
+        success: true,
+        skipped: true,
+        reason: 'safe-zone',
+        areaId: portalGate.areaId,
+        areaName: portalGate.areaName,
+        areaGate: portalGate.areaGate
+      }
+    }
     const pythonPath = python.detectPythonPath()
     if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
     const lockGate = automationLock?.acquire?.(PORTAL_LOCK_OWNER) || { success: true }

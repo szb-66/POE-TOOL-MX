@@ -971,3 +971,353 @@ print("OK")
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
 })
+
+test('一键回城在安全区静默跳过零动作，进图正常触发、切回安全区再次拦截、未知区域安全放行且不破坏喝药开关', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'combat-portal-safe-zone-'))
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+  const handlers = new Map()
+  const launches = []
+  const activations = []
+  const lockEvents = []
+  const usageRecords = []
+  const statusEvents = []
+  const snapshotListeners = new Set()
+
+  let clientSnapshot = { enabled: true, state: 'started', gameState: 'in-game' }
+  let clientContext = { areaId: 'HideoutForest' }
+  const setArea = (nextSnapshot, nextContext) => {
+    clientSnapshot = { ...clientSnapshot, ...nextSnapshot }
+    clientContext = nextContext
+    for (const listener of snapshotListeners) listener(clientSnapshot)
+  }
+
+  const moduleUrl = new URL('../electron/modules/ipc/combat.js', import.meta.url)
+  const sandbox = {
+    fs, path, URL, Buffer, Date, Math, Map, WeakSet, Set, setTimeout, clearTimeout, structuredClone, process, console,
+    app: { isPackaged: false },
+    fileURLToPath,
+    createEventLineParser,
+    createTailBuffer,
+    writeJsonFileSyncSafe,
+    createDefaultCombatAreaGate,
+    evaluateCombatAreaGate,
+    normalizeCombatAssist,
+    validateLoopAssist,
+    validatePortalAssist,
+    validatePotionAssist,
+    normalizeAutomationTiming,
+    pythonAutomationTiming,
+    getElevatedAutomation: () => null,
+    shouldRecordMechanicOcrFailure: () => false,
+    MapMechanicRollerManager: null,
+    ipcMain: { handle: (name, cb) => handlers.set(name, cb) },
+    spawnOperationProcess: ({ pythonPath, scriptPath, args = [], fallbackSpawn }) => fallbackSpawn(pythonPath, [scriptPath, ...args]),
+    stopPythonProcess: async () => true,
+    spawn: (_python, args) => {
+      const config = JSON.parse(fs.readFileSync(args[4], 'utf8'))
+      const child = new EventEmitter()
+      child.stdout = new EventEmitter()
+      child.stderr = new EventEmitter()
+      child.pid = launches.length + 500
+      child.exitCode = null
+      child.killed = false
+      launches.push({ args, config, child })
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from('{"success":true}\n'))
+        child.exitCode = 0
+        child.emit('close', 0)
+      })
+      return child
+    }
+  }
+  const source = fs.readFileSync(moduleUrl, 'utf8')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/\bexport\s+(?=(?:async\s+)?function)/g, '')
+    .replaceAll('import.meta.url', JSON.stringify(moduleUrl.href))
+  vm.runInNewContext(`${source}\nglobalThis.__api = { registerCombatHandlers, handlePortalHotkeyInSafeZone }`, sandbox)
+
+  sandbox.__api.registerCombatHandlers(
+    { detectPythonPath: () => 'fake-python', killPythonProcessTree: async () => true },
+    {
+      activateGameWindow: async reason => { activations.push(reason); return { success: true } },
+      describeGameActivationFailure: () => '',
+      getMainWindow: () => ({
+        isDestroyed: () => false,
+        webContents: { send: (ch, payload) => { if (ch === 'combat-status') statusEvents.push(payload) } }
+      })
+    },
+    { getFilePaths: () => ({ tempDir }) },
+    {
+      clientEvents: {
+        snapshot: () => ({ ...clientSnapshot }),
+        currentContext: () => (clientSnapshot.gameState === 'in-game' && clientContext ? { ...clientContext } : null),
+        onSnapshot: listener => { snapshotListeners.add(listener); return () => snapshotListeners.delete(listener) }
+      },
+      automationLock: {
+        acquire: owner => { lockEvents.push(['acquire', owner]); return { success: true } },
+        release: owner => { lockEvents.push(['release', owner]) }
+      },
+      featureUsage: {
+        record: payload => usageRecords.push(payload)
+      }
+    }
+  )
+
+  const executePortal = handlers.get('combat-execute-portal')
+  const portalPayload = {
+    config: { portal: { openKey: 'T', clickPoint: { x: 960, y: 540 }, waitMs: 300 } }
+  }
+
+  // 1. 各类安全区（藏身处/城镇/君锋镇/矿坑营地/黄金港/圣域大厅）全部静默拦截，零动作零加锁零计次
+  for (const areaId of ['HideoutForest', '1_1_town', '2_11_endgame_town', 'KalguuranSettlersLeague', 'DelveHub', 'HeistHub', 'SanctumFoyer']) {
+    setArea({ state: 'started', gameState: 'in-game' }, { areaId })
+    const hotkeyBlock = sandbox.__api.handlePortalHotkeyInSafeZone({ shortcutBackend: 'electron' })
+    assert.equal(hotkeyBlock.handled, true, `热键应在安全区拦截: ${areaId}`)
+    assert.equal(hotkeyBlock.skipped, true, areaId)
+    assert.equal(hotkeyBlock.reason, 'safe-zone', areaId)
+
+    const ipcResult = await executePortal({}, portalPayload)
+    assert.equal(ipcResult.success, true, areaId)
+    assert.equal(ipcResult.skipped, true, areaId)
+    assert.equal(ipcResult.reason, 'safe-zone', areaId)
+  }
+  assert.equal(launches.length, 0)
+  assert.equal(activations.length, 0)
+  assert.equal(lockEvents.length, 0)
+  assert.equal(usageRecords.length, 0)
+
+  // 2. 即使喝药页关闭了 autoPauseInSafeZone，一键回城在安全区仍保持拦截，且喝药自身安全区门禁保持 disabled
+  const potionUpdate = await handlers.get('combat-update-potion-config')({}, normalizeCombatAssist({ autoPauseInSafeZone: false }))
+  assert.equal(potionUpdate.success, true)
+  assert.equal(potionUpdate.areaGate.paused, false)
+  assert.equal(potionUpdate.areaGate.reason, 'disabled')
+  setArea({ state: 'started', gameState: 'in-game' }, { areaId: 'HideoutForest' })
+  assert.equal(sandbox.__api.handlePortalHotkeyInSafeZone({ shortcutBackend: 'elevated-host' }).handled, true)
+  const blockedDespitePotionToggle = await executePortal({}, portalPayload)
+  assert.equal(blockedDespitePotionToggle.skipped, true)
+  assert.equal(blockedDespitePotionToggle.reason, 'safe-zone')
+  assert.equal(launches.length, 0)
+  const potionStatus = await handlers.get('combat-get-potion-status')({})
+  assert.equal(potionStatus.areaGate.reason, 'disabled')
+
+  // 3. 离开安全区进入战斗地图 -> 正常放行并执行一键回城
+  setArea({ state: 'started', gameState: 'in-game' }, { areaId: 'MapWorldsBeach' })
+  assert.equal(sandbox.__api.handlePortalHotkeyInSafeZone({ shortcutBackend: 'electron' }).handled, false)
+  const mapResult = await executePortal({}, portalPayload)
+  assert.equal(mapResult.success, true)
+  assert.notEqual(mapResult.skipped, true)
+  assert.equal(launches.length, 1)
+  assert.equal(activations.length, 1)
+  assert.deepEqual(lockEvents, [['acquire', '一键回城'], ['release', '一键回城']])
+  assert.equal(usageRecords.length, 1)
+
+  // 4. 切回藏身处/城镇 -> 再次拦截，零动作
+  setArea({ state: 'started', gameState: 'in-game' }, { areaId: 'HideoutLush' })
+  assert.equal(sandbox.__api.handlePortalHotkeyInSafeZone({ shortcutBackend: 'elevated-host' }).handled, true)
+  const backToHideout = await executePortal({}, portalPayload)
+  assert.equal(backToHideout.success, true)
+  assert.equal(backToHideout.skipped, true)
+  assert.equal(backToHideout.reason, 'safe-zone')
+  assert.equal(launches.length, 1)
+
+  // 5. 未知区域（Client.txt 未就绪 / 尚未捕获首次进图日志）-> 兜底放行，避免地图中失效
+  setArea({ state: 'waiting', gameState: 'unknown' }, null)
+  assert.equal(sandbox.__api.handlePortalHotkeyInSafeZone({ shortcutBackend: 'electron' }).handled, false)
+  const waitingResult = await executePortal({}, portalPayload)
+  assert.equal(waitingResult.success, true)
+  assert.notEqual(waitingResult.skipped, true)
+  assert.equal(launches.length, 2)
+
+  setArea({ state: 'started', gameState: 'unknown' }, null)
+  assert.equal(sandbox.__api.handlePortalHotkeyInSafeZone({ shortcutBackend: 'elevated-host' }).handled, false)
+  const unknownAreaResult = await executePortal({}, portalPayload)
+  assert.equal(unknownAreaResult.success, true)
+  assert.notEqual(unknownAreaResult.skipped, true)
+  assert.equal(launches.length, 3)
+})
+
+test('普通热键与提权宿主 host.py 转发热键均覆盖一键回城安全区拦截且不产生触发失败遥测', async () => {
+  const { toElectronAccelerator } = await import('../shared/electronAccelerator.js')
+  const { isDefaultShortcutAccelerator } = await import('../electron/modules/onboardingTelemetry/shortcutRegistration.js')
+
+  const ipcIndexSource = readSource('electron/modules/ipc/index.js')
+  assert.match(ipcIndexSource, /handlePortalHotkeyInSafeZone/)
+  assert.match(ipcIndexSource, /if \(key === 'portal'\)[\s\S]*?handlePortalHotkeyInSafeZone\(\{\s*shortcutBackend\s*\}\)/)
+
+  const registeredGlobal = new Map()
+  const ipcHandlers = new Map()
+  const sentToRenderer = []
+  const triggerFailures = []
+  let elevatedOnTriggered = null
+  let elevatedAvailable = false
+  let inSafeZone = true
+
+  const sandbox = {
+    globalShortcut: {
+      register: (acc, cb) => { registeredGlobal.set(acc, cb); return true },
+      unregister: acc => { registeredGlobal.delete(acc) }
+    },
+    toElectronAccelerator,
+    ipcMain: { handle: (name, cb) => ipcHandlers.set(name, cb) },
+    isDefaultShortcutAccelerator,
+    console,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Boolean,
+    Number
+  }
+
+  const stripModule = file => readSource(file).replace(/^import .*$/gm, '').replace(/^export /gm, '')
+  const manager = vm.runInNewContext(
+    `${stripModule('electron/modules/shortcuts/manager.js')}\n;({ setConfiguredShortcuts, registerConfiguredShortcut, unregisterConfiguredShortcut, setScopeEnabled, setScopeActive, setScopeAvailable, setCaptureSuspended, getScopeState, registerGlobalShortcut, unregisterGlobalShortcut, probeShortcutAvailability, setElevatedHotkeyBridge })`,
+    sandbox
+  )
+  manager.setScopeEnabled(false)
+
+  const registerShortcutHandlers = vm.runInNewContext(
+    `${stripModule('electron/modules/ipc/shortcut.js')}\nregisterShortcutHandlers`,
+    sandbox
+  )
+  registerShortcutHandlers(
+    manager,
+    {
+      getMainWindow: () => ({
+        isDestroyed: () => false,
+        webContents: { send: (ch, ...args) => sentToRenderer.push([ch, ...args]) }
+      })
+    },
+    {
+      onboardingTelemetry: {
+        recordShortcutTriggerFailure: (key, reason) => triggerFailures.push([key, reason])
+      },
+      onTriggered: key => {
+        if (key === 'portal' && inSafeZone) {
+          return { handled: true, skipped: true, reason: 'safe-zone' }
+        }
+      }
+    }
+  )
+
+  await ipcHandlers.get('init-shortcuts-from-settings')({}, { portal: 'Alt+X' })
+
+  // 1. 普通 Electron globalShortcut 路径：安全区静默拦截，进图放行
+  assert.ok(registeredGlobal.has('Alt+X'))
+  inSafeZone = true
+  registeredGlobal.get('Alt+X')()
+  assert.equal(sentToRenderer.filter(([ch]) => ch === 'shortcut-triggered').length, 0)
+  assert.equal(triggerFailures.length, 0)
+
+  inSafeZone = false
+  registeredGlobal.get('Alt+X')()
+  assert.equal(sentToRenderer.filter(([ch, key]) => ch === 'shortcut-triggered' && key === 'portal').length, 1)
+
+  // 2. 提权宿主 host.py 转发路径（elevatedHotkeyBridge）：安全区静默拦截，进图放行，切回安全区再次拦截
+  elevatedAvailable = true
+  manager.setElevatedHotkeyBridge({
+    isAvailable: () => elevatedAvailable,
+    syncHotkeys: async shortcuts => ({
+      supported: true,
+      connected: true,
+      registered: shortcuts.map(item => item.accelerator),
+      failedDetails: []
+    }),
+    onTriggered: cb => { elevatedOnTriggered = cb; return () => { elevatedOnTriggered = null } },
+    onAvailabilityChange: () => () => {}
+  })
+  assert.equal(typeof elevatedOnTriggered, 'function')
+
+  inSafeZone = true
+  elevatedOnTriggered({ key: 'portal', accelerator: 'Alt+X' })
+  assert.equal(sentToRenderer.filter(([ch, key]) => ch === 'shortcut-triggered' && key === 'portal').length, 1)
+  assert.equal(triggerFailures.length, 0)
+
+  inSafeZone = false
+  elevatedOnTriggered({ key: 'portal', accelerator: 'Alt+X' })
+  assert.equal(sentToRenderer.filter(([ch, key]) => ch === 'shortcut-triggered' && key === 'portal').length, 2)
+
+  inSafeZone = true
+  elevatedOnTriggered({ key: 'portal', accelerator: 'Alt+X' })
+  assert.equal(sentToRenderer.filter(([ch, key]) => ch === 'shortcut-triggered' && key === 'portal').length, 2)
+  assert.equal(triggerFailures.length, 0)
+})
+
+test('combatService.executePortalAssist 在安全区静默跳过时不弹报错、不报成功、不触发诊断失败遥测', async () => {
+  const messages = []
+  const feedbacks = []
+  const failures = []
+  const portalFailureCalls = []
+  const combatStore = {
+    applyPortalFailure: failure => portalFailureCalls.push(failure)
+  }
+  const settingsStore = {
+    timingMode: 'smart',
+    operationDelayMs: 40,
+    fixedTiming: {},
+    globalShortcuts: { end: 'Alt+3', portal: 'Alt+X' },
+    combatAssist: normalizeCombatAssist({
+      portal: { openKey: 'T', clickPoint: { x: 960, y: 540 }, waitMs: 300 }
+    })
+  }
+  let portalResponse = { success: true, skipped: true, reason: 'safe-zone', areaId: 'HideoutForest', areaName: '苍翠藏身处' }
+  const combatText = readSource('src/utils/combatService.js')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/export\s+async\s+function\s+/g, 'async function ')
+    .replace(/export\s+function\s+/g, 'function ')
+  const scope = {
+    ElMessage: {
+      success: text => messages.push(['success', text]),
+      warning: text => messages.push(['warning', text]),
+      error: text => messages.push(['error', text]),
+      info: text => messages.push(['info', text])
+    },
+    electronApi: {
+      combat: {
+        executePortal: async () => portalResponse
+      }
+    },
+    useSettingsStore: () => settingsStore,
+    useCombatStore: () => combatStore,
+    hasEnabledLoopItem,
+    hasEnabledPotionResource,
+    validateCombatAssist,
+    validatePotionAssist,
+    validateLoopAssist,
+    reportDiagnosticFailure: (...args) => failures.push(args),
+    reportDiagnosticRecovery() {},
+    recordFeatureUsage() {},
+    runWithConfigurationGuide: async () => false,
+    canUseGameInput: () => true,
+    serverStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    collectCombatConfigurationIssues: () => ({ ok: true, issues: [] }),
+    CONFIGURATION_ACTIONS,
+    CONFIGURATION_MODULES: { combat: 'combat' },
+    formatAutomationLockBusyDetail: () => '',
+    isAutomationLockBusyResult: () => false,
+    notifyGameShortcutFeedback: payload => feedbacks.push(payload),
+    console
+  }
+  vm.runInNewContext(`${combatText}\nglobalThis.executePortalAssist = executePortalAssist`, scope)
+
+  const skipped = await scope.executePortalAssist({ triggeredByHotkey: true })
+  assert.equal(skipped, false)
+  assert.deepEqual(portalFailureCalls, [null])
+  assert.deepEqual(messages, [])
+  assert.deepEqual(feedbacks, [])
+  assert.deepEqual(failures, [])
+
+  // 非安全区正常返回 success 时仍正常提示成功
+  portalResponse = { success: true }
+  const executed = await scope.executePortalAssist({ triggeredByHotkey: true })
+  assert.equal(executed, true)
+  assert.deepEqual(messages, [['success', '回城流程已执行']])
+  assert.deepEqual(failures, [])
+
+  // 前端回城页签 tooltip 已同步说明安全区自动跳过
+  const combatView = readSource('src/domains/combat/CombatView.vue')
+  assert.match(combatView, /data-module="portal"[\s\S]*?非安全区时生效[\s\S]*?安全区自动跳过/)
+})
