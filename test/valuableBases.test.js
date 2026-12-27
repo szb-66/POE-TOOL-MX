@@ -1659,3 +1659,22 @@ test('[Spec-P1-14] 国服模式下高价改造词缀组合严格使用国服汇�
   assert.doesNotMatch(viewSrc, /\beffectiveChaosPerDivine\b/, 'ValuableBasesView 应拆分 marketChaosPerDivine 与 altChaosPerDivine')
   assert.match(viewSrc, /chaosPerDivine:\s*altChaosPerDivine\.value/)
 })
+
+test('高价底材榜与改造词缀组合操作列宽度充足且禁用省略号裁切', () => {
+  const viewSrc = readFileSync(path.resolve('src/domains/valuableBases/ValuableBasesView.vue'), 'utf8')
+  const actionCols = [...viewSrc.matchAll(/<el-table-column\s+label="操作"[^>]*>/g)].map((m) => m[0])
+  assert.equal(actionCols.length, 2, '高价底材页应包含 Tab 1 与 Tab 2 共 2 处操作列')
+
+  const baseActionWidth = Number(actionCols[0].match(/\bwidth="(\d+)"/)?.[1] || 0)
+  const altActionWidth = Number(actionCols[1].match(/\bwidth="(\d+)"/)?.[1] || 0)
+  assert.ok(baseActionWidth >= 96, `高价底材榜操作列宽度应 ≥ 96px 以完整容纳「本服核价」按钮（当前 ${baseActionWidth}px）`)
+  assert.ok(altActionWidth >= 120, `高价改造词缀组合操作列宽度应 ≥ 120px（当前 ${altActionWidth}px）`)
+  for (const colTag of actionCols) {
+    assert.match(colTag, /class-name="vb-action-col"/, `操作列应标记 vb-action-col：${colTag}`)
+  }
+  assert.match(
+    viewSrc,
+    /:deep\(\.vb-action-col \.cell\)\s*\{[^}]*overflow:\s*visible;[^}]*text-overflow:\s*clip;/s,
+    '操作列单元格应显式禁用 ellipsis 省略号裁切'
+  )
+})

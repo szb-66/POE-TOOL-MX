@@ -226,7 +226,7 @@
                     </div>
                   </el-empty>
                 </template>
-                <el-table-column label="底材名称" min-width="136">
+                <el-table-column label="底材名称" min-width="126">
                   <template #default="{ row }">
                     <div class="base-name-cell">
                       <img v-if="row.icon" :src="row.icon" alt="" class="base-icon" loading="lazy" />
@@ -261,7 +261,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="类别 / 势力" min-width="110">
+                <el-table-column label="类别 / 势力" min-width="102">
                   <template #default="{ row }">
                     <div class="tag-stack">
                       <el-tag size="small" effect="plain" type="info">{{ row.categoryLabel }}</el-tag>
@@ -287,7 +287,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="本服实价核价" min-width="100">
+                <el-table-column label="本服实价核价" min-width="96">
                   <template #default="{ row }">
                     <div v-if="baseQuotes[row.id]" class="market-quote-cell">
                       <template v-if="baseQuotes[row.id].sampleCount > 0">
@@ -353,7 +353,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="操作" width="78" align="right">
+                <el-table-column label="操作" width="104" align="right" class-name="vb-action-col">
                   <template #default="{ row }">
                     <el-button
                       size="small"
@@ -612,7 +612,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="操作" width="122" align="right">
+                <el-table-column label="操作" width="122" align="right" class-name="vb-action-col">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <el-button
@@ -1477,6 +1477,11 @@ onUnmounted(() => {
   :deep(.el-table-column--selection .cell) {
     padding-left: 6px;
     padding-right: 4px;
+  }
+
+  :deep(.vb-action-col .cell) {
+    overflow: visible;
+    text-overflow: clip;
   }
 
   :deep(th.is-sortable .cell) {
