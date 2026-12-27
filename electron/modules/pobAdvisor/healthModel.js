@@ -1132,7 +1132,11 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
       ...((mainGroupObj?.gems || []).filter(g => g && g.enabled !== false).map(g => g.name || ''))
     ].join(' ')
     let noDpsDetail = '主技能组可能未正确装配、未勾选或处于失效状态，请核对主技能选择。'
-    if (ksLowerSet.has('voracious flame') && !(Number(m.fireHitAverage) > 0)) {
+    const hasFireOutput =
+      Number(m.fireHitAverage) > 0 ||
+      Number(m.fireDotDps) > 0 ||
+      Number(m.igniteDps) > 0
+    if (ksLowerSet.has('voracious flame') && !hasFireOutput) {
       noDpsDetail = '检测到基石「吞噬烈焰（Voracious Flame：无法造成非火焰伤害）」处于生效状态，导致非火焰伤害归零；若使用好战的信仰（Militant Faith）等永恒珠宝转化该基石，请核对珠宝槽位、范围（Radius）与词缀是否被 PoB 正确解析。'
     } else if (
       ksLowerSet.has('ancestral bond') &&

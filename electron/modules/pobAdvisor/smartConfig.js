@@ -252,24 +252,39 @@ function detectFeedingFrenzySource(c) {
   )
 }
 
+function hasLegacyUnmoddedRalakesh(snapshot) {
+  const slots = Array.isArray(snapshot?.slots) ? snapshot.slots : []
+  for (const slot of slots) {
+    if (!slot || slot.equipped === false) continue
+    const label = `${slot.name || ''} ${slot.baseName || ''}`
+    if (!/\bralakesh(?:'s impatience)?\b/i.test(label)) continue
+    const mods = Array.isArray(slot.mods) ? slot.mods.map(m => String(m || '')) : []
+    const hasVariantChargeLine = mods.some(m =>
+      /count\s+as\s+having\s+maximum\s+number\s+of\s+(?:power|frenzy|endurance)\s+charges/i.test(m)
+    )
+    if (!hasVariantChargeLine) return true
+  }
+  return false
+}
+
 function detectFrenzyChargeSource(snapshot, c) {
   const keystones = (snapshot?.metrics?.allocatedKeystones || []).map(k => String(k || '').trim().toLowerCase())
   const hasCountAsMaxFrenzy =
-    /\bralakesh(?:'s impatience)?\b/i.test(c.namesText) ||
-    /count\s+as\s+having\s+maximum\s+number\s+of\s+frenzy\s+charges/i.test(c.modsText)
+    /count\s+as\s+having\s+maximum\s+number\s+of\s+frenzy\s+charges/i.test(c.modsText) ||
+    hasLegacyUnmoddedRalakesh(snapshot)
   if (hasCountAsMaxFrenzy) return true
 
   const blocksFrenzyGain =
     keystones.includes('inner conviction') ||
     /\binner conviction\b/i.test(c.passivesText) ||
-    /gain\s+power\s+charges\s+instead\s+of\s+frenzy\s+charges|cannot\s+gain\s+frenzy\s+charges|maximum\s+frenzy\s+charges\s+is\s+0/i.test(c.modsText)
+    /(?:^|[\n.;,])\s*(?:you\s+)?gain\s+\w+\s+charges\s+instead\s+of\s+frenzy\s+charges\b|cannot\s+gain\s+frenzy\s+charges|maximum\s+frenzy\s+charges\s+is\s+0/i.test(c.modsText)
   if (blocksFrenzyGain) return false
 
   const cleanedCorpus = c.generalCorpus.replace(
-    /gain\s+power\s+charges\s+instead\s+of\s+frenzy\s+charges|cannot\s+gain\s+frenzy\s+charges/gi,
+    /grants?\s+\w+\s+charges\s+instead\s+of\s+frenzy\s+charges/gi,
     ''
   )
-  return /blood rage|frenzy charge|ralakesh|ice bite|poacher's mark|raider|way of the poacher/i.test(cleanedCorpus)
+  return /blood rage|frenzy charge|ice bite|poacher's mark|raider|way of the poacher/i.test(cleanedCorpus)
 }
 
 export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConfig = false, userOverrides = {} } = {}) {

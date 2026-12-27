@@ -3288,4 +3288,51 @@ test('NO_EFFECTIVE_DPS 阻断在吞噬烈焰（Voracious Flame）或先祖魂约
   const abBlocker = hmAb.blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
   assert.ok(abBlocker)
   assert.match(abBlocker.detail, /先祖魂约|Ancestral Bond/)
+
+  // P1-2: Reverse cases — fire hit or fire DoT/ignite builds with low DPS + Voracious Flame must NOT be blamed on Voracious Flame
+  const fireHitVfSnap = makeHealthySnapshot({
+    summary: { mainSkillName: 'Fireball', mainSocketGroup: 1 },
+    metrics: {
+      primaryDps: 60,
+      totalDps: 60,
+      combinedDps: 60,
+      totalDotDps: 0,
+      fireHitAverage: 45,
+      fireDotDps: 0,
+      igniteDps: 0,
+      allocatedKeystones: ['Voracious Flame']
+    },
+    skills: [{
+      index: 1,
+      isMain: true,
+      activeSkillName: 'Fireball',
+      gems: [{ name: 'Fireball', enabled: true }]
+    }]
+  })
+  const fireHitBlocker = evaluateBuildHealth(fireHitVfSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
+  assert.ok(fireHitBlocker)
+  assert.doesNotMatch(fireHitBlocker.detail, /吞噬烈焰|Voracious Flame/, '存在火焰击中伤害时不应误归因吞噬烈焰')
+
+  const fireDotVfSnap = makeHealthySnapshot({
+    summary: { mainSkillName: 'Righteous Fire', mainSocketGroup: 1 },
+    metrics: {
+      primaryDps: 80,
+      totalDps: 0,
+      combinedDps: 80,
+      totalDotDps: 80,
+      fireHitAverage: 0,
+      fireDotDps: 80,
+      igniteDps: 0,
+      allocatedKeystones: ['Voracious Flame']
+    },
+    skills: [{
+      index: 1,
+      isMain: true,
+      activeSkillName: 'Righteous Fire',
+      gems: [{ name: 'Righteous Fire', enabled: true }]
+    }]
+  })
+  const fireDotBlocker = evaluateBuildHealth(fireDotVfSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
+  assert.ok(fireDotBlocker)
+  assert.doesNotMatch(fireDotBlocker.detail, /吞噬烈焰|Voracious Flame/, '存在火焰持续/点燃伤害时不应误归因吞噬烈焰')
 })

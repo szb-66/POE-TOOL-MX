@@ -245,8 +245,8 @@ test('P0-4: smartConfig strips defensive/resistance mods and only enables Chill/
   })
   assert.equal(resIcManual.configOverrides.useFrenzyCharges, true, '用户手动开启狂怒球应保留生效')
 
-  // Inner Conviction + Ralakesh's Impatience ("Count as having maximum number of Frenzy Charges") still enables frenzy charges
-  const resIcRalakesh = inferSmartConfig({
+  // Inner Conviction + Ralakesh's Impatience (Frenzy variant) enables frenzy charges
+  const resIcRalakeshFrenzy = inferSmartConfig({
     ...innerConvictionSnap,
     slots: [{
       slotName: 'Boots',
@@ -255,7 +255,101 @@ test('P0-4: smartConfig strips defensive/resistance mods and only enables Chill/
       mods: ['Count as having maximum number of Frenzy Charges']
     }]
   }, { scenario: 'pinnacle', hasSavedConfig: false })
-  assert.equal(resIcRalakesh.configOverrides.useFrenzyCharges, true, '内在信念搭配拉拉克丝之急躁应正常开启满狂怒球')
+  assert.equal(resIcRalakeshFrenzy.configOverrides.useFrenzyCharges, true, '内在信念搭配狂怒球版拉拉克丝应开启满狂怒球')
+
+  // P1-1: Inner Conviction + Power-charge Ralakesh variant must NOT enable frenzy charges
+  const resIcRalakeshPower = inferSmartConfig({
+    ...innerConvictionSnap,
+    slots: [{
+      slotName: 'Boots',
+      equipped: true,
+      name: "Ralakesh's Impatience",
+      mods: ['Count as having maximum number of Power Charges']
+    }]
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resIcRalakeshPower.configOverrides.usePowerCharges, true)
+  assert.equal(resIcRalakeshPower.configOverrides.useFrenzyCharges, undefined, '内在信念搭配暴击球版拉拉克丝绝不能误开满狂怒球')
+
+  // P1-1: Plain build + Power-charge Ralakesh variant (no other frenzy source) must NOT enable frenzy charges
+  const resPlainRalakeshPower = inferSmartConfig({
+    summary: { mainSkillName: 'Arc', ascendClassName: 'Hierophant' },
+    metrics: { primaryDps: 1_000_000 },
+    slots: [{
+      slotName: 'Boots',
+      equipped: true,
+      name: "Ralakesh's Impatience",
+      mods: ['Count as having maximum number of Power Charges']
+    }],
+    flasks: [],
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Arc', enabled: true }] }],
+    config: {}
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resPlainRalakeshPower.configOverrides.useFrenzyCharges, undefined, '暴击球版拉拉克丝不应误开满狂怒球')
+
+  // P1-1: Legacy minimal snapshot with unmodded Ralakesh keeps backward compatibility
+  const resLegacyRalakesh = inferSmartConfig({
+    summary: { mainSkillName: 'Arc' },
+    metrics: { primaryDps: 1_000_000 },
+    slots: [{ slotName: 'Boots', equipped: true, name: "Ralakesh's Impatience" }],
+    flasks: [],
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Arc', enabled: true }] }],
+    config: {}
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resLegacyRalakesh.configOverrides.useFrenzyCharges, true, '无词缀极简旧版拉拉克丝快照保留兼容兜底')
+
+  // P2-1: Olesya's Delight ("Gain Affliction Charges instead of Frenzy Charges") blocks frenzy inference
+  const resOlesya = inferSmartConfig({
+    summary: { mainSkillName: 'Caustic Arrow' },
+    metrics: { primaryDps: 1_000_000 },
+    slots: [{
+      slotName: 'Belt',
+      equipped: true,
+      name: "Olesya's Delight",
+      mods: ['Gain Affliction Charges instead of Frenzy Charges', '+1 to Maximum Frenzy Charges']
+    }],
+    flasks: [],
+    skills: [
+      { index: 1, enabled: true, isMain: true, gems: [{ name: 'Caustic Arrow', enabled: true }] },
+      { index: 2, enabled: true, isMain: false, gems: [{ name: 'Blood Rage', enabled: true }] }
+    ],
+    config: {}
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resOlesya.configOverrides.useFrenzyCharges, undefined, '奥莱莎的喜悦（获得苦痛球而非狂怒球）绝不能误开满狂怒球')
+
+  // P2-1: Skill-scoped "Cold Snap grants Power Charges instead of Frenzy Charges" must NOT block Blood Rage,
+  // and by itself must NOT falsely infer frenzy charges
+  const resColdSnapWithBloodRage = inferSmartConfig({
+    summary: { mainSkillName: 'Ice Shot' },
+    metrics: { primaryDps: 1_000_000 },
+    slots: [{
+      slotName: 'Helmet',
+      equipped: true,
+      name: 'Test Helm',
+      mods: ['Cold Snap grants Power Charges instead of Frenzy Charges']
+    }],
+    flasks: [],
+    skills: [
+      { index: 1, enabled: true, isMain: true, gems: [{ name: 'Ice Shot', enabled: true }] },
+      { index: 2, enabled: true, isMain: false, gems: [{ name: 'Blood Rage', enabled: true }] }
+    ],
+    config: {}
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resColdSnapWithBloodRage.configOverrides.useFrenzyCharges, true, '局部技能替代词缀不应误伤鲜血狂怒的狂怒球推导')
+
+  const resColdSnapOnly = inferSmartConfig({
+    summary: { mainSkillName: 'Cold Snap' },
+    metrics: { primaryDps: 1_000_000 },
+    slots: [{
+      slotName: 'Helmet',
+      equipped: true,
+      name: 'Test Helm',
+      mods: ['Cold Snap grants Power Charges instead of Frenzy Charges']
+    }],
+    flasks: [],
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Cold Snap', enabled: true }] }],
+    config: {}
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resColdSnapOnly.configOverrides.useFrenzyCharges, undefined, '仅含 Cold Snap 替代狂怒球词缀时不应误开满狂怒球')
 })
 
 // ===========================================================================
@@ -1118,6 +1212,18 @@ test('live Headless PoB 3.30 integration: P0-1 maxRes, P0-2 support blacklist & 
     const fbWeights = await runtime.call('computeSlotStatWeights', { slots: ['Weapon 1', 'Weapon 2', 'Ring 1'], objective: 'balanced' })
     assert.equal(fbWeights.slots.some(s => s.slotName === 'Weapon 1'), false, '毁面者空手流应跳过 Weapon 1')
     assert.equal(fbWeights.slots.some(s => s.slotName === 'Weapon 2'), true, '毁面者空手流应允许评估盾牌 Weapon 2')
+
+    // -----------------------------------------------------------------------
+    // Case J (P1-2): Real Lua bridge exports fireHitAverage / igniteDps / fireDotDps
+    // -----------------------------------------------------------------------
+    const fireballXml = buildTestXml({
+      nodes: '',
+      skillsXml: '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Fireball"/></Skill>'
+    })
+    const fireballSnap = await runtime.call('loadBuildXml', { xml: fireballXml, autoSelectMainSkill: true })
+    assert.ok(Number(fireballSnap.metrics.fireHitAverage) > 0, '真 Lua 快照应对火焰击中技能导出 fireHitAverage > 0')
+    assert.ok(Number(fireballSnap.metrics.igniteDps) > 0, '真 Lua 快照应对点燃技能导出 igniteDps > 0')
+    assert.ok(Number(fireballSnap.metrics.fireDotDps) > 0, '真 Lua 快照应对火焰持续伤技能导出 fireDotDps > 0')
   } finally {
     runtime.dispose()
   }

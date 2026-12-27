@@ -4004,9 +4004,14 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 
 	local offOut = (activeDpsField == "MinionDPS" and type(output.Minion) == "table" and output.Minion) or output
+	local fireHitAvg = num(offOut and offOut.FireHitAverage, 0)
 	local coldHitAvg = num(offOut and offOut.ColdHitAverage, 0)
 	local lightningHitAvg = num(offOut and offOut.LightningHitAverage, 0)
 	local chaosHitAvg = num(offOut and offOut.ChaosHitAverage, 0)
+	local igniteDpsVal = num(offOut and offOut.TotalIgniteDPS, num(offOut and offOut.IgniteDPS, 0))
+	local fireDotDpsVal = num(offOut and offOut.FireDot, 0)
+		+ igniteDpsVal
+		+ math.max(num(offOut and offOut.BurningGroundDPS, 0), num(offOut and offOut.MirageBurningGroundDPS, 0))
 	local mainCanChill = nil
 	local mainCanShock = nil
 	local canGainRage = nil
@@ -4186,9 +4191,12 @@ local function extractMetrics(output, buildObj, ctx)
 		lifeLeechRate = lifeLeechRateVal,
 		esLeechRate = esLeechRateVal,
 		manaLeechRate = manaLeechRateVal,
+		fireHitAverage = fireHitAvg,
 		coldHitAverage = coldHitAvg,
 		lightningHitAverage = lightningHitAvg,
 		chaosHitAverage = chaosHitAvg,
+		igniteDps = igniteDpsVal,
+		fireDotDps = fireDotDpsVal,
 		mainCanChill = mainCanChill,
 		mainCanShock = mainCanShock,
 		canGainRage = canGainRage,
