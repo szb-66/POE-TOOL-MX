@@ -5119,7 +5119,7 @@ _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE = re.compile(
 
 # 地图信息/词缀列表 HUD、任务追踪、宝石提示等非玩法卡片面板特征（简繁英通用，绝不命中真玩法卡片）
 _NON_MECHANIC_HUD_TITLE_RE = re.compile(
-    r"(?:剩[余餘](?:超[过過])?\s*\d+\s*[只隻]怪物|monsters?\s+remaining|"
+    r"(?:剩[余餘](?:超[过過])?\s*\d+\s*[只隻]怪物|(?:剩[余餘示]?|超[过過])\s*\d+\s*[只隻]|monsters?\s+remaining|"
     r"怪物等[级級]|monster\s+level|赛[季季]\s*[区區]|賽季\s*[区區]|"
     r"[随隨]意拾取|分流|支[线線]任[务務]|主[线線]任[务務]|"
     r"[宝寶]石[无無]法升[级級]|藏身[处處]\s*[:：]|^\d+\s*金[币幣]$|^\d+\s*gold$)",
@@ -5461,9 +5461,10 @@ def _verify_mechanic_card_identity(
         return False, f"non_mechanic_title:{joined_title}", title_texts
 
     title_positive = bool(joined_title and _MECHANIC_TITLE_POSITIVE_RE.search(joined_title))
-    # 多边开放式无框 HUD（如地图词缀栏缺顶边+左竖边）在未命中正向玩法标题时直接快拒，零多余正文 OCR 开销
-    if uncertain_mode and frame_missing_sides >= 2 and not title_positive:
-        return False, "open_header_frame_hud", title_texts
+    # 多边开放式候选（frame_missing_sides >= 2 且未命中正向标题、也未命中非玩法标题黑名单）：
+    # 允许正文做一次快速 text_rec 复核（不触发慢速 Det 回退），防止双边缺损+标题冲白的真实第二张卡被误放行，
+    # 同时开放式地图词缀 HUD 已在上一步标题黑名单快拒或在正文黑名单/无正向词缀处零慢扫拦截。
+    is_open_frame_uncertain = bool(uncertain_mode and frame_missing_sides >= 2 and not title_positive)
 
     # 2. 轻量正文检查：拦截装备/通货说明与地图 HUD 专属字段，并提取正文文本与玩法正向信号。
     bx1 = max(0, int(br.get("x", 0)))
@@ -5489,9 +5490,9 @@ def _verify_mechanic_card_identity(
                 work_body,
                 frame_height=b_frame_h,
                 min_confidence=0.35,
-                max_lines=2 if title_positive else None,
+                max_lines=2 if title_positive else (3 if is_open_frame_uncertain else None),
             )
-            if fast_b is None and not title_positive:
+            if fast_b is None and not title_positive and not is_open_frame_uncertain:
                 fast_b = _ocr_region_lines(ocr_engine, work_body, frame_height=b_frame_h, min_confidence=0.35)
             body_texts = [str(item.get("text") or "").strip() for item in (fast_b or []) if str(item.get("text") or "").strip()]
         except Exception:
@@ -5501,7 +5502,7 @@ def _verify_mechanic_card_identity(
         if _NON_MECHANIC_ITEM_TOOLTIP_BODY_RE.search(b_line) or _NON_MECHANIC_HUD_BODY_RE.search(b_line):
             return False, f"item_tooltip_body:{b_line}", title_texts
 
-    # 3. 玩法身份正向证据
+    # 3. 玩法身份正向证据（标题正向词根 OR 正文守卫/状态/玩法关键词/三语标准玩法词缀目录精确模板）
     if title_positive:
         return True, "mechanic_title_matched", title_texts
     for b_line in body_texts:
@@ -5511,8 +5512,12 @@ def _verify_mechanic_card_identity(
             or any(p in folded for p in _UNIDENTIFIED_PATTERNS)
             or any(p in folded for p in _CORRUPTED_PATTERNS)
             or any(kw in folded for kw in _MECHANIC_BODY_POSITIVE_KEYWORDS)
+            or _line_matches_any_catalog_exact(b_line)
         ):
             return True, "mechanic_body_matched", title_texts
+
+    if is_open_frame_uncertain:
+        return False, "open_header_frame_hud", title_texts
 
     # 4. 疑似歧义 fail-closed 兜底（不依赖硬编码正向词表）：
     #    强结构/单边局部缺损候选卡若标题受特效冲白或侧边裁切未读出清晰完整标题，

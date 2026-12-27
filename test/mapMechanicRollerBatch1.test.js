@@ -2386,6 +2386,29 @@ loc_rd = v.locate_unique_mechanic_card_full_client(c_right_dmg, engine=eng)
 assert loc_rd['status'] == 'ambiguous_uncertain', f'右侧局部遮挡真第二张疑似卡未返回 ambiguous_uncertain: {loc_rd}'
 occluded_statuses['right_damage'] = loc_rd['status']
 
+# 3c) 二轮对抗回归：自定义稀有标题（绝望之箱）、遮末字标题（保险箱->保险）及双边缺损+标题冲白 -> 全部严格返回 ambiguous_uncertain！
+for r2_label, r2_title, r2_line, r2_partial_last, r2_double_white in (
+    ('custom_rare_title_freeze', '绝望之箱', '开启后将你冰冻', False, False),
+    ('partial_last_char_freeze', '保险箱', '开启后将你冰冻', True, False),
+    ('double_damage_white_guard', '保险箱', '由神圣动物守卫', False, True),
+    ('double_damage_white_freeze', '保险箱', '开启后将你冰冻', False, True),
+):
+    c_r2 = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c_r2, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
+    cr_r2 = draw_card(c_r2, 1340, 260, [r2_line], [], rarity='rare', title=r2_title)
+    by_r2 = cr_r2['y'] + cr_r2['height'] + 10
+    cv2.rectangle(c_r2, (1260, by_r2), (1300, by_r2 + 40), (14, 14, 16), -1)
+    cv2.rectangle(c_r2, (1312, by_r2), (1352, by_r2 + 40), (14, 14, 16), -1)
+    if r2_partial_last:
+        c_r2[270:302, 1349:1380] = [235, 240, 245]
+    if r2_double_white:
+        c_r2[240:270, 1230:1450] = [20, 48, 80]
+        c_r2[264:308, 1500:1550] = [20, 48, 80]
+        c_r2[270:302, 1290:1390] = [235, 240, 245]
+    loc_r2 = v.locate_unique_mechanic_card_full_client(c_r2, engine=eng)
+    assert loc_r2['status'] == 'ambiguous_uncertain', f'二轮反例({r2_label})未返回 ambiguous_uncertain: {loc_r2}'
+    occluded_statuses[r2_label] = loc_r2['status']
+
 print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedStatuses': occluded_statuses}))
 `)
   assert.equal(res.ok, true)
