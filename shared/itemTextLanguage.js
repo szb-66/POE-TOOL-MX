@@ -19,7 +19,7 @@ const classes = Object.freeze({
   Relics: '圣物', 'Large Relics': '大型圣物', 'Sanctum Research': '禁域研究',
   Corpses: '灵柩', Idols: '雕像', Memories: '回忆', Wombgifts: '孕育赠礼',
   'Enshrouded Items': '雾隐物品', Grafts: '移植物', Incubators: '孕育石',
-  'Delve Stackable Socketable Currency': '共振器', Pieces: '传奇碎片', Leaguestones: '赛季石'
+  'Delve Stackable Socketable Currency': '共振器', Pieces: '传奇碎片', Shards: '通货', Leaguestones: '赛季石'
 })
 const rarities = Object.freeze({ Normal: '普通', Magic: '魔法', Rare: '稀有', Unique: '传奇', Gem: '宝石', Currency: '通货', 'Divination Card': '命运卡', Quest: '任务' })
 const labels = Object.freeze({

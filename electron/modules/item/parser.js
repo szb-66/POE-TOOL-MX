@@ -645,7 +645,7 @@ export function parseItemInfo(clipboardText) {
       itemInfo.baseName = '地图'
       continue
     }
-    else if (identityHeaderOpen && itemInfo.category === '海图' && /(?:海图|海圖|Chart)$/.test(line) && !line.includes(':')) {
+    else if (identityHeaderOpen && itemInfo.category === '海图' && /(?:海图|海圖|Chart(?:\s*\([^)]+\))?)$/.test(line) && !line.includes(':')) {
       itemInfo.baseName = line
       if (!itemInfo.name) itemInfo.name = itemInfo.baseName
     }

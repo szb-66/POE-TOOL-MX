@@ -9,6 +9,8 @@ import { buildOfficialTradeQuery } from '../electron/modules/priceCheck/query/tr
 import { CHART_REGION_ALIASES, CHART_SHAPES, parseCopiedChartFragment } from '../electron/modules/priceCheck/chartRegions.js'
 import { normalizeItemTextLanguage } from '../shared/itemTextLanguage.js'
 import { resolvePriceCheckCategory } from '../shared/priceCheckMetadata.js'
+import { loadSandboxedAnalysisEngine } from '../electron/modules/analysisRules/sandbox.js'
+import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 
 const catalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url)))
 
@@ -68,6 +70,9 @@ const TW_FIXTURE_ENTRIES = [
   dat('baseitemtypes', 'Metadata/Items/Armours/Boots/BootsInt11', 'Name', 'Warlock Boots', '術士長靴', '术士长靴'),
   dat('baseitemtypes', 'Metadata/Items/Armours/Boots/BootsInt9', 'Name', 'Sorcerer Boots', '術士長靴', '术士长靴'),
   dat('baseitemtypes', 'Metadata/Items/UniqueFragments/FragmentUniqueBelt1_1', 'Name', 'Cloth Belt Piece', '飾布腰帶碎片', '饰布腰带(碎片)'),
+  dat('baseitemtypes', 'Metadata/Items/UniqueFragments/FragmentUniqueAmulet1_1', 'Name', 'Primordial Fragment', '先祖碎片', '始源碎片'),
+  dat('baseitemtypes', 'Metadata/Items/Currency/CurrencyRerollUniqueShard', 'Name', 'Ancient Shard', '古變石碎片', '远古石碎片'),
+  dat('baseitemtypes', 'Metadata/Items/Currency/CurrencyRerollRare', 'Name', 'Chaos Orb', '混沌石', '混沌石'),
   dat('baseitemtypes', 'Metadata/Items/Jewels/JewelPassiveTreeExpansionLarge', 'Name', 'Large Cluster Jewel', '大型星團珠寶', '大型星团珠宝'),
   dat('activeskills', 'cyclone_alt_x', 'DisplayedName', 'Cyclone of Tumult', '旋風斬．騷動', '嚣狂之旋风斩'),
   dat('monstervarieties', 'Metadata/Monsters/LeagueBestiary/ChimeralBestiary', 'Name', 'Saqawine Chimeral', '薩卡瓦奇美拉', '萨卡瓦奇美拉'),
@@ -84,8 +89,21 @@ const TW_FIXTURE_ENTRIES = [
   dat('clientstrings', 'ItemDisplayChartShapeCrossing', 'Text', 'Crossing', '十字口', '交叉'),
   dat('clientstrings', 'ItemDescriptionDeepwaterChart', 'Text', 'Take this item to Valerie aboard the Sovereign to Chart this area.', '將此物品帶給君王號上的薇洛里，以測繪這片區域。', '将此物品带给瓦莱丽，登上君临号，为该区域绘制海图。'),
   dat('deepwaterrooms', 'SandyEnd1', 'Name', 'Abyssal Plain', '深海平原', '深渊平原'),
+  dat('deepwaterrooms', 'SandyAnchorField1', 'Name', 'Anchorfield', '定錨點', '锚地'),
+  dat('deepwaterrooms', 'CoralReefBrineKingShrines2', 'Name', "Brine King's Domain", '海洋王的領域', '海王领域'),
+  dat('deepwaterrooms', 'ClamShelf1', 'Name', 'Clam-infested Shelf', '蛤蜊之架', '蛤蜊海架'),
+  dat('deepwaterrooms', 'CoralReefDeepSeaDiver1', 'Name', 'Diving Shoals', '潛水沙洲', '深海浅滩'),
+  dat('deepwaterrooms', 'CoralForestEldritchHorrors1', 'Name', 'Eldritch Depths', '異能深溝', '古灵深渊'),
+  dat('deepwaterrooms', 'SandyHazardBoat1', 'Name', 'Hazardous Depths', '危機海淵', '险恶深渊'),
+  dat('deepwaterrooms', 'SandyBathyspheres2', 'Name', 'Infested Bathyspheres', '感染潛水球', '感染潜航球'),
   dat('deepwaterrooms', 'SandyCrashedShipArena', 'Name', "Kishara's Rest", '奇夏拉安眠地', '琪莎拉安息处'),
+  dat('deepwaterrooms', 'LostRuins1', 'Name', 'Lost Ruins', '失落遺跡', '失落遗迹'),
+  dat('deepwaterrooms', 'CoralForestAbyssalPit1', 'Name', 'Pelagic Abyss', '遠洋深淵', '远洋深渊'),
+  dat('deepwaterrooms', 'CoralReefCorner1', 'Name', 'Seafloor Ridges', '海底山脊', '海底山脊'),
+  dat('deepwaterrooms', 'CoralForestStarfishPillars1', 'Name', 'Sea Pillars', '海洋之柱', '海之柱'),
+  dat('deepwaterrooms', 'SunkenTotems1', 'Name', 'Sunken Totems', '沉沒圖騰', '沉没图腾'),
   dat('deepwaterrooms', 'CoralForestCross1', 'Name', 'Undersea Groves', '海底幽林', '海底林地'),
+  dat('deepwaterrooms', 'SandyFishy1', 'Name', 'Unremarkable Seabed', '平凡海床', '无趣海床'),
   dat('deepwaterrooms', 'ThermalVentsCross1', 'Name', '[DNT] ThermalVentsCross1', '[DNT] ThermalVentsCross1'),
 
   // ItemClasses (including Pieces / Shards collision on 碎片)
@@ -270,48 +288,97 @@ test('国际服英/简/繁盾牌、钓竿与高频交易分类映射全部准确
   assert.equal(resolvePriceCheckCategory('傳奇碎片')?.category, 'currency.piece')
 })
 
-test('3.30 海图繁中/英文/简中全链路：4 种底材 × 5 种形状 × 16 区域（含 deepwaterrooms 直查与静态兜底）', () => {
-  const { service } = createIntlService()
-  const twBases = ['沙質海床海圖', '珊瑚林海圖', '珊瑚礁海圖', '海底熱泉海圖']
-  const twShapes = [
-    ['終點', '1', 'endpoint'],
-    ['轉角', '2', 'corner'],
-    ['直線', '3', 'straight'],
-    ['交界處', '4', 'tee'],
-    ['十字口', '5', 'cross']
-  ]
-
-  // 全部 16 个区域（部分在 TW_FIXTURE_ENTRIES 的 deepwaterrooms 中，其余验证静态兜底）
-  for (let i = 0; i < CHART_REGION_ALIASES.length; i += 1) {
-    const region = CHART_REGION_ALIASES[i]
-    const twAlias = region.aliases.find((alias) => alias !== region.displayName && alias !== region.englishName) || region.displayName
-    const [twShape, expectedShapeId, expectedPuzzleType] = twShapes[i % twShapes.length]
-    const twChartText = `物品種類: 海圖\n稀有度: 稀有\n海怪 之圖\n${twBases[i % twBases.length]}\n--------\n${twAlias}\n海圖形狀： ${twShape}\n區域等級: 83\n亡者硫酸: +35% (augmented)\n--------\n物品等級: 84\n--------\n將此物品帶給君王號上的薇洛里，以測繪這片區域。`
-
-    const model = service.parse(twChartText, { initialSelection: 'auto' })
-    assert.equal(model.identity.category, 'chart')
-    assert.equal(model.identity.type, region.type)
-    assert.equal(model.identity.discriminator, 'chart')
-    assert.equal(model.item.areaLevel, 83)
-    assert.equal(model.item.deadmanSulphur, 35)
-    const shapeProp = model.properties.find((prop) => prop.id === 'map.shape')
-    assert.equal(shapeProp?.value, expectedShapeId)
-
-    const query = buildOfficialTradeQuery(model)
-    assert.deepEqual(query.query.type, { discriminator: 'chart', option: region.type })
-
-    const parsedFragment = parseCopiedChartFragment(twChartText)
-    assert.equal(parsedFragment.isChart, true)
-    assert.equal(parsedFragment.type, expectedPuzzleType)
+test('3.30 海图繁中/英文/简中全矩阵：4 底材 × 5 形状 × 16 区域 × 3 语言（动态词库与静态兜底各 960 组）', () => {
+  const basesByLang = {
+    tw: ['沙質海床海圖', '珊瑚林海圖', '珊瑚礁海圖', '海底熱泉海圖'],
+    cn: ['金沙海床海图', '珊瑚密林海图', '珊瑚暗礁海图', '热泉裂口海图'],
+    en: ['Sandy Seabed Chart', 'Coral Forest Chart', 'Coral Reef Chart', 'Thermal Vents Chart']
+  }
+  const shapesByLang = {
+    tw: [
+      ['終點', '1', 'endpoint'],
+      ['轉角', '2', 'corner'],
+      ['直線', '3', 'straight'],
+      ['交界處', '4', 'tee'],
+      ['十字口', '5', 'cross']
+    ],
+    cn: [
+      ['端点', '1', 'endpoint'],
+      ['角落', '2', 'corner'],
+      ['直线', '3', 'straight'],
+      ['节点', '4', 'tee'],
+      ['交叉', '5', 'cross']
+    ],
+    en: [
+      ['End', '1', 'endpoint'],
+      ['Corner', '2', 'corner'],
+      ['Straight', '3', 'straight'],
+      ['Junction', '4', 'tee'],
+      ['Crossing', '5', 'cross']
+    ]
+  }
+  const twRegionMap = {
+    AbyssalPlain: '深海平原',
+    Anchorfield: '定錨點',
+    BrineKingsDomain: '海洋王的領域',
+    ClamInfestedShelf: '蛤蜊之架',
+    DivingShoals: '潛水沙洲',
+    EldritchDepths: '異能深溝',
+    HazardousDepths: '危機海淵',
+    InfestedBathyspheres: '感染潛水球',
+    KisharasRest: '奇夏拉安眠地',
+    LostRuins: '失落遺跡',
+    PelagicAbyss: '遠洋深淵',
+    SeafloorRidges: '海底山脊',
+    SeaPillars: '海洋之柱',
+    SunkenTotems: '沉沒圖騰',
+    UnderseaGroves: '海底幽林',
+    UnremarkableSeabed: '平凡海床'
+  }
+  const formatChart = (lang, base, regionLabel, shapeLabel) => {
+    if (lang === 'tw') {
+      return `物品種類: 海圖\n稀有度: 稀有\n海怪 之圖\n${base}\n--------\n${regionLabel}\n海圖形狀： ${shapeLabel}\n區域等級: 83\n亡者硫酸: +35% (augmented)\n--------\n物品等級: 84\n--------\n將此物品帶給君王號上的薇洛里，以測繪這片區域。`
+    }
+    if (lang === 'cn') {
+      return `物品类别: 海图\n稀 有 度: 稀有\n航海 测试\n${base}\n--------\n${regionLabel}\n海图形状：${shapeLabel}\n区域等级: 83\n亡者硫磺: +35% (augmented)\n--------\n物品等级: 84\n--------\n将此物品带给瓦莱丽，登上君临号，为该区域绘制海图。`
+    }
+    return `Item Class: Charts\nRarity: Rare\nStorm Route\n${base}\n--------\n${regionLabel}\nChart Shape: ${shapeLabel}\nArea Level: 83\nDead Man's Sulphur: +35% (augmented)\n--------\nItem Level: 84\n--------\nTake this item to Valerie aboard the Sovereign to Chart this area.`
   }
 
-  // 英文海图（含 Thermal Vents Chart 与 Crossing）
-  const enChartText = `Item Class: Charts\nRarity: Rare\nStorm Route\nThermal Vents Chart\n--------\nKishara's Rest\nChart Shape: Crossing\nArea Level: 83\nDead Man's Sulphur: +40% (augmented)\n--------\nItem Level: 84\n--------\nTake this item to Valerie aboard the Sovereign to Chart this area.`
-  const enModel = service.parse(enChartText, { initialSelection: 'auto' })
-  assert.equal(enModel.identity.type, 'KisharasRest')
-  assert.equal(enModel.properties.find((prop) => prop.id === 'map.shape')?.value, '5')
-  assert.equal(parseCopiedChartFragment(enChartText).type, 'cross')
+  const withoutDeepwaterRooms = TW_FIXTURE_ENTRIES.filter((entry) => entry.table !== 'deepwaterrooms')
+  assert.equal(CHART_REGION_ALIASES.length, 16)
   assert.equal(CHART_SHAPES.length, 5)
+
+  for (const [modeName, entries] of [['dynamic-deepwaterrooms', TW_FIXTURE_ENTRIES], ['static-fallback', withoutDeepwaterRooms]]) {
+    const { service } = createIntlService(entries)
+    let checked = 0
+    for (const lang of ['tw', 'cn', 'en']) {
+      for (const base of basesByLang[lang]) {
+        for (const [shapeLabel, expectedShapeId, expectedPuzzleType] of shapesByLang[lang]) {
+          for (const region of CHART_REGION_ALIASES) {
+            const regionLabel = lang === 'tw'
+              ? twRegionMap[region.type]
+              : (lang === 'cn' ? region.displayName : region.englishName)
+            const text = formatChart(lang, base, regionLabel, shapeLabel)
+            const model = service.parse(text, { initialSelection: 'auto' })
+            assert.equal(model.identity.category, 'chart', `${modeName}/${lang}/${base}/${region.type}`)
+            assert.equal(model.identity.type, region.type, `${modeName}/${lang}/${base}/${region.type}`)
+            assert.equal(model.identity.discriminator, 'chart')
+            assert.equal(model.item.areaLevel, 83)
+            assert.equal(model.item.deadmanSulphur, 35)
+            assert.equal(model.properties.find((prop) => prop.id === 'map.shape')?.value, expectedShapeId)
+            const query = buildOfficialTradeQuery(model)
+            assert.deepEqual(query.query.type, { discriminator: 'chart', option: region.type })
+            const parsedFragment = parseCopiedChartFragment(text)
+            assert.equal(parsedFragment.isChart, true)
+            assert.equal(parsedFragment.type, expectedPuzzleType)
+            checked += 1
+          }
+        }
+      }
+    }
+    assert.equal(checked, 960)
+  }
 })
 
 test('繁中隐匿词缀头、无空格复合头、保護(Ward)、地區等級、野兽種類/屬類、星团说明行、變異宝石、碎片消歧与 Doryani 传奇', () => {
@@ -388,13 +455,33 @@ test('繁中隐匿词缀头、无空格复合头、保護(Ward)、地區等級�
   assert.equal(transGem.identity.discriminator, 'alt_x')
   assert.equal(transGem.identity.category, 'gem.activegem')
 
-  // 7. itemclasses「碎片」消歧（Pieces vs Shards）
+  // 7. itemclasses「碎片」双向证据消歧（Pieces 正例、Shards 负例、无证据严格保留歧义）
   const pieceModel = service.parse(
     `物品種類: 碎片\n稀有度: 通貨\n飾布腰帶碎片\n--------\n物品等級: 80`,
     { initialSelection: 'auto' }
   )
   assert.equal(pieceModel.identity.type, 'Cloth Belt Piece')
   assert.equal(pieceModel.identity.category, 'currency.piece')
+
+  const primordialResolved = dict.resolve(
+    `物品種類: 碎片\n稀有度: 通貨\n先祖碎片\n--------\n物品等級: 80`,
+    { catalog }
+  )
+  assert.match(primordialResolved.text, /^Item Class: Pieces$/m)
+  assert.match(primordialResolved.text, /^Primordial Fragment$/m)
+
+  const ancientShardModel = service.parse(
+    `物品種類: 碎片\n稀有度: 通貨\n古變石碎片\n--------\n物品等級: 80`,
+    { initialSelection: 'auto' }
+  )
+  assert.equal(ancientShardModel.identity.type, 'Ancient Shard')
+  assert.equal(ancientShardModel.identity.category, 'currency')
+  assert.notEqual(buildOfficialTradeQuery(ancientShardModel).query.filters.type_filters.filters.category.option, 'currency.piece')
+
+  assert.throws(
+    () => service.parse(`物品種類: 碎片\n稀有度: 通貨\n混沌石\n--------\n物品等級: 80`, { initialSelection: 'auto' }),
+    (error) => error?.code === 'LOCALIZATION_AMBIGUOUS'
+  )
 
   // 8. 英文传奇名直通收窄繁中重名底材（Skyforth 唯一对应 Sorcerer Boots；双底材 Doryani's Delusion 严格保留安全护栏）
   const skyforth = service.parse(
@@ -413,5 +500,87 @@ test('繁中隐匿词缀头、无空格复合头、保護(Ward)、地區等級�
   assert.throws(
     () => service.parse(`物品種類: 鞋子\n稀有度: 普通\n追憶之 術士長靴\n--------\n物品等級: 85`, { initialSelection: 'auto' }),
     (error) => error?.code === 'LOCALIZATION_AMBIGUOUS'
+  )
+})
+
+test('旧客户端壳层（v2.8.0 / v2.9.1）目录校验契约：真实 VM analysisRules 打包产物无需更新壳层即可通过圣物与繁/简/英海图且仍拦截非法底材与未知区域', async () => {
+  const { code } = await bundleAnalysisEngine()
+  const vmEngine = loadSandboxedAnalysisEngine({ code, timeoutMs: 2500, heavyTimeoutMs: 15000 })
+  const analysisRules = {
+    call(name, ...args) {
+      return vmEngine[name](...args)
+    }
+  }
+  const vmService = new PriceCheckService({
+    catalog,
+    analysisRules,
+    localizationProvider: () => TW_FIXTURE_ENTRIES,
+    manualInputOnly: true,
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: {
+      server: { id: 'international', label: '国际服' },
+      clearCache() {},
+      async search() { return { id: 'vm-legacy', total: 0, result: [] } },
+      async fetch() { return { result: [] } }
+    }
+  })
+
+  // 严格模拟 v2.8.0 (service.js:2399-2411) 与 v2.9.1 (service.js:2753-2765) 的精确旧壳层身份校验谓词
+  const assertPassesLegacyShellGuard = (rawText) => {
+    const dict = vmEngine.createLocalizationDictionary(TW_FIXTURE_ENTRIES)
+    const resolved = dict.resolve(rawText, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+    const item = vmEngine.parseItemInfo(resolved.text)
+    const model = vmEngine.createPriceCheckModel(item, catalog, { initialSelection: 'all' })
+    if (resolved.localized && model.identity.category !== 'viscera') {
+      const identity = model.identity
+      const copiedBase = String(item.baseName || item.name || '')
+      const expectedType = identity.type
+      const mapIdentity = identity.discriminator === 'map' && copiedBase === '地图' && expectedType === 'Map'
+      const blightMapIdentity = ['blighted', 'uberblighted'].includes(identity.discriminator) && copiedBase === '地图'
+      const candidates = (catalog.items || []).filter((entry) => (
+        ((String(entry.baseType || entry.type || '') === copiedBase && copiedBase === expectedType) ||
+          (entry.unique === true && identity.name && String(entry.name || '') === identity.name &&
+            String(entry.baseType || entry.type || '') === expectedType) ||
+          (entry.discriminator === identity.discriminator && entry.baseType === expectedType &&
+            (entry.text === copiedBase || (blightMapIdentity && entry.text === identity.displayName))) ||
+          (mapIdentity && entry.baseType === 'Map' && entry.discriminator === 'map')) &&
+        (!identity.name || String(entry.name || '') === identity.name)
+      ))
+      assert.ok(candidates.length > 0, `旧壳层目录校验未命中：copiedBase=${copiedBase}, expectedType=${expectedType}`)
+    }
+    return { model, query: vmEngine.buildOfficialTradeQuery(model) }
+  }
+
+  const relicText = `物品種類: 聖物\n稀有度: 魔法\n增強的照明之香爐聖物\n--------\n物品等級: 83\n--------\n{ 前綴 "增強的"(階層：3) }\n聖域開始時，獲得 21(21-25) 啟發\n{ 後綴 "照明之"(階層：2) }\n額外揭露聖域地圖上 1 個房間\n--------\n每次聖域開始時，將此物品放於聖物祭壇\n--------\n不可調整的`
+  const relicLegacy = assertPassesLegacyShellGuard(relicText)
+  assert.equal(relicLegacy.query.query.type, 'Censer Relic')
+  assert.equal(relicLegacy.query.query.filters.type_filters.filters.category.option, 'sanctum.relic')
+  assert.deepEqual(relicLegacy.model.stats.map((s) => s.id), ['sanctum.stat_3102760194', 'sanctum.stat_386901949'])
+  assert.equal(vmService.parse(relicText, { initialSelection: 'all' }).identity.type, 'Censer Relic')
+
+  const twChartText = `物品種類: 海圖\n稀有度: 稀有\n海怪 之圖\n沙質海床海圖\n--------\n深海平原\n海圖形狀： 終點\n區域等級: 83\n亡者硫酸: +35% (augmented)\n--------\n物品等級: 84\n--------\n將此物品帶給君王號上的薇洛里，以測繪這片區域。`
+  const twThermalChartText = `物品種類: 海圖\n稀有度: 稀有\n海怪 之圖\n海底熱泉海圖\n--------\n奇夏拉安眠地\n海圖形狀： 十字口\n區域等級: 83\n亡者硫酸: +40% (augmented)\n--------\n物品等級: 84\n--------\n將此物品帶給君王號上的薇洛里，以測繪這片區域。`
+  const cnChartText = `物品类别: 海图\n稀 有 度: 稀有\n航海 测试\n金沙海床海图\n--------\n深渊平原\n海图形状：端点\n区域等级: 83\n亡者硫磺: +35% (augmented)\n--------\n物品等级: 84\n--------\n将此物品带给瓦莱丽，登上君临号，为该区域绘制海图。`
+
+  for (const [sampleText, expectedRegion] of [
+    [twChartText, 'AbyssalPlain'],
+    [twThermalChartText, 'KisharasRest'],
+    [cnChartText, 'AbyssalPlain']
+  ]) {
+    const legacyRes = assertPassesLegacyShellGuard(sampleText)
+    assert.deepEqual(legacyRes.query.query.type, { discriminator: 'chart', option: expectedRegion })
+    assert.equal(legacyRes.query.query.filters.type_filters.filters.category.option, 'chart')
+    const svcModel = vmService.parse(sampleText, { initialSelection: 'all' })
+    assert.equal(svcModel.identity.type, expectedRegion)
+  }
+
+  // 反例：非法海图底材与未知区域在 VM 规则下依然严格阻断
+  assert.throws(
+    () => vmService.parse(twChartText.replace('沙質海床海圖', '不存在的假海圖'), { initialSelection: 'all' }),
+    (error) => error?.code === 'LOCALIZATION_UNRESOLVED'
+  )
+  assert.throws(
+    () => vmService.parse(twChartText.replace('深海平原', '虛構的未知海區'), { initialSelection: 'all' }),
+    (error) => error?.code === 'INVALID_REQUEST'
   )
 })

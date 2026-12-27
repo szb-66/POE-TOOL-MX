@@ -14,7 +14,8 @@ import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { createApproximateStatIndex } from './approximateStat.js'
 import { extractObservedBaseFeatures, selectBaseItemCandidate } from './baseDisambiguation.js'
-import { CHART_REGION_ALIASES, resolveChartShape } from '../priceCheck/chartRegions.js'
+import { CHART_BASE_TYPES, CHART_REGION_ALIASES, resolveChartShape } from '../priceCheck/chartRegions.js'
+import { resolveChartRegion } from '../priceCheck/catalogCore.js'
 
 const cjk = /[\u3400-\u9fff]/u
 const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
@@ -935,12 +936,23 @@ export function createLocalizationDictionary(entries = []) {
             const candidateNames = headerLines
               .map(line => line.trim())
               .filter(line => line && !/^([^:：]+)[:：]/.test(line))
+            let hasPiecesEvidence = false
+            let hasShardsEvidence = false
             for (const rawName of candidateNames) {
-              const matchedEntries = [...(aliases.get(compact(rawName))?.values() || [])].flat()
-              if (matchedEntries.some(entry => /^Metadata\/Items\/UniqueFragments\//.test(String(entry.id || '')))) return 'Pieces'
-              if (/\bPiece$/.test(rawName)) return 'Pieces'
+              const aliasBucket = aliases.get(compact(rawName))
+              const matchedEns = aliasBucket ? [...aliasBucket.keys()] : []
+              const matchedEntries = aliasBucket ? [...aliasBucket.values()].flat() : []
+              const namesToCheck = [rawName, ...matchedEns]
+              const isPiece = matchedEntries.some(entry => /^Metadata\/Items\/UniqueFragments\//.test(String(entry.id || ''))) ||
+                namesToCheck.some(name => /\bPiece$/i.test(String(name || '')))
+              const isShard = matchedEntries.some(entry => /^Metadata\/Items\/Currency\/.*Shard$/i.test(String(entry.id || ''))) ||
+                (!isPiece && namesToCheck.some(name => /\bShard$/i.test(String(name || ''))))
+              if (isPiece) hasPiecesEvidence = true
+              if (isShard) hasShardsEvidence = true
             }
-            return 'Pieces'
+            if (hasPiecesEvidence && !hasShardsEvidence) return 'Pieces'
+            if (hasShardsEvidence && !hasPiecesEvidence) return 'Shards'
+            return null
           }
           return null
         }
@@ -1332,6 +1344,37 @@ export function createLocalizationDictionary(entries = []) {
           const hasVestigialPrefix = stripItemNameBasePrefixesWithMeta(rawMagicLine).matchedIds.includes('DivergentItem')
           translated[nameIndexes[0].index] = hasVestigialPrefix ? `Vestigial ${resolved}` : resolved
           magicBaseName = resolved
+        }
+      }
+      if (chart && catalog && localized && separator > 0 && nameIndexes.length > 0) {
+        const chartBaseIndex = nameIndexes.at(-1).index
+        const translatedChartBase = translated[chartBaseIndex]
+        const isKnownChartBase = CHART_BASE_TYPES.some(base => compact(base).toLowerCase() === compact(translatedChartBase).toLowerCase())
+        if (isKnownChartBase) {
+          const itemLevelIndex = translated.findIndex((line, index) => index > separator && /^Item Level\s*:/i.test(line))
+          const regionEnd = itemLevelIndex > separator ? itemLevelIndex : translated.length
+          let matchedChartEntry = null
+          for (let index = separator + 1; index < regionEnd; index++) {
+            const candidate = translated[index].trim()
+            if (!candidate || /^-{3,}$/.test(candidate) || candidate.includes(':')) continue
+            const region = resolveChartRegion(catalog, candidate)
+            if (!region) continue
+            const catalogEntry = (catalog.items || []).find(entry =>
+              entry?.category === 'chart' && entry?.discriminator === 'chart' &&
+              compact(entry.baseType || entry.type) === region.type && compact(entry.text)
+            )
+            if (catalogEntry) {
+              matchedChartEntry = catalogEntry
+              break
+            }
+          }
+          if (matchedChartEntry) {
+            translated[chartBaseIndex] = matchedChartEntry.text
+            const mappingIndex = lineMappings.findIndex(mapping => mapping.canonical === translatedChartBase)
+            if (mappingIndex >= 0) {
+              lineMappings[mappingIndex] = { ...lineMappings[mappingIndex], canonical: matchedChartEntry.text }
+            }
+          }
         }
       }
       const randomName = ['Rare', 'Magic'].includes(rarity) && nameIndexes.length > 1 ? nameIndexes[0].index : -1
