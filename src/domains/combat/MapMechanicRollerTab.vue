@@ -14,7 +14,7 @@
             </el-tooltip>
             <el-tag :type="statusTagType">{{ statusLabel }}</el-tag>
             <el-tag v-if="store.running || store.operations > 0" size="small" effect="plain" type="info">
-              已操作 {{ store.operations }} / {{ store.maxOperations }} 次<template v-if="store.operations >= 2 && store.rollsPerSecond > 0"> · {{ store.rollsPerSecond.toFixed(1) }} 次/秒</template>
+              已操作 {{ store.operations }} / {{ store.maxOperations }} 次<template v-if="store.operations >= 2 && store.rollsPerSecond > 0"> · {{ store.rollsPerSecond.toFixed(1) }} 次/秒</template><template v-if="store.config.pacingMode !== 'manual' && store.measuredBeatMs > 0"> · {{ Math.round(store.measuredBeatMs) }}ms/拍</template>
             </el-tag>
           </div>
           <div class="module-action">
@@ -37,7 +37,7 @@
       <div v-else-if="store.status === 'starting'" class="status-banner">
         <el-alert
           type="info"
-          title="正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，请保持鼠标停在目标卡片附近）"
+          title="正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，启动后将自动全屏定位唯一卡片，期间请勿移动鼠标）"
           show-icon
           :closable="false"
         />
@@ -63,11 +63,11 @@
       <details class="roller-help">
         <summary>使用方法与识别设置 · {{ emergencyShortcut }} 急停</summary>
         <div class="usage-strip">
-          <span class="usage-step">靠近保险箱或花园根须</span>
+          <span class="usage-step">靠近保险箱或花园根须展示卡片</span>
           <span class="usage-arrow">→</span>
-          <span class="usage-step">鼠标移到卡片附近</span>
+          <span class="usage-step">不限鼠标位置直接按启停热键（全屏唯一锁卡，多卡自动停机）</span>
           <span class="usage-arrow">→</span>
-          <span class="usage-step">按启停热键自动鉴定并洗词（按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
+          <span class="usage-step">自动鉴定并匀速洗词（移鼠或按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
         </div>
 
         <el-alert
@@ -101,7 +101,7 @@
               placeholder="如 Alt+R 或 F6"
               @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
             />
-            <span class="hint">游戏内将鼠标移到玩法卡片附近按此键开始或停止洗词，按 {{ emergencyShortcut }} 可随时急停</span>
+            <span class="hint">游戏内展示玩法卡片后直接按此键即可全屏自动定位唯一卡片并启停（不限鼠标位置，移鼠或按 {{ emergencyShortcut }} 随时急停）</span>
           </div>
         </el-form-item>
       </el-form>
@@ -257,7 +257,28 @@
                 <span class="unit">px</span>
               </div>
               <div class="safety-item">
-                <span class="safety-label">点击后等待</span>
+                <span class="safety-label">洗词节奏</span>
+                <el-radio-group
+                  v-model="store.config.pacingMode"
+                  size="small"
+                  :disabled="store.running"
+                  @change="store.persist()"
+                >
+                  <el-radio-button value="auto">自动匀速</el-radio-button>
+                  <el-radio-button value="manual">高级手动</el-radio-button>
+                </el-radio-group>
+                <span v-if="store.config.pacingMode !== 'manual'" class="pacing-live-hint">
+                  <template v-if="store.targetBeatMs > 0 || store.measuredBeatMs > 0">
+                    目标 {{ Math.round(store.targetBeatMs || store.measuredBeatMs) }}ms/拍<template v-if="store.measuredBeatMs > 0"> · 实测 {{ Math.round(store.measuredBeatMs) }}ms</template>
+                  </template>
+                  <template v-else>自适应锁拍 · 命中 0ms 立即停手</template>
+                </span>
+              </div>
+              <div v-if="store.config.pacingMode === 'manual'" class="safety-item">
+                <span class="safety-label">刷新观察基准</span>
+                <el-tooltip content="点击后等待词条刷新的观察基准（检测到画面刷新后可提前进入确认，不叠加额外固定死等）。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看刷新观察基准说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
                 <el-input-number
                   v-model="store.config.afterClickDelayMs"
                   :min="80"
@@ -267,7 +288,7 @@
                   :disabled="store.running"
                   @change="store.persist()"
                 />
-                <span class="unit">毫秒</span>
+                <span class="unit">毫秒（可提前确认）</span>
               </div>
               <div class="safety-item switch-field">
                 <span class="switch-field__label">停止提示音</span>
@@ -597,7 +618,7 @@
       </template>
 
       <div v-if="!recognitionRecords.length" class="empty-echo">
-        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「洗词启停热键」查看 OCR 实出词条与检出的通货图标。
+        尚未执行识别。可在游戏内靠近目标展示出玩法卡片后直接按「洗词启停热键」，查看全屏定位结果、OCR 实出词条与检出的通货图标。
       </div>
       <div v-else class="echo-records">
         <template v-for="(record, idx) in recognitionRecords" :key="record.id">
@@ -624,7 +645,7 @@
             </div>
 
             <div v-if="!record.observation?.found" class="empty-echo">
-              最近一次未在游戏画面中检测到地图玩法卡片（请确认鼠标位于卡片附近、卡片未被遮挡且游戏处于前台）。
+              最近一次未在游戏画面中检测到唯一地图玩法卡片（请确认卡片完整可见、未被遮挡且游戏处于前台）。
             </div>
             <div v-else class="echo-grid">
               <div class="echo-block">
@@ -1195,7 +1216,21 @@ const statusTagType = computed(() => {
 
 const stopBannerType = computed(() => {
   if (store.lastStopCode === 'matched') return 'success'
-  if (['missing_currency', 'corrupted', 'unique_card', 'max_operations', 'stagnant', 'card_lost', 'poe2_blocked'].includes(store.lastStopCode)) {
+  if ([
+    'missing_currency',
+    'corrupted',
+    'unique_card',
+    'max_operations',
+    'stagnant',
+    'card_lost',
+    'poe2_blocked',
+    'ambiguous_cards',
+    'result_unknown',
+    'screen_clipped',
+    'occlusion_conflict',
+    'window_changed',
+    'cursor_read_failed'
+  ].includes(store.lastStopCode)) {
     return 'warning'
   }
   return 'info'
@@ -1223,7 +1258,7 @@ async function handleToggleEnabled(nextValue) {
         closeOnly: true,
         completeSubtitle: () => {
           const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
-          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词。`
+          return `配置已完成，启用后可在游戏内展示出玩法卡片时直接按 ${key} 全屏自动定位并开始洗词。`
         },
         collect: () => collectMechanicRollerConfigurationIssues({
           actionId: CONFIGURATION_ACTIONS.enable,
@@ -1563,6 +1598,12 @@ async function copyAffixLine(line) {
 .safety-label {
   font-size: 13px;
   color: var(--text-primary);
+}
+
+.pacing-live-hint {
+  font-size: 12px;
+  color: var(--text-secondary, #909399);
+  white-space: nowrap;
 }
 
 .rules-grid > .el-col {

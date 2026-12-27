@@ -138,9 +138,13 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const workerReady = ref(false)
   const workerWarming = ref(false)
   const operations = ref(0)
+  const completedRounds = ref(0)
   const maxOperations = ref(config.value.maxOperations)
   const rollsPerSecond = ref(0)
   const avgRoundMs = ref(0)
+  const pacingMode = ref(config.value.pacingMode || 'auto')
+  const targetBeatMs = ref(0)
+  const measuredBeatMs = ref(0)
   const lastStopCode = ref('')
   const lastStopReason = ref('')
   const lastError = ref('')
@@ -482,7 +486,21 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       workerWarming.value = !workerReady.value
     }
     if (Number.isFinite(Number(payload.operations))) operations.value = Number(payload.operations)
+    if (Number.isFinite(Number(payload.completedRounds))) completedRounds.value = Number(payload.completedRounds)
     if (Number.isFinite(Number(payload.maxOperations))) maxOperations.value = Number(payload.maxOperations)
+    if (typeof payload.pacingMode === 'string' && payload.pacingMode) {
+      pacingMode.value = payload.pacingMode
+    }
+    if (payload.targetBeatMs !== undefined && Number.isFinite(Number(payload.targetBeatMs))) {
+      targetBeatMs.value = Number(payload.targetBeatMs)
+    } else if (payload.event === 'starting' || payload.event === 'started') {
+      targetBeatMs.value = 0
+    }
+    if (payload.measuredBeatMs !== undefined && Number.isFinite(Number(payload.measuredBeatMs))) {
+      measuredBeatMs.value = Number(payload.measuredBeatMs)
+    } else if (payload.event === 'starting' || payload.event === 'started') {
+      measuredBeatMs.value = 0
+    }
     if (payload.rollsPerSecond !== undefined && Number.isFinite(Number(payload.rollsPerSecond))) {
       rollsPerSecond.value = Number(payload.rollsPerSecond)
     } else if (payload.event === 'starting' || payload.event === 'started') {
@@ -585,9 +603,13 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     workerReady,
     workerWarming,
     operations,
+    completedRounds,
     maxOperations,
     rollsPerSecond,
     avgRoundMs,
+    pacingMode,
+    targetBeatMs,
+    measuredBeatMs,
     lastStopCode,
     lastStopReason,
     lastError,

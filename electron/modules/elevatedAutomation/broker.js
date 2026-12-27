@@ -690,9 +690,17 @@ export class ElevatedAutomationBroker extends EventEmitter {
     })
   }
 
-  async stopAll({ includeResident = true } = {}) {
+  async stopAll({ includeResident = true, excludeOperationIds = [] } = {}) {
+    const excluded = new Set(
+      (Array.isArray(excludeOperationIds) ? excludeOperationIds : [])
+        .map(id => String(id || '').trim())
+        .filter(Boolean)
+    )
     const targets = [...this.active.values()].filter(child => (
-      child && !child.terminated && (includeResident || !child.isResident)
+      child
+      && !child.terminated
+      && !excluded.has(String(child.operationId || '').trim())
+      && (includeResident || !child.isResident)
     ))
     for (const child of targets) {
       try { child.kill('SIGTERM') } catch { /* 忽略单个子进程取消异常，继续通知 Host 兜底急停 */ }
@@ -703,7 +711,10 @@ export class ElevatedAutomationBroker extends EventEmitter {
       return { success: true, stopped: false }
     }
     try {
-      const payload = includeResident
+      // 当存在需要保活的常驻 operationId（如汉化切换时保活 combat.mechanic-roll 常驻 OCR Worker）时，
+      // 其余非排除 resident 已在上方逐个通过 child.kill('SIGTERM') 发送定向 stop，Host 兜底指令仅清非 resident，避免误杀保活进程。
+      const hostIncludeResident = includeResident && excluded.size === 0
+      const payload = hostIncludeResident
         ? { type: 'stop-all' }
         : { type: 'stop-all', includeResident: false }
       await connection.send(payload)

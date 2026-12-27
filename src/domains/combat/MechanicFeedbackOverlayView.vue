@@ -119,7 +119,7 @@ const PREVIEW_PRESETS = Object.freeze({
     tone: 'starting',
     badge: '初始化中',
     title: '正在启动玩法洗词引擎，请稍候…（按 Alt+3 取消）',
-    detail: '首次加载 OCR 识别模型约需 2~3 秒，请保持鼠标停在目标卡片附近',
+    detail: '首次加载 OCR 识别模型约需 2~3 秒，启动后将自动全屏定位唯一玩法卡片，期间请勿移动鼠标',
     durationMs: 25000,
     bannerVisible: true,
     highlightsVisible: false,

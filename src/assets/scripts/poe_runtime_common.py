@@ -379,6 +379,31 @@ class _Win32Api:
         u.GetWindowThreadProcessId.restype = wintypes.DWORD
         u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         u.GetWindowRect.restype = wintypes.BOOL
+        u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetClientRect.restype = wintypes.BOOL
+        u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        u.ClientToScreen.restype = wintypes.BOOL
+        if hasattr(u, "IsIconic"):
+            u.IsIconic.argtypes = [wintypes.HWND]
+            u.IsIconic.restype = wintypes.BOOL
+        if hasattr(u, "IsWindowVisible"):
+            u.IsWindowVisible.argtypes = [wintypes.HWND]
+            u.IsWindowVisible.restype = wintypes.BOOL
+        if hasattr(u, "IsWindow"):
+            u.IsWindow.argtypes = [wintypes.HWND]
+            u.IsWindow.restype = wintypes.BOOL
+        if hasattr(u, "GetDpiForWindow"):
+            u.GetDpiForWindow.argtypes = [wintypes.HWND]
+            u.GetDpiForWindow.restype = wintypes.UINT
+        if hasattr(u, "GetThreadDpiAwarenessContext"):
+            u.GetThreadDpiAwarenessContext.argtypes = []
+            u.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        if hasattr(u, "SetThreadDpiAwarenessContext"):
+            u.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        if hasattr(u, "GetAwarenessFromDpiAwarenessContext"):
+            u.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            u.GetAwarenessFromDpiAwarenessContext.restype = ctypes.c_int
         u.GetAsyncKeyState.argtypes = [ctypes.c_int]
         u.GetAsyncKeyState.restype = ctypes.c_short
         u.VkKeyScanW.argtypes = [wintypes.WCHAR]
@@ -436,6 +461,15 @@ class _Win32Api:
         k.WaitForSingleObject.restype = wintypes.DWORD
         k.GetFileType.argtypes = [wintypes.HANDLE]
         k.GetFileType.restype = wintypes.DWORD
+        if hasattr(k, "GetProcessTimes"):
+            k.GetProcessTimes.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+            ]
+            k.GetProcessTimes.restype = wintypes.BOOL
 
         a.OpenProcessToken.argtypes = [
             wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
@@ -465,26 +499,114 @@ def get_win32_api():
     return _win32_api
 
 
-def enable_per_monitor_dpi_awareness():
-    """让 Windows API 坐标始终按虚拟桌面的物理像素解释。"""
+_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
+_DPI_AWARENESS_PER_MONITOR_AWARE = 2
+
+
+def get_thread_dpi_awareness():
+    """查询当前线程的 DPI 感知等级（2=Per-Monitor Aware，1=System，0=Unaware，-1=未知）。"""
+    api = get_win32_api()
+    if api is None:
+        return -1
+    try:
+        if hasattr(api.user32, "GetThreadDpiAwarenessContext") and hasattr(
+            api.user32, "GetAwarenessFromDpiAwarenessContext"
+        ):
+            ctx = api.user32.GetThreadDpiAwarenessContext()
+            if ctx:
+                return int(api.user32.GetAwarenessFromDpiAwarenessContext(ctx))
+    except Exception:
+        pass
+    return -1
+
+
+def ensure_thread_pmv2_dpi_awareness():
+    """确保当前线程上下文处于 PMv2 物理像素坐标系（适用于工作线程与主线程双端核实）。"""
     api = get_win32_api()
     if api is None:
         return False
     try:
-        if hasattr(api.user32, "SetProcessDpiAwarenessContext"):
-            if api.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-                return True
+        if hasattr(api.user32, "SetThreadDpiAwarenessContext"):
+            prev = api.user32.SetThreadDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            if prev:
+                return get_thread_dpi_awareness() == _DPI_AWARENESS_PER_MONITOR_AWARE or True
     except Exception:
         pass
-    try:
-        if api.shcore is not None and api.shcore.SetProcessDpiAwareness(2) == 0:
-            return True
-    except Exception:
-        pass
-    try:
-        return bool(api.user32.SetProcessDPIAware())
-    except Exception:
+    return get_thread_dpi_awareness() == _DPI_AWARENESS_PER_MONITOR_AWARE
+
+
+def enable_per_monitor_dpi_awareness():
+    """让 Windows API 坐标始终按虚拟桌面的物理像素解释（初始化 PMv2 并核实当前线程上下文）。"""
+    api = get_win32_api()
+    if api is None:
         return False
+    enabled = False
+    try:
+        if hasattr(api.user32, "SetProcessDpiAwarenessContext"):
+            if api.user32.SetProcessDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2):
+                enabled = True
+    except Exception:
+        pass
+    if not enabled:
+        try:
+            if api.shcore is not None and api.shcore.SetProcessDpiAwareness(2) == 0:
+                enabled = True
+        except Exception:
+            pass
+    if not enabled:
+        try:
+            enabled = bool(api.user32.SetProcessDPIAware())
+        except Exception:
+            enabled = False
+    if get_thread_dpi_awareness() != _DPI_AWARENESS_PER_MONITOR_AWARE:
+        if ensure_thread_pmv2_dpi_awareness():
+            enabled = True
+    return enabled
+
+
+def get_window_dpi(hwnd):
+    """获取指定窗口所在显示器的物理 DPI（失败回退 96）。"""
+    api = get_win32_api()
+    if api is None or not hwnd:
+        return 96
+    try:
+        if hasattr(api.user32, "GetDpiForWindow"):
+            dpi = int(api.user32.GetDpiForWindow(hwnd))
+            if dpi > 0:
+                return dpi
+    except Exception:
+        pass
+    return 96
+
+
+def get_process_creation_time(pid):
+    """读取指定进程的创建时间戳（Win32 FILETIME 64-bit 100ns），用于防止 PID 复用；失败返回 None。"""
+    if sys.platform != "win32" or not pid:
+        return None
+    api = get_win32_api()
+    if api is None or not hasattr(api.kernel32, "GetProcessTimes"):
+        return None
+    hproc = api.kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not hproc:
+        return None
+    try:
+        creation = wintypes.FILETIME()
+        exit_t = wintypes.FILETIME()
+        kernel_t = wintypes.FILETIME()
+        user_t = wintypes.FILETIME()
+        if not api.kernel32.GetProcessTimes(
+            hproc,
+            ctypes.byref(creation),
+            ctypes.byref(exit_t),
+            ctypes.byref(kernel_t),
+            ctypes.byref(user_t),
+        ):
+            return None
+        return (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+    except Exception:
+        return None
+    finally:
+        api.kernel32.CloseHandle(hproc)
 
 
 def is_process_elevated(process_id):
@@ -866,6 +988,85 @@ def window_bounds(hwnd):
         }
     except Exception:
         return None
+
+
+def window_client_bounds(hwnd):
+    """获取窗口物理客户区矩形（GetClientRect + ClientToScreen，右下排他，允许副屏负坐标，排除隐形边框与最小化）。"""
+    api = get_win32_api()
+    if api is None or not hwnd:
+        return None
+    try:
+        ensure_thread_pmv2_dpi_awareness()
+        if hasattr(api.user32, "IsWindow") and not api.user32.IsWindow(hwnd):
+            return None
+        if hasattr(api.user32, "IsIconic") and api.user32.IsIconic(hwnd):
+            return None
+        if hasattr(api.user32, "IsWindowVisible") and not api.user32.IsWindowVisible(hwnd):
+            return None
+        rect = wintypes.RECT()
+        if not api.user32.GetClientRect(hwnd, ctypes.byref(rect)):
+            return None
+        width = int(rect.right) - int(rect.left)
+        height = int(rect.bottom) - int(rect.top)
+        if width <= 0 or height <= 0:
+            return None
+        origin = wintypes.POINT(0, 0)
+        if not api.user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+            return None
+        left = int(origin.x)
+        top = int(origin.y)
+        return {
+            "left": left,
+            "top": top,
+            "right": left + width,
+            "bottom": top + height,
+        }
+    except Exception:
+        return None
+
+
+def window_generation_snapshot(hwnd, *, pid=0, bounds=None):
+    """构建窗口代际快照（HWND / PID / 进程创建时刻 / 物理客户区原点与尺寸 / DPI），任一变化即作废旧帧与在途请求。"""
+    if not hwnd:
+        return None
+    client_bounds = bounds if isinstance(bounds, dict) else window_client_bounds(hwnd)
+    if not client_bounds:
+        return None
+    left = int(client_bounds["left"])
+    top = int(client_bounds["top"])
+    width = max(0, int(client_bounds["right"]) - left)
+    height = max(0, int(client_bounds["bottom"]) - top)
+    if width <= 0 or height <= 0:
+        return None
+    resolved_pid = int(pid or 0) or int(window_process_id(hwnd) or 0)
+    return {
+        "hwnd": int(hwnd),
+        "pid": resolved_pid,
+        "processCreatedAt": get_process_creation_time(resolved_pid) if resolved_pid else None,
+        "clientLeft": left,
+        "clientTop": top,
+        "clientWidth": width,
+        "clientHeight": height,
+        "dpi": int(get_window_dpi(hwnd)),
+    }
+
+
+def foreground_game_client_state():
+    """读取当前前台游戏物理客户区状态及窗口代际快照：(matched, title, reason, process_name, client_bounds, generation)。"""
+    api = get_win32_api()
+    if api is None:
+        return False, "", "unsupported-platform", "", None, None
+    hwnd = api.user32.GetForegroundWindow()
+    if not hwnd:
+        return False, "", "no-foreground-window", "", None, None
+    matched, title, reason, process_name, pid = inspect_window_match(hwnd)
+    if not matched:
+        return False, title, reason, process_name, None, None
+    bounds = window_client_bounds(hwnd)
+    if not bounds:
+        return False, title, "window-minimized-or-hidden", process_name, None, None
+    generation = window_generation_snapshot(hwnd, pid=pid, bounds=bounds)
+    return True, title, reason, process_name, bounds, generation
 
 
 def inspect_window_match(hwnd):

@@ -450,6 +450,13 @@ export function shutdownMechanicRollerAutomation() {
   return mechanicRollerManager.shutdown()
 }
 
+export function refreshMechanicRollerLanguage(languageContext = {}) {
+  if (!mechanicRollerManager || typeof mechanicRollerManager.refreshLanguage !== 'function') {
+    return { success: true, refreshed: false, workerAlive: false }
+  }
+  return mechanicRollerManager.refreshLanguage(languageContext)
+}
+
 export function toggleMechanicRollerFromHotkey({ shortcutBackend = '' } = {}) {
   if (!mechanicRollerManager || typeof mechanicRollerManager.toggleFromHotkey !== 'function') {
     return { handled: false }

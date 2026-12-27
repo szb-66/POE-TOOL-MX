@@ -14,6 +14,12 @@ export function resolveMechanicStopToast(payload = {}) {
     || stopCode === 'card_lost'
     || stopCode === 'stagnant'
     || stopCode === 'focus_lost'
+    || stopCode === 'ambiguous_cards'
+    || stopCode === 'window_changed'
+    || stopCode === 'result_unknown'
+    || stopCode === 'screen_clipped'
+    || stopCode === 'occlusion_conflict'
+    || stopCode === 'cursor_read_failed'
   ) {
     return { type: 'warning', message: reason || '玩法自动洗词已停止' }
   }

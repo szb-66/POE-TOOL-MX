@@ -360,7 +360,7 @@ export function buildMechanicFeedbackBanner(payload = {}, options = {}) {
       tone: 'starting',
       badge: '初始化中',
       title: `正在启动玩法洗词引擎，请稍候…（按 ${emergencyStopShortcut} 取消）`,
-      detail: '首次加载 OCR 识别模型约需 2~3 秒，请保持鼠标停在目标卡片附近',
+      detail: '首次加载 OCR 识别模型约需 2~3 秒，启动后将自动全屏定位唯一玩法卡片，期间请勿移动鼠标',
       stopCode: '',
       operations,
       durationMs: MECHANIC_FEEDBACK_DURATIONS.starting
@@ -455,7 +455,39 @@ export function buildMechanicFeedbackBanner(payload = {}, options = {}) {
     }
   }
 
-  if (stopCode === 'max_operations' || stopCode === 'card_lost' || stopCode === 'stagnant') {
+  if (stopCode === 'ambiguous_cards') {
+    return {
+      tone: 'warning',
+      badge: '多卡停机',
+      title: '画面存在多个候选玩法卡片，已安全停止',
+      detail: reason || '检测到同屏多张或无法排除的候选卡片，为防误洗已停机，请调整视角仅保留单张目标卡片后再试',
+      stopCode,
+      operations,
+      durationMs: MECHANIC_FEEDBACK_DURATIONS.warning
+    }
+  }
+
+  if (stopCode === 'result_unknown') {
+    return {
+      tone: 'warning',
+      badge: '防过洗停机',
+      title: '点击结果超时未确认，已安全停止',
+      detail: reason || '点击后超过安全期限仍未确认词条刷新，为防过洗或重复消耗已停止，请核对当前卡片状态',
+      stopCode,
+      operations,
+      durationMs: MECHANIC_FEEDBACK_DURATIONS.warning
+    }
+  }
+
+  if (
+    stopCode === 'max_operations'
+    || stopCode === 'card_lost'
+    || stopCode === 'stagnant'
+    || stopCode === 'screen_clipped'
+    || stopCode === 'occlusion_conflict'
+    || stopCode === 'window_changed'
+    || stopCode === 'cursor_read_failed'
+  ) {
     return {
       tone: 'warning',
       badge: '保护停机',

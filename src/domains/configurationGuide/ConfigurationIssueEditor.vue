@@ -391,7 +391,7 @@ const SHORTCUT_EDITORS = Object.freeze({
     key: 'mechanicRollStart',
     label: '洗词启停热键',
     placeholder: '建议设置如 Alt+R 或 F6',
-    hint: '录入后可在游戏内将鼠标移至保险箱或花园根须卡片附近按该热键启动/停止自动洗词。'
+    hint: '录入后可在游戏内靠近保险箱或花园根须展示出玩法卡片时直接按该热键启停（自动全屏定位唯一卡片，不限鼠标位置）。'
   }
 })
 const shortcutEditorMeta = computed(() => SHORTCUT_EDITORS[props.issue.editorId] || null)

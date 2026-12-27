@@ -411,6 +411,7 @@ export function createDefaultMechanicRollerConfig(languageOrServerOrOptions = 'c
     maxOperations: 100,
     stopOnMouseMove: true,
     mouseMoveThresholdPx: 28,
+    pacingMode: 'auto',
     afterClickDelayMs: 190,
     maxNotFoundRounds: 3,
     maxMissingCurrencyRounds: 3,
@@ -531,6 +532,9 @@ export function normalizeMechanicRollerConfig(raw = {}, languageOrServerOrOption
     ? requestedActive
     : presets[0].id
 
+  const rawPacingMode = String(raw?.pacingMode || defaults.pacingMode || 'auto').trim().toLowerCase()
+  const pacingMode = rawPacingMode === 'manual' ? 'manual' : 'auto'
+
   return {
     schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
     enabled: raw?.enabled === undefined ? defaults.enabled : Boolean(raw.enabled),
@@ -538,6 +542,7 @@ export function normalizeMechanicRollerConfig(raw = {}, languageOrServerOrOption
     maxOperations: clampInteger(raw?.maxOperations, defaults.maxOperations, 1, 2000),
     stopOnMouseMove: raw?.stopOnMouseMove === undefined ? defaults.stopOnMouseMove : Boolean(raw.stopOnMouseMove),
     mouseMoveThresholdPx: clampInteger(raw?.mouseMoveThresholdPx, defaults.mouseMoveThresholdPx, 12, 200),
+    pacingMode,
     afterClickDelayMs: clampInteger(raw?.afterClickDelayMs, defaults.afterClickDelayMs, 80, 1500),
     maxNotFoundRounds: clampInteger(raw?.maxNotFoundRounds, defaults.maxNotFoundRounds, 1, 10),
     maxMissingCurrencyRounds: clampInteger(raw?.maxMissingCurrencyRounds, defaults.maxMissingCurrencyRounds, 1, 10),

@@ -30,13 +30,20 @@ export function createEmergencyStopCoordinator({
   puzzle,
   mapTracker,
   sanctum,
-  includeResidentElevated = false
+  includeResidentElevated = false,
+  preserveResidentOperationIds = []
 }) {
   const stopElevatedHost = () => {
     const broker = getElevatedAutomation()
     if (!broker) return { success: true, stopped: false }
+    const excludeOperationIds = Array.isArray(preserveResidentOperationIds)
+      ? preserveResidentOperationIds.filter(Boolean)
+      : []
     if (includeResidentElevated) {
-      return broker.stopAll?.({ includeResident: true }) || { success: true, stopped: false }
+      return broker.stopAll?.({
+        includeResident: true,
+        ...(excludeOperationIds.length > 0 ? { excludeOperationIds } : {})
+      }) || { success: true, stopped: false }
     }
     if (typeof broker.stopNonResident === 'function') {
       return broker.stopNonResident()

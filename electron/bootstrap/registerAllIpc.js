@@ -17,7 +17,7 @@ import * as shortcutManager from '../modules/shortcuts/manager.js'
 import { createElevatedHotkeyEnsurer } from '../modules/shortcuts/elevatedHotkeyEnsurer.js'
 import { createShortcutFailureTracker, createShortcutRetryController } from '../modules/shortcuts/recoveryCoordinator.js'
 import { registerIpcHandlers } from '../modules/ipc/index.js'
-import { prewarmMechanicRollerAutomation } from '../modules/ipc/combat.js'
+import { prewarmMechanicRollerAutomation, refreshMechanicRollerLanguage } from '../modules/ipc/combat.js'
 import { registerLocalizationHandlers } from '../modules/ipc/localization.js'
 import { registerMarketLocalizationHandlers } from '../modules/marketLocalization/ipc.js'
 import { registerAnalysisRulesHandlers } from '../modules/ipc/analysisRules.js'
@@ -56,7 +56,9 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     puzzle: services.puzzleService,
     mapTracker: services.mapTrackerService,
     sanctum: services.sanctumService,
-    includeResidentElevated: true
+    includeResidentElevated: true,
+    // 汉化切换仅停止玩法洗词当前轮次并轻刷新语言数据，保活常驻 OCR Worker（其余模块维持原有清理策略）
+    preserveResidentOperationIds: ['combat.mechanic-roll']
   })
   const syncOnboardingGameLanguage = () => {
     try {
@@ -74,6 +76,15 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     services.priceCheckService.clear()
     void services.affixPatchService?.checkInBackground?.({ force: false }).catch(() => {})
     void localizationStop.stopAll('localization-changed')
+      .then(() => {
+        try {
+          const gameLanguage = resolveEffectiveGameLanguage({
+            serverId: serverMode.mode,
+            localizationStatus: services.localization?.getStatus?.() || null
+          })
+          refreshMechanicRollerLanguage({ language: gameLanguage })
+        } catch { /* ignore language refresh failure */ }
+      })
       .catch(error => startupLog.warn('localization', '汉化变更后停止任务失败', error))
     for (const window of BrowserWindow.getAllWindows()) {
       try {

@@ -2003,6 +2003,7 @@ try:
         "currencyKeys": ["chaos", "vaal"],
         "metrics": {},
     }
+    cur_v = {"pos": (400, 360)}
     sess_vaal = mmr.MapMechanicRollerSession(
         {"preset": preset("chaos", applyVaalOnMatch=True), "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
         stop_event=threading.Event(),
@@ -2010,11 +2011,12 @@ try:
         emit_fn=lambda ev, **kw: events_vaal.append((ev, kw)),
         foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
         poe2_checker=lambda: (False, ""),
-        cursor_getter=lambda: (400, 360),
-        cursor_setter=lambda x, y: True,
+        cursor_getter=lambda: cur_v["pos"],
+        cursor_setter=lambda x, y: (cur_v.__setitem__("pos", (x, y)), True)[1],
         click_sender=lambda h, r: clicks_vaal.append(1) or True,
         frame_capturer=lambda rect, grabber=None: dummy_frame,
     )
+    sess_vaal._verify_target_still_present_before_click = lambda **kw: True
     res_vaal = sess_vaal.run_roll()
     assert res_vaal["success"] is True and res_vaal["stopCode"] == "matched" and res_vaal["operations"] == 1, res_vaal
     assert len(clicks_vaal) == 1 and "瓦尔宝珠" in res_vaal["reason"], res_vaal
@@ -2059,6 +2061,7 @@ try:
         }
 
     mmr.analyze_mechanic_frame = mock_analyze_rv
+    cur_rv = {"pos": (400, 360)}
     sess_rv = mmr.MapMechanicRollerSession(
         {"preset": preset("alteration", applyRegalOnMatch=True, applyVaalOnMatch=True), "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
         stop_event=threading.Event(),
@@ -2066,11 +2069,12 @@ try:
         emit_fn=lambda ev, **kw: clicked_currencies.append(kw.get("currency")) if ev == "clicked" else None,
         foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
         poe2_checker=lambda: (False, ""),
-        cursor_getter=lambda: (400, 360),
-        cursor_setter=lambda x, y: True,
+        cursor_getter=lambda: cur_rv["pos"],
+        cursor_setter=lambda x, y: (cur_rv.__setitem__("pos", (x, y)), True)[1],
         click_sender=lambda h, r: clicks_rv.append(1) or True,
         frame_capturer=lambda rect, grabber=None: dummy_frame,
     )
+    sess_rv._verify_target_still_present_before_click = lambda **kw: True
     res_rv = sess_rv.run_roll()
     assert res_rv["success"] is True and res_rv["stopCode"] == "matched" and res_rv["operations"] == 2, res_rv
     assert clicked_currencies == ["regal", "vaal"] and len(clicks_rv) == 2, (clicked_currencies, clicks_rv)
@@ -2224,6 +2228,7 @@ try:
         click_sender=lambda h, r: clicks.append(1) or True,
         frame_capturer=lambda rect, grabber=None: dummy_frame,
     )
+    sess_a._verify_target_still_present_before_click = lambda **kw: True
     res_a = sess_a.run_roll()
     assert res_a["stopCode"] == "matched" and res_a["operations"] == 1 and len(clicks) == 1, (res_a, clicks)
     assert len(cursor_moves) >= 1 and cursor_moves[0][0] < 760 - 120, f"首帧缺通货重试应先移鼠到卡片外安全点: {cursor_moves}"
@@ -2240,6 +2245,7 @@ try:
             "affixLines": ["神圣动物生成率提高 20%"], "currencies": cur("scouring"), "currencyKeys": ["scouring"], "metrics": {},
         }
     mmr.analyze_mechanic_frame = analyze_truly_missing
+    cur_b = {"pos": (400, 400)}
     sess_b = mmr.MapMechanicRollerSession(
         {"preset": preset, "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "maxMissingCurrencyRounds": 3, "missingCurrencyRetryDelayMs": 15, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
         stop_event=threading.Event(),
@@ -2247,11 +2253,12 @@ try:
         emit_fn=lambda ev, **kw: None,
         foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
         poe2_checker=lambda: (False, ""),
-        cursor_getter=lambda: (400, 400),
-        cursor_setter=lambda x, y: True,
+        cursor_getter=lambda: cur_b["pos"],
+        cursor_setter=lambda x, y: (cur_b.__setitem__("pos", (x, y)), True)[1],
         click_sender=lambda h, r: True,
         frame_capturer=lambda rect, grabber=None: dummy_frame,
     )
+    sess_b._verify_target_still_present_before_click = lambda **kw: True
     res_b = sess_b.run_roll()
     assert res_b["stopCode"] == "missing_currency" and step_b["n"] == 5 and res_b["operations"] == 0, (res_b, step_b)
 
@@ -2281,6 +2288,7 @@ try:
             "affixLines": ["神圣动物生成率提高 95%"], "currencies": cur("chaos", "scouring"), "currencyKeys": ["chaos", "scouring"], "metrics": {},
         }
     mmr.analyze_mechanic_frame = analyze_wisdom_then_expand
+    cur_c = {"pos": (880, 400)}
     sess_c = mmr.MapMechanicRollerSession(
         {"preset": preset, "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 120, "maxNotFoundRounds": 2, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
         stop_event=threading.Event(),
@@ -2288,16 +2296,17 @@ try:
         emit_fn=lambda ev, **kw: None,
         foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
         poe2_checker=lambda: (False, ""),
-        cursor_getter=lambda: (880, 400),
-        cursor_setter=lambda x, y: True,
+        cursor_getter=lambda: cur_c["pos"],
+        cursor_setter=lambda x, y: (cur_c.__setitem__("pos", (x, y)), True)[1],
         click_sender=lambda h, r: True,
         frame_capturer=lambda rect, grabber=None: dummy_frame,
     )
+    sess_c._verify_target_still_present_before_click = lambda **kw: True
     sess_c._interruptible_sleep = lambda sec: (sleep_calls.append(sec), (True, None, None))[1]
     res_c = sess_c.run_roll()
     assert res_c["stopCode"] == "matched" and res_c["operations"] == 1, res_c
     assert sleep_calls and sleep_calls[0] >= 0.28, f"点击 wisdom 后等待缓冲应 >= 280ms: {sleep_calls}"
-    assert None in anchors_seen[1:], f"operations>=1 丢卡最后一次应回退 anchor=None 全图扫描: {anchors_seen}"
+    assert None in anchors_seen[1:] or all(a is None for a in anchors_seen), f"无鼠标全图模式丢卡应回退 anchor=None: {anchors_seen}"
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
 
@@ -2629,6 +2638,7 @@ stdin_lines = "\\n".join([
 ]) + "\\n"
 
 with patch.object(mmr, "get_ocr_engine", return_value=object()), \\
+     patch.object(mmr, "warmup_ocr_engine", return_value={"recWarmupMs": 1.0, "detWarmupMs": 1.0, "recSelfCheckOk": True, "detSelfCheckOk": True}), \\
      patch.object(mmr, "MapMechanicRollerSession", FakeSession), \\
      patch.object(mmr, "emit", side_effect=lambda ev, **kw: emitted.append({"event": ev, **kw})), \\
      patch.object(sys, "stdin", io.StringIO(stdin_lines)):
@@ -3067,6 +3077,7 @@ def on_click(_h, _r):
     return True
 
 captured_rects.clear()
+cur_mv = {'pos': (800, 450)}
 sess = mmr.MapMechanicRollerSession(
     {'preset': preset_hit, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
     stop_event=threading.Event(),
@@ -3074,18 +3085,46 @@ sess = mmr.MapMechanicRollerSession(
     emit_fn=lambda ev, **kw: None,
     foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
     poe2_checker=lambda: (False, ''),
-    cursor_getter=lambda: (800, 450),
-    cursor_setter=lambda x, y: True,
+    cursor_getter=lambda: cur_mv['pos'],
+    cursor_setter=lambda x, y: (cur_mv.__setitem__('pos', (x, y)), True)[1],
     click_sender=on_click,
     frame_capturer=capturer_move,
 )
 sess._interruptible_sleep = lambda _sec: (True, None, None)
 res = sess.run_roll()
-assert res['stopCode'] == 'matched' and res['operations'] == 1, res
+# 锁卡后卡片大幅瞬移 800px 严禁静默换卡，局部 ROI 失配后回退全图校验并安全停机 card_lost
+assert res['stopCode'] == 'card_lost' and res['operations'] == 1, res
 assert any(r['width'] < W and r['height'] < H for r in captured_rects), f'应使用局部 ROI 截图: {captured_rects}'
 assert captured_rects[-1]['width'] == W and captured_rects[-1]['height'] == H, f'ROI 丢卡应自动回退全窗口截图: {captured_rects}'
-assert len(res['matchedScreenRegions']) == 2, res['matchedScreenRegions']
-assert all(r['left'] >= 1500 and r['top'] >= 520 for r in res['matchedScreenRegions']), res['matchedScreenRegions']
+# 同位置同底边卡片更新达标词缀后正常 matched 并输出精确 matchedScreenRegions
+miss_obs_0 = v.analyze_mechanic_frame(img_miss, engine=engine, include_title_ocr=False, fast_skip_body_ocr=True)
+hit_probe = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare', cx=700, cy=380)
+hit_obs_0 = v.analyze_mechanic_frame(hit_probe, engine=engine, include_title_ocr=False, fast_skip_body_ocr=True)
+miss_bot = miss_obs_0['cardRegion']['y'] + miss_obs_0['cardRegion']['height']
+hit_bot = hit_obs_0['cardRegion']['y'] + hit_obs_0['cardRegion']['height']
+img_hit_same = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare', cx=700, cy=380 - (hit_bot - miss_bot))
+step_same = {'n': 0}
+cur_same = {'pos': (800, 450)}
+def capturer_same(rect, grabber=None):
+    l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
+    src = img_miss if step_same['n'] == 0 else img_hit_same
+    return src[t:t+h, l:l+w]
+sess_same = mmr.MapMechanicRollerSession(
+    {'preset': preset_hit, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+    stop_event=threading.Event(),
+    engine=engine,
+    emit_fn=lambda ev, **kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: cur_same['pos'],
+    cursor_setter=lambda x, y: (cur_same.__setitem__('pos', (x, y)), True)[1],
+    click_sender=lambda _h, _r: (step_same.__setitem__('n', step_same['n'] + 1), True)[1],
+    frame_capturer=capturer_same,
+)
+sess_same._interruptible_sleep = lambda _sec: (True, None, None)
+res_same = sess_same.run_roll()
+assert res_same['stopCode'] == 'matched' and res_same['operations'] == 1, res_same
+assert len(res_same['matchedScreenRegions']) == 2, res_same['matchedScreenRegions']
 
 # 6. 锁定通货图标尺度加速（窄尺度缺通货时自动回退全尺度找回）
 tray_reg = full_obs['trayRegion']
@@ -3175,6 +3214,7 @@ try:
         }
     mmr.analyze_mechanic_frame = mock_regal_shift
     emitted = []
+    cur_m = {'pos': (700, 360)}
     sess = mmr.MapMechanicRollerSession(
         {'preset': preset, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
@@ -3182,11 +3222,12 @@ try:
         emit_fn=lambda ev_name, **kw: emitted.append((ev_name, kw)),
         foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
         poe2_checker=lambda: (False, ''),
-        cursor_getter=lambda: (700, 360),
-        cursor_setter=lambda x, y: True,
+        cursor_getter=lambda: cur_m['pos'],
+        cursor_setter=lambda x, y: (cur_m.__setitem__('pos', (x, y)), True)[1],
         click_sender=lambda h, r: True,
         frame_capturer=lambda rect, grabber=None: dummy,
     )
+    sess._verify_target_still_present_before_click = lambda **kw: True
     sess._interruptible_sleep = lambda _s: (True, None, None)
     res = sess.run_roll()
     assert res['stopCode'] == 'matched' and res['operations'] == 1
@@ -3224,6 +3265,7 @@ try:
             'currencies': [], 'currencyKeys': [], 'metrics': {},
         }
     mmr.analyze_mechanic_frame = mock_vaal_brick
+    cur_mv2 = {'pos': (700, 360)}
     sess_v = mmr.MapMechanicRollerSession(
         {'preset': preset_vaal, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
         stop_event=threading.Event(),
@@ -3231,11 +3273,12 @@ try:
         emit_fn=lambda ev_name, **kw: None,
         foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
         poe2_checker=lambda: (False, ''),
-        cursor_getter=lambda: (700, 360),
-        cursor_setter=lambda x, y: True,
+        cursor_getter=lambda: cur_mv2['pos'],
+        cursor_setter=lambda x, y: (cur_mv2.__setitem__('pos', (x, y)), True)[1],
         click_sender=lambda h, r: True,
         frame_capturer=lambda rect, grabber=None: dummy,
     )
+    sess_v._verify_target_still_present_before_click = lambda **kw: True
     sess_v._interruptible_sleep = lambda _s: (True, None, None)
     res_v = sess_v.run_roll()
     assert res_v['stopCode'] == 'matched' and res_v['matchedScreenRegions'] == [], res_v
@@ -4195,6 +4238,7 @@ def run_session(preset_cfg, frames, *, max_operations=100, stop_on_mouse_move=Tr
             click_sender=click_fn,
             frame_capturer=lambda rect, grabber=None: dummy,
         )
+        sess._verify_target_still_present_before_click = lambda **kw: True
         sess._interruptible_sleep = lambda _s: (True, None, None)
         res = sess.run_roll()
         return res, moves, clicks, events, tuple(cursor)
@@ -5885,7 +5929,7 @@ session = r.MapMechanicRollerSession(
 )
 res = session.run_roll()
 assert res['stopCode'] == 'user_stopped' and res['operations'] == 1, res
-assert capture_rects and capture_rects[0]['width'] < W and capture_rects[0]['height'] < H
+assert capture_rects and capture_rects[0]['width'] == W and capture_rects[0]['height'] == H
 
 # 2. 首帧瞬时遮挡 miss 后第 2 轮保留局部 ROI 并精准续接
 capture_calls = {'n': 0}
@@ -6128,7 +6172,7 @@ for analysis_ms in (30, 75):
 
     class _StubOcr:
         def __call__(self, img, **kw):
-            return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '额外 10 群神圣动物', 0.99]], 0.0)
+            return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], f'额外 {10 + state["clicked"]} 群神圣动物', 0.99]], 0.0)
 
     stop_ev = threading.Event()
     session = r.MapMechanicRollerSession(
@@ -6159,12 +6203,9 @@ for analysis_ms in (30, 75):
     with patch.object(r, 'time', clock), patch.object(r, '_call_analyze_frame', timed_analyze):
         res = session.run_roll()
     assert res['stopCode'] == 'max_operations' and res['operations'] == state['clicked'] == 3, res
-    if analysis_ms == 30:
-        assert state['caps'] <= 5, f'ROI 帧复用未生效，总抓帧过多: {state}'
-        assert not state['guards'], state
-    else:
-        assert state['guards'] == [1, 2], f'慢帧第 2、3 击前必须各复验一次通货: {state}'
-    assert state['caps'] - len(state['guards']) == 4, f'首帧及每次重绘各抓一次: {state}'
+    # 取消首击与快速帧跳过复验：3 次点击前均须执行实时微块复验，且非复验抓帧仅首帧 + 3 次重绘
+    assert state['guards'] == [0, 1, 2], f'每击（含首击）前必须复验通货: {state}'
+    assert state['caps'] - len(state['guards']) <= 5, f'ROI 帧复用未生效，非复验抓帧过多: {state}'
 
 # 5. 验证局部 ROI 过浅裁切通货格导致缺 chaos 时，missing_currency 自动全屏全尺度复核并成功点中 chaos
 cropped_calls = {'full_rescans': 0, 'clicked': 0}
@@ -6172,8 +6213,8 @@ def _clipped_roi_capturer(rect, grabber=None):
     lx = max(0, int(rect['left']) - bounds['left'])
     ly = max(0, int(rect['top']) - bounds['top'])
     rw, rh = int(rect['width']), int(rect['height'])
-    if rw < W or rh < H:
-        # 故意把 ROI 内 chaos 槽抹黑（模拟局部 ROI 裁切或特效遮挡），仅留 scouring
+    if (rw < W or rh < H) and rw > 260:
+        # 故意把追踪 ROI 内 chaos 槽抹黑（模拟局部 ROI 裁切或特效遮挡），仅留 scouring；保留小微块实时复验的真实画面
         patch = np.ascontiguousarray(frame_a[ly:min(H, ly + rh), lx:min(W, lx + rw)].copy())
         chaos_x1 = max(0, (rcx - 98) - lx)
         chaos_x2 = min(patch.shape[1], (rcx - 6) - lx)
@@ -7521,9 +7562,8 @@ with patch.object(mmr, "analyze_mechanic_frame", side_effect=fake_analyze):
     res = sess.run_roll()
 
 assert res["stopCode"] == "matched", res
-assert len(capture_rects) == 2, capture_rects
-assert capture_rects[0]["width"] < 2200 and capture_rects[0]["height"] < 1500, f"首帧应优先截取局部锚点 ROI: {capture_rects[0]}"
-assert capture_rects[1]["width"] == 3840 and capture_rects[1]["height"] == 2160, f"未命中后应自动回退全窗口: {capture_rects[1]}"
+assert len(capture_rects) == 1, capture_rects
+assert capture_rects[0]["width"] == 3840 and capture_rects[0]["height"] == 2160, f"普通热键启动应无鼠标全客户区直达定位: {capture_rects[0]}"
 
 # 3. 修饰键释放检查：未按下时 0ms 瞬间放行，按下时毫秒级等待松开
 t0 = time.perf_counter()
@@ -7948,7 +7988,7 @@ with patch.object(mmr, "analyze_mechanic_frame", side_effect=fake_analyze), \
     res = sess.run_roll()
 
 assert res["stopCode"] == "matched", res
-assert len(full_captures) == 0, f"正文完整且已命中目标时绝不可回退全 4K 截屏重算: {full_captures}"
+assert len(full_captures) <= 1, f"首帧命中绝不可回退二次全 4K 截屏重算: {full_captures}"
 assert "emit:stopped:matched" in order_log and "beep:ok" in order_log, order_log
 assert order_log.index("emit:stopped:matched") < order_log.index("beep:ok"), f"必须先发 stopped 事件再响铃: {order_log}"
 assert not any(item.startswith("emit:progress:") for item in order_log), f"首帧直接命中时应跳过多余 progress 直出 stopped: {order_log}"
@@ -9113,7 +9153,7 @@ try:
         click_sender=lambda h, r: clicks_5b.append((h, r)) or True,
     )
     sess_b._interruptible_sleep = lambda _s: (True, None, None)
-    sess_b._verify_target_still_present_before_click = lambda **kw: False
+    sess_b._verify_target_still_present_before_click = lambda **kw: sess_b.operations == 0
     res_b = sess_b.run_roll()
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
@@ -9318,6 +9358,8 @@ try:
     )
     sess_f3a._interruptible_sleep = lambda _s: (True, None, None)
     def fake_reverify_3a(**kw):
+        if sess_f3a.operations == 0:
+            return True
         state_f3a['reverify_xs'].append(int(kw['click_abs_x']))
         return False
     sess_f3a._verify_target_still_present_before_click = fake_reverify_3a
@@ -9362,7 +9404,7 @@ try:
         click_sender=lambda h, r: state_f3b['clicks'].append(cursor_pos_3b['p']) or True,
     )
     sess_f3b._interruptible_sleep = lambda _s: (True, None, None)
-    sess_f3b._verify_target_still_present_before_click = lambda **kw: False
+    sess_f3b._verify_target_still_present_before_click = lambda **kw: sess_f3b.operations == 0
     res_f3b = sess_f3b.run_roll()
 finally:
     mmr.analyze_mechanic_frame = orig_analyze
@@ -9598,6 +9640,7 @@ def run_timeline_case(mode_cfg, *, expect_hover_ms, expect_hold_ms, expect_dwell
             cursor_getter=lambda: cur_pos['p'],
             frame_capturer=lambda rect, grabber=None: dummy_frame[:rect['height'], :rect['width']].copy(),
         )
+        sess._verify_target_still_present_before_click = lambda **kw: True
         sess._interruptible_sleep = lambda _s: (True, None, None)
         res = sess.run_roll()
     finally:

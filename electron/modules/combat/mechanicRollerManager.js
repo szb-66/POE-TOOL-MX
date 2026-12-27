@@ -29,7 +29,19 @@ const WORKER_READY_TIMEOUT_MS = 25000
 const STOP_GRACE_MS = 1800
 const DEFAULT_AUTO_REWARM_DELAY_MS = 600
 const MAX_CONSECUTIVE_AUTO_REWARMS = 3
-const DIAGNOSTIC_STOP_CODES = new Set(['card_lost', 'missing_currency', 'ocr_failed', 'runtime_error', 'start_failed'])
+const DIAGNOSTIC_STOP_CODES = new Set([
+  'card_lost',
+  'missing_currency',
+  'ambiguous_cards',
+  'result_unknown',
+  'screen_clipped',
+  'occlusion_conflict',
+  'window_changed',
+  'cursor_read_failed',
+  'ocr_failed',
+  'runtime_error',
+  'start_failed'
+])
 const MAX_DIAGNOSTIC_LOG_BYTES = 256 * 1024
 export const MECHANIC_ROLLER_PYTHON_MODULES = Object.freeze([
   'cv2',
@@ -82,6 +94,7 @@ export class MapMechanicRollerManager {
     stopProcess = defaultStopPythonProcess,
     diagnosticLogPath = '',
     autoRewarmDelayMs = DEFAULT_AUTO_REWARM_DELAY_MS,
+    canUseFeature = null,
     appInfo = () => ({ isPackaged: false, resourcesPath: '', appPath: '' })
   } = {}) {
     this.python = python
@@ -96,6 +109,7 @@ export class MapMechanicRollerManager {
     this.stopProcess = stopProcess
     this.diagnosticLogPath = typeof diagnosticLogPath === 'string' ? diagnosticLogPath.trim() : ''
     this.autoRewarmDelayMs = Math.max(0, Number(autoRewarmDelayMs ?? DEFAULT_AUTO_REWARM_DELAY_MS))
+    this.canUseFeature = typeof canUseFeature === 'function' ? canUseFeature : null
     this.appInfo = appInfo
 
     this.worker = null
@@ -107,6 +121,7 @@ export class MapMechanicRollerManager {
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
     this._ensureSeq = 0
+    this.configGeneration = 0
     this._shuttingDown = false
     this._cleanedUp = false
     this._pendingElevatedUpgrade = false
@@ -119,9 +134,14 @@ export class MapMechanicRollerManager {
     this.rollCommandSent = false
     this.emergencyStopShortcut = ''
     this.operations = 0
+    this.completedRounds = 0
     this.maxOperations = 100
     this.rollsPerSecond = 0
     this.avgRoundMs = 0
+    this.pacingMode = 'auto'
+    this.targetBeatMs = 0
+    this.measuredBeatMs = 0
+    this.warmupTimings = null
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
@@ -142,6 +162,22 @@ export class MapMechanicRollerManager {
     this._bindBrokerConnectedListener()
   }
 
+  _isFeatureAuthorized() {
+    if (!this.canUseFeature) return true
+    try {
+      return Boolean(this.canUseFeature())
+    } catch {
+      return false
+    }
+  }
+
+  _isWorkerAllowedForPrewarm() {
+    if (this._cleanedUp || this._shuttingDown) return false
+    if (!this._isFeatureAuthorized()) return false
+    if (this.runtimeConfig && this.runtimeConfig.enabled === false) return false
+    return true
+  }
+
   getStatus() {
     return {
       status: this.status,
@@ -151,9 +187,14 @@ export class MapMechanicRollerManager {
       workerWarming: Boolean(this.workerWarming && !this.workerReady && isAlive(this.worker)),
       processId: isAlive(this.worker) ? this.worker.pid : null,
       operations: this.operations,
+      completedRounds: this.completedRounds,
       maxOperations: this.maxOperations,
       rollsPerSecond: this.rollsPerSecond,
       avgRoundMs: this.avgRoundMs,
+      pacingMode: this.pacingMode,
+      targetBeatMs: this.targetBeatMs,
+      measuredBeatMs: this.measuredBeatMs,
+      warmupTimings: this.warmupTimings,
       lastStopCode: this.lastStopCode,
       lastStopReason: this.lastStopReason,
       lastError: this.lastError,
@@ -282,16 +323,21 @@ export class MapMechanicRollerManager {
   _scheduleBackgroundRewarm() {
     this._cancelAutoRewarm()
     if (this._cleanedUp || this._shuttingDown) return
+    if (!this._isFeatureAuthorized()) return
     if (this.runtimeConfig?.enabled !== true) return
     if (this.status !== 'idle') return
     if (isAlive(this.worker) || this.workerReadyPromise) return
     if (this._consecutiveAutoRewarms >= MAX_CONSECUTIVE_AUTO_REWARMS) return
 
+    const expectedGen = this.configGeneration
     this._consecutiveAutoRewarms += 1
-    const delayMs = this.autoRewarmDelayMs
+    const backoffFactor = Math.min(4, Math.pow(2, Math.max(0, this._consecutiveAutoRewarms - 1)))
+    const delayMs = this.autoRewarmDelayMs * backoffFactor
     this._autoRewarmTimer = setTimeout(() => {
       this._autoRewarmTimer = null
       if (this._cleanedUp || this._shuttingDown) return
+      if (this.configGeneration !== expectedGen) return
+      if (!this._isFeatureAuthorized()) return
       if (this.runtimeConfig?.enabled !== true || this.status !== 'idle') return
       if (isAlive(this.worker) || this.workerReadyPromise) return
       void this.prewarm({ primeOverlay: false, prewarmWorker: true }).catch(() => {})
@@ -449,6 +495,13 @@ export class MapMechanicRollerManager {
     if (this._cleanedUp || this._shuttingDown) {
       return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
     }
+    if (!this._isFeatureAuthorized()) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'unauthorized' }
+    }
+    if (this.runtimeConfig && this.runtimeConfig.enabled === false) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'disabled' }
+    }
+    const myConfigGen = this.configGeneration
     this._cancelAutoRewarm()
     if (isAlive(this.worker) && this.workerReady) {
       return { success: true, prewarmed: true, alreadyReady: true }
@@ -469,6 +522,9 @@ export class MapMechanicRollerManager {
     }
     if (this._cleanedUp || this._shuttingDown) {
       return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
+    }
+    if (this.configGeneration !== myConfigGen || !this._isWorkerAllowedForPrewarm()) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'config_changed_or_disabled' }
     }
     // await Python 运行时探测期间可能已由并发调用或 broker.on('connected') 完成预热，直接复用避免双拉进程
     if (isAlive(this.worker) && this.workerReady) {
@@ -506,6 +562,9 @@ export class MapMechanicRollerManager {
     if (this._cleanedUp || this._shuttingDown) {
       return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
     }
+    if (this.configGeneration !== myConfigGen || !this._isWorkerAllowedForPrewarm()) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'config_changed_or_disabled' }
+    }
     if (isAlive(this.worker) && this.workerReady) {
       return { success: true, prewarmed: true, alreadyReady: true }
     }
@@ -514,7 +573,7 @@ export class MapMechanicRollerManager {
     }
 
     try {
-      await this.ensureWorker({ readOnlyFallback, pythonPath })
+      await this.ensureWorker({ readOnlyFallback, pythonPath, expectedConfigGeneration: myConfigGen })
       return {
         success: true,
         prewarmed: true,
@@ -550,9 +609,29 @@ export class MapMechanicRollerManager {
     this.worker.stdin.write(line, 'utf8')
   }
 
-  async ensureWorker({ requireInputAccess = false, readOnlyFallback = false, pythonPath: preResolvedPythonPath = '' } = {}) {
+  async ensureWorker({
+    requireInputAccess = false,
+    readOnlyFallback = false,
+    pythonPath: preResolvedPythonPath = '',
+    expectedConfigGeneration = null
+  } = {}) {
     this._cancelAutoRewarm()
     this._bindBrokerConnectedListener()
+    const checkStaleConfig = () => {
+      if (this._cleanedUp || this._shuttingDown) {
+        throw new Error('玩法洗词正在关闭，已取消启动工作进程')
+      }
+      if (!this._isFeatureAuthorized()) {
+        throw new Error('当前状态未授权启用玩法洗词')
+      }
+      if (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration) {
+        throw new Error('配置代际已变更，已取消过期的预热请求')
+      }
+      if (!requireInputAccess && this.runtimeConfig && this.runtimeConfig.enabled === false) {
+        throw new Error('玩法洗词已关闭，已取消预热')
+      }
+    }
+    checkStaleConfig()
     const broker = this._resolveElevatedBroker()
 
     // 零毫秒热路径：常驻 Worker 已就绪且满足权限要求时直接复用，不重复探测 Python 与权限
@@ -669,6 +748,7 @@ export class MapMechanicRollerManager {
     }
 
     // 若为后台只读降级预热，但此时提权宿主已经建立活跃连接，直接走高权限通道
+    checkStaleConfig()
     const effectiveReadOnlyFallback = Boolean(readOnlyFallback && !broker?.hasActiveConnection?.())
 
     const scriptPath = this.resolveScriptPath(this.appInfo())
@@ -772,6 +852,19 @@ export class MapMechanicRollerManager {
 
     try {
       await this.workerReadyPromise
+      if (
+        this._cleanedUp
+        || this._shuttingDown
+        || (expectedConfigGeneration !== null && this.configGeneration !== expectedConfigGeneration)
+        || (!requireInputAccess && this.runtimeConfig && this.runtimeConfig.enabled === false)
+      ) {
+        if (this.worker === child) {
+          await this._terminateWorker()
+        } else {
+          await this._killWorker(child)
+        }
+        throw new Error('配置已关闭或代际变更，已回收过期预热进程')
+      }
     } finally {
       clearTimeout(readyTimer)
     }
@@ -791,11 +884,12 @@ export class MapMechanicRollerManager {
     return normalized
   }
 
-  /** 同步渲染层配置快照（总开关、预设与时序），不再后台常驻截屏监控卡片。 */
+  /** 同步渲染层配置快照（总开关、预设与时序），递增配置代际并在关闭时取消待启动/补热并清理常驻模型进程。 */
   syncRuntimeConfig(payload = {}) {
     if (!isPlainObject(payload)) {
       return { success: false, error: '玩法洗词运行时配置无效' }
     }
+    this.configGeneration += 1
     const normalized = normalizeMechanicRollerConfig(payload.config || {})
     const enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : Boolean(normalized.enabled)
     const preset = payload.preset ? payload.preset : getActiveMechanicPreset(normalized)
@@ -805,6 +899,7 @@ export class MapMechanicRollerManager {
     if (payload.automationTiming) {
       this.latestAutomationTiming = normalizedTiming
     }
+    this.pacingMode = normalized.pacingMode || 'auto'
 
     this.runtimeConfig = {
       enabled,
@@ -814,7 +909,23 @@ export class MapMechanicRollerManager {
       automationTiming: normalizedTiming || null
     }
     if (!enabled) {
+      this._pendingElevatedUpgrade = false
       this._cancelAutoRewarm()
+      // 禁用态必须彻底取消待启动、停止运行并回收常驻模型进程（避免未启用模块滞留常驻进程）
+      if (this.status !== 'idle' || isAlive(this.worker) || this.workerReadyPromise) {
+        void (async () => {
+          try {
+            if (this.status !== 'idle') {
+              await this.stop('shutdown')
+            }
+            if (this.runtimeConfig?.enabled === false) {
+              await this._terminateWorker()
+            }
+          } catch {
+            // 忽略禁用清理异步异常
+          }
+        })()
+      }
     } else {
       this._consecutiveAutoRewarms = 0
       try {
@@ -825,7 +936,28 @@ export class MapMechanicRollerManager {
     }
     return {
       success: true,
-      enabled
+      enabled,
+      configGeneration: this.configGeneration
+    }
+  }
+
+  /** 汉化切换轻刷新：不杀、不重启常驻 OCR Worker，仅刷新语言上下文。 */
+  refreshLanguage(languageContext = {}) {
+    const language = typeof languageContext === 'string'
+      ? languageContext
+      : String(languageContext?.language || languageContext?.gameLanguage || 'zh')
+    if (!isAlive(this.worker) || !this.workerReady) {
+      return { success: true, refreshed: false, workerAlive: isAlive(this.worker) }
+    }
+    try {
+      this._writeCommand({
+        cmd: 'refresh_language',
+        requestId: randomUUID(),
+        language
+      })
+      return { success: true, refreshed: true, workerAlive: true, language }
+    } catch {
+      return { success: false, refreshed: false, workerAlive: isAlive(this.worker) }
     }
   }
 
@@ -861,13 +993,19 @@ export class MapMechanicRollerManager {
       this.workerWarming = false
       this.lastError = ''
       this._consecutiveAutoRewarms = 0
+      if (isPlainObject(event.timings)) {
+        this.warmupTimings = { ...event.timings }
+      }
       if (typeof child.isRemoteElevated === 'boolean') {
         this.workerElevated = child.isRemoteElevated
       }
       this.resolveWorkerReady?.(true)
       this.resolveWorkerReady = null
       this.rejectWorkerReady = null
-      this._emitStatus({ event: 'ready' })
+      this._emitStatus({ event: 'ready', ...(this.warmupTimings ? { warmupTimings: this.warmupTimings } : {}) })
+      return
+    }
+    if (kind === 'language_refreshed') {
       return
     }
     if (kind === 'started') {
@@ -875,8 +1013,12 @@ export class MapMechanicRollerManager {
       this.status = 'running'
       this._matchPreviewActive = false
       this.operations = 0
+      this.completedRounds = 0
       this.rollsPerSecond = 0
       this.avgRoundMs = 0
+      this.targetBeatMs = 0
+      this.measuredBeatMs = 0
+      if (typeof event.pacingMode === 'string' && event.pacingMode) this.pacingMode = event.pacingMode
       if (Number.isFinite(Number(event.maxOperations))) this.maxOperations = Number(event.maxOperations)
       this.lastStopCode = ''
       this.lastStopReason = ''
@@ -900,8 +1042,12 @@ export class MapMechanicRollerManager {
     }
     if (kind === 'progress') {
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.completedRounds))) this.completedRounds = Number(event.completedRounds)
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
+      if (typeof event.pacingMode === 'string' && event.pacingMode) this.pacingMode = event.pacingMode
+      if (Number.isFinite(Number(event.targetBeatMs))) this.targetBeatMs = Number(event.targetBeatMs)
+      if (Number.isFinite(Number(event.measuredBeatMs))) this.measuredBeatMs = Number(event.measuredBeatMs)
       if (event.observation) {
         this.lastObservation = event.observation
         this.observationSeq += 1
@@ -912,8 +1058,12 @@ export class MapMechanicRollerManager {
     }
     if (kind === 'clicked') {
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.completedRounds))) this.completedRounds = Number(event.completedRounds)
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
+      if (typeof event.pacingMode === 'string' && event.pacingMode) this.pacingMode = event.pacingMode
+      if (Number.isFinite(Number(event.targetBeatMs))) this.targetBeatMs = Number(event.targetBeatMs)
+      if (Number.isFinite(Number(event.measuredBeatMs))) this.measuredBeatMs = Number(event.measuredBeatMs)
       this._emitStatus({
         event: 'clicked',
         currency: event.currency || '',
@@ -1015,11 +1165,18 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'stopped') {
+      // 忽略已过期轮次或闲置期的迟到 stopped 事件（保留健康常驻 OCR 进程，只丢弃过期轮次）
+      const wasActiveRun = this.rollCommandSent || this.status === 'running' || this.status === 'stopping'
+      if (!wasActiveRun) return
       this.rollCommandSent = false
       this.status = 'idle'
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.completedRounds))) this.completedRounds = Number(event.completedRounds)
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
+      if (typeof event.pacingMode === 'string' && event.pacingMode) this.pacingMode = event.pacingMode
+      if (Number.isFinite(Number(event.targetBeatMs))) this.targetBeatMs = Number(event.targetBeatMs)
+      if (Number.isFinite(Number(event.measuredBeatMs))) this.measuredBeatMs = Number(event.measuredBeatMs)
       this.lastStopCode = String(event.stopCode || '')
       this.lastStopReason = String(event.reason || '')
       if (event.observation) {
@@ -1097,8 +1254,8 @@ export class MapMechanicRollerManager {
     } else if (wasReady || wasWarming) {
       this._emitStatus({ event: 'worker_exited', code })
     }
-    // 模块仍处于启用态且非主动关闭时，后台自动补预热常驻 Worker，避免下次按快捷键退回冷启动
-    if (wasReady) {
+    // 模块仍处于启用态且非主动关闭时，后台按限次退避自动补预热常驻 Worker（兼容 ready 与 warming 期间异常退出）
+    if (wasReady || wasWarming) {
       this._scheduleBackgroundRewarm()
     }
   }
@@ -1133,6 +1290,7 @@ export class MapMechanicRollerManager {
       maxOperations: normalized.maxOperations,
       stopOnMouseMove: normalized.stopOnMouseMove,
       mouseMoveThresholdPx: normalized.mouseMoveThresholdPx,
+      pacingMode: normalized.pacingMode,
       afterClickDelayMs: normalized.afterClickDelayMs,
       maxNotFoundRounds: normalized.maxNotFoundRounds,
       maxMissingCurrencyRounds: normalized.maxMissingCurrencyRounds,
@@ -1452,7 +1610,9 @@ export class MapMechanicRollerManager {
       })
     ])
 
+    let killedForFaultTimeout = false
     if (timedOut && isAlive(this.worker)) {
+      killedForFaultTimeout = true
       const target = this.worker
       this._retireWorker(target)
       this._resetWorkerState()
@@ -1473,6 +1633,10 @@ export class MapMechanicRollerManager {
       this._emitStatus({ event: 'stopped' })
     }
     this.suppressNextStopFeedback = false
+    // 故障隔离强杀后已在 idle 且引用清零：立即按限次退避安排后台补预热，彻底修复先 _retireWorker 导致永不补热的 Bug
+    if (killedForFaultTimeout && !isShutdown) {
+      this._scheduleBackgroundRewarm()
+    }
     this._flushPendingElevatedUpgrade()
     return { success: true, stopped: true }
   }
