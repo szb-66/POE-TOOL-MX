@@ -24,8 +24,8 @@ const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品�
 const mercenaryClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:地图碎片|地圖碎片)|Item Class\s*:\s*Map Fragments)$/
 const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
 const capturedBeastClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:可堆叠通货|通货|可堆疊通貨|通貨|物品化魔物|已捕获野兽)|Item Class\s*:\s*(?:Stackable Currency|Currency|Itemised Monsters))$/i
-const capturedBeastGenus = /^(?:属类|屬類|Genus)\s*[:：]/i
-const capturedBeastGroupOrFamily = /^(?:组别|組別|Group|科目|科類|Family)\s*[:：]/i
+const capturedBeastGenus = /^(?:属类|種類|Genus)\s*[:：]/i
+const capturedBeastGroupOrFamily = /^(?:组别|組別|屬類|Group|科目|科類|Family)\s*[:：]/i
 const capturedBeastInstruction = /(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|Right-click to add this to your bestiary)/i
 
 function isCapturedBeastLines(lines) {
@@ -279,7 +279,7 @@ export function parseItemInfo(clipboardText) {
   
   // 当前游戏 Ctrl+C 已直接提供详细属性；仍通过物品等级划定装备词缀区域。
   for (const line of lines) {
-    if (line.includes('物品等级:')) {
+    if (line.includes('物品等级:') || line.includes('物品等級:')) {
       hasItemLevel = true;
       break;
     }
@@ -292,9 +292,14 @@ export function parseItemInfo(clipboardText) {
     '在您的藏身处里把它交给丹宁',
     '在私人地图装置',
     'Voyage Modifier will be revealed once Charted',
+    '航程詞綴：',
+    '航海探险词缀：',
+    'Voyage Modifier:',
     '放入一个物品',
     '出售获得通货',
     '将此物品带给瓦莱丽',
+    '將此物品帶給君王號上的薇洛里',
+    'Take this item to Valerie',
     '奖励:',
     '掉落的地图有几率转换为',
     '产生的区域不受你的异界天赋树影响',
@@ -307,7 +312,9 @@ export function parseItemInfo(clipboardText) {
     '物品稀有度:', // 地图属性（已专门解析，但保留在ignorePatterns中作为备用过滤）
     '怪物群大小:', // 地图属性（已专门解析，但保留在ignorePatterns中作为备用过滤）
     '区域等级:',
+    '地區等級:',
     '亡者硫磺:',
+    '亡者硫酸:',
     '更多地图:', // 地图额外收益属性（已专门解析，保留过滤以免解析失败时误作词缀）
     '更多圣甲虫:', // 地图额外收益属性（已专门解析，保留过滤以免解析失败时误作词缀）
     '更多丝线:',
@@ -326,6 +333,7 @@ export function parseItemInfo(clipboardText) {
     '闪避值:',
     '能量护盾:',
     '结界:',
+    '保護:',
     '格挡几率:',
     '攻击暴击率:',
     '每秒攻击次数:',
@@ -367,10 +375,11 @@ export function parseItemInfo(clipboardText) {
     'and cannot modify or remove the item yet',
     '--------'
   ];
-  const isClusterJewel = () => /^(?:(?:大型|中型|小型)星团珠宝|(?:Large|Medium|Small) Cluster Jewel)$/.test(itemInfo.baseName || itemInfo.name)
+  const isClusterJewel = () => /^(?:(?:大型|中型|小型)星[团團]珠[宝寶]|(?:Large|Medium|Small) Cluster Jewel)$/.test(itemInfo.baseName || itemInfo.name)
   const isClusterJewelDescriptionLine = (text) => isClusterJewel() &&
-    (/^放入天赋树上配置好的.+珠宝槽。增加的天赋跟珠宝范围无关。可以右键点击从插槽中移除。$/.test(text) ||
-      /^Place into an allocated .+ jewel socket on the Passive Skill Tree\./.test(text))
+    (/^(?:放入天赋树上配置好的|放置到天赋树上一个已配置的).+珠宝槽。增加的天赋跟珠宝范围无关。/.test(text) ||
+      /^放置於天賦樹已配置的.+珠寶插槽中。附加的天賦點不與珠寶範圍互動。/.test(text) ||
+      /^Place into an allocated .+ jewel socket on the Passive Skill Tree\./i.test(text))
   const isIgnoredTextLine = (text) => ignorePatterns.some(pattern => text.includes(pattern)) ||
     isItemNoteLine(text) ||
     isClusterJewelDescriptionLine(text) ||
@@ -458,7 +467,7 @@ export function parseItemInfo(clipboardText) {
       else if (identityHeaderOpen && /^(?:(?:Superior|精良的)\s+)?(?:菌潮\s*地图|Blighted\s+Map)/i.test(line)) itemInfo.blightType = 'blighted'
     }
 
-    const chartShapeMatch = line.match(/^海图形状[：:]\s*(.+)$/)
+    const chartShapeMatch = line.match(/^(?:海图形状|海圖形狀|Chart Shape)[：:]\s*(.+)$/)
     if (chartShapeMatch) {
       flushModifier()
       itemInfo.chartShape = chartShapeMatch[1].trim()
@@ -491,13 +500,13 @@ export function parseItemInfo(clipboardText) {
         [/(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?|\bImplicit\b/i, 'implicit'],
         [/基底(?:[属屬]性|[词詞][缀綴])|\bBase Modifier\b/i, 'base'],
         [/[传傳]奇(?:[属屬]性|[词詞][缀綴])|\bUnique Modifier\b/i, 'unique'],
-        [/影匿|解密|[隐隱]匿(?:[属屬]性|[词詞][缀綴])|\bVeiled\b/i, 'veiled'],
-        [/灌注|\bImbued\b/i, 'imbued'],
+        [/影匿|解密|加密|[隐隱]匿(?:[属屬]性|[词詞][缀綴])?|\bVeiled\b/i, 'veiled'],
+        [/灌注|注能|\bImbued\b/i, 'imbued'],
         [/(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])?|\bScourge\b/i, 'scourge'],
-        [/佣兵|雇佣兵|\bMercenary\b/i, 'mercenary'],
-        [/地心|\bDelve\b/i, 'delve'],
-        [/致命贪婪|\bUltimatum\b/i, 'ultimatum'],
-        [/禁域|\bSanctum\b/i, 'sanctum'],
+        [/[佣傭]兵|雇[佣傭]兵|\bMercenary\b/i, 'mercenary'],
+        [/地心|掘[狱獄]|\bDelve\b/i, 'delve'],
+        [/致命[贪貪]婪|最[后後]通牒|\bUltimatum\b/i, 'ultimatum'],
+        [/禁域|[圣聖]域|\bSanctum\b/i, 'sanctum'],
         [/古神熔[炉爐]|分配熔[炉爐]天[赋賦]|配置熔火天[赋賦]|\bCrucible\b/i, 'crucible']
       ].find(([pattern]) => pattern.test(semanticHeader))?.[1] ||
         (/影匿|\bof .*Veil\b/i.test(headerModifierName) ? 'veiled' : null)
@@ -576,7 +585,7 @@ export function parseItemInfo(clipboardText) {
       [/^闪避(?:值)?:\s*\+?([\d.]+)/, 'evasion'],
       [/^能量护盾:\s*\+?([\d.]+)/, 'energyShield'],
       [/^虚化:\s*\+?([\d.]+)%?/, 'baseDefencePercentile'],
-      [/^结界:\s*\+?([\d.]+)/, 'ward'],
+      [/^(?:结界|保護):\s*\+?([\d.]+)/, 'ward'],
       [/^格挡(?:几率)?:\s*\+?([\d.]+)%?/, 'block'],
       [/^(?:攻击)?暴击率:\s*\+?([\d.]+)%?/, 'criticalStrikeChance'],
       [/^每秒攻击次数:\s*\+?([\d.]+)/, 'attacksPerSecond']
@@ -598,8 +607,8 @@ export function parseItemInfo(clipboardText) {
       continue
     }
 
-    if (line.startsWith('物品类别:')) {
-      itemInfo.category = line.replace('物品类别:', '').trim()
+    if (/^(?:物品类别|物品种类|物品種類|物品類別)[：:]/.test(line)) {
+      itemInfo.category = line.replace(/^(?:物品类别|物品种类|物品種類|物品類別)[：:]/, '').trim()
     }
     else if (line.startsWith('稀 有 度:') || line.startsWith('稀有度:')) {
       itemInfo.rarity = line.replace(/稀\s*有\s*度:/, '').trim()
@@ -636,7 +645,7 @@ export function parseItemInfo(clipboardText) {
       itemInfo.baseName = '地图'
       continue
     }
-    else if (identityHeaderOpen && itemInfo.category === '海图' && /(?:海图|Chart)$/.test(line) && !line.includes(':')) {
+    else if (identityHeaderOpen && itemInfo.category === '海图' && /(?:海图|海圖|Chart)$/.test(line) && !line.includes(':')) {
       itemInfo.baseName = line
       if (!itemInfo.name) itemInfo.name = itemInfo.baseName
     }
@@ -674,8 +683,8 @@ export function parseItemInfo(clipboardText) {
       const areaLevelMatch = line.match(/区域等级:\s*(\d+)/)
       if (areaLevelMatch) itemInfo.areaLevel = parseInt(areaLevelMatch[1])
     }
-    else if (line.includes('物品等级:')) {
-      const levelMatch = line.match(/物品等级:\s*(\d+)/)
+    else if (line.includes('物品等级:') || line.includes('物品等級:')) {
+      const levelMatch = line.match(/(?:物品等级|物品等級):\s*(\d+)/)
       if (levelMatch) {
         itemInfo.level = parseInt(levelMatch[1])
       }
@@ -705,8 +714,8 @@ export function parseItemInfo(clipboardText) {
         itemInfo.monsterPackSize = parseInt(match[1])
       }
     }
-    else if (line.includes('亡者硫磺:')) {
-      const match = line.match(/亡者硫磺:\s*\+?(\d+)%/)
+    else if (line.includes('亡者硫磺:') || line.includes('亡者硫酸:')) {
+      const match = line.match(/(?:亡者硫磺|亡者硫酸):\s*\+?(\d+)%/)
       if (match) itemInfo.deadmanSulphur = parseInt(match[1])
     }
     else if (line.includes('更多地图:')) {

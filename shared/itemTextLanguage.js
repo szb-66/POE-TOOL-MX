@@ -15,7 +15,11 @@ const classes = Object.freeze({
   Contracts: '契约', Blueprints: '蓝图', 'Heist Gear': '赏金猎人装备', 'Heist Tools': '赏金猎人工具',
   'Heist Cloaks': '赏金猎人披风', 'Heist Brooches': '赏金猎人胸针', Trinkets: '饰品',
   Charts: '海图', Chart: '海图', 'Expedition Logbooks': '探险日志',
-  Breachstones: '裂隙之石', 'Quest Items': '任务物品', Viscera: '内脏'
+  Breachstones: '裂隙之石', 'Quest Items': '任务物品', Viscera: '内脏',
+  Relics: '圣物', 'Large Relics': '大型圣物', 'Sanctum Research': '禁域研究',
+  Corpses: '灵柩', Idols: '雕像', Memories: '回忆', Wombgifts: '孕育赠礼',
+  'Enshrouded Items': '雾隐物品', Grafts: '移植物', Incubators: '孕育石',
+  'Delve Stackable Socketable Currency': '共振器', Pieces: '传奇碎片', Leaguestones: '赛季石'
 })
 const rarities = Object.freeze({ Normal: '普通', Magic: '魔法', Rare: '稀有', Unique: '传奇', Gem: '宝石', Currency: '通货', 'Divination Card': '命运卡', Quest: '任务' })
 const labels = Object.freeze({
@@ -38,7 +42,8 @@ const labels = Object.freeze({
   'Time Before Lockdown': '封锁前的时间', 'Maximum Alive Reinforcements': '最大存活援军',
   'Heist Target': '抢劫目标', 'Heist Targets': '抢劫目标', 'Client': '客户', 'Target Value': '目标价值',
   'Wings Revealed': '已揭露的侧厅', 'Escape Routes Revealed': '已揭露的逃生路线',
-  'Reward Rooms Revealed': '已揭露的奖励房间', 'Weapon Range': '武器范围'
+  'Reward Rooms Revealed': '已揭露的奖励房间', 'Weapon Range': '武器范围',
+  Genus: '属类', Group: '组别', Family: '科目'
 })
 const states = Object.freeze({ Corrupted: '已腐化', 'Twice Corrupted': '二次腐化', Unidentified: '未鉴定', Mirrored: '已复制', Split: '已分裂',
   'Fractured Item': '分裂之物', 'Foil Unique': '烫金传奇', Imbued: '已灌注',
@@ -88,8 +93,13 @@ export function normalizeItemTextLanguage(text) {
   }).join('\n')
   const hasVisceraClass = /^Item Class:[ \t]*Viscera[ \t]*$/m.test(source)
   if (!hasVisceraClass && (!/^Item Class:/m.test(source) || !/^Rarity:/m.test(source))) return source
+  let pastHeader = false
   return source.split(/\r?\n/).map(line => {
     const value = line.trim()
+    if (/^-{3,}$/.test(value)) {
+      pastHeader = true
+      return line
+    }
     const marked = value.replace(/^##\s+/, '')
     const match = marked.match(/^([^:]+):\s*(.*)$/)
     if (match) {
@@ -97,6 +107,7 @@ export function normalizeItemTextLanguage(text) {
       if (match[1] === 'Rarity') return `稀有度: ${rarities[match[2]] || match[2]}`
       if (labels[match[1]]) return `${labels[match[1]]}: ${match[2]}`
     }
+    if (!pastHeader) return line
     const unidentifiedTier = parseUnidentifiedTier(marked)
     if (unidentifiedTier) return `未鉴定 (${unidentifiedTier} 阶)`
     if (FOIL_UNIQUE_VARIANT_RE.test(marked)) return '烫金传奇'

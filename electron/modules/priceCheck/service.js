@@ -2775,6 +2775,7 @@ export class PriceCheckService {
         const expectedType = identity.type
         const mapIdentity = identity.discriminator === 'map' && copiedBase === '地图' && expectedType === 'Map'
         const blightMapIdentity = ['blighted', 'uberblighted'].includes(identity.discriminator) && copiedBase === '地图'
+        const chartIdentity = identity.category === 'chart' && identity.discriminator === 'chart'
         const candidates = (this.catalog.items || []).filter(entry => (
           ((String(entry.baseType || entry.type || '') === copiedBase && copiedBase === expectedType) ||
             // 传奇名 + 目录底材组合已在官方目录中精确存在时，身份已被目录验证（复制底材可能带显示前缀或译名漂移）。
@@ -2782,7 +2783,8 @@ export class PriceCheckService {
               String(entry.baseType || entry.type || '') === expectedType) ||
             (entry.discriminator === identity.discriminator && entry.baseType === expectedType &&
               (entry.text === copiedBase || (blightMapIdentity && entry.text === identity.displayName))) ||
-            (mapIdentity && entry.baseType === 'Map' && entry.discriminator === 'map')) &&
+            (mapIdentity && entry.baseType === 'Map' && entry.discriminator === 'map') ||
+            (chartIdentity && entry.category === 'chart' && entry.discriminator === 'chart' && entry.baseType === expectedType)) &&
           (!identity.name || String(entry.name || '') === identity.name)
         ))
         if (!candidates.length && !model.identityResolution?.required) {

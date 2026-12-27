@@ -236,6 +236,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   addStandalone(item.explicitMods, 'explicit')
   addStandalone(item.craftedMods, 'crafted')
   const officialCategoryId = effectiveOfficialCategory?.category || ''
+  const isSanctumRelic = officialCategoryId === 'sanctum.relic' ||
+    /^(?:Relics|Large Relics|遗物|圣物|聖物|大型圣物|大型聖物)$/i.test(effectiveCategory)
   const isArmourLocalCategory = /^armour\.(?:chest|boots|gloves|helmet|shield)$/.test(officialCategoryId)
   const isWeaponLocalCategory = officialCategoryId.startsWith('weapon.')
   const categoryLocalDomain = isWeaponLocalCategory
@@ -253,7 +255,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
             ? 'armour'
             : 'none'))
   for (const modifier of modifiers) {
-    const type = tradeStatType(modifier.type)
+    const rawType = tradeStatType(modifier.type)
     const lines = Array.isArray(modifier.lines) ? modifier.lines.filter(Boolean) : []
     const text = modifier.text || lines.join('\n') || ''
     const context = {
@@ -266,18 +268,35 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     }
     // The official veiled namespace is keyed by the hidden modifier name
     // (for example “艾尔雷恩的影匿”), not by the placeholder line “影匿前缀”.
-    const resolutionText = type === 'veiled' && modifier.name ? modifier.name : text
-    const combinedResolution = modifier.standaloneGroup
-      ? { match: null, candidates: [], reason: 'not-found' }
-      : resolveCatalogStat(catalog, tradeStatText(resolutionText), type, context)
-    // A multi-line block whose lead line ends with a colon introduces conditional sub-effects;
-    // never split it into standalone lines or the effect line will mis-match an unconditional stat.
-    const isConditionalMultiline = !modifier.standaloneGroup && lines.length > 1 && /[:：]\s*$/.test(safeText(lines[0]))
-    const effects = combinedResolution.match || combinedResolution.candidates.length || isConditionalMultiline
-      ? [{ text, resolution: combinedResolution }]
-      : (lines.length > 1
-          ? resolveLineSequence(lines, type, context)
-          : [{ text, resolution: resolveCatalogStat(catalog, tradeStatText(text), type, context) }])
+    const resolutionText = rawType === 'veiled' && modifier.name ? modifier.name : text
+    const preferSanctumNamespace = isSanctumRelic && rawType === 'explicit'
+    const resolveModifierWithType = (candidateType) => {
+      const combined = modifier.standaloneGroup
+        ? { match: null, candidates: [], reason: 'not-found' }
+        : resolveCatalogStat(catalog, tradeStatText(resolutionText), candidateType, context)
+      // A multi-line block whose lead line ends with a colon introduces conditional sub-effects;
+      // never split it into standalone lines or the effect line will mis-match an unconditional stat.
+      const isConditionalMultiline = !modifier.standaloneGroup && lines.length > 1 && /[:：]\s*$/.test(safeText(lines[0]))
+      const resolvedEffects = combined.match || combined.candidates.length || isConditionalMultiline
+        ? [{ text, resolution: combined }]
+        : (lines.length > 1
+            ? resolveLineSequence(lines, candidateType, context)
+            : [{ text, resolution: resolveCatalogStat(catalog, tradeStatText(text), candidateType, context) }])
+      return resolvedEffects
+    }
+    let type = preferSanctumNamespace ? 'sanctum' : rawType
+    let effects = resolveModifierWithType(type)
+    if (
+      preferSanctumNamespace &&
+      effects.length > 0 &&
+      effects.every((effect) => !effect.resolution.match && !effect.resolution.candidates.length && effect.resolution.reason === 'type-mismatch')
+    ) {
+      const fallbackEffects = resolveModifierWithType('explicit')
+      if (fallbackEffects.some((effect) => effect.resolution.match || effect.resolution.candidates.length)) {
+        type = 'explicit'
+        effects = fallbackEffects
+      }
+    }
     const isUniquePropertyLine = modifier.type === 'unique' || (
       rarity === '传奇' && modifier.type === 'explicit'
     )

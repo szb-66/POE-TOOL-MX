@@ -74,12 +74,12 @@ const PRICE_CHECK_CATEGORY_ENTRIES = Object.freeze([
   [['双手锤'], 'weapon.twomace', '双手锤'],
   [['双手剑'], 'weapon.twosword', '双手剑'],
   [['法杖'], 'weapon.wand', '法杖'],
-  [['钓鱼竿', '鱼竿'], 'weapon.rod', '钓鱼竿'],
+  [['钓鱼竿', '鱼竿', '钓竿', '釣竿'], 'weapon.rod', '钓鱼竿'],
   [['胸甲'], 'armour.chest', '胸甲'],
   [['鞋子', '长靴'], 'armour.boots', '鞋子'],
   [['手套'], 'armour.gloves', '手套'],
   [['头盔', '头部'], 'armour.helmet', '头盔'],
-  [['盾'], 'armour.shield', '盾'],
+  [['盾', '盾牌'], 'armour.shield', '盾'],
   [['箭袋'], 'armour.quiver', '箭袋'],
   [['项链', '护身符'], 'accessory.amulet', '项链'],
   [['腰带'], 'accessory.belt', '腰带'],
@@ -107,7 +107,21 @@ const PRICE_CHECK_CATEGORY_ENTRIES = Object.freeze([
   [['赏金猎人装备'], 'heistequipment.heistweapon', '赏金猎人装备'],
   [['赏金猎人工具'], 'heistequipment.heisttool', '赏金猎人工具'],
   [['赏金猎人披风'], 'heistequipment.heistutility', '赏金猎人披风'],
-  [['赏金猎人胸针'], 'heistequipment.heistreward', '赏金猎人胸针']
+  [['赏金猎人胸针'], 'heistequipment.heistreward', '赏金猎人胸针'],
+  [['契约', '契約', '契約書'], 'heistmission.contract', '契约'],
+  [['蓝图', '藍圖'], 'heistmission.blueprint', '蓝图'],
+  [['遗物', '圣物', '聖物', '大型圣物', '大型聖物', 'Relics', 'Large Relics'], 'sanctum.relic', '圣物'],
+  [['禁域研究', '圣域研究', '聖域研究', 'Sanctum Research'], 'sanctum.research', '禁域研究'],
+  [['灵柩', '尸体', '屍體', 'Corpses'], 'corpse', '灵柩'],
+  [['雕像', '魔偶', 'Idols'], 'idol', '雕像'],
+  [['回忆', '记忆', '記憶', 'Memories'], 'memoryline', '回忆'],
+  [['孕育赠礼', '胎赠', '胎贈', 'Wombgifts'], 'wombgift', '孕育赠礼'],
+  [['雾隐物品', '壟罩物品', 'Enshrouded Items'], 'enshrouded', '雾隐物品'],
+  [['移植物', '接肢', 'Grafts'], 'graft', '移植物'],
+  [['孕育石', '培育器', 'Incubators'], 'currency.incubator', '孕育石'],
+  [['共振器', '鑄新儀', 'Delve Stackable Socketable Currency'], 'currency.resonator', '共振器'],
+  [['传奇碎片', '傳奇碎片', 'Pieces'], 'currency.piece', '传奇碎片'],
+  [['赛季石', '聯盟石', 'Leaguestones'], 'leaguestone', '赛季石']
 ])
 
 export const PRICE_CHECK_CATEGORIES = Object.freeze(Object.fromEntries(

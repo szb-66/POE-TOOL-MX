@@ -266,18 +266,26 @@ export function enrichTradeCatalogChartRegions(catalog) {
 }
 
 export function resolveChartRegion(catalog, value) {
-  const key = compact(value).replace(/\s+/g, '')
+  const key = compact(value).replace(/\s+/g, '').toLowerCase()
   if (!key) return null
-  const matches = (catalog?.items || []).filter((entry) => (
-    entry.category === 'chart' && entry.discriminator === 'chart' &&
-    [entry.displayName, ...(entry.aliases || [])].some((alias) => compact(alias).replace(/\s+/g, '') === key)
-  ))
+  const matches = (catalog?.items || []).filter((entry) => {
+    if (entry.category !== 'chart' || entry.discriminator !== 'chart') return false
+    const staticRegion = chartRegionByType(compact(entry.baseType || entry.type))
+    const allAliases = [
+      entry.displayName,
+      chartDisplayName(entry),
+      ...(entry.aliases || []),
+      ...(staticRegion?.aliases || [])
+    ]
+    return allAliases.some((alias) => compact(alias).replace(/\s+/g, '').toLowerCase() === key)
+  })
   if (matches.length !== 1) return null
   const entry = matches[0]
+  const staticRegion = chartRegionByType(compact(entry.baseType || entry.type))
   return {
     type: compact(entry.baseType || entry.type),
-    displayName: compact(entry.displayName),
-    aliases: [...(entry.aliases || [])]
+    displayName: compact(entry.displayName || staticRegion?.displayName || chartDisplayName(entry)),
+    aliases: [...new Set([...(entry.aliases || []), ...(staticRegion?.aliases || [])])]
   }
 }
 

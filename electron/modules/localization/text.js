@@ -14,6 +14,7 @@ import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { toSimplifiedChinese } from './opencc.js'
 import { createApproximateStatIndex } from './approximateStat.js'
 import { extractObservedBaseFeatures, selectBaseItemCandidate } from './baseDisambiguation.js'
+import { CHART_REGION_ALIASES, resolveChartShape } from '../priceCheck/chartRegions.js'
 
 const cjk = /[\u3400-\u9fff]/u
 const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
@@ -75,13 +76,13 @@ const labels = new Map(Object.entries({
   '需求': 'Requirements', '需求條件': 'Requirements', '等级': 'Level', '等級': 'Level',
   '力量': 'Str', '敏捷': 'Dex', '智慧': 'Int', '护甲': 'Armour', '護甲': 'Armour',
   '闪避值': 'Evasion Rating', '閃避值': 'Evasion Rating', '能量护盾': 'Energy Shield', '能量護盾': 'Energy Shield',
-  '结界': 'Ward', '結界': 'Ward', '插槽': 'Sockets', '物理伤害': 'Physical Damage', '物理傷害': 'Physical Damage',
+  '结界': 'Ward', '結界': 'Ward', '保護': 'Ward', '插槽': 'Sockets', '物理伤害': 'Physical Damage', '物理傷害': 'Physical Damage',
   '元素伤害': 'Elemental Damage', '元素傷害': 'Elemental Damage', '火焰，冰霜，闪电伤害': 'Elemental Damage', '火焰,冰霜,闪电伤害': 'Elemental Damage',
   '混沌伤害': 'Chaos Damage', '混沌傷害': 'Chaos Damage',
   '攻击暴击率': 'Critical Strike Chance', '攻擊暴擊率': 'Critical Strike Chance', '暴擊率': 'Critical Strike Chance',
   '每秒攻击次数': 'Attacks per Second', '每秒攻擊次數': 'Attacks per Second',
   '格挡几率': 'Chance to Block', '格擋率': 'Chance to Block', '堆叠数量': 'Stack Size', '堆疊數量': 'Stack Size',
-  '地图阶级': 'Map Tier', '地圖階級': 'Map Tier', '区域等级': 'Area Level', '區域等級': 'Area Level',
+  '地图阶级': 'Map Tier', '地圖階級': 'Map Tier', '区域等级': 'Area Level', '區域等級': 'Area Level', '地區等級': 'Area Level',
   '怪物等级': 'Monster Level', '怪物等級': 'Monster Level',
   '物品数量': 'Item Quantity', '物品數量': 'Item Quantity', '物品稀有度': 'Item Rarity', '群怪数量': 'Monster Pack Size',
   '怪群大小': 'Monster Pack Size', '怪物群大小': 'Monster Pack Size'
@@ -110,6 +111,8 @@ for (const [canonical, aliases] of Object.entries({
   'Dead Man\'s Sulphur': ['亡者硫磺', '亡者硫酸'],
   'Chart Shape': ['海图形状', '海圖形狀'],
   'Adaptation Rating': ['适应率', '適應值'],
+  'Genus': ['属类', '種類'],
+  'Group': ['组别', '組別', '屬類'],
   'Family': ['科目', '科類']
 })) for (const alias of aliases) labels.set(alias, canonical)
 const rarities = new Map(Object.entries({ 普通: 'Normal', 魔法: 'Magic', 稀有: 'Rare', 传奇: 'Unique', 傳奇: 'Unique', 通货: 'Currency', 通貨: 'Currency', 宝石: 'Gem', 寶石: 'Gem', 命运卡: 'Divination Card', 命運卡: 'Divination Card', 任务: 'Quest', 任務: 'Quest', 使命: 'Quest' }))
@@ -153,7 +156,8 @@ for (const [canonical, aliases] of Object.entries({
   'Heist Tools': ['赏金猎人工具', '劫盜工具'], 'Heist Cloaks': ['赏金猎人披风', '劫盜披風'],
   'Heist Brooches': ['赏金猎人胸针', '劫盜胸針'], 'Heist Gear': ['赏金猎人装备', '劫盜裝備'],
   Trinkets: ['饰品', '飾品'], Tinctures: ['酊剂', '萃取物'], Viscera: ['内脏', '臟器'],
-  'Cluster Jewels': ['星团珠宝', '星團珠寶'], 'Warstaves': ['战杖', '戰杖', '征戰長杖']
+  'Cluster Jewels': ['星团珠宝', '星團珠寶'], 'Warstaves': ['战杖', '戰杖', '征戰長杖'],
+  Charts: ['海图', '海圖'], Relics: ['圣物', '聖物', '遗物'], 'Large Relics': ['大型圣物', '大型聖物']
 })) for (const alias of aliases) categories.set(alias, canonical)
 for (const [alias, canonical] of Object.entries(ATLAS_MAP_CLASS_ALIASES)) categories.set(alias, canonical)
 for (const [canonical, aliases] of Object.entries({
@@ -218,27 +222,29 @@ function normalizeHeader(line) {
   // These are the stable ModDescriptionLine / EldritchCurrencyTier display fields;
   // quoted modifier names and descriptive tags are not structural metadata.
   let text = structure.replace(/[（]/g, '(').replace(/[）]/g, ')').replace(/：/g, ':').replace(/，/g, ',')
-    .replace(/焚界者基底(?:[属屬]性|[词詞][缀綴])|灼烙總督固定(?:[属屬]性|[词詞][缀綴])/g, 'Searing Exarch Implicit Modifier')
-    .replace(/灭界者基底(?:[属屬]性|[词詞][缀綴])|吞噬天地固定(?:[属屬]性|[词詞][缀綴])/g, 'Eater of Worlds Implicit Modifier')
-    .replace(/(?:腐化|瓦[尔爾])基底(?:[属屬]性|[词詞][缀綴])|已[污汙]染固定(?:[属屬]性|[词詞][缀綴])/g, 'Corruption Implicit Modifier')
-    .replace(/退化基底(?:[属屬]性|[词詞][缀綴])|[残殘]存固定(?:[属屬]性|[词詞][缀綴])/g, 'Vestigial Implicit Modifier')
-    .replace(/[秽穢]生[传傳]奇(?:[属屬]性|[词詞][缀綴])/g, 'Foulborn Unique Modifier')
-    .replace(/附魔(?:基底|固定)(?:[属屬]性|[词詞][缀綴])/g, 'Enchantment Modifier')
-    .replace(/(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])/g, 'Scourge Modifier')
-    .replace(/怪物(?:[属屬]性|[词詞][缀綴])/g, 'Monster Modifier')
-    .replace(/分配熔[炉爐]天[赋賦]|配置熔火天[赋賦]/g, 'Allocated Crucible Passive Skill')
-    .replace(/[仅僅]限稀有|稀有限定|\bRare-only\b/gi, 'Rare-only')
-    .replace(/[亵褻][渎瀆]的|已[亵褻][渎瀆]/g, 'Desecrated')
-    .replace(/已大[师師]工[艺藝]|大[师師][级級]|工[艺藝](?:[属屬]性|[词詞][缀綴])?/g, 'Master Crafted')
-    .replace(/已破裂|(?:破碎|破裂|分裂)的?/g, 'Fractured')
-    .replace(/前[缀綴](?:[属屬]性|[词詞][缀綴])?/g, 'Prefix Modifier')
-    .replace(/[后後][缀綴](?:[属屬]性|[词詞][缀綴])?/g, 'Suffix Modifier')
-    .replace(/(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?/g, 'Implicit Modifier')
-    .replace(/基底(?:[属屬]性|[词詞][缀綴])/g, 'Implicit Modifier')
-    .replace(/[传傳]奇(?:[属屬]性|[词詞][缀綴])/g, 'Unique Modifier')
-    .replace(/附魔(?:[属屬]性|[词詞][缀綴])?/g, 'Enchant')
+    .replace(/焚界者基底(?:[属屬]性|[词詞][缀綴])|[灼卓]烙總督固定(?:[属屬]性|[词詞][缀綴])/g, ' Searing Exarch Implicit Modifier ')
+    .replace(/灭界者基底(?:[属屬]性|[词詞][缀綴])|吞噬天地固定(?:[属屬]性|[词詞][缀綴])/g, ' Eater of Worlds Implicit Modifier ')
+    .replace(/(?:腐化|瓦[尔爾])基底(?:[属屬]性|[词詞][缀綴])|已[污汙]染固定(?:[属屬]性|[词詞][缀綴])/g, ' Corruption Implicit Modifier ')
+    .replace(/退化基底(?:[属屬]性|[词詞][缀綴])|[残殘]存固定(?:[属屬]性|[词詞][缀綴])/g, ' Vestigial Implicit Modifier ')
+    .replace(/[秽穢]生[传傳]奇(?:[属屬]性|[词詞][缀綴])/g, ' Foulborn Unique Modifier ')
+    .replace(/附魔(?:基底|固定)(?:[属屬]性|[词詞][缀綴])/g, ' Enchantment Modifier ')
+    .replace(/(?:异度天[灾災]|天[灾災]|[灾災][魇魘])(?:[属屬]性|[词詞][缀綴])/g, ' Scourge Modifier ')
+    .replace(/怪物(?:[属屬]性|[词詞][缀綴])/g, ' Monster Modifier ')
+    .replace(/分配熔[炉爐]天[赋賦]|配置熔火天[赋賦]/g, ' Allocated Crucible Passive Skill ')
+    .replace(/[仅僅]限稀有|稀有限定|\bRare-only\b/gi, ' Rare-only ')
+    .replace(/[亵褻][渎瀆]的|已[亵褻][渎瀆]/g, ' Desecrated ')
+    .replace(/已大[师師]工[艺藝]|大[师師][级級]|工[艺藝](?:[属屬]性|[词詞][缀綴])?/g, ' Master Crafted ')
+    .replace(/已破裂|(?:破碎|破裂|分裂)的?/g, ' Fractured ')
+    .replace(/(?:[隐隱]匿|影匿|加密)(?:[属屬]性|[词詞][缀綴])?/g, ' Veiled ')
+    .replace(/前[缀綴](?:[属屬]性|[词詞][缀綴])?/g, ' Prefix Modifier ')
+    .replace(/[后後][缀綴](?:[属屬]性|[词詞][缀綴])?/g, ' Suffix Modifier ')
+    .replace(/(?:[隐隱]式|固定)(?:[属屬]性|[词詞][缀綴])?/g, ' Implicit Modifier ')
+    .replace(/基底(?:[属屬]性|[词詞][缀綴])/g, ' Implicit Modifier ')
+    .replace(/[传傳]奇(?:[属屬]性|[词詞][缀綴])/g, ' Unique Modifier ')
+    .replace(/附魔(?:[属屬]性|[词詞][缀綴])?/g, ' Enchant ')
     .replace(/(?:等[阶階]|位[阶階]|[阶階][级級]|[阶階][层層])\s*:/g, 'Tier:')
     .replace(/等[级級]\s*:/g, 'Lvl:')
+    .replace(/ {2,}/g, ' ')
   const grades = new Map([
     ['Lesser', 'Lesser'], ['次级', 'Lesser'], ['低階', 'Lesser'],
     ['Greater', 'Greater'], ['高级', 'Greater'], ['高階', 'Greater'],
@@ -249,7 +255,8 @@ function normalizeHeader(line) {
   ])
   text = text.replace(/\(([^()]*)\)/g, (match, value) => grades.has(value.trim()) ? `(${grades.get(value.trim())})` : match)
     .replace(/\s*\(/g, ' (')
-  if (!/\b(?:Prefix|Suffix|Implicit|Base|Unique|Crafted|Enchant(?:ment)?|Fractured|Rare-only|Desecrated|Scourge|Monster|Allocated Crucible Passive Skill)\b/.test(text)) {
+    .replace(/ {2,}/g, ' ')
+  if (!/\b(?:Prefix|Suffix|Implicit|Base|Unique|Crafted|Enchant(?:ment)?|Fractured|Rare-only|Desecrated|Scourge|Veiled|Monster|Allocated Crucible Passive Skill)\b/.test(text)) {
     throw failure('LOCALIZATION_HEADER_UNRESOLVED', '详细词缀类型无法识别，已阻止查询', [line])
   }
   const sources = [...text.matchAll(/\b(?:Searing Exarch|Eater of Worlds)\b/g)]
@@ -340,7 +347,11 @@ export function createLocalizationDictionary(entries = []) {
       entry.sourceHash === sha256Hex('This item can be equipped by:\n{0}'))
     .flatMap(entry => [entry.en, entry.cn, entry.tw]).filter(Boolean)
     .map(value => visibleText(value).split('\n')[0]).filter(Boolean))
+  const isDeprecatedNamedDatEntry = entry => entry.kind === 'dat' && entry.field === 'Name' &&
+    /(?:^|[/\\])(?:baseitemtypes|deepwaterrooms)(?:\.datc?64)?$/i.test(entry.table) &&
+    /^\[(?:DO NOT USE|DNT|UNUSED)\]/i.test(String(entry.en || '').trim())
   const displayed = validated.flatMap(entry => {
+    if (isDeprecatedNamedDatEntry(entry)) return []
     const normalized = { ...entry, en: visibleText(entry.en), cn: visibleText(entry.cn), tw: visibleText(entry.tw) }
     const sourceLines = normalized.en.split('\n')
     if (sourceLines.length === 1) return [normalized]
@@ -488,7 +499,7 @@ export function createLocalizationDictionary(entries = []) {
     }
   }
   const baseMatchers = [...bases].map(([alias, values]) => ({ needle: normalizeIdentity(alias), values }))
-  function resolveMagicBaseName(value, headers = [], extraBases = [], selectCandidate = null) {
+  function resolveMagicBaseName(value, headers = [], extraBases = [], selectCandidate = null, allowedIdentities = null) {
     let name = normalizeIdentity(value)
     const word = value => /[\p{Script=Latin}\p{N}_]/u.test(value || '')
     const affixes = headers.map(line => line.trim())
@@ -519,6 +530,13 @@ export function createLocalizationDictionary(entries = []) {
     for (const candidate of maximal.flatMap(({ values }) => [...values])) {
       const key = normalizeIdentity(candidate)
       if (!candidates.has(key)) candidates.set(key, candidate)
+    }
+    if (candidates.size > 1 && allowedIdentities?.size) {
+      const allowed = [...candidates.entries()].filter(([, candidate]) => allowedIdentities.has(candidate))
+      if (allowed.length > 0 && allowed.length < candidates.size) {
+        candidates.clear()
+        for (const [key, candidate] of allowed) candidates.set(key, candidate)
+      }
     }
     if (candidates.size > 1 && selectCandidate) {
       const selected = selectCandidate([...candidates.values()])
@@ -908,11 +926,34 @@ export function createLocalizationDictionary(entries = []) {
       }
       const canonical = value => normalizeStatSigns ? tradeStatText(stripFixedValueAnnotation(value), catalog, statType) : value
       const localized = cjk.test(projected.join('\n'))
+      const resolveItemClassName = (rawClass, headerLines = []) => {
+        const direct = canonicalAtlasMapClass(rawClass) || categories.get(rawClass)
+        if (direct) return direct
+        const selectItemClass = candidates => {
+          const set = new Set(candidates)
+          if (set.size === 2 && set.has('Pieces') && set.has('Shards')) {
+            const candidateNames = headerLines
+              .map(line => line.trim())
+              .filter(line => line && !/^([^:：]+)[:：]/.test(line))
+            for (const rawName of candidateNames) {
+              const matchedEntries = [...(aliases.get(compact(rawName))?.values() || [])].flat()
+              if (matchedEntries.some(entry => /^Metadata\/Items\/UniqueFragments\//.test(String(entry.id || '')))) return 'Pieces'
+              if (/\bPiece$/.test(rawName)) return 'Pieces'
+            }
+            return 'Pieces'
+          }
+          return null
+        }
+        return translate(rawClass, ['itemclasses'], null, selectItemClass)
+      }
+      const rawLinesForClass = original.split(/\r?\n/)
+      const rawHeaderEnd = rawLinesForClass.findIndex(line => /^-{3,}$/.test(line.trim()))
+      const rawHeaderLines = rawHeaderEnd >= 0 ? rawLinesForClass.slice(0, rawHeaderEnd) : rawLinesForClass
       const heistClasses = ['Contracts', 'Blueprints', 'Heist Tools', 'Heist Cloaks', 'Heist Brooches', 'Heist Gear']
-      const heistMetadata=original.split(/\r?\n/).some(line=>{
+      const heistMetadata=rawLinesForClass.some(line=>{
         const field=line.match(/^([^:：]+)[:：]\s*(.*)$/)
         return field && (labels.get(field[1].replace(/\s+/g,'')) || field[1])==='Item Class'
-          && heistClasses.includes(categories.get(field[2]) || translate(field[2], ['itemclasses']))
+          && heistClasses.includes(resolveItemClassName(field[2], rawHeaderLines))
       })
       if (!localized) {
         for (const line of original.split(/\r?\n/).map(value => value.trim())) {
@@ -933,7 +974,8 @@ export function createLocalizationDictionary(entries = []) {
       const propertiesEnd = input.findIndex((line, index) => index > headerEnd && /^-{3,}$/.test(line.trim()))
       const classField = input.slice(0, headerEnd).map(line => line.match(/^([^:：]+)[:：]\s*(.*)$/))
         .find(field => field && (labels.get(field[1].replace(/\s+/g, '')) || field[1]) === 'Item Class')
-      const itemClass = classField && (categories.get(classField[2]) || translate(classField[2], ['itemclasses']))
+      const itemClass = classField && resolveItemClassName(classField[2], input.slice(0, headerEnd))
+      const chart = itemClass === 'Charts'
       const hasVisceraSlot = itemClass === 'Viscera' && propertiesEnd > headerEnd &&
         input.slice(headerEnd + 1, propertiesEnd).filter(line => line.trim()).length === 1
       const hasAbyssProperty = itemClass === 'Abyss Jewels' && propertiesEnd > headerEnd &&
@@ -1003,7 +1045,7 @@ export function createLocalizationDictionary(entries = []) {
       const translateLine = (raw, index) => {
         let line = raw.trim()
         const marked = line.replace(/^##\s+/, '')
-        if (gem && (states.has(marked) || [...states.values()].includes(marked) || /^(?:Transfigured|改造)$/.test(marked))) line = marked
+        if (gem && (states.has(marked) || [...states.values()].includes(marked) || /^(?:Transfigured|改造|變異)$/.test(marked))) line = marked
         if (identityIndexes.includes(index)) {
           if (['Rare', 'Magic'].includes(rarityValue) && identityIndexes.length > 1 && index === identityIndexes[0]) return line
           if (itemClass === 'Viscera') {
@@ -1055,12 +1097,19 @@ export function createLocalizationDictionary(entries = []) {
           const selectBase = namedUnique ? null : selectDisambiguatedBase
           const resolved = translate(line, tables, scopedIdentities, selectBase)
           if (!namedUnique && resolved === line && cjk.test(line)) {
+            let prefixAmbiguousError = null
+            const tryTranslatePreserveAmbiguous = (...args) => {
+              try { return translate(...args) } catch (error) {
+                if (error?.code === 'LOCALIZATION_AMBIGUOUS') prefixAmbiguousError ||= error
+                return null
+              }
+            }
             const prefixed = resolvePrefixedItemName(line, itemNamePrefixes, inner => {
               const mapName = resolveTieredMap(inner)
               if (mapName) return mapName
               if (itemClass === 'Maps' && /^(?:(?:Blighted|Blight-ravaged)\s+)?Map \(Tier \d+\)$/.test(inner)) return inner
               if (cjk.test(inner)) {
-                const translatedInner = tryTranslate(inner, tables, scopedIdentities, selectBase)
+                const translatedInner = tryTranslatePreserveAmbiguous(inner, tables, scopedIdentities, selectBase)
                 return translatedInner && translatedInner !== inner && !cjk.test(translatedInner) ? translatedInner : null
               }
               return bases.has(compact(inner)) ? compact(inner) : null
@@ -1069,9 +1118,10 @@ export function createLocalizationDictionary(entries = []) {
             for (const prefix of divergentPrefixes) {
               if (!line.startsWith(prefix)) continue
               const baseName = line.slice(prefix.length).trim()
-              const translatedBase = baseName && tryTranslate(baseName, ['baseitemtypes'], scopedIdentities, selectBase)
+              const translatedBase = baseName && tryTranslatePreserveAmbiguous(baseName, ['baseitemtypes'], scopedIdentities, selectBase)
               if (translatedBase && translatedBase !== baseName && !cjk.test(translatedBase)) return `Vestigial ${translatedBase}`
             }
+            if (prefixAmbiguousError) throw prefixAmbiguousError
           }
           const combination = gem && resolved === line && line.match(/^(.+)\s[（(](.+)[）)]$/u)
           if (combination) {
@@ -1082,7 +1132,7 @@ export function createLocalizationDictionary(entries = []) {
         }
         // Gem descriptions and granted skill effects are not trade stat filters.
         if (gem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
-            !/^(?:##\s*)?(?:Level|Quality|Requirements|等级|等級|品质|品質|需求|需求條件)\s*[:：]/.test(line) && !/^(?:Transfigured|改造)$/.test(line)) return ''
+            !/^(?:##\s*)?(?:Level|Quality|Requirements|等级|等級|品质|品質|需求|需求條件)\s*[:：]/.test(line) && !/^(?:Transfigured|改造|變異)$/.test(line)) return ''
         // Currency and divination card descriptions/instructions are not trade stat filters.
         if (stackableItem && index > headerEnd && !/^-{3,}$/.test(line) && !states.has(line) && ![...states.values()].includes(line) &&
             !/^(?:##\s*)?(?:Stack Size|Item Level|Quality|Requirements|Level|Limit|堆叠数量|堆疊數量|物品等级|物品等級|品质|品質|需求|需求條件|等级|等級|限制|上限|仅限)\s*[:：]/.test(line)) return ''
@@ -1149,7 +1199,13 @@ export function createLocalizationDictionary(entries = []) {
               : label[2]
             const range = name === 'Weapon Range' && normalizedValue.match(/^(\d+(?:\.\d+)?)\s*米$/u)
             const value = name === 'Rarity' ? rarities.get(normalizedValue) || normalizedValue
-              : name === 'Item Class' ? canonicalAtlasMapClass(normalizedValue) || categories.get(normalizedValue) || translate(normalizedValue, ['itemclasses'])
+              : name === 'Item Class' ? resolveItemClassName(normalizedValue, input.slice(0, headerEnd))
+                : name === 'Chart Shape' ? (() => {
+                    const fromDict = translate(normalizedValue, ['clientstrings'], null, null,
+                      entry => entry.sourceHash && /^ItemDisplayChartShape(?:End|Corner|Straight|Junction|Crossing)$/.test(entry.id))
+                    if (fromDict && !cjk.test(fromDict)) return fromDict
+                    return resolveChartShape(normalizedValue)?.englishLabel || fromDict
+                  })()
                 : name === 'Radius' ? translate(normalizedValue, ['clientstrings'], null, null,
                     entry => entry.sourceHash && /^JewelRadius(?:Small|Medium|Large|VeryLarge|Massive|Variable)$/.test(entry.id))
                   : name === 'Map Area' ? translate(normalizedValue, ['worldareas'], null, null,
@@ -1170,6 +1226,17 @@ export function createLocalizationDictionary(entries = []) {
               entry => entry.sourceHash && (String(entry.table).toLowerCase() === 'expeditionfactions' || /^Expedition/.test(entry.id)))
             if (logbookMeta !== body && !cjk.test(logbookMeta)) return logbookMeta
           } catch { /* fall through to stat resolution */ }
+        }
+        if (chart && index > headerEnd && !/[{}:：]/u.test(body) && !suffix) {
+          try {
+            const chartRoom = translate(body, ['deepwaterrooms'], null, null,
+              entry => entry.sourceHash && entry.field === 'Name')
+            if (chartRoom !== body && !cjk.test(chartRoom)) return chartRoom
+          } catch { /* fall through to static chart region aliases */ }
+          const normalizedRoom = compact(body).replace(/\s+/g, '').toLowerCase()
+          const staticRegion = CHART_REGION_ALIASES.find(region =>
+            region.aliases.some(alias => compact(alias).replace(/\s+/g, '').toLowerCase() === normalizedRoom))
+          if (staticRegion?.englishName) return staticRegion.englishName
         }
         if (unique && index > headerEnd && /^(?:烫金传奇|貼模傳奇|烫金|貼模)\s*[（(].+[）)]$/u.test(marked)) return 'Foil Unique'
         const unidentifiedTier = index > headerEnd && !suffix ? parseUnidentifiedTier(marked) : null
@@ -1260,7 +1327,7 @@ export function createLocalizationDictionary(entries = []) {
       let magicBaseName = null
       if (rarity === 'Magic' && nameIndexes.length === 1 && cjk.test(nameIndexes[0].line)) {
         const rawMagicLine = nameIndexes[0].line
-        const resolved = resolveMagicBaseName(rawMagicLine, translated, [], selectDisambiguatedBase)
+        const resolved = resolveMagicBaseName(rawMagicLine, translated, [], selectDisambiguatedBase, identities)
         if (resolved !== rawMagicLine) {
           const hasVestigialPrefix = stripItemNameBasePrefixesWithMeta(rawMagicLine).matchedIds.includes('DivergentItem')
           translated[nameIndexes[0].index] = hasVestigialPrefix ? `Vestigial ${resolved}` : resolved
