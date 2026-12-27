@@ -3335,4 +3335,60 @@ test('NO_EFFECTIVE_DPS 阻断在吞噬烈焰（Voracious Flame）或先祖魂约
   const fireDotBlocker = evaluateBuildHealth(fireDotVfSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
   assert.ok(fireDotBlocker)
   assert.doesNotMatch(fireDotBlocker.detail, /吞噬烈焰|Voracious Flame/, '存在火焰持续/点燃伤害时不应误归因吞噬烈焰')
+
+  // P1-B: Dual keystones (Ancestral Bond + Voracious Flame) with self-cast fire skill must blame Ancestral Bond first,
+  // while totem non-fire skill must blame Voracious Flame.
+  for (const selfSkill of ['Fireball', 'Righteous Fire']) {
+    const dualSelfSnap = makeHealthySnapshot({
+      summary: { mainSkillName: selfSkill, mainSocketGroup: 1 },
+      metrics: {
+        primaryDps: 0,
+        totalDps: 0,
+        combinedDps: 0,
+        totalDotDps: 0,
+        fireHitAverage: 0,
+        fireDotDps: 0,
+        igniteDps: 0,
+        isMinionSkill: false,
+        allocatedKeystones: ['Ancestral Bond', 'Voracious Flame']
+      },
+      skills: [{
+        index: 1,
+        isMain: true,
+        activeSkillName: selfSkill,
+        gems: [{ name: selfSkill, enabled: true }]
+      }]
+    })
+    const dualSelfBlocker = evaluateBuildHealth(dualSelfSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
+    assert.ok(dualSelfBlocker)
+    assert.match(dualSelfBlocker.detail, /先祖魂约|Ancestral Bond/, `双基石自施 ${selfSkill} 应先归因先祖魂约`)
+    assert.doesNotMatch(dualSelfBlocker.detail, /吞噬烈焰|Voracious Flame/)
+  }
+
+  const dualTotemArcSnap = makeHealthySnapshot({
+    summary: { mainSkillName: 'Arc', mainSocketGroup: 1 },
+    metrics: {
+      primaryDps: 0,
+      totalDps: 0,
+      combinedDps: 0,
+      totalDotDps: 0,
+      fireHitAverage: 0,
+      fireDotDps: 0,
+      igniteDps: 0,
+      isMinionSkill: false,
+      allocatedKeystones: ['Ancestral Bond', 'Voracious Flame']
+    },
+    skills: [{
+      index: 1,
+      isMain: true,
+      activeSkillName: 'Arc',
+      gems: [
+        { name: 'Arc', enabled: true },
+        { name: 'Spell Totem', enabled: true }
+      ]
+    }]
+  })
+  const dualTotemBlocker = evaluateBuildHealth(dualTotemArcSnap).blockers.find(b => b.code === 'NO_EFFECTIVE_DPS')
+  assert.ok(dualTotemBlocker)
+  assert.match(dualTotemBlocker.detail, /吞噬烈焰|Voracious Flame/, '双基石 + 图腾非火焰技能应归因吞噬烈焰')
 })

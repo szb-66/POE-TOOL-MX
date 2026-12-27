@@ -5239,6 +5239,15 @@ local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOv
 	return b
 end
 
+local function isItemModLineActive(item, line)
+	if type(line) ~= "table" then return false end
+	if line.disabled == true then return false end
+	if item and type(item.CheckModLineVariant) == "function" then
+		return item:CheckModLineVariant(line) and true or false
+	end
+	return true
+end
+
 local function serializeSlots(b)
 	local result = {}
 	local slotOrder = {
@@ -5252,20 +5261,26 @@ local function serializeSlots(b)
 		local modLines = {}
 		if item then
 			for _, line in ipairs(item.enchantModLines or {}) do
-				local text = StripEscapes(line.line or "")
-				if text ~= "" then
-					modLines[#modLines + 1] = text
-					local a = text:match("^Allocates (.+)$")
-					if a then anoints[#anoints + 1] = a end
+				if isItemModLineActive(item, line) then
+					local text = StripEscapes(line.line or "")
+					if text ~= "" then
+						modLines[#modLines + 1] = text
+						local a = text:match("^Allocates (.+)$")
+						if a then anoints[#anoints + 1] = a end
+					end
 				end
 			end
 			for _, line in ipairs(item.implicitModLines or {}) do
-				local text = StripEscapes(line.line or "")
-				if text ~= "" then modLines[#modLines + 1] = text end
+				if isItemModLineActive(item, line) then
+					local text = StripEscapes(line.line or "")
+					if text ~= "" then modLines[#modLines + 1] = text end
+				end
 			end
 			for _, line in ipairs(item.explicitModLines or {}) do
-				local text = StripEscapes(line.line or "")
-				if text ~= "" then modLines[#modLines + 1] = text end
+				if isItemModLineActive(item, line) then
+					local text = StripEscapes(line.line or "")
+					if text ~= "" then modLines[#modLines + 1] = text end
+				end
 			end
 		end
 		result[#result + 1] = {
@@ -5305,18 +5320,24 @@ local function serializeFlasks(b)
 		if item then
 			local enchantMods = {}
 			for _, line in ipairs(item.enchantModLines or {}) do
-				local t = StripEscapes(line.line or "")
-				if t ~= "" then enchantMods[#enchantMods + 1] = t end
+				if isItemModLineActive(item, line) then
+					local t = StripEscapes(line.line or "")
+					if t ~= "" then enchantMods[#enchantMods + 1] = t end
+				end
 			end
 			local implicitMods = {}
 			for _, line in ipairs(item.implicitModLines or {}) do
-				local t = StripEscapes(line.line or "")
-				if t ~= "" then implicitMods[#implicitMods + 1] = t end
+				if isItemModLineActive(item, line) then
+					local t = StripEscapes(line.line or "")
+					if t ~= "" then implicitMods[#implicitMods + 1] = t end
+				end
 			end
 			local mods = {}
 			for _, line in ipairs(item.explicitModLines or {}) do
-				local t = StripEscapes(line.line or "")
-				if t ~= "" then mods[#mods + 1] = t end
+				if isItemModLineActive(item, line) then
+					local t = StripEscapes(line.line or "")
+					if t ~= "" then mods[#mods + 1] = t end
+				end
 			end
 			flasks[#flasks + 1] = {
 				slotName = slotName,
@@ -5353,16 +5374,22 @@ local function serializeJewels(b)
 					seenSlots[slotName] = true
 					local mods = {}
 					for _, line in ipairs(item.enchantModLines or {}) do
-						local t = StripEscapes(line.line or "")
-						if t ~= "" then mods[#mods + 1] = t end
+						if isItemModLineActive(item, line) then
+							local t = StripEscapes(line.line or "")
+							if t ~= "" then mods[#mods + 1] = t end
+						end
 					end
 					for _, line in ipairs(item.implicitModLines or {}) do
-						local t = StripEscapes(line.line or "")
-						if t ~= "" then mods[#mods + 1] = t end
+						if isItemModLineActive(item, line) then
+							local t = StripEscapes(line.line or "")
+							if t ~= "" then mods[#mods + 1] = t end
+						end
 					end
 					for _, line in ipairs(item.explicitModLines or {}) do
-						local t = StripEscapes(line.line or "")
-						if t ~= "" then mods[#mods + 1] = t end
+						if isItemModLineActive(item, line) then
+							local t = StripEscapes(line.line or "")
+							if t ~= "" then mods[#mods + 1] = t end
+						end
 					end
 					local isCluster = (item.clusterJewel ~= nil) or ((item.baseName or ""):match("Cluster Jewel") ~= nil)
 					local isTimeless = _timeless.isTimelessJewelItem(item)
@@ -5389,8 +5416,10 @@ local function serializeJewels(b)
 			if item then
 				local mods = {}
 				for _, line in ipairs(item.explicitModLines or {}) do
-					local t = StripEscapes(line.line or "")
-					if t ~= "" then mods[#mods + 1] = t end
+					if isItemModLineActive(item, line) then
+						local t = StripEscapes(line.line or "")
+						if t ~= "" then mods[#mods + 1] = t end
+					end
 				end
 				jewels[#jewels + 1] = {
 					slotName = slotName,

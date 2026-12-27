@@ -1136,14 +1136,14 @@ export function evaluateBuildHealthV2(snapshot = {}, options = {}) {
       Number(m.fireHitAverage) > 0 ||
       Number(m.fireDotDps) > 0 ||
       Number(m.igniteDps) > 0
-    if (ksLowerSet.has('voracious flame') && !hasFireOutput) {
-      noDpsDetail = '检测到基石「吞噬烈焰（Voracious Flame：无法造成非火焰伤害）」处于生效状态，导致非火焰伤害归零；若使用好战的信仰（Militant Faith）等永恒珠宝转化该基石，请核对珠宝槽位、范围（Radius）与词缀是否被 PoB 正确解析。'
-    } else if (
+    if (
       ksLowerSet.has('ancestral bond') &&
       m.isMinionSkill !== true &&
       !/\b(?:totem|ballista|trap|mine)\b/i.test(mainGroupText)
     ) {
       noDpsDetail = '检测到基石「先祖魂约（Ancestral Bond：自身技能无法造成伤害）」处于生效状态，但当前主技能组未启用图腾/陷阱/地雷辅助，请核对法术图腾等辅助宝石或主技能选择。'
+    } else if (ksLowerSet.has('voracious flame') && !hasFireOutput) {
+      noDpsDetail = '检测到基石「吞噬烈焰（Voracious Flame：无法造成非火焰伤害）」处于生效状态，导致非火焰伤害归零；若使用好战的信仰（Militant Faith）等永恒珠宝转化该基石，请核对珠宝槽位、范围（Radius）与词缀是否被 PoB 正确解析。'
     }
     addFinding(blockers, {
       code: 'NO_EFFECTIVE_DPS',

@@ -258,24 +258,21 @@ function hasLegacyUnmoddedRalakesh(snapshot) {
     if (!slot || slot.equipped === false) continue
     const label = `${slot.name || ''} ${slot.baseName || ''}`
     if (!/\bralakesh(?:'s impatience)?\b/i.test(label)) continue
-    const mods = Array.isArray(slot.mods) ? slot.mods.map(m => String(m || '')) : []
-    const hasVariantChargeLine = mods.some(m =>
-      /count\s+as\s+having\s+maximum\s+number\s+of\s+(?:power|frenzy|endurance)\s+charges/i.test(m)
-    )
-    if (!hasVariantChargeLine) return true
+    const nonEmptyMods = Array.isArray(slot.mods)
+      ? slot.mods.map(m => String(m || '').trim()).filter(Boolean)
+      : []
+    if (nonEmptyMods.length === 0) return true
   }
   return false
 }
 
 function detectFrenzyChargeSource(snapshot, c) {
-  const keystones = (snapshot?.metrics?.allocatedKeystones || []).map(k => String(k || '').trim().toLowerCase())
   const hasCountAsMaxFrenzy =
     /count\s+as\s+having\s+maximum\s+number\s+of\s+frenzy\s+charges/i.test(c.modsText) ||
     hasLegacyUnmoddedRalakesh(snapshot)
   if (hasCountAsMaxFrenzy) return true
 
   const blocksFrenzyGain =
-    keystones.includes('inner conviction') ||
     /\binner conviction\b/i.test(c.passivesText) ||
     /(?:^|[\n.;,])\s*(?:you\s+)?gain\s+\w+\s+charges\s+instead\s+of\s+frenzy\s+charges\b|cannot\s+gain\s+frenzy\s+charges|maximum\s+frenzy\s+charges\s+is\s+0/i.test(c.modsText)
   if (blocksFrenzyGain) return false

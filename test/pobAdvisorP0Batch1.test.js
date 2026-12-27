@@ -286,7 +286,8 @@ test('P0-4: smartConfig strips defensive/resistance mods and only enables Chill/
   }, { scenario: 'pinnacle', hasSavedConfig: false })
   assert.equal(resPlainRalakeshPower.configOverrides.useFrenzyCharges, undefined, '暴击球版拉拉克丝不应误开满狂怒球')
 
-  // P1-1: Legacy minimal snapshot with unmodded Ralakesh keeps backward compatibility
+  // P1-1: Legacy minimal snapshot with unmodded Ralakesh keeps backward compatibility,
+  // while Ralakesh with non-empty mods that lack Frenzy variant line must NOT fall back.
   const resLegacyRalakesh = inferSmartConfig({
     summary: { mainSkillName: 'Arc' },
     metrics: { primaryDps: 1_000_000 },
@@ -296,6 +297,21 @@ test('P0-4: smartConfig strips defensive/resistance mods and only enables Chill/
     config: {}
   }, { scenario: 'pinnacle', hasSavedConfig: false })
   assert.equal(resLegacyRalakesh.configOverrides.useFrenzyCharges, true, '无词缀极简旧版拉拉克丝快照保留兼容兜底')
+
+  const resModdedNoFrenzyRalakesh = inferSmartConfig({
+    summary: { mainSkillName: 'Arc' },
+    metrics: { primaryDps: 1_000_000 },
+    slots: [{
+      slotName: 'Boots',
+      equipped: true,
+      name: "Ralakesh's Impatience",
+      mods: ['+20% to Cold Resistance', '20% increased Movement Speed']
+    }],
+    flasks: [],
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Arc', enabled: true }] }],
+    config: {}
+  }, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resModdedNoFrenzyRalakesh.configOverrides.useFrenzyCharges, undefined, '已有词缀但缺少狂怒球变体行时不应误走旧版兜底')
 
   // P2-1: Olesya's Delight ("Gain Affliction Charges instead of Frenzy Charges") blocks frenzy inference
   const resOlesya = inferSmartConfig({
@@ -1224,6 +1240,105 @@ test('live Headless PoB 3.30 integration: P0-1 maxRes, P0-2 support blacklist & 
     assert.ok(Number(fireballSnap.metrics.fireHitAverage) > 0, '真 Lua 快照应对火焰击中技能导出 fireHitAverage > 0')
     assert.ok(Number(fireballSnap.metrics.igniteDps) > 0, '真 Lua 快照应对点燃技能导出 igniteDps > 0')
     assert.ok(Number(fireballSnap.metrics.fireDotDps) > 0, '真 Lua 快照应对火焰持续伤技能导出 fireDotDps > 0')
+
+    // -----------------------------------------------------------------------
+    // Case K (P1-A): Real PoB Ralakesh's Impatience 3 variants + Inner Conviction
+    // -----------------------------------------------------------------------
+    const makeRalakeshItem = variantIdx => [
+      '<Item id="1">',
+      'Rarity: UNIQUE',
+      "Ralakesh's Impatience",
+      'Riveted Boots',
+      'Version: Pre 3.19.0',
+      'Version: Pre 3.26.0',
+      'Version: Pre 3.30.0',
+      'Version: Current',
+      'Selected Version: 4',
+      'Variant: Endurance',
+      'Variant: Frenzy',
+      'Variant: Power',
+      `Selected Variant Group: 1=${variantIdx}`,
+      'Implicits: 0',
+      '+20% to Cold Resistance',
+      '+20% to Chaos Resistance',
+      '{version:3,4}20% increased Movement Speed',
+      '{version:4}{variant:1}{group:1}-1 to Maximum Endurance Charges',
+      '{version:4}{variant:1}{group:1}Count as having maximum number of Endurance Charges',
+      '{version:4}{variant:2}{group:1}-1 to Maximum Frenzy Charges',
+      '{version:4}{variant:2}{group:1}Count as having maximum number of Frenzy Charges',
+      '{version:4}{variant:3}{group:1}-1 to Maximum Power Charges',
+      '{version:4}{variant:3}{group:1}Count as having maximum number of Power Charges',
+      '{version:3,4}Corrupted Blood cannot be inflicted on you',
+      '{version:1,2}Count as having maximum number of Endurance Charges',
+      '{version:3}{variant:1}{group:1}Count as having maximum number of Endurance Charges',
+      '{version:1,2}Count as having maximum number of Frenzy Charges',
+      '{version:3}{variant:2}{group:1}Count as having maximum number of Frenzy Charges',
+      '{version:1,2}Count as having maximum number of Power Charges',
+      '{version:3}{variant:3}{group:1}Count as having maximum number of Power Charges',
+      '</Item>',
+      '<Item id="2">',
+      'Rarity: UNIQUE',
+      'Militant Faith',
+      'Timeless Jewel',
+      'Radius: Large',
+      'Limited to: 1 Historic',
+      'Implicits: 0',
+      'Carved to glorify 8167 new faithful converted by High Templar Dominus',
+      'Passives in radius are Conquered by the Templars',
+      'Historic',
+      '</Item>'
+    ].join('\n')
+
+    for (const [variantIdx, expectedFrenzy, expectedLine] of [
+      [1, undefined, 'Count as having maximum number of Endurance Charges'],
+      [2, true, 'Count as having maximum number of Frenzy Charges'],
+      [3, undefined, 'Count as having maximum number of Power Charges']
+    ]) {
+      const ralXml = buildTestXml({
+        nodes: `${CONNECTED_WITCH_NODES},63903`,
+        itemsXml: makeRalakeshItem(variantIdx),
+        slotsXml: '<Slot name="Boots" itemId="1"/>',
+        socketsXml: '<Socket nodeId="61419" itemId="2"/>',
+        skillsXml: '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Arc"/></Skill>'
+      })
+      const ralSnap = await runtime.call('loadBuildXml', { xml: ralXml, autoSelectMainSkill: true })
+      assert.ok((ralSnap.metrics.allocatedKeystones || []).includes('Inner Conviction'), `变体 ${variantIdx} 应激活 Inner Conviction`)
+      const boots = (ralSnap.slots || []).find(s => s.slotName === 'Boots')
+      const countAsLines = (boots?.mods || []).filter(m => /Count as having maximum number of /i.test(m))
+      assert.deepEqual(countAsLines, [expectedLine], `变体 ${variantIdx} 仅应导出当前选中变体词缀，禁止泄露未选变体`)
+      const sc = inferSmartConfig(ralSnap, { scenario: 'pinnacle', hasSavedConfig: false })
+      assert.equal(sc.configOverrides.useFrenzyCharges, expectedFrenzy, `Inner Conviction + 拉拉克丝变体 ${variantIdx} 的狂怒球推导不符合预期`)
+    }
+
+    // -----------------------------------------------------------------------
+    // Case L (P1-B): Dual keystones Ancestral Bond (41970) + Voracious Flame (63903)
+    // -----------------------------------------------------------------------
+    const DUAL_KEYSTONE_TEMPLAR_NODES = '1006,1105,1203,4184,4367,4397,5743,6230,6764,6770,6967,7092,7388,7444,7688,7938,7960,9261,9386,10490,11420,12246,12783,12888,13009,13714,14057,14151,14665,14870,14936,15081,15117,15405,16167,16775,16954,17735,19144,19919,20142,20528,20987,21958,22062,22472,22637,22893,24472,25651,26196,26270,26608,26714,26740,26960,27323,27564,28330,28475,29061,29993,30225,30733,31683,31875,32431,33479,33631,33740,33779,34171,34434,34723,35503,36121,36452,36634,36678,36881,37078,38921,39841,40510,41472,41970,43061,44184,44562,44797,44948,45317,45366,45558,46578,46842,46904,46910,47251,49178,49254,51108,52502,53042,55485,55647,55743,55906,56158,56716,57167,57362,58210,58218,58402,60398,60472,61419,62970,63398,63447,63903,63965,63976,64210,65034'
+    for (const [skillName, withTotem, expectedRe] of [
+      ['Fireball', false, /先祖魂约|Ancestral Bond/],
+      ['Righteous Fire', false, /先祖魂约|Ancestral Bond/],
+      ['Arc', true, /吞噬烈焰|Voracious Flame/]
+    ]) {
+      const dualSkillsXml = withTotem
+        ? `<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="${skillName}"/><Gem enabled="true" level="20" quality="20" nameSpec="Spell Totem"/></Skill>`
+        : `<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="${skillName}"/></Skill>`
+      const dualXml = buildTestXml({
+        className: 'Templar',
+        ascendClassName: 'Hierophant',
+        classId: 5,
+        ascendClassId: 2,
+        nodes: DUAL_KEYSTONE_TEMPLAR_NODES,
+        skillsXml: dualSkillsXml
+      })
+      const dualSnap = await runtime.call('loadBuildXml', { xml: dualXml, autoSelectMainSkill: true })
+      assert.ok((dualSnap.metrics.allocatedKeystones || []).includes('Ancestral Bond'))
+      assert.ok((dualSnap.metrics.allocatedKeystones || []).includes('Voracious Flame'))
+      assert.equal(Math.round(dualSnap.metrics.primaryDps), 0)
+      const diag = runDiagnostics(dualSnap, { scenario: 'pinnacle' })
+      const blocker = (diag.healthModel?.blockers || []).find(b => b.code === 'NO_EFFECTIVE_DPS')
+      assert.ok(blocker, `${skillName} 双基石应触发 NO_EFFECTIVE_DPS`)
+      assert.match(blocker.detail, expectedRe, `双基石下 ${skillName}(totem=${withTotem}) 归因错误：${blocker.detail}`)
+    }
   } finally {
     runtime.dispose()
   }
