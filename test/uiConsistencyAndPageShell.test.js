@@ -349,15 +349,20 @@ test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的
   }
 
   // 4. 魔物园执行坐标与做装拾取坐标元数据完整
-  for (const key of ['bestiary.click-point', 'item.position', 'essence.position', 'harvest.item-position', 'harvest.craft-button']) {
+  for (const key of ['bestiary.click-point', 'item.position', 'essence.item-position', 'essence.position', 'essence.action-position', 'harvest.item-position', 'harvest.craft-button', 'harvest.action-position']) {
     const meta = resolveCalibrationGuideMeta(key)
     assert.ok(meta && meta.title && meta.doLabel && meta.dontLabel, `calibrationGuideMeta 缺少 ${key} 定义`)
   }
   assert.equal(resolveCalibrationGuideMeta('harvest.item-position')?.diagram, 'harvest-item-position')
   assert.equal(resolveCalibrationGuideMeta('harvest.action-position')?.diagram, 'harvest-craft-button')
+  assert.equal(resolveCalibrationGuideMeta('essence.item-position')?.diagram, 'essence-item-position', '精华待制作物品位置应使用专属精华仓实机示例')
+  assert.equal(resolveCalibrationGuideMeta('essence.position')?.diagram, 'essence-position', '目标精华位置应使用专属精华仓实机示例')
+  assert.equal(resolveCalibrationGuideMeta('essence.action-position')?.diagram, 'essence-position', '精华引导弹窗动作位置应映射到目标精华实机示例')
   assert.ok(visualSrc.includes("'bestiary-click-point':"), 'CalibrationVisualExample 应配置魔物园首张卡片实机坐标示例')
   assert.ok(visualSrc.includes("'harvest-item-position':"), 'CalibrationVisualExample 应配置花园工艺被制作物品实机坐标示例')
   assert.ok(visualSrc.includes("'harvest-craft-button':"), 'CalibrationVisualExample 应配置花园工艺按钮实机坐标示例')
+  assert.ok(visualSrc.includes("'essence-item-position':"), 'CalibrationVisualExample 应配置精华仓待制作装备实机示例')
+  assert.ok(visualSrc.includes("'essence-position':"), 'CalibrationVisualExample 应配置精华仓目标精华实机示例')
 
   // 5. 重点视图接线校验
   const bagView = readRepo('src/domains/bag/BagView.vue')
@@ -366,8 +371,12 @@ test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的
   const faustusView = readRepo('src/domains/faustus/FaustusView.vue')
   assert.match(faustusView, /<TemplateCaptureConfigurationField[\s\S]*?faustusMerchantTitle[\s\S]*?show-guide/)
   const specializedPanel = readRepo('src/domains/items/components/SpecializedCraftingPanel.vue')
-  assert.match(specializedPanel, /guide-key="kind === 'harvest' \? 'harvest\.item-position' : 'item\.position'"/)
+  assert.match(specializedPanel, /:guide-key="kind === 'harvest' \? 'harvest\.item-position' : kind === 'essence' \? 'essence\.item-position' : 'item\.position'"/)
   assert.match(specializedPanel, /<CalibrationVisualExample\s+guide-key="harvest\.craft-button"\s+variant="thumb"/)
+  assert.match(specializedPanel, /<CalibrationVisualExample\s+guide-key="essence\.position"\s+variant="thumb"/)
+  const issueEditor = readRepo('src/domains/configurationGuide/ConfigurationIssueEditor.vue')
+  assert.match(issueEditor, /issue\.editorId === 'essence\.item-position'[\s\S]*?guide-key="essence\.item-position"/)
+  assert.match(issueEditor, /issue\.editorId === 'essence\.action-position'[\s\S]*?guide-key="essence\.position"/)
 
   const server = await withViteServer(t)
   const transformed = await server.transformRequest('/src/components/configuration/CalibrationVisualExample.vue')

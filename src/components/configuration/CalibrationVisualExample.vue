@@ -225,6 +225,8 @@ import inventoryGridExample from '@/assets/images/title-calibration/inventory-gr
 import stashTabListExample from '@/assets/images/title-calibration/stash-tab-list-example.webp'
 import itemPositionExample from '@/assets/images/title-calibration/item-position-example.webp'
 import currencyPointExample from '@/assets/images/title-calibration/currency-point-example.webp'
+import essenceItemPositionExample from '@/assets/images/title-calibration/essence-item-position-example.webp'
+import essencePositionExample from '@/assets/images/title-calibration/essence-position-example.webp'
 import junfengRewardTitleExample from '@/assets/images/title-calibration/junfeng-reward-title-example.webp'
 import junfengGridExample from '@/assets/images/title-calibration/junfeng-grid-example.webp'
 import faustusGridExample from '@/assets/images/title-calibration/faustus-grid-example.webp'
@@ -307,6 +309,24 @@ const REAL_VISUALS = Object.freeze({
     doBox: { left: '13.00%', top: '14.62%', width: '9.00%', height: '34.62%' },
     point: { left: '17.50%', top: '31.92%' },
     caption: '中文实机示例 · 点在目标通货图标正中心（以改造石为例，避开数字角）'
+  },
+  'essence-item-position': {
+    src: essenceItemPositionExample,
+    alt: '流放之路 1 精华仓库页底部中央待制作装备槽实机示例',
+    shape: 'landscape',
+    wide: true,
+    doBox: { left: '40.19%', top: '18.33%', width: '19.61%', height: '72.17%' },
+    point: { left: '50.00%', top: '54.41%' },
+    caption: '中文实机示例 · 瞄准精华仓库页底部中央待制作装备槽正中心'
+  },
+  'essence-position': {
+    src: essencePositionExample,
+    alt: '流放之路 1 精华仓库页目标精华图标正中心取点实机示例',
+    shape: 'landscape',
+    wide: true,
+    doBox: { left: '19.79%', top: '38.14%', width: '14.49%', height: '28.18%' },
+    point: { left: '27.03%', top: '52.23%' },
+    caption: '中文实机示例 · 点在目标精华图标正中心（避开左上角堆叠数字与相邻精华格）'
   },
   'junfeng-reward-title': {
     src: junfengRewardTitleExample,

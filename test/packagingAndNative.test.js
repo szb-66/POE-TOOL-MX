@@ -71,6 +71,8 @@ test('校准示例图保留 WebP，内置背景已移除', () => {
     'stash-tab-list-example.webp',
     'item-position-example.webp',
     'currency-point-example.webp',
+    'essence-item-position-example.webp',
+    'essence-position-example.webp',
     'junfeng-reward-title-example.webp',
     'junfeng-grid-example.webp',
     'faustus-grid-example.webp',
@@ -90,7 +92,7 @@ test('校准示例图保留 WebP，内置背景已移除', () => {
   assert.ok(!existsSync(bg.replace(/\.webp$/, '.png')))
 
   const titleDirEntries = readdirSync(titleCalibrationDir).sort()
-  assert.deepEqual(titleDirEntries, [...coreCalibrationExamples].sort(), 'title-calibration 目录应只包含 18 张核心中文实机 WebP 示例')
+  assert.deepEqual(titleDirEntries, [...coreCalibrationExamples].sort(), 'title-calibration 目录应只包含 20 张核心中文实机 WebP 示例')
 
   let titleCalTotal = 0
   for (const name of coreCalibrationExamples) {
@@ -103,7 +105,7 @@ test('校准示例图保留 WebP，内置背景已移除', () => {
 
   const calTotal = statSync(ex1).size + statSync(ex2).size
   assert.ok(calTotal < 512 * 1024, `校准图总大小超标: ${calTotal}`)
-  assert.ok(titleCalTotal < 512 * 1024, `18 张核心界面校准示例图总大小超标: ${titleCalTotal}`)
+  assert.ok(titleCalTotal < 512 * 1024, `20 张核心界面校准示例图总大小超标: ${titleCalTotal}`)
 
   const apiSrc = readText('src/api/electron.js')
   const fieldSrc = readText('src/components/configuration/TemplateCaptureConfigurationField.vue')

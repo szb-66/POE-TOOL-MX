@@ -262,7 +262,13 @@ test('按需弹窗热键漏检补齐（查价与玩法洗词）及校准示意�
     'combat.potion.mana',
     'combat.portal.position',
     'currency.chaos',
-    'item.position'
+    'item.position',
+    'essence.item-position',
+    'essence.position',
+    'essence.action-position',
+    'harvest.item-position',
+    'harvest.craft-button',
+    'harvest.action-position'
   ]) {
     const meta = resolveCalibrationGuideMeta(key)
     assert.ok(meta, `缺少校准示意图元数据: ${key}`)

@@ -211,9 +211,18 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     dontLabel: '勿点：堆叠数字边角或相邻通货格',
     supportsAutoLocate: false
   }),
+  'essence.item-position': Object.freeze({
+    id: 'essence.item-position',
+    diagram: 'essence-item-position',
+    title: '精华仓库待制作装备正中心取点示意图',
+    why: '请先在游戏中打开精华仓库页，点在底部中央装备槽内待制作装备正中心，窗口移动后需重取。',
+    doLabel: '正确：底部中央装备槽内待制作物品正中心',
+    dontLabel: '勿点：装备槽边框、空白区或周围精华格',
+    supportsAutoLocate: false
+  }),
   'essence.position': Object.freeze({
     id: 'essence.position',
-    diagram: 'currency-point',
+    diagram: 'essence-position',
     title: '目标精华图标正中心取点示意图',
     why: '请先在游戏中打开精华仓库页（或放有目标精华的仓库页），点在目标精华图标正中心（避开堆叠数字边角与相邻格子），窗口移动后需重取。',
     doLabel: '正确：目标精华图标正中心',
@@ -248,6 +257,7 @@ export function resolveCalibrationGuideMeta(key = '') {
   if (normalized === 'stash-grid.any') return CALIBRATION_GUIDE_ITEMS['stash-grid.root']
   if (normalized === 'combat.potion.health.position') return CALIBRATION_GUIDE_ITEMS['combat.potion.health']
   if (normalized === 'combat.potion.mana.position') return CALIBRATION_GUIDE_ITEMS['combat.potion.mana']
+  if (normalized === 'essence.action-position') return CALIBRATION_GUIDE_ITEMS['essence.position']
   if (normalized === 'harvest.action-position') return CALIBRATION_GUIDE_ITEMS['harvest.craft-button']
   if (normalized.startsWith('currency.')) return CALIBRATION_GUIDE_ITEMS['currency.point']
   if (normalized.endsWith('.item-position') || normalized === 'item.position') {

@@ -24,6 +24,30 @@
       <CalibrationVisualExample guide-key="item.position" variant="strip" />
     </template>
 
+    <template v-else-if="issue.editorId === 'essence.item-position'">
+      <CoordinateConfigurationField
+        :model-value="settings.essenceItemPosition"
+        :loading="picking === issue.editorId"
+        show-pick-text
+        pick-text="抓取精华制作物品坐标"
+        @update:model-value="saveEssenceItemPosition"
+        @pick="pickPoint('essence-item')"
+      />
+      <CalibrationVisualExample guide-key="essence.item-position" variant="strip" />
+    </template>
+
+    <template v-else-if="issue.editorId === 'essence.action-position'">
+      <CoordinateConfigurationField
+        :model-value="presets.currentEssencePreset?.essencePosition"
+        :loading="picking === issue.editorId"
+        show-pick-text
+        pick-text="抓取目标精华坐标"
+        @update:model-value="saveEssenceActionPosition"
+        @pick="pickPoint('essence-action')"
+      />
+      <CalibrationVisualExample guide-key="essence.position" variant="strip" />
+    </template>
+
     <InventoryGridConfigurationField
       v-else-if="issue.editorId === 'inventory.grid'"
       :inventory="settings.inventory"
@@ -435,6 +459,16 @@ function saveItemPosition(point) {
   configured()
 }
 
+function saveEssenceItemPosition(point) {
+  settings.updateEssenceItemPosition(point)
+  configured()
+}
+
+function saveEssenceActionPosition(point) {
+  presets.updateCurrentEssencePreset({ essencePosition: point })
+  configured()
+}
+
 async function pickPoint(type) {
   if (picking.value) return
   picking.value = props.issue.editorId
@@ -444,6 +478,8 @@ async function pickPoint(type) {
     if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
     const point = { x: result.x, y: result.y }
     if (type === 'currency') saveCurrency(point)
+    else if (type === 'essence-item') saveEssenceItemPosition(point)
+    else if (type === 'essence-action') saveEssenceActionPosition(point)
     else saveItemPosition(point)
     ElMessage.success(`已保存坐标 (${point.x}, ${point.y})`)
   } catch (error) {
