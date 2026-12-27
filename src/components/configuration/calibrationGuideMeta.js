@@ -220,13 +220,22 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     dontLabel: '勿点：堆叠数字边角或相邻精华格',
     supportsAutoLocate: false
   }),
+  'harvest.item-position': Object.freeze({
+    id: 'harvest.item-position',
+    diagram: 'harvest-item-position',
+    title: '花园工艺被制作物品位置取点示意图',
+    why: '请先在游戏中打开花园工艺台并将待制作装备放入中间装备槽，点在装备正中心；助手会在每次点击工艺按钮后移到此处读取装备词缀。',
+    doLabel: '正确：花园工艺台中间装备槽内装备正中心',
+    dontLabel: '勿点：左侧工艺条目列表、右侧命能栏或下方工艺按钮',
+    supportsAutoLocate: false
+  }),
   'harvest.craft-button': Object.freeze({
     id: 'harvest.craft-button',
     diagram: 'harvest-craft-button',
-    title: '庄园工艺台「工艺」按钮取点示意图',
-    why: '请先在游戏中打开庄园工艺台并选中目标工艺条目，点在底部「工艺」按钮正中心；启动后助手会反复点击该按钮并读取装备词缀。',
-    doLabel: '正确：底部「工艺」按钮正中心',
-    dontLabel: '勿点：上方工艺条目列表或空白边框',
+    title: '花园工艺「工艺」按钮取点示意图',
+    why: '请先在游戏中打开花园工艺台并选中目标工艺条目，点在中间装备槽下方「工艺(非绑定)」按钮正中心；启动后助手会反复点击该按钮并读取装备词缀。',
+    doLabel: '正确：中间装备槽下方「工艺(非绑定)」按钮正中心',
+    dontLabel: '勿点：上方装备槽、左侧工艺条目列表或右侧命能栏',
     supportsAutoLocate: false
   })
 })
@@ -239,6 +248,7 @@ export function resolveCalibrationGuideMeta(key = '') {
   if (normalized === 'stash-grid.any') return CALIBRATION_GUIDE_ITEMS['stash-grid.root']
   if (normalized === 'combat.potion.health.position') return CALIBRATION_GUIDE_ITEMS['combat.potion.health']
   if (normalized === 'combat.potion.mana.position') return CALIBRATION_GUIDE_ITEMS['combat.potion.mana']
+  if (normalized === 'harvest.action-position') return CALIBRATION_GUIDE_ITEMS['harvest.craft-button']
   if (normalized.startsWith('currency.')) return CALIBRATION_GUIDE_ITEMS['currency.point']
   if (normalized.endsWith('.item-position') || normalized === 'item.position') {
     return CALIBRATION_GUIDE_ITEMS['item.position']

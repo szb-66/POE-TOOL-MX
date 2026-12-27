@@ -349,11 +349,15 @@ test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的
   }
 
   // 4. 魔物园执行坐标与做装拾取坐标元数据完整
-  for (const key of ['bestiary.click-point', 'item.position', 'essence.position', 'harvest.craft-button']) {
+  for (const key of ['bestiary.click-point', 'item.position', 'essence.position', 'harvest.item-position', 'harvest.craft-button']) {
     const meta = resolveCalibrationGuideMeta(key)
     assert.ok(meta && meta.title && meta.doLabel && meta.dontLabel, `calibrationGuideMeta 缺少 ${key} 定义`)
   }
+  assert.equal(resolveCalibrationGuideMeta('harvest.item-position')?.diagram, 'harvest-item-position')
+  assert.equal(resolveCalibrationGuideMeta('harvest.action-position')?.diagram, 'harvest-craft-button')
   assert.ok(visualSrc.includes("'bestiary-click-point':"), 'CalibrationVisualExample 应配置魔物园首张卡片实机坐标示例')
+  assert.ok(visualSrc.includes("'harvest-item-position':"), 'CalibrationVisualExample 应配置花园工艺被制作物品实机坐标示例')
+  assert.ok(visualSrc.includes("'harvest-craft-button':"), 'CalibrationVisualExample 应配置花园工艺按钮实机坐标示例')
 
   // 5. 重点视图接线校验
   const bagView = readRepo('src/domains/bag/BagView.vue')
@@ -361,6 +365,9 @@ test('全站手动框选与拾取坐标统一规范: 必须配可点击放大的
   assert.match(bagView, /<CalibrationVisualExample\s+guide-key="bestiary\.click-point"\s+variant="thumb"/)
   const faustusView = readRepo('src/domains/faustus/FaustusView.vue')
   assert.match(faustusView, /<TemplateCaptureConfigurationField[\s\S]*?faustusMerchantTitle[\s\S]*?show-guide/)
+  const specializedPanel = readRepo('src/domains/items/components/SpecializedCraftingPanel.vue')
+  assert.match(specializedPanel, /guide-key="kind === 'harvest' \? 'harvest\.item-position' : 'item\.position'"/)
+  assert.match(specializedPanel, /<CalibrationVisualExample\s+guide-key="harvest\.craft-button"\s+variant="thumb"/)
 
   const server = await withViteServer(t)
   const transformed = await server.transformRequest('/src/components/configuration/CalibrationVisualExample.vue')

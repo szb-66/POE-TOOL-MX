@@ -16,7 +16,7 @@
           <label class="form-label">被制作物品位置</label>
           <div class="coordinate-with-guide">
             <CoordinateConfigurationField :model-value="itemPosition" :loading="picking === 'item'" :disabled="Boolean(picking)" :pick-title="`抓取${title}被制作物品位置`" @update:model-value="updateItemPosition" @pick="pickCoordinate('item')" />
-            <CalibrationVisualExample guide-key="item.position" variant="thumb" />
+            <CalibrationVisualExample :guide-key="kind === 'harvest' ? 'harvest.item-position' : 'item.position'" variant="thumb" />
           </div>
         </div>
         <div v-if="kind === 'harvest'" class="form-item coordinate-item">

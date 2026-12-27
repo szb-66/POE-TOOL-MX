@@ -187,17 +187,7 @@
             </text>
           </svg>
 
-          <!-- 4. 庄园工艺台「工艺」按钮（矢量示意） -->
-          <svg v-else-if="meta.diagram === 'harvest-craft-button'" viewBox="0 0 240 132" class="calibration-svg is-large">
-            <rect x="16" y="6" width="208" height="120" rx="6" class="svg-panel" />
-            <rect x="26" y="14" width="188" height="62" rx="4" class="svg-zone-dont" />
-            <text x="120" y="48" text-anchor="middle" class="svg-label-dont">✕ 勿点上方工艺列表与边框</text>
-            <rect x="64" y="86" width="112" height="28" rx="4" class="svg-zone-do" />
-            <circle cx="120" cy="100" r="6" class="svg-zone-do" />
-            <text x="120" y="103" text-anchor="middle" class="svg-title-text">✓ 工艺按钮正中心</text>
-          </svg>
-
-          <!-- 5. 圣所地图/状态栏校准（矢量示意） -->
+          <!-- 4. 圣所地图/状态栏校准（矢量示意） -->
           <svg v-else viewBox="0 0 240 132" class="calibration-svg is-large">
             <rect x="8" y="4" width="224" height="124" rx="6" class="svg-panel" />
             <rect v-if="meta.diagram === 'sanctum-map-group'" x="20" y="12" width="200" height="104" rx="4" class="svg-zone-do" />
@@ -244,6 +234,7 @@ import bestiaryClickPointExample from '@/assets/images/title-calibration/bestiar
 import orbHealthExample from '@/assets/images/title-calibration/orb-health-example.webp'
 import orbManaExample from '@/assets/images/title-calibration/orb-mana-example.webp'
 import portalCenterExample from '@/assets/images/title-calibration/portal-center-example.webp'
+import harvestWorkbenchExample from '@/assets/images/title-calibration/harvest-workbench-example.webp'
 
 const REAL_VISUALS = Object.freeze({
   'stash-title': {
@@ -394,6 +385,24 @@ const REAL_VISUALS = Object.freeze({
     doBox: { left: '43.53%', top: '31.88%', width: '12.93%', height: '30.43%' },
     point: { left: '50.00%', top: '47.83%' },
     caption: '中文实机示例 · 瞄准角色上方蓝色传送门门洞中心（苍翠藏身处）'
+  },
+  'harvest-item-position': {
+    src: harvestWorkbenchExample,
+    alt: '流放之路 1 花园工艺台中间待制作装备槽正中心中文实机示例',
+    shape: 'wide',
+    wide: true,
+    doBox: { left: '69.59%', top: '36.49%', width: '11.47%', height: '37.54%' },
+    point: { left: '75.32%', top: '55.26%' },
+    caption: '中文实机示例 · 瞄准花园工艺台中间装备槽内待制作物品正中心'
+  },
+  'harvest-craft-button': {
+    src: harvestWorkbenchExample,
+    alt: '流放之路 1 花园工艺台「工艺(非绑定)」按钮正中心中文实机示例',
+    shape: 'wide',
+    wide: true,
+    doBox: { left: '68.18%', top: '78.60%', width: '14.29%', height: '7.19%' },
+    point: { left: '75.32%', top: '82.19%' },
+    caption: '中文实机示例 · 瞄准中间装备槽下方「工艺(非绑定)」按钮正中心'
   }
 })
 
