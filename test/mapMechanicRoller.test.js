@@ -9488,9 +9488,9 @@ s_auto_default = mmr.MapMechanicRollerSession(
     {'preset': preset, 'automation_timing_mode': 'auto', 'operation_delay_ms': 40, 'fixed_timing': {'button_hold_ms': 15, 'release_settle_ms': 10}},
     stop_event=threading.Event(),
 )
-assert round(s_auto_default.operation_delay_sec * 1000, 1) == 20.0, s_auto_default.operation_delay_sec
-assert round(s_auto_default.button_hold_sec * 1000, 1) == 15.0, s_auto_default.button_hold_sec
-assert round(s_auto_default.release_settle_sec * 1000, 1) == 15.0, s_auto_default.release_settle_sec
+assert round(s_auto_default.operation_delay_sec * 1000, 1) == 65.0, s_auto_default.operation_delay_sec
+assert round(s_auto_default.button_hold_sec * 1000, 1) == 30.0, s_auto_default.button_hold_sec
+assert round(s_auto_default.release_settle_sec * 1000, 1) == 50.0, s_auto_default.release_settle_sec
 
 s_auto_aggressive = mmr.MapMechanicRollerSession(
     {
@@ -9502,9 +9502,9 @@ s_auto_aggressive = mmr.MapMechanicRollerSession(
     },
     stop_event=threading.Event(),
 )
-assert round(s_auto_aggressive.operation_delay_sec * 1000, 1) == 20.0, s_auto_aggressive.operation_delay_sec
-assert round(s_auto_aggressive.button_hold_sec * 1000, 1) == 12.0, s_auto_aggressive.button_hold_sec
-assert round(s_auto_aggressive.release_settle_sec * 1000, 1) == 15.0, s_auto_aggressive.release_settle_sec
+assert round(s_auto_aggressive.operation_delay_sec * 1000, 1) == 65.0, s_auto_aggressive.operation_delay_sec
+assert round(s_auto_aggressive.button_hold_sec * 1000, 1) == 30.0, s_auto_aggressive.button_hold_sec
+assert round(s_auto_aggressive.release_settle_sec * 1000, 1) == 50.0, s_auto_aggressive.release_settle_sec
 
 s_manual_aggressive = mmr.MapMechanicRollerSession(
     {
@@ -9515,9 +9515,15 @@ s_manual_aggressive = mmr.MapMechanicRollerSession(
     },
     stop_event=threading.Event(),
 )
-assert round(s_manual_aggressive.operation_delay_sec * 1000, 1) == 18.0
-assert round(s_manual_aggressive.button_hold_sec * 1000, 1) == 12.0
-assert round(s_manual_aggressive.release_settle_sec * 1000, 1) == 15.0
+assert round(s_manual_aggressive.operation_delay_sec * 1000, 1) == 36.0
+assert round(s_manual_aggressive.button_hold_sec * 1000, 1) == 30.0
+assert round(s_manual_aggressive.release_settle_sec * 1000, 1) == 25.0
+# 发生移位（>6px）且带避让移鼠时，_resolve_click_timings 自动拉齐至 65/30/50ms
+hm_mv, km_mv, dm_mv = s_manual_aggressive._resolve_click_timings(move_dist_px=120.0, will_park=True)
+assert round(hm_mv * 1000, 1) == 65.0 and round(km_mv * 1000, 1) == 30.0 and round(dm_mv * 1000, 1) == 50.0
+# 未移位（<=6px）且无避让移鼠时允许紧凑下探至 36/30/25ms
+hm_st, km_st, dm_st = s_manual_aggressive._resolve_click_timings(move_dist_px=2.0, will_park=False)
+assert round(hm_st * 1000, 1) == 36.0 and round(km_st * 1000, 1) == 30.0 and round(dm_st * 1000, 1) == 25.0
 
 s_manual_conservative = mmr.MapMechanicRollerSession(
     {
@@ -9718,15 +9724,15 @@ def e_is_nudge(ev, pt):
 
 auto_default_t = run_timeline_case(
     {'automation_timing_mode': 'auto', 'operation_delay_ms': 40, 'fixed_timing': {'button_hold_ms': 15, 'release_settle_ms': 10}},
-    expect_hover_ms=20.0, expect_hold_ms=15.0, expect_dwell_ms=15.0, vdesk=(0, 0, 7680, 2160),
+    expect_hover_ms=65.0, expect_hold_ms=30.0, expect_dwell_ms=50.0, vdesk=(0, 0, 7680, 2160),
 )
 auto_aggr_t = run_timeline_case(
     {'automation_timing_mode': 'auto', 'operation_delay_ms': 0, 'adaptive_profile': {'stableMoveDelayMs': 10}, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
-    expect_hover_ms=20.0, expect_hold_ms=12.0, expect_dwell_ms=15.0, vdesk=(-3840, 0, 7680, 2160),
+    expect_hover_ms=65.0, expect_hold_ms=30.0, expect_dwell_ms=50.0, vdesk=(-3840, 0, 7680, 2160),
 )
 manual_aggr_t = run_timeline_case(
     {'automation_timing_mode': 'manual', 'operation_delay_ms': 0, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
-    expect_hover_ms=18.0, expect_hold_ms=12.0, expect_dwell_ms=15.0, vdesk=(0, 0, 3840, 2160),
+    expect_hover_ms=65.0, expect_hold_ms=30.0, expect_dwell_ms=50.0, vdesk=(0, 0, 3840, 2160),
 )
 
 # --- 3. F1 回退同标志 mouse_event + 偏差 SetCursorPos 校准 + 无参 hover_nudger 桩兼容 + 异常必抬键 ---
@@ -9894,7 +9900,7 @@ for custom_kind in ('f11', 'alt_tab'):
     mmr.time.sleep = lambda _s: None
     try:
         def custom_click(h, d):
-            assert h >= 0.012 and d >= 0.015, (h, d)
+            assert h >= 0.030 and d >= 0.050, (h, d)
             if custom_kind == 'f11':
                 ev_c.set()
             else:
@@ -9949,11 +9955,11 @@ h0, k0, d0 = s_auto_default._resolve_click_timings(stagnant_streak=0)
 h1, k1, d1 = s_auto_default._resolve_click_timings(stagnant_streak=1)
 h2, k2, d2 = s_auto_default._resolve_click_timings(stagnant_streak=2)
 h5, k5, d5 = s_auto_default._resolve_click_timings(stagnant_streak=5)
-assert round(h0 * 1000, 1) == 20.0 and round(d0 * 1000, 1) == 15.0
-assert round(h1 * 1000, 1) == 45.0 and round(d1 * 1000, 1) == 30.0
-assert round(h2 * 1000, 1) == 70.0 and round(d2 * 1000, 1) == 45.0
-assert round(h5 * 1000, 1) == 95.0 and round(d5 * 1000, 1) == 60.0
-assert k0 == k1 == k2 == k5 == 0.015
+assert round(h0 * 1000, 1) == 65.0 and round(d0 * 1000, 1) == 50.0
+assert round(h1 * 1000, 1) == 90.0 and round(d1 * 1000, 1) == 65.0
+assert round(h2 * 1000, 1) == 115.0 and round(d2 * 1000, 1) == 80.0
+assert round(h5 * 1000, 1) == 140.0 and round(d5 * 1000, 1) == 95.0
+assert k0 == k1 == k2 == k5 == 0.030
 
 print(json.dumps({
     'ok': True,

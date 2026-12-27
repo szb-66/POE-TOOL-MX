@@ -2654,7 +2654,7 @@ def _run_host_step(seq, expected_cursor):
         'allowedBounds': [850, 400, 1000, 520],
         'windowGen': {'hwnd': 7777, 'pid': 4321, 'processCreatedAt': '133800000000000000', 'clientRect': {'left': 0, 'top': 0, 'width': 1920, 'height': 1080}, 'dpi': 168},
         'frameRemainingMs': 1200,
-        'timing': {'hoverSettleMs': 18, 'clickHoldMs': 12, 'postClickDwellMs': 15},
+        'timing': {'hoverSettleMs': 65, 'clickHoldMs': 30, 'postClickDwellMs': 50},
         'stopOnMouseMove': True,
         'mouseMoveThresholdPx': 28,
         'expectedCursor': expected_cursor,

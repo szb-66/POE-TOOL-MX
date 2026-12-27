@@ -98,24 +98,35 @@ _MODIFIER_VKS = (_VK_MENU, _VK_CONTROL, _VK_SHIFT)
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _NORMAL_PRIORITY_CLASS = 0x00000020
 
-# 玩法洗词点击通货紧凑可靠时序底线：
-# 保持单步点击（悬停 + 按下 + 释放驻留）总计 ~45~50ms（满足 >=2 次/秒 高速连点），
-# 同时确保 PoE1 UI Hit-Test 稳定响应；若偶发停滞（stagnant_streak > 0）再自动保守退避加时。
-MIN_CURRENCY_HOVER_SETTLE_MS = 18.0
-DEFAULT_CURRENCY_HOVER_SETTLE_MS = 20.0
+# 玩法洗词点击通货可靠时序底线（彻底消除 60Hz 帧边界双向竞态导致人物往左上角避让点行走）：
+# - 点前悬停：发生移位（含从左上角避让点移回通货槽，move_dist > 6px）>= 65ms；确实未移位（<= 6px）>= 36ms；
+# - 左键按住 >= 30ms，保证按下与抬起跨帧分离不被吞键；
+# - 点后驻留：在调用任何 park 避让移鼠前强制 >= 50ms（覆盖 3 个完整 60Hz 帧），无避让移鼠 >= 25ms；
+# - 若偶发停滞（stagnant_streak > 0）再自动保守退避加时。
+CURRENCY_MOVE_HOVER_DIST_THRESHOLD_PX = 6.0
+MIN_CURRENCY_HOVER_STATIONARY_MS = 36.0
+MIN_CURRENCY_HOVER_MOVED_MS = 65.0
+MIN_CURRENCY_HOVER_SETTLE_MS = MIN_CURRENCY_HOVER_MOVED_MS
+DEFAULT_CURRENCY_HOVER_SETTLE_MS = 65.0
 MAX_CURRENCY_HOVER_SETTLE_MS = 1000.0
-MIN_CURRENCY_CLICK_HOLD_MS = 12.0
+MIN_CURRENCY_CLICK_HOLD_MS = 30.0
 MAX_CURRENCY_CLICK_HOLD_MS = 300.0
-MIN_CURRENCY_POST_CLICK_DWELL_MS = 15.0
+MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_MS = 25.0
+MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_MS = 50.0
+MIN_CURRENCY_POST_CLICK_DWELL_MS = MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_MS
 MAX_CURRENCY_POST_CLICK_DWELL_MS = 500.0
 STAGNANT_HOVER_BACKOFF_STEP_MS = 25.0
 STAGNANT_DWELL_BACKOFF_STEP_MS = 15.0
 MAX_STAGNANT_TIMING_BACKOFF_LEVEL = 3
 
+MIN_CURRENCY_HOVER_STATIONARY_SEC = MIN_CURRENCY_HOVER_STATIONARY_MS / 1000.0
+MIN_CURRENCY_HOVER_MOVED_SEC = MIN_CURRENCY_HOVER_MOVED_MS / 1000.0
 MIN_CURRENCY_HOVER_SETTLE_SEC = MIN_CURRENCY_HOVER_SETTLE_MS / 1000.0
 MAX_CURRENCY_HOVER_SETTLE_SEC = MAX_CURRENCY_HOVER_SETTLE_MS / 1000.0
 MIN_CURRENCY_CLICK_HOLD_SEC = MIN_CURRENCY_CLICK_HOLD_MS / 1000.0
 MAX_CURRENCY_CLICK_HOLD_SEC = MAX_CURRENCY_CLICK_HOLD_MS / 1000.0
+MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_SEC = MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_MS / 1000.0
+MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_SEC = MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_MS / 1000.0
 MIN_CURRENCY_POST_CLICK_DWELL_SEC = MIN_CURRENCY_POST_CLICK_DWELL_MS / 1000.0
 MAX_CURRENCY_POST_CLICK_DWELL_SEC = MAX_CURRENCY_POST_CLICK_DWELL_MS / 1000.0
 STAGNANT_HOVER_BACKOFF_STEP_SEC = STAGNANT_HOVER_BACKOFF_STEP_MS / 1000.0
@@ -290,7 +301,7 @@ def _sleep_short_steps(duration_sec: float, *, stop_event: threading.Event | Non
         t0 = time.monotonic()
         time.sleep(step)
         elapsed = max(0.0, time.monotonic() - t0)
-        remaining -= max(step, elapsed)
+        remaining -= elapsed if elapsed > 0.0 else step
     return not (stop_event is not None and stop_event.is_set())
 
 
@@ -307,7 +318,7 @@ def _send_left_click(
     hold_sec = min(MAX_CURRENCY_CLICK_HOLD_SEC, max(MIN_CURRENCY_CLICK_HOLD_SEC, float(hold_seconds or 0.0)))
     dwell_sec = min(
         MAX_CURRENCY_POST_CLICK_DWELL_SEC,
-        max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, float(release_settle_seconds or 0.0)),
+        max(MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_SEC, float(release_settle_seconds or 0.0)),
     )
     api.user32.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     try:
@@ -860,7 +871,7 @@ class LocalCancellableStepExecutor:
             t0 = time.monotonic()
             time.sleep(step)
             elapsed = max(0.0, time.monotonic() - t0)
-            remaining -= max(step, elapsed)
+            remaining -= elapsed if elapsed > 0.0 else step
         if self.is_cancelled():
             return False, "user_stopped", "已手动停止"
         ok_g, g_code, g_msg = self.guard_checker()
@@ -969,14 +980,43 @@ class LocalCancellableStepExecutor:
                 receipt.final_cursor = self.cursor_getter()
                 return receipt
 
-            # 2. 移入目标坐标并执行悬停落稳（分段监控急停/移鼠/失焦）
+            # 2. 移入目标坐标并执行悬停落稳（分段监控急停/移鼠/失焦；按实际移位距离强制保护 hover 底线）
+            pre_move_cur = self.cursor_getter()
+            move_dist_px = (
+                math.hypot(int(req.target_x) - int(pre_move_cur[0]), int(req.target_y) - int(pre_move_cur[1]))
+                if pre_move_cur is not None
+                else float("inf")
+            )
+            min_hover_sec = (
+                MIN_CURRENCY_HOVER_MOVED_SEC
+                if move_dist_px > CURRENCY_MOVE_HOVER_DIST_THRESHOLD_PX
+                else MIN_CURRENCY_HOVER_STATIONARY_SEC
+            )
+            effective_hover_sec = min(
+                MAX_CURRENCY_HOVER_SETTLE_SEC,
+                max(min_hover_sec, float(req.hover_settle_sec or 0.0)),
+            )
+            has_park = req.park_x is not None and req.park_y is not None
+            min_dwell_sec = (
+                MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_SEC
+                if has_park
+                else MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_SEC
+            )
+            effective_dwell_sec = min(
+                MAX_CURRENCY_POST_CLICK_DWELL_SEC,
+                max(min_dwell_sec, float(req.post_click_dwell_sec or 0.0)),
+            )
+            effective_hold_sec = min(
+                MAX_CURRENCY_CLICK_HOLD_SEC,
+                max(MIN_CURRENCY_CLICK_HOLD_SEC, float(req.click_hold_sec or 0.0)),
+            )
             moved_ok, m_code, m_msg = self.move_helper(req.target_x, req.target_y, req.nudge_hover)
             if not moved_ok:
                 receipt.error_code = m_code or "runtime_error"
                 receipt.error_message = m_msg or "移动鼠标到目标失败，已安全停止"
                 return receipt
 
-            ok_h, h_code, h_msg = self._sleep_guard_phase(req.hover_settle_sec)
+            ok_h, h_code, h_msg = self._sleep_guard_phase(effective_hover_sec)
             if not ok_h:
                 receipt.error_code = h_code
                 receipt.error_message = h_msg
@@ -1029,7 +1069,7 @@ class LocalCancellableStepExecutor:
                     receipt.error_code = "runtime_error"
                     receipt.error_message = "发送鼠标左键点击失败（Win32 API 不可用），已安全停止"
                     return receipt
-                hold_sec = min(MAX_CURRENCY_CLICK_HOLD_SEC, max(MIN_CURRENCY_CLICK_HOLD_SEC, float(req.click_hold_sec or 0.0)))
+                hold_sec = effective_hold_sec
                 with self._lock:
                     if self._cancelled or self.stop_event.is_set():
                         receipt.cancelled = True
@@ -1059,7 +1099,7 @@ class LocalCancellableStepExecutor:
                     receipt.error_message = "已手动停止"
                     receipt.final_cursor = self.cursor_getter()
                     return receipt
-                ok_d, d_code, d_msg = self._sleep_guard_phase(req.post_click_dwell_sec)
+                ok_d, d_code, d_msg = self._sleep_guard_phase(effective_dwell_sec)
                 if not ok_d:
                     receipt.error_code = d_code
                     receipt.error_message = d_msg
@@ -1081,7 +1121,7 @@ class LocalCancellableStepExecutor:
                     receipt.state = STEP_STATE_PRESSED
                     receipt.pressed_at = time.monotonic()
                 try:
-                    click_ok = self.click_sender(req.click_hold_sec, req.post_click_dwell_sec)
+                    click_ok = self.click_sender(effective_hold_sec, effective_dwell_sec)
                 finally:
                     with self._lock:
                         self._button_down = False
@@ -1467,8 +1507,26 @@ class RemoteHostStepExecutor:
                 receipt.error_message = "目标坐标超出裁剪后的合法槽位边界，拒绝派发"
                 return receipt
 
+            expected_cur = self.expected_cursor_getter()
+            pre_move_cur = self.cursor_getter() or expected_cur
+            move_dist_px = (
+                math.hypot(int(req.target_x) - int(pre_move_cur[0]), int(req.target_y) - int(pre_move_cur[1]))
+                if pre_move_cur is not None
+                else float("inf")
+            )
+            min_hover_ms = (
+                MIN_CURRENCY_HOVER_MOVED_MS
+                if move_dist_px > CURRENCY_MOVE_HOVER_DIST_THRESHOLD_PX
+                else MIN_CURRENCY_HOVER_STATIONARY_MS
+            )
+            has_park = req.action_type == "click_currency" and req.park_x is not None and req.park_y is not None
+            min_dwell_ms = (
+                MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_MS
+                if has_park
+                else MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_MS
+            )
             hover_ms = (
-                min(MAX_CURRENCY_HOVER_SETTLE_MS, max(MIN_CURRENCY_HOVER_SETTLE_MS, float(req.hover_settle_sec) * 1000.0))
+                min(MAX_CURRENCY_HOVER_SETTLE_MS, max(min_hover_ms, float(req.hover_settle_sec) * 1000.0))
                 if req.action_type in ("click_currency", "trigger_body")
                 else 0.0
             )
@@ -1478,12 +1536,10 @@ class RemoteHostStepExecutor:
                 else 0.0
             )
             dwell_ms = (
-                min(MAX_CURRENCY_POST_CLICK_DWELL_MS, max(MIN_CURRENCY_POST_CLICK_DWELL_MS, float(req.post_click_dwell_sec) * 1000.0))
+                min(MAX_CURRENCY_POST_CLICK_DWELL_MS, max(min_dwell_ms, float(req.post_click_dwell_sec) * 1000.0))
                 if req.action_type in ("click_currency", "trigger_body")
                 else 0.0
             )
-
-            expected_cur = self.expected_cursor_getter()
             raw_created = wgen.get("processCreatedAt")
             try:
                 created_int = (
@@ -2384,12 +2440,13 @@ class MapMechanicRollerSession:
         fixed = self.config.get("fixed_timing") or {}
         op_delay_ms = _parse_nonneg_float(self.config.get("operation_delay_ms"), DEFAULT_CURRENCY_HOVER_SETTLE_MS)
         btn_ms = _parse_nonneg_float(fixed.get("button_hold_ms"), MIN_CURRENCY_CLICK_HOLD_MS)
-        rel_ms = _parse_nonneg_float(fixed.get("release_settle_ms"), MIN_CURRENCY_POST_CLICK_DWELL_MS)
+        rel_ms = _parse_nonneg_float(fixed.get("release_settle_ms"), MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_MS)
         automation_timing_mode = resolve_automation_timing_mode(self.config, default="manual")
-        if automation_timing_mode == "auto":
+        self._is_auto_timing_mode = automation_timing_mode == "auto"
+        if self._is_auto_timing_mode:
             self.operation_delay_sec = min(
                 MAX_CURRENCY_HOVER_SETTLE_SEC,
-                max(MIN_CURRENCY_HOVER_SETTLE_SEC, DEFAULT_CURRENCY_HOVER_SETTLE_MS / 1000.0),
+                max(MIN_CURRENCY_HOVER_MOVED_SEC, DEFAULT_CURRENCY_HOVER_SETTLE_MS / 1000.0),
             )
             self.button_hold_sec = min(
                 MAX_CURRENCY_CLICK_HOLD_SEC,
@@ -2397,12 +2454,12 @@ class MapMechanicRollerSession:
             )
             self.release_settle_sec = min(
                 MAX_CURRENCY_POST_CLICK_DWELL_SEC,
-                max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, rel_ms / 1000.0),
+                max(MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_SEC, rel_ms / 1000.0),
             )
         else:
             self.operation_delay_sec = min(
                 MAX_CURRENCY_HOVER_SETTLE_SEC,
-                max(MIN_CURRENCY_HOVER_SETTLE_SEC, op_delay_ms / 1000.0),
+                max(MIN_CURRENCY_HOVER_STATIONARY_SEC, op_delay_ms / 1000.0),
             )
             self.button_hold_sec = min(
                 MAX_CURRENCY_CLICK_HOLD_SEC,
@@ -2410,7 +2467,7 @@ class MapMechanicRollerSession:
             )
             self.release_settle_sec = min(
                 MAX_CURRENCY_POST_CLICK_DWELL_SEC,
-                max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, rel_ms / 1000.0),
+                max(MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_SEC, rel_ms / 1000.0),
             )
 
         self.expected_cursor: tuple[int, int] | None = None
@@ -2659,22 +2716,43 @@ class MapMechanicRollerSession:
         """急停/撤销当前在途单步动作，取消生效后零新增按下。"""
         self.step_executor.cancel()
 
-    def _resolve_click_timings(self, *, stagnant_streak: int = 0) -> tuple[float, float, float]:
-        """计算单次点击的 (悬停落稳, 按键保持, 释放后驻留) 秒数；遇停滞轮次自动保守退避，且严格受上下限保护。"""
+    def _resolve_click_timings(
+        self,
+        *,
+        stagnant_streak: int = 0,
+        move_dist_px: float | None = None,
+        will_park: bool = True,
+    ) -> tuple[float, float, float]:
+        """计算单次点击的 (悬停落稳, 按键保持, 释放后驻留) 秒数；按移位距离与是否避让移鼠严格守底线，遇停滞轮次自动保守退避。"""
         level = max(0, min(MAX_STAGNANT_TIMING_BACKOFF_LEVEL, int(stagnant_streak or 0)))
+        stationary = move_dist_px is not None and float(move_dist_px) <= CURRENCY_MOVE_HOVER_DIST_THRESHOLD_PX
+        min_hover = MIN_CURRENCY_HOVER_STATIONARY_SEC if stationary else MIN_CURRENCY_HOVER_MOVED_SEC
+        base_hover = (
+            MIN_CURRENCY_HOVER_STATIONARY_SEC
+            if (stationary and self._is_auto_timing_mode)
+            else float(self.operation_delay_sec)
+        )
         hover_settle = min(
             MAX_CURRENCY_HOVER_SETTLE_SEC,
-            max(MIN_CURRENCY_HOVER_SETTLE_SEC, float(self.operation_delay_sec))
-            + level * STAGNANT_HOVER_BACKOFF_STEP_SEC,
+            max(min_hover, base_hover) + level * STAGNANT_HOVER_BACKOFF_STEP_SEC,
         )
         click_hold = min(
             MAX_CURRENCY_CLICK_HOLD_SEC,
             max(MIN_CURRENCY_CLICK_HOLD_SEC, float(self.button_hold_sec)),
         )
+        min_dwell = (
+            MIN_CURRENCY_POST_CLICK_DWELL_BEFORE_PARK_SEC
+            if will_park
+            else MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_SEC
+        )
+        base_dwell = (
+            MIN_CURRENCY_POST_CLICK_DWELL_NO_PARK_SEC
+            if ((not will_park) and self._is_auto_timing_mode)
+            else float(self.release_settle_sec)
+        )
         post_click_dwell = min(
             MAX_CURRENCY_POST_CLICK_DWELL_SEC,
-            max(MIN_CURRENCY_POST_CLICK_DWELL_SEC, float(self.release_settle_sec))
-            + level * STAGNANT_DWELL_BACKOFF_STEP_SEC,
+            max(min_dwell, base_dwell) + level * STAGNANT_DWELL_BACKOFF_STEP_SEC,
         )
         return hover_settle, click_hold, post_click_dwell
 
@@ -2702,7 +2780,7 @@ class MapMechanicRollerSession:
             t0 = time.monotonic()
             time.sleep(step)
             elapsed = max(0.0, time.monotonic() - t0)
-            remaining -= max(step, elapsed)
+            remaining -= elapsed if elapsed > 0.0 else step
         return self._check_click_guards()
 
     def _dispatch_left_click_with_dwell(
@@ -2746,8 +2824,16 @@ class MapMechanicRollerSession:
         """经由单步可取消执行接口执行完整安全的通货点击时序（严格原始帧硬截止不续期、临按下前复验、取消优先、必释放）。"""
         self._last_click_dispatched = False
         self._last_press_monotonic = None
+        cur_before_click = self.cursor_getter()
+        move_dist_px = (
+            math.hypot(int(click_x) - int(cur_before_click[0]), int(click_y) - int(cur_before_click[1]))
+            if cur_before_click is not None
+            else None
+        )
         hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings(
-            stagnant_streak=stagnant_streak
+            stagnant_streak=stagnant_streak,
+            move_dist_px=move_dist_px,
+            will_park=True,
         )
         now = time.monotonic()
         cap_at = float(frame_captured_at) if frame_captured_at is not None else now
@@ -3497,7 +3583,16 @@ class MapMechanicRollerSession:
 
         trigger_abs_x, trigger_abs_y = point
         self._last_click_dispatched = False
-        hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings()
+        cur_before_trig = self.cursor_getter()
+        trig_move_dist = (
+            math.hypot(int(trigger_abs_x) - int(cur_before_trig[0]), int(trigger_abs_y) - int(cur_before_trig[1]))
+            if cur_before_trig is not None
+            else None
+        )
+        hover_settle_sec, click_hold_sec, post_click_dwell_sec = self._resolve_click_timings(
+            move_dist_px=trig_move_dist,
+            will_park=False,
+        )
         now = time.monotonic()
         cap_at = float(frame_captured_at) if frame_captured_at is not None else now
         deadline = cap_at + max(0.25, DEFAULT_FRAME_TTL_MS / 1000.0)

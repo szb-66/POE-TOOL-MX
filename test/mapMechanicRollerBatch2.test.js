@@ -1897,3 +1897,280 @@ print(json.dumps({"ok": True, "downs": api.downs}))
     }
   }
 })
+
+test('Batch2 #12: 防左上角避让行走双向竞态回归（严格顺序 set_cursor_pos->nudge->hover>=65ms->LEFTDOWN->hold>=30ms->LEFTUP->dwell>=50ms->park 与 parkPos 多轮往返 0 误报 mouse_moved）', () => {
+  const res = runPy(`
+import ctypes, importlib.util, json, sys, threading, time, types, uuid
+spec = importlib.util.spec_from_file_location("host", ${JSON.stringify(HOST_PY)})
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import map_mechanic_roller as mmr
+import poe_runtime_common as common
+
+# === Part 1: host.py MechanicStepExecutor 真实时钟顺序、底线保护与 parkPos 多轮往返 0 误报 mouse_moved ===
+PARK_POS = (1180, 620)
+TARGET_POS = (1860, 1072)
+
+class TimedHostApi:
+    def __init__(self, start_pos=PARK_POS, *, simulate_dpi_offset=False):
+        self.cursor = start_pos
+        self.simulate_dpi_offset = simulate_dpi_offset
+        self.events = []
+        self.fg = {
+            "ok": True, "hwnd": 9001, "pid": 4321, "processCreatedAt": 134428199780071985,
+            "title": "流放之路", "processName": "pathofexile_x64.exe", "isGameWindow": True,
+            "clientRect": {"left": 0, "top": 0, "width": 3840, "height": 2160}, "dpi": 168,
+        }
+    def inspect_foreground_window(self):
+        return dict(self.fg)
+    def get_cursor_pos(self):
+        return self.cursor
+    def set_cursor_pos(self, x, y):
+        dx = 2 if self.simulate_dpi_offset else 0
+        dy = -1 if self.simulate_dpi_offset else 0
+        self.cursor = (int(x) + dx, int(y) + dy)
+        self.events.append(("set_cursor_pos", time.monotonic(), (int(x), int(y)), self.cursor))
+        return True
+    def nudge_mouse_hover(self, x, y):
+        self.events.append(("nudge_mouse_hover", time.monotonic(), (int(x), int(y)), self.cursor))
+        return True
+    def mouse_left_down(self):
+        self.events.append(("left_down", time.monotonic(), self.cursor, self.cursor))
+    def mouse_left_up(self):
+        self.events.append(("left_up", time.monotonic(), self.cursor, self.cursor))
+
+api_h = TimedHostApi(PARK_POS, simulate_dpi_offset=True)
+receipts_h = []
+ev_h = threading.Event()
+sess_h = host.AutomationHostSession(${JSON.stringify(SCRIPTS_DIR)}, mechanic_input_api=api_h)
+class _ChH:
+    def send(self, m):
+        if m.get("type") == "mechanic-step-receipt":
+            receipts_h.append(m)
+            ev_h.set()
+sess_h.channel = _ChH()
+
+def run_h_step(seq, *, target=TARGET_POS, park=PARK_POS, action="click_currency", timing=None, expected_cursor=None):
+    ev_h.clear()
+    sess_h._handle_mechanic_step_execute({
+        "type": "mechanic-step-execute",
+        "requestId": str(uuid.uuid4()),
+        "protocolVersion": 1,
+        "sessionId": "sess-anti-walk",
+        "generation": 1,
+        "seq": seq,
+        "action": action,
+        "currencyKey": "chaos" if action == "click_currency" else "",
+        "target": {"x": target[0], "y": target[1]},
+        "park": ({"x": park[0], "y": park[1]} if park is not None else None),
+        "allowedBounds": [target[0] - 80, target[1] - 80, target[0] + 80, target[1] + 80],
+        "windowGen": {
+            "hwnd": 9001, "pid": 4321, "processCreatedAt": "134428199780071985",
+            "processCreatedAtAvailable": True,
+            "clientRect": {"left": 0, "top": 0, "width": 3840, "height": 2160}, "dpi": 168,
+        },
+        "frameRemainingMs": 1500,
+        "timing": timing or {"hoverSettleMs": 65, "clickHoldMs": 30, "postClickDwellMs": 50},
+        "stopOnMouseMove": True,
+        "mouseMoveThresholdPx": 28,
+        "expectedCursor": expected_cursor,
+        "nudgeHover": True,
+    })
+    assert ev_h.wait(timeout=4.0), f"receipt timeout seq={seq}"
+    return receipts_h[-1]
+
+# 1a. 协议层拒绝低底线时序 (18/12/15ms)
+for bad_t in (
+    {"hoverSettleMs": 18, "clickHoldMs": 30, "postClickDwellMs": 50},
+    {"hoverSettleMs": 65, "clickHoldMs": 12, "postClickDwellMs": 50},
+    {"hoverSettleMs": 65, "clickHoldMs": 30, "postClickDwellMs": 15},
+):
+    r_bad = run_h_step(1, timing=bad_t, expected_cursor={"x": PARK_POS[0], "y": PARK_POS[1]})
+    assert r_bad["state"] == "not_dispatched" and r_bad["errorCode"] == "INVALID_TIMING", (bad_t, r_bad)
+assert len(api_h.events) == 0
+
+# 1b. 从 parkPos 往返通货槽连点 4 轮（第 1 轮故意传入较低合法值 36/30/25ms，验证 host.py 仍硬保 moved>=65ms / hold>=30ms / park前dwell>=50ms）
+# 同时全程 stopOnMouseMove=True + 4K DPI 偏移，验证 0 次误报 mouse_moved！
+cur_expected = {"x": PARK_POS[0], "y": PARK_POS[1]}
+host_rounds = []
+for seq_i in range(1, 5):
+    ev_start_idx = len(api_h.events)
+    req_timing = {"hoverSettleMs": 36, "clickHoldMs": 30, "postClickDwellMs": 25} if seq_i == 1 else {"hoverSettleMs": 65, "clickHoldMs": 30, "postClickDwellMs": 50}
+    rec = run_h_step(seq_i, timing=req_timing, expected_cursor=cur_expected)
+    assert rec["state"] == "parked" and rec["dispatchedPress"] is True and not rec["errorCode"], (seq_i, rec)
+    step_evs = api_h.events[ev_start_idx:]
+    names = [e[0] for e in step_evs]
+    assert names == [
+        "set_cursor_pos", "nudge_mouse_hover", "left_down", "left_up", "set_cursor_pos", "nudge_mouse_hover"
+    ], f"顺序异常 seq={seq_i}: {step_evs}"
+    assert step_evs[0][2] == TARGET_POS and step_evs[1][2] == TARGET_POS
+    assert step_evs[4][2] == PARK_POS and step_evs[5][2] == PARK_POS
+    hover_ms = (step_evs[2][1] - step_evs[1][1]) * 1000.0
+    hold_ms = (step_evs[3][1] - step_evs[2][1]) * 1000.0
+    dwell_ms = (step_evs[4][1] - step_evs[3][1]) * 1000.0
+    assert hover_ms >= 64.0, f"moved hover 过短 seq={seq_i}: {hover_ms:.2f}ms"
+    assert hold_ms >= 29.0, f"hold 过短 seq={seq_i}: {hold_ms:.2f}ms"
+    assert dwell_ms >= 49.0, f"park 前 dwell 过短 seq={seq_i}: {dwell_ms:.2f}ms"
+    host_rounds.append({"seq": seq_i, "hoverMs": round(hover_ms, 1), "holdMs": round(hold_ms, 1), "dwellMs": round(dwell_ms, 1)})
+    cur_expected = rec["finalCursor"]
+
+# 1c. 确实未移位 (<=6px) 时允许 >=36ms hover；无 park（trigger_body）时允许 >=25ms dwell
+api_h.cursor = (TARGET_POS[0] + 2, TARGET_POS[1] - 2)
+ev_st_idx = len(api_h.events)
+rec_st = run_h_step(
+    5,
+    action="trigger_body",
+    target=TARGET_POS,
+    park=None,
+    timing={"hoverSettleMs": 36, "clickHoldMs": 30, "postClickDwellMs": 25},
+    expected_cursor={"x": api_h.cursor[0], "y": api_h.cursor[1]},
+)
+assert rec_st["state"] == "released" and rec_st["dispatchedPress"] is True, rec_st
+st_evs = api_h.events[ev_st_idx:]
+assert [e[0] for e in st_evs] == ["set_cursor_pos", "nudge_mouse_hover", "left_down", "left_up"], st_evs
+st_hover_ms = (st_evs[2][1] - st_evs[1][1]) * 1000.0
+st_hold_ms = (st_evs[3][1] - st_evs[2][1]) * 1000.0
+assert st_hover_ms >= 35.0 and st_hold_ms >= 29.0, (st_hover_ms, st_hold_ms)
+sess_h.mechanic_executor.close()
+
+# === Part 2: map_mechanic_roller.py 本地执行器 + RemoteHostStepExecutor 严格顺序、底线与多轮往返 0 误报 mouse_moved ===
+local_trace = []
+local_cur = {"p": PARK_POS}
+fake_now = {"t": 100.0}
+bounds_4k = {"left": 0, "top": 0, "right": 3840, "bottom": 2160}
+win_gen_4k = {
+    "hwnd": 9001, "pid": 4321, "processCreatedAt": 134428199780071985,
+    "clientLeft": 0, "clientTop": 0, "clientWidth": 3840, "clientHeight": 2160, "dpi": 168,
+}
+
+class LocalFakeUser32:
+    def GetSystemMetrics(self, idx):
+        return {common.SM_XVIRTUALSCREEN: 0, common.SM_YVIRTUALSCREEN: 0, common.SM_CXVIRTUALSCREEN: 3840, common.SM_CYVIRTUALSCREEN: 2160}[int(idx)]
+    def GetCursorPos(self, p_pt):
+        pt = ctypes.cast(p_pt, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+        pt.x, pt.y = local_cur["p"]
+        return 1
+    def SetCursorPos(self, x, y):
+        local_cur["p"] = (int(x), int(y))
+        local_trace.append(("set_cursor_pos", fake_now["t"], (int(x), int(y))))
+        return 1
+    def SendInput(self, count, p_inputs, cb_size):
+        local_trace.append(("nudge_mouse_hover", fake_now["t"], local_cur["p"]))
+        return 1
+    def mouse_event(self, flags, dx, dy, data, extra):
+        if int(flags) == mmr._MOUSEEVENTF_LEFTDOWN:
+            local_trace.append(("left_down", fake_now["t"], local_cur["p"]))
+        elif int(flags) == mmr._MOUSEEVENTF_LEFTUP:
+            local_trace.append(("left_up", fake_now["t"], local_cur["p"]))
+
+local_api = types.SimpleNamespace(user32=LocalFakeUser32())
+o_mmr_api, o_com_api = mmr.get_win32_api, common.get_win32_api
+o_sleep, o_mono = mmr.time.sleep, mmr.time.monotonic
+mmr.get_win32_api = lambda: local_api
+common.get_win32_api = lambda: local_api
+mmr.time.monotonic = lambda: fake_now["t"]
+mmr.time.sleep = lambda s: fake_now.__setitem__("t", fake_now["t"] + max(0.0, float(s)))
+try:
+    sess_local = mmr.MapMechanicRollerSession(
+        {
+            "preset": {"strategy": "chaos", "targetGroups": [], "blacklist": []},
+            "automation_timing_mode": "manual",
+            "operation_delay_ms": 5,
+            "fixed_timing": {"button_hold_ms": 5, "release_settle_ms": 5},
+            "stopOnMouseMove": True,
+            "mouseMoveThresholdPx": 28,
+            "playSoundOnStop": False,
+        },
+        stop_event=threading.Event(),
+        foreground_reader=lambda: (True, "流放之路", "fg", "pathofexile_x64.exe", bounds_4k, win_gen_4k),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: local_cur["p"],
+    )
+    sess_local.expected_cursor = PARK_POS
+    for r_i in range(5):
+        idx0 = len(local_trace)
+        ok_l, code_l, msg_l = sess_local._execute_currency_click(
+            TARGET_POS[0], TARGET_POS[1], PARK_POS[0], PARK_POS[1], currency_key="chaos"
+        )
+        assert ok_l is True and code_l is None, (r_i, ok_l, code_l, msg_l)
+        sub = local_trace[idx0:]
+        assert [e[0] for e in sub] == [
+            "set_cursor_pos", "nudge_mouse_hover", "left_down", "left_up", "set_cursor_pos", "nudge_mouse_hover"
+        ], (r_i, sub)
+        assert sub[0][2] == TARGET_POS and sub[4][2] == PARK_POS
+        l_hover = (sub[2][1] - sub[1][1]) * 1000.0
+        l_hold = (sub[3][1] - sub[2][1]) * 1000.0
+        l_dwell = (sub[4][1] - sub[3][1]) * 1000.0
+        assert l_hover >= 65.0 - 0.1, (r_i, l_hover)
+        assert l_hold >= 30.0 - 0.1, (r_i, l_hold)
+        assert l_dwell >= 50.0 - 0.1, (r_i, l_dwell)
+        assert local_cur["p"] == PARK_POS and sess_local.expected_cursor == PARK_POS
+finally:
+    mmr.get_win32_api = o_mmr_api
+    common.get_win32_api = o_com_api
+    mmr.time.sleep = o_sleep
+    mmr.time.monotonic = o_mono
+
+# RemoteHostStepExecutor 透传底线验证（moved+park -> >=65/30/50；stationary+no-park -> >=36/30/25）
+wire_reqs = []
+rem_cur = {"p": PARK_POS}
+rem_exp = [PARK_POS]
+class _RecTp:
+    def execute(self, _id, wire_req, timeout_sec=2.0):
+        wire_reqs.append(wire_req)
+        fin = wire_req["park"] or wire_req["target"]
+        rem_cur["p"] = (int(fin["x"]), int(fin["y"]))
+        return {
+            "state": "parked" if wire_req["park"] else "released",
+            "dispatchedPress": True, "cancelled": False,
+            "pressedOffsetMs": wire_req["timing"]["hoverSettleMs"],
+            "releasedOffsetMs": wire_req["timing"]["hoverSettleMs"] + wire_req["timing"]["clickHoldMs"],
+            "parkedOffsetMs": wire_req["timing"]["hoverSettleMs"] + wire_req["timing"]["clickHoldMs"] + wire_req["timing"]["postClickDwellMs"],
+            "finalCursor": {"x": rem_cur["p"][0], "y": rem_cur["p"][1]},
+            "errorCode": "", "errorMessage": "",
+        }
+    def cancel(self, **_kw):
+        pass
+
+rem_ex = mmr.RemoteHostStepExecutor(
+    stop_event=threading.Event(),
+    transport=_RecTp(),
+    cursor_getter=lambda: rem_cur["p"],
+    guard_checker=lambda: (True, None, None),
+    window_gen_reader=lambda: win_gen_4k,
+    expected_cursor_getter=lambda: rem_exp[0],
+    expected_cursor_setter=lambda p: rem_exp.__setitem__(0, p),
+    stop_on_mouse_move=True,
+    mouse_move_threshold_px=28.0,
+)
+for seq_r in range(1, 4):
+    rcp_r = rem_ex.execute_step(mmr.ActionStepRequest(
+        session_id="rem-anti-walk", generation=1, seq=seq_r, action_type="click_currency",
+        currency_key="chaos", target_x=TARGET_POS[0], target_y=TARGET_POS[1],
+        park_x=PARK_POS[0], park_y=PARK_POS[1], window_gen=win_gen_4k,
+        frame_captured_at=time.monotonic(), frame_deadline_mono=time.monotonic() + 2.0,
+        hover_settle_sec=0.010, click_hold_sec=0.010, post_click_dwell_sec=0.010,
+    ))
+    assert rcp_r.ok and not rcp_r.error_code, (seq_r, rcp_r)
+    t_w = wire_reqs[-1]["timing"]
+    assert t_w["hoverSettleMs"] >= 65.0 and t_w["clickHoldMs"] >= 30.0 and t_w["postClickDwellMs"] >= 50.0, t_w
+
+# stationary + no park
+rem_cur["p"] = (TARGET_POS[0] + 1, TARGET_POS[1])
+rem_exp[0] = rem_cur["p"]
+rcp_r_st = rem_ex.execute_step(mmr.ActionStepRequest(
+    session_id="rem-anti-walk", generation=1, seq=4, action_type="trigger_body",
+    target_x=TARGET_POS[0], target_y=TARGET_POS[1], park_x=None, park_y=None,
+    window_gen=win_gen_4k, frame_captured_at=time.monotonic(), frame_deadline_mono=time.monotonic() + 2.0,
+    hover_settle_sec=0.010, click_hold_sec=0.010, post_click_dwell_sec=0.010,
+))
+assert rcp_r_st.ok and not rcp_r_st.error_code, rcp_r_st
+t_wst = wire_reqs[-1]["timing"]
+assert t_wst["hoverSettleMs"] == 36.0 and t_wst["clickHoldMs"] == 30.0 and t_wst["postClickDwellMs"] == 25.0, t_wst
+
+print(json.dumps({"ok": True, "hostRounds": host_rounds}))
+`)
+  assert.equal(res.ok, true)
+  assert.equal(res.hostRounds.length, 4)
+})

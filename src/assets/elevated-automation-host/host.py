@@ -1217,11 +1217,16 @@ MECHANIC_ALLOWED_CURRENCIES = frozenset({
     "alchemy", "scouring", "chaos", "regal", "vaal", "exalted",
     "annul", "divine", "chance",
 })
-MECHANIC_MIN_HOVER_MS = 18.0
+MECHANIC_MOVE_HOVER_DIST_THRESHOLD_PX = 6.0
+MECHANIC_MIN_HOVER_STATIONARY_MS = 36.0
+MECHANIC_MIN_HOVER_MOVED_MS = 65.0
+MECHANIC_MIN_HOVER_MS = MECHANIC_MIN_HOVER_STATIONARY_MS
 MECHANIC_MAX_HOVER_MS = 1000.0
-MECHANIC_MIN_HOLD_MS = 12.0
+MECHANIC_MIN_HOLD_MS = 30.0
 MECHANIC_MAX_HOLD_MS = 300.0
-MECHANIC_MIN_DWELL_MS = 15.0
+MECHANIC_MIN_DWELL_NO_PARK_MS = 25.0
+MECHANIC_MIN_DWELL_BEFORE_PARK_MS = 50.0
+MECHANIC_MIN_DWELL_MS = MECHANIC_MIN_DWELL_NO_PARK_MS
 MECHANIC_MAX_DWELL_MS = 500.0
 MECHANIC_MAX_FRAME_REMAINING_MS = 5000.0
 MECHANIC_MIN_LEASE_MS = 200.0
@@ -1619,7 +1624,20 @@ def validate_mechanic_step_execute_message(message):
 
     raw_lease = message.get("leaseMs")
     if raw_lease is None:
-        budget_ms = max(0.0, frame_remaining_ms) + hover_ms + hold_ms + dwell_ms + 300.0
+        effective_hover_budget = (
+            max(hover_ms, MECHANIC_MIN_HOVER_MOVED_MS)
+            if action in ("click_currency", "trigger_body")
+            else hover_ms
+        )
+        effective_dwell_budget = (
+            max(
+                dwell_ms,
+                MECHANIC_MIN_DWELL_BEFORE_PARK_MS if park is not None else MECHANIC_MIN_DWELL_NO_PARK_MS,
+            )
+            if action in ("click_currency", "trigger_body")
+            else dwell_ms
+        )
+        budget_ms = max(0.0, frame_remaining_ms) + effective_hover_budget + hold_ms + effective_dwell_budget + 300.0
         lease_ms = min(MECHANIC_MAX_LEASE_MS, max(MECHANIC_MIN_LEASE_MS, budget_ms))
     else:
         lease_ms = _strict_number(
@@ -2368,7 +2386,7 @@ class MechanicStepExecutor:
             t0 = self._clock()
             self._cancel_event.wait(timeout=step)
             elapsed = max(0.0, self._clock() - t0)
-            remaining -= max(step, elapsed)
+            remaining -= elapsed if elapsed > 0.0 else step
         if self._is_task_cancelled():
             return False, "user_stopped", "已手动停止", True
         now = self._clock()
@@ -2448,6 +2466,11 @@ class MechanicStepExecutor:
         # 移入目标坐标：程序自身移鼠绝不因异步 SendInput/SetCursorPos 滞后或 4K DPI 细微落点偏差误报 mouse_moved；
         # 落稳后立即以实际落点刷新后续等待基准，仅检测移鼠外的人工抢鼠。
         pre_move_cur = api.get_cursor_pos()
+        move_dist_px = (
+            math.hypot(tx - int(pre_move_cur[0]), ty - int(pre_move_cur[1]))
+            if pre_move_cur is not None
+            else float("inf")
+        )
         if not api.set_cursor_pos(tx, ty):
             return _finish("not_dispatched", code="runtime_error", msg="Host 移动鼠标失败，已安全中止")
         if req["nudgeHover"]:
@@ -2486,8 +2509,14 @@ class MechanicStepExecutor:
                 return _finish("not_dispatched", code="cursor_read_failed", msg="Host 停泊后读取鼠标失败")
             return _finish("parked", parked=parked_mono, final_cur=final_cur)
 
-        # 悬停落稳分段监控（以实际落点 target_anchor 为基准，随时响应急停/真人工移鼠/失焦/超时）
-        hover_sec = float(req["timing"]["hoverSettleMs"]) / 1000.0
+        # 悬停落稳分段监控（以实际落点 target_anchor 为基准，随时响应急停/真人工移鼠/失焦/超时；
+        # 发生移位含从左上角避让点移回 >6px 时强制 >=65ms，未移位 <=6px 时强制 >=36ms，防帧边界竞态）
+        min_hover_ms = (
+            MECHANIC_MIN_HOVER_MOVED_MS
+            if move_dist_px > MECHANIC_MOVE_HOVER_DIST_THRESHOLD_PX
+            else MECHANIC_MIN_HOVER_STATIONARY_MS
+        )
+        hover_sec = min(MECHANIC_MAX_HOVER_MS, max(float(req["timing"]["hoverSettleMs"]), min_hover_ms)) / 1000.0
         ok_h, h_code, h_msg, h_cancelled = self._sleep_guarded_phase(
             api, req, hover_sec, target_anchor,
             check_frame_deadline=frame_deadline,
@@ -2528,7 +2557,7 @@ class MechanicStepExecutor:
 
         # 已按下必保证 LEFTUP 释放（即使取消或异常也不卡键）
         released_mono = None
-        hold_sec = float(req["timing"]["clickHoldMs"]) / 1000.0
+        hold_sec = min(MECHANIC_MAX_HOLD_MS, max(float(req["timing"]["clickHoldMs"]), MECHANIC_MIN_HOLD_MS)) / 1000.0
         try:
             rem_hold = hold_sec
             while rem_hold > 0.0:
@@ -2537,7 +2566,8 @@ class MechanicStepExecutor:
                 step = min(self._poll_slice_sec, rem_hold)
                 ht0 = self._clock()
                 self._cancel_event.wait(timeout=step)
-                rem_hold -= max(step, max(0.0, self._clock() - ht0))
+                h_elapsed = max(0.0, self._clock() - ht0)
+                rem_hold -= h_elapsed if h_elapsed > 0.0 else step
         finally:
             with self._press_lock:
                 if self._button_down:
@@ -2560,8 +2590,15 @@ class MechanicStepExecutor:
                 msg="已手动停止（左键已安全释放）",
             )
 
-        # 释放后驻留（以实际落点 target_anchor 为基准，保护 PoE1 UI Hit-Test 结算）
-        dwell_sec = float(req["timing"]["postClickDwellMs"]) / 1000.0
+        # 释放后驻留（以实际落点 target_anchor 为基准，保护 PoE1 UI Hit-Test 完整结算；
+        # 凡后续需避让移鼠回左上角 park，强制 >=50ms 覆盖 3 个 60Hz 帧，严防左键在左上角地面结算行走）
+        park = req["park"]
+        min_dwell_ms = (
+            MECHANIC_MIN_DWELL_BEFORE_PARK_MS
+            if park is not None
+            else MECHANIC_MIN_DWELL_NO_PARK_MS
+        )
+        dwell_sec = min(MECHANIC_MAX_DWELL_MS, max(float(req["timing"]["postClickDwellMs"]), min_dwell_ms)) / 1000.0
         ok_d, d_code, d_msg, d_cancelled = self._sleep_guarded_phase(
             api, req, dwell_sec, target_anchor,
             check_frame_deadline=None,
@@ -2580,7 +2617,6 @@ class MechanicStepExecutor:
             )
 
         # 若带停泊点且未取消，移回安全停泊点并回传实际落点供 Worker 刷新最新基准
-        park = req["park"]
         if park is not None:
             px, py = int(park["x"]), int(park["y"])
             if self._is_task_cancelled():

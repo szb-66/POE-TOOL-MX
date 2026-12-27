@@ -684,7 +684,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
       (Number(stepPayload.frameRemainingMs) || 1200)
       + (Number(stepPayload.timing?.hoverSettleMs) || 65)
       + (Number(stepPayload.timing?.clickHoldMs) || 30)
-      + (Number(stepPayload.timing?.postClickDwellMs) || 45)
+      + (Number(stepPayload.timing?.postClickDwellMs) || 50)
       + 1500
     )
     const effectiveTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
