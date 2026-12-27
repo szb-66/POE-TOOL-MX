@@ -60,6 +60,8 @@ import _m6_assert from 'node:assert/strict'
 import { parseItemInfo as _m6_parseItemInfo } from '../electron/modules/item/parser.js'
 import { loadTradeCatalog as _m6_loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
 import { createPriceCheckModel as _m6_createPriceCheckModel, buildOfficialTradeQuery as _m6_buildOfficialTradeQuery, sanitizePriceCheckModel as _m6_sanitizePriceCheckModel, refreshPseudoStats as _m6_refreshPseudoStats } from '../electron/modules/priceCheck/query.js'
+import { resolveFoulbornUniqueName as _m6_resolveFoulbornUniqueName } from '../electron/modules/priceCheck/query/identity.js'
+import { readFileSync as _m6_readFileSync } from 'node:fs'
 import { PriceCheckService as _m6_PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import _m7_test from 'node:test'
 import _m7_assert from 'node:assert/strict'
@@ -1846,6 +1848,112 @@ test('秽生身份完整名称优先，未知和歧义身份阻止查询', () =>
   assert.throws(() => create(foulbornLeap.replace('秽生直觉之跃', '秽生未知传奇')), /无法识别秽生传奇/)
   assert.throws(() => create(foulbornLeap.replace('翠绿珠宝', '赤红珠宝')), /无法识别秽生传奇/)
   assert.throws(() => create(foulbornLeap, {}, { ...catalog, items: [...catalog.items, entry, entry] }), /无法识别秽生传奇/)
+})
+
+test('工单 FB-20261227-33572FB9 秽生灵魂打击及全量含 legacy 伴生项的国服/国际服秽生传奇均可准确消歧', () => {
+  const foulbornSoulStrike = `物品类别: 箭袋
+稀 有 度: 传奇
+秽生灵魂打击
+刺锋箭袋
+--------
+需求:
+等级: 64
+--------
+物品等级: 77
+--------
+{ 基底属性 — 攻击, 暴击 }
+弓类攻击的暴击率提高 29(20-30)%
+--------
+{ 传奇属性 — 防御, 能量护盾 }
++114(100-120) 最大能量护盾
+{ 传奇属性 — 属性 }
++30 敏捷
+{ 传奇属性 — 伤害, 混沌, 攻击 }
+攻击附加 15(13-18) - 32(26-32) 基础混沌伤害
+{ 传奇属性 — 攻击, 速度 }
+攻击速度加快 9(8-12)%
+{ 传奇属性 — 防御, 能量护盾 }
+能量护盾充能率降低 40%
+{ 秽生传奇词缀 — 防御, 能量护盾 }
+当你使用技能时，能量护盾有 13(10-15)% 的几率开始充能
+--------
+于此乱世之中，
+灵魂升华远胜肉体淬炼。
+--------
+出售获得通货:非绑定`
+
+  const model = create(foulbornSoulStrike)
+  assert.equal(model.identity.name, '灵魂打击')
+  assert.equal(model.identity.type, '刺锋箭袋')
+  assert.equal(model.identity.displayName, '秽生灵魂打击')
+  assert.equal(model.facts.mutated, true)
+  assert.equal(model.stateFilters.mutated, 'true')
+  assert.deepEqual(model.unknownStats, [])
+  const foulbornStat = model.stats.find((s) => s.sourceSubtype === 'foulborn')
+  assert.equal(foulbornStat?.id, 'explicit.stat_3853996752')
+  assert.equal(foulbornStat?.enabled, true)
+  assert.equal(foulbornStat?.min, 13)
+  const query = buildOfficialTradeQuery(model).query
+  assert.equal(query.name, '灵魂打击')
+  assert.equal(query.type, '刺锋箭袋')
+  assert.equal(query.filters.misc_filters.filters.mutated.option, 'true')
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(query.stats[0].filters)),
+    [{ id: 'explicit.stat_3853996752', value: { min: 13 }, disabled: false }]
+  )
+
+  // 非秽生普通灵魂打击不误触发 mutated
+  const normalSoulStrike = create(foulbornSoulStrike
+    .replace('秽生灵魂打击', '灵魂打击')
+    .replace('{ 秽生传奇词缀 — 防御, 能量护盾 }\n当你使用技能时，能量护盾有 13(10-15)% 的几率开始充能\n', ''))
+  assert.equal(normalSoulStrike.identity.name, '灵魂打击')
+  assert.equal(normalSoulStrike.facts.mutated, false)
+  assert.equal(normalSoulStrike.stateFilters.mutated, 'any')
+
+  // 全量校验国服与国际服所有非 legacy 传奇（覆盖 12 件国服 + 14 件国际服含 legacy 伴生条目的传奇，以及 map discriminator 传奇地图）
+  const intlCatalog = JSON.parse(_m6_readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
+  for (const [label, currentCatalog, prefix] of [
+    ['CN', catalog, '秽生'],
+    ['INTL', intlCatalog, 'Foulborn ']
+  ]) {
+    const nonLegacyUniques = currentCatalog.items.filter((e) => e.unique === true && e.discriminator !== 'legacy')
+    assert.ok(nonLegacyUniques.length > 1000, `${label} 应包含完整传奇目录`)
+    for (const entry of nonLegacyUniques) {
+      const base = String(entry.baseType || entry.type || '').trim()
+      const resolved = _m6_resolveFoulbornUniqueName(
+        { rarity: '传奇', isUnidentified: false, isMutated: true, name: `${prefix}${entry.name}`, baseName: base },
+        currentCatalog,
+        base,
+        entry.discriminator || ''
+      )
+      assert.equal(resolved, entry.name, `${label}: ${entry.name} / ${base} (disc=${entry.discriminator || ''})`)
+    }
+  }
+
+  // 繁中“穢生”前缀与状态行同样支持解析与身份消歧
+  const twParsed = parseItemInfo(`物品类别: 箭袋
+稀 有 度: 传奇
+穢生灵魂打击
+刺锋箭袋
+--------
+物品等级: 77
+--------
+穢生`)
+  assert.equal(twParsed.isMutated, true)
+  assert.equal(_m6_resolveFoulbornUniqueName(twParsed, catalog, '刺锋箭袋', ''), '灵魂打击')
+
+  // 传奇地图（discriminator: 'map'）秽生可解析，未知备注仍严格抛错
+  const foulbornMap = parseItemInfo(`物品类别: 地图
+稀 有 度: 传奇
+秽生欧霸的咒怨宝库
+地图（6阶）
+--------
+物品等级: 73`)
+  assert.equal(createPriceCheckModel(foulbornMap, catalog).identity.name, '欧霸的咒怨宝库')
+  assert.throws(
+    () => createPriceCheckModel(parseItemInfo(`物品类别: 地图\n稀 有 度: 传奇\n秽生欧霸的咒怨宝库 未知备注\n地图（6阶）\n--------\n物品等级: 73`), catalog),
+    /无法识别秽生传奇/
+  )
 })
 
 test('服务浮窗与连续重查保留用户取消词缀和秽生状态选择，未知身份不发请求', async () => {

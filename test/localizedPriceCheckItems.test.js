@@ -7,6 +7,8 @@ import { sameGuaranteedChanceFamily, signedVariantMultiplier } from '../electron
 import { resolveCatalogStat } from '../electron/modules/priceCheck/catalog.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { loadSandboxedAnalysisEngine } from '../electron/modules/analysisRules/sandbox.js'
+import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 import { localizedDagger } from './fixtures/priceCheckLocalizedDagger.js'
 import { MAP_PRICE_CHECK_FIXTURES } from './fixtures/mapChartItems.js'
 
@@ -1896,4 +1898,114 @@ test('繁体中文官方阶级地图（地圖（階級 16）含空格及前后�
   // 直接解析繁中地图文本也能提取 mapTier
   const parsedDirect = parseItemInfo(normalTwMap)
   assert.equal(parsedDirect.mapTier, 16)
+})
+
+test('工单 FB-20261227-33572FB9 同源国际服/繁中秽生传奇（含 legacy 伴生项）在标准与云端 VM 沙箱规则下均准确查价', async () => {
+  const sha = (value) => createHash('sha256').update(value).digest('hex')
+  const entries = [
+    { kind: 'dat', table: 'clientstrings', id: 'MutatedUniqueName', field: 'Text', en: 'Foulborn {0}', cn: '秽生{0}', tw: '穢生{0}', sourceHash: sha('Foulborn {0}') },
+    { kind: 'dat', table: 'itemclasses', id: 'Quiver', field: 'Name', en: 'Quivers', cn: '箭袋', tw: '箭袋', sourceHash: sha('Quivers') },
+    { kind: 'dat', table: 'itemclasses', id: 'Jewel', field: 'Name', en: 'Jewels', cn: '珠宝', tw: '珠寶', sourceHash: sha('Jewels') },
+    { kind: 'dat', table: 'words', id: 'SoulStrike', field: 'Text', en: 'Soul Strike', cn: '灵魂打击', tw: '靈魂打擊', sourceHash: sha('Soul Strike') },
+    { kind: 'dat', table: 'words', id: 'ToDust', field: 'Text', en: 'To Dust', cn: '化为尘埃', tw: '塵歸塵', sourceHash: sha('To Dust') },
+    { kind: 'dat', table: 'baseitemtypes', id: 'QuiverNew9', field: 'Name', en: 'Spike-Point Arrow Quiver', cn: '刺锋箭袋', tw: '刺鋒箭袋', sourceHash: sha('Spike-Point Arrow Quiver') },
+    { kind: 'dat', table: 'baseitemtypes', id: 'JewelInt', field: 'Name', en: 'Cobalt Jewel', cn: '钴蓝珠宝', tw: '鈷藍珠寶', sourceHash: sha('Cobalt Jewel') },
+    { kind: 'stat', table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'energy_shield_recharge_start_on_skill_use', field: 'text', en: '{0}% chance for Energy Shield Recharge to start when you use a Skill', cn: '当你使用技能时，能量护盾有 {0}% 的几率开始充能', tw: '當你使用技能時，能量護盾有 {0}% 機率開始充能', sourceHash: sha('{0}% chance for Energy Shield Recharge to start when you use a Skill') }
+  ]
+
+  const twFoulbornSoulStrike = `物品種類: 箭袋
+稀有度: 傳奇
+穢生靈魂打擊
+刺鋒箭袋
+--------
+物品等級: 77
+--------
+{ 穢生傳奇詞綴 — 防禦, 能量護盾 }
+當你使用技能時，能量護盾有 13(10-15)% 機率開始充能`
+
+  const enFoulbornToDust = `Item Class: Jewels
+Rarity: Unique
+Foulborn To Dust
+Cobalt Jewel
+--------
+Item Level: 83
+--------
+{ Foulborn Unique Modifier }
+13(10-15)% chance for Energy Shield Recharge to start when you use a Skill`
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'foulborn-legacy-sibling')
+  const twRes = await service.check({ text: twFoulbornSoulStrike, league: 'Covens' })
+  assert.equal(twRes.model.identity.name, 'Soul Strike')
+  assert.equal(twRes.model.identity.type, 'Spike-Point Arrow Quiver')
+  assert.equal(twRes.model.facts.mutated, true)
+  assert.equal(twRes.model.stateFilters.mutated, 'true')
+  assert.deepEqual(twRes.model.unknownStats, [])
+  assert.equal(requests[0].query.query.name, 'Soul Strike')
+  assert.equal(requests[0].query.query.type, 'Spike-Point Arrow Quiver')
+  assert.equal(requests[0].query.query.filters.misc_filters.filters.mutated.option, 'true')
+
+  const enRes = await service.check({ text: enFoulbornToDust, league: 'Covens' })
+  assert.equal(enRes.model.identity.name, 'To Dust')
+  assert.equal(enRes.model.identity.type, 'Cobalt Jewel')
+  assert.equal(enRes.model.stateFilters.mutated, 'true')
+  assert.equal(requests[1].query.query.name, 'To Dust')
+
+  // 云端 analysisRules VM 沙箱热更兼容性验证（覆盖国服工单原始文本与国际服繁中同源样本）
+  const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+  const { code } = await bundleAnalysisEngine()
+  const vmEngine = loadSandboxedAnalysisEngine({ code, timeoutMs: 2500, heavyTimeoutMs: 15000 })
+  const cnTicketText = `物品类别: 箭袋
+稀 有 度: 传奇
+秽生灵魂打击
+刺锋箭袋
+--------
+需求:
+等级: 64
+--------
+物品等级: 77
+--------
+{ 基底属性 — 攻击, 暴击 }
+弓类攻击的暴击率提高 29(20-30)%
+--------
+{ 传奇属性 — 防御, 能量护盾 }
++114(100-120) 最大能量护盾
+{ 传奇属性 — 属性 }
++30 敏捷
+{ 传奇属性 — 伤害, 混沌, 攻击 }
+攻击附加 15(13-18) - 32(26-32) 基础混沌伤害
+{ 传奇属性 — 攻击, 速度 }
+攻击速度加快 9(8-12)%
+{ 传奇属性 — 防御, 能量护盾 }
+能量护盾充能率降低 40%
+{ 秽生传奇词缀 — 防御, 能量护盾 }
+当你使用技能时，能量护盾有 13(10-15)% 的几率开始充能
+--------
+于此乱世之中，
+灵魂升华远胜肉体淬炼。
+--------
+出售获得通货:非绑定`
+
+  const cnParsed = vmEngine.parseItemInfo(cnTicketText)
+  const cnModel = vmEngine.createPriceCheckModel(cnParsed, cnCatalog)
+  const cnQuery = vmEngine.buildOfficialTradeQuery(cnModel)
+  assert.equal(cnModel.identity.name, '灵魂打击')
+  assert.equal(cnModel.identity.type, '刺锋箭袋')
+  assert.equal(cnModel.identity.displayName, '秽生灵魂打击')
+  assert.deepEqual(cnModel.unknownStats, [])
+  assert.equal(cnQuery.query.name, '灵魂打击')
+  assert.equal(cnQuery.query.type, '刺锋箭袋')
+  assert.equal(cnQuery.query.filters.misc_filters.filters.mutated.option, 'true')
+
+  const vmDict = vmEngine.createLocalizationDictionary(entries)
+  const vmTwResolved = vmDict.resolve(twFoulbornSoulStrike, { normalizeStatSigns: true, catalog, allowUnresolvedModifiers: true })
+  const vmTwModel = vmEngine.createPriceCheckModel(vmEngine.parseItemInfo(vmTwResolved.text), catalog)
+  assert.equal(vmTwModel.identity.name, 'Soul Strike')
+  assert.equal(vmTwModel.identity.type, 'Spike-Point Arrow Quiver')
+  assert.equal(vmTwModel.stateFilters.mutated, 'true')
+
+  // 未知秽生传奇在 VM 沙箱下仍严格拦截
+  assert.throws(
+    () => vmEngine.createPriceCheckModel(vmEngine.parseItemInfo(cnTicketText.replace('秽生灵魂打击', '秽生不存在的传奇')), cnCatalog),
+    /无法识别秽生传奇/
+  )
 })

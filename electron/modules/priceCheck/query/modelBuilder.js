@@ -174,10 +174,10 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   const isTypeOnlyUnique = isMonsterBeast || isCatalogTypeOnlyUnique(item, catalog, baseType, identityDiscriminator)
   const fixedIdentity = rarity === '传奇' && (!isMap || !item.isUnidentified) && !isTypeOnlyUnique
     ? (item.isMutated
-      ? resolveFoulbornUniqueName(item, catalog, baseType)
+      ? resolveFoulbornUniqueName(item, catalog, baseType, identityDiscriminator)
       : resolveUniqueCatalogName(item, catalog, baseType, identityDiscriminator))
     : ''
-  const uniqueModifierSnapshot = resolveUniqueModifierSnapshot(item, catalog, baseType, fixedIdentity)
+  const uniqueModifierSnapshot = resolveUniqueModifierSnapshot(item, catalog, baseType, fixedIdentity, identityDiscriminator)
   const stats = []
   const unknownStats = []
   const maxMultilineWindow = 8

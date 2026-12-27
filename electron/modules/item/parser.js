@@ -565,7 +565,7 @@ export function parseItemInfo(clipboardText) {
       if (isExplanationLine(line)) continue
       const boundary = isIgnoredTextLine(line) || itemStateLines.has(line) ||
         isUnidentifiedStateLine(line) ||
-        /^(?:秽生(?:物品)?|Foulborn(?: Item)?)$/i.test(line) ||
+        /^(?:[秽穢]生(?:物品)?|Foulborn(?: Item)?)$/i.test(line) ||
         line.includes('(implicit)') || line.includes('(fractured)') || line.includes('(crafted)') || line.includes('(enchant)') || influenceLabels[line]
       if (!boundary) {
         activeModifier.originalLines.push(line)
@@ -634,7 +634,7 @@ export function parseItemInfo(clipboardText) {
     else if (/^回忆束丝[：:]\s*\d+$/.test(line)) {
       itemInfo.memoryLevel = Number(line.match(/\d+$/)[0])
     }
-    else if (/^(?:秽生(?:物品)?|Foulborn(?: Item)?)$/i.test(line)) {
+    else if (/^(?:[秽穢]生(?:物品)?|Foulborn(?: Item)?)$/i.test(line)) {
       itemInfo.isMutated = true
     }
     else if (influenceLabels[line]) {
@@ -651,7 +651,7 @@ export function parseItemInfo(clipboardText) {
     }
     else if (identityHeaderOpen && !itemInfo.name && line && !isIgnoredTextLine(line)) {
       itemInfo.name = line
-      if (itemInfo.rarity.replace(/\s/g, '') === '传奇' && /^(?:秽生|Foulborn\s+)/.test(line)) itemInfo.isMutated = true
+      if (itemInfo.rarity.replace(/\s/g, '') === '传奇' && /^(?:[秽穢]生|Foulborn\s+)/.test(line)) itemInfo.isMutated = true
     }
     else if (identityHeaderOpen && itemInfo.name && !itemInfo.baseName && line && !isIgnoredTextLine(line)) {
       itemInfo.baseName = line

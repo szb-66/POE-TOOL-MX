@@ -400,9 +400,15 @@ export function resolveUniqueCatalogBaseType(item, catalog, baseType) {
   if (uniques.some(entry => safeText(entry.name) === name && safeText(entry.baseType || entry.type) === type)) return type
   // 复制底材本身是有效官方底材却与传奇名不符时属于身份矛盾，保持原样交给后续严格校验。
   if ((catalog?.items || []).some(entry => safeText(entry.baseType || entry.type) === type)) return type
-  const names = new Set([name, name.replace(/^(?:秽生\s*|Foulborn\s+)/, '')])
-  const bases = new Set(uniques.filter(entry => names.has(safeText(entry.name)))
-    .map(entry => safeText(entry.baseType || entry.type)).filter(Boolean))
+  const names = new Set([name, name.replace(/^(?:[秽穢]生\s*|Foulborn\s+)/, '')])
+  const matched = uniques.filter(entry => names.has(safeText(entry.name)))
+  const currentBases = new Set(matched
+    .filter(entry => safeText(entry.discriminator) !== 'legacy')
+    .map(entry => safeText(entry.baseType || entry.type))
+    .filter(Boolean))
+  const bases = currentBases.size
+    ? currentBases
+    : new Set(matched.map(entry => safeText(entry.baseType || entry.type)).filter(Boolean))
   return bases.size === 1 ? bases.values().next().value : type
 }
 
@@ -456,34 +462,40 @@ export function resolveUniqueCatalogName(item, catalog, baseType, discriminator 
   return rawName
 }
 
-export function resolveFoulbornUniqueName(item, catalog, baseType) {
+export function resolveFoulbornUniqueName(item, catalog, baseType, discriminator = '') {
   const name = safeText(item.name)
   if (item.isUnidentified || item.rarity?.replace(/\s/g, '') !== '传奇' || !item.isMutated) return name
+  const type = safeText(baseType)
+  const disc = safeText(discriminator)
   const find = (candidate) => (catalog?.items || []).filter((entry) => (
-    entry.unique === true && safeText(entry.name) === candidate &&
-    safeText(entry.baseType || entry.type) === safeText(baseType)
+    entry.unique === true &&
+    safeText(entry.name) === candidate &&
+    safeText(entry.baseType || entry.type) === type &&
+    safeText(entry.discriminator) === disc
   ))
   const exact = find(name)
   if (exact.length === 1) return name
-  if (!exact.length && /^(?:秽生|Foulborn\s+)/.test(name)) {
-    const originalName = name.replace(/^(?:秽生\s*|Foulborn\s+)/, '')
+  if (!exact.length && /^(?:[秽穢]生|Foulborn\s+)/.test(name)) {
+    const originalName = name.replace(/^(?:[秽穢]生\s*|Foulborn\s+)/, '')
     if (find(originalName).length === 1) return originalName
   }
   throw new Error(`无法识别秽生传奇“${name}”的官方查询身份`)
 }
 
-export function resolveUniqueModifierSnapshot(item, catalog, baseType, identityName = item.name) {
+export function resolveUniqueModifierSnapshot(item, catalog, baseType, identityName = item.name, discriminator = '') {
   if (item?.isUnidentified || item?.rarity?.replace(/\s/g, '') !== '传奇') return null
   const name = safeText(identityName)
   const type = safeText(baseType)
+  const disc = safeText(discriminator)
   if (!name || !type) return null
-  const snapshot = (catalog?.items || []).find((entry) => (
+  const matches = (catalog?.items || []).filter((entry) => (
     entry?.unique === true &&
     entry?.uniqueSnapshotCovered === true &&
     safeText(entry.name) === name &&
     safeText(entry.baseType || entry.type) === type &&
     Array.isArray(entry.uniqueModifierMatchers)
   ))
+  const snapshot = matches.find((entry) => safeText(entry.discriminator) === disc) || matches[0]
   return snapshot ? { matchers: snapshot.uniqueModifierMatchers } : null
 }
 
