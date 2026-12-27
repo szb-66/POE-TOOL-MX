@@ -680,8 +680,17 @@ export function evaluateCnOrderbookSellItem(item, {
     typeof rawDepth !== 'boolean' &&
     Number.isFinite(Number(rawDepth))
   )
-    ? Math.max(0, Math.min(5, Math.round(Number(rawDepth))))
+    ? Math.max(0, Math.min(5, Number(rawDepth)))
     : null
+  const formatDepthText = (score) => {
+    if (!Number.isFinite(score)) return ''
+    if (Number.isInteger(score)) return String(score)
+    const display = score < minDepthScore
+      ? Math.floor(score * 100) / 100
+      : Number(score.toFixed(2))
+    return String(Number(display.toFixed(2)))
+  }
+  const depthText = formatDepthText(depthScore)
 
   const toDivine = (chaos, digits = 3) => (rate > 0 && chaos > 0 ? Number((chaos / rate).toFixed(digits)) : 0)
 
@@ -774,15 +783,15 @@ export function evaluateCnOrderbookSellItem(item, {
     status = 'thin_depth'
     badgeLabel = '盘口偏薄'
     shortLabel = '盘口偏薄'
-    riskHint = `盘口偏薄 · 深度 ${depthScore}/5`
-    reasonText = `浮士德盘口深度仅 ${depthScore}/5（低于 ${minDepthScore}/5 风控线），深度不足、滑点风险较高`
+    riskHint = `盘口偏薄 · 深度 ${depthText}/5`
+    reasonText = `浮士德盘口深度仅 ${depthText}/5（低于 ${minDepthScore}/5 风控线），深度不足、滑点风险较高`
   } else if (bidChaos && !askChaos) {
     status = 'normal'
     badgeLabel = '正常'
     shortLabel = '正常'
     riskHint = ''
     reasonText = Number.isFinite(depthScore)
-      ? `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C，深度 ${depthScore}/5），可直接吃买单成交`
+      ? `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C，深度 ${depthText}/5），可直接吃买单成交`
       : `当前浮士德仅有买单（买一 ${formatCompactNumber(bidChaos)} C），可直接吃买单成交`
   } else if (rawSpreadPct > maxReasonableSpreadPct) {
     // 优先使用价格库原始清洗单价作为方向锚点，避免用户手动改价干扰异常方向判定
@@ -808,7 +817,7 @@ export function evaluateCnOrderbookSellItem(item, {
     shortLabel = '正常'
     riskHint = ''
     reasonText = Number.isFinite(depthScore)
-      ? `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，盘口深度 ${depthScore}/5，处于正常价差区间`
+      ? `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，盘口深度 ${depthText}/5，处于正常价差区间`
       : `浮士德买卖价差 +${rawSpreadPct.toFixed(1)}%，处于正常价差区间`
   }
 

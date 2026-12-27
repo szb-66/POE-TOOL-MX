@@ -793,6 +793,25 @@ test('国服浮士德盘口风险：5 类异常盘口、正常中性不推荐挂
   assert.equal(zeroDepthTwoSided.isRisk, true)
   assert.match(zeroDepthTwoSided.riskHint, /深度 0\/5/)
 
+  // 小数深度边界（1.5 / 1.99 < 2）严禁提前 Math.round 进位成 2 导致漏报 thin_depth
+  for (const fracDepth of [1.5, 1.99]) {
+    const fracThin = evaluateCnOrderbookSellItem({
+      valuationKey: `exact:frac-depth-${fracDepth}`,
+      name: `小数深度通货-${fracDepth}`,
+      source: 'cn-price-db:currency',
+      stackSize: 2,
+      effectiveTotalChaos: 99,
+      unitChaos: 49.5,
+      bidChaos: 49,
+      askChaos: 50,
+      depthScore: fracDepth
+    }, { chaosPerDivine: rate })
+    assert.equal(fracThin.status, 'thin_depth', `depthScore=${fracDepth} 应判定为 thin_depth`)
+    assert.equal(fracThin.isRisk, true)
+    assert.equal(fracThin.depthScore, fracDepth)
+    assert.match(fracThin.riskHint, new RegExp(`深度 ${fracDepth}\\/5`))
+  }
+
   // 深度未知（null / undefined）且双边价格正常（同价或正常价差）：判为 normal，严禁误报 thin_depth
   const unknownDepthNormalSpread = evaluateCnOrderbookSellItem({
     valuationKey: 'exact:unknown-depth-normal',
