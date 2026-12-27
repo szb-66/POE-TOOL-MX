@@ -5326,24 +5326,24 @@ def _fast_ocr_title_texts(ocr_engine: Any, title_bgr: np.ndarray, *, frame_heigh
         return None
 
 
-def _has_nonempty_title_strokes(title_bgr: np.ndarray) -> bool:
-    """亚毫秒检查标题栏中央区域是否存在真实文字笔画（拒绝无标题空框）。"""
-    if title_bgr is None or title_bgr.size == 0:
+def _has_central_text_strokes(region_bgr: np.ndarray) -> bool:
+    """亚毫秒检查区域中央是否存在真实文字笔画（拒绝无标题空框）。"""
+    if region_bgr is None or region_bgr.size == 0:
         return False
-    th, tw = title_bgr.shape[:2]
+    th, tw = region_bgr.shape[:2]
     if th < 10 or tw < 40:
         return False
     y1 = min(th - 1, max(3, int(round(th * 0.14))))
     y2 = max(y1 + 1, min(th, th - max(3, int(round(th * 0.14)))))
     x1 = min(tw - 1, max(8, int(round(tw * 0.10))))
     x2 = max(x1 + 1, min(tw, tw - max(8, int(round(tw * 0.10)))))
-    inner = title_bgr[y1:y2, x1:x2]
+    inner = region_bgr[y1:y2, x1:x2]
     if inner.size == 0:
         return False
     gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY)
     med = float(np.median(gray))
     bright_px = int(np.count_nonzero(gray >= max(118.0, med + 42.0)))
-    # 至少具备数个字符的亮笔画像素（单行空标题为 0）
+    # 至少具备数个字符的亮笔画像素（空白面板为 0）
     return bright_px >= max(14, int(round((y2 - y1) * 0.75)))
 
 
@@ -5381,7 +5381,7 @@ def _verify_mechanic_card_identity(
       2) 完整闭框或单边局部缺损（frame_missing_sides <= 1）且未命中黑名单：只要标题正向命中或正文存在有效可读文字，
          一律 fail-closed 保留为 uncertain（仅空白无字噪声框拒绝）；
       3) 多边开放/双边缺损（frame_missing_sides >= 2）且未命中黑名单：标题正向命中，或快速正文 text_rec 命中正向玩法信号/
-         整行目录模板/可洗词缀形态时保留为 uncertain，否则拒绝为 open_header_frame_hud。
+         完整目录模板/可洗词缀形态时保留为 uncertain。双边缺损且标题冲白时，正文笔画也可作为停机证据。
     """
     ih, iw = image_bgr.shape[:2]
     tr = card.get("titleRegion") or {}
@@ -5398,7 +5398,7 @@ def _verify_mechanic_card_identity(
         ty1 = max(0, min(ty1, body_top_y - double_hdr_h))
         ty2 = max(ty2, min(ih, body_top_y))
     title_bgr = image_bgr[ty1:ty2, tx1:tx2]
-    has_title_strokes = _has_nonempty_title_strokes(title_bgr)
+    has_title_strokes = _has_central_text_strokes(title_bgr)
     if not has_title_strokes and not uncertain_mode:
         return False, "empty_title_strokes", []
 
@@ -5413,7 +5413,7 @@ def _verify_mechanic_card_identity(
     if ocr_engine is None:
         if uncertain_mode:
             return (True, "ocr_unavailable_uncertain", []) if frame_missing_sides <= 1 else (False, "open_header_frame_hud", [])
-        return (True, "pixel_title_ok", []) if has_title_strokes else (False, "empty_title_strokes", [])
+        return False, "ocr_unavailable", []
 
     # 1. 轻量标题行 OCR（优先 text_rec 单/双行快路径 ~15ms，失败回退 _ocr_region_lines）
     title_texts: list[str] = []
@@ -5532,10 +5532,20 @@ def _verify_mechanic_card_identity(
                 return True, "uncertain_unblacklisted_card_with_body", title_texts
             return False, "empty_title_and_body_ocr", []
         # 双边及以上缺损（frame_missing_sides >= 2）：在非玩法黑名单已排除前提下，
-        # 仅当正文命中整行玩法目录模板或可洗词缀形态时保守停机，纯空白或普通非词缀 HUD 文字拒绝。
+        # 先检查可读词缀，再检查双边缺损且标题冲白的候选。
         for b_line in body_texts:
-            if _line_matches_any_catalog_full(b_line) or _UNCERTAIN_ROLLABLE_AFFIX_LIKE_RE.search(b_line):
+            if _line_matches_any_catalog_exact(b_line) or _UNCERTAIN_ROLLABLE_AFFIX_LIKE_RE.search(b_line):
                 return True, "uncertain_open_frame_affix_body", title_texts
+        # 长词缀可能在卡片内折行。只拼接连续行，并且仍要求整个模板匹配。
+        for start in range(len(body_texts)):
+            for end in range(start + 2, len(body_texts) + 1):
+                if _line_matches_any_catalog_exact(" ".join(body_texts[start:end])):
+                    return True, "uncertain_wrapped_affix", title_texts
+        # 底框和另一条边尚在，标题大面积冲白且正文仍有笔画时，识别失败不能排除第二卡。
+        if frame_missing_sides == 2 and not _has_meaningful_ocr_text(title_texts) and has_title_strokes:
+            white = np.all(title_bgr >= 220, axis=2)
+            if np.mean(white) >= 0.08 and _has_central_text_strokes(body_bgr):
+                return True, "uncertain_obscured_header", title_texts
         return False, "open_header_frame_hud", title_texts
 
     if not joined_title:
@@ -5718,6 +5728,15 @@ def _verify_card_candidate_joint(
             image_bgr, {**card, "rarity": resolved_rarity}, full_h=full_h, engine=engine
         )
         if not id_ok:
+            # 有合法图标只证明托盘存在。无法授权点击时仍须保留疑似卡，明确的 HUD/物品直接排除。
+            if id_reason in ("no_mechanic_identity_signal", "empty_title_strokes", "empty_title_ocr", "ocr_unavailable"):
+                frame = _assess_card_header_frame(image_bgr, card, full_h=full_h)
+                suspect, reason, _ = _verify_mechanic_card_identity(
+                    image_bgr, {**card, "rarity": resolved_rarity}, full_h=full_h, engine=engine,
+                    uncertain_mode=True, frame_missing_sides=int(frame["missingSides"]),
+                )
+                if suspect:
+                    return "uncertain", {**card, "uncertainReason": reason}
             return "rejected", {**card, "rejectedReason": id_reason}
 
     screen_clipped, clip_reason = detect_card_screen_edge_clipping(
@@ -7479,7 +7498,7 @@ def classify_body_lines(
             and len(folded) <= 10
             and has_blue_affix_below
             and not re.search(r"[\d%％+]", text)
-            and not _line_matches_any_catalog_exact(text)
+            and not _line_contains_catalog_pattern(text)
             and not _line_matches_any_catalog_fuzzy(text)
         ):
             continue
@@ -7487,7 +7506,7 @@ def classify_body_lines(
             has_affix_signal = (
                 bool(re.search(r"[\d%％+]", text))
                 or bool(extract_numbers(text))
-                or _line_matches_any_catalog_exact(text)
+                or _line_contains_catalog_pattern(text)
                 or _line_matches_any_catalog_fuzzy(text)
             )
             if not has_affix_signal:
@@ -8873,7 +8892,7 @@ def _match_custom_rule_fuzzy(raw_keyword: str, line: str) -> tuple[bool, int]:
     return False, 0
 
 
-def _line_matches_any_catalog_full(line: str) -> bool:
+def _line_matches_any_catalog_exact(line: str) -> bool:
     """严格整行全匹配玩法三语词缀目录（anchored fullmatch，严禁子串误命中如「击败爆炸箭手」）。"""
     norm_line = _normalize_line_for_template(line)
     if not norm_line:
@@ -8889,7 +8908,7 @@ def _line_matches_any_catalog_full(line: str) -> bool:
     return False
 
 
-def _line_matches_any_catalog_exact(line: str) -> bool:
+def _line_contains_catalog_pattern(line: str) -> bool:
     norm_line = _normalize_line_for_template(line)
     if not norm_line:
         return False
@@ -8930,7 +8949,7 @@ def _join_adjacent_lines(line_a: str, line_b: str) -> str:
 def _build_adjacent_joined_candidates(affix_lines: list[str]) -> list[tuple[str, str, str]]:
     if len(affix_lines) < 2:
         return []
-    exact_flags = [_line_matches_any_catalog_exact(line) for line in affix_lines]
+    exact_flags = [_line_contains_catalog_pattern(line) for line in affix_lines]
     num_flags = [len(extract_numbers(line)) > 0 for line in affix_lines]
     pairs: list[tuple[str, str, str]] = []
     for i in range(len(affix_lines) - 1):
@@ -8950,7 +8969,7 @@ def _build_adjacent_joined_candidates_indexed(
     if len(indexed_lines) < 2:
         return []
     texts = [text for _idx, text in indexed_lines]
-    exact_flags = [_line_matches_any_catalog_exact(text) for text in texts]
+    exact_flags = [_line_contains_catalog_pattern(text) for text in texts]
     num_flags = [len(extract_numbers(text)) > 0 for text in texts]
     pairs: list[tuple[str, str, str, int, int]] = []
     for i in range(len(indexed_lines) - 1):

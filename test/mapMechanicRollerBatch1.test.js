@@ -2189,11 +2189,11 @@ def paste_rgba(canvas, rgba, x, y, size):
     roi = canvas[y1:y2, x1:x2].astype(np.float32)
     canvas[y1:y2, x1:x2] = np.clip(crop[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
 
-def draw_card(canvas, cx, top_y, lines, currencies, rarity='normal', title='鲜活根须', body_bg=(14, 14, 16), occlude_title=False):
+def draw_card(canvas, cx, top_y, lines, currencies, rarity='normal', title='鲜活根须', body_bg=(14, 14, 16), occlude_title=False, rare_height=52):
     H, W = canvas.shape[:2]
     scale = H / 1080.0
     cw = max(220, int(round((292 if rarity == 'normal' else 380) * scale)))
-    hh = int(round((32 if rarity != 'rare' else 52) * scale))
+    hh = int(round((32 if rarity != 'rare' else rare_height) * scale))
     line_h = max(18, int(round(24 * scale)))
     bh = max(int(round(39 * scale)), len(lines) * line_h + int(round(16 * scale)))
     x1 = max(0, int(round(cx - cw / 2)))
@@ -2417,7 +2417,7 @@ for r3_label, r3_title, r3_line, r3_mode in (
 ):
     c_r3 = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
     draw_card(c_r3, 560, 300, ['由神圣动物守卫'], ['alchemy'], rarity='normal', title='鲜活根须')
-    cr_r3 = draw_card(c_r3, 1340, 260, [r3_line], [], rarity='rare', title=r3_title)
+    cr_r3 = draw_card(c_r3, 1340, 260, [r3_line], [], rarity='rare', title=r3_title, rare_height=54 if r3_mode == 'tall54_partial' else 52)
     by_r3 = cr_r3['y'] + cr_r3['height'] + 10
     cv2.rectangle(c_r3, (1260, by_r3), (1300, by_r3 + 40), (14, 14, 16), -1)
     cv2.rectangle(c_r3, (1312, by_r3), (1352, by_r3 + 40), (14, 14, 16), -1)
@@ -2453,6 +2453,35 @@ cv2.rectangle(c_quest_unc, (1260, by_qu), (1300, by_qu + 40), (14, 14, 16), -1)
 cv2.rectangle(c_quest_unc, (1312, by_qu), (1352, by_qu + 40), (14, 14, 16), -1)
 loc_qu = v.locate_unique_mechanic_card_full_client(c_quest_unc, engine=eng)
 assert loc_qu['status'] == 'unique', f'任务追踪两暗槽应被黑名单排除而非误报歧义: {loc_qu}'
+
+assert v._line_matches_any_catalog_exact('爆炸')
+assert not v._line_matches_any_catalog_exact('击败爆炸箭手')
+assert not v._line_matches_any_catalog_exact('怪物死亡时爆炸')
+
+# 4. 图标确认不能使身份不明的第二卡消失，单独出现时也不能授权点击。
+for title, line in (('保险箱', '开启后将你冰冻'), ('绝望之箱', '开启后将你冰冻'), ('保险箱', '物品数量提高 35%')):
+    c = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c, 1340, 260, [line], ['chaos', 'scouring'], rarity='rare', title=title)
+    if title == '保险箱':
+        c[270:302, 1349:1380] = [235, 240, 245]
+    assert v.locate_unique_mechanic_card_full_client(c, engine=eng)['status'] == 'not_found'
+    draw_card(c, 560, 300, ['由神圣动物守卫'], ['alchemy'])
+    loc = v.locate_unique_mechanic_card_full_client(c, engine=eng)
+    assert loc['status'] == 'ambiguous_uncertain', (title, line, loc)
+
+# 双边缺损、冲白且长词缀折行或被边缘裁切。
+for lines in (['开启时复活附近已死亡的怪物，', '并使它们带有猛攻效果'], ['开启时复活附近已死亡的怪物，并使它们带有猛攻效果']):
+    c = np.full((1080, 1920, 3), (42, 46, 54), dtype=np.uint8)
+    draw_card(c, 560, 300, ['由神圣动物守卫'], ['alchemy'])
+    box = draw_card(c, 1340, 260, lines, [], rarity='rare', title='保险箱')
+    y = box['y'] + box['height'] + 10
+    for x in (1260, 1312):
+        cv2.rectangle(c, (x, y), (x + 40, y + 40), (14, 14, 16), -1)
+    c[240:270, 1230:1450] = [20, 48, 80]
+    c[264:308, 1500:1550] = [20, 48, 80]
+    c[270:302, 1290:1390] = [235, 240, 245]
+    loc = v.locate_unique_mechanic_card_full_client(c, engine=eng)
+    assert loc['status'] == 'ambiguous_uncertain', (lines, loc)
 
 print(json.dumps({'ok': True, 'multiResults': multi_results, 'occludedStatuses': occluded_statuses}))
 `)
